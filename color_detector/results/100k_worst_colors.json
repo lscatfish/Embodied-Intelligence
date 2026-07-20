@@ -1,0 +1,265 @@
+{
+  "image_path": "100k_95.jpg",
+  "image_size": [
+    1600,
+    1067
+  ],
+  "area_stats": {
+    "ref_area": 18244.19921875,
+    "tolerance": 0.15,
+    "lower": 15507.5693359375,
+    "upper": 20980.828125,
+    "region_count_before": 6,
+    "region_count_after": 3,
+    "removed_count": 3,
+    "missing_colors": [
+      "orange",
+      "green",
+      "purple"
+    ]
+  },
+  "color_ranges": {
+    "red": {
+      "rgb_min": [
+        132,
+        23,
+        6
+      ],
+      "rgb_max": [
+        175,
+        55,
+        37
+      ],
+      "rgb_mean": [
+        152,
+        37,
+        20
+      ],
+      "count": 12794
+    },
+    "orange": {
+      "rgb_min": null,
+      "rgb_max": null,
+      "rgb_mean": null,
+      "count": 0
+    },
+    "yellow": {
+      "rgb_min": [
+        243,
+        243,
+        77
+      ],
+      "rgb_max": [
+        255,
+        255,
+        139
+      ],
+      "rgb_mean": [
+        254,
+        254,
+        106
+      ],
+      "count": 12417
+    },
+    "green": {
+      "rgb_min": null,
+      "rgb_max": null,
+      "rgb_mean": null,
+      "count": 0
+    },
+    "blue": {
+      "rgb_min": [
+        9,
+        19,
+        85
+      ],
+      "rgb_max": [
+        67,
+        84,
+        160
+      ],
+      "rgb_mean": [
+        30,
+        43,
+        115
+      ],
+      "count": 11463
+    },
+    "purple": {
+      "rgb_min": null,
+      "rgb_max": null,
+      "rgb_mean": null,
+      "count": 0
+    }
+  },
+  "blobs": [
+    {
+      "id": 1,
+      "x": 137,
+      "y": 193,
+      "w": 163,
+      "h": 164,
+      "cx": 218,
+      "cy": 274,
+      "area": 25882,
+      "angle": -90.0,
+      "rect_w": 163.0,
+      "rect_h": 162.0,
+      "color": "orange",
+      "kept": false,
+      "mean_bgr": [
+        52,
+        123,
+        223
+      ],
+      "mean_hsv": [
+        12,
+        195,
+        223
+      ],
+      "pure_mean_bgr": null
+    },
+    {
+      "id": 2,
+      "x": 588,
+      "y": 191,
+      "w": 162,
+      "h": 166,
+      "cx": 669,
+      "cy": 274,
+      "area": 26398,
+      "angle": -90.0,
+      "rect_w": 164.99996948242188,
+      "rect_h": 160.99996948242188,
+      "color": "green",
+      "kept": false,
+      "mean_bgr": [
+        86,
+        102,
+        77
+      ],
+      "mean_hsv": [
+        70,
+        64,
+        103
+      ],
+      "pure_mean_bgr": null
+    },
+    {
+      "id": 3,
+      "x": 1052,
+      "y": 191,
+      "w": 172,
+      "h": 171,
+      "cx": 1138,
+      "cy": 276,
+      "area": 27732,
+      "angle": -89.30130767822266,
+      "rect_w": 168.0728759765625,
+      "rect_h": 168.438720703125,
+      "color": "purple",
+      "kept": false,
+      "mean_bgr": [
+        106,
+        86,
+        111
+      ],
+      "mean_hsv": [
+        155,
+        59,
+        111
+      ],
+      "pure_mean_bgr": null
+    },
+    {
+      "id": 4,
+      "x": 153,
+      "y": 591,
+      "w": 158,
+      "h": 120,
+      "cx": 232,
+      "cy": 650,
+      "area": 18254,
+      "angle": -90.0,
+      "rect_w": 119.0,
+      "rect_h": 157.0,
+      "color": "red",
+      "kept": true,
+      "mean_bgr": [
+        27,
+        44,
+        156
+      ],
+      "mean_hsv": [
+        3,
+        211,
+        156
+      ],
+      "pure_mean_bgr": [
+        20,
+        37,
+        152
+      ]
+    },
+    {
+      "id": 5,
+      "x": 592,
+      "y": 598,
+      "w": 159,
+      "h": 113,
+      "cx": 671,
+      "cy": 654,
+      "area": 17689,
+      "angle": -90.0,
+      "rect_w": 112.0,
+      "rect_h": 158.0,
+      "color": "yellow",
+      "kept": true,
+      "mean_bgr": [
+        112,
+        254,
+        254
+      ],
+      "mean_hsv": [
+        30,
+        142,
+        254
+      ],
+      "pure_mean_bgr": [
+        106,
+        254,
+        254
+      ]
+    },
+    {
+      "id": 6,
+      "x": 1044,
+      "y": 604,
+      "w": 168,
+      "h": 108,
+      "cx": 1128,
+      "cy": 658,
+      "area": 17190,
+      "angle": -89.3414535522461,
+      "rect_w": 105.13098907470703,
+      "rect_h": 165.41436767578125,
+      "color": "blue",
+      "kept": true,
+      "mean_bgr": [
+        121,
+        50,
+        37
+      ],
+      "mean_hsv": [
+        115,
+        179,
+        121
+      ],
+      "pure_mean_bgr": [
+        115,
+        43,
+        30
+      ]
+    }
+  ]
+}
