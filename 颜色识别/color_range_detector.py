@@ -229,7 +229,7 @@ class ColorRangeDetector:
                     "area": int(total_area),
                     "mean_bgr": mean_bgr.tolist(),
                     "mean_hsv": mean_hsv.tolist(),
-                    "color": color,
+                    "color": b1["color"],
                     "mask": total_mask,
                     "kept": True,
                     "pure_mean_bgr": None,
