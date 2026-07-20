@@ -1,0 +1,291 @@
+{
+  "image_path": "C:\\Users\\华聪\\Desktop\\颜色识别\\test\\130k.jpg",
+  "image_size": [
+    3072,
+    2048
+  ],
+  "area_stats": {
+    "ref_area": 45185.0,
+    "tolerance": 0.15,
+    "lower": 38407.25,
+    "upper": 51962.75,
+    "region_count_before": 6,
+    "region_count_after": 6,
+    "removed_count": 0,
+    "missing_colors": []
+  },
+  "color_ranges": {
+    "red": {
+      "rgb_min": [
+        108,
+        20,
+        9
+      ],
+      "rgb_max": [
+        142,
+        54,
+        44
+      ],
+      "rgb_mean": [
+        123,
+        36,
+        25
+      ],
+      "count": 4900
+    },
+    "orange": {
+      "rgb_min": [
+        159,
+        81,
+        31
+      ],
+      "rgb_max": [
+        199,
+        119,
+        68
+      ],
+      "rgb_mean": [
+        179,
+        101,
+        49
+      ],
+      "count": 4900
+    },
+    "yellow": {
+      "rgb_min": [
+        241,
+        241,
+        131
+      ],
+      "rgb_max": [
+        255,
+        255,
+        217
+      ],
+      "rgb_mean": [
+        254,
+        254,
+        167
+      ],
+      "count": 4900
+    },
+    "green": {
+      "rgb_min": [
+        50,
+        63,
+        54
+      ],
+      "rgb_max": [
+        130,
+        147,
+        143
+      ],
+      "rgb_mean": [
+        88,
+        103,
+        98
+      ],
+      "count": 4624
+    },
+    "blue": {
+      "rgb_min": [
+        8,
+        17,
+        60
+      ],
+      "rgb_max": [
+        39,
+        48,
+        94
+      ],
+      "rgb_mean": [
+        24,
+        32,
+        78
+      ],
+      "count": 4900
+    },
+    "purple": {
+      "rgb_min": [
+        24,
+        8,
+        17
+      ],
+      "rgb_max": [
+        53,
+        37,
+        48
+      ],
+      "rgb_mean": [
+        38,
+        21,
+        32
+      ],
+      "count": 5184
+    }
+  },
+  "blobs": [
+    {
+      "id": 1,
+      "x": 2029,
+      "y": 315,
+      "w": 218,
+      "h": 218,
+      "cx": 2137,
+      "cy": 423,
+      "area": 45598,
+      "color": "purple",
+      "kept": true,
+      "mean_bgr": [
+        45,
+        34,
+        49
+      ],
+      "mean_hsv": [
+        157,
+        90,
+        50
+      ],
+      "pure_mean_bgr": [
+        32,
+        21,
+        38
+      ]
+    },
+    {
+      "id": 2,
+      "x": 871,
+      "y": 318,
+      "w": 213,
+      "h": 214,
+      "cx": 977,
+      "cy": 424,
+      "area": 44579,
+      "color": "orange",
+      "kept": true,
+      "mean_bgr": [
+        60,
+        107,
+        179
+      ],
+      "mean_hsv": [
+        11,
+        170,
+        179
+      ],
+      "pure_mean_bgr": [
+        49,
+        101,
+        179
+      ]
+    },
+    {
+      "id": 3,
+      "x": 1455,
+      "y": 319,
+      "w": 206,
+      "h": 208,
+      "cx": 1557,
+      "cy": 421,
+      "area": 41468,
+      "color": "green",
+      "kept": true,
+      "mean_bgr": [
+        99,
+        105,
+        89
+      ],
+      "mean_hsv": [
+        77,
+        39,
+        105
+      ],
+      "pure_mean_bgr": [
+        98,
+        103,
+        88
+      ]
+    },
+    {
+      "id": 4,
+      "x": 876,
+      "y": 831,
+      "w": 214,
+      "h": 211,
+      "cx": 983,
+      "cy": 935,
+      "area": 42915,
+      "color": "red",
+      "kept": true,
+      "mean_bgr": [
+        37,
+        47,
+        130
+      ],
+      "mean_hsv": [
+        4,
+        184,
+        130
+      ],
+      "pure_mean_bgr": [
+        25,
+        36,
+        123
+      ]
+    },
+    {
+      "id": 5,
+      "x": 1451,
+      "y": 830,
+      "w": 212,
+      "h": 213,
+      "cx": 1556,
+      "cy": 935,
+      "area": 44774,
+      "color": "yellow",
+      "kept": true,
+      "mean_bgr": [
+        168,
+        252,
+        253
+      ],
+      "mean_hsv": [
+        29,
+        85,
+        253
+      ],
+      "pure_mean_bgr": [
+        167,
+        254,
+        254
+      ]
+    },
+    {
+      "id": 6,
+      "x": 2027,
+      "y": 832,
+      "w": 211,
+      "h": 210,
+      "cx": 2132,
+      "cy": 936,
+      "area": 43470,
+      "color": "blue",
+      "kept": true,
+      "mean_bgr": [
+        85,
+        42,
+        34
+      ],
+      "mean_hsv": [
+        115,
+        160,
+        85
+      ],
+      "pure_mean_bgr": [
+        78,
+        32,
+        24
+      ]
+    }
+  ]
+}
