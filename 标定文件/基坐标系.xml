@@ -1,0 +1,164 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CalibInfo>
+    <CalibInputParam>
+        <CalibParam ParamName="CreateCalibTime" DataType="string">
+            <ParamValue>2026-07-19 19:46:26</ParamValue>
+        </CalibParam>
+        <CalibParam ParamName="CalibType" DataType="string">
+            <ParamValue>NPointCalib</ParamValue>
+        </CalibParam>
+        <CalibParam ParamName="TransNum" DataType="int">
+            <ParamValue>9</ParamValue>
+        </CalibParam>
+        <CalibParam ParamName="RotNum" DataType="int">
+            <ParamValue>0</ParamValue>
+        </CalibParam>
+        <CalibParam ParamName="CalibErrStatus" DataType="int">
+            <ParamValue>0</ParamValue>
+        </CalibParam>
+        <CalibParam ParamName="TransError" DataType="float">
+            <ParamValue>0.86179143</ParamValue>
+        </CalibParam>
+        <CalibParam ParamName="RotError" DataType="float">
+            <ParamValue>-999</ParamValue>
+        </CalibParam>
+        <CalibParam ParamName="TransWorldError" DataType="float">
+            <ParamValue>0.11476784</ParamValue>
+        </CalibParam>
+        <CalibParam ParamName="RotWorldError" DataType="float">
+            <ParamValue>-999</ParamValue>
+        </CalibParam>
+        <CalibParam ParamName="PixelPrecisionX" DataType="float">
+            <ParamValue>0.13294291</ParamValue>
+        </CalibParam>
+        <CalibParam ParamName="PixelPrecisionY" DataType="float">
+            <ParamValue>0.13340424</ParamValue>
+        </CalibParam>
+        <CalibParam ParamName="PixelPrecision" DataType="float">
+            <ParamValue>0.13317357</ParamValue>
+        </CalibParam>
+        <CalibPointFListParam ParamName="ImagePointLst" DataType="CalibPointList">
+            <PointF>
+                <X>634.61737</X>
+                <Y>1212.8894</Y>
+                <R>0</R>
+            </PointF>
+            <PointF>
+                <X>636.36584</X>
+                <Y>1289.4813</Y>
+                <R>0</R>
+            </PointF>
+            <PointF>
+                <X>636.70081</X>
+                <Y>1367.3584</Y>
+                <R>0</R>
+            </PointF>
+            <PointF>
+                <X>716.16895</X>
+                <Y>1367.4606</Y>
+                <R>0</R>
+            </PointF>
+            <PointF>
+                <X>714.54248</X>
+                <Y>1289.3772</Y>
+                <R>0</R>
+            </PointF>
+            <PointF>
+                <X>711.41943</X>
+                <Y>1209.9683</Y>
+                <R>0</R>
+            </PointF>
+            <PointF>
+                <X>790.13098</X>
+                <Y>1210.7197</Y>
+                <R>0</R>
+            </PointF>
+            <PointF>
+                <X>790.4425</X>
+                <Y>1287.3083</Y>
+                <R>0</R>
+            </PointF>
+            <PointF>
+                <X>792.26355</X>
+                <Y>1366.2626</Y>
+                <R>0</R>
+            </PointF>
+        </CalibPointFListParam>
+        <CalibPointFListParam ParamName="WorldPointLst" DataType="CalibPointList">
+            <PointF>
+                <X>-10</X>
+                <Y>-10</Y>
+                <R>0</R>
+            </PointF>
+            <PointF>
+                <X>0</X>
+                <Y>-10</Y>
+                <R>0</R>
+            </PointF>
+            <PointF>
+                <X>10</X>
+                <Y>-10</Y>
+                <R>0</R>
+            </PointF>
+            <PointF>
+                <X>10</X>
+                <Y>0</Y>
+                <R>0</R>
+            </PointF>
+            <PointF>
+                <X>0</X>
+                <Y>0</Y>
+                <R>0</R>
+            </PointF>
+            <PointF>
+                <X>-10</X>
+                <Y>0</Y>
+                <R>0</R>
+            </PointF>
+            <PointF>
+                <X>-10</X>
+                <Y>10</Y>
+                <R>0</R>
+            </PointF>
+            <PointF>
+                <X>0</X>
+                <Y>10</Y>
+                <R>0</R>
+            </PointF>
+            <PointF>
+                <X>10</X>
+                <Y>10</Y>
+                <R>0</R>
+            </PointF>
+        </CalibPointFListParam>
+    </CalibInputParam>
+    <CalibOutputParam>
+        <CalibParam ParamName="RotDirectionState" DataType="int">
+            <ParamValue>-999</ParamValue>
+        </CalibParam>
+        <CalibParam ParamName="IsRightCoorA" DataType="int">
+            <ParamValue>1</ParamValue>
+        </CalibParam>
+        <PointF ParamName="RotCenterImagePoint" DataType="CalibPointF">
+            <RotCenterImagePointX>0</RotCenterImagePointX>
+            <RotCenterImagePointY>0</RotCenterImagePointY>
+            <RotCenterImageR>-999</RotCenterImageR>
+        </PointF>
+        <PointF ParamName="RotCenterWorldPoint" DataType="CalibPointF">
+            <RotCenterWorldPointX>0</RotCenterWorldPointX>
+            <RotCenterWorldPointY>0</RotCenterWorldPointY>
+            <RotCenterWorldR>-999</RotCenterWorldR>
+        </PointF>
+        <CalibFloatListParam ParamName="CalibMatrix" DataType="FloatList">
+            <ParamValue>-0.0014003722</ParamValue>
+            <ParamValue>-0.13339199</ParamValue>
+            <ParamValue>172.98122</ParamValue>
+            <ParamValue>-0.13293554</ParamValue>
+            <ParamValue>0.0018077546</ParamValue>
+            <ParamValue>92.473373</ParamValue>
+            <ParamValue>4.6080197e-005</ParamValue>
+            <ParamValue>8.5333085e-007</ParamValue>
+            <ParamValue>1</ParamValue>
+        </CalibFloatListParam>
+    </CalibOutputParam>
+</CalibInfo>
