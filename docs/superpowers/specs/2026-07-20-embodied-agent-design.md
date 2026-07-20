@@ -173,18 +173,105 @@
 
 #### 3.1.4 EAI_BOX（AI 边缘计算平台）
 
-- 硬件型号：黑芝麻智能 BST Aura NX-5000-D 开发板
-- 处理器：8 核 CPU，150KDMIPS
-- AI 算力：70 TOPS NPU
-- 内存：16GB LPDDR5
-- 存储：64GB UFS 3.1
-- 操作系统：Ubuntu
-- 双网口：
-  - eth0：外网口（固定 IP `192.168.34.200`）
-  - eth1：内网口（固定 IP `192.168.35.200`）
-- 连接方式：SSH（root/bst2025）、RDP（bst/bst2025）、ADB、串口
-- IP 地址：`192.168.1.153`（可调整，比赛现场按实际配置）
+**基本信息**：
+
+- 硬件型号：黑芝麻智能 BST Aura NX-5000-D 开发板（配套 DX-5000-D 评估载板）
+- 设备外观标识：EA1-BOX01（AUBO 贴牌）
+- 操作系统：Ubuntu（Linux，aarch64）
+- Python 版本：3.10（系统预装）
 - 角色：运行语音服务（唤醒词检测、VAD、录音、ASR、TTS 播报）
+
+**SoC 架构（BST C1200 多域异构）**：
+
+EAI_BOX 采用 BST C1200 芯片，使用"大脑+小脑"融合架构，通过 SBL（Secondary Bootloader）+ SBL-DTB 将硬件资源静态划分为独立执行域，实现物理级安全隔离：
+
+| 域名称 | 核心类型 | 主要职责 |
+|--------|----------|----------|
+| AI 主域 | A78 Cluster | Linux 系统（Ubuntu）、NPU 推理、SLAM、路径规划 |
+| AI 辅域 | A78 | 高可靠性机器人控制系统 |
+| Realtime 域 | R5 ×6 | 确定性实时控制任务（底盘、执行器等） |
+| Safety 域 | R5 锁步 | 系统信任根、SMMU 初始化、SCMI 资源管理 |
+| Switch 域 | R5 (sw0-sw5) | TSN 以太网、CAN 通信 |
+| Secure 域 | R5 | 加密/解密、安全启动 |
+
+**核心模组参数**：
+
+| 规格类型 | 详细参数 |
+|----------|----------|
+| AI 性能 | 70 TOPS（DynamAI NN 深度学习加速） |
+| CPU | 8× ARM A76AE，150K DMIPS |
+| MCU | 异构 MCU 架构，42K+ DMIPS（5× Cortex-R5F） |
+| GPU | Mali-G78AE @ 500+ GFLOPS（3D 渲染、通用计算） |
+| 内存 | 16GB LPDDR5 |
+| 存储 | 64GB UFS 3.1 |
+| 视觉处理 | 3× MIPI CSI-2（12 lanes），支持 12 路 1080p@30fps 或 4 路 4K@30fps |
+| 显示接口 | 2× MIPI DSI TX D-PHY (V1.2)，每端口 4 数据通道，2.5 Gbps/lane |
+| 网络接口 | 2× 1/2.5 GbE + 2× 10GbE（均支持 TSN） |
+| 总线与扩展 | PCIe Gen4（1×4 或 2×2），USB 3.1 × 4 |
+| 外设 I/O | 10× UART / 2× SPI / 6× I2C / 2× I3C / 8× PWM / 5× ADC / GPIOs |
+| CAN 网络 | 1 路 Safety CAN-FD + 8 路常规 CAN-FD |
+| 物理规格 | MXM 314-pin 接口，核心模组 82×54mm，载板 120×113mm |
+
+**DX-5000-D 评估载板接口**：
+
+| 接口类型 | 规格 |
+|----------|------|
+| USB | 2× Type-A (USB 3.1)、1× Type-C (USB 3.1)、1× Type-C (ADB 专用)、1× Micro-B (Debug 串口) |
+| 以太网 | 2× RJ45 以太网接口（2.5GE，标记为 eth0 和 eth1） |
+| 视频输出 | 1× HDMI |
+| 扩展插槽 | 1× M.2 Key M 插槽、1× M.2 Key E 插槽 |
+
+**网络配置**：
+
+- 双网口固定 IP（出厂默认）：
+  - eth0（外网口）：`192.168.34.200`，子网掩码 `255.255.255.0`，网关 `192.168.34.1`
+  - eth1（内网口）：`192.168.35.200`，子网掩码 `255.255.255.0`，网关 `192.168.35.1`
+- 比赛现场局域网 IP：`192.168.1.153`（可调整，需根据现场交换机子网配置）
+- 语音服务端口：`8765`（TCP/HTTP + WebSocket）
+
+**登录凭据**：
+
+| 系统/服务 | 用户名 | 密码 | 备注 |
+|-----------|--------|------|------|
+| Ubuntu SSH / 串口 B 口 | `root` | `bst2025` | SSH 登录、串口终端 |
+| Ubuntu RDP 远程桌面 | `bst` | `bst2025` | GNOME 远程桌面 |
+| ADB (IVI) | 无需密码 | — | `adb shell` 直接进入 |
+
+**串口调试**：
+
+连接 USB Micro-B 调试线后，Windows 设备管理器出现 4 个连续 COM 口（如 COM3-COM6）：
+
+| 串口 | 功能 | 典型用途 |
+|------|------|----------|
+| A（第 1 个） | IVI 子系统日志 | 暂时无用 |
+| B（第 2 个） | Ubuntu OS 控制 | **登录 Ubuntu 系统**（root/bst2025） |
+| C（第 3 个） | SBL 引导日志 | 上电瞬间可见 BootLoader 信息 |
+| D（第 4 个） | Safety MCU 运行日志 | 安全 MCU 运行状态 |
+
+串口参数（4 路统一）：波特率 `115200`，数据位 `8`，停止位 `1`，奇偶校验 `无`，流控 `关闭`。
+
+**语音服务启动方式**：
+
+EAI_BOX 桌面上有一个"ARM语音服务"可执行文件图标（耳机图标），点击即可启动语音服务。其底层执行的命令为：
+
+```bash
+python3 tools/arm_speech_service/server.py --provider real --host 0.0.0.0 --port 8765
+```
+
+启动成功后终端显示：`ARM speech real service listening on http://0.0.0.0:8765`
+
+> **重要**：语音服务必须绑定 `0.0.0.0`（而非 `127.0.0.1`），否则 PC 无法通过局域网访问。
+
+**语音服务依赖的模型资源**（部署在 EAI_BOX 上）：
+
+| 资源 | 路径 | 说明 |
+|------|------|------|
+| 唤醒词模型 | `resources/wakeup_xiaoyitx.table` | Azure Keyword 模型文件 |
+| VAD 模型 | `resources/silero_vad.onnx` | Silero VAD ONNX 模型 |
+| ASR 模型 | `MODELS/asr/`（含 `conv_frontend.onnx`、`encoder.int8.onnx`、`decoder.int8.onnx`、`tokenizer/`） | Qwen3-ASR sherpa-onnx 离线模型 |
+| TTS 模型（中文） | `MODELS/tts/zh/zh_CN-huayan-medium.onnx` | Piper TTS 中文语音 |
+| TTS 模型（英文） | `MODELS/tts/en/en_US-libritts-high.onnx` | Piper TTS 英文语音（备用） |
+| 提示音 | `resources/start.wav`、`resources/end.wav`、`resources/ding-126626.mp3` | 交互反馈音效 |
 
 #### 3.1.5 交换机
 
@@ -308,6 +395,144 @@ EAI_BOX 上运行 ARM 语音服务，提供 HTTP REST API 和 WebSocket 事件�
 
 **ARM 语音服务可用性**：根据官方信息，EAI_BOX 桌面有一个一键启动脚本，点击即可启动语音服务。赛后可能需要自行实现本地语音方案（详见 [6.4 语音兼容层](#64-语音兼容层设计)）。
 
+#### 4.3.1.1 EAI_BOX 语音处理管线内部实现
+
+> 以下内容来自 `aubo_dev` 仓库的实际实现，描述了 EAI_BOX 上 `--provider real` 模式下语音服务的内部技术栈。PC Agent 不需要感知这些细节（通过 HTTP/WS 协议解耦），但了解这些有助于调试和后续本地语音方案实现。
+
+**语音处理管线架构**：
+
+```
+麦克风输入 (16kHz, 16-bit PCM, mono)
+    │
+    ▼
+┌─────────────────────────────────┐
+│  唤醒词检测 (Azure Keyword SDK)   │  ← wakeup_xiaoyitx.table
+│  超时: 30s (可配置)               │
+└───────────────┬─────────────────┘
+                │ 检测到唤醒词
+                ▼
+┌─────────────────────────────────┐
+│  VAD 语音活动检测 (Silero ONNX)   │  ← silero_vad.onnx
+│  阈值: 0.5, 采样率: 16kHz        │
+│  chunk: 100ms, padding: 400ms   │
+└───────────────┬─────────────────┘
+                │ 有效语音段
+                ▼
+┌─────────────────────────────────┐
+│  ASR 语音识别 (Qwen3-ASR)        │  ← MODELS/asr/*.onnx
+│  sherpa-onnx, greedy_search     │
+│  最大录音: 10s, 2线程, CPU       │
+└───────────────┬─────────────────┘
+                │ 识别文本
+                ▼
+┌─────────────────────────────────┐
+│  TTS 语音合成 (Piper / Edge-TTS) │  ← MODELS/tts/zh/*.onnx
+│  播放器: aplay > ffplay > mpv    │
+│  支持打断 (cancel_on_wakeup)     │
+└─────────────────────────────────┘
+```
+
+**唤醒词检测详情**：
+
+- 引擎：Azure Cognitive Services Speech SDK（`azure-cognitiveservices-speech`）
+- 模型文件：`resources/wakeup_xiaoyitx.table`（Azure `KeywordRecognitionModel`）
+- 赛事规定唤醒词：**"小具同学"**（以赛事 PDF 为准）
+- aubo_dev 代码中的唤醒词别名（供参考）：`"小e同学"、"小艺同学"、"小易同学"、"小e"、"小艺"、"小易"`
+- 超时时间：30 秒（环境变量 `AUBO_SPEECH_WAKEUP_TIMEOUT_S`）
+- 唤醒后行为：播放提示音 → 开始 VAD 录音 → ASR 识别 → 去除唤醒词前缀
+
+> **注意**：赛事 PDF 明确规定唤醒词为"小具同学"，唤醒响应为"我已就绪，请下达指令"。aubo_dev 中的别名是历史开发版本，现场部署时需确认唤醒词模型已更新为"小具同学"。
+
+**VAD（语音活动检测）详情**：
+
+- 引擎：Silero VAD（ONNX Runtime 推理）
+- 模型文件：`resources/silero_vad.onnx`
+- 采样率：16kHz，chunk 大小：100ms
+- 语音起始判定：ring buffer（4 chunks）中 >50% 帧为 voiced
+- 语音结束判定：2× end-window 中 >90% 帧为 unvoiced
+- 音频格式：16-bit PCM int16，单声道
+
+**ASR（语音识别）详情**：
+
+- 引擎：Qwen3-ASR（通过 sherpa-onnx 离线推理）
+- 模型文件：`MODELS/asr/conv_frontend.onnx`、`encoder.int8.onnx`、`decoder.int8.onnx`、`tokenizer/`
+- 初始化：`sherpa_onnx.OfflineRecognizer.from_qwen3_asr(sample_rate=16000, feature_dim=128, decoding_method="greedy_search")`
+- 线程数：2（`AUBO_SPEECH_ASR_NUM_THREADS`）
+- 推理设备：CPU（`AUBO_SPEECH_ASR_PROVIDER`）
+- 最大录音时长：10 秒
+
+**TTS（语音合成）详情**：
+
+- 主引擎：Piper TTS（离线，低延迟）
+  - 中文模型：`MODELS/tts/zh/zh_CN-huayan-medium.onnx`
+  - 参数：`length_scale=1.05`、`noise_scale=0.6`、`noise_w=0.75`
+  - 输出格式：WAV
+- 备用引擎：Edge TTS（在线，需网络）
+  - 默认语音：`zh-CN-XiaoxiaoNeural`
+  - 输出格式：MP3
+- 回退策略：Piper 不可用时自动切换 Edge TTS（反之亦然）
+- 播放器优先级：`aplay`（仅 WAV）→ `ffplay` → `mpv` → `play`（SoX）
+- 打断支持：通过 `threading.Event` 实现 `cancel_on_wakeup` 策略
+
+**ASR 请求完整字段**（PC → ARM，`POST /v1/asr`）：
+
+```json
+{
+  "request_id": "uuid",
+  "mode": "live_capture",
+  "wakeup_required": true,
+  "prewoken": false,
+  "wakeup_timeout_s": 30.0,
+  "start_timeout_s": 5.0,
+  "max_record_seconds": 10.0,
+  "vad_threshold": 0.5,
+  "language": "zh-CN",
+  "context": {}
+}
+```
+
+| 字段 | 说明 |
+|------|------|
+| `wakeup_required` | 是否需要先等待唤醒词（若 PC 已通过 WS 收到 `wakeup.detected`，可设为 `false`） |
+| `prewoken` | 是否已预唤醒（与 `wakeup_required` 配合使用） |
+| `wakeup_timeout_s` | 等待唤醒词的超时时间 |
+| `start_timeout_s` | 唤醒后等待用户开始说话的超时时间 |
+| `max_record_seconds` | 最大录音时长 |
+| `vad_threshold` | VAD 语音判定阈值 |
+
+**TTS 请求完整字段**（PC → ARM，`POST /v1/tts`）：
+
+```json
+{
+  "request_id": "uuid",
+  "text": "场景识别完成，等待任务指令",
+  "backend": "piper",
+  "voice": "default",
+  "interrupt_policy": "cancel_on_wakeup",
+  "context": {}
+}
+```
+
+| 字段 | 说明 |
+|------|------|
+| `backend` | TTS 引擎选择：`piper`（离线）或 `edge_tts`（在线） |
+| `interrupt_policy` | 打断策略：`cancel_on_wakeup` 表示检测到唤醒词时自动打断当前播报 |
+
+**语音服务环境变量速查**（EAI_BOX 端）：
+
+| 环境变量 | 默认值 | 说明 |
+|----------|--------|------|
+| `AUBO_SPEECH_KEYWORD_MODEL` | `resources/wakeup_xiaoyitx.table` | 唤醒词模型路径 |
+| `AUBO_SPEECH_VAD_MODEL` | `resources/silero_vad.onnx` | VAD 模型路径 |
+| `AUBO_SPEECH_ASR_MODEL_DIR` | `MODELS/asr` | ASR 模型目录 |
+| `AUBO_SPEECH_SAMPLE_RATE` | `16000` | 采样率 |
+| `AUBO_SPEECH_WAKEUP_TIMEOUT_S` | `30` | 唤醒超时 |
+| `AUBO_SPEECH_MAX_RECORD_SECONDS` | `10` | 最大录音时长 |
+| `AUBO_SPEECH_VAD_THRESHOLD` | `0.5` | VAD 阈值 |
+| `AUBO_SPEECH_TTS_BACKEND` | `piper` | TTS 引擎 |
+| `AUBO_SPEECH_TTS_PIPER_MODEL` | 自动检测 | Piper 模型路径 |
+| `AUBO_SPEECH_TTS_PLAYER` | 自动检测 | 音频播放器 |
+
 #### 4.3.2 PC ↔ VisionMaster / 相机（视觉）
 
 VisionMaster 4.2.0（海康机器人视觉算法平台）运行在 PC 上，通过 GigE Vision 或 USB3Vision 协议连接工业相机。视觉方案由 VM 图形化界面配置，无需编程。
@@ -363,6 +588,33 @@ VM 内部配置了 12 个视觉检测方案分支，PC Agent 通过发送分支�
 - VM 模式下，颜色分类由 VM 方案完成（每个分支专用于一种颜色），Agent 不需要做颜色识别
 - OpenCV 模式下，Agent 需要自行实现颜色识别（HSV 阈值）
 
+**aubo_dev 参考实现中的 VM TCP 协议**（来自 `aubo_app/adapters/vm/tcp_transport.py`）：
+
+`aubo_dev` 中已有一套 VisionMaster TCP 通信实现，其线路协议如下（供现场 VM 方案配置参考）：
+
+- **传输方式**：Raw TCP socket，默认连接 `192.168.1.200:8000`
+- **发送格式**：整数命令码的 UTF-8 字符串（如 `"1"` 表示检测，`"4"` 表示位姿估计）
+- **等待时间**：发送后等待 3 秒（`sleep_after_send_s`），供 VM 内部 Lua 脚本执行检测
+- **接收格式**：`#<flag>;<offset_x_mm>;<offset_y_mm>;<offset_rz_deg>`
+  - 必须以 `#` 开头
+  - 分号分隔，至少 4 个字段
+  - `flag > 0` 表示检测成功
+  - `offset_x_mm`、`offset_y_mm`：平移偏移量（毫米）
+  - `offset_rz_deg`：旋转偏移量（度）
+
+**命令码映射表**（aubo_dev profiles）：
+
+| Profile | detect 命令码 | estimate_pose 命令码 | 用途 |
+|---------|--------------|---------------------|------|
+| k1 | 1 | 0 | 默认检测 |
+| k2 | 1 | 0 | 默认检测 |
+| k3 | 1 | 0 | 默认检测 |
+| k4 | 1 | 4 | 检测 + 位姿估计 |
+| k5 | 1 | 5 | 检测 + 位姿估计 |
+| k6 | 1 | 6 | 检测 + 位姿估计 |
+
+> **注意**：aubo_dev 的 VM 协议使用整数命令码（如 `1`、`4`），而本项目设计使用字符串分支命令（如 `B_RED`、`T_GREEN`）。两者都是有效的 VM 通信方式，具体采用哪种取决于现场 VM 方案的配置。本项目的字符串命令方式语义更清晰，适合 12 分支颜色检测场景。
+
 #### 4.3.3 PC ↔ 机器人（运动控制）
 
 机器人端运行 Lua 脚本（AUBOScript），由官方提供。机器人作为 TCP Server 监听指定端口，PC Agent 作为 TCP Client 连接并发送控制指令。
@@ -402,6 +654,64 @@ VM 内部配置了 12 个视觉检测方案分支，PC Agent 通过发送分支�
 4. **放置位**：机械臂移动到目标色块正上方，释放方块
 
 **机器人初始状态**：比赛开始前，机器人处于 0 姿态。
+
+**关于机器人通信方式的补充说明**：
+
+本项目设计采用 **Lua TCP 脚本方式**（PC 作为 TCP Client 发送字符串指令），这是赛事文档中描述的标准方式。但需要注意，`aubo_dev` 仓库（EAI_BOX 上的参考实现）采用的是另一种方式——**AUBO SDK 直连**：
+
+| 对比项 | Lua TCP 脚本方式（本项目采用） | AUBO SDK 直连（aubo_dev 参考） |
+|--------|-------------------------------|-------------------------------|
+| 通信端口 | 由 Lua 脚本自定义（如 6666） | RPC: `30004`，Script: `30002` |
+| 数据格式 | 逗号分隔字符串 `"MOVEJ,x,y,z,qw,qx,qy,qz"` | 6-DOF 数组 `[x,y,z,rx,ry,rz]`（米+弧度） |
+| 姿态表示 | 四元数 `(qw,qx,qy,qz)` | 轴角/欧拉角 `(rx,ry,rz)` 弧度 |
+| 依赖 | 仅需 TCP socket | 需要 `pyaubo_sdk` 库 |
+| 认证 | 无 | 用户名/密码（默认 `aubo/123456`） |
+| 吸盘控制 | `GRIP` / `RELEASE` 指令 | `setToolDigitalOutput(0, True/False)`（Tool IO: `T_DI/O_00`） |
+| 光源控制 | `DO_00` | Controller IO 或 Tool IO |
+
+**AUBO SDK 连接流程**（aubo_dev 参考，仅供了解）：
+
+```
+RpcClient.connect(robot_ip, 30004)
+ScriptClient.connect(robot_ip, 30002)
+→ login("aubo", "123456")
+→ getRobotNames() → 选择 "rob1"
+→ getRobotInterface(name) → 获取 MotionControl / RobotState / RuntimeMachine
+→ poweron() + startup() → 等待 RobotModeType.Running
+```
+
+**AUBO SDK 运动参数**（aubo_dev 默认值）：
+
+- `speed_fraction`: 0.3（速度比例）
+- `a`（加速度）: 0.25 m/s²
+- `v`（速度）: 0.25 m/s
+- 偏移量转换：mm → m（÷1000），deg → rad（×π/180）
+
+> **设计决策**：本项目采用 Lua TCP 脚本方式，因为：(1) 赛事文档明确描述了此方式；(2) 不依赖 `pyaubo_sdk` 私有库，Windows 兼容性更好；(3) 官方提供的 Lua 脚本已封装好运动控制逻辑。但 PC Agent 的 RobotAdapter 接口设计为抽象层，如现场需要切换为 SDK 直连，只需新增一个 `AuboSdkAdapter` 实现即可。
+
+**TCP 脚本接口手册关键信息**（来自《示教器 V4.x 脚本接口手册》第 10 章）：
+
+- TCP Server 接口包名：`tcp.server`
+- TCP Client 接口包名：`tcp.client`
+- 服务器监听：`tcp.server.listen(port)`
+- 判断连接：`tcp.server.is_connected(ip)` → 返回 `bool`
+- 接收字符串：`tcp.server.recv_str_data(ip)` → 返回 `string`
+- 发送字符串：`tcp.server.send_str_data(ip, msg)`
+- 接收 ASCII 表：`tcp.server.recv_asc_data(ip)` → 返回 `table`（一维，key 从 1 开始）
+- 关闭连接：`tcp.server.close()`
+- 客户端连接：`tcp.client.connect(ip, port)`
+- 客户端发送：`tcp.client.send_str_data(ip, port, msg)`
+- 客户端断开：`tcp.client.disconnect(ip, port)`
+
+> 注：手册中旧版接口（`initTCPServer`、`serverRecvData`、`serverSendData`、`connectTCPServer`、`clientRecvData`、`clientSendData`、`disconnectTCPServer`）已标记为弃用，仅向下兼容。
+
+**单位统一**（来自手册第 2 章，所有接口均遵循）：
+
+- 关节角：弧度 (rad)
+- 距离：米 (m)
+- 时间：秒 (s)
+- 姿态：四元数（所有接口均要求四元数形式，使用欧拉角时需通过 `rpy2quaternion` 接口转换，旋转顺序为 Z,Y,X）
+- 重量：kg
 
 ---
 
@@ -1854,7 +2164,127 @@ Embodied-Intelligence/
 
 ---
 
-> **文档版本**：v1.0  
-> **最后更新**：2026-07-20  
+## 附录 A：aubo_dev 参考实现架构（EAI_BOX 官方软件）
+
+> 以下内容整理自 `aubo_dev` 仓库（EAI_BOX 上运行的官方参考软件），供理解整体系统设计和现场联调时参考。
+
+### A.1 系统总体架构
+
+```
+语音/GUI/任务卡输入
+    │
+    ▼
+AgentGateway / CompetitionCognitionAgent（LLM 意图分类）
+    │
+    ▼
+StructuredTaskPlan（验证后的 DAG 任务图）
+    │
+    ▼
+TaskJsonBuilder（运行时映射）
+    │
+    ▼
+MinimalWorkflowBundle（原生 DAG 执行器）
+    │
+    ▼
+CapabilityRouter（步骤验证 + 能力注册表）
+    │
+    ├── VmBridgeAdapter（视觉 TCP）
+    ├── SdkRobotAdapter（机器人 RPC）
+    └── SpeechAdapter（语音 HTTP/WS）
+    │
+    ▼
+JSONL 事件日志 + 证据文件
+```
+
+### A.2 意图分类（4 类）
+
+| 意图类别 | 说明 |
+|----------|------|
+| `taskcard1_scene` | 场景识别 + TTS 播报 |
+| `taskcard2_execute` | 完整 6 方块装配 |
+| `ask_clarification` | TTS 请求用户澄清 |
+| `chat_answer` | 在线文本助手 + TTS 播报 |
+
+### A.3 竞赛任务步骤定义（32 步）
+
+```
+s00_scene_recognition      — 识别任务卡 1 场景
+s01_parse_taskcard2        — 解析任务卡 2 为 6 条装配指令
+--- 对每个方块（idx 1-6）执行 5 步 ---
+s{idx}_detect_{color}      — 视觉检测方块（camera_front, target_class={color}_cube）
+s{idx}_estimate_pose_{color} — 位姿估计（method=planar, workplane=table_plane）
+s{idx}_pick_{color}        — 吸取方块（object_id={color}_cube_1）
+s{idx}_place_{color}       — 放入托盘（target_slot={tray_color}_tray_slot_1）
+s{idx}_verify_{color}      — 验证放置（expected_gripper=open）
+```
+
+默认任务卡 2 映射：红→黄、绿→红、橙→蓝、蓝→紫、黄→橙、紫→绿
+
+### A.4 执行状态机
+
+```
+receive_task → [循环]:
+  _refresh_blocked_steps     — 刷新被阻塞步骤
+  _try_interrupt_before_planning — 取消/抢占检查
+  _select_next_step          — DAG 依赖解析，选择下一步
+  plan_one_tool              — CapabilityRouter 验证
+  execute_tool               — 执行（含重试循环）
+  judge_step                 — 成功/失败路由
+  recover_or_fallback        — 中止/跳过/回退
+  complete_step              — 输出步骤报告
+→ finalize_task → report
+```
+
+**步骤状态转换**：
+
+```
+PENDING → PLANNED → RUNNING → SUCCESS
+                            → FAILED → ABORTED（中止任务）
+                                     → SKIPPED（跳过继续）
+                                     → fallback（跳转回退）
+PENDING → BLOCKED（依赖失败）
+PENDING → CANCELLED（中断）
+```
+
+**最终任务状态**：`TASK_DONE` | `PARTIAL_DONE` | `ABORTED` | `CANCELLED` | `PREEMPTED`
+
+### A.5 证据文件输出
+
+每次任务执行完成后，输出以下证据文件：
+
+| 文件 | 格式 | 内容 |
+|------|------|------|
+| `task.json` | JSON | 完整任务定义（步骤、依赖、参数） |
+| `events.jsonl` | JSONL | 每步操作的时间戳事件日志 |
+| `report.json` | JSON | 最终状态摘要（final_status、error_code、completed_steps 等） |
+
+### A.6 与本项目的关键差异
+
+| 对比项 | 本项目（PC Agent） | aubo_dev（EAI_BOX 参考） |
+|--------|-------------------|--------------------------|
+| 运行平台 | Windows PC | Linux EAI_BOX (aarch64) |
+| 机器人通信 | Lua TCP 字符串指令 | AUBO SDK (pyaubo_sdk) RPC |
+| 视觉通信 | 字符串分支命令（B_RED 等） | 整数命令码 + `#flag;x;y;rz` 响应 |
+| 语音服务 | HTTP/WS 客户端调用 ARM | 本地直接调用（同一台机器） |
+| 大模型 | OpenAI 兼容协议（百炼等） | DashScope API（Qwen 系列） |
+| 任务编排 | 状态机驱动（简化） | DAG 执行器 + CapabilityRouter |
+| GUI | Web GUI (FastAPI) | PySide6 Qt GUI + 本地 FastAPI |
+| 证据系统 | JSONL 日志 | task.json + events.jsonl + report.json |
+
+### A.7 现场联调注意事项
+
+1. **EAI_BOX 语音服务必须先启动**：点击桌面"ARM语音服务"图标，确认终端显示 `listening on http://0.0.0.0:8765`
+2. **网络连通性检查**：PC 上执行 `ping <arm-ip>` 和 `curl http://<arm-ip>:8765/health`
+3. **防火墙**：确保 EAI_BOX 防火墙放行 `8765/tcp`
+4. **代理绕过**：PC 端 HTTP 客户端已内置禁用代理，但手工 `curl` 测试时需加 `--noproxy '*'`
+5. **唤醒词确认**：现场需确认 EAI_BOX 上的唤醒词模型已更新为"小具同学"（而非旧版"小e同学"）
+6. **VM 方案配置**：VisionMaster 的通信管理模块需配置为 TCP Server，分支命令格式需与 PC Agent 发送的指令一致
+7. **机器人 Lua 脚本**：需确认官方 Lua 脚本已加载到机器人控制器，TCP Server 端口已监听
+
+---
+
+> **文档版本**：v1.1  
+> **最后更新**：2026-07-21  
 > **作者**：lscatfish  
-> **项目仓库**：`D:\code\Embodied-Intelligence`
+> **项目仓库**：`D:\code\Embodied-Intelligence`  
+> **v1.1 更新说明**：补充 EAI_BOX 硬件架构详情（BST C1200 多域异构 SoC）、语音处理管线内部实现（Azure Keyword + Silero VAD + Qwen3-ASR + Piper TTS）、完整 ASR/TTS 请求字段、机器人通信方式对比（Lua TCP vs AUBO SDK）、VM TCP 线路协议参考、aubo_dev 参考实现架构附录
