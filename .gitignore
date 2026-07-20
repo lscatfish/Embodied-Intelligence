@@ -236,3 +236,8 @@ __marimo__/
 
 # Data
 data/
+aubo_dev/
+.qoder/
+.claude/
+.opencode/
+.agents/
