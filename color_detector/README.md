@@ -26,12 +26,12 @@ color_detector/
 ├── run_color_detection.py    # 批量处理入口
 ├── select_best_worst.py      # 结果筛选脚本：按曝光组选最好/最差
 ├── dataset/                   # 放置待处理照片
-│   ├── 100k_70.jpg
+│   ├── 100k_81.jpg
 │   ├── 120k_1.jpg
 │   └── ...
 ├── results/                  # 输出目录
-│   ├── 100k_70_colors.json
-│   ├── 100k_70_result.jpg
+│   ├── 100k_81_colors.json
+│   ├── 100k_81_result.jpg
 │   ├── summary.json
 │   └── selected/             # 每个曝光组的最好/最差结果
 │       └── selection_report.json
@@ -128,3 +128,4 @@ python select_best_worst.py
 - 可视化标签为英文，因为 `cv2.putText` 不支持中文字符渲染。
 
 ---
+
