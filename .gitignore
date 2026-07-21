@@ -203,11 +203,6 @@ cython_debug/
 # Temporary file for partial code execution
 tempCodeRunnerFile.py
 
-# Local editor/assistant settings and extracted reference files
-.claude/
-.vscode/
-tmp/
-
 # Ruff stuff:
 .ruff_cache/
 

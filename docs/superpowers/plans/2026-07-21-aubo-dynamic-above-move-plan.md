@@ -27,7 +27,7 @@
 - Consumes: `V_D_posX`、`V_D_posY`、`V_D_posZ`、`V_B_ready`。
 - Produces: 安全拒绝日志或一次低速`move_joint`；处理后写`V_B_ready=false`。
 
-- [x] **Step 1: 创建完整脚本**
+- [ ] **Step 1: 创建完整脚本**
 
 ```lua
 X_MIN = -0.80
@@ -41,7 +41,7 @@ ABOVE_Z_MAX = 0.65
 MAX_STEP_DISTANCE = 0.30
 
 print("MOVE_WAITING_XYZ")
-while (not (get_global_variable("V_B_ready"))) do
+while (not get_global_variable("V_B_ready")) do
     sleep(0.01)
 end
 
@@ -92,7 +92,7 @@ set_global_variable("V_B_ready", false)
 print("MOVE_INPUT_CONSUMED")
 ```
 
-- [x] **Step 2: 静态检查脚本**
+- [ ] **Step 2: 静态检查脚本**
 
 确认脚本不包含`move_line`、数字输出、吸盘IO、循环运动或SDK调用；唯一运动调用为`move_joint(target_joint, true)`。
 
@@ -105,15 +105,15 @@ print("MOVE_INPUT_CONSUMED")
 - Consumes: Task 1的`move_above`脚本文件。
 - Produces: 主程序运行`move_above`，Thread继续运行`tcp_server`。
 
-- [x] **Step 1: 在PE中新建并保存move_above脚本**
+- [ ] **Step 1: 在PE中新建并保存move_above脚本**
 
 复制`aubo_pe/move_above.aubo`全部内容到PE脚本编辑器并保存为`move_above`。
 
-- [x] **Step 2: 替换主程序脚本节点**
+- [ ] **Step 2: 替换主程序脚本节点**
 
 把主程序中的`read_xyz`节点改为`move_above`；Thread内部仍为`tcp_server`。
 
-- [x] **Step 3: 检查最终结构**
+- [ ] **Step 3: 检查最终结构**
 
 ```text
 TCP_Test
@@ -133,11 +133,11 @@ TCP_Test
 - Consumes: PE TCP服务。
 - Produces: 越界拒绝、过远拒绝和合法运动三类验证结果。
 
-- [x] **Step 1: 验证明显越界坐标**
+- [ ] **Step 1: 验证明显越界坐标**
 
 发送`2.0,0.0,0.2`。预期日志包含`MOVE_REJECTED_WORKSPACE`，机械臂不运动。
 
-- [x] **Step 2: 验证单步距离限制**
+- [ ] **Step 2: 验证单步距离限制**
 
 发送绝对边界内但距离当前TCP超过0.30m的点。预期日志包含`MOVE_REJECTED_STEP_DISTANCE`，机械臂不运动。
 
