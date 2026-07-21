@@ -216,3 +216,28 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+赛事文件/
+
+# UV lock file (keep for reproducibility)
+# uv.lock
+
+# Environment
+.env
+.venv/
+
+# Ruff cache
+.ruff_cache/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Data
+data/
+aubo_dev/
+.qoder/
+.claude/
+.opencode/
+.agents/

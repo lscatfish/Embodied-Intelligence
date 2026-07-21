@@ -1,0 +1,53 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "embodied-agent"
+version = "0.1.0"
+description = "Embodied Intelligence Agent for Innovation Competition - AUBO robot control via TCP, VisionMaster integration, and AI-powered decision making"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "click>=8.4.2",
+    "fastapi>=0.139.2",
+    "loguru>=0.7.3",
+    "numpy>=2.5.1",
+    "openai>=2.46.0",
+    "pydantic>=2.13.4",
+    "pyinstaller>=6.21.0",
+    "python-socketio>=5.16.3",
+    "uvicorn[standard]>=0.51.0",
+    "watchdog>=6.0.0",
+    "websockets>=16.1.1",
+]
+
+[project.scripts]
+embodied-agent = "embodied_agent:cli"
+
+[project.optional-dependencies]
+dev = [
+    "mypy>=2.3.0",
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.4.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.15.22",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/embodied_agent"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[[tool.uv.index]]
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+default = true
