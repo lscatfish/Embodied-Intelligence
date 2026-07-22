@@ -315,23 +315,14 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "click" },
-    { name = "fastapi" },
-    { name = "httpx" },
     { name = "loguru" },
     { name = "numpy" },
-    { name = "onnxruntime" },
     { name = "openai" },
-    { name = "piper-tts" },
-    { name = "pvporcupine" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyinstaller" },
     { name = "python-socketio" },
-    { name = "sherpa-onnx" },
-    { name = "sounddevice" },
-    { name = "uvicorn", extra = ["standard"] },
     { name = "watchdog" },
-    { name = "websockets" },
 ]
 
 [package.optional-dependencies]
@@ -342,19 +333,50 @@ dev = [
     { name = "pytest-cov" },
     { name = "ruff" },
 ]
+speech = [
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "onnxruntime" },
+    { name = "piper-tts" },
+    { name = "pvporcupine" },
+    { name = "sherpa-onnx" },
+    { name = "sounddevice" },
+    { name = "uvicorn", extra = ["standard"] },
+    { name = "websockets" },
+]
+speech-bridge = [
+    { name = "sounddevice" },
+    { name = "websockets" },
+]
+speech-pc = [
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "onnxruntime" },
+    { name = "piper-tts" },
+    { name = "pvporcupine" },
+    { name = "sherpa-onnx" },
+    { name = "sounddevice" },
+    { name = "uvicorn", extra = ["standard"] },
+    { name = "websockets" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "click", specifier = ">=8.4.2" },
-    { name = "fastapi", specifier = ">=0.139.2" },
-    { name = "httpx", specifier = ">=0.27.0" },
+    { name = "fastapi", marker = "extra == 'speech'", specifier = ">=0.139.2" },
+    { name = "fastapi", marker = "extra == 'speech-pc'", specifier = ">=0.139.2" },
+    { name = "httpx", marker = "extra == 'speech'", specifier = ">=0.27.0" },
+    { name = "httpx", marker = "extra == 'speech-pc'", specifier = ">=0.27.0" },
     { name = "loguru", specifier = ">=0.7.3" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=2.3.0" },
     { name = "numpy", specifier = ">=2.5.1" },
-    { name = "onnxruntime", specifier = ">=1.18.0" },
+    { name = "onnxruntime", marker = "extra == 'speech'", specifier = ">=1.18.0" },
+    { name = "onnxruntime", marker = "extra == 'speech-pc'", specifier = ">=1.18.0" },
     { name = "openai", specifier = ">=2.46.0" },
-    { name = "piper-tts", specifier = ">=1.2.0" },
-    { name = "pvporcupine", specifier = ">=3.0.0" },
+    { name = "piper-tts", marker = "extra == 'speech'", specifier = ">=1.2.0" },
+    { name = "piper-tts", marker = "extra == 'speech-pc'", specifier = ">=1.2.0" },
+    { name = "pvporcupine", marker = "extra == 'speech'", specifier = ">=3.0.0" },
+    { name = "pvporcupine", marker = "extra == 'speech-pc'", specifier = ">=3.0.0" },
     { name = "pydantic", specifier = ">=2.13.4" },
     { name = "pydantic-settings", specifier = ">=2.3.0" },
     { name = "pyinstaller", specifier = ">=6.21.0" },
@@ -363,13 +385,19 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=7.1.0" },
     { name = "python-socketio", specifier = ">=5.16.3" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.15.22" },
-    { name = "sherpa-onnx", specifier = ">=1.10.0" },
-    { name = "sounddevice", specifier = ">=0.4.6" },
-    { name = "uvicorn", extras = ["standard"], specifier = ">=0.51.0" },
+    { name = "sherpa-onnx", marker = "extra == 'speech'", specifier = ">=1.10.0" },
+    { name = "sherpa-onnx", marker = "extra == 'speech-pc'", specifier = ">=1.10.0" },
+    { name = "sounddevice", marker = "extra == 'speech'", specifier = ">=0.4.6" },
+    { name = "sounddevice", marker = "extra == 'speech-bridge'", specifier = ">=0.4.6" },
+    { name = "sounddevice", marker = "extra == 'speech-pc'", specifier = ">=0.4.6" },
+    { name = "uvicorn", extras = ["standard"], marker = "extra == 'speech'", specifier = ">=0.51.0" },
+    { name = "uvicorn", extras = ["standard"], marker = "extra == 'speech-pc'", specifier = ">=0.51.0" },
     { name = "watchdog", specifier = ">=6.0.0" },
-    { name = "websockets", specifier = ">=16.1.1" },
+    { name = "websockets", marker = "extra == 'speech'", specifier = ">=16.1.1" },
+    { name = "websockets", marker = "extra == 'speech-bridge'", specifier = ">=16.1.1" },
+    { name = "websockets", marker = "extra == 'speech-pc'", specifier = ">=16.1.1" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["speech-bridge", "speech-pc", "speech", "dev"]
 
 [[package]]
 name = "fastapi"
