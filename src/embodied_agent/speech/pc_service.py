@@ -108,7 +108,11 @@ class SpeechPipeline:
 
         # 1. Azure keyword wake word detection
         if self._wakeup_enabled:
+            _t0 = time.monotonic()
             keyword_index = self.wake.process(pcm)
+            _cost = time.monotonic() - _t0
+            if _cost > 0.2:
+                logger.warning(f"wake.process blocked {_cost:.2f}s")
             if keyword_index >= 0:
                 logger.info("Wake word detected, start listening")
                 await self._emit_wakeup()
@@ -124,7 +128,7 @@ class SpeechPipeline:
             if status == "speech_end":
                 audio = self.session.get_audio()
                 logger.info(f"VAD: speech end, {len(audio) / self.config.sample_rate:.2f}s audio, decoding...")
-                text = self.asr.decode(audio)
+                text = await asyncio.get_running_loop().run_in_executor(None, self.asr.decode, audio)
                 logger.info(f"ASR result: {text!r}")
                 await self.bus.publish(
                     AgentEvent(
