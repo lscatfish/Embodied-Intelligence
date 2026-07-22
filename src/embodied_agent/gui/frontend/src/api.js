@@ -20,4 +20,7 @@ export const api = {
   precheck: () => request('POST', '/precheck'),
   getImages: () => request('GET', '/images'),
   health: () => request('GET', '/health'),
+  eaiBoxTest: (ip, user, password) => request('POST', '/eai_box/test', { ip, user, password }),
+  eaiBoxDeploy: (ip, user, password) => request('POST', '/eai_box/deploy', { ip, user, password }),
+  eaiBoxStart: (ip, user, password) => request('POST', '/eai_box/start', { ip, user, password }),
 }

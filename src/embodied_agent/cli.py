@@ -31,5 +31,73 @@ def run_bridge() -> None:
     run_eai_bridge()
 
 
+@cli.command()
+def serve() -> None:
+    """启动 Agent 主控 + Web GUI（串联所有模块）。"""
+    import asyncio
+    from pathlib import Path
+
+    import socketio
+    import uvicorn
+    from fastapi import FastAPI
+    from fastapi.staticfiles import StaticFiles
+
+    from embodied_agent.agent.orchestrator import AgentOrchestrator
+    from embodied_agent.ai.client import AIClient
+    from embodied_agent.config import AppConfig
+    from embodied_agent.gui.routes import create_router
+    from embodied_agent.gui.server import GuiServer
+    from embodied_agent.robot.client import RobotClient
+    from embodied_agent.speech.client import SpeechClient
+    from embodied_agent.vision.vm_client import VmClient
+
+    config = AppConfig()
+
+    # 初始化各模块
+    vision = VmClient(host=config.vision_host, port=config.vision_port,
+                      timeout=config.vision_timeout, image_dir=config.image_dir)
+    robot = RobotClient(host="0.0.0.0", port=config.robot_port)
+    ai = AIClient(base_url=config.ai_base_url, model=config.ai_model,
+                  max_tokens=config.ai_max_tokens, temperature=config.ai_temperature,
+                  timeout_s=config.ai_timeout_s, api_key=config.ai_api_key)
+    speech_client = SpeechClient(base_url=config.speech_url, assets_dir=config.speech_assets_dir)
+    gui = GuiServer(config)
+
+    orchestrator = AgentOrchestrator(
+        config=config, speech=speech_client, vision=vision,
+        robot=robot, ai=ai, gui=gui, logger=gui.logger,
+    )
+    gui.set_orchestrator(orchestrator)
+
+    # 构建 FastAPI + Socket.IO ASGI 应用
+    app = FastAPI(title="Embodied Agent GUI")
+    app.include_router(create_router(gui, config))
+
+    # 静态前端（构建后的 dist/）
+    frontend_dist = Path(__file__).parent / "gui" / "frontend" / "dist"
+    if frontend_dist.exists():
+        app.mount("/", StaticFiles(directory=str(frontend_dist), html=True), name="frontend")
+
+    gui._register_events()
+    asgi_app = socketio.ASGIApp(gui.sio, other_asgi_app=app)
+
+    async def main() -> None:
+        # 连接语音服务
+        await speech_client.connect()
+        gui.logger.log("agent", "start", "Agent 主控启动")
+
+        # 启动 Agent 事件循环（后台任务）
+        agent_task = asyncio.create_task(orchestrator.run())
+
+        # 启动 Web 服务
+        server_config = uvicorn.Config(asgi_app, host=config.web_host, port=config.web_port, log_level="info")
+        server = uvicorn.Server(server_config)
+        await server.serve()
+
+        agent_task.cancel()
+
+    asyncio.run(main())
+
+
 if __name__ == "__main__":
     cli()

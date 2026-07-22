@@ -15,6 +15,7 @@
     <WaypointPanel :waypoints="waypoints" @capture="onCapture" @goto="onGoto" @create="onCreateWp" />
     <ConfigPanel :groups="configGroups" @save="onSaveConfig" />
     <PrecheckPanel :items="precheckItems" @run="onPrecheck" />
+    <EaiBoxPanel />
   </div>
 </template>
 
@@ -29,10 +30,11 @@ import ImagePreview from './components/ImagePreview.vue'
 import WaypointPanel from './components/WaypointPanel.vue'
 import ConfigPanel from './components/ConfigPanel.vue'
 import PrecheckPanel from './components/PrecheckPanel.vue'
+import EaiBoxPanel from './components/EaiBoxPanel.vue'
 
 export default {
   name: 'App',
-  components: { StatusBar, TaskProgress, LogPanel, TextCommand, ImagePreview, WaypointPanel, ConfigPanel, PrecheckPanel },
+  components: { StatusBar, TaskProgress, LogPanel, TextCommand, ImagePreview, WaypointPanel, ConfigPanel, PrecheckPanel, EaiBoxPanel },
   data() {
     return {
       connected: false,
