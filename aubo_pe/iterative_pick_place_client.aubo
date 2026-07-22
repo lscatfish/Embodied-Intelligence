@@ -1,0 +1,259 @@
+-- Iterative vision-guided pick and place client for AUBO PE V4.x.
+-- Start only after moving the robot to a validated photo pose.
+
+SERVER_IP = "192.168.247.1"
+SERVER_PORT = 8888
+SERVER_PORT_TEXT = tostring(SERVER_PORT)
+TASK_COUNT = 6
+MAX_FRAME_LENGTH = 512
+
+RUN_MODE = "FULL"
+DESCEND_DISTANCE = 0.05
+
+receive_buffer = ""
+
+
+function string.split(text, delimiter)
+    local result = {}
+
+    if (text == nil or text == "") then
+        return result
+    end
+
+    for item in (text .. delimiter):gmatch("(.-)" .. delimiter) do
+        table.insert(result, item)
+    end
+
+    return result
+end
+
+
+function send_message(payload)
+    tcp.client.send_str_data(
+        SERVER_IP,
+        SERVER_PORT_TEXT,
+        payload .. "\n"
+    )
+end
+
+
+function send_error(task_id, reason)
+    send_message("ERROR," .. tostring(task_id) .. "," .. reason)
+end
+
+
+function receive_message()
+    while (true) do
+        local line_end = string.find(receive_buffer, "\n", 1, true)
+
+        if (line_end ~= nil) then
+            local frame = string.sub(receive_buffer, 1, line_end - 1)
+            receive_buffer = string.sub(receive_buffer, line_end + 1)
+
+            if (string.sub(frame, -1) == "\r") then
+                frame = string.sub(frame, 1, -2)
+            end
+
+            if (#frame > MAX_FRAME_LENGTH) then
+                return nil, "FORMAT"
+            end
+
+            return frame, nil
+        end
+
+        if (
+            #receive_buffer > MAX_FRAME_LENGTH and
+            not (
+                #receive_buffer == MAX_FRAME_LENGTH + 1 and
+                string.sub(receive_buffer, -1) == "\r"
+            )
+        ) then
+            receive_buffer = ""
+            return nil, "FORMAT"
+        end
+
+        local chunk = tcp.client.recv_str_data(SERVER_IP, SERVER_PORT_TEXT)
+
+        if (chunk == nil) then
+            receive_buffer = ""
+            return nil, "FORMAT"
+        elseif (chunk == "") then
+            sleep(0.01)
+        else
+            receive_buffer = receive_buffer .. chunk
+        end
+    end
+end
+
+
+function is_finite_number(value)
+    return (
+        value ~= nil and
+        value == value and
+        value ~= math.huge and
+        value ~= -math.huge
+    )
+end
+
+
+function send_task_done(task_id)
+    send_message("DONE," .. tostring(task_id))
+end
+
+
+if (
+    RUN_MODE ~= "COMMUNICATION_ONLY" and
+    RUN_MODE ~= "ABOVE_ONLY" and
+    RUN_MODE ~= "FULL"
+) then
+    error("RUN_MODE must be COMMUNICATION_ONLY, ABOVE_ONLY, or FULL")
+end
+
+-- Capture the verified startup photo pose exactly once.
+startup_waypoint = get_current_waypoint()
+photo_joint = {
+    startup_waypoint.joint.j1,
+    startup_waypoint.joint.j2,
+    startup_waypoint.joint.j3,
+    startup_waypoint.joint.j4,
+    startup_waypoint.joint.j5,
+    startup_waypoint.joint.j6
+}
+startup_quaternion = {
+    startup_waypoint.ori.w,
+    startup_waypoint.ori.x,
+    startup_waypoint.ori.y,
+    startup_waypoint.ori.z
+}
+safe_z = startup_waypoint.pos.z
+startup_rpy = quaternion2rpy(startup_quaternion)
+base_rx = startup_rpy[1]
+base_ry = startup_rpy[2]
+work_z = safe_z - DESCEND_DISTANCE
+
+init_global_move_profile()
+set_joint_maxvelc({
+    0.20, 0.20, 0.20,
+    0.20, 0.20, 0.20
+})
+set_joint_maxacc({
+    0.30, 0.30, 0.30,
+    0.30, 0.30, 0.30
+})
+set_end_maxvelc(0.10)
+set_end_maxacc(0.20)
+
+tcp.client.connect(SERVER_IP, SERVER_PORT)
+
+task_id = 1
+
+while (task_id <= TASK_COUNT) do
+    send_message("CAPTURE," .. tostring(task_id))
+
+    received, receive_error = receive_message()
+
+    if (receive_error ~= nil) then
+        send_error(task_id, "FORMAT")
+    else
+        fields = string.split(received, ",")
+
+        if (#fields ~= 8 or fields[1] ~= "TASK") then
+            send_error(task_id, "FORMAT")
+        else
+            received_task_id = tonumber(fields[2])
+
+            if (received_task_id == nil or received_task_id ~= task_id) then
+                send_error(task_id, "TASK_ID")
+            else
+                pick_x = tonumber(fields[3])
+                pick_y = tonumber(fields[4])
+                pick_rz = tonumber(fields[5])
+                place_x = tonumber(fields[6])
+                place_y = tonumber(fields[7])
+                place_rz = tonumber(fields[8])
+
+                if (
+                    not is_finite_number(pick_x) or
+                    not is_finite_number(pick_y) or
+                    not is_finite_number(pick_rz) or
+                    not is_finite_number(place_x) or
+                    not is_finite_number(place_y) or
+                    not is_finite_number(place_rz)
+                ) then
+                    send_error(task_id, "NUMBER")
+                else
+                    if (RUN_MODE == "COMMUNICATION_ONLY") then
+                        send_task_done(task_id)
+                        task_id = task_id + 1
+                    else
+                        pick_orientation = rpy2quaternion({
+                            base_rx, base_ry, pick_rz
+                        })
+                        place_orientation = rpy2quaternion({
+                            base_rx, base_ry, place_rz
+                        })
+
+                        pick_above_joint = get_target_pose(
+                            {pick_x, pick_y, safe_z},
+                            pick_orientation,
+                            false
+                        )
+                        place_above_joint = get_target_pose(
+                            {place_x, place_y, safe_z},
+                            place_orientation,
+                            false
+                        )
+
+                        pick_down_joint = true
+                        place_down_joint = true
+
+                        if (RUN_MODE == "FULL") then
+                            pick_down_joint = get_target_pose(
+                                {pick_x, pick_y, work_z},
+                                pick_orientation,
+                                false
+                            )
+                            place_down_joint = get_target_pose(
+                                {place_x, place_y, work_z},
+                                place_orientation,
+                                false
+                            )
+                        end
+
+                        if (
+                            pick_above_joint == false or
+                            pick_down_joint == false
+                        ) then
+                            send_error(task_id, "IK_PICK")
+                        elseif (
+                            place_above_joint == false or
+                            place_down_joint == false
+                        ) then
+                            send_error(task_id, "IK_PLACE")
+                        else
+                            if (RUN_MODE == "ABOVE_ONLY") then
+                                move_joint(pick_above_joint, true)
+                                move_joint(place_above_joint, true)
+                                move_joint(photo_joint, true)
+                            else
+                                move_joint(pick_above_joint, true)
+                                move_line(pick_down_joint, true)
+                                move_line(pick_above_joint, true)
+                                move_joint(place_above_joint, true)
+                                move_line(place_down_joint, true)
+                                move_line(place_above_joint, true)
+                                move_joint(photo_joint, true)
+                            end
+
+                            send_task_done(task_id)
+                            task_id = task_id + 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+send_message("ALL_DONE")
+tcp.client.disconnect(SERVER_IP, SERVER_PORT)
