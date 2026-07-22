@@ -2,10 +2,72 @@
 
 from __future__ import annotations
 
+import ctypes
+import os
 from pathlib import Path
 import wave
 
 import numpy as np
+
+
+def _register_cuda_dll_dirs() -> None:
+    """Register CUDA Toolkit / cuDNN bin dirs for ORT's CUDA provider.
+
+    onnxruntime-gpu loads ``onnxruntime_providers_cuda.dll`` lazily, and its
+    dependencies (cudart/cublas/cudnn) are resolved via the DLL search path.
+    CUDA Toolkit and cuDNN are separate installs that are usually not on
+    PATH, so probe the standard NVIDIA layout plus CUDA_PATH/CUDNN_PATH.
+    """
+    if os.name != "nt":
+        return
+    candidates: list[Path] = []
+    for env in ("CUDA_PATH", "CUDNN_PATH"):
+        base = os.environ.get(env)
+        if base:
+            candidates.append(Path(base) / "bin")
+    prog = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+    candidates.extend(sorted((prog / "NVIDIA GPU Computing Toolkit" / "CUDA").glob("v*/bin")))
+    candidates.extend(sorted((prog / "NVIDIA" / "CUDNN").glob("v*/bin/*/x64")))
+    for directory in candidates:
+        if directory.is_dir():
+            try:
+                os.add_dll_directory(str(directory))
+            except OSError:
+                pass
+
+
+def _preload_onnxruntime() -> None:
+    """Preload the onnxruntime.dll shipped with the onnxruntime package.
+
+    Windows 11 ships a Windows ML ``onnxruntime.dll`` (ORT 1.17.x) in
+    ``C:\\Windows\\System32``. sherpa-onnx 1.13 is compiled against newer
+    ORT headers, and its ``_sherpa_onnx.pyd`` sits in a directory without its
+    own onnxruntime.dll, so the Windows loader resolves the dependency to
+    System32 and the API version negotiation fails with a segfault:
+
+        The requested API version [27] is not available, only API versions
+        [1, 17] are supported in this build. Current ORT Version is: 1.17.1
+
+    Loading the venv's onnxruntime.dll into the process first makes the
+    loader reuse the already-loaded module instead. No-op when the file does
+    not exist (Linux/macOS rely on their own resolution).
+    """
+    _register_cuda_dll_dirs()
+    try:
+        import onnxruntime
+    except Exception:
+        return
+    capi = Path(onnxruntime.__file__).resolve().parent / "capi"
+    for name in ("onnxruntime.dll", "onnxruntime_providers_shared.dll"):
+        dll = capi / name
+        if dll.exists():
+            try:
+                ctypes.WinDLL(str(dll))
+            except OSError:
+                pass
+
+
+_preload_onnxruntime()
 
 try:
     import sherpa_onnx
