@@ -103,6 +103,7 @@ class SpeechPipeline:
         if self._wakeup_enabled:
             keyword_index = self.wake.process(pcm)
             if keyword_index >= 0:
+                logger.info("Wake word detected, start listening")
                 await self._emit_wakeup()
                 self._wakeup_enabled = False
                 self.session.reset()
@@ -110,9 +111,13 @@ class SpeechPipeline:
         # 2. VAD / streaming ASR buffer (only after wake word)
         if not self._wakeup_enabled:
             status = self.session.push_chunk(pcm.astype(np.float32) / 32768.0)
-            if status == "speech_end":
+            if status == "speech_start":
+                logger.info("VAD: speech start")
+            elif status == "speech_end":
                 audio = self.session.get_audio()
+                logger.info(f"VAD: speech end, {len(audio) / self.config.sample_rate:.2f}s audio, decoding...")
                 text = self.asr.decode(audio)
+                logger.info(f"ASR result: {text!r}")
                 await self.bus.publish(
                     AgentEvent(
                         event="asr.final",

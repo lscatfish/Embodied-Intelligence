@@ -7,6 +7,7 @@ import threading
 from typing import Any
 
 import numpy as np
+from loguru import logger
 
 from embodied_agent.speech.engines.base import WakeWordEngine
 
@@ -55,14 +56,17 @@ class AzureKeywordWakeWord(WakeWordEngine):
             self._recognizer.recognized.connect(self._on_recognized)
             self._recognizer.canceled.connect(self._on_canceled)
             self._recognizer.recognize_once_async(self._model)
+            logger.debug("Azure keyword recognition cycle started")
 
     def _on_recognized(self, evt: Any) -> None:
         result = getattr(evt, "result", None)
         if result is not None and result.reason == self._speechsdk.ResultReason.RecognizedKeyword:
+            logger.info("Azure keyword recognized")
             self._detected_event.set()
         self._done_event.set()
 
     def _on_canceled(self, evt: Any) -> None:
+        logger.debug(f"Azure keyword recognition canceled: {getattr(evt, 'reason', evt)}")
         self._done_event.set()
 
     def process(self, pcm: np.ndarray) -> int:
