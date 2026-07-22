@@ -312,15 +312,18 @@ def create_app(config: SpeechConfig | None = None) -> FastAPI:
         _pipeline.bridge_ws = ws
         _pipeline._wakeup_enabled = True
         try:
-            async for message in ws:
-                if isinstance(message, bytes):
-                    await _pipeline.on_bridge_pcm(message)
-                else:
+            while True:
+                message = await ws.receive()
+                if message["type"] == "websocket.disconnect":
+                    break
+                if message.get("bytes") is not None:
+                    await _pipeline.on_bridge_pcm(message["bytes"])
+                elif message.get("text") is not None:
                     try:
-                        hello = BridgeHello.model_validate_json(message)
+                        hello = BridgeHello.model_validate_json(message["text"])
                         logger.info(f"Bridge hello: {hello}")
                     except Exception:
-                        logger.warning(f"Unexpected text from bridge: {message!r}")
+                        logger.warning(f"Unexpected text from bridge: {message['text']!r}")
         except WebSocketDisconnect:
             pass
         finally:

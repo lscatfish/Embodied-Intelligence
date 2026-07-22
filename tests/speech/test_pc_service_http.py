@@ -96,3 +96,17 @@ def test_health_not_ready(client_no_models) -> None:
 def test_tts_endpoint_returns_response(client) -> None:
     resp = client.post("/v1/tts", json={"request_id": "t1", "text": "hello"})
     assert resp.status_code in (200, 503)
+
+
+def test_audio_bridge_accepts_pcm_and_hello(client) -> None:
+    """Regression: /v1/audio must use Starlette receive loop (no async-for)."""
+    from unittest.mock import AsyncMock
+
+    from embodied_agent.speech import pc_service
+
+    pc_service._pipeline.on_bridge_pcm = AsyncMock()
+    with client.websocket_connect("/v1/audio") as ws:
+        ws.send_text('{"type": "hello", "device": "eai_box"}')
+        ws.send_bytes(b"\x00" * 3200)
+        ws.send_text("not a hello frame")
+    pc_service._pipeline.on_bridge_pcm.assert_awaited_with(b"\x00" * 3200)
