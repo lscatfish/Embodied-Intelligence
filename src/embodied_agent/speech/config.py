@@ -65,6 +65,10 @@ class SpeechConfig(BaseSettings):
     asr_decoding_method: Literal["greedy_search", "modified_beam_search"] = Field(default="greedy_search")
     asr_num_threads: int = Field(default=2)
     asr_provider: Literal["cpu", "cuda", "tensorrt"] = Field(default="cuda")
+    asr_idle_unload_s: float = Field(
+        default=60.0,
+        description="Unload the ASR engine after this many idle seconds to release GPU memory; 0 disables",
+    )
 
     tts_model_path: Path = Field(
         default=AUBO_MODELS / "tts" / "zh" / "zh_CN-huayan-medium.onnx",

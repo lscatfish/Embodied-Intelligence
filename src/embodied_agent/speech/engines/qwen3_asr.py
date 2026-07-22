@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import gc
 import os
 from pathlib import Path
 import wave
@@ -145,8 +146,18 @@ class Qwen3ASR:
             return False
         return True
 
-    def decode(self, waveform: np.ndarray) -> str:
-        """Decode a mono float32 waveform sampled at 16 kHz.
+    def unload(self) -> None:
+        """Destroy the recognizer and release its GPU memory.
+
+        onnxruntime's CUDA arena never returns memory to the driver while the
+        sessions are alive; tearing the recognizer down is the only in-process
+        way to give the memory back. decode() re-initializes lazily on next
+        use (~4s one-time cost).
+        """
+        self._recognizer = None
+        gc.collect()
+
+    def decode(self, waveform: np.ndarray) -> str:        """Decode a mono float32 waveform sampled at 16 kHz.
 
         Returns the recognized text or an empty string on failure.
         """

@@ -102,6 +102,8 @@ class SpeechPipeline:
         # 固定唤醒应答：加载预合成 WAV（随仓库分发），唤醒时直接发送
         self._wakeup_reply: tuple[np.ndarray, int] | None = None
         self._vad_suppress_until: float = 0.0
+        self._decode_seq: int = 0
+        self._asr_idle_task: asyncio.Task | None = None
         if config.wakeup_reply_path is not None:
             try:
                 with wave.open(str(config.wakeup_reply_path), "rb") as handle:
@@ -147,10 +149,12 @@ class SpeechPipeline:
                 logger.info("VAD: speech start")
             self._last_vad_status = status
             if status == "speech_end":
+                self._decode_seq += 1  # 有新的解码活动，取消挂起的闲置卸载
                 audio = self.session.get_audio()
                 logger.info(f"VAD: speech end, {len(audio) / self.config.sample_rate:.2f}s audio, decoding...")
                 text = await asyncio.get_running_loop().run_in_executor(None, self.asr.decode, audio)
                 logger.info(f"ASR result: {text!r}")
+                self._schedule_asr_unload()
                 await self.bus.publish(
                     AgentEvent(
                         event="asr.final",
@@ -166,6 +170,27 @@ class SpeechPipeline:
                 self.session.reset()
             elif status == "interrupt":
                 await self.cancel_tts("wakeup")
+
+    def _schedule_asr_unload(self) -> None:
+        """Unload the ASR engine after an idle timeout to release GPU memory."""
+        timeout = self.config.asr_idle_unload_s
+        if timeout <= 0:
+            return
+        if self._asr_idle_task is not None:
+            self._asr_idle_task.cancel()
+        seq = self._decode_seq
+
+        async def _do() -> None:
+            try:
+                await asyncio.sleep(timeout)
+                if seq != self._decode_seq:
+                    return  # 期间有新的解码，放弃本次卸载
+                await asyncio.get_running_loop().run_in_executor(None, self.asr.unload)
+                logger.info("ASR engine unloaded after idle, GPU memory released")
+            except asyncio.CancelledError:
+                pass
+
+        self._asr_idle_task = asyncio.create_task(_do())
 
     async def _emit_wakeup(self) -> None:
         await self.bus.publish(
