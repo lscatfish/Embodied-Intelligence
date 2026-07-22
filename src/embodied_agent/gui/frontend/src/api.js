@@ -1,0 +1,23 @@
+const BASE = '/api'
+
+async function request(method, path, body = null) {
+  const opts = { method, headers: { 'Content-Type': 'application/json' } }
+  if (body) opts.body = JSON.stringify(body)
+  const res = await fetch(`${BASE}${path}`, opts)
+  return res.json()
+}
+
+export const api = {
+  getConfig: () => request('GET', '/config'),
+  updateConfig: (data) => request('POST', '/config', { data }),
+  getWaypoints: () => request('GET', '/waypoints'),
+  captureWaypoint: (name, note) => request('POST', '/waypoints/capture', { name, note }),
+  createWaypoint: (name, note) => request('POST', '/waypoints/create', { name, note }),
+  gotoWaypoint: (name) => request('POST', '/waypoints/goto', { name }),
+  deleteWaypoint: (name) => request('DELETE', `/waypoints/${name}`),
+  textCommand: (text) => request('POST', '/text_command', { text }),
+  abortTask: () => request('POST', '/task/abort'),
+  precheck: () => request('POST', '/precheck'),
+  getImages: () => request('GET', '/images'),
+  health: () => request('GET', '/health'),
+}

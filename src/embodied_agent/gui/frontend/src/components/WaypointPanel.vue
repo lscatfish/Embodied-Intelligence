@@ -1,0 +1,61 @@
+<template>
+  <div class="panel">
+    <h3>机器人点位管理</h3>
+    <table>
+      <thead><tr><th>名称</th><th>X</th><th>Y</th><th>Z</th><th>备注</th><th>操作</th></tr></thead>
+      <tbody>
+        <tr v-for="(wp, name) in waypoints" :key="name">
+          <td>{{ name }}</td>
+          <td>{{ wp.x?.toFixed(3) }}</td>
+          <td>{{ wp.y?.toFixed(3) }}</td>
+          <td>{{ wp.z?.toFixed(3) }}</td>
+          <td>{{ wp.note }}</td>
+          <td>
+            <button class="sm" @click="$emit('goto', name)">前往</button>
+            <button class="sm" @click="$emit('capture', name, wp.note)">覆盖</button>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="create-row">
+      <input v-model="newName" placeholder="新点位名称" />
+      <input v-model="newNote" placeholder="备注" />
+      <button @click="create">新建</button>
+      <button @click="captureNew">获取当前位置并保存</button>
+    </div>
+  </div>
+</template>
+
+<script>
+export default {
+  name: 'WaypointPanel',
+  props: { waypoints: { type: Object, default: () => ({}) } },
+  emits: ['capture', 'goto', 'create'],
+  data() { return { newName: '', newNote: '' } },
+  methods: {
+    create() {
+      if (!this.newName.trim()) return
+      this.$emit('create', this.newName.trim(), this.newNote.trim())
+      this.newName = ''; this.newNote = ''
+    },
+    captureNew() {
+      if (!this.newName.trim()) return
+      this.$emit('capture', this.newName.trim(), this.newNote.trim())
+      this.newName = ''; this.newNote = ''
+    },
+  },
+}
+</script>
+
+<style scoped>
+.panel { background: #fff; border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+h3 { font-size: 14px; margin-bottom: 8px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { padding: 4px 8px; border-bottom: 1px solid #eee; text-align: left; }
+th { font-weight: 600; color: #666; }
+button.sm { padding: 2px 8px; font-size: 12px; margin-right: 4px; background: #e5e7eb; border: none; border-radius: 3px; cursor: pointer; }
+button.sm:hover { background: #d1d5db; }
+.create-row { display: flex; gap: 8px; margin-top: 10px; }
+.create-row input { flex: 1; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; }
+.create-row button { padding: 4px 12px; background: #3b82f6; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
+</style>

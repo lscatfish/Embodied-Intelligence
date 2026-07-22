@@ -1,0 +1,148 @@
+"""大模型客户端。通过 OpenAI 协议连接 LM Studio。"""
+
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+
+from openai import OpenAI
+
+from embodied_agent.ai.models import AssemblyResult, AssemblyTask, IntentResult, SceneResult
+from embodied_agent.ai.prompts import (
+    ASSEMBLY_IMAGE_SYSTEM,
+    ASSEMBLY_TEXT_SYSTEM,
+    INTENT_SYSTEM,
+    SCENE_SYSTEM,
+)
+
+
+class AIIncompleteError(RuntimeError):
+    """模型思考未完成，content 为空。"""
+
+
+class AIClient:
+    """大模型客户端。通过 OpenAI 协议连接 LM Studio。"""
+
+    def __init__(self, base_url: str, model: str, max_tokens: int = 5000,
+                 temperature: float = 0.0, timeout_s: float = 120.0,
+                 api_key: str = "not-needed"):
+        self._client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s)
+        self._model = model
+        self._max_tokens = max_tokens
+        self._temperature = temperature
+
+    # ─── 核心方法 ───
+
+    def recognize_intent(self, text: str) -> IntentResult:
+        """语音文本 → 结构化意图。"""
+        content = self._chat([
+            {"role": "system", "content": INTENT_SYSTEM},
+            {"role": "user", "content": f"用户输入: {text}"},
+        ])
+        intent = self._parse_intent(content)
+        return IntentResult(intent=intent, confidence=0.9 if intent != "unknown" else 0.0, raw_text=text)
+
+    def analyze_scene(self, image_path: str) -> SceneResult:
+        """任务卡1：图片 → 场景描述（TTS 播报用）。"""
+        content = self._chat_with_image(SCENE_SYSTEM, image_path, "请描述这张图片中的场景。")
+        if not content:
+            return SceneResult(success=False)
+        desc = content.strip().strip('"').strip("'")
+        if len(desc) > 40:
+            desc = desc[:40]
+        return SceneResult(description=desc, objects=[], success=True)
+
+    def parse_assembly(self, image_path: str) -> AssemblyResult:
+        """任务卡2：图片 → 结构化装配指令。"""
+        content = self._chat_with_image(ASSEMBLY_IMAGE_SYSTEM, image_path, "请解析图片中的装配指令。")
+        return self._parse_assembly_json(content)
+
+    def parse_assembly_text(self, text: str) -> AssemblyResult:
+        """任务卡2 备选：语音/文本 → 结构化装配指令。"""
+        content = self._chat([
+            {"role": "system", "content": ASSEMBLY_TEXT_SYSTEM},
+            {"role": "user", "content": f"用户输入: {text}"},
+        ])
+        return self._parse_assembly_json(content)
+
+    # ─── 底层调用 ───
+
+    def _chat(self, messages: list[dict]) -> str:
+        """发送纯文本请求，返回 content 字段。"""
+        resp = self._client.chat.completions.create(
+            model=self._model,
+            messages=messages,
+            max_tokens=self._max_tokens,
+            temperature=self._temperature,
+        )
+        return self._extract_content(resp)
+
+    def _chat_with_image(self, system: str, image_path: str, user_text: str) -> str:
+        """发送多模态请求（图片+文本），返回 content 字段。"""
+        b64 = self._encode_image(image_path)
+        resp = self._client.chat.completions.create(
+            model=self._model,
+            messages=[
+                {"role": "system", "content": system},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": user_text},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                    ],
+                },
+            ],
+            max_tokens=self._max_tokens,
+            temperature=self._temperature,
+        )
+        return self._extract_content(resp)
+
+    @staticmethod
+    def _extract_content(response) -> str:
+        """从响应中提取有效 content。思考未跑完时 content 为空。"""
+        message = response.choices[0].message
+        content = message.content or ""
+        if not content:
+            raise AIIncompleteError("模型思考未完成，content 为空")
+        return content.strip()
+
+    @staticmethod
+    def _encode_image(path: str) -> str:
+        """读取图片并 base64 编码。"""
+        data = Path(path).read_bytes()
+        return base64.b64encode(data).decode("ascii")
+
+    @staticmethod
+    def _parse_intent(content: str) -> str:
+        """解析意图输出：取最后一个 0/1/2。"""
+        for char in reversed(content.strip()):
+            if char == "0":
+                return "stop"
+            if char == "1":
+                return "task1"
+            if char == "2":
+                return "task2"
+        return "unknown"
+
+    @staticmethod
+    def _parse_assembly_json(content: str) -> AssemblyResult:
+        """解析装配指令 JSON。"""
+        content = content.strip()
+        start = content.find("{")
+        end = content.rfind("}") + 1
+        if start < 0 or end <= start:
+            return AssemblyResult(success=False, error="无有效 JSON")
+        try:
+            data = json.loads(content[start:end])
+        except json.JSONDecodeError as exc:
+            return AssemblyResult(success=False, error=f"JSON 解析失败: {exc}")
+        if data.get("error"):
+            return AssemblyResult(success=False, error=data["error"])
+        tasks = [
+            AssemblyTask(seq=t.get("seq", i + 1), block_color=t.get("block_color", ""), target_color=t.get("target_color", ""))
+            for i, t in enumerate(data.get("tasks", []))
+        ]
+        valid_colors = {"红", "橙", "黄", "绿", "蓝", "紫"}
+        tasks = [t for t in tasks if t.block_color in valid_colors and t.target_color in valid_colors and t.block_color != t.target_color]
+        return AssemblyResult(tasks=tasks, total=len(tasks), success=len(tasks) > 0)

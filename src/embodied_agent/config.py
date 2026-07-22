@@ -1,0 +1,125 @@
+"""统一配置层。所有 IP/端口/偏移量/阈值集中管理，从 .env 加载。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from pydantic_settings import BaseSettings
+
+
+class AppConfig(BaseSettings):
+    """统一配置。所有字段可在 GUI 中调整并持久化到 .env。"""
+
+    model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
+
+    # ─── 网络配置 ───
+    robot_host: str = "192.168.1.152"
+    robot_port: int = 8888
+    vision_host: str = "192.168.1.151"
+    vision_port: int = 8000
+    speech_url: str = "http://192.168.1.153:8765"
+    ai_base_url: str = "http://198.18.0.1:1234/v1"
+    web_host: str = "0.0.0.0"
+    web_port: int = 8080
+
+    # ─── AI 大模型 ───
+    ai_model: str = "unsloth/qwen3.5-2b"
+    ai_api_key: str = "not-needed"
+    ai_max_tokens: int = 5000
+    ai_temperature: float = 0.0
+    ai_timeout_s: float = 120.0
+
+    # ─── 坐标解算 ───
+    camera_to_suction_dx: float = 0.0
+    camera_to_suction_dy: float = 0.0
+    compensation_dx: float = 0.0
+    compensation_dy: float = 0.0
+    work_z: float = 0.10
+    capture_positions: int = 3
+
+    # ─── 运动参数 ───
+    safe_height: float = 0.15
+    descend_distance: float = 0.05
+    robot_speed_default: float = 0.10
+    robot_speed_precise: float = 0.05
+
+    # ─── 视觉参数 ───
+    vision_timeout: float = 5.0
+    image_dir: str = "./data/images"
+
+    # ─── 语音参数 ───
+    speech_assets_dir: str = "./assets/speech"
+
+    # ─── 任务参数 ───
+    task_timeout_s: float = 300
+
+    # ─── 日志 ───
+    log_level: str = "INFO"
+    log_dir: str = "./data/logs"
+
+    # ─── 点位文件 ───
+    waypoint_file: str = "./data/waypoints.json"
+
+    def save(self, path: str | Path = ".env") -> None:
+        """将当前配置写回 .env 文件（持久化）。"""
+        lines: list[str] = []
+        for key, value in self.model_dump().items():
+            lines.append(f"{key.upper()}={value}")
+        Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def update(self, data: dict) -> None:
+        """GUI 调用：批量更新字段，立即生效。"""
+        for key, value in data.items():
+            if hasattr(self, key):
+                field_type = type(getattr(self, key))
+                setattr(self, key, field_type(value))
+
+    def to_groups(self) -> dict[str, dict]:
+        """按分组返回配置（供 GUI 渲染）。"""
+        return {
+            "网络": {
+                "robot_host": self.robot_host,
+                "robot_port": self.robot_port,
+                "vision_host": self.vision_host,
+                "vision_port": self.vision_port,
+                "speech_url": self.speech_url,
+                "ai_base_url": self.ai_base_url,
+                "web_port": self.web_port,
+            },
+            "AI 大模型": {
+                "ai_model": self.ai_model,
+                "ai_base_url": self.ai_base_url,
+                "ai_max_tokens": self.ai_max_tokens,
+                "ai_temperature": self.ai_temperature,
+                "ai_timeout_s": self.ai_timeout_s,
+            },
+            "坐标解算": {
+                "camera_to_suction_dx": self.camera_to_suction_dx,
+                "camera_to_suction_dy": self.camera_to_suction_dy,
+                "compensation_dx": self.compensation_dx,
+                "compensation_dy": self.compensation_dy,
+                "work_z": self.work_z,
+                "capture_positions": self.capture_positions,
+            },
+            "运动参数": {
+                "safe_height": self.safe_height,
+                "descend_distance": self.descend_distance,
+                "robot_speed_default": self.robot_speed_default,
+                "robot_speed_precise": self.robot_speed_precise,
+            },
+            "视觉": {
+                "vision_timeout": self.vision_timeout,
+                "image_dir": self.image_dir,
+            },
+            "语音": {
+                "speech_url": self.speech_url,
+                "speech_assets_dir": self.speech_assets_dir,
+            },
+            "任务": {
+                "task_timeout_s": self.task_timeout_s,
+            },
+            "日志": {
+                "log_level": self.log_level,
+                "log_dir": self.log_dir,
+            },
+        }
