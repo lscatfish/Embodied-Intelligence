@@ -157,7 +157,8 @@ class Qwen3ASR:
         self._recognizer = None
         gc.collect()
 
-    def decode(self, waveform: np.ndarray) -> str:        """Decode a mono float32 waveform sampled at 16 kHz.
+    def decode(self, waveform: np.ndarray) -> str:
+        """Decode a mono float32 waveform sampled at 16 kHz.
 
         Returns the recognized text or an empty string on failure.
         """
