@@ -13,8 +13,8 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 
 from embodied_agent.speech.config import SpeechConfig
+from embodied_agent.speech.engines.base import create_wake_word_engine
 from embodied_agent.speech.engines.piper_tts import PiperTTS
-from embodied_agent.speech.engines.porcupine_wakeup import PorcupineWakeWord
 from embodied_agent.speech.engines.qwen3_asr import Qwen3ASR
 from embodied_agent.speech.protocol import (
     AgentEvent,
@@ -67,20 +67,17 @@ class SpeechPipeline:
     def __init__(self, config: SpeechConfig, bus: AgentEventBus) -> None:
         self.config = config
         self.bus = bus
-        self.wake = PorcupineWakeWord(
-            keyword_path=config.porcupine_keyword_path,
-            access_key=config.porcupine_access_key,
-            model_path=config.porcupine_model_path,
-            sensitivity=config.porcupine_sensitivity,
+        self.wake = create_wake_word_engine(
+            engine=config.wakeup_engine,
+            keyword_model_path=config.keyword_model_path,
         )
         self.asr = Qwen3ASR(
             model_dir=config.asr_model_dir,
-            sample_rate=config.sample_rate,
-            feature_dim=config.asr_feature_dim,
-            decoding_method=config.asr_decoding_method,
             num_threads=config.asr_num_threads,
             provider=config.asr_provider,
         )
+        if not self.asr.init_asr_engine():
+            raise RuntimeError("failed to initialize Qwen3ASR engine")
         self.tts = PiperTTS(
             model_path=config.tts_model_path,
             config_path=config.tts_config_path,
@@ -98,24 +95,17 @@ class SpeechPipeline:
         self.bridge_ws: WebSocket | None = None
         self._current_tts_cancel: asyncio.Event | None = None
         self._wakeup_enabled = True
-        self._wake_buffer = np.array([], dtype=np.int16)
 
     async def on_bridge_pcm(self, pcm_bytes: bytes) -> None:
         pcm = np.frombuffer(pcm_bytes, dtype=np.int16)
 
-        # 1. Wake word detection (stateless per Porcupine frame)
+        # 1. Azure keyword wake word detection
         if self._wakeup_enabled:
-            self._wake_buffer = np.concatenate([self._wake_buffer, pcm])
-            frame_len = self.wake.frame_length
-            while len(self._wake_buffer) >= frame_len:
-                frame = self._wake_buffer[:frame_len]
-                self._wake_buffer = self._wake_buffer[frame_len:]
-                keyword_index = self.wake.process(frame)
-                if keyword_index >= 0:
-                    await self._emit_wakeup()
-                    self._wakeup_enabled = False
-                    self.session.reset()
-                    break
+            keyword_index = self.wake.process(pcm)
+            if keyword_index >= 0:
+                await self._emit_wakeup()
+                self._wakeup_enabled = False
+                self.session.reset()
 
         # 2. VAD / streaming ASR buffer (only after wake word)
         if not self._wakeup_enabled:
@@ -144,7 +134,7 @@ class SpeechPipeline:
             AgentEvent(
                 event="wakeup.detected",
                 session_id=str(uuid.uuid4()),
-                wakeup_source="porcupine_keyword",
+                wakeup_source="azure_keyword",
             )
         )
 
@@ -245,13 +235,17 @@ def create_app(config: SpeechConfig | None = None) -> FastAPI:
 
     @app.get("/health")
     async def health():
-        ready = (
-            _pipeline is not None
-            and Path(_config.vad_model_path).exists()
-            and Path(_config.porcupine_keyword_path).exists()
-        )
+        checks = {
+            "pipeline": _pipeline is not None,
+            "vad": Path(_config.vad_model_path).exists(),
+            "keyword": Path(_config.keyword_model_path).exists(),
+            "asr_encoder": Path(_config.asr_model_dir / "encoder.int8.onnx").exists(),
+            "tts": Path(_config.tts_model_path).exists(),
+        }
+        ready = all(checks.values())
         return {
             "ready": ready,
+            "checks": checks,
             "service": "pc_speech_service",
             "version": "0.1.0",
             "provider": "real",

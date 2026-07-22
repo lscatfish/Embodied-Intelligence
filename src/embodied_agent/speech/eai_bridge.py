@@ -128,7 +128,7 @@ class EaiAudioBridge:
             yield chunk.astype(np.int16).tobytes()
 
     async def run(self) -> None:
-        uri = f"ws://{self.config.pc_host}:{self.config.pc_port}/v1/audio"
+        uri = f"ws://{self.config.bridge_target_host}:{self.config.pc_port}/v1/audio"
         logger.info(f"EAI_BOX bridge connecting to {uri}")
         self.audio.start()
         try:

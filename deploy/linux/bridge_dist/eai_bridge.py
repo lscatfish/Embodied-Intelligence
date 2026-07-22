@@ -1,0 +1,190 @@
+"""EAI_BOX audio bridge: forwards mic audio to PC and plays PC audio via aplay."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import subprocess
+import tempfile
+import wave
+from collections.abc import AsyncIterator
+from pathlib import Path
+from threading import Timer
+
+import numpy as np
+from loguru import logger
+
+from audio_io import CaptureAudioIO
+from config import SpeechConfig
+from protocol import BridgeHello, PlaybackControl
+
+try:
+    from websockets.asyncio.client import connect
+except Exception:  # pragma: no cover - compatibility fallback
+    from websockets.legacy.client import connect  # type: ignore[assignment]
+
+
+class AplayPlayer:
+    """Play PCM audio on EAI_BOX using ALSA aplay with WAV files."""
+
+    def __init__(self) -> None:
+        self._buffer: bytearray | None = None
+        self._sample_rate: int = 16000
+        self._channels: int = 1
+        self._sample_width: int = 2
+        self._process: subprocess.Popen | None = None
+
+    def start(
+        self,
+        sample_rate: int = 16000,
+        channels: int = 1,
+        sample_width: int = 2,
+    ) -> None:
+        self.cancel()
+        self._sample_rate = sample_rate
+        self._channels = channels
+        self._sample_width = sample_width
+        self._buffer = bytearray()
+
+    def feed(self, pcm_bytes: bytes) -> None:
+        if self._buffer is not None:
+            self._buffer.extend(pcm_bytes)
+
+    def _write_wav(self, path: Path) -> None:
+        if self._buffer is None:
+            return
+        with wave.open(str(path), "wb") as wf:
+            wf.setnchannels(self._channels)
+            wf.setsampwidth(self._sample_width)
+            wf.setframerate(self._sample_rate)
+            wf.writeframes(self._buffer)
+
+    def finish(self) -> None:
+        if self._buffer is None or len(self._buffer) == 0:
+            self._buffer = None
+            return
+        fd, tmp_path = tempfile.mkstemp(suffix=".wav", prefix="eai_box_tts_")
+        try:
+            os.close(fd)
+        except Exception:
+            pass
+        wav_path = Path(tmp_path)
+        try:
+            self._write_wav(wav_path)
+            logger.info(f"Playing WAV via aplay: {wav_path} ({len(self._buffer)} bytes)")
+            self._process = subprocess.Popen(
+                ["aplay", "-D", "default", str(wav_path)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            # Schedule cleanup after playback finishes.
+            Timer(0.5, self._cleanup_wav, args=[wav_path]).start()
+        except Exception:
+            logger.exception("aplay playback failed")
+            wav_path.unlink(missing_ok=True)
+        finally:
+            self._buffer = None
+
+    def _cleanup_wav(self, wav_path: Path) -> None:
+        try:
+            if self._process is not None and self._process.poll() is None:
+                Timer(0.5, self._cleanup_wav, args=[wav_path]).start()
+                return
+            wav_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    def cancel(self) -> None:
+        self._buffer = None
+        if self._process is not None and self._process.poll() is None:
+            try:
+                self._process.terminate()
+                self._process.wait(timeout=1)
+            except Exception:
+                try:
+                    self._process.kill()
+                except Exception:
+                    pass
+            finally:
+                self._process = None
+
+
+class EaiAudioBridge:
+    """Minimal audio gateway that runs on the EAI_BOX."""
+
+    def __init__(self, config: SpeechConfig) -> None:
+        self.config = config
+        self.audio = CaptureAudioIO(
+            sample_rate=config.sample_rate,
+            blocksize=config.bridge_chunk_samples,
+            channels=config.channels,
+            dtype="int16",
+        )
+        self.player = AplayPlayer()
+        self._playing = False
+
+    async def _capture_stream(self) -> AsyncIterator[bytes]:
+        async for chunk in self.audio.capture_iter():
+            yield chunk.astype(np.int16).tobytes()
+
+    async def run(self) -> None:
+        uri = f"ws://{self.config.bridge_target_host}:{self.config.pc_port}/v1/audio"
+        logger.info(f"EAI_BOX bridge connecting to {uri}")
+        self.audio.start()
+        try:
+            async with connect(uri) as ws:
+                await ws.send(BridgeHello().model_dump_json())
+                logger.info("Sent hello to PC speech service")
+                send_task = asyncio.create_task(self._send_mic(ws))
+                recv_task = asyncio.create_task(self._recv_control(ws))
+                await asyncio.gather(send_task, recv_task)
+        finally:
+            self.audio.stop()
+            self.player.cancel()
+
+    async def _send_mic(self, ws) -> None:
+        async for pcm_bytes in self._capture_stream():
+            await ws.send(pcm_bytes)
+
+    async def _recv_control(self, ws) -> None:
+        async for message in ws:
+            if isinstance(message, bytes):
+                if self._playing:
+                    self.player.feed(message)
+                continue
+            try:
+                ctrl = PlaybackControl.model_validate_json(message)
+            except Exception:
+                logger.warning(f"Unknown control message: {message!r}")
+                continue
+            if ctrl.type == "playback_start":
+                self._playing = True
+                self.player.start(
+                    sample_rate=ctrl.sample_rate or 16000,
+                    channels=ctrl.channels or 1,
+                    sample_width=ctrl.sample_width or 2,
+                )
+                logger.info("Playback started")
+            elif ctrl.type == "playback_end":
+                self._playing = False
+                self.player.finish()
+                logger.info("Playback ended")
+            elif ctrl.type == "cancel_playback":
+                self._playing = False
+                self.player.cancel()
+                logger.info("Playback cancelled")
+            elif ctrl.type == "ping":
+                await ws.send(PlaybackControl(type="pong").model_dump_json())
+
+
+def run_eai_bridge() -> None:
+    config = SpeechConfig()
+    bridge = EaiAudioBridge(config)
+    try:
+        asyncio.run(bridge.run())
+    except KeyboardInterrupt:
+        logger.info("EAI_BOX bridge stopped")
+
+
+if __name__ == "__main__":
+    run_eai_bridge()

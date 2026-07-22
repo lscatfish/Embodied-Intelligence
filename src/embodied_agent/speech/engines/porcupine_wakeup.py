@@ -7,13 +7,15 @@ from typing import Any
 
 import numpy as np
 
+from embodied_agent.speech.engines.base import WakeWordEngine
+
 try:
     import pvporcupine
 except Exception:  # pragma: no cover - optional dependency
     pvporcupine = None
 
 
-class PorcupineWakeWord:
+class PorcupineWakeWord(WakeWordEngine):
     """Wrapper around Picovoice Porcupine for wake word detection."""
 
     def __init__(

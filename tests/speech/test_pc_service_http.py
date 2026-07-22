@@ -14,23 +14,55 @@ from embodied_agent.speech.pc_service import create_app
 @pytest.fixture
 def client(tmp_path):
     config = SpeechConfig(
-        porcupine_keyword_path=tmp_path / "dummy.ppn",
+        keyword_model_path=tmp_path / "dummy.table",
         vad_model_path=tmp_path / "dummy.onnx",
         asr_model_dir=tmp_path / "asr",
         tts_model_path=tmp_path / "dummy_tts.onnx",
     )
-    (tmp_path / "dummy.ppn").touch()
+    (tmp_path / "dummy.table").touch()
     (tmp_path / "dummy.onnx").touch()
+    (tmp_path / "dummy_tts.onnx").touch()
     (tmp_path / "asr").mkdir()
+    (tmp_path / "asr" / "encoder.int8.onnx").touch()
 
     mock_wake = MagicMock()
-    mock_wake.frame_length = 512
+    mock_wake.frame_length = 1600
     mock_asr = MagicMock()
+    mock_asr.init_asr_engine.return_value = True
     mock_tts = MagicMock()
     mock_session = MagicMock()
 
     with (
-        patch("embodied_agent.speech.pc_service.PorcupineWakeWord", return_value=mock_wake),
+        patch("embodied_agent.speech.pc_service.create_wake_word_engine", return_value=mock_wake),
+        patch("embodied_agent.speech.pc_service.Qwen3ASR", return_value=mock_asr),
+        patch("embodied_agent.speech.pc_service.PiperTTS", return_value=mock_tts),
+        patch("embodied_agent.speech.pc_service.RealtimeSession", return_value=mock_session),
+    ):
+        app = create_app(config)
+        with TestClient(app) as test_client:
+            yield test_client
+
+
+@pytest.fixture
+def client_no_models(tmp_path):
+    """Client fixture with missing model files to test /health ready=false."""
+    config = SpeechConfig(
+        keyword_model_path=tmp_path / "missing.table",
+        vad_model_path=tmp_path / "missing.onnx",
+        asr_model_dir=tmp_path / "asr",
+        tts_model_path=tmp_path / "missing_tts.onnx",
+    )
+    (tmp_path / "asr").mkdir()
+
+    mock_wake = MagicMock()
+    mock_wake.frame_length = 1600
+    mock_asr = MagicMock()
+    mock_asr.init_asr_engine.return_value = True
+    mock_tts = MagicMock()
+    mock_session = MagicMock()
+
+    with (
+        patch("embodied_agent.speech.pc_service.create_wake_word_engine", return_value=mock_wake),
         patch("embodied_agent.speech.pc_service.Qwen3ASR", return_value=mock_asr),
         patch("embodied_agent.speech.pc_service.PiperTTS", return_value=mock_tts),
         patch("embodied_agent.speech.pc_service.RealtimeSession", return_value=mock_session),
@@ -44,8 +76,21 @@ def test_health(client) -> None:
     resp = client.get("/health")
     assert resp.status_code == 200
     data = resp.json()
+    print("health response:", data)
     assert data["service"] == "pc_speech_service"
     assert data["ready"] is True
+
+
+def test_health_not_ready(client_no_models) -> None:
+    resp = client_no_models.get("/health")
+    assert resp.status_code == 200
+    data = resp.json()
+    print("health not ready response:", data)
+    assert data["ready"] is False
+    assert data["checks"]["keyword"] is False
+    assert data["checks"]["vad"] is False
+    assert data["checks"]["asr_encoder"] is False
+    assert data["checks"]["tts"] is False
 
 
 def test_tts_endpoint_returns_response(client) -> None:

@@ -9,6 +9,12 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
+AUBO_DEV_ROOT = REPO_ROOT / "aubo_dev"
+AUBO_SPEECH_RESOURCES = AUBO_DEV_ROOT / "aubo_app" / "adapters" / "speech" / "resources"
+AUBO_MODELS = AUBO_DEV_ROOT / "MODELS"
+
+
 class SpeechConfig(BaseSettings):
     """Environment-driven configuration for the speech subsystem."""
 
@@ -29,26 +35,41 @@ class SpeechConfig(BaseSettings):
     pc_host: str = Field(default="0.0.0.0", description="PC service bind host")
     pc_port: int = Field(default=9000, description="PC WebSocket port")
     pc_http_port: int = Field(default=8765, description="PC HTTP port")
-    eai_box_host: str = Field(default="192.168.1.153", description="PC IP for bridge target")
+    bridge_target_host: str = Field(
+        default="192.168.1.153",
+        description="PC IP address that the EAI_BOX bridge connects to",
+    )
 
-    # Models
-    porcupine_keyword_path: Path = Field(default=Path("resources/xiaojutongxue.ppn"))
-    porcupine_access_key: str | None = Field(default=None)
-    porcupine_model_path: Path | None = Field(default=None)
-    porcupine_sensitivity: float = Field(default=0.5, ge=0.0, le=1.0)
-
-    vad_model_path: Path = Field(default=Path("resources/silero_vad.onnx"))
+    # Models (default to aubo_dev official assets)
+    keyword_model_path: Path = Field(
+        default=AUBO_SPEECH_RESOURCES / "wakeup_xiaoyitx.table",
+        description="Azure keyword recognition model (.table)",
+    )
+    wakeup_engine: Literal["azure", "porcupine"] = Field(
+        default="azure",
+        description="Wake word engine type",
+    )
+    vad_model_path: Path = Field(
+        default=AUBO_SPEECH_RESOURCES / "silero_vad.onnx",
+        description="Silero VAD ONNX model",
+    )
     vad_threshold: float = Field(default=0.5, ge=0.0, le=1.0)
     vad_min_speech_ms: int = Field(default=128)
     vad_min_silence_ms: int = Field(default=800)
 
-    asr_model_dir: Path = Field(default=Path("MODELS/asr"))
+    asr_model_dir: Path = Field(
+        default=AUBO_MODELS / "asr",
+        description="Qwen3-ASR model directory",
+    )
     asr_feature_dim: int = Field(default=128)
     asr_decoding_method: Literal["greedy_search", "modified_beam_search"] = Field(default="greedy_search")
     asr_num_threads: int = Field(default=2)
-    asr_provider: Literal["cpu", "cuda"] = Field(default="cpu")
+    asr_provider: Literal["cpu", "cuda", "tensorrt"] = Field(default="cuda")
 
-    tts_model_path: Path = Field(default=Path("MODELS/tts/zh/zh_CN-huayan-medium.onnx"))
+    tts_model_path: Path = Field(
+        default=AUBO_MODELS / "tts" / "zh" / "zh_CN-huayan-medium.onnx",
+        description="Piper TTS ONNX model",
+    )
     tts_config_path: Path | None = Field(default=None)
     tts_length_scale: float = Field(default=1.05)
     tts_noise_scale: float = Field(default=0.6)

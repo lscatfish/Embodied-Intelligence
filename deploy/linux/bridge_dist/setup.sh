@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Setup script for the EAI_BOX audio bridge.
+# Creates a Python 3.10 venv and installs only lightweight bridge dependencies.
+#
+# Environment variables:
+#   PYTHON         - Python interpreter to use (default: python3.10)
+#   MIRROR         - PyPI mirror URL (default: https://pypi.tuna.tsinghua.edu.cn/simple)
+#   PROXY          - HTTP/HTTPS proxy for pip, e.g. http://192.168.0.100:7890
+#   OFFLINE_WHEELS - Directory containing pre-downloaded .whl files
+
+set -e
+
+PYTHON="${PYTHON:-python3.10}"
+MIRROR="${MIRROR:-https://pypi.tuna.tsinghua.edu.cn/simple}"
+PROXY="${PROXY:-}"
+OFFLINE_WHEELS="${OFFLINE_WHEELS:-}"
+
+# If SSH_CONNECTION is set, derive the client (PC) IP and assume a proxy on port 18080.
+# This avoids hardcoding the PC IP, which may change.
+if [ -z "${PROXY}" ] && [ -n "${SSH_CONNECTION}" ]; then
+    CLIENT_IP=$(echo "${SSH_CONNECTION}" | awk '{print $1}')
+    PROXY="http://${CLIENT_IP}:18080"
+    echo "Auto-detected PC proxy from SSH_CONNECTION: ${PROXY}"
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VENV_DIR="${SCRIPT_DIR}/venv"
+
+cd "${SCRIPT_DIR}"
+
+if ! command -v "${PYTHON}" &>/dev/null; then
+    echo "Error: ${PYTHON} not found. Please install Python 3.10 first."
+    exit 1
+fi
+
+echo "Creating virtual environment with ${PYTHON}..."
+"${PYTHON}" -m venv "${VENV_DIR}"
+
+PIP="${VENV_DIR}/bin/pip"
+PIP_FLAGS=()
+if [ -n "${MIRROR}" ]; then
+    PIP_FLAGS+=("-i" "${MIRROR}")
+fi
+if [ -n "${PROXY}" ]; then
+    PIP_FLAGS+=("--proxy" "${PROXY}")
+fi
+
+echo "Upgrading pip..."
+if [ -n "${OFFLINE_WHEELS}" ]; then
+    "${PIP}" install --upgrade --no-index --find-links "${OFFLINE_WHEELS}" pip
+else
+    "${PIP}" install --upgrade pip "${PIP_FLAGS[@]}"
+fi
+
+echo "Installing bridge dependencies (lightweight, no inference libs)..."
+if [ -n "${OFFLINE_WHEELS}" ]; then
+    "${PIP}" install -r requirements.txt --no-index --find-links "${OFFLINE_WHEELS}"
+else
+    "${PIP}" install -r requirements.txt "${PIP_FLAGS[@]}"
+fi
+
+echo ""
+echo "Setup complete. Virtual environment: ${VENV_DIR}"
+echo "Start the bridge with: ${SCRIPT_DIR}/start.sh"
+echo "Stop with:             ${SCRIPT_DIR}/stop.sh"
