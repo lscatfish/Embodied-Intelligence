@@ -72,22 +72,24 @@ class AzureKeywordWakeWord(WakeWordEngine):
     def process(self, pcm: np.ndarray) -> int:
         """Feed one audio chunk. Returns keyword index (0) if detected, else -1.
 
-        When a detection cycle ends (detected or canceled), a new one is started
-        automatically so the engine keeps listening.
+        Events are checked BEFORE writing: after a recognize_once session ends
+        (detected or canceled) the SDK stops consuming the stream, and writing
+        to the dead stream blocks once its internal buffer (~10s of audio) is
+        full. Restart the session first so we never write into a dead stream.
         """
         if pcm.dtype != np.int16:
             pcm = pcm.astype(np.int16)
+        if self._detected_event.is_set():
+            self._start_recognition()
+            return 0
+        if self._done_event.is_set():
+            self._start_recognition()
         with self._lock:
             if self._stream is not None:
                 try:
                     self._stream.write(pcm.tobytes())
                 except Exception:
                     pass
-        if self._done_event.is_set() and not self._detected_event.is_set():
-            self._start_recognition()
-        if self._detected_event.is_set():
-            self._start_recognition()
-            return 0
         return -1
 
     def reset(self) -> None:
