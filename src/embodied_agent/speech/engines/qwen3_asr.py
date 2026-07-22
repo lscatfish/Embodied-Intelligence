@@ -10,30 +10,61 @@ import wave
 import numpy as np
 
 
-def _register_cuda_dll_dirs() -> None:
-    """Register CUDA Toolkit / cuDNN bin dirs for ORT's CUDA provider.
+# cuDNN 9 split libraries, leaf dependencies first.
+_CUDNN_LOAD_ORDER = (
+    "cudnn_heuristic64_9.dll",
+    "cudnn_ops64_9.dll",
+    "cudnn_adv64_9.dll",
+    "cudnn_cnn64_9.dll",
+    "cudnn_graph64_9.dll",
+    "cudnn_engines_precompiled64_9.dll",
+    "cudnn_engines_runtime_compiled64_9.dll",
+    "cudnn64_9.dll",
+)
 
-    onnxruntime-gpu loads ``onnxruntime_providers_cuda.dll`` lazily, and its
-    dependencies (cudart/cublas/cudnn) are resolved via the DLL search path.
-    CUDA Toolkit and cuDNN are separate installs that are usually not on
-    PATH, so probe the standard NVIDIA layout plus CUDA_PATH/CUDNN_PATH.
+
+def _cudnn_bin_dirs() -> list[Path]:
+    """Locate cuDNN bin dirs (env var first, then standard NVIDIA layout)."""
+    dirs: list[Path] = []
+    base = os.environ.get("CUDNN_PATH")
+    if base:
+        dirs.append(Path(base) / "bin")
+    prog = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+    dirs.extend(sorted((prog / "NVIDIA" / "CUDNN").glob("v*/bin/*/x64")))
+    return [d for d in dirs if d.is_dir()]
+
+
+def _register_cuda_dll_dirs() -> None:
+    """Make CUDA Toolkit / cuDNN DLLs resolvable for ORT's CUDA provider.
+
+    onnxruntime-gpu loads ``onnxruntime_providers_cuda.dll`` lazily through
+    its own LoadLibrary call, whose dependencies (cudart/cublas/cudnn) do
+    not honour ``os.add_dll_directory``. Preloading the cuDNN split
+    libraries by full path lets the loader reuse the already-loaded modules
+    by name. CUDA Toolkit bin (cudart/cublas) is usually on PATH already;
+    it is registered here as a fallback.
     """
     if os.name != "nt":
         return
-    candidates: list[Path] = []
-    for env in ("CUDA_PATH", "CUDNN_PATH"):
-        base = os.environ.get(env)
-        if base:
-            candidates.append(Path(base) / "bin")
+    cuda_path = os.environ.get("CUDA_PATH")
+    candidates = [Path(cuda_path) / "bin"] if cuda_path else []
     prog = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
     candidates.extend(sorted((prog / "NVIDIA GPU Computing Toolkit" / "CUDA").glob("v*/bin")))
-    candidates.extend(sorted((prog / "NVIDIA" / "CUDNN").glob("v*/bin/*/x64")))
+    candidates.extend(_cudnn_bin_dirs())
     for directory in candidates:
-        if directory.is_dir():
-            try:
-                os.add_dll_directory(str(directory))
-            except OSError:
-                pass
+        try:
+            os.add_dll_directory(str(directory))
+        except OSError:
+            pass
+    cudnn_dirs = _cudnn_bin_dirs()
+    if cudnn_dirs:
+        for name in _CUDNN_LOAD_ORDER:
+            dll = cudnn_dirs[0] / name
+            if dll.exists():
+                try:
+                    ctypes.WinDLL(str(dll))
+                except OSError:
+                    pass
 
 
 def _preload_onnxruntime() -> None:

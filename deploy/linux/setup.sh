@@ -69,9 +69,9 @@ case "${ROLE}" in
         echo "Switching to onnxruntime-gpu..."
         "${PIP}" uninstall -y onnxruntime || true
         if [ -n "${OFFLINE_WHEELS}" ]; then
-            "${PIP}" install onnxruntime-gpu --no-index --find-links "${OFFLINE_WHEELS}"
+            "${PIP}" install "onnxruntime-gpu>=1.24,<1.25" --no-index --find-links "${OFFLINE_WHEELS}"
         else
-            "${PIP}" install onnxruntime-gpu "${PIP_FLAGS[@]}"
+            "${PIP}" install "onnxruntime-gpu>=1.24,<1.25" "${PIP_FLAGS[@]}"
         fi
         ;;
     bridge)
@@ -84,9 +84,9 @@ case "${ROLE}" in
         echo "Switching to onnxruntime-gpu..."
         "${PIP}" uninstall -y onnxruntime || true
         if [ -n "${OFFLINE_WHEELS}" ]; then
-            "${PIP}" install onnxruntime-gpu --no-index --find-links "${OFFLINE_WHEELS}"
+            "${PIP}" install "onnxruntime-gpu>=1.24,<1.25" --no-index --find-links "${OFFLINE_WHEELS}"
         else
-            "${PIP}" install onnxruntime-gpu "${PIP_FLAGS[@]}"
+            "${PIP}" install "onnxruntime-gpu>=1.24,<1.25" "${PIP_FLAGS[@]}"
         fi
         ;;
     *)
