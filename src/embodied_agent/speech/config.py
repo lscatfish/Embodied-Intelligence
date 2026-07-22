@@ -66,7 +66,7 @@ class SpeechConfig(BaseSettings):
     asr_num_threads: int = Field(default=2)
     asr_provider: Literal["cpu", "cuda", "tensorrt"] = Field(default="cuda")
     asr_idle_unload_s: float = Field(
-        default=60.0,
+        default=2.0,
         description="Unload the ASR engine after this many idle seconds to release GPU memory; 0 disables",
     )
 
