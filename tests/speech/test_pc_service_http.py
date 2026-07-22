@@ -27,6 +27,7 @@ def client(tmp_path):
 
     mock_wake = MagicMock()
     mock_wake.frame_length = 1600
+    mock_wake.process.return_value = -1
     mock_asr = MagicMock()
     mock_asr.init_asr_engine.return_value = True
     mock_tts = MagicMock()
@@ -56,6 +57,7 @@ def client_no_models(tmp_path):
 
     mock_wake = MagicMock()
     mock_wake.frame_length = 1600
+    mock_wake.process.return_value = -1
     mock_asr = MagicMock()
     mock_asr.init_asr_engine.return_value = True
     mock_tts = MagicMock()

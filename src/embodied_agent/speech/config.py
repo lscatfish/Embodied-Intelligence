@@ -80,6 +80,12 @@ class SpeechConfig(BaseSettings):
     asr_start_timeout_s: float = Field(default=5.0)
     asr_max_record_seconds: float = Field(default=10.0)
 
+    # Wake word acknowledgment
+    wakeup_reply_text: str = Field(
+        default="我在",
+        description="Fixed TTS reply played right after wake word detection; empty disables",
+    )
+
     @property
     def bridge_chunk_samples(self) -> int:
         return int(self.sample_rate * self.bridge_chunk_ms / 1000)

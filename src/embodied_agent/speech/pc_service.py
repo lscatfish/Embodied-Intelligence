@@ -118,6 +118,8 @@ class SpeechPipeline:
                 await self._emit_wakeup()
                 self._wakeup_enabled = False
                 self.session.reset()
+                if self.config.wakeup_reply_text:
+                    asyncio.create_task(self._play_wakeup_reply())
 
         # 2. VAD / streaming ASR buffer (only after wake word)
         if not self._wakeup_enabled:
@@ -154,6 +156,13 @@ class SpeechPipeline:
                 wakeup_source="azure_keyword",
             )
         )
+
+    async def _play_wakeup_reply(self) -> None:
+        """Play the fixed acknowledgment phrase on the EAI_BOX after wakeup."""
+        req = TtsRequest(request_id=str(uuid.uuid4()), text=self.config.wakeup_reply_text)
+        resp = await self.on_agent_tts(req)
+        if not resp.ok:
+            logger.warning(f"wakeup reply TTS failed: {resp.message}")
 
     async def on_agent_tts(self, req: TtsRequest) -> TtsResponse:
         self._current_tts_cancel = asyncio.Event()
