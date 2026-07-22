@@ -98,6 +98,14 @@ class SpeechPipeline:
         self._wakeup_enabled = True
         self._last_vad_status: str = "listening"
         self._last_chunk_ts: float = 0.0
+        # 固定唤醒应答在启动时一次性合成并缓存，唤醒时直接发送，不走运行时 TTS
+        self._wakeup_reply: tuple[np.ndarray, int] | None = None
+        if config.wakeup_reply_text:
+            try:
+                self._wakeup_reply = self.tts.synthesize(config.wakeup_reply_text)
+                logger.info(f"wakeup reply pre-synthesized: {config.wakeup_reply_text!r}")
+            except Exception as exc:
+                logger.warning(f"wakeup reply pre-synthesis failed: {exc}")
 
     async def on_bridge_pcm(self, pcm_bytes: bytes) -> None:
         now = time.monotonic()
@@ -158,11 +166,18 @@ class SpeechPipeline:
         )
 
     async def _play_wakeup_reply(self) -> None:
-        """Play the fixed acknowledgment phrase on the EAI_BOX after wakeup."""
-        req = TtsRequest(request_id=str(uuid.uuid4()), text=self.config.wakeup_reply_text)
-        resp = await self.on_agent_tts(req)
-        if not resp.ok:
-            logger.warning(f"wakeup reply TTS failed: {resp.message}")
+        """Send the pre-synthesized acknowledgment audio to the EAI_BOX."""
+        if self._wakeup_reply is None or self.bridge_ws is None:
+            return
+        pcm, sr = self._wakeup_reply
+        await self.bridge_ws.send_text(
+            PlaybackControl(
+                type="playback_start", sample_rate=sr, channels=1, sample_width=2
+            ).model_dump_json(exclude_none=True)
+        )
+        await self.bridge_ws.send_bytes(pcm.tobytes())
+        await self.bridge_ws.send_text(PlaybackControl(type="playback_end").model_dump_json(exclude_none=True))
+        logger.info("wakeup reply sent to bridge")
 
     async def on_agent_tts(self, req: TtsRequest) -> TtsResponse:
         self._current_tts_cancel = asyncio.Event()
