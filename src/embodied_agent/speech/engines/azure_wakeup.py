@@ -21,7 +21,14 @@ except Exception:  # pragma: no cover - optional dependency
 
 
 class AzureKeywordWakeWord(WakeWordEngine):
-    """Wake word detection using an Azure Speech keyword model (.table)."""
+    """Wake word detection using an Azure Speech keyword model (.table).
+
+    Uses continuous keyword recognition (start_keyword_recognition_async):
+    the recognizer keeps running after each hit, so no session restart is
+    needed on the audio hot path. Restarting a recognize_once session takes
+    ~10s inside the SDK when the previous session ended naturally, which
+    used to stall the whole pipeline.
+    """
 
     sample_rate: int = 16000
     frame_length: int = 1600  # matches bridge chunk size
@@ -34,74 +41,54 @@ class AzureKeywordWakeWord(WakeWordEngine):
             raise FileNotFoundError(f"keyword model not found: {self._keyword_model_path}")
         self._speechsdk: Any = speechsdk
         self._model = speechsdk.KeywordRecognitionModel(str(self._keyword_model_path))
-        self._stream: Any | None = None
-        self._recognizer: Any | None = None
         self._detected_event = threading.Event()
-        self._done_event = threading.Event()
         self._lock = threading.Lock()
-        self._start_recognition()
-
-    def _start_recognition(self) -> None:
-        with self._lock:
-            self._detected_event.clear()
-            self._done_event.clear()
-            if self._stream is not None:
-                try:
-                    self._stream.close()
-                except Exception:
-                    pass
-            self._stream = PushAudioInputStream()
-            audio_config = AudioConfig(stream=self._stream)
-            self._recognizer = self._speechsdk.KeywordRecognizer(audio_config)
-            self._recognizer.recognized.connect(self._on_recognized)
-            self._recognizer.canceled.connect(self._on_canceled)
-            self._recognizer.recognize_once_async(self._model)
-            logger.debug("Azure keyword recognition cycle started")
+        self._stream: Any = PushAudioInputStream()
+        audio_config = AudioConfig(stream=self._stream)
+        self._recognizer: Any = speechsdk.KeywordRecognizer(audio_config)
+        self._recognizer.recognized.connect(self._on_recognized)
+        self._recognizer.canceled.connect(self._on_canceled)
+        self._recognizer.start_keyword_recognition_async(self._model)
+        logger.debug("Azure continuous keyword recognition started")
 
     def _on_recognized(self, evt: Any) -> None:
         result = getattr(evt, "result", None)
         if result is not None and result.reason == self._speechsdk.ResultReason.RecognizedKeyword:
             logger.info("Azure keyword recognized")
             self._detected_event.set()
-        self._done_event.set()
 
     def _on_canceled(self, evt: Any) -> None:
-        logger.debug(f"Azure keyword recognition canceled: {getattr(evt, 'reason', evt)}")
-        self._done_event.set()
+        logger.warning(f"Azure keyword recognition canceled: {getattr(evt, 'reason', evt)}")
 
     def process(self, pcm: np.ndarray) -> int:
-        """Feed one audio chunk. Returns keyword index (0) if detected, else -1.
-
-        Events are checked BEFORE writing: after a recognize_once session ends
-        (detected or canceled) the SDK stops consuming the stream, and writing
-        to the dead stream blocks once its internal buffer (~10s of audio) is
-        full. Restart the session first so we never write into a dead stream.
-        """
+        """Feed one audio chunk. Returns keyword index (0) if detected, else -1."""
         if pcm.dtype != np.int16:
             pcm = pcm.astype(np.int16)
-        if self._detected_event.is_set():
-            self._start_recognition()
-            return 0
-        if self._done_event.is_set():
-            self._start_recognition()
         with self._lock:
-            if self._stream is not None:
-                try:
-                    self._stream.write(pcm.tobytes())
-                except Exception:
-                    pass
+            try:
+                self._stream.write(pcm.tobytes())
+            except Exception:
+                pass
+        if self._detected_event.is_set():
+            self._detected_event.clear()
+            return 0
         return -1
 
     def reset(self) -> None:
-        """Restart keyword recognition."""
-        self._start_recognition()
+        """Clear any pending detection (recognition itself is continuous)."""
+        self._detected_event.clear()
 
     def __del__(self) -> None:
         with self._lock:
-            if self._stream is not None:
-                try:
+            try:
+                if self._recognizer is not None:
+                    self._recognizer.stop_keyword_recognition_async()
+            except Exception:
+                pass
+            try:
+                if self._stream is not None:
                     self._stream.close()
-                except Exception:
-                    pass
-                self._stream = None
+            except Exception:
+                pass
+            self._stream = None
             self._recognizer = None
