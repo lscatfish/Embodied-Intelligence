@@ -101,6 +101,7 @@ class SpeechPipeline:
         self._last_chunk_ts: float = 0.0
         # 固定唤醒应答：加载预合成 WAV（随仓库分发），唤醒时直接发送
         self._wakeup_reply: tuple[np.ndarray, int] | None = None
+        self._vad_suppress_until: float = 0.0
         if config.wakeup_reply_path is not None:
             try:
                 with wave.open(str(config.wakeup_reply_path), "rb") as handle:
@@ -135,6 +136,12 @@ class SpeechPipeline:
 
         # 2. VAD / streaming ASR buffer (only after wake word)
         if not self._wakeup_enabled:
+            # 唤醒应答播放期间抑制 VAD，避免麦克风把应答回声当成命令
+            if time.monotonic() < self._vad_suppress_until:
+                return
+            if self._vad_suppress_until:
+                self.session.reset()  # 丢弃抑制窗口内可能捕获的回声
+                self._vad_suppress_until = 0.0
             status = self.session.push_chunk(pcm.astype(np.float32) / 32768.0)
             if status == "speech_start" and self._last_vad_status != "speech_start":
                 logger.info("VAD: speech start")
@@ -174,6 +181,8 @@ class SpeechPipeline:
         if self._wakeup_reply is None or self.bridge_ws is None:
             return
         pcm, sr = self._wakeup_reply
+        # 抑制窗口 = 音频时长 + 网络/aplay 缓冲余量
+        self._vad_suppress_until = time.monotonic() + len(pcm) / sr + 0.4
         await self.bridge_ws.send_text(
             PlaybackControl(
                 type="playback_start", sample_rate=sr, channels=1, sample_width=2
