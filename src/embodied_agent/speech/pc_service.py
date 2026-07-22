@@ -95,8 +95,14 @@ class SpeechPipeline:
         self.bridge_ws: WebSocket | None = None
         self._current_tts_cancel: asyncio.Event | None = None
         self._wakeup_enabled = True
+        self._last_vad_status: str = "listening"
+        self._last_chunk_ts: float = 0.0
 
     async def on_bridge_pcm(self, pcm_bytes: bytes) -> None:
+        now = time.monotonic()
+        if self._last_chunk_ts and now - self._last_chunk_ts > 0.5:
+            logger.warning(f"bridge chunk gap: {now - self._last_chunk_ts:.2f}s")
+        self._last_chunk_ts = now
         pcm = np.frombuffer(pcm_bytes, dtype=np.int16)
 
         # 1. Azure keyword wake word detection
@@ -111,9 +117,10 @@ class SpeechPipeline:
         # 2. VAD / streaming ASR buffer (only after wake word)
         if not self._wakeup_enabled:
             status = self.session.push_chunk(pcm.astype(np.float32) / 32768.0)
-            if status == "speech_start":
+            if status == "speech_start" and self._last_vad_status != "speech_start":
                 logger.info("VAD: speech start")
-            elif status == "speech_end":
+            self._last_vad_status = status
+            if status == "speech_end":
                 audio = self.session.get_audio()
                 logger.info(f"VAD: speech end, {len(audio) / self.config.sample_rate:.2f}s audio, decoding...")
                 text = self.asr.decode(audio)
