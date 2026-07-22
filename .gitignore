@@ -234,6 +234,31 @@ __marimo__/
 *.swp
 *.swo
 
+# Speech model files (large / proprietary / trained)
+MODELS/
+resources/*.onnx
+resources/*.ppn
+resources/*.tflite
+resources/*.bin
+
+# Deployment runtime files
+deploy/linux/logs/
+deploy/linux/config/.env
+
+# Plan mode artifacts (session-local)
+docs/superpowers/plans/
+
+# Speech model files (large / proprietary / trained)
+MODELS/
+resources/*.onnx
+resources/*.ppn
+resources/*.tflite
+resources/*.bin
+
+# Deployment runtime files
+deploy/linux/logs/
+deploy/linux/config/.env
+
 # Data
 data/
 aubo_dev/
@@ -241,3 +266,5 @@ aubo_dev/
 .claude/
 .opencode/
 .agents/
+
+Qwen3.5-dataset/

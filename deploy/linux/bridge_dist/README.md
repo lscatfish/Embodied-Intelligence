@@ -1,0 +1,70 @@
+# EAI_BOX 音频桥接包（bridge_dist）
+
+独立部署包：只负责**麦克风采集 → WebSocket → PC**，以及 **PC 音频 → 本地 `aplay` 播放**。
+不含任何推理库，不要把它换成整个项目目录。
+
+## 文件说明
+
+| 文件 | 作用 |
+| --- | --- |
+| `eai_bridge.py` | 入口：WebSocket 客户端 + 采集/播放调度 |
+| `audio_io.py` | `sounddevice` 录音、WAV 缓存、`aplay` 播放 |
+| `config.py` | 环境变量配置（前缀 `AUBO_SPEECH_`） |
+| `protocol.py` | 与 PC 服务约定的控制帧模型 |
+| `requirements.txt` | 仅桥接依赖（sounddevice/websockets/numpy/loguru/pydantic） |
+| `setup.sh` | 创建 Python 3.10 venv 并安装依赖 |
+| `start.sh` / `stop.sh` | 前台调试用启动/停止（生产用 systemd，见下） |
+| `.env.example` | 配置模板，复制为 `.env` 后修改 |
+
+## 安装步骤
+
+> 推荐：在本机 PC 上用一键脚本完成全部远程安装/运维/卸载，见上级目录
+> `../README.md` 的「一键部署」一节（`remote_deploy.py`）。以下为手动步骤。
+
+```bash
+# 1. 系统依赖（一次性）
+sudo apt-get install python3.10-venv libportaudio2 alsa-utils
+
+# 2. 创建 venv 并安装依赖
+#    setup.sh 会从 SSH_CONNECTION 自动探测跳板 PC 的 IP 并用其 18080 端口做 pip 代理；
+#    也可显式指定：PROXY=http://<PC-IP>:18080 ./setup.sh
+./setup.sh
+
+# 3. 配置
+cp .env.example .env
+# 修改 AUBO_SPEECH_BRIDGE_TARGET_HOST 为 PC 当前 IP（端口固定 8765）
+```
+
+## 启动方式
+
+调试用（前台，Ctrl+C 停止）：
+
+```bash
+./start.sh
+./stop.sh
+```
+
+生产用（推荐，断 SSH 后存活、开机自启、崩溃自动重启）：systemd 用户服务，
+安装步骤见上级目录 `../README.md` 第 8 步。
+
+## 常用命令
+
+```bash
+systemctl --user status eai-bridge.service     # 状态
+systemctl --user restart eai-bridge.service    # 重启
+journalctl --user -u eai-bridge.service -f     # 实时日志
+```
+
+## 环境变量
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `AUBO_SPEECH_BRIDGE_TARGET_HOST` | `192.168.1.153` | **必填**，PC 的 IP（每次网络变化后需更新） |
+| `AUBO_SPEECH_PC_HTTP_PORT` | `8765` | PC 服务端口（HTTP/WS 同端口） |
+| `AUBO_SPEECH_SAMPLE_RATE` | `16000` | 采样率 |
+| `AUBO_SPEECH_BRIDGE_CHUNK_MS` | `100` | 每帧发送时长（1600 采样点） |
+
+## 注意
+
+- `venv/`、`logs/`、`.env`、`*.pid` 均为本地生成，不要提交 Git。
+- 播放依赖 ALSA `aplay`，无声卡/权限问题时先手动 `aplay some.wav` 验证。
