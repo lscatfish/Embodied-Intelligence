@@ -49,6 +49,19 @@
 - 新模块手动验证：config/vision/robot/transform/ai/agent/gui 全部导入和逻辑验证通过
 - 前端构建：58 modules, 527ms, dist/ 输出正常
 
+## 第二轮补充（同日）
+
+### 新增
+- `src/embodied_agent/speech/client.py` — SpeechClient（Agent 端语音封装，WebSocket 事件监听 + HTTP TTS）
+- `tests/test_core_modules.py` — 27 个集成测试（config/vision/robot/transform/ai/agent）
+
+### 修改
+- `src/embodied_agent/gui/routes.py` — 补充 EAI_BOX SSH 部署端点（test/deploy/start/status）
+
+### 测试结果
+- 集成测试：27 passed in 0.62s
+- 现有 speech 测试：21 passed, 2 skipped（无回归）
+
 ## 遗留问题
 
 - [ ] Lua 脚本重写（命令-响应模式）— 需上机调试

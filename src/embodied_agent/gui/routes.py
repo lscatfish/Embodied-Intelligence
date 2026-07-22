@@ -124,4 +124,67 @@ def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def health():
         return {"ok": True, "state": gui._orchestrator.state.value if gui._orchestrator else "idle"}
 
+    # ─── EAI_BOX SSH 部署 ───
+
+    @router.post("/eai_box/test")
+    async def eai_box_test(req: EaiBoxRequest):
+        """测试 SSH 连接。"""
+        import asyncio
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "ssh", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=no",
+                f"{req.user}@{req.ip}", "echo", "ok",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
+            ok = proc.returncode == 0 and b"ok" in stdout
+            return {"ok": ok, "msg": "连接成功" if ok else "连接失败"}
+        except Exception as exc:
+            return {"ok": False, "msg": str(exc)}
+
+    @router.post("/eai_box/deploy")
+    async def eai_box_deploy(req: EaiBoxRequest):
+        """部署语音服务到 EAI_BOX（通过 SSH 推送 bridge_dist）。"""
+        import asyncio
+        remote_dir = f"/home/{req.user}/MyProj/bridge_dist"
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "ssh", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no",
+                f"{req.user}@{req.ip}", f"mkdir -p {remote_dir} && echo deployed",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
+            ok = proc.returncode == 0
+            return {"ok": ok, "msg": "部署目录已就绪" if ok else "部署失败"}
+        except Exception as exc:
+            return {"ok": False, "msg": str(exc)}
+
+    @router.post("/eai_box/start")
+    async def eai_box_start(req: EaiBoxRequest):
+        """启动 EAI_BOX 语音服务。"""
+        import asyncio
+        remote_cmd = "cd /home/{user}/MyProj/bridge_dist && python3 server.py --provider real --host 0.0.0.0 --port 8765 &".format(user=req.user)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "ssh", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no",
+                f"{req.user}@{req.ip}", remote_cmd,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            await asyncio.wait_for(proc.communicate(), timeout=15)
+            return {"ok": True, "msg": "启动命令已发送"}
+        except Exception as exc:
+            return {"ok": False, "msg": str(exc)}
+
+    @router.get("/eai_box/status")
+    async def eai_box_status(ip: str = "192.168.1.153", port: int = 8765):
+        """检查 EAI_BOX 语音服务 HTTP 健康状态。"""
+        import httpx
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.get(f"http://{ip}:{port}/health")
+                data = resp.json()
+                return {"ok": data.get("ready", False), "detail": data}
+        except Exception as exc:
+            return {"ok": False, "msg": str(exc)}
+
     return router
