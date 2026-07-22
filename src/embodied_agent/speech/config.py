@@ -81,9 +81,9 @@ class SpeechConfig(BaseSettings):
     asr_max_record_seconds: float = Field(default=10.0)
 
     # Wake word acknowledgment
-    wakeup_reply_text: str = Field(
-        default="我在",
-        description="Fixed TTS reply played right after wake word detection; empty disables",
+    wakeup_reply_path: Path | None = Field(
+        default=REPO_ROOT / "assets" / "speech" / "wakeup_reply.wav",
+        description="Pre-synthesized WAV played right after wake word detection; None disables",
     )
 
     @property

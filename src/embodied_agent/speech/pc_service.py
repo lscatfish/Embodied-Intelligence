@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+import wave
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -98,14 +99,17 @@ class SpeechPipeline:
         self._wakeup_enabled = True
         self._last_vad_status: str = "listening"
         self._last_chunk_ts: float = 0.0
-        # 固定唤醒应答在启动时一次性合成并缓存，唤醒时直接发送，不走运行时 TTS
+        # 固定唤醒应答：加载预合成 WAV（随仓库分发），唤醒时直接发送
         self._wakeup_reply: tuple[np.ndarray, int] | None = None
-        if config.wakeup_reply_text:
+        if config.wakeup_reply_path is not None:
             try:
-                self._wakeup_reply = self.tts.synthesize(config.wakeup_reply_text)
-                logger.info(f"wakeup reply pre-synthesized: {config.wakeup_reply_text!r}")
+                with wave.open(str(config.wakeup_reply_path), "rb") as handle:
+                    reply_sr = handle.getframerate()
+                    reply_pcm = np.frombuffer(handle.readframes(handle.getnframes()), dtype=np.int16)
+                self._wakeup_reply = (reply_pcm, reply_sr)
+                logger.info(f"wakeup reply loaded: {config.wakeup_reply_path}")
             except Exception as exc:
-                logger.warning(f"wakeup reply pre-synthesis failed: {exc}")
+                logger.warning(f"wakeup reply load failed: {exc}")
 
     async def on_bridge_pcm(self, pcm_bytes: bytes) -> None:
         now = time.monotonic()
@@ -126,7 +130,7 @@ class SpeechPipeline:
                 await self._emit_wakeup()
                 self._wakeup_enabled = False
                 self.session.reset()
-                if self.config.wakeup_reply_text:
+                if self._wakeup_reply is not None:
                     asyncio.create_task(self._play_wakeup_reply())
 
         # 2. VAD / streaming ASR buffer (only after wake word)
