@@ -18,6 +18,9 @@
 
 ## 安装步骤
 
+> 推荐：在本机 PC 上用一键脚本完成全部远程安装/运维/卸载，见上级目录
+> `../README.md` 的「一键部署」一节（`remote_deploy.py`）。以下为手动步骤。
+
 ```bash
 # 1. 系统依赖（一次性）
 sudo apt-get install python3.10-venv libportaudio2 alsa-utils
