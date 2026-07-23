@@ -62,20 +62,37 @@
 - 集成测试：27 passed in 0.62s
 - 现有 speech 测试：21 passed, 2 skipped（无回归）
 
+## 第三轮补充（同日）
+
+### 新增
+- `src/embodied_agent/robot/lua/command_server.aubo` — 命令-响应模式 Lua 脚本，支持 14 条原子命令（MOVEJ/MOVEL/MOVE_REL/ROTATE_REL/DESCEND/ASCEND/HOME/GRIP/RELEASE/GETPOSE/SPEED/LIGHT_ON/LIGHT_OFF/STOP），ASCII 注释避免示教器乱码
+- `src/embodied_agent/calibration/nine_point.py` — 九点标定完整实现（collect 交互采集 / solve 求解偏移 / show 查看），数据实时存盘，输出 .env 推荐值
+- `tests/test_integration_mock.py` — 9 个真实 TCP 集成测试（mock VM 服务端 + mock AUBO 设备）
+- `tools/e2e_verify.py` — 自包含端到端验证脚本（真实 LM Studio 意图识别 + 真实 TCP 抓取放置 + 同色消歧 + 停止恢复）
+
+### 修改
+- `tools/mock/vm_server.py` — 修正响应格式为"每行一个物体、无数量字段"，与 VmResponseParser 对齐
+- `src/embodied_agent/cli.py` — serve 命令修复：robot 服务端放入后台线程等待 AUBO 连接，启动时连接 VisionMaster
+
+### 测试结果
+- 全量测试：57 passed, 2 skipped（无回归）
+- 集成测试：9 passed（真实 TCP）
+- E2E 验证：4/4 通过（意图识别走真实 LM Studio，抓取-放置 13 条机器人命令）
+
 ## 遗留问题
 
-- [ ] Lua 脚本重写（命令-响应模式）— 需上机调试
-- [ ] 九点标定脚本 — 用户后续实现
-- [ ] 虚拟 IP mock 服务集成到 pytest 自动化测试
-- [ ] Playwright 前端 E2E 验证（需启动后端服务）
-- [ ] 预合成语音 WAV 文件生成（not_clear/start_task1/start_task2/task_done/all_done/stopped/card_failed）
-- [ ] EAI_BOX SSH 部署接口实现（gui/routes.py 中 eai_box 相关端点待补充）
-- [ ] SpeechClient（agent 端语音封装）待实现，当前 orchestrator 中 speech 为 duck typing
+- [x] Lua 脚本重写（命令-响应模式）— 已完成，待上机验证
+- [x] 九点标定脚本 — 已完成，待上机采集
+- [x] 虚拟 IP mock 服务集成到 pytest 自动化测试
+- [x] 预合成语音 WAV 文件生成
+- [x] EAI_BOX SSH 部署接口实现
+- [x] SpeechClient（agent 端语音封装）
+- [ ] 上机联调：Lua 脚本 + 九点标定 + 真实 VM/机械臂
+- [ ] Playwright 前端完整 E2E（需真实后端服务运行）
 
 ## 下一步
 
-1. 实现 SpeechClient（连接 /v1/events + /v1/tts）
-2. 补充 EAI_BOX SSH 部署端点
-3. 生成预合成语音文件
-4. 编写 pytest 集成测试（mock VM/Robot/AI）
-5. Playwright 前端验证
+1. 上机验证 Lua 脚本（先 COMMUNICATION_ONLY 模式测协议，再测运动）
+2. 上机采集九点标定，填入 .env 补偿参数
+3. 真实 VM 方案配置（12 分支）后联调视觉
+4. 比赛日按 docs/启动指南.md 操作

@@ -33,14 +33,20 @@ MOCK_DETECTIONS: dict[str, list[tuple[float, float, float, float, float]]] = {
 
 
 def build_response(command: str) -> str:
-    """根据命令构建多物体响应。"""
+    """根据命令构建多物体响应。
+
+    格式与 VmResponseParser 一致：每行一个物体，CRLF 分隔，
+    行格式 BRANCH;<CMD>;<X>;<Y>;<W>;<H>;<ANGLE>;（无数量字段）。
+    无检测结果时返回一个解析器会跳过的占位行。
+    """
     objects = MOCK_DETECTIONS.get(command, [])
     if not objects:
-        return f"BRANCH;{command};0;\r\n"
-    parts = [f"BRANCH;{command};{len(objects)}"]
-    for x, y, w, h, angle in objects:
-        parts.append(f"{x:.3f};{y:.3f};{w:.3f};{h:.3f};{angle:.3f}")
-    return ";".join(parts) + ";\r\n"
+        return f"BRANCH;{command};EMPTY;\r\n"
+    lines = [
+        f"BRANCH;{command};{x:.3f};{y:.3f};{w:.3f};{h:.3f};{angle:.3f};"
+        for x, y, w, h, angle in objects
+    ]
+    return "\r\n".join(lines) + "\r\n"
 
 
 def handle_client(conn: socket.socket, addr: tuple[str, int]) -> None:

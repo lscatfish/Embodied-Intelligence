@@ -82,6 +82,18 @@ def serve() -> None:
     asgi_app = socketio.ASGIApp(gui.sio, other_asgi_app=app)
 
     async def main() -> None:
+        import threading
+
+        # 机器人服务端在后台线程等待 AUBO 连接（start_server 阻塞）
+        threading.Thread(target=robot.start_server, kwargs={"accept_timeout": 3600.0}, daemon=True).start()
+        gui.logger.log("robot", "listen", f"等待 AUBO 连接 (端口 {config.robot_port})")
+
+        # 连接视觉
+        if vision.connect():
+            gui.logger.log("vision", "connect", f"VisionMaster 已连接 {config.vision_host}:{config.vision_port}")
+        else:
+            gui.logger.log("vision", "connect_fail", "VisionMaster 未连接（可稍后重试）")
+
         # 连接语音服务
         await speech_client.connect()
         gui.logger.log("agent", "start", "Agent 主控启动")
