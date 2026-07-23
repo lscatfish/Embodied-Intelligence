@@ -13,6 +13,12 @@ This file provides guidance to the AI agent when working with code in this repos
 > 禁止使用 `pip install`、`conda`、`virtualenv`、`poetry` 等任何其他包管理器。
 > 所有 Python 命令必须通过 `uv run` 执行，不得直接调用系统 Python 或手动激活 venv 后裸跑。
 
+> **⚠️ 禁止裸跑 `uv sync`（不带 `--extra`）。** uv 是声明式的，裸 `uv sync` 会把
+> `speech`/`dev` 可选依赖（uvicorn、onnxruntime-gpu、sherpa-onnx 等）当作不在同步目标里而**卸载**，
+> 导致 `serve` 报 `No module named 'uvicorn'`、speech 测试因 onnxruntime 缺失而崩。
+> **新增依赖后也必须带全 extras 重新同步**：`uv sync --extra speech --extra dev`。
+> 若不慎裁掉，用 `uv sync --extra speech --extra dev` 恢复；onnxruntime 版本错配时加 `--reinstall-package onnxruntime-gpu`。
+
 ```bash
 # 安装依赖（唯一方式）
 uv sync --extra speech --extra dev
