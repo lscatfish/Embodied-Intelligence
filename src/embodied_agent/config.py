@@ -15,6 +15,7 @@ class AppConfig(BaseSettings):
     # ─── 网络配置 ───
     robot_host: str = "192.168.1.152"
     robot_port: int = 8888
+    robot_mode: str = "server"  # "server": PC监听AUBO连入; "client": PC主动连AUBO(此时robot_host为臂IP)
     vision_host: str = "192.168.1.151"
     vision_port: int = 8000
     speech_url: str = "http://192.168.1.153:8765"

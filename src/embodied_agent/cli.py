@@ -56,7 +56,8 @@ def serve() -> None:
     # 初始化各模块
     vision = VmClient(host=config.vision_host, port=config.vision_port,
                       timeout=config.vision_timeout, image_dir=config.image_dir)
-    robot = RobotClient(host="0.0.0.0", port=config.robot_port)
+    robot_bind_host = "0.0.0.0" if config.robot_mode == "server" else config.robot_host
+    robot = RobotClient(host=robot_bind_host, port=config.robot_port, mode=config.robot_mode)
     ai = AIClient(base_url=config.ai_base_url, model=config.ai_model,
                   max_tokens=config.ai_max_tokens, temperature=config.ai_temperature,
                   timeout_s=config.ai_timeout_s, api_key=config.ai_api_key)
@@ -84,9 +85,12 @@ def serve() -> None:
     async def main() -> None:
         import threading
 
-        # 机器人服务端在后台线程等待 AUBO 连接（start_server 阻塞）
-        threading.Thread(target=robot.start_server, kwargs={"accept_timeout": 3600.0}, daemon=True).start()
-        gui.logger.log("robot", "listen", f"等待 AUBO 连接 (端口 {config.robot_port})")
+        # 机器人连接在后台线程建立（establish 按 mode 自动选择监听或主动连接）
+        threading.Thread(target=robot.establish, kwargs={"timeout": 3600.0}, daemon=True).start()
+        if config.robot_mode == "server":
+            gui.logger.log("robot", "listen", f"等待 AUBO 连接 (端口 {config.robot_port})")
+        else:
+            gui.logger.log("robot", "connect", f"主动连接 AUBO {config.robot_host}:{config.robot_port}")
 
         # 连接视觉
         if vision.connect():

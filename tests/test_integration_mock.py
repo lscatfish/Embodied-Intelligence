@@ -252,3 +252,94 @@ class TestRobotClientIntegration:
         assert "HOME" in cmds
         assert any(c.startswith("SPEED") for c in cmds)
         assert "STOP" in cmds
+
+
+# ─── Mock 机械臂 TCP 服务端（供 RobotClient 客户端模式连接） ───
+
+class MockRobotServer:
+    """模拟作为 TCP 服务端的机械臂：接收 LF 命令，回 OK/POSE。"""
+
+    POSE = "POSE,0.300000,-0.200000,0.150000,1.000000,0.000000,0.000000,0.000000"
+
+    def __init__(self):
+        self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind(("127.0.0.1", 0))
+        self._srv.listen(1)
+        self.port = self._srv.getsockname()[1]
+        self._stop = threading.Event()
+        self.received: list[str] = []
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def stop(self):
+        self._stop.set()
+        try:
+            self._srv.close()
+        except OSError:
+            pass
+
+    def _run(self):
+        self._srv.settimeout(0.2)
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._srv.accept()
+            except (socket.timeout, OSError):
+                continue
+            with conn:
+                conn.settimeout(0.2)
+                buf = ""
+                while not self._stop.is_set():
+                    try:
+                        chunk = conn.recv(4096)
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    buf += chunk.decode("ascii", errors="replace")
+                    while "\n" in buf:
+                        line, buf = buf.split("\n", 1)
+                        cmd = line.rstrip("\r")
+                        if not cmd:
+                            continue
+                        self.received.append(cmd)
+                        if cmd.startswith("GETPOSE"):
+                            conn.sendall((self.POSE + "\n").encode("ascii"))
+                        else:
+                            conn.sendall(b"OK\n")
+
+
+@pytest.fixture
+def robot_client_mode():
+    """RobotClient 客户端模式连接到 MockRobotServer。"""
+    server = MockRobotServer()
+    client = RobotClient(host="127.0.0.1", port=server.port, timeout=2.0, mode="client")
+    assert client.establish(timeout=5.0), "客户端模式连接失败"
+    yield client, server
+    client.disconnect()
+    server.stop()
+
+
+class TestRobotClientClientMode:
+    def test_mode_validation(self):
+        with pytest.raises(ValueError):
+            RobotClient(mode="invalid")
+
+    def test_client_mode_commands(self, robot_client_mode):
+        client, server = robot_client_mode
+        assert client.is_connected
+        assert client.move_joint(0.3, -0.2, 0.15, 1, 0, 0, 0)
+        assert client.grip()
+        assert client.release()
+        cmds = server.received
+        assert any(c.startswith("MOVEJ") for c in cmds)
+        assert "GRIP" in cmds
+        assert "RELEASE" in cmds
+
+    def test_client_mode_get_pose(self, robot_client_mode):
+        client, server = robot_client_mode
+        pose = client.get_pose()
+        assert pose.x == pytest.approx(0.3)
+        assert pose.y == pytest.approx(-0.2)
+        assert pose.qw == pytest.approx(1.0)

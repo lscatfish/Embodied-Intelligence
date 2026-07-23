@@ -2,13 +2,29 @@
 
 ## 概述
 
-AUBO 机械臂运行 Lua 脚本（AUBOScript），作为 TCP **客户端**连接 PC Agent（TCP 服务端）。
+AUBO 机械臂运行 Lua 脚本（AUBOScript），与 PC Agent 通过 TCP 通信。支持两种连接方向（见下节）。
 
 **核心原则：Lua 只执行原子运动命令，Agent 编排所有逻辑。**
 
 - Lua = 命令执行器（收一条 → 动一下 → 回 OK/ERROR）
 - Agent = 决策者（决定运动顺序、插入视觉检查、错误处理）
 - 吸盘由 Agent 通过命令控制（GRIP/RELEASE）
+
+## 连接模式
+
+PC 与机械臂的 TCP 连接方向可配置（`config.robot_mode`），两种模式都基于脚本接口手册第 10 章的 TCP 接口：
+
+| 模式 | `robot_mode` | PC 角色 | Lua 角色 | Lua 脚本 | 手册接口 |
+|------|-------------|---------|----------|----------|----------|
+| 默认 | `server` | TCP 服务端（监听 8888） | TCP 客户端（主动连接 PC） | `command_server.aubo` | 10.3 `tcp.client` |
+| 反向 | `client` | TCP 客户端（主动连接臂） | TCP 服务端（监听） | `command_server_listen.aubo` | 10.2 `tcp.server` |
+
+- **`server` 模式（默认）**：PC 先 `listen`，Lua 脚本 `tcp.client.connect` 到 PC。此时 Lua 脚本的 `SERVER_IP` 必须填 PC 的 IP。`config.robot_host` 不参与连接（PC 绑 `0.0.0.0`）。
+- **`client` 模式（反向）**：Lua 脚本 `tcp.server.listen` 监听，PC 主动连接。此时 `config.robot_host` 为机械臂 IP，PC 连接到 `robot_host:robot_port`。
+
+两种模式命令协议完全相同（命令-响应、LF 分帧），仅 TCP 发起方向不同。`RobotClient.establish()` 按 `mode` 自动选择 `start_server()`（监听）或 `connect_to_robot()`（主动连接）。
+
+> 选哪种取决于现场网络：若机械臂 IP 固定且 PC 方便监听，用默认 `server`；若希望 PC 主动连臂（臂 IP 固定），用 `client`。
 
 ## 与旧脚本的区别
 

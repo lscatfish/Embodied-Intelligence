@@ -1,4 +1,12 @@
-"""AUBO 机械臂 TCP 控制客户端。PC 作为 TCP 服务端，等待 AUBO 连接。"""
+"""AUBO 机械臂 TCP 控制客户端。
+
+支持两种连接模式（由 mode 参数选择）：
+- "server"（默认）：PC 作为 TCP 服务端监听，AUBO Lua 脚本作为客户端主动连接。
+  对应 Lua 脚本 command_server.aubo（tcp.client，手册 10.3 节）。
+- "client"：PC 作为 TCP 客户端主动连接作为服务端的 AUBO。
+  对应 Lua 脚本 command_server_listen.aubo（tcp.server，手册 10.2 节）。
+  此模式下 host 为机械臂的 IP（即 config.robot_host）。
+"""
 
 from __future__ import annotations
 
@@ -11,14 +19,19 @@ from embodied_agent.robot.pose import RobotPose
 class RobotClient:
     """AUBO 机械臂 TCP 控制客户端。
 
-    PC 作为 TCP 服务端监听，AUBO Lua 脚本作为客户端连接。
+    mode="server"（默认）：PC 监听，AUBO Lua 主动连接（start_server）。
+    mode="client"：PC 主动连接作为服务端的 AUBO（connect_to_robot）。
     每个方法 = 一个原子命令，发送后等待响应。
     """
 
-    def __init__(self, host: str = "0.0.0.0", port: int = 8888, timeout: float = 30.0):
+    def __init__(self, host: str = "0.0.0.0", port: int = 8888, timeout: float = 30.0,
+                 mode: str = "server"):
+        if mode not in ("server", "client"):
+            raise ValueError(f"mode 必须是 'server' 或 'client'，收到 {mode!r}")
         self._host = host
         self._port = port
         self._timeout = timeout
+        self._mode = mode
         self._server_sock: socket.socket | None = None
         self._conn: socket.socket | None = None
         self._lock = threading.Lock()
@@ -44,6 +57,30 @@ class RobotClient:
         except OSError:
             self._cleanup()
             return False
+
+    def connect_to_robot(self, connect_timeout: float = 60.0) -> bool:
+        """客户端模式：PC 主动连接作为 TCP 服务端的 AUBO。
+
+        host 为机械臂 IP（config.robot_host），port 为 Lua 脚本监听的端口。
+        """
+        if self._conn is not None:
+            return True
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(connect_timeout)
+            sock.connect((self._host, self._port))
+            sock.settimeout(self._timeout)
+            self._conn = sock
+            return True
+        except OSError:
+            self._cleanup()
+            return False
+
+    def establish(self, timeout: float = 60.0) -> bool:
+        """根据 mode 自动选择连接方式：server 监听等待，client 主动连接。"""
+        if self._mode == "server":
+            return self.start_server(accept_timeout=timeout)
+        return self.connect_to_robot(connect_timeout=timeout)
 
     def disconnect(self) -> None:
         """断开连接并关闭服务端。"""
