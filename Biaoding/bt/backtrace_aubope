@@ -1,0 +1,32 @@
+create time: Mon Jul 20 22:07:04 2026
+Stack trace (most recent call last) in thread 9123:
+#10   Object "", at 0xffffffff, in 
+#9    Source "/build/eglibc-X4bnBz/eglibc-2.19/misc/../sysdeps/unix/sysv/linux/i386/clone.S", line 129, in  [0xb4d98f8d]
+#8    Source "/build/eglibc-X4bnBz/eglibc-2.19/nptl/pthread_create.c", line 312, in start_thread [0xb4ec5f71]
+#7    Object "/opt/Qt5.5.1/5.5/gcc/lib/libQt5Core.so.5", at 0xb4fc9f5f, in QThread::setTerminationEnabled(bool)
+#6    Source "/root/aubope/teachpendant-v4.5/src/communication/threadengine/communicationthread.cpp", line 82, in CommunicationThread::run() [0x824ea76]
+#5    Source "/root/aubope/teachpendant-v4.5/src/communication/threadengine/communicationthread.cpp", line 257, in CommunicationThread::processTasks(AbstractCmd*) [0x824f578]
+#4    Source "/root/aubope/teachpendant-v4.5/src/communication/interfaceconversionlayer/calibrationinterface.cpp", line 149, in CalibrationInterface::setToolKinematicsParamInterface(ToolParam const&, bool&) [0x8247619]
+#3    Source "/opt/Qt5.5.1/5.5/gcc/include/QtCore/qmap.h", line 632, in QMap<QString, VelAccThreshold>::operator[](QString const&) [0x81ccc0a]
+        629:     detach();
+        630:     Node *n = d->findNode(akey);
+        631:     if (!n)
+      > 632:         return *insert(akey, T());
+        633:     return n->value;
+        634: }
+#2    Source "/opt/Qt5.5.1/5.5/gcc/include/QtCore/qmap.h", line 669, in QMap<QString, VelAccThreshold>::insert(QString const&, VelAccThreshold const&) [0x81ccea6]
+        666:     bool  left = true;
+        667:     while (n) {
+        668:         y = n;
+      > 669:         if (!qMapLessThanKey(n->key, akey)) {
+        670:             lastNode = n;
+        671:             left = true;
+        672:             n = n->leftNode();
+#1    Source "/opt/Qt5.5.1/5.5/gcc/include/QtCore/qmap.h", line 67, in bool qMapLessThanKey<QString>(QString const&, QString const&) [0x81cccbc]
+         65: template <class Key> inline bool qMapLessThanKey(const Key &key1, const Key &key2)
+         66: {
+      >  67:     return key1 < key2;
+         68: }
+         69: 
+         70: template <class Ptr> inline bool qMapLessThanKey(const Ptr *key1, const Ptr *key2)
+#0    Object "/opt/Qt5.5.1/5.5/gcc/lib/libQt5Core.so.5", at 0xb5042807, in operator<(QString const&, QString const&)

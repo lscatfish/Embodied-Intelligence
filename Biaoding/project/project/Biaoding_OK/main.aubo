@@ -1,0 +1,696 @@
+--Main Program
+
+--block script function definition
+  function blockScriptFunc_send_position9()
+    -- ============================================
+    -- 脚本名称: NCalibration_Luuauto
+    -- 功能描述: TCP通信发送当前机器人坐标位置
+    -- ============================================
+    
+    -- 设置TCP服务器IP地址
+    ip = "192.168.35.34"
+    
+    -- 设置TCP服务器端口号
+    port = 8000
+    
+    -- 设置校准点索引号
+    idx = 9
+    
+    -- 建立TCP客户端连接，连接到指定的IP和端口
+    tcp.client.connect(ip, port)
+    
+    -- 获取当前机器人的路径点（位置信息）
+    realpoint = get_current_waypoint()
+    
+    -- 提取当前位置的X坐标
+    posx = realpoint.pos.x
+    
+    -- 提取当前位置的Y坐标
+    posy = realpoint.pos.y
+    
+    -- 格式化坐标字符串：CAL;IDX;X;Y\r\n
+    -- 用 string.char(13,10) 拼接回车换行，确保发送完整
+    coord = string.format("CAL;%d;%.3f;%.3f", idx, posx, posy)
+    sendpos = coord .. string.char(13) .. string.char(10)
+    
+    -- 通过TCP连接发送格式化后的坐标字符串
+    tcp.client.send_str_data(ip, port, sendpos)
+    
+    -- 打印发送成功提示
+    print("send: " .. coord)
+    
+    -- 接收服务器返回的响应数据
+    rec = tcp.client.recv_str_data(ip, port)
+    
+    -- 循环等待，直到收到服务器返回的"ok"确认消息
+    while (rec ~= "ok") do
+        -- 如果收到匹配失败，终止退出
+        if (rec == "match_fail") then
+            print("匹配失败: match_fail，终止退出")
+            return
+        end
+        
+        -- 持续接收服务器响应
+        rec = tcp.client.recv_str_data(ip, port)
+    end
+    
+    -- 收到 ok，继续执行
+    print("校准点 " .. idx .. " 发送成功，服务器确认 ok")
+  end  --function blockScriptFunc_send_position9()
+
+  function blockScriptFunc_send_position4()
+    -- ============================================
+    -- 脚本名称: NCalibration_Luuauto
+    -- 功能描述: TCP通信发送当前机器人坐标位置
+    -- ============================================
+    
+    -- 设置TCP服务器IP地址
+    ip = "192.168.35.34"
+    
+    -- 设置TCP服务器端口号
+    port = 8000
+    
+    -- 设置校准点索引号
+    idx = 4
+    
+    -- 建立TCP客户端连接，连接到指定的IP和端口
+    tcp.client.connect(ip, port)
+    
+    -- 获取当前机器人的路径点（位置信息）
+    realpoint = get_current_waypoint()
+    
+    -- 提取当前位置的X坐标
+    posx = realpoint.pos.x
+    
+    -- 提取当前位置的Y坐标
+    posy = realpoint.pos.y
+    
+    -- 格式化坐标字符串：CAL;IDX;X;Y\r\n
+    -- 用 string.char(13,10) 拼接回车换行，确保发送完整
+    coord = string.format("CAL;%d;%.3f;%.3f", idx, posx, posy)
+    sendpos = coord .. string.char(13) .. string.char(10)
+    
+    -- 通过TCP连接发送格式化后的坐标字符串
+    tcp.client.send_str_data(ip, port, sendpos)
+    
+    -- 打印发送成功提示
+    print("send: " .. coord)
+    
+    -- 接收服务器返回的响应数据
+    rec = tcp.client.recv_str_data(ip, port)
+    
+    -- 循环等待，直到收到服务器返回的"ok"确认消息
+    while (rec ~= "ok") do
+        -- 如果收到匹配失败，终止退出
+        if (rec == "match_fail") then
+            print("匹配失败: match_fail，终止退出")
+            return
+        end
+        
+        -- 持续接收服务器响应
+        rec = tcp.client.recv_str_data(ip, port)
+    end
+    
+    -- 收到 ok，继续执行
+    print("校准点 " .. idx .. " 发送成功，服务器确认 ok")
+  end  --function blockScriptFunc_send_position4()
+
+  function blockScriptFunc_send_position2()
+    -- ============================================
+    -- 脚本名称: NCalibration_Luuauto
+    -- 功能描述: TCP通信发送当前机器人坐标位置
+    -- ============================================
+    
+    -- 设置TCP服务器IP地址
+    ip = "192.168.35.34"
+    
+    -- 设置TCP服务器端口号
+    port = 8000
+    
+    -- 设置校准点索引号
+    idx = 2
+    
+    -- 建立TCP客户端连接，连接到指定的IP和端口
+    tcp.client.connect(ip, port)
+    
+    -- 获取当前机器人的路径点（位置信息）
+    realpoint = get_current_waypoint()
+    
+    -- 提取当前位置的X坐标
+    posx = realpoint.pos.x
+    
+    -- 提取当前位置的Y坐标
+    posy = realpoint.pos.y
+    
+    -- 格式化坐标字符串：CAL;IDX;X;Y\r\n
+    -- 用 string.char(13,10) 拼接回车换行，确保发送完整
+    coord = string.format("CAL;%d;%.3f;%.3f", idx, posx, posy)
+    sendpos = coord .. string.char(13) .. string.char(10)
+    
+    -- 通过TCP连接发送格式化后的坐标字符串
+    tcp.client.send_str_data(ip, port, sendpos)
+    
+    -- 打印发送成功提示
+    print("send: " .. coord)
+    
+    -- 接收服务器返回的响应数据
+    rec = tcp.client.recv_str_data(ip, port)
+    
+    -- 循环等待，直到收到服务器返回的"ok"确认消息
+    while (rec ~= "ok") do
+        -- 如果收到匹配失败，终止退出
+        if (rec == "match_fail") then
+            print("匹配失败: match_fail，终止退出")
+            return
+        end
+        
+        -- 持续接收服务器响应
+        rec = tcp.client.recv_str_data(ip, port)
+    end
+    
+    -- 收到 ok，继续执行
+    print("校准点 " .. idx .. " 发送成功，服务器确认 ok")
+  end  --function blockScriptFunc_send_position2()
+
+  function blockScriptFunc_send_posion5()
+    -- ============================================
+    -- 脚本名称: NCalibration_Luuauto
+    -- 功能描述: TCP通信发送当前机器人坐标位置
+    -- ============================================
+    
+    -- 设置TCP服务器IP地址
+    ip = "192.168.35.34"
+    
+    -- 设置TCP服务器端口号
+    port = 8000
+    
+    -- 设置校准点索引号
+    idx = 5
+    
+    -- 建立TCP客户端连接，连接到指定的IP和端口
+    tcp.client.connect(ip, port)
+    
+    -- 获取当前机器人的路径点（位置信息）
+    realpoint = get_current_waypoint()
+    
+    -- 提取当前位置的X坐标
+    posx = realpoint.pos.x
+    
+    -- 提取当前位置的Y坐标
+    posy = realpoint.pos.y
+    
+    -- 格式化坐标字符串：CAL;IDX;X;Y\r\n
+    -- 用 string.char(13,10) 拼接回车换行，确保发送完整
+    coord = string.format("CAL;%d;%.3f;%.3f", idx, posx, posy)
+    sendpos = coord .. string.char(13) .. string.char(10)
+    
+    -- 通过TCP连接发送格式化后的坐标字符串
+    tcp.client.send_str_data(ip, port, sendpos)
+    
+    -- 打印发送成功提示
+    print("send: " .. coord)
+    
+    -- 接收服务器返回的响应数据
+    rec = tcp.client.recv_str_data(ip, port)
+    
+    -- 循环等待，直到收到服务器返回的"ok"确认消息
+    while (rec ~= "ok") do
+        -- 如果收到匹配失败，终止退出
+        if (rec == "match_fail") then
+            print("匹配失败: match_fail，终止退出")
+            return
+        end
+        
+        -- 持续接收服务器响应
+        rec = tcp.client.recv_str_data(ip, port)
+    end
+    
+    -- 收到 ok，继续执行
+    print("校准点 " .. idx .. " 发送成功，服务器确认 ok")
+  end  --function blockScriptFunc_send_posion5()
+
+  function blockScriptFunc_send_position3()
+    -- ============================================
+    -- 脚本名称: NCalibration_Luuauto
+    -- 功能描述: TCP通信发送当前机器人坐标位置
+    -- ============================================
+    
+    -- 设置TCP服务器IP地址
+    ip = "192.168.35.34"
+    
+    -- 设置TCP服务器端口号
+    port = 8000
+    
+    -- 设置校准点索引号
+    idx = 3
+    
+    -- 建立TCP客户端连接，连接到指定的IP和端口
+    tcp.client.connect(ip, port)
+    
+    -- 获取当前机器人的路径点（位置信息）
+    realpoint = get_current_waypoint()
+    
+    -- 提取当前位置的X坐标
+    posx = realpoint.pos.x
+    
+    -- 提取当前位置的Y坐标
+    posy = realpoint.pos.y
+    
+    -- 格式化坐标字符串：CAL;IDX;X;Y\r\n
+    -- 用 string.char(13,10) 拼接回车换行，确保发送完整
+    coord = string.format("CAL;%d;%.3f;%.3f", idx, posx, posy)
+    sendpos = coord .. string.char(13) .. string.char(10)
+    
+    -- 通过TCP连接发送格式化后的坐标字符串
+    tcp.client.send_str_data(ip, port, sendpos)
+    
+    -- 打印发送成功提示
+    print("send: " .. coord)
+    
+    -- 接收服务器返回的响应数据
+    rec = tcp.client.recv_str_data(ip, port)
+    
+    -- 循环等待，直到收到服务器返回的"ok"确认消息
+    while (rec ~= "ok") do
+        -- 如果收到匹配失败，终止退出
+        if (rec == "match_fail") then
+            print("匹配失败: match_fail，终止退出")
+            return
+        end
+        
+        -- 持续接收服务器响应
+        rec = tcp.client.recv_str_data(ip, port)
+    end
+    
+    -- 收到 ok，继续执行
+    print("校准点 " .. idx .. " 发送成功，服务器确认 ok")
+  end  --function blockScriptFunc_send_position3()
+
+  function blockScriptFunc_send_position7()
+    -- ============================================
+    -- 脚本名称: NCalibration_Luuauto
+    -- 功能描述: TCP通信发送当前机器人坐标位置
+    -- ============================================
+    
+    -- 设置TCP服务器IP地址
+    ip = "192.168.35.34"
+    
+    -- 设置TCP服务器端口号
+    port = 8000
+    
+    -- 设置校准点索引号
+    idx = 7
+    
+    -- 建立TCP客户端连接，连接到指定的IP和端口
+    tcp.client.connect(ip, port)
+    
+    -- 获取当前机器人的路径点（位置信息）
+    realpoint = get_current_waypoint()
+    
+    -- 提取当前位置的X坐标
+    posx = realpoint.pos.x
+    
+    -- 提取当前位置的Y坐标
+    posy = realpoint.pos.y
+    
+    -- 格式化坐标字符串：CAL;IDX;X;Y\r\n
+    -- 用 string.char(13,10) 拼接回车换行，确保发送完整
+    coord = string.format("CAL;%d;%.3f;%.3f", idx, posx, posy)
+    sendpos = coord .. string.char(13) .. string.char(10)
+    
+    -- 通过TCP连接发送格式化后的坐标字符串
+    tcp.client.send_str_data(ip, port, sendpos)
+    
+    -- 打印发送成功提示
+    print("send: " .. coord)
+    
+    -- 接收服务器返回的响应数据
+    rec = tcp.client.recv_str_data(ip, port)
+    
+    -- 循环等待，直到收到服务器返回的"ok"确认消息
+    while (rec ~= "ok") do
+        -- 如果收到匹配失败，终止退出
+        if (rec == "match_fail") then
+            print("匹配失败: match_fail，终止退出")
+            return
+        end
+        
+        -- 持续接收服务器响应
+        rec = tcp.client.recv_str_data(ip, port)
+    end
+    
+    -- 收到 ok，继续执行
+    print("校准点 " .. idx .. " 发送成功，服务器确认 ok")
+  end  --function blockScriptFunc_send_position7()
+
+  function blockScriptFunc_send_position1()
+    -- ============================================
+    -- 脚本名称: NCalibration_Luuauto
+    -- 功能描述: TCP通信发送当前机器人坐标位置
+    -- ============================================
+    
+    -- 设置TCP服务器IP地址
+    ip = "192.168.35.34"
+    
+    -- 设置TCP服务器端口号
+    port = 8000
+    
+    -- 设置校准点索引号
+    idx = 1
+    
+    -- 建立TCP客户端连接，连接到指定的IP和端口
+    tcp.client.connect(ip, port)
+    
+    -- 获取当前机器人的路径点（位置信息）
+    realpoint = get_current_waypoint()
+    
+    -- 提取当前位置的X坐标
+    posx = realpoint.pos.x
+    
+    -- 提取当前位置的Y坐标
+    posy = realpoint.pos.y
+    
+    -- 格式化坐标字符串：CAL;IDX;X;Y\r\n
+    -- 用 string.char(13,10) 拼接回车换行，确保发送完整
+    coord = string.format("CAL;%d;%.3f;%.3f", idx, posx, posy)
+    sendpos = coord .. string.char(13) .. string.char(10)
+    
+    -- 通过TCP连接发送格式化后的坐标字符串
+    tcp.client.send_str_data(ip, port, sendpos)
+    
+    -- 打印发送成功提示
+    print("send: " .. coord)
+    
+    -- 接收服务器返回的响应数据
+    rec = tcp.client.recv_str_data(ip, port)
+    
+    -- 循环等待，直到收到服务器返回的"ok"确认消息
+    while (rec ~= "ok") do
+        -- 如果收到匹配失败，终止退出
+        if (rec == "match_fail") then
+            print("匹配失败: match_fail，终止退出")
+            return
+        end
+        
+        -- 持续接收服务器响应
+        rec = tcp.client.recv_str_data(ip, port)
+    end
+    
+    -- 收到 ok，继续执行
+    print("校准点 " .. idx .. " 发送成功，服务器确认 ok")
+  end  --function blockScriptFunc_send_position1()
+
+  function blockScriptFunc_send_position8()
+    -- ============================================
+    -- 脚本名称: NCalibration_Luuauto
+    -- 功能描述: TCP通信发送当前机器人坐标位置
+    -- ============================================
+    
+    -- 设置TCP服务器IP地址
+    ip = "192.168.35.34"
+    
+    -- 设置TCP服务器端口号
+    port = 8000
+    
+    -- 设置校准点索引号
+    idx = 8
+    
+    -- 建立TCP客户端连接，连接到指定的IP和端口
+    tcp.client.connect(ip, port)
+    
+    -- 获取当前机器人的路径点（位置信息）
+    realpoint = get_current_waypoint()
+    
+    -- 提取当前位置的X坐标
+    posx = realpoint.pos.x
+    
+    -- 提取当前位置的Y坐标
+    posy = realpoint.pos.y
+    
+    -- 格式化坐标字符串：CAL;IDX;X;Y\r\n
+    -- 用 string.char(13,10) 拼接回车换行，确保发送完整
+    coord = string.format("CAL;%d;%.3f;%.3f", idx, posx, posy)
+    sendpos = coord .. string.char(13) .. string.char(10)
+    
+    -- 通过TCP连接发送格式化后的坐标字符串
+    tcp.client.send_str_data(ip, port, sendpos)
+    
+    -- 打印发送成功提示
+    print("send: " .. coord)
+    
+    -- 接收服务器返回的响应数据
+    rec = tcp.client.recv_str_data(ip, port)
+    
+    -- 循环等待，直到收到服务器返回的"ok"确认消息
+    while (rec ~= "ok") do
+        -- 如果收到匹配失败，终止退出
+        if (rec == "match_fail") then
+            print("匹配失败: match_fail，终止退出")
+            return
+        end
+        
+        -- 持续接收服务器响应
+        rec = tcp.client.recv_str_data(ip, port)
+    end
+    
+    -- 收到 ok，继续执行
+    print("校准点 " .. idx .. " 发送成功，服务器确认 ok")
+  end  --function blockScriptFunc_send_position8()
+
+  function blockScriptFunc_send_posion6()
+    -- ============================================
+    -- 脚本名称: NCalibration_Luuauto
+    -- 功能描述: TCP通信发送当前机器人坐标位置
+    -- ============================================
+    
+    -- 设置TCP服务器IP地址
+    ip = "192.168.35.34"
+    
+    -- 设置TCP服务器端口号
+    port = 8000
+    
+    -- 设置校准点索引号
+    idx = 6
+    
+    -- 建立TCP客户端连接，连接到指定的IP和端口
+    tcp.client.connect(ip, port)
+    
+    -- 获取当前机器人的路径点（位置信息）
+    realpoint = get_current_waypoint()
+    
+    -- 提取当前位置的X坐标
+    posx = realpoint.pos.x
+    
+    -- 提取当前位置的Y坐标
+    posy = realpoint.pos.y
+    
+    -- 格式化坐标字符串：CAL;IDX;X;Y\r\n
+    -- 用 string.char(13,10) 拼接回车换行，确保发送完整
+    coord = string.format("CAL;%d;%.3f;%.3f", idx, posx, posy)
+    sendpos = coord .. string.char(13) .. string.char(10)
+    
+    -- 通过TCP连接发送格式化后的坐标字符串
+    tcp.client.send_str_data(ip, port, sendpos)
+    
+    -- 打印发送成功提示
+    print("send: " .. coord)
+    
+    -- 接收服务器返回的响应数据
+    rec = tcp.client.recv_str_data(ip, port)
+    
+    -- 循环等待，直到收到服务器返回的"ok"确认消息
+    while (rec ~= "ok") do
+        -- 如果收到匹配失败，终止退出
+        if (rec == "match_fail") then
+            print("匹配失败: match_fail，终止退出")
+            return
+        end
+        
+        -- 持续接收服务器响应
+        rec = tcp.client.recv_str_data(ip, port)
+    end
+    
+    -- 收到 ok，继续执行
+    print("校准点 " .. idx .. " 发送成功，服务器确认 ok")
+  end  --function blockScriptFunc_send_posion6()
+
+--(Logic tree item : Project_Program) Project_Program
+  --(Logic tree item : Move) Move2paizhao
+  init_global_move_profile()
+  set_joint_maxvelc({0.389427,0.389427,0.389427,0.466527,0.466527,0.466527})
+  set_joint_maxacc({2.596317,2.596317,2.596317,3.110439,3.110439,3.110439})
+    --(Logic tree item : Waypoint) Waypoint
+    set_current_logic_tree_item("516eb6d38d264564b7c504490bd345b8")
+    move_joint({-0.000003, 0.322637, -0.611409, 0.636740, -1.570793, 0.000000}, true)
+    set_step_breakpoint()
+  --(Logic tree item : Set) SetX
+  set_current_logic_tree_item("0ed06719d5d146bb94e4d5f7d615a7b3")
+  set_global_variable("V_D_X", 0.01)
+  --(Logic tree item : Set) SetY
+  set_current_logic_tree_item("46e6fd924ac44d4e9dae8955e28738e6")
+  set_global_variable("V_D_Y", 0.01)
+  --(Logic tree item : Wait) Wait
+  set_current_logic_tree_item("a75e7201366243a19f010d321c782de8")
+  sleep(0.5)
+  set_step_breakpoint()
+  --(Logic tree item : Move) MoveTO1
+  init_global_move_profile()
+  set_joint_maxvelc({0.259618,0.259618,0.259618,0.311018,0.311018,0.311018})
+  set_joint_maxacc({1.730878,1.730878,1.730878,2.073626,2.073626,2.073626})
+  set_relative_offset({0 - get_global_variable("V_D_X"), 0 - get_global_variable("V_D_Y"), 0}, rpy2quaternion({d2r(0), d2r(0), d2r(0)}))
+    --(Logic tree item : Waypoint) Waypoint
+    set_current_logic_tree_item("b7a371bd41aa446783d421995f058b56")
+    move_joint(get_global_variable("Realtime_Waypoint"), true)
+    set_step_breakpoint()
+  --(Logic tree item : Script) send_position1
+  set_current_logic_tree_item("88ddc65a84d24bddb3f8b9aee40c4d6b")
+  blockScriptFunc_send_position1()
+  set_step_breakpoint()
+  --(Logic tree item : Wait) Wait
+  set_current_logic_tree_item("e44f4c3924114bbc807b12cc649f892e")
+  sleep(0.5)
+  set_step_breakpoint()
+  --(Logic tree item : Move) MoveTO2
+  init_global_move_profile()
+  set_joint_maxvelc({0.259618,0.259618,0.259618,0.311018,0.311018,0.311018})
+  set_joint_maxacc({1.730878,1.730878,1.730878,2.073626,2.073626,2.073626})
+  set_relative_offset({0 - get_global_variable("V_D_X"), 0, 0}, rpy2quaternion({d2r(0), d2r(0), d2r(0)}))
+    --(Logic tree item : Waypoint) Waypoint
+    set_current_logic_tree_item("a42dc50bc1a34ed280dd3a54de11b0ad")
+    move_joint(get_global_variable("Realtime_Waypoint"), true)
+    set_step_breakpoint()
+  --(Logic tree item : Script) send_position2
+  set_current_logic_tree_item("0ac65470169547f8a99bff32e007bb62")
+  blockScriptFunc_send_position2()
+  set_step_breakpoint()
+  --(Logic tree item : Wait) Wait
+  set_current_logic_tree_item("df4678e94a4c421b9e14af61662ac129")
+  sleep(0.5)
+  set_step_breakpoint()
+  --(Logic tree item : Move) MoveTO3
+  init_global_move_profile()
+  set_joint_maxvelc({0.259618,0.259618,0.259618,0.311018,0.311018,0.311018})
+  set_joint_maxacc({1.730878,1.730878,1.730878,2.073626,2.073626,2.073626})
+  set_relative_offset({0 - get_global_variable("V_D_X"), 0, 0}, rpy2quaternion({d2r(0), d2r(0), d2r(0)}))
+    --(Logic tree item : Waypoint) Waypoint
+    set_current_logic_tree_item("8cb42a28b0ab483cbd715059df693f58")
+    move_joint(get_global_variable("Realtime_Waypoint"), true)
+    set_step_breakpoint()
+  --(Logic tree item : Script) send_position3
+  set_current_logic_tree_item("c41fb83cc8ce46d9a24e04b1b1994adf")
+  blockScriptFunc_send_position3()
+  set_step_breakpoint()
+  --(Logic tree item : Wait) Wait
+  set_current_logic_tree_item("4034a1ffcc52415e804e8bdf3e25156e")
+  sleep(0.5)
+  set_step_breakpoint()
+  --(Logic tree item : Move) MoveTO4
+  init_global_move_profile()
+  set_joint_maxvelc({0.259618,0.259618,0.259618,0.311018,0.311018,0.311018})
+  set_joint_maxacc({1.730878,1.730878,1.730878,2.073626,2.073626,2.073626})
+  set_relative_offset({0, 0 - get_global_variable("V_D_Y"), 0}, rpy2quaternion({d2r(0), d2r(0), d2r(0)}))
+    --(Logic tree item : Waypoint) Waypoint
+    set_current_logic_tree_item("1d7a6f994de142e68fe8f59441191797")
+    move_joint(get_global_variable("Realtime_Waypoint"), true)
+    set_step_breakpoint()
+  --(Logic tree item : Script) send_position4
+  set_current_logic_tree_item("ef060fcc7c9b4eb0909b6d70dcdd332a")
+  blockScriptFunc_send_position4()
+  set_step_breakpoint()
+  --(Logic tree item : Wait) Wait
+  set_current_logic_tree_item("632cb994ac83435598dc67c78ca89aea")
+  sleep(0.5)
+  set_step_breakpoint()
+  --(Logic tree item : Move) MoveTO5
+  init_global_move_profile()
+  set_joint_maxvelc({0.259618,0.259618,0.259618,0.311018,0.311018,0.311018})
+  set_joint_maxacc({1.730878,1.730878,1.730878,2.073626,2.073626,2.073626})
+  set_relative_offset({get_global_variable("V_D_X"), 0, 0}, rpy2quaternion({d2r(0), d2r(0), d2r(0)}))
+    --(Logic tree item : Waypoint) Waypoint
+    set_current_logic_tree_item("33ec93a6504d4403a0ef74f0a906c95f")
+    move_joint(get_global_variable("Realtime_Waypoint"), true)
+    set_step_breakpoint()
+  --(Logic tree item : Script) send_posion5
+  set_current_logic_tree_item("4b6fe0c5e3534ba08e5db8de70ee9e22")
+  blockScriptFunc_send_posion5()
+  set_step_breakpoint()
+  --(Logic tree item : Wait) Wait
+  set_current_logic_tree_item("1f396381dca84a53ac8cc8a56b83cff2")
+  sleep(0.5)
+  set_step_breakpoint()
+  --(Logic tree item : Move) MoveTO6
+  init_global_move_profile()
+  set_joint_maxvelc({0.259618,0.259618,0.259618,0.311018,0.311018,0.311018})
+  set_joint_maxacc({1.730878,1.730878,1.730878,2.073626,2.073626,2.073626})
+  set_relative_offset({get_global_variable("V_D_X"), 0, 0}, rpy2quaternion({d2r(0), d2r(0), d2r(0)}))
+    --(Logic tree item : Waypoint) Waypoint
+    set_current_logic_tree_item("1a74958244114c3f9d0748d0cbcf644c")
+    move_joint(get_global_variable("Realtime_Waypoint"), true)
+    set_step_breakpoint()
+  --(Logic tree item : Script) send_posion6
+  set_current_logic_tree_item("2bb5cabd078b4ee9994e94d6215ed187")
+  blockScriptFunc_send_posion6()
+  set_step_breakpoint()
+  --(Logic tree item : Wait) Wait
+  set_current_logic_tree_item("61c9648adcf648a09e92577e442746e2")
+  sleep(0.5)
+  set_step_breakpoint()
+  --(Logic tree item : Move) MoveTO7
+  init_global_move_profile()
+  set_joint_maxvelc({0.259618,0.259618,0.259618,0.311018,0.311018,0.311018})
+  set_joint_maxacc({1.730878,1.730878,1.730878,2.073626,2.073626,2.073626})
+  set_relative_offset({0, 0 - get_global_variable("V_D_Y"), 0}, rpy2quaternion({d2r(0), d2r(0), d2r(0)}))
+    --(Logic tree item : Waypoint) Waypoint
+    set_current_logic_tree_item("64a354807da948cbab685dc828067dca")
+    move_joint(get_global_variable("Realtime_Waypoint"), true)
+    set_step_breakpoint()
+  --(Logic tree item : Script) send_position7
+  set_current_logic_tree_item("938cd074ba944c139cf26efb692e95fb")
+  blockScriptFunc_send_position7()
+  set_step_breakpoint()
+  --(Logic tree item : Wait) Wait
+  set_current_logic_tree_item("f09eb266d7cc41888aa2711cc9d989af")
+  sleep(0.5)
+  set_step_breakpoint()
+  --(Logic tree item : Move) MoveTO8
+  init_global_move_profile()
+  set_joint_maxvelc({0.259618,0.259618,0.259618,0.311018,0.311018,0.311018})
+  set_joint_maxacc({1.730878,1.730878,1.730878,2.073626,2.073626,2.073626})
+  set_relative_offset({0 - get_global_variable("V_D_X"), 0, 0}, rpy2quaternion({d2r(0), d2r(0), d2r(0)}))
+    --(Logic tree item : Waypoint) Waypoint
+    set_current_logic_tree_item("574d0c43211e49a28c09c7c2bf590aed")
+    move_joint(get_global_variable("Realtime_Waypoint"), true)
+    set_step_breakpoint()
+  --(Logic tree item : Script) send_position8
+  set_current_logic_tree_item("a3101f0d980448f4b7e07fc8cc2f6640")
+  blockScriptFunc_send_position8()
+  set_step_breakpoint()
+  --(Logic tree item : Wait) Wait
+  set_current_logic_tree_item("f354576860db40e585d44b3e96f20fc8")
+  sleep(0.5)
+  set_step_breakpoint()
+  --(Logic tree item : Move) MoveTO9
+  init_global_move_profile()
+  set_joint_maxvelc({0.259618,0.259618,0.259618,0.311018,0.311018,0.311018})
+  set_joint_maxacc({1.730878,1.730878,1.730878,2.073626,2.073626,2.073626})
+  set_relative_offset({0 - get_global_variable("V_D_X"), 0, 0}, rpy2quaternion({d2r(0), d2r(0), d2r(0)}))
+    --(Logic tree item : Waypoint) Waypoint
+    set_current_logic_tree_item("de3e82eb5840494dbb3c25b708486a28")
+    move_joint(get_global_variable("Realtime_Waypoint"), true)
+    set_step_breakpoint()
+  --(Logic tree item : Script) send_position9
+  set_current_logic_tree_item("6702da7949f040de9105c9dacf9688cd")
+  blockScriptFunc_send_position9()
+  set_step_breakpoint()
+  --(Logic tree item : Wait) Wait
+  set_current_logic_tree_item("b8d71562d8054ce88e5dc613b4ad8211")
+  sleep(0.5)
+  set_step_breakpoint()
+  --(Logic tree item : Move) Move2paizhao
+  init_global_move_profile()
+  set_joint_maxvelc({0.389427,0.389427,0.389427,0.466527,0.466527,0.466527})
+  set_joint_maxacc({2.596317,2.596317,2.596317,3.110439,3.110439,3.110439})
+    --(Logic tree item : Waypoint) Waypoint
+    set_current_logic_tree_item("5220aefbbd17435987a978db45cd3de2")
+    move_joint({-0.000003, 0.322637, -0.611409, 0.636740, -1.570793, 0.000000}, true)
+    set_step_breakpoint()

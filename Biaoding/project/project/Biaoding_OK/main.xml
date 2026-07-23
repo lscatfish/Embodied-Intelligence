@@ -1,0 +1,472 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MainProgram>
+    <Condition ConditionType="Project_Program" ConditionAlias="Project_Program" ConditionUuid="782c53d11c4a41e58f332f1f68f090d9">
+        <Attribute>
+            <md5OfProjectContinueFile></md5OfProjectContinueFile>
+            <md5OfProjectPauseFile></md5OfProjectPauseFile>
+            <md5OfProjectStopFile></md5OfProjectStopFile>
+            <projectContinueFile></projectContinueFile>
+            <projectPauseFile></projectPauseFile>
+            <projectStopFile></projectStopFile>
+            <selectProjectContinue>false</selectProjectContinue>
+            <selectProjectPause>false</selectProjectPause>
+            <selectProjectStop>false</selectProjectStop>
+        </Attribute>
+        <Condition ConditionType="Move" ConditionAlias="Move2paizhao" ConditionUuid="666cdf403e2b456eab7ad75a89b2e06d">
+            <Attribute>
+                <MoveConditionMode>MoveJoint</MoveConditionMode>
+                <ArrivalAheadThreshold>0.000000</ArrivalAheadThreshold>
+                <ArrivalAheadType>None</ArrivalAheadType>
+                <EnableArrivalAhead>false</EnableArrivalAhead>
+                <EnableOffset>false</EnableOffset>
+                <JointAcc>15,15,15,15,15,15</JointAcc>
+                <JointSpeed>15,15,15,15,15,15</JointSpeed>
+                <OffsetCoordName>Base</OffsetCoordName>
+                <OffsetCoordType>BaseCoord</OffsetCoordType>
+                <OffsetRX></OffsetRX>
+                <OffsetRY></OffsetRY>
+                <OffsetRZ></OffsetRZ>
+                <OffsetX></OffsetX>
+                <OffsetY></OffsetY>
+                <OffsetZ></OffsetZ>
+                <angleJerkRatio>0.25</angleJerkRatio>
+                <isInGluing>false</isInGluing>
+                <isInMoveGroup>false</isInMoveGroup>
+                <jerkRatio>0.25</jerkRatio>
+            </Attribute>
+            <Condition ConditionType="Waypoint" ConditionAlias="Waypoint" ConditionUuid="516eb6d38d264564b7c504490bd345b8">
+                <Attribute>
+                    <WaypointConditionMode>FixedPoint</WaypointConditionMode>
+                    <FixedPoint>-0.534181,-0.121499,0.615014,0.000005,0.707106,-0.707108,-0.000002,-0.000003,0.322637,-0.611409,0.636740,-1.570793,0.000000</FixedPoint>
+                </Attribute>
+            </Condition>
+        </Condition>
+        <Condition ConditionType="Set" ConditionAlias="SetX" ConditionUuid="0ed06719d5d146bb94e4d5f7d615a7b3">
+            <Attribute>
+                <SetConditionMode>Variable</SetConditionMode>
+                <VarAssignmentExp>0.01</VarAssignmentExp>
+                <VarName>V_D_X</VarName>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Set" ConditionAlias="SetY" ConditionUuid="46e6fd924ac44d4e9dae8955e28738e6">
+            <Attribute>
+                <SetConditionMode>Variable</SetConditionMode>
+                <VarAssignmentExp>0.01</VarAssignmentExp>
+                <VarName>V_D_Y</VarName>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Wait" ConditionAlias="Wait" ConditionUuid="a75e7201366243a19f010d321c782de8">
+            <Attribute>
+                <WaitConditionMode>Time</WaitConditionMode>
+                <WaitTime>0.5</WaitTime>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Move" ConditionAlias="MoveTO1" ConditionUuid="bb3448cb98eb44f583c5a4709b6a27da">
+            <Attribute>
+                <MoveConditionMode>MoveJoint</MoveConditionMode>
+                <ArrivalAheadThreshold>0.000000</ArrivalAheadThreshold>
+                <ArrivalAheadType>None</ArrivalAheadType>
+                <EnableArrivalAhead>false</EnableArrivalAhead>
+                <EnableOffset>true</EnableOffset>
+                <JointAcc>10,10,10,10,10,10</JointAcc>
+                <JointSpeed>10,10,10,10,10,10</JointSpeed>
+                <OffsetCoordName>Base</OffsetCoordName>
+                <OffsetCoordType>BaseCoord</OffsetCoordType>
+                <OffsetRX>0</OffsetRX>
+                <OffsetRY>0</OffsetRY>
+                <OffsetRZ>0</OffsetRZ>
+                <OffsetX>0 - V_D_X</OffsetX>
+                <OffsetY>0 - V_D_Y</OffsetY>
+                <OffsetZ>0</OffsetZ>
+                <angleJerkRatio>0.25</angleJerkRatio>
+                <isInGluing>false</isInGluing>
+                <isInMoveGroup>false</isInMoveGroup>
+                <jerkRatio>0.25</jerkRatio>
+            </Attribute>
+            <Condition ConditionType="Waypoint" ConditionAlias="Waypoint" ConditionUuid="b7a371bd41aa446783d421995f058b56">
+                <Attribute>
+                    <WaypointConditionMode>VarPoint</WaypointConditionMode>
+                    <VarPoint>Realtime_Waypoint</VarPoint>
+                </Attribute>
+            </Condition>
+        </Condition>
+        <Condition ConditionType="Script" ConditionAlias="send_position1" ConditionUuid="88ddc65a84d24bddb3f8b9aee40c4d6b">
+            <Attribute>
+                <ScriptConditionMode>BlockScript</ScriptConditionMode>
+                <MD5>4e509013e19e8a448da14a8f6ca62fa5</MD5>
+                <ScriptFileName>send_position1</ScriptFileName>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Wait" ConditionAlias="Wait" ConditionUuid="e44f4c3924114bbc807b12cc649f892e">
+            <Attribute>
+                <WaitConditionMode>Time</WaitConditionMode>
+                <WaitTime>0.5</WaitTime>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Move" ConditionAlias="MoveTO2" ConditionUuid="f93c118380a44e25b7b53c45144290f1">
+            <Attribute>
+                <MoveConditionMode>MoveJoint</MoveConditionMode>
+                <ArrivalAheadThreshold>0.000000</ArrivalAheadThreshold>
+                <ArrivalAheadType>None</ArrivalAheadType>
+                <EnableArrivalAhead>false</EnableArrivalAhead>
+                <EnableOffset>true</EnableOffset>
+                <JointAcc>10,10,10,10,10,10</JointAcc>
+                <JointSpeed>10,10,10,10,10,10</JointSpeed>
+                <OffsetCoordName>Base</OffsetCoordName>
+                <OffsetCoordType>BaseCoord</OffsetCoordType>
+                <OffsetRX>0</OffsetRX>
+                <OffsetRY>0</OffsetRY>
+                <OffsetRZ>0</OffsetRZ>
+                <OffsetX>0 - V_D_X</OffsetX>
+                <OffsetY>0</OffsetY>
+                <OffsetZ>0</OffsetZ>
+                <angleJerkRatio>0.25</angleJerkRatio>
+                <isInGluing>false</isInGluing>
+                <isInMoveGroup>false</isInMoveGroup>
+                <jerkRatio>0.25</jerkRatio>
+            </Attribute>
+            <Condition ConditionType="Waypoint" ConditionAlias="Waypoint" ConditionUuid="a42dc50bc1a34ed280dd3a54de11b0ad">
+                <Attribute>
+                    <WaypointConditionMode>VarPoint</WaypointConditionMode>
+                    <VarPoint>Realtime_Waypoint</VarPoint>
+                </Attribute>
+            </Condition>
+        </Condition>
+        <Condition ConditionType="Script" ConditionAlias="send_position2" ConditionUuid="0ac65470169547f8a99bff32e007bb62">
+            <Attribute>
+                <ScriptConditionMode>BlockScript</ScriptConditionMode>
+                <MD5>0b168e5450fbea87026c872e9e84b4f2</MD5>
+                <ScriptFileName>send_position2</ScriptFileName>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Wait" ConditionAlias="Wait" ConditionUuid="df4678e94a4c421b9e14af61662ac129">
+            <Attribute>
+                <WaitConditionMode>Time</WaitConditionMode>
+                <WaitTime>0.5</WaitTime>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Move" ConditionAlias="MoveTO3" ConditionUuid="ea4680d9ceee48a4b9b94be1d946dc3b">
+            <Attribute>
+                <MoveConditionMode>MoveJoint</MoveConditionMode>
+                <ArrivalAheadThreshold>0.000000</ArrivalAheadThreshold>
+                <ArrivalAheadType>None</ArrivalAheadType>
+                <EnableArrivalAhead>false</EnableArrivalAhead>
+                <EnableOffset>true</EnableOffset>
+                <JointAcc>10,10,10,10,10,10</JointAcc>
+                <JointSpeed>10,10,10,10,10,10</JointSpeed>
+                <OffsetCoordName>Base</OffsetCoordName>
+                <OffsetCoordType>BaseCoord</OffsetCoordType>
+                <OffsetRX>0</OffsetRX>
+                <OffsetRY>0</OffsetRY>
+                <OffsetRZ>0</OffsetRZ>
+                <OffsetX>0 - V_D_X</OffsetX>
+                <OffsetY>0</OffsetY>
+                <OffsetZ>0</OffsetZ>
+                <angleJerkRatio>0.25</angleJerkRatio>
+                <isInGluing>false</isInGluing>
+                <isInMoveGroup>false</isInMoveGroup>
+                <jerkRatio>0.25</jerkRatio>
+            </Attribute>
+            <Condition ConditionType="Waypoint" ConditionAlias="Waypoint" ConditionUuid="8cb42a28b0ab483cbd715059df693f58">
+                <Attribute>
+                    <WaypointConditionMode>VarPoint</WaypointConditionMode>
+                    <VarPoint>Realtime_Waypoint</VarPoint>
+                </Attribute>
+            </Condition>
+        </Condition>
+        <Condition ConditionType="Script" ConditionAlias="send_position3" ConditionUuid="c41fb83cc8ce46d9a24e04b1b1994adf">
+            <Attribute>
+                <ScriptConditionMode>BlockScript</ScriptConditionMode>
+                <MD5>1f4d089b4964183f94bbf564f2548023</MD5>
+                <ScriptFileName>send_position3</ScriptFileName>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Wait" ConditionAlias="Wait" ConditionUuid="4034a1ffcc52415e804e8bdf3e25156e">
+            <Attribute>
+                <WaitConditionMode>Time</WaitConditionMode>
+                <WaitTime>0.5</WaitTime>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Move" ConditionAlias="MoveTO4" ConditionUuid="1c85d7084af74d808e303780c9dc5d2a">
+            <Attribute>
+                <MoveConditionMode>MoveJoint</MoveConditionMode>
+                <ArrivalAheadThreshold>0.000000</ArrivalAheadThreshold>
+                <ArrivalAheadType>None</ArrivalAheadType>
+                <EnableArrivalAhead>false</EnableArrivalAhead>
+                <EnableOffset>true</EnableOffset>
+                <JointAcc>10,10,10,10,10,10</JointAcc>
+                <JointSpeed>10,10,10,10,10,10</JointSpeed>
+                <OffsetCoordName>Base</OffsetCoordName>
+                <OffsetCoordType>BaseCoord</OffsetCoordType>
+                <OffsetRX>0</OffsetRX>
+                <OffsetRY>0</OffsetRY>
+                <OffsetRZ>0</OffsetRZ>
+                <OffsetX>0</OffsetX>
+                <OffsetY>0 - V_D_Y</OffsetY>
+                <OffsetZ>0</OffsetZ>
+                <angleJerkRatio>0.25</angleJerkRatio>
+                <isInGluing>false</isInGluing>
+                <isInMoveGroup>false</isInMoveGroup>
+                <jerkRatio>0.25</jerkRatio>
+            </Attribute>
+            <Condition ConditionType="Waypoint" ConditionAlias="Waypoint" ConditionUuid="1d7a6f994de142e68fe8f59441191797">
+                <Attribute>
+                    <WaypointConditionMode>VarPoint</WaypointConditionMode>
+                    <VarPoint>Realtime_Waypoint</VarPoint>
+                </Attribute>
+            </Condition>
+        </Condition>
+        <Condition ConditionType="Script" ConditionAlias="send_position4" ConditionUuid="ef060fcc7c9b4eb0909b6d70dcdd332a">
+            <Attribute>
+                <ScriptConditionMode>BlockScript</ScriptConditionMode>
+                <MD5>736477bb835f65bbe1e29e3b49cfae4f</MD5>
+                <ScriptFileName>send_position4</ScriptFileName>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Wait" ConditionAlias="Wait" ConditionUuid="632cb994ac83435598dc67c78ca89aea">
+            <Attribute>
+                <WaitConditionMode>Time</WaitConditionMode>
+                <WaitTime>0.5</WaitTime>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Move" ConditionAlias="MoveTO5" ConditionUuid="ea16904ed4244167add36915531010dd">
+            <Attribute>
+                <MoveConditionMode>MoveJoint</MoveConditionMode>
+                <ArrivalAheadThreshold>0.000000</ArrivalAheadThreshold>
+                <ArrivalAheadType>None</ArrivalAheadType>
+                <EnableArrivalAhead>false</EnableArrivalAhead>
+                <EnableOffset>true</EnableOffset>
+                <JointAcc>10,10,10,10,10,10</JointAcc>
+                <JointSpeed>10,10,10,10,10,10</JointSpeed>
+                <OffsetCoordName>Base</OffsetCoordName>
+                <OffsetCoordType>BaseCoord</OffsetCoordType>
+                <OffsetRX>0</OffsetRX>
+                <OffsetRY>0</OffsetRY>
+                <OffsetRZ>0</OffsetRZ>
+                <OffsetX>V_D_X</OffsetX>
+                <OffsetY>0</OffsetY>
+                <OffsetZ>0</OffsetZ>
+                <angleJerkRatio>0.25</angleJerkRatio>
+                <isInGluing>false</isInGluing>
+                <isInMoveGroup>false</isInMoveGroup>
+                <jerkRatio>0.25</jerkRatio>
+            </Attribute>
+            <Condition ConditionType="Waypoint" ConditionAlias="Waypoint" ConditionUuid="33ec93a6504d4403a0ef74f0a906c95f">
+                <Attribute>
+                    <WaypointConditionMode>VarPoint</WaypointConditionMode>
+                    <VarPoint>Realtime_Waypoint</VarPoint>
+                </Attribute>
+            </Condition>
+        </Condition>
+        <Condition ConditionType="Script" ConditionAlias="send_posion5" ConditionUuid="4b6fe0c5e3534ba08e5db8de70ee9e22">
+            <Attribute>
+                <ScriptConditionMode>BlockScript</ScriptConditionMode>
+                <MD5>9647ce3f85c53b471eabc27e83332037</MD5>
+                <ScriptFileName>send_posion5</ScriptFileName>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Wait" ConditionAlias="Wait" ConditionUuid="1f396381dca84a53ac8cc8a56b83cff2">
+            <Attribute>
+                <WaitConditionMode>Time</WaitConditionMode>
+                <WaitTime>0.5</WaitTime>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Move" ConditionAlias="MoveTO6" ConditionUuid="cf47cd68a5f046fc89134cd228abf21d">
+            <Attribute>
+                <MoveConditionMode>MoveJoint</MoveConditionMode>
+                <ArrivalAheadThreshold>0.000000</ArrivalAheadThreshold>
+                <ArrivalAheadType>None</ArrivalAheadType>
+                <EnableArrivalAhead>false</EnableArrivalAhead>
+                <EnableOffset>true</EnableOffset>
+                <JointAcc>10,10,10,10,10,10</JointAcc>
+                <JointSpeed>10,10,10,10,10,10</JointSpeed>
+                <OffsetCoordName>Base</OffsetCoordName>
+                <OffsetCoordType>BaseCoord</OffsetCoordType>
+                <OffsetRX>0</OffsetRX>
+                <OffsetRY>0</OffsetRY>
+                <OffsetRZ>0</OffsetRZ>
+                <OffsetX>V_D_X</OffsetX>
+                <OffsetY>0</OffsetY>
+                <OffsetZ>0</OffsetZ>
+                <angleJerkRatio>0.25</angleJerkRatio>
+                <isInGluing>false</isInGluing>
+                <isInMoveGroup>false</isInMoveGroup>
+                <jerkRatio>0.25</jerkRatio>
+            </Attribute>
+            <Condition ConditionType="Waypoint" ConditionAlias="Waypoint" ConditionUuid="1a74958244114c3f9d0748d0cbcf644c">
+                <Attribute>
+                    <WaypointConditionMode>VarPoint</WaypointConditionMode>
+                    <VarPoint>Realtime_Waypoint</VarPoint>
+                </Attribute>
+            </Condition>
+        </Condition>
+        <Condition ConditionType="Script" ConditionAlias="send_posion6" ConditionUuid="2bb5cabd078b4ee9994e94d6215ed187">
+            <Attribute>
+                <ScriptConditionMode>BlockScript</ScriptConditionMode>
+                <MD5>6b2785a6a48004e667f682aedc6801c3</MD5>
+                <ScriptFileName>send_posion6</ScriptFileName>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Wait" ConditionAlias="Wait" ConditionUuid="61c9648adcf648a09e92577e442746e2">
+            <Attribute>
+                <WaitConditionMode>Time</WaitConditionMode>
+                <WaitTime>0.5</WaitTime>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Move" ConditionAlias="MoveTO7" ConditionUuid="94a8d584c781400ca7662de910a43cb7">
+            <Attribute>
+                <MoveConditionMode>MoveJoint</MoveConditionMode>
+                <ArrivalAheadThreshold>0.000000</ArrivalAheadThreshold>
+                <ArrivalAheadType>None</ArrivalAheadType>
+                <EnableArrivalAhead>false</EnableArrivalAhead>
+                <EnableOffset>true</EnableOffset>
+                <JointAcc>10,10,10,10,10,10</JointAcc>
+                <JointSpeed>10,10,10,10,10,10</JointSpeed>
+                <OffsetCoordName>Base</OffsetCoordName>
+                <OffsetCoordType>BaseCoord</OffsetCoordType>
+                <OffsetRX>0</OffsetRX>
+                <OffsetRY>0</OffsetRY>
+                <OffsetRZ>0</OffsetRZ>
+                <OffsetX>0</OffsetX>
+                <OffsetY>0 - V_D_Y</OffsetY>
+                <OffsetZ>0</OffsetZ>
+                <angleJerkRatio>0.25</angleJerkRatio>
+                <isInGluing>false</isInGluing>
+                <isInMoveGroup>false</isInMoveGroup>
+                <jerkRatio>0.25</jerkRatio>
+            </Attribute>
+            <Condition ConditionType="Waypoint" ConditionAlias="Waypoint" ConditionUuid="64a354807da948cbab685dc828067dca">
+                <Attribute>
+                    <WaypointConditionMode>VarPoint</WaypointConditionMode>
+                    <VarPoint>Realtime_Waypoint</VarPoint>
+                </Attribute>
+            </Condition>
+        </Condition>
+        <Condition ConditionType="Script" ConditionAlias="send_position7" ConditionUuid="938cd074ba944c139cf26efb692e95fb">
+            <Attribute>
+                <ScriptConditionMode>BlockScript</ScriptConditionMode>
+                <MD5>06cd6d791be5a9e20f2b6547a8681140</MD5>
+                <ScriptFileName>send_position7</ScriptFileName>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Wait" ConditionAlias="Wait" ConditionUuid="f09eb266d7cc41888aa2711cc9d989af">
+            <Attribute>
+                <WaitConditionMode>Time</WaitConditionMode>
+                <WaitTime>0.5</WaitTime>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Move" ConditionAlias="MoveTO8" ConditionUuid="a6cd7c04639543d59256008f502532a9">
+            <Attribute>
+                <MoveConditionMode>MoveJoint</MoveConditionMode>
+                <ArrivalAheadThreshold>0.000000</ArrivalAheadThreshold>
+                <ArrivalAheadType>None</ArrivalAheadType>
+                <EnableArrivalAhead>false</EnableArrivalAhead>
+                <EnableOffset>true</EnableOffset>
+                <JointAcc>10,10,10,10,10,10</JointAcc>
+                <JointSpeed>10,10,10,10,10,10</JointSpeed>
+                <OffsetCoordName>Base</OffsetCoordName>
+                <OffsetCoordType>BaseCoord</OffsetCoordType>
+                <OffsetRX>0</OffsetRX>
+                <OffsetRY>0</OffsetRY>
+                <OffsetRZ>0</OffsetRZ>
+                <OffsetX>0 - V_D_X</OffsetX>
+                <OffsetY>0</OffsetY>
+                <OffsetZ>0</OffsetZ>
+                <angleJerkRatio>0.25</angleJerkRatio>
+                <isInGluing>false</isInGluing>
+                <isInMoveGroup>false</isInMoveGroup>
+                <jerkRatio>0.25</jerkRatio>
+            </Attribute>
+            <Condition ConditionType="Waypoint" ConditionAlias="Waypoint" ConditionUuid="574d0c43211e49a28c09c7c2bf590aed">
+                <Attribute>
+                    <WaypointConditionMode>VarPoint</WaypointConditionMode>
+                    <VarPoint>Realtime_Waypoint</VarPoint>
+                </Attribute>
+            </Condition>
+        </Condition>
+        <Condition ConditionType="Script" ConditionAlias="send_position8" ConditionUuid="a3101f0d980448f4b7e07fc8cc2f6640">
+            <Attribute>
+                <ScriptConditionMode>BlockScript</ScriptConditionMode>
+                <MD5>15ab4e7b3abae31527dc0d0dec94feb7</MD5>
+                <ScriptFileName>send_position8</ScriptFileName>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Wait" ConditionAlias="Wait" ConditionUuid="f354576860db40e585d44b3e96f20fc8">
+            <Attribute>
+                <WaitConditionMode>Time</WaitConditionMode>
+                <WaitTime>0.5</WaitTime>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Move" ConditionAlias="MoveTO9" ConditionUuid="f5c4c8237eae4a74b70b1e2a10962c72">
+            <Attribute>
+                <MoveConditionMode>MoveJoint</MoveConditionMode>
+                <ArrivalAheadThreshold>0.000000</ArrivalAheadThreshold>
+                <ArrivalAheadType>None</ArrivalAheadType>
+                <EnableArrivalAhead>false</EnableArrivalAhead>
+                <EnableOffset>true</EnableOffset>
+                <JointAcc>10,10,10,10,10,10</JointAcc>
+                <JointSpeed>10,10,10,10,10,10</JointSpeed>
+                <OffsetCoordName>Base</OffsetCoordName>
+                <OffsetCoordType>BaseCoord</OffsetCoordType>
+                <OffsetRX>0</OffsetRX>
+                <OffsetRY>0</OffsetRY>
+                <OffsetRZ>0</OffsetRZ>
+                <OffsetX>0 - V_D_X</OffsetX>
+                <OffsetY>0</OffsetY>
+                <OffsetZ>0</OffsetZ>
+                <angleJerkRatio>0.25</angleJerkRatio>
+                <isInGluing>false</isInGluing>
+                <isInMoveGroup>false</isInMoveGroup>
+                <jerkRatio>0.25</jerkRatio>
+            </Attribute>
+            <Condition ConditionType="Waypoint" ConditionAlias="Waypoint" ConditionUuid="de3e82eb5840494dbb3c25b708486a28">
+                <Attribute>
+                    <WaypointConditionMode>VarPoint</WaypointConditionMode>
+                    <VarPoint>Realtime_Waypoint</VarPoint>
+                </Attribute>
+            </Condition>
+        </Condition>
+        <Condition ConditionType="Script" ConditionAlias="send_position9" ConditionUuid="6702da7949f040de9105c9dacf9688cd">
+            <Attribute>
+                <ScriptConditionMode>BlockScript</ScriptConditionMode>
+                <MD5>fdc46c59788c702963f7c0a48d7afbd9</MD5>
+                <ScriptFileName>send_position9</ScriptFileName>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Wait" ConditionAlias="Wait" ConditionUuid="b8d71562d8054ce88e5dc613b4ad8211">
+            <Attribute>
+                <WaitConditionMode>Time</WaitConditionMode>
+                <WaitTime>0.5</WaitTime>
+            </Attribute>
+        </Condition>
+        <Condition ConditionType="Move" ConditionAlias="Move2paizhao" ConditionUuid="649b1925cf87479d8db477c38ec59c25">
+            <Attribute>
+                <MoveConditionMode>MoveJoint</MoveConditionMode>
+                <ArrivalAheadThreshold>0.000000</ArrivalAheadThreshold>
+                <ArrivalAheadType>None</ArrivalAheadType>
+                <EnableArrivalAhead>false</EnableArrivalAhead>
+                <EnableOffset>false</EnableOffset>
+                <JointAcc>15,15,15,15,15,15</JointAcc>
+                <JointSpeed>15,15,15,15,15,15</JointSpeed>
+                <OffsetCoordName>Base</OffsetCoordName>
+                <OffsetCoordType>BaseCoord</OffsetCoordType>
+                <OffsetRX></OffsetRX>
+                <OffsetRY></OffsetRY>
+                <OffsetRZ></OffsetRZ>
+                <OffsetX></OffsetX>
+                <OffsetY></OffsetY>
+                <OffsetZ></OffsetZ>
+                <angleJerkRatio>0.25</angleJerkRatio>
+                <isInGluing>false</isInGluing>
+                <isInMoveGroup>false</isInMoveGroup>
+                <jerkRatio>0.25</jerkRatio>
+            </Attribute>
+            <Condition ConditionType="Waypoint" ConditionAlias="Waypoint" ConditionUuid="5220aefbbd17435987a978db45cd3de2">
+                <Attribute>
+                    <WaypointConditionMode>FixedPoint</WaypointConditionMode>
+                    <FixedPoint>-0.534181,-0.121499,0.615014,0.000005,0.707106,-0.707108,-0.000002,-0.000003,0.322637,-0.611409,0.636740,-1.570793,0.000000</FixedPoint>
+                </Attribute>
+            </Condition>
+        </Condition>
+    </Condition>
+</MainProgram>

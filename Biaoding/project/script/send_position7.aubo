@@ -1,0 +1,54 @@
+-- ============================================
+-- 脚本名称: NCalibration_Luuauto
+-- 功能描述: TCP通信发送当前机器人坐标位置
+-- ============================================
+
+-- 设置TCP服务器IP地址
+ip = "192.168.35.34"
+
+-- 设置TCP服务器端口号
+port = 8000
+
+-- 设置校准点索引号
+idx = 7
+
+-- 建立TCP客户端连接，连接到指定的IP和端口
+tcp.client.connect(ip, port)
+
+-- 获取当前机器人的路径点（位置信息）
+realpoint = get_current_waypoint()
+
+-- 提取当前位置的X坐标
+posx = realpoint.pos.x
+
+-- 提取当前位置的Y坐标
+posy = realpoint.pos.y
+
+-- 格式化坐标字符串：CAL;IDX;X;Y\r\n
+-- 用 string.char(13,10) 拼接回车换行，确保发送完整
+coord = string.format("CAL;%d;%.3f;%.3f", idx, posx, posy)
+sendpos = coord .. string.char(13) .. string.char(10)
+
+-- 通过TCP连接发送格式化后的坐标字符串
+tcp.client.send_str_data(ip, port, sendpos)
+
+-- 打印发送成功提示
+print("send: " .. coord)
+
+-- 接收服务器返回的响应数据
+rec = tcp.client.recv_str_data(ip, port)
+
+-- 循环等待，直到收到服务器返回的"ok"确认消息
+while (rec ~= "ok") do
+    -- 如果收到匹配失败，终止退出
+    if (rec == "match_fail") then
+        print("匹配失败: match_fail，终止退出")
+        return
+    end
+    
+    -- 持续接收服务器响应
+    rec = tcp.client.recv_str_data(ip, port)
+end
+
+-- 收到 ok，继续执行
+print("校准点 " .. idx .. " 发送成功，服务器确认 ok")

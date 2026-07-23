@@ -1,0 +1,31 @@
+function string.split(str, delimiter)
+     if str==nil or str=='' or delimiter==nil then
+         return nil
+     end
+     local result = {}
+     for match in (str..delimiter):gmatch("(.-)"..delimiter) do
+         table.insert(result, match)
+     end
+    return result
+end--按固定格式分割字符串
+--connect to TCP server
+port = 8800--端口号
+ip = "192.168.1.102"--ip地址
+tcp.client.connect (ip,port)--连接服务器
+sleep(1)--等待1秒
+tcp.client.send_str_data(ip,port,"OK")--向服务器发送ok
+--read data
+recv=""
+while(true) do--无限循环
+    sleep(1)--等待1秒
+    recv= tcp.client.recv_str_data(ip,port)--接收服务器回传的参数存放在recv
+    print(recv)--打印recv
+    if (recv~="") then--判断是否收到参数
+        table1 = string.split(recv, ",")--以逗号分割字符串存放在table1中
+        if (table1[1]=="run") then--以逗号分割字符串存放在table1中
+            set_global_variable("V_D_offset", tonumber(table1[2]))--设置V_I_offset为table1[2]的值
+            set_global_variable("V_B_run", true)--设置全局变量"V_B_run"为true
+                break
+         end--if结束指令
+     end--if结束指令
+end--while结束指令

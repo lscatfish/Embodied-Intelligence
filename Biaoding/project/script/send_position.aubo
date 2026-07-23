@@ -1,0 +1,41 @@
+-- ============================================
+-- 脚本名称: NCalibration_Luuauto
+-- 功能描述: TCP通信发送当前机器人坐标位置
+-- ============================================
+
+-- 设置TCP服务器IP地址
+ip="192.168.1.150"
+
+-- 设置TCP服务器端口号
+port=8888
+
+-- 建立TCP客户端连接，连接到指定的IP和端口
+tcp.client.connect(ip,port)
+
+-- 获取当前机器人的路径点（位置信息）
+realpoint=get_current_waypoint()
+
+-- 提取当前位置的X坐标
+posx=realpoint.pos.x
+
+-- 提取当前位置的Y坐标
+posy=realpoint.pos.y
+
+-- 将X、Y坐标格式化为字符串，保留3位小数，格式为 "x.xxx,y.yyy"
+sendpos=string.format("%.3f,%.3f",posx,posy)
+
+-- 通过TCP连接发送格式化后的坐标字符串
+tcp.client.send_str_data(ip,port,sendpos)
+
+-- 打印发送成功提示
+print("send!")
+
+-- 接收服务器返回的响应数据
+rec=tcp.client.recv_str_data(ip,port)
+
+-- 循环等待，直到收到服务器返回的"ok"确认消息
+-- 注意：此处变量名为"recv"，但上面接收用的是"rec"，可能存在变量名不一致
+while(recv~="ok") do
+    -- 持续接收服务器响应
+    rec=tcp.client.recv_str_data(ip,port)
+end

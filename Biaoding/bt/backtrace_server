@@ -1,0 +1,23 @@
+create time: Thu Mar 12 14:12:22 2026
+Stack trace (most recent call last):
+#20   Object "/root/AuboRobotWorkSpace/RobotServer/bin/auboControllerServer", at 0x8057cd8, in _start
+#19   Source "/build/eglibc-X4bnBz/eglibc-2.19/csu/libc-start.c", line 287, in __libc_start_main [0xb639aaf2]
+#18   Source "/root/auboServer/auboserver-v4.5/build-AuboController-Qt_5_5_1-Debug/../AuboController/main.cpp", line 87, in main [0x8254f33]
+#17   Source "/root/auboServer/auboserver-v4.5/build-AuboController-Qt_5_5_1-Debug/../AuboController/robotserver/ourController/ourController.cpp", line 51, in OurController::robotServiceLoopForever() [0x813adf8]
+#16   Source "/root/auboServer/auboserver-v4.5/build-AuboController-Qt_5_5_1-Debug/../AuboController/pluginmanage/auborobotpluginmanage.cpp", line 70, in aubo_robot_interface::AuboRobotPluginManage::loadPlugin() [0x8226ba2]
+#15   Source "/root/auboServer/pluginTest/build-moveGroupPlugin-Qt_5_5_1-Debug/../moveGroupPlugin/movegroupplugin.cpp", line 24, in MoveGroupPlugin::init(aubo_robot_interface::AbstractPluginManager*, aubo_robot_interface::AuboTracelogInterface*) [0xb137b59f]
+#14   Source "/root/auboServer/pluginTest/build-moveGroupPlugin-Qt_5_5_1-Debug/../moveGroupPlugin/movegroupcontrol.cpp", line 50, in MoveGroupControl::MoveGroupControl(aubo_robot_interface::AbstractPluginManager*) [0xb135c18d]
+#13   Source "/root/auboServer/pluginTest/build-moveGroupPlugin-Qt_5_5_1-Debug/../moveGroupPlugin/servojconfig.cpp", line 48, in ServojConfig::start() [0xb1389908]
+#12   Source "/root/auboServer/pluginTest/build-moveGroupPlugin-Qt_5_5_1-Debug/../moveGroupPlugin/communication/communication_server/communicationserver.cpp", line 35, in CommunicationServer::start(int) [0xb12fdff1]
+#11   Source "/root/auboServer/pluginTest/build-moveGroupPlugin-Qt_5_5_1-Debug/../moveGroupPlugin/communication/communication_basic/asio_socket_wrapper/asio_server.cpp", line 25, in asio_server::AsioTcpServer::start(int) [0xb12e2db1]
+#10   Source "/root/auboServer/pluginTest/build-moveGroupPlugin-Qt_5_5_1-Debug/../moveGroupPlugin/communication/communication_basic/asio_socket_wrapper/dependent/include/asio/basic_socket_acceptor.hpp", line 296, in asio::basic_socket_acceptor<asio::ip::tcp, asio::any_io_executor>::basic_socket_acceptor<asio::io_context>(asio::io_context&, asio::ip::basic_endpoint<asio::ip::tcp> const&, bool, asio::constraint<std::is_convertible<asio::io_context&, asio::execution_context&>::value, int>::type) [0xb12e5f5d]
+#9    Source "/root/auboServer/pluginTest/build-moveGroupPlugin-Qt_5_5_1-Debug/../moveGroupPlugin/communication/communication_basic/asio_socket_wrapper/dependent/include/asio/detail/throw_error.hpp", line 41, in asio::detail::throw_error(std::error_code const&, char const*) [0xb12ce2ad]
+#8    Source "/root/auboServer/pluginTest/build-moveGroupPlugin-Qt_5_5_1-Debug/../moveGroupPlugin/communication/communication_basic/asio_socket_wrapper/dependent/include/asio/detail/impl/throw_error.ipp", line 53, in asio::detail::do_throw_error(std::error_code const&, char const*) [0xb12ce391]
+#7    Source "/root/auboServer/pluginTest/build-moveGroupPlugin-Qt_5_5_1-Debug/../moveGroupPlugin/communication/communication_basic/asio_socket_wrapper/dependent/include/asio/detail/throw_exception.hpp", line 42, in void asio::detail::throw_exception<std::system_error>(std::system_error const&) [0xb12d54f0]
+#6    Object "/root/AuboRobotWorkSpace/startup/appstartup/../../RobotServer/lib/libstdc++.so.6", at 0xb67536ba, in __cxa_throw
+#5    Object "/root/AuboRobotWorkSpace/startup/appstartup/../../RobotServer/lib/libstdc++.so.6", at 0xb67533bc, in std::terminate()
+#4    Object "/root/AuboRobotWorkSpace/startup/appstartup/../../RobotServer/lib/libstdc++.so.6", at 0xb6753343, in std::rethrow_exception(std::__exception_ptr::exception_ptr)
+#3    Object "/root/AuboRobotWorkSpace/startup/appstartup/../../RobotServer/lib/libstdc++.so.6", at 0xb6745645, in __cxa_throw_bad_array_new_length
+#2    Source "/build/eglibc-X4bnBz/eglibc-2.19/stdlib/abort.c", line 89, in __GI_abort [0xb63b2ab2]
+#1    Source "/build/eglibc-X4bnBz/eglibc-2.19/signal/../nptl/sysdeps/unix/sysv/linux/raise.c", line 56, in __GI_raise [0xb63af686]
+#0    Object "", at 0xb773ec31, in __kernel_vsyscall
