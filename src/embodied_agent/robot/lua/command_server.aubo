@@ -1,5 +1,17 @@
 -- Command-response robot server for AUBO PE V4.x.
 -- PC Agent is the TCP server; this script is the TCP client.
+--
+-- Connection direction (important):
+--   This script ACTIVELY connects via tcp.client.connect(SERVER_IP, SERVER_PORT)
+--   to the PC, which PASSIVELY listens as a TCP server on SERVER_PORT.
+--   Therefore SERVER_IP below MUST be the PC's IP address, NOT the robot's IP.
+--   The PC must already be listening (RobotClient.start_server) before this runs.
+--
+--   This uses the tcp.client API documented in the AUBO script interface
+--   manual section 10.3 (TCP client). The manual also provides a tcp.server
+--   API in section 10.2 (Lua as passive server); we follow the existing
+--   aubo_pe design which uses client mode, so the PC is the passive side.
+--
 -- Receives one command at a time, executes it, replies OK / ERROR / POSE.
 -- Start only after moving the robot to a validated home (photo) pose.
 -- Comments are ASCII-only to avoid teach pendant encoding issues.
