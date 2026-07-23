@@ -86,6 +86,21 @@ class AgentOrchestrator:
             self.state = AgentState.IDLE
             self._push_state()
 
+    async def handle_text_command(self, text: str) -> None:
+        """文字指令入口（语音备用）。允许从 IDLE 或 WAITING 触发。
+
+        语音完全不可用时，文字指令需能直接触发任务，因此 IDLE 状态也接受：
+        先切到 WAITING，再走与 ASR 相同的意图判断流程。
+        任务执行中 / 异常 / 完成状态下忽略，避免打断正在运行的任务。
+        """
+        if self.state not in (AgentState.IDLE, AgentState.WAITING):
+            self._log("agent", "text_ignored", f"当前状态 {self.state.value}，忽略文字指令")
+            return
+        if self.state == AgentState.IDLE:
+            self.state = AgentState.WAITING
+            self._push_state()
+        await self._on_asr(text)
+
     # ─── 任务一：场景识别 ───
 
     async def execute_task1(self) -> None:

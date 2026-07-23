@@ -157,9 +157,27 @@ class VmClient:
         results = self.detect(f"T_{color.upper()}")
         return [obj for obj in results if isinstance(obj, TrayObject)]
 
-    def capture_task_card(self) -> str:
-        """触发任务卡拍照，返回最新图片路径。"""
+    def capture_task_card(self, wait_timeout: float = 3.0) -> str:
+        """触发任务卡拍照，等待新图片生成后返回路径。
+
+        先记录拍照前的最新图片，发送 CAPTURE 后轮询等待出现更新的图片，
+        避免 VM 尚未存好新图时读到上一次拍照的旧图。超时则返回当前最新图片。
+        """
+        before = self._latest_image()
         self.send_raw("CAPTURE")
+        return self._wait_for_new_image(before, wait_timeout)
+
+    def _wait_for_new_image(self, before: str, timeout: float) -> str:
+        """轮询等待比 before 更新（mtime 更大）的图片。"""
+        import time
+
+        before_mtime = Path(before).stat().st_mtime if before and Path(before).exists() else 0.0
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            latest = self._latest_image()
+            if latest and Path(latest).exists() and Path(latest).stat().st_mtime > before_mtime:
+                return latest
+            time.sleep(0.1)
         return self._latest_image()
 
     def _latest_image(self) -> str:

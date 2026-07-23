@@ -69,7 +69,8 @@ class GuiServer:
         items = []
         if self._orchestrator:
             robot = self._orchestrator.robot
-            items.append({"name": "机器人", "ok": robot.is_connected, "msg": "已连接" if robot.is_connected else "未连接"})
+            robot_msg = "已连接" if robot.is_connected else "等待连接（PC为服务端，需核对Lua脚本SERVER_IP指向本机）"
+            items.append({"name": "机器人", "ok": robot.is_connected, "msg": robot_msg})
             vision = self._orchestrator.vision
             items.append({"name": "视觉", "ok": vision.is_connected, "msg": "已连接" if vision.is_connected else "未连接"})
         return items

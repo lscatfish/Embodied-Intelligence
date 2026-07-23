@@ -91,7 +91,7 @@ def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def text_command(req: TextCommandRequest):
         if not gui._orchestrator:
             raise HTTPException(status_code=503, detail="Agent 未启动")
-        await gui._orchestrator._on_asr(req.text)
+        await gui._orchestrator.handle_text_command(req.text)
         return {"ok": True}
 
     @router.post("/task/abort")
