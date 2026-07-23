@@ -23,4 +23,6 @@ export const api = {
   eaiBoxTest: (ip, user, password) => request('POST', '/eai_box/test', { ip, user, password }),
   eaiBoxDeploy: (ip, user, password) => request('POST', '/eai_box/deploy', { ip, user, password }),
   eaiBoxStart: (ip, user, password) => request('POST', '/eai_box/start', { ip, user, password }),
+  eaiBoxStop: (ip, user, password) => request('POST', '/eai_box/stop', { ip, user, password }),
+  eaiBoxStatus: (ip, user, password) => request('POST', '/eai_box/status', { ip, user, password }),
 }

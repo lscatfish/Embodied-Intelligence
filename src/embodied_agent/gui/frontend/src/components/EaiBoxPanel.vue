@@ -1,15 +1,16 @@
 <template>
   <div class="panel">
-    <h3>AI 盒子（EAI_BOX）配置</h3>
+    <h3>AI 盒子音频桥接（EAI_BOX）</h3>
     <div class="fields">
-      <label>IP <input v-model="ip" placeholder="192.168.1.153" /></label>
-      <label>用户名 <input v-model="user" placeholder="root" /></label>
+      <label>IP <input v-model="ip" placeholder="192.168.0.197" /></label>
+      <label>用户名 <input v-model="user" placeholder="lscatfish" /></label>
       <label>密码 <input v-model="password" type="password" placeholder="****" /></label>
     </div>
     <div class="actions">
       <button @click="test">测试连接</button>
-      <button @click="deploy">部署服务</button>
-      <button @click="start">启动服务</button>
+      <button @click="deploy">检查就绪</button>
+      <button @click="start">启动桥接</button>
+      <button @click="stop">停止桥接</button>
       <button @click="status">检查状态</button>
     </div>
     <p class="msg" :class="result.ok ? 'ok' : 'fail'" v-if="result.msg">{{ result.msg }}</p>
@@ -22,16 +23,14 @@ import { api } from '../api.js'
 export default {
   name: 'EaiBoxPanel',
   data() {
-    return { ip: '192.168.1.153', user: 'root', password: '', result: {} }
+    return { ip: '192.168.0.197', user: 'lscatfish', password: '', result: {} }
   },
   methods: {
     async test() { this.result = await api.eaiBoxTest(this.ip, this.user, this.password) },
     async deploy() { this.result = await api.eaiBoxDeploy(this.ip, this.user, this.password) },
     async start() { this.result = await api.eaiBoxStart(this.ip, this.user, this.password) },
-    async status() {
-      const r = await fetch(`/api/eai_box/status?ip=${this.ip}&port=8765`)
-      this.result = await r.json()
-    },
+    async stop() { this.result = await api.eaiBoxStop(this.ip, this.user, this.password) },
+    async status() { this.result = await api.eaiBoxStatus(this.ip, this.user, this.password) },
   },
 }
 </script>
