@@ -37,14 +37,18 @@ class SpeechClient:
     # ─── 连接 ───
 
     async def connect(self) -> bool:
-        """连接 /v1/events WebSocket，开始监听事件。"""
+        """连接 /v1/events WebSocket，开始监听事件。
+
+        语音为可选服务：连接失败（服务未启动、握手被关等）返回 False，
+        不抛异常，避免拖垮整个 Agent。文字指令仍可在无语音时使用。
+        """
         ws_url = self._base_url.replace("http://", "ws://").replace("https://", "wss://") + "/v1/events"
         try:
             self._ws = await websockets.connect(ws_url)
             self._connected = True
             self._listen_task = asyncio.create_task(self._listen())
             return True
-        except OSError:
+        except (OSError, EOFError, asyncio.TimeoutError, websockets.exceptions.WebSocketException):
             self._connected = False
             return False
 

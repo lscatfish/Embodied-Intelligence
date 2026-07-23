@@ -54,19 +54,30 @@ def serve() -> None:
     config = AppConfig()
 
     # 初始化各模块
-    vision = VmClient(host=config.vision_host, port=config.vision_port,
-                      timeout=config.vision_timeout, image_dir=config.image_dir)
+    vision = VmClient(
+        host=config.vision_host, port=config.vision_port, timeout=config.vision_timeout, image_dir=config.image_dir
+    )
     robot_bind_host = "0.0.0.0" if config.robot_mode == "server" else config.robot_host
     robot = RobotClient(host=robot_bind_host, port=config.robot_port, mode=config.robot_mode)
-    ai = AIClient(base_url=config.ai_base_url, model=config.ai_model,
-                  max_tokens=config.ai_max_tokens, temperature=config.ai_temperature,
-                  timeout_s=config.ai_timeout_s, api_key=config.ai_api_key)
+    ai = AIClient(
+        base_url=config.ai_base_url,
+        model=config.ai_model,
+        max_tokens=config.ai_max_tokens,
+        temperature=config.ai_temperature,
+        timeout_s=config.ai_timeout_s,
+        api_key=config.ai_api_key,
+    )
     speech_client = SpeechClient(base_url=config.speech_url, assets_dir=config.speech_assets_dir)
     gui = GuiServer(config)
 
     orchestrator = AgentOrchestrator(
-        config=config, speech=speech_client, vision=vision,
-        robot=robot, ai=ai, gui=gui, logger=gui.logger,
+        config=config,
+        speech=speech_client,
+        vision=vision,
+        robot=robot,
+        ai=ai,
+        gui=gui,
+        logger=gui.logger,
     )
     gui.set_orchestrator(orchestrator)
 
@@ -98,8 +109,11 @@ def serve() -> None:
         else:
             gui.logger.log("vision", "connect_fail", "VisionMaster 未连接（可稍后重试）")
 
-        # 连接语音服务
-        await speech_client.connect()
+        # 连接语音服务（可选，连不上不影响 Agent 启动，文字指令仍可用）
+        if await speech_client.connect():
+            gui.logger.log("speech", "connect", f"语音服务已连接 {config.speech_url}")
+        else:
+            gui.logger.log("speech", "connect_fail", f"语音服务未连接 {config.speech_url}（文字指令仍可用）")
         gui.logger.log("agent", "start", "Agent 主控启动")
 
         # 启动 Agent 事件循环（后台任务）

@@ -64,7 +64,7 @@ def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         if not gui._orchestrator:
             raise HTTPException(status_code=503, detail="Agent 未启动")
         pose = gui.waypoints.capture_current(req.name, gui._orchestrator.robot, req.note)
-        await gui.push_waypoint_update(req.name, {"x": pose.x, "y": pose.y, "z": pose.z})
+        gui.push_waypoint_update(req.name, {"x": pose.x, "y": pose.y, "z": pose.z})
         return {"ok": True, "pose": {"x": pose.x, "y": pose.y, "z": pose.z}}
 
     @router.post("/waypoints/create")
@@ -130,11 +130,19 @@ def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def eai_box_test(req: EaiBoxRequest):
         """测试 SSH 连接。"""
         import asyncio
+
         try:
             proc = await asyncio.create_subprocess_exec(
-                "ssh", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=no",
-                f"{req.user}@{req.ip}", "echo", "ok",
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                "ssh",
+                "-o",
+                "ConnectTimeout=5",
+                "-o",
+                "StrictHostKeyChecking=no",
+                f"{req.user}@{req.ip}",
+                "echo",
+                "ok",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
             )
             stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
             ok = proc.returncode == 0 and b"ok" in stdout
@@ -146,12 +154,19 @@ def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def eai_box_deploy(req: EaiBoxRequest):
         """部署语音服务到 EAI_BOX（通过 SSH 推送 bridge_dist）。"""
         import asyncio
+
         remote_dir = f"/home/{req.user}/MyProj/bridge_dist"
         try:
             proc = await asyncio.create_subprocess_exec(
-                "ssh", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no",
-                f"{req.user}@{req.ip}", f"mkdir -p {remote_dir} && echo deployed",
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                "ssh",
+                "-o",
+                "ConnectTimeout=10",
+                "-o",
+                "StrictHostKeyChecking=no",
+                f"{req.user}@{req.ip}",
+                f"mkdir -p {remote_dir} && echo deployed",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
             )
             stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
             ok = proc.returncode == 0
@@ -163,12 +178,21 @@ def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def eai_box_start(req: EaiBoxRequest):
         """启动 EAI_BOX 语音服务。"""
         import asyncio
-        remote_cmd = "cd /home/{user}/MyProj/bridge_dist && python3 server.py --provider real --host 0.0.0.0 --port 8765 &".format(user=req.user)
+
+        remote_cmd = "cd /home/{user}/MyProj/bridge_dist && python3 server.py --provider real --host 0.0.0.0 --port 8765 &".format(
+            user=req.user
+        )
         try:
             proc = await asyncio.create_subprocess_exec(
-                "ssh", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no",
-                f"{req.user}@{req.ip}", remote_cmd,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                "ssh",
+                "-o",
+                "ConnectTimeout=10",
+                "-o",
+                "StrictHostKeyChecking=no",
+                f"{req.user}@{req.ip}",
+                remote_cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
             )
             await asyncio.wait_for(proc.communicate(), timeout=15)
             return {"ok": True, "msg": "启动命令已发送"}
@@ -179,6 +203,7 @@ def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def eai_box_status(ip: str = "192.168.1.153", port: int = 8765):
         """检查 EAI_BOX 语音服务 HTTP 健康状态。"""
         import httpx
+
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
                 resp = await client.get(f"http://{ip}:{port}/health")
