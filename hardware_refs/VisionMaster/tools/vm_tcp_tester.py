@@ -1,14 +1,22 @@
 from __future__ import annotations
 
+import os
 import socket
 import threading
 import queue
+import time
 import tkinter as tk
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
+from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
+
+
+CAPTURE_COMMAND = "CAPTURE"
+DEFAULT_CAPTURE_DIR = Path(r"D:\TaskCardImages")
+CAPTURE_POLL_INTERVAL_SECONDS = 0.1
 
 
 class ConnectionState(Enum):
@@ -16,6 +24,13 @@ class ConnectionState(Enum):
     CONNECTING = "connecting"
     CONNECTED = "connected"
     WAITING = "waiting"
+    CAPTURING = "capturing"
+
+
+@dataclass(frozen=True)
+class FileStamp:
+    size: int
+    mtime_ns: int
 
 
 @dataclass(frozen=True)
@@ -40,6 +55,53 @@ PRESET_COMMANDS = (
     PresetCommand("蓝色托盘", "T_BLUE", "#2563eb"),
     PresetCommand("紫色托盘", "T_PURPLE", "#9333ea"),
 )
+
+
+def snapshot_jpeg_files(directory: Path) -> dict[Path, FileStamp]:
+    result: dict[Path, FileStamp] = {}
+    for path in directory.iterdir():
+        if not path.is_file() or path.suffix.lower() not in {".jpg", ".jpeg"}:
+            continue
+        stat = path.stat()
+        result[path] = FileStamp(stat.st_size, stat.st_mtime_ns)
+    return result
+
+
+def select_stable_new_image(
+    baseline: dict[Path, FileStamp],
+    previous: dict[Path, FileStamp],
+    current: dict[Path, FileStamp],
+) -> Path | None:
+    stable = [
+        path
+        for path, stamp in current.items()
+        if path not in baseline
+        and stamp.size > 0
+        and previous.get(path) == stamp
+    ]
+    if not stable:
+        return None
+    return max(stable, key=lambda path: current[path].mtime_ns)
+
+
+def wait_for_new_capture(
+    directory: Path,
+    baseline: dict[Path, FileStamp],
+    timeout: float,
+    poll_interval: float = CAPTURE_POLL_INTERVAL_SECONDS,
+) -> Path | None:
+    deadline = time.monotonic() + timeout
+    previous: dict[Path, FileStamp] = {}
+    while time.monotonic() < deadline:
+        current = snapshot_jpeg_files(directory)
+        selected = select_stable_new_image(baseline, previous, current)
+        if selected is not None:
+            return selected
+        previous = {
+            path: stamp for path, stamp in current.items() if path not in baseline
+        }
+        time.sleep(poll_interval)
+    return None
 
 
 def format_log_line(
@@ -176,6 +238,19 @@ class VmTcpClient:
                 self.disconnect()
                 raise
 
+    def send_only(self, command: str) -> None:
+        payload = encode_request(command)
+        with self._request_lock:
+            with self._state_lock:
+                sock = self._socket
+            if sock is None:
+                raise ConnectionError("尚未连接 VisionMaster")
+            try:
+                sock.sendall(payload)
+            except OSError:
+                self.disconnect()
+                raise
+
     def _readline(self, sock: socket.socket) -> bytes:
         while True:
             newline_index = self._receive_buffer.find(b"\n")
@@ -224,12 +299,14 @@ class VisionMasterTesterApp:
         ConnectionState.CONNECTING: ("●  连接中…", "#d97706"),
         ConnectionState.CONNECTED: ("●  已连接", "#16a34a"),
         ConnectionState.WAITING: ("●  等待响应…", "#2563eb"),
+        ConnectionState.CAPTURING: ("●  等待任务卡图片…", "#7c3aed"),
     }
 
     LOG_TAGS = {
         "连接": "connection",
         "发送": "send",
         "接收": "receive",
+        "拍照": "capture",
         "警告": "warning",
         "错误": "error",
     }
@@ -251,9 +328,13 @@ class VisionMasterTesterApp:
         self.result_command_var = tk.StringVar(value="—")
         self.result_x_var = tk.StringVar(value="—")
         self.result_y_var = tk.StringVar(value="—")
+        self.capture_dir_var = tk.StringVar(value=str(DEFAULT_CAPTURE_DIR))
+        self.capture_status_var = tk.StringVar(value="尚未拍照")
+        self.capture_file_var = tk.StringVar(value="—")
 
         self.endpoint_entries: list[ttk.Entry] = []
         self.preset_buttons: list[tk.Button] = []
+        self.capture_buttons: list[ttk.Button] = []
 
         self._configure_window()
         self._configure_styles()
@@ -264,8 +345,8 @@ class VisionMasterTesterApp:
 
     def _configure_window(self) -> None:
         self.root.title("VisionMaster TCP 联调工具")
-        self.root.geometry("1120x800")
-        self.root.minsize(960, 700)
+        self.root.geometry("1180x960")
+        self.root.minsize(1020, 800)
         self.root.configure(background=self.BACKGROUND)
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
@@ -366,7 +447,7 @@ class VisionMasterTesterApp:
         ).grid(row=0, column=0, sticky="w")
         ttk.Label(
             header,
-            text="Windows 总控端 · ASCII + CRLF · 单请求单响应",
+            text="Windows 总控端 · 识别指令等待响应 · CAPTURE 只发送并监控本地图片",
             style="Subtitle.TLabel",
         ).grid(row=1, column=0, sticky="w", pady=(4, 0))
 
@@ -530,6 +611,67 @@ class VisionMasterTesterApp:
                 row=1, column=column, sticky="w", pady=(5, 0)
             )
 
+        ttk.Separator(card, orient="horizontal").grid(
+            row=5, column=0, sticky="ew", padx=16, pady=(2, 12)
+        )
+        ttk.Label(card, text="任务卡拍照", style="CardTitle.TLabel").grid(
+            row=6, column=0, sticky="w", padx=16, pady=(0, 6)
+        )
+        ttk.Label(
+            card,
+            text="发送 CAPTURE 后不读取 TCP；转而等待保存目录中出现新 JPG/JPEG",
+            style="Field.TLabel",
+        ).grid(row=7, column=0, sticky="w", padx=16, pady=(0, 8))
+
+        capture_path_row = ttk.Frame(card, style="Card.TFrame")
+        capture_path_row.grid(row=8, column=0, sticky="ew", padx=16)
+        capture_path_row.columnconfigure(0, weight=1)
+        self.capture_dir_entry = ttk.Entry(
+            capture_path_row,
+            textvariable=self.capture_dir_var,
+        )
+        self.capture_dir_entry.grid(row=0, column=0, sticky="ew", padx=(0, 7))
+        choose_button = ttk.Button(
+            capture_path_row,
+            text="选择目录",
+            style="Secondary.TButton",
+            command=self.choose_capture_directory,
+        )
+        choose_button.grid(row=0, column=1, padx=(0, 7))
+        open_button = ttk.Button(
+            capture_path_row,
+            text="打开",
+            style="Secondary.TButton",
+            command=self.open_capture_directory,
+        )
+        open_button.grid(row=0, column=2)
+
+        capture_action_row = ttk.Frame(card, style="Card.TFrame")
+        capture_action_row.grid(row=9, column=0, sticky="ew", padx=16, pady=(10, 6))
+        capture_action_row.columnconfigure(1, weight=1)
+        self.capture_button = ttk.Button(
+            capture_action_row,
+            text="拍摄任务卡（CAPTURE）",
+            style="Accent.TButton",
+            command=self.start_capture,
+        )
+        self.capture_button.grid(row=0, column=0, padx=(0, 12))
+        ttk.Label(
+            capture_action_row,
+            textvariable=self.capture_status_var,
+            style="Field.TLabel",
+        ).grid(row=0, column=1, sticky="w")
+
+        ttk.Label(card, text="最新图片", style="Field.TLabel").grid(
+            row=10, column=0, sticky="w", padx=16, pady=(4, 3)
+        )
+        ttk.Entry(
+            card,
+            textvariable=self.capture_file_var,
+            state="readonly",
+        ).grid(row=11, column=0, sticky="ew", padx=16, pady=(0, 14))
+        self.capture_buttons = [self.capture_button]
+
     def _build_log_card(self, parent: ttk.Frame) -> None:
         card = self._card(parent)
         card.grid(row=3, column=0, sticky="nsew")
@@ -573,6 +715,7 @@ class VisionMasterTesterApp:
         self.log_text.tag_configure("connection", foreground="#93c5fd")
         self.log_text.tag_configure("send", foreground="#fbbf24")
         self.log_text.tag_configure("receive", foreground="#86efac")
+        self.log_text.tag_configure("capture", foreground="#c4b5fd")
         self.log_text.tag_configure("warning", foreground="#fdba74")
         self.log_text.tag_configure("error", foreground="#fca5a5")
 
@@ -590,12 +733,19 @@ class VisionMasterTesterApp:
         )
         self.disconnect_button.configure(
             state="normal"
-            if state in (ConnectionState.CONNECTED, ConnectionState.WAITING)
+            if state
+            in (
+                ConnectionState.CONNECTED,
+                ConnectionState.WAITING,
+                ConnectionState.CAPTURING,
+            )
             else "disabled"
         )
         send_state = "normal" if state is ConnectionState.CONNECTED else "disabled"
         self.send_button.configure(state=send_state)
         for button in self.preset_buttons:
+            button.configure(state=send_state)
+        for button in self.capture_buttons:
             button.configure(state=send_state)
 
     def start_connect(self) -> None:
@@ -667,6 +817,10 @@ class VisionMasterTesterApp:
             return
 
         self.command_var.set(normalized)
+        if normalized == CAPTURE_COMMAND:
+            self.start_capture()
+            return
+
         self._set_state(ConnectionState.WAITING)
         self._log("发送", f"{normalized}  [自动追加 0D 0A]")
         session = self._session_id
@@ -675,6 +829,106 @@ class VisionMasterTesterApp:
             args=(session, normalized),
             daemon=True,
         ).start()
+
+    def choose_capture_directory(self) -> None:
+        initial = self.capture_dir_var.get().strip() or str(DEFAULT_CAPTURE_DIR)
+        path = filedialog.askdirectory(
+            parent=self.root,
+            title="选择 VisionMaster 任务卡图片保存目录",
+            initialdir=initial,
+            mustexist=False,
+        )
+        if path:
+            self.capture_dir_var.set(path)
+
+    def open_capture_directory(self) -> None:
+        raw_path = self.capture_dir_var.get().strip()
+        if not raw_path:
+            messagebox.showwarning(
+                "目录无效",
+                "任务卡图片保存目录不能为空",
+                parent=self.root,
+            )
+            return
+        directory = Path(raw_path)
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            os.startfile(directory)
+        except OSError as exc:
+            self._log("错误", f"无法打开任务卡图片目录：{exc}")
+            messagebox.showerror("打开目录失败", str(exc), parent=self.root)
+
+    def start_capture(self) -> None:
+        if self.state is not ConnectionState.CONNECTED:
+            self._log("警告", "尚未连接，无法发送 CAPTURE")
+            return
+
+        raw_path = self.capture_dir_var.get().strip()
+        try:
+            if not raw_path:
+                raise ValueError("任务卡图片保存目录不能为空")
+            timeout = parse_timeout(self.timeout_var.get())
+            directory = Path(raw_path)
+            directory.mkdir(parents=True, exist_ok=True)
+            baseline = snapshot_jpeg_files(directory)
+        except (ValueError, OSError) as exc:
+            self._log("错误", f"任务卡拍照参数无效：{exc}")
+            messagebox.showwarning("拍照参数无效", str(exc), parent=self.root)
+            return
+
+        self.command_var.set(CAPTURE_COMMAND)
+        self.capture_status_var.set("正在等待新图片…")
+        self.capture_file_var.set("—")
+        self._set_state(ConnectionState.CAPTURING)
+        self._log("拍照", "CAPTURE  [自动追加 0D 0A，不等待 TCP 响应]")
+        self._log("拍照", f"监控目录：{directory}；超时：{timeout:g} 秒")
+        session = self._session_id
+        threading.Thread(
+            target=self._capture_worker,
+            args=(session, directory, baseline, timeout),
+            daemon=True,
+        ).start()
+
+    def _capture_worker(
+        self,
+        session: int,
+        directory: Path,
+        baseline: dict[Path, FileStamp],
+        timeout: float,
+    ) -> None:
+        try:
+            self.client.send_only(CAPTURE_COMMAND)
+        except Exception as exc:
+            self.events.put(
+                {
+                    "type": "capture_send_error",
+                    "session": session,
+                    "message": str(exc),
+                }
+            )
+            return
+
+        try:
+            captured = wait_for_new_capture(directory, baseline, timeout)
+        except OSError as exc:
+            self.events.put(
+                {
+                    "type": "capture_monitor_error",
+                    "session": session,
+                    "message": str(exc),
+                }
+            )
+        else:
+            if captured is None:
+                self.events.put({"type": "capture_timeout", "session": session})
+            else:
+                self.events.put(
+                    {
+                        "type": "capture_success",
+                        "session": session,
+                        "path": str(captured.resolve()),
+                    }
+                )
 
     def _request_worker(self, session: int, command: str) -> None:
         try:
@@ -730,6 +984,37 @@ class VisionMasterTesterApp:
                 "错误",
                 f"指令 {event['command']} 通信失败：{event['message']}，连接已关闭",
             )
+        elif event_type == "capture_success":
+            path = str(event["path"])
+            self.capture_status_var.set("拍照成功")
+            self.capture_file_var.set(path)
+            self._log("拍照", f"已检测到新图片：{path}")
+            self._restore_connected_state()
+        elif event_type == "capture_timeout":
+            self.capture_status_var.set("等待图片超时（TCP 连接保留）")
+            self._log(
+                "警告",
+                "CAPTURE 已发送，但超时前未检测到稳定的新 JPG/JPEG；TCP 连接未关闭",
+            )
+            self._restore_connected_state()
+        elif event_type == "capture_monitor_error":
+            self.capture_status_var.set("监控目录失败")
+            self._log("错误", f"监控任务卡图片目录失败：{event['message']}")
+            self._restore_connected_state()
+        elif event_type == "capture_send_error":
+            self.client.disconnect()
+            self.capture_status_var.set("CAPTURE 发送失败")
+            self._set_state(ConnectionState.DISCONNECTED)
+            self._log(
+                "错误",
+                f"CAPTURE 发送失败：{event['message']}，连接已关闭",
+            )
+
+    def _restore_connected_state(self) -> None:
+        if self.client.connected:
+            self._set_state(ConnectionState.CONNECTED)
+        else:
+            self._set_state(ConnectionState.DISCONNECTED)
 
     def _handle_response(self, command: str, raw: str) -> None:
         self.raw_response_var.set(raw)
