@@ -63,3 +63,16 @@
 - [ ] 预存 ruff 错误（orchestrator.py/ai/client.py E501、speech/config.py 等）非本次范围，未处理。
 - [ ] 预存测试失败（`test_core_modules` config 默认值 vs 本地 .env）非本次范围。
 - [ ] Playwright 前端 E2E（加载历史/筛选/搜索/自动跟随/翻页）待补。
+
+## Review 修订（同日）
+
+自审 + 对照 `docs/启动指南.md` 核查各服务启动，发现并修正：
+
+1. **加固 `speech pc` 文件 sink**：`run_pc_service` 里 `logger.add(_JsonFileSink(...))` 包 try/except，`data/logs` 不可写时降级告警而不崩溃语音服务（辅助日志不应拖垮关键服务）。
+2. **新增 `LogIngestServer` WS 端到端集成测试**：起服务 -> 客户端推送 -> 验证 push_log + 落盘（18 个测试）。
+3. **修正启动指南 Step 3（EAI_BOX）**：原方式 B 命令 `python3 server.py --provider real` 指向不存在的 server.py（旧 arm_speech_service 残留），照跑必崩；"必须绑定 0.0.0.0" 亦错（bridge 是 WS 客户端）。改为 `remote_deploy.py deploy` 部署 + systemd/`start.sh` 运维 + GUI 面板说明，并标注 PC 需放行 8081。
+4. **启动指南 checklist**：EAI_BOX 行由"8765（盒子侧）"改为"主动连 PC:8765 + 推日志 PC:8081"，新增"日志 ingest | 8081"行。
+5. **启动指南 .env 示例**：补 `LOG_INGEST_PORT=8081`。
+6. **启动指南 Step 6**：补日志采集说明 + `speech pc` 与 `serve` 须同 CWD 的约束。
+
+核查结论：除上述指南文档问题外，各服务按指南均可启动；语音硬件部署的关键是必须用 `remote_deploy.py deploy` 把新 bridge 代码（含日志推送 sink）传到盒子，GUI 面板按钮只控制不传代码。

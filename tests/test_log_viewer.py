@@ -243,3 +243,38 @@ def test_ingest_parse_and_persist(tmp_path):
     parsed = json.loads(srv._path.read_text(encoding="utf-8").strip())
     assert parsed["source"] == "eai_box"
     assert parsed["message"] == "hello"
+
+
+def test_ingest_ws_end_to_end(tmp_path):
+    """端到端：起 WS 服务 -> 客户端推送 -> push_log 被调用 + 落盘。"""
+    import socket
+
+    from websockets.asyncio.client import connect as ws_connect
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+
+    gui = _FakeGui()
+    srv = LogIngestServer(gui=gui, port=port, log_dir=str(tmp_path))
+
+    async def go():
+        t = asyncio.create_task(srv.start())
+        await asyncio.sleep(0.4)  # 等服务监听
+        async with ws_connect(f"ws://127.0.0.1:{port}/") as ws:
+            await ws.send(
+                json.dumps(
+                    {"time": "2026-07-24T10:00:00.000", "level": "info", "message": "via ws", "source": "eai_box"}
+                )
+            )
+            await asyncio.sleep(0.4)  # 等处理
+        t.cancel()
+        try:
+            await t
+        except asyncio.CancelledError:
+            pass
+
+    _run_for(go())
+    assert any(e["message"] == "via ws" for e in gui.pushed)
+    assert srv._path is not None and srv._path.exists()

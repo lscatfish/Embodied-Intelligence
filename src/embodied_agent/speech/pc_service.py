@@ -442,9 +442,12 @@ def run_pc_service() -> None:
     import uvicorn
 
     config = SpeechConfig()
-    # 文件日志（供前端日志查看器 tail）
-    speech_log = Path("data/logs") / f"speech_{datetime.now():%Y%m%d_%H%M%S}.log"
-    logger.add(_JsonFileSink(str(speech_log)), level="INFO")
+    # 文件日志（供前端日志查看器 tail）；失败不阻塞语音服务
+    try:
+        speech_log = Path("data/logs") / f"speech_{datetime.now():%Y%m%d_%H%M%S}.log"
+        logger.add(_JsonFileSink(str(speech_log)), level="INFO")
+    except Exception as exc:  # noqa: BLE001 - 辅助日志降级
+        logger.warning(f"speech 文件日志 sink 启动失败（不影响服务）：{exc}")
     app = create_app(config)
     uvicorn.run(
         app,
