@@ -100,6 +100,8 @@ async def test_speak_does_not_raise_when_service_down(client):
 @pytest.mark.asyncio
 async def test_callback_dispatched_on_asr_event(client):
     """收到 asr.final 事件后回调应被调用。"""
+    import asyncio
+
     received = []
 
     def cb(text):
@@ -107,7 +109,14 @@ async def test_callback_dispatched_on_asr_event(client):
 
     client.on_asr_result(cb)
 
+    dispatch = asyncio.create_task(client._dispatch_loop())
     client._ws = FakeWS(['{"event": "asr.final", "text": "开始任务一"}'])
     await client._listen()
+    # 等 dispatcher 消费完队列
+    for _ in range(100):
+        if received:
+            break
+        await asyncio.sleep(0.01)
+    dispatch.cancel()
 
     assert received == ["开始任务一"]

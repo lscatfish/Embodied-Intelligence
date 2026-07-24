@@ -43,6 +43,9 @@ class SpeechClient:
         self._stop_event = asyncio.Event()
         self._reconnect_task: asyncio.Task | None = None
         self._reconnect_lock = asyncio.Lock()
+        # 事件分发队列：_listen 只入队不执行回调，避免业务回调阻塞事件读取（死锁修复）
+        self._dispatch_queue: asyncio.Queue = asyncio.Queue()
+        self._dispatch_task: asyncio.Task | None = None
 
     # ─── 连接 ───
 
@@ -61,6 +64,9 @@ class SpeechClient:
         async with self._reconnect_lock:
             if self._reconnect_task is None or self._reconnect_task.done():
                 self._reconnect_task = asyncio.create_task(self._reconnect_loop())
+        # 启动事件分发循环（如果还没启动）
+        if self._dispatch_task is None or self._dispatch_task.done():
+            self._dispatch_task = asyncio.create_task(self._dispatch_loop())
         return ok
 
     async def disconnect(self) -> None:
@@ -82,6 +88,13 @@ class SpeechClient:
                 except asyncio.CancelledError:
                     pass
                 self._reconnect_task = None
+        if self._dispatch_task is not None:
+            self._dispatch_task.cancel()
+            try:
+                await self._dispatch_task
+            except asyncio.CancelledError:
+                pass
+            self._dispatch_task = None
         self._set_connected(False)
 
     @property
@@ -236,7 +249,7 @@ class SpeechClient:
                 pass
 
     async def _listen(self) -> None:
-        """持续监听 WebSocket 事件并分发。"""
+        """持续监听 WebSocket 事件。只入队分发，绝不在此执行回调（防死锁）。"""
         assert self._ws is not None
         try:
             async for raw in self._ws:
@@ -247,24 +260,15 @@ class SpeechClient:
                     continue
                 event_type = data.get("event", "")
                 if event_type == "wakeup.detected":
-                    for cb in self._wakeup_callbacks:
-                        result = cb()
-                        if asyncio.iscoroutine(result):
-                            await result
+                    self._dispatch_queue.put_nowait(("wakeup", None))
                 elif event_type == "asr.final":
                     text = data.get("text", "")
                     self._asr_text = text
                     self._asr_event.set()
-                    for cb in self._asr_callbacks:
-                        result = cb(text)
-                        if asyncio.iscoroutine(result):
-                            await result
+                    self._dispatch_queue.put_nowait(("asr", text))
                 elif event_type == "tts.finished":
                     self._tts_event.set()
-                    for cb in self._tts_finished_callbacks:
-                        result = cb()
-                        if asyncio.iscoroutine(result):
-                            await result
+                    self._dispatch_queue.put_nowait(("tts_finished", None))
                 elif event_type == "tts.cancelled":
                     self._tts_event.set()
         except websockets.ConnectionClosed:
@@ -274,3 +278,26 @@ class SpeechClient:
         finally:
             self._set_connected(False)
             await self._close_ws()
+
+    async def _dispatch_loop(self) -> None:
+        """顺序分发事件到业务回调。独立于 _listen 运行，回调耗时不影响事件读取。"""
+        while True:
+            kind, payload = await self._dispatch_queue.get()
+            try:
+                if kind == "wakeup":
+                    for cb in self._wakeup_callbacks:
+                        result = cb()
+                        if asyncio.iscoroutine(result):
+                            await result
+                elif kind == "asr":
+                    for cb in self._asr_callbacks:
+                        result = cb(payload)
+                        if asyncio.iscoroutine(result):
+                            await result
+                elif kind == "tts_finished":
+                    for cb in self._tts_finished_callbacks:
+                        result = cb()
+                        if asyncio.iscoroutine(result):
+                            await result
+            except Exception:  # noqa: BLE001 - 单个回调异常不中断分发
+                _log.exception("语音事件回调执行失败: %s", kind)

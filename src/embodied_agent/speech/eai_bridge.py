@@ -111,10 +111,11 @@ class AplayPlayer:
             wf.setframerate(self._sample_rate)
             wf.writeframes(self._buffer)
 
-    def finish(self) -> None:
+    def finish(self) -> subprocess.Popen | None:
+        """结束一段音频，写 WAV 并启动 aplay 播放。返回播放进程（无内容时 None）。"""
         if self._buffer is None or len(self._buffer) == 0:
             self._buffer = None
-            return
+            return None
         fd, tmp_path = tempfile.mkstemp(suffix=".wav", prefix="eai_box_tts_")
         try:
             os.close(fd)
@@ -131,9 +132,11 @@ class AplayPlayer:
             )
             # Schedule cleanup after playback finishes.
             Timer(0.5, self._cleanup_wav, args=[wav_path]).start()
+            return self._process
         except Exception:
             logger.exception("aplay playback failed")
             wav_path.unlink(missing_ok=True)
+            return None
         finally:
             self._buffer = None
 
@@ -223,14 +226,26 @@ class EaiAudioBridge:
                 logger.info("Playback started")
             elif ctrl.type == "playback_end":
                 self._playing = False
-                self.player.finish()
+                proc = self.player.finish()
                 logger.info("Playback ended")
+                if proc is not None:
+                    asyncio.create_task(self._notify_playback_done(ws, proc))
             elif ctrl.type == "cancel_playback":
                 self._playing = False
                 self.player.cancel()
                 logger.info("Playback cancelled")
             elif ctrl.type == "ping":
                 await ws.send(PlaybackControl(type="pong").model_dump_json())
+
+    async def _notify_playback_done(self, ws, proc: subprocess.Popen) -> None:
+        """监视 aplay 进程，退出后向 PC 回发 playback_done（含被打断的情况）。"""
+        while proc.poll() is None:
+            await asyncio.sleep(0.1)
+        try:
+            await ws.send(PlaybackControl(type="playback_done").model_dump_json())
+            logger.info("Playback done notified")
+        except Exception:  # noqa: BLE001 - 连接断开时丢弃回执
+            pass
 
 
 def run_eai_bridge() -> None:

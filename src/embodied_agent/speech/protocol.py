@@ -20,10 +20,11 @@ class BridgeHello(BaseModel):
 
 
 class PlaybackControl(BaseModel):
-    type: Literal["playback_start", "playback_end", "cancel_playback", "ping", "pong"]
+    type: Literal["playback_start", "playback_end", "cancel_playback", "playback_done", "ping", "pong"]
     sample_rate: int | None = Field(default=None, description="Playback sample rate for playback_start")
     channels: int | None = Field(default=None)
     sample_width: int | None = Field(default=None)
+    cancelled: bool | None = Field(default=None, description="playback_done: 播放是否被打断")
 
 
 class AgentEvent(BaseModel):
