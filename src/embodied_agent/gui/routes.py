@@ -70,7 +70,8 @@ def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def capture_waypoint(req: WaypointCaptureRequest):
         if not gui._orchestrator:
             raise HTTPException(status_code=503, detail="Agent 未启动")
-        pose = gui.waypoints.capture_current(req.name, gui._orchestrator.robot, req.note)
+        pose = await gui._orchestrator.ctx.robot.get_pose()
+        gui.waypoints.set(req.name, pose, req.note)
         gui.push_waypoint_update(req.name, {"x": pose.x, "y": pose.y, "z": pose.z})
         return {"ok": True, "pose": {"x": pose.x, "y": pose.y, "z": pose.z}}
 
@@ -86,7 +87,7 @@ def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         pose = gui.waypoints.get(req.name)
         if pose is None:
             raise HTTPException(status_code=404, detail=f"点位 {req.name} 不存在")
-        gui._orchestrator.robot.move_joint(pose.x, pose.y, pose.z, pose.qw, pose.qx, pose.qy, pose.qz)
+        await gui._orchestrator.ctx.robot.move_to(pose)
         return {"ok": True}
 
     @router.delete("/waypoints/{name}")
@@ -98,13 +99,15 @@ def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def text_command(req: TextCommandRequest):
         if not gui._orchestrator:
             raise HTTPException(status_code=503, detail="Agent 未启动")
-        await gui._orchestrator.handle_text_command(req.text)
+        # 后台执行：意图判断 + 任务启动可能耗时较长，HTTP 立即返回
+        asyncio.create_task(gui._orchestrator.handle_text_command(req.text))
         return {"ok": True}
 
     @router.post("/task/abort")
     async def abort_task():
         if gui._orchestrator:
-            await gui._orchestrator.handle_stop()
+            # 后台执行：停止流程含机器人复位与播报
+            asyncio.create_task(gui._orchestrator.handle_stop())
         return {"ok": True}
 
     @router.post("/precheck")

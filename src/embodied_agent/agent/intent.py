@@ -20,10 +20,10 @@ def fuzzy_match(text: str) -> str:
     return "unknown"
 
 
-def judge_intent(text: str, ai_client: AIClient) -> str:
+async def judge_intent(text: str, ai_client: AIClient) -> str:
     """意图判断：大模型 → 模糊匹配兜底 → unknown。"""
     try:
-        result = ai_client.recognize_intent(text)
+        result = await ai_client.recognize_intent(text)
         if result.intent != "unknown":
             return result.intent
     except Exception:

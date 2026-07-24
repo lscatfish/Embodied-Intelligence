@@ -7,20 +7,35 @@ from pathlib import Path
 
 from embodied_agent.robot.pose import RobotPose
 
+
+def _wp(
+    x: float = 0.0,
+    y: float = 0.0,
+    z: float = 0.0,
+    qw: float = 0.0,
+    qx: float = 0.0,
+    qy: float = 0.0,
+    qz: float = 0.0,
+    note: str = "",
+) -> dict:
+    """构造点位字典，避免每行重复写字段名。"""
+    return {"x": x, "y": y, "z": z, "qw": qw, "qx": qx, "qy": qy, "qz": qz, "note": note}
+
+
 DEFAULT_WAYPOINTS: dict[str, dict] = {
-    "home": {"x": 0.0, "y": -0.2, "z": 0.15, "qw": 1.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "原点/拍照位"},
-    "task_card_obs": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "任务卡观察位（待示教）"},
-    "source_area_obs": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "源区观察位（待示教）"},
-    "target_area_obs": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "目标区观察位（待示教）"},
-    "source_area_left": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "源区左斜采样位（待示教）"},
-    "source_area_right": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "源区右斜采样位（待示教）"},
-    "target_area_left": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "目标区左斜采样位（待示教）"},
-    "target_area_right": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "目标区右斜采样位（待示教）"},
-    "safe_position": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "安全避让位（待示教）"},
-    "spare_1": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "扩展位1"},
-    "spare_2": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "扩展位2"},
-    "spare_3": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "扩展位3"},
-    "spare_4": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "扩展位4"},
+    "home": _wp(y=-0.2, z=0.15, qw=1.0, note="原点/拍照位"),
+    "task_card_obs": _wp(note="任务卡观察位（待示教）"),
+    "source_area_obs": _wp(note="源区观察位（待示教）"),
+    "target_area_obs": _wp(note="目标区观察位（待示教）"),
+    "source_area_left": _wp(note="源区左斜采样位（待示教）"),
+    "source_area_right": _wp(note="源区右斜采样位（待示教）"),
+    "target_area_left": _wp(note="目标区左斜采样位（待示教）"),
+    "target_area_right": _wp(note="目标区右斜采样位（待示教）"),
+    "safe_position": _wp(note="安全避让位（待示教）"),
+    "spare_1": _wp(note="扩展位1"),
+    "spare_2": _wp(note="扩展位2"),
+    "spare_3": _wp(note="扩展位3"),
+    "spare_4": _wp(note="扩展位4"),
 }
 
 
@@ -49,8 +64,13 @@ class WaypointManager:
 
     def set(self, name: str, pose: RobotPose, note: str = "") -> None:
         self._waypoints[name] = {
-            "x": pose.x, "y": pose.y, "z": pose.z,
-            "qw": pose.qw, "qx": pose.qx, "qy": pose.qy, "qz": pose.qz,
+            "x": pose.x,
+            "y": pose.y,
+            "z": pose.z,
+            "qw": pose.qw,
+            "qx": pose.qx,
+            "qy": pose.qy,
+            "qz": pose.qz,
             "note": note or self._waypoints.get(name, {}).get("note", ""),
         }
         self.save()
@@ -66,9 +86,3 @@ class WaypointManager:
 
     def list_all(self) -> dict:
         return dict(self._waypoints)
-
-    def capture_current(self, name: str, robot, note: str = "") -> RobotPose:
-        """从机器人读取当前位姿，保存到指定名称。"""
-        pose = robot.get_pose()
-        self.set(name, pose, note)
-        return pose

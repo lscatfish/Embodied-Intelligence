@@ -81,15 +81,16 @@ class GuiServer:
         """执行预检。"""
         items = []
         if self._orchestrator:
-            robot = self._orchestrator.robot
+            ctx = self._orchestrator.ctx
+            robot = ctx.robot
             robot_msg = "已连接" if robot.is_connected else "等待连接（PC为服务端，需核对Lua脚本SERVER_IP指向本机）"
             items.append({"name": "机器人", "ok": robot.is_connected, "msg": robot_msg})
-            vision = self._orchestrator.vision
+            vision = ctx.vision
             items.append(
                 {"name": "视觉", "ok": vision.is_connected, "msg": "已连接" if vision.is_connected else "未连接"}
             )
             # 语音服务：先以 Agent WebSocket 状态为准，再兜底 health 检查
-            speech_ok = self._orchestrator.speech.is_connected
+            speech_ok = ctx.speech.is_connected
             speech_msg = "已连接"
             if not speech_ok:
                 speech_ok, speech_msg = await self._check_speech_health()

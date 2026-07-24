@@ -1,0 +1,58 @@
+"""任务一：场景识别。"""
+
+from __future__ import annotations
+
+import time
+
+from embodied_agent.agent.tasks.base import BaseTask
+
+
+class SceneRecognitionTask(BaseTask):
+    """任务卡1：拍照 → 大模型场景识别 → 语音播报。"""
+
+    name = "task1"
+
+    async def start(self) -> bool:
+        ctx = self.ctx
+        started = time.monotonic()
+        ctx.check_cancel()
+
+        # 1. 移动到任务卡观察位，开灯拍照
+        await self._goto_obs("task_card_obs")
+        ctx.check_cancel()
+        await ctx.robot.light(True)
+        image_path = await ctx.vision.capture_task_card()
+        await ctx.robot.light(False)
+        ctx.check_cancel()
+
+        if not image_path:
+            ctx.log("agent", "task1_capture_fail", "任务卡拍照失败")
+            await ctx.speech.speak_file(ctx.asset("card_failed.wav"))
+            return False
+        ctx.evidence.save_card_image("taskcard1", image_path)
+
+        # 2. 大模型场景识别
+        result = await ctx.ai.analyze_scene(image_path)
+        ctx.evidence.save_ai_raw("scene", ctx.ai.model_name, result.raw)
+        ctx.check_cancel()
+
+        if not result.success:
+            ctx.log("agent", "task1_ai_fail", "场景识别失败")
+            await ctx.speech.speak_file(ctx.asset("card_failed.wav"))
+            return False
+
+        # 3. 播报识别结果
+        ctx.log("agent", "scene", result.description)
+        await ctx.speech.speak(result.description)
+        await ctx.speech.wait_for_tts_done()
+        ctx.check_cancel()
+
+        # 4. 完成：回报 + 回原点
+        ctx.evidence.save_report("task1", {
+            "success": True,
+            "duration_s": round(time.monotonic() - started, 2),
+            "description": result.description,
+        })
+        await ctx.speech.speak_file(ctx.asset("task_done.wav"))
+        await ctx.robot.go_home()
+        return True

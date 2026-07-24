@@ -21,6 +21,7 @@ class SceneResult:
     description: str = ""
     objects: list[str] = field(default_factory=list)
     success: bool = False
+    raw: str = ""  # 大模型原始响应（证据保存用）
 
 
 @dataclass
@@ -40,3 +41,4 @@ class AssemblyResult:
     total: int = 0
     success: bool = False
     error: str = ""
+    raw: str = ""  # 大模型原始响应（证据保存用）

@@ -47,6 +47,8 @@ class AppConfig(BaseSettings):
     # ─── 视觉参数 ───
     vision_timeout: float = 5.0
     image_dir: str = "./data/images"
+    vision_capture_cmd: str = "CAPTURE"  # VM 拍照分支命令名（联调对齐）
+    vm_idle_read_ms: int = 200  # VM 多行响应的 idle 收集窗口（毫秒）
 
     # ─── 语音参数 ───
     speech_assets_dir: str = "./assets/speech"
@@ -113,6 +115,8 @@ class AppConfig(BaseSettings):
             "视觉": {
                 "vision_timeout": self.vision_timeout,
                 "image_dir": self.image_dir,
+                "vision_capture_cmd": self.vision_capture_cmd,
+                "vm_idle_read_ms": self.vm_idle_read_ms,
             },
             "语音": {
                 "speech_url": self.speech_url,

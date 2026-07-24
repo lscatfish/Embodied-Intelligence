@@ -1,26 +1,29 @@
-"""AUBO 机械臂 TCP 控制客户端。
+"""AUBO 机械臂 TCP 控制客户端（asyncio 原生）。
 
 支持两种连接模式（由 mode 参数选择）：
 - "server"（默认）：PC 作为 TCP 服务端监听，AUBO Lua 脚本作为客户端主动连接。
   对应 Lua 脚本 command_server.aubo（tcp.client，手册 10.3 节）。
+  accept 循环：Lua 断线后自动回到监听状态等待重连，无需重启 serve。
 - "client"：PC 作为 TCP 客户端主动连接作为服务端的 AUBO。
   对应 Lua 脚本 command_server_listen.aubo（tcp.server，手册 10.2 节）。
   此模式下 host 为机械臂的 IP（即 config.robot_host）。
+
+并发模型：
+- 命令一问一答，由 asyncio.Lock 串行化（含 STOP，对应"命令间隙停止"语义）。
+- 命令 I/O 用 asyncio.shield 保护：调用方协程被取消时，底层收发仍会完成，
+  保证 socket 流不会因中途取消而错位（Lua 的响应总能被正确消费）。
 """
 
 from __future__ import annotations
 
-import socket
-import threading
+import asyncio
 
 from embodied_agent.robot.pose import RobotPose
 
 
 class RobotClient:
-    """AUBO 机械臂 TCP 控制客户端。
+    """AUBO 机械臂 TCP 控制客户端（全异步）。
 
-    mode="server"（默认）：PC 监听，AUBO Lua 主动连接（start_server）。
-    mode="client"：PC 主动连接作为服务端的 AUBO（connect_to_robot）。
     每个方法 = 一个原子命令，发送后等待响应。
     """
 
@@ -32,176 +35,158 @@ class RobotClient:
         self._port = port
         self._timeout = timeout
         self._mode = mode
-        self._server_sock: socket.socket | None = None
-        self._conn: socket.socket | None = None
-        self._lock = threading.Lock()
-        self._recv_buf = ""
+        self._server: asyncio.AbstractServer | None = None
+        self._reader: asyncio.StreamReader | None = None
+        self._writer: asyncio.StreamWriter | None = None
+        self._cmd_lock = asyncio.Lock()
 
     # ─── 连接管理 ───
 
-    def start_server(self, accept_timeout: float = 60.0) -> bool:
-        """启动 TCP 服务端，等待 AUBO 连接。"""
-        if self._conn is not None:
-            return True
-        try:
-            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            srv.bind((self._host, self._port))
-            srv.listen(1)
-            srv.settimeout(accept_timeout)
-            self._server_sock = srv
-            conn, _ = srv.accept()
-            conn.settimeout(self._timeout)
-            self._conn = conn
-            return True
-        except OSError:
-            self._cleanup()
-            return False
+    async def establish(self) -> None:
+        """根据 mode 建立连接。server 模式启动 accept 循环（常驻，断线自动重等）。
 
-    def connect_to_robot(self, connect_timeout: float = 60.0) -> bool:
-        """客户端模式：PC 主动连接作为 TCP 服务端的 AUBO。
-
-        host 为机械臂 IP（config.robot_host），port 为 Lua 脚本监听的端口。
+        此方法立即返回：server 模式下 accept 在后台任务中进行，
+        is_connected 在 Lua 连入后变 True；client 模式则同步完成首次连接。
         """
-        if self._conn is not None:
-            return True
-        try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(connect_timeout)
-            sock.connect((self._host, self._port))
-            sock.settimeout(self._timeout)
-            self._conn = sock
-            return True
-        except OSError:
-            self._cleanup()
-            return False
-
-    def establish(self, timeout: float = 60.0) -> bool:
-        """根据 mode 自动选择连接方式：server 监听等待，client 主动连接。"""
         if self._mode == "server":
-            return self.start_server(accept_timeout=timeout)
-        return self.connect_to_robot(connect_timeout=timeout)
+            if self._server is None:
+                self._server = await asyncio.start_server(self._on_lua_connected, self._host, self._port)
+        else:
+            await self._connect_to_robot()
 
-    def disconnect(self) -> None:
+    async def _on_lua_connected(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """server 模式：Lua 连入回调。新连接替换旧连接。"""
+        await self._close_conn()
+        self._reader = reader
+        self._writer = writer
+
+    async def _connect_to_robot(self) -> None:
+        """client 模式：主动连接机械臂。失败抛 ConnectionError。"""
+        if self._writer is not None:
+            return
+        try:
+            self._reader, self._writer = await asyncio.wait_for(
+                asyncio.open_connection(self._host, self._port), timeout=self._timeout
+            )
+        except (OSError, asyncio.TimeoutError) as exc:
+            raise ConnectionError(f"无法连接 AUBO {self._host}:{self._port}: {exc}") from exc
+
+    async def disconnect(self) -> None:
         """断开连接并关闭服务端。"""
-        self._cleanup()
+        await self._close_conn()
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
 
-    def _cleanup(self) -> None:
-        if self._conn is not None:
+    async def _close_conn(self) -> None:
+        if self._writer is not None:
             try:
-                self._conn.close()
-            except OSError:
+                self._writer.close()
+                await self._writer.wait_closed()
+            except (OSError, ConnectionError):
                 pass
-            self._conn = None
-        if self._server_sock is not None:
-            try:
-                self._server_sock.close()
-            except OSError:
-                pass
-            self._server_sock = None
-        self._recv_buf = ""
+        self._reader = None
+        self._writer = None
 
     @property
     def is_connected(self) -> bool:
         """AUBO 是否已连接。"""
-        return self._conn is not None
+        return self._writer is not None
 
     # ─── 底层收发 ───
 
-    def _send_command(self, cmd: str) -> str:
-        """发送命令（自动追加 LF），等待响应行。"""
-        if self._conn is None:
+    async def _send_command(self, cmd: str) -> str:
+        """发送命令（自动追加 LF），等待响应行。串行化 + shield 保护流一致性。"""
+        if self._writer is None or self._reader is None:
             raise ConnectionError("AUBO 未连接")
-        with self._lock:
+        async with self._cmd_lock:
             try:
-                self._conn.sendall((cmd + "\n").encode("ascii"))
-                return self._recv_line()
-            except OSError as exc:
-                self._cleanup()
+                return await asyncio.shield(self._transact(cmd))
+            except (OSError, ConnectionError, asyncio.TimeoutError) as exc:
+                await self._close_conn()
                 raise ConnectionError(f"AUBO 通信失败: {exc}") from exc
 
-    def _recv_line(self) -> str:
-        """接收一行响应（LF 结尾）。"""
-        assert self._conn is not None
-        while "\n" not in self._recv_buf:
-            chunk = self._conn.recv(4096)
-            if not chunk:
-                self._cleanup()
-                raise ConnectionError("AUBO 断开连接")
-            self._recv_buf += chunk.decode("ascii", errors="replace")
-        line, self._recv_buf = self._recv_buf.split("\n", 1)
-        return line.rstrip("\r")
+    async def _transact(self, cmd: str) -> str:
+        """实际收发：写一行，读一行（带超时）。"""
+        assert self._writer is not None and self._reader is not None
+        self._writer.write((cmd + "\n").encode("ascii"))
+        await self._writer.drain()
+        line = await asyncio.wait_for(self._reader.readline(), timeout=self._timeout)
+        if not line:
+            raise ConnectionError("AUBO 断开连接")
+        return line.decode("ascii", errors="replace").rstrip("\r\n")
 
-    def _send_and_expect_ok(self, cmd: str) -> bool:
+    async def _send_and_expect_ok(self, cmd: str) -> bool:
         """发送命令，期望返回 OK。"""
-        resp = self._send_command(cmd)
+        resp = await self._send_command(cmd)
         return resp == "OK"
 
     # ─── 绝对运动 ───
 
-    def move_joint(self, x: float, y: float, z: float, qw: float, qx: float, qy: float, qz: float) -> bool:
+    async def move_joint(self, x: float, y: float, z: float, qw: float, qx: float, qy: float, qz: float) -> bool:
         """关节运动到绝对位姿。"""
-        return self._send_and_expect_ok(f"MOVEJ,{x},{y},{z},{qw},{qx},{qy},{qz}")
+        return await self._send_and_expect_ok(f"MOVEJ,{x},{y},{z},{qw},{qx},{qy},{qz}")
 
-    def move_line(self, x: float, y: float, z: float, qw: float, qx: float, qy: float, qz: float) -> bool:
+    async def move_line(self, x: float, y: float, z: float, qw: float, qx: float, qy: float, qz: float) -> bool:
         """直线运动到绝对位姿。"""
-        return self._send_and_expect_ok(f"MOVEL,{x},{y},{z},{qw},{qx},{qy},{qz}")
+        return await self._send_and_expect_ok(f"MOVEL,{x},{y},{z},{qw},{qx},{qy},{qz}")
 
     # ─── 相对运动 ───
 
-    def move_rel(self, dx: float, dy: float, dz: float) -> bool:
+    async def move_rel(self, dx: float, dy: float, dz: float) -> bool:
         """相对当前位置平移（米）。"""
-        return self._send_and_expect_ok(f"MOVE_REL,{dx},{dy},{dz}")
+        return await self._send_and_expect_ok(f"MOVE_REL,{dx},{dy},{dz}")
 
-    def rotate_rel(self, droll: float, dpitch: float, dyaw: float) -> bool:
+    async def rotate_rel(self, droll: float, dpitch: float, dyaw: float) -> bool:
         """相对当前姿态旋转（弧度）。"""
-        return self._send_and_expect_ok(f"ROTATE_REL,{droll},{dpitch},{dyaw}")
+        return await self._send_and_expect_ok(f"ROTATE_REL,{droll},{dpitch},{dyaw}")
 
-    def descend(self, distance: float) -> bool:
+    async def descend(self, distance: float) -> bool:
         """从当前位置直线下降 N 米。"""
-        return self._send_and_expect_ok(f"DESCEND,{distance}")
+        return await self._send_and_expect_ok(f"DESCEND,{distance}")
 
-    def ascend(self, distance: float) -> bool:
+    async def ascend(self, distance: float) -> bool:
         """从当前位置直线上升 N 米。"""
-        return self._send_and_expect_ok(f"ASCEND,{distance}")
+        return await self._send_and_expect_ok(f"ASCEND,{distance}")
 
     # ─── 快捷运动 ───
 
-    def go_home(self) -> bool:
+    async def go_home(self) -> bool:
         """关节运动回原点（拍照位）。"""
-        return self._send_and_expect_ok("HOME")
+        return await self._send_and_expect_ok("HOME")
 
     # ─── I/O 控制 ───
 
-    def grip(self) -> bool:
+    async def grip(self) -> bool:
         """吸盘吸取。"""
-        return self._send_and_expect_ok("GRIP")
+        return await self._send_and_expect_ok("GRIP")
 
-    def release(self) -> bool:
+    async def release(self) -> bool:
         """吸盘释放。"""
-        return self._send_and_expect_ok("RELEASE")
+        return await self._send_and_expect_ok("RELEASE")
 
-    def light_on(self) -> bool:
+    async def light_on(self) -> bool:
         """开启光源。"""
-        return self._send_and_expect_ok("LIGHT_ON")
+        return await self._send_and_expect_ok("LIGHT_ON")
 
-    def light_off(self) -> bool:
+    async def light_off(self) -> bool:
         """关闭光源。"""
-        return self._send_and_expect_ok("LIGHT_OFF")
+        return await self._send_and_expect_ok("LIGHT_OFF")
 
     # ─── 查询 ───
 
-    def get_pose(self) -> RobotPose:
+    async def get_pose(self) -> RobotPose:
         """获取当前末端位姿。"""
-        resp = self._send_command("GETPOSE")
+        resp = await self._send_command("GETPOSE")
         return RobotPose.from_command_string(resp)
 
     # ─── 控制 ───
 
-    def set_speed(self, speed: float) -> bool:
+    async def set_speed(self, speed: float) -> bool:
         """设置末端速度 (m/s)。"""
-        return self._send_and_expect_ok(f"SPEED,{speed}")
+        return await self._send_and_expect_ok(f"SPEED,{speed}")
 
-    def stop(self) -> bool:
-        """急停。"""
-        return self._send_and_expect_ok("STOP")
+    async def stop(self) -> bool:
+        """急停。与其他命令同锁串行：当前命令结束后立即执行（命令间隙停止）。"""
+        return await self._send_and_expect_ok("STOP")

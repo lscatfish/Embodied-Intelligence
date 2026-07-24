@@ -1,4 +1,4 @@
-"""大模型客户端。通过 OpenAI 协议连接 LM Studio。"""
+"""大模型客户端（asyncio 原生）。通过 OpenAI 协议连接 LM Studio。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import base64
 import json
 from pathlib import Path
 
-from openai import OpenAI
+from openai import AsyncOpenAI
 
 from embodied_agent.ai.models import AssemblyResult, AssemblyTask, IntentResult, SceneResult
 from embodied_agent.ai.prompts import (
@@ -22,45 +22,50 @@ class AIIncompleteError(RuntimeError):
 
 
 class AIClient:
-    """大模型客户端。通过 OpenAI 协议连接 LM Studio。"""
+    """大模型客户端（全异步）。通过 OpenAI 协议连接 LM Studio。"""
 
     def __init__(self, base_url: str, model: str, max_tokens: int = 5000,
                  temperature: float = 0.0, timeout_s: float = 120.0,
                  api_key: str = "not-needed"):
-        self._client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s)
+        self._client = AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s)
         self._model = model
         self._max_tokens = max_tokens
         self._temperature = temperature
 
+    @property
+    def model_name(self) -> str:
+        """当前使用的模型名（证据保存等场景用）。"""
+        return self._model
+
     # ─── 核心方法 ───
 
-    def recognize_intent(self, text: str) -> IntentResult:
+    async def recognize_intent(self, text: str) -> IntentResult:
         """语音文本 → 结构化意图。"""
-        content = self._chat([
+        content = await self._chat([
             {"role": "system", "content": INTENT_SYSTEM},
             {"role": "user", "content": f"用户输入: {text}"},
         ])
         intent = self._parse_intent(content)
         return IntentResult(intent=intent, confidence=0.9 if intent != "unknown" else 0.0, raw_text=text)
 
-    def analyze_scene(self, image_path: str) -> SceneResult:
+    async def analyze_scene(self, image_path: str) -> SceneResult:
         """任务卡1：图片 → 场景描述（TTS 播报用）。"""
-        content = self._chat_with_image(SCENE_SYSTEM, image_path, "请描述这张图片中的场景。")
+        content = await self._chat_with_image(SCENE_SYSTEM, image_path, "请描述这张图片中的场景。")
         if not content:
             return SceneResult(success=False)
         desc = content.strip().strip('"').strip("'")
         if len(desc) > 40:
             desc = desc[:40]
-        return SceneResult(description=desc, objects=[], success=True)
+        return SceneResult(description=desc, objects=[], success=True, raw=content)
 
-    def parse_assembly(self, image_path: str) -> AssemblyResult:
+    async def parse_assembly(self, image_path: str) -> AssemblyResult:
         """任务卡2：图片 → 结构化装配指令。"""
-        content = self._chat_with_image(ASSEMBLY_IMAGE_SYSTEM, image_path, "请解析图片中的装配指令。")
+        content = await self._chat_with_image(ASSEMBLY_IMAGE_SYSTEM, image_path, "请解析图片中的装配指令。")
         return self._parse_assembly_json(content)
 
-    def parse_assembly_text(self, text: str) -> AssemblyResult:
+    async def parse_assembly_text(self, text: str) -> AssemblyResult:
         """任务卡2 备选：语音/文本 → 结构化装配指令。"""
-        content = self._chat([
+        content = await self._chat([
             {"role": "system", "content": ASSEMBLY_TEXT_SYSTEM},
             {"role": "user", "content": f"用户输入: {text}"},
         ])
@@ -68,9 +73,9 @@ class AIClient:
 
     # ─── 底层调用 ───
 
-    def _chat(self, messages: list[dict]) -> str:
+    async def _chat(self, messages: list[dict]) -> str:
         """发送纯文本请求，返回 content 字段。"""
-        resp = self._client.chat.completions.create(
+        resp = await self._client.chat.completions.create(
             model=self._model,
             messages=messages,
             max_tokens=self._max_tokens,
@@ -78,10 +83,10 @@ class AIClient:
         )
         return self._extract_content(resp)
 
-    def _chat_with_image(self, system: str, image_path: str, user_text: str) -> str:
+    async def _chat_with_image(self, system: str, image_path: str, user_text: str) -> str:
         """发送多模态请求（图片+文本），返回 content 字段。"""
         b64 = self._encode_image(image_path)
-        resp = self._client.chat.completions.create(
+        resp = await self._client.chat.completions.create(
             model=self._model,
             messages=[
                 {"role": "system", "content": system},
@@ -140,9 +145,16 @@ class AIClient:
         if data.get("error"):
             return AssemblyResult(success=False, error=data["error"])
         tasks = [
-            AssemblyTask(seq=t.get("seq", i + 1), block_color=t.get("block_color", ""), target_color=t.get("target_color", ""))
+            AssemblyTask(
+                seq=t.get("seq", i + 1),
+                block_color=t.get("block_color", ""),
+                target_color=t.get("target_color", ""),
+            )
             for i, t in enumerate(data.get("tasks", []))
         ]
         valid_colors = {"红", "橙", "黄", "绿", "蓝", "紫"}
-        tasks = [t for t in tasks if t.block_color in valid_colors and t.target_color in valid_colors and t.block_color != t.target_color]
-        return AssemblyResult(tasks=tasks, total=len(tasks), success=len(tasks) > 0)
+        tasks = [
+            t for t in tasks
+            if t.block_color in valid_colors and t.target_color in valid_colors and t.block_color != t.target_color
+        ]
+        return AssemblyResult(tasks=tasks, total=len(tasks), success=len(tasks) > 0, raw=content)

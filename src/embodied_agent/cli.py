@@ -42,23 +42,33 @@ def serve() -> None:
     from fastapi import FastAPI
     from fastapi.staticfiles import StaticFiles
 
+    from embodied_agent.agent.context import AgentContext
+    from embodied_agent.agent.evidence import EvidenceStore
     from embodied_agent.agent.orchestrator import AgentOrchestrator
     from embodied_agent.ai.client import AIClient
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.routes import create_router
     from embodied_agent.gui.server import GuiServer
     from embodied_agent.robot.client import RobotClient
+    from embodied_agent.robot.service import RobotService
     from embodied_agent.speech.client import SpeechClient
+    from embodied_agent.transform.coordinate import CoordinateTransform
+    from embodied_agent.vision.service import VisionService, WorldState
     from embodied_agent.vision.vm_client import VmClient
 
     config = AppConfig()
 
-    # 初始化各模块
-    vision = VmClient(
-        host=config.vision_host, port=config.vision_port, timeout=config.vision_timeout, image_dir=config.image_dir
+    # 底层客户端（asyncio 原生）
+    vm_client = VmClient(
+        host=config.vision_host,
+        port=config.vision_port,
+        timeout=config.vision_timeout,
+        image_dir=config.image_dir,
+        capture_cmd=config.vision_capture_cmd,
+        idle_read_ms=config.vm_idle_read_ms,
     )
     robot_bind_host = "0.0.0.0" if config.robot_mode == "server" else config.robot_host
-    robot = RobotClient(host=robot_bind_host, port=config.robot_port, mode=config.robot_mode)
+    robot_client = RobotClient(host=robot_bind_host, port=config.robot_port, mode=config.robot_mode)
     ai = AIClient(
         base_url=config.ai_base_url,
         model=config.ai_model,
@@ -70,15 +80,26 @@ def serve() -> None:
     speech_client = SpeechClient(base_url=config.speech_url, assets_dir=config.speech_assets_dir)
     gui = GuiServer(config)
 
-    orchestrator = AgentOrchestrator(
+    # 服务对象（高阶方法封装）
+    transform = CoordinateTransform(config)
+    world = WorldState()
+    vision_service = VisionService(vm_client, transform, world)
+    robot_service = RobotService(robot_client, gui.waypoints, config)
+
+    # 上下文 + 主控
+    ctx = AgentContext(
         config=config,
         speech=speech_client,
-        vision=vision,
-        robot=robot,
+        vision=vision_service,
+        robot=robot_service,
         ai=ai,
+        world=world,
+        evidence=EvidenceStore(),
+        transform=transform,
         gui=gui,
         logger=gui.logger,
     )
+    orchestrator = AgentOrchestrator(ctx)
     gui.set_orchestrator(orchestrator)
 
     # 构建 FastAPI + Socket.IO ASGI 应用
@@ -94,17 +115,15 @@ def serve() -> None:
     asgi_app = socketio.ASGIApp(gui.sio, other_asgi_app=app)
 
     async def main() -> None:
-        import threading
-
-        # 机器人连接在后台线程建立（establish 按 mode 自动选择监听或主动连接）
-        threading.Thread(target=robot.establish, kwargs={"timeout": 3600.0}, daemon=True).start()
+        # 机器人连接：server 模式启动 accept 循环（后台常驻，Lua 断线自动重等）
+        await robot_client.establish()
         if config.robot_mode == "server":
             gui.logger.log("robot", "listen", f"等待 AUBO 连接 (端口 {config.robot_port})")
         else:
             gui.logger.log("robot", "connect", f"主动连接 AUBO {config.robot_host}:{config.robot_port}")
 
         # 连接视觉
-        if vision.connect():
+        if await vm_client.connect():
             gui.logger.log("vision", "connect", f"VisionMaster 已连接 {config.vision_host}:{config.vision_port}")
         else:
             gui.logger.log("vision", "connect_fail", "VisionMaster 未连接（可稍后重试）")
