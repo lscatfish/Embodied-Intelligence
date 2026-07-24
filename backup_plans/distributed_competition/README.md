@@ -49,12 +49,31 @@ VisionMaster (拍照)
   - 模拟 AI 盒子客户端连接
   - 测试真实 API 调用
 
+## 端口说明
+
+本备选方案默认使用 **8766** 端口，避免与主线方案 `src/embodied_agent/` 的 PC HTTP 端口（8765）冲突。
+
+主线方案和备选方案**不能同时运行**在同一个端口上。如果需要同时运行，请确保主线用 8765、备选用 8766。
+
+## 本地大模型说明
+
+本备选方案默认调用**本地 LM Studio**（`http://198.18.0.1:1234/v1`，OpenAI 兼容协议），不依赖云端 API，适合比赛现场无网络环境。
+
+需要提前在 LM Studio 加载以下模型：
+- 视觉模型：Qwen2-VL 系列（用于任务卡图片识别）
+- 文本模型：Qwen2.5 系列（用于装配指令解析）
+
+环境变量配置：
+- `LM_STUDIO_BASE_URL`：LM Studio 服务地址，默认 `http://198.18.0.1:1234/v1`
+- `LM_STUDIO_VLM_MODEL`：视觉模型名，默认 `qwen2-vl-7b-instruct`
+- `LM_STUDIO_LLM_MODEL`：文本模型名，默认 `qwen2.5-7b-instruct`
+
 ## 使用方法
 
 ### 1. 启动 PC 端服务端
 ```powershell
 cd C:\Embodied-Intelligence\distributed_competition
-python pc_real_server.py --host 0.0.0.0 --port 8765
+python pc_real_server.py --host 0.0.0.0 --port 8766
 ```
 
 ### 2. 获取 PC 端 IP 地址
@@ -66,7 +85,7 @@ ipconfig
 ### 3. 启动 AI 盒子客户端
 ```bash
 cd distributed_competition
-python ai_box_real.py --pc-host 192.168.1.100 --pc-port 8765
+python ai_box_real.py --pc-host 192.168.1.100 --pc-port 8766
 ```
 
 ### 4. 测试真实通信
@@ -97,7 +116,7 @@ distributed_competition/
 ├── distributed_protocol.py    # 通信协议模块
 ├── test_real_communication.py # 通信测试
 ├── README.md                  # 使用说明
-├── qwen_apikey.txt            # API 密钥文件
+├── qwen_apikey.txt            # API 密钥文件（仅云端模式使用，本地模式不需要）
 ├── image_test/                # 图片文件目录
 │   ├── taskcard1.png         # 任务卡1图片
 │   └── taskcard2.png         # 任务卡2图片
@@ -113,7 +132,7 @@ distributed_competition/
 - Python 3.8+
 - openai（用于 API 调用）
 - 图片文件（taskcard1.png, taskcard2.png）
-- API 密钥文件（qwen_apikey.txt）
+- 本地 LM Studio 服务（需提前加载视觉和文本模型）
 
 ### AI 盒子
 - Python 3.8+
@@ -146,7 +165,7 @@ distributed_competition/
 │   ├── distributed_protocol.py # 通信协议模块
 │   ├── test_real_communication.py # 通信测试
 │   ├── README.md               # 使用说明
-│   ├── qwen_apikey.txt         # API 密钥文件
+│   ├── qwen_apikey.txt         # API 密钥文件（仅云端模式使用，本地模式不需要）
 │   ├── image_test/             # 图片文件目录
 │   │   ├── taskcard1.png      # 任务卡1图片
 │   │   └── taskcard2.png      # 任务卡2图片
@@ -176,14 +195,14 @@ pip install openai sounddevice numpy
 
 1. **同一网络**: PC 端主控和 AI 盒子必须在同一个局域网内
 2. **IP 地址**: 需要知道 PC 端主控的局域网 IP 地址
-3. **端口开放**: PC 端主控需要开放 8765 端口
-4. **防火墙**: PC 端主控防火墙需要允许 8765 端口的连接
+3. **端口开放**: PC 端主控需要开放 8766 端口
+4. **防火墙**: PC 端主控防火墙需要允许 8766 端口的连接
 
 ## 必需文件
 
 ### PC 端主控需要
 1. **图片文件**: `image_test/` 目录下的任务卡图片（taskcard1.png, taskcard2.png）
-2. **API 密钥**: `qwen_apikey.txt` 文件
+2. **本地 LM Studio**: 需提前启动并加载视觉和文本模型
 
 ### AI 盒子需要
 1. **语音模型**: aubo_app 模块中的 ASR 和 TTS 模型
@@ -202,8 +221,9 @@ pip install openai sounddevice numpy
 - 测试网络连通性：`ping 对方IP地址`
 
 ### API 调用问题
-- 检查 API 密钥是否正确
-- 确认网络连接正常
+- 检查本地 LM Studio 是否已启动
+- 确认 LM Studio 已加载视觉和文本模型
+- 检查 LM Studio 服务地址是否正确（默认 `http://198.18.0.1:1234/v1`）
 - 查看日志文件获取详细错误信息
 
 ### 权限问题
@@ -214,7 +234,7 @@ pip install openai sounddevice numpy
 
 1. **谁做主控**: 谁就运行 `pc_real_server.py`
 2. **AI 盒子**: 连接到做主控的电脑的 IP 地址
-3. **通信**: 通过 Socket 在 8765 端口进行
+3. **通信**: 通过 Socket 在 8766 端口进行
 4. **真实语音**: AI 盒子真实录音和播报
 5. **任务状态**: AI 盒子在执行任务时会停止录音，任务完成后恢复录音
 
