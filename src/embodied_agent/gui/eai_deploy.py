@@ -15,6 +15,7 @@ import shutil
 import socket
 import subprocess
 import time
+from io import BytesIO
 from pathlib import Path
 
 _log = logging.getLogger(__name__)
@@ -228,9 +229,26 @@ class EaiBoxDeployer:
         transferred: list[str] = []
         try:
             for p in LOCAL_DIST.iterdir():
-                if not p.is_file() or p.name in _SKIP_NAMES or p.name.endswith(".pid"):
+                if not p.is_file():
                     continue
-                sftp.put(str(p), f"{self.remote_dir}/{p.name}")
+                if (
+                    p.name in _SKIP_NAMES
+                    or p.name.endswith(".pid")
+                    or p.name.endswith(".pyc")
+                    or p.name.endswith(".pyo")
+                    or "__pycache__" in p.name
+                ):
+                    continue
+                remote_path = f"{self.remote_dir}/{p.name}"
+                data = p.read_bytes()
+                # Windows 工作区可能检出 CRLF，盒子 bash 只能识别 LF
+                if b"\r\n" in data:
+                    data = data.replace(b"\r\n", b"\n")
+                    sftp.putfo(BytesIO(data), remote_path)
+                else:
+                    sftp.put(str(p), remote_path)
+                # 保留本地权限（setup.sh/start.sh 需要可执行位）
+                sftp.chmod(remote_path, p.stat().st_mode)
                 transferred.append(p.name)
             self._steps.append(
                 {"name": "传输文件", "ok": True, "output": f"{len(transferred)} 个: " + ", ".join(transferred)}
@@ -257,7 +275,8 @@ class EaiBoxDeployer:
             f"cat > ~/.config/systemd/user/{SERVICE_NAME} <<'UNITEOF'\n{unit}UNITEOF"
         )
         self._step("写 systemd unit", write_cmd)
-        self._step("daemon-reload", _systemctl_cmd("daemon-reload"))
+        # daemon-reload 不需要服务名
+        self._step("daemon-reload", "XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user daemon-reload")
         self._step("enable", _systemctl_cmd("enable"))
         self._step("restart(启动)", _systemctl_cmd("restart"))
 

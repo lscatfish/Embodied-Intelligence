@@ -6,3 +6,4 @@
 *.json text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+deploy/linux/bridge_dist/.env text eol=lf
