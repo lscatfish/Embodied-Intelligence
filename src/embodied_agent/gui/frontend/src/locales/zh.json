@@ -138,5 +138,19 @@
   },
   "logsPage": {
     "back": "返回首页"
+  },
+  "networkPanel": {
+    "title": "本机网络",
+    "iface": "接口",
+    "kind": "类型",
+    "netmask": "子网掩码",
+    "refresh": "刷新",
+    "empty": "未检测到可用网络接口",
+    "kinds": {
+      "wired": "有线(交换机)",
+      "wireless": "无线",
+      "other": "其他",
+      "virtual": "虚拟/VPN"
+    }
   }
 }

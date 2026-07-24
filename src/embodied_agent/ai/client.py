@@ -28,6 +28,9 @@ class AIClient:
     def __init__(self, base_url: str, model: str, max_tokens: int = 5000,
                  temperature: float = 0.0, timeout_s: float = 120.0,
                  api_key: str = "not-needed", logger=None):
+        # 兼容裸主机写法："localhost:1234/v1" / "127.0.0.1:1234" → 自动补 http://
+        if "://" not in base_url:
+            base_url = "http://" + base_url
         self._client = AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s)
         self._model = model
         self._max_tokens = max_tokens

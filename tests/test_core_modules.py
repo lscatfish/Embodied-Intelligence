@@ -218,3 +218,33 @@ class TestAgentState:
         assert AgentState.IDLE.value == "idle"
         assert AgentState.EXECUTING_TASK1.value == "task1"
         assert AgentState.ALL_DONE.value == "all_done"
+
+
+# ─── 地址解析（localhost / 裸主机写法） ───
+
+class TestAddressParsing:
+    def test_ai_client_bare_host(self):
+        from embodied_agent.ai.client import AIClient
+
+        c = AIClient(base_url="localhost:1234/v1", model="m")
+        assert str(c._client.base_url).rstrip("/") == "http://localhost:1234/v1"
+
+    def test_ai_client_full_url_unchanged(self):
+        from embodied_agent.ai.client import AIClient
+
+        c = AIClient(base_url="http://127.0.0.1:1234/v1", model="m")
+        assert str(c._client.base_url).rstrip("/") == "http://127.0.0.1:1234/v1"
+
+    def test_speech_client_bare_host(self):
+        from embodied_agent.speech.client import SpeechClient
+
+        c = SpeechClient(base_url="localhost:8765")
+        assert c._base_url == "http://localhost:8765"
+
+    def test_speech_client_ws_derivation(self):
+        from embodied_agent.speech.client import SpeechClient
+
+        c = SpeechClient(base_url="http://localhost:8765/")
+        assert c._base_url == "http://localhost:8765"
+        ws_url = c._base_url.replace("http://", "ws://") + "/v1/events"
+        assert ws_url == "ws://localhost:8765/v1/events"

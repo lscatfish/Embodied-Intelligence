@@ -28,6 +28,9 @@ class SpeechClient:
 
     def __init__(self, base_url: str = "http://127.0.0.1:8765", assets_dir: str = "./assets/speech",
                  logger=None):
+        # 兼容裸主机写法："localhost:8765" → 自动补 http://
+        if "://" not in base_url:
+            base_url = "http://" + base_url
         self._base_url = base_url.rstrip("/")
         self._logger = logger  # AgentLogger | None
         self._assets_dir = Path(assets_dir)

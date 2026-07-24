@@ -34,7 +34,7 @@ class AppConfig(BaseSettings):
     vision_host: str = "192.168.1.151"
     vision_port: int = 8000
     speech_url: str = "http://192.168.1.153:8765"
-    ai_base_url: str = "http://198.18.0.1:1234/v1"
+    ai_base_url: str = "http://127.0.0.1:1234/v1"
     web_host: str = "0.0.0.0"
     web_port: int = 8080
 
@@ -183,7 +183,7 @@ ROBOT_PORT=8888
 VISION_HOST=192.168.1.151
 VISION_PORT=8000
 SPEECH_URL=http://192.168.1.153:8765
-AI_BASE_URL=http://198.18.0.1:1234/v1
+AI_BASE_URL=http://127.0.0.1:1234/v1
 WEB_PORT=8080
 
 # AI

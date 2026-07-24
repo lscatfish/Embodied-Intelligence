@@ -52,7 +52,8 @@ def _is_discardable_ip(ip: str) -> bool:
 def get_host_ips() -> list[dict[str, str | int]]:
     """返回本机候选 IPv4 列表，按「对标交换机」规则排序。
 
-    每个元素：{"name": 接口名, "kind": "wired|wireless|other|virtual", "ip": "x.x.x.x", "priority": int}
+    每个元素：{"name": 接口名, "kind": "wired|wireless|other|virtual",
+              "ip": "x.x.x.x", "netmask": "x.x.x.x", "priority": int}
     """
     stats = psutil.net_if_stats()
     addrs = psutil.net_if_addrs()
@@ -80,6 +81,7 @@ def get_host_ips() -> list[dict[str, str | int]]:
                     "name": name,
                     "kind": kind,
                     "ip": ip,
+                    "netmask": addr.netmask or "",
                     "priority": _kind_priority(kind),
                 }
             )

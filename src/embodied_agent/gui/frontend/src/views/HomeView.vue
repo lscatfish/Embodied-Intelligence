@@ -10,6 +10,7 @@
     <ConfigPanel :groups="configGroups" @save="onSaveConfig" />
     <PrecheckPanel :items="precheckItems" @run="onPrecheck" />
     <SpeechServicePanel />
+    <NetworkPanel />
     <div class="row">
       <EaiBoxPanel />
       <EaiBoxEnvPanel />
@@ -25,6 +26,7 @@ import TaskProgress from '../components/TaskProgress.vue'
 import TextCommand from '../components/TextCommand.vue'
 import ImagePreview from '../components/ImagePreview.vue'
 import WaypointPanel from '../components/WaypointPanel.vue'
+import NetworkPanel from '../components/NetworkPanel.vue'
 import ConfigPanel from '../components/ConfigPanel.vue'
 import PrecheckPanel from '../components/PrecheckPanel.vue'
 import SpeechServicePanel from '../components/SpeechServicePanel.vue'
@@ -33,7 +35,7 @@ import EaiBoxEnvPanel from '../components/EaiBoxEnvPanel.vue'
 
 export default {
   name: 'HomeView',
-  components: { StatusBar, TaskProgress, TextCommand, ImagePreview, WaypointPanel, ConfigPanel, PrecheckPanel, SpeechServicePanel, EaiBoxPanel, EaiBoxEnvPanel },
+  components: { NetworkPanel, StatusBar, TaskProgress, TextCommand, ImagePreview, WaypointPanel, ConfigPanel, PrecheckPanel, SpeechServicePanel, EaiBoxPanel, EaiBoxEnvPanel },
   data() {
     return {
       connected: false,

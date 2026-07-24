@@ -138,5 +138,19 @@
   },
   "logsPage": {
     "back": "Back to Home"
+  },
+  "networkPanel": {
+    "title": "Host Network",
+    "iface": "Interface",
+    "kind": "Type",
+    "netmask": "Netmask",
+    "refresh": "Refresh",
+    "empty": "No available network interface",
+    "kinds": {
+      "wired": "Wired(Switch)",
+      "wireless": "Wireless",
+      "other": "Other",
+      "virtual": "Virtual/VPN"
+    }
   }
 }
