@@ -44,10 +44,10 @@ def test_local_dist_exists():
 
 
 def test_skip_names_excludes_generated():
-    # venv/logs/.env/pid 不应被传输
+    # venv/logs/.env/pid 不应被传输；.env 现在作为配置源需要传输
     assert "venv" in _SKIP_NAMES
     assert "logs" in _SKIP_NAMES
-    assert ".env" in _SKIP_NAMES
+    assert ".env" not in _SKIP_NAMES
 
 
 

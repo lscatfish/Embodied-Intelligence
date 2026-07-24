@@ -10,6 +10,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import shutil
 import socket
 import subprocess
 import time
@@ -39,7 +41,7 @@ WantedBy=default.target
 """
 
 # 不传输的条目（本地生成 / 目录 / pid）
-_SKIP_NAMES = {"venv", ".env", "logs", "__pycache__"}
+_SKIP_NAMES = {"venv", "logs", "__pycache__"}
 
 
 def _systemctl_cmd(action: str) -> str:
@@ -55,30 +57,68 @@ def _port_open(port: int, host: str = "127.0.0.1") -> bool:
         return False
 
 
-def _ensure_pc_proxy(port: int = PC_PROXY_PORT) -> tuple[subprocess.Popen | None, bool]:
+def _find_uv() -> str | None:
+    """定位 uv 可执行文件（PATH + 常见安装路径）。"""
+    uv = shutil.which("uv")
+    if uv:
+        return uv
+    candidates = [
+        Path.home() / ".local" / "bin" / "uv",
+        Path.home() / ".local" / "bin" / "uv.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "uv" / "uv.exe",
+        Path(os.environ.get("USERPROFILE", "")) / "uv" / "uv.exe",
+        Path(os.environ.get("PROGRAMFILES", "")) / "uv" / "uv.exe",
+    ]
+    for c in candidates:
+        if c.exists():
+            return str(c)
+    return None
+
+
+def _ensure_pc_proxy(port: int = PC_PROXY_PORT) -> tuple[subprocess.Popen | None, bool, str]:
     """确保 PC 代理（proxy.py）在 :port 运行。
 
-    已运行 -> (None, True)；未运行则自动拉起 `uv run --with proxy.py proxy.py`。
-    返回 (proc, ok)：proc 非空表示由本次启动（需调用方停止），ok 表示端口可用。
+    已运行 -> (None, True, msg)；未运行则自动拉起 `uv run --with proxy.py proxy.py`。
+    返回 (proc, ok, diagnostic)：proc 非空表示由本次启动（需调用方停止），ok 表示端口可用，
+    diagnostic 携带详细原因（用于前端展示）。
     """
     if _port_open(port):
-        return None, True
-    try:
-        proc = subprocess.Popen(
-            ["uv", "run", "--with", "proxy.py", "proxy.py", "--hostname", "0.0.0.0", "--port", str(port)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+        return None, True, f"端口 {port} 已监听"
+
+    uv = _find_uv()
+    if uv is None:
+        return (
+            None,
+            False,
+            "找不到 uv。请确保 uv 已安装并加入 PATH；或手动运行："
+            "uv run --with proxy.py proxy.py --hostname 0.0.0.0 --port 18080",
         )
-    except FileNotFoundError:
-        return None, False
-    for _ in range(30):  # 最多等 15s（uv 解析 proxy.py + 启动）
+
+    cmd = [uv, "run", "--with", "proxy.py", "proxy.py", "--hostname", "0.0.0.0", "--port", str(port)]
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except Exception as exc:  # noqa: BLE001
+        return None, False, f"启动 proxy 失败: {exc} (cmd: {' '.join(cmd)})"
+
+    for _ in range(60):  # 最多等 30s（首次下载 proxy.py 可能较慢）
         if _port_open(port):
-            return proc, True
+            return proc, True, f"已自动启动 ({uv})"
         if proc.poll() is not None:
-            return None, False  # 进程已退出
+            try:
+                _, stderr = proc.communicate(timeout=2)
+            except Exception:  # noqa: BLE001
+                stderr = b""
+            err_text = stderr.decode("utf-8", errors="replace")[-800:]
+            return None, False, f"proxy 进程启动后退出 (exit code {proc.returncode})；stderr: {err_text or '(无输出)'}"
         time.sleep(0.5)
+
     proc.terminate()
-    return None, False
+    try:
+        _, stderr = proc.communicate(timeout=3)
+    except Exception:  # noqa: BLE001
+        stderr = b""
+    err_text = stderr.decode("utf-8", errors="replace")[-800:]
+    return None, False, f"30s 内 proxy 未绑定端口 {port}（首次下载可能超时）；stderr: {err_text or '(无输出)'}"
 
 
 class EaiBoxDeployer:
@@ -139,7 +179,7 @@ class EaiBoxDeployer:
             self._steps.append({"name": "探测 PC IP", "ok": False, "output": "无法从 SSH_CONNECTION 获取 PC IP"})
             return False
         self._pc_ip = pc_ip
-        proc, ok = _ensure_pc_proxy()
+        proc, ok, diagnostic = _ensure_pc_proxy()
         self._proxy_proc = proc
         tag = "自动启动" if proc else "已运行"
         self._steps.append(
@@ -147,9 +187,9 @@ class EaiBoxDeployer:
                 "name": f"PC 代理(:{PC_PROXY_PORT})",
                 "ok": ok,
                 "output": (
-                    f"就绪（{tag}），box 经 http://{pc_ip}:{PC_PROXY_PORT} 下载"
+                    f"就绪（{tag}），box 经 http://{pc_ip}:{PC_PROXY_PORT} 下载\n{diagnostic}"
                     if ok
-                    else f"未运行且自动启动失败。请在 PC 手动启动 proxy.py（端口 {PC_PROXY_PORT}）"
+                    else diagnostic
                 ),
             }
         )
@@ -201,14 +241,14 @@ class EaiBoxDeployer:
             sftp.close()
 
     def _write_env(self) -> None:
-        # 从 .env.example 生成 .env，BRIDGE_TARGET_HOST 设为 SSH_CONNECTION 的客户端 IP（PC）
+        # .env 已随 bridge_dist 传到盒子；这里只把 BRIDGE_TARGET_HOST patch 为盒子视角的 PC IP
         cmd = (
             f"cd {self.remote_dir} && "
             "PC_IP=$(echo $SSH_CONNECTION | awk '{print $1}') && "
-            "sed -e \"s/^AUBO_SPEECH_BRIDGE_TARGET_HOST=.*/AUBO_SPEECH_BRIDGE_TARGET_HOST=$PC_IP/\" "
-            ".env.example > .env && grep -E 'HOST|PORT' .env"
+            "sed -i \"s/^AUBO_SPEECH_BRIDGE_TARGET_HOST=.*/AUBO_SPEECH_BRIDGE_TARGET_HOST=$PC_IP/\" .env && "
+            "grep -E 'HOST|PORT' .env"
         )
-        self._step("写 .env", cmd)
+        self._step("同步 .env（含 PC IP）", cmd)
 
     def _install_service(self) -> None:
         unit = UNIT_TEMPLATE.format(remote_dir=self.remote_dir)

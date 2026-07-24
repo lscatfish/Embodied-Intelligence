@@ -96,13 +96,13 @@ def deploy(args: argparse.Namespace) -> None:
         tty=True,
     )
 
-    print("== 3/6 写入 .env（PC IP 从 SSH_CONNECTION 自动探测） ==")
+    print("== 3/6 同步 .env（PC 侧配置 + 注入当前 PC IP） ==")
     ssh(
         args.target,
         f"cd {remote_dir} && "
         "PC_IP=$(echo $SSH_CONNECTION | awk '{print $1}') && "
-        "sed -e \"s/^AUBO_SPEECH_BRIDGE_TARGET_HOST=.*/AUBO_SPEECH_BRIDGE_TARGET_HOST=$PC_IP/\" "
-        ".env.example > .env && grep -E 'HOST|PORT' .env",
+        "sed -i \"s/^AUBO_SPEECH_BRIDGE_TARGET_HOST=.*/AUBO_SPEECH_BRIDGE_TARGET_HOST=$PC_IP/\" .env && "
+        "grep -E 'HOST|PORT' .env",
     )
 
     print("== 4/6 安装 systemd 用户服务 ==")

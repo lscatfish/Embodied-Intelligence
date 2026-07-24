@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from embodied_agent.config import AppConfig
-from embodied_agent.gui import log_reader
+from embodied_agent.gui import env_file, log_reader
 from embodied_agent.gui.eai_deploy import SERVICE_NAME, EaiBoxDeployer
 from embodied_agent.gui.server import GuiServer
 
@@ -43,6 +43,10 @@ class EaiBoxRequest(BaseModel):
     ip: str
     user: str
     password: str
+
+
+class EaiBoxEnvUpdateRequest(BaseModel):
+    data: dict[str, str]
 
 
 def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
@@ -146,6 +150,22 @@ def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         if source not in log_reader.SOURCE_PREFIXES:
             raise HTTPException(status_code=400, detail=f"unknown source: {source}")
         return {"entries": log_reader.read_before(config.log_dir, source, file, before_time, min(limit, 1000))}
+
+    # ─── EAI_BOX 配置（PC 侧 .env 编辑器） ───
+
+    @router.get("/eai_box/env")
+    async def eai_box_env():
+        """读取 bridge_dist/.env 当前内容。"""
+        return {"ok": True, "data": env_file.read_bridge_env()}
+
+    @router.post("/eai_box/env")
+    async def eai_box_env_update(req: EaiBoxEnvUpdateRequest):
+        """保存 bridge_dist/.env。"""
+        try:
+            env_file.update_bridge_env(req.data)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True}
 
     # ─── EAI_BOX SSH 部署（paramiko 密码认证） ───
 

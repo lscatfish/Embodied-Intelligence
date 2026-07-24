@@ -152,6 +152,7 @@ activemq-data/
 
 # Environments
 .env
+!deploy/linux/bridge_dist/.env
 .envrc
 .venv
 env/
