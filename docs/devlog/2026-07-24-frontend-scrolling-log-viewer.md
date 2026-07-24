@@ -76,3 +76,35 @@
 6. **启动指南 Step 6**：补日志采集说明 + `speech pc` 与 `serve` 须同 CWD 的约束。
 
 核查结论：除上述指南文档问题外，各服务按指南均可启动；语音硬件部署的关键是必须用 `remote_deploy.py deploy` 把新 bridge 代码（含日志推送 sink）传到盒子，GUI 面板按钮只控制不传代码。
+
+## EAI_BOX 一键部署（同日续）
+
+用户要求 GUI 上一键真正部署（传代码 + 装依赖 + systemd 常驻），而非旧版"只检查 + nohup 启动"。实现：
+
+### 修改文件
+
+- 新增 `src/embodied_agent/gui/eai_deploy.py` - `EaiBoxDeployer`：paramiko（密码认证）全流程部署。
+- 修改 `src/embodied_agent/gui/routes.py` - `/eai_box/deploy` 改调 `EaiBoxDeployer.deploy()`；`start/stop/status` 由 nohup/pkill/pgrep 全改 `systemctl --user`。
+- 修改 `src/embodied_agent/gui/frontend/src/components/EaiBoxPanel.vue` - 按钮"检查就绪/启动桥接/停止桥接/检查状态"改为"部署/启动/停止/状态"；部署加 loading 态 + 多步骤结果展示。
+- 新增 `tests/test_eai_deploy.py` - 6 个单元测试（unit 模板/systemctl 命令/默认路径/bridge_dist 存在/过滤项）。
+- 修改 `docs/启动指南.md` - Step 3 改为方式 A（GUI 一键部署）+ 方式 B（CLI remote_deploy.py）。
+
+### 功能点
+
+1. **GUI 一键部署**：填 IP/用户名/密码 -> 点"部署" -> 后端 paramiko SFTP 传 `bridge_dist`（跳过 venv/.env/logs/pid）-> `setup.sh` 建虚环境装依赖（盒子无外网自动走主机 18080 代理）-> 从 `.env.example` 生成 `.env`（PC IP 从 SSH_CONNECTION 探测）-> 写 systemd unit + daemon-reload + enable + restart -> `loginctl enable-linger`（root 免 sudo，否则 sudo -S，best-effort 但验证 Linger=yes）。
+2. **systemd 常驻**：`Restart=always` + linger，SSH 断开后仍运行、崩溃自动重启。start/stop/status 全走 `systemctl --user`，统一机制，消除旧 nohup 与 systemd 双实例冲突。
+3. **部署进度可见**：前端展示每步（创建目录/传输/setup/.env/systemd/linger）的 ✓/✗ 与输出。
+4. **等价 CLI**：`remote_deploy.py deploy` 仍是等价路径（key 认证，适合无 GUI）。
+
+### 测试结果
+
+- `tests/test_eai_deploy.py`：6 passed。
+- `ruff check`：本次新增/修改文件 All checks passed。
+- 前端 `npm run build`：60 modules，dist 输出正常。
+- 真实部署需上机验证（连真盒子）。
+
+### 遗留
+
+- [ ] 上机验证 GUI 一键部署全流程（SFTP 传输、setup.sh 代理/依赖、systemd、linger）。
+- [ ] linger 依赖 sudo/root；非 root 且无 sudo 时服务 SSH 断开后会停（部署步骤会标红提示）。
+- [ ] 首次安装需 PC:18080 代理或 OFFLINE_WHEELS；重部署（venv 已在）pip 为 no-op。

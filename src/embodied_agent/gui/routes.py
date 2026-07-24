@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -10,6 +11,7 @@ from pydantic import BaseModel
 
 from embodied_agent.config import AppConfig
 from embodied_agent.gui import log_reader
+from embodied_agent.gui.eai_deploy import SERVICE_NAME, EaiBoxDeployer
 from embodied_agent.gui.server import GuiServer
 
 router = APIRouter(prefix="/api")
@@ -187,54 +189,42 @@ def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
 
     @router.post("/eai_box/deploy")
     async def eai_box_deploy(req: EaiBoxRequest):
-        """确认 EAI_BOX 上 bridge_dist 就绪（eai_bridge.py + venv 存在）。"""
-        remote_dir = f"/home/{req.user}/MyProj/bridge_dist"
-        cmd = f"test -f {remote_dir}/eai_bridge.py && test -d {remote_dir}/venv && echo ready"
+        """一键部署：传输 bridge_dist + setup.sh + systemd 服务 + 启动（systemd 常驻）。"""
+        deployer = EaiBoxDeployer(req.ip, req.user, req.password)
         try:
-            ok, out = await _ssh(req.ip, req.user, req.password, cmd, timeout=15)
-            if ok and "ready" in out:
-                return {"ok": True, "msg": f"桥接已就绪：{remote_dir}"}
-            return {"ok": False, "msg": f"bridge_dist 不完整（缺 eai_bridge.py 或 venv），需先部署。{out}"}
-        except Exception as exc:
-            return {"ok": False, "msg": f"检查失败: {exc}"}
+            return await asyncio.to_thread(deployer.deploy)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "msg": f"部署失败: {exc}", "steps": []}
 
     @router.post("/eai_box/start")
     async def eai_box_start(req: EaiBoxRequest):
-        """远程启动 EAI_BOX 音频桥接（eai_bridge.py，后台运行）。"""
-        remote_dir = f"/home/{req.user}/MyProj/bridge_dist"
-        remote_cmd = (
-            f"cd {remote_dir} && source venv/bin/activate && "
-            "nohup python eai_bridge.py > logs/eai_bridge.log 2>&1 & "
-            "echo $! > eai_bridge.pid && echo started"
-        )
+        """启动 systemd 服务。"""
+        cmd = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user start {SERVICE_NAME} && echo started"
         try:
-            ok, out = await _ssh(req.ip, req.user, req.password, remote_cmd, timeout=15)
-            if ok and "started" in out:
-                return {"ok": True, "msg": "音频桥接已启动，稍后点'检查状态'确认"}
-            return {"ok": False, "msg": f"启动失败: {out}"}
-        except Exception as exc:
+            ok, out = await _ssh(req.ip, req.user, req.password, cmd, timeout=20)
+            return {"ok": ok, "msg": "已启动" if ok else f"启动失败: {out}"}
+        except Exception as exc:  # noqa: BLE001
             return {"ok": False, "msg": f"启动失败: {exc}"}
 
     @router.post("/eai_box/stop")
     async def eai_box_stop(req: EaiBoxRequest):
-        """远程停止 EAI_BOX 音频桥接。"""
-        remote_dir = f"/home/{req.user}/MyProj/bridge_dist"
-        cmd = f"bash {remote_dir}/stop.sh 2>&1 || pkill -f 'python eai_bridge.py' 2>/dev/null; echo stopped"
+        """停止 systemd 服务。"""
+        cmd = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user stop {SERVICE_NAME} && echo stopped"
         try:
-            ok, out = await _ssh(req.ip, req.user, req.password, cmd, timeout=15)
-            return {"ok": True, "msg": f"停止命令已发送。{out}"}
-        except Exception as exc:
+            ok, out = await _ssh(req.ip, req.user, req.password, cmd, timeout=20)
+            return {"ok": ok, "msg": "已停止" if ok else f"停止失败: {out}"}
+        except Exception as exc:  # noqa: BLE001
             return {"ok": False, "msg": f"停止失败: {exc}"}
 
     @router.post("/eai_box/status")
     async def eai_box_status(req: EaiBoxRequest):
-        """检查 EAI_BOX 音频桥接进程是否在运行（通过 SSH pgrep）。"""
-        cmd = "pgrep -f 'python eai_bridge.py' > /dev/null && echo running || echo stopped"
+        """检查 systemd 服务状态。"""
+        cmd = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user is-active {SERVICE_NAME}"
         try:
             ok, out = await _ssh(req.ip, req.user, req.password, cmd, timeout=10)
-            running = "running" in out
-            return {"ok": running, "msg": "桥接运行中" if running else "桥接未运行", "detail": out}
-        except Exception as exc:
+            running = out.strip() == "active"
+            return {"ok": running, "msg": "运行中" if running else f"未运行({out.strip()})", "detail": out}
+        except Exception as exc:  # noqa: BLE001
             return {"ok": False, "msg": f"检查失败: {exc}"}
 
     return router

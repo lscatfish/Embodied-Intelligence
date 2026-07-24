@@ -7,13 +7,19 @@
       <label>密码 <input v-model="password" type="password" placeholder="****" /></label>
     </div>
     <div class="actions">
-      <button @click="test">测试连接</button>
-      <button @click="deploy">检查就绪</button>
-      <button @click="start">启动桥接</button>
-      <button @click="stop">停止桥接</button>
-      <button @click="status">检查状态</button>
+      <button @click="test" :disabled="loading">测试连接</button>
+      <button @click="deploy" :disabled="loading" class="primary">{{ loading ? '部署中…' : '部署' }}</button>
+      <button @click="start" :disabled="loading">启动</button>
+      <button @click="stop" :disabled="loading">停止</button>
+      <button @click="status" :disabled="loading">状态</button>
     </div>
     <p class="msg" :class="result.ok ? 'ok' : 'fail'" v-if="result.msg">{{ result.msg }}</p>
+    <div class="steps" v-if="result.steps && result.steps.length">
+      <div v-for="(s, i) in result.steps" :key="i" class="step" :class="s.ok ? 'ok' : 'fail'">
+        <span class="step-name">{{ s.ok ? '✓' : '✗' }} {{ s.name }}</span>
+        <pre v-if="s.output">{{ s.output }}</pre>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -23,11 +29,21 @@ import { api } from '../api.js'
 export default {
   name: 'EaiBoxPanel',
   data() {
-    return { ip: '192.168.0.197', user: 'lscatfish', password: '', result: {} }
+    return { ip: '192.168.0.197', user: 'lscatfish', password: '', result: {}, loading: false }
   },
   methods: {
     async test() { this.result = await api.eaiBoxTest(this.ip, this.user, this.password) },
-    async deploy() { this.result = await api.eaiBoxDeploy(this.ip, this.user, this.password) },
+    async deploy() {
+      this.loading = true
+      this.result = { msg: '部署中（传输 bridge_dist + 装依赖 + systemd），可能需 1-2 分钟，请等待…' }
+      try {
+        this.result = await api.eaiBoxDeploy(this.ip, this.user, this.password)
+      } catch (e) {
+        this.result = { ok: false, msg: '部署请求失败: ' + e }
+      } finally {
+        this.loading = false
+      }
+    },
     async start() { this.result = await api.eaiBoxStart(this.ip, this.user, this.password) },
     async stop() { this.result = await api.eaiBoxStop(this.ip, this.user, this.password) },
     async status() { this.result = await api.eaiBoxStatus(this.ip, this.user, this.password) },
@@ -43,8 +59,17 @@ h3 { font-size: 14px; margin-bottom: 8px; }
 .fields input { padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; width: 160px; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .actions button { padding: 5px 14px; background: #3b82f6; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
-.actions button:hover { background: #2563eb; }
+.actions button:hover:not(:disabled) { background: #2563eb; }
+.actions button.primary { background: #16a34a; }
+.actions button.primary:hover:not(:disabled) { background: #15803d; }
+.actions button:disabled { opacity: .5; cursor: not-allowed; }
 .msg { margin-top: 8px; font-size: 13px; }
 .msg.ok { color: #166534; }
 .msg.fail { color: #991b1b; }
+.steps { margin-top: 8px; font-size: 12px; }
+.step { margin-bottom: 4px; }
+.step-name { font-weight: 600; }
+.step.ok .step-name { color: #166534; }
+.step.fail .step-name { color: #991b1b; }
+.step pre { margin: 2px 0 6px 16px; background: #f3f4f6; padding: 4px 6px; border-radius: 3px; font-size: 11px; white-space: pre-wrap; word-break: break-all; max-height: 120px; overflow-y: auto; }
 </style>
