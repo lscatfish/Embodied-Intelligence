@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from embodied_agent.config import AppConfig
-from embodied_agent.gui import env_file
+from embodied_agent.gui import env_file, host_info
 from embodied_agent.gui.routes import create_router
 from embodied_agent.gui.server import GuiServer
 
@@ -110,3 +110,78 @@ def test_api_update_eai_box_env_rejects_invalid_int(tmp_path):
     client = _client(tmp_path)
     res = client.post("/api/eai_box/env", json={"data": {"AUBO_SPEECH_PC_HTTP_PORT": "abc"}})
     assert res.status_code == 400
+
+
+# ─── host IP 自动发现 ───
+
+
+def test_host_ips_prioritize_wired(monkeypatch):
+    from unittest.mock import MagicMock
+
+    def _mock_addrs():
+        return {
+            "以太网 3": [
+                MagicMock(family=2, address="192.168.0.100"),
+            ],
+            "WLAN": [
+                MagicMock(family=2, address="192.168.0.199"),
+            ],
+            "Meta": [
+                MagicMock(family=2, address="198.18.0.1"),
+            ],
+        }
+
+    def _mock_stats():
+        return {
+            "以太网 3": MagicMock(isup=True),
+            "WLAN": MagicMock(isup=True),
+            "Meta": MagicMock(isup=True),
+        }
+
+    monkeypatch.setattr(host_info.psutil, "net_if_addrs", _mock_addrs)
+    monkeypatch.setattr(host_info.psutil, "net_if_stats", _mock_stats)
+
+    ips = host_info.get_host_ips()
+    assert ips[0]["ip"] == "192.168.0.100"
+    assert ips[0]["kind"] == "wired"
+    assert ips[1]["ip"] == "192.168.0.199"
+    assert ips[1]["kind"] == "wireless"
+    assert ips[2]["ip"] == "198.18.0.1"
+    assert ips[2]["kind"] == "virtual"
+
+
+def test_host_ips_filter_loopback_and_linklocal(monkeypatch):
+    from unittest.mock import MagicMock
+
+    def _mock_addrs():
+        return {
+            "Loopback": [
+                MagicMock(family=2, address="127.0.0.1"),
+            ],
+            "以太网": [
+                MagicMock(family=2, address="169.254.1.1"),
+                MagicMock(family=2, address="192.168.1.10"),
+            ],
+        }
+
+    def _mock_stats():
+        return {
+            "Loopback": MagicMock(isup=True),
+            "以太网": MagicMock(isup=True),
+        }
+
+    monkeypatch.setattr(host_info.psutil, "net_if_addrs", _mock_addrs)
+    monkeypatch.setattr(host_info.psutil, "net_if_stats", _mock_stats)
+
+    ips = host_info.get_host_ips()
+    assert len(ips) == 1
+    assert ips[0]["ip"] == "192.168.1.10"
+
+
+def test_api_host_ips_returns_list(tmp_path):
+    client = _client(tmp_path)
+    res = client.get("/api/host/ips")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["ok"] is True
+    assert isinstance(data["ips"], list)

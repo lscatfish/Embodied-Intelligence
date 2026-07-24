@@ -4,7 +4,10 @@
     </h3>
     <div v-for="key in keys" :key="key" class="field">
       <label>{{ $t(`eaiBoxEnvPanel.fields.${key}`) }}</label>
-      <input v-model="form[key]" />
+      <select v-if="key === 'AUBO_SPEECH_BRIDGE_TARGET_HOST' && hostIps.length" v-model="form[key]" class="ip-select">
+        <option v-for="ip in hostIps" :key="ip.ip" :value="ip.ip">{{ ip.ip }} ({{ $t('eaiBoxEnvPanel.kinds.' + ip.kind) }} - {{ ip.name }})</option>
+      </select>
+      <input v-else v-model="form[key]" />
     </div>
     <p v-if="message" class="msg" :class="message.ok ? 'ok' : 'fail'">{{ message.text }}</p>
   </div>
@@ -23,18 +26,22 @@ const KEYS = [
   'AUBO_SPEECH_BRIDGE_CHUNK_MS',
 ]
 
+const DEFAULT_IP_PATTERN = /^192\.168\.\d+\.\d+$|^(10\.|172\.(1[6-9]|2\d|3[01])\.)/
+
 export default {
   name: 'EaiBoxEnvPanel',
   data() {
     return {
       keys: KEYS,
       form: {},
+      hostIps: [],
       saving: false,
       message: null,
     }
   },
   async mounted() {
     await this.load()
+    await this.loadHostIps()
   },
   methods: {
     async load() {
@@ -42,7 +49,26 @@ export default {
         const res = await api.getEaiBoxEnv()
         if (res.ok) this.form = { ...res.data }
       } catch (e) {
-        this.show(false, '加载失败: ' + e)
+        this.show(false, this.$t('eaiBoxEnvPanel.loadFailed') + e)
+      }
+    },
+    async loadHostIps() {
+      try {
+        const res = await api.getHostIps()
+        if (!res.ok || !res.ips) return
+        this.hostIps = res.ips
+        const hostKey = 'AUBO_SPEECH_BRIDGE_TARGET_HOST'
+        const current = (this.form[hostKey] || '').trim()
+        // 如果当前值是占位符或空，自动填入优先级最高的 IP（有线/交换机优先）
+        if (!current || current === '192.168.0.100' || DEFAULT_IP_PATTERN.test(current)) {
+          const best = res.ips[0]
+          if (best) {
+            this.form = { ...this.form, [hostKey]: best.ip }
+          }
+        }
+      } catch (e) {
+        // 自动获取失败不阻塞，用户可手动填写
+        console.warn('host ips detection failed:', e)
       }
     },
     async save() {
@@ -75,7 +101,8 @@ h3 { font-size: 14px; margin-bottom: 8px; display: flex; align-items: center; ga
 .save-btn:disabled { opacity: .5; cursor: not-allowed; }
 .field { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .field label { width: 160px; font-size: 12px; color: #555; }
-.field input { flex: 1; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; }
+.field input, .field select { flex: 1; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; }
+.ip-select { background: #fff; }
 .msg { margin-top: 8px; font-size: 13px; }
 .msg.ok { color: #166534; }
 .msg.fail { color: #991b1b; }

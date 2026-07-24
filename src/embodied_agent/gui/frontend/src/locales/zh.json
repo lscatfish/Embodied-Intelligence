@@ -87,6 +87,13 @@
     "save": "保存",
     "saved": "保存成功",
     "saveFailed": "保存失败: ",
+    "loadFailed": "加载失败: ",
+    "kinds": {
+      "wired": "有线",
+      "wireless": "无线",
+      "other": "其他",
+      "virtual": "虚拟/VPN"
+    },
     "fields": {
       "AUBO_SPEECH_BRIDGE_TARGET_HOST": "PC IP",
       "AUBO_SPEECH_PC_HTTP_PORT": "PC HTTP 端口",

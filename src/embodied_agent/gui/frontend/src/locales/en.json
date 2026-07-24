@@ -87,6 +87,13 @@
     "save": "Save",
     "saved": "Saved",
     "saveFailed": "Save failed: ",
+    "loadFailed": "Load failed: ",
+    "kinds": {
+      "wired": "Wired",
+      "wireless": "Wireless",
+      "other": "Other",
+      "virtual": "Virtual/VPN"
+    },
     "fields": {
       "AUBO_SPEECH_BRIDGE_TARGET_HOST": "PC IP",
       "AUBO_SPEECH_PC_HTTP_PORT": "PC HTTP Port",

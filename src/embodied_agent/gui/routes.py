@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from embodied_agent.config import AppConfig
-from embodied_agent.gui import env_file, log_reader
+from embodied_agent.gui import env_file, host_info, log_reader
 from embodied_agent.gui.eai_deploy import SERVICE_NAME, EaiBoxDeployer
 from embodied_agent.gui.server import GuiServer
 
@@ -166,6 +166,11 @@ def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True}
+
+    @router.get("/host/ips")
+    async def host_ips():
+        """返回本机候选 IP 列表，已按「优先有线/交换机」规则排序。"""
+        return {"ok": True, "ips": host_info.get_host_ips()}
 
     # ─── EAI_BOX SSH 部署（paramiko 密码认证） ───
 

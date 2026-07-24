@@ -169,3 +169,44 @@
 - [ ] 上机验证 GUI 一键部署时 `.env` 正确传输且 `BRIDGE_TARGET_HOST` 被 patch。
 - [ ] 验证前端语言切换、日志页路由在真实浏览器中生效。
 
+
+### 本机 Host IP 自动获取（交换机优先）（同日续）
+
+用户要求：
+1. AGENTS.md 增加「所有网络服务都要对标交换机」规则；
+2. Web 页面自动显示本机 host IP；
+3. 自动把 host IP 写入 `.env` 的 `AUBO_SPEECH_BRIDGE_TARGET_HOST`；
+4. 处理多地址（有线/无线/虚拟 VPN）。
+
+实现：
+
+- `AGENTS.md`「重要约束」新增规则：优先使用有线以太网/交换机 IP，自动获取时优先有线、其次无线、过滤虚拟/VPN/回环。
+- 新增 `src/embodied_agent/gui/host_info.py`：
+  - 使用 `psutil` 枚举接口；
+  - 按接口名识别 `以太网/Ethernet/eth*` 为有线，`WLAN/Wi-Fi/wlan*` 为无线，`Meta/VPN/Virtual/TAP/TUN/Docker/VMware` 为虚拟；
+  - 过滤 `127.x`、`169.254.x`；
+  - 返回按优先级排序的 IP 列表。
+- `src/embodied_agent/gui/routes.py`：新增 `GET /api/host/ips`。
+- `pyproject.toml` / `uv.lock`：新增依赖 `psutil`（已通过 `uv add psutil` 安装，未跑全量 sync）。
+- 前端：
+  - `api.js` 新增 `getHostIps`；
+  - `EaiBoxEnvPanel.vue`：PC IP 字段改为下拉选择，加载时自动调用 `/api/host/ips`，默认选中排序第一的交换机/有线 IP；用户可手动切换；保存即写入 `.env`。
+  - `locales/zh.json` / `en.json` 补充接口类型文案与加载失败提示。
+- 测试：
+  - `tests/test_eai_box_env.py` 新增 host IP 优先级、过滤、路由集成测试（共 12 测试）。
+
+测试结果：
+- `tests/test_eai_box_env.py`：12 passed。
+- 全量 `uv run pytest tests/`：96 passed，2 skipped，2 failed（预存 config 默认值 vs 本地 .env）。
+- `uv run ruff check src/embodied_agent/gui/host_info.py src/embodied_agent/gui/routes.py tests/test_eai_box_env.py`：通过。
+- 前端 `npm run build`：通过。
+- 本机实测 `host_info.get_host_ips()`：
+  - 以太网 3 → 192.168.0.100（wired，优先）
+  - WLAN → 192.168.0.199（wireless）
+  - Meta → 198.18.0.1（virtual，过滤靠后）
+
+遗留：
+- [ ] 上机验证 EAI_BOX 配置面板自动填写的 IP 能被盒子正常访问。
+- [ ] 如 `psutil` 引起环境异常，考虑替换为不依赖第三方库的 fallback。
+
+

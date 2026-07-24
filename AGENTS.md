@@ -52,7 +52,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 ## 重要约束
 
 - **排除 `hardware_refs/aubo_dev/`**：该目录是旧版 HTTP 协议实现，已 gitignore，不要参考或修改。
-- **IP 地址均为占位**：代码中出现的 IP（如 192.168.x.x、172.20.x.x）不是最终配置，冲突是正常的，最终统一部署时修改。
+- **所有的网络服务都要对标交换机**：PC 与 AUBO 机械臂、VisionMaster、EAI_BOX 等硬件通信时，优先使用有线以太网/交换机所在网卡的 IP。自动获取本机 IP 时，必须优先选择有线接口（如 `以太网`、`Ethernet`、`eth*`），其次才是无线（`WLAN`、`Wi-Fi`、`wlan*`），并过滤掉虚拟/VPN/回环地址。最终用户仍可手动覆盖。
 - **无现场网络**：比赛现场不提供网络，大模型可用本地或云端 API 但需自备网络。
 - 源码在 `src/embodied_agent/`，hatchling 构建，入口 `embodied_agent:cli`（Click）。
 - 测试中需要真实模型文件的集成测试会自动跳过，无需 GPU 即可跑单元测试。
