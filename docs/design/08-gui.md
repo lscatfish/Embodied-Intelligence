@@ -196,8 +196,8 @@ EAI_BOX 没有网络，需要通过 SSH 部署语音服务。已有 Python 脚�
 ```json
 {"time": "2026-07-22T14:30:00.123", "module": "robot", "action": "send", "data": "MOVEJ,0.1,-0.2,0.15,1,0,0,0"}
 {"time": "2026-07-22T14:30:00.456", "module": "robot", "action": "recv", "data": "OK"}
-{"time": "2026-07-22T14:30:01.000", "module": "vision", "action": "send", "data": "B_RED"}
-{"time": "2026-07-22T14:30:01.500", "module": "vision", "action": "recv", "data": "BRANCH;B_RED;1;40.200;-15.300;30.000;30.000;2.100;"}
+{"time": "2026-07-22T14:30:01.000", "module": "vision", "action": "send", "data": "RED"}
+{"time": "2026-07-22T14:30:01.500", "module": "vision", "action": "recv", "data": "BRANCH;1;RED;(40.200;-15.300;2.100);"}
 {"time": "2026-07-22T14:30:02.000", "module": "ai", "action": "request", "data": "intent: 启动装配任务"}
 {"time": "2026-07-22T14:30:04.500", "module": "ai", "action": "response", "data": "2"}
 {"time": "2026-07-22T14:30:05.000", "module": "agent", "action": "state_change", "data": "idle → task2"}
@@ -284,8 +284,8 @@ class AgentLogger:
 │  │  📋 实时日志（自动滚动）                                │   │
 │  │  [14:30:01.123] [robot] send: MOVEJ,0.1,-0.2,...     │   │
 │  │  [14:30:01.456] [robot] recv: OK                     │   │
-│  │  [14:30:02.000] [vision] send: B_RED                 │   │
-│  │  [14:30:02.500] [vision] recv: BRANCH;B_RED;1;...    │   │
+│  │  [14:30:02.000] [vision] send: RED                   │   │
+│  │  [14:30:02.500] [vision] recv: BRANCH;1;RED;...      │   │
 │  └─────────────────────────────────────────────────────┘   │
 │                                                             │
 │  ┌──────────────────────────┐ ┌────────────────────────┐   │
