@@ -4,7 +4,6 @@ import socket
 from collections.abc import Callable
 from dataclasses import dataclass
 
-
 # ============================================================
 # 用户配置区：通常只需要修改下面六个坐标
 # ============================================================

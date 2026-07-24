@@ -12,7 +12,6 @@
 """
 
 import multiprocessing
-import sys
 import time
 
 
@@ -23,6 +22,7 @@ def run_vm_server():
 
 def run_speech_server():
     import uvicorn
+
     from tools.mock.speech_server import app
     uvicorn.run(app, host="0.0.0.0", port=8765, log_level="warning")
 

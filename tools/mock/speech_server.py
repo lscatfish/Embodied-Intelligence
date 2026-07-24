@@ -16,9 +16,9 @@ import uuid
 from contextlib import asynccontextmanager
 
 try:
+    import uvicorn
     from fastapi import FastAPI, WebSocket, WebSocketDisconnect
     from fastapi.responses import JSONResponse
-    import uvicorn
 except ImportError:
     print("[Speech Mock] 需要安装 fastapi 和 uvicorn: uv sync --extra speech --extra dev")
     raise SystemExit(1)

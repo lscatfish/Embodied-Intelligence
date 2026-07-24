@@ -4,28 +4,27 @@ from __future__ import annotations
 
 import pytest
 
+from embodied_agent.agent.intent import fuzzy_match
+from embodied_agent.agent.state import AgentState
+from embodied_agent.ai.client import AIClient
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
-from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
-from embodied_agent.vision.vm_client import VmResponseParser
 from embodied_agent.transform.coordinate import CoordinateTransform, average_detections
-from embodied_agent.ai.client import AIClient
-from embodied_agent.ai.models import AssemblyResult, AssemblyTask, IntentResult, SceneResult
-from embodied_agent.agent.state import AgentState
-from embodied_agent.agent.intent import fuzzy_match, judge_intent
-
+from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
+from embodied_agent.vision.vm_client import VmProtocolError, VmResponseParser
 
 # ─── Config ───
 
+
 class TestConfig:
     def test_defaults(self):
-        c = AppConfig()
+        c = AppConfig(_env_file=None)
         assert c.robot_port == 8888
         assert c.vision_port == 8000
         assert c.ai_max_tokens == 5000
 
     def test_to_groups(self):
-        c = AppConfig()
+        c = AppConfig(_env_file=None)
         groups = c.to_groups()
         assert "网络" in groups
         assert "坐标解算" in groups
@@ -40,35 +39,59 @@ class TestConfig:
 
 # ─── Vision Parser ───
 
+
 class TestVmResponseParser:
     def setup_method(self):
         self.parser = VmResponseParser()
 
     def test_single_block(self):
-        objs = self.parser.parse("BRANCH;B_RED;40.200;-15.300;30.000;30.000;2.100;\r\n", "B_RED")
+        result = self.parser.parse("BRANCH;B_RED;40.200;-15.300;30.000;30.000;2.100;\r\n", "B_RED")
+        objs = result.objects
         assert len(objs) == 1
         assert isinstance(objs[0], BlockObject)
         assert objs[0].color == "red"
         assert objs[0].x == pytest.approx(40.2)
         assert objs[0].y == pytest.approx(-15.3)
+        assert not result.not_found
 
     def test_multi_tray(self):
         raw = "BRANCH;T_RED;10.5;30.2;30;30;0;\r\nBRANCH;T_RED;-45.0;12.3;30;30;0;\r\n"
-        objs = self.parser.parse(raw, "T_RED")
+        objs = self.parser.parse(raw, "T_RED").objects
         assert len(objs) == 2
         assert all(isinstance(o, TrayObject) for o in objs)
 
     def test_empty_response(self):
-        objs = self.parser.parse("BRANCH;CAPTURE;0;\r\n", "CAPTURE")
-        assert len(objs) == 0
+        result = self.parser.parse("BRANCH;CAPTURE;0;\r\n", "CAPTURE")
+        assert len(result.objects) == 0
+        assert result.not_found
 
     def test_invalid_line_skipped(self):
-        objs = self.parser.parse("GARBAGE\r\nBRANCH;B_BLUE;1.0;2.0;\r\n", "B_BLUE")
+        objs = self.parser.parse("GARBAGE\r\nBRANCH;B_BLUE;1.0;2.0;\r\n", "B_BLUE").objects
         assert len(objs) == 1
         assert objs[0].color == "blue"
 
+    def test_ok_format(self):
+        """正式协议 OK;<CMD>;<X>;<Y>;<RZ>;<SCORE>。"""
+        result = self.parser.parse("OK;B_RED;412.350;-86.200;0.000;0.923\r\n", "B_RED")
+        assert len(result.objects) == 1
+        assert result.objects[0].x == pytest.approx(412.35)
+        assert result.objects[0].y == pytest.approx(-86.2)
+        assert not result.not_found
+
+    def test_ng_format(self):
+        """NG = 未检测到（not_found=True），不是错误。"""
+        result = self.parser.parse("NG;B_RED;NOT_FOUND\r\n", "B_RED")
+        assert result.objects == []
+        assert result.not_found
+
+    def test_err_raises(self):
+        """ERR = 协议错误，抛 VmProtocolError。"""
+        with pytest.raises(VmProtocolError):
+            self.parser.parse("ERR;CAMERA_OFFLINE\r\n", "B_RED")
+
 
 # ─── Robot Pose ───
+
 
 class TestRobotPose:
     def test_command_args(self):
@@ -96,6 +119,7 @@ class TestRobotPose:
 
 
 # ─── Transform ───
+
 
 class TestCoordinateTransform:
     def setup_method(self):
@@ -138,6 +162,7 @@ class TestCoordinateTransform:
 
 # ─── AI Parsing ───
 
+
 class TestAIParsing:
     def test_parse_intent(self):
         assert AIClient._parse_intent("2") == "task2"
@@ -167,6 +192,7 @@ class TestAIParsing:
 
 # ─── Intent ───
 
+
 class TestIntent:
     def test_fuzzy_task1(self):
         assert fuzzy_match("启动场景识别") == "task1"
@@ -185,6 +211,7 @@ class TestIntent:
 
 
 # ─── Agent State ───
+
 
 class TestAgentState:
     def test_values(self):

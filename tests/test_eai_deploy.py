@@ -50,7 +50,6 @@ def test_skip_names_excludes_generated():
     assert ".env" not in _SKIP_NAMES
 
 
-
 def test_transfer_normalizes_crlf_and_skips_pycache(monkeypatch, tmp_path):
     """SFTP 传输时把 CRLF 转成 LF，并跳过 .pyc / __pycache__。"""
     from unittest.mock import MagicMock
@@ -161,8 +160,15 @@ def test_pc_proxy_command_uses_correct_entrypoint(monkeypatch):
     proc, ok, msg = _ensure_pc_proxy(PC_PROXY_PORT)
     assert ok is True
     assert captured["cmd"] == [
-        "uv", "run", "--with", "proxy.py", "proxy",
-        "--hostname", "0.0.0.0", "--port", str(PC_PROXY_PORT),
+        "uv",
+        "run",
+        "--with",
+        "proxy.py",
+        "proxy",
+        "--hostname",
+        "0.0.0.0",
+        "--port",
+        str(PC_PROXY_PORT),
     ]
     assert captured["cmd"].count("proxy.py") == 1  # 只作为包名，不作为可执行文件名
     assert proc is not None

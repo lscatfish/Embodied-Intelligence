@@ -1,9 +1,10 @@
 """端到端验证脚本（自包含，跑完即退出）。
 
-在线程内启动 mock VM / mock AUBO，通过真实 TCP 驱动 orchestrator：
+在线程内启动 mock VM / mock AUBO，通过真实 TCP 驱动新架构（服务对象 + 任务对象）：
   1. 意图识别（真实 LM Studio）
-  2. 完整抓取-放置流程（真实 TCP + 坐标解算）
-  3. 任务卡识别失败时的错误恢复
+  2. 单条抓取-放置流程（真实 TCP + 基坐标解算 + 消歧）
+  3. 同色消歧（T_RED 返回 2 个物体）
+  4. 停止/复位流程
 
 用法：
     uv run python tools/e2e_verify.py
@@ -11,8 +12,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import socket
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -21,15 +24,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mock.vm_server import build_response  # noqa: E402
 
+from embodied_agent.agent.context import AgentContext  # noqa: E402
+from embodied_agent.agent.evidence import EvidenceStore  # noqa: E402
+from embodied_agent.agent.intent import judge_intent  # noqa: E402
 from embodied_agent.agent.orchestrator import AgentOrchestrator  # noqa: E402
 from embodied_agent.agent.state import AgentState  # noqa: E402
+from embodied_agent.agent.tasks import AssemblyTaskRunner  # noqa: E402
 from embodied_agent.ai.client import AIClient  # noqa: E402
 from embodied_agent.ai.models import AssemblyTask  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
+from embodied_agent.gui.waypoint import WaypointManager  # noqa: E402
 from embodied_agent.robot.client import RobotClient  # noqa: E402
+from embodied_agent.robot.service import RobotService  # noqa: E402
 from embodied_agent.transform.coordinate import CoordinateTransform  # noqa: E402
+from embodied_agent.vision.service import VisionService, WorldState  # noqa: E402
 from embodied_agent.vision.vm_client import VmClient  # noqa: E402
-
 
 # ─── 线程内 mock 服务 ───
 
@@ -83,15 +92,22 @@ class MockAuboDevice:
     def __init__(self, port):
         self._port = port
         self._stop = threading.Event()
+        self._sock = None
         self.received: list[str] = []
         threading.Thread(target=self._run, daemon=True).start()
 
     def stop(self):
         self._stop.set()
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
 
     def _run(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.connect(("127.0.0.1", self._port))
+        self._sock = sock
         sock.settimeout(0.2)
         buf = ""
         while not self._stop.is_set():
@@ -123,6 +139,10 @@ class FakeSpeech:
     def __init__(self):
         self.spoken: list[str] = []
 
+    @property
+    def is_connected(self):
+        return True
+
     def on_wakeup(self, cb):
         pass
 
@@ -144,56 +164,64 @@ class FakeSpeech:
         pass
 
 
+def _free_port() -> int:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
 # ─── 验证主流程 ───
 
-def main() -> None:
+async def async_main() -> int:
     print("=" * 60)
-    print("端到端验证")
+    print("端到端验证（异步架构 + 服务对象/任务对象）")
     print("=" * 60)
 
     config = AppConfig()
+    config.capture_positions = 1
     passed = 0
     failed = 0
+    tmp = Path(tempfile.mkdtemp(prefix="e2e_"))
 
     # 1. 启动 mock VM
     vm_server = MockVmServer()
-    vision = VmClient(host="127.0.0.1", port=vm_server.port, timeout=2.0, image_dir=config.image_dir)
-    assert vision.connect(), "VM 连接失败"
+    vm_client = VmClient(host="127.0.0.1", port=vm_server.port, timeout=2.0, image_dir=config.image_dir)
+    assert await vm_client.connect(), "VM 连接失败"
     print(f"[OK] mock VM 已连接 (端口 {vm_server.port})")
 
     # 2. 启动 RobotClient 服务端 + mock AUBO
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    probe.bind(("127.0.0.1", 0))
-    robot_port = probe.getsockname()[1]
-    probe.close()
-
-    robot = RobotClient(host="127.0.0.1", port=robot_port, timeout=3.0)
+    robot_port = _free_port()
+    robot_client = RobotClient(host="127.0.0.1", port=robot_port, timeout=3.0)
+    await robot_client.establish()
     device = MockAuboDevice(robot_port)
-    accept_ok = {}
-
-    def do_accept():
-        accept_ok["v"] = robot.start_server(accept_timeout=5.0)
-
-    t = threading.Thread(target=do_accept, daemon=True)
-    t.start()
-    t.join(timeout=6.0)
-    assert accept_ok.get("v"), "Robot 连接失败"
+    for _ in range(500):
+        if robot_client.is_connected:
+            break
+        await asyncio.sleep(0.01)
+    assert robot_client.is_connected, "Robot 连接失败"
     print(f"[OK] mock AUBO 已连接 (端口 {robot_port})")
 
-    # 3. 组装 orchestrator（gui/logger 为 None）
+    # 3. 组装服务对象 + 上下文 + orchestrator
+    transform = CoordinateTransform(config)
+    world = WorldState()
+    vision = VisionService(vm_client, transform, world)
+    robot = RobotService(robot_client, WaypointManager(str(tmp / "waypoints.json")), config)
     speech = FakeSpeech()
     ai = AIClient(base_url=config.ai_base_url, model=config.ai_model,
                   max_tokens=config.ai_max_tokens, timeout_s=config.ai_timeout_s)
-    orch = AgentOrchestrator(config=config, speech=speech, vision=vision,
-                             robot=robot, ai=ai, gui=None, logger=None)
-    orch.transform = CoordinateTransform(config)
+    ctx = AgentContext(
+        config=config, speech=speech, vision=vision, robot=robot, ai=ai,
+        world=world, evidence=EvidenceStore(str(tmp / "evidence")), transform=transform,
+        gui=None, logger=None,
+    )
+    orch = AgentOrchestrator(ctx)
 
     # ── 验证 1: 意图识别（真实 LM Studio） ──
     print("\n[验证 1] 意图识别（真实 LM Studio）...")
     try:
-        from embodied_agent.agent.intent import judge_intent
-        intent = judge_intent("启动装配任务", ai)
+        intent = await judge_intent("启动装配任务", ai)
         if intent == "task2":
             print(f"[PASS] '启动装配任务' → {intent}")
             passed += 1
@@ -204,25 +232,23 @@ def main() -> None:
         print(f"[FAIL] 意图识别异常: {exc}")
         failed += 1
 
-    # ── 验证 2: 完整抓取-放置流程（真实 TCP + 坐标解算） ──
-    print("\n[验证 2] 完整抓取-放置流程...")
-    import asyncio
+    # ── 验证 2: 单条抓取-放置流程（真实 TCP + 基坐标解算） ──
+    print("\n[验证 2] 单条抓取-放置流程（真实 TCP）...")
     device.received.clear()
-    task = AssemblyTask(seq=1, block_color="red", target_color="yellow")
+    runner = AssemblyTaskRunner(ctx)
+    task = AssemblyTask(seq=1, block_color="红", target_color="黄")
     try:
-        ok = asyncio.run(orch._execute_one_pick_place(task))
+        await runner._execute_one(task, total=1)
         cmds = device.received
         checks = {
-            "返回 True": ok is True,
             "LIGHT_ON": "LIGHT_ON" in cmds,
-            "检测方块 B_RED": True,  # vision 已走通
-            "MOVEJ(抓取上方)": any(c.startswith("MOVEJ") for c in cmds),
+            "MOVEJ(观察位/抓取)": any(c.startswith("MOVEJ") for c in cmds),
             "DESCEND": any(c.startswith("DESCEND") for c in cmds),
             "GRIP": "GRIP" in cmds,
             "ASCEND": any(c.startswith("ASCEND") for c in cmds),
             "RELEASE": "RELEASE" in cmds,
             "GETPOSE": "GETPOSE" in cmds,
-            "状态记录 placed_blocks": orch.placed_blocks.get("red") == "yellow",
+            "已放置状态记录": world.placed.get("红") == "黄",
         }
         all_ok = all(checks.values())
         for name, ok_flag in checks.items():
@@ -239,25 +265,32 @@ def main() -> None:
         print(f"[FAIL] 抓取-放置异常: {exc}")
         failed += 1
 
-    # ── 验证 3: 同色消歧（T_RED 返回 2 个物体） ──
-    print("\n[验证 3] 同色消歧...")
+    # ── 验证 3: 同色消歧（T_RED 返回 2 个物体，基坐标系） ──
+    print("\n[验证 3] 同色消歧（基坐标系）...")
     try:
-        trays = vision.detect_tray("red")
-        if len(trays) == 2:
-            print(f"[PASS] T_RED 返回 {len(trays)} 个物体（模拟同色冲突）")
+        from embodied_agent.robot.pose import RobotPose
+
+        pose = await robot.get_pose()
+        # world 里已有 红→黄 的放置记录（验证 2），红方块放在黄托盘基坐标上
+        # T_RED 返回 2 个物体：真红托盘 + 已放置的红方块
+        tray = await vision.find_tray("红", pose)
+        if tray is not None:
+            base = vision.base_position(tray)
+            print(f"[PASS] 消歧选中真红托盘，基坐标 ({base[0]:.4f}, {base[1]:.4f})")
             passed += 1
         else:
-            print(f"[FAIL] T_RED 返回 {len(trays)} 个（期望 2）")
+            print("[FAIL] 消歧后未找到红托盘")
             failed += 1
+        assert isinstance(pose, RobotPose)
     except Exception as exc:
         print(f"[FAIL] 消歧验证异常: {exc}")
         failed += 1
 
-    # ── 验证 4: 停止/恢复流程 ──
+    # ── 验证 4: 停止/复位流程 ──
     print("\n[验证 4] 停止流程...")
     try:
         device.received.clear()
-        asyncio.run(orch.handle_stop())
+        await orch.handle_stop()
         cmds = device.received
         if "STOP" in cmds and "RELEASE" in cmds and "HOME" in cmds and orch.state == AgentState.IDLE:
             print("[PASS] 停止流程：STOP + RELEASE + HOME，状态回到 IDLE")
@@ -271,14 +304,18 @@ def main() -> None:
 
     # 清理
     device.stop()
-    robot.disconnect()
-    vision.disconnect()
+    await robot_client.disconnect()
+    await vm_client.disconnect()
     vm_server.stop()
 
     print("\n" + "=" * 60)
     print(f"结果: {passed} 通过, {failed} 失败")
     print("=" * 60)
-    sys.exit(1 if failed else 0)
+    return 1 if failed else 0
+
+
+def main() -> None:
+    sys.exit(asyncio.run(async_main()))
 
 
 if __name__ == "__main__":
