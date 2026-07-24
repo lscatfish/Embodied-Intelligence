@@ -28,7 +28,6 @@ from typing import Any, Dict
 # 项目路径
 _SCRIPT_DIR = Path(__file__).resolve().parent
 _IMAGE_TEST_DIR = _SCRIPT_DIR / "image_test"
-_API_KEY_FILE = _SCRIPT_DIR / "qwen_apikey.txt"
 
 # 图片格式
 MIME_TYPES = {
