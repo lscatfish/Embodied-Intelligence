@@ -19,8 +19,8 @@ from vm_smoke_server import (
 
 
 @contextmanager
-def running_server(scene):
-    server = VmSmokeServer(("127.0.0.1", 0), scene)
+def running_server(scene, region):
+    server = VmSmokeServer(("127.0.0.1", 0), scene, region)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -56,12 +56,11 @@ class ProtocolTests(unittest.TestCase):
 
         self.assertEqual(
             response,
-            b"BRANCH;2;RED;(-47.437;-232.965;-9.174)"
-            b"(-15.530;-51.353;-0.348);\r\n",
+            b"BRANCH;2;RED;(-47.437;-232.965;-9.174)(-15.530;-51.353;-0.348);\r\n",
         )
 
     def test_format_zero_result_response(self):
-        self.assertEqual(format_response("BLUE", ()), b"BRANCH;0;BLUE;\r\n")
+        self.assertEqual(format_response("BLUE", ()), b"BRANCH;0;BLUE;;\r\n")
 
     def test_format_error_preserves_normalized_command(self):
         self.assertEqual(format_error(" nope "), b"ERROR;0;NOPE;\r\n")
@@ -130,67 +129,51 @@ class SceneTests(unittest.TestCase):
 
 
 class VmSmokeServerTests(unittest.TestCase):
-    def test_connection_alternates_tray_then_block(self):
-        with running_server(Scene({})) as address:
+    def test_block_region_returns_block_pose(self):
+        with running_server(Scene({}), "block") as address:
+            response = exchange_lines(address, (b"RED\r\n",))[0]
+
+        self.assertIn(BLOCK_POSES["RED"].as_fragment().encode("ascii"), response)
+
+    def test_block_region_returns_zero_when_block_moved_away(self):
+        scene = Scene(parse_moves(("RED:YELLOW",)))
+        with running_server(scene, "block") as address:
+            response = exchange_lines(address, (b"RED\r\n",))[0]
+
+        self.assertEqual(response, b"BRANCH;0;RED;;\r\n")
+
+    def test_tray_region_returns_two_when_block_moved_to_other_tray(self):
+        scene = Scene(parse_moves(("RED:YELLOW",)))
+        with running_server(scene, "tray") as address:
             responses = exchange_lines(address, (b"RED\r\n", b"RED\r\n"))
 
-        self.assertIn(TRAY_POSES["RED"].as_fragment().encode("ascii"), responses[0])
-        self.assertIn(BLOCK_POSES["RED"].as_fragment().encode("ascii"), responses[1])
+        self.assertTrue(responses[0].startswith(b"BRANCH;2;RED;"))
+        self.assertEqual(responses[0], responses[1])
 
-    def test_invalid_command_does_not_advance_phase(self):
-        with running_server(Scene({})) as address:
+    def test_invalid_command_returns_error(self):
+        with running_server(Scene({}), "tray") as address:
             responses = exchange_lines(address, (b"NOPE\r\n", b"RED\r\n"))
 
         self.assertEqual(responses[0], b"ERROR;0;NOPE;\r\n")
         self.assertIn(TRAY_POSES["RED"].as_fragment().encode("ascii"), responses[1])
 
-    def test_reconnection_resets_first_request_to_tray(self):
-        with running_server(Scene({})) as address:
-            first = exchange_lines(address, (b"RED\r\n",))[0]
-            second = exchange_lines(address, (b"RED\r\n",))[0]
-
-        tray_fragment = TRAY_POSES["RED"].as_fragment().encode("ascii")
-        self.assertIn(tray_fragment, first)
-        self.assertIn(tray_fragment, second)
-
     def test_lowercase_and_outer_spaces_are_normalized(self):
-        with running_server(Scene({})) as address:
+        with running_server(Scene({}), "tray") as address:
             response = exchange_lines(address, (b"  red  \r\n",))[0]
 
         self.assertTrue(response.startswith(b"BRANCH;1;RED;"))
-
-    def test_multiple_clients_have_independent_phases(self):
-        with running_server(Scene({})) as address:
-            with socket.create_connection(address, timeout=2) as client_a:
-                stream_a = client_a.makefile("rwb")
-                stream_a.write(b"RED\r\n")
-                stream_a.flush()
-                first_a = stream_a.readline()
-
-                first_b = exchange_lines(address, (b"RED\r\n",))[0]
-
-                stream_a.write(b"RED\r\n")
-                stream_a.flush()
-                second_a = stream_a.readline()
-                stream_a.close()
-
-        tray_fragment = TRAY_POSES["RED"].as_fragment().encode("ascii")
-        block_fragment = BLOCK_POSES["RED"].as_fragment().encode("ascii")
-        self.assertIn(tray_fragment, first_a)
-        self.assertIn(tray_fragment, first_b)
-        self.assertIn(block_fragment, second_a)
 
 
 class CliTests(unittest.TestCase):
     def test_initial_mode_builds_initial_scene(self):
         parser = build_argument_parser()
-        args = parser.parse_args(("initial",))
+        args = parser.parse_args(("--region", "block", "initial"))
 
         self.assertEqual(create_scene_from_args(args).moves, {})
 
     def test_moved_mode_builds_requested_scene(self):
         parser = build_argument_parser()
-        args = parser.parse_args(("moved", "YELLOW:RED", "PURPLE:PURPLE"))
+        args = parser.parse_args(("--region", "tray", "moved", "YELLOW:RED", "PURPLE:PURPLE"))
 
         self.assertEqual(
             create_scene_from_args(args).moves,
@@ -199,10 +182,16 @@ class CliTests(unittest.TestCase):
 
     def test_host_and_port_can_precede_mode(self):
         parser = build_argument_parser()
-        args = parser.parse_args(("--host", "127.0.0.1", "--port", "18000", "initial"))
+        args = parser.parse_args(("--host", "127.0.0.1", "--port", "18000", "--region", "tray", "initial"))
 
         self.assertEqual(args.host, "127.0.0.1")
         self.assertEqual(args.port, 18000)
+
+    def test_region_is_parsed(self):
+        parser = build_argument_parser()
+
+        self.assertEqual(parser.parse_args(("--region", "block", "initial")).region, "block")
+        self.assertEqual(parser.parse_args(("--region", "tray", "initial")).region, "tray")
 
 
 if __name__ == "__main__":

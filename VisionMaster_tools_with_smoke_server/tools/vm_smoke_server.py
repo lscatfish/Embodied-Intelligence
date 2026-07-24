@@ -4,8 +4,12 @@ Wire protocol:
     request:  RED\r\n
     response: BRANCH;<count>;RED;(<x>;<y>;<angle>)...;\r\n
 
-For each TCP connection, valid requests alternate between the tray region
-and the block region. Reconnecting resets the next region to tray.
+The server is bound to one fixed region (``--region block`` or ``--region
+tray``) chosen at startup, mirroring the physical rig: the arm moves between
+the block and tray areas and the controller knows which area it is viewing,
+while VisionMaster itself is region-agnostic and only reports same-color
+blobs. Every color query returns that fixed region's results; start one
+server per region you want to test.
 """
 
 from __future__ import annotations
@@ -68,9 +72,7 @@ def parse_moves(specs: Iterable[str]) -> dict[str, str]:
     for raw_spec in specs:
         parts = raw_spec.split(":")
         if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
-            raise MoveSpecError(
-                f"移行参数格式错误：{raw_spec!r}；应写成 BLOCK_COLOR:TRAY_COLOR"
-            )
+            raise MoveSpecError(f"移行参数格式错误：{raw_spec!r}；应写成 BLOCK_COLOR:TRAY_COLOR")
 
         block_color = normalize_color(parts[0])
         tray_color = normalize_color(parts[1])
@@ -95,10 +97,7 @@ class Scene:
 
     def __init__(self, moves: Mapping[str, str]):
         self.moves = dict(moves)
-        self._occupant_by_tray = {
-            tray_color: block_color
-            for block_color, tray_color in self.moves.items()
-        }
+        self._occupant_by_tray = {tray_color: block_color for block_color, tray_color in self.moves.items()}
 
     @staticmethod
     def _sorted(poses: Iterable[Pose]) -> tuple[Pose, ...]:
@@ -144,7 +143,7 @@ def format_response(color: str, poses: Iterable[Pose]) -> bytes:
     sorted_poses = tuple(sorted(poses, key=lambda pose: (pose.x, pose.y)))
     points = "".join(pose.as_fragment() for pose in sorted_poses)
     if not points:
-        return f"BRANCH;0;{color};\r\n".encode("ascii")
+        return f"BRANCH;0;{color};;\r\n".encode("ascii")
     return f"BRANCH;{len(sorted_poses)};{color};{points};\r\n".encode("ascii")
 
 
@@ -153,8 +152,7 @@ def _safe_error_command(command: str) -> str:
     if not normalized:
         return "EMPTY"
     return "".join(
-        character if character.isascii() and (character.isalnum() or character in "_-")
-        else "?"
+        character if character.isascii() and (character.isalnum() or character in "_-") else "?"
         for character in normalized
     )
 
@@ -164,10 +162,10 @@ def format_error(command: str) -> bytes:
 
 
 class VmSmokeRequestHandler(socketserver.StreamRequestHandler):
-    """Serve one long-lived client with an independent tray/block phase."""
+    """Serve color queries for the single region fixed at startup."""
 
     def handle(self) -> None:
-        next_region = "TRAY"
+        region = self.server.region
 
         while True:
             try:
@@ -192,7 +190,7 @@ class VmSmokeRequestHandler(socketserver.StreamRequestHandler):
                 if not valid:
                     response = format_error(command)
                 else:
-                    if next_region == "TRAY":
+                    if region == "tray":
                         poses = self.server.scene.tray_results(command)
                     else:
                         poses = self.server.scene.block_results(command)
@@ -206,15 +204,12 @@ class VmSmokeRequestHandler(socketserver.StreamRequestHandler):
 
             if valid:
                 print(
-                    f"[{self.client_address[0]}:{self.client_address[1]}] "
-                    f"{next_region} {command} -> {len(poses)}",
+                    f"[{self.client_address[0]}:{self.client_address[1]}] {region} {command} -> {len(poses)}",
                     flush=True,
                 )
-                next_region = "BLOCK" if next_region == "TRAY" else "TRAY"
             else:
                 print(
-                    f"[{self.client_address[0]}:{self.client_address[1]}] "
-                    f"ERROR {command}",
+                    f"[{self.client_address[0]}:{self.client_address[1]}] ERROR {command}",
                     flush=True,
                 )
 
@@ -223,8 +218,9 @@ class VmSmokeServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, server_address: tuple[str, int], scene: Scene):
+    def __init__(self, server_address: tuple[str, int], scene: Scene, region: str):
         self.scene = scene
+        self.region = region
         super().__init__(server_address, VmSmokeRequestHandler)
 
 
@@ -239,9 +235,7 @@ def port_number(value: str) -> int:
 
 
 def build_argument_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="模拟 VisionMaster 的有状态 TCP 服务端，用于总控冒烟测试。"
-    )
+    parser = argparse.ArgumentParser(description="模拟 VisionMaster 的有状态 TCP 服务端，用于总控冒烟测试。")
     parser.add_argument(
         "--host",
         default=DEFAULT_HOST,
@@ -252,6 +246,12 @@ def build_argument_parser() -> argparse.ArgumentParser:
         type=port_number,
         default=DEFAULT_PORT,
         help=f"监听端口（默认：{DEFAULT_PORT}）",
+    )
+    parser.add_argument(
+        "--region",
+        choices=("block", "tray"),
+        required=True,
+        help="本次服务固定观察的区域：block=物块区，tray=托盘区（对应机械臂当前所在区域）",
     )
 
     modes = parser.add_subparsers(dest="mode", required=True)
@@ -286,11 +286,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     for block_color, tray_color in scene.moves.items():
         print(f"  {block_color} 物块 -> {tray_color} 托盘", flush=True)
     print(f"监听：{args.host}:{args.port}", flush=True)
-    print("每条连接：第1个有效请求=托盘区，第2个=物块区，之后交替。", flush=True)
+    print(f"本次固定观察：{'物块区' if args.region == 'block' else '托盘区'}。", flush=True)
     print("按 Ctrl+C 停止。", flush=True)
 
     try:
-        with VmSmokeServer((args.host, args.port), scene) as server:
+        with VmSmokeServer((args.host, args.port), scene, args.region) as server:
             server.serve_forever()
     except KeyboardInterrupt:
         print("\n服务端已停止。", flush=True)

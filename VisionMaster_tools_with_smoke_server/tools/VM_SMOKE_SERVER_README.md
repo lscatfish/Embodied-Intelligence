@@ -42,10 +42,10 @@ BRANCH;<COUNT>;<COLOR>;<POINTS>;\r\n
 BRANCH;2;RED;(-47.437;-232.965;-9.174)(-15.530;-51.353;-0.348);\r\n
 ```
 
-零结果：
+零结果（未识别到该颜色色块，保留请求颜色做回显确认，点字段为空）：
 
 ```text
-BRANCH;0;RED;\r\n
+BRANCH;0;RED;;\r\n
 ```
 
 非法命令：
@@ -54,43 +54,33 @@ BRANCH;0;RED;\r\n
 ERROR;0;<COMMAND>;\r\n
 ```
 
-## 2. 托盘区和物块区如何切换
+## 2. 托盘区和物块区如何确定
 
-每一条新 TCP 连接都有自己独立的顺序：
+真实 VisionMaster **不感知区域**——它只按颜色返回视野里同色色块的坐标，不知道也不关心当前看的是托盘区还是物块区。区域是由**机械臂移动到对应拍照位姿**决定的，**总控自己知道**当前在哪个区。
 
-```text
-第 1 个有效颜色请求 -> 查询托盘区
-第 2 个有效颜色请求 -> 查询物块区
-第 3 个有效颜色请求 -> 查询托盘区
-第 4 个有效颜色请求 -> 查询物块区
-……
-```
-
-非法命令不会改变顺序。TCP 断开再连接后，下一个有效请求重新从托盘区开始。
-
-因此总控一次完整识别应在同一条 TCP 连接中依次发送两次：
+因此本服务在**启动时**用 `--region` 把区域定死，整个服务期间所有颜色查询都返回这一个区域的结果：
 
 ```text
-第一次：要查询的托盘区颜色
-第二次：要查询的物块区颜色
+--region block   本次服务固定观察物块区
+--region tray    本次服务固定观察托盘区
 ```
 
-两次请求的颜色可以相同，也可以不同。
+同一颜色在同一条连接里查多次，结果始终一致（不再按请求顺序交替）。要测两个区域，分别起两个服务（用不同端口），或测完一个区再重启换 `--region`。
 
 ## 3. 初始模式
 
 初始模式表示六个物块都还在物块区，没有物块移到托盘。
 
-使用默认地址 `192.168.0.200:8000`：
+使用默认地址 `192.168.0.200:8000`（以观察物块区为例）：
 
 ```powershell
-python vm_smoke_server.py initial
+python vm_smoke_server.py --region block initial
 ```
 
 在同一台电脑上测试时，可以改用回环地址和其他端口：
 
 ```powershell
-python vm_smoke_server.py --host 127.0.0.1 --port 18000 initial
+python vm_smoke_server.py --host 127.0.0.1 --port 18000 --region block initial
 ```
 
 ## 4. 移行模式
@@ -101,10 +91,10 @@ python vm_smoke_server.py --host 127.0.0.1 --port 18000 initial
 物块颜色:目标托盘颜色
 ```
 
-例如：
+例如（观察托盘区）：
 
 ```powershell
-python vm_smoke_server.py moved YELLOW:RED PURPLE:PURPLE
+python vm_smoke_server.py --region tray moved YELLOW:RED PURPLE:PURPLE
 ```
 
 表示启动时已经发生两次移动：
@@ -115,7 +105,7 @@ python vm_smoke_server.py moved YELLOW:RED PURPLE:PURPLE
 也可以覆盖监听地址：
 
 ```powershell
-python vm_smoke_server.py --host 127.0.0.1 --port 18000 moved YELLOW:RED PURPLE:PURPLE
+python vm_smoke_server.py --host 127.0.0.1 --port 18000 --region tray moved YELLOW:RED PURPLE:PURPLE
 ```
 
 启动参数不允许：
@@ -135,10 +125,10 @@ python vm_smoke_server.py --host 127.0.0.1 --port 18000 moved YELLOW:RED PURPLE:
 最后一条正是下面这个场景：
 
 ```powershell
-python vm_smoke_server.py moved RED:YELLOW
+python vm_smoke_server.py --region tray moved RED:YELLOW
 ```
 
-新连接第一次发送 `RED\r\n` 时，托盘区会返回两个红色目标：
+发送 `RED\r\n` 查询时，托盘区会返回两个红色目标：
 
 1. 没有被占用的红色托盘；
 2. 已经移动到黄色托盘位置的红色物块。
@@ -185,10 +175,11 @@ finally {
 }
 ```
 
-这里第一条 `RED` 查询托盘区，第二条 `YELLOW` 查询物块区。`ReadLine()` 会读取并移除行尾的 `\r\n`，所以终端显示的返回文字中看不到 `\r\n`，但线路上实际存在。
+这里 `RED`、`YELLOW` 两次查询都在服务启动时固定的区域内进行（区域由 `--region` 决定，不随请求切换）。`ReadLine()` 会读取并移除行尾的 `\r\n`，所以终端显示的返回文字中看不到 `\r\n`，但线路上实际存在。
 
 ## 7. 注意事项
 
+- `--region` 是必填项；要同时测物块区和托盘区，需用不同端口各起一个服务（如 `--port 18000 --region block` 与 `--port 18001 --region tray`）。
 - 真实 VisionMaster 和模拟服务端不能同时监听同一个 IP、同一个端口。
 - 若默认 `192.168.0.200` 不是当前 Windows 网卡实际拥有的地址，启动会失败；可用 `ipconfig` 核对，或用 `--host 0.0.0.0` 监听所有本机网卡。
 - 坐标是可重复的测试数据，不是真实相机标定结果。需要其他数据时，可直接修改脚本顶部的 `TRAY_POSES` 和 `BLOCK_POSES`。
