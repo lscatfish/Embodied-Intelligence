@@ -190,6 +190,12 @@ log_ingest_port: int = Field(default=8081, description="PC log ingest port for b
 
 bridge 推送目标 host 复用 `bridge_target_host`。
 
+> **部署位置（重要）**：盒子跑的是 `deploy/linux/bridge_dist/` 自包含包，不是 `src/`。故该字段须加到**两处**并保持一致：
+> - `deploy/linux/bridge_dist/config.py`（部署主，盒子实际加载）
+> - `src/embodied_agent/speech/config.py`（开发版，`embodied-agent speech eai-bridge` 本地测试用）
+>
+> 并在 `deploy/linux/bridge_dist/.env.example` 加 `AUBO_SPEECH_LOG_INGEST_PORT=8081`（`remote_deploy.py` 从此模板生成 `.env`）。PC 侧 `AppConfig.log_ingest_port` 与 bridge 侧默认同为 8081，需保持一致。
+
 ### 4.7 `serve` 装配（`cli.py` `main()`）
 
 启动 uvicorn 前追加两个后台任务：
@@ -315,9 +321,13 @@ readLogBefore: (source, file, beforeTime, limit) => request('GET', `/logs/read_b
 - `src/embodied_agent/gui/routes.py`（+3 路由）
 - `src/embodied_agent/gui/server.py`（`push_log` 归一化 Agent 条目）
 - `src/embodied_agent/config.py`（+`log_ingest_port`/`log_ingest_host`）
-- `src/embodied_agent/speech/config.py`（+`log_ingest_port`）
+- `src/embodied_agent/speech/config.py`（+`log_ingest_port`，开发同步）
+- `deploy/linux/bridge_dist/config.py`（+`log_ingest_port`，**部署主**）
+- `deploy/linux/bridge_dist/.env.example`（+`AUBO_SPEECH_LOG_INGEST_PORT=8081`）
+- `deploy/linux/bridge_dist/README.md`（环境变量表 + 日志推送说明）
 - `src/embodied_agent/cli.py`（serve 装配 ingest + tail）
-- `src/embodied_agent/speech/eai_bridge.py`（+WS push sink）
+- `src/embodied_agent/speech/eai_bridge.py`（+WS push sink，开发同步）
+- `deploy/linux/bridge_dist/eai_bridge.py`（+WS push sink，**部署主**）
 - `src/embodied_agent/speech/pc_service.py`（+file sink）
 - `src/embodied_agent/gui/frontend/src/api.js`（+3 方法）
 - `src/embodied_agent/gui/frontend/src/App.vue`（LogPanel -> LogViewer）
@@ -328,12 +338,14 @@ readLogBefore: (source, file, beforeTime, limit) => request('GET', `/logs/read_b
 
 ### 部署侧
 
-- `deploy/linux/bridge_dist/` 需重新分发（`eai_bridge.py` 改动）；需更新部署文档说明新增 `AUBO_SPEECH_LOG_INGEST_PORT`（默认 8081）与 PC 端口放行。
+- 重新部署：`python deploy/linux/remote_deploy.py user@host deploy`。scp 重新传 bridge_dist + `setup.sh` 建虚环境装依赖。**无新依赖**（websockets/loguru 已在 requirements.txt），pip 步骤为 no-op；盒子无外网时 `setup.sh` 自动走主机 18080 代理（`SSH_CONNECTION` 探测），不触发新下载。
+- 需确认 PC 端口 8081 未占用、防火墙放行（比赛内网）；bridge 侧 `AUBO_SPEECH_LOG_INGEST_PORT` 与 PC `log_ingest_port` 默认同为 8081。
 
 ## 9. 风险与权衡
 
-- **EAI_BOX 推送需重新部署 bridge_dist**：`eai_bridge.py` 改动后需重新推送到盒子。
-- **PC 宕机期间 EAI_BOX 日志不在 PC 文件**：bridge 本地 stderr 文件兜底，v1 不做 SSH 回补。
+- **EAI_BOX 推送需重新部署 bridge_dist**：`eai_bridge.py` 改动后用 `remote_deploy.py deploy` 重新推送；deps 不变，pip no-op。
+- **py310 兼容**：bridge 跑 Python 3.10；sink 仅用 asyncio/queue/json/websockets，已有 `from __future__ import annotations`，无 3.11+ 特性。
+- **PC 宕机期间 EAI_BOX 日志不在 PC 文件**：bridge 本地 stderr（nohup 路径）或 journald（systemd 路径）兜底，v1 不做 SSH 回补。
 - **专用端口 8081**：部署时确认未占用、防火墙放行（比赛内网）。
 - **bridge loguru sink 跨线程调用**：`AplayPlayer` 的 `Timer` 线程会打日志 -> 用线程安全 `queue.Queue`。
 - **speech tail 0.5s 轮询**：微小延迟，可接受；如需更实时可改 push（见 §1.4 非目标，v1 不做）。
