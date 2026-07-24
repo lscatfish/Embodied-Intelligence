@@ -1,9 +1,13 @@
 import socket
+import sys
 import threading
 import unittest
 from contextlib import contextmanager
+from pathlib import Path
 
-from vm_smoke_server import (
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from main import (
     BLOCK_POSES,
     TRAY_POSES,
     MoveSpecError,
