@@ -119,3 +119,53 @@
 - proxy 起不来时部署中止并提示手动启动，不回退到盒子直连。
 - 新增 `_port_open`/`PC_PROXY_PORT` 测试（eai_deploy 共 8 测试全过）。
 - 启动指南 Step 3 更新：标注默认走 PC 代理 + 不走盒子网络。
+
+
+### .env 配置中心化 + 前端双语/路由/布局优化（同日续）
+
+用户要求：
+1. `bridge_dist/.env.example` 改名为真正的 `.env`，PC 作为配置唯一来源；
+2. 部署时把 `.env` 传到盒子，只 patch `AUBO_SPEECH_BRIDGE_TARGET_HOST`；
+3. 前端可编辑并保存 `.env`；
+4. 前端中英双语切换；
+5. 日志单独子页面；
+6. 优化布局。
+
+实现：
+
+- 文件：
+  - `deploy/linux/bridge_dist/.env.example` -> `.env`（真实配置）。
+  - `.gitignore` 加 `!deploy/linux/bridge_dist/.env` 例外，确保默认配置可被 git 跟踪。
+- 后端：
+  - 新增 `src/embodied_agent/gui/env_file.py`：读取/保存/校验 `bridge_dist/.env`，保留注释与未知 key。
+  - `src/embodied_agent/gui/routes.py`：新增 `GET/POST /api/eai_box/env`。
+  - `src/embodied_agent/gui/eai_deploy.py`：从 `_SKIP_NAMES` 移除 `.env`；`_write_env()` 改用 `sed -i` 只 patch `BRIDGE_TARGET_HOST`。
+  - `deploy/linux/remote_deploy.py`：同步改为 `sed -i` patch。
+- 前端：
+  - 新增依赖 `vue-router@4`、`vue-i18n@9`。
+  - 新增 `src/i18n/index.js`、`src/locales/zh.json`、`src/locales/en.json`。
+  - 新增 `src/router/index.js`：`/` 首页，`/logs` 日志页。
+  - 新增 `src/views/HomeView.vue`、`src/views/LogsView.vue`。
+  - 新增 `src/components/EaiBoxEnvPanel.vue`：表单编辑 7 个 `AUBO_SPEECH_*` 变量。
+  - `App.vue` 改为布局壳：标题、连接状态、导航链接、语言切换按钮 + `router-view`。
+  - 所有组件硬编码中文替换为 `$t(...)`。
+  - 首页布局改为响应式卡片网格，EAI_BOX 部署与配置并排。
+- 测试：
+  - 新增 `tests/test_eai_box_env.py`：env 读写、校验、路由集成（9 测试）。
+  - 更新 `tests/test_eai_deploy.py`：`.env` 需要传输。
+- 文档：
+  - `deploy/linux/bridge_dist/README.md`：说明 `.env` 由 PC 编辑并同步。
+  - `docs/启动指南.md` Step 3：说明先编辑 `.env` 再部署。
+
+测试结果：
+- `tests/test_eai_box_env.py`：9 passed。
+- `tests/test_eai_deploy.py`：8 passed。
+- `tests/test_log_viewer.py`：18 passed。
+- 全量 `uv run pytest tests/`：93 passed，2 skipped，2 failed（预存 config 默认值 vs 本地 .env）。
+- `uv run ruff check`：通过。
+- 前端 `npm run build`：通过。
+
+遗留：
+- [ ] 上机验证 GUI 一键部署时 `.env` 正确传输且 `BRIDGE_TARGET_HOST` 被 patch。
+- [ ] 验证前端语言切换、日志页路由在真实浏览器中生效。
+

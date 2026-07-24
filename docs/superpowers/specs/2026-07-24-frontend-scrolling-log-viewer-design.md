@@ -194,7 +194,7 @@ bridge 推送目标 host 复用 `bridge_target_host`。
 > - `deploy/linux/bridge_dist/config.py`（部署主，盒子实际加载）
 > - `src/embodied_agent/speech/config.py`（开发版，`embodied-agent speech eai-bridge` 本地测试用）
 >
-> 并在 `deploy/linux/bridge_dist/.env.example` 加 `AUBO_SPEECH_LOG_INGEST_PORT=8081`（`remote_deploy.py` 从此模板生成 `.env`）。PC 侧 `AppConfig.log_ingest_port` 与 bridge 侧默认同为 8081，需保持一致。
+> 并在 `deploy/linux/bridge_dist/.env` 中保留 `AUBO_SPEECH_LOG_INGEST_PORT=8081`（PC 作为 `.env` 唯一来源，部署时直接传送到盒子后 patch `BRIDGE_TARGET_HOST`）。PC 侧 `AppConfig.log_ingest_port` 与 bridge 侧默认同为 8081，需保持一致。
 
 ### 4.7 `serve` 装配（`cli.py` `main()`）
 
@@ -323,7 +323,7 @@ readLogBefore: (source, file, beforeTime, limit) => request('GET', `/logs/read_b
 - `src/embodied_agent/config.py`（+`log_ingest_port`/`log_ingest_host`）
 - `src/embodied_agent/speech/config.py`（+`log_ingest_port`，开发同步）
 - `deploy/linux/bridge_dist/config.py`（+`log_ingest_port`，**部署主**）
-- `deploy/linux/bridge_dist/.env.example`（+`AUBO_SPEECH_LOG_INGEST_PORT=8081`）
+- `deploy/linux/bridge_dist/.env`（保留 `AUBO_SPEECH_LOG_INGEST_PORT=8081`，PC 编辑后部署）
 - `deploy/linux/bridge_dist/README.md`（环境变量表 + 日志推送说明）
 - `src/embodied_agent/cli.py`（serve 装配 ingest + tail）
 - `src/embodied_agent/speech/eai_bridge.py`（+WS push sink，开发同步）

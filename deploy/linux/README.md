@@ -220,7 +220,7 @@ deploy/linux/stop.sh          # 停止
 
 `setup.sh` 支持的环境变量：`PYTHON`（默认 python3.10）、`MIRROR`（默认清华镜像）、`PROXY`、`OFFLINE_WHEELS`（离线 wheel 目录）。`pc`/`all` 角色会把依赖传递带入的 CPU 版 `onnxruntime` 替换为 `onnxruntime-gpu>=1.24,<1.25`。
 
-环境变量模板：`config/.env.example`，复制为项目根目录 `.env` 后按需修改。
+环境变量模板：项目根目录的 `.env.example`，语音相关变量（`AUBO_SPEECH_*`）见项目 `README.md`「语音服务」章节。
 
 ---
 

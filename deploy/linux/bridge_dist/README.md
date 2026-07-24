@@ -14,12 +14,12 @@
 | `requirements.txt` | 仅桥接依赖（sounddevice/websockets/numpy/loguru/pydantic） |
 | `setup.sh` | 创建 Python 3.10 venv 并安装依赖 |
 | `start.sh` / `stop.sh` | 前台调试用启动/停止（生产用 systemd，见下） |
-| `.env.example` | 配置模板，复制为 `.env` 后修改 |
+| `.env` | 真实配置文件，由 PC 编辑后部署到本目录 |
 
 ## 安装步骤
 
 > 推荐：在本机 PC 上用一键脚本完成全部远程安装/运维/卸载，见上级目录
-> `../README.md` 的「一键部署」一节（`remote_deploy.py`）。以下为手动步骤。
+> `../README.md` 的「一键部署」一节（`remote_deploy.py` 或 Web GUI）。以下为手动步骤。
 
 ```bash
 # 1. 系统依赖（一次性）
@@ -30,9 +30,9 @@ sudo apt-get install python3.10-venv libportaudio2 alsa-utils
 #    也可显式指定：PROXY=http://<PC-IP>:18080 ./setup.sh
 ./setup.sh
 
-# 3. 配置
-cp .env.example .env
-# 修改 AUBO_SPEECH_BRIDGE_TARGET_HOST 为 PC 当前 IP（端口固定 8765）
+# 3. 配置（手动调试时）
+#    正常情况下 .env 已由 PC 传过来；如需手动改，编辑本目录 .env
+#    AUBO_SPEECH_BRIDGE_TARGET_HOST 会在部署时被自动 patch 为 PC 当前 IP
 ```
 
 ## 启动方式
@@ -67,7 +67,7 @@ journalctl --user -u eai-bridge.service -f     # 实时日志
 
 ## 注意
 
-- `venv/`、`logs/`、`.env`、`*.pid` 均为本地生成，不要提交 Git。
+- `venv/`、`logs/`、`*.pid` 均为本地生成，不要提交 Git；`.env` 由 PC 端编辑并随部署同步到盒子。
 - 播放依赖 ALSA `aplay`，无声卡/权限问题时先手动 `aplay some.wav` 验证。
 - bridge 运行时会通过 WS 把自身日志推送到 PC 的 `AUBO_SPEECH_LOG_INGEST_PORT`（默认 8081），
   供前端日志查看器实时展示；PC 端需放行该端口。推送断线自动重连，本地 stderr/journald 仍保留兜底。
