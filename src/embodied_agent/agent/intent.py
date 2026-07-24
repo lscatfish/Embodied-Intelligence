@@ -5,9 +5,10 @@ from __future__ import annotations
 from embodied_agent.ai.client import AIClient
 
 FUZZY_RULES: dict[str, list[str]] = {
+    # stop 优先匹配："停止装配"必须先命中停止，不能被"装配"截胡
+    "stop": ["停止", "停下", "取消", "不做", "暂停", "终止", "别动", "算了"],
     "task1": ["场景", "识别", "任务一", "任务1", "拍照", "看看", "观察", "描述"],
     "task2": ["装配", "组装", "任务二", "任务2", "放置", "抓取", "方块", "开始"],
-    "stop": ["停止", "停下", "取消", "不做", "暂停", "终止", "别动", "算了", "停"],
 }
 
 

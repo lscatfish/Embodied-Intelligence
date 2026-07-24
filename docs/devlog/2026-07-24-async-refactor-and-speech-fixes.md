@@ -92,3 +92,26 @@ info  [agent] task2_error: AUBO 未连接
 **验证**：pytest 138 passed（新增 test_logging.py 6 个）；ruff 通过；npm build 通过。
 
 **另**：LM Studio 本次意图识别返回 502，fuzzy 兜底正确判为 task2（设计行为）。
+
+---
+
+## 同日续二：子代理深度 review 修复（P0×3 + P1×7 + 部分 P2）
+
+**P0 必修**：
+1. `RobotClient` shield 锁提前释放（取消后 STOP 与孤儿 readline 撞车必崩）→ 锁持有到事务真正结束；连接对象局部捕获 + 代次校验（不误关重连后的新连接）；readline 超长 ValueError 捕获。
+2. 同上（连接代次/事务中间换连）。
+3. 同上。
+
+**P1 应修**：
+4. TTS 串行化（`_tts_lock`）+ `playback_done` 带 seq 回显一一对应（bridge 同步改），连续播报不再串话；bridge_ws 发送统一 `_bridge_send_lock`。
+5. SpeechClient `_listen(ws)` 连接代次清理（快速重连不误清新连接）+ 分发队列有界（满弃最旧）。
+6. orchestrator 意图判断/播报移出 `_event_lock`（busy 标志防重入），停止路径始终可达；启动前复查状态。
+7. fuzzy 停止关键词优先（"停止装配"不再被"装配"截胡），移除单字"停"。
+8. wake.process / VAD push_chunk 移入 executor（每 chunk 同步推理曾冻结 WS 收发）。
+9. RobotClient client 模式惰性重连。
+
+**P2 选修**：`_current_tts_cancel` 死代码删除、audio_bridge stale finally 代次校验、playback_done 后 VAD 抑制延 0.4s、无 bridge 时 TTS 返回 `played: false`、eai_bridge Timer 捕获本段进程、cancel 不再阻塞 1s、emit/后台任务异常回收、cli 退出 await agent_task。
+
+**验证**：新增取消-停止协议完整性测试（慢 OK 设备下 cancel→STOP→HOME 无并发 readline）+ fuzzy 停止优先级测试；全量 **141 passed**；ruff 通过；真实 EAI_BOX 重部署（seq 回执）连续两次播报 3.6s/2.6s 各自正确返回。
+
+**未处理（排期）**：VM idle 窗口改 END 行终止、httpx 长连接复用、日志批量 flush、`_wait_for_new_image` glob 优化、wait_for_asr 单等待者文档化。

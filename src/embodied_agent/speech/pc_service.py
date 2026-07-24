@@ -122,12 +122,17 @@ class SpeechPipeline:
             min_silence_ms=config.vad_min_silence_ms,
         )
         self.bridge_ws: WebSocket | None = None
-        self._current_tts_cancel: asyncio.Event | None = None
         self._wakeup_enabled = True
         self._last_vad_status: str = "listening"
         self._last_chunk_ts: float = 0.0
-        # 播放完成回执（bridge 的 aplay 退出后回发 playback_done）
-        self._playback_done: asyncio.Event = asyncio.Event()
+        # TTS 串行化（防止连续/并发播报的 PCM 流交叉与回执串话）
+        self._tts_lock: asyncio.Lock = asyncio.Lock()
+        # bridge_ws 发送串行化（cancel 与 PCM 发送不并发）
+        self._bridge_send_lock: asyncio.Lock = asyncio.Lock()
+        # 播放完成回执（bridge 的 aplay 退出后回发 playback_done，带 seq 回显）
+        self._playback_seq: int = 0
+        self._playback_done_seq: int = 0
+        self._playback_done_event: asyncio.Event = asyncio.Event()
         # 固定唤醒应答：加载预合成 WAV（随仓库分发），唤醒时直接发送
         self._wakeup_reply: tuple[np.ndarray, int] | None = None
         self._vad_suppress_until: float = 0.0
@@ -153,7 +158,8 @@ class SpeechPipeline:
         # 1. Azure keyword wake word detection
         if self._wakeup_enabled:
             _t0 = time.monotonic()
-            keyword_index = self.wake.process(pcm)
+            loop = asyncio.get_running_loop()
+            keyword_index = await loop.run_in_executor(None, self.wake.process, pcm)
             _cost = time.monotonic() - _t0
             if _cost > 0.2:
                 logger.warning(f"wake.process blocked {_cost:.2f}s")
@@ -173,7 +179,9 @@ class SpeechPipeline:
             if self._vad_suppress_until:
                 self.session.reset()  # 丢弃抑制窗口内可能捕获的回声
                 self._vad_suppress_until = 0.0
-            status = self.session.push_chunk(pcm.astype(np.float32) / 32768.0)
+            status = await asyncio.get_running_loop().run_in_executor(
+                None, self.session.push_chunk, pcm.astype(np.float32) / 32768.0
+            )
             if status == "speech_start" and self._last_vad_status != "speech_start":
                 logger.info("VAD: speech start")
             self._last_vad_status = status
@@ -237,8 +245,36 @@ class SpeechPipeline:
         pcm, sr = self._wakeup_reply
         # 抑制窗口 = 音频时长 + 网络/aplay 缓冲余量
         self._vad_suppress_until = time.monotonic() + len(pcm) / sr + 0.4
-        await self._send_pcm_to_bridge(pcm, sr)
+        await self._send_pcm_to_bridge(pcm, sr, self._next_playback_seq())
         logger.info("wakeup reply sent to bridge")
+
+    def _next_playback_seq(self) -> int:
+        self._playback_seq += 1
+        return self._playback_seq
+
+    def on_playback_done(self, seq: int | None) -> None:
+        """bridge 回发 playback_done：按 seq 记账，唤醒等待中的 on_agent_tts。"""
+        if seq is None:
+            return  # 旧版 bridge 无 seq，忽略（等待方走超时兜底）
+        if seq > self._playback_done_seq:
+            self._playback_done_seq = seq
+            self._playback_done_event.set()
+        # 真实播完后再留 0.4s 余量，避免播报尾巴被采成回声
+        self._vad_suppress_until = max(self._vad_suppress_until, time.monotonic() + 0.4)
+
+    async def _wait_playback_done(self, seq: int, timeout: float) -> bool:
+        """等待指定 seq 的播放完成回执（超时返回 False）。"""
+        deadline = time.monotonic() + timeout
+        while self._playback_done_seq < seq:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            self._playback_done_event.clear()
+            try:
+                await asyncio.wait_for(self._playback_done_event.wait(), timeout=remaining)
+            except asyncio.TimeoutError:
+                return False
+        return True
 
     @staticmethod
     def _load_wav_file(path_str: str) -> tuple[np.ndarray, int]:
@@ -251,24 +287,24 @@ class SpeechPipeline:
             pcm = np.frombuffer(handle.readframes(handle.getnframes()), dtype=np.int16)
         return pcm, sr
 
-    def on_playback_done(self) -> None:
-        """bridge 回发 playback_done：唤醒等待中的 on_agent_tts。"""
-        self._playback_done.set()
-
-    async def _send_pcm_to_bridge(self, pcm: np.ndarray, sr: int) -> None:
-        """发送 playback_start + PCM + playback_end 到 bridge。"""
+    async def _send_pcm_to_bridge(self, pcm: np.ndarray, sr: int, seq: int) -> None:
+        """发送 playback_start + PCM + playback_end 到 bridge（发送串行化，带 seq）。"""
         assert self.bridge_ws is not None
-        await self.bridge_ws.send_text(
-            PlaybackControl(type="playback_start", sample_rate=sr, channels=1, sample_width=2).model_dump_json(
-                exclude_none=True
+        async with self._bridge_send_lock:
+            await self.bridge_ws.send_text(
+                PlaybackControl(
+                    type="playback_start", sample_rate=sr, channels=1, sample_width=2, seq=seq
+                ).model_dump_json(exclude_none=True)
             )
-        )
-        await self.bridge_ws.send_bytes(pcm.tobytes())
-        await self.bridge_ws.send_text(PlaybackControl(type="playback_end").model_dump_json(exclude_none=True))
+            await self.bridge_ws.send_bytes(pcm.tobytes())
+            await self.bridge_ws.send_text(PlaybackControl(type="playback_end").model_dump_json(exclude_none=True))
 
     async def on_agent_tts(self, req: TtsRequest) -> TtsResponse:
-        self._current_tts_cancel = asyncio.Event()
-        self._playback_done.clear()
+        # TTS 串行化：连续/并发播报不会交叉 PCM 流，回执按 seq 一一对应
+        async with self._tts_lock:
+            return await self._do_agent_tts(req)
+
+    async def _do_agent_tts(self, req: TtsRequest) -> TtsResponse:
         try:
             await self.bus.publish(
                 AgentEvent(
@@ -286,15 +322,15 @@ class SpeechPipeline:
                 pcm, sr = await asyncio.get_running_loop().run_in_executor(None, self.tts.synthesize, req.text)
             duration_s = len(pcm) / sr
             duration_ms = duration_s * 1000
-            if self.bridge_ws:
+            played = self.bridge_ws is not None
+            if played:
+                seq = self._next_playback_seq()
                 # 播报期间抑制 VAD，避免麦克风把机器人自己的播报当成命令
                 self._vad_suppress_until = time.monotonic() + duration_s + 0.4
-                await self._send_pcm_to_bridge(pcm, sr)
-                # 等 bridge 真实播完（aplay 退出回执）；超时兜底防旧版 bridge 无回执死等
-                try:
-                    await asyncio.wait_for(self._playback_done.wait(), timeout=duration_s + 5.0)
-                except asyncio.TimeoutError:
-                    logger.warning("playback_done 回执超时，按已播完处理")
+                await self._send_pcm_to_bridge(pcm, sr, seq)
+                # 等 bridge 真实播完（aplay 退出回执，按 seq 匹配）；超时兜底防旧版 bridge 无回执死等
+                if not await self._wait_playback_done(seq, timeout=duration_s + 5.0):
+                    logger.warning(f"playback_done 回执超时 (seq={seq})，按已播完处理")
             await self.bus.publish(
                 AgentEvent(
                     event="tts.finished",
@@ -315,6 +351,7 @@ class SpeechPipeline:
                     "tts_backend": req.backend,
                     "tts_voice": req.voice,
                     "duration_ms": duration_ms,
+                    "played": played,
                 },
             )
         except Exception as exc:
@@ -325,16 +362,17 @@ class SpeechPipeline:
                 message=str(exc),
                 result_digest={"tool_name": "tts", "tts_source": "pc_speech_service"},
             )
-        finally:
-            self._current_tts_cancel = None
 
     async def cancel_tts(self, source: str = "pc_client") -> None:
-        if self._current_tts_cancel:
-            self._current_tts_cancel.set()
-        self._playback_done.set()  # 解除 on_agent_tts 的播放等待
+        # 解除 on_agent_tts 的播放等待（标记当前所有播放为已完成）
+        self._playback_done_seq = self._playback_seq
+        self._playback_done_event.set()
         self._vad_suppress_until = 0.0  # 播报被打断，立即恢复 VAD 监听
         if self.bridge_ws:
-            await self.bridge_ws.send_text(PlaybackControl(type="cancel_playback").model_dump_json(exclude_none=True))
+            async with self._bridge_send_lock:
+                await self.bridge_ws.send_text(
+                    PlaybackControl(type="cancel_playback").model_dump_json(exclude_none=True)
+                )
         await self.bus.publish(
             AgentEvent(
                 event="tts.cancelled",
@@ -456,7 +494,7 @@ def create_app(config: SpeechConfig | None = None) -> FastAPI:
                     try:
                         ctrl = PlaybackControl.model_validate_json(message["text"])
                         if ctrl.type == "playback_done":
-                            _pipeline.on_playback_done()
+                            _pipeline.on_playback_done(ctrl.seq)
                         continue
                     except Exception:
                         pass
@@ -468,7 +506,9 @@ def create_app(config: SpeechConfig | None = None) -> FastAPI:
         except WebSocketDisconnect:
             pass
         finally:
-            _pipeline.bridge_ws = None
+            # 仅当当前连接仍是本连接时才清理（快速重连后 bridge_ws 已是新连接）
+            if _pipeline.bridge_ws is ws:
+                _pipeline.bridge_ws = None
 
     return app
 

@@ -49,6 +49,12 @@ class EaiBoxEnvUpdateRequest(BaseModel):
     data: dict[str, str]
 
 
+def _spawn_background(coro) -> None:
+    """后台任务 + 异常回收（避免 "exception was never retrieved"）。"""
+    task = asyncio.create_task(coro)
+    task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+
+
 def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     """创建 REST API 路由。"""
 
@@ -100,14 +106,14 @@ def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         if not gui._orchestrator:
             raise HTTPException(status_code=503, detail="Agent 未启动")
         # 后台执行：意图判断 + 任务启动可能耗时较长，HTTP 立即返回
-        asyncio.create_task(gui._orchestrator.handle_text_command(req.text))
+        _spawn_background(gui._orchestrator.handle_text_command(req.text))
         return {"ok": True}
 
     @router.post("/task/abort")
     async def abort_task():
         if gui._orchestrator:
             # 后台执行：停止流程含机器人复位与播报
-            asyncio.create_task(gui._orchestrator.handle_stop())
+            _spawn_background(gui._orchestrator.handle_stop())
         return {"ok": True}
 
     @router.post("/precheck")

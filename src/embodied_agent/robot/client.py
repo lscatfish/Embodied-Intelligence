@@ -99,22 +99,49 @@ class RobotClient:
     # ─── 底层收发 ───
 
     async def _send_command(self, cmd: str) -> str:
-        """发送命令（自动追加 LF），等待响应行。串行化 + shield 保护流一致性。"""
+        """发送命令（自动追加 LF），等待响应行。
+
+        并发模型：
+        - asyncio.Lock 串行化一问一答（含 STOP，"命令间隙停止"语义）。
+        - shield 保证取消时底层收发完成；锁持有到事务真正结束才释放，
+          后续命令（如 STOP）永远看到一致的 socket 流，不会并发 readline。
+        - client 模式断线后下一次命令前惰性重连一次。
+        """
+        if (self._writer is None or self._reader is None) and self._mode == "client":
+            await self._connect_to_robot()  # 惰性重连（失败抛 ConnectionError）
         if self._writer is None or self._reader is None:
             raise ConnectionError("AUBO 未连接")
         async with self._cmd_lock:
+            task = asyncio.create_task(self._transact(cmd, self._reader, self._writer))
             try:
-                return await asyncio.shield(self._transact(cmd))
-            except (OSError, ConnectionError, asyncio.TimeoutError) as exc:
-                await self._close_conn()
+                return await asyncio.shield(task)
+            except asyncio.CancelledError:
+                # 外层被取消：锁继续持有，等 shield 内的事务把响应读完（流保持一致）
+                try:
+                    await asyncio.shield(task)
+                except (OSError, ConnectionError, asyncio.TimeoutError, ValueError):
+                    pass
+                except asyncio.CancelledError:
+                    # 二次取消：放弃等待，关闭连接让孤儿 readline 退出
+                    await self._close_conn_if_current(task)
+                raise
+            except (OSError, ConnectionError, asyncio.TimeoutError, ValueError) as exc:
+                await self._close_conn_if_current(task)
                 raise ConnectionError(f"AUBO 通信失败: {exc}") from exc
 
-    async def _transact(self, cmd: str) -> str:
-        """实际收发：写一行，读一行（带超时）。"""
-        assert self._writer is not None and self._reader is not None
-        self._writer.write((cmd + "\n").encode("ascii"))
-        await self._writer.drain()
-        line = await asyncio.wait_for(self._reader.readline(), timeout=self._timeout)
+    async def _close_conn_if_current(self, task: asyncio.Task) -> None:
+        """仅当当前连接仍是 task 所用连接时才关闭（避免误关重连后的新连接）。"""
+        writer = getattr(task, "_conn_writer", None)
+        if writer is not None and self._writer is writer:
+            await self._close_conn()
+
+    async def _transact(self, cmd: str, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> str:
+        """实际收发：写一行，读一行（带超时）。连接对象局部捕获，不受 accept 换连影响。"""
+        # 记录本事务使用的 writer，供 _close_conn_if_current 做代次校验
+        asyncio.current_task()._conn_writer = writer  # type: ignore[attr-defined]
+        writer.write((cmd + "\n").encode("ascii"))
+        await writer.drain()
+        line = await asyncio.wait_for(reader.readline(), timeout=self._timeout)
         if not line:
             raise ConnectionError("AUBO 断开连接")
         return line.decode("ascii", errors="replace").rstrip("\r\n")

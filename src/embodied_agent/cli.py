@@ -156,6 +156,7 @@ def serve() -> None:
         await server.serve()
 
         agent_task.cancel()
+        await asyncio.gather(agent_task, return_exceptions=True)
 
     asyncio.run(main())
 

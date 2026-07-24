@@ -418,3 +418,21 @@ class TestOrchestrator:
         await orch._on_asr("启动场景识别")
         assert orch.state == AgentState.IDLE
         assert orch._current_task is None
+
+
+class TestFuzzyStopPriority:
+    """停止关键词优先（review #8）："停止装配"不能被"装配"截胡。"""
+
+    def test_stop_with_object(self):
+        from embodied_agent.agent.intent import fuzzy_match
+
+        assert fuzzy_match("停止装配") == "stop"
+        assert fuzzy_match("停止抓取") == "stop"
+        assert fuzzy_match("取消任务") == "stop"
+        assert fuzzy_match("别动了") == "stop"
+
+    def test_task_keywords_still_work(self):
+        from embodied_agent.agent.intent import fuzzy_match
+
+        assert fuzzy_match("开始装配") == "task2"
+        assert fuzzy_match("场景识别") == "task1"

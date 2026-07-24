@@ -25,6 +25,10 @@ class PlaybackControl(BaseModel):
     channels: int | None = Field(default=None)
     sample_width: int | None = Field(default=None)
     cancelled: bool | None = Field(default=None, description="playback_done: 播放是否被打断")
+    seq: int | None = Field(
+        default=None,
+        description="播放序号：playback_start 下发，playback_done 回显（防连续播报回执串话）",
+    )
 
 
 class AgentEvent(BaseModel):

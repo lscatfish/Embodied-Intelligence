@@ -84,7 +84,7 @@ async def test_reconnect_loop_retries_until_success(client):
 async def test_listen_marks_disconnected_on_close(client):
     """WebSocket 正常结束后 _connected 应置为 False。"""
     client._ws = FakeWS([])
-    await client._listen()
+    await client._listen(client._ws)
     assert client.is_connected is False
 
 
@@ -111,7 +111,7 @@ async def test_callback_dispatched_on_asr_event(client):
 
     dispatch = asyncio.create_task(client._dispatch_loop())
     client._ws = FakeWS(['{"event": "asr.final", "text": "开始任务一"}'])
-    await client._listen()
+    await client._listen(client._ws)
     # 等 dispatcher 消费完队列
     for _ in range(100):
         if received:

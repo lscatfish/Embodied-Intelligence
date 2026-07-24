@@ -48,7 +48,7 @@ class SpeechClient:
         self._reconnect_task: asyncio.Task | None = None
         self._reconnect_lock = asyncio.Lock()
         # 事件分发队列：_listen 只入队不执行回调，避免业务回调阻塞事件读取（死锁修复）
-        self._dispatch_queue: asyncio.Queue = asyncio.Queue()
+        self._dispatch_queue: asyncio.Queue = asyncio.Queue(maxsize=1000)
         self._dispatch_task: asyncio.Task | None = None
 
     # ─── 连接 ───
@@ -218,8 +218,9 @@ class SpeechClient:
         """尝试建立一次 WebSocket 连接。成功返回 True。"""
         ws_url = self._base_url.replace("http://", "ws://").replace("https://", "wss://") + "/v1/events"
         try:
-            self._ws = await websockets.connect(ws_url)
-            self._listen_task = asyncio.create_task(self._listen())
+            ws = await websockets.connect(ws_url)
+            self._ws = ws
+            self._listen_task = asyncio.create_task(self._listen(ws))
             self._set_connected(True)
             _log.info("语音服务 WebSocket 已连接: %s", ws_url)
             return True
@@ -255,11 +256,13 @@ class SpeechClient:
             except asyncio.TimeoutError:
                 pass
 
-    async def _listen(self) -> None:
-        """持续监听 WebSocket 事件。只入队分发，绝不在此执行回调（防死锁）。"""
-        assert self._ws is not None
+    async def _listen(self, ws) -> None:
+        """持续监听 WebSocket 事件。只入队分发，绝不在此执行回调（防死锁）。
+
+        ws 以参数持有本连接：快速重连后，旧 _listen 的清理不得误动新连接。
+        """
         try:
-            async for raw in self._ws:
+            async for raw in ws:
                 try:
                     data = json.loads(raw)
                 except json.JSONDecodeError:
@@ -267,15 +270,15 @@ class SpeechClient:
                     continue
                 event_type = data.get("event", "")
                 if event_type == "wakeup.detected":
-                    self._dispatch_queue.put_nowait(("wakeup", None))
+                    self._enqueue_event(("wakeup", None))
                 elif event_type == "asr.final":
                     text = data.get("text", "")
                     self._asr_text = text
                     self._asr_event.set()
-                    self._dispatch_queue.put_nowait(("asr", text))
+                    self._enqueue_event(("asr", text))
                 elif event_type == "tts.finished":
                     self._tts_event.set()
-                    self._dispatch_queue.put_nowait(("tts_finished", None))
+                    self._enqueue_event(("tts_finished", None))
                 elif event_type == "tts.cancelled":
                     self._tts_event.set()
         except websockets.ConnectionClosed:
@@ -283,8 +286,19 @@ class SpeechClient:
         except asyncio.CancelledError:
             pass
         finally:
-            self._set_connected(False)
-            await self._close_ws()
+            # 仅当当前连接仍是本连接时才清理（重连后 self._ws 已是新连接）
+            if self._ws is ws:
+                self._set_connected(False)
+                await self._close_ws()
+
+    def _enqueue_event(self, item) -> None:
+        """入队分发事件。队列有界：满时丢弃最旧（新事件优先，防回调慢导致无限堆积）。"""
+        if self._dispatch_queue.full():
+            try:
+                self._dispatch_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        self._dispatch_queue.put_nowait(item)
 
     async def _dispatch_loop(self) -> None:
         """顺序分发事件到业务回调。独立于 _listen 运行，回调耗时不影响事件读取。"""

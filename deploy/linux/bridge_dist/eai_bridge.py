@@ -130,8 +130,8 @@ class AplayPlayer:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            # Schedule cleanup after playback finishes.
-            Timer(0.5, self._cleanup_wav, args=[wav_path]).start()
+            # 捕获本段进程引用做清理（self._process 可能很快被下一段覆盖）
+            Timer(0.5, self._cleanup_wav, args=[wav_path, self._process]).start()
             return self._process
         except Exception:
             logger.exception("aplay playback failed")
@@ -140,10 +140,10 @@ class AplayPlayer:
         finally:
             self._buffer = None
 
-    def _cleanup_wav(self, wav_path: Path) -> None:
+    def _cleanup_wav(self, wav_path: Path, proc: subprocess.Popen) -> None:
         try:
-            if self._process is not None and self._process.poll() is None:
-                Timer(0.5, self._cleanup_wav, args=[wav_path]).start()
+            if proc.poll() is None:
+                Timer(0.5, self._cleanup_wav, args=[wav_path, proc]).start()
                 return
             wav_path.unlink(missing_ok=True)
         except Exception:
@@ -152,16 +152,26 @@ class AplayPlayer:
     def cancel(self) -> None:
         self._buffer = None
         if self._process is not None and self._process.poll() is None:
+            proc = self._process
             try:
-                self._process.terminate()
-                self._process.wait(timeout=1)
+                proc.terminate()
+                # 不阻塞等待（事件循环不能停）；0.5s 后若未退出由 Timer 强杀
+                Timer(0.5, self._force_kill, args=[proc]).start()
             except Exception:
                 try:
-                    self._process.kill()
+                    proc.kill()
                 except Exception:
                     pass
             finally:
                 self._process = None
+
+    @staticmethod
+    def _force_kill(proc: subprocess.Popen) -> None:
+        try:
+            if proc.poll() is None:
+                proc.kill()
+        except Exception:
+            pass
 
 
 class EaiAudioBridge:
@@ -206,6 +216,7 @@ class EaiAudioBridge:
             await ws.send(pcm_bytes)
 
     async def _recv_control(self, ws) -> None:
+        current_seq: int | None = None
         async for message in ws:
             if isinstance(message, bytes):
                 if self._playing:
@@ -218,6 +229,7 @@ class EaiAudioBridge:
                 continue
             if ctrl.type == "playback_start":
                 self._playing = True
+                current_seq = ctrl.seq
                 self.player.start(
                     sample_rate=ctrl.sample_rate or 16000,
                     channels=ctrl.channels or 1,
@@ -229,7 +241,7 @@ class EaiAudioBridge:
                 proc = self.player.finish()
                 logger.info("Playback ended")
                 if proc is not None:
-                    asyncio.create_task(self._notify_playback_done(ws, proc))
+                    asyncio.create_task(self._notify_playback_done(ws, proc, current_seq))
             elif ctrl.type == "cancel_playback":
                 self._playing = False
                 self.player.cancel()
@@ -237,13 +249,13 @@ class EaiAudioBridge:
             elif ctrl.type == "ping":
                 await ws.send(PlaybackControl(type="pong").model_dump_json())
 
-    async def _notify_playback_done(self, ws, proc: subprocess.Popen) -> None:
-        """监视 aplay 进程，退出后向 PC 回发 playback_done（含被打断的情况）。"""
+    async def _notify_playback_done(self, ws, proc: subprocess.Popen, seq: int | None) -> None:
+        """监视 aplay 进程，退出后向 PC 回发 playback_done（带 seq 回显，含被打断的情况）。"""
         while proc.poll() is None:
             await asyncio.sleep(0.1)
         try:
-            await ws.send(PlaybackControl(type="playback_done").model_dump_json())
-            logger.info("Playback done notified")
+            await ws.send(PlaybackControl(type="playback_done", seq=seq).model_dump_json(exclude_none=True))
+            logger.info(f"Playback done notified (seq={seq})")
         except Exception:  # noqa: BLE001 - 连接断开时丢弃回执
             pass
 

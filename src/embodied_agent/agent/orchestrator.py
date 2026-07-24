@@ -27,7 +27,8 @@ class AgentOrchestrator:
         self.task1_done = False
         self.task2_done = False
         self._current_task: asyncio.Task | None = None
-        self._event_lock = asyncio.Lock()  # 防唤醒/ASR 并发重入
+        self._event_lock = asyncio.Lock()  # 状态校验/迁移的短锁（不得跨大模型/播报持有）
+        self._intent_busy = False  # 意图判断进行中（防重入；不阻塞停止路径）
 
     # ─── 主循环 ───
 
@@ -50,36 +51,53 @@ class AgentOrchestrator:
             self._log("agent", "wakeup", "唤醒词检测到，等待语音指令")
 
     async def _on_asr(self, text: str) -> None:
-        async with self._event_lock:
-            self._log("agent", "asr_received", f"识别文本: {text}")
+        self._log("agent", "asr_received", f"识别文本: {text}")
 
-            # 任务执行中：只响应"停止"（fuzzy 快速匹配，不走大模型）
-            if self.state in (AgentState.EXECUTING_TASK1, AgentState.EXECUTING_TASK2):
-                if fuzzy_match(text) == "stop":
-                    await self._handle_stop_locked()
-                else:
-                    self._log("agent", "asr_ignored", "任务执行中，忽略非停止指令")
-                return
+        # 任务执行中：只响应"停止"（fuzzy 快速匹配，不走大模型）
+        if self.state in (AgentState.EXECUTING_TASK1, AgentState.EXECUTING_TASK2):
+            if fuzzy_match(text) == "stop":
+                await self.handle_stop()
+            else:
+                self._log("agent", "asr_ignored", "任务执行中，忽略非停止指令")
+            return
 
-            if self.state != AgentState.WAITING:
-                self._log("agent", "asr_ignored", f"当前状态 {self.state.value}，忽略识别结果（需先喊唤醒词）")
-                return
+        if self.state != AgentState.WAITING:
+            self._log("agent", "asr_ignored", f"当前状态 {self.state.value}，忽略识别结果（需先喊唤醒词）")
+            return
 
+        # 意图判断与播报不持锁（可能耗时数十秒），用 busy 标志防重入，停止路径始终可达
+        if self._intent_busy:
+            self._log("agent", "asr_ignored", "上一条指令仍在判断中，忽略")
+            return
+        self._intent_busy = True
+        try:
             intent = await judge_intent(text, self.ctx.ai)
             self._log("agent", "intent", f"意图判断: {intent}")
 
+            if intent == "stop":
+                await self.handle_stop()
+                return
+
+            if self.state != AgentState.WAITING:
+                # 判断期间被停止/状态变更，放弃启动
+                self._log("agent", "intent_aborted", f"状态已变为 {self.state.value}，放弃启动任务")
+                return
+
             if intent == "task1":
                 await self._speak_asset("start_task1.wav")
-                self._start_task(SceneRecognitionTask(self.ctx), AgentState.EXECUTING_TASK1)
+                if self.state == AgentState.WAITING:
+                    self._start_task(SceneRecognitionTask(self.ctx), AgentState.EXECUTING_TASK1)
             elif intent == "task2":
                 await self._speak_asset("start_task2.wav")
-                self._start_task(AssemblyTaskRunner(self.ctx), AgentState.EXECUTING_TASK2)
-            elif intent == "stop":
-                await self._handle_stop_locked()
+                if self.state == AgentState.WAITING:
+                    self._start_task(AssemblyTaskRunner(self.ctx), AgentState.EXECUTING_TASK2)
             else:
                 await self._speak_asset("not_clear.wav")
-                self.state = AgentState.IDLE
-                self._push_state()
+                if self.state == AgentState.WAITING:
+                    self.state = AgentState.IDLE
+                    self._push_state()
+        finally:
+            self._intent_busy = False
 
     async def handle_text_command(self, text: str) -> None:
         """文字指令入口（语音备用）。IDLE 状态也接受（先切 WAITING 再走同一流程）。"""

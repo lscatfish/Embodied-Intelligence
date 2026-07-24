@@ -402,3 +402,73 @@ class TestRobotClientClientMode:
         assert pose.x == pytest.approx(0.3)
         assert pose.y == pytest.approx(-0.2)
         assert pose.qw == pytest.approx(1.0)
+
+
+class TestCancelMidCommand:
+    """命令在飞时取消（review P0#1）：锁必须持有到事务结束，后续 STOP 不并发 readline。"""
+
+    @pytest.mark.asyncio
+    async def test_cancel_then_stop_no_protocol_corruption(self):
+        # 慢响应设备：命令 1s 后才回 OK
+        port = _free_port()
+        client = RobotClient(host="127.0.0.1", port=port, timeout=5.0)
+        await client.establish()
+
+        class SlowAubo(MockAuboDevice):
+            def _run(self):
+                import time as _time
+
+                try:
+                    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    sock.connect(("127.0.0.1", self._port))
+                except OSError:
+                    return
+                self._sock = sock
+                sock.settimeout(0.2)
+                buf = ""
+                while not self._stop.is_set():
+                    try:
+                        chunk = sock.recv(4096)
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    buf += chunk.decode("ascii", errors="replace")
+                    while "\n" in buf:
+                        line, buf = buf.split("\n", 1)
+                        cmd = line.rstrip("\r")
+                        if not cmd:
+                            continue
+                        self.received.append(cmd)
+                        _time.sleep(1.0)  # 慢 OK
+                        sock.sendall(b"OK\n")
+                sock.close()
+
+        device = SlowAubo(port)
+        device.start()
+        try:
+            for _ in range(200):
+                if client.is_connected:
+                    break
+                await asyncio.sleep(0.01)
+            assert client.is_connected
+
+            # 发一个慢命令并在 0.2s 后取消（命令在飞）
+            move_task = asyncio.create_task(client.move_joint(0.3, -0.2, 0.15, 1, 0, 0, 0))
+            await asyncio.sleep(0.2)
+            move_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await move_task
+            # shield：取消后锁持有到 OK 读完（1s 慢响应），连接保持
+            assert client.is_connected
+
+            # 紧接着 STOP 必须干净成功（无并发 readline / 无 RuntimeError）
+            assert await asyncio.wait_for(client.stop(), timeout=5.0)
+            assert "STOP" in device.received
+            # 再发一条命令仍正常（流未错位）
+            assert await asyncio.wait_for(client.go_home(), timeout=5.0)
+        finally:
+            device.stop()
+            await client.disconnect()

@@ -23,6 +23,7 @@ class GuiServer:
         self.speech_service = LocalSpeechServiceManager(config)
         self.sio = socketio.AsyncServer(async_mode="asgi", cors_allowed_origins="*")
         self._orchestrator = None
+        self._emit_tasks: set = set()
 
     def set_orchestrator(self, orchestrator) -> None:
         """注入 AgentOrchestrator（避免循环依赖）。"""
@@ -36,9 +37,17 @@ class GuiServer:
 
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(self.sio.emit(event, data))
         except RuntimeError:
-            pass
+            return
+        task = loop.create_task(self.sio.emit(event, data))
+        self._emit_tasks.add(task)
+        task.add_done_callback(self._on_emit_done)
+
+    def _on_emit_done(self, task) -> None:
+        """回收 emit 任务，吞掉发送失败（客户端断开属正常）。"""
+        self._emit_tasks.discard(task)
+        if not task.cancelled():
+            task.exception()
 
     def push_state(self, state: AgentState) -> None:
         self._emit("state.update", {"state": state.value})
