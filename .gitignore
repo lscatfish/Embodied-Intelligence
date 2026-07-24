@@ -275,3 +275,5 @@ Qwen3.5-dataset/
 .qoder-cn/
 .playwright-mcp/
 speech_models/
+src/embodied_agent/gui/frontend/.vite
+src/embodied_agent/gui/frontend/node_modules/**
