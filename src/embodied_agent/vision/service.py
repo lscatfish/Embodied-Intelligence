@@ -1,0 +1,143 @@
+"""视觉服务对象：检测 + 基坐标解算 + 同色消歧 + 放置复测。
+
+对上（任务对象）只暴露简单方法，内部组合 VmClient、CoordinateTransform、WorldState。
+所有消歧/占用比较都在机器人基坐标系进行（不同拍照位姿下相机坐标不可比）。
+"""
+
+from __future__ import annotations
+
+from embodied_agent.logging_utils import logged
+from embodied_agent.robot.pose import RobotPose
+from embodied_agent.transform.coordinate import CoordinateTransform
+from embodied_agent.vision.colors import to_zh
+from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
+from embodied_agent.vision.vm_client import VmClient
+
+# 消歧距离阈值（基坐标，米）：已放置方块 20mm 内的同色物体判定为"已放置的方块"
+DISAMBIGUATE_THRESHOLD_M = 0.02
+
+
+class WorldState:
+    """已放置状态（基坐标系）。占用检查与消歧的唯一事实来源。"""
+
+    def __init__(self) -> None:
+        self.placed: dict[str, str] = {}  # 方块色(中文) -> 托盘色(中文)
+        self.placed_positions: list[tuple[float, float]] = []  # 已放置方块的基坐标 (x, y)
+        self.mapped: dict[str, tuple[float, float]] = {}  # 建图缓存："B_红"/"T_黄" -> 平均基坐标
+
+    def mark_placed(self, block: BlockObject, tray: TrayObject, tray_base: tuple[float, float]) -> None:
+        """放置成功后记录。"""
+        self.placed[to_zh(block.color)] = to_zh(tray.color)
+        self.placed_positions.append(tray_base)
+
+    def is_occupied(self, tray_color: str) -> bool:
+        """目标托盘是否已被（自己）放置的方块占用。"""
+        return to_zh(tray_color) in self.placed.values()
+
+    def is_near_placed(self, base_xy: tuple[float, float], threshold: float = DISAMBIGUATE_THRESHOLD_M) -> bool:
+        """某基坐标是否靠近已放置方块（用于排除同色误检）。"""
+        return any(
+            (base_xy[0] - px) ** 2 + (base_xy[1] - py) ** 2 < threshold**2
+            for px, py in self.placed_positions
+        )
+
+    def set_mapped(self, key: str, base_xy: tuple[float, float]) -> None:
+        """写入建图平均位置。key: "B_红"（方块）或 "T_黄"（托盘）。"""
+        self.mapped[key] = base_xy
+
+    def mapped_xy(self, key: str) -> tuple[float, float] | None:
+        return self.mapped.get(key)
+
+    def reset(self) -> None:
+        """清空（新一局装配开始前调用）。"""
+        self.placed.clear()
+        self.placed_positions.clear()
+        self.mapped.clear()
+
+
+class VisionService:
+    """视觉服务。任务对象只调这里的方法，不关心 VM 协议与消歧细节。"""
+
+    def __init__(self, vm: VmClient, transform: CoordinateTransform, world: WorldState, logger=None):
+        self._vm = vm
+        self._transform = transform
+        self._world = world
+        self._logger = logger  # AgentLogger | None
+
+    @property
+    def is_connected(self) -> bool:
+        return self._vm.is_connected
+
+    # ─── 拍照 ───
+
+    @logged("vision")
+    async def capture_task_card(self) -> str:
+        """触发任务卡拍照，返回新图片路径。"""
+        return await self._vm.capture_task_card()
+
+    # ─── 检测（原始列表，物体已带 capture_pose） ───
+
+    @logged("vision")
+    async def detect_blocks(self, color: str, capture_pose: RobotPose) -> list[BlockObject]:
+        """检测源区指定颜色方块，返回对象列表（相机坐标 + 拍照位姿）。"""
+        result = await self._vm.detect_block(color)
+        return [self._with_pose(obj, capture_pose) for obj in result.objects]
+
+    @logged("vision")
+    async def detect_trays(self, color: str, capture_pose: RobotPose) -> list[TrayObject]:
+        """检测目标区指定颜色托盘，返回对象列表（相机坐标 + 拍照位姿）。"""
+        result = await self._vm.detect_tray(color)
+        return [self._with_pose(obj, capture_pose) for obj in result.objects]
+
+    # ─── 高阶：消歧 + 基坐标，一步到位 ───
+
+    @logged("vision")
+    async def find_block(self, color: str, capture_pose: RobotPose) -> BlockObject | None:
+        """找到源区目标方块（已排除已放置同色物体的误检）。找不到返回 None。"""
+        blocks = await self.detect_blocks(color, capture_pose)
+        return self._disambiguate(blocks, hint_key=f"B_{to_zh(color)}")
+
+    @logged("vision")
+    async def find_tray(self, color: str, capture_pose: RobotPose) -> TrayObject | None:
+        """找到真正的托盘色块（已排除已放置同色方块的误检）。找不到返回 None。"""
+        trays = await self.detect_trays(color, capture_pose)
+        return self._disambiguate(trays, hint_key=f"T_{to_zh(color)}")
+
+    @logged("vision")
+    async def confirm_placed(self, tray_color: str, capture_pose: RobotPose) -> bool:
+        """放置后复测：T_ 色块被遮挡/消失 = 放置成功；仍清晰可见 = 疑似未放上。"""
+        tray = await self.find_tray(tray_color, capture_pose)
+        return tray is None
+
+    # ─── 内部 ───
+
+    @staticmethod
+    def _with_pose(obj, capture_pose: RobotPose):
+        obj.capture_pose = capture_pose
+        return obj
+
+    def _disambiguate(self, objects: list, hint_key: str | None = None):
+        """同色消歧（基坐标系）：排除已放置位置附近的物体；
+        仍有多个候选且有建图提示时，取离建图位置最近的。"""
+        if not objects:
+            return None
+        candidates = [
+            obj for obj in objects if not self._world.is_near_placed(self._base_xy(obj))
+        ]
+        if not candidates:
+            return None
+        if len(candidates) > 1 and hint_key:
+            hint = self._world.mapped_xy(hint_key)
+            if hint:
+                candidates.sort(key=lambda o: (self._base_xy(o)[0] - hint[0]) ** 2
+                                + (self._base_xy(o)[1] - hint[1]) ** 2)
+        return candidates[0]
+
+    def _base_xy(self, obj: VisionObject) -> tuple[float, float]:
+        """物体当前帧的基坐标 (x, y)。"""
+        bx, by, _ = self._transform.camera_to_robot(obj.x, obj.y, obj.capture_pose)
+        return (bx, by)
+
+    def base_position(self, obj: VisionObject) -> tuple[float, float]:
+        """公开：物体基坐标（WorldState.mark_placed 用）。"""
+        return self._base_xy(obj)

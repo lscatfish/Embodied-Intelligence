@@ -1,0 +1,95 @@
+<template>
+  <div class="app">
+    <header class="header">
+      <div class="header-left">
+        <h1>{{ $t('app.title') }}</h1>
+        <span :class="['status-dot', connected ? 'online' : 'offline']"></span>
+        <span class="status-text">{{ connected ? $t('app.connected') : $t('app.disconnected') }}</span>
+      </div>
+      <nav class="nav">
+        <router-link to="/" class="nav-link" active-class="active">{{ $t('app.nav.home') }}</router-link>
+        <router-link to="/logs" class="nav-link" active-class="active">{{ $t('app.nav.logs') }}</router-link>
+        <button class="lang-btn" @click="toggleLocale">{{ currentLang === 'zh' ? '中文 / English' : 'English / 中文' }}</button>
+      </nav>
+    </header>
+    <main class="main">
+      <router-view />
+    </main>
+  </div>
+</template>
+
+<script>
+import socket from './socket.js'
+import { setLocale } from './i18n/index.js'
+
+export default {
+  name: 'App',
+  data() {
+    return {
+      connected: false,
+      currentLang: localStorage.getItem('locale') || 'zh',
+    }
+  },
+  mounted() {
+    socket.on('connect', () => { this.connected = true })
+    socket.on('disconnect', () => { this.connected = false })
+  },
+  beforeUnmount() {
+    socket.off('connect')
+    socket.off('disconnect')
+  },
+  methods: {
+    toggleLocale() {
+      const next = this.currentLang === 'zh' ? 'en' : 'zh'
+      this.currentLang = next
+      setLocale(next)
+    },
+  },
+}
+</script>
+
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: 'Segoe UI', system-ui, sans-serif; background: #f5f5f5; color: #333; }
+.app { max-width: 1200px; margin: 0 auto; padding: 16px; }
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-bottom: 2px solid #333;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.header-left { display: flex; align-items: center; gap: 10px; }
+.header h1 { font-size: 20px; margin: 0; }
+.status-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.status-dot.online { background: #22c55e; }
+.status-dot.offline { background: #ef4444; }
+.status-text { font-size: 13px; color: #666; }
+.nav { display: flex; align-items: center; gap: 12px; }
+.nav-link {
+  color: #333;
+  text-decoration: none;
+  font-size: 14px;
+  padding: 4px 10px;
+  border-radius: 4px;
+}
+.nav-link:hover { background: #e5e7eb; }
+.nav-link.active { background: #dbeafe; color: #1e40af; }
+.lang-btn {
+  padding: 4px 10px;
+  background: #fff;
+  border: 1px solid #d1d5db;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.lang-btn:hover { background: #f3f4f6; }
+.main { min-height: calc(100vh - 100px); }
+@media (max-width: 640px) {
+  .header { flex-direction: column; align-items: flex-start; }
+  .nav { width: 100%; justify-content: flex-start; }
+}
+</style>

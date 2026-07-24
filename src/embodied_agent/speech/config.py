@@ -8,11 +8,9 @@ from typing import Literal
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-
 REPO_ROOT = Path(__file__).resolve().parents[3]
-AUBO_DEV_ROOT = REPO_ROOT / "aubo_dev"
-AUBO_SPEECH_RESOURCES = AUBO_DEV_ROOT / "aubo_app" / "adapters" / "speech" / "resources"
-AUBO_MODELS = AUBO_DEV_ROOT / "MODELS"
+SPEECH_MODELS_ROOT = REPO_ROOT / "speech_models"
+SPEECH_RESOURCES = SPEECH_MODELS_ROOT / "speech_resources"
 
 
 class SpeechConfig(BaseSettings):
@@ -35,14 +33,15 @@ class SpeechConfig(BaseSettings):
     pc_host: str = Field(default="0.0.0.0", description="PC service bind host")
     pc_port: int = Field(default=9000, description="PC WebSocket port")
     pc_http_port: int = Field(default=8765, description="PC HTTP port")
+    log_ingest_port: int = Field(default=8081, description="PC log ingest port for bridge push (EAI_BOX logs)")
     bridge_target_host: str = Field(
         default="192.168.1.153",
         description="PC IP address that the EAI_BOX bridge connects to",
     )
 
-    # Models (default to aubo_dev official assets)
+    # Models (speech_models/ extracted from aubo_dev)
     keyword_model_path: Path = Field(
-        default=AUBO_SPEECH_RESOURCES / "wakeup_xiaoyitx.table",
+        default=SPEECH_RESOURCES / "wakeup_xiaoyitx.table",
         description="Azure keyword recognition model (.table)",
     )
     wakeup_engine: Literal["azure", "porcupine"] = Field(
@@ -50,7 +49,7 @@ class SpeechConfig(BaseSettings):
         description="Wake word engine type",
     )
     vad_model_path: Path = Field(
-        default=AUBO_SPEECH_RESOURCES / "silero_vad.onnx",
+        default=SPEECH_RESOURCES / "silero_vad.onnx",
         description="Silero VAD ONNX model",
     )
     vad_threshold: float = Field(default=0.5, ge=0.0, le=1.0)
@@ -58,7 +57,7 @@ class SpeechConfig(BaseSettings):
     vad_min_silence_ms: int = Field(default=800)
 
     asr_model_dir: Path = Field(
-        default=AUBO_MODELS / "asr",
+        default=SPEECH_MODELS_ROOT / "asr",
         description="Qwen3-ASR model directory",
     )
     asr_feature_dim: int = Field(default=128)
@@ -71,7 +70,7 @@ class SpeechConfig(BaseSettings):
     )
 
     tts_model_path: Path = Field(
-        default=AUBO_MODELS / "tts" / "zh" / "zh_CN-huayan-medium.onnx",
+        default=SPEECH_MODELS_ROOT / "tts" / "zh" / "zh_CN-huayan-medium.onnx",
         description="Piper TTS ONNX model",
     )
     tts_config_path: Path | None = Field(default=None)

@@ -1,0 +1,88 @@
+"""机器人点位管理。持久化到 data/waypoints.json。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from embodied_agent.robot.pose import RobotPose
+
+
+def _wp(
+    x: float = 0.0,
+    y: float = 0.0,
+    z: float = 0.0,
+    qw: float = 0.0,
+    qx: float = 0.0,
+    qy: float = 0.0,
+    qz: float = 0.0,
+    note: str = "",
+) -> dict:
+    """构造点位字典，避免每行重复写字段名。"""
+    return {"x": x, "y": y, "z": z, "qw": qw, "qx": qx, "qy": qy, "qz": qz, "note": note}
+
+
+DEFAULT_WAYPOINTS: dict[str, dict] = {
+    "home": _wp(y=-0.2, z=0.15, qw=1.0, note="原点/拍照位"),
+    "task_card_obs": _wp(note="任务卡观察位（待示教）"),
+    "source_area_obs": _wp(note="源区观察位（待示教）"),
+    "target_area_obs": _wp(note="目标区观察位（待示教）"),
+    "source_area_left": _wp(note="源区左斜采样位（待示教）"),
+    "source_area_right": _wp(note="源区右斜采样位（待示教）"),
+    "target_area_left": _wp(note="目标区左斜采样位（待示教）"),
+    "target_area_right": _wp(note="目标区右斜采样位（待示教）"),
+    "safe_position": _wp(note="安全避让位（待示教）"),
+    "spare_1": _wp(note="扩展位1"),
+    "spare_2": _wp(note="扩展位2"),
+    "spare_3": _wp(note="扩展位3"),
+    "spare_4": _wp(note="扩展位4"),
+}
+
+
+class WaypointManager:
+    """机器人点位管理。持久化到 JSON 文件。"""
+
+    def __init__(self, file_path: str = "data/waypoints.json"):
+        self._path = Path(file_path)
+        self._waypoints = self._load()
+
+    def _load(self) -> dict:
+        if self._path.exists():
+            return json.loads(self._path.read_text(encoding="utf-8"))
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._path.write_text(json.dumps(DEFAULT_WAYPOINTS, ensure_ascii=False, indent=2), encoding="utf-8")
+        return dict(DEFAULT_WAYPOINTS)
+
+    def save(self) -> None:
+        self._path.write_text(json.dumps(self._waypoints, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def get(self, name: str) -> RobotPose | None:
+        wp = self._waypoints.get(name)
+        if wp is None:
+            return None
+        return RobotPose(x=wp["x"], y=wp["y"], z=wp["z"], qw=wp["qw"], qx=wp["qx"], qy=wp["qy"], qz=wp["qz"])
+
+    def set(self, name: str, pose: RobotPose, note: str = "") -> None:
+        self._waypoints[name] = {
+            "x": pose.x,
+            "y": pose.y,
+            "z": pose.z,
+            "qw": pose.qw,
+            "qx": pose.qx,
+            "qy": pose.qy,
+            "qz": pose.qz,
+            "note": note or self._waypoints.get(name, {}).get("note", ""),
+        }
+        self.save()
+
+    def create(self, name: str, note: str = "") -> None:
+        if name not in self._waypoints:
+            self._waypoints[name] = {"x": 0, "y": 0, "z": 0, "qw": 0, "qx": 0, "qy": 0, "qz": 0, "note": note}
+            self.save()
+
+    def delete(self, name: str) -> None:
+        self._waypoints.pop(name, None)
+        self.save()
+
+    def list_all(self) -> dict:
+        return dict(self._waypoints)

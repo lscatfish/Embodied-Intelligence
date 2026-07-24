@@ -1,0 +1,73 @@
+"""真实大模型冒烟测试（LM Studio 在线才运行，否则自动跳过）。
+
+验证 AIClient 三个方法的真实调用链路：意图识别 / 场景识别（图片）/ 装配解析（图片）。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from openai import OpenAI
+
+from embodied_agent.ai.client import AIClient
+from embodied_agent.ai.models import AssemblyResult
+from embodied_agent.config import AppConfig
+
+_CONFIG = AppConfig()
+_SAMPLE_IMAGE = Path("data/images/20260723172556.jpeg")
+
+
+def _lm_studio_up() -> bool:
+    try:
+        client = OpenAI(base_url=_CONFIG.ai_base_url, api_key="not-needed", timeout=3.0)
+        return len(client.models.list().data) > 0
+    except Exception:
+        return False
+
+
+pytestmark = [
+    pytest.mark.skipif(not _lm_studio_up(), reason="LM Studio 不在线"),
+    pytest.mark.skipif(not _SAMPLE_IMAGE.exists(), reason="样例图片缺失"),
+]
+
+
+@pytest.fixture
+def ai() -> AIClient:
+    return AIClient(
+        base_url=_CONFIG.ai_base_url,
+        model=_CONFIG.ai_model,
+        max_tokens=_CONFIG.ai_max_tokens,
+        timeout_s=_CONFIG.ai_timeout_s,
+    )
+
+
+class TestAIClientLive:
+    @pytest.mark.asyncio
+    async def test_intent_task2(self, ai):
+        result = await ai.recognize_intent("启动装配任务")
+        assert result.intent == "task2"
+
+    @pytest.mark.asyncio
+    async def test_intent_task1(self, ai):
+        result = await ai.recognize_intent("帮我看看周围有什么东西")
+        assert result.intent == "task1"
+
+    @pytest.mark.asyncio
+    async def test_analyze_scene_multimodal(self, ai):
+        """场景识别：多模态调用必须被接受，描述 ≤40 字。"""
+        result = await ai.analyze_scene(str(_SAMPLE_IMAGE))
+        assert result.success
+        assert 0 < len(result.description) <= 40
+        assert result.raw  # 原始响应已记录（证据保存用）
+
+    @pytest.mark.asyncio
+    async def test_parse_assembly_error_path(self, ai):
+        """非任务卡图片：模型应走"无法识别"的结构化错误路径，不抛异常。"""
+        result = await ai.parse_assembly(str(_SAMPLE_IMAGE))
+        assert isinstance(result, AssemblyResult)
+        # 黑图不是任务卡：要么正确报"无法识别"，要么给出合法指令集
+        if not result.success:
+            assert result.error
+        else:
+            assert result.total == len(result.tasks)

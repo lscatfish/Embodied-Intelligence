@@ -1,0 +1,47 @@
+<template>
+  <div class="panel">
+    <h3>{{ $t('configPanel.title') }} <button class="save-btn" @click="save">{{ $t('configPanel.save') }}</button></h3>
+    <div v-for="(fields, group) in groups" :key="group" class="group">
+      <h4>{{ $t('configPanel.groups.' + group) }}</h4>
+      <div class="field" v-for="(val, key) in fields" :key="key">
+        <label>{{ key }}</label>
+        <input v-model="form[key]" :placeholder="String(val)" />
+      </div>
+    </div>
+  </div>
+</template>
+
+<script>
+export default {
+  name: 'ConfigPanel',
+  props: { groups: { type: Object, default: () => ({}) } },
+  emits: ['save'],
+  data() { return { form: {} } },
+  watch: {
+    groups: {
+      immediate: true,
+      handler(g) {
+        const f = {}
+        for (const fields of Object.values(g)) {
+          for (const [k, v] of Object.entries(fields)) f[k] = v
+        }
+        this.form = f
+      },
+    },
+  },
+  methods: {
+    save() { this.$emit('save', { ...this.form }) },
+  },
+}
+</script>
+
+<style scoped>
+.panel { background: #fff; border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+h3 { font-size: 14px; margin-bottom: 8px; display: flex; align-items: center; gap: 12px; }
+.save-btn { padding: 4px 12px; background: #22c55e; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
+.group { margin-bottom: 12px; }
+h4 { font-size: 13px; color: #666; margin-bottom: 6px; border-bottom: 1px solid #eee; padding-bottom: 4px; }
+.field { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.field label { width: 200px; font-size: 12px; color: #555; font-family: monospace; }
+.field input { flex: 1; padding: 3px 8px; border: 1px solid #d1d5db; border-radius: 3px; font-size: 13px; }
+</style>

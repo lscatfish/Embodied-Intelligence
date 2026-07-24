@@ -1,0 +1,327 @@
+"""Agent 端语音交互客户端。连接 PC 语音服务的 /v1/events 和 /v1/tts。
+
+支持断线自动重连（指数退避、无限重试）。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+
+import httpx
+import websockets
+
+from embodied_agent.logging_utils import logged
+
+_log = logging.getLogger(__name__)
+
+
+class SpeechClient:
+    """Agent 端的语音交互客户端。
+
+    连接 PC 语音服务（FastAPI）的 WebSocket 事件流和 HTTP TTS 接口。
+    断线后会自动重连，语音服务为可选模块。
+    """
+
+    def __init__(self, base_url: str = "http://127.0.0.1:8765", assets_dir: str = "./assets/speech",
+                 logger=None):
+        # 兼容裸主机写法："localhost:8765" → 自动补 http://
+        if "://" not in base_url:
+            base_url = "http://" + base_url
+        self._base_url = base_url.rstrip("/")
+        self._logger = logger  # AgentLogger | None
+        self._assets_dir = Path(assets_dir)
+        self._ws = None
+        self._listen_task: asyncio.Task | None = None
+        self._connected = False
+
+        self._wakeup_callbacks: list[Callable] = []
+        self._asr_callbacks: list[Callable[[str], None]] = []
+        self._tts_finished_callbacks: list[Callable] = []
+        self._connection_change_callbacks: list[Callable[[bool], None]] = []
+
+        self._asr_event = asyncio.Event()
+        self._asr_text: str | None = None
+        self._tts_event = asyncio.Event()
+
+        self._stop_event = asyncio.Event()
+        self._reconnect_task: asyncio.Task | None = None
+        self._reconnect_lock = asyncio.Lock()
+        # 事件分发队列：_listen 只入队不执行回调，避免业务回调阻塞事件读取（死锁修复）
+        self._dispatch_queue: asyncio.Queue = asyncio.Queue(maxsize=1000)
+        self._dispatch_task: asyncio.Task | None = None
+
+    # ─── 连接 ───
+
+    async def connect(self) -> bool:
+        """连接 /v1/events WebSocket。
+
+        立即尝试一次；无论成败都会启动后台重连任务，确保后续断线可恢复。
+        语音为可选服务：初始连不上不会抛异常，文字指令仍可用。
+        """
+        if self._connected:
+            return True
+
+        self._stop_event.clear()
+        ok = await self._connect_once()
+        # 启动后台重连循环（如果还没启动）
+        async with self._reconnect_lock:
+            if self._reconnect_task is None or self._reconnect_task.done():
+                self._reconnect_task = asyncio.create_task(self._reconnect_loop())
+        # 启动事件分发循环（如果还没启动）
+        if self._dispatch_task is None or self._dispatch_task.done():
+            self._dispatch_task = asyncio.create_task(self._dispatch_loop())
+        return ok
+
+    async def disconnect(self) -> None:
+        """断开连接并停止自动重连。"""
+        self._stop_event.set()
+        await self._close_ws()
+        if self._listen_task is not None:
+            self._listen_task.cancel()
+            try:
+                await self._listen_task
+            except asyncio.CancelledError:
+                pass
+            self._listen_task = None
+        async with self._reconnect_lock:
+            if self._reconnect_task is not None:
+                self._reconnect_task.cancel()
+                try:
+                    await self._reconnect_task
+                except asyncio.CancelledError:
+                    pass
+                self._reconnect_task = None
+        if self._dispatch_task is not None:
+            self._dispatch_task.cancel()
+            try:
+                await self._dispatch_task
+            except asyncio.CancelledError:
+                pass
+            self._dispatch_task = None
+        self._set_connected(False)
+
+    @property
+    def is_connected(self) -> bool:
+        return self._connected
+
+    # ─── 输出（让机器人说话） ───
+
+    @logged("speech")
+    async def speak(self, text: str) -> None:
+        """POST /v1/tts，让机器人播报文本。"""
+        self._tts_event.clear()
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                await client.post(
+                    f"{self._base_url}/v1/tts",
+                    json={
+                        "request_id": str(uuid.uuid4()),
+                        "text": text,
+                        "backend": "piper",
+                        "voice": "default",
+                        "interrupt_policy": "cancel_on_wakeup",
+                    },
+                )
+        except httpx.ConnectError as exc:
+            _log.warning("TTS 请求失败：语音服务未连接 (%s)", exc)
+            self._tts_event.set()
+
+    @logged("speech")
+    async def speak_file(self, wav_path: str) -> None:
+        """播放预合成的 WAV 文件（通过 TTS 接口发送文件路径标记）。
+
+        语音服务端识别 .wav 后缀时直接播放文件，不走合成。
+        """
+        self._tts_event.clear()
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                await client.post(
+                    f"{self._base_url}/v1/tts",
+                    json={
+                        "request_id": str(uuid.uuid4()),
+                        "text": f"__file__:{wav_path}",
+                        "backend": "piper",
+                        "voice": "default",
+                        "interrupt_policy": "cancel_on_wakeup",
+                    },
+                )
+        except httpx.ConnectError as exc:
+            _log.warning("播放文件失败：语音服务未连接 (%s)", exc)
+            self._tts_event.set()
+
+    @logged("speech")
+    async def cancel_speak(self) -> None:
+        """打断当前播报。"""
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                await client.post(
+                    f"{self._base_url}/v1/tts/cancel",
+                    json={"request_id": str(uuid.uuid4()), "cancel_source": "agent"},
+                )
+        except httpx.ConnectError as exc:
+            _log.warning("TTS cancel 失败：语音服务未连接 (%s)", exc)
+
+    # ─── 输入（监听事件） ───
+
+    def on_wakeup(self, callback: Callable) -> None:
+        """注册唤醒回调。"""
+        self._wakeup_callbacks.append(callback)
+
+    def on_asr_result(self, callback: Callable[[str], None]) -> None:
+        """注册 ASR 结果回调。"""
+        self._asr_callbacks.append(callback)
+
+    def on_tts_finished(self, callback: Callable) -> None:
+        """注册播报完成回调。"""
+        self._tts_finished_callbacks.append(callback)
+
+    def on_connection_change(self, callback: Callable[[bool], None]) -> None:
+        """注册连接状态变化回调（connected: bool）。"""
+        self._connection_change_callbacks.append(callback)
+
+    # ─── 等待 ───
+
+    async def wait_for_asr(self, timeout: float = 30.0) -> str | None:
+        """等待下一次 ASR 结果。超时返回 None。"""
+        self._asr_event.clear()
+        self._asr_text = None
+        try:
+            await asyncio.wait_for(self._asr_event.wait(), timeout=timeout)
+            return self._asr_text
+        except asyncio.TimeoutError:
+            return None
+
+    async def wait_for_tts_done(self, timeout: float = 30.0) -> bool:
+        """等待当前播报完成。"""
+        try:
+            await asyncio.wait_for(self._tts_event.wait(), timeout=timeout)
+            return True
+        except asyncio.TimeoutError:
+            return False
+
+    # ─── 内部 ───
+
+    def _set_connected(self, connected: bool) -> None:
+        if self._connected == connected:
+            return
+        self._connected = connected
+        for cb in self._connection_change_callbacks:
+            try:
+                result = cb(connected)
+                if asyncio.iscoroutine(result):
+                    asyncio.create_task(result)
+            except Exception:  # noqa: BLE001
+                _log.exception("connection_change callback failed")
+
+    async def _connect_once(self) -> bool:
+        """尝试建立一次 WebSocket 连接。成功返回 True。"""
+        ws_url = self._base_url.replace("http://", "ws://").replace("https://", "wss://") + "/v1/events"
+        try:
+            ws = await websockets.connect(ws_url)
+            self._ws = ws
+            self._listen_task = asyncio.create_task(self._listen(ws))
+            self._set_connected(True)
+            _log.info("语音服务 WebSocket 已连接: %s", ws_url)
+            return True
+        except (OSError, EOFError, asyncio.TimeoutError, websockets.exceptions.WebSocketException) as exc:
+            _log.debug("语音服务连接失败: %s", exc)
+            return False
+
+    async def _close_ws(self) -> None:
+        if self._ws is not None:
+            try:
+                await self._ws.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._ws = None
+
+    async def _reconnect_loop(self) -> None:
+        """断线后自动重连，指数退避，无限重试。"""
+        backoff = 1.0
+        while not self._stop_event.is_set():
+            if not self._connected:
+                if await self._connect_once():
+                    backoff = 1.0
+                else:
+                    try:
+                        await asyncio.wait_for(self._stop_event.wait(), timeout=backoff)
+                    except asyncio.TimeoutError:
+                        pass
+                    backoff = min(backoff * 2, 10.0)
+                    continue
+            # 已连接时等待停止事件，避免空转；断线时 _listen 会设置 _connected=False
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=1.0)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _listen(self, ws) -> None:
+        """持续监听 WebSocket 事件。只入队分发，绝不在此执行回调（防死锁）。
+
+        ws 以参数持有本连接：快速重连后，旧 _listen 的清理不得误动新连接。
+        """
+        try:
+            async for raw in ws:
+                try:
+                    data = json.loads(raw)
+                except json.JSONDecodeError:
+                    _log.warning("收到无法解析的语音事件: %r", raw)
+                    continue
+                event_type = data.get("event", "")
+                if event_type == "wakeup.detected":
+                    self._enqueue_event(("wakeup", None))
+                elif event_type == "asr.final":
+                    text = data.get("text", "")
+                    self._asr_text = text
+                    self._asr_event.set()
+                    self._enqueue_event(("asr", text))
+                elif event_type == "tts.finished":
+                    self._tts_event.set()
+                    self._enqueue_event(("tts_finished", None))
+                elif event_type == "tts.cancelled":
+                    self._tts_event.set()
+        except websockets.ConnectionClosed:
+            _log.info("语音服务 WebSocket 断开，将自动重连")
+        except asyncio.CancelledError:
+            pass
+        finally:
+            # 仅当当前连接仍是本连接时才清理（重连后 self._ws 已是新连接）
+            if self._ws is ws:
+                self._set_connected(False)
+                await self._close_ws()
+
+    def _enqueue_event(self, item) -> None:
+        """入队分发事件。队列有界：满时丢弃最旧（新事件优先，防回调慢导致无限堆积）。"""
+        if self._dispatch_queue.full():
+            try:
+                self._dispatch_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        self._dispatch_queue.put_nowait(item)
+
+    async def _dispatch_loop(self) -> None:
+        """顺序分发事件到业务回调。独立于 _listen 运行，回调耗时不影响事件读取。"""
+        while True:
+            kind, payload = await self._dispatch_queue.get()
+            try:
+                if kind == "wakeup":
+                    for cb in self._wakeup_callbacks:
+                        result = cb()
+                        if asyncio.iscoroutine(result):
+                            await result
+                elif kind == "asr":
+                    for cb in self._asr_callbacks:
+                        result = cb(payload)
+                        if asyncio.iscoroutine(result):
+                            await result
+                elif kind == "tts_finished":
+                    for cb in self._tts_finished_callbacks:
+                        result = cb()
+                        if asyncio.iscoroutine(result):
+                            await result
+            except Exception:  # noqa: BLE001 - 单个回调异常不中断分发
+                _log.exception("语音事件回调执行失败: %s", kind)

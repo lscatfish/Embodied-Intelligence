@@ -1,0 +1,280 @@
+"""日志查看器后端测试：归一化、历史读取、文件 tail、EAI_BOX ingest 解析。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+from embodied_agent.gui.log_ingest import LogIngestServer
+from embodied_agent.gui.log_reader import (
+    _infer_agent_level,
+    list_log_files,
+    normalize_entry,
+    normalize_line,
+    read_before,
+    read_tail,
+)
+from embodied_agent.gui.log_tail import FileLogTail
+
+# ─── 归一化 ───
+
+
+def test_normalize_agent_entry():
+    raw = {"time": "2026-07-24T10:00:00.000", "module": "robot", "action": "send", "data": "MOVEJ"}
+    e = normalize_entry(raw, "agent")
+    assert e["source"] == "agent"
+    assert e["module"] == "robot"
+    assert e["action"] == "send"
+    assert e["message"] == "[robot] send: MOVEJ"
+    assert e["level"] == "info"
+
+
+def test_infer_agent_level():
+    assert _infer_agent_level("task1_error") == "error"
+    assert _infer_agent_level("connect_fail") == "warning"
+    assert _infer_agent_level("text_ignored") == "warning"
+    assert _infer_agent_level("send") == "info"
+
+
+def test_normalize_speech_line_lowers_level():
+    line = json.dumps(
+        {"time": "2026-07-24T10:00:00.000", "level": "INFO", "message": "VAD speech start", "source": "speech"}
+    )
+    e = normalize_line(line, "speech")
+    assert e["source"] == "speech"
+    assert e["level"] == "info"  # 大写 -> 小写
+    assert e["message"] == "VAD speech start"
+
+
+def test_normalize_eai_box_entry():
+    raw = {"time": "2026-07-24T10:00:00.000", "level": "warning", "message": "chunk gap"}
+    e = normalize_entry(raw, "eai_box")
+    assert e["source"] == "eai_box"
+    assert e["level"] == "warning"
+    assert e["message"] == "chunk gap"
+
+
+def test_normalize_bad_line_falls_back_to_text():
+    e = normalize_line("not json at all\n", "eai_box")
+    assert e["source"] == "eai_box"
+    assert e["level"] == "info"
+    assert e["message"] == "not json at all"
+    assert e["time"] == ""
+
+
+# ─── 文件列出 / 读取 ───
+
+
+def _write(path, lines):
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _agent_line(i):
+    return json.dumps({"time": f"2026-07-24T10:00:{i:02d}.000", "module": "agent", "action": "send", "data": str(i)})
+
+
+def test_list_log_files_classifies_by_prefix(tmp_path):
+    _write(tmp_path / "20260724_100000.log", [_agent_line(0)])
+    _write(
+        tmp_path / "speech_20260724_100000.log",
+        [json.dumps({"time": "2026-07-24T10:00:00.000", "level": "info", "message": "m", "source": "speech"})],
+    )
+    _write(
+        tmp_path / "eai_box_20260724_100000.log",
+        [json.dumps({"time": "2026-07-24T10:00:00.000", "level": "info", "message": "m", "source": "eai_box"})],
+    )
+    files = list_log_files(str(tmp_path))
+    assert {f["source"] for f in files} == {"agent", "speech", "eai_box"}
+    agent_files = list_log_files(str(tmp_path), "agent")
+    assert all(f["source"] == "agent" for f in agent_files)
+    assert all(not f["name"].startswith(("speech_", "eai_box_")) for f in agent_files)
+
+
+def test_list_log_files_missing_dir(tmp_path):
+    assert list_log_files(str(tmp_path / "nope")) == []
+
+
+def test_read_tail_returns_last_n(tmp_path):
+    _write(tmp_path / "20260724_100000.log", [_agent_line(i) for i in range(20)])
+    entries = read_tail(str(tmp_path), "agent", n=5)
+    assert len(entries) == 5
+    assert "19" in entries[-1]["message"]
+
+
+def test_read_before_time_cursor(tmp_path):
+    name = "20260724_100000.log"
+    _write(tmp_path / name, [_agent_line(i) for i in range(10)])
+    # 早于 10:00:05 的最近 3 条 -> 02, 03, 04（升序）
+    entries = read_before(str(tmp_path), "agent", name, "2026-07-24T10:00:05.000", limit=3)
+    assert len(entries) == 3
+    assert "4" in entries[-1]["message"]
+    assert entries[0]["message"].endswith("2")
+
+
+def test_read_tail_path_traversal_blocked(tmp_path):
+    assert read_tail(str(tmp_path), "agent", file="../../etc/passwd", n=10) == []
+
+
+# ─── FileLogTail ───
+
+
+class _FakeGui:
+    def __init__(self):
+        self.pushed = []
+
+    def push_log(self, entry):
+        self.pushed.append(entry)
+
+
+def _speech_line(msg, t):
+    return json.dumps({"time": t, "level": "info", "message": msg, "source": "speech"})
+
+
+def _run_for(coro):
+    asyncio.run(coro)
+
+
+def test_file_log_tail_reads_increment(tmp_path):
+    gui = _FakeGui()
+    path = tmp_path / "speech_20260724_100000.log"
+    path.write_text(_speech_line("first", "2026-07-24T10:00:00.000") + "\n", encoding="utf-8")
+
+    async def go():
+        t = asyncio.create_task(FileLogTail(gui, tmp_path, "speech_", "speech", interval=0.05).run())
+        await asyncio.sleep(0.2)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(_speech_line("second", "2026-07-24T10:00:01.000") + "\n")
+        await asyncio.sleep(0.3)
+        t.cancel()
+        try:
+            await t
+        except asyncio.CancelledError:
+            pass
+
+    _run_for(go())
+    msgs = [e["message"] for e in gui.pushed]
+    assert "first" in msgs
+    assert "second" in msgs
+    assert all(e["source"] == "speech" for e in gui.pushed)
+
+
+def test_file_log_tail_handles_truncate(tmp_path):
+    gui = _FakeGui()
+    path = tmp_path / "speech_20260724_100000.log"
+    path.write_text(_speech_line("oldoldold", "2026-07-24T10:00:00.000") + "\n", encoding="utf-8")
+
+    async def go():
+        t = asyncio.create_task(FileLogTail(gui, tmp_path, "speech_", "speech", interval=0.05).run())
+        await asyncio.sleep(0.2)
+        # truncate 为更短内容 -> size 缩小 -> offset 重置
+        path.write_text(_speech_line("new", "2026-07-24T10:00:02.000") + "\n", encoding="utf-8")
+        await asyncio.sleep(0.3)
+        t.cancel()
+        try:
+            await t
+        except asyncio.CancelledError:
+            pass
+
+    _run_for(go())
+    assert "new" in [e["message"] for e in gui.pushed]
+
+
+def test_file_log_tail_switches_to_new_file(tmp_path):
+    gui = _FakeGui()
+    old = tmp_path / "speech_20260724_100000.log"
+    old.write_text(_speech_line("oldfile", "2026-07-24T10:00:00.000") + "\n", encoding="utf-8")
+
+    async def go():
+        t = asyncio.create_task(FileLogTail(gui, tmp_path, "speech_", "speech", interval=0.05).run())
+        await asyncio.sleep(0.2)
+        (tmp_path / "speech_20260724_110000.log").write_text(
+            _speech_line("newfile", "2026-07-24T11:00:00.000") + "\n", encoding="utf-8"
+        )
+        await asyncio.sleep(0.3)
+        t.cancel()
+        try:
+            await t
+        except asyncio.CancelledError:
+            pass
+
+    _run_for(go())
+    assert "newfile" in [e["message"] for e in gui.pushed]
+
+
+# ─── LogIngestServer 解析 / 落盘 ───
+
+
+def test_ingest_parse_eai_box_json():
+    srv = LogIngestServer(gui=None, port=0, log_dir=".")
+    entry = srv._parse(
+        json.dumps({"time": "2026-07-24T10:00:00.000", "level": "warning", "message": "gap", "source": "eai_box"})
+    )
+    assert entry["source"] == "eai_box"
+    assert entry["level"] == "warning"
+    assert entry["message"] == "gap"
+
+
+def test_ingest_parse_bad_falls_back():
+    srv = LogIngestServer(gui=None, port=0, log_dir=".")
+    entry = srv._parse("garbage")
+    assert entry["source"] == "eai_box"
+    assert entry["level"] == "info"
+    assert entry["message"] == "garbage"
+
+
+def test_ingest_parse_bytes():
+    srv = LogIngestServer(gui=None, port=0, log_dir=".")
+    entry = srv._parse(b'{"time":"2026-07-24T10:00:00.000","level":"info","message":"b","source":"eai_box"}')
+    assert entry["message"] == "b"
+
+
+def test_ingest_parse_and_persist(tmp_path):
+    gui = _FakeGui()
+    srv = LogIngestServer(gui=gui, port=0, log_dir=str(tmp_path))
+    entry = srv._parse(
+        json.dumps({"time": "2026-07-24T10:00:00.000", "level": "info", "message": "hello", "source": "eai_box"})
+    )
+    srv._persist(entry)
+    gui.push_log(entry)
+    assert len(gui.pushed) == 1
+    assert gui.pushed[0]["message"] == "hello"
+    assert srv._path is not None and srv._path.exists()
+    parsed = json.loads(srv._path.read_text(encoding="utf-8").strip())
+    assert parsed["source"] == "eai_box"
+    assert parsed["message"] == "hello"
+
+
+def test_ingest_ws_end_to_end(tmp_path):
+    """端到端：起 WS 服务 -> 客户端推送 -> push_log 被调用 + 落盘。"""
+    import socket
+
+    from websockets.asyncio.client import connect as ws_connect
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+
+    gui = _FakeGui()
+    srv = LogIngestServer(gui=gui, port=port, log_dir=str(tmp_path))
+
+    async def go():
+        t = asyncio.create_task(srv.start())
+        await asyncio.sleep(0.4)  # 等服务监听
+        async with ws_connect(f"ws://127.0.0.1:{port}/") as ws:
+            await ws.send(
+                json.dumps(
+                    {"time": "2026-07-24T10:00:00.000", "level": "info", "message": "via ws", "source": "eai_box"}
+                )
+            )
+            await asyncio.sleep(0.4)  # 等处理
+        t.cancel()
+        try:
+            await t
+        except asyncio.CancelledError:
+            pass
+
+    _run_for(go())
+    assert any(e["message"] == "via ws" for e in gui.pushed)
+    assert srv._path is not None and srv._path.exists()

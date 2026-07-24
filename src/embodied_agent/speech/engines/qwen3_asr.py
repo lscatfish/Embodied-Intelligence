@@ -5,11 +5,10 @@ from __future__ import annotations
 import ctypes
 import gc
 import os
-from pathlib import Path
 import wave
+from pathlib import Path
 
 import numpy as np
-
 
 # cuDNN 9 split libraries, leaf dependencies first.
 _CUDNN_LOAD_ORDER = (

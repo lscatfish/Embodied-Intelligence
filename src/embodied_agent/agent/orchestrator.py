@@ -1,0 +1,204 @@
+"""Agent 主控状态机。
+
+职责边界（刻意做薄）：
+- 状态机（IDLE/WAITING/EXECUTING/ERROR/ALL_DONE）
+- 事件分发：语音文字 → AI 意图 → 构造任务对象 → 后台启动
+- 停止：取消当前任务 + 机器人复位 + 回 IDLE
+
+任务流程本体在任务对象里（agent/tasks/），服务对象在 robot/vision/ai/speech 各自包内。
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+from embodied_agent.agent.context import AgentContext, TaskCancelledError
+from embodied_agent.agent.intent import fuzzy_match, judge_intent
+from embodied_agent.agent.state import AgentState
+from embodied_agent.agent.tasks import AssemblyTaskRunner, BaseTask, SceneRecognitionTask
+
+
+class AgentOrchestrator:
+    """Agent 主控。事件驱动，任务执行为可取消的 asyncio.Task。"""
+
+    def __init__(self, ctx: AgentContext):
+        self.ctx = ctx
+        self.state = AgentState.IDLE
+        self.task1_done = False
+        self.task2_done = False
+        self._current_task: asyncio.Task | None = None
+        self._event_lock = asyncio.Lock()  # 状态校验/迁移的短锁（不得跨大模型/播报持有）
+        self._intent_busy = False  # 意图判断进行中（防重入；不阻塞停止路径）
+
+    # ─── 主循环 ───
+
+    async def run(self) -> None:
+        """注册语音事件回调后常驻。事件驱动，无轮询逻辑。"""
+        self.ctx.speech.on_wakeup(self._on_wakeup)
+        self.ctx.speech.on_asr_result(self._on_asr)
+        self._push_state()
+        while True:
+            await asyncio.sleep(3600)
+
+    # ─── 事件处理 ───
+
+    async def _on_wakeup(self) -> None:
+        async with self._event_lock:
+            if self.state != AgentState.IDLE:
+                return
+            self.state = AgentState.WAITING
+            self._push_state()
+            self._log("agent", "wakeup", "唤醒词检测到，等待语音指令")
+
+    async def _on_asr(self, text: str) -> None:
+        self._log("agent", "asr_received", f"识别文本: {text}")
+
+        # 任务执行中：只响应"停止"（fuzzy 快速匹配，不走大模型）
+        if self.state in (AgentState.EXECUTING_TASK1, AgentState.EXECUTING_TASK2):
+            if fuzzy_match(text) == "stop":
+                await self.handle_stop()
+            else:
+                self._log("agent", "asr_ignored", "任务执行中，忽略非停止指令")
+            return
+
+        if self.state != AgentState.WAITING:
+            self._log("agent", "asr_ignored", f"当前状态 {self.state.value}，忽略识别结果（需先喊唤醒词）")
+            return
+
+        # 意图判断与播报不持锁（可能耗时数十秒），用 busy 标志防重入，停止路径始终可达
+        if self._intent_busy:
+            self._log("agent", "asr_ignored", "上一条指令仍在判断中，忽略")
+            return
+        self._intent_busy = True
+        try:
+            intent = await judge_intent(text, self.ctx.ai)
+            self._log("agent", "intent", f"意图判断: {intent}")
+
+            if intent == "stop":
+                await self.handle_stop()
+                return
+
+            if self.state != AgentState.WAITING:
+                # 判断期间被停止/状态变更，放弃启动
+                self._log("agent", "intent_aborted", f"状态已变为 {self.state.value}，放弃启动任务")
+                return
+
+            if intent == "task1":
+                await self._speak_asset("start_task1.wav")
+                if self.state == AgentState.WAITING:
+                    self._start_task(SceneRecognitionTask(self.ctx), AgentState.EXECUTING_TASK1)
+            elif intent == "task2":
+                await self._speak_asset("start_task2.wav")
+                if self.state == AgentState.WAITING:
+                    self._start_task(AssemblyTaskRunner(self.ctx), AgentState.EXECUTING_TASK2)
+            else:
+                await self._speak_asset("not_clear.wav")
+                if self.state == AgentState.WAITING:
+                    self.state = AgentState.IDLE
+                    self._push_state()
+        finally:
+            self._intent_busy = False
+
+    async def handle_text_command(self, text: str) -> None:
+        """文字指令入口（语音备用）。IDLE 状态也接受（先切 WAITING 再走同一流程）。"""
+        async with self._event_lock:
+            if self.state in (AgentState.EXECUTING_TASK1, AgentState.EXECUTING_TASK2):
+                if fuzzy_match(text) == "stop":
+                    await self._handle_stop_locked()
+                else:
+                    self._log("agent", "text_ignored", "任务执行中，忽略非停止文字指令")
+                return
+            if self.state == AgentState.IDLE:
+                self.state = AgentState.WAITING
+                self._push_state()
+            if self.state != AgentState.WAITING:
+                self._log("agent", "text_ignored", f"当前状态 {self.state.value}，忽略文字指令")
+                return
+        # 走与 ASR 相同的意图判断流程（此时状态已是 WAITING）
+        await self._on_asr(text)
+
+    async def handle_stop(self) -> None:
+        """外部停止入口（GUI 中止按钮）。"""
+        async with self._event_lock:
+            await self._handle_stop_locked()
+
+    # ─── 任务生命周期 ───
+
+    def _start_task(self, task: BaseTask, executing_state: AgentState) -> None:
+        """后台启动任务对象。"""
+        self.ctx.cancel_flag = False
+        self.state = executing_state
+        self._push_state()
+        self._log("agent", f"{task.name}_start", f"开始执行{task.name}")
+        self._current_task = asyncio.create_task(self._run_task(task))
+
+    async def _run_task(self, task: BaseTask) -> None:
+        """任务执行包装：成功标记完成；取消静默；异常复位。"""
+        try:
+            success = await task.start()
+        except TaskCancelledError:
+            self._log("agent", f"{task.name}_cancelled", "任务被停止")
+            return  # handle_stop 负责复位与状态
+        except Exception as exc:  # noqa: BLE001 - 未预期错误 → 复位回 IDLE
+            self._log("agent", f"{task.name}_error", str(exc))
+            await self._recover_to_idle()
+            return
+
+        if success:
+            if task.name == "task1":
+                self.task1_done = True
+            elif task.name == "task2":
+                self.task2_done = True
+            await self._finish_task()
+        else:
+            await self._recover_to_idle()
+
+    async def _handle_stop_locked(self) -> None:
+        """停止所有工作，机器人复位（需在 _event_lock 内调用）。"""
+        self._log("agent", "stop", "收到停止指令")
+        if self._current_task is not None and not self._current_task.done():
+            self.ctx.cancel_flag = True
+            self._current_task.cancel()
+            try:
+                await self._current_task
+            except asyncio.CancelledError:
+                pass
+        self._current_task = None
+        self.ctx.cancel_flag = False
+
+        await self.ctx.robot.reset()  # 未连接时自动跳过
+        await self._speak_asset("stopped.wav")
+        self.state = AgentState.IDLE
+        self._push_state()
+
+    async def _recover_to_idle(self) -> None:
+        """异常/失败后恢复到 IDLE。"""
+        self._current_task = None
+        self.ctx.cancel_flag = False
+        await self.ctx.robot.reset()
+        self.state = AgentState.IDLE
+        self._push_state()
+
+    async def _finish_task(self) -> None:
+        """单任务完成后的判断。"""
+        self._current_task = None
+        if self.task1_done and self.task2_done:
+            await self._speak_asset("all_done.wav")
+            self.state = AgentState.ALL_DONE
+        else:
+            self.state = AgentState.IDLE
+        self._push_state()
+
+    # ─── 辅助 ───
+
+    async def _speak_asset(self, filename: str) -> None:
+        """播报预合成语音并等待播完。语音离线时立即返回（不阻塞主流程）。"""
+        await self.ctx.speech.speak_file(self.ctx.asset(filename))
+        await self.ctx.speech.wait_for_tts_done()
+
+    def _push_state(self) -> None:
+        if self.ctx.gui:
+            self.ctx.gui.push_state(self.state)
+
+    def _log(self, module: str, action: str, data: str) -> None:
+        self.ctx.log(module, action, data)

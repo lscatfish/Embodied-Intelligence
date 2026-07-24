@@ -34,7 +34,7 @@
 # 远程有外部网络时
 uv run python deploy/linux/remote_deploy.py <user>@<eai-box-ip> deploy
 
-# 远程无外部网络时（pip 走本机代理，需先启动代理：uv run --with proxy.py proxy.py --hostname 0.0.0.0 --port 18080）
+# 远程无外部网络时（pip 走本机代理，需先启动代理：uv run --with proxy.py proxy --hostname 0.0.0.0 --port 18080）
 uv run python deploy/linux/remote_deploy.py <user>@<eai-box-ip> deploy --proxy 18080
 ```
 
@@ -78,12 +78,12 @@ uv sync --extra speech-pc --extra dev
 
 ### 第 2 步：模型文件（不提交 Git）
 
-确认以下 aubo_dev 官方资源存在：
+确认以下 `speech_models/` 模型文件存在：
 
-- `aubo_dev/aubo_app/adapters/speech/resources/wakeup_xiaoyitx.table` — Azure 唤醒词模型（临时方案）
-- `aubo_dev/aubo_app/adapters/speech/resources/silero_vad.onnx` — Silero VAD
-- `aubo_dev/MODELS/asr/` — Qwen3-ASR（`conv_frontend.onnx`、`encoder.int8.onnx`、`decoder.int8.onnx`、`tokenizer/`）
-- `aubo_dev/MODELS/tts/zh/zh_CN-huayan-medium.onnx` — Piper TTS
+- `speech_models/speech_resources/wakeup_xiaoyitx.table` — Azure 唤醒词模型（临时方案）
+- `speech_models/speech_resources/silero_vad.onnx` — Silero VAD
+- `speech_models/asr/` — Qwen3-ASR（`conv_frontend.onnx`、`encoder.int8.onnx`、`decoder.int8.onnx`、`tokenizer/`）
+- `speech_models/tts/zh/zh_CN-huayan-medium.onnx` — Piper TTS
 
 唤醒应答音频 `assets/speech/wakeup_reply.wav` 已预合成并随仓库分发，无需模型生成。
 
@@ -109,7 +109,7 @@ curl http://localhost:8765/health
 GPU 推理自检（可选）：
 
 ```powershell
-uv run python -c "from embodied_agent.speech.engines.qwen3_asr import Qwen3ASR; asr=Qwen3ASR('aubo_dev/MODELS/asr', provider='cuda'); print(asr.init_asr_engine()); print(asr.recognize('aubo_dev/src/learn/multi_brains/system_vioce/test_zh.wav'))"
+uv run python -c "from embodied_agent.speech.engines.qwen3_asr import Qwen3ASR; asr=Qwen3ASR('speech_models/asr', provider='cuda'); print(asr.init_asr_engine()); print(asr.recognize('hardware_refs/aubo_dev/src/learn/multi_brains/system_vioce/test_zh.wav'))"
 # 期望: True 然后 [True, '你好，我是巨身智能机器人。']
 ```
 
@@ -129,7 +129,7 @@ EAI_BOX 没有外部网络，pip 下载走本机 PC 的 HTTP 代理：
 
 ```powershell
 # 本机 PC 上启动代理（监听 18080）
-uv run --with proxy.py proxy.py --hostname 0.0.0.0 --port 18080
+uv run --with proxy.py proxy --hostname 0.0.0.0 --port 18080
 ```
 
 SSH 到 EAI_BOX 后执行：
@@ -151,8 +151,7 @@ sudo apt-get install python3.10-venv libportaudio2 alsa-utils
 
 ```bash
 cd ~/MyProj/bridge_dist
-cp .env.example .env
-# 编辑 .env：
+# .env 已由 PC 端 GUI 编辑并随部署传送到此；如需手动调试，直接编辑：
 #   AUBO_SPEECH_BRIDGE_TARGET_HOST=<PC 的 IP>   （PC IP 会变，按当前实际填）
 #   AUBO_SPEECH_PC_HTTP_PORT=8765
 ```
@@ -220,7 +219,7 @@ deploy/linux/stop.sh          # 停止
 
 `setup.sh` 支持的环境变量：`PYTHON`（默认 python3.10）、`MIRROR`（默认清华镜像）、`PROXY`、`OFFLINE_WHEELS`（离线 wheel 目录）。`pc`/`all` 角色会把依赖传递带入的 CPU 版 `onnxruntime` 替换为 `onnxruntime-gpu>=1.24,<1.25`。
 
-环境变量模板：`config/.env.example`，复制为项目根目录 `.env` 后按需修改。
+环境变量模板：项目根目录的 `.env`，语音相关变量（`AUBO_SPEECH_*`）见项目 `README.md`「语音服务」章节。
 
 ---
 

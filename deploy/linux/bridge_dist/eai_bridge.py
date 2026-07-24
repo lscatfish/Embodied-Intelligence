@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import queue
 import subprocess
 import tempfile
 import wave
 from collections.abc import AsyncIterator
+from datetime import datetime
 from pathlib import Path
 from threading import Timer
 
@@ -22,6 +25,55 @@ try:
     from websockets.asyncio.client import connect
 except Exception:  # pragma: no cover - compatibility fallback
     from websockets.legacy.client import connect  # type: ignore[assignment]
+
+
+class _WsLogPushSink:
+    """loguru sink：把日志行通过 WS 推到 PC 的日志 ingest 端口。
+
+    线程安全 queue + sender task；断线指数退避重连（cap 10s）；
+    队列满丢弃（不阻塞音频主循环）。
+    """
+
+    def __init__(self, host: str, port: int) -> None:
+        self._uri = f"ws://{host}:{port}/"
+        self._queue: queue.Queue = queue.Queue(maxsize=1000)
+
+    async def start(self) -> None:
+        asyncio.create_task(self._sender())
+
+    async def _sender(self) -> None:
+        backoff = 1.0
+        while True:
+            try:
+                async with connect(self._uri) as ws:
+                    backoff = 1.0
+                    while True:
+                        try:
+                            entry = self._queue.get_nowait()
+                        except queue.Empty:
+                            await asyncio.sleep(0.1)
+                            continue
+                        await ws.send(json.dumps(entry, ensure_ascii=False))
+            except Exception:  # noqa: BLE001 - 断线重连
+                pass
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, 10.0)
+
+    def __call__(self, message) -> None:
+        record = message.record
+        level = record["level"].name.lower()
+        if level == "critical":
+            level = "error"
+        entry = {
+            "time": datetime.now().isoformat(timespec="milliseconds"),
+            "level": level,
+            "message": str(record["message"]),
+            "source": "eai_box",
+        }
+        try:
+            self._queue.put_nowait(entry)
+        except queue.Full:
+            pass  # 队列满丢弃，不阻塞音频主循环
 
 
 class AplayPlayer:
@@ -59,10 +111,11 @@ class AplayPlayer:
             wf.setframerate(self._sample_rate)
             wf.writeframes(self._buffer)
 
-    def finish(self) -> None:
+    def finish(self) -> subprocess.Popen | None:
+        """结束一段音频，写 WAV 并启动 aplay 播放。返回播放进程（无内容时 None）。"""
         if self._buffer is None or len(self._buffer) == 0:
             self._buffer = None
-            return
+            return None
         fd, tmp_path = tempfile.mkstemp(suffix=".wav", prefix="eai_box_tts_")
         try:
             os.close(fd)
@@ -77,18 +130,20 @@ class AplayPlayer:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            # Schedule cleanup after playback finishes.
-            Timer(0.5, self._cleanup_wav, args=[wav_path]).start()
+            # 捕获本段进程引用做清理（self._process 可能很快被下一段覆盖）
+            Timer(0.5, self._cleanup_wav, args=[wav_path, self._process]).start()
+            return self._process
         except Exception:
             logger.exception("aplay playback failed")
             wav_path.unlink(missing_ok=True)
+            return None
         finally:
             self._buffer = None
 
-    def _cleanup_wav(self, wav_path: Path) -> None:
+    def _cleanup_wav(self, wav_path: Path, proc: subprocess.Popen) -> None:
         try:
-            if self._process is not None and self._process.poll() is None:
-                Timer(0.5, self._cleanup_wav, args=[wav_path]).start()
+            if proc.poll() is None:
+                Timer(0.5, self._cleanup_wav, args=[wav_path, proc]).start()
                 return
             wav_path.unlink(missing_ok=True)
         except Exception:
@@ -97,16 +152,26 @@ class AplayPlayer:
     def cancel(self) -> None:
         self._buffer = None
         if self._process is not None and self._process.poll() is None:
+            proc = self._process
             try:
-                self._process.terminate()
-                self._process.wait(timeout=1)
+                proc.terminate()
+                # 不阻塞等待（事件循环不能停）；0.5s 后若未退出由 Timer 强杀
+                Timer(0.5, self._force_kill, args=[proc]).start()
             except Exception:
                 try:
-                    self._process.kill()
+                    proc.kill()
                 except Exception:
                     pass
             finally:
                 self._process = None
+
+    @staticmethod
+    def _force_kill(proc: subprocess.Popen) -> None:
+        try:
+            if proc.poll() is None:
+                proc.kill()
+        except Exception:
+            pass
 
 
 class EaiAudioBridge:
@@ -130,6 +195,10 @@ class EaiAudioBridge:
     async def run(self) -> None:
         uri = f"ws://{self.config.bridge_target_host}:{self.config.pc_http_port}/v1/audio"
         logger.info(f"EAI_BOX bridge connecting to {uri}")
+        # 日志推送到 PC ingest 端口（供前端日志查看器）
+        log_sink = _WsLogPushSink(self.config.bridge_target_host, self.config.log_ingest_port)
+        await log_sink.start()
+        logger.add(log_sink, level="INFO")
         self.audio.start()
         try:
             async with connect(uri) as ws:
@@ -147,6 +216,7 @@ class EaiAudioBridge:
             await ws.send(pcm_bytes)
 
     async def _recv_control(self, ws) -> None:
+        current_seq: int | None = None
         async for message in ws:
             if isinstance(message, bytes):
                 if self._playing:
@@ -159,6 +229,7 @@ class EaiAudioBridge:
                 continue
             if ctrl.type == "playback_start":
                 self._playing = True
+                current_seq = ctrl.seq
                 self.player.start(
                     sample_rate=ctrl.sample_rate or 16000,
                     channels=ctrl.channels or 1,
@@ -167,14 +238,26 @@ class EaiAudioBridge:
                 logger.info("Playback started")
             elif ctrl.type == "playback_end":
                 self._playing = False
-                self.player.finish()
+                proc = self.player.finish()
                 logger.info("Playback ended")
+                if proc is not None:
+                    asyncio.create_task(self._notify_playback_done(ws, proc, current_seq))
             elif ctrl.type == "cancel_playback":
                 self._playing = False
                 self.player.cancel()
                 logger.info("Playback cancelled")
             elif ctrl.type == "ping":
                 await ws.send(PlaybackControl(type="pong").model_dump_json())
+
+    async def _notify_playback_done(self, ws, proc: subprocess.Popen, seq: int | None) -> None:
+        """监视 aplay 进程，退出后向 PC 回发 playback_done（带 seq 回显，含被打断的情况）。"""
+        while proc.poll() is None:
+            await asyncio.sleep(0.1)
+        try:
+            await ws.send(PlaybackControl(type="playback_done", seq=seq).model_dump_json(exclude_none=True))
+            logger.info(f"Playback done notified (seq={seq})")
+        except Exception:  # noqa: BLE001 - 连接断开时丢弃回执
+            pass
 
 
 def run_eai_bridge() -> None:

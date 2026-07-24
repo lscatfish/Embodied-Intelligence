@@ -1,0 +1,79 @@
+"""EAI_BOX 日志推送接收。专用端口 WS 服务。
+
+bridge（eai_bridge.py 的 _WsLogPushSink）通过 WS 把日志行推到本端口，
+归一化后追加写 data/logs/eai_box_{ts}.log 并推 GUI。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from datetime import datetime
+from pathlib import Path
+
+try:
+    from websockets.asyncio.server import serve
+except Exception:  # pragma: no cover - 兼容回退
+    from websockets.legacy.server import serve  # type: ignore[assignment]
+
+from embodied_agent.gui.log_reader import normalize_entry
+
+_log = logging.getLogger(__name__)
+
+
+class LogIngestServer:
+    """监听 log_ingest_port，接收 EAI_BOX bridge 推送的日志行。
+
+    收到 -> 归一化 -> 追加写 data/logs/eai_box_{ts}.log -> gui.push_log()。
+    """
+
+    def __init__(self, gui, port: int, log_dir: str) -> None:
+        self._gui = gui
+        self._port = port
+        self._log_dir = Path(log_dir)
+        self._log_dir.mkdir(parents=True, exist_ok=True)
+        self._file = None
+        self._path: Path | None = None
+
+    async def start(self) -> None:
+        """启动 WS 服务（阻塞，需在后台任务中调用）。端口占用时降级记日志，不崩主进程。"""
+        try:
+            async with serve(self._handler, "0.0.0.0", self._port):
+                await asyncio.Future()  # 永久运行
+        except Exception as exc:  # noqa: BLE001 - 采集降级
+            _log.error("LogIngestServer 启动失败（端口 %s）：%s", self._port, exc)
+
+    async def _handler(self, ws, *args) -> None:  # noqa: ANN001 - *args 兼容 legacy path 参数
+        async for message in ws:
+            entry = self._parse(message)
+            if entry is None:
+                continue
+            self._persist(entry)
+            self._gui.push_log(entry)
+
+    def _parse(self, message) -> dict | None:
+        """解析一条日志消息为统一格式。坏消息降级为纯文本。"""
+        if isinstance(message, bytes):
+            message = message.decode("utf-8", errors="replace")
+        try:
+            raw = json.loads(message)
+        except (json.JSONDecodeError, ValueError):
+            return {
+                "time": datetime.now().isoformat(timespec="milliseconds"),
+                "source": "eai_box",
+                "level": "info",
+                "message": message.rstrip(),
+                "module": "",
+                "action": "",
+            }
+        if not isinstance(raw, dict):
+            return None
+        return normalize_entry(raw, "eai_box")
+
+    def _persist(self, entry: dict) -> None:
+        if self._file is None:
+            self._path = self._log_dir / f"eai_box_{datetime.now():%Y%m%d_%H%M%S}.log"
+            self._file = open(self._path, "a", encoding="utf-8")
+        self._file.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        self._file.flush()

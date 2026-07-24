@@ -1,0 +1,176 @@
+"""日志历史读取 + 归一化。
+
+三个源的日志文件都落在 data/logs/：
+- Agent：{ts}.log（无前缀），JSONL {time, module, action, data}
+- PC 语音：speech_{ts}.log，JSONL {time, level, message, source:"speech"}
+- EAI_BOX：eai_box_{ts}.log，JSONL {time, level, message, source:"eai_box"}
+
+读取时统一归一化为 {time, source, level, message, module, action}。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections import deque
+from pathlib import Path
+
+# 源 -> 文件名前缀。Agent 无前缀（沿用 AgentLogger 现状，不改名）。
+SOURCE_PREFIXES: dict[str, str] = {"agent": "", "speech": "speech_", "eai_box": "eai_box_"}
+
+
+def _infer_agent_level(action: str) -> str:
+    """按 action 后缀推断日志级别。"""
+    if action.endswith("_error"):
+        return "error"
+    if action.endswith("_fail") or action.endswith("_ignored"):
+        return "warning"
+    return "info"
+
+
+def _normalize_dict(raw: dict, source: str) -> dict:
+    """把已解析的日志 dict 归一化为统一格式。"""
+    if source == "agent":
+        module = raw.get("module", "")
+        action = raw.get("action", "")
+        data = raw.get("data", "")
+        message = f"[{module}] {action}: {data}" if action else f"[{module}] {data}"
+        return {
+            "time": raw.get("time", ""),
+            "source": "agent",
+            # 显式 level 优先（新格式）；无则按 action 后缀推断（兼容老日志文件）
+            "level": raw.get("level") or _infer_agent_level(action),
+            "message": message,
+            "module": module,
+            "action": action,
+        }
+    # speech / eai_box：已是 {time, level, message, ...} 统一格式
+    level = str(raw.get("level", "info")).lower()
+    if level == "critical":
+        level = "error"
+    return {
+        "time": raw.get("time", ""),
+        "source": source,
+        "level": level,
+        "message": raw.get("message", str(raw)),
+        "module": "",
+        "action": "",
+    }
+
+
+def normalize_entry(raw: dict, source: str) -> dict:
+    """归一化内存中的日志 dict（供 server.push_log / ingest 调用）。"""
+    return _normalize_dict(raw, source)
+
+
+def normalize_line(line: str, source: str) -> dict:
+    """归一化文件中的一行（JSON 解析失败则降级为纯文本）。"""
+    try:
+        raw = json.loads(line)
+    except (json.JSONDecodeError, ValueError):
+        return {
+            "time": "",
+            "source": source,
+            "level": "info",
+            "message": line.rstrip("\n"),
+            "module": "",
+            "action": "",
+        }
+    if not isinstance(raw, dict):
+        return {
+            "time": "",
+            "source": source,
+            "level": "info",
+            "message": str(raw),
+            "module": "",
+            "action": "",
+        }
+    return _normalize_dict(raw, source)
+
+
+def _source_files(log_dir: Path, source: str) -> list[Path]:
+    """返回某源的全部日志文件，按 mtime 倒序（最新在前）。"""
+    if source == "agent":
+        # 无前缀：排除 speech_/eai_box_ 前缀的文件
+        files = [
+            p for p in log_dir.glob("*.log") if not (p.name.startswith("speech_") or p.name.startswith("eai_box_"))
+        ]
+    else:
+        prefix = SOURCE_PREFIXES[source]
+        files = list(log_dir.glob(f"{prefix}*.log"))
+    # mtime 分辨率粗时按文件名（时间戳）tie-break，最新在前
+    return sorted(files, key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
+
+
+def list_log_files(log_dir: str, source: str | None = None) -> list[dict]:
+    """扫描 data/logs，按前缀分类。返回 [{name, source, size, mtime}]，最新在前。"""
+    d = Path(log_dir)
+    if not d.exists():
+        return []
+    sources = [source] if source else ["agent", "speech", "eai_box"]
+    out: list[dict] = []
+    for src in sources:
+        for p in _source_files(d, src):
+            st = p.stat()
+            out.append({"name": p.name, "source": src, "size": st.st_size, "mtime": st.st_mtime})
+    return out
+
+
+def _resolve_file(log_dir: str, source: str, file: str | None) -> Path | None:
+    """解析要读的文件：指定 file 则校验路径安全；否则取该源最新文件。"""
+    d = Path(log_dir)
+    if file:
+        p = (d / file).resolve()
+        try:
+            p.relative_to(d.resolve())
+        except ValueError:
+            return None  # 路径越界，拒绝
+        return p
+    files = _source_files(d, source)
+    return files[0] if files else None
+
+
+def _tail_lines(path: Path, n: int) -> list[str]:
+    """从文件末尾反读取最后 n 行（不全量加载）。"""
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        if size == 0:
+            return []
+        block = 8192
+        pos = size
+        data = b""
+        while pos > 0 and data.count(b"\n") <= n:
+            read_size = min(block, pos)
+            pos -= read_size
+            f.seek(pos)
+            data = f.read(read_size) + data
+        lines = data.decode("utf-8", errors="replace").splitlines()
+        if pos > 0 and lines:
+            lines = lines[1:]  # 未从头读，首行可能不完整，丢弃
+        return lines[-n:]
+
+
+def read_tail(log_dir: str, source: str, file: str | None = None, n: int = 500) -> list[dict]:
+    """取某源最新/指定文件末尾 n 条归一化 entries。"""
+    path = _resolve_file(log_dir, source, file)
+    if path is None or not path.exists():
+        return []
+    return [normalize_line(ln, source) for ln in _tail_lines(path, n)]
+
+
+def read_before(log_dir: str, source: str, file: str, before_time: str, limit: int = 500) -> list[dict]:
+    """取早于 before_time 的最近 limit 条（往前翻页，时间游标）。
+
+    流式扫描文件，仅保留最近 limit 条匹配，控制内存。返回按时间升序。
+    """
+    path = _resolve_file(log_dir, source, file)
+    if path is None or not path.exists():
+        return []
+    matches: deque = deque(maxlen=limit)
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            entry = normalize_line(line, source)
+            if entry["time"] and entry["time"] < before_time:
+                matches.append(entry)
+    return list(matches)

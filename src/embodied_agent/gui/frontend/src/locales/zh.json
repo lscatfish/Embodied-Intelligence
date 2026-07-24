@@ -1,0 +1,156 @@
+{
+  "app": {
+    "title": "具身智能 Agent 控制台",
+    "title_en": "Embodied Agent Console",
+    "connected": "已连接",
+    "disconnected": "未连接",
+    "nav": {
+      "home": "首页",
+      "home_en": "Home",
+      "logs": "日志",
+      "logs_en": "Logs"
+    },
+    "language": "语言",
+    "language_en": "Language"
+  },
+  "status": {
+    "idle": "等待唤醒",
+    "waiting": "等待指令",
+    "task1": "执行任务一",
+    "task2": "执行任务二",
+    "error": "异常",
+    "all_done": "全部完成"
+  },
+  "taskProgress": {
+    "title": "任务进度"
+  },
+  "textCommand": {
+    "title": "文字指令（语音备用）",
+    "placeholder": "输入指令...",
+    "send": "发送"
+  },
+  "imagePreview": {
+    "title": "图片预览",
+    "empty": "暂无图片"
+  },
+  "waypointPanel": {
+    "title": "机器人点位管理",
+    "name": "名称",
+    "x": "X",
+    "y": "Y",
+    "z": "Z",
+    "note": "备注",
+    "action": "操作",
+    "goto": "前往",
+    "overwrite": "覆盖",
+    "newNamePlaceholder": "新点位名称",
+    "newNotePlaceholder": "备注",
+    "create": "新建",
+    "captureCurrent": "获取当前位置并保存",
+    "delete": "删除"
+  },
+  "configPanel": {
+    "title": "配置面板",
+    "save": "保存到本地",
+    "groups": {
+      "网络": "网络",
+      "坐标解算": "坐标解算",
+      "AI 大模型": "AI 大模型",
+      "运动参数": "运动参数",
+      "视觉参数": "视觉参数",
+      "语音参数": "语音参数",
+      "任务参数": "任务参数",
+      "日志": "日志",
+      "点位文件": "点位文件",
+      "视觉": "视觉",
+      "语音": "语音",
+      "任务": "任务"
+    }
+  },
+  "precheckPanel": {
+    "title": "预检",
+    "run": "重新检测",
+    "empty": "点击\"重新检测\"开始预检"
+  },
+  "speechServicePanel": {
+    "title": "PC 语音服务",
+    "url": "服务地址",
+    "start": "启动",
+    "stop": "停止",
+    "refresh": "刷新",
+    "ready": "已就绪",
+    "running": "运行中",
+    "stopped": "未运行"
+  },
+  "eaiBoxPanel": {
+    "title": "AI 盒子音频桥接（EAI_BOX）",
+    "ip": "IP",
+    "user": "用户名",
+    "password": "密码",
+    "test": "测试连接",
+    "deploy": "部署",
+    "deploying": "部署中…",
+    "start": "启动",
+    "stop": "停止",
+    "status": "状态",
+    "deployWait": "部署中（传输 bridge_dist + 装依赖 + systemd），可能需 1-2 分钟，请等待…",
+    "deployReqFailed": "部署请求失败: "
+  },
+  "eaiBoxEnvPanel": {
+    "title": "EAI_BOX 配置",
+    "save": "保存",
+    "saved": "保存成功",
+    "saveFailed": "保存失败: ",
+    "loadFailed": "加载失败: ",
+    "kinds": {
+      "wired": "有线",
+      "wireless": "无线",
+      "other": "其他",
+      "virtual": "虚拟/VPN"
+    },
+    "fields": {
+      "AUBO_SPEECH_BRIDGE_TARGET_HOST": "PC IP",
+      "AUBO_SPEECH_PC_HTTP_PORT": "PC HTTP 端口",
+      "AUBO_SPEECH_LOG_INGEST_PORT": "日志推送端口",
+      "AUBO_SPEECH_SAMPLE_RATE": "采样率",
+      "AUBO_SPEECH_CHANNELS": "声道数",
+      "AUBO_SPEECH_SAMPLE_WIDTH": "采样位宽",
+      "AUBO_SPEECH_BRIDGE_CHUNK_MS": "分块时长(ms)"
+    }
+  },
+  "logViewer": {
+    "title": "日志",
+    "searchPlaceholder": "搜索…",
+    "follow": "跟随",
+    "newEntries": "条新",
+    "loadingOlder": "加载更早…",
+    "sources": {
+      "agent": "Agent",
+      "speech": "PC语音",
+      "eai_box": "EAI_BOX"
+    },
+    "sourceLabels": {
+      "agent": "Agent",
+      "speech": "语音",
+      "eai_box": "盒子"
+    },
+    "debug": "调试"
+  },
+  "logsPage": {
+    "back": "返回首页"
+  },
+  "networkPanel": {
+    "title": "本机网络",
+    "iface": "接口",
+    "kind": "类型",
+    "netmask": "子网掩码",
+    "refresh": "刷新",
+    "empty": "未检测到可用网络接口",
+    "kinds": {
+      "wired": "有线(交换机)",
+      "wireless": "无线",
+      "other": "其他",
+      "virtual": "虚拟/VPN"
+    }
+  }
+}

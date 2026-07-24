@@ -1,0 +1,93 @@
+<template>
+  <div class="home">
+    <StatusBar :state="agentState" />
+    <TaskProgress :step="progress.step" :total="progress.total" :info="progress.info" />
+    <div class="row">
+      <TextCommand @send="onTextCommand" />
+      <ImagePreview :images="images" />
+    </div>
+    <WaypointPanel :waypoints="waypoints" @capture="onCapture" @goto="onGoto" @create="onCreateWp" @delete="onDeleteWp" />
+    <ConfigPanel :groups="configGroups" @save="onSaveConfig" />
+    <PrecheckPanel :items="precheckItems" @run="onPrecheck" />
+    <SpeechServicePanel />
+    <NetworkPanel />
+    <div class="row">
+      <EaiBoxPanel />
+      <EaiBoxEnvPanel />
+    </div>
+  </div>
+</template>
+
+<script>
+import socket from '../socket.js'
+import { api } from '../api.js'
+import StatusBar from '../components/StatusBar.vue'
+import TaskProgress from '../components/TaskProgress.vue'
+import TextCommand from '../components/TextCommand.vue'
+import ImagePreview from '../components/ImagePreview.vue'
+import WaypointPanel from '../components/WaypointPanel.vue'
+import NetworkPanel from '../components/NetworkPanel.vue'
+import ConfigPanel from '../components/ConfigPanel.vue'
+import PrecheckPanel from '../components/PrecheckPanel.vue'
+import SpeechServicePanel from '../components/SpeechServicePanel.vue'
+import EaiBoxPanel from '../components/EaiBoxPanel.vue'
+import EaiBoxEnvPanel from '../components/EaiBoxEnvPanel.vue'
+
+export default {
+  name: 'HomeView',
+  components: { NetworkPanel, StatusBar, TaskProgress, TextCommand, ImagePreview, WaypointPanel, ConfigPanel, PrecheckPanel, SpeechServicePanel, EaiBoxPanel, EaiBoxEnvPanel },
+  data() {
+    return {
+      connected: false,
+      agentState: 'idle',
+      progress: { step: 0, total: 0, info: '' },
+      images: [],
+      waypoints: {},
+      configGroups: {},
+      precheckItems: [],
+    }
+  },
+  mounted() {
+    socket.on('connect', () => { this.connected = true })
+    socket.on('disconnect', () => { this.connected = false })
+    socket.on('state.update', (d) => { this.agentState = d.state })
+    socket.on('robot.progress', (d) => { this.progress = d })
+    socket.on('image.new', () => { this.loadImages() })
+    socket.on('waypoint.update', () => { this.loadWaypoints() })
+    socket.on('precheck.result', (d) => { this.precheckItems = d.items })
+    this.loadConfig()
+    this.loadWaypoints()
+    this.loadImages()
+  },
+  beforeUnmount() {
+    socket.off('connect')
+    socket.off('disconnect')
+    socket.off('state.update')
+    socket.off('robot.progress')
+    socket.off('image.new')
+    socket.off('waypoint.update')
+    socket.off('precheck.result')
+  },
+  methods: {
+    async loadConfig() { this.configGroups = await api.getConfig() },
+    async loadWaypoints() { this.waypoints = await api.getWaypoints() },
+    async loadImages() { this.images = await api.getImages() },
+    async onTextCommand(text) { await api.textCommand(text) },
+    async onCapture(name, note) { await api.captureWaypoint(name, note); this.loadWaypoints() },
+    async onGoto(name) { await api.gotoWaypoint(name) },
+    async onCreateWp(name, note) { await api.createWaypoint(name, note); this.loadWaypoints() },
+    async onDeleteWp(name) { await api.deleteWaypoint(name); this.loadWaypoints() },
+    async onSaveConfig(data) { await api.updateConfig(data); this.loadConfig() },
+    async onPrecheck() { const r = await api.precheck(); this.precheckItems = r.items },
+  },
+}
+</script>
+
+<style scoped>
+.home { display: flex; flex-direction: column; gap: 16px; }
+.row { display: flex; gap: 16px; }
+.row > * { flex: 1; min-width: 0; }
+@media (max-width: 768px) {
+  .row { flex-direction: column; }
+}
+</style>
