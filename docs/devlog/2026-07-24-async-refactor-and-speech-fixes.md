@@ -115,3 +115,29 @@ info  [agent] task2_error: AUBO 未连接
 **验证**：新增取消-停止协议完整性测试（慢 OK 设备下 cancel→STOP→HOME 无并发 readline）+ fuzzy 停止优先级测试；全量 **141 passed**；ruff 通过；真实 EAI_BOX 重部署（seq 回执）连续两次播报 3.6s/2.6s 各自正确返回。
 
 **未处理（排期）**：VM idle 窗口改 END 行终止、httpx 长连接复用、日志批量 flush、`_wait_for_new_image` glob 优化、wait_for_asr 单等待者文档化。
+
+---
+
+## 同日续三：真实大模型验证 + fake-ip 根因 + 网络面板 + localhost 兼容
+
+**背景**：此前 .env 的 `AI_BASE_URL=http://198.18.0.1:1234/v1` 全部请求 502，一度误以为 LM Studio 故障。
+
+**根因**：`198.18.0.0/15` 是 Meta VPN（Clash 系）fake-ip 保留段，本机访问被 VPN 客户端劫持返回 502。LM Studio 实际绑定 0.0.0.0，`127.0.0.1`/`localhost` 直连正常。**.env 已改 `http://127.0.0.1:1234/v1`**（.env 不入 git，现场需同步此修正）。
+
+**真实大模型验证**（OpenAI 库直连 localhost）：
+- 图像输入确认支持：带图调用 7s 返回，`finish=stop`（任务一/二多模态前置条件成立）
+- `recognize_intent("启动装配任务")` → task2（5.7s）
+- `analyze_scene`（黑图）→ "画面全黑无物"（4.3s）
+- `parse_assembly`（非任务卡）→ 正确走"无法识别"结构化错误路径（3.1s）
+- 新增 `tests/test_ai_live.py` 冒烟测试 4 个（LM Studio 离线自动 skip），实测 4/4 通过
+
+**localhost 地址兼容**：AIClient/SpeechClient 兼容裸主机写法（`localhost:1234` → 自动补 `http://`）；WS 地址推导正常。新增解析测试 4 个。
+
+**本机网络面板**（NetworkPanel）：
+- `host_info.get_host_ips()` 返回子网掩码
+- 首页新增面板：接口类型徽章（有线(交换机)/无线/虚拟VPN）+ IP + 掩码 + 刷新，中英双语
+- 实测：以太网 192.168.0.100/24（wired 优先）、WLAN 192.168.0.199/24、Meta 198.18.0.1（virtual 淡化）
+
+**文档同步**：启动指南、design/01-config、design/06-ai 的 AI_BASE_URL 全部改 127.0.0.1 并加 fake-ip 说明。
+
+**验证**：全量 145 passed（不含 live 4 个）；ruff 通过；npm build 通过。
