@@ -57,7 +57,66 @@ def test_port_open_closed_port():
     assert _port_open(1) is False  # 端口 1 几乎必然未开
 
 
+def test_pc_proxy_command_uses_correct_entrypoint(monkeypatch):
+    """自动启动 PC 代理时必须使用 proxy.py 包的正确入口命令 `proxy`，而非 `proxy.py`。"""
+    from embodied_agent.gui.eai_deploy import PC_PROXY_PORT, _ensure_pc_proxy
+
+    class FakeProc:
+        def __init__(self, cmd):
+            self.cmd = cmd
+            self.returncode = None
+
+        def poll(self):
+            return None
+
+        def communicate(self, timeout=None):
+            return b"", b""
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            pass
+
+    calls = []
+
+    def fake_port_open(port, host="127.0.0.1"):
+        calls.append((port, host))
+        # 第一次检查端口未占用，第二次（启动后）已占用
+        return len(calls) > 1
+
+    monkeypatch.setattr("embodied_agent.gui.eai_deploy._port_open", fake_port_open)
+    monkeypatch.setattr("embodied_agent.gui.eai_deploy._find_uv", lambda: "uv")
+    monkeypatch.setattr("time.sleep", lambda _x: None)
+
+    captured = {}
+
+    def fake_popen(cmd, **_kwargs):
+        captured["cmd"] = cmd
+        return FakeProc(cmd)
+
+    monkeypatch.setattr("subprocess.Popen", fake_popen)
+
+    proc, ok, msg = _ensure_pc_proxy(PC_PROXY_PORT)
+    assert ok is True
+    assert captured["cmd"] == [
+        "uv", "run", "--with", "proxy.py", "proxy",
+        "--hostname", "0.0.0.0", "--port", str(PC_PROXY_PORT),
+    ]
+    assert captured["cmd"].count("proxy.py") == 1  # 只作为包名，不作为可执行文件名
+    assert proc is not None
+
+
 def test_pc_proxy_port_constant():
     from embodied_agent.gui.eai_deploy import PC_PROXY_PORT
 
     assert PC_PROXY_PORT == 18080
+
+
+class _FakeClient:
+    """占位，避免后续如需 import 时不为空。"""
+
+    pass
+
+
+# remote_deploy.py 相关测试已迁移到 integration 目录，本文件保持单元测试。

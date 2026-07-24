@@ -78,7 +78,7 @@ def _find_uv() -> str | None:
 def _ensure_pc_proxy(port: int = PC_PROXY_PORT) -> tuple[subprocess.Popen | None, bool, str]:
     """确保 PC 代理（proxy.py）在 :port 运行。
 
-    已运行 -> (None, True, msg)；未运行则自动拉起 `uv run --with proxy.py proxy.py`。
+    已运行 -> (None, True, msg)；未运行则自动拉起 `uv run --with proxy.py proxy`。
     返回 (proc, ok, diagnostic)：proc 非空表示由本次启动（需调用方停止），ok 表示端口可用，
     diagnostic 携带详细原因（用于前端展示）。
     """
@@ -91,10 +91,10 @@ def _ensure_pc_proxy(port: int = PC_PROXY_PORT) -> tuple[subprocess.Popen | None
             None,
             False,
             "找不到 uv。请确保 uv 已安装并加入 PATH；或手动运行："
-            "uv run --with proxy.py proxy.py --hostname 0.0.0.0 --port 18080",
+            "uv run --with proxy.py proxy --hostname 0.0.0.0 --port 18080",
         )
 
-    cmd = [uv, "run", "--with", "proxy.py", "proxy.py", "--hostname", "0.0.0.0", "--port", str(port)]
+    cmd = [uv, "run", "--with", "proxy.py", "proxy", "--hostname", "0.0.0.0", "--port", str(port)]
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except Exception as exc:  # noqa: BLE001

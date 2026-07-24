@@ -34,7 +34,7 @@
 # 远程有外部网络时
 uv run python deploy/linux/remote_deploy.py <user>@<eai-box-ip> deploy
 
-# 远程无外部网络时（pip 走本机代理，需先启动代理：uv run --with proxy.py proxy.py --hostname 0.0.0.0 --port 18080）
+# 远程无外部网络时（pip 走本机代理，需先启动代理：uv run --with proxy.py proxy --hostname 0.0.0.0 --port 18080）
 uv run python deploy/linux/remote_deploy.py <user>@<eai-box-ip> deploy --proxy 18080
 ```
 
@@ -129,7 +129,7 @@ EAI_BOX 没有外部网络，pip 下载走本机 PC 的 HTTP 代理：
 
 ```powershell
 # 本机 PC 上启动代理（监听 18080）
-uv run --with proxy.py proxy.py --hostname 0.0.0.0 --port 18080
+uv run --with proxy.py proxy --hostname 0.0.0.0 --port 18080
 ```
 
 SSH 到 EAI_BOX 后执行：
