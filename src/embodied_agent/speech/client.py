@@ -1,9 +1,12 @@
-"""Agent 端语音交互客户端。连接 PC 语音服务的 /v1/events 和 /v1/tts。"""
+"""Agent 端语音交互客户端。连接 PC 语音服务的 /v1/events 和 /v1/tts。
+
+支持断线自动重连（指数退避、无限重试）。"""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -11,12 +14,14 @@ from pathlib import Path
 import httpx
 import websockets
 
+_log = logging.getLogger(__name__)
+
 
 class SpeechClient:
     """Agent 端的语音交互客户端。
 
     连接 PC 语音服务（FastAPI）的 WebSocket 事件流和 HTTP TTS 接口。
-    语音服务本身已实现，此类只是 Agent 的调用入口。
+    断线后会自动重连，语音服务为可选模块。
     """
 
     def __init__(self, base_url: str = "http://127.0.0.1:8765", assets_dir: str = "./assets/speech"):
@@ -29,38 +34,55 @@ class SpeechClient:
         self._wakeup_callbacks: list[Callable] = []
         self._asr_callbacks: list[Callable[[str], None]] = []
         self._tts_finished_callbacks: list[Callable] = []
+        self._connection_change_callbacks: list[Callable[[bool], None]] = []
 
         self._asr_event = asyncio.Event()
         self._asr_text: str | None = None
         self._tts_event = asyncio.Event()
 
+        self._stop_event = asyncio.Event()
+        self._reconnect_task: asyncio.Task | None = None
+        self._reconnect_lock = asyncio.Lock()
+
     # ─── 连接 ───
 
     async def connect(self) -> bool:
-        """连接 /v1/events WebSocket，开始监听事件。
+        """连接 /v1/events WebSocket。
 
-        语音为可选服务：连接失败（服务未启动、握手被关等）返回 False，
-        不抛异常，避免拖垮整个 Agent。文字指令仍可在无语音时使用。
+        立即尝试一次；无论成败都会启动后台重连任务，确保后续断线可恢复。
+        语音为可选服务：初始连不上不会抛异常，文字指令仍可用。
         """
-        ws_url = self._base_url.replace("http://", "ws://").replace("https://", "wss://") + "/v1/events"
-        try:
-            self._ws = await websockets.connect(ws_url)
-            self._connected = True
-            self._listen_task = asyncio.create_task(self._listen())
+        if self._connected:
             return True
-        except (OSError, EOFError, asyncio.TimeoutError, websockets.exceptions.WebSocketException):
-            self._connected = False
-            return False
+
+        self._stop_event.clear()
+        ok = await self._connect_once()
+        # 启动后台重连循环（如果还没启动）
+        async with self._reconnect_lock:
+            if self._reconnect_task is None or self._reconnect_task.done():
+                self._reconnect_task = asyncio.create_task(self._reconnect_loop())
+        return ok
 
     async def disconnect(self) -> None:
-        """断开连接。"""
-        self._connected = False
-        if self._listen_task:
+        """断开连接并停止自动重连。"""
+        self._stop_event.set()
+        await self._close_ws()
+        if self._listen_task is not None:
             self._listen_task.cancel()
+            try:
+                await self._listen_task
+            except asyncio.CancelledError:
+                pass
             self._listen_task = None
-        if self._ws:
-            await self._ws.close()
-            self._ws = None
+        async with self._reconnect_lock:
+            if self._reconnect_task is not None:
+                self._reconnect_task.cancel()
+                try:
+                    await self._reconnect_task
+                except asyncio.CancelledError:
+                    pass
+                self._reconnect_task = None
+        self._set_connected(False)
 
     @property
     def is_connected(self) -> bool:
@@ -71,17 +93,21 @@ class SpeechClient:
     async def speak(self, text: str) -> None:
         """POST /v1/tts，让机器人播报文本。"""
         self._tts_event.clear()
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            await client.post(
-                f"{self._base_url}/v1/tts",
-                json={
-                    "request_id": str(uuid.uuid4()),
-                    "text": text,
-                    "backend": "piper",
-                    "voice": "default",
-                    "interrupt_policy": "cancel_on_wakeup",
-                },
-            )
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                await client.post(
+                    f"{self._base_url}/v1/tts",
+                    json={
+                        "request_id": str(uuid.uuid4()),
+                        "text": text,
+                        "backend": "piper",
+                        "voice": "default",
+                        "interrupt_policy": "cancel_on_wakeup",
+                    },
+                )
+        except httpx.ConnectError as exc:
+            _log.warning("TTS 请求失败：语音服务未连接 (%s)", exc)
+            self._tts_event.set()
 
     async def speak_file(self, wav_path: str) -> None:
         """播放预合成的 WAV 文件（通过 TTS 接口发送文件路径标记）。
@@ -89,25 +115,32 @@ class SpeechClient:
         语音服务端识别 .wav 后缀时直接播放文件，不走合成。
         """
         self._tts_event.clear()
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            await client.post(
-                f"{self._base_url}/v1/tts",
-                json={
-                    "request_id": str(uuid.uuid4()),
-                    "text": f"__file__:{wav_path}",
-                    "backend": "piper",
-                    "voice": "default",
-                    "interrupt_policy": "cancel_on_wakeup",
-                },
-            )
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                await client.post(
+                    f"{self._base_url}/v1/tts",
+                    json={
+                        "request_id": str(uuid.uuid4()),
+                        "text": f"__file__:{wav_path}",
+                        "backend": "piper",
+                        "voice": "default",
+                        "interrupt_policy": "cancel_on_wakeup",
+                    },
+                )
+        except httpx.ConnectError as exc:
+            _log.warning("播放文件失败：语音服务未连接 (%s)", exc)
+            self._tts_event.set()
 
     async def cancel_speak(self) -> None:
         """打断当前播报。"""
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            await client.post(
-                f"{self._base_url}/v1/tts/cancel",
-                json={"request_id": str(uuid.uuid4()), "cancel_source": "agent"},
-            )
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                await client.post(
+                    f"{self._base_url}/v1/tts/cancel",
+                    json={"request_id": str(uuid.uuid4()), "cancel_source": "agent"},
+                )
+        except httpx.ConnectError as exc:
+            _log.warning("TTS cancel 失败：语音服务未连接 (%s)", exc)
 
     # ─── 输入（监听事件） ───
 
@@ -122,6 +155,10 @@ class SpeechClient:
     def on_tts_finished(self, callback: Callable) -> None:
         """注册播报完成回调。"""
         self._tts_finished_callbacks.append(callback)
+
+    def on_connection_change(self, callback: Callable[[bool], None]) -> None:
+        """注册连接状态变化回调（connected: bool）。"""
+        self._connection_change_callbacks.append(callback)
 
     # ─── 等待 ───
 
@@ -145,12 +182,69 @@ class SpeechClient:
 
     # ─── 内部 ───
 
+    def _set_connected(self, connected: bool) -> None:
+        if self._connected == connected:
+            return
+        self._connected = connected
+        for cb in self._connection_change_callbacks:
+            try:
+                result = cb(connected)
+                if asyncio.iscoroutine(result):
+                    asyncio.create_task(result)
+            except Exception:  # noqa: BLE001
+                _log.exception("connection_change callback failed")
+
+    async def _connect_once(self) -> bool:
+        """尝试建立一次 WebSocket 连接。成功返回 True。"""
+        ws_url = self._base_url.replace("http://", "ws://").replace("https://", "wss://") + "/v1/events"
+        try:
+            self._ws = await websockets.connect(ws_url)
+            self._listen_task = asyncio.create_task(self._listen())
+            self._set_connected(True)
+            _log.info("语音服务 WebSocket 已连接: %s", ws_url)
+            return True
+        except (OSError, EOFError, asyncio.TimeoutError, websockets.exceptions.WebSocketException) as exc:
+            _log.debug("语音服务连接失败: %s", exc)
+            return False
+
+    async def _close_ws(self) -> None:
+        if self._ws is not None:
+            try:
+                await self._ws.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._ws = None
+
+    async def _reconnect_loop(self) -> None:
+        """断线后自动重连，指数退避，无限重试。"""
+        backoff = 1.0
+        while not self._stop_event.is_set():
+            if not self._connected:
+                if await self._connect_once():
+                    backoff = 1.0
+                else:
+                    try:
+                        await asyncio.wait_for(self._stop_event.wait(), timeout=backoff)
+                    except asyncio.TimeoutError:
+                        pass
+                    backoff = min(backoff * 2, 10.0)
+                    continue
+            # 已连接时等待停止事件，避免空转；断线时 _listen 会设置 _connected=False
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=1.0)
+            except asyncio.TimeoutError:
+                pass
+
     async def _listen(self) -> None:
         """持续监听 WebSocket 事件并分发。"""
         assert self._ws is not None
         try:
             async for raw in self._ws:
-                data = json.loads(raw)
+                try:
+                    data = json.loads(raw)
+                except json.JSONDecodeError:
+                    _log.warning("收到无法解析的语音事件: %r", raw)
+                    continue
                 event_type = data.get("event", "")
                 if event_type == "wakeup.detected":
                     for cb in self._wakeup_callbacks:
@@ -174,6 +268,9 @@ class SpeechClient:
                 elif event_type == "tts.cancelled":
                     self._tts_event.set()
         except websockets.ConnectionClosed:
-            self._connected = False
+            _log.info("语音服务 WebSocket 断开，将自动重连")
         except asyncio.CancelledError:
             pass
+        finally:
+            self._set_connected(False)
+            await self._close_ws()

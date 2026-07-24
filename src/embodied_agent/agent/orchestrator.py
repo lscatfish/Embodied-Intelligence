@@ -65,9 +65,10 @@ class AgentOrchestrator:
         self._log("agent", "wakeup", "唤醒词检测到，等待语音指令")
 
     async def _on_asr(self, text: str) -> None:
+        self._log("agent", "asr_received", f"识别文本: {text}")
         if self.state != AgentState.WAITING:
+            self._log("agent", "asr_ignored", f"当前状态 {self.state.value}，忽略识别结果（需先喊唤醒词）")
             return
-        self._log("agent", "asr", f"识别文本: {text}")
         intent = judge_intent(text, self.ai)
         self._log("agent", "intent", f"意图判断: {intent}")
 

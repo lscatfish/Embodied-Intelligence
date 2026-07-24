@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import httpx
 import socketio
 
 from embodied_agent.agent.state import AgentState
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.log_reader import normalize_entry
 from embodied_agent.gui.logger import AgentLogger
+from embodied_agent.gui.speech_service import LocalSpeechServiceManager
 from embodied_agent.gui.waypoint import WaypointManager
 
 
@@ -18,6 +20,7 @@ class GuiServer:
         self.config = config
         self.waypoints = WaypointManager(config.waypoint_file)
         self.logger = AgentLogger(config.log_dir, gui=self)
+        self.speech_service = LocalSpeechServiceManager(config)
         self.sio = socketio.AsyncServer(async_mode="asgi", cors_allowed_origins="*")
         self._orchestrator = None
 
@@ -85,4 +88,26 @@ class GuiServer:
             items.append(
                 {"name": "视觉", "ok": vision.is_connected, "msg": "已连接" if vision.is_connected else "未连接"}
             )
+            # 语音服务：先以 Agent WebSocket 状态为准，再兜底 health 检查
+            speech_ok = self._orchestrator.speech.is_connected
+            speech_msg = "已连接"
+            if not speech_ok:
+                speech_ok, speech_msg = await self._check_speech_health()
+            items.append({"name": "语音", "ok": speech_ok, "msg": speech_msg})
         return items
+
+    async def _check_speech_health(self) -> tuple[bool, str]:
+        try:
+            async with httpx.AsyncClient(timeout=2.0) as client:
+                resp = await client.get(f"{self.config.speech_url}/health")
+            if resp.status_code != 200:
+                return False, f"HTTP {resp.status_code}"
+            data = resp.json()
+            if data.get("ready"):
+                return True, "已就绪"
+            missing = [k for k, v in data.get("checks", {}).items() if not v]
+            return False, f"未就绪: {', '.join(missing)}" if missing else "未就绪"
+        except httpx.ConnectError:
+            return False, "未连接"
+        except Exception as exc:  # noqa: BLE001
+            return False, f"检查异常: {exc}"

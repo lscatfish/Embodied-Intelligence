@@ -9,6 +9,7 @@
     <WaypointPanel :waypoints="waypoints" @capture="onCapture" @goto="onGoto" @create="onCreateWp" />
     <ConfigPanel :groups="configGroups" @save="onSaveConfig" />
     <PrecheckPanel :items="precheckItems" @run="onPrecheck" />
+    <SpeechServicePanel />
     <div class="row">
       <EaiBoxPanel />
       <EaiBoxEnvPanel />
@@ -26,12 +27,13 @@ import ImagePreview from '../components/ImagePreview.vue'
 import WaypointPanel from '../components/WaypointPanel.vue'
 import ConfigPanel from '../components/ConfigPanel.vue'
 import PrecheckPanel from '../components/PrecheckPanel.vue'
+import SpeechServicePanel from '../components/SpeechServicePanel.vue'
 import EaiBoxPanel from '../components/EaiBoxPanel.vue'
 import EaiBoxEnvPanel from '../components/EaiBoxEnvPanel.vue'
 
 export default {
   name: 'HomeView',
-  components: { StatusBar, TaskProgress, TextCommand, ImagePreview, WaypointPanel, ConfigPanel, PrecheckPanel, EaiBoxPanel, EaiBoxEnvPanel },
+  components: { StatusBar, TaskProgress, TextCommand, ImagePreview, WaypointPanel, ConfigPanel, PrecheckPanel, SpeechServicePanel, EaiBoxPanel, EaiBoxEnvPanel },
   data() {
     return {
       connected: false,

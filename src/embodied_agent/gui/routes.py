@@ -112,6 +112,18 @@ def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         results = await gui._run_precheck()
         return {"items": results}
 
+    @router.get("/speech/status")
+    async def speech_status():
+        return gui.speech_service.status()
+
+    @router.post("/speech/start")
+    async def speech_start():
+        return gui.speech_service.start()
+
+    @router.post("/speech/stop")
+    async def speech_stop():
+        return gui.speech_service.stop()
+
     @router.get("/images")
     async def list_images():
         img_dir = Path(config.image_dir)

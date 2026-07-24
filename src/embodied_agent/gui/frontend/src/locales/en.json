@@ -68,6 +68,16 @@
     "run": "Run Again",
     "empty": "Click \"Run Again\" to start precheck"
   },
+  "speechServicePanel": {
+    "title": "PC Speech Service",
+    "url": "Service URL",
+    "start": "Start",
+    "stop": "Stop",
+    "refresh": "Refresh",
+    "ready": "Ready",
+    "running": "Running",
+    "stopped": "Stopped"
+  },
   "eaiBoxPanel": {
     "title": "EAI_BOX Audio Bridge",
     "ip": "IP",

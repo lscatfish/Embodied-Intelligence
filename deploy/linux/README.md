@@ -151,8 +151,7 @@ sudo apt-get install python3.10-venv libportaudio2 alsa-utils
 
 ```bash
 cd ~/MyProj/bridge_dist
-cp .env.example .env
-# 编辑 .env：
+# .env 已由 PC 端 GUI 编辑并随部署传送到此；如需手动调试，直接编辑：
 #   AUBO_SPEECH_BRIDGE_TARGET_HOST=<PC 的 IP>   （PC IP 会变，按当前实际填）
 #   AUBO_SPEECH_PC_HTTP_PORT=8765
 ```
@@ -220,7 +219,7 @@ deploy/linux/stop.sh          # 停止
 
 `setup.sh` 支持的环境变量：`PYTHON`（默认 python3.10）、`MIRROR`（默认清华镜像）、`PROXY`、`OFFLINE_WHEELS`（离线 wheel 目录）。`pc`/`all` 角色会把依赖传递带入的 CPU 版 `onnxruntime` 替换为 `onnxruntime-gpu>=1.24,<1.25`。
 
-环境变量模板：项目根目录的 `.env.example`，语音相关变量（`AUBO_SPEECH_*`）见项目 `README.md`「语音服务」章节。
+环境变量模板：项目根目录的 `.env`，语音相关变量（`AUBO_SPEECH_*`）见项目 `README.md`「语音服务」章节。
 
 ---
 
