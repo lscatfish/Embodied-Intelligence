@@ -61,6 +61,7 @@ journalctl --user -u eai-bridge.service -f     # 实时日志
 | --- | --- | --- |
 | `AUBO_SPEECH_BRIDGE_TARGET_HOST` | `192.168.1.153` | **必填**，PC 的 IP（每次网络变化后需更新） |
 | `AUBO_SPEECH_PC_HTTP_PORT` | `8765` | PC 服务端口（HTTP/WS 同端口） |
+| `AUBO_SPEECH_LOG_INGEST_PORT` | `8081` | PC 日志推送接收端口（bridge 把日志推到此前端日志查看器） |
 | `AUBO_SPEECH_SAMPLE_RATE` | `16000` | 采样率 |
 | `AUBO_SPEECH_BRIDGE_CHUNK_MS` | `100` | 每帧发送时长（1600 采样点） |
 
@@ -68,3 +69,5 @@ journalctl --user -u eai-bridge.service -f     # 实时日志
 
 - `venv/`、`logs/`、`.env`、`*.pid` 均为本地生成，不要提交 Git。
 - 播放依赖 ALSA `aplay`，无声卡/权限问题时先手动 `aplay some.wav` 验证。
+- bridge 运行时会通过 WS 把自身日志推送到 PC 的 `AUBO_SPEECH_LOG_INGEST_PORT`（默认 8081），
+  供前端日志查看器实时展示；PC 端需放行该端口。推送断线自动重连，本地 stderr/journald 仍保留兜底。

@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from embodied_agent.config import AppConfig
+from embodied_agent.gui import log_reader
 from embodied_agent.gui.server import GuiServer
 
 router = APIRouter(prefix="/api")
@@ -124,6 +125,26 @@ def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def health():
         return {"ok": True, "state": gui._orchestrator.state.value if gui._orchestrator else "idle"}
 
+    # ─── 日志查看（历史读取 + 翻页） ───
+
+    @router.get("/logs/files")
+    async def list_logs(source: str | None = None):
+        if source is not None and source not in log_reader.SOURCE_PREFIXES:
+            raise HTTPException(status_code=400, detail=f"unknown source: {source}")
+        return {"files": log_reader.list_log_files(config.log_dir, source)}
+
+    @router.get("/logs/read")
+    async def read_logs(source: str, file: str | None = None, tail: int = 500):
+        if source not in log_reader.SOURCE_PREFIXES:
+            raise HTTPException(status_code=400, detail=f"unknown source: {source}")
+        return {"entries": log_reader.read_tail(config.log_dir, source, file, min(tail, 1000))}
+
+    @router.get("/logs/read_before")
+    async def read_logs_before(source: str, file: str, before_time: str, limit: int = 500):
+        if source not in log_reader.SOURCE_PREFIXES:
+            raise HTTPException(status_code=400, detail=f"unknown source: {source}")
+        return {"entries": log_reader.read_before(config.log_dir, source, file, before_time, min(limit, 1000))}
+
     # ─── EAI_BOX SSH 部署（paramiko 密码认证） ───
 
     def _ssh_run(ip: str, user: str, password: str, command: str, timeout: float = 10.0) -> tuple[bool, str]:
@@ -134,8 +155,12 @@ def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         try:
             client.connect(
-                ip, username=user, password=password, timeout=timeout,
-                allow_agent=False, look_for_keys=False,
+                ip,
+                username=user,
+                password=password,
+                timeout=timeout,
+                allow_agent=False,
+                look_for_keys=False,
             )
             _, stdout, stderr = client.exec_command(command, timeout=timeout)
             out = stdout.read().decode("utf-8", errors="replace")

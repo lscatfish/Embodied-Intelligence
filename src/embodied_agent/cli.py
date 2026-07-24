@@ -119,6 +119,14 @@ def serve() -> None:
         # 启动 Agent 事件循环（后台任务）
         agent_task = asyncio.create_task(orchestrator.run())
 
+        # 启动日志采集：EAI_BOX 推送接收（专用端口）+ PC 语音文件 tail
+        from embodied_agent.gui.log_ingest import LogIngestServer
+        from embodied_agent.gui.log_tail import FileLogTail
+
+        asyncio.create_task(LogIngestServer(gui, port=config.log_ingest_port, log_dir=config.log_dir).start())
+        asyncio.create_task(FileLogTail(gui, Path(config.log_dir), "speech_", "speech").run())
+        gui.logger.log("log", "ingest_start", f"日志采集启动（ingest 端口 {config.log_ingest_port}）")
+
         # 启动 Web 服务
         server_config = uvicorn.Config(asgi_app, host=config.web_host, port=config.web_port, log_level="info")
         server = uvicorn.Server(server_config)

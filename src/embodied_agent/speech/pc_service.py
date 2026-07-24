@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 import wave
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -36,6 +38,31 @@ try:
     WS_ASYNC_SERVER = True
 except Exception:
     WS_ASYNC_SERVER = False  # pragma: no cover
+
+
+class _JsonFileSink:
+    """loguru sink：写统一 JSONL 到文件，供前端日志查看器 tail。
+
+    输出 {time, level, message, source:"speech"}，时间戳与 AgentLogger 一致（naive 本地 ISO 毫秒）。
+    """
+
+    def __init__(self, path: str) -> None:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._file = open(path, "a", encoding="utf-8")
+
+    def __call__(self, message) -> None:
+        record = message.record
+        level = record["level"].name.lower()
+        if level == "critical":
+            level = "error"
+        entry = {
+            "time": datetime.now().isoformat(timespec="milliseconds"),
+            "level": level,
+            "message": str(record["message"]),
+            "source": "speech",
+        }
+        self._file.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        self._file.flush()
 
 
 class AgentEventBus:
@@ -209,9 +236,9 @@ class SpeechPipeline:
         # 抑制窗口 = 音频时长 + 网络/aplay 缓冲余量
         self._vad_suppress_until = time.monotonic() + len(pcm) / sr + 0.4
         await self.bridge_ws.send_text(
-            PlaybackControl(
-                type="playback_start", sample_rate=sr, channels=1, sample_width=2
-            ).model_dump_json(exclude_none=True)
+            PlaybackControl(type="playback_start", sample_rate=sr, channels=1, sample_width=2).model_dump_json(
+                exclude_none=True
+            )
         )
         await self.bridge_ws.send_bytes(pcm.tobytes())
         await self.bridge_ws.send_text(PlaybackControl(type="playback_end").model_dump_json(exclude_none=True))
@@ -415,6 +442,9 @@ def run_pc_service() -> None:
     import uvicorn
 
     config = SpeechConfig()
+    # 文件日志（供前端日志查看器 tail）
+    speech_log = Path("data/logs") / f"speech_{datetime.now():%Y%m%d_%H%M%S}.log"
+    logger.add(_JsonFileSink(str(speech_log)), level="INFO")
     app = create_app(config)
     uvicorn.run(
         app,

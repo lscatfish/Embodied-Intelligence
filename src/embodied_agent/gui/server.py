@@ -6,6 +6,7 @@ import socketio
 
 from embodied_agent.agent.state import AgentState
 from embodied_agent.config import AppConfig
+from embodied_agent.gui.log_reader import normalize_entry
 from embodied_agent.gui.logger import AgentLogger
 from embodied_agent.gui.waypoint import WaypointManager
 
@@ -40,6 +41,9 @@ class GuiServer:
         self._emit("state.update", {"state": state.value})
 
     def push_log(self, entry: dict) -> None:
+        # Agent 条目（无 source 字段）归一化为统一格式；speech/eai_box 已统一，直接转发
+        if "source" not in entry:
+            entry = normalize_entry(entry, "agent")
         self._emit("log.entry", entry)
 
     def push_progress(self, step: int, total: int, info: str = "") -> None:

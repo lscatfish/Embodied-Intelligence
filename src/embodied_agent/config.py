@@ -57,6 +57,8 @@ class AppConfig(BaseSettings):
     # ─── 日志 ───
     log_level: str = "INFO"
     log_dir: str = "./data/logs"
+    log_ingest_host: str = "0.0.0.0"  # EAI_BOX 日志推送接收监听地址
+    log_ingest_port: int = 8081  # EAI_BOX bridge 推送日志的专用端口
 
     # ─── 点位文件 ───
     waypoint_file: str = "./data/waypoints.json"
@@ -122,5 +124,7 @@ class AppConfig(BaseSettings):
             "日志": {
                 "log_level": self.log_level,
                 "log_dir": self.log_dir,
+                "log_ingest_host": self.log_ingest_host,
+                "log_ingest_port": self.log_ingest_port,
             },
         }

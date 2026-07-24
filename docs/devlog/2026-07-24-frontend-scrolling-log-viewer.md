@@ -1,0 +1,65 @@
+# 开发日志 2026-07-24 前端滚动日志查看器
+
+## 背景
+
+为 Web GUI 增加统一滚动日志查看器（历史回看 + 实时 tail + 多服务聚合），并补齐各可控制服务的日志保存与采集。设计见 `docs/superpowers/specs/2026-07-24-frontend-scrolling-log-viewer-design.md`。
+
+## 修改文件
+
+### 新增
+
+- `src/embodied_agent/gui/log_reader.py` - 日志归一化 + 历史读取（list/read_tail/read_before/normalize）
+- `src/embodied_agent/gui/log_tail.py` - `FileLogTail`：周期读增量，支持轮转/truncate
+- `src/embodied_agent/gui/log_ingest.py` - `LogIngestServer`：专用端口 WS 接收 EAI_BOX 推送
+- `src/embodied_agent/gui/frontend/src/components/LogViewer.vue` - 统一日志查看器（合并流+来源筛选+搜索+智能滚动+历史翻页）
+- `tests/test_log_viewer.py` - 17 个单元/集成测试
+
+### 修改
+
+- `src/embodied_agent/config.py` - +`log_ingest_host`/`log_ingest_port`，"日志"组同步
+- `src/embodied_agent/speech/config.py` - +`log_ingest_port`（开发同步）
+- `src/embodied_agent/gui/server.py` - `push_log` 归一化 Agent 条目（无 source 时补 source/level/message）
+- `src/embodied_agent/gui/routes.py` - +3 路由：`/api/logs/files`、`/api/logs/read`、`/api/logs/read_before`
+- `src/embodied_agent/cli.py` - `serve` 起 `LogIngestServer` + `FileLogTail` 后台任务
+- `src/embodied_agent/speech/eai_bridge.py` - +`_WsLogPushSink`（loguru WS 推送，线程安全 queue + 断线重连）
+- `src/embodied_agent/speech/pc_service.py` - +`_JsonFileSink`（loguru 写统一 JSONL 文件）
+- `src/embodied_agent/gui/frontend/src/api.js` - +`getLogFiles`/`readLogTail`/`readLogBefore`
+- `src/embodied_agent/gui/frontend/src/App.vue` - `LogPanel` -> `LogViewer`，移除 `logs` 数据与 `log.entry` 监听
+- `deploy/linux/bridge_dist/eai_bridge.py` - +`_WsLogPushSink`（部署主，与 src 同步）
+- `deploy/linux/bridge_dist/config.py` - +`log_ingest_port`，清理预存未用导入
+- `deploy/linux/bridge_dist/.env.example` - +`AUBO_SPEECH_LOG_INGEST_PORT=8081`
+- `deploy/linux/bridge_dist/README.md` - 环境变量表 + 日志推送说明
+
+### 删除
+
+- `src/embodied_agent/gui/frontend/src/components/LogPanel.vue` - 由 LogViewer 取代
+
+## 功能点
+
+1. **三源采集统一汇入**：Agent（进程内直接调用）、PC 语音（loguru 文件 sink + 后端 tail）、EAI_BOX（bridge WS 推送到专用端口 :8081）都经 `gui.push_log()` 推前端，前端只消费一个 `log.entry` 事件。
+2. **统一日志格式**：`{time, source, level, message, module, action}`。Agent 文件格式不动（仍 {time,module,action,data}），仅在推送/读取时归一化；speech/eai_box 由自定义 sink 写统一格式。`level` 按 action 后缀推断（_error/_fail/_ignored）+ 大写转小写 + critical->error。
+3. **历史回看**：REST 读 `data/logs/` 文件（seek 反读 tail-N，不全量加载），前端刷新后加载历史；往前翻页用时间游标 `read_before`，单文件内分页。
+4. **智能滚动**：用户上滚翻历史时不被打断（`autoFollow=false` + "N 条新"提示），滚回底部恢复跟随。相对旧 LogPanel 每次强制滚到底是关键改进。
+5. **来源筛选 + 搜索**：前端 chips 多选 Agent/PC语音/EAI_BOX，搜索框按 message 子串过滤。
+6. **EAI_BOX 专用端口推送**：bridge 的 loguru sink 通过 WS 推日志到 PC :8081，PC 落盘 `data/logs/eai_box_{ts}.log` + 推前端。看日志不再依赖 SSH。无新依赖（websockets/loguru 已在 requirements.txt）。
+7. **安全/容错**：路径越界拒绝（`_resolve_file` relative_to 校验）；坏行降级纯文本；采集任务异常隔离不崩主进程；ingest 端口占用降级记日志。
+
+## 测试结果
+
+- 新增 `tests/test_log_viewer.py`：17 passed（归一化/历史读取/翻页/路径校验/FileLogTail 增量+轮转+truncate+新文件切换/ingest 解析+落盘）。
+- 全量 `uv run pytest tests/`：75 passed, 2 skipped, 2 failed。
+  - 2 failed 为**预存**：`test_core_modules.py::TestConfig::test_defaults`/`test_to_groups`，因本地 `.env`（`ROBOT_PORT=8000`）覆盖默认值。已用 `git stash` 验证：去掉本次改动后仍失败，**非本次引入**。
+- `uv run ruff check`（本次新增/修改文件）：All checks passed（项目预存的 orchestrator.py/ai/client.py E501 等不在本次改动范围，未动）。
+- `uv run ruff format`：已格式化新增/修改文件。
+- 前端 `npm run build`：60 modules，dist 输出正常。
+- `python -m py_compile`：bridge_dist + src 的 eai_bridge/config/pc_service 语法 OK（py310 兼容）。
+
+## 遗留问题 / 下一步
+
+- [ ] 上机联调：bridge 重新部署（`python deploy/linux/remote_deploy.py user@host deploy`，deps 不变 pip no-op）后验证 EAI_BOX 日志推送到 PC :8081 并在前端显示。
+- [ ] PC 端口 8081 放行确认（比赛内网）。
+- [ ] `speech pc` 与 `serve` 需从同一 CWD 启动，否则 `data/logs` 路径不一致（tail 找不到 speech 文件）。
+- [ ] 跨文件历史翻页 v1 未做（当前文件耗尽显示"无更早"）；EAI_BOX 历史 SSH 回补 v1 未做（PC 宕机期间日志在 bridge 本地兜底）。
+- [ ] 预存 ruff 错误（orchestrator.py/ai/client.py E501、speech/config.py 等）非本次范围，未处理。
+- [ ] 预存测试失败（`test_core_modules` config 默认值 vs 本地 .env）非本次范围。
+- [ ] Playwright 前端 E2E（加载历史/筛选/搜索/自动跟随/翻页）待补。

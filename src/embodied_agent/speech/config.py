@@ -8,7 +8,6 @@ from typing import Literal
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SPEECH_MODELS_ROOT = REPO_ROOT / "speech_models"
 SPEECH_RESOURCES = SPEECH_MODELS_ROOT / "speech_resources"
@@ -34,6 +33,7 @@ class SpeechConfig(BaseSettings):
     pc_host: str = Field(default="0.0.0.0", description="PC service bind host")
     pc_port: int = Field(default=9000, description="PC WebSocket port")
     pc_http_port: int = Field(default=8765, description="PC HTTP port")
+    log_ingest_port: int = Field(default=8081, description="PC log ingest port for bridge push (EAI_BOX logs)")
     bridge_target_host: str = Field(
         default="192.168.1.153",
         description="PC IP address that the EAI_BOX bridge connects to",

@@ -1,0 +1,198 @@
+<template>
+  <div class="panel log-viewer">
+    <div class="toolbar">
+      <h3>日志</h3>
+      <div class="sources">
+        <label v-for="s in sourceList" :key="s.key" :class="['chip', s.key, { off: !enabled[s.key] }]">
+          <input type="checkbox" v-model="enabled[s.key]" />
+          {{ s.label }}
+        </label>
+      </div>
+      <input class="search" v-model="search" placeholder="搜索…" />
+      <button :class="['follow-btn', { on: autoFollow }]" @click="toggleFollow">跟随</button>
+      <span class="new-indicator" v-if="newCount > 0 && !autoFollow" @click="scrollToBottom">↓ {{ newCount }} 条新</span>
+    </div>
+    <div class="log-list" ref="list" @scroll="onScroll">
+      <div v-if="loadingOlder" class="loading">加载更早…</div>
+      <div v-for="(l, i) in filtered" :key="i" class="log-line" :class="l.level">
+        <span class="time">{{ l.time ? l.time.slice(11, 23) : '--:--:--.---' }}</span>
+        <span class="src" :class="l.source">{{ sourceLabel[l.source] || l.source }}</span>
+        <span class="msg">{{ l.message }}</span>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script>
+import socket from '../socket.js'
+import { api } from '../api.js'
+
+const SOURCE_LIST = [
+  { key: 'agent', label: 'Agent' },
+  { key: 'speech', label: 'PC语音' },
+  { key: 'eai_box', label: 'EAI_BOX' },
+]
+const SOURCE_LABEL = { agent: 'Agent', speech: '语音', eai_box: '盒子' }
+const TAIL_N = 500
+
+export default {
+  name: 'LogViewer',
+  data() {
+    return {
+      sourceList: SOURCE_LIST,
+      sourceLabel: SOURCE_LABEL,
+      enabled: { agent: true, speech: true, eai_box: true },
+      search: '',
+      autoFollow: true,
+      entries: [],          // 全部已加载条目（按 time 升序）
+      newCount: 0,
+      loadingOlder: false,
+      fileBySource: {},     // 每源当前读取的文件名（翻页用）
+      oldestBySource: {},   // 每源当前最旧 time（翻页游标）
+      noMore: {},           // 毐源已无更早条目
+    }
+  },
+  computed: {
+    filtered() {
+      const s = this.search.trim().toLowerCase()
+      const out = []
+      for (const l of this.entries) {
+        if (!this.enabled[l.source]) continue
+        if (s && !l.message.toLowerCase().includes(s)) continue
+        out.push(l)
+      }
+      return out
+    },
+  },
+  watch: {
+    enabled: {
+      deep: true,
+      handler() { if (this.autoFollow) this.$nextTick(() => this.scrollToBottom()) },
+    },
+    search() { if (this.autoFollow) this.$nextTick(() => this.scrollToBottom()) },
+  },
+  async mounted() {
+    socket.on('log.entry', this.onLogEntry)
+    await this.loadInitial()
+    this.$nextTick(() => this.scrollToBottom())
+  },
+  beforeUnmount() {
+    socket.off('log.entry', this.onLogEntry)
+  },
+  methods: {
+    async loadInitial() {
+      this.fileBySource = {}
+      this.oldestBySource = {}
+      this.noMore = {}
+      const merged = []
+      await Promise.all(SOURCE_LIST.map(async (s) => {
+        try {
+          const filesRes = await api.getLogFiles(s.key)
+          const file = filesRes.files && filesRes.files[0] && filesRes.files[0].name
+          if (!file) return
+          this.fileBySource[s.key] = file
+          const res = await api.readLogTail(s.key, file, TAIL_N)
+          const items = res.entries || []
+          for (const e of items) merged.push(e)
+          if (items.length) this.oldestBySource[s.key] = items[0].time
+        } catch (e) { /* 单源失败不影响其他 */ }
+      }))
+      merged.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0))
+      this.entries = merged
+    },
+    onLogEntry(entry) {
+      this.entries.push(entry)
+      const passes = this.enabled[entry.source] && (
+        !this.search || entry.message.toLowerCase().includes(this.search.toLowerCase())
+      )
+      if (this.autoFollow && passes) {
+        this.$nextTick(() => this.scrollToBottom())
+      } else if (passes) {
+        this.newCount++
+      }
+    },
+    atBottom() {
+      const el = this.$refs.list
+      if (!el) return true
+      return el.scrollHeight - el.scrollTop - el.clientHeight < 40
+    },
+    onScroll() {
+      const el = this.$refs.list
+      if (!el) return
+      if (this.atBottom()) {
+        this.autoFollow = true
+        this.newCount = 0
+      } else {
+        this.autoFollow = false
+        if (el.scrollTop < 40 && !this.loadingOlder) this.loadOlder()
+      }
+    },
+    async loadOlder() {
+      if (this.loadingOlder) return
+      this.loadingOlder = true
+      try {
+        const el = this.$refs.list
+        const prevHeight = el.scrollHeight
+        let anyNew = false
+        for (const s of SOURCE_LIST) {
+          if (this.noMore[s.key]) continue
+          const before = this.oldestBySource[s.key]
+          const file = this.fileBySource[s.key]
+          if (!before || !file) continue
+          try {
+            const res = await api.readLogBefore(s.key, file, before, TAIL_N)
+            const older = res.entries || []
+            if (older.length) {
+              this.entries.unshift(...older)
+              this.oldestBySource[s.key] = older[0].time
+              anyNew = true
+            } else {
+              this.noMore[s.key] = true
+            }
+          } catch (e) { /* ignore */ }
+        }
+        this.$nextTick(() => { el.scrollTop += el.scrollHeight - prevHeight })
+      } finally {
+        this.loadingOlder = false
+      }
+    },
+    toggleFollow() {
+      this.autoFollow = !this.autoFollow
+      if (this.autoFollow) this.scrollToBottom()
+    },
+    scrollToBottom() {
+      const el = this.$refs.list
+      if (el) el.scrollTop = el.scrollHeight
+      this.newCount = 0
+    },
+  },
+}
+</script>
+
+<style scoped>
+.panel { background: #fff; border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+.toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.toolbar h3 { font-size: 14px; margin: 0; }
+.sources { display: flex; gap: 6px; }
+.chip { font-size: 12px; padding: 2px 8px; border-radius: 10px; cursor: pointer; display: flex; align-items: center; gap: 4px; user-select: none; }
+.chip input { margin: 0; }
+.chip.agent { background: #dbeafe; color: #1e40af; }
+.chip.speech { background: #ede9fe; color: #5b21b6; }
+.chip.eai_box { background: #ffedd5; color: #9a3412; }
+.chip.off { opacity: .4; }
+.search { padding: 3px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 12px; width: 140px; }
+.follow-btn { padding: 3px 10px; border: 1px solid #d1d5db; border-radius: 4px; background: #f3f4f6; cursor: pointer; font-size: 12px; }
+.follow-btn.on { background: #22c55e; color: #fff; border-color: #22c55e; }
+.new-indicator { font-size: 12px; color: #2563eb; cursor: pointer; margin-left: auto; }
+.log-list { max-height: 320px; overflow-y: auto; font-family: monospace; font-size: 12px; line-height: 1.6; }
+.log-line { white-space: nowrap; }
+.log-line.error .msg { color: #dc2626; }
+.log-line.warning .msg { color: #d97706; }
+.time { color: #999; }
+.src { display: inline-block; min-width: 46px; font-weight: 600; }
+.src.agent { color: #2563eb; }
+.src.speech { color: #7c3aed; }
+.src.eai_box { color: #ea580c; }
+.msg { color: #333; }
+.loading { color: #888; font-style: italic; }
+</style>

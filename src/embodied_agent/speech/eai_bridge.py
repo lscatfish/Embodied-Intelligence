@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import queue
 import subprocess
 import tempfile
 import wave
 from collections.abc import AsyncIterator
+from datetime import datetime
 from pathlib import Path
 from threading import Timer
 
@@ -22,6 +25,55 @@ try:
     from websockets.asyncio.client import connect
 except Exception:  # pragma: no cover - compatibility fallback
     from websockets.legacy.client import connect  # type: ignore[assignment]
+
+
+class _WsLogPushSink:
+    """loguru sink：把日志行通过 WS 推到 PC 的日志 ingest 端口。
+
+    线程安全 queue + sender task；断线指数退避重连（cap 10s）；
+    队列满丢弃（不阻塞音频主循环）。
+    """
+
+    def __init__(self, host: str, port: int) -> None:
+        self._uri = f"ws://{host}:{port}/"
+        self._queue: queue.Queue = queue.Queue(maxsize=1000)
+
+    async def start(self) -> None:
+        asyncio.create_task(self._sender())
+
+    async def _sender(self) -> None:
+        backoff = 1.0
+        while True:
+            try:
+                async with connect(self._uri) as ws:
+                    backoff = 1.0
+                    while True:
+                        try:
+                            entry = self._queue.get_nowait()
+                        except queue.Empty:
+                            await asyncio.sleep(0.1)
+                            continue
+                        await ws.send(json.dumps(entry, ensure_ascii=False))
+            except Exception:  # noqa: BLE001 - 断线重连
+                pass
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, 10.0)
+
+    def __call__(self, message) -> None:
+        record = message.record
+        level = record["level"].name.lower()
+        if level == "critical":
+            level = "error"
+        entry = {
+            "time": datetime.now().isoformat(timespec="milliseconds"),
+            "level": level,
+            "message": str(record["message"]),
+            "source": "eai_box",
+        }
+        try:
+            self._queue.put_nowait(entry)
+        except queue.Full:
+            pass  # 队列满丢弃，不阻塞音频主循环
 
 
 class AplayPlayer:
@@ -130,6 +182,10 @@ class EaiAudioBridge:
     async def run(self) -> None:
         uri = f"ws://{self.config.bridge_target_host}:{self.config.pc_http_port}/v1/audio"
         logger.info(f"EAI_BOX bridge connecting to {uri}")
+        # 日志推送到 PC ingest 端口（供前端日志查看器）
+        log_sink = _WsLogPushSink(self.config.bridge_target_host, self.config.log_ingest_port)
+        await log_sink.start()
+        logger.add(log_sink, level="INFO")
         self.audio.start()
         try:
             async with connect(uri) as ws:

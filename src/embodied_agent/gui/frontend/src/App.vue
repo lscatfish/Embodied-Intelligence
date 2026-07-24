@@ -7,7 +7,7 @@
     </header>
     <StatusBar :state="agentState" />
     <TaskProgress :step="progress.step" :total="progress.total" :info="progress.info" />
-    <LogPanel :logs="logs" />
+    <LogViewer />
     <div class="row">
       <TextCommand @send="onTextCommand" />
       <ImagePreview :images="images" />
@@ -24,7 +24,7 @@ import socket from './socket.js'
 import { api } from './api.js'
 import StatusBar from './components/StatusBar.vue'
 import TaskProgress from './components/TaskProgress.vue'
-import LogPanel from './components/LogPanel.vue'
+import LogViewer from './components/LogViewer.vue'
 import TextCommand from './components/TextCommand.vue'
 import ImagePreview from './components/ImagePreview.vue'
 import WaypointPanel from './components/WaypointPanel.vue'
@@ -34,12 +34,11 @@ import EaiBoxPanel from './components/EaiBoxPanel.vue'
 
 export default {
   name: 'App',
-  components: { StatusBar, TaskProgress, LogPanel, TextCommand, ImagePreview, WaypointPanel, ConfigPanel, PrecheckPanel, EaiBoxPanel },
+  components: { StatusBar, TaskProgress, LogViewer, TextCommand, ImagePreview, WaypointPanel, ConfigPanel, PrecheckPanel, EaiBoxPanel },
   data() {
     return {
       connected: false,
       agentState: 'idle',
-      logs: [],
       progress: { step: 0, total: 0, info: '' },
       images: [],
       waypoints: {},
@@ -51,7 +50,6 @@ export default {
     socket.on('connect', () => { this.connected = true })
     socket.on('disconnect', () => { this.connected = false })
     socket.on('state.update', (d) => { this.agentState = d.state })
-    socket.on('log.entry', (d) => { this.logs.push(d); if (this.logs.length > 200) this.logs.shift() })
     socket.on('robot.progress', (d) => { this.progress = d })
     socket.on('image.new', () => { this.loadImages() })
     socket.on('waypoint.update', () => { this.loadWaypoints() })
