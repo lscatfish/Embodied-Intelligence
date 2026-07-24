@@ -1,0 +1,120 @@
+{
+  "app": {
+    "title": "Embodied Agent Console",
+    "title_en": "Embodied Agent Console",
+    "connected": "Connected",
+    "disconnected": "Disconnected",
+    "nav": {
+      "home": "Home",
+      "home_en": "Home",
+      "logs": "Logs",
+      "logs_en": "Logs"
+    },
+    "language": "Language",
+    "language_en": "Language"
+  },
+  "status": {
+    "idle": "Idle",
+    "waiting": "Waiting",
+    "task1": "Task 1",
+    "task2": "Task 2",
+    "error": "Error",
+    "all_done": "All Done"
+  },
+  "taskProgress": {
+    "title": "Task Progress"
+  },
+  "textCommand": {
+    "title": "Text Command (Voice Fallback)",
+    "placeholder": "Enter command...",
+    "send": "Send"
+  },
+  "imagePreview": {
+    "title": "Image Preview",
+    "empty": "No images"
+  },
+  "waypointPanel": {
+    "title": "Robot Waypoints",
+    "name": "Name",
+    "x": "X",
+    "y": "Y",
+    "z": "Z",
+    "note": "Note",
+    "action": "Action",
+    "goto": "Go",
+    "overwrite": "Overwrite",
+    "newNamePlaceholder": "New waypoint name",
+    "newNotePlaceholder": "Note",
+    "create": "Create",
+    "captureCurrent": "Capture current position"
+  },
+  "configPanel": {
+    "title": "Configuration",
+    "save": "Save",
+    "groups": {
+      "网络": "Network",
+      "坐标解算": "Coordinate Calibration",
+      "AI 大模型": "AI Model",
+      "运动参数": "Motion",
+      "视觉参数": "Vision",
+      "语音参数": "Speech",
+      "任务参数": "Task",
+      "日志": "Logging",
+      "点位文件": "Waypoints"
+    }
+  },
+  "precheckPanel": {
+    "title": "Precheck",
+    "run": "Run Again",
+    "empty": "Click \"Run Again\" to start precheck"
+  },
+  "eaiBoxPanel": {
+    "title": "EAI_BOX Audio Bridge",
+    "ip": "IP",
+    "user": "Username",
+    "password": "Password",
+    "test": "Test Connection",
+    "deploy": "Deploy",
+    "deploying": "Deploying…",
+    "start": "Start",
+    "stop": "Stop",
+    "status": "Status",
+    "deployWait": "Deploying (transfer bridge_dist + install deps + systemd), may take 1-2 minutes...",
+    "deployReqFailed": "Deploy request failed: "
+  },
+  "eaiBoxEnvPanel": {
+    "title": "EAI_BOX Configuration",
+    "save": "Save",
+    "saved": "Saved",
+    "saveFailed": "Save failed: ",
+    "fields": {
+      "AUBO_SPEECH_BRIDGE_TARGET_HOST": "PC IP",
+      "AUBO_SPEECH_PC_HTTP_PORT": "PC HTTP Port",
+      "AUBO_SPEECH_LOG_INGEST_PORT": "Log Ingest Port",
+      "AUBO_SPEECH_SAMPLE_RATE": "Sample Rate",
+      "AUBO_SPEECH_CHANNELS": "Channels",
+      "AUBO_SPEECH_SAMPLE_WIDTH": "Sample Width",
+      "AUBO_SPEECH_BRIDGE_CHUNK_MS": "Chunk Duration (ms)"
+    }
+  },
+  "logViewer": {
+    "title": "Logs",
+    "searchPlaceholder": "Search…",
+    "follow": "Follow",
+    "newEntries": "new",
+    "loadingOlder": "Loading older…",
+    "sources": {
+      "agent": "Agent",
+      "speech": "PC Speech",
+      "eai_box": "EAI_BOX"
+    },
+    "sourceLabels": {
+      "agent": "Agent",
+      "speech": "Speech",
+      "eai_box": "Box"
+    }
+  },
+  "logsPage": {
+    "back": "Back to Home"
+  }
+}
