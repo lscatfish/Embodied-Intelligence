@@ -48,16 +48,23 @@
 
 ## 软件模块
 
+> ⚠️ **实现演进说明（2026-07-24）**：本系列设计文档写于同步架构时期。当前实现已演进为
+> **asyncio 原生 + 服务对象/任务对象** 架构（见 `docs/superpowers/specs/2026-07-24-async-refactor-fix-plan.md`
+> 与 `docs/devlog/2026-07-24-async-refactor-and-speech-fixes.md`）：
+> 各模块包内新增服务对象（`robot/service.py`、`vision/service.py`）封装高阶方法；
+> 任务流程在任务对象（`agent/tasks/`）中编排；orchestrator 只做状态机与事件分发。
+> 设计文档中的类接口以"职责划分"为准继续有效，具体签名以代码为准。
+
 | 模块 | 路径 | 当前状态 | 职责 |
 |------|------|----------|------|
-| **config** | `src/embodied_agent/config.py` | 待建 | 统一 IP/端口配置，从 .env 加载 |
-| **transport** | `src/embodied_agent/transport/` | 待建 | TCP/WS 连接管理（帧处理、重连、超时） |
-| **speech** | `src/embodied_agent/speech/` | ✅ 已实现 | 唤醒、VAD、ASR、TTS（PC推理 + EAI_BOX音频） |
-| **vision** | `src/embodied_agent/vision/` | 待建 | 对接 VisionMaster，获取方块/托盘坐标 |
-| **robot** | `src/embodied_agent/robot/` | 待建 | 对接 AUBO 臂，下发抓取/放置任务 |
-| **ai** | `src/embodied_agent/ai/` | 待建 | 大模型调用（场景描述、指令解析、任务卡识别） |
-| **agent** | `src/embodied_agent/agent/` | 待建 | 主控状态机，编排完整任务流程 |
-| **gui** | `src/embodied_agent/gui/` | 待建 | Web 前端（Socket.IO），状态展示 + 控制按钮 |
+| **config** | `src/embodied_agent/config.py` | ✅ 已实现 | 统一 IP/端口配置，从 .env 加载 |
+| **speech** | `src/embodied_agent/speech/` | ✅ 已实现 | 唤醒、VAD、ASR、TTS（PC推理 + EAI_BOX音频）+ SpeechClient |
+| **vision** | `src/embodied_agent/vision/` | ✅ 已实现 | VmClient（async）+ VisionService（检测/消歧/解算/复测） |
+| **robot** | `src/embodied_agent/robot/` | ✅ 已实现 | RobotClient（async）+ RobotService（点位/抓放/复位） |
+| **ai** | `src/embodied_agent/ai/` | ✅ 已实现 | AIClient（AsyncOpenAI，场景/意图/装配解析） |
+| **agent** | `src/embodied_agent/agent/` | ✅ 已实现 | 薄状态机 orchestrator + 任务对象 tasks/ + 证据 evidence |
+| **gui** | `src/embodied_agent/gui/` | ✅ 已实现 | Web 前端（Socket.IO）+ 分级日志 + 点位管理 |
+| **logging** | `src/embodied_agent/logging_utils.py` | ✅ 已实现 | `@logged` 装饰器：方法级调用/结果/耗时/异常日志 |
 
 ## 分层设计
 

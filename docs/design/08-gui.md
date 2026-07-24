@@ -1,5 +1,10 @@
 # Web 前端（GUI）详细设计
 
+> ⚠️ **实现演进说明（2026-07-24）**：本文档描述的是同步架构时期的设计。当前实现为
+> **asyncio 原生 + 服务对象/任务对象** 架构——职责划分仍有效，具体类签名以代码
+> （`src/embodied_agent/`）与 `docs/superpowers/specs/2026-07-24-async-refactor-fix-plan.md` 为准。
+
+
 ## 概述
 
 Web GUI 是比赛时的展示界面 + 调试工具，通过浏览器访问。

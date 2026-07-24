@@ -3,7 +3,14 @@
 > **项目**：Embodied-Intelligence  
 > **版本**：v1.0  
 > **最后更新**：2026-07-21  
-> **状态**：待实施
+> **状态**：待实施（仅剩"小具同学"唤醒词模型获取/训练一项）
+
+> ⚠️ **架构说明（2026-07-24）**：本文写于官方 aubo_dev ARM 语音服务时期。当前架构为
+> **EAI_BOX 只做音频 I/O，全部推理在 PC 端**（`src/embodied_agent/speech/`，见
+> `docs/superpowers/specs/2026-07-22-speech-service-design.md`）。文中 `aubo_dev` 路径与
+> `real_provider.py` 修改清单已不适用于当前代码；但**唤醒词 `.table` 模型本身仍是同一个文件**
+> （`speech_models/speech_resources/wakeup_xiaoyitx.table`），第 7 章"唤醒词模型训练方案"
+> （问官方要 / Azure 训练 / Porcupine 替代）依然有效。
 
 ---
 
