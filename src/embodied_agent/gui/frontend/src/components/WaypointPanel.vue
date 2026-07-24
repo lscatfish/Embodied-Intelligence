@@ -1,8 +1,8 @@
 <template>
   <div class="panel">
-    <h3>机器人点位管理</h3>
+    <h3>{{ $t('waypointPanel.title') }}</h3>
     <table>
-      <thead><tr><th>名称</th><th>X</th><th>Y</th><th>Z</th><th>备注</th><th>操作</th></tr></thead>
+      <thead><tr><th>{{ $t('waypointPanel.name') }}</th><th>{{ $t('waypointPanel.x') }}</th><th>{{ $t('waypointPanel.y') }}</th><th>{{ $t('waypointPanel.z') }}</th><th>{{ $t('waypointPanel.note') }}</th><th>{{ $t('waypointPanel.action') }}</th></tr></thead>
       <tbody>
         <tr v-for="(wp, name) in waypoints" :key="name">
           <td>{{ name }}</td>
@@ -11,17 +11,17 @@
           <td>{{ wp.z?.toFixed(3) }}</td>
           <td>{{ wp.note }}</td>
           <td>
-            <button class="sm" @click="$emit('goto', name)">前往</button>
-            <button class="sm" @click="$emit('capture', name, wp.note)">覆盖</button>
+            <button class="sm" @click="$emit('goto', name)">{{ $t('waypointPanel.goto') }}</button>
+            <button class="sm" @click="$emit('capture', name, wp.note)">{{ $t('waypointPanel.overwrite') }}</button>
           </td>
         </tr>
       </tbody>
     </table>
     <div class="create-row">
-      <input v-model="newName" placeholder="新点位名称" />
-      <input v-model="newNote" placeholder="备注" />
-      <button @click="create">新建</button>
-      <button @click="captureNew">获取当前位置并保存</button>
+      <input v-model="newName" :placeholder="$t('waypointPanel.newNamePlaceholder')" />
+      <input v-model="newNote" :placeholder="$t('waypointPanel.newNotePlaceholder')" />
+      <button @click="create">{{ $t('waypointPanel.create') }}</button>
+      <button @click="captureNew">{{ $t('waypointPanel.captureCurrent') }}</button>
     </div>
   </div>
 </template>

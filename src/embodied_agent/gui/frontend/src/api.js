@@ -25,6 +25,8 @@ export const api = {
   eaiBoxStart: (ip, user, password) => request('POST', '/eai_box/start', { ip, user, password }),
   eaiBoxStop: (ip, user, password) => request('POST', '/eai_box/stop', { ip, user, password }),
   eaiBoxStatus: (ip, user, password) => request('POST', '/eai_box/status', { ip, user, password }),
+  getEaiBoxEnv: () => request('GET', '/eai_box/env'),
+  updateEaiBoxEnv: (data) => request('POST', '/eai_box/env', { data }),
   getLogFiles: (source) => request('GET', '/logs/files' + (source ? '?source=' + encodeURIComponent(source) : '')),
   readLogTail: (source, file, tail) => request('GET', '/logs/read?source=' + encodeURIComponent(source) + (file ? '&file=' + encodeURIComponent(file) : '') + '&tail=' + (tail || 500)),
   readLogBefore: (source, file, beforeTime, limit) => request('GET', '/logs/read_before?source=' + encodeURIComponent(source) + '&file=' + encodeURIComponent(file) + '&before_time=' + encodeURIComponent(beforeTime) + '&limit=' + (limit || 500)),

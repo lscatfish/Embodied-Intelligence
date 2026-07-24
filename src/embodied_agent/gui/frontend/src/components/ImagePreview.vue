@@ -1,10 +1,10 @@
 <template>
   <div class="panel">
-    <h3>图片预览</h3>
+    <h3>{{ $t('imagePreview.title') }}</h3>
     <div v-if="images.length" class="img-list">
       <span v-for="img in images.slice(0, 5)" :key="img" class="img-tag">{{ img }}</span>
     </div>
-    <p v-else class="empty">暂无图片</p>
+    <p v-else class="empty">{{ $t('imagePreview.empty') }}</p>
   </div>
 </template>
 

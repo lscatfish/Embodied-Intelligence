@@ -1,22 +1,22 @@
 <template>
   <div class="panel log-viewer">
     <div class="toolbar">
-      <h3>日志</h3>
+      <h3>{{ $t('logViewer.title') }}</h3>
       <div class="sources">
         <label v-for="s in sourceList" :key="s.key" :class="['chip', s.key, { off: !enabled[s.key] }]">
           <input type="checkbox" v-model="enabled[s.key]" />
-          {{ s.label }}
+          {{ $t('logViewer.sources.' + s.key) }}
         </label>
       </div>
-      <input class="search" v-model="search" placeholder="搜索…" />
-      <button :class="['follow-btn', { on: autoFollow }]" @click="toggleFollow">跟随</button>
-      <span class="new-indicator" v-if="newCount > 0 && !autoFollow" @click="scrollToBottom">↓ {{ newCount }} 条新</span>
+      <input class="search" v-model="search" :placeholder="$t('logViewer.searchPlaceholder')" />
+      <button :class="['follow-btn', { on: autoFollow }]" @click="toggleFollow">{{ $t('logViewer.follow') }}</button>
+      <span class="new-indicator" v-if="newCount > 0 && !autoFollow" @click="scrollToBottom">↓ {{ newCount }} {{ $t('logViewer.newEntries') }}</span>
     </div>
     <div class="log-list" ref="list" @scroll="onScroll">
-      <div v-if="loadingOlder" class="loading">加载更早…</div>
+      <div v-if="loadingOlder" class="loading">{{ $t('logViewer.loadingOlder') }}</div>
       <div v-for="(l, i) in filtered" :key="i" class="log-line" :class="l.level">
         <span class="time">{{ l.time ? l.time.slice(11, 23) : '--:--:--.---' }}</span>
-        <span class="src" :class="l.source">{{ sourceLabel[l.source] || l.source }}</span>
+        <span class="src" :class="l.source">{{ $t('logViewer.sourceLabels.' + l.source) }}</span>
         <span class="msg">{{ l.message }}</span>
       </div>
     </div>
@@ -28,11 +28,10 @@ import socket from '../socket.js'
 import { api } from '../api.js'
 
 const SOURCE_LIST = [
-  { key: 'agent', label: 'Agent' },
-  { key: 'speech', label: 'PC语音' },
-  { key: 'eai_box', label: 'EAI_BOX' },
+  { key: 'agent' },
+  { key: 'speech' },
+  { key: 'eai_box' },
 ]
-const SOURCE_LABEL = { agent: 'Agent', speech: '语音', eai_box: '盒子' }
 const TAIL_N = 500
 
 export default {
@@ -40,7 +39,6 @@ export default {
   data() {
     return {
       sourceList: SOURCE_LIST,
-      sourceLabel: SOURCE_LABEL,
       enabled: { agent: true, speech: true, eai_box: true },
       search: '',
       autoFollow: true,

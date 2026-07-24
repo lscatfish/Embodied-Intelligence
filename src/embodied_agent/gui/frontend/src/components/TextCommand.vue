@@ -1,9 +1,9 @@
 <template>
   <div class="panel">
-    <h3>文字指令（语音备用）</h3>
+    <h3>{{ $t('textCommand.title') }}</h3>
     <div class="input-row">
-      <input v-model="text" placeholder="输入指令..." @keyup.enter="send" />
-      <button @click="send">发送</button>
+      <input v-model="text" :placeholder="$t('textCommand.placeholder')" @keyup.enter="send" />
+      <button @click="send">{{ $t('textCommand.send') }}</button>
     </div>
   </div>
 </template>

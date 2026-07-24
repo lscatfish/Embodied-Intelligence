@@ -1,6 +1,6 @@
 <template>
   <div class="panel" v-if="total > 0">
-    <h3>任务进度</h3>
+    <h3>{{ $t('taskProgress.title') }}</h3>
     <div class="bar"><div class="fill" :style="{ width: pct + '%' }"></div></div>
     <p>{{ step }}/{{ total }} {{ info }}</p>
   </div>

@@ -5,11 +5,11 @@
 </template>
 
 <script>
-const LABELS = { idle: '等待唤醒', waiting: '等待指令', task1: '执行任务一', task2: '执行任务二', error: '异常', all_done: '全部完成' }
+const LABELS = { idle: 'idle', waiting: 'waiting', task1: 'task1', task2: 'task2', error: 'error', all_done: 'all_done' }
 export default {
   name: 'StatusBar',
   props: { state: { type: String, default: 'idle' } },
-  computed: { stateLabel() { return LABELS[this.state] || this.state } },
+  computed: { stateLabel() { return this.$t('status.' + (LABELS[this.state] || this.state)) } },
 }
 </script>
 

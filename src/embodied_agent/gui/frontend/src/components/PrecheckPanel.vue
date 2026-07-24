@@ -1,11 +1,11 @@
 <template>
   <div class="panel">
-    <h3>预检 <button class="run-btn" @click="$emit('run')">重新检测</button></h3>
+    <h3>{{ $t('precheckPanel.title') }} <button class="run-btn" @click="$emit('run')">{{ $t('precheckPanel.run') }}</button></h3>
     <div class="items">
       <span v-for="item in items" :key="item.name" :class="['item', item.ok ? 'ok' : 'fail']">
         {{ item.ok ? '✓' : '✗' }} {{ item.name }}
       </span>
-      <span v-if="!items.length" class="empty">点击"重新检测"开始预检</span>
+      <span v-if="!items.length" class="empty">{{ $t('precheckPanel.empty') }}</span>
     </div>
   </div>
 </template>

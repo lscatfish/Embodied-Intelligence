@@ -1,17 +1,17 @@
 <template>
   <div class="panel">
-    <h3>AI 盒子音频桥接（EAI_BOX）</h3>
+    <h3>{{ $t('eaiBoxPanel.title') }}</h3>
     <div class="fields">
-      <label>IP <input v-model="ip" placeholder="192.168.0.197" /></label>
-      <label>用户名 <input v-model="user" placeholder="lscatfish" /></label>
-      <label>密码 <input v-model="password" type="password" placeholder="****" /></label>
+      <label>{{ $t('eaiBoxPanel.ip') }} <input v-model="ip" placeholder="192.168.0.197" /></label>
+      <label>{{ $t('eaiBoxPanel.user') }} <input v-model="user" placeholder="lscatfish" /></label>
+      <label>{{ $t('eaiBoxPanel.password') }} <input v-model="password" type="password" placeholder="****" /></label>
     </div>
     <div class="actions">
-      <button @click="test" :disabled="loading">测试连接</button>
-      <button @click="deploy" :disabled="loading" class="primary">{{ loading ? '部署中…' : '部署' }}</button>
-      <button @click="start" :disabled="loading">启动</button>
-      <button @click="stop" :disabled="loading">停止</button>
-      <button @click="status" :disabled="loading">状态</button>
+      <button @click="test" :disabled="loading">{{ $t('eaiBoxPanel.test') }}</button>
+      <button @click="deploy" :disabled="loading" class="primary">{{ loading ? $t('eaiBoxPanel.deploying') : $t('eaiBoxPanel.deploy') }}</button>
+      <button @click="start" :disabled="loading">{{ $t('eaiBoxPanel.start') }}</button>
+      <button @click="stop" :disabled="loading">{{ $t('eaiBoxPanel.stop') }}</button>
+      <button @click="status" :disabled="loading">{{ $t('eaiBoxPanel.status') }}</button>
     </div>
     <p class="msg" :class="result.ok ? 'ok' : 'fail'" v-if="result.msg">{{ result.msg }}</p>
     <div class="steps" v-if="result.steps && result.steps.length">
@@ -35,11 +35,11 @@ export default {
     async test() { this.result = await api.eaiBoxTest(this.ip, this.user, this.password) },
     async deploy() {
       this.loading = true
-      this.result = { msg: '部署中（传输 bridge_dist + 装依赖 + systemd），可能需 1-2 分钟，请等待…' }
+      this.result = { msg: this.$t('eaiBoxPanel.deployWait') }
       try {
         this.result = await api.eaiBoxDeploy(this.ip, this.user, this.password)
       } catch (e) {
-        this.result = { ok: false, msg: '部署请求失败: ' + e }
+        this.result = { ok: false, msg: this.$t('eaiBoxPanel.deployReqFailed') + e }
       } finally {
         this.loading = false
       }

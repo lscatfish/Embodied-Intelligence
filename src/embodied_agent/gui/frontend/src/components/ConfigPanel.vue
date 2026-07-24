@@ -1,8 +1,8 @@
 <template>
   <div class="panel">
-    <h3>配置面板 <button class="save-btn" @click="save">保存到本地</button></h3>
+    <h3>{{ $t('configPanel.title') }} <button class="save-btn" @click="save">{{ $t('configPanel.save') }}</button></h3>
     <div v-for="(fields, group) in groups" :key="group" class="group">
-      <h4>{{ group }}</h4>
+      <h4>{{ $t('configPanel.groups.' + group) }}</h4>
       <div class="field" v-for="(val, key) in fields" :key="key">
         <label>{{ key }}</label>
         <input v-model="form[key]" :placeholder="String(val)" />
