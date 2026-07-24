@@ -18,6 +18,7 @@
 | `aubo_mock_client/` | 模拟 AUBO 机械臂 TCP 客户端，连接 Agent 联调 | lscatfish |
 | `speech_mock/` | Speech WebSocket mock 服务端（:8765），模拟 EAI_BOX 语音事件 | lscatfish |
 | `speech_assets/` | 批量生成预合成 TTS 语音文件 | lscatfish |
+| `vm_tcp_test/` | VisionMaster TCP 协议全面测试（六色/边界/连续/恢复） | lscatfish |
 
 ## 用法
 
@@ -30,4 +31,7 @@ uv run uvicorn tools.speech_mock.main:app --host 0.0.0.0 --port 8765
 
 # 生成语音资源
 python tools/speech_assets/main.py
+
+# VM TCP 协议测试
+python tools/vm_tcp_test/main.py --host 192.168.0.200 --port 8000
 ```
