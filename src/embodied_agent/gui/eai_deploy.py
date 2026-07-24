@@ -2,11 +2,17 @@
 
 替代旧版 nohup 启动，统一用 systemd 用户服务（崩溃重启 Restart=always、linger 持久化）。
 逻辑等价于 deploy/linux/remote_deploy.py，但改用 paramiko（密码认证）以便从 Web GUI 触发。
+
+网络策略：盒子安装**默认走 PC 代理（proxy.py :18080）**，绝不直接使用盒子网络。
+部署时自动在 PC 拉起 proxy.py（若未运行），盒子 pip 经 http://<PC-IP>:18080 下载。
 """
 
 from __future__ import annotations
 
 import logging
+import socket
+import subprocess
+import time
 from pathlib import Path
 
 _log = logging.getLogger(__name__)
@@ -15,6 +21,7 @@ _log = logging.getLogger(__name__)
 LOCAL_DIST = Path(__file__).resolve().parents[3] / "deploy" / "linux" / "bridge_dist"
 
 SERVICE_NAME = "eai-bridge.service"
+PC_PROXY_PORT = 18080
 
 UNIT_TEMPLATE = """[Unit]
 Description=EAI_BOX Audio Bridge
@@ -40,6 +47,40 @@ def _systemctl_cmd(action: str) -> str:
     return f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user {action} {SERVICE_NAME}"
 
 
+def _port_open(port: int, host: str = "127.0.0.1") -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def _ensure_pc_proxy(port: int = PC_PROXY_PORT) -> tuple[subprocess.Popen | None, bool]:
+    """确保 PC 代理（proxy.py）在 :port 运行。
+
+    已运行 -> (None, True)；未运行则自动拉起 `uv run --with proxy.py proxy.py`。
+    返回 (proc, ok)：proc 非空表示由本次启动（需调用方停止），ok 表示端口可用。
+    """
+    if _port_open(port):
+        return None, True
+    try:
+        proc = subprocess.Popen(
+            ["uv", "run", "--with", "proxy.py", "proxy.py", "--hostname", "0.0.0.0", "--port", str(port)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        return None, False
+    for _ in range(30):  # 最多等 15s（uv 解析 proxy.py + 启动）
+        if _port_open(port):
+            return proc, True
+        if proc.poll() is not None:
+            return None, False  # 进程已退出
+        time.sleep(0.5)
+    proc.terminate()
+    return None, False
+
+
 class EaiBoxDeployer:
     """一键部署 bridge_dist 到 EAI_BOX 并安装 systemd 用户服务。"""
 
@@ -50,6 +91,7 @@ class EaiBoxDeployer:
         self.remote_dir = remote_dir or f"/home/{user}/MyProj/bridge_dist"
         self._client = None
         self._steps: list[dict] = []
+        self._proxy_proc: subprocess.Popen | None = None
 
     def deploy(self) -> dict:
         """执行全流程部署，返回 {ok, msg, steps}。阻塞，需在线程中调用。"""
@@ -70,9 +112,15 @@ class EaiBoxDeployer:
             return {"ok": False, "msg": f"SSH 连接失败: {exc}", "steps": []}
         self._client = client
         try:
+            if not self._prepare_pc_proxy():
+                return {"ok": False, "msg": "PC 代理未就绪，无法安装依赖（不使用盒子网络）", "steps": self._steps}
             self._step("创建目录", f"mkdir -p {self.remote_dir}")
             self._transfer()
-            self._step("安装依赖(setup.sh)", f"cd {self.remote_dir} && bash setup.sh", timeout=300)
+            self._step(
+                "安装依赖(setup.sh)",
+                f"cd {self.remote_dir} && PROXY=http://{self._pc_ip}:{PC_PROXY_PORT} bash setup.sh",
+                timeout=600,
+            )
             self._write_env()
             self._install_service()
             self._enable_linger()
@@ -80,7 +128,45 @@ class EaiBoxDeployer:
             msg = "部署完成，服务已启动" if ok else "部署未完全成功，见步骤详情"
             return {"ok": ok, "msg": msg, "steps": self._steps}
         finally:
+            self._stop_pc_proxy()
             client.close()
+
+    def _prepare_pc_proxy(self) -> bool:
+        """探测 PC IP（盒子视角）+ 确保 PC 代理运行。失败返回 False。"""
+        ok_ip, pc_ip = self._run("echo $SSH_CONNECTION | awk '{print $1}'", timeout=5)
+        pc_ip = pc_ip.strip()
+        if not ok_ip or not pc_ip:
+            self._steps.append({"name": "探测 PC IP", "ok": False, "output": "无法从 SSH_CONNECTION 获取 PC IP"})
+            return False
+        self._pc_ip = pc_ip
+        proc, ok = _ensure_pc_proxy()
+        self._proxy_proc = proc
+        tag = "自动启动" if proc else "已运行"
+        self._steps.append(
+            {
+                "name": f"PC 代理(:{PC_PROXY_PORT})",
+                "ok": ok,
+                "output": (
+                    f"就绪（{tag}），box 经 http://{pc_ip}:{PC_PROXY_PORT} 下载"
+                    if ok
+                    else f"未运行且自动启动失败。请在 PC 手动启动 proxy.py（端口 {PC_PROXY_PORT}）"
+                ),
+            }
+        )
+        return ok
+
+    def _stop_pc_proxy(self) -> None:
+        if self._proxy_proc is None:
+            return
+        try:
+            self._proxy_proc.terminate()
+            self._proxy_proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001
+            try:
+                self._proxy_proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+        self._proxy_proc = None
 
     # ─── 步骤 ───
 

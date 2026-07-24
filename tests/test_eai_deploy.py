@@ -48,3 +48,16 @@ def test_skip_names_excludes_generated():
     assert "venv" in _SKIP_NAMES
     assert "logs" in _SKIP_NAMES
     assert ".env" in _SKIP_NAMES
+
+
+
+def test_port_open_closed_port():
+    from embodied_agent.gui.eai_deploy import _port_open
+
+    assert _port_open(1) is False  # 端口 1 几乎必然未开
+
+
+def test_pc_proxy_port_constant():
+    from embodied_agent.gui.eai_deploy import PC_PROXY_PORT
+
+    assert PC_PROXY_PORT == 18080

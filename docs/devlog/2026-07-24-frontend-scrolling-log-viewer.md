@@ -108,3 +108,14 @@
 - [ ] 上机验证 GUI 一键部署全流程（SFTP 传输、setup.sh 代理/依赖、systemd、linger）。
 - [ ] linger 依赖 sudo/root；非 root 且无 sudo 时服务 SSH 断开后会停（部署步骤会标红提示）。
 - [ ] 首次安装需 PC:18080 代理或 OFFLINE_WHEELS；重部署（venv 已在）pip 为 no-op。
+
+
+### 网络策略修订（同日）
+
+用户要求：盒子安装默认走 PC 代理，不使用盒子网络。
+
+- `bridge_dist/setup.sh` 去掉直接联网 fallback：无 PROXY 且无 OFFLINE_WHEELS 时直接报错退出，确保盒子绝不尝试自身网络。
+- `EaiBoxDeployer` 显式探测 PC IP（SSH_CONNECTION）并传 `PROXY=http://<PC-IP>:18080` 给 setup.sh；部署前自动在 PC 拉起 `proxy.py`（`uv run --with proxy.py proxy.py --hostname 0.0.0.0 --port 18080`），部署后停止；已运行则复用。
+- proxy 起不来时部署中止并提示手动启动，不回退到盒子直连。
+- 新增 `_port_open`/`PC_PROXY_PORT` 测试（eai_deploy 共 8 测试全过）。
+- 启动指南 Step 3 更新：标注默认走 PC 代理 + 不走盒子网络。

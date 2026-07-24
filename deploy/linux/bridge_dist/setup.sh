@@ -45,6 +45,11 @@ if [ -n "${PROXY}" ]; then
     PIP_FLAGS+=("--proxy" "${PROXY}")
 fi
 
+if [ -z "${PROXY}" ] && [ -z "${OFFLINE_WHEELS}" ]; then
+    echo "Error: 必须指定 PROXY（PC 代理 http://<PC-IP>:18080）或 OFFLINE_WHEELS，禁止直接使用盒子网络。" >&2
+    exit 1
+fi
+
 echo "Upgrading pip..."
 if [ -n "${OFFLINE_WHEELS}" ]; then
     "${PIP}" install --upgrade --no-index --find-links "${OFFLINE_WHEELS}" pip
