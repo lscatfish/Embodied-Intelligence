@@ -1,7 +1,7 @@
 """生成预合成语音文件（assets/speech/）。
 
 使用 Piper TTS 中文模型合成固定语句，避免实时 TTS 延迟。
-模型从 aubo_dev/MODELS/tts/zh/ 只读加载。
+模型从 speech_models/tts/zh/ 只读加载。
 
 用法：
     uv run python tools/generate_speech_assets.py
@@ -17,7 +17,7 @@ import numpy as np
 from embodied_agent.speech.engines.piper_tts import PiperTTS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-MODEL_PATH = REPO_ROOT / "aubo_dev" / "MODELS" / "tts" / "zh" / "zh_CN-huayan-medium.onnx"
+MODEL_PATH = REPO_ROOT / "speech_models" / "tts" / "zh" / "zh_CN-huayan-medium.onnx"
 OUTPUT_DIR = REPO_ROOT / "assets" / "speech"
 
 # 预合成语句清单：文件名 → 文本

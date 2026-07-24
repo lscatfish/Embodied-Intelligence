@@ -46,12 +46,12 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | PC ↔ VisionMaster | 8000 | CRLF 分隔 ASCII | PC=客户端, VM=服务端 |
 | EAI_BOX ↔ PC | 8765 | WebSocket (JSON+PCM) | 盒子=客户端, PC=FastAPI 服务端 |
 
-- 协议详情见 `/protocol` skill 或 `aubo_pe/README.md`、`VisionMaster/tools/README.md`。
+- 协议详情见 `/protocol` skill 或 `hardware_refs/aubo_pe/README.md`、`hardware_refs/VisionMaster/tools/README.md`。
 - EAI_BOX 只做音频采集/播放，所有 AI 推理（唤醒、VAD、ASR、TTS）在 PC 端完成。
 
 ## 重要约束
 
-- **排除 `aubo_dev/`**：该目录是旧版 HTTP 协议实现，已 gitignore，不要参考或修改。
+- **排除 `hardware_refs/aubo_dev/`**：该目录是旧版 HTTP 协议实现，已 gitignore，不要参考或修改。
 - **IP 地址均为占位**：代码中出现的 IP（如 192.168.x.x、172.20.x.x）不是最终配置，冲突是正常的，最终统一部署时修改。
 - **无现场网络**：比赛现场不提供网络，大模型可用本地或云端 API 但需自备网络。
 - 源码在 `src/embodied_agent/`，hatchling 构建，入口 `embodied_agent:cli`（Click）。
@@ -62,7 +62,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 - **禁止过多兜底机制**：不要写层层 fallback/try-except 嵌套。错误该抛就抛，该停就停。过度兜底会掩盖真实问题。
 - **禁止删除系统文件**：不得删除机器人系统文件、VM 配置文件、模型文件、.env 等。删除操作一律先确认。
 - **禁止高危操作**：不得执行 `rm -rf`、`git push --force`、格式化磁盘、覆盖未提交代码等不可逆操作。
-- **已有业务逻辑非必要不重构**：已测试通过的模块（speech、aubo_pe Lua）不要动，除非明确要求。
+- **已有业务逻辑非必要不重构**：已测试通过的模块（speech、hardware_refs/aubo_pe Lua）不要动，除非明确要求。
 - **前后端通信必须严格对应**：API 路径、字段名、事件名必须前后端一致，改了后端必须同步前端。
 
 ## 开发日志

@@ -78,12 +78,12 @@ uv sync --extra speech-pc --extra dev
 
 ### 第 2 步：模型文件（不提交 Git）
 
-确认以下 aubo_dev 官方资源存在：
+确认以下 `speech_models/` 模型文件存在：
 
-- `aubo_dev/aubo_app/adapters/speech/resources/wakeup_xiaoyitx.table` — Azure 唤醒词模型（临时方案）
-- `aubo_dev/aubo_app/adapters/speech/resources/silero_vad.onnx` — Silero VAD
-- `aubo_dev/MODELS/asr/` — Qwen3-ASR（`conv_frontend.onnx`、`encoder.int8.onnx`、`decoder.int8.onnx`、`tokenizer/`）
-- `aubo_dev/MODELS/tts/zh/zh_CN-huayan-medium.onnx` — Piper TTS
+- `speech_models/speech_resources/wakeup_xiaoyitx.table` — Azure 唤醒词模型（临时方案）
+- `speech_models/speech_resources/silero_vad.onnx` — Silero VAD
+- `speech_models/asr/` — Qwen3-ASR（`conv_frontend.onnx`、`encoder.int8.onnx`、`decoder.int8.onnx`、`tokenizer/`）
+- `speech_models/tts/zh/zh_CN-huayan-medium.onnx` — Piper TTS
 
 唤醒应答音频 `assets/speech/wakeup_reply.wav` 已预合成并随仓库分发，无需模型生成。
 
@@ -109,7 +109,7 @@ curl http://localhost:8765/health
 GPU 推理自检（可选）：
 
 ```powershell
-uv run python -c "from embodied_agent.speech.engines.qwen3_asr import Qwen3ASR; asr=Qwen3ASR('aubo_dev/MODELS/asr', provider='cuda'); print(asr.init_asr_engine()); print(asr.recognize('aubo_dev/src/learn/multi_brains/system_vioce/test_zh.wav'))"
+uv run python -c "from embodied_agent.speech.engines.qwen3_asr import Qwen3ASR; asr=Qwen3ASR('speech_models/asr', provider='cuda'); print(asr.init_asr_engine()); print(asr.recognize('hardware_refs/aubo_dev/src/learn/multi_brains/system_vioce/test_zh.wav'))"
 # 期望: True 然后 [True, '你好，我是巨身智能机器人。']
 ```
 
