@@ -1,0 +1,332 @@
+-- Iterative vision-guided pick and place client for AUBO PE V4.x.
+-- Start only after moving the robot to a validated photo pose.
+
+-- ============================================================
+-- 模块 1：网络、任务数量、运行模式和下降距离配置
+-- ============================================================
+-- AUBO 只连接总控电脑，不直接连接 VisionMaster。
+-- 总控电脑负责触发视觉、转换协议，并一次返回抓取点和放置点。
+SERVER_IP = "192.168.247.1"
+SERVER_PORT = 8888
+SERVER_PORT_TEXT = tostring(SERVER_PORT)
+TASK_COUNT = 6
+MAX_FRAME_LENGTH = 512
+
+-- COMMUNICATION_ONLY：只通信，不求逆解、不运动。
+-- ABOVE_ONLY：只运动到抓取上方、放置上方，再返回拍照位。
+-- FULL：执行完整的下降、抬升、转移、放置和返回拍照位动作。
+RUN_MODE = "FULL"
+
+-- 拍照位高度减去该距离，得到方块和托盘所在平面的工作高度。
+DESCEND_DISTANCE = 0.05
+
+-- TCP 可能拆包或粘包，因此使用全局缓冲区保存尚未解析的数据。
+receive_buffer = ""
+
+
+-- ============================================================
+-- 模块 2：字符串拆分工具
+-- ============================================================
+-- 按指定分隔符拆分文本。TASK 报文使用英文逗号分隔字段。
+function string.split(text, delimiter)
+    local result = {}
+
+    if (text == nil or text == "") then
+        return result
+    end
+
+    for item in (text .. delimiter):gmatch("(.-)" .. delimiter) do
+        table.insert(result, item)
+    end
+
+    return result
+end
+
+
+-- ============================================================
+-- 模块 3：TCP 消息发送、错误发送和 LF 分帧接收
+-- ============================================================
+-- 所有发给总控电脑的报文统一在末尾添加换行符 LF。
+function send_message(payload)
+    tcp.client.send_str_data(
+        SERVER_IP,
+        SERVER_PORT_TEXT,
+        payload .. "\n"
+    )
+end
+
+
+-- 错误报文携带当前任务编号。发生错误时不会增加 task_id。
+function send_error(task_id, reason)
+    send_message("ERROR," .. tostring(task_id) .. "," .. reason)
+end
+
+
+-- 持续接收数据，直到从缓冲区中提取出一条以 LF 结束的完整报文。
+-- 支持 TCP 拆包、粘包和 CRLF；空字符串表示暂时没有新数据。
+function receive_message()
+    while (true) do
+        local line_end = string.find(receive_buffer, "\n", 1, true)
+
+        -- 找到 LF 后只取第一帧，剩余内容留给下一次接收。
+        if (line_end ~= nil) then
+            local frame = string.sub(receive_buffer, 1, line_end - 1)
+            receive_buffer = string.sub(receive_buffer, line_end + 1)
+
+            -- 同时兼容 Windows 常用的 CRLF 结尾。
+            if (string.sub(frame, -1) == "\r") then
+                frame = string.sub(frame, 1, -2)
+            end
+
+            if (#frame > MAX_FRAME_LENGTH) then
+                return nil, "FORMAT"
+            end
+
+            return frame, nil
+        end
+
+        -- 未收到 LF 时限制缓冲区长度；额外一个 CR 可等待后续 LF 配对。
+        if (
+            #receive_buffer > MAX_FRAME_LENGTH and
+            not (
+                #receive_buffer == MAX_FRAME_LENGTH + 1 and
+                string.sub(receive_buffer, -1) == "\r"
+            )
+        ) then
+            receive_buffer = ""
+            return nil, "FORMAT"
+        end
+
+        local chunk = tcp.client.recv_str_data(SERVER_IP, SERVER_PORT_TEXT)
+
+        -- nil 视为接收失败；空字符串表示当前没有数据，短暂等待避免空转。
+        if (chunk == nil) then
+            receive_buffer = ""
+            return nil, "FORMAT"
+        elseif (chunk == "") then
+            sleep(0.01)
+        else
+            receive_buffer = receive_buffer .. chunk
+        end
+    end
+end
+
+
+-- ============================================================
+-- 模块 4：有限数字校验和完成消息发送
+-- ============================================================
+-- 排除 nil、NaN、正无穷和负无穷，防止无效坐标进入逆解。
+function is_finite_number(value)
+    return (
+        value ~= nil and
+        value == value and
+        value ~= math.huge and
+        value ~= -math.huge
+    )
+end
+
+
+-- 一轮任务的运动完成后通知总控电脑。
+function send_task_done(task_id)
+    send_message("DONE," .. tostring(task_id))
+end
+
+
+-- ============================================================
+-- 模块 5：运行模式合法性检查
+-- ============================================================
+-- 只允许三种预定义模式，避免拼写错误导致进入错误的运动分支。
+if (
+    RUN_MODE ~= "COMMUNICATION_ONLY" and
+    RUN_MODE ~= "ABOVE_ONLY" and
+    RUN_MODE ~= "FULL"
+) then
+    error("RUN_MODE must be COMMUNICATION_ONLY, ABOVE_ONLY, or FULL")
+end
+
+-- ============================================================
+-- 模块 6：记录启动拍照位、关节角、姿态和平面高度
+-- ============================================================
+-- Capture the verified startup photo pose exactly once.
+-- 启动脚本前必须先手动把机械臂移动到已经验证的拍照位。
+startup_waypoint = get_current_waypoint()
+
+-- 保存拍照位六个关节角，每轮结束后使用 move_joint 返回该位置。
+photo_joint = {
+    startup_waypoint.joint.j1,
+    startup_waypoint.joint.j2,
+    startup_waypoint.joint.j3,
+    startup_waypoint.joint.j4,
+    startup_waypoint.joint.j5,
+    startup_waypoint.joint.j6
+}
+
+-- 保存启动姿态四元数，并提取固定的 Rx、Ry。
+startup_quaternion = {
+    startup_waypoint.ori.w,
+    startup_waypoint.ori.x,
+    startup_waypoint.ori.y,
+    startup_waypoint.ori.z
+}
+safe_z = startup_waypoint.pos.z
+startup_rpy = quaternion2rpy(startup_quaternion)
+base_rx = startup_rpy[1]
+base_ry = startup_rpy[2]
+
+-- 所有方块和托盘位于同一固定高度平面。
+work_z = safe_z - DESCEND_DISTANCE
+
+-- ============================================================
+-- 模块 7：设置运动参数并连接总控电脑
+-- ============================================================
+-- 初始化全局运动参数。关节和末端速度均采用较低的调试值。
+init_global_move_profile()
+set_joint_maxvelc({
+    0.20, 0.20, 0.20,
+    0.20, 0.20, 0.20
+})
+set_joint_maxacc({
+    0.30, 0.30, 0.30,
+    0.30, 0.30, 0.30
+})
+set_end_maxvelc(0.10)
+set_end_maxacc(0.20)
+
+-- AUBO 是 TCP 客户端，总控电脑必须先监听 192.168.247.1:8888。
+tcp.client.connect(SERVER_IP, SERVER_PORT)
+
+-- ============================================================
+-- 模块 8：执行六轮视觉引导运动任务
+-- ============================================================
+-- 只有成功完成当前任务后，task_id 才会加一。
+task_id = 1
+
+while (task_id <= TASK_COUNT) do
+    -- 请求总控电脑触发一次拍照和视觉处理。
+    send_message("CAPTURE," .. tostring(task_id))
+
+    -- 等待总控电脑一次性返回抓取点和放置点。
+    received, receive_error = receive_message()
+
+    if (receive_error ~= nil) then
+        send_error(task_id, "FORMAT")
+    else
+        -- 期望格式：TASK,n,pick_x,pick_y,pick_rz,place_x,place_y,place_rz
+        fields = string.split(received, ",")
+
+        if (#fields ~= 8 or fields[1] ~= "TASK") then
+            send_error(task_id, "FORMAT")
+        else
+            received_task_id = tonumber(fields[2])
+
+            -- 返回的任务编号必须与当前等待的编号一致。
+            if (received_task_id == nil or received_task_id ~= task_id) then
+                send_error(task_id, "TASK_ID")
+            else
+                pick_x = tonumber(fields[3])
+                pick_y = tonumber(fields[4])
+                pick_rz = tonumber(fields[5])
+                place_x = tonumber(fields[6])
+                place_y = tonumber(fields[7])
+                place_rz = tonumber(fields[8])
+
+                -- 六个视觉结果都必须是有限数字。
+                if (
+                    not is_finite_number(pick_x) or
+                    not is_finite_number(pick_y) or
+                    not is_finite_number(pick_rz) or
+                    not is_finite_number(place_x) or
+                    not is_finite_number(place_y) or
+                    not is_finite_number(place_rz)
+                ) then
+                    send_error(task_id, "NUMBER")
+                else
+                    -- 通信测试模式不求逆解、不运动，直接确认本轮完成。
+                    if (RUN_MODE == "COMMUNICATION_ONLY") then
+                        send_task_done(task_id)
+                        task_id = task_id + 1
+                    else
+                        -- 保持拍照位的 Rx、Ry，只使用视觉返回的 Rz。
+                        pick_orientation = rpy2quaternion({
+                            base_rx, base_ry, pick_rz
+                        })
+                        place_orientation = rpy2quaternion({
+                            base_rx, base_ry, place_rz
+                        })
+
+                        -- 所有水平转移都先求安全高度的关节逆解。
+                        pick_above_joint = get_target_pose(
+                            {pick_x, pick_y, safe_z},
+                            pick_orientation,
+                            false
+                        )
+                        place_above_joint = get_target_pose(
+                            {place_x, place_y, safe_z},
+                            place_orientation,
+                            false
+                        )
+
+                        -- ABOVE_ONLY 不需要下降点逆解，先用 true 占位通过检查。
+                        pick_down_joint = true
+                        place_down_joint = true
+
+                        -- FULL 模式在首次运动前完成抓取和放置下降点逆解。
+                        if (RUN_MODE == "FULL") then
+                            pick_down_joint = get_target_pose(
+                                {pick_x, pick_y, work_z},
+                                pick_orientation,
+                                false
+                            )
+                            place_down_joint = get_target_pose(
+                                {place_x, place_y, work_z},
+                                place_orientation,
+                                false
+                            )
+                        end
+
+                        -- 任一必要逆解失败时不运动，并使用同一任务编号重试。
+                        if (
+                            pick_above_joint == false or
+                            pick_down_joint == false
+                        ) then
+                            send_error(task_id, "IK_PICK")
+                        elseif (
+                            place_above_joint == false or
+                            place_down_joint == false
+                        ) then
+                            send_error(task_id, "IK_PLACE")
+                        else
+                            -- ABOVE_ONLY：只验证两个上方点和返回拍照位。
+                            if (RUN_MODE == "ABOVE_ONLY") then
+                                move_joint(pick_above_joint, true)
+                                move_joint(place_above_joint, true)
+                                move_joint(photo_joint, true)
+                            else
+                                -- FULL：抓取上方、下降、抬升、放置上方、下降、抬升、拍照位。
+                                -- 脚本只负责运动，不控制吸盘或任何电气 I/O。
+                                move_joint(pick_above_joint, true)
+                                move_line(pick_down_joint, true)
+                                move_line(pick_above_joint, true)
+                                move_joint(place_above_joint, true)
+                                move_line(place_down_joint, true)
+                                move_line(place_above_joint, true)
+                                move_joint(photo_joint, true)
+                            end
+
+                            -- 返回拍照位后通知成功，再进入下一轮。
+                            send_task_done(task_id)
+                            task_id = task_id + 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- 模块 9：通知全部完成并断开 TCP 连接
+-- ============================================================
+-- 六轮全部成功后通知总控电脑，然后正常关闭连接。
+send_message("ALL_DONE")
+tcp.client.disconnect(SERVER_IP, SERVER_PORT)
