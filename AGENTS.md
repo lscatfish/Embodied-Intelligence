@@ -111,6 +111,29 @@ logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/�
 - [x] ~~Lua 脚本重写（命令-响应模式）~~（已完成：robot/lua/command_server.aubo）
 - [x] ~~九点标定脚本~~（已完成：calibration/nine_point.py，待上机采集）
 
+## 目录结构约定
+
+### tests/
+
+按功能模块分子目录，每个子目录对应一个业务域：
+
+```
+tests/
+├── agent/      # Agent 编排 + 核心模块
+├── ai/         # 大模型连通
+├── deploy/     # EAI_BOX 环境 + 部署包
+├── gui/        # 前端/日志查看器
+├── infra/      # 日志装饰器等基础设施
+└── speech/     # 语音全链路
+```
+
+- 新增测试文件放入对应功能目录，不要放在 tests/ 根目录。
+- 目录名不得与 Python 标准库重名（如 logging → infra）。
+
+### tools/
+
+每个工具独立成包（包名即工具名），详见 [tools/README.md](tools/README.md)。
+
 ## 补充说明
 
 - 可在子目录放置 `AGENTS.md` 提供模块级指导（自动加载）。

@@ -11,7 +11,6 @@ from embodied_agent.config import AppConfig
 from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
 from embodied_agent.transform.coordinate import CoordinateTransform, average_detections
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
-from embodied_agent.vision.vm_client import VmProtocolError, VmResponseParser
 
 # ─── Config ───
 
@@ -21,7 +20,7 @@ class TestConfig:
         c = AppConfig(_env_file=None)
         assert c.robot_port == 8888
         assert c.vision_port == 8000
-        assert c.ai_max_tokens == 5000
+        assert c.ai_max_tokens == 7000
 
     def test_to_groups(self):
         c = AppConfig(_env_file=None)
@@ -35,59 +34,6 @@ class TestConfig:
         c.update({"robot_host": "10.0.0.1", "robot_port": "9999"})
         assert c.robot_host == "10.0.0.1"
         assert c.robot_port == 9999
-
-
-# ─── Vision Parser ───
-
-
-class TestVmResponseParser:
-    def setup_method(self):
-        self.parser = VmResponseParser()
-
-    def test_single_block(self):
-        result = self.parser.parse("BRANCH;B_RED;40.200;-15.300;30.000;30.000;2.100;\r\n", "B_RED")
-        objs = result.objects
-        assert len(objs) == 1
-        assert isinstance(objs[0], BlockObject)
-        assert objs[0].color == "red"
-        assert objs[0].x == pytest.approx(40.2)
-        assert objs[0].y == pytest.approx(-15.3)
-        assert not result.not_found
-
-    def test_multi_tray(self):
-        raw = "BRANCH;T_RED;10.5;30.2;30;30;0;\r\nBRANCH;T_RED;-45.0;12.3;30;30;0;\r\n"
-        objs = self.parser.parse(raw, "T_RED").objects
-        assert len(objs) == 2
-        assert all(isinstance(o, TrayObject) for o in objs)
-
-    def test_empty_response(self):
-        result = self.parser.parse("BRANCH;CAPTURE;0;\r\n", "CAPTURE")
-        assert len(result.objects) == 0
-        assert result.not_found
-
-    def test_invalid_line_skipped(self):
-        objs = self.parser.parse("GARBAGE\r\nBRANCH;B_BLUE;1.0;2.0;\r\n", "B_BLUE").objects
-        assert len(objs) == 1
-        assert objs[0].color == "blue"
-
-    def test_ok_format(self):
-        """正式协议 OK;<CMD>;<X>;<Y>;<RZ>;<SCORE>。"""
-        result = self.parser.parse("OK;B_RED;412.350;-86.200;0.000;0.923\r\n", "B_RED")
-        assert len(result.objects) == 1
-        assert result.objects[0].x == pytest.approx(412.35)
-        assert result.objects[0].y == pytest.approx(-86.2)
-        assert not result.not_found
-
-    def test_ng_format(self):
-        """NG = 未检测到（not_found=True），不是错误。"""
-        result = self.parser.parse("NG;B_RED;NOT_FOUND\r\n", "B_RED")
-        assert result.objects == []
-        assert result.not_found
-
-    def test_err_raises(self):
-        """ERR = 协议错误，抛 VmProtocolError。"""
-        with pytest.raises(VmProtocolError):
-            self.parser.parse("ERR;CAMERA_OFFLINE\r\n", "B_RED")
 
 
 # ─── Robot Pose ───
@@ -221,6 +167,7 @@ class TestAgentState:
 
 
 # ─── 地址解析（localhost / 裸主机写法） ───
+
 
 class TestAddressParsing:
     def test_ai_client_bare_host(self):

@@ -276,38 +276,10 @@ class NinePointCalibration:
 
 ## TCP 协议细节
 
-### 帧格式
-
-| 方向 | 格式 | 示例 |
-|------|------|------|
-| PC→VM | `COMMAND\r\n` | `B_RED\r\n` |
-| VM→PC | 多行，每行一个物体 | 见下方 |
-
-### VM 响应格式（多物体）
-
-一次命令可能返回多个物体，格式待与 VM 方案配置确认。预期格式：
-
-```
-BRANCH;B_RED;<N>;<X1>;<Y1>;<W1>;<H1>;<A1>;<X2>;<Y2>;<W2>;<H2>;<A2>;\r\n
-```
-
-或逐行返回：
-```
-OBJ;B_RED;<X1>;<Y1>;<W1>;<H1>;<A1>\r\n
-OBJ;B_RED;<X2>;<Y2>;<W2>;<H2>;<A2>\r\n
-END;B_RED\r\n
-```
-
-> **注意**：具体格式取决于 VM 通信管理模块的配置。VmClient 的解析逻辑需要适配实际格式。
-> 现有的 `vm_tcp_tester.py` 是单物体格式 `BRANCH;<CMD>;<X>;<Y>;\r\n`，后续需扩展。
-
-### 命令表
-
-| 命令 | 含义 | 区域 |
-|------|------|------|
-| `B_RED` ~ `B_PURPLE` | 检测该颜色所有物体 | 源区（待装配区） |
-| `T_RED` ~ `T_PURPLE` | 检测该颜色所有物体 | 目标区（装配区） |
-| `CAPTURE` | 触发拍照（任务卡） | 任务卡区域 |
+> **协议以 [`docs/VisionMaster_TCP视觉接口协议.md`](../VisionMaster_TCP视觉接口协议.md) 为唯一权威**：
+> 裸颜色命令（`RED`/`ORANGE`/…/`PURPLE`）、响应 `BRANCH;<COUNT>;<COLOR>;(X;Y;ANGLE)…;`、
+> 零结果 `BRANCH;0;<COLOR>;;`、区域由机械臂位置决定（测试服务 `--region` 定死）。
+> 本节不再重复协议字段，下方代码示例中的 `B_`/`T_` 前缀命令为旧联调格式，**待按新协议改造 `vm_client.py`**。
 
 ### 连接约束
 

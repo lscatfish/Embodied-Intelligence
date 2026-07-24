@@ -1,12 +1,17 @@
 import socketserver
+import tempfile
 import threading
 import time
 import unittest
 from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
 
 from vm_tcp_tester import (
+    CAPTURE_COMMAND,
+    DEFAULT_CAPTURE_DIR,
     ConnectionState,
+    FileStamp,
     PRESET_COMMANDS,
     ProtocolError,
     VisionMasterTesterApp,
@@ -17,7 +22,10 @@ from vm_tcp_tester import (
     parse_port,
     parse_response,
     parse_timeout,
+    select_stable_new_image,
+    snapshot_jpeg_files,
     validate_command,
+    wait_for_new_capture,
 )
 
 
@@ -155,6 +163,23 @@ class InputValidationTests(unittest.TestCase):
 
 
 class VmTcpClientTests(unittest.TestCase):
+    def test_send_only_sends_capture_without_reading(self):
+        with running_server(response=b"") as server:
+            client = VmTcpClient()
+            client.connect("127.0.0.1", server.server_address[1], 0.2)
+
+            started = time.monotonic()
+            client.send_only("CAPTURE")
+            elapsed = time.monotonic() - started
+
+            deadline = time.monotonic() + 1.0
+            while not server.received and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertLess(elapsed, 0.15)
+            self.assertEqual(server.received, [b"CAPTURE\r\n"])
+            self.assertTrue(client.connected)
+            client.disconnect()
+
     def test_request_sends_exact_crlf_and_reads_one_line(self):
         with running_server() as server:
             client = VmTcpClient()
@@ -269,6 +294,101 @@ class VmTcpClientTests(unittest.TestCase):
             errors.append(exc)
 
 
+class CaptureFileTests(unittest.TestCase):
+    def test_capture_defaults_are_stable(self):
+        self.assertEqual(CAPTURE_COMMAND, "CAPTURE")
+        self.assertEqual(DEFAULT_CAPTURE_DIR, Path(r"D:\TaskCardImages"))
+
+    def test_snapshot_only_contains_jpeg_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "old.jpg").write_bytes(b"jpg")
+            (root / "upper.JPEG").write_bytes(b"jpeg")
+            (root / "ignore.png").write_bytes(b"png")
+
+            snapshot = snapshot_jpeg_files(root)
+
+            self.assertEqual(
+                {path.name for path in snapshot},
+                {"old.jpg", "upper.JPEG"},
+            )
+
+    def test_existing_file_is_not_a_new_capture(self):
+        path = Path("old.jpg")
+        stamp = FileStamp(size=10, mtime_ns=100)
+
+        self.assertIsNone(
+            select_stable_new_image(
+                {path: stamp},
+                {path: stamp},
+                {path: stamp},
+            )
+        )
+
+    def test_new_file_must_be_nonempty_and_stable(self):
+        path = Path("任务卡_1.jpg")
+        changing = FileStamp(size=10, mtime_ns=100)
+        stable = FileStamp(size=20, mtime_ns=200)
+
+        self.assertIsNone(
+            select_stable_new_image(
+                {},
+                {path: changing},
+                {path: stable},
+            )
+        )
+        self.assertEqual(
+            select_stable_new_image(
+                {},
+                {path: stable},
+                {path: stable},
+            ),
+            path,
+        )
+        self.assertIsNone(
+            select_stable_new_image(
+                {},
+                {path: FileStamp(0, 200)},
+                {path: FileStamp(0, 200)},
+            )
+        )
+
+    def test_wait_for_new_capture_returns_file_after_it_stabilizes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline = snapshot_jpeg_files(root)
+            target = root / "任务卡_2.jpg"
+
+            def writer():
+                time.sleep(0.03)
+                target.write_bytes(b"complete-jpeg")
+
+            thread = threading.Thread(target=writer)
+            thread.start()
+            result = wait_for_new_capture(
+                root,
+                baseline,
+                timeout=0.5,
+                poll_interval=0.02,
+            )
+            thread.join()
+
+            self.assertEqual(result, target)
+
+    def test_wait_for_new_capture_times_out_without_new_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            self.assertIsNone(
+                wait_for_new_capture(
+                    root,
+                    snapshot_jpeg_files(root),
+                    timeout=0.05,
+                    poll_interval=0.01,
+                )
+            )
+
+
 class UiModelTests(unittest.TestCase):
     def test_gui_entry_points_are_available(self):
         self.assertTrue(callable(VisionMasterTesterApp))
@@ -298,8 +418,18 @@ class UiModelTests(unittest.TestCase):
     def test_connection_states_have_stable_wire_independent_values(self):
         self.assertEqual(
             [state.value for state in ConnectionState],
-            ["disconnected", "connecting", "connected", "waiting"],
+            [
+                "disconnected",
+                "connecting",
+                "connected",
+                "waiting",
+                "capturing",
+            ],
         )
+
+    def test_capture_entry_points_are_available(self):
+        self.assertTrue(callable(VisionMasterTesterApp.start_capture))
+        self.assertTrue(callable(VisionMasterTesterApp._capture_worker))
 
     def test_format_log_line_contains_time_kind_and_message(self):
         now = datetime(2026, 7, 21, 9, 8, 7)
