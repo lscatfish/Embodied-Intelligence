@@ -46,7 +46,8 @@
     "newNamePlaceholder": "新点位名称",
     "newNotePlaceholder": "备注",
     "create": "新建",
-    "captureCurrent": "获取当前位置并保存"
+    "captureCurrent": "获取当前位置并保存",
+    "delete": "删除"
   },
   "configPanel": {
     "title": "配置面板",
@@ -60,7 +61,10 @@
       "语音参数": "语音参数",
       "任务参数": "任务参数",
       "日志": "日志",
-      "点位文件": "点位文件"
+      "点位文件": "点位文件",
+      "视觉": "视觉",
+      "语音": "语音",
+      "任务": "任务"
     }
   },
   "precheckPanel": {
@@ -129,7 +133,8 @@
       "agent": "Agent",
       "speech": "语音",
       "eai_box": "盒子"
-    }
+    },
+    "debug": "调试"
   },
   "logsPage": {
     "back": "返回首页"

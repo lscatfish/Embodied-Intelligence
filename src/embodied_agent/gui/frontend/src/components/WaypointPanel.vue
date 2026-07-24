@@ -13,6 +13,7 @@
           <td>
             <button class="sm" @click="$emit('goto', name)">{{ $t('waypointPanel.goto') }}</button>
             <button class="sm" @click="$emit('capture', name, wp.note)">{{ $t('waypointPanel.overwrite') }}</button>
+            <button class="sm danger" @click="$emit('delete', name)">{{ $t('waypointPanel.delete') }}</button>
           </td>
         </tr>
       </tbody>
@@ -30,7 +31,7 @@
 export default {
   name: 'WaypointPanel',
   props: { waypoints: { type: Object, default: () => ({}) } },
-  emits: ['capture', 'goto', 'create'],
+  emits: ['capture', 'goto', 'create', 'delete'],
   data() { return { newName: '', newNote: '' } },
   methods: {
     create() {
@@ -55,6 +56,8 @@ th, td { padding: 4px 8px; border-bottom: 1px solid #eee; text-align: left; }
 th { font-weight: 600; color: #666; }
 button.sm { padding: 2px 8px; font-size: 12px; margin-right: 4px; background: #e5e7eb; border: none; border-radius: 3px; cursor: pointer; }
 button.sm:hover { background: #d1d5db; }
+button.sm.danger { background: #fee2e2; color: #b91c1c; }
+button.sm.danger:hover { background: #fecaca; }
 .create-row { display: flex; gap: 8px; margin-top: 10px; }
 .create-row input { flex: 1; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; }
 .create-row button { padding: 4px 12px; background: #3b82f6; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }

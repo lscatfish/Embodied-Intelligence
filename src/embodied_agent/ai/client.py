@@ -15,6 +15,7 @@ from embodied_agent.ai.prompts import (
     INTENT_SYSTEM,
     SCENE_SYSTEM,
 )
+from embodied_agent.logging_utils import logged
 
 
 class AIIncompleteError(RuntimeError):
@@ -26,11 +27,12 @@ class AIClient:
 
     def __init__(self, base_url: str, model: str, max_tokens: int = 5000,
                  temperature: float = 0.0, timeout_s: float = 120.0,
-                 api_key: str = "not-needed"):
+                 api_key: str = "not-needed", logger=None):
         self._client = AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s)
         self._model = model
         self._max_tokens = max_tokens
         self._temperature = temperature
+        self._logger = logger  # AgentLogger | None
 
     @property
     def model_name(self) -> str:
@@ -39,6 +41,7 @@ class AIClient:
 
     # ─── 核心方法 ───
 
+    @logged("ai")
     async def recognize_intent(self, text: str) -> IntentResult:
         """语音文本 → 结构化意图。"""
         content = await self._chat([
@@ -48,6 +51,7 @@ class AIClient:
         intent = self._parse_intent(content)
         return IntentResult(intent=intent, confidence=0.9 if intent != "unknown" else 0.0, raw_text=text)
 
+    @logged("ai")
     async def analyze_scene(self, image_path: str) -> SceneResult:
         """任务卡1：图片 → 场景描述（TTS 播报用）。"""
         content = await self._chat_with_image(SCENE_SYSTEM, image_path, "请描述这张图片中的场景。")
@@ -58,11 +62,13 @@ class AIClient:
             desc = desc[:40]
         return SceneResult(description=desc, objects=[], success=True, raw=content)
 
+    @logged("ai")
     async def parse_assembly(self, image_path: str) -> AssemblyResult:
         """任务卡2：图片 → 结构化装配指令。"""
         content = await self._chat_with_image(ASSEMBLY_IMAGE_SYSTEM, image_path, "请解析图片中的装配指令。")
         return self._parse_assembly_json(content)
 
+    @logged("ai")
     async def parse_assembly_text(self, text: str) -> AssemblyResult:
         """任务卡2 备选：语音/文本 → 结构化装配指令。"""
         content = await self._chat([

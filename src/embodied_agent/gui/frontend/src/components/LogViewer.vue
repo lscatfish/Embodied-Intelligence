@@ -9,6 +9,7 @@
         </label>
       </div>
       <input class="search" v-model="search" :placeholder="$t('logViewer.searchPlaceholder')" />
+      <button :class="['follow-btn', { on: showDebug }]" @click="showDebug = !showDebug">{{ $t('logViewer.debug') }}</button>
       <button :class="['follow-btn', { on: autoFollow }]" @click="toggleFollow">{{ $t('logViewer.follow') }}</button>
       <span class="new-indicator" v-if="newCount > 0 && !autoFollow" @click="scrollToBottom">↓ {{ newCount }} {{ $t('logViewer.newEntries') }}</span>
     </div>
@@ -41,6 +42,7 @@ export default {
       sourceList: SOURCE_LIST,
       enabled: { agent: true, speech: true, eai_box: true },
       search: '',
+      showDebug: false,       // DEBUG 级（wire 收发）默认隐藏，文件里全量保留
       autoFollow: true,
       entries: [],          // 全部已加载条目（按 time 升序）
       newCount: 0,
@@ -56,6 +58,7 @@ export default {
       const out = []
       for (const l of this.entries) {
         if (!this.enabled[l.source]) continue
+        if (l.level === 'debug' && !this.showDebug) continue
         if (s && !l.message.toLowerCase().includes(s)) continue
         out.push(l)
       }
@@ -100,9 +103,9 @@ export default {
     },
     onLogEntry(entry) {
       this.entries.push(entry)
-      const passes = this.enabled[entry.source] && (
-        !this.search || entry.message.toLowerCase().includes(this.search.toLowerCase())
-      )
+      const passes = this.enabled[entry.source]
+        && (entry.level !== 'debug' || this.showDebug)
+        && (!this.search || entry.message.toLowerCase().includes(this.search.toLowerCase()))
       if (this.autoFollow && passes) {
         this.$nextTick(() => this.scrollToBottom())
       } else if (passes) {

@@ -46,7 +46,8 @@
     "newNamePlaceholder": "New waypoint name",
     "newNotePlaceholder": "Note",
     "create": "Create",
-    "captureCurrent": "Capture current position"
+    "captureCurrent": "Capture current position",
+    "delete": "Delete"
   },
   "configPanel": {
     "title": "Configuration",
@@ -60,7 +61,10 @@
       "语音参数": "Speech",
       "任务参数": "Task",
       "日志": "Logging",
-      "点位文件": "Waypoints"
+      "点位文件": "Waypoints",
+      "视觉": "Vision",
+      "语音": "Speech",
+      "任务": "Task"
     }
   },
   "precheckPanel": {
@@ -129,7 +133,8 @@
       "agent": "Agent",
       "speech": "Speech",
       "eai_box": "Box"
-    }
+    },
+    "debug": "Debug"
   },
   "logsPage": {
     "back": "Back to Home"

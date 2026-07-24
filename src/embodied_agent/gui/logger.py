@@ -17,13 +17,17 @@ class AgentLogger:
         filename = f"{datetime.now():%Y%m%d_%H%M%S}.log"
         self._file = open(log_path / filename, "a", encoding="utf-8")
 
-    def log(self, module: str, action: str, data: str) -> None:
-        """记录一条日志。写文件 + 推送 Socket.IO。"""
+    def log(self, module: str, action: str, data: str, level: str = "info") -> None:
+        """记录一条日志。写文件（全量） + 推送 Socket.IO（level 透传，前端按等级过滤）。
+
+        level: "debug"（wire 级收发，默认不在 Web 显示） | "info" | "warning" | "error"
+        """
         entry = {
             "time": datetime.now().isoformat(timespec="milliseconds"),
             "module": module,
             "action": action,
             "data": data,
+            "level": level,
         }
         line = json.dumps(entry, ensure_ascii=False)
         self._file.write(line + "\n")

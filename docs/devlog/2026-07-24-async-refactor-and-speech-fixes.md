@@ -63,3 +63,32 @@
 - [ ] 3 点采样建图路径（CAPTURE_POSITIONS=3）未经端到端验证
 - [ ] Lua 侧"命令间隙停止"实际表现需上机确认
 - [ ] Playwright 前端 E2E 仍未补
+
+---
+
+## 同日续：分级日志机制 + 前端缺陷修复
+
+**背景**：Web 日志不够详细（服务方法调用不可见、机器人/视觉 wire 收发完全没接日志）；Playwright 面板检查发现 2 个前端缺陷。
+
+**实现**（用户确认：装饰器方案；wire 级只进 .log 文件，Web 按调试等级过滤；异常必上浮）：
+
+1. **`logging_utils.py` `logged` 装饰器**：async 方法自动记录 调用参数 → 结果+耗时；异常记 `{method}_error`（error 级）。`self._logger` 为 None 时零开销透传。
+2. **logger 全链注入**：RobotClient/VmClient（wire 级，debug）+ RobotService/VisionService/AIClient/SpeechClient（业务级，info），cli.py 装配处统一接 `gui.logger`。
+3. **AgentLogger level 透传**：文件全量（含 debug）；`_normalize_dict` 显式 level 优先，老格式仍按 action 后缀推断（兼容）。
+4. **前端 LogViewer DEBUG 开关**：默认隐藏 debug 级，点击"调试"显示；新建条目同样过滤。
+5. **前端缺陷修复**：WaypointPanel 补删除按钮（接已存在的 DELETE API）；配置分组补 视觉/语音/任务 i18n 键（中英）。
+
+**实测**（text_command 触发"开始装配"，机器人离线场景）：
+
+```
+info  [robot] goto_waypoint: 调用 'task_card_obs'
+info  [robot] move_to: 调用 (0.0000,0.0000,0.0000)
+debu  [robot] move_joint: 调用 0.0, 0.0, ...      ← .log 有，Web 默认隐藏
+erro  [robot] move_joint_error: ConnectionError: AUBO 未连接 (0ms)
+erro  [robot] move_to_error / goto_waypoint_error  ← 异常链完整上浮
+info  [agent] task2_error: AUBO 未连接
+```
+
+**验证**：pytest 138 passed（新增 test_logging.py 6 个）；ruff 通过；npm build 通过。
+
+**另**：LM Studio 本次意图识别返回 502，fuzzy 兜底正确判为 task2（设计行为）。

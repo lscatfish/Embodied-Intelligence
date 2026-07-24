@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from embodied_agent.logging_utils import logged
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.colors import to_zh
@@ -57,10 +58,11 @@ class WorldState:
 class VisionService:
     """视觉服务。任务对象只调这里的方法，不关心 VM 协议与消歧细节。"""
 
-    def __init__(self, vm: VmClient, transform: CoordinateTransform, world: WorldState):
+    def __init__(self, vm: VmClient, transform: CoordinateTransform, world: WorldState, logger=None):
         self._vm = vm
         self._transform = transform
         self._world = world
+        self._logger = logger  # AgentLogger | None
 
     @property
     def is_connected(self) -> bool:
@@ -68,17 +70,20 @@ class VisionService:
 
     # ─── 拍照 ───
 
+    @logged("vision")
     async def capture_task_card(self) -> str:
         """触发任务卡拍照，返回新图片路径。"""
         return await self._vm.capture_task_card()
 
     # ─── 检测（原始列表，物体已带 capture_pose） ───
 
+    @logged("vision")
     async def detect_blocks(self, color: str, capture_pose: RobotPose) -> list[BlockObject]:
         """检测源区指定颜色方块，返回对象列表（相机坐标 + 拍照位姿）。"""
         result = await self._vm.detect_block(color)
         return [self._with_pose(obj, capture_pose) for obj in result.objects]
 
+    @logged("vision")
     async def detect_trays(self, color: str, capture_pose: RobotPose) -> list[TrayObject]:
         """检测目标区指定颜色托盘，返回对象列表（相机坐标 + 拍照位姿）。"""
         result = await self._vm.detect_tray(color)
@@ -86,16 +91,19 @@ class VisionService:
 
     # ─── 高阶：消歧 + 基坐标，一步到位 ───
 
+    @logged("vision")
     async def find_block(self, color: str, capture_pose: RobotPose) -> BlockObject | None:
         """找到源区目标方块（已排除已放置同色物体的误检）。找不到返回 None。"""
         blocks = await self.detect_blocks(color, capture_pose)
         return self._disambiguate(blocks, hint_key=f"B_{to_zh(color)}")
 
+    @logged("vision")
     async def find_tray(self, color: str, capture_pose: RobotPose) -> TrayObject | None:
         """找到真正的托盘色块（已排除已放置同色方块的误检）。找不到返回 None。"""
         trays = await self.detect_trays(color, capture_pose)
         return self._disambiguate(trays, hint_key=f"T_{to_zh(color)}")
 
+    @logged("vision")
     async def confirm_placed(self, tray_color: str, capture_pose: RobotPose) -> bool:
         """放置后复测：T_ 色块被遮挡/消失 = 放置成功；仍清晰可见 = 疑似未放上。"""
         tray = await self.find_tray(tray_color, capture_pose)

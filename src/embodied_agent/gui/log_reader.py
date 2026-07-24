@@ -38,7 +38,8 @@ def _normalize_dict(raw: dict, source: str) -> dict:
         return {
             "time": raw.get("time", ""),
             "source": "agent",
-            "level": _infer_agent_level(action),
+            # 显式 level 优先（新格式）；无则按 action 后缀推断（兼容老日志文件）
+            "level": raw.get("level") or _infer_agent_level(action),
             "message": message,
             "module": module,
             "action": action,

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 
+from embodied_agent.logging_utils import logged
 from embodied_agent.robot.pose import RobotPose
 
 
@@ -28,7 +29,7 @@ class RobotClient:
     """
 
     def __init__(self, host: str = "0.0.0.0", port: int = 8888, timeout: float = 30.0,
-                 mode: str = "server"):
+                 mode: str = "server", logger=None):
         if mode not in ("server", "client"):
             raise ValueError(f"mode 必须是 'server' 或 'client'，收到 {mode!r}")
         self._host = host
@@ -39,6 +40,7 @@ class RobotClient:
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._cmd_lock = asyncio.Lock()
+        self._logger = logger  # AgentLogger | None（None 时 @logged 零开销透传）
 
     # ─── 连接管理 ───
 
@@ -124,58 +126,70 @@ class RobotClient:
 
     # ─── 绝对运动 ───
 
+    @logged("robot", level="debug")
     async def move_joint(self, x: float, y: float, z: float, qw: float, qx: float, qy: float, qz: float) -> bool:
         """关节运动到绝对位姿。"""
         return await self._send_and_expect_ok(f"MOVEJ,{x},{y},{z},{qw},{qx},{qy},{qz}")
 
+    @logged("robot", level="debug")
     async def move_line(self, x: float, y: float, z: float, qw: float, qx: float, qy: float, qz: float) -> bool:
         """直线运动到绝对位姿。"""
         return await self._send_and_expect_ok(f"MOVEL,{x},{y},{z},{qw},{qx},{qy},{qz}")
 
     # ─── 相对运动 ───
 
+    @logged("robot", level="debug")
     async def move_rel(self, dx: float, dy: float, dz: float) -> bool:
         """相对当前位置平移（米）。"""
         return await self._send_and_expect_ok(f"MOVE_REL,{dx},{dy},{dz}")
 
+    @logged("robot", level="debug")
     async def rotate_rel(self, droll: float, dpitch: float, dyaw: float) -> bool:
         """相对当前姿态旋转（弧度）。"""
         return await self._send_and_expect_ok(f"ROTATE_REL,{droll},{dpitch},{dyaw}")
 
+    @logged("robot", level="debug")
     async def descend(self, distance: float) -> bool:
         """从当前位置直线下降 N 米。"""
         return await self._send_and_expect_ok(f"DESCEND,{distance}")
 
+    @logged("robot", level="debug")
     async def ascend(self, distance: float) -> bool:
         """从当前位置直线上升 N 米。"""
         return await self._send_and_expect_ok(f"ASCEND,{distance}")
 
     # ─── 快捷运动 ───
 
+    @logged("robot", level="debug")
     async def go_home(self) -> bool:
         """关节运动回原点（拍照位）。"""
         return await self._send_and_expect_ok("HOME")
 
     # ─── I/O 控制 ───
 
+    @logged("robot", level="debug")
     async def grip(self) -> bool:
         """吸盘吸取。"""
         return await self._send_and_expect_ok("GRIP")
 
+    @logged("robot", level="debug")
     async def release(self) -> bool:
         """吸盘释放。"""
         return await self._send_and_expect_ok("RELEASE")
 
+    @logged("robot", level="debug")
     async def light_on(self) -> bool:
         """开启光源。"""
         return await self._send_and_expect_ok("LIGHT_ON")
 
+    @logged("robot", level="debug")
     async def light_off(self) -> bool:
         """关闭光源。"""
         return await self._send_and_expect_ok("LIGHT_OFF")
 
     # ─── 查询 ───
 
+    @logged("robot", level="debug")
     async def get_pose(self) -> RobotPose:
         """获取当前末端位姿。"""
         resp = await self._send_command("GETPOSE")
@@ -183,10 +197,12 @@ class RobotClient:
 
     # ─── 控制 ───
 
+    @logged("robot", level="debug")
     async def set_speed(self, speed: float) -> bool:
         """设置末端速度 (m/s)。"""
         return await self._send_and_expect_ok(f"SPEED,{speed}")
 
+    @logged("robot", level="debug")
     async def stop(self) -> bool:
         """急停。与其他命令同锁串行：当前命令结束后立即执行（命令间隙停止）。"""
         return await self._send_and_expect_ok("STOP")

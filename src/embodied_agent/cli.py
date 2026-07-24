@@ -57,6 +57,7 @@ def serve() -> None:
     from embodied_agent.vision.vm_client import VmClient
 
     config = AppConfig()
+    gui = GuiServer(config)
 
     # 底层客户端（asyncio 原生）
     vm_client = VmClient(
@@ -66,9 +67,11 @@ def serve() -> None:
         image_dir=config.image_dir,
         capture_cmd=config.vision_capture_cmd,
         idle_read_ms=config.vm_idle_read_ms,
+        logger=gui.logger,
     )
     robot_bind_host = "0.0.0.0" if config.robot_mode == "server" else config.robot_host
-    robot_client = RobotClient(host=robot_bind_host, port=config.robot_port, mode=config.robot_mode)
+    robot_client = RobotClient(host=robot_bind_host, port=config.robot_port, mode=config.robot_mode,
+                               logger=gui.logger)
     ai = AIClient(
         base_url=config.ai_base_url,
         model=config.ai_model,
@@ -76,15 +79,16 @@ def serve() -> None:
         temperature=config.ai_temperature,
         timeout_s=config.ai_timeout_s,
         api_key=config.ai_api_key,
+        logger=gui.logger,
     )
-    speech_client = SpeechClient(base_url=config.speech_url, assets_dir=config.speech_assets_dir)
-    gui = GuiServer(config)
+    speech_client = SpeechClient(base_url=config.speech_url, assets_dir=config.speech_assets_dir,
+                                 logger=gui.logger)
 
     # 服务对象（高阶方法封装）
     transform = CoordinateTransform(config)
     world = WorldState()
-    vision_service = VisionService(vm_client, transform, world)
-    robot_service = RobotService(robot_client, gui.waypoints, config)
+    vision_service = VisionService(vm_client, transform, world, logger=gui.logger)
+    robot_service = RobotService(robot_client, gui.waypoints, config, logger=gui.logger)
 
     # 上下文 + 主控
     ctx = AgentContext(

@@ -14,6 +14,8 @@ from pathlib import Path
 import httpx
 import websockets
 
+from embodied_agent.logging_utils import logged
+
 _log = logging.getLogger(__name__)
 
 
@@ -24,8 +26,10 @@ class SpeechClient:
     断线后会自动重连，语音服务为可选模块。
     """
 
-    def __init__(self, base_url: str = "http://127.0.0.1:8765", assets_dir: str = "./assets/speech"):
+    def __init__(self, base_url: str = "http://127.0.0.1:8765", assets_dir: str = "./assets/speech",
+                 logger=None):
         self._base_url = base_url.rstrip("/")
+        self._logger = logger  # AgentLogger | None
         self._assets_dir = Path(assets_dir)
         self._ws = None
         self._listen_task: asyncio.Task | None = None
@@ -103,6 +107,7 @@ class SpeechClient:
 
     # ─── 输出（让机器人说话） ───
 
+    @logged("speech")
     async def speak(self, text: str) -> None:
         """POST /v1/tts，让机器人播报文本。"""
         self._tts_event.clear()
@@ -122,6 +127,7 @@ class SpeechClient:
             _log.warning("TTS 请求失败：语音服务未连接 (%s)", exc)
             self._tts_event.set()
 
+    @logged("speech")
     async def speak_file(self, wav_path: str) -> None:
         """播放预合成的 WAV 文件（通过 TTS 接口发送文件路径标记）。
 
@@ -144,6 +150,7 @@ class SpeechClient:
             _log.warning("播放文件失败：语音服务未连接 (%s)", exc)
             self._tts_event.set()
 
+    @logged("speech")
     async def cancel_speak(self) -> None:
         """打断当前播报。"""
         try:

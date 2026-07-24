@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+from embodied_agent.logging_utils import logged
 from embodied_agent.vision.colors import to_en
 from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
 
@@ -94,6 +95,7 @@ class VmClient:
         parser: VmResponseParser | None = None,
         capture_cmd: str = "CAPTURE",
         idle_read_ms: int = 200,
+        logger=None,
     ):
         self._host = host
         self._port = port
@@ -105,6 +107,7 @@ class VmClient:
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._cmd_lock = asyncio.Lock()
+        self._logger = logger  # AgentLogger | None
 
     # ─── 连接管理 ───
 
@@ -143,6 +146,7 @@ class VmClient:
 
     # ─── 底层收发 ───
 
+    @logged("vm", level="debug")
     async def send_raw(self, command: str) -> str:
         """发送命令（自动追加 CRLF），读取完整响应（一问一答串行）。
 
@@ -183,23 +187,27 @@ class VmClient:
 
     # ─── 业务方法 ───
 
+    @logged("vm", level="debug")
     async def detect(self, command: str) -> DetectResult:
         """发送检测命令，返回 DetectResult（objects + not_found）。"""
         raw = await self.send_raw(command)
         return self._parser.parse(raw, command)
 
+    @logged("vm", level="debug")
     async def detect_block(self, color: str) -> DetectResult:
         """检测源区指定颜色方块。接受中文（红）或英文（red）。"""
         result = await self.detect(f"B_{to_en(color)}")
         result.objects = [obj for obj in result.objects if isinstance(obj, BlockObject)]
         return result
 
+    @logged("vm", level="debug")
     async def detect_tray(self, color: str) -> DetectResult:
         """检测目标区指定颜色托盘。接受中文或英文。"""
         result = await self.detect(f"T_{to_en(color)}")
         result.objects = [obj for obj in result.objects if isinstance(obj, TrayObject)]
         return result
 
+    @logged("vm", level="debug")
     async def capture_task_card(self, wait_timeout: float = 3.0) -> str:
         """触发任务卡拍照，等待新图片生成后返回路径。
 

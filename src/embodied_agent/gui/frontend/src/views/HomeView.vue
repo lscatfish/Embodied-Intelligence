@@ -6,7 +6,7 @@
       <TextCommand @send="onTextCommand" />
       <ImagePreview :images="images" />
     </div>
-    <WaypointPanel :waypoints="waypoints" @capture="onCapture" @goto="onGoto" @create="onCreateWp" />
+    <WaypointPanel :waypoints="waypoints" @capture="onCapture" @goto="onGoto" @create="onCreateWp" @delete="onDeleteWp" />
     <ConfigPanel :groups="configGroups" @save="onSaveConfig" />
     <PrecheckPanel :items="precheckItems" @run="onPrecheck" />
     <SpeechServicePanel />
@@ -74,6 +74,7 @@ export default {
     async onCapture(name, note) { await api.captureWaypoint(name, note); this.loadWaypoints() },
     async onGoto(name) { await api.gotoWaypoint(name) },
     async onCreateWp(name, note) { await api.createWaypoint(name, note); this.loadWaypoints() },
+    async onDeleteWp(name) { await api.deleteWaypoint(name); this.loadWaypoints() },
     async onSaveConfig(data) { await api.updateConfig(data); this.loadConfig() },
     async onPrecheck() { const r = await api.precheck(); this.precheckItems = r.items },
   },
