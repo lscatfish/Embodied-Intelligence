@@ -32,6 +32,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -65,7 +66,7 @@ class NinePointCalibration:
 
     # ─── 采集 ───
 
-    def collect(self, robot: RobotClient, vm: VmClient, color: str, points: int = 9) -> None:
+    async def collect(self, robot: RobotClient, vm: VmClient, color: str, points: int = 9) -> None:
         """交互式采集标定点。
 
         每个点：自动用 VM 测目标位置，然后提示用户把吸盘移到目标正上方并确认。
@@ -77,19 +78,19 @@ class NinePointCalibration:
             print(f"── 点 {i + 1}/{points} ──")
 
             # 1. 自动：读取相机位姿 + VM 检测目标
-            pose = robot.get_pose()
-            detections = vm.detect_block(color)
-            if not detections:
+            pose = await robot.get_pose()
+            result = await vm.detect_objects(color)
+            if not result.objects:
                 print(f"  未检测到 {color} 方块，跳过此点。请调整位置后重试。")
                 continue
-            det = detections[0]
+            det = result.objects[0]
             target_x = pose.x + det.x / 1000.0
             target_y = pose.y + det.y / 1000.0
             print(f"  相机测得目标: ({target_x:.4f}, {target_y:.4f}) m")
 
             # 2. 手动：用户把吸盘移到目标正上方
             input("  请用示教器把吸盘精确移动到目标正上方，完成后按回车记录...")
-            touch_pose = robot.get_pose()
+            touch_pose = await robot.get_pose()
             print(f"  记录吸盘对准时相机位置: ({touch_pose.x:.4f}, {touch_pose.y:.4f}) m")
 
             self._samples.append({
@@ -144,16 +145,21 @@ class NinePointCalibration:
             print("\n[警告] 标准差超过 3mm，样本一致性较差，建议重新采集。")
 
 
-def _build_clients(config: AppConfig) -> tuple[RobotClient, VmClient]:
+async def _build_clients(config: AppConfig) -> tuple[RobotClient, VmClient]:
     """构建并连接 RobotClient 与 VmClient。"""
-    robot = RobotClient(host="0.0.0.0", port=config.robot_port)
+    robot = RobotClient(host="0.0.0.0", port=config.robot_port, mode=config.robot_mode)
     print(f"等待机械臂连接 (端口 {config.robot_port})...")
-    if not robot.start_server():
+    await robot.establish()
+    for _ in range(600):  # 最长等 60s
+        if robot.is_connected:
+            break
+        await asyncio.sleep(0.1)
+    if not robot.is_connected:
         raise RuntimeError("机械臂连接失败")
     print("机械臂已连接")
 
     vm = VmClient(host=config.vision_host, port=config.vision_port, timeout=config.vision_timeout)
-    if not vm.connect():
+    if not await vm.connect():
         raise RuntimeError("VisionMaster 连接失败")
     print("VisionMaster 已连接")
     return robot, vm
@@ -181,12 +187,16 @@ def main() -> None:
 
     if args.cmd == "collect":
         calib = NinePointCalibration(config, args.data_file)
-        robot, vm = _build_clients(config)
-        try:
-            calib.collect(robot, vm, args.color, args.points)
-        finally:
-            vm.disconnect()
-            robot.disconnect()
+
+        async def _run() -> None:
+            robot, vm = await _build_clients(config)
+            try:
+                await calib.collect(robot, vm, args.color, args.points)
+            finally:
+                await vm.disconnect()
+                await robot.disconnect()
+
+        asyncio.run(_run())
 
     elif args.cmd == "solve":
         calib = NinePointCalibration(config, args.data_file)

@@ -20,7 +20,7 @@ class TestConfig:
         c = AppConfig(_env_file=None)
         assert c.robot_port == 8888
         assert c.vision_port == 8000
-        assert c.ai_max_tokens == 7000
+        assert c.ai_max_tokens == 5000
 
     def test_to_groups(self):
         c = AppConfig(_env_file=None)

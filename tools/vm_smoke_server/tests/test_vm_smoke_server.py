@@ -1,5 +1,6 @@
 import socket
 import sys
+import tempfile
 import threading
 import unittest
 from contextlib import contextmanager
@@ -9,12 +10,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from main import (
     BLOCK_POSES,
+    MAX_CAPTURE_IMAGES,
     TRAY_POSES,
     MoveSpecError,
     Pose,
     Scene,
     VmSmokeServer,
     build_argument_parser,
+    capture_image,
     create_scene_from_args,
     format_error,
     format_response,
@@ -23,8 +26,8 @@ from main import (
 
 
 @contextmanager
-def running_server(scene, region):
-    server = VmSmokeServer(("127.0.0.1", 0), scene, region)
+def running_server(scene, region, **kwargs):
+    server = VmSmokeServer(("127.0.0.1", 0), scene, region, **kwargs)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -166,6 +169,43 @@ class VmSmokeServerTests(unittest.TestCase):
             response = exchange_lines(address, (b"  red  \r\n",))[0]
 
         self.assertTrue(response.startswith(b"BRANCH;1;RED;"))
+
+
+class CaptureTests(unittest.TestCase):
+    def test_capture_image_naming_and_cap(self):
+        """按 00_YYYYMMDDhhmmssXXXX.jpeg 命名，超过上限删最旧。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            image_dir = Path(tmp)
+            for i in range(MAX_CAPTURE_IMAGES + 5):
+                path = capture_image(image_dir, [], i)
+            images = sorted(image_dir.glob("00_*.jpeg"))
+            self.assertEqual(len(images), MAX_CAPTURE_IMAGES)
+            self.assertTrue(all(p.name.startswith("00_") and p.suffix == ".jpeg" for p in images))
+            self.assertEqual(path.parent, image_dir)
+
+    def test_capture_image_uses_pool_photo(self):
+        """照片池非空时复制池内真实照片（循环取）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            pool_photo = Path(tmp) / "pool_01.jpeg"
+            pool_photo.write_bytes(b"\xff\xd8\xffreal-photo")
+            image_dir = Path(tmp) / "captures"
+            path = capture_image(image_dir, [pool_photo], 0)
+            self.assertEqual(path.read_bytes(), pool_photo.read_bytes())
+
+    def test_capture_command_returns_success_and_writes_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with running_server(Scene({}), "block", image_dir=tmp) as address:
+                response = exchange_lines(address, (b"CAPTURE\r\n",))[0]
+            self.assertEqual(response, b"SUCCESS;0;CAPTURE;\r\n")
+            self.assertEqual(len(list(Path(tmp).glob("00_*.jpeg"))), 1)
+
+    def test_capture_fail_returns_failed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with running_server(Scene({}), "block", image_dir=tmp, capture_fail=True) as address:
+                response = exchange_lines(address, (b"CAPTURE\r\n",))[0]
+            self.assertEqual(response, b"FAILED;0;CAPTURE;\r\n")
+            self.assertEqual(list(Path(tmp).glob("00_*.jpeg")), [])
+
 
 
 class CliTests(unittest.TestCase):

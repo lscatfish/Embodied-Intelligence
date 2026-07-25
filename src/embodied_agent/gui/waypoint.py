@@ -23,8 +23,9 @@ def _wp(
 
 
 DEFAULT_WAYPOINTS: dict[str, dict] = {
-    "home": _wp(y=-0.2, z=0.15, qw=1.0, note="原点/拍照位"),
-    "task_card_obs": _wp(note="任务卡观察位（待示教）"),
+    "home": _wp(y=-0.2, z=0.15, qw=1.0, note="原点"),
+    "scene_obs": _wp(note="任务一场景拍照位（待示教）"),
+    "task_card_obs": _wp(note="任务二任务卡拍照位（待示教）"),
     "source_area_obs": _wp(note="源区观察位（待示教）"),
     "target_area_obs": _wp(note="目标区观察位（待示教）"),
     "source_area_left": _wp(note="源区左斜采样位（待示教）"),

@@ -9,7 +9,7 @@ from embodied_agent.robot.pose import RobotPose
 
 @dataclass
 class VisionObject:
-    """视觉检测到的物体（相机坐标系，mm）。
+    """视觉检测到的物体（相机坐标系，mm；角度：图像水平方向为 0°，顺时针为正）。
 
     capture_pose：拍照那一刻的机器人位姿（检测时由 VisionService 记录），
     坐标解算（to_base）依赖它把相机坐标换算到机器人基坐标系。
@@ -17,10 +17,7 @@ class VisionObject:
 
     x: float
     y: float
-    width: float = 0.0
-    height: float = 0.0
     angle: float = 0.0
-    area: float = 0.0
     capture_pose: RobotPose | None = None
 
     def to_base(self, transformer) -> tuple[float, float, float]:
@@ -67,6 +64,6 @@ class DetectResult:
 
     command: str
     objects: list[VisionObject] = field(default_factory=list)
-    not_found: bool = False  # VM 返回 NG（未检测到），与通信错误区分
+    not_found: bool = False  # VM 返回零结果（BRANCH;0），与通信错误区分
     image_path: str = ""
     timestamp: str = ""

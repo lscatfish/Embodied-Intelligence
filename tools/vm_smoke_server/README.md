@@ -54,6 +54,18 @@ BRANCH;0;RED;;\r\n
 ERROR;0;<COMMAND>;\r\n
 ```
 
+拍照命令：
+
+```text
+请求:  CAPTURE\r\n
+响应:  SUCCESS;0;CAPTURE;\r\n   （--capture-fail 时回 FAILED;0;CAPTURE;）
+```
+
+拍照成功后按真机命名规则 `00_YYYYMMDDhhmmssXXXX.jpeg` 写一张图片到 `--image-dir`
+（默认 `./data/images`，最大保存 50 张、超出删最旧）。图片来源：`--image-pool`
+（默认 `./data/image_pool`）目录中的照片循环取（放入真实托盘照片即可模拟），
+池为空时写占位图。
+
 ## 2. 托盘区和物块区如何确定
 
 真实 VisionMaster **不感知区域**——它只按颜色返回视野里同色色块的坐标，不知道也不关心当前看的是托盘区还是物块区。区域是由**机械臂移动到对应拍照位姿**决定的，**总控自己知道**当前在哪个区。

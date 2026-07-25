@@ -18,7 +18,7 @@ from embodied_agent.robot.pose import RobotPose
 from embodied_agent.robot.service import RobotService
 from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.colors import ZH_TO_EN, to_en, to_zh
-from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject
+from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
 from embodied_agent.vision.service import VisionService, WorldState
 
 # ─── Mock 语音 ───
@@ -87,10 +87,16 @@ class MockAI:
 
 
 class MockVm:
-    """按颜色返回固定物体；tray_covered=True 时 T_ 检测返回空（模拟被方块遮挡）。"""
+    """区域感知的 VM mock（协议 V2.0：裸颜色查询，VM 不感知区域）。
+
+    region 由机械臂所在拍照位决定（MockRobotClient.move_joint 按目标 y 翻转），
+    与真机语义一致：同一颜色查询，在物块区返回方块、在托盘区返回托盘。
+    tray_covered=True 时托盘区检测返回空（模拟被方块遮挡）。
+    """
 
     def __init__(self):
         self.tray_covered = False
+        self.region = "block"
 
     @property
     def is_connected(self):
@@ -99,20 +105,17 @@ class MockVm:
     async def capture_task_card(self):
         return self._image_path
 
-    async def detect_block(self, color):
-        return DetectResult(
-            command=f"B_{to_en(color)}", objects=[BlockObject(x=40.2, y=-15.3, color=to_en(color).lower())]
-        )
-
-    async def detect_tray(self, color):
+    async def detect_objects(self, color):
+        if self.region == "block":
+            return DetectResult(command=to_en(color), objects=[VisionObject(x=40.2, y=-15.3)])
         if self.tray_covered:
             self.tray_covered = False  # 一次性遮挡：复测返回空后，下次检测恢复可见
-            return DetectResult(command=f"T_{to_en(color)}", objects=[], not_found=True)
+            return DetectResult(command=to_en(color), objects=[], not_found=True)
         # 不同颜色托盘返回不同坐标（避免与已放置位置混淆）
         idx = list(ZH_TO_EN).index(to_zh(color)) if to_zh(color) in ZH_TO_EN else 0
         return DetectResult(
-            command=f"T_{to_en(color)}",
-            objects=[TrayObject(x=10.5 + idx * 20.0, y=30.2, color=to_en(color).lower())],
+            command=to_en(color),
+            objects=[VisionObject(x=10.5 + idx * 20.0, y=30.2)],
         )
 
 
@@ -135,7 +138,9 @@ class MockRobotClient:
             await asyncio.sleep(self._move_delay)
         return True
 
-    async def move_joint(self, *a):
+    async def move_joint(self, x, y, z, *a):
+        if self._vm is not None:
+            self._vm.region = "tray" if y > 0 else "block"  # 区域由机械臂所在拍照位决定
         return await self._rec("MOVEJ")
 
     async def move_line(self, *a):
@@ -197,11 +202,18 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
     world = WorldState()
     transform = CoordinateTransform(config)
 
+    waypoints = WaypointManager(str(tmp_path / "waypoints.json"))
+    # 物块区/托盘区拍照位分开（区域由拍照位决定）：源区 y<0，目标区 y>0
+    waypoints.set("scene_obs", RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
+    waypoints.set("task_card_obs", RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
+    waypoints.set("source_area_obs", RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
+    waypoints.set("target_area_obs", RobotPose(x=0.3, y=0.4, z=0.15, qw=1.0))
+
     ctx = AgentContext(
         config=config,
         speech=MockSpeech(),
         vision=VisionService(vm, transform, world),
-        robot=RobotService(robot_client, WaypointManager(str(tmp_path / "waypoints.json")), config),
+        robot=RobotService(robot_client, waypoints, config),
         ai=MockAI(intent=intent, assembly_tasks=assembly_tasks),
         world=world,
         evidence=EvidenceStore(str(tmp_path / "evidence")),
@@ -301,8 +313,8 @@ class TestAssemblyTask:
         """源区找不到方块 → 播报缺失并跳过。"""
 
         class EmptyVm(MockVm):
-            async def detect_block(self, color):
-                return DetectResult(command=f"B_{to_en(color)}", objects=[], not_found=True)
+            async def detect_objects(self, color):
+                return DetectResult(command=to_en(color), objects=[], not_found=True)
 
         tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
@@ -330,12 +342,12 @@ class TestDisambiguation:
         ctx.world.mark_placed(block, placed_tray, ctx.vision.base_position(placed_tray))
 
         class TwoRedVm(MockVm):
-            async def detect_tray(self, color):
+            async def detect_objects(self, color):
                 return DetectResult(
-                    command="T_RED",
+                    command="RED",
                     objects=[
-                        TrayObject(x=50.0, y=50.0, color="red"),  # 真红托盘（远处）
-                        TrayObject(x=10.6, y=30.1, color="red"),  # 已放置的红方块（黄托盘旁）
+                        VisionObject(x=50.0, y=50.0),  # 真红托盘（远处）
+                        VisionObject(x=10.6, y=30.1),  # 已放置的红方块（黄托盘旁）
                     ],
                 )
 
@@ -346,9 +358,10 @@ class TestDisambiguation:
 
     @pytest.mark.asyncio
     async def test_confirm_placed(self, tmp_path):
-        """放置后 T_ 复测：被遮挡（检测不到）= 成功。"""
+        """放置后复测：托盘被遮挡（检测不到）= 成功。"""
         ctx, vm, robot = make_ctx(tmp_path)
         pose = RobotPose(x=0.3, y=-0.2, z=0.15)
+        vm.region = "tray"
         vm.tray_covered = True
         assert await ctx.vision.confirm_placed("黄", pose) is True
         vm.tray_covered = False

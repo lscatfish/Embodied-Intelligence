@@ -39,6 +39,20 @@ class TextCommandRequest(BaseModel):
     text: str
 
 
+class ZoneGotoRequest(BaseModel):
+    key: str
+
+
+class CalibDetectRequest(BaseModel):
+    zone: str  # "source"（物块源区） | "target"（托盘区）
+    color: str
+
+
+class CalibCheckStartRequest(BaseModel):
+    kind: str  # "pick"（上半校核） | "place"（下半校核）
+    color: str
+
+
 class EaiBoxRequest(BaseModel):
     ip: str
     user: str
@@ -55,8 +69,18 @@ def _spawn_background(coro) -> None:
     task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
 
 
-def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
-    """创建 REST API 路由。"""
+# 拍照区（校核页展示）：key = WaypointManager 点位名
+# 任务一与任务二的任务卡是不同的物理拍照位，点位不共用
+ZONES = [
+    {"key": "scene_obs", "label": "任务一拍照区"},
+    {"key": "task_card_obs", "label": "任务二卡拍照区"},
+    {"key": "source_area_obs", "label": "物块源拍照区"},
+    {"key": "target_area_obs", "label": "托盘拍照区"},
+]
+
+
+def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRouter:
+    """创建 REST API 路由。calibration：CalibrationService（固定偏移校核）。"""
 
     @router.get("/config")
     async def get_config():
@@ -192,6 +216,115 @@ def create_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def host_ips():
         """返回本机候选 IP 列表，已按「优先有线/交换机」规则排序。"""
         return {"ok": True, "ips": host_info.get_host_ips()}
+
+    # ─── 拍照区（校核页） ───
+
+    @router.get("/zones")
+    async def list_zones():
+        """四个拍照区点位（含已存坐标）。"""
+        all_wp = gui.waypoints.list_all()
+        return {"zones": [{**z, "pose": all_wp.get(z["key"])} for z in ZONES]}
+
+    @router.post("/zones/save")
+    async def save_zone(req: ZoneGotoRequest):
+        """把机器人当前位姿保存为该拍照区点位（覆盖）。"""
+        if not gui._orchestrator:
+            raise HTTPException(status_code=503, detail="Agent 未启动")
+        pose = await gui._orchestrator.ctx.robot.get_pose()
+        gui.waypoints.set(req.key, pose)
+        gui.push_waypoint_update(req.key, {"x": pose.x, "y": pose.y, "z": pose.z})
+        return {"ok": True, "pose": {"x": pose.x, "y": pose.y, "z": pose.z}}
+
+    @router.post("/zones/goto")
+    async def goto_zone(req: ZoneGotoRequest):
+        """移动到指定拍照区点位。"""
+        if not gui._orchestrator:
+            raise HTTPException(status_code=503, detail="Agent 未启动")
+        pose = gui.waypoints.get(req.key)
+        if pose is None:
+            raise HTTPException(status_code=404, detail=f"点位 {req.key} 不存在")
+        await gui._orchestrator.ctx.robot.move_to(pose)
+        return {"ok": True}
+
+    # ─── 固定偏移校核 ───
+
+    def _require_calibration():
+        if calibration is None:
+            raise HTTPException(status_code=503, detail="校核服务未启动")
+        if not gui._orchestrator:
+            raise HTTPException(status_code=503, detail="Agent 未启动")
+
+    @router.post("/calibration/detect")
+    async def calib_detect(req: CalibDetectRequest):
+        """在当前拍照位识别指定颜色（不移动机器人），返回相机坐标 + 基坐标。"""
+        _require_calibration()
+        ctx = gui._orchestrator.ctx
+        pose = await ctx.robot.get_pose()
+        if req.zone == "source":
+            objs = await ctx.vision.detect_blocks(req.color, pose)
+        elif req.zone == "target":
+            objs = await ctx.vision.detect_trays(req.color, pose)
+        else:
+            raise HTTPException(status_code=400, detail="zone 必须是 source 或 target")
+        return {
+            "objects": [
+                {"x": o.x, "y": o.y, "angle": o.angle, "base": ctx.vision.base_position(o)}
+                for o in objs
+            ]
+        }
+
+    @router.post("/calibration/check/start")
+    async def calib_check_start(req: CalibCheckStartRequest):
+        """开始校核：识别目标 → 机械臂移动到理论位（之后人工微调，再保存样本）。"""
+        _require_calibration()
+        try:
+            if req.kind == "pick":
+                target = await calibration.start_pick_check(req.color)
+            elif req.kind == "place":
+                target = await calibration.start_place_check(req.color)
+            else:
+                raise HTTPException(status_code=400, detail="kind 必须是 pick 或 place")
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"ok": True, "theoretical": {"x": target.x, "y": target.y, "z": target.z}}
+
+    @router.post("/calibration/sample")
+    async def calib_sample():
+        """保存校核样本（当前位姿 vs 理论位姿）。"""
+        _require_calibration()
+        try:
+            sample = await calibration.save_sample()
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "sample": sample}
+
+    @router.get("/calibration/samples")
+    async def calib_samples():
+        _require_calibration()
+        return {"samples": calibration.list_samples()}
+
+    @router.delete("/calibration/samples/{sample_id}")
+    async def calib_delete_sample(sample_id: int):
+        _require_calibration()
+        if not calibration.delete_sample(sample_id):
+            raise HTTPException(status_code=404, detail=f"样本 {sample_id} 不存在")
+        return {"ok": True}
+
+    @router.get("/calibration/offset")
+    async def calib_offset():
+        """当前生效的固定偏移。"""
+        _require_calibration()
+        return {"offset": gui._orchestrator.ctx.transform.offset}
+
+    @router.post("/calibration/apply")
+    async def calib_apply():
+        """计算平均偏移并生效（写 offset.json + 热更新解算）。"""
+        _require_calibration()
+        try:
+            offset = calibration.apply_offset()
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "offset": offset}
 
     # ─── EAI_BOX SSH 部署（paramiko 密码认证） ───
 

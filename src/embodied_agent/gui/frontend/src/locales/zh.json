@@ -8,7 +8,9 @@
       "home": "首页",
       "home_en": "Home",
       "logs": "日志",
-      "logs_en": "Logs"
+      "logs_en": "Logs",
+      "calibration": "校核",
+      "calibration_en": "Calibration"
     },
     "language": "语言",
     "language_en": "Language"
@@ -152,5 +154,40 @@
       "other": "其他",
       "virtual": "虚拟/VPN"
     }
+  },
+  "calib": {
+    "title": "拍照区与固定偏移校核",
+    "zonesTitle": "拍照区点位",
+    "goto": "移动到该位置",
+    "save": "保存当前位置",
+    "unset": "未示教",
+    "detectTitle": "识别测试",
+    "zone": "区域",
+    "zoneSource": "物块源区",
+    "zoneTarget": "托盘区",
+    "detect": "识别",
+    "cameraCoord": "相机坐标(mm)",
+    "baseCoord": "基坐标(m)",
+    "noObject": "未识别到目标",
+    "checkTitle": "校核流程",
+    "checkHint": "识别并移动到理论位 → 用示教器微调到吸盘对准 → 保存样本",
+    "startPick": "上半校核（方块吸取位）",
+    "startPlace": "下半校核（托盘放置位）",
+    "theoretical": "理论位",
+    "pendingHint": "请用示教器微调机械臂，然后保存样本",
+    "saveSample": "保存样本",
+    "samplesTitle": "校核样本",
+    "kind": "类型",
+    "kindPick": "上半",
+    "kindPlace": "下半",
+    "time": "时间",
+    "delete": "删除",
+    "empty": "暂无样本",
+    "offsetTitle": "固定偏移",
+    "currentOffset": "当前生效",
+    "apply": "应用偏移（样本平均）",
+    "applied": "已生效",
+    "confirmGoto": "机械臂将移动，确认？",
+    "confirmApply": "将把样本平均偏移应用到所有坐标解算，确认？"
   }
 }

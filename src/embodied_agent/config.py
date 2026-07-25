@@ -33,8 +33,10 @@ class AppConfig(BaseSettings):
     # ─── 坐标解算 ───
     camera_to_suction_dx: float = 0.0
     camera_to_suction_dy: float = 0.0
-    compensation_dx: float = 0.0
+    compensation_dx: float = 0.0  # 固定偏移补偿（米/度）——手动兜底；校核流程生成的 offset.json 优先
     compensation_dy: float = 0.0
+    compensation_dz: float = 0.0
+    compensation_dr: float = 0.0
     work_z: float = 0.10
     capture_positions: int = 3
 
@@ -48,7 +50,7 @@ class AppConfig(BaseSettings):
     vision_timeout: float = 5.0
     image_dir: str = "./data/images"
     vision_capture_cmd: str = "CAPTURE"  # VM 拍照分支命令名（联调对齐）
-    vm_idle_read_ms: int = 200  # VM 多行响应的 idle 收集窗口（毫秒）
+    vm_protocol: str = "v2"  # VM 协议策略（vision/protocol.py），视觉侧改协议时切换
 
     # ─── 语音参数 ───
     speech_assets_dir: str = "./assets/speech"
@@ -103,6 +105,8 @@ class AppConfig(BaseSettings):
                 "camera_to_suction_dy": self.camera_to_suction_dy,
                 "compensation_dx": self.compensation_dx,
                 "compensation_dy": self.compensation_dy,
+                "compensation_dz": self.compensation_dz,
+                "compensation_dr": self.compensation_dr,
                 "work_z": self.work_z,
                 "capture_positions": self.capture_positions,
             },
@@ -116,7 +120,7 @@ class AppConfig(BaseSettings):
                 "vision_timeout": self.vision_timeout,
                 "image_dir": self.image_dir,
                 "vision_capture_cmd": self.vision_capture_cmd,
-                "vm_idle_read_ms": self.vm_idle_read_ms,
+                "vm_protocol": self.vm_protocol,
             },
             "语音": {
                 "speech_url": self.speech_url,

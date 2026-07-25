@@ -4,6 +4,12 @@
 > **asyncio 原生 + 服务对象/任务对象** 架构——职责划分仍有效，具体类签名以代码
 > （`src/embodied_agent/`）与 `docs/superpowers/specs/2026-07-24-async-refactor-fix-plan.md` 为准。
 
+> ⚠️ **实现演进说明（2026-07-25）**：补偿升级为**固定偏移四分量**（dx/dy/dz/dr，
+> `COMPENSATION_DX/DY/DZ/DR`），dz 叠加到工作高度、dr 叠加到目标 Rz。
+> 偏移由校核流程自动产出（`calibration/offset.py` CalibrationService：识别→理论位→
+> 人工示教微调→样本差值→多样本平均），生效值持久化在 `data/calibration/offset.json`
+> （存在时优先于 .env 手动值），`CoordinateTransform.set_offset` 支持热更新。
+
 
 ## 概述
 
