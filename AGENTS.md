@@ -95,6 +95,8 @@ logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/�
 - **禁止删除系统文件**：不得删除机器人系统文件、VM 配置文件、模型文件、.env 等。删除操作一律先确认。
 - **禁止高危操作**：不得执行 `rm -rf`、`git push --force`、格式化磁盘、覆盖未提交代码等不可逆操作。
 - **已有业务逻辑非必要不重构**：已测试通过的模块（speech、hardware_refs/aubo_pe Lua）不要动，除非明确要求。
+- **git 提交分工**：大量变更的提交委派给 `.claude/agents/git-committer.md` 子代理（haiku，按逻辑分组拆分 commit）；少量变更由用户自己提交，agent 不要顺手 commit。
+- **文档修改分工**：文档修改委派给 `.claude/agents/doc-editor.md` 子代理（haiku）——主对话给出修改点，子代理核验事实后落地；禁止虚构、禁止改代码。
 - **前后端通信必须严格对应**：API 路径、字段名、事件名必须前后端一致，改了后端必须同步前端。
 
 ## 开发日志
