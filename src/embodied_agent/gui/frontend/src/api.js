@@ -44,4 +44,7 @@ export const api = {
   deleteCalibSample: (id) => request('DELETE', `/calibration/samples/${id}`),
   getCalibOffset: () => request('GET', '/calibration/offset'),
   calibApply: () => request('POST', '/calibration/apply'),
+  debugVisionProbe: () => request('POST', '/debug/vision/probe'),
+  debugVisionDetect: (color) => request('POST', '/debug/vision/detect', { color }),
+  debugVisionCapture: () => request('POST', '/debug/vision/capture'),
 }
