@@ -144,7 +144,7 @@ class AIClient:
 
     @staticmethod
     def _parse_intent(content: str) -> str:
-        """解析意图输出：取最后一个 0/1/2。"""
+        """解析意图输出：取最后一个 0/1/2/3（3 = 其他，归 unknown）。"""
         for char in reversed(content.strip()):
             if char == "0":
                 return "stop"
@@ -152,6 +152,8 @@ class AIClient:
                 return "task1"
             if char == "2":
                 return "task2"
+            if char == "3":
+                return "unknown"
         return "unknown"
 
     @staticmethod
