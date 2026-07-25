@@ -272,6 +272,7 @@ class SpeechPipeline:
         """bridge 回发 playback_done：按 seq 记账，唤醒等待中的 on_agent_tts。"""
         if seq is None:
             return  # 旧版 bridge 无 seq，忽略（等待方走超时兜底）
+        logger.info(f"playback_done received (seq={seq})")
         if seq > self._playback_done_seq:
             self._playback_done_seq = seq
             self._playback_done_event.set()
@@ -304,8 +305,13 @@ class SpeechPipeline:
         return pcm, sr
 
     async def _send_pcm_to_bridge(self, pcm: np.ndarray, sr: int, seq: int) -> None:
-        """发送 playback_start + PCM + playback_end 到 bridge（发送串行化，带 seq）。"""
+        """发送 playback_start + PCM + playback_end 到 bridge（发送串行化，带 seq）。
+
+        发送耗时超过 0.5s 记 warning：区分"盒子接收阻塞（背压）"与"本进程冻结"——
+        89s 黑洞排查的关键证据点。
+        """
         assert self.bridge_ws is not None
+        _t0 = time.monotonic()
         async with self._bridge_send_lock:
             await self.bridge_ws.send_text(
                 PlaybackControl(
@@ -314,6 +320,9 @@ class SpeechPipeline:
             )
             await self.bridge_ws.send_bytes(pcm.tobytes())
             await self.bridge_ws.send_text(PlaybackControl(type="playback_end").model_dump_json(exclude_none=True))
+        _cost = time.monotonic() - _t0
+        if _cost > 0.5:
+            logger.warning(f"playback PCM send blocked {_cost:.2f}s (seq={seq}, 盒子接收阻塞/背压)")
 
     async def on_agent_tts(self, req: TtsRequest) -> TtsResponse:
         # TTS 串行化：连续/并发播报不会交叉 PCM 流，回执按 seq 一一对应
@@ -322,6 +331,7 @@ class SpeechPipeline:
 
     async def _do_agent_tts(self, req: TtsRequest) -> TtsResponse:
         try:
+            logger.info(f"TTS request: {req.text[:40]!r} request_id={req.request_id}")
             await self.bus.publish(
                 AgentEvent(
                     event="tts.started",
@@ -347,6 +357,8 @@ class SpeechPipeline:
                 # 等 bridge 真实播完（aplay 退出回执，按 seq 匹配）；超时兜底防旧版 bridge 无回执死等
                 if not await self._wait_playback_done(seq, timeout=duration_s + 5.0):
                     logger.warning(f"playback_done 回执超时 (seq={seq})，按已播完处理")
+                else:
+                    logger.info(f"TTS playback finished (seq={seq}, duration={duration_s:.2f}s)")
             await self.bus.publish(
                 AgentEvent(
                     event="tts.finished",
@@ -380,6 +392,7 @@ class SpeechPipeline:
             )
 
     async def cancel_tts(self, source: str = "pc_client") -> None:
+        logger.info(f"TTS cancel requested (source={source})")
         # 解除 on_agent_tts 的播放等待（标记当前所有播放为已完成）
         self._playback_done_seq = self._playback_seq
         self._playback_done_event.set()
@@ -499,10 +512,12 @@ def create_app(config: SpeechConfig | None = None) -> FastAPI:
             return
         _pipeline.bridge_ws = ws
         _pipeline._wakeup_enabled = True
+        logger.info("Bridge connected (EAI_BOX audio WS)")
         try:
             while True:
                 message = await ws.receive()
                 if message["type"] == "websocket.disconnect":
+                    logger.info(f"Bridge disconnected (code={message.get('code')})")
                     break
                 if message.get("bytes") is not None:
                     await _pipeline.on_bridge_pcm(message["bytes"])
@@ -519,8 +534,8 @@ def create_app(config: SpeechConfig | None = None) -> FastAPI:
                         logger.info(f"Bridge hello: {hello}")
                     except Exception:
                         logger.warning(f"Unexpected text from bridge: {message['text']!r}")
-        except WebSocketDisconnect:
-            pass
+        except WebSocketDisconnect as exc:
+            logger.info(f"Bridge disconnected (code={exc.code})")
         finally:
             # 仅当当前连接仍是本连接时才清理（快速重连后 bridge_ws 已是新连接）
             if _pipeline.bridge_ws is ws:
