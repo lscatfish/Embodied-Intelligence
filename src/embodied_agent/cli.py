@@ -57,6 +57,21 @@ def debug() -> None:
     """模块级调试工具（冒烟服务，离线联调）。"""
 
 
+def _load_tool_module(tool_name: str):
+    """importlib 加载 tools/<tool_name>/main.py（含 sys.modules 注册，dataclass 需要）。"""
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        f"{tool_name}_main", Path(__file__).resolve().parents[2] / "tools" / tool_name / "main.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 @debug.command(name="vm")
 @click.option("--region", type=click.Choice(["block", "tray"]), required=True,
               help="固定观察区域：block=物块源区，tray=托盘区（拍照不区分区域，始终可用）")
@@ -68,19 +83,9 @@ def debug() -> None:
 @click.option("--capture-fail", is_flag=True, help="模拟拍照失败（CAPTURE 一律回 FAILED）")
 def debug_vm(region: str, host: str, port: int, capture_image: str | None, capture_fail: bool) -> None:
     """启动 VisionMaster 冒烟服务端（检测 + 拍照，替代真实 VM 离线联调）。"""
-    import importlib.util
-    import sys
-    from pathlib import Path
-
     from embodied_agent.gui import host_info
 
-    spec = importlib.util.spec_from_file_location(
-        "vm_smoke_main", Path(__file__).resolve().parents[2] / "tools" / "vm_smoke_server" / "main.py"
-    )
-    smoke = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = smoke  # dataclass 处理需要在 sys.modules 中可查找
-    spec.loader.exec_module(smoke)
-
+    smoke = _load_tool_module("vm_smoke_server")
     image_pool = _single_image_pool(capture_image) if capture_image else "./data/image_pool"
     argv = [
         "--host", host, "--port", str(port), "--region", region,
@@ -95,6 +100,36 @@ def debug_vm(region: str, host: str, port: int, capture_image: str | None, captu
     click.echo(f"  本机有线 IP: {switch_ip or '未检测到，请手动确认'}:{port}")
     if capture_image:
         click.echo(f"拍照固定返回：{capture_image}（单文件照片池）")
+    raise SystemExit(smoke.main(argv))
+
+
+@debug.command(name="robot")
+@click.option("--host", default="0.0.0.0", show_default=True, help="监听地址")
+@click.option("--port", default=8888, show_default=True, type=int, help="监听端口")
+@click.option("--pose", default=None, metavar="X,Y,Z",
+              help="启动/原点 位姿（'x,y,z' 或全量 7 分量；默认 0.3,-0.2,0.15）")
+@click.option("--latency", default=0.0, show_default=True, type=float,
+              help="运动命令响应前 sleep 秒数（模拟机械臂运动耗时）")
+@click.option("--error-cmd", default=None, metavar="CMD",
+              help="ERROR 注入：指定命令（如 MOVEJ）恒回 ERROR,INJECTED")
+def debug_robot(host: str, port: int, pose: str | None, latency: float, error_cmd: str | None) -> None:
+    """启动 AUBO 冒烟服务端（状态化位姿，替代真实机械臂离线联调）。
+
+    与现役 robot_tcp_server.aubo 同角色（机器人做 TCP 服务端）：MOVEJ/MOVEL
+    更新内部位姿、相对命令平移、GETPOSE 回当前值，任务流程可离线跑全程。
+    """
+    from embodied_agent.gui import host_info
+
+    smoke = _load_tool_module("aubo_smoke_server")
+    argv = ["--host", host, "--port", str(port), "--latency", str(latency)]
+    if pose:
+        argv += ["--pose", pose]
+    if error_cmd:
+        argv += ["--error-cmd", error_cmd]
+
+    switch_ip = host_info.get_switch_ip()
+    click.echo("接入提示：Web 配置页确认 ROBOT_MODE=client，并把 ROBOT_HOST 改为本机 IP 保存（热更新免重启）：")
+    click.echo(f"  本机有线 IP: {switch_ip or '未检测到，请手动确认'}:{port}")
     raise SystemExit(smoke.main(argv))
 
 
