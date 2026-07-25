@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from embodied_agent.agent.evidence import EvidenceStore
+from embodied_agent.agent.protocols import GuiProtocol, LoggerProtocol, SpeechProtocol
 from embodied_agent.ai.client import AIClient
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.service import RobotService
@@ -21,15 +22,15 @@ class AgentContext:
     """任务对象的运行上下文。check_cancel 是协作式中止检查点。"""
 
     config: AppConfig
-    speech: object  # SpeechClient
+    speech: SpeechProtocol
     vision: VisionService
     robot: RobotService
     ai: AIClient
     world: WorldState
     evidence: EvidenceStore
     transform: CoordinateTransform
-    gui: object = None
-    logger: object = None
+    gui: GuiProtocol | None = None
+    logger: LoggerProtocol | None = None
     cancel_flag: bool = field(default=False)
 
     def check_cancel(self) -> None:
@@ -58,15 +59,21 @@ class AgentContext:
 
         # AI 大模型：标量直换，连接参数变化重建底层 client（轻量）
         self.ai.apply_config(
-            base_url=cfg.ai_base_url, model=cfg.ai_model, max_tokens=cfg.ai_max_tokens,
-            temperature=cfg.ai_temperature, timeout_s=cfg.ai_timeout_s, api_key=cfg.ai_api_key,
+            base_url=cfg.ai_base_url,
+            model=cfg.ai_model,
+            max_tokens=cfg.ai_max_tokens,
+            temperature=cfg.ai_temperature,
+            timeout_s=cfg.ai_timeout_s,
+            api_key=cfg.ai_api_key,
         )
         # 语音服务地址：断开靠自动重连接新地址
         await self.speech.apply_config(cfg.speech_url)
         # 视觉：host/port 变化自动重连一次
         await self.vision.apply_config(
-            host=cfg.vision_host, port=cfg.vision_port,
-            timeout=cfg.vision_timeout, image_dir=cfg.image_dir,
+            host=cfg.vision_host,
+            port=cfg.vision_port,
+            timeout=cfg.vision_timeout,
+            image_dir=cfg.image_dir,
         )
         # 机器人：client 模式断开即惰性重连；server 模式 accept 循环需重启
         if not await self.robot.apply_config(host=cfg.robot_host, port=cfg.robot_port):
