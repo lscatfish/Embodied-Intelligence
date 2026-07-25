@@ -1,0 +1,159 @@
+"""VisionService 消歧逻辑隔离测试。
+
+验证 _disambiguate 在不同场景下的行为：多候选取最近建图位、全部排除返回 None、
+无建图提示取首个、confirm_placed 依赖 find_tray、WorldState.reset 清空。
+"""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import pytest
+
+from embodied_agent.config import AppConfig
+from embodied_agent.robot.pose import RobotPose
+from embodied_agent.transform.coordinate import CoordinateTransform
+from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject
+from embodied_agent.vision.service import VisionService, WorldState
+from embodied_agent.vision.vm_client import VmClient
+
+
+@pytest.fixture
+def config():
+    """默认配置（所有偏移为零），_env_file=None 避免读 .env。"""
+    return AppConfig(_env_file=None)
+
+
+@pytest.fixture
+def transform(config):
+    return CoordinateTransform(config)
+
+
+@pytest.fixture
+def world():
+    return WorldState()
+
+
+@pytest.fixture
+def mock_vm():
+    """模拟 VmClient：AsyncMock，detect_objects 返回可配置的 DetectResult。"""
+    vm = AsyncMock(spec=VmClient)
+    vm.is_connected = True
+    return vm
+
+
+@pytest.fixture
+def vision_service(mock_vm, transform, world):
+    return VisionService(vm=mock_vm, transform=transform, world=world)
+
+
+# 拍照位姿：原点（默认配置下 camera_to_robot 直接 x_mm/1000 + pose.x）
+POSE_ORIGIN = RobotPose(x=0.0, y=0.0, z=0.1, qw=1.0)
+
+
+def _block(x_mm: float, y_mm: float, color: str = "RED") -> BlockObject:
+    """构造带拍照位姿的方块对象。"""
+    return BlockObject(x=x_mm, y=y_mm, angle=0.0, color=color, capture_pose=POSE_ORIGIN)
+
+
+def _tray(x_mm: float, y_mm: float, color: str = "YELLOW") -> TrayObject:
+    """构造带拍照位姿的托盘对象。"""
+    return TrayObject(x=x_mm, y=y_mm, angle=0.0, color=color, capture_pose=POSE_ORIGIN)
+
+
+class TestDisambiguateMultipleCandidatesUsesHint:
+    """多候选时，取离建图位置最近的。"""
+
+    @pytest.mark.asyncio
+    async def test_disambiguate_multiple_candidates_uses_hint(self, vision_service, mock_vm, world):
+        # 两个红色方块：x=100mm → 基坐标 0.1m，x=300mm → 基坐标 0.3m
+        obj_near = _block(100.0, 0.0)
+        obj_far = _block(300.0, 0.0)
+        mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="RED", objects=[obj_far, obj_near]))
+        # 建图提示：B_红 在 (0.1, 0.0) 附近
+        world.set_mapped("B_红", (0.1, 0.0))
+
+        result = await vision_service.find_block("红", POSE_ORIGIN)
+
+        # 应选离 (0.1, 0.0) 最近的 obj_near（基坐标 0.1）
+        assert result is not None
+        assert result.x == 100.0
+
+
+class TestDisambiguateAllExcludedReturnsNone:
+    """所有检测物体都在已放置位置附近 → 返回 None。"""
+
+    @pytest.mark.asyncio
+    async def test_disambiguate_all_excluded_returns_none(self, vision_service, mock_vm, world):
+        # 方块基坐标 = (0.2, 0.1)
+        obj = _block(200.0, 100.0)
+        mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="RED", objects=[obj]))
+        # 已放置位置恰好在 (0.2, 0.1)（阈值 0.02m 内）
+        world.placed_positions.append((0.2, 0.1))
+
+        result = await vision_service.find_block("红", POSE_ORIGIN)
+
+        assert result is None
+
+
+class TestDisambiguateNoHintPicksFirst:
+    """无建图提示时，多候选取第一个。"""
+
+    @pytest.mark.asyncio
+    async def test_disambiguate_no_hint_picks_first(self, vision_service, mock_vm, world):
+        obj_a = _block(100.0, 0.0)
+        obj_b = _block(300.0, 0.0)
+        # VM 返回顺序：obj_a 在前
+        mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="RED", objects=[obj_a, obj_b]))
+        # 不设置 mapped（无建图提示）
+
+        result = await vision_service.find_block("红", POSE_ORIGIN)
+
+        # 无 hint 时保持原顺序，取第一个
+        assert result is not None
+        assert result.x == 100.0
+
+
+class TestConfirmPlacedUsesFindTray:
+    """confirm_placed：find_tray 返回 None（托盘不可见）→ True。"""
+
+    @pytest.mark.asyncio
+    async def test_confirm_placed_uses_find_tray(self, vision_service, mock_vm):
+        # VM 检测不到黄色物体 → find_tray 返回 None → confirm_placed = True
+        mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="YELLOW", objects=[], not_found=True))
+
+        result = await vision_service.confirm_placed("黄", POSE_ORIGIN)
+
+        assert result is True
+
+    @pytest.mark.asyncio
+    async def test_confirm_placed_tray_visible_returns_false(self, vision_service, mock_vm):
+        # VM 仍能检测到黄色托盘 → confirm_placed = False
+        tray = _tray(150.0, 50.0)
+        mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="YELLOW", objects=[tray]))
+
+        result = await vision_service.confirm_placed("黄", POSE_ORIGIN)
+
+        assert result is False
+
+
+class TestWorldStateResetClearsAll:
+    """reset() 后 placed/placed_positions/mapped 全部清空。"""
+
+    def test_world_state_reset_clears_all(self, world):
+        # 填充数据
+        block = _block(0, 0, color="RED")
+        tray = _tray(0, 0, color="YELLOW")
+        world.mark_placed(block, tray, (0.3, 0.2))
+        world.set_mapped("B_红", (0.1, 0.05))
+
+        # 确认有数据
+        assert len(world.placed) == 1
+        assert len(world.placed_positions) == 1
+        assert len(world.mapped) == 1
+
+        world.reset()
+
+        assert world.placed == {}
+        assert world.placed_positions == []
+        assert world.mapped == {}

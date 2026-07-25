@@ -99,3 +99,27 @@ def test_status_returns_ready_when_health_ready(manager):
             res = manager.status()
     assert res["running"] is True
     assert res["ready"] is True
+
+
+def test_start_uses_file_redirect_not_pipe(manager):
+    """回归：start() 必须走 _spawn_with_file_log（文件重定向），绝不用 PIPE。
+
+    Windows 管道读端不消费时子进程写 stderr 永久阻塞，冻结事件循环（59s/87s/107s 事故）。
+    """
+    fake_proc = MagicMock()
+    fake_proc.poll.return_value = None
+
+    with patch("embodied_agent.gui.speech_service._port_open", side_effect=[False, True]):
+        with patch("embodied_agent.gui.speech_service._find_uv", return_value="uv"):
+            with patch("embodied_agent.gui.speech_service._spawn_with_file_log", return_value=fake_proc) as spawn_mock:
+                with patch.object(manager, "_health_ready", return_value=True):
+                    res = manager.start()
+
+    assert res["ok"] is True
+    # 必须调用 _spawn_with_file_log（文件重定向）
+    spawn_mock.assert_called_once()
+    # 确认没有使用 subprocess.Popen（即不走 PIPE 路径）
+    # _spawn_with_file_log 内部用 stdout=fh（文件句柄），而非 subprocess.PIPE
+    call_kwargs = spawn_mock.call_args
+    log_path = call_kwargs[0][1]
+    assert "speech_console_" in str(log_path)  # 日志写入文件
