@@ -76,6 +76,13 @@ class VisionService:
         """探活：真实收发往返验证 VM 服务在线（透传 VmClient）。"""
         return await self._vm.probe()
 
+    async def detect_raw(self, color: str):
+        """裸检测（调试用）：不做区域包装与消歧，直接返回 VM 的 DetectResult。
+
+        Debug 页单独验证视觉链路用；业务流程请用 detect_blocks/detect_trays。
+        """
+        return await self._vm.detect_objects(color)
+
     # ─── 拍照 ───
 
     @logged("vision")
