@@ -111,11 +111,14 @@ logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/�
 
 ## 待完成项
 
-- [ ] 上机联调：Lua 脚本（命令-响应模式）+ 九点标定采集 + 真实 VM 协议 V2.0 联调
+- [ ] 上机联调：`robot_tcp_server.aubo`（含断线重等循环）+ 九点标定采集 + 真实 VM 协议 V2.0 联调
+- [ ] Lua 的 SPEED 命令补 `set_joint_maxvelc`（目前只影响 MOVEL，MOVEJ 不受控；且 agent 侧暂无调用方）
+- [ ] pc_service 实测一轮连续播报（验证 request_id 匹配修复）
 - [ ] VM 协议 V3（请求携带机器人位姿 x,y,r → VM 直接返回世界坐标）：视觉侧未定稿，落地时新增 `VmProtocolV3` 策略类并切 `VM_PROTOCOL`
 - [ ] 固定偏移校核上机：Web 校核页走完整流程（上半/下半样本 → 应用偏移）
 - [ ] 3 点采样建图路径（CAPTURE_POSITIONS=3）端到端验证
-- [ ] "小具同学"唤醒词模型确认/训练（AI box 新方案待定）
+- [ ] EAI_BOX 新方案确定后重写部署文档（语音链路本身已跑通）
+- [ ] "小具同学"正式唤醒词模型（可选优化：现有 Azure `.table` 已可识别，非阻塞项）
 - [ ] Playwright 前端完整 E2E
 - [x] ~~VM 协议 V2.0 对齐 + CAPTURE 拍照~~（已完成：vision/protocol.py + vm_smoke_server CAPTURE）
 - [x] ~~固定偏移校核（dx/dy/dz/dr）~~（已完成：calibration/offset.py + Web 校核页，待上机）
