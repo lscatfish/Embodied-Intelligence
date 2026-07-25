@@ -258,6 +258,7 @@ class SpeechPipeline:
         """Send the pre-synthesized acknowledgment audio to the EAI_BOX."""
         if self._wakeup_reply is None or self.bridge_ws is None:
             return
+        logger.info("wakeup reply task start")  # 任务起跑时间：区分"任务没排上"与"发送卡住"
         pcm, sr = self._wakeup_reply
         # 抑制窗口 = 音频时长 + 网络/aplay 缓冲余量
         self._vad_suppress_until = time.monotonic() + len(pcm) / sr + 0.4
@@ -318,8 +319,11 @@ class SpeechPipeline:
                     type="playback_start", sample_rate=sr, channels=1, sample_width=2, seq=seq
                 ).model_dump_json(exclude_none=True)
             )
+            logger.info(f"playback frame sent: start (seq={seq})")
             await self.bridge_ws.send_bytes(pcm.tobytes())
+            logger.info(f"playback frame sent: pcm {len(pcm) * 2}B (seq={seq})")
             await self.bridge_ws.send_text(PlaybackControl(type="playback_end").model_dump_json(exclude_none=True))
+            logger.info(f"playback frame sent: end (seq={seq})")
         _cost = time.monotonic() - _t0
         if _cost > 0.5:
             logger.warning(f"playback PCM send blocked {_cost:.2f}s (seq={seq}, 盒子接收阻塞/背压)")
