@@ -36,7 +36,7 @@
 
 - 新增 `docs/环境准备.md`（uv/依赖/Node/LM Studio/语音模型/网络拓扑），从启动指南拆出。
 - 重写 `docs/启动指南.md`：机器人模式反转（Step 5 用 `robot_tcp_server.aubo`，PC 主动连臂）；
-  语音接口列表补 `/v1/tts/cancel`；EAI_BOX 标注【方案待定】；
+  语音接口列表补 `/v1/tts/cancel`；EAI_BOX bridge 为现行方案（已在真机验证）；
   Mock 调试改为现役工具（vm_smoke_server / speech_mock），标注 aubo_mock_* 为旧协议勿用；
   修正测试路径与 stale 内容；比赛日流程加入校核页步骤。
 - `docs/design/04-robot.md`：连接模式表更新（client 默认 + ERROR 抛异常）。
@@ -58,4 +58,4 @@
 
 - `robot_tcp_server.aubo` 的断线重等循环需上机验证（AUBO PE 实机）。
 - server 模式（PC 监听）无现役 Lua 脚本，仅保留接口。
-- EAI_BOX 新方案确定后重写部署文档。
+- request_id 匹配修复后建议做一轮真机连续播报回归（语音全链路此前已在 EAI_BOX 两轮验证）。
