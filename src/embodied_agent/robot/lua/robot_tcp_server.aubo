@@ -1,12 +1,12 @@
--- Command-response robot script (Lua as TCP SERVER variant) for AUBO PE V4.x.
+-- Command-response robot script (robot as TCP SERVER) for AUBO PE V4.x.
 --
 -- Connection direction (important):
---   This variant makes the Lua script the TCP SERVER (passive listener).
---   It calls tcp.server.listen(LISTEN_PORT) and waits for the PC to connect
---   as a TCP client. So PC_IP below MUST be the PC's IP address; the PC's
---   RobotClient must be in mode="client" and connect to this robot's
---   LISTEN_PORT. This is the reverse of command_server.aubo (where Lua is
---   the TCP client).
+--   The robot is the TCP SERVER (passive listener): this script calls
+--   tcp.server.listen(LISTEN_PORT) and waits for the PC to connect as a
+--   TCP client. So PC_IP below MUST be the PC's IP address; the PC's
+--   RobotClient runs in mode="client" and connects to this robot's
+--   LISTEN_PORT. If the PC disconnects, the script waits for a new
+--   connection instead of exiting (reconnect-tolerant command loop).
 --
 --   This uses the tcp.server API documented in the AUBO script interface
 --   manual section 10.2 (TCP server): listen / is_connected / recv_str_data /
@@ -192,109 +192,120 @@ set_end_maxacc(0.20)
 
 
 -- ============================================================
--- Module 6: Command loop
+-- Module 6: Command loop (reconnect-tolerant)
+-- When the PC disconnects, the inner loop exits and the script
+-- goes back to waiting for a new PC connection instead of exiting.
 -- ============================================================
 while (true) do
-    cmd = receive_message()
-    if (cmd == nil) then
-        break
+    -- Inner command loop: exits when the PC disconnects.
+    while (true) do
+        cmd = receive_message()
+        if (cmd == nil) then
+            break
+        end
+
+        fields = string.split(cmd, ",")
+        command = fields[1]
+
+        if (command == "MOVEJ") then
+            execute_absolute_move(fields, move_joint)
+
+        elseif (command == "MOVEL") then
+            execute_absolute_move(fields, move_line)
+
+        elseif (command == "MOVE_REL") then
+            execute_relative_move(tonumber(fields[2]), tonumber(fields[3]), tonumber(fields[4]))
+
+        elseif (command == "ROTATE_REL") then
+            local droll = tonumber(fields[2])
+            local dpitch = tonumber(fields[3])
+            local dyaw = tonumber(fields[4])
+            if (not (is_finite_number(droll) and is_finite_number(dpitch) and is_finite_number(dyaw))) then
+                send_message("ERROR,BAD_ARGS")
+            else
+                local wp = get_current_waypoint()
+                local rpy = quaternion2rpy({wp.ori.w, wp.ori.x, wp.ori.y, wp.ori.z})
+                local new_ori = rpy2quaternion({rpy[1] + droll, rpy[2] + dpitch, rpy[3] + dyaw})
+                local joint = get_target_pose(
+                    {wp.pos.x, wp.pos.y, wp.pos.z},
+                    new_ori,
+                    false
+                )
+                if (joint == false) then
+                    send_message("ERROR,IK_FAIL")
+                else
+                    move_line(joint, true)
+                    send_message("OK")
+                end
+            end
+
+        elseif (command == "DESCEND") then
+            local dist = tonumber(fields[2])
+            if (is_finite_number(dist)) then
+                execute_relative_move(0, 0, -dist)
+            else
+                send_message("ERROR,BAD_ARGS")
+            end
+
+        elseif (command == "ASCEND") then
+            local dist = tonumber(fields[2])
+            if (is_finite_number(dist)) then
+                execute_relative_move(0, 0, dist)
+            else
+                send_message("ERROR,BAD_ARGS")
+            end
+
+        elseif (command == "HOME") then
+            move_joint(home_joint, true)
+            send_message("OK")
+
+        elseif (command == "GRIP") then
+            set_robot_io_status(SUCTION_IO_TYPE, SUCTION_IO_NAME, 1)
+            send_message("OK")
+
+        elseif (command == "RELEASE") then
+            set_robot_io_status(SUCTION_IO_TYPE, SUCTION_IO_NAME, 0)
+            send_message("OK")
+
+        elseif (command == "GETPOSE") then
+            local wp = get_current_waypoint()
+            send_message(string.format(
+                "POSE,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f",
+                wp.pos.x, wp.pos.y, wp.pos.z,
+                wp.ori.w, wp.ori.x, wp.ori.y, wp.ori.z
+            ))
+
+        elseif (command == "SPEED") then
+            local spd = tonumber(fields[2])
+            if (is_finite_number(spd)) then
+                set_end_maxvelc(spd)
+                send_message("OK")
+            else
+                send_message("ERROR,BAD_ARGS")
+            end
+
+        elseif (command == "LIGHT_ON") then
+            set_robot_io_status(LIGHT_IO_TYPE, LIGHT_IO_NAME, 1)
+            send_message("OK")
+
+        elseif (command == "LIGHT_OFF") then
+            set_robot_io_status(LIGHT_IO_TYPE, LIGHT_IO_NAME, 0)
+            send_message("OK")
+
+        elseif (command == "STOP") then
+            pcall(robot_fast_stop)
+            send_message("OK")
+
+        else
+            send_message("ERROR,UNKNOWN_CMD")
+        end
     end
 
-    fields = string.split(cmd, ",")
-    command = fields[1]
 
-    if (command == "MOVEJ") then
-        execute_absolute_move(fields, move_joint)
+    tcp.server.close()
 
-    elseif (command == "MOVEL") then
-        execute_absolute_move(fields, move_line)
-
-    elseif (command == "MOVE_REL") then
-        execute_relative_move(tonumber(fields[2]), tonumber(fields[3]), tonumber(fields[4]))
-
-    elseif (command == "ROTATE_REL") then
-        local droll = tonumber(fields[2])
-        local dpitch = tonumber(fields[3])
-        local dyaw = tonumber(fields[4])
-        if (not (is_finite_number(droll) and is_finite_number(dpitch) and is_finite_number(dyaw))) then
-            send_message("ERROR,BAD_ARGS")
-        else
-            local wp = get_current_waypoint()
-            local rpy = quaternion2rpy({wp.ori.w, wp.ori.x, wp.ori.y, wp.ori.z})
-            local new_ori = rpy2quaternion({rpy[1] + droll, rpy[2] + dpitch, rpy[3] + dyaw})
-            local joint = get_target_pose(
-                {wp.pos.x, wp.pos.y, wp.pos.z},
-                new_ori,
-                false
-            )
-            if (joint == false) then
-                send_message("ERROR,IK_FAIL")
-            else
-                move_line(joint, true)
-                send_message("OK")
-            end
-        end
-
-    elseif (command == "DESCEND") then
-        local dist = tonumber(fields[2])
-        if (is_finite_number(dist)) then
-            execute_relative_move(0, 0, -dist)
-        else
-            send_message("ERROR,BAD_ARGS")
-        end
-
-    elseif (command == "ASCEND") then
-        local dist = tonumber(fields[2])
-        if (is_finite_number(dist)) then
-            execute_relative_move(0, 0, dist)
-        else
-            send_message("ERROR,BAD_ARGS")
-        end
-
-    elseif (command == "HOME") then
-        move_joint(home_joint, true)
-        send_message("OK")
-
-    elseif (command == "GRIP") then
-        set_robot_io_status(SUCTION_IO_TYPE, SUCTION_IO_NAME, 1)
-        send_message("OK")
-
-    elseif (command == "RELEASE") then
-        set_robot_io_status(SUCTION_IO_TYPE, SUCTION_IO_NAME, 0)
-        send_message("OK")
-
-    elseif (command == "GETPOSE") then
-        local wp = get_current_waypoint()
-        send_message(string.format(
-            "POSE,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f",
-            wp.pos.x, wp.pos.y, wp.pos.z,
-            wp.ori.w, wp.ori.x, wp.ori.y, wp.ori.z
-        ))
-
-    elseif (command == "SPEED") then
-        local spd = tonumber(fields[2])
-        if (is_finite_number(spd)) then
-            set_end_maxvelc(spd)
-            send_message("OK")
-        else
-            send_message("ERROR,BAD_ARGS")
-        end
-
-    elseif (command == "LIGHT_ON") then
-        set_robot_io_status(LIGHT_IO_TYPE, LIGHT_IO_NAME, 1)
-        send_message("OK")
-
-    elseif (command == "LIGHT_OFF") then
-        set_robot_io_status(LIGHT_IO_TYPE, LIGHT_IO_NAME, 0)
-        send_message("OK")
-
-    elseif (command == "STOP") then
-        pcall(robot_fast_stop)
-        send_message("OK")
-
-    else
-        send_message("ERROR,UNKNOWN_CMD")
+    -- PC disconnected: wait for reconnection, then serve again.
+    while (tcp.server.is_connected(PC_IP) ~= true) do
+        sleep(1)
     end
 end
-
-tcp.server.close()

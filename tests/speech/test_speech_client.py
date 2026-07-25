@@ -120,3 +120,50 @@ async def test_callback_dispatched_on_asr_event(client):
     dispatch.cancel()
 
     assert received == ["开始任务一"]
+
+
+# ─── tts.finished 按 request_id 精确匹配 ───
+
+
+@pytest.mark.asyncio
+async def test_tts_finished_matches_request_id(client):
+    """session_id 匹配本次 request_id 才置位事件；迟到的上一段 finished 不算。"""
+    client._tts_request_id = "req-current"
+    client._tts_event.clear()
+    client._ws = FakeWS([
+        '{"event": "tts.finished", "session_id": "req-stale"}',   # 上一段迟到的 → 忽略
+        '{"event": "tts.finished", "session_id": "req-current"}',  # 本次的 → 置位
+    ])
+    await client._listen(client._ws)
+    assert client._tts_event.is_set()
+
+
+@pytest.mark.asyncio
+async def test_tts_finished_stale_does_not_unblock(client):
+    """只有迟到的 finished 时，wait_for_tts_done 不应被解开。"""
+    client._tts_request_id = "req-current"
+    client._tts_event.clear()
+    client._ws = FakeWS(['{"event": "tts.finished", "session_id": "req-stale"}'])
+    await client._listen(client._ws)
+    assert not client._tts_event.is_set()
+
+
+@pytest.mark.asyncio
+async def test_tts_cancelled_always_unblocks(client):
+    """tts.cancelled 无条件置位（取消针对当前播报）。"""
+    client._tts_request_id = "req-current"
+    client._tts_event.clear()
+    client._ws = FakeWS(['{"event": "tts.cancelled", "session_id": "whatever"}'])
+    await client._listen(client._ws)
+    assert client._tts_event.is_set()
+
+
+@pytest.mark.asyncio
+async def test_speak_http_error_does_not_hang(client):
+    """TTS 接口返回 4xx/5xx 时不白等：立即置位事件并记录错误。"""
+    from unittest.mock import AsyncMock
+
+    fake_resp = httpx.Response(500, text="engine not loaded")
+    client._http.post = AsyncMock(return_value=fake_resp)
+    await client.speak("hello")
+    assert client._tts_event.is_set()

@@ -34,6 +34,7 @@ class SpeechClient:
         self._base_url = base_url.rstrip("/")
         self._logger = logger  # AgentLogger | None
         self._assets_dir = Path(assets_dir)
+        self._http = httpx.AsyncClient(timeout=30.0)  # 复用连接，避免每次播报重建
         self._ws = None
         self._listen_task: asyncio.Task | None = None
         self._connected = False
@@ -43,9 +44,8 @@ class SpeechClient:
         self._tts_finished_callbacks: list[Callable] = []
         self._connection_change_callbacks: list[Callable[[bool], None]] = []
 
-        self._asr_event = asyncio.Event()
-        self._asr_text: str | None = None
         self._tts_event = asyncio.Event()
+        self._tts_request_id: str | None = None  # 本次播报的 request_id，tts.finished 按它精确匹配
 
         self._stop_event = asyncio.Event()
         self._reconnect_task: asyncio.Task | None = None
@@ -102,6 +102,7 @@ class SpeechClient:
             except asyncio.CancelledError:
                 pass
             self._dispatch_task = None
+        await self._http.aclose()
         self._set_connected(False)
 
     @property
@@ -113,22 +114,7 @@ class SpeechClient:
     @logged("speech")
     async def speak(self, text: str) -> None:
         """POST /v1/tts，让机器人播报文本。"""
-        self._tts_event.clear()
-        try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                await client.post(
-                    f"{self._base_url}/v1/tts",
-                    json={
-                        "request_id": str(uuid.uuid4()),
-                        "text": text,
-                        "backend": "piper",
-                        "voice": "default",
-                        "interrupt_policy": "cancel_on_wakeup",
-                    },
-                )
-        except httpx.ConnectError as exc:
-            _log.warning("TTS 请求失败：语音服务未连接 (%s)", exc)
-            self._tts_event.set()
+        await self._post_tts(text)
 
     @logged("speech")
     async def speak_file(self, wav_path: str) -> None:
@@ -136,32 +122,46 @@ class SpeechClient:
 
         语音服务端识别 .wav 后缀时直接播放文件，不走合成。
         """
+        await self._post_tts(f"__file__:{wav_path}")
+
+    async def _post_tts(self, text: str) -> None:
+        """发送 TTS 请求。request_id 记录供 tts.finished 精确匹配。
+
+        服务不可达 / HTTP 错误时不抛异常（语音为可选模块），立即置位
+        _tts_event 让 wait_for_tts_done 不白等 30s。
+        """
+        self._tts_request_id = str(uuid.uuid4())
         self._tts_event.clear()
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                await client.post(
-                    f"{self._base_url}/v1/tts",
-                    json={
-                        "request_id": str(uuid.uuid4()),
-                        "text": f"__file__:{wav_path}",
-                        "backend": "piper",
-                        "voice": "default",
-                        "interrupt_policy": "cancel_on_wakeup",
-                    },
-                )
+            resp = await self._http.post(
+                f"{self._base_url}/v1/tts",
+                json={
+                    "request_id": self._tts_request_id,
+                    "text": text,
+                    "backend": "piper",
+                    "voice": "default",
+                    "interrupt_policy": "cancel_on_wakeup",
+                },
+            )
         except httpx.ConnectError as exc:
-            _log.warning("播放文件失败：语音服务未连接 (%s)", exc)
+            _log.warning("TTS 请求失败：语音服务未连接 (%s)", exc)
+            self._tts_event.set()
+            return
+        if resp.status_code >= 400:
+            _log.error("TTS 请求被拒绝: HTTP %s %s", resp.status_code, resp.text[:200])
             self._tts_event.set()
 
     @logged("speech")
     async def cancel_speak(self) -> None:
         """打断当前播报。"""
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                await client.post(
-                    f"{self._base_url}/v1/tts/cancel",
-                    json={"request_id": str(uuid.uuid4()), "cancel_source": "agent"},
-                )
+            resp = await self._http.post(
+                f"{self._base_url}/v1/tts/cancel",
+                json={"request_id": str(uuid.uuid4()), "cancel_source": "agent"},
+                timeout=10.0,
+            )
+            if resp.status_code >= 400:
+                _log.warning("TTS cancel 被拒绝: HTTP %s", resp.status_code)
         except httpx.ConnectError as exc:
             _log.warning("TTS cancel 失败：语音服务未连接 (%s)", exc)
 
@@ -185,18 +185,8 @@ class SpeechClient:
 
     # ─── 等待 ───
 
-    async def wait_for_asr(self, timeout: float = 30.0) -> str | None:
-        """等待下一次 ASR 结果。超时返回 None。"""
-        self._asr_event.clear()
-        self._asr_text = None
-        try:
-            await asyncio.wait_for(self._asr_event.wait(), timeout=timeout)
-            return self._asr_text
-        except asyncio.TimeoutError:
-            return None
-
     async def wait_for_tts_done(self, timeout: float = 30.0) -> bool:
-        """等待当前播报完成。"""
+        """等待当前播报完成（tts.finished 按 request_id 精确匹配）。"""
         try:
             await asyncio.wait_for(self._tts_event.wait(), timeout=timeout)
             return True
@@ -275,13 +265,12 @@ class SpeechClient:
                 if event_type == "wakeup.detected":
                     self._enqueue_event(("wakeup", None))
                 elif event_type == "asr.final":
-                    text = data.get("text", "")
-                    self._asr_text = text
-                    self._asr_event.set()
-                    self._enqueue_event(("asr", text))
+                    self._enqueue_event(("asr", data.get("text", "")))
                 elif event_type == "tts.finished":
-                    self._tts_event.set()
-                    self._enqueue_event(("tts_finished", None))
+                    # 按 request_id 精确匹配：上一段迟到的 finished 不得解开本次等待
+                    if data.get("session_id") == self._tts_request_id:
+                        self._tts_event.set()
+                        self._enqueue_event(("tts_finished", None))
                 elif event_type == "tts.cancelled":
                     self._tts_event.set()
         except websockets.ConnectionClosed:

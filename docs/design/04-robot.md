@@ -17,17 +17,19 @@ AUBO 机械臂运行 Lua 脚本（AUBOScript），与 PC Agent 通过 TCP 通信
 
 ## 连接模式
 
-PC 与机械臂的 TCP 连接方向可配置（`config.robot_mode`），两种模式都基于脚本接口手册第 10 章的 TCP 接口：
+机器人做 TCP 服务端（2026-07-25 起为默认且唯一现役方式）：
 
 | 模式 | `robot_mode` | PC 角色 | Lua 角色 | Lua 脚本 | 手册接口 |
 |------|-------------|---------|----------|----------|----------|
-| 默认 | `server` | TCP 服务端（监听 8888） | TCP 客户端（主动连接 PC） | `command_server.aubo` | 10.3 `tcp.client` |
-| 反向 | `client` | TCP 客户端（主动连接臂） | TCP 服务端（监听） | `command_server_listen.aubo` | 10.2 `tcp.server` |
+| 默认 | `client` | TCP 客户端（主动连接臂） | TCP 服务端（监听 8888） | `robot_tcp_server.aubo` | 10.2 `tcp.server` |
+| 备用 | `server` | TCP 服务端（监听） | TCP 客户端（主动连接 PC） | 无现役脚本 | 10.3 `tcp.client` |
 
-- **`server` 模式（默认）**：PC 先 `listen`，Lua 脚本 `tcp.client.connect` 到 PC。此时 Lua 脚本的 `SERVER_IP` 必须填 PC 的 IP。`config.robot_host` 不参与连接（PC 绑 `0.0.0.0`）。
-- **`client` 模式（反向）**：Lua 脚本 `tcp.server.listen` 监听，PC 主动连接。此时 `config.robot_host` 为机械臂 IP，PC 连接到 `robot_host:robot_port`。
+- **`client` 模式（默认）**：Lua 脚本 `tcp.server.listen` 监听，PC 主动连接 `robot_host:robot_port`。
+  PC 断开后 Lua 脚本自动等待重连，无需重启。
+- **`server` 模式（备用）**：PC 先 `listen`，Lua 以 `tcp.client.connect` 连入（脚本已删除，需要时按手册 10.3 重写）。
 
-两种模式命令协议完全相同（命令-响应、LF 分帧），仅 TCP 发起方向不同。`RobotClient.establish()` 按 `mode` 自动选择 `start_server()`（监听）或 `connect_to_robot()`（主动连接）。
+命令协议与连接方向无关（命令-响应、LF 分帧）。`RobotClient.establish()` 按 `mode` 自动选择主动连接或监听。
+Lua 返回 `ERROR,*`（IK 失败/参数错误/未知命令）时 RobotClient 抛 `RobotCommandError`，不静默继续。
 
 > 选哪种取决于现场网络：若机械臂 IP 固定且 PC 方便监听，用默认 `server`；若希望 PC 主动连臂（臂 IP 固定），用 `client`。
 
@@ -324,10 +326,10 @@ def pick_and_place(robot: RobotClient, block_pose: RobotPose, tray_pose: RobotPo
 ```
 src/embodied_agent/robot/
 ├── __init__.py
-├── client.py               # RobotClient（TCP 服务端 + 命令发送）
+├── client.py               # RobotClient（TCP 客户端 + 命令发送）
 ├── pose.py                 # RobotPose 数据类
 └── lua/
-    └── command_server.aubo  # 新版 Lua 脚本（命令-响应模式）
+    └── robot_tcp_server.aubo  # 现役 Lua 脚本（机器人做 TCP 服务端，命令-响应模式）
 ```
 
 ## 与其他模块的接口

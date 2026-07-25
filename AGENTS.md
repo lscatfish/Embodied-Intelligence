@@ -45,7 +45,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 
 | 链路 | 端口 | 协议 | 角色 |
 |------|------|------|------|
-| AUBO 机械臂 ↔ PC | 8888 | LF 分隔 ASCII | 臂=客户端, PC=服务端 |
+| AUBO 机械臂 ↔ PC | 8888 | LF 分隔 ASCII | 臂=服务端, PC=客户端 |
 | PC ↔ VisionMaster | 8000 | CRLF 分隔 ASCII | PC=客户端, VM=服务端 |
 | EAI_BOX ↔ PC | 8765 | WebSocket (JSON+PCM) | 盒子=客户端, PC=FastAPI 服务端 |
 | EAI_BOX → PC 日志 | 8081 | WebSocket (JSONL) | 盒子推送，PC 落盘 |
@@ -57,7 +57,7 @@ agent/orchestrator.py        薄状态机：事件 → judge_intent → 任务�
 agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）
 agent/context.py             AgentContext（服务对象容器 + 协作式中止检查点）
 agent/evidence.py            证据保存（data/evidence/，任务书硬性要求）
-robot/client.py              RobotClient（async TCP，server 模式 accept 循环重连）
+robot/client.py              RobotClient（async TCP，client 模式锁内惰性重连；ERROR 响应抛 RobotCommandError）
 robot/service.py             RobotService：move_to/goto_waypoint/pick_at/place_at/reset
 vision/vm_client.py          VmClient（async TCP 连接层，CRLF 单报文）
 vision/protocol.py           VM 协议策略层（VmProtocolV2：裸颜色/多点解析/ERROR·FAILED 弱匹配；VM_PROTOCOL 配置切换）
@@ -120,7 +120,7 @@ logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/�
 - [x] ~~VM 协议 V2.0 对齐 + CAPTURE 拍照~~（已完成：vision/protocol.py + vm_smoke_server CAPTURE）
 - [x] ~~固定偏移校核（dx/dy/dz/dr）~~（已完成：calibration/offset.py + Web 校核页，待上机）
 - [x] ~~虚拟 IP mock 服务集成到 pytest~~（已完成：test_integration_mock）
-- [x] ~~Lua 脚本重写（命令-响应模式）~~（已完成：robot/lua/command_server.aubo）
+- [x] ~~Lua 脚本重写（命令-响应模式）~~（已完成：robot/lua/robot_tcp_server.aubo，机器人做 TCP 服务端）
 - [x] ~~九点标定脚本~~（已完成：calibration/nine_point.py，待上机采集）
 
 ## 目录结构约定
