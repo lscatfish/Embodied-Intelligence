@@ -48,7 +48,8 @@ export default {
     async loadConfig() {
       try {
         const groups = await api.getConfig()
-        this.speechUrl = (groups['语音参数'] && groups['语音参数'].speech_url) || ''
+        // 后端分组名为「语音」（config.py to_groups），status.url 兜底
+        this.speechUrl = (groups['语音'] && groups['语音'].speech_url) || this.status.url || ''
       } catch (e) {
         console.warn('load speech config failed:', e)
       }
@@ -57,6 +58,7 @@ export default {
       this.loading = true
       try {
         this.status = await api.speechStatus()
+        if (!this.speechUrl && this.status.url) this.speechUrl = this.status.url
       } catch (e) {
         this.show(false, '状态获取失败: ' + e)
       } finally {

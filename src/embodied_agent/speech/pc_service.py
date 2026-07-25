@@ -20,6 +20,7 @@ from embodied_agent.speech.config import SpeechConfig
 from embodied_agent.speech.engines.base import create_wake_word_engine
 from embodied_agent.speech.engines.piper_tts import PiperTTS
 from embodied_agent.speech.engines.qwen3_asr import Qwen3ASR
+from embodied_agent.speech.gpu import gpu_utilization_percent
 from embodied_agent.speech.protocol import (
     AgentEvent,
     AsrRequest,
@@ -209,7 +210,12 @@ class SpeechPipeline:
                 await self.cancel_tts("wakeup")
 
     def _schedule_asr_unload(self) -> None:
-        """Unload the ASR engine after an idle timeout to release GPU memory."""
+        """Unload the ASR engine after an idle timeout to release GPU memory.
+
+        GPU 闸门：卸载（cudaFree）会同步等待 GPU，忙时执行会长时间持有 GIL
+        冻结整个语音进程（304s 卡死事故根因）。因此到点后先查 GPU 利用率，
+        忙（如 LM Studio 生成中）则按 asr_unload_retry_s 推迟重查，闲才卸载。
+        """
         timeout = self.config.asr_idle_unload_s
         if timeout <= 0:
             return
@@ -222,7 +228,17 @@ class SpeechPipeline:
                 await asyncio.sleep(timeout)
                 if seq != self._decode_seq:
                     return  # 期间有新的解码，放弃本次卸载
-                await asyncio.get_running_loop().run_in_executor(None, self.asr.unload)
+                loop = asyncio.get_running_loop()
+                threshold = self.config.asr_unload_gpu_threshold
+                while seq == self._decode_seq:
+                    util = await loop.run_in_executor(None, gpu_utilization_percent)
+                    if util is None or util < threshold:
+                        break  # 查询失败按空闲处理（保持旧行为）；空闲则卸载
+                    logger.info(f"GPU 利用率 {util}%（≥{threshold}%），ASR 卸载推迟 {self.config.asr_unload_retry_s}s")
+                    await asyncio.sleep(self.config.asr_unload_retry_s)
+                if seq != self._decode_seq:
+                    return  # 等待 GPU 空闲期间有新的解码，放弃本次卸载
+                await loop.run_in_executor(None, self.asr.unload)
                 logger.info("ASR engine unloaded after idle, GPU memory released")
             except asyncio.CancelledError:
                 pass

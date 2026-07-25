@@ -68,6 +68,14 @@ class SpeechConfig(BaseSettings):
         default=2.0,
         description="Unload the ASR engine after this many idle seconds to release GPU memory; 0 disables",
     )
+    asr_unload_gpu_threshold: int = Field(
+        default=20,
+        description="GPU 利用率百分比阈值：达到即判定 GPU 忙，ASR 卸载推迟（忙时卸载会同步等待 GPU、冻结进程）",
+    )
+    asr_unload_retry_s: float = Field(
+        default=10.0,
+        description="GPU 忙时 ASR 卸载的重查间隔（秒）",
+    )
 
     tts_model_path: Path = Field(
         default=SPEECH_MODELS_ROOT / "tts" / "zh" / "zh_CN-huayan-medium.onnx",
