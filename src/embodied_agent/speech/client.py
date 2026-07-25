@@ -109,6 +109,18 @@ class SpeechClient:
     def is_connected(self) -> bool:
         return self._connected
 
+    async def apply_config(self, base_url: str) -> None:
+        """热更新语音服务地址：变了就断开当前连接，靠自动重连循环接新地址。"""
+        if "://" not in base_url:
+            base_url = "http://" + base_url
+        base_url = base_url.rstrip("/")
+        if base_url == self._base_url:
+            return
+        self._base_url = base_url
+        await self._close_ws()
+        # 旧 _listen 退出时 self._ws 已是 None，不会重复清理；手动置位触发重连循环
+        self._set_connected(False)
+
     # ─── 输出（让机器人说话） ───
 
     @logged("speech")
@@ -143,8 +155,10 @@ class SpeechClient:
                     "interrupt_policy": "cancel_on_wakeup",
                 },
             )
-        except httpx.ConnectError as exc:
-            _log.warning("TTS 请求失败：语音服务未连接 (%s)", exc)
+        except (httpx.ConnectError, httpx.TimeoutException) as exc:
+            # 服务不可达 / 响应超时（如语音服务卡死）都不抛异常：语音为可选模块，
+            # 置位 _tts_event 让 wait_for_tts_done 不白等，主流程继续
+            _log.warning("TTS 请求失败：语音服务不可达或响应超时 (%s)", exc)
             self._tts_event.set()
             return
         if resp.status_code >= 400:

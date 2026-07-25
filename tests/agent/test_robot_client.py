@@ -121,3 +121,59 @@ class TestLazyReconnect:
         finally:
             await server.stop()
             await client.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_establish_soft_fail_then_lazy_reconnect(self):
+        """establish 软失败（与 VmClient.connect 一致）：首连失败返回 False 不抛，
+        服务起来后下条命令锁内惰性重连。"""
+        probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+        port = probe.sockets[0].getsockname()[1]
+        probe.close()
+        await probe.wait_closed()
+
+        client = RobotClient("127.0.0.1", port, timeout=1.0, mode="client")
+        assert await client.establish() is False  # 不抛异常
+        assert client.is_connected is False
+
+        server = FakeLuaServer()
+        server.server = await asyncio.start_server(server._on_conn, "127.0.0.1", port)
+        try:
+            assert await client.go_home() is True  # 使用时自动重连
+            assert client.is_connected
+        finally:
+            await server.stop()
+            await client.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_establish_returns_true_when_connected(self, lua):
+        _, port = lua
+        client = RobotClient("127.0.0.1", port, timeout=1.0, mode="client")
+        assert await client.establish() is True
+        assert client.is_connected
+        await client.disconnect()
+
+
+class TestProbe:
+    @pytest.mark.asyncio
+    async def test_probe_alive(self, lua):
+        """GETPOSE 真实往返 → True。"""
+        _, port = lua
+        client = RobotClient("127.0.0.1", port, mode="client")
+        assert await client.probe() is True  # 未连接时先惰性重连
+        assert client.is_connected
+        await client.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_probe_unreachable(self):
+        """连不上 → False（不抛异常）。"""
+        client = RobotClient("127.0.0.1", 1, timeout=0.5, mode="client")
+        assert await client.probe() is False
+
+    @pytest.mark.asyncio
+    async def test_probe_error_response(self, lua):
+        """服务回 ERROR → False（服务异常也算探活失败）。"""
+        server, port = lua
+        server.error_response = "ERROR,IK_FAIL"
+        client = RobotClient("127.0.0.1", port, mode="client")
+        assert await client.probe() is False
+        await client.disconnect()

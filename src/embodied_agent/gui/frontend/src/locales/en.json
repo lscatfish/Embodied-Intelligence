@@ -10,7 +10,9 @@
       "logs": "Logs",
       "logs_en": "Logs",
       "calibration": "Calibration",
-      "calibration_en": "Calibration"
+      "calibration_en": "Calibration",
+      "debug": "Debug",
+      "debug_en": "Debug"
     },
     "language": "Language",
     "language_en": "Language"
@@ -54,6 +56,7 @@
   "configPanel": {
     "title": "Configuration",
     "save": "Save",
+    "restartRequired": "Saved and hot-applied. These require a restart: ",
     "groups": {
       "网络": "Network",
       "坐标解算": "Coordinate Calibration",
@@ -73,6 +76,22 @@
     "title": "Precheck",
     "run": "Run Again",
     "empty": "Click \"Run Again\" to start precheck"
+  },
+  "debugView": {
+    "vision": {
+      "title": "Vision Module (VisionMaster)",
+      "probe": "Probe",
+      "capture": "Capture (CAPTURE)",
+      "unchecked": "Unchecked",
+      "online": "Online",
+      "offline": "Offline",
+      "angle": "Angle (°)",
+      "notFound": "No target detected",
+      "detectOk": "Detect done: {color}, {n} object(s)",
+      "captureOk": "Capture succeeded",
+      "failed": "Operation failed",
+      "colors": { "红": "Red", "橙": "Orange", "黄": "Yellow", "绿": "Green", "蓝": "Blue", "紫": "Purple" }
+    }
   },
   "speechServicePanel": {
     "title": "PC Speech Service",

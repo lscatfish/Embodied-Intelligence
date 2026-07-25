@@ -77,7 +77,14 @@ export default {
     async onGoto(name) { await api.gotoWaypoint(name) },
     async onCreateWp(name, note) { await api.createWaypoint(name, note); this.loadWaypoints() },
     async onDeleteWp(name) { await api.deleteWaypoint(name); this.loadWaypoints() },
-    async onSaveConfig(data) { await api.updateConfig(data); this.loadConfig() },
+    async onSaveConfig(data) {
+      const res = await api.updateConfig(data)
+      // 保存即热更新运行时；结构性参数（端口/模式）需重启才生效，提示用户
+      if (res && res.restart_required && res.restart_required.length) {
+        alert(this.$t('configPanel.restartRequired') + res.restart_required.join(', '))
+      }
+      this.loadConfig()
+    },
     async onPrecheck() { const r = await api.precheck(); this.precheckItems = r.items },
   },
 }

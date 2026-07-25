@@ -31,6 +31,132 @@ def run_bridge() -> None:
     run_eai_bridge()
 
 
+# ─── debug：模块级调试工具（冒烟服务，离线联调，issue #21） ───
+
+
+def _single_image_pool(image_name: str) -> str:
+    """把指定任务卡照片放进独立目录（单文件照片池 → CAPTURE 永远返回它）。
+
+    冒烟服务端零改动：池内只有一张图，循环取图恒为这张。
+    """
+    from pathlib import Path
+
+    src = Path("data/image_pool") / f"{image_name}.jpeg"
+    if not src.exists():
+        raise SystemExit(f"任务卡照片不存在: {src}（先把照片复制到 data/image_pool/）")
+    pool_dir = Path("data/image_pool") / f".single_{image_name}"
+    pool_dir.mkdir(parents=True, exist_ok=True)
+    dst = pool_dir / src.name
+    if not dst.exists() or dst.stat().st_size != src.stat().st_size:
+        dst.write_bytes(src.read_bytes())
+    return str(pool_dir)
+
+
+def _convert_moves(moves: tuple[str, ...]) -> list[str]:
+    """`--move 块:盘` 规范化：中文转英文大写 + 格式校验。
+
+    语义校验（六色/块≠盘/一盘不占两块）由冒烟服务端 parse_moves 负责。
+    """
+    from embodied_agent.vision.colors import to_en
+
+    converted = []
+    for spec in moves:
+        parts = spec.split(":")
+        if len(parts) != 2 or not all(p.strip() for p in parts):
+            raise SystemExit(f"--move 格式错误：{spec!r}（应为 块:盘，如 黄:红 或 YELLOW:RED）")
+        converted.append(f"{to_en(parts[0])}:{to_en(parts[1])}")
+    return converted
+
+
+@cli.group()
+def debug() -> None:
+    """模块级调试工具（冒烟服务，离线联调）。"""
+
+
+def _load_tool_module(tool_name: str):
+    """importlib 加载 tools/<tool_name>/main.py（含 sys.modules 注册，dataclass 需要）。"""
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        f"{tool_name}_main", Path(__file__).resolve().parents[2] / "tools" / tool_name / "main.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@debug.command(name="vm")
+@click.option("--region", type=click.Choice(["block", "tray"]), required=True,
+              help="固定观察区域：block=物块源区，tray=托盘区（拍照不区分区域，始终可用）")
+@click.option("--host", default="0.0.0.0", show_default=True, help="监听地址")
+@click.option("--port", default=8000, show_default=True, type=int, help="监听端口")
+@click.option("--capture-image", "capture_image",
+              type=click.Choice(["taskcard1", "taskcard2"]), default=None,
+              help="CAPTURE 固定返回的任务卡照片（不指定则照片池循环取图）")
+@click.option("--capture-fail", is_flag=True, help="模拟拍照失败（CAPTURE 一律回 FAILED）")
+@click.option("--move", "moves", multiple=True, metavar="块:盘",
+              help="已完成的移动（可多次，如 --move 黄:红 --move 绿:蓝；中英文颜色均可）")
+def debug_vm(region: str, host: str, port: int, capture_image: str | None, capture_fail: bool,
+             moves: tuple[str, ...]) -> None:
+    """启动 VisionMaster 冒烟服务端（检测 + 拍照，替代真实 VM 离线联调）。"""
+    from embodied_agent.gui import host_info
+
+    smoke = _load_tool_module("vm_smoke_server")
+    image_pool = _single_image_pool(capture_image) if capture_image else "./data/image_pool"
+    argv = [
+        "--host", host, "--port", str(port), "--region", region,
+        "--image-dir", "./data/images", "--image-pool", image_pool,
+    ]
+    if capture_fail:
+        argv.append("--capture-fail")
+    if moves:
+        argv += ["moved", *_convert_moves(moves)]
+    else:
+        argv.append("initial")
+
+    switch_ip = host_info.get_switch_ip()
+    click.echo("接入提示：到 Web 配置页把 VISION_HOST 改为本机 IP 并保存（热更新免重启）：")
+    click.echo(f"  本机有线 IP: {switch_ip or '未检测到，请手动确认'}:{port}")
+    if capture_image:
+        click.echo(f"拍照固定返回：{capture_image}（单文件照片池）")
+    if moves:
+        click.echo(f"已移动物块：{', '.join(moves)}")
+    raise SystemExit(smoke.main(argv))
+
+
+@debug.command(name="robot")
+@click.option("--host", default="0.0.0.0", show_default=True, help="监听地址")
+@click.option("--port", default=8888, show_default=True, type=int, help="监听端口")
+@click.option("--pose", default=None, metavar="X,Y,Z",
+              help="启动/原点 位姿（'x,y,z' 或全量 7 分量；默认 0.3,-0.2,0.15）")
+@click.option("--latency", default=0.0, show_default=True, type=float,
+              help="运动命令响应前 sleep 秒数（模拟机械臂运动耗时）")
+@click.option("--error-cmd", default=None, metavar="CMD",
+              help="ERROR 注入：指定命令（如 MOVEJ）恒回 ERROR,INJECTED")
+def debug_robot(host: str, port: int, pose: str | None, latency: float, error_cmd: str | None) -> None:
+    """启动 AUBO 冒烟服务端（状态化位姿，替代真实机械臂离线联调）。
+
+    与现役 robot_tcp_server.aubo 同角色（机器人做 TCP 服务端）：MOVEJ/MOVEL
+    更新内部位姿、相对命令平移、GETPOSE 回当前值，任务流程可离线跑全程。
+    """
+    from embodied_agent.gui import host_info
+
+    smoke = _load_tool_module("aubo_smoke_server")
+    argv = ["--host", host, "--port", str(port), "--latency", str(latency)]
+    if pose:
+        argv += ["--pose", pose]
+    if error_cmd:
+        argv += ["--error-cmd", error_cmd]
+
+    switch_ip = host_info.get_switch_ip()
+    click.echo("接入提示：Web 配置页确认 ROBOT_MODE=client，并把 ROBOT_HOST 改为本机 IP 保存（热更新免重启）：")
+    click.echo(f"  本机有线 IP: {switch_ip or '未检测到，请手动确认'}:{port}")
+    raise SystemExit(smoke.main(argv))
+
+
 @cli.command()
 def serve() -> None:
     """启动 Agent 主控 + Web GUI（串联所有模块）。"""
@@ -120,6 +246,9 @@ def serve() -> None:
     # 构建 FastAPI + Socket.IO ASGI 应用
     app = FastAPI(title="Embodied Agent GUI")
     app.include_router(create_router(gui, config, calibration=calibration))
+    from embodied_agent.gui.debug_routes import create_debug_router
+
+    app.include_router(create_debug_router(gui))  # Debug 页路由（/api/debug/*，issue #21）
 
     # 静态前端（构建后的 dist/）
     frontend_dist = Path(__file__).parent / "gui" / "frontend" / "dist"
@@ -130,12 +259,16 @@ def serve() -> None:
     asgi_app = socketio.ASGIApp(gui.sio, other_asgi_app=app)
 
     async def main() -> None:
-        # 机器人连接：server 模式启动 accept 循环（后台常驻，Lua 断线自动重等）
-        await robot_client.establish()
+        # 机器人连接：server 模式启动 accept 循环（后台常驻，Lua 断线自动重等）；
+        # client 模式首连失败不阻塞启动（与视觉/语音一致的软失败，使用时惰性重连）
+        robot_connected = await robot_client.establish()
         if config.robot_mode == "server":
             gui.logger.log("robot", "listen", f"等待 AUBO 连接 (端口 {config.robot_port})")
+        elif robot_connected:
+            gui.logger.log("robot", "connect", f"已连接 AUBO {config.robot_host}:{config.robot_port}")
         else:
-            gui.logger.log("robot", "connect", f"主动连接 AUBO {config.robot_host}:{config.robot_port}")
+            gui.logger.log("robot", "connect_fail",
+                           f"AUBO 未连接 {config.robot_host}:{config.robot_port}（使用时自动重连）")
 
         # 连接视觉
         if await vm_client.connect():
@@ -154,11 +287,15 @@ def serve() -> None:
         agent_task = asyncio.create_task(orchestrator.run())
 
         # 启动日志采集：EAI_BOX 推送接收（专用端口）+ PC 语音文件 tail
+        # 任务必须持有引用：asyncio 对 task 只持弱引用，裸 create_task 会被 GC 提前
+        # 回收（"Task was destroyed but it is pending"，日志采集无声死掉的根因）
         from embodied_agent.gui.log_ingest import LogIngestServer
         from embodied_agent.gui.log_tail import FileLogTail
 
-        asyncio.create_task(LogIngestServer(gui, port=config.log_ingest_port, log_dir=config.log_dir).start())
-        asyncio.create_task(FileLogTail(gui, Path(config.log_dir), "speech_", "speech").run())
+        ingest_task = asyncio.create_task(
+            LogIngestServer(gui, port=config.log_ingest_port, log_dir=config.log_dir).start()
+        )
+        tail_task = asyncio.create_task(FileLogTail(gui, Path(config.log_dir), "speech_", "speech").run())
         gui.logger.log("log", "ingest_start", f"日志采集启动（ingest 端口 {config.log_ingest_port}）")
 
         # 启动 Web 服务
@@ -167,7 +304,9 @@ def serve() -> None:
         await server.serve()
 
         agent_task.cancel()
-        await asyncio.gather(agent_task, return_exceptions=True)
+        ingest_task.cancel()
+        tail_task.cancel()
+        await asyncio.gather(agent_task, ingest_task, tail_task, return_exceptions=True)
 
     asyncio.run(main())
 

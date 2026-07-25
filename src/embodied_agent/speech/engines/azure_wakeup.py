@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import queue
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,10 @@ except Exception:  # pragma: no cover - optional dependency
     PushAudioInputStream = None
     AudioConfig = None
 
+# 喂流队列上限（100ms/块 → 2 秒音频）：满则丢最旧
+# —— 唤醒场景陈旧音频无价值，队列只用于隔离 write 阻塞
+_FEED_QUEUE_MAX = 20
+
 
 class AzureKeywordWakeWord(WakeWordEngine):
     """Wake word detection using an Azure Speech keyword model (.table).
@@ -28,6 +34,13 @@ class AzureKeywordWakeWord(WakeWordEngine):
     needed on the audio hot path. Restarting a recognize_once session takes
     ~10s inside the SDK when the previous session ended naturally, which
     used to stall the whole pipeline.
+
+    喂流模型（2026-07-25 重构，116s 黑洞修复）：
+    SDK 识别会话结束（唤醒命中/取消）时会停止消费流，此刻 ``stream.write()``
+    阻塞到重建会话恢复消费（实测偶发 87~116s，阻塞期间音频管道全瘫、
+    EAI_BOX 看门狗重启）。因此 ``process()`` 不再直接写流——PCM 投入有界
+    队列（满丢最旧），专职 feeder 线程执行 ``write()``：阻塞只堵 feeder 自己。
+    实测阻塞期间不持 GIL（其他线程日志正常），音频管道从此与此类阻塞无关。
     """
 
     sample_rate: int = 16000
@@ -53,7 +66,28 @@ class AzureKeywordWakeWord(WakeWordEngine):
         self._recognizer.recognized.connect(self._on_recognized)
         self._recognizer.canceled.connect(self._on_canceled)
         self._arming = False
+        # 有界喂流队列 + 专职 feeder 线程（见类 docstring）
+        self._feed_queue: queue.Queue[bytes] = queue.Queue(maxsize=_FEED_QUEUE_MAX)
+        self._feeder_stop = threading.Event()
+        self._feeder = threading.Thread(target=self._feed_loop, daemon=True, name="azure-wake-feeder")
+        self._feeder.start()
         self._arm()
+
+    def _feed_loop(self) -> None:
+        """专职喂流线程：队列 → stream.write。write 阻塞只影响本线程。"""
+        while not self._feeder_stop.is_set():
+            try:
+                data = self._feed_queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            with self._lock:
+                stream = self._stream
+                if stream is None:
+                    return
+                try:
+                    stream.write(data)
+                except Exception:  # noqa: BLE001 - 流状态异常降级，等下一块
+                    pass
 
     def _arm(self) -> None:
         """Start a new recognize_once cycle (synchronous, used at init)."""
@@ -70,9 +104,12 @@ class AzureKeywordWakeWord(WakeWordEngine):
         self._arming = True
 
         def _do() -> None:
+            t0 = time.monotonic()
+            logger.info("Azure keyword re-arm begin")
             try:
                 self._recognizer.recognize_once_async(self._model)
-                logger.debug("Azure keyword recognition cycle armed")
+                cost = time.monotonic() - t0
+                logger.info(f"Azure keyword re-arm end (cost {cost:.2f}s)")
             except Exception as exc:
                 logger.warning(f"failed to re-arm keyword recognition: {exc}")
             finally:
@@ -94,9 +131,8 @@ class AzureKeywordWakeWord(WakeWordEngine):
     def process(self, pcm: np.ndarray) -> int:
         """Feed one audio chunk. Returns keyword index (0) if detected, else -1.
 
-        Events are checked BEFORE writing: once a recognize_once session ends
-        the SDK stops consuming the stream, and writing to it blocks when the
-        internal buffer fills. Re-arm first so the stream always has a consumer.
+        永不阻塞：命中/会话结束只做事件处理与 re-arm；PCM 投有界队列
+        （满丢最旧），写流由 feeder 线程承担——write 阻塞不再传导到音频管道。
         """
         if pcm.dtype != np.int16:
             pcm = pcm.astype(np.int16)
@@ -109,10 +145,17 @@ class AzureKeywordWakeWord(WakeWordEngine):
         if self._done_event.is_set():
             self._done_event.clear()
             self._arm_async()
-        with self._lock:
+        data = pcm.tobytes()
+        try:
+            self._feed_queue.put_nowait(data)
+        except queue.Full:
             try:
-                self._stream.write(pcm.tobytes())
-            except Exception:
+                self._feed_queue.get_nowait()  # 丢最旧
+            except queue.Empty:
+                pass
+            try:
+                self._feed_queue.put_nowait(data)
+            except queue.Full:
                 pass
         return -1
 
@@ -123,6 +166,7 @@ class AzureKeywordWakeWord(WakeWordEngine):
         self._arm_async()
 
     def __del__(self) -> None:
+        self._feeder_stop.set()
         with self._lock:
             try:
                 if self._recognizer is not None:

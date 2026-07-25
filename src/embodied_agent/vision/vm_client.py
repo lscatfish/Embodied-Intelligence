@@ -77,6 +77,34 @@ class VmClient:
         """当前是否已连接。"""
         return self._writer is not None
 
+    async def apply_config(self, *, host: str, port: int, timeout: float, image_dir: str) -> None:
+        """热更新连接参数：host/port 变化时断开并尝试重连一次（失败不抛，后续调用报未连接）。"""
+        self._timeout = timeout
+        self._image_dir = Path(image_dir)
+        if (host, port) == (self._host, self._port):
+            return
+        self._host, self._port = host, port
+        await self._close()
+        await self.connect()
+
+    async def probe(self) -> bool:
+        """探活：未连接先尝试建立连接，再做一次真实收发往返验证服务在线。
+
+        只查 socket 存在性会被 TCP 半开连接欺骗（对端进程死了 writer 还在），
+        必须有真实响应才算服务在线。协议 4.3：非法命令必有 `ERROR;0;CMD` 回执，
+        发 "PING" 无副作用（不触发检测、不拍照）。失败时 send_raw 已断开连接，
+        is_connected 随之反映真实状态。
+        """
+        if self._writer is None:
+            await self.connect()
+        if self._writer is None:
+            return False
+        try:
+            await self.send_raw("PING")
+            return True
+        except ConnectionError:
+            return False
+
     # ─── 底层收发 ───
 
     @logged("vm", level="debug")

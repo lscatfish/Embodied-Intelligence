@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import logging
-import shutil
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -26,7 +26,7 @@ class LocalSpeechServiceManager:
     """在 PC 本机启动/停止 `embodied-agent speech pc`。
 
     与 EaiBoxDeployer 的 `_ensure_pc_proxy` 类似：检查端口、spawn uv、轮询等待。
-    只管理由本类启动的进程；外部手动启动的服务也能被 status() 探测到。
+    start 只管理本类启动的进程；stop 按端口反查 PID，外部手动启动的服务也能停。
     """
 
     def __init__(self, config: AppConfig) -> None:
@@ -86,11 +86,20 @@ class LocalSpeechServiceManager:
         return {"ok": False, "msg": f"30s 内语音服务未绑定端口 {self._port}"}
 
     def stop(self) -> dict:
-        """停止由本类启动的语音服务进程。"""
-        if self._proc is None:
-            # 尝试按进程名查找并终止（best effort）
-            return self._stop_by_name()
-        return self._stop_proc()
+        """停止语音服务：先杀启动器进程，再按端口反查 PID 杀进程树。
+
+        为什么两步都要：`uv run` 的 python 子进程在启动器被杀后会变孤儿
+        （Windows 无信号转发），必须按监听端口找到真正的服务进程补杀；
+        句柄丢失（服务已在运行 / Agent 重启过）时按端口杀也是唯一可靠路径。
+        """
+        if self._proc is not None:
+            self._stop_proc()
+        killed, detail = self._kill_by_port()
+        if killed:
+            return {"ok": True, "msg": f"语音服务已停止（{detail}）"}
+        if self.is_running():
+            return {"ok": False, "msg": f"端口 {self._port} 仍被占用，停止失败"}
+        return {"ok": True, "msg": "语音服务已停止"}
 
     def status(self) -> dict:
         """返回语音服务状态。"""
@@ -131,9 +140,10 @@ class LocalSpeechServiceManager:
         except Exception as exc:  # noqa: BLE001
             return True, False, f"健康检查异常: {exc}"
 
-    def _stop_proc(self) -> dict:
+    def _stop_proc(self) -> None:
+        """终止启动器进程（uv 包装进程）。python 子进程由 _kill_by_port 补杀。"""
         if self._proc is None:
-            return {"ok": False, "msg": "没有由 GUI 启动的语音服务进程"}
+            return
         try:
             self._proc.terminate()
             self._proc.wait(timeout=5)
@@ -145,32 +155,38 @@ class LocalSpeechServiceManager:
                 pass
         finally:
             self._proc = None
-        return {"ok": True, "msg": "语音服务已停止"}
 
-    def _stop_by_name(self) -> dict:
-        """当没有保存 proc 句柄时，尝试杀掉 'embodied-agent speech pc' 进程。"""
-        killed = False
+    def _kill_by_port(self) -> tuple[bool, str]:
+        """按监听端口反查 PID 并杀进程树。返回 (是否杀掉, 描述)。"""
+        pid = self._find_pid_by_port()
+        if pid is None:
+            return False, ""
         try:
-            # Windows
-            if shutil.which("taskkill"):
-                result = subprocess.run(
-                    ["taskkill", "/F", "/IM", "python.exe", "/FI", "WINDOWTITLE eq embodied-agent speech pc"],
-                    capture_output=True,
-                    text=True,
-                )
-                if result.returncode == 0:
-                    killed = True
-            # POSIX
-            if shutil.which("pkill"):
-                result = subprocess.run(
-                    ["pkill", "-f", "embodied-agent speech pc"],
-                    capture_output=True,
-                    text=True,
-                )
-                if result.returncode == 0:
-                    killed = True
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "msg": f"尝试停止外部语音服务失败: {exc}"}
-        if killed:
-            return {"ok": True, "msg": "已尝试停止语音服务"}
-        return {"ok": False, "msg": "找不到由 GUI 启动的语音服务进程"}
+            if os.name == "nt":
+                # /T 杀进程树（uv 的 python 子进程），/F 强制
+                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+            else:
+                subprocess.run(["kill", "-TERM", str(pid)], capture_output=True)
+        except Exception:  # noqa: BLE001
+            return False, ""
+        return True, f"PID {pid}"
+
+    def _find_pid_by_port(self) -> int | None:
+        """查找监听 self._port 的进程 PID（Windows 用 netstat，POSIX 用 lsof）。"""
+        try:
+            if os.name == "nt":
+                out = subprocess.run(["netstat", "-ano"], capture_output=True, text=True).stdout
+                for line in out.splitlines():
+                    parts = line.split()
+                    # TCP 行格式: TCP  0.0.0.0:8765  0.0.0.0:0  LISTENING  12345
+                    if len(parts) >= 5 and parts[1].endswith(f":{self._port}") and "LISTENING" in line:
+                        return int(parts[-1])
+            else:
+                out = subprocess.run(
+                    ["lsof", "-ti", f":{self._port}"], capture_output=True, text=True
+                ).stdout.strip()
+                if out:
+                    return int(out.splitlines()[0])
+        except Exception:  # noqa: BLE001
+            return None
+        return None

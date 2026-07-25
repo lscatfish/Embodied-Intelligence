@@ -10,7 +10,9 @@
       "logs": "日志",
       "logs_en": "Logs",
       "calibration": "校核",
-      "calibration_en": "Calibration"
+      "calibration_en": "Calibration",
+      "debug": "调试",
+      "debug_en": "Debug"
     },
     "language": "语言",
     "language_en": "Language"
@@ -54,6 +56,7 @@
   "configPanel": {
     "title": "配置面板",
     "save": "保存到本地",
+    "restartRequired": "已保存并热更新，以下项需重启后生效: ",
     "groups": {
       "网络": "网络",
       "坐标解算": "坐标解算",
@@ -73,6 +76,22 @@
     "title": "预检",
     "run": "重新检测",
     "empty": "点击\"重新检测\"开始预检"
+  },
+  "debugView": {
+    "vision": {
+      "title": "视觉模块（VisionMaster）",
+      "probe": "探活",
+      "capture": "拍照（CAPTURE）",
+      "unchecked": "未检测",
+      "online": "在线",
+      "offline": "离线",
+      "angle": "角度 (°)",
+      "notFound": "未检测到目标",
+      "detectOk": "检测完成：{color} 共 {n} 个目标",
+      "captureOk": "拍照成功",
+      "failed": "操作失败",
+      "colors": { "红": "红", "橙": "橙", "黄": "黄", "绿": "绿", "蓝": "蓝", "紫": "紫" }
+    }
   },
   "speechServicePanel": {
     "title": "PC 语音服务",

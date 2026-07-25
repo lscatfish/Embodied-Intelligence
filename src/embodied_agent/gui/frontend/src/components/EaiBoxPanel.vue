@@ -29,7 +29,19 @@ import { api } from '../api.js'
 export default {
   name: 'EaiBoxPanel',
   data() {
-    return { ip: '192.168.0.197', user: 'lscatfish', password: '', result: {}, loading: false }
+    // 凭据持久化到 localStorage：切页面/刷新不丢（仅局域网调试用途）
+    return {
+      ip: localStorage.getItem('eaiBox.ip') || '192.168.0.197',
+      user: localStorage.getItem('eaiBox.user') || 'lscatfish',
+      password: localStorage.getItem('eaiBox.password') || '',
+      result: {},
+      loading: false,
+    }
+  },
+  watch: {
+    ip(v) { localStorage.setItem('eaiBox.ip', v) },
+    user(v) { localStorage.setItem('eaiBox.user', v) },
+    password(v) { localStorage.setItem('eaiBox.password', v) },
   },
   methods: {
     async test() { this.result = await api.eaiBoxTest(this.ip, this.user, this.password) },

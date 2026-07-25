@@ -44,21 +44,34 @@ class AgentOrchestrator:
 
     async def _on_wakeup(self) -> None:
         async with self._event_lock:
-            if self.state != AgentState.IDLE:
+            if self.state == AgentState.ALL_DONE:
+                # 一轮完成后唤醒 = 开新一轮：复位完成标记与已放置状态
+                self._reset_round()
+                self._log("agent", "round_reset", "ALL_DONE 后唤醒：开新一轮（完成标记与放置状态已复位）")
+            elif self.state != AgentState.IDLE:
                 return
             self.state = AgentState.WAITING
             self._push_state()
             self._log("agent", "wakeup", "唤醒词检测到，等待语音指令")
 
+    def _reset_round(self) -> None:
+        """复位一轮状态：完成标记 + 已放置记录（机器人动作由各流程自行负责）。"""
+        self.task1_done = False
+        self.task2_done = False
+        self.ctx.world.reset()
+
     async def _on_asr(self, text: str) -> None:
         self._log("agent", "asr_received", f"识别文本: {text}")
 
-        # 任务执行中：只响应"停止"（fuzzy 快速匹配，不走大模型）
+        # 任务执行中：只响应"停止/复位"（fuzzy 快速匹配，不走大模型）
         if self.state in (AgentState.EXECUTING_TASK1, AgentState.EXECUTING_TASK2):
-            if fuzzy_match(text) == "stop":
+            fuzzy = fuzzy_match(text)
+            if fuzzy == "stop":
                 await self.handle_stop()
+            elif fuzzy == "reset":
+                await self.handle_reset()
             else:
-                self._log("agent", "asr_ignored", "任务执行中，忽略非停止指令")
+                self._log("agent", "asr_ignored", "任务执行中，忽略非停止/复位指令")
             return
 
         if self.state != AgentState.WAITING:
@@ -76,6 +89,10 @@ class AgentOrchestrator:
 
             if intent == "stop":
                 await self.handle_stop()
+                return
+
+            if intent == "reset":
+                await self.handle_reset()
                 return
 
             if self.state != AgentState.WAITING:
@@ -103,11 +120,21 @@ class AgentOrchestrator:
         """文字指令入口（语音备用）。IDLE 状态也接受（先切 WAITING 再走同一流程）。"""
         async with self._event_lock:
             if self.state in (AgentState.EXECUTING_TASK1, AgentState.EXECUTING_TASK2):
-                if fuzzy_match(text) == "stop":
+                fuzzy = fuzzy_match(text)
+                if fuzzy == "stop":
                     await self._handle_stop_locked()
+                elif fuzzy == "reset":
+                    self._log("agent", "reset", "收到复位指令")
+                    await self._cancel_current_task()
+                    await self.ctx.robot.reset()
+                    self._reset_round()
+                    self.state = AgentState.IDLE
+                    self._push_state()
                 else:
-                    self._log("agent", "text_ignored", "任务执行中，忽略非停止文字指令")
+                    self._log("agent", "text_ignored", "任务执行中，忽略非停止/复位文字指令")
                 return
+            if self.state == AgentState.ALL_DONE:
+                self._reset_round()  # 与唤醒一致：完成后开新一轮
             if self.state == AgentState.IDLE:
                 self.state = AgentState.WAITING
                 self._push_state()
@@ -121,6 +148,17 @@ class AgentOrchestrator:
         """外部停止入口（GUI 中止按钮）。"""
         async with self._event_lock:
             await self._handle_stop_locked()
+
+    async def handle_reset(self) -> None:
+        """语音复位入口：停止当前工作 + 机器人复位 + 一轮状态复位 + 回报。"""
+        async with self._event_lock:
+            self._log("agent", "reset", "收到复位指令")
+            await self._cancel_current_task()
+            await self.ctx.robot.reset()  # 未连接时自动跳过
+            self._reset_round()
+            await self.ctx.speech.speak("已复位，可以重新开始")
+            self.state = AgentState.IDLE
+            self._push_state()
 
     # ─── 任务生命周期 ───
 
@@ -153,9 +191,8 @@ class AgentOrchestrator:
         else:
             await self._recover_to_idle()
 
-    async def _handle_stop_locked(self) -> None:
-        """停止所有工作，机器人复位（需在 _event_lock 内调用）。"""
-        self._log("agent", "stop", "收到停止指令")
+    async def _cancel_current_task(self) -> None:
+        """取消当前任务并复位取消标记（需在 _event_lock 内调用）。"""
         if self._current_task is not None and not self._current_task.done():
             self.ctx.cancel_flag = True
             self._current_task.cancel()
@@ -166,6 +203,10 @@ class AgentOrchestrator:
         self._current_task = None
         self.ctx.cancel_flag = False
 
+    async def _handle_stop_locked(self) -> None:
+        """停止所有工作，机器人复位（需在 _event_lock 内调用）。"""
+        self._log("agent", "stop", "收到停止指令")
+        await self._cancel_current_task()
         await self.ctx.robot.reset()  # 未连接时自动跳过
         await self._speak_asset("stopped.wav")
         self.state = AgentState.IDLE

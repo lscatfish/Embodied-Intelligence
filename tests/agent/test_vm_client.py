@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import sys
 import threading
@@ -105,3 +106,41 @@ class TestCapture:
             await client.capture_task_card()
         await client.disconnect()
         handle.stop()
+
+
+class TestProbe:
+    @pytest.mark.asyncio
+    async def test_probe_alive_service(self, vm_pair):
+        """服务在线：PING 探活（协议 4.3 非法命令 ERROR 回执）→ True。"""
+        client, _ = vm_pair
+        assert await client.probe() is True
+
+    @pytest.mark.asyncio
+    async def test_probe_unreachable(self, tmp_path):
+        """连不上：connect 失败 → False。"""
+        client = VmClient("127.0.0.1", 1, timeout=0.5, image_dir=str(tmp_path))
+        assert await client.probe() is False
+        assert client.is_connected is False
+
+    @pytest.mark.asyncio
+    async def test_probe_detects_dead_peer(self, tmp_path):
+        """半开连接揭穿：对端死后本地 socket 还在（is_connected 假 True），
+        probe 真实收发失败 → False 并断开假连接。"""
+        holder: dict = {}
+
+        async def _on_conn(reader, writer):
+            holder["writer"] = writer
+            await reader.read()  # 挂住，等客户端断开
+
+        server = await asyncio.start_server(_on_conn, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        client = VmClient("127.0.0.1", port, timeout=0.5, image_dir=str(tmp_path))
+        assert await client.connect()
+
+        holder["writer"].close()  # 对端异常死亡（客户端不知情）
+        assert client.is_connected  # 假"已连接"（半开盲区）
+        assert await client.probe() is False
+        assert client.is_connected is False
+
+        server.close()
+        await server.wait_closed()

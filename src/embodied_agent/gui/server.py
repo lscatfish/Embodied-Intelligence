@@ -87,17 +87,27 @@ class GuiServer:
             await self.sio.emit("precheck.result", {"items": results})
 
     async def _run_precheck(self) -> list[dict]:
-        """执行预检。"""
+        """执行预检。每项都是真实探活（收发往返 / HTTP health），不是 socket 状态——
+        socket 对象存在不代表对端服务活着（TCP 半开连接盲区）。"""
         items = []
         if self._orchestrator:
             ctx = self._orchestrator.ctx
-            robot = ctx.robot
-            robot_msg = "已连接" if robot.is_connected else "等待连接（PC为服务端，需核对Lua脚本SERVER_IP指向本机）"
-            items.append({"name": "机器人", "ok": robot.is_connected, "msg": robot_msg})
-            vision = ctx.vision
-            items.append(
-                {"name": "视觉", "ok": vision.is_connected, "msg": "已连接" if vision.is_connected else "未连接"}
+            # 机器人：GETPOSE 真实往返（只读；client 模式会先触发惰性重连）
+            robot_ok = await ctx.robot.probe()
+            if robot_ok:
+                robot_msg = "已连接（GETPOSE 探活通过）"
+            elif ctx.config.robot_mode == "client":
+                robot_msg = "未连接（PC 主动连机械臂，核对 robot_host:robot_port 与臂上 Lua 服务端脚本）"
+            else:
+                robot_msg = "等待连接（PC 为服务端，核对 Lua 脚本 SERVER_IP 指向本机）"
+            items.append({"name": "机器人", "ok": robot_ok, "msg": robot_msg})
+            # 视觉：非法命令探活（协议 4.3 保证 ERROR 回执，无副作用）；失败会断开假连接
+            vision_ok = await ctx.vision.probe()
+            vision_msg = (
+                "已连接（探活通过）" if vision_ok
+                else "未连接（无法与 VisionMaster 通信，核对 vision_host:vision_port 与 VM 服务）"
             )
+            items.append({"name": "视觉", "ok": vision_ok, "msg": vision_msg})
             # 语音服务：先以 Agent WebSocket 状态为准，再兜底 health 检查
             speech_ok = ctx.speech.is_connected
             speech_msg = "已连接"

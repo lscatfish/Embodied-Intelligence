@@ -7,13 +7,15 @@ from embodied_agent.ai.client import AIClient
 FUZZY_RULES: dict[str, list[str]] = {
     # stop 优先匹配："停止装配"必须先命中停止，不能被"装配"截胡
     "stop": ["停止", "停下", "取消", "不做", "暂停", "终止", "别动", "算了"],
+    # reset 必须排在 task1/task2 前："重新开始"含"开始"，会被 task2 截胡
+    "reset": ["复位", "重置", "重新开始", "重新来", "再来一轮", "清空"],
     "task1": ["场景", "识别", "任务一", "任务1", "拍照", "看看", "观察", "描述"],
     "task2": ["装配", "组装", "任务二", "任务2", "放置", "抓取", "方块", "开始"],
 }
 
 
 def fuzzy_match(text: str) -> str:
-    """关键词模糊匹配。返回 task1|task2|stop|unknown。"""
+    """关键词模糊匹配。返回 task1|task2|stop|reset|unknown。"""
     for intent, keywords in FUZZY_RULES.items():
         for kw in keywords:
             if kw in text:

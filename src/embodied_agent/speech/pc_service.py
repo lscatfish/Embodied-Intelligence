@@ -20,6 +20,7 @@ from embodied_agent.speech.config import SpeechConfig
 from embodied_agent.speech.engines.base import create_wake_word_engine
 from embodied_agent.speech.engines.piper_tts import PiperTTS
 from embodied_agent.speech.engines.qwen3_asr import Qwen3ASR
+from embodied_agent.speech.gpu import gpu_utilization_percent
 from embodied_agent.speech.protocol import (
     AgentEvent,
     AsrRequest,
@@ -209,7 +210,12 @@ class SpeechPipeline:
                 await self.cancel_tts("wakeup")
 
     def _schedule_asr_unload(self) -> None:
-        """Unload the ASR engine after an idle timeout to release GPU memory."""
+        """Unload the ASR engine after an idle timeout to release GPU memory.
+
+        GPU 闸门：卸载（cudaFree）会同步等待 GPU，忙时执行会长时间持有 GIL
+        冻结整个语音进程（304s 卡死事故根因）。因此到点后先查 GPU 利用率，
+        忙（如 LM Studio 生成中）则按 asr_unload_retry_s 推迟重查，闲才卸载。
+        """
         timeout = self.config.asr_idle_unload_s
         if timeout <= 0:
             return
@@ -222,7 +228,17 @@ class SpeechPipeline:
                 await asyncio.sleep(timeout)
                 if seq != self._decode_seq:
                     return  # 期间有新的解码，放弃本次卸载
-                await asyncio.get_running_loop().run_in_executor(None, self.asr.unload)
+                loop = asyncio.get_running_loop()
+                threshold = self.config.asr_unload_gpu_threshold
+                while seq == self._decode_seq:
+                    util = await loop.run_in_executor(None, gpu_utilization_percent)
+                    if util is None or util < threshold:
+                        break  # 查询失败按空闲处理（保持旧行为）；空闲则卸载
+                    logger.info(f"GPU 利用率 {util}%（≥{threshold}%），ASR 卸载推迟 {self.config.asr_unload_retry_s}s")
+                    await asyncio.sleep(self.config.asr_unload_retry_s)
+                if seq != self._decode_seq:
+                    return  # 等待 GPU 空闲期间有新的解码，放弃本次卸载
+                await loop.run_in_executor(None, self.asr.unload)
                 logger.info("ASR engine unloaded after idle, GPU memory released")
             except asyncio.CancelledError:
                 pass
@@ -242,6 +258,7 @@ class SpeechPipeline:
         """Send the pre-synthesized acknowledgment audio to the EAI_BOX."""
         if self._wakeup_reply is None or self.bridge_ws is None:
             return
+        logger.info("wakeup reply task start")  # 任务起跑时间：区分"任务没排上"与"发送卡住"
         pcm, sr = self._wakeup_reply
         # 抑制窗口 = 音频时长 + 网络/aplay 缓冲余量
         self._vad_suppress_until = time.monotonic() + len(pcm) / sr + 0.4
@@ -256,6 +273,7 @@ class SpeechPipeline:
         """bridge 回发 playback_done：按 seq 记账，唤醒等待中的 on_agent_tts。"""
         if seq is None:
             return  # 旧版 bridge 无 seq，忽略（等待方走超时兜底）
+        logger.info(f"playback_done received (seq={seq})")
         if seq > self._playback_done_seq:
             self._playback_done_seq = seq
             self._playback_done_event.set()
@@ -288,16 +306,27 @@ class SpeechPipeline:
         return pcm, sr
 
     async def _send_pcm_to_bridge(self, pcm: np.ndarray, sr: int, seq: int) -> None:
-        """发送 playback_start + PCM + playback_end 到 bridge（发送串行化，带 seq）。"""
+        """发送 playback_start + PCM + playback_end 到 bridge（发送串行化，带 seq）。
+
+        发送耗时超过 0.5s 记 warning：区分"盒子接收阻塞（背压）"与"本进程冻结"——
+        89s 黑洞排查的关键证据点。
+        """
         assert self.bridge_ws is not None
+        _t0 = time.monotonic()
         async with self._bridge_send_lock:
             await self.bridge_ws.send_text(
                 PlaybackControl(
                     type="playback_start", sample_rate=sr, channels=1, sample_width=2, seq=seq
                 ).model_dump_json(exclude_none=True)
             )
+            logger.info(f"playback frame sent: start (seq={seq})")
             await self.bridge_ws.send_bytes(pcm.tobytes())
+            logger.info(f"playback frame sent: pcm {len(pcm) * 2}B (seq={seq})")
             await self.bridge_ws.send_text(PlaybackControl(type="playback_end").model_dump_json(exclude_none=True))
+            logger.info(f"playback frame sent: end (seq={seq})")
+        _cost = time.monotonic() - _t0
+        if _cost > 0.5:
+            logger.warning(f"playback PCM send blocked {_cost:.2f}s (seq={seq}, 盒子接收阻塞/背压)")
 
     async def on_agent_tts(self, req: TtsRequest) -> TtsResponse:
         # TTS 串行化：连续/并发播报不会交叉 PCM 流，回执按 seq 一一对应
@@ -306,6 +335,7 @@ class SpeechPipeline:
 
     async def _do_agent_tts(self, req: TtsRequest) -> TtsResponse:
         try:
+            logger.info(f"TTS request: {req.text[:40]!r} request_id={req.request_id}")
             await self.bus.publish(
                 AgentEvent(
                     event="tts.started",
@@ -331,6 +361,8 @@ class SpeechPipeline:
                 # 等 bridge 真实播完（aplay 退出回执，按 seq 匹配）；超时兜底防旧版 bridge 无回执死等
                 if not await self._wait_playback_done(seq, timeout=duration_s + 5.0):
                     logger.warning(f"playback_done 回执超时 (seq={seq})，按已播完处理")
+                else:
+                    logger.info(f"TTS playback finished (seq={seq}, duration={duration_s:.2f}s)")
             await self.bus.publish(
                 AgentEvent(
                     event="tts.finished",
@@ -364,6 +396,7 @@ class SpeechPipeline:
             )
 
     async def cancel_tts(self, source: str = "pc_client") -> None:
+        logger.info(f"TTS cancel requested (source={source})")
         # 解除 on_agent_tts 的播放等待（标记当前所有播放为已完成）
         self._playback_done_seq = self._playback_seq
         self._playback_done_event.set()
@@ -483,10 +516,12 @@ def create_app(config: SpeechConfig | None = None) -> FastAPI:
             return
         _pipeline.bridge_ws = ws
         _pipeline._wakeup_enabled = True
+        logger.info("Bridge connected (EAI_BOX audio WS)")
         try:
             while True:
                 message = await ws.receive()
                 if message["type"] == "websocket.disconnect":
+                    logger.info(f"Bridge disconnected (code={message.get('code')})")
                     break
                 if message.get("bytes") is not None:
                     await _pipeline.on_bridge_pcm(message["bytes"])
@@ -503,8 +538,8 @@ def create_app(config: SpeechConfig | None = None) -> FastAPI:
                         logger.info(f"Bridge hello: {hello}")
                     except Exception:
                         logger.warning(f"Unexpected text from bridge: {message['text']!r}")
-        except WebSocketDisconnect:
-            pass
+        except WebSocketDisconnect as exc:
+            logger.info(f"Bridge disconnected (code={exc.code})")
         finally:
             # 仅当当前连接仍是本连接时才清理（快速重连后 bridge_ws 已是新连接）
             if _pipeline.bridge_ws is ws:

@@ -50,17 +50,23 @@ class RobotClient:
 
     # ─── 连接管理 ───
 
-    async def establish(self) -> None:
-        """根据 mode 建立连接。server 模式启动 accept 循环（常驻，断线自动重等）。
+    async def establish(self) -> bool:
+        """根据 mode 建立连接，返回是否已连接。
 
-        此方法立即返回：server 模式下 accept 在后台任务中进行，
-        is_connected 在 Lua 连入后变 True；client 模式则同步完成首次连接。
+        server 模式：启动 accept 循环即返回 True（后台常驻，Lua 断线自动重等，
+        is_connected 在 Lua 连入后变 True）。
+        client 模式：同步完成首次连接；失败返回 False 不抛——与 VmClient.connect
+        一致的软失败语义（视觉/语音连不上都不影响启动），后续命令锁内惰性重连。
         """
         if self._mode == "server":
             if self._server is None:
                 self._server = await asyncio.start_server(self._on_lua_connected, self._host, self._port)
-        else:
+            return True
+        try:
             await self._connect_to_robot()
+            return True
+        except ConnectionError:
+            return False
 
     async def _on_lua_connected(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """server 模式：Lua 连入回调。新连接替换旧连接。"""
@@ -101,6 +107,31 @@ class RobotClient:
     def is_connected(self) -> bool:
         """AUBO 是否已连接。"""
         return self._writer is not None
+
+    async def apply_config(self, *, host: str, port: int) -> bool:
+        """热更新连接参数。返回是否已应用（server 模式涉及 accept 循环，需重启，返回 False）。
+
+        client 模式：断开当前连接即可，下条命令在锁内惰性重连新地址。
+        """
+        if self._mode == "server":
+            return False
+        if (host, port) == (self._host, self._port):
+            return True
+        self._host, self._port = host, port
+        await self._close_conn()
+        return True
+
+    async def probe(self) -> bool:
+        """探活：GETPOSE 真实收发往返（只读查询，无运动副作用）。
+
+        只查 socket 存在性会被 TCP 半开连接欺骗（对端死了 writer 还在）。
+        client 模式未连接时由锁内惰性重连先尝试建立连接。
+        """
+        try:
+            await self.get_pose()
+            return True
+        except (ConnectionError, RobotCommandError):
+            return False
 
     # ─── 底层收发 ───
 
@@ -226,8 +257,10 @@ class RobotClient:
 
     @logged("robot", level="debug")
     async def get_pose(self) -> RobotPose:
-        """获取当前末端位姿。"""
+        """获取当前末端位姿。ERROR 响应抛 RobotCommandError（与命令方法一致，不静默）。"""
         resp = await self._send_command("GETPOSE")
+        if resp.startswith("ERROR"):
+            raise RobotCommandError(f"AUBO 查询失败: GETPOSE → {resp!r}")
         return RobotPose.from_command_string(resp)
 
     # ─── 控制 ───

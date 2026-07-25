@@ -187,6 +187,7 @@ class EaiAudioBridge:
         )
         self.player = AplayPlayer()
         self._playing = False
+        self._pcm_received = 0  # 当前播放段已累计接收的 PCM 字节数（卡死取证）
 
     async def _capture_stream(self) -> AsyncIterator[bytes]:
         async for chunk in self.audio.capture_iter():
@@ -206,10 +207,20 @@ class EaiAudioBridge:
                 logger.info("Sent hello to PC speech service")
                 send_task = asyncio.create_task(self._send_mic(ws))
                 recv_task = asyncio.create_task(self._recv_control(ws))
-                await asyncio.gather(send_task, recv_task)
+                heartbeat_task = asyncio.create_task(self._heartbeat())
+                try:
+                    await asyncio.gather(send_task, recv_task)
+                finally:
+                    heartbeat_task.cancel()
         finally:
             self.audio.stop()
             self.player.cancel()
+
+    async def _heartbeat(self) -> None:
+        """事件循环心跳（5s）：卡死取证——心跳停 = loop 冻结；心跳正常 = 链路慢。"""
+        while True:
+            await asyncio.sleep(5)
+            logger.info("hb alive")
 
     async def _send_mic(self, ws) -> None:
         async for pcm_bytes in self._capture_stream():
@@ -221,6 +232,8 @@ class EaiAudioBridge:
             if isinstance(message, bytes):
                 if self._playing:
                     self.player.feed(message)
+                    self._pcm_received += len(message)
+                    logger.info(f"playback pcm received: {self._pcm_received}B total")
                 continue
             try:
                 ctrl = PlaybackControl.model_validate_json(message)
@@ -230,6 +243,7 @@ class EaiAudioBridge:
             if ctrl.type == "playback_start":
                 self._playing = True
                 current_seq = ctrl.seq
+                self._pcm_received = 0
                 self.player.start(
                     sample_rate=ctrl.sample_rate or 16000,
                     channels=ctrl.channels or 1,

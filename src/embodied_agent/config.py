@@ -26,7 +26,7 @@ class AppConfig(BaseSettings):
     # ─── AI 大模型 ───
     ai_model: str = "unsloth/qwen3.5-2b"
     ai_api_key: str = "not-needed"
-    ai_max_tokens: int = 5000
+    ai_max_tokens: int = 8000
     ai_temperature: float = 0.0
     ai_timeout_s: float = 120.0
 
@@ -68,11 +68,31 @@ class AppConfig(BaseSettings):
     waypoint_file: str = "./data/waypoints.json"
 
     def save(self, path: str | Path = ".env") -> None:
-        """将当前配置写回 .env 文件（持久化）。"""
+        """将当前配置写回 .env（持久化）。
+
+        只更新本类字段对应的行，原样保留未知行与注释（如 AUBO_SPEECH_* 语音
+        子系统配置），不再全量重写文件。
+        """
+        path = Path(path)
+        known = {key.upper(): str(value) for key, value in self.model_dump().items()}
         lines: list[str] = []
-        for key, value in self.model_dump().items():
-            lines.append(f"{key.upper()}={value}")
-        Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        written: set[str] = set()
+        if path.exists():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                stripped = line.strip()
+                key = None
+                if "=" in line and not stripped.startswith("#"):
+                    candidate = line.split("=", 1)[0].strip().upper()
+                    if candidate in known:
+                        key = candidate
+                if key is not None:
+                    lines.append(f"{key}={known[key]}")
+                    written.add(key)
+                else:
+                    lines.append(line)
+        # 文件里还没有的字段追加到末尾
+        lines.extend(f"{key}={value}" for key, value in known.items() if key not in written)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def update(self, data: dict) -> None:
         """GUI 调用：批量更新字段，立即生效。"""

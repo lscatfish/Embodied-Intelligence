@@ -68,6 +68,21 @@ class VisionService:
     def is_connected(self) -> bool:
         return self._vm.is_connected
 
+    async def apply_config(self, *, host: str, port: int, timeout: float, image_dir: str) -> None:
+        """热更新视觉连接参数（透传 VmClient；host/port 变化自动重连一次）。"""
+        await self._vm.apply_config(host=host, port=port, timeout=timeout, image_dir=image_dir)
+
+    async def probe(self) -> bool:
+        """探活：真实收发往返验证 VM 服务在线（透传 VmClient）。"""
+        return await self._vm.probe()
+
+    async def detect_raw(self, color: str):
+        """裸检测（调试用）：不做区域包装与消歧，直接返回 VM 的 DetectResult。
+
+        Debug 页单独验证视觉链路用；业务流程请用 detect_blocks/detect_trays。
+        """
+        return await self._vm.detect_objects(color)
+
     # ─── 拍照 ───
 
     @logged("vision")
