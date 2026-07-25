@@ -188,6 +188,7 @@ class EaiAudioBridge:
         self.player = AplayPlayer()
         self._playing = False
         self._pcm_received = 0  # 当前播放段已累计接收的 PCM 字节数（卡死取证）
+        self._pcm_last_logged = 0  # 上次记录进度时的字节数（每 64KB 记一次，防分片刷日志）
 
     async def _capture_stream(self) -> AsyncIterator[bytes]:
         async for chunk in self.audio.capture_iter():
@@ -233,7 +234,9 @@ class EaiAudioBridge:
                 if self._playing:
                     self.player.feed(message)
                     self._pcm_received += len(message)
-                    logger.info(f"playback pcm received: {self._pcm_received}B total")
+                    if self._pcm_received - self._pcm_last_logged >= 65536:
+                        self._pcm_last_logged = self._pcm_received
+                        logger.info(f"playback pcm received: {self._pcm_received}B total")
                 continue
             try:
                 ctrl = PlaybackControl.model_validate_json(message)
@@ -244,6 +247,7 @@ class EaiAudioBridge:
                 self._playing = True
                 current_seq = ctrl.seq
                 self._pcm_received = 0
+                self._pcm_last_logged = 0
                 self.player.start(
                     sample_rate=ctrl.sample_rate or 16000,
                     channels=ctrl.channels or 1,
@@ -253,7 +257,7 @@ class EaiAudioBridge:
             elif ctrl.type == "playback_end":
                 self._playing = False
                 proc = self.player.finish()
-                logger.info("Playback ended")
+                logger.info(f"Playback ended (received {self._pcm_received}B)")
                 if proc is not None:
                     asyncio.create_task(self._notify_playback_done(ws, proc, current_seq))
             elif ctrl.type == "cancel_playback":
