@@ -31,6 +31,73 @@ def run_bridge() -> None:
     run_eai_bridge()
 
 
+# ─── debug：模块级调试工具（冒烟服务，离线联调，issue #21） ───
+
+
+def _single_image_pool(image_name: str) -> str:
+    """把指定任务卡照片放进独立目录（单文件照片池 → CAPTURE 永远返回它）。
+
+    冒烟服务端零改动：池内只有一张图，循环取图恒为这张。
+    """
+    from pathlib import Path
+
+    src = Path("data/image_pool") / f"{image_name}.jpeg"
+    if not src.exists():
+        raise SystemExit(f"任务卡照片不存在: {src}（先把照片复制到 data/image_pool/）")
+    pool_dir = Path("data/image_pool") / f".single_{image_name}"
+    pool_dir.mkdir(parents=True, exist_ok=True)
+    dst = pool_dir / src.name
+    if not dst.exists() or dst.stat().st_size != src.stat().st_size:
+        dst.write_bytes(src.read_bytes())
+    return str(pool_dir)
+
+
+@cli.group()
+def debug() -> None:
+    """模块级调试工具（冒烟服务，离线联调）。"""
+
+
+@debug.command(name="vm")
+@click.option("--region", type=click.Choice(["block", "tray"]), required=True,
+              help="固定观察区域：block=物块源区，tray=托盘区（拍照不区分区域，始终可用）")
+@click.option("--host", default="0.0.0.0", show_default=True, help="监听地址")
+@click.option("--port", default=8000, show_default=True, type=int, help="监听端口")
+@click.option("--capture-image", "capture_image",
+              type=click.Choice(["taskcard1", "taskcard2"]), default=None,
+              help="CAPTURE 固定返回的任务卡照片（不指定则照片池循环取图）")
+@click.option("--capture-fail", is_flag=True, help="模拟拍照失败（CAPTURE 一律回 FAILED）")
+def debug_vm(region: str, host: str, port: int, capture_image: str | None, capture_fail: bool) -> None:
+    """启动 VisionMaster 冒烟服务端（检测 + 拍照，替代真实 VM 离线联调）。"""
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    from embodied_agent.gui import host_info
+
+    spec = importlib.util.spec_from_file_location(
+        "vm_smoke_main", Path(__file__).resolve().parents[2] / "tools" / "vm_smoke_server" / "main.py"
+    )
+    smoke = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = smoke  # dataclass 处理需要在 sys.modules 中可查找
+    spec.loader.exec_module(smoke)
+
+    image_pool = _single_image_pool(capture_image) if capture_image else "./data/image_pool"
+    argv = [
+        "--host", host, "--port", str(port), "--region", region,
+        "--image-dir", "./data/images", "--image-pool", image_pool,
+    ]
+    if capture_fail:
+        argv.append("--capture-fail")
+    argv.append("initial")
+
+    switch_ip = host_info.get_switch_ip()
+    click.echo("接入提示：到 Web 配置页把 VISION_HOST 改为本机 IP 并保存（热更新免重启）：")
+    click.echo(f"  本机有线 IP: {switch_ip or '未检测到，请手动确认'}:{port}")
+    if capture_image:
+        click.echo(f"拍照固定返回：{capture_image}（单文件照片池）")
+    raise SystemExit(smoke.main(argv))
+
+
 @cli.command()
 def serve() -> None:
     """启动 Agent 主控 + Web GUI（串联所有模块）。"""
@@ -120,6 +187,9 @@ def serve() -> None:
     # 构建 FastAPI + Socket.IO ASGI 应用
     app = FastAPI(title="Embodied Agent GUI")
     app.include_router(create_router(gui, config, calibration=calibration))
+    from embodied_agent.gui.debug_routes import create_debug_router
+
+    app.include_router(create_debug_router(gui))  # Debug 页路由（/api/debug/*，issue #21）
 
     # 静态前端（构建后的 dist/）
     frontend_dist = Path(__file__).parent / "gui" / "frontend" / "dist"
