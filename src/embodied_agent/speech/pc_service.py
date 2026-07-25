@@ -20,7 +20,6 @@ from embodied_agent.speech.config import SpeechConfig
 from embodied_agent.speech.engines.base import create_wake_word_engine
 from embodied_agent.speech.engines.piper_tts import PiperTTS
 from embodied_agent.speech.engines.qwen3_asr import Qwen3ASR
-from embodied_agent.speech.gpu import gpu_utilization_percent
 from embodied_agent.speech.protocol import (
     AgentEvent,
     AsrRequest,
@@ -137,8 +136,6 @@ class SpeechPipeline:
         # 固定唤醒应答：加载预合成 WAV（随仓库分发），唤醒时直接发送
         self._wakeup_reply: tuple[np.ndarray, int] | None = None
         self._vad_suppress_until: float = 0.0
-        self._decode_seq: int = 0
-        self._asr_idle_task: asyncio.Task | None = None
         if config.wakeup_reply_path is not None:
             try:
                 with wave.open(str(config.wakeup_reply_path), "rb") as handle:
@@ -187,12 +184,11 @@ class SpeechPipeline:
                 logger.info("VAD: speech start")
             self._last_vad_status = status
             if status == "speech_end":
-                self._decode_seq += 1  # 有新的解码活动，取消挂起的闲置卸载
                 audio = self.session.get_audio()
                 logger.info(f"VAD: speech end, {len(audio) / self.config.sample_rate:.2f}s audio, decoding...")
                 text = await asyncio.get_running_loop().run_in_executor(None, self.asr.decode, audio)
                 logger.info(f"ASR result: {text!r}")
-                self._schedule_asr_unload()
+                await self._unload_asr()
                 await self.bus.publish(
                     AgentEvent(
                         event="asr.final",
@@ -209,41 +205,21 @@ class SpeechPipeline:
             elif status == "interrupt":
                 await self.cancel_tts("wakeup")
 
-    def _schedule_asr_unload(self) -> None:
-        """Unload the ASR engine after an idle timeout to release GPU memory.
+    async def _unload_asr(self) -> None:
+        """解码完成后先卸载 ASR 引擎释放显存，再把识别结果发给客户端（保险方案）。
 
-        GPU 闸门：卸载（cudaFree）会同步等待 GPU，忙时执行会长时间持有 GIL
-        冻结整个语音进程（304s 卡死事故根因）。因此到点后先查 GPU 利用率，
-        忙（如 LM Studio 生成中）则按 asr_unload_retry_s 推迟重查，闲才卸载。
+        cudaFree 会同步等待 GPU 上所有在飞 kernel（如 LLM 生成中）完成，
+        Windows WDDM 驱动模型下跨进程等待被放大，可阻塞数十秒（304s/87s
+        卡死事故根因）。把卸载放在"返回识别结果"之前的语义：
+        - 此刻 Agent 还没收到文本、LLM 尚未开始生成，GPU 大概率空闲，卸载瞬时完成；
+        - 万一撞上 GPU 忙，阻塞发生在"客户端还没拿到结果"阶段，只表现为这次
+          识别慢，不会出现收到结果后 TTS/播报环节卡死；
+        - 卸载完成后显存已释放，随后的 LLM 生成与 ASR 不再抢显存。
         """
-        timeout = self.config.asr_idle_unload_s
-        if timeout <= 0:
-            return
-        if self._asr_idle_task is not None:
-            self._asr_idle_task.cancel()
-        seq = self._decode_seq
-
-        async def _do() -> None:
-            try:
-                await asyncio.sleep(timeout)
-                if seq != self._decode_seq:
-                    return  # 期间有新的解码，放弃本次卸载
-                loop = asyncio.get_running_loop()
-                threshold = self.config.asr_unload_gpu_threshold
-                while seq == self._decode_seq:
-                    util = await loop.run_in_executor(None, gpu_utilization_percent)
-                    if util is None or util < threshold:
-                        break  # 查询失败按空闲处理（保持旧行为）；空闲则卸载
-                    logger.info(f"GPU 利用率 {util}%（≥{threshold}%），ASR 卸载推迟 {self.config.asr_unload_retry_s}s")
-                    await asyncio.sleep(self.config.asr_unload_retry_s)
-                if seq != self._decode_seq:
-                    return  # 等待 GPU 空闲期间有新的解码，放弃本次卸载
-                await loop.run_in_executor(None, self.asr.unload)
-                logger.info("ASR engine unloaded after idle, GPU memory released")
-            except asyncio.CancelledError:
-                pass
-
-        self._asr_idle_task = asyncio.create_task(_do())
+        if self.config.asr_idle_unload_s <= 0:
+            return  # 0 禁用卸载（显存常驻）
+        await asyncio.get_running_loop().run_in_executor(None, self.asr.unload)
+        logger.info("ASR engine unloaded after decode, GPU memory released")
 
     async def _emit_wakeup(self) -> None:
         await self.bus.publish(
