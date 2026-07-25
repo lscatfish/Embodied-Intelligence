@@ -45,7 +45,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 
 | 链路 | 端口 | 协议 | 角色 |
 |------|------|------|------|
-| AUBO 机械臂 ↔ PC | 8888 | LF 分隔 ASCII | 臂=客户端, PC=服务端 |
+| AUBO 机械臂 ↔ PC | 8888 | LF 分隔 ASCII | 臂=服务端, PC=客户端 |
 | PC ↔ VisionMaster | 8000 | CRLF 分隔 ASCII | PC=客户端, VM=服务端 |
 | EAI_BOX ↔ PC | 8765 | WebSocket (JSON+PCM) | 盒子=客户端, PC=FastAPI 服务端 |
 | EAI_BOX → PC 日志 | 8081 | WebSocket (JSONL) | 盒子推送，PC 落盘 |
@@ -57,7 +57,7 @@ agent/orchestrator.py        薄状态机：事件 → judge_intent → 任务�
 agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）
 agent/context.py             AgentContext（服务对象容器 + 协作式中止检查点）
 agent/evidence.py            证据保存（data/evidence/，任务书硬性要求）
-robot/client.py              RobotClient（async TCP，server 模式 accept 循环重连）
+robot/client.py              RobotClient（async TCP，client 模式锁内惰性重连；ERROR 响应抛 RobotCommandError）
 robot/service.py             RobotService：move_to/goto_waypoint/pick_at/place_at/reset
 vision/vm_client.py          VmClient（async TCP 连接层，CRLF 单报文）
 vision/protocol.py           VM 协议策略层（VmProtocolV2：裸颜色/多点解析/ERROR·FAILED 弱匹配；VM_PROTOCOL 配置切换）
@@ -95,6 +95,8 @@ logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/�
 - **禁止删除系统文件**：不得删除机器人系统文件、VM 配置文件、模型文件、.env 等。删除操作一律先确认。
 - **禁止高危操作**：不得执行 `rm -rf`、`git push --force`、格式化磁盘、覆盖未提交代码等不可逆操作。
 - **已有业务逻辑非必要不重构**：已测试通过的模块（speech、hardware_refs/aubo_pe Lua）不要动，除非明确要求。
+- **git 提交分工**：大量变更的提交委派给 `.claude/agents/git-committer.md` 子代理（haiku，按逻辑分组拆分 commit）；少量变更由用户自己提交，agent 不要顺手 commit。
+- **文档修改分工**：文档修改委派给 `.claude/agents/doc-editor.md` 子代理（haiku）——主对话给出修改点，子代理核验事实后落地；禁止虚构、禁止改代码。
 - **前后端通信必须严格对应**：API 路径、字段名、事件名必须前后端一致，改了后端必须同步前端。
 
 ## 开发日志
@@ -111,16 +113,18 @@ logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/�
 
 ## 待完成项
 
-- [ ] 上机联调：Lua 脚本（命令-响应模式）+ 九点标定采集 + 真实 VM 协议 V2.0 联调
+- [ ] 上机联调：`robot_tcp_server.aubo`（含断线重等循环）+ 九点标定采集 + 真实 VM 协议 V2.0 联调
+- [ ] Lua 的 SPEED 命令补 `set_joint_maxvelc`（目前只影响 MOVEL，MOVEJ 不受控；且 agent 侧暂无调用方）
+- [ ] pc_service 真机回归一轮连续播报（request_id 匹配修复后；此前已在 EAI_BOX 两轮验证不串话）
 - [ ] VM 协议 V3（请求携带机器人位姿 x,y,r → VM 直接返回世界坐标）：视觉侧未定稿，落地时新增 `VmProtocolV3` 策略类并切 `VM_PROTOCOL`
 - [ ] 固定偏移校核上机：Web 校核页走完整流程（上半/下半样本 → 应用偏移）
 - [ ] 3 点采样建图路径（CAPTURE_POSITIONS=3）端到端验证
-- [ ] "小具同学"唤醒词模型确认/训练（AI box 新方案待定）
+- [ ] "小具同学"正式唤醒词模型（可选优化：现有 Azure `.table` 已可识别，非阻塞项）
 - [ ] Playwright 前端完整 E2E
 - [x] ~~VM 协议 V2.0 对齐 + CAPTURE 拍照~~（已完成：vision/protocol.py + vm_smoke_server CAPTURE）
 - [x] ~~固定偏移校核（dx/dy/dz/dr）~~（已完成：calibration/offset.py + Web 校核页，待上机）
 - [x] ~~虚拟 IP mock 服务集成到 pytest~~（已完成：test_integration_mock）
-- [x] ~~Lua 脚本重写（命令-响应模式）~~（已完成：robot/lua/command_server.aubo）
+- [x] ~~Lua 脚本重写（命令-响应模式）~~（已完成：robot/lua/robot_tcp_server.aubo，机器人做 TCP 服务端）
 - [x] ~~九点标定脚本~~（已完成：calibration/nine_point.py，待上机采集）
 
 ## 目录结构约定

@@ -1,17 +1,19 @@
 """AUBO 机械臂 TCP 控制客户端（asyncio 原生）。
 
-支持两种连接模式（由 mode 参数选择）：
-- "server"（默认）：PC 作为 TCP 服务端监听，AUBO Lua 脚本作为客户端主动连接。
-  对应 Lua 脚本 command_server.aubo（tcp.client，手册 10.3 节）。
-  accept 循环：Lua 断线后自动回到监听状态等待重连，无需重启 serve。
-- "client"：PC 作为 TCP 客户端主动连接作为服务端的 AUBO。
-  对应 Lua 脚本 command_server_listen.aubo（tcp.server，手册 10.2 节）。
+支持连接模式（机器人做 TCP 服务端）：
+- "client"（默认，现役）：PC 作为 TCP 客户端主动连接机械臂。
+  对应 Lua 脚本 robot_tcp_server.aubo（tcp.server，手册 10.2 节），
+  脚本带断线重等循环：PC 断开后自动等待重连，无需重启脚本。
   此模式下 host 为机械臂的 IP（即 config.robot_host）。
+- "server"（备用，无对应现役 Lua 脚本）：PC 作为 TCP 服务端监听，
+  等 Lua 以 tcp.client 主动连入（手册 10.3 节）。
 
 并发模型：
 - 命令一问一答，由 asyncio.Lock 串行化（含 STOP，对应"命令间隙停止"语义）。
 - 命令 I/O 用 asyncio.shield 保护：调用方协程被取消时，底层收发仍会完成，
   保证 socket 流不会因中途取消而错位（Lua 的响应总能被正确消费）。
+- Lua 返回 ERROR,* 时抛 RobotCommandError（IK 失败/参数错误/未知命令），
+  不做静默 False——执行失败必须显式上浮，禁止带病继续抓放序列。
 """
 
 from __future__ import annotations
@@ -22,6 +24,10 @@ from embodied_agent.logging_utils import logged
 from embodied_agent.robot.pose import RobotPose
 
 
+class RobotCommandError(RuntimeError):
+    """Lua 返回 ERROR,* 或异常响应（IK 失败/参数错误/未知命令）。"""
+
+
 class RobotClient:
     """AUBO 机械臂 TCP 控制客户端（全异步）。
 
@@ -29,7 +35,7 @@ class RobotClient:
     """
 
     def __init__(self, host: str = "0.0.0.0", port: int = 8888, timeout: float = 30.0,
-                 mode: str = "server", logger=None):
+                 mode: str = "client", logger=None):
         if mode not in ("server", "client"):
             raise ValueError(f"mode 必须是 'server' 或 'client'，收到 {mode!r}")
         self._host = host
@@ -103,15 +109,15 @@ class RobotClient:
 
         并发模型：
         - asyncio.Lock 串行化一问一答（含 STOP，"命令间隙停止"语义）。
+        - client 模式的惰性重连在锁内进行：并发命令不会双重连接。
         - shield 保证取消时底层收发完成；锁持有到事务真正结束才释放，
           后续命令（如 STOP）永远看到一致的 socket 流，不会并发 readline。
-        - client 模式断线后下一次命令前惰性重连一次。
         """
-        if (self._writer is None or self._reader is None) and self._mode == "client":
-            await self._connect_to_robot()  # 惰性重连（失败抛 ConnectionError）
-        if self._writer is None or self._reader is None:
-            raise ConnectionError("AUBO 未连接")
         async with self._cmd_lock:
+            if (self._writer is None or self._reader is None) and self._mode == "client":
+                await self._connect_to_robot()  # 锁内惰性重连（失败抛 ConnectionError）
+            if self._writer is None or self._reader is None:
+                raise ConnectionError("AUBO 未连接")
             task = asyncio.create_task(self._transact(cmd, self._reader, self._writer))
             try:
                 return await asyncio.shield(task)
@@ -147,9 +153,11 @@ class RobotClient:
         return line.decode("ascii", errors="replace").rstrip("\r\n")
 
     async def _send_and_expect_ok(self, cmd: str) -> bool:
-        """发送命令，期望返回 OK。"""
+        """发送命令，期望返回 OK。ERROR,* 或异常响应抛 RobotCommandError。"""
         resp = await self._send_command(cmd)
-        return resp == "OK"
+        if resp == "OK":
+            return True
+        raise RobotCommandError(f"AUBO 执行失败: {cmd!r} → {resp!r}")
 
     # ─── 绝对运动 ───
 

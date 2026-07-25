@@ -267,9 +267,9 @@ deploy/linux/config/.env
 data/
 hardware_refs/aubo_dev/
 .qoder/
-.claude/
+.claude/worktree/
+!.claude/agents/**
 .opencode/
-.agents/
 
 Qwen3.5-dataset/
 .qoder-cn/

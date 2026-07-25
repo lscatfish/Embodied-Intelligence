@@ -55,7 +55,7 @@ async def start_asr():
     async def delayed_result():
         await asyncio.sleep(2.0)
         event = {
-            "type": "asr.final",
+            "event": "asr.final",
             "session_id": session_id,
             "text": "启动装配任务",
             "input_mode": "live_capture",
@@ -70,20 +70,20 @@ async def start_asr():
 
 @app.post("/v1/tts")
 async def tts(request: dict = None):
-    """模拟 TTS：推送 started → finished 事件。"""
-    session_id = str(uuid.uuid4())[:8]
+    """模拟 TTS：推送 started → finished 事件（session_id 回显请求方 request_id）。"""
+    session_id = (request or {}).get("request_id") or str(uuid.uuid4())[:8]
     text = (request or {}).get("text", "模拟播报")
 
     async def tts_lifecycle():
         await broadcast_event({
-            "type": "tts.started",
+            "event": "tts.started",
             "session_id": session_id,
             "text": text,
             "backend": "mock",
         })
         await asyncio.sleep(1.5)
         await broadcast_event({
-            "type": "tts.finished",
+            "event": "tts.finished",
             "session_id": session_id,
             "text": text,
             "backend": "mock",
@@ -109,7 +109,7 @@ async def events_ws(ws: WebSocket):
     # 连接后立即推送一个 wakeup 事件（模拟唤醒）
     await asyncio.sleep(1.0)
     await ws.send_json({
-        "type": "wakeup.detected",
+        "event": "wakeup.detected",
         "session_id": str(uuid.uuid4())[:8],
         "wakeup_source": "mock",
     })
