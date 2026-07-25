@@ -52,6 +52,22 @@ def _single_image_pool(image_name: str) -> str:
     return str(pool_dir)
 
 
+def _convert_moves(moves: tuple[str, ...]) -> list[str]:
+    """`--move 块:盘` 规范化：中文转英文大写 + 格式校验。
+
+    语义校验（六色/块≠盘/一盘不占两块）由冒烟服务端 parse_moves 负责。
+    """
+    from embodied_agent.vision.colors import to_en
+
+    converted = []
+    for spec in moves:
+        parts = spec.split(":")
+        if len(parts) != 2 or not all(p.strip() for p in parts):
+            raise SystemExit(f"--move 格式错误：{spec!r}（应为 块:盘，如 黄:红 或 YELLOW:RED）")
+        converted.append(f"{to_en(parts[0])}:{to_en(parts[1])}")
+    return converted
+
+
 @cli.group()
 def debug() -> None:
     """模块级调试工具（冒烟服务，离线联调）。"""
@@ -81,7 +97,10 @@ def _load_tool_module(tool_name: str):
               type=click.Choice(["taskcard1", "taskcard2"]), default=None,
               help="CAPTURE 固定返回的任务卡照片（不指定则照片池循环取图）")
 @click.option("--capture-fail", is_flag=True, help="模拟拍照失败（CAPTURE 一律回 FAILED）")
-def debug_vm(region: str, host: str, port: int, capture_image: str | None, capture_fail: bool) -> None:
+@click.option("--move", "moves", multiple=True, metavar="块:盘",
+              help="已完成的移动（可多次，如 --move 黄:红 --move 绿:蓝；中英文颜色均可）")
+def debug_vm(region: str, host: str, port: int, capture_image: str | None, capture_fail: bool,
+             moves: tuple[str, ...]) -> None:
     """启动 VisionMaster 冒烟服务端（检测 + 拍照，替代真实 VM 离线联调）。"""
     from embodied_agent.gui import host_info
 
@@ -93,13 +112,18 @@ def debug_vm(region: str, host: str, port: int, capture_image: str | None, captu
     ]
     if capture_fail:
         argv.append("--capture-fail")
-    argv.append("initial")
+    if moves:
+        argv += ["moved", *_convert_moves(moves)]
+    else:
+        argv.append("initial")
 
     switch_ip = host_info.get_switch_ip()
     click.echo("接入提示：到 Web 配置页把 VISION_HOST 改为本机 IP 并保存（热更新免重启）：")
     click.echo(f"  本机有线 IP: {switch_ip or '未检测到，请手动确认'}:{port}")
     if capture_image:
         click.echo(f"拍照固定返回：{capture_image}（单文件照片池）")
+    if moves:
+        click.echo(f"已移动物块：{', '.join(moves)}")
     raise SystemExit(smoke.main(argv))
 
 
@@ -235,12 +259,16 @@ def serve() -> None:
     asgi_app = socketio.ASGIApp(gui.sio, other_asgi_app=app)
 
     async def main() -> None:
-        # 机器人连接：server 模式启动 accept 循环（后台常驻，Lua 断线自动重等）
-        await robot_client.establish()
+        # 机器人连接：server 模式启动 accept 循环（后台常驻，Lua 断线自动重等）；
+        # client 模式首连失败不阻塞启动（与视觉/语音一致的软失败，使用时惰性重连）
+        robot_connected = await robot_client.establish()
         if config.robot_mode == "server":
             gui.logger.log("robot", "listen", f"等待 AUBO 连接 (端口 {config.robot_port})")
+        elif robot_connected:
+            gui.logger.log("robot", "connect", f"已连接 AUBO {config.robot_host}:{config.robot_port}")
         else:
-            gui.logger.log("robot", "connect", f"主动连接 AUBO {config.robot_host}:{config.robot_port}")
+            gui.logger.log("robot", "connect_fail",
+                           f"AUBO 未连接 {config.robot_host}:{config.robot_port}（使用时自动重连）")
 
         # 连接视觉
         if await vm_client.connect():
@@ -259,11 +287,15 @@ def serve() -> None:
         agent_task = asyncio.create_task(orchestrator.run())
 
         # 启动日志采集：EAI_BOX 推送接收（专用端口）+ PC 语音文件 tail
+        # 任务必须持有引用：asyncio 对 task 只持弱引用，裸 create_task 会被 GC 提前
+        # 回收（"Task was destroyed but it is pending"，日志采集无声死掉的根因）
         from embodied_agent.gui.log_ingest import LogIngestServer
         from embodied_agent.gui.log_tail import FileLogTail
 
-        asyncio.create_task(LogIngestServer(gui, port=config.log_ingest_port, log_dir=config.log_dir).start())
-        asyncio.create_task(FileLogTail(gui, Path(config.log_dir), "speech_", "speech").run())
+        ingest_task = asyncio.create_task(
+            LogIngestServer(gui, port=config.log_ingest_port, log_dir=config.log_dir).start()
+        )
+        tail_task = asyncio.create_task(FileLogTail(gui, Path(config.log_dir), "speech_", "speech").run())
         gui.logger.log("log", "ingest_start", f"日志采集启动（ingest 端口 {config.log_ingest_port}）")
 
         # 启动 Web 服务
@@ -272,7 +304,9 @@ def serve() -> None:
         await server.serve()
 
         agent_task.cancel()
-        await asyncio.gather(agent_task, return_exceptions=True)
+        ingest_task.cancel()
+        tail_task.cancel()
+        await asyncio.gather(agent_task, ingest_task, tail_task, return_exceptions=True)
 
     asyncio.run(main())
 

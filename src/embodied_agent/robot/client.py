@@ -50,17 +50,23 @@ class RobotClient:
 
     # ─── 连接管理 ───
 
-    async def establish(self) -> None:
-        """根据 mode 建立连接。server 模式启动 accept 循环（常驻，断线自动重等）。
+    async def establish(self) -> bool:
+        """根据 mode 建立连接，返回是否已连接。
 
-        此方法立即返回：server 模式下 accept 在后台任务中进行，
-        is_connected 在 Lua 连入后变 True；client 模式则同步完成首次连接。
+        server 模式：启动 accept 循环即返回 True（后台常驻，Lua 断线自动重等，
+        is_connected 在 Lua 连入后变 True）。
+        client 模式：同步完成首次连接；失败返回 False 不抛——与 VmClient.connect
+        一致的软失败语义（视觉/语音连不上都不影响启动），后续命令锁内惰性重连。
         """
         if self._mode == "server":
             if self._server is None:
                 self._server = await asyncio.start_server(self._on_lua_connected, self._host, self._port)
-        else:
+            return True
+        try:
             await self._connect_to_robot()
+            return True
+        except ConnectionError:
+            return False
 
     async def _on_lua_connected(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """server 模式：Lua 连入回调。新连接替换旧连接。"""
