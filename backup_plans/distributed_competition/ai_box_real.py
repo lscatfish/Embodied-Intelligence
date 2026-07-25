@@ -8,7 +8,7 @@ AI 盒子客户端 — 语音采集和 Socket 通信
 4. 接收 PC 端结果并播报
 
 使用：
-    python ai_box_real.py --pc-host 192.168.1.100 --pc-port 8765
+    python ai_box_real.py --pc-host 192.168.1.100 --pc-port 8766
 """
 
 from __future__ import annotations
@@ -176,13 +176,8 @@ class AiBoxRealClient:
             self.processing_task = True
             self._write_log("开始处理任务，停止录音")
             
-            try:
-                # 发送到 PC 端处理
-                self._send_to_pc(instruction)
-            finally:
-                # 任务处理完成后恢复录音
-                self.processing_task = False
-                self._write_log("任务处理完成，恢复录音")
+            # 发送到 PC 端处理，录音暂停，等收到 task_result 后在 _handle_pc_message 里恢复
+            self._send_to_pc(instruction)
 
     def _is_chat_command(self, text: str) -> bool:
         """判断是否为 chat 指令"""
@@ -313,7 +308,7 @@ class AiBoxRealClient:
 def main():
     parser = argparse.ArgumentParser(description="AI 盒子真实客户端")
     parser.add_argument("--pc-host", default="192.168.1.100", help="PC 主机地址")
-    parser.add_argument("--pc-port", type=int, default=8765, help="PC 端口")
+    parser.add_argument("--pc-port", type=int, default=8766, help="PC 端口")
     args = parser.parse_args()
 
     client = AiBoxRealClient(args.pc_host, args.pc_port)

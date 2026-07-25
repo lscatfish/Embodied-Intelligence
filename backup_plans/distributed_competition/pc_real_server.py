@@ -8,7 +8,7 @@ PC 端服务端 — Socket 通信和 API 调用
 4. 发送结果给 AI 盒子
 
 使用：
-    python pc_real_server.py --host 0.0.0.0 --port 8765
+    python pc_real_server.py --host 0.0.0.0 --port 8766
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ from typing import Any, Dict
 # 项目路径
 _SCRIPT_DIR = Path(__file__).resolve().parent
 _IMAGE_TEST_DIR = _SCRIPT_DIR / "image_test"
-_API_KEY_FILE = _SCRIPT_DIR / "qwen_apikey.txt"
 
 # 图片格式
 MIME_TYPES = {
@@ -469,30 +468,9 @@ class PcRealServer:
             return {"raw_output": text}
 
     def _get_api_key(self) -> str:
-        """获取 API 密钥"""
-        # 从环境变量获取
-        api_key = os.environ.get("DASHSCOPE_API_KEY", "")
-        if api_key:
-            return api_key
-            
-        # 从文件获取
-        if _API_KEY_FILE.exists():
-            with open(_API_KEY_FILE, "r", encoding="utf-8") as f:
-                content = f.read().strip()
-                # 提取 sk- 开头的密钥
-                if "sk-" in content:
-                    # 处理 PowerShell 环境变量格式
-                    if "$env:" in content:
-                        # 提取引号内的内容
-                        match = re.search(r'"([^"]*sk-[^"]*)"', content)
-                        if match:
-                            return match.group(1)
-                    # 处理其他格式
-                    if '"' in content:
-                        return content.split('"')[1]
-                    else:
-                        return content.split()[-1]
-        return ""
+        """获取 API 密钥（本地 LM Studio 模式返回占位符）"""
+        # 本地 LM Studio 模式不需要真实 API key
+        return "lm-studio"
 
     def _encode_image(self, image_path: str) -> str:
         """图片转 base64 data URI"""
@@ -503,23 +481,23 @@ class PcRealServer:
         return f"data:{mime};base64,{data}"
 
     def _call_vlm(self, image_path: str, question: str) -> str:
-        """调用视觉语言模型"""
+        """调用视觉语言模型（本地 LM Studio）"""
         api_key = self._get_api_key()
-        if not api_key:
-            return "错误：未设置 DASHSCOPE_API_KEY"
-            
+
         try:
             from openai import OpenAI
         except ImportError:
             return "错误：未安装 openai 库，请运行 pip install openai"
-            
+
         try:
             data_uri = self._encode_image(image_path)
-            client = OpenAI(api_key=api_key, base_url="https://dashscope.aliyuncs.com/compatible-mode/v1")
-            
-            self._write_log(f"调用 Qwen-VL 识别图片...")
+            base_url = os.environ.get("LM_STUDIO_BASE_URL", "http://198.18.0.1:1234/v1")
+            client = OpenAI(api_key=api_key, base_url=base_url)
+
+            vlm_model = os.environ.get("LM_STUDIO_VLM_MODEL", "qwen2-vl-7b-instruct")
+            self._write_log(f"调用本地 VLM ({vlm_model}) 识别图片...")
             resp = client.chat.completions.create(
-                model="qwen-vl-plus",
+                model=vlm_model,
                 max_tokens=2048,
                 messages=[{"role": "user", "content": [
                     {"type": "image_url", "image_url": {"url": data_uri}},
@@ -532,22 +510,22 @@ class PcRealServer:
             return f"识别失败：{e}"
 
     def _call_llm(self, prompt: str) -> str:
-        """调用文本大模型"""
+        """调用文本大模型（本地 LM Studio）"""
         api_key = self._get_api_key()
-        if not api_key:
-            return "错误：未设置 DASHSCOPE_API_KEY"
-            
+
         try:
             from openai import OpenAI
         except ImportError:
             return "错误：未安装 openai 库"
-            
+
         try:
-            client = OpenAI(api_key=api_key, base_url="https://dashscope.aliyuncs.com/compatible-mode/v1")
-            
-            self._write_log(f"调用 Qwen-Plus 解析文本...")
+            base_url = os.environ.get("LM_STUDIO_BASE_URL", "http://198.18.0.1:1234/v1")
+            client = OpenAI(api_key=api_key, base_url=base_url)
+
+            llm_model = os.environ.get("LM_STUDIO_LLM_MODEL", "qwen2.5-7b-instruct")
+            self._write_log(f"调用本地 LLM ({llm_model}) 解析文本...")
             resp = client.chat.completions.create(
-                model="qwen-plus",
+                model=llm_model,
                 max_tokens=1024,
                 temperature=0.0,
                 messages=[{"role": "user", "content": prompt}],
@@ -563,7 +541,7 @@ class PcRealServer:
 def main():
     parser = argparse.ArgumentParser(description="PC 端真实服务端")
     parser.add_argument("--host", default="0.0.0.0", help="主机地址")
-    parser.add_argument("--port", type=int, default=8765, help="端口")
+    parser.add_argument("--port", type=int, default=8766, help="端口")
     args = parser.parse_args()
 
     server = PcRealServer(args.host, args.port)

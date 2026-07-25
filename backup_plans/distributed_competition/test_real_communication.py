@@ -129,7 +129,7 @@ def test_real_communication():
     
     # 启动 PC 服务端（在后台线程中）
     print("启动 PC 服务端...")
-    server = PcRealServer("127.0.0.1", 8765)
+    server = PcRealServer("127.0.0.1", 8766)
     
     def run_server():
         try:
@@ -148,7 +148,7 @@ def test_real_communication():
     
     # 创建 AI 盒子客户端
     print("创建 AI 盒子客户端...")
-    client = MockAiBoxClient("127.0.0.1", 8765)
+    client = MockAiBoxClient("127.0.0.1", 8766)
     
     if not client.connect():
         print("连接 PC 端失败")
