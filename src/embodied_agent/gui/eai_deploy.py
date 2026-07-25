@@ -15,10 +15,42 @@ import shutil
 import socket
 import subprocess
 import time
+from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 
 _log = logging.getLogger(__name__)
+
+
+def _spawn_with_file_log(cmd: list[str], log_path: Path, cwd: str | None = None) -> subprocess.Popen:
+    """以文件重定向启动子进程（绝不使用 PIPE）。
+
+    Windows 管道缓冲区（4~64KB）满后，若读端不消费，子进程的 stderr/stdout
+    写入会永久阻塞——59s/87s/107s 语音服务冻结事故的根因：loguru 写 stderr
+    堵在管道上，整个事件循环被冻住（loop_dump 栈转储实锤）。重定向到文件
+    既无阻塞风险，又保留完整控制台输出供排查。
+    返回的 Popen 附带 console_log_path / console_log_file（诊断与关闭用）。
+    """
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(log_path, "a", encoding="utf-8")
+    try:
+        proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, cwd=cwd)
+    except Exception:
+        fh.close()
+        raise
+    proc.console_log_path = log_path  # type: ignore[attr-defined]
+    proc.console_log_file = fh  # type: ignore[attr-defined]
+    return proc
+
+
+def _tail_file(path: Path | None, limit: int = 800) -> str:
+    """读文件尾部（进程早退时取错误输出；替代原 PIPE + communicate 的读法）。"""
+    if path is None:
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")[-limit:]
+    except OSError:
+        return ""
 
 # bridge_dist 在 PC 上的位置：项目根/deploy/linux/bridge_dist
 LOCAL_DIST = Path(__file__).resolve().parents[3] / "deploy" / "linux" / "bridge_dist"
@@ -96,8 +128,9 @@ def _ensure_pc_proxy(port: int = PC_PROXY_PORT) -> tuple[subprocess.Popen | None
         )
 
     cmd = [uv, "run", "--with", "proxy.py", "proxy", "--hostname", "0.0.0.0", "--port", str(port)]
+    log_path = Path("data/logs") / f"proxy_console_{datetime.now():%Y%m%d_%H%M%S}.log"
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = _spawn_with_file_log(cmd, log_path)
     except Exception as exc:  # noqa: BLE001
         return None, False, f"启动 proxy 失败: {exc} (cmd: {' '.join(cmd)})"
 
@@ -105,21 +138,17 @@ def _ensure_pc_proxy(port: int = PC_PROXY_PORT) -> tuple[subprocess.Popen | None
         if _port_open(port):
             return proc, True, f"已自动启动 ({uv})"
         if proc.poll() is not None:
-            try:
-                _, stderr = proc.communicate(timeout=2)
-            except Exception:  # noqa: BLE001
-                stderr = b""
-            err_text = stderr.decode("utf-8", errors="replace")[-800:]
-            return None, False, f"proxy 进程启动后退出 (exit code {proc.returncode})；stderr: {err_text or '(无输出)'}"
+            err_text = _tail_file(log_path)
+            return None, False, f"proxy 进程启动后退出 (exit code {proc.returncode})；输出: {err_text or '(无输出)'}"
         time.sleep(0.5)
 
     proc.terminate()
     try:
-        _, stderr = proc.communicate(timeout=3)
+        proc.wait(timeout=3)
     except Exception:  # noqa: BLE001
-        stderr = b""
-    err_text = stderr.decode("utf-8", errors="replace")[-800:]
-    return None, False, f"30s 内 proxy 未绑定端口 {port}（首次下载可能超时）；stderr: {err_text or '(无输出)'}"
+        pass
+    err_text = _tail_file(log_path)
+    return None, False, f"30s 内 proxy 未绑定端口 {port}（首次下载可能超时）；输出: {err_text or '(无输出)'}"
 
 
 class EaiBoxDeployer:

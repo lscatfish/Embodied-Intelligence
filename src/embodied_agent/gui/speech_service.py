@@ -9,12 +9,13 @@ import logging
 import os
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
 
 import httpx
 
 from embodied_agent.config import AppConfig
-from embodied_agent.gui.eai_deploy import _find_uv, _port_open
+from embodied_agent.gui.eai_deploy import _find_uv, _port_open, _spawn_with_file_log, _tail_file
 from embodied_agent.speech.config import SpeechConfig
 
 _log = logging.getLogger(__name__)
@@ -54,13 +55,11 @@ class LocalSpeechServiceManager:
             return {"ok": False, "msg": "找不到 uv，无法启动语音服务"}
 
         cmd = [uv, "run", "embodied-agent", "speech", "pc"]
+        # stdout/stderr 重定向到文件，绝不用 PIPE：Windows 管道读端不消费时，
+        # 子进程 loguru 写 stderr 会永久阻塞、冻结整个事件循环（loop_dump 实锤）
+        log_path = REPO_ROOT / "data" / "logs" / f"speech_console_{datetime.now():%Y%m%d_%H%M%S}.log"
         try:
-            self._proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=str(REPO_ROOT),
-            )
+            self._proc = _spawn_with_file_log(cmd, log_path, cwd=str(REPO_ROOT))
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "msg": f"启动失败: {exc}"}
 
@@ -68,11 +67,7 @@ class LocalSpeechServiceManager:
             if self.is_running() and self._health_ready():
                 return {"ok": True, "msg": f"语音服务已启动 ({self._url})"}
             if self._proc.poll() is not None:
-                try:
-                    _, stderr = self._proc.communicate(timeout=2)
-                except Exception:  # noqa: BLE001
-                    stderr = b""
-                err_text = stderr.decode("utf-8", errors="replace")[-800:]
+                err_text = _tail_file(getattr(self._proc, "console_log_path", None))
                 self._proc = None
                 detail = err_text or "无输出"
                 return {"ok": False, "msg": f"语音服务启动后退出: {detail}"}
@@ -154,6 +149,12 @@ class LocalSpeechServiceManager:
             except Exception:  # noqa: BLE001
                 pass
         finally:
+            fh = getattr(self._proc, "console_log_file", None)
+            if fh is not None:
+                try:
+                    fh.close()
+                except Exception:  # noqa: BLE001
+                    pass
             self._proc = None
 
     def _kill_by_port(self) -> tuple[bool, str]:
