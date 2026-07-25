@@ -32,10 +32,25 @@ class AIClient:
         if "://" not in base_url:
             base_url = "http://" + base_url
         self._client = AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s)
+        self._base_url = base_url
+        self._api_key = api_key
+        self._timeout_s = timeout_s
         self._model = model
         self._max_tokens = max_tokens
         self._temperature = temperature
         self._logger = logger  # AgentLogger | None
+
+    def apply_config(self, *, base_url: str, model: str, max_tokens: int,
+                     temperature: float, timeout_s: float, api_key: str) -> None:
+        """热更新配置（Web 保存后调用）：标量直接换；连接参数变化时重建底层 client。"""
+        if "://" not in base_url:
+            base_url = "http://" + base_url
+        self._model = model
+        self._max_tokens = max_tokens
+        self._temperature = temperature
+        if (base_url, api_key, timeout_s) != (self._base_url, self._api_key, self._timeout_s):
+            self._client = AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s)
+            self._base_url, self._api_key, self._timeout_s = base_url, api_key, timeout_s
 
     @property
     def model_name(self) -> str:
@@ -46,10 +61,10 @@ class AIClient:
 
     @logged("ai")
     async def recognize_intent(self, text: str) -> IntentResult:
-        """语音文本 → 结构化意图。"""
+        """语音文本 → 结构化意图。/no_think 关闭思考型模型的推理（防思考烧光 max_tokens）。"""
         content = await self._chat([
             {"role": "system", "content": INTENT_SYSTEM},
-            {"role": "user", "content": f"用户输入: {text}"},
+            {"role": "user", "content": f"用户输入: {text}\n/no_think"},
         ])
         intent = self._parse_intent(content)
         return IntentResult(intent=intent, confidence=0.9 if intent != "unknown" else 0.0, raw_text=text)
