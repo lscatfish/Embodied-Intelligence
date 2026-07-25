@@ -121,3 +121,29 @@ class TestLazyReconnect:
         finally:
             await server.stop()
             await client.disconnect()
+
+
+class TestProbe:
+    @pytest.mark.asyncio
+    async def test_probe_alive(self, lua):
+        """GETPOSE 真实往返 → True。"""
+        _, port = lua
+        client = RobotClient("127.0.0.1", port, mode="client")
+        assert await client.probe() is True  # 未连接时先惰性重连
+        assert client.is_connected
+        await client.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_probe_unreachable(self):
+        """连不上 → False（不抛异常）。"""
+        client = RobotClient("127.0.0.1", 1, timeout=0.5, mode="client")
+        assert await client.probe() is False
+
+    @pytest.mark.asyncio
+    async def test_probe_error_response(self, lua):
+        """服务回 ERROR → False（服务异常也算探活失败）。"""
+        server, port = lua
+        server.error_response = "ERROR,IK_FAIL"
+        client = RobotClient("127.0.0.1", port, mode="client")
+        assert await client.probe() is False
+        await client.disconnect()
