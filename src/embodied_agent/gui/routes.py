@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -13,8 +13,6 @@ from embodied_agent.config import AppConfig
 from embodied_agent.gui import env_file, host_info, log_reader
 from embodied_agent.gui.eai_deploy import SERVICE_NAME, EaiBoxDeployer
 from embodied_agent.gui.server import GuiServer
-
-router = APIRouter(prefix="/api")
 
 
 class ConfigUpdateRequest(BaseModel):
@@ -80,7 +78,12 @@ ZONES = [
 
 
 def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRouter:
-    """创建 REST API 路由。calibration：CalibrationService（固定偏移校核）。"""
+    """创建 REST API 路由。calibration：CalibrationService（固定偏移校核）。
+
+    路由实例每次调用新建（不用模块级共享实例）：否则重复调用会残留旧
+    gui/config 闭包，先注册的处理器遮蔽后注册的（测试间顺序污染的根因）。
+    """
+    router = APIRouter(prefix="/api")
 
     @router.get("/config")
     async def get_config():
@@ -170,11 +173,21 @@ def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRou
         return [f.name for f in files[:20]]
 
     @router.get("/images/{filename}")
-    async def get_image(filename: str):
+    async def get_image(filename: str, request: Request):
+        """按文件名返回图片。支持 ETag 条件请求（304），缓存正确性交给 HTTP 语义：
+
+        浏览器每次带 If-None-Match 重新验证——内容没变回 304（几十字节），
+        变了回 200 给新内容。不依赖文件名唯一性约定，覆写同名文件也能正确刷新。
+        """
         img_path = Path(config.image_dir) / filename
         if not img_path.exists():
             raise HTTPException(status_code=404, detail="图片不存在")
-        return FileResponse(img_path)
+        stat = img_path.stat()
+        etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304)
+        # no-cache = 可缓存但每次都重新验证（配合 ETag 才能走 304）
+        return FileResponse(img_path, headers={"ETag": etag, "Cache-Control": "no-cache"})
 
     @router.get("/health")
     async def health():

@@ -37,9 +37,9 @@
         </tbody>
       </table>
 
-      <div v-if="capturedFile" class="capture-result">
+      <div v-if="capturedUrl" class="capture-result">
         <p class="cap-name">{{ capturedFile }}</p>
-        <img :src="`/api/images/${capturedFile}?t=${Date.now()}`" :alt="capturedFile" />
+        <img :src="capturedUrl" :alt="capturedFile" />
       </div>
     </div>
   </div>
@@ -57,6 +57,7 @@ export default {
       message: null,
       detectResult: null,
       capturedFile: '',
+      capturedUrl: '',
       colors: [
         { zh: '红', css: '#ef4444' }, { zh: '橙', css: '#f97316' }, { zh: '黄', css: '#eab308' },
         { zh: '绿', css: '#22c55e' }, { zh: '蓝', css: '#3b82f6' }, { zh: '紫', css: '#a855f7' },
@@ -100,6 +101,9 @@ export default {
         const res = await api.debugVisionCapture()
         if (res.ok) {
           this.capturedFile = res.filename
+          // 不带缓存破除参数：/api/images 支持 ETag 条件请求（304），
+          // 内容没变浏览器自动用缓存，变了自动拉新——不依赖文件名唯一性
+          this.capturedUrl = `/api/images/${res.filename}`
           this.show(true, this.$t('debugView.vision.captureOk'))
         } else {
           this.show(false, res.detail || this.$t('debugView.vision.failed'))
