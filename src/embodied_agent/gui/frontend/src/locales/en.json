@@ -54,6 +54,7 @@
   "configPanel": {
     "title": "Configuration",
     "save": "Save",
+    "restartRequired": "Saved and hot-applied. These require a restart: ",
     "groups": {
       "网络": "Network",
       "坐标解算": "Coordinate Calibration",

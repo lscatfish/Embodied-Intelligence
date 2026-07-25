@@ -90,7 +90,11 @@ def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRou
     async def update_config(req: ConfigUpdateRequest):
         config.update(req.data)
         config.save()
-        return {"ok": True}
+        restart_required: list[str] = []
+        if gui._orchestrator:
+            # 热更新运行时：标量立即生效，连接参数变了自动重连；结构性参数提示重启
+            restart_required = await gui._orchestrator.ctx.apply_config(set(req.data))
+        return {"ok": True, "restart_required": restart_required}
 
     @router.get("/waypoints")
     async def get_waypoints():

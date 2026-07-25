@@ -77,6 +77,16 @@ class VmClient:
         """当前是否已连接。"""
         return self._writer is not None
 
+    async def apply_config(self, *, host: str, port: int, timeout: float, image_dir: str) -> None:
+        """热更新连接参数：host/port 变化时断开并尝试重连一次（失败不抛，后续调用报未连接）。"""
+        self._timeout = timeout
+        self._image_dir = Path(image_dir)
+        if (host, port) == (self._host, self._port):
+            return
+        self._host, self._port = host, port
+        await self._close()
+        await self.connect()
+
     # ─── 底层收发 ───
 
     @logged("vm", level="debug")

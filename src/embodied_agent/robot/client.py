@@ -102,6 +102,19 @@ class RobotClient:
         """AUBO 是否已连接。"""
         return self._writer is not None
 
+    async def apply_config(self, *, host: str, port: int) -> bool:
+        """热更新连接参数。返回是否已应用（server 模式涉及 accept 循环，需重启，返回 False）。
+
+        client 模式：断开当前连接即可，下条命令在锁内惰性重连新地址。
+        """
+        if self._mode == "server":
+            return False
+        if (host, port) == (self._host, self._port):
+            return True
+        self._host, self._port = host, port
+        await self._close_conn()
+        return True
+
     # ─── 底层收发 ───
 
     async def _send_command(self, cmd: str) -> str:

@@ -54,6 +54,7 @@
   "configPanel": {
     "title": "配置面板",
     "save": "保存到本地",
+    "restartRequired": "已保存并热更新，以下项需重启后生效: ",
     "groups": {
       "网络": "网络",
       "坐标解算": "坐标解算",

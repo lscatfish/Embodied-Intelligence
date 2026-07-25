@@ -25,6 +25,10 @@ class RobotService:
     def is_connected(self) -> bool:
         return self._client.is_connected
 
+    async def apply_config(self, *, host: str, port: int) -> bool:
+        """热更新连接参数（透传 client）。server 模式返回 False（需重启）。"""
+        return await self._client.apply_config(host=host, port=port)
+
     # ─── 精确坐标运动 ───
 
     @logged("robot")
