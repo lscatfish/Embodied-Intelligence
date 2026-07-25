@@ -29,6 +29,43 @@ class GuiServer:
         """注入 AgentOrchestrator（避免循环依赖）。"""
         self._orchestrator = orchestrator
 
+    # ─── Facade（routes 通过这些方法访问 orchestrator，不穿透私有字段） ───
+
+    @property
+    def agent_running(self) -> bool:
+        return self._orchestrator is not None
+
+    def get_state(self) -> str:
+        if self._orchestrator:
+            return self._orchestrator.state.value
+        return "idle"
+
+    async def apply_config(self, changed_keys: set[str]) -> list[str]:
+        if not self._orchestrator:
+            return []
+        return await self._orchestrator.ctx.apply_config(changed_keys)
+
+    async def robot_get_pose(self):
+        return await self._orchestrator.ctx.robot.get_pose()
+
+    async def robot_move_to(self, pose) -> None:
+        await self._orchestrator.ctx.robot.move_to(pose)
+
+    async def handle_text_command(self, text: str) -> None:
+        await self._orchestrator.handle_text_command(text)
+
+    async def handle_stop(self) -> None:
+        await self._orchestrator.handle_stop()
+
+    def get_context(self):
+        """校准等多服务协作场景的上下文访问。"""
+        if not self._orchestrator:
+            return None
+        return self._orchestrator.ctx
+
+    def get_transform_offset(self) -> dict:
+        return self._orchestrator.ctx.transform.offset
+
     # ─── 推送（Agent 调用，均为同步，内部调度 emit） ───
 
     def _emit(self, event: str, data: dict) -> None:
