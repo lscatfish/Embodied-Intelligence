@@ -432,6 +432,56 @@ class TestOrchestrator:
         assert orch.state == AgentState.IDLE
         assert orch._current_task is None
 
+    @pytest.mark.asyncio
+    async def test_wakeup_after_all_done_starts_new_round(self, tmp_path):
+        """ALL_DONE 后唤醒 = 开新一轮：完成标记与放置状态复位，转 WAITING。"""
+        ctx, vm, robot = make_ctx(tmp_path, intent="task1")
+        orch = AgentOrchestrator(ctx)
+        orch.state = AgentState.ALL_DONE
+        orch.task1_done = True
+        orch.task2_done = True
+        ctx.world.mark_placed(
+            BlockObject(x=40, y=-15, color="red", capture_pose=RobotPose(x=0.3, y=-0.2, z=0.15)),
+            TrayObject(x=10, y=30, color="yellow", capture_pose=RobotPose(x=0.3, y=-0.2, z=0.15)),
+            (0.0, 0.0),
+        )
+
+        await orch._on_wakeup()
+
+        assert orch.state == AgentState.WAITING
+        assert orch.task1_done is False
+        assert orch.task2_done is False
+        assert ctx.world.placed == {}
+
+    @pytest.mark.asyncio
+    async def test_reset_intent_full_flow(self, tmp_path):
+        """WAITING 下语音"复位"：机器人复位 + 状态复位 + 播报 + 回 IDLE。"""
+        ctx, vm, robot = make_ctx(tmp_path, intent="reset")
+        orch = AgentOrchestrator(ctx)
+        orch.task1_done = True
+        await orch._on_wakeup()
+        await orch._on_asr("复位")
+
+        assert "STOP" in robot.commands
+        assert "HOME" in robot.commands
+        assert orch.task1_done is False
+        assert orch.state == AgentState.IDLE
+        assert any("已复位" in s for s in ctx.speech.spoken)
+
+    @pytest.mark.asyncio
+    async def test_reset_during_execution(self, tmp_path):
+        """执行中喊"重置"（fuzzy）：取消任务 + 复位回 IDLE。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=2.0)
+        orch = AgentOrchestrator(ctx)
+        await orch._on_wakeup()
+        await orch._on_asr("开始装配")
+        await asyncio.sleep(0.1)
+
+        await orch._on_asr("重置")
+        assert orch.state == AgentState.IDLE
+        assert "STOP" in robot.commands
+
 
 class TestFuzzyStopPriority:
     """停止关键词优先（review #8）："停止装配"不能被"装配"截胡。"""
@@ -449,3 +499,11 @@ class TestFuzzyStopPriority:
 
         assert fuzzy_match("开始装配") == "task2"
         assert fuzzy_match("场景识别") == "task1"
+
+    def test_reset_keywords(self):
+        from embodied_agent.agent.intent import fuzzy_match
+
+        assert fuzzy_match("复位") == "reset"
+        assert fuzzy_match("重置一下") == "reset"
+        assert fuzzy_match("重新开始") == "reset"  # 含"开始"但必须先命中 reset
+        assert fuzzy_match("再来一轮") == "reset"

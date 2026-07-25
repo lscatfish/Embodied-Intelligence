@@ -115,6 +115,7 @@ class TestAIParsing:
         assert AIClient._parse_intent("思考后 1") == "task1"
         assert AIClient._parse_intent("0") == "stop"
         assert AIClient._parse_intent("3") == "unknown"  # 其他（闲聊/没听清）归 unknown
+        assert AIClient._parse_intent("4") == "reset"  # 复位（重新开始新一轮）
         assert AIClient._parse_intent("无法判断") == "unknown"
 
     def test_parse_assembly_valid(self):
