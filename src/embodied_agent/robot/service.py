@@ -29,6 +29,10 @@ class RobotService:
         """热更新连接参数（透传 client）。server 模式返回 False（需重启）。"""
         return await self._client.apply_config(host=host, port=port)
 
+    async def probe(self) -> bool:
+        """探活：GETPOSE 真实收发往返验证机械臂在线（透传 client）。"""
+        return await self._client.probe()
+
     # ─── 精确坐标运动 ───
 
     @logged("robot")

@@ -115,6 +115,18 @@ class RobotClient:
         await self._close_conn()
         return True
 
+    async def probe(self) -> bool:
+        """探活：GETPOSE 真实收发往返（只读查询，无运动副作用）。
+
+        只查 socket 存在性会被 TCP 半开连接欺骗（对端死了 writer 还在）。
+        client 模式未连接时由锁内惰性重连先尝试建立连接。
+        """
+        try:
+            await self.get_pose()
+            return True
+        except (ConnectionError, RobotCommandError):
+            return False
+
     # ─── 底层收发 ───
 
     async def _send_command(self, cmd: str) -> str:
@@ -239,8 +251,10 @@ class RobotClient:
 
     @logged("robot", level="debug")
     async def get_pose(self) -> RobotPose:
-        """获取当前末端位姿。"""
+        """获取当前末端位姿。ERROR 响应抛 RobotCommandError（与命令方法一致，不静默）。"""
         resp = await self._send_command("GETPOSE")
+        if resp.startswith("ERROR"):
+            raise RobotCommandError(f"AUBO 查询失败: GETPOSE → {resp!r}")
         return RobotPose.from_command_string(resp)
 
     # ─── 控制 ───

@@ -72,6 +72,10 @@ class VisionService:
         """热更新视觉连接参数（透传 VmClient；host/port 变化自动重连一次）。"""
         await self._vm.apply_config(host=host, port=port, timeout=timeout, image_dir=image_dir)
 
+    async def probe(self) -> bool:
+        """探活：真实收发往返验证 VM 服务在线（透传 VmClient）。"""
+        return await self._vm.probe()
+
     # ─── 拍照 ───
 
     @logged("vision")
