@@ -138,12 +138,12 @@ class MockRobotClient:
             await asyncio.sleep(self._move_delay)
         return True
 
-    async def move_joint(self, x, y, z, *a):
+    async def movej(self, pose):
         if self._vm is not None:
-            self._vm.region = "tray" if y > 0 else "block"  # 区域由机械臂所在拍照位决定
+            self._vm.region = "tray" if pose.y > 0 else "block"  # 区域由机械臂所在拍照位决定
         return await self._rec("MOVEJ")
 
-    async def move_line(self, *a):
+    async def movel(self, pose):
         return await self._rec("MOVEL")
 
     async def move_rel(self, *a):
@@ -325,6 +325,77 @@ class TestAssemblyTask:
         assert await runner.start() is True
         assert "GRIP" not in robot.commands
         assert any("缺失" in s for s in ctx.speech.spoken)
+
+    @pytest.mark.asyncio
+    async def test_full_six_block_assembly(self, tmp_path):
+        """6 条装配指令全流程：红→黄, 绿→红, 蓝→绿, 紫→蓝, 橙→紫, 黄→橙。
+
+        验证：
+        - 6 次 GRIP + 6 次 RELEASE
+        - ctx.world.placed 累计 6 条记录
+        - 消歧正确：placed_positions 递增，后续 find_block/find_tray 不受干扰
+        - 证据文件落盘
+        """
+
+        class SixBlockVm(MockVm):
+            """托盘间距加大到 50mm（默认 20mm 恰好等于消歧阈值边界，浮点误差会误排除）。"""
+
+            async def detect_objects(self, color):
+                if self.region == "block":
+                    return DetectResult(command=to_en(color), objects=[VisionObject(x=40.2, y=-15.3)])
+                if self.tray_covered:
+                    self.tray_covered = False
+                    return DetectResult(command=to_en(color), objects=[], not_found=True)
+                idx = list(ZH_TO_EN).index(to_zh(color)) if to_zh(color) in ZH_TO_EN else 0
+                return DetectResult(
+                    command=to_en(color),
+                    objects=[VisionObject(x=10.5 + idx * 50.0, y=30.2)],
+                )
+
+        tasks = [
+            AssemblyTask(seq=1, block_color="红", target_color="黄"),
+            AssemblyTask(seq=2, block_color="绿", target_color="红"),
+            AssemblyTask(seq=3, block_color="蓝", target_color="绿"),
+            AssemblyTask(seq=4, block_color="紫", target_color="蓝"),
+            AssemblyTask(seq=5, block_color="橙", target_color="紫"),
+            AssemblyTask(seq=6, block_color="黄", target_color="橙"),
+        ]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        # 替换为宽间距 VM，避免消歧阈值边界问题
+        six_vm = SixBlockVm()
+        six_vm._image_path = vm._image_path
+        ctx.vision = VisionService(six_vm, ctx.transform, ctx.world)
+        robot._vm = six_vm  # release() 时同步 tray_covered 状态
+
+        runner = AssemblyTaskRunner(ctx)
+        assert await runner.start() is True
+
+        # 6 轮抓放
+        assert robot.commands.count("GRIP") == 6
+        assert robot.commands.count("RELEASE") == 6
+
+        # 已放置状态：6 条记录，方块色→托盘色
+        assert len(ctx.world.placed) == 6
+        assert ctx.world.placed["红"] == "黄"
+        assert ctx.world.placed["绿"] == "红"
+        assert ctx.world.placed["蓝"] == "绿"
+        assert ctx.world.placed["紫"] == "蓝"
+        assert ctx.world.placed["橙"] == "紫"
+        assert ctx.world.placed["黄"] == "橙"
+
+        # 消歧：placed_positions 累计 6 个基坐标（每次放置后递增）
+        assert len(ctx.world.placed_positions) == 6
+
+        # 复述播报包含全部 6 步
+        recap_msgs = [s for s in ctx.speech.spoken if "装配指令" in s]
+        assert len(recap_msgs) == 1
+        assert "第6步" in recap_msgs[0]
+
+        # 证据落盘：指令 JSON + 报告
+        evidence_files = list((tmp_path / "evidence").glob("*"))
+        assert any(f.name.startswith("assembly_") for f in evidence_files)
+        assert any(f.name.startswith("report_task2_") for f in evidence_files)
+        assert any(f.name.startswith("taskcard2_") for f in evidence_files)
 
 
 # ─── 同色消歧（基坐标） ───

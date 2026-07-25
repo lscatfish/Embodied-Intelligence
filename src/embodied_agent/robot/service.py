@@ -37,13 +37,13 @@ class RobotService:
 
     @logged("robot")
     async def move_to(self, pose: RobotPose) -> bool:
-        """关节运动到绝对位姿。"""
-        return await self._client.move_joint(pose.x, pose.y, pose.z, pose.qw, pose.qx, pose.qy, pose.qz)
+        """关节插值运动到绝对位姿。"""
+        return await self._client.movej(pose)
 
     @logged("robot")
     async def move_line_to(self, pose: RobotPose) -> bool:
-        """直线运动到绝对位姿。"""
-        return await self._client.move_line(pose.x, pose.y, pose.z, pose.qw, pose.qx, pose.qy, pose.qz)
+        """直线插值运动到绝对位姿。"""
+        return await self._client.movel(pose)
 
     @logged("robot")
     async def move_rel(self, dx: float, dy: float, dz: float) -> bool:
@@ -82,7 +82,8 @@ class RobotService:
         """在目标位姿吸取：上方安全高度 → 下降 → 吸取 → 抬升。"""
         safe_z = self._config.safe_height
         desc = self._config.descend_distance
-        await self._client.move_joint(pose.x, pose.y, safe_z, pose.qw, pose.qx, pose.qy, pose.qz)
+        hover = RobotPose(x=pose.x, y=pose.y, z=safe_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
+        await self._client.movej(hover)
         await self._client.descend(desc)
         await self._client.grip()
         await self._client.ascend(desc)
@@ -93,7 +94,8 @@ class RobotService:
         """在目标位姿放置：上方安全高度 → 下降 → 释放 → 抬升。"""
         safe_z = self._config.safe_height
         desc = self._config.descend_distance
-        await self._client.move_joint(pose.x, pose.y, safe_z, pose.qw, pose.qx, pose.qy, pose.qz)
+        hover = RobotPose(x=pose.x, y=pose.y, z=safe_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
+        await self._client.movej(hover)
         await self._client.descend(desc)
         await self._client.release()
         await self._client.ascend(desc)

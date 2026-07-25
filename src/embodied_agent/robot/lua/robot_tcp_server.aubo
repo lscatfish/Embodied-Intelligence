@@ -279,6 +279,10 @@ while (true) do
             local spd = tonumber(fields[2])
             if (is_finite_number(spd)) then
                 set_end_maxvelc(spd)
+                -- MOVEJ speed is governed by joint maxvelc, not end maxvelc.
+                -- Scale proportionally (startup ratio: joint 0.20 / end 0.10 = 2x).
+                local jv = spd * 2
+                set_joint_maxvelc({jv, jv, jv, jv, jv, jv})
                 send_message("OK")
             else
                 send_message("ERROR,BAD_ARGS")

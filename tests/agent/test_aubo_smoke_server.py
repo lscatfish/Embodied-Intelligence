@@ -15,6 +15,7 @@ import pytest
 import pytest_asyncio
 
 from embodied_agent.robot.client import RobotClient, RobotCommandError
+from embodied_agent.robot.pose import RobotPose
 
 _spec = importlib.util.spec_from_file_location(
     "aubo_smoke_main", Path(__file__).resolve().parents[2] / "tools" / "aubo_smoke_server" / "main.py"
@@ -61,10 +62,10 @@ class TestStatefulPose:
         assert (pose.x, pose.y, pose.z, pose.qw) == pytest.approx((0.3, -0.2, 0.15, 1.0))
 
     @pytest.mark.asyncio
-    async def test_move_joint_updates_pose(self, robot_pair):
+    async def test_movej_updates_pose(self, robot_pair):
         """MOVEJ 后 GETPOSE 返回新位姿（状态化，任务流程语义完整）。"""
         client, _ = robot_pair
-        assert await client.move_joint(0.5, 0.1, 0.2, 1.0, 0.0, 0.0, 0.0) is True
+        assert await client.movej(RobotPose(x=0.5, y=0.1, z=0.2)) is True
         pose = await client.get_pose()
         assert (pose.x, pose.y, pose.z) == pytest.approx((0.5, 0.1, 0.2))
 
@@ -81,7 +82,7 @@ class TestStatefulPose:
     @pytest.mark.asyncio
     async def test_home_restores_start_pose(self, robot_pair):
         client, _ = robot_pair
-        await client.move_joint(0.9, 0.9, 0.9, 1.0, 0.0, 0.0, 0.0)
+        await client.movej(RobotPose(x=0.9, y=0.9, z=0.9))
         await client.go_home()
         pose = await client.get_pose()
         assert (pose.x, pose.y, pose.z) == pytest.approx((0.3, -0.2, 0.15))
@@ -104,7 +105,7 @@ class TestErrorInjection:
         client = RobotClient("127.0.0.1", handle.port, timeout=2.0, mode="client")
         await client.establish()
         with pytest.raises(RobotCommandError, match="INJECTED"):
-            await client.move_joint(0, 0, 0, 1, 0, 0, 0)
+            await client.movej(RobotPose())
         # 其他命令不受影响
         assert (await client.get_pose()).x == pytest.approx(0.3)
         await client.disconnect()
@@ -114,18 +115,20 @@ class TestErrorInjection:
 class TestCommandValidation:
     def test_unknown_command(self):
         state = smoke.ArmState()
-        assert smoke.handle_command(state, "FOO", latency=0, error_cmd=None, log=lambda m: None) \
-            == "ERROR,UNKNOWN_CMD,FOO"
+        assert (
+            smoke.handle_command(state, "FOO", latency=0, error_cmd=None, log=lambda m: None) == "ERROR,UNKNOWN_CMD,FOO"
+        )
 
     def test_malformed_move(self):
         state = smoke.ArmState()
-        assert smoke.handle_command(state, "MOVEJ,1,2", latency=0, error_cmd=None, log=lambda m: None) \
+        assert (
+            smoke.handle_command(state, "MOVEJ,1,2", latency=0, error_cmd=None, log=lambda m: None)
             == "ERROR,BAD_FORMAT,MOVEJ,1,2"
+        )
 
     def test_empty_command(self):
         state = smoke.ArmState()
-        assert smoke.handle_command(state, "", latency=0, error_cmd=None, log=lambda m: None) \
-            == "ERROR,EMPTY"
+        assert smoke.handle_command(state, "", latency=0, error_cmd=None, log=lambda m: None) == "ERROR,EMPTY"
 
     def test_pose_parser(self):
         assert smoke._parse_pose("0.1,0.2,0.3") == (0.1, 0.2, 0.3, 1.0, 0.0, 0.0, 0.0)

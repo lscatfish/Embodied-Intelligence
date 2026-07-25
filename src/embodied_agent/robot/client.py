@@ -34,8 +34,9 @@ class RobotClient:
     每个方法 = 一个原子命令，发送后等待响应。
     """
 
-    def __init__(self, host: str = "0.0.0.0", port: int = 8888, timeout: float = 30.0,
-                 mode: str = "client", logger=None):
+    def __init__(
+        self, host: str = "0.0.0.0", port: int = 8888, timeout: float = 30.0, mode: str = "client", logger=None
+    ):
         if mode not in ("server", "client"):
             raise ValueError(f"mode 必须是 'server' 或 'client'，收到 {mode!r}")
         self._host = host
@@ -190,17 +191,17 @@ class RobotClient:
             return True
         raise RobotCommandError(f"AUBO 执行失败: {cmd!r} → {resp!r}")
 
-    # ─── 绝对运动 ───
+    # ─── 绝对运动（笛卡尔位姿输入，机器人侧 IK 逆解） ───
 
     @logged("robot", level="debug")
-    async def move_joint(self, x: float, y: float, z: float, qw: float, qx: float, qy: float, qz: float) -> bool:
-        """关节运动到绝对位姿。"""
-        return await self._send_and_expect_ok(f"MOVEJ,{x},{y},{z},{qw},{qx},{qy},{qz}")
+    async def movej(self, pose: RobotPose) -> bool:
+        """关节插值运动到笛卡尔位姿（Lua 侧 get_target_pose 逆解后 move_joint）。"""
+        return await self._send_and_expect_ok(f"MOVEJ,{pose.to_command_args()}")
 
     @logged("robot", level="debug")
-    async def move_line(self, x: float, y: float, z: float, qw: float, qx: float, qy: float, qz: float) -> bool:
-        """直线运动到绝对位姿。"""
-        return await self._send_and_expect_ok(f"MOVEL,{x},{y},{z},{qw},{qx},{qy},{qz}")
+    async def movel(self, pose: RobotPose) -> bool:
+        """直线插值运动到笛卡尔位姿（Lua 侧 get_target_pose 逆解后 move_line）。"""
+        return await self._send_and_expect_ok(f"MOVEL,{pose.to_command_args()}")
 
     # ─── 相对运动 ───
 
