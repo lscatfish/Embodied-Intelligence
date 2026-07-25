@@ -154,3 +154,17 @@ tests/
 
 - 可在子目录放置 `AGENTS.md` 提供模块级指导（自动加载）。
 - 可创建 `AGENTS.local.md` 存放个人本地配置（不提交版本控制）。
+
+## Agent skills
+
+### Issue tracker
+
+Issues 追踪在 GitHub Issues（lscatfish/Embodied-Intelligence），使用 `gh` CLI 操作。详见 `docs/agents/issue-tracker.md`。
+
+### Triage labels
+
+使用默认五标签（needs-triage / needs-info / ready-for-agent / ready-for-human / wontfix）。详见 `docs/agents/triage-labels.md`。
+
+### Domain docs
+
+单上下文布局：领域文档在 `docs/design/`，源码在 `src/embodied_agent/`。详见 `docs/agents/domain.md`。
