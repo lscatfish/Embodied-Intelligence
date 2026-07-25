@@ -1,205 +1,434 @@
 # 配置层详细设计
 
-> ⚠️ **实现演进说明（2026-07-24）**：本文档描述的是同步架构时期的设计。当前实现为
-> **asyncio 原生 + 服务对象/任务对象** 架构——职责划分仍有效，具体类签名以代码
-> （`src/embodied_agent/`）与 `docs/superpowers/specs/2026-07-24-async-refactor-fix-plan.md` 为准。
+> ⚠️ **实现演进说明（2026-07-26）**：本文档已按当前代码重写。具体类签名、默认值与热更新行为以
+> `src/embodied_agent/config.py`、`src/embodied_agent/speech/config.py` 及
+> `src/embodied_agent/agent/context.py` 为准。
 
 
 ## 概述
 
-所有 IP/端口/偏移量/阈值/路径集中在一个 `AppConfig` 类中，从 `.env` 加载。
-**所有字段都可以在 Web 前端实时调整并持久化。**
+配置层分为两条独立线：
+
+1. **`AppConfig`**（`src/embodied_agent/config.py`）：机器人、视觉、AI、Web、日志、点位等
+   主业务配置，环境变量前缀为空，从 `.env` 加载。
+2. **`SpeechConfig`**（`src/embodied_agent/speech/config.py`）：语音子系统独立配置，
+   环境变量前缀为 `AUBO_SPEECH_`，同样从 `.env` 加载。
+
+**所有 `AppConfig` 字段都可以通过 Web 前端实时调整、持久化，并在保存时同步到运行时内存。**
+语音子系统配置因涉及引擎初始化参数，目前随进程启动读取，Web 保存 `.env` 后需重启语音服务生效。
+
 
 ## 设计原则
 
-- 各模块构造时注入 config，不硬编码任何地址/参数
-- 修改 IP 只改配置，代码零改动
-- GUI 修改 → 内存立即生效 + 写回 `.env`（下次启动保留）
-- 字段分组，前端按组展示
+- 各模块构造时注入 config，不硬编码任何地址/参数。
+- 修改 IP/端口/阈值只改配置，代码零改动。
+- Web 保存 → 内存立即生效 + 写回 `.env`（下次启动保留）。
+- 连接参数变化时由对应客户端自动重连；无法热更新的结构性参数返回 `restart_required`。
+- `.env` 不进入 git，由 `.gitignore` 排除；部署时通过模板或手动下发。
 
-## AppConfig 类
+
+## 配置层级
+
+```text
+.env
+├── AppConfig 字段（空前缀）        → 机器人/视觉/AI/Web/日志/点位
+└── SpeechConfig 字段（AUBO_SPEECH_ 前缀） → 语音引擎/模型/音频/网络
+```
+
+两个配置类都继承 `pydantic_settings.BaseSettings`，`extra="ignore"`，因此 .env 里
+出现的未知键不会导致启动失败。
+
+
+## AppConfig
+
+### 字段（当前代码）
 
 ```python
-from pydantic_settings import BaseSettings
-
-
 class AppConfig(BaseSettings):
-    """统一配置。所有字段可在 GUI 中调整。"""
-
-    model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
+    model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
 
     # ─── 网络配置 ───
     robot_host: str = "192.168.1.152"
     robot_port: int = 8888
+    robot_mode: str = "client"            # "client": PC 主动连 AUBO；"server": PC 监听 AUBO 连入
     vision_host: str = "192.168.1.151"
     vision_port: int = 8000
     speech_url: str = "http://192.168.1.153:8765"
-    ai_base_url: str = "http://127.0.0.1:1234/v1"
+    ai_base_url: str = "http://198.18.0.1:1234/v1"
     web_host: str = "0.0.0.0"
     web_port: int = 8080
 
     # ─── AI 大模型 ───
     ai_model: str = "unsloth/qwen3.5-2b"
     ai_api_key: str = "not-needed"
-    ai_max_tokens: int = 5000
+    ai_max_tokens: int = 8000
     ai_temperature: float = 0.0
     ai_timeout_s: float = 120.0
 
     # ─── 坐标解算 ───
-    camera_to_suction_dx: float = 0.0      # 相机→吸盘 X 偏移（米）
-    camera_to_suction_dy: float = 0.0      # 相机→吸盘 Y 偏移（米）
-    compensation_dx: float = 0.0           # 补偿 X（米）
-    compensation_dy: float = 0.0           # 补偿 Y（米）
-    work_z: float = 0.10                   # 固定工作高度（米）
-    capture_positions: int = 3             # 采样点数（1 或 3）
+    camera_to_suction_dx: float = 0.0
+    camera_to_suction_dy: float = 0.0
+    compensation_dx: float = 0.0          # 固定偏移补偿（米/度）
+    compensation_dy: float = 0.0
+    compensation_dz: float = 0.0
+    compensation_dr: float = 0.0
+    work_z: float = 0.10
+    capture_positions: int = 3
 
     # ─── 运动参数 ───
-    safe_height: float = 0.15              # 安全高度（米）
-    descend_distance: float = 0.05         # 下降距离（米）
-    robot_speed_default: float = 0.10      # 默认速度（m/s）
-    robot_speed_precise: float = 0.05      # 精确速度（m/s）
+    safe_height: float = 0.15
+    descend_distance: float = 0.05
+    robot_speed_default: float = 0.10
+    robot_speed_precise: float = 0.05
 
     # ─── 视觉参数 ───
-    vision_timeout: float = 5.0            # VM 命令超时（秒）
-    image_dir: str = "./data/images"       # 图片保存目录
+    vision_timeout: float = 5.0
+    image_dir: str = "./data/images"
+    vision_capture_cmd: str = "CAPTURE"   # VM 拍照分支命令名
+    vm_protocol: str = "v2"               # VM 协议策略
 
     # ─── 语音参数 ───
-    speech_assets_dir: str = "./assets/speech"  # 预合成语音目录
+    speech_assets_dir: str = "./assets/speech"
 
     # ─── 任务参数 ───
-    task_timeout_s: float = 300            # 任务总超时（秒）
+    task_timeout_s: float = 300
 
     # ─── 日志 ───
     log_level: str = "INFO"
     log_dir: str = "./data/logs"
+    log_ingest_host: str = "0.0.0.0"      # EAI_BOX 日志推送接收监听地址
+    log_ingest_port: int = 8081           # EAI_BOX bridge 推送日志的专用端口
 
-    # ─── 方法 ───
-
-    def save(self) -> None:
-        """将当前配置写回 .env 文件（持久化）。"""
-        lines = []
-        for key, value in self.model_dump().items():
-            env_key = key.upper()
-            lines.append(f"{env_key}={value}")
-        with open(".env", "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
-
-    def update(self, data: dict) -> None:
-        """GUI 调用：批量更新字段，立即生效。"""
-        for key, value in data.items():
-            if hasattr(self, key):
-                field_type = type(getattr(self, key))
-                setattr(self, key, field_type(value))
-
-    def to_groups(self) -> dict[str, dict]:
-        """按分组返回配置（供 GUI 渲染）。"""
-        return {
-            "网络": {
-                "robot_host": self.robot_host,
-                "robot_port": self.robot_port,
-                "vision_host": self.vision_host,
-                "vision_port": self.vision_port,
-                "speech_url": self.speech_url,
-                "ai_base_url": self.ai_base_url,
-                "web_port": self.web_port,
-            },
-            "AI 大模型": {
-                "ai_model": self.ai_model,
-                "ai_base_url": self.ai_base_url,
-                "ai_max_tokens": self.ai_max_tokens,
-            },
-            "坐标解算": {
-                "camera_to_suction_dx": self.camera_to_suction_dx,
-                "camera_to_suction_dy": self.camera_to_suction_dy,
-                "compensation_dx": self.compensation_dx,
-                "compensation_dy": self.compensation_dy,
-                "work_z": self.work_z,
-                "capture_positions": self.capture_positions,
-            },
-            "运动参数": {
-                "safe_height": self.safe_height,
-                "descend_distance": self.descend_distance,
-                "robot_speed_default": self.robot_speed_default,
-                "robot_speed_precise": self.robot_speed_precise,
-            },
-            "视觉": {
-                "vision_timeout": self.vision_timeout,
-                "image_dir": self.image_dir,
-            },
-        }
+    # ─── 点位文件 ───
+    waypoint_file: str = "./data/waypoints.json"
 ```
 
-## GUI 交互流程
+### 核心方法
 
+#### `save(path=".env")`
+
+将当前配置写回 `.env`，但**不再全量重写文件**：
+
+1. 读取原文件逐行扫描。
+2. 对于已知的 `AppConfig` 字段，替换为当前值（key 转大写）。
+3. 原样保留注释行、空行以及未知 key（例如 `AUBO_SPEECH_*` 语音配置、部署模板里的其他变量）。
+4. 文件里还没有的字段追加到末尾。
+
+```python
+def save(self, path: str | Path = ".env") -> None:
+    path = Path(path)
+    known = {key.upper(): str(value) for key, value in self.model_dump().items()}
+    lines: list[str] = []
+    written: set[str] = set()
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            key = None
+            if "=" in line and not stripped.startswith("#"):
+                candidate = line.split("=", 1)[0].strip().upper()
+                if candidate in known:
+                    key = candidate
+            if key is not None:
+                lines.append(f"{key}={known[key]}")
+                written.add(key)
+            else:
+                lines.append(line)
+    lines.extend(f"{key}={value}" for key, value in known.items() if key not in written)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 ```
-前端配置面板（分组展示所有字段）
+
+#### `update(data)`
+
+GUI 批量更新：仅修改对象上已存在的属性，按原类型强转后立即生效。
+
+```python
+def update(self, data: dict) -> None:
+    for key, value in data.items():
+        if hasattr(self, key):
+            field_type = type(getattr(self, key))
+            setattr(self, key, field_type(value))
+```
+
+#### `to_groups()`
+
+按分组返回字典，供前端配置面板渲染。当前分组：网络、AI 大模型、坐标解算、运动参数、视觉、语音、任务、日志。
+注意：`web_host` 当前不在返回分组中（前端只展示 `web_port`），但 `cli.py` 启动 Web 服务时会使用它。
+
+
+## SpeechConfig
+
+语音子系统使用**独立前缀** `AUBO_SPEECH_`，避免与 `AppConfig` 字段冲突，也便于 `save()`
+保留 `.env` 中的语音段不被覆盖。
+
+### 关键字段
+
+```python
+class SpeechConfig(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="AUBO_SPEECH_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # 音频
+    sample_rate: int = 16000
+    channels: int = 1
+    sample_width: int = 2
+    bridge_chunk_ms: int = 100
+
+    # 网络
+    pc_host: str = "0.0.0.0"
+    pc_port: int = 9000
+    pc_http_port: int = 8765
+    log_ingest_port: int = 8081
+    bridge_target_host: str = "192.168.1.153"
+
+    # 模型与引擎
+    keyword_model_path: Path
+    wakeup_engine: Literal["azure", "porcupine"] = "azure"
+    vad_model_path: Path
+    vad_threshold: float = 0.5
+    vad_min_speech_ms: int = 128
+    vad_min_silence_ms: int = 800
+
+    asr_model_dir: Path
+    asr_feature_dim: int = 128
+    asr_decoding_method: Literal["greedy_search", "modified_beam_search"] = "greedy_search"
+    asr_num_threads: int = 2
+    asr_provider: Literal["cpu", "cuda", "tensorrt"] = "cuda"
+    asr_idle_unload_s: float = 0.0        # ASR 解码后卸载显存的开关
+
+    tts_model_path: Path
+    tts_config_path: Path | None = None
+    tts_length_scale: float = 1.05
+    tts_noise_scale: float = 0.6
+    tts_noise_w: float = 0.75
+
+    # 超时
+    wakeup_timeout_s: float = 30.0
+    asr_start_timeout_s: float = 5.0
+    asr_max_record_seconds: float = 10.0
+
+    # 唤醒反馈
+    wakeup_reply_path: Path | None = None
+```
+
+### `asr_idle_unload_s` 语义
+
+该字段已由"空闲卸载等待时间"演变为**显存常驻开关**：
+
+- `> 0`：ASR 解码完成后先卸载引擎释放显存，再返回识别结果（牺牲一点延迟换取显存释放）。
+- `0`（默认）：显存常驻，解码与结果返回之间不做卸载。
+
+
+## Web 保存流程：保存即同步运行时内存
+
+```text
+前端配置面板（分组展示字段）
     │
-    │ 用户修改参数，点击 [保存到本地]
+    │ 用户修改参数，点击 [保存]
     │
     ▼ POST /api/config
     │ body: {"compensation_dx": 0.002, "robot_host": "192.168.1.200", ...}
     │
-FastAPI 后端
+FastAPI 后端（src/embodied_agent/gui/routes.py）
     │
-    ├── config.update(data)   → 内存立即生效
-    ├── config.save()         → 写入 .env 文件
+    ├── config.update(data)              → 内存立即生效
+    ├── config.save()                    → 写回 .env，保留注释与未知 key
+    ├── ctx.apply_config(set(data))      → 热更新各服务对象
     │
-    ▼ 返回 {"ok": true}
+    ▼ 返回 {"ok": true, "restart_required": ["web_port", ...]}
 ```
 
-## 各模块如何使用
+这是用户核心诉求："Web 保存即同步运行时内存"。`config.update()` 先改内存，
+`config.save()` 再持久化，`ctx.apply_config()` 最后把变更同步到 AI/语音/视觉/机器人
+等运行时服务。
+
+
+## 各模块热更新语义
+
+### AI 大模型（`src/embodied_agent/ai/client.py`）
+
+`AIClient.apply_config(...)` 直接替换标量（`model`、`max_tokens`、`temperature`），
+仅当连接参数（`base_url`、`api_key`、`timeout_s`）变化时才重建底层 `AsyncOpenAI` 客户端。
+**无需重启进程。**
 
 ```python
-# 启动时
-config = AppConfig()  # 自动从 .env 加载
-
-# 注入各模块
-vm_client = VmClient(host=config.vision_host, port=config.vision_port,
-                     timeout=config.vision_timeout)
-robot_client = RobotClient(host=config.robot_host, port=config.robot_port)
-ai_client = AIClient(base_url=config.ai_base_url, model=config.ai_model,
-                     max_tokens=config.ai_max_tokens)
-transform = CoordinateTransform(config)
-
-# 运行时 GUI 修改了 compensation_dx
-# → config.compensation_dx 立即变为新值
-# → 下次 transform.compute_pick_target() 自动用新值
+def apply_config(self, *, base_url: str, model: str, max_tokens: int,
+                 temperature: float, timeout_s: float, api_key: str) -> None:
+    ...
+    if (base_url, api_key, timeout_s) != (self._base_url, self._api_key, self._timeout_s):
+        self._client = AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s)
 ```
+
+### 语音（`src/embodied_agent/speech/client.py`）
+
+`SpeechClient.apply_config(base_url)` 只关心语音服务 URL。URL 变化时关闭当前 WebSocket，
+依靠后台自动重连循环接上新地址。**无需重启 Agent 进程。**
+
+```python
+async def apply_config(self, base_url: str) -> None:
+    if base_url == self._base_url:
+        return
+    self._base_url = base_url
+    await self._close_ws()
+    self._set_connected(False)
+```
+
+### 视觉（`src/embodied_agent/vision/service.py` → `vm_client.py`）
+
+`VisionService.apply_config(host, port, timeout, image_dir)` 透传到 `VmClient.apply_config`。
+`host/port` 变化时断开并尝试重连一次；`timeout` 与 `image_dir` 直接替换。**无需重启。**
+
+```python
+async def apply_config(self, *, host: str, port: int, timeout: float, image_dir: str) -> None:
+    self._timeout = timeout
+    self._image_dir = Path(image_dir)
+    if (host, port) == (self._host, self._port):
+        return
+    self._host, self._port = host, port
+    await self._close()
+    await self.connect()
+```
+
+### 机器人（`src/embodied_agent/robot/client.py`）
+
+`RobotClient.apply_config(host, port)` 的行为取决于 `robot_mode`：
+
+- `client` 模式：断开当前连接，下一条命令在锁内惰性重连新地址。**无需重启。**
+- `server` 模式：PC 监听端口由 `asyncio.start_server` 启动的 accept 循环持有，
+  无法热更新，返回 `False`，由 `AgentContext` 转换为 `restart_required` 提示。
+
+```python
+async def apply_config(self, *, host: str, port: int) -> bool:
+    if self._mode == "server":
+        return False
+    if (host, port) == (self._host, self._port):
+        return True
+    self._host, self._port = host, port
+    await self._close_conn()
+    return True
+```
+
+### 固定偏移（`AgentContext.apply_config`）
+
+仅当用户显式修改了 `compensation_dx/dy/dz/dr` 时，才调用 `transform.set_offset(...)`。
+校核流程生成的 `offset.json` 运行时偏移优先；此处的热更新仅覆盖手动兜底值。
+
+```python
+if changed_keys & {"compensation_dx", "compensation_dy", "compensation_dz", "compensation_dr"}:
+    self.transform.set_offset(
+        cfg.compensation_dx, cfg.compensation_dy, cfg.compensation_dz, cfg.compensation_dr
+    )
+```
+
+
+## 哪些参数改后必须重启
+
+`AgentContext.apply_config` 最终返回的 `restart_required` 包括：
+
+| 参数 | 原因 |
+|------|------|
+| `robot_mode` | `server`/`client` 模式决定 PC 是监听还是连接，涉及 `asyncio.start_server` 生命周期。 |
+| `web_port` | Web 服务端口在进程启动时绑定，FastAPI/uvicorn 不支持运行时换端口。 |
+| `log_ingest_port` | EAI_BOX bridge 日志推送监听端口同样在启动时绑定。 |
+| `robot_host` / `robot_port`（server 模式时） | server 模式 accept 循环需重启才能监听新地址。 |
+
+**注意**：`web_host` 也决定 uvicorn 绑定地址，但当前 `restart_required` 列表中未包含它
+（代码只检查 `web_port`）；实际修改后同样建议重启。其余字段（AI 模型、温度、速度、偏移、
+视觉 IP、语音 URL 等）均可热更新。
+
+
+## `.env` 管理
+
+- `.env` 被 `.gitignore` 排除，**不进入 git**。
+- 首次部署时从模板复制或手动填写。
+- `AppConfig.save()` 保证语音段的 `AUBO_SPEECH_*` 变量、注释、空行不被破坏，
+  实现 AppConfig 与 SpeechConfig 在同一份 `.env` 中安全共存。
+
 
 ## 文件结构
 
 ```
 src/embodied_agent/
-├── config.py             # AppConfig 类
-└── ...
+├── config.py              # AppConfig
+├── speech/
+│   └── config.py          # SpeechConfig（AUBO_SPEECH_ 前缀）
+├── agent/
+│   └── context.py         # apply_config(changed_keys) 热更新编排
+├── gui/
+│   └── routes.py          # /api/config 保存入口
+├── ai/client.py           # AIClient.apply_config
+├── speech/client.py       # SpeechClient.apply_config
+├── robot/client.py        # RobotClient.apply_config
+└── vision/
+    ├── service.py         # VisionService.apply_config
+    └── vm_client.py       # VmClient.apply_config
 ```
 
-## .env 示例
+
+## `.env` 示例
 
 ```env
-# 网络
+# ─── 网络 ───
 ROBOT_HOST=192.168.1.152
 ROBOT_PORT=8888
+ROBOT_MODE=client
 VISION_HOST=192.168.1.151
 VISION_PORT=8000
 SPEECH_URL=http://192.168.1.153:8765
-AI_BASE_URL=http://127.0.0.1:1234/v1
+AI_BASE_URL=http://198.18.0.1:1234/v1
+WEB_HOST=0.0.0.0
 WEB_PORT=8080
 
-# AI
+# ─── AI ───
 AI_MODEL=unsloth/qwen3.5-2b
-AI_MAX_TOKENS=5000
+AI_API_KEY=not-needed
+AI_MAX_TOKENS=8000
+AI_TEMPERATURE=0.0
+AI_TIMEOUT_S=120.0
 
-# 坐标解算
+# ─── 坐标解算 ───
 CAMERA_TO_SUCTION_DX=0.0
 CAMERA_TO_SUCTION_DY=0.0
 COMPENSATION_DX=0.0
 COMPENSATION_DY=0.0
+COMPENSATION_DZ=0.0
+COMPENSATION_DR=0.0
 WORK_Z=0.10
 CAPTURE_POSITIONS=3
 
-# 运动
+# ─── 运动 ───
 SAFE_HEIGHT=0.15
 DESCEND_DISTANCE=0.05
 ROBOT_SPEED_DEFAULT=0.10
+ROBOT_SPEED_PRECISE=0.05
+
+# ─── 视觉 ───
+VISION_TIMEOUT=5.0
+IMAGE_DIR=./data/images
+VISION_CAPTURE_CMD=CAPTURE
+VM_PROTOCOL=v2
+
+# ─── 语音（AppConfig 侧） ───
+SPEECH_ASSETS_DIR=./assets/speech
+
+# ─── 任务 ───
+TASK_TIMEOUT_S=300
+
+# ─── 日志 ───
+LOG_LEVEL=INFO
+LOG_DIR=./data/logs
+LOG_INGEST_HOST=0.0.0.0
+LOG_INGEST_PORT=8081
+
+# ─── 点位 ───
+WAYPOINT_FILE=./data/waypoints.json
+
+# ─── 语音子系统（AUBO_SPEECH_ 前缀） ───
+AUBO_SPEECH_WAKEUP_ENGINE=azure
+AUBO_SPEECH_ASR_IDLE_UNLOAD_S=0.0
+AUBO_SPEECH_BRIDGE_TARGET_HOST=192.168.1.153
+AUBO_SPEECH_PC_HTTP_PORT=8765
 ```

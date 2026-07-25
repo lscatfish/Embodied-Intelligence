@@ -1,392 +1,332 @@
 # 视觉模块详细设计
 
-> ⚠️ **实现演进说明（2026-07-24）**：本文档描述的是同步架构时期的设计。当前实现为
-> **asyncio 原生 + 服务对象/任务对象** 架构——职责划分仍有效，具体类签名以代码
-> （`src/embodied_agent/`）与 `docs/superpowers/specs/2026-07-24-async-refactor-fix-plan.md` 为准。
-
-> ⚠️ **实现演进说明（2026-07-25）**：协议已对齐 V2.0（权威说明见
-> `docs/VisionMaster_TCP视觉接口协议.md`）——裸颜色命令（废弃 `B_`/`T_` 前缀）、
-> 单报文多点 `BRANCH;COUNT;COLOR;(X;Y;ANGLE)`、`ERROR`/`FAILED` 弱匹配。
-> 请求构造与响应解析抽为策略层 `vision/protocol.py`（`VM_PROTOCOL` 配置切换），
-> VM 不感知区域（方块/托盘由机械臂所在拍照位决定，VisionService 按上下文包装类型）。
-> 拍照 `CAPTURE` 弱解析回执，取图只认本次拍照后新生成的 `00_*.jpeg`。
-
+> ⚠️ **实现演进说明（2026-07-26）**：本文档已按当前代码重写。现役实现为
+> **asyncio 原生 + `VisionService`/`VmClient` + `VmProtocolV2` 协议策略** 架构。
+> 协议细节以 [`docs/VisionMaster_TCP视觉接口协议.md`](../VisionMaster_TCP视觉接口协议.md)
+> 为唯一权威来源。
 
 ## 概述
 
-视觉模块负责与 VisionMaster (VM) 通信，获取检测结果。
+视觉模块负责与 VisionMaster（VM）通信，获取检测结果。
 
 **核心原则：VM 是纯检测工具，Agent 是决策者。**
 
-- VM 返回它看到的**所有**该颜色物体（可能多个），每个带坐标
-- Agent 根据任务状态（谁已放、放在哪）判断哪个是托盘、哪个是方块
-- VM 拍照后图片保存在 PC 本地文件夹（`YYYYMMDDHHmmss.jpeg`）
+- VM 只返回当前视野中**指定颜色**的所有色块（可能 0、1、2 个），每个带 `(X, Y, ANGLE)`。
+- VM **不感知区域**：发 `RED` 和发 `YELLOW` 对 VM 来说没有区别，它不区分当前是物块区还是托盘区。
+- **区域由机械臂所在的拍照位姿决定**：总控知道当前机器人停在哪个观察位，于是把裸颜色查询结果解释为"源区方块"或"目标托盘"。
+- 拍照命令 `CAPTURE` 触发任务卡拍照，图片保存在 VM 本地图片目录，总控按"最新 `00_*.jpeg`"取图。
 
 ## 坐标系说明
 
-```
+```text
 相机坐标系（VM 输出）          机器人基坐标系（运动目标）
     X (mm) ──→                    X (m) ──→
     Y (mm) ──→      转化矩阵       Y (m) ──→
     Z = 固定高度   ──────────→    Z (m) ──→
 ```
 
-- VM 输出：`(x_mm, y_mm)` 相对于相机自身原点（光轴中心）
-- 转化：相机坐标 → 机器人基坐标（需要标定参数 + 当前机械臂位姿）
-- Z 轴：固定高度值，不参与平面转化
+- VM 输出：`(x_mm, y_mm)` 相对于相机自身原点（光轴中心）。
+- 物体对象 `VisionObject` 携带 `capture_pose`：检测瞬间的机器人位姿，后续坐标解算依赖它。
+- 坐标转换由 `embodied_agent.transform.coordinate.CoordinateTransform` 完成：
+  - `camera_to_robot(x, y, pose) -> (x_m, y_m, z_m)`：相机坐标 → 机器人基坐标。
+  - `compute_pick_target(block, pose) -> RobotPose`：方块 → 吸取位姿（基坐标 + Rz 匹配角度）。
+  - `compute_place_target(tray, pose) -> RobotPose`：托盘 → 放置位姿（基坐标 + 保持拍照位姿态）。
+- **消歧/占用比较全部在机器人基坐标系进行**：不同拍照位姿下的相机坐标不能直接比较。
+
+## 数据模型
+
+`src/embodied_agent/vision/models.py`：
+
+```python
+@dataclass
+class VisionObject:
+    x: float
+    y: float
+    angle: float = 0.0
+    capture_pose: RobotPose | None = None
+
+    def to_base(self, transformer): ...
+    def distance_to(self, other: "VisionObject") -> float: ...
+
+@dataclass
+class BlockObject(VisionObject):
+    color: str = ""
+    def to_pick_pose(self, transformer) -> RobotPose: ...
+
+@dataclass
+class TrayObject(VisionObject):
+    color: str = ""
+    def to_place_pose(self, transformer) -> RobotPose: ...
+
+@dataclass
+class DetectResult:
+    command: str
+    objects: list[VisionObject] = field(default_factory=list)
+    not_found: bool = False
+    image_path: str = ""
+    timestamp: str = ""
+```
+
+`src/embodied_agent/vision/colors.py`：中英文颜色映射。
+
+```python
+ZH_TO_EN = {
+    "红": "RED", "橙": "ORANGE", "黄": "YELLOW",
+    "绿": "GREEN", "蓝": "BLUE", "紫": "PURPLE",
+}
+
+def to_en(color: str) -> str: ...   # 中文/英文 → VM 大写命令
+def to_zh(color: str) -> str: ...   # 英文 → 中文播报/日志
+```
+
+VM 命令只接受六种大写颜色。`to_en` 未知颜色会原样转大写，由 VM 以 `ERROR` 回执拒绝。
+
+## TCP 协议（V2.0）
+
+权威说明见 `docs/VisionMaster_TCP视觉接口协议.md`。当前代码实现为 `src/embodied_agent/vision/protocol.py` 中的 `VmProtocolV2`。
+
+### 检测命令
+
+- 请求：`RED\r\n`（裸颜色，**废弃旧 `B_RED`/`T_RED` 前缀**）。
+- 识别到目标：`BRANCH;<COUNT>;<COLOR>;<POINTS>;\r\n`
+  - 每个点：`(X;Y;ANGLE)`，多个点连续拼接。
+  - 示例：`BRANCH;2;RED;(-47.437;-232.965;-9.174)(-15.530;-51.353;-0.348);\r\n`
+- 零结果：`BRANCH;0;<COLOR>;;\r\n`
+- 非法命令：`ERROR;0;<COMMAND>;\r\n`
+
+### 拍照命令
+
+- 请求：`CAPTURE\r\n`（命令文本由 `.env` 的 `VISION_CAPTURE_CMD` 配置，默认 `CAPTURE`）。
+- 回执弱解析：含 `FAILED` 判失败，其余视为成功；含 `ERROR` 判为错误。
+- 图片命名：`00_YYYYMMDDhhmmssXXXX.jpeg`，保存在 `IMAGE_DIR` 目录，VM 侧最多保留 50 张。
+- 总控取图策略：拍照前记录当前最新图片，发送命令后轮询等待出现 `mtime` 更新的 `00_*.jpeg`，避免读到旧图。
+
+### 区域机制
+
+- VM 不感知区域。
+- 区域由机械臂拍照位姿决定；测试服务端用 `--region {block,tray}` 在启动时定死当前观察区。
+- 同一颜色在一条连接内多次查询，结果始终一致。
+
+## VmClient —— 纯 TCP 连接层
+
+`src/embodied_agent/vision/vm_client.py`。
+
+```python
+class VmClient:
+    def __init__(self, host, port, timeout=5.0,
+                 image_dir="./data/images",
+                 protocol=None,
+                 capture_cmd="CAPTURE",
+                 logger=None): ...
+
+    async def connect(self) -> bool: ...
+    async def disconnect(self) -> None: ...
+    @property
+    def is_connected(self) -> bool: ...
+
+    async def apply_config(self, *, host: str, port: int,
+                           timeout: float, image_dir: str) -> None: ...
+    async def probe(self) -> bool: ...
+    async def send_raw(self, command: str) -> str: ...
+    async def detect_objects(self, color: str) -> DetectResult: ...
+    async def capture_task_card(self, wait_timeout: float = 3.0) -> str: ...
+```
+
+关键行为：
+
+- 全异步，基于 `asyncio.StreamReader/StreamWriter`。
+- 一问一答串行：通过 `asyncio.Lock` 保证并发调用不会交错；发送后持续 `readline()` 直到收到 `\r\n`。
+- 通信失败（超时、对端断开、`OSError`）会主动关闭 writer 并抛 `ConnectionError`，`is_connected` 随之反映真实状态。
+- `apply_config`：热更新连接参数；`host`/`port` 变化时先断开再尝试重连一次。
+- `probe`：真实探活。先尝试建连，然后发送非法命令 `PING`，利用协议 4.3 的 `ERROR` 回执验证对端进程确实活着。仅靠 socket 对象存在会被 TCP 半开连接欺骗，因此必须真实收发往返。
+
+## VisionService + WorldState —— 业务层与消歧
+
+`src/embodied_agent/vision/service.py`。
+
+### WorldState
+
+```python
+class WorldState:
+    placed: dict[str, str]              # 方块色(中文) -> 托盘色(中文)
+    placed_positions: list[(x, y)]      # 已放置方块的基坐标
+    mapped: dict[str, (x, y)]           # 建图缓存："B_红"/"T_黄" -> 平均基坐标
+
+    def mark_placed(self, block, tray, tray_base): ...
+    def is_occupied(self, tray_color: str) -> bool: ...
+    def is_near_placed(self, base_xy, threshold=0.02) -> bool: ...
+    def set_mapped(self, key, base_xy): ...
+    def mapped_xy(self, key) -> (x, y) | None: ...
+    def reset(self): ...
+```
+
+### VisionService
+
+```python
+class VisionService:
+    def __init__(self, vm: VmClient, transform: CoordinateTransform,
+                 world: WorldState, logger=None): ...
+
+    @property
+    def is_connected(self) -> bool: ...
+
+    async def apply_config(self, *, host, port, timeout, image_dir): ...
+    async def probe(self) -> bool: ...
+    async def detect_raw(self, color: str) -> DetectResult: ...
+
+    async def capture_task_card(self) -> str: ...
+
+    async def detect_blocks(self, color: str, capture_pose: RobotPose) -> list[BlockObject]: ...
+    async def detect_trays(self, color: str, capture_pose: RobotPose) -> list[TrayObject]: ...
+
+    async def find_block(self, color: str, capture_pose: RobotPose) -> BlockObject | None: ...
+    async def find_tray(self, color: str, capture_pose: RobotPose) -> TrayObject | None: ...
+    async def confirm_placed(self, tray_color: str, capture_pose: RobotPose) -> bool: ...
+
+    def base_position(self, obj: VisionObject) -> (float, float): ...
+```
+
+关键行为：
+
+- `detect_blocks` / `detect_trays` 都向 VM 发**同一个裸颜色命令**；区别只在调用方传入的 `capture_pose` 以及结果包装成 `BlockObject` 还是 `TrayObject`。
+- `find_block` / `find_tray` 在返回列表上做**同色消歧**：排除位于已放置方块 20 mm 内的候选；若仍有多个候选且存在建图缓存，则取离建图位置最近的一个。
+- `confirm_placed` 是放置后的复测：在该托盘拍照位再查一次该颜色托盘。若**找不到清晰的托盘色块**（被放置的方块遮挡或消失），返回 `True` 表示放置成功；若仍能看见托盘，则返回 `False` 表示疑似未放上。
+- `detect_raw` 直接返回 `DetectResult`，不做包装/消歧，供 Debug 页调试用。
+- `base_position(obj)` 把物体的相机坐标按 `capture_pose` 解算为基坐标 `(x, y)`，供 `WorldState.mark_placed` 记录。
 
 ## "同色冲突"问题
 
 ### 问题描述
 
-红方块放到黄色托盘上后，检测目标区发 `T_RED`：
-- VM 看到**两个红色物体**：
-  1. 红色托盘色块（它自己的位置）
-  2. 放在黄色托盘上的红方块（也是红色的）
-- VM **全部返回**，不做判断
+红方块放到黄色托盘上后，在托盘区发 `RED`：
 
-反过来，源区检测 `B_RED` 时如果视野有重叠，也可能看到目标区的红方块。
+- VM 看到两个红色物体：红色托盘色块、黄托盘上的红方块。
+- VM **全部返回**，不做判断。
 
-### 处理方案：Agent 端决策
+反过来，在源区检测 `RED` 时如果视野有重叠，也可能看到目标区的红方块。
 
-VmClient 只负责返回所有检测结果，**不做筛选**。Agent 维护状态表来消歧：
+### 处理方案：基坐标系消歧
 
-```python
-# Agent 维护的状态
-placed_blocks = {
-    "red": "yellow",   # 红方块已放在黄托盘上
-    "green": "red",    # 绿方块已放在红托盘上
-}
+`VisionService` 不依赖命令前缀区分区域，而是：
 
-# 检测目标区 T_RED 返回 2 个结果
-results = vm_client.detect("T_RED")
-# results = [
-#   DetectedObject(x=10.2, y=30.5, ...),  # 真正的红色托盘
-#   DetectedObject(x=-45.0, y=12.3, ...),  # 红方块（在黄托盘位置附近）
-# ]
-
-# Agent 决策：排除已知放置位置附近的物体
-# 黄托盘位置已知 → 第二个结果在黄托盘附近 → 那是红方块，不是红托盘
-```
-
-### 消歧规则（Agent 逻辑，不在 VmClient 中）
-
-1. 维护 `placed_blocks: dict[str, str]`（方块色 → 托盘色）
-2. 维护各托盘的已知坐标
-3. 检测结果中，坐标在已放置托盘附近的 → 判定为方块，排除
-4. 剩余的结果 → 判定为真正的托盘色块
-5. 如果无法消歧 → 结合面积/形状辅助判断（方块 30mm 立体 vs 色块平面印刷）
-
-## 类设计（面向对象）
-
-### 设计原则
-
-- **VmClient** = 纯 TCP 连接层，只管发/收，不管解析
-- **VmResponseParser** = 解析层，把原始字符串 → 对象列表。**协议变了只改这里**
-- **VisionObject** = 父类，提供坐标转换能力（继承）
-- **BlockObject / TrayObject** = 子类，携带业务属性
-- **Agent** = 决策者，消歧、状态管理
-
-### VisionObject — 视觉物体父类
-
-```python
-class VisionObject:
-    """视觉检测到的物体。父类提供坐标转换能力。"""
-
-    def __init__(self, x: float, y: float, width: float = 0.0,
-                 height: float = 0.0, angle: float = 0.0, area: float = 0.0):
-        self.x = x          # 相机坐标 X (mm)
-        self.y = y          # 相机坐标 Y (mm)
-        self.width = width
-        self.height = height
-        self.angle = angle  # 旋转角度 (度)
-        self.area = area
-
-    def to_robot_coords(self, transformer: "CoordinateTransformer",
-                        robot_pose: "RobotPose") -> tuple[float, float, float]:
-        """将自身相机坐标转为机器人基坐标 (x_m, y_m, z_m)。"""
-        return transformer.camera_to_robot(self.x, self.y, robot_pose)
-
-    def distance_to(self, other: "VisionObject") -> float:
-        """计算与另一个物体的距离 (mm)。用于消歧。"""
-        return ((self.x - other.x) ** 2 + (self.y - other.y) ** 2) ** 0.5
-
-
-class BlockObject(VisionObject):
-    """源区方块。"""
-
-    def __init__(self, color: str, **kwargs):
-        super().__init__(**kwargs)
-        self.color = color  # "red" | "orange" | ...
-
-
-class TrayObject(VisionObject):
-    """目标托盘色块。"""
-
-    def __init__(self, color: str, **kwargs):
-        super().__init__(**kwargs)
-        self.color = color
-```
-
-### VmResponseParser — 解析层（协议变了只改这里）
-
-```python
-class VmResponseParser:
-    """把 VM 原始响应字符串解析为 VisionObject 列表。
-    
-    当前格式：每行一个物体，CRLF 分隔。
-    行格式：BRANCH;<CMD>;<X>;<Y>;<W>;<H>;<ANGLE>;
-    
-    协议变化时只需修改此类，VmClient 和业务层不动。
-    """
-
-    def parse(self, raw: str, command: str) -> list[VisionObject]:
-        """解析完整响应（可能多行），返回物体列表。
-        
-        raw: VM 返回的原始字符串（含多个 \r\n 分隔的行）
-        command: 发送的命令（用于判断返回 Block 还是 Tray）
-        """
-        objects = []
-        for line in raw.split("\r\n"):
-            line = line.strip()
-            if not line:
-                continue
-            obj = self._parse_line(line, command)
-            if obj is not None:
-                objects.append(obj)
-        return objects
-
-    def _parse_line(self, line: str, command: str) -> VisionObject | None:
-        """解析单行。当前格式：BRANCH;CMD;X;Y;[W;H;ANGLE;]"""
-        fields = [f for f in line.split(";") if f != ""]
-        if len(fields) < 4:
-            return None
-        # fields[0]=状态, fields[1]=命令, fields[2]=X, fields[3]=Y, ...
-        x, y = float(fields[2]), float(fields[3])
-        w = float(fields[4]) if len(fields) > 4 else 0.0
-        h = float(fields[5]) if len(fields) > 5 else 0.0
-        angle = float(fields[6]) if len(fields) > 6 else 0.0
-
-        color = self._extract_color(command)
-        if command.startswith("B_"):
-            return BlockObject(color=color, x=x, y=y, width=w, height=h, angle=angle)
-        elif command.startswith("T_"):
-            return TrayObject(color=color, x=x, y=y, width=w, height=h, angle=angle)
-        return VisionObject(x=x, y=y, width=w, height=h, angle=angle)
-
-    @staticmethod
-    def _extract_color(command: str) -> str:
-        """从命令中提取颜色：B_RED → red"""
-        return command.split("_", 1)[1].lower() if "_" in command else ""
-```
-
-### VmClient — 纯 TCP 连接层
-
-```python
-class VmClient:
-    """VisionMaster TCP 客户端。
-    
-    职责：连接管理 + 发命令 + 收原始字符串。
-    不做：解析（交给 VmResponseParser）、决策（交给 Agent）。
-    """
-
-    def __init__(self, host: str, port: int, timeout: float = 5.0,
-                 parser: VmResponseParser | None = None):
-        self._host = host
-        self._port = port
-        self._timeout = timeout
-        self._parser = parser or VmResponseParser()
-        self._sock: socket.socket | None = None
-
-    # ─── 连接管理 ───
-
-    def connect(self) -> bool:
-        """建立 TCP 连接。"""
-
-    def disconnect(self):
-        """断开连接。"""
-
-    @property
-    def is_connected(self) -> bool:
-        """当前是否已连接。"""
-
-    # ─── 底层收发 ───
-
-    def send_raw(self, command: str) -> str:
-        """发送命令，等待原始响应字符串（可能多行）。
-        
-        自动追加 \r\n，等待直到收到完整响应。
-        超时/断连时抛异常。
-        """
-
-    # ─── 业务方法（调用 send_raw + parser） ───
-
-    def detect(self, command: str) -> list[VisionObject]:
-        """发送检测命令，返回解析后的物体列表。"""
-        raw = self.send_raw(command)
-        return self._parser.parse(raw, command)
-
-    def detect_block(self, color: str) -> list[BlockObject]:
-        """检测源区指定颜色。发送 B_{COLOR}。"""
-        return self.detect(f"B_{color.upper()}")
-
-    def detect_tray(self, color: str) -> list[TrayObject]:
-        """检测目标区指定颜色。发送 T_{COLOR}。"""
-        return self.detect(f"T_{color.upper()}")
-
-    def capture_task_card(self) -> str:
-        """触发任务卡拍照，返回图片路径。"""
-```
-
-### CoordinateTransformer — 坐标转化（预留接口）
-
-```python
-class CoordinateTransformer:
-    """相机坐标 → 机器人基坐标。
-    
-    需要：标定参数（九点标定输出）+ 当前机械臂位姿。
-    """
-
-    def __init__(self, calibration_data: dict):
-        """加载标定参数。"""
-
-    def camera_to_robot(self, x_mm: float, y_mm: float, robot_pose: RobotPose) -> tuple[float, float, float]:
-        """将相机坐标转为机器人基坐标 (x_m, y_m, z_m)。"""
-
-    def update_calibration(self, calibration_data: dict):
-        """更新标定参数（现场重新标定后调用）。"""
-```
-
-### NinePointCalibration — 九点标定（预留，后续实现）
-
-```python
-class NinePointCalibration:
-    """九点标定程序。
-    
-    控制机械臂在 9 个位置拍照，
-    对比 VM 返回坐标和机械臂实际坐标，
-    计算转化矩阵。
-    
-    TODO: 后续实现
-    """
-
-    def run_calibration(self, robot, vm_client) -> dict:
-        """执行九点标定流程，返回标定参数。"""
-        raise NotImplementedError("九点标定待实现")
-
-    def save(self, path: str):
-        """保存标定结果到文件。"""
-
-    def load(self, path: str) -> dict:
-        """加载已有标定结果。"""
-```
-
-## TCP 协议细节
-
-> **协议以 [`docs/VisionMaster_TCP视觉接口协议.md`](../VisionMaster_TCP视觉接口协议.md) 为唯一权威**：
-> 裸颜色命令（`RED`/`ORANGE`/…/`PURPLE`）、响应 `BRANCH;<COUNT>;<COLOR>;(X;Y;ANGLE)…;`、
-> 零结果 `BRANCH;0;<COLOR>;;`、区域由机械臂位置决定（测试服务 `--region` 定死）。
-> 本节不再重复协议字段，下方代码示例中的 `B_`/`T_` 前缀命令为旧联调格式，**待按新协议改造 `vm_client.py`**。
-
-### 连接约束
-
-- 单次请求-响应，**不可并发**（发一条等一条回）
-- 最大响应 4096 字节
-- 超时默认 5 秒（VM 执行检测需要时间）
-- 断线后需重新 connect
-
-### 图片保存
-
-- VM 拍照后自动保存到 PC 本地文件夹
-- 文件名：`YYYYMMDDHHmmss.jpeg`
-- 路径可配置（默认 `./data/images/`）
-- Agent 通过时间戳排序读取最新图片
-
-## 两个区域的识别方法
-
-### 区域1：源区（待装配区）— 方块检测
-
-- 命令：`B_{COLOR}`
-- VM 返回：该颜色**所有**被检测到的物体（可能包含误检的已放置方块）
-- Agent 决策：根据状态表排除不属于源区的物体
-- **每次抓取前必须重新检测**（裁判可能二次调整位置）
-
-### 区域2：目标区（装配区）— 托盘检测
-
-- 命令：`T_{COLOR}`
-- VM 返回：该颜色**所有**被检测到的物体（可能包含已放置的同色方块）
-- Agent 决策：排除已知放置位置附近的物体，剩余为真正的托盘色块
-
-### 区域分离原则
-
-- 机械臂在源区上方拍照 → 发 B_ 命令
-- 机械臂在目标区上方拍照 → 发 T_ 命令
-- 两个区域的 VM 分支方案独立配置
-- 但即使区域分离，同色问题仍可能存在（视野边缘、反射等）
+1. 维护 `WorldState.placed_positions`：每次放置成功后记录托盘基坐标。
+2. 检测返回多个同色结果时，把每个候选先转成基坐标。
+3. 若候选基坐标落在任一已放置位置 20 mm 范围内，则判定为"已放置的方块"并排除。
+4. 剩余候选即为真正的托盘/源区目标。
+5. 仍有多候选时，若有 `mapped` 建图缓存（`B_红` / `T_黄`），取离缓存位置最近的一个。
 
 ## 坐标获取完整流程
 
-```
-1. 机械臂移动到源区上方（预设观察位）
-2. GETPOSE → 记录当前位姿 robot_pose
-3. vm_client.detect_block("red") → [DetectedObject(x=40.2, y=-15.3), ...]
-4. Agent 消歧：确认哪个是源区的红方块
-5. transformer.camera_to_robot(40.2, -15.3, robot_pose) → (0.312, -0.185, 0.05)
-6. 机械臂移动到 (0.312, -0.185) 上方 → 吸取
+```text
+1. 机械臂移动到源区观察位（预设点位）
+2. GETPOSE → 记录当前位姿 capture_pose
+3. vision.find_block("红", capture_pose) → BlockObject | None
+4. 若找到：block.to_pick_pose(transform) → RobotPose（吸取位姿）
+5. 机械臂移动到吸取位姿 → 吸取方块
+6. 移动到托盘观察位 → GETPOSE → capture_pose
+7. vision.find_tray("黄", capture_pose) → TrayObject | None
+8. 若找到：tray.to_place_pose(transform) → RobotPose（放置位姿）
+9. 放置 → world.mark_placed(block, tray, tray_base)
+10. vision.confirm_placed("黄", capture_pose) → bool（复测是否成功）
 ```
 
 ## 异常处理
 
 | 异常 | 检测方式 | 处理 |
 |------|----------|------|
-| VM 连接失败 | connect() 超时 | GUI 告警，检查 VM 是否启动 |
-| 命令超时无响应 | 5s 内无返回 | 重试 3 次，仍失败报错 |
-| 某颜色返回空列表 | len(objects)==0 | 播报"{color}未检测到，跳过" |
-| 同色多物体无法消歧 | Agent 逻辑判断失败 | 取面积最大的 / 播报异常 |
-| 响应格式异常 | 解析失败 | 重试 1 次，仍失败跳过 |
-| TCP 连接中途断开 | recv 异常 | 自动重连 1 次，失败报错 |
-| 任务卡拍照失败 | 图片文件不存在 | 重试 3 次，仍失败播报错误 |
-| 图片文件夹为空 | 无 jpeg 文件 | 检查 VM 保存路径配置 |
+| VM 连接失败 | `connect()`/`probe()` 失败 | 预检/Web 提示检查 `VISION_HOST`/`VISION_PORT`，可热更新重试 |
+| 命令超时无响应 | `asyncio.wait_for(readline())` 超时 | `send_raw` 关闭连接并抛 `ConnectionError` |
+| 某颜色返回零结果 | `DetectResult.not_found == True` | 流程层播报"未检测到"并跳过/重试 |
+| 同色多物体无法消歧 | `_disambiguate` 排除后无候选 | 返回 `None`，流程层处理 |
+| 响应格式异常 / `ERROR` / `FAILED` | `VmProtocolV2` 弱匹配抛 `VmProtocolError` | 不执行动作，向上抛错 |
+| TCP 半开连接 | `probe()` 真实收发 `PING` | 失败时关闭 writer，避免误报已连接 |
+| 拍照后未等到新图 | `_wait_for_new_image` 超时 | 返回最新图路径或空字符串，Debug 页返回 502 |
+| 图片目录为空 | `_latest_image()` 无 `00_*.jpeg` | 返回空字符串，调用方处理 |
+
+## Debug 体系
+
+### Web Debug 页路由
+
+`src/embodied_agent/gui/debug_routes.py`，前缀 `/api/debug`：
+
+| 端点 | 方法 | 说明 |
+|------|------|------|
+| `/vision/probe` | POST | 真实探活，返回 `{"ok": bool, "msg": str}` |
+| `/vision/detect` | POST | 裸检测，请求体 `{"color": "红"}`，返回 VM 原始结果（相机坐标 mm、角度 deg） |
+| `/vision/capture` | POST | 触发 `CAPTURE`，返回新照片文件名 `00_*.jpeg` |
+
+所有端点在 Agent 未启动时返回 503；VM 通信失败返回 502。
+
+### CLI 调试命令
+
+`src/embodied_agent/cli.py`：
+
+```bash
+python -m embodied_agent.cli debug vm \
+  --region {block,tray} \
+  --host 0.0.0.0 --port 8000 \
+  --capture-image {taskcard1,taskcard2} \
+  --capture-fail \
+  --move 黄:红 --move 绿:蓝
+```
+
+说明：
+
+- `--region`：冒烟服务固定观察的区域（block=物块区，tray=托盘区）。
+- `--capture-image`：指定后，`CAPTURE` 固定从 `data/image_pool/.single_<name>/` 单文件照片池返回该任务卡照片。
+- `--capture-fail`：模拟拍照失败，`CAPTURE` 一律回 `FAILED`。
+- `--move 块:盘`：指定已完成的移动（可多次），中英文颜色均可。
+
+### 冒烟服务端
+
+`tools/vm_smoke_server/main.py`：
+
+- 有状态 TCP 服务端，协议与 VM V2.0 对齐。
+- 启动时通过 `--region` 固定观察区域；所有颜色查询都返回该区结果。
+- 支持 `initial`（六个物块均未移动）和 `moved BLOCK:TRAY ...` 两种模式。
+- `CAPTURE` 按真机命名规则写 `00_*.jpeg` 到 `--image-dir`；照片池 `--image-pool` 循环取图；为空时写占位 JPEG。
+- `--capture-fail` 模拟失败回执。
+
+### 图片查看接口
+
+`src/embodied_agent/gui/routes.py`：
+
+- `GET /api/images`：列出 `IMAGE_DIR` 下最新的 20 张 `.jpeg`。
+- `GET /api/images/{filename}`：返回单张图片。使用 `ETag`（`mtime_ns-size`）支持条件请求 304；响应头带 `Cache-Control: no-cache`，保证浏览器每次重新验证，覆盖同名文件也能正确刷新。
 
 ## 文件结构
 
-```
+```text
 src/embodied_agent/vision/
 ├── __init__.py
-├── vm_client.py              # VmClient 类（TCP 抽象层，只收发不决策）
-├── models.py                 # DetectedObject, DetectResult 数据类
-├── transformer.py            # CoordinateTransformer（坐标转化）
-└── calibration/
-    ├── __init__.py
-    └── nine_point.py         # NinePointCalibration（预留，后续实现）
+├── service.py              # VisionService + WorldState（业务封装、消歧、复测）
+├── vm_client.py            # VmClient（异步 TCP，连接/探活/拍照/取图）
+├── protocol.py             # VmProtocolV2（协议 V2.0 请求构造与响应解析）
+├── models.py               # VisionObject / BlockObject / TrayObject / DetectResult
+├── colors.py               # ZH_TO_EN 映射与 to_en / to_zh
+└── transformer.py          # CoordinateTransformer（旧预留文件，现役用 transform/coordinate.py）
+
+src/embodied_agent/gui/
+├── debug_routes.py         # /api/debug/vision/* Debug 端点
+└── routes.py               # /api/images/*、/api/precheck 等
+
+src/embodied_agent/cli.py   # debug vm / debug robot 命令
+
+tools/vm_smoke_server/
+└── main.py                 # VM 冒烟服务端
 ```
 
 ## 与其他模块的接口
 
 | 调用方 | 调用什么 | 场景 |
 |--------|----------|------|
-| Agent 主控 | `vm_client.detect_block(color)` | 抓取前定位方块 |
-| Agent 主控 | `vm_client.detect_tray(color)` | 放置前定位托盘 |
-| Agent 主控 | `vm_client.capture_task_card()` | 任务卡拍照 |
-| Agent 主控 | 消歧逻辑（Agent 内部） | 同色冲突判断 |
-| Agent 主控 | `transformer.camera_to_robot(...)` | 坐标转换 |
-| Robot 模块 | 提供 `robot_pose`（GETPOSE） | 拍照时记录位姿 |
-| Config | 提供 host/port/timeout/image_dir | 初始化 |
-
-## Mock 方案（开发用）
-
-```python
-class MockVmClient(VmClient):
-    """模拟 VM 响应，返回预设坐标。"""
-    
-    def detect(self, command: str) -> list[DetectedObject]:
-        # 模拟：B_RED 返回 1 个，T_RED 返回 2 个（模拟同色冲突）
-        if command == "T_RED":
-            return [
-                DetectedObject(x=10.0, y=30.0, area=900),   # 真托盘
-                DetectedObject(x=-45.0, y=12.0, area=900),  # 已放置的红方块
-            ]
-        return [DetectedObject(x=30.0, y=-20.0, area=900)]
-```
-
-开发阶段用 MockVmClient 跑通 Agent 全流程（含同色消歧逻辑），无需真实 VM。
+| Agent 主控 / 任务对象 | `vision.find_block(color, pose)` | 抓取前定位源区方块 |
+| Agent 主控 / 任务对象 | `vision.find_tray(color, pose)` | 放置前定位目标托盘 |
+| Agent 主控 / 任务对象 | `vision.capture_task_card()` | 任务卡拍照 |
+| Agent 主控 / 任务对象 | `vision.confirm_placed(color, pose)` | 放置后复测 |
+| Agent 主控 | `world.mark_placed(...)` / `world.is_occupied(...)` | 放置记录与占用检查 |
+| 预检 / Debug 页 | `vision.probe()` | 真实探活 |
+| Debug 页 | `vision.detect_raw(color)` | 裸检测验证链路 |
+| Robot 模块 | 提供 `RobotPose`（`GETPOSE`） | 检测时记录 `capture_pose` |
+| Config | 提供 `vision_host`/`vision_port`/`vision_timeout`/`image_dir`/`vm_protocol`/`vision_capture_cmd` | 初始化与热更新 |
+| GUI | `GET /api/images/{filename}` | 图片展示 |

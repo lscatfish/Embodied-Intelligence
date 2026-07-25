@@ -1,37 +1,39 @@
 # 机械臂模块详细设计
 
-> ⚠️ **实现演进说明（2026-07-24）**：本文档描述的是同步架构时期的设计。当前实现为
-> **asyncio 原生 + 服务对象/任务对象** 架构——职责划分仍有效，具体类签名以代码
-> （`src/embodied_agent/`）与 `docs/superpowers/specs/2026-07-24-async-refactor-fix-plan.md` 为准。
+> ⚠️ **实现演进说明（2026-07-26）**：本文档已按当前代码（`src/embodied_agent/robot/`、`tools/aubo_smoke_server/main.py`、`src/embodied_agent/cli.py`）全面重写。当前实现为 **asyncio 原生 + RobotClient / RobotService 双层架构**：`RobotClient` 负责 TCP 连接与原子命令收发，`RobotService` 负责点位查表与高阶抓放序列。协议字段、类名、方法签名以代码为准。
 
 
 ## 概述
 
-AUBO 机械臂运行 Lua 脚本（AUBOScript），与 PC Agent 通过 TCP 通信。支持两种连接方向（见下节）。
+AUBO 机械臂运行 Lua 脚本（AUBOScript），与 PC Agent 通过 TCP 通信，采用**命令-响应、LF 分帧**的文本协议。
 
 **核心原则：Lua 只执行原子运动命令，Agent 编排所有逻辑。**
 
-- Lua = 命令执行器（收一条 → 动一下 → 回 OK/ERROR）
+- Lua = 命令执行器（收一条 → 动一下 → 回 OK / ERROR / POSE）
 - Agent = 决策者（决定运动顺序、插入视觉检查、错误处理）
-- 吸盘由 Agent 通过命令控制（GRIP/RELEASE）
+- 吸盘由 Agent 通过 `GRIP` / `RELEASE` 命令控制
+- 光源由 Agent 通过 `LIGHT_ON` / `LIGHT_OFF` 命令控制
+
 
 ## 连接模式
 
-机器人做 TCP 服务端（2026-07-25 起为默认且唯一现役方式）：
+`RobotClient` 通过 `mode` 参数支持两种连接方向，`robot_mode` 由 `AppConfig.robot_mode` 配置，**变更后需重启 Agent**（`apply_config` 在 `server` 模式下返回 `False`，提示 `restart_required`）。
 
-| 模式 | `robot_mode` | PC 角色 | Lua 角色 | Lua 脚本 | 手册接口 |
-|------|-------------|---------|----------|----------|----------|
-| 默认 | `client` | TCP 客户端（主动连接臂） | TCP 服务端（监听 8888） | `robot_tcp_server.aubo` | 10.2 `tcp.server` |
+| 模式 | `robot_mode` | PC 角色 | 机器人 / Lua 角色 | Lua 脚本 | 手册接口 |
+|------|-------------|---------|-----------------|----------|----------|
+| 默认 | `client` | TCP 客户端（主动连接机械臂） | TCP 服务端（监听 8888） | `robot_tcp_server.aubo` | 10.2 `tcp.server` |
 | 备用 | `server` | TCP 服务端（监听） | TCP 客户端（主动连接 PC） | 无现役脚本 | 10.3 `tcp.client` |
 
-- **`client` 模式（默认）**：Lua 脚本 `tcp.server.listen` 监听，PC 主动连接 `robot_host:robot_port`。
-  PC 断开后 Lua 脚本自动等待重连，无需重启。
-- **`server` 模式（备用）**：PC 先 `listen`，Lua 以 `tcp.client.connect` 连入（脚本已删除，需要时按手册 10.3 重写）。
+- **`client` 模式（默认）**：Lua 脚本调用 `tcp.server.listen(LISTEN_PORT)` 监听，`PC` 以 `asyncio.open_connection` 主动连接 `robot_host:robot_port`。脚本带断线重等循环，PC 断开后 Lua 继续监听，无需重启。
+- **`server` 模式（备用）**：PC 先 `asyncio.start_server` 监听，`Lua` 以 `tcp.client.connect` 连入。当前无现役 Lua 脚本，需要时按 AUBO 手册 10.3 节重写。
 
-命令协议与连接方向无关（命令-响应、LF 分帧）。`RobotClient.establish()` 按 `mode` 自动选择主动连接或监听。
-Lua 返回 `ERROR,*`（IK 失败/参数错误/未知命令）时 RobotClient 抛 `RobotCommandError`，不静默继续。
+`RobotClient.establish()` 按 `mode` 自动选择：
 
-> 选哪种取决于现场网络：若机械臂 IP 固定且 PC 方便监听，用默认 `server`；若希望 PC 主动连臂（臂 IP 固定），用 `client`。
+- `server` 模式：启动 `accept` 循环即返回 `True`；Lua 连入后 `is_connected` 才变 `True`。
+- `client` 模式：同步完成首次连接；失败返回 `False` 不抛异常（与 `VmClient.connect` 一致的软失败语义），后续命令在锁内**惰性重连**。
+
+> 选型建议：机械臂 IP 固定且希望 PC 主动连臂时，用默认 `client`；PC 方便监听且希望臂主动连 PC 时，用 `server`。
+
 
 ## 与旧脚本的区别
 
@@ -39,19 +41,21 @@ Lua 返回 `ERROR,*`（IK 失败/参数错误/未知命令）时 RobotClient 抛
 |---|---|
 | AUBO 主动发 CAPTURE 请求 | PC 主动下发命令 |
 | PC 一次给两个坐标，Lua 跑完 7 步 | PC 逐步下发原子命令 |
-| Lua 自己编排运动序列 | Agent 编排，Lua 只执行 |
-| 不控制吸盘 | 支持 GRIP/RELEASE |
+| Lua 自己编排运动序列 | `RobotService` / Agent 编排，Lua 只执行 |
+| 不控制吸盘 | 支持 `GRIP` / `RELEASE` |
 | 无法中途插入检查 | 每步之间 Agent 可插入视觉/判断 |
+| 同步 TCP 客户端 | asyncio 原生，支持并发安全与取消保护 |
+
 
 ## TCP 协议
 
 ### 基本规则
 
-- AUBO 是 TCP **客户端**，PC 是 TCP **服务端**（端口 8888）
 - 报文以 LF（`\n`）结尾，兼容 CRLF
 - 纯 ASCII
 - 命令-响应模式：PC 发一条 → AUBO 执行 → 回一条
 - 最大帧长 512 字节
+- 所有命令串行执行：PC 端用 `asyncio.Lock` 保证一问一答
 
 ### 命令表（PC → AUBO）
 
@@ -63,13 +67,13 @@ Lua 返回 `ERROR,*`（IK 失败/参数错误/未知命令）时 RobotClient 抛
 | 相对旋转 | `ROTATE_REL,droll,dpitch,dyaw\n` | 相对当前姿态旋转（弧度） |
 | 下降 | `DESCEND,distance\n` | 从当前位置直线下降 N 米 |
 | 上升 | `ASCEND,distance\n` | 从当前位置直线上升 N 米 |
-| 回原点 | `HOME\n` | 关节运动回预设原点（拍照位） |
-| 吸盘吸取 | `GRIP\n` | 开启吸盘 |
+| 回原点 | `HOME\n` | 关节运动回启动时记录的原点（拍照位） |
+| 吸盘吸取 | `GRIP\n` | 开启吸盘（Tool DO `T_DI/O_00`） |
 | 吸盘释放 | `RELEASE\n` | 关闭吸盘 |
-| 查询位姿 | `GETPOSE\n` | 返回当前末端位姿 |
+| 查询位姿 | `GETPOSE\n` | 返回当前末端位姿（必有 `POSE,...` 回执） |
 | 设置速度 | `SPEED,value\n` | 设置末端速度（m/s） |
-| 光源开 | `LIGHT_ON\n` | DO_00 = 1 |
-| 光源关 | `LIGHT_OFF\n` | DO_00 = 0 |
+| 光源开 | `LIGHT_ON\n` | User DO `U_DO_00` = 1 |
+| 光源关 | `LIGHT_OFF\n` | User DO `U_DO_00` = 0 |
 | 急停 | `STOP\n` | 立即停止所有运动 |
 
 ### 响应表（AUBO → PC）
@@ -77,8 +81,8 @@ Lua 返回 `ERROR,*`（IK 失败/参数错误/未知命令）时 RobotClient 抛
 | 响应 | 格式 | 说明 |
 |------|------|------|
 | 成功 | `OK\n` | 命令执行完成 |
-| 位姿回复 | `POSE,x,y,z,qw,qx,qy,qz\n` | GETPOSE 的回复 |
-| 错误 | `ERROR,reason\n` | 执行失败（IK 失败、超限等） |
+| 位姿回复 | `POSE,x,y,z,qw,qx,qy,qz\n` | `GETPOSE` 的回复 |
+| 错误 | `ERROR,reason\n` | 执行失败（IK 失败、超限、未知命令、参数错误等） |
 
 ### 坐标系统
 
@@ -88,277 +92,316 @@ Lua 返回 `ERROR,*`（IK 失败/参数错误/未知命令）时 RobotClient 抛
 - 相对旋转：弧度（rad）
 - 速度：米/秒（m/s）
 
+
+## RobotPose 数据类
+
+```python
+@dataclass
+class RobotPose:
+    """机器人末端位姿（Base 坐标系）。位置单位：米，姿态：四元数。"""
+
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+    qw: float = 1.0
+    qx: float = 0.0
+    qy: float = 0.0
+    qz: float = 0.0
+
+    def to_command_args(self) -> str:
+        """转为命令参数字符串：x,y,z,qw,qx,qy,qz"""
+        return f"{self.x},{self.y},{self.z},{self.qw},{self.qx},{self.qy},{self.qz}"
+
+    @property
+    def rx(self) -> float: ...   # 从四元数提取 Roll (rad)
+    @property
+    def ry(self) -> float: ...   # 从四元数提取 Pitch (rad)
+    @property
+    def rz(self) -> float: ...   # 从四元数提取 Yaw (rad)
+
+    @classmethod
+    def from_command_string(cls, s: str) -> RobotPose:
+        """从 POSE,x,y,z,qw,qx,qy,qz 字符串解析。"""
+```
+
+辅助函数：
+
+```python
+def rpy_to_quaternion(roll: float, pitch: float, yaw: float) -> tuple[float, float, float, float]:
+    """RPY (rad) → 四元数 (qw, qx, qy, qz)。旋转顺序 Z-Y-X。"""
+```
+
+
 ## RobotClient — PC 端控制类
 
 ```python
+class RobotCommandError(RuntimeError):
+    """Lua 返回 ERROR,* 或异常响应（IK 失败/参数错误/未知命令）。"""
+
+
 class RobotClient:
-    """AUBO 机械臂 TCP 控制客户端。
-    
-    PC 作为 TCP 服务端，等待 AUBO 连接。
+    """AUBO 机械臂 TCP 控制客户端（asyncio 原生）。
+
     每个方法 = 一个原子命令，发送后等待响应。
     """
 
-    def __init__(self, host: str, port: int, timeout: float = 30.0):
-        """初始化。host/port 从 config 读取。"""
+    def __init__(self, host: str = "0.0.0.0", port: int = 8888,
+                 timeout: float = 30.0, mode: str = "client", logger=None):
+        """初始化。host/port/mode 从 config 读取。"""
 
     # ─── 连接管理 ───
 
-    def start_server(self) -> bool:
-        """启动 TCP 服务端，等待 AUBO 连接。"""
+    async def establish(self) -> bool:
+        """按 mode 建立连接，返回是否已连接。
 
-    def disconnect(self):
-        """断开连接。"""
+        server 模式：启动 accept 循环即返回 True（后台常驻，Lua 断线自动重等）。
+        client 模式：同步完成首次连接；失败返回 False 不抛，后续命令锁内惰性重连。
+        """
+
+    async def disconnect(self) -> None:
+        """断开连接并关闭服务端。"""
 
     @property
     def is_connected(self) -> bool:
         """AUBO 是否已连接。"""
 
+    async def apply_config(self, *, host: str, port: int) -> bool:
+        """热更新连接参数。
+
+        server 模式涉及 accept 循环，返回 False（需重启）。
+        client 模式：断开当前连接，下条命令锁内惰性重连新地址。
+        """
+
+    async def probe(self) -> bool:
+        """探活：GETPOSE 真实收发往返（只读查询，无运动副作用）。
+
+        仅查 socket 存在性会被 TCP 半开连接欺骗，因此必须做一次真实命令往返。
+        """
+
     # ─── 绝对运动 ───
 
-    def move_joint(self, x: float, y: float, z: float,
-                   qw: float, qx: float, qy: float, qz: float) -> bool:
-        """关节运动到绝对位姿。"""
-
-    def move_line(self, x: float, y: float, z: float,
-                  qw: float, qx: float, qy: float, qz: float) -> bool:
-        """直线运动到绝对位姿。"""
+    async def move_joint(self, x: float, y: float, z: float,
+                         qw: float, qx: float, qy: float, qz: float) -> bool: ...
+    async def move_line(self, x: float, y: float, z: float,
+                        qw: float, qx: float, qy: float, qz: float) -> bool: ...
 
     # ─── 相对运动 ───
 
-    def move_rel(self, dx: float, dy: float, dz: float) -> bool:
-        """相对当前位置平移（米）。"""
+    async def move_rel(self, dx: float, dy: float, dz: float) -> bool: ...
+    async def rotate_rel(self, droll: float, dpitch: float, dyaw: float) -> bool: ...
+    async def descend(self, distance: float) -> bool: ...
+    async def ascend(self, distance: float) -> bool: ...
 
-    def rotate_rel(self, droll: float, dpitch: float, dyaw: float) -> bool:
-        """相对当前姿态旋转（弧度）。"""
+    # ─── 快捷运动 / I/O / 查询 / 控制 ───
 
-    def descend(self, distance: float) -> bool:
-        """从当前位置直线下降 N 米。"""
+    async def go_home(self) -> bool: ...
+    async def grip(self) -> bool: ...
+    async def release(self) -> bool: ...
+    async def light_on(self) -> bool: ...
+    async def light_off(self) -> bool: ...
+    async def get_pose(self) -> RobotPose:
+        """获取当前末端位姿。ERROR 响应抛 RobotCommandError，不静默。"""
 
-    def ascend(self, distance: float) -> bool:
-        """从当前位置直线上升 N 米。"""
-
-    # ─── 快捷运动 ───
-
-    def go_home(self) -> bool:
-        """关节运动回原点（拍照位）。"""
-
-    # ─── I/O 控制 ───
-
-    def grip(self) -> bool:
-        """吸盘吸取。"""
-
-    def release(self) -> bool:
-        """吸盘释放。"""
-
-    def light_on(self) -> bool:
-        """开启光源。"""
-
-    def light_off(self) -> bool:
-        """关闭光源。"""
-
-    # ─── 查询 ───
-
-    def get_pose(self) -> RobotPose:
-        """获取当前末端位姿。"""
-
-    # ─── 控制 ───
-
-    def set_speed(self, speed: float) -> bool:
-        """设置末端速度 (m/s)。"""
-
-    def stop(self) -> bool:
-        """急停。"""
+    async def set_speed(self, speed: float) -> bool: ...
+    async def stop(self) -> bool:
+        """急停。与其他命令同锁串行：当前命令结束后立即执行（命令间隙停止）。"""
 ```
 
-### RobotPose 数据类
+### 并发与取消保护
+
+- `asyncio.Lock` 串行化一问一答（含 `STOP`），保证“命令间隙停止”语义。
+- `client` 模式的惰性重连在锁内进行，避免并发命令双重连接。
+- `asyncio.shield` 保护底层收发：调用方协程被取消时，当前事务仍会完成，确保 socket 流不错位，Lua 的响应总能被正确消费。
+- Lua 返回 `ERROR,*` 时，所有命令方法（含 `get_pose`）抛 `RobotCommandError`，禁止带病继续抓放序列。
+
+
+## RobotService — 高阶动作封装
 
 ```python
-class RobotPose:
-    """机器人末端位姿。"""
+class RobotService:
+    """机械臂服务。任务对象只调这里的方法，不关心原子命令细节。"""
 
-    def __init__(self, x: float, y: float, z: float,
-                 qw: float = 1.0, qx: float = 0.0,
-                 qy: float = 0.0, qz: float = 0.0):
-        self.x = x
-        self.y = y
-        self.z = z
-        self.qw = qw
-        self.qx = qx
-        self.qy = qy
-        self.qz = qz
+    def __init__(self, client: RobotClient, waypoints: WaypointManager,
+                 config: AppConfig, logger=None):
+        ...
 
-    def to_command_args(self) -> str:
-        """转为命令参数字符串：x,y,z,qw,qx,qy,qz"""
-        return f"{self.x},{self.y},{self.z},{self.qw},{self.qx},{self.qy},{self.qz}"
+    @property
+    def is_connected(self) -> bool: ...
+
+    async def apply_config(self, *, host: str, port: int) -> bool: ...
+    async def probe(self) -> bool: ...
+
+    # 精确坐标运动
+    async def move_to(self, pose: RobotPose) -> bool: ...      # 关节运动
+    async def move_line_to(self, pose: RobotPose) -> bool: ... # 直线运动
+    async def move_rel(self, dx: float, dy: float, dz: float) -> bool: ...
+    async def rotate_rel(self, droll: float, dpitch: float, dyaw: float) -> bool: ...
+    async def get_pose(self) -> RobotPose: ...
+
+    # 点位运动
+    async def goto_waypoint(self, name: str) -> bool:
+        """按命名点位查表后 move_to。点位不存在抛 KeyError。"""
+
+    async def go_home(self) -> bool: ...
+
+    # 抓取 / 放置序列
+    async def pick_at(self, pose: RobotPose) -> bool:
+        """在目标位姿吸取：上方安全高度 → 下降 → 吸取 → 抬升。"""
+
+    async def place_at(self, pose: RobotPose) -> bool:
+        """在目标位姿放置：上方安全高度 → 下降 → 释放 → 抬升。"""
+
+    # I/O 与控制
+    async def grip(self) -> bool: ...
+    async def release(self) -> bool: ...
+    async def light(self, on: bool) -> bool: ...
+    async def set_speed(self, speed: float) -> bool: ...
+    async def stop(self) -> bool: ...
+
+    async def reset(self) -> None:
+        """复位：急停 → 释放 → 关灯 → 回原点。未连接时跳过（不抛异常）。"""
 ```
+
+`pick_at` / `place_at` 使用 `AppConfig.safe_height` 与 `AppConfig.descend_distance` 组合运动，Agent 在调用前后可插入视觉检查。
+
 
 ## Lua 脚本设计（AUBO 端）
 
+现役脚本：`src/embodied_agent/robot/lua/robot_tcp_server.aubo`
+
 ### 工作模式
 
-Lua 脚本启动后：
-1. 连接 PC 服务端（`tcp.client.connect`）
-2. 记录当前位姿为 HOME（原点）
-3. 进入**命令等待循环**：收一条 → 执行 → 回 OK/ERROR → 等下一条
-4. 收到 `STOP` 或断连时退出
+1. 调用 `tcp.server.listen(LISTEN_PORT)` 监听 PC 连接。
+2. 等待 PC 连入后，记录当前路点为 `home_joint`（原点）。
+3. 进入**命令等待循环**：收一条 → 执行 → 回 `OK` / `ERROR` / `POSE` → 等下一条。
+4. PC 断开后关闭当前连接并等待重连，脚本不退出。
 
-### Lua 伪代码
+### I/O 配置
 
 ```lua
--- 连接 PC
-tcp.client.connect(SERVER_IP, SERVER_PORT)
+SUCTION_IO_TYPE = RobotIOTYPE.RobotToolDO
+SUCTION_IO_NAME = "T_DI/O_00"
 
--- 记录原点
-home_joint = get_current_waypoint().joint
-
--- 命令循环
-while true do
-    cmd = receive_message()  -- LF 分帧接收
-    if cmd == nil then break end
-
-    fields = string.split(cmd, ",")
-    command = fields[1]
-
-    if command == "MOVEJ" then
-        -- 解析 x,y,z,qw,qx,qy,qz → 求逆解 → move_joint
-        result = get_target_pose({x,y,z}, {qw,qx,qy,qz}, false)
-        if result then move_joint(result, true); send("OK")
-        else send("ERROR,IK_FAIL") end
-
-    elseif command == "MOVEL" then
-        -- 解析 → 求逆解 → move_line
-        ...
-
-    elseif command == "MOVE_REL" then
-        -- 获取当前位姿 → 加上 dx,dy,dz → move_line
-        ...
-
-    elseif command == "DESCEND" then
-        -- 当前 z - distance → move_line 直线下降
-        ...
-
-    elseif command == "ASCEND" then
-        -- 当前 z + distance → move_line 直线上升
-        ...
-
-    elseif command == "HOME" then
-        move_joint(home_joint, true); send("OK")
-
-    elseif command == "GRIP" then
-        -- 控制吸盘 I/O
-        set_tool_output(0, true); send("OK")
-
-    elseif command == "RELEASE" then
-        set_tool_output(0, false); send("OK")
-
-    elseif command == "GETPOSE" then
-        wp = get_current_waypoint()
-        send(string.format("POSE,%f,%f,%f,%f,%f,%f,%f",
-            wp.pos.x, wp.pos.y, wp.pos.z,
-            wp.ori.w, wp.ori.x, wp.ori.y, wp.ori.z))
-
-    elseif command == "SPEED" then
-        set_end_maxvelc(tonumber(fields[2])); send("OK")
-
-    elseif command == "LIGHT_ON" then
-        set_digital_output(0, true); send("OK")
-
-    elseif command == "LIGHT_OFF" then
-        set_digital_output(0, false); send("OK")
-
-    elseif command == "STOP" then
-        -- 急停
-        ...
-    end
-end
+LIGHT_IO_TYPE = RobotIOTYPE.RobotBoardUserDO
+LIGHT_IO_NAME = "U_DO_00"
 ```
 
-## Agent 编排示例：一次完整抓取
+### 关键命令处理
+
+- `MOVEJ` / `MOVEL`：解析位姿 → `get_target_pose` 求逆解 → 调用 `move_joint` / `move_line`；IK 失败回 `ERROR,IK_FAIL`。
+- `MOVE_REL`：取当前位姿加 `dx,dy,dz` 后直线运动。
+- `ROTATE_REL`：当前 RPY 加 `droll,dpitch,dyaw`，转回四元数后求逆解直线运动。
+- `DESCEND` / `ASCEND`：等价于 `MOVE_REL(0, 0, ±distance)`。
+- `HOME`：回到启动时记录的 `home_joint`。
+- `GRIP` / `RELEASE`：设置 Tool DO。
+- `LIGHT_ON` / `LIGHT_OFF`：设置 User DO。
+- `GETPOSE`：返回 `POSE,x,y,z,qw,qx,qy,qz`（必有回执）。
+- `STOP`：`pcall(robot_fast_stop)` 后回 `OK`。
+- 未知命令回 `ERROR,UNKNOWN_CMD`，参数错误回 `ERROR,BAD_ARGS`。
+
+
+## AUBO 冒烟服务端（离线联调）
+
+路径：`tools/aubo_smoke_server/main.py`
+
+与现役 `robot_tcp_server.aubo` **同角色**（机器人做 TCP 服务端），协议一致，用于无真机时离线跑通任务流程。
 
 ```python
-# Agent 编排一次"抓红方块放到黄托盘"
-def pick_and_place(robot: RobotClient, block_pose: RobotPose, tray_pose: RobotPose):
-    safe_z = 0.15  # 安全高度（米）
-
-    # 1. 移动到方块上方
-    robot.move_joint(block_pose.x, block_pose.y, safe_z, *ORIENTATION)
-
-    # 2. 下降到方块
-    robot.descend(DESCEND_DISTANCE)
-
-    # 3. 吸取
-    robot.grip()
-
-    # 4. 抬升
-    robot.ascend(DESCEND_DISTANCE)
-
-    # 5. （可选）拍照确认吸住了 → Agent 调用视觉检查
-
-    # 6. 移动到托盘上方
-    robot.move_joint(tray_pose.x, tray_pose.y, safe_z, *ORIENTATION)
-
-    # 7. 下降到托盘
-    robot.descend(DESCEND_DISTANCE)
-
-    # 8. 释放
-    robot.release()
-
-    # 9. 抬升
-    robot.ascend(DESCEND_DISTANCE)
-
-    # 10. 回原点
-    robot.go_home()
+@dataclass
+class ArmState:
+    pose: list[float]            # 当前位姿
+    home: tuple[float, ...]      # 启动位姿
+    lock: threading.Lock
 ```
+
+### 行为
+
+| 命令 | 冒烟服务端行为 |
+|------|----------------|
+| `MOVEJ` / `MOVEL` | 把内部 `state.pose` 设为目标值 |
+| `MOVE_REL` | `x/y/z` 累加 |
+| `DESCEND` / `ASCEND` | `z` 减 / 加 |
+| `ROTATE_REL` | 仅打印确认，姿态不变（调试不做四元数乘法） |
+| `HOME` | 回到 `state.home` |
+| `GETPOSE` | 返回 `POSE,...`（必有回执） |
+| 其他 | 与真机一致回 `OK` |
+
+### CLI 启动
+
+```bash
+python -m embodied_agent.cli debug robot [OPTIONS]
+```
+
+选项：
+
+| 选项 | 说明 |
+|------|------|
+| `--host` | 监听地址（默认 `0.0.0.0`） |
+| `--port` | 监听端口（默认 `8888`） |
+| `--pose X,Y,Z` 或 `--pose X,Y,Z,qw,qx,qy,qz` | 启动 / 原点 位姿（默认 `0.3,-0.2,0.15`） |
+| `--latency SECONDS` | 运动命令响应前 sleep，模拟机械臂运动耗时 |
+| `--error-cmd CMD` | 指定命令恒回 `ERROR,INJECTED`（如 `MOVEJ`） |
+
 
 ## 异常处理
 
 | 异常 | 检测方式 | 处理 |
 |------|----------|------|
-| AUBO 未连接 | start_server 超时 | GUI 告警，检查网线/Lua 是否启动 |
-| 命令执行失败 | 收到 ERROR,reason | 记录日志，Agent 决定是否重试/跳过 |
-| IK 失败 | ERROR,IK_FAIL | 目标超出工作范围，跳过该任务 |
-| 通信超时 | 30s 无响应 | 发送 STOP，标记连接异常 |
-| 连接断开 | recv 返回空 | 尝试等待重连，超时则报错 |
-| 急停后恢复 | Agent 判断 | 发送 HOME 回原点，重新评估状态 |
+| AUBO 未连接 | `establish()` 返回 `False` 或 `probe()` 失败 | GUI 告警，检查网线 / Lua 是否启动 |
+| 命令执行失败 | 收到 `ERROR,reason` | 抛 `RobotCommandError`，Agent 决定是否重试/跳过 |
+| IK 失败 | `ERROR,IK_FAIL` | 目标超出工作范围，跳过该任务 |
+| 通信超时 | 30s 无响应 | 关闭连接，client 模式下次命令锁内重连 |
+| 连接断开 | recv 返回空 | client 模式锁内惰性重连；server 模式等待 Lua 重连 |
+| `GETPOSE` 失败 | 收到 `ERROR,*` | 抛 `RobotCommandError`，与命令方法一致 |
+| 急停后恢复 | Agent 判断 | 调用 `reset()`：急停 → 释放 → 关灯 → 回原点 |
+
 
 ## 文件结构
 
 ```
 src/embodied_agent/robot/
 ├── __init__.py
-├── client.py               # RobotClient（TCP 客户端 + 命令发送）
-├── pose.py                 # RobotPose 数据类
+├── client.py               # RobotClient（asyncio TCP 客户端 + 原子命令收发）
+├── service.py              # RobotService（高阶方法：点位、抓放、复位）
+├── pose.py                 # RobotPose 数据类 + RPY/四元数转换
 └── lua/
-    └── robot_tcp_server.aubo  # 现役 Lua 脚本（机器人做 TCP 服务端，命令-响应模式）
+    └── robot_tcp_server.aubo  # 现役 Lua 脚本（机器人做 TCP 服务端）
+
+tools/aubo_smoke_server/
+└── main.py                 # 状态化位姿冒烟服务端（离线联调）
 ```
+
 
 ## 与其他模块的接口
 
 | 调用方 | 调用什么 | 场景 |
 |--------|----------|------|
-| Agent 主控 | `robot.move_joint(...)` | 移动到目标上方 |
-| Agent 主控 | `robot.descend(...)` / `robot.ascend(...)` | 下降/抬升 |
-| Agent 主控 | `robot.grip()` / `robot.release()` | 吸取/释放方块 |
-| Agent 主控 | `robot.get_pose()` | 拍照时记录位姿（坐标转换用） |
-| Agent 主控 | `robot.go_home()` | 回拍照位 |
-| Agent 主控 | `robot.stop()` | 紧急停止 |
-| 视觉模块 | 需要 `robot.get_pose()` 的结果 | 坐标转换 |
-| Config | 提供 host/port/timeout | 初始化 |
+| `AgentOrchestrator` | `robot_service.goto_waypoint(...)` | 移动到命名点位 |
+| `AgentOrchestrator` | `robot_service.pick_at(...)` / `place_at(...)` | 抓取 / 放置物块 |
+| `AgentOrchestrator` | `robot_service.get_pose()` | 拍照时记录位姿（坐标转换用） |
+| `AgentOrchestrator` | `robot_service.go_home()` | 回拍照位 |
+| `AgentOrchestrator` | `robot_service.reset()` | 复位（急停 → 释放 → 关灯 → 回原点） |
+| `AgentOrchestrator` | `robot_service.stop()` | 紧急停止 |
+| `CalibrationService` | `robot_service.get_pose()` | 手眼标定 |
+| GUI / Config | `robot_client.apply_config(...)` | 热更新连接参数（`server` 模式需重启） |
+| GUI | `robot_client.probe()` | 连接状态检查 |
+| `Config` | 提供 `robot_host` / `robot_port` / `robot_mode` / `timeout` | 初始化 |
+
 
 ## Mock 方案
 
 ```python
-class MockRobotClient(RobotClient):
-    """模拟机械臂，立即返回 OK。"""
+class MockRobotClient:
+    """模拟机械臂，立即返回 OK（仅用于单元测试，不继承 RobotClient）。"""
 
-    def move_joint(self, *args) -> bool:
+    async def move_joint(self, *args) -> bool:
         print(f"[Robot Mock] MOVEJ → {args}")
         return True
 
-    def get_pose(self) -> RobotPose:
+    async def get_pose(self) -> RobotPose:
         return RobotPose(x=0.3, y=-0.2, z=0.15)
 
-    def grip(self) -> bool:
+    async def grip(self) -> bool:
         print("[Robot Mock] GRIP")
         return True
 ```

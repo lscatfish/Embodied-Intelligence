@@ -1,71 +1,77 @@
 # Agent 主控状态机详细设计
 
-> ⚠️ **实现演进说明（2026-07-24）**：本文档描述的是同步架构时期的设计。当前实现为
-> **asyncio 原生 + 服务对象/任务对象** 架构——职责划分仍有效，具体类签名以代码
-> （`src/embodied_agent/`）与 `docs/superpowers/specs/2026-07-24-async-refactor-fix-plan.md` 为准。
-
+> **实现演进说明（2026-07-25）**：当前 Agent 实现为 **asyncio 原生 + 服务对象/任务对象** 架构。本文档按
+> `src/embodied_agent/agent/` 下当前代码重写，不再保留早期同步架构的细节。
 
 ## 概述
 
-Agent 是整个系统的指挥中心，持有所有模块对象，严格按状态机执行任务。
+Agent 是整个系统的指挥中心，但刻意做薄：只负责状态机、事件分发、停止/复位；
+实际的任务流程封装在 `agent/tasks/` 的任务对象里，服务对象（语音/视觉/机器人/AI）通过
+`AgentContext` 注入。
 
-**核心原则：严格执行，不跳步，不猜测。**
+**核心原则：严格执行，不跳步，不猜测；任何未预期的错误 → 复位 → 回到 IDLE。**
 
-- 每一步都有明确的前置条件和完成标志
-- 任何未预期的错误 → 停止 → 复位 → 回到 IDLE
-
-## Agent 持有的对象
+## Agent 持有的上下文
 
 ```python
 class AgentOrchestrator:
-    def __init__(self, config, speech, vision, robot, ai, gui):
-        self.config = config          # 配置
-        self.speech = speech          # SpeechClient
-        self.vision = vision          # VmClient
-        self.robot = robot            # RobotClient
-        self.ai = ai                  # AIClient
-        self.gui = gui                # GuiServer（状态推送）
-
+    def __init__(self, ctx: AgentContext):
+        self.ctx = ctx              # 所有服务对象与运行时状态
         self.state = AgentState.IDLE
         self.task1_done = False
         self.task2_done = False
-        self.placed_blocks = {}       # {方块色: 托盘色} 消歧用
+        self._current_task: asyncio.Task | None = None
+        self._event_lock = asyncio.Lock()  # 状态校验/迁移短锁
+        self._intent_busy = False   # 意图判断防重入（不阻塞停止路径）
+```
+
+`AgentContext`（`src/embodied_agent/agent/context.py`）集中持有：
+
+```python
+@dataclass
+class AgentContext:
+    config: AppConfig
+    speech: object              # SpeechClient
+    vision: VisionService
+    robot: RobotService
+    ai: AIClient
+    world: WorldState           # 已放置/占用状态
+    evidence: EvidenceStore     # 证据落盘
+    transform: CoordinateTransform
+    gui: object = None
+    logger: object = None
+    cancel_flag: bool = False
 ```
 
 ## 状态机
 
 ```
-                    ┌─────────────────────────────────────┐
-                    │                                     │
-                    ▼                                     │
-    ┌──────────────────────┐                             │
-    │        IDLE          │ ← 等待唤醒                   │
-    └──────────┬───────────┘                             │
-               │ wakeup.detected                         │
-               ▼                                         │
-    ┌──────────────────────┐                             │
-    │      WAITING         │ ← 等待语音指令               │
-    └──────────┬───────────┘                             │
-               │ asr.final → 意图判断                     │
-               │                                         │
-        ┌──────┼──────────┐                              │
-        │      │          │                              │
-        ▼      ▼          ▼                              │
-   ┌────────┐┌────────┐┌────────┐                       │
-   │ TASK1  ││ TASK2  ││  STOP  │──→ 复位 → IDLE ───────┘
-   └───┬────┘└───┬────┘└────────┘
-       │         │
-       ▼         ▼
-   ┌────────────────────┐
-   │       DONE         │ ← 单任务完成，回 IDLE 等下一个
-   └────────────────────┘
-       │ 两个都完成
-       ▼
-   ┌────────────────────┐
-   │     ALL_DONE       │ ← 播报"两个任务均已完成"
-   └────────────────────┘
-
-   任何状态 + 异常 → ERROR → 复位 → IDLE
+        唤醒（IDLE）/ 唤醒（ALL_DONE）
+                    │
+                    ▼
+              ┌──────────┐
+              │  IDLE    │ ◄──────── 复位/停止/异常恢复
+              └────┬─────┘
+                   │ on_wakeup
+                   ▼
+              ┌──────────┐
+              │ WAITING  │ ◄──────── 等待语音/文字指令
+              └────┬─────┘
+                   │ ASR / 文字命令
+        ┌──────────┼──────────┐
+        │          │          │
+        ▼          ▼          ▼
+  ┌──────────┐ ┌──────────┐ ┌──────────┐
+  │ TASK1    │ │ TASK2    │ │ STOP/RESET│──► 复位后回 IDLE
+  │(场景识别) │ │(智能装配) │ │(快速通道) │
+  └────┬─────┘ └────┬─────┘ └──────────┘
+       │            │
+       └──────┬─────┘
+              │ 两个都完成
+              ▼
+         ┌──────────┐
+         │ ALL_DONE │ ◄──── 再次唤醒 = _reset_round 开新一轮
+         └──────────┘
 ```
 
 ## 状态定义
@@ -76,278 +82,542 @@ class AgentState(Enum):
     WAITING = "waiting"             # 已唤醒，等待语音指令
     EXECUTING_TASK1 = "task1"       # 执行场景识别
     EXECUTING_TASK2 = "task2"       # 执行智能装配
-    ERROR = "error"                 # 异常，正在恢复
+    ERROR = "error"                 # 保留状态，当前由 recover_to_idle 直接回 IDLE
     ALL_DONE = "all_done"           # 两个任务都完成
 ```
 
 ## 主循环
 
 ```python
-async def run(self):
-    """Agent 主循环。"""
-    self.speech.on_wakeup(self._on_wakeup)
-    self.speech.on_asr_result(self._on_asr)
-    self.gui.push_state(self.state)
-
+async def run(self) -> None:
+    """注册语音事件回调后常驻。事件驱动，无轮询逻辑。"""
+    self.ctx.speech.on_wakeup(self._on_wakeup)
+    self.ctx.speech.on_asr_result(self._on_asr)
+    self._push_state()
     while True:
-        await asyncio.sleep(0.1)
-        # 事件驱动，不需要轮询逻辑
+        await asyncio.sleep(3600)
 ```
 
-## 事件处理
-
-### 唤醒
+## 唤醒与新一轮
 
 ```python
-async def _on_wakeup(self):
-    if self.state != AgentState.IDLE:
-        return  # 非 IDLE 状态忽略唤醒
-    self.state = AgentState.WAITING
-    self.gui.push_state(self.state)
-    # 语音服务自动播放"我已就绪，请下达指令"并开始录音
-    # Agent 不需要做任何事，等 asr.final
+async def _on_wakeup(self) -> None:
+    async with self._event_lock:
+        if self.state == AgentState.ALL_DONE:
+            # ALL_DONE 死胡同修复：再次唤醒 = 开新一轮
+            self._reset_round()
+            self._log("agent", "round_reset",
+                      "ALL_DONE 后唤醒：开新一轮（完成标记与放置状态已复位）")
+        elif self.state != AgentState.IDLE:
+            return
+        self.state = AgentState.WAITING
+        self._push_state()
+        self._log("agent", "wakeup", "唤醒词检测到，等待语音指令")
+
+async def handle_text_command(self, text: str) -> None:
+    """文字指令入口（语音备用）。IDLE 状态也接受（先切 WAITING 再走同一流程）。"""
+    async with self._event_lock:
+        # ... 执行中快速通道见下文 ...
+        if self.state == AgentState.ALL_DONE:
+            self._reset_round()
+        if self.state == AgentState.IDLE:
+            self.state = AgentState.WAITING
+            self._push_state()
+        if self.state != AgentState.WAITING:
+            self._log("agent", "text_ignored",
+                      f"当前状态 {self.state.value}，忽略文字指令")
+            return
+    await self._on_asr(text)
 ```
 
-### ASR 结果 → 意图判断
+## ASR 结果 → 意图判断
 
 ```python
-async def _on_asr(self, text: str):
-    if self.state != AgentState.WAITING:
+async def _on_asr(self, text: str) -> None:
+    self._log("agent", "asr_received", f"识别文本: {text}")
+
+    # 任务执行中：只响应"停止/复位"（fuzzy 快速匹配，不走大模型）
+    if self.state in (AgentState.EXECUTING_TASK1, AgentState.EXECUTING_TASK2):
+        fuzzy = fuzzy_match(text)
+        if fuzzy == "stop":
+            await self.handle_stop()
+        elif fuzzy == "reset":
+            await self.handle_reset()
+        else:
+            self._log("agent", "asr_ignored", "任务执行中，忽略非停止/复位指令")
         return
 
-    intent = judge_intent(text, self.ai)  # 大模型 → 模糊匹配 → unknown
+    if self.state != AgentState.WAITING:
+        self._log("agent", "asr_ignored",
+                  f"当前状态 {self.state.value}，忽略识别结果（需先喊唤醒词）")
+        return
 
-    if intent == "task1":
-        await self.speech.speak_file("start_task1.wav")
-        await self.speech.wait_for_tts_done()
-        await self.execute_task1()
+    # 意图判断与播报不持锁（可能耗时数十秒），用 busy 标志防重入，停止路径始终可达
+    if self._intent_busy:
+        self._log("agent", "asr_ignored", "上一条指令仍在判断中，忽略")
+        return
+    self._intent_busy = True
+    try:
+        intent = await judge_intent(text, self.ctx.ai)
+        self._log("agent", "intent", f"意图判断: {intent}")
 
-    elif intent == "task2":
-        await self.speech.speak_file("start_task2.wav")
-        await self.speech.wait_for_tts_done()
-        await self.execute_task2()
+        if intent == "stop":
+            await self.handle_stop()
+            return
+        if intent == "reset":
+            await self.handle_reset()
+            return
 
-    elif intent == "stop":
-        await self.handle_stop()
+        if self.state != AgentState.WAITING:
+            self._log("agent", "intent_aborted",
+                      f"状态已变为 {self.state.value}，放弃启动任务")
+            return
 
-    else:  # unknown
-        await self.speech.speak_file("not_clear.wav")
-        # 什么都不做，回到 IDLE 等下次唤醒
+        if intent == "task1":
+            await self._speak_asset("start_task1.wav")
+            if self.state == AgentState.WAITING:
+                self._start_task(SceneRecognitionTask(self.ctx),
+                                 AgentState.EXECUTING_TASK1)
+        elif intent == "task2":
+            await self._speak_asset("start_task2.wav")
+            if self.state == AgentState.WAITING:
+                self._start_task(AssemblyTaskRunner(self.ctx),
+                                 AgentState.EXECUTING_TASK2)
+        else:
+            await self._speak_asset("not_clear.wav")
+            if self.state == AgentState.WAITING:
+                self.state = AgentState.IDLE
+                self._push_state()
+    finally:
+        self._intent_busy = False
+```
+
+## 意图判断与 fuzzy 优先级设计
+
+```python
+# src/embodied_agent/agent/intent.py
+FUZZY_RULES: dict[str, list[str]] = {
+    # stop 优先："停止装配"必须先命中停止，不能被"装配"截胡
+    "stop": ["停止", "停下", "取消", "不做", "暂停", "终止", "别动", "算了"],
+    # reset 排在 task1/task2 前："重新开始"含"开始"，会被 task2 截胡
+    "reset": ["复位", "重置", "重新开始", "重新来", "再来一轮", "清空"],
+    "task1": ["场景", "识别", "任务一", "任务1", "拍照", "看看", "观察", "描述"],
+    "task2": ["装配", "组装", "任务二", "任务2", "放置", "抓取", "方块", "开始"],
+}
+
+async def judge_intent(text: str, ai_client: AIClient) -> str:
+    """意图判断：大模型 → 模糊匹配兜底 → unknown。"""
+    try:
+        result = await ai_client.recognize_intent(text)
+        if result.intent != "unknown":
+            return result.intent
+    except Exception:
+        pass
+    return fuzzy_match(text)
+```
+
+**优先级设计理由**：
+
+1. `stop` 放在第一位，因为像"停止装配"这样的句子同时包含 `stop` 关键词"停止"和 `task2` 关键词"装配"；
+   人想中止当前动作，必须优先命中停止。
+2. `reset` 放在 `task1`/`task2` 之前，因为"重新开始"包含 `task2` 关键词"开始"；
+   若 `task2` 先匹配，用户想复位的意图会被误判成启动装配。
+3. 兜底逻辑仍用大模型先判断，只有在 LLM 失败或返回 `unknown` 时才使用 fuzzy 匹配。
+
+## 停止与复位
+
+### 停止入口
+
+```python
+async def handle_stop(self) -> None:
+    """外部停止入口（GUI 中止按钮 / 语音"停止"）。"""
+    async with self._event_lock:
+        await self._handle_stop_locked()
+
+async def _handle_stop_locked(self) -> None:
+    """停止所有工作，机器人复位（需在 _event_lock 内调用）。"""
+    self._log("agent", "stop", "收到停止指令")
+    await self._cancel_current_task()
+    await self.ctx.robot.reset()        # 未连接时自动跳过
+    await self._speak_asset("stopped.wav")
+    self.state = AgentState.IDLE
+    self._push_state()
+```
+
+### 复位入口（全链路）
+
+```python
+async def handle_reset(self) -> None:
+    """语音复位入口：停止当前工作 + 机器人复位 + 一轮状态复位 + 回报。"""
+    async with self._event_lock:
+        self._log("agent", "reset", "收到复位指令")
+        await self._cancel_current_task()
+        await self.ctx.robot.reset()      # 未连接时自动跳过
+        self._reset_round()
+        await self.ctx.speech.speak("已复位，可以重新开始")
         self.state = AgentState.IDLE
-        self.gui.push_state(self.state)
+        self._push_state()
+
+def _reset_round(self) -> None:
+    """复位一轮状态：完成标记 + 已放置记录。
+    机器人动作由各流程自行负责。"""
+    self.task1_done = False
+    self.task2_done = False
+    self.ctx.world.reset()
+```
+
+**复位全链路**：语音/文字中的"复位"等关键词 → `fuzzy_match` 命中 `reset`（执行中）或
+`judge_intent` 命中 `reset`（WAITING 状态）→ `handle_reset` →
+取消当前后台任务 → 机器人复位 → 重置任务完成标记与世界状态 → 语音播报"已复位，可以重新开始" →
+回到 `IDLE`。
+
+## 任务生命周期
+
+```python
+def _start_task(self, task: BaseTask, executing_state: AgentState) -> None:
+    """后台启动任务对象。"""
+    self.ctx.cancel_flag = False
+    self.state = executing_state
+    self._push_state()
+    self._log("agent", f"{task.name}_start", f"开始执行{task.name}")
+    self._current_task = asyncio.create_task(self._run_task(task))
+
+async def _run_task(self, task: BaseTask) -> None:
+    """任务执行包装：成功标记完成；取消静默；异常复位。"""
+    try:
+        success = await task.start()
+    except TaskCancelledError:
+        self._log("agent", f"{task.name}_cancelled", "任务被停止")
+        return
+    except Exception as exc:
+        self._log("agent", f"{task.name}_error", str(exc))
+        await self._recover_to_idle()
+        return
+
+    if success:
+        if task.name == "task1":
+            self.task1_done = True
+        elif task.name == "task2":
+            self.task2_done = True
+        await self._finish_task()
+    else:
+        await self._recover_to_idle()
+
+async def _cancel_current_task(self) -> None:
+    """取消当前任务并复位取消标记（需在 _event_lock 内调用）。"""
+    if self._current_task is not None and not self._current_task.done():
+        self.ctx.cancel_flag = True
+        self._current_task.cancel()
+        try:
+            await self._current_task
+        except asyncio.CancelledError:
+            pass
+    self._current_task = None
+    self.ctx.cancel_flag = False
+```
+
+任务对象必须继承 `BaseTask`：
+
+```python
+class BaseTask(ABC):
+    name: str = "task"
+
+    def __init__(self, ctx: AgentContext):
+        self.ctx = ctx
+
+    @abstractmethod
+    async def start(self) -> bool:
+        """执行任务。返回是否成功。被停止时抛 TaskCancelledError。"""
 ```
 
 ## 任务一：场景识别
 
 ```python
-async def execute_task1(self):
-    self.state = AgentState.EXECUTING_TASK1
-    self.gui.push_state(self.state)
+# src/embodied_agent/agent/tasks/scene_task.py
+class SceneRecognitionTask(BaseTask):
+    name = "task1"
 
-    # 1. 移动到观察位
-    self.robot.go_home()  # 拍照位就是 home
+    async def start(self) -> bool:
+        ctx = self.ctx
+        started = time.monotonic()
+        ctx.check_cancel()
 
-    # 2. 开光源
-    self.robot.light_on()
+        # 1. 移动到任务一场景拍照位，开灯拍照
+        await self._goto_obs("scene_obs")
+        ctx.check_cancel()
+        await ctx.robot.light(True)
+        image_path = await ctx.vision.capture_task_card()
+        await ctx.robot.light(False)
+        ctx.check_cancel()
 
-    # 3. 拍照任务卡
-    image_path = self.vision.capture_task_card()
+        if not image_path:
+            ctx.log("agent", "task1_capture_fail", "任务卡拍照失败")
+            await ctx.speech.speak_file(ctx.asset("card_failed.wav"))
+            return False
+        ctx.evidence.save_card_image("taskcard1", image_path)
 
-    # 4. 关光源
-    self.robot.light_off()
+        # 2. 大模型场景识别
+        result = await ctx.ai.analyze_scene(image_path)
+        ctx.evidence.save_ai_raw("scene", ctx.ai.model_name, result.raw)
+        ctx.check_cancel()
 
-    # 5. 大模型识别场景（开启思考，≤40字描述）
-    result = self.ai.analyze_scene(image_path)
+        if not result.success:
+            ctx.log("agent", "task1_ai_fail", "场景识别失败")
+            await ctx.speech.speak_file(ctx.asset("card_failed.wav"))
+            return False
 
-    if not result.success:
-        await self.speech.speak_file("card_failed.wav")
-        await self._recover_to_idle()
-        return
+        # 3. 播报识别结果
+        ctx.log("agent", "scene", result.description)
+        await ctx.speech.speak(result.description)
+        await ctx.speech.wait_for_tts_done()
+        ctx.check_cancel()
 
-    # 6. TTS 播报场景描述
-    await self.speech.speak(result.description)
-    await self.speech.wait_for_tts_done()
-
-    # 7. 完成
-    self.task1_done = True
-    await self.speech.speak_file("task_done.wav")
-    await self._finish_task()
+        # 4. 完成：证据报告 + 任务完成提示 + 回原点
+        ctx.evidence.save_report("task1", {
+            "success": True,
+            "duration_s": round(time.monotonic() - started, 2),
+            "description": result.description,
+        })
+        await ctx.speech.speak_file(ctx.asset("task_done.wav"))
+        await ctx.robot.go_home()
+        return True
 ```
 
 ## 任务二：智能装配
 
 ```python
-async def execute_task2(self):
-    self.state = AgentState.EXECUTING_TASK2
-    self.gui.push_state(self.state)
+# src/embodied_agent/agent/tasks/assembly_task.py
+class AssemblyTaskRunner(BaseTask):
+    name = "task2"
 
-    # 1. 拍照任务卡2 + 大模型解析指令
-    self.robot.light_on()
-    image_path = self.vision.capture_task_card()
-    self.robot.light_off()
+    async def start(self) -> bool:
+        ctx = self.ctx
+        started = time.monotonic()
+        ctx.check_cancel()
+        ctx.world.reset()               # 新一局：清空已放置状态
 
-    result = self.ai.parse_assembly(image_path)
-    if not result.success:
-        await self.speech.speak_file("card_failed.wav")
-        await self._recover_to_idle()
-        return
+        # 1. 拍任务卡2 + 大模型解析装配指令
+        await self._goto_obs("task_card_obs")
+        await ctx.robot.light(True)
+        image_path = await ctx.vision.capture_task_card()
+        await ctx.robot.light(False)
+        ctx.check_cancel()
 
-    # 2. 语音复述指令
-    recap = self._build_recap_text(result.tasks)
-    await self.speech.speak(recap)
-    await self.speech.wait_for_tts_done()
+        if not image_path:
+            ctx.log("agent", "task2_capture_fail", "任务卡拍照失败")
+            await ctx.speech.speak_file(ctx.asset("card_failed.wav"))
+            return False
+        ctx.evidence.save_card_image("taskcard2", image_path)
 
-    # 3. 逐条执行装配
-    for task in result.tasks:
-        success = await self._execute_one_pick_place(task)
-        if not success:
-            continue  # 跳过失败的，继续下一条
+        result = await ctx.ai.parse_assembly(image_path)
+        ctx.evidence.save_ai_raw("assembly", ctx.ai.model_name, result.raw)
+        ctx.check_cancel()
 
-    # 4. 完成
-    self.task2_done = True
-    self.robot.go_home()
-    await self.speech.speak_file("task_done.wav")
-    await self._finish_task()
+        if not result.success:
+            ctx.log("agent", "task2_ai_fail", f"指令解析失败: {result.error}")
+            await ctx.speech.speak_file(ctx.asset("card_failed.wav"))
+            return False
+        ctx.evidence.save_assembly(result.tasks, ctx.ai.model_name, result.raw)
+
+        # 2. 语音复述指令（任务书要求）
+        recap = self._build_recap_text(result.tasks)
+        ctx.log("agent", "recap", recap)
+        await ctx.speech.speak(recap)
+        await ctx.speech.wait_for_tts_done()
+        ctx.check_cancel()
+
+        # 3. 可选：3 点采样建图（CAPTURE_POSITIONS=3）
+        if ctx.config.capture_positions == 3:
+            await self._initial_mapping()
+            ctx.check_cancel()
+
+        # 4. 逐条执行装配
+        total = len(result.tasks)
+        done = 0
+        skipped = 0
+        for task in result.tasks:
+            ctx.check_cancel()
+            ok = await self._execute_one(task, total)
+            if ok:
+                done += 1
+            else:
+                skipped += 1
+
+        # 5. 完成：证据报告 + 任务完成提示 + 回原点
+        ctx.evidence.save_report("task2", {
+            "success": True,
+            "duration_s": round(time.monotonic() - started, 2),
+            "total": total,
+            "done": done,
+            "skipped": skipped,
+            "tasks": [
+                {"seq": t.seq, "block_color": t.block_color,
+                 "target_color": t.target_color}
+                for t in result.tasks
+            ],
+        })
+        await ctx.speech.speak_file(ctx.asset("task_done.wav"))
+        await ctx.robot.go_home()
+        return True
 ```
 
-### 单次抓取放置
+### 单条装配指令
 
 ```python
-async def _execute_one_pick_place(self, task: AssemblyTask) -> bool:
-    """执行一条装配指令。返回是否成功。"""
+async def _execute_one(self, task: AssemblyTask, total: int) -> bool:
+    ctx = self.ctx
+    block_color = to_zh(task.block_color)
+    target_color = to_zh(task.target_color)
+    ctx.log("agent", "pick_place", f"第{task.seq}步: {block_color}→{target_color}")
 
-    # 1. 检测源区方块（每次重新检测，裁判可能调整过）
-    self.robot.light_on()
-    blocks = self.vision.detect_block(task.block_color)
-    self.robot.light_off()
+    # 占用检查：自己放过的托盘直接跳过
+    if ctx.world.is_occupied(target_color):
+        await self._speak_and_wait(f"{target_color}位置已占用，跳过")
+        return False
 
-    # 消歧：排除已放置位置附近的
-    block = self._disambiguate_block(blocks, task.block_color)
+    # 1. 源区定位方块（每次重新检测：裁判可能二次调整位置）
+    await self._goto_obs("source_area_obs")
+    await ctx.robot.light(True)
+    pose = await ctx.robot.get_pose()
+    block = await ctx.vision.find_block(block_color, pose)
+    await ctx.robot.light(False)
+    ctx.check_cancel()
+
     if block is None:
-        await self.speech.speak(f"{task.block_color}方块缺失，跳过")
-        await self.speech.wait_for_tts_done()
+        await self._speak_and_wait(f"{block_color}方块缺失，跳过")
         return False
 
-    # 2. 检测目标托盘
-    self.robot.light_on()
-    trays = self.vision.detect_tray(task.target_color)
-    self.robot.light_off()
+    # 2. 目标区定位托盘
+    await self._goto_obs("target_area_obs")
+    await ctx.robot.light(True)
+    pose = await ctx.robot.get_pose()
+    tray = await ctx.vision.find_tray(target_color, pose)
+    await ctx.robot.light(False)
+    ctx.check_cancel()
 
-    tray = self._disambiguate_tray(trays, task.target_color)
     if tray is None:
-        await self.speech.speak(f"{task.target_color}托盘识别失败，跳过")
-        await self.speech.wait_for_tts_done()
+        await self._speak_and_wait(f"{target_color}托盘识别失败，跳过")
         return False
 
-    # 3. 坐标转换
-    robot_pose = self.robot.get_pose()
-    pick_pos = block.to_robot_coords(self.transformer, robot_pose)
-    place_pos = tray.to_robot_coords(self.transformer, robot_pose)
+    # 3. 抓取 → 放置（坐标解算封装在物体对象中）
+    await ctx.robot.pick_at(block.to_pick_pose(ctx.transform))
+    ctx.check_cancel()
+    await ctx.robot.place_at(tray.to_place_pose(ctx.transform))
+    ctx.check_cancel()
 
-    # 4. 运动序列
-    safe_z = self.config.safe_height
+    # 4. 放置后复测（T_ 色块被遮挡 = 成功）
+    await self._goto_obs("target_area_obs")
+    pose = await ctx.robot.get_pose()
+    placed_ok = await ctx.vision.confirm_placed(target_color, pose)
 
-    self.robot.move_joint(pick_pos[0], pick_pos[1], safe_z, *ORIENTATION)
-    self.robot.descend(self.config.descend_distance)
-    self.robot.grip()
-    self.robot.ascend(self.config.descend_distance)
+    # 5. 更新已放置状态
+    ctx.world.mark_placed(block, tray, ctx.vision.base_position(tray))
+    if ctx.gui:
+        ctx.gui.push_progress(task.seq, total, f"{block_color}→{target_color}")
+    ctx.log("agent", "placed",
+            f"{block_color}→{target_color} 完成（复测{'通过' if placed_ok else '异常'}）")
 
-    self.robot.move_joint(place_pos[0], place_pos[1], safe_z, *ORIENTATION)
-    self.robot.descend(self.config.descend_distance)
-    self.robot.release()
-    self.robot.ascend(self.config.descend_distance)
-
-    # 5. 更新状态
-    self.placed_blocks[task.block_color] = task.target_color
-    self.gui.push_progress(task.seq, len(self.current_tasks))
-
+    if not placed_ok:
+        await self._speak_and_wait(f"{block_color}方块放置异常，跳过")
+        return False
     return True
 ```
 
-## 停止处理
+**关键设计点**：
+
+- **复述播报**：解析出装配指令后先语音复诵一遍，让用户确认。
+- **跳过已占用托盘**：通过 `WorldState.is_occupied` 避免重复放置。
+- **缺失方块跳过**：源区找不到对应颜色方块时语音说明并继续下一条。
+- **放置后复测**：`vision.confirm_placed` 确认目标托盘上确实已有方块。
+
+## 任务完成与 ALL_DONE
 
 ```python
-async def handle_stop(self):
-    """停止所有工作，机器人复位。"""
-    self.robot.stop()
-    self.robot.release()
-    self.robot.light_off()
-    self.robot.go_home()
-
-    await self.speech.speak_file("stopped.wav")
-
-    self.state = AgentState.IDLE
-    self.gui.push_state(self.state)
+async def _finish_task(self) -> None:
+    """单任务完成后的判断。"""
+    self._current_task = None
+    if self.task1_done and self.task2_done:
+        await self._speak_asset("all_done.wav")
+        self.state = AgentState.ALL_DONE
+    else:
+        self.state = AgentState.IDLE
+    self._push_state()
 ```
+
+**ALL_DONE 死胡同修复**：早期实现进入 `ALL_DONE` 后无法再次启动；当前实现中，
+`_on_wakeup` 与 `handle_text_command` 在 `ALL_DONE` 状态下都会调用 `_reset_round()`，
+清空完成标记与已放置状态，从而开启新一轮任务。
 
 ## 异常恢复
 
 ```python
-async def _recover_to_idle(self):
-    """异常后恢复到 IDLE。详见 spec 第 13 章。"""
-    self.robot.stop()
-    self.robot.release()
-    self.robot.light_off()
-    self.robot.go_home()
-
+async def _recover_to_idle(self) -> None:
+    """异常/失败后恢复到 IDLE。"""
+    self._current_task = None
+    self.ctx.cancel_flag = False
+    await self.ctx.robot.reset()
     self.state = AgentState.IDLE
-    self.gui.push_state(self.state)
+    self._push_state()
 ```
 
-## 任务完成判断
+任何未预期的任务异常都会触发机器人复位并回到 `IDLE`。
+
+## 配置热更新
 
 ```python
-async def _finish_task(self):
-    """单任务完成后的判断。"""
-    if self.task1_done and self.task2_done:
-        await self.speech.speak_file("all_done.wav")
-        self.state = AgentState.ALL_DONE
-    else:
-        self.state = AgentState.IDLE
-    self.gui.push_state(self.state)
+# src/embodied_agent/agent/context.py
+async def apply_config(self, changed_keys: set[str]) -> list[str]:
+    """把 config 最新值热更新到各服务对象（Web 保存配置后调用）。"""
+    cfg = self.config
+    restart: list[str] = []
+
+    # AI 大模型：标量直换，连接参数变化重建底层 client
+    self.ai.apply_config(...)
+    # 语音服务地址：断开靠自动重连接新地址
+    await self.speech.apply_config(cfg.speech_url)
+    # 视觉：host/port 变化自动重连
+    await self.vision.apply_config(...)
+    # 机器人：client 模式断开即惰性重连；server 模式需重启
+    if not await self.robot.apply_config(...):
+        restart.append("robot_host/robot_port（server 模式）")
+    # 固定偏移：仅当用户显式改了 compensation_* 才同步
+    if changed_keys & {"compensation_dx", "compensation_dy",
+                       "compensation_dz", "compensation_dr"}:
+        self.transform.set_offset(...)
+    # 结构性参数：accept 循环 / Web 服务端口需重启
+    restart.extend(k for k in ("robot_mode", "web_port", "log_ingest_port")
+                   if k in changed_keys)
+    return restart
 ```
 
-## 同色消歧逻辑
+- **标量参数**（AI 温度、token、速度/偏移等）立即生效。
+- **连接参数**（host/port/url）变化时自动重连。
+- **结构性参数**（`robot_mode`、`web_port`、`log_ingest_port`）无法热更新，
+  函数返回对应字段名，提示用户重启。
+
+## 证据落盘
 
 ```python
-def _disambiguate_block(self, objects: list[BlockObject], color: str) -> BlockObject | None:
-    """从多个同色物体中选出源区的方块。"""
-    if not objects:
-        return None
-    if len(objects) == 1:
-        return objects[0]
+# src/embodied_agent/agent/evidence.py
+class EvidenceStore:
+    def __init__(self, root: str = "./data/evidence"):
+        self._root = Path(root)
+        self._root.mkdir(parents=True, exist_ok=True)
 
-    # 排除已知放置位置附近的（那是已放置的方块，不是源区的）
-    candidates = []
-    for obj in objects:
-        near_placed = False
-        for placed_color, tray_color in self.placed_blocks.items():
-            # 如果这个物体在已放置托盘附近，排除
-            # （需要托盘坐标缓存）
-            pass
-        if not near_placed:
-            candidates.append(obj)
-
-    return candidates[0] if candidates else objects[0]
+    def save_card_image(self, tag: str, image_path: str) -> str
+    def save_ai_raw(self, tag: str, model: str, raw: str) -> str
+    def save_assembly(self, tasks: list, model: str, raw: str) -> str
+    def save_report(self, tag: str, report: dict) -> str
 ```
 
-## 与其他模块的调用关系
+保存内容（`data/evidence/`）：
 
-```
-AgentOrchestrator
-    │
-    ├── speech.speak() / speak_file() / wait_for_tts_done()
-    ├── speech.on_wakeup() / on_asr_result()
-    │
-    ├── ai.recognize_intent() / analyze_scene() / parse_assembly()
-    │
-    ├── vision.detect_block() / detect_tray() / capture_task_card()
-    │
-    ├── robot.move_joint() / descend() / ascend() / grip() / release()
-    ├── robot.go_home() / stop() / get_pose() / light_on() / light_off()
-    │
-    └── gui.push_state() / push_progress() / push_log()
-```
+- 任务卡原图：`taskcard{1,2}_{ts}.jpeg`
+- 大模型原始响应：`ai_raw_{tag}_{ts}.txt`（含模型名/时间戳）
+- 装配指令 JSON：`assembly_{ts}.json`
+- 任务报告：`report_{tag}_{ts}.json`
+
+每次写入立即落盘，满足任务书"大模型解析过程需要以文本形式保存，要有时间戳"的要求。
 
 ## 文件结构
 
@@ -357,14 +627,11 @@ src/embodied_agent/agent/
 ├── orchestrator.py       # AgentOrchestrator 主类
 ├── state.py              # AgentState 枚举
 ├── intent.py             # judge_intent + fuzzy_match
-└── tasks.py              # AssemblyTask 等数据类
-```
-
-## 配置项
-
-```env
-# Agent 配置
-AGENT_SAFE_HEIGHT=0.15
-AGENT_DESCEND_DISTANCE=0.05
-AGENT_TASK_TIMEOUT=300
+├── context.py            # AgentContext + apply_config
+├── evidence.py           # EvidenceStore 证据落盘
+└── tasks/
+    ├── __init__.py
+    ├── base.py           # BaseTask 抽象基类
+    ├── scene_task.py     # SceneRecognitionTask
+    └── assembly_task.py  # AssemblyTaskRunner
 ```
