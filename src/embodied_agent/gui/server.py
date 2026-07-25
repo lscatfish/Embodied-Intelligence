@@ -10,7 +10,7 @@ from embodied_agent.config import AppConfig
 from embodied_agent.gui.log_reader import normalize_entry
 from embodied_agent.gui.logger import AgentLogger
 from embodied_agent.gui.speech_service import LocalSpeechServiceManager
-from embodied_agent.gui.waypoint import WaypointManager
+from embodied_agent.robot.waypoint import WaypointManager
 
 
 class GuiServer:
@@ -104,7 +104,8 @@ class GuiServer:
             # 视觉：非法命令探活（协议 4.3 保证 ERROR 回执，无副作用）；失败会断开假连接
             vision_ok = await ctx.vision.probe()
             vision_msg = (
-                "已连接（探活通过）" if vision_ok
+                "已连接（探活通过）"
+                if vision_ok
                 else "未连接（无法与 VisionMaster 通信，核对 vision_host:vision_port 与 VM 服务）"
             )
             items.append({"name": "视觉", "ok": vision_ok, "msg": vision_msg})

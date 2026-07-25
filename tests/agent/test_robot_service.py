@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from embodied_agent.config import AppConfig
-from embodied_agent.gui.waypoint import WaypointManager
+from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.robot.service import RobotService
 
