@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from embodied_agent.agent.context import AgentContext
+from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.ai.client import AIClient
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.client import RobotClient
@@ -162,13 +163,13 @@ class TestConfigSave:
         assert "AI_MAX_TOKENS=8000" in content  # 缺失字段追加到末尾
 
 
-# ─── AgentContext.apply_config 编排 ───
+# ─── AgentOrchestrator.apply_config 编排 ───
 
 
-class TestContextApplyConfig:
-    def _make_ctx(self, tmp_path) -> AgentContext:
+class TestOrchestratorApplyConfig:
+    def _make_orch(self, tmp_path) -> AgentOrchestrator:
         config = _make_config(tmp_path)
-        return AgentContext(
+        ctx = AgentContext(
             config=config,
             speech=AsyncMock(),
             vision=AsyncMock(),
@@ -178,36 +179,36 @@ class TestContextApplyConfig:
             evidence=MagicMock(),
             transform=CoordinateTransform(config),
         )
+        return AgentOrchestrator(ctx)
 
     @pytest.mark.asyncio
     async def test_compensation_keys_sync_transform_offset(self, tmp_path):
-        ctx = self._make_ctx(tmp_path)
-        ctx.config.compensation_dx = 0.01
-        ctx.robot.apply_config = AsyncMock(return_value=True)
+        orch = self._make_orch(tmp_path)
+        orch.ctx.config.compensation_dx = 0.01
+        orch.ctx.robot.apply_config = AsyncMock(return_value=True)
 
-        restart = await ctx.apply_config({"compensation_dx"})
+        restart = await orch.apply_config({"compensation_dx"})
 
-        assert ctx.transform.offset["dx"] == 0.01
+        assert orch.ctx.transform.offset["dx"] == 0.01
         assert restart == []
 
     @pytest.mark.asyncio
     async def test_offset_untouched_without_compensation_keys(self, tmp_path):
-        ctx = self._make_ctx(tmp_path)
-        ctx.transform.set_offset(0.05, 0.06, 0.07, 8.0)  # 模拟校核生成的运行时偏移
-        ctx.robot.apply_config = AsyncMock(return_value=True)
+        orch = self._make_orch(tmp_path)
+        orch.ctx.transform.set_offset(0.05, 0.06, 0.07, 8.0)
+        orch.ctx.robot.apply_config = AsyncMock(return_value=True)
 
-        restart = await ctx.apply_config({"ai_max_tokens"})
+        restart = await orch.apply_config({"ai_max_tokens"})
 
-        # 校核偏移不被 .env 的 compensation_* 覆盖（offset.json 优先原则）
-        assert ctx.transform.offset == {"dx": 0.05, "dy": 0.06, "dz": 0.07, "dr": 8.0}
+        assert orch.ctx.transform.offset == {"dx": 0.05, "dy": 0.06, "dz": 0.07, "dr": 8.0}
         assert restart == []
 
     @pytest.mark.asyncio
     async def test_structural_keys_reported_for_restart(self, tmp_path):
-        ctx = self._make_ctx(tmp_path)
-        ctx.robot.apply_config = AsyncMock(return_value=True)
+        orch = self._make_orch(tmp_path)
+        orch.ctx.robot.apply_config = AsyncMock(return_value=True)
 
-        restart = await ctx.apply_config({"robot_mode", "web_port", "ai_model"})
+        restart = await orch.apply_config({"robot_mode", "web_port", "ai_model"})
 
         assert "robot_mode" in restart
         assert "web_port" in restart

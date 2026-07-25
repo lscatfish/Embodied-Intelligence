@@ -43,7 +43,7 @@ class GuiServer:
     async def apply_config(self, changed_keys: set[str]) -> list[str]:
         if not self._orchestrator:
             return []
-        return await self._orchestrator.ctx.apply_config(changed_keys)
+        return await self._orchestrator.apply_config(changed_keys)
 
     async def robot_get_pose(self):
         return await self._orchestrator.ctx.robot.get_pose()
