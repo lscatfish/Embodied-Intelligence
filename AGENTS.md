@@ -59,9 +59,11 @@ agent/context.py             AgentContext（服务对象容器 + 协作式中止
 agent/evidence.py            证据保存（data/evidence/，任务书硬性要求）
 robot/client.py              RobotClient（async TCP，server 模式 accept 循环重连）
 robot/service.py             RobotService：move_to/goto_waypoint/pick_at/place_at/reset
-vision/vm_client.py          VmClient（async，多行读取，BRANCH/OK/NG/ERR 双协议）
+vision/vm_client.py          VmClient（async TCP 连接层，CRLF 单报文）
+vision/protocol.py           VM 协议策略层（VmProtocolV2：裸颜色/多点解析/ERROR·FAILED 弱匹配；VM_PROTOCOL 配置切换）
 vision/service.py            VisionService + WorldState：find_block/find_tray/confirm_placed（基坐标消歧）
 vision/colors.py             中英颜色映射（红 ↔ RED）
+calibration/offset.py        CalibrationService：固定偏移校核（识别→理论位→示教微调→样本→平均→offset.json 热更新）
 ai/client.py                 AIClient（AsyncOpenAI）
 speech/client.py             SpeechClient（WS 事件分发，自动重连）
 logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/异常日志
@@ -72,6 +74,13 @@ logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/�
 
 ## 重要约束
 
+- **面向对象范式（强制）**：业务封装为服务对象/任务对象的单元组件。服务对象暴露高阶方法
+  （如 `robot.pick_at(pose)`、`vision.find_block(color, pose)`），调用方不关心内部实现；
+  任务对象内部编排各服务对象的方法。新增功能 = 给服务对象加方法 / 加任务对象，
+  不得在路由/CLI 里堆过程式逻辑。服务对象方法不得引入大的性能问题（禁止隐式阻塞、
+  禁止无谓的重复连接/重复加载）。
+- **修改不得破坏已有业务逻辑**：改动以"新增方法/新增类"为首选；必须改已有方法时，
+  对外签名与语义保持不变（任务对象/页面无感知），并保证既有测试全部通过。
 - **禁止在事件循环中调用阻塞 I/O**：所有 socket/HTTP/子进程调用必须 `await`；新增耗时操作一律 async。同步 CPU 密集（如 TTS 合成）放 `run_in_executor`。
 - **日志分级**：业务方法日志用 `@logged("模块")`（info，Web 可见）；wire 级收发用 `@logged("模块", level="debug")`（只进 .log 文件，Web 默认隐藏）；异常自动记 `{方法}_error`（error，必上浮）。服务对象构造时接 `logger` 参数（None 则静默）。
 - **排除 `hardware_refs/aubo_dev/`**：该目录是旧版 HTTP 协议实现，已 gitignore，不要参考或修改。
@@ -102,11 +111,14 @@ logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/�
 
 ## 待完成项
 
-- [ ] 上机联调：Lua 脚本（命令-响应模式）+ 九点标定采集 + 真实 VM 12 分支
-- [ ] VM 拍照分支命令名对齐（`vision_capture_cmd`，默认 CAPTURE）
+- [ ] 上机联调：Lua 脚本（命令-响应模式）+ 九点标定采集 + 真实 VM 协议 V2.0 联调
+- [ ] VM 协议 V3（请求携带机器人位姿 x,y,r → VM 直接返回世界坐标）：视觉侧未定稿，落地时新增 `VmProtocolV3` 策略类并切 `VM_PROTOCOL`
+- [ ] 固定偏移校核上机：Web 校核页走完整流程（上半/下半样本 → 应用偏移）
 - [ ] 3 点采样建图路径（CAPTURE_POSITIONS=3）端到端验证
-- [ ] "小具同学"唤醒词模型确认/训练（docs/eai-box-model-adaptation-design.md 第 7 章）
+- [ ] "小具同学"唤醒词模型确认/训练（AI box 新方案待定）
 - [ ] Playwright 前端完整 E2E
+- [x] ~~VM 协议 V2.0 对齐 + CAPTURE 拍照~~（已完成：vision/protocol.py + vm_smoke_server CAPTURE）
+- [x] ~~固定偏移校核（dx/dy/dz/dr）~~（已完成：calibration/offset.py + Web 校核页，待上机）
 - [x] ~~虚拟 IP mock 服务集成到 pytest~~（已完成：test_integration_mock）
 - [x] ~~Lua 脚本重写（命令-响应模式）~~（已完成：robot/lua/command_server.aubo）
 - [x] ~~九点标定脚本~~（已完成：calibration/nine_point.py，待上机采集）

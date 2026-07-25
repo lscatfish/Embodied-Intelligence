@@ -8,7 +8,9 @@
       "home": "Home",
       "home_en": "Home",
       "logs": "Logs",
-      "logs_en": "Logs"
+      "logs_en": "Logs",
+      "calibration": "Calibration",
+      "calibration_en": "Calibration"
     },
     "language": "Language",
     "language_en": "Language"
@@ -152,5 +154,40 @@
       "other": "Other",
       "virtual": "Virtual/VPN"
     }
+  },
+  "calib": {
+    "title": "Photo Zones & Offset Calibration",
+    "zonesTitle": "Photo Zone Waypoints",
+    "goto": "Move Here",
+    "save": "Save Current Pose",
+    "unset": "Not taught",
+    "detectTitle": "Detection Test",
+    "zone": "Zone",
+    "zoneSource": "Block Source",
+    "zoneTarget": "Tray Area",
+    "detect": "Detect",
+    "cameraCoord": "Camera (mm)",
+    "baseCoord": "Base (m)",
+    "noObject": "No object detected",
+    "checkTitle": "Calibration Flow",
+    "checkHint": "Detect & move to theoretical pose → jog until aligned → save sample",
+    "startPick": "Pick Check (block)",
+    "startPlace": "Place Check (tray)",
+    "theoretical": "Theoretical",
+    "pendingHint": "Jog the arm with the teach pendant, then save the sample",
+    "saveSample": "Save Sample",
+    "samplesTitle": "Calibration Samples",
+    "kind": "Kind",
+    "kindPick": "Pick",
+    "kindPlace": "Place",
+    "time": "Time",
+    "delete": "Delete",
+    "empty": "No samples",
+    "offsetTitle": "Fixed Offset",
+    "currentOffset": "Effective",
+    "apply": "Apply Offset (sample mean)",
+    "applied": "Applied",
+    "confirmGoto": "The robot will move. Continue?",
+    "confirmApply": "Apply the sample-mean offset to all coordinate solving?"
   }
 }

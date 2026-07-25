@@ -4,6 +4,13 @@
 > **asyncio 原生 + 服务对象/任务对象** 架构——职责划分仍有效，具体类签名以代码
 > （`src/embodied_agent/`）与 `docs/superpowers/specs/2026-07-24-async-refactor-fix-plan.md` 为准。
 
+> ⚠️ **实现演进说明（2026-07-25）**：协议已对齐 V2.0（权威说明见
+> `docs/VisionMaster_TCP视觉接口协议.md`）——裸颜色命令（废弃 `B_`/`T_` 前缀）、
+> 单报文多点 `BRANCH;COUNT;COLOR;(X;Y;ANGLE)`、`ERROR`/`FAILED` 弱匹配。
+> 请求构造与响应解析抽为策略层 `vision/protocol.py`（`VM_PROTOCOL` 配置切换），
+> VM 不感知区域（方块/托盘由机械臂所在拍照位决定，VisionService 按上下文包装类型）。
+> 拍照 `CAPTURE` 弱解析回执，取图只认本次拍照后新生成的 `00_*.jpeg`。
+
 
 ## 概述
 

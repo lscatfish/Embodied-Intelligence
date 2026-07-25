@@ -17,8 +17,8 @@ class SceneRecognitionTask(BaseTask):
         started = time.monotonic()
         ctx.check_cancel()
 
-        # 1. 移动到任务卡观察位，开灯拍照
-        await self._goto_obs("task_card_obs")
+        # 1. 移动到任务一场景拍照位，开灯拍照
+        await self._goto_obs("scene_obs")
         ctx.check_cancel()
         await ctx.robot.light(True)
         image_path = await ctx.vision.capture_task_card()

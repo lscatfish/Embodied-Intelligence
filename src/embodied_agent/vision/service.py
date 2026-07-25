@@ -9,7 +9,7 @@ from __future__ import annotations
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.transform.coordinate import CoordinateTransform
-from embodied_agent.vision.colors import to_zh
+from embodied_agent.vision.colors import to_en, to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.vm_client import VmClient
 
@@ -79,15 +79,18 @@ class VisionService:
 
     @logged("vision")
     async def detect_blocks(self, color: str, capture_pose: RobotPose) -> list[BlockObject]:
-        """检测源区指定颜色方块，返回对象列表（相机坐标 + 拍照位姿）。"""
-        result = await self._vm.detect_block(color)
-        return [self._with_pose(obj, capture_pose) for obj in result.objects]
+        """检测源区指定颜色方块，返回对象列表（相机坐标 + 拍照位姿）。
+
+        VM 不感知区域：发的是裸颜色查询，"这是方块"由当前在源区拍照位决定。
+        """
+        result = await self._vm.detect_objects(color)
+        return [self._wrap(obj, BlockObject, color, capture_pose) for obj in result.objects]
 
     @logged("vision")
     async def detect_trays(self, color: str, capture_pose: RobotPose) -> list[TrayObject]:
         """检测目标区指定颜色托盘，返回对象列表（相机坐标 + 拍照位姿）。"""
-        result = await self._vm.detect_tray(color)
-        return [self._with_pose(obj, capture_pose) for obj in result.objects]
+        result = await self._vm.detect_objects(color)
+        return [self._wrap(obj, TrayObject, color, capture_pose) for obj in result.objects]
 
     # ─── 高阶：消歧 + 基坐标，一步到位 ───
 
@@ -112,9 +115,9 @@ class VisionService:
     # ─── 内部 ───
 
     @staticmethod
-    def _with_pose(obj, capture_pose: RobotPose):
-        obj.capture_pose = capture_pose
-        return obj
+    def _wrap(obj: VisionObject, cls, color: str, capture_pose: RobotPose):
+        """按区域上下文把裸检测结果包装成具体类型，并记录拍照位姿。"""
+        return cls(x=obj.x, y=obj.y, angle=obj.angle, color=to_en(color), capture_pose=capture_pose)
 
     def _disambiguate(self, objects: list, hint_key: str | None = None):
         """同色消歧（基坐标系）：排除已放置位置附近的物体；

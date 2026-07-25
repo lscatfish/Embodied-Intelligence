@@ -53,6 +53,7 @@ def serve() -> None:
     from embodied_agent.robot.service import RobotService
     from embodied_agent.speech.client import SpeechClient
     from embodied_agent.transform.coordinate import CoordinateTransform
+    from embodied_agent.vision.protocol import create_protocol
     from embodied_agent.vision.service import VisionService, WorldState
     from embodied_agent.vision.vm_client import VmClient
 
@@ -65,8 +66,8 @@ def serve() -> None:
         port=config.vision_port,
         timeout=config.vision_timeout,
         image_dir=config.image_dir,
+        protocol=create_protocol(config.vm_protocol),
         capture_cmd=config.vision_capture_cmd,
-        idle_read_ms=config.vm_idle_read_ms,
         logger=gui.logger,
     )
     robot_bind_host = "0.0.0.0" if config.robot_mode == "server" else config.robot_host
@@ -90,6 +91,16 @@ def serve() -> None:
     vision_service = VisionService(vm_client, transform, world, logger=gui.logger)
     robot_service = RobotService(robot_client, gui.waypoints, config, logger=gui.logger)
 
+    # 固定偏移校核：offset.json 存在时优先于 .env 的手动补偿值
+    from embodied_agent.calibration.offset import CalibrationService, CalibrationStore
+
+    calib_store = CalibrationStore()
+    saved_offset = calib_store.load_offset()
+    if saved_offset is not None:
+        transform.set_offset(**saved_offset)
+    calibration = CalibrationService(robot_service, vision_service, transform, calib_store,
+                                     logger=gui.logger)
+
     # 上下文 + 主控
     ctx = AgentContext(
         config=config,
@@ -108,7 +119,7 @@ def serve() -> None:
 
     # 构建 FastAPI + Socket.IO ASGI 应用
     app = FastAPI(title="Embodied Agent GUI")
-    app.include_router(create_router(gui, config))
+    app.include_router(create_router(gui, config, calibration=calibration))
 
     # 静态前端（构建后的 dist/）
     frontend_dist = Path(__file__).parent / "gui" / "frontend" / "dist"

@@ -8,6 +8,7 @@
       </div>
       <nav class="nav">
         <router-link to="/" class="nav-link" active-class="active">{{ $t('app.nav.home') }}</router-link>
+        <router-link to="/calibration" class="nav-link" active-class="active">{{ $t('app.nav.calibration') }}</router-link>
         <router-link to="/logs" class="nav-link" active-class="active">{{ $t('app.nav.logs') }}</router-link>
         <button class="lang-btn" @click="toggleLocale">{{ currentLang === 'zh' ? '中文 / English' : 'English / 中文' }}</button>
       </nav>
