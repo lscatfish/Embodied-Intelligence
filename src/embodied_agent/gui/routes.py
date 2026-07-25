@@ -10,8 +10,9 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from embodied_agent.config import AppConfig
-from embodied_agent.gui import env_file, host_info, log_reader
-from embodied_agent.gui.eai_deploy import SERVICE_NAME, EaiBoxDeployer
+from embodied_agent.gui import log_reader
+from embodied_agent.gui.ops import env_file, host_info
+from embodied_agent.gui.ops.eai_deploy import SERVICE_NAME, EaiBoxDeployer
 from embodied_agent.gui.server import GuiServer
 
 

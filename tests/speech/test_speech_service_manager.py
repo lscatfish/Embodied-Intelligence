@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from embodied_agent.config import AppConfig
-from embodied_agent.gui.speech_service import REPO_ROOT, LocalSpeechServiceManager
+from embodied_agent.gui.ops.speech_service import REPO_ROOT, LocalSpeechServiceManager
 
 
 @pytest.fixture
@@ -26,15 +26,15 @@ def test_manager_uses_repo_root_as_cwd(manager):
 
 
 def test_start_reports_already_running_if_port_open(manager):
-    with patch("embodied_agent.gui.speech_service._port_open", return_value=True):
+    with patch("embodied_agent.gui.ops.speech_service._port_open", return_value=True):
         res = manager.start()
     assert res["ok"] is True
     assert "已在" in res["msg"]
 
 
 def test_start_fails_without_uv(manager):
-    with patch("embodied_agent.gui.speech_service._port_open", return_value=False):
-        with patch("embodied_agent.gui.speech_service._find_uv", return_value=None):
+    with patch("embodied_agent.gui.ops.speech_service._port_open", return_value=False):
+        with patch("embodied_agent.gui.ops.speech_service._find_uv", return_value=None):
             res = manager.start()
     assert res["ok"] is False
     assert "找不到 uv" in res["msg"]
@@ -44,9 +44,11 @@ def test_start_builds_correct_command(manager):
     fake_proc = MagicMock()
     fake_proc.poll.return_value = None
 
-    with patch("embodied_agent.gui.speech_service._port_open", side_effect=[False, True]):
-        with patch("embodied_agent.gui.speech_service._find_uv", return_value="uv"):
-            with patch("embodied_agent.gui.speech_service._spawn_with_file_log", return_value=fake_proc) as spawn_mock:
+    with patch("embodied_agent.gui.ops.speech_service._port_open", side_effect=[False, True]):
+        with patch("embodied_agent.gui.ops.speech_service._find_uv", return_value="uv"):
+            with patch(
+                "embodied_agent.gui.ops.speech_service._spawn_with_file_log", return_value=fake_proc
+            ) as spawn_mock:
                 with patch.object(manager, "_health_ready", return_value=True):
                     res = manager.start()
 
@@ -61,10 +63,10 @@ def test_start_reports_console_log_on_early_exit(manager):
     fake_proc = MagicMock()
     fake_proc.poll.return_value = 1
 
-    with patch("embodied_agent.gui.speech_service._port_open", return_value=False):
-        with patch("embodied_agent.gui.speech_service._find_uv", return_value="uv"):
-            with patch("embodied_agent.gui.speech_service._spawn_with_file_log", return_value=fake_proc):
-                with patch("embodied_agent.gui.speech_service._tail_file", return_value="module not found"):
+    with patch("embodied_agent.gui.ops.speech_service._port_open", return_value=False):
+        with patch("embodied_agent.gui.ops.speech_service._find_uv", return_value="uv"):
+            with patch("embodied_agent.gui.ops.speech_service._spawn_with_file_log", return_value=fake_proc):
+                with patch("embodied_agent.gui.ops.speech_service._tail_file", return_value="module not found"):
                     res = manager.start()
 
     assert res["ok"] is False
@@ -87,14 +89,14 @@ def test_stop_terminates_and_kills(manager):
 
 
 def test_status_returns_not_running_when_port_closed(manager):
-    with patch("embodied_agent.gui.speech_service._port_open", return_value=False):
+    with patch("embodied_agent.gui.ops.speech_service._port_open", return_value=False):
         res = manager.status()
     assert res["running"] is False
     assert res["reachable"] is False
 
 
 def test_status_returns_ready_when_health_ready(manager):
-    with patch("embodied_agent.gui.speech_service._port_open", return_value=True):
+    with patch("embodied_agent.gui.ops.speech_service._port_open", return_value=True):
         with patch.object(manager, "_health_status", return_value=(True, True, "已就绪")):
             res = manager.status()
     assert res["running"] is True
@@ -109,9 +111,11 @@ def test_start_uses_file_redirect_not_pipe(manager):
     fake_proc = MagicMock()
     fake_proc.poll.return_value = None
 
-    with patch("embodied_agent.gui.speech_service._port_open", side_effect=[False, True]):
-        with patch("embodied_agent.gui.speech_service._find_uv", return_value="uv"):
-            with patch("embodied_agent.gui.speech_service._spawn_with_file_log", return_value=fake_proc) as spawn_mock:
+    with patch("embodied_agent.gui.ops.speech_service._port_open", side_effect=[False, True]):
+        with patch("embodied_agent.gui.ops.speech_service._find_uv", return_value="uv"):
+            with patch(
+                "embodied_agent.gui.ops.speech_service._spawn_with_file_log", return_value=fake_proc
+            ) as spawn_mock:
                 with patch.object(manager, "_health_ready", return_value=True):
                     res = manager.start()
 

@@ -52,8 +52,9 @@ def _tail_file(path: Path | None, limit: int = 800) -> str:
     except OSError:
         return ""
 
+
 # bridge_dist 在 PC 上的位置：项目根/deploy/linux/bridge_dist
-LOCAL_DIST = Path(__file__).resolve().parents[3] / "deploy" / "linux" / "bridge_dist"
+LOCAL_DIST = Path(__file__).resolve().parents[4] / "deploy" / "linux" / "bridge_dist"
 
 SERVICE_NAME = "eai-bridge.service"
 PC_PROXY_PORT = 18080
@@ -217,9 +218,7 @@ class EaiBoxDeployer:
                 "name": f"PC 代理(:{PC_PROXY_PORT})",
                 "ok": ok,
                 "output": (
-                    f"就绪（{tag}），box 经 http://{pc_ip}:{PC_PROXY_PORT} 下载\n{diagnostic}"
-                    if ok
-                    else diagnostic
+                    f"就绪（{tag}），box 经 http://{pc_ip}:{PC_PROXY_PORT} 下载\n{diagnostic}" if ok else diagnostic
                 ),
             }
         )
@@ -292,7 +291,7 @@ class EaiBoxDeployer:
         cmd = (
             f"cd {self.remote_dir} && "
             "PC_IP=$(echo $SSH_CONNECTION | awk '{print $1}') && "
-            "sed -i \"s/^AUBO_SPEECH_BRIDGE_TARGET_HOST=.*/AUBO_SPEECH_BRIDGE_TARGET_HOST=$PC_IP/\" .env && "
+            'sed -i "s/^AUBO_SPEECH_BRIDGE_TARGET_HOST=.*/AUBO_SPEECH_BRIDGE_TARGET_HOST=$PC_IP/" .env && '
             "grep -E 'HOST|PORT' .env"
         )
         self._step("同步 .env（含 PC IP）", cmd)
@@ -300,8 +299,7 @@ class EaiBoxDeployer:
     def _install_service(self) -> None:
         unit = UNIT_TEMPLATE.format(remote_dir=self.remote_dir)
         write_cmd = (
-            "mkdir -p ~/.config/systemd/user && "
-            f"cat > ~/.config/systemd/user/{SERVICE_NAME} <<'UNITEOF'\n{unit}UNITEOF"
+            f"mkdir -p ~/.config/systemd/user && cat > ~/.config/systemd/user/{SERVICE_NAME} <<'UNITEOF'\n{unit}UNITEOF"
         )
         self._step("写 systemd unit", write_cmd)
         # daemon-reload 不需要服务名
@@ -316,9 +314,7 @@ class EaiBoxDeployer:
             ok, out = self._run(f"loginctl enable-linger {self.user} 2>&1", timeout=15)
         else:
             # sudo -S 从 stdin 读密码；输出不含密码本身
-            ok, out = self._run(
-                f"echo {self.password} | sudo -S loginctl enable-linger {self.user} 2>&1", timeout=15
-            )
+            ok, out = self._run(f"echo {self.password} | sudo -S loginctl enable-linger {self.user} 2>&1", timeout=15)
         # 验证 linger 是否生效
         ok_v, verify = self._run(f"loginctl show-user {self.user} --value -p Linger 2>&1", timeout=10)
         lingering = ok_v and "yes" in verify.lower()

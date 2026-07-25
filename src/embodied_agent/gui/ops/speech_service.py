@@ -15,12 +15,12 @@ from pathlib import Path
 import httpx
 
 from embodied_agent.config import AppConfig
-from embodied_agent.gui.eai_deploy import _find_uv, _port_open, _spawn_with_file_log, _tail_file
+from embodied_agent.gui.ops.eai_deploy import _find_uv, _port_open, _spawn_with_file_log, _tail_file
 from embodied_agent.speech.config import SpeechConfig
 
 _log = logging.getLogger(__name__)
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
 class LocalSpeechServiceManager:
@@ -183,9 +183,7 @@ class LocalSpeechServiceManager:
                     if len(parts) >= 5 and parts[1].endswith(f":{self._port}") and "LISTENING" in line:
                         return int(parts[-1])
             else:
-                out = subprocess.run(
-                    ["lsof", "-ti", f":{self._port}"], capture_output=True, text=True
-                ).stdout.strip()
+                out = subprocess.run(["lsof", "-ti", f":{self._port}"], capture_output=True, text=True).stdout.strip()
                 if out:
                     return int(out.splitlines()[0])
         except Exception:  # noqa: BLE001

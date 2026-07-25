@@ -9,7 +9,7 @@ from embodied_agent.agent.state import AgentState
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.log_reader import normalize_entry
 from embodied_agent.gui.logger import AgentLogger
-from embodied_agent.gui.speech_service import LocalSpeechServiceManager
+from embodied_agent.gui.ops.speech_service import LocalSpeechServiceManager
 from embodied_agent.robot.waypoint import WaypointManager
 
 
