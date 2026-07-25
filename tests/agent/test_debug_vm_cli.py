@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from embodied_agent.cli import _single_image_pool
+from embodied_agent.cli import _convert_moves, _single_image_pool
 
 
 class TestSingleImagePool:
@@ -41,3 +41,22 @@ class TestSingleImagePool:
         monkeypatch.chdir(tmp_path)
         with pytest.raises(SystemExit, match="任务卡照片不存在"):
             _single_image_pool("taskcard1")
+
+
+class TestConvertMoves:
+    def test_chinese_colors(self):
+        assert _convert_moves(("黄:红", "绿:蓝")) == ["YELLOW:RED", "GREEN:BLUE"]
+
+    def test_english_colors_normalized(self):
+        assert _convert_moves(("yellow:red",)) == ["YELLOW:RED"]
+
+    def test_mixed_and_whitespace(self):
+        assert _convert_moves((" 黄 : RED ",)) == ["YELLOW:RED"]
+
+    def test_bad_format_exits(self):
+        with pytest.raises(SystemExit, match="--move 格式错误"):
+            _convert_moves(("黄-红",))
+        with pytest.raises(SystemExit, match="--move 格式错误"):
+            _convert_moves(("黄:红:蓝",))
+        with pytest.raises(SystemExit, match="--move 格式错误"):
+            _convert_moves(("黄:",))
