@@ -43,31 +43,29 @@ def test_start_fails_without_uv(manager):
 def test_start_builds_correct_command(manager):
     fake_proc = MagicMock()
     fake_proc.poll.return_value = None
-    fake_proc.communicate.return_value = (b"", b"")
-    fake_proc.terminate = MagicMock()
-    fake_proc.wait = MagicMock()
 
     with patch("embodied_agent.gui.speech_service._port_open", side_effect=[False, True]):
         with patch("embodied_agent.gui.speech_service._find_uv", return_value="uv"):
-            with patch("embodied_agent.gui.speech_service.subprocess.Popen", return_value=fake_proc) as popen_mock:
+            with patch("embodied_agent.gui.speech_service._spawn_with_file_log", return_value=fake_proc) as spawn_mock:
                 with patch.object(manager, "_health_ready", return_value=True):
                     res = manager.start()
 
     assert res["ok"] is True
-    cmd = popen_mock.call_args[0][0]
+    cmd = spawn_mock.call_args[0][0]
     assert cmd == ["uv", "run", "embodied-agent", "speech", "pc"]
-    assert popen_mock.call_args[1]["cwd"] == str(REPO_ROOT)
+    assert spawn_mock.call_args[1]["cwd"] == str(REPO_ROOT)
 
 
-def test_start_captures_stderr_on_early_exit(manager):
+def test_start_reports_console_log_on_early_exit(manager):
+    """进程早退：错误信息从控制台日志文件读取（而非 PIPE communicate）。"""
     fake_proc = MagicMock()
     fake_proc.poll.return_value = 1
-    fake_proc.communicate.return_value = (b"", b"module not found")
 
     with patch("embodied_agent.gui.speech_service._port_open", return_value=False):
         with patch("embodied_agent.gui.speech_service._find_uv", return_value="uv"):
-            with patch("embodied_agent.gui.speech_service.subprocess.Popen", return_value=fake_proc):
-                res = manager.start()
+            with patch("embodied_agent.gui.speech_service._spawn_with_file_log", return_value=fake_proc):
+                with patch("embodied_agent.gui.speech_service._tail_file", return_value="module not found"):
+                    res = manager.start()
 
     assert res["ok"] is False
     assert "module not found" in res["msg"]

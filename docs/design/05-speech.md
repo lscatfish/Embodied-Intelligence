@@ -1,29 +1,207 @@
 # 语音模块详细设计
 
-> ⚠️ **实现演进说明（2026-07-24）**：本文档描述的是同步架构时期的设计。当前实现为
-> **asyncio 原生 + 服务对象/任务对象** 架构——职责划分仍有效，具体类签名以代码
-> （`src/embodied_agent/`）与 `docs/superpowers/specs/2026-07-24-async-refactor-fix-plan.md` 为准。
-
-
 ## 概述
 
-语音模块（`src/embodied_agent/speech/`）**已实现且测试通过**，不需要修改。本文档设计的是：
-1. Agent 端的 SpeechClient（轻量封装）
-2. 语音 → 大模型意图判断 → 任务分发 的完整流程
-3. 模糊匹配兜底 + 预合成语音回退
-4. 任务执行中的 TTS 输出
+语音模块采用 **asyncio 原生事件循环 + 服务对象/任务对象** 架构，运行在 PC 端与 Agent 端：
 
-## 不动的部分（已实现，不要乱动）
+- **PC 语音服务**（`src/embodied_agent/speech/pc_service.py`）：常驻 FastAPI 服务，负责唤醒词检测、VAD 语音活动检测、ASR 语音识别、TTS 语音合成，并通过 WebSocket 与 EAI_BOX 盒子和 Agent 端双向通信。
+- **EAI_BOX 桥接**（`src/embodied_agent/speech/eai_bridge.py`）：运行在盒子上，负责采集麦克风音频上传 PC、接收 PC 下发的 PCM 并调用 `aplay` 播放。
+- **Agent 端 SpeechClient**（`src/embodied_agent/speech/client.py`）：连接 PC 语音服务的事件流与 TTS HTTP 接口，断线自动重连。
+- **GUI 语音服务管理**（`src/embodied_agent/gui/speech_service.py`）：负责在本地 spawn/停止 PC 语音服务。
 
-| 功能 | 状态 | 说明 |
-|------|------|------|
-| 唤醒词检测 | ✅ | Azure Keyword，"小具同学" |
-| VAD 语音活动检测 | ✅ | Silero ONNX |
-| ASR 语音转文字 | ✅ | Qwen3-ASR，CUDA，空闲自动释放显存 |
-| TTS 文字转语音 | ✅ | Piper ONNX |
-| 音频流 | ✅ | 已修复卡顿/延迟 bug |
-| 显存管理 | ✅ | ASR 空闲 2s 自动 unload |
-| EAI_BOX 桥接 | ✅ | 纯音频 I/O |
+当前实现已把多次偶发卡死事故定位到终局根因（见[事故根因与演进](#事故根因与演进)），并据此重构了 Azure 唤醒引擎喂流、PCM 发送超时重传、事件循环看门狗、GUI 子进程日志重定向等机制。
+
+## 组件架构
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                              PC（Windows）                                    │
+│  ┌───────────────────────────────────────────────────────────────────────┐  │
+│  │                    SpeechPipeline（asyncio 事件循环）                   │  │
+│  │  ┌──────────────┐  ┌─────────────┐  ┌───────────┐  ┌───────────────┐  │  │
+│  │  │ Azure 唤醒引擎 │  │ Silero VAD  │  │ Qwen3 ASR │  │  Piper TTS    │  │  │
+│  │  │(feeder 线程) │  │(RealtimeSession)│ │(sherpa-onnx)│ │(CPU, 61MB) │  │  │
+│  │  └──────┬───────┘  └──────┬──────┘  └─────┬─────┘  └───────┬───────┘  │  │
+│  │         │                 │               │                │         │  │
+│  │         ▼                 ▼               ▼                ▼         │  │
+│  │  on_bridge_pcm ──▶ session.push_chunk ──▶ asr.decode ──▶ tts.synthesize │  │
+│  │         │                                                 │         │  │
+│  │         │            AgentEvent(ws)                       │         │  │
+│  │         │    wakeup.detected / asr.final / tts.finished   │         │  │
+│  │         │◀────────────────────────────────────────────────│         │  │
+│  │         │                                                 │         │  │
+│  │         └──────────────▶ _send_pcm_to_bridge ─────────────┘         │  │
+│  │                                                           │         │  │
+│  │                              ┌──────────────────┐        │         │  │
+│  │                              │ _loop_watchdog   │        │         │  │
+│  │                              │ (5s hb + 栈转储) │◀───────┘         │  │
+│  │                              └──────────────────┘                  │  │
+│  └───────────────────────────────────────────────────────────────────────┘  │
+│          ▲                                            ▲                      │
+│          │ WebSocket /v1/audio                        │ WebSocket /v1/events │
+│          │                                            │ HTTP /v1/tts         │
+│  ┌───────┴────────┐                          ┌────────┴─────────┐           │
+│  │   EAI_BOX      │                          │ Agent SpeechClient│           │
+│  │ (eai_bridge.py)│                          │ (client.py)       │           │
+│  │ mic ──▶ aplay  │                          │ speak / wait      │           │
+│  └────────────────┘                          └───────────────────┘           │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+## PC 语音服务：SpeechPipeline
+
+`SpeechPipeline` 是 PC 端语音核心，由 `create_app()` 在 FastAPI 生命周期中实例化，并在关闭时销毁。
+
+### 音频入口：`on_bridge_pcm`
+
+每个音频块来自 EAI_BOX 的 `/v1/audio` WebSocket，格式为 16 kHz、单声道、int16 PCM。处理链：
+
+1. **唤醒词检测**：仅在 `_wakeup_enabled=True` 时执行。调用 `self.wake.process(pcm)`，命中后发布 `wakeup.detected`、禁用唤醒、重置 VAD session，并异步播放预合成唤醒应答。
+2. **VAD / 流式 ASR 缓存**：唤醒后，音频进入 `RealtimeSession.push_chunk()`。
+   - `speech_start`：用户开始说话。
+   - `speech_end`：检测到足够静音，取出缓存音频送 ASR 解码；解码后**先执行 `_unload_asr()` 再发布 `asr.final`**；最后重新启用唤醒监听。
+   - `interrupt`：当前正在播报时被用户插话，调用 `cancel_tts("wakeup")`。
+
+### 唤醒应答播放抑制
+
+唤醒命中后播放预合成 WAV 期间，会设置 `_vad_suppress_until = 当前时间 + 音频时长 + 0.4s`，避免麦克风把机器人自己的应答采成用户指令。
+
+### ASR 显存释放策略
+
+Qwen3-ASR 默认使用 CUDA 推理，模型约 942 MB。ONNX Runtime 的 CUDA arena 在 session 存活期间不会把显存还给驱动，因此提供 `asr.unload()` 显式析构。
+
+当前策略（保险方案）：
+
+- 配置项 `AUBO_SPEECH_ASR_IDLE_UNLOAD_S`：语义为开关，`>0` 启用，`=0` 禁用（显存常驻）。**默认 `0.0`**。
+- 启用时，ASR 解码完成后、发布 `asr.final` 之前，先把 recognizer 置 `None` 并 `gc.collect()`，再通知 Agent。
+  - 此时 Agent 尚未收到文本、LLM 尚未开始生成，GPU 大概率空闲，`cudaFree` 可瞬时完成；
+  - 即使撞上 GPU 忙，阻塞也仅表现为本次识别变慢，不会连累后续 TTS/播报环节。
+
+### TTS 串行化与播报保障
+
+TTS 调用路径：
+
+```
+Agent POST /v1/tts
+  └─▶ on_agent_tts(req)  [_tts_lock 串行]
+        └─▶ _do_agent_tts(req)
+              ├─▶ 发布 tts.started
+              ├─▶ 合成 PCM（Piper，CPU，约 61 MB）
+              ├─▶ 有 bridge 时 _send_pcm_to_bridge(pcm, sr, seq)
+              │     └─▶ 等 playback_done 回执（按 seq 匹配）
+              └─▶ 发布 tts.finished（成功/失败都发）
+```
+
+关键保护：
+
+- `_tts_lock`：防止连续/并发 TTS 的 PCM 流交叉、回执串话。
+- `_bridge_send_lock`：取消控制帧与 PCM 帧不会并发发送。
+- `_send_pcm_to_bridge`：
+  - PCM 按 **16 KB 分片**发送（`_PCM_CHUNK_BYTES = 16 * 1024`）；
+  - 单次 `send` 设置 **5 秒超时**（`_SEND_TIMEOUT_S = 5.0`），避免 Wi-Fi 丢包时 TCP 重传退避导致无限阻塞；
+  - 整段最多重发 **3 次**（`_SEND_MAX_ATTEMPTS = 3`），盒子收到重复 `playback_start` 会重置缓冲，天然幂等；
+  - 3 次都失败则主动关闭 bridge WebSocket，触发盒子重连，并由 `_do_agent_tts` 兜底发布 `tts.finished`，防止 Agent 白等。
+- `_wait_playback_done(seq, timeout)`：按 `seq` 精确匹配 bridge 的 `playback_done` 回执；旧版 bridge 无 `seq` 时走超时兜底。
+
+### 循环看门狗：`_loop_watchdog`
+
+```python
+async def _loop_watchdog(dump_dir: Path, interval_s: float = 5.0, dump_threshold_s: float = 15.0)
+```
+
+- 每 5 秒记录 `pc hb alive`；若循环 lag > 1 秒记 warning，> 15 秒记 error。
+- 每个心跳周期重新布防 `faulthandler.dump_traceback_later(15s, file=dump_file)`；事件循环一旦冻结超过 15 秒，C 级定时器在冻结进行中把全线程 Python 栈 dump 到 `data/logs/loop_dump_YYYYmmdd_HHMMSS.txt`。
+
+## 唤醒引擎：Azure Keyword
+
+`src/embodied_agent/speech/engines/azure_wakeup.py`
+
+Azure Speech SDK 的 `PushAudioInputStream.write()` 在识别会话结束（唤醒命中/取消）时，偶发阻塞 87~116 秒等待 SDK 重建会话恢复消费，期间会拖死整个音频管道。
+
+重构后采用**喂流队列 + 专职 feeder 线程**隔离：
+
+- `process(pcm)` 不再直接写流，而是把 PCM 字节投入有界队列 `_feed_queue`（`maxsize=_FEED_QUEUE_MAX = 20`，约 2 秒音频）。
+- 队列满时**丢弃最旧**的块（唤醒场景陈旧音频无价值）。
+- 专职 `azure-wake-feeder` 后台线程执行 `stream.write()`；write 阻塞只影响本线程，不阻塞主事件循环。
+- 唤醒命中后通过 `_arm_async()` 在后台线程重新武装 `recognize_once_async`，并记录 re-arm cost。
+
+效果：SDK 慢重建期间仅唤醒检测暂时打折（软降级），VAD/ASR/TTS 不受影响。
+
+## ASR 引擎：Qwen3ASR
+
+`src/embodied_agent/speech/engines/qwen3_asr.py`
+
+- 基于 `sherpa-onnx` 的 Qwen3-ASR，支持 `cpu`/`cuda`/`tensorrt` provider，默认 `cuda`。
+- Windows 下预加载 venv 的 `onnxruntime.dll` 与 cuDNN 9 分库，避免系统 `System32` 中的旧版本 DLL 导致 API 版本不匹配崩溃。
+- 模型大小：约 942 MB（decoder 721 MB + encoder 174 MB + conv_frontend 42 MB）。
+- `unload()`：析构 recognizer + `gc.collect()`，由 PC 服务在解码后按需调用。
+- `decode(waveform)`：接受 float32 单声道 16 kHz 波形，返回识别文本。
+
+## TTS 引擎：PiperTTS
+
+`src/embodied_agent/speech/engines/piper_tts.py`
+
+- 离线 CPU 推理，模型约 61 MB。
+- 默认 provider 为 CPU，合成实测约 0.18~0.26 秒。
+- 支持 `length_scale`/`noise_scale`/`noise_w` 参数调节语速与音色。
+- 返回 `(int16 PCM, sample_rate)`。
+
+## EAI_BOX 桥接：EaiAudioBridge
+
+`src/embodied_agent/speech/eai_bridge.py`
+
+盒子端程序，负责与 PC `/v1/audio` WebSocket 通信。
+
+- **上行**：`CaptureAudioIO` 采集麦克风，每 100 ms（`bridge_chunk_ms`）一个 int16 块，通过 WS 发到 PC。
+- **下行控制帧** `PlaybackControl`：
+  - `playback_start`：开始接收一段 PCM，附带 `seq`。
+  - `playback_end`：把已接收 PCM 写成临时 WAV，调用 `aplay -D default` 播放。
+  - `cancel_playback`：终止当前 `aplay` 进程。
+  - `playback_done`：`aplay` 退出后回发给 PC，回显 `seq`。
+  - `ping`/`pong`：链路保活。
+- **PCM 接收进度取证**：每收到 64 KB 记一次 `playback pcm received: X total`，用于区分"PC 没发"与"盒子没收到"。
+- **心跳**：每 5 秒 `hb alive`；心跳停说明盒子事件循环冻结。
+- **日志推送**：`_WsLogPushSink` 把盒子 loguru 日志通过 WS 推到 PC `log_ingest_port`，供前端日志查看器统一 tail。
+
+## Agent 端：SpeechClient
+
+`src/embodied_agent/speech/client.py`
+
+Agent 连接 PC 语音服务的轻量封装：
+
+- **WebSocket 事件流** `/v1/events`：断线后自动重连（指数退避，无限重试）。
+- **HTTP TTS** `/v1/tts`：
+  - 每次生成唯一 `request_id`；
+  - `tts.finished` 事件按 `session_id == request_id` 精确匹配，防止迟到回执解开新等待；
+  - 捕获 `httpx.ConnectError` 与 `httpx.TimeoutException` 不抛异常，立即置位 `_tts_event`，让 `wait_for_tts_done` 不白等。
+- **事件分发队列**：`_listen` 只入队不执行回调，`_dispatch_loop` 顺序分发。避免业务回调阻塞 WS 读取导致死锁。
+- **`apply_config(base_url)`**：热更新语音服务地址；地址变化时断开当前 WS，靠自动重连循环接新地址。
+
+回调接口：
+
+- `on_wakeup(callback)`
+- `on_asr_result(callback(text))`
+- `on_tts_finished(callback)`
+- `on_connection_change(callback(connected))`
+
+等待接口：
+
+- `wait_for_tts_done(timeout=30.0)`
+
+## GUI 本地语音服务管理
+
+`src/embodied_agent/gui/speech_service.py`
+
+`LocalSpeechServiceManager` 负责在 PC 本机启停 `embodied-agent speech pc`。
+
+- **启动**：调用 `_spawn_with_file_log(cmd, log_path, cwd)`，把子进程的 `stdout`/`stderr` 重定向到文件，**绝不用 PIPE**。
+  - Windows 管道读端无人消费时，loguru 写 `stderr` 会永久阻塞，进而冻结整个子进程事件循环（见事故根因）。
+  - 日志文件路径：`data/logs/speech_console_YYYYmmdd_HHMMSS.log`。
+- **停止**：
+  1. 先终止本类启动的 `uv run` 启动器进程；
+  2. 再按监听端口反查 PID，Windows 用 `netstat -ano` + `taskkill /PID <pid> /T /F` 杀进程树。
+  原因：`uv run` 的 python 子进程在启动器被杀后会变成孤儿继续占端口（Windows 无信号转发），必须按端口补杀。
+- **状态**：`/health` 返回 `ready` 与模型文件检查。
 
 ## 语音交互完整流程
 
@@ -31,225 +209,51 @@
 用户说"小具同学"
     │
     ▼
-[PC 语音服务] 唤醒检测 → 播放预合成回复"我已就绪，请下达指令"
+[PC 语音服务] Azure 唤醒命中 → 发布 wakeup.detected
+    │                              播放预合成回复"我已就绪，请下达指令"
+    ▼
+[PC 语音服务] VAD 检测到 speech_start → 录音
     │
     ▼
-[PC 语音服务] 自动录音 → VAD → ASR → 推送 asr.final {text: "启动装配任务"}
+[PC 语音服务] VAD 检测到 speech_end → ASR 解码 → 先 _unload_asr → 发布 asr.final
     │
     ▼
 [Agent] 收到 asr.final
     │
     ▼
-[Agent → AI] 发送 text 给大模型做意图判断
+[Agent → AI] 意图判断（0=停止，1=任务一，2=任务二，3=其他，4=复位）
     │
-    ├── 大模型输出 "1" → 任务一（场景识别）
-    ├── 大模型输出 "2" → 任务二（智能装配）
-    ├── 大模型输出 "0" → 停止/取消
-    └── 大模型输出无法解析 → 模糊匹配兜底
-                              │
-                              ├── 匹配成功 → 执行对应任务
-                              └── 匹配失败 → 播放"小具没有听清楚，请再讲一遍"
-                                             → 什么都不做，回到等待状态
+    ├── 任务一/二：speak("开始执行...") → 等 tts.finished → execute_taskX()
+    ├── 停止：speak("已停止...") + robot 急停/释放/回原点
+    ├── 复位：机器人复位 + 状态回到 IDLE，开启新一轮任务
+    └── 其他/没听清：speak_file(not_clear.wav)
 ```
 
-## 意图判断（三分类）
+**唤醒后自动开启新一轮监听**：处理完一条指令后 `_wakeup_enabled = True`，用户可再次说唤醒词。
 
-### 大模型 Prompt
+## 意图判断（Agent 侧）
 
-```
-你是一个语音指令分类器。用户通过语音下达指令，你需要判断其意图。
+Agent 把 ASR 文本送给大模型做五分类：
 
-判断规则：
-- 任务一（场景识别）：包含"场景""识别""任务一""任务1""拍照""看看""观察""描述"等
-- 任务二（智能装配）：包含"装配""组装""任务二""任务2""放置""抓取""方块""开始执行"等
-- 停止：包含"停止""停下""取消""不做了""暂停""终止""别动了""紧急停止"等
+- `0`：停止/取消
+- `1`：任务一（场景识别）
+- `2`：任务二（智能装配）
+- `3`：其他/闲聊/没听清/不确定
+- `4`：复位（重新开始新一轮）
 
-思考要求：
-- 简短思考（一句话说明判断依据）
-- 考虑语音识别可能的错别字（如"装佩"→"装配"，"停子"→"停止"）
-- 考虑口语化表达（如"不干了""算了""别弄了"都算停止）
+大模型被强制禁止思考、禁止解释，直接输出单个数字。输出 `3` 或无法解析时进入关键词模糊匹配兜底，仍失败则播放预合成语音"小具没有听清楚，请再讲一遍"。
 
-最终输出：只输出一个数字（0、1 或 2），不要输出其他任何内容。
-0 = 停止
-1 = 任务一
-2 = 任务二
+Agent 侧解析（`src/embodied_agent/ai/client.py`）：取输出中最后一个 `0/1/2/3/4`，映射为 `stop`/`task1`/`task2`/`unknown`/`reset`。
 
-用户输入: {text}
-```
-
-### 输出解析
-
-```python
-def parse_intent(ai_output: str) -> str:
-    """解析大模型输出为意图。"""
-    content = ai_output.strip()
-    # 取最后一个数字（思考后的最终答案）
-    for char in reversed(content):
-        if char in "012":
-            return {"0": "stop", "1": "task1", "2": "task2"}[char]
-    return "unknown"
-```
-
-### 模糊匹配兜底
-
-当大模型输出无法解析（`unknown`）时，用关键词模糊匹配：
-
-```python
-FUZZY_RULES = {
-    "task1": ["场景", "识别", "任务一", "任务1", "拍照", "看看", "观察", "描述"],
-    "task2": ["装配", "组装", "任务二", "任务2", "放置", "抓取", "方块", "开始"],
-    "stop": ["停止", "停下", "取消", "不做", "暂停", "终止", "别动", "算了", "停"],
-}
-
-def fuzzy_match(text: str) -> str:
-    """关键词模糊匹配。返回 "task1"|"task2"|"stop"|"unknown"。"""
-    for intent, keywords in FUZZY_RULES.items():
-        for kw in keywords:
-            if kw in text:
-                return intent
-    return "unknown"
-```
-
-### 完整判断链
-
-```python
-def judge_intent(text: str, ai_client: AIClient) -> str:
-    """意图判断：大模型 → 模糊匹配 → unknown。"""
-    # 第一层：大模型
-    try:
-        output = ai_client.recognize_intent(text)
-        intent = parse_intent(output)
-        if intent != "unknown":
-            return intent
-    except Exception:
-        pass
-
-    # 第二层：模糊匹配兜底
-    intent = fuzzy_match(text)
-    if intent != "unknown":
-        return intent
-
-    # 第三层：彻底失败
-    return "unknown"
-```
-
-## 停止指令处理
-
-当意图判断为 `stop` 时，Agent 执行：
-
-```python
-async def handle_stop(self):
-    """停止所有工作，机器人复位。"""
-    # 1. 停止当前任务（如果在执行中）
-    self.current_task = None
-
-    # 2. 机器人急停 + 释放吸盘 + 回原点
-    self.robot.stop()
-    self.robot.release()
-    self.robot.go_home()
-
-    # 3. 关闭光源
-    self.robot.light_off()
-
-    # 4. 语音确认
-    self.speech.speak("已停止，机器人已复位")
-
-    # 5. 回到 IDLE 等待状态
-    self.state = AgentState.IDLE
-```
-
-## 任务启动播报
-
-识别到任务后，先播报再执行：
-
-```python
-if intent == "task1":
-    self.speech.speak("开始执行场景识别任务")
-    # 等 tts.finished 事件
-    await self.execute_task1()
-
-elif intent == "task2":
-    self.speech.speak("开始执行智能装配任务")
-    await self.execute_task2()
-```
-
-## 任务执行中的 TTS
-
-任务执行过程中，大模型会生成需要播报的内容：
-
-| 场景 | TTS 内容 | 触发时机 |
-|------|----------|----------|
-| 任务卡2 复述 | "我将执行以下装配指令：第一步..." | 指令解析完成后 |
-| 方块缺失 | "红色方块缺失，跳过" | 检测不到方块时 |
-| 放置异常 | "绿色方块放置异常，跳过" | 放置确认失败时 |
-| 任务完成 | "任务已完成" | 单个任务结束 |
-| 全部完成 | "两个任务均已完成" | 两个任务都结束 |
-| 识别失败 | "任务卡识别失败，请确认任务卡位置" | 大模型无法识别 |
-| 没听清 | "小具没有听清楚，请再讲一遍" | 意图判断彻底失败 |
-
-**预合成语音**：高频固定语句（如"我已就绪，请下达指令""小具没有听清楚，请再讲一遍"）提前合成为 WAV 文件，避免实时 TTS 延迟。其他动态内容用实时 TTS。
-
-## SpeechClient — Agent 端封装
-
-```python
-class SpeechClient:
-    """Agent 端的语音交互客户端。
-    
-    连接 PC 语音服务的 /v1/events 和 /v1/tts。
-    语音服务本身已实现，此类只是 Agent 的调用入口。
-    """
-
-    def __init__(self, base_url: str = "http://127.0.0.1:8765"):
-        """base_url 从 config 读取。"""
-
-    # ─── 连接 ───
-
-    async def connect(self) -> bool:
-        """连接 /v1/events WebSocket，开始监听事件。"""
-
-    async def disconnect(self):
-        """断开连接。"""
-
-    @property
-    def is_connected(self) -> bool:
-        """是否已连接。"""
-
-    # ─── 输出（让机器人说话） ───
-
-    async def speak(self, text: str) -> None:
-        """POST /v1/tts，让机器人播报文本。"""
-
-    async def speak_file(self, wav_path: str) -> None:
-        """播放预合成的 WAV 文件（低延迟）。"""
-
-    async def cancel_speak(self) -> None:
-        """打断当前播报。"""
-
-    # ─── 输入（监听事件） ───
-
-    def on_wakeup(self, callback: Callable) -> None:
-        """注册唤醒回调。收到 wakeup.detected 时触发。"""
-
-    def on_asr_result(self, callback: Callable[[str], None]) -> None:
-        """注册 ASR 结果回调。收到 asr.final 时触发，参数为识别文本。"""
-
-    def on_tts_finished(self, callback: Callable) -> None:
-        """注册播报完成回调。"""
-
-    # ─── 等待 ───
-
-    async def wait_for_asr(self, timeout: float = 30.0) -> str | None:
-        """等待下一次 ASR 结果。超时返回 None。"""
-
-    async def wait_for_tts_done(self, timeout: float = 30.0) -> bool:
-        """等待当前播报完成。"""
-```
+详见 `src/embodied_agent/ai/prompts.py` 与 `src/embodied_agent/ai/client.py`。
 
 ## 预合成语音文件
 
+高频固定语句提前合成为 WAV，跳过 Piper 实时合成，降低延迟。PC 服务通过 `TTSRequest.text = "__file__:<path>"` 直接播放。
+
 ```
 assets/speech/
-├── wakeup_reply.wav          # "我已就绪，请下达指令"（已有）
+├── wakeup_reply.wav          # "我已就绪，请下达指令"
 ├── not_clear.wav             # "小具没有听清楚，请再讲一遍"
 ├── start_task1.wav           # "开始执行场景识别任务"
 ├── start_task2.wav           # "开始执行智能装配任务"
@@ -262,34 +266,91 @@ assets/speech/
 ## 配置项
 
 ```env
-# 语音配置（Agent 端）
-SPEECH_SERVICE_URL=http://127.0.0.1:8765
-SPEECH_ASSETS_DIR=./assets/speech
+# 语音服务监听
+AUBO_SPEECH_PC_HOST=0.0.0.0
+AUBO_SPEECH_PC_HTTP_PORT=8765
+AUBO_SPEECH_PC_PORT=9000
+
+# 盒子连接目标
+AUBO_SPEECH_BRIDGE_TARGET_HOST=192.168.1.153
+
+# ASR
+AUBO_SPEECH_ASR_PROVIDER=cuda
+AUBO_SPEECH_ASR_IDLE_UNLOAD_S=0.0   # >0 解码后先卸载再返回；0 显存常驻
+
+# TTS
+AUBO_SPEECH_TTS_LENGTH_SCALE=1.05
+AUBO_SPEECH_TTS_NOISE_SCALE=0.6
+AUBO_SPEECH_TTS_NOISE_W=0.75
+
+# VAD
+AUBO_SPEECH_VAD_THRESHOLD=0.5
+AUBO_SPEECH_VAD_MIN_SPEECH_MS=128
+AUBO_SPEECH_VAD_MIN_SILENCE_MS=800
+
+# 唤醒应答
+AUBO_SPEECH_WAKEUP_REPLY_PATH=./assets/speech/wakeup_reply.wav
 ```
 
 ## 文件结构
 
 ```
 src/embodied_agent/speech/
-├── __init__.py               # 已有，不动
-├── audio_io.py               # 已有，不动
-├── config.py                 # 已有，不动
-├── eai_bridge.py             # 已有，不动
-├── pc_service.py             # 已有，不动
-├── protocol.py               # 已有，不动
-├── session.py                # 已有，不动
-├── vad.py                    # 已有，不动
-├── engines/                  # 已有，不动
-└── client.py                 # 新增：SpeechClient（Agent 端封装）
+├── __init__.py
+├── audio_io.py               # 音频采集/播放基类
+├── config.py                 # SpeechConfig（AUBO_SPEECH_* 环境变量）
+├── eai_bridge.py             # EAI_BOX 桥接（盒子端运行）
+├── pc_service.py             # PC 语音服务主程序
+├── protocol.py               # WebSocket / HTTP 消息协议
+├── session.py                # RealtimeSession（VAD 分句）
+├── vad.py                    # SileroVAD ONNX 封装
+├── client.py                 # Agent 端 SpeechClient
+└── engines/
+    ├── base.py               # 唤醒引擎基类
+    ├── azure_wakeup.py       # Azure Keyword（含 feeder 线程隔离）
+    ├── qwen3_asr.py          # sherpa-onnx Qwen3-ASR
+    └── piper_tts.py          # Piper CPU TTS
 ```
+
+## 事故根因与演进
+
+### 终局定案：Windows PIPE 阻塞 stderr 写，冻结事件循环
+
+2026-07-25 前后语音服务出现多次偶发"黑洞"：HTTP/WS 无响应、`wake.process` 阻塞 59~304 秒、TTS 发送卡住、盒子 chunk gap。排查历经四轮：
+
+1. 最初怀疑 GPU `cudaFree`（ASR 卸载时等待 GPU kernel）与 Wi-Fi 省电/TCP 重传。
+2. 布控 `_loop_watchdog` 后第四次复现，栈转储显示事件循环主线程卡在：
+   ```
+   loguru\_simple_sinks.py write
+   ← pc_service.py _do_agent_tts 的 logger.info(...)
+   ```
+3. 根因：`gui/speech_service.py` 用 `subprocess.Popen(stdout=PIPE, stderr=PIPE)` 启动语音服务但**从不读取管道**；Windows 管道缓冲区满后，子进程 loguru 写 `stderr` 永久阻塞，子进程事件循环被冻结。
+4. 此前加的诊断日志越多，缓冲区满得越快；终端手动启动（stderr=控制台）不犯病，只有 GUI 启动才犯，与使用路径完全吻合。
+
+**修复**：`start()` 改用 `_spawn_with_file_log()` 把 stdout/stderr 重定向到文件；`gui/eai_deploy.py` 的 `_ensure_pc_proxy` 同款修复。
+
+**历史结论修正**：此前归因于 GPU `cudaFree` 和 Wi-Fi/TCP 的两轮推断均被 `loop_dump` 栈转储推翻；三次播放事故实为同一根因。ASR 先卸载后返回等改动属于防御性优化，保留无害。
+
+### Azure 唤醒黑洞修复
+
+SDK `PushAudioInputStream.write()` 在识别会话结束时偶发阻塞 87~116 秒。修复：引入 feeder 线程 + 有界队列，让 write 阻塞与主事件循环解耦。详见[唤醒引擎](#唤醒引擎azure-keyword)。
+
+### ASR 显存释放演进
+
+- 最初：ASR 闲置 2 秒自动 unload，与 LM Studio 共享 GPU 时 `cudaFree` 被放大。
+- 第二轮：改为 GPU 利用率闸门，忙时推迟释放。
+- 第三轮：改为解码后立即 unload + GPU 闸门。
+- 第四轮（当前）：**先卸载显存再发布 `asr.final`**，默认关闭（`asr_idle_unload_s=0.0`）。作为保险方案保留，等待后续独立 worker 进程方案彻底隔离 CUDA 析构。
 
 ## 与其他模块的接口
 
-| 调用方 | 调用什么 | 场景 |
-|--------|----------|------|
+| 调用方 | 调用/接收 | 说明 |
+|--------|-----------|------|
 | Agent 主控 | `speech.on_asr_result(cb)` | 监听用户语音指令 |
 | Agent 主控 | `speech.speak(text)` | 任务中播报动态内容 |
 | Agent 主控 | `speech.speak_file(path)` | 播放预合成固定语句 |
-| Agent 主控 | `speech.wait_for_tts_done()` | 等播报完再执行下一步 |
+| Agent 主控 | `speech.wait_for_tts_done()` | 等播报完成再执行下一步 |
 | Agent 主控 | `speech.cancel_speak()` | 紧急打断播报 |
-| AI 模块 | 接收 ASR 文本做意图判断 | `judge_intent(text, ai_client)` |
+| Agent 主控 | `speech.on_connection_change(cb)` | 监听语音服务连接状态 |
+| AI 模块 | `recognize_intent(text)` | 接收 ASR 文本做意图判断 |
+| GUI | `LocalSpeechServiceManager.start/stop/status` | 启停本地语音服务 |

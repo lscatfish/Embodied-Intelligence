@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import sys
+
 from embodied_agent.gui.eai_deploy import (
     _SKIP_NAMES,
     LOCAL_DIST,
     SERVICE_NAME,
     UNIT_TEMPLATE,
     EaiBoxDeployer,
+    _spawn_with_file_log,
     _systemctl_cmd,
+    _tail_file,
 )
 
 
@@ -187,3 +191,25 @@ class _FakeClient:
 
 
 # remote_deploy.py 相关测试已迁移到 integration 目录，本文件保持单元测试。
+
+
+def test_spawn_with_file_log_no_pipe(tmp_path):
+    """子进程输出重定向到文件（回归：PIPE 不消费会把子进程 stderr 写阻塞，冻结事件循环）。"""
+    log_path = tmp_path / "out" / "console.log"
+    proc = _spawn_with_file_log([sys.executable, "-c", "print('hello-pipe-test')"], log_path)
+    proc.wait(timeout=10)
+    proc.console_log_file.close()
+    assert "hello-pipe-test" in log_path.read_text(encoding="utf-8")
+    # 附带诊断句柄
+    assert proc.console_log_path == log_path
+    # 明确不走 PIPE（PIPE 才是阻塞源）
+    assert proc.stdout is None
+
+
+def test_tail_file(tmp_path):
+    f = tmp_path / "x.log"
+    f.write_text("a" * 1000, encoding="utf-8")
+    tail = _tail_file(f, limit=100)
+    assert tail == "a" * 100
+    assert _tail_file(None) == ""
+    assert _tail_file(tmp_path / "missing.log") == ""

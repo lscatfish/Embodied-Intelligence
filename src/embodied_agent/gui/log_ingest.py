@@ -17,6 +17,8 @@ try:
 except Exception:  # pragma: no cover - 兼容回退
     from websockets.legacy.server import serve  # type: ignore[assignment]
 
+from websockets.exceptions import ConnectionClosedError
+
 from embodied_agent.gui.log_reader import normalize_entry
 
 _log = logging.getLogger(__name__)
@@ -45,12 +47,16 @@ class LogIngestServer:
             _log.error("LogIngestServer 启动失败（端口 %s）：%s", self._port, exc)
 
     async def _handler(self, ws, *args) -> None:  # noqa: ANN001 - *args 兼容 legacy path 参数
-        async for message in ws:
-            entry = self._parse(message)
-            if entry is None:
-                continue
-            self._persist(entry)
-            self._gui.push_log(entry)
+        try:
+            async for message in ws:
+                entry = self._parse(message)
+                if entry is None:
+                    continue
+                self._persist(entry)
+                self._gui.push_log(entry)
+        except ConnectionClosedError:
+            # 盒子 bridge 退出/重连时推送连接随之断开，属正常断连，不打印异常堆栈
+            _log.info("eai_box 日志推送连接断开（bridge 退出或重连）")
 
     def _parse(self, message) -> dict | None:
         """解析一条日志消息为统一格式。坏消息降级为纯文本。"""

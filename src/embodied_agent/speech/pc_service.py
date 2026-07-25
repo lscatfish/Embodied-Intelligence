@@ -20,7 +20,6 @@ from embodied_agent.speech.config import SpeechConfig
 from embodied_agent.speech.engines.base import create_wake_word_engine
 from embodied_agent.speech.engines.piper_tts import PiperTTS
 from embodied_agent.speech.engines.qwen3_asr import Qwen3ASR
-from embodied_agent.speech.gpu import gpu_utilization_percent
 from embodied_agent.speech.protocol import (
     AgentEvent,
     AsrRequest,
@@ -137,8 +136,6 @@ class SpeechPipeline:
         # 固定唤醒应答：加载预合成 WAV（随仓库分发），唤醒时直接发送
         self._wakeup_reply: tuple[np.ndarray, int] | None = None
         self._vad_suppress_until: float = 0.0
-        self._decode_seq: int = 0
-        self._asr_idle_task: asyncio.Task | None = None
         if config.wakeup_reply_path is not None:
             try:
                 with wave.open(str(config.wakeup_reply_path), "rb") as handle:
@@ -187,12 +184,11 @@ class SpeechPipeline:
                 logger.info("VAD: speech start")
             self._last_vad_status = status
             if status == "speech_end":
-                self._decode_seq += 1  # 有新的解码活动，取消挂起的闲置卸载
                 audio = self.session.get_audio()
                 logger.info(f"VAD: speech end, {len(audio) / self.config.sample_rate:.2f}s audio, decoding...")
                 text = await asyncio.get_running_loop().run_in_executor(None, self.asr.decode, audio)
                 logger.info(f"ASR result: {text!r}")
-                self._schedule_asr_unload()
+                await self._unload_asr()
                 await self.bus.publish(
                     AgentEvent(
                         event="asr.final",
@@ -209,41 +205,21 @@ class SpeechPipeline:
             elif status == "interrupt":
                 await self.cancel_tts("wakeup")
 
-    def _schedule_asr_unload(self) -> None:
-        """Unload the ASR engine after an idle timeout to release GPU memory.
+    async def _unload_asr(self) -> None:
+        """解码完成后先卸载 ASR 引擎释放显存，再把识别结果发给客户端（保险方案）。
 
-        GPU 闸门：卸载（cudaFree）会同步等待 GPU，忙时执行会长时间持有 GIL
-        冻结整个语音进程（304s 卡死事故根因）。因此到点后先查 GPU 利用率，
-        忙（如 LM Studio 生成中）则按 asr_unload_retry_s 推迟重查，闲才卸载。
+        cudaFree 会同步等待 GPU 上所有在飞 kernel（如 LLM 生成中）完成，
+        Windows WDDM 驱动模型下跨进程等待被放大，可阻塞数十秒（304s/87s
+        卡死事故根因）。把卸载放在"返回识别结果"之前的语义：
+        - 此刻 Agent 还没收到文本、LLM 尚未开始生成，GPU 大概率空闲，卸载瞬时完成；
+        - 万一撞上 GPU 忙，阻塞发生在"客户端还没拿到结果"阶段，只表现为这次
+          识别慢，不会出现收到结果后 TTS/播报环节卡死；
+        - 卸载完成后显存已释放，随后的 LLM 生成与 ASR 不再抢显存。
         """
-        timeout = self.config.asr_idle_unload_s
-        if timeout <= 0:
-            return
-        if self._asr_idle_task is not None:
-            self._asr_idle_task.cancel()
-        seq = self._decode_seq
-
-        async def _do() -> None:
-            try:
-                await asyncio.sleep(timeout)
-                if seq != self._decode_seq:
-                    return  # 期间有新的解码，放弃本次卸载
-                loop = asyncio.get_running_loop()
-                threshold = self.config.asr_unload_gpu_threshold
-                while seq == self._decode_seq:
-                    util = await loop.run_in_executor(None, gpu_utilization_percent)
-                    if util is None or util < threshold:
-                        break  # 查询失败按空闲处理（保持旧行为）；空闲则卸载
-                    logger.info(f"GPU 利用率 {util}%（≥{threshold}%），ASR 卸载推迟 {self.config.asr_unload_retry_s}s")
-                    await asyncio.sleep(self.config.asr_unload_retry_s)
-                if seq != self._decode_seq:
-                    return  # 等待 GPU 空闲期间有新的解码，放弃本次卸载
-                await loop.run_in_executor(None, self.asr.unload)
-                logger.info("ASR engine unloaded after idle, GPU memory released")
-            except asyncio.CancelledError:
-                pass
-
-        self._asr_idle_task = asyncio.create_task(_do())
+        if self.config.asr_idle_unload_s <= 0:
+            return  # 0 禁用卸载（显存常驻）
+        await asyncio.get_running_loop().run_in_executor(None, self.asr.unload)
+        logger.info("ASR engine unloaded after decode, GPU memory released")
 
     async def _emit_wakeup(self) -> None:
         await self.bus.publish(
@@ -262,7 +238,11 @@ class SpeechPipeline:
         pcm, sr = self._wakeup_reply
         # 抑制窗口 = 音频时长 + 网络/aplay 缓冲余量
         self._vad_suppress_until = time.monotonic() + len(pcm) / sr + 0.4
-        await self._send_pcm_to_bridge(pcm, sr, self._next_playback_seq())
+        try:
+            await self._send_pcm_to_bridge(pcm, sr, self._next_playback_seq())
+        except Exception as exc:  # noqa: BLE001 - 唤醒应答是锦上添花，发送失败不影响主流程
+            logger.warning(f"wakeup reply send failed: {exc}")
+            return
         logger.info("wakeup reply sent to bridge")
 
     def _next_playback_seq(self) -> int:
@@ -306,27 +286,79 @@ class SpeechPipeline:
         return pcm, sr
 
     async def _send_pcm_to_bridge(self, pcm: np.ndarray, sr: int, seq: int) -> None:
-        """发送 playback_start + PCM + playback_end 到 bridge（发送串行化，带 seq）。
+        """发送 playback_start + PCM + playback_end 到 bridge（串行化、分片、超时重试）。
 
-        发送耗时超过 0.5s 记 warning：区分"盒子接收阻塞（背压）"与"本进程冻结"——
-        89s 黑洞排查的关键证据点。
+        设计背景（59s/87s 发送黑洞事故）：Wi-Fi 链路丢包时 TCP 重传退避会让单个大帧
+        的 send 阻塞数十秒，期间 _tts_lock 被占、后续播报全部连累超时。对策：
+        - PCM 分片（16KB/片）发送：小突发对丢包不敏感，且每片有进度日志可精确定位卡点；
+        - 每次 send 带 5s 超时：超时不死等 TCP 退避；
+        - 整段重发最多 3 次（box 收到重复 playback_start 会重置缓冲，天然幂等）；
+        - 3 次都失败：主动关闭连接（触发 box 重连）并抛异常，由 _do_agent_tts 兜底
+          发布 tts.finished，Agent 不会白等。
         """
         assert self.bridge_ws is not None
-        _t0 = time.monotonic()
+        data = pcm.tobytes()
         async with self._bridge_send_lock:
-            await self.bridge_ws.send_text(
+            for attempt in range(1, self._SEND_MAX_ATTEMPTS + 1):
+                try:
+                    await self._send_playback_frames(data, sr, seq)
+                    return
+                except (asyncio.TimeoutError, WebSocketDisconnect, OSError, RuntimeError) as exc:
+                    logger.warning(
+                        f"playback send attempt {attempt}/{self._SEND_MAX_ATTEMPTS} failed (seq={seq}): {exc}"
+                    )
+                    if attempt >= self._SEND_MAX_ATTEMPTS:
+                        await self._close_bridge_ws()
+                        raise
+                    await asyncio.sleep(self._SEND_RETRY_BACKOFF_S)
+
+    # PCM 分片大小（16KB）：大帧一次突发容易在 Wi-Fi 丢包时触发 TCP 重传黑洞
+    _PCM_CHUNK_BYTES = 16 * 1024
+    # 单次 send 超时：不死等 TCP 重传退避（退避可拖 60s+）
+    _SEND_TIMEOUT_S = 5.0
+    # 整段播放的最大重发次数
+    _SEND_MAX_ATTEMPTS = 3
+    # 重发间隔
+    _SEND_RETRY_BACKOFF_S = 1.0
+
+    async def _send_playback_frames(self, data: bytes, sr: int, seq: int) -> None:
+        """完整发送一段播放帧（start + PCM 分片 + end）。任何一步超时/断线即抛异常。"""
+        assert self.bridge_ws is not None
+        _t0 = time.monotonic()
+        await asyncio.wait_for(
+            self.bridge_ws.send_text(
                 PlaybackControl(
                     type="playback_start", sample_rate=sr, channels=1, sample_width=2, seq=seq
                 ).model_dump_json(exclude_none=True)
-            )
-            logger.info(f"playback frame sent: start (seq={seq})")
-            await self.bridge_ws.send_bytes(pcm.tobytes())
-            logger.info(f"playback frame sent: pcm {len(pcm) * 2}B (seq={seq})")
-            await self.bridge_ws.send_text(PlaybackControl(type="playback_end").model_dump_json(exclude_none=True))
-            logger.info(f"playback frame sent: end (seq={seq})")
+            ),
+            timeout=self._SEND_TIMEOUT_S,
+        )
+        total = len(data)
+        sent = 0
+        while sent < total:
+            chunk = data[sent:sent + self._PCM_CHUNK_BYTES]
+            await asyncio.wait_for(self.bridge_ws.send_bytes(chunk), timeout=self._SEND_TIMEOUT_S)
+            sent += len(chunk)
+            logger.info(f"playback pcm chunk sent: {sent}/{total}B (seq={seq})")
+        await asyncio.wait_for(
+            self.bridge_ws.send_text(PlaybackControl(type="playback_end").model_dump_json(exclude_none=True)),
+            timeout=self._SEND_TIMEOUT_S,
+        )
         _cost = time.monotonic() - _t0
         if _cost > 0.5:
             logger.warning(f"playback PCM send blocked {_cost:.2f}s (seq={seq}, 盒子接收阻塞/背压)")
+
+    async def _close_bridge_ws(self) -> None:
+        """主动关闭 bridge 连接（发送连续失败后触发 box 重连）。异常吞掉，状态由路由侧 finally 清理。"""
+        ws = self.bridge_ws
+        if ws is None:
+            return
+        try:
+            await ws.close(code=1011)
+        except Exception:  # noqa: BLE001 - 已处于坏连接，关闭失败无妨
+            pass
+        if self.bridge_ws is ws:
+            self.bridge_ws = None
 
     async def on_agent_tts(self, req: TtsRequest) -> TtsResponse:
         # TTS 串行化：连续/并发播报不会交叉 PCM 流，回执按 seq 一一对应
@@ -388,6 +420,18 @@ class SpeechPipeline:
             )
         except Exception as exc:
             logger.exception("TTS failed")
+            # 兜底发布 tts.finished：Agent 按 request_id 等这个事件，
+            # 失败路径不发它就会白等 30s 超时（59s 发送黑洞事故中 task_done 被连累的原因）
+            await self.bus.publish(
+                AgentEvent(
+                    event="tts.finished",
+                    session_id=req.request_id,
+                    text=req.text,
+                    backend=req.backend,
+                    voice=req.voice,
+                    duration_ms=0,
+                )
+            )
             return TtsResponse(
                 ok=False,
                 error_code="TTS_ENGINE_UNAVAILABLE",
@@ -415,6 +459,45 @@ class SpeechPipeline:
         )
 
 
+async def _loop_watchdog(dump_dir: Path, interval_s: float = 5.0, dump_threshold_s: float = 15.0) -> None:
+    """事件循环看门狗（冻结取证）。
+
+    背景：59s/87s/107s 播放发送黑洞的最终取证——wait_for 超时不触发（定时器排不上）
+    + 盒子零字节收到（用户态缓冲没刷进 socket），都指向"事件循环被 native 调用持
+    GIL 冻结"。机制：
+    - 心跳：每 interval 记一次 "pc hb alive"，lag>1s 记 warning——心跳停 = 循环冻结；
+    - faulthandler C 级定时器：每个心跳周期重新布防，若循环冻结超过 dump_threshold，
+      由 C 线程在**冻结进行中** dump 全线程 Python 栈到 dump_dir/loop_dump_*.txt
+      （不依赖事件循环，GIL 被持也能工作），直接给出持 GIL 的线程与调用点。
+    """
+    import faulthandler
+
+    dump_dir.mkdir(parents=True, exist_ok=True)
+    dump_file = open(  # noqa: SIM115 - 生命周期与看门狗一致，进程退出即关闭
+        dump_dir / f"loop_dump_{datetime.now():%Y%m%d_%H%M%S}.txt", "a", encoding="utf-8"
+    )
+    faulthandler.dump_traceback_later(dump_threshold_s, file=dump_file)
+    last = time.monotonic()
+    try:
+        while True:
+            await asyncio.sleep(interval_s)
+            now = time.monotonic()
+            lag = now - last - interval_s
+            last = now
+            # 本轮没冻结：撤防再布防（冻结中超时未被撤防，C 定时器自动 dump）
+            faulthandler.cancel_dump_traceback_later()
+            faulthandler.dump_traceback_later(dump_threshold_s, file=dump_file)
+            if lag > dump_threshold_s:
+                logger.error(f"event loop frozen {lag:.1f}s, thread stacks dumped to {dump_file.name}")
+            elif lag > 1.0:
+                logger.warning(f"event loop lag: {lag:.2f}s")
+            else:
+                logger.info("pc hb alive")
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+        dump_file.close()
+
+
 _pipeline: SpeechPipeline | None = None
 _bus: AgentEventBus | None = None
 _config: SpeechConfig | None = None
@@ -433,8 +516,17 @@ def create_app(config: SpeechConfig | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         global _pipeline
         _pipeline = SpeechPipeline(_config, _bus)
-        yield
-        _pipeline = None
+        # 循环看门狗（冻结取证）：任务必须持引用，防 GC 回收
+        watchdog_task = asyncio.create_task(_loop_watchdog(Path("data/logs")))
+        try:
+            yield
+        finally:
+            watchdog_task.cancel()
+            try:
+                await watchdog_task
+            except asyncio.CancelledError:
+                pass
+            _pipeline = None
 
     app = FastAPI(lifespan=lifespan)
 
