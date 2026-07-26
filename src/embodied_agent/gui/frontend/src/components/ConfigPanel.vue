@@ -5,7 +5,11 @@
       <h4>{{ $t('configPanel.groups.' + group) }}</h4>
       <div class="field" v-for="(val, key) in fields" :key="key">
         <label>{{ key }}</label>
-        <input v-model="form[key]" :placeholder="String(val)" />
+        <select v-if="key === 'vision_backend'" v-model="form[key]">
+          <option value="vm">VisionMaster</option>
+          <option value="opencv">OpenCV</option>
+        </select>
+        <input v-else v-model="form[key]" :placeholder="String(val)" />
       </div>
     </div>
   </div>
@@ -44,4 +48,5 @@ h4 { font-size: 13px; color: #666; margin-bottom: 6px; border-bottom: 1px solid 
 .field { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 .field label { width: 200px; font-size: 12px; color: #555; font-family: monospace; }
 .field input { flex: 1; padding: 3px 8px; border: 1px solid #d1d5db; border-radius: 3px; font-size: 13px; }
+.field select { flex: 1; padding: 3px 8px; border: 1px solid #d1d5db; border-radius: 3px; font-size: 13px; }
 </style>
