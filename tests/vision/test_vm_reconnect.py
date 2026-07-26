@@ -30,7 +30,7 @@ def _start_server(region="block", **kwargs):
 @pytest.mark.asyncio
 async def test_vm_reconnects_after_connection_lost(tmp_path):
     """冒烟服务重启后，VmClient.send_raw 应自动重连。"""
-    server, thread, port = _start_server("block", image_dir=str(tmp_path), image_pool=str(tmp_path / "nopool"))
+    server, thread, port = _start_server("block", image_dir=str(tmp_path))
     vm = VmClient("127.0.0.1", port, timeout=2.0, image_dir=str(tmp_path))
 
     # 首次通信
@@ -46,9 +46,7 @@ async def test_vm_reconnects_after_connection_lost(tmp_path):
     assert not vm.is_connected
 
     # 重启服务（同端口）
-    server2 = smoke.VmSmokeServer(
-        ("127.0.0.1", port), smoke.Scene({}), "block", image_dir=str(tmp_path), image_pool=str(tmp_path / "nopool")
-    )
+    server2 = smoke.VmSmokeServer(("127.0.0.1", port), smoke.Scene({}), "block", image_dir=str(tmp_path))
     thread2 = threading.Thread(target=server2.serve_forever, daemon=True)
     thread2.start()
 

@@ -34,23 +34,10 @@ def run_bridge() -> None:
 # ─── debug：模块级调试工具（冒烟服务，离线联调，issue #21） ───
 
 
-def _single_image_pool(image_name: str, *, _base_dir: "Path | None" = None) -> str:
-    """把指定任务卡照片放进独立目录（单文件照片池 → CAPTURE 永远返回它）。
-
-    冒烟服务端零改动：池内只有一张图，循环取图恒为这张。
-    """
-    from pathlib import Path
-
-    tool_data = _base_dir or Path(__file__).resolve().parents[2] / "tools" / "vm_smoke_server" / "data"
-    src = tool_data / "image_pool" / f"{image_name}.jpeg"
-    if not src.exists():
-        raise SystemExit(f"任务卡照片不存在: {src}（先把照片复制到 tools/vm_smoke_server/data/image_pool/）")
-    pool_dir = tool_data / "image_pool" / f".single_{image_name}"
-    pool_dir.mkdir(parents=True, exist_ok=True)
-    dst = pool_dir / src.name
-    if not dst.exists() or dst.stat().st_size != src.stat().st_size:
-        dst.write_bytes(src.read_bytes())
-    return str(pool_dir)
+_CAPTURE_SCENE_MAP = {
+    "taskcard1": "scene_obs",
+    "taskcard2": "task_card_obs",
+}
 
 
 def _convert_moves(moves: tuple[str, ...]) -> list[str]:
@@ -147,7 +134,10 @@ def debug_vm(
         config.image_dir,
     ]
     if capture_image:
-        argv += ["--image-pool", _single_image_pool(capture_image)]
+        scene_name = _CAPTURE_SCENE_MAP.get(capture_image)
+        if scene_name is None:
+            raise SystemExit(f"未知任务卡：{capture_image!r}（可选：{', '.join(_CAPTURE_SCENE_MAP)}）")
+        argv += ["--initial-scene", scene_name]
     if capture_fail:
         argv.append("--capture-fail")
     if moves:
@@ -159,7 +149,7 @@ def debug_vm(
     click.echo("接入提示：到 Web 配置页把 VISION_HOST 改为本机 IP 并保存（热更新免重启）：")
     click.echo(f"  本机有线 IP: {switch_ip or '未检测到，请手动确认'}:{port}")
     if capture_image:
-        click.echo(f"拍照固定返回：{capture_image}（单文件照片池）")
+        click.echo(f"初始场景：{_CAPTURE_SCENE_MAP[capture_image]}（CAPTURE 从该场景图像池循环取图）")
     if moves:
         click.echo(f"已移动物块：{', '.join(moves)}")
     raise SystemExit(smoke.main(argv))

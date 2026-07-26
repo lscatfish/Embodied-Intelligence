@@ -1,43 +1,18 @@
-"""embodied-agent debug vm 的单文件照片池 helper 测试（issue #21）。"""
+"""embodied-agent debug vm CLI helper 测试（issue #21）。"""
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
-from embodied_agent.cli import _convert_moves, _single_image_pool
+from embodied_agent.cli import _CAPTURE_SCENE_MAP, _convert_moves
 
 
-class TestSingleImagePool:
-    def test_creates_single_file_pool(self, tmp_path):
-        src_dir = tmp_path / "image_pool"
-        src_dir.mkdir(parents=True)
-        (src_dir / "taskcard1.jpeg").write_bytes(b"\xff\xd8\xff-taskcard1")
+class TestCaptureSceneMap:
+    def test_taskcard1_maps_to_scene_obs(self):
+        assert _CAPTURE_SCENE_MAP["taskcard1"] == "scene_obs"
 
-        pool = _single_image_pool("taskcard1", _base_dir=tmp_path)
-
-        pool_dir = Path(pool)
-        assert pool_dir.name == ".single_taskcard1"
-        files = list(pool_dir.iterdir())
-        assert len(files) == 1  # 池内只有一张 → CAPTURE 恒返回它
-        assert files[0].name == "taskcard1.jpeg"
-        assert files[0].read_bytes() == b"\xff\xd8\xff-taskcard1"
-
-    def test_idempotent_and_refreshes_stale_copy(self, tmp_path):
-        src_dir = tmp_path / "image_pool"
-        src_dir.mkdir(parents=True)
-        (src_dir / "taskcard2.jpeg").write_bytes(b"v1")
-        _single_image_pool("taskcard2", _base_dir=tmp_path)
-        _single_image_pool("taskcard2", _base_dir=tmp_path)  # 幂等：内容一致不重复写
-
-        (src_dir / "taskcard2.jpeg").write_bytes(b"v2-longer")  # 源更新后重新复制
-        pool = _single_image_pool("taskcard2", _base_dir=tmp_path)
-        assert (Path(pool) / "taskcard2.jpeg").read_bytes() == b"v2-longer"
-
-    def test_missing_image_exits(self, tmp_path):
-        with pytest.raises(SystemExit, match="任务卡照片不存在"):
-            _single_image_pool("taskcard1", _base_dir=tmp_path)
+    def test_taskcard2_maps_to_task_card_obs(self):
+        assert _CAPTURE_SCENE_MAP["taskcard2"] == "task_card_obs"
 
 
 class TestConvertMoves:

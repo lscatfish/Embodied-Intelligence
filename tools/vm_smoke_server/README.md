@@ -62,9 +62,9 @@ ERROR;0;<COMMAND>;\r\n
 ```
 
 拍照成功后按真机命名规则 `00_YYYYMMDDhhmmssXXXX.jpeg` 写一张图片到 `--image-dir`
-（默认 `./data/images`，最大保存 50 张、超出删最旧）。图片来源：`--image-pool`
-（默认 `./data/image_pool`）目录中的照片循环取（放入真实托盘照片即可模拟），
-池为空时写占位图。
+（默认 `./data/images`，最大保存 50 张、超出删最旧）。图片来源：`--scene-image-base`
+（默认 `tools/vm_smoke_server/data/smoke_images`）下当前场景子目录中的照片循环取，
+池为空时写占位图。通过 HTTP 控制页（默认 `:9090`）可运行时切换场景。
 
 ## 2. 托盘区和物块区如何确定
 

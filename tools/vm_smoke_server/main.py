@@ -71,8 +71,13 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--image-dir", default="./data/images", help="CAPTURE 拍照保存目录（CLI 启动时由 .env IMAGE_DIR 传入）"
     )
-    parser.add_argument("--image-pool", default=str(_TOOL_DATA / "image_pool"), help="CAPTURE 照片池目录（兼容旧模式）")
     parser.add_argument("--capture-fail", action="store_true", help="模拟拍照失败")
+    parser.add_argument(
+        "--initial-scene",
+        default=None,
+        choices=("scene_obs", "task_card_obs", "source_area", "target_area", "full_area"),
+        help="初始场景（覆盖 --region 推导）",
+    )
 
     modes = parser.add_subparsers(dest="mode", required=True)
     modes.add_parser("initial", help="初始模式：六个物块均未移动")
@@ -114,11 +119,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             scene,
             args.region,
             image_dir=args.image_dir,
-            image_pool=args.image_pool,
             capture_fail=args.capture_fail,
             backend=args.backend,
             scene_image_base=args.scene_image_base,
         ) as server:
+            if args.initial_scene:
+                server.switch_scene(args.initial_scene)
             http_server = ControlHTTPServer((args.host, args.http_port), server)
             http_thread = threading.Thread(target=http_server.serve_forever, daemon=True)
             http_thread.start()

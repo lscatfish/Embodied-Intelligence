@@ -115,7 +115,6 @@ class VmSmokeServer(socketserver.ThreadingTCPServer):
         scene: Scene,
         region: str,
         image_dir: str = "./data/images",
-        image_pool: str = "./data/image_pool",
         capture_fail: bool = False,
         backend: str = "vm",
         scene_image_base: str = "./data/smoke_images",
@@ -127,11 +126,7 @@ class VmSmokeServer(socketserver.ThreadingTCPServer):
         self.image_dir = Path(image_dir)
         self.capture_fail = capture_fail
         self._scene_image_base = Path(scene_image_base)
-        pool_dir = Path(image_pool)
-        self._default_pool: list[Path] = (
-            sorted(p for p in pool_dir.iterdir() if p.suffix.lower() in (".jpg", ".jpeg")) if pool_dir.is_dir() else []
-        )
-        self.image_pool = self._default_pool
+        self.image_pool: list[Path] = []
         self.pool_index = 0
         self._load_scene_pool()
         super().__init__(server_address, VmSmokeRequestHandler)
@@ -141,7 +136,7 @@ class VmSmokeServer(socketserver.ThreadingTCPServer):
         if scene_dir.is_dir():
             self.image_pool = sorted(p for p in scene_dir.iterdir() if p.suffix.lower() in (".jpg", ".jpeg"))
         else:
-            self.image_pool = self._default_pool
+            self.image_pool = []
 
     def switch_scene(self, scene_name: str) -> bool:
         if scene_name not in SCENES:

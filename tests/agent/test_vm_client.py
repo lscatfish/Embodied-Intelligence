@@ -46,7 +46,7 @@ def _start_server(region="block", **kwargs):
 
 @pytest_asyncio.fixture()
 async def vm_pair(tmp_path):
-    handle = _start_server("block", image_dir=str(tmp_path), image_pool=str(tmp_path / "nopool"))
+    handle = _start_server("block", image_dir=str(tmp_path))
     client = VmClient("127.0.0.1", handle.address[1], timeout=2.0, image_dir=str(tmp_path))
     assert await client.connect()
     yield client, tmp_path
