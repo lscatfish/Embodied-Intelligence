@@ -28,6 +28,7 @@ class HomographyModel:
         self._reproj_error: float = 0.0
         self._point_count: int = 0
         self._calibrated_at: str = ""
+        self.calibration_pose: tuple[float, float] | None = None  # 标定时机器人 XY (m)
 
     @property
     def is_calibrated(self) -> bool:
@@ -80,6 +81,7 @@ class HomographyModel:
             "calibrated_at": self._calibrated_at,
             "point_count": self._point_count,
             "reprojection_error_px": round(self._reproj_error, 3),
+            "calibration_pose": list(self.calibration_pose) if self.calibration_pose else None,
         }
         (base / f"{self.waypoint}.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -95,6 +97,8 @@ class HomographyModel:
             self._reproj_error = data.get("reprojection_error_px", 99.0)
             self._point_count = data.get("point_count", 0)
             self._calibrated_at = data.get("calibrated_at", "")
+            pose = data.get("calibration_pose")
+            self.calibration_pose = tuple(pose) if pose else None
             return True
         except (json.JSONDecodeError, KeyError, ValueError):
             return False

@@ -53,3 +53,27 @@ class OpenCVDetectBackend:
         if not files:
             raise FileNotFoundError(f"图像目录为空: {self._image_dir}")
         return str(files[0])
+
+    def _compensate_displacement(
+        self, x_mm: float, y_mm: float, *, current_pose_xy: tuple[float, float], model: HomographyModel
+    ) -> tuple[float, float]:
+        """位移补偿：相机从标定位平移到当前位时，修正世界坐标。
+
+        current_pose_xy: 当前机器人 XY (m)
+        model.calibration_pose: 标定时机器人 XY (m)
+        """
+        if model.calibration_pose is None:
+            return (x_mm, y_mm)
+        dx_mm = (current_pose_xy[0] - model.calibration_pose[0]) * 1000.0
+        dy_mm = (current_pose_xy[1] - model.calibration_pose[1]) * 1000.0
+        return (x_mm + dx_mm, y_mm + dy_mm)
+
+    @staticmethod
+    def average_detections(detections: list[tuple[float, float]]) -> tuple[float, float]:
+        """K 点采样取平均。detections: [(x_mm, y_mm), ...]"""
+        if not detections:
+            return (0.0, 0.0)
+        n = len(detections)
+        avg_x = sum(d[0] for d in detections) / n
+        avg_y = sum(d[1] for d in detections) / n
+        return (avg_x, avg_y)
