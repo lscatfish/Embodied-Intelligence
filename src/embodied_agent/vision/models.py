@@ -19,6 +19,7 @@ class VisionObject:
     y: float
     angle: float = 0.0
     capture_pose: RobotPose | None = None
+    world_frame: bool = False  # True: x/y 已是世界坐标 mm（OpenCV 后端）
 
     def to_base(self, transformer) -> tuple[float, float, float]:
         """将自身相机坐标转为机器人基坐标 (x_m, y_m, z_m)。"""

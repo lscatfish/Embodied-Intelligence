@@ -106,6 +106,52 @@
       </div>
     </div>
 
+    <!-- 九点标定（Homography） -->
+    <div class="panel">
+      <h3>九点标定（OpenCV）</h3>
+      <div class="dim hint">标定像素→世界坐标映射。标定后 OpenCV 后端可输出世界坐标。</div>
+      <div class="row">
+        <select v-model="homoWaypoint">
+          <option value="source_area_obs">物块源区</option>
+          <option value="target_area_obs">托盘区</option>
+        </select>
+        <select v-model="homoColor">
+          <option v-for="c in colors" :key="c.en" :value="c.en">{{ c.zh }}</option>
+        </select>
+        <span v-if="homoStatus && homoStatus[homoWaypoint]" class="mono dim">
+          <template v-if="homoStatus[homoWaypoint].calibrated">
+            ✅ 已标定 ({{ homoStatus[homoWaypoint].reprojection_error_px }}px)
+          </template>
+          <template v-else>❌ 未标定</template>
+        </span>
+      </div>
+      <div class="row">
+        <button class="primary" :disabled="busy || homoActive" @click="onHomoStart">开始标定</button>
+        <button v-if="homoStatus && homoStatus[homoWaypoint] && homoStatus[homoWaypoint].calibrated"
+                :disabled="busy || homoActive" @click="onHomoStart">重新标定</button>
+        <button v-if="homoStatus && homoStatus[homoWaypoint] && homoStatus[homoWaypoint].calibrated"
+                class="danger" :disabled="busy" @click="onHomoDelete">删除标定</button>
+      </div>
+
+      <div v-if="homoActive" class="homo-progress">
+        <div class="row">
+          <span>进度: {{ homoCollected }}/9</span>
+          <div class="progress-bar"><div class="progress-fill" :style="{ width: (homoCollected / 9 * 100) + '%' }"></div></div>
+        </div>
+        <div v-if="homoHint" class="pending">
+          <span>{{ homoHint }}</span>
+          <span v-if="homoPixel" class="mono">像素: ({{ homoPixel[0].toFixed(1) }}, {{ homoPixel[1].toFixed(1) }})</span>
+        </div>
+        <div class="row">
+          <button :disabled="busy" @click="onHomoCollect">采集（拍照+检测）</button>
+          <button class="primary" :disabled="busy || !homoPixel" @click="onHomoConfirm">已对齐，确认</button>
+          <button :disabled="busy || !homoPixel" @click="onHomoSkip">跳过此点</button>
+          <button :disabled="busy" @click="onHomoFinish">完成标定</button>
+          <button @click="homoActive = false">取消</button>
+        </div>
+      </div>
+    </div>
+
     <div v-if="message" class="toast" :class="{ error: messageIsError }">{{ message }}</div>
   </div>
 </template>
@@ -138,10 +184,18 @@ export default {
       busy: false,
       message: '',
       messageIsError: false,
+      // 九点标定
+      homoWaypoint: 'source_area_obs',
+      homoColor: 'RED',
+      homoStatus: null,
+      homoActive: false,
+      homoCollected: 0,
+      homoPixel: null,
+      homoHint: '',
     }
   },
   async mounted() {
-    await Promise.all([this.loadZones(), this.loadSamples(), this.loadOffset()])
+    await Promise.all([this.loadZones(), this.loadSamples(), this.loadOffset(), this.loadHomoStatus()])
   },
   methods: {
     fmt(v) { return Number(v).toFixed(4) },
@@ -222,6 +276,63 @@ export default {
         this.notify(this.$t('calib.applied'))
       })
     },
+    // ─── 九点标定 ───
+    async loadHomoStatus() {
+      try { this.homoStatus = await api.homographyStatus() } catch { this.homoStatus = {} }
+    },
+    async onHomoStart() {
+      await this.run(async () => {
+        const res = await api.homographyStart(this.homoWaypoint)
+        if (!res.ok) throw new Error(res.detail || '启动失败')
+        this.homoActive = true
+        this.homoCollected = 0
+        this.homoPixel = null
+        this.homoHint = '将红色块放入视野，点击「采集」'
+      })
+    },
+    async onHomoCollect() {
+      await this.run(async () => {
+        const res = await api.homographyCollect(this.homoColor)
+        if (!res.ok) throw new Error(res.detail || '采集失败')
+        this.homoPixel = res.pixel_xy
+        this.homoHint = res.hint || '请用示教器对齐吸盘，然后点击确认'
+      })
+    },
+    async onHomoConfirm() {
+      await this.run(async () => {
+        const res = await api.homographyConfirm()
+        if (!res.ok) throw new Error(res.detail || '确认失败')
+        this.homoCollected = res.collected
+        this.homoPixel = null
+        this.homoHint = this.homoCollected >= 9 ? '采集完毕，点击「完成标定」' : '移动红色块到新位置，继续采集'
+      })
+    },
+    async onHomoFinish() {
+      await this.run(async () => {
+        const res = await api.homographyFinish()
+        if (!res.ok) throw new Error(res.detail || '标定失败')
+        this.homoActive = false
+        const err = res.reprojection_error_px
+        if (err > 3) {
+          this.notify(`标定完成但误差较大 (${err}px)，建议重做`, true)
+        } else {
+          this.notify(`标定完成，重投影误差 ${err}px`)
+        }
+        await this.loadHomoStatus()
+      })
+    },
+    async onHomoDelete() {
+      if (!window.confirm('确认删除该观察位的标定数据？')) return
+      await this.run(async () => {
+        await api.homographyDelete(this.homoWaypoint)
+        this.notify('标定数据已删除')
+        await this.loadHomoStatus()
+      })
+    },
+    onHomoSkip() {
+      this.homoPixel = null
+      this.homoHint = '已跳过，移动色块到新位置继续采集'
+    },
   },
 }
 </script>
@@ -250,4 +361,7 @@ select { padding: 4px 8px; font-size: 13px; }
 .offset-title { margin-top: 16px; }
 .toast { position: fixed; bottom: 24px; right: 24px; padding: 10px 18px; border-radius: 6px; background: #dcfce7; color: #166534; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
 .toast.error { background: #fee2e2; color: #b91c1c; }
+.homo-progress { margin-top: 12px; padding: 12px; background: #f0f9ff; border-radius: 6px; }
+.progress-bar { flex: 1; height: 8px; background: #e5e7eb; border-radius: 4px; overflow: hidden; }
+.progress-fill { height: 100%; background: #2563eb; transition: width 0.3s; }
 </style>

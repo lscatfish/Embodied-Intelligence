@@ -35,9 +35,34 @@ def create_debug_router(gui: GuiServer) -> APIRouter:
 
     @router.post("/vision/detect")
     async def vision_detect(req: DebugDetectRequest):
-        """裸检测指定颜色：返回 VM 原始结果（坐标 mm / 角度 deg，相机坐标系）。"""
+        """检测指定颜色：OpenCV 模式走本地检测，VM 模式走 VM 协议。"""
+        ctx = _ctx()
+        if ctx.config.vision_backend == "opencv":
+            import asyncio
+
+            import cv2
+
+            from embodied_agent.vision.opencv.detector import ColorDetector
+
+            try:
+                image_path = await ctx.vision.capture_task_card()
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail=f"CAPTURE 失败: {exc}") from exc
+            if not image_path:
+                raise HTTPException(status_code=502, detail="拍照后未等到新图片")
+            image = await asyncio.to_thread(cv2.imread, image_path)
+            if image is None:
+                raise HTTPException(status_code=502, detail=f"无法读取图像: {image_path}")
+            detector = ColorDetector()
+            detections = await asyncio.to_thread(detector.detect, image, req.color)
+            return {
+                "ok": True,
+                "color": req.color,
+                "not_found": len(detections) == 0,
+                "objects": [{"x": d["center_u"], "y": d["center_v"], "angle": d.get("angle", 0)} for d in detections],
+            }
         try:
-            result = await _ctx().vision.detect_raw(req.color)
+            result = await ctx.vision.detect_raw(req.color)
         except ConnectionError as exc:
             raise HTTPException(status_code=502, detail=f"VM 通信失败: {exc}") from exc
         except Exception as exc:

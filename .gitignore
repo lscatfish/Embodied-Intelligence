@@ -265,6 +265,7 @@ deploy/linux/config/.env
 
 # Data
 data/
+!tools/vm_smoke_server/data/
 hardware_refs/aubo_dev/
 .qoder/
 .claude/worktree/
@@ -280,3 +281,4 @@ src/embodied_agent/gui/frontend/node_modules/
 src/embodied_agent/gui/frontend/dist/
 .codegraph/
 !.env
+!tools/vm_smoke_server/

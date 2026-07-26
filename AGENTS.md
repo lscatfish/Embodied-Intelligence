@@ -21,7 +21,7 @@ This file provides guidance to the AI agent when working with code in this repos
 
 ```bash
 # 安装依赖（唯一方式）
-uv sync --extra speech --extra dev
+uv sync --extra speech --extra dev --extra vision
 
 # 运行测试
 uv run pytest tests/ -v
@@ -59,9 +59,13 @@ agent/context.py             AgentContext（服务对象容器 + 协作式中止
 agent/evidence.py            证据保存（data/evidence/，任务书硬性要求）
 robot/client.py              RobotClient（async TCP，client 模式锁内惰性重连；ERROR 响应抛 RobotCommandError）
 robot/service.py             RobotService：move_to/goto_waypoint/pick_at/place_at/reset
-vision/vm_client.py          VmClient（async TCP 连接层，CRLF 单报文）
+vision/vm_client.py          VmClient（async TCP 连接层，CRLF 单报文；锁内惰性重连）
 vision/protocol.py           VM 协议策略层（VmProtocolV2：裸颜色/多点解析/ERROR·FAILED 弱匹配；VM_PROTOCOL 配置切换）
-vision/service.py            VisionService + WorldState：find_block/find_tray/confirm_placed（基坐标消歧）
+vision/service.py            VisionService + WorldState：find_block/find_tray/confirm_placed（基坐标消歧；支持 backend 注入）
+vision/backend.py            DetectBackend Protocol（vm/opencv 切换接口）
+vision/opencv/detector.py    OpenCV HSV 颜色检测管线（6 色复用，高斯模糊+形态学+轮廓+minAreaRect）
+vision/opencv/homography.py  HomographyModel（单应性标定+像素→世界坐标映射+持久化）
+vision/opencv/backend.py     OpenCVDetectBackend（CAPTURE+检测+homography+位移补偿）
 vision/colors.py             中英颜色映射（红 ↔ RED）
 calibration/offset.py        CalibrationService：固定偏移校核（识别→理论位→示教微调→样本→平均→offset.json 热更新）
 ai/client.py                 AIClient（AsyncOpenAI）
@@ -74,6 +78,8 @@ logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/�
 
 ## 重要约束
 
+- **`tools/` 不得侵入 `src/`**：`tools/` 下的工具（冒烟服务等）是独立辅助包，不得 import `src/embodied_agent` 的任何模块，
+  不得在 `src/` 中创建文件或修改 `src/` 代码。`src/` 可以调用 `tools/`（如 CLI 启动冒烟服务），但反向禁止。
 - **面向对象范式（强制）**：业务封装为服务对象/任务对象的单元组件。服务对象暴露高阶方法
   （如 `robot.pick_at(pose)`、`vision.find_block(color, pose)`），调用方不关心内部实现；
   任务对象内部编排各服务对象的方法。新增功能 = 给服务对象加方法 / 加任务对象，

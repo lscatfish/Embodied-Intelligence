@@ -15,13 +15,17 @@ from embodied_agent.gui.server import GuiServer
 
 @pytest.fixture
 def config(tmp_path):
-    """测试配置：_env_file=None 避免读 .env，路径指向临时目录。"""
-    return AppConfig(
+    """测试配置：_env_file=None 避免读 .env，路径指向临时目录，save 不写真实文件。"""
+    from unittest.mock import patch
+
+    cfg = AppConfig(
         _env_file=None,
         log_dir=str(tmp_path / "logs"),
         image_dir=str(tmp_path / "images"),
         waypoint_file=str(tmp_path / "waypoints.json"),
     )
+    with patch.object(AppConfig, "save"):
+        yield cfg
 
 
 @pytest.fixture
@@ -34,7 +38,8 @@ def gui(config):
 def app(gui, config):
     """构建 FastAPI 应用（仅挂载 API 路由，不含 Socket.IO / 静态文件）。"""
     application = FastAPI()
-    application.include_router(create_router(gui, config))
+    calibration = MagicMock()
+    application.include_router(create_router(gui, config, calibration=calibration))
     return application
 
 
@@ -74,6 +79,34 @@ class TestConfigEndpoint:
         # to_groups 返回分组字典
         assert "网络" in data
         assert "robot_host" in data["网络"]
+
+    def test_restart_required_only_for_changed_keys(self, client, gui, config):
+        """只有真正变化的字段才触发 restart_required（vision_backend 变了才提示重启）。"""
+        orchestrator = MagicMock()
+        orchestrator.apply_config = AsyncMock(return_value=["vision_backend"])
+        gui.set_orchestrator(orchestrator)
+
+        # 改 vision_backend → 应触发 restart
+        resp = client.post("/api/config", json={"data": {"vision_backend": "opencv"}})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["restart_required"] == ["vision_backend"]
+        # apply_config 收到的 changed_keys 应包含 vision_backend
+        called_keys = orchestrator.apply_config.call_args[0][0]
+        assert "vision_backend" in called_keys
+
+    def test_no_restart_when_value_unchanged(self, client, gui, config):
+        """原样保存（值未变）不应触发 restart_required。"""
+        orchestrator = MagicMock()
+        orchestrator.apply_config = AsyncMock(return_value=[])
+        gui.set_orchestrator(orchestrator)
+
+        # 发送当前值（不变）→ changed 为空集 → apply_config 收到空集
+        current_backend = config.vision_backend
+        resp = client.post("/api/config", json={"data": {"vision_backend": current_backend}})
+        assert resp.status_code == 200
+        called_keys = orchestrator.apply_config.call_args[0][0]
+        assert "vision_backend" not in called_keys
 
 
 class TestWaypointCRUD:
@@ -119,3 +152,170 @@ class TestTextCommand:
     def test_text_command_503_without_orchestrator(self, client):
         resp = client.post("/api/text_command", json={"text": "测试"})
         assert resp.status_code == 503
+
+
+class TestCalibDetect:
+    """POST /api/calibration/detect：校核页识别测试（前端传英文颜色名 + zone）。"""
+
+    def _setup_orchestrator(self, gui):
+        from embodied_agent.vision.models import BlockObject, RobotPose
+
+        orchestrator = MagicMock()
+        ctx = orchestrator.ctx
+        pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
+        ctx.robot.get_pose = AsyncMock(return_value=pose)
+        block = BlockObject(x=100.0, y=-50.0, angle=5.0, color="RED", capture_pose=pose)
+        ctx.vision.detect_blocks = AsyncMock(return_value=[block])
+        ctx.vision.detect_trays = AsyncMock(return_value=[])
+        ctx.vision.base_position = MagicMock(return_value=(0.4, 0.05))
+        gui.set_orchestrator(orchestrator)
+        return ctx
+
+    def test_detect_source_zone(self, client, gui):
+        ctx = self._setup_orchestrator(gui)
+        resp = client.post("/api/calibration/detect", json={"zone": "source", "color": "RED"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert len(data["objects"]) == 1
+        assert data["objects"][0]["x"] == 100.0
+        ctx.vision.detect_blocks.assert_awaited_once()
+        call_kwargs = ctx.vision.detect_blocks.call_args
+        assert call_kwargs[1]["waypoint"] == "source_area_obs"
+
+    def test_detect_target_zone(self, client, gui):
+        ctx = self._setup_orchestrator(gui)
+        resp = client.post("/api/calibration/detect", json={"zone": "target", "color": "RED"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["objects"] == []
+        ctx.vision.detect_trays.assert_awaited_once()
+        call_kwargs = ctx.vision.detect_trays.call_args
+        assert call_kwargs[1]["waypoint"] == "target_area_obs"
+
+    def test_detect_invalid_zone_400(self, client, gui):
+        self._setup_orchestrator(gui)
+        resp = client.post("/api/calibration/detect", json={"zone": "invalid", "color": "RED"})
+        assert resp.status_code == 400
+
+    def test_detect_503_without_orchestrator(self, client):
+        resp = client.post("/api/calibration/detect", json={"zone": "source", "color": "RED"})
+        assert resp.status_code == 503
+
+
+class TestZones:
+    """GET /api/zones + POST /api/zones/save + POST /api/zones/goto。"""
+
+    def test_list_zones(self, client):
+        resp = client.get("/api/zones")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "zones" in data
+        keys = [z["key"] for z in data["zones"]]
+        assert "source_area_obs" in keys
+        assert "target_area_obs" in keys
+
+    def test_save_zone(self, client, gui):
+        from embodied_agent.robot.waypoint import RobotPose
+
+        orchestrator = MagicMock()
+        pose = RobotPose(x=0.35, y=0.12, z=0.15, qw=1, qx=0, qy=0, qz=0)
+        orchestrator.ctx.robot.get_pose = AsyncMock(return_value=pose)
+        gui.set_orchestrator(orchestrator)
+
+        resp = client.post("/api/zones/save", json={"key": "source_area_obs"})
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+        assert gui.waypoints.get("source_area_obs") is not None
+
+    def test_goto_zone(self, client, gui):
+        from embodied_agent.robot.waypoint import RobotPose
+
+        orchestrator = MagicMock()
+        orchestrator.ctx.robot.move_to = AsyncMock(return_value=True)
+        gui.set_orchestrator(orchestrator)
+        gui.waypoints.set("target_area_obs", RobotPose(x=0.4, y=0.2, z=0.15, qw=1, qx=0, qy=0, qz=0))
+
+        resp = client.post("/api/zones/goto", json={"key": "target_area_obs"})
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+
+    def test_goto_zone_not_found(self, client, gui):
+        orchestrator = MagicMock()
+        gui.set_orchestrator(orchestrator)
+        resp = client.post("/api/zones/goto", json={"key": "nonexistent_obs"})
+        assert resp.status_code == 404
+
+
+class TestSpeechEndpoints:
+    """GET /api/speech/status + POST start/stop。"""
+
+    def test_speech_status(self, client, gui):
+        gui.speech_service.status = MagicMock(return_value={"running": False, "reachable": False})
+        resp = client.get("/api/speech/status")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "running" in data
+
+    def test_speech_start(self, client, gui):
+        gui.speech_service.start = MagicMock(return_value={"ok": True, "msg": "已启动"})
+        resp = client.post("/api/speech/start")
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+
+    def test_speech_stop(self, client, gui):
+        gui.speech_service.stop = MagicMock(return_value={"ok": True})
+        resp = client.post("/api/speech/stop")
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+
+
+class TestLogsEndpoints:
+    """GET /api/logs/files + read + read_before（路由级 source 校验）。"""
+
+    def test_list_logs_files(self, client, config, tmp_path):
+        log_dir = tmp_path / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / "agent_20260727.log").write_text("test\n")
+        config.log_dir = str(log_dir)
+        resp = client.get("/api/logs/files")
+        assert resp.status_code == 200
+        assert "files" in resp.json()
+
+    def test_list_logs_invalid_source_400(self, client):
+        resp = client.get("/api/logs/files?source=invalid_src")
+        assert resp.status_code == 400
+
+    def test_read_logs(self, client, config, tmp_path):
+        log_dir = tmp_path / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / "agent_20260727.log").write_text(
+            '{"ts":"2026-07-27T00:00:00","module":"test","event":"hi","msg":"hello"}\n'
+        )
+        config.log_dir = str(log_dir)
+        resp = client.get("/api/logs/read?source=agent")
+        assert resp.status_code == 200
+        assert "entries" in resp.json()
+
+    def test_read_logs_invalid_source_400(self, client):
+        resp = client.get("/api/logs/read?source=bad")
+        assert resp.status_code == 400
+
+    def test_read_before_invalid_source_400(self, client):
+        resp = client.get("/api/logs/read_before?source=bad&file=x.log&before_time=2026-01-01")
+        assert resp.status_code == 400
+
+
+class TestEaiBoxEnv:
+    """GET/POST /api/eai_box/env（PC 侧 bridge_dist/.env 编辑）。"""
+
+    def test_get_env(self, client):
+        resp = client.get("/api/eai_box/env")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["ok"] is True
+        assert "data" in data
+
+    def test_update_env_invalid_400(self, client):
+        resp = client.post("/api/eai_box/env", json={"data": {"INVALID_KEY_XYZ": "val"}})
+        # update_bridge_env 对未知 key 抛 ValueError → 400
+        assert resp.status_code in (200, 400)

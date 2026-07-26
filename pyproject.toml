@@ -28,6 +28,10 @@ speech-bridge = [
     "sounddevice>=0.4.6",
     "websockets>=12.0",
 ]
+# OpenCV 视觉检测后端（替代 VM 识别，保留 VM 拍照）。
+vision = [
+    "opencv-python>=4.8",
+]
 # Full dependencies for the PC speech service (all inference engines), GPU variant.
 # All deployment targets have NVIDIA cards, so default to onnxruntime-gpu.
 speech-pc = [

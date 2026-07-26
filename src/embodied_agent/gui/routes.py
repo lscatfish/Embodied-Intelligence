@@ -62,6 +62,14 @@ class EaiBoxEnvUpdateRequest(BaseModel):
     data: dict[str, str]
 
 
+class HomographyStartRequest(BaseModel):
+    waypoint: str
+
+
+class HomographyCollectRequest(BaseModel):
+    color: str = "RED"
+
+
 def _spawn_background(coro) -> None:
     """后台任务 + 异常回收（避免 "exception was never retrieved"）。"""
     task = asyncio.create_task(coro)
@@ -78,7 +86,15 @@ ZONES = [
 ]
 
 
-def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRouter:
+def create_router(
+    gui: GuiServer,
+    config: AppConfig,
+    calibration=None,
+    *,
+    homography_dir: str | None = None,
+    robot=None,
+    image_dir: str | None = None,
+) -> APIRouter:
     """创建 REST API 路由。calibration：CalibrationService（固定偏移校核）。
 
     路由实例每次调用新建（不用模块级共享实例）：否则重复调用会残留旧
@@ -92,9 +108,10 @@ def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRou
 
     @router.post("/config")
     async def update_config(req: ConfigUpdateRequest):
+        changed = {k for k, v in req.data.items() if str(getattr(config, k, None)) != str(v)}
         config.update(req.data)
         config.save()
-        restart_required = await gui.apply_config(set(req.data))
+        restart_required = await gui.apply_config(changed)
         return {"ok": True, "restart_required": restart_required}
 
     @router.get("/waypoints")
@@ -274,9 +291,9 @@ def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRou
         ctx = gui.get_context()
         pose = await ctx.robot.get_pose()
         if req.zone == "source":
-            objs = await ctx.vision.detect_blocks(req.color, pose)
+            objs = await ctx.vision.detect_blocks(req.color, pose, waypoint="source_area_obs")
         elif req.zone == "target":
-            objs = await ctx.vision.detect_trays(req.color, pose)
+            objs = await ctx.vision.detect_trays(req.color, pose, waypoint="target_area_obs")
         else:
             raise HTTPException(status_code=400, detail="zone 必须是 source 或 target")
         return {"objects": [{"x": o.x, "y": o.y, "angle": o.angle, "base": ctx.vision.base_position(o)} for o in objs]}
@@ -413,5 +430,139 @@ def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRou
             return {"ok": running, "msg": "运行中" if running else f"未运行({out.strip()})", "detail": out}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "msg": f"检查失败: {exc}"}
+
+    # ─── 九点标定（Homography） ───
+
+    _homography_session: dict = {}
+
+    @router.get("/calibration/homography/status")
+    async def homography_status():
+        from embodied_agent.vision.opencv.homography import HomographyModel
+
+        base = homography_dir or "data/calibration/homography"
+        status = {}
+        for zone in ZONES:
+            key = zone["key"]
+            model = HomographyModel(waypoint=key)
+            if model.load(base_dir=base):
+                status[key] = {"calibrated": model.is_calibrated, "reprojection_error_px": model._reproj_error}
+            else:
+                status[key] = {"calibrated": False}
+        return status
+
+    @router.post("/calibration/homography/start")
+    async def homography_start(req: HomographyStartRequest):
+        wp = gui.waypoints.get(req.waypoint)
+        if wp is None:
+            raise HTTPException(status_code=400, detail=f"点位 {req.waypoint} 未示教，请先在拍照区页面示教")
+        _homography_session.clear()
+        _homography_session.update({"waypoint": req.waypoint, "pairs": [], "point_index": 0})
+        if robot:
+            await robot.goto_waypoint(req.waypoint)
+        gui.logger.log("calibration", "homography_start", f"九点标定开始: {req.waypoint}（共 9 点）")
+        return {"ok": True, "waypoint": req.waypoint, "total_points": 9}
+
+    @router.post("/calibration/homography/collect")
+    async def homography_collect(req: HomographyCollectRequest = HomographyCollectRequest()):
+        """采集当前点：读取最新图像 → 检测指定颜色块 → 返回像素坐标。"""
+        if not _homography_session:
+            raise HTTPException(status_code=400, detail="未开始标定会话")
+        import asyncio
+
+        import cv2
+
+        from embodied_agent.vision.opencv.detector import ColorDetector
+
+        # 先触发 CAPTURE 获取新照片
+        ctx = gui.get_context()
+        try:
+            image_path = await ctx.vision.capture_task_card()
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"CAPTURE 失败: {exc}") from exc
+        if not image_path:
+            raise HTTPException(status_code=400, detail="拍照后未等到新图片，请检查冒烟服务或 VM 连接")
+
+        detector = ColorDetector()
+        image = await asyncio.to_thread(cv2.imread, image_path)
+        if image is None:
+            raise HTTPException(status_code=400, detail=f"无法读取图像: {image_path}")
+        detections = await asyncio.to_thread(detector.detect, image, req.color)
+        if not detections:
+            raise HTTPException(status_code=400, detail=f"未检测到{req.color}色块，请确认色块在视野内")
+
+        pixel_xy = (detections[0]["center_u"], detections[0]["center_v"])
+        _homography_session["last_pixel_xy"] = pixel_xy
+        idx = _homography_session["point_index"]
+        gui.logger.log(
+            "calibration",
+            "homography_collect",
+            f"点 {idx + 1}/9: 检测到{req.color} 像素=({pixel_xy[0]:.0f},{pixel_xy[1]:.0f})",
+        )
+        return {
+            "ok": True,
+            "point_index": idx,
+            "pixel_xy": list(pixel_xy),
+            "hint": "请用示教器将吸盘对准红色块中心，然后点击确认",
+        }
+
+    @router.post("/calibration/homography/confirm")
+    async def homography_confirm():
+        """确认对齐：GETPOSE 记录法兰位姿 + 使用 collect 阶段的像素坐标。"""
+        if not _homography_session:
+            raise HTTPException(status_code=400, detail="未开始标定会话")
+        pixel_xy = _homography_session.get("last_pixel_xy")
+        if pixel_xy is None:
+            raise HTTPException(status_code=400, detail="请先执行 collect 采集像素坐标")
+        if robot:
+            pose = await robot.get_pose()
+            world_xy = (pose.x * 1000.0, pose.y * 1000.0)
+        else:
+            world_xy = (0.0, 0.0)
+        _homography_session["pairs"].append((pixel_xy, world_xy))
+        _homography_session["point_index"] += 1
+        _homography_session["last_pixel_xy"] = None
+        gui.logger.log(
+            "calibration",
+            "homography_confirm",
+            f"点 {_homography_session['point_index']}/9 确认: 世界=({world_xy[0]:.1f},{world_xy[1]:.1f})mm",
+        )
+        return {"ok": True, "collected": _homography_session["point_index"], "total": 9}
+
+    @router.post("/calibration/homography/finish")
+    async def homography_finish():
+        if not _homography_session:
+            raise HTTPException(status_code=400, detail="未开始标定会话")
+        from embodied_agent.vision.opencv.homography import HomographyModel
+
+        waypoint = _homography_session["waypoint"]
+        pairs = _homography_session["pairs"]
+        if len(pairs) < 4:
+            raise HTTPException(status_code=400, detail=f"点对不足（{len(pairs)}/4 最低要求）")
+        model = HomographyModel(waypoint=waypoint)
+        try:
+            reproj = model.calibrate(pairs)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"标定失败（点对可能退化/重复）: {exc}",
+            ) from exc
+        base = homography_dir or "data/calibration/homography"
+        model.save(base_dir=base)
+        _homography_session.clear()
+        gui.logger.log(
+            "calibration", "homography_finish", f"标定完成: {waypoint}，{len(pairs)} 点，重投影误差 {reproj:.3f}px"
+        )
+        return {"ok": True, "waypoint": waypoint, "reprojection_error_px": round(reproj, 3), "point_count": len(pairs)}
+
+    @router.delete("/calibration/homography/{waypoint}")
+    async def homography_delete(waypoint: str):
+        import os
+
+        base = homography_dir or "data/calibration/homography"
+        path = Path(base) / f"{waypoint}.json"
+        if path.exists():
+            os.remove(path)
+        gui.logger.log("calibration", "homography_delete", f"已删除标定: {waypoint}")
+        return {"ok": True}
 
     return router

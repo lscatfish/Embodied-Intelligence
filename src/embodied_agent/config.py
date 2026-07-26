@@ -47,6 +47,7 @@ class AppConfig(BaseSettings):
     robot_speed_precise: float = 0.05
 
     # ─── 视觉参数 ───
+    vision_backend: str = "vm"  # "vm" | "opencv"：检测后端切换
     vision_timeout: float = 5.0
     image_dir: str = "./data/images"
     vision_capture_cmd: str = "CAPTURE"  # VM 拍照分支命令名（联调对齐）
@@ -137,6 +138,7 @@ class AppConfig(BaseSettings):
                 "robot_speed_precise": self.robot_speed_precise,
             },
             "视觉": {
+                "vision_backend": self.vision_backend,
                 "vision_timeout": self.vision_timeout,
                 "image_dir": self.image_dir,
                 "vision_capture_cmd": self.vision_capture_cmd,

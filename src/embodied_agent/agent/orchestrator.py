@@ -275,5 +275,5 @@ class AgentOrchestrator:
             restart.append("robot_host/robot_port（server 模式）")
         if changed_keys & {"compensation_dx", "compensation_dy", "compensation_dz", "compensation_dr"}:
             ctx.transform.set_offset(cfg.compensation_dx, cfg.compensation_dy, cfg.compensation_dz, cfg.compensation_dr)
-        restart.extend(k for k in ("robot_mode", "web_port", "log_ingest_port") if k in changed_keys)
+        restart.extend(k for k in ("robot_mode", "web_port", "log_ingest_port", "vision_backend") if k in changed_keys)
         return restart

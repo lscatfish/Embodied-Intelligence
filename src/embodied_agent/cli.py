@@ -34,22 +34,10 @@ def run_bridge() -> None:
 # ─── debug：模块级调试工具（冒烟服务，离线联调，issue #21） ───
 
 
-def _single_image_pool(image_name: str) -> str:
-    """把指定任务卡照片放进独立目录（单文件照片池 → CAPTURE 永远返回它）。
-
-    冒烟服务端零改动：池内只有一张图，循环取图恒为这张。
-    """
-    from pathlib import Path
-
-    src = Path("data/image_pool") / f"{image_name}.jpeg"
-    if not src.exists():
-        raise SystemExit(f"任务卡照片不存在: {src}（先把照片复制到 data/image_pool/）")
-    pool_dir = Path("data/image_pool") / f".single_{image_name}"
-    pool_dir.mkdir(parents=True, exist_ok=True)
-    dst = pool_dir / src.name
-    if not dst.exists() or dst.stat().st_size != src.stat().st_size:
-        dst.write_bytes(src.read_bytes())
-    return str(pool_dir)
+_CAPTURE_SCENE_MAP = {
+    "taskcard1": "scene_obs",
+    "taskcard2": "task_card_obs",
+}
 
 
 def _convert_moves(moves: tuple[str, ...]) -> list[str]:
@@ -92,8 +80,14 @@ def _load_tool_module(tool_name: str):
 @click.option(
     "--region",
     type=click.Choice(["block", "tray"]),
-    required=True,
-    help="固定观察区域：block=物块源区，tray=托盘区（拍照不区分区域，始终可用）",
+    default="block",
+    help="VM 模式固定观察区域（默认 block）；OpenCV 模式通过 HTTP 控制页动态切换",
+)
+@click.option(
+    "--backend",
+    type=click.Choice(["vm", "opencv"]),
+    default="vm",
+    help="后端模式：vm=完整协议（默认），opencv=仅 CAPTURE",
 )
 @click.option("--host", default="0.0.0.0", show_default=True, help="监听地址")
 @click.option("--port", default=8000, show_default=True, type=int, help="监听端口")
@@ -113,13 +107,20 @@ def _load_tool_module(tool_name: str):
     help="已完成的移动（可多次，如 --move 黄:红 --move 绿:蓝；中英文颜色均可）",
 )
 def debug_vm(
-    region: str, host: str, port: int, capture_image: str | None, capture_fail: bool, moves: tuple[str, ...]
+    region: str,
+    backend: str,
+    host: str,
+    port: int,
+    capture_image: str | None,
+    capture_fail: bool,
+    moves: tuple[str, ...],
 ) -> None:
     """启动 VisionMaster 冒烟服务端（检测 + 拍照，替代真实 VM 离线联调）。"""
+    from embodied_agent.config import AppConfig
     from embodied_agent.gui.ops import host_info
 
+    config = AppConfig()
     smoke = _load_tool_module("vm_smoke_server")
-    image_pool = _single_image_pool(capture_image) if capture_image else "./data/image_pool"
     argv = [
         "--host",
         host,
@@ -127,11 +128,16 @@ def debug_vm(
         str(port),
         "--region",
         region,
+        "--backend",
+        backend,
         "--image-dir",
-        "./data/images",
-        "--image-pool",
-        image_pool,
+        config.image_dir,
     ]
+    if capture_image:
+        scene_name = _CAPTURE_SCENE_MAP.get(capture_image)
+        if scene_name is None:
+            raise SystemExit(f"未知任务卡：{capture_image!r}（可选：{', '.join(_CAPTURE_SCENE_MAP)}）")
+        argv += ["--initial-scene", scene_name]
     if capture_fail:
         argv.append("--capture-fail")
     if moves:
@@ -143,7 +149,7 @@ def debug_vm(
     click.echo("接入提示：到 Web 配置页把 VISION_HOST 改为本机 IP 并保存（热更新免重启）：")
     click.echo(f"  本机有线 IP: {switch_ip or '未检测到，请手动确认'}:{port}")
     if capture_image:
-        click.echo(f"拍照固定返回：{capture_image}（单文件照片池）")
+        click.echo(f"初始场景：{_CAPTURE_SCENE_MAP[capture_image]}（CAPTURE 从该场景图像池循环取图）")
     if moves:
         click.echo(f"已移动物块：{', '.join(moves)}")
     raise SystemExit(smoke.main(argv))
@@ -235,7 +241,21 @@ def serve() -> None:
     # 服务对象（高阶方法封装）
     transform = CoordinateTransform(config)
     world = WorldState()
-    vision_service = VisionService(vm_client, transform, world, logger=gui.logger)
+
+    # OpenCV 后端（VISION_BACKEND=opencv 时注入）
+    opencv_backend = None
+    if config.vision_backend == "opencv":
+        from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+        from embodied_agent.vision.opencv.homography import HomographyModel
+
+        models = {}
+        for wp_name in ("source_area_obs", "target_area_obs"):
+            m = HomographyModel(waypoint=wp_name)
+            if m.load():
+                models[wp_name] = m
+        opencv_backend = OpenCVDetectBackend(models=models, image_dir=config.image_dir, vm_client=vm_client)
+
+    vision_service = VisionService(vm_client, transform, world, logger=gui.logger, backend=opencv_backend)
     robot_service = RobotService(robot_client, gui.waypoints, config, logger=gui.logger)
 
     # 固定偏移校核：offset.json 存在时优先于 .env 的手动补偿值
@@ -265,7 +285,9 @@ def serve() -> None:
 
     # 构建 FastAPI + Socket.IO ASGI 应用
     app = FastAPI(title="Embodied Agent GUI")
-    app.include_router(create_router(gui, config, calibration=calibration))
+    app.include_router(
+        create_router(gui, config, calibration=calibration, robot=robot_service, image_dir=config.image_dir)
+    )
     from embodied_agent.gui.debug_routes import create_debug_router
 
     app.include_router(create_debug_router(gui))  # Debug 页路由（/api/debug/*，issue #21）

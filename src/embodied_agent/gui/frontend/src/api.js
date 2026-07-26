@@ -4,7 +4,11 @@ async function request(method, path, body = null) {
   const opts = { method, headers: { 'Content-Type': 'application/json' } }
   if (body) opts.body = JSON.stringify(body)
   const res = await fetch(`${BASE}${path}`, opts)
-  return res.json()
+  const text = await res.text()
+  let data
+  try { data = JSON.parse(text) } catch { data = { detail: text } }
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)
+  return data
 }
 
 export const api = {
@@ -47,4 +51,11 @@ export const api = {
   debugVisionProbe: () => request('POST', '/debug/vision/probe'),
   debugVisionDetect: (color) => request('POST', '/debug/vision/detect', { color }),
   debugVisionCapture: () => request('POST', '/debug/vision/capture'),
+  // 九点标定（Homography）
+  homographyStatus: () => request('GET', '/calibration/homography/status'),
+  homographyStart: (waypoint) => request('POST', '/calibration/homography/start', { waypoint }),
+  homographyCollect: (color) => request('POST', '/calibration/homography/collect', { color: color || 'RED' }),
+  homographyConfirm: () => request('POST', '/calibration/homography/confirm'),
+  homographyFinish: () => request('POST', '/calibration/homography/finish'),
+  homographyDelete: (waypoint) => request('DELETE', `/calibration/homography/${waypoint}`),
 }
