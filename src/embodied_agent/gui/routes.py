@@ -108,9 +108,10 @@ def create_router(
 
     @router.post("/config")
     async def update_config(req: ConfigUpdateRequest):
+        changed = {k for k, v in req.data.items() if str(getattr(config, k, None)) != str(v)}
         config.update(req.data)
         config.save()
-        restart_required = await gui.apply_config(set(req.data))
+        restart_required = await gui.apply_config(changed)
         return {"ok": True, "restart_required": restart_required}
 
     @router.get("/waypoints")

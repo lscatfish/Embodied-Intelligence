@@ -79,6 +79,34 @@ class TestConfigEndpoint:
         assert "网络" in data
         assert "robot_host" in data["网络"]
 
+    def test_restart_required_only_for_changed_keys(self, client, gui, config):
+        """只有真正变化的字段才触发 restart_required（vision_backend 变了才提示重启）。"""
+        orchestrator = MagicMock()
+        orchestrator.apply_config = AsyncMock(return_value=["vision_backend"])
+        gui.set_orchestrator(orchestrator)
+
+        # 改 vision_backend → 应触发 restart
+        resp = client.post("/api/config", json={"data": {"vision_backend": "opencv"}})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["restart_required"] == ["vision_backend"]
+        # apply_config 收到的 changed_keys 应包含 vision_backend
+        called_keys = orchestrator.apply_config.call_args[0][0]
+        assert "vision_backend" in called_keys
+
+    def test_no_restart_when_value_unchanged(self, client, gui, config):
+        """原样保存（值未变）不应触发 restart_required。"""
+        orchestrator = MagicMock()
+        orchestrator.apply_config = AsyncMock(return_value=[])
+        gui.set_orchestrator(orchestrator)
+
+        # 发送当前值（不变）→ changed 为空集 → apply_config 收到空集
+        current_backend = config.vision_backend
+        resp = client.post("/api/config", json={"data": {"vision_backend": current_backend}})
+        assert resp.status_code == 200
+        called_keys = orchestrator.apply_config.call_args[0][0]
+        assert "vision_backend" not in called_keys
+
 
 class TestWaypointCRUD:
     """点位 CRUD：GET 列表 / POST 创建 / DELETE 删除。"""
