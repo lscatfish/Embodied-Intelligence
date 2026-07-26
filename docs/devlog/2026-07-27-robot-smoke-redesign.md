@@ -72,6 +72,37 @@
 - HTTP API 层：18 passed（全部 13 端点正常+异常路径）
 - RobotClient：11 passed（重连/取消/probe，使用新冒烟服务 fixture）
 
+## Code Review 修复（eaa4566）
+
+双轴 review（Standards + Spec）发现并修复：
+
+| 问题 | 修复 |
+|------|------|
+| `server.py` ROTATE_REL 在 mutate 后做 IK 检查（位置未变，永远不会触发） | 移除冗余 `check_ik` 调用 |
+| `web.py` 文件读写阻塞事件循环（违反 AGENTS.md 硬规则） | 改用 `asyncio.to_thread` |
+| `main.py` `try/except ImportError` 静默跳过 HTTP 服务（过度兜底） | 移除，aiohttp 是声明依赖 |
+| `main.py` 过时注释 `# HTTP 控制页（#48 实现后启用）` | 删除 |
+
+## CLI 加载修复（30419f6）
+
+`_load_tool_module` 用 `spec_from_file_location` 直接加载 `main.py` 时没有父包上下文，
+导致 `from .state import ...` 报 `ImportError: attempted relative import with no known parent package`。
+
+修复：先注册 `__init__.py` 为包（`submodule_search_locations`），再加载 `main.py` 为子模块。
+`debug vm` 和 `debug robot` 均验证通过。
+
+## 其他
+
+- 新增 `CLAUDE.md` 兼容入口（指向 AGENTS.md，禁止修改）
+- AGENTS.md 补充 tools/ 冒烟服务架构描述
+- 调试指南第 4 节全面更新（参数表/架构/Web 控制页/HTTP API/预设/多客户端）
+
+## PR
+
+https://github.com/lscatfish/Embodied-Intelligence/pull/51
+
+分支：`feature/robot-smoke-redesign`，11 个 commit，Closes #45-#50。
+
 ## 遗留 / 下一步
 
 - [ ] 上机标定后通过 Web 页面更新 presets.json 中的真实坐标
