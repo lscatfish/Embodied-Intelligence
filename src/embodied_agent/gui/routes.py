@@ -458,6 +458,7 @@ def create_router(
         _homography_session.update({"waypoint": req.waypoint, "pairs": [], "point_index": 0})
         if robot:
             await robot.goto_waypoint(req.waypoint)
+        gui.logger.log("calibration", "homography_start", f"九点标定开始: {req.waypoint}（共 9 点）")
         return {"ok": True, "waypoint": req.waypoint, "total_points": 9}
 
     @router.post("/calibration/homography/collect")
@@ -489,6 +490,11 @@ def create_router(
         pixel_xy = (detections[0]["center_u"], detections[0]["center_v"])
         _homography_session["last_pixel_xy"] = pixel_xy
         idx = _homography_session["point_index"]
+        gui.logger.log(
+            "calibration",
+            "homography_collect",
+            f"点 {idx + 1}/9: 检测到{req.color} 像素=({pixel_xy[0]:.0f},{pixel_xy[1]:.0f})",
+        )
         return {
             "ok": True,
             "point_index": idx,
@@ -512,6 +518,11 @@ def create_router(
         _homography_session["pairs"].append((pixel_xy, world_xy))
         _homography_session["point_index"] += 1
         _homography_session["last_pixel_xy"] = None
+        gui.logger.log(
+            "calibration",
+            "homography_confirm",
+            f"点 {_homography_session['point_index']}/9 确认: 世界=({world_xy[0]:.1f},{world_xy[1]:.1f})mm",
+        )
         return {"ok": True, "collected": _homography_session["point_index"], "total": 9}
 
     @router.post("/calibration/homography/finish")
@@ -529,6 +540,9 @@ def create_router(
         base = homography_dir or "data/calibration/homography"
         model.save(base_dir=base)
         _homography_session.clear()
+        gui.logger.log(
+            "calibration", "homography_finish", f"标定完成: {waypoint}，{len(pairs)} 点，重投影误差 {reproj:.3f}px"
+        )
         return {"ok": True, "waypoint": waypoint, "reprojection_error_px": round(reproj, 3), "point_count": len(pairs)}
 
     @router.delete("/calibration/homography/{waypoint}")
@@ -539,6 +553,7 @@ def create_router(
         path = Path(base) / f"{waypoint}.json"
         if path.exists():
             os.remove(path)
+        gui.logger.log("calibration", "homography_delete", f"已删除标定: {waypoint}")
         return {"ok": True}
 
     return router
