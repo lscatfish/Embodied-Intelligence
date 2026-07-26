@@ -129,8 +129,10 @@ def debug_vm(
     moves: tuple[str, ...],
 ) -> None:
     """启动 VisionMaster 冒烟服务端（检测 + 拍照，替代真实 VM 离线联调）。"""
+    from embodied_agent.config import AppConfig
     from embodied_agent.gui.ops import host_info
 
+    config = AppConfig()
     smoke = _load_tool_module("vm_smoke_server")
     argv = [
         "--host",
@@ -141,6 +143,8 @@ def debug_vm(
         region,
         "--backend",
         backend,
+        "--image-dir",
+        config.image_dir,
     ]
     if capture_image:
         argv += ["--image-pool", _single_image_pool(capture_image)]
