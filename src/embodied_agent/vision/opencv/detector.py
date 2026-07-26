@@ -56,6 +56,7 @@ class ColorDetector:
         if ranges is None:
             return []
 
+        image = cv2.GaussianBlur(image, (5, 5), 0)
         hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
         mask = self._build_mask(hsv, ranges)
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))

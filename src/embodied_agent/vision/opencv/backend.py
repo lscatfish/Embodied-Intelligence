@@ -12,17 +12,19 @@ from embodied_agent.vision.opencv.homography import HomographyModel
 
 
 class OpenCVDetectBackend:
-    """OpenCV 检测后端。CAPTURE 拍照由外部完成，本类负责读图 → 检测 → 世界坐标。"""
+    """OpenCV 检测后端。持有 VmClient 用于 CAPTURE 拍照，本地做检测 + 坐标解算。"""
 
     def __init__(
         self,
         models: dict[str, HomographyModel],
         image_dir: str = "./data/images",
         detector: ColorDetector | None = None,
+        vm_client=None,
     ):
         self._models = models
         self._image_dir = image_dir
         self._detector = detector or ColorDetector()
+        self._vm_client = vm_client  # VmClient | None（用于 CAPTURE 拍照）
 
     async def detect(
         self,
@@ -34,13 +36,15 @@ class OpenCVDetectBackend:
     ) -> list[VisionObject]:
         """检测指定颜色目标，返回世界坐标系下的 VisionObject 列表。
 
-        image_path: 图像路径（由 CAPTURE 流程提供）。为 None 时从 image_dir 取最新文件。
+        image_path: 图像路径。为 None 时通过 VmClient CAPTURE 拍照后取最新图。
         current_pose_xy: 当前机器人 XY (m)。提供时做位移补偿（多点采样）。
         """
         model = self._models.get(waypoint)
         if model is None or not model.is_calibrated:
             raise RuntimeError(f"观察位 {waypoint} 未标定，无法执行 OpenCV 检测")
 
+        if image_path is None and self._vm_client is not None:
+            await self._vm_client.capture_task_card()
         path = image_path or self._latest_image()
         detections = await asyncio.to_thread(self._detect_sync, path, color)
 

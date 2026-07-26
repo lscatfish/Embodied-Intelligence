@@ -128,6 +128,8 @@
       <div class="row">
         <button class="primary" :disabled="busy || homoActive" @click="onHomoStart">开始标定</button>
         <button v-if="homoStatus && homoStatus[homoWaypoint] && homoStatus[homoWaypoint].calibrated"
+                :disabled="busy || homoActive" @click="onHomoStart">重新标定</button>
+        <button v-if="homoStatus && homoStatus[homoWaypoint] && homoStatus[homoWaypoint].calibrated"
                 class="danger" :disabled="busy" @click="onHomoDelete">删除标定</button>
       </div>
 
@@ -143,6 +145,7 @@
         <div class="row">
           <button :disabled="busy" @click="onHomoCollect">采集（拍照+检测）</button>
           <button class="primary" :disabled="busy || !homoPixel" @click="onHomoConfirm">已对齐，确认</button>
+          <button :disabled="busy || !homoPixel" @click="onHomoSkip">跳过此点</button>
           <button :disabled="busy" @click="onHomoFinish">完成标定</button>
           <button @click="homoActive = false">取消</button>
         </div>
@@ -325,6 +328,10 @@ export default {
         this.notify('标定数据已删除')
         await this.loadHomoStatus()
       })
+    },
+    onHomoSkip() {
+      this.homoPixel = null
+      this.homoHint = '已跳过，移动色块到新位置继续采集'
     },
   },
 }

@@ -249,7 +249,21 @@ def serve() -> None:
     # 服务对象（高阶方法封装）
     transform = CoordinateTransform(config)
     world = WorldState()
-    vision_service = VisionService(vm_client, transform, world, logger=gui.logger)
+
+    # OpenCV 后端（VISION_BACKEND=opencv 时注入）
+    opencv_backend = None
+    if config.vision_backend == "opencv":
+        from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+        from embodied_agent.vision.opencv.homography import HomographyModel
+
+        models = {}
+        for wp_name in ("source_area_obs", "target_area_obs"):
+            m = HomographyModel(waypoint=wp_name)
+            if m.load():
+                models[wp_name] = m
+        opencv_backend = OpenCVDetectBackend(models=models, image_dir=config.image_dir, vm_client=vm_client)
+
+    vision_service = VisionService(vm_client, transform, world, logger=gui.logger, backend=opencv_backend)
     robot_service = RobotService(robot_client, gui.waypoints, config, logger=gui.logger)
 
     # 固定偏移校核：offset.json 存在时优先于 .env 的手动补偿值

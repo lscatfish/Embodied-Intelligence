@@ -21,7 +21,7 @@ This file provides guidance to the AI agent when working with code in this repos
 
 ```bash
 # 安装依赖（唯一方式）
-uv sync --extra speech --extra dev
+uv sync --extra speech --extra dev --extra vision
 
 # 运行测试
 uv run pytest tests/ -v
