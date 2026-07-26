@@ -15,13 +15,17 @@ from embodied_agent.gui.server import GuiServer
 
 @pytest.fixture
 def config(tmp_path):
-    """测试配置：_env_file=None 避免读 .env，路径指向临时目录。"""
-    return AppConfig(
+    """测试配置：_env_file=None 避免读 .env，路径指向临时目录，save 不写真实文件。"""
+    from unittest.mock import patch
+
+    cfg = AppConfig(
         _env_file=None,
         log_dir=str(tmp_path / "logs"),
         image_dir=str(tmp_path / "images"),
         waypoint_file=str(tmp_path / "waypoints.json"),
     )
+    with patch.object(AppConfig, "save"):
+        yield cfg
 
 
 @pytest.fixture
