@@ -68,7 +68,9 @@ def build_argument_parser() -> argparse.ArgumentParser:
         default=str(_TOOL_DATA / "smoke_images"),
         help="按场景组织的图像池根目录（默认：tools/vm_smoke_server/data/smoke_images）",
     )
-    parser.add_argument("--image-dir", default=str(_TOOL_DATA / "images"), help="CAPTURE 拍照保存目录")
+    parser.add_argument(
+        "--image-dir", default="./data/images", help="CAPTURE 拍照保存目录（CLI 启动时由 .env IMAGE_DIR 传入）"
+    )
     parser.add_argument("--image-pool", default=str(_TOOL_DATA / "image_pool"), help="CAPTURE 照片池目录（兼容旧模式）")
     parser.add_argument("--capture-fail", action="store_true", help="模拟拍照失败")
 
