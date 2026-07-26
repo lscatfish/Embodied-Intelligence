@@ -156,6 +156,23 @@ tests/
 
 每个工具独立成包（包名即工具名），详见 [tools/README.md](tools/README.md)。
 
+冒烟服务架构（离线联调用，替代真实硬件）：
+
+| 工具 | 启动方式 | 端口 | 技术栈 |
+|------|----------|------|--------|
+| `vm_smoke_server/` | `debug vm` | TCP :8000 + HTTP :9090 | socketserver + 手写 HTTP |
+| `aubo_smoke_server/` | `debug robot` | TCP :8888 + HTTP :9091 | asyncio + aiohttp |
+
+`aubo_smoke_server` 内部结构：
+- `state.py`：ArmState（位姿 + IO + 四元数运算 + IK 越界检查）
+- `server.py`：asyncio TCP 服务端，完整实现 `robot_tcp_server.aubo` 的 14 条命令
+- `web.py`：aiohttp REST API（位姿/IO/预设/错误注入/延迟/命令终端/连接数）
+- `static/index.html`：单文件 Web 控制台（深色主题，500ms 轮询）
+- `data/presets.json`：预设位姿（git 跟踪，Web 可编辑）
+
+冒烟服务与 `src/` 的关系：CLI（`src/embodied_agent/cli.py`）通过 `importlib` 动态加载 `tools/*/main.py` 并传 argv，
+冒烟服务不 import `src/` 的任何模块。测试通过 `sys.path.insert` 直接 import 冒烟服务包。
+
 ## 补充说明
 
 - 可在子目录放置 `AGENTS.md` 提供模块级指导（自动加载）。
