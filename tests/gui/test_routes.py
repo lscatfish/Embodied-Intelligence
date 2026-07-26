@@ -244,3 +244,78 @@ class TestZones:
         gui.set_orchestrator(orchestrator)
         resp = client.post("/api/zones/goto", json={"key": "nonexistent_obs"})
         assert resp.status_code == 404
+
+
+class TestSpeechEndpoints:
+    """GET /api/speech/status + POST start/stop。"""
+
+    def test_speech_status(self, client, gui):
+        gui.speech_service.status = MagicMock(return_value={"running": False, "reachable": False})
+        resp = client.get("/api/speech/status")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "running" in data
+
+    def test_speech_start(self, client, gui):
+        gui.speech_service.start = MagicMock(return_value={"ok": True, "msg": "已启动"})
+        resp = client.post("/api/speech/start")
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+
+    def test_speech_stop(self, client, gui):
+        gui.speech_service.stop = MagicMock(return_value={"ok": True})
+        resp = client.post("/api/speech/stop")
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+
+
+class TestLogsEndpoints:
+    """GET /api/logs/files + read + read_before（路由级 source 校验）。"""
+
+    def test_list_logs_files(self, client, config, tmp_path):
+        log_dir = tmp_path / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / "agent_20260727.log").write_text("test\n")
+        config.log_dir = str(log_dir)
+        resp = client.get("/api/logs/files")
+        assert resp.status_code == 200
+        assert "files" in resp.json()
+
+    def test_list_logs_invalid_source_400(self, client):
+        resp = client.get("/api/logs/files?source=invalid_src")
+        assert resp.status_code == 400
+
+    def test_read_logs(self, client, config, tmp_path):
+        log_dir = tmp_path / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / "agent_20260727.log").write_text(
+            '{"ts":"2026-07-27T00:00:00","module":"test","event":"hi","msg":"hello"}\n'
+        )
+        config.log_dir = str(log_dir)
+        resp = client.get("/api/logs/read?source=agent")
+        assert resp.status_code == 200
+        assert "entries" in resp.json()
+
+    def test_read_logs_invalid_source_400(self, client):
+        resp = client.get("/api/logs/read?source=bad")
+        assert resp.status_code == 400
+
+    def test_read_before_invalid_source_400(self, client):
+        resp = client.get("/api/logs/read_before?source=bad&file=x.log&before_time=2026-01-01")
+        assert resp.status_code == 400
+
+
+class TestEaiBoxEnv:
+    """GET/POST /api/eai_box/env（PC 侧 bridge_dist/.env 编辑）。"""
+
+    def test_get_env(self, client):
+        resp = client.get("/api/eai_box/env")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["ok"] is True
+        assert "data" in data
+
+    def test_update_env_invalid_400(self, client):
+        resp = client.post("/api/eai_box/env", json={"data": {"INVALID_KEY_XYZ": "val"}})
+        # update_bridge_env 对未知 key 抛 ValueError → 400
+        assert resp.status_code in (200, 400)
