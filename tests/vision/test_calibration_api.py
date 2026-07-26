@@ -1,0 +1,115 @@
+"""ticket-05: GUI 九点标定 API 接口测试。"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+cv2 = pytest.importorskip("cv2")
+
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture
+def calibration_app(tmp_path):
+    """构建带标定路由的 FastAPI 测试应用。"""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from embodied_agent.config import AppConfig
+
+    cfg = AppConfig(_env_file=None)
+
+    # mock gui server
+    gui = MagicMock()
+    gui.waypoints = MagicMock()
+
+    def wp_get(name):
+        known = {"source_area_obs", "target_area_obs", "scene_obs", "task_card_obs"}
+        if name in known:
+            return {"x": 0.3, "y": 0.1, "z": 0.15}
+        return None
+
+    gui.waypoints.get = MagicMock(side_effect=wp_get)
+
+    # mock robot service（每次 get_pose 返回不同位姿，模拟 9 个标定点）
+    call_count = {"n": 0}
+
+    async def fake_get_pose():
+        i = call_count["n"]
+        call_count["n"] += 1
+        row, col = divmod(i, 3)
+        pose = MagicMock()
+        pose.x = 0.3 + col * 0.05
+        pose.y = 0.1 + row * 0.04
+        pose.z = 0.15
+        pose.rx = 0
+        pose.ry = 0
+        pose.rz = 0
+        return pose
+
+    robot = MagicMock()
+    robot.get_pose = AsyncMock(side_effect=fake_get_pose)
+    robot.goto_waypoint = AsyncMock(return_value=True)
+
+    from embodied_agent.gui.routes import create_router
+
+    router = create_router(gui, cfg, calibration=None, homography_dir=str(tmp_path), robot=robot)
+
+    from fastapi import FastAPI
+
+    app = FastAPI()
+    app.include_router(router)
+    return TestClient(app), tmp_path
+
+
+class TestHomographyCalibrationAPI:
+    """九点标定 API 端点。"""
+
+    def test_status_no_calibration(self, calibration_app):
+        client, tmp_path = calibration_app
+        resp = client.get("/api/calibration/homography/status")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "source_area_obs" in data or data == {}
+
+    def test_start_requires_waypoint_taught(self, calibration_app):
+        client, tmp_path = calibration_app
+        # waypoint 未示教（get 返回 None）
+        from unittest.mock import patch
+
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "nonexistent_obs"})
+        # 应返回 400（waypoint 不存在）
+        assert resp.status_code in (400, 422, 503)
+
+    def test_start_with_valid_waypoint(self, calibration_app):
+        client, tmp_path = calibration_app
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data.get("ok") is True or "session" in str(data)
+
+    def test_full_calibration_flow(self, calibration_app):
+        client, tmp_path = calibration_app
+
+        # 开始标定
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"})
+        assert resp.status_code == 200
+
+        # 采集 9 个点（每次 collect + confirm）
+        for i in range(9):
+            resp = client.post("/api/calibration/homography/collect")
+            assert resp.status_code == 200
+
+            resp = client.post("/api/calibration/homography/confirm")
+            assert resp.status_code == 200
+
+        # 完成标定
+        resp = client.post("/api/calibration/homography/finish")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "reprojection_error_px" in data
+
+    def test_delete_calibration(self, calibration_app):
+        client, tmp_path = calibration_app
+        resp = client.delete("/api/calibration/homography/source_area_obs")
+        assert resp.status_code == 200

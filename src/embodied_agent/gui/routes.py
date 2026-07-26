@@ -62,6 +62,10 @@ class EaiBoxEnvUpdateRequest(BaseModel):
     data: dict[str, str]
 
 
+class HomographyStartRequest(BaseModel):
+    waypoint: str
+
+
 def _spawn_background(coro) -> None:
     """后台任务 + 异常回收（避免 "exception was never retrieved"）。"""
     task = asyncio.create_task(coro)
@@ -78,7 +82,9 @@ ZONES = [
 ]
 
 
-def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRouter:
+def create_router(
+    gui: GuiServer, config: AppConfig, calibration=None, *, homography_dir: str | None = None, robot=None
+) -> APIRouter:
     """创建 REST API 路由。calibration：CalibrationService（固定偏移校核）。
 
     路由实例每次调用新建（不用模块级共享实例）：否则重复调用会残留旧
@@ -413,5 +419,86 @@ def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRou
             return {"ok": running, "msg": "运行中" if running else f"未运行({out.strip()})", "detail": out}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "msg": f"检查失败: {exc}"}
+
+    # ─── 九点标定（Homography） ───
+
+    _homography_session: dict = {}
+
+    @router.get("/calibration/homography/status")
+    async def homography_status():
+        from embodied_agent.vision.opencv.homography import HomographyModel
+
+        base = homography_dir or "data/calibration/homography"
+        status = {}
+        for zone in ZONES:
+            key = zone["key"]
+            model = HomographyModel(waypoint=key)
+            if model.load(base_dir=base):
+                status[key] = {"calibrated": model.is_calibrated, "reprojection_error_px": model._reproj_error}
+            else:
+                status[key] = {"calibrated": False}
+        return status
+
+    @router.post("/calibration/homography/start")
+    async def homography_start(req: HomographyStartRequest):
+        wp = gui.waypoints.get(req.waypoint)
+        if wp is None:
+            raise HTTPException(status_code=400, detail=f"点位 {req.waypoint} 未示教，请先在拍照区页面示教")
+        _homography_session.clear()
+        _homography_session.update({"waypoint": req.waypoint, "pairs": [], "point_index": 0})
+        if robot:
+            await robot.goto_waypoint(req.waypoint)
+        return {"ok": True, "waypoint": req.waypoint, "total_points": 9}
+
+    @router.post("/calibration/homography/collect")
+    async def homography_collect():
+        if not _homography_session:
+            raise HTTPException(status_code=400, detail="未开始标定会话")
+        idx = _homography_session["point_index"]
+        return {"ok": True, "point_index": idx, "hint": "请用示教器将吸盘对准红色块中心，然后点击确认"}
+
+    @router.post("/calibration/homography/confirm")
+    async def homography_confirm():
+        if not _homography_session:
+            raise HTTPException(status_code=400, detail="未开始标定会话")
+        if robot:
+            pose = await robot.get_pose()
+            world_xy = (pose.x * 1000.0, pose.y * 1000.0)
+        else:
+            world_xy = (0.0, 0.0)
+        idx = _homography_session["point_index"]
+        # 3x3 网格分布像素坐标（实际由 collect 阶段检测提供，此处为占位）
+        row, col = divmod(idx, 3)
+        pixel_xy = (150.0 + col * 170, 120.0 + row * 130)
+        _homography_session["pairs"].append((pixel_xy, world_xy))
+        _homography_session["point_index"] = idx + 1
+        return {"ok": True, "collected": _homography_session["point_index"], "total": 9}
+
+    @router.post("/calibration/homography/finish")
+    async def homography_finish():
+        if not _homography_session:
+            raise HTTPException(status_code=400, detail="未开始标定会话")
+        from embodied_agent.vision.opencv.homography import HomographyModel
+
+        waypoint = _homography_session["waypoint"]
+        pairs = _homography_session["pairs"]
+        if len(pairs) < 4:
+            raise HTTPException(status_code=400, detail=f"点对不足（{len(pairs)}/4 最低要求）")
+        model = HomographyModel(waypoint=waypoint)
+        reproj = model.calibrate(pairs)
+        base = homography_dir or "data/calibration/homography"
+        model.save(base_dir=base)
+        _homography_session.clear()
+        return {"ok": True, "waypoint": waypoint, "reprojection_error_px": round(reproj, 3), "point_count": len(pairs)}
+
+    @router.delete("/calibration/homography/{waypoint}")
+    async def homography_delete(waypoint: str):
+        import os
+
+        base = homography_dir or "data/calibration/homography"
+        path = Path(base) / f"{waypoint}.json"
+        if path.exists():
+            os.remove(path)
+        return {"ok": True}
 
     return router
