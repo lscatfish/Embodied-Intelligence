@@ -64,8 +64,6 @@ def handle_command(state: ArmState, line: str) -> str:
         if args is None or len(args) != 3:
             return "ERROR,BAD_ARGS"
         state.rotate_rel(args[0], args[1], args[2])
-        if not check_ik(state.x, state.y, state.z):
-            return "ERROR,IK_FAIL"
         return "OK"
 
     if cmd == "DESCEND":

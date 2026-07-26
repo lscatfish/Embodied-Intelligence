@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -62,7 +63,8 @@ async def start_web_server(app: web.Application, host: str, port: int) -> web.Ap
 async def _handle_index(request: web.Request) -> web.Response:
     index = _STATIC_DIR / "index.html"
     if index.exists():
-        return web.Response(text=index.read_text(encoding="utf-8"), content_type="text/html")
+        text = await asyncio.to_thread(index.read_text, encoding="utf-8")
+        return web.Response(text=text, content_type="text/html")
     return web.json_response({"error": "index.html not found"}, status=404)
 
 
@@ -115,7 +117,7 @@ async def _handle_set_preset(request: web.Request) -> web.Response:
     except (TypeError, ValueError):
         return web.json_response({"error": "pose 包含非数值"}, status=400)
     request.app["presets"][name] = pose
-    _save_presets(request.app["presets_path"], request.app["presets"])
+    await asyncio.to_thread(_save_presets, request.app["presets_path"], request.app["presets"])
     return web.json_response({"ok": True})
 
 
@@ -125,7 +127,7 @@ async def _handle_delete_preset(request: web.Request) -> web.Response:
     if name not in request.app["presets"]:
         return web.json_response({"error": f"预设 '{name}' 不存在"}, status=404)
     del request.app["presets"][name]
-    _save_presets(request.app["presets_path"], request.app["presets"])
+    await asyncio.to_thread(_save_presets, request.app["presets_path"], request.app["presets"])
     return web.json_response({"ok": True})
 
 

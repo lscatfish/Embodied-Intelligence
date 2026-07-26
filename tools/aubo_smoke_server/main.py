@@ -64,21 +64,14 @@ async def _run(args: argparse.Namespace) -> None:
 
     tcp_server = await start_tcp_server(state, args.host, args.port)
 
-    # HTTP 控制页（#48 实现后启用）
-    http_runner = None
-    try:
-        from .web import create_web_app, start_web_server
+    from .web import create_web_app, start_web_server
 
-        app = create_web_app(state, args.presets or str(_DEFAULT_PRESETS))
-        http_runner = await start_web_server(app, args.host, args.http_port)
-        logger.info("HTTP 控制页 http://%s:%d", args.host, args.http_port)
-    except ImportError:
-        logger.info("Web 控制页模块未就绪，跳过 HTTP 服务")
+    app = create_web_app(state, args.presets or str(_DEFAULT_PRESETS))
+    http_runner = await start_web_server(app, args.host, args.http_port)
 
     print("AUBO 冒烟服务端（asyncio）", flush=True)
     print(f"  TCP：{args.host}:{args.port}", flush=True)
-    if http_runner:
-        print(f"  HTTP：{args.host}:{args.http_port}", flush=True)
+    print(f"  HTTP：{args.host}:{args.http_port}", flush=True)
     print(f"  启动位姿：{state.format_pose()}", flush=True)
     if args.latency > 0:
         print(f"  运动延迟：{args.latency}s", flush=True)
@@ -106,8 +99,7 @@ async def _run(args: argparse.Namespace) -> None:
     finally:
         tcp_server.close()
         await tcp_server.wait_closed()
-        if http_runner:
-            await http_runner.cleanup()
+        await http_runner.cleanup()
         print("\n服务端已停止。", flush=True)
 
 
