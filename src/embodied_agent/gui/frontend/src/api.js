@@ -47,4 +47,11 @@ export const api = {
   debugVisionProbe: () => request('POST', '/debug/vision/probe'),
   debugVisionDetect: (color) => request('POST', '/debug/vision/detect', { color }),
   debugVisionCapture: () => request('POST', '/debug/vision/capture'),
+  // 九点标定（Homography）
+  homographyStatus: () => request('GET', '/calibration/homography/status'),
+  homographyStart: (waypoint) => request('POST', '/calibration/homography/start', { waypoint }),
+  homographyCollect: () => request('POST', '/calibration/homography/collect'),
+  homographyConfirm: () => request('POST', '/calibration/homography/confirm'),
+  homographyFinish: () => request('POST', '/calibration/homography/finish'),
+  homographyDelete: (waypoint) => request('DELETE', `/calibration/homography/${waypoint}`),
 }
