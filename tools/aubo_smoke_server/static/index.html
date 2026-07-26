@@ -109,26 +109,26 @@ input[type="range"] { accent-color: var(--accent); }
 
   <!-- 位姿 -->
   <div class="card pose-card">
-    <h2>位姿状态（米 / 度）</h2>
+    <h2>位姿状态（米 / 度，同示教器 RX/RY/RZ）</h2>
     <div class="pose-display" style="grid-template-columns: repeat(6, 1fr);">
       <div class="cell"><label>X</label><span id="p-x">-</span></div>
       <div class="cell"><label>Y</label><span id="p-y">-</span></div>
       <div class="cell"><label>Z</label><span id="p-z">-</span></div>
-      <div class="cell"><label>Roll</label><span id="p-roll">-</span></div>
-      <div class="cell"><label>Pitch</label><span id="p-pitch">-</span></div>
-      <div class="cell"><label>Yaw</label><span id="p-yaw">-</span></div>
+      <div class="cell"><label>RX</label><span id="p-roll">-</span></div>
+      <div class="cell"><label>RY</label><span id="p-pitch">-</span></div>
+      <div class="cell"><label>RZ</label><span id="p-yaw">-</span></div>
     </div>
     <div style="font-size:0.65em;color:var(--text-dim);font-family:var(--mono);margin-bottom:12px;">
       四元数: <span id="p-quat">-</span>
     </div>
-    <h2>设定位姿（米 / 度）</h2>
+    <h2>设定位姿（可直接填入示教器 RX/RY/RZ 值）</h2>
     <div class="pose-input" style="grid-template-columns: repeat(6, 1fr);">
       <div class="field"><label>X</label><input type="number" id="s-x" step="0.001"></div>
       <div class="field"><label>Y</label><input type="number" id="s-y" step="0.001"></div>
       <div class="field"><label>Z</label><input type="number" id="s-z" step="0.001"></div>
-      <div class="field"><label>Roll°</label><input type="number" id="s-roll" step="0.1"></div>
-      <div class="field"><label>Pitch°</label><input type="number" id="s-pitch" step="0.1"></div>
-      <div class="field"><label>Yaw°</label><input type="number" id="s-yaw" step="0.1"></div>
+      <div class="field"><label>RX°</label><input type="number" id="s-roll" step="0.1"></div>
+      <div class="field"><label>RY°</label><input type="number" id="s-pitch" step="0.1"></div>
+      <div class="field"><label>RZ°</label><input type="number" id="s-yaw" step="0.1"></div>
     </div>
     <div style="margin-top:10px"><button class="btn" onclick="applyPose()">应用位姿</button></div>
   </div>
@@ -271,7 +271,7 @@ async function applyPose() {
   const roll = parseFloat(document.getElementById('s-roll').value);
   const pitch = parseFloat(document.getElementById('s-pitch').value);
   const yaw = parseFloat(document.getElementById('s-yaw').value);
-  if ([x,y,z,roll,pitch,yaw].some(isNaN)) { alert('请填写全部 6 个数值（X/Y/Z/Roll/Pitch/Yaw）'); return; }
+  if ([x,y,z,roll,pitch,yaw].some(isNaN)) { alert('请填写全部 6 个数值（X/Y/Z/RX/RY/RZ）'); return; }
   const [qw, qx, qy, qz] = rpyToQuat(roll, pitch, yaw);
   await api('POST', '/api/pose', { pose: [x, y, z, qw, qx, qy, qz] });
   poll();
