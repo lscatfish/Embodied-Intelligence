@@ -109,25 +109,26 @@ input[type="range"] { accent-color: var(--accent); }
 
   <!-- 位姿 -->
   <div class="card pose-card">
-    <h2>位姿状态（米）</h2>
-    <div class="pose-display">
+    <h2>位姿状态（米 / 度）</h2>
+    <div class="pose-display" style="grid-template-columns: repeat(6, 1fr);">
       <div class="cell"><label>X</label><span id="p-x">-</span></div>
       <div class="cell"><label>Y</label><span id="p-y">-</span></div>
       <div class="cell"><label>Z</label><span id="p-z">-</span></div>
-      <div class="cell"><label>QW</label><span id="p-qw">-</span></div>
-      <div class="cell"><label>QX</label><span id="p-qx">-</span></div>
-      <div class="cell"><label>QY</label><span id="p-qy">-</span></div>
-      <div class="cell"><label>QZ</label><span id="p-qz">-</span></div>
+      <div class="cell"><label>Roll</label><span id="p-roll">-</span></div>
+      <div class="cell"><label>Pitch</label><span id="p-pitch">-</span></div>
+      <div class="cell"><label>Yaw</label><span id="p-yaw">-</span></div>
     </div>
-    <h2>设定位姿</h2>
-    <div class="pose-input">
+    <div style="font-size:0.65em;color:var(--text-dim);font-family:var(--mono);margin-bottom:12px;">
+      四元数: <span id="p-quat">-</span>
+    </div>
+    <h2>设定位姿（米 / 度）</h2>
+    <div class="pose-input" style="grid-template-columns: repeat(6, 1fr);">
       <div class="field"><label>X</label><input type="number" id="s-x" step="0.001"></div>
       <div class="field"><label>Y</label><input type="number" id="s-y" step="0.001"></div>
       <div class="field"><label>Z</label><input type="number" id="s-z" step="0.001"></div>
-      <div class="field"><label>QW</label><input type="number" id="s-qw" step="0.001"></div>
-      <div class="field"><label>QX</label><input type="number" id="s-qx" step="0.001"></div>
-      <div class="field"><label>QY</label><input type="number" id="s-qy" step="0.001"></div>
-      <div class="field"><label>QZ</label><input type="number" id="s-qz" step="0.001"></div>
+      <div class="field"><label>Roll°</label><input type="number" id="s-roll" step="0.1"></div>
+      <div class="field"><label>Pitch°</label><input type="number" id="s-pitch" step="0.1"></div>
+      <div class="field"><label>Yaw°</label><input type="number" id="s-yaw" step="0.1"></div>
     </div>
     <div style="margin-top:10px"><button class="btn" onclick="applyPose()">应用位姿</button></div>
   </div>
@@ -205,6 +206,26 @@ input[type="range"] { accent-color: var(--accent); }
 <script>
 let currentPose = [0,0,0,1,0,0,0];
 
+function quatToRpy(qw, qx, qy, qz) {
+  const roll = Math.atan2(2*(qw*qx + qy*qz), 1 - 2*(qx*qx + qy*qy));
+  const pitch = Math.asin(Math.max(-1, Math.min(1, 2*(qw*qy - qz*qx))));
+  const yaw = Math.atan2(2*(qw*qz + qx*qy), 1 - 2*(qy*qy + qz*qz));
+  return [roll * 180/Math.PI, pitch * 180/Math.PI, yaw * 180/Math.PI];
+}
+
+function rpyToQuat(rollDeg, pitchDeg, yawDeg) {
+  const r = rollDeg * Math.PI/180, p = pitchDeg * Math.PI/180, y = yawDeg * Math.PI/180;
+  const cr = Math.cos(r/2), sr = Math.sin(r/2);
+  const cp = Math.cos(p/2), sp = Math.sin(p/2);
+  const cy = Math.cos(y/2), sy = Math.sin(y/2);
+  return [
+    cr*cp*cy + sr*sp*sy,
+    sr*cp*cy - cr*sp*sy,
+    cr*sp*cy + sr*cp*sy,
+    cr*cp*sy - sr*sp*cy
+  ];
+}
+
 async function api(method, path, body) {
   const opts = { method, headers: {'Content-Type':'application/json'} };
   if (body) opts.body = JSON.stringify(body);
@@ -219,8 +240,15 @@ async function poll() {
       api('GET', '/api/io'), api('GET', '/api/config'),
     ]);
     currentPose = poseData.pose;
-    const ids = ['p-x','p-y','p-z','p-qw','p-qx','p-qy','p-qz'];
-    poseData.pose.forEach((v, i) => { document.getElementById(ids[i]).textContent = v.toFixed(4); });
+    const [x, y, z, qw, qx, qy, qz] = poseData.pose;
+    document.getElementById('p-x').textContent = x.toFixed(4);
+    document.getElementById('p-y').textContent = y.toFixed(4);
+    document.getElementById('p-z').textContent = z.toFixed(4);
+    const [roll, pitch, yaw] = quatToRpy(qw, qx, qy, qz);
+    document.getElementById('p-roll').textContent = roll.toFixed(1) + '°';
+    document.getElementById('p-pitch').textContent = pitch.toFixed(1) + '°';
+    document.getElementById('p-yaw').textContent = yaw.toFixed(1) + '°';
+    document.getElementById('p-quat').textContent = `[${qw.toFixed(4)}, ${qx.toFixed(4)}, ${qy.toFixed(4)}, ${qz.toFixed(4)}]`;
     document.getElementById('conn-count').textContent = connData.count;
     document.getElementById('conn-dot').className = 'dot ' + (connData.count > 0 ? 'dot-on' : 'dot-off');
     setIO('suction', ioData.suction);
@@ -237,10 +265,15 @@ function setIO(name, on) {
 }
 
 async function applyPose() {
-  const ids = ['s-x','s-y','s-z','s-qw','s-qx','s-qy','s-qz'];
-  const pose = ids.map(id => parseFloat(document.getElementById(id).value));
-  if (pose.some(isNaN)) { alert('请填写全部 7 个数值'); return; }
-  await api('POST', '/api/pose', { pose });
+  const x = parseFloat(document.getElementById('s-x').value);
+  const y = parseFloat(document.getElementById('s-y').value);
+  const z = parseFloat(document.getElementById('s-z').value);
+  const roll = parseFloat(document.getElementById('s-roll').value);
+  const pitch = parseFloat(document.getElementById('s-pitch').value);
+  const yaw = parseFloat(document.getElementById('s-yaw').value);
+  if ([x,y,z,roll,pitch,yaw].some(isNaN)) { alert('请填写全部 6 个数值（X/Y/Z/Roll/Pitch/Yaw）'); return; }
+  const [qw, qx, qy, qz] = rpyToQuat(roll, pitch, yaw);
+  await api('POST', '/api/pose', { pose: [x, y, z, qw, qx, qy, qz] });
   poll();
 }
 
