@@ -17,7 +17,7 @@
           v-for="c in colors" :key="c.zh"
           class="color-btn" :style="{ background: c.css }"
           :disabled="loading"
-          @click="detect(c.zh)"
+          @click="detect(c.en)"
         >{{ $t('debugView.vision.colors.' + c.zh) }}</button>
       </div>
 
@@ -59,8 +59,8 @@ export default {
       capturedFile: '',
       capturedUrl: '',
       colors: [
-        { zh: '红', css: '#ef4444' }, { zh: '橙', css: '#f97316' }, { zh: '黄', css: '#eab308' },
-        { zh: '绿', css: '#22c55e' }, { zh: '蓝', css: '#3b82f6' }, { zh: '紫', css: '#a855f7' },
+        { zh: '红', en: 'RED', css: '#ef4444' }, { zh: '橙', en: 'ORANGE', css: '#f97316' }, { zh: '黄', en: 'YELLOW', css: '#eab308' },
+        { zh: '绿', en: 'GREEN', css: '#22c55e' }, { zh: '蓝', en: 'BLUE', css: '#3b82f6' }, { zh: '紫', en: 'PURPLE', css: '#a855f7' },
       ],
     }
   },
