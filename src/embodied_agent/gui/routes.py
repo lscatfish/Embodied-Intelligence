@@ -83,7 +83,13 @@ ZONES = [
 
 
 def create_router(
-    gui: GuiServer, config: AppConfig, calibration=None, *, homography_dir: str | None = None, robot=None
+    gui: GuiServer,
+    config: AppConfig,
+    calibration=None,
+    *,
+    homography_dir: str | None = None,
+    robot=None,
+    image_dir: str | None = None,
 ) -> APIRouter:
     """创建 REST API 路由。calibration：CalibrationService（固定偏移校核）。
 
@@ -452,26 +458,56 @@ def create_router(
 
     @router.post("/calibration/homography/collect")
     async def homography_collect():
+        """采集当前点：读取最新图像 → 检测红色块 → 返回像素坐标。"""
         if not _homography_session:
             raise HTTPException(status_code=400, detail="未开始标定会话")
+        import asyncio
+        from pathlib import Path
+
+        import cv2
+
+        from embodied_agent.vision.opencv.detector import ColorDetector
+
+        img_base = image_dir or config.image_dir
+        img_dir_path = Path(img_base)
+        files = sorted(img_dir_path.glob("*.jpeg"), key=lambda f: f.stat().st_mtime, reverse=True)
+        if not files:
+            raise HTTPException(status_code=400, detail=f"图像目录为空: {img_base}，请先 CAPTURE 拍照")
+
+        detector = ColorDetector()
+        image = await asyncio.to_thread(cv2.imread, str(files[0]))
+        if image is None:
+            raise HTTPException(status_code=400, detail=f"无法读取图像: {files[0]}")
+        detections = await asyncio.to_thread(detector.detect, image, "RED")
+        if not detections:
+            raise HTTPException(status_code=400, detail="未检测到红色块，请确认红色块在视野内")
+
+        pixel_xy = (detections[0]["center_u"], detections[0]["center_v"])
+        _homography_session["last_pixel_xy"] = pixel_xy
         idx = _homography_session["point_index"]
-        return {"ok": True, "point_index": idx, "hint": "请用示教器将吸盘对准红色块中心，然后点击确认"}
+        return {
+            "ok": True,
+            "point_index": idx,
+            "pixel_xy": list(pixel_xy),
+            "hint": "请用示教器将吸盘对准红色块中心，然后点击确认",
+        }
 
     @router.post("/calibration/homography/confirm")
     async def homography_confirm():
+        """确认对齐：GETPOSE 记录法兰位姿 + 使用 collect 阶段的像素坐标。"""
         if not _homography_session:
             raise HTTPException(status_code=400, detail="未开始标定会话")
+        pixel_xy = _homography_session.get("last_pixel_xy")
+        if pixel_xy is None:
+            raise HTTPException(status_code=400, detail="请先执行 collect 采集像素坐标")
         if robot:
             pose = await robot.get_pose()
             world_xy = (pose.x * 1000.0, pose.y * 1000.0)
         else:
             world_xy = (0.0, 0.0)
-        idx = _homography_session["point_index"]
-        # 3x3 网格分布像素坐标（实际由 collect 阶段检测提供，此处为占位）
-        row, col = divmod(idx, 3)
-        pixel_xy = (150.0 + col * 170, 120.0 + row * 130)
         _homography_session["pairs"].append((pixel_xy, world_xy))
-        _homography_session["point_index"] = idx + 1
+        _homography_session["point_index"] += 1
+        _homography_session["last_pixel_xy"] = None
         return {"ok": True, "collected": _homography_session["point_index"], "total": 9}
 
     @router.post("/calibration/homography/finish")

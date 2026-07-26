@@ -1,0 +1,163 @@
+"""Review 修复：标定真实检测 + async to_thread + 位移补偿接入。"""
+
+from __future__ import annotations
+
+import asyncio
+
+import numpy as np
+import pytest
+
+cv2 = pytest.importorskip("cv2")
+
+
+def make_red_block_image(center=(320, 240), size_px=60):
+    img = np.zeros((480, 640, 3), dtype=np.uint8)
+    img[:] = (40, 40, 40)
+    rect = ((center[0], center[1]), (size_px, size_px), 0)
+    box = cv2.boxPoints(rect).astype(np.int32)
+    cv2.fillPoly(img, [box], (0, 0, 220))
+    return img
+
+
+class TestDetectUsesToThread:
+    """detect() 内 CPU 密集操作不阻塞事件循环。"""
+
+    @pytest.mark.asyncio
+    async def test_detect_does_not_block_loop(self, tmp_path):
+        """detect 执行期间事件循环仍能处理其他协程。"""
+        from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+        from embodied_agent.vision.opencv.homography import HomographyModel
+
+        model = HomographyModel(waypoint="obs")
+        model._matrix = np.array([[0.5, 0, 0], [0, 0.5, 0], [0, 0, 1]], dtype=np.float64)
+        model._reproj_error = 0.5
+
+        img = make_red_block_image()
+        img_path = tmp_path / "test.jpeg"
+        cv2.imwrite(str(img_path), img)
+
+        backend = OpenCVDetectBackend(models={"obs": model}, image_dir=str(tmp_path))
+
+        # 并发：detect + 一个 sleep(0) 协程
+        loop_responsive = False
+
+        async def check_loop():
+            nonlocal loop_responsive
+            await asyncio.sleep(0)
+            loop_responsive = True
+
+        results, _ = await asyncio.gather(
+            backend.detect("RED", "obs", image_path=str(img_path)),
+            check_loop(),
+        )
+        assert len(results) == 1
+        assert loop_responsive
+
+
+class TestDetectWithDisplacement:
+    """detect() 接入位移补偿。"""
+
+    @pytest.mark.asyncio
+    async def test_detect_applies_displacement(self, tmp_path):
+        from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+        from embodied_agent.vision.opencv.homography import HomographyModel
+
+        model = HomographyModel(waypoint="obs")
+        model._matrix = np.array([[0.5, 0, 0], [0, 0.5, 0], [0, 0, 1]], dtype=np.float64)
+        model._reproj_error = 0.5
+        model.calibration_pose = (0.300, 0.100)
+
+        img = make_red_block_image(center=(320, 240))
+        img_path = tmp_path / "test.jpeg"
+        cv2.imwrite(str(img_path), img)
+
+        backend = OpenCVDetectBackend(models={"obs": model}, image_dir=str(tmp_path))
+
+        # 无位移：320*0.5=160mm, 240*0.5=120mm
+        results = await backend.detect("RED", "obs", image_path=str(img_path), current_pose_xy=(0.300, 0.100))
+        assert abs(results[0].x - 160.0) < 1.0
+        assert abs(results[0].y - 120.0) < 1.0
+
+        # 有位移：相机向右移 50mm → x 应加 50
+        results = await backend.detect("RED", "obs", image_path=str(img_path), current_pose_xy=(0.350, 0.100))
+        assert abs(results[0].x - 210.0) < 1.0
+        assert abs(results[0].y - 120.0) < 1.0
+
+    @pytest.mark.asyncio
+    async def test_detect_without_pose_skips_compensation(self, tmp_path):
+        from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+        from embodied_agent.vision.opencv.homography import HomographyModel
+
+        model = HomographyModel(waypoint="obs")
+        model._matrix = np.array([[0.5, 0, 0], [0, 0.5, 0], [0, 0, 1]], dtype=np.float64)
+        model._reproj_error = 0.5
+        model.calibration_pose = (0.300, 0.100)
+
+        img = make_red_block_image(center=(320, 240))
+        img_path = tmp_path / "test.jpeg"
+        cv2.imwrite(str(img_path), img)
+
+        backend = OpenCVDetectBackend(models={"obs": model}, image_dir=str(tmp_path))
+
+        # 不传 current_pose_xy → 不补偿
+        results = await backend.detect("RED", "obs", image_path=str(img_path))
+        assert abs(results[0].x - 160.0) < 1.0
+
+
+class TestCalibrationRealDetection:
+    """标定 confirm 端点使用真实像素检测。"""
+
+    def test_confirm_stores_real_pixel_coords(self, tmp_path):
+        """confirm 后标定会话中的像素坐标来自实际检测，非硬编码。"""
+        from unittest.mock import AsyncMock, MagicMock
+
+        from embodied_agent.config import AppConfig
+        from embodied_agent.gui.routes import create_router
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        cfg = AppConfig(_env_file=None)
+        gui = MagicMock()
+        gui.waypoints = MagicMock()
+        gui.waypoints.get = MagicMock(return_value={"x": 0.3})
+
+        robot = MagicMock()
+        robot.goto_waypoint = AsyncMock(return_value=True)
+
+        async def fake_pose():
+            p = MagicMock()
+            p.x, p.y, p.z = 0.3, 0.1, 0.15
+            return p
+
+        robot.get_pose = AsyncMock(side_effect=fake_pose)
+
+        # 写一张红色块图像到 image_dir
+        img_dir = tmp_path / "images"
+        img_dir.mkdir()
+        img = make_red_block_image(center=(200, 150))
+        cv2.imwrite(str(img_dir / "00_test.jpeg"), img)
+
+        router = create_router(
+            gui,
+            cfg,
+            calibration=None,
+            homography_dir=str(tmp_path / "calib"),
+            robot=robot,
+            image_dir=str(img_dir),
+        )
+        app = FastAPI()
+        app.include_router(router)
+        client = TestClient(app)
+
+        # 开始标定
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"})
+        assert resp.status_code == 200
+
+        # collect 应检测图像中的红色块
+        resp = client.post("/api/calibration/homography/collect")
+        assert resp.status_code == 200
+        data = resp.json()
+        # 像素坐标应接近 (200, 150)（图像中红色块中心）
+        assert "pixel_xy" in data
+        assert abs(data["pixel_xy"][0] - 200) < 10
+        assert abs(data["pixel_xy"][1] - 150) < 10

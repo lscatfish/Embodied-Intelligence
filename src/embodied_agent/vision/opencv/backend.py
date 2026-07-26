@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import cv2
-import numpy as np
 
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.detector import ColorDetector
@@ -23,27 +24,41 @@ class OpenCVDetectBackend:
         self._image_dir = image_dir
         self._detector = detector or ColorDetector()
 
-    async def detect(self, color: str, waypoint: str, *, image_path: str | None = None) -> list[VisionObject]:
+    async def detect(
+        self,
+        color: str,
+        waypoint: str,
+        *,
+        image_path: str | None = None,
+        current_pose_xy: tuple[float, float] | None = None,
+    ) -> list[VisionObject]:
         """检测指定颜色目标，返回世界坐标系下的 VisionObject 列表。
 
         image_path: 图像路径（由 CAPTURE 流程提供）。为 None 时从 image_dir 取最新文件。
+        current_pose_xy: 当前机器人 XY (m)。提供时做位移补偿（多点采样）。
         """
         model = self._models.get(waypoint)
         if model is None or not model.is_calibrated:
             raise RuntimeError(f"观察位 {waypoint} 未标定，无法执行 OpenCV 检测")
 
         path = image_path or self._latest_image()
-        image = cv2.imread(path)
-        if image is None:
-            raise FileNotFoundError(f"无法读取图像: {path}")
+        detections = await asyncio.to_thread(self._detect_sync, path, color)
 
-        detections = self._detector.detect(image, color)
         results = []
         for det in detections:
             x_mm, y_mm = model.transform(det["center_u"], det["center_v"])
+            if current_pose_xy is not None:
+                x_mm, y_mm = self._compensate_displacement(x_mm, y_mm, current_pose_xy=current_pose_xy, model=model)
             angle_deg = model.transform_angle(det["corners_px"])
             results.append(VisionObject(x=x_mm, y=y_mm, angle=angle_deg))
         return results
+
+    def _detect_sync(self, path: str, color: str) -> list[dict]:
+        """同步检测（在 to_thread 中执行，不阻塞事件循环）。"""
+        image = cv2.imread(path)
+        if image is None:
+            raise FileNotFoundError(f"无法读取图像: {path}")
+        return self._detector.detect(image, color)
 
     def _latest_image(self) -> str:
         from pathlib import Path
