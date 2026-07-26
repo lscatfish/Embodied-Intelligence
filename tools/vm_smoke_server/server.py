@@ -134,7 +134,7 @@ class VmSmokeServer(socketserver.ThreadingTCPServer):
     def _load_scene_pool(self) -> None:
         scene_dir = self._scene_image_base / self.current_scene
         if scene_dir.is_dir():
-            self.image_pool = sorted(p for p in scene_dir.iterdir() if p.suffix.lower() in (".jpg", ".jpeg"))
+            self.image_pool = sorted(p for p in scene_dir.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
         else:
             self.image_pool = []
 
