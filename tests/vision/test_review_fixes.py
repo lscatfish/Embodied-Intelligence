@@ -121,6 +121,18 @@ class TestCalibrationRealDetection:
         gui.waypoints = MagicMock()
         gui.waypoints.get = MagicMock(return_value={"x": 0.3})
 
+        # 写一张红色块图像到 image_dir
+        img_dir = tmp_path / "images"
+        img_dir.mkdir()
+        img = make_red_block_image(center=(200, 150))
+        img_path = str(img_dir / "00_test.jpeg")
+        cv2.imwrite(img_path, img)
+
+        # mock context（homography_collect 需要 ctx.vision.capture_task_card）
+        ctx = MagicMock()
+        ctx.vision.capture_task_card = AsyncMock(return_value=img_path)
+        gui.get_context = MagicMock(return_value=ctx)
+
         robot = MagicMock()
         robot.goto_waypoint = AsyncMock(return_value=True)
 
@@ -130,12 +142,6 @@ class TestCalibrationRealDetection:
             return p
 
         robot.get_pose = AsyncMock(side_effect=fake_pose)
-
-        # 写一张红色块图像到 image_dir
-        img_dir = tmp_path / "images"
-        img_dir.mkdir()
-        img = make_red_block_image(center=(200, 150))
-        cv2.imwrite(str(img_dir / "00_test.jpeg"), img)
 
         router = create_router(
             gui,
