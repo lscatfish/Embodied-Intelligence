@@ -285,7 +285,9 @@ def serve() -> None:
 
     # 构建 FastAPI + Socket.IO ASGI 应用
     app = FastAPI(title="Embodied Agent GUI")
-    app.include_router(create_router(gui, config, calibration=calibration))
+    app.include_router(
+        create_router(gui, config, calibration=calibration, robot=robot_service, image_dir=config.image_dir)
+    )
     from embodied_agent.gui.debug_routes import create_debug_router
 
     app.include_router(create_debug_router(gui))  # Debug 页路由（/api/debug/*，issue #21）

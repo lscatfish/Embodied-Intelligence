@@ -291,9 +291,9 @@ def create_router(
         ctx = gui.get_context()
         pose = await ctx.robot.get_pose()
         if req.zone == "source":
-            objs = await ctx.vision.detect_blocks(req.color, pose)
+            objs = await ctx.vision.detect_blocks(req.color, pose, waypoint="source_area_obs")
         elif req.zone == "target":
-            objs = await ctx.vision.detect_trays(req.color, pose)
+            objs = await ctx.vision.detect_trays(req.color, pose, waypoint="target_area_obs")
         else:
             raise HTTPException(status_code=400, detail="zone 必须是 source 或 target")
         return {"objects": [{"x": o.x, "y": o.y, "angle": o.angle, "base": ctx.vision.base_position(o)} for o in objs]}
