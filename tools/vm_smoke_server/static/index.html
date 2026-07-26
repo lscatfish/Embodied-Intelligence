@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>VM 冒烟服务 - 场景控制</title>
+<style>
+body { font-family: system-ui; max-width: 600px; margin: 40px auto; padding: 0 16px; }
+h1 { font-size: 20px; }
+.info { color: #666; margin: 8px 0; }
+.scenes { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+.scenes button { padding: 10px 16px; font-size: 14px; border: 2px solid #d1d5db; border-radius: 6px; cursor: pointer; background: #fff; }
+.scenes button.active { border-color: #2563eb; background: #eff6ff; font-weight: bold; }
+.scenes button:hover { border-color: #93c5fd; }
+.status { padding: 12px; background: #f0fdf4; border-radius: 6px; margin: 12px 0; }
+</style>
+</head>
+<body>
+<h1>VM 冒烟服务 - 场景控制</h1>
+<div class="info" id="info">加载中...</div>
+<div class="status" id="status">加载中...</div>
+<div class="scenes" id="scenes"></div>
+
+<script>
+const LABELS = {
+  scene_obs: "任务一卡片",
+  task_card_obs: "任务二卡片",
+  source_area: "物块区",
+  target_area: "托盘区",
+  full_area: "物块+托盘"
+};
+
+async function load() {
+  const res = await fetch("/scene");
+  const data = await res.json();
+  document.getElementById("status").innerHTML =
+    "当前场景: <b>" + data.scene + "</b> (" + (LABELS[data.scene] || "") + ")<br>图像池: " + data.pool_count + " 张";
+
+  const el = document.getElementById("scenes");
+  el.innerHTML = "";
+  Object.entries(LABELS).forEach(([key, label]) => {
+    const btn = document.createElement("button");
+    btn.textContent = label;
+    if (key === data.scene) btn.className = "active";
+    btn.onclick = async () => {
+      await fetch("/scene", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({scene: key})
+      });
+      load();
+    };
+    el.appendChild(btn);
+  });
+}
+
+document.getElementById("info").textContent = "TCP: " + location.hostname + ":8000 | HTTP: " + location.host;
+load();
+</script>
+</body>
+</html>

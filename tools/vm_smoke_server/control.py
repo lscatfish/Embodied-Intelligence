@@ -1,52 +1,21 @@
-"""HTTP 场景控制页。"""
+"""HTTP 场景控制页（静态文件 + JSON API）。"""
 
 from __future__ import annotations
 
 import json
 import socketserver
+from pathlib import Path
 
 try:
-    from .scene import SCENES, SCENE_LABELS
     from .server import VmSmokeServer
 except ImportError:
-    from scene import SCENES, SCENE_LABELS
     from server import VmSmokeServer
 
-_CONTROL_HTML = """<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>VM 冒烟服务 - 场景控制</title>
-<style>
-body{font-family:system-ui;max-width:600px;margin:40px auto;padding:0 16px}
-h1{font-size:20px} .info{color:#666;margin:8px 0}
-.scenes{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
-.scenes button{padding:10px 16px;font-size:14px;border:2px solid #d1d5db;border-radius:6px;cursor:pointer;background:#fff}
-.scenes button.active{border-color:#2563eb;background:#eff6ff;font-weight:bold}
-.scenes button:hover{border-color:#93c5fd}
-.status{padding:12px;background:#f0fdf4;border-radius:6px;margin:12px 0}
-</style></head><body>
-<h1>VM 冒烟服务 - 场景控制</h1>
-<div class="info">后端: <b>{backend}</b> | TCP: <b>{host}:{port}</b></div>
-<div class="status">当前场景: <b id="current">{current}</b> ({current_label})<br>图像池: <span id="pool">{pool_count}</span> 张</div>
-<div class="scenes" id="scenes"></div>
-<script>
-const scenes = {scenes_json};
-const labels = {labels_json};
-const current = "{current}";
-const el = document.getElementById("scenes");
-scenes.forEach(s => {{
-  const btn = document.createElement("button");
-  btn.textContent = labels[s];
-  if (s === current) btn.className = "active";
-  btn.onclick = async () => {{
-    await fetch("/scene", {{method:"POST",headers:{{"Content-Type":"application/json"}},body:JSON.stringify({{scene:s}})}});
-    location.reload();
-  }};
-  el.appendChild(btn);
-}});
-</script></body></html>"""
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 class ControlHTTPHandler(socketserver.StreamRequestHandler):
-    """GET / 控制页，POST /scene 切换，GET /scene 查询。"""
+    """GET / 返回 static/index.html，GET/POST /scene 查询/切换场景。"""
 
     def handle(self) -> None:
         try:
@@ -81,17 +50,11 @@ class ControlHTTPHandler(socketserver.StreamRequestHandler):
                 resp_body = json.dumps({"ok": ok, "scene": vm_server.current_scene}).encode()
                 self._respond(200 if ok else 400, resp_body, "application/json")
             elif method == "GET" and path == "/":
-                html = _CONTROL_HTML.format(
-                    backend=vm_server.backend,
-                    host=vm_server.server_address[0],
-                    port=vm_server.server_address[1],
-                    current=vm_server.current_scene,
-                    current_label=SCENE_LABELS.get(vm_server.current_scene, ""),
-                    pool_count=len(vm_server.image_pool),
-                    scenes_json=json.dumps(list(SCENES)),
-                    labels_json=json.dumps(SCENE_LABELS, ensure_ascii=False),
-                )
-                self._respond(200, html.encode("utf-8"), "text/html; charset=utf-8")
+                html_file = _STATIC_DIR / "index.html"
+                if html_file.exists():
+                    self._respond(200, html_file.read_bytes(), "text/html; charset=utf-8")
+                else:
+                    self._respond(404, b'{"error":"index.html not found"}', "application/json")
             else:
                 self._respond(404, b'{"error":"not found"}', "application/json")
         except Exception:
