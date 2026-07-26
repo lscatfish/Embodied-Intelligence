@@ -112,10 +112,13 @@ class VmClient:
         """发送命令（自动追加 CRLF），读取一条完整响应报文（一问一答串行）。
 
         超时/断连时抛 ConnectionError；响应内容的对错由 VmProtocol 判定。
+        锁内惰性重连：断连时先尝试重建连接（与 RobotClient 一致）。
         """
-        if self._writer is None or self._reader is None:
-            raise ConnectionError("VM 未连接")
         async with self._cmd_lock:
+            if self._writer is None or self._reader is None:
+                await self.connect()
+            if self._writer is None or self._reader is None:
+                raise ConnectionError("VM 未连接")
             try:
                 return await self._transact(command)
             except (OSError, asyncio.TimeoutError) as exc:
