@@ -5,160 +5,235 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>AUBO 冒烟服务端控制台</title>
 <style>
+:root {
+  --bg: #0f1923;
+  --card: #1a2733;
+  --border: #2a3f50;
+  --accent: #4fc3f7;
+  --accent-dim: #1a3a4a;
+  --green: #66bb6a;
+  --red: #ef5350;
+  --text: #e0e0e0;
+  --text-dim: #90a4ae;
+  --mono: 'Cascadia Code', 'Consolas', 'SF Mono', monospace;
+}
 * { margin: 0; padding: 0; box-sizing: border-box; }
-body { font-family: 'Segoe UI', system-ui, sans-serif; background: #1a1a2e; color: #e0e0e0; min-height: 100vh; padding: 20px; }
-h1 { text-align: center; color: #00d4ff; margin-bottom: 20px; font-size: 1.4em; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; max-width: 1200px; margin: 0 auto; }
-.card { background: #16213e; border-radius: 10px; padding: 16px; border: 1px solid #0f3460; }
-.card h2 { font-size: 0.95em; color: #00d4ff; margin-bottom: 12px; border-bottom: 1px solid #0f3460; padding-bottom: 8px; }
-.status-bar { display: flex; justify-content: center; gap: 20px; margin-bottom: 16px; font-size: 0.85em; }
-.status-bar .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 5px; }
-.dot-green { background: #00ff88; }
-.dot-gray { background: #666; }
-table { width: 100%; border-collapse: collapse; font-size: 0.85em; }
-td, th { padding: 4px 8px; text-align: left; }
-th { color: #888; font-weight: normal; }
-td { font-family: 'Consolas', monospace; }
-input[type="number"], input[type="text"] { background: #0f3460; border: 1px solid #1a4080; color: #e0e0e0; padding: 6px 8px; border-radius: 4px; width: 100%; font-size: 0.85em; }
-input[type="range"] { width: 100%; }
-button { background: #0f3460; color: #00d4ff; border: 1px solid #1a4080; padding: 6px 14px; border-radius: 4px; cursor: pointer; font-size: 0.85em; }
-button:hover { background: #1a4080; }
-button.active { background: #00d4ff; color: #1a1a2e; }
-button.danger { border-color: #e94560; color: #e94560; }
-button.danger:hover { background: #e94560; color: #fff; }
-.btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
-.io-row { display: flex; align-items: center; gap: 12px; margin: 8px 0; }
-.io-label { width: 60px; font-size: 0.85em; }
-.io-state { font-size: 0.8em; padding: 2px 8px; border-radius: 3px; }
-.io-on { background: #00ff8833; color: #00ff88; }
-.io-off { background: #33333333; color: #888; }
-#terminal-log { background: #0a0a1a; border: 1px solid #0f3460; border-radius: 4px; padding: 8px; height: 150px; overflow-y: auto; font-family: 'Consolas', monospace; font-size: 0.8em; margin-top: 8px; white-space: pre-wrap; }
-.cmd-input { display: flex; gap: 8px; margin-top: 8px; }
-.cmd-input input { flex: 1; }
-.preset-item { display: flex; align-items: center; gap: 8px; margin: 4px 0; font-size: 0.85em; }
-.preset-item .name { flex: 1; cursor: pointer; padding: 4px 8px; border-radius: 3px; }
-.preset-item .name:hover { background: #1a4080; }
-select { background: #0f3460; border: 1px solid #1a4080; color: #e0e0e0; padding: 6px 8px; border-radius: 4px; font-size: 0.85em; }
+body { font-family: -apple-system, 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
+
+.header { display: flex; align-items: center; justify-content: space-between; padding: 16px 24px; border-bottom: 1px solid var(--border); }
+.header h1 { font-size: 1.1em; font-weight: 600; color: var(--accent); }
+.header .status { display: flex; gap: 20px; font-size: 0.8em; color: var(--text-dim); }
+.header .status .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 4px; vertical-align: middle; }
+.dot-on { background: var(--green); box-shadow: 0 0 4px var(--green); }
+.dot-off { background: #555; }
+
+.layout { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto auto 1fr; gap: 12px; padding: 16px 24px; max-width: 1400px; margin: 0 auto; height: calc(100vh - 60px); }
+
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; }
+.card h2 { font-size: 0.75em; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-dim); margin-bottom: 10px; }
+
+/* 位姿面板 */
+.pose-card { grid-column: 1; grid-row: 1; }
+.pose-display { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-bottom: 12px; }
+.pose-display .cell { text-align: center; }
+.pose-display .cell label { display: block; font-size: 0.65em; color: var(--text-dim); margin-bottom: 2px; }
+.pose-display .cell span { font-family: var(--mono); font-size: 0.85em; color: var(--accent); }
+
+.pose-input { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+.pose-input .field { display: flex; flex-direction: column; }
+.pose-input .field label { font-size: 0.6em; color: var(--text-dim); margin-bottom: 2px; }
+.pose-input input { background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 6px 4px; border-radius: 4px; font-family: var(--mono); font-size: 0.8em; text-align: center; width: 100%; }
+.pose-input input:focus { outline: none; border-color: var(--accent); }
+
+.btn { background: var(--accent-dim); color: var(--accent); border: 1px solid var(--accent); padding: 6px 14px; border-radius: 4px; cursor: pointer; font-size: 0.8em; transition: all 0.15s; }
+.btn:hover { background: var(--accent); color: var(--bg); }
+.btn-sm { padding: 3px 8px; font-size: 0.7em; }
+.btn-danger { border-color: var(--red); color: var(--red); background: transparent; }
+.btn-danger:hover { background: var(--red); color: #fff; }
+
+/* IO + 配置 */
+.io-card { grid-column: 2; grid-row: 1; }
+.io-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+.io-item { display: flex; align-items: center; justify-content: space-between; background: var(--bg); border-radius: 6px; padding: 8px 12px; }
+.io-item .label { font-size: 0.8em; }
+.io-item .state { font-family: var(--mono); font-size: 0.75em; padding: 2px 8px; border-radius: 3px; }
+.state-on { background: rgba(102,187,106,0.15); color: var(--green); }
+.state-off { background: rgba(255,255,255,0.05); color: #666; }
+
+.config-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 0.8em; }
+.config-row label { color: var(--text-dim); white-space: nowrap; }
+.config-row select, .config-row input[type="range"] { flex: 1; }
+select { background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 5px 8px; border-radius: 4px; font-size: 0.85em; }
+input[type="range"] { accent-color: var(--accent); }
+.lat-val { font-family: var(--mono); color: var(--accent); min-width: 30px; }
+
+/* 预设 */
+.preset-card { grid-column: 1; grid-row: 2; }
+.preset-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.preset-chip { display: inline-flex; align-items: center; gap: 6px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 0.78em; cursor: pointer; transition: all 0.15s; }
+.preset-chip:hover { border-color: var(--accent); background: var(--accent-dim); }
+.preset-chip .coords { color: var(--text-dim); font-family: var(--mono); font-size: 0.85em; }
+.preset-chip .del { color: var(--red); cursor: pointer; font-weight: bold; margin-left: 2px; }
+.preset-chip .del:hover { color: #ff8a80; }
+.preset-add { display: flex; gap: 8px; }
+.preset-add input { flex: 1; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 6px 10px; border-radius: 4px; font-size: 0.8em; }
+.preset-add input:focus { outline: none; border-color: var(--accent); }
+
+/* 终端 */
+.terminal-card { grid-column: 2; grid-row: 2 / 4; display: flex; flex-direction: column; }
+.cmd-bar { display: flex; gap: 8px; margin-bottom: 8px; }
+.cmd-bar input { flex: 1; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 8px 12px; border-radius: 4px; font-family: var(--mono); font-size: 0.82em; }
+.cmd-bar input:focus { outline: none; border-color: var(--accent); }
+#terminal-log { flex: 1; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; overflow-y: auto; font-family: var(--mono); font-size: 0.78em; line-height: 1.6; white-space: pre-wrap; min-height: 200px; }
+#terminal-log .cmd { color: var(--accent); }
+#terminal-log .resp { color: var(--green); }
+#terminal-log .err { color: var(--red); }
+
+/* 快捷命令 */
+.quick-card { grid-column: 1; grid-row: 3; }
+.quick-btns { display: flex; flex-wrap: wrap; gap: 6px; }
 </style>
 </head>
 <body>
-<h1>AUBO 冒烟服务端控制台</h1>
-<div class="status-bar">
-  <span><span class="dot dot-green" id="conn-dot"></span>TCP 连接: <span id="conn-count">0</span></span>
-  <span>延迟: <span id="latency-display">0</span>s</span>
-  <span>错误注入: <span id="error-display">无</span></span>
-</div>
-<div class="grid">
 
-<div class="card">
-  <h2>位姿状态（米）</h2>
-  <table>
-    <tr><th></th><th>X</th><th>Y</th><th>Z</th><th>QW</th><th>QX</th><th>QY</th><th>QZ</th></tr>
-    <tr><th>当前</th><td id="p-x">-</td><td id="p-y">-</td><td id="p-z">-</td><td id="p-qw">-</td><td id="p-qx">-</td><td id="p-qy">-</td><td id="p-qz">-</td></tr>
-  </table>
-  <h2 style="margin-top:12px">设定位姿</h2>
-  <table>
-    <tr>
-      <td><input type="number" id="s-x" step="0.001" placeholder="X"></td>
-      <td><input type="number" id="s-y" step="0.001" placeholder="Y"></td>
-      <td><input type="number" id="s-z" step="0.001" placeholder="Z"></td>
-      <td><input type="number" id="s-qw" step="0.001" placeholder="QW"></td>
-      <td><input type="number" id="s-qx" step="0.001" placeholder="QX"></td>
-      <td><input type="number" id="s-qy" step="0.001" placeholder="QY"></td>
-      <td><input type="number" id="s-qz" step="0.001" placeholder="QZ"></td>
-    </tr>
-  </table>
-  <div class="btn-row"><button onclick="applyPose()">应用位姿</button></div>
-</div>
-
-<div class="card">
-  <h2>IO 面板</h2>
-  <div class="io-row">
-    <span class="io-label">吸盘</span>
-    <span class="io-state io-off" id="suction-state">OFF</span>
-    <button onclick="toggleIO('suction')">切换</button>
-  </div>
-  <div class="io-row">
-    <span class="io-label">光源</span>
-    <span class="io-state io-off" id="light-state">OFF</span>
-    <button onclick="toggleIO('light')">切换</button>
+<div class="header">
+  <h1>AUBO 冒烟服务端</h1>
+  <div class="status">
+    <span><span class="dot dot-on" id="conn-dot"></span>TCP: <span id="conn-count">0</span></span>
+    <span>延迟: <span id="latency-display">0</span>s</span>
+    <span>注入: <span id="error-display">无</span></span>
   </div>
 </div>
 
-<div class="card">
-  <h2>预设位姿</h2>
-  <div id="preset-list"></div>
-  <h2 style="margin-top:12px">管理预设</h2>
-  <div style="display:flex;gap:8px;margin-top:8px">
-    <input type="text" id="preset-name" placeholder="名称" style="width:100px">
-    <button onclick="savePreset()">保存当前位姿为预设</button>
-  </div>
-</div>
+<div class="layout">
 
-<div class="card">
-  <h2>错误注入 & 延迟</h2>
-  <div style="margin-bottom:12px">
-    <label style="font-size:0.85em">注入命令：</label>
-    <select id="error-cmd" onchange="setConfig()">
-      <option value="">无</option>
-      <option>MOVEJ</option><option>MOVEL</option><option>MOVE_REL</option>
-      <option>ROTATE_REL</option><option>DESCEND</option><option>ASCEND</option>
-      <option>HOME</option><option>GRIP</option><option>RELEASE</option>
-      <option>GETPOSE</option><option>SPEED</option><option>STOP</option>
-    </select>
+  <!-- 位姿 -->
+  <div class="card pose-card">
+    <h2>位姿状态（米）</h2>
+    <div class="pose-display">
+      <div class="cell"><label>X</label><span id="p-x">-</span></div>
+      <div class="cell"><label>Y</label><span id="p-y">-</span></div>
+      <div class="cell"><label>Z</label><span id="p-z">-</span></div>
+      <div class="cell"><label>QW</label><span id="p-qw">-</span></div>
+      <div class="cell"><label>QX</label><span id="p-qx">-</span></div>
+      <div class="cell"><label>QY</label><span id="p-qy">-</span></div>
+      <div class="cell"><label>QZ</label><span id="p-qz">-</span></div>
+    </div>
+    <h2>设定位姿</h2>
+    <div class="pose-input">
+      <div class="field"><label>X</label><input type="number" id="s-x" step="0.001"></div>
+      <div class="field"><label>Y</label><input type="number" id="s-y" step="0.001"></div>
+      <div class="field"><label>Z</label><input type="number" id="s-z" step="0.001"></div>
+      <div class="field"><label>QW</label><input type="number" id="s-qw" step="0.001"></div>
+      <div class="field"><label>QX</label><input type="number" id="s-qx" step="0.001"></div>
+      <div class="field"><label>QY</label><input type="number" id="s-qy" step="0.001"></div>
+      <div class="field"><label>QZ</label><input type="number" id="s-qz" step="0.001"></div>
+    </div>
+    <div style="margin-top:10px"><button class="btn" onclick="applyPose()">应用位姿</button></div>
   </div>
-  <div>
-    <label style="font-size:0.85em">运动延迟: <span id="lat-val">0</span>s</label>
-    <input type="range" id="latency-slider" min="0" max="5" step="0.1" value="0" oninput="updateLatency()">
-  </div>
-</div>
 
-<div class="card" style="grid-column: 1 / -1">
-  <h2>命令终端</h2>
-  <div class="cmd-input">
-    <input type="text" id="cmd-input" placeholder="输入命令，如 MOVEJ,0.3,-0.2,0.15,1,0,0,0" onkeydown="if(event.key==='Enter')sendCmd()">
-    <button onclick="sendCmd()">发送</button>
+  <!-- IO + 配置 -->
+  <div class="card io-card">
+    <h2>IO & 故障注入</h2>
+    <div class="io-grid">
+      <div class="io-item">
+        <span class="label">吸盘</span>
+        <span class="state state-off" id="suction-state">OFF</span>
+        <button class="btn btn-sm" onclick="toggleIO('suction')">切换</button>
+      </div>
+      <div class="io-item">
+        <span class="label">光源</span>
+        <span class="state state-off" id="light-state">OFF</span>
+        <button class="btn btn-sm" onclick="toggleIO('light')">切换</button>
+      </div>
+    </div>
+    <div class="config-row">
+      <label>注入命令</label>
+      <select id="error-cmd" onchange="setConfig()">
+        <option value="">无</option>
+        <option>MOVEJ</option><option>MOVEL</option><option>MOVE_REL</option>
+        <option>ROTATE_REL</option><option>DESCEND</option><option>ASCEND</option>
+        <option>HOME</option><option>GRIP</option><option>RELEASE</option>
+        <option>GETPOSE</option><option>SPEED</option><option>STOP</option>
+      </select>
+    </div>
+    <div class="config-row">
+      <label>运动延迟</label>
+      <input type="range" id="latency-slider" min="0" max="5" step="0.1" value="0" oninput="updateLatency()">
+      <span class="lat-val" id="lat-val">0s</span>
+    </div>
   </div>
-  <div id="terminal-log"></div>
-</div>
+
+  <!-- 预设 -->
+  <div class="card preset-card">
+    <h2>预设位姿</h2>
+    <div class="preset-list" id="preset-list"></div>
+    <div class="preset-add">
+      <input type="text" id="preset-name" placeholder="预设名称" onkeydown="if(event.key==='Enter')savePreset()">
+      <button class="btn btn-sm" onclick="savePreset()">保存当前位姿</button>
+    </div>
+  </div>
+
+  <!-- 终端 -->
+  <div class="card terminal-card">
+    <h2>命令终端</h2>
+    <div class="cmd-bar">
+      <input type="text" id="cmd-input" placeholder="MOVEJ,0.3,-0.2,0.15,1,0,0,0" onkeydown="if(event.key==='Enter')sendCmd()">
+      <button class="btn" onclick="sendCmd()">发送</button>
+    </div>
+    <div id="terminal-log"></div>
+  </div>
+
+  <!-- 快捷命令 -->
+  <div class="card quick-card">
+    <h2>快捷命令</h2>
+    <div class="quick-btns">
+      <button class="btn btn-sm" onclick="quickCmd('GETPOSE')">GETPOSE</button>
+      <button class="btn btn-sm" onclick="quickCmd('HOME')">HOME</button>
+      <button class="btn btn-sm" onclick="quickCmd('GRIP')">GRIP</button>
+      <button class="btn btn-sm" onclick="quickCmd('RELEASE')">RELEASE</button>
+      <button class="btn btn-sm" onclick="quickCmd('LIGHT_ON')">LIGHT_ON</button>
+      <button class="btn btn-sm" onclick="quickCmd('LIGHT_OFF')">LIGHT_OFF</button>
+      <button class="btn btn-sm" onclick="quickCmd('STOP')">STOP</button>
+      <button class="btn btn-sm" onclick="quickCmd('DESCEND,0.05')">DESCEND 5cm</button>
+      <button class="btn btn-sm" onclick="quickCmd('ASCEND,0.05')">ASCEND 5cm</button>
+    </div>
+  </div>
 
 </div>
 
 <script>
-const API = '';
 let currentPose = [0,0,0,1,0,0,0];
 
 async function api(method, path, body) {
   const opts = { method, headers: {'Content-Type':'application/json'} };
   if (body) opts.body = JSON.stringify(body);
-  const res = await fetch(API + path, opts);
+  const res = await fetch(path, opts);
   return res.json();
 }
 
 async function poll() {
   try {
     const [poseData, connData, ioData, cfgData] = await Promise.all([
-      api('GET', '/api/pose'),
-      api('GET', '/api/connections'),
-      api('GET', '/api/io'),
-      api('GET', '/api/config'),
+      api('GET', '/api/pose'), api('GET', '/api/connections'),
+      api('GET', '/api/io'), api('GET', '/api/config'),
     ]);
     currentPose = poseData.pose;
     const ids = ['p-x','p-y','p-z','p-qw','p-qx','p-qy','p-qz'];
     poseData.pose.forEach((v, i) => { document.getElementById(ids[i]).textContent = v.toFixed(4); });
     document.getElementById('conn-count').textContent = connData.count;
-    document.getElementById('conn-dot').className = 'dot ' + (connData.count > 0 ? 'dot-green' : 'dot-gray');
-    updateIO('suction', ioData.suction);
-    updateIO('light', ioData.light);
+    document.getElementById('conn-dot').className = 'dot ' + (connData.count > 0 ? 'dot-on' : 'dot-off');
+    setIO('suction', ioData.suction);
+    setIO('light', ioData.light);
     document.getElementById('latency-display').textContent = cfgData.latency;
     document.getElementById('error-display').textContent = cfgData.error_cmd || '无';
   } catch(e) {}
 }
 
-function updateIO(name, on) {
+function setIO(name, on) {
   const el = document.getElementById(name + '-state');
   el.textContent = on ? 'ON' : 'OFF';
-  el.className = 'io-state ' + (on ? 'io-on' : 'io-off');
+  el.className = 'state ' + (on ? 'state-on' : 'state-off');
 }
 
 async function applyPose() {
@@ -170,9 +245,8 @@ async function applyPose() {
 }
 
 async function toggleIO(name) {
-  const ioData = await api('GET', '/api/io');
-  const newVal = !ioData[name];
-  await api('POST', '/api/io', { [name]: newVal });
+  const d = await api('GET', '/api/io');
+  await api('POST', '/api/io', { [name]: !d[name] });
   poll();
 }
 
@@ -181,32 +255,24 @@ async function loadPresets() {
   const el = document.getElementById('preset-list');
   el.innerHTML = '';
   for (const [name, pose] of Object.entries(data.presets)) {
-    const div = document.createElement('div');
-    div.className = 'preset-item';
-    div.innerHTML = `<span class="name" onclick="applyPreset('${name}')">${name}</span>
-      <span style="font-size:0.75em;color:#888">(${pose.slice(0,3).map(v=>v.toFixed(3)).join(', ')})</span>
-      <button class="danger" onclick="deletePreset('${name}')">删</button>`;
-    el.appendChild(div);
+    const chip = document.createElement('div');
+    chip.className = 'preset-chip';
+    chip.innerHTML = `<span onclick="applyPreset('${name.replace(/'/g,"\\'")}')">${name}</span>
+      <span class="coords">${pose.slice(0,3).map(v=>v.toFixed(3)).join(', ')}</span>
+      <span class="del" onclick="event.stopPropagation();deletePreset('${name.replace(/'/g,"\\'")}')">×</span>`;
+    el.appendChild(chip);
   }
 }
 
-async function applyPreset(name) {
-  await api('POST', '/api/presets/apply', { name });
-  poll();
-}
-
+async function applyPreset(name) { await api('POST', '/api/presets/apply', { name }); poll(); }
 async function savePreset() {
   const name = document.getElementById('preset-name').value.trim();
-  if (!name) { alert('请输入预设名称'); return; }
+  if (!name) return;
   await api('POST', '/api/presets', { name, pose: currentPose });
   document.getElementById('preset-name').value = '';
   loadPresets();
 }
-
-async function deletePreset(name) {
-  await api('DELETE', '/api/presets', { name });
-  loadPresets();
-}
+async function deletePreset(name) { await api('DELETE', '/api/presets', { name }); loadPresets(); }
 
 async function setConfig() {
   const errorCmd = document.getElementById('error-cmd').value || null;
@@ -214,9 +280,8 @@ async function setConfig() {
   await api('POST', '/api/config', { error_cmd: errorCmd, latency });
   poll();
 }
-
 function updateLatency() {
-  document.getElementById('lat-val').textContent = document.getElementById('latency-slider').value;
+  document.getElementById('lat-val').textContent = document.getElementById('latency-slider').value + 's';
   setConfig();
 }
 
@@ -225,11 +290,18 @@ async function sendCmd() {
   const cmd = input.value.trim();
   if (!cmd) return;
   const data = await api('POST', '/api/command', { command: cmd });
-  const log = document.getElementById('terminal-log');
-  log.textContent += `> ${cmd}\n< ${data.response}\n`;
-  log.scrollTop = log.scrollHeight;
+  appendLog(cmd, data.response);
   input.value = '';
   poll();
+}
+function quickCmd(cmd) {
+  api('POST', '/api/command', { command: cmd }).then(data => { appendLog(cmd, data.response); poll(); });
+}
+function appendLog(cmd, resp) {
+  const log = document.getElementById('terminal-log');
+  const isErr = resp.startsWith('ERROR');
+  log.innerHTML += `<span class="cmd">&gt; ${cmd}</span>\n<span class="${isErr?'err':'resp'}">&lt; ${resp}</span>\n`;
+  log.scrollTop = log.scrollHeight;
 }
 
 setInterval(poll, 500);
