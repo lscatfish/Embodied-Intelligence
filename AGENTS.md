@@ -74,6 +74,8 @@ logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/�
 
 ## 重要约束
 
+- **`tools/` 不得侵入 `src/`**：`tools/` 下的工具（冒烟服务等）是独立辅助包，不得 import `src/embodied_agent` 的任何模块，
+  不得在 `src/` 中创建文件或修改 `src/` 代码。`src/` 可以调用 `tools/`（如 CLI 启动冒烟服务），但反向禁止。
 - **面向对象范式（强制）**：业务封装为服务对象/任务对象的单元组件。服务对象暴露高阶方法
   （如 `robot.pick_at(pose)`、`vision.find_block(color, pose)`），调用方不关心内部实现；
   任务对象内部编排各服务对象的方法。新增功能 = 给服务对象加方法 / 加任务对象，
