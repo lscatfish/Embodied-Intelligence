@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from embodied_agent.config import AppConfig
-from embodied_agent.gui import env_file, host_info
+from embodied_agent.gui.ops import env_file, host_info
 from embodied_agent.gui.routes import create_router
 from embodied_agent.gui.server import GuiServer
 

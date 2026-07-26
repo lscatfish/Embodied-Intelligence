@@ -89,26 +89,48 @@ def _load_tool_module(tool_name: str):
 
 
 @debug.command(name="vm")
-@click.option("--region", type=click.Choice(["block", "tray"]), required=True,
-              help="固定观察区域：block=物块源区，tray=托盘区（拍照不区分区域，始终可用）")
+@click.option(
+    "--region",
+    type=click.Choice(["block", "tray"]),
+    required=True,
+    help="固定观察区域：block=物块源区，tray=托盘区（拍照不区分区域，始终可用）",
+)
 @click.option("--host", default="0.0.0.0", show_default=True, help="监听地址")
 @click.option("--port", default=8000, show_default=True, type=int, help="监听端口")
-@click.option("--capture-image", "capture_image",
-              type=click.Choice(["taskcard1", "taskcard2"]), default=None,
-              help="CAPTURE 固定返回的任务卡照片（不指定则照片池循环取图）")
+@click.option(
+    "--capture-image",
+    "capture_image",
+    type=click.Choice(["taskcard1", "taskcard2"]),
+    default=None,
+    help="CAPTURE 固定返回的任务卡照片（不指定则照片池循环取图）",
+)
 @click.option("--capture-fail", is_flag=True, help="模拟拍照失败（CAPTURE 一律回 FAILED）")
-@click.option("--move", "moves", multiple=True, metavar="块:盘",
-              help="已完成的移动（可多次，如 --move 黄:红 --move 绿:蓝；中英文颜色均可）")
-def debug_vm(region: str, host: str, port: int, capture_image: str | None, capture_fail: bool,
-             moves: tuple[str, ...]) -> None:
+@click.option(
+    "--move",
+    "moves",
+    multiple=True,
+    metavar="块:盘",
+    help="已完成的移动（可多次，如 --move 黄:红 --move 绿:蓝；中英文颜色均可）",
+)
+def debug_vm(
+    region: str, host: str, port: int, capture_image: str | None, capture_fail: bool, moves: tuple[str, ...]
+) -> None:
     """启动 VisionMaster 冒烟服务端（检测 + 拍照，替代真实 VM 离线联调）。"""
-    from embodied_agent.gui import host_info
+    from embodied_agent.gui.ops import host_info
 
     smoke = _load_tool_module("vm_smoke_server")
     image_pool = _single_image_pool(capture_image) if capture_image else "./data/image_pool"
     argv = [
-        "--host", host, "--port", str(port), "--region", region,
-        "--image-dir", "./data/images", "--image-pool", image_pool,
+        "--host",
+        host,
+        "--port",
+        str(port),
+        "--region",
+        region,
+        "--image-dir",
+        "./data/images",
+        "--image-pool",
+        image_pool,
     ]
     if capture_fail:
         argv.append("--capture-fail")
@@ -130,19 +152,20 @@ def debug_vm(region: str, host: str, port: int, capture_image: str | None, captu
 @debug.command(name="robot")
 @click.option("--host", default="0.0.0.0", show_default=True, help="监听地址")
 @click.option("--port", default=8888, show_default=True, type=int, help="监听端口")
-@click.option("--pose", default=None, metavar="X,Y,Z",
-              help="启动/原点 位姿（'x,y,z' 或全量 7 分量；默认 0.3,-0.2,0.15）")
-@click.option("--latency", default=0.0, show_default=True, type=float,
-              help="运动命令响应前 sleep 秒数（模拟机械臂运动耗时）")
-@click.option("--error-cmd", default=None, metavar="CMD",
-              help="ERROR 注入：指定命令（如 MOVEJ）恒回 ERROR,INJECTED")
+@click.option(
+    "--pose", default=None, metavar="X,Y,Z", help="启动/原点 位姿（'x,y,z' 或全量 7 分量；默认 0.3,-0.2,0.15）"
+)
+@click.option(
+    "--latency", default=0.0, show_default=True, type=float, help="运动命令响应前 sleep 秒数（模拟机械臂运动耗时）"
+)
+@click.option("--error-cmd", default=None, metavar="CMD", help="ERROR 注入：指定命令（如 MOVEJ）恒回 ERROR,INJECTED")
 def debug_robot(host: str, port: int, pose: str | None, latency: float, error_cmd: str | None) -> None:
     """启动 AUBO 冒烟服务端（状态化位姿，替代真实机械臂离线联调）。
 
     与现役 robot_tcp_server.aubo 同角色（机器人做 TCP 服务端）：MOVEJ/MOVEL
     更新内部位姿、相对命令平移、GETPOSE 回当前值，任务流程可离线跑全程。
     """
-    from embodied_agent.gui import host_info
+    from embodied_agent.gui.ops import host_info
 
     smoke = _load_tool_module("aubo_smoke_server")
     argv = ["--host", host, "--port", str(port), "--latency", str(latency)]
@@ -197,8 +220,7 @@ def serve() -> None:
         logger=gui.logger,
     )
     robot_bind_host = "0.0.0.0" if config.robot_mode == "server" else config.robot_host
-    robot_client = RobotClient(host=robot_bind_host, port=config.robot_port, mode=config.robot_mode,
-                               logger=gui.logger)
+    robot_client = RobotClient(host=robot_bind_host, port=config.robot_port, mode=config.robot_mode, logger=gui.logger)
     ai = AIClient(
         base_url=config.ai_base_url,
         model=config.ai_model,
@@ -208,8 +230,7 @@ def serve() -> None:
         api_key=config.ai_api_key,
         logger=gui.logger,
     )
-    speech_client = SpeechClient(base_url=config.speech_url, assets_dir=config.speech_assets_dir,
-                                 logger=gui.logger)
+    speech_client = SpeechClient(base_url=config.speech_url, assets_dir=config.speech_assets_dir, logger=gui.logger)
 
     # 服务对象（高阶方法封装）
     transform = CoordinateTransform(config)
@@ -224,8 +245,7 @@ def serve() -> None:
     saved_offset = calib_store.load_offset()
     if saved_offset is not None:
         transform.set_offset(**saved_offset)
-    calibration = CalibrationService(robot_service, vision_service, transform, calib_store,
-                                     logger=gui.logger)
+    calibration = CalibrationService(robot_service, vision_service, transform, calib_store, logger=gui.logger)
 
     # 上下文 + 主控
     ctx = AgentContext(
@@ -267,8 +287,9 @@ def serve() -> None:
         elif robot_connected:
             gui.logger.log("robot", "connect", f"已连接 AUBO {config.robot_host}:{config.robot_port}")
         else:
-            gui.logger.log("robot", "connect_fail",
-                           f"AUBO 未连接 {config.robot_host}:{config.robot_port}（使用时自动重连）")
+            gui.logger.log(
+                "robot", "connect_fail", f"AUBO 未连接 {config.robot_host}:{config.robot_port}（使用时自动重连）"
+            )
 
         # 连接视觉
         if await vm_client.connect():

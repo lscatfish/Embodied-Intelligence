@@ -16,6 +16,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from loguru import logger
 
+from embodied_agent.speech.bridge import BridgeConnection
 from embodied_agent.speech.config import SpeechConfig
 from embodied_agent.speech.engines.base import create_wake_word_engine
 from embodied_agent.speech.engines.piper_tts import PiperTTS
@@ -121,18 +122,12 @@ class SpeechPipeline:
             min_speech_ms=config.vad_min_speech_ms,
             min_silence_ms=config.vad_min_silence_ms,
         )
-        self.bridge_ws: WebSocket | None = None
+        self.bridge = BridgeConnection()
         self._wakeup_enabled = True
         self._last_vad_status: str = "listening"
         self._last_chunk_ts: float = 0.0
         # TTS 串行化（防止连续/并发播报的 PCM 流交叉与回执串话）
         self._tts_lock: asyncio.Lock = asyncio.Lock()
-        # bridge_ws 发送串行化（cancel 与 PCM 发送不并发）
-        self._bridge_send_lock: asyncio.Lock = asyncio.Lock()
-        # 播放完成回执（bridge 的 aplay 退出后回发 playback_done，带 seq 回显）
-        self._playback_seq: int = 0
-        self._playback_done_seq: int = 0
-        self._playback_done_event: asyncio.Event = asyncio.Event()
         # 固定唤醒应答：加载预合成 WAV（随仓库分发），唤醒时直接发送
         self._wakeup_reply: tuple[np.ndarray, int] | None = None
         self._vad_suppress_until: float = 0.0
@@ -230,49 +225,39 @@ class SpeechPipeline:
             )
         )
 
+    @property
+    def bridge_ws(self) -> WebSocket | None:
+        return self.bridge.ws
+
+    @bridge_ws.setter
+    def bridge_ws(self, value: WebSocket | None) -> None:
+        self.bridge.ws = value
+
+    # 向后兼容：测试通过 pipe._SEND_RETRY_BACKOFF_S = 0 跳过退避
+    _SEND_RETRY_BACKOFF_S = property(
+        lambda self: self.bridge.send_retry_backoff_s,
+        lambda self, v: setattr(self.bridge, "send_retry_backoff_s", v),
+    )
+
     async def _play_wakeup_reply(self) -> None:
         """Send the pre-synthesized acknowledgment audio to the EAI_BOX."""
-        if self._wakeup_reply is None or self.bridge_ws is None:
+        if self._wakeup_reply is None or self.bridge.ws is None:
             return
-        logger.info("wakeup reply task start")  # 任务起跑时间：区分"任务没排上"与"发送卡住"
+        logger.info("wakeup reply task start")
         pcm, sr = self._wakeup_reply
-        # 抑制窗口 = 音频时长 + 网络/aplay 缓冲余量
         self._vad_suppress_until = time.monotonic() + len(pcm) / sr + 0.4
         try:
-            await self._send_pcm_to_bridge(pcm, sr, self._next_playback_seq())
-        except Exception as exc:  # noqa: BLE001 - 唤醒应答是锦上添花，发送失败不影响主流程
+            await self.bridge.send_playback(pcm, sr, self.bridge.next_playback_seq())
+        except Exception as exc:  # noqa: BLE001
             logger.warning(f"wakeup reply send failed: {exc}")
             return
         logger.info("wakeup reply sent to bridge")
 
-    def _next_playback_seq(self) -> int:
-        self._playback_seq += 1
-        return self._playback_seq
-
     def on_playback_done(self, seq: int | None) -> None:
         """bridge 回发 playback_done：按 seq 记账，唤醒等待中的 on_agent_tts。"""
-        if seq is None:
-            return  # 旧版 bridge 无 seq，忽略（等待方走超时兜底）
-        logger.info(f"playback_done received (seq={seq})")
-        if seq > self._playback_done_seq:
-            self._playback_done_seq = seq
-            self._playback_done_event.set()
-        # 真实播完后再留 0.4s 余量，避免播报尾巴被采成回声
-        self._vad_suppress_until = max(self._vad_suppress_until, time.monotonic() + 0.4)
-
-    async def _wait_playback_done(self, seq: int, timeout: float) -> bool:
-        """等待指定 seq 的播放完成回执（超时返回 False）。"""
-        deadline = time.monotonic() + timeout
-        while self._playback_done_seq < seq:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return False
-            self._playback_done_event.clear()
-            try:
-                await asyncio.wait_for(self._playback_done_event.wait(), timeout=remaining)
-            except asyncio.TimeoutError:
-                return False
-        return True
+        self.bridge.on_playback_done(seq)
+        if seq is not None:
+            self._vad_suppress_until = max(self._vad_suppress_until, time.monotonic() + 0.4)
 
     @staticmethod
     def _load_wav_file(path_str: str) -> tuple[np.ndarray, int]:
@@ -286,79 +271,8 @@ class SpeechPipeline:
         return pcm, sr
 
     async def _send_pcm_to_bridge(self, pcm: np.ndarray, sr: int, seq: int) -> None:
-        """发送 playback_start + PCM + playback_end 到 bridge（串行化、分片、超时重试）。
-
-        设计背景（59s/87s 发送黑洞事故）：Wi-Fi 链路丢包时 TCP 重传退避会让单个大帧
-        的 send 阻塞数十秒，期间 _tts_lock 被占、后续播报全部连累超时。对策：
-        - PCM 分片（16KB/片）发送：小突发对丢包不敏感，且每片有进度日志可精确定位卡点；
-        - 每次 send 带 5s 超时：超时不死等 TCP 退避；
-        - 整段重发最多 3 次（box 收到重复 playback_start 会重置缓冲，天然幂等）；
-        - 3 次都失败：主动关闭连接（触发 box 重连）并抛异常，由 _do_agent_tts 兜底
-          发布 tts.finished，Agent 不会白等。
-        """
-        assert self.bridge_ws is not None
-        data = pcm.tobytes()
-        async with self._bridge_send_lock:
-            for attempt in range(1, self._SEND_MAX_ATTEMPTS + 1):
-                try:
-                    await self._send_playback_frames(data, sr, seq)
-                    return
-                except (asyncio.TimeoutError, WebSocketDisconnect, OSError, RuntimeError) as exc:
-                    logger.warning(
-                        f"playback send attempt {attempt}/{self._SEND_MAX_ATTEMPTS} failed (seq={seq}): {exc}"
-                    )
-                    if attempt >= self._SEND_MAX_ATTEMPTS:
-                        await self._close_bridge_ws()
-                        raise
-                    await asyncio.sleep(self._SEND_RETRY_BACKOFF_S)
-
-    # PCM 分片大小（16KB）：大帧一次突发容易在 Wi-Fi 丢包时触发 TCP 重传黑洞
-    _PCM_CHUNK_BYTES = 16 * 1024
-    # 单次 send 超时：不死等 TCP 重传退避（退避可拖 60s+）
-    _SEND_TIMEOUT_S = 5.0
-    # 整段播放的最大重发次数
-    _SEND_MAX_ATTEMPTS = 3
-    # 重发间隔
-    _SEND_RETRY_BACKOFF_S = 1.0
-
-    async def _send_playback_frames(self, data: bytes, sr: int, seq: int) -> None:
-        """完整发送一段播放帧（start + PCM 分片 + end）。任何一步超时/断线即抛异常。"""
-        assert self.bridge_ws is not None
-        _t0 = time.monotonic()
-        await asyncio.wait_for(
-            self.bridge_ws.send_text(
-                PlaybackControl(
-                    type="playback_start", sample_rate=sr, channels=1, sample_width=2, seq=seq
-                ).model_dump_json(exclude_none=True)
-            ),
-            timeout=self._SEND_TIMEOUT_S,
-        )
-        total = len(data)
-        sent = 0
-        while sent < total:
-            chunk = data[sent:sent + self._PCM_CHUNK_BYTES]
-            await asyncio.wait_for(self.bridge_ws.send_bytes(chunk), timeout=self._SEND_TIMEOUT_S)
-            sent += len(chunk)
-            logger.info(f"playback pcm chunk sent: {sent}/{total}B (seq={seq})")
-        await asyncio.wait_for(
-            self.bridge_ws.send_text(PlaybackControl(type="playback_end").model_dump_json(exclude_none=True)),
-            timeout=self._SEND_TIMEOUT_S,
-        )
-        _cost = time.monotonic() - _t0
-        if _cost > 0.5:
-            logger.warning(f"playback PCM send blocked {_cost:.2f}s (seq={seq}, 盒子接收阻塞/背压)")
-
-    async def _close_bridge_ws(self) -> None:
-        """主动关闭 bridge 连接（发送连续失败后触发 box 重连）。异常吞掉，状态由路由侧 finally 清理。"""
-        ws = self.bridge_ws
-        if ws is None:
-            return
-        try:
-            await ws.close(code=1011)
-        except Exception:  # noqa: BLE001 - 已处于坏连接，关闭失败无妨
-            pass
-        if self.bridge_ws is ws:
-            self.bridge_ws = None
+        """委托给 BridgeConnection.send_playback（向后兼容测试直接调用）。"""
+        await self.bridge.send_playback(pcm, sr, seq)
 
     async def on_agent_tts(self, req: TtsRequest) -> TtsResponse:
         # TTS 串行化：连续/并发播报不会交叉 PCM 流，回执按 seq 一一对应
@@ -379,19 +293,19 @@ class SpeechPipeline:
             )
             # __file__: 前缀 = 预合成 WAV 直接播放，跳过 Piper 合成
             if req.text.startswith("__file__:"):
-                pcm, sr = self._load_wav_file(req.text[len("__file__:"):])
+                pcm, sr = self._load_wav_file(req.text[len("__file__:") :])
             else:
                 pcm, sr = await asyncio.get_running_loop().run_in_executor(None, self.tts.synthesize, req.text)
             duration_s = len(pcm) / sr
             duration_ms = duration_s * 1000
             played = self.bridge_ws is not None
             if played:
-                seq = self._next_playback_seq()
+                seq = self.bridge.next_playback_seq()
                 # 播报期间抑制 VAD，避免麦克风把机器人自己的播报当成命令
                 self._vad_suppress_until = time.monotonic() + duration_s + 0.4
                 await self._send_pcm_to_bridge(pcm, sr, seq)
                 # 等 bridge 真实播完（aplay 退出回执，按 seq 匹配）；超时兜底防旧版 bridge 无回执死等
-                if not await self._wait_playback_done(seq, timeout=duration_s + 5.0):
+                if not await self.bridge.wait_playback_done(seq, timeout=duration_s + 5.0):
                     logger.warning(f"playback_done 回执超时 (seq={seq})，按已播完处理")
                 else:
                     logger.info(f"TTS playback finished (seq={seq}, duration={duration_s:.2f}s)")
@@ -441,15 +355,9 @@ class SpeechPipeline:
 
     async def cancel_tts(self, source: str = "pc_client") -> None:
         logger.info(f"TTS cancel requested (source={source})")
-        # 解除 on_agent_tts 的播放等待（标记当前所有播放为已完成）
-        self._playback_done_seq = self._playback_seq
-        self._playback_done_event.set()
-        self._vad_suppress_until = 0.0  # 播报被打断，立即恢复 VAD 监听
-        if self.bridge_ws:
-            async with self._bridge_send_lock:
-                await self.bridge_ws.send_text(
-                    PlaybackControl(type="cancel_playback").model_dump_json(exclude_none=True)
-                )
+        self.bridge.mark_all_done()
+        self._vad_suppress_until = 0.0
+        await self.bridge.cancel_playback()
         await self.bus.publish(
             AgentEvent(
                 event="tts.cancelled",

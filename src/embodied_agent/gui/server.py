@@ -9,8 +9,8 @@ from embodied_agent.agent.state import AgentState
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.log_reader import normalize_entry
 from embodied_agent.gui.logger import AgentLogger
-from embodied_agent.gui.speech_service import LocalSpeechServiceManager
-from embodied_agent.gui.waypoint import WaypointManager
+from embodied_agent.gui.ops.speech_service import LocalSpeechServiceManager
+from embodied_agent.robot.waypoint import WaypointManager
 
 
 class GuiServer:
@@ -28,6 +28,43 @@ class GuiServer:
     def set_orchestrator(self, orchestrator) -> None:
         """注入 AgentOrchestrator（避免循环依赖）。"""
         self._orchestrator = orchestrator
+
+    # ─── Facade（routes 通过这些方法访问 orchestrator，不穿透私有字段） ───
+
+    @property
+    def agent_running(self) -> bool:
+        return self._orchestrator is not None
+
+    def get_state(self) -> str:
+        if self._orchestrator:
+            return self._orchestrator.state.value
+        return "idle"
+
+    async def apply_config(self, changed_keys: set[str]) -> list[str]:
+        if not self._orchestrator:
+            return []
+        return await self._orchestrator.apply_config(changed_keys)
+
+    async def robot_get_pose(self):
+        return await self._orchestrator.ctx.robot.get_pose()
+
+    async def robot_move_to(self, pose) -> None:
+        await self._orchestrator.ctx.robot.move_to(pose)
+
+    async def handle_text_command(self, text: str) -> None:
+        await self._orchestrator.handle_text_command(text)
+
+    async def handle_stop(self) -> None:
+        await self._orchestrator.handle_stop()
+
+    def get_context(self):
+        """校准等多服务协作场景的上下文访问。"""
+        if not self._orchestrator:
+            return None
+        return self._orchestrator.ctx
+
+    def get_transform_offset(self) -> dict:
+        return self._orchestrator.ctx.transform.offset
 
     # ─── 推送（Agent 调用，均为同步，内部调度 emit） ───
 
@@ -104,7 +141,8 @@ class GuiServer:
             # 视觉：非法命令探活（协议 4.3 保证 ERROR 回执，无副作用）；失败会断开假连接
             vision_ok = await ctx.vision.probe()
             vision_msg = (
-                "已连接（探活通过）" if vision_ok
+                "已连接（探活通过）"
+                if vision_ok
                 else "未连接（无法与 VisionMaster 通信，核对 vision_host:vision_port 与 VM 服务）"
             )
             items.append({"name": "视觉", "ok": vision_ok, "msg": vision_msg})

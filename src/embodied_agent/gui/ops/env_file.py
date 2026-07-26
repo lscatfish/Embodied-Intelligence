@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 # bridge_dist 在 PC 上的位置：与 eai_deploy.py 保持一致
-LOCAL_DIST = Path(__file__).resolve().parents[3] / "deploy" / "linux" / "bridge_dist"
+LOCAL_DIST = Path(__file__).resolve().parents[4] / "deploy" / "linux" / "bridge_dist"
 ENV_PATH = LOCAL_DIST / ".env"
 
 # 前端可编辑的变量白名单（与 bridge_dist/.env 对应）

@@ -279,3 +279,4 @@ src/embodied_agent/gui/frontend/.vite/
 src/embodied_agent/gui/frontend/node_modules/
 src/embodied_agent/gui/frontend/dist/
 .codegraph/
+!.env

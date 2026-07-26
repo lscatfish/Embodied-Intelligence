@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 
-from embodied_agent.gui.eai_deploy import (
+from embodied_agent.gui.ops.eai_deploy import (
     _SKIP_NAMES,
     LOCAL_DIST,
     SERVICE_NAME,
@@ -58,10 +58,10 @@ def test_transfer_normalizes_crlf_and_skips_pycache(monkeypatch, tmp_path):
     """SFTP 传输时把 CRLF 转成 LF，并跳过 .pyc / __pycache__。"""
     from unittest.mock import MagicMock
 
-    from embodied_agent.gui.eai_deploy import EaiBoxDeployer
+    from embodied_agent.gui.ops.eai_deploy import EaiBoxDeployer
 
     # 使用临时 bridge_dist，避免污染真实目录
-    monkeypatch.setattr("embodied_agent.gui.eai_deploy.LOCAL_DIST", tmp_path)
+    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy.LOCAL_DIST", tmp_path)
 
     # 构造本地文件
     (tmp_path / "setup.sh").write_bytes(b"#!/bin/bash\r\nset -e\r\n")
@@ -116,14 +116,14 @@ def test_transfer_normalizes_crlf_and_skips_pycache(monkeypatch, tmp_path):
 
 
 def test_port_open_closed_port():
-    from embodied_agent.gui.eai_deploy import _port_open
+    from embodied_agent.gui.ops.eai_deploy import _port_open
 
     assert _port_open(1) is False  # 端口 1 几乎必然未开
 
 
 def test_pc_proxy_command_uses_correct_entrypoint(monkeypatch):
     """自动启动 PC 代理时必须使用 proxy.py 包的正确入口命令 `proxy`，而非 `proxy.py`。"""
-    from embodied_agent.gui.eai_deploy import PC_PROXY_PORT, _ensure_pc_proxy
+    from embodied_agent.gui.ops.eai_deploy import PC_PROXY_PORT, _ensure_pc_proxy
 
     class FakeProc:
         def __init__(self, cmd):
@@ -149,8 +149,8 @@ def test_pc_proxy_command_uses_correct_entrypoint(monkeypatch):
         # 第一次检查端口未占用，第二次（启动后）已占用
         return len(calls) > 1
 
-    monkeypatch.setattr("embodied_agent.gui.eai_deploy._port_open", fake_port_open)
-    monkeypatch.setattr("embodied_agent.gui.eai_deploy._find_uv", lambda: "uv")
+    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy._port_open", fake_port_open)
+    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy._find_uv", lambda: "uv")
     monkeypatch.setattr("time.sleep", lambda _x: None)
 
     captured = {}
@@ -179,7 +179,7 @@ def test_pc_proxy_command_uses_correct_entrypoint(monkeypatch):
 
 
 def test_pc_proxy_port_constant():
-    from embodied_agent.gui.eai_deploy import PC_PROXY_PORT
+    from embodied_agent.gui.ops.eai_deploy import PC_PROXY_PORT
 
     assert PC_PROXY_PORT == 18080
 

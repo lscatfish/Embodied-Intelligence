@@ -10,8 +10,9 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from embodied_agent.config import AppConfig
-from embodied_agent.gui import env_file, host_info, log_reader
-from embodied_agent.gui.eai_deploy import SERVICE_NAME, EaiBoxDeployer
+from embodied_agent.gui import log_reader
+from embodied_agent.gui.ops import env_file, host_info
+from embodied_agent.gui.ops.eai_deploy import SERVICE_NAME, EaiBoxDeployer
 from embodied_agent.gui.server import GuiServer
 
 
@@ -93,10 +94,7 @@ def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRou
     async def update_config(req: ConfigUpdateRequest):
         config.update(req.data)
         config.save()
-        restart_required: list[str] = []
-        if gui._orchestrator:
-            # 热更新运行时：标量立即生效，连接参数变了自动重连；结构性参数提示重启
-            restart_required = await gui._orchestrator.ctx.apply_config(set(req.data))
+        restart_required = await gui.apply_config(set(req.data))
         return {"ok": True, "restart_required": restart_required}
 
     @router.get("/waypoints")
@@ -105,9 +103,9 @@ def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRou
 
     @router.post("/waypoints/capture")
     async def capture_waypoint(req: WaypointCaptureRequest):
-        if not gui._orchestrator:
+        if not gui.agent_running:
             raise HTTPException(status_code=503, detail="Agent 未启动")
-        pose = await gui._orchestrator.ctx.robot.get_pose()
+        pose = await gui.robot_get_pose()
         gui.waypoints.set(req.name, pose, req.note)
         gui.push_waypoint_update(req.name, {"x": pose.x, "y": pose.y, "z": pose.z})
         return {"ok": True, "pose": {"x": pose.x, "y": pose.y, "z": pose.z}}
@@ -119,12 +117,12 @@ def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRou
 
     @router.post("/waypoints/goto")
     async def goto_waypoint(req: WaypointGotoRequest):
-        if not gui._orchestrator:
+        if not gui.agent_running:
             raise HTTPException(status_code=503, detail="Agent 未启动")
         pose = gui.waypoints.get(req.name)
         if pose is None:
             raise HTTPException(status_code=404, detail=f"点位 {req.name} 不存在")
-        await gui._orchestrator.ctx.robot.move_to(pose)
+        await gui.robot_move_to(pose)
         return {"ok": True}
 
     @router.delete("/waypoints/{name}")
@@ -134,17 +132,15 @@ def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRou
 
     @router.post("/text_command")
     async def text_command(req: TextCommandRequest):
-        if not gui._orchestrator:
+        if not gui.agent_running:
             raise HTTPException(status_code=503, detail="Agent 未启动")
-        # 后台执行：意图判断 + 任务启动可能耗时较长，HTTP 立即返回
-        _spawn_background(gui._orchestrator.handle_text_command(req.text))
+        _spawn_background(gui.handle_text_command(req.text))
         return {"ok": True}
 
     @router.post("/task/abort")
     async def abort_task():
-        if gui._orchestrator:
-            # 后台执行：停止流程含机器人复位与播报
-            _spawn_background(gui._orchestrator.handle_stop())
+        if gui.agent_running:
+            _spawn_background(gui.handle_stop())
         return {"ok": True}
 
     @router.post("/precheck")
@@ -191,7 +187,7 @@ def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRou
 
     @router.get("/health")
     async def health():
-        return {"ok": True, "state": gui._orchestrator.state.value if gui._orchestrator else "idle"}
+        return {"ok": True, "state": gui.get_state()}
 
     # ─── 日志查看（历史读取 + 翻页） ───
 
@@ -245,9 +241,9 @@ def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRou
     @router.post("/zones/save")
     async def save_zone(req: ZoneGotoRequest):
         """把机器人当前位姿保存为该拍照区点位（覆盖）。"""
-        if not gui._orchestrator:
+        if not gui.agent_running:
             raise HTTPException(status_code=503, detail="Agent 未启动")
-        pose = await gui._orchestrator.ctx.robot.get_pose()
+        pose = await gui.robot_get_pose()
         gui.waypoints.set(req.key, pose)
         gui.push_waypoint_update(req.key, {"x": pose.x, "y": pose.y, "z": pose.z})
         return {"ok": True, "pose": {"x": pose.x, "y": pose.y, "z": pose.z}}
@@ -255,12 +251,12 @@ def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRou
     @router.post("/zones/goto")
     async def goto_zone(req: ZoneGotoRequest):
         """移动到指定拍照区点位。"""
-        if not gui._orchestrator:
+        if not gui.agent_running:
             raise HTTPException(status_code=503, detail="Agent 未启动")
         pose = gui.waypoints.get(req.key)
         if pose is None:
             raise HTTPException(status_code=404, detail=f"点位 {req.key} 不存在")
-        await gui._orchestrator.ctx.robot.move_to(pose)
+        await gui.robot_move_to(pose)
         return {"ok": True}
 
     # ─── 固定偏移校核 ───
@@ -268,14 +264,14 @@ def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRou
     def _require_calibration():
         if calibration is None:
             raise HTTPException(status_code=503, detail="校核服务未启动")
-        if not gui._orchestrator:
+        if not gui.agent_running:
             raise HTTPException(status_code=503, detail="Agent 未启动")
 
     @router.post("/calibration/detect")
     async def calib_detect(req: CalibDetectRequest):
         """在当前拍照位识别指定颜色（不移动机器人），返回相机坐标 + 基坐标。"""
         _require_calibration()
-        ctx = gui._orchestrator.ctx
+        ctx = gui.get_context()
         pose = await ctx.robot.get_pose()
         if req.zone == "source":
             objs = await ctx.vision.detect_blocks(req.color, pose)
@@ -283,12 +279,7 @@ def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRou
             objs = await ctx.vision.detect_trays(req.color, pose)
         else:
             raise HTTPException(status_code=400, detail="zone 必须是 source 或 target")
-        return {
-            "objects": [
-                {"x": o.x, "y": o.y, "angle": o.angle, "base": ctx.vision.base_position(o)}
-                for o in objs
-            ]
-        }
+        return {"objects": [{"x": o.x, "y": o.y, "angle": o.angle, "base": ctx.vision.base_position(o)} for o in objs]}
 
     @router.post("/calibration/check/start")
     async def calib_check_start(req: CalibCheckStartRequest):
@@ -331,7 +322,7 @@ def create_router(gui: GuiServer, config: AppConfig, calibration=None) -> APIRou
     async def calib_offset():
         """当前生效的固定偏移。"""
         _require_calibration()
-        return {"offset": gui._orchestrator.ctx.transform.offset}
+        return {"offset": gui.get_transform_offset()}
 
     @router.post("/calibration/apply")
     async def calib_apply():

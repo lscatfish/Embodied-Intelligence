@@ -6,10 +6,10 @@
 from __future__ import annotations
 
 from embodied_agent.config import AppConfig
-from embodied_agent.gui.waypoint import WaypointManager
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.client import RobotClient
 from embodied_agent.robot.pose import RobotPose
+from embodied_agent.robot.waypoint import WaypointManager
 
 
 class RobotService:
