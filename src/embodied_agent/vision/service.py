@@ -36,10 +36,7 @@ class WorldState:
 
     def is_near_placed(self, base_xy: tuple[float, float], threshold: float = DISAMBIGUATE_THRESHOLD_M) -> bool:
         """某基坐标是否靠近已放置方块（用于排除同色误检）。"""
-        return any(
-            (base_xy[0] - px) ** 2 + (base_xy[1] - py) ** 2 < threshold**2
-            for px, py in self.placed_positions
-        )
+        return any((base_xy[0] - px) ** 2 + (base_xy[1] - py) ** 2 < threshold**2 for px, py in self.placed_positions)
 
     def set_mapped(self, key: str, base_xy: tuple[float, float]) -> None:
         """写入建图平均位置。key: "B_红"（方块）或 "T_黄"（托盘）。"""
@@ -58,11 +55,14 @@ class WorldState:
 class VisionService:
     """视觉服务。任务对象只调这里的方法，不关心 VM 协议与消歧细节。"""
 
-    def __init__(self, vm: VmClient, transform: CoordinateTransform, world: WorldState, logger=None):
+    def __init__(
+        self, vm: VmClient | None, transform: CoordinateTransform, world: WorldState, logger=None, backend=None
+    ):
         self._vm = vm
         self._transform = transform
         self._world = world
         self._logger = logger  # AgentLogger | None
+        self._backend = backend  # DetectBackend | None（opencv 模式）
 
     @property
     def is_connected(self) -> bool:
@@ -93,66 +93,81 @@ class VisionService:
     # ─── 检测（原始列表，物体已带 capture_pose） ───
 
     @logged("vision")
-    async def detect_blocks(self, color: str, capture_pose: RobotPose) -> list[BlockObject]:
-        """检测源区指定颜色方块，返回对象列表（相机坐标 + 拍照位姿）。
-
-        VM 不感知区域：发的是裸颜色查询，"这是方块"由当前在源区拍照位决定。
-        """
+    async def detect_blocks(
+        self, color: str, capture_pose: RobotPose, *, waypoint: str | None = None
+    ) -> list[BlockObject]:
+        """检测源区指定颜色方块。VM 模式返回相机坐标；OpenCV 模式（waypoint 非 None）返回世界坐标 mm。"""
+        if self._backend and waypoint:
+            objects = await self._backend.detect(color, waypoint)
+            return [self._wrap_world(obj, BlockObject, color, capture_pose) for obj in objects]
         result = await self._vm.detect_objects(color)
         return [self._wrap(obj, BlockObject, color, capture_pose) for obj in result.objects]
 
     @logged("vision")
-    async def detect_trays(self, color: str, capture_pose: RobotPose) -> list[TrayObject]:
-        """检测目标区指定颜色托盘，返回对象列表（相机坐标 + 拍照位姿）。"""
+    async def detect_trays(
+        self, color: str, capture_pose: RobotPose, *, waypoint: str | None = None
+    ) -> list[TrayObject]:
+        """检测目标区指定颜色托盘。"""
+        if self._backend and waypoint:
+            objects = await self._backend.detect(color, waypoint)
+            return [self._wrap_world(obj, TrayObject, color, capture_pose) for obj in objects]
         result = await self._vm.detect_objects(color)
         return [self._wrap(obj, TrayObject, color, capture_pose) for obj in result.objects]
 
     # ─── 高阶：消歧 + 基坐标，一步到位 ───
 
     @logged("vision")
-    async def find_block(self, color: str, capture_pose: RobotPose) -> BlockObject | None:
+    async def find_block(
+        self, color: str, capture_pose: RobotPose, *, waypoint: str | None = None
+    ) -> BlockObject | None:
         """找到源区目标方块（已排除已放置同色物体的误检）。找不到返回 None。"""
-        blocks = await self.detect_blocks(color, capture_pose)
+        blocks = await self.detect_blocks(color, capture_pose, waypoint=waypoint)
         return self._disambiguate(blocks, hint_key=f"B_{to_zh(color)}")
 
     @logged("vision")
-    async def find_tray(self, color: str, capture_pose: RobotPose) -> TrayObject | None:
+    async def find_tray(self, color: str, capture_pose: RobotPose, *, waypoint: str | None = None) -> TrayObject | None:
         """找到真正的托盘色块（已排除已放置同色方块的误检）。找不到返回 None。"""
-        trays = await self.detect_trays(color, capture_pose)
+        trays = await self.detect_trays(color, capture_pose, waypoint=waypoint)
         return self._disambiguate(trays, hint_key=f"T_{to_zh(color)}")
 
     @logged("vision")
-    async def confirm_placed(self, tray_color: str, capture_pose: RobotPose) -> bool:
+    async def confirm_placed(self, tray_color: str, capture_pose: RobotPose, *, waypoint: str | None = None) -> bool:
         """放置后复测：T_ 色块被遮挡/消失 = 放置成功；仍清晰可见 = 疑似未放上。"""
-        tray = await self.find_tray(tray_color, capture_pose)
+        tray = await self.find_tray(tray_color, capture_pose, waypoint=waypoint)
         return tray is None
 
     # ─── 内部 ───
 
     @staticmethod
     def _wrap(obj: VisionObject, cls, color: str, capture_pose: RobotPose):
-        """按区域上下文把裸检测结果包装成具体类型，并记录拍照位姿。"""
+        """VM 路径：相机坐标包装。"""
         return cls(x=obj.x, y=obj.y, angle=obj.angle, color=to_en(color), capture_pose=capture_pose)
+
+    @staticmethod
+    def _wrap_world(obj: VisionObject, cls, color: str, capture_pose: RobotPose):
+        """OpenCV 路径：世界坐标 mm，标记 world_frame=True。"""
+        return cls(x=obj.x, y=obj.y, angle=obj.angle, color=to_en(color), capture_pose=capture_pose, world_frame=True)
 
     def _disambiguate(self, objects: list, hint_key: str | None = None):
         """同色消歧（基坐标系）：排除已放置位置附近的物体；
         仍有多个候选且有建图提示时，取离建图位置最近的。"""
         if not objects:
             return None
-        candidates = [
-            obj for obj in objects if not self._world.is_near_placed(self._base_xy(obj))
-        ]
+        candidates = [obj for obj in objects if not self._world.is_near_placed(self._base_xy(obj))]
         if not candidates:
             return None
         if len(candidates) > 1 and hint_key:
             hint = self._world.mapped_xy(hint_key)
             if hint:
-                candidates.sort(key=lambda o: (self._base_xy(o)[0] - hint[0]) ** 2
-                                + (self._base_xy(o)[1] - hint[1]) ** 2)
+                candidates.sort(
+                    key=lambda o: (self._base_xy(o)[0] - hint[0]) ** 2 + (self._base_xy(o)[1] - hint[1]) ** 2
+                )
         return candidates[0]
 
     def _base_xy(self, obj: VisionObject) -> tuple[float, float]:
-        """物体当前帧的基坐标 (x, y)。"""
+        """物体基坐标 (x_m, y_m)。world_frame 对象直接 mm→m；VM 对象走 CoordinateTransform。"""
+        if obj.world_frame:
+            return (obj.x / 1000.0, obj.y / 1000.0)
         bx, by, _ = self._transform.camera_to_robot(obj.x, obj.y, obj.capture_pose)
         return (bx, by)
 
