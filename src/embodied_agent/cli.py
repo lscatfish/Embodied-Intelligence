@@ -92,8 +92,14 @@ def _load_tool_module(tool_name: str):
 @click.option(
     "--region",
     type=click.Choice(["block", "tray"]),
-    required=True,
-    help="固定观察区域：block=物块源区，tray=托盘区（拍照不区分区域，始终可用）",
+    default="block",
+    help="VM 模式固定观察区域（默认 block）；OpenCV 模式通过 HTTP 控制页动态切换",
+)
+@click.option(
+    "--backend",
+    type=click.Choice(["vm", "opencv"]),
+    default="vm",
+    help="后端模式：vm=完整协议（默认），opencv=仅 CAPTURE",
 )
 @click.option("--host", default="0.0.0.0", show_default=True, help="监听地址")
 @click.option("--port", default=8000, show_default=True, type=int, help="监听端口")
@@ -113,7 +119,13 @@ def _load_tool_module(tool_name: str):
     help="已完成的移动（可多次，如 --move 黄:红 --move 绿:蓝；中英文颜色均可）",
 )
 def debug_vm(
-    region: str, host: str, port: int, capture_image: str | None, capture_fail: bool, moves: tuple[str, ...]
+    region: str,
+    backend: str,
+    host: str,
+    port: int,
+    capture_image: str | None,
+    capture_fail: bool,
+    moves: tuple[str, ...],
 ) -> None:
     """启动 VisionMaster 冒烟服务端（检测 + 拍照，替代真实 VM 离线联调）。"""
     from embodied_agent.gui.ops import host_info
@@ -127,6 +139,8 @@ def debug_vm(
         str(port),
         "--region",
         region,
+        "--backend",
+        backend,
         "--image-dir",
         "./data/images",
         "--image-pool",
