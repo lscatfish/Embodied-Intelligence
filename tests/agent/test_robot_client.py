@@ -12,6 +12,7 @@ import pytest
 import pytest_asyncio
 
 from embodied_agent.robot.client import RobotClient, RobotCommandError
+from embodied_agent.robot.pose import RobotPose
 
 
 class FakeLuaServer:
@@ -21,6 +22,7 @@ class FakeLuaServer:
         self.server: asyncio.AbstractServer | None = None
         self.connections = 0
         self.error_response: str | None = None  # 设置后所有命令回该错误
+        self.response_delay: float = 0.0  # 响应前延迟（秒），模拟慢命令
         self._writers: set[asyncio.StreamWriter] = set()
 
     async def start(self) -> int:
@@ -44,6 +46,8 @@ class FakeLuaServer:
                 if not line:
                     break
                 cmd = line.decode().strip()
+                if self.response_delay > 0:
+                    await asyncio.sleep(self.response_delay)
                 if self.error_response is not None:
                     writer.write((self.error_response + "\n").encode())
                 elif cmd == "GETPOSE":
@@ -83,7 +87,7 @@ class TestCommandResponse:
         client = RobotClient("127.0.0.1", port, mode="client")
         await client.establish()
         with pytest.raises(RobotCommandError, match="IK_FAIL"):
-            await client.move_joint(0, 0, 0, 1, 0, 0, 0)
+            await client.movej(RobotPose())
         await client.disconnect()
 
     @pytest.mark.asyncio
@@ -176,4 +180,59 @@ class TestProbe:
         server.error_response = "ERROR,IK_FAIL"
         client = RobotClient("127.0.0.1", port, mode="client")
         assert await client.probe() is False
+        await client.disconnect()
+
+
+class TestShieldCancelSemantics:
+    """验证 _send_command 的 shield/lock 语义：
+    外层取消时底层事务仍完成（响应被正确消费），锁持有到事务结束，
+    后续命令看到干净的 socket 流。
+    """
+
+    @pytest.mark.asyncio
+    async def test_cancel_inflight_transaction_still_completes(self, lua):
+        """外层协程被取消时，shield 保护的事务仍把响应从 socket 读完，
+        下一条命令不会看到上一条的残留响应（流不错位）。"""
+        server, port = lua
+        server.response_delay = 0.3  # 慢响应，给取消留时间窗口
+        client = RobotClient("127.0.0.1", port, timeout=5.0, mode="client")
+        await client.establish()
+
+        # 发起一条慢命令，在响应到达前取消外层协程
+        task = asyncio.create_task(client.go_home())
+        await asyncio.sleep(0.05)  # 确保命令已发出、正在等响应
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        # 等 shield 内事务完成（响应被消费），给足时间
+        await asyncio.sleep(0.4)
+
+        # 取消延迟，后续命令正常响应
+        server.response_delay = 0.0
+        # 如果流错位，这里会收到上一条的残留 "OK" 或超时
+        assert await client.go_home() is True
+        await client.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_stop_after_cancel_works(self, lua):
+        """取消后发送 STOP：锁在事务完成后才释放，STOP 不会与残留事务并发 readline。"""
+        server, port = lua
+        server.response_delay = 0.3
+        client = RobotClient("127.0.0.1", port, timeout=5.0, mode="client")
+        await client.establish()
+
+        # 发起慢命令并取消
+        task = asyncio.create_task(client.movej(RobotPose(x=0.1, y=0.2, z=0.3)))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        # 等 shield 内事务完成
+        await asyncio.sleep(0.4)
+
+        # STOP 应正常工作（锁已释放、流干净）
+        server.response_delay = 0.0
+        assert await client.stop() is True
         await client.disconnect()

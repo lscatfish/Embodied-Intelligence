@@ -32,8 +32,14 @@ class TestAIClientApplyConfig:
     def test_scalars_updated_without_rebuild(self):
         ai = AIClient(base_url="http://a:1/v1", model="m1", max_tokens=100, temperature=0.0)
         old_client = ai._client
-        ai.apply_config(base_url="http://a:1/v1", model="m2", max_tokens=8000,
-                        temperature=0.5, timeout_s=120.0, api_key="not-needed")
+        ai.apply_config(
+            base_url="http://a:1/v1",
+            model="m2",
+            max_tokens=8000,
+            temperature=0.5,
+            timeout_s=120.0,
+            api_key="not-needed",
+        )
         assert ai._model == "m2"
         assert ai._max_tokens == 8000
         assert ai._temperature == 0.5
@@ -42,8 +48,9 @@ class TestAIClientApplyConfig:
     def test_base_url_change_rebuilds_client(self):
         ai = AIClient(base_url="http://a:1/v1", model="m1", max_tokens=100)
         old_client = ai._client
-        ai.apply_config(base_url="http://b:2/v1", model="m1", max_tokens=100,
-                        temperature=0.0, timeout_s=120.0, api_key="not-needed")
+        ai.apply_config(
+            base_url="http://b:2/v1", model="m1", max_tokens=100, temperature=0.0, timeout_s=120.0, api_key="not-needed"
+        )
         assert ai._client is not old_client
         assert ai._base_url == "http://b:2/v1"
 
@@ -131,14 +138,10 @@ class TestConfigSave:
     def test_save_preserves_unknown_lines_and_comments(self, tmp_path):
         env_path = tmp_path / ".env"
         env_path.write_text(
-            "# 语音子系统配置\n"
-            "AUBO_SPEECH_ASR_IDLE_UNLOAD_S=0\n"
-            "AI_MAX_TOKENS=7000\n"
-            "\n"
-            "ROBOT_HOST=192.168.1.152\n",
+            "# 语音子系统配置\nAUBO_SPEECH_ASR_IDLE_UNLOAD_S=0\nAI_MAX_TOKENS=7000\n\nROBOT_HOST=10.0.0.1\n",
             encoding="utf-8",
         )
-        config = _make_config(tmp_path, ai_max_tokens=8000)
+        config = _make_config(tmp_path, ai_max_tokens=8000, robot_host="10.0.0.1")
         config.save(env_path)
 
         content = env_path.read_text(encoding="utf-8")
@@ -146,16 +149,16 @@ class TestConfigSave:
         assert "AI_MAX_TOKENS=7000" not in content
         assert "# 语音子系统配置" in content  # 注释保留
         assert "AUBO_SPEECH_ASR_IDLE_UNLOAD_S=0" in content  # 未知行保留
-        assert "ROBOT_HOST=192.168.1.152" in content
+        assert "ROBOT_HOST=10.0.0.1" in content  # 已知字段值与 config 一致，原样保留
 
     def test_save_appends_missing_keys(self, tmp_path):
         env_path = tmp_path / ".env"
-        env_path.write_text("ROBOT_HOST=192.168.1.152\n", encoding="utf-8")
-        config = _make_config(tmp_path)
+        env_path.write_text("ROBOT_HOST=10.0.0.1\n", encoding="utf-8")
+        config = _make_config(tmp_path, robot_host="10.0.0.1", ai_max_tokens=8000)
         config.save(env_path)
 
         content = env_path.read_text(encoding="utf-8")
-        assert "ROBOT_HOST=192.168.1.152" in content
+        assert "ROBOT_HOST=10.0.0.1" in content
         assert "AI_MAX_TOKENS=8000" in content  # 缺失字段追加到末尾
 
 

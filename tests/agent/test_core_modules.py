@@ -16,7 +16,11 @@ from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 
 
 class TestConfig:
-    def test_defaults(self):
+    def test_defaults(self, monkeypatch):
+        monkeypatch.delenv("AI_MAX_TOKENS", raising=False)
+        monkeypatch.delenv("ROBOT_HOST", raising=False)
+        monkeypatch.delenv("ROBOT_PORT", raising=False)
+        monkeypatch.delenv("VISION_PORT", raising=False)
         c = AppConfig(_env_file=None)
         assert c.robot_port == 8888
         assert c.vision_port == 8000
