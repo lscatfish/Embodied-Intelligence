@@ -266,6 +266,7 @@ deploy/linux/config/.env
 # Data
 data/
 !tools/vm_smoke_server/data/
+!tools/aubo_smoke_server/data/
 hardware_refs/aubo_dev/
 .qoder/
 .claude/worktree/
