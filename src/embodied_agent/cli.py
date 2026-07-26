@@ -62,14 +62,24 @@ def debug() -> None:
 
 
 def _load_tool_module(tool_name: str):
-    """importlib 加载 tools/<tool_name>/main.py（含 sys.modules 注册，dataclass 需要）。"""
+    """importlib 加载 tools/<tool_name>/main.py（先注册包，支持相对 import）。"""
     import importlib.util
     import sys
     from pathlib import Path
 
-    spec = importlib.util.spec_from_file_location(
-        f"{tool_name}_main", Path(__file__).resolve().parents[2] / "tools" / tool_name / "main.py"
-    )
+    tool_dir = Path(__file__).resolve().parents[2] / "tools" / tool_name
+
+    # 先注册包（__init__.py），使 main.py 中的相对 import 生效
+    if tool_name not in sys.modules:
+        pkg_init = tool_dir / "__init__.py"
+        pkg_spec = importlib.util.spec_from_file_location(
+            tool_name, pkg_init, submodule_search_locations=[str(tool_dir)]
+        )
+        pkg = importlib.util.module_from_spec(pkg_spec)
+        sys.modules[tool_name] = pkg
+        pkg_spec.loader.exec_module(pkg)
+
+    spec = importlib.util.spec_from_file_location(f"{tool_name}.main", tool_dir / "main.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
