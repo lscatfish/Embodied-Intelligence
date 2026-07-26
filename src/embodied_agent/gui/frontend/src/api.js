@@ -50,7 +50,7 @@ export const api = {
   // 九点标定（Homography）
   homographyStatus: () => request('GET', '/calibration/homography/status'),
   homographyStart: (waypoint) => request('POST', '/calibration/homography/start', { waypoint }),
-  homographyCollect: () => request('POST', '/calibration/homography/collect'),
+  homographyCollect: (color) => request('POST', '/calibration/homography/collect', { color: color || 'RED' }),
   homographyConfirm: () => request('POST', '/calibration/homography/confirm'),
   homographyFinish: () => request('POST', '/calibration/homography/finish'),
   homographyDelete: (waypoint) => request('DELETE', `/calibration/homography/${waypoint}`),

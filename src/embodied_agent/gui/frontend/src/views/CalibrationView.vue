@@ -115,6 +115,9 @@
           <option value="source_area_obs">物块源区</option>
           <option value="target_area_obs">托盘区</option>
         </select>
+        <select v-model="homoColor">
+          <option v-for="c in colors" :key="c.en" :value="c.en">{{ c.zh }}</option>
+        </select>
         <span v-if="homoStatus && homoStatus[homoWaypoint]" class="mono dim">
           <template v-if="homoStatus[homoWaypoint].calibrated">
             ✅ 已标定 ({{ homoStatus[homoWaypoint].reprojection_error_px }}px)
@@ -180,6 +183,7 @@ export default {
       messageIsError: false,
       // 九点标定
       homoWaypoint: 'source_area_obs',
+      homoColor: 'RED',
       homoStatus: null,
       homoActive: false,
       homoCollected: 0,
@@ -285,7 +289,7 @@ export default {
     },
     async onHomoCollect() {
       await this.run(async () => {
-        const res = await api.homographyCollect()
+        const res = await api.homographyCollect(this.homoColor)
         if (!res.ok) throw new Error(res.detail || '采集失败')
         this.homoPixel = res.pixel_xy
         this.homoHint = res.hint || '请用示教器对齐吸盘，然后点击确认'

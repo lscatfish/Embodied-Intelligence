@@ -66,6 +66,10 @@ class HomographyStartRequest(BaseModel):
     waypoint: str
 
 
+class HomographyCollectRequest(BaseModel):
+    color: str = "RED"
+
+
 def _spawn_background(coro) -> None:
     """后台任务 + 异常回收（避免 "exception was never retrieved"）。"""
     task = asyncio.create_task(coro)
@@ -457,8 +461,8 @@ def create_router(
         return {"ok": True, "waypoint": req.waypoint, "total_points": 9}
 
     @router.post("/calibration/homography/collect")
-    async def homography_collect():
-        """采集当前点：读取最新图像 → 检测红色块 → 返回像素坐标。"""
+    async def homography_collect(req: HomographyCollectRequest = HomographyCollectRequest()):
+        """采集当前点：读取最新图像 → 检测指定颜色块 → 返回像素坐标。"""
         if not _homography_session:
             raise HTTPException(status_code=400, detail="未开始标定会话")
         import asyncio
@@ -478,9 +482,9 @@ def create_router(
         image = await asyncio.to_thread(cv2.imread, str(files[0]))
         if image is None:
             raise HTTPException(status_code=400, detail=f"无法读取图像: {files[0]}")
-        detections = await asyncio.to_thread(detector.detect, image, "RED")
+        detections = await asyncio.to_thread(detector.detect, image, req.color)
         if not detections:
-            raise HTTPException(status_code=400, detail="未检测到红色块，请确认红色块在视野内")
+            raise HTTPException(status_code=400, detail=f"未检测到{req.color}色块，请确认色块在视野内")
 
         pixel_xy = (detections[0]["center_u"], detections[0]["center_v"])
         _homography_session["last_pixel_xy"] = pixel_xy
