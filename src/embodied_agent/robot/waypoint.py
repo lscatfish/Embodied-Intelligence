@@ -45,6 +45,8 @@ class WaypointManager:
 
     def __init__(self, file_path: str = "data/waypoints.json"):
         self._path = Path(file_path)
+        if self._path.is_dir():
+            self._path = self._path / "waypoints.json"
         self._waypoints = self._load()
 
     def _load(self) -> dict:
