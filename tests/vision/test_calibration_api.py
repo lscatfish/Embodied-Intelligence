@@ -19,6 +19,16 @@ def calibration_app(tmp_path):
 
     cfg = AppConfig(_env_file=None)
 
+    # 创建带红色块的测试图像（collect 端点需要真实检测）
+    img_dir = tmp_path / "images"
+    img_dir.mkdir()
+    img = np.zeros((480, 640, 3), dtype=np.uint8)
+    img[:] = (40, 40, 40)
+    rect = ((320, 240), (60, 60), 0)
+    box = cv2.boxPoints(rect).astype(np.int32)
+    cv2.fillPoly(img, [box], (0, 0, 220))
+    cv2.imwrite(str(img_dir / "00_test.jpeg"), img)
+
     # mock gui server
     gui = MagicMock()
     gui.waypoints = MagicMock()
@@ -30,6 +40,17 @@ def calibration_app(tmp_path):
         return None
 
     gui.waypoints.get = MagicMock(side_effect=wp_get)
+
+    # mock context（homography_collect 需要 ctx.vision.capture_task_card）
+    ctx = MagicMock()
+    latest_image = {"path": str(img_dir / "00_test.jpeg")}
+
+    async def fake_capture():
+        return latest_image["path"]
+
+    ctx.vision.capture_task_card = AsyncMock(side_effect=fake_capture)
+    gui.get_context = MagicMock(return_value=ctx)
+    gui._latest_image = latest_image
 
     # mock robot service（每次 get_pose 返回不同位姿，模拟 9 个标定点）
     call_count = {"n": 0}
@@ -51,16 +72,6 @@ def calibration_app(tmp_path):
     robot.get_pose = AsyncMock(side_effect=fake_get_pose)
     robot.goto_waypoint = AsyncMock(return_value=True)
 
-    # 创建带红色块的测试图像（collect 端点需要真实检测）
-    img_dir = tmp_path / "images"
-    img_dir.mkdir()
-    img = np.zeros((480, 640, 3), dtype=np.uint8)
-    img[:] = (40, 40, 40)
-    rect = ((320, 240), (60, 60), 0)
-    box = cv2.boxPoints(rect).astype(np.int32)
-    cv2.fillPoly(img, [box], (0, 0, 220))
-    cv2.imwrite(str(img_dir / "00_test.jpeg"), img)
-
     from embodied_agent.gui.routes import create_router
 
     router = create_router(
@@ -71,44 +82,40 @@ def calibration_app(tmp_path):
 
     app = FastAPI()
     app.include_router(router)
-    return TestClient(app), tmp_path
+    return TestClient(app), tmp_path, gui
 
 
 class TestHomographyCalibrationAPI:
     """九点标定 API 端点。"""
 
     def test_status_no_calibration(self, calibration_app):
-        client, tmp_path = calibration_app
+        client, tmp_path, _ = calibration_app
         resp = client.get("/api/calibration/homography/status")
         assert resp.status_code == 200
         data = resp.json()
         assert "source_area_obs" in data or data == {}
 
     def test_start_requires_waypoint_taught(self, calibration_app):
-        client, tmp_path = calibration_app
-        # waypoint 未示教（get 返回 None）
-        from unittest.mock import patch
-
+        client, tmp_path, _ = calibration_app
         resp = client.post("/api/calibration/homography/start", json={"waypoint": "nonexistent_obs"})
-        # 应返回 400（waypoint 不存在）
         assert resp.status_code in (400, 422, 503)
 
     def test_start_with_valid_waypoint(self, calibration_app):
-        client, tmp_path = calibration_app
+        client, tmp_path, _ = calibration_app
         resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"})
         assert resp.status_code == 200
         data = resp.json()
         assert data.get("ok") is True or "session" in str(data)
 
     def test_full_calibration_flow(self, calibration_app):
-        client, tmp_path = calibration_app
+        client, tmp_path, gui = calibration_app
         img_dir = tmp_path / "images"
 
         # 开始标定
         resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"})
         assert resp.status_code == 200
 
-        # 采集 9 个点（每次写新图 + collect + confirm）
+        # 采集 9 个点（每次写新图 + 更新 capture 路径 + collect + confirm）
         for i in range(9):
             row, col = divmod(i, 3)
             cx, cy = 150 + col * 170, 120 + row * 130
@@ -117,7 +124,9 @@ class TestHomographyCalibrationAPI:
             rect = ((cx, cy), (60, 60), 0)
             box = cv2.boxPoints(rect).astype(np.int32)
             cv2.fillPoly(img, [box], (0, 0, 220))
-            cv2.imwrite(str(img_dir / f"{i:02d}_pt.jpeg"), img)
+            path = str(img_dir / f"{i:02d}_pt.jpeg")
+            cv2.imwrite(path, img)
+            gui._latest_image["path"] = path
 
             resp = client.post("/api/calibration/homography/collect")
             assert resp.status_code == 200
@@ -132,6 +141,6 @@ class TestHomographyCalibrationAPI:
         assert "reprojection_error_px" in data
 
     def test_delete_calibration(self, calibration_app):
-        client, tmp_path = calibration_app
+        client, tmp_path, _ = calibration_app
         resp = client.delete("/api/calibration/homography/source_area_obs")
         assert resp.status_code == 200

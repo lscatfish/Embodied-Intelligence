@@ -468,22 +468,24 @@ def create_router(
         if not _homography_session:
             raise HTTPException(status_code=400, detail="未开始标定会话")
         import asyncio
-        from pathlib import Path
 
         import cv2
 
         from embodied_agent.vision.opencv.detector import ColorDetector
 
-        img_base = image_dir or config.image_dir
-        img_dir_path = Path(img_base)
-        files = sorted(img_dir_path.glob("*.jpeg"), key=lambda f: f.stat().st_mtime, reverse=True)
-        if not files:
-            raise HTTPException(status_code=400, detail=f"图像目录为空: {img_base}，请先 CAPTURE 拍照")
+        # 先触发 CAPTURE 获取新照片
+        ctx = gui.get_context()
+        try:
+            image_path = await ctx.vision.capture_task_card()
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"CAPTURE 失败: {exc}") from exc
+        if not image_path:
+            raise HTTPException(status_code=400, detail="拍照后未等到新图片，请检查冒烟服务或 VM 连接")
 
         detector = ColorDetector()
-        image = await asyncio.to_thread(cv2.imread, str(files[0]))
+        image = await asyncio.to_thread(cv2.imread, image_path)
         if image is None:
-            raise HTTPException(status_code=400, detail=f"无法读取图像: {files[0]}")
+            raise HTTPException(status_code=400, detail=f"无法读取图像: {image_path}")
         detections = await asyncio.to_thread(detector.detect, image, req.color)
         if not detections:
             raise HTTPException(status_code=400, detail=f"未检测到{req.color}色块，请确认色块在视野内")
