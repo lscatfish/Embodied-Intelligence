@@ -281,3 +281,4 @@ src/embodied_agent/gui/frontend/node_modules/
 src/embodied_agent/gui/frontend/dist/
 .codegraph/
 !.env
+!tools/vm_smoke_server/
