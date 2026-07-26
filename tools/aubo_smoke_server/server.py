@@ -119,9 +119,20 @@ def handle_command(state: ArmState, line: str) -> str:
     return f"ERROR,UNKNOWN_CMD,{cmd}"
 
 
+_active_writers: set[asyncio.StreamWriter] = set()
+
+
+def close_all_clients() -> None:
+    """强制关闭所有活跃的 TCP 客户端连接（用于服务端优雅退出）。"""
+    for writer in list(_active_writers):
+        writer.close()
+    _active_writers.clear()
+
+
 async def _handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, state: ArmState) -> None:
     peer = writer.get_extra_info("peername")
     state.connection_count += 1
+    _active_writers.add(writer)
     logger.info("[%s:%s] 已连接（当前 %d 个连接）", peer[0], peer[1], state.connection_count)
     try:
         while True:
@@ -140,10 +151,11 @@ async def _handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWri
             logger.debug("[%s:%s] %s -> %s", peer[0], peer[1], line, response)
             writer.write((response + "\n").encode("ascii"))
             await writer.drain()
-    except (ConnectionResetError, BrokenPipeError):
+    except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError):
         pass
     finally:
         state.connection_count -= 1
+        _active_writers.discard(writer)
         logger.info("[%s:%s] 断开（剩余 %d 个连接）", peer[0], peer[1], state.connection_count)
         writer.close()
 

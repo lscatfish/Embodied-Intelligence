@@ -56,7 +56,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
 
 
 async def _run(args: argparse.Namespace) -> None:
-    from .server import start_tcp_server
+    from .server import close_all_clients, start_tcp_server
 
     state = ArmState(pose=list(args.pose), home=list(args.pose))
     state.latency = args.latency
@@ -97,6 +97,7 @@ async def _run(args: argparse.Namespace) -> None:
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass
     finally:
+        close_all_clients()
         tcp_server.close()
         await tcp_server.wait_closed()
         await http_runner.cleanup()
