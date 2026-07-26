@@ -290,7 +290,8 @@ async function loadPresets() {
   for (const [name, pose] of Object.entries(data.presets)) {
     const chip = document.createElement('div');
     chip.className = 'preset-chip';
-    chip.innerHTML = `<span onclick="applyPreset('${name.replace(/'/g,"\\'")}')">${name}</span>
+    chip.onclick = () => applyPreset(name);
+    chip.innerHTML = `<span>${name}</span>
       <span class="coords">${pose.slice(0,3).map(v=>v.toFixed(3)).join(', ')}</span>
       <span class="del" onclick="event.stopPropagation();deletePreset('${name.replace(/'/g,"\\'")}')">×</span>`;
     el.appendChild(chip);
