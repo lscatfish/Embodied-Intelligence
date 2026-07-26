@@ -4,7 +4,11 @@ async function request(method, path, body = null) {
   const opts = { method, headers: { 'Content-Type': 'application/json' } }
   if (body) opts.body = JSON.stringify(body)
   const res = await fetch(`${BASE}${path}`, opts)
-  return res.json()
+  const text = await res.text()
+  let data
+  try { data = JSON.parse(text) } catch { data = { detail: text } }
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)
+  return data
 }
 
 export const api = {

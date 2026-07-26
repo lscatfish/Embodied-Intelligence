@@ -140,6 +140,24 @@ class TestHomographyCalibrationAPI:
         data = resp.json()
         assert "reprojection_error_px" in data
 
+    def test_finish_with_degenerate_points_returns_400(self, calibration_app):
+        """所有点像素坐标相同（冒烟服务返回同一张图）→ 标定退化，应返回 400 而非 500。"""
+        client, tmp_path, gui = calibration_app
+
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"})
+        assert resp.status_code == 200
+
+        # 采集 4 个点（同一张图 → 像素坐标全一样）
+        for _ in range(4):
+            resp = client.post("/api/calibration/homography/collect")
+            assert resp.status_code == 200
+            resp = client.post("/api/calibration/homography/confirm")
+            assert resp.status_code == 200
+
+        resp = client.post("/api/calibration/homography/finish")
+        assert resp.status_code == 400
+        assert "退化" in resp.json()["detail"] or "标定失败" in resp.json()["detail"]
+
     def test_delete_calibration(self, calibration_app):
         client, tmp_path, _ = calibration_app
         resp = client.delete("/api/calibration/homography/source_area_obs")

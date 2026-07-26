@@ -539,7 +539,13 @@ def create_router(
         if len(pairs) < 4:
             raise HTTPException(status_code=400, detail=f"点对不足（{len(pairs)}/4 最低要求）")
         model = HomographyModel(waypoint=waypoint)
-        reproj = model.calibrate(pairs)
+        try:
+            reproj = model.calibrate(pairs)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"标定失败（点对可能退化/重复）: {exc}",
+            ) from exc
         base = homography_dir or "data/calibration/homography"
         model.save(base_dir=base)
         _homography_session.clear()
