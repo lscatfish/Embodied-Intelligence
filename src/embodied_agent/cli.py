@@ -34,17 +34,18 @@ def run_bridge() -> None:
 # ─── debug：模块级调试工具（冒烟服务，离线联调，issue #21） ───
 
 
-def _single_image_pool(image_name: str) -> str:
+def _single_image_pool(image_name: str, *, _base_dir: "Path | None" = None) -> str:
     """把指定任务卡照片放进独立目录（单文件照片池 → CAPTURE 永远返回它）。
 
     冒烟服务端零改动：池内只有一张图，循环取图恒为这张。
     """
     from pathlib import Path
 
-    src = Path("data/image_pool") / f"{image_name}.jpeg"
+    tool_data = _base_dir or Path(__file__).resolve().parents[2] / "tools" / "vm_smoke_server" / "data"
+    src = tool_data / "image_pool" / f"{image_name}.jpeg"
     if not src.exists():
-        raise SystemExit(f"任务卡照片不存在: {src}（先把照片复制到 data/image_pool/）")
-    pool_dir = Path("data/image_pool") / f".single_{image_name}"
+        raise SystemExit(f"任务卡照片不存在: {src}（先把照片复制到 tools/vm_smoke_server/data/image_pool/）")
+    pool_dir = tool_data / "image_pool" / f".single_{image_name}"
     pool_dir.mkdir(parents=True, exist_ok=True)
     dst = pool_dir / src.name
     if not dst.exists() or dst.stat().st_size != src.stat().st_size:
@@ -131,7 +132,6 @@ def debug_vm(
     from embodied_agent.gui.ops import host_info
 
     smoke = _load_tool_module("vm_smoke_server")
-    image_pool = _single_image_pool(capture_image) if capture_image else "./data/image_pool"
     argv = [
         "--host",
         host,
@@ -141,11 +141,9 @@ def debug_vm(
         region,
         "--backend",
         backend,
-        "--image-dir",
-        "./data/images",
-        "--image-pool",
-        image_pool,
     ]
+    if capture_image:
+        argv += ["--image-pool", _single_image_pool(capture_image)]
     if capture_fail:
         argv.append("--capture-fail")
     if moves:

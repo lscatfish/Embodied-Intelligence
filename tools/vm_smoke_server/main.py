@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import argparse
 import threading
+from pathlib import Path
 from typing import Sequence
+
+_TOOL_DATA = Path(__file__).resolve().parent / "data"
 
 try:
     from .control import ControlHTTPServer
@@ -62,11 +65,11 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--http-port", type=port_number, default=9090, help="HTTP 场景控制页端口（默认：9090）")
     parser.add_argument(
         "--scene-image-base",
-        default="./data/smoke_images",
-        help="按场景组织的图像池根目录（默认：./data/smoke_images）",
+        default=str(_TOOL_DATA / "smoke_images"),
+        help="按场景组织的图像池根目录（默认：tools/vm_smoke_server/data/smoke_images）",
     )
-    parser.add_argument("--image-dir", default="./data/images", help="CAPTURE 拍照保存目录")
-    parser.add_argument("--image-pool", default="./data/image_pool", help="CAPTURE 照片池目录（兼容旧模式）")
+    parser.add_argument("--image-dir", default=str(_TOOL_DATA / "images"), help="CAPTURE 拍照保存目录")
+    parser.add_argument("--image-pool", default=str(_TOOL_DATA / "image_pool"), help="CAPTURE 照片池目录（兼容旧模式）")
     parser.add_argument("--capture-fail", action="store_true", help="模拟拍照失败")
 
     modes = parser.add_subparsers(dest="mode", required=True)
