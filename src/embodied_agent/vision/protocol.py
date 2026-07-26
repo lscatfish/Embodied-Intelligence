@@ -83,7 +83,9 @@ class VmProtocolV2(VmProtocol):
         if count > 0 and len(points) != count:
             raise VmProtocolError(f"VM 响应点数与 COUNT 不符: {line}")
         result.objects = [
-            VisionObject(x=float(x), y=float(y), angle=float(angle))
+            # VM 报"图像顺时针为正"；相机朝下无翻转时 = 俯视顺时针 = 负 Rz。
+            # 取反使 angle 统一为世界系逆时针正（与 OpenCV transform_angle 一致），可直接作 Rz。
+            VisionObject(x=float(x), y=float(y), angle=-float(angle))
             for x, y, angle in points
         ]
         result.not_found = count == 0

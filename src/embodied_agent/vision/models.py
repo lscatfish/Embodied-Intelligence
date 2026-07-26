@@ -9,7 +9,11 @@ from embodied_agent.robot.pose import RobotPose
 
 @dataclass
 class VisionObject:
-    """视觉检测到的物体（相机坐标系，mm；角度：图像水平方向为 0°，顺时针为正）。
+    """视觉检测到的物体（相机坐标系，mm；角度：世界系逆时针为正 = Rz 约定）。
+
+    VM 后端在协议解析处已把"图像顺时针正"取反为世界系逆时针正；
+    OpenCV 后端 transform_angle 直接输出世界系逆时针角。两后端 angle 约定一致，
+    可直接作为机器人 Rz 使用。见 docs/design/coordinate-system.md。
 
     capture_pose：拍照那一刻的机器人位姿（检测时由 VisionService 记录），
     坐标解算（to_base）依赖它把相机坐标换算到机器人基坐标系。
