@@ -237,6 +237,9 @@ export default {
     },
   },
   async mounted() {
+    // 支持 ?waypoint= 预选中（校核页"未标定"引导跳转带参）
+    const q = this.$route.query.waypoint
+    if (q) this.homoWaypoint = q
     await Promise.all([this.loadZones(), this.loadWorkZ()])
     await this.loadLayers()
     await this.restoreSession()
