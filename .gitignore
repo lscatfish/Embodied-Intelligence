@@ -77,6 +77,7 @@ docs/_build/
 # PyBuilder
 .pybuilder/
 target/
+!tools/vm_smoke_server/data/smoke_images/testing-data/*/target/
 
 # Jupyter Notebook
 .ipynb_checkpoints
