@@ -1,5 +1,11 @@
 # Web 前端（GUI）详细设计
 
+> **实现演进说明（2026-07-28）**：三批次 Web GUI 重构完成，本文档已同步。核心改动包括：
+>
+> - **服务状态条 + 心跳降级**：App 头部常驻五项服务徽标，5s 轮询短缓存；EAI_BOX `hb alive` 与 PC 语音 `pc hb alive` 心跳在 Web 日志入口降级为 debug，文件全量保留；
+> - **九点标定多层 + 热更新**：同观察位支持多份标定层（按高度建层），finish 后热更新识别后端免重启；
+> - **点位与校核统一**：机器人点位管理 UI 从首页移到 `/calibration` 页，中文名（note）作为唯一显示名来源。
+
 > **实现演进说明（2026-07-26）**：本文档已按当前代码重写。核心改动包括：
 >
 > - **配置热更新**：保存即同步运行时内存，结构性参数返回 `restart_required` 提示前端弹窗；
@@ -19,13 +25,14 @@ Web GUI 是比赛时的展示界面 + 调试工具，通过浏览器访问。
 1. 实时状态展示（Agent 状态、各模块连接）
 2. 日志流（每步操作、每模块收发、时间戳；聚合 Agent / PC 语音 / EAI_BOX 三源）
 3. 配置面板（分组编辑 + 保存到 `.env`，保存即热更新运行时内存）
-4. **机器人点位管理**（示教保存、命名、持久化到文件）
+4. **机器人点位管理**（点位与校核页 `/calibration`：示教保存、命名、持久化到文件）
 5. 图片预览（最新拍照；ETag + 304 缓存校验）
-6. 预检面板（真实探活，启动前检查设备）
-7. 任务进度（装配第几步/共几步）
-8. **文字输入备用**（语音不可用时，文字直接送大模型判断）
-9. **AI 盒子部署配置**（输入 IP/用户名/密码，一键部署拉起语音 bridge）
-10. **Debug 独立页**（模块级调试：视觉探活/检测/拍照，后续可扩展机械臂/语音/AI）
+6. **九点标定**（`/homography`：多层标定层管理、采集、热更新）
+7. 预检面板（真实探活，启动前检查设备）
+8. 任务进度（装配第几步/共几步）
+9. **文字输入备用**（语音不可用时，文字直接送大模型判断）
+10. **AI 盒子部署配置**（输入 IP/用户名/密码，一键部署拉起语音 bridge）
+11. **Debug 独立页**（模块级调试：视觉探活/检测/拍照，后续可扩展机械臂/语音/AI）
 
 ## 技术选型
 
@@ -34,7 +41,7 @@ Web GUI 是比赛时的展示界面 + 调试工具，通过浏览器访问。
 | 后端 | FastAPI | 已有依赖 |
 | 实时通信 | Socket.IO（python-socketio 后端 + socket.io-client 前端） | 状态推送、日志流 |
 | 前端框架 | Vue 3 + Vite | npm 构建，组件化 |
-| 路由 | Vue Router（hash 模式） | `/`、`/calibration`、`/debug`、`/logs` |
+| 路由 | Vue Router（hash 模式） | `/`（首页）、`/calibration`（点位与校核）、`/homography`（九点标定）、`/debug`（调试）、`/logs`（日志） |
 | UI 库 | 先跑通结构，后续加（Element Plus 或 Naive UI） | 先功能后美观 |
 | 样式 | 简单 CSS | 结构优先 |
 | 持久化 | JSON 文件 + `.env` | 点位、配置写文件，掉电不丢 |
@@ -55,11 +62,12 @@ npm run build    # 构建到 dist/，FastAPI 静态 serve
 - 工作台划分为固定区域：任务卡区、源区（方块）、目标区（托盘）
 - 每个区域有预设的机器人拍照位/观察位
 - 调试时用示教器手动移动机器人到目标位置
-- 在 Web 页面点击"获取当前位置" → 读取 `GETPOSE` → 保存到文件
+- 在 **点位与校核页（`/calibration`）** 点击"获取当前位置" → 读取 `GETPOSE` → 保存到文件
 - 支持自定义新建点位名称
 - **多给扩展位**，后续可能增加各种位置
 - **必须写文件**，不能只存内存（掉电不丢）
 - 坐标解算、任务执行都从文件读取这些点位
+- **中文名（`note`）是唯一显示名来源**：列表中展示的中文名、拍照区下拉框标签均从 `note` 读取；英文 `name` 仅作为标识 key
 
 ### 点位文件结构
 
@@ -111,6 +119,9 @@ class WaypointManager:
     def delete(self, name: str) -> None:
         """删除点位。"""
 
+    def update_note(self, name: str, note: str) -> None:
+        """更新点位中文名（note），不动坐标。"""
+
     def list_all(self) -> dict:
         """列出所有点位（供 GUI 渲染）。"""
 
@@ -121,35 +132,43 @@ class WaypointManager:
         return pose
 ```
 
-### GUI 点位面板
+### GUI 点位面板（点位与校核页）
+
+点位管理 UI 已从首页移除，统一放在 `/calibration` 页顶部。页面分"拍照区"和"其他点位"两组，中文名可 inline 编辑。
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│  📍 机器人点位管理                                            │
+│  📍 点位管理（点位与校核页）                                   │
 │                                                             │
-│  名称            X      Y      Z     备注        操作        │
+│  中文名          标识          X      Y      Z       标定状态  │
 │  ─────────────────────────────────────────────────────────  │
-│  home           0.00  -0.20   0.15   原点/拍照位  [前往][覆盖]│
-│  scene_obs      0.00   0.00   0.00   任务一场景   [前往][覆盖]│
-│  task_card_obs  0.10  -0.30   0.12   任务二卡     [前往][覆盖]│
-│  source_area    0.20  -0.10   0.15   源区观察     [前往][覆盖]│
-│  target_area    0.30   0.10   0.15   目标区观察   [前往][覆盖]│
-│  spare_1        0.00   0.00   0.00   扩展位1     [前往][覆盖]│
+│  任务一拍照区   scene_obs     0.00   0.00   0.00   [OK] 1层       │
+│  任务二卡拍照区 task_card_obs 0.10  -0.30   0.12   [X] 未标定     │
+│  物块源拍照区   source_area   0.20  -0.10   0.15   [OK] 2层       │
+│  托盘拍照区     target_area   0.30   0.10   0.15   [OK] 1层       │
+│                                                             │
+│  其他点位：                                                   │
+│  home           home          0.00  -0.20   0.15   —         │
 │  ...                                                        │
 │                                                             │
-│  新建点位名称: [____________]  备注: [____________]           │
-│  [新建] [获取当前位置并保存]                                   │
+│  新点位标识: [____________]  中文名: [____________]           │
+│  [新建] [示教保存] [前往] [改名] [删除]                       │
 │                                                             │
-│  说明：先用示教器移动机器人到目标位置，再点击"获取当前位置并保存" │
+│  说明：先用示教器移动机器人到目标位置，再点击"示教保存"        │
 └─────────────────────────────────────────────────────────────┘
 ```
 
 操作说明：
 
-- **[获取当前位置并保存]**：调 `GETPOSE` → 写入选中名称 → 保存文件
+- **[示教保存]**：调 `GETPOSE` → 写入选中名称 → 保存文件
 - **[前往]**：发送 `MOVEJ` 到该点位（调试用）
-- **[覆盖]**：用当前机器人位置覆盖该点位
+- **[改名]**：修改点位 `note`（中文显示名），通过 `POST /api/waypoints/note` 保存
 - **[新建]**：创建新的空点位名称
+- **[删除]**：删除非拍照区点位
+
+### 拍照区（ZONE_KEYS）
+
+`routes.py` 中 `ZONE_KEYS = ["scene_obs", "task_card_obs", "source_area_obs", "target_area_obs"]` 只保留角色定义（哪些 key 是拍照区）；硬编码 label 已废弃，`GET /api/zones` 返回的 `label` 从对应点位的 `note` 实时读取。
 
 ## 文字输入备用
 
@@ -206,6 +225,20 @@ async def update_config(req: ConfigUpdateRequest):
 | 语音 | 先取 `ctx.speech.is_connected`，失败再用 `/api/speech/status` 兜底 `/health` | 服务未就绪 / 不可达 |
 
 前端预检按钮触发 `precheck_run` Socket.IO 事件或 `POST /api/precheck`，后端 `_run_precheck` 返回 `{items: [{name, ok, msg}]}`。
+
+## 服务状态条
+
+App 头部常驻五项服务徽标：**机器人 / 视觉 / 语音 / EAI_BOX / 大模型**。
+
+| 服务 | 探活方式 | 说明 |
+|------|----------|------|
+| 机器人 | `RobotService.probe()` → `GETPOSE` 真实往返 | 同预检 |
+| 视觉 | `VisionService.probe()` → 非法命令 `ERROR` 回执 | 同预检 |
+| 语音 | 先 `ctx.speech.is_connected`，失败兜底 `/health` | 同预检 |
+| EAI_BOX | 被动心跳：`LogIngestServer` 收到每条消息调用 `note_eai_box_activity()`；>10s 无推送判失联 | 不做盒子侧主动调用，避免盒子网络不可靠 |
+| 大模型 | `AIClient.probe()` → `GET {base_url}/models`（OpenAI 协议模型列表），超时 2s | 直接探测大模型服务端 |
+
+前端 `ServiceStatusBar.vue` 每 5s 轮询 `GET /api/service_status`；后端用 4s 短缓存避免多客户端放大真实探活。**状态条是常驻指示，预检是手动深查，两者并存。**
 
 ## Debug 独立页
 
@@ -322,6 +355,21 @@ def stop(self) -> dict:
 
 `log_reader.py` 统一归一化为 `{time, source, level, message, module, action}`，并提供 `/api/logs/files`、`/api/logs/read`、`/api/logs/read_before` 供日志页翻页查看。
 
+### 心跳降级
+
+EAI_BOX `hb alive` 与 PC 语音 `pc hb alive` 属于周期性心跳，文件必须全量保留（用于后端冻结取证）；但 5s 一条会把 Web 日志刷屏。`log_reader.py` 在归一化入口把这类 `info` 心跳降级为 `debug`：
+
+```python
+_HEARTBEAT_MESSAGES = frozenset({"hb alive", "pc hb alive"})
+
+def _downgrade_heartbeat(level: str, message: str) -> str:
+    if level == "info" and message.strip().lower() in _HEARTBEAT_MESSAGES:
+        return "debug"
+    return level
+```
+
+Web 日志页默认隐藏 `debug`（可通过 debug 开关查看），`lag`/`frozen` 等告警照常上浮。
+
 ### LogIngestServer 任务持有
 
 ```python
@@ -409,9 +457,11 @@ class AgentLogger:
 | POST | `/api/waypoints/create` | 新建点位 `{name, note}` |
 | POST | `/api/waypoints/goto` | 移动到指定点位 `{name}` |
 | DELETE | `/api/waypoints/{name}` | 删除点位 |
+| POST | `/api/waypoints/note` | 点位改名 `{name, note}` |
 | POST | `/api/text_command` | 文字指令 `{text}` → 走意图判断 |
 | POST | `/api/task/abort` | 中止任务 |
 | POST | `/api/precheck` | 触发预检（真实探活） |
+| GET | `/api/service_status` | App 头部状态条：机器人/视觉/语音/EAI_BOX/大模型五项聚合（短缓存，5s 轮询） |
 | GET | `/api/speech/status` | 本地语音服务状态 |
 | POST | `/api/speech/start` | 启动本地语音服务 |
 | POST | `/api/speech/stop` | 停止本地语音服务 |
@@ -420,16 +470,28 @@ class AgentLogger:
 | GET | `/api/logs/files` | 日志文件列表（可选 `source` 过滤） |
 | GET | `/api/logs/read` | 日志尾部（`source`、`file`、`tail`） |
 | GET | `/api/logs/read_before` | 往前翻页（`before_time` 游标） |
-| GET | `/api/zones` | 四个拍照区点位 |
+| GET | `/api/zones` | 四个拍照区点位（`label` 从点位 `note` 读取） |
 | POST | `/api/zones/save` | 把当前位姿保存为拍照区点位 |
 | POST | `/api/zones/goto` | 移动到拍照区点位 |
-| POST | `/api/calibration/detect` | 校核页裸检测 |
+| POST | `/api/calibration/detect` | 校核页裸检测 `{waypoint, color, layer?}`（旧 `zone: source|target` 兼容） |
 | POST | `/api/calibration/check/start` | 开始 pick/place 校核 |
 | POST | `/api/calibration/sample` | 保存校核样本 |
 | GET | `/api/calibration/samples` | 样本列表 |
 | DELETE | `/api/calibration/samples/{sample_id}` | 删除样本 |
 | GET | `/api/calibration/offset` | 当前固定偏移 |
 | POST | `/api/calibration/apply` | 计算平均偏移并生效 |
+| GET | `/api/calibration/homography/status` | 四个拍照区标定概况（默认层/层数/误差警示） |
+| GET | `/api/calibration/homography/layers` | 某观察位的全部标定层（`waypoint` 参数） |
+| POST | `/api/calibration/homography/layers/default` | 切换默认层 `{waypoint, layer}` |
+| DELETE | `/api/calibration/homography/layers/{waypoint}/{layer}` | 删除指定标定层 |
+| GET | `/api/calibration/homography/session` | 当前标定会话全量状态（切页恢复） |
+| POST | `/api/calibration/homography/start` | 开始新层 `{waypoint, layer_name, height, force?}`；已有会话且 `force=false` 返回 409 |
+| POST | `/api/calibration/homography/collect` | 采集当前点（拍照 + 检测色块） |
+| POST | `/api/calibration/homography/nudge` | Z 微调 `{dz}`，相对会话开始法兰 Z 限幅 ±50mm |
+| POST | `/api/calibration/homography/confirm` | 确认对齐并记录世界坐标 |
+| POST | `/api/calibration/homography/skip` | 跳过当前点 |
+| POST | `/api/calibration/homography/finish` | 求解并保存标定层；首层自动成默认层；保存后热更新识别后端免重启 |
+| DELETE | `/api/calibration/homography/{waypoint}` | 删除该观察位全部标定层 |
 | GET | `/api/eai_box/env` | 读取 bridge_dist `.env` |
 | POST | `/api/eai_box/env` | 保存 bridge_dist `.env` |
 | POST | `/api/eai_box/test` | 测试 AI 盒子 SSH 连接 `{ip, user, password}` |
@@ -446,8 +508,9 @@ class AgentLogger:
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│  具身智能 Agent 控制台           [🌐 中文/English]  [系统状态: 🟢]│
-│  [首页] [校核] [调试] [日志]                                  │
+│  具身智能 Agent 控制台                                         │
+│  [机器人][视觉][语音][EAI_BOX][大模型]  ← 服务状态条             │
+│  [首页] [点位与校核] [九点标定] [调试] [日志]                  │
 ├─────────────────────────────────────────────────────────────┤
 │                                                             │
 │  ┌─────────────┐ ┌─────────────┐ ┌─────────────┐          │
@@ -473,15 +536,6 @@ class AgentLogger:
 │  └──────────────────────────┘ └────────────────────────┘   │
 │                                                             │
 │  ┌─────────────────────────────────────────────────────┐   │
-│  │  📍 机器人点位管理                                     │   │
-│  │  home          0.00 -0.20 0.15  原点     [前往][覆盖] │   │
-│  │  task_card_obs 0.10 -0.30 0.12  任务卡   [前往][覆盖] │   │
-│  │  source_area   0.20 -0.10 0.15  源区     [前往][覆盖] │   │
-│  │  ...                                                  │   │
-│  │  新建: [____] 备注: [____] [新建] [获取当前位置并保存]  │   │
-│  └─────────────────────────────────────────────────────┘   │
-│                                                             │
-│  ┌─────────────────────────────────────────────────────┐   │
 │  │  ⚙️ 配置面板                              [保存到本地] │   │
 │  │  [网络] [AI] [坐标解算] [运动] [视觉] [语音]  ← 分组标签│   │
 │  │  ...                                                  │   │
@@ -504,6 +558,11 @@ class AgentLogger:
 │  └─────────────────────────────────────────────────────┘   │
 └─────────────────────────────────────────────────────────────┘
 ```
+
+说明：
+
+- **服务状态条**：位于头部导航上方，常驻五项徽标，5s 自动刷新。
+- **点位管理**：已从首页移除，集中到 `/calibration`（点位与校核）页。
 
 ## 编码原则
 
@@ -537,21 +596,22 @@ src/embodied_agent/gui/
     ├── src/
     │   ├── main.js       # Vue 入口
     │   ├── App.vue       # 根组件（顶部导航 + Socket 连接状态）
-    │   ├── router/       # Vue Router（首页/校核/调试/日志）
+    │   ├── router/       # Vue Router（首页/点位与校核/九点标定/调试/日志）
     │   ├── socket.js     # Socket.IO 连接封装
     │   ├── api.js        # REST API 调用封装
     │   ├── views/
     │   │   ├── HomeView.vue
-    │   │   ├── CalibrationView.vue
-    │   │   ├── DebugView.vue      # 模块级调试页
+    │   │   ├── CalibrationView.vue    # 点位与校核页
+    │   │   ├── HomographyView.vue     # 九点标定页
+    │   │   ├── DebugView.vue          # 模块级调试页
     │   │   └── LogsView.vue
     │   └── components/
-    │       ├── StatusBar.vue       # 顶部状态栏（各模块连接状态）
+    │       ├── StatusBar.vue       # 顶部 Agent 状态栏
+    │       ├── ServiceStatusBar.vue # 头部五项服务徽标（5s 轮询）
     │       ├── TaskProgress.vue    # 任务进度
     │       ├── LogPanel.vue        # 实时日志（自动滚动）
     │       ├── TextCommand.vue     # 文字指令输入（语音备用）
     │       ├── ImagePreview.vue    # 图片预览
-    │       ├── WaypointPanel.vue   # 机器人点位管理
     │       ├── ConfigPanel.vue     # 配置面板（分组 + 保存）
     │       ├── PrecheckPanel.vue   # 预检面板
     │       ├── SpeechServicePanel.vue  # 本地语音服务起停
