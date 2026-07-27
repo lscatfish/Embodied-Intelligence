@@ -22,6 +22,7 @@ export const api = {
   textCommand: (text) => request('POST', '/text_command', { text }),
   abortTask: () => request('POST', '/task/abort'),
   precheck: () => request('POST', '/precheck'),
+  getServiceStatus: () => request('GET', '/service_status'),
   getImages: () => request('GET', '/images'),
   health: () => request('GET', '/health'),
   eaiBoxTest: (ip, user, password) => request('POST', '/eai_box/test', { ip, user, password }),

@@ -19,6 +19,16 @@
     "language": "Language",
     "language_en": "Language"
   },
+  "serviceStatus": {
+    "title": "Service status (refreshes every 5s)",
+    "services": {
+      "robot": "Robot",
+      "vision": "Vision",
+      "speech": "Speech",
+      "eaiBox": "EAI Box",
+      "ai": "LLM"
+    }
+  },
   "status": {
     "idle": "Idle",
     "waiting": "Waiting",

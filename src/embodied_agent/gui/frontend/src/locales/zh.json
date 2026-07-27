@@ -19,6 +19,16 @@
     "language": "语言",
     "language_en": "Language"
   },
+  "serviceStatus": {
+    "title": "服务状态（每 5 秒自动刷新）",
+    "services": {
+      "robot": "机器人",
+      "vision": "视觉",
+      "speech": "语音",
+      "eaiBox": "EAI盒子",
+      "ai": "大模型"
+    }
+  },
   "status": {
     "idle": "等待唤醒",
     "waiting": "等待指令",
