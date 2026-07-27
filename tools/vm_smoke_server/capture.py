@@ -10,8 +10,8 @@ MAX_CAPTURE_IMAGES = 50
 _STUB_JPEG = bytes.fromhex("ffd8ffd9")
 
 
-def capture_image(image_dir: Path, pool: Sequence[Path], pool_index: int) -> Path:
-    """按真机命名规则生成一张新照片，并维护保存上限（删最旧）。"""
+def write_capture_image(image_dir: Path, data: bytes) -> Path:
+    """按真机命名规则生成一张新照片写入 data，并维护保存上限（删最旧）。"""
     image_dir.mkdir(parents=True, exist_ok=True)
     now = time.time()
     stamp = time.strftime("%Y%m%d%H%M%S", time.localtime(now))
@@ -20,11 +20,17 @@ def capture_image(image_dir: Path, pool: Sequence[Path], pool_index: int) -> Pat
     while path.exists():
         suffix = (suffix + 1) % 10000
         path = image_dir / f"00_{stamp}{suffix:04d}.jpeg"
-    if pool:
-        path.write_bytes(pool[pool_index % len(pool)].read_bytes())
-    else:
-        path.write_bytes(_STUB_JPEG)
+    path.write_bytes(data)
     images = sorted(image_dir.glob("00_*.jpeg"), key=lambda p: p.name)
     for old in images[:-MAX_CAPTURE_IMAGES]:
         old.unlink()
     return path
+
+
+def capture_image(image_dir: Path, pool: Sequence[Path], pool_index: int) -> Path:
+    """向后兼容：从池取字节（空池用占位图），委托 write_capture_image。"""
+    if pool:
+        data = pool[pool_index % len(pool)].read_bytes()
+    else:
+        data = _STUB_JPEG
+    return write_capture_image(image_dir, data)

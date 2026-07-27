@@ -25,11 +25,11 @@ except ImportError:
 # re-export（兼容现有测试 `from main import ...`）
 try:
     from .scene import BLOCK_POSES, COLORS, TRAY_POSES, Pose
-    from .capture import MAX_CAPTURE_IMAGES, capture_image
+    from .capture import MAX_CAPTURE_IMAGES, capture_image, write_capture_image
     from .server import format_error, format_response
 except ImportError:
     from scene import BLOCK_POSES, COLORS, TRAY_POSES, Pose
-    from capture import MAX_CAPTURE_IMAGES, capture_image
+    from capture import MAX_CAPTURE_IMAGES, capture_image, write_capture_image
     from server import format_error, format_response
 
 DEFAULT_HOST = "192.168.0.200"
