@@ -1,0 +1,135 @@
+"""服务状态条聚合测试：五项服务探活聚合、EAI_BOX 被动心跳、短缓存。
+
+接缝：GuiServer.get_service_status() 直接调用（同 test_precheck.py 模式）
++ GET /api/service_status 路由层（同 test_routes.py 模式）。
+"""
+
+from __future__ import annotations
+
+import time
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from embodied_agent.config import AppConfig
+from embodied_agent.gui.routes import create_router
+from embodied_agent.gui.server import GuiServer
+
+
+def _make_gui(
+    tmp_path,
+    *,
+    robot_ok: bool = True,
+    vision_ok: bool = True,
+    speech_connected: bool = True,
+    ai_ok: bool = True,
+) -> GuiServer:
+    """构造 GuiServer + mock orchestrator（各服务 probe 返回值可配）。"""
+    config = AppConfig(
+        _env_file=None,
+        log_dir=str(tmp_path / "logs"),
+        image_dir=str(tmp_path / "images"),
+        waypoint_file=str(tmp_path / "waypoints.json"),
+    )
+    gui = GuiServer(config)
+    ctx = MagicMock()
+    ctx.config = config
+    ctx.robot.probe = AsyncMock(return_value=robot_ok)
+    ctx.vision.probe = AsyncMock(return_value=vision_ok)
+    ctx.speech.is_connected = speech_connected
+    ctx.ai.probe = AsyncMock(return_value=ai_ok)
+    orchestrator = MagicMock()
+    orchestrator.ctx = ctx
+    gui.set_orchestrator(orchestrator)
+    return gui
+
+
+class TestServiceStatusAggregation:
+    """五项服务聚合：名称、顺序、在线/离线映射。"""
+
+    @pytest.mark.asyncio
+    async def test_all_online(self, tmp_path):
+        gui = _make_gui(tmp_path)
+        gui.note_eai_box_activity()  # 盒子存活证据
+        items = {i["name"]: i for i in await gui.get_service_status()}
+
+        assert [i["name"] for i in await gui.get_service_status()] == ["机器人", "视觉", "语音", "EAI_BOX", "大模型"]
+        assert items["机器人"]["ok"] is True
+        assert items["视觉"]["ok"] is True
+        assert items["语音"]["ok"] is True
+        assert items["EAI_BOX"]["ok"] is True
+        assert items["大模型"]["ok"] is True
+
+    @pytest.mark.asyncio
+    async def test_agent_not_running(self, tmp_path):
+        config = AppConfig(
+            _env_file=None,
+            log_dir=str(tmp_path / "logs"),
+            image_dir=str(tmp_path / "images"),
+            waypoint_file=str(tmp_path / "waypoints.json"),
+        )
+        gui = GuiServer(config)  # 不注入 orchestrator
+        items = await gui.get_service_status()
+        assert len(items) == 5
+        assert all(i["ok"] is False for i in items)
+        assert all("Agent 未启动" in i["msg"] for i in items)
+
+    @pytest.mark.asyncio
+    async def test_ai_offline_msg_contains_base_url(self, tmp_path):
+        gui = _make_gui(tmp_path, ai_ok=False)
+        items = {i["name"]: i for i in await gui.get_service_status()}
+        assert items["大模型"]["ok"] is False
+        assert "不可达" in items["大模型"]["msg"]
+
+
+class TestEaiBoxPassiveHeartbeat:
+    """EAI_BOX 被动探活：>10s 无推送判失联。"""
+
+    @pytest.mark.asyncio
+    async def test_never_seen_is_offline(self, tmp_path):
+        gui = _make_gui(tmp_path)
+        items = {i["name"]: i for i in await gui.get_service_status()}
+        assert items["EAI_BOX"]["ok"] is False
+        assert "尚未收到" in items["EAI_BOX"]["msg"]
+
+    @pytest.mark.asyncio
+    async def test_stale_heartbeat_is_offline(self, tmp_path):
+        gui = _make_gui(tmp_path)
+        gui._eai_box_last_seen = time.monotonic() - 30  # 30s 前的心跳
+        items = {i["name"]: i for i in await gui.get_service_status()}
+        assert items["EAI_BOX"]["ok"] is False
+        assert "未收到盒子推送" in items["EAI_BOX"]["msg"]
+
+
+class TestStatusCache:
+    """聚合结果短缓存：TTL 内不重复探活；盒子推送即时失效。"""
+
+    @pytest.mark.asyncio
+    async def test_cache_avoids_reprobe_within_ttl(self, tmp_path):
+        gui = _make_gui(tmp_path)
+        await gui.get_service_status()
+        await gui.get_service_status()
+        gui._orchestrator.ctx.robot.probe.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_box_activity_invalidates_cache(self, tmp_path):
+        gui = _make_gui(tmp_path)
+        await gui.get_service_status()
+        gui.note_eai_box_activity()  # 应清缓存
+        await gui.get_service_status()
+        assert gui._orchestrator.ctx.robot.probe.await_count == 2
+
+
+class TestServiceStatusRoute:
+    """GET /api/service_status 路由接缝。"""
+
+    def test_route_returns_five_items(self, tmp_path):
+        gui = _make_gui(tmp_path)
+        app = FastAPI()
+        app.include_router(create_router(gui, gui.config, calibration=MagicMock()))
+        resp = TestClient(app).get("/api/service_status")
+        assert resp.status_code == 200
+        items = resp.json()["items"]
+        assert [i["name"] for i in items] == ["机器人", "视觉", "语音", "EAI_BOX", "大模型"]
