@@ -123,8 +123,8 @@ function renderPool() {
   document.getElementById("sortDesc").disabled = !isCustom;
   document.getElementById("resetBtn").disabled = !isCustom;
 
-  // 场景模式下场景按钮全可用；自定义模式下变灰（互斥来源）
-  document.querySelectorAll(".scenes button").forEach(b => b.disabled = isCustom);
+  // 场景按钮始终可点：自定义模式下点击场景按钮会退出自定义模式、回到对应场景。
+  document.querySelectorAll(".scenes button").forEach(b => b.disabled = false);
 
   if (!isCustom) {
     hint.textContent = "场景模式（无限循环）。打开文件夹切换到自定义一次性队列。";
@@ -133,11 +133,11 @@ function renderPool() {
   }
 
   if (poolState.exhausted) {
-    hint.textContent = "队列已发完。点「重头开始」重新发一轮。";
+    hint.textContent = "队列已发完。点「重头开始」重新发一轮，或点上方场景按钮退出自定义模式。";
   } else if (poolState.total === 0) {
     hint.textContent = "自定义池为空。";
   } else {
-    hint.textContent = "已发 " + poolState.sent_count + " / " + poolState.total;
+    hint.textContent = "已发 " + poolState.sent_count + " / " + poolState.total + "（点上方场景按钮可退出自定义模式）";
   }
 
   cardsEl.innerHTML = "";
