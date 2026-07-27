@@ -14,6 +14,9 @@ from embodied_agent.vision.colors import to_en
 from embodied_agent.vision.models import DetectResult
 from embodied_agent.vision.protocol import VmProtocol, VmProtocolV2
 
+# 探活独立短连接超时（秒）：必须远短于业务超时，状态条轮询才不会卡住业务
+_PROBE_TIMEOUT_S = 2.0
+
 
 class VmClient:
     """VisionMaster TCP 客户端（全异步）。
@@ -88,22 +91,34 @@ class VmClient:
         await self.connect()
 
     async def probe(self) -> bool:
-        """探活：未连接先尝试建立连接，再做一次真实收发往返验证服务在线。
+        """探活：**独立短连接**做真实收发往返（2s 超时，不占用业务连接与命令锁）。
 
-        只查 socket 存在性会被 TCP 半开连接欺骗（对端进程死了 writer 还在），
-        必须有真实响应才算服务在线。协议 4.3：非法命令必有 `ERROR;0;CMD` 回执，
-        发 "PING" 无副作用（不触发检测、不拍照）。失败时 send_raw 已断开连接，
-        is_connected 随之反映真实状态。
+        状态条高频轮询场景下，若复用业务连接，VM 离线/半开时探活会在锁内
+        等满业务超时（5s），把所有视觉命令堵死（前端周期性卡死的根因之一）；
+        且探活失败会 `_close()` 误断本可用的业务连接（预检与状态条显示矛盾
+        的根因）。独立连接同时验证了"服务端能接受新连接"。
+        只查 socket 存在性会被 TCP 半开连接欺骗，必须有真实响应才算在线。
+        协议 4.3：非法命令必有 `ERROR;0;CMD` 回执，发 "PING" 无副作用。
         """
-        if self._writer is None:
-            await self.connect()
-        if self._writer is None:
+        try:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(self._host, self._port), timeout=_PROBE_TIMEOUT_S
+            )
+        except (OSError, asyncio.TimeoutError):
             return False
         try:
-            await self.send_raw("PING")
-            return True
-        except ConnectionError:
+            writer.write(b"PING\r\n")
+            await writer.drain()
+            line = await asyncio.wait_for(reader.readline(), timeout=_PROBE_TIMEOUT_S)
+            return bool(line)
+        except (OSError, asyncio.TimeoutError):
             return False
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except (OSError, ConnectionError):
+                pass
 
     # ─── 底层收发 ───
 

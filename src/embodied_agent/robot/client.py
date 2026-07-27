@@ -23,6 +23,9 @@ import asyncio
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.pose import RobotPose
 
+# 探活独立短连接超时（秒）：必须远短于业务超时（30s），状态条轮询才不会卡住业务
+_PROBE_TIMEOUT_S = 2.0
+
 
 class RobotCommandError(RuntimeError):
     """Lua 返回 ERROR,* 或异常响应（IK 失败/参数错误/未知命令）。"""
@@ -125,14 +128,37 @@ class RobotClient:
     async def probe(self) -> bool:
         """探活：GETPOSE 真实收发往返（只读查询，无运动副作用）。
 
-        只查 socket 存在性会被 TCP 半开连接欺骗（对端死了 writer 还在）。
-        client 模式未连接时由锁内惰性重连先尝试建立连接。
+        client 模式走**独立短连接**（2s 超时，不占用业务命令锁）：状态条
+        高频轮询场景下，若复用业务连接，机器人离线时探活会在锁内等满 30s
+        业务超时，把所有业务命令堵死（前端周期性卡死的根因）。独立连接
+        同时验证了"服务端能接受新连接"，是比复用连接更严格的探活。
+        server 模式无对端可连，退化为在已建立的 Lua 连接上往返。
         """
+        if self._mode == "server":
+            try:
+                await self.get_pose()
+                return True
+            except (ConnectionError, RobotCommandError):
+                return False
         try:
-            await self.get_pose()
-            return True
-        except (ConnectionError, RobotCommandError):
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(self._host, self._port), timeout=_PROBE_TIMEOUT_S
+            )
+        except (OSError, asyncio.TimeoutError):
             return False
+        try:
+            writer.write(b"GETPOSE\n")
+            await writer.drain()
+            line = await asyncio.wait_for(reader.readline(), timeout=_PROBE_TIMEOUT_S)
+            return line.decode("ascii", errors="replace").startswith("POSE")
+        except (OSError, asyncio.TimeoutError):
+            return False
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except (OSError, ConnectionError):
+                pass
 
     # ─── 底层收发 ───
 
