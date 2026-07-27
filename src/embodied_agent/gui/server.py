@@ -154,13 +154,11 @@ class GuiServer:
                 ctx.vision.probe(),
                 self._speech_status(ctx),
             )
-            # 机器人：GETPOSE 真实往返（只读；client 模式会先触发惰性重连）
+            # 机器人：GETPOSE 真实往返（只读；复用业务连接，离线时锁内惰性重连）
             if robot_ok:
                 robot_msg = "已连接（GETPOSE 探活通过）"
-            elif ctx.config.robot_mode == "client":
-                robot_msg = "未连接（PC 主动连机械臂，核对 robot_host:robot_port 与臂上 Lua 服务端脚本）"
             else:
-                robot_msg = "等待连接（PC 为服务端，核对 Lua 脚本 SERVER_IP 指向本机）"
+                robot_msg = "未连接（PC 主动连机械臂，核对 robot_host:robot_port 与臂上 Lua 服务端脚本）"
             items.append({"name": "机器人", "ok": robot_ok, "msg": robot_msg})
             # 视觉：非法命令探活（协议 4.3 保证 ERROR 回执，无副作用）
             vision_msg = (

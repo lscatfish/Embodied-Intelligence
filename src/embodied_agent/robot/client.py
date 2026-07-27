@@ -1,12 +1,8 @@
 """AUBO 机械臂 TCP 控制客户端（asyncio 原生）。
 
-支持连接模式（机器人做 TCP 服务端）：
-- "client"（默认，现役）：PC 作为 TCP 客户端主动连接机械臂。
-  对应 Lua 脚本 robot_tcp_server.aubo（tcp.server，手册 10.2 节），
-  脚本带断线重等循环：PC 断开后自动等待重连，无需重启脚本。
-  此模式下 host 为机械臂的 IP（即 config.robot_host）。
-- "server"（备用，无对应现役 Lua 脚本）：PC 作为 TCP 服务端监听，
-  等 Lua 以 tcp.client 主动连入（手册 10.3 节）。
+连接模式：机器人做 TCP 服务端，PC 作为客户端主动连接机械臂。
+对应 Lua 脚本 robot_tcp_server.aubo（tcp.server，手册 10.2 节），脚本带断线重等
+循环：PC 断开后自动等待重连，无需重启脚本。host 为机械臂 IP（config.robot_host）。
 
 并发模型：
 - 命令一问一答，由 asyncio.Lock 串行化（含 STOP，对应"命令间隙停止"语义）。
@@ -14,6 +10,8 @@
   保证 socket 流不会因中途取消而错位（Lua 的响应总能被正确消费）。
 - Lua 返回 ERROR,* 时抛 RobotCommandError（IK 失败/参数错误/未知命令），
   不做静默 False——执行失败必须显式上浮，禁止带病继续抓放序列。
+
+继承 TcpLineClient 复用连接/锁/transact/探活；LF 分隔，探活发 GETPOSE 拿 POSE 回执。
 """
 
 from __future__ import annotations
@@ -21,144 +19,53 @@ from __future__ import annotations
 import asyncio
 
 from embodied_agent.logging_utils import logged
+from embodied_agent.net.tcp_line_client import TcpLineClient
 from embodied_agent.robot.pose import RobotPose
-
-# 探活独立短连接超时（秒）：必须远短于业务超时（30s），状态条轮询才不会卡住业务
-_PROBE_TIMEOUT_S = 2.0
 
 
 class RobotCommandError(RuntimeError):
     """Lua 返回 ERROR,* 或异常响应（IK 失败/参数错误/未知命令）。"""
 
 
-class RobotClient:
+class RobotClient(TcpLineClient):
     """AUBO 机械臂 TCP 控制客户端（全异步）。
 
     每个方法 = 一个原子命令，发送后等待响应。
     """
 
-    def __init__(
-        self, host: str = "0.0.0.0", port: int = 8888, timeout: float = 30.0, mode: str = "client", logger=None
-    ):
-        if mode not in ("server", "client"):
-            raise ValueError(f"mode 必须是 'server' 或 'client'，收到 {mode!r}")
-        self._host = host
-        self._port = port
-        self._timeout = timeout
-        self._mode = mode
-        self._server: asyncio.AbstractServer | None = None
-        self._reader: asyncio.StreamReader | None = None
-        self._writer: asyncio.StreamWriter | None = None
-        self._cmd_lock = asyncio.Lock()
-        self._logger = logger  # AgentLogger | None（None 时 @logged 零开销透传）
+    _DELIMITER = b"\n"
+
+    def __init__(self, host: str = "0.0.0.0", port: int = 8888, timeout: float = 30.0, logger=None):
+        super().__init__(host, port, timeout=timeout, logger=logger)
 
     # ─── 连接管理 ───
 
     async def establish(self) -> bool:
-        """根据 mode 建立连接，返回是否已连接。
+        """建立连接，返回是否已连接。
 
-        server 模式：启动 accept 循环即返回 True（后台常驻，Lua 断线自动重等，
-        is_connected 在 Lua 连入后变 True）。
-        client 模式：同步完成首次连接；失败返回 False 不抛——与 VmClient.connect
-        一致的软失败语义（视觉/语音连不上都不影响启动），后续命令锁内惰性重连。
+        同步完成首次连接；失败返回 False 不抛——与 VmClient.connect 一致的软失败
+        语义（视觉/语音连不上都不影响启动），后续命令锁内惰性重连。
         """
-        if self._mode == "server":
-            if self._server is None:
-                self._server = await asyncio.start_server(self._on_lua_connected, self._host, self._port)
-            return True
         try:
-            await self._connect_to_robot()
+            await self._open()
             return True
         except ConnectionError:
             return False
 
-    async def _on_lua_connected(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        """server 模式：Lua 连入回调。新连接替换旧连接。"""
-        await self._close_conn()
-        self._reader = reader
-        self._writer = writer
+    # ─── 探活（复用业务连接：GETPOSE → POSE 回执，只读无运动副作用） ───
 
-    async def _connect_to_robot(self) -> None:
-        """client 模式：主动连接机械臂。失败抛 ConnectionError。"""
-        if self._writer is not None:
-            return
-        try:
-            self._reader, self._writer = await asyncio.wait_for(
-                asyncio.open_connection(self._host, self._port), timeout=self._timeout
-            )
-        except (OSError, asyncio.TimeoutError) as exc:
-            raise ConnectionError(f"无法连接 AUBO {self._host}:{self._port}: {exc}") from exc
+    def _probe_command(self) -> str:
+        return "GETPOSE"
 
-    async def disconnect(self) -> None:
-        """断开连接并关闭服务端。"""
-        await self._close_conn()
-        if self._server is not None:
-            self._server.close()
-            await self._server.wait_closed()
-            self._server = None
+    def _probe_ok(self, resp: str) -> bool:
+        return resp.startswith("POSE")
 
-    async def _close_conn(self) -> None:
-        if self._writer is not None:
-            try:
-                self._writer.close()
-                await self._writer.wait_closed()
-            except (OSError, ConnectionError):
-                pass
-        self._reader = None
-        self._writer = None
+    async def _probe_transact(self) -> str:
+        """探活走 _send_command（带 shield 与代次校验），整体由基类 probe 封顶 2s。
 
-    @property
-    def is_connected(self) -> bool:
-        """AUBO 是否已连接。"""
-        return self._writer is not None
-
-    async def apply_config(self, *, host: str, port: int) -> bool:
-        """热更新连接参数。返回是否已应用（server 模式涉及 accept 循环，需重启，返回 False）。
-
-        client 模式：断开当前连接即可，下条命令在锁内惰性重连新地址。
+        复用业务连接与命令锁；离线时锁内惰性重连失败抛 ConnectionError → 基类返回 False。
         """
-        if self._mode == "server":
-            return False
-        if (host, port) == (self._host, self._port):
-            return True
-        self._host, self._port = host, port
-        await self._close_conn()
-        return True
-
-    async def probe(self) -> bool:
-        """探活：GETPOSE 真实收发往返（只读查询，无运动副作用）。
-
-        client 模式走**独立短连接**（2s 超时，不占用业务命令锁）：状态条
-        高频轮询场景下，若复用业务连接，机器人离线时探活会在锁内等满 30s
-        业务超时，把所有业务命令堵死（前端周期性卡死的根因）。独立连接
-        同时验证了"服务端能接受新连接"，是比复用连接更严格的探活。
-        server 模式无对端可连，退化为在已建立的 Lua 连接上往返。
-        """
-        if self._mode == "server":
-            try:
-                await self.get_pose()
-                return True
-            except (ConnectionError, RobotCommandError):
-                return False
-        try:
-            reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(self._host, self._port), timeout=_PROBE_TIMEOUT_S
-            )
-        except (OSError, asyncio.TimeoutError):
-            return False
-        try:
-            writer.write(b"GETPOSE\n")
-            await writer.drain()
-            line = await asyncio.wait_for(reader.readline(), timeout=_PROBE_TIMEOUT_S)
-            return line.decode("ascii", errors="replace").startswith("POSE")
-        except (OSError, asyncio.TimeoutError):
-            return False
-        finally:
-            writer.close()
-            try:
-                await writer.wait_closed()
-            except (OSError, ConnectionError):
-                pass
+        return await self._send_command(self._probe_command())
 
     # ─── 底层收发 ───
 
@@ -167,13 +74,13 @@ class RobotClient:
 
         并发模型：
         - asyncio.Lock 串行化一问一答（含 STOP，"命令间隙停止"语义）。
-        - client 模式的惰性重连在锁内进行：并发命令不会双重连接。
+        - 惰性重连在锁内进行：并发命令不会双重连接。
         - shield 保证取消时底层收发完成；锁持有到事务真正结束才释放，
           后续命令（如 STOP）永远看到一致的 socket 流，不会并发 readline。
         """
         async with self._cmd_lock:
-            if (self._writer is None or self._reader is None) and self._mode == "client":
-                await self._connect_to_robot()  # 锁内惰性重连（失败抛 ConnectionError）
+            if self._writer is None or self._reader is None:
+                await self._open()  # 锁内惰性重连（失败抛 ConnectionError）
             if self._writer is None or self._reader is None:
                 raise ConnectionError("AUBO 未连接")
             task = asyncio.create_task(self._transact(cmd, self._reader, self._writer))
@@ -197,18 +104,13 @@ class RobotClient:
         """仅当当前连接仍是 task 所用连接时才关闭（避免误关重连后的新连接）。"""
         writer = getattr(task, "_conn_writer", None)
         if writer is not None and self._writer is writer:
-            await self._close_conn()
+            await self._close()
 
     async def _transact(self, cmd: str, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> str:
-        """实际收发：写一行，读一行（带超时）。连接对象局部捕获，不受 accept 换连影响。"""
-        # 记录本事务使用的 writer，供 _close_conn_if_current 做代次校验
+        """实际收发：连接对象局部捕获，不受重连影响；记录 writer 供代次校验。"""
         asyncio.current_task()._conn_writer = writer  # type: ignore[attr-defined]
-        writer.write((cmd + "\n").encode("ascii"))
-        await writer.drain()
-        line = await asyncio.wait_for(reader.readline(), timeout=self._timeout)
-        if not line:
-            raise ConnectionError("AUBO 断开连接")
-        return line.decode("ascii", errors="replace").rstrip("\r\n")
+        line = await self._transact_line(cmd)
+        return line.rstrip("\r\n")
 
     async def _send_and_expect_ok(self, cmd: str) -> bool:
         """发送命令，期望返回 OK。ERROR,* 或异常响应抛 RobotCommandError。"""
@@ -301,3 +203,13 @@ class RobotClient:
     async def stop(self) -> bool:
         """急停。与其他命令同锁串行：当前命令结束后立即执行（命令间隙停止）。"""
         return await self._send_and_expect_ok("STOP")
+
+    # ─── 热更新 ───
+
+    async def apply_config(self, *, host: str, port: int) -> bool:
+        """热更新连接参数。断开当前连接即可，下条命令在锁内惰性重连新地址。"""
+        if (host, port) == (self._host, self._port):
+            return True
+        self._host, self._port = host, port
+        await self._close()
+        return True

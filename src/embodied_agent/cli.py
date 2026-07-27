@@ -242,8 +242,7 @@ def serve() -> None:
         capture_cmd=config.vision_capture_cmd,
         logger=gui.logger,
     )
-    robot_bind_host = "0.0.0.0" if config.robot_mode == "server" else config.robot_host
-    robot_client = RobotClient(host=robot_bind_host, port=config.robot_port, mode=config.robot_mode, logger=gui.logger)
+    robot_client = RobotClient(host=config.robot_host, port=config.robot_port, logger=gui.logger)
     ai = AIClient(
         base_url=config.ai_base_url,
         model=config.ai_model,
@@ -317,12 +316,10 @@ def serve() -> None:
     asgi_app = socketio.ASGIApp(gui.sio, other_asgi_app=app)
 
     async def main() -> None:
-        # 机器人连接：server 模式启动 accept 循环（后台常驻，Lua 断线自动重等）；
-        # client 模式首连失败不阻塞启动（与视觉/语音一致的软失败，使用时惰性重连）
+        # 机器人连接：PC 主动连机械臂（机器人做服务端）；首连失败不阻塞启动
+        # （与视觉/语音一致的软失败，使用时惰性重连）
         robot_connected = await robot_client.establish()
-        if config.robot_mode == "server":
-            gui.logger.log("robot", "listen", f"等待 AUBO 连接 (端口 {config.robot_port})")
-        elif robot_connected:
+        if robot_connected:
             gui.logger.log("robot", "connect", f"已连接 AUBO {config.robot_host}:{config.robot_port}")
         else:
             gui.logger.log(

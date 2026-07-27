@@ -36,7 +36,7 @@ class TestCommandResponse:
     @pytest.mark.asyncio
     async def test_ok_command(self, smoke):
         _, port = smoke
-        client = RobotClient("127.0.0.1", port, mode="client")
+        client = RobotClient("127.0.0.1", port)
         await client.establish()
         assert await client.go_home() is True
         await client.disconnect()
@@ -46,7 +46,7 @@ class TestCommandResponse:
         """冒烟服务回 ERROR,IK_FAIL → 抛 RobotCommandError。"""
         state, port = smoke
         state.error_cmd = "MOVEJ"
-        client = RobotClient("127.0.0.1", port, mode="client")
+        client = RobotClient("127.0.0.1", port)
         await client.establish()
         with pytest.raises(RobotCommandError, match="INJECTED"):
             await client.movej(RobotPose())
@@ -55,7 +55,7 @@ class TestCommandResponse:
     @pytest.mark.asyncio
     async def test_get_pose(self, smoke):
         _, port = smoke
-        client = RobotClient("127.0.0.1", port, mode="client")
+        client = RobotClient("127.0.0.1", port)
         await client.establish()
         pose = await client.get_pose()
         assert pose.x == pytest.approx(0.3)
@@ -75,7 +75,7 @@ class TestLazyReconnect:
         probe.close()
         await probe.wait_closed()
 
-        client = RobotClient("127.0.0.1", port, timeout=1.0, mode="client")
+        client = RobotClient("127.0.0.1", port, timeout=1.0)
         with pytest.raises(ConnectionError):
             await client.go_home()
 
@@ -95,7 +95,7 @@ class TestLazyReconnect:
         probe.close()
         await probe.wait_closed()
 
-        client = RobotClient("127.0.0.1", port, timeout=1.0, mode="client")
+        client = RobotClient("127.0.0.1", port, timeout=1.0)
         assert await client.establish() is False
         assert client.is_connected is False
 
@@ -111,7 +111,7 @@ class TestLazyReconnect:
     @pytest.mark.asyncio
     async def test_establish_returns_true_when_connected(self, smoke):
         _, port = smoke
-        client = RobotClient("127.0.0.1", port, timeout=1.0, mode="client")
+        client = RobotClient("127.0.0.1", port, timeout=1.0)
         assert await client.establish() is True
         assert client.is_connected
         await client.disconnect()
@@ -120,33 +120,38 @@ class TestLazyReconnect:
 class TestProbe:
     @pytest.mark.asyncio
     async def test_probe_alive(self, smoke):
-        """GETPOSE 真实往返 → True（独立短连接，不建立/影响业务连接）。"""
+        """GETPOSE 真实往返 → True（复用业务连接）。"""
         _, port = smoke
-        client = RobotClient("127.0.0.1", port, mode="client")
+        client = RobotClient("127.0.0.1", port)
         assert await client.probe() is True
         await client.disconnect()
 
     @pytest.mark.asyncio
-    async def test_probe_does_not_touch_business_connection(self, smoke):
-        """独立短连接探活：业务命令锁被占用时 probe 仍能完成（卡顿根因回归测试）。"""
-        _, port = smoke
-        client = RobotClient("127.0.0.1", port, mode="client")
-        async with client._cmd_lock:  # 模拟业务命令长时间持锁
-            assert await asyncio.wait_for(client.probe(), timeout=5) is True
+    async def test_probe_reuses_business_connection(self, smoke):
+        """探活复用业务连接（不开独立连接）：探活后即建立业务连接，且只占一个连接槽。
+
+        单客户端服务端（VM/AUBO）下独立连接拿不到响应会假离线，故探活必须复用业务连接。
+        """
+        state, port = smoke
+        client = RobotClient("127.0.0.1", port)
+        assert client.is_connected is False
+        assert await asyncio.wait_for(client.probe(), timeout=5) is True
+        assert client.is_connected is True  # 探活建立了业务连接
+        assert state.connection_count == 1  # 仅一个连接，无独立探活连接
         await client.disconnect()
 
     @pytest.mark.asyncio
-    async def test_probe_unreachable(self):
-        """连不上 → False（不抛异常）。"""
-        client = RobotClient("127.0.0.1", 1, timeout=0.5, mode="client")
-        assert await client.probe() is False
+    async def test_probe_unreachable_capped(self):
+        """离线 → False（不抛异常），且 2s 封顶不堵业务（看门狗后台探活不卡请求路径）。"""
+        client = RobotClient("127.0.0.1", 1, timeout=30.0)  # 业务超时故意设长，验证探活自身封顶
+        assert await asyncio.wait_for(client.probe(), timeout=3.0) is False
 
     @pytest.mark.asyncio
     async def test_probe_error_response(self, smoke):
         """服务回 ERROR → False（服务异常也算探活失败）。"""
         state, port = smoke
         state.error_cmd = "GETPOSE"
-        client = RobotClient("127.0.0.1", port, mode="client")
+        client = RobotClient("127.0.0.1", port)
         assert await client.probe() is False
         await client.disconnect()
 
@@ -159,7 +164,7 @@ class TestShieldCancelSemantics:
         """外层协程被取消时，shield 保护的事务仍把响应从 socket 读完。"""
         state, port = smoke
         state.latency = 0.3
-        client = RobotClient("127.0.0.1", port, timeout=5.0, mode="client")
+        client = RobotClient("127.0.0.1", port, timeout=5.0)
         await client.establish()
 
         task = asyncio.create_task(client.go_home())
@@ -179,7 +184,7 @@ class TestShieldCancelSemantics:
         """取消后发送 STOP：锁在事务完成后才释放，STOP 不会与残留事务并发 readline。"""
         state, port = smoke
         state.latency = 0.3
-        client = RobotClient("127.0.0.1", port, timeout=5.0, mode="client")
+        client = RobotClient("127.0.0.1", port, timeout=5.0)
         await client.establish()
 
         task = asyncio.create_task(client.movej(RobotPose(x=0.1, y=0.2, z=0.3)))

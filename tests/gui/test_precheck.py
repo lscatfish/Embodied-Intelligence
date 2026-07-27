@@ -1,4 +1,4 @@
-"""预检真实探活测试：机器人 GETPOSE 往返 / 视觉非法命令探活 / 语音提示按模式区分。"""
+"""预检真实探活测试：机器人 GETPOSE 往返 / 视觉非法命令探活 / 三项并发。"""
 
 from __future__ import annotations
 
@@ -11,13 +11,12 @@ from embodied_agent.config import AppConfig
 from embodied_agent.gui.server import GuiServer
 
 
-def _make_gui(tmp_path, robot_mode: str, robot_ok: bool, vision_ok: bool) -> GuiServer:
+def _make_gui(tmp_path, robot_ok: bool, vision_ok: bool) -> GuiServer:
     config = AppConfig(
         _env_file=None,
         log_dir=str(tmp_path / "logs"),
         image_dir=str(tmp_path / "images"),
         waypoint_file=str(tmp_path / "waypoints.json"),
-        robot_mode=robot_mode,
     )
     gui = GuiServer(config)
     ctx = MagicMock()
@@ -34,7 +33,7 @@ def _make_gui(tmp_path, robot_mode: str, robot_ok: bool, vision_ok: bool) -> Gui
 class TestPrecheck:
     @pytest.mark.asyncio
     async def test_probes_are_real_roundtrips(self, tmp_path):
-        gui = _make_gui(tmp_path, "client", robot_ok=True, vision_ok=True)
+        gui = _make_gui(tmp_path, robot_ok=True, vision_ok=True)
         items = {i["name"]: i for i in await gui._run_precheck()}
 
         gui._orchestrator.ctx.robot.probe.assert_awaited_once()  # 真实探活，不是 socket 状态
@@ -46,22 +45,14 @@ class TestPrecheck:
         assert items["语音"]["ok"] is True
 
     @pytest.mark.asyncio
-    async def test_robot_fail_message_client_mode(self, tmp_path):
-        gui = _make_gui(tmp_path, "client", robot_ok=False, vision_ok=False)
+    async def test_robot_fail_message(self, tmp_path):
+        gui = _make_gui(tmp_path, robot_ok=False, vision_ok=False)
         items = {i["name"]: i for i in await gui._run_precheck()}
 
         assert items["机器人"]["ok"] is False
-        assert "robot_host" in items["机器人"]["msg"]  # client 模式：提示核对机械臂地址
+        assert "robot_host" in items["机器人"]["msg"]  # PC 主动连机械臂：提示核对机械臂地址
         assert items["视觉"]["ok"] is False
         assert "vision_host" in items["视觉"]["msg"]
-
-    @pytest.mark.asyncio
-    async def test_robot_fail_message_server_mode(self, tmp_path):
-        gui = _make_gui(tmp_path, "server", robot_ok=False, vision_ok=True)
-        items = {i["name"]: i for i in await gui._run_precheck()}
-
-        assert items["机器人"]["ok"] is False
-        assert "SERVER_IP" in items["机器人"]["msg"]  # server 模式：提示 Lua 指向本机
 
     @pytest.mark.asyncio
     async def test_probes_run_concurrently(self, tmp_path):
@@ -73,7 +64,6 @@ class TestPrecheck:
             log_dir=str(tmp_path / "logs"),
             image_dir=str(tmp_path / "images"),
             waypoint_file=str(tmp_path / "waypoints.json"),
-            robot_mode="client",
         )
         gui = GuiServer(config)
         ctx = MagicMock()

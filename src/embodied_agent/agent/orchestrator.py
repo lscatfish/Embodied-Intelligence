@@ -250,7 +250,7 @@ class AgentOrchestrator:
         """把 config 最新值热更新到各服务对象（Web 保存配置后调用）。
 
         标量参数（AI/速度/偏移等）立即生效；连接参数（host/port/url）变了自动重连；
-        结构性参数（robot_mode、web/日志端口）无法热更新，返回字段名提示需重启。
+        结构性参数（web/日志端口）无法热更新，返回字段名提示需重启。
         """
         ctx = self.ctx
         cfg = ctx.config
@@ -271,9 +271,8 @@ class AgentOrchestrator:
             timeout=cfg.vision_timeout,
             image_dir=cfg.image_dir,
         )
-        if not await ctx.robot.apply_config(host=cfg.robot_host, port=cfg.robot_port):
-            restart.append("robot_host/robot_port（server 模式）")
+        await ctx.robot.apply_config(host=cfg.robot_host, port=cfg.robot_port)
         if changed_keys & {"compensation_dx", "compensation_dy", "compensation_dz", "compensation_dr"}:
             ctx.transform.set_offset(cfg.compensation_dx, cfg.compensation_dy, cfg.compensation_dz, cfg.compensation_dr)
-        restart.extend(k for k in ("robot_mode", "web_port", "log_ingest_port", "vision_backend") if k in changed_keys)
+        restart.extend(k for k in ("web_port", "log_ingest_port", "vision_backend") if k in changed_keys)
         return restart

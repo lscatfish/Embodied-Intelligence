@@ -147,7 +147,7 @@ class NinePointCalibration:
 
 async def _build_clients(config: AppConfig) -> tuple[RobotClient, VmClient]:
     """构建并连接 RobotClient 与 VmClient。"""
-    robot = RobotClient(host="0.0.0.0", port=config.robot_port, mode=config.robot_mode)
+    robot = RobotClient(host=config.robot_host, port=config.robot_port)
     print(f"等待机械臂连接 (端口 {config.robot_port})...")
     await robot.establish()
     for _ in range(600):  # 最长等 60s

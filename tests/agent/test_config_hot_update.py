@@ -89,8 +89,8 @@ class TestVmClientApplyConfig:
 
 class TestRobotClientApplyConfig:
     @pytest.mark.asyncio
-    async def test_client_mode_disconnects_for_lazy_reconnect(self):
-        robot = RobotClient(host="1.1.1.1", port=8888, mode="client")
+    async def test_disconnects_for_lazy_reconnect(self):
+        robot = RobotClient(host="1.1.1.1", port=8888)
         robot._writer = MagicMock()
         robot._writer.wait_closed = AsyncMock()
 
@@ -99,12 +99,6 @@ class TestRobotClientApplyConfig:
         assert applied is True
         assert robot._host == "2.2.2.2"
         assert robot._writer is None  # 断开，下条命令锁内惰性重连
-
-    @pytest.mark.asyncio
-    async def test_server_mode_needs_restart(self):
-        robot = RobotClient(host="0.0.0.0", port=8888, mode="server")
-        applied = await robot.apply_config(host="0.0.0.0", port=9999)
-        assert applied is False
 
 
 # ─── SpeechClient ───
@@ -208,8 +202,7 @@ class TestOrchestratorApplyConfig:
         orch = self._make_orch(tmp_path)
         orch.ctx.robot.apply_config = AsyncMock(return_value=True)
 
-        restart = await orch.apply_config({"robot_mode", "web_port", "ai_model"})
+        restart = await orch.apply_config({"web_port", "ai_model"})
 
-        assert "robot_mode" in restart
         assert "web_port" in restart
         assert "ai_model" not in restart

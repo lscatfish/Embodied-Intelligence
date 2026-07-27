@@ -2,6 +2,7 @@
 
 职责：连接管理 + 发命令 + 收原始字符串。
 不做：协议解析（VmProtocol）、决策（VisionService / 任务对象）。
+继承 TcpLineClient 复用连接/锁/transact/探活；CRLF 分隔，探活发 PING 拿 ERROR 回执。
 """
 
 from __future__ import annotations
@@ -10,19 +11,19 @@ import asyncio
 from pathlib import Path
 
 from embodied_agent.logging_utils import logged
+from embodied_agent.net.tcp_line_client import TcpLineClient
 from embodied_agent.vision.colors import to_en
 from embodied_agent.vision.models import DetectResult
 from embodied_agent.vision.protocol import VmProtocol, VmProtocolV2
 
-# 探活独立短连接超时（秒）：必须远短于业务超时，状态条轮询才不会卡住业务
-_PROBE_TIMEOUT_S = 2.0
 
-
-class VmClient:
+class VmClient(TcpLineClient):
     """VisionMaster TCP 客户端（全异步）。
 
     一问一答串行：每条请求以 CRLF 结尾，持续缓存字节直到 ``\\r\\n`` 提取完整报文。
     """
+
+    _DELIMITER = b"\r\n"
 
     def __init__(
         self,
@@ -34,51 +35,20 @@ class VmClient:
         capture_cmd: str = "CAPTURE",
         logger=None,
     ):
-        self._host = host
-        self._port = port
-        self._timeout = timeout
+        super().__init__(host, port, timeout=timeout, logger=logger)
         self._image_dir = Path(image_dir)
         self._protocol = protocol or VmProtocolV2()
         self._capture_cmd = capture_cmd
-        self._reader: asyncio.StreamReader | None = None
-        self._writer: asyncio.StreamWriter | None = None
-        self._cmd_lock = asyncio.Lock()
-        self._logger = logger  # AgentLogger | None
 
     # ─── 连接管理 ───
 
     async def connect(self) -> bool:
-        """建立 TCP 连接。"""
-        if self._writer is not None:
-            return True
+        """建立 TCP 连接（软失败：连不上返回 False 不抛，与启动语义一致）。"""
         try:
-            self._reader, self._writer = await asyncio.wait_for(
-                asyncio.open_connection(self._host, self._port), timeout=self._timeout
-            )
+            await self._open()
             return True
-        except (OSError, asyncio.TimeoutError):
-            self._reader = None
-            self._writer = None
+        except ConnectionError:
             return False
-
-    async def disconnect(self) -> None:
-        """断开连接。"""
-        await self._close()
-
-    async def _close(self) -> None:
-        if self._writer is not None:
-            try:
-                self._writer.close()
-                await self._writer.wait_closed()
-            except (OSError, ConnectionError):
-                pass
-        self._reader = None
-        self._writer = None
-
-    @property
-    def is_connected(self) -> bool:
-        """当前是否已连接。"""
-        return self._writer is not None
 
     async def apply_config(self, *, host: str, port: int, timeout: float, image_dir: str) -> None:
         """热更新连接参数：host/port 变化时断开并尝试重连一次（失败不抛，后续调用报未连接）。"""
@@ -90,35 +60,13 @@ class VmClient:
         await self._close()
         await self.connect()
 
-    async def probe(self) -> bool:
-        """探活：**独立短连接**做真实收发往返（2s 超时，不占用业务连接与命令锁）。
+    # ─── 探活（复用业务连接：PING → 协议 4.3 保证 ERROR 回执，非空即活） ───
 
-        状态条高频轮询场景下，若复用业务连接，VM 离线/半开时探活会在锁内
-        等满业务超时（5s），把所有视觉命令堵死（前端周期性卡死的根因之一）；
-        且探活失败会 `_close()` 误断本可用的业务连接（预检与状态条显示矛盾
-        的根因）。独立连接同时验证了"服务端能接受新连接"。
-        只查 socket 存在性会被 TCP 半开连接欺骗，必须有真实响应才算在线。
-        协议 4.3：非法命令必有 `ERROR;0;CMD` 回执，发 "PING" 无副作用。
-        """
-        try:
-            reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(self._host, self._port), timeout=_PROBE_TIMEOUT_S
-            )
-        except (OSError, asyncio.TimeoutError):
-            return False
-        try:
-            writer.write(b"PING\r\n")
-            await writer.drain()
-            line = await asyncio.wait_for(reader.readline(), timeout=_PROBE_TIMEOUT_S)
-            return bool(line)
-        except (OSError, asyncio.TimeoutError):
-            return False
-        finally:
-            writer.close()
-            try:
-                await writer.wait_closed()
-            except (OSError, ConnectionError):
-                pass
+    def _probe_command(self) -> str:
+        return "PING"
+
+    def _probe_ok(self, resp: str) -> bool:
+        return bool(resp)
 
     # ─── 底层收发 ───
 
@@ -127,7 +75,7 @@ class VmClient:
         """发送命令（自动追加 CRLF），读取一条完整响应报文（一问一答串行）。
 
         超时/断连时抛 ConnectionError；响应内容的对错由 VmProtocol 判定。
-        锁内惰性重连：断连时先尝试重建连接（与 RobotClient 一致）。
+        锁内惰性重连：断连时先尝试重建连接。
         """
         async with self._cmd_lock:
             if self._writer is None or self._reader is None:
@@ -136,20 +84,13 @@ class VmClient:
                 raise ConnectionError("VM 未连接")
             try:
                 return await self._transact(command)
-            except (OSError, asyncio.TimeoutError) as exc:
+            except (OSError, asyncio.TimeoutError, ConnectionError) as exc:
                 await self._close()
                 raise ConnectionError(f"VM 通信失败: {exc}") from exc
 
     async def _transact(self, command: str) -> str:
-        assert self._writer is not None and self._reader is not None
-        self._writer.write((command + "\r\n").encode("ascii"))
-        await self._writer.drain()
-        # 持续缓存字节直到 \r\n，一条完整报文（协议 V2.0 为单报文）
-        line = await asyncio.wait_for(self._reader.readline(), timeout=self._timeout)
-        if not line:
-            await self._close()
-            raise ConnectionError("VM 断开连接")
-        return line.decode("ascii", errors="replace")
+        """复用基类行事务（CRLF 由 _DELIMITER 提供）。"""
+        return await self._transact_line(command)
 
     # ─── 业务方法 ───
 
@@ -157,7 +98,7 @@ class VmClient:
     async def detect_objects(self, color: str) -> DetectResult:
         """检测当前视野中指定颜色的所有目标。接受中文（红）或英文（red）。
 
-        VM 不感知区域：方块还是托盘由机械臂所在拍照位决定，
+        VM 不感知区域：方块还是托盘由机械臂所在的拍照位决定，
         类型包装由 VisionService 按区域上下文完成。
         """
         command = self._protocol.build_detect(to_en(color))
