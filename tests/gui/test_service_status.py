@@ -104,22 +104,60 @@ class TestEaiBoxPassiveHeartbeat:
 
 
 class TestStatusCache:
-    """聚合结果短缓存：TTL 内不重复探活；盒子推送即时失效。"""
+    """状态缓存与看门狗：get_service_status 只读缓存（后台循环探活），不重复探活。"""
 
     @pytest.mark.asyncio
-    async def test_cache_avoids_reprobe_within_ttl(self, tmp_path):
+    async def test_repeated_calls_read_cache_without_reprobe(self, tmp_path):
         gui = _make_gui(tmp_path)
         await gui.get_service_status()
         await gui.get_service_status()
-        gui._orchestrator.ctx.robot.probe.assert_awaited_once()
+        gui._orchestrator.ctx.robot.probe.assert_awaited_once()  # 仅首次同步探活
 
     @pytest.mark.asyncio
-    async def test_box_activity_invalidates_cache(self, tmp_path):
+    async def test_box_activity_flips_display_immediately(self, tmp_path):
+        """盒子推送即存活证据：显示中的离线立即翻绿，且不重探其他服务。"""
         gui = _make_gui(tmp_path)
+        items = {i["name"]: i for i in await gui.get_service_status()}
+        assert items["EAI_BOX"]["ok"] is False
+
+        gui.note_eai_box_activity()
+        items = {i["name"]: i for i in await gui.get_service_status()}
+
+        assert items["EAI_BOX"]["ok"] is True
+        assert items["EAI_BOX"]["msg"] == "心跳恢复"
+        gui._orchestrator.ctx.robot.probe.assert_awaited_once()  # 未重探
+
+
+class TestDebounce:
+    """防抖：连续失败 ≥2 次才标离线；一次成功立即恢复在线。"""
+
+    @pytest.mark.asyncio
+    async def test_single_failure_keeps_online_display(self, tmp_path):
+        gui = _make_gui(tmp_path)
+        await gui.get_service_status()  # 全部在线
+
+        gui._orchestrator.ctx.robot.probe = AsyncMock(return_value=False)
+        await gui._probe_services_once()  # 第一次失败
+        items = {i["name"]: i for i in gui._status_items}
+        assert items["机器人"]["ok"] is True  # 单次抖动不翻转
+        assert "复核中" in items["机器人"]["msg"]
+
+        await gui._probe_services_once()  # 第二次失败 → 标离线
+        items = {i["name"]: i for i in gui._status_items}
+        assert items["机器人"]["ok"] is False
+
+    @pytest.mark.asyncio
+    async def test_single_success_recovers_immediately(self, tmp_path):
+        gui = _make_gui(tmp_path, robot_ok=False)
         await gui.get_service_status()
-        gui.note_eai_box_activity()  # 应清缓存
-        await gui.get_service_status()
-        assert gui._orchestrator.ctx.robot.probe.await_count == 2
+        await gui._probe_services_once()  # 凑满两次失败，确认离线
+        items = {i["name"]: i for i in gui._status_items}
+        assert items["机器人"]["ok"] is False
+
+        gui._orchestrator.ctx.robot.probe = AsyncMock(return_value=True)
+        await gui._probe_services_once()
+        items = {i["name"]: i for i in gui._status_items}
+        assert items["机器人"]["ok"] is True  # 一次成功立即翻绿
 
 
 class TestServiceStatusRoute:

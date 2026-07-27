@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -61,3 +62,37 @@ class TestPrecheck:
 
         assert items["机器人"]["ok"] is False
         assert "SERVER_IP" in items["机器人"]["msg"]  # server 模式：提示 Lua 指向本机
+
+    @pytest.mark.asyncio
+    async def test_probes_run_concurrently(self, tmp_path):
+        """三项探活并发执行：串行要等满三项超时之和（预检按钮"卡死"的根因回归）。"""
+        import time
+
+        config = AppConfig(
+            _env_file=None,
+            log_dir=str(tmp_path / "logs"),
+            image_dir=str(tmp_path / "images"),
+            waypoint_file=str(tmp_path / "waypoints.json"),
+            robot_mode="client",
+        )
+        gui = GuiServer(config)
+        ctx = MagicMock()
+        ctx.config = config
+
+        async def slow_probe():
+            await asyncio.sleep(0.3)
+            return True
+
+        ctx.robot.probe = AsyncMock(side_effect=slow_probe)
+        ctx.vision.probe = AsyncMock(side_effect=slow_probe)
+        ctx.speech.is_connected = True  # 语音快路径，不参与计时
+        orchestrator = MagicMock()
+        orchestrator.ctx = ctx
+        gui.set_orchestrator(orchestrator)
+
+        start = time.monotonic()
+        items = await gui._run_precheck()
+        elapsed = time.monotonic() - start
+
+        assert all(i["ok"] for i in items)
+        assert elapsed < 0.6  # 并发：≈0.3s；串行会是 ≈0.6s+

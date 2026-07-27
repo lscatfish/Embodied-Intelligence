@@ -125,13 +125,21 @@ class TestProbe:
 
     @pytest.mark.asyncio
     async def test_probe_detects_dead_peer(self, tmp_path):
-        """半开连接揭穿：对端死后本地 socket 还在（is_connected 假 True），
-        probe 真实收发失败 → False 并断开假连接。"""
-        holder: dict = {}
+        """半开连接揭穿：对端死后本地 socket 还在（is_connected 假 True）。
+
+        新语义：probe 走独立短连接检测服务在线性，**不再误断业务连接**
+        （探活与业务连接解耦——预检与状态条显示矛盾的根因修复）；
+        业务连接的半开由 send_raw 失败时自行断开。
+        """
+        holder: dict = {"tasks": []}
 
         async def _on_conn(reader, writer):
+            holder["tasks"].append(asyncio.current_task())
             holder["writer"] = writer
-            await reader.read()  # 挂住，等客户端断开
+            try:
+                await reader.read(1024)
+            except (ConnectionError, OSError, asyncio.CancelledError):
+                pass
 
         server = await asyncio.start_server(_on_conn, "127.0.0.1", 0)
         port = server.sockets[0].getsockname()[1]
@@ -139,9 +147,15 @@ class TestProbe:
         assert await client.connect()
 
         holder["writer"].close()  # 对端异常死亡（客户端不知情）
-        assert client.is_connected  # 假"已连接"（半开盲区）
+        # 独立探活：服务端进程还在但新连接的 PING 无人应答 → False
         assert await client.probe() is False
-        assert client.is_connected is False
+        # 业务连接状态由业务命令管理，probe 不再代管
+        assert client.is_connected is True
 
+        # 新语义下 probe 不再代关业务连接——测试须显式断开。
+        # 收尾不 wait_closed：Windows Proactor 上服务端 transport 的 EOF 关闭
+        # 不可靠，等它会挂死；listening socket 关闭即可，残留由事件循环回收
+        await client.disconnect()
+        for t in holder["tasks"]:
+            t.cancel()
         server.close()
-        await server.wait_closed()
