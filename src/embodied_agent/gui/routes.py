@@ -490,7 +490,8 @@ def create_router(
         if not detections:
             raise HTTPException(status_code=400, detail=f"未检测到{req.color}色块，请确认色块在视野内")
 
-        pixel_xy = (detections[0]["center_u"], detections[0]["center_v"])
+        det = detections[0]
+        pixel_xy = (det["center_u"], det["center_v"])
         _homography_session["last_pixel_xy"] = pixel_xy
         idx = _homography_session["point_index"]
         gui.logger.log(
@@ -502,7 +503,16 @@ def create_router(
             "ok": True,
             "point_index": idx,
             "pixel_xy": list(pixel_xy),
-            "hint": "请用示教器将吸盘对准红色块中心，然后点击确认",
+            "hint": "请用示教器将吸盘对准色块中心，然后点击确认",
+            "image_filename": Path(image_path).name,
+            "detection": {
+                "center_u": det["center_u"],
+                "center_v": det["center_v"],
+                "angle_deg": det["angle_deg"],
+                "area": det["area"],
+                "corners_px": det["corners_px"],
+                "color": req.color,
+            },
         }
 
     @router.post("/calibration/homography/confirm")
@@ -525,6 +535,25 @@ def create_router(
             "calibration",
             "homography_confirm",
             f"点 {_homography_session['point_index']}/9 确认: 世界=({world_xy[0]:.1f},{world_xy[1]:.1f})mm",
+        )
+        return {
+            "ok": True,
+            "collected": _homography_session["point_index"],
+            "total": 9,
+            "world_xy": list(world_xy),
+        }
+
+    @router.post("/calibration/homography/skip")
+    async def homography_skip():
+        """跳过当前点：递增点序号但不加入标定点对。"""
+        if not _homography_session:
+            raise HTTPException(status_code=400, detail="未开始标定会话")
+        _homography_session["point_index"] += 1
+        _homography_session["last_pixel_xy"] = None
+        gui.logger.log(
+            "calibration",
+            "homography_skip",
+            f"点 {_homography_session['point_index']}/9 已跳过",
         )
         return {"ok": True, "collected": _homography_session["point_index"], "total": 9}
 

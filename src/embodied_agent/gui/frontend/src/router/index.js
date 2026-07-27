@@ -3,11 +3,13 @@ import HomeView from '../views/HomeView.vue'
 import LogsView from '../views/LogsView.vue'
 import CalibrationView from '../views/CalibrationView.vue'
 import DebugView from '../views/DebugView.vue'
+import HomographyView from '../views/HomographyView.vue'
 
 const routes = [
   { path: '/', component: HomeView },
   { path: '/logs', component: LogsView },
   { path: '/calibration', component: CalibrationView },
+  { path: '/homography', component: HomographyView },
   { path: '/debug', component: DebugView },
 ]
 
