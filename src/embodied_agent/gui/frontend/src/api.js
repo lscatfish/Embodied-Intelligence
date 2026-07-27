@@ -7,7 +7,16 @@ async function request(method, path, body = null) {
   const text = await res.text()
   let data
   try { data = JSON.parse(text) } catch { data = { detail: text } }
-  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)
+  if (!res.ok) {
+    // detail 可能是结构化对象（如标定未就绪的 reason/waypoint），保留给调用方判断
+    const msg = typeof data.detail === 'object' && data.detail !== null
+      ? (data.detail.message || JSON.stringify(data.detail))
+      : (data.detail || `HTTP ${res.status}`)
+    const err = new Error(msg)
+    err.status = res.status
+    err.detail = data.detail
+    throw err
+  }
   return data
 }
 
@@ -52,10 +61,16 @@ export const api = {
   debugVisionProbe: () => request('POST', '/debug/vision/probe'),
   debugVisionDetect: (color) => request('POST', '/debug/vision/detect', { color }),
   debugVisionCapture: () => request('POST', '/debug/vision/capture'),
-  // 九点标定（Homography）
+  // 九点标定（Homography，多层标定层）
   homographyStatus: () => request('GET', '/calibration/homography/status'),
-  homographyStart: (waypoint) => request('POST', '/calibration/homography/start', { waypoint }),
+  homographyLayers: (waypoint) => request('GET', '/calibration/homography/layers?waypoint=' + encodeURIComponent(waypoint)),
+  homographySetDefault: (waypoint, layer) => request('POST', '/calibration/homography/layers/default', { waypoint, layer }),
+  homographyDeleteLayer: (waypoint, layer) => request('DELETE', `/calibration/homography/layers/${encodeURIComponent(waypoint)}/${encodeURIComponent(layer)}`),
+  homographySession: () => request('GET', '/calibration/homography/session'),
+  homographyStart: (waypoint, layerName, height, force = false) =>
+    request('POST', '/calibration/homography/start', { waypoint, layer_name: layerName, height, force }),
   homographyCollect: (color) => request('POST', '/calibration/homography/collect', { color: color || 'RED' }),
+  homographyNudge: (dz) => request('POST', '/calibration/homography/nudge', { dz }),
   homographyConfirm: () => request('POST', '/calibration/homography/confirm'),
   homographySkip: () => request('POST', '/calibration/homography/skip'),
   homographyFinish: () => request('POST', '/calibration/homography/finish'),
