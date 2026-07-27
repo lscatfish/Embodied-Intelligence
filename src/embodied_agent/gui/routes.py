@@ -543,6 +543,20 @@ def create_router(
             "world_xy": list(world_xy),
         }
 
+    @router.post("/calibration/homography/skip")
+    async def homography_skip():
+        """跳过当前点：递增点序号但不加入标定点对。"""
+        if not _homography_session:
+            raise HTTPException(status_code=400, detail="未开始标定会话")
+        _homography_session["point_index"] += 1
+        _homography_session["last_pixel_xy"] = None
+        gui.logger.log(
+            "calibration",
+            "homography_skip",
+            f"点 {_homography_session['point_index']}/9 已跳过",
+        )
+        return {"ok": True, "collected": _homography_session["point_index"], "total": 9}
+
     @router.post("/calibration/homography/finish")
     async def homography_finish():
         if not _homography_session:

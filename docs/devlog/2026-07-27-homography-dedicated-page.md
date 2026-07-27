@@ -55,3 +55,24 @@
 - 前端无自动化测试基础设施，HomographyView 的 Canvas 渲染正确性需手动验证
 - 上机联调：需真实 VM CAPTURE + 机器人 GETPOSE 走完整 9 点流程验证
 - spec 文档见 `docs/spec-homography-dedicated-page.md`
+
+## 修复：采集历史固定 9 行（同日）
+
+### 问题
+原实现每次点「采集」就往 history push 一条记录，反复重拍时行数无限增长。
+采集历史应固定 1~9，中途反复拍照的过程不记入历史。
+
+### 修改
+- 后端 `routes.py`：新增 `POST /calibration/homography/skip` 接口，递增点序号但不加入标定点对
+- 前端 `api.js`：新增 `homographySkip` 方法
+- 前端 `HomographyView.vue`：
+  - `onHomoStart` 初始化 history 为固定 9 行（全部 pending）
+  - `onHomoCollect` 不再 push history，只刷新当前帧图像+检测数据
+  - `onHomoConfirm` 写入 `history[currentPointIndex]` 并推进序号
+  - `onHomoSkip` 改为 async 调用后端 skip 接口，写入 skipped 状态并推进序号
+  - 跳过按钮不再要求先采集（去掉 `!homoPixel` 限制）
+  - 采集/确认/跳过按钮在 9 点满后禁用
+
+### 测试
+- 后端：6 passed
+- 前端构建：成功

@@ -65,9 +65,9 @@
           <span v-if="homoPixel" class="mono">{{ $t('homography.pixel') }}: ({{ homoPixel[0].toFixed(1) }}, {{ homoPixel[1].toFixed(1) }})</span>
         </div>
         <div class="row">
-          <button :disabled="busy" @click="onHomoCollect">{{ $t('homography.collect') }}</button>
-          <button class="primary" :disabled="busy || !homoPixel" @click="onHomoConfirm">{{ $t('homography.confirm') }}</button>
-          <button :disabled="busy || !homoPixel" @click="onHomoSkip">{{ $t('homography.skip') }}</button>
+          <button :disabled="busy || homoCollected >= 9" @click="onHomoCollect">{{ $t('homography.collect') }}</button>
+          <button class="primary" :disabled="busy || !homoPixel || homoCollected >= 9" @click="onHomoConfirm">{{ $t('homography.confirm') }}</button>
+          <button :disabled="busy || homoCollected >= 9" @click="onHomoSkip">{{ $t('homography.skip') }}</button>
           <button :disabled="busy" @click="onHomoFinish">{{ $t('homography.finish') }}</button>
           <button @click="onCancel">{{ $t('homography.cancel') }}</button>
         </div>
@@ -153,6 +153,7 @@ export default {
       homoStatus: null,
       homoActive: false,
       homoCollected: 0,
+      currentPointIndex: 0,
       homoPixel: null,
       homoHint: '',
       // 图像与检测
@@ -277,11 +278,18 @@ export default {
         if (!res.ok) throw new Error(res.detail || '启动失败')
         this.homoActive = true
         this.homoCollected = 0
+        this.currentPointIndex = 0
         this.homoPixel = null
         this.homoHint = this.$t('homography.hintStart')
         this.currentImageFilename = ''
         this.currentDetection = null
-        this.history = []
+        // 固定 9 行，初始全部待采集
+        this.history = Array.from({ length: 9 }, () => ({
+          pixel_xy: null,
+          world_xy: null,
+          detection: null,
+          status: 'pending',
+        }))
         this.finishResult = null
       })
     },
@@ -291,34 +299,33 @@ export default {
         if (!res.ok) throw new Error(res.detail || '采集失败')
         this.homoPixel = res.pixel_xy
         this.homoHint = res.hint || this.$t('homography.hintConfirm')
-        // 更新图像和检测数据
+        // 只刷新当前帧图像和检测数据，不写 history
+        // 反复采集只是重拍，直到用户确认或跳过后才推进点序号
         this.currentImageFilename = res.image_filename || ''
         this.currentDetection = res.detection || null
         this.imageTimestamp = Date.now()
-        // 添加到历史（待确认状态）
-        this.history.push({
-          pixel_xy: res.pixel_xy,
-          world_xy: null,
-          detection: res.detection,
-          status: 'pending',
-        })
       })
     },
     async onHomoConfirm() {
       await this.run(async () => {
         const res = await api.homographyConfirm()
         if (!res.ok) throw new Error(res.detail || '确认失败')
+        // 写入当前点序号，推进到下一个点
+        const slot = this.history[this.currentPointIndex]
+        if (slot) {
+          slot.status = 'confirmed'
+          if (res.world_xy) slot.world_xy = res.world_xy
+          if (this.homoPixel) slot.pixel_xy = [...this.homoPixel]
+          if (this.currentDetection) slot.detection = { ...this.currentDetection }
+        }
+        this.currentPointIndex = res.collected
         this.homoCollected = res.collected
         this.homoPixel = null
+        this.currentImageFilename = ''
+        this.currentDetection = null
         this.homoHint = this.homoCollected >= 9
           ? this.$t('homography.hintDone')
           : this.$t('homography.hintNext')
-        // 更新最后一条历史：标记已确认 + 记录世界坐标
-        if (this.history.length > 0) {
-          const last = this.history[this.history.length - 1]
-          last.status = 'confirmed'
-          if (res.world_xy) last.world_xy = res.world_xy
-        }
       })
     },
     async onHomoFinish() {
@@ -344,14 +351,24 @@ export default {
         await this.loadHomoStatus()
       })
     },
-    onHomoSkip() {
-      this.homoPixel = null
-      this.homoHint = this.$t('homography.hintSkip')
-      // 更新最后一条历史状态为跳过
-      if (this.history.length > 0) {
-        const last = this.history[this.history.length - 1]
-        last.status = 'skipped'
-      }
+    async onHomoSkip() {
+      await this.run(async () => {
+        const res = await api.homographySkip()
+        if (!res.ok) throw new Error(res.detail || '跳过失败')
+        // 写入当前点序号为跳过，推进到下一个点
+        const slot = this.history[this.currentPointIndex]
+        if (slot) {
+          slot.status = 'skipped'
+        }
+        this.currentPointIndex = res.collected
+        this.homoCollected = res.collected
+        this.homoPixel = null
+        this.currentImageFilename = ''
+        this.currentDetection = null
+        this.homoHint = this.homoCollected >= 9
+          ? this.$t('homography.hintDone')
+          : this.$t('homography.hintSkip')
+      })
     },
     onCancel() {
       this.homoActive = false

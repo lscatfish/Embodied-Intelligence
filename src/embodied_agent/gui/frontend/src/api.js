@@ -56,6 +56,7 @@ export const api = {
   homographyStart: (waypoint) => request('POST', '/calibration/homography/start', { waypoint }),
   homographyCollect: (color) => request('POST', '/calibration/homography/collect', { color: color || 'RED' }),
   homographyConfirm: () => request('POST', '/calibration/homography/confirm'),
+  homographySkip: () => request('POST', '/calibration/homography/skip'),
   homographyFinish: () => request('POST', '/calibration/homography/finish'),
   homographyDelete: (waypoint) => request('DELETE', `/calibration/homography/${waypoint}`),
 }
