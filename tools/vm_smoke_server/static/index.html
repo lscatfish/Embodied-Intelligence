@@ -4,14 +4,36 @@
 <meta charset="utf-8">
 <title>VM 冒烟服务 - 场景控制</title>
 <style>
-body { font-family: system-ui; max-width: 600px; margin: 40px auto; padding: 0 16px; }
+body { font-family: system-ui; max-width: 720px; margin: 40px auto; padding: 0 16px; color: #1f2937; }
 h1 { font-size: 20px; }
+h2 { font-size: 16px; margin: 24px 0 8px; }
 .info { color: #666; margin: 8px 0; }
 .scenes { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
 .scenes button { padding: 10px 16px; font-size: 14px; border: 2px solid #d1d5db; border-radius: 6px; cursor: pointer; background: #fff; }
 .scenes button.active { border-color: #2563eb; background: #eff6ff; font-weight: bold; }
-.scenes button:hover { border-color: #93c5fd; }
+.scenes button:disabled { opacity: 0.4; cursor: not-allowed; }
+.scenes button:hover:not(:disabled) { border-color: #93c5fd; }
 .status { padding: 12px; background: #f0fdf4; border-radius: 6px; margin: 12px 0; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+.toolbar button { padding: 8px 14px; font-size: 13px; border: 1px solid #d1d5db; border-radius: 6px; cursor: pointer; background: #fff; }
+.toolbar button:hover:not(:disabled) { background: #f3f4f6; }
+.toolbar button:disabled { opacity: 0.4; cursor: not-allowed; }
+.toolbar .hint { color: #6b7280; font-size: 12px; }
+.uploading { color: #2563eb; font-size: 13px; }
+.cards { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.card { display: flex; align-items: center; gap: 10px; padding: 8px; border: 1px solid #e5e7eb; border-radius: 6px; background: #fff; }
+.card.sent { background: #f3f4f6; border-style: dashed; opacity: 0.7; }
+.card.next { border-color: #2563eb; border-width: 2px; background: #eff6ff; }
+.card.pending { cursor: grab; }
+.card.pending:active { cursor: grabbing; }
+.card.dragover { outline: 2px dashed #93c5fd; outline-offset: 2px; }
+.card .num { width: 28px; text-align: center; font-weight: bold; color: #6b7280; }
+.card.next .num { color: #2563eb; }
+.card img { width: 56px; height: 42px; object-fit: cover; border-radius: 4px; background: #e5e7eb; }
+.card .name { flex: 1; font-size: 13px; word-break: break-all; }
+.card .state { font-size: 11px; color: #6b7280; }
+.card.next .state { color: #2563eb; font-weight: bold; }
+.empty { color: #9ca3af; font-size: 13px; padding: 12px; }
 </style>
 </head>
 <body>
@@ -19,6 +41,17 @@ h1 { font-size: 20px; }
 <div class="info" id="info">加载中...</div>
 <div class="status" id="status">加载中...</div>
 <div class="scenes" id="scenes"></div>
+
+<h2>自定义发送顺序</h2>
+<div class="toolbar">
+  <input type="file" id="folderInput" webkitdirectory directory multiple accept="image/jpeg" style="display:none">
+  <button onclick="document.getElementById('folderInput').click()">打开文件夹</button>
+  <button id="sortAsc" onclick="sortPending('asc')">按名升序</button>
+  <button id="sortDesc" onclick="sortPending('desc')">按名降序</button>
+  <button id="resetBtn" onclick="resetPointer()">重头开始</button>
+  <span class="hint" id="customHint"></span>
+</div>
+<div class="cards" id="cards"></div>
 
 <script>
 const LABELS = {
@@ -29,7 +62,12 @@ const LABELS = {
   full_area: "物块+托盘"
 };
 
-async function load() {
+let poolState = null;
+let localUrls = {};   // name -> objectURL（本地缩略图）
+let pollTimer = null;
+let lastRenderSig = null;   // 上次渲染的状态签名，避免无变化时重建 DOM 触发缩略图重拉
+
+async function loadScene() {
   const res = await fetch("/scene");
   const data = await res.json();
   document.getElementById("status").innerHTML =
@@ -47,14 +85,207 @@ async function load() {
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({scene: key})
       });
-      load();
+      await loadScene();
+      await loadPool();
     };
     el.appendChild(btn);
   });
 }
 
-document.getElementById("info").textContent = "TCP: " + location.hostname + ":8000 | HTTP: " + location.host;
-load();
+async function loadPool() {
+  try {
+    const res = await fetch("/pool");
+    poolState = await res.json();
+  } catch (e) {
+    return;
+  }
+  renderPool();
+}
+
+function renderPool() {
+  const cardsEl = document.getElementById("cards");
+  const hint = document.getElementById("customHint");
+  const isCustom = poolState && poolState.source === "custom";
+
+  // 仅在状态变化时重建 DOM：避免每秒轮询无变化时重拉所有缩略图（socket 耗尽）。
+  const sig = JSON.stringify({
+    s: poolState && poolState.source,
+    t: poolState && poolState.total,
+    sc: poolState && poolState.sent_count,
+    ni: poolState && poolState.next_index,
+    ex: poolState && poolState.exhausted,
+    it: poolState ? poolState.items.map(i => [i.id, i.name, i.state]) : []
+  });
+  if (sig === lastRenderSig) return;
+  lastRenderSig = sig;
+
+  document.getElementById("sortAsc").disabled = !isCustom;
+  document.getElementById("sortDesc").disabled = !isCustom;
+  document.getElementById("resetBtn").disabled = !isCustom;
+
+  // 场景模式下场景按钮全可用；自定义模式下变灰（互斥来源）
+  document.querySelectorAll(".scenes button").forEach(b => b.disabled = isCustom);
+
+  if (!isCustom) {
+    hint.textContent = "场景模式（无限循环）。打开文件夹切换到自定义一次性队列。";
+    cardsEl.innerHTML = '<div class="empty">未配置自定义队列。</div>';
+    return;
+  }
+
+  if (poolState.exhausted) {
+    hint.textContent = "队列已发完。点「重头开始」重新发一轮。";
+  } else if (poolState.total === 0) {
+    hint.textContent = "自定义池为空。";
+  } else {
+    hint.textContent = "已发 " + poolState.sent_count + " / " + poolState.total;
+  }
+
+  cardsEl.innerHTML = "";
+  (poolState.items || []).forEach((item, i) => {
+    const card = document.createElement("div");
+    card.className = "card " + item.state;
+    card.dataset.id = item.id;
+    card.draggable = item.state === "pending";  // 仅待发可拖；已发送与下一张锁定
+
+    const num = document.createElement("div");
+    num.className = "num";
+    num.textContent = String(i + 1);
+    card.appendChild(num);
+
+    const img = document.createElement("img");
+    if (localUrls[item.name]) {
+      img.src = localUrls[item.name];
+    } else {
+      img.src = "/pool/thumb?id=" + item.id;
+    }
+    card.appendChild(img);
+
+    const name = document.createElement("div");
+    name.className = "name";
+    name.textContent = item.name;
+    card.appendChild(name);
+
+    const st = document.createElement("div");
+    st.className = "state";
+    st.textContent = item.state === "sent" ? "已发送" : item.state === "next" ? "下一张" : "待发";
+    card.appendChild(st);
+
+    attachDnD(card);
+    cardsEl.appendChild(card);
+  });
+}
+
+// ---- 拖拽排序（仅未发区：next+pending；sent 锁定不可拖）----
+let dragId = null;
+
+function attachDnD(card) {
+  card.addEventListener("dragstart", (e) => {
+    dragId = card.dataset.id;
+    e.dataTransfer.effectAllowed = "move";
+    try { e.dataTransfer.setData("text/plain", dragId); } catch (_) {}
+  });
+  card.addEventListener("dragend", () => {
+    dragId = null;
+    document.querySelectorAll(".card").forEach(c => c.classList.remove("dragover"));
+  });
+  card.addEventListener("dragover", (e) => {
+    if (!card.classList.contains("pending")) return;  // 仅待发区接收
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    card.classList.add("dragover");
+  });
+  card.addEventListener("dragleave", () => card.classList.remove("dragover"));
+  card.addEventListener("drop", (e) => {
+    e.preventDefault();
+    card.classList.remove("dragover");
+    if (dragId === null || dragId === card.dataset.id) return;
+    reorderFromDom();
+  });
+}
+
+async function reorderFromDom() {
+  // 取当前 DOM 中待发区卡片的 id 顺序（已发与下一张不可重排）
+  const order = [...document.querySelectorAll(".card.pending")]
+    .map(c => parseInt(c.dataset.id, 10));
+  await fetch("/pool/reorder", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({order: order})
+  });
+  await loadPool();
+}
+
+async function sortPending(dir) {
+  await fetch("/pool/sort", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({dir: dir})
+  });
+  await loadPool();
+}
+
+async function resetPointer() {
+  await fetch("/pool/reset", {method: "POST"});
+  await loadPool();
+}
+
+// ---- 打开文件夹：顶层 .jpg/.jpeg，逐文件上传 + commit ----
+document.getElementById("folderInput").addEventListener("change", async (e) => {
+  const files = [...e.target.files];
+  e.target.value = "";  // 允许重复选同一文件夹
+
+  const picks = files.filter(f => {
+    const rel = f.webkitRelativePath || f.name;
+    // webkitdirectory 的 webkitRelativePath 必带顶层文件夹名前缀（"文件夹/文件.jpg"），
+    // 恰好一段斜杠=顶层；两段及以上=子目录，丢弃。
+    if (rel.split("/").length !== 2) return false;
+    return /\.(jpe?g)$/i.test(f.name);
+  });
+
+  if (picks.length === 0) {
+    alert("所选文件夹顶层没有 JPEG 图片（.jpg/.jpeg）。");
+    return;
+  }
+
+  if (poolState && poolState.source === "custom" && !confirm("将清空当前自定义队列与已发进度，确认？")) {
+    return;
+  }
+
+  const hint = document.getElementById("customHint");
+  hint.innerHTML = '<span class="uploading">上传中... 0/' + picks.length + "</span>";
+
+  // 释放旧 objectURL
+  Object.values(localUrls).forEach(u => URL.revokeObjectURL(u));
+  localUrls = {};
+  lastRenderSig = null;   // 强制重渲染以挂载新缩略图
+  picks.forEach(f => { localUrls[f.name] = URL.createObjectURL(f); });
+
+  let done = 0;
+  for (const f of picks) {
+    const buf = await f.arrayBuffer();
+    await fetch("/pool/image?name=" + encodeURIComponent(f.name), {
+      method: "POST",
+      headers: {"Content-Type": "image/jpeg"},
+      body: buf
+    });
+    done++;
+    hint.innerHTML = '<span class="uploading">上传中... ' + done + "/" + picks.length + "</span>";
+  }
+
+  await fetch("/pool/commit", {method: "POST"});
+  hint.textContent = "已提交 " + picks.length + " 张。";
+  await loadPool();
+});
+
+async function init() {
+  document.getElementById("info").textContent =
+    "TCP: " + location.hostname + ":8000 | HTTP: " + location.host;
+  await loadScene();
+  await loadPool();
+  pollTimer = setInterval(loadPool, 1000);
+}
+
+init();
 </script>
 </body>
 </html>
