@@ -1,4 +1,14 @@
-"""HomographyModel：一个观察位 × 一个高度 = 一个实例。像素 → 世界坐标映射。"""
+"""HomographyModel：一个观察位 × 一个标定层 = 一个实例。像素 → 世界坐标映射。
+
+标定层（layer）：同一观察位可按高度存多份标定（高层粗定位、低层精校准），
+层 = 层名 + 高度 Z（米，与 config.work_z 同单位）。运行时识别按（观察位, 层）取模型，
+缺省用该观察位的默认层（{waypoint}/_meta.json 记录）。
+
+存储（目录制）：
+    data/calibration/homography/{waypoint}/{layer}.json   每层的矩阵与元数据
+    data/calibration/homography/{waypoint}/_meta.json     {"default_layer": "..."}
+旧格式 {waypoint}.json 加载时自动迁移为 default 层（migrate_legacy）。
+"""
 
 from __future__ import annotations
 
@@ -13,17 +23,20 @@ try:
 except ImportError:
     cv2 = None  # type: ignore[assignment]
 
-_CALIB_DIR = Path("data/calibration/homography")
-_REPROJ_GOOD_PX = 2.0
-_REPROJ_MAX_PX = 3.0
+CALIB_DIR = Path("data/calibration/homography")
+# 重投影误差警示阈值（px）：超过仅 UI 标红提示，不影响可用性（比赛现场能用先顶着）
+REPROJ_WARN_PX = 3.0
+DEFAULT_LAYER = "default"
+_META_FILE = "_meta.json"
 
 
 class HomographyModel:
     """单应性矩阵模型。标定时从点对计算，运行时做像素→世界坐标映射。"""
 
-    def __init__(self, waypoint: str, height: float = 0.0):
+    def __init__(self, waypoint: str, layer: str = DEFAULT_LAYER, height: float = 0.0):
         self.waypoint = waypoint
-        self.height = height
+        self.layer = layer
+        self.height = height  # 标定平面 Z（米）
         self._matrix: np.ndarray | None = None
         self._reproj_error: float = 0.0
         self._point_count: int = 0
@@ -32,12 +45,33 @@ class HomographyModel:
 
     @property
     def is_calibrated(self) -> bool:
-        return self._matrix is not None and self._reproj_error < _REPROJ_MAX_PX
+        """有矩阵即已标定。误差大小是质量提示（见 reprojection_error），不做可用性门槛。"""
+        return self._matrix is not None
+
+    @property
+    def reprojection_error(self) -> float:
+        """平均重投影误差（px）。>REPROJ_WARN_PX 时 UI 应标红警示。"""
+        return self._reproj_error
+
+    @property
+    def error_excessive(self) -> bool:
+        """误差是否超过警示阈值。"""
+        return self._reproj_error > REPROJ_WARN_PX
+
+    @property
+    def point_count(self) -> int:
+        """标定使用的点对数。"""
+        return self._point_count
+
+    @property
+    def calibrated_at(self) -> str:
+        """标定完成时间（ISO 字符串；未知为空串）。"""
+        return self._calibrated_at
 
     def transform(self, u: float, v: float) -> tuple[float, float]:
         """像素 → 世界坐标 (mm)。未标定时抛 RuntimeError。"""
         if self._matrix is None:
-            raise RuntimeError(f"HomographyModel({self.waypoint}) 未标定，无法执行坐标变换")
+            raise RuntimeError(f"HomographyModel({self.waypoint}@{self.layer}) 未标定，无法执行坐标变换")
         pt = np.array([[[u, v]]], dtype=np.float64)
         result = cv2.perspectiveTransform(pt, self._matrix)
         return (float(result[0, 0, 0]), float(result[0, 0, 1]))
@@ -71,11 +105,17 @@ class HomographyModel:
         self._reproj_error = float(np.mean(errors))
         return self._reproj_error
 
-    def save(self, base_dir: Path | str = _CALIB_DIR) -> None:
-        base = Path(base_dir)
-        base.mkdir(parents=True, exist_ok=True)
+    # ─── 单层存取 ───
+
+    def _path(self, base_dir: Path | str) -> Path:
+        return Path(base_dir) / self.waypoint / f"{self.layer}.json"
+
+    def save(self, base_dir: Path | str = CALIB_DIR) -> None:
+        path = self._path(base_dir)
+        path.parent.mkdir(parents=True, exist_ok=True)
         data = {
             "waypoint": self.waypoint,
+            "layer": self.layer,
             "height": self.height,
             "matrix": self._matrix.tolist() if self._matrix is not None else None,
             "calibrated_at": self._calibrated_at,
@@ -83,10 +123,11 @@ class HomographyModel:
             "reprojection_error_px": round(self._reproj_error, 3),
             "calibration_pose": list(self.calibration_pose) if self.calibration_pose else None,
         }
-        (base / f"{self.waypoint}.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    def load(self, base_dir: Path | str = _CALIB_DIR) -> bool:
-        path = Path(base_dir) / f"{self.waypoint}.json"
+    def load(self, base_dir: Path | str = CALIB_DIR) -> bool:
+        self.migrate_legacy(base_dir)
+        path = self._path(base_dir)
         if not path.exists():
             return False
         try:
@@ -97,8 +138,86 @@ class HomographyModel:
             self._reproj_error = data.get("reprojection_error_px", 99.0)
             self._point_count = data.get("point_count", 0)
             self._calibrated_at = data.get("calibrated_at", "")
+            self.height = data.get("height", self.height)
             pose = data.get("calibration_pose")
             self.calibration_pose = tuple(pose) if pose else None
             return True
         except (json.JSONDecodeError, KeyError, ValueError):
             return False
+
+    # ─── 层管理（类方法，路由与后端热更新共用） ───
+
+    @classmethod
+    def migrate_legacy(cls, base_dir: Path | str = CALIB_DIR) -> list[str]:
+        """旧格式 {waypoint}.json → {waypoint}/default.json。返回迁移的 waypoint 列表（幂等）。"""
+        base = Path(base_dir)
+        migrated: list[str] = []
+        if not base.exists():
+            return migrated
+        for path in base.glob("*.json"):
+            waypoint = path.stem
+            target_dir = base / waypoint
+            target_dir.mkdir(parents=True, exist_ok=True)
+            path.replace(target_dir / f"{DEFAULT_LAYER}.json")
+            migrated.append(waypoint)
+        return migrated
+
+    @classmethod
+    def list_layers(cls, waypoint: str, base_dir: Path | str = CALIB_DIR) -> list[HomographyModel]:
+        """加载某观察位的全部层（按层名排序）。无层返回空列表。"""
+        cls.migrate_legacy(base_dir)
+        layer_dir = Path(base_dir) / waypoint
+        if not layer_dir.is_dir():
+            return []
+        models = []
+        for path in sorted(layer_dir.glob("*.json")):
+            if path.name == _META_FILE:
+                continue
+            model = cls(waypoint=waypoint, layer=path.stem)
+            if model.load(base_dir):
+                models.append(model)
+        return models
+
+    @classmethod
+    def default_layer_name(cls, waypoint: str, base_dir: Path | str = CALIB_DIR) -> str | None:
+        """该观察位的默认层名。无 _meta.json 时取层名排序的第一个（稳定缺省）。无层返回 None。"""
+        cls.migrate_legacy(base_dir)
+        meta_path = Path(base_dir) / waypoint / _META_FILE
+        if meta_path.exists():
+            try:
+                name = json.loads(meta_path.read_text(encoding="utf-8")).get("default_layer")
+                if name and (Path(base_dir) / waypoint / f"{name}.json").exists():
+                    return name
+            except (json.JSONDecodeError, ValueError):
+                pass
+        models = cls.list_layers(waypoint, base_dir)
+        return models[0].layer if models else None
+
+    @classmethod
+    def set_default_layer(cls, waypoint: str, layer: str, base_dir: Path | str = CALIB_DIR) -> None:
+        """写默认层标记。层不存在时抛 LookupError。"""
+        if not (Path(base_dir) / waypoint / f"{layer}.json").exists():
+            raise LookupError(f"标定层不存在: {waypoint}/{layer}")
+        meta_path = Path(base_dir) / waypoint / _META_FILE
+        meta_path.write_text(json.dumps({"default_layer": layer}, ensure_ascii=False), encoding="utf-8")
+
+    @classmethod
+    def delete_layer(cls, waypoint: str, layer: str, base_dir: Path | str = CALIB_DIR) -> bool:
+        """删除指定层。删除的是默认层时，默认标记重指到剩余的第一层。返回是否删到文件。"""
+        path = Path(base_dir) / waypoint / f"{layer}.json"
+        if not path.exists():
+            return False
+        path.unlink()
+        meta_path = Path(base_dir) / waypoint / _META_FILE
+        if meta_path.exists():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, ValueError):
+                meta = {}
+            if meta.get("default_layer") == layer:
+                remaining = cls.list_layers(waypoint, base_dir)
+                if remaining:
+                    cls.set_default_layer(waypoint, remaining[0].layer, base_dir)
+                else:
+                    meta_path.unlink()
+        return True

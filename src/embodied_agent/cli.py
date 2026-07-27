@@ -263,14 +263,13 @@ def serve() -> None:
     opencv_backend = None
     if config.vision_backend == "opencv":
         from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
-        from embodied_agent.vision.opencv.homography import HomographyModel
 
-        models = {}
-        for wp_name in ("source_area_obs", "target_area_obs"):
-            m = HomographyModel(waypoint=wp_name)
-            if m.load():
-                models[wp_name] = m
-        opencv_backend = OpenCVDetectBackend(models=models, image_dir=config.image_dir, vm_client=vm_client)
+        # 扫描标定目录加载全部观察位的全部标定层（旧格式自动迁移）；
+        # 标定完成后的热更新走 VisionService.reload_calibration，免重启
+        opencv_backend = OpenCVDetectBackend.load_all(image_dir=config.image_dir, vm_client=vm_client)
+        loaded = opencv_backend.loaded_layer_count
+        if loaded:
+            gui.logger.log("vision", "opencv_init", f"OpenCV 后端已加载 {loaded} 个标定层")
 
     vision_service = VisionService(vm_client, transform, world, logger=gui.logger, backend=opencv_backend)
     robot_service = RobotService(robot_client, gui.waypoints, config, logger=gui.logger)
