@@ -24,10 +24,10 @@ def _wp(
 
 DEFAULT_WAYPOINTS: dict[str, dict] = {
     "home": _wp(y=-0.2, z=0.15, qw=1.0, note="原点"),
-    "scene_obs": _wp(note="任务一场景拍照位（待示教）"),
-    "task_card_obs": _wp(note="任务二任务卡拍照位（待示教）"),
-    "source_area_obs": _wp(note="源区观察位（待示教）"),
-    "target_area_obs": _wp(note="目标区观察位（待示教）"),
+    "scene_obs": _wp(note="任务一拍照区"),
+    "task_card_obs": _wp(note="任务二卡拍照区"),
+    "source_area_obs": _wp(note="物块源拍照区"),
+    "target_area_obs": _wp(note="托盘拍照区"),
     "source_area_left": _wp(note="源区左斜采样位（待示教）"),
     "source_area_right": _wp(note="源区右斜采样位（待示教）"),
     "target_area_left": _wp(note="目标区左斜采样位（待示教）"),
@@ -54,7 +54,9 @@ class WaypointManager:
             return json.loads(self._path.read_text(encoding="utf-8"))
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._path.write_text(json.dumps(DEFAULT_WAYPOINTS, ensure_ascii=False, indent=2), encoding="utf-8")
-        return dict(DEFAULT_WAYPOINTS)
+        # 深拷贝：dict() 浅拷贝会让内层点位 dict 与 DEFAULT_WAYPOINTS 共享引用，
+        # update_note/set 直接改内层会污染模块级模板（测试间/多实例串数据）
+        return {k: dict(v) for k, v in DEFAULT_WAYPOINTS.items()}
 
     def save(self) -> None:
         self._path.write_text(json.dumps(self._waypoints, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -85,6 +87,13 @@ class WaypointManager:
 
     def delete(self, name: str) -> None:
         self._waypoints.pop(name, None)
+        self.save()
+
+    def update_note(self, name: str, note: str) -> None:
+        """更新点位中文名（note），不动坐标。点位不存在时抛 KeyError。"""
+        if name not in self._waypoints:
+            raise KeyError(name)
+        self._waypoints[name]["note"] = note
         self.save()
 
     def list_all(self) -> dict:
