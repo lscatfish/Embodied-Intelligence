@@ -145,7 +145,7 @@ function renderPool() {
     const card = document.createElement("div");
     card.className = "card " + item.state;
     card.dataset.id = item.id;
-    card.draggable = item.state === "pending";  // 仅待发可拖；已发送与下一张锁定
+    card.draggable = item.state !== "sent";  // 未发区(含下一张)可拖；已发送锁定
 
     const num = document.createElement("div");
     num.className = "num";
@@ -175,7 +175,7 @@ function renderPool() {
   });
 }
 
-// ---- 拖拽排序（仅未发区：next+pending；sent 锁定不可拖）----
+// ---- 拖拽排序（未发区含下一张：可拖；已发送锁定不可拖）----
 let dragId = null;
 
 function attachDnD(card) {
@@ -189,7 +189,7 @@ function attachDnD(card) {
     document.querySelectorAll(".card").forEach(c => c.classList.remove("dragover"));
   });
   card.addEventListener("dragover", (e) => {
-    if (!card.classList.contains("pending")) return;  // 仅待发区接收
+    if (card.classList.contains("sent")) return;  // 已发区不接收
     e.preventDefault();
     e.dataTransfer.dropEffect = "move";
     card.classList.add("dragover");
@@ -199,14 +199,20 @@ function attachDnD(card) {
     e.preventDefault();
     card.classList.remove("dragover");
     if (dragId === null || dragId === card.dataset.id) return;
-    reorderFromDom();
+    if (card.classList.contains("sent")) return;  // 不允许拖进已发区
+    // 按拖拽起点与落点的下标算出新的未发区顺序
+    const unsent = [...document.querySelectorAll(".card:not(.sent)")];
+    const fromIdx = unsent.findIndex(c => c.dataset.id === dragId);
+    const toIdx = unsent.indexOf(card);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+    const [moved] = unsent.splice(fromIdx, 1);
+    unsent.splice(toIdx, 0, moved);
+    const order = unsent.map(c => parseInt(c.dataset.id, 10));
+    submitReorder(order);
   });
 }
 
-async function reorderFromDom() {
-  // 取当前 DOM 中待发区卡片的 id 顺序（已发与下一张不可重排）
-  const order = [...document.querySelectorAll(".card.pending")]
-    .map(c => parseInt(c.dataset.id, 10));
+async function submitReorder(order) {
   await fetch("/pool/reorder", {
     method: "POST",
     headers: {"Content-Type": "application/json"},

@@ -224,30 +224,30 @@ class VmSmokeServer(socketserver.ThreadingTCPServer):
             return {"total": len(self.custom_pool), "sent_count": 0, "next_index": 0}
 
     def reorder_pending(self, order: list[int]) -> None:
-        """order 必须是当前待发区(custom_pool[pool_index+1:]) id 的精确置换，否则抛错。
+        """order 必须是当前未发区(custom_pool[pool_index:]) id 的精确置换，否则抛错。
 
-        三段模型：已发送(锁定) / 下一张(高亮，不可重排) / 待发(可拖)。仅待发区可重排。
+        已发送(锁定) / 未发(含下一张，可拖)。下一张尚未发送，属未发区，可重排。
         """
         with self._pool_lock:
             if self.pool_source != "custom":
                 raise ValueError("not custom")
-            pending = self.custom_pool[self.pool_index + 1:]
-            pending_ids = [it.id for it in pending]
-            if sorted(order) != sorted(pending_ids):
-                raise ValueError("not a permutation of pending ids")
-            by_id = {it.id: it for it in pending}
-            self.custom_pool[self.pool_index + 1:] = [by_id[i] for i in order]
+            unsent = self.custom_pool[self.pool_index:]
+            unsent_ids = [it.id for it in unsent]
+            if sorted(order) != sorted(unsent_ids):
+                raise ValueError("not a permutation of unsent ids")
+            by_id = {it.id: it for it in unsent}
+            self.custom_pool[self.pool_index:] = [by_id[i] for i in order]
 
     def sort_pending(self, direction: str) -> None:
-        """direction ∈ {asc,desc}：按名排待发区(custom_pool[pool_index+1:])，next 与 sent 不动。"""
+        """direction ∈ {asc,desc}：按名排未发区(custom_pool[pool_index:])，已发送不动。"""
         with self._pool_lock:
             if direction not in ("asc", "desc"):
                 raise ValueError("bad direction")
             if self.pool_source != "custom":
                 raise ValueError("not custom")
             reverse = direction == "desc"
-            self.custom_pool[self.pool_index + 1:] = sorted(
-                self.custom_pool[self.pool_index + 1:], key=lambda it: it.name, reverse=reverse
+            self.custom_pool[self.pool_index:] = sorted(
+                self.custom_pool[self.pool_index:], key=lambda it: it.name, reverse=reverse
             )
 
     def reset_pointer(self) -> None:

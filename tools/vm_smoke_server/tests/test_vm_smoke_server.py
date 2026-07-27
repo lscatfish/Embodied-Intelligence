@@ -460,16 +460,16 @@ class ControlHttpTests(unittest.TestCase):
             http_request(http_addr, "POST", "/pool/commit")
             _, body = http_request(http_addr, "GET", "/pool")
             items = json.loads(body)["items"]
-            # 仅待发区可重排；下一张(a)锁定不动
-            pending = [it for it in items if it["state"] == "pending"]
-            order = [it["id"] for it in reversed(pending)]
+            # 未发区（含下一张 a）整体可重排，反向
+            unsent = [it for it in items if it["state"] != "sent"]
+            order = [it["id"] for it in reversed(unsent)]
             http_request(
                 http_addr, "POST", "/pool/reorder", body=json.dumps({"order": order}).encode(),
                 headers={"Content-Type": "application/json"},
             )
             _, body = http_request(http_addr, "GET", "/pool")
         items = json.loads(body)["items"]
-        self.assertEqual([it["name"] for it in items], ["a.jpg", "c.jpg", "b.jpg"])
+        self.assertEqual([it["name"] for it in items], ["c.jpg", "b.jpg", "a.jpg"])
 
     def test_reorder_rejects_non_permutation(self):
         with running_control_server(Scene({}), "block") as (_t, http_addr, _s):
@@ -478,23 +478,6 @@ class ControlHttpTests(unittest.TestCase):
             http_request(http_addr, "POST", "/pool/commit")
             status, _ = http_request(
                 http_addr, "POST", "/pool/reorder", body=json.dumps({"order": [999]}).encode(),
-                headers={"Content-Type": "application/json"},
-            )
-        self.assertEqual(status, 400)
-
-    def test_reorder_rejects_next_id(self):
-        """下一张锁定不可重排：order 含 next 的 id → 400。"""
-        with running_control_server(Scene({}), "block") as (_t, http_addr, _s):
-            for name in ("a.jpg", "b.jpg", "c.jpg"):
-                http_request(http_addr, "POST", f"/pool/image?name={quote(name)}", body=JPEG)
-            http_request(http_addr, "POST", "/pool/commit")
-            _, body = http_request(http_addr, "GET", "/pool")
-            items = json.loads(body)["items"]
-            next_id = next(it["id"] for it in items if it["state"] == "next")
-            pending_ids = [it["id"] for it in items if it["state"] == "pending"]
-            status, _ = http_request(
-                http_addr, "POST", "/pool/reorder",
-                body=json.dumps({"order": [next_id] + pending_ids}).encode(),
                 headers={"Content-Type": "application/json"},
             )
         self.assertEqual(status, 400)
@@ -509,8 +492,8 @@ class ControlHttpTests(unittest.TestCase):
             )
             _, body = http_request(http_addr, "GET", "/pool")
         items = json.loads(body)["items"]
-        # next(a)不动，仅待发区(b,c)降序 → c,b
-        self.assertEqual([it["name"] for it in items], ["a.jpg", "c.jpg", "b.jpg"])
+        # 未发区(含 next)整体降序 → c,b,a
+        self.assertEqual([it["name"] for it in items], ["c.jpg", "b.jpg", "a.jpg"])
 
     def test_thumb_returns_bytes_and_404(self):
         with running_control_server(Scene({}), "block") as (_t, http_addr, _s):
