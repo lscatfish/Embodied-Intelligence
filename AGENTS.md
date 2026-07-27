@@ -4,7 +4,7 @@ This file provides guidance to the AI agent when working with code in this repos
 
 ## 语言与风格
 
-- 所有输出、代码注释、commit message 使用中文。
+- 所有输出、代码注释、commit message 使用简体中文。
 - Ruff 配置：line-length=120，target py310，lint select E/F/I/N/W。
 
 ## 开发命令
@@ -48,7 +48,7 @@ uv run embodied-agent --help
 PC 主控通过 TCP/WebSocket 连接所有外设模块：
 
 | 链路 | 端口 | 协议 | 角色 |
-|------|------|------|------|
+| ------ | ------ | ------ | ------ |
 | AUBO 机械臂 ↔ PC | 8888 | LF 分隔 ASCII | 臂=服务端, PC=客户端 |
 | PC ↔ VisionMaster | 8000 | CRLF 分隔 ASCII | PC=客户端, VM=服务端 |
 | EAI_BOX ↔ PC | 8765 | WebSocket (JSON+PCM) | 盒子=客户端, PC=FastAPI 服务端 |
@@ -114,6 +114,7 @@ logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/�
 每次开发会话必须在 `docs/devlog/` 下创建或追加日志文件，命名格式：`YYYY-MM-DD-<主题>.md`。
 
 日志内容至少包含：
+
 - 本次修改了哪些文件
 - 新增/变更的功能点
 - 测试结果（通过/失败/跳过）
@@ -168,6 +169,7 @@ tests/
 | `aubo_smoke_server/` | `debug robot` | TCP :8888 + HTTP :9091 | asyncio + aiohttp |
 
 `aubo_smoke_server` 内部结构：
+
 - `state.py`：ArmState（位姿 + IO + 四元数运算 + IK 越界检查）
 - `server.py`：asyncio TCP 服务端，完整实现 `robot_tcp_server.aubo` 的 14 条命令
 - `web.py`：aiohttp REST API（位姿/IO/预设/错误注入/延迟/命令终端/连接数）
@@ -181,6 +183,8 @@ tests/
 
 - 可在子目录放置 `AGENTS.md` 提供模块级指导（自动加载）。
 - 可创建 `AGENTS.local.md` 存放个人本地配置（不提交版本控制）。
+- 在 `./赛事文件` 你可以看到比赛相关的要求，以及aubo机器人相关的接口内容以及视觉嗯VisionMaster相关的内容，但是我们现在主攻的是OpenCV
+- `./hardware_refs` 是无关紧要的东西
 
 ## Agent skills
 
