@@ -64,6 +64,18 @@ class EaiBoxEnvUpdateRequest(BaseModel):
 
 class HomographyStartRequest(BaseModel):
     waypoint: str
+    layer_name: str = "default"
+    height: float  # 标定平面 Z（米），必填——逼着现场落实"标定平面=物块顶面高度"
+    force: bool = False  # 放弃进行中的会话强制重开
+
+
+class HomographyDefaultLayerRequest(BaseModel):
+    waypoint: str
+    layer: str
+
+
+class HomographyNudgeRequest(BaseModel):
+    dz: float  # Z 微调量（米），如 ±0.001 / ±0.005
 
 
 class HomographyCollectRequest(BaseModel):
@@ -293,14 +305,23 @@ def create_router(
     async def calib_detect(req: CalibDetectRequest):
         """在当前拍照位识别指定颜色（不移动机器人），返回相机坐标 + 基坐标。"""
         _require_calibration()
+        from embodied_agent.vision.opencv.backend import CalibrationNotReadyError
+
         ctx = gui.get_context()
         pose = await ctx.robot.get_pose()
-        if req.zone == "source":
-            objs = await ctx.vision.detect_blocks(req.color, pose, waypoint="source_area_obs")
-        elif req.zone == "target":
-            objs = await ctx.vision.detect_trays(req.color, pose, waypoint="target_area_obs")
-        else:
-            raise HTTPException(status_code=400, detail="zone 必须是 source 或 target")
+        try:
+            if req.zone == "source":
+                objs = await ctx.vision.detect_blocks(req.color, pose, waypoint="source_area_obs")
+            elif req.zone == "target":
+                objs = await ctx.vision.detect_trays(req.color, pose, waypoint="target_area_obs")
+            else:
+                raise HTTPException(status_code=400, detail="zone 必须是 source 或 target")
+        except CalibrationNotReadyError as exc:
+            # 错误三分（无标定/层不存在），前端据此渲染跳九点标定页的引导
+            raise HTTPException(
+                status_code=400,
+                detail={"reason": exc.reason, "waypoint": exc.waypoint, "layer": exc.layer, "message": str(exc)},
+            ) from exc
         return {"objects": [{"x": o.x, "y": o.y, "angle": o.angle, "base": ctx.vision.base_position(o)} for o in objs]}
 
     @router.post("/calibration/check/start")
@@ -436,36 +457,147 @@ def create_router(
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "msg": f"检查失败: {exc}"}
 
-    # ─── 九点标定（Homography） ───
+    # ─── 九点标定（Homography，多层标定层） ───
+
+    from dataclasses import replace as _dc_replace
+
+    from embodied_agent.vision.opencv.homography import CALIB_DIR, HomographyModel
+
+    # Z 微调安全限幅（米）：相对会话开始时法兰 Z，超出拒绝
+    _nudge_limit_m = 0.05
+    _total_points = 9
 
     _homography_session: dict = {}
 
+    def _homo_base() -> str:
+        return homography_dir or str(CALIB_DIR)
+
+    def _fresh_records() -> list[dict]:
+        return [{"status": "pending", "pixel_xy": None, "world_xy": None} for _ in range(_total_points)]
+
+    def _session_view() -> dict:
+        """会话全量状态（前端切页恢复用；无会话时 active=False）。"""
+        if not _homography_session:
+            return {"active": False}
+        return {
+            "active": True,
+            "waypoint": _homography_session["waypoint"],
+            "layer_name": _homography_session["layer_name"],
+            "height": _homography_session["height"],
+            "point_index": _homography_session["point_index"],
+            "total_points": _total_points,
+            "records": _homography_session["records"],
+            "last_pixel_xy": _homography_session.get("last_pixel_xy"),
+        }
+
+    def _reload_backend(waypoint: str) -> None:
+        """标定写盘后热更新识别后端（免重启）。VM 模式下 VisionService 静默跳过。"""
+        ctx = gui.get_context()
+        if ctx is not None:
+            ctx.vision.reload_calibration(waypoint)
+
     @router.get("/calibration/homography/status")
     async def homography_status():
-        from embodied_agent.vision.opencv.homography import HomographyModel
-
-        base = homography_dir or "data/calibration/homography"
+        """四个拍照区的标定概况（默认层 + 层数 + 误差警示）。"""
+        base = _homo_base()
         status = {}
         for zone in ZONES:
             key = zone["key"]
-            model = HomographyModel(waypoint=key)
-            if model.load(base_dir=base):
-                status[key] = {"calibrated": model.is_calibrated, "reprojection_error_px": model._reproj_error}
-            else:
-                status[key] = {"calibrated": False}
+            models = HomographyModel.list_layers(key, base)
+            default = HomographyModel.default_layer_name(key, base)
+            default_model = next((m for m in models if m.layer == default), None)
+            status[key] = {
+                "calibrated": default_model is not None,
+                "default_layer": default,
+                "layer_count": len(models),
+                "reprojection_error_px": default_model.reprojection_error if default_model else None,
+                "error_excessive": default_model.error_excessive if default_model else False,
+            }
         return status
+
+    # ─── 层管理 ───
+
+    @router.get("/calibration/homography/layers")
+    async def homography_layers(waypoint: str):
+        """某观察位的全部标定层（层名/高度/误差/时间/是否默认）。"""
+        base = _homo_base()
+        models = HomographyModel.list_layers(waypoint, base)
+        default = HomographyModel.default_layer_name(waypoint, base)
+        return {
+            "waypoint": waypoint,
+            "default_layer": default,
+            "layers": [
+                {
+                    "layer": m.layer,
+                    "height": m.height,
+                    "reprojection_error_px": m.reprojection_error,
+                    "error_excessive": m.error_excessive,
+                    "point_count": m.point_count,
+                    "calibrated_at": m.calibrated_at,
+                    "is_default": m.layer == default,
+                }
+                for m in models
+            ],
+        }
+
+    @router.post("/calibration/homography/layers/default")
+    async def homography_set_default(req: HomographyDefaultLayerRequest):
+        """切换默认层（识别缺省用默认层），并热更新识别后端。"""
+        try:
+            HomographyModel.set_default_layer(req.waypoint, req.layer, _homo_base())
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        _reload_backend(req.waypoint)
+        gui.logger.log("calibration", "homography_default", f"默认层切换: {req.waypoint} → {req.layer}")
+        return {"ok": True}
+
+    @router.delete("/calibration/homography/layers/{waypoint}/{layer}")
+    async def homography_delete_layer(waypoint: str, layer: str):
+        """删除指定标定层（默认层被删时默认标记自动重指），并热更新识别后端。"""
+        if not HomographyModel.delete_layer(waypoint, layer, _homo_base()):
+            raise HTTPException(status_code=404, detail=f"标定层不存在: {waypoint}/{layer}")
+        _reload_backend(waypoint)
+        gui.logger.log("calibration", "homography_delete", f"已删除标定层: {waypoint}/{layer}")
+        return {"ok": True}
+
+    # ─── 标定会话 ───
+
+    @router.get("/calibration/homography/session")
+    async def homography_session_view():
+        """当前标定会话全量状态（前端进入标定页时拉取恢复）。"""
+        return _session_view()
 
     @router.post("/calibration/homography/start")
     async def homography_start(req: HomographyStartRequest):
+        """开始标定新层。已有进行中会话时返回 409（前端弹确认后以 force=true 重试）。"""
+        if _homography_session and not req.force:
+            raise HTTPException(status_code=409, detail={"message": "已有进行中的标定会话", "session": _session_view()})
         wp = gui.waypoints.get(req.waypoint)
         if wp is None:
-            raise HTTPException(status_code=400, detail=f"点位 {req.waypoint} 未示教，请先在拍照区页面示教")
-        _homography_session.clear()
-        _homography_session.update({"waypoint": req.waypoint, "pairs": [], "point_index": 0})
+            raise HTTPException(status_code=400, detail=f"点位 {req.waypoint} 未示教，请先在点位与校核页示教")
+        base_flange_z = None
         if robot:
             await robot.goto_waypoint(req.waypoint)
-        gui.logger.log("calibration", "homography_start", f"九点标定开始: {req.waypoint}（共 9 点）")
-        return {"ok": True, "waypoint": req.waypoint, "total_points": 9}
+            pose = await robot.get_pose()
+            base_flange_z = pose.z  # Z 微调限幅基准
+        _homography_session.clear()
+        _homography_session.update(
+            {
+                "waypoint": req.waypoint,
+                "layer_name": req.layer_name,
+                "height": req.height,
+                "records": _fresh_records(),
+                "point_index": 0,
+                "last_pixel_xy": None,
+                "base_flange_z": base_flange_z,
+            }
+        )
+        gui.logger.log(
+            "calibration",
+            "homography_start",
+            f"九点标定开始: {req.waypoint}/{req.layer_name}（高度 {req.height}m，共 {_total_points} 点）",
+        )
+        return {"ok": True, "waypoint": req.waypoint, "layer_name": req.layer_name, "total_points": _total_points}
 
     @router.post("/calibration/homography/collect")
     async def homography_collect(req: HomographyCollectRequest = HomographyCollectRequest()):
@@ -502,13 +634,13 @@ def create_router(
         gui.logger.log(
             "calibration",
             "homography_collect",
-            f"点 {idx + 1}/9: 检测到{req.color} 像素=({pixel_xy[0]:.0f},{pixel_xy[1]:.0f})",
+            f"点 {idx + 1}/{_total_points}: 检测到{req.color} 像素=({pixel_xy[0]:.0f},{pixel_xy[1]:.0f})",
         )
         return {
             "ok": True,
             "point_index": idx,
             "pixel_xy": list(pixel_xy),
-            "hint": "请用示教器将吸盘对准色块中心，然后点击确认",
+            "hint": "请用示教器将吸盘对准色块中心（可微调 Z），然后点击确认",
             "image_filename": Path(image_path).name,
             "detection": {
                 "center_u": det["center_u"],
@@ -519,6 +651,25 @@ def create_router(
                 "color": req.color,
             },
         }
+
+    @router.post("/calibration/homography/nudge")
+    async def homography_nudge(req: HomographyNudgeRequest):
+        """Z 微调（对齐环节专用）：相对会话开始时的法兰 Z 限幅 ±50mm，超程拒绝。"""
+        if not _homography_session:
+            raise HTTPException(status_code=400, detail="未开始标定会话")
+        if robot is None:
+            raise HTTPException(status_code=503, detail="机器人服务未注入")
+        pose = await robot.get_pose()
+        base_z = _homography_session.get("base_flange_z")
+        new_z = pose.z + req.dz
+        if base_z is not None and abs(new_z - base_z) > _nudge_limit_m:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Z 微调超程：新 Z={new_z:.4f}m 超出基准 {base_z:.4f}m ±{_nudge_limit_m * 1000:.0f}mm",
+            )
+        await robot.move_to(_dc_replace(pose, z=new_z))
+        gui.logger.log("calibration", "homography_nudge", f"Z 微调 {req.dz * 1000:+.0f}mm → Z={new_z:.4f}m")
+        return {"ok": True, "z": new_z}
 
     @router.post("/calibration/homography/confirm")
     async def homography_confirm():
@@ -533,18 +684,25 @@ def create_router(
             world_xy = (pose.x * 1000.0, pose.y * 1000.0)
         else:
             world_xy = (0.0, 0.0)
-        _homography_session["pairs"].append((pixel_xy, world_xy))
+        idx = _homography_session["point_index"]
+        if idx < _total_points:
+            _homography_session["records"][idx] = {
+                "status": "confirmed",
+                "pixel_xy": list(pixel_xy),
+                "world_xy": list(world_xy),
+            }
         _homography_session["point_index"] += 1
         _homography_session["last_pixel_xy"] = None
+        idx_done = _homography_session["point_index"]
         gui.logger.log(
             "calibration",
             "homography_confirm",
-            f"点 {_homography_session['point_index']}/9 确认: 世界=({world_xy[0]:.1f},{world_xy[1]:.1f})mm",
+            f"点 {idx_done}/{_total_points} 确认: 世界=({world_xy[0]:.1f},{world_xy[1]:.1f})mm",
         )
         return {
             "ok": True,
             "collected": _homography_session["point_index"],
-            "total": 9,
+            "total": _total_points,
             "world_xy": list(world_xy),
         }
 
@@ -553,26 +711,33 @@ def create_router(
         """跳过当前点：递增点序号但不加入标定点对。"""
         if not _homography_session:
             raise HTTPException(status_code=400, detail="未开始标定会话")
+        idx = _homography_session["point_index"]
+        if idx < _total_points:
+            _homography_session["records"][idx]["status"] = "skipped"
         _homography_session["point_index"] += 1
         _homography_session["last_pixel_xy"] = None
         gui.logger.log(
             "calibration",
             "homography_skip",
-            f"点 {_homography_session['point_index']}/9 已跳过",
+            f"点 {_homography_session['point_index']}/{_total_points} 已跳过",
         )
-        return {"ok": True, "collected": _homography_session["point_index"], "total": 9}
+        return {"ok": True, "collected": _homography_session["point_index"], "total": _total_points}
 
     @router.post("/calibration/homography/finish")
     async def homography_finish():
+        """求解并保存标定层：首层自动成为默认层；保存后热更新识别后端（免重启）。"""
         if not _homography_session:
             raise HTTPException(status_code=400, detail="未开始标定会话")
-        from embodied_agent.vision.opencv.homography import HomographyModel
-
         waypoint = _homography_session["waypoint"]
-        pairs = _homography_session["pairs"]
+        layer_name = _homography_session["layer_name"]
+        pairs = [
+            (tuple(r["pixel_xy"]), tuple(r["world_xy"]))
+            for r in _homography_session["records"]
+            if r["status"] == "confirmed"
+        ]
         if len(pairs) < 4:
             raise HTTPException(status_code=400, detail=f"点对不足（{len(pairs)}/4 最低要求）")
-        model = HomographyModel(waypoint=waypoint)
+        model = HomographyModel(waypoint=waypoint, layer=layer_name, height=_homography_session["height"])
         try:
             reproj = model.calibrate(pairs)
         except Exception as exc:
@@ -580,23 +745,45 @@ def create_router(
                 status_code=400,
                 detail=f"标定失败（点对可能退化/重复）: {exc}",
             ) from exc
-        base = homography_dir or "data/calibration/homography"
+        # 位移补偿基准：观察位点位即工作时的基准拍照位（此前从未写入，补偿一直空转）
+        wp = gui.waypoints.get(waypoint)
+        if wp is not None:
+            model.calibration_pose = (wp.x, wp.y)
+        base = _homo_base()
         model.save(base_dir=base)
+        # 首层自动成为默认层；后续层不抢默认（用户在层列表显式切换）
+        if HomographyModel.default_layer_name(waypoint, base) is None:
+            HomographyModel.set_default_layer(waypoint, layer_name, base)
+        _reload_backend(waypoint)
         _homography_session.clear()
         gui.logger.log(
-            "calibration", "homography_finish", f"标定完成: {waypoint}，{len(pairs)} 点，重投影误差 {reproj:.3f}px"
+            "calibration",
+            "homography_finish",
+            f"标定完成: {waypoint}/{layer_name}，{len(pairs)} 点，重投影误差 {reproj:.3f}px（已热更新）",
         )
-        return {"ok": True, "waypoint": waypoint, "reprojection_error_px": round(reproj, 3), "point_count": len(pairs)}
+        return {
+            "ok": True,
+            "waypoint": waypoint,
+            "layer_name": layer_name,
+            "reprojection_error_px": round(reproj, 3),
+            "error_excessive": reproj > 3.0,
+            "point_count": len(pairs),
+        }
 
     @router.delete("/calibration/homography/{waypoint}")
     async def homography_delete(waypoint: str):
-        import os
+        """删除该观察位的全部标定层（整目录），并从识别后端移除。"""
+        import shutil
 
-        base = homography_dir or "data/calibration/homography"
-        path = Path(base) / f"{waypoint}.json"
-        if path.exists():
-            os.remove(path)
-        gui.logger.log("calibration", "homography_delete", f"已删除标定: {waypoint}")
+        base = _homo_base()
+        HomographyModel.migrate_legacy(base)
+        path = Path(base) / waypoint
+        if path.is_dir():
+            shutil.rmtree(path)
+        ctx = gui.get_context()
+        if ctx is not None:
+            ctx.vision.remove_calibration(waypoint)
+        gui.logger.log("calibration", "homography_delete", f"已删除观察位全部标定: {waypoint}")
         return {"ok": True}
 
     return router
