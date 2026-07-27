@@ -37,7 +37,7 @@ class RobotService:
         return self._client.is_connected
 
     async def apply_config(self, *, host: str, port: int) -> bool:
-        """热更新连接参数（透传 client）。server 模式返回 False（需重启）。"""
+        """热更新连接参数（透传 client）：断开当前连接，下条命令锁内惰性重连新地址。"""
         return await self._client.apply_config(host=host, port=port)
 
     async def probe(self) -> bool:

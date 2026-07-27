@@ -14,7 +14,7 @@
 | 硬件 | 作用 | 连接方式 |
 |------|------|----------|
 | PC（主控电脑） | 运行 Agent、Web GUI、大模型、PC 语音服务 | — |
-| AUBO 协作机械臂 + 电动吸盘 | 执行抓取/放置 | TCP:8888（机器人做服务端，PC 做客户端；或 PC 做服务端） |
+| AUBO 协作机械臂 + 电动吸盘 | 执行抓取/放置 | TCP:8888（机器人做服务端，PC 做客户端） |
 | 工业单目相机 + 光源 | 拍照、定位方块和托盘 | 通过 VisionMaster |
 | VisionMaster 视觉算法盒 | 图像处理、返回坐标 | TCP:8000 |
 | EAI_BOX（AI 边缘盒子） | 只做麦克风采集 + 喇叭播放 | WebSocket（PC 语音服务 `:8765/v1/audio`） |
@@ -163,11 +163,11 @@ EAI_BOX 麦克风
                         ├── AIClient.apply_config(...)   标量直接换；连接参数重建 client
                         ├── SpeechClient.apply_config(url)  断开后自动重连新地址
                         ├── VisionService.apply_config(...)  host/port 变化自动重连
-                        ├── RobotService.apply_config(...)   client 模式惰性重连；server 模式需重启
+                        ├── RobotService.apply_config(...)   断开即惰性重连
                         └── 返回 restart_required 列表
 ```
 
-`restart_required` 提示用户需要重启服务端的结构性变更，例如 `robot_mode`、`web_port`、`log_ingest_port`。
+`restart_required` 提示用户需要重启服务端的结构性变更，例如 `web_port`、`log_ingest_port`、`vision_backend`。
 
 ## 模块级 Debug 体系
 

@@ -17,22 +17,21 @@ AUBO 机械臂运行 Lua 脚本（AUBOScript），与 PC Agent 通过 TCP 通信
 
 ## 连接模式
 
-`RobotClient` 通过 `mode` 参数支持两种连接方向，`robot_mode` 由 `AppConfig.robot_mode` 配置，**变更后需重启 Agent**（`apply_config` 在 `server` 模式下返回 `False`，提示 `restart_required`）。
+机器人恒为 **TCP 服务端**，PC 作为客户端主动连接（`RobotClient` 继承 `TcpLineClient`）。
+`robot_host`/`robot_port` 由 `AppConfig` 配置，热更新时断开当前连接、下条命令锁内惰性重连新地址。
 
-| 模式 | `robot_mode` | PC 角色 | 机器人 / Lua 角色 | Lua 脚本 | 手册接口 |
-|------|-------------|---------|-----------------|----------|----------|
-| 默认 | `client` | TCP 客户端（主动连接机械臂） | TCP 服务端（监听 8888） | `robot_tcp_server.aubo` | 10.2 `tcp.server` |
-| 备用 | `server` | TCP 服务端（监听） | TCP 客户端（主动连接 PC） | 无现役脚本 | 10.3 `tcp.client` |
+| PC 角色 | 机器人 / Lua 角色 | Lua 脚本 | 手册接口 |
+|---------|-----------------|----------|----------|
+| TCP 客户端（主动连接机械臂） | TCP 服务端（监听 8888） | `robot_tcp_server.aubo` | 10.2 `tcp.server` |
 
-- **`client` 模式（默认）**：Lua 脚本调用 `tcp.server.listen(LISTEN_PORT)` 监听，`PC` 以 `asyncio.open_connection` 主动连接 `robot_host:robot_port`。脚本带断线重等循环，PC 断开后 Lua 继续监听，无需重启。
-- **`server` 模式（备用）**：PC 先 `asyncio.start_server` 监听，`Lua` 以 `tcp.client.connect` 连入。当前无现役 Lua 脚本，需要时按 AUBO 手册 10.3 节重写。
+Lua 脚本调用 `tcp.server.listen(LISTEN_PORT)` 监听，PC 以 `asyncio.open_connection` 主动连接
+`robot_host:robot_port`。脚本带断线重等循环，PC 断开后 Lua 继续监听，无需重启。
 
-`RobotClient.establish()` 按 `mode` 自动选择：
+`RobotClient.establish()` 同步完成首次连接；失败返回 `False` 不抛异常（与 `VmClient.connect`
+一致的软失败语义），后续命令在锁内**惰性重连**。
 
-- `server` 模式：启动 `accept` 循环即返回 `True`；Lua 连入后 `is_connected` 才变 `True`。
-- `client` 模式：同步完成首次连接；失败返回 `False` 不抛异常（与 `VmClient.connect` 一致的软失败语义），后续命令在锁内**惰性重连**。
-
-> 选型建议：机械臂 IP 固定且希望 PC 主动连臂时，用默认 `client`；PC 方便监听且希望臂主动连 PC 时，用 `server`。
+> 注：早期曾保留 PC 做服务端的备用 `server` 模式（Lua 以 `tcp.client` 反连），因无现役 Lua 脚本
+> 且单客户端语义下探活复用业务连接更可靠，已于 2026-07-28 视觉单一接缝重构中移除。
 
 
 ## 与旧脚本的区别
@@ -146,16 +145,15 @@ class RobotClient:
     """
 
     def __init__(self, host: str = "0.0.0.0", port: int = 8888,
-                 timeout: float = 30.0, mode: str = "client", logger=None):
-        """初始化。host/port/mode 从 config 读取。"""
+                 timeout: float = 30.0, logger=None):
+        """初始化。host/port 从 config 读取（机器人恒为服务端，PC 主动连接）。"""
 
     # ─── 连接管理 ───
 
     async def establish(self) -> bool:
-        """按 mode 建立连接，返回是否已连接。
+        """建立连接，返回是否已连接。
 
-        server 模式：启动 accept 循环即返回 True（后台常驻，Lua 断线自动重等）。
-        client 模式：同步完成首次连接；失败返回 False 不抛，后续命令锁内惰性重连。
+        同步完成首次连接；失败返回 False 不抛，后续命令锁内惰性重连。
         """
 
     async def disconnect(self) -> None:
@@ -166,11 +164,7 @@ class RobotClient:
         """AUBO 是否已连接。"""
 
     async def apply_config(self, *, host: str, port: int) -> bool:
-        """热更新连接参数。
-
-        server 模式涉及 accept 循环，返回 False（需重启）。
-        client 模式：断开当前连接，下条命令锁内惰性重连新地址。
-        """
+        """热更新连接参数：断开当前连接，下条命令锁内惰性重连新地址。"""
 
     async def probe(self) -> bool:
         """探活：GETPOSE 真实收发往返（只读查询，无运动副作用）。
@@ -350,8 +344,8 @@ python -m embodied_agent.cli debug robot [OPTIONS]
 | AUBO 未连接 | `establish()` 返回 `False` 或 `probe()` 失败 | GUI 告警，检查网线 / Lua 是否启动 |
 | 命令执行失败 | 收到 `ERROR,reason` | 抛 `RobotCommandError`，Agent 决定是否重试/跳过 |
 | IK 失败 | `ERROR,IK_FAIL` | 目标超出工作范围，跳过该任务 |
-| 通信超时 | 30s 无响应 | 关闭连接，client 模式下次命令锁内重连 |
-| 连接断开 | recv 返回空 | client 模式锁内惰性重连；server 模式等待 Lua 重连 |
+| 通信超时 | 30s 无响应 | 关闭连接，下次命令锁内重连 |
+| 连接断开 | recv 返回空 | 锁内惰性重连 |
 | `GETPOSE` 失败 | 收到 `ERROR,*` | 抛 `RobotCommandError`，与命令方法一致 |
 | 急停后恢复 | Agent 判断 | 调用 `reset()`：急停 → 释放 → 关灯 → 回原点 |
 
@@ -383,9 +377,9 @@ tools/aubo_smoke_server/
 | `AgentOrchestrator` | `robot_service.reset()` | 复位（急停 → 释放 → 关灯 → 回原点） |
 | `AgentOrchestrator` | `robot_service.stop()` | 紧急停止 |
 | `CalibrationService` | `robot_service.get_pose()` | 手眼标定 |
-| GUI / Config | `robot_client.apply_config(...)` | 热更新连接参数（`server` 模式需重启） |
+| GUI / Config | `robot_client.apply_config(...)` | 热更新连接参数（断开即惰性重连） |
 | GUI | `robot_client.probe()` | 连接状态检查 |
-| `Config` | 提供 `robot_host` / `robot_port` / `robot_mode` / `timeout` | 初始化 |
+| `Config` | 提供 `robot_host` / `robot_port` / `timeout` | 初始化 |
 
 
 ## Mock 方案

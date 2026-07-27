@@ -577,22 +577,21 @@ async def apply_config(self, changed_keys: set[str]) -> list[str]:
     await self.speech.apply_config(cfg.speech_url)
     # 视觉：host/port 变化自动重连
     await self.vision.apply_config(...)
-    # 机器人：client 模式断开即惰性重连；server 模式需重启
-    if not await self.robot.apply_config(...):
-        restart.append("robot_host/robot_port（server 模式）")
-    # 固定偏移：仅当用户显式改了 compensation_* 才同步
+    # 机器人：断开即惰性重连（机器人恒为服务端，PC 主动连接）
+    await self.robot.apply_config(...)
+    # 固定偏移：仅当用户显式改了 compensation_* 才经机器人服务同步
     if changed_keys & {"compensation_dx", "compensation_dy",
                        "compensation_dz", "compensation_dr"}:
-        self.transform.set_offset(...)
-    # 结构性参数：accept 循环 / Web 服务端口需重启
-    restart.extend(k for k in ("robot_mode", "web_port", "log_ingest_port")
+        self.robot.set_transform_offset(...)
+    # 结构性参数：Web 服务端口 / 检测后端需重启
+    restart.extend(k for k in ("web_port", "log_ingest_port", "vision_backend")
                    if k in changed_keys)
     return restart
 ```
 
 - **标量参数**（AI 温度、token、速度/偏移等）立即生效。
 - **连接参数**（host/port/url）变化时自动重连。
-- **结构性参数**（`robot_mode`、`web_port`、`log_ingest_port`）无法热更新，
+- **结构性参数**（`web_port`、`log_ingest_port`、`vision_backend`）无法热更新，
   函数返回对应字段名，提示用户重启。
 
 ## 证据落盘

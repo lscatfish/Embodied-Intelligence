@@ -50,7 +50,6 @@ class AppConfig(BaseSettings):
     # ─── 网络配置 ───
     robot_host: str = "192.168.1.152"
     robot_port: int = 8888
-    robot_mode: str = "client"            # "client": PC 主动连 AUBO；"server": PC 监听 AUBO 连入
     vision_host: str = "192.168.1.151"
     vision_port: int = 8000
     speech_url: str = "http://192.168.1.153:8765"
@@ -294,31 +293,26 @@ async def apply_config(self, *, host: str, port: int, timeout: float, image_dir:
 
 ### 机器人（`src/embodied_agent/robot/client.py`）
 
-`RobotClient.apply_config(host, port)` 的行为取决于 `robot_mode`：
-
-- `client` 模式：断开当前连接，下一条命令在锁内惰性重连新地址。**无需重启。**
-- `server` 模式：PC 监听端口由 `asyncio.start_server` 启动的 accept 循环持有，
-  无法热更新，返回 `False`，由 `AgentContext` 转换为 `restart_required` 提示。
+`RobotClient.apply_config(host, port)`：断开当前连接，下一条命令在锁内惰性重连新地址。**无需重启。**
 
 ```python
 async def apply_config(self, *, host: str, port: int) -> bool:
-    if self._mode == "server":
-        return False
     if (host, port) == (self._host, self._port):
         return True
     self._host, self._port = host, port
-    await self._close_conn()
+    await self._close()
     return True
 ```
 
-### 固定偏移（`AgentContext.apply_config`）
+### 固定偏移（`AgentOrchestrator.apply_config`）
 
-仅当用户显式修改了 `compensation_dx/dy/dz/dr` 时，才调用 `transform.set_offset(...)`。
-校核流程生成的 `offset.json` 运行时偏移优先；此处的热更新仅覆盖手动兜底值。
+仅当用户显式修改了 `compensation_dx/dy/dz/dr` 时，才经机器人服务热更新偏移
+（`transform` 唯一归属 `RobotService`）。校核流程生成的 `offset.json` 运行时偏移优先；
+此处的热更新仅覆盖手动兜底值。
 
 ```python
 if changed_keys & {"compensation_dx", "compensation_dy", "compensation_dz", "compensation_dr"}:
-    self.transform.set_offset(
+    ctx.robot.set_transform_offset(
         cfg.compensation_dx, cfg.compensation_dy, cfg.compensation_dz, cfg.compensation_dr
     )
 ```
@@ -326,14 +320,13 @@ if changed_keys & {"compensation_dx", "compensation_dy", "compensation_dz", "com
 
 ## 哪些参数改后必须重启
 
-`AgentContext.apply_config` 最终返回的 `restart_required` 包括：
+`AgentOrchestrator.apply_config` 最终返回的 `restart_required` 包括：
 
 | 参数 | 原因 |
 |------|------|
-| `robot_mode` | `server`/`client` 模式决定 PC 是监听还是连接，涉及 `asyncio.start_server` 生命周期。 |
 | `web_port` | Web 服务端口在进程启动时绑定，FastAPI/uvicorn 不支持运行时换端口。 |
 | `log_ingest_port` | EAI_BOX bridge 日志推送监听端口同样在启动时绑定。 |
-| `robot_host` / `robot_port`（server 模式时） | server 模式 accept 循环需重启才能监听新地址。 |
+| `vision_backend` | 检测后端（vm/opencv）在启动时构建适配器，切换需重启。 |
 
 **注意**：`web_host` 也决定 uvicorn 绑定地址，但当前 `restart_required` 列表中未包含它
 （代码只检查 `web_port`）；实际修改后同样建议重启。其余字段（AI 模型、温度、速度、偏移、
