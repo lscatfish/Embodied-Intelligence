@@ -41,8 +41,14 @@ class TestDetectBackendProtocol:
         from embodied_agent.vision.backend import DetectBackend
 
         class FakeBackend:
-            async def detect(self, color: str, waypoint: str) -> list:
+            async def detect(self, color: str, waypoint: str, *, layer: str | None = None) -> list:
                 return []
+
+            def reload(self, waypoint: str) -> None:
+                pass
+
+            def remove(self, waypoint: str) -> None:
+                pass
 
         assert isinstance(FakeBackend(), DetectBackend)
 

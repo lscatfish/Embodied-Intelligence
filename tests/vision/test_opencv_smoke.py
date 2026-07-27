@@ -47,8 +47,8 @@ class TestOpenCVSmokeEndToEnd:
         assert loaded.load(base_dir=tmp_path)
         assert loaded.is_calibrated
 
-        backend = OpenCVDetectBackend(
-            models={"source_area_obs": loaded},
+        backend = OpenCVDetectBackend.load_all(
+            base_dir=str(tmp_path),
             image_dir=str(tmp_path),
             detector=ColorDetector(),
         )

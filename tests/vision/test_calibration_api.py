@@ -36,7 +36,9 @@ def calibration_app(tmp_path):
     def wp_get(name):
         known = {"source_area_obs", "target_area_obs", "scene_obs", "task_card_obs"}
         if name in known:
-            return {"x": 0.3, "y": 0.1, "z": 0.15}
+            pose = MagicMock()
+            pose.x, pose.y, pose.z = 0.3, 0.1, 0.15
+            return pose
         return None
 
     gui.waypoints.get = MagicMock(side_effect=wp_get)
@@ -102,7 +104,7 @@ class TestHomographyCalibrationAPI:
 
     def test_start_with_valid_waypoint(self, calibration_app):
         client, tmp_path, _ = calibration_app
-        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"})
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs", "height": 0.1})
         assert resp.status_code == 200
         data = resp.json()
         assert data.get("ok") is True or "session" in str(data)
@@ -112,7 +114,7 @@ class TestHomographyCalibrationAPI:
         img_dir = tmp_path / "images"
 
         # 开始标定
-        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"})
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs", "height": 0.1})
         assert resp.status_code == 200
 
         # 采集 9 个点（每次写新图 + 更新 capture 路径 + collect + confirm）
@@ -139,12 +141,17 @@ class TestHomographyCalibrationAPI:
         assert resp.status_code == 200
         data = resp.json()
         assert "reprojection_error_px" in data
+        # finish 后热更新识别后端（免重启）+ 首层自动成为默认层
+        gui.get_context.return_value.vision.reload_calibration.assert_called_with("source_area_obs")
+        from embodied_agent.vision.opencv.homography import HomographyModel
+
+        assert HomographyModel.default_layer_name("source_area_obs", tmp_path) == "default"
 
     def test_finish_with_degenerate_points_returns_400(self, calibration_app):
         """所有点像素坐标相同（冒烟服务返回同一张图）→ 标定退化，应返回 400 而非 500。"""
         client, tmp_path, gui = calibration_app
 
-        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"})
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs", "height": 0.1})
         assert resp.status_code == 200
 
         # 采集 4 个点（同一张图 → 像素坐标全一样）
