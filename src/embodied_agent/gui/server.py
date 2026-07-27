@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
+
 import httpx
 import socketio
 
@@ -11,6 +14,16 @@ from embodied_agent.gui.log_reader import normalize_entry
 from embodied_agent.gui.logger import AgentLogger
 from embodied_agent.gui.ops.speech_service import LocalSpeechServiceManager
 from embodied_agent.robot.waypoint import WaypointManager
+
+# EAI_BOX 被动探活：盒子心跳 5s 一拍，>10s 无推送（容忍丢一拍）判失联
+_EAI_BOX_STALE_S = 10.0
+# 状态条看门狗：后台循环探活，HTTP 只读缓存（请求零延迟，探活与业务解耦）
+_PROBE_INTERVAL_HEALTHY_S = 8.0  # 全部在线时的探活间隔
+_PROBE_INTERVAL_DEGRADED_S = 15.0  # 有服务离线时的退避间隔（离线设备不反复探测）
+_PROBE_FAIL_THRESHOLD = 2  # 连续失败 N 次才标离线（单次抖动不翻转显示）
+
+# 状态条服务清单（name 即前端徽标文案，顺序即展示顺序）
+_SERVICE_NAMES = ("机器人", "视觉", "语音", "EAI_BOX", "大模型")
 
 
 class GuiServer:
@@ -24,6 +37,12 @@ class GuiServer:
         self.sio = socketio.AsyncServer(async_mode="asgi", cors_allowed_origins="*")
         self._orchestrator = None
         self._emit_tasks: set = set()
+        # EAI_BOX 最近一次推送时间（monotonic）；None = 从未收到
+        self._eai_box_last_seen: float | None = None
+        # 状态条看门狗：缓存的状态 + 各项连续失败计数 + 后台循环任务
+        self._status_items: list[dict] | None = None
+        self._status_fail_counts: dict[str, int] = {}
+        self._status_watchdog_task: asyncio.Task | None = None
 
     def set_orchestrator(self, orchestrator) -> None:
         """注入 AgentOrchestrator（避免循环依赖）。"""
@@ -125,12 +144,17 @@ class GuiServer:
 
     async def _run_precheck(self) -> list[dict]:
         """执行预检。每项都是真实探活（收发往返 / HTTP health），不是 socket 状态——
-        socket 对象存在不代表对端服务活着（TCP 半开连接盲区）。"""
+        socket 对象存在不代表对端服务活着（TCP 半开连接盲区）。
+        三项并发执行：串行最坏要等满三项超时（用户感知"预检按钮卡死"）。"""
         items = []
         if self._orchestrator:
             ctx = self._orchestrator.ctx
+            robot_ok, vision_ok, (speech_ok, speech_msg) = await asyncio.gather(
+                ctx.robot.probe(),
+                ctx.vision.probe(),
+                self._speech_status(ctx),
+            )
             # 机器人：GETPOSE 真实往返（只读；client 模式会先触发惰性重连）
-            robot_ok = await ctx.robot.probe()
             if robot_ok:
                 robot_msg = "已连接（GETPOSE 探活通过）"
             elif ctx.config.robot_mode == "client":
@@ -138,19 +162,13 @@ class GuiServer:
             else:
                 robot_msg = "等待连接（PC 为服务端，核对 Lua 脚本 SERVER_IP 指向本机）"
             items.append({"name": "机器人", "ok": robot_ok, "msg": robot_msg})
-            # 视觉：非法命令探活（协议 4.3 保证 ERROR 回执，无副作用）；失败会断开假连接
-            vision_ok = await ctx.vision.probe()
+            # 视觉：非法命令探活（协议 4.3 保证 ERROR 回执，无副作用）
             vision_msg = (
                 "已连接（探活通过）"
                 if vision_ok
                 else "未连接（无法与 VisionMaster 通信，核对 vision_host:vision_port 与 VM 服务）"
             )
             items.append({"name": "视觉", "ok": vision_ok, "msg": vision_msg})
-            # 语音服务：先以 Agent WebSocket 状态为准，再兜底 health 检查
-            speech_ok = ctx.speech.is_connected
-            speech_msg = "已连接"
-            if not speech_ok:
-                speech_ok, speech_msg = await self._check_speech_health()
             items.append({"name": "语音", "ok": speech_ok, "msg": speech_msg})
         return items
 
@@ -169,3 +187,91 @@ class GuiServer:
             return False, "未连接"
         except Exception as exc:  # noqa: BLE001
             return False, f"检查异常: {exc}"
+
+    # ─── 服务状态条（App 头部常驻，5s 轮询；与预检是"常驻指示"与"手动深查"的关系） ───
+
+    def note_eai_box_activity(self) -> None:
+        """记录一次 EAI_BOX 推送（LogIngestServer 每条消息调用）——被动探活数据源。"""
+        self._eai_box_last_seen = time.monotonic()
+        self._status_fail_counts["EAI_BOX"] = 0
+        # 推送即存活证据：显示中的离线状态立即翻绿，不等下一轮探活
+        if self._status_items:
+            for item in self._status_items:
+                if item["name"] == "EAI_BOX" and not item["ok"]:
+                    item["ok"] = True
+                    item["msg"] = "心跳恢复"
+
+    async def get_service_status(self) -> list[dict]:
+        """五项服务状态（读缓存）。后台看门狗按节奏探活；首次调用同步探一次。"""
+        self._ensure_status_watchdog()
+        if self._status_items is None:
+            await self._probe_services_once()
+        return self._status_items or []
+
+    def _ensure_status_watchdog(self) -> None:
+        """惰性启动后台探活循环（任务必须持引用，防 GC 提前回收）。"""
+        if self._status_watchdog_task is not None and not self._status_watchdog_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return  # 无事件循环（测试直接调用）：只靠首次同步探活
+        self._status_watchdog_task = loop.create_task(self._status_watchdog_loop())
+
+    async def _status_watchdog_loop(self) -> None:
+        while True:
+            healthy = bool(self._status_items) and all(i["ok"] for i in self._status_items)
+            await asyncio.sleep(_PROBE_INTERVAL_HEALTHY_S if healthy else _PROBE_INTERVAL_DEGRADED_S)
+            try:
+                await self._probe_services_once()
+            except Exception as exc:  # noqa: BLE001 - 看门狗单轮失败不影响下轮
+                self.logger.log("gui", "status_probe_error", f"状态探活异常: {exc}", level="debug")
+
+    async def _probe_services_once(self) -> None:
+        """探活一轮并合并防抖：连续失败 ≥2 次才标离线；一次成功立即恢复在线。"""
+        raw = await self._collect_service_status()
+        previous = {i["name"]: i["ok"] for i in (self._status_items or [])}
+        items = []
+        for item in raw:
+            name = item["name"]
+            if item["ok"]:
+                self._status_fail_counts[name] = 0
+            else:
+                self._status_fail_counts[name] = self._status_fail_counts.get(name, 0) + 1
+                # 之前在线且未达阈值：保持在线显示（单次抖动不翻转）
+                if previous.get(name, False) and self._status_fail_counts[name] < _PROBE_FAIL_THRESHOLD:
+                    item = {**item, "ok": True, "msg": f"{item['msg']}（抖动，复核中）"}
+            items.append(item)
+        self._status_items = items
+
+    async def _collect_service_status(self) -> list[dict]:
+        if not self._orchestrator:
+            return [{"name": n, "ok": False, "msg": "Agent 未启动"} for n in _SERVICE_NAMES]
+        ctx = self._orchestrator.ctx
+        robot_ok, vision_ok, (speech_ok, speech_msg), ai_ok = await asyncio.gather(
+            ctx.robot.probe(),
+            ctx.vision.probe(),
+            self._speech_status(ctx),
+            ctx.ai.probe(),
+        )
+        return [
+            {"name": "机器人", "ok": robot_ok, "msg": "探活通过" if robot_ok else "无响应"},
+            {"name": "视觉", "ok": vision_ok, "msg": "探活通过" if vision_ok else "无响应"},
+            {"name": "语音", "ok": speech_ok, "msg": speech_msg},
+            self._eai_box_status(),
+            {"name": "大模型", "ok": ai_ok, "msg": "已连接" if ai_ok else f"不可达（{ctx.config.ai_base_url}）"},
+        ]
+
+    async def _speech_status(self, ctx) -> tuple[bool, str]:
+        if ctx.speech.is_connected:
+            return True, "已连接"
+        return await self._check_speech_health()
+
+    def _eai_box_status(self) -> dict:
+        """盒子被动探活：以最近推送时间判定，不做任何盒子侧主动调用。"""
+        if self._eai_box_last_seen is None:
+            return {"name": "EAI_BOX", "ok": False, "msg": "尚未收到盒子推送"}
+        ago = time.monotonic() - self._eai_box_last_seen
+        if ago <= _EAI_BOX_STALE_S:
+            return {"name": "EAI_BOX", "ok": True, "msg": f"心跳 {ago:.0f}s 前"}
+        return {"name": "EAI_BOX", "ok": False, "msg": f"超过 {_EAI_BOX_STALE_S:.0f}s 未收到盒子推送"}

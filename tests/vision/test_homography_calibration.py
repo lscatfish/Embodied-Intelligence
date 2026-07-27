@@ -57,13 +57,15 @@ class TestCalibratePrecision:
         assert reproj < 2.0  # ±1px 噪声下重投影误差应 <2px
         assert model.is_calibrated
 
-    def test_reproj_over_threshold_not_calibrated(self):
+    def test_reproj_over_threshold_still_calibrated_but_flagged(self):
+        """新语义：有矩阵即已标定（比赛现场能用先顶着）；误差 >3px 仅标记警示。"""
         from embodied_agent.vision.opencv.homography import HomographyModel
 
         model = HomographyModel(waypoint="bad")
         model._matrix = np.eye(3)
-        model._reproj_error = 5.0  # 超过 3px 阈值
-        assert not model.is_calibrated
+        model._reproj_error = 5.0  # 超过 3px 警示阈值
+        assert model.is_calibrated
+        assert model.error_excessive
 
 
 class TestSaveLoadRoundtrip:

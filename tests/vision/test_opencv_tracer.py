@@ -117,7 +117,8 @@ class TestOpenCVDetectBackend:
         model._matrix = np.array([[0.1, 0, 0], [0, 0.1, 0], [0, 0, 1]], dtype=np.float64)
 
         backend = OpenCVDetectBackend(
-            models={"source_area_obs": model},
+            models={"source_area_obs@default": model},
+            defaults={"source_area_obs": "default"},
             image_dir=str(tmp_path),
         )
         return backend

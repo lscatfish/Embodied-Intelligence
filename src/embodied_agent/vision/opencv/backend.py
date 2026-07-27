@@ -1,14 +1,41 @@
-"""OpenCVDetectBackend：组合 detector + homography + 图像读取。"""
+"""OpenCVDetectBackend：组合 detector + homography + 图像读取。
+
+多层标定：models 以 "waypoint@layer" 为键，defaults 记录各观察位的默认层；
+识别按（观察位, 层）取模型，缺省用默认层。reload/remove 支持标定热更新（免重启）。
+"""
 
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import cv2
 
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.detector import ColorDetector
-from embodied_agent.vision.opencv.homography import HomographyModel
+from embodied_agent.vision.opencv.homography import CALIB_DIR, HomographyModel
+
+
+class CalibrationNotReadyError(RuntimeError):
+    """标定未就绪。reason 机器可读，路由层据此给引导文案：
+
+    - "uncalibrated"：该观察位没有任何标定层 → 引导去九点标定页标定
+    - "layer_not_found"：指定的标定层不存在 → 引导检查层名或标定该层
+    """
+
+    def __init__(self, reason: str, waypoint: str, layer: str | None = None):
+        self.reason = reason
+        self.waypoint = waypoint
+        self.layer = layer
+        if reason == "uncalibrated":
+            msg = f"观察位 {waypoint} 未标定（无任何标定层），请先在九点标定页完成标定"
+        else:
+            msg = f"观察位 {waypoint} 没有标定层 {layer!r}，请检查层名或先标定该层"
+        super().__init__(msg)
+
+
+def _key(waypoint: str, layer: str) -> str:
+    return f"{waypoint}@{layer}"
 
 
 class OpenCVDetectBackend:
@@ -16,32 +43,74 @@ class OpenCVDetectBackend:
 
     def __init__(
         self,
-        models: dict[str, HomographyModel],
+        models: dict[str, HomographyModel] | None = None,
         image_dir: str = "./data/images",
         detector: ColorDetector | None = None,
         vm_client=None,
+        defaults: dict[str, str] | None = None,
+        base_dir: Path | str = CALIB_DIR,
     ):
-        self._models = models
+        self._models: dict[str, HomographyModel] = models or {}  # 键 "waypoint@layer"
+        self._defaults: dict[str, str] = defaults or {}  # waypoint -> 默认层名
         self._image_dir = image_dir
         self._detector = detector or ColorDetector()
         self._vm_client = vm_client  # VmClient | None（用于 CAPTURE 拍照）
+        self._base_dir = base_dir
+
+    @property
+    def loaded_layer_count(self) -> int:
+        """已加载的标定层总数（启动日志用）。"""
+        return len(self._models)
+
+    @classmethod
+    def load_all(
+        cls,
+        base_dir: Path | str = CALIB_DIR,
+        image_dir: str = "./data/images",
+        detector: ColorDetector | None = None,
+        vm_client=None,
+    ) -> OpenCVDetectBackend:
+        """扫描标定目录，加载全部观察位的全部层（cli 启动与热更新共用同一套加载逻辑）。"""
+        backend = cls(models={}, image_dir=image_dir, detector=detector, vm_client=vm_client, base_dir=base_dir)
+        base = Path(base_dir)
+        HomographyModel.migrate_legacy(base)
+        if base.exists():
+            for wp_dir in sorted(p for p in base.iterdir() if p.is_dir()):
+                backend.reload(wp_dir.name)
+        return backend
+
+    def reload(self, waypoint: str) -> None:
+        """热更新：重新加载该观察位的全部层与默认层标记（标定完成/删层/切默认后调用）。"""
+        self.remove(waypoint)
+        for model in HomographyModel.list_layers(waypoint, self._base_dir):
+            self._models[_key(waypoint, model.layer)] = model
+        default = HomographyModel.default_layer_name(waypoint, self._base_dir)
+        if default:
+            self._defaults[waypoint] = default
+
+    def remove(self, waypoint: str) -> None:
+        """移除该观察位的全部层（观察位标定整体失效时）。"""
+        prefix = f"{waypoint}@"
+        for key in [k for k in self._models if k.startswith(prefix)]:
+            del self._models[key]
+        self._defaults.pop(waypoint, None)
 
     async def detect(
         self,
         color: str,
         waypoint: str,
         *,
+        layer: str | None = None,
         image_path: str | None = None,
         current_pose_xy: tuple[float, float] | None = None,
     ) -> list[VisionObject]:
         """检测指定颜色目标，返回世界坐标系下的 VisionObject 列表。
 
+        layer: 标定层名；None 时用该观察位的默认层。
         image_path: 图像路径。为 None 时通过 VmClient CAPTURE 拍照后取最新图。
         current_pose_xy: 当前机器人 XY (m)。提供时做位移补偿（多点采样）。
         """
-        model = self._models.get(waypoint)
-        if model is None or not model.is_calibrated:
-            raise RuntimeError(f"观察位 {waypoint} 未标定，无法执行 OpenCV 检测")
+        model = self._resolve_model(waypoint, layer)
 
         if image_path is None and self._vm_client is not None:
             await self._vm_client.capture_task_card()
@@ -57,6 +126,17 @@ class OpenCVDetectBackend:
             results.append(VisionObject(x=x_mm, y=y_mm, angle=angle_deg))
         return results
 
+    def _resolve_model(self, waypoint: str, layer: str | None) -> HomographyModel:
+        """按（观察位, 层）取标定模型。层缺省用默认层；错误三分见 CalibrationNotReadyError。"""
+        layer_name = layer or self._defaults.get(waypoint)
+        if layer_name is None:
+            raise CalibrationNotReadyError("uncalibrated", waypoint)
+        model = self._models.get(_key(waypoint, layer_name))
+        if model is None:
+            reason = "layer_not_found" if layer else "uncalibrated"
+            raise CalibrationNotReadyError(reason, waypoint, layer_name)
+        return model
+
     def _detect_sync(self, path: str, color: str) -> list[dict]:
         """同步检测（在 to_thread 中执行，不阻塞事件循环）。"""
         image = cv2.imread(path)
@@ -65,8 +145,6 @@ class OpenCVDetectBackend:
         return self._detector.detect(image, color)
 
     def _latest_image(self) -> str:
-        from pathlib import Path
-
         img_dir = Path(self._image_dir)
         files = sorted(img_dir.glob("*.jpeg"), key=lambda f: f.stat().st_mtime, reverse=True)
         if not files:

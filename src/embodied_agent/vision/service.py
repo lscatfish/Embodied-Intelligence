@@ -94,22 +94,25 @@ class VisionService:
 
     @logged("vision")
     async def detect_blocks(
-        self, color: str, capture_pose: RobotPose, *, waypoint: str | None = None
+        self, color: str, capture_pose: RobotPose, *, waypoint: str | None = None, layer: str | None = None
     ) -> list[BlockObject]:
-        """检测源区指定颜色方块。VM 模式返回相机坐标；OpenCV 模式（waypoint 非 None）返回世界坐标 mm。"""
+        """检测源区指定颜色方块。VM 模式返回相机坐标；OpenCV 模式（waypoint 非 None）返回世界坐标 mm。
+
+        layer: 标定层名（OpenCV 模式）；None 时用该观察位的默认层。
+        """
         if self._backend and waypoint:
-            objects = await self._backend.detect(color, waypoint)
+            objects = await self._backend.detect(color, waypoint, layer=layer)
             return [self._wrap_world(obj, BlockObject, color, capture_pose) for obj in objects]
         result = await self._vm.detect_objects(color)
         return [self._wrap(obj, BlockObject, color, capture_pose) for obj in result.objects]
 
     @logged("vision")
     async def detect_trays(
-        self, color: str, capture_pose: RobotPose, *, waypoint: str | None = None
+        self, color: str, capture_pose: RobotPose, *, waypoint: str | None = None, layer: str | None = None
     ) -> list[TrayObject]:
-        """检测目标区指定颜色托盘。"""
+        """检测目标区指定颜色托盘。layer 语义同 detect_blocks。"""
         if self._backend and waypoint:
-            objects = await self._backend.detect(color, waypoint)
+            objects = await self._backend.detect(color, waypoint, layer=layer)
             return [self._wrap_world(obj, TrayObject, color, capture_pose) for obj in objects]
         result = await self._vm.detect_objects(color)
         return [self._wrap(obj, TrayObject, color, capture_pose) for obj in result.objects]
@@ -118,23 +121,39 @@ class VisionService:
 
     @logged("vision")
     async def find_block(
-        self, color: str, capture_pose: RobotPose, *, waypoint: str | None = None
+        self, color: str, capture_pose: RobotPose, *, waypoint: str | None = None, layer: str | None = None
     ) -> BlockObject | None:
         """找到源区目标方块（已排除已放置同色物体的误检）。找不到返回 None。"""
-        blocks = await self.detect_blocks(color, capture_pose, waypoint=waypoint)
+        blocks = await self.detect_blocks(color, capture_pose, waypoint=waypoint, layer=layer)
         return self._disambiguate(blocks, hint_key=f"B_{to_zh(color)}")
 
     @logged("vision")
-    async def find_tray(self, color: str, capture_pose: RobotPose, *, waypoint: str | None = None) -> TrayObject | None:
+    async def find_tray(
+        self, color: str, capture_pose: RobotPose, *, waypoint: str | None = None, layer: str | None = None
+    ) -> TrayObject | None:
         """找到真正的托盘色块（已排除已放置同色方块的误检）。找不到返回 None。"""
-        trays = await self.detect_trays(color, capture_pose, waypoint=waypoint)
+        trays = await self.detect_trays(color, capture_pose, waypoint=waypoint, layer=layer)
         return self._disambiguate(trays, hint_key=f"T_{to_zh(color)}")
 
     @logged("vision")
-    async def confirm_placed(self, tray_color: str, capture_pose: RobotPose, *, waypoint: str | None = None) -> bool:
+    async def confirm_placed(
+        self, tray_color: str, capture_pose: RobotPose, *, waypoint: str | None = None, layer: str | None = None
+    ) -> bool:
         """放置后复测：T_ 色块被遮挡/消失 = 放置成功；仍清晰可见 = 疑似未放上。"""
-        tray = await self.find_tray(tray_color, capture_pose, waypoint=waypoint)
+        tray = await self.find_tray(tray_color, capture_pose, waypoint=waypoint, layer=layer)
         return tray is None
+
+    # ─── 标定热更新（九点标定完成/删层/切默认后由路由调用） ───
+
+    def reload_calibration(self, waypoint: str) -> None:
+        """热更新指定观察位的标定层。VM 模式（无 backend）静默跳过。"""
+        if self._backend:
+            self._backend.reload(waypoint)
+
+    def remove_calibration(self, waypoint: str) -> None:
+        """移除指定观察位的全部标定层。VM 模式（无 backend）静默跳过。"""
+        if self._backend:
+            self._backend.remove(waypoint)
 
     # ─── 内部 ───
 

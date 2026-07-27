@@ -84,7 +84,16 @@ select = ["E", "F", "I", "N", "W"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+# 单测试 120s 硬上限：挂死的测试被杀掉并 dump 栈，不再拖垮整个回归（Windows 无 SIGALRM，用 thread）
+timeout = 120
+timeout_method = "thread"
+faulthandler_timeout = 120
 
 [[tool.uv.index]]
 url = "https://pypi.tuna.tsinghua.edu.cn/simple"
 default = true
+
+[dependency-groups]
+dev = [
+    "pytest-timeout>=2.2",
+]

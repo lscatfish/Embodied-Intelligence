@@ -57,6 +57,21 @@ class AIClient:
         """当前使用的模型名（证据保存等场景用）。"""
         return self._model
 
+    async def probe(self) -> bool:
+        """轻量连通探活：GET {base_url}/models（OpenAI 协议模型列表端点），超时 2s。
+
+        只验证推理服务活着，不校验模型是否已加载——加载态由真实调用兜底。
+        状态条 5s 轮询调用，刻意不打业务日志（避免刷屏）。
+        """
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(timeout=2.0) as client:
+                resp = await client.get(f"{self._base_url}/models")
+            return resp.status_code == 200
+        except Exception:  # noqa: BLE001 - 探活只关心连通与否，异常即离线
+            return False
+
     # ─── 核心方法 ───
 
     @logged("ai")

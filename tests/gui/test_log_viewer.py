@@ -122,9 +122,13 @@ def test_read_tail_path_traversal_blocked(tmp_path):
 class _FakeGui:
     def __init__(self):
         self.pushed = []
+        self.box_activity_count = 0
 
     def push_log(self, entry):
         self.pushed.append(entry)
+
+    def note_eai_box_activity(self):
+        self.box_activity_count += 1
 
 
 def _speech_line(msg, t):
@@ -277,4 +281,5 @@ def test_ingest_ws_end_to_end(tmp_path):
 
     _run_for(go())
     assert any(e["message"] == "via ws" for e in gui.pushed)
+    assert gui.box_activity_count >= 1  # 每条推送都记为盒子存活证据（状态条被动探活）
     assert srv._path is not None and srv._path.exists()

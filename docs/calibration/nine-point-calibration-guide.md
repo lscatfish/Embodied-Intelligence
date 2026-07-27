@@ -191,11 +191,48 @@ VM 用这个值补偿相机位移：
 
 | 环节 | 代码位置 | 说明 |
 |------|----------|------|
-| 标定采集 | `src/embodied_agent/calibration/nine_point.py` | 交互式采集 + 求解偏移 |
+| 标定采集（CLI） | `src/embodied_agent/calibration/nine_point.py` | 交互式采集 + 求解偏移 |
+| 标定采集（Web） | `src/embodied_agent/gui/frontend/src/views/HomographyView.vue` | 九点标定页：多层管理、层名 + 高度必填、误差 >3px 标红但可用、`finish` 后热更新识别后端免重启、切页会话恢复、对齐环节 Z 微调 ±50mm 限幅 |
+| 标定模型 | `src/embodied_agent/vision/opencv/homography.py` | `HomographyModel`：单观察位多标定层、目录制存储、旧格式自动迁移为 `default` 层 |
 | VM 通信 | `src/embodied_agent/vision/vm_client.py` | TCP 发命令、收结果 |
-| 视觉服务 | `src/embodied_agent/vision/service.py` | find_block/find_tray 调用 VM |
+| 视觉服务 | `src/embodied_agent/vision/service.py` | `detect_blocks`/`detect_trays` 支持可选 `layer` 参数，缺省用该观察位默认层 |
+| OpenCV 后端 | `src/embodied_agent/vision/opencv/backend.py` | `OpenCVDetectBackend`：按 `(waypoint, layer)` 解析标定模型，支持热更新/移除 |
 | 坐标转换 | VM 方案内「标定转换」模块 | 像素→世界坐标 |
 | 配置参数 | `.env` 中 CAMERA_TO_SUCTION_DX/DY | 相机到吸盘偏移补偿 |
+
+---
+
+## 多层标定（Web）
+
+同一观察位可以按不同高度保存多份标定层，典型工作模式是**高层粗定位 + 低层精校准**：
+
+```
+高层（如 120mm）：视野大、覆盖广，用于初始粗定位
+低层（如 80mm）：  贴近工作平面，用于精校准/最终抓取
+```
+
+### 存储结构
+
+```
+data/calibration/homography/
+├── {waypoint}/
+│   ├── {layer}.json    # 层矩阵 + 高度 + 误差 + 时间
+│   └── _meta.json      # {"default_layer": "..."}
+```
+
+- 旧格式 `{waypoint}.json` 启动/加载时自动迁移为 `{waypoint}/default.json`；
+- 每个 `{layer}.json` 记录标定平面高度 `height`（米），与 `config.work_z` 同单位；
+- 识别时显式传入 `layer`，或缺省使用 `_meta.json` 标记的默认层。
+
+### 推荐用法
+
+| 场景 | 层设计 | 识别策略 |
+|------|--------|----------|
+| 物块高度单一 | `default` 一层 | 不指定 `layer`，用默认层 |
+| 物块高度变化大 | 按高度建层（如 `h80`、`h120`） | 任务中按当前物块高度显式选层 |
+| 粗精分阶段 | `coarse` + `fine` 两层 | 先用 `coarse` 粗定位，再移动到 `fine` 高度精校准 |
+
+Web 九点标定页（`/homography`）提供层列表管理：新建层、切换默认层、删除层；列表中重投影误差 >3px 的层标红警示，但仍可继续使用（比赛现场能用先顶着）。
 
 ---
 
@@ -217,7 +254,7 @@ VM 用这个值补偿相机位移：
 |------|------|----------|
 | **Z 高度敏感** | 标定平面 ≠ 工作平面时产生视差，高度差越大误差越大 | 标定板垫高到物块顶面同高 |
 | **不支持旋转** | 纯平移标定（旋转次数=0），工作时相机若旋转则结果不准 | 需要旋转时改用「平移旋转标定」（9平移+3旋转） |
-| **单平面限制** | 只能对一个 Z 平面有效，多层高度需多份标定文件 | 不同高度各标定一次，按高度切换文件 |
+| **单平面限制** | 只能对一个 Z 平面有效 | 现已支持**每观察位多份标定层**：目录制 `data/calibration/homography/{观察位}/{层名}.json` + `_meta.json` 默认层标记；旧单文件格式自动迁移为 `default` 层。按高度建层，识别时显式选层或缺省用默认层 |
 | **依赖特征识别** | 标定时每个点必须成功识别特征，否则该点无效 | 确保光照稳定、特征明显 |
 | **机械臂精度耦合** | 标定精度受机械臂重复定位精度影响 | 使用高精度模式、避免高速运动 |
 | **标定物固定要求** | 标定时参考目标不能动，否则图像点无意义 | 用夹具固定标定板/色块 |

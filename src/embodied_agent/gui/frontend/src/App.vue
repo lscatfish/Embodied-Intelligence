@@ -6,6 +6,7 @@
         <span :class="['status-dot', connected ? 'online' : 'offline']"></span>
         <span class="status-text">{{ connected ? $t('app.connected') : $t('app.disconnected') }}</span>
       </div>
+      <ServiceStatusBar />
       <nav class="nav">
         <router-link to="/" class="nav-link" active-class="active">{{ $t('app.nav.home') }}</router-link>
         <router-link to="/calibration" class="nav-link" active-class="active">{{ $t('app.nav.calibration') }}</router-link>
@@ -24,9 +25,11 @@
 <script>
 import socket from './socket.js'
 import { setLocale } from './i18n/index.js'
+import ServiceStatusBar from './components/ServiceStatusBar.vue'
 
 export default {
   name: 'App',
+  components: { ServiceStatusBar },
   data() {
     return {
       connected: false,
@@ -34,12 +37,16 @@ export default {
     }
   },
   mounted() {
-    socket.on('connect', () => { this.connected = true })
-    socket.on('disconnect', () => { this.connected = false })
+    // 具名 handler：beforeUnmount 必须带引用 off——无参 off(event) 会清掉该事件
+    // 所有组件的监听（头部连接灯定格 bug 的根因）
+    this._onConnect = () => { this.connected = true }
+    this._onDisconnect = () => { this.connected = false }
+    socket.on('connect', this._onConnect)
+    socket.on('disconnect', this._onDisconnect)
   },
   beforeUnmount() {
-    socket.off('connect')
-    socket.off('disconnect')
+    socket.off('connect', this._onConnect)
+    socket.off('disconnect', this._onDisconnect)
   },
   methods: {
     toggleLocale() {

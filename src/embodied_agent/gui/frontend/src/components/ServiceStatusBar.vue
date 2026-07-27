@@ -1,0 +1,75 @@
+<template>
+  <div class="service-status" :title="$t('serviceStatus.title')">
+    <span
+      v-for="item in items" :key="item.name"
+      class="svc" :class="item.ok ? 'ok' : 'fail'"
+      :title="item.name + ': ' + (item.msg || '')"
+    >
+      <span class="dot"></span>{{ labelOf(item.name) }}
+    </span>
+  </div>
+</template>
+
+<script>
+import { api } from '../api.js'
+
+const POLL_INTERVAL_MS = 5000
+// 后端服务名 → i18n key（后端 name 即中文名，这里做语言映射）
+const NAME_KEYS = {
+  '机器人': 'robot',
+  '视觉': 'vision',
+  '语音': 'speech',
+  'EAI_BOX': 'eaiBox',
+  '大模型': 'ai',
+}
+
+export default {
+  name: 'ServiceStatusBar',
+  data() {
+    return {
+      items: [],
+      _timer: null,
+    }
+  },
+  mounted() {
+    this.refresh()
+    this._timer = setInterval(this.refresh, POLL_INTERVAL_MS)
+  },
+  beforeUnmount() {
+    clearInterval(this._timer)
+  },
+  methods: {
+    labelOf(name) {
+      const key = NAME_KEYS[name]
+      return key ? this.$t('serviceStatus.services.' + key) : name
+    },
+    async refresh() {
+      try {
+        const res = await api.getServiceStatus()
+        this.items = res.items || []
+      } catch (e) {
+        // 后端不可达时保留旧状态（头部另有 socket 连接灯指示整体断线）
+      }
+    },
+  },
+}
+</script>
+
+<style scoped>
+.service-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.svc {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  cursor: default;
+}
+.svc.ok { background: #dcfce7; color: #166534; }
+.svc.fail { background: #fee2e2; color: #991b1b; }
+.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+.svc.ok .dot { background: #22c55e; }
+.svc.fail .dot { background: #ef4444; }
+</style>

@@ -120,11 +120,19 @@ class TestLazyReconnect:
 class TestProbe:
     @pytest.mark.asyncio
     async def test_probe_alive(self, smoke):
-        """GETPOSE 真实往返 → True。"""
+        """GETPOSE 真实往返 → True（独立短连接，不建立/影响业务连接）。"""
         _, port = smoke
         client = RobotClient("127.0.0.1", port, mode="client")
         assert await client.probe() is True
-        assert client.is_connected
+        await client.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_probe_does_not_touch_business_connection(self, smoke):
+        """独立短连接探活：业务命令锁被占用时 probe 仍能完成（卡顿根因回归测试）。"""
+        _, port = smoke
+        client = RobotClient("127.0.0.1", port, mode="client")
+        async with client._cmd_lock:  # 模拟业务命令长时间持锁
+            assert await asyncio.wait_for(client.probe(), timeout=5) is True
         await client.disconnect()
 
     @pytest.mark.asyncio

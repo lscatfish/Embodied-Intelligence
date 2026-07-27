@@ -36,7 +36,9 @@ class TestDetectUsesToThread:
         img_path = tmp_path / "test.jpeg"
         cv2.imwrite(str(img_path), img)
 
-        backend = OpenCVDetectBackend(models={"obs": model}, image_dir=str(tmp_path))
+        backend = OpenCVDetectBackend(
+            models={"obs@default": model}, defaults={"obs": "default"}, image_dir=str(tmp_path)
+        )
 
         # 并发：detect + 一个 sleep(0) 协程
         loop_responsive = False
@@ -71,7 +73,9 @@ class TestDetectWithDisplacement:
         img_path = tmp_path / "test.jpeg"
         cv2.imwrite(str(img_path), img)
 
-        backend = OpenCVDetectBackend(models={"obs": model}, image_dir=str(tmp_path))
+        backend = OpenCVDetectBackend(
+            models={"obs@default": model}, defaults={"obs": "default"}, image_dir=str(tmp_path)
+        )
 
         # 无位移：320*0.5=160mm, 240*0.5=120mm
         results = await backend.detect("RED", "obs", image_path=str(img_path), current_pose_xy=(0.300, 0.100))
@@ -97,7 +101,9 @@ class TestDetectWithDisplacement:
         img_path = tmp_path / "test.jpeg"
         cv2.imwrite(str(img_path), img)
 
-        backend = OpenCVDetectBackend(models={"obs": model}, image_dir=str(tmp_path))
+        backend = OpenCVDetectBackend(
+            models={"obs@default": model}, defaults={"obs": "default"}, image_dir=str(tmp_path)
+        )
 
         # 不传 current_pose_xy → 不补偿
         results = await backend.detect("RED", "obs", image_path=str(img_path))
@@ -111,10 +117,11 @@ class TestCalibrationRealDetection:
         """confirm 后标定会话中的像素坐标来自实际检测，非硬编码。"""
         from unittest.mock import AsyncMock, MagicMock
 
-        from embodied_agent.config import AppConfig
-        from embodied_agent.gui.routes import create_router
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
+
+        from embodied_agent.config import AppConfig
+        from embodied_agent.gui.routes import create_router
 
         cfg = AppConfig(_env_file=None)
         gui = MagicMock()
@@ -156,7 +163,7 @@ class TestCalibrationRealDetection:
         client = TestClient(app)
 
         # 开始标定
-        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"})
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs", "height": 0.1})
         assert resp.status_code == 200
 
         # collect 应检测图像中的红色块
