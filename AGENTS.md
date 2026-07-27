@@ -38,6 +38,10 @@ uv run embodied-agent --help
 
 ## 架构概览
 
+> **⚠️ 坐标系与角度约定**：所有涉及坐标、角度、旋转的代码必须遵循
+> [`docs/design/coordinate-system.md`](docs/design/coordinate-system.md)。
+> 该文档定义了机器人基坐标系、图像坐标系、世界坐标系的轴向/正方向/角度符号/转换链路。
+
 **异步架构（asyncio 原生）+ 服务对象/任务对象 OOP**（2026-07-24 重写，详见
 `docs/superpowers/specs/2026-07-24-async-refactor-fix-plan.md`）：
 
