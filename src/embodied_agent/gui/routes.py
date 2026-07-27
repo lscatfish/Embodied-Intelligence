@@ -42,9 +42,16 @@ class ZoneGotoRequest(BaseModel):
     key: str
 
 
+class WaypointNoteRequest(BaseModel):
+    name: str
+    note: str
+
+
 class CalibDetectRequest(BaseModel):
-    zone: str  # "source"（物块源区） | "target"（托盘区）
     color: str
+    waypoint: str | None = None  # 新入参：拍照点位 key（优先）
+    layer: str | None = None  # 标定层名（缺省 = 该点位默认层）
+    zone: str | None = None  # 旧入参（兼容一个版本周期）：source→物块源区 / target→托盘区
 
 
 class CalibCheckStartRequest(BaseModel):
@@ -89,13 +96,9 @@ def _spawn_background(coro) -> None:
 
 
 # 拍照区（校核页展示）：key = WaypointManager 点位名
+# 显示名统一从点位 note 读取（中文名单一来源），此处只保留角色定义（哪些 key 是拍照区）
 # 任务一与任务二的任务卡是不同的物理拍照位，点位不共用
-ZONES = [
-    {"key": "scene_obs", "label": "任务一拍照区"},
-    {"key": "task_card_obs", "label": "任务二卡拍照区"},
-    {"key": "source_area_obs", "label": "物块源拍照区"},
-    {"key": "target_area_obs", "label": "托盘拍照区"},
-]
+ZONE_KEYS = ["scene_obs", "task_card_obs", "source_area_obs", "target_area_obs"]
 
 
 def create_router(
@@ -157,6 +160,15 @@ def create_router(
     @router.delete("/waypoints/{name}")
     async def delete_waypoint(name: str):
         gui.waypoints.delete(name)
+        return {"ok": True}
+
+    @router.post("/waypoints/note")
+    async def update_waypoint_note(req: WaypointNoteRequest):
+        """点位改名（note = 中文显示名，点位与校核页可编辑）。"""
+        try:
+            gui.waypoints.update_note(req.name, req.note)
+        except KeyError:
+            raise HTTPException(status_code=404, detail=f"点位 {req.name} 不存在") from None
         return {"ok": True}
 
     @router.post("/text_command")
@@ -268,9 +280,14 @@ def create_router(
 
     @router.get("/zones")
     async def list_zones():
-        """四个拍照区点位（含已存坐标）。"""
+        """四个拍照区点位（含已存坐标）。label 从点位 note 读取（中文名单一来源）。"""
         all_wp = gui.waypoints.list_all()
-        return {"zones": [{**z, "pose": all_wp.get(z["key"])} for z in ZONES]}
+        return {
+            "zones": [
+                {"key": key, "label": (all_wp.get(key) or {}).get("note") or key, "pose": all_wp.get(key)}
+                for key in ZONE_KEYS
+            ]
+        }
 
     @router.post("/zones/save")
     async def save_zone(req: ZoneGotoRequest):
@@ -303,19 +320,30 @@ def create_router(
 
     @router.post("/calibration/detect")
     async def calib_detect(req: CalibDetectRequest):
-        """在当前拍照位识别指定颜色（不移动机器人），返回相机坐标 + 基坐标。"""
+        """在当前拍照位识别指定颜色（不移动机器人），返回相机坐标 + 基坐标。
+
+        入参：waypoint（点位 key）+ 可选 layer + color；兼容旧入参 zone（source/target）。
+        托盘拍照区走 detect_trays，其余拍照区走 detect_blocks。
+        """
         _require_calibration()
         from embodied_agent.vision.opencv.backend import CalibrationNotReadyError
+
+        waypoint = req.waypoint
+        if waypoint is None:
+            if req.zone == "source":
+                waypoint = "source_area_obs"
+            elif req.zone == "target":
+                waypoint = "target_area_obs"
+        if waypoint is None:
+            raise HTTPException(status_code=400, detail="waypoint 必填（或兼容入参 zone: source|target）")
 
         ctx = gui.get_context()
         pose = await ctx.robot.get_pose()
         try:
-            if req.zone == "source":
-                objs = await ctx.vision.detect_blocks(req.color, pose, waypoint="source_area_obs")
-            elif req.zone == "target":
-                objs = await ctx.vision.detect_trays(req.color, pose, waypoint="target_area_obs")
+            if waypoint == "target_area_obs":
+                objs = await ctx.vision.detect_trays(req.color, pose, waypoint=waypoint, layer=req.layer)
             else:
-                raise HTTPException(status_code=400, detail="zone 必须是 source 或 target")
+                objs = await ctx.vision.detect_blocks(req.color, pose, waypoint=waypoint, layer=req.layer)
         except CalibrationNotReadyError as exc:
             # 错误三分（无标定/层不存在），前端据此渲染跳九点标定页的引导
             raise HTTPException(
@@ -501,8 +529,7 @@ def create_router(
         """四个拍照区的标定概况（默认层 + 层数 + 误差警示）。"""
         base = _homo_base()
         status = {}
-        for zone in ZONES:
-            key = zone["key"]
+        for key in ZONE_KEYS:
             models = HomographyModel.list_layers(key, base)
             default = HomographyModel.default_layer_name(key, base)
             default_model = next((m for m in models if m.layer == default), None)
