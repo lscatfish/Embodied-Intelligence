@@ -36,7 +36,8 @@ class TestDetectParsing:
         obj = result.objects[0]
         assert obj.x == pytest.approx(-47.437)
         assert obj.y == pytest.approx(-232.965)
-        assert obj.angle == pytest.approx(-9.174)
+        # VM 原始角度 -9.174（图像顺时针正），协议层取反为世界系逆时针正
+        assert obj.angle == pytest.approx(9.174)
 
     def test_multi_point(self, proto):
         raw = "BRANCH;2;RED;(-47.437;-232.965;-9.174)(-15.530;-51.353;-0.348);\r\n"

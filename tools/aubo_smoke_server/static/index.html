@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AUBO 冒烟服务端控制台</title>
+<style>
+:root {
+  --bg: #0f1923;
+  --card: #1a2733;
+  --border: #2a3f50;
+  --accent: #4fc3f7;
+  --accent-dim: #1a3a4a;
+  --green: #66bb6a;
+  --red: #ef5350;
+  --text: #e0e0e0;
+  --text-dim: #90a4ae;
+  --mono: 'Cascadia Code', 'Consolas', 'SF Mono', monospace;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
+
+.header { display: flex; align-items: center; justify-content: space-between; padding: 16px 24px; border-bottom: 1px solid var(--border); }
+.header h1 { font-size: 1.1em; font-weight: 600; color: var(--accent); }
+.header .status { display: flex; gap: 20px; font-size: 0.8em; color: var(--text-dim); }
+.header .status .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 4px; vertical-align: middle; }
+.dot-on { background: var(--green); box-shadow: 0 0 4px var(--green); }
+.dot-off { background: #555; }
+
+.layout { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto auto 1fr; gap: 12px; padding: 16px 24px; max-width: 1400px; margin: 0 auto; height: calc(100vh - 60px); }
+
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; }
+.card h2 { font-size: 0.75em; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-dim); margin-bottom: 10px; }
+
+/* 位姿面板 */
+.pose-card { grid-column: 1; grid-row: 1; }
+.pose-display { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-bottom: 12px; }
+.pose-display .cell { text-align: center; }
+.pose-display .cell label { display: block; font-size: 0.65em; color: var(--text-dim); margin-bottom: 2px; }
+.pose-display .cell span { font-family: var(--mono); font-size: 0.85em; color: var(--accent); }
+
+.pose-input { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+.pose-input .field { display: flex; flex-direction: column; }
+.pose-input .field label { font-size: 0.6em; color: var(--text-dim); margin-bottom: 2px; }
+.pose-input input { background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 6px 4px; border-radius: 4px; font-family: var(--mono); font-size: 0.8em; text-align: center; width: 100%; }
+.pose-input input:focus { outline: none; border-color: var(--accent); }
+
+.btn { background: var(--accent-dim); color: var(--accent); border: 1px solid var(--accent); padding: 6px 14px; border-radius: 4px; cursor: pointer; font-size: 0.8em; transition: all 0.15s; }
+.btn:hover { background: var(--accent); color: var(--bg); }
+.btn-sm { padding: 3px 8px; font-size: 0.7em; }
+.btn-danger { border-color: var(--red); color: var(--red); background: transparent; }
+.btn-danger:hover { background: var(--red); color: #fff; }
+
+/* IO + 配置 */
+.io-card { grid-column: 2; grid-row: 1; }
+.io-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+.io-item { display: flex; align-items: center; justify-content: space-between; background: var(--bg); border-radius: 6px; padding: 8px 12px; }
+.io-item .label { font-size: 0.8em; }
+.io-item .state { font-family: var(--mono); font-size: 0.75em; padding: 2px 8px; border-radius: 3px; }
+.state-on { background: rgba(102,187,106,0.15); color: var(--green); }
+.state-off { background: rgba(255,255,255,0.05); color: #666; }
+
+.config-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 0.8em; }
+.config-row label { color: var(--text-dim); white-space: nowrap; }
+.config-row select, .config-row input[type="range"] { flex: 1; }
+select { background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 5px 8px; border-radius: 4px; font-size: 0.85em; }
+input[type="range"] { accent-color: var(--accent); }
+.lat-val { font-family: var(--mono); color: var(--accent); min-width: 30px; }
+
+/* 预设 */
+.preset-card { grid-column: 1; grid-row: 2; }
+.preset-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.preset-chip { display: inline-flex; align-items: center; gap: 6px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 0.78em; cursor: pointer; transition: all 0.15s; }
+.preset-chip:hover { border-color: var(--accent); background: var(--accent-dim); }
+.preset-chip .coords { color: var(--text-dim); font-family: var(--mono); font-size: 0.85em; }
+.preset-chip .del { color: var(--red); cursor: pointer; font-weight: bold; margin-left: 2px; }
+.preset-chip .del:hover { color: #ff8a80; }
+.preset-add { display: flex; gap: 8px; }
+.preset-add input { flex: 1; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 6px 10px; border-radius: 4px; font-size: 0.8em; }
+.preset-add input:focus { outline: none; border-color: var(--accent); }
+
+/* 终端 */
+.terminal-card { grid-column: 2; grid-row: 2 / 4; display: flex; flex-direction: column; }
+.cmd-bar { display: flex; gap: 8px; margin-bottom: 8px; }
+.cmd-bar input { flex: 1; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 8px 12px; border-radius: 4px; font-family: var(--mono); font-size: 0.82em; }
+.cmd-bar input:focus { outline: none; border-color: var(--accent); }
+#terminal-log { flex: 1; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; overflow-y: auto; font-family: var(--mono); font-size: 0.78em; line-height: 1.6; white-space: pre-wrap; min-height: 200px; }
+#terminal-log .cmd { color: var(--accent); }
+#terminal-log .resp { color: var(--green); }
+#terminal-log .err { color: var(--red); }
+
+/* 快捷命令 */
+.quick-card { grid-column: 1; grid-row: 3; }
+.quick-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>AUBO 冒烟服务端</h1>
+  <div class="status">
+    <span><span class="dot dot-on" id="conn-dot"></span>TCP: <span id="conn-count">0</span></span>
+    <span>延迟: <span id="latency-display">0</span>s</span>
+    <span>注入: <span id="error-display">无</span></span>
+  </div>
+</div>
+
+<div class="layout">
+
+  <!-- 位姿 -->
+  <div class="card pose-card">
+    <h2>位姿状态（米 / 度，同示教器 RX/RY/RZ）</h2>
+    <div class="pose-display" style="grid-template-columns: repeat(6, 1fr);">
+      <div class="cell"><label>X</label><span id="p-x">-</span></div>
+      <div class="cell"><label>Y</label><span id="p-y">-</span></div>
+      <div class="cell"><label>Z</label><span id="p-z">-</span></div>
+      <div class="cell"><label>RX</label><span id="p-roll">-</span></div>
+      <div class="cell"><label>RY</label><span id="p-pitch">-</span></div>
+      <div class="cell"><label>RZ</label><span id="p-yaw">-</span></div>
+    </div>
+    <div style="font-size:0.65em;color:var(--text-dim);font-family:var(--mono);margin-bottom:12px;">
+      四元数: <span id="p-quat">-</span>
+    </div>
+    <h2>设定位姿（可直接填入示教器 RX/RY/RZ 值）</h2>
+    <div class="pose-input" style="grid-template-columns: repeat(6, 1fr);">
+      <div class="field"><label>X</label><input type="number" id="s-x" step="0.001"></div>
+      <div class="field"><label>Y</label><input type="number" id="s-y" step="0.001"></div>
+      <div class="field"><label>Z</label><input type="number" id="s-z" step="0.001"></div>
+      <div class="field"><label>RX°</label><input type="number" id="s-roll" step="0.1"></div>
+      <div class="field"><label>RY°</label><input type="number" id="s-pitch" step="0.1"></div>
+      <div class="field"><label>RZ°</label><input type="number" id="s-yaw" step="0.1"></div>
+    </div>
+    <div style="margin-top:10px"><button class="btn" onclick="applyPose()">应用位姿</button></div>
+  </div>
+
+  <!-- IO + 配置 -->
+  <div class="card io-card">
+    <h2>IO & 故障注入</h2>
+    <div class="io-grid">
+      <div class="io-item">
+        <span class="label">吸盘</span>
+        <span class="state state-off" id="suction-state">OFF</span>
+        <button class="btn btn-sm" onclick="toggleIO('suction')">切换</button>
+      </div>
+      <div class="io-item">
+        <span class="label">光源</span>
+        <span class="state state-off" id="light-state">OFF</span>
+        <button class="btn btn-sm" onclick="toggleIO('light')">切换</button>
+      </div>
+    </div>
+    <div class="config-row">
+      <label>注入命令</label>
+      <select id="error-cmd" onchange="setConfig()">
+        <option value="">无</option>
+        <option>MOVEJ</option><option>MOVEL</option><option>MOVE_REL</option>
+        <option>ROTATE_REL</option><option>DESCEND</option><option>ASCEND</option>
+        <option>HOME</option><option>GRIP</option><option>RELEASE</option>
+        <option>GETPOSE</option><option>SPEED</option><option>STOP</option>
+      </select>
+    </div>
+    <div class="config-row">
+      <label>运动延迟</label>
+      <input type="range" id="latency-slider" min="0" max="5" step="0.1" value="0" oninput="updateLatency()">
+      <span class="lat-val" id="lat-val">0s</span>
+    </div>
+  </div>
+
+  <!-- 预设 -->
+  <div class="card preset-card">
+    <h2>预设位姿</h2>
+    <div class="preset-list" id="preset-list"></div>
+    <div class="preset-add">
+      <input type="text" id="preset-name" placeholder="预设名称" onkeydown="if(event.key==='Enter')savePreset()">
+      <button class="btn btn-sm" onclick="savePreset()">保存当前位姿</button>
+    </div>
+  </div>
+
+  <!-- 终端 -->
+  <div class="card terminal-card">
+    <h2>命令终端</h2>
+    <div class="cmd-bar">
+      <input type="text" id="cmd-input" placeholder="MOVEJ,0.3,-0.2,0.15,1,0,0,0" onkeydown="if(event.key==='Enter')sendCmd()">
+      <button class="btn" onclick="sendCmd()">发送</button>
+    </div>
+    <div id="terminal-log"></div>
+  </div>
+
+  <!-- 快捷命令 -->
+  <div class="card quick-card">
+    <h2>快捷命令</h2>
+    <div class="quick-btns">
+      <button class="btn btn-sm" onclick="quickCmd('GETPOSE')">GETPOSE</button>
+      <button class="btn btn-sm" onclick="quickCmd('HOME')">HOME</button>
+      <button class="btn btn-sm" onclick="quickCmd('GRIP')">GRIP</button>
+      <button class="btn btn-sm" onclick="quickCmd('RELEASE')">RELEASE</button>
+      <button class="btn btn-sm" onclick="quickCmd('LIGHT_ON')">LIGHT_ON</button>
+      <button class="btn btn-sm" onclick="quickCmd('LIGHT_OFF')">LIGHT_OFF</button>
+      <button class="btn btn-sm" onclick="quickCmd('STOP')">STOP</button>
+      <button class="btn btn-sm" onclick="quickCmd('DESCEND,0.05')">DESCEND 5cm</button>
+      <button class="btn btn-sm" onclick="quickCmd('ASCEND,0.05')">ASCEND 5cm</button>
+    </div>
+  </div>
+
+</div>
+
+<script>
+let currentPose = [0,0,0,1,0,0,0];
+
+function quatToRpy(qw, qx, qy, qz) {
+  const roll = Math.atan2(2*(qw*qx + qy*qz), 1 - 2*(qx*qx + qy*qy));
+  const pitch = Math.asin(Math.max(-1, Math.min(1, 2*(qw*qy - qz*qx))));
+  const yaw = Math.atan2(2*(qw*qz + qx*qy), 1 - 2*(qy*qy + qz*qz));
+  return [roll * 180/Math.PI, pitch * 180/Math.PI, yaw * 180/Math.PI];
+}
+
+function rpyToQuat(rollDeg, pitchDeg, yawDeg) {
+  const r = rollDeg * Math.PI/180, p = pitchDeg * Math.PI/180, y = yawDeg * Math.PI/180;
+  const cr = Math.cos(r/2), sr = Math.sin(r/2);
+  const cp = Math.cos(p/2), sp = Math.sin(p/2);
+  const cy = Math.cos(y/2), sy = Math.sin(y/2);
+  return [
+    cr*cp*cy + sr*sp*sy,
+    sr*cp*cy - cr*sp*sy,
+    cr*sp*cy + sr*cp*sy,
+    cr*cp*sy - sr*sp*cy
+  ];
+}
+
+async function api(method, path, body) {
+  const opts = { method, headers: {'Content-Type':'application/json'} };
+  if (body) opts.body = JSON.stringify(body);
+  const res = await fetch(path, opts);
+  return res.json();
+}
+
+async function poll() {
+  try {
+    const [poseData, connData, ioData, cfgData] = await Promise.all([
+      api('GET', '/api/pose'), api('GET', '/api/connections'),
+      api('GET', '/api/io'), api('GET', '/api/config'),
+    ]);
+    currentPose = poseData.pose;
+    const [x, y, z, qw, qx, qy, qz] = poseData.pose;
+    document.getElementById('p-x').textContent = x.toFixed(4);
+    document.getElementById('p-y').textContent = y.toFixed(4);
+    document.getElementById('p-z').textContent = z.toFixed(4);
+    const [roll, pitch, yaw] = quatToRpy(qw, qx, qy, qz);
+    document.getElementById('p-roll').textContent = roll.toFixed(1) + '°';
+    document.getElementById('p-pitch').textContent = pitch.toFixed(1) + '°';
+    document.getElementById('p-yaw').textContent = yaw.toFixed(1) + '°';
+    document.getElementById('p-quat').textContent = `[${qw.toFixed(4)}, ${qx.toFixed(4)}, ${qy.toFixed(4)}, ${qz.toFixed(4)}]`;
+    document.getElementById('conn-count').textContent = connData.count;
+    document.getElementById('conn-dot').className = 'dot ' + (connData.count > 0 ? 'dot-on' : 'dot-off');
+    setIO('suction', ioData.suction);
+    setIO('light', ioData.light);
+    document.getElementById('latency-display').textContent = cfgData.latency;
+    document.getElementById('error-display').textContent = cfgData.error_cmd || '无';
+  } catch(e) {}
+}
+
+function setIO(name, on) {
+  const el = document.getElementById(name + '-state');
+  el.textContent = on ? 'ON' : 'OFF';
+  el.className = 'state ' + (on ? 'state-on' : 'state-off');
+}
+
+async function applyPose() {
+  const x = parseFloat(document.getElementById('s-x').value);
+  const y = parseFloat(document.getElementById('s-y').value);
+  const z = parseFloat(document.getElementById('s-z').value);
+  const roll = parseFloat(document.getElementById('s-roll').value);
+  const pitch = parseFloat(document.getElementById('s-pitch').value);
+  const yaw = parseFloat(document.getElementById('s-yaw').value);
+  if ([x,y,z,roll,pitch,yaw].some(isNaN)) { alert('请填写全部 6 个数值（X/Y/Z/RX/RY/RZ）'); return; }
+  const [qw, qx, qy, qz] = rpyToQuat(roll, pitch, yaw);
+  await api('POST', '/api/pose', { pose: [x, y, z, qw, qx, qy, qz] });
+  poll();
+}
+
+async function toggleIO(name) {
+  const d = await api('GET', '/api/io');
+  await api('POST', '/api/io', { [name]: !d[name] });
+  poll();
+}
+
+async function loadPresets() {
+  const data = await api('GET', '/api/presets');
+  const el = document.getElementById('preset-list');
+  el.innerHTML = '';
+  for (const [name, pose] of Object.entries(data.presets)) {
+    const chip = document.createElement('div');
+    chip.className = 'preset-chip';
+    chip.onclick = () => applyPreset(name);
+    chip.innerHTML = `<span>${name}</span>
+      <span class="coords">${pose.slice(0,3).map(v=>v.toFixed(3)).join(', ')}</span>
+      <span class="del" onclick="event.stopPropagation();deletePreset('${name.replace(/'/g,"\\'")}')">×</span>`;
+    el.appendChild(chip);
+  }
+}
+
+async function applyPreset(name) { await api('POST', '/api/presets/apply', { name }); poll(); }
+async function savePreset() {
+  const name = document.getElementById('preset-name').value.trim();
+  if (!name) return;
+  await api('POST', '/api/presets', { name, pose: currentPose });
+  document.getElementById('preset-name').value = '';
+  loadPresets();
+}
+async function deletePreset(name) { await api('DELETE', '/api/presets', { name }); loadPresets(); }
+
+async function setConfig() {
+  const errorCmd = document.getElementById('error-cmd').value || null;
+  const latency = parseFloat(document.getElementById('latency-slider').value);
+  await api('POST', '/api/config', { error_cmd: errorCmd, latency });
+  poll();
+}
+function updateLatency() {
+  document.getElementById('lat-val').textContent = document.getElementById('latency-slider').value + 's';
+  setConfig();
+}
+
+async function sendCmd() {
+  const input = document.getElementById('cmd-input');
+  const cmd = input.value.trim();
+  if (!cmd) return;
+  const data = await api('POST', '/api/command', { command: cmd });
+  appendLog(cmd, data.response);
+  input.value = '';
+  poll();
+}
+function quickCmd(cmd) {
+  api('POST', '/api/command', { command: cmd }).then(data => { appendLog(cmd, data.response); poll(); });
+}
+function appendLog(cmd, resp) {
+  const log = document.getElementById('terminal-log');
+  const isErr = resp.startsWith('ERROR');
+  log.innerHTML += `<span class="cmd">&gt; ${cmd}</span>\n<span class="${isErr?'err':'resp'}">&lt; ${resp}</span>\n`;
+  log.scrollTop = log.scrollHeight;
+}
+
+setInterval(poll, 500);
+poll();
+loadPresets();
+</script>
+</body>
+</html>

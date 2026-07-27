@@ -62,14 +62,24 @@ def debug() -> None:
 
 
 def _load_tool_module(tool_name: str):
-    """importlib 加载 tools/<tool_name>/main.py（含 sys.modules 注册，dataclass 需要）。"""
+    """importlib 加载 tools/<tool_name>/main.py（先注册包，支持相对 import）。"""
     import importlib.util
     import sys
     from pathlib import Path
 
-    spec = importlib.util.spec_from_file_location(
-        f"{tool_name}_main", Path(__file__).resolve().parents[2] / "tools" / tool_name / "main.py"
-    )
+    tool_dir = Path(__file__).resolve().parents[2] / "tools" / tool_name
+
+    # 先注册包（__init__.py），使 main.py 中的相对 import 生效
+    if tool_name not in sys.modules:
+        pkg_init = tool_dir / "__init__.py"
+        pkg_spec = importlib.util.spec_from_file_location(
+            tool_name, pkg_init, submodule_search_locations=[str(tool_dir)]
+        )
+        pkg = importlib.util.module_from_spec(pkg_spec)
+        sys.modules[tool_name] = pkg
+        pkg_spec.loader.exec_module(pkg)
+
+    spec = importlib.util.spec_from_file_location(f"{tool_name}.main", tool_dir / "main.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -165,24 +175,31 @@ def debug_vm(
     "--latency", default=0.0, show_default=True, type=float, help="运动命令响应前 sleep 秒数（模拟机械臂运动耗时）"
 )
 @click.option("--error-cmd", default=None, metavar="CMD", help="ERROR 注入：指定命令（如 MOVEJ）恒回 ERROR,INJECTED")
-def debug_robot(host: str, port: int, pose: str | None, latency: float, error_cmd: str | None) -> None:
-    """启动 AUBO 冒烟服务端（状态化位姿，替代真实机械臂离线联调）。
+@click.option("--http-port", default=9091, show_default=True, type=int, help="HTTP 控制页端口")
+@click.option("--presets", default=None, metavar="PATH", help="预设位姿 JSON 文件路径（默认使用包内 presets.json）")
+def debug_robot(
+    host: str, port: int, pose: str | None, latency: float, error_cmd: str | None, http_port: int, presets: str | None
+) -> None:
+    """启动 AUBO 冒烟服务端（asyncio TCP + Web 控制页，替代真实机械臂离线联调）。
 
-    与现役 robot_tcp_server.aubo 同角色（机器人做 TCP 服务端）：MOVEJ/MOVEL
-    更新内部位姿、相对命令平移、GETPOSE 回当前值，任务流程可离线跑全程。
+    与现役 robot_tcp_server.aubo 同角色（机器人做 TCP 服务端）：完整实现 14 条命令，
+    含四元数旋转和 IK 越界检查。Web 控制页可实时调位姿、切预设、注入故障。
     """
     from embodied_agent.gui.ops import host_info
 
     smoke = _load_tool_module("aubo_smoke_server")
-    argv = ["--host", host, "--port", str(port), "--latency", str(latency)]
+    argv = ["--host", host, "--port", str(port), "--latency", str(latency), "--http-port", str(http_port)]
     if pose:
         argv += ["--pose", pose]
     if error_cmd:
         argv += ["--error-cmd", error_cmd]
+    if presets:
+        argv += ["--presets", presets]
 
     switch_ip = host_info.get_switch_ip()
     click.echo("接入提示：Web 配置页确认 ROBOT_MODE=client，并把 ROBOT_HOST 改为本机 IP 保存（热更新免重启）：")
     click.echo(f"  本机有线 IP: {switch_ip or '未检测到，请手动确认'}:{port}")
+    click.echo(f"  Web 控制页: http://{switch_ip or '127.0.0.1'}:{http_port}")
     raise SystemExit(smoke.main(argv))
 
 

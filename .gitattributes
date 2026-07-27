@@ -7,3 +7,4 @@
 *.yml text eol=lf
 *.yaml text eol=lf
 deploy/linux/bridge_dist/.env text eol=lf
+tools/vm_smoke_server/data/smoke_images/testing-data/**/*.jpg filter=lfs diff=lfs merge=lfs -text

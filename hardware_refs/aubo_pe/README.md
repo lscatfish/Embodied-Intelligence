@@ -1,7 +1,7 @@
 # AUBO 逐轮抓取放置程序
 
-本目录只保留最终机械臂程序及其中文注释版；Windows 调试服务端位于
-`tools/aubo_mock_master_server.py`。
+本目录只保留最终机械臂程序及其中文注释版；调试用冒烟服务端位于
+`tools/aubo_smoke_server/`（`uv run embodied-agent debug robot`）。
 
 ## 文件说明
 
@@ -9,7 +9,7 @@
 | --- | --- |
 | `iterative_pick_place_client.aubo` | AUBO PE 实际运行的 ASCII 主程序 |
 | `iterative_pick_place_client_commented.aubo` | 与主程序执行代码一致的中文分模块注释版 |
-| `../tools/aubo_mock_master_server.py` | Windows 上运行的 TCP 模拟总控，仅供调试 |
+| `tools/aubo_smoke_server/` | 状态化 TCP 冒烟服务端（`uv run embodied-agent debug robot`） |
 
 注释版采用 UTF-8 无 BOM。如果 AUBO PE 导入中文文件时乱码或解析失败，请使用
 ASCII 主程序；两份 AUBO 文件去掉注释和空行后的执行代码一致。
@@ -70,27 +70,18 @@ DESCEND_DISTANCE = 0.05
 程序启动时的当前位置会被记录为拍照位，因此启动前必须先用示教器把机械臂移动到
 已经确认安全的拍照姿态。
 
-## Windows 模拟总控
+## 调试用冒烟服务端
 
-`tools/aubo_mock_master_server.py` 仅用于机械臂调试，不连接 VisionMaster，
-也不能替代正式比赛总控程序。它只使用 Python 标准库。
+`tools/aubo_smoke_server/`（`uv run embodied-agent debug robot`）是状态化 TCP 冒烟服务端，
+完整实现命令-响应协议（MOVEJ→OK / GETPOSE→POSE,...），支持 Web 控制页实时调位姿。
 
 在仓库根目录运行：
 
-```powershell
-python .\tools\aubo_mock_master_server.py
+```bash
+uv run embodied-agent debug robot
 ```
 
-默认监听 `0.0.0.0:8888`。修改测试坐标时，只编辑脚本顶部的：
-
-```python
-PICK_X = 0.300
-PICK_Y = -0.200
-PICK_RZ = 0.000
-PLACE_X = 0.400
-PLACE_Y = -0.100
-PLACE_RZ = 0.000
-```
+默认监听 `0.0.0.0:8888`（TCP）+ `0.0.0.0:9091`（HTTP 控制页）。
 
 ## 推荐调试顺序
 

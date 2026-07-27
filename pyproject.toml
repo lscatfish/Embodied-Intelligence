@@ -60,6 +60,7 @@ speech = [
     "websockets>=12.0",
 ]
 dev = [
+    "aiohttp>=3.9.0",
     "mypy>=1.0.0",
     "pytest>=8.0.0",
     "pytest-asyncio>=0.21.0",

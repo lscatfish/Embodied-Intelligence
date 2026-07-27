@@ -204,7 +204,7 @@ EAI_BOX 麦克风
 | `eai_diag` | `tools/eai_diag/main.py` | EAI_BOX 卡死瞬间 SSH 取证（进程/日志/aplay/网络/内存） |
 | `benchmarks` | `tools/benchmarks/tts_cpu_vs_gpu.py` | Piper TTS CPU 基准 + ASR unload 副作用复现 |
 
-> 仓库中另有 `aubo_mock_master`、`aubo_mock_client`、`speech_mock`、`vm_tcp_test` 等旧 mock/测试工具，详见 `tools/README.md`。
+> 仓库中另有 `speech_mock`、`vm_tcp_test` 等辅助工具，详见 `tools/README.md`。
 
 ## 比赛完整流程
 

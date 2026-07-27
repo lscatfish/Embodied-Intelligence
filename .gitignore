@@ -77,6 +77,7 @@ docs/_build/
 # PyBuilder
 .pybuilder/
 target/
+!tools/vm_smoke_server/data/smoke_images/testing-data/*/target/
 
 # Jupyter Notebook
 .ipynb_checkpoints
@@ -266,6 +267,7 @@ deploy/linux/config/.env
 # Data
 data/
 !tools/vm_smoke_server/data/
+!tools/aubo_smoke_server/data/
 hardware_refs/aubo_dev/
 .qoder/
 .claude/worktree/

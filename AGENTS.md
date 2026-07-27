@@ -78,8 +78,8 @@ logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/�
 
 ## 重要约束
 
-- **`tools/` 不得侵入 `src/`**：`tools/` 下的工具（冒烟服务等）是独立辅助包，不得 import `src/embodied_agent` 的任何模块，
-  不得在 `src/` 中创建文件或修改 `src/` 代码。`src/` 可以调用 `tools/`（如 CLI 启动冒烟服务），但反向禁止。
+- **⚠️【强制】`tools/` 绝对不得侵入 `src/`**：`tools/` 下的工具（冒烟服务等）是独立辅助包，不得 import `src/embodied_agent` 的任何模块，
+  不得在 `src/` 中创建文件或修改 `src/` 代码。`src/` 可以调用 `tools/`（如 CLI 启动冒烟服务），但反向禁止。**任何对 `src/` 的改动都不允许由 `tools/` 需求驱动。**
 - **面向对象范式（强制）**：业务封装为服务对象/任务对象的单元组件。服务对象暴露高阶方法
   （如 `robot.pick_at(pose)`、`vision.find_block(color, pose)`），调用方不关心内部实现；
   任务对象内部编排各服务对象的方法。新增功能 = 给服务对象加方法 / 加任务对象，
@@ -155,6 +155,23 @@ tests/
 ### tools/
 
 每个工具独立成包（包名即工具名），详见 [tools/README.md](tools/README.md)。
+
+冒烟服务架构（离线联调用，替代真实硬件）：
+
+| 工具 | 启动方式 | 端口 | 技术栈 |
+|------|----------|------|--------|
+| `vm_smoke_server/` | `debug vm` | TCP :8000 + HTTP :9090 | socketserver + 手写 HTTP |
+| `aubo_smoke_server/` | `debug robot` | TCP :8888 + HTTP :9091 | asyncio + aiohttp |
+
+`aubo_smoke_server` 内部结构：
+- `state.py`：ArmState（位姿 + IO + 四元数运算 + IK 越界检查）
+- `server.py`：asyncio TCP 服务端，完整实现 `robot_tcp_server.aubo` 的 14 条命令
+- `web.py`：aiohttp REST API（位姿/IO/预设/错误注入/延迟/命令终端/连接数）
+- `static/index.html`：单文件 Web 控制台（深色主题，500ms 轮询）
+- `data/presets.json`：预设位姿（git 跟踪，Web 可编辑）
+
+冒烟服务与 `src/` 的关系：CLI（`src/embodied_agent/cli.py`）通过 `importlib` 动态加载 `tools/*/main.py` 并传 argv，
+冒烟服务不 import `src/` 的任何模块。测试通过 `sys.path.insert` 直接 import 冒烟服务包。
 
 ## 补充说明
 

@@ -19,8 +19,7 @@ tools/<工具名>/
 
 | 包名 | 用途 | 作者 |
 |------|------|------|
-| `aubo_mock_master/` | 模拟 PC 总控服务端（监听 8888），供 Lua 脚本协议调试 | 雷轶雄、lscatfish |
-| `aubo_mock_client/` | 模拟 AUBO 机械臂 TCP 客户端，连接 Agent 联调 | lscatfish |
+| `aubo_smoke_server/` | AUBO 机械臂状态化 TCP 冒烟服务端（asyncio，全协议 + Web 控制页） | lscatfish |
 | `speech_mock/` | Speech WebSocket mock 服务端（:8765），模拟 EAI_BOX 语音事件 | lscatfish |
 | `speech_assets/` | 批量生成预合成 TTS 语音文件 | lscatfish |
 | `vm_smoke_server/` | VisionMaster TCP 冒烟模拟服务端（V2.0 协议，--region 定区域） | lscatfish |

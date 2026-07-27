@@ -61,7 +61,8 @@ class TestDetect:
         result = await client.detect_objects("RED")
         assert len(result.objects) == 1
         assert result.objects[0].x == pytest.approx(-47.437)
-        assert result.objects[0].angle == pytest.approx(-9.174)
+        # VM 原始角度 -9.174（图像顺时针正），协议层取反为世界系逆时针正
+        assert result.objects[0].angle == pytest.approx(9.174)
 
     @pytest.mark.asyncio
     async def test_detect_chinese_color(self, vm_pair):
