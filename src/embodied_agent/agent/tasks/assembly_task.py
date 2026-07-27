@@ -108,7 +108,7 @@ class AssemblyTaskRunner(BaseTask):
         await self._goto_obs("source_area_obs")
         await ctx.robot.light(True)
         pose = await ctx.robot.get_pose()
-        block = await ctx.vision.find_block(block_color, pose)
+        block = await ctx.vision.find_block(block_color, pose, waypoint="source_area_obs")
         await ctx.robot.light(False)
         ctx.check_cancel()
 
@@ -120,7 +120,7 @@ class AssemblyTaskRunner(BaseTask):
         await self._goto_obs("target_area_obs")
         await ctx.robot.light(True)
         pose = await ctx.robot.get_pose()
-        tray = await ctx.vision.find_tray(target_color, pose)
+        tray = await ctx.vision.find_tray(target_color, pose, waypoint="target_area_obs")
         await ctx.robot.light(False)
         ctx.check_cancel()
 
@@ -129,15 +129,15 @@ class AssemblyTaskRunner(BaseTask):
             return False
 
         # 3. 抓取 → 放置（坐标解算 = 物体对象的方法）
-        await ctx.robot.pick_at(block.to_pick_pose(ctx.transform))
+        await ctx.robot.pick_at(block.to_pick_target())
         ctx.check_cancel()
-        await ctx.robot.place_at(tray.to_place_pose(ctx.transform))
+        await ctx.robot.place_at(tray.to_place_target())
         ctx.check_cancel()
 
         # 4. 放置后复测（T_ 色块被遮挡 = 成功）
         await self._goto_obs("target_area_obs")
         pose = await ctx.robot.get_pose()
-        placed_ok = await ctx.vision.confirm_placed(target_color, pose)
+        placed_ok = await ctx.vision.confirm_placed(target_color, pose, waypoint="target_area_obs")
 
         # 5. 更新已放置状态（基坐标）
         ctx.world.mark_placed(block, tray, ctx.vision.base_position(tray))
@@ -164,9 +164,9 @@ class AssemblyTaskRunner(BaseTask):
                     await self._goto_obs(wp)
                     pose = await ctx.robot.get_pose()
                     if area == "B":
-                        objs = await ctx.vision.detect_blocks(color_zh, pose)
+                        objs = await ctx.vision.detect_blocks(color_zh, pose, waypoint=wp)
                     else:
-                        objs = await ctx.vision.detect_trays(color_zh, pose)
+                        objs = await ctx.vision.detect_trays(color_zh, pose, waypoint=wp)
                     if objs:
                         samples.append(ctx.vision.base_position(objs[0]))
                 if samples:

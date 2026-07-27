@@ -18,8 +18,8 @@ from embodied_agent.robot.waypoint import WaypointManager
 # EAI_BOX 被动探活：盒子心跳 5s 一拍，>10s 无推送（容忍丢一拍）判失联
 _EAI_BOX_STALE_S = 10.0
 # 状态条看门狗：后台循环探活，HTTP 只读缓存（请求零延迟，探活与业务解耦）
-_PROBE_INTERVAL_HEALTHY_S = 8.0  # 全部在线时的探活间隔
-_PROBE_INTERVAL_DEGRADED_S = 15.0  # 有服务离线时的退避间隔（离线设备不反复探测）
+_PROBE_INTERVAL_HEALTHY_S = 3.0  # 全部在线时的探活间隔
+_PROBE_INTERVAL_DEGRADED_S = 6.0  # 有服务离线时的退避间隔（离线设备不反复探测）
 _PROBE_FAIL_THRESHOLD = 2  # 连续失败 N 次才标离线（单次抖动不翻转显示）
 
 # 状态条服务清单（name 即前端徽标文案，顺序即展示顺序）
@@ -83,7 +83,7 @@ class GuiServer:
         return self._orchestrator.ctx
 
     def get_transform_offset(self) -> dict:
-        return self._orchestrator.ctx.transform.offset
+        return self._orchestrator.ctx.robot.transform_offset
 
     # ─── 推送（Agent 调用，均为同步，内部调度 emit） ───
 
@@ -149,10 +149,17 @@ class GuiServer:
         items = []
         if self._orchestrator:
             ctx = self._orchestrator.ctx
-            robot_ok, vision_ok, (speech_ok, speech_msg) = await asyncio.gather(
+            # 每路探活隔离：一路非预期异常只降级该项，不拖垮整个预检（与看门狗一致）
+            robot_r, vision_r, speech_r = await asyncio.gather(
                 ctx.robot.probe(),
                 ctx.vision.probe(),
                 self._speech_status(ctx),
+                return_exceptions=True,
+            )
+            robot_ok = robot_r is True
+            vision_ok = vision_r is True
+            speech_ok, speech_msg = (
+                speech_r if isinstance(speech_r, tuple) else (False, f"探活异常: {speech_r}")
             )
             # 机器人：GETPOSE 真实往返（只读；复用业务连接，离线时锁内惰性重连）
             if robot_ok:
@@ -203,7 +210,10 @@ class GuiServer:
         """五项服务状态（读缓存）。后台看门狗按节奏探活；首次调用同步探一次。"""
         self._ensure_status_watchdog()
         if self._status_items is None:
-            await self._probe_services_once()
+            try:
+                await self._probe_services_once()
+            except Exception as exc:  # noqa: BLE001 - 首次探活失败不抛 500，返回空列表
+                self.logger.log("gui", "status_probe_error", f"首次状态探活异常: {exc}", level="warning")
         return self._status_items or []
 
     def _ensure_status_watchdog(self) -> None:
@@ -223,7 +233,7 @@ class GuiServer:
             try:
                 await self._probe_services_once()
             except Exception as exc:  # noqa: BLE001 - 看门狗单轮失败不影响下轮
-                self.logger.log("gui", "status_probe_error", f"状态探活异常: {exc}", level="debug")
+                self.logger.log("gui", "status_probe_error", f"状态探活异常: {exc}", level="warning")
 
     async def _probe_services_once(self) -> None:
         """探活一轮并合并防抖：连续失败 ≥2 次才标离线；一次成功立即恢复在线。"""
@@ -246,15 +256,30 @@ class GuiServer:
         if not self._orchestrator:
             return [{"name": n, "ok": False, "msg": "Agent 未启动"} for n in _SERVICE_NAMES]
         ctx = self._orchestrator.ctx
-        robot_ok, vision_ok, (speech_ok, speech_msg), ai_ok = await asyncio.gather(
+        # 每路探活隔离：return_exceptions=True，一路抛异常只降级该项，不丢整轮
+        # （旧实现裸 gather 一路异常整轮作废 → 缓存定格、徽标永不更新的根因）
+        robot_r, vision_r, speech_r, ai_r = await asyncio.gather(
             ctx.robot.probe(),
             ctx.vision.probe(),
             self._speech_status(ctx),
             ctx.ai.probe(),
+            return_exceptions=True,
         )
+        robot_ok = robot_r is True
+        vision_ok = vision_r is True
+        speech_ok, speech_msg = (
+            speech_r if isinstance(speech_r, tuple) else (False, f"探活异常: {speech_r}")
+        )
+        ai_ok = ai_r is True
+
+        def _probe_msg(ok: bool, result) -> str:
+            if ok:
+                return "探活通过"
+            return f"无响应（{result}）" if isinstance(result, BaseException) else "无响应"
+
         return [
-            {"name": "机器人", "ok": robot_ok, "msg": "探活通过" if robot_ok else "无响应"},
-            {"name": "视觉", "ok": vision_ok, "msg": "探活通过" if vision_ok else "无响应"},
+            {"name": "机器人", "ok": robot_ok, "msg": _probe_msg(robot_ok, robot_r)},
+            {"name": "视觉", "ok": vision_ok, "msg": _probe_msg(vision_ok, vision_r)},
             {"name": "语音", "ok": speech_ok, "msg": speech_msg},
             self._eai_box_status(),
             {"name": "大模型", "ok": ai_ok, "msg": "已连接" if ai_ok else f"不可达（{ctx.config.ai_base_url}）"},

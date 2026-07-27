@@ -1,15 +1,16 @@
-"""视觉服务对象：检测 + 基坐标解算 + 同色消歧 + 放置复测。
+"""视觉服务对象：检测路由 + 同色消歧。
 
-对上（任务对象）只暴露简单方法，内部组合 VmClient、CoordinateTransform、WorldState。
-所有消歧/占用比较都在机器人基坐标系进行（不同拍照位姿下相机坐标不可比）。
+对上（任务对象）只暴露简单方法，内部按 vision_backend 路由到检测适配器
+（VmDetectAdapter / OpenCVDetectBackend）。两适配器都输出绝对坐标（米），
+消歧/占用比较在机器人基坐标系进行（不同拍照位姿下相机坐标不可比）。
 """
 
 from __future__ import annotations
 
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.pose import RobotPose
-from embodied_agent.transform.coordinate import CoordinateTransform
-from embodied_agent.vision.colors import to_en, to_zh
+from embodied_agent.vision.backend import DetectBackend
+from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.vm_client import VmClient
 
@@ -53,16 +54,13 @@ class WorldState:
 
 
 class VisionService:
-    """视觉服务。任务对象只调这里的方法，不关心 VM 协议与消歧细节。"""
+    """视觉服务。任务对象只调这里的方法，不关心后端与消歧细节。"""
 
-    def __init__(
-        self, vm: VmClient | None, transform: CoordinateTransform, world: WorldState, logger=None, backend=None
-    ):
-        self._vm = vm
-        self._transform = transform
+    def __init__(self, vm: VmClient, backend: DetectBackend, world: WorldState, logger=None):
+        self._vm = vm  # 共享连接层：拍照 / 探活 / 裸检测（两后端都走 VM TCP）
+        self._backend = backend  # 检测接缝：VmDetectAdapter / OpenCVDetectBackend
         self._world = world
         self._logger = logger  # AgentLogger | None
-        self._backend = backend  # DetectBackend | None（opencv 模式）
 
     @property
     def is_connected(self) -> bool:
@@ -73,14 +71,11 @@ class VisionService:
         await self._vm.apply_config(host=host, port=port, timeout=timeout, image_dir=image_dir)
 
     async def probe(self) -> bool:
-        """探活：真实收发往返验证 VM 服务在线（透传 VmClient）。"""
+        """探活：透传 VmClient（复用业务连接主动往返）。"""
         return await self._vm.probe()
 
     async def detect_raw(self, color: str):
-        """裸检测（调试用）：不做区域包装与消歧，直接返回 VM 的 DetectResult。
-
-        Debug 页单独验证视觉链路用；业务流程请用 detect_blocks/detect_trays。
-        """
+        """裸检测（调试用）：不做区域包装与消歧，直接返回 VM 的 DetectResult（相机系 mm）。"""
         return await self._vm.detect_objects(color)
 
     # ─── 拍照 ───
@@ -90,38 +85,29 @@ class VisionService:
         """触发任务卡拍照，返回新图片路径。"""
         return await self._vm.capture_task_card()
 
-    # ─── 检测（原始列表，物体已带 capture_pose） ───
+    # ─── 检测（原始列表，物体已带绝对坐标与 capture_pose） ───
 
     @logged("vision")
     async def detect_blocks(
-        self, color: str, capture_pose: RobotPose, *, waypoint: str | None = None, layer: str | None = None
+        self, color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None
     ) -> list[BlockObject]:
-        """检测源区指定颜色方块。VM 模式返回相机坐标；OpenCV 模式（waypoint 非 None）返回世界坐标 mm。
-
-        layer: 标定层名（OpenCV 模式）；None 时用该观察位的默认层。
-        """
-        if self._backend and waypoint:
-            objects = await self._backend.detect(color, waypoint, layer=layer)
-            return [self._wrap_world(obj, BlockObject, color, capture_pose) for obj in objects]
-        result = await self._vm.detect_objects(color)
-        return [self._wrap(obj, BlockObject, color, capture_pose) for obj in result.objects]
+        """检测源区指定颜色方块（绝对坐标，米）。waypoint 必填（选标定层 / 路由依据）。"""
+        objects = await self._backend.detect(color, waypoint, capture_pose, layer=layer)
+        return [self._wrap(obj, BlockObject, color, capture_pose) for obj in objects]
 
     @logged("vision")
     async def detect_trays(
-        self, color: str, capture_pose: RobotPose, *, waypoint: str | None = None, layer: str | None = None
+        self, color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None
     ) -> list[TrayObject]:
-        """检测目标区指定颜色托盘。layer 语义同 detect_blocks。"""
-        if self._backend and waypoint:
-            objects = await self._backend.detect(color, waypoint, layer=layer)
-            return [self._wrap_world(obj, TrayObject, color, capture_pose) for obj in objects]
-        result = await self._vm.detect_objects(color)
-        return [self._wrap(obj, TrayObject, color, capture_pose) for obj in result.objects]
+        """检测目标区指定颜色托盘（绝对坐标，米）。layer 语义同 detect_blocks。"""
+        objects = await self._backend.detect(color, waypoint, capture_pose, layer=layer)
+        return [self._wrap(obj, TrayObject, color, capture_pose) for obj in objects]
 
-    # ─── 高阶：消歧 + 基坐标，一步到位 ───
+    # ─── 高阶：消歧 + 绝对坐标，一步到位 ───
 
     @logged("vision")
     async def find_block(
-        self, color: str, capture_pose: RobotPose, *, waypoint: str | None = None, layer: str | None = None
+        self, color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None
     ) -> BlockObject | None:
         """找到源区目标方块（已排除已放置同色物体的误检）。找不到返回 None。"""
         blocks = await self.detect_blocks(color, capture_pose, waypoint=waypoint, layer=layer)
@@ -129,7 +115,7 @@ class VisionService:
 
     @logged("vision")
     async def find_tray(
-        self, color: str, capture_pose: RobotPose, *, waypoint: str | None = None, layer: str | None = None
+        self, color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None
     ) -> TrayObject | None:
         """找到真正的托盘色块（已排除已放置同色方块的误检）。找不到返回 None。"""
         trays = await self.detect_trays(color, capture_pose, waypoint=waypoint, layer=layer)
@@ -137,7 +123,7 @@ class VisionService:
 
     @logged("vision")
     async def confirm_placed(
-        self, tray_color: str, capture_pose: RobotPose, *, waypoint: str | None = None, layer: str | None = None
+        self, tray_color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None
     ) -> bool:
         """放置后复测：T_ 色块被遮挡/消失 = 放置成功；仍清晰可见 = 疑似未放上。"""
         tray = await self.find_tray(tray_color, capture_pose, waypoint=waypoint, layer=layer)
@@ -146,26 +132,19 @@ class VisionService:
     # ─── 标定热更新（九点标定完成/删层/切默认后由路由调用） ───
 
     def reload_calibration(self, waypoint: str) -> None:
-        """热更新指定观察位的标定层。VM 模式（无 backend）静默跳过。"""
-        if self._backend:
-            self._backend.reload(waypoint)
+        """热更新指定观察位的标定层（透传后端；VM 后端空实现）。"""
+        self._backend.reload(waypoint)
 
     def remove_calibration(self, waypoint: str) -> None:
-        """移除指定观察位的全部标定层。VM 模式（无 backend）静默跳过。"""
-        if self._backend:
-            self._backend.remove(waypoint)
+        """移除指定观察位的全部标定层（透传后端；VM 后端空实现）。"""
+        self._backend.remove(waypoint)
 
     # ─── 内部 ───
 
     @staticmethod
     def _wrap(obj: VisionObject, cls, color: str, capture_pose: RobotPose):
-        """VM 路径：相机坐标包装。"""
-        return cls(x=obj.x, y=obj.y, angle=obj.angle, color=to_en(color), capture_pose=capture_pose)
-
-    @staticmethod
-    def _wrap_world(obj: VisionObject, cls, color: str, capture_pose: RobotPose):
-        """OpenCV 路径：世界坐标 mm，标记 world_frame=True。"""
-        return cls(x=obj.x, y=obj.y, angle=obj.angle, color=to_en(color), capture_pose=capture_pose, world_frame=True)
+        """绝对坐标包装为业务对象（带颜色与拍照位姿）。"""
+        return cls(x=obj.x, y=obj.y, z=obj.z, angle=obj.angle, color=to_zh(color), capture_pose=capture_pose)
 
     def _disambiguate(self, objects: list, hint_key: str | None = None):
         """同色消歧（基坐标系）：排除已放置位置附近的物体；
@@ -183,12 +162,10 @@ class VisionService:
                 )
         return candidates[0]
 
-    def _base_xy(self, obj: VisionObject) -> tuple[float, float]:
-        """物体基坐标 (x_m, y_m)。world_frame 对象直接 mm→m；VM 对象走 CoordinateTransform。"""
-        if obj.world_frame:
-            return (obj.x / 1000.0, obj.y / 1000.0)
-        bx, by, _ = self._transform.camera_to_robot(obj.x, obj.y, obj.capture_pose)
-        return (bx, by)
+    @staticmethod
+    def _base_xy(obj: VisionObject) -> tuple[float, float]:
+        """物体基坐标 (x_m, y_m)：适配器已输出绝对坐标米。"""
+        return (obj.x, obj.y)
 
     def base_position(self, obj: VisionObject) -> tuple[float, float]:
         """公开：物体基坐标（WorldState.mark_placed 用）。"""

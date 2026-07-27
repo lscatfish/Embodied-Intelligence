@@ -61,6 +61,21 @@ class RobotPose:
         )
 
 
+@dataclass
+class PickTarget:
+    """抓取/放置的绝对坐标目标（视觉 → 机器人的数据契约，按值传递）。
+
+    视觉只输出"物体在绝对空间的哪里"，机器人服务负责合成完整运动位姿。
+    本数据类避免 robot 服务对象反向依赖 vision 模型。
+    """
+
+    x: float  # 绝对坐标（机器人基坐标系，米）
+    y: float
+    z: float
+    angle_deg: float  # 世界系逆时针正（度）
+    capture_pose: RobotPose  # 拍照位姿：提供 Rx/Ry 姿态基准（放置时 Rz 亦取其 rz）
+
+
 def rpy_to_quaternion(roll: float, pitch: float, yaw: float) -> tuple[float, float, float, float]:
     """RPY (rad) → 四元数 (qw, qx, qy, qz)。旋转顺序 Z-Y-X。"""
     cr, sr = math.cos(roll / 2), math.sin(roll / 2)

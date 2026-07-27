@@ -12,7 +12,6 @@ from embodied_agent.ai.client import AIClient
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.client import RobotClient
 from embodied_agent.speech.client import SpeechClient
-from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.vm_client import VmClient
 
 
@@ -171,7 +170,6 @@ class TestOrchestratorApplyConfig:
             ai=MagicMock(),
             world=MagicMock(),
             evidence=MagicMock(),
-            transform=CoordinateTransform(config),
         )
         return AgentOrchestrator(ctx)
 
@@ -180,21 +178,23 @@ class TestOrchestratorApplyConfig:
         orch = self._make_orch(tmp_path)
         orch.ctx.config.compensation_dx = 0.01
         orch.ctx.robot.apply_config = AsyncMock(return_value=True)
+        orch.ctx.robot.set_transform_offset = MagicMock()  # 同步方法
 
         restart = await orch.apply_config({"compensation_dx"})
 
-        assert orch.ctx.transform.offset["dx"] == 0.01
+        # offset 热更新经机器人服务（transform 唯一归属 RobotService）
+        orch.ctx.robot.set_transform_offset.assert_called_once()
         assert restart == []
 
     @pytest.mark.asyncio
     async def test_offset_untouched_without_compensation_keys(self, tmp_path):
         orch = self._make_orch(tmp_path)
-        orch.ctx.transform.set_offset(0.05, 0.06, 0.07, 8.0)
         orch.ctx.robot.apply_config = AsyncMock(return_value=True)
+        orch.ctx.robot.set_transform_offset = MagicMock()  # 同步方法
 
         restart = await orch.apply_config({"ai_max_tokens"})
 
-        assert orch.ctx.transform.offset == {"dx": 0.05, "dy": 0.06, "dz": 0.07, "dr": 8.0}
+        orch.ctx.robot.set_transform_offset.assert_not_called()
         assert restart == []
 
     @pytest.mark.asyncio

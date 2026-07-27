@@ -25,6 +25,7 @@ class TestDetectUsesToThread:
     @pytest.mark.asyncio
     async def test_detect_does_not_block_loop(self, tmp_path):
         """detect 执行期间事件循环仍能处理其他协程。"""
+        from embodied_agent.robot.pose import RobotPose
         from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
         from embodied_agent.vision.opencv.homography import HomographyModel
 
@@ -33,8 +34,7 @@ class TestDetectUsesToThread:
         model._reproj_error = 0.5
 
         img = make_red_block_image()
-        img_path = tmp_path / "test.jpeg"
-        cv2.imwrite(str(img_path), img)
+        cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
 
         backend = OpenCVDetectBackend(
             models={"obs@default": model}, defaults={"obs": "default"}, image_dir=str(tmp_path)
@@ -48,8 +48,9 @@ class TestDetectUsesToThread:
             await asyncio.sleep(0)
             loop_responsive = True
 
+        pose = RobotPose(x=0.0, y=0.0, z=0.15, qw=1.0)
         results, _ = await asyncio.gather(
-            backend.detect("RED", "obs", image_path=str(img_path)),
+            backend.detect("RED", "obs", pose),
             check_loop(),
         )
         assert len(results) == 1
@@ -57,10 +58,11 @@ class TestDetectUsesToThread:
 
 
 class TestDetectWithDisplacement:
-    """detect() 接入位移补偿。"""
+    """detect() 接入位移补偿（由 capture_pose 派生当前 XY）。"""
 
     @pytest.mark.asyncio
     async def test_detect_applies_displacement(self, tmp_path):
+        from embodied_agent.robot.pose import RobotPose
         from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
         from embodied_agent.vision.opencv.homography import HomographyModel
 
@@ -70,44 +72,45 @@ class TestDetectWithDisplacement:
         model.calibration_pose = (0.300, 0.100)
 
         img = make_red_block_image(center=(320, 240))
-        img_path = tmp_path / "test.jpeg"
-        cv2.imwrite(str(img_path), img)
+        cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
 
         backend = OpenCVDetectBackend(
             models={"obs@default": model}, defaults={"obs": "default"}, image_dir=str(tmp_path)
         )
 
-        # 无位移：320*0.5=160mm, 240*0.5=120mm
-        results = await backend.detect("RED", "obs", image_path=str(img_path), current_pose_xy=(0.300, 0.100))
-        assert abs(results[0].x - 160.0) < 1.0
-        assert abs(results[0].y - 120.0) < 1.0
+        # 无位移：capture_pose=calibration_pose → 320*0.5=160mm → 0.160m
+        pose_calib = RobotPose(x=0.300, y=0.100, z=0.15, qw=1.0)
+        results = await backend.detect("RED", "obs", pose_calib)
+        assert abs(results[0].x - 0.160) < 0.001
+        assert abs(results[0].y - 0.120) < 0.001
 
-        # 有位移：相机向右移 50mm → x 应加 50
-        results = await backend.detect("RED", "obs", image_path=str(img_path), current_pose_xy=(0.350, 0.100))
-        assert abs(results[0].x - 210.0) < 1.0
-        assert abs(results[0].y - 120.0) < 1.0
+        # 有位移：相机向右移 50mm → x 应加 50mm → 0.210m
+        pose_shifted = RobotPose(x=0.350, y=0.100, z=0.15, qw=1.0)
+        results = await backend.detect("RED", "obs", pose_shifted)
+        assert abs(results[0].x - 0.210) < 0.001
+        assert abs(results[0].y - 0.120) < 0.001
 
     @pytest.mark.asyncio
-    async def test_detect_without_pose_skips_compensation(self, tmp_path):
+    async def test_detect_without_calibration_pose_skips_compensation(self, tmp_path):
+        from embodied_agent.robot.pose import RobotPose
         from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
         from embodied_agent.vision.opencv.homography import HomographyModel
 
         model = HomographyModel(waypoint="obs")
         model._matrix = np.array([[0.5, 0, 0], [0, 0.5, 0], [0, 0, 1]], dtype=np.float64)
         model._reproj_error = 0.5
-        model.calibration_pose = (0.300, 0.100)
+        # calibration_pose 为 None → 不补偿（无论 capture_pose 为何）
 
         img = make_red_block_image(center=(320, 240))
-        img_path = tmp_path / "test.jpeg"
-        cv2.imwrite(str(img_path), img)
+        cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
 
         backend = OpenCVDetectBackend(
             models={"obs@default": model}, defaults={"obs": "default"}, image_dir=str(tmp_path)
         )
 
-        # 不传 current_pose_xy → 不补偿
-        results = await backend.detect("RED", "obs", image_path=str(img_path))
-        assert abs(results[0].x - 160.0) < 1.0
+        pose = RobotPose(x=0.350, y=0.100, z=0.15, qw=1.0)
+        results = await backend.detect("RED", "obs", pose)
+        assert abs(results[0].x - 0.160) < 0.001  # 160mm → 0.160m，未补偿
 
 
 class TestCalibrationRealDetection:

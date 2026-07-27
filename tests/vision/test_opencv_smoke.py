@@ -56,66 +56,52 @@ class TestOpenCVSmokeEndToEnd:
 
     @pytest.mark.asyncio
     async def test_smoke_detect_after_calibration(self, calibrated_backend, tmp_path):
-        """标定后检测：合成图像 → 世界坐标输出。"""
-        img = make_calibration_image(center=(320, 240))
-        img_path = tmp_path / "smoke.jpeg"
-        cv2.imwrite(str(img_path), img)
+        """标定后检测：合成图像 → 绝对坐标输出（米）。"""
+        from embodied_agent.robot.pose import RobotPose
 
-        results = await calibrated_backend.detect("RED", "source_area_obs", image_path=str(img_path))
+        img = make_calibration_image(center=(320, 240))
+        cv2.imwrite(str(tmp_path / "00_smoke.jpeg"), img)
+
+        pose = RobotPose(x=0.0, y=0.0, z=0.15, qw=1.0)
+        results = await calibrated_backend.detect("RED", "source_area_obs", pose)
         assert len(results) == 1
         obj = results[0]
-        # 320*0.5=160mm, 240*0.5=120mm（允许标定拟合误差）
-        assert abs(obj.x - 160.0) < 5.0
-        assert abs(obj.y - 120.0) < 5.0
+        # 320*0.5=160mm → 0.160m，240*0.5=120mm → 0.120m（允许标定拟合误差）
+        assert abs(obj.x - 0.160) < 0.005
+        assert abs(obj.y - 0.120) < 0.005
 
     @pytest.mark.asyncio
     async def test_smoke_vision_service_integration(self, calibrated_backend, tmp_path):
         """VisionService + OpenCV 后端完整链路。"""
-        from embodied_agent.config import AppConfig
         from embodied_agent.robot.pose import RobotPose
-        from embodied_agent.transform.coordinate import CoordinateTransform
         from embodied_agent.vision.service import VisionService, WorldState
 
-        cfg = AppConfig(_env_file=None)
-        transform = CoordinateTransform(cfg)
         world = WorldState()
-        svc = VisionService(vm=None, transform=transform, world=world, backend=calibrated_backend)
+        svc = VisionService(vm=None, backend=calibrated_backend, world=world)
 
-        # 写一张测试图
+        # 写一张测试图（00_*.jpeg 供 _latest_image 取用）
         img = make_calibration_image(center=(320, 240))
-        img_path = tmp_path / "svc_test.jpeg"
-        cv2.imwrite(str(img_path), img)
-
-        # monkey-patch backend 的 image 读取
-        calibrated_backend._latest_image = lambda: str(img_path)
+        cv2.imwrite(str(tmp_path / "00_svc_test.jpeg"), img)
 
         pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
         block = await svc.find_block("RED", pose, waypoint="source_area_obs")
 
         assert block is not None
-        assert block.color == "RED"
-        assert block.world_frame is True
-        # 世界坐标（mm）
-        assert abs(block.x - 160.0) < 5.0
-        assert abs(block.y - 120.0) < 5.0
+        # 绝对坐标（米）
+        assert abs(block.x - 0.160) < 0.005
+        assert abs(block.y - 0.120) < 0.005
 
     @pytest.mark.asyncio
     async def test_smoke_no_target_returns_none(self, calibrated_backend, tmp_path):
         """无目标时 find_block 返回 None。"""
-        from embodied_agent.config import AppConfig
         from embodied_agent.robot.pose import RobotPose
-        from embodied_agent.transform.coordinate import CoordinateTransform
         from embodied_agent.vision.service import VisionService, WorldState
 
-        cfg = AppConfig(_env_file=None)
-        transform = CoordinateTransform(cfg)
         world = WorldState()
-        svc = VisionService(vm=None, transform=transform, world=world, backend=calibrated_backend)
+        svc = VisionService(vm=None, backend=calibrated_backend, world=world)
 
         img = np.zeros((480, 640, 3), dtype=np.uint8)
-        img_path = tmp_path / "empty.jpeg"
-        cv2.imwrite(str(img_path), img)
-        calibrated_backend._latest_image = lambda: str(img_path)
+        cv2.imwrite(str(tmp_path / "00_empty.jpeg"), img)
 
         pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
         block = await svc.find_block("RED", pose, waypoint="source_area_obs")

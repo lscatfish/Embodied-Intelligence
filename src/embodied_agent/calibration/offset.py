@@ -20,7 +20,6 @@ from pathlib import Path
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.robot.service import RobotService
-from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.service import VisionService
 
 
@@ -83,13 +82,11 @@ class CalibrationService:
         self,
         robot: RobotService,
         vision: VisionService,
-        transform: CoordinateTransform,
         store: CalibrationStore,
         logger=None,
     ):
         self._robot = robot
         self._vision = vision
-        self._transform = transform
         self._store = store
         self._logger = logger  # AgentLogger | None
         self._pending: dict | None = None  # 待校核的理论位姿 {"kind", "theoretical"}
@@ -101,10 +98,10 @@ class CalibrationService:
         """上半校核：源区识别方块 → 移动到理论吸取位 → 返回理论位姿（人工微调后保存样本）。"""
         await self._robot.goto_waypoint("source_area_obs")
         pose = await self._robot.get_pose()
-        block = await self._vision.find_block(color, pose)
+        block = await self._vision.find_block(color, pose, waypoint="source_area_obs")
         if block is None:
             raise LookupError(f"源区未识别到{color}方块，无法开始校核")
-        target = block.to_pick_pose(self._transform)
+        target = self._robot.compute_pick_target(block.to_pick_target())
         self._pending = {"kind": "pick", "theoretical": target}
         await self._robot.move_to(target)
         return target
@@ -114,10 +111,10 @@ class CalibrationService:
         """下半校核：托盘区识别托盘 → 移动到理论放置位 → 返回理论位姿（人工调整后保存样本）。"""
         await self._robot.goto_waypoint("target_area_obs")
         pose = await self._robot.get_pose()
-        tray = await self._vision.find_tray(color, pose)
+        tray = await self._vision.find_tray(color, pose, waypoint="target_area_obs")
         if tray is None:
             raise LookupError(f"托盘区未识别到{color}托盘，无法开始校核")
-        target = tray.to_place_pose(self._transform)
+        target = self._robot.compute_place_target(tray.to_place_target())
         self._pending = {"kind": "place", "theoretical": target}
         await self._robot.move_to(target)
         return target
@@ -177,7 +174,7 @@ class CalibrationService:
         """计算平均偏移 → 写入 offset.json → 热更新坐标解算，立即生效。（同步方法，不用 @logged）"""
         offset = self.compute_offset()
         self._store.save_offset(offset)
-        self._transform.set_offset(**offset)
+        self._robot.set_transform_offset(**offset)
         return offset
 
     @property

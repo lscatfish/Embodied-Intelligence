@@ -1,8 +1,15 @@
 # 视觉单一接缝 + TCP 基类 + 探活复用业务连接 —— 重构实施方案
 
-> 日期：2026-07-28 · 分支：`feature/web-refactor-status-calib`
-> 状态：**待批准**。本方案经 grilling 逐条确认（14 项决策），分三批次落地，本文件先细化**批次①**，批次②③给出范围、批次①完成后再细化。
+> 日期：2026-07-28 · 分支：`refactor/vision-seam-tcp-base`
+> 状态：**批次①已完成**（459 passed / 8 skipped，见 `docs/devlog/2026-07-28-视觉单一接缝重构批次1.md`）。
+> 本方案经 grilling 逐条确认（14 项决策），分三批次落地。
 > 权威约束：[`AGENTS.md`](../../../AGENTS.md)、[`docs/design/coordinate-system.md`](../../design/coordinate-system.md)、赛题任务书（业务目标不可动）。
+
+> **批次重划说明（执行中动态调整，详见 `2026-07-28-refactor-batch1-supplement.md`）**：
+> 原计划批次①"视觉输出绝对坐标但任务对象暂用 `to_pick_pose(ctx.transform)`、批次②再改"不可行——
+> `compute_pick_target` 内部会 `camera_to_robot` 再变换一次，对绝对坐标会**二次变换**出错。
+> 故视觉↔机器人边界（`PickTarget` 契约 + `RobotService` 包办位姿 + `transform` 出 ctx）**已并入批次①**；
+> 删 PC=服务端模式亦因 TCP 基类只有客户端模型而并入批次①。批次②随之收窄为剩余清理。
 
 ---
 

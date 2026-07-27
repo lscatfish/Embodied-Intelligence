@@ -1,4 +1,4 @@
-"""固定偏移校核测试（calibration/offset.py + transform dz/dr 补偿）。"""
+"""固定偏移校核测试（calibration/offset.py + RobotService 位姿合成 dz/dr 补偿）。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,9 @@ from embodied_agent.calibration.offset import (
     normalize_angle_deg,
 )
 from embodied_agent.config import AppConfig
-from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
+from embodied_agent.robot.pose import PickTarget, RobotPose, rpy_to_quaternion
+from embodied_agent.robot.service import RobotService
+from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.models import BlockObject, TrayObject
 
@@ -20,6 +22,16 @@ from embodied_agent.vision.models import BlockObject, TrayObject
 def _pose(x=0.3, y=-0.2, z=0.15, rz_deg=0.0):
     qw, qx, qy, qz = rpy_to_quaternion(0.0, 0.0, math.radians(rz_deg))
     return RobotPose(x=x, y=y, z=z, qw=qw, qx=qx, qy=qy, qz=qz)
+
+
+def _robot_service(config, base_dir):
+    """真实 RobotService（mock client）：用于位姿合成与 offset 热更新测试。"""
+    from unittest.mock import AsyncMock
+
+    client = AsyncMock()
+    transform = CoordinateTransform(config)
+    waypoints = WaypointManager(file_path=str(base_dir / "waypoints.json"))
+    return RobotService(client=client, waypoints=waypoints, config=config, transform=transform), transform
 
 
 class TestNormalizeAngle:
@@ -69,18 +81,22 @@ class TestTransformOffset:
         _, _, z = t.camera_to_robot(0.0, 0.0, _pose())
         assert z == pytest.approx(0.105)
 
-    def test_dr_rotates_pick_rz(self):
-        t = CoordinateTransform(AppConfig(_env_file=None))
-        t.set_offset(0.0, 0.0, dr=10.0)
-        block = BlockObject(x=0.0, y=0.0, angle=30.0, capture_pose=_pose())
-        target = t.compute_pick_target(block, block.capture_pose)
+    def test_dr_rotates_pick_rz(self, tmp_path):
+        config = AppConfig(_env_file=None)
+        robot, _ = _robot_service(config, tmp_path)
+        robot.set_transform_offset(0.0, 0.0, 0.0, 10.0)
+        target = robot.compute_pick_target(
+            PickTarget(x=0.0, y=0.0, z=0.0, angle_deg=30.0, capture_pose=_pose())
+        )
         assert math.degrees(target.rz) == pytest.approx(40.0)
 
-    def test_dr_rotates_place_rz_keeping_rx_ry(self):
-        t = CoordinateTransform(AppConfig(_env_file=None))
-        t.set_offset(0.0, 0.0, dr=15.0)
-        tray = TrayObject(x=0.0, y=0.0, angle=0.0, capture_pose=_pose(rz_deg=20.0))
-        target = t.compute_place_target(tray, tray.capture_pose)
+    def test_dr_rotates_place_rz_keeping_rx_ry(self, tmp_path):
+        config = AppConfig(_env_file=None)
+        robot, _ = _robot_service(config, tmp_path)
+        robot.set_transform_offset(0.0, 0.0, 0.0, 15.0)
+        target = robot.compute_place_target(
+            PickTarget(x=0.0, y=0.0, z=0.0, angle_deg=0.0, capture_pose=_pose(rz_deg=20.0))
+        )
         assert math.degrees(target.rz) == pytest.approx(35.0)
         assert target.rx == pytest.approx(0.0)
         assert target.ry == pytest.approx(0.0)
@@ -97,9 +113,12 @@ class TestTransformOffset:
 
 
 class MockRobot:
-    def __init__(self):
+    """校核流程用 mock 机器人：持有真实 transform 做位姿合成与 offset 热更新。"""
+
+    def __init__(self, transform):
         self.pose = _pose()
         self.moves: list[str] = []
+        self._transform = transform
 
     async def goto_waypoint(self, name):
         self.moves.append(f"goto:{name}")
@@ -112,30 +131,50 @@ class MockRobot:
     async def get_pose(self):
         return self.pose
 
+    def compute_pick_target(self, target: PickTarget) -> RobotPose:
+        offset = self._transform.offset
+        rz_rad = math.radians(target.angle_deg + offset["dr"])
+        qw, qx, qy, qz = rpy_to_quaternion(target.capture_pose.rx, target.capture_pose.ry, rz_rad)
+        return RobotPose(x=target.x, y=target.y, z=target.z + offset["dz"], qw=qw, qx=qx, qy=qy, qz=qz)
+
+    def compute_place_target(self, target: PickTarget) -> RobotPose:
+        offset = self._transform.offset
+        rz_rad = target.capture_pose.rz + math.radians(offset["dr"])
+        qw, qx, qy, qz = rpy_to_quaternion(target.capture_pose.rx, target.capture_pose.ry, rz_rad)
+        return RobotPose(x=target.x, y=target.y, z=target.z + offset["dz"], qw=qw, qx=qx, qy=qy, qz=qz)
+
+    def set_transform_offset(self, dx, dy, dz=0.0, dr=0.0):
+        self._transform.set_offset(dx, dy, dz, dr)
+
+    @property
+    def transform_offset(self):
+        return self._transform.offset
+
 
 class MockVision:
-    def __init__(self):
-        self.block = BlockObject(x=40.0, y=-15.0, angle=5.0, color="RED", capture_pose=_pose())
-        self.tray = TrayObject(x=10.0, y=30.0, angle=0.0, color="YELLOW", capture_pose=_pose())
+    """检测返回绝对坐标（米）物体。"""
 
-    async def find_block(self, color, pose):
+    def __init__(self):
+        self.block = BlockObject(x=0.34, y=-0.215, z=0.0, angle=5.0, color="红", capture_pose=_pose())
+        self.tray = TrayObject(x=0.31, y=-0.17, z=0.0, angle=0.0, color="黄", capture_pose=_pose())
+
+    async def find_block(self, color, pose, *, waypoint):
         return self.block
 
-    async def find_tray(self, color, pose):
+    async def find_tray(self, color, pose, *, waypoint):
         return self.tray
 
 
 class EmptyVision(MockVision):
-    async def find_block(self, color, pose):
+    async def find_block(self, color, pose, *, waypoint):
         return None
 
 
 def _make_service(tmp_path, vision=None):
     config = AppConfig(_env_file=None)
     transform = CoordinateTransform(config)
-    robot = MockRobot()
-    service = CalibrationService(robot, vision or MockVision(), transform,
-                                 CalibrationStore(str(tmp_path)))
+    robot = MockRobot(transform)
+    service = CalibrationService(robot, vision or MockVision(), CalibrationStore(str(tmp_path)))
     return service, robot, transform
 
 
@@ -148,9 +187,9 @@ class TestCalibrationService:
         assert "goto:source_area_obs" in robot.moves
         assert service.has_pending
 
-        # 理论位 = 拍照位 + VM偏移（无补偿时）
-        assert target.x == pytest.approx(0.3 + 0.040)
-        assert target.y == pytest.approx(-0.2 - 0.015)
+        # 理论位 = 绝对坐标（无补偿时）
+        assert target.x == pytest.approx(0.34)
+        assert target.y == pytest.approx(-0.215)
 
         # 模拟人工微调：吸盘多走了 +2mm x、-1mm y、+1mm z、多转了 3°
         robot.pose = _pose(x=target.x + 0.002, y=target.y - 0.001, z=target.z + 0.001,
@@ -182,7 +221,7 @@ class TestCalibrationService:
             await service.save_sample()
 
     def test_compute_offset_average_and_apply(self, tmp_path):
-        service, _, transform = _make_service(tmp_path)
+        service, robot, transform = _make_service(tmp_path)
         store = service._store
         store.save_samples([
             {"id": 1, "timestamp": "t", "kind": "pick", "theoretical": {}, "actual": {},
@@ -197,8 +236,9 @@ class TestCalibrationService:
         assert offset["dr"] == pytest.approx(3.0)
 
         applied = service.apply_offset()
-        # 热更新 transform + 持久化 offset.json
+        # 热更新 transform（经机器人服务）+ 持久化 offset.json
         assert transform.offset["dx"] == pytest.approx(0.003)
+        assert robot.transform_offset["dx"] == pytest.approx(0.003)
         assert store.load_offset() == applied
 
     def test_compute_offset_without_samples_raises(self, tmp_path):

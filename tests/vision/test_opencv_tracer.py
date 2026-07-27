@@ -125,22 +125,26 @@ class TestOpenCVDetectBackend:
 
     @pytest.mark.asyncio
     async def test_detect_red_returns_world_coords(self, backend_with_identity_homography, tmp_path):
-        img = make_red_block_image(center=(320, 240), size_px=60)
-        img_path = tmp_path / "test.jpeg"
-        cv2.imwrite(str(img_path), img)
+        from embodied_agent.robot.pose import RobotPose
 
-        results = await backend_with_identity_homography.detect("RED", "source_area_obs", image_path=str(img_path))
+        img = make_red_block_image(center=(320, 240), size_px=60)
+        cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)  # 00_*.jpeg 供 _latest_image 取用
+
+        pose = RobotPose(x=0.0, y=0.0, z=0.15, qw=1.0)
+        results = await backend_with_identity_homography.detect("RED", "source_area_obs", pose)
 
         assert len(results) == 1
         obj = results[0]
-        assert abs(obj.x - 32.0) < 1.0  # mm
-        assert abs(obj.y - 24.0) < 1.0  # mm
+        assert abs(obj.x - 0.032) < 0.001  # 32mm → 0.032m（绝对坐标米）
+        assert abs(obj.y - 0.024) < 0.001  # 24mm → 0.024m
 
     @pytest.mark.asyncio
     async def test_detect_no_target_returns_empty(self, backend_with_identity_homography, tmp_path):
-        img = np.zeros((480, 640, 3), dtype=np.uint8)
-        img_path = tmp_path / "empty.jpeg"
-        cv2.imwrite(str(img_path), img)
+        from embodied_agent.robot.pose import RobotPose
 
-        results = await backend_with_identity_homography.detect("RED", "source_area_obs", image_path=str(img_path))
+        img = np.zeros((480, 640, 3), dtype=np.uint8)
+        cv2.imwrite(str(tmp_path / "00_empty.jpeg"), img)
+
+        pose = RobotPose(x=0.0, y=0.0, z=0.15, qw=1.0)
+        results = await backend_with_identity_homography.detect("RED", "source_area_obs", pose)
         assert results == []

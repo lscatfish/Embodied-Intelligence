@@ -1,4 +1,4 @@
-"""VisionService 消歧逻辑隔离测试。
+"""VisionService 消歧逻辑隔离测试（经 VmDetectAdapter，绝对坐标米）。
 
 验证 _disambiguate 在不同场景下的行为：多候选取最近建图位、全部排除返回 None、
 无建图提示取首个、confirm_placed 依赖 find_tray、WorldState.reset 清空。
@@ -13,8 +13,9 @@ import pytest
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.transform.coordinate import CoordinateTransform
-from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject
+from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
 from embodied_agent.vision.service import VisionService, WorldState
+from embodied_agent.vision.vm_adapter import VmDetectAdapter
 from embodied_agent.vision.vm_client import VmClient
 
 
@@ -36,7 +37,7 @@ def world():
 
 @pytest.fixture
 def mock_vm():
-    """模拟 VmClient：AsyncMock，detect_objects 返回可配置的 DetectResult。"""
+    """模拟 VmClient：AsyncMock，detect_objects 返回可配置的 DetectResult（相机系 mm）。"""
     vm = AsyncMock(spec=VmClient)
     vm.is_connected = True
     return vm
@@ -44,21 +45,17 @@ def mock_vm():
 
 @pytest.fixture
 def vision_service(mock_vm, transform, world):
-    return VisionService(vm=mock_vm, transform=transform, world=world)
+    backend = VmDetectAdapter(mock_vm, transform)
+    return VisionService(vm=mock_vm, backend=backend, world=world)
 
 
-# 拍照位姿：原点（默认配置下 camera_to_robot 直接 x_mm/1000 + pose.x）
+# 拍照位姿：原点（默认配置下 camera_to_robot = x_mm/1000 + pose.x）
 POSE_ORIGIN = RobotPose(x=0.0, y=0.0, z=0.1, qw=1.0)
 
 
-def _block(x_mm: float, y_mm: float, color: str = "RED") -> BlockObject:
-    """构造带拍照位姿的方块对象。"""
-    return BlockObject(x=x_mm, y=y_mm, angle=0.0, color=color, capture_pose=POSE_ORIGIN)
-
-
-def _tray(x_mm: float, y_mm: float, color: str = "YELLOW") -> TrayObject:
-    """构造带拍照位姿的托盘对象。"""
-    return TrayObject(x=x_mm, y=y_mm, angle=0.0, color=color, capture_pose=POSE_ORIGIN)
+def _vm_obj(x_mm: float, y_mm: float) -> VisionObject:
+    """VM 相机系原始检测对象（mm）。"""
+    return VisionObject(x=x_mm, y=y_mm, angle=0.0)
 
 
 class TestDisambiguateMultipleCandidatesUsesHint:
@@ -66,18 +63,18 @@ class TestDisambiguateMultipleCandidatesUsesHint:
 
     @pytest.mark.asyncio
     async def test_disambiguate_multiple_candidates_uses_hint(self, vision_service, mock_vm, world):
-        # 两个红色方块：x=100mm → 基坐标 0.1m，x=300mm → 基坐标 0.3m
-        obj_near = _block(100.0, 0.0)
-        obj_far = _block(300.0, 0.0)
+        # 两个红色方块：x=100mm → 绝对 0.1m，x=300mm → 绝对 0.3m
+        obj_near = _vm_obj(100.0, 0.0)
+        obj_far = _vm_obj(300.0, 0.0)
         mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="RED", objects=[obj_far, obj_near]))
         # 建图提示：B_红 在 (0.1, 0.0) 附近
         world.set_mapped("B_红", (0.1, 0.0))
 
-        result = await vision_service.find_block("红", POSE_ORIGIN)
+        result = await vision_service.find_block("红", POSE_ORIGIN, waypoint="source_area_obs")
 
-        # 应选离 (0.1, 0.0) 最近的 obj_near（基坐标 0.1）
+        # 应选离 (0.1, 0.0) 最近的 obj_near（绝对坐标 0.1m）
         assert result is not None
-        assert result.x == 100.0
+        assert result.x == pytest.approx(0.1)
 
 
 class TestDisambiguateAllExcludedReturnsNone:
@@ -85,13 +82,13 @@ class TestDisambiguateAllExcludedReturnsNone:
 
     @pytest.mark.asyncio
     async def test_disambiguate_all_excluded_returns_none(self, vision_service, mock_vm, world):
-        # 方块基坐标 = (0.2, 0.1)
-        obj = _block(200.0, 100.0)
+        # 方块绝对坐标 = (0.2, 0.1)
+        obj = _vm_obj(200.0, 100.0)
         mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="RED", objects=[obj]))
         # 已放置位置恰好在 (0.2, 0.1)（阈值 0.02m 内）
         world.placed_positions.append((0.2, 0.1))
 
-        result = await vision_service.find_block("红", POSE_ORIGIN)
+        result = await vision_service.find_block("红", POSE_ORIGIN, waypoint="source_area_obs")
 
         assert result is None
 
@@ -101,17 +98,17 @@ class TestDisambiguateNoHintPicksFirst:
 
     @pytest.mark.asyncio
     async def test_disambiguate_no_hint_picks_first(self, vision_service, mock_vm, world):
-        obj_a = _block(100.0, 0.0)
-        obj_b = _block(300.0, 0.0)
+        obj_a = _vm_obj(100.0, 0.0)
+        obj_b = _vm_obj(300.0, 0.0)
         # VM 返回顺序：obj_a 在前
         mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="RED", objects=[obj_a, obj_b]))
         # 不设置 mapped（无建图提示）
 
-        result = await vision_service.find_block("红", POSE_ORIGIN)
+        result = await vision_service.find_block("红", POSE_ORIGIN, waypoint="source_area_obs")
 
-        # 无 hint 时保持原顺序，取第一个
+        # 无 hint 时保持原顺序，取第一个（绝对坐标 0.1m）
         assert result is not None
-        assert result.x == 100.0
+        assert result.x == pytest.approx(0.1)
 
 
 class TestConfirmPlacedUsesFindTray:
@@ -122,17 +119,17 @@ class TestConfirmPlacedUsesFindTray:
         # VM 检测不到黄色物体 → find_tray 返回 None → confirm_placed = True
         mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="YELLOW", objects=[], not_found=True))
 
-        result = await vision_service.confirm_placed("黄", POSE_ORIGIN)
+        result = await vision_service.confirm_placed("黄", POSE_ORIGIN, waypoint="target_area_obs")
 
         assert result is True
 
     @pytest.mark.asyncio
     async def test_confirm_placed_tray_visible_returns_false(self, vision_service, mock_vm):
         # VM 仍能检测到黄色托盘 → confirm_placed = False
-        tray = _tray(150.0, 50.0)
+        tray = _vm_obj(150.0, 50.0)
         mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="YELLOW", objects=[tray]))
 
-        result = await vision_service.confirm_placed("黄", POSE_ORIGIN)
+        result = await vision_service.confirm_placed("黄", POSE_ORIGIN, waypoint="target_area_obs")
 
         assert result is False
 
@@ -141,13 +138,11 @@ class TestWorldStateResetClearsAll:
     """reset() 后 placed/placed_positions/mapped 全部清空。"""
 
     def test_world_state_reset_clears_all(self, world):
-        # 填充数据
-        block = _block(0, 0, color="RED")
-        tray = _tray(0, 0, color="YELLOW")
+        block = BlockObject(x=0.1, y=0.0, z=0.05, color="红", capture_pose=POSE_ORIGIN)
+        tray = TrayObject(x=0.3, y=0.2, z=0.05, color="黄", capture_pose=POSE_ORIGIN)
         world.mark_placed(block, tray, (0.3, 0.2))
         world.set_mapped("B_红", (0.1, 0.05))
 
-        # 确认有数据
         assert len(world.placed) == 1
         assert len(world.placed_positions) == 1
         assert len(world.mapped) == 1

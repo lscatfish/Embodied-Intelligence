@@ -20,6 +20,7 @@ from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.colors import ZH_TO_EN, to_en, to_zh
 from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
 from embodied_agent.vision.service import VisionService, WorldState
+from embodied_agent.vision.vm_adapter import VmDetectAdapter
 
 # ─── Mock 语音 ───
 
@@ -209,15 +210,15 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
     waypoints.set("source_area_obs", RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
     waypoints.set("target_area_obs", RobotPose(x=0.3, y=0.4, z=0.15, qw=1.0))
 
+    backend = VmDetectAdapter(vm, transform)
     ctx = AgentContext(
         config=config,
         speech=MockSpeech(),
-        vision=VisionService(vm, transform, world),
-        robot=RobotService(robot_client, waypoints, config),
+        vision=VisionService(vm, backend, world),
+        robot=RobotService(robot_client, waypoints, config, transform),
         ai=MockAI(intent=intent, assembly_tasks=assembly_tasks),
         world=world,
         evidence=EvidenceStore(str(tmp_path / "evidence")),
-        transform=transform,
         gui=None,
         logger=None,
     )
@@ -320,7 +321,7 @@ class TestAssemblyTask:
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         empty_vm = EmptyVm()
         empty_vm._image_path = vm._image_path
-        ctx.vision = VisionService(empty_vm, ctx.transform, ctx.world)
+        ctx.vision = VisionService(empty_vm, VmDetectAdapter(empty_vm, CoordinateTransform(ctx.config)), ctx.world)
         runner = AssemblyTaskRunner(ctx)
         assert await runner.start() is True
         assert "GRIP" not in robot.commands
@@ -364,7 +365,7 @@ class TestAssemblyTask:
         # 替换为宽间距 VM，避免消歧阈值边界问题
         six_vm = SixBlockVm()
         six_vm._image_path = vm._image_path
-        ctx.vision = VisionService(six_vm, ctx.transform, ctx.world)
+        ctx.vision = VisionService(six_vm, VmDetectAdapter(six_vm, CoordinateTransform(ctx.config)), ctx.world)
         robot._vm = six_vm  # release() 时同步 tray_covered 状态
 
         runner = AssemblyTaskRunner(ctx)
@@ -408,8 +409,8 @@ class TestDisambiguation:
         ctx, vm, robot = make_ctx(tmp_path)
         pose = RobotPose(x=0.3, y=-0.2, z=0.15)
 
-        placed_tray = TrayObject(x=10.5, y=30.2, color="yellow", capture_pose=pose)
-        block = BlockObject(x=40.0, y=-15.0, color="red", capture_pose=pose)
+        placed_tray = TrayObject(x=0.31, y=-0.17, color="yellow", capture_pose=pose)
+        block = BlockObject(x=0.34, y=-0.185, color="red", capture_pose=pose)
         ctx.world.mark_placed(block, placed_tray, ctx.vision.base_position(placed_tray))
 
         class TwoRedVm(MockVm):
@@ -417,15 +418,16 @@ class TestDisambiguation:
                 return DetectResult(
                     command="RED",
                     objects=[
-                        VisionObject(x=50.0, y=50.0),  # 真红托盘（远处）
-                        VisionObject(x=10.6, y=30.1),  # 已放置的红方块（黄托盘旁）
+                        VisionObject(x=50.0, y=50.0),  # 真红托盘（远处，相机系 mm → 绝对 0.35m）
+                        VisionObject(x=10.6, y=30.1),  # 已放置的红方块（→ 绝对 0.3106m，靠近 placed）
                     ],
                 )
 
-        ctx.vision = VisionService(TwoRedVm(), ctx.transform, ctx.world)
-        found = await ctx.vision.find_tray("红", pose)
+        two_red_vm = TwoRedVm()
+        ctx.vision = VisionService(two_red_vm, VmDetectAdapter(two_red_vm, CoordinateTransform(ctx.config)), ctx.world)
+        found = await ctx.vision.find_tray("红", pose, waypoint="target_area_obs")
         assert found is not None
-        assert found.x == pytest.approx(50.0)  # 选中的是远处的真托盘
+        assert found.x == pytest.approx(0.35)  # 选中的是远处的真托盘（绝对坐标米）
 
     @pytest.mark.asyncio
     async def test_confirm_placed(self, tmp_path):
@@ -434,9 +436,9 @@ class TestDisambiguation:
         pose = RobotPose(x=0.3, y=-0.2, z=0.15)
         vm.region = "tray"
         vm.tray_covered = True
-        assert await ctx.vision.confirm_placed("黄", pose) is True
+        assert await ctx.vision.confirm_placed("黄", pose, waypoint="target_area_obs") is True
         vm.tray_covered = False
-        assert await ctx.vision.confirm_placed("黄", pose) is False
+        assert await ctx.vision.confirm_placed("黄", pose, waypoint="target_area_obs") is False
 
 
 # ─── Orchestrator ───

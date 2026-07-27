@@ -11,6 +11,7 @@ from pathlib import Path
 
 import cv2
 
+from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.detector import ColorDetector
 from embodied_agent.vision.opencv.homography import CALIB_DIR, HomographyModel
@@ -99,31 +100,32 @@ class OpenCVDetectBackend:
         self,
         color: str,
         waypoint: str,
+        capture_pose: RobotPose,
         *,
         layer: str | None = None,
-        image_path: str | None = None,
-        current_pose_xy: tuple[float, float] | None = None,
     ) -> list[VisionObject]:
-        """检测指定颜色目标，返回世界坐标系下的 VisionObject 列表。
+        """检测指定颜色目标，返回绝对坐标 VisionObject 列表（x/y 米，angle 度，世界系）。
 
         layer: 标定层名；None 时用该观察位的默认层。
-        image_path: 图像路径。为 None 时通过 VmClient CAPTURE 拍照后取最新图。
-        current_pose_xy: 当前机器人 XY (m)。提供时做位移补偿（多点采样）。
+        capture_pose: 拍照位姿，用于位移补偿（多点采样：相机从标定位平移到当前位）。
+        拍照统一经 VmClient CAPTURE 后取最新图。
         """
         model = self._resolve_model(waypoint, layer)
 
-        if image_path is None and self._vm_client is not None:
+        if self._vm_client is not None:
             await self._vm_client.capture_task_card()
-        path = image_path or self._latest_image()
+        path = self._latest_image()
         detections = await asyncio.to_thread(self._detect_sync, path, color)
 
+        current_pose_xy = (capture_pose.x, capture_pose.y)
         results = []
         for det in detections:
             x_mm, y_mm = model.transform(det["center_u"], det["center_v"])
-            if current_pose_xy is not None:
-                x_mm, y_mm = self._compensate_displacement(x_mm, y_mm, current_pose_xy=current_pose_xy, model=model)
+            x_mm, y_mm = self._compensate_displacement(x_mm, y_mm, current_pose_xy=current_pose_xy, model=model)
             angle_deg = model.transform_angle(det["corners_px"])
-            results.append(VisionObject(x=x_mm, y=y_mm, angle=angle_deg))
+            results.append(
+                VisionObject(x=x_mm / 1000.0, y=y_mm / 1000.0, z=0.0, angle=angle_deg, capture_pose=capture_pose)
+            )
         return results
 
     def _resolve_model(self, waypoint: str, layer: str | None) -> HomographyModel:
@@ -145,8 +147,9 @@ class OpenCVDetectBackend:
         return self._detector.detect(image, color)
 
     def _latest_image(self) -> str:
+        """取最新 00_*.jpeg（按文件名倒序 = 时间戳倒序），与 VmClient 选择器一致。"""
         img_dir = Path(self._image_dir)
-        files = sorted(img_dir.glob("*.jpeg"), key=lambda f: f.stat().st_mtime, reverse=True)
+        files = sorted(img_dir.glob("00_*.jpeg"), key=lambda f: f.name, reverse=True)
         if not files:
             raise FileNotFoundError(f"图像目录为空: {self._image_dir}")
         return str(files[0])

@@ -273,6 +273,8 @@ class AgentOrchestrator:
         )
         await ctx.robot.apply_config(host=cfg.robot_host, port=cfg.robot_port)
         if changed_keys & {"compensation_dx", "compensation_dy", "compensation_dz", "compensation_dr"}:
-            ctx.transform.set_offset(cfg.compensation_dx, cfg.compensation_dy, cfg.compensation_dz, cfg.compensation_dr)
+            ctx.robot.set_transform_offset(
+                cfg.compensation_dx, cfg.compensation_dy, cfg.compensation_dz, cfg.compensation_dr
+            )
         restart.extend(k for k in ("web_port", "log_ingest_port", "vision_backend") if k in changed_keys)
         return restart

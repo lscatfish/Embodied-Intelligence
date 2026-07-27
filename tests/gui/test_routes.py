@@ -14,10 +14,16 @@ from embodied_agent.gui.server import GuiServer
 
 
 @pytest.fixture
-def config(tmp_path):
-    """测试配置：_env_file=None 避免读 .env，路径指向临时目录，save 不写真实文件。"""
+def config(tmp_path, monkeypatch):
+    """测试配置：_env_file=None 避免读 .env，路径指向临时目录，save 不写真实文件。
+
+    隔离进程环境：pydantic-settings 即使 _env_file=None 仍读 OS 环境，
+    导出 VISION_BACKEND 的机器会污染默认值，故清掉相关变量。
+    """
     from unittest.mock import patch
 
+    monkeypatch.delenv("VISION_BACKEND", raising=False)
+    monkeypatch.delenv("ROBOT_MODE", raising=False)
     cfg = AppConfig(
         _env_file=None,
         log_dir=str(tmp_path / "logs"),
