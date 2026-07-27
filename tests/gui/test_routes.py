@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -273,6 +274,36 @@ class TestSpeechEndpoints:
         resp = client.post("/api/speech/stop")
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
+
+    @pytest.mark.asyncio
+    async def test_speech_start_does_not_block_event_loop(self, app, gui):
+        """start 同步阻塞（模拟 ≤30s 轮询）经 to_thread 卸载，事件循环不被冻结。"""
+        import time
+
+        import httpx
+
+        def slow_start():
+            time.sleep(0.5)  # 模拟 start 的端口轮询阻塞
+            return {"ok": True, "msg": "已启动"}
+
+        gui.speech_service.start = slow_start
+
+        heartbeats = 0
+
+        async def heartbeat():
+            nonlocal heartbeats
+            for _ in range(5):
+                await asyncio.sleep(0.1)
+                heartbeats += 1
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            resp, _ = await asyncio.gather(ac.post("/api/speech/start"), heartbeat())
+
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+        # 阻塞若留在事件循环上，heartbeat 会被冻结（计数 <5）；卸载后应全部跑完
+        assert heartbeats == 5
 
 
 class TestLogsEndpoints:

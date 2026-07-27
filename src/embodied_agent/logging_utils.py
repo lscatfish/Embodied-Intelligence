@@ -1,26 +1,104 @@
-"""方法级日志装饰器：服务对象的每个公开方法调用记录 调用参数/结果/耗时/异常。
+"""统一日志抽象：LogSink 契约 + get_logger 零样板 + @logged 方法级装饰器。
 
-用法：
-    class RobotService:
-        def __init__(self, ..., logger=None):
-            self._logger = logger   # AgentLogger | None，None 时零开销静默
+分层：
+- LogSink：最小日志契约（log(module, action, data, level)）。各进程在组合根注入自己的
+  sink——agent 用 AgentLogger（JSONL + GUI fanout），语音进程用 loguru sink。
+- get_logger(module)：返回绑定 module 名的 BoundLogger，模块级取用即可，无需往构造函数塞 logger。
+- @logged：方法级调用/结果/耗时/异常日志。self._logger 为 None 时回退默认 sink（不再静默漏日志）；
+  未配置默认 sink 时才 no-op（CLI/测试等无日志场景）。
 
-        @logged("robot")                # info 级：业务方法，Web 默认可见
-        async def pick_at(self, pose): ...
-
-        @logged("vm", level="debug")    # debug 级：wire 收发，只进 .log 文件
-        async def send_raw(self, cmd): ...
-
-异常自动记录 `{method}_error`（error 级，Web 必上浮）。
-仅支持 async 方法（本项目服务对象全部异步）。
+分级策略只在 @logged 一处：业务方法 info（Web 可见）、wire 收发 debug（只进 .log）、
+异常自动 `{method}_error`（error，Web 必上浮）。仅支持 async 方法。
 """
 
 from __future__ import annotations
 
 import functools
 import time
+from typing import Protocol, runtime_checkable
 
 MAX_LEN = 120
+
+
+# ─── 日志契约与默认 sink ───
+
+
+@runtime_checkable
+class LogSink(Protocol):
+    """最小日志契约。实现者：AgentLogger（JSONL + GUI fanout）、语音进程 loguru sink 等。"""
+
+    def log(self, module: str, action: str, data: str, level: str = "info") -> None: ...
+
+
+_default_sink: LogSink | None = None
+
+
+def set_default_sink(sink: LogSink | None) -> None:
+    """设置进程默认日志 sink（组合根调用：cli serve / 语音进程入口）。"""
+    global _default_sink
+    _default_sink = sink
+
+
+class BoundLogger:
+    """绑定 module 名的日志记录器，委托默认 sink；无默认 sink 时 no-op。
+
+    log 内部动态读取 _default_sink，故模块级提前取用的 logger 在组合根
+    set_default_sink 之后也能正常记录（无时序陷阱）。
+    """
+
+    def __init__(self, module: str):
+        self._module = module
+
+    def log(self, action: str, data: str, level: str = "info") -> None:
+        if _default_sink is not None:
+            _default_sink.log(self._module, action, data, level)
+
+
+class _BoundAdapter:
+    """把注入的外部 logger（如 AgentLogger，签名 log(module, action, data, level)，
+    即 LogSink 契约）适配成 module 绑定接口 log(action, data, level)，使 @logged 调用约定统一。"""
+
+    def __init__(self, logger: LogSink, module: str):
+        self._logger = logger
+        self._module = module
+
+    def log(self, action: str, data: str, level: str = "info") -> None:
+        self._logger.log(self._module, action, data, level)
+
+
+def get_logger(module: str) -> BoundLogger:
+    """返回绑定 module 名的记录器（委托默认 sink；无 sink 时 no-op）。"""
+    return BoundLogger(module)
+
+
+class LoguruSink:
+    """把 LogSink 契约适配到 loguru（语音进程组合根用）。
+
+    loguru 已配置 JSONL 文件 sink（供前端日志查看器 tail），本 sink 让语音进程内
+    经 get_logger/@logged 的日志也汇入同一 loguru 管道。
+    """
+
+    _LEVELS = {"debug": "DEBUG", "info": "INFO", "warning": "WARNING", "error": "ERROR"}
+
+    def __init__(self, loguru_logger):
+        self._loguru = loguru_logger
+
+    def log(self, module: str, action: str, data: str, level: str = "info") -> None:
+        self._loguru.log(self._LEVELS.get(level, "INFO"), f"[{module}] {action}: {data}")
+
+
+def _resolve_logger(obj, module: str):
+    """解析 @logged 用的记录器，统一为 module 绑定接口 log(action, data, level)。
+
+    优先用对象注入的 self._logger（包成适配器）；否则回退默认 sink（不再静默）。
+    """
+    injected = getattr(obj, "_logger", None)
+    if injected is not None:
+        return _BoundAdapter(injected, module)
+    return get_logger(module)
+
+
+# ─── 摘要格式化 ───
 
 
 def _fmt_value(v) -> str:
@@ -47,26 +125,24 @@ def _fmt_result(result) -> str:
 
 
 def logged(module: str, level: str = "info", action: str | None = None):
-    """async 方法日志装饰器。self._logger 为 None 时直接透传（零开销）。"""
+    """async 方法日志装饰器。self._logger 为 None 时回退默认 sink（不再静默）。"""
 
     def deco(fn):
         name = action or fn.__name__
 
         @functools.wraps(fn)
         async def wrapper(self, *args, **kwargs):
-            logger = getattr(self, "_logger", None)
-            if logger is None:
-                return await fn(self, *args, **kwargs)
-            logger.log(module, name, f"调用 {_fmt_args(args, kwargs)}", level=level)
+            logger = _resolve_logger(self, module)
+            logger.log(name, f"调用 {_fmt_args(args, kwargs)}", level=level)
             t0 = time.monotonic()
             try:
                 result = await fn(self, *args, **kwargs)
             except Exception as exc:
                 ms = (time.monotonic() - t0) * 1000
-                logger.log(module, f"{name}_error", f"{type(exc).__name__}: {exc} ({ms:.0f}ms)", level="error")
+                logger.log(f"{name}_error", f"{type(exc).__name__}: {exc} ({ms:.0f}ms)", level="error")
                 raise
             ms = (time.monotonic() - t0) * 1000
-            logger.log(module, name, f"完成 → {_fmt_result(result)} ({ms:.0f}ms)", level=level)
+            logger.log(name, f"完成 → {_fmt_result(result)} ({ms:.0f}ms)", level=level)
             return result
 
         return wrapper

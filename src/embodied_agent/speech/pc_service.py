@@ -558,6 +558,10 @@ def run_pc_service() -> None:
         logger.add(_JsonFileSink(str(speech_log)), level="INFO")
     except Exception as exc:  # noqa: BLE001 - 辅助日志降级
         logger.warning(f"speech 文件日志 sink 启动失败（不影响服务）：{exc}")
+    # 组合根注入默认日志 sink：语音进程内 get_logger/@logged 汇入同一 loguru 管道
+    from embodied_agent.logging_utils import LoguruSink, set_default_sink
+
+    set_default_sink(LoguruSink(logger))
     app = create_app(config)
     uvicorn.run(
         app,

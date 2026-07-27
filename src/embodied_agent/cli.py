@@ -232,6 +232,11 @@ def serve() -> None:
     config = AppConfig()
     gui = GuiServer(config)
 
+    # 组合根注入进程默认日志 sink：未显式注入 logger 的模块也经 AgentLogger 记录
+    from embodied_agent.logging_utils import set_default_sink
+
+    set_default_sink(gui.logger)
+
     # 底层客户端（asyncio 原生）
     vm_client = VmClient(
         host=config.vision_host,

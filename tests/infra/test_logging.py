@@ -89,3 +89,70 @@ class TestLevelNormalization:
         assert normalize_entry(entry, "agent")["level"] == "error"
         entry2 = {"time": "t", "module": "agent", "action": "wakeup", "data": "x"}
         assert normalize_entry(entry2, "agent")["level"] == "info"
+
+
+class _CaptureSink:
+    """实现 LogSink 契约的捕获 sink（测试用）。"""
+
+    def __init__(self):
+        self.records: list[tuple] = []
+
+    def log(self, module, action, data, level="info"):
+        self.records.append((module, action, data, level))
+
+
+@pytest.fixture
+def default_sink():
+    """设置全局默认 sink 并在测试后清理（保证测试隔离）。"""
+    from embodied_agent.logging_utils import set_default_sink
+
+    sink = _CaptureSink()
+    set_default_sink(sink)
+    yield sink
+    set_default_sink(None)
+
+
+class TestLogAbstraction:
+    """LogSink 契约 + get_logger 零样板 + @logged 不再静默。"""
+
+    def test_get_logger_routes_to_default_sink(self, default_sink):
+        from embodied_agent.logging_utils import get_logger
+
+        get_logger("vision").log("detect", "调用 RED")
+        assert default_sink.records == [("vision", "detect", "调用 RED", "info")]
+
+    def test_get_logger_noop_without_sink(self):
+        from embodied_agent.logging_utils import get_logger, set_default_sink
+
+        set_default_sink(None)
+        get_logger("vision").log("detect", "x")  # 无 sink → no-op，不报错
+
+    @pytest.mark.asyncio
+    async def test_logged_falls_back_to_default_sink(self, default_sink):
+        """无注入 logger 时 @logged 回退默认 sink（不再静默漏日志）。"""
+        svc = _DummyService(None)
+        assert await svc.pick_at("(0.3,-0.2)") is True
+        assert any(r[0] == "robot" and r[1] == "pick_at" for r in default_sink.records)
+
+    @pytest.mark.asyncio
+    async def test_injected_logger_takes_precedence(self, default_sink, logger):
+        """注入了 self._logger 时优先用它，不走默认 sink。"""
+        lg, entries = logger
+        svc = _DummyService(lg)
+        await svc.pick_at("(0.3,-0.2)")
+        assert entries  # 注入的 AgentLogger 收到
+        assert not any(r[1] == "pick_at" for r in default_sink.records)  # 默认 sink 未收到
+
+    def test_loguru_sink_maps_level(self):
+        from embodied_agent.logging_utils import LoguruSink
+
+        captured = []
+
+        class _FakeLoguru:
+            def log(self, level, msg):
+                captured.append((level, msg))
+
+        sink = LoguruSink(_FakeLoguru())
+        sink.log("speech", "tts", "合成", level="error")
+        assert captured == [("ERROR", "[speech] tts: 合成")]
+

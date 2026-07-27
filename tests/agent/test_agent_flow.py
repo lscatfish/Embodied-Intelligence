@@ -471,7 +471,7 @@ class TestOrchestrator:
     async def test_stop_cancels_running_task(self, tmp_path):
         """执行中喊停止 → 任务取消 + 机器人复位 + 回 IDLE。"""
         tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
-        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=2.0)
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         await orch._on_wakeup()
         await orch._on_asr("开始装配")
@@ -487,7 +487,7 @@ class TestOrchestrator:
     async def test_stop_intent_during_execution(self, tmp_path):
         """执行中 ASR"停止"走 fuzzy 快速匹配触发停止。"""
         tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
-        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=2.0)
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         await orch._on_wakeup()
         await orch._on_asr("开始装配")
@@ -545,7 +545,7 @@ class TestOrchestrator:
     async def test_reset_during_execution(self, tmp_path):
         """执行中喊"重置"（fuzzy）：取消任务 + 复位回 IDLE。"""
         tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
-        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=2.0)
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         await orch._on_wakeup()
         await orch._on_asr("开始装配")

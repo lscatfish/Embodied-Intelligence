@@ -196,15 +196,18 @@ def create_router(
 
     @router.get("/speech/status")
     async def speech_status():
-        return gui.speech_service.status()
+        # 同步阻塞（socket + httpx）卸载到工作线程，不冻结事件循环
+        return await asyncio.to_thread(gui.speech_service.status)
 
     @router.post("/speech/start")
     async def speech_start():
-        return gui.speech_service.start()
+        # start 含 ≤30s 端口轮询 + 子进程启动，必须卸载到工作线程
+        return await asyncio.to_thread(gui.speech_service.start)
 
     @router.post("/speech/stop")
     async def speech_stop():
-        return gui.speech_service.stop()
+        # stop 含 subprocess（netstat/taskkill）杀进程树，卸载到工作线程
+        return await asyncio.to_thread(gui.speech_service.stop)
 
     @router.get("/images")
     async def list_images():
@@ -766,7 +769,8 @@ def create_router(
             raise HTTPException(status_code=400, detail=f"点对不足（{len(pairs)}/4 最低要求）")
         model = HomographyModel(waypoint=waypoint, layer=layer_name, height=_homography_session["height"])
         try:
-            reproj = model.calibrate(pairs)
+            # CPU 密集求解卸载到工作线程，不阻塞事件循环
+            reproj = await asyncio.to_thread(model.calibrate, pairs)
         except Exception as exc:
             raise HTTPException(
                 status_code=400,
@@ -777,7 +781,7 @@ def create_router(
         if wp is not None:
             model.calibration_pose = (wp.x, wp.y)
         base = _homo_base()
-        model.save(base_dir=base)
+        await asyncio.to_thread(lambda: model.save(base_dir=base))
         # 首层自动成为默认层；后续层不抢默认（用户在层列表显式切换）
         if HomographyModel.default_layer_name(waypoint, base) is None:
             HomographyModel.set_default_layer(waypoint, layer_name, base)
