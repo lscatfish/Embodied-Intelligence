@@ -18,6 +18,18 @@ from pathlib import Path
 # 源 -> 文件名前缀。Agent 无前缀（沿用 AgentLogger 现状，不改名）。
 SOURCE_PREFIXES: dict[str, str] = {"agent": "", "speech": "speech_", "eai_box": "eai_box_"}
 
+# 事件循环看门狗的心跳文本（eai_bridge "hb alive" / pc_service "pc hb alive"）。
+# 心跳是冻结取证信号，文件必须全量保留；但 5s 一条会把 Web 日志刷屏，
+# 归一化时降为 debug——Web 默认隐藏（可开 debug 开关查看），文件内容不变。
+_HEARTBEAT_MESSAGES = frozenset({"hb alive", "pc hb alive"})
+
+
+def _downgrade_heartbeat(level: str, message: str) -> str:
+    """心跳条目 info → debug。lag/frozen 等 warning/error 不命中白名单，自然上浮。"""
+    if level == "info" and message.strip().lower() in _HEARTBEAT_MESSAGES:
+        return "debug"
+    return level
+
 
 def _infer_agent_level(action: str) -> str:
     """按 action 后缀推断日志级别。"""
@@ -48,11 +60,12 @@ def _normalize_dict(raw: dict, source: str) -> dict:
     level = str(raw.get("level", "info")).lower()
     if level == "critical":
         level = "error"
+    message = raw.get("message", str(raw))
     return {
         "time": raw.get("time", ""),
         "source": source,
-        "level": level,
-        "message": raw.get("message", str(raw)),
+        "level": _downgrade_heartbeat(level, message),
+        "message": message,
         "module": "",
         "action": "",
     }
@@ -68,20 +81,22 @@ def normalize_line(line: str, source: str) -> dict:
     try:
         raw = json.loads(line)
     except (json.JSONDecodeError, ValueError):
+        message = line.rstrip("\n")
         return {
             "time": "",
             "source": source,
-            "level": "info",
-            "message": line.rstrip("\n"),
+            "level": _downgrade_heartbeat("info", message),
+            "message": message,
             "module": "",
             "action": "",
         }
     if not isinstance(raw, dict):
+        message = str(raw)
         return {
             "time": "",
             "source": source,
-            "level": "info",
-            "message": str(raw),
+            "level": _downgrade_heartbeat("info", message),
+            "message": message,
             "module": "",
             "action": "",
         }

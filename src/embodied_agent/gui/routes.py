@@ -165,6 +165,11 @@ def create_router(
         results = await gui._run_precheck()
         return {"items": results}
 
+    @router.get("/service_status")
+    async def service_status():
+        """App 头部状态条：五项服务聚合（短缓存，可 5s 轮询）。"""
+        return {"items": await gui.get_service_status()}
+
     @router.get("/speech/status")
     async def speech_status():
         return gui.speech_service.status()

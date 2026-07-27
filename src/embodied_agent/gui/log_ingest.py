@@ -19,7 +19,7 @@ except Exception:  # pragma: no cover - 兼容回退
 
 from websockets.exceptions import ConnectionClosedError
 
-from embodied_agent.gui.log_reader import normalize_entry
+from embodied_agent.gui.log_reader import _downgrade_heartbeat, normalize_entry
 
 _log = logging.getLogger(__name__)
 
@@ -52,6 +52,8 @@ class LogIngestServer:
                 entry = self._parse(message)
                 if entry is None:
                     continue
+                # 任何推送都算盒子存活证据（含 5s 心跳）——状态条被动探活的数据源
+                self._gui.note_eai_box_activity()
                 self._persist(entry)
                 self._gui.push_log(entry)
         except ConnectionClosedError:
@@ -65,11 +67,12 @@ class LogIngestServer:
         try:
             raw = json.loads(message)
         except (json.JSONDecodeError, ValueError):
+            text = message.rstrip()
             return {
                 "time": datetime.now().isoformat(timespec="milliseconds"),
                 "source": "eai_box",
-                "level": "info",
-                "message": message.rstrip(),
+                "level": _downgrade_heartbeat("info", text),
+                "message": text,
                 "module": "",
                 "action": "",
             }

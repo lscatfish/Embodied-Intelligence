@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
+
 import httpx
 import socketio
 
@@ -11,6 +14,14 @@ from embodied_agent.gui.log_reader import normalize_entry
 from embodied_agent.gui.logger import AgentLogger
 from embodied_agent.gui.ops.speech_service import LocalSpeechServiceManager
 from embodied_agent.robot.waypoint import WaypointManager
+
+# EAI_BOX 被动探活：盒子心跳 5s 一拍，>10s 无推送（容忍丢一拍）判失联
+_EAI_BOX_STALE_S = 10.0
+# 状态条聚合结果缓存：前端 5s 轮询，缓存避免多客户端放大真实探活
+_STATUS_CACHE_TTL_S = 4.0
+
+# 状态条服务清单（name 即前端徽标文案，顺序即展示顺序）
+_SERVICE_NAMES = ("机器人", "视觉", "语音", "EAI_BOX", "大模型")
 
 
 class GuiServer:
@@ -24,6 +35,9 @@ class GuiServer:
         self.sio = socketio.AsyncServer(async_mode="asgi", cors_allowed_origins="*")
         self._orchestrator = None
         self._emit_tasks: set = set()
+        # EAI_BOX 最近一次推送时间（monotonic）；None = 从未收到
+        self._eai_box_last_seen: float | None = None
+        self._status_cache: tuple[float, list[dict]] | None = None
 
     def set_orchestrator(self, orchestrator) -> None:
         """注入 AgentOrchestrator（避免循环依赖）。"""
@@ -169,3 +183,51 @@ class GuiServer:
             return False, "未连接"
         except Exception as exc:  # noqa: BLE001
             return False, f"检查异常: {exc}"
+
+    # ─── 服务状态条（App 头部常驻，5s 轮询；与预检是"常驻指示"与"手动深查"的关系） ───
+
+    def note_eai_box_activity(self) -> None:
+        """记录一次 EAI_BOX 推送（LogIngestServer 每条消息调用）——被动探活数据源。"""
+        self._eai_box_last_seen = time.monotonic()
+        self._status_cache = None  # 盒子状态随推送即时翻转，不等缓存过期
+
+    async def get_service_status(self) -> list[dict]:
+        """五项服务状态聚合（机器人/视觉/语音/EAI_BOX/大模型）。结果短缓存防探活放大。"""
+        now = time.monotonic()
+        if self._status_cache and now - self._status_cache[0] < _STATUS_CACHE_TTL_S:
+            return self._status_cache[1]
+        items = await self._collect_service_status()
+        self._status_cache = (now, items)
+        return items
+
+    async def _collect_service_status(self) -> list[dict]:
+        if not self._orchestrator:
+            return [{"name": n, "ok": False, "msg": "Agent 未启动"} for n in _SERVICE_NAMES]
+        ctx = self._orchestrator.ctx
+        robot_ok, vision_ok, (speech_ok, speech_msg), ai_ok = await asyncio.gather(
+            ctx.robot.probe(),
+            ctx.vision.probe(),
+            self._speech_status(ctx),
+            ctx.ai.probe(),
+        )
+        return [
+            {"name": "机器人", "ok": robot_ok, "msg": "探活通过" if robot_ok else "无响应"},
+            {"name": "视觉", "ok": vision_ok, "msg": "探活通过" if vision_ok else "无响应"},
+            {"name": "语音", "ok": speech_ok, "msg": speech_msg},
+            self._eai_box_status(),
+            {"name": "大模型", "ok": ai_ok, "msg": "已连接" if ai_ok else f"不可达（{ctx.config.ai_base_url}）"},
+        ]
+
+    async def _speech_status(self, ctx) -> tuple[bool, str]:
+        if ctx.speech.is_connected:
+            return True, "已连接"
+        return await self._check_speech_health()
+
+    def _eai_box_status(self) -> dict:
+        """盒子被动探活：以最近推送时间判定，不做任何盒子侧主动调用。"""
+        if self._eai_box_last_seen is None:
+            return {"name": "EAI_BOX", "ok": False, "msg": "尚未收到盒子推送"}
+        ago = time.monotonic() - self._eai_box_last_seen
+        if ago <= _EAI_BOX_STALE_S:
+            return {"name": "EAI_BOX", "ok": True, "msg": f"心跳 {ago:.0f}s 前"}
+        return {"name": "EAI_BOX", "ok": False, "msg": f"超过 {_EAI_BOX_STALE_S:.0f}s 未收到盒子推送"}
