@@ -48,25 +48,28 @@ export default {
     }
   },
   mounted() {
-    socket.on('connect', () => { this.connected = true })
-    socket.on('disconnect', () => { this.connected = false })
-    socket.on('state.update', (d) => { this.agentState = d.state })
-    socket.on('robot.progress', (d) => { this.progress = d })
-    socket.on('image.new', () => { this.loadImages() })
-    socket.on('waypoint.update', () => { this.loadWaypoints() })
-    socket.on('precheck.result', (d) => { this.precheckItems = d.items })
+    // 具名 handler：beforeUnmount 带引用 off——无参 off(event) 会清掉该事件
+    // 所有组件的监听（含 App.vue 的连接状态灯）
+    this._handlers = {
+      connect: () => { this.connected = true },
+      disconnect: () => { this.connected = false },
+      'state.update': (d) => { this.agentState = d.state },
+      'robot.progress': (d) => { this.progress = d },
+      'image.new': () => { this.loadImages() },
+      'waypoint.update': () => { this.loadWaypoints() },
+      'precheck.result': (d) => { this.precheckItems = d.items },
+    }
+    for (const [event, handler] of Object.entries(this._handlers)) {
+      socket.on(event, handler)
+    }
     this.loadConfig()
     this.loadWaypoints()
     this.loadImages()
   },
   beforeUnmount() {
-    socket.off('connect')
-    socket.off('disconnect')
-    socket.off('state.update')
-    socket.off('robot.progress')
-    socket.off('image.new')
-    socket.off('waypoint.update')
-    socket.off('precheck.result')
+    for (const [event, handler] of Object.entries(this._handlers)) {
+      socket.off(event, handler)
+    }
   },
   methods: {
     async loadConfig() { this.configGroups = await api.getConfig() },
