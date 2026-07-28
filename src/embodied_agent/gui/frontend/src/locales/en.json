@@ -187,6 +187,7 @@
     "colCalib": "Calibration",
     "layerCount": " layers",
     "uncalibrated": "Not calibrated (click to calibrate)",
+    "noCalibNeeded": "No calibration needed (AI vision)",
     "goto": "Go",
     "save": "Teach",
     "rename": "Rename",

@@ -99,6 +99,10 @@ def _spawn_background(coro) -> None:
 # 显示名统一从点位 note 读取（中文名单一来源），此处只保留角色定义（哪些 key 是拍照区）
 # 任务一与任务二的任务卡是不同的物理拍照位，点位不共用
 ZONE_KEYS = ["scene_obs", "task_card_obs", "source_area_obs", "target_area_obs"]
+# 需要九点标定（OpenCV 像素→世界坐标解算）的拍照区——"哪些区要标定"的单一事实来源。
+# 任务一场景拍照位 / 任务二卡拍照位拍照后交大模型识图（analyze_scene / parse_assembly），
+# 不做坐标解算，只需保存机器人位姿，无需标定。
+CALIB_ZONE_KEYS = {"source_area_obs", "target_area_obs"}
 
 
 def create_router(
@@ -283,11 +287,16 @@ def create_router(
 
     @router.get("/zones")
     async def list_zones():
-        """四个拍照区点位（含已存坐标）。label 从点位 note 读取（中文名单一来源）。"""
+        """四个拍照区点位（含已存坐标与是否需标定）。label 从点位 note 读取（中文名单一来源）。"""
         all_wp = gui.waypoints.list_all()
         return {
             "zones": [
-                {"key": key, "label": (all_wp.get(key) or {}).get("note") or key, "pose": all_wp.get(key)}
+                {
+                    "key": key,
+                    "label": (all_wp.get(key) or {}).get("note") or key,
+                    "pose": all_wp.get(key),
+                    "needs_calibration": key in CALIB_ZONE_KEYS,
+                }
                 for key in ZONE_KEYS
             ]
         }

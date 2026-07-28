@@ -51,6 +51,15 @@ class TestZonesLabelFromNote:
         assert zones["source_area_obs"] == "物块源拍照区"
         assert zones["target_area_obs"] == "托盘拍照区"
 
+    def test_zones_needs_calibration_flag(self, client):
+        """场景/任务卡拍照位交大模型识图，无需九点标定；物块源/托盘区需标定。"""
+        c, _ = client
+        zones = {z["key"]: z["needs_calibration"] for z in c.get("/api/zones").json()["zones"]}
+        assert zones["scene_obs"] is False
+        assert zones["task_card_obs"] is False
+        assert zones["source_area_obs"] is True
+        assert zones["target_area_obs"] is True
+
 
 class TestWaypointNoteUpdate:
     """点位改名接口。"""
