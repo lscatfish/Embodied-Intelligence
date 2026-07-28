@@ -130,10 +130,12 @@ async def test_tts_finished_matches_request_id(client):
     """session_id 匹配本次 request_id 才置位事件；迟到的上一段 finished 不算。"""
     client._tts_request_id = "req-current"
     client._tts_event.clear()
-    client._ws = FakeWS([
-        '{"event": "tts.finished", "session_id": "req-stale"}',   # 上一段迟到的 → 忽略
-        '{"event": "tts.finished", "session_id": "req-current"}',  # 本次的 → 置位
-    ])
+    client._ws = FakeWS(
+        [
+            '{"event": "tts.finished", "session_id": "req-stale"}',  # 上一段迟到的 → 忽略
+            '{"event": "tts.finished", "session_id": "req-current"}',  # 本次的 → 置位
+        ]
+    )
     await client._listen(client._ws)
     assert client._tts_event.is_set()
 

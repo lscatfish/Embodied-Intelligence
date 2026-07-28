@@ -38,12 +38,7 @@ class EvidenceStore:
     def save_ai_raw(self, tag: str, model: str, raw: str) -> str:
         """保存大模型原始响应（带时间戳与模型名）。tag: scene / assembly / intent。"""
         dst = self._root / f"ai_raw_{tag}_{self._ts()}.txt"
-        content = (
-            f"time: {datetime.now().isoformat(timespec='milliseconds')}\n"
-            f"model: {model}\n"
-            f"tag: {tag}\n"
-            f"---\n{raw}\n"
-        )
+        content = f"time: {datetime.now().isoformat(timespec='milliseconds')}\nmodel: {model}\ntag: {tag}\n---\n{raw}\n"
         dst.write_text(content, encoding="utf-8")
         return str(dst)
 
@@ -53,9 +48,7 @@ class EvidenceStore:
         payload = {
             "time": datetime.now().isoformat(timespec="milliseconds"),
             "model": model,
-            "tasks": [
-                {"seq": t.seq, "block_color": t.block_color, "target_color": t.target_color} for t in tasks
-            ],
+            "tasks": [{"seq": t.seq, "block_color": t.block_color, "target_color": t.target_color} for t in tasks],
             "raw": raw,
         }
         dst.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

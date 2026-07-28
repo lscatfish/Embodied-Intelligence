@@ -29,9 +29,7 @@ class VmDetectAdapter:
         objects: list[VisionObject] = []
         for obj in result.objects:
             x_m, y_m, z_m = self._transform.camera_to_robot(obj.x, obj.y, capture_pose)
-            objects.append(
-                VisionObject(x=x_m, y=y_m, z=z_m, angle=obj.angle, capture_pose=capture_pose)
-            )
+            objects.append(VisionObject(x=x_m, y=y_m, z=z_m, angle=obj.angle, capture_pose=capture_pose))
         return objects
 
     def reload(self, waypoint: str) -> None:
