@@ -74,6 +74,32 @@
     "empty": "Click \"Run Again\" to start precheck"
   },
   "debugView": {
+    "arm": {
+      "title": "Arm Manual Debug",
+      "online": "Connected",
+      "offline": "Disconnected",
+      "estop": "E-Stop",
+      "stopped": "Stopped",
+      "speed": "Speed",
+      "posStep": "Pos Step",
+      "rotStep": "Rot Step",
+      "translate": "Translate (Base)",
+      "rotate": "Rotate (RPY)",
+      "kbdHelp": "Keyboard Shortcuts",
+      "kbdHint": "Focus the page, then use keys to jog; hold to move continuously, release to stop.",
+      "goto": "Go",
+      "gotoOk": "Moved to {name}",
+      "save": "Save",
+      "saveName": "Waypoint key",
+      "saveOk": "Saved as {name}",
+      "home": "Home",
+      "homeOk": "Homed",
+      "grip": "Grip",
+      "gripOk": "Gripped",
+      "release": "Release",
+      "releaseOk": "Released",
+      "light": "Light"
+    },
     "vision": {
       "title": "Vision Module (VisionMaster)",
       "probe": "Probe",
