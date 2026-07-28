@@ -20,11 +20,13 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 import scipy.io.wavfile
+from joblib import Parallel, delayed
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, classification_report
 from sklearn.model_selection import cross_val_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
+from tqdm import tqdm
 
 MODELS_DIR = Path(__file__).parent / "models"
 TRAIN_DATA_DIR = Path(__file__).parent / "train_data"
@@ -194,64 +196,75 @@ def main():
         str(MODELS_DIR / "embedding_model.onnx"),
     )
 
-    print("=== 提取训练特征（含数据增强）===")
+    rng = np.random.default_rng(42)
     all_features = []
     all_labels = []
-    rng = np.random.default_rng(42)
 
-    def extract_from_dir(wav_dir: Path, label_val: int, label_name: str, n_augments: int):
-        for wav_path in sorted(wav_dir.glob("*.wav")):
-            sr, audio = scipy.io.wavfile.read(str(wav_path))
-            if sr != 16000:
-                print(f"  [警告] {wav_path.name} 采样率 {sr} != 16000，跳过")
-                continue
+    # --- 正样本：串行提取 + 数据增强 ---
+    print("\n=== 正样本特征提取（含增强）===")
+    pos_files = sorted(TRAIN_WAV_DIR.glob("*.wav"))
+    for wav_path in tqdm(pos_files, desc="正样本"):
+        sr, audio = scipy.io.wavfile.read(str(wav_path))
+        if sr != 16000:
+            continue
+        embeddings = extractor.get_embeddings(audio)
+        if embeddings.shape[0] == 0:
+            continue
+        windows = create_training_windows(embeddings)
+        all_features.append(windows)
+        all_labels.extend([1] * len(windows))
+        for aug_audio in augment_audio(audio, n_augments=5, rng=rng):
+            aug_emb = extractor.get_embeddings(aug_audio)
+            if aug_emb.shape[0] > 0:
+                aug_windows = create_training_windows(aug_emb)
+                all_features.append(aug_windows)
+                all_labels.extend([1] * len(aug_windows))
 
-            # 原始音频
-            embeddings = extractor.get_embeddings(audio)
-            if embeddings.shape[0] == 0:
-                print(f"  [警告] {wav_path.name} 无法提取 embedding")
-                continue
+    # --- 负样本：并行提取，不增强 ---
+    print("\n=== 负样本特征提取 ===")
+    neg_files = sorted(NEGATIVE_WAV_DIR.glob("*.wav"))
 
-            windows = create_training_windows(embeddings)
+    def extract_neg(wav_path: Path) -> np.ndarray | None:
+        sr, audio = scipy.io.wavfile.read(str(wav_path))
+        if sr != 16000:
+            return None
+        embeddings = extractor.get_embeddings(audio)
+        if embeddings.shape[0] == 0:
+            return None
+        return create_training_windows(embeddings)
+
+    neg_results = Parallel(n_jobs=-1, backend="threading")(
+        delayed(extract_neg)(p) for p in tqdm(neg_files, desc="负样本")
+    )
+    for windows in neg_results:
+        if windows is not None:
             all_features.append(windows)
-            all_labels.extend([label_val] * len(windows))
+            all_labels.extend([0] * len(windows))
 
-            # 数据增强
-            aug_count = 0
-            for aug_audio in augment_audio(audio, n_augments=n_augments, rng=rng):
-                aug_emb = extractor.get_embeddings(aug_audio)
-                if aug_emb.shape[0] > 0:
-                    aug_windows = create_training_windows(aug_emb)
-                    all_features.append(aug_windows)
-                    all_labels.extend([label_val] * len(aug_windows))
-                    aug_count += len(aug_windows)
-
-            total = len(windows) + aug_count
-            print(f"  [{label_name}] {wav_path.name}: 原始 {len(windows)} + 增强 {aug_count} = {total} 窗口")
-
-    extract_from_dir(TRAIN_WAV_DIR, 1, "正", n_augments=5)
-    extract_from_dir(NEGATIVE_WAV_DIR, 0, "负", n_augments=3)
-
-    # ESC-50 环境声音：直接从原目录读取，内存重采样，不复制
+    # --- ESC-50：并行提取，内存重采样，不复制 ---
     if ESC50_DIR.exists():
         from scipy.signal import resample
 
+        print("\n=== ESC-50 环境声音特征提取 ===")
         esc_files = sorted(ESC50_DIR.glob("*.wav"))
-        esc_count = 0
-        for wav_path in esc_files:
+
+        def extract_esc(wav_path: Path) -> np.ndarray | None:
             sr, audio = scipy.io.wavfile.read(str(wav_path))
             if sr != 16000:
                 n_samples = int(len(audio) * 16000 / sr)
                 audio = resample(audio.astype(np.float64), n_samples).astype(np.int16)
-
             embeddings = extractor.get_embeddings(audio)
             if embeddings.shape[0] == 0:
-                continue
-            windows = create_training_windows(embeddings)
-            all_features.append(windows)
-            all_labels.extend([0] * len(windows))
-            esc_count += len(windows)
-        print(f"  [负] ESC-50 环境声音: {len(esc_files)} 文件 -> {esc_count} 窗口")
+                return None
+            return create_training_windows(embeddings)
+
+        esc_results = Parallel(n_jobs=-1, backend="threading")(
+            delayed(extract_esc)(p) for p in tqdm(esc_files, desc="ESC-50")
+        )
+        for windows in esc_results:
+            if windows is not None:
+                all_features.append(windows)
+                all_labels.extend([0] * len(windows))
 
     X = np.vstack(all_features)
     y = np.array(all_labels)
@@ -277,18 +290,15 @@ def main():
     print("\n=== 训练分类器 ===")
     clf = make_pipeline(StandardScaler(), LogisticRegression(random_state=42, max_iter=3000, C=0.01))
 
-    # 交叉验证
     if len(y) > 10:
         scores = cross_val_score(clf, X, y, cv=min(5, len(y) // 2), scoring="accuracy")
         print(f"交叉验证准确率: {scores.mean():.3f} (+/- {scores.std():.3f})")
 
-    # 全量训练
     clf.fit(X, y)
     y_pred = clf.predict(X)
     print(f"训练集准确率: {accuracy_score(y, y_pred):.3f}")
     print(classification_report(y, y_pred, target_names=["负样本", "正样本(小具同学)"]))
 
-    # 保存模型
     model_path = OUTPUT_DIR / "xiaoju_wakeword.pkl"
     with open(model_path, "wb") as f:
         pickle.dump({"model": clf, "n_feature_frames": N_FEATURE_FRAMES}, f)
