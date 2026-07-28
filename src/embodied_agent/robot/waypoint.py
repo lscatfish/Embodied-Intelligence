@@ -86,6 +86,8 @@ class WaypointManager:
             self.save()
 
     def delete(self, name: str) -> None:
+        if name in DEFAULT_WAYPOINTS:
+            raise KeyError(f"固定点位 {name} 不可删除")
         self._waypoints.pop(name, None)
         self.save()
 

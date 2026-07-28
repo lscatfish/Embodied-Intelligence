@@ -163,7 +163,10 @@ def create_router(
 
     @router.delete("/waypoints/{name}")
     async def delete_waypoint(name: str):
-        gui.waypoints.delete(name)
+        try:
+            gui.waypoints.delete(name)
+        except KeyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
         return {"ok": True}
 
     @router.post("/waypoints/note")

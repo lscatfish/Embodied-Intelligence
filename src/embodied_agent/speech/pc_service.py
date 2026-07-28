@@ -400,7 +400,7 @@ async def _loop_watchdog(dump_dir: Path, interval_s: float = 5.0, dump_threshold
             elif lag > 1.0:
                 logger.warning(f"event loop lag: {lag:.2f}s")
             else:
-                logger.info("pc hb alive")
+                logger.debug("pc hb alive")
     finally:
         faulthandler.cancel_dump_traceback_later()
         dump_file.close()
