@@ -4,12 +4,16 @@
 方案：使用 openWakeWord 的 melspectrogram + embedding 模型提取 96 维音频特征，
 然后训练一个 LogisticRegression 分类器判断是否包含唤醒词。
 
+自动检测 train_data/ 下所有音频文件（m4a/mp3/flac/ogg/aac/wma），
+转换为 16kHz 16bit mono WAV 后进行训练。
+
 用法：
     uv run python train_model.py
 """
 
-import os
 import pickle
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -23,13 +27,13 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 MODELS_DIR = Path(__file__).parent / "models"
-TRAIN_WAV_DIR = Path(__file__).parent / "train_data" / "wav"
+TRAIN_DATA_DIR = Path(__file__).parent / "train_data"
+NEGATIVE_DIR = TRAIN_DATA_DIR / "negative"
+TRAIN_WAV_DIR = TRAIN_DATA_DIR / "wav"
+NEGATIVE_WAV_DIR = TRAIN_DATA_DIR / "wav_negative"
 OUTPUT_DIR = Path(__file__).parent / "output"
 
-# 正样本：包含"小具同学"的录音
-POSITIVE_PATTERNS = ["小具同学", "新录音"]
-# 负样本：其他语音
-NEGATIVE_PATTERNS = ["大学城西路", "重庆大学"]
+AUDIO_EXTENSIONS = {".m4a", ".mp3", ".flac", ".ogg", ".aac", ".wma"}
 
 # 每个 embedding 窗口对应的特征帧数（与 openWakeWord 一致）
 N_FEATURE_FRAMES = 16  # 约 1.28 秒上下文
@@ -90,21 +94,49 @@ def create_training_windows(embeddings: np.ndarray, n_frames: int = N_FEATURE_FR
     return np.array(windows)
 
 
-def classify_file(filename: str) -> str | None:
-    """根据文件名判断是正样本还是负样本。"""
-    for p in POSITIVE_PATTERNS:
-        if p in filename:
-            return "positive"
-    for p in NEGATIVE_PATTERNS:
-        if p in filename:
-            return "negative"
-    return None
+def convert_dir(src_dir: Path, dst_dir: Path) -> int:
+    """将 src_dir 下的音频文件转换为 WAV 到 dst_dir，返回新转换数量。"""
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    audio_files = [f for f in src_dir.iterdir() if f.is_file() and f.suffix.lower() in AUDIO_EXTENSIONS]
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg and audio_files:
+        print("  [错误] 未找到 ffmpeg，请安装后重试")
+        sys.exit(1)
+
+    converted = 0
+    for src in sorted(audio_files):
+        dst = dst_dir / f"{src.stem}.wav"
+        if dst.exists():
+            continue
+        subprocess.run(
+            [ffmpeg, "-y", "-i", str(src), "-ar", "16000", "-ac", "1", "-sample_fmt", "s16", str(dst)],
+            capture_output=True,
+        )
+        if dst.exists():
+            converted += 1
+        else:
+            print(f"  [警告] 转换失败: {src.name}")
+    return converted
+
+
+def convert_audio_files():
+    """扫描正样本和负样本目录，自动转换为 16kHz 16bit mono WAV。"""
+    n_pos = convert_dir(TRAIN_DATA_DIR, TRAIN_WAV_DIR)
+    n_neg = convert_dir(NEGATIVE_DIR, NEGATIVE_WAV_DIR)
+    pos_total = len(list(TRAIN_WAV_DIR.glob("*.wav")))
+    neg_total = len(list(NEGATIVE_WAV_DIR.glob("*.wav")))
+    print(f"  正样本: +{n_pos} 新转换, 共 {pos_total} 个 WAV")
+    print(f"  负样本: +{n_neg} 新转换, 共 {neg_total} 个 WAV")
 
 
 def main():
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    print("=== 加载 embedding 模型 ===")
+    print("=== 音频格式转换 ===")
+    convert_audio_files()
+
+    print("\n=== 加载 embedding 模型 ===")
     extractor = EmbeddingExtractor(
         str(MODELS_DIR / "melspectrogram.onnx"),
         str(MODELS_DIR / "embedding_model.onnx"),
@@ -114,28 +146,25 @@ def main():
     all_features = []
     all_labels = []
 
-    wav_files = sorted(TRAIN_WAV_DIR.glob("*.wav"))
-    for wav_path in wav_files:
-        label = classify_file(wav_path.name)
-        if label is None:
-            print(f"  [跳过] {wav_path.name}（未分类）")
-            continue
+    def extract_from_dir(wav_dir: Path, label_val: int, label_name: str):
+        for wav_path in sorted(wav_dir.glob("*.wav")):
+            sr, audio = scipy.io.wavfile.read(str(wav_path))
+            if sr != 16000:
+                print(f"  [警告] {wav_path.name} 采样率 {sr} != 16000，跳过")
+                continue
 
-        sr, audio = scipy.io.wavfile.read(str(wav_path))
-        if sr != 16000:
-            print(f"  [警告] {wav_path.name} 采样率 {sr} != 16000，跳过")
-            continue
+            embeddings = extractor.get_embeddings(audio)
+            if embeddings.shape[0] == 0:
+                print(f"  [警告] {wav_path.name} 无法提取 embedding")
+                continue
 
-        embeddings = extractor.get_embeddings(audio)
-        if embeddings.shape[0] == 0:
-            print(f"  [警告] {wav_path.name} 无法提取 embedding")
-            continue
+            windows = create_training_windows(embeddings)
+            all_features.append(windows)
+            all_labels.extend([label_val] * len(windows))
+            print(f"  [{label_name}] {wav_path.name}: {embeddings.shape[0]} embeddings -> {len(windows)} 窗口")
 
-        windows = create_training_windows(embeddings)
-        label_val = 1 if label == "positive" else 0
-        all_features.append(windows)
-        all_labels.extend([label_val] * len(windows))
-        print(f"  [{label:>8}] {wav_path.name}: {embeddings.shape[0]} embeddings -> {len(windows)} 窗口")
+    extract_from_dir(TRAIN_WAV_DIR, 1, "正")
+    extract_from_dir(NEGATIVE_WAV_DIR, 0, "负")
 
     X = np.vstack(all_features)
     y = np.array(all_labels)
