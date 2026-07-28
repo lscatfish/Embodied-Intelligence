@@ -1,0 +1,3 @@
+[submodule "openWakeWord/openWakeWord"]
+	path = openWakeWord/openWakeWord
+	url = https://github.com/dscripka/openWakeWord.git
