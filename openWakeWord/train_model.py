@@ -94,6 +94,45 @@ def create_training_windows(embeddings: np.ndarray, n_frames: int = N_FEATURE_FR
     return np.array(windows)
 
 
+def augment_audio(audio: np.ndarray, n_augments: int = 5, rng: np.random.Generator | None = None) -> list[np.ndarray]:
+    """对原始 16kHz int16 音频做数据增强，返回增强后的音频列表。"""
+    if rng is None:
+        rng = np.random.default_rng(42)
+    augmented = []
+    for _ in range(n_augments):
+        x = audio.copy().astype(np.float32)
+
+        # 时间偏移（最多 ±1600 样本 = ±100ms）
+        shift = rng.integers(-1600, 1600)
+        if shift > 0:
+            x = np.concatenate([np.zeros(shift), x[:-shift]])
+        elif shift < 0:
+            x = np.concatenate([x[-shift:], np.zeros(-shift)])
+
+        # 变速（0.9x ~ 1.1x）
+        speed = rng.uniform(0.9, 1.1)
+        if abs(speed - 1.0) > 0.01:
+            indices = np.arange(0, len(x), speed)
+            indices = indices[indices < len(x)].astype(int)
+            x = x[indices]
+
+        # 加高斯噪声（SNR 20~40 dB）
+        snr_db = rng.uniform(20, 40)
+        signal_power = np.mean(x**2) + 1e-8
+        noise_power = signal_power / (10 ** (snr_db / 10))
+        noise = rng.normal(0, np.sqrt(noise_power), len(x))
+        x = x + noise
+
+        # 音量扰动（0.7x ~ 1.3x）
+        gain = rng.uniform(0.7, 1.3)
+        x = x * gain
+
+        # 截断回 int16 范围
+        x = np.clip(x, -32768, 32767).astype(np.int16)
+        augmented.append(x)
+    return augmented
+
+
 def convert_dir(src_dir: Path, dst_dir: Path) -> int:
     """将 src_dir 下的音频文件转换为 WAV 到 dst_dir，返回新转换数量。"""
     dst_dir.mkdir(parents=True, exist_ok=True)
@@ -142,17 +181,19 @@ def main():
         str(MODELS_DIR / "embedding_model.onnx"),
     )
 
-    print("=== 提取训练特征 ===")
+    print("=== 提取训练特征（含数据增强）===")
     all_features = []
     all_labels = []
+    rng = np.random.default_rng(42)
 
-    def extract_from_dir(wav_dir: Path, label_val: int, label_name: str):
+    def extract_from_dir(wav_dir: Path, label_val: int, label_name: str, n_augments: int):
         for wav_path in sorted(wav_dir.glob("*.wav")):
             sr, audio = scipy.io.wavfile.read(str(wav_path))
             if sr != 16000:
                 print(f"  [警告] {wav_path.name} 采样率 {sr} != 16000，跳过")
                 continue
 
+            # 原始音频
             embeddings = extractor.get_embeddings(audio)
             if embeddings.shape[0] == 0:
                 print(f"  [警告] {wav_path.name} 无法提取 embedding")
@@ -161,10 +202,22 @@ def main():
             windows = create_training_windows(embeddings)
             all_features.append(windows)
             all_labels.extend([label_val] * len(windows))
-            print(f"  [{label_name}] {wav_path.name}: {embeddings.shape[0]} embeddings -> {len(windows)} 窗口")
 
-    extract_from_dir(TRAIN_WAV_DIR, 1, "正")
-    extract_from_dir(NEGATIVE_WAV_DIR, 0, "负")
+            # 数据增强
+            aug_count = 0
+            for aug_audio in augment_audio(audio, n_augments=n_augments, rng=rng):
+                aug_emb = extractor.get_embeddings(aug_audio)
+                if aug_emb.shape[0] > 0:
+                    aug_windows = create_training_windows(aug_emb)
+                    all_features.append(aug_windows)
+                    all_labels.extend([label_val] * len(aug_windows))
+                    aug_count += len(aug_windows)
+
+            total = len(windows) + aug_count
+            print(f"  [{label_name}] {wav_path.name}: 原始 {len(windows)} + 增强 {aug_count} = {total} 窗口")
+
+    extract_from_dir(TRAIN_WAV_DIR, 1, "正", n_augments=5)
+    extract_from_dir(NEGATIVE_WAV_DIR, 0, "负", n_augments=3)
 
     X = np.vstack(all_features)
     y = np.array(all_labels)
