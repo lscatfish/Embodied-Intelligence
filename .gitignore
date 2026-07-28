@@ -284,3 +284,4 @@ src/embodied_agent/gui/frontend/dist/
 .codegraph/
 !.env
 !tools/vm_smoke_server/
+openWakeWord/train_data

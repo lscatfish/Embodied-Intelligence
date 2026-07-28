@@ -134,9 +134,10 @@ def augment_audio(audio: np.ndarray, n_augments: int = 5, rng: np.random.Generat
 
 
 def convert_dir(src_dir: Path, dst_dir: Path) -> int:
-    """将 src_dir 下的音频文件转换为 WAV 到 dst_dir，返回新转换数量。"""
+    """将 src_dir 下的音频文件转换为 WAV 到 dst_dir，返回新处理数量。支持直接放入的 WAV。"""
     dst_dir.mkdir(parents=True, exist_ok=True)
     audio_files = [f for f in src_dir.iterdir() if f.is_file() and f.suffix.lower() in AUDIO_EXTENSIONS]
+    wav_files = [f for f in src_dir.iterdir() if f.is_file() and f.suffix.lower() == ".wav"]
 
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg and audio_files:
@@ -156,6 +157,15 @@ def convert_dir(src_dir: Path, dst_dir: Path) -> int:
             converted += 1
         else:
             print(f"  [警告] 转换失败: {src.name}")
+
+    # 源目录中已有的 WAV 直接复制
+    for src in sorted(wav_files):
+        dst = dst_dir / src.name
+        if dst.exists():
+            continue
+        shutil.copy2(src, dst)
+        converted += 1
+
     return converted
 
 
