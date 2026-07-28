@@ -187,6 +187,7 @@
     "colCalib": "标定状态",
     "layerCount": " 层",
     "uncalibrated": "未标定（点击去标定）",
+    "noCalibNeeded": "无需标定（AI 识图）",
     "goto": "前往",
     "save": "示教保存",
     "rename": "改名",

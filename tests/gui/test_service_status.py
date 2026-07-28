@@ -160,6 +160,44 @@ class TestDebounce:
         assert items["机器人"]["ok"] is True  # 一次成功立即翻绿
 
 
+class TestProbeIsolation:
+    """每路探活隔离：一路抛异常只降级该项，其余照常更新缓存（候选③根因修复）。"""
+
+    @pytest.mark.asyncio
+    async def test_one_probe_raising_does_not_freeze_others(self, tmp_path):
+        gui = _make_gui(tmp_path)  # 初始全在线
+        await gui.get_service_status()
+
+        # 视觉探活抛异常（如半开连接超时）；机器人/大模型仍正常
+        gui._orchestrator.ctx.vision.probe = AsyncMock(side_effect=ConnectionError("半开"))
+        gui._orchestrator.ctx.robot.probe = AsyncMock(return_value=True)
+        await gui._probe_services_once()  # 第一次失败：防抖保持"复核中"
+        await gui._probe_services_once()  # 第二次失败：越过阈值标离线
+
+        items = {i["name"]: i for i in gui._status_items}
+        # 异常项标离线，其余照常在线——缓存未被整轮丢弃
+        assert items["视觉"]["ok"] is False
+        assert "半开" in items["视觉"]["msg"]
+        assert items["机器人"]["ok"] is True
+        assert items["大模型"]["ok"] is True
+
+    @pytest.mark.asyncio
+    async def test_cache_updates_every_round_despite_exception(self, tmp_path):
+        """持续异常下缓存每轮都刷新（不再定格在启动时刻）。"""
+        gui = _make_gui(tmp_path)
+        gui._orchestrator.ctx.ai.probe = AsyncMock(side_effect=RuntimeError("boom"))
+        await gui._probe_services_once()
+        first = gui._status_items
+        assert first is not None  # 即便 ai 异常，缓存也写入
+
+        gui._orchestrator.ctx.robot.probe = AsyncMock(return_value=False)
+        await gui._probe_services_once()
+        items = {i["name"]: i for i in gui._status_items}
+        assert items["大模型"]["ok"] is False  # ai 仍异常态
+        # 机器人本轮新失败（首次，防抖保持在线显示"复核中"）
+        assert "复核中" in items["机器人"]["msg"]
+
+
 class TestServiceStatusRoute:
     """GET /api/service_status 路由接缝。"""
 

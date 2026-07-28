@@ -5,20 +5,31 @@
 
 from __future__ import annotations
 
+import math
+
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.client import RobotClient
-from embodied_agent.robot.pose import RobotPose
+from embodied_agent.robot.pose import PickTarget, RobotPose, rpy_to_quaternion
 from embodied_agent.robot.waypoint import WaypointManager
+from embodied_agent.transform.coordinate import CoordinateTransform
 
 
 class RobotService:
     """机械臂服务。任务对象只调这里的方法，不关心原子命令细节。"""
 
-    def __init__(self, client: RobotClient, waypoints: WaypointManager, config: AppConfig, logger=None):
+    def __init__(
+        self,
+        client: RobotClient,
+        waypoints: WaypointManager,
+        config: AppConfig,
+        transform: CoordinateTransform,
+        logger=None,
+    ):
         self._client = client
         self._waypoints = waypoints
         self._config = config
+        self._transform = transform  # 唯一 transform 实例（与 VM 适配器共享）：位姿合成 + offset 热更新
         self._logger = logger  # AgentLogger | None
 
     @property
@@ -26,7 +37,7 @@ class RobotService:
         return self._client.is_connected
 
     async def apply_config(self, *, host: str, port: int) -> bool:
-        """热更新连接参数（透传 client）。server 模式返回 False（需重启）。"""
+        """热更新连接参数（透传 client）：断开当前连接，下条命令锁内惰性重连新地址。"""
         return await self._client.apply_config(host=host, port=port)
 
     async def probe(self) -> bool:
@@ -78,8 +89,9 @@ class RobotService:
     # ─── 抓取 / 放置序列 ───
 
     @logged("robot")
-    async def pick_at(self, pose: RobotPose) -> bool:
-        """在目标位姿吸取：上方安全高度 → 下降 → 吸取 → 抬升。"""
+    async def pick_at(self, target: PickTarget) -> bool:
+        """在绝对坐标目标处吸取：合成位姿 → 上方安全高度 → 下降 → 吸取 → 抬升。"""
+        pose = self.compute_pick_target(target)
         safe_z = self._config.safe_height
         desc = self._config.descend_distance
         hover = RobotPose(x=pose.x, y=pose.y, z=safe_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
@@ -90,8 +102,9 @@ class RobotService:
         return True
 
     @logged("robot")
-    async def place_at(self, pose: RobotPose) -> bool:
-        """在目标位姿放置：上方安全高度 → 下降 → 释放 → 抬升。"""
+    async def place_at(self, target: PickTarget) -> bool:
+        """在绝对坐标目标处放置：合成位姿 → 上方安全高度 → 下降 → 释放 → 抬升。"""
+        pose = self.compute_place_target(target)
         safe_z = self._config.safe_height
         desc = self._config.descend_distance
         hover = RobotPose(x=pose.x, y=pose.y, z=safe_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
@@ -100,6 +113,33 @@ class RobotService:
         await self._client.release()
         await self._client.ascend(desc)
         return True
+
+    # ─── 位姿合成（绝对坐标 → 完整运动位姿） ───
+
+    def compute_pick_target(self, target: PickTarget) -> RobotPose:
+        """合成吸取位姿：xy 取绝对坐标，z=工作高度+dz 补偿，Rz 匹配方块角度+dr 补偿，Rx/Ry 取拍照位。"""
+        offset = self._transform.offset
+        rz_rad = math.radians(target.angle_deg + offset["dr"])
+        qw, qx, qy, qz = rpy_to_quaternion(target.capture_pose.rx, target.capture_pose.ry, rz_rad)
+        return RobotPose(x=target.x, y=target.y, z=target.z + offset["dz"], qw=qw, qx=qx, qy=qy, qz=qz)
+
+    def compute_place_target(self, target: PickTarget) -> RobotPose:
+        """合成放置位姿：xy 取绝对坐标，z=工作高度+dz 补偿，保持拍照位姿态（Rz 取拍照位 rz+dr 补偿）。"""
+        offset = self._transform.offset
+        rz_rad = target.capture_pose.rz + math.radians(offset["dr"])
+        qw, qx, qy, qz = rpy_to_quaternion(target.capture_pose.rx, target.capture_pose.ry, rz_rad)
+        return RobotPose(x=target.x, y=target.y, z=target.z + offset["dz"], qw=qw, qx=qx, qy=qy, qz=qz)
+
+    # ─── 固定偏移补偿（校核热更新） ───
+
+    def set_transform_offset(self, dx: float, dy: float, dz: float = 0.0, dr: float = 0.0) -> None:
+        """更新固定偏移补偿（dx/dy/dz 米，dr 度），立即生效。"""
+        self._transform.set_offset(dx, dy, dz, dr)
+
+    @property
+    def transform_offset(self) -> dict[str, float]:
+        """当前生效的固定偏移补偿。"""
+        return self._transform.offset
 
     # ─── I/O 与控制 ───
 

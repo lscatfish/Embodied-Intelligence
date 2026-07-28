@@ -1,0 +1,137 @@
+"""TcpLineClient 基类契约测试（asyncio 起真实 TCP 服务端，验证共性行为）。
+
+覆盖：行事务一问一答、锁内惰性重连、模板探活（复用业务连接、2s 封顶、失败断开）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+import pytest_asyncio
+
+from embodied_agent.net.tcp_line_client import TcpLineClient
+
+
+class _EchoLineClient(TcpLineClient):
+    """最小实现：探活命令 PING，收到 PONG 判活。"""
+
+    _DELIMITER = b"\n"
+
+    def _probe_command(self) -> str:
+        return "PING"
+
+    def _probe_ok(self, resp: str) -> bool:
+        return resp.strip() == "PONG"
+
+
+async def _start_echo(responder, port: int = 0) -> tuple[asyncio.Server, int]:
+    """起一个行回显服务端：每行交给 responder(line)->reply 处理。"""
+
+    async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        try:
+            while True:
+                line = await reader.readline()
+                if not line:
+                    break
+                reply = responder(line.decode("ascii").strip())
+                if reply is not None:
+                    writer.write((reply + "\n").encode("ascii"))
+                    await writer.drain()
+        except (ConnectionError, OSError, asyncio.CancelledError):
+            pass
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(_handle, "127.0.0.1", port)
+    return server, server.sockets[0].getsockname()[1]
+
+
+@pytest_asyncio.fixture()
+async def echo_server():
+    server, port = await _start_echo(lambda line: "PONG" if line == "PING" else f"ECHO:{line}")
+    yield port
+    server.close()
+
+
+class TestTransactLine:
+    @pytest.mark.asyncio
+    async def test_transact_one_question_one_answer(self, echo_server):
+        client = _EchoLineClient("127.0.0.1", echo_server, timeout=2.0)
+        async with client._cmd_lock:
+            await client._open()
+            reply = await client._transact_line("HELLO")
+        assert reply.strip() == "ECHO:HELLO"
+        await client.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_lazy_reconnect_inside_lock(self):
+        """先连失败 → 服务起来后锁内惰性重连成功。"""
+        probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+        port = probe.sockets[0].getsockname()[1]
+        probe.close()
+        await probe.wait_closed()
+
+        client = _EchoLineClient("127.0.0.1", port, timeout=1.0)
+        with pytest.raises(ConnectionError):
+            await client._open()
+
+        server, _ = await _start_echo(lambda line: "PONG", port)
+        try:
+            await client._open()  # 服务起来后可建连
+            assert client.is_connected
+        finally:
+            await client.disconnect()
+            server.close()
+
+
+class TestProbeTemplate:
+    @pytest.mark.asyncio
+    async def test_probe_success_reuses_connection(self, echo_server):
+        """探活复用业务连接：探活后 is_connected 为 True。"""
+        client = _EchoLineClient("127.0.0.1", echo_server, timeout=2.0)
+        assert client.is_connected is False
+        assert await client.probe() is True
+        assert client.is_connected is True  # 探活建立并保留业务连接
+        await client.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_probe_offline_returns_false_capped(self):
+        """离线 → False，且 2s 封顶（业务超时故意设长，验证探活自身封顶不堵业务）。"""
+        client = _EchoLineClient("127.0.0.1", 1, timeout=30.0)
+        assert await asyncio.wait_for(client.probe(), timeout=3.0) is False
+
+    @pytest.mark.asyncio
+    async def test_probe_wrong_response_is_false(self):
+        """探活命令回执不符 _probe_ok → False。"""
+        server, port = await _start_echo(lambda line: "NOT_PONG")
+        try:
+            client = _EchoLineClient("127.0.0.1", port, timeout=2.0)
+            assert await client.probe() is False
+            await client.disconnect()
+        finally:
+            server.close()
+
+    @pytest.mark.asyncio
+    async def test_probe_closes_suspect_connection_on_failure(self):
+        """探活收发失败 → 断开业务连接（is_connected 反映真实状态，下次命令惰性重连）。"""
+        holder: dict = {}
+
+        async def _on_conn(reader, writer):
+            holder["writer"] = writer
+            try:
+                await reader.read(1024)
+            except (ConnectionError, OSError, asyncio.CancelledError):
+                pass
+
+        server = await asyncio.start_server(_on_conn, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        client = _EchoLineClient("127.0.0.1", port, timeout=0.5)
+        assert await client._open() is None or client.is_connected
+
+        holder["writer"].close()  # 对端死亡
+        assert await client.probe() is False
+        assert client.is_connected is False  # 可疑连接已断开
+
+        await client.disconnect()
+        server.close()

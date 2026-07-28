@@ -14,7 +14,7 @@ from embodied_agent.speech.pc_service import _loop_watchdog
 @pytest.mark.asyncio
 async def test_heartbeat_logs_when_healthy(tmp_path):
     messages: list[str] = []
-    sink_id = logger.add(lambda m: messages.append(str(m)), level="INFO")
+    sink_id = logger.add(lambda m: messages.append(str(m)), level="DEBUG")
     task = asyncio.create_task(_loop_watchdog(tmp_path, interval_s=0.05, dump_threshold_s=10.0))
     try:
         await asyncio.sleep(0.2)

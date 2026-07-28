@@ -210,9 +210,9 @@ async def update_config(req: ConfigUpdateRequest):
 - AI 大模型标量（model / max_tokens / temperature / timeout / api_key / base_url）立即生效，连接参数变化时重建底层 `AsyncOpenAI`；
 - 语音服务地址变化时断开当前 WS，靠自动重连接新地址；
 - 视觉 host/port/timeout/image_dir 变化时断开并自动重连一次；
-- 机器人 client 模式断开即由下条命令锁内惰性重连；server 模式返回 `False`，需重启；
-- `compensation_*` 仅在用户显式修改时同步到 `transform`（`offset.json` 运行时偏移优先）；
-- 结构性参数（`robot_mode`、`web_port`、`log_ingest_port`）无法热更新，直接加入 `restart_required`。
+- 机器人断开即由下条命令锁内惰性重连（机器人恒为服务端，PC 主动连接）；
+- `compensation_*` 仅在用户显式修改时经机器人服务同步到 `transform`（`offset.json` 运行时偏移优先）；
+- 结构性参数（`web_port`、`log_ingest_port`、`vision_backend`）无法热更新，直接加入 `restart_required`。
 
 ## 预检面板
 
@@ -220,8 +220,8 @@ async def update_config(req: ConfigUpdateRequest):
 
 | 模块 | 探活方式 | 失败提示 |
 |------|----------|----------|
-| 机器人 | `RobotService.probe()` → `GETPOSE` 真实往返（只读无副作用） | `robot_mode == "client"`：核对 `robot_host:robot_port` 与臂上 Lua 服务端脚本；`server`：核对 Lua 脚本 `SERVER_IP` 指向本机 |
-| 视觉 | `VisionService.probe()` → 发送无害非法命令（协议 4.3 保证 `ERROR` 回执），失败会断开假连接 | 核对 `vision_host:vision_port` 与 VisionMaster 服务 |
+| 机器人 | `RobotService.probe()` → `GETPOSE` 真实往返（复用业务连接，只读无副作用） | 核对 `robot_host:robot_port` 与臂上 Lua 服务端脚本 |
+| 视觉 | `VisionService.probe()` → 发送无害非法命令 `PING`（协议 4.3 保证 `ERROR` 回执，复用业务连接） | 核对 `vision_host:vision_port` 与 VisionMaster 服务 |
 | 语音 | 先取 `ctx.speech.is_connected`，失败再用 `/api/speech/status` 兜底 `/health` | 服务未就绪 / 不可达 |
 
 前端预检按钮触发 `precheck_run` Socket.IO 事件或 `POST /api/precheck`，后端 `_run_precheck` 返回 `{items: [{name, ok, msg}]}`。

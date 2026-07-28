@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from embodied_agent.agent.intent import fuzzy_match
@@ -9,8 +11,8 @@ from embodied_agent.agent.state import AgentState
 from embodied_agent.ai.client import AIClient
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
-from embodied_agent.transform.coordinate import CoordinateTransform, average_detections
-from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
+from embodied_agent.transform.coordinate import CoordinateTransform
+from embodied_agent.vision.models import VisionObject, average_detections
 
 # ─── Config ───
 
@@ -77,16 +79,37 @@ class TestCoordinateTransform:
         self.ct = CoordinateTransform(self.config)
         self.pose = RobotPose(x=0.3, y=-0.2, z=0.15)
 
+    def _robot_service(self):
+        import tempfile
+        from unittest.mock import AsyncMock
+
+        from embodied_agent.robot.service import RobotService
+        from embodied_agent.robot.waypoint import WaypointManager
+
+        return RobotService(
+            client=AsyncMock(),
+            waypoints=WaypointManager(file_path=str(Path(tempfile.mkdtemp()) / "waypoints.json")),
+            config=self.config,
+            transform=self.ct,
+        )
+
     def test_pick_target(self):
-        block = BlockObject(x=40.2, y=-15.3, angle=0.0, color="red")
-        result = self.ct.compute_pick_target(block, self.pose)
+        from embodied_agent.robot.pose import PickTarget
+
+        robot = self._robot_service()
+        # 绝对坐标（米）：原相机系 (40.2,-15.3)mm 经拍照位 (0.3,-0.2) 解算后的结果
+        target = PickTarget(x=0.3402, y=-0.2153, z=self.config.work_z, angle_deg=0.0, capture_pose=self.pose)
+        result = robot.compute_pick_target(target)
         assert result.x == pytest.approx(0.3402)
         assert result.y == pytest.approx(-0.2153)
         assert result.z == self.config.work_z
 
     def test_place_target_keeps_orientation(self):
-        tray = TrayObject(x=10.0, y=20.0, color="yellow")
-        result = self.ct.compute_place_target(tray, self.pose)
+        from embodied_agent.robot.pose import PickTarget
+
+        robot = self._robot_service()
+        target = PickTarget(x=0.31, y=-0.18, z=self.config.work_z, angle_deg=0.0, capture_pose=self.pose)
+        result = robot.compute_place_target(target)
         assert result.qw == self.pose.qw
         assert result.qx == self.pose.qx
 

@@ -4,21 +4,21 @@ from __future__ import annotations
 
 from typing import runtime_checkable
 
-import pytest
-
 
 class TestVisionBackendConfig:
     """VISION_BACKEND 配置项存在且默认值为 vm。"""
 
-    def test_config_has_vision_backend_field(self):
+    def test_config_has_vision_backend_field(self, monkeypatch):
         from embodied_agent.config import AppConfig
 
+        monkeypatch.delenv("VISION_BACKEND", raising=False)  # 隔离进程环境，保证默认值
         cfg = AppConfig(_env_file=None)
         assert cfg.vision_backend == "vm"
 
-    def test_config_vision_backend_in_visual_group(self):
+    def test_config_vision_backend_in_visual_group(self, monkeypatch):
         from embodied_agent.config import AppConfig
 
+        monkeypatch.delenv("VISION_BACKEND", raising=False)
         cfg = AppConfig(_env_file=None)
         groups = cfg.to_groups()
         assert "vision_backend" in groups["视觉"]
@@ -38,10 +38,13 @@ class TestDetectBackendProtocol:
         assert runtime_checkable(DetectBackend) is DetectBackend
 
     def test_protocol_requires_detect_method(self):
+        from embodied_agent.robot.pose import RobotPose
         from embodied_agent.vision.backend import DetectBackend
 
         class FakeBackend:
-            async def detect(self, color: str, waypoint: str, *, layer: str | None = None) -> list:
+            async def detect(
+                self, color: str, waypoint: str, capture_pose: RobotPose, *, layer: str | None = None
+            ) -> list:
                 return []
 
             def reload(self, waypoint: str) -> None:

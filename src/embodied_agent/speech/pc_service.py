@@ -400,7 +400,7 @@ async def _loop_watchdog(dump_dir: Path, interval_s: float = 5.0, dump_threshold
             elif lag > 1.0:
                 logger.warning(f"event loop lag: {lag:.2f}s")
             else:
-                logger.info("pc hb alive")
+                logger.debug("pc hb alive")
     finally:
         faulthandler.cancel_dump_traceback_later()
         dump_file.close()
@@ -558,6 +558,10 @@ def run_pc_service() -> None:
         logger.add(_JsonFileSink(str(speech_log)), level="INFO")
     except Exception as exc:  # noqa: BLE001 - 辅助日志降级
         logger.warning(f"speech 文件日志 sink 启动失败（不影响服务）：{exc}")
+    # 组合根注入默认日志 sink：语音进程内 get_logger/@logged 汇入同一 loguru 管道
+    from embodied_agent.logging_utils import LoguruSink, set_default_sink
+
+    set_default_sink(LoguruSink(logger))
     app = create_app(config)
     uvicorn.run(
         app,

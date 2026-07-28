@@ -30,7 +30,8 @@
             </template>
             <td v-else colspan="3" class="dim">{{ $t('calib.unset') }}</td>
             <td>
-              <a class="calib-link" :class="{ bad: !calibState(z.key).calibrated, warn: calibState(z.key).error_excessive }"
+              <span v-if="!z.needs_calibration" class="dim">{{ $t('calib.noCalibNeeded') }}</span>
+              <a v-else class="calib-link" :class="{ bad: !calibState(z.key).calibrated, warn: calibState(z.key).error_excessive }"
                  @click="goHomography(z.key)">
                 <template v-if="calibState(z.key).calibrated">
                   ✅ {{ calibState(z.key).layer_count }}{{ $t('calib.layerCount') }}
@@ -101,7 +102,7 @@
       <h3>{{ $t('calib.detectTitle') }}</h3>
       <div class="row">
         <select v-model="detectWaypoint" @change="onDetectWaypointChange">
-          <option v-for="z in zones" :key="z.key" :value="z.key">{{ z.label }}</option>
+          <option v-for="z in detectZones" :key="z.key" :value="z.key">{{ z.label }}</option>
         </select>
         <select v-model="detectLayer">
           <option value="">{{ $t('calib.defaultLayer') }}</option>
@@ -239,6 +240,10 @@ export default {
       return Object.entries(this.waypoints)
         .filter(([name]) => !zoneKeys.has(name))
         .map(([name, wp]) => ({ name, ...wp }))
+    },
+    detectZones() {
+      // 识别测试只对需要标定的 OpenCV 检测区有意义（场景/任务卡区交大模型识图）
+      return this.zones.filter((z) => z.needs_calibration)
     },
   },
   async mounted() {

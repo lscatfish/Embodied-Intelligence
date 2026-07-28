@@ -9,7 +9,6 @@ from embodied_agent.agent.protocols import GuiProtocol, LoggerProtocol, SpeechPr
 from embodied_agent.ai.client import AIClient
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.service import RobotService
-from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.service import VisionService, WorldState
 
 
@@ -28,7 +27,6 @@ class AgentContext:
     ai: AIClient
     world: WorldState
     evidence: EvidenceStore
-    transform: CoordinateTransform
     gui: GuiProtocol | None = None
     logger: LoggerProtocol | None = None
     cancel_flag: bool = field(default=False)

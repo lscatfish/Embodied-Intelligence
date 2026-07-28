@@ -15,6 +15,14 @@ _SAMPLE_POSITIONS = {
     "T": ["target_area_obs", "target_area_left", "target_area_right"],
 }
 
+# 采样位 → 主观察位（标定层挂在主观察位下，采样位只是不同站位，复用同一 homography）
+_CALIB_OWNER = {
+    "source_area_left": "source_area_obs",
+    "source_area_right": "source_area_obs",
+    "target_area_left": "target_area_obs",
+    "target_area_right": "target_area_obs",
+}
+
 
 class AssemblyTaskRunner(BaseTask):
     """任务卡2：拍照解析指令 → 复述 → 逐条抓取放置。"""
@@ -75,17 +83,19 @@ class AssemblyTaskRunner(BaseTask):
                 skipped += 1
 
         # 5. 完成：回报 + 回原点
-        ctx.evidence.save_report("task2", {
-            "success": True,
-            "duration_s": round(time.monotonic() - started, 2),
-            "total": total,
-            "done": done,
-            "skipped": skipped,
-            "tasks": [
-                {"seq": t.seq, "block_color": t.block_color, "target_color": t.target_color}
-                for t in result.tasks
-            ],
-        })
+        ctx.evidence.save_report(
+            "task2",
+            {
+                "success": True,
+                "duration_s": round(time.monotonic() - started, 2),
+                "total": total,
+                "done": done,
+                "skipped": skipped,
+                "tasks": [
+                    {"seq": t.seq, "block_color": t.block_color, "target_color": t.target_color} for t in result.tasks
+                ],
+            },
+        )
         await ctx.speech.speak_file(ctx.asset("task_done.wav"))
         await ctx.robot.go_home()
         return True
@@ -108,7 +118,7 @@ class AssemblyTaskRunner(BaseTask):
         await self._goto_obs("source_area_obs")
         await ctx.robot.light(True)
         pose = await ctx.robot.get_pose()
-        block = await ctx.vision.find_block(block_color, pose)
+        block = await ctx.vision.find_block(block_color, pose, waypoint="source_area_obs")
         await ctx.robot.light(False)
         ctx.check_cancel()
 
@@ -120,7 +130,7 @@ class AssemblyTaskRunner(BaseTask):
         await self._goto_obs("target_area_obs")
         await ctx.robot.light(True)
         pose = await ctx.robot.get_pose()
-        tray = await ctx.vision.find_tray(target_color, pose)
+        tray = await ctx.vision.find_tray(target_color, pose, waypoint="target_area_obs")
         await ctx.robot.light(False)
         ctx.check_cancel()
 
@@ -129,15 +139,15 @@ class AssemblyTaskRunner(BaseTask):
             return False
 
         # 3. 抓取 → 放置（坐标解算 = 物体对象的方法）
-        await ctx.robot.pick_at(block.to_pick_pose(ctx.transform))
+        await ctx.robot.pick_at(block.to_pick_target())
         ctx.check_cancel()
-        await ctx.robot.place_at(tray.to_place_pose(ctx.transform))
+        await ctx.robot.place_at(tray.to_place_target())
         ctx.check_cancel()
 
         # 4. 放置后复测（T_ 色块被遮挡 = 成功）
         await self._goto_obs("target_area_obs")
         pose = await ctx.robot.get_pose()
-        placed_ok = await ctx.vision.confirm_placed(target_color, pose)
+        placed_ok = await ctx.vision.confirm_placed(target_color, pose, waypoint="target_area_obs")
 
         # 5. 更新已放置状态（基坐标）
         ctx.world.mark_placed(block, tray, ctx.vision.base_position(tray))
@@ -163,10 +173,11 @@ class AssemblyTaskRunner(BaseTask):
                     ctx.check_cancel()
                     await self._goto_obs(wp)
                     pose = await ctx.robot.get_pose()
+                    calib_wp = _CALIB_OWNER.get(wp, wp)
                     if area == "B":
-                        objs = await ctx.vision.detect_blocks(color_zh, pose)
+                        objs = await ctx.vision.detect_blocks(color_zh, pose, waypoint=calib_wp)
                     else:
-                        objs = await ctx.vision.detect_trays(color_zh, pose)
+                        objs = await ctx.vision.detect_trays(color_zh, pose, waypoint=calib_wp)
                     if objs:
                         samples.append(ctx.vision.base_position(objs[0]))
                 if samples:

@@ -221,7 +221,7 @@ class EaiAudioBridge:
         """事件循环心跳（5s）：卡死取证——心跳停 = loop 冻结；心跳正常 = 链路慢。"""
         while True:
             await asyncio.sleep(5)
-            logger.info("hb alive")
+            logger.debug("hb alive")
 
     async def _send_mic(self, ws) -> None:
         async for pcm_bytes in self._capture_stream():
