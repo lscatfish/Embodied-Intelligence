@@ -24,6 +24,7 @@ def _make_gui(tmp_path, robot_ok: bool, vision_ok: bool) -> GuiServer:
     ctx.robot.probe = AsyncMock(return_value=robot_ok)
     ctx.vision.probe = AsyncMock(return_value=vision_ok)
     ctx.speech.is_connected = True
+    ctx.ai.probe = AsyncMock(return_value=True)
     orchestrator = MagicMock()
     orchestrator.ctx = ctx
     gui.set_orchestrator(orchestrator)
@@ -76,9 +77,11 @@ class TestPrecheck:
         ctx.robot.probe = AsyncMock(side_effect=slow_probe)
         ctx.vision.probe = AsyncMock(side_effect=slow_probe)
         ctx.speech.is_connected = True  # 语音快路径，不参与计时
+        ctx.ai.probe = AsyncMock(return_value=True)  # 大模型快路径，不参与计时
         orchestrator = MagicMock()
         orchestrator.ctx = ctx
         gui.set_orchestrator(orchestrator)
+        gui.note_eai_box_activity()  # 盒子在线，五项全绿
 
         start = time.monotonic()
         items = await gui._run_precheck()
@@ -86,3 +89,28 @@ class TestPrecheck:
 
         assert all(i["ok"] for i in items)
         assert elapsed < 0.6  # 并发：≈0.3s；串行会是 ≈0.6s+
+
+    @pytest.mark.asyncio
+    async def test_precheck_and_status_bar_share_source(self, tmp_path):
+        """预检与状态条同源：预检刷新共享缓存后，状态条读同一缓存立即一致。
+
+        回归本次修复的核心 bug——旧实现预检跑独立 gather 且不更新状态条缓存，
+        会出现"预检已连接、状态条无响应"的矛盾。同源后两者不可能不一致。
+        """
+        gui = _make_gui(tmp_path, robot_ok=False, vision_ok=False)
+        await gui.get_service_status()  # 状态条先探一轮：机器人/视觉离线
+        bar = {i["name"]: i for i in gui._status_items}
+        assert bar["机器人"]["ok"] is False
+        assert bar["视觉"]["ok"] is False
+
+        # 服务恢复，用户点预检：同一 _probe_all_once 刷新共享缓存
+        gui._orchestrator.ctx.robot.probe = AsyncMock(return_value=True)
+        gui._orchestrator.ctx.vision.probe = AsyncMock(return_value=True)
+        pre = {i["name"]: i for i in await gui._run_precheck()}
+        assert pre["机器人"]["ok"] is True
+        assert pre["视觉"]["ok"] is True
+
+        # 状态条读同一份缓存，立即与预检一致（不再各说各话）
+        bar = {i["name"]: i for i in await gui.get_service_status()}
+        assert bar["机器人"]["ok"] is True
+        assert bar["视觉"]["ok"] is True

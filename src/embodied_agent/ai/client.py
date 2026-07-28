@@ -25,9 +25,16 @@ class AIIncompleteError(RuntimeError):
 class AIClient:
     """大模型客户端（全异步）。通过 OpenAI 协议连接 LM Studio。"""
 
-    def __init__(self, base_url: str, model: str, max_tokens: int = 5000,
-                 temperature: float = 0.0, timeout_s: float = 120.0,
-                 api_key: str = "not-needed", logger=None):
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        max_tokens: int = 5000,
+        temperature: float = 0.0,
+        timeout_s: float = 120.0,
+        api_key: str = "not-needed",
+        logger=None,
+    ):
         # 兼容裸主机写法："localhost:1234/v1" / "127.0.0.1:1234" → 自动补 http://
         if "://" not in base_url:
             base_url = "http://" + base_url
@@ -40,8 +47,9 @@ class AIClient:
         self._temperature = temperature
         self._logger = logger  # AgentLogger | None
 
-    def apply_config(self, *, base_url: str, model: str, max_tokens: int,
-                     temperature: float, timeout_s: float, api_key: str) -> None:
+    def apply_config(
+        self, *, base_url: str, model: str, max_tokens: int, temperature: float, timeout_s: float, api_key: str
+    ) -> None:
         """热更新配置（Web 保存后调用）：标量直接换；连接参数变化时重建底层 client。"""
         if "://" not in base_url:
             base_url = "http://" + base_url
@@ -62,25 +70,37 @@ class AIClient:
 
         只验证推理服务活着，不校验模型是否已加载——加载态由真实调用兜底。
         状态条 5s 轮询调用，刻意不打业务日志（避免刷屏）。
+
+        同步 httpx 经 asyncio.to_thread 在工作线程执行：异步 httpx 打到不可达/拒连
+        端口会阻塞事件循环约 2~3s（Windows 实测），与机器人/视觉 TCP 探活并发 gather
+        时饿死其 readline 造成假离线（首页状态条红、预检绿的根因）；挪到线程只阻塞
+        线程本身，事件循环与 TCP 探活不受影响。
         """
+        import asyncio
+
         import httpx
 
-        try:
-            async with httpx.AsyncClient(timeout=2.0) as client:
-                resp = await client.get(f"{self._base_url}/models")
-            return resp.status_code == 200
-        except Exception:  # noqa: BLE001 - 探活只关心连通与否，异常即离线
-            return False
+        def _sync_probe() -> bool:
+            try:
+                with httpx.Client(timeout=2.0) as client:
+                    resp = client.get(f"{self._base_url}/models")
+                return resp.status_code == 200
+            except Exception:  # noqa: BLE001 - 探活只关心连通与否，异常即离线
+                return False
+
+        return await asyncio.to_thread(_sync_probe)
 
     # ─── 核心方法 ───
 
     @logged("ai")
     async def recognize_intent(self, text: str) -> IntentResult:
         """语音文本 → 结构化意图。/no_think 关闭思考型模型的推理（防思考烧光 max_tokens）。"""
-        content = await self._chat([
-            {"role": "system", "content": INTENT_SYSTEM},
-            {"role": "user", "content": f"用户输入: {text}\n/no_think"},
-        ])
+        content = await self._chat(
+            [
+                {"role": "system", "content": INTENT_SYSTEM},
+                {"role": "user", "content": f"用户输入: {text}\n/no_think"},
+            ]
+        )
         intent = self._parse_intent(content)
         return IntentResult(intent=intent, confidence=0.9 if intent != "unknown" else 0.0, raw_text=text)
 
@@ -104,10 +124,12 @@ class AIClient:
     @logged("ai")
     async def parse_assembly_text(self, text: str) -> AssemblyResult:
         """任务卡2 备选：语音/文本 → 结构化装配指令。"""
-        content = await self._chat([
-            {"role": "system", "content": ASSEMBLY_TEXT_SYSTEM},
-            {"role": "user", "content": f"用户输入: {text}"},
-        ])
+        content = await self._chat(
+            [
+                {"role": "system", "content": ASSEMBLY_TEXT_SYSTEM},
+                {"role": "user", "content": f"用户输入: {text}"},
+            ]
+        )
         return self._parse_assembly_json(content)
 
     # ─── 底层调用 ───
@@ -197,7 +219,8 @@ class AIClient:
         ]
         valid_colors = {"红", "橙", "黄", "绿", "蓝", "紫"}
         tasks = [
-            t for t in tasks
+            t
+            for t in tasks
             if t.block_color in valid_colors and t.target_color in valid_colors and t.block_color != t.target_color
         ]
         return AssemblyResult(tasks=tasks, total=len(tasks), success=len(tasks) > 0, raw=content)

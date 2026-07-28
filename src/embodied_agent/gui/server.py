@@ -143,55 +143,43 @@ class GuiServer:
             await self.sio.emit("precheck.result", {"items": results})
 
     async def _run_precheck(self) -> list[dict]:
-        """执行预检。每项都是真实探活（收发往返 / HTTP health），不是 socket 状态——
-        socket 对象存在不代表对端服务活着（TCP 半开连接盲区）。
-        三项并发执行：串行最坏要等满三项超时（用户感知"预检按钮卡死"）。"""
-        items = []
-        if self._orchestrator:
-            ctx = self._orchestrator.ctx
-            # 每路探活隔离：一路非预期异常只降级该项，不拖垮整个预检（与看门狗一致）
-            robot_r, vision_r, speech_r = await asyncio.gather(
-                ctx.robot.probe(),
-                ctx.vision.probe(),
-                self._speech_status(ctx),
-                return_exceptions=True,
-            )
-            robot_ok = robot_r is True
-            vision_ok = vision_r is True
-            speech_ok, speech_msg = (
-                speech_r if isinstance(speech_r, tuple) else (False, f"探活异常: {speech_r}")
-            )
-            # 机器人：GETPOSE 真实往返（只读；复用业务连接，离线时锁内惰性重连）
-            if robot_ok:
-                robot_msg = "已连接（GETPOSE 探活通过）"
-            else:
-                robot_msg = "未连接（PC 主动连机械臂，核对 robot_host:robot_port 与臂上 Lua 服务端脚本）"
-            items.append({"name": "机器人", "ok": robot_ok, "msg": robot_msg})
-            # 视觉：非法命令探活（协议 4.3 保证 ERROR 回执，无副作用）
-            vision_msg = (
-                "已连接（探活通过）"
-                if vision_ok
-                else "未连接（无法与 VisionMaster 通信，核对 vision_host:vision_port 与 VM 服务）"
-            )
-            items.append({"name": "视觉", "ok": vision_ok, "msg": vision_msg})
-            items.append({"name": "语音", "ok": speech_ok, "msg": speech_msg})
+        """手动预检：跑一轮与状态条完全相同的探活，并把结果写回共享缓存。
+
+        预检与状态条同源——同一个 _probe_all_once（同一业务连接/端口、同样的
+        每路隔离），结果写入同一个 _status_items。状态条读的就是这份缓存，
+        因此不可能出现"预检已连接、状态条无响应"的矛盾（旧实现预检跑独立 gather
+        且不更新缓存，两处结论各说各话，是该 bug 的根因）。
+
+        预检是用户主动深查，要的是当下真相，故不走防抖：直接以本轮结果为准，
+        并把防抖计数重置到与结果一致（在线归零、离线置阈值），状态条下一轮起
+        在此基线上继续防抖。
+        """
+        items = await self._probe_all_once()
+        self._status_fail_counts = {i["name"]: (0 if i["ok"] else _PROBE_FAIL_THRESHOLD) for i in items}
+        self._status_items = items
         return items
 
     async def _check_speech_health(self) -> tuple[bool, str]:
-        try:
-            async with httpx.AsyncClient(timeout=2.0) as client:
-                resp = await client.get(f"{self.config.speech_url}/health")
-            if resp.status_code != 200:
-                return False, f"HTTP {resp.status_code}"
-            data = resp.json()
-            if data.get("ready"):
-                return True, "已就绪"
-            missing = [k for k, v in data.get("checks", {}).items() if not v]
-            return False, f"未就绪: {', '.join(missing)}" if missing else "未就绪"
-        except httpx.ConnectError:
-            return False, "未连接"
-        except Exception as exc:  # noqa: BLE001
-            return False, f"检查异常: {exc}"
+        # 同步 httpx 经 to_thread 在工作线程执行：异步 httpx 打到不可达端口会阻塞
+        # 事件循环约 2~3s，与机器人/视觉 TCP 探活并发 gather 时饿死其 readline 造成
+        # 假离线（同 ai.probe）；挪到线程只阻塞线程，事件循环不受影响。
+        def _sync_check() -> tuple[bool, str]:
+            try:
+                with httpx.Client(timeout=2.0) as client:
+                    resp = client.get(f"{self.config.speech_url}/health")
+                if resp.status_code != 200:
+                    return False, f"HTTP {resp.status_code}"
+                data = resp.json()
+                if data.get("ready"):
+                    return True, "已就绪"
+                missing = [k for k, v in data.get("checks", {}).items() if not v]
+                return False, f"未就绪: {', '.join(missing)}" if missing else "未就绪"
+            except httpx.ConnectError:
+                return False, "未连接"
+            except Exception as exc:  # noqa: BLE001
+                return False, f"检查异常: {exc}"
+
+        return await asyncio.to_thread(_sync_check)
 
     # ─── 服务状态条（App 头部常驻，5s 轮询；与预检是"常驻指示"与"手动深查"的关系） ───
 
@@ -237,7 +225,7 @@ class GuiServer:
 
     async def _probe_services_once(self) -> None:
         """探活一轮并合并防抖：连续失败 ≥2 次才标离线；一次成功立即恢复在线。"""
-        raw = await self._collect_service_status()
+        raw = await self._probe_all_once()
         previous = {i["name"]: i["ok"] for i in (self._status_items or [])}
         items = []
         for item in raw:
@@ -252,12 +240,16 @@ class GuiServer:
             items.append(item)
         self._status_items = items
 
-    async def _collect_service_status(self) -> list[dict]:
+    async def _probe_all_once(self) -> list[dict]:
+        """五项服务原始探活（单一来源）：状态条看门狗与手动预检都调用它。
+
+        每路探活隔离：return_exceptions=True，一路抛异常只降级该项，不丢整轮
+        （旧实现裸 gather 一路异常整轮作废 → 缓存定格、徽标永不更新的根因）。
+        文案三态（在线/离线/异常）在此统一生成，两个面板共享同一份结果。
+        """
         if not self._orchestrator:
             return [{"name": n, "ok": False, "msg": "Agent 未启动"} for n in _SERVICE_NAMES]
         ctx = self._orchestrator.ctx
-        # 每路探活隔离：return_exceptions=True，一路抛异常只降级该项，不丢整轮
-        # （旧实现裸 gather 一路异常整轮作废 → 缓存定格、徽标永不更新的根因）
         robot_r, vision_r, speech_r, ai_r = await asyncio.gather(
             ctx.robot.probe(),
             ctx.vision.probe(),
@@ -265,24 +257,41 @@ class GuiServer:
             ctx.ai.probe(),
             return_exceptions=True,
         )
-        robot_ok = robot_r is True
-        vision_ok = vision_r is True
-        speech_ok, speech_msg = (
-            speech_r if isinstance(speech_r, tuple) else (False, f"探活异常: {speech_r}")
-        )
-        ai_ok = ai_r is True
+        speech_ok, speech_msg = speech_r if isinstance(speech_r, tuple) else (False, f"探活异常: {speech_r}")
 
-        def _probe_msg(ok: bool, result) -> str:
-            if ok:
-                return "探活通过"
-            return f"无响应（{result}）" if isinstance(result, BaseException) else "无响应"
+        def _link_msg(result, ok_text: str, offline_text: str) -> str:
+            if result is True:
+                return ok_text
+            if isinstance(result, BaseException):
+                return f"无响应（{result}）"
+            return offline_text
 
         return [
-            {"name": "机器人", "ok": robot_ok, "msg": _probe_msg(robot_ok, robot_r)},
-            {"name": "视觉", "ok": vision_ok, "msg": _probe_msg(vision_ok, vision_r)},
+            {
+                "name": "机器人",
+                "ok": robot_r is True,
+                "msg": _link_msg(
+                    robot_r,
+                    "已连接（GETPOSE 探活通过）",
+                    "未连接（PC 主动连机械臂，核对 robot_host:robot_port 与臂上 Lua 服务端脚本）",
+                ),
+            },
+            {
+                "name": "视觉",
+                "ok": vision_r is True,
+                "msg": _link_msg(
+                    vision_r,
+                    "已连接（探活通过）",
+                    "未连接（无法与 VisionMaster 通信，核对 vision_host:vision_port 与 VM 服务）",
+                ),
+            },
             {"name": "语音", "ok": speech_ok, "msg": speech_msg},
             self._eai_box_status(),
-            {"name": "大模型", "ok": ai_ok, "msg": "已连接" if ai_ok else f"不可达（{ctx.config.ai_base_url}）"},
+            {
+                "name": "大模型",
+                "ok": ai_r is True,
+                "msg": "已连接" if ai_r is True else f"不可达（{ctx.config.ai_base_url}）",
+            },
         ]
 
     async def _speech_status(self, ctx) -> tuple[bool, str]:
