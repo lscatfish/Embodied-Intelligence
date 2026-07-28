@@ -44,10 +44,19 @@ class SpeechConfig(BaseSettings):
         default=SPEECH_RESOURCES / "wakeup_xiaoyitx.table",
         description="Azure keyword recognition model (.table)",
     )
-    wakeup_engine: Literal["azure", "porcupine"] = Field(
+    wakeup_engine: Literal["azure", "porcupine", "oww"] = Field(
         default="azure",
         description="Wake word engine type",
     )
+    oww_model_dir: Path = Field(
+        default=REPO_ROOT / "openWakeWord" / "models",
+        description="openWakeWord ONNX 模型目录（melspectrogram.onnx + embedding_model.onnx）",
+    )
+    oww_classifier_path: Path = Field(
+        default=REPO_ROOT / "openWakeWord" / "output" / "xiaoju_wakeword.pkl",
+        description="openWakeWord 唤醒词分类器模型路径",
+    )
+    oww_threshold: float = Field(default=0.6, ge=0.0, le=1.0, description="OWW 唤醒词检测阈值")
     vad_model_path: Path = Field(
         default=SPEECH_RESOURCES / "silero_vad.onnx",
         description="Silero VAD ONNX model",

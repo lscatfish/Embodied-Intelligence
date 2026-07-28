@@ -100,6 +100,9 @@ class SpeechPipeline:
         self.wake = create_wake_word_engine(
             engine=config.wakeup_engine,
             keyword_model_path=config.keyword_model_path,
+            oww_model_dir=config.oww_model_dir,
+            oww_classifier_path=config.oww_classifier_path,
+            oww_threshold=config.oww_threshold,
         )
         self.asr = Qwen3ASR(
             model_dir=config.asr_model_dir,
@@ -221,7 +224,7 @@ class SpeechPipeline:
             AgentEvent(
                 event="wakeup.detected",
                 session_id=str(uuid.uuid4()),
-                wakeup_source="azure_keyword",
+                wakeup_source=self.config.wakeup_engine,
             )
         )
 
@@ -440,10 +443,18 @@ def create_app(config: SpeechConfig | None = None) -> FastAPI:
 
     @app.get("/health")
     async def health():
+        if _config.wakeup_engine == "oww":
+            keyword_ok = (
+                Path(_config.oww_model_dir / "melspectrogram.onnx").exists()
+                and Path(_config.oww_model_dir / "embedding_model.onnx").exists()
+                and Path(_config.oww_classifier_path).exists()
+            )
+        else:
+            keyword_ok = Path(_config.keyword_model_path).exists()
         checks = {
             "pipeline": _pipeline is not None,
             "vad": Path(_config.vad_model_path).exists(),
-            "keyword": Path(_config.keyword_model_path).exists(),
+            "keyword": keyword_ok,
             "asr_encoder": Path(_config.asr_model_dir / "encoder.int8.onnx").exists(),
             "tts": Path(_config.tts_model_path).exists(),
         }
