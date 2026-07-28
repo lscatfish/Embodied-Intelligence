@@ -48,11 +48,14 @@ class SceneRecognitionTask(BaseTask):
         ctx.check_cancel()
 
         # 4. 完成：回报 + 回原点
-        ctx.evidence.save_report("task1", {
-            "success": True,
-            "duration_s": round(time.monotonic() - started, 2),
-            "description": result.description,
-        })
+        ctx.evidence.save_report(
+            "task1",
+            {
+                "success": True,
+                "duration_s": round(time.monotonic() - started, 2),
+                "description": result.description,
+            },
+        )
         await ctx.speech.speak_file(ctx.asset("task_done.wav"))
         await ctx.robot.go_home()
         return True

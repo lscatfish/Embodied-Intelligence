@@ -1,11 +1,12 @@
-"""Debug 路由联调测试（/api/debug/vision/*）。
+"""视觉调试路由联调测试（/api/debug/vision/*）。
 
 模拟前端实际调用：颜色名统一英文（RED/ORANGE 等），覆盖 VM 和 OpenCV 两种后端。
+从 tests/gui/test_debug_routes.py 迁入（import 改为 debug.router），逻辑不变。
 """
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import numpy as np
 import pytest
@@ -14,8 +15,8 @@ from fastapi.testclient import TestClient
 
 cv2 = pytest.importorskip("cv2")
 
-from embodied_agent.gui.debug_routes import create_debug_router
-from embodied_agent.vision.models import DetectResult, VisionObject
+from embodied_agent.debug.router import create_debug_router  # noqa: E402
+from embodied_agent.vision.models import DetectResult, VisionObject  # noqa: E402
 
 
 def _make_client(*, orchestrator=True, backend="vm", probe_ok=True, detect_error=None, image_path=None):
@@ -57,7 +58,7 @@ class TestVisionProbe:
 
 
 class TestVisionDetectVM:
-    """VM 模式：前端传英文颜色名 → detect_raw → VM 协议。"""
+    """VM 模式：前端传英文颜色名 -> detect_raw -> VM 协议。"""
 
     def test_detect_english_color(self):
         client, gui = _make_client(backend="vm")
@@ -77,7 +78,7 @@ class TestVisionDetectVM:
 
 
 class TestVisionDetectOpenCV:
-    """OpenCV 模式：前端传英文颜色名 → CAPTURE → 本地 ColorDetector。"""
+    """OpenCV 模式：前端传英文颜色名 -> CAPTURE -> 本地 ColorDetector。"""
 
     def test_detect_opencv_finds_color(self, tmp_path):
         # 生成带红色块的测试图
@@ -98,7 +99,7 @@ class TestVisionDetectOpenCV:
         gui._orchestrator.ctx.vision.capture_task_card.assert_awaited_once()
 
     def test_detect_opencv_not_found(self, tmp_path):
-        # 纯黑图 → 检测不到
+        # 纯黑图 -> 检测不到
         img = np.zeros((480, 640, 3), dtype=np.uint8)
         img_path = str(tmp_path / "black.jpeg")
         cv2.imwrite(img_path, img)

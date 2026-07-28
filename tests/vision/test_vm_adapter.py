@@ -72,9 +72,7 @@ class TestVmDetectAdapter:
     @pytest.mark.asyncio
     async def test_capture_pose_propagated(self):
         adapter, vm, _ = _adapter()
-        vm.detect_objects = AsyncMock(
-            return_value=DetectResult(command="RED", objects=[VisionObject(x=0.0, y=0.0)])
-        )
+        vm.detect_objects = AsyncMock(return_value=DetectResult(command="RED", objects=[VisionObject(x=0.0, y=0.0)]))
         result = await adapter.detect("RED", "source_area_obs", POSE_ORIGIN)
         assert result[0].capture_pose is POSE_ORIGIN
 
@@ -82,9 +80,7 @@ class TestVmDetectAdapter:
     async def test_offset_hot_update_takes_effect(self):
         """与 RobotService 共享 transform：offset 热更新后解算立即生效。"""
         adapter, vm, transform = _adapter()
-        vm.detect_objects = AsyncMock(
-            return_value=DetectResult(command="RED", objects=[VisionObject(x=0.0, y=0.0)])
-        )
+        vm.detect_objects = AsyncMock(return_value=DetectResult(command="RED", objects=[VisionObject(x=0.0, y=0.0)]))
         before = await adapter.detect("RED", "source_area_obs", POSE_ORIGIN)
         assert before[0].x == pytest.approx(0.0)
 

@@ -155,4 +155,3 @@ class TestLogAbstraction:
         sink = LoguruSink(_FakeLoguru())
         sink.log("speech", "tts", "合成", level="error")
         assert captured == [("ERROR", "[speech] tts: 合成")]
-

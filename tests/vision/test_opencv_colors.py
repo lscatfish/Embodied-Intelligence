@@ -96,7 +96,7 @@ class TestThresholdConfigFile:
     """阈值从 JSON 文件加载。"""
 
     def test_load_thresholds_from_json(self, tmp_path):
-        from embodied_agent.vision.opencv.detector import ColorDetector, DEFAULT_THRESHOLDS
+        from embodied_agent.vision.opencv.detector import DEFAULT_THRESHOLDS, ColorDetector
 
         # 写出默认阈值到 JSON
         cfg_path = tmp_path / "color_thresholds.json"

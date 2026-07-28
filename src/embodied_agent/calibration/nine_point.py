@@ -60,9 +60,7 @@ class NinePointCalibration:
 
     def save(self) -> None:
         self._data_file.parent.mkdir(parents=True, exist_ok=True)
-        self._data_file.write_text(
-            json.dumps(self._samples, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        self._data_file.write_text(json.dumps(self._samples, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # ─── 采集 ───
 
@@ -93,11 +91,13 @@ class NinePointCalibration:
             touch_pose = await robot.get_pose()
             print(f"  记录吸盘对准时相机位置: ({touch_pose.x:.4f}, {touch_pose.y:.4f}) m")
 
-            self._samples.append({
-                "point": i + 1,
-                "target": [target_x, target_y],
-                "touch": [touch_pose.x, touch_pose.y],
-            })
+            self._samples.append(
+                {
+                    "point": i + 1,
+                    "target": [target_x, target_y],
+                    "touch": [touch_pose.x, touch_pose.y],
+                }
+            )
             self.save()
 
         print(f"\n采集完成，共 {len(self._samples)} 个有效样本，已保存到 {self._data_file}")
@@ -109,10 +109,7 @@ class NinePointCalibration:
         if not self._samples:
             raise ValueError("没有标定样本，请先运行 collect")
 
-        offsets = [
-            (s["touch"][0] - s["target"][0], s["touch"][1] - s["target"][1])
-            for s in self._samples
-        ]
+        offsets = [(s["touch"][0] - s["target"][0], s["touch"][1] - s["target"][1]) for s in self._samples]
         n = len(offsets)
         dx_mean = sum(o[0] for o in offsets) / n
         dy_mean = sum(o[1] for o in offsets) / n
@@ -213,8 +210,10 @@ def main() -> None:
             print("暂无样本")
             return
         for s in samples:
-            print(f"点{s['point']}: target=({s['target'][0]:.4f},{s['target'][1]:.4f}) "
-                  f"touch=({s['touch'][0]:.4f},{s['touch'][1]:.4f})")
+            print(
+                f"点{s['point']}: target=({s['target'][0]:.4f},{s['target'][1]:.4f}) "
+                f"touch=({s['touch'][0]:.4f},{s['touch'][1]:.4f})"
+            )
 
 
 if __name__ == "__main__":

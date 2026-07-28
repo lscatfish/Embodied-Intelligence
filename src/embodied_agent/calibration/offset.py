@@ -24,8 +24,7 @@ from embodied_agent.vision.service import VisionService
 
 
 def _pose_dict(pose: RobotPose) -> dict:
-    return {"x": pose.x, "y": pose.y, "z": pose.z,
-            "qw": pose.qw, "qx": pose.qx, "qy": pose.qy, "qz": pose.qz}
+    return {"x": pose.x, "y": pose.y, "z": pose.z, "qw": pose.qw, "qx": pose.qx, "qy": pose.qy, "qz": pose.qz}
 
 
 def normalize_angle_deg(deg: float) -> float:
@@ -50,9 +49,7 @@ class CalibrationStore:
 
     def save_samples(self, samples: list[dict]) -> None:
         self._dir.mkdir(parents=True, exist_ok=True)
-        self._samples_file.write_text(
-            json.dumps(samples, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        self._samples_file.write_text(json.dumps(samples, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # ─── 生效偏移 ───
 
@@ -70,9 +67,7 @@ class CalibrationStore:
 
     def save_offset(self, offset: dict[str, float]) -> None:
         self._dir.mkdir(parents=True, exist_ok=True)
-        self._offset_file.write_text(
-            json.dumps(offset, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        self._offset_file.write_text(json.dumps(offset, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 class CalibrationService:

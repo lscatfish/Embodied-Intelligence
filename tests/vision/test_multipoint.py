@@ -24,7 +24,6 @@ class TestDisplacementCompensation:
 
     def test_no_displacement_when_at_calibration_pose(self):
         from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
-        from embodied_agent.vision.opencv.detector import ColorDetector
 
         model = self._make_model_with_pose()
         backend = OpenCVDetectBackend(models={"source_area_obs": model}, image_dir=".")
@@ -64,7 +63,6 @@ class TestMultiPointAveraging:
     async def test_three_point_average(self, tmp_path):
         """3 点采样：同一目标在 3 个位置检测 → 平均后精度更高。"""
         from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
-        from embodied_agent.vision.opencv.detector import ColorDetector
         from embodied_agent.vision.opencv.homography import HomographyModel
 
         model = HomographyModel(waypoint="source_area_obs")

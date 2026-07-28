@@ -1,7 +1,7 @@
-"""Debug 页 REST API 路由（/api/debug/*）。模块级单独调试，issue #21。
+"""视觉调试路由（/api/debug/vision/*）。
 
-与业务路由（gui/routes.py）完全独立：只读调用各服务对象的公开方法，
-不改任何业务状态。第一期限视觉模块；机械臂/语音/AI 卡片后续期在此扩展。
+从 gui/debug_routes.py 迁入（逻辑原样保留），统一归 debug 子包管理。
+与业务路由完全独立：只读调用 VisionService 公开方法，不改业务状态。
 """
 
 from __future__ import annotations
@@ -18,22 +18,22 @@ class DebugDetectRequest(BaseModel):
     color: str  # 中文（红）或英文（RED），六色之一
 
 
-def create_debug_router(gui: GuiServer) -> APIRouter:
-    """创建 Debug 路由。所有端点在 Agent 未启动时返回 503。"""
-    router = APIRouter(prefix="/api/debug")
+def create_vision_router(gui: GuiServer) -> APIRouter:
+    """创建视觉调试路由。所有端点在 Agent 未启动时返回 503。"""
+    router = APIRouter(prefix="/vision")
 
     def _ctx():
         if not gui._orchestrator:
             raise HTTPException(status_code=503, detail="Agent 未启动")
         return gui._orchestrator.ctx
 
-    @router.post("/vision/probe")
+    @router.post("/probe")
     async def vision_probe():
         """视觉探活：真实收发往返（协议 4.3 非法命令回执，无副作用）。"""
         ok = await _ctx().vision.probe()
         return {"ok": ok, "msg": "已连接（探活通过）" if ok else "未连接（无法与 VM 通信）"}
 
-    @router.post("/vision/detect")
+    @router.post("/detect")
     async def vision_detect(req: DebugDetectRequest):
         """检测指定颜色：OpenCV 模式走本地检测，VM 模式走 VM 协议。"""
         ctx = _ctx()
@@ -74,7 +74,7 @@ def create_debug_router(gui: GuiServer) -> APIRouter:
             "objects": [{"x": o.x, "y": o.y, "angle": o.angle} for o in result.objects],
         }
 
-    @router.post("/vision/capture")
+    @router.post("/capture")
     async def vision_capture():
         """触发 CAPTURE 拍照，返回新照片文件名（00_*.jpeg）。"""
         try:

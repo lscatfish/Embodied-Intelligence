@@ -85,9 +85,7 @@ class TestTransformOffset:
         config = AppConfig(_env_file=None)
         robot, _ = _robot_service(config, tmp_path)
         robot.set_transform_offset(0.0, 0.0, 0.0, 10.0)
-        target = robot.compute_pick_target(
-            PickTarget(x=0.0, y=0.0, z=0.0, angle_deg=30.0, capture_pose=_pose())
-        )
+        target = robot.compute_pick_target(PickTarget(x=0.0, y=0.0, z=0.0, angle_deg=30.0, capture_pose=_pose()))
         assert math.degrees(target.rz) == pytest.approx(40.0)
 
     def test_dr_rotates_place_rz_keeping_rx_ry(self, tmp_path):
@@ -192,8 +190,9 @@ class TestCalibrationService:
         assert target.y == pytest.approx(-0.215)
 
         # 模拟人工微调：吸盘多走了 +2mm x、-1mm y、+1mm z、多转了 3°
-        robot.pose = _pose(x=target.x + 0.002, y=target.y - 0.001, z=target.z + 0.001,
-                           rz_deg=math.degrees(target.rz) + 3.0)
+        robot.pose = _pose(
+            x=target.x + 0.002, y=target.y - 0.001, z=target.z + 0.001, rz_deg=math.degrees(target.rz) + 3.0
+        )
         sample = await service.save_sample()
         assert sample["kind"] == "pick"
         assert sample["dx"] == pytest.approx(0.002)
@@ -223,12 +222,32 @@ class TestCalibrationService:
     def test_compute_offset_average_and_apply(self, tmp_path):
         service, robot, transform = _make_service(tmp_path)
         store = service._store
-        store.save_samples([
-            {"id": 1, "timestamp": "t", "kind": "pick", "theoretical": {}, "actual": {},
-             "dx": 0.002, "dy": 0.0, "dz": 0.001, "dr": 2.0},
-            {"id": 2, "timestamp": "t", "kind": "place", "theoretical": {}, "actual": {},
-             "dx": 0.004, "dy": 0.002, "dz": -0.001, "dr": 4.0},
-        ])
+        store.save_samples(
+            [
+                {
+                    "id": 1,
+                    "timestamp": "t",
+                    "kind": "pick",
+                    "theoretical": {},
+                    "actual": {},
+                    "dx": 0.002,
+                    "dy": 0.0,
+                    "dz": 0.001,
+                    "dr": 2.0,
+                },
+                {
+                    "id": 2,
+                    "timestamp": "t",
+                    "kind": "place",
+                    "theoretical": {},
+                    "actual": {},
+                    "dx": 0.004,
+                    "dy": 0.002,
+                    "dz": -0.001,
+                    "dr": 4.0,
+                },
+            ]
+        )
         offset = service.compute_offset()
         assert offset["dx"] == pytest.approx(0.003)
         assert offset["dy"] == pytest.approx(0.001)
@@ -248,10 +267,12 @@ class TestCalibrationService:
 
     def test_delete_sample(self, tmp_path):
         service, _, _ = _make_service(tmp_path)
-        service._store.save_samples([
-            {"id": 1, "dx": 0.0, "dy": 0.0, "dz": 0.0, "dr": 0.0},
-            {"id": 2, "dx": 0.0, "dy": 0.0, "dz": 0.0, "dr": 0.0},
-        ])
+        service._store.save_samples(
+            [
+                {"id": 1, "dx": 0.0, "dy": 0.0, "dz": 0.0, "dr": 0.0},
+                {"id": 2, "dx": 0.0, "dy": 0.0, "dz": 0.0, "dr": 0.0},
+            ]
+        )
         assert service.delete_sample(1) is True
         assert [s["id"] for s in service.list_samples()] == [2]
         assert service.delete_sample(99) is False

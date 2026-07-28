@@ -74,6 +74,32 @@
     "empty": "点击\"重新检测\"开始预检"
   },
   "debugView": {
+    "arm": {
+      "title": "机械臂手动调试",
+      "online": "已连接",
+      "offline": "未连接",
+      "estop": "急停",
+      "stopped": "已急停",
+      "speed": "速度",
+      "posStep": "位置步长",
+      "rotStep": "旋转步长",
+      "translate": "平移（基坐标系）",
+      "rotate": "旋转（RPY）",
+      "kbdHelp": "键盘按键说明",
+      "kbdHint": "聚焦页面后可用键盘点动；长按持续移动，松开即停。",
+      "goto": "前往",
+      "gotoOk": "已移动到 {name}",
+      "save": "存为点位",
+      "saveName": "点位标识",
+      "saveOk": "已保存为 {name}",
+      "home": "回原点",
+      "homeOk": "已回原点",
+      "grip": "吸取",
+      "gripOk": "已吸取",
+      "release": "释放",
+      "releaseOk": "已释放",
+      "light": "光源"
+    },
     "vision": {
       "title": "视觉模块（VisionMaster）",
       "probe": "探活",
