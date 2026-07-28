@@ -133,11 +133,19 @@ def augment_audio(audio: np.ndarray, n_augments: int = 5, rng: np.random.Generat
     return augmented
 
 
-def convert_dir(src_dir: Path, dst_dir: Path) -> int:
-    """将 src_dir 下的音频文件转换为 WAV 到 dst_dir，返回新处理数量。支持直接放入的 WAV。"""
+def convert_dir(src_dir: Path, dst_dir: Path, recursive: bool = False, max_files: int = 0) -> int:
+    """将 src_dir 下的音频文件统一转换为 16kHz 16bit mono WAV 到 dst_dir。max_files>0 时随机采样。"""
     dst_dir.mkdir(parents=True, exist_ok=True)
-    audio_files = [f for f in src_dir.iterdir() if f.is_file() and f.suffix.lower() in AUDIO_EXTENSIONS]
-    wav_files = [f for f in src_dir.iterdir() if f.is_file() and f.suffix.lower() == ".wav"]
+    all_extensions = AUDIO_EXTENSIONS | {".wav"}
+    if recursive:
+        audio_files = [f for f in src_dir.rglob("*") if f.is_file() and f.suffix.lower() in all_extensions]
+    else:
+        audio_files = [f for f in src_dir.iterdir() if f.is_file() and f.suffix.lower() in all_extensions]
+
+    if max_files > 0 and len(audio_files) > max_files:
+        rng = np.random.default_rng(42)
+        indices = rng.choice(len(audio_files), max_files, replace=False)
+        audio_files = [audio_files[i] for i in sorted(indices)]
 
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg and audio_files:
@@ -158,15 +166,10 @@ def convert_dir(src_dir: Path, dst_dir: Path) -> int:
         else:
             print(f"  [警告] 转换失败: {src.name}")
 
-    # 源目录中已有的 WAV 直接复制
-    for src in sorted(wav_files):
-        dst = dst_dir / src.name
-        if dst.exists():
-            continue
-        shutil.copy2(src, dst)
-        converted += 1
-
     return converted
+
+
+ESC50_DIR = TRAIN_DATA_DIR / "ESC-50-master" / "audio"
 
 
 def convert_audio_files():
@@ -229,9 +232,47 @@ def main():
     extract_from_dir(TRAIN_WAV_DIR, 1, "正", n_augments=5)
     extract_from_dir(NEGATIVE_WAV_DIR, 0, "负", n_augments=3)
 
+    # ESC-50 环境声音：直接从原目录读取，内存重采样，不复制
+    if ESC50_DIR.exists():
+        from scipy.signal import resample
+
+        esc_files = sorted(ESC50_DIR.glob("*.wav"))
+        esc_count = 0
+        for wav_path in esc_files:
+            sr, audio = scipy.io.wavfile.read(str(wav_path))
+            if sr != 16000:
+                n_samples = int(len(audio) * 16000 / sr)
+                audio = resample(audio.astype(np.float64), n_samples).astype(np.int16)
+
+            embeddings = extractor.get_embeddings(audio)
+            if embeddings.shape[0] == 0:
+                continue
+            windows = create_training_windows(embeddings)
+            all_features.append(windows)
+            all_labels.extend([0] * len(windows))
+            esc_count += len(windows)
+        print(f"  [负] ESC-50 环境声音: {len(esc_files)} 文件 -> {esc_count} 窗口")
+
     X = np.vstack(all_features)
     y = np.array(all_labels)
-    print(f"\n总样本: {len(y)}, 正样本: {y.sum()}, 负样本: {(1 - y).sum()}")
+
+    # 正样本过采样平衡
+    pos_mask = y == 1
+    neg_mask = y == 0
+    n_pos = pos_mask.sum()
+    n_neg = neg_mask.sum()
+    if n_pos < n_neg:
+        repeat_factor = n_neg // n_pos
+        remainder = n_neg % n_pos
+        X_pos = X[pos_mask]
+        y_pos = y[pos_mask]
+        X_pos_up = np.vstack([np.tile(X_pos, (repeat_factor, 1)), X_pos[:remainder]])
+        y_pos_up = np.concatenate([np.tile(y_pos, repeat_factor), y_pos[:remainder]])
+        X = np.vstack([X[neg_mask], X_pos_up])
+        y = np.concatenate([y[neg_mask], y_pos_up])
+        print(f"\n正样本过采样: {n_pos} -> {len(y_pos_up)} (x{repeat_factor}+{remainder})")
+
+    print(f"总样本: {len(y)}, 正样本: {y.sum()}, 负样本: {(1 - y).sum()}")
 
     print("\n=== 训练分类器 ===")
     clf = make_pipeline(StandardScaler(), LogisticRegression(random_state=42, max_iter=3000, C=0.01))
