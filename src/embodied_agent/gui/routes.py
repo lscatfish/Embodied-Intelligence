@@ -853,8 +853,9 @@ def create_router(
     from embodied_agent.vision.opencv.color_profile import ColorProfileStore, sample_color_region
 
     _six_colors = set(ZH_TO_EN.values())
-    # 采样护栏：饱和度中位数下限（低于此值视为框错目标——白边/阴影/灰面）
-    _min_sample_saturation = 60
+    # 采样护栏：饱和度中位数下限（低于此值视为框错目标——白边/阴影/灰面）。
+    # 阈值给 20 而非 60：暗色托盘（如暗绿 S≈48）是合法采样对象，白色背景 S≈7 才该拦
+    _min_sample_saturation = 20
     # 档案健康标记：S 下限低于此值的样本标记为 low_saturation（疑似坏样本，供前端标黄）。
     # 阈值给 10 而非 30：暗色托盘样本量化下限本就二十几（含边距），S 下限≈0 才是真框错
     _low_sat_flag_threshold = 10
