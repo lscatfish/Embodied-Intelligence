@@ -138,3 +138,27 @@ class TestPerSampleMatchers:
         img = hsv_block_image((107, 180, 128), size_px=60)
         det = ColorDetector()
         assert len(det.detect(img, "BLUE", profile=profile)) == 1
+
+    def test_nested_fragment_merged(self):
+        """嵌套重复（生产场景）：匹配器A命中整盘、匹配器B只命中盘中暗条，
+        两者中心距 >80px 躲过中心去重 → 包含合并兜底；空间分开的同色块保留。"""
+        img = hsv_block_image(
+            (107, 180, 128),  # 整盘（亮）
+            center=(320, 240),
+            size_px=240,
+            extra_blocks=[
+                ((107, 180, 88), (210, 240), 20),  # 盘中暗条：中心距 110px，中心在整盘内
+                ((107, 180, 128), (560, 120), 160),  # 远处另一块（近景尺度）：必须保留
+            ],
+        )
+        det = ColorDetector()
+        profile = {
+            "matchers": [
+                {"ranges": [{"H": (100, 115), "S": (150, 210), "V": (110, 160)}], "area": (20000, 90000)},  # 整盘
+                {"ranges": [{"H": (100, 115), "S": (150, 210), "V": (70, 110)}], "area": (100, 3000)},  # 暗条
+            ]
+        }
+        results = det.detect(img, "BLUE", profile=profile)
+        assert len(results) == 2
+        centers = sorted(round(d["center_u"]) for d in results)
+        assert centers == [320, 560]

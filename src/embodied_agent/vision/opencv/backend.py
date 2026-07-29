@@ -207,12 +207,21 @@ class OpenCVDetectBackend:
             ):
                 kept.append((color, det, is_profile))
 
-        if not kept:
+        # 同色嵌套碎片合并（整盘 + 盘中一条的场景），跨色保留（红块压黄托盘是两个目标）
+        by_color: dict[str, list[dict]] = {}
+        for color, det, _ in kept:
+            by_color.setdefault(color, []).append(det)
+        contained_free = []
+        for color, dets in by_color.items():
+            kept_ids = {id(d) for d in ColorDetector.drop_contained(dets)}
+            contained_free.extend((color, d) for d in dets if id(d) in kept_ids)
+
+        if not contained_free:
             return []
         img_area = image.shape[0] * image.shape[1]
         floor = img_area * _FRAGMENT_IMG_RATIO
         candidates = []
-        for color, det, _ in kept:
+        for color, det in contained_free:
             if det["area"] < floor:
                 continue
             candidates.append(

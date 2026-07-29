@@ -80,8 +80,30 @@ class ColorDetector:
                     for k in merged
                 ):
                     merged.append(det)
-        merged.sort(key=lambda r: r["area"], reverse=True)
-        return merged
+        return self.drop_contained(merged)
+
+    @staticmethod
+    def drop_contained(detections: list[dict]) -> list[dict]:
+        """包含合并：丢弃"中心落在更大检出框内且面积不足其 60%"的嵌套碎片。
+
+        同一托盘光照不均时，不同样本的匹配器可能分别命中整盘与盘中一条——
+        中心距去重接不住（条带中心偏离整盘中心 >80px），按包含关系兜底。
+        空间分开的同色块（物块+托盘）不受影响。
+        """
+        ordered = sorted(detections, key=lambda d: d["area"], reverse=True)
+        kept: list[dict] = []
+        for det in ordered:
+            if any(ColorDetector._contained_in(det, big) for big in kept):
+                continue
+            kept.append(det)
+        return kept
+
+    @staticmethod
+    def _contained_in(small: dict, big: dict) -> bool:
+        if small["area"] > big["area"] * 0.6:
+            return False
+        quad = np.array(big["corners_px"], dtype=np.float32)
+        return cv2.pointPolygonTest(quad, (small["center_u"], small["center_v"]), False) >= 0
 
     def _detect_with(
         self, image: np.ndarray, ranges: list[dict], area_window: tuple[float, float] | None
