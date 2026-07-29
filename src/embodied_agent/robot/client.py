@@ -5,7 +5,7 @@
 循环：PC 断开后自动等待重连，无需重启脚本。host 为机械臂 IP（config.robot_host）。
 
 并发模型：
-- 命令一问一答，由 asyncio.Lock 串行化（含 STOP，对应"命令间隙停止"语义）。
+- 命令一问一答，由 asyncio.Lock 串行化。
 - 命令 I/O 用 asyncio.shield 保护：调用方协程被取消时，底层收发仍会完成，
   保证 socket 流不会因中途取消而错位（Lua 的响应总能被正确消费）。
 - Lua 返回 ERROR,* 时抛 RobotCommandError（IK 失败/参数错误/未知命令），
@@ -73,10 +73,10 @@ class RobotClient(TcpLineClient):
         """发送命令（自动追加 LF），等待响应行。
 
         并发模型：
-        - asyncio.Lock 串行化一问一答（含 STOP，"命令间隙停止"语义）。
+        - asyncio.Lock 串行化一问一答。
         - 惰性重连在锁内进行：并发命令不会双重连接。
         - shield 保证取消时底层收发完成；锁持有到事务真正结束才释放，
-          后续命令（如 STOP）永远看到一致的 socket 流，不会并发 readline。
+          后续命令永远看到一致的 socket 流，不会并发 readline。
         """
         async with self._cmd_lock:
             if self._writer is None or self._reader is None:
@@ -198,11 +198,6 @@ class RobotClient(TcpLineClient):
     async def set_speed(self, speed: float) -> bool:
         """设置末端速度 (m/s)。"""
         return await self._send_and_expect_ok(f"SPEED,{speed}")
-
-    @logged("robot", level="debug")
-    async def stop(self) -> bool:
-        """急停。与其他命令同锁串行：当前命令结束后立即执行（命令间隙停止）。"""
-        return await self._send_and_expect_ok("STOP")
 
     # ─── 热更新 ───
 

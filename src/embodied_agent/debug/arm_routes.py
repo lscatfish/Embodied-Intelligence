@@ -136,15 +136,6 @@ def create_arm_router(gui: GuiServer) -> APIRouter:
             return {"ok": True, "axis": req.axis, "rotated": {"droll": dr, "dpitch": dp, "dyaw": dyaw}}
         raise HTTPException(status_code=400, detail=f"非法 axis: {req.axis}（应为 x/y/z/roll/pitch/yaw）")
 
-    @router.post("/jog_stop")
-    async def jog_stop():
-        """长按松手即停：透传 robot.stop（急停当前运动）。
-
-        长按连续由前端定时循环调 /jog 实现；松手时前端停循环并调本端点下发 STOP。
-        """
-        await _ctx().robot.stop()
-        return {"ok": True}
-
     @router.post("/speed")
     async def set_speed(req: SpeedRequest):
         """设置末端速度（m/s）。"""

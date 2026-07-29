@@ -3,7 +3,6 @@
     <h3>
       {{ $t('debugView.arm.title') }}
       <span class="badge" :class="connected ? 'ok' : 'fail'">{{ connected ? $t('debugView.arm.online') : $t('debugView.arm.offline') }}</span>
-      <button class="estop" @click="estop">{{ $t('debugView.arm.estop') }}</button>
     </h3>
 
     <!-- 实时位姿（250ms 轮询） -->
@@ -185,10 +184,7 @@ export default {
     },
     stopJog() {
       if (this.jogTimer) { clearTimeout(this.jogTimer); this.jogTimer = null }
-      if (this.jogAxis) {
-        api.debugArmJogStop().catch(() => {})
-        this.jogAxis = null
-      }
+      this.jogAxis = null
     },
     onKeydown(e) {
       if (e.repeat) return
@@ -202,10 +198,6 @@ export default {
       this.stopJog()
     },
     onVisibility() { if (document.hidden) this.stopJog() },
-    async estop() {
-      try { await api.debugArmJogStop(); this.show(true, this.$t('debugView.arm.stopped')) }
-      catch (e) { this.show(false, String(e)) }
-    },
     async goto() {
       try { await api.debugArmGoto(this.wpName); this.show(true, this.$t('debugView.arm.gotoOk', { name: this.wpName })) }
       catch (e) { this.show(false, String(e)) }
@@ -242,8 +234,6 @@ h3 { font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; g
 .badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; font-weight: normal; background: #f3f4f6; color: #6b7280; }
 .badge.ok { background: #dcfce7; color: #166534; }
 .badge.fail { background: #fee2e2; color: #991b1b; }
-.estop { margin-left: auto; background: #dc2626; color: #fff; border: none; border-radius: 4px; padding: 4px 14px; cursor: pointer; font-size: 13px; font-weight: bold; }
-.estop:hover { background: #b91c1c; }
 .pose-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 12px; }
 .pose-grid div { background: #f9fafb; border-radius: 4px; padding: 6px 8px; text-align: center; }
 .pose-grid span { display: block; font-size: 11px; color: #6b7280; }

@@ -11,7 +11,7 @@ logger = logging.getLogger("aubo_smoke")
 
 _MOTION_COMMANDS = {"MOVEJ", "MOVEL", "MOVE_REL", "ROTATE_REL", "DESCEND", "ASCEND", "HOME"}
 _IO_COMMANDS = {"GRIP", "RELEASE", "LIGHT_ON", "LIGHT_OFF"}
-_OTHER_COMMANDS = {"SPEED", "STOP", "GETPOSE"}
+_OTHER_COMMANDS = {"SPEED", "GETPOSE"}
 _ALL_COMMANDS = _MOTION_COMMANDS | _IO_COMMANDS | _OTHER_COMMANDS
 
 
@@ -111,9 +111,6 @@ def handle_command(state: ArmState, line: str) -> str:
         if args is None or len(args) != 1:
             return "ERROR,BAD_ARGS"
         state.speed = args[0]
-        return "OK"
-
-    if cmd == "STOP":
         return "OK"
 
     return f"ERROR,UNKNOWN_CMD,{cmd}"
