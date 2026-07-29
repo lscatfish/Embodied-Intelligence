@@ -46,7 +46,7 @@ ASSEMBLY_IMAGE_SYSTEM = """\
 严格要求：
 1. 颜色仅限：红、橙、黄、绿、蓝、紫
 2. seq 从 1 开始递增
-3. block_color 不能等于 target_color
+3. block_color 可以等于 target_color，同色指令必须原样保留
 4. 指令可能为 4 条或 6 条
 5. 只输出 JSON，不要输出其他内容
 

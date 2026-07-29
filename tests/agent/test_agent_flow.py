@@ -293,6 +293,20 @@ class TestAssemblyTask:
         assert any(f.name.startswith("report_task2_") for f in evidence_files)
 
     @pytest.mark.asyncio
+    async def test_same_color_full_flow(self, tmp_path):
+        """同色指令走完整任务二流程：正常抓放、记录占用且不误报异常。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_color="红")]
+        ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+
+        runner = AssemblyTaskRunner(ctx)
+        assert await runner.start() is True
+
+        assert robot.commands.count("GRIP") == 1
+        assert robot.commands.count("RELEASE") == 1
+        assert ctx.world.placed == {"红": "红"}
+        assert not any("放置异常" in text for text in ctx.speech.spoken)
+
+    @pytest.mark.asyncio
     async def test_occupied_tray_skipped(self, tmp_path):
         """目标托盘已被占用（前面指令放过）→ 跳过，该条不发抓取命令。"""
         tasks = [

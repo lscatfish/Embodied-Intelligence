@@ -218,9 +218,5 @@ class AIClient:
             for i, t in enumerate(data.get("tasks", []))
         ]
         valid_colors = {"红", "橙", "黄", "绿", "蓝", "紫"}
-        tasks = [
-            t
-            for t in tasks
-            if t.block_color in valid_colors and t.target_color in valid_colors and t.block_color != t.target_color
-        ]
+        tasks = [t for t in tasks if t.block_color in valid_colors and t.target_color in valid_colors]
         return AssemblyResult(tasks=tasks, total=len(tasks), success=len(tasks) > 0, raw=content)

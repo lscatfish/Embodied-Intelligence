@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from enum import Enum
 
 from embodied_agent.agent.context import TaskCancelledError
 from embodied_agent.agent.tasks.base import BaseTask
@@ -21,6 +22,21 @@ _CALIB_OWNER = {
     "source_area_right": "source_area_obs",
     "target_area_left": "target_area_obs",
     "target_area_right": "target_area_obs",
+}
+
+
+class PlacementConfirmation(Enum):
+    """单条装配的放置确认结果。"""
+
+    CONFIRMED = "confirmed"
+    FAILED = "failed"
+    INDETERMINATE = "indeterminate"
+
+
+_CONFIRMATION_LOG_TEXT = {
+    PlacementConfirmation.CONFIRMED: "复测通过",
+    PlacementConfirmation.FAILED: "复测异常",
+    PlacementConfirmation.INDETERMINATE: "同色不可视觉判定",
 }
 
 
@@ -144,18 +160,22 @@ class AssemblyTaskRunner(BaseTask):
         await ctx.robot.place_at(tray.to_place_target())
         ctx.check_cancel()
 
-        # 4. 放置后复测（T_ 色块被遮挡 = 成功）
-        await self._goto_obs("target_area_obs")
-        pose = await ctx.robot.get_pose()
-        placed_ok = await ctx.vision.confirm_placed(target_color, pose, waypoint="target_area_obs")
+        # 4. 放置后复测：异色可用托盘色消失确认；同色仅凭颜色不可判定
+        if block_color == target_color:
+            confirmation = PlacementConfirmation.INDETERMINATE
+        else:
+            await self._goto_obs("target_area_obs")
+            pose = await ctx.robot.get_pose()
+            placed_ok = await ctx.vision.confirm_placed(target_color, pose, waypoint="target_area_obs")
+            confirmation = PlacementConfirmation.CONFIRMED if placed_ok else PlacementConfirmation.FAILED
 
         # 5. 更新已放置状态（基坐标）
         ctx.world.mark_placed(block, tray, ctx.vision.base_position(tray))
         if ctx.gui:
             ctx.gui.push_progress(task.seq, total, f"{block_color}→{target_color}")
-        ctx.log("agent", "placed", f"{block_color}→{target_color} 完成（复测{'通过' if placed_ok else '异常'}）")
+        ctx.log("agent", "placed", f"{block_color}→{target_color} 完成（{_CONFIRMATION_LOG_TEXT[confirmation]}）")
 
-        if not placed_ok:
+        if confirmation is PlacementConfirmation.FAILED:
             await self._speak_and_wait(f"{block_color}方块放置异常，跳过")
             return False
         return True
