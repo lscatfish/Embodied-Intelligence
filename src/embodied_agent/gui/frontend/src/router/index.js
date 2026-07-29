@@ -4,12 +4,14 @@ import LogsView from '../views/LogsView.vue'
 import CalibrationView from '../views/CalibrationView.vue'
 import DebugView from '../views/DebugView.vue'
 import HomographyView from '../views/HomographyView.vue'
+import ColorCalibView from '../views/ColorCalibView.vue'
 
 const routes = [
   { path: '/', component: HomeView },
   { path: '/logs', component: LogsView },
   { path: '/calibration', component: CalibrationView },
   { path: '/homography', component: HomographyView },
+  { path: '/color-calibration', component: ColorCalibView },
   { path: '/debug', component: DebugView },
 ]
 

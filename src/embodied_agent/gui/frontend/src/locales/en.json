@@ -13,6 +13,8 @@
       "calibration_en": "Waypoints & Calibration",
       "homography": "Homography",
       "homography_en": "Homography",
+      "colorCalib": "Color Calibration",
+      "colorCalib_en": "Color Calibration",
       "debug": "Debug",
       "debug_en": "Debug"
     },
@@ -111,6 +113,9 @@
       "notFound": "No target detected",
       "detectOk": "Detect done: {color}, {n} object(s)",
       "captureOk": "Capture succeeded",
+      "waypoint": "Waypoint",
+      "noWaypoint": "No waypoint",
+      "defaultProfileTip": "No color calibration for this waypoint; default thresholds in use (accuracy not guaranteed)",
       "failed": "Operation failed",
       "colors": {
         "红": "Red",
@@ -318,5 +323,32 @@
     "deleted": "Calibration layer deleted",
     "errorLarge": "Calibration done but error is large ({error}px), kept and flagged red",
     "done": "Calibration done, reprojection error {error}px"
+  },
+  "colorCalib": {
+    "title": "Color Calibration (per-waypoint HSV profile)",
+    "zone": "Waypoint",
+    "capture": "Capture",
+    "profileCalibrated": "Calibrated",
+    "profileDefault": "Not calibrated (default thresholds in use)",
+    "candidatesTitle": "Candidates",
+    "noCandidates": "No candidates detected; switch to manual selection",
+    "manualMode": "Manual",
+    "autoMode": "Auto",
+    "manualHint": "Drag the four corner handles onto the block corners (drag inside to move), then pick a color below",
+    "autoHint": "Click a candidate box in the image, then click a color below to sample",
+    "selectedCandidate": "Selected",
+    "assignColorHint": "Click a color to sample:",
+    "sampleOk": "Sampled: {color} (sample #{count})",
+    "samplesTitle": "Samples",
+    "sampleCount": "{count}",
+    "noSamples": "No samples for this waypoint yet",
+    "deleteSample": "Delete",
+    "confirmDelete": "Delete {color} sample #{index}?",
+    "deleted": "Sample deleted",
+    "flagLowSat": "Suspect sample (abnormal saturation; delete and re-sample)",
+    "imageTitle": "Camera Image",
+    "noImage": "No capture yet",
+    "guessedColor": "Guess",
+    "area": "Area"
   }
 }

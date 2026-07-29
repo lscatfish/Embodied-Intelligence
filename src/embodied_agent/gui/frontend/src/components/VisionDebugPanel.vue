@@ -11,6 +11,10 @@
     </div>
 
     <div class="colors">
+      <select v-model="waypoint" class="wp-select" :title="$t('debugView.vision.waypoint')">
+        <option :value="null">{{ $t('debugView.vision.noWaypoint') }}</option>
+        <option v-for="z in calibZones" :key="z.key" :value="z.key">{{ z.label }}</option>
+      </select>
       <button
         v-for="c in colors" :key="c.zh"
         class="color-btn" :style="{ background: c.css }"
@@ -20,6 +24,9 @@
     </div>
 
     <p v-if="message" class="msg" :class="message.ok ? 'ok' : 'fail'">{{ message.text }}</p>
+    <p v-if="detectResult && detectResult.color_profile === 'default'" class="msg warn">
+      {{ $t('debugView.vision.defaultProfileTip') }}
+    </p>
 
     <table v-if="detectResult" class="result-table">
       <thead>
@@ -55,11 +62,20 @@ export default {
       detectResult: null,
       capturedFile: '',
       capturedUrl: '',
+      waypoint: null,
+      calibZones: [],
       colors: [
         { zh: '红', en: 'RED', css: '#ef4444' }, { zh: '橙', en: 'ORANGE', css: '#f97316' }, { zh: '黄', en: 'YELLOW', css: '#eab308' },
         { zh: '绿', en: 'GREEN', css: '#22c55e' }, { zh: '蓝', en: 'BLUE', css: '#3b82f6' }, { zh: '紫', en: 'PURPLE', css: '#a855f7' },
       ],
     }
+  },
+  async mounted() {
+    // 观察位选择（颜色档案按观察位生效）：只列需要标定的拍照区
+    try {
+      const res = await api.getZones()
+      this.calibZones = (res.zones || []).filter((z) => z.needs_calibration)
+    } catch { this.calibZones = [] }
   },
   computed: {
     probeText() {
@@ -82,7 +98,7 @@ export default {
       this.loading = true
       this.detectResult = null
       try {
-        const res = await api.debugVisionDetect(color)
+        const res = await api.debugVisionDetect(color, this.waypoint)
         if (res.ok) {
           this.detectResult = res
           this.show(true, this.$t('debugView.vision.detectOk', { n: res.objects.length, color: res.color }))
@@ -128,6 +144,8 @@ h3 { font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; g
 .msg { font-size: 13px; margin-bottom: 8px; }
 .msg.ok { color: #166534; }
 .msg.fail { color: #991b1b; }
+.msg.warn { color: #92400e; }
+.wp-select { padding: 4px 8px; font-size: 13px; }
 .result-table { border-collapse: collapse; font-size: 13px; margin-bottom: 10px; }
 .result-table th, .result-table td { border: 1px solid #e5e7eb; padding: 4px 12px; text-align: left; }
 .result-table th { background: #f9fafb; }

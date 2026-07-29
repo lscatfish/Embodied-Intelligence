@@ -1,0 +1,164 @@
+"""检测器 profile 模式：标定档案（HSV 范围并集 + 面积窗口）驱动检测；缺省行为不变。"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+cv2 = pytest.importorskip("cv2")
+
+from embodied_agent.vision.opencv.detector import ColorDetector  # noqa: E402
+
+
+def hsv_block_image(
+    hsv: tuple[int, int, int],
+    center: tuple[int, int] = (320, 240),
+    size_px: int = 60,
+    img_size: tuple[int, int] = (640, 480),
+    extra_blocks: list[tuple[tuple[int, int, int], tuple[int, int], int]] | None = None,
+) -> np.ndarray:
+    """灰底 + 指定 HSV 方块；extra_blocks: [(hsv, center, size_px), ...] 追加干扰块。"""
+    img = np.zeros((img_size[1], img_size[0], 3), dtype=np.uint8)
+    img[:] = (40, 40, 40)
+    blocks = [(hsv, center, size_px)] + (extra_blocks or [])
+    for hsv_i, (cx, cy), size in blocks:
+        px = np.uint8([[hsv_i]])
+        bgr = tuple(int(v) for v in cv2.cvtColor(px, cv2.COLOR_HSV2BGR)[0, 0])
+        cv2.rectangle(img, (cx - size // 2, cy - size // 2), (cx + size // 2, cy + size // 2), bgr, -1)
+    return img
+
+
+def profile(ranges: list[dict], area: tuple[float, float]) -> dict:
+    return {"ranges": ranges, "area": area}
+
+
+class TestProfileMode:
+    def test_in_range_detected(self):
+        """标定范围内的色块正常检出。"""
+        img = hsv_block_image((23, 190, 180))  # 橙
+        det = ColorDetector()
+        p = profile([{"H": (18, 28), "S": (160, 220), "V": (150, 210)}], area=(1000, 12000))
+        results = det.detect(img, "ORANGE", profile=p)
+        assert len(results) == 1
+        assert abs(results[0]["center_u"] - 320) < 3
+
+    def test_hue_outside_profile_filtered(self):
+        """默认阈值能罩住但档案范围外的色块被过滤（色相漂移防护）。"""
+        # H=4 的"紫块漂移成近红"案例：默认 RED 阈值会检出，档案（紫 150-165）不应检出
+        img = hsv_block_image((4, 210, 120))
+        det = ColorDetector()
+        assert len(det.detect(img, "RED")) == 1  # 默认模式确实会误检
+        p = profile([{"H": (150, 165), "S": (80, 255), "V": (40, 255)}], area=(1000, 12000))
+        assert det.detect(img, "PURPLE", profile=p) == []
+
+    def test_area_window_kills_fragments(self):
+        """面积窗口：小碎片与超大区域都被滤掉，只留真块。"""
+        img = hsv_block_image(
+            (107, 180, 128),  # 蓝真块 60px
+            extra_blocks=[
+                ((107, 180, 128), (100, 100), 12),  # 同色碎片
+                ((107, 180, 128), (540, 400), 200),  # 同色超大
+            ],
+        )
+        det = ColorDetector()
+        p = profile([{"H": (100, 115), "S": (150, 210), "V": (100, 160)}], area=(1080, 10800))
+        results = det.detect(img, "BLUE", profile=p)
+        assert len(results) == 1
+        assert abs(results[0]["area"] - 60 * 60) < 60 * 60 * 0.15
+
+    def test_red_dual_ranges(self):
+        """档案双段（红色跨界）两段都生效。"""
+        img = hsv_block_image(
+            (2, 220, 200),
+            center=(200, 240),
+            extra_blocks=[((177, 220, 200), (460, 240), 60)],
+        )
+        det = ColorDetector()
+        p = profile(
+            [
+                {"H": (0, 8), "S": (190, 255), "V": (170, 230)},
+                {"H": (172, 179), "S": (190, 255), "V": (170, 230)},
+            ],
+            area=(1000, 12000),
+        )
+        results = det.detect(img, "RED", profile=p)
+        assert len(results) == 2
+
+    def test_default_mode_unchanged_without_profile(self):
+        """不传 profile：行为与现状一致（默认阈值 + 默认面积规则）。"""
+        img = hsv_block_image((0, 0, 0))  # 黑块（不应被任何颜色检出）
+        det = ColorDetector()
+        assert det.detect(img, "RED") == []
+        img2 = hsv_block_image((60, 200, 200))  # 绿
+        assert len(det.detect(img2, "GREEN")) == 1
+
+
+class TestPerSampleMatchers:
+    """matchers 形态（每样本独立面积窗口）：远/近景混采场景的泛用性核心。"""
+
+    def _far_near_profile(self):
+        """远景样本（小面积）+ 近景样本（大面积），HSV 范围相同。"""
+        rng = [{"H": (100, 115), "S": (150, 210), "V": (100, 160)}]
+        return {
+            "matchers": [
+                {"ranges": rng, "area": (400, 2500)},  # 远景窗口
+                {"ranges": rng, "area": (9000, 30000)},  # 近景窗口
+            ]
+        }
+
+    def test_far_and_near_both_detected(self):
+        """远景小块与近景大块各自命中自己的窗口。"""
+        img = hsv_block_image(
+            (107, 180, 128),
+            center=(160, 240),
+            size_px=40,  # 近景 1600→超远窗口? 40²=1600 在远景(400,2500)
+            extra_blocks=[((107, 180, 128), (480, 240), 120)],  # 近景 14400 在近景窗口
+        )
+        det = ColorDetector()
+        results = det.detect(img, "BLUE", profile=self._far_near_profile())
+        assert len(results) == 2
+
+    def test_midsize_fragment_rejected_by_both_windows(self):
+        """面积介于两窗口之间的碎片：HSV 命中但两个面积窗口都不收 → 过滤。"""
+        img = hsv_block_image(
+            (107, 180, 128),
+            center=(480, 240),
+            size_px=120,  # 真块（近景窗口）
+            extra_blocks=[((107, 180, 128), (160, 240), 70)],  # 4900：两窗口之间
+        )
+        det = ColorDetector()
+        results = det.detect(img, "BLUE", profile=self._far_near_profile())
+        assert len(results) == 1
+        assert results[0]["area"] == pytest.approx(120 * 120, rel=0.15)
+
+    def test_same_block_two_matchers_deduped(self):
+        """同一块同时命中两个匹配器（窗口重叠）→ 去重为一个。"""
+        rng = [{"H": (100, 115), "S": (150, 210), "V": (100, 160)}]
+        profile = {"matchers": [{"ranges": rng, "area": (1000, 20000)}, {"ranges": rng, "area": (1000, 20000)}]}
+        img = hsv_block_image((107, 180, 128), size_px=60)
+        det = ColorDetector()
+        assert len(det.detect(img, "BLUE", profile=profile)) == 1
+
+    def test_nested_fragment_merged(self):
+        """嵌套重复（生产场景）：匹配器A命中整盘、匹配器B只命中盘中暗条，
+        两者中心距 >80px 躲过中心去重 → 包含合并兜底；空间分开的同色块保留。"""
+        img = hsv_block_image(
+            (107, 180, 128),  # 整盘（亮）
+            center=(320, 240),
+            size_px=240,
+            extra_blocks=[
+                ((107, 180, 88), (210, 240), 20),  # 盘中暗条：中心距 110px，中心在整盘内
+                ((107, 180, 128), (560, 120), 160),  # 远处另一块（近景尺度）：必须保留
+            ],
+        )
+        det = ColorDetector()
+        profile = {
+            "matchers": [
+                {"ranges": [{"H": (100, 115), "S": (150, 210), "V": (110, 160)}], "area": (20000, 90000)},  # 整盘
+                {"ranges": [{"H": (100, 115), "S": (150, 210), "V": (70, 110)}], "area": (100, 3000)},  # 暗条
+            ]
+        }
+        results = det.detect(img, "BLUE", profile=profile)
+        assert len(results) == 2
+        centers = sorted(round(d["center_u"]) for d in results)
+        assert centers == [320, 560]

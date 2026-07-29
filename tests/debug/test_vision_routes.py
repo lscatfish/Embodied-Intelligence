@@ -32,6 +32,14 @@ def _make_client(*, orchestrator=True, backend="vm", probe_ok=True, detect_error
                 return_value=DetectResult(command="RED", objects=[VisionObject(x=-47.437, y=-232.965, angle=-9.174)])
             )
         ctx.vision.capture_task_card = AsyncMock(return_value=image_path or "./data/images/00_test.jpeg")
+        if backend == "opencv":
+            # detect 走真实 OpenCV 后端（档案存储指向不存在目录 → 回退默认阈值）
+            from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+            from embodied_agent.vision.opencv.color_profile import ColorProfileStore
+
+            ctx.vision.opencv_backend = OpenCVDetectBackend(
+                color_profiles=ColorProfileStore(base_dir="./nonexistent_color_calib_dir")
+            )
     else:
         gui._orchestrator = None
     app = FastAPI()
@@ -94,6 +102,7 @@ class TestVisionDetectOpenCV:
         data = resp.json()
         assert data["ok"] is True
         assert data["not_found"] is False
+        assert data["color_profile"] == "default"  # 无颜色档案 → 默认阈值
         assert len(data["objects"]) >= 1
         # 验证 CAPTURE 被调用
         gui._orchestrator.ctx.vision.capture_task_card.assert_awaited_once()
