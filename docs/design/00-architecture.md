@@ -234,7 +234,7 @@ EAI_BOX 麦克风
    b. 目标区定位托盘（VisionService.find_tray）
    c. RobotService.pick_at(block.to_pick_pose(transform))
    d. RobotService.place_at(tray.to_place_pose(transform))
-   e. VisionService.confirm_placed() 复测放置是否成功
+   e. 异色调用 VisionService.confirm_placed() 复测；同色记为“不可视觉判定”并按已完成处理
 7. 播报"任务已完成" → 回原点
 ```
 

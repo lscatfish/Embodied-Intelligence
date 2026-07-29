@@ -505,19 +505,27 @@ async def _execute_one(self, task: AssemblyTask, total: int) -> bool:
     await ctx.robot.place_at(tray.to_place_pose(ctx.transform))
     ctx.check_cancel()
 
-    # 4. 放置后复测（T_ 色块被遮挡 = 成功）
-    await self._goto_obs("target_area_obs")
-    pose = await ctx.robot.get_pose()
-    placed_ok = await ctx.vision.confirm_placed(target_color, pose)
+    # 4. 放置后确认：异色复测；同色仅凭颜色不可判定
+    if block_color == target_color:
+        confirmation = PlacementConfirmation.INDETERMINATE
+    else:
+        await self._goto_obs("target_area_obs")
+        pose = await ctx.robot.get_pose()
+        placed_ok = await ctx.vision.confirm_placed(target_color, pose)
+        confirmation = (
+            PlacementConfirmation.CONFIRMED
+            if placed_ok
+            else PlacementConfirmation.FAILED
+        )
 
     # 5. 更新已放置状态
     ctx.world.mark_placed(block, tray, ctx.vision.base_position(tray))
     if ctx.gui:
         ctx.gui.push_progress(task.seq, total, f"{block_color}→{target_color}")
     ctx.log("agent", "placed",
-            f"{block_color}→{target_color} 完成（复测{'通过' if placed_ok else '异常'}）")
+            f"{block_color}→{target_color} 完成（{_CONFIRMATION_LOG_TEXT[confirmation]}）")
 
-    if not placed_ok:
+    if confirmation is PlacementConfirmation.FAILED:
         await self._speak_and_wait(f"{block_color}方块放置异常，跳过")
         return False
     return True
@@ -528,7 +536,7 @@ async def _execute_one(self, task: AssemblyTask, total: int) -> bool:
 - **复述播报**：解析出装配指令后先语音复诵一遍，让用户确认。
 - **跳过已占用托盘**：通过 `WorldState.is_occupied` 避免重复放置。
 - **缺失方块跳过**：源区找不到对应颜色方块时语音说明并继续下一条。
-- **放置后复测**：`vision.confirm_placed` 确认目标托盘上确实已有方块。
+- **三态放置确认**：异色通过 `vision.confirm_placed` 得到已确认/异常；同色在当前颜色检测信号下记为“不可判定”，机械臂放置命令正常完成后按完成处理且不播报异常。
 
 ## 任务完成与 ALL_DONE
 

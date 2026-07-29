@@ -190,7 +190,7 @@ class VisionService:
 
 - `detect_blocks` / `detect_trays` 都向 VM 发**同一个裸颜色命令**；区别只在调用方传入的 `capture_pose` 以及结果包装成 `BlockObject` 还是 `TrayObject`。
 - `find_block` / `find_tray` 在返回列表上做**同色消歧**：排除位于已放置方块 20 mm 内的候选；若仍有多个候选且存在建图缓存，则取离建图位置最近的一个。
-- `confirm_placed` 是放置后的复测：在该托盘拍照位再查一次该颜色托盘。若**找不到清晰的托盘色块**（被放置的方块遮挡或消失），返回 `True` 表示放置成功；若仍能看见托盘，则返回 `False` 表示疑似未放上。
+- `confirm_placed` 是颜色可区分时的放置后复测：在该托盘拍照位再查一次该颜色托盘。若**找不到清晰的托盘色块**（被放置的方块遮挡或消失），返回 `True` 表示放置成功；若仍能看见托盘，则返回 `False` 表示疑似未放上。方块与托盘同色时不调用该二值复测。
 - `detect_raw` 直接返回 `DetectResult`，不做包装/消歧，供 Debug 页调试用。
 - `base_position(obj)` 把物体的相机坐标按 `capture_pose` 解算为基坐标 `(x, y)`，供 `WorldState.mark_placed` 记录。
 
@@ -215,6 +215,17 @@ class VisionService:
 4. 剩余候选即为真正的托盘/源区目标。
 5. 仍有多候选时，若有 `mapped` 建图缓存（`B_红` / `T_黄`），取离缓存位置最近的一个。
 
+### 同色放置的确认边界
+
+方块色与目标托盘色相同时，放置后仍检测到一个同色候选，无法仅凭当前颜色检测判断该候选是方块还是托盘色块；
+候选消失也不能独立证明物理放置成功。任务对象因此使用三态确认语义：
+
+- 异色且托盘色消失：`confirmed`；
+- 异色且托盘色仍可见：`failed`；
+- 同色：`indeterminate`，机械臂放置命令正常完成后按步骤完成处理，日志明确记录“同色不可视觉判定”。
+
+不得在复测前提前写入 `WorldState` 来过滤目标位置候选，否则复测会由预写状态自证成功。
+
 ## 坐标获取完整流程
 
 ```text
@@ -226,8 +237,9 @@ class VisionService:
 6. 移动到托盘观察位 → GETPOSE → capture_pose
 7. vision.find_tray("黄", capture_pose) → TrayObject | None
 8. 若找到：tray.to_place_pose(transform) → RobotPose（放置位姿）
-9. 放置 → world.mark_placed(block, tray, tray_base)
-10. vision.confirm_placed("黄", capture_pose) → bool（复测是否成功）
+9. 放置
+10. 异色：vision.confirm_placed("黄", capture_pose) → confirmed/failed；同色：indeterminate
+11. world.mark_placed(block, tray, tray_base) → 记录占用与位置保护
 ```
 
 ## 异常处理
@@ -323,7 +335,7 @@ tools/vm_smoke_server/
 | Agent 主控 / 任务对象 | `vision.find_block(color, pose)` | 抓取前定位源区方块 |
 | Agent 主控 / 任务对象 | `vision.find_tray(color, pose)` | 放置前定位目标托盘 |
 | Agent 主控 / 任务对象 | `vision.capture_task_card()` | 任务卡拍照 |
-| Agent 主控 / 任务对象 | `vision.confirm_placed(color, pose)` | 放置后复测 |
+| Agent 主控 / 任务对象 | `vision.confirm_placed(color, pose)` | 异色放置后的托盘色消失复测 |
 | Agent 主控 | `world.mark_placed(...)` / `world.is_occupied(...)` | 放置记录与占用检查 |
 | 预检 / Debug 页 | `vision.probe()` | 真实探活 |
 | Debug 页 | `vision.detect_raw(color)` | 裸检测验证链路 |
