@@ -1,5 +1,10 @@
 # 视觉模块详细设计
 
+> ⚠️ **实现演进说明（2026-07-30）**：任务二正式链路与实验性颜色识别调试现已共享
+> `VisionService` 的详细定位接口。定位结果同时携带原图、像素候选、世界坐标和同色消歧证据；
+> `find_block` / `find_tray` 保留为兼容包装。颜色识别调试只允许使用已配置默认
+> Homography 与逐色标定档案的 OpenCV 后端。
+
 > ⚠️ **实现演进说明（2026-07-26）**：本文档已按当前代码重写。现役实现为
 > **asyncio 原生 + `VisionService`/`VmClient` + `VmProtocolV2` 协议策略** 架构。
 > 协议细节以 [`docs/VisionMaster_TCP视觉接口协议.md`](../VisionMaster_TCP视觉接口协议.md)
@@ -176,12 +181,18 @@ class VisionService:
 
     async def capture_task_card(self) -> str: ...
 
-    async def detect_blocks(self, color: str, capture_pose: RobotPose) -> list[BlockObject]: ...
-    async def detect_trays(self, color: str, capture_pose: RobotPose) -> list[TrayObject]: ...
+    async def detect_blocks(self, color, capture_pose, *, waypoint, layer=None) -> list[BlockObject]: ...
+    async def detect_trays(self, color, capture_pose, *, waypoint, layer=None) -> list[TrayObject]: ...
 
-    async def find_block(self, color: str, capture_pose: RobotPose) -> BlockObject | None: ...
-    async def find_tray(self, color: str, capture_pose: RobotPose) -> TrayObject | None: ...
-    async def confirm_placed(self, tray_color: str, capture_pose: RobotPose) -> bool: ...
+    async def find_block(self, color, capture_pose, *, waypoint, layer=None) -> BlockObject | None: ...
+    async def find_tray(self, color, capture_pose, *, waypoint, layer=None) -> TrayObject | None: ...
+    async def find_block_detailed(
+        self, color, capture_pose, *, waypoint, layer=None
+    ) -> VisionSelectionResult: ...
+    async def find_tray_detailed(
+        self, color, capture_pose, *, waypoint, layer=None
+    ) -> VisionSelectionResult: ...
+    async def confirm_placed(self, tray_color, capture_pose, *, waypoint, layer=None) -> bool: ...
 
     def base_position(self, obj: VisionObject) -> (float, float): ...
 ```
@@ -189,10 +200,25 @@ class VisionService:
 关键行为：
 
 - `detect_blocks` / `detect_trays` 都向 VM 发**同一个裸颜色命令**；区别只在调用方传入的 `capture_pose` 以及结果包装成 `BlockObject` 还是 `TrayObject`。
-- `find_block` / `find_tray` 在返回列表上做**同色消歧**：排除位于已放置方块 20 mm 内的候选；若仍有多个候选且存在建图缓存，则取离建图位置最近的一个。
+- `find_block_detailed` / `find_tray_detailed` 是正式业务的权威选择接口：检测和消歧只做一次，并返回 `VisionSelectionResult`。
+- `find_block` / `find_tray` 调用对应详细接口并只返回 `selected`，是保持原有签名语义的兼容包装，不存在另一套选择规则。
+- 详细结果的每个 `SelectionCandidate` 同时保留像素检测字典（中心、角点、面积等）、世界坐标对象、是否排除/选中、原因、到最近已放置位置的距离和到建图提示的距离；结果本身还保留最终选择原因、原图路径、实际 Homography 层和颜色档案状态。
+- 同色消歧排除位于已放置方块 20 mm 内的候选；若仍有多个候选且存在建图缓存，则取离建图位置最近的一个。没有候选、全部候选被排除、按建图提示选择和取首个可用候选分别给出明确原因。
 - `confirm_placed` 是颜色可区分时的放置后复测：在该托盘拍照位再查一次该颜色托盘。若**找不到清晰的托盘色块**（被放置的方块遮挡或消失），返回 `True` 表示放置成功；若仍能看见托盘，则返回 `False` 表示疑似未放上。方块与托盘同色时不调用该二值复测。
-- `detect_raw` 直接返回 `DetectResult`，不做包装/消歧，供 Debug 页调试用。
-- `base_position(obj)` 把物体的相机坐标按 `capture_pose` 解算为基坐标 `(x, y)`，供 `WorldState.mark_placed` 记录。
+- `base_position(obj)` 返回后端已经解算出的机器人基坐标 `(x, y)`，供 `WorldState.mark_placed` 记录。
+
+### OpenCV 正式检测与运行元数据
+
+`OpenCVDetectBackend.detect_with_evidence` 是详细定位的 OpenCV 接缝：
+
+1. 按观察位解析指定层；未指定 `layer` 时使用该观察位的默认 Homography。
+2. 通过 `VmClient` 执行一次 `CAPTURE`，读取本次最新图片。
+3. 颜色统一经 `to_en` 归一化，以 `(waypoint, color_en)` 查找颜色标定档案。
+4. OpenCV 检测返回中心、四角点、面积和像素角度；Homography 把中心与角点解算为世界坐标和世界角度，并应用拍照位姿相对标定位姿的位移补偿。
+5. `OpenCVDetectionBatch` 返回世界坐标对象、像素检测结果、原图路径，以及本次实际使用的 `layer` 和 `color_profile`（`calibrated` / `default`）。
+
+常规检测后端仍允许缺少档案时使用默认 HSV 阈值，以保持既有正式任务和校核工具兼容；实验性颜色识别调试在运动前调用 `runtime_readiness`，严格要求
+`source_area_obs` / `target_area_obs` 都存在默认 Homography，且本次步骤涉及的每个观察位/颜色组合都存在逐色档案。任一项缺失则预检失败，绝不通过默认 HSV 降级执行。
 
 ## "同色冲突"问题
 
@@ -231,14 +257,14 @@ class VisionService:
 ```text
 1. 机械臂移动到源区观察位（预设点位）
 2. GETPOSE → 记录当前位姿 capture_pose
-3. vision.find_block("红", capture_pose) → BlockObject | None
+3. vision.find_block("红", capture_pose, waypoint="source_area_obs") → BlockObject | None
 4. 若找到：block.to_pick_pose(transform) → RobotPose（吸取位姿）
 5. 机械臂移动到吸取位姿 → 吸取方块
 6. 移动到托盘观察位 → GETPOSE → capture_pose
-7. vision.find_tray("黄", capture_pose) → TrayObject | None
+7. vision.find_tray("黄", capture_pose, waypoint="target_area_obs") → TrayObject | None
 8. 若找到：tray.to_place_pose(transform) → RobotPose（放置位姿）
 9. 放置
-10. 异色：vision.confirm_placed("黄", capture_pose) → confirmed/failed；同色：indeterminate
+10. 异色：vision.confirm_placed("黄", capture_pose, waypoint="target_area_obs") → confirmed/failed；同色：indeterminate
 11. world.mark_placed(block, tray, tray_base) → 记录占用与位置保护
 ```
 
@@ -255,19 +281,13 @@ class VisionService:
 | 拍照后未等到新图 | `_wait_for_new_image` 超时 | 返回最新图路径或空字符串，Debug 页返回 502 |
 | 图片目录为空 | `_latest_image()` 无 `00_*.jpeg` | 返回空字符串，调用方处理 |
 
-## Debug 体系
+## 调试与冒烟体系
 
-### Web Debug 页路由
-
-`src/embodied_agent/gui/debug_routes.py`，前缀 `/api/debug`：
-
-| 端点 | 方法 | 说明 |
-|------|------|------|
-| `/vision/probe` | POST | 真实探活，返回 `{"ok": bool, "msg": str}` |
-| `/vision/detect` | POST | 裸检测，请求体 `{"color": "红"}`，返回 VM 原始结果（相机坐标 mm、角度 deg） |
-| `/vision/capture` | POST | 触发 `CAPTURE`，返回新照片文件名 `00_*.jpeg` |
-
-所有端点在 Agent 未启动时返回 503；VM 通信失败返回 502。
+原 Web Debug 页的独立视觉探活/裸检测/拍照模块已经删除，`/api/debug/vision/*` 不再注册。
+颜色识别验证迁移到实验性任务二会话：它调用正式 `find_block_detailed` /
+`find_tray_detailed` 和单步装配业务，能够制造并展示真实的托盘区同色歧义。该变更不影响
+VM 冒烟服务、`embodied-agent debug vm` CLI、`VisionService.probe` /
+`capture_task_card` 或标定页面。
 
 ### CLI 调试命令
 
@@ -319,8 +339,7 @@ src/embodied_agent/vision/
 └── transformer.py          # CoordinateTransformer（旧预留文件，现役用 transform/coordinate.py）
 
 src/embodied_agent/gui/
-├── debug_routes.py         # /api/debug/vision/* Debug 端点
-└── routes.py               # /api/images/*、/api/precheck 等
+└── routes.py               # /api/images/*、颜色识别调试会话、标定与业务端点
 
 src/embodied_agent/cli.py   # debug vm / debug robot 命令
 
@@ -332,13 +351,13 @@ tools/vm_smoke_server/
 
 | 调用方 | 调用什么 | 场景 |
 |--------|----------|------|
-| Agent 主控 / 任务对象 | `vision.find_block(color, pose)` | 抓取前定位源区方块 |
-| Agent 主控 / 任务对象 | `vision.find_tray(color, pose)` | 放置前定位目标托盘 |
+| Agent 主控 / 任务对象 | `vision.find_block(color, pose, waypoint=...)` | 抓取前定位源区方块 |
+| Agent 主控 / 任务对象 | `vision.find_tray(color, pose, waypoint=...)` | 放置前定位目标托盘 |
+| 单步装配 / 颜色识别调试 | `vision.find_*_detailed(...)` | 与正式选择同源的候选、坐标和消歧证据 |
 | Agent 主控 / 任务对象 | `vision.capture_task_card()` | 任务卡拍照 |
 | Agent 主控 / 任务对象 | `vision.confirm_placed(color, pose)` | 异色放置后的托盘色消失复测 |
 | Agent 主控 | `world.mark_placed(...)` / `world.is_occupied(...)` | 放置记录与占用检查 |
-| 预检 / Debug 页 | `vision.probe()` | 真实探活 |
-| Debug 页 | `vision.detect_raw(color)` | 裸检测验证链路 |
+| 预检 / 颜色识别会话 | `vision.probe()` | 真实探活 |
 | Robot 模块 | 提供 `RobotPose`（`GETPOSE`） | 检测时记录 `capture_pose` |
 | Config | 提供 `vision_host`/`vision_port`/`vision_timeout`/`image_dir`/`vm_protocol`/`vision_capture_cmd` | 初始化与热更新 |
 | GUI | `GET /api/images/{filename}` | 图片展示 |

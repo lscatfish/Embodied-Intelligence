@@ -1,5 +1,10 @@
 # Agent 主控状态机详细设计
 
+> **实现演进说明（2026-07-30）**：任务二单步装配已提取为小而深的
+> `AssemblyStepExecutor.execute(step)`；正式 `AssemblyTaskRunner` 与仅供 Web 使用的实验性
+> `ColorRecognitionDebugTask` 复用同一业务实现。调试会话纳入 `AgentOrchestrator` 的同一
+> 可取消任务生命周期，但不会扩展为通用会话框架。
+
 > **实现演进说明（2026-07-25）**：当前 Agent 实现为 **asyncio 原生 + 服务对象/任务对象** 架构。本文档按
 > `src/embodied_agent/agent/` 下当前代码重写，不再保留早期同步架构的细节。
 
@@ -82,6 +87,7 @@ class AgentState(Enum):
     WAITING = "waiting"             # 已唤醒，等待语音指令
     EXECUTING_TASK1 = "task1"       # 执行场景识别
     EXECUTING_TASK2 = "task2"       # 执行智能装配
+    EXECUTING_DEBUG = "debug"        # 实验性颜色识别调试的单步执行
     ERROR = "error"                 # 保留状态，当前由 recover_to_idle 直接回 IDLE
     ALL_DONE = "all_done"           # 两个任务都完成
 ```
@@ -299,7 +305,12 @@ async def _run_task(self, task: BaseTask) -> None:
             self.task1_done = True
         elif task.name == "task2":
             self.task2_done = True
-        await self._finish_task()
+        if task.name == "color_recognition_debug":
+            self._current_task = None
+            self.state = AgentState.IDLE
+            self._push_state()
+        else:
+            await self._finish_task()
     else:
         await self._recover_to_idle()
 
@@ -315,6 +326,12 @@ async def _cancel_current_task(self) -> None:
     self._current_task = None
     self.ctx.cancel_flag = False
 ```
+
+颜色识别调试的“下一步”也通过 `_start_task(..., AgentState.EXECUTING_DEBUG)` 创建并跟踪
+`asyncio.Task`，不会在路由中启动无主后台协程。因此现有 `POST /api/task/abort` /
+`handle_stop` / `_cancel_current_task` 能取消正式任务或调试步骤；停止时
+`ColorRecognitionDebugTask` 把内存会话标记为 `cancelled` 并保存已有证据。调试步骤成功后只回
+`IDLE` 等待用户显式触发下一步，不设置 `task2_done`，也不进入 `ALL_DONE`。
 
 任务对象必须继承 `BaseTask`：
 
@@ -464,81 +481,36 @@ class AssemblyTaskRunner(BaseTask):
 ### 单条装配指令
 
 ```python
-async def _execute_one(self, task: AssemblyTask, total: int) -> bool:
-    ctx = self.ctx
-    block_color = to_zh(task.block_color)
-    target_color = to_zh(task.target_color)
-    ctx.log("agent", "pick_place", f"第{task.seq}步: {block_color}→{target_color}")
+class AssemblyStepExecutor:
+    def __init__(self, ctx: AgentContext):
+        self._ctx = ctx
 
-    # 占用检查：自己放过的托盘直接跳过
-    if ctx.world.is_occupied(target_color):
-        await self._speak_and_wait(f"{target_color}位置已占用，跳过")
-        return False
-
-    # 1. 源区定位方块（每次重新检测：裁判可能二次调整位置）
-    await self._goto_obs("source_area_obs")
-    await ctx.robot.light(True)
-    pose = await ctx.robot.get_pose()
-    block = await ctx.vision.find_block(block_color, pose)
-    await ctx.robot.light(False)
-    ctx.check_cancel()
-
-    if block is None:
-        await self._speak_and_wait(f"{block_color}方块缺失，跳过")
-        return False
-
-    # 2. 目标区定位托盘
-    await self._goto_obs("target_area_obs")
-    await ctx.robot.light(True)
-    pose = await ctx.robot.get_pose()
-    tray = await ctx.vision.find_tray(target_color, pose)
-    await ctx.robot.light(False)
-    ctx.check_cancel()
-
-    if tray is None:
-        await self._speak_and_wait(f"{target_color}托盘识别失败，跳过")
-        return False
-
-    # 3. 抓取 → 放置（坐标解算封装在物体对象中）
-    await ctx.robot.pick_at(block.to_pick_pose(ctx.transform))
-    ctx.check_cancel()
-    await ctx.robot.place_at(tray.to_place_pose(ctx.transform))
-    ctx.check_cancel()
-
-    # 4. 放置后确认：异色复测；同色仅凭颜色不可判定
-    if block_color == target_color:
-        confirmation = PlacementConfirmation.INDETERMINATE
-    else:
-        await self._goto_obs("target_area_obs")
-        pose = await ctx.robot.get_pose()
-        placed_ok = await ctx.vision.confirm_placed(target_color, pose)
-        confirmation = (
-            PlacementConfirmation.CONFIRMED
-            if placed_ok
-            else PlacementConfirmation.FAILED
-        )
-
-    # 5. 更新已放置状态
-    ctx.world.mark_placed(block, tray, ctx.vision.base_position(tray))
-    if confirmation is PlacementConfirmation.FAILED:
-        ctx.log("agent", "place_failed",
-                f"{block_color}→{target_color} 异常（{_CONFIRMATION_LOG_TEXT[confirmation]}）")
-        await self._speak_and_wait(f"{block_color}方块放置异常，跳过")
-        return False
-
-    if ctx.gui:
-        ctx.gui.push_progress(task.seq, total, f"{block_color}→{target_color}")
-    ctx.log("agent", "placed",
-            f"{block_color}→{target_color} 完成（{_CONFIRMATION_LOG_TEXT[confirmation]}）")
-    return True
+    async def execute(self, step: AssemblyTask) -> AssemblyStepResult:
+        """执行一次真实装配，不决定播报、继续或终止策略。"""
+        ...
 ```
 
 **关键设计点**：
 
+- **小而深的共享接口**：`AssemblyStepExecutor.execute(step)` 内部完成托盘占用检查、两个观察位运动、开灯拍照、详细定位、抓取、放置、异色复测和 `WorldState` 更新；调用方只收到包含失败枚举、三态确认和两次详细定位证据的 `AssemblyStepResult`。
+- **正式任务拥有正式策略**：`AssemblyTaskRunner` 继续负责任务卡拍照、大模型解析、复述、可选三点建图、进度播报，以及可预期失败后“跳过并继续”的策略。
+- **调试任务拥有调试策略**：`ColorRecognitionDebugTask` 只执行当前会话的一步；任何可预期失败或未预期异常都立即把会话标记为失败并保留结果，不跳过到后续步骤。
 - **复述播报**：解析出装配指令后先语音复诵一遍，让用户确认。
 - **跳过已占用托盘**：通过 `WorldState.is_occupied` 避免重复放置。
 - **缺失方块跳过**：源区找不到对应颜色方块时语音说明并继续下一条。
 - **三态放置确认**：异色通过 `vision.confirm_placed` 得到已确认/异常；同色在当前颜色检测信号下记为“不可判定”，机械臂放置命令正常完成后按完成处理且不播报异常。
+
+### 实验性颜色识别调试会话
+
+`ColorRecognitionDebugSession` 是颜色识别 Web 调试的内存态对象，不属于正式任务模型，也不作为
+通用会话基础设施：
+
+- 新建时必须显式确认物块与托盘已恢复初始现场；步骤数限制为 1～6，方块颜色与目标托盘颜色分别不可重复。
+- 严格预检机器人和视觉真实探活、OpenCV 后端、`source_area_obs` /
+  `target_area_obs` 点位、两个观察位的默认 Homography，以及本次步骤涉及的逐色档案；失败时不运动。
+- 会话状态为 `inactive`、`ready`、`running`、`completed`、`failed`、`cancelled`；同一时间只允许一个活动会话。
+- 用户每次显式触发“下一步”。步骤间保留同一个 `WorldState`，使后续托盘识别能够排除前一步已经放置的同色方块。
+- 每步完成、失败或取消都会把当前会话快照写入 `data/evidence/`；进程重启后会话不恢复。
 
 ## 任务完成与 ALL_DONE
 
@@ -642,5 +614,8 @@ src/embodied_agent/agent/
     ├── __init__.py
     ├── base.py           # BaseTask 抽象基类
     ├── scene_task.py     # SceneRecognitionTask
-    └── assembly_task.py  # AssemblyTaskRunner
+    ├── assembly_step.py  # AssemblyStepExecutor：正式/调试共享单步业务
+    ├── assembly_task.py  # AssemblyTaskRunner：正式任务二策略
+    └── color_recognition_debug.py
+                           # 实验性内存会话与 ColorRecognitionDebugTask
 ```

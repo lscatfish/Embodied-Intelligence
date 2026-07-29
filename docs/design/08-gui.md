@@ -1,5 +1,10 @@
 # Web 前端（GUI）详细设计
 
+> **实现演进说明（2026-07-30）**：独立颜色识别页已改为实验性任务二会话，按用户显式
+> “下一步”执行真实定位、抓放和同色消歧，并展示与正式业务同源的详细证据。原 Debug 页视觉
+> 模块及 `/api/debug/vision/*` 已删除；Debug 页现在只保留机械臂手动调试。VM 冒烟工具和
+> `embodied-agent debug vm` CLI 不受影响。
+
 > **实现演进说明（2026-07-28）**：三批次 Web GUI 重构完成，本文档已同步。核心改动包括：
 >
 > - **服务状态条 + 心跳降级**：App 头部常驻五项服务徽标，5s 轮询短缓存；EAI_BOX `hb alive` 与 PC 语音 `pc hb alive` 心跳在 Web 日志入口降级为 debug，文件全量保留；
@@ -32,7 +37,8 @@ Web GUI 是比赛时的展示界面 + 调试工具，通过浏览器访问。
 8. 任务进度（装配第几步/共几步）
 9. **文字输入备用**（语音不可用时，文字直接送大模型判断）
 10. **AI 盒子部署配置**（输入 IP/用户名/密码，一键部署拉起语音 bridge）
-11. **Debug 独立页**（模块级调试：视觉探活/检测/拍照，后续可扩展机械臂/语音/AI）
+11. **Debug 独立页**（仅机械臂手动调试）
+12. **颜色识别实验页**（任务二逐步会话、严格预检、真实抓放和同色消歧证据）
 
 ## 技术选型
 
@@ -242,19 +248,41 @@ App 头部常驻五项服务徽标：**机器人 / 视觉 / 语音 / EAI_BOX / �
 
 ## Debug 独立页
 
-Debug 页与业务路由完全独立，只读调用各服务对象的公开方法，不改业务状态。
+Debug 页现在只提供机械臂手动调试，后端由
+`src/embodied_agent/debug/router.py` 聚合 `/api/debug/arm/*` 路由，前端
+`DebugView.vue` 只挂载 `ArmDebugPanel.vue`。
 
-**后端路由**（`src/embodied_agent/gui/debug_routes.py`）：
+原 `VisionDebugPanel.vue`、后端视觉调试路由模块和下列端点均已删除：
 
-| 方法 | 路径 | 说明 | 特殊状态码 |
-|------|------|------|------------|
-| POST | `/api/debug/vision/probe` | 视觉真实探活 | Agent 未启动 503 |
-| POST | `/api/debug/vision/detect` | 裸检测指定颜色，返回 VM 原始结果 | 通信失败 502 |
-| POST | `/api/debug/vision/capture` | 触发 `CAPTURE` 拍照，返回新照片文件名 | 通信失败 502 / 未等到图 502 |
+- `POST /api/debug/vision/probe`
+- `POST /api/debug/vision/detect`
+- `POST /api/debug/vision/capture`
 
-所有端点在 `AgentOrchestrator` 未注入时统一返回 **503**；VM 通信异常统一返回 **502**。
+视觉标定、`VisionService.probe` / `capture_task_card`、外部
+`tools/vm_smoke_server` 和 `embodied-agent debug vm` CLI 均保留。
 
-**前端**（`frontend/src/views/DebugView.vue`）：视觉卡片提供"探活"、"拍照"、六色"裸检测"，结果以表格和图片展示；拍照 URL 使用 `/api/images/{filename}`，依赖 ETag 自动刷新。
+## 颜色识别实验页
+
+`/color-recognition` 是任务二业务的实验性调试入口，不是通用会话页面。用户配置 1～6 条
+“方块色 → 目标托盘色”步骤并确认现场已复原后创建内存会话；方块颜色和目标托盘颜色分别
+不可重复。页面每次只允许显式执行一条“下一步”，步骤间保留 `WorldState`，从而能在真实抓放
+后制造并验证托盘区同色歧义。
+
+创建会话时后端先展示并校验严格预检：
+
+- Agent 空闲，机器人与视觉服务真实探活通过；
+- 当前后端为 OpenCV；
+- `source_area_obs` / `target_area_obs` 点位已经示教；
+- 两个观察位存在默认 Homography；
+- 本次步骤涉及的每个观察位/颜色组合存在颜色标定档案。
+
+任一项不通过时返回 `412` 和逐项原因，机械臂不运动。活动会话或正式任务冲突返回 `409`。
+步骤执行、失败和取消都进入 `AgentOrchestrator` 的同一任务生命周期；页面的中止按钮复用
+`POST /api/task/abort`。调试步骤遇到任何可预期或未预期失败都立即停止，不提供跳过后继续。
+
+每步结果显示源区与托盘区原图、全部像素候选、中心/四角点、面积、世界坐标与世界角度、
+排除/选中状态、原因、到已放置位置/建图提示的距离、最终选择，以及实际默认层和颜色档案
+状态。`SelectionEvidencePanel.vue` 只负责呈现后端返回的权威选择结果，不在前端重新决策。
 
 ## AI 盒子（EAI_BOX）部署配置
 
@@ -459,7 +487,10 @@ class AgentLogger:
 | DELETE | `/api/waypoints/{name}` | 删除点位 |
 | POST | `/api/waypoints/note` | 点位改名 `{name, note}` |
 | POST | `/api/text_command` | 文字指令 `{text}` → 走意图判断 |
-| POST | `/api/task/abort` | 中止任务 |
+| POST | `/api/task/abort` | 中止正式任务或当前颜色识别调试步骤 |
+| GET | `/api/color-recognition/session` | 获取内存态颜色识别会话快照 |
+| POST | `/api/color-recognition/session` | 创建 1～6 步会话 `{steps, scene_reset_confirmed}`；严格预检失败返回 412，冲突返回 409 |
+| POST | `/api/color-recognition/session/next` | 执行当前会话下一步；状态冲突返回 409 |
 | POST | `/api/precheck` | 触发预检（真实探活） |
 | GET | `/api/service_status` | App 头部状态条：机器人/视觉/语音/EAI_BOX/大模型五项聚合（短缓存，5s 轮询） |
 | GET | `/api/speech/status` | 本地语音服务状态 |
@@ -500,9 +531,6 @@ class AgentLogger:
 | POST | `/api/eai_box/stop` | 停止 systemd 服务 |
 | POST | `/api/eai_box/status` | 检查 systemd 服务状态 |
 | GET | `/api/host/ips` | 本机候选 IP 列表 |
-| POST | `/api/debug/vision/probe` | Debug：视觉探活 |
-| POST | `/api/debug/vision/detect` | Debug：视觉裸检测 `{color}` |
-| POST | `/api/debug/vision/capture` | Debug：视觉拍照 |
 
 ## 界面布局
 
@@ -579,7 +607,6 @@ src/embodied_agent/gui/
 ├── __init__.py
 ├── server.py             # GuiServer（FastAPI + Socket.IO）
 ├── routes.py             # 业务 REST API 路由（create_router 每次新建实例）
-├── debug_routes.py       # Debug 页 REST API 路由（/api/debug/*）
 ├── waypoint.py           # WaypointManager（点位管理）
 ├── logger.py             # AgentLogger（Agent 日志写文件 + 推 GUI）
 ├── log_reader.py         # 日志历史读取与归一化
@@ -603,7 +630,9 @@ src/embodied_agent/gui/
     │   │   ├── HomeView.vue
     │   │   ├── CalibrationView.vue    # 点位与校核页
     │   │   ├── HomographyView.vue     # 九点标定页
-    │   │   ├── DebugView.vue          # 模块级调试页
+    │   │   ├── ColorRecognitionView.vue
+    │   │   │                              # 实验性任务二颜色识别会话
+    │   │   ├── DebugView.vue          # 仅机械臂调试页
     │   │   └── LogsView.vue
     │   └── components/
     │       ├── StatusBar.vue       # 顶部 Agent 状态栏
@@ -612,6 +641,8 @@ src/embodied_agent/gui/
     │       ├── LogPanel.vue        # 实时日志（自动滚动）
     │       ├── TextCommand.vue     # 文字指令输入（语音备用）
     │       ├── ImagePreview.vue    # 图片预览
+    │       ├── SelectionEvidencePanel.vue
+    │       │                          # 颜色识别候选/坐标/消歧证据
     │       ├── ConfigPanel.vue     # 配置面板（分组 + 保存）
     │       ├── PrecheckPanel.vue   # 预检面板
     │       ├── SpeechServicePanel.vue  # 本地语音服务起停
@@ -619,6 +650,10 @@ src/embodied_agent/gui/
     │       ├── EaiBoxEnvPanel.vue  # AI 盒子 .env 编辑
     │       └── NetworkPanel.vue    # 本机 IP/网络提示
     └── dist/             # npm run build 输出（FastAPI 静态 serve）
+
+src/embodied_agent/debug/
+├── router.py             # /api/debug/* 聚合；当前仅挂载机械臂路由
+└── arm_routes.py         # /api/debug/arm/* 手动调试
 
 data/
 ├── waypoints.json        # 机器人点位（持久化）
