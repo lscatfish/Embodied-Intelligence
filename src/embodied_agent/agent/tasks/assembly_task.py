@@ -5,6 +5,11 @@ from __future__ import annotations
 import time
 
 from embodied_agent.agent.context import TaskCancelledError
+from embodied_agent.agent.tasks.assembly_step import (
+    AssemblyStepExecutor,
+    AssemblyStepFailure,
+    PlacementConfirmation,
+)
 from embodied_agent.agent.tasks.base import BaseTask
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.colors import ZH_TO_EN, to_zh
@@ -24,10 +29,21 @@ _CALIB_OWNER = {
 }
 
 
+_CONFIRMATION_LOG_TEXT = {
+    PlacementConfirmation.CONFIRMED: "复测通过",
+    PlacementConfirmation.FAILED: "复测异常",
+    PlacementConfirmation.INDETERMINATE: "同色不可视觉判定",
+}
+
+
 class AssemblyTaskRunner(BaseTask):
     """任务卡2：拍照解析指令 → 复述 → 逐条抓取放置。"""
 
     name = "task2"
+
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self._step_executor = AssemblyStepExecutor(ctx)
 
     async def start(self) -> bool:
         ctx = self.ctx
@@ -107,57 +123,32 @@ class AssemblyTaskRunner(BaseTask):
         ctx = self.ctx
         block_color = to_zh(task.block_color)
         target_color = to_zh(task.target_color)
-        ctx.log("agent", "pick_place", f"第{task.seq}步: {block_color}→{target_color}")
-
-        # 占用检查（状态表：自己放过的托盘一定知道）
-        if ctx.world.is_occupied(target_color):
+        result = await self._step_executor.execute(task)
+        if result.failure is AssemblyStepFailure.TRAY_OCCUPIED:
             await self._speak_and_wait(f"{target_color}位置已占用，跳过")
             return False
-
-        # 1. 源区定位方块（每次重新检测：裁判可能二次调整位置）
-        await self._goto_obs("source_area_obs")
-        await ctx.robot.light(True)
-        pose = await ctx.robot.get_pose()
-        block = await ctx.vision.find_block(block_color, pose, waypoint="source_area_obs")
-        await ctx.robot.light(False)
-        ctx.check_cancel()
-
-        if block is None:
+        if result.failure is AssemblyStepFailure.BLOCK_NOT_FOUND:
             await self._speak_and_wait(f"{block_color}方块缺失，跳过")
             return False
-
-        # 2. 目标区定位托盘
-        await self._goto_obs("target_area_obs")
-        await ctx.robot.light(True)
-        pose = await ctx.robot.get_pose()
-        tray = await ctx.vision.find_tray(target_color, pose, waypoint="target_area_obs")
-        await ctx.robot.light(False)
-        ctx.check_cancel()
-
-        if tray is None:
+        if result.failure is AssemblyStepFailure.TRAY_NOT_FOUND:
             await self._speak_and_wait(f"{target_color}托盘识别失败，跳过")
             return False
-
-        # 3. 抓取 → 放置（坐标解算 = 物体对象的方法）
-        await ctx.robot.pick_at(block.to_pick_target())
-        ctx.check_cancel()
-        await ctx.robot.place_at(tray.to_place_target())
-        ctx.check_cancel()
-
-        # 4. 放置后复测（T_ 色块被遮挡 = 成功）
-        await self._goto_obs("target_area_obs")
-        pose = await ctx.robot.get_pose()
-        placed_ok = await ctx.vision.confirm_placed(target_color, pose, waypoint="target_area_obs")
-
-        # 5. 更新已放置状态（基坐标）
-        ctx.world.mark_placed(block, tray, ctx.vision.base_position(tray))
-        if ctx.gui:
-            ctx.gui.push_progress(task.seq, total, f"{block_color}→{target_color}")
-        ctx.log("agent", "placed", f"{block_color}→{target_color} 完成（复测{'通过' if placed_ok else '异常'}）")
-
-        if not placed_ok:
+        if result.failure is AssemblyStepFailure.PLACEMENT_FAILED:
+            ctx.log(
+                "agent",
+                "place_failed",
+                f"{block_color}→{target_color} 异常（{_CONFIRMATION_LOG_TEXT[result.confirmation]}）",
+            )
             await self._speak_and_wait(f"{block_color}方块放置异常，跳过")
             return False
+
+        if ctx.gui:
+            ctx.gui.push_progress(task.seq, total, f"{block_color}→{target_color}")
+        ctx.log(
+            "agent",
+            "placed",
+            f"{block_color}→{target_color} 完成（{_CONFIRMATION_LOG_TEXT[result.confirmation]}）",
+        )
         return True
 
     # ─── 3 点采样建图 ───

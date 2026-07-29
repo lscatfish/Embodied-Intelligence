@@ -26,7 +26,7 @@ def mock_models(tmp_path: Path):
 
     # 训练一个真实的简单分类器（1536 维输入 = 16 帧 x 96）
     rng = np.random.default_rng(42)
-    X = rng.standard_normal((20, 1536)).astype(np.float32)
+    X = rng.standard_normal((20, 1536)).astype(np.float32)  # noqa: N806  # ML 惯例：特征矩阵 X 大写、标签 y 小写
     y = np.array([1] * 10 + [0] * 10)
     clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=100))
     clf.fit(X, y)

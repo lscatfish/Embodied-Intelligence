@@ -9,6 +9,7 @@ import pytest
 from embodied_agent.agent.intent import fuzzy_match
 from embodied_agent.agent.state import AgentState
 from embodied_agent.ai.client import AIClient
+from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
 from embodied_agent.transform.coordinate import CoordinateTransform
@@ -155,9 +156,17 @@ class TestAIParsing:
         r = AIClient._parse_assembly_json("not json")
         assert not r.success
 
-    def test_parse_assembly_same_color_filtered(self):
+    def test_parse_assembly_same_color_allowed(self):
         r = AIClient._parse_assembly_json('{"tasks":[{"seq":1,"block_color":"红","target_color":"红"}]}')
-        assert r.total == 0
+        assert r.success
+        assert r.total == 1
+        assert r.tasks[0] == AssemblyTask(seq=1, block_color="红", target_color="红")
+
+    def test_parse_assembly_english_same_color_allowed(self):
+        r = AIClient._parse_assembly_json('{"tasks":[{"seq":1,"block_color":"RED","target_color":"red"}]}')
+        assert r.success
+        assert r.total == 1
+        assert r.tasks[0] == AssemblyTask(seq=1, block_color="RED", target_color="red")
 
     def test_parse_assembly_error_field(self):
         r = AIClient._parse_assembly_json('{"tasks":[],"error":"无法识别"}')

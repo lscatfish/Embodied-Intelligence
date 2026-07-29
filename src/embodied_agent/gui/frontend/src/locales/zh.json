@@ -15,6 +15,8 @@
       "homography_en": "Homography",
       "colorCalib": "颜色标定",
       "colorCalib_en": "Color Calibration",
+      "colorRecognition": "任务二识别调试",
+      "colorRecognition_en": "Task 2 Vision Debug",
       "debug": "调试",
       "debug_en": "Debug"
     },
@@ -36,6 +38,7 @@
     "waiting": "等待指令",
     "task1": "执行任务一",
     "task2": "执行任务二",
+    "color_recognition_debug": "任务二识别调试",
     "error": "异常",
     "all_done": "全部完成"
   },
@@ -111,30 +114,6 @@
       "quickCmd": "快捷命令",
       "applyOk": "已应用位姿",
       "readOk": "已读取当前位姿"
-    },
-    "vision": {
-      "title": "视觉模块（VisionMaster）",
-      "probe": "探活",
-      "capture": "拍照（CAPTURE）",
-      "unchecked": "未检测",
-      "online": "在线",
-      "offline": "离线",
-      "angle": "角度 (°)",
-      "notFound": "未检测到目标",
-      "detectOk": "检测完成：{color} 共 {n} 个目标",
-      "captureOk": "拍照成功",
-      "waypoint": "观察位",
-      "noWaypoint": "不指定观察位",
-      "defaultProfileTip": "该观察位未做颜色标定，正在使用默认阈值（精度无保障，可去颜色标定页采样）",
-      "failed": "操作失败",
-      "colors": {
-        "红": "红",
-        "橙": "橙",
-        "黄": "黄",
-        "绿": "绿",
-        "蓝": "蓝",
-        "紫": "紫"
-      }
     }
   },
   "speechServicePanel": {

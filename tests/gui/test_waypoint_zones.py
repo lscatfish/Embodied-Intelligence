@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -151,3 +152,49 @@ class TestCalibDetectParams:
         detail = resp.json()["detail"]
         assert detail["reason"] == "layer_not_found"
         assert detail["layer"] == "ghost"
+
+    def test_robot_unavailable_has_structured_error_before_capture(self, config):
+        c, ctx = self._client_with_vision(config)
+        ctx.robot.get_pose.side_effect = ConnectionError("AUBO 未连接")
+
+        resp = c.post("/api/calibration/detect", json={"waypoint": "source_area_obs", "color": "RED"})
+
+        assert resp.status_code == 503
+        assert resp.json()["detail"]["reason"] == "robot_unavailable"
+        ctx.vision.detect_blocks.assert_not_awaited()
+        ctx.vision.detect_trays.assert_not_awaited()
+
+    def test_opencv_returns_same_capture_pixels_image_and_world(self, config):
+        from embodied_agent.vision.models import BlockObject
+
+        c, ctx = self._client_with_vision(config)
+        pose = ctx.robot.get_pose.return_value
+        obj = BlockObject(x=-0.487, y=-0.121, angle=12.5, color="红", capture_pose=pose)
+        batch = SimpleNamespace(
+            objects=[obj],
+            detections=[
+                {
+                    "center_u": 1983.3,
+                    "center_v": 857.4,
+                    "corners_px": [(1900.0, 800.0), (2050.0, 800.0), (2050.0, 920.0), (1900.0, 920.0)],
+                }
+            ],
+            image_path="data/images/00_same_capture.jpeg",
+        )
+        ctx.config.vision_backend = "opencv"
+        ctx.vision.detect_blocks_with_evidence = AsyncMock(return_value=batch)
+        ctx.vision.base_position.return_value = (-0.487, -0.121)
+
+        resp = c.post(
+            "/api/calibration/detect",
+            json={"waypoint": "source_area_obs", "layer": "default", "color": "RED"},
+        )
+
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["image_filename"] == "00_same_capture.jpeg"
+        assert data["objects"][0]["pixel"] == {"x": 1983.3, "y": 857.4}
+        assert data["objects"][0]["world_mm"] == {"x": -487.0, "y": -121.0}
+        assert data["objects"][0]["world_angle"] == 12.5
+        ctx.vision.detect_blocks_with_evidence.assert_awaited_once()
+        ctx.vision.detect_blocks.assert_not_awaited()

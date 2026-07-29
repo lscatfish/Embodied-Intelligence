@@ -20,7 +20,12 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
-from embodied_agent.vision.opencv.color_profile import ColorProfileStore, sample_color_region  # noqa: E402
+from embodied_agent.vision.opencv.color_profile import (  # noqa: E402
+    ColorProfileStore,
+    ColorSample,
+    merge_samples,
+    sample_color_region,
+)
 from embodied_agent.vision.opencv.detector import ColorDetector  # noqa: E402
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -42,6 +47,15 @@ GT_1_1 = {
 RED_ON_TRAY_1_4 = (1984, 857)
 # 容差：检出中心与基准中心的最大偏差（px）
 _CENTER_TOL_PX = 40
+# 用户实际的一次标定档案：样本面积约 4k，但另一批同观察位照片中的完整色块约 36k~66k。
+_ONE_SAMPLE_PROFILE = {
+    "GREEN": ((56, 67), (47, 148), (23, 73), 4521),
+    "BLUE": ((104, 111), (128, 204), (75, 136), 4368),
+    "PURPLE": ((119, 128), (74, 173), (13, 59), 3900),
+    "YELLOW": ((18, 27), (64, 222), (91, 176), 5435),
+    "ORANGE": ((5, 13), (82, 231), (82, 138), 4906),
+    "RED": ((0, 8), (166, 240), (44, 89), 4250),
+}
 
 
 def _read(name: str):
@@ -123,3 +137,23 @@ class TestFullImageRegression:
         for color, dets in results.items():
             assert len(dets) == 1, f"{color}: 检出 {len(dets)} 个，期望 1 个"
             assert dets[0]["center_u"] > img.shape[1] * 0.65, f"{color}: 检出点不在右侧物块区"
+
+    @pytest.mark.parametrize("name", ["01/source/1_2.jpg", "03/source/3_11.jpg"])
+    def test_one_sample_profile_recovers_complete_source_blocks(self, name):
+        """单次低分辨率档案跨批次使用时，6 色均恢复完整块，复杂背景保持零误检。"""
+        img = _read(name)
+        detector = ColorDetector()
+        results = {}
+        for color, (h_range, s_range, v_range, area) in _ONE_SAMPLE_PROFILE.items():
+            sample = ColorSample(
+                ranges=[{"H": h_range, "S": s_range, "V": v_range}],
+                area=area,
+            )
+            results[color] = detector.detect(img, color, profile=merge_samples([sample]))
+
+        _export_annotated(f"{Path(name).stem}_one_sample_annotated.jpg", img, results)
+        for color, dets in results.items():
+            assert len(dets) == 1, f"{name} {color}: 检出 {len(dets)} 个，期望 1 个"
+            assert dets[0]["center_u"] > img.shape[1] * 0.65, f"{name} {color}: 检出点不在右侧物块区"
+            sample_area = _ONE_SAMPLE_PROFILE[color][3]
+            assert dets[0]["area"] > sample_area * 2.5, f"{name} {color}: 仍返回被旧面积窗截断的局部"

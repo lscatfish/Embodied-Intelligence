@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from pathlib import Path
+from statistics import median
 
 import cv2
 
 from embodied_agent.robot.pose import RobotPose
+from embodied_agent.vision.colors import to_en
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detector import ColorDetector
@@ -45,6 +48,21 @@ _DEDUPE_DIST_PX = 80
 # 碎片过滤下限 = 画面面积 × 比例（1_2 警示牌 1028px² / 6.3MP ≈ 0.016%）。
 # 故意不用"最大候选面积×比例"：坏样本罩住桌面时巨型误检会把下限撑过真块（红托盘被误杀事件）
 _FRAGMENT_IMG_RATIO = 0.0005
+# 同一观察平面的综合色块面积应接近中位数；真实完整色块均落在 ±25%，更偏离的视为局部或异常框。
+_UNIFORM_AREA_MIN_FACTOR = 0.75
+_UNIFORM_AREA_MAX_FACTOR = 1.25
+_UNIFORM_AREA_MIN_COUNT = 3
+
+
+@dataclass
+class OpenCVDetectionBatch:
+    """同一次 CAPTURE 的世界坐标对象、像素检测结果和原图路径。"""
+
+    objects: list[VisionObject]
+    detections: list[dict]
+    image_path: str
+    layer: str | None = None
+    color_profile: str | None = None
 
 
 class OpenCVDetectBackend:
@@ -77,6 +95,34 @@ class OpenCVDetectBackend:
     def loaded_layer_count(self) -> int:
         """已加载的标定层总数（启动日志用）。"""
         return len(self._models)
+
+    def runtime_readiness(self, required_colors: dict[str, set[str]]) -> list[dict]:
+        """返回正式 OpenCV 任务所需默认层与逐色档案状态，不触发任何运动或拍照。"""
+        items: list[dict] = []
+        for waypoint, colors in required_colors.items():
+            default_layer = self._defaults.get(waypoint)
+            homography_ok = default_layer is not None and _key(waypoint, default_layer) in self._models
+            items.append(
+                {
+                    "kind": "homography",
+                    "waypoint": waypoint,
+                    "ok": homography_ok,
+                    "layer": default_layer,
+                    "reason": None if homography_ok else "default_homography_missing",
+                }
+            )
+            for color in sorted(colors):
+                profile_ok = self._color_profiles.profile_for(waypoint, color) is not None
+                items.append(
+                    {
+                        "kind": "color_profile",
+                        "waypoint": waypoint,
+                        "color": color,
+                        "ok": profile_ok,
+                        "reason": None if profile_ok else "color_profile_missing",
+                    }
+                )
+        return items
 
     @classmethod
     def load_all(
@@ -134,11 +180,25 @@ class OpenCVDetectBackend:
         capture_pose: 拍照位姿，用于位移补偿（多点采样：相机从标定位平移到当前位）。
         拍照统一经 VmClient CAPTURE 后取最新图。
         """
+        batch = await self.detect_with_evidence(color, waypoint, capture_pose, layer=layer)
+        return batch.objects
+
+    async def detect_with_evidence(
+        self,
+        color: str,
+        waypoint: str,
+        capture_pose: RobotPose,
+        *,
+        layer: str | None = None,
+    ) -> OpenCVDetectionBatch:
+        """检测并保留同一次 CAPTURE 的像素结果和图片路径，供权威校核接口展示。"""
         model = self._resolve_model(waypoint, layer)
 
         if self._vm_client is not None:
             await self._vm_client.capture_task_card()
         path = self._latest_image()
+        color_en = to_en(color)
+        profile = self._color_profiles.profile_for(waypoint, color_en)
         detections = await asyncio.to_thread(self._detect_sync, path, color, waypoint)
 
         current_pose_xy = (capture_pose.x, capture_pose.y)
@@ -150,7 +210,13 @@ class OpenCVDetectBackend:
             results.append(
                 VisionObject(x=x_mm / 1000.0, y=y_mm / 1000.0, z=0.0, angle=angle_deg, capture_pose=capture_pose)
             )
-        return results
+        return OpenCVDetectionBatch(
+            objects=results,
+            detections=detections,
+            image_path=path,
+            layer=model.layer,
+            color_profile="calibrated" if profile is not None else "default",
+        )
 
     def _resolve_model(self, waypoint: str, layer: str | None) -> HomographyModel:
         """按（观察位, 层）取标定模型。层缺省用默认层；错误三分见 CalibrationNotReadyError。"""
@@ -168,16 +234,18 @@ class OpenCVDetectBackend:
         image = cv2.imread(path)
         if image is None:
             raise FileNotFoundError(f"无法读取图像: {path}")
-        profile = self._color_profiles.profile_for(waypoint, color) if waypoint else None
-        return self._detector.detect(image, color, profile=profile)
+        color_en = to_en(color)
+        profile = self._color_profiles.profile_for(waypoint, color_en) if waypoint else None
+        return self._detector.detect(image, color_en, profile=profile)
 
     def detect_pixels(self, image, color: str, waypoint: str | None = None) -> tuple[list[dict], str]:
         """调试用：对内存中的图像做检测，返回 (候选列表, 档案状态)。
 
         档案状态："calibrated" = 用了该观察位的颜色档案；"default" = 无档案回退默认阈值。
         """
-        profile = self._color_profiles.profile_for(waypoint, color) if waypoint else None
-        detections = self._detector.detect(image, color, profile=profile)
+        color_en = to_en(color)
+        profile = self._color_profiles.profile_for(waypoint, color_en) if waypoint else None
+        detections = self._detector.detect(image, color_en, profile=profile)
         return detections, ("calibrated" if profile is not None else "default")
 
     def find_candidates(self, image, waypoint: str | None = None) -> list[dict]:
@@ -186,7 +254,8 @@ class OpenCVDetectBackend:
         候选来源取并集：该观察位有颜色档案时档案检测（框准、色对）+ 默认阈值检测
         （召回兜底——重做标定的场景正是旧档案已失效，单靠旧范围会把要重采的块漏掉）；
         同一色块两路都检出时按中心距去重，档案命中优先（猜测色以档案为准）。
-        最后按画面面积比例下限过滤，杀掉碎片/环境小色块。
+        最后按画面面积比例下限过滤碎片；候选不少于 3 个时，再按中位面积 ±25%
+        过滤局部或异常框，保证同一观察平面的综合色块面积近似一致。
         """
         raw: list[tuple[str, dict, bool]] = []  # (颜色, 检出, 是否档案命中)
         for color in sorted(self._detector.colors()):
@@ -220,10 +289,17 @@ class OpenCVDetectBackend:
             return []
         img_area = image.shape[0] * image.shape[1]
         floor = img_area * _FRAGMENT_IMG_RATIO
+        area_candidates = [(color, det) for color, det in contained_free if det["area"] >= floor]
+        if len(area_candidates) >= _UNIFORM_AREA_MIN_COUNT:
+            reference_area = median(det["area"] for _, det in area_candidates)
+            area_candidates = [
+                (color, det)
+                for color, det in area_candidates
+                if reference_area * _UNIFORM_AREA_MIN_FACTOR <= det["area"] <= reference_area * _UNIFORM_AREA_MAX_FACTOR
+            ]
+
         candidates = []
-        for color, det in contained_free:
-            if det["area"] < floor:
-                continue
+        for color, det in area_candidates:
             candidates.append(
                 {
                     "index": len(candidates),

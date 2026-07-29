@@ -16,6 +16,18 @@ from embodied_agent.agent.context import AgentContext, TaskCancelledError
 from embodied_agent.agent.intent import fuzzy_match, judge_intent
 from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import AssemblyTaskRunner, BaseTask, SceneRecognitionTask
+from embodied_agent.agent.tasks.color_recognition_debug import (
+    ColorRecognitionDebugSession,
+    DebugSessionError,
+    DebugSessionState,
+)
+from embodied_agent.ai.models import AssemblyTask
+
+_EXECUTING_STATES = {
+    AgentState.EXECUTING_TASK1,
+    AgentState.EXECUTING_TASK2,
+    AgentState.EXECUTING_DEBUG,
+}
 
 
 class AgentOrchestrator:
@@ -29,6 +41,8 @@ class AgentOrchestrator:
         self._current_task: asyncio.Task | None = None
         self._event_lock = asyncio.Lock()  # 状态校验/迁移的短锁（不得跨大模型/播报持有）
         self._intent_busy = False  # 意图判断进行中（防重入；不阻塞停止路径）
+        self._debug_precheck_busy = False
+        self._color_debug_session = ColorRecognitionDebugSession(ctx)
 
     # ─── 主循环 ───
 
@@ -44,6 +58,8 @@ class AgentOrchestrator:
 
     async def _on_wakeup(self) -> None:
         async with self._event_lock:
+            if self._debug_precheck_busy or self._debug_session_active():
+                return
             if self.state == AgentState.ALL_DONE:
                 # 一轮完成后唤醒 = 开新一轮：复位完成标记与已放置状态
                 self._reset_round()
@@ -64,7 +80,7 @@ class AgentOrchestrator:
         self._log("agent", "asr_received", f"识别文本: {text}")
 
         # 任务执行中：只响应"停止/复位"（fuzzy 快速匹配，不走大模型）
-        if self.state in (AgentState.EXECUTING_TASK1, AgentState.EXECUTING_TASK2):
+        if self.state in _EXECUTING_STATES:
             fuzzy = fuzzy_match(text)
             if fuzzy == "stop":
                 await self.handle_stop()
@@ -119,7 +135,7 @@ class AgentOrchestrator:
     async def handle_text_command(self, text: str) -> None:
         """文字指令入口（语音备用）。IDLE 状态也接受（先切 WAITING 再走同一流程）。"""
         async with self._event_lock:
-            if self.state in (AgentState.EXECUTING_TASK1, AgentState.EXECUTING_TASK2):
+            if self.state in _EXECUTING_STATES:
                 fuzzy = fuzzy_match(text)
                 if fuzzy == "stop":
                     await self._handle_stop_locked()
@@ -132,6 +148,9 @@ class AgentOrchestrator:
                     self._push_state()
                 else:
                     self._log("agent", "text_ignored", "任务执行中，忽略非停止/复位文字指令")
+                return
+            if self._debug_precheck_busy or self._debug_session_active():
+                self._log("agent", "text_ignored", "颜色识别调试会话进行中，忽略普通任务指令")
                 return
             if self.state == AgentState.ALL_DONE:
                 self._reset_round()  # 与唤醒一致：完成后开新一轮
@@ -160,6 +179,48 @@ class AgentOrchestrator:
             self.state = AgentState.IDLE
             self._push_state()
 
+    # ─── 实验性颜色识别调试（仅 Web） ───
+
+    def get_color_recognition_debug_session(self) -> dict:
+        return self._color_debug_session.snapshot()
+
+    async def create_color_recognition_debug_session(
+        self,
+        steps: list[dict],
+        *,
+        scene_reset_confirmed: bool,
+    ) -> dict:
+        async with self._event_lock:
+            if self.state is not AgentState.IDLE or self._intent_busy or self._debug_precheck_busy:
+                raise DebugSessionError("task_busy", "Agent 正在执行其他工作")
+            self._debug_precheck_busy = True
+        try:
+            tasks = [
+                AssemblyTask(
+                    seq=index,
+                    block_color=step["block_color"],
+                    target_color=step["target_color"],
+                )
+                for index, step in enumerate(steps, start=1)
+            ]
+            return await self._color_debug_session.create(
+                tasks,
+                scene_reset_confirmed=scene_reset_confirmed,
+            )
+        finally:
+            self._debug_precheck_busy = False
+
+    async def run_next_color_recognition_debug_step(self) -> dict:
+        async with self._event_lock:
+            if self.state is not AgentState.IDLE or self._intent_busy or self._debug_precheck_busy:
+                raise DebugSessionError("task_busy", "Agent 正在执行其他工作")
+            task = self._color_debug_session.build_next_task()
+            self._start_task(task, AgentState.EXECUTING_DEBUG)
+            running = self._current_task
+        if running is not None:
+            await running
+        return self._color_debug_session.snapshot()
+
     # ─── 任务生命周期 ───
 
     def _start_task(self, task: BaseTask, executing_state: AgentState) -> None:
@@ -187,7 +248,12 @@ class AgentOrchestrator:
                 self.task1_done = True
             elif task.name == "task2":
                 self.task2_done = True
-            await self._finish_task()
+            if task.name == "color_recognition_debug":
+                self._current_task = None
+                self.state = AgentState.IDLE
+                self._push_state()
+            else:
+                await self._finish_task()
         else:
             await self._recover_to_idle()
 
@@ -206,6 +272,8 @@ class AgentOrchestrator:
     async def _handle_stop_locked(self) -> None:
         """停止所有工作，机器人复位（需在 _event_lock 内调用）。"""
         self._log("agent", "stop", "收到停止指令")
+        if self._color_debug_session.state is DebugSessionState.READY:
+            self._color_debug_session.cancel()
         await self._cancel_current_task()
         await self.ctx.robot.reset()  # 未连接时自动跳过
         await self._speak_asset("stopped.wav")
@@ -243,6 +311,9 @@ class AgentOrchestrator:
 
     def _log(self, module: str, action: str, data: str) -> None:
         self.ctx.log(module, action, data)
+
+    def _debug_session_active(self) -> bool:
+        return self._color_debug_session.state in {DebugSessionState.READY, DebugSessionState.RUNNING}
 
     # ─── 配置热更新 ───
 

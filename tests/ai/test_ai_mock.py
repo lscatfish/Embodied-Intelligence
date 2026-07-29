@@ -161,8 +161,8 @@ class TestParseAssembly:
         assert result.tasks[2] == AssemblyTask(seq=3, block_color="蓝", target_color="绿")
 
     @pytest.mark.asyncio
-    async def test_assembly_filters_invalid_colors(self, tmp_path):
-        """无效颜色（不在六色集合内）和同色指令被过滤。"""
+    async def test_assembly_filters_invalid_colors_and_keeps_same_color(self, tmp_path):
+        """无效颜色被过滤，同色合法指令原样保留。"""
         img = tmp_path / "task2.jpeg"
         img.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
 
@@ -171,7 +171,7 @@ class TestParseAssembly:
                 "tasks": [
                     {"seq": 1, "block_color": "红", "target_color": "黄"},  # 有效
                     {"seq": 2, "block_color": "白", "target_color": "红"},  # 白色无效
-                    {"seq": 3, "block_color": "蓝", "target_color": "蓝"},  # 同色无效
+                    {"seq": 3, "block_color": "蓝", "target_color": "蓝"},  # 同色有效
                 ]
             }
         )
@@ -180,8 +180,11 @@ class TestParseAssembly:
 
         result = await client.parse_assembly(str(img))
         assert result.success is True
-        assert result.total == 1
-        assert result.tasks[0].block_color == "红"
+        assert result.total == 2
+        assert result.tasks == [
+            AssemblyTask(seq=1, block_color="红", target_color="黄"),
+            AssemblyTask(seq=3, block_color="蓝", target_color="蓝"),
+        ]
 
     @pytest.mark.asyncio
     async def test_assembly_malformed_json(self, tmp_path):

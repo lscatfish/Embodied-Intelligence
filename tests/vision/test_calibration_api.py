@@ -7,7 +7,7 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
-from fastapi.testclient import TestClient
+from fastapi.testclient import TestClient  # noqa: E402  # cv2 importorskip 之后的延迟导入
 
 
 @pytest.fixture

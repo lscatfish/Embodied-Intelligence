@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from embodied_agent.agent.tasks.color_recognition_debug import DebugSessionError, DebugSessionPrecheckError
 from embodied_agent.config import AppConfig
 from embodied_agent.gui import log_reader
 from embodied_agent.gui.ops import env_file, host_info, speech_env
@@ -109,6 +110,16 @@ class ColorSampleDeleteRequest(BaseModel):
     waypoint: str
     color: str
     index: int
+
+
+class ColorRecognitionStepRequest(BaseModel):
+    block_color: str
+    target_color: str
+
+
+class ColorRecognitionSessionRequest(BaseModel):
+    steps: list[ColorRecognitionStepRequest]
+    scene_reset_confirmed: bool
 
 
 def _spawn_background(coro) -> None:
@@ -212,6 +223,43 @@ def create_router(
         if gui.agent_running:
             _spawn_background(gui.handle_stop())
         return {"ok": True}
+
+    @router.get("/color-recognition/session")
+    async def color_recognition_session():
+        return gui.get_color_recognition_debug_session()
+
+    @router.post("/color-recognition/session")
+    async def color_recognition_session_create(req: ColorRecognitionSessionRequest):
+        if not gui.agent_running:
+            raise HTTPException(status_code=503, detail="Agent 未启动")
+        try:
+            return await gui.create_color_recognition_debug_session(
+                [step.model_dump() for step in req.steps],
+                scene_reset_confirmed=req.scene_reset_confirmed,
+            )
+        except DebugSessionPrecheckError as exc:
+            raise HTTPException(
+                status_code=412,
+                detail={"reason": exc.reason, "message": str(exc), "items": exc.items},
+            ) from exc
+        except DebugSessionError as exc:
+            status = 409 if exc.reason in {"session_active", "task_busy"} else 400
+            raise HTTPException(
+                status_code=status,
+                detail={"reason": exc.reason, "message": str(exc)},
+            ) from exc
+
+    @router.post("/color-recognition/session/next")
+    async def color_recognition_session_next():
+        if not gui.agent_running:
+            raise HTTPException(status_code=503, detail="Agent 未启动")
+        try:
+            return await gui.run_next_color_recognition_debug_step()
+        except DebugSessionError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"reason": exc.reason, "message": str(exc)},
+            ) from exc
 
     @router.post("/precheck")
     async def precheck():
@@ -393,8 +441,49 @@ def create_router(
             raise HTTPException(status_code=400, detail="waypoint 必填（或兼容入参 zone: source|target）")
 
         ctx = gui.get_context()
-        pose = await ctx.robot.get_pose()
+        from embodied_agent.robot.client import RobotCommandError
+
         try:
+            pose = await ctx.robot.get_pose()
+        except (ConnectionError, RobotCommandError) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "reason": "robot_unavailable",
+                    "message": f"机械臂未连接，世界坐标与世界角度不可用: {exc}",
+                },
+            ) from exc
+        try:
+            if ctx.config.vision_backend == "opencv":
+                if waypoint == "target_area_obs":
+                    batch = await ctx.vision.detect_trays_with_evidence(
+                        req.color,
+                        pose,
+                        waypoint=waypoint,
+                        layer=req.layer,
+                    )
+                else:
+                    batch = await ctx.vision.detect_blocks_with_evidence(
+                        req.color,
+                        pose,
+                        waypoint=waypoint,
+                        layer=req.layer,
+                    )
+                objects = []
+                for obj, detection in zip(batch.objects, batch.detections, strict=True):
+                    objects.append(
+                        {
+                            "x": obj.x,
+                            "y": obj.y,
+                            "angle": obj.angle,
+                            "base": ctx.vision.base_position(obj),
+                            "pixel": {"x": detection["center_u"], "y": detection["center_v"]},
+                            "corners_px": detection["corners_px"],
+                            "world_mm": {"x": obj.x * 1000.0, "y": obj.y * 1000.0},
+                            "world_angle": obj.angle,
+                        }
+                    )
+                return {"objects": objects, "image_filename": Path(batch.image_path).name}
             if waypoint == "target_area_obs":
                 objs = await ctx.vision.detect_trays(req.color, pose, waypoint=waypoint, layer=req.layer)
             else:

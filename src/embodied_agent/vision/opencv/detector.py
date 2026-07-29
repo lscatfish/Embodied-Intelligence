@@ -22,6 +22,16 @@ _MIN_AREA_PX = 100
 _MAX_AREA_RATIO = 0.5
 # 多匹配器检出同一块的去重中心距（px）
 _MATCHER_DEDUPE_PX = 80
+# 颜色档案跨分辨率/光照失配时的候选兜底：Hue 保持档案约束，S/V 仅放宽到可见色块范围。
+_PROFILE_FALLBACK_MIN_S = 35
+_PROFILE_FALLBACK_MIN_V = 20
+_PROFILE_FALLBACK_S_MARGIN = 40
+_PROFILE_FALLBACK_V_MARGIN = 80
+_PROFILE_FALLBACK_MIN_AREA_RATIO = 0.0005
+_PROFILE_FALLBACK_MAX_AREA_RATIO = 0.12
+# 色块顶面必须接近实心正方形；0.90 保留真实图片中透视最明显的完整色块（实测最低 0.907）。
+_BLOCK_MIN_RECTANGULARITY = 0.75
+_BLOCK_MIN_ASPECT_RATIO = 0.90
 
 
 class ColorDetector:
@@ -59,20 +69,71 @@ class ColorDetector:
             - {"matchers": [{"ranges", "area": (下限,上限)}, ...]}（ColorProfileStore 编译产物）：
               逐匹配器建掩码，检出必须命中该匹配器的范围与自己的面积窗口；
             - {"ranges", "area": (下限,上限)}：旧形态，视为单个匹配器。
-            None 时用默认阈值与默认面积规则（行为与历史版本完全一致）。
+            None 时用默认阈值与默认面积规则。
+        所有模式最终都必须通过实心正方形约束。
         返回 [{"center_u", "center_v", "angle_deg", "area", "corners_px"}, ...]
         """
         color_upper = color.upper()
+        blurred = cv2.GaussianBlur(image, (5, 5), 0)
+        hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
         if profile is None:
             ranges = self._thresholds.get(color_upper)
             if ranges is None:
                 return []
-            return self._detect_with(image, ranges, area_window=None)
+            detections = self._detect_with(hsv, image.shape, ranges, area_window=None)
+            return [det for det in detections if self.is_square_block(det)]
 
         matchers = profile.get("matchers") or [profile]  # 旧形态 {"ranges","area"} → 单匹配器
+        strict = self._detect_matchers(hsv, image.shape, matchers)
+        shape_valid = [det for det in strict if self.is_square_block(det)]
+
+        # 先保留面积窗、仅放宽对光照敏感的 S/V，用于补回同一画面中曝光不同的完整色块。
+        relaxed_matchers = [{"ranges": self._relax_sv(m["ranges"]), "area": m["area"]} for m in matchers]
+        relaxed = self._detect_matchers(
+            hsv,
+            image.shape,
+            relaxed_matchers,
+            require_block_shape=True,
+        )
+        for det in relaxed:
+            if all(
+                (det["center_u"] - known["center_u"]) ** 2 + (det["center_v"] - known["center_v"]) ** 2
+                >= _MATCHER_DEDUPE_PX**2
+                for known in shape_valid
+            ):
+                shape_valid.append(det)
+        if shape_valid:
+            return self.drop_contained(shape_valid)
+
+        # 档案来自另一分辨率时，旧像素面积窗可能只留下半块甚至完全漏检。
+        # 仅在前两级均无合格方形候选时取消面积窗；Hue 仍不放宽，避免相邻颜色串色。
+        scale_matchers = [{"ranges": m["ranges"], "area": None} for m in relaxed_matchers]
+        scale_fallback = self._detect_matchers(
+            hsv,
+            image.shape,
+            scale_matchers,
+            require_block_shape=True,
+        )
+        return self.drop_contained(scale_fallback)
+
+    def _detect_matchers(
+        self,
+        hsv: np.ndarray,
+        image_shape: tuple[int, ...],
+        matchers: list[dict],
+        *,
+        require_block_shape: bool = False,
+    ) -> list[dict]:
+        """逐匹配器检测并按中心去重；预处理结果在一次 detect 内复用。"""
         merged: list[dict] = []
         for m in matchers:
-            for det in self._detect_with(image, m["ranges"], area_window=m["area"]):
+            for det in self._detect_with(
+                hsv,
+                image_shape,
+                m["ranges"],
+                area_window=m["area"],
+                require_block_shape=require_block_shape,
+            ):
                 # 多匹配器命中同一块 → 去重（中心距 < _MATCHER_DEDUPE_PX）
                 if all(
                     (det["center_u"] - k["center_u"]) ** 2 + (det["center_v"] - k["center_v"]) ** 2
@@ -80,7 +141,27 @@ class ColorDetector:
                     for k in merged
                 ):
                     merged.append(det)
-        return self.drop_contained(merged)
+        return merged
+
+    @staticmethod
+    def _relax_sv(ranges: list[dict]) -> list[dict]:
+        """保留 Hue 档案边界，只放宽对光照敏感的 S/V，并取消脆弱的亮度上限。"""
+        relaxed = []
+        for item in ranges:
+            relaxed.append(
+                {
+                    "H": item["H"],
+                    "S": (
+                        max(_PROFILE_FALLBACK_MIN_S, item["S"][0] - _PROFILE_FALLBACK_S_MARGIN),
+                        255,
+                    ),
+                    "V": (
+                        max(_PROFILE_FALLBACK_MIN_V, item["V"][0] - _PROFILE_FALLBACK_V_MARGIN),
+                        255,
+                    ),
+                }
+            )
+        return relaxed
 
     @staticmethod
     def drop_contained(detections: list[dict]) -> list[dict]:
@@ -106,41 +187,66 @@ class ColorDetector:
         return cv2.pointPolygonTest(quad, (small["center_u"], small["center_v"]), False) >= 0
 
     def _detect_with(
-        self, image: np.ndarray, ranges: list[dict], area_window: tuple[float, float] | None
+        self,
+        hsv: np.ndarray,
+        image_shape: tuple[int, ...],
+        ranges: list[dict],
+        area_window: tuple[float, float] | None,
+        *,
+        require_block_shape: bool = False,
     ) -> list[dict]:
-        """单组范围 + 单个面积窗口的检测管线。area_window=None 时用默认全局面积规则。"""
-        image = cv2.GaussianBlur(image, (5, 5), 0)
-        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+        """单组范围 + 单个面积窗口的检测管线；HSV 由 detect 预处理一次后传入。"""
         mask = self._build_mask(hsv, ranges)
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        close_size = 7 if require_block_shape else 5
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((close_size, close_size), np.uint8))
 
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-        img_area = image.shape[0] * image.shape[1]
+        img_area = image_shape[0] * image_shape[1]
         results = []
         for cnt in contours:
             area = cv2.contourArea(cnt)
             if area_window is not None:
                 if area < area_window[0] or area > area_window[1]:
                     continue
+            elif require_block_shape:
+                if area < img_area * _PROFILE_FALLBACK_MIN_AREA_RATIO:
+                    continue
+                if area > img_area * _PROFILE_FALLBACK_MAX_AREA_RATIO:
+                    continue
             elif area < _MIN_AREA_PX or area > img_area * _MAX_AREA_RATIO:
                 continue
             rect = cv2.minAreaRect(cnt)
             (cx, cy), (w, h), angle = rect
+            if w <= 0 or h <= 0:
+                continue
             corners = cv2.boxPoints(rect).tolist()
-            results.append(
-                {
-                    "center_u": float(cx),
-                    "center_v": float(cy),
-                    "angle_deg": float(angle),
-                    "area": float(area),
-                    "corners_px": [(float(p[0]), float(p[1])) for p in corners],
-                }
-            )
+            detection = {
+                "center_u": float(cx),
+                "center_v": float(cy),
+                "angle_deg": float(angle),
+                "area": float(area),
+                "corners_px": [(float(p[0]), float(p[1])) for p in corners],
+            }
+            if require_block_shape and not self.is_square_block(detection):
+                continue
+            results.append(detection)
 
         results.sort(key=lambda r: r["area"], reverse=True)
         return results
+
+    @staticmethod
+    def is_square_block(detection: dict) -> bool:
+        """按最小外接矩形强制实心正方形，排除长方形、地面碎片、警示牌和半块掩码。"""
+        corners = np.array(detection["corners_px"], dtype=np.float32)
+        side_a = float(np.linalg.norm(corners[1] - corners[0]))
+        side_b = float(np.linalg.norm(corners[2] - corners[1]))
+        if side_a <= 0 or side_b <= 0:
+            return False
+        rectangularity = detection["area"] / (side_a * side_b)
+        aspect_ratio = min(side_a, side_b) / max(side_a, side_b)
+        return rectangularity >= _BLOCK_MIN_RECTANGULARITY and aspect_ratio >= _BLOCK_MIN_ASPECT_RATIO
 
     def _build_mask(self, hsv: np.ndarray, ranges: list[dict]) -> np.ndarray:
         mask = np.zeros(hsv.shape[:2], dtype=np.uint8)

@@ -148,3 +148,23 @@ class TestFindCandidates:
         _hsv_rect(img, 320, 240, 60, (60, 200, 200))  # 绿
         cands = self._backend(tmp_path).find_candidates(img, None)
         assert [c["guessed_color"] for c in cands] == ["GREEN"]
+
+    def test_uniform_area_drops_square_outlier(self, tmp_path):
+        """同一平面综合色块以中位面积为基准，明显偏大的方形候选必须被剔除。"""
+        img = np.zeros((480, 640, 3), dtype=np.uint8)
+        img[:] = (40, 40, 40)
+        blocks = [
+            (80, (0, 220, 220)),
+            (180, (15, 220, 220)),
+            (280, (30, 220, 220)),
+            (380, (60, 220, 220)),
+            (480, (110, 220, 220)),
+        ]
+        for cx, hsv in blocks:
+            _hsv_rect(img, cx, 300, 60, hsv)
+        _hsv_rect(img, 520, 110, 110, (140, 220, 220))
+
+        cands = self._backend(tmp_path).find_candidates(img, None)
+
+        assert len(cands) == 5
+        assert all(c["area"] == pytest.approx(60 * 60, rel=0.15) for c in cands)

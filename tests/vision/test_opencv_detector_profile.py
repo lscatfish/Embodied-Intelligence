@@ -84,13 +84,66 @@ class TestProfileMode:
         results = det.detect(img, "RED", profile=p)
         assert len(results) == 2
 
-    def test_default_mode_unchanged_without_profile(self):
-        """不传 profile：行为与现状一致（默认阈值 + 默认面积规则）。"""
+    def test_default_mode_accepts_square_without_profile(self):
+        """不传 profile：默认阈值仍能检出标准方形色块。"""
         img = hsv_block_image((0, 0, 0))  # 黑块（不应被任何颜色检出）
         det = ColorDetector()
         assert det.detect(img, "RED") == []
         img2 = hsv_block_image((60, 200, 200))  # 绿
         assert len(det.detect(img2, "GREEN")) == 1
+
+    def test_default_mode_rejects_rectangle(self):
+        """不传 profile：颜色命中但边长比不足 0.90 的长方形必须被剔除。"""
+        img = hsv_block_image((60, 200, 200), size_px=60)
+        px = np.uint8([[[60, 200, 200]]])
+        bgr = tuple(int(v) for v in cv2.cvtColor(px, cv2.COLOR_HSV2BGR)[0, 0])
+        cv2.rectangle(img, (60, 80), (240, 180), bgr, -1)
+
+        results = ColorDetector().detect(img, "GREEN")
+
+        assert len(results) == 1
+        assert results[0]["center_u"] == pytest.approx(320, abs=3)
+
+    def test_relaxed_sv_recovers_complete_block(self):
+        """严格 S/V 只覆盖半块时，兜底应恢复完整方块，而不是返回半块框。"""
+        img = hsv_block_image((107, 180, 128), center=(320, 240), size_px=160)
+        px = np.uint8([[[107, 120, 220]]])
+        bgr = tuple(int(v) for v in cv2.cvtColor(px, cv2.COLOR_HSV2BGR)[0, 0])
+        cv2.rectangle(img, (320, 160), (400, 320), bgr, -1)
+
+        det = ColorDetector()
+        p = profile([{"H": (100, 115), "S": (150, 210), "V": (100, 160)}], area=(10000, 30000))
+        results = det.detect(img, "BLUE", profile=p)
+
+        assert len(results) == 1
+        assert results[0]["center_u"] == pytest.approx(320, abs=3)
+        assert results[0]["area"] == pytest.approx(160 * 160, rel=0.15)
+
+    def test_stale_pixel_area_window_recovers_cross_scale_block(self):
+        """档案来自较低分辨率时，旧像素面积窗不应迫使检测器只截取局部。"""
+        img = hsv_block_image((107, 180, 128), size_px=180)
+        det = ColorDetector()
+        p = profile([{"H": (100, 115), "S": (150, 210), "V": (100, 160)}], area=(1000, 12000))
+
+        results = det.detect(img, "BLUE", profile=p)
+
+        assert len(results) == 1
+        assert results[0]["area"] == pytest.approx(180 * 180, rel=0.15)
+
+    def test_shape_filter_rejects_irregular_fragment(self):
+        """同色不规则连片即使命中 HSV 与面积，也不能当作方形色块返回。"""
+        img = hsv_block_image((107, 180, 128), size_px=60)
+        px = np.uint8([[[107, 180, 128]]])
+        bgr = tuple(int(v) for v in cv2.cvtColor(px, cv2.COLOR_HSV2BGR)[0, 0])
+        cv2.rectangle(img, (40, 40), (140, 75), bgr, -1)
+        cv2.rectangle(img, (40, 75), (75, 175), bgr, -1)
+
+        det = ColorDetector()
+        p = profile([{"H": (100, 115), "S": (150, 210), "V": (100, 160)}], area=(1000, 12000))
+        results = det.detect(img, "BLUE", profile=p)
+
+        assert len(results) == 1
+        assert results[0]["center_u"] == pytest.approx(320, abs=3)
 
 
 class TestPerSampleMatchers:

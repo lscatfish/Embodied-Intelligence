@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -11,6 +12,8 @@ from embodied_agent.agent.evidence import EvidenceStore
 from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import AssemblyTaskRunner, SceneRecognitionTask
+from embodied_agent.agent.tasks.assembly_step import AssemblyStepExecutor
+from embodied_agent.agent.tasks.color_recognition_debug import ColorRecognitionDebugSession
 from embodied_agent.ai.models import AssemblyResult, AssemblyTask, IntentResult, SceneResult
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.pose import RobotPose
@@ -19,6 +22,8 @@ from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.colors import ZH_TO_EN, to_en, to_zh
 from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
+from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch
+from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.service import VisionService, WorldState
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
 
@@ -106,6 +111,9 @@ class MockVm:
     async def capture_task_card(self):
         return self._image_path
 
+    async def probe(self):
+        return True
+
     async def detect_objects(self, color):
         if self.region == "block":
             return DetectResult(command=to_en(color), objects=[VisionObject(x=40.2, y=-15.3)])
@@ -137,6 +145,9 @@ class MockRobotClient:
         self.commands.append(cmd)
         if self._move_delay:
             await asyncio.sleep(self._move_delay)
+        return True
+
+    async def probe(self):
         return True
 
     async def movej(self, pose):
@@ -269,6 +280,121 @@ class TestSceneTask:
 # ─── 任务二 ───
 
 
+@pytest.mark.asyncio
+async def test_shared_step_executor_returns_the_exact_visual_selections(tmp_path):
+    """共享单步业务同时服务正式任务与调试会话，并携带原始视觉选择结果。"""
+    ctx, _, robot = make_ctx(tmp_path)
+    executor = AssemblyStepExecutor(ctx)
+
+    result = await executor.execute(AssemblyTask(seq=1, block_color="红", target_color="黄"))
+
+    assert result.success is True
+    assert result.block_selection.selected is not None
+    assert result.tray_selection.selected is not None
+    assert result.block_selection.selected.color == "红"
+    assert result.tray_selection.selected.color == "黄"
+    assert robot.commands.count("GRIP") == 1
+    assert robot.commands.count("RELEASE") == 1
+    assert ctx.world.placed == {"红": "黄"}
+
+
+@pytest.mark.asyncio
+async def test_color_recognition_debug_session_keeps_world_state_for_two_step_ambiguity(tmp_path):
+    """第二步应排除第一步放到黄托盘上的红块，并选中真正的红托盘。"""
+
+    class AmbiguousOpenCVBackend(OpenCVDetectBackend):
+        def __init__(self, image_path, color_profiles):
+            models = {
+                "source_area_obs@default": object(),
+                "target_area_obs@default": object(),
+            }
+            super().__init__(
+                models=models,
+                defaults={"source_area_obs": "default", "target_area_obs": "default"},
+                color_profiles=color_profiles,
+            )
+            self._test_image_path = str(image_path)
+            self._calls = {}
+
+        async def detect_with_evidence(self, color, waypoint, capture_pose, *, layer=None):
+            color_en = to_en(color)
+            key = (waypoint, color_en)
+            self._calls[key] = self._calls.get(key, 0) + 1
+            if waypoint == "source_area_obs":
+                objects = [VisionObject(x=0.30, y=-0.10, angle=3.0, capture_pose=capture_pose)]
+            elif color_en == "YELLOW":
+                objects = (
+                    [VisionObject(x=0.40, y=0.20, angle=4.0, capture_pose=capture_pose)]
+                    if self._calls[key] == 1
+                    else []
+                )
+            elif color_en == "RED":
+                objects = (
+                    [
+                        VisionObject(x=0.40, y=0.20, angle=1.0, capture_pose=capture_pose),
+                        VisionObject(x=0.52, y=0.21, angle=2.0, capture_pose=capture_pose),
+                    ]
+                    if self._calls[key] == 1
+                    else []
+                )
+            else:
+                objects = []
+            detections = [
+                {
+                    "center_u": 100.0 + index,
+                    "center_v": 200.0 + index,
+                    "corners_px": [(90.0, 190.0), (110.0, 190.0), (110.0, 210.0), (90.0, 210.0)],
+                }
+                for index, _ in enumerate(objects)
+            ]
+            return OpenCVDetectionBatch(
+                objects=objects,
+                detections=detections,
+                image_path=self._test_image_path,
+                layer="default",
+                color_profile="calibrated",
+            )
+
+    ctx, vm, _ = make_ctx(tmp_path)
+    ctx.config.vision_backend = "opencv"
+    color_dir = tmp_path / "colors"
+    color_dir.mkdir()
+    sample = {"ranges": [{"H": [0, 10], "S": [80, 255], "V": [80, 255]}], "area": 1000}
+    for waypoint, colors in {
+        "source_area_obs": ["RED", "GREEN"],
+        "target_area_obs": ["YELLOW", "RED"],
+    }.items():
+        (color_dir / f"{waypoint}.json").write_text(
+            json.dumps({"colors": {color: {"samples": [sample]} for color in colors}}),
+            encoding="utf-8",
+        )
+    backend = AmbiguousOpenCVBackend(vm._image_path, ColorProfileStore(base_dir=color_dir))
+    ctx.vision = VisionService(vm, backend, ctx.world)
+    session = ColorRecognitionDebugSession(ctx)
+
+    created = await session.create(
+        [
+            AssemblyTask(seq=1, block_color="红", target_color="黄"),
+            AssemblyTask(seq=2, block_color="绿", target_color="红"),
+        ],
+        scene_reset_confirmed=True,
+    )
+    assert created["state"] == "ready"
+    assert all(item["ok"] for item in created["precheck"])
+
+    assert await session.build_next_task().start() is True
+    assert session.snapshot()["state"] == "ready"
+    assert await session.build_next_task().start() is True
+
+    snapshot = session.snapshot()
+    assert snapshot["state"] == "completed"
+    second_candidates = snapshot["steps"][1]["result"]["tray_selection"]["candidates"]
+    assert second_candidates[0]["excluded"] is True
+    assert second_candidates[0]["reason"] == "near_placed_object"
+    assert second_candidates[1]["selected"] is True
+    assert snapshot["world_state"]["placed"] == {"红": "黄", "绿": "红"}
+
+
 class TestAssemblyTask:
     @pytest.mark.asyncio
     async def test_full_flow(self, tmp_path):
@@ -291,6 +417,20 @@ class TestAssemblyTask:
         evidence_files = list((tmp_path / "evidence").glob("*"))
         assert any(f.name.startswith("assembly_") for f in evidence_files)
         assert any(f.name.startswith("report_task2_") for f in evidence_files)
+
+    @pytest.mark.asyncio
+    async def test_same_color_full_flow(self, tmp_path):
+        """同色指令走完整任务二流程：正常抓放、记录占用且不误报异常。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_color="红")]
+        ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+
+        runner = AssemblyTaskRunner(ctx)
+        assert await runner.start() is True
+
+        assert robot.commands.count("GRIP") == 1
+        assert robot.commands.count("RELEASE") == 1
+        assert ctx.world.placed == {"红": "红"}
+        assert not any("放置异常" in text for text in ctx.speech.spoken)
 
     @pytest.mark.asyncio
     async def test_occupied_tray_skipped(self, tmp_path):
