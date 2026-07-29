@@ -61,9 +61,13 @@ export const api = {
   deleteCalibSample: (id) => request('DELETE', `/calibration/samples/${id}`),
   getCalibOffset: () => request('GET', '/calibration/offset'),
   calibApply: () => request('POST', '/calibration/apply'),
-  debugVisionProbe: () => request('POST', '/debug/vision/probe'),
-  debugVisionDetect: (color, waypoint = null) => request('POST', '/debug/vision/detect', { color, waypoint }),
-  debugVisionCapture: () => request('POST', '/debug/vision/capture'),
+  getColorRecognitionSession: () => request('GET', '/color-recognition/session'),
+  createColorRecognitionSession: (steps, sceneResetConfirmed) =>
+    request('POST', '/color-recognition/session', {
+      steps,
+      scene_reset_confirmed: sceneResetConfirmed,
+    }),
+  runNextColorRecognitionStep: () => request('POST', '/color-recognition/session/next'),
   // 机械臂手动调试（issue #67）
   debugArmPose: () => request('GET', '/debug/arm/pose'),
   debugArmStatus: () => request('GET', '/debug/arm/status'),

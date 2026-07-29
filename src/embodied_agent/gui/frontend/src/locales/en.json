@@ -15,8 +15,8 @@
       "homography_en": "Homography",
       "colorCalib": "Color Calibration",
       "colorCalib_en": "Color Calibration",
-      "colorRecognition": "Color Recognition",
-      "colorRecognition_en": "Color Recognition",
+      "colorRecognition": "Task 2 Vision Debug",
+      "colorRecognition_en": "Task 2 Vision Debug",
       "debug": "Debug",
       "debug_en": "Debug"
     },
@@ -38,6 +38,7 @@
     "waiting": "Waiting",
     "task1": "Task 1",
     "task2": "Task 2",
+    "color_recognition_debug": "Task 2 Vision Debug",
     "error": "Error",
     "all_done": "All Done"
   },
@@ -113,30 +114,6 @@
       "quickCmd": "Quick Commands",
       "applyOk": "Pose applied",
       "readOk": "Current pose read"
-    },
-    "vision": {
-      "title": "Vision Module (VisionMaster)",
-      "probe": "Probe",
-      "capture": "Capture (CAPTURE)",
-      "unchecked": "Unchecked",
-      "online": "Online",
-      "offline": "Offline",
-      "angle": "Angle (°)",
-      "notFound": "No target detected",
-      "detectOk": "Detect done: {color}, {n} object(s)",
-      "captureOk": "Capture succeeded",
-      "waypoint": "Waypoint",
-      "noWaypoint": "No waypoint",
-      "defaultProfileTip": "No color calibration for this waypoint; default thresholds in use (accuracy not guaranteed)",
-      "failed": "Operation failed",
-      "colors": {
-        "红": "Red",
-        "橙": "Orange",
-        "黄": "Yellow",
-        "绿": "Green",
-        "蓝": "Blue",
-        "紫": "Purple"
-      }
     }
   },
   "speechServicePanel": {
@@ -275,21 +252,6 @@
     "applied": "Applied",
     "confirmGoto": "The robot will move. Continue?",
     "confirmApply": "Apply the sample-mean offset to all coordinate solving?"
-  },
-  "colorRecognition": {
-    "title": "Color Recognition",
-    "hint": "Select a zone, 9-point calibration layer, and target color. The calibration API returns authoritative world coordinates only while the robot is connected; otherwise only pixels and the scan image are shown.",
-    "zone": "Detection Zone",
-    "layer": "Calibration Layer",
-    "resultTitle": "Detection Results",
-    "color": "Color",
-    "pixelCoord": "Pixel Coordinates (px)",
-    "worldCoord": "World Coordinates (mm)",
-    "worldAngle": "World Angle",
-    "scanImage": "Current Scan Image",
-    "noScanImage": "Run color recognition to display the image used for this scan.",
-    "worldUnavailable": "Robot disconnected: world coordinates and world angle are unavailable. Only pixel-level vision results are shown.",
-    "restartBackend": "The running backend has not loaded the latest detection API yet. Restart the Agent service and retry."
   },
   "homography": {
     "title": "9-Point Calibration (OpenCV)",
