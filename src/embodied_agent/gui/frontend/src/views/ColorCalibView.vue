@@ -15,12 +15,12 @@
       </div>
       <div class="row">
         <button class="primary" :disabled="busy || !waypoint" @click="onCapture">{{ $t('colorCalib.capture') }}</button>
-        <button :disabled="busy || !imageFilename" @click="manualMode = !manualMode">
+        <button :disabled="busy || !imageFilename" @click="onToggleManual">
           {{ manualMode ? $t('colorCalib.autoMode') : $t('colorCalib.manualMode') }}
         </button>
         <span class="dim hint">{{ manualMode ? $t('colorCalib.manualHint') : $t('colorCalib.autoHint') }}</span>
       </div>
-      <div v-if="selection" class="row assign-row">
+      <div v-if="selection || quad" class="row assign-row">
         <span>{{ selectionLabel }} → {{ $t('colorCalib.assignColorHint') }}</span>
         <button
           v-for="c in colors" :key="c.en"
@@ -40,7 +40,7 @@
           <img ref="imgEl" :src="imageUrl" @load="onImageLoad" class="capture-img" />
           <canvas
             ref="canvasEl" class="overlay-canvas"
-            @mousedown="onMouseDown" @mousemove="onMouseMove" @mouseup="onMouseUp" @click="onCanvasClick"
+            @mousedown="onMouseDown" @mousemove="onMouseMove" @mouseup="onMouseUp" @mouseleave="onMouseUp" @click="onCanvasClick"
           ></canvas>
         </template>
         <div v-else class="image-placeholder">{{ $t('colorCalib.noImage') }}</div>
@@ -102,12 +102,11 @@ export default {
       profileState: 'default',
       profile: null, // GET profile 响应（colors.{EN}.samples）
       manualMode: false,
-      selection: null, // { kind: 'candidate', index } | { kind: 'quad', corners: [[x,y]×4] }（像素坐标系）
-      // 斜框两阶段：'edge' 拖第一条边（定角度）→ 'height' 垂直延展（定宽度）→ 点击锁定
-      quadPhase: null, // null | 'edge' | 'height'
-      edgeP1: null,
-      edgeP2: null,
-      cursor: null,
+      selection: null, // { kind: 'candidate', index }（自动框选点选）
+      // 手动斜框：可编辑四边形（4 个角手柄可拖，框内按住整体平移，点空白重放）
+      quad: null, // [[x,y]×4]（像素坐标系），非 null 即当前手动选区
+      activeHandle: null, // 正在拖动的角索引 0-3
+      grabOffset: null, // 整体平移时的抓取点
     }
   },
   computed: {
@@ -119,8 +118,7 @@ export default {
       return Object.values(this.profile.colors || {}).some((c) => c.count > 0)
     },
     selectionLabel() {
-      if (!this.selection) return ''
-      if (this.selection.kind === 'candidate') {
+      if (this.selection) {
         const cand = this.candidates[this.selection.index]
         return `${this.$t('colorCalib.selectedCandidate')} #${this.selection.index + 1}（${this.$t('colorCalib.guessedColor')}: ${cand.guessed_color}）`
       }
@@ -180,13 +178,9 @@ export default {
       })
     },
     async onAssignColor(colorEn) {
-      if (!this.selection) return
+      if (!this.selection && !this.quad) return
       const payload = { waypoint: this.waypoint, color: colorEn, image_filename: this.imageFilename }
-      if (this.selection.kind === 'candidate') {
-        payload.corners_px = this.candidates[this.selection.index].corners_px
-      } else {
-        payload.corners_px = this.selection.corners
-      }
+      payload.corners_px = this.selection ? this.candidates[this.selection.index].corners_px : this.quad
       await this.run(async () => {
         const res = await api.colorCalibSample(payload)
         this.notify(this.$t('colorCalib.sampleOk', { color: colorEn, count: res.count }))
@@ -204,10 +198,29 @@ export default {
     },
     clearSelection() {
       this.selection = null
-      this.quadPhase = null
-      this.edgeP1 = null
-      this.edgeP2 = null
-      this.cursor = null
+      this.quad = null
+      this.activeHandle = null
+      this.grabOffset = null
+      this.drawOverlay()
+    },
+    onToggleManual() {
+      this.manualMode = !this.manualMode
+      this.selection = null
+      if (this.manualMode && !this.quad) {
+        // 进入手动模式：图中央预置一个可拖四边形，用户直接拖角上手
+        const img = this.$refs.imgEl
+        if (img && img.naturalWidth) {
+          const cx = img.naturalWidth / 2
+          const cy = img.naturalHeight / 2
+          const s = Math.min(img.naturalWidth, img.naturalHeight) / 5
+          this.quad = [
+            [cx - s, cy - s],
+            [cx + s, cy - s],
+            [cx + s, cy + s],
+            [cx - s, cy + s],
+          ]
+        }
+      }
       this.drawOverlay()
     },
     samplesOf(colorEn) {
@@ -238,44 +251,76 @@ export default {
       return [(evt.clientX - rect.left) / sx, (evt.clientY - rect.top) / sy]
     },
     onCanvasClick(evt) {
-      if (this.manualMode) {
-        // 斜框第二阶段：点击锁定四边形
-        if (this.quadPhase === 'height' && this.cursor) {
-          const quad = this._buildQuad(this.edgeP1, this.edgeP2, this.cursor)
-          if (quad) this.selection = { kind: 'quad', corners: quad }
-          this.quadPhase = null
-          this.edgeP1 = this.edgeP2 = this.cursor = null
-          this.drawOverlay()
-        }
-        return
-      }
+      if (this.manualMode) return // 手动模式的放置/拖动全在 down/move/up 里处理
       const [x, y] = this._canvasPos(evt)
       // 点中候选框（点在四边形内）→ 选中；再点空白 → 取消
       for (let i = this.candidates.length - 1; i >= 0; i--) {
         if (this._pointInQuad(x, y, this.candidates[i].corners_px)) {
           this.selection = { kind: 'candidate', index: i }
+          this.quad = null
           this.drawOverlay()
           return
         }
       }
       this.clearSelection()
     },
-    _buildQuad(p1, p2, p3) {
-      // 由一条边 (p1→p2) 与第三点 p3 构造旋转矩形：p3 决定垂直方向的延展
-      const dx = p2[0] - p1[0]
-      const dy = p2[1] - p1[1]
-      const len = Math.hypot(dx, dy)
-      if (len < 12) return null
-      const nx = -dy / len
-      const ny = dx / len
-      const h = (p3[0] - p1[0]) * nx + (p3[1] - p1[1]) * ny
-      if (Math.abs(h) < 12) return null
-      return [
-        [Math.round(p1[0]), Math.round(p1[1])],
-        [Math.round(p2[0]), Math.round(p2[1])],
-        [Math.round(p2[0] + nx * h), Math.round(p2[1] + ny * h)],
-        [Math.round(p1[0] + nx * h), Math.round(p1[1] + ny * h)],
+    _handleAt(evt) {
+      // 命中检测：事件点是否落在某个角手柄上（画布坐标 12px 内）
+      if (!this.quad) return null
+      const canvas = this.$refs.canvasEl
+      const rect = canvas.getBoundingClientRect()
+      const { sx, sy } = this._scale()
+      const ex = evt.clientX - rect.left
+      const ey = evt.clientY - rect.top
+      for (let i = 0; i < 4; i++) {
+        const hx = this.quad[i][0] * sx
+        const hy = this.quad[i][1] * sy
+        if (Math.hypot(ex - hx, ey - hy) <= 12) return i
+      }
+      return null
+    },
+    onMouseDown(evt) {
+      if (!this.manualMode) return
+      const pos = this._canvasPos(evt)
+      const handle = this._handleAt(evt)
+      if (handle !== null) {
+        this.activeHandle = handle
+        return
+      }
+      if (this.quad && this._pointInQuad(pos[0], pos[1], this.quad)) {
+        this.grabOffset = pos // 按住框内部：整体平移
+        return
+      }
+      // 点空白：以点击处为中心重新放置（尺寸继承旧框或取默认值）
+      const img = this.$refs.imgEl
+      const s = this.quad
+        ? Math.hypot(this.quad[1][0] - this.quad[0][0], this.quad[1][1] - this.quad[0][1]) / 2
+        : Math.min(img.naturalWidth, img.naturalHeight) / 10
+      this.quad = [
+        [pos[0] - s, pos[1] - s],
+        [pos[0] + s, pos[1] - s],
+        [pos[0] + s, pos[1] + s],
+        [pos[0] - s, pos[1] + s],
       ]
+      this.drawOverlay()
+    },
+    onMouseMove(evt) {
+      if (!this.manualMode) return
+      const pos = this._canvasPos(evt)
+      if (this.activeHandle !== null) {
+        this.quad.splice(this.activeHandle, 1, pos) // splice 保证响应式
+        this.drawOverlay()
+      } else if (this.grabOffset) {
+        const dx = pos[0] - this.grabOffset[0]
+        const dy = pos[1] - this.grabOffset[1]
+        this.quad = this.quad.map(([x, y]) => [x + dx, y + dy])
+        this.grabOffset = pos
+        this.drawOverlay()
+      }
+    },
+    onMouseUp() {
+      this.activeHandle = null
+      this.grabOffset = null
     },
     _pointInQuad(x, y, corners) {
       // 叉积同号法（corners 为 minAreaRect 顺序四点）
@@ -291,33 +336,6 @@ export default {
         }
       }
       return true
-    },
-    onMouseDown(evt) {
-      if (!this.manualMode || this.quadPhase) return
-      this.quadPhase = 'edge'
-      this.edgeP1 = this._canvasPos(evt)
-      this.edgeP2 = this.edgeP1
-    },
-    onMouseMove(evt) {
-      if (!this.manualMode || !this.quadPhase) return
-      const pos = this._canvasPos(evt)
-      if (this.quadPhase === 'edge') this.edgeP2 = pos
-      else if (this.quadPhase === 'height') this.cursor = pos
-      this.drawOverlay()
-    },
-    onMouseUp(evt) {
-      if (!this.manualMode || this.quadPhase !== 'edge') return
-      this.edgeP2 = this._canvasPos(evt)
-      const len = Math.hypot(this.edgeP2[0] - this.edgeP1[0], this.edgeP2[1] - this.edgeP1[1])
-      if (len < 12) {
-        // 边太短视为误触，重来
-        this.quadPhase = null
-        this.edgeP1 = this.edgeP2 = null
-      } else {
-        this.quadPhase = 'height'
-        this.cursor = this.edgeP2
-      }
-      this.drawOverlay()
     },
     drawOverlay() {
       const img = this.$refs.imgEl
@@ -350,36 +368,29 @@ export default {
         ctx.fillText(`#${i + 1} ${cand.guessed_color}`, cand.corners_px[0][0] * sx + 4, cand.corners_px[0][1] * sy + 14)
       })
 
-      // 手动斜框：已锁定的四边形 / 绘制中的边线与预览
-      const drawQuadPath = (corners, dashed) => {
+      // 手动斜框：四边形 + 4 个角手柄
+      if (this.quad) {
         ctx.beginPath()
-        corners.forEach(([x, y], j) => {
+        this.quad.forEach(([x, y], j) => {
           if (j === 0) ctx.moveTo(x * sx, y * sy)
           else ctx.lineTo(x * sx, y * sy)
         })
         ctx.closePath()
         ctx.strokeStyle = '#ffffff'
         ctx.lineWidth = 2
-        ctx.setLineDash(dashed ? [6, 4] : [])
         ctx.stroke()
-        ctx.setLineDash([])
-      }
-      if (this.selection && this.selection.kind === 'quad') {
-        drawQuadPath(this.selection.corners, false)
-      } else if (this.quadPhase === 'edge' && this.edgeP1 && this.edgeP2) {
-        // 第一阶段：画边线
-        ctx.beginPath()
-        ctx.moveTo(this.edgeP1[0] * sx, this.edgeP1[1] * sy)
-        ctx.lineTo(this.edgeP2[0] * sx, this.edgeP2[1] * sy)
-        ctx.strokeStyle = '#ffffff'
-        ctx.lineWidth = 2
-        ctx.setLineDash([6, 4])
-        ctx.stroke()
-        ctx.setLineDash([])
-      } else if (this.quadPhase === 'height' && this.cursor) {
-        // 第二阶段：预览四边形
-        const quad = this._buildQuad(this.edgeP1, this.edgeP2, this.cursor)
-        if (quad) drawQuadPath(quad, true)
+        ctx.fillStyle = '#ffffff22'
+        ctx.fill()
+        // 角手柄（当前拖动的加粗）
+        this.quad.forEach(([x, y], i) => {
+          ctx.beginPath()
+          ctx.arc(x * sx, y * sy, this.activeHandle === i ? 8 : 6, 0, Math.PI * 2)
+          ctx.fillStyle = this.activeHandle === i ? '#facc15' : '#ffffff'
+          ctx.fill()
+          ctx.strokeStyle = '#1f2937'
+          ctx.lineWidth = 1.5
+          ctx.stroke()
+        })
       }
     },
   },

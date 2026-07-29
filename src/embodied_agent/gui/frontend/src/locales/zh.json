@@ -324,7 +324,7 @@
     "noCandidates": "未检出候选色块，可切手动框选",
     "manualMode": "手动框选",
     "autoMode": "自动框选",
-    "manualHint": "沿色块一条边拖一条线，移动鼠标确定框宽后点击锁定，再点下方颜色",
+    "manualHint": "拖动四个角点对准色块四角（框内按住可整体移动），再点下方颜色",
     "autoHint": "点击图中的候选框，然后点下方颜色完成采样",
     "selectedCandidate": "已选候选",
     "assignColorHint": "点击颜色完成采样：",
