@@ -13,6 +13,8 @@
       "calibration_en": "Waypoints & Calibration",
       "homography": "九点标定",
       "homography_en": "Homography",
+      "colorCalib": "颜色标定",
+      "colorCalib_en": "Color Calibration",
       "debug": "调试",
       "debug_en": "Debug"
     },
@@ -111,6 +113,9 @@
       "notFound": "未检测到目标",
       "detectOk": "检测完成：{color} 共 {n} 个目标",
       "captureOk": "拍照成功",
+      "waypoint": "观察位",
+      "noWaypoint": "不指定观察位",
+      "defaultProfileTip": "该观察位未做颜色标定，正在使用默认阈值（精度无保障，可去颜色标定页采样）",
       "failed": "操作失败",
       "colors": {
         "红": "红",
@@ -308,5 +313,31 @@
     "deleted": "标定层已删除",
     "errorLarge": "标定完成但误差较大 ({error}px)，已标红保留",
     "done": "标定完成，重投影误差 {error}px"
+  },
+  "colorCalib": {
+    "title": "颜色标定（按观察位 HSV 档案）",
+    "zone": "观察位",
+    "capture": "拍照",
+    "profileCalibrated": "已标定",
+    "profileDefault": "未标定（检测使用默认阈值）",
+    "candidatesTitle": "候选色块",
+    "noCandidates": "未检出候选色块，可切手动框选",
+    "manualMode": "手动框选",
+    "autoMode": "自动框选",
+    "manualHint": "在图上拖拽框住目标色块，然后点下方颜色",
+    "autoHint": "点击图中的候选框，然后点下方颜色完成采样",
+    "selectedCandidate": "已选候选",
+    "assignColorHint": "点击颜色完成采样：",
+    "sampleOk": "采样成功：{color}（第 {count} 个样本）",
+    "samplesTitle": "已采样本",
+    "sampleCount": "{count} 个",
+    "noSamples": "该观察位尚未采样",
+    "deleteSample": "删除",
+    "confirmDelete": "确认删除 {color} 第 {index} 个样本？",
+    "deleted": "样本已删除",
+    "imageTitle": "相机图像",
+    "noImage": "尚未拍照",
+    "guessedColor": "猜测",
+    "area": "面积"
   }
 }

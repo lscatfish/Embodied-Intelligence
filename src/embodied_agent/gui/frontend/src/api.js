@@ -60,7 +60,7 @@ export const api = {
   getCalibOffset: () => request('GET', '/calibration/offset'),
   calibApply: () => request('POST', '/calibration/apply'),
   debugVisionProbe: () => request('POST', '/debug/vision/probe'),
-  debugVisionDetect: (color) => request('POST', '/debug/vision/detect', { color }),
+  debugVisionDetect: (color, waypoint = null) => request('POST', '/debug/vision/detect', { color, waypoint }),
   debugVisionCapture: () => request('POST', '/debug/vision/capture'),
   // 机械臂手动调试（issue #67）
   debugArmPose: () => request('GET', '/debug/arm/pose'),
@@ -90,4 +90,9 @@ export const api = {
   homographySkip: () => request('POST', '/calibration/homography/skip'),
   homographyFinish: () => request('POST', '/calibration/homography/finish'),
   homographyDelete: (waypoint) => request('DELETE', `/calibration/homography/${waypoint}`),
+  // 颜色标定（按观察位 HSV 档案）
+  colorCalibCapture: (waypoint) => request('POST', '/calibration/color/capture', { waypoint }),
+  colorCalibSample: (data) => request('POST', '/calibration/color/sample', data),
+  colorCalibProfile: (waypoint) => request('GET', `/calibration/color/profile/${encodeURIComponent(waypoint)}`),
+  colorCalibDeleteSample: (waypoint, color, index) => request('DELETE', '/calibration/color/sample', { waypoint, color, index }),
 }

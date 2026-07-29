@@ -1,0 +1,374 @@
+<template>
+  <div class="cc-page">
+    <h2>{{ $t('colorCalib.title') }}</h2>
+
+    <!-- 控制区 -->
+    <div class="panel">
+      <div class="row">
+        <span class="dim">{{ $t('colorCalib.zone') }}:</span>
+        <select v-model="waypoint" @change="onWaypointChange">
+          <option v-for="z in zones" :key="z.key" :value="z.key">{{ z.label }}</option>
+        </select>
+        <span class="badge" :class="profileState === 'calibrated' ? 'ok' : 'warn'">
+          {{ profileState === 'calibrated' ? $t('colorCalib.profileCalibrated') : $t('colorCalib.profileDefault') }}
+        </span>
+      </div>
+      <div class="row">
+        <button class="primary" :disabled="busy || !waypoint" @click="onCapture">{{ $t('colorCalib.capture') }}</button>
+        <button :disabled="busy || !imageFilename" @click="manualMode = !manualMode">
+          {{ manualMode ? $t('colorCalib.autoMode') : $t('colorCalib.manualMode') }}
+        </button>
+        <span class="dim hint">{{ manualMode ? $t('colorCalib.manualHint') : $t('colorCalib.autoHint') }}</span>
+      </div>
+      <div v-if="selection" class="row assign-row">
+        <span>{{ selectionLabel }} → {{ $t('colorCalib.assignColorHint') }}</span>
+        <button
+          v-for="c in colors" :key="c.en"
+          class="color-btn" :style="{ background: c.hex }"
+          :disabled="busy"
+          @click="onAssignColor(c.en)"
+        >{{ c.zh }}</button>
+        <button :disabled="busy" @click="clearSelection">✕</button>
+      </div>
+    </div>
+
+    <!-- 图像区 -->
+    <div class="panel image-panel">
+      <h3>{{ $t('colorCalib.imageTitle') }}</h3>
+      <div class="image-container">
+        <template v-if="imageFilename">
+          <img ref="imgEl" :src="imageUrl" @load="onImageLoad" class="capture-img" />
+          <canvas
+            ref="canvasEl" class="overlay-canvas"
+            @mousedown="onMouseDown" @mousemove="onMouseMove" @mouseup="onMouseUp" @click="onCanvasClick"
+          ></canvas>
+        </template>
+        <div v-else class="image-placeholder">{{ $t('colorCalib.noImage') }}</div>
+      </div>
+      <div v-if="imageFilename && !candidates.length && !manualMode" class="dim">{{ $t('colorCalib.noCandidates') }}</div>
+    </div>
+
+    <!-- 样本管理 -->
+    <div class="panel">
+      <h3>{{ $t('colorCalib.samplesTitle') }}</h3>
+      <table v-if="hasAnySample">
+        <thead>
+          <tr><th>{{ $t('homography.color') }}</th><th>#</th><th>{{ $t('colorCalib.area') }}</th><th>HSV</th><th></th></tr>
+        </thead>
+        <tbody>
+          <template v-for="c in colors" :key="c.en">
+            <tr v-for="(s, i) in samplesOf(c.en)" :key="c.en + i">
+              <td><span class="color-dot" :style="{ background: c.hex }"></span>{{ c.zh }}</td>
+              <td class="mono">{{ i + 1 }}</td>
+              <td class="mono">{{ s.area.toFixed(0) }}px²</td>
+              <td class="mono dim">{{ hsvSummary(s) }}</td>
+              <td><button class="danger" :disabled="busy" @click="onDeleteSample(c.en, i)">{{ $t('colorCalib.deleteSample') }}</button></td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+      <div v-else class="dim">{{ $t('colorCalib.noSamples') }}</div>
+    </div>
+
+    <div v-if="message" class="toast" :class="{ error: messageIsError }">{{ message }}</div>
+  </div>
+</template>
+
+<script>
+import { api } from '../api.js'
+
+const COLORS = [
+  { zh: '红', en: 'RED', hex: '#ef4444' },
+  { zh: '橙', en: 'ORANGE', hex: '#f97316' },
+  { zh: '黄', en: 'YELLOW', hex: '#eab308' },
+  { zh: '绿', en: 'GREEN', hex: '#22c55e' },
+  { zh: '蓝', en: 'BLUE', hex: '#3b82f6' },
+  { zh: '紫', en: 'PURPLE', hex: '#a855f7' },
+]
+const COLOR_HEX = Object.fromEntries(COLORS.map((c) => [c.en, c.hex]))
+
+export default {
+  name: 'ColorCalibView',
+  data() {
+    return {
+      colors: COLORS,
+      zones: [],
+      waypoint: 'source_area_obs',
+      busy: false,
+      message: '',
+      messageIsError: false,
+      imageFilename: '',
+      candidates: [],
+      profileState: 'default',
+      profile: null, // GET profile 响应（colors.{EN}.samples）
+      manualMode: false,
+      selection: null, // { kind: 'candidate', index } | { kind: 'rect', rect: [x,y,w,h] }（像素坐标系）
+      dragging: false,
+      dragStart: null,
+      dragCurrent: null,
+    }
+  },
+  computed: {
+    imageUrl() {
+      return this.imageFilename ? `/api/images/${this.imageFilename}` : ''
+    },
+    hasAnySample() {
+      if (!this.profile) return false
+      return Object.values(this.profile.colors || {}).some((c) => c.count > 0)
+    },
+    selectionLabel() {
+      if (!this.selection) return ''
+      if (this.selection.kind === 'candidate') {
+        const cand = this.candidates[this.selection.index]
+        return `${this.$t('colorCalib.selectedCandidate')} #${this.selection.index + 1}（${this.$t('colorCalib.guessedColor')}: ${cand.guessed_color}）`
+      }
+      return this.$t('colorCalib.manualMode')
+    },
+  },
+  async mounted() {
+    await Promise.all([this.loadZones(), this.loadProfile()])
+  },
+  methods: {
+    notify(text, isError = false) {
+      this.message = text
+      this.messageIsError = isError
+      clearTimeout(this._toastTimer)
+      this._toastTimer = setTimeout(() => { this.message = '' }, 4000)
+    },
+    async run(fn) {
+      this.busy = true
+      try {
+        await fn()
+      } catch (e) {
+        this.notify(String(e.message || e), true)
+      } finally {
+        this.busy = false
+      }
+    },
+    async loadZones() {
+      try {
+        const res = await api.getZones()
+        // 颜色标定只对需要九点标定的拍照区（物块源区/托盘区）开放
+        this.zones = (res.zones || []).filter((z) => z.needs_calibration)
+        if (this.zones.length && !this.zones.some((z) => z.key === this.waypoint)) {
+          this.waypoint = this.zones[0].key
+        }
+      } catch { this.zones = [] }
+    },
+    async loadProfile() {
+      if (!this.waypoint) return
+      try {
+        this.profile = await api.colorCalibProfile(this.waypoint)
+        this.profileState = this.profile.color_profile
+      } catch { this.profile = null }
+    },
+    onWaypointChange() {
+      this.imageFilename = ''
+      this.candidates = []
+      this.clearSelection()
+      this.loadProfile()
+    },
+    async onCapture() {
+      await this.run(async () => {
+        const res = await api.colorCalibCapture(this.waypoint)
+        this.imageFilename = res.image_filename
+        this.candidates = res.candidates || []
+        this.profileState = res.color_profile
+        this.clearSelection()
+      })
+    },
+    async onAssignColor(colorEn) {
+      if (!this.selection) return
+      const payload = { waypoint: this.waypoint, color: colorEn, image_filename: this.imageFilename }
+      if (this.selection.kind === 'candidate') {
+        payload.corners_px = this.candidates[this.selection.index].corners_px
+      } else {
+        payload.rect = this.selection.rect
+      }
+      await this.run(async () => {
+        const res = await api.colorCalibSample(payload)
+        this.notify(this.$t('colorCalib.sampleOk', { color: colorEn, count: res.count }))
+        this.clearSelection()
+        await this.loadProfile()
+      })
+    },
+    async onDeleteSample(colorEn, index) {
+      if (!window.confirm(this.$t('colorCalib.confirmDelete', { color: colorEn, index: index + 1 }))) return
+      await this.run(async () => {
+        await api.colorCalibDeleteSample(this.waypoint, colorEn, index)
+        this.notify(this.$t('colorCalib.deleted'))
+        await this.loadProfile()
+      })
+    },
+    clearSelection() {
+      this.selection = null
+      this.dragging = false
+      this.dragStart = null
+      this.dragCurrent = null
+      this.drawOverlay()
+    },
+    samplesOf(colorEn) {
+      return (this.profile && this.profile.colors[colorEn] && this.profile.colors[colorEn].samples) || []
+    },
+    hsvSummary(sample) {
+      return sample.ranges
+        .map((r) => `H${r.H[0]}-${r.H[1]} S${r.S[0]}-${r.S[1]} V${r.V[0]}-${r.V[1]}`)
+        .join(' | ')
+    },
+
+    // ─── Canvas 交互 ───
+
+    onImageLoad() {
+      this.$nextTick(() => this.drawOverlay())
+    },
+    _scale() {
+      const img = this.$refs.imgEl
+      if (!img || !img.naturalWidth) return { sx: 1, sy: 1 }
+      const rect = img.getBoundingClientRect()
+      return { sx: rect.width / img.naturalWidth, sy: rect.height / img.naturalHeight }
+    },
+    _canvasPos(evt) {
+      // 事件坐标 → 原图像素坐标
+      const canvas = this.$refs.canvasEl
+      const rect = canvas.getBoundingClientRect()
+      const { sx, sy } = this._scale()
+      return [(evt.clientX - rect.left) / sx, (evt.clientY - rect.top) / sy]
+    },
+    onCanvasClick(evt) {
+      if (this.manualMode || this.dragging) return
+      const [x, y] = this._canvasPos(evt)
+      // 点中候选框（点在四边形内）→ 选中；再点空白 → 取消
+      for (let i = this.candidates.length - 1; i >= 0; i--) {
+        if (this._pointInQuad(x, y, this.candidates[i].corners_px)) {
+          this.selection = { kind: 'candidate', index: i }
+          this.drawOverlay()
+          return
+        }
+      }
+      this.clearSelection()
+    },
+    _pointInQuad(x, y, corners) {
+      // 叉积同号法（corners 为 minAreaRect 顺序四点）
+      let sign = 0
+      for (let i = 0; i < 4; i++) {
+        const [x1, y1] = corners[i]
+        const [x2, y2] = corners[(i + 1) % 4]
+        const cross = (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1)
+        if (cross !== 0) {
+          const s = cross > 0 ? 1 : -1
+          if (sign === 0) sign = s
+          else if (s !== sign) return false
+        }
+      }
+      return true
+    },
+    onMouseDown(evt) {
+      if (!this.manualMode) return
+      this.dragging = true
+      this.dragStart = this._canvasPos(evt)
+      this.dragCurrent = this.dragStart
+    },
+    onMouseMove(evt) {
+      if (!this.dragging) return
+      this.dragCurrent = this._canvasPos(evt)
+      this.drawOverlay()
+    },
+    onMouseUp() {
+      if (!this.dragging) return
+      this.dragging = false
+      const [x1, y1] = this.dragStart
+      const [x2, y2] = this.dragCurrent
+      const w = Math.abs(x2 - x1)
+      const h = Math.abs(y2 - y1)
+      this.dragStart = null
+      this.dragCurrent = null
+      if (w < 12 || h < 12) { this.drawOverlay(); return } // 误触忽略
+      this.selection = {
+        kind: 'rect',
+        rect: [Math.round(Math.min(x1, x2)), Math.round(Math.min(y1, y2)), Math.round(w), Math.round(h)],
+      }
+      this.drawOverlay()
+    },
+    drawOverlay() {
+      const img = this.$refs.imgEl
+      const canvas = this.$refs.canvasEl
+      if (!img || !canvas) return
+      const rect = img.getBoundingClientRect()
+      canvas.width = rect.width
+      canvas.height = rect.height
+      const ctx = canvas.getContext('2d')
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+      const { sx, sy } = this._scale()
+
+      // 候选框
+      this.candidates.forEach((cand, i) => {
+        const selected = this.selection && this.selection.kind === 'candidate' && this.selection.index === i
+        const color = COLOR_HEX[cand.guessed_color] || '#ffffff'
+        ctx.beginPath()
+        cand.corners_px.forEach(([x, y], j) => {
+          if (j === 0) ctx.moveTo(x * sx, y * sy)
+          else ctx.lineTo(x * sx, y * sy)
+        })
+        ctx.closePath()
+        ctx.strokeStyle = color
+        ctx.lineWidth = selected ? 4 : 2
+        ctx.stroke()
+        ctx.fillStyle = color + (selected ? '55' : '22')
+        ctx.fill()
+        ctx.fillStyle = '#ffffff'
+        ctx.font = '12px monospace'
+        ctx.fillText(`#${i + 1} ${cand.guessed_color}`, cand.corners_px[0][0] * sx + 4, cand.corners_px[0][1] * sy + 14)
+      })
+
+      // 手动拖框（拖动中 + 已选定）
+      const dragRect = this.selection && this.selection.kind === 'rect'
+        ? this.selection.rect
+        : this.dragStart && this.dragCurrent
+          ? [
+              Math.min(this.dragStart[0], this.dragCurrent[0]),
+              Math.min(this.dragStart[1], this.dragCurrent[1]),
+              Math.abs(this.dragCurrent[0] - this.dragStart[0]),
+              Math.abs(this.dragCurrent[1] - this.dragStart[1]),
+            ]
+          : null
+      if (dragRect) {
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 2
+        ctx.setLineDash([6, 4])
+        ctx.strokeRect(dragRect[0] * sx, dragRect[1] * sy, dragRect[2] * sx, dragRect[3] * sy)
+        ctx.setLineDash([])
+      }
+    },
+  },
+}
+</script>
+
+<style scoped>
+.cc-page { max-width: 1100px; margin: 0 auto; }
+.panel { background: #fff; border-radius: 8px; padding: 12px 16px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+h3 { font-size: 14px; margin-bottom: 10px; }
+.row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
+.dim { color: #6b7280; font-size: 13px; }
+.hint { font-size: 12px; }
+.mono { font-family: monospace; }
+.badge { font-size: 12px; padding: 2px 10px; border-radius: 999px; }
+.badge.ok { background: #dcfce7; color: #166534; }
+.badge.warn { background: #fef3c7; color: #92400e; }
+button { padding: 5px 14px; background: #3b82f6; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
+button.primary { background: #16a34a; }
+button.danger { background: #dc2626; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+select { padding: 4px 8px; font-size: 13px; }
+.assign-row { align-items: center; }
+.color-btn { padding: 5px 16px; }
+.image-container { position: relative; display: inline-block; max-width: 100%; }
+.capture-img { max-width: 100%; display: block; border-radius: 4px; }
+.overlay-canvas { position: absolute; left: 0; top: 0; cursor: crosshair; }
+.image-placeholder { padding: 60px; text-align: center; color: #9ca3af; background: #f3f4f6; border-radius: 4px; }
+table { border-collapse: collapse; font-size: 13px; width: 100%; }
+th, td { border: 1px solid #e5e7eb; padding: 4px 10px; text-align: left; }
+th { background: #f9fafb; }
+.color-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+.toast { position: fixed; bottom: 20px; right: 20px; background: #166534; color: #fff; padding: 10px 16px; border-radius: 6px; font-size: 13px; }
+.toast.error { background: #991b1b; }
+</style>
