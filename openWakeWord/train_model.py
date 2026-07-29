@@ -247,14 +247,47 @@ def main(pos_ratio: float = 1.0, max_neg: int = 0, n_augments: int = 5, neg_mix:
             return None
         return create_training_windows(embeddings)
 
-    def extract_source(files: list[Path], desc: str, allow_resample: bool = False) -> np.ndarray:
+    def extract_source(
+        files: list[Path], desc: str, allow_resample: bool = False, target: int | None = None
+    ) -> np.ndarray:
+        """并行提取窗口。target>0 时随机打乱后分块提取，累计窗口达到 target 上限即提前停止，
+        避免像 ESC-50 那样把全部文件都跑完再丢弃。"""
+        files = list(files)
         if not files:
             return empty_windows
-        results = Parallel(n_jobs=-1, backend="threading")(
-            delayed(extract_windows)(p, allow_resample) for p in tqdm(files, desc=desc)
-        )
-        feats = [w for w in results if w is not None]
+        if target is not None and target > 0 and len(files) > 1:
+            files = [files[i] for i in rng.permutation(len(files))]
+            want = int(target * 1.3) + 1  # 留冗余，供后续随机降采样到精确 target
+        else:
+            want = None
+        feats: list[np.ndarray] = []
+        total = 0
+        chunk = 64
+        pbar = tqdm(total=len(files), desc=desc)
+        for i in range(0, len(files), chunk):
+            batch = files[i : i + chunk]
+            results = Parallel(n_jobs=-1, backend="threading")(
+                delayed(extract_windows)(p, allow_resample) for p in batch
+            )
+            for w in results:
+                if w is not None:
+                    feats.append(w)
+                    total += len(w)
+            pbar.update(len(batch))
+            if want is not None and total >= want:
+                break
+        pbar.close()
         return np.vstack(feats) if feats else empty_windows
+
+    # ESC-50 文件极多，先按预算算出目标窗口数，提取时够了就停
+    if max_neg > 0:
+        if neg_mix is not None:
+            total_w = sum(neg_mix.values()) or 1.0
+            esc_target = int(round(max_neg * neg_mix["esc"] / total_w))
+        else:
+            esc_target = max_neg
+    else:
+        esc_target = None  # 未限总量则全量提取
 
     print("\n=== 负样本-自有 特征提取 ===")
     X_own = extract_source(sorted(NEGATIVE_WAV_DIR.glob("*.wav")), "自有负样本")
@@ -262,7 +295,7 @@ def main(pos_ratio: float = 1.0, max_neg: int = 0, n_augments: int = 5, neg_mix:
     X_esc = empty_windows
     if ESC50_DIR.exists():
         print("\n=== 负样本-ESC-50 特征提取（内存重采样，不复制）===")
-        X_esc = extract_source(sorted(ESC50_DIR.glob("*.wav")), "ESC-50", allow_resample=True)
+        X_esc = extract_source(sorted(ESC50_DIR.glob("*.wav")), "ESC-50", allow_resample=True, target=esc_target)
 
     print("\n=== 负样本-静音 特征提取 ===")
     X_quiet = extract_source(sorted(QUIET_WAV_DIR.glob("*.wav")), "静音", allow_resample=True)
