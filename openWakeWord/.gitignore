@@ -9,4 +9,6 @@ train_data/*.wav
 train_data/wav/
 train_data/wav_negative/
 train_data/negative/
+train_data/quiet/
+train_data/wav_quiet/
 models/*.onnx
