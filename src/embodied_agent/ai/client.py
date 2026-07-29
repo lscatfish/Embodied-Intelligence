@@ -16,6 +16,7 @@ from embodied_agent.ai.prompts import (
     SCENE_SYSTEM,
 )
 from embodied_agent.logging_utils import logged
+from embodied_agent.vision.colors import VALID_COLORS_ZH, to_zh
 
 
 class AIIncompleteError(RuntimeError):
@@ -217,6 +218,7 @@ class AIClient:
             )
             for i, t in enumerate(data.get("tasks", []))
         ]
-        valid_colors = {"红", "橙", "黄", "绿", "蓝", "紫"}
-        tasks = [t for t in tasks if t.block_color in valid_colors and t.target_color in valid_colors]
+        tasks = [
+            t for t in tasks if to_zh(t.block_color) in VALID_COLORS_ZH and to_zh(t.target_color) in VALID_COLORS_ZH
+        ]
         return AssemblyResult(tasks=tasks, total=len(tasks), success=len(tasks) > 0, raw=content)

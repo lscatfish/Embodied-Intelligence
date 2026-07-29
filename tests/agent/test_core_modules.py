@@ -162,6 +162,12 @@ class TestAIParsing:
         assert r.total == 1
         assert r.tasks[0] == AssemblyTask(seq=1, block_color="红", target_color="红")
 
+    def test_parse_assembly_english_same_color_allowed(self):
+        r = AIClient._parse_assembly_json('{"tasks":[{"seq":1,"block_color":"RED","target_color":"red"}]}')
+        assert r.success
+        assert r.total == 1
+        assert r.tasks[0] == AssemblyTask(seq=1, block_color="RED", target_color="red")
+
     def test_parse_assembly_error_field(self):
         r = AIClient._parse_assembly_json('{"tasks":[],"error":"无法识别"}')
         assert not r.success

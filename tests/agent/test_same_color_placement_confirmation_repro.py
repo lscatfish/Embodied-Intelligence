@@ -75,13 +75,21 @@ class _Speech:
         pass
 
 
+class _Gui:
+    def __init__(self):
+        self.progress: list[tuple[int, int, str]] = []
+
+    def push_progress(self, step, total, info):
+        self.progress.append((step, total, info))
+
+
 class _Context:
-    def __init__(self, backend, *, robot=None):
+    def __init__(self, backend, *, robot=None, gui=None):
         self.world = WorldState()
         self.vision = VisionService(_Vm(), backend, self.world)
         self.robot = robot or _Robot()
         self.speech = _Speech()
-        self.gui = None
+        self.gui = gui
         self.logs: list[tuple[str, str, str]] = []
 
     def check_cancel(self):
@@ -129,15 +137,18 @@ async def test_different_color_placement_keeps_visual_success_flow():
 @pytest.mark.asyncio
 async def test_different_color_visible_tray_is_failed_and_protected():
     """异色托盘色仍可见时维持异常结论，同时保护目标位置不再触碰。"""
-    ctx = _Context(_PlacementBackend(target_visible_after_placement=True))
+    gui = _Gui()
+    ctx = _Context(_PlacementBackend(target_visible_after_placement=True), gui=gui)
     runner = AssemblyTaskRunner(ctx)
 
     ok = await runner._execute_one(AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1)
 
     assert ok is False
     assert ctx.world.is_occupied("黄")
+    assert gui.progress == []
     assert any("放置异常" in text for text in ctx.speech.spoken)
     assert any("复测异常" in message for _, _, message in ctx.logs)
+    assert not any("完成" in message for _, _, message in ctx.logs)
 
 
 @pytest.mark.asyncio

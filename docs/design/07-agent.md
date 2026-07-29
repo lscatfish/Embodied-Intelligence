@@ -520,14 +520,16 @@ async def _execute_one(self, task: AssemblyTask, total: int) -> bool:
 
     # 5. 更新已放置状态
     ctx.world.mark_placed(block, tray, ctx.vision.base_position(tray))
+    if confirmation is PlacementConfirmation.FAILED:
+        ctx.log("agent", "place_failed",
+                f"{block_color}→{target_color} 异常（{_CONFIRMATION_LOG_TEXT[confirmation]}）")
+        await self._speak_and_wait(f"{block_color}方块放置异常，跳过")
+        return False
+
     if ctx.gui:
         ctx.gui.push_progress(task.seq, total, f"{block_color}→{target_color}")
     ctx.log("agent", "placed",
             f"{block_color}→{target_color} 完成（{_CONFIRMATION_LOG_TEXT[confirmation]}）")
-
-    if confirmation is PlacementConfirmation.FAILED:
-        await self._speak_and_wait(f"{block_color}方块放置异常，跳过")
-        return False
     return True
 ```
 
