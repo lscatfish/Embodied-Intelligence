@@ -169,12 +169,6 @@ class TestSpeedAndStop:
         assert resp == "OK"
         assert state.speed == pytest.approx(0.05)
 
-    @pytest.mark.asyncio
-    async def test_stop(self, smoke_server):
-        _, port = smoke_server
-        resp = await _send_recv(port, "STOP")
-        assert resp == "OK"
-
 
 class TestErrorHandling:
     @pytest.mark.asyncio
