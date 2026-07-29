@@ -10,7 +10,8 @@
 2. 整合阶段：按 --neg-mix / --max-neg 预算选取窗口，逐块拷贝进单一 memmap，
    同时增量拟合 StandardScaler；
 3. 训练阶段：SGDClassifier.partial_fit 按 mini-batch 从 memmap 随机取数，
-   多轮 epoch；正样本不做物理过采样，用 sample_weight 实现 --pos-ratio。
+   多轮 epoch；正负样本通过 --pos-ratio 在整合阶段做物理降采样平衡
+   （负样本上限 = 正样本数 / pos_ratio），sample_weight 仅做微调。
 
 产物与旧版完全兼容：output/xiaoju_wakeword.pkl 内是可 predict_proba 的
 sklearn Pipeline(StandardScaler, SGDClassifier)。
@@ -365,8 +366,12 @@ def consolidate_to_memmap(
     max_neg: int,
     neg_mix: dict | None,
     rng: np.random.Generator,
+    pos_ratio: float = 1.0,
 ) -> tuple[np.memmap, np.ndarray, StandardScaler]:
     """按 --neg-mix / --max-neg 选取负样本窗口，与全部正样本一起逐块拷贝进 memmap。
+
+    负样本总量受 pos_ratio 物理约束：effective_max ≤ n_pos / pos_ratio，
+    确保 memmap 中正负比例不超过 1:pos_ratio，避免 sample_weight 极端失衡。
 
     拷贝过程中用 partial_fit 增量拟合 StandardScaler，全程内存只驻留单个分块。
     返回 (features memmap, labels, 已拟合的 scaler)。
@@ -376,20 +381,29 @@ def consolidate_to_memmap(
     if n_pos == 0:
         raise RuntimeError("未提取到任何正样本窗口，请检查 train_data/ 下的正样本音频")
 
+    # pos_ratio 物理约束：负样本上限 = n_pos / pos_ratio（pos_ratio=1.0 → 1:1）
+    auto_cap = int(n_pos / pos_ratio) if pos_ratio > 0 else 0
+    if max_neg > 0:
+        effective_max = min(max_neg, auto_cap)
+        if effective_max < max_neg:
+            print(f"\n--max-neg {max_neg} 超出 pos-ratio 平衡上限 {auto_cap}，自动截断")
+    else:
+        effective_max = auto_cap
+
     # 计算每源选取量
     if neg_mix is not None:
-        total_budget = max_neg if max_neg > 0 else sum(neg_counts.values())
+        total_budget = effective_max if effective_max > 0 else sum(neg_counts.values())
         total_w = sum(neg_mix.values()) or 1.0
         targets = {k: int(round(total_budget * neg_mix[k] / total_w)) for k in NEG_SOURCES}
         print(
-            f"\n负样本混合 (总量 {total_budget}): "
+            f"\n负样本混合 (总量 {total_budget}, 正样本 {n_pos}, 比例 1:{total_budget / max(n_pos, 1):.1f}): "
             + " : ".join(f"{NEG_SOURCES[k][0]}={neg_mix[k]}" for k in NEG_SOURCES)
         )
-    elif max_neg > 0 and sum(neg_counts.values()) > max_neg:
-        # 无 mix 时按各源占比等比例缩减到 max_neg
+    elif effective_max > 0 and sum(neg_counts.values()) > effective_max:
+        # 无 mix 时按各源占比等比例缩减到 effective_max
         total_n = sum(neg_counts.values())
-        targets = {k: int(round(max_neg * v / total_n)) for k, v in neg_counts.items()}
-        print(f"\n负样本按占比缩减到 --max-neg {max_neg}")
+        targets = {k: int(round(effective_max * v / total_n)) for k, v in neg_counts.items()}
+        print(f"\n负样本按占比缩减到 {effective_max}（pos-ratio={pos_ratio} 平衡约束）")
     else:
         targets = dict(neg_counts)
 
@@ -566,7 +580,7 @@ def main(
         + " ".join(f"负样本-{NEG_SOURCES[k][0]} {counts.get(k, 0)}" for k in NEG_SOURCES)
     )
 
-    features, labels, scaler = consolidate_to_memmap(cache, counts, max_neg, neg_mix, rng)
+    features, labels, scaler = consolidate_to_memmap(cache, counts, max_neg, neg_mix, rng, pos_ratio)
     clf = train_streaming(features, labels, scaler, pos_ratio, epochs, batch_size, alpha, rng)
 
     model_path = OUTPUT_DIR / "xiaoju_wakeword.pkl"
@@ -583,7 +597,7 @@ if __name__ == "__main__":
         "--pos-ratio",
         type=float,
         default=1.0,
-        help="正样本总权重与负样本的目标比例（用 sample_weight 实现，不物理复制）。1.0=1:1 平衡（默认 1.0）",
+        help="正负样本物理平衡比例：负样本上限 = 正样本数 / pos_ratio。1.0=1:1（默认），0.5=1:2 负样本翻倍",
     )
     parser.add_argument(
         "--max-neg",
