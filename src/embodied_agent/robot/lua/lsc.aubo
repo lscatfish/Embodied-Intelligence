@@ -303,10 +303,6 @@ while (true) do
             set_robot_io_status(LIGHT_IO_TYPE, LIGHT_IO_NAME, 0)
             send_message("OK")
 
-        elseif (command == "STOP") then
-            pcall(robot_fast_stop)
-            send_message("OK")
-
         else
             send_message("ERROR,UNKNOWN_CMD")
         end

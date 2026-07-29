@@ -161,16 +161,10 @@ class RobotService:
         return await self._client.set_speed(speed)
 
     @logged("robot")
-    async def stop(self) -> bool:
-        """急停（命令间隙停止：当前命令结束后立即执行）。"""
-        return await self._client.stop()
-
-    @logged("robot")
     async def reset(self) -> None:
-        """复位：急停 → 释放 → 关灯 → 回原点。未连接时跳过（不抛异常）。"""
+        """复位：释放 → 关灯 → 回原点。未连接时跳过（不抛异常）。"""
         if not self._client.is_connected:
             return
-        await self._client.stop()
         await self._client.release()
         await self._client.light_off()
         await self._client.go_home()

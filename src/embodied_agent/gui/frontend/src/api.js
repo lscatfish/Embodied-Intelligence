@@ -68,7 +68,6 @@ export const api = {
   debugArmPose: () => request('GET', '/debug/arm/pose'),
   debugArmStatus: () => request('GET', '/debug/arm/status'),
   debugArmJog: (axis, dir, step) => request('POST', '/debug/arm/jog', { axis, dir, step }),
-  debugArmJogStop: () => request('POST', '/debug/arm/jog_stop'),
   debugArmSpeed: (v) => request('POST', '/debug/arm/speed', { v }),
   debugArmGoto: (name) => request('POST', '/debug/arm/goto', { name }),
   debugArmSave: (name) => request('POST', '/debug/arm/save', { name }),

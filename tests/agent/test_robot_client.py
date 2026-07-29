@@ -196,5 +196,5 @@ class TestShieldCancelSemantics:
         await asyncio.sleep(0.4)
 
         state.latency = 0.0
-        assert await client.stop() is True
+        assert await client.go_home() is True
         await client.disconnect()
