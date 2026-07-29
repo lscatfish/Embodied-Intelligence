@@ -18,7 +18,6 @@ def make_red_block_image(
     img = np.zeros((img_size[1], img_size[0], 3), dtype=np.uint8)
     img[:] = (40, 40, 40)  # 深灰背景
 
-    half = size_px // 2
     rect = ((center[0], center[1]), (size_px, size_px), angle_deg)
     box = cv2.boxPoints(rect).astype(np.int32)
     cv2.fillPoly(img, [box], (0, 0, 220))  # BGR 红色
