@@ -1,5 +1,7 @@
 # 2026-07-29 openWakeWord 唤醒引擎替换 Azure
 
+> 本分支解决 GitHub issue #22（openWakeWord 替换 Azure 的选型登记单）。
+
 ## 修改文件
 
 - `src/embodied_agent/speech/engines/oww_wakeup.py` — 新增 OwwWakeWord 引擎
@@ -8,6 +10,13 @@
 - `src/embodied_agent/speech/pc_service.py` — 传递 oww 参数、health check 适配、wakeup_source 动态化
 - `pyproject.toml` — speech/speech-pc extra 补 scikit-learn、scipy
 - `tests/speech/test_oww_wakeup.py` — 9 个单元测试
+
+### 本次删除 porcupine 引擎
+
+- `src/embodied_agent/speech/engines/porcupine_wakeup.py` — 删除整个文件
+- `src/embodied_agent/speech/engines/base.py` — 工厂函数移除 "porcupine" 分支
+- `src/embodied_agent/speech/config.py` — `wakeup_engine` 的 Literal 收窄为 `["azure", "oww"]`
+- `pyproject.toml` — 移除 pvporcupine 依赖
 
 ## 功能点
 

@@ -33,7 +33,6 @@ def create_wake_word_engine(
 
     Supported engines:
       - "azure": Azure Speech keyword recognition (.table model)
-      - "porcupine": Picovoice Porcupine (.ppn model)
       - "oww": openWakeWord embedding + sklearn 分类器
     """
     keyword_model_path = Path(keyword_model_path)
@@ -41,10 +40,6 @@ def create_wake_word_engine(
         from .azure_wakeup import AzureKeywordWakeWord
 
         return AzureKeywordWakeWord(keyword_model_path)
-    if engine == "porcupine":
-        from .porcupine_wakeup import PorcupineWakeWord
-
-        return PorcupineWakeWord(keyword_path=keyword_model_path, **kwargs)
     if engine == "oww":
         from .oww_wakeup import OwwWakeWord
 

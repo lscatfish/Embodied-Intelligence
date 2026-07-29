@@ -185,7 +185,7 @@ class SpeechConfig(BaseSettings):
 
     # 模型与引擎
     keyword_model_path: Path
-    wakeup_engine: Literal["azure", "porcupine"] = "azure"
+    wakeup_engine: Literal["azure", "oww"] = "azure"
     vad_model_path: Path
     vad_threshold: float = 0.5
     vad_min_speech_ms: int = 128

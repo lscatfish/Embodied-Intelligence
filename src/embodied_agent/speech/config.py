@@ -44,7 +44,7 @@ class SpeechConfig(BaseSettings):
         default=SPEECH_RESOURCES / "wakeup_xiaoyitx.table",
         description="Azure keyword recognition model (.table)",
     )
-    wakeup_engine: Literal["azure", "porcupine", "oww"] = Field(
+    wakeup_engine: Literal["azure", "oww"] = Field(
         default="azure",
         description="Wake word engine type",
     )
