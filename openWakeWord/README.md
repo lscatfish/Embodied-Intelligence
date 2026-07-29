@@ -3,7 +3,7 @@
 ## 概述
 
 使用 [openWakeWord](https://github.com/dscripka/openWakeWord) 的音频 embedding 模型作为特征提取器，
-训练了一个轻量级 LogisticRegression 分类器来检测中文唤醒词「小具同学」。
+训练了一个轻量级 SGDClassifier(log_loss) 分类器来检测中文唤醒词「小具同学」。
 
 **方案选择原因**：openWakeWord 的完整合成数据训练管线仅支持英文（依赖英文 TTS + phonemizer），
 中文唤醒词无法走该路径。因此采用其预训练的 melspectrogram + speech_embedding 模型提取 96 维音频特征，
@@ -22,12 +22,16 @@ openWakeWord/
 │   ├── negative/              # 负样本-自有（不含唤醒词的语音）
 │   ├── quiet/                 # 负样本-静音（麦克风电噪/无人声环境底噪）
 │   ├── ESC-50-master/         # 负样本-ESC（环境声音数据集，不复制，直接读取）
+│   ├── Mandarin_Chinese_Conversational_Speech_Corpus/
+│   │   └── WAV/               # 负样本-普通话（对话语料，16kHz 原生，不复制，直接读取）
 │   ├── wav/                   # [自动生成] 正样本 16kHz WAV 缓存
 │   ├── wav_negative/          # [自动生成] 自有负样本 16kHz WAV 缓存
 │   └── wav_quiet/             # [自动生成] 静音负样本 16kHz WAV 缓存
 ├── output/
-│   └── xiaoju_wakeword.pkl    # 训练好的分类器模型 (50 KB)
-├── train_model.py             # 训练脚本（自动转换 + 增强 + 并行提取 + 训练）
+│   ├── xiaoju_wakeword.pkl    # 训练好的分类器模型 (50 KB)
+│   ├── feature_cache/         # [自动生成] 分源特征窗口缓存（--reuse-cache 复用）
+│   └── features.dat           # [自动生成] 训练用特征 memmap
+├── train_model.py             # 训练脚本（流式：转换 → 增强 → 分段提取落盘 → mini-batch 训练）
 ├── test_offline.py            # 离线验证脚本
 ├── demo_realtime.py           # 实时麦克风检测 Demo
 ├── pyproject.toml             # 独立 uv 环境配置
@@ -62,36 +66,41 @@ uv run python demo_realtime.py --list-devices     # 查看音频设备
 | `train_data/negative/` | 负样本-自有 | 不含唤醒词的语音（其他词句、日常对话等） |
 | `train_data/quiet/` | 负样本-静音 | 麦克风电噪、无人声的环境底噪（提升"没声音时不误唤醒") |
 | `train_data/ESC-50-master/` | 负样本-ESC | 2000 个环境声音（狗叫、雨声、键盘、引擎等），直接从原目录读取不复制 |
+| `train_data/Mandarin_Chinese_Conversational_Speech_Corpus/WAV/` | 负样本-普通话 | 30 条普通话对话（单条 5~9 分钟，约 4 小时），提升"日常中文对话不误唤醒"；直接从原目录读取不复制 |
 
 **规则**：只要录音里没有"小具同学"四个字，都算负样本。
 
-## 训练流程
+## 训练流程（流式，内存可控）
 
 1. **格式转换**：自动检测所有音频文件，ffmpeg 统一转为 16kHz 16bit mono WAV
-2. **数据增强**（仅正样本）：时间偏移 ±100ms、变速 0.9~1.1x、加高斯噪声 SNR 20~40dB、音量扰动 0.7~1.3x，每条原始录音生成 5 个增强版本；负样本（自有/静音/ESC）均不增强
-3. **特征提取**：三源负样本分别 joblib 多线程并行提取（threading 后端），tqdm 显示进度
-4. **负样本混合**：按 `--neg-mix` 权重在 自有/ESC/静音 三源间分配（不够则有放回过采样，超出则随机降采样），总量由 `--max-neg` 控制
-5. **正样本过采样**：按 `--pos-ratio` 把正样本调整到相对负样本的目标比例
-6. **训练**：StandardScaler + LogisticRegression (C=0.01)，5 折交叉验证
+2. **数据增强**（仅正样本）：时间偏移 ±100ms、变速 0.9~1.1x、加高斯噪声 SNR 20~40dB、音量扰动 0.7~1.3x，每条原始录音生成 5 个增强版本；负样本（自有/ESC/普通话/静音）均不增强
+3. **特征提取（流式落盘）**：长音频按 30 秒分段（2 秒重叠）提特征，分块写入 `output/feature_cache/`，全程不在内存堆积全量特征；超大源（ESC-50/普通话）按 `--max-neg` 预算提前停止；四源负样本 joblib 多线程并行提取
+4. **负样本混合**：按 `--neg-mix` 权重在 自有/ESC/普通话/静音 四源间分配（不够则有放回过采样，超出则随机降采样），总量由 `--max-neg` 控制；选取的窗口逐块拷贝进 `output/features.dat` memmap，同时增量拟合 StandardScaler
+5. **正样本配比**：`--pos-ratio` 通过 sample_weight 实现（不物理复制），正样本总权重 = pos_ratio × 负样本总权重
+6. **训练（边加载边训练）**：SGDClassifier(log_loss).partial_fit 按 mini-batch 从 memmap 随机取数，多轮 epoch，逐轮报告 5% held-out 验证集准确率
 
 ## 训练参数（控制训练量与配比）
 
 | 参数 | 作用 | 默认 |
 |------|------|------|
-| `--pos-ratio` | 正样本过采样后与负样本的目标数量比例（1.0=1:1 平衡） | 1.0 |
+| `--pos-ratio` | 正样本总权重与负样本的目标比例（1.0=1:1 平衡，sample_weight 实现） | 1.0 |
 | `--max-neg` | 负样本窗口总数上限（0=不限制，全量） | 0 |
-| `--neg-mix` | 三源负样本比例 `自有:ESC:静音`，如 `1:4:2`；缺省则三源全量混合 | 无 |
+| `--neg-mix` | 四源负样本比例 `自有:ESC:普通话:静音`，如 `1:2:2:1`；缺省则四源全量混合 | 无 |
 | `--n-augments` | 每条正样本的数据增强倍数 | 5 |
+| `--epochs` | 流式训练轮数 | 3 |
+| `--batch-size` | mini-batch 窗口数 | 8192 |
+| `--alpha` | SGD L2 正则强度 | 1e-4 |
+| `--reuse-cache` | 复用 `output/feature_cache/` 已提取特征，跳过转换与提取（调参用；数据变更后勿用） | 关 |
 
 ```bash
-# 负样本总量 10000，三源均衡，正负 1:1
-uv run python train_model.py --max-neg 10000 --neg-mix 1:1:1
+# 负样本总量 60000，四源 1:2:2:1，正负权重 1:1（推荐起步配置）
+uv run python train_model.py --max-neg 60000 --neg-mix 1:2:2:1
 
-# 拉高静音比例（无人声时更不易误唤醒），正样本占负样本 0.8
-uv run python train_model.py --max-neg 12000 --neg-mix 1:2:3 --pos-ratio 0.8
+# 拉高静音与普通话比例（更不易误唤醒），正样本权重占负样本 0.8
+uv run python train_model.py --max-neg 60000 --neg-mix 1:2:3:2 --pos-ratio 0.8
 
-# 正样本偏少时加大增强倍数
-uv run python train_model.py --max-neg 8000 --n-augments 10
+# 调参迭代：复用特征缓存，只重跑混合与训练
+uv run python train_model.py --max-neg 60000 --neg-mix 1:2:2:1 --reuse-cache --epochs 5 --alpha 5e-5
 ```
 
 ## 纯推理部署开销
@@ -100,7 +109,7 @@ uv run python train_model.py --max-neg 8000 --n-augments 10
 |------|------|------|
 | melspectrogram.onnx | 1.1 MB | 音频 → 梅尔频谱 |
 | embedding_model.onnx | 1.3 MB | 频谱 → 96 维向量 |
-| xiaoju_wakeword.pkl | 50 KB | LogisticRegression 分类器 |
+| xiaoju_wakeword.pkl | 50 KB | SGDClassifier(log_loss) 分类器 |
 | **合计** | **~2.5 MB** | |
 
 - 运行时依赖：onnxruntime（CPU）+ numpy + scipy + scikit-learn
@@ -111,7 +120,7 @@ uv run python train_model.py --max-neg 8000 --n-augments 10
 ## 技术细节
 
 1. **特征提取**：音频 → melspectrogram (76帧x32) → speech_embedding (96维)，与 openWakeWord 推理管线一致
-2. **分类器**：StandardScaler + LogisticRegression (C=0.01)，输入为 16 帧 embedding 拼接（1536 维）
+2. **分类器**：StandardScaler + SGDClassifier(log_loss, alpha=1e-4)，输入为 16 帧 embedding 拼接（1536 维）；partial_fit 增量训练，产物仍是可 predict_proba 的 sklearn Pipeline
 3. **实时检测**：每 80ms 处理一个音频块，滑窗更新 embedding 缓冲区，达到 16 帧时做预测
 4. **冷却机制**：检测到唤醒词后 2 秒内不重复触发
 
@@ -132,10 +141,11 @@ uv run python train_model.py --max-neg 8000 --n-augments 10
 - [x] 数据增强（变速、加噪、时间偏移、音量扰动）
 - [x] ESC-50 环境声音数据集作为负样本
 - [x] 静音（麦克风电噪）作为独立负样本源
-- [x] 三源负样本比例 + 训练量可配（--neg-mix / --max-neg / --pos-ratio）
-- [x] 正样本过采样平衡
+- [x] 普通话对话语料作为独立负样本源（降低日常中文对话误唤醒）
+- [x] 四源负样本比例 + 训练量可配（--neg-mix / --max-neg / --pos-ratio）
+- [x] 流式训练（特征落盘 + memmap + partial_fit，内存可控）
 - [x] joblib 多线程并行特征提取
-- [ ] 尝试小型 MLP / 1D-CNN 替代 LogisticRegression（捕捉时序结构）
+- [ ] 尝试小型 MLP / 1D-CNN 替代线性分类器（捕捉时序结构）
 - [ ] 换用 wav2vec2 / HuBERT 特征提取器（更强表达力，推理更重）
 - [ ] 集成 VAD（静音检测）减少无效推理
 - [ ] 封装为 WebSocket 服务对接 EAI_BOX
