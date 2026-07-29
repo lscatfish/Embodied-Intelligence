@@ -57,11 +57,14 @@
         </thead>
         <tbody>
           <template v-for="c in colors" :key="c.en">
-            <tr v-for="(s, i) in samplesOf(c.en)" :key="c.en + i">
+            <tr v-for="(s, i) in samplesOf(c.en)" :key="c.en + i" :class="{ 'flag-row': s.flags && s.flags.length }">
               <td><span class="color-dot" :style="{ background: c.hex }"></span>{{ c.zh }}</td>
               <td class="mono">{{ i + 1 }}</td>
               <td class="mono">{{ s.area.toFixed(0) }}px²</td>
-              <td class="mono dim">{{ hsvSummary(s) }}</td>
+              <td class="mono dim">
+                {{ hsvSummary(s) }}
+                <span v-if="s.flags && s.flags.includes('low_saturation')" class="flag-tag">{{ $t('colorCalib.flagLowSat') }}</span>
+              </td>
               <td><button class="danger" :disabled="busy" @click="onDeleteSample(c.en, i)">{{ $t('colorCalib.deleteSample') }}</button></td>
             </tr>
           </template>
@@ -363,8 +366,12 @@ export default {
         ctx.stroke()
         ctx.fillStyle = color + (selected ? '55' : '22')
         ctx.fill()
-        ctx.fillStyle = '#ffffff'
-        ctx.font = '12px monospace'
+        // 标签：黑字白描边（亮底照片上白字看不见）
+        ctx.font = 'bold 12px monospace'
+        ctx.lineWidth = 3
+        ctx.strokeStyle = '#ffffff'
+        ctx.strokeText(`#${i + 1} ${cand.guessed_color}`, cand.corners_px[0][0] * sx + 4, cand.corners_px[0][1] * sy + 14)
+        ctx.fillStyle = '#111111'
         ctx.fillText(`#${i + 1} ${cand.guessed_color}`, cand.corners_px[0][0] * sx + 4, cand.corners_px[0][1] * sy + 14)
       })
 
@@ -423,6 +430,8 @@ table { border-collapse: collapse; font-size: 13px; width: 100%; }
 th, td { border: 1px solid #e5e7eb; padding: 4px 10px; text-align: left; }
 th { background: #f9fafb; }
 .color-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+.flag-row { background: #fef9c3; }
+.flag-tag { font-size: 11px; background: #facc15; color: #713f12; padding: 1px 6px; border-radius: 4px; margin-left: 6px; }
 .toast { position: fixed; bottom: 20px; right: 20px; background: #166534; color: #fff; padding: 10px 16px; border-radius: 6px; font-size: 13px; }
 .toast.error { background: #991b1b; }
 </style>

@@ -335,6 +335,7 @@
     "deleteSample": "删除",
     "confirmDelete": "确认删除 {color} 第 {index} 个样本？",
     "deleted": "样本已删除",
+    "flagLowSat": "疑似坏样本（饱和度异常，建议删除重采）",
     "imageTitle": "相机图像",
     "noImage": "尚未拍照",
     "guessedColor": "猜测",

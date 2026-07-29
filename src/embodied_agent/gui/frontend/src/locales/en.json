@@ -335,6 +335,7 @@
     "deleteSample": "Delete",
     "confirmDelete": "Delete {color} sample #{index}?",
     "deleted": "Sample deleted",
+    "flagLowSat": "Suspect sample (abnormal saturation; delete and re-sample)",
     "imageTitle": "Camera Image",
     "noImage": "No capture yet",
     "guessedColor": "Guess",
