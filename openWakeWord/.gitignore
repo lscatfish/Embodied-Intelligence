@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+output/
+
+# 所有音频文件不上传
+train_data/*.m4a
+train_data/*.wav
+train_data/wav/
+train_data/wav_negative/
+train_data/negative/
+models/*.onnx
