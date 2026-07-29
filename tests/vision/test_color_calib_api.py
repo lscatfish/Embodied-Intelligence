@@ -154,3 +154,47 @@ class TestColorSampleFlow:
             json={**base, "color": "RED", "image_filename": "../../etc/passwd", "corners_px": [[1, 2]] * 4},
         )
         assert resp.status_code in (400, 404)
+
+    def test_sample_rejects_low_saturation(self, color_app):
+        """护栏：框到灰色背景（S 中位数≈0）的采样被拒绝，不入库。"""
+        client, _ = color_app
+        resp = client.post(
+            "/api/calibration/color/sample",
+            json={
+                "waypoint": "source_area_obs",
+                "color": "GREEN",
+                "image_filename": "00_test.jpeg",
+                "rect": [40, 40, 80, 80],  # 纯灰背景区
+            },
+        )
+        assert resp.status_code == 400
+        assert "饱和度" in resp.json()["detail"]
+        resp = client.get("/api/calibration/color/profile/source_area_obs")
+        assert resp.json()["colors"]["GREEN"]["count"] == 0
+
+    def test_profile_marks_low_saturation_samples(self, color_app):
+        """健康标记：S 下限 < 30 的存量样本在档案查询中被打 low_saturation 标。"""
+        client, tmp_path = color_app
+        from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample
+
+        store = ColorProfileStore(base_dir=tmp_path / "colors")
+        store.add_sample(
+            "source_area_obs",
+            "GREEN",
+            ColorSample(ranges=[{"H": (60, 80), "S": (100, 200), "V": (100, 200)}], area=5000),
+        )
+        store.add_sample(
+            "source_area_obs", "GREEN", ColorSample(ranges=[{"H": (75, 100), "S": (0, 63), "V": (62, 175)}], area=4972)
+        )
+        # S 下限 24~26 的暗色样本是合法的（量化+边距的正常结果），不应被标记
+        store.add_sample(
+            "source_area_obs",
+            "GREEN",
+            ColorSample(ranges=[{"H": (60, 79), "S": (24, 105), "V": (48, 196)}], area=98854),
+        )
+
+        resp = client.get("/api/calibration/color/profile/source_area_obs")
+        samples = resp.json()["colors"]["GREEN"]["samples"]
+        assert samples[0]["flags"] == []
+        assert samples[1]["flags"] == ["low_saturation"]
+        assert samples[2]["flags"] == []

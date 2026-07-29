@@ -853,6 +853,11 @@ def create_router(
     from embodied_agent.vision.opencv.color_profile import ColorProfileStore, sample_color_region
 
     _six_colors = set(ZH_TO_EN.values())
+    # 采样护栏：饱和度中位数下限（低于此值视为框错目标——白边/阴影/灰面）
+    _min_sample_saturation = 60
+    # 档案健康标记：S 下限低于此值的样本标记为 low_saturation（疑似坏样本，供前端标黄）。
+    # 阈值给 10 而非 30：暗色托盘样本量化下限本就二十几（含边距），S 下限≈0 才是真框错
+    _low_sat_flag_threshold = 10
 
     def _color_backend():
         """OpenCV 后端（取共享档案存储与 detect_pixels）。Agent 未启动或非 opencv 模式返回 None。"""
@@ -926,6 +931,15 @@ def create_router(
             sample = await asyncio.to_thread(sample_color_region, image, contour=contour, rect=req.rect)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # 采样护栏：低饱和样本多半是框到了托盘白边/阴影/灰面（GREEN S=0 污染事件的教训），拒绝入库
+        if sample.median_hsv is not None and sample.median_hsv[1] < _min_sample_saturation:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"采样区域饱和度中位数过低（S={sample.median_hsv[1]} < {_min_sample_saturation}），"
+                    "可能框到了托盘白边/阴影/灰面，请重新框选彩色区域"
+                ),
+            )
         store = _color_store()
         store.add_sample(req.waypoint, color_en, sample)
         _reload_backend(req.waypoint)
@@ -944,12 +958,18 @@ def create_router(
 
     @router.get("/calibration/color/profile/{waypoint}")
     async def color_profile_get(waypoint: str):
-        """查询观察位颜色档案：六色样本数与样本明细。"""
+        """查询观察位颜色档案：六色样本数与样本明细（含健康标记）。"""
         store = _color_store()
         colors = {}
         for color in sorted(_six_colors):
             samples = store.list_samples(waypoint, color)
-            colors[color] = {"count": len(samples), "samples": [s.to_dict() for s in samples]}
+            items = []
+            for s in samples:
+                flags = []
+                if any(r["S"][0] < _low_sat_flag_threshold for r in s.ranges):
+                    flags.append("low_saturation")  # 疑似框到白边/阴影的坏样本
+                items.append({**s.to_dict(), "flags": flags})
+            colors[color] = {"count": len(samples), "samples": items}
         return {
             "waypoint": waypoint,
             "color_profile": "calibrated" if store.has_profile(waypoint) else "default",

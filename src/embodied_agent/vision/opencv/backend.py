@@ -42,10 +42,9 @@ def _key(waypoint: str, layer: str) -> str:
 
 # find_candidates：同块去重的中心距（px）
 _DEDUPE_DIST_PX = 80
-# 碎片过滤下限 = max(画面面积 × _FRAGMENT_IMG_RATIO, 最大候选面积 × _FRAGMENT_MAX_RATIO)
-# 画面项防"全是杂物时下限塌缩"，比例项随真块尺度缩放（1_2 警示牌 1028px²/块 6万 ≈ 1.6%）
+# 碎片过滤下限 = 画面面积 × 比例（1_2 警示牌 1028px² / 6.3MP ≈ 0.016%）。
+# 故意不用"最大候选面积×比例"：坏样本罩住桌面时巨型误检会把下限撑过真块（红托盘被误杀事件）
 _FRAGMENT_IMG_RATIO = 0.0005
-_FRAGMENT_MAX_RATIO = 0.2
 
 
 class OpenCVDetectBackend:
@@ -86,9 +85,17 @@ class OpenCVDetectBackend:
         image_dir: str = "./data/images",
         detector: ColorDetector | None = None,
         vm_client=None,
+        color_profiles: ColorProfileStore | None = None,
     ) -> OpenCVDetectBackend:
         """扫描标定目录，加载全部观察位的全部层（cli 启动与热更新共用同一套加载逻辑）。"""
-        backend = cls(models={}, image_dir=image_dir, detector=detector, vm_client=vm_client, base_dir=base_dir)
+        backend = cls(
+            models={},
+            image_dir=image_dir,
+            detector=detector,
+            vm_client=vm_client,
+            base_dir=base_dir,
+            color_profiles=color_profiles,
+        )
         base = Path(base_dir)
         HomographyModel.migrate_legacy(base)
         if base.exists():
@@ -179,7 +186,7 @@ class OpenCVDetectBackend:
         候选来源取并集：该观察位有颜色档案时档案检测（框准、色对）+ 默认阈值检测
         （召回兜底——重做标定的场景正是旧档案已失效，单靠旧范围会把要重采的块漏掉）；
         同一色块两路都检出时按中心距去重，档案命中优先（猜测色以档案为准）。
-        最后按碎片下限过滤（画面面积与最大候选面积双因子），杀掉碎片/环境小色块。
+        最后按画面面积比例下限过滤，杀掉碎片/环境小色块。
         """
         raw: list[tuple[str, dict, bool]] = []  # (颜色, 检出, 是否档案命中)
         for color in sorted(self._detector.colors()):
@@ -203,7 +210,7 @@ class OpenCVDetectBackend:
         if not kept:
             return []
         img_area = image.shape[0] * image.shape[1]
-        floor = max(img_area * _FRAGMENT_IMG_RATIO, max(det["area"] for _, det, _ in kept) * _FRAGMENT_MAX_RATIO)
+        floor = img_area * _FRAGMENT_IMG_RATIO
         candidates = []
         for color, det, _ in kept:
             if det["area"] < floor:

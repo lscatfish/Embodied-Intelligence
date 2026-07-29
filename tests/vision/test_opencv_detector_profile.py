@@ -91,3 +91,50 @@ class TestProfileMode:
         assert det.detect(img, "RED") == []
         img2 = hsv_block_image((60, 200, 200))  # 绿
         assert len(det.detect(img2, "GREEN")) == 1
+
+
+class TestPerSampleMatchers:
+    """matchers 形态（每样本独立面积窗口）：远/近景混采场景的泛用性核心。"""
+
+    def _far_near_profile(self):
+        """远景样本（小面积）+ 近景样本（大面积），HSV 范围相同。"""
+        rng = [{"H": (100, 115), "S": (150, 210), "V": (100, 160)}]
+        return {
+            "matchers": [
+                {"ranges": rng, "area": (400, 2500)},  # 远景窗口
+                {"ranges": rng, "area": (9000, 30000)},  # 近景窗口
+            ]
+        }
+
+    def test_far_and_near_both_detected(self):
+        """远景小块与近景大块各自命中自己的窗口。"""
+        img = hsv_block_image(
+            (107, 180, 128),
+            center=(160, 240),
+            size_px=40,  # 近景 1600→超远窗口? 40²=1600 在远景(400,2500)
+            extra_blocks=[((107, 180, 128), (480, 240), 120)],  # 近景 14400 在近景窗口
+        )
+        det = ColorDetector()
+        results = det.detect(img, "BLUE", profile=self._far_near_profile())
+        assert len(results) == 2
+
+    def test_midsize_fragment_rejected_by_both_windows(self):
+        """面积介于两窗口之间的碎片：HSV 命中但两个面积窗口都不收 → 过滤。"""
+        img = hsv_block_image(
+            (107, 180, 128),
+            center=(480, 240),
+            size_px=120,  # 真块（近景窗口）
+            extra_blocks=[((107, 180, 128), (160, 240), 70)],  # 4900：两窗口之间
+        )
+        det = ColorDetector()
+        results = det.detect(img, "BLUE", profile=self._far_near_profile())
+        assert len(results) == 1
+        assert results[0]["area"] == pytest.approx(120 * 120, rel=0.15)
+
+    def test_same_block_two_matchers_deduped(self):
+        """同一块同时命中两个匹配器（窗口重叠）→ 去重为一个。"""
+        rng = [{"H": (100, 115), "S": (150, 210), "V": (100, 160)}]
+        profile = {"matchers": [{"ranges": rng, "area": (1000, 20000)}, {"ranges": rng, "area": (1000, 20000)}]}
+        img = hsv_block_image((107, 180, 128), size_px=60)
+        det = ColorDetector()
+        assert len(det.detect(img, "BLUE", profile=profile)) == 1

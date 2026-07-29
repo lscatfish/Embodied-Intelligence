@@ -49,18 +49,24 @@ _SV_MAX = 255
 
 @dataclass
 class ColorSample:
-    """一次采样的结果：HSV 范围（可多段）+ 轮廓面积。"""
+    """一次采样的结果：HSV 范围（可多段）+ 轮廓面积 + 中位数（护栏/展示用）。"""
 
     ranges: list[dict[str, tuple[int, int]]]
     area: float
+    median_hsv: tuple[int, int, int] | None = None
 
     def to_dict(self) -> dict:
-        return {"ranges": [{k: list(v) for k, v in r.items()} for r in self.ranges], "area": self.area}
+        return {
+            "ranges": [{k: list(v) for k, v in r.items()} for r in self.ranges],
+            "area": self.area,
+            "median_hsv": list(self.median_hsv) if self.median_hsv else None,
+        }
 
     @classmethod
     def from_dict(cls, data: dict) -> ColorSample:
         ranges = [{k: tuple(v) for k, v in r.items()} for r in data["ranges"]]
-        return cls(ranges=ranges, area=float(data["area"]))
+        med = data.get("median_hsv")
+        return cls(ranges=ranges, area=float(data["area"]), median_hsv=tuple(med) if med else None)
 
 
 def sample_color_region(
@@ -116,7 +122,8 @@ def sample_color_region(
         ranges.append({"H": (0, h_hi - 180), "S": s_range, "V": v_range})
     else:
         ranges.append({"H": (h_lo, h_hi), "S": s_range, "V": v_range})
-    return ColorSample(ranges=ranges, area=area)
+    median_hsv = tuple(int(v) for v in np.median(pixels, axis=0))
+    return ColorSample(ranges=ranges, area=area, median_hsv=median_hsv)
 
 
 def _dominant_pixels(pixels: np.ndarray) -> np.ndarray:
@@ -138,13 +145,18 @@ def _dominant_pixels(pixels: np.ndarray) -> np.ndarray:
 
 
 def merge_samples(samples: list[ColorSample]) -> dict | None:
-    """同色多样本编译为检测档案：范围并集（多段）+ 面积窗口。空列表返回 None。"""
+    """同色多样本编译为检测档案：{"matchers": [{"ranges", "area"}, ...]}，每样本一个匹配器。
+
+    检出必须同时命中某一样本的 HSV 范围与该样本自己的面积窗口（×[AREA_MIN/MAX_FACTOR]）。
+    远景/近景混采时面积可差几十倍，合并 min~max 的全局窗口会形同虚设，故按样本独立开窗。
+    空列表返回 None。
+    """
     if not samples:
         return None
-    ranges = [r for s in samples for r in s.ranges]
-    lo = min(s.area for s in samples) * AREA_MIN_FACTOR
-    hi = max(s.area for s in samples) * AREA_MAX_FACTOR
-    return {"ranges": ranges, "area": (lo, hi)}
+    matchers = [
+        {"ranges": list(s.ranges), "area": (s.area * AREA_MIN_FACTOR, s.area * AREA_MAX_FACTOR)} for s in samples
+    ]
+    return {"matchers": matchers}
 
 
 @dataclass

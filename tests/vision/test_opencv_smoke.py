@@ -25,6 +25,7 @@ class TestOpenCVSmokeEndToEnd:
     def calibrated_backend(self, tmp_path):
         """完成标定的 OpenCV 后端。"""
         from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+        from embodied_agent.vision.opencv.color_profile import ColorProfileStore
         from embodied_agent.vision.opencv.detector import ColorDetector
         from embodied_agent.vision.opencv.homography import HomographyModel
 
@@ -51,6 +52,7 @@ class TestOpenCVSmokeEndToEnd:
             base_dir=str(tmp_path),
             image_dir=str(tmp_path),
             detector=ColorDetector(),
+            color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"),  # 隔离真实标定数据
         )
         return backend
 

@@ -130,12 +130,12 @@ class TestFindCandidates:
         assert cands[0]["guessed_color"] == "YELLOW"
 
     def test_fragment_filter_drops_tiny_and_env(self, tmp_path):
-        """碎片（同色小角）与环境小色块（警示牌）被面积比例过滤，真块保留。"""
+        """碎片（同色小角）与环境小色块（警示牌）被画面比例下限过滤，真块保留。"""
         img = np.zeros((480, 640, 3), dtype=np.uint8)
         img[:] = (40, 40, 40)
         _hsv_rect(img, 320, 240, 60, (0, 220, 220))  # 红真块 3600px²
         _hsv_rect(img, 100, 100, 10, (0, 220, 220))  # 同色碎片 100px²
-        _hsv_rect(img, 540, 100, 25, (15, 220, 220))  # 环境橙块 625px²
+        _hsv_rect(img, 540, 100, 12, (15, 220, 220))  # 环境橙块 144px²（下限=307200×0.0005≈154）
         cands = self._backend(tmp_path).find_candidates(img, None)
         assert len(cands) == 1
         assert cands[0]["guessed_color"] == "RED"

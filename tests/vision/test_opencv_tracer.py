@@ -111,6 +111,7 @@ class TestOpenCVDetectBackend:
     def backend_with_identity_homography(self, tmp_path):
         """OpenCVDetectBackend + 简单缩放 homography。"""
         from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+        from embodied_agent.vision.opencv.color_profile import ColorProfileStore
         from embodied_agent.vision.opencv.homography import HomographyModel
 
         model = HomographyModel(waypoint="source_area_obs")
@@ -120,6 +121,7 @@ class TestOpenCVDetectBackend:
             models={"source_area_obs@default": model},
             defaults={"source_area_obs": "default"},
             image_dir=str(tmp_path),
+            color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"),  # 隔离真实标定数据
         )
         return backend
 

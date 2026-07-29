@@ -114,13 +114,15 @@ class TestMergeSamples:
     def _sample(self, h: int, area: float) -> ColorSample:
         return ColorSample(ranges=[{"H": (h, h + 4), "S": (100, 200), "V": (100, 200)}], area=area)
 
-    def test_union_ranges_and_area_window(self):
+    def test_per_sample_matchers(self):
+        """每样本独立匹配器：范围各自保留，面积窗口各自独立（远/近景混采不互相稀释）。"""
         profile = merge_samples([self._sample(100, 10000), self._sample(110, 20000)])
         assert profile is not None
-        assert len(profile["ranges"]) == 2  # 两段范围都保留（掩码并集）
-        lo, hi = profile["area"]
-        assert lo == pytest.approx(10000 * 0.4)
-        assert hi == pytest.approx(20000 * 2.5)
+        matchers = profile["matchers"]
+        assert len(matchers) == 2
+        assert matchers[0]["ranges"] == [{"H": (100, 104), "S": (100, 200), "V": (100, 200)}]
+        assert matchers[0]["area"] == (pytest.approx(10000 * 0.4), pytest.approx(10000 * 2.5))
+        assert matchers[1]["area"] == (pytest.approx(20000 * 0.4), pytest.approx(20000 * 2.5))
 
     def test_empty_returns_none(self):
         assert merge_samples([]) is None
@@ -146,8 +148,10 @@ class TestColorProfileStore:
         store.add_sample("tray_area", "RED", s2)
         profile = store.profile_for("tray_area", "RED")
         assert profile is not None
-        assert len(profile["ranges"]) == 2
-        assert profile["area"] == (pytest.approx(30000 * 0.4), pytest.approx(40000 * 2.5))
+        assert len(profile["matchers"]) == 2  # 每样本一个匹配器
+        areas = sorted(m["area"][0] for m in profile["matchers"])
+        assert areas[0] == pytest.approx(30000 * 0.4)
+        assert areas[1] == pytest.approx(40000 * 0.4)
 
     def test_missing_file_returns_empty(self, tmp_path):
         store = ColorProfileStore(base_dir=tmp_path)
