@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from pathlib import Path
+from statistics import median
 
 import cv2
 
@@ -45,6 +47,19 @@ _DEDUPE_DIST_PX = 80
 # 碎片过滤下限 = 画面面积 × 比例（1_2 警示牌 1028px² / 6.3MP ≈ 0.016%）。
 # 故意不用"最大候选面积×比例"：坏样本罩住桌面时巨型误检会把下限撑过真块（红托盘被误杀事件）
 _FRAGMENT_IMG_RATIO = 0.0005
+# 同一观察平面的综合色块面积应接近中位数；真实完整色块均落在 ±25%，更偏离的视为局部或异常框。
+_UNIFORM_AREA_MIN_FACTOR = 0.75
+_UNIFORM_AREA_MAX_FACTOR = 1.25
+_UNIFORM_AREA_MIN_COUNT = 3
+
+
+@dataclass
+class OpenCVDetectionBatch:
+    """同一次 CAPTURE 的世界坐标对象、像素检测结果和原图路径。"""
+
+    objects: list[VisionObject]
+    detections: list[dict]
+    image_path: str
 
 
 class OpenCVDetectBackend:
@@ -134,6 +149,18 @@ class OpenCVDetectBackend:
         capture_pose: 拍照位姿，用于位移补偿（多点采样：相机从标定位平移到当前位）。
         拍照统一经 VmClient CAPTURE 后取最新图。
         """
+        batch = await self.detect_with_evidence(color, waypoint, capture_pose, layer=layer)
+        return batch.objects
+
+    async def detect_with_evidence(
+        self,
+        color: str,
+        waypoint: str,
+        capture_pose: RobotPose,
+        *,
+        layer: str | None = None,
+    ) -> OpenCVDetectionBatch:
+        """检测并保留同一次 CAPTURE 的像素结果和图片路径，供权威校核接口展示。"""
         model = self._resolve_model(waypoint, layer)
 
         if self._vm_client is not None:
@@ -150,7 +177,7 @@ class OpenCVDetectBackend:
             results.append(
                 VisionObject(x=x_mm / 1000.0, y=y_mm / 1000.0, z=0.0, angle=angle_deg, capture_pose=capture_pose)
             )
-        return results
+        return OpenCVDetectionBatch(objects=results, detections=detections, image_path=path)
 
     def _resolve_model(self, waypoint: str, layer: str | None) -> HomographyModel:
         """按（观察位, 层）取标定模型。层缺省用默认层；错误三分见 CalibrationNotReadyError。"""
@@ -186,7 +213,8 @@ class OpenCVDetectBackend:
         候选来源取并集：该观察位有颜色档案时档案检测（框准、色对）+ 默认阈值检测
         （召回兜底——重做标定的场景正是旧档案已失效，单靠旧范围会把要重采的块漏掉）；
         同一色块两路都检出时按中心距去重，档案命中优先（猜测色以档案为准）。
-        最后按画面面积比例下限过滤，杀掉碎片/环境小色块。
+        最后按画面面积比例下限过滤碎片；候选不少于 3 个时，再按中位面积 ±25%
+        过滤局部或异常框，保证同一观察平面的综合色块面积近似一致。
         """
         raw: list[tuple[str, dict, bool]] = []  # (颜色, 检出, 是否档案命中)
         for color in sorted(self._detector.colors()):
@@ -220,10 +248,17 @@ class OpenCVDetectBackend:
             return []
         img_area = image.shape[0] * image.shape[1]
         floor = img_area * _FRAGMENT_IMG_RATIO
+        area_candidates = [(color, det) for color, det in contained_free if det["area"] >= floor]
+        if len(area_candidates) >= _UNIFORM_AREA_MIN_COUNT:
+            reference_area = median(det["area"] for _, det in area_candidates)
+            area_candidates = [
+                (color, det)
+                for color, det in area_candidates
+                if reference_area * _UNIFORM_AREA_MIN_FACTOR <= det["area"] <= reference_area * _UNIFORM_AREA_MAX_FACTOR
+            ]
+
         candidates = []
-        for color, det in contained_free:
-            if det["area"] < floor:
-                continue
+        for color, det in area_candidates:
             candidates.append(
                 {
                     "index": len(candidates),
