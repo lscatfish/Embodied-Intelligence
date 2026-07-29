@@ -278,11 +278,16 @@ def main(pos_ratio: float = 1.0, max_neg: int = 0, n_augments: int = 5, neg_mix:
         total_budget = max_neg if max_neg > 0 else sum(len(v) for v in neg_sources.values())
         total_w = sum(neg_mix.values()) or 1.0
         neg_parts = []
+        name_map = {"own": "自有", "esc": "ESC", "quiet": "静音"}
+        print(
+            f"\n负样本混合 (总量 {total_budget}): "
+            f"自有={neg_mix['own']} : ESC={neg_mix['esc']} : 静音={neg_mix['quiet']}"
+        )
         for key, arr in neg_sources.items():
             target = int(round(total_budget * neg_mix[key] / total_w))
             part = _resample_to(arr, target, rng)
             neg_parts.append(part)
-            print(f"  负样本-{key}: {len(arr)} -> {len(part)} (权重 {neg_mix[key]})")
+            print(f"  负样本-{name_map[key]}: {len(arr)} -> {len(part)} (权重 {neg_mix[key]})")
         X_neg = np.vstack(neg_parts) if neg_parts else empty_windows
     else:
         X_neg = np.vstack([X_own, X_esc, X_quiet])
@@ -356,7 +361,7 @@ if __name__ == "__main__":
         "--neg-mix",
         type=str,
         default=None,
-        help="三源负样本比例 自有:ESC:静音，如 1:4:2。配合 --max-neg 定总量；缺省则三源全量混合",
+        help="三源负样本权重，顺序固定为 [自有:ESC:静音]，如 1:2:3 表示 自有1/ESC2/静音3。配合 --max-neg 定总量；缺省则三源全量混合",
     )
     args = parser.parse_args()
 
