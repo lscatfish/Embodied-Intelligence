@@ -28,6 +28,10 @@ class ColorDetector:
     def __init__(self, thresholds: dict | None = None):
         self._thresholds = thresholds or DEFAULT_THRESHOLDS
 
+    def colors(self) -> list[str]:
+        """该检测器支持的颜色名列表（标定页全色扫描用）。"""
+        return list(self._thresholds.keys())
+
     @staticmethod
     def load_thresholds(path: str) -> dict | None:
         """从 JSON 文件加载阈值。文件不存在或格式错误时返回 None（使用默认）。"""
@@ -46,13 +50,21 @@ class ColorDetector:
         except (json.JSONDecodeError, KeyError, TypeError):
             return None
 
-    def detect(self, image: np.ndarray, color: str) -> list[dict]:
+    def detect(self, image: np.ndarray, color: str, profile: dict | None = None) -> list[dict]:
         """检测指定颜色的目标。
 
+        profile: 颜色标定档案（{"ranges": 多段HSV范围, "area": (下限, 上限)}），
+            由 ColorProfileStore.profile_for 编译；None 时用默认阈值与默认面积规则
+            （行为与历史版本完全一致）。
         返回 [{"center_u", "center_v", "angle_deg", "area", "corners_px"}, ...]
         """
         color_upper = color.upper()
-        ranges = self._thresholds.get(color_upper)
+        if profile is not None:
+            ranges = profile["ranges"]
+            area_window = profile["area"]
+        else:
+            ranges = self._thresholds.get(color_upper)
+            area_window = None
         if ranges is None:
             return []
 
@@ -68,7 +80,10 @@ class ColorDetector:
         results = []
         for cnt in contours:
             area = cv2.contourArea(cnt)
-            if area < _MIN_AREA_PX or area > img_area * _MAX_AREA_RATIO:
+            if area_window is not None:
+                if area < area_window[0] or area > area_window[1]:
+                    continue
+            elif area < _MIN_AREA_PX or area > img_area * _MAX_AREA_RATIO:
                 continue
             rect = cv2.minAreaRect(cnt)
             (cx, cy), (w, h), angle = rect

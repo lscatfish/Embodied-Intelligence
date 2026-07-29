@@ -13,6 +13,7 @@ import cv2
 
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.models import VisionObject
+from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detector import ColorDetector
 from embodied_agent.vision.opencv.homography import CALIB_DIR, HomographyModel
 
@@ -50,6 +51,7 @@ class OpenCVDetectBackend:
         vm_client=None,
         defaults: dict[str, str] | None = None,
         base_dir: Path | str = CALIB_DIR,
+        color_profiles: ColorProfileStore | None = None,
     ):
         self._models: dict[str, HomographyModel] = models or {}  # 键 "waypoint@layer"
         self._defaults: dict[str, str] = defaults or {}  # waypoint -> 默认层名
@@ -57,6 +59,12 @@ class OpenCVDetectBackend:
         self._detector = detector or ColorDetector()
         self._vm_client = vm_client  # VmClient | None（用于 CAPTURE 拍照）
         self._base_dir = base_dir
+        self._color_profiles = color_profiles or ColorProfileStore()
+
+    @property
+    def color_profiles(self) -> ColorProfileStore:
+        """颜色档案存储（标定页写盘与本后端检测共用同一实例，缓存天然一致）。"""
+        return self._color_profiles
 
     @property
     def loaded_layer_count(self) -> int:
@@ -90,11 +98,12 @@ class OpenCVDetectBackend:
             self._defaults[waypoint] = default
 
     def remove(self, waypoint: str) -> None:
-        """移除该观察位的全部层（观察位标定整体失效时）。"""
+        """移除该观察位的全部层（观察位标定整体失效时）。颜色档案缓存同步失效。"""
         prefix = f"{waypoint}@"
         for key in [k for k in self._models if k.startswith(prefix)]:
             del self._models[key]
         self._defaults.pop(waypoint, None)
+        self._color_profiles.reload(waypoint)
 
     async def detect(
         self,
@@ -115,7 +124,7 @@ class OpenCVDetectBackend:
         if self._vm_client is not None:
             await self._vm_client.capture_task_card()
         path = self._latest_image()
-        detections = await asyncio.to_thread(self._detect_sync, path, color)
+        detections = await asyncio.to_thread(self._detect_sync, path, color, waypoint)
 
         current_pose_xy = (capture_pose.x, capture_pose.y)
         results = []
@@ -139,12 +148,43 @@ class OpenCVDetectBackend:
             raise CalibrationNotReadyError(reason, waypoint, layer_name)
         return model
 
-    def _detect_sync(self, path: str, color: str) -> list[dict]:
-        """同步检测（在 to_thread 中执行，不阻塞事件循环）。"""
+    def _detect_sync(self, path: str, color: str, waypoint: str | None = None) -> list[dict]:
+        """同步检测（在 to_thread 中执行，不阻塞事件循环）。waypoint 有颜色档案时按档案过滤。"""
         image = cv2.imread(path)
         if image is None:
             raise FileNotFoundError(f"无法读取图像: {path}")
-        return self._detector.detect(image, color)
+        profile = self._color_profiles.profile_for(waypoint, color) if waypoint else None
+        return self._detector.detect(image, color, profile=profile)
+
+    def detect_pixels(self, image, color: str, waypoint: str | None = None) -> tuple[list[dict], str]:
+        """调试用：对内存中的图像做检测，返回 (候选列表, 档案状态)。
+
+        档案状态："calibrated" = 用了该观察位的颜色档案；"default" = 无档案回退默认阈值。
+        """
+        profile = self._color_profiles.profile_for(waypoint, color) if waypoint else None
+        detections = self._detector.detect(image, color, profile=profile)
+        return detections, ("calibrated" if profile is not None else "default")
+
+    def find_candidates(self, image) -> list[dict]:
+        """颜色标定页用：全 6 色各跑一遍（固定默认阈值），汇总候选色块并标注猜测色。
+
+        故意不用观察位档案：重做标定的场景正是旧档案已失效（光照变化），
+        用旧范围过滤会把要重采的块漏掉。候选多不怕（人工点选），漏才致命。
+        """
+        candidates = []
+        for color in sorted(self._detector.colors()):
+            for det in self._detector.detect(image, color):
+                candidates.append(
+                    {
+                        "index": len(candidates),
+                        "guessed_color": color,
+                        "center_u": det["center_u"],
+                        "center_v": det["center_v"],
+                        "area": det["area"],
+                        "corners_px": det["corners_px"],
+                    }
+                )
+        return candidates
 
     def _latest_image(self) -> str:
         """取最新 00_*.jpeg（按文件名倒序 = 时间戳倒序），与 VmClient 选择器一致。"""

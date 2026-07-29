@@ -66,6 +66,13 @@ class VisionService:
     def is_connected(self) -> bool:
         return self._vm.is_connected
 
+    @property
+    def opencv_backend(self):
+        """OpenCV 后端（调试路由/标定页取颜色档案用）；非 opencv 后端时返回 None。"""
+        from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+
+        return self._backend if isinstance(self._backend, OpenCVDetectBackend) else None
+
     async def apply_config(self, *, host: str, port: int, timeout: float, image_dir: str) -> None:
         """热更新视觉连接参数（透传 VmClient；host/port 变化自动重连一次）。"""
         await self._vm.apply_config(host=host, port=port, timeout=timeout, image_dir=image_dir)
