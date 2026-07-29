@@ -102,7 +102,17 @@
       "gripOk": "Gripped",
       "release": "Release",
       "releaseOk": "Released",
-      "light": "Light"
+      "light": "Light",
+      "manualPose": "Manual Pose (XYZ mm / RPY deg)",
+      "readCurrent": "Read Current",
+      "applyPose": "Apply",
+      "linear": "Linear (movel)",
+      "terminal": "Command Terminal",
+      "cmdPlaceholder": "e.g. MOVEJ,0.3,-0.2,0.15,1,0,0,0",
+      "send": "Send",
+      "quickCmd": "Quick Commands",
+      "applyOk": "Pose applied",
+      "readOk": "Current pose read"
     },
     "vision": {
       "title": "Vision Module (VisionMaster)",

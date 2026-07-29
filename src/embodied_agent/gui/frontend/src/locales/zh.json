@@ -102,7 +102,17 @@
       "gripOk": "已吸取",
       "release": "释放",
       "releaseOk": "已释放",
-      "light": "光源"
+      "light": "光源",
+      "manualPose": "手动位姿（XYZ mm / RPY 度）",
+      "readCurrent": "读取当前",
+      "applyPose": "应用",
+      "linear": "直线插值 (movel)",
+      "terminal": "命令终端",
+      "cmdPlaceholder": "如 MOVEJ,0.3,-0.2,0.15,1,0,0,0",
+      "send": "发送",
+      "quickCmd": "快捷命令",
+      "applyOk": "已应用位姿",
+      "readOk": "已读取当前位姿"
     },
     "vision": {
       "title": "视觉模块（VisionMaster）",
