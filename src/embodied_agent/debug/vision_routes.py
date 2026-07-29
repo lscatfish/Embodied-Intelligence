@@ -56,12 +56,23 @@ def create_vision_router(gui: GuiServer) -> APIRouter:
             if image is None:
                 raise HTTPException(status_code=502, detail=f"无法读取图像: {image_path}")
             detections, profile_state = await asyncio.to_thread(backend.detect_pixels, image, req.color, req.waypoint)
+
+            objects = []
+            for detection in detections:
+                item = {
+                    "x": detection["center_u"],
+                    "y": detection["center_v"],
+                    "angle": detection.get("angle_deg", 0),
+                    "corners_px": detection.get("corners_px", []),
+                }
+                objects.append(item)
             return {
                 "ok": True,
                 "color": req.color,
                 "color_profile": profile_state,
+                "image_filename": Path(image_path).name,
                 "not_found": len(detections) == 0,
-                "objects": [{"x": d["center_u"], "y": d["center_v"], "angle": d.get("angle", 0)} for d in detections],
+                "objects": objects,
             }
         try:
             result = await ctx.vision.detect_raw(req.color)

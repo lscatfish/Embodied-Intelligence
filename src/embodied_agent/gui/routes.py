@@ -393,8 +393,49 @@ def create_router(
             raise HTTPException(status_code=400, detail="waypoint 必填（或兼容入参 zone: source|target）")
 
         ctx = gui.get_context()
-        pose = await ctx.robot.get_pose()
+        from embodied_agent.robot.client import RobotCommandError
+
         try:
+            pose = await ctx.robot.get_pose()
+        except (ConnectionError, RobotCommandError) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "reason": "robot_unavailable",
+                    "message": f"机械臂未连接，世界坐标与世界角度不可用: {exc}",
+                },
+            ) from exc
+        try:
+            if ctx.config.vision_backend == "opencv":
+                if waypoint == "target_area_obs":
+                    batch = await ctx.vision.detect_trays_with_evidence(
+                        req.color,
+                        pose,
+                        waypoint=waypoint,
+                        layer=req.layer,
+                    )
+                else:
+                    batch = await ctx.vision.detect_blocks_with_evidence(
+                        req.color,
+                        pose,
+                        waypoint=waypoint,
+                        layer=req.layer,
+                    )
+                objects = []
+                for obj, detection in zip(batch.objects, batch.detections, strict=True):
+                    objects.append(
+                        {
+                            "x": obj.x,
+                            "y": obj.y,
+                            "angle": obj.angle,
+                            "base": ctx.vision.base_position(obj),
+                            "pixel": {"x": detection["center_u"], "y": detection["center_v"]},
+                            "corners_px": detection["corners_px"],
+                            "world_mm": {"x": obj.x * 1000.0, "y": obj.y * 1000.0},
+                            "world_angle": obj.angle,
+                        }
+                    )
+                return {"objects": objects, "image_filename": Path(batch.image_path).name}
             if waypoint == "target_area_obs":
                 objs = await ctx.vision.detect_trays(req.color, pose, waypoint=waypoint, layer=req.layer)
             else:

@@ -110,6 +110,40 @@ class VisionService:
         objects = await self._backend.detect(color, waypoint, capture_pose, layer=layer)
         return [self._wrap(obj, TrayObject, color, capture_pose) for obj in objects]
 
+    @logged("vision")
+    async def detect_blocks_with_evidence(
+        self,
+        color: str,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+        layer: str | None = None,
+    ):
+        """OpenCV 检测方块，并返回同次拍照的世界对象、像素检测与图片路径。"""
+        backend = self.opencv_backend
+        if backend is None:
+            raise RuntimeError("带图像证据的检测仅支持 OpenCV 视觉后端")
+        batch = await backend.detect_with_evidence(color, waypoint, capture_pose, layer=layer)
+        batch.objects = [self._wrap(obj, BlockObject, color, capture_pose) for obj in batch.objects]
+        return batch
+
+    @logged("vision")
+    async def detect_trays_with_evidence(
+        self,
+        color: str,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+        layer: str | None = None,
+    ):
+        """OpenCV 检测托盘，并返回同次拍照的世界对象、像素检测与图片路径。"""
+        backend = self.opencv_backend
+        if backend is None:
+            raise RuntimeError("带图像证据的检测仅支持 OpenCV 视觉后端")
+        batch = await backend.detect_with_evidence(color, waypoint, capture_pose, layer=layer)
+        batch.objects = [self._wrap(obj, TrayObject, color, capture_pose) for obj in batch.objects]
+        return batch
+
     # ─── 高阶：消歧 + 绝对坐标，一步到位 ───
 
     @logged("vision")

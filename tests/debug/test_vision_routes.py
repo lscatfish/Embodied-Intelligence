@@ -103,7 +103,9 @@ class TestVisionDetectOpenCV:
         assert data["ok"] is True
         assert data["not_found"] is False
         assert data["color_profile"] == "default"  # 无颜色档案 → 默认阈值
+        assert data["image_filename"] == "test.jpeg"
         assert len(data["objects"]) >= 1
+        assert len(data["objects"][0]["corners_px"]) == 4
         # 验证 CAPTURE 被调用
         gui._orchestrator.ctx.vision.capture_task_card.assert_awaited_once()
 
@@ -117,8 +119,29 @@ class TestVisionDetectOpenCV:
         resp = client.post("/api/debug/vision/detect", json={"color": "RED"})
         assert resp.status_code == 200
         data = resp.json()
+        assert data["image_filename"] == "black.jpeg"
         assert data["not_found"] is True
         assert data["objects"] == []
+
+    def test_detect_opencv_returns_pixel_angle(self, tmp_path):
+        img_path = str(tmp_path / "angle.jpeg")
+        cv2.imwrite(img_path, np.zeros((20, 20, 3), dtype=np.uint8))
+        client, gui = _make_client(backend="opencv", image_path=img_path)
+        gui._orchestrator.ctx.vision.opencv_backend.detect_pixels = MagicMock(
+            return_value=(
+                [{"center_u": 12.5, "center_v": 8.0, "angle_deg": 17.5}],
+                "calibrated",
+            )
+        )
+
+        resp = client.post(
+            "/api/debug/vision/detect",
+            json={"color": "ORANGE", "waypoint": "source_area_obs"},
+        )
+
+        assert resp.status_code == 200
+        assert resp.json()["image_filename"] == "angle.jpeg"
+        assert resp.json()["objects"] == [{"x": 12.5, "y": 8.0, "angle": 17.5, "corners_px": []}]
 
     def test_detect_opencv_capture_fail_502(self):
         client, gui = _make_client(backend="opencv")

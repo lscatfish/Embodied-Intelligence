@@ -141,6 +141,25 @@ class TestOpenCVDetectBackend:
         assert abs(obj.y - 0.024) < 0.001  # 24mm → 0.024m
 
     @pytest.mark.asyncio
+    async def test_detect_with_evidence_uses_same_image(self, backend_with_identity_homography, tmp_path):
+        from embodied_agent.robot.pose import RobotPose
+
+        image_path = tmp_path / "00_evidence.jpeg"
+        cv2.imwrite(str(image_path), make_red_block_image(center=(320, 240), size_px=60))
+        pose = RobotPose(x=0.0, y=0.0, z=0.15, qw=1.0)
+
+        batch = await backend_with_identity_homography.detect_with_evidence(
+            "RED",
+            "source_area_obs",
+            pose,
+        )
+
+        assert batch.image_path == str(image_path)
+        assert len(batch.objects) == len(batch.detections) == 1
+        assert batch.detections[0]["center_u"] == pytest.approx(320, abs=2)
+        assert len(batch.detections[0]["corners_px"]) == 4
+
+    @pytest.mark.asyncio
     async def test_detect_no_target_returns_empty(self, backend_with_identity_homography, tmp_path):
         from embodied_agent.robot.pose import RobotPose
 

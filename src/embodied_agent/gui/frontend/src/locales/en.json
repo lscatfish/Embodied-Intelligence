@@ -15,6 +15,8 @@
       "homography_en": "Homography",
       "colorCalib": "Color Calibration",
       "colorCalib_en": "Color Calibration",
+      "colorRecognition": "Color Recognition",
+      "colorRecognition_en": "Color Recognition",
       "debug": "Debug",
       "debug_en": "Debug"
     },
@@ -263,6 +265,21 @@
     "applied": "Applied",
     "confirmGoto": "The robot will move. Continue?",
     "confirmApply": "Apply the sample-mean offset to all coordinate solving?"
+  },
+  "colorRecognition": {
+    "title": "Color Recognition",
+    "hint": "Select a zone, 9-point calibration layer, and target color. The calibration API returns authoritative world coordinates only while the robot is connected; otherwise only pixels and the scan image are shown.",
+    "zone": "Detection Zone",
+    "layer": "Calibration Layer",
+    "resultTitle": "Detection Results",
+    "color": "Color",
+    "pixelCoord": "Pixel Coordinates (px)",
+    "worldCoord": "World Coordinates (mm)",
+    "worldAngle": "World Angle",
+    "scanImage": "Current Scan Image",
+    "noScanImage": "Run color recognition to display the image used for this scan.",
+    "worldUnavailable": "Robot disconnected: world coordinates and world angle are unavailable. Only pixel-level vision results are shown.",
+    "restartBackend": "The running backend has not loaded the latest detection API yet. Restart the Agent service and retry."
   },
   "homography": {
     "title": "9-Point Calibration (OpenCV)",

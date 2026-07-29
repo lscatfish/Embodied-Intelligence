@@ -97,45 +97,7 @@
       </div>
     </div>
 
-    <!-- ② 识别测试 -->
-    <div class="panel">
-      <h3>{{ $t('calib.detectTitle') }}</h3>
-      <div class="row">
-        <select v-model="detectWaypoint" @change="onDetectWaypointChange">
-          <option v-for="z in detectZones" :key="z.key" :value="z.key">{{ z.label }}</option>
-        </select>
-        <select v-model="detectLayer">
-          <option value="">{{ $t('calib.defaultLayer') }}</option>
-          <option v-for="l in detectLayers" :key="l.layer" :value="l.layer">
-            {{ l.layer }} ({{ (l.height * 1000).toFixed(0) }}mm)
-          </option>
-        </select>
-        <button v-for="c in colors" :key="c.en" class="color-btn" :style="{ background: c.hex }"
-                :disabled="busy" @click="onDetect(c.en)">{{ c.zh }}</button>
-      </div>
-      <!-- 未标定引导 -->
-      <div v-if="detectError" class="detect-error">
-        <span>{{ detectError.message }}</span>
-        <a class="calib-link" @click="goHomography(detectError.waypoint)">
-          → {{ $t('calib.gotoHomography') }}
-        </a>
-      </div>
-      <table v-if="detectResults.length">
-        <thead>
-          <tr><th>{{ $t('calib.cameraCoord') }}</th><th>∠</th><th>{{ $t('calib.baseCoord') }}</th></tr>
-        </thead>
-        <tbody>
-          <tr v-for="(o, i) in detectResults" :key="i">
-            <td class="mono">({{ o.x.toFixed(1) }}, {{ o.y.toFixed(1) }})</td>
-            <td class="mono">{{ o.angle.toFixed(1) }}°</td>
-            <td class="mono">({{ o.base[0].toFixed(4) }}, {{ o.base[1].toFixed(4) }})</td>
-          </tr>
-        </tbody>
-      </table>
-      <div v-else-if="detected" class="dim">{{ $t('calib.noObject') }}</div>
-    </div>
-
-    <!-- ③ 校核流程 -->
+    <!-- ② 校核流程 -->
     <div class="panel">
       <h3>{{ $t('calib.checkTitle') }}</h3>
       <div class="dim hint">{{ $t('calib.checkHint') }}</div>
@@ -153,7 +115,7 @@
       </div>
     </div>
 
-    <!-- ④ 样本与偏移 -->
+    <!-- ③ 样本与偏移 -->
     <div class="panel">
       <h3>{{ $t('calib.samplesTitle') }}</h3>
       <table v-if="samples.length">
@@ -196,12 +158,12 @@
 import { api } from '../api.js'
 
 const COLORS = [
-  { zh: '红', en: 'RED', hex: '#ef4444' },
-  { zh: '橙', en: 'ORANGE', hex: '#f97316' },
-  { zh: '黄', en: 'YELLOW', hex: '#eab308' },
-  { zh: '绿', en: 'GREEN', hex: '#22c55e' },
-  { zh: '蓝', en: 'BLUE', hex: '#3b82f6' },
-  { zh: '紫', en: 'PURPLE', hex: '#a855f7' },
+  { zh: '红', en: 'RED' },
+  { zh: '橙', en: 'ORANGE' },
+  { zh: '黄', en: 'YELLOW' },
+  { zh: '绿', en: 'GREEN' },
+  { zh: '蓝', en: 'BLUE' },
+  { zh: '紫', en: 'PURPLE' },
 ]
 
 export default {
@@ -217,13 +179,6 @@ export default {
       editingNoteValue: '',
       newWpName: '',
       newWpNote: '',
-      // 识别测试
-      detectWaypoint: 'source_area_obs',
-      detectLayer: '',
-      detectLayers: [],
-      detectResults: [],
-      detected: false,
-      detectError: null,
       // 校核流程
       checkColor: 'RED',
       pending: null,
@@ -241,15 +196,11 @@ export default {
         .filter(([name]) => !zoneKeys.has(name))
         .map(([name, wp]) => ({ name, ...wp }))
     },
-    detectZones() {
-      // 识别测试只对需要标定的 OpenCV 检测区有意义（场景/任务卡区交大模型识图）
-      return this.zones.filter((z) => z.needs_calibration)
-    },
   },
   async mounted() {
     await Promise.all([
       this.loadZones(), this.loadWaypoints(), this.loadHomoStatus(),
-      this.loadSamples(), this.loadOffset(), this.loadDetectLayers(),
+      this.loadSamples(), this.loadOffset(),
     ])
   },
   methods: {
@@ -339,39 +290,6 @@ export default {
       })
     },
 
-    // ─── 识别测试 ───
-    async loadDetectLayers() {
-      try {
-        const res = await api.homographyLayers(this.detectWaypoint)
-        this.detectLayers = res.layers || []
-      } catch { this.detectLayers = [] }
-    },
-    onDetectWaypointChange() {
-      this.detectLayer = ''
-      this.detectError = null
-      this.loadDetectLayers()
-    },
-    async onDetect(color) {
-      this.detectError = null
-      this.detectResults = []
-      this.busy = true
-      this.message = ''
-      try {
-        const res = await api.calibDetect(this.detectWaypoint, color, this.detectLayer || null)
-        this.detectResults = res.objects || []
-        this.detected = true
-      } catch (e) {
-        if (e.detail && e.detail.reason) {
-          // 错误三分（无标定/层不存在）：显示跳九点标定页的引导
-          this.detectError = { message: e.detail.message || String(e.message), waypoint: e.detail.waypoint }
-        } else {
-          this.notify(String(e.message || e), true)
-        }
-      } finally {
-        this.busy = false
-      }
-    },
-
     // ─── 校核流程 ───
     async loadSamples() {
       const res = await api.getCalibSamples()
@@ -433,7 +351,6 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 button.primary { background: #2563eb; color: #fff; }
 button.primary:hover { background: #1d4ed8; }
 button.danger { background: #fee2e2; color: #b91c1c; padding: 2px 8px; }
-.color-btn { color: #fff; width: 40px; }
 select { padding: 4px 8px; font-size: 13px; }
 .note-input { padding: 3px 8px; font-size: 13px; border: 1px solid #d1d5db; border-radius: 4px; width: 140px; }
 .new-wp { margin-top: 8px; }
@@ -441,11 +358,6 @@ select { padding: 4px 8px; font-size: 13px; }
 .calib-link:hover { text-decoration: underline; }
 .calib-link.bad { color: #b91c1c; }
 .calib-link.warn { color: #d97706; }
-.detect-error {
-  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-  margin: 8px 0; padding: 8px 12px;
-  background: #fef2f2; color: #b91c1c; border-radius: 6px; font-size: 13px;
-}
 .pending { display: flex; align-items: center; gap: 12px; margin-top: 8px; padding: 8px; background: #fef9c3; border-radius: 6px; }
 .offset-title { margin-top: 16px; }
 .toast { position: fixed; bottom: 24px; right: 24px; padding: 10px 18px; border-radius: 6px; background: #dcfce7; color: #166534; box-shadow: 0 2px 8px rgba(0,0,0,.15); }

@@ -12,6 +12,7 @@
         <router-link to="/calibration" class="nav-link" active-class="active">{{ $t('app.nav.calibration') }}</router-link>
         <router-link to="/homography" class="nav-link" active-class="active">{{ $t('app.nav.homography') }}</router-link>
         <router-link to="/color-calibration" class="nav-link" active-class="active">{{ $t('app.nav.colorCalib') }}</router-link>
+        <router-link to="/color-recognition" class="nav-link" active-class="active">{{ $t('app.nav.colorRecognition') }}</router-link>
         <router-link to="/debug" class="nav-link" active-class="active">{{ $t('app.nav.debug') }}</router-link>
         <router-link to="/logs" class="nav-link" active-class="active">{{ $t('app.nav.logs') }}</router-link>
         <button class="lang-btn" @click="toggleLocale">{{ currentLang === 'zh' ? '中文 / English' : 'English / 中文' }}</button>
@@ -79,7 +80,7 @@ body { font-family: 'Segoe UI', system-ui, sans-serif; background: #f5f5f5; colo
 .status-dot.online { background: #22c55e; }
 .status-dot.offline { background: #ef4444; }
 .status-text { font-size: 13px; color: #666; }
-.nav { display: flex; align-items: center; gap: 12px; }
+.nav { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .nav-link {
   color: #333;
   text-decoration: none;

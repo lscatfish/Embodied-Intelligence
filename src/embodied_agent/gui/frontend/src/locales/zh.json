@@ -15,6 +15,8 @@
       "homography_en": "Homography",
       "colorCalib": "颜色标定",
       "colorCalib_en": "Color Calibration",
+      "colorRecognition": "颜色识别",
+      "colorRecognition_en": "Color Recognition",
       "debug": "调试",
       "debug_en": "Debug"
     },
@@ -263,6 +265,21 @@
     "applied": "已生效",
     "confirmGoto": "机械臂将移动，确认？",
     "confirmApply": "将把样本平均偏移应用到所有坐标解算，确认？"
+  },
+  "colorRecognition": {
+    "title": "颜色识别",
+    "hint": "选择拍摄区域、九点标定层和目标颜色。机器人已连接时由校核接口返回权威世界坐标；未连接时只显示像素结果和扫描图片。",
+    "zone": "识别区域",
+    "layer": "标定层",
+    "resultTitle": "识别结果",
+    "color": "颜色",
+    "pixelCoord": "像素坐标 (px)",
+    "worldCoord": "世界坐标 (mm)",
+    "worldAngle": "世界角度",
+    "scanImage": "本次扫描图像",
+    "noScanImage": "完成一次颜色识别后显示本次扫描图像",
+    "worldUnavailable": "机械臂未连接：世界坐标和世界角度不可用，当前仅显示纯视觉像素结果。",
+    "restartBackend": "当前后端尚未加载最新识别接口，请重启 Agent 服务后重试。"
   },
   "homography": {
     "title": "九点标定（OpenCV）",
