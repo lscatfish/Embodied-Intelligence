@@ -324,7 +324,7 @@
     "noCandidates": "No candidates detected; switch to manual selection",
     "manualMode": "Manual",
     "autoMode": "Auto",
-    "manualHint": "Drag a rectangle around the target block, then click a color below",
+    "manualHint": "Drag along one edge of the block, move to set width, click to lock, then pick a color below",
     "autoHint": "Click a candidate box in the image, then click a color below to sample",
     "selectedCandidate": "Selected",
     "assignColorHint": "Click a color to sample:",
