@@ -130,7 +130,17 @@
     "refresh": "Refresh",
     "ready": "Ready",
     "running": "Running",
-    "stopped": "Stopped"
+    "stopped": "Stopped",
+    "wakeupEngine": "Wake Engine",
+    "engineAzure": "Azure Keyword",
+    "engineOww": "openWakeWord",
+    "modelMissing": " (model missing)",
+    "save": "Save",
+    "saved": "Saved to .env; takes effect on next service start",
+    "saveFailed": "Save failed",
+    "restartConfirm": "Wake engine saved. Restart the speech service now to apply?",
+    "restartWarnMissing": "Warning: model files for the selected engine are missing; the service may fail to start.",
+    "restarted": "Speech service restarted with the new wake engine"
   },
   "eaiBoxPanel": {
     "title": "EAI_BOX Audio Bridge",

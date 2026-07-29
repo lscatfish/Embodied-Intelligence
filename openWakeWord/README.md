@@ -19,10 +19,12 @@ openWakeWord/
 │   └── embedding_model.onnx   # 1.3 MB
 ├── train_data/
 │   ├── *.m4a / *.wav          # 正样本（含"小具同学"的录音）
-│   ├── negative/              # 负样本（不含唤醒词的语音）
-│   ├── ESC-50-master/         # ESC-50 环境声音数据集（负样本，不复制，直接读取）
+│   ├── negative/              # 负样本-自有（不含唤醒词的语音）
+│   ├── quiet/                 # 负样本-静音（麦克风电噪/无人声环境底噪）
+│   ├── ESC-50-master/         # 负样本-ESC（环境声音数据集，不复制，直接读取）
 │   ├── wav/                   # [自动生成] 正样本 16kHz WAV 缓存
-│   └── wav_negative/          # [自动生成] 负样本 16kHz WAV 缓存
+│   ├── wav_negative/          # [自动生成] 自有负样本 16kHz WAV 缓存
+│   └── wav_quiet/             # [自动生成] 静音负样本 16kHz WAV 缓存
 ├── output/
 │   └── xiaoju_wakeword.pkl    # 训练好的分类器模型 (50 KB)
 ├── train_model.py             # 训练脚本（自动转换 + 增强 + 并行提取 + 训练）
@@ -57,18 +59,40 @@ uv run python demo_realtime.py --list-devices     # 查看音频设备
 | 位置 | 类别 | 说明 |
 |------|------|------|
 | `train_data/` 根目录 | 正样本 | 所有含"小具同学"的录音，支持 m4a/mp3/flac/ogg/wav 任意格式 |
-| `train_data/negative/` | 负样本 | 不含唤醒词的语音（其他词句、日常对话等） |
-| `train_data/ESC-50-master/` | 负样本 | 2000 个环境声音（狗叫、雨声、键盘、引擎等），直接从原目录读取不复制 |
+| `train_data/negative/` | 负样本-自有 | 不含唤醒词的语音（其他词句、日常对话等） |
+| `train_data/quiet/` | 负样本-静音 | 麦克风电噪、无人声的环境底噪（提升"没声音时不误唤醒") |
+| `train_data/ESC-50-master/` | 负样本-ESC | 2000 个环境声音（狗叫、雨声、键盘、引擎等），直接从原目录读取不复制 |
 
 **规则**：只要录音里没有"小具同学"四个字，都算负样本。
 
 ## 训练流程
 
 1. **格式转换**：自动检测所有音频文件，ffmpeg 统一转为 16kHz 16bit mono WAV
-2. **数据增强**（仅正样本）：时间偏移 ±100ms、变速 0.9~1.1x、加高斯噪声 SNR 20~40dB、音量扰动 0.7~1.3x，每条原始录音生成 5 个增强版本
-3. **特征提取**：joblib 多线程并行（threading 后端），tqdm 显示进度
-4. **样本平衡**：正样本过采样（重复）至与负样本数量一致
-5. **训练**：StandardScaler + LogisticRegression (C=0.01)，5 折交叉验证
+2. **数据增强**（仅正样本）：时间偏移 ±100ms、变速 0.9~1.1x、加高斯噪声 SNR 20~40dB、音量扰动 0.7~1.3x，每条原始录音生成 5 个增强版本；负样本（自有/静音/ESC）均不增强
+3. **特征提取**：三源负样本分别 joblib 多线程并行提取（threading 后端），tqdm 显示进度
+4. **负样本混合**：按 `--neg-mix` 权重在 自有/ESC/静音 三源间分配（不够则有放回过采样，超出则随机降采样），总量由 `--max-neg` 控制
+5. **正样本过采样**：按 `--pos-ratio` 把正样本调整到相对负样本的目标比例
+6. **训练**：StandardScaler + LogisticRegression (C=0.01)，5 折交叉验证
+
+## 训练参数（控制训练量与配比）
+
+| 参数 | 作用 | 默认 |
+|------|------|------|
+| `--pos-ratio` | 正样本过采样后与负样本的目标数量比例（1.0=1:1 平衡） | 1.0 |
+| `--max-neg` | 负样本窗口总数上限（0=不限制，全量） | 0 |
+| `--neg-mix` | 三源负样本比例 `自有:ESC:静音`，如 `1:4:2`；缺省则三源全量混合 | 无 |
+| `--n-augments` | 每条正样本的数据增强倍数 | 5 |
+
+```bash
+# 负样本总量 10000，三源均衡，正负 1:1
+uv run python train_model.py --max-neg 10000 --neg-mix 1:1:1
+
+# 拉高静音比例（无人声时更不易误唤醒），正样本占负样本 0.8
+uv run python train_model.py --max-neg 12000 --neg-mix 1:2:3 --pos-ratio 0.8
+
+# 正样本偏少时加大增强倍数
+uv run python train_model.py --max-neg 8000 --n-augments 10
+```
 
 ## 纯推理部署开销
 
@@ -107,6 +131,8 @@ uv run python demo_realtime.py --list-devices     # 查看音频设备
 
 - [x] 数据增强（变速、加噪、时间偏移、音量扰动）
 - [x] ESC-50 环境声音数据集作为负样本
+- [x] 静音（麦克风电噪）作为独立负样本源
+- [x] 三源负样本比例 + 训练量可配（--neg-mix / --max-neg / --pos-ratio）
 - [x] 正样本过采样平衡
 - [x] joblib 多线程并行特征提取
 - [ ] 尝试小型 MLP / 1D-CNN 替代 LogisticRegression（捕捉时序结构）

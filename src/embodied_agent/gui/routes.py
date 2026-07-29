@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from embodied_agent.config import AppConfig
 from embodied_agent.gui import log_reader
-from embodied_agent.gui.ops import env_file, host_info
+from embodied_agent.gui.ops import env_file, host_info, speech_env
 from embodied_agent.gui.ops.eai_deploy import SERVICE_NAME, EaiBoxDeployer
 from embodied_agent.gui.server import GuiServer
 
@@ -67,6 +67,10 @@ class EaiBoxRequest(BaseModel):
 
 class EaiBoxEnvUpdateRequest(BaseModel):
     data: dict[str, str]
+
+
+class SpeechEnvUpdateRequest(BaseModel):
+    wakeup_engine: str
 
 
 class HomographyStartRequest(BaseModel):
@@ -215,6 +219,24 @@ def create_router(
     async def speech_stop():
         # stop 含 subprocess（netstat/taskkill）杀进程树，卸载到工作线程
         return await asyncio.to_thread(gui.speech_service.stop)
+
+    @router.get("/speech/env")
+    async def speech_env_get():
+        """读取根 .env 的唤醒引擎配置 + 两种引擎的模型就绪状态。"""
+        return {
+            "ok": True,
+            "wakeup_engine": speech_env.read_wakeup_engine(),
+            "readiness": speech_env.engine_readiness(),
+        }
+
+    @router.post("/speech/env")
+    async def speech_env_update(req: SpeechEnvUpdateRequest):
+        """保存唤醒引擎到根 .env（重启语音服务后生效）。"""
+        try:
+            speech_env.update_wakeup_engine(req.wakeup_engine)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True}
 
     @router.get("/images")
     async def list_images():

@@ -8,6 +8,14 @@
       <label>{{ $t('speechServicePanel.url') }}</label>
       <input :value="speechUrl" readonly />
     </div>
+    <div class="field">
+      <label>{{ $t('speechServicePanel.wakeupEngine') }}</label>
+      <select v-model="wakeupEngine" :disabled="loading">
+        <option value="azure">{{ $t('speechServicePanel.engineAzure') }}{{ readiness.azure ? '' : $t('speechServicePanel.modelMissing') }}</option>
+        <option value="oww">{{ $t('speechServicePanel.engineOww') }}{{ readiness.oww ? '' : $t('speechServicePanel.modelMissing') }}</option>
+      </select>
+      <button class="save-btn" @click="saveEngine" :disabled="loading || wakeupEngine === savedEngine">{{ $t('speechServicePanel.save') }}</button>
+    </div>
     <div class="actions">
       <button class="start-btn" @click="start" :disabled="loading || status.running">{{ $t('speechServicePanel.start') }}</button>
       <button class="stop-btn" @click="stop" :disabled="loading || !status.running">{{ $t('speechServicePanel.stop') }}</button>
@@ -28,11 +36,15 @@ export default {
       status: { running: false, reachable: false, ready: false, url: '', msg: '' },
       loading: false,
       message: null,
+      wakeupEngine: 'azure',
+      savedEngine: 'azure',
+      readiness: { azure: true, oww: true },
     }
   },
   async mounted() {
     await this.loadConfig()
     await this.loadStatus()
+    await this.loadSpeechEnv()
   },
   computed: {
     statusText() {
@@ -89,6 +101,41 @@ export default {
         this.loading = false
       }
     },
+    async loadSpeechEnv() {
+      try {
+        const res = await api.getSpeechEnv()
+        this.wakeupEngine = res.wakeup_engine
+        this.savedEngine = res.wakeup_engine
+        this.readiness = res.readiness
+      } catch (e) {
+        console.warn('load speech env failed:', e)
+      }
+    },
+    async saveEngine() {
+      this.loading = true
+      try {
+        await api.updateSpeechEnv(this.wakeupEngine)
+        this.savedEngine = this.wakeupEngine
+        if (this.status.running) {
+          let text = this.$t('speechServicePanel.restartConfirm')
+          if (!this.readiness[this.wakeupEngine]) {
+            text = this.$t('speechServicePanel.restartWarnMissing') + '\n' + text
+          }
+          if (confirm(text)) {
+            await api.speechStop()
+            const res = await api.speechStart()
+            await this.loadStatus()
+            this.show(res.ok, res.ok ? this.$t('speechServicePanel.restarted') : res.msg)
+            return
+          }
+        }
+        this.show(true, this.$t('speechServicePanel.saved'))
+      } catch (e) {
+        this.show(false, this.$t('speechServicePanel.saveFailed') + ': ' + e)
+      } finally {
+        this.loading = false
+      }
+    },
     show(ok, text) {
       this.message = { ok, text }
       setTimeout(() => { this.message = null }, 3000)
@@ -107,6 +154,9 @@ h3 { font-size: 14px; margin-bottom: 8px; display: flex; align-items: center; ga
 .field { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .field label { width: 80px; font-size: 12px; color: #555; }
 .field input { flex: 1; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; background: #f9fafb; }
+.field select { flex: 1; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; background: #fff; }
+.save-btn { padding: 4px 12px; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; color: #fff; background: #3b82f6; }
+.save-btn:disabled { opacity: .5; cursor: not-allowed; }
 .actions { display: flex; gap: 8px; }
 .actions button { padding: 4px 12px; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; color: #fff; }
 .actions button:disabled { opacity: .5; cursor: not-allowed; }

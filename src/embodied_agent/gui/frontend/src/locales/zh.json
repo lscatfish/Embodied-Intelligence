@@ -130,7 +130,17 @@
     "refresh": "刷新",
     "ready": "已就绪",
     "running": "运行中",
-    "stopped": "未运行"
+    "stopped": "未运行",
+    "wakeupEngine": "唤醒引擎",
+    "engineAzure": "Azure 关键词识别",
+    "engineOww": "openWakeWord",
+    "modelMissing": "（模型缺失）",
+    "save": "保存",
+    "saved": "已保存到 .env，下次启动语音服务生效",
+    "saveFailed": "保存失败",
+    "restartConfirm": "唤醒引擎已保存。是否立即重启语音服务使其生效？",
+    "restartWarnMissing": "警告：所选引擎的模型文件缺失，重启后语音服务可能无法启动。",
+    "restarted": "语音服务已重启，新唤醒引擎已生效"
   },
   "eaiBoxPanel": {
     "title": "AI 盒子音频桥接（EAI_BOX）",

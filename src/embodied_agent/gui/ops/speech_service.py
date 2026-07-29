@@ -91,6 +91,12 @@ class LocalSpeechServiceManager:
             self._stop_proc()
         killed, detail = self._kill_by_port()
         if killed:
+            # taskkill 返回不等于进程已退出：立即 start 会误判"已在运行"而不拉新进程。
+            # 轮询等待端口真正释放，保证 stop 返回后可安全重启。
+            for _ in range(20):  # 最多等 5s
+                if not self.is_running():
+                    break
+                time.sleep(0.25)
             return {"ok": True, "msg": f"语音服务已停止（{detail}）"}
         if self.is_running():
             return {"ok": False, "msg": f"端口 {self._port} 仍被占用，停止失败"}

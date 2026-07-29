@@ -31,8 +31,10 @@ from tqdm import tqdm
 MODELS_DIR = Path(__file__).parent / "models"
 TRAIN_DATA_DIR = Path(__file__).parent / "train_data"
 NEGATIVE_DIR = TRAIN_DATA_DIR / "negative"
+QUIET_DIR = TRAIN_DATA_DIR / "quiet"
 TRAIN_WAV_DIR = TRAIN_DATA_DIR / "wav"
 NEGATIVE_WAV_DIR = TRAIN_DATA_DIR / "wav_negative"
+QUIET_WAV_DIR = TRAIN_DATA_DIR / "wav_quiet"
 OUTPUT_DIR = Path(__file__).parent / "output"
 
 AUDIO_EXTENSIONS = {".m4a", ".mp3", ".flac", ".ogg", ".aac", ".wma"}
@@ -94,6 +96,17 @@ def create_training_windows(embeddings: np.ndarray, n_frames: int = N_FEATURE_FR
     for i in range(0, embeddings.shape[0] - n_frames + 1, 2):  # 步长 2 增加样本
         windows.append(embeddings[i : i + n_frames].flatten())
     return np.array(windows)
+
+
+def _resample_to(windows: np.ndarray, target: int, rng: np.random.Generator) -> np.ndarray:
+    """把窗口数组重采样到 target 条：多则随机降采样（不放回），少则有放回过采样。"""
+    n = len(windows)
+    if target <= 0 or n == 0:
+        return windows[:0]
+    if n == target:
+        return windows
+    idx = rng.choice(n, target, replace=target > n)
+    return windows[idx]
 
 
 def augment_audio(audio: np.ndarray, n_augments: int = 5, rng: np.random.Generator | None = None) -> list[np.ndarray]:
@@ -175,16 +188,19 @@ ESC50_DIR = TRAIN_DATA_DIR / "ESC-50-master" / "audio"
 
 
 def convert_audio_files():
-    """扫描正样本和负样本目录，自动转换为 16kHz 16bit mono WAV。"""
+    """扫描正样本、负样本、静音目录，自动转换为 16kHz 16bit mono WAV。"""
     n_pos = convert_dir(TRAIN_DATA_DIR, TRAIN_WAV_DIR)
     n_neg = convert_dir(NEGATIVE_DIR, NEGATIVE_WAV_DIR)
+    n_quiet = convert_dir(QUIET_DIR, QUIET_WAV_DIR)
     pos_total = len(list(TRAIN_WAV_DIR.glob("*.wav")))
     neg_total = len(list(NEGATIVE_WAV_DIR.glob("*.wav")))
+    quiet_total = len(list(QUIET_WAV_DIR.glob("*.wav")))
     print(f"  正样本: +{n_pos} 新转换, 共 {pos_total} 个 WAV")
     print(f"  负样本: +{n_neg} 新转换, 共 {neg_total} 个 WAV")
+    print(f"  静音样本: +{n_quiet} 新转换, 共 {quiet_total} 个 WAV")
 
 
-def main():
+def main(pos_ratio: float = 1.0, max_neg: int = 0, n_augments: int = 5, neg_mix: dict | None = None):
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     print("=== 音频格式转换 ===")
@@ -196,9 +212,11 @@ def main():
         str(MODELS_DIR / "embedding_model.onnx"),
     )
 
+    from scipy.signal import resample
+
     rng = np.random.default_rng(42)
-    all_features = []
-    all_labels = []
+    pos_features = []  # 正样本窗口
+    empty_windows = np.empty((0, N_FEATURE_FRAMES * 96))
 
     # --- 正样本：串行提取 + 数据增强 ---
     print("\n=== 正样本特征提取（含增强）===")
@@ -210,82 +228,127 @@ def main():
         embeddings = extractor.get_embeddings(audio)
         if embeddings.shape[0] == 0:
             continue
-        windows = create_training_windows(embeddings)
-        all_features.append(windows)
-        all_labels.extend([1] * len(windows))
-        for aug_audio in augment_audio(audio, n_augments=5, rng=rng):
+        pos_features.append(create_training_windows(embeddings))
+        for aug_audio in augment_audio(audio, n_augments=n_augments, rng=rng):
             aug_emb = extractor.get_embeddings(aug_audio)
             if aug_emb.shape[0] > 0:
-                aug_windows = create_training_windows(aug_emb)
-                all_features.append(aug_windows)
-                all_labels.extend([1] * len(aug_windows))
+                pos_features.append(create_training_windows(aug_emb))
 
-    # --- 负样本：并行提取，不增强 ---
-    print("\n=== 负样本特征提取 ===")
-    neg_files = sorted(NEGATIVE_WAV_DIR.glob("*.wav"))
-
-    def extract_neg(wav_path: Path) -> np.ndarray | None:
+    # --- 负样本：三源分别并行提取，均不增强 ---
+    def extract_windows(wav_path: Path, allow_resample: bool = False) -> np.ndarray | None:
         sr, audio = scipy.io.wavfile.read(str(wav_path))
         if sr != 16000:
-            return None
+            if not allow_resample:
+                return None
+            n_samples = int(len(audio) * 16000 / sr)
+            audio = resample(audio.astype(np.float64), n_samples).astype(np.int16)
         embeddings = extractor.get_embeddings(audio)
         if embeddings.shape[0] == 0:
             return None
         return create_training_windows(embeddings)
 
-    neg_results = Parallel(n_jobs=-1, backend="threading")(
-        delayed(extract_neg)(p) for p in tqdm(neg_files, desc="负样本")
-    )
-    for windows in neg_results:
-        if windows is not None:
-            all_features.append(windows)
-            all_labels.extend([0] * len(windows))
+    def extract_source(
+        files: list[Path], desc: str, allow_resample: bool = False, target: int | None = None
+    ) -> np.ndarray:
+        """并行提取窗口。target>0 时随机打乱后分块提取，累计窗口达到 target 上限即提前停止，
+        避免像 ESC-50 那样把全部文件都跑完再丢弃。"""
+        files = list(files)
+        if not files:
+            return empty_windows
+        if target is not None and target > 0 and len(files) > 1:
+            files = [files[i] for i in rng.permutation(len(files))]
+            want = int(target * 1.3) + 1  # 留冗余，供后续随机降采样到精确 target
+        else:
+            want = None
+        feats: list[np.ndarray] = []
+        total = 0
+        chunk = 64
+        pbar = tqdm(total=len(files), desc=desc)
+        for i in range(0, len(files), chunk):
+            batch = files[i : i + chunk]
+            results = Parallel(n_jobs=-1, backend="threading")(
+                delayed(extract_windows)(p, allow_resample) for p in batch
+            )
+            for w in results:
+                if w is not None:
+                    feats.append(w)
+                    total += len(w)
+            pbar.update(len(batch))
+            if want is not None and total >= want:
+                break
+        pbar.close()
+        return np.vstack(feats) if feats else empty_windows
 
-    # --- ESC-50：并行提取，内存重采样，不复制 ---
+    # ESC-50 文件极多，先按预算算出目标窗口数，提取时够了就停
+    if max_neg > 0:
+        if neg_mix is not None:
+            total_w = sum(neg_mix.values()) or 1.0
+            esc_target = int(round(max_neg * neg_mix["esc"] / total_w))
+        else:
+            esc_target = max_neg
+    else:
+        esc_target = None  # 未限总量则全量提取
+
+    print("\n=== 负样本-自有 特征提取 ===")
+    X_own = extract_source(sorted(NEGATIVE_WAV_DIR.glob("*.wav")), "自有负样本")
+
+    X_esc = empty_windows
     if ESC50_DIR.exists():
-        from scipy.signal import resample
+        print("\n=== 负样本-ESC-50 特征提取（内存重采样，不复制）===")
+        X_esc = extract_source(sorted(ESC50_DIR.glob("*.wav")), "ESC-50", allow_resample=True, target=esc_target)
 
-        print("\n=== ESC-50 环境声音特征提取 ===")
-        esc_files = sorted(ESC50_DIR.glob("*.wav"))
+    print("\n=== 负样本-静音 特征提取 ===")
+    X_quiet = extract_source(sorted(QUIET_WAV_DIR.glob("*.wav")), "静音", allow_resample=True)
 
-        def extract_esc(wav_path: Path) -> np.ndarray | None:
-            sr, audio = scipy.io.wavfile.read(str(wav_path))
-            if sr != 16000:
-                n_samples = int(len(audio) * 16000 / sr)
-                audio = resample(audio.astype(np.float64), n_samples).astype(np.int16)
-            embeddings = extractor.get_embeddings(audio)
-            if embeddings.shape[0] == 0:
-                return None
-            return create_training_windows(embeddings)
+    X_pos = np.vstack(pos_features) if pos_features else empty_windows
+    print(
+        f"\n提取完成: 正样本 {len(X_pos)} | 负样本-自有 {len(X_own)} 负样本-ESC {len(X_esc)} 负样本-静音 {len(X_quiet)}"
+    )
 
-        esc_results = Parallel(n_jobs=-1, backend="threading")(
-            delayed(extract_esc)(p) for p in tqdm(esc_files, desc="ESC-50")
+    # --- 负样本混合：按 --neg-mix 比例在三源间分配，再由 --max-neg 定总量 ---
+    neg_sources = {"own": X_own, "esc": X_esc, "quiet": X_quiet}
+    if neg_mix is not None:
+        total_budget = max_neg if max_neg > 0 else sum(len(v) for v in neg_sources.values())
+        total_w = sum(neg_mix.values()) or 1.0
+        neg_parts = []
+        name_map = {"own": "自有", "esc": "ESC", "quiet": "静音"}
+        print(
+            f"\n负样本混合 (总量 {total_budget}): "
+            f"自有={neg_mix['own']} : ESC={neg_mix['esc']} : 静音={neg_mix['quiet']}"
         )
-        for windows in esc_results:
-            if windows is not None:
-                all_features.append(windows)
-                all_labels.extend([0] * len(windows))
+        for key, arr in neg_sources.items():
+            target = int(round(total_budget * neg_mix[key] / total_w))
+            part = _resample_to(arr, target, rng)
+            neg_parts.append(part)
+            print(f"  负样本-{name_map[key]}: {len(arr)} -> {len(part)} (权重 {neg_mix[key]})")
+        X_neg = np.vstack(neg_parts) if neg_parts else empty_windows
+    else:
+        X_neg = np.vstack([X_own, X_esc, X_quiet])
+        if max_neg > 0 and len(X_neg) > max_neg:
+            idx = rng.choice(len(X_neg), max_neg, replace=False)
+            X_neg = X_neg[idx]
+            print(f"负样本随机采样: -> {len(X_neg)} (--max-neg {max_neg})")
 
-    X = np.vstack(all_features)
-    y = np.array(all_labels)
+    # --- 正样本过采样：按指定正负比例调整到目标数量 ---
+    n_pos = len(X_pos)
+    n_neg = len(X_neg)
+    target_pos = int(round(pos_ratio * n_neg))
+    if n_pos == 0:
+        raise RuntimeError("未提取到任何正样本窗口，请检查 train_data/ 下的正样本音频")
 
-    # 正样本过采样平衡
-    pos_mask = y == 1
-    neg_mask = y == 0
-    n_pos = pos_mask.sum()
-    n_neg = neg_mask.sum()
-    if n_pos < n_neg:
-        repeat_factor = n_neg // n_pos
-        remainder = n_neg % n_pos
-        X_pos = X[pos_mask]
-        y_pos = y[pos_mask]
-        X_pos_up = np.vstack([np.tile(X_pos, (repeat_factor, 1)), X_pos[:remainder]])
-        y_pos_up = np.concatenate([np.tile(y_pos, repeat_factor), y_pos[:remainder]])
-        X = np.vstack([X[neg_mask], X_pos_up])
-        y = np.concatenate([y[neg_mask], y_pos_up])
-        print(f"\n正样本过采样: {n_pos} -> {len(y_pos_up)} (x{repeat_factor}+{remainder})")
+    if target_pos > n_pos:
+        repeat_factor = target_pos // n_pos
+        remainder = target_pos % n_pos
+        X_pos = np.vstack([np.tile(X_pos, (repeat_factor, 1)), X_pos[:remainder]])
+        print(f"正样本过采样: {n_pos} -> {len(X_pos)} (目标比例 {pos_ratio}, x{repeat_factor}+{remainder})")
+    elif 0 < target_pos < n_pos:
+        idx = rng.choice(n_pos, target_pos, replace=False)
+        X_pos = X_pos[idx]
+        print(f"正样本降采样: {n_pos} -> {len(X_pos)} (目标比例 {pos_ratio})")
 
-    print(f"总样本: {len(y)}, 正样本: {y.sum()}, 负样本: {(1 - y).sum()}")
+    X = np.vstack([X_neg, X_pos])
+    y = np.concatenate([np.zeros(len(X_neg), dtype=int), np.ones(len(X_pos), dtype=int)])
+    print(f"总样本: {len(y)}, 正样本: {int(y.sum())}, 负样本: {int((1 - y).sum())}")
 
     print("\n=== 训练分类器 ===")
     clf = make_pipeline(StandardScaler(), LogisticRegression(random_state=42, max_iter=3000, C=0.01))
@@ -306,4 +369,43 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+
+    parser = argparse.ArgumentParser(description="训练小具同学唤醒词分类器")
+    parser.add_argument(
+        "--pos-ratio",
+        type=float,
+        default=1.0,
+        help="正样本过采样后与负样本的目标数量比例。1.0=1:1 平衡，0.5=正样本为负样本一半（默认 1.0）",
+    )
+    parser.add_argument(
+        "--max-neg",
+        type=int,
+        default=0,
+        help="负样本窗口总数上限，随机采样。0=不限制，全量使用（默认 0）",
+    )
+    parser.add_argument(
+        "--n-augments",
+        type=int,
+        default=5,
+        help="每条正样本的数据增强倍数（默认 5）",
+    )
+    parser.add_argument(
+        "--neg-mix",
+        type=str,
+        default=None,
+        help="三源负样本权重，顺序固定为 [自有:ESC:静音]，如 1:2:3 表示 自有1/ESC2/静音3。配合 --max-neg 定总量；缺省则三源全量混合",
+    )
+    args = parser.parse_args()
+
+    neg_mix = None
+    if args.neg_mix:
+        try:
+            parts = [float(x) for x in args.neg_mix.split(":")]
+        except ValueError:
+            parser.error("--neg-mix 需为数字，如 1:4:2 (自有:ESC:静音)")
+        if len(parts) != 3:
+            parser.error("--neg-mix 需要三个用冒号分隔的数字，如 1:4:2 (自有:ESC:静音)")
+        neg_mix = {"own": parts[0], "esc": parts[1], "quiet": parts[2]}
+
+    main(pos_ratio=args.pos_ratio, max_neg=args.max_neg, n_augments=args.n_augments, neg_mix=neg_mix)
