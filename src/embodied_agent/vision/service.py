@@ -7,6 +7,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from math import hypot
+
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.backend import DetectBackend
@@ -16,6 +19,32 @@ from embodied_agent.vision.vm_client import VmClient
 
 # 消歧距离阈值（基坐标，米）：已放置方块 20mm 内的同色物体判定为"已放置的方块"
 DISAMBIGUATE_THRESHOLD_M = 0.02
+
+
+@dataclass
+class SelectionCandidate:
+    """一次定位中的单个候选及其消歧结论。"""
+
+    index: int
+    obj: VisionObject
+    pixel: dict | None = None
+    excluded: bool = False
+    selected: bool = False
+    reason: str = ""
+    distance_to_placed_m: float | None = None
+    distance_to_hint_m: float | None = None
+
+
+@dataclass
+class VisionSelectionResult:
+    """定位结果：原始候选、排除依据和最终业务选择保持在同一个值对象中。"""
+
+    selected: VisionObject | None
+    candidates: list[SelectionCandidate]
+    selection_reason: str
+    image_path: str | None = None
+    layer: str | None = None
+    color_profile: str | None = None
 
 
 class WorldState:
@@ -151,16 +180,44 @@ class VisionService:
         self, color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None
     ) -> BlockObject | None:
         """找到源区目标方块（已排除已放置同色物体的误检）。找不到返回 None。"""
-        blocks = await self.detect_blocks(color, capture_pose, waypoint=waypoint, layer=layer)
-        return self._disambiguate(blocks, hint_key=f"B_{to_zh(color)}")
+        result = await self.find_block_detailed(color, capture_pose, waypoint=waypoint, layer=layer)
+        return result.selected
 
     @logged("vision")
     async def find_tray(
         self, color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None
     ) -> TrayObject | None:
         """找到真正的托盘色块（已排除已放置同色方块的误检）。找不到返回 None。"""
-        trays = await self.detect_trays(color, capture_pose, waypoint=waypoint, layer=layer)
-        return self._disambiguate(trays, hint_key=f"T_{to_zh(color)}")
+        result = await self.find_tray_detailed(color, capture_pose, waypoint=waypoint, layer=layer)
+        return result.selected
+
+    @logged("vision")
+    async def find_block_detailed(
+        self, color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None
+    ) -> VisionSelectionResult:
+        """定位方块并返回与正式业务完全同源的候选选择证据。"""
+        return await self._find_detailed(
+            color,
+            capture_pose,
+            waypoint=waypoint,
+            layer=layer,
+            object_kind="block",
+            hint_key=f"B_{to_zh(color)}",
+        )
+
+    @logged("vision")
+    async def find_tray_detailed(
+        self, color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None
+    ) -> VisionSelectionResult:
+        """定位托盘并返回同色排除距离、原因与最终选择。"""
+        return await self._find_detailed(
+            color,
+            capture_pose,
+            waypoint=waypoint,
+            layer=layer,
+            object_kind="tray",
+            hint_key=f"T_{to_zh(color)}",
+        )
 
     @logged("vision")
     async def confirm_placed(
@@ -190,18 +247,87 @@ class VisionService:
     def _disambiguate(self, objects: list, hint_key: str | None = None):
         """同色消歧（基坐标系）：排除已放置位置附近的物体；
         仍有多个候选且有建图提示时，取离建图位置最近的。"""
-        if not objects:
-            return None
-        candidates = [obj for obj in objects if not self._world.is_near_placed(self._base_xy(obj))]
+        return self._select(objects, hint_key=hint_key).selected
+
+    async def _find_detailed(
+        self,
+        color: str,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+        layer: str | None,
+        object_kind: str,
+        hint_key: str,
+    ) -> VisionSelectionResult:
+        if self.opencv_backend is None:
+            if object_kind == "block":
+                objects = await self.detect_blocks(color, capture_pose, waypoint=waypoint, layer=layer)
+            else:
+                objects = await self.detect_trays(color, capture_pose, waypoint=waypoint, layer=layer)
+            return self._select(objects, hint_key=hint_key)
+
+        if object_kind == "block":
+            batch = await self.detect_blocks_with_evidence(color, capture_pose, waypoint=waypoint, layer=layer)
+        else:
+            batch = await self.detect_trays_with_evidence(color, capture_pose, waypoint=waypoint, layer=layer)
+        result = self._select(batch.objects, hint_key=hint_key, pixels=batch.detections)
+        result.image_path = batch.image_path
+        result.layer = getattr(batch, "layer", layer)
+        result.color_profile = getattr(batch, "color_profile", None)
+        return result
+
+    def _select(
+        self,
+        objects: list[VisionObject],
+        *,
+        hint_key: str | None = None,
+        pixels: list[dict] | None = None,
+    ) -> VisionSelectionResult:
+        candidates = [
+            SelectionCandidate(index=index, obj=obj, pixel=pixels[index] if pixels and index < len(pixels) else None)
+            for index, obj in enumerate(objects)
+        ]
         if not candidates:
-            return None
-        if len(candidates) > 1 and hint_key:
-            hint = self._world.mapped_xy(hint_key)
-            if hint:
-                candidates.sort(
-                    key=lambda o: (self._base_xy(o)[0] - hint[0]) ** 2 + (self._base_xy(o)[1] - hint[1]) ** 2
-                )
-        return candidates[0]
+            return VisionSelectionResult(selected=None, candidates=[], selection_reason="not_found")
+
+        for candidate in candidates:
+            base_xy = self._base_xy(candidate.obj)
+            distances = [hypot(base_xy[0] - x, base_xy[1] - y) for x, y in self._world.placed_positions]
+            if distances:
+                candidate.distance_to_placed_m = min(distances)
+                if candidate.distance_to_placed_m < DISAMBIGUATE_THRESHOLD_M:
+                    candidate.excluded = True
+                    candidate.reason = "near_placed_object"
+
+        available = [candidate for candidate in candidates if not candidate.excluded]
+        if not available:
+            return VisionSelectionResult(
+                selected=None,
+                candidates=candidates,
+                selection_reason="all_candidates_near_placed",
+            )
+
+        hint = self._world.mapped_xy(hint_key) if hint_key else None
+        if len(available) > 1 and hint is not None:
+            for candidate in available:
+                base_xy = self._base_xy(candidate.obj)
+                candidate.distance_to_hint_m = hypot(base_xy[0] - hint[0], base_xy[1] - hint[1])
+            selected = min(available, key=lambda candidate: candidate.distance_to_hint_m)
+            selection_reason = "nearest_mapped_hint"
+        else:
+            selected = available[0]
+            selection_reason = "first_available"
+
+        selected.selected = True
+        selected.reason = selection_reason
+        for candidate in available:
+            if candidate is not selected:
+                candidate.reason = "not_selected"
+        return VisionSelectionResult(
+            selected=selected.obj,
+            candidates=candidates,
+            selection_reason=selection_reason,
+        )
 
     @staticmethod
     def _base_xy(obj: VisionObject) -> tuple[float, float]:

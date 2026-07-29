@@ -81,6 +81,23 @@ class RobotService:
             raise KeyError(f"点位 {name} 不存在（先在点位管理中示教保存）")
         return await self.move_to(pose)
 
+    def waypoint_readiness(self, names: list[str]) -> list[dict]:
+        """检查任务点位是否已示教为有效位姿，不触发机械臂运动。"""
+        items = []
+        for name in names:
+            pose = self._waypoints.get(name)
+            quaternion_norm = (pose.qw**2 + pose.qx**2 + pose.qy**2 + pose.qz**2) ** 0.5 if pose is not None else 0.0
+            ok = pose is not None and quaternion_norm > 0.5
+            items.append(
+                {
+                    "kind": "waypoint",
+                    "waypoint": name,
+                    "ok": ok,
+                    "reason": None if ok else "waypoint_missing",
+                }
+            )
+        return items
+
     @logged("robot")
     async def go_home(self) -> bool:
         """回原点（拍照位）。"""

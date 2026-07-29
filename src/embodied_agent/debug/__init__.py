@@ -4,5 +4,4 @@
 不改任何业务状态。issue #21 / #67。
 
 - arm_routes：机械臂手动 jog 调试（笛卡尔 6 自由度 + 点位快捷操作）
-- vision_routes：视觉模块调试（从 gui/debug_routes.py 迁入）
 """

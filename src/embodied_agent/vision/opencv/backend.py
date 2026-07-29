@@ -14,6 +14,7 @@ from statistics import median
 import cv2
 
 from embodied_agent.robot.pose import RobotPose
+from embodied_agent.vision.colors import to_en
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detector import ColorDetector
@@ -60,6 +61,8 @@ class OpenCVDetectionBatch:
     objects: list[VisionObject]
     detections: list[dict]
     image_path: str
+    layer: str | None = None
+    color_profile: str | None = None
 
 
 class OpenCVDetectBackend:
@@ -92,6 +95,34 @@ class OpenCVDetectBackend:
     def loaded_layer_count(self) -> int:
         """已加载的标定层总数（启动日志用）。"""
         return len(self._models)
+
+    def runtime_readiness(self, required_colors: dict[str, set[str]]) -> list[dict]:
+        """返回正式 OpenCV 任务所需默认层与逐色档案状态，不触发任何运动或拍照。"""
+        items: list[dict] = []
+        for waypoint, colors in required_colors.items():
+            default_layer = self._defaults.get(waypoint)
+            homography_ok = default_layer is not None and _key(waypoint, default_layer) in self._models
+            items.append(
+                {
+                    "kind": "homography",
+                    "waypoint": waypoint,
+                    "ok": homography_ok,
+                    "layer": default_layer,
+                    "reason": None if homography_ok else "default_homography_missing",
+                }
+            )
+            for color in sorted(colors):
+                profile_ok = self._color_profiles.profile_for(waypoint, color) is not None
+                items.append(
+                    {
+                        "kind": "color_profile",
+                        "waypoint": waypoint,
+                        "color": color,
+                        "ok": profile_ok,
+                        "reason": None if profile_ok else "color_profile_missing",
+                    }
+                )
+        return items
 
     @classmethod
     def load_all(
@@ -166,6 +197,8 @@ class OpenCVDetectBackend:
         if self._vm_client is not None:
             await self._vm_client.capture_task_card()
         path = self._latest_image()
+        color_en = to_en(color)
+        profile = self._color_profiles.profile_for(waypoint, color_en)
         detections = await asyncio.to_thread(self._detect_sync, path, color, waypoint)
 
         current_pose_xy = (capture_pose.x, capture_pose.y)
@@ -177,7 +210,13 @@ class OpenCVDetectBackend:
             results.append(
                 VisionObject(x=x_mm / 1000.0, y=y_mm / 1000.0, z=0.0, angle=angle_deg, capture_pose=capture_pose)
             )
-        return OpenCVDetectionBatch(objects=results, detections=detections, image_path=path)
+        return OpenCVDetectionBatch(
+            objects=results,
+            detections=detections,
+            image_path=path,
+            layer=model.layer,
+            color_profile="calibrated" if profile is not None else "default",
+        )
 
     def _resolve_model(self, waypoint: str, layer: str | None) -> HomographyModel:
         """按（观察位, 层）取标定模型。层缺省用默认层；错误三分见 CalibrationNotReadyError。"""
@@ -195,16 +234,18 @@ class OpenCVDetectBackend:
         image = cv2.imread(path)
         if image is None:
             raise FileNotFoundError(f"无法读取图像: {path}")
-        profile = self._color_profiles.profile_for(waypoint, color) if waypoint else None
-        return self._detector.detect(image, color, profile=profile)
+        color_en = to_en(color)
+        profile = self._color_profiles.profile_for(waypoint, color_en) if waypoint else None
+        return self._detector.detect(image, color_en, profile=profile)
 
     def detect_pixels(self, image, color: str, waypoint: str | None = None) -> tuple[list[dict], str]:
         """调试用：对内存中的图像做检测，返回 (候选列表, 档案状态)。
 
         档案状态："calibrated" = 用了该观察位的颜色档案；"default" = 无档案回退默认阈值。
         """
-        profile = self._color_profiles.profile_for(waypoint, color) if waypoint else None
-        detections = self._detector.detect(image, color, profile=profile)
+        color_en = to_en(color)
+        profile = self._color_profiles.profile_for(waypoint, color_en) if waypoint else None
+        detections = self._detector.detect(image, color_en, profile=profile)
         return detections, ("calibrated" if profile is not None else "default")
 
     def find_candidates(self, image, waypoint: str | None = None) -> list[dict]:

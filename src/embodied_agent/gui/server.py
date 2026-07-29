@@ -82,6 +82,24 @@ class GuiServer:
             return None
         return self._orchestrator.ctx
 
+    def get_color_recognition_debug_session(self) -> dict:
+        if not self._orchestrator:
+            return {"state": "inactive", "steps": [], "precheck": []}
+        return self._orchestrator.get_color_recognition_debug_session()
+
+    async def create_color_recognition_debug_session(self, steps: list[dict], *, scene_reset_confirmed: bool) -> dict:
+        if not self._orchestrator:
+            raise RuntimeError("Agent 未启动")
+        return await self._orchestrator.create_color_recognition_debug_session(
+            steps,
+            scene_reset_confirmed=scene_reset_confirmed,
+        )
+
+    async def run_next_color_recognition_debug_step(self) -> dict:
+        if not self._orchestrator:
+            raise RuntimeError("Agent 未启动")
+        return await self._orchestrator.run_next_color_recognition_debug_step()
+
     def get_transform_offset(self) -> dict:
         return self._orchestrator.ctx.robot.transform_offset
 
