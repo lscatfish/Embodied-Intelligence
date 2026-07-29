@@ -901,7 +901,7 @@ def create_router(
             raise HTTPException(status_code=502, detail="拍照后未等到新图片")
         image, _ = await _read_calib_image(Path(image_path).name)
 
-        candidates = await asyncio.to_thread(backend.find_candidates, image)
+        candidates = await asyncio.to_thread(backend.find_candidates, image, req.waypoint)
         store = _color_store()
         return {
             "ok": True,

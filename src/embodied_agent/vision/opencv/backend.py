@@ -40,6 +40,14 @@ def _key(waypoint: str, layer: str) -> str:
     return f"{waypoint}@{layer}"
 
 
+# find_candidates：同块去重的中心距（px）
+_DEDUPE_DIST_PX = 80
+# 碎片过滤下限 = max(画面面积 × _FRAGMENT_IMG_RATIO, 最大候选面积 × _FRAGMENT_MAX_RATIO)
+# 画面项防"全是杂物时下限塌缩"，比例项随真块尺度缩放（1_2 警示牌 1028px²/块 6万 ≈ 1.6%）
+_FRAGMENT_IMG_RATIO = 0.0005
+_FRAGMENT_MAX_RATIO = 0.2
+
+
 class OpenCVDetectBackend:
     """OpenCV 检测后端。持有 VmClient 用于 CAPTURE 拍照，本地做检测 + 坐标解算。"""
 
@@ -165,25 +173,51 @@ class OpenCVDetectBackend:
         detections = self._detector.detect(image, color, profile=profile)
         return detections, ("calibrated" if profile is not None else "default")
 
-    def find_candidates(self, image) -> list[dict]:
-        """颜色标定页用：全 6 色各跑一遍（固定默认阈值），汇总候选色块并标注猜测色。
+    def find_candidates(self, image, waypoint: str | None = None) -> list[dict]:
+        """颜色标定页用：全 6 色扫描汇总候选色块，标注猜测色。
 
-        故意不用观察位档案：重做标定的场景正是旧档案已失效（光照变化），
-        用旧范围过滤会把要重采的块漏掉。候选多不怕（人工点选），漏才致命。
+        候选来源取并集：该观察位有颜色档案时档案检测（框准、色对）+ 默认阈值检测
+        （召回兜底——重做标定的场景正是旧档案已失效，单靠旧范围会把要重采的块漏掉）；
+        同一色块两路都检出时按中心距去重，档案命中优先（猜测色以档案为准）。
+        最后按碎片下限过滤（画面面积与最大候选面积双因子），杀掉碎片/环境小色块。
         """
-        candidates = []
+        raw: list[tuple[str, dict, bool]] = []  # (颜色, 检出, 是否档案命中)
         for color in sorted(self._detector.colors()):
+            profile = self._color_profiles.profile_for(waypoint, color) if waypoint else None
+            if profile is not None:
+                for det in self._detector.detect(image, color, profile=profile):
+                    raw.append((color, det, True))
             for det in self._detector.detect(image, color):
-                candidates.append(
-                    {
-                        "index": len(candidates),
-                        "guessed_color": color,
-                        "center_u": det["center_u"],
-                        "center_v": det["center_v"],
-                        "area": det["area"],
-                        "corners_px": det["corners_px"],
-                    }
-                )
+                raw.append((color, det, False))
+
+        # 去重：档案命中排前，中心距 < _DEDUPE_DIST_PX 视为同一块
+        kept: list[tuple[str, dict, bool]] = []
+        for color, det, is_profile in sorted(raw, key=lambda t: not t[2]):
+            if all(
+                (det["center_u"] - k[1]["center_u"]) ** 2 + (det["center_v"] - k[1]["center_v"]) ** 2
+                > _DEDUPE_DIST_PX**2
+                for k in kept
+            ):
+                kept.append((color, det, is_profile))
+
+        if not kept:
+            return []
+        img_area = image.shape[0] * image.shape[1]
+        floor = max(img_area * _FRAGMENT_IMG_RATIO, max(det["area"] for _, det, _ in kept) * _FRAGMENT_MAX_RATIO)
+        candidates = []
+        for color, det, _ in kept:
+            if det["area"] < floor:
+                continue
+            candidates.append(
+                {
+                    "index": len(candidates),
+                    "guessed_color": color,
+                    "center_u": det["center_u"],
+                    "center_v": det["center_v"],
+                    "area": det["area"],
+                    "corners_px": det["corners_px"],
+                }
+            )
         return candidates
 
     def _latest_image(self) -> str:
