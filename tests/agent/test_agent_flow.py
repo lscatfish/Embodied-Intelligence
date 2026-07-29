@@ -182,9 +182,6 @@ class MockRobotClient:
     async def set_speed(self, s):
         return await self._rec("SPEED")
 
-    async def stop(self):
-        return await self._rec("STOP")
-
 
 # ─── 上下文工厂 ───
 
@@ -480,7 +477,6 @@ class TestOrchestrator:
 
         await orch.handle_stop()
         assert orch.state == AgentState.IDLE
-        assert "STOP" in robot.commands  # 复位发了急停
         assert any("stopped.wav" in f for f in ctx.speech.files)
 
     @pytest.mark.asyncio
@@ -535,7 +531,6 @@ class TestOrchestrator:
         await orch._on_wakeup()
         await orch._on_asr("复位")
 
-        assert "STOP" in robot.commands
         assert "HOME" in robot.commands
         assert orch.task1_done is False
         assert orch.state == AgentState.IDLE
@@ -553,7 +548,6 @@ class TestOrchestrator:
 
         await orch._on_asr("重置")
         assert orch.state == AgentState.IDLE
-        assert "STOP" in robot.commands
 
 
 class TestFuzzyStopPriority:

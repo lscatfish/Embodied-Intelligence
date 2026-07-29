@@ -28,9 +28,10 @@ def _make_client(*, connected=True, pose=None, waypoints=None):
     robot.get_pose = AsyncMock(return_value=pose or RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
     robot.move_rel = AsyncMock(return_value=True)
     robot.rotate_rel = AsyncMock(return_value=True)
+    robot.move_to = AsyncMock(return_value=True)
+    robot.move_line_to = AsyncMock(return_value=True)
     robot.set_speed = AsyncMock(return_value=True)
     robot.goto_waypoint = AsyncMock(return_value=True)
-    robot.stop = AsyncMock(return_value=True)
     robot.go_home = AsyncMock(return_value=True)
     robot.grip = AsyncMock(return_value=True)
     robot.release = AsyncMock(return_value=True)
@@ -131,29 +132,6 @@ class TestArmJog:
         client, _ = _make_client()
         resp = client.post("/api/debug/arm/jog", json={"axis": "x", "dir": 2, "step": 10})
         assert resp.status_code == 400
-
-
-class TestArmJogStop:
-    """POST /api/debug/arm/jog_stop：长按松手即停（透传 robot.stop）。
-
-    长按连续由前端定时循环调 /jog 实现，松手时前端停循环并调本端点下发 STOP。
-    """
-
-    def test_jog_stop_calls_robot_stop(self):
-        client, gui = _make_client()
-        resp = client.post("/api/debug/arm/jog_stop")
-        assert resp.status_code == 200
-        assert resp.json()["ok"] is True
-        gui._orchestrator.ctx.robot.stop.assert_awaited_once()
-
-    def test_jog_stop_agent_not_started_503(self):
-        gui = MagicMock()
-        gui._orchestrator = None
-        app = FastAPI()
-        app.include_router(create_debug_router(gui))
-        client = TestClient(app)
-        resp = client.post("/api/debug/arm/jog_stop")
-        assert resp.status_code == 503
 
 
 class TestArmControl:
@@ -282,3 +260,231 @@ class TestArmErrors:
         gui._orchestrator.ctx.robot.move_rel = AsyncMock(side_effect=ConnectionError("掉线"))
         resp = client.post("/api/debug/arm/jog", json={"axis": "x", "dir": 1, "step": 10})
         assert resp.status_code == 502
+
+
+class TestArmGotoPose:
+    """POST /api/debug/arm/goto_pose：按绝对 XYZ(mm) + RPY(度) 直接到位。
+
+    默认 movej（move_to），linear=True 走 movel（move_line_to）；软限幅预检越界 400。
+    """
+
+    def test_goto_pose_movej_calls_move_to_with_robotpose(self):
+        client, gui = _make_client()
+        resp = client.post("/api/debug/arm/goto_pose", json={"x": 300, "y": -200, "z": 150, "rx": 0, "ry": 0, "rz": 0})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["linear"] is False
+        robot = gui._orchestrator.ctx.robot
+        robot.move_to.assert_awaited_once()
+        robot.move_line_to.assert_not_awaited()
+        pose = robot.move_to.call_args.args[0]
+        assert pose.x == pytest.approx(0.3)  # mm -> m
+        assert pose.y == pytest.approx(-0.2)
+        assert pose.z == pytest.approx(0.15)
+        # rx=ry=rz=0 -> 单位四元数 (1,0,0,0)
+        assert pose.qw == pytest.approx(1.0)
+        assert pose.qx == pytest.approx(0.0)
+        assert pose.qy == pytest.approx(0.0)
+        assert pose.qz == pytest.approx(0.0)
+
+    def test_goto_pose_linear_calls_move_line_to(self):
+        client, gui = _make_client()
+        resp = client.post(
+            "/api/debug/arm/goto_pose", json={"x": 300, "y": -200, "z": 150, "rx": 0, "ry": 0, "rz": 0, "linear": True}
+        )
+        assert resp.status_code == 200
+        assert resp.json()["linear"] is True
+        robot = gui._orchestrator.ctx.robot
+        robot.move_line_to.assert_awaited_once()
+        robot.move_to.assert_not_awaited()
+
+    def test_goto_pose_rpy_to_quaternion(self):
+        # rz=90° -> yaw=π/2 -> 四元数 qw=cos45° qz=sin45°（Z-Y-X）
+        client, gui = _make_client()
+        resp = client.post("/api/debug/arm/goto_pose", json={"x": 300, "y": 0, "z": 150, "rx": 0, "ry": 0, "rz": 90})
+        assert resp.status_code == 200
+        pose = gui._orchestrator.ctx.robot.move_to.call_args.args[0]
+        assert pose.qw == pytest.approx(math.cos(math.radians(45)), abs=1e-6)
+        assert pose.qz == pytest.approx(math.sin(math.radians(45)), abs=1e-6)
+        assert pose.qx == pytest.approx(0.0, abs=1e-9)
+        assert pose.qy == pytest.approx(0.0, abs=1e-9)
+
+    def test_goto_pose_soft_limit_xy_rejected(self):
+        # x=900mm=0.9m > 半径 0.85 -> 400，不调 move_to
+        client, gui = _make_client()
+        resp = client.post("/api/debug/arm/goto_pose", json={"x": 900, "y": 0, "z": 150, "rx": 0, "ry": 0, "rz": 0})
+        assert resp.status_code == 400
+        gui._orchestrator.ctx.robot.move_to.assert_not_awaited()
+
+    def test_goto_pose_soft_limit_z_rejected(self):
+        # z=-10mm=-0.01m < 下限 0.0 -> 400
+        client, gui = _make_client()
+        resp = client.post("/api/debug/arm/goto_pose", json={"x": 300, "y": 0, "z": -10, "rx": 0, "ry": 0, "rz": 0})
+        assert resp.status_code == 400
+        gui._orchestrator.ctx.robot.move_to.assert_not_awaited()
+
+    def test_goto_pose_returns_pose_in_response(self):
+        client, _ = _make_client()
+        resp = client.post("/api/debug/arm/goto_pose", json={"x": 300, "y": -200, "z": 150, "rx": 0, "ry": 0, "rz": 0})
+        data = resp.json()
+        assert data["pose"]["x"] == pytest.approx(0.3)
+        assert data["pose"]["y"] == pytest.approx(-0.2)
+        assert data["pose"]["z"] == pytest.approx(0.15)
+
+    def test_goto_pose_connection_error_502(self):
+        client, gui = _make_client()
+        gui._orchestrator.ctx.robot.move_to = AsyncMock(side_effect=ConnectionError("掉线"))
+        resp = client.post("/api/debug/arm/goto_pose", json={"x": 300, "y": 0, "z": 150, "rx": 0, "ry": 0, "rz": 0})
+        assert resp.status_code == 502
+
+    def test_goto_pose_agent_not_started_503(self):
+        gui = MagicMock()
+        gui._orchestrator = None
+        app = FastAPI()
+        app.include_router(create_debug_router(gui))
+        client = TestClient(app)
+        resp = client.post("/api/debug/arm/goto_pose", json={"x": 300, "y": 0, "z": 150, "rx": 0, "ry": 0, "rz": 0})
+        assert resp.status_code == 503
+
+
+class TestArmCommand:
+    """POST /api/debug/arm/command：命令终端分发到 RobotService 方法（对标冒烟服务 14 条）。"""
+
+    def test_command_home_calls_go_home(self):
+        client, gui = _make_client()
+        resp = client.post("/api/debug/arm/command", json={"command": "HOME"})
+        assert resp.status_code == 200
+        assert resp.json()["response"] == "OK"
+        gui._orchestrator.ctx.robot.go_home.assert_awaited_once()
+
+    def test_command_grip_calls_grip(self):
+        client, gui = _make_client()
+        resp = client.post("/api/debug/arm/command", json={"command": "GRIP"})
+        assert resp.status_code == 200
+        gui._orchestrator.ctx.robot.grip.assert_awaited_once()
+
+    def test_command_release_calls_release(self):
+        client, gui = _make_client()
+        resp = client.post("/api/debug/arm/command", json={"command": "RELEASE"})
+        assert resp.status_code == 200
+        gui._orchestrator.ctx.robot.release.assert_awaited_once()
+
+    def test_command_light_on_calls_light_true(self):
+        client, gui = _make_client()
+        resp = client.post("/api/debug/arm/command", json={"command": "LIGHT_ON"})
+        assert resp.status_code == 200
+        gui._orchestrator.ctx.robot.light.assert_awaited_once_with(True)
+
+    def test_command_light_off_calls_light_false(self):
+        client, gui = _make_client()
+        resp = client.post("/api/debug/arm/command", json={"command": "LIGHT_OFF"})
+        assert resp.status_code == 200
+        gui._orchestrator.ctx.robot.light.assert_awaited_once_with(False)
+
+    def test_command_movej_calls_move_to(self):
+        # MOVEJ x,y,z,qw,qx,qy,qz（米 + 四元数）
+        client, gui = _make_client()
+        resp = client.post("/api/debug/arm/command", json={"command": "MOVEJ,0.3,-0.2,0.15,1,0,0,0"})
+        assert resp.status_code == 200
+        assert resp.json()["response"] == "OK"
+        robot = gui._orchestrator.ctx.robot
+        robot.move_to.assert_awaited_once()
+        pose = robot.move_to.call_args.args[0]
+        assert pose.x == pytest.approx(0.3)
+        assert pose.qw == pytest.approx(1.0)
+
+    def test_command_movel_calls_move_line_to(self):
+        client, gui = _make_client()
+        resp = client.post("/api/debug/arm/command", json={"command": "MOVEL,0.3,0,0.15,1,0,0,0"})
+        assert resp.status_code == 200
+        gui._orchestrator.ctx.robot.move_line_to.assert_awaited_once()
+
+    def test_command_move_rel_calls_move_rel(self):
+        client, gui = _make_client(pose=RobotPose(x=0.3, y=0.0, z=0.15, qw=1.0))
+        resp = client.post("/api/debug/arm/command", json={"command": "MOVE_REL,0.01,0,0"})
+        assert resp.status_code == 200
+        gui._orchestrator.ctx.robot.move_rel.assert_awaited_once_with(0.01, 0.0, 0.0)
+
+    def test_command_rotate_rel_calls_rotate_rel(self):
+        # ROTATE_REL 弧度
+        client, gui = _make_client()
+        resp = client.post("/api/debug/arm/command", json={"command": "ROTATE_REL,0.1,0,0"})
+        assert resp.status_code == 200
+        gui._orchestrator.ctx.robot.rotate_rel.assert_awaited_once_with(0.1, 0.0, 0.0)
+
+    def test_command_descend_uses_move_rel(self):
+        client, gui = _make_client(pose=RobotPose(x=0.3, y=0.0, z=0.15, qw=1.0))
+        resp = client.post("/api/debug/arm/command", json={"command": "DESCEND,0.05"})
+        assert resp.status_code == 200
+        gui._orchestrator.ctx.robot.move_rel.assert_awaited_once_with(0.0, 0.0, -0.05)
+
+    def test_command_ascend_uses_move_rel(self):
+        client, gui = _make_client(pose=RobotPose(x=0.3, y=0.0, z=0.15, qw=1.0))
+        resp = client.post("/api/debug/arm/command", json={"command": "ASCEND,0.05"})
+        assert resp.status_code == 200
+        gui._orchestrator.ctx.robot.move_rel.assert_awaited_once_with(0.0, 0.0, 0.05)
+
+    def test_command_getpose_returns_pose_string(self):
+        client, gui = _make_client(pose=RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
+        resp = client.post("/api/debug/arm/command", json={"command": "GETPOSE"})
+        assert resp.status_code == 200
+        assert resp.json()["response"].startswith("POSE,")
+        gui._orchestrator.ctx.robot.get_pose.assert_awaited_once()
+
+    def test_command_speed_calls_set_speed(self):
+        client, gui = _make_client()
+        resp = client.post("/api/debug/arm/command", json={"command": "SPEED,0.1"})
+        assert resp.status_code == 200
+        gui._orchestrator.ctx.robot.set_speed.assert_awaited_once_with(0.1)
+
+    def test_command_unknown_returns_error_string(self):
+        client, _ = _make_client()
+        resp = client.post("/api/debug/arm/command", json={"command": "FOO,1,2"})
+        assert resp.status_code == 200
+        assert resp.json()["response"] == "ERROR,UNKNOWN_CMD,FOO"
+
+    def test_command_case_insensitive(self):
+        client, gui = _make_client()
+        resp = client.post("/api/debug/arm/command", json={"command": "home"})
+        assert resp.status_code == 200
+        gui._orchestrator.ctx.robot.go_home.assert_awaited_once()
+
+    def test_command_movej_soft_limit_rejected(self):
+        client, gui = _make_client()
+        # x=0.9 > 半径 0.85 -> 400
+        resp = client.post("/api/debug/arm/command", json={"command": "MOVEJ,0.9,0,0.15,1,0,0,0"})
+        assert resp.status_code == 400
+        gui._orchestrator.ctx.robot.move_to.assert_not_awaited()
+
+    def test_command_move_rel_soft_limit_rejected(self):
+        client, gui = _make_client(pose=RobotPose(x=0.84, y=0.0, z=0.15, qw=1.0))
+        # 0.84 + 0.05 = 0.89 > 0.85 -> 400
+        resp = client.post("/api/debug/arm/command", json={"command": "MOVE_REL,0.05,0,0"})
+        assert resp.status_code == 400
+        gui._orchestrator.ctx.robot.move_rel.assert_not_awaited()
+
+    def test_command_bad_arg_count_400(self):
+        client, _ = _make_client()
+        resp = client.post("/api/debug/arm/command", json={"command": "MOVEJ,0.3,0,0.15,1,0,0"})
+        assert resp.status_code == 400
+
+    def test_command_non_numeric_args_400(self):
+        client, _ = _make_client()
+        resp = client.post("/api/debug/arm/command", json={"command": "SPEED,abc"})
+        assert resp.status_code == 400
+
+    def test_command_connection_error_502(self):
+        client, gui = _make_client()
+        gui._orchestrator.ctx.robot.go_home = AsyncMock(side_effect=ConnectionError("掉线"))
+        resp = client.post("/api/debug/arm/command", json={"command": "HOME"})
+        assert resp.status_code == 502
+
+    def test_command_agent_not_started_503(self):
+        gui = MagicMock()
+        gui._orchestrator = None
+        app = FastAPI()
+        app.include_router(create_debug_router(gui))
+        client = TestClient(app)
+        resp = client.post("/api/debug/arm/command", json={"command": "HOME"})
+        assert resp.status_code == 503

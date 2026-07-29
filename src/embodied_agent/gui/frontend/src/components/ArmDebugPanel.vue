@@ -5,87 +5,128 @@
       <span class="badge" :class="connected ? 'ok' : 'fail'">{{ connected ? $t('debugView.arm.online') : $t('debugView.arm.offline') }}</span>
     </h3>
 
-    <!-- 实时位姿（250ms 轮询） -->
-    <div class="pose-grid" v-if="pose">
-      <div><span>X</span><b>{{ (pose.x * 1000).toFixed(1) }}</b><i>mm</i></div>
-      <div><span>Y</span><b>{{ (pose.y * 1000).toFixed(1) }}</b><i>mm</i></div>
-      <div><span>Z</span><b>{{ (pose.z * 1000).toFixed(1) }}</b><i>mm</i></div>
-      <div><span>Roll</span><b>{{ pose.rx_deg.toFixed(1) }}</b><i>°</i></div>
-      <div><span>Pitch</span><b>{{ pose.ry_deg.toFixed(1) }}</b><i>°</i></div>
-      <div><span>Yaw</span><b>{{ pose.rz_deg.toFixed(1) }}</b><i>°</i></div>
-    </div>
+    <div class="arm-cols">
+      <!-- 左栏：位姿 / 滑块 / jog / 点位 -->
+      <div class="arm-left">
+        <!-- 实时位姿（250ms 轮询） -->
+        <div class="pose-grid" v-if="pose">
+          <div><span>X</span><b>{{ (pose.x * 1000).toFixed(1) }}</b><i>mm</i></div>
+          <div><span>Y</span><b>{{ (pose.y * 1000).toFixed(1) }}</b><i>mm</i></div>
+          <div><span>Z</span><b>{{ (pose.z * 1000).toFixed(1) }}</b><i>mm</i></div>
+          <div><span>Roll</span><b>{{ pose.rx_deg.toFixed(1) }}</b><i>°</i></div>
+          <div><span>Pitch</span><b>{{ pose.ry_deg.toFixed(1) }}</b><i>°</i></div>
+          <div><span>Yaw</span><b>{{ pose.rz_deg.toFixed(1) }}</b><i>°</i></div>
+        </div>
 
-    <!-- 调节滑块 -->
-    <div class="sliders">
-      <label>{{ $t('debugView.arm.speed') }}:
-        <input type="range" min="0.01" max="0.25" step="0.01" v-model.number="speed" @change="setSpeed" />
-        <b>{{ speed.toFixed(2) }}</b> m/s</label>
-      <label>{{ $t('debugView.arm.posStep') }}:
-        <input type="range" min="1" max="50" step="1" v-model.number="posStep" />
-        <b>{{ posStep }}</b> mm</label>
-      <label>{{ $t('debugView.arm.rotStep') }}:
-        <input type="range" min="1" max="30" step="1" v-model.number="rotStep" />
-        <b>{{ rotStep }}</b> °</label>
-    </div>
+        <!-- 调节滑块 -->
+        <div class="sliders">
+          <label>{{ $t('debugView.arm.speed') }}:
+            <input type="range" min="0.01" max="0.25" step="0.01" v-model.number="speed" @change="setSpeed" />
+            <b>{{ speed.toFixed(2) }}</b> m/s</label>
+          <label>{{ $t('debugView.arm.posStep') }}:
+            <input type="range" min="1" max="50" step="1" v-model.number="posStep" />
+            <b>{{ posStep }}</b> mm</label>
+          <label>{{ $t('debugView.arm.rotStep') }}:
+            <input type="range" min="1" max="30" step="1" v-model.number="rotStep" />
+            <b>{{ rotStep }}</b> °</label>
+        </div>
 
-    <div class="jog-area">
-      <!-- 平移键 -->
-      <div class="key-group">
-        <div class="group-title">{{ $t('debugView.arm.translate') }}</div>
-        <div class="pad">
-          <button @mousedown.prevent="startJog('x', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('x', 1)" @touchend="stopJog">X+<small>W</small></button>
-          <button @mousedown.prevent="startJog('x', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('x', -1)" @touchend="stopJog">X-<small>S</small></button>
-          <button @mousedown.prevent="startJog('y', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('y', 1)" @touchend="stopJog">Y+<small>D</small></button>
-          <button @mousedown.prevent="startJog('y', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('y', -1)" @touchend="stopJog">Y-<small>A</small></button>
-          <button @mousedown.prevent="startJog('z', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('z', 1)" @touchend="stopJog">Z+<small>Q</small></button>
-          <button @mousedown.prevent="startJog('z', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('z', -1)" @touchend="stopJog">Z-<small>E</small></button>
+        <div class="jog-area">
+          <!-- 平移键 -->
+          <div class="key-group">
+            <div class="group-title">{{ $t('debugView.arm.translate') }}</div>
+            <div class="pad">
+              <button @mousedown.prevent="startJog('x', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('x', 1)" @touchend="stopJog">X+<small>W</small></button>
+              <button @mousedown.prevent="startJog('x', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('x', -1)" @touchend="stopJog">X-<small>S</small></button>
+              <button @mousedown.prevent="startJog('y', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('y', 1)" @touchend="stopJog">Y+<small>D</small></button>
+              <button @mousedown.prevent="startJog('y', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('y', -1)" @touchend="stopJog">Y-<small>A</small></button>
+              <button @mousedown.prevent="startJog('z', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('z', 1)" @touchend="stopJog">Z+<small>Q</small></button>
+              <button @mousedown.prevent="startJog('z', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('z', -1)" @touchend="stopJog">Z-<small>E</small></button>
+            </div>
+          </div>
+
+          <!-- 旋转键 -->
+          <div class="key-group">
+            <div class="group-title">{{ $t('debugView.arm.rotate') }}</div>
+            <div class="pad">
+              <button @mousedown.prevent="startJog('roll', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('roll', 1)" @touchend="stopJog">Roll+<small>O</small></button>
+              <button @mousedown.prevent="startJog('roll', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('roll', -1)" @touchend="stopJog">Roll-<small>U</small></button>
+              <button @mousedown.prevent="startJog('pitch', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('pitch', 1)" @touchend="stopJog">Pitch+<small>I</small></button>
+              <button @mousedown.prevent="startJog('pitch', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('pitch', -1)" @touchend="stopJog">Pitch-<small>K</small></button>
+              <button @mousedown.prevent="startJog('yaw', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('yaw', 1)" @touchend="stopJog">Yaw+<small>L</small></button>
+              <button @mousedown.prevent="startJog('yaw', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('yaw', -1)" @touchend="stopJog">Yaw-<small>J</small></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 键盘说明 -->
+        <details class="kbd-help">
+          <summary>{{ $t('debugView.arm.kbdHelp') }}</summary>
+          <p class="kbd-hint">{{ $t('debugView.arm.kbdHint') }}</p>
+          <ul class="kbd-list">
+            <li><kbd>W</kbd>/<kbd>S</kbd> -> X+ / X-</li>
+            <li><kbd>A</kbd>/<kbd>D</kbd> -> Y- / Y+</li>
+            <li><kbd>Q</kbd>/<kbd>E</kbd> -> Z+ / Z-</li>
+            <li><kbd>U</kbd>/<kbd>O</kbd> -> Roll- / Roll+</li>
+            <li><kbd>I</kbd>/<kbd>K</kbd> -> Pitch+ / Pitch-</li>
+            <li><kbd>J</kbd>/<kbd>L</kbd> -> Yaw- / Yaw+</li>
+          </ul>
+        </details>
+
+        <!-- 点位快捷 -->
+        <div class="waypoints">
+          <select v-model="wpName">
+            <option v-for="w in waypoints" :key="w.key" :value="w.key">{{ w.note }}</option>
+          </select>
+          <button @click="goto">{{ $t('debugView.arm.goto') }}</button>
+          <input v-model="saveName" :placeholder="$t('debugView.arm.saveName')" />
+          <button @click="save">{{ $t('debugView.arm.save') }}</button>
         </div>
       </div>
 
-      <!-- 旋转键 -->
-      <div class="key-group">
-        <div class="group-title">{{ $t('debugView.arm.rotate') }}</div>
-        <div class="pad">
-          <button @mousedown.prevent="startJog('roll', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('roll', 1)" @touchend="stopJog">Roll+<small>O</small></button>
-          <button @mousedown.prevent="startJog('roll', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('roll', -1)" @touchend="stopJog">Roll-<small>U</small></button>
-          <button @mousedown.prevent="startJog('pitch', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('pitch', 1)" @touchend="stopJog">Pitch+<small>I</small></button>
-          <button @mousedown.prevent="startJog('pitch', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('pitch', -1)" @touchend="stopJog">Pitch-<small>K</small></button>
-          <button @mousedown.prevent="startJog('yaw', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('yaw', 1)" @touchend="stopJog">Yaw+<small>L</small></button>
-          <button @mousedown.prevent="startJog('yaw', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('yaw', -1)" @touchend="stopJog">Yaw-<small>J</small></button>
+      <!-- 右栏：手动位姿 / 命令终端 / 快捷命令（仿冒烟服务控制台客户端） -->
+      <div class="arm-right">
+        <!-- 手动位姿 -->
+        <div class="card">
+          <div class="card-title">{{ $t('debugView.arm.manualPose') }}</div>
+          <div class="pose-inputs">
+            <label>X<input type="number" step="0.1" v-model.number="manualPose.x" /><i>mm</i></label>
+            <label>Y<input type="number" step="0.1" v-model.number="manualPose.y" /><i>mm</i></label>
+            <label>Z<input type="number" step="0.1" v-model.number="manualPose.z" /><i>mm</i></label>
+            <label>RX<input type="number" step="0.1" v-model.number="manualPose.rx" /><i>°</i></label>
+            <label>RY<input type="number" step="0.1" v-model.number="manualPose.ry" /><i>°</i></label>
+            <label>RZ<input type="number" step="0.1" v-model.number="manualPose.rz" /><i>°</i></label>
+          </div>
+          <div class="card-row">
+            <label class="linear-toggle"><input type="checkbox" v-model="linear" /> {{ $t('debugView.arm.linear') }}</label>
+            <button @click="readCurrentPose">{{ $t('debugView.arm.readCurrent') }}</button>
+            <button class="primary" @click="applyPose">{{ $t('debugView.arm.applyPose') }}</button>
+          </div>
+        </div>
+
+        <!-- 命令终端 -->
+        <div class="card">
+          <div class="card-title">{{ $t('debugView.arm.terminal') }}</div>
+          <div class="terminal-input">
+            <input v-model="cmdInput" :placeholder="$t('debugView.arm.cmdPlaceholder')" @keyup.enter="sendCmd" />
+            <button @click="sendCmd">{{ $t('debugView.arm.send') }}</button>
+          </div>
+          <div class="terminal-log" ref="termLog">
+            <div v-for="(e, i) in cmdLog" :key="i" class="log-line">
+              <span class="log-cmd">&gt; {{ e.cmd }}</span>
+              <span :class="['log-resp', e.err ? 'err' : 'ok']">&lt; {{ e.resp }}</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 快捷命令 -->
+        <div class="card">
+          <div class="card-title">{{ $t('debugView.arm.quickCmd') }}</div>
+          <div class="quick-cmds">
+            <button v-for="q in quickCmds" :key="q.label" @click="quickCmd(q.cmd)">{{ q.label }}</button>
+          </div>
         </div>
       </div>
-    </div>
-
-    <!-- 键盘说明 -->
-    <details class="kbd-help">
-      <summary>{{ $t('debugView.arm.kbdHelp') }}</summary>
-      <p class="kbd-hint">{{ $t('debugView.arm.kbdHint') }}</p>
-      <ul class="kbd-list">
-        <li><kbd>W</kbd>/<kbd>S</kbd> → X+ / X-</li>
-        <li><kbd>A</kbd>/<kbd>D</kbd> → Y- / Y+</li>
-        <li><kbd>Q</kbd>/<kbd>E</kbd> → Z+ / Z-</li>
-        <li><kbd>U</kbd>/<kbd>O</kbd> → Roll- / Roll+</li>
-        <li><kbd>I</kbd>/<kbd>K</kbd> → Pitch+ / Pitch-</li>
-        <li><kbd>J</kbd>/<kbd>L</kbd> → Yaw- / Yaw+</li>
-      </ul>
-    </details>
-
-    <!-- 点位快捷 -->
-    <div class="waypoints">
-      <select v-model="wpName">
-        <option v-for="w in waypoints" :key="w.key" :value="w.key">{{ w.note }}</option>
-      </select>
-      <button @click="goto">{{ $t('debugView.arm.goto') }}</button>
-      <input v-model="saveName" :placeholder="$t('debugView.arm.saveName')" />
-      <button @click="save">{{ $t('debugView.arm.save') }}</button>
-    </div>
-
-    <!-- 辅助动作 -->
-    <div class="aux">
-      <button @click="home">{{ $t('debugView.arm.home') }}</button>
-      <button @click="grip">{{ $t('debugView.arm.grip') }}</button>
-      <button @click="release">{{ $t('debugView.arm.release') }}</button>
-      <button @click="toggleLight">{{ $t('debugView.arm.light') }} {{ lightOn ? 'ON' : 'OFF' }}</button>
     </div>
 
     <p v-if="msg" class="msg" :class="msg.ok ? 'ok' : 'fail'">{{ msg.text }}</p>
@@ -105,6 +146,18 @@ const KBD_MAP = {
   KeyL: ['yaw', 1], KeyJ: ['yaw', -1],
 }
 
+// 快捷命令（对标冒烟服务控制台；按钮=预填命令串，走 /command）
+const QUICK_CMDS = [
+  { label: 'GETPOSE', cmd: 'GETPOSE' },
+  { label: 'HOME', cmd: 'HOME' },
+  { label: 'GRIP', cmd: 'GRIP' },
+  { label: 'RELEASE', cmd: 'RELEASE' },
+  { label: 'LIGHT_ON', cmd: 'LIGHT_ON' },
+  { label: 'LIGHT_OFF', cmd: 'LIGHT_OFF' },
+  { label: 'DESCEND 5cm', cmd: 'DESCEND,0.05' },
+  { label: 'ASCEND 5cm', cmd: 'ASCEND,0.05' },
+]
+
 const POLL_MS = 250
 const JOG_INTERVAL_MS = 200
 
@@ -117,7 +170,6 @@ export default {
       speed: 0.10,
       posStep: 10,
       rotStep: 5,
-      lightOn: false,
       waypoints: [],
       wpName: '',
       saveName: '',
@@ -125,6 +177,13 @@ export default {
       jogTimer: null,
       jogAxis: null,
       pollTimer: null,
+      // 手动位姿（XYZ mm / RPY 度）
+      manualPose: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
+      linear: false,  // false=movej（默认），true=movel
+      // 命令终端
+      cmdInput: '',
+      cmdLog: [],
+      quickCmds: QUICK_CMDS,
     }
   },
   mounted() {
@@ -207,22 +266,56 @@ export default {
       try { await api.debugArmSave(this.saveName); this.show(true, this.$t('debugView.arm.saveOk', { name: this.saveName })); this.loadWaypoints() }
       catch (e) { this.show(false, String(e)) }
     },
-    async home() {
-      try { await api.debugArmHome(); this.show(true, this.$t('debugView.arm.homeOk')) }
-      catch (e) { this.show(false, String(e)) }
+    // 手动位姿：读取当前位姿填入输入框（mm / 度）
+    readCurrentPose() {
+      if (!this.pose) return
+      this.manualPose = {
+        x: +(this.pose.x * 1000).toFixed(1),
+        y: +(this.pose.y * 1000).toFixed(1),
+        z: +(this.pose.z * 1000).toFixed(1),
+        rx: +this.pose.rx_deg.toFixed(1),
+        ry: +this.pose.ry_deg.toFixed(1),
+        rz: +this.pose.rz_deg.toFixed(1),
+      }
+      this.show(true, this.$t('debugView.arm.readOk'))
     },
-    async grip() {
-      try { await api.debugArmGrip(); this.show(true, this.$t('debugView.arm.gripOk')) }
-      catch (e) { this.show(false, String(e)) }
+    // 手动位姿：应用 -> /goto_pose（默认 movej，linear=true 走 movel）
+    async applyPose() {
+      try {
+        await api.debugArmGotoPose({ ...this.manualPose, linear: this.linear })
+        this.show(true, this.$t('debugView.arm.applyOk'))
+      } catch (e) { this.show(false, String(e)) }
     },
-    async release() {
-      try { await api.debugArmRelease(); this.show(true, this.$t('debugView.arm.releaseOk')) }
-      catch (e) { this.show(false, String(e)) }
+    // 命令终端：发送自由命令 -> /command
+    async sendCmd() {
+      const cmd = this.cmdInput.trim()
+      if (!cmd) return
+      await this.runCommand(cmd)
+      this.cmdInput = ''
     },
-    async toggleLight() {
-      this.lightOn = !this.lightOn
-      try { await api.debugArmLight(this.lightOn) }
-      catch (e) { this.show(false, String(e)) }
+    // 快捷命令：预填命令串 -> /command
+    async quickCmd(cmd) {
+      await this.runCommand(cmd)
+    },
+    async runCommand(cmd) {
+      try {
+        const data = await api.debugArmCommand(cmd)
+        const resp = String(data.response)
+        const isErr = resp.startsWith('ERROR')
+        this.appendLog(cmd, resp, isErr)
+        if (isErr) this.show(false, resp)
+      } catch (e) {
+        this.appendLog(cmd, String(e), true)
+        this.show(false, String(e))
+      }
+    },
+    appendLog(cmd, resp, err) {
+      this.cmdLog.push({ cmd, resp, err })
+      if (this.cmdLog.length > 50) this.cmdLog.shift()
+      this.$nextTick(() => {
+        const el = this.$refs.termLog
+        if (el) el.scrollTop = el.scrollHeight
+      })
     },
   },
 }
@@ -234,6 +327,9 @@ h3 { font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; g
 .badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; font-weight: normal; background: #f3f4f6; color: #6b7280; }
 .badge.ok { background: #dcfce7; color: #166534; }
 .badge.fail { background: #fee2e2; color: #991b1b; }
+.arm-cols { display: flex; gap: 16px; flex-wrap: wrap; }
+.arm-left { flex: 1; min-width: 320px; }
+.arm-right { flex: 1; min-width: 300px; display: flex; flex-direction: column; gap: 12px; }
 .pose-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 12px; }
 .pose-grid div { background: #f9fafb; border-radius: 4px; padding: 6px 8px; text-align: center; }
 .pose-grid span { display: block; font-size: 11px; color: #6b7280; }
@@ -259,9 +355,29 @@ h3 { font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; g
 .waypoints select, .waypoints input { padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; }
 .waypoints input { flex: 1; min-width: 120px; }
 .waypoints button { padding: 4px 12px; background: #3b82f6; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
-.aux { display: flex; gap: 6px; flex-wrap: wrap; }
-.aux button { padding: 5px 14px; background: #6b7280; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
-.aux button:hover { background: #4b5563; }
+.card { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 6px; padding: 10px 12px; }
+.card-title { font-size: 13px; color: #374151; margin-bottom: 8px; font-weight: 600; }
+.card-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+.card-row button { padding: 4px 12px; background: #6b7280; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
+.card-row button.primary { background: #3b82f6; }
+.card-row button:hover { background: #4b5563; }
+.card-row button.primary:hover { background: #2563eb; }
+.linear-toggle { font-size: 12px; color: #6b7280; display: flex; align-items: center; gap: 4px; }
+.pose-inputs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.pose-inputs label { display: flex; flex-direction: column; font-size: 11px; color: #6b7280; gap: 2px; }
+.pose-inputs input { padding: 4px 6px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; font-family: monospace; }
+.pose-inputs i { font-size: 10px; color: #9ca3af; font-style: normal; }
+.terminal-input { display: flex; gap: 6px; }
+.terminal-input input { flex: 1; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; font-family: monospace; }
+.terminal-input button { padding: 4px 12px; background: #3b82f6; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
+.terminal-log { margin-top: 8px; max-height: 160px; overflow-y: auto; background: #111827; border-radius: 4px; padding: 6px 8px; font-family: monospace; font-size: 12px; }
+.log-line { display: flex; flex-direction: column; gap: 1px; }
+.log-cmd { color: #93c5fd; }
+.log-resp.ok { color: #86efac; }
+.log-resp.err { color: #fca5a5; }
+.quick-cmds { display: flex; gap: 6px; flex-wrap: wrap; }
+.quick-cmds button { padding: 5px 10px; background: #6b7280; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 12px; font-family: monospace; }
+.quick-cmds button:hover { background: #4b5563; }
 .msg { font-size: 13px; margin-top: 8px; }
 .msg.ok { color: #166534; }
 .msg.fail { color: #991b1b; }
