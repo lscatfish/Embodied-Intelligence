@@ -145,7 +145,7 @@ class ColorRecognitionDebugSession:
         }
 
     async def _run_precheck(self, tasks: list[AssemblyTask]) -> list[dict]:
-        backend = self._ctx.vision.opencv_backend
+        backend = self._ctx.vision.evidence_backend
         backend_ok = self._ctx.config.vision_backend == "opencv" and backend is not None
         items = [
             {

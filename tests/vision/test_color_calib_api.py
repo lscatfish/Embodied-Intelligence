@@ -45,7 +45,7 @@ def color_app(tmp_path):
         color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"),
         base_dir=tmp_path / "homography",
     )
-    ctx.vision.opencv_backend = backend
+    ctx.vision.evidence_backend = backend
     gui.get_context = MagicMock(return_value=ctx)
 
     router = create_router(
