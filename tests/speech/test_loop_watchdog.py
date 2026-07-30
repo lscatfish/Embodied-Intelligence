@@ -26,9 +26,9 @@ async def test_heartbeat_logs_when_healthy(tmp_path):
             pass
         logger.remove(sink_id)
     assert any("pc hb alive" in m for m in messages)
-    # 无冻结：不产生栈转储内容
+    # 无冻结：finally 清理空 dump 文件，不残留
     dumps = list(tmp_path.glob("loop_dump_*.txt"))
-    assert len(dumps) == 1 and dumps[0].read_text(encoding="utf-8") == ""
+    assert len(dumps) == 0
 
 
 @pytest.mark.asyncio

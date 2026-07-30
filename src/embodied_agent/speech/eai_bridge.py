@@ -200,7 +200,7 @@ class EaiAudioBridge:
         # 日志推送到 PC ingest 端口（供前端日志查看器）
         log_sink = _WsLogPushSink(self.config.bridge_target_host, self.config.log_ingest_port)
         await log_sink.start()
-        logger.add(log_sink, level="INFO")
+        logger.add(log_sink, level="DEBUG")
         self.audio.start()
         try:
             async with connect(uri) as ws:
@@ -285,6 +285,11 @@ def run_eai_bridge() -> None:
         asyncio.run(bridge.run())
     except KeyboardInterrupt:
         logger.info("EAI_BOX bridge stopped")
+    except Exception:
+        # 未捕获异常的 traceback 灌进 loguru -> 推送队列（前端可见）+ 默认 stderr sink（journal 兜底）；
+        # re-raise 保持非零退出码，systemd Restart=always 仍会重启
+        logger.exception("EAI_BOX bridge crashed")
+        raise
 
 
 if __name__ == "__main__":

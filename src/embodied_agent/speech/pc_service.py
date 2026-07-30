@@ -129,6 +129,7 @@ class SpeechPipeline:
         self._wakeup_enabled = True
         self._last_vad_status: str = "listening"
         self._last_chunk_ts: float = 0.0
+        self._bridge_connected_ts: float = 0.0  # gap 归因：重连后首个包不计 gap
         # TTS 串行化（防止连续/并发播报的 PCM 流交叉与回执串话）
         self._tts_lock: asyncio.Lock = asyncio.Lock()
         # 固定唤醒应答：加载预合成 WAV（随仓库分发），唤醒时直接发送
@@ -146,9 +147,14 @@ class SpeechPipeline:
 
     async def on_bridge_pcm(self, pcm_bytes: bytes) -> None:
         now = time.monotonic()
-        if self._last_chunk_ts and now - self._last_chunk_ts > 0.5:
-            logger.warning(f"bridge chunk gap: {now - self._last_chunk_ts:.2f}s")
-        self._last_chunk_ts = now
+        if not self._last_chunk_ts:
+            # 连接后首个包：建立时间基准，不计 gap（重连死窗由 Bridge disconnected/connected 记录）
+            self._last_chunk_ts = now
+        else:
+            gap = now - self._last_chunk_ts
+            if gap > 0.5:
+                logger.warning(f"bridge chunk gap: {gap:.2f}s (连接内卡顿，排查盒子侧/网络)")
+            self._last_chunk_ts = now
         pcm = np.frombuffer(pcm_bytes, dtype=np.int16)
 
         # 1. Azure keyword wake word detection
@@ -406,7 +412,11 @@ async def _loop_watchdog(dump_dir: Path, interval_s: float = 5.0, dump_threshold
                 logger.debug("pc hb alive")
     finally:
         faulthandler.cancel_dump_traceback_later()
+        is_empty = dump_file.tell() == 0
         dump_file.close()
+        if is_empty:
+            # 从未冻结：不留空文件，避免 data/logs 堆积空 loop_dump_*.txt
+            Path(dump_file.name).unlink(missing_ok=True)
 
 
 _pipeline: SpeechPipeline | None = None
@@ -527,6 +537,8 @@ def create_app(config: SpeechConfig | None = None) -> FastAPI:
             return
         _pipeline.bridge_ws = ws
         _pipeline._wakeup_enabled = True
+        _pipeline._bridge_connected_ts = time.monotonic()
+        _pipeline._last_chunk_ts = 0.0  # 重连后首个包不算 gap（死窗由 disconnected/connected 记录）
         logger.info("Bridge connected (EAI_BOX audio WS)")
         try:
             while True:
