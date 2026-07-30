@@ -4,6 +4,10 @@
 手动绝对位姿 GotoPose（XYZ mm + RPY 度 -> move_to/move_line_to）+
 命令终端 Command（命令字符串分发到 service 方法，对标冒烟服务 13 条），
 严格调用 RobotService 公开方法，不改业务状态。
+
+软限幅（XY 半径 + Z 下限）校验收口在 RobotService（issue #87）：本路由不再
+自行预检，service 抛 ValueError 一律转 400。/limits 端点读写 AppConfig
+（持久化到 .env），与设置页同一份配置。
 """
 
 from __future__ import annotations
@@ -13,13 +17,10 @@ import math
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from embodied_agent.config import AppConfig
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.robot.client import RobotCommandError
 from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
-
-# 软限幅默认阈值（可通过 /limits 端点运行时调节；上机按实际台面/空间调整）
-_DEFAULT_XY_RADIUS_M = 0.85  # AUBO-i5 臂展 ~0.924m，留余量
-_DEFAULT_Z_LOWER_M = 0.0
 
 _TRANS_AXES = ("x", "y", "z")
 _ROT_AXES = ("roll", "pitch", "yaw")
@@ -69,20 +70,6 @@ class CommandRequest(BaseModel):
     command: str
 
 
-def _check_soft_limits(x_m: float, y_m: float, z_m: float, limits: dict[str, float]) -> None:
-    """软限幅预检：XY 半径 + Z 下限。越界抛 ValueError（端点转 400）。"""
-    if math.hypot(x_m, y_m) > limits["xy_radius_m"]:
-        raise ValueError(f"越界：XY({x_m:.3f},{y_m:.3f}) 超 {limits['xy_radius_m']}m")
-    if z_m < limits["z_lower_m"]:
-        raise ValueError(f"越界：Z {z_m:.3f} 低于下限 {limits['z_lower_m']}m")
-
-
-async def _check_rel_target(robot, dx: float, dy: float, dz: float, limits: dict[str, float]) -> None:
-    """相对运动前读当前位姿，算目标并软限幅预检。"""
-    pose = await robot.get_pose()
-    _check_soft_limits(pose.x + dx, pose.y + dy, pose.z + dz, limits)
-
-
 def _parse_args(args: list[str], n: int, cmd: str) -> list[float]:
     """解析 n 个数值参数；数量不符或非数值抛 ValueError（端点转 400）。"""
     if len(args) != n:
@@ -93,16 +80,15 @@ def _parse_args(args: list[str], n: int, cmd: str) -> list[float]:
         raise ValueError(f"{cmd} 参数非数值: {exc}") from exc
 
 
-async def _dispatch_command(robot, cmd: str, args: list[str], limits: dict[str, float]) -> str:
+async def _dispatch_command(robot, cmd: str, args: list[str]) -> str:
     """命令终端分发：把命令字符串映射到 RobotService 方法（对标冒烟服务 13 条）。
 
     全部经 service 方法，不走裸 socket。未知命令返回 ERROR,UNKNOWN_CMD（不抛）；
-    参数非法（数量/非数值/越界）抛 ValueError，由端点转 400。
-    ROTATE_REL 是纯旋转、不改位置，故不做 XY/Z 软限幅预检。
+    参数非法（数量/非数值）抛 ValueError，由端点转 400；软限幅越界由 service 抛
+    ValueError，同样转 400。ROTATE_REL 是纯旋转、不改位置，service 不做限幅预检。
     """
     if cmd in ("MOVEJ", "MOVEL"):
         x, y, z, qw, qx, qy, qz = _parse_args(args, 7, cmd)
-        _check_soft_limits(x, y, z, limits)
         pose = RobotPose(x=x, y=y, z=z, qw=qw, qx=qx, qy=qy, qz=qz)
         if cmd == "MOVEJ":
             await robot.move_to(pose)
@@ -111,7 +97,6 @@ async def _dispatch_command(robot, cmd: str, args: list[str], limits: dict[str, 
         return "OK"
     if cmd == "MOVE_REL":
         dx, dy, dz = _parse_args(args, 3, cmd)
-        await _check_rel_target(robot, dx, dy, dz, limits)
         await robot.move_rel(dx, dy, dz)
         return "OK"
     if cmd == "ROTATE_REL":
@@ -120,12 +105,10 @@ async def _dispatch_command(robot, cmd: str, args: list[str], limits: dict[str, 
         return "OK"
     if cmd == "DESCEND":
         (d,) = _parse_args(args, 1, cmd)
-        await _check_rel_target(robot, 0.0, 0.0, -d, limits)
         await robot.move_rel(0.0, 0.0, -d)
         return "OK"
     if cmd == "ASCEND":
         (d,) = _parse_args(args, 1, cmd)
-        await _check_rel_target(robot, 0.0, 0.0, d, limits)
         await robot.move_rel(0.0, 0.0, d)
         return "OK"
     if cmd == "HOME":
@@ -153,11 +136,12 @@ async def _dispatch_command(robot, cmd: str, args: list[str], limits: dict[str, 
     return f"ERROR,UNKNOWN_CMD,{cmd}"
 
 
-def create_arm_router(gui: GuiServer) -> APIRouter:
-    """创建机械臂调试路由。Agent 未启动时端点返回 503。"""
+def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
+    """创建机械臂调试路由。Agent 未启动时端点返回 503。
+
+    config：AppConfig 活引用——/limits 读写软限幅字段，热加载（service 持有同一实例）。
+    """
     router = APIRouter(prefix="/arm")
-    # 运行时可调的软限幅阈值（/limits 端点读写）
-    limits: dict[str, float] = {"xy_radius_m": _DEFAULT_XY_RADIUS_M, "z_lower_m": _DEFAULT_Z_LOWER_M}
 
     def _ctx():
         if not gui._orchestrator:
@@ -193,7 +177,7 @@ def create_arm_router(gui: GuiServer) -> APIRouter:
     async def jog(req: JogRequest):
         """点按一步：平移轴 step=mm->m 调 move_rel；旋转轴 step=度->弧度调 rotate_rel。
 
-        平移轴 jog 前软限幅预检（XY 半径 / Z 下限），越界返回 400。
+        软限幅预检在 RobotService.move_rel 内（读当前位姿算目标），越界 ValueError 转 400。
         """
         ctx = _ctx()
         robot = ctx.robot
@@ -201,26 +185,13 @@ def create_arm_router(gui: GuiServer) -> APIRouter:
             raise HTTPException(status_code=400, detail="dir 必须为 +1 或 -1")
         if req.axis in _TRANS_AXES:
             step_m = req.step / 1000.0
-            try:
-                pose = await robot.get_pose()
-            except _ARM_COMM_ERRORS as exc:
-                raise HTTPException(status_code=502, detail=f"读取位姿失败: {exc}") from exc
-            nx, ny, nz = pose.x, pose.y, pose.z
-            if req.axis == "x":
-                nx += req.dir * step_m
-            elif req.axis == "y":
-                ny += req.dir * step_m
-            else:
-                nz += req.dir * step_m
-            if math.hypot(nx, ny) > limits["xy_radius_m"]:
-                raise HTTPException(status_code=400, detail=f"越界：XY({nx:.3f},{ny:.3f}) 超 {limits['xy_radius_m']}m")
-            if nz < limits["z_lower_m"]:
-                raise HTTPException(status_code=400, detail=f"越界：Z {nz:.3f} 低于下限 {limits['z_lower_m']}m")
             dx = req.dir * step_m if req.axis == "x" else 0.0
             dy = req.dir * step_m if req.axis == "y" else 0.0
             dz = req.dir * step_m if req.axis == "z" else 0.0
             try:
                 await robot.move_rel(dx, dy, dz)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
             except _ARM_COMM_ERRORS as exc:
                 raise HTTPException(status_code=502, detail=f"运动失败: {exc}") from exc
             return {"ok": True, "axis": req.axis, "moved": {"dx": dx, "dy": dy, "dz": dz}}
@@ -285,23 +256,30 @@ def create_arm_router(gui: GuiServer) -> APIRouter:
 
     @router.get("/limits")
     async def get_limits():
-        """当前软限幅阈值。"""
-        return dict(limits)
+        """当前软限幅阈值（读 AppConfig，与设置页同一份）。"""
+        return {"xy_radius_m": config.xy_radius_m, "z_lower_m": config.z_lower_m}
 
     @router.post("/limits")
     async def set_limits(req: LimitsRequest):
-        """更新软限幅阈值（仅传需改字段；运行时生效，不持久化）。"""
-        if req.xy_radius_m is not None:
-            limits["xy_radius_m"] = req.xy_radius_m
-        if req.z_lower_m is not None:
-            limits["z_lower_m"] = req.z_lower_m
-        return dict(limits)
+        """更新软限幅阈值（仅传需改字段；写 AppConfig + 落 .env，热加载）。
+
+        保存不拦矛盾组合，但响应带 warnings（z_lower 高过抓放最低点时提示）。
+        """
+        data = req.model_dump(exclude_none=True)  # 仅传需改字段
+        if data:
+            config.update(data)
+            config.save()
+        return {
+            "xy_radius_m": config.xy_radius_m,
+            "z_lower_m": config.z_lower_m,
+            "warnings": config.soft_limit_warnings(),
+        }
 
     @router.post("/goto_pose")
     async def goto_pose(req: GotoPoseRequest):
         """按绝对 XYZ(mm) + RPY(度) 直接到位：构 RobotPose 后调 move_to/move_line_to。
 
-        软限幅预检（XY 半径 / Z 下限），越界 400。默认 movej，linear=True 走 movel。
+        软限幅预检在 RobotService 内，越界 ValueError 转 400。默认 movej，linear=True 走 movel。
         与 /goto（命名点位）最终都走 move_to，只是省去查表、改用输入位姿。
         """
         ctx = _ctx()
@@ -309,10 +287,6 @@ def create_arm_router(gui: GuiServer) -> APIRouter:
         x_m = req.x / 1000.0
         y_m = req.y / 1000.0
         z_m = req.z / 1000.0
-        try:
-            _check_soft_limits(x_m, y_m, z_m, limits)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
         qw, qx, qy, qz = rpy_to_quaternion(math.radians(req.rx), math.radians(req.ry), math.radians(req.rz))
         pose = RobotPose(x=x_m, y=y_m, z=z_m, qw=qw, qx=qx, qy=qy, qz=qz)
         try:
@@ -320,6 +294,8 @@ def create_arm_router(gui: GuiServer) -> APIRouter:
                 await robot.move_line_to(pose)
             else:
                 await robot.move_to(pose)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except _ARM_COMM_ERRORS as exc:
             raise HTTPException(status_code=502, detail=f"运动失败: {exc}") from exc
         return {
@@ -341,7 +317,7 @@ def create_arm_router(gui: GuiServer) -> APIRouter:
         cmd = parts[0].strip().upper()
         args = parts[1:]
         try:
-            response = await _dispatch_command(robot, cmd, args, limits)
+            response = await _dispatch_command(robot, cmd, args)
         except _ARM_COMM_ERRORS as exc:
             raise HTTPException(status_code=502, detail=f"机械臂通信失败: {exc}") from exc
         except ValueError as exc:

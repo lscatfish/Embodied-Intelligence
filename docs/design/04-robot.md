@@ -226,9 +226,9 @@ class RobotService:
     async def probe(self) -> bool: ...
 
     # 精确坐标运动
-    async def move_to(self, pose: RobotPose) -> bool: ...      # 关节运动
-    async def move_line_to(self, pose: RobotPose) -> bool: ... # 直线运动
-    async def move_rel(self, dx: float, dy: float, dz: float) -> bool: ...
+    async def move_to(self, pose: RobotPose) -> bool: ...      # 关节运动（软限幅目标预检：XY 半径 + Z 下限，越界抛 ValueError）
+    async def move_line_to(self, pose: RobotPose) -> bool: ... # 直线运动（软限幅目标预检：XY 半径 + Z 下限，越界抛 ValueError）
+    async def move_rel(self, dx: float, dy: float, dz: float) -> bool: ...  # 先读当前位姿算目标再做软限幅预检
     async def rotate_rel(self, droll: float, dpitch: float, dyaw: float) -> bool: ...
     async def get_pose(self) -> RobotPose: ...
 
@@ -256,7 +256,13 @@ class RobotService:
         """复位：急停 → 释放 → 关灯 → 回原点。未连接时跳过（不抛异常）。"""
 ```
 
-`pick_at` / `place_at` 使用 `AppConfig.safe_height` 与 `AppConfig.descend_distance` 组合运动，Agent 在调用前后可插入视觉检查。
+`pick_at` / `place_at` 使用 `AppConfig.safe_height` 与 `AppConfig.descend_distance` 组合运动：
+
+- 两方法启动前校验抓放最低点 `pick_floor_z = safe_height − descend_distance` 是否 `≥ z_lower_m`；配置矛盾抛 `ValueError` 中止，不钳位。
+- 软限幅阈值来自 `AppConfig.z_lower_m` / `xy_radius_m`；目标预检只校验运动命令的目标位姿，不监控机械臂插值轨迹的瞬态越界。
+- `go_home()` / `rotate_rel()` 不受软限幅约束。
+
+Agent 在调用前后可插入视觉检查。
 
 
 ## Lua 脚本设计（AUBO 端）

@@ -313,7 +313,7 @@ def serve() -> None:
     )
     from embodied_agent.debug.router import create_debug_router
 
-    app.include_router(create_debug_router(gui))  # Debug 页路由（/api/debug/*，issue #21/#67）
+    app.include_router(create_debug_router(gui, config))  # Debug 页路由（/api/debug/*，issue #21/#67）
 
     # 静态前端（构建后的 dist/）
     frontend_dist = Path(__file__).parent / "gui" / "frontend" / "dist"

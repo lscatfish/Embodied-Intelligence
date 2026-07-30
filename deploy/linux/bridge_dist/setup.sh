@@ -23,6 +23,57 @@ if [ -z "${PROXY}" ] && [ -n "${SSH_CONNECTION}" ]; then
     echo "Auto-detected PC proxy from SSH_CONNECTION: ${PROXY}"
 fi
 
+# 有代理就导出，让 curl / pip / 所有子进程都走代理
+if [ -n "${PROXY}" ]; then
+    export http_proxy="${PROXY}" https_proxy="${PROXY}"
+    export HTTP_PROXY="${PROXY}" HTTPS_PROXY="${PROXY}"
+fi
+
+# ==================== 代理环境时间检查 + 自动修复 ====================
+check_time() {
+    local proxy_flag=""
+    [ -n "${PROXY:-}" ] && proxy_flag="-x ${PROXY}"
+
+    local remote_time
+    remote_time=$(curl -sI ${proxy_flag} --max-time 8 http://pypi.tuna.tsinghua.edu.cn/simple 2>/dev/null | \
+                  grep -i '^date:' | sed 's/^[Dd]ate: *//' | head -1)
+
+    if [ -z "$remote_time" ]; then
+        remote_time=$(curl -sI ${proxy_flag} --max-time 8 http://www.baidu.com 2>/dev/null | \
+                      grep -i '^date:' | sed 's/^[Dd]ate: *//' | head -1)
+    fi
+
+    if [ -z "$remote_time" ]; then
+        echo "⚠️ 无法通过网络获取时间（代理 ${PROXY:-未配置} 不通？），跳过时间校准"
+        return 0
+    fi
+
+    local remote_epoch local_epoch diff
+    remote_epoch=$(date -d "$remote_time" +%s 2>/dev/null || echo 0)
+    local_epoch=$(date +%s)
+    diff=$((remote_epoch - local_epoch))
+    [ $diff -lt 0 ] && diff=$((-diff))
+
+    if [ $diff -gt 300 ]; then
+        local fix_time
+        fix_time=$(date -d "$remote_time" '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
+        echo "系统时间偏差 ${diff} 秒，正在自动校准..."
+        if [ -n "$fix_time" ] && sudo -n date -s "$fix_time" && sudo -n hwclock --systohc; then
+            echo "✅ 时间已校准为: $(date '+%Y-%m-%d %H:%M:%S')"
+        else
+            echo "❌ 自动校准失败（需要 sudo 免密），请手动执行："
+            echo "   sudo date -s '${fix_time}' && sudo hwclock --systohc"
+            exit 1
+        fi
+    else
+        echo "✅ 时间正常（偏差 ${diff} 秒）"
+    fi
+}
+
+check_time
+
+
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV_DIR="${SCRIPT_DIR}/venv"
 

@@ -76,6 +76,10 @@ export default {
       if (res && res.restart_required && res.restart_required.length) {
         alert(this.$t('configPanel.restartRequired') + res.restart_required.join(', '))
       }
+      // 矛盾组合（如 z_lower_m 高过抓放最低点）保存不拦，但弹警告提示
+      if (res && res.warnings && res.warnings.length) {
+        alert(this.$t('configPanel.warnings') + '\n' + res.warnings.join('\n'))
+      }
       this.loadConfig()
     },
     async onPrecheck() { const r = await api.precheck(); this.precheckItems = r.items },

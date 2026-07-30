@@ -31,6 +31,15 @@
             <b>{{ rotStep }}</b> °</label>
         </div>
 
+        <!-- 软限幅（目标预检：Z 下限=极限层 / XY 半径），回车/失焦即存，与设置页同一份配置 -->
+        <div class="limits-bar">
+          <span class="limits-title">{{ $t('debugView.arm.limits') }}</span>
+          <label>{{ $t('debugView.arm.zLower') }}
+            <input type="number" step="0.01" min="0" v-model.number="limits.z_lower_m" @keyup.enter="saveLimits" @blur="saveLimits" /><i>m</i></label>
+          <label>{{ $t('debugView.arm.xyRadius') }}
+            <input type="number" step="0.05" min="0" v-model.number="limits.xy_radius_m" @keyup.enter="saveLimits" @blur="saveLimits" /><i>m</i></label>
+        </div>
+
         <div class="jog-area">
           <!-- 平移键 -->
           <div class="key-group">
@@ -129,7 +138,7 @@
       </div>
     </div>
 
-    <p v-if="msg" class="msg" :class="msg.ok ? 'ok' : 'fail'">{{ msg.text }}</p>
+    <p v-if="msg" class="msg" :class="msg.kind">{{ msg.text }}</p>
   </div>
 </template>
 
@@ -180,6 +189,9 @@ export default {
       // 手动位姿（XYZ mm / RPY 度）
       manualPose: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
       linear: false,  // false=movej（默认），true=movel
+      // 软限幅（与 AppConfig 同源，改完即存并落 .env）
+      limits: { z_lower_m: 0, xy_radius_m: 0.85 },
+      limitsSaved: null,  // 上次成功保存的快照，用于跳过重复提交（enter 后 blur 双触发）
       // 命令终端
       cmdInput: '',
       cmdLog: [],
@@ -194,6 +206,7 @@ export default {
     window.addEventListener('blur', this.stopJog)
     document.addEventListener('visibilitychange', this.onVisibility)
     this.loadWaypoints()
+    this.loadLimits()
   },
   beforeUnmount() {
     clearInterval(this.pollTimer)
@@ -204,7 +217,8 @@ export default {
     document.removeEventListener('visibilitychange', this.onVisibility)
   },
   methods: {
-    show(ok, text) { this.msg = { ok, text } },
+    show(ok, text) { this.msg = { kind: ok ? 'ok' : 'fail', text } },
+    showWarn(text) { this.msg = { kind: 'warn', text } },
     async poll() {
       try {
         const [p, s] = await Promise.all([api.debugArmPose(), api.debugArmStatus()])
@@ -224,6 +238,32 @@ export default {
     async setSpeed() {
       try { await api.debugArmSpeed(this.speed) }
       catch (e) { this.show(false, String(e)) }
+    },
+    // 软限幅：挂载时读当前值（与设置页同一份 AppConfig）
+    async loadLimits() {
+      try {
+        const res = await api.debugArmGetLimits()
+        this.limits = { z_lower_m: res.z_lower_m, xy_radius_m: res.xy_radius_m }
+        this.limitsSaved = { ...this.limits }
+      } catch (e) { /* 忽略：保留默认值显示 */ }
+    },
+    // 软限幅：回车/失焦即存（POST /limits 写 AppConfig + 落 .env，热加载）
+    async saveLimits() {
+      const payload = { z_lower_m: this.limits.z_lower_m, xy_radius_m: this.limits.xy_radius_m }
+      if (payload.z_lower_m == null || payload.xy_radius_m == null) return
+      if (this.limitsSaved && payload.z_lower_m === this.limitsSaved.z_lower_m
+        && payload.xy_radius_m === this.limitsSaved.xy_radius_m) return
+      try {
+        const res = await api.debugArmSetLimits(payload)
+        this.limits = { z_lower_m: res.z_lower_m, xy_radius_m: res.xy_radius_m }
+        this.limitsSaved = { ...this.limits }
+        // 保存已成功；矛盾组合用警示样式（琥珀色），不用错误红
+        if (res.warnings && res.warnings.length) {
+          this.showWarn(this.$t('debugView.arm.limitsSaved') + '；' + res.warnings.join('；'))
+        } else {
+          this.show(true, this.$t('debugView.arm.limitsSaved'))
+        }
+      } catch (e) { this.show(false, String(e)) }
     },
     stepFor(axis) { return ['x', 'y', 'z'].includes(axis) ? this.posStep : this.rotStep },
     async jog(axis, dir) {
@@ -340,6 +380,11 @@ h3 { font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; g
 .sliders input[type=range] { flex: 1; max-width: 200px; }
 .sliders b { font-family: monospace; min-width: 40px; }
 .jog-area { display: flex; gap: 24px; margin-bottom: 12px; flex-wrap: wrap; }
+.limits-bar { display: flex; gap: 16px; align-items: center; margin-bottom: 10px; padding: 6px 10px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; flex-wrap: wrap; }
+.limits-bar .limits-title { font-size: 12px; color: #92400e; font-weight: 600; }
+.limits-bar label { font-size: 12px; color: #6b7280; display: flex; align-items: center; gap: 4px; }
+.limits-bar input { width: 72px; padding: 3px 6px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; font-family: monospace; }
+.limits-bar i { font-size: 11px; color: #9ca3af; font-style: normal; }
 .key-group .group-title { font-size: 12px; color: #6b7280; margin-bottom: 6px; }
 .pad { display: grid; grid-template-columns: repeat(3, 64px); gap: 6px; }
 .pad button { position: relative; height: 40px; background: #3b82f6; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; user-select: none; }
@@ -381,4 +426,5 @@ h3 { font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; g
 .msg { font-size: 13px; margin-top: 8px; }
 .msg.ok { color: #166534; }
 .msg.fail { color: #991b1b; }
+.msg.warn { color: #b45309; }
 </style>
