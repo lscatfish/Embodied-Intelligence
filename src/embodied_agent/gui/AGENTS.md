@@ -1,0 +1,38 @@
+# gui 模块指导
+
+Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`frontend/`），供现场人员控制 Agent、查看日志、做标定/校核。
+
+## 结构地图
+
+| 路径 | 说明 |
+| --- | --- |
+| `server.py` | `GuiServer`：Socket.IO 事件注册、`push_*` 推送、五项服务状态条看门狗 |
+| `routes.py` | REST API 全部路由（`prefix="/api"`）；请求体 Pydantic 模型在文件头部 |
+| `logger.py` | `AgentLogger`：JSONL 落盘 `data/logs/` + `gui.push_log()` |
+| `log_reader.py` | 日志历史读取/归一化；`SOURCE_PREFIXES` = agent/speech/eai_box 三源 |
+| `log_visibility.py` | `VisibilityPolicy`：Web 可见性裁决（debug 隐藏 + info 节流），单一拥有点 |
+| `log_tail.py` | `FileLogTail`：tail 日志文件增量推 GUI（支持轮转） |
+| `log_ingest.py` | `LogIngestServer`：WS 接收 EAI_BOX bridge 推送（`log_ingest_port`，默认 8081） |
+| `ops/` | 主机侧操作：语音服务生命周期、`.env` 读写、本机 IP 发现、EAI_BOX SSH 部署 |
+| `frontend/` | Vue 3 + Vite 前端（详见下节） |
+
+## 前后端通信（根 AGENTS.md「前后端必须严格对应」在此的具体化）
+
+- REST：后端路由在 `routes.py`（`/api/*`），前端封装在 `frontend/src/api.js`（`BASE='/api'`，逐方法对应）。**改 `routes.py` 的路径/请求体模型/响应字段，必须同步改 `api.js` 及调用它的组件。**
+- Socket.IO 推送（后端 → 前端）：事件名定义在 `server.py` 的 `push_*`——`state.update`、`log.entry`、`robot.progress`、`image.new`、`waypoint.update`；前端在组件中 `socket.on(...)` 监听（连接封装 `frontend/src/socket.js`）。
+- Socket.IO 上行（前端 → 后端）：`task_abort`、`precheck_run`，见 `server.py::_register_events`。
+- 字段名以后端 Pydantic 模型与 `push_*` 的 payload 为单一事实来源，前端照抄。
+- 例外：`/api/debug/*` 路由不在本目录，在 `src/embodied_agent/debug/`（`create_debug_router`）；前端同样在 `api.js` 中。
+
+## 构建 / 运行
+
+- 后端：仓库根 `embodied-agent serve`（`cli.py::serve`），组装 FastAPI + Socket.IO，挂 `frontend/dist/` 为静态站，监听 `web_port`（默认 8080）。
+- **前端是构建产物生效**：改 `frontend/src/` 后必须 `cd frontend && npm run build` 才会出现在 8080 页面。
+- 前端热开发：`cd frontend && npm run dev`（vite 5173 端口，`vite.config.js` 已配 `/api` 与 `/socket.io` 代理到 8080）。
+
+## 注意事项
+
+- `frontend/dist/` 是构建产物，**禁止手改**（已被 .gitignore 忽略）；`frontend/node_modules/` 同理。
+- 依赖注入在 `cli.py::serve`：`GuiServer` 经 `set_orchestrator()` 回接 `AgentOrchestrator`（避免循环依赖）；routes 只能走 `GuiServer` 的 Facade 方法，不穿透私有字段。
+- 日志三源格式与文件名前缀见 `log_reader.py` 头注；改格式需同步它。
+- 路由实例每次 `create_router()` 新建（防测试间闭包残留），勿改回模块级共享实例。
