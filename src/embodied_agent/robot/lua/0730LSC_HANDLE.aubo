@@ -3,25 +3,59 @@
 -- TCP framing, command formats, and reconnect logic remain unchanged.
 
 -- ============================================================
--- Module 1: Network and IO configuration
+-- Module 1: User-adjustable parameters
 -- ============================================================
-LISTEN_PORT = 8888
-PC_IP = "192.168.0.200"
-MAX_FRAME_LENGTH = 512
 
+-- 用户可调参数区
+-- 修改参数后应先低速、空载测试，再执行正式抓放任务。
+
+-- -------------------- 网络参数 --------------------
+-- AUBO 作为 TCP 服务端监听的端口；客户端端口必须与这里一致。
+LISTEN_PORT = 8888
+-- 允许连接 AUBO 的 PC 有线网卡 IP。
+PC_IP = "192.168.0.200"
+
+-- -------------------- 运动到位确认 --------------------
+-- 六个关节的到位容差，单位 rad；数值越小越严格，也越容易触发超时。
 MOTION_ARRIVAL_TOLERANCE = 0.01
+-- 运动函数返回后的实际关节角检查间隔，单位秒。
 MOTION_ARRIVAL_POLL_INTERVAL = 0.05
+-- 运动函数返回后的额外到位复核时间，单位秒。
 MOTION_ARRIVAL_TIMEOUT = 25.0
 
+-- -------------------- 吸盘参数 --------------------
+-- 吸盘使用工具数字输出；通常只需核对端口名称和有效电平。
 SUCTION_IO_TYPE = RobotIOType.RobotToolDO
 SUCTION_IO_NAME = "T_DI/O_01"
 SUCTION_GRIP_LEVEL = 1
 SUCTION_RELEASE_LEVEL = 0
+-- 吸取/释放后的稳定等待时间，单位秒；没有真空传感器反馈。
 SUCTION_GRIP_DELAY = 0.5
 SUCTION_RELEASE_DELAY = 0.5
 
+-- -------------------- 光源参数 --------------------
+-- 光源使用控制柜用户数字输出。
 LIGHT_IO_TYPE = RobotIOType.RobotBoardUserDO
 LIGHT_IO_NAME = "U_DO_00"
+
+-- -------------------- 运动速度和加速度 --------------------
+-- 六轴最大速度和加速度，单位分别为 rad/s 和 rad/s^2。
+JOINT_MAX_VELOCITY = {0.20, 0.20, 0.20, 0.20, 0.20, 0.20}
+JOINT_MAX_ACCELERATION = {0.30, 0.30, 0.30, 0.30, 0.30, 0.30}
+-- 末端最大速度和加速度，单位分别为 m/s 和 m/s^2。
+END_MAX_VELOCITY = 0.10
+END_MAX_ACCELERATION = 0.20
+-- 速度和加速度首次调试必须使用低速，并确保可以随时急停。
+-- SPEED 命令会在运行时覆盖末端最大速度和六轴最大速度。
+
+-- HOME 位置在脚本启动时记录，不在这里填写固定坐标。
+
+-- ============================================================
+-- Module 2: Internal protocol constants and runtime state
+-- ============================================================
+
+-- 单帧命令最大长度；除非客户端协议同步修改，否则不要调整。
+MAX_FRAME_LENGTH = 512
 
 receive_buffer = ""
 
@@ -60,7 +94,7 @@ NUMERIC_FIELD_START = {
 
 
 -- ============================================================
--- Module 2: String split helper
+-- Module 3: String split helper
 -- ============================================================
 function string.split(text, delimiter)
     local result = {}
@@ -75,7 +109,7 @@ end
 
 
 -- ============================================================
--- Module 3: TCP send and LF-framed receive
+-- Module 4: TCP send and LF-framed receive
 -- ============================================================
 function send_message(payload)
     print("TX begin: " .. tostring(payload))
@@ -121,7 +155,7 @@ end
 
 
 -- ============================================================
--- Module 4: Numeric validation and pose parsing
+-- Module 5: Numeric validation and pose parsing
 -- ============================================================
 function is_finite_number(value)
     return (
@@ -336,7 +370,7 @@ end
 
 
 -- ============================================================
--- Module 5: Listen, wait for PC, record home, set motion profile
+-- Module 6: Listen, wait for PC, record home, set motion profile
 -- ============================================================
 print("TCP server script started")
 print("Listening on port " .. tostring(LISTEN_PORT))
@@ -372,15 +406,15 @@ home_joint = {
 
 print("Motion profile initialization begin")
 init_global_move_profile()
-set_joint_maxvelc({0.20, 0.20, 0.20, 0.20, 0.20, 0.20})
-set_joint_maxacc({0.30, 0.30, 0.30, 0.30, 0.30, 0.30})
-set_end_maxvelc(0.10)
-set_end_maxacc(0.20)
+set_joint_maxvelc(JOINT_MAX_VELOCITY)
+set_joint_maxacc(JOINT_MAX_ACCELERATION)
+set_end_maxvelc(END_MAX_VELOCITY)
+set_end_maxacc(END_MAX_ACCELERATION)
 print("Motion profile initialization success")
 
 
 -- ============================================================
--- Module 6: Command loop
+-- Module 7: Command loop
 -- ============================================================
 while (true) do
     while (true) do
