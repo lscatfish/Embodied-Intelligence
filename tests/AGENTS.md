@@ -1,0 +1,34 @@
+# tests/ 模块指南
+
+本目录是项目的全量 pytest 测试套件，按业务域分子目录组织。
+
+## 子目录地图
+
+| 目录 | 覆盖范围 |
+|------|----------|
+| `agent/` | Agent 编排流程、核心模块（config/pose/transform/intent）、机械臂 client/service、VM 协议与客户端、固定偏移校核、AUBO/VM 冒烟服务 |
+| `ai/` | 大模型连通性（`test_ai_live` 需 LM Studio 在线，`test_ai_mock` 离线） |
+| `deploy/` | EAI_BOX 环境检测、部署包完整性与部署器（bridge_dist/.env 读写） |
+| `gui/` | Web 路由、日志查看器/心跳/可见性、预检、服务状态、颜色识别与航点区域接口 |
+| `infra/` | 分级日志装饰器等基础设施 |
+| `speech/` | 语音全链路（ASR/TTS/VAD/唤醒/会话/协议/eai_bridge/服务管理） |
+| `vision/` | 视觉链路（OpenCV 检测、homography 标定、VM 适配、后端协议、多采样） |
+| `net/` | TCP 行协议客户端 |
+| `debug/` | 调试路由（机械臂调试接口） |
+| `e2e/` | 端到端冒烟（装配流程、颜色识别调试链路） |
+
+## 约定
+
+- 新增测试文件放入对应功能目录，不要放在 tests/ 根目录。
+- 目录名不得与 Python 标准库重名（如 logging → infra）。
+- 需要真实模型文件的集成测试会自动跳过，无需 GPU 即可跑单元测试。
+- 单测试目标 <5s；硬上限 120s（已配 pytest-timeout，见 `pyproject.toml`
+  `[tool.pytest.ini_options]` 的 `timeout = 120`，挂死的测试会被杀掉并 dump 栈）。
+
+## 运行
+
+```bash
+uv run pytest tests/ -v
+```
+
+更多 uv 环境与依赖命令见根目录 [AGENTS.md](../AGENTS.md)「开发命令」一节。
