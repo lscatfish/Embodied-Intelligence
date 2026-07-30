@@ -87,18 +87,11 @@ class TestConfigEndpoint:
         assert "网络" in data
         assert "robot_host" in data["网络"]
 
-    def test_update_config_warnings_when_soft_limit_contradictory(self, client):
-        """z_lower_m 抬过抓放最低点（safe_height − descend_distance）→ 保存不拦但带 warnings。"""
-        resp = client.post("/api/config", json={"data": {"z_lower_m": 0.12}})  # 最低点 0.15−0.05=0.10
+    def test_update_config_response_has_no_warnings(self, client):
+        """软限幅 warnings 机制已删除：POST /api/config 响应不含 warnings 字段。"""
+        resp = client.post("/api/config", json={"data": {"z_lower_m": 0.12}})
         assert resp.status_code == 200
-        warnings = resp.json()["warnings"]
-        assert len(warnings) == 1
-        assert "抓放" in warnings[0]
-
-    def test_update_config_no_warnings_when_consistent(self, client):
-        resp = client.post("/api/config", json={"data": {"z_lower_m": 0.05}})
-        assert resp.status_code == 200
-        assert resp.json()["warnings"] == []
+        assert "warnings" not in resp.json()
 
     def test_restart_required_only_for_changed_keys(self, client, gui, config):
         """只有真正变化的字段才触发 restart_required（vision_backend 变了才提示重启）。"""

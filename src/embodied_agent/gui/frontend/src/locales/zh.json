@@ -58,7 +58,6 @@
     "title": "配置面板",
     "save": "保存到本地",
     "restartRequired": "已保存并热更新，以下项需重启后生效: ",
-    "warnings": "配置警告：",
     "groups": {
       "网络": "网络",
       "坐标解算": "坐标解算",
@@ -117,7 +116,6 @@
       "readOk": "已读取当前位姿",
       "limits": "软限幅（目标预检，改完即存）",
       "zLower": "Z 下限",
-      "xyRadius": "XY 半径",
       "limitsSaved": "软限幅已保存",
       "moveTitle": "机械臂移动",
       "snapshotBtn": "拍照",

@@ -31,13 +31,11 @@
             <b>{{ rotStep }}</b> °</label>
         </div>
 
-        <!-- 软限幅（目标预检：Z 下限=极限层 / XY 半径），回车/失焦即存，与设置页同一份配置 -->
+        <!-- 软限幅（目标预检：Z 下限=极限层），回车/失焦即存，与设置页同一份配置 -->
         <div class="limits-bar" v-if="!compact">
           <span class="limits-title">{{ $t('debugView.arm.limits') }}</span>
           <label>{{ $t('debugView.arm.zLower') }}
             <input type="number" step="0.01" min="0" v-model.number="limits.z_lower_m" @keyup.enter="saveLimits" @blur="saveLimits" /><i>m</i></label>
-          <label>{{ $t('debugView.arm.xyRadius') }}
-            <input type="number" step="0.05" min="0" v-model.number="limits.xy_radius_m" @keyup.enter="saveLimits" @blur="saveLimits" /><i>m</i></label>
         </div>
 
         <div class="jog-area">
@@ -211,8 +209,8 @@ export default {
       // 手动位姿（XYZ mm / RPY 度）
       manualPose: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
       linear: false,  // false=movej（默认），true=movel
-      // 软限幅（与 AppConfig 同源，改完即存并落 .env）
-      limits: { z_lower_m: 0, xy_radius_m: 0.85 },
+      // 软限幅（与 AppConfig 同源，改完即存并落 .env）：唯一规则 = 目标 z ≥ z_lower_m
+      limits: { z_lower_m: 0 },
       limitsSaved: null,  // 上次成功保存的快照，用于跳过重复提交（enter 后 blur 双触发）
       // 命令终端
       cmdInput: '',
@@ -242,7 +240,6 @@ export default {
   },
   methods: {
     show(ok, text) { this.msg = { kind: ok ? 'ok' : 'fail', text } },
-    showWarn(text) { this.msg = { kind: 'warn', text } },
     async poll() {
       try {
         const [p, s] = await Promise.all([api.debugArmPose(), api.debugArmStatus()])
@@ -267,26 +264,20 @@ export default {
     async loadLimits() {
       try {
         const res = await api.debugArmGetLimits()
-        this.limits = { z_lower_m: res.z_lower_m, xy_radius_m: res.xy_radius_m }
+        this.limits = { z_lower_m: res.z_lower_m }
         this.limitsSaved = { ...this.limits }
       } catch (e) { /* 忽略：保留默认值显示 */ }
     },
     // 软限幅：回车/失焦即存（POST /limits 写 AppConfig + 落 .env，热加载）
     async saveLimits() {
-      const payload = { z_lower_m: this.limits.z_lower_m, xy_radius_m: this.limits.xy_radius_m }
-      if (payload.z_lower_m == null || payload.xy_radius_m == null) return
-      if (this.limitsSaved && payload.z_lower_m === this.limitsSaved.z_lower_m
-        && payload.xy_radius_m === this.limitsSaved.xy_radius_m) return
+      const payload = { z_lower_m: this.limits.z_lower_m }
+      if (payload.z_lower_m == null) return
+      if (this.limitsSaved && payload.z_lower_m === this.limitsSaved.z_lower_m) return
       try {
         const res = await api.debugArmSetLimits(payload)
-        this.limits = { z_lower_m: res.z_lower_m, xy_radius_m: res.xy_radius_m }
+        this.limits = { z_lower_m: res.z_lower_m }
         this.limitsSaved = { ...this.limits }
-        // 保存已成功；矛盾组合用警示样式（琥珀色），不用错误红
-        if (res.warnings && res.warnings.length) {
-          this.showWarn(this.$t('debugView.arm.limitsSaved') + '；' + res.warnings.join('；'))
-        } else {
-          this.show(true, this.$t('debugView.arm.limitsSaved'))
-        }
+        this.show(true, this.$t('debugView.arm.limitsSaved'))
       } catch (e) { this.show(false, String(e)) }
     },
     stepFor(axis) { return ['x', 'y', 'z'].includes(axis) ? this.posStep : this.rotStep },
@@ -455,5 +446,4 @@ h3 { font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; g
 .msg { font-size: 13px; margin-top: 8px; }
 .msg.ok { color: #166534; }
 .msg.fail { color: #991b1b; }
-.msg.warn { color: #b45309; }
 </style>

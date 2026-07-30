@@ -5,8 +5,8 @@
 命令终端 Command（命令字符串分发到 service 方法，对标冒烟服务 13 条），
 严格调用 RobotService 公开方法，不改业务状态。
 
-软限幅（XY 半径 + Z 下限）校验收口在 RobotService（issue #87）：本路由不再
-自行预检，service 抛 ValueError 一律转 400。/limits 端点读写 AppConfig
+软限幅（仅 Z 下限 = 极限层，issue #120）校验收口在 RobotService（issue #87）：本路由
+不再自行预检，service 抛 ValueError 一律转 400。/limits 端点读写 AppConfig
 （持久化到 .env），与设置页同一份配置。
 """
 
@@ -52,7 +52,6 @@ class LightRequest(BaseModel):
 
 
 class LimitsRequest(BaseModel):
-    xy_radius_m: float | None = None
     z_lower_m: float | None = None
 
 
@@ -256,24 +255,17 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
 
     @router.get("/limits")
     async def get_limits():
-        """当前软限幅阈值（读 AppConfig，与设置页同一份）。"""
-        return {"xy_radius_m": config.xy_radius_m, "z_lower_m": config.z_lower_m}
+        """当前软限幅阈值（读 AppConfig，与设置页同一份）。限位唯一规则 = 目标 z ≥ z_lower_m。"""
+        return {"z_lower_m": config.z_lower_m}
 
     @router.post("/limits")
     async def set_limits(req: LimitsRequest):
-        """更新软限幅阈值（仅传需改字段；写 AppConfig + 落 .env，热加载）。
-
-        保存不拦矛盾组合，但响应带 warnings（z_lower 高过抓放最低点时提示）。
-        """
+        """更新 z_lower_m（写 AppConfig + 落 .env，热加载）。"""
         data = req.model_dump(exclude_none=True)  # 仅传需改字段
         if data:
             config.update(data)
             config.save()
-        return {
-            "xy_radius_m": config.xy_radius_m,
-            "z_lower_m": config.z_lower_m,
-            "warnings": config.soft_limit_warnings(),
-        }
+        return {"z_lower_m": config.z_lower_m}
 
     @router.post("/goto_pose")
     async def goto_pose(req: GotoPoseRequest):

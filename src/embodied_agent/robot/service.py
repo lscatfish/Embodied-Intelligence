@@ -46,33 +46,32 @@ class RobotService:
 
     # ─── 精确坐标运动 ───
 
-    def _check_soft_limits(self, x: float, y: float, z: float) -> None:
-        """软限幅目标预检：XY 半径 + Z 下限（极限层）。越界抛 ValueError，命令不下发。
+    def _check_z_lower(self, z: float) -> None:
+        """软限幅目标预检：Z 下限（极限层）。越界抛 ValueError，命令不下发。
 
         只校验运动命令的目标位姿；机械臂自身插值轨迹的瞬态姿态不监控。
+        XY 平面不设限制（issue #120）。
         """
-        if math.hypot(x, y) > self._config.xy_radius_m:
-            raise ValueError(f"越界：XY({x:.3f},{y:.3f}) 超 {self._config.xy_radius_m}m")
         if z < self._config.z_lower_m:
             raise ValueError(f"越界：Z {z:.3f} 低于下限 {self._config.z_lower_m}m")
 
     @logged("robot")
     async def move_to(self, pose: RobotPose) -> bool:
         """关节插值运动到绝对位姿（软限幅预检，越界抛 ValueError）。"""
-        self._check_soft_limits(pose.x, pose.y, pose.z)
+        self._check_z_lower(pose.z)
         return await self._client.movej(pose)
 
     @logged("robot")
     async def move_line_to(self, pose: RobotPose) -> bool:
         """直线插值运动到绝对位姿（软限幅预检，越界抛 ValueError）。"""
-        self._check_soft_limits(pose.x, pose.y, pose.z)
+        self._check_z_lower(pose.z)
         return await self._client.movel(pose)
 
     @logged("robot")
     async def move_rel(self, dx: float, dy: float, dz: float) -> bool:
         """相对平移（米）。先读当前位姿算目标做软限幅预检，越界抛 ValueError。"""
         pose = await self.get_pose()
-        self._check_soft_limits(pose.x + dx, pose.y + dy, pose.z + dz)
+        self._check_z_lower(pose.z + dz)
         return await self._client.move_rel(dx, dy, dz)
 
     @logged("robot")
@@ -127,22 +126,9 @@ class RobotService:
 
     # ─── 抓取 / 放置序列 ───
 
-    def _check_pick_floor(self) -> None:
-        """抓放启动前校验：最低点（config.pick_floor_z）不得低于 Z 下限（极限层）。
-
-        最低点由配置唯一决定（hover 在 safe_height 再相对下降），无需读位姿。
-        配置组合矛盾时抛 ValueError 中止，绝不钳位。
-        """
-        if self._config.pick_floor_z < self._config.z_lower_m:
-            raise ValueError(
-                f"配置矛盾：抓放最低点 {self._config.pick_floor_z:.3f}m（safe_height − descend_distance）"
-                f"低于下限 {self._config.z_lower_m}m，抓放被拒"
-            )
-
     @logged("robot")
     async def pick_at(self, target: PickTarget) -> bool:
         """在绝对坐标目标处吸取：合成位姿 → 上方安全高度 → 下降 → 吸取 → 抬升。"""
-        self._check_pick_floor()
         pose = self.compute_pick_target(target)
         safe_z = self._config.safe_height
         desc = self._config.descend_distance
@@ -156,7 +142,6 @@ class RobotService:
     @logged("robot")
     async def place_at(self, target: PickTarget) -> bool:
         """在绝对坐标目标处放置：合成位姿 → 上方安全高度 → 下降 → 释放 → 抬升。"""
-        self._check_pick_floor()
         pose = self.compute_place_target(target)
         safe_z = self._config.safe_height
         desc = self._config.descend_distance

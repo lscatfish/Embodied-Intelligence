@@ -43,30 +43,22 @@ class TestConfig:
         assert c.robot_port == 9999
 
     def test_soft_limit_defaults(self):
-        """软限幅字段默认值：Z 下限 0.0（基座平面），XY 半径 0.85（臂展留余量）。"""
+        """软限幅字段默认值：Z 下限 0.0（基座平面）。限位唯一规则 = 目标 z ≥ z_lower_m。"""
         c = AppConfig(_env_file=None)
         assert c.z_lower_m == 0.0
-        assert c.xy_radius_m == 0.85
 
     def test_soft_limits_in_motion_group(self):
-        """软限幅字段出现在"运动参数"分组（设置页自动渲染 + .env 持久化）。"""
+        """z_lower_m 出现在"运动参数"分组（设置页自动渲染 + .env 持久化）。"""
         c = AppConfig(_env_file=None)
         motion = c.to_groups()["运动参数"]
         assert motion["z_lower_m"] == 0.0
-        assert motion["xy_radius_m"] == 0.85
 
-    def test_soft_limit_warnings_empty_when_consistent(self):
-        """默认配置（z_lower 0.0 ≤ 抓放最低点 0.10）无警告。"""
+    def test_removed_limit_mechanisms_gone(self):
+        """XY 半径 / 抓放预检 / warnings 已删除：字段与方法不应存在。"""
         c = AppConfig(_env_file=None)
-        assert c.soft_limit_warnings() == []
-
-    def test_soft_limit_warnings_when_floor_above_pick_depth(self):
-        """z_lower_m 抬过抓放最低点（safe_height − descend_distance）→ 警告抓放将全被拒。"""
-        c = AppConfig(_env_file=None)
-        c.z_lower_m = 0.12  # 最低点 0.15 − 0.05 = 0.10
-        warnings = c.soft_limit_warnings()
-        assert len(warnings) == 1
-        assert "抓放" in warnings[0]
+        assert not hasattr(c, "xy_radius_m")
+        assert not hasattr(c, "soft_limit_warnings")
+        assert not hasattr(c, "pick_floor_z")
 
 
 # ─── Robot Pose ───
