@@ -11,12 +11,10 @@
 - Lua 返回 ERROR,* 时抛 RobotCommandError（IK 失败/参数错误/未知命令），
   不做静默 False——执行失败必须显式上浮，禁止带病继续抓放序列。
 
-继承 TcpLineClient 复用连接/锁/transact/探活；LF 分隔，探活发 GETPOSE 拿 POSE 回执。
+继承 TcpLineClient：连接/锁/_send_locked 收发模板/探活；LF 分隔，探活发 GETPOSE，_parse_response 剥离行尾。
 """
 
 from __future__ import annotations
-
-import asyncio
 
 from embodied_agent.logging_utils import logged
 from embodied_agent.net.tcp_line_client import TcpLineClient
@@ -60,56 +58,14 @@ class RobotClient(TcpLineClient):
     def _probe_ok(self, resp: str) -> bool:
         return resp.startswith("POSE")
 
-    async def _probe_transact(self) -> str:
-        """探活走 _send_command（带 shield 与代次校验），整体由基类 probe 封顶 2s。
-
-        复用业务连接与命令锁；离线时锁内惰性重连失败抛 ConnectionError → 基类返回 False。
-        """
-        return await self._send_command(self._probe_command())
-
     # ─── 底层收发 ───
 
     async def _send_command(self, cmd: str) -> str:
-        """发送命令（自动追加 LF），等待响应行。
+        """发送命令（自动追加 LF），等待响应行。shield/锁/惰性重连/代次校验由基类 _send_locked 提供。"""
+        return await self._send_locked(cmd)
 
-        并发模型：
-        - asyncio.Lock 串行化一问一答。
-        - 惰性重连在锁内进行：并发命令不会双重连接。
-        - shield 保证取消时底层收发完成；锁持有到事务真正结束才释放，
-          后续命令永远看到一致的 socket 流，不会并发 readline。
-        """
-        async with self._cmd_lock:
-            if self._writer is None or self._reader is None:
-                await self._open()  # 锁内惰性重连（失败抛 ConnectionError）
-            if self._writer is None or self._reader is None:
-                raise ConnectionError("AUBO 未连接")
-            task = asyncio.create_task(self._transact(cmd, self._reader, self._writer))
-            try:
-                return await asyncio.shield(task)
-            except asyncio.CancelledError:
-                # 外层被取消：锁继续持有，等 shield 内的事务把响应读完（流保持一致）
-                try:
-                    await asyncio.shield(task)
-                except (OSError, ConnectionError, asyncio.TimeoutError, ValueError):
-                    pass
-                except asyncio.CancelledError:
-                    # 二次取消：放弃等待，关闭连接让孤儿 readline 退出
-                    await self._close_conn_if_current(task)
-                raise
-            except (OSError, ConnectionError, asyncio.TimeoutError, ValueError) as exc:
-                await self._close_conn_if_current(task)
-                raise ConnectionError(f"AUBO 通信失败: {exc}") from exc
-
-    async def _close_conn_if_current(self, task: asyncio.Task) -> None:
-        """仅当当前连接仍是 task 所用连接时才关闭（避免误关重连后的新连接）。"""
-        writer = getattr(task, "_conn_writer", None)
-        if writer is not None and self._writer is writer:
-            await self._close()
-
-    async def _transact(self, cmd: str, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> str:
-        """实际收发：连接对象局部捕获，不受重连影响；记录 writer 供代次校验。"""
-        asyncio.current_task()._conn_writer = writer  # type: ignore[attr-defined]
-        line = await self._transact_line(cmd)
+    def _parse_response(self, line: str) -> str:
+        """剥离行尾 CR/LF（AUBO 响应 LF 终止，_transact_line 返回含分隔符的行）。"""
         return line.rstrip("\r\n")
 
     async def _send_and_expect_ok(self, cmd: str) -> bool:
