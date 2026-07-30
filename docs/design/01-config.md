@@ -79,6 +79,9 @@ class AppConfig(BaseSettings):
     descend_distance: float = 0.05
     robot_speed_default: float = 0.10
     robot_speed_precise: float = 0.05
+    # 软限幅（目标预检，不监控轨迹）：Z 下限 = 极限层，低于它的目标位姿一律拒绝
+    z_lower_m: float = 0.0
+    xy_radius_m: float = 0.85  # AUBO-i5 臂展 ~0.924m，留余量
 
     # ─── 视觉参数 ───
     vision_timeout: float = 5.0
@@ -152,6 +155,8 @@ def update(self, data: dict) -> None:
 
 按分组返回字典，供前端配置面板渲染。当前分组：网络、AI 大模型、坐标解算、运动参数、视觉、语音、任务、日志。
 注意：`web_host` 当前不在返回分组中（前端只展示 `web_port`），但 `cli.py` 启动 Web 服务时会使用它。
+
+软限幅目标预检由 `RobotService` 收口（见 `04-robot.md`）；`soft_limit_warnings()` 在 `z_lower_m` 高于抓放最低点（`pick_floor_z = safe_height − descend_distance`）时给保存接口返回警告但不阻断。
 
 
 ## SpeechConfig
