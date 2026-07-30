@@ -231,12 +231,12 @@ class VmSmokeServer(socketserver.ThreadingTCPServer):
         with self._pool_lock:
             if self.pool_source != "custom":
                 raise ValueError("not custom")
-            unsent = self.custom_pool[self.pool_index:]
+            unsent = self.custom_pool[self.pool_index :]
             unsent_ids = [it.id for it in unsent]
             if sorted(order) != sorted(unsent_ids):
                 raise ValueError("not a permutation of unsent ids")
             by_id = {it.id: it for it in unsent}
-            self.custom_pool[self.pool_index:] = [by_id[i] for i in order]
+            self.custom_pool[self.pool_index :] = [by_id[i] for i in order]
 
     def sort_pending(self, direction: str) -> None:
         """direction ∈ {asc,desc}：按名排未发区(custom_pool[pool_index:])，已发送不动。"""
@@ -246,8 +246,8 @@ class VmSmokeServer(socketserver.ThreadingTCPServer):
             if self.pool_source != "custom":
                 raise ValueError("not custom")
             reverse = direction == "desc"
-            self.custom_pool[self.pool_index:] = sorted(
-                self.custom_pool[self.pool_index:], key=lambda it: it.name, reverse=reverse
+            self.custom_pool[self.pool_index :] = sorted(
+                self.custom_pool[self.pool_index :], key=lambda it: it.name, reverse=reverse
             )
 
     def reset_pointer(self) -> None:
