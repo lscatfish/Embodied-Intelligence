@@ -92,14 +92,16 @@ class TcpLineClient:
         失败（超时/EOF/重置）即判定业务连接可疑并断开（下次命令锁内惰性重连）——
         Windows 上半开常表现为 readline 超时而非 EOF，不断开会让 is_connected 假在线。
 
-        业务命令持锁期间不抢锁、不探活：锁被占用说明业务命令正在用连接（运动/拍照
-        等可能远超 2s），探活若等锁会被 2s 封顶超时、进而 _close() 断连打断正在
-        进行的运动（#95 任务流程退出、#91 调试 jog 中断）。持锁=连接在用=在线，
-        直接返回 True 既不干扰业务，也不误判离线。
+        业务命令持锁期间不抢锁、不探活：探活若等锁会被 2s 封顶超时、进而 _close()
+        断连打断正在进行的运动（#95 任务流程退出、#91 调试 jog 中断）。但"持锁"有
+        两种语义，按连接实况（writer 是否存在）区分：writer 在 = 业务命令正用既有
+        连接（运动/拍照等可能远超 2s），判在线，既不干扰业务也不误判离线；writer
+        不在 = 占用方正卡在 _open() 重连里 = 连接已断，判离线——否则调试页 250ms
+        轮询在机械臂断电时近乎持续卡重连持锁，状态条会常亮假绿灯（实际从未连通）。
         """
-        # 锁被占用 = 业务命令在跑 = 连接正在被使用 = 在线；不抢锁避免与长运动竞争
+        # 锁被占用：writer 在 = 连接正被业务使用 = 在线；writer 不在 = 卡在重连 = 离线
         if self._cmd_lock.locked():
-            return True
+            return self.is_connected
         try:
             resp = await asyncio.wait_for(self._probe_transact(), timeout=self._PROBE_TIMEOUT_S)
         except (OSError, asyncio.TimeoutError, ConnectionError):

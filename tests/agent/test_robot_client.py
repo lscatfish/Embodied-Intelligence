@@ -173,6 +173,20 @@ class TestProbe:
 
         await client.disconnect()
 
+    @pytest.mark.asyncio
+    async def test_probe_lock_held_while_reconnecting_returns_false(self):
+        """锁被占用但连接不存在（占用方卡在 _open 重连）→ False（离线不冒充满在线）。
+
+        回归：机械臂断电时调试页 250ms 轮询持续卡 _open 持锁，旧实现持锁即 True，
+        状态条常亮假绿灯（实际从未连通）。持锁快速路径必须按 is_connected 区分
+        "连接正被业务使用"（True）与"卡在重连"（False）。
+        """
+        client = RobotClient("127.0.0.1", 1, timeout=1.0)  # 未建立连接：writer 为 None
+        assert client.is_connected is False
+
+        async with client._cmd_lock:  # 模拟占用方卡在重连里持锁
+            assert await asyncio.wait_for(client.probe(), timeout=1.0) is False
+
 
 class TestShieldCancelSemantics:
     """验证 _send_command 的 shield/lock 语义。"""
