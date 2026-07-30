@@ -47,7 +47,6 @@ class AppConfig(BaseSettings):
     robot_speed_precise: float = 0.05
     # 软限幅（目标预检，不监控轨迹）：Z 下限 = 极限层，低于它的目标位姿一律拒绝
     z_lower_m: float = 0.0
-    xy_radius_m: float = 0.85  # AUBO-i5 臂展 ~0.924m，留余量
 
     # ─── 视觉参数 ───
     vision_backend: str = "vm"  # "vm" | "opencv"：检测后端切换
@@ -105,27 +104,6 @@ class AppConfig(BaseSettings):
                 field_type = type(getattr(self, key))
                 setattr(self, key, field_type(value))
 
-    @property
-    def pick_floor_z(self) -> float:
-        """抓放最低点（米）= safe_height − descend_distance。
-
-        hover 在 safe_height 再相对下降，最低点由配置唯一决定；
-        软限幅校验与 warnings 共用它作为唯一事实来源。
-        """
-        return self.safe_height - self.descend_distance
-
-    def soft_limit_warnings(self) -> list[str]:
-        """软限幅配置矛盾警告（保存不拦、运行时才拒，此处仅提示）。
-
-        z_lower_m 抬过抓放最低点时，所有自动抓放都会在启动前被 RobotService 拒绝。
-        """
-        if self.z_lower_m > self.pick_floor_z:
-            return [
-                f"z_lower_m={self.z_lower_m}m 高于抓放最低点 {self.pick_floor_z:.2f}m"
-                "（safe_height − descend_distance），所有自动抓放将被拒"
-            ]
-        return []
-
     def to_groups(self) -> dict[str, dict]:
         """按分组返回配置（供 GUI 渲染）。"""
         return {
@@ -161,7 +139,6 @@ class AppConfig(BaseSettings):
                 "robot_speed_default": self.robot_speed_default,
                 "robot_speed_precise": self.robot_speed_precise,
                 "z_lower_m": self.z_lower_m,
-                "xy_radius_m": self.xy_radius_m,
             },
             "视觉": {
                 "vision_backend": self.vision_backend,
