@@ -2,6 +2,9 @@
   <div class="calib-page">
     <h2>{{ $t('calib.title') }}</h2>
 
+    <!-- 机械臂移动（精简模式，issue #107）：就地 jog + 拍照确认视野，免于切调试页 -->
+    <ArmMovePanel compact />
+
     <!-- ① 点位管理（全部机器人点位统一入口） -->
     <div class="panel">
       <h3>{{ $t('calib.wpTitle') }}</h3>
@@ -156,6 +159,7 @@
 
 <script>
 import { api } from '../api.js'
+import ArmMovePanel from '../components/ArmMovePanel.vue'
 
 const COLORS = [
   { zh: '红', en: 'RED' },
@@ -168,6 +172,7 @@ const COLORS = [
 
 export default {
   name: 'CalibrationView',
+  components: { ArmMovePanel },
   data() {
     return {
       colors: COLORS,

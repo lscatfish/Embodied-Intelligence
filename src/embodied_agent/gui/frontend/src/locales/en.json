@@ -118,7 +118,12 @@
       "limits": "Soft limits (target pre-check, saved on edit)",
       "zLower": "Z lower",
       "xyRadius": "XY radius",
-      "limitsSaved": "Soft limits saved"
+      "limitsSaved": "Soft limits saved",
+      "moveTitle": "Arm Movement",
+      "snapshotBtn": "Snapshot",
+      "snapshotting": "Capturing…",
+      "previewHint": "Click image to zoom",
+      "noPreview": "No snapshot yet"
     }
   },
   "speechServicePanel": {

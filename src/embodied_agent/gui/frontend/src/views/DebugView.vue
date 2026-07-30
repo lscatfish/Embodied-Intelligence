@@ -1,16 +1,16 @@
 <template>
   <div class="debug">
-    <!-- 机械臂手动调试（issue #67） -->
-    <ArmDebugPanel />
+    <!-- 机械臂手动调试（issue #67）；共享移动组件的全量模式（issue #107） -->
+    <ArmMovePanel />
   </div>
 </template>
 
 <script>
-import ArmDebugPanel from '../components/ArmDebugPanel.vue'
+import ArmMovePanel from '../components/ArmMovePanel.vue'
 
 export default {
   name: 'DebugView',
-  components: { ArmDebugPanel },
+  components: { ArmMovePanel },
 }
 </script>
 

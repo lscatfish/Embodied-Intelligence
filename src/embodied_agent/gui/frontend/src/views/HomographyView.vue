@@ -2,6 +2,9 @@
   <div class="homo-page">
     <h2>{{ $t('homography.title') }}</h2>
 
+    <!-- 机械臂移动（精简模式，issue #107）：就地 jog + 拍照确认视野，免于切调试页 -->
+    <ArmMovePanel compact />
+
     <!-- 标定层管理 -->
     <div class="panel">
       <h3>{{ $t('homography.layersTitle') }}</h3>
@@ -178,6 +181,7 @@
 
 <script>
 import { api } from '../api.js'
+import ArmMovePanel from '../components/ArmMovePanel.vue'
 
 const COLORS = [
   { zh: '红', en: 'RED', hex: '#ef4444' },
@@ -199,6 +203,7 @@ const COLOR_HEX = {
 
 export default {
   name: 'HomographyView',
+  components: { ArmMovePanel },
   data() {
     return {
       colors: COLORS,
