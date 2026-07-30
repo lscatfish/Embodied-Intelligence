@@ -164,7 +164,8 @@ def create_router(
         config.update(req.data)
         config.save()
         restart_required = await gui.apply_config(changed)
-        return {"ok": True, "restart_required": restart_required}
+        # 保存不拦矛盾组合，但带 warnings（如 z_lower_m 高过抓放最低点，issue #87）
+        return {"ok": True, "restart_required": restart_required, "warnings": config.soft_limit_warnings()}
 
     @router.get("/waypoints")
     async def get_waypoints():
