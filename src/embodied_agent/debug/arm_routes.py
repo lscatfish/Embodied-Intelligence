@@ -152,7 +152,7 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def get_pose():
         """当前末端位姿（位置米 + 四元数 + RPY 度）。"""
         try:
-            p = await _ctx().robot.get_pose()
+            p = await _ctx().robot.read_pose()
         except _ARM_COMM_ERRORS as exc:
             raise HTTPException(status_code=502, detail=f"机械臂通信失败: {exc}") from exc
         return {

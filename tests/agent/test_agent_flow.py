@@ -269,7 +269,7 @@ class TestSceneTask:
     @pytest.mark.asyncio
     async def test_cancel_checkpoint(self, tmp_path):
         ctx, vm, robot = make_ctx(tmp_path)
-        ctx.cancel_flag = True
+        ctx.cancel.request_cancel()
         task = SceneRecognitionTask(ctx)
         from embodied_agent.agent.context import TaskCancelledError
 

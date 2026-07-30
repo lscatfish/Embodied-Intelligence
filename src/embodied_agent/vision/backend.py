@@ -1,18 +1,23 @@
 """检测后端接缝：完成「拍照 → 检测 → 绝对坐标解算」全链路，输出世界系。
 
-视觉的唯一检测接缝。两个对等适配器：
-- VmDetectAdapter（vision/vm_adapter.py）：VM 协议检测 + CoordinateTransform 解算；
-- OpenCVDetectBackend（vision/opencv/backend.py）：CAPTURE 拍照 + 本地 cv2 检测 + homography 解算。
+两层 Protocol，诚实表达后端能力不对称：
+- DetectBackend：基础检测（detect/reload/remove）。VmDetectAdapter 与 OpenCVDetectBackend 都实现。
+- EvidenceBackend：富证据检测（图像证据/像素检测/标定层/颜色档案/就绪检查），仅 OpenCVDetectBackend 实现。
 
-VisionService 按 vision_backend 配置路由到其一，任务对象/Debug 页不关心后端差异。
+VM 无图像证据与标定层概念，不实现 EvidenceBackend。VisionService.evidence_backend 返回
+EvidenceBackend | None（isinstance 判能力），调用方面向 Protocol 而非具体类，不再 isinstance 下转 OpenCVDetectBackend。
 """
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.models import VisionObject
+
+if TYPE_CHECKING:
+    from embodied_agent.vision.opencv.backend import OpenCVDetectionBatch
+    from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 
 
 @runtime_checkable
@@ -37,3 +42,26 @@ class DetectBackend(Protocol):
     def remove(self, waypoint: str) -> None:
         """移除指定观察位的标定。无标定概念的后端空实现。"""
         ...
+
+
+@runtime_checkable
+class EvidenceBackend(DetectBackend, Protocol):
+    """富证据检测后端接口。仅 OpenCVDetectBackend 实现；VmDetectAdapter 不实现。
+
+    需图像证据（detect_with_evidence）、像素检测（detect_pixels）、标定候选扫描
+    （find_candidates）、颜色档案（color_profiles）、就绪检查（runtime_readiness）的调用方
+    经 VisionService.evidence_backend 取此接口；返回 None 表示当前后端无证据能力。
+    """
+
+    @property
+    def color_profiles(self) -> ColorProfileStore: ...
+
+    def runtime_readiness(self, required_colors: dict[str, set[str]]) -> list[dict]: ...
+
+    async def detect_with_evidence(
+        self, color: str, waypoint: str, capture_pose: RobotPose, *, layer: str | None = None
+    ) -> OpenCVDetectionBatch: ...
+
+    def detect_pixels(self, image, color: str, waypoint: str | None = None) -> tuple[list[dict], str]: ...
+
+    def find_candidates(self, image, waypoint: str | None = None) -> list[dict]: ...

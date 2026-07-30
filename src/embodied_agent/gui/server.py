@@ -11,6 +11,7 @@ import socketio
 from embodied_agent.agent.state import AgentState
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.log_reader import normalize_entry
+from embodied_agent.gui.log_visibility import VisibilityPolicy
 from embodied_agent.gui.logger import AgentLogger
 from embodied_agent.gui.ops.speech_service import LocalSpeechServiceManager
 from embodied_agent.robot.waypoint import WaypointManager
@@ -33,6 +34,7 @@ class GuiServer:
         self.config = config
         self.waypoints = WaypointManager(config.waypoint_file)
         self.logger = AgentLogger(config.log_dir, gui=self)
+        self._visibility = VisibilityPolicy()
         self.speech_service = LocalSpeechServiceManager(config)
         self.sio = socketio.AsyncServer(async_mode="asgi", cors_allowed_origins="*")
         self._orchestrator = None
@@ -130,7 +132,9 @@ class GuiServer:
         # Agent 条目（无 source 字段）归一化为统一格式；speech/eai_box 已统一，直接转发
         if "source" not in entry:
             entry = normalize_entry(entry, "agent")
-        self._emit("log.entry", entry)
+        # 可见性策略：debug 隐藏 + info 节流；不可见仅落盘（落盘由各源上游负责）
+        if self._visibility.visible(entry):
+            self._emit("log.entry", entry)
 
     def push_progress(self, step: int, total: int, info: str = "") -> None:
         self._emit("robot.progress", {"step": step, "total": total, "info": info})

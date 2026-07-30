@@ -973,11 +973,11 @@ def create_router(
     _low_sat_flag_threshold = 10
 
     def _color_backend():
-        """OpenCV 后端（取共享档案存储与 detect_pixels）。Agent 未启动或非 opencv 模式返回 None。"""
+        """富证据后端（取共享档案存储与 detect_pixels）。Agent 未启动或非 OpenCV 模式返回 None。"""
         ctx = gui.get_context()
         if ctx is None:
             return None
-        return ctx.vision.opencv_backend
+        return ctx.vision.evidence_backend
 
     def _color_store() -> ColorProfileStore:
         """档案存储：优先用后端持有的共享实例（缓存一致）；无后端时临时实例直读磁盘。"""

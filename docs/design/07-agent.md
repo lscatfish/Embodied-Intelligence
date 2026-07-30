@@ -45,7 +45,7 @@ class AgentContext:
     transform: CoordinateTransform
     gui: object = None
     logger: object = None
-    cancel_flag: bool = False
+    cancel: CancellationGuard = field(default_factory=CancellationGuard)  # 协作式中止单一拥有者
 ```
 
 ## 状态机
@@ -282,7 +282,7 @@ def _reset_round(self) -> None:
 ```python
 def _start_task(self, task: BaseTask, executing_state: AgentState) -> None:
     """后台启动任务对象。"""
-    self.ctx.cancel_flag = False
+    self.ctx.cancel.begin_task()
     self.state = executing_state
     self._push_state()
     self._log("agent", f"{task.name}_start", f"开始执行{task.name}")
@@ -292,7 +292,7 @@ async def _run_task(self, task: BaseTask) -> None:
     """任务执行包装：成功标记完成；取消静默；异常复位。"""
     try:
         success = await task.start()
-    except TaskCancelledError:
+    except (TaskCancelledError, asyncio.CancelledError):
         self._log("agent", f"{task.name}_cancelled", "任务被停止")
         return
     except Exception as exc:
@@ -315,16 +315,16 @@ async def _run_task(self, task: BaseTask) -> None:
         await self._recover_to_idle()
 
 async def _cancel_current_task(self) -> None:
-    """取消当前任务并复位取消标记（需在 _event_lock 内调用）。"""
+    """取消当前任务（cooperative flag + preemptive task.cancel）并结束取消域（需在 _event_lock 内调用）。"""
     if self._current_task is not None and not self._current_task.done():
-        self.ctx.cancel_flag = True
+        self.ctx.cancel.request_cancel()
         self._current_task.cancel()
         try:
             await self._current_task
         except asyncio.CancelledError:
             pass
     self._current_task = None
-    self.ctx.cancel_flag = False
+    self.ctx.cancel.end_task()
 ```
 
 颜色识别调试的“下一步”也通过 `_start_task(..., AgentState.EXECUTING_DEBUG)` 创建并跟踪
@@ -536,7 +536,7 @@ async def _finish_task(self) -> None:
 async def _recover_to_idle(self) -> None:
     """异常/失败后恢复到 IDLE。"""
     self._current_task = None
-    self.ctx.cancel_flag = False
+    self.ctx.cancel.end_task()
     await self.ctx.robot.reset()
     self.state = AgentState.IDLE
     self._push_state()
