@@ -42,6 +42,32 @@ class TestConfig:
         assert c.robot_host == "10.0.0.1"
         assert c.robot_port == 9999
 
+    def test_soft_limit_defaults(self):
+        """软限幅字段默认值：Z 下限 0.0（基座平面），XY 半径 0.85（臂展留余量）。"""
+        c = AppConfig(_env_file=None)
+        assert c.z_lower_m == 0.0
+        assert c.xy_radius_m == 0.85
+
+    def test_soft_limits_in_motion_group(self):
+        """软限幅字段出现在"运动参数"分组（设置页自动渲染 + .env 持久化）。"""
+        c = AppConfig(_env_file=None)
+        motion = c.to_groups()["运动参数"]
+        assert motion["z_lower_m"] == 0.0
+        assert motion["xy_radius_m"] == 0.85
+
+    def test_soft_limit_warnings_empty_when_consistent(self):
+        """默认配置（z_lower 0.0 ≤ 抓放最低点 0.10）无警告。"""
+        c = AppConfig(_env_file=None)
+        assert c.soft_limit_warnings() == []
+
+    def test_soft_limit_warnings_when_floor_above_pick_depth(self):
+        """z_lower_m 抬过抓放最低点（safe_height − descend_distance）→ 警告抓放将全被拒。"""
+        c = AppConfig(_env_file=None)
+        c.z_lower_m = 0.12  # 最低点 0.15 − 0.05 = 0.10
+        warnings = c.soft_limit_warnings()
+        assert len(warnings) == 1
+        assert "抓放" in warnings[0]
+
 
 # ─── Robot Pose ───
 
