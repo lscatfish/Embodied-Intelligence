@@ -58,7 +58,6 @@
     "title": "Configuration",
     "save": "Save",
     "restartRequired": "Saved and hot-applied. These require a restart: ",
-    "warnings": "Config warnings:",
     "groups": {
       "网络": "Network",
       "坐标解算": "Coordinate Calibration",
@@ -117,7 +116,6 @@
       "readOk": "Current pose read",
       "limits": "Soft limits (target pre-check, saved on edit)",
       "zLower": "Z lower",
-      "xyRadius": "XY radius",
       "limitsSaved": "Soft limits saved",
       "moveTitle": "Arm Movement",
       "snapshotBtn": "Snapshot",
