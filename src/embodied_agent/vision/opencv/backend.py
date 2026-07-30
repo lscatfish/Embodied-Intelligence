@@ -313,9 +313,13 @@ class OpenCVDetectBackend:
         return candidates
 
     def _latest_image(self) -> str:
-        """取最新 00_*.jpeg（按文件名倒序 = 时间戳倒序），与 VmClient 选择器一致。"""
+        """取最新 00_*.jpeg / 00_*.jpg（按文件名倒序 = 时间戳倒序），与 VmClient 选择器一致。"""
         img_dir = Path(self._image_dir)
-        files = sorted(img_dir.glob("00_*.jpeg"), key=lambda f: f.name, reverse=True)
+        files = sorted(
+            [*img_dir.glob("00_*.jpeg"), *img_dir.glob("00_*.jpg")],
+            key=lambda f: f.name,
+            reverse=True,
+        )
         if not files:
             raise FileNotFoundError(f"图像目录为空: {self._image_dir}")
         return str(files[0])
