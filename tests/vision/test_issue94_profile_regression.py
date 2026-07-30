@@ -6,12 +6,17 @@
 - images/：同日 56 张真机图中按案例类型挑选的 8 张（本地数据，不入 git；
   缺失时整文件 skip，与 test_full_image_regression 同惯例）
 
-冻结清单由该快照离线生成（新旧路径全组合对比），分三类：
+冻结清单由该快照离线生成并经标注图逐张人工核对（data/test_artifacts/issue94_review/），
+分两类：
 - MUST_DETECT：默认阈值漏检、档案路径检出——issue #94"颜色识别能认出、
-  九点标定认不出"的真机场景，防修复回退的核心断言；
-- MUST_REJECT：默认阈值的超大误检（面积超档案窗口上限 4~8 倍的桌面/连片），
-  档案路径必须拦截；
+  九点标定认不出"的真机场景，防修复回退的核心断言（已目视确认检出框均落在真块上）；
 - CONSISTENT：双路径一致检出，中心距容差 30px（快照实测最大 6.3px）。
+
+注意：这批图是标定板/桌面近拍（真块 70~96k px²），而档案是在观察位远距离采样
+标定的（面积窗按 4~13k px² 的块）；档案路径的检出经检测器"取消面积窗"兜底
+达成。因此不设"档案必须拦截默认检出"的反向断言——近拍光照下档案漏检真块
+是观察位特异性的设计行为（生产上档案只作用于自己的观察位），而非误检拦截；
+若未来档案补采样后能检出这些块，那是改进而非回归。
 
 只跑清单涉及的组合，空场景图单测全组合。清单需再生成时按上述对比逻辑重跑即可。
 """
@@ -85,21 +90,6 @@ MUST_DETECT = {
     ],
 }
 
-# 默认阈值的超大误检，档案路径必须拦截
-MUST_REJECT = {
-    "00_20260730100333150.jpg": [("source_area_obs", "ORANGE"), ("source_area_obs", "YELLOW")],
-    "00_20260730104556695.jpg": [("target_area_obs", "BLUE")],
-    "00_20260730110127659.jpg": [("target_area_obs", "BLUE")],
-    "00_20260730110647642.jpg": [("target_area_obs", "BLUE")],
-    "00_20260730110708822.jpg": [("target_area_obs", "BLUE")],
-    "00_20260730110758673.jpg": [("source_area_obs", "RED")],
-    "00_20260730111525163.jpg": [
-        ("source_area_obs", "RED"),
-        ("source_area_obs", "ORANGE"),
-        ("source_area_obs", "BLUE"),
-    ],
-}
-
 # 双路径一致检出（中心距容差 30px，快照实测最大 6.3px）
 CONSISTENT = {
     "00_20260730100333150.jpg": [
@@ -162,13 +152,6 @@ class TestProfilePathOnRealImages:
             dets, status = service.detect(images[img], color, wp, policy=SearchPolicy.PROFILE_THEN_DEFAULT)
             assert dets, f"{img} [{wp}/{color}] 档案路径应检出（默认阈值漏检场景）"
             assert status == "calibrated"
-
-    @pytest.mark.parametrize("img", sorted(MUST_REJECT), ids=lambda n: n[9:17])
-    def test_must_reject(self, service, images, img):
-        """默认阈值的超大误检，档案路径必须拦截。"""
-        for wp, color in MUST_REJECT[img]:
-            dets, _ = service.detect(images[img], color, wp, policy=SearchPolicy.PROFILE_THEN_DEFAULT)
-            assert not dets, f"{img} [{wp}/{color}] 档案路径必须拦截默认阈值误检"
 
     @pytest.mark.parametrize("img", sorted(CONSISTENT), ids=lambda n: n[9:17])
     def test_consistent(self, service, images, img):
