@@ -404,39 +404,29 @@ class ControlHttpTests(unittest.TestCase):
 
     def test_post_pool_image_returns_id(self):
         with running_control_server(Scene({}), "block") as (_t, http_addr, _s):
-            status, body = http_request(
-                http_addr, "POST", f"/pool/image?name={quote('a.jpg')}", body=JPEG
-            )
+            status, body = http_request(http_addr, "POST", f"/pool/image?name={quote('a.jpg')}", body=JPEG)
         self.assertEqual(status, 200)
         self.assertIn("id", json.loads(body))
 
     def test_post_pool_image_rejects_bad_extension(self):
         with running_control_server(Scene({}), "block") as (_t, http_addr, _s):
-            status, _ = http_request(
-                http_addr, "POST", f"/pool/image?name={quote('a.png')}", body=JPEG
-            )
+            status, _ = http_request(http_addr, "POST", f"/pool/image?name={quote('a.png')}", body=JPEG)
         self.assertEqual(status, 400)
 
     def test_post_pool_image_rejects_non_jpeg_bytes(self):
         with running_control_server(Scene({}), "block") as (_t, http_addr, _s):
-            status, _ = http_request(
-                http_addr, "POST", f"/pool/image?name={quote('a.jpg')}", body=b"not-jpeg"
-            )
+            status, _ = http_request(http_addr, "POST", f"/pool/image?name={quote('a.jpg')}", body=b"not-jpeg")
         self.assertEqual(status, 400)
 
     def test_post_pool_image_rejects_path_traversal_name(self):
         with running_control_server(Scene({}), "block") as (_t, http_addr, _s):
-            status, _ = http_request(
-                http_addr, "POST", "/pool/image?name=../a.jpg", body=JPEG
-            )
+            status, _ = http_request(http_addr, "POST", "/pool/image?name=../a.jpg", body=JPEG)
         self.assertEqual(status, 400)
 
     def test_post_pool_image_rejects_oversize_body(self):
         with running_control_server(Scene({}), "block") as (_t, http_addr, server):
             server.MAX_UPLOAD_BYTES = 4
-            status, _ = http_request(
-                http_addr, "POST", f"/pool/image?name={quote('a.jpg')}", body=JPEG
-            )
+            status, _ = http_request(http_addr, "POST", f"/pool/image?name={quote('a.jpg')}", body=JPEG)
         self.assertEqual(status, 413)
 
     def test_post_pool_commit_empty_returns_400(self):
@@ -468,7 +458,10 @@ class ControlHttpTests(unittest.TestCase):
             unsent = [it for it in items if it["state"] != "sent"]
             order = [it["id"] for it in reversed(unsent)]
             http_request(
-                http_addr, "POST", "/pool/reorder", body=json.dumps({"order": order}).encode(),
+                http_addr,
+                "POST",
+                "/pool/reorder",
+                body=json.dumps({"order": order}).encode(),
                 headers={"Content-Type": "application/json"},
             )
             _, body = http_request(http_addr, "GET", "/pool")
@@ -481,7 +474,10 @@ class ControlHttpTests(unittest.TestCase):
                 http_request(http_addr, "POST", f"/pool/image?name={quote(name)}", body=JPEG)
             http_request(http_addr, "POST", "/pool/commit")
             status, _ = http_request(
-                http_addr, "POST", "/pool/reorder", body=json.dumps({"order": [999]}).encode(),
+                http_addr,
+                "POST",
+                "/pool/reorder",
+                body=json.dumps({"order": [999]}).encode(),
                 headers={"Content-Type": "application/json"},
             )
         self.assertEqual(status, 400)

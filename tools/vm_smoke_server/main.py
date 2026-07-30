@@ -24,13 +24,33 @@ except ImportError:
 
 # re-export（兼容现有测试 `from main import ...`）
 try:
-    from .scene import BLOCK_POSES, COLORS, TRAY_POSES, Pose
     from .capture import MAX_CAPTURE_IMAGES, capture_image, write_capture_image
+    from .scene import BLOCK_POSES, COLORS, TRAY_POSES, Pose
     from .server import format_error, format_response
 except ImportError:
-    from scene import BLOCK_POSES, COLORS, TRAY_POSES, Pose
     from capture import MAX_CAPTURE_IMAGES, capture_image, write_capture_image
+    from scene import BLOCK_POSES, COLORS, TRAY_POSES, Pose
     from server import format_error, format_response
+
+# 显式 re-export：这些符号供测试 `from main import ...` 使用，ruff 据此不报 F401。
+__all__ = [
+    "BLOCK_POSES",
+    "COLORS",
+    "ControlHTTPServer",
+    "MAX_CAPTURE_IMAGES",
+    "MoveSpecError",
+    "Pose",
+    "Scene",
+    "TRAY_POSES",
+    "VmSmokeServer",
+    "build_argument_parser",
+    "capture_image",
+    "create_scene_from_args",
+    "format_error",
+    "format_response",
+    "parse_moves",
+    "write_capture_image",
+]
 
 DEFAULT_HOST = "192.168.0.200"
 DEFAULT_PORT = 8000
