@@ -112,8 +112,8 @@ class AIClient:
         if not content:
             return SceneResult(success=False)
         desc = content.strip().strip('"').strip("'")
-        if len(desc) > 40:
-            desc = desc[:40]
+        if len(desc) > 120:
+            desc = desc[:120]
         return SceneResult(description=desc, objects=[], success=True, raw=content)
 
     @logged("ai")

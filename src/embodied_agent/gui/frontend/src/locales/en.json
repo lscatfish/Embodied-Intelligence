@@ -30,6 +30,7 @@
       "vision": "Vision",
       "speech": "Speech",
       "eaiBox": "EAI Box",
+      "aiBox": "AI Box",
       "ai": "LLM"
     }
   },
@@ -122,7 +123,7 @@
     }
   },
   "speechServicePanel": {
-    "title": "PC Speech Service",
+    "title": "Speech Service",
     "url": "Service URL",
     "start": "Start",
     "stop": "Stop",
@@ -139,10 +140,17 @@
     "saveFailed": "Save failed",
     "restartConfirm": "Wake engine saved. Restart the speech service now to apply?",
     "restartWarnMissing": "Warning: model files for the selected engine are missing; the service may fail to start.",
-    "restarted": "Speech service restarted with the new wake engine"
+    "restarted": "Speech service restarted with the new wake engine",
+    "mode": "Mode",
+    "modeDistributed": "Distributed (AI Box voice)",
+    "listenAddr": "Listen Address",
+    "boxStatus": "Box Status",
+    "boxConnected": "Connected",
+    "boxDisconnected": "Disconnected",
+    "distributedHint": "AI Box handles wake+ASR+TTS, connects to PC via TCP. Voice interaction is available once the box connects."
   },
-  "eaiBoxPanel": {
-    "title": "EAI_BOX Audio Bridge",
+  "aiBoxPanel": {
+    "title": "AI Box Deployment",
     "ip": "IP",
     "user": "Username",
     "password": "Password",
@@ -152,11 +160,11 @@
     "start": "Start",
     "stop": "Stop",
     "status": "Status",
-    "deployWait": "Deploying (transfer bridge_dist + install deps + systemd), may take 1-2 minutes...",
+    "deployWait": "Deploying (transfer + install deps + systemd), may take 1-2 minutes...",
     "deployReqFailed": "Deploy request failed: "
   },
-  "eaiBoxEnvPanel": {
-    "title": "EAI_BOX Configuration",
+  "aiBoxEnvPanel": {
+    "title": "AI Box Configuration",
     "save": "Save",
     "saved": "Saved",
     "saveFailed": "Save failed: ",
@@ -168,13 +176,12 @@
       "virtual": "Virtual/VPN"
     },
     "fields": {
-      "AUBO_SPEECH_BRIDGE_TARGET_HOST": "PC IP",
-      "AUBO_SPEECH_PC_HTTP_PORT": "PC HTTP Port",
-      "AUBO_SPEECH_LOG_INGEST_PORT": "Log Ingest Port",
-      "AUBO_SPEECH_SAMPLE_RATE": "Sample Rate",
-      "AUBO_SPEECH_CHANNELS": "Channels",
-      "AUBO_SPEECH_SAMPLE_WIDTH": "Sample Width",
-      "AUBO_SPEECH_BRIDGE_CHUNK_MS": "Chunk Duration (ms)"
+      "AI_BOX_PC_HOST": "PC IP",
+      "AI_BOX_PC_PORT": "PC Port",
+      "AI_BOX_SAMPLE_RATE": "Sample Rate",
+      "AI_BOX_CHANNELS": "Channels",
+      "AI_BOX_SAMPLE_WIDTH": "Sample Width",
+      "AI_BOX_CHUNK_MS": "Chunk Duration (ms)"
     }
   },
   "logViewer": {

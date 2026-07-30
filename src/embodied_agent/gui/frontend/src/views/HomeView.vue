@@ -11,8 +11,8 @@
     <SpeechServicePanel />
     <NetworkPanel />
     <div class="row">
-      <EaiBoxPanel />
-      <EaiBoxEnvPanel />
+      <AiBoxPanel />
+      <AiBoxEnvPanel />
     </div>
   </div>
 </template>
@@ -28,12 +28,12 @@ import NetworkPanel from '../components/NetworkPanel.vue'
 import ConfigPanel from '../components/ConfigPanel.vue'
 import PrecheckPanel from '../components/PrecheckPanel.vue'
 import SpeechServicePanel from '../components/SpeechServicePanel.vue'
-import EaiBoxPanel from '../components/EaiBoxPanel.vue'
-import EaiBoxEnvPanel from '../components/EaiBoxEnvPanel.vue'
+import AiBoxPanel from '../components/AiBoxPanel.vue'
+import AiBoxEnvPanel from '../components/AiBoxEnvPanel.vue'
 
 export default {
   name: 'HomeView',
-  components: { NetworkPanel, StatusBar, TaskProgress, TextCommand, ImagePreview, ConfigPanel, PrecheckPanel, SpeechServicePanel, EaiBoxPanel, EaiBoxEnvPanel },
+  components: { NetworkPanel, StatusBar, TaskProgress, TextCommand, ImagePreview, ConfigPanel, PrecheckPanel, SpeechServicePanel, AiBoxPanel, AiBoxEnvPanel },
   data() {
     return {
       connected: false,

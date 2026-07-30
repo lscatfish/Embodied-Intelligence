@@ -30,6 +30,7 @@
       "vision": "视觉",
       "speech": "语音",
       "eaiBox": "EAI盒子",
+      "aiBox": "AI盒子",
       "ai": "大模型"
     }
   },
@@ -122,7 +123,7 @@
     }
   },
   "speechServicePanel": {
-    "title": "PC 语音服务",
+    "title": "语音服务",
     "url": "服务地址",
     "start": "启动",
     "stop": "停止",
@@ -139,10 +140,17 @@
     "saveFailed": "保存失败",
     "restartConfirm": "唤醒引擎已保存。是否立即重启语音服务使其生效？",
     "restartWarnMissing": "警告：所选引擎的模型文件缺失，重启后语音服务可能无法启动。",
-    "restarted": "语音服务已重启，新唤醒引擎已生效"
+    "restarted": "语音服务已重启，新唤醒引擎已生效",
+    "mode": "语音模式",
+    "modeDistributed": "分布式（AI 盒子做语音）",
+    "listenAddr": "监听地址",
+    "boxStatus": "盒子状态",
+    "boxConnected": "已连接",
+    "boxDisconnected": "未连接",
+    "distributedHint": "AI 盒子负责语音唤醒+ASR+TTS，通过 TCP 连接 PC。盒子连上后即可语音交互。"
   },
-  "eaiBoxPanel": {
-    "title": "AI 盒子音频桥接（EAI_BOX）",
+  "aiBoxPanel": {
+    "title": "AI 盒子部署",
     "ip": "IP",
     "user": "用户名",
     "password": "密码",
@@ -152,11 +160,11 @@
     "start": "启动",
     "stop": "停止",
     "status": "状态",
-    "deployWait": "部署中（传输 bridge_dist + 装依赖 + systemd），可能需 1-2 分钟，请等待…",
+    "deployWait": "部署中（传输 + 装依赖 + systemd），可能需 1-2 分钟，请等待…",
     "deployReqFailed": "部署请求失败: "
   },
-  "eaiBoxEnvPanel": {
-    "title": "EAI_BOX 配置",
+  "aiBoxEnvPanel": {
+    "title": "AI 盒子配置",
     "save": "保存",
     "saved": "保存成功",
     "saveFailed": "保存失败: ",
@@ -168,13 +176,12 @@
       "virtual": "虚拟/VPN"
     },
     "fields": {
-      "AUBO_SPEECH_BRIDGE_TARGET_HOST": "PC IP",
-      "AUBO_SPEECH_PC_HTTP_PORT": "PC HTTP 端口",
-      "AUBO_SPEECH_LOG_INGEST_PORT": "日志推送端口",
-      "AUBO_SPEECH_SAMPLE_RATE": "采样率",
-      "AUBO_SPEECH_CHANNELS": "声道数",
-      "AUBO_SPEECH_SAMPLE_WIDTH": "采样位宽",
-      "AUBO_SPEECH_BRIDGE_CHUNK_MS": "分块时长(ms)"
+      "AI_BOX_PC_HOST": "PC IP",
+      "AI_BOX_PC_PORT": "PC 端口",
+      "AI_BOX_SAMPLE_RATE": "采样率",
+      "AI_BOX_CHANNELS": "声道数",
+      "AI_BOX_SAMPLE_WIDTH": "采样位宽",
+      "AI_BOX_CHUNK_MS": "分块时长(ms)"
     }
   },
   "logViewer": {

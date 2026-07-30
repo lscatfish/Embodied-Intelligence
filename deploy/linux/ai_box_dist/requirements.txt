@@ -1,0 +1,7 @@
+# AI 盒子分布式客户端依赖
+sounddevice>=0.4.6
+numpy>=1.24.0
+pydantic>=2.0.0
+pydantic-settings>=2.0.0
+# aubo_app 模块需另行安装（项目内部语音处理核心模块）
+# sherpa-onnx、onnxruntime 等 ASR/TTS 依赖由 aubo_app 管理

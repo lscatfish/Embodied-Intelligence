@@ -4,23 +4,45 @@
       {{ $t('speechServicePanel.title') }}
       <span class="badge" :class="statusBadgeClass">{{ statusText }}</span>
     </h3>
-    <div class="field">
-      <label>{{ $t('speechServicePanel.url') }}</label>
-      <input :value="speechUrl" readonly />
-    </div>
-    <div class="field">
-      <label>{{ $t('speechServicePanel.wakeupEngine') }}</label>
-      <select v-model="wakeupEngine" :disabled="loading">
-        <option value="azure">{{ $t('speechServicePanel.engineAzure') }}{{ readiness.azure ? '' : $t('speechServicePanel.modelMissing') }}</option>
-        <option value="oww">{{ $t('speechServicePanel.engineOww') }}{{ readiness.oww ? '' : $t('speechServicePanel.modelMissing') }}</option>
-      </select>
-      <button class="save-btn" @click="saveEngine" :disabled="loading || wakeupEngine === savedEngine">{{ $t('speechServicePanel.save') }}</button>
-    </div>
-    <div class="actions">
-      <button class="start-btn" @click="start" :disabled="loading || status.running">{{ $t('speechServicePanel.start') }}</button>
-      <button class="stop-btn" @click="stop" :disabled="loading || !status.running">{{ $t('speechServicePanel.stop') }}</button>
-      <button @click="loadStatus" :disabled="loading">{{ $t('speechServicePanel.refresh') }}</button>
-    </div>
+
+    <!-- 分布式模式：显示 AI 盒子连接状态 -->
+    <template v-if="mode === 'distributed'">
+      <div class="field">
+        <label>{{ $t('speechServicePanel.mode') }}</label>
+        <input :value="$t('speechServicePanel.modeDistributed')" readonly />
+      </div>
+      <div class="field">
+        <label>{{ $t('speechServicePanel.listenAddr') }}</label>
+        <input :value="listenAddr" readonly />
+      </div>
+      <div class="field">
+        <label>{{ $t('speechServicePanel.boxStatus') }}</label>
+        <input :value="boxConnected ? $t('speechServicePanel.boxConnected') : $t('speechServicePanel.boxDisconnected')" readonly />
+      </div>
+      <p class="hint">{{ $t('speechServicePanel.distributedHint') }}</p>
+    </template>
+
+    <!-- 本地模式：保持原有 PC 语音服务管理 -->
+    <template v-else>
+      <div class="field">
+        <label>{{ $t('speechServicePanel.url') }}</label>
+        <input :value="speechUrl" readonly />
+      </div>
+      <div class="field">
+        <label>{{ $t('speechServicePanel.wakeupEngine') }}</label>
+        <select v-model="wakeupEngine" :disabled="loading">
+          <option value="azure">{{ $t('speechServicePanel.engineAzure') }}{{ readiness.azure ? '' : $t('speechServicePanel.modelMissing') }}</option>
+          <option value="oww">{{ $t('speechServicePanel.engineOww') }}{{ readiness.oww ? '' : $t('speechServicePanel.modelMissing') }}</option>
+        </select>
+        <button class="save-btn" @click="saveEngine" :disabled="loading || wakeupEngine === savedEngine">{{ $t('speechServicePanel.save') }}</button>
+      </div>
+      <div class="actions">
+        <button class="start-btn" @click="start" :disabled="loading || status.running">{{ $t('speechServicePanel.start') }}</button>
+        <button class="stop-btn" @click="stop" :disabled="loading || !status.running">{{ $t('speechServicePanel.stop') }}</button>
+        <button @click="loadStatus" :disabled="loading">{{ $t('speechServicePanel.refresh') }}</button>
+      </div>
+    </template>
+
     <p v-if="message" class="msg" :class="message.ok ? 'ok' : 'fail'">{{ message.text }}</p>
   </div>
 </template>
@@ -28,10 +50,15 @@
 <script>
 import { api } from '../api.js'
 
+const POLL_INTERVAL_MS = 5000
+
 export default {
   name: 'SpeechServicePanel',
   data() {
     return {
+      mode: 'distributed',
+      listenAddr: '',
+      boxConnected: false,
       speechUrl: '',
       status: { running: false, reachable: false, ready: false, url: '', msg: '' },
       loading: false,
@@ -39,20 +66,35 @@ export default {
       wakeupEngine: 'azure',
       savedEngine: 'azure',
       readiness: { azure: true, oww: true },
+      _timer: null,
     }
   },
   async mounted() {
     await this.loadConfig()
     await this.loadStatus()
-    await this.loadSpeechEnv()
+    if (this.mode === 'distributed') {
+      await this.loadDistributedStatus()
+      this._timer = setInterval(this.loadDistributedStatus, POLL_INTERVAL_MS)
+    } else {
+      await this.loadSpeechEnv()
+    }
+  },
+  beforeUnmount() {
+    if (this._timer) clearInterval(this._timer)
   },
   computed: {
     statusText() {
+      if (this.mode === 'distributed') {
+        return this.boxConnected ? this.$t('speechServicePanel.boxConnected') : this.$t('speechServicePanel.boxDisconnected')
+      }
       if (this.status.ready) return this.$t('speechServicePanel.ready')
       if (this.status.running) return this.$t('speechServicePanel.running')
       return this.$t('speechServicePanel.stopped')
     },
     statusBadgeClass() {
+      if (this.mode === 'distributed') {
+        return this.boxConnected ? 'ok' : 'fail'
+      }
       return this.status.ready ? 'ok' : this.status.running ? 'warn' : 'fail'
     },
   },
@@ -60,7 +102,9 @@ export default {
     async loadConfig() {
       try {
         const groups = await api.getConfig()
-        // 后端分组名为「语音」（config.py to_groups），status.url 兜底
+        const netGroup = groups['分布式'] || {}
+        this.mode = netGroup.speech_mode || 'distributed'
+        this.listenAddr = `${netGroup.distributed_listen_host || '0.0.0.0'}:${netGroup.distributed_listen_port || 8766}`
         this.speechUrl = (groups['语音'] && groups['语音'].speech_url) || this.status.url || ''
       } catch (e) {
         console.warn('load speech config failed:', e)
@@ -75,6 +119,17 @@ export default {
         this.show(false, '状态获取失败: ' + e)
       } finally {
         this.loading = false
+      }
+    },
+    async loadDistributedStatus() {
+      try {
+        const res = await api.distributedStatus()
+        if (res.ok && res.mode === 'distributed') {
+          this.boxConnected = res.box_connected
+          this.listenAddr = `${res.listen_host}:${res.listen_port}`
+        }
+      } catch (e) {
+        // 静默失败，不打扰用户
       }
     },
     async start() {
@@ -166,4 +221,5 @@ h3 { font-size: 14px; margin-bottom: 8px; display: flex; align-items: center; ga
 .msg { margin-top: 8px; font-size: 13px; }
 .msg.ok { color: #166534; }
 .msg.fail { color: #991b1b; }
+.hint { margin-top: 8px; font-size: 12px; color: #6b7280; line-height: 1.5; }
 </style>
