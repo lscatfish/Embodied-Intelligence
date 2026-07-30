@@ -209,13 +209,20 @@ class VisionService:
 
 ### OpenCV 正式检测与运行元数据
 
-`OpenCVDetectBackend.detect_with_evidence` 是详细定位的 OpenCV 接缝：
+`OpenCVDetectBackend.detect_with_evidence` 是详细定位的 OpenCV 接缝，其像素级检测统一委托 `DetectionService`（`src/embodied_agent/vision/opencv/detection_service.py`）。`DetectionService` 是色块检测的统一入口，构造时注入 `ColorDetector` 与 `ColorProfileStore`，对外暴露显式 `SearchPolicy`：
+
+- `PROFILE_THEN_DEFAULT`：有档案用档案，无档案回退默认阈值——**工作检测**与**九点标定采集**使用。
+- `UNION`：档案 ∪ 默认阈值并集，档案命中优先去重——**颜色标定页找候选**使用（重做标定时旧档案可能失效，单靠旧范围会漏掉要重采的块）。
+- `DEFAULT_ONLY`：仅默认阈值——**VM 模式九点标定**保持旧行为。
+
+调用流程：
 
 1. 按观察位解析指定层；未指定 `layer` 时使用该观察位的默认 Homography。
 2. 通过 `VmClient` 执行一次 `CAPTURE`，读取本次最新图片。
-3. 颜色统一经 `to_en` 归一化，以 `(waypoint, color_en)` 查找颜色标定档案。
-4. OpenCV 检测返回中心、四角点、面积和像素角度；Homography 把中心与角点解算为世界坐标和世界角度，并应用拍照位姿相对标定位姿的位移补偿。
-5. `OpenCVDetectionBatch` 返回世界坐标对象、像素检测结果、原图路径，以及本次实际使用的 `layer` 和 `color_profile`（`calibrated` / `default`）。
+3. 颜色统一经 `to_en` 归一化。
+4. `DetectionService.detect(image, color, waypoint, policy=PROFILE_THEN_DEFAULT)` 返回像素候选与本次使用的档案状态（`calibrated` / `default`）。
+5. Homography 把中心与角点解算为世界坐标和世界角度，并应用拍照位姿相对标定位姿的位移补偿。
+6. `OpenCVDetectionBatch` 返回世界坐标对象、像素检测结果、原图路径，以及本次实际使用的 `layer` 和 `color_profile`。
 
 常规检测后端仍允许缺少档案时使用默认 HSV 阈值，以保持既有正式任务和校核工具兼容；实验性颜色识别调试在运动前调用 `runtime_readiness`，严格要求
 `source_area_obs` / `target_area_obs` 都存在默认 Homography，且本次步骤涉及的每个观察位/颜色组合都存在逐色档案。任一项缺失则预检失败，绝不通过默认 HSV 降级执行。
@@ -336,7 +343,13 @@ src/embodied_agent/vision/
 ├── protocol.py             # VmProtocolV2（协议 V2.0 请求构造与响应解析）
 ├── models.py               # VisionObject / BlockObject / TrayObject / DetectResult
 ├── colors.py               # ZH_TO_EN 映射与 to_en / to_zh
-└── transformer.py          # CoordinateTransformer（旧预留文件，现役用 transform/coordinate.py）
+├── transformer.py          # CoordinateTransformer（旧预留文件，现役用 transform/coordinate.py）
+└── opencv/
+    ├── backend.py          # OpenCVDetectBackend（CAPTURE+DetectionService+homography+位移补偿）
+    ├── detection_service.py # DetectionService：色块检测统一入口 + SearchPolicy
+    ├── detector.py         # ColorDetector（HSV 颜色块检测管线）
+    ├── homography.py       # HomographyModel（单应性标定+像素→世界坐标映射）
+    └── color_profile.py    # 颜色档案：按观察位采样、持久化、编译
 
 src/embodied_agent/gui/
 └── routes.py               # /api/images/*、颜色识别调试会话、标定与业务端点

@@ -34,5 +34,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 
 - `frontend/dist/` 是构建产物，**禁止手改**（已被 .gitignore 忽略）；`frontend/node_modules/` 同理。
 - 依赖注入在 `cli.py::serve`：`GuiServer` 经 `set_orchestrator()` 回接 `AgentOrchestrator`（避免循环依赖）；routes 只能走 `GuiServer` 的 Facade 方法，不穿透私有字段。
+- `create_router(gui, config, calibration=None, *, homography_dir=None, robot=None, image_dir=None, detection=None)` 新增 `detection` 参数：生产由 `cli.py::serve` 注入 `DetectionService` 全局单例，未注入时现场创建（测试/独立用法）。
+- 九点标定采集 `POST /api/calibration/homography/collect` 统一走 `DetectionService.detect`：OpenCV 模式策略为 `PROFILE_THEN_DEFAULT`（有档案用档案，无档案回退默认），VM 模式为 `DEFAULT_ONLY`（保持旧行为）。响应新增 `color_profile` 字段（`calibrated` | `default`），日志同步带档案状态；检测失败时按档案状态分案报错：有档案未检出→引导重采该观察位该颜色样本；无档案未检出→引导先做颜色标定。
 - 日志三源格式与文件名前缀见 `log_reader.py` 头注；改格式需同步它。
 - 路由实例每次 `create_router()` 新建（防测试间闭包残留），勿改回模块级共享实例。

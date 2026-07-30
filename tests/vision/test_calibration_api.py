@@ -16,8 +16,11 @@ def calibration_app(tmp_path):
     from unittest.mock import AsyncMock, MagicMock
 
     from embodied_agent.config import AppConfig
+    from embodied_agent.vision.opencv.color_profile import ColorProfileStore
+    from embodied_agent.vision.opencv.detection_service import DetectionService
 
     cfg = AppConfig(_env_file=None)
+    cfg.vision_backend = "opencv"  # 颜色档案仅 OpenCV 模式参与采集（VM 模式保持纯默认阈值）
 
     # 创建带红色块的测试图像（collect 端点需要真实检测）
     img_dir = tmp_path / "images"
@@ -28,6 +31,10 @@ def calibration_app(tmp_path):
     box = cv2.boxPoints(rect).astype(np.int32)
     cv2.fillPoly(img, [box], (0, 0, 220))
     cv2.imwrite(str(img_dir / "00_test.jpeg"), img)
+
+    # 检测服务注入 tmp 档案目录：与仓库 data/ 下真实档案隔离，且可预置样本
+    store = ColorProfileStore(base_dir=tmp_path / "colors")
+    detection = DetectionService(color_profiles=store)
 
     # mock gui server
     gui = MagicMock()
@@ -53,6 +60,8 @@ def calibration_app(tmp_path):
     ctx.vision.capture_task_card = AsyncMock(side_effect=fake_capture)
     gui.get_context = MagicMock(return_value=ctx)
     gui._latest_image = latest_image
+    gui._test_store = store  # 测试经此预置颜色档案样本
+    gui._test_cfg = cfg  # 测试经此切换 vision_backend
 
     # mock robot service（每次 get_pose 返回不同位姿，模拟 9 个标定点）
     call_count = {"n": 0}
@@ -77,7 +86,7 @@ def calibration_app(tmp_path):
     from embodied_agent.gui.routes import create_router
 
     router = create_router(
-        gui, cfg, calibration=None, homography_dir=str(tmp_path), robot=robot, image_dir=str(img_dir)
+        gui, cfg, calibration=None, homography_dir=str(tmp_path), robot=robot, image_dir=str(img_dir), detection=detection
     )
 
     from fastapi import FastAPI
@@ -169,3 +178,84 @@ class TestHomographyCalibrationAPI:
         client, tmp_path, _ = calibration_app
         resp = client.delete("/api/calibration/homography/source_area_obs")
         assert resp.status_code == 200
+
+    def test_collect_uses_color_profile_when_present(self, calibration_app):
+        """issue #94 回归：有颜色档案的观察位，采集必须走档案而非裸默认阈值。
+
+        预置 Hue 落在蓝色段的档案（与图中红色块不匹配）：若档案被注入，
+        检出失败且报错为档案分案；若仍走默认阈值（bug），红色块会被检出返回 200。
+        """
+        from embodied_agent.vision.opencv.color_profile import ColorSample
+
+        client, tmp_path, gui = calibration_app
+        gui._test_store.add_sample(
+            "source_area_obs",
+            "RED",
+            ColorSample(ranges=[{"H": (100, 115), "S": (150, 210), "V": (100, 160)}], area=3600),
+        )
+
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs", "height": 0.1})
+        assert resp.status_code == 200
+        resp = client.post("/api/calibration/homography/collect")
+        assert resp.status_code == 400
+        assert "使用颜色档案" in resp.json()["detail"]
+
+    def test_collect_profile_status_calibrated(self, calibration_app):
+        """档案匹配时采集成功，响应带 color_profile="calibrated"。"""
+        from embodied_agent.vision.opencv.color_profile import ColorSample
+
+        client, tmp_path, gui = calibration_app
+        gui._test_store.add_sample(
+            "source_area_obs",
+            "RED",
+            ColorSample(ranges=[{"H": (0, 10), "S": (150, 255), "V": (150, 255)}], area=3600),
+        )
+
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs", "height": 0.1})
+        assert resp.status_code == 200
+        resp = client.post("/api/calibration/homography/collect")
+        assert resp.status_code == 200
+        assert resp.json()["color_profile"] == "calibrated"
+
+    def test_collect_profile_status_default(self, calibration_app):
+        """无档案时采集走默认阈值，响应带 color_profile="default"。"""
+        client, tmp_path, _ = calibration_app
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs", "height": 0.1})
+        assert resp.status_code == 200
+        resp = client.post("/api/calibration/homography/collect")
+        assert resp.status_code == 200
+        assert resp.json()["color_profile"] == "default"
+
+    def test_collect_failure_hint_without_profile(self, calibration_app):
+        """无档案且未检出时，报错为默认阈值分案（含颜色标定引导）。"""
+        client, tmp_path, gui = calibration_app
+        # 无红块的空白图
+        blank = np.zeros((480, 640, 3), dtype=np.uint8)
+        blank[:] = (40, 40, 40)
+        blank_path = str(tmp_path / "images" / "00_blank.jpeg")
+        cv2.imwrite(blank_path, blank)
+        gui._latest_image["path"] = blank_path
+
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs", "height": 0.1})
+        assert resp.status_code == 200
+        resp = client.post("/api/calibration/homography/collect")
+        assert resp.status_code == 400
+        assert "无颜色档案，使用默认阈值" in resp.json()["detail"]
+
+    def test_collect_vm_mode_ignores_profile(self, calibration_app):
+        """VM 模式：即使磁盘存在匹配档案也不用（保持纯默认阈值，与旧版行为一致）。"""
+        from embodied_agent.vision.opencv.color_profile import ColorSample
+
+        client, tmp_path, gui = calibration_app
+        gui._test_cfg.vision_backend = "vm"
+        gui._test_store.add_sample(
+            "source_area_obs",
+            "RED",
+            ColorSample(ranges=[{"H": (0, 10), "S": (150, 255), "V": (150, 255)}], area=3600),
+        )
+
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs", "height": 0.1})
+        assert resp.status_code == 200
+        resp = client.post("/api/calibration/homography/collect")
+        assert resp.status_code == 200
+        assert resp.json()["color_profile"] == "default"

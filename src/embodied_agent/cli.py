@@ -263,13 +263,19 @@ def serve() -> None:
     transform = CoordinateTransform(config)
     world = WorldState()
 
+    # 色块检测服务：全局单例（不依赖 Agent 生命周期），OpenCV 后端与 GUI 路由
+    # 共用同一实例 → 颜色档案存储随之单例，标定写盘与检测读取缓存天然一致（issue #94）
+    from embodied_agent.vision.opencv.detection_service import DetectionService
+
+    detection = DetectionService()
+
     # 检测后端（vision_backend 切换；两适配器都输出绝对坐标米）
     if config.vision_backend == "opencv":
         from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 
         # 扫描标定目录加载全部观察位的全部标定层（旧格式自动迁移）；
         # 标定完成后的热更新走 VisionService.reload_calibration，免重启
-        backend = OpenCVDetectBackend.load_all(image_dir=config.image_dir, vm_client=vm_client)
+        backend = OpenCVDetectBackend.load_all(image_dir=config.image_dir, vm_client=vm_client, detection=detection)
         loaded = backend.loaded_layer_count
         if loaded:
             gui.logger.log("vision", "opencv_init", f"OpenCV 后端已加载 {loaded} 个标定层")
@@ -309,7 +315,7 @@ def serve() -> None:
     # 构建 FastAPI + Socket.IO ASGI 应用
     app = FastAPI(title="Embodied Agent GUI")
     app.include_router(
-        create_router(gui, config, calibration=calibration, robot=robot_service, image_dir=config.image_dir)
+        create_router(gui, config, calibration=calibration, robot=robot_service, image_dir=config.image_dir, detection=detection)
     )
     from embodied_agent.debug.router import create_debug_router
 

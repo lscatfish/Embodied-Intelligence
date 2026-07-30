@@ -146,13 +146,23 @@ def create_router(
     homography_dir: str | None = None,
     robot=None,
     image_dir: str | None = None,
+    detection=None,
 ) -> APIRouter:
     """创建 REST API 路由。calibration：CalibrationService（固定偏移校核）。
+
+    detection：DetectionService（色块检测统一入口，含颜色档案存储）。生产由
+    组合根注入全局单例（与 OpenCV 后端共享颜色档案缓存，issue #94）；
+    未注入时现场创建（测试/独立用法）。
 
     路由实例每次调用新建（不用模块级共享实例）：否则重复调用会残留旧
     gui/config 闭包，先注册的处理器遮蔽后注册的（测试间顺序污染的根因）。
     """
     router = APIRouter(prefix="/api")
+
+    if detection is None:
+        from embodied_agent.vision.opencv.detection_service import DetectionService
+
+        detection = DetectionService()
 
     @router.get("/config")
     async def get_config():
@@ -773,14 +783,17 @@ def create_router(
 
     @router.post("/calibration/homography/collect")
     async def homography_collect(req: HomographyCollectRequest = HomographyCollectRequest()):
-        """采集当前点：读取最新图像 → 检测指定颜色块 → 返回像素坐标。"""
+        """采集当前点：读取最新图像 → 检测指定颜色块 → 返回像素坐标。
+
+        检测统一走 DetectionService（策略=仅档案，无档案回退默认阈值）：该观察位
+        做过颜色标定时按档案检出（issue #94 修复——此前绕开档案裸用默认阈值），
+        档案状态随响应与日志带出，检测失败时报错按档案状态分案指路。
+        """
         if not _homography_session:
             raise HTTPException(status_code=400, detail="未开始标定会话")
         import asyncio
 
         import cv2
-
-        from embodied_agent.vision.opencv.detector import ColorDetector
 
         # 先触发 CAPTURE 获取新照片
         ctx = gui.get_context()
@@ -791,13 +804,28 @@ def create_router(
         if not image_path:
             raise HTTPException(status_code=400, detail="拍照后未等到新图片，请检查冒烟服务或 VM 连接")
 
-        detector = ColorDetector()
         image = await asyncio.to_thread(cv2.imread, image_path)
         if image is None:
             raise HTTPException(status_code=400, detail=f"无法读取图像: {image_path}")
-        detections = await asyncio.to_thread(detector.detect, image, req.color)
+        waypoint = _homography_session["waypoint"]
+        # OpenCV 模式：仅档案策略（无档案回退默认）；VM 模式：保持纯默认阈值
+        # （颜色标定仅 OpenCV 模式可用，VM 下磁盘残留的历史档案不参与，行为与旧版一致）
+        from embodied_agent.vision.opencv.detection_service import SearchPolicy
+
+        policy = SearchPolicy.PROFILE_THEN_DEFAULT if config.vision_backend == "opencv" else SearchPolicy.DEFAULT_ONLY
+        detections, profile_status = await asyncio.to_thread(detection.detect, image, req.color, waypoint, policy=policy)
         if not detections:
-            raise HTTPException(status_code=400, detail=f"未检测到{req.color}色块，请确认色块在视野内")
+            if profile_status == "calibrated":
+                detail = (
+                    f"使用颜色档案未检测到{req.color}色块：档案可能已因光照变化失效，"
+                    f"请到颜色标定页重采 {waypoint} 的{req.color}色样本"
+                )
+            else:
+                detail = (
+                    f"未检测到{req.color}色块（无颜色档案，使用默认阈值），请确认色块在视野内；"
+                    "到颜色标定页完成采样可提升检出率"
+                )
+            raise HTTPException(status_code=400, detail=detail)
 
         det = detections[0]
         pixel_xy = (det["center_u"], det["center_v"])
@@ -806,12 +834,14 @@ def create_router(
         gui.logger.log(
             "calibration",
             "homography_collect",
-            f"点 {idx + 1}/{_total_points}: 检测到{req.color} 像素=({pixel_xy[0]:.0f},{pixel_xy[1]:.0f})",
+            f"点 {idx + 1}/{_total_points}: 检测到{req.color} 像素=({pixel_xy[0]:.0f},{pixel_xy[1]:.0f})"
+            f"（{'颜色档案' if profile_status == 'calibrated' else '默认阈值'}）",
         )
         return {
             "ok": True,
             "point_index": idx,
             "pixel_xy": list(pixel_xy),
+            "color_profile": profile_status,
             "hint": "请用示教器将吸盘对准色块中心（可微调 Z），然后点击确认",
             "image_filename": Path(image_path).name,
             "detection": {
@@ -980,9 +1010,9 @@ def create_router(
         return ctx.vision.evidence_backend
 
     def _color_store() -> ColorProfileStore:
-        """档案存储：优先用后端持有的共享实例（缓存一致）；无后端时临时实例直读磁盘。"""
+        """档案存储：优先用后端持有的共享实例（生产中与 detection 是同一实例）；无后端时用检测服务的。"""
         backend = _color_backend()
-        return backend.color_profiles if backend is not None else ColorProfileStore()
+        return backend.color_profiles if backend is not None else detection.color_profiles
 
     def _check_color_waypoint(waypoint: str) -> None:
         if gui.waypoints.get(waypoint) is None:
