@@ -2,7 +2,34 @@
 
 from __future__ import annotations
 
+import asyncio
+import socket
+import webbrowser
+
 import click
+
+
+async def _open_browser_when_ready(host: str, port: int, max_wait_s: float = 10.0) -> None:
+    """服务就绪后自动打开系统默认浏览器。
+
+    `host` 为 ``0.0.0.0`` 时，浏览器使用 ``127.0.0.1`` 访问；
+    探测端口就绪最多等待 ``max_wait_s`` 秒，超时静默放弃。
+    """
+    probe_host = "127.0.0.1" if host in ("0.0.0.0", "") else host
+    url = f"http://{probe_host}:{port}"
+    attempts = int(max_wait_s / 0.2)
+
+    for _ in range(attempts):
+        try:
+            with socket.create_connection((probe_host, port), timeout=0.2):
+                break
+        except OSError:
+            await asyncio.sleep(0.2)
+    else:
+        return
+
+    webbrowser.open(url)
+    click.echo(f"已自动打开浏览器：{url}")
 
 
 @click.group()
@@ -206,7 +233,6 @@ def debug_robot(
 @cli.command()
 def serve() -> None:
     """启动 Agent 主控 + Web GUI（串联所有模块）。"""
-    import asyncio
     from pathlib import Path
 
     import socketio
@@ -371,12 +397,19 @@ def serve() -> None:
         # 启动 Web 服务
         server_config = uvicorn.Config(asgi_app, host=config.web_host, port=config.web_port, log_level="info")
         server = uvicorn.Server(server_config)
+
+        browser_task: asyncio.Task | None = None
+        if config.web_open:
+            browser_task = asyncio.create_task(_open_browser_when_ready(config.web_host, config.web_port))
+
         await server.serve()
 
-        agent_task.cancel()
-        ingest_task.cancel()
-        tail_task.cancel()
-        await asyncio.gather(agent_task, ingest_task, tail_task, return_exceptions=True)
+        tasks = [agent_task, ingest_task, tail_task]
+        if browser_task is not None:
+            tasks.append(browser_task)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     asyncio.run(main())
 

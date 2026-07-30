@@ -21,6 +21,7 @@ class AppConfig(BaseSettings):
     ai_base_url: str = "http://198.18.0.1:1234/v1"
     web_host: str = "0.0.0.0"
     web_port: int = 8080
+    web_open: bool = True  # serve 启动后是否自动打开浏览器
 
     # ─── AI 大模型 ───
     ai_model: str = "unsloth/qwen3.5-2b"
