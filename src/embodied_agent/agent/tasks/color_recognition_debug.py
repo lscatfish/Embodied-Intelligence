@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from embodied_agent.agent.context import AgentContext, TaskCancelledError
+from embodied_agent.agent.context import AgentContext
 from embodied_agent.agent.tasks.assembly_step import AssemblyStepExecutor, AssemblyStepResult
 from embodied_agent.agent.tasks.base import BaseTask
 from embodied_agent.ai.models import AssemblyTask
@@ -298,7 +298,7 @@ class ColorRecognitionDebugTask(BaseTask):
             result = await self._executor.execute(self._task)
         except asyncio.CancelledError:
             self._session.cancel()
-            raise TaskCancelledError from None
+            raise  # 不再转 TaskCancelledError；_run_task 统一 catch CancelledError
         except Exception as exc:  # noqa: BLE001 - 调试会话必须保存现场错误并立即停止
             self._session.fail_current(str(exc))
             return False
