@@ -1,6 +1,6 @@
 -- Command-response robot script (robot as TCP SERVER) for AUBO PE V4.x.
--- Diagnostic build with input validation.
--- Normal motion, IO, STOP, TCP, and reconnect logic is unchanged.
+-- Build with input validation, motion-arrival confirmation, and suction fixes.
+-- TCP framing, command formats, and reconnect logic remain unchanged.
 
 -- ============================================================
 -- Module 1: Network and IO configuration
@@ -9,8 +9,16 @@ LISTEN_PORT = 8888
 PC_IP = "192.168.0.200"
 MAX_FRAME_LENGTH = 512
 
+MOTION_ARRIVAL_TOLERANCE = 0.01
+MOTION_ARRIVAL_POLL_INTERVAL = 0.05
+MOTION_ARRIVAL_TIMEOUT = 25.0
+
 SUCTION_IO_TYPE = RobotIOType.RobotToolDO
-SUCTION_IO_NAME = "T_DI/O_00"
+SUCTION_IO_NAME = "T_DI/O_01"
+SUCTION_GRIP_LEVEL = 1
+SUCTION_RELEASE_LEVEL = 0
+SUCTION_GRIP_DELAY = 0.5
+SUCTION_RELEASE_DELAY = 0.5
 
 LIGHT_IO_TYPE = RobotIOType.RobotBoardUserDO
 LIGHT_IO_NAME = "U_DO_00"
@@ -175,6 +183,66 @@ function parse_pose_fields(fields)
 end
 
 
+function joint_angle_error(actual, target)
+    local difference = actual - target
+    local two_pi = 2.0 * math.pi
+
+    while (difference > math.pi) do
+        difference = difference - two_pi
+    end
+    while (difference < -math.pi) do
+        difference = difference + two_pi
+    end
+
+    return math.abs(difference)
+end
+
+
+function is_joint_target_reached(target_joint)
+    local waypoint = get_current_waypoint()
+    local actual_joint = {
+        waypoint.joint.j1,
+        waypoint.joint.j2,
+        waypoint.joint.j3,
+        waypoint.joint.j4,
+        waypoint.joint.j5,
+        waypoint.joint.j6
+    }
+
+    for i = 1, 6 do
+        if (
+            joint_angle_error(actual_joint[i], target_joint[i]) >
+            MOTION_ARRIVAL_TOLERANCE
+        ) then
+            return false
+        end
+    end
+
+    return true
+end
+
+
+function execute_blocking_motion(target_joint, move_fn)
+    move_fn(target_joint, true)
+
+    local max_polls = math.floor(
+        MOTION_ARRIVAL_TIMEOUT / MOTION_ARRIVAL_POLL_INTERVAL
+    )
+
+    for poll_index = 0, max_polls do
+        if (is_joint_target_reached(target_joint)) then
+            return true
+        end
+
+        if (poll_index < max_polls) then
+            sleep(MOTION_ARRIVAL_POLL_INTERVAL)
+        end
+    end
+
+    return false
+end
+
+
 function execute_absolute_move(fields, move_fn)
     print("ABS_MOVE begin")
 
@@ -202,9 +270,14 @@ function execute_absolute_move(fields, move_fn)
         send_message("ERROR,IK_FAIL")
     else
         print("ABS_MOVE motion begin")
-        move_fn(joint, true)
-        print("ABS_MOVE motion success")
-        send_message("OK")
+        local motion_ok = execute_blocking_motion(joint, move_fn)
+        if (motion_ok) then
+            print("ABS_MOVE motion success")
+            send_message("OK")
+        else
+            print("ABS_MOVE error: MOTION_TIMEOUT")
+            send_message("ERROR,MOTION_TIMEOUT")
+        end
         print("ABS_MOVE complete")
     end
 end
@@ -249,9 +322,14 @@ function execute_relative_move(dx, dy, dz)
         send_message("ERROR,IK_FAIL")
     else
         print("MOVE_REL move_line begin")
-        move_line(joint, true)
-        print("MOVE_REL move_line success")
-        send_message("OK")
+        local motion_ok = execute_blocking_motion(joint, move_line)
+        if (motion_ok) then
+            print("MOVE_REL move_line success")
+            send_message("OK")
+        else
+            print("MOVE_REL error: MOTION_TIMEOUT")
+            send_message("ERROR,MOTION_TIMEOUT")
+        end
         print("MOVE_REL complete")
     end
 end
@@ -381,9 +459,14 @@ while (true) do
                             send_message("ERROR,IK_FAIL")
                         else
                             print("ROTATE_REL move_line begin")
-                            move_line(joint, true)
-                            print("ROTATE_REL move_line success")
-                            send_message("OK")
+                            local motion_ok = execute_blocking_motion(joint, move_line)
+                            if (motion_ok) then
+                                print("ROTATE_REL move_line success")
+                                send_message("OK")
+                            else
+                                print("ROTATE_REL error: MOTION_TIMEOUT")
+                                send_message("ERROR,MOTION_TIMEOUT")
+                            end
                             print("ROTATE_REL complete")
                         end
                     end
@@ -416,21 +499,36 @@ while (true) do
 
                 elseif (command == "HOME") then
                     print("HOME move_joint begin")
-                    move_joint(home_joint, true)
-                    print("HOME move_joint success")
-                    send_message("OK")
+                    local motion_ok = execute_blocking_motion(home_joint, move_joint)
+                    if (motion_ok) then
+                        print("HOME move_joint success")
+                        send_message("OK")
+                    else
+                        print("HOME error: MOTION_TIMEOUT")
+                        send_message("ERROR,MOTION_TIMEOUT")
+                    end
                     print("HOME complete")
 
                 elseif (command == "GRIP") then
                     print("GRIP IO begin")
-                    set_robot_io_status(SUCTION_IO_TYPE, SUCTION_IO_NAME, 1)
+                    set_robot_io_status(
+                        SUCTION_IO_TYPE,
+                        SUCTION_IO_NAME,
+                        SUCTION_GRIP_LEVEL
+                    )
+                    sleep(SUCTION_GRIP_DELAY)
                     print("GRIP IO success")
                     send_message("OK")
                     print("GRIP complete")
 
                 elseif (command == "RELEASE") then
                     print("RELEASE IO begin")
-                    set_robot_io_status(SUCTION_IO_TYPE, SUCTION_IO_NAME, 0)
+                    set_robot_io_status(
+                        SUCTION_IO_TYPE,
+                        SUCTION_IO_NAME,
+                        SUCTION_RELEASE_LEVEL
+                    )
+                    sleep(SUCTION_RELEASE_DELAY)
                     print("RELEASE IO success")
                     send_message("OK")
                     print("RELEASE complete")
@@ -491,12 +589,12 @@ while (true) do
 
                     if (stop_ok) then
                         print("STOP robot_fast_stop success")
+                        send_message("OK")
                     else
                         print("STOP robot_fast_stop error: " .. tostring(stop_error))
+                        send_message("ERROR,STOP_FAILED")
                     end
 
-                    print("STOP sending OK")
-                    send_message("OK")
                     print("STOP complete")
 
                 else
