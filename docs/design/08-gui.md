@@ -255,11 +255,14 @@ Debug 页现在只提供机械臂手动调试，后端由
 `ArmMovePanel.vue` 通过 `compact` prop 区分两种模式：
 
 - **全量模式（默认，`/debug`）**：原有全部功能（位姿 / 滑块 / 软限幅 / jog / 键盘说明 /
-  点位 / 手动位姿 / 命令终端 / 快捷命令）+ 拍照预览区（点按 `POST /api/camera/snapshot`
-  拍照，320x200 容器 `object-fit: contain`，点击放大为全屏遮罩）。
-- **精简模式（`compact=true`）**：只显示位姿 / 滑块 / jog / 键盘说明 / 拍照预览，
+  点位 / 手动位姿 / 命令终端 / 快捷命令）+ 拍照预览区（左栏底部）。
+- **精简模式（`compact=true`）**：只显示位姿 / 滑块 / jog / 键盘说明 / 拍照预览（面板右栏），
   以 `<ArmMovePanel compact />` 嵌入三个标定页 h2 标题正下方——
   `/calibration`（点位与校核）、`/homography`（九点标定）、`/color-calibration`（颜色标定）。
+
+拍照预览为独立自包含组件 `ArmSnapshot.vue`（ArmMovePanel 内嵌）：点按
+`POST /api/camera/snapshot` 拍照，320x200 固定容器 `object-fit: contain`（不随图片
+尺寸变化），点击放大为全屏遮罩。
 
 键盘 jog 带焦点保护：焦点在 input / textarea / select / contentEditable 上时按键不触发
 （此前在输入框打 W/A/S/D 会误触机械臂）。

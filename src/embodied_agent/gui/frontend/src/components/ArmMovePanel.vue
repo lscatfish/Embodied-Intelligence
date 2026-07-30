@@ -92,20 +92,13 @@
           <button @click="save">{{ $t('debugView.arm.save') }}</button>
         </div>
 
-        <!-- 拍照预览（纯预览，不触发标定流程；issue #107） -->
-        <div class="snapshot-area">
-          <div class="snapshot-row">
-            <button :disabled="snapshotting" @click="onSnapshot">
-              {{ snapshotting ? $t('debugView.arm.snapshotting') : $t('debugView.arm.snapshotBtn') }}
-            </button>
-            <span class="hint" v-if="previewFilename">{{ $t('debugView.arm.previewHint') }}</span>
-          </div>
-          <!-- 容器尺寸固定：不随图片尺寸变化，object-fit: contain 适配 -->
-          <div class="preview-box" @click="previewFilename && (previewZoom = true)">
-            <img v-if="previewFilename" :src="previewUrl" class="preview-img" />
-            <div v-else class="preview-placeholder">{{ $t('debugView.arm.noPreview') }}</div>
-          </div>
-        </div>
+        <!-- 拍照预览（全量模式放左栏底部；compact 模式放右栏，见下） -->
+        <ArmSnapshot v-if="!compact" />
+      </div>
+
+      <!-- 拍照预览右栏（compact 模式：右侧空位放照片） -->
+      <div class="arm-snap-col" v-if="compact">
+        <ArmSnapshot />
       </div>
 
       <!-- 右栏：手动位姿 / 命令终端 / 快捷命令（仿冒烟服务控制台客户端；仅全量模式） -->
@@ -154,16 +147,12 @@
     </div>
 
     <p v-if="msg" class="msg" :class="msg.kind">{{ msg.text }}</p>
-
-    <!-- 点击放大：全屏遮罩，再点任意处关闭 -->
-    <div v-if="previewZoom" class="zoom-overlay" @click="previewZoom = false">
-      <img :src="previewUrl" class="zoom-img" />
-    </div>
   </div>
 </template>
 
 <script>
 import { api } from '../api.js'
+import ArmSnapshot from './ArmSnapshot.vue'
 
 // 键盘码 -> [axis, dir]
 const KBD_MAP = {
@@ -198,6 +187,7 @@ function isEditableTarget(t) {
 
 export default {
   name: 'ArmMovePanel',
+  components: { ArmSnapshot },
   props: {
     // 精简模式（标定页嵌入）：只显示 位姿/滑块/jog/键盘说明/拍照预览；
     // 软限幅、点位、手动位姿、终端、快捷命令留在调试页（全量模式）
@@ -228,17 +218,7 @@ export default {
       cmdInput: '',
       cmdLog: [],
       quickCmds: QUICK_CMDS,
-      // 拍照预览
-      previewFilename: '',
-      previewTs: 0,      // src 加时间戳强制 <img> 重新请求（ETag 语义保证内容没变时 304）
-      previewZoom: false,
-      snapshotting: false,
     }
-  },
-  computed: {
-    previewUrl() {
-      return `/api/images/${this.previewFilename}?t=${this.previewTs}`
-    },
   },
   mounted() {
     this.poll()
@@ -354,16 +334,6 @@ export default {
       try { await api.debugArmSave(this.saveName); this.show(true, this.$t('debugView.arm.saveOk', { name: this.saveName })); this.loadWaypoints() }
       catch (e) { this.show(false, String(e)) }
     },
-    // 拍照预览：纯拍一张看视野，不触发任何标定流程（后端覆写固定名 _preview.jpeg）
-    async onSnapshot() {
-      this.snapshotting = true
-      try {
-        const res = await api.cameraSnapshot()
-        this.previewFilename = res.image_filename
-        this.previewTs = Date.now()
-      } catch (e) { this.show(false, String(e)) }
-      finally { this.snapshotting = false }
-    },
     // 手动位姿：读取当前位姿填入输入框（mm / 度）
     readCurrentPose() {
       if (!this.pose) return
@@ -458,17 +428,7 @@ h3 { font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; g
 .waypoints select, .waypoints input { padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; }
 .waypoints input { flex: 1; min-width: 120px; }
 .waypoints button { padding: 4px 12px; background: #3b82f6; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
-.snapshot-area { margin-bottom: 4px; }
-.snapshot-row { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
-.snapshot-row button { padding: 4px 12px; background: #3b82f6; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
-.snapshot-row button:disabled { opacity: .5; cursor: not-allowed; }
-.snapshot-row .hint { font-size: 12px; color: #9ca3af; }
-/* 预览容器尺寸固定：不随图片尺寸变化 */
-.preview-box { width: 320px; max-width: 100%; height: 200px; background: #111827; border-radius: 6px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
-.preview-img { width: 100%; height: 100%; object-fit: contain; cursor: zoom-in; }
-.preview-placeholder { color: #6b7280; font-size: 13px; }
-.zoom-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.8); display: flex; align-items: center; justify-content: center; z-index: 1000; cursor: zoom-out; }
-.zoom-img { max-width: 90vw; max-height: 90vh; object-fit: contain; }
+.arm-snap-col { flex: 0 0 auto; }
 .card { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 6px; padding: 10px 12px; }
 .card-title { font-size: 13px; color: #374151; margin-bottom: 8px; font-weight: 600; }
 .card-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
