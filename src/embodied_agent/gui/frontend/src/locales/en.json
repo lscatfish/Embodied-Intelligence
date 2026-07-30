@@ -58,6 +58,7 @@
     "title": "Configuration",
     "save": "Save",
     "restartRequired": "Saved and hot-applied. These require a restart: ",
+    "warnings": "Config warnings:",
     "groups": {
       "网络": "Network",
       "坐标解算": "Coordinate Calibration",
@@ -113,7 +114,11 @@
       "send": "Send",
       "quickCmd": "Quick Commands",
       "applyOk": "Pose applied",
-      "readOk": "Current pose read"
+      "readOk": "Current pose read",
+      "limits": "Soft limits (target pre-check, saved on edit)",
+      "zLower": "Z lower",
+      "xyRadius": "XY radius",
+      "limitsSaved": "Soft limits saved"
     }
   },
   "speechServicePanel": {
