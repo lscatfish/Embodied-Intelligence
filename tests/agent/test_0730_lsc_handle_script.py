@@ -27,7 +27,7 @@ def test_motion_commands_use_arrival_confirmation_before_ok():
     assert 'send_message("ERROR,MOTION_TIMEOUT")' in text
 
     absolute = section(text, "function execute_absolute_move", "function execute_relative_move")
-    relative = section(text, "function execute_relative_move", "-- Module 5:")
+    relative = section(text, "function execute_relative_move", 'print("TCP server script started")')
     rotate = section(text, 'elseif (command == "ROTATE_REL")', 'elseif (command == "DESCEND")')
     home = section(text, 'elseif (command == "HOME")', 'elseif (command == "GRIP")')
 
@@ -71,3 +71,42 @@ def test_stop_failure_does_not_report_ok():
     assert 'send_message("ERROR,STOP_FAILED")' not in success_branch
     assert 'send_message("ERROR,STOP_FAILED")' in failure_branch
     assert 'send_message("OK")' not in failure_branch
+
+
+def test_adjustable_parameters_are_grouped_before_functions():
+    text = load_script()
+    config = text[: text.index("function string.split")]
+
+    expected_parameters = (
+        "LISTEN_PORT",
+        "PC_IP",
+        "MOTION_ARRIVAL_TOLERANCE",
+        "MOTION_ARRIVAL_POLL_INTERVAL",
+        "MOTION_ARRIVAL_TIMEOUT",
+        "SUCTION_IO_NAME",
+        "SUCTION_GRIP_LEVEL",
+        "SUCTION_RELEASE_LEVEL",
+        "SUCTION_GRIP_DELAY",
+        "SUCTION_RELEASE_DELAY",
+        "LIGHT_IO_NAME",
+        "JOINT_MAX_VELOCITY",
+        "JOINT_MAX_ACCELERATION",
+        "END_MAX_VELOCITY",
+        "END_MAX_ACCELERATION",
+    )
+
+    assert "-- 用户可调参数区" in config
+    for parameter in expected_parameters:
+        assert parameter in config
+
+    assert "HOME 位置在脚本启动时记录" in config
+    assert "首次调试必须使用低速" in config
+
+
+def test_motion_profile_uses_named_parameters():
+    text = load_script()
+
+    assert "set_joint_maxvelc(JOINT_MAX_VELOCITY)" in text
+    assert "set_joint_maxacc(JOINT_MAX_ACCELERATION)" in text
+    assert "set_end_maxvelc(END_MAX_VELOCITY)" in text
+    assert "set_end_maxacc(END_MAX_ACCELERATION)" in text
