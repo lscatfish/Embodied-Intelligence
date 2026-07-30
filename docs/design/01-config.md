@@ -56,6 +56,7 @@ class AppConfig(BaseSettings):
     ai_base_url: str = "http://198.18.0.1:1234/v1"
     web_host: str = "0.0.0.0"
     web_port: int = 8080
+    web_open: bool = True                # serve 启动后是否自动打开浏览器
 
     # ─── AI 大模型 ───
     ai_model: str = "unsloth/qwen3.5-2b"
@@ -379,6 +380,7 @@ SPEECH_URL=http://192.168.1.153:8765
 AI_BASE_URL=http://198.18.0.1:1234/v1
 WEB_HOST=0.0.0.0
 WEB_PORT=8080
+WEB_OPEN=true                    # serve 启动后自动打开浏览器（false 禁用）
 
 # ─── AI ───
 AI_MODEL=unsloth/qwen3.5-2b
