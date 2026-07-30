@@ -128,28 +128,12 @@ debug/                       模块级调试 REST API（/api/debug/*，机械臂
 
 > 开发日志是项目交付物的一部分，不得省略。
 
-## 待完成项
-
-- [ ] 上机联调：`robot_tcp_server.aubo`（含断线重等循环）+ 九点标定采集 + 真实 VM 协议 V2.0 联调
-- [ ] Lua 的 SPEED 命令补 `set_joint_maxvelc`（目前只影响 MOVEL，MOVEJ 不受控；且 agent 侧暂无调用方）
-- [ ] pc_service 真机回归一轮连续播报（request_id 匹配修复后；此前已在 EAI_BOX 两轮验证不串话）
-- [ ] VM 协议 V3（请求携带机器人位姿 x,y,r → VM 直接返回世界坐标）：视觉侧未定稿，落地时新增 `VmProtocolV3` 策略类并切 `VM_PROTOCOL`
-- [ ] 固定偏移校核上机：Web 校核页走完整流程（上半/下半样本 → 应用偏移）
-- [ ] 3 点采样建图路径（CAPTURE_POSITIONS=3）端到端验证
-- [ ] "小具同学"正式唤醒词模型（可选优化：现有 Azure `.table` 已可识别，非阻塞项）
-- [ ] Playwright 前端完整 E2E
-- [x] ~~VM 协议 V2.0 对齐 + CAPTURE 拍照~~（已完成：vision/protocol.py + vm_smoke_server CAPTURE）
-- [x] ~~固定偏移校核（dx/dy/dz/dr）~~（已完成：calibration/offset.py + Web 校核页，待上机）
-- [x] ~~虚拟 IP mock 服务集成到 pytest~~（已完成：test_integration_mock）
-- [x] ~~Lua 脚本重写（命令-响应模式）~~（已完成：robot/lua/robot_tcp_server.aubo，机器人做 TCP 服务端）
-- [x] ~~九点标定脚本~~（已完成：calibration/nine_point.py，待上机采集）
-
 ## 目录结构约定
 
 ### 根目录速查
 
 | 目录 | 作用 | 备注 |
-|------|------|------|
+| ------ | ------ | ------ |
 | `src/` | 源码在 `src/embodied_agent/`，见"架构概览" | — |
 | `tests/` | 测试，按功能模块分子目录 | 见下文 tests/ 小节 |
 | `tools/` | 独立辅助工具包（VM/AUBO 冒烟服务等） | 见下文 tools/ 小节；绝对不得侵入 `src/` |
