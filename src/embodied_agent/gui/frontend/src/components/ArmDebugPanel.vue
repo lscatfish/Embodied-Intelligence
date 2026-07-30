@@ -185,6 +185,7 @@ export default {
       msg: null,
       jogTimer: null,
       jogAxis: null,
+      jogInFlight: false,  // 上一发 jog 未回 OK 期间为 true：此期间新按下直接丢，不排队（避免松手后机器人继续动）
       pollTimer: null,
       // 手动位姿（XYZ mm / RPY 度）
       manualPose: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
@@ -267,11 +268,14 @@ export default {
     },
     stepFor(axis) { return ['x', 'y', 'z'].includes(axis) ? this.posStep : this.rotStep },
     async jog(axis, dir) {
+      this.jogInFlight = true
       try { await api.debugArmJog(axis, dir, this.stepFor(axis)) }
       catch (e) { this.show(false, String(e)); this.stopJog() }
+      finally { this.jogInFlight = false }
     },
     startJog(axis, dir) {
-      if (this.jogAxis) return
+      // 正在按住（jogAxis）或上一发未回 OK（jogInFlight）时，新按下直接丢弃，不进队列
+      if (this.jogAxis || this.jogInFlight) return
       this.jogAxis = axis
       // 递归 setTimeout：等上一次 jog 完成才排下一次，避免命令堆积（松手即停更可靠）
       const loop = async () => {
