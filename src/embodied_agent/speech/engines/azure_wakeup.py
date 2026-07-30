@@ -1,4 +1,4 @@
-"""Azure Speech keyword wake word engine (temporary)."""
+"""Azure Speech 关键词唤醒引擎（当前默认引擎，SpeechConfig.wakeup_engine 默认 "azure"）。"""
 
 from __future__ import annotations
 

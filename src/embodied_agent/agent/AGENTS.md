@@ -1,0 +1,43 @@
+# Agent 编排层（src/embodied_agent/agent/）
+
+**定位**：Agent 编排层 = 薄状态机（orchestrator）+ 任务对象（tasks/）。编排层只做事件分发、状态迁移、任务启停；任务流程本体在任务对象里，业务功能在 robot/vision/ai/speech 各服务对象包内。
+
+## 文件地图
+
+- `orchestrator.py` — `AgentOrchestrator`：状态机核心（IDLE/WAITING/EXECUTING_*/ERROR/ALL_DONE），语音/文字事件分发，任务启动/停止/复位，配置热更新 `apply_config()`
+- `context.py` — `AgentContext`（服务对象+运行时状态容器，注入任务对象）、`CancellationGuard`（协作式中止）、`TaskCancelledError`
+- `state.py` — `AgentState` 枚举
+- `intent.py` — 意图判断：大模型 `judge_intent` → `fuzzy_match` 关键词兜底（FUZZY_RULES 顺序有讲究：stop > reset > task1/task2）
+- `evidence.py` — `EvidenceStore`：证据落盘 `data/evidence/`（任务卡原图、AI 原始响应、装配 JSON、任务报告）
+- `protocols.py` — `SpeechProtocol`/`GuiProtocol`/`LoggerProtocol`（structural typing，避免导入环）
+- `tasks/base.py` — `BaseTask` 抽象基类（`start() -> bool`）+ `_goto_obs()` 点位回退
+- `tasks/scene_task.py` — 任务一 `SceneRecognitionTask`（name="task1"）：拍照 → 场景识别 → 播报
+- `tasks/assembly_task.py` — 任务二 `AssemblyTaskRunner`（name="task2"）：解析指令 → 复述 → 逐条抓放 → 报告
+- `tasks/assembly_step.py` — `AssemblyStepExecutor`：单条装配深模块（定位→抓放→确认），正式任务与调试会话共用
+- `tasks/color_recognition_debug.py` — `ColorRecognitionDebugSession`：实验性颜色识别调试（仅 Web，逐步执行）
+
+## 关键约定
+
+### 调整任务流程 vs 加功能（任务书分工原则）
+
+- **调整任务流程** = 改任务对象子类 `start()` 里的服务调用顺序（BaseTask 文档字符串原文：「调整任务逻辑 = 改子类 start() 的调用顺序；加功能 = 给服务对象加方法 + 在 start() 里插一行调用」）
+- **新任务对象**：在 `tasks/` 下新建文件，继承 `BaseTask`，设 `name`；在 `tasks/__init__.py` 导出；在 orchestrator 注册：`_EXECUTING_STATES` 加状态、`AgentState` 加枚举值、`_on_asr` 意图分支里 `_start_task(新任务, 新状态)`，并在 `intent.py` FUZZY_RULES 加关键词；`_run_task` 按 `task.name` 标完成（task1/task2 写完成标记，其余走 `_finish_task`）
+- **加功能**：给对应服务对象（robot/vision/ai/speech）加方法，任务对象只插一行调用
+
+### 协作式中止/取消（双机制）
+
+- `context.py` 的 `CancellationGuard` 独占 cancel flag：`checkpoint()` 被请求取消时抛 `TaskCancelledError`
+- 任务对象必须在**每个服务调用之间**调 `ctx.check_cancel()`（AgentContext 委托 guard；现有任务均已逐点插入）
+- 抢占侧由 orchestrator `_cancel_current_task()` 发 `request_cancel()` + `asyncio.Task.cancel()`；`_run_task` 统一 catch 两种异常。生命周期 `begin_task/end_task` 由 orchestrator 在启停/取消/恢复时调，任务对象不得自调
+
+### 证据保存（任务书硬性要求）
+
+- 大模型解析过程须以文本形式保存并带时间戳：`EvidenceStore` 落盘 `data/evidence/`（原图 `taskcard{1,2}_*.jpeg`、AI 原始响应 `ai_raw_*.txt`、装配指令 `assembly_*.json`、任务报告 `report_*.json`），每次写入立即落盘
+- 新任务若调用大模型，必须对应 `ctx.evidence.save_ai_raw()` / `save_report()`
+
+## 注意事项（改动影响面）
+
+- `orchestrator.py` 是状态机核心：`_event_lock` 只做状态校验/迁移的短锁，**不得跨大模型调用/播报持有**（用 `_intent_busy` 标志防重入，保证停止路径始终可达）；改事件处理先想清楚持锁边界
+- `context.py` 动 `AgentContext` 字段影响所有任务对象与调试会话；动取消机制影响全部任务
+- `intent.py` FUZZY_RULES 顺序敏感（"停止装配"须先命中 stop，"重新开始"须先命中 reset），加关键词注意截胡
+- `assembly_step.py` 被正式任务二与调试会话共用，改动双边生效
