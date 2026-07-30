@@ -155,6 +155,24 @@ class TestProbe:
         assert await client.probe() is False
         await client.disconnect()
 
+    @pytest.mark.asyncio
+    async def test_probe_skips_when_business_lock_held(self, smoke):
+        """运动命令持锁期间探活：直接判活，不抢锁、不断连（回归 #95/#91）。
+
+        运动命令持 _cmd_lock 等待 lua 阻塞运动完成（可能 >2s）；探活若等锁会 2s
+        超时断连、打断运动。快速路径让探活在锁占用时立即返回 True。
+        """
+        _, port = smoke
+        client = RobotClient("127.0.0.1", port)
+        await client.establish()
+        assert client.is_connected is True
+
+        async with client._cmd_lock:  # 模拟运动命令持锁
+            assert await asyncio.wait_for(client.probe(), timeout=1.0) is True
+            assert client.is_connected is True  # 未断连
+
+        await client.disconnect()
+
 
 class TestShieldCancelSemantics:
     """验证 _send_command 的 shield/lock 语义。"""
