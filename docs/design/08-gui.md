@@ -30,14 +30,14 @@ Web GUI 是比赛时的展示界面 + 调试工具，通过浏览器访问。
 1. 实时状态展示（Agent 状态、各模块连接）
 2. 日志流（每步操作、每模块收发、时间戳；聚合 Agent / PC 语音 / EAI_BOX 三源）
 3. 配置面板（分组编辑 + 保存到 `.env`，保存即热更新运行时内存）
-4. **机器人点位管理**（点位与校核页 `/calibration`：示教保存、命名、持久化到文件）
+4. **机器人点位管理**（点位与校核页 `/calibration`：示教保存、命名、持久化到文件；顶部内嵌机械臂移动面板精简模式）
 5. 图片预览（最新拍照；ETag + 304 缓存校验）
-6. **九点标定**（`/homography`：多层标定层管理、采集、热更新）
+6. **九点标定**（`/homography`：多层标定层管理、采集、热更新；顶部内嵌机械臂移动面板精简模式）
 7. 预检面板（真实探活，启动前检查设备）
 8. 任务进度（装配第几步/共几步）
 9. **文字输入备用**（语音不可用时，文字直接送大模型判断）
 10. **AI 盒子部署配置**（输入 IP/用户名/密码，一键部署拉起语音 bridge）
-11. **Debug 独立页**（仅机械臂手动调试）
+11. **Debug 独立页**（仅机械臂手动调试，全量模式；移动面板组件与标定页共享）
 12. **颜色识别实验页**（任务二逐步会话、严格预检、真实抓放和同色消歧证据）
 
 ## 技术选型
@@ -47,7 +47,7 @@ Web GUI 是比赛时的展示界面 + 调试工具，通过浏览器访问。
 | 后端 | FastAPI | 已有依赖 |
 | 实时通信 | Socket.IO（python-socketio 后端 + socket.io-client 前端） | 状态推送、日志流 |
 | 前端框架 | Vue 3 + Vite | npm 构建，组件化 |
-| 路由 | Vue Router（hash 模式） | `/`（首页）、`/calibration`（点位与校核）、`/homography`（九点标定）、`/debug`（调试）、`/logs`（日志） |
+| 路由 | Vue Router（hash 模式） | `/`（首页）、`/calibration`（点位与校核）、`/homography`（九点标定）、`/debug`（调试）、`/logs`（日志）；三个标定页（/calibration、/homography、/color-calibration）顶部均内嵌机械臂移动面板精简模式 |
 | UI 库 | 先跑通结构，后续加（Element Plus 或 Naive UI） | 先功能后美观 |
 | 样式 | 简单 CSS | 结构优先 |
 | 持久化 | JSON 文件 + `.env` | 点位、配置写文件，掉电不丢 |
@@ -250,7 +250,19 @@ App 头部常驻五项服务徽标：**机器人 / 视觉 / 语音 / EAI_BOX / �
 
 Debug 页现在只提供机械臂手动调试，后端由
 `src/embodied_agent/debug/router.py` 聚合 `/api/debug/arm/*` 路由，前端
-`DebugView.vue` 只挂载 `ArmDebugPanel.vue`。
+`DebugView.vue` 挂载 `ArmMovePanel.vue`（原 `ArmDebugPanel.vue`，issue #107 改名并改为共享组件）。
+
+`ArmMovePanel.vue` 通过 `compact` prop 区分两种模式：
+
+- **全量模式（默认，`/debug`）**：原有全部功能（位姿 / 滑块 / 软限幅 / jog / 键盘说明 /
+  点位 / 手动位姿 / 命令终端 / 快捷命令）+ 拍照预览区（点按 `POST /api/camera/snapshot`
+  拍照，320x200 容器 `object-fit: contain`，点击放大为全屏遮罩）。
+- **精简模式（`compact=true`）**：只显示位姿 / 滑块 / jog / 键盘说明 / 拍照预览，
+  以 `<ArmMovePanel compact />` 嵌入三个标定页 h2 标题正下方——
+  `/calibration`（点位与校核）、`/homography`（九点标定）、`/color-calibration`（颜色标定）。
+
+键盘 jog 带焦点保护：焦点在 input / textarea / select / contentEditable 上时按键不触发
+（此前在输入框打 W/A/S/D 会误触机械臂）。
 
 原 `VisionDebugPanel.vue`、后端视觉调试路由模块和下列端点均已删除：
 
@@ -496,8 +508,9 @@ class AgentLogger:
 | GET | `/api/speech/status` | 本地语音服务状态 |
 | POST | `/api/speech/start` | 启动本地语音服务 |
 | POST | `/api/speech/stop` | 停止本地语音服务 |
-| GET | `/api/images` | 图片列表 |
+| GET | `/api/images` | 图片列表（jpeg/jpg 都收，排除 `_` 前缀的内部文件，如 `_preview.jpeg`） |
 | GET | `/api/images/{filename}` | 单张图片（ETag + `Cache-Control: no-cache`，支持 304） |
+| POST | `/api/camera/snapshot` | 纯预览拍照（不触发标定流程）：调 `VisionService.capture_preview()` 覆写固定名 `_preview.<扩展名>`（jpeg/jpg 跟随源文件）并删除 VM 原文件防堆积；返回 `image_filename`，失败返回 502 |
 | GET | `/api/logs/files` | 日志文件列表（可选 `source` 过滤） |
 | GET | `/api/logs/read` | 日志尾部（`source`、`file`、`tail`） |
 | GET | `/api/logs/read_before` | 往前翻页（`before_time` 游标） |
