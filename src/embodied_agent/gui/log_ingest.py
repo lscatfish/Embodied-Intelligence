@@ -53,6 +53,8 @@ class LogIngestServer:
                 if entry is None:
                     continue
                 # 任何推送都算盒子存活证据（含 5s 心跳）——状态条被动探活的数据源
+                # 盒子墙钟未校准会跳变，统一用 PC 接收时间打戳，保证与 PC 日志可按时间对齐
+                entry["time"] = datetime.now().isoformat(timespec="milliseconds")
                 self._gui.note_eai_box_activity()
                 self._persist(entry)
                 self._gui.push_log(entry)
