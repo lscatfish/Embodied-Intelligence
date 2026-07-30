@@ -85,6 +85,14 @@ class RobotService:
         """当前末端位姿。"""
         return await self._client.get_pose()
 
+    async def read_pose(self) -> RobotPose:
+        """当前末端位姿（静默：供调试页高频轮询，不打业务日志）。
+
+        与 get_pose 同一 wire 调用，但不经 @logged--业务流程用 get_pose（Web 可见），
+        调试轮询用 read_pose（静默），避免 250ms 轮询把 info 当心跳刷屏 Web。
+        """
+        return await self._client.get_pose()
+
     # ─── 点位运动 ───
 
     @logged("robot")
