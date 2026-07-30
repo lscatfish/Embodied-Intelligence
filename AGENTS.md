@@ -57,6 +57,8 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 代码分层（调整任务流程只改任务对象，加功能给服务对象加方法）：
 
 ```
+cli.py                       Click 命令入口（embodied-agent：speech pc/eai-bridge、debug vm/robot 等子命令）
+config.py                    统一配置层 AppConfig（.env 加载：IP/端口/偏移量/阈值集中管理）
 agent/orchestrator.py        薄状态机：事件 → judge_intent → 任务对象 → 可取消 Task
 agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）
 agent/context.py             AgentContext（服务对象容器 + 协作式中止检查点）
@@ -75,6 +77,10 @@ calibration/offset.py        CalibrationService：固定偏移校核（识别→
 ai/client.py                 AIClient（AsyncOpenAI）
 speech/client.py             SpeechClient（WS 事件分发，自动重连）
 logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/异常日志
+transform/coordinate.py      坐标解算：VM 相机坐标 → 吸盘机器人基坐标（含固定偏移补偿）
+net/tcp_line_client.py       TcpLineClient 行分隔 TCP 基类（锁内惰性重连+探活，RobotClient/VmClient 共用）
+gui/                         Web GUI：FastAPI + Socket.IO 后端 + frontend/ 前端（日志/标定/校核/点位页面）
+debug/                       模块级调试 REST API（/api/debug/*，机械臂 jog 等，独立于业务路由）
 ```
 
 - EAI_BOX 只做音频采集/播放，所有 AI 推理（唤醒、VAD、ASR、TTS）在 PC 端完成。
@@ -140,22 +146,44 @@ logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/�
 
 ## 目录结构约定
 
+### 根目录速查
+
+| 目录 | 作用 | 备注 |
+|------|------|------|
+| `src/` | 源码在 `src/embodied_agent/`，见"架构概览" | — |
+| `tests/` | 测试，按功能模块分子目录 | 见下文 tests/ 小节 |
+| `tools/` | 独立辅助工具包（VM/AUBO 冒烟服务等） | 见下文 tools/ 小节；绝对不得侵入 `src/` |
+| `assets/` | 预合成语音素材（`speech/*.wav`：唤醒应答"我在"、任务开始/完成播报等） | — |
+| `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案，详见其 README） | 不参与主线构建/引用/CI，仅主线无法运行时考虑 |
+| `data/` | 运行时数据：标定（calibration）、证据（evidence）、图池（image_pool）、拍照图片（images/real）、日志（logs）、waypoints.json | 已 gitignore，运行时生成 |
+| `deploy/` | 部署到 EAI_BOX 的 Linux 包：`linux/bridge_dist/`（自包含音频桥接）+ `remote_deploy.py`（一键 SSH 部署） | 改 `speech/eai_bridge.py` 等必须同步 bridge_dist/ |
+| `docs/` | 文档：`design/` 设计文档、`devlog/` 开发日志、`agents/` agent 指南、协议/环境/调试指南 | — |
+| `hardware_refs/` | 参考资料：`aubo_pe/`（AUBO 主程序 + 中文注释版）；`aubo_dev/` 已 gitignore 且禁止参考/修改 | aubo_dev 禁令见"重要约束" |
+| `openWakeWord/` | "小具同学"唤醒词训练工程：vendored 第三方 openWakeWord 库 + `train_model.py` 等训练脚本；src 只读取其产物（`models/` ONNX + `output/` 分类器 pkl），不 import 该包 | 有独立 pyproject.toml（oww-xiaoju-demo）与 .venv；`train_data/` 已 gitignore |
+| `speech_models/` | 语音模型文件：`asr/`（sherpa-onnx）、`tts/`（piper 中/英文）、`speech_resources/`（silero VAD + Azure 唤醒表） | 已 gitignore |
+| `赛事文件/` | 比赛任务书、AUBO 用户手册/脚本接口、VisionMaster 帮助文档 | 已 gitignore |
+
 ### tests/
 
 按功能模块分子目录，每个子目录对应一个业务域：
 
 ```
 tests/
-├── agent/      # Agent 编排 + 核心模块
+├── agent/      # Agent 编排 + 核心模块（含机械臂/VM 客户端、冒烟服务）
 ├── ai/         # 大模型连通
 ├── deploy/     # EAI_BOX 环境 + 部署包
 ├── gui/        # 前端/日志查看器
 ├── infra/      # 日志装饰器等基础设施
-└── speech/     # 语音全链路
+├── vision/     # 视觉链路（OpenCV 检测、标定、VM 适配）
+├── net/        # TCP 行协议客户端
+├── speech/     # 语音全链路
+├── debug/      # 调试路由（机械臂调试接口）
+└── e2e/        # 端到端冒烟
 ```
 
 - 新增测试文件放入对应功能目录，不要放在 tests/ 根目录。
 - 目录名不得与 Python 标准库重名（如 logging → infra）。
+- 各目录详细覆盖范围与运行方式见 [tests/AGENTS.md](tests/AGENTS.md)。
 
 ### tools/
 
