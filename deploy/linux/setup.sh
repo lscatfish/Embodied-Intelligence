@@ -13,6 +13,50 @@
 
 set -e
 
+# ==================== 代理环境时间检查（精简版） ====================
+# 无外网机器，通过代理HTTP获取时间，防止SSL证书未生效
+check_time() {
+    local proxy_flag=""
+    [ -n "${PROXY:-}" ] && proxy_flag="-x ${PROXY}"
+    
+    # 通过代理抓HTTP时间（不走HTTPS，避免SSL验证）
+    local remote_time
+    remote_time=$(curl -sI ${proxy_flag} --max-time 8 http://pypi.tuna.tsinghua.edu.cn/simple 2>/dev/null | \
+                  grep -i '^date:' | sed 's/^[Dd]ate: *//' | head -1)
+    
+    if [ -z "$remote_time" ]; then
+        # 备用源
+        remote_time=$(curl -sI ${proxy_flag} --max-time 8 http://www.baidu.com 2>/dev/null | \
+                      grep -i '^date:' | sed 's/^[Dd]ate: *//' | head -1)
+    fi
+    
+    if [ -n "$remote_time" ]; then
+        local remote_epoch local_epoch diff
+        remote_epoch=$(date -d "$remote_time" +%s 2>/dev/null || echo 0)
+        local_epoch=$(date +%s)
+        diff=$((remote_epoch - local_epoch))
+        [ $diff -lt 0 ] && diff=$((-diff))
+        
+        if [ $diff -gt 300 ]; then
+            local fix_time
+            fix_time=$(date -d "$remote_time" '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
+
+            echo "系统时间偏差 ${diff} 秒，正在通过代理获取的时间自动校准..."
+            if [ -n "$fix_time" ] && sudo date -s "$fix_time" && sudo hwclock --systohc; then
+                echo "时间已校准为: $(date '+%Y-%m-%d %H:%M:%S')"
+            else
+                echo "自动校准失败（可能无 sudo 权限），请手动执行："
+                echo "   sudo date -s '${fix_time}' && sudo hwclock --systohc"
+                exit 1
+            fi
+        fi
+    fi
+}
+
+check_time
+# ==================== 时间检查结束 ===================
+
+
 ROLE="${1:-all}"
 PYTHON="${PYTHON:-python3.10}"
 MIRROR="${MIRROR:-https://pypi.tuna.tsinghua.edu.cn/simple}"
@@ -56,7 +100,7 @@ install_group() {
     if [ -n "${OFFLINE_WHEELS}" ]; then
         "${PIP}" install -e ".[${extra}]" --no-index --find-links "${OFFLINE_WHEELS}"
     else
-        "${PIP}" install -e ".[${extra}]" "${PIP_FLAGS[@]}"
+        "${PIP}" install -e ".[${extra}]" "${PIP_FLAGS[@]}" --trusted-host pypi.org --trusted-host files.pythonhosted.org
     fi
 }
 
