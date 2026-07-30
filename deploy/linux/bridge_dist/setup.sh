@@ -58,11 +58,17 @@ check_time() {
         local fix_time
         fix_time=$(date -d "$remote_time" '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
         echo "系统时间偏差 ${diff} 秒，正在自动校准..."
-        if [ -n "$fix_time" ] && sudo -n date -s "$fix_time" && sudo -n hwclock --systohc; then
-            echo "✅ 时间已校准为: $(date '+%Y-%m-%d %H:%M:%S')"
+        if [ -n "$fix_time" ] && sudo -n date -s "$fix_time"; then
+            echo "✅ 系统时间已校准为: $(date '+%Y-%m-%d %H:%M:%S')"
+            # 部分嵌入式板子没有 RTC，写硬件时钟失败不致命
+            if sudo -n hwclock --systohc 2>/dev/null; then
+                echo "✅ 硬件时钟已同步"
+            else
+                echo "⚠️ 硬件时钟不可用，系统时间本次运行期间有效，重启后可能需重新校准"
+            fi
         else
             echo "❌ 自动校准失败（需要 sudo 免密），请手动执行："
-            echo "   sudo date -s '${fix_time}' && sudo hwclock --systohc"
+            echo "   sudo date -s '${fix_time}'"
             exit 1
         fi
     else
