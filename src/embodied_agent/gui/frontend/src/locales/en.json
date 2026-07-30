@@ -287,6 +287,8 @@
     "delete": "Delete Calibration",
     "progress": "Progress",
     "pixel": "Pixel",
+    "profileCalibrated": "Using color profile",
+    "profileDefault": "No profile, default thresholds",
     "collect": "Collect (Capture + Detect)",
     "confirm": "Aligned, Confirm",
     "skip": "Skip",

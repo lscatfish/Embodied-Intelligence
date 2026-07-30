@@ -287,6 +287,8 @@
     "delete": "删除标定",
     "progress": "进度",
     "pixel": "像素",
+    "profileCalibrated": "使用颜色档案",
+    "profileDefault": "无档案，使用默认阈值",
     "collect": "采集（拍照+检测）",
     "confirm": "已对齐，确认",
     "skip": "跳过此点",

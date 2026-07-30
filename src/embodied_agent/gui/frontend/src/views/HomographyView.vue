@@ -74,6 +74,7 @@
         <div v-if="homoHint" class="pending">
           <span>{{ homoHint }}</span>
           <span v-if="homoPixel" class="mono">{{ $t('homography.pixel') }}: ({{ homoPixel[0].toFixed(1) }}, {{ homoPixel[1].toFixed(1) }})</span>
+          <span v-if="homoColorProfile" class="dim">{{ $t(homoColorProfile === 'calibrated' ? 'homography.profileCalibrated' : 'homography.profileDefault') }}</span>
         </div>
         <!-- Z 微调：collect 后 confirm 前可用 -->
         <div v-if="homoPixel" class="row nudge-row">
@@ -214,6 +215,7 @@ export default {
       homoCollected: 0,
       currentPointIndex: 0,
       homoPixel: null,
+      homoColorProfile: '',  // 本次采集的档案状态："calibrated" | "default"
       homoHint: '',
       homoColor: 'RED',
       currentZ: null,
@@ -355,6 +357,7 @@ export default {
       this.homoCollected = 0
       this.currentPointIndex = 0
       this.homoPixel = null
+      this.homoColorProfile = ''
       this.currentZ = null
       this.homoHint = this.$t('homography.hintStart')
       this.currentImageFilename = ''
@@ -367,6 +370,7 @@ export default {
         const res = await api.homographyCollect(this.homoColor)
         if (!res.ok) throw new Error(res.detail || '采集失败')
         this.homoPixel = res.pixel_xy
+        this.homoColorProfile = res.color_profile || ''
         this.homoHint = res.hint || this.$t('homography.hintConfirm')
         this.currentImageFilename = res.image_filename || ''
         this.currentDetection = res.detection || null
