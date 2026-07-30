@@ -187,10 +187,11 @@ class TestGotoWaypoint:
 
 
 class TestSoftLimits:
-    """软限幅目标预检（XY 半径 + Z 下限）：越界抛 ValueError，命令不下发。
+    """软限幅目标预检（仅 Z 下限 = 极限层）：越界抛 ValueError，命令不下发。
 
     只校验运动命令的目标位姿；机械臂自身插值轨迹不监控。
-    go_home / rotate_rel / grip 等不改位置或不达标面的操作不受限。
+    XY 平面无任何限制；go_home / rotate_rel / grip 等不受限；
+    pick/place 抓放通道不做任何预检（z_lower_m 对抓放不生效）。
     """
 
     @pytest.mark.asyncio
@@ -201,11 +202,11 @@ class TestSoftLimits:
         mock_client.movej.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_move_to_xy_beyond_radius_rejected(self, service, mock_client):
-        """move_to 目标 XY 半径超 xy_radius_m → 抛错，movej 不下发。"""
-        with pytest.raises(ValueError, match="XY"):
-            await service.move_to(RobotPose(x=0.9, y=0.0, z=0.15, qw=1.0))
-        mock_client.movej.assert_not_awaited()
+    async def test_move_to_xy_far_allowed(self, service, mock_client):
+        """XY 平面无限制：大范围 XY 目标只要 z 合法即放行。"""
+        result = await service.move_to(RobotPose(x=0.9, y=0.0, z=0.15, qw=1.0))
+        assert result is True
+        mock_client.movej.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_move_to_at_boundary_allowed(self, service, mock_client):
@@ -222,16 +223,8 @@ class TestSoftLimits:
         mock_client.movel.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_move_rel_target_beyond_radius_rejected(self, service, mock_client):
-        """move_rel：先读当前位姿算目标，目标越界抛错，move_rel 不下发。"""
-        mock_client.get_pose.return_value = RobotPose(x=0.84, y=0.0, z=0.15, qw=1.0)
-        with pytest.raises(ValueError, match="XY"):
-            await service.move_rel(0.05, 0.0, 0.0)  # 0.84+0.05=0.89 > 0.85
-        mock_client.move_rel.assert_not_awaited()
-
-    @pytest.mark.asyncio
     async def test_move_rel_z_below_lower_rejected(self, service, mock_client):
-        """move_rel：z 方向下探越过下限抛错。"""
+        """move_rel：先读当前位姿算目标，z 方向下探越过下限抛错，move_rel 不下发。"""
         mock_client.get_pose.return_value = RobotPose(x=0.3, y=0.0, z=0.01, qw=1.0)
         with pytest.raises(ValueError, match="低于下限"):
             await service.move_rel(0.0, 0.0, -0.02)  # 0.01-0.02=-0.01 < 0.0
@@ -244,6 +237,14 @@ class TestSoftLimits:
         result = await service.move_rel(0.01, 0.0, -0.01)
         assert result is True
         mock_client.move_rel.assert_awaited_once_with(0.01, 0.0, -0.01)
+
+    @pytest.mark.asyncio
+    async def test_move_rel_xy_far_allowed(self, service, mock_client):
+        """move_rel：XY 目标再远也不受限（仅 z 受限）。"""
+        mock_client.get_pose.return_value = RobotPose(x=0.84, y=0.0, z=0.15, qw=1.0)
+        result = await service.move_rel(0.05, 0.0, 0.0)
+        assert result is True
+        mock_client.move_rel.assert_awaited_once_with(0.05, 0.0, 0.0)
 
     @pytest.mark.asyncio
     async def test_goto_waypoint_target_out_of_limits_rejected(self, service, mock_client, waypoints):
@@ -262,30 +263,21 @@ class TestSoftLimits:
         mock_client.rotate_rel.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_pick_at_rejected_when_floor_above_pick_depth(self, service, mock_client, config):
-        """z_lower_m 抬高到超过抓放最低点（safe_height − descend_distance）时，
-        pick_at 启动即抛错，不下发任何运动命令（绝不钳位）。"""
-        config.z_lower_m = 0.12  # 最低点 = 0.15 − 0.05 = 0.10 < 0.12
-        with pytest.raises(ValueError, match="低于下限|极限层|矛盾|抓放"):
-            await service.pick_at(_target())
-        mock_client.movej.assert_not_awaited()
-        mock_client.descend.assert_not_awaited()
-        mock_client.grip.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_place_at_rejected_when_floor_above_pick_depth(self, service, mock_client, config):
-        """place_at 同款启动前校验。"""
-        config.z_lower_m = 0.12
-        with pytest.raises(ValueError):
-            await service.place_at(_target())
-        mock_client.movej.assert_not_awaited()
-        mock_client.release.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_pick_at_allowed_when_floor_below_pick_depth(self, service, mock_client, config):
-        """z_lower_m 在抓放最低点之下时正常执行完整序列。"""
-        config.z_lower_m = 0.08  # < 最低点 0.10
+    async def test_pick_at_not_blocked_by_z_lower(self, service, mock_client, config):
+        """抓放通道不做预检：z_lower_m 高于抓放最低点时 pick_at 仍完整执行。"""
+        config.z_lower_m = 0.12  # 最低点 = 0.15 − 0.05 = 0.10 < 0.12，但不再拦截
         result = await service.pick_at(_target())
         assert result is True
         assert mock_client.movej.await_count == 1
+        assert mock_client.descend.await_count == 1
         assert mock_client.grip.await_count == 1
+        assert mock_client.ascend.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_place_at_not_blocked_by_z_lower(self, service, mock_client, config):
+        """place_at 同款：z_lower_m 对抓放不生效。"""
+        config.z_lower_m = 0.12
+        result = await service.place_at(_target())
+        assert result is True
+        assert mock_client.movej.await_count == 1
+        assert mock_client.release.await_count == 1
