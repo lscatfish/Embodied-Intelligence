@@ -276,9 +276,13 @@ class CaptureRefactorTests(unittest.TestCase):
             self.assertEqual(last.parent, image_dir)
 
     def test_capture_image_empty_pool_writes_stub(self):
+        """空池占位图必须是完整 JPEG（SOI+EOI+合理体积），可被解码器打开。"""
         with tempfile.TemporaryDirectory() as tmp:
             path = capture_image(Path(tmp), [], 0)
-            self.assertEqual(path.read_bytes(), b"\xff\xd8\xff\xd9")
+            data = path.read_bytes()
+            self.assertTrue(data.startswith(b"\xff\xd8"))
+            self.assertTrue(data.endswith(b"\xff\xd9"))
+            self.assertGreater(len(data), 512)  # 4 字节空壳 JPEG 的历史 stub 已废弃
 
 
 class CustomCaptureTests(unittest.TestCase):

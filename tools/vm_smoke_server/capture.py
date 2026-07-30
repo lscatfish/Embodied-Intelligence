@@ -7,7 +7,11 @@ from pathlib import Path
 from typing import Sequence
 
 MAX_CAPTURE_IMAGES = 50
-_STUB_JPEG = bytes.fromhex("ffd8ffd9")
+
+# 空池占位图：真实可解码的 JPEG（320×240 灰底 "EMPTY POOL" 字样）。
+# 历史 stub 是 4 字节 ffd8ffd9 空壳（只有 SOI+EOI），任何解码器都打不开——
+# 多模态大模型收到这种"照片"直接报 Channel Error，排查困难。
+_STUB_JPEG = (Path(__file__).parent / "assets" / "empty_pool.jpg").read_bytes()
 
 
 def write_capture_image(image_dir: Path, data: bytes) -> Path:
