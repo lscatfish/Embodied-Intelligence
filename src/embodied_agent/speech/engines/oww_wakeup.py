@@ -32,7 +32,7 @@ class OwwWakeWord(WakeWordEngine):
         self,
         model_dir: str | Path,
         classifier_path: str | Path,
-        threshold: float = 0.6,
+        threshold: float = 0.9,
         cooldown_chunks: int = 25,
     ) -> None:
         model_dir = Path(model_dir)
