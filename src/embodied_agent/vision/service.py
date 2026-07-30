@@ -119,6 +119,43 @@ class VisionService:
         """触发任务卡拍照，返回新图片路径。"""
         return await self._vm.capture_task_card()
 
+    @logged("vision")
+    async def capture_preview(self, dest_dir: str) -> str:
+        """纯预览拍照：拍一张并覆盖写为固定文件名，返回目标路径（失败返回 ""）。
+
+        供 GUI 各标定页移动面板"拍照确认视野"用，不触发任何标定流程。VM 拍照
+        命名不可控（00_时间戳.jpeg/.jpg），拍完复制为固定名 _preview.<原扩展名>
+        并删除原文件，避免图像目录被预览图堆积；同名覆写配合 /images/{filename}
+        的 ETag 语义保证前端刷新。扩展名切换时清掉旧的另一变体，不留陈旧预览图。
+        """
+        import asyncio
+        import shutil
+        from contextlib import suppress
+        from pathlib import Path
+
+        src = await self.capture_task_card()
+        if not src:
+            return ""
+        src_path = Path(src)
+        suffix = src_path.suffix.lower()
+        if suffix not in (".jpeg", ".jpg"):
+            suffix = ".jpeg"
+        dst_dir = Path(dest_dir)
+        dst_path = dst_dir / f"_preview{suffix}"
+
+        def _replace() -> None:
+            # 清掉旧的另一扩展名预览文件，避免 _preview.jpeg/_preview.jpg 并存留旧图
+            for stale in dst_dir.glob("_preview.*"):
+                if stale != dst_path:
+                    stale.unlink(missing_ok=True)
+            shutil.copyfile(src_path, dst_path)
+
+        await asyncio.to_thread(_replace)
+        if src_path != dst_path:
+            with suppress(OSError):
+                await asyncio.to_thread(src_path.unlink)
+        return str(dst_path)
+
     # ─── 检测（原始列表，物体已带绝对坐标与 capture_pose） ───
 
     @logged("vision")

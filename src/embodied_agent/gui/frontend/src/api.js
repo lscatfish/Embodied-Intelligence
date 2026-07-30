@@ -34,6 +34,7 @@ export const api = {
   precheck: () => request('POST', '/precheck'),
   getServiceStatus: () => request('GET', '/service_status'),
   getImages: () => request('GET', '/images'),
+  cameraSnapshot: () => request('POST', '/camera/snapshot'),
   health: () => request('GET', '/health'),
   eaiBoxTest: (ip, user, password) => request('POST', '/eai_box/test', { ip, user, password }),
   eaiBoxDeploy: (ip, user, password) => request('POST', '/eai_box/deploy', { ip, user, password }),

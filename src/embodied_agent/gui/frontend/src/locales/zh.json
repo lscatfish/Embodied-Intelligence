@@ -118,7 +118,12 @@
       "limits": "软限幅（目标预检，改完即存）",
       "zLower": "Z 下限",
       "xyRadius": "XY 半径",
-      "limitsSaved": "软限幅已保存"
+      "limitsSaved": "软限幅已保存",
+      "moveTitle": "机械臂移动",
+      "snapshotBtn": "拍照",
+      "snapshotting": "拍照中…",
+      "previewHint": "点击图片放大",
+      "noPreview": "尚未拍照"
     }
   },
   "speechServicePanel": {

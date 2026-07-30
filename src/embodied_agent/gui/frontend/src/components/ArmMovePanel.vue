@@ -1,12 +1,12 @@
 <template>
   <div class="panel arm-panel">
     <h3>
-      {{ $t('debugView.arm.title') }}
+      {{ compact ? $t('debugView.arm.moveTitle') : $t('debugView.arm.title') }}
       <span class="badge" :class="connected ? 'ok' : 'fail'">{{ connected ? $t('debugView.arm.online') : $t('debugView.arm.offline') }}</span>
     </h3>
 
     <div class="arm-cols">
-      <!-- 左栏：位姿 / 滑块 / jog / 点位 -->
+      <!-- 左栏：位姿 / 滑块 / jog / 点位 / 拍照预览 -->
       <div class="arm-left">
         <!-- 实时位姿（250ms 轮询） -->
         <div class="pose-grid" v-if="pose">
@@ -32,7 +32,7 @@
         </div>
 
         <!-- 软限幅（目标预检：Z 下限=极限层 / XY 半径），回车/失焦即存，与设置页同一份配置 -->
-        <div class="limits-bar">
+        <div class="limits-bar" v-if="!compact">
           <span class="limits-title">{{ $t('debugView.arm.limits') }}</span>
           <label>{{ $t('debugView.arm.zLower') }}
             <input type="number" step="0.01" min="0" v-model.number="limits.z_lower_m" @keyup.enter="saveLimits" @blur="saveLimits" /><i>m</i></label>
@@ -83,7 +83,7 @@
         </details>
 
         <!-- 点位快捷 -->
-        <div class="waypoints">
+        <div class="waypoints" v-if="!compact">
           <select v-model="wpName">
             <option v-for="w in waypoints" :key="w.key" :value="w.key">{{ w.note }}</option>
           </select>
@@ -91,10 +91,18 @@
           <input v-model="saveName" :placeholder="$t('debugView.arm.saveName')" />
           <button @click="save">{{ $t('debugView.arm.save') }}</button>
         </div>
+
+        <!-- 拍照预览（全量模式放左栏底部；compact 模式放右栏，见下） -->
+        <ArmSnapshot v-if="!compact" />
       </div>
 
-      <!-- 右栏：手动位姿 / 命令终端 / 快捷命令（仿冒烟服务控制台客户端） -->
-      <div class="arm-right">
+      <!-- 拍照预览右栏（compact 模式：右侧空位放照片） -->
+      <div class="arm-snap-col" v-if="compact">
+        <ArmSnapshot />
+      </div>
+
+      <!-- 右栏：手动位姿 / 命令终端 / 快捷命令（仿冒烟服务控制台客户端；仅全量模式） -->
+      <div class="arm-right" v-if="!compact">
         <!-- 手动位姿 -->
         <div class="card">
           <div class="card-title">{{ $t('debugView.arm.manualPose') }}</div>
@@ -144,6 +152,7 @@
 
 <script>
 import { api } from '../api.js'
+import ArmSnapshot from './ArmSnapshot.vue'
 
 // 键盘码 -> [axis, dir]
 const KBD_MAP = {
@@ -170,8 +179,20 @@ const QUICK_CMDS = [
 const POLL_MS = 250
 const JOG_INTERVAL_MS = 200
 
+// 焦点在可输入元素上时不响应键盘 jog（否则输入框打字 W/A/S/D 会误触机械臂）
+function isEditableTarget(t) {
+  if (!t || !t.tagName) return false
+  return ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || t.isContentEditable
+}
+
 export default {
-  name: 'ArmDebugPanel',
+  name: 'ArmMovePanel',
+  components: { ArmSnapshot },
+  props: {
+    // 精简模式（标定页嵌入）：只显示 位姿/滑块/jog/键盘说明/拍照预览；
+    // 软限幅、点位、手动位姿、终端、快捷命令留在调试页（全量模式）
+    compact: { type: Boolean, default: false },
+  },
   data() {
     return {
       pose: null,
@@ -206,8 +227,10 @@ export default {
     window.addEventListener('keyup', this.onKeyup)
     window.addEventListener('blur', this.stopJog)
     document.addEventListener('visibilitychange', this.onVisibility)
-    this.loadWaypoints()
-    this.loadLimits()
+    if (!this.compact) {
+      this.loadWaypoints()
+      this.loadLimits()
+    }
   },
   beforeUnmount() {
     clearInterval(this.pollTimer)
@@ -291,6 +314,7 @@ export default {
     },
     onKeydown(e) {
       if (e.repeat) return
+      if (isEditableTarget(e.target)) return
       const m = KBD_MAP[e.code]
       if (!m) return
       e.preventDefault()
@@ -404,6 +428,7 @@ h3 { font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; g
 .waypoints select, .waypoints input { padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; }
 .waypoints input { flex: 1; min-width: 120px; }
 .waypoints button { padding: 4px 12px; background: #3b82f6; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
+.arm-snap-col { flex: 0 0 auto; }
 .card { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 6px; padding: 10px 12px; }
 .card-title { font-size: 13px; color: #374151; margin-bottom: 8px; font-weight: 600; }
 .card-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
