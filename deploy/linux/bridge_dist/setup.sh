@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Setup script for Linux deployment of the embodied-agent speech subsystem.
-# Usage: ./setup.sh [pc|bridge|all]
-#   pc     - install only PC inference service dependencies
-#   bridge - install only EAI_BOX audio bridge dependencies
-#   all    - install everything (default)
+# Setup script for the EAI_BOX audio bridge.
+# Creates a Python 3.10 venv and installs only lightweight bridge dependencies.
 #
 # Environment variables:
 #   PYTHON         - Python interpreter to use (default: python3.10)
@@ -13,12 +10,18 @@
 
 set -e
 
-
-ROLE="${1:-all}"
 PYTHON="${PYTHON:-python3.10}"
 MIRROR="${MIRROR:-https://pypi.tuna.tsinghua.edu.cn/simple}"
 PROXY="${PROXY:-}"
 OFFLINE_WHEELS="${OFFLINE_WHEELS:-}"
+
+# If SSH_CONNECTION is set, derive the client (PC) IP and assume a proxy on port 18080.
+# This avoids hardcoding the PC IP, which may change.
+if [ -z "${PROXY}" ] && [ -n "${SSH_CONNECTION}" ]; then
+    CLIENT_IP=$(echo "${SSH_CONNECTION}" | awk '{print $1}')
+    PROXY="http://${CLIENT_IP}:18080"
+    echo "Auto-detected PC proxy from SSH_CONNECTION: ${PROXY}"
+fi
 
 # 有代理就导出，让 curl / pip / 所有子进程都走代理
 if [ -n "${PROXY}" ]; then
@@ -72,17 +75,19 @@ check_time
 
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-VENV_DIR="${PROJECT_DIR}/venv"
+VENV_DIR="${SCRIPT_DIR}/venv"
 
-cd "${PROJECT_DIR}"
+cd "${SCRIPT_DIR}"
 
 if ! command -v "${PYTHON}" &>/dev/null; then
     echo "Error: ${PYTHON} not found. Please install Python 3.10 first."
     exit 1
 fi
 
-# Build pip common flags
+echo "Creating virtual environment with ${PYTHON}..."
+"${PYTHON}" -m venv "${VENV_DIR}"
+
+PIP="${VENV_DIR}/bin/pip"
 PIP_FLAGS=()
 if [ -n "${MIRROR}" ]; then
     PIP_FLAGS+=("-i" "${MIRROR}")
@@ -91,10 +96,10 @@ if [ -n "${PROXY}" ]; then
     PIP_FLAGS+=("--proxy" "${PROXY}")
 fi
 
-echo "Creating virtual environment with ${PYTHON}..."
-"${PYTHON}" -m venv "${VENV_DIR}"
-
-PIP="${VENV_DIR}/bin/pip"
+if [ -z "${PROXY}" ] && [ -z "${OFFLINE_WHEELS}" ]; then
+    echo "Error: 必须指定 PROXY（PC 代理 http://<PC-IP>:18080）或 OFFLINE_WHEELS，禁止直接使用盒子网络。" >&2
+    exit 1
+fi
 
 echo "Upgrading pip..."
 if [ -n "${OFFLINE_WHEELS}" ]; then
@@ -103,52 +108,14 @@ else
     "${PIP}" install --upgrade pip "${PIP_FLAGS[@]}"
 fi
 
-install_group() {
-    local extra="$1"
-    if [ -n "${OFFLINE_WHEELS}" ]; then
-        "${PIP}" install -e ".[${extra}]" --no-index --find-links "${OFFLINE_WHEELS}"
-    else
-        "${PIP}" install -e ".[${extra}]" "${PIP_FLAGS[@]}" --trusted-host pypi.org --trusted-host files.pythonhosted.org
-    fi
-}
-
-case "${ROLE}" in
-    pc)
-        echo "Installing PC speech service dependencies..."
-        install_group "speech-pc"
-        # Transitive dependencies may pull in the CPU-only onnxruntime package.
-        # Replace it with onnxruntime-gpu since all target machines have NVIDIA GPUs.
-        echo "Switching to onnxruntime-gpu..."
-        "${PIP}" uninstall -y onnxruntime || true
-        if [ -n "${OFFLINE_WHEELS}" ]; then
-            "${PIP}" install "onnxruntime-gpu>=1.24,<1.25" --no-index --find-links "${OFFLINE_WHEELS}"
-        else
-            "${PIP}" install "onnxruntime-gpu>=1.24,<1.25" "${PIP_FLAGS[@]}"
-        fi
-        ;;
-    bridge)
-        echo "Installing EAI_BOX bridge dependencies (lightweight, no inference libs)..."
-        install_group "speech-bridge"
-        ;;
-    all)
-        echo "Installing all speech dependencies..."
-        install_group "speech"
-        echo "Switching to onnxruntime-gpu..."
-        "${PIP}" uninstall -y onnxruntime || true
-        if [ -n "${OFFLINE_WHEELS}" ]; then
-            "${PIP}" install "onnxruntime-gpu>=1.24,<1.25" --no-index --find-links "${OFFLINE_WHEELS}"
-        else
-            "${PIP}" install "onnxruntime-gpu>=1.24,<1.25" "${PIP_FLAGS[@]}"
-        fi
-        ;;
-    *)
-        echo "Usage: $0 {pc|bridge|all}"
-        echo "Optional env: PYTHON MIRROR PROXY OFFLINE_WHEELS"
-        exit 1
-        ;;
-esac
+echo "Installing bridge dependencies (lightweight, no inference libs)..."
+if [ -n "${OFFLINE_WHEELS}" ]; then
+    "${PIP}" install -r requirements.txt --no-index --find-links "${OFFLINE_WHEELS}"
+else
+    "${PIP}" install -r requirements.txt "${PIP_FLAGS[@]}"
+fi
 
 echo ""
 echo "Setup complete. Virtual environment: ${VENV_DIR}"
-echo "Activate manually with: source ${VENV_DIR}/bin/activate"
-echo "Start services with:    ${SCRIPT_DIR}/start.sh [pc|bridge|all]"
+echo "Start the bridge with: ${SCRIPT_DIR}/start.sh"
+echo "Stop with:             ${SCRIPT_DIR}/stop.sh"
