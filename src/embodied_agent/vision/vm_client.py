@@ -30,7 +30,7 @@ class VmClient(TcpLineClient):
         host: str,
         port: int,
         timeout: float = 5.0,
-        image_dir: str = "./data/images",
+        image_dir: str = "./data/real",
         protocol: VmProtocol | None = None,
         capture_cmd: str = "CAPTURE",
         logger=None,
@@ -131,8 +131,12 @@ class VmClient(TcpLineClient):
         return self._latest_image()
 
     def _latest_image(self) -> str:
-        """读取图片目录中最新的 00_*.jpeg 文件（按文件名倒序 = 时间戳倒序）。"""
+        """读取图片目录中最新的 00_*.jpeg / 00_*.jpg 文件（按文件名倒序 = 时间戳倒序）。"""
         if not self._image_dir.exists():
             return ""
-        images = sorted(self._image_dir.glob("00_*.jpeg"), key=lambda p: p.name, reverse=True)
+        images = sorted(
+            [*self._image_dir.glob("00_*.jpeg"), *self._image_dir.glob("00_*.jpg")],
+            key=lambda p: p.name,
+            reverse=True,
+        )
         return str(images[0]) if images else ""
