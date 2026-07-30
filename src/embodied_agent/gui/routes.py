@@ -320,8 +320,31 @@ def create_router(
         img_dir = Path(config.image_dir)
         if not img_dir.exists():
             return []
-        files = sorted(img_dir.glob("*.jpeg"), key=lambda p: p.name, reverse=True)
+        # 排除 "_" 前缀的内部文件（如移动面板的 _preview 预览图，不属于业务图像）；jpeg/jpg 都收
+        files = sorted(
+            (p for pattern in ("*.jpeg", "*.jpg") for p in img_dir.glob(pattern) if not p.name.startswith("_")),
+            key=lambda p: p.name,
+            reverse=True,
+        )
         return [f.name for f in files[:20]]
+
+    @router.post("/camera/snapshot")
+    async def camera_snapshot():
+        """纯预览拍照（不触发标定流程）：拍一张覆盖写为固定名 _preview.jpeg/_preview.jpg。
+
+        供各标定页移动面板"拍照确认视野"用（issue #107）。返回固定文件名，
+        经 /images/{filename} 的 ETag 语义保证覆写同名文件后前端正确刷新。
+        """
+        ctx = gui.get_context()
+        if ctx is None:
+            raise HTTPException(status_code=503, detail="Agent 未启动")
+        try:
+            path = await ctx.vision.capture_preview(config.image_dir)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"CAPTURE 失败: {exc}") from exc
+        if not path:
+            raise HTTPException(status_code=502, detail="拍照后未等到新图片")
+        return {"ok": True, "image_filename": Path(path).name}
 
     @router.get("/images/{filename}")
     async def get_image(filename: str, request: Request):
@@ -813,7 +836,9 @@ def create_router(
         from embodied_agent.vision.opencv.detection_service import SearchPolicy
 
         policy = SearchPolicy.PROFILE_THEN_DEFAULT if config.vision_backend == "opencv" else SearchPolicy.DEFAULT_ONLY
-        detections, profile_status = await asyncio.to_thread(detection.detect, image, req.color, waypoint, policy=policy)
+        detections, profile_status = await asyncio.to_thread(
+            detection.detect, image, req.color, waypoint, policy=policy
+        )
         if not detections:
             if profile_status == "calibrated":
                 detail = (
