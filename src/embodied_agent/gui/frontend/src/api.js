@@ -98,7 +98,8 @@ export const api = {
   homographySweep: (index = null) =>
     request('POST', '/calibration/homography/sweep', index === null ? {} : { index }),
   homographyExclude: (index) => request('POST', '/calibration/homography/exclude', { index }),
-  homographyFinish: () => request('POST', '/calibration/homography/finish'),
+  homographyFinish: (anchorZ = null) =>
+    request('POST', '/calibration/homography/finish', anchorZ === null ? {} : { anchor_z: anchorZ }),
   homographyDelete: (waypoint) => request('DELETE', `/calibration/homography/${waypoint}`),
   // 颜色标定（按观察位 HSV 档案）
   colorCalibCapture: (waypoint) => request('POST', '/calibration/color/capture', { waypoint }),

@@ -314,7 +314,7 @@
     "phase_anchor": "Anchor",
     "phase_sweep": "Sweep",
     "phase_review": "Review",
-    "sweeping": "Auto sweeping… ({n}/9), watch the detection overlay",
+    "sweeping": "Auto sweeping… ({n}/{total}), watch the detection overlay",
     "sweepContinue": "Continue Sweep",
     "sweepInterrupted": "Sweep interrupted: {msg}. Click \"Continue Sweep\" to resume",
     "reviewHint": "Sweep complete. Click each row to verify the overlay: exclude false detections, resweep failures, then finish",

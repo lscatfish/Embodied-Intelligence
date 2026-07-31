@@ -74,12 +74,14 @@
       <!-- 进行中：anchor → 自动扫点 → 复核 -->
       <div v-else class="homo-progress">
         <div class="row">
-          <span>{{ $t('homography.progress') }}: {{ homoCollected }}/9</span>
-          <div class="progress-bar"><div class="progress-fill" :style="{ width: (homoCollected / 9 * 100) + '%' }"></div></div>
-          <span class="dim mono">
-            {{ sessionLayerName }}
-            <template v-if="sessionAnchor"> @ anchor Z {{ (sessionAnchor.z * 1000).toFixed(0) }}mm</template>
-          </span>
+          <span>{{ $t('homography.progress') }}: {{ homoCollected }}/{{ totalPoints }}</span>
+          <div class="progress-bar"><div class="progress-fill" :style="{ width: (homoCollected / totalPoints * 100) + '%' }"></div></div>
+          <span class="dim mono">{{ sessionLayerName }}</span>
+          <template v-if="sessionAnchor">
+            <span class="dim">anchor Z:</span>
+            <input v-model.number="anchorZMm" type="number" class="num-input" min="1" max="2000" :disabled="sweeping" />
+            <span class="dim">mm</span>
+          </template>
           <span class="phase-tag">{{ $t('homography.phase_' + phase) }}</span>
         </div>
 
@@ -95,7 +97,7 @@
         <!-- sweep / review 阶段 -->
         <template v-else>
           <div v-if="sweeping" class="pending">
-            <span>{{ $t('homography.sweeping', { n: homoCollected }) }}</span>
+            <span>{{ $t('homography.sweeping', { n: homoCollected, total: totalPoints }) }}</span>
             <span v-if="homoColorProfile" class="dim">{{ $t(homoColorProfile === 'calibrated' ? 'homography.profileCalibrated' : 'homography.profileDefault') }}</span>
           </div>
           <div v-else-if="phase === 'review'" class="pending"><span>{{ $t('homography.reviewHint') }}</span></div>
@@ -175,7 +177,7 @@
             </td>
             <td>
               <button
-                v-if="h.status === 'confirmed'"
+                v-if="h.status === 'confirmed' && phase === 'review'"
                 class="danger"
                 :disabled="busy || sweeping"
                 @click.stop="onExclude(i)"
@@ -232,14 +234,15 @@ const COLOR_HEX = {
   PURPLE: '#a855f7',
 }
 
-function emptyRecords() {
-  return Array.from({ length: 9 }, () => ({
+function emptyRecords(n) {
+  return Array.from({ length: n }, () => ({
     pixel_xy: null,
     world_xy: null,
     status: 'pending',
     image_filename: null,
     detection: null,
     fail_reason: null,
+    excluded: false,
   }))
 }
 
@@ -261,6 +264,8 @@ export default {
       phase: '',
       sessionLayerName: '',
       sessionAnchor: null,  // {x, y, z}：anchor 时刻法兰位姿，xy=物块世界坐标，z=anchor_z
+      anchorZMm: null,      // 层高度（mm，可编辑，finish 时提交覆盖）
+      totalPoints: 9,
       homoCollected: 0,
       homoColorProfile: '',  // 最近一次扫点的档案状态："calibrated" | "default"
       sweeping: false,       // 自动扫点循环进行中
@@ -284,7 +289,7 @@ export default {
     },
     hasSweepFailures() {
       // 检测失败的点（不含人工剔除）可一键重扫
-      return this.history.some((h) => h.status === 'skipped' && h.fail_reason && !h.fail_reason.includes('人工剔除'))
+      return this.history.some((h) => h.status === 'skipped' && !h.excluded)
     },
   },
   async mounted() {
@@ -340,6 +345,8 @@ export default {
         this.gridStepMm = s.grid_step_mm || 40
         this.phase = s.phase
         this.sessionAnchor = s.anchor
+        this.anchorZMm = s.anchor ? Math.round(s.anchor.z * 1000) : null
+        this.totalPoints = s.total_points || 9
         this.homoCollected = s.point_index
         this.history = s.records.map((r) => ({
           pixel_xy: r.pixel_xy,
@@ -348,6 +355,7 @@ export default {
           image_filename: r.image_filename,
           detection: r.detection,
           fail_reason: r.fail_reason,
+          excluded: !!r.excluded,
         }))
         // 恢复后停在原阶段由用户继续（不自动驱动机械臂）
         await this.loadLayers()
@@ -378,7 +386,7 @@ export default {
       try {
         this.busy = true
         this.message = ''
-        await api.homographyStart(this.homoWaypoint, this.newLayerName, this.homoColor, this.gridStepMm)
+        var startRes = await api.homographyStart(this.homoWaypoint, this.newLayerName, this.homoColor, this.gridStepMm)
       } catch (e) {
         if (e.status === 409 && e.detail && e.detail.session) {
           const s = e.detail.session
@@ -386,7 +394,7 @@ export default {
             this.$t('homography.conflictConfirm', { n: s.point_index, waypoint: s.waypoint, layer: s.layer_name })
           )
           if (!ok) { this.busy = false; return }
-          await api.homographyStart(this.homoWaypoint, this.newLayerName, this.homoColor, this.gridStepMm, true)
+          startRes = await api.homographyStart(this.homoWaypoint, this.newLayerName, this.homoColor, this.gridStepMm, true)
         } else {
           this.notify(String(e.message || e), true)
           this.busy = false
@@ -399,11 +407,13 @@ export default {
       this.phase = 'anchor'
       this.sessionLayerName = this.newLayerName
       this.sessionAnchor = null
+      this.anchorZMm = null
+      this.totalPoints = (startRes && startRes.total_points) || 9
       this.homoCollected = 0
       this.homoColorProfile = ''
       this.currentImageFilename = ''
       this.currentDetection = null
-      this.history = emptyRecords()
+      this.history = emptyRecords(this.totalPoints)
       this.finishResult = null
       // start 已在弹窗中确认过对齐，直接 anchor（记录物块位置并自动回观察位扫点）
       await this.onAnchor()
@@ -414,6 +424,7 @@ export default {
         this.message = ''
         const res = await api.homographyAnchor()
         this.sessionAnchor = res.anchor
+        this.anchorZMm = Math.round(res.anchor.z * 1000)
         this.phase = res.phase
         this.notify(this.$t('homography.anchorDone', {
           x: (res.anchor.x * 1000).toFixed(0),
@@ -452,6 +463,7 @@ export default {
         slot.image_filename = res.image_filename
         slot.detection = res.detection
         slot.fail_reason = res.fail_reason
+        slot.excluded = false  // 重扫复位人工剔除标记（与后端一致）
       }
       this.homoCollected = res.collected
       this.homoColorProfile = res.color_profile || ''
@@ -474,7 +486,7 @@ export default {
       try {
         for (let i = 0; i < this.history.length; i++) {
           const h = this.history[i]
-          if (h.status === 'skipped' && h.fail_reason && !h.fail_reason.includes('人工剔除')) {
+          if (h.status === 'skipped' && !h.excluded) {
             const res = await api.homographySweep(i)
             this.applySweepResult(res)
           }
@@ -492,6 +504,7 @@ export default {
         if (slot) {
           slot.status = 'skipped'
           slot.fail_reason = this.$t('homography.excludedReason')
+          slot.excluded = true
         }
         this.notify(this.$t('homography.excluded'))
       })
@@ -505,7 +518,7 @@ export default {
     },
     async onHomoFinish() {
       await this.run(async () => {
-        const res = await api.homographyFinish()
+        const res = await api.homographyFinish(this.anchorZMm != null ? this.anchorZMm / 1000 : null)
         if (!res.ok) throw new Error(res.detail || '标定失败')
         this.homoActive = false
         this.finishResult = res

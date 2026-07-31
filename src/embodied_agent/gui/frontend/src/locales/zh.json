@@ -314,7 +314,7 @@
     "phase_anchor": "对齐",
     "phase_sweep": "扫点",
     "phase_review": "复核",
-    "sweeping": "自动扫点中…（{n}/9），请留意右侧识别框是否正确",
+    "sweeping": "自动扫点中…（{n}/{total}），请留意右侧识别框是否正确",
     "sweepContinue": "继续扫点",
     "sweepInterrupted": "扫点中断：{msg}。可点击「继续扫点」从断点恢复",
     "reviewHint": "扫点完成。请逐行点击核对识别框：误识别的点「剔除」，失败的点「重扫」，然后完成标定",
