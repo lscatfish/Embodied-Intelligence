@@ -240,10 +240,10 @@ class RobotService:
 
     # 抓取 / 放置序列
     async def pick_at(self, pose: RobotPose) -> bool:
-        """在目标位姿吸取：上方安全高度 → 下降 → 吸取 → 抬升。"""
+        """在目标位姿吸取：movel 直线到 hover → 垂直下降 → 吸取 → 垂直抬升。"""
 
     async def place_at(self, pose: RobotPose) -> bool:
-        """在目标位姿放置：上方安全高度 → 下降 → 释放 → 抬升。"""
+        """在目标位姿放置：movel 直线到 hover → 垂直下降 → 释放 → 垂直抬升。"""
 
     # I/O 与控制
     async def grip(self) -> bool: ...
@@ -256,7 +256,13 @@ class RobotService:
         """复位：急停 → 释放 → 关灯 → 回原点。未连接时跳过（不抛异常）。"""
 ```
 
-`pick_at` / `place_at` 使用 `AppConfig.safe_height` 与 `AppConfig.descend_distance` 组合运动：
+`pick_at` / `place_at` 的抓放高度全部相对工作高度推导（issue #125 撞机修复，旧 `safe_height` / `descend_distance` 绝对值配置已删除）：
+
+1. **movel 直线接近 hover**：hover z = 工作高度 + `AppConfig.hover_clearance`。接近段用 `movel`（直线插值）而非 `movej`（关节空间曲线，轨迹不可预测），保证直上直下。
+2. **垂直下降**到工作高度 + `AppConfig.pick_press_offset`（负值=轻压弹簧）；下降/抬升距离 = `hover_clearance − pick_press_offset`。
+3. **吸取 / 释放**后垂直抬升回 hover。
+
+其中工作高度：OpenCV 后端 = 标定层 `anchor_z`（≈物块顶面法兰 Z，由检测输出携带）；VM 后端 = 配置 `work_z`（+ offset dz）。最低点（press_z）在 `_grip_heights()` 中做 Z 下限预检（`_check_z_lower`），抓放通道不再绕过软限幅。
 
 - 软限幅阈值来自 `AppConfig.z_lower_m`；目标预检只校验运动命令的目标位姿，不监控机械臂插值轨迹的瞬态越界。
 - `go_home()` / `rotate_rel()` 不受软限幅约束。

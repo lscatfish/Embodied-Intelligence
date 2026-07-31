@@ -58,3 +58,23 @@ issue #125 的核心观察：物块固定、相机纯平移（同 Z 同姿态）
 5. **ruff 行长不设限**：`pyproject.toml` 的 `[tool.ruff.lint]` 增加 `ignore = ["E501"]`（仓级偏好，长行交给评审把关）。
 
 文档同步：`docs/design/08-gui.md`（homography API 表格 finish/exclude/session 行）、`AGENTS.md`（ruff 配置说明）、`docs/spec-homography-dedicated-page.md`（编者按，标注 collect 等端点已被取代）。
+
+## 真机撞机修复（2026-07-31 下午）
+
+### 撞机经过与根因
+
+下午真机调试抓放时发生撞机。排查结论：**XY 识别本身正确**（红块像素 ≈(1230,1540) 经标定矩阵反算与检测输出 (-643.9, 74.5)mm 吻合，重投影误差 0.091px），问题全部出在 Z 向高度链：
+
+1. **过期绝对高度配置**：标定层 `anchor_z=0.231m`（物块顶面），但 `.env` 的 `SAFE_HEIGHT=0.15` 是旧台面的过期绝对值，hover 目标比物块顶低 81mm。
+2. **抓放通道绕过 Z 下限预检**：`pick_at` 直接调 `_client.movej`，不经 `_check_z_lower`（issue #120 时期的有意豁免），`.env` 里的 `Z_LOWER_M=0.22` 未生效。
+3. **movej 关节空间曲线下落**：接近段用 `movej`（关节插值），轨迹是曲线而非直上直下，下降途中扫撞台面触发保护性停止（日志 6.3s 后 ConnectionError），臂停在非目标位置。
+
+### 修复内容
+
+1. **抓放高度改由 anchor_z 驱动**：OpenCV 后端 `detect_with_evidence` 返回的 `VisionObject.z` 由 0.0 改为标定层 `anchor_z`（≈物块顶面法兰 Z），成为抓放工作高度的唯一来源；VM 后端路径不变（z = `work_z` + offset dz）。配置层删除 `safe_height` / `descend_distance` 绝对值字段，新增 `hover_clearance`（默认 0.05，hover 相对工作高度的抬升余量）与 `pick_press_offset`（默认 -0.005，下降终点相对工作高度的偏移，负值=轻压弹簧），环境变量对应 `HOVER_CLEARANCE` / `PICK_PRESS_OFFSET`；`to_groups()` 的"运动参数"组同步换键。
+2. **抓放 Z 预检收口**：`RobotService._grip_heights()` 对最低点 press_z 做 `_check_z_lower` Z 下限预检，抓放通道不再绕过软限幅。
+3. **接近段 movej → movel**：`pick_at` / `place_at` 的接近段改为 `movel`（直线插值），保证直上直下（用户明确要求）。
+
+### 文档同步
+
+`docs/design/01-config.md`（字段与 .env 示例换键）、`docs/design/04-robot.md`（pick_at/place_at 机制描述）、`docs/启动指南.md`（.env 示例）、`docs/design/coordinate-system.md`（Z 来源说明）。
