@@ -47,6 +47,10 @@ class AIClient:
         self._max_tokens = max_tokens
         self._temperature = temperature
         self._logger = logger  # AgentLogger | None
+        # 探活专用同步 httpx.Client（lazy 复用）：每次新建要重跑 create_default_context
+        # 枚举 Windows 证书存储（本机实测 ~700ms，多线程并发劣化至 1s+），看门狗
+        # 高频轮探下会拖垮线程池（#148）；Client 线程安全且 URL/超时逐请求指定，一个够用
+        self._probe_client = None  # httpx.Client | None
 
     def apply_config(
         self, *, base_url: str, model: str, max_tokens: int, temperature: float, timeout_s: float, api_key: str
@@ -79,12 +83,13 @@ class AIClient:
         """
         import asyncio
 
-        import httpx
-
         def _sync_probe() -> bool:
             try:
-                with httpx.Client(timeout=2.0) as client:
-                    resp = client.get(f"{self._base_url}/models")
+                if self._probe_client is None:
+                    import httpx
+
+                    self._probe_client = httpx.Client()
+                resp = self._probe_client.get(f"{self._base_url}/models", timeout=2.0)
                 return resp.status_code == 200
             except Exception:  # noqa: BLE001 - 探活只关心连通与否，异常即离线
                 return False
