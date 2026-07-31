@@ -13,6 +13,16 @@ _MOTION_COMMANDS = {"MOVEJ", "MOVEL", "MOVE_REL", "ROTATE_REL", "DESCEND", "ASCE
 _IO_COMMANDS = {"GRIP", "RELEASE", "LIGHT_ON", "LIGHT_OFF"}
 _OTHER_COMMANDS = {"SPEED", "GETPOSE"}
 _ALL_COMMANDS = _MOTION_COMMANDS | _IO_COMMANDS | _OTHER_COMMANDS
+_SPEED_GEARS = {"VERY_SLOW", "SLOW", "MEDIUM", "FAST", "VERY_FAST"}
+_MOTION_ARG_COUNTS = {
+    "MOVEJ": 7,
+    "MOVEL": 7,
+    "MOVE_REL": 3,
+    "ROTATE_REL": 3,
+    "DESCEND": 1,
+    "ASCEND": 1,
+    "HOME": 0,
+}
 
 
 def _parse_floats(parts: list[str]) -> list[float] | None:
@@ -20,6 +30,21 @@ def _parse_floats(parts: list[str]) -> list[float] | None:
         return [float(v) for v in parts]
     except ValueError:
         return None
+
+
+def _motion_args_and_gear(cmd: str, parts: list[str]) -> tuple[list[str], str] | None:
+    """拆出运动参数和可选挡位；旧格式默认 MEDIUM。"""
+    expected = _MOTION_ARG_COUNTS[cmd]
+    raw_args = parts[1:]
+    if len(raw_args) == expected:
+        return raw_args, "MEDIUM"
+    if len(raw_args) != expected + 1:
+        return None
+
+    gear = raw_args[-1].strip().upper()
+    if gear not in _SPEED_GEARS:
+        raise ValueError("BAD_SPEED_GEAR")
+    return raw_args[:-1], gear
 
 
 def handle_command(state: ArmState, line: str) -> str:
@@ -35,6 +60,17 @@ def handle_command(state: ArmState, line: str) -> str:
 
     if cmd not in _ALL_COMMANDS:
         return f"ERROR,UNKNOWN_CMD,{cmd}"
+
+    if cmd in _MOTION_COMMANDS:
+        try:
+            motion = _motion_args_and_gear(cmd, parts)
+        except ValueError:
+            return "ERROR,BAD_SPEED_GEAR"
+        if motion is None:
+            return "ERROR,BAD_ARGS"
+        motion_args, gear = motion
+        parts = [cmd, *motion_args]
+        state.speed_gear = gear
 
     if cmd == "GETPOSE":
         return state.format_pose()

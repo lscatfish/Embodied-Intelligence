@@ -38,6 +38,26 @@ async def _send_recv(port: int, command: str) -> str:
     return resp
 
 
+class TestSpeedGearProtocol:
+    @pytest.mark.asyncio
+    async def test_motion_speed_gear_and_legacy_default(self, smoke_server):
+        state, port = smoke_server
+
+        assert await _send_recv(port, "HOME,fast") == "OK"
+        assert state.speed_gear == "FAST"
+
+        assert await _send_recv(port, "DESCEND,0.01") == "OK"
+        assert state.speed_gear == "MEDIUM"
+
+    @pytest.mark.asyncio
+    async def test_bad_speed_gear_rejected_without_motion(self, smoke_server):
+        state, port = smoke_server
+        before = list(state.pose)
+
+        assert await _send_recv(port, "MOVE_REL,0.1,0,0,TURBO") == "ERROR,BAD_SPEED_GEAR"
+        assert state.pose == before
+
+
 class TestAbsoluteMove:
     @pytest.mark.asyncio
     async def test_movej_updates_pose(self, smoke_server):
