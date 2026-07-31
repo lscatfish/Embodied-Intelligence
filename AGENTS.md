@@ -81,7 +81,7 @@ ai/client.py                 AIClient（AsyncOpenAI）
 speech/client.py             SpeechClient（WS 事件分发，自动重连）
 logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/异常日志
 transform/coordinate.py      坐标解算：VM 相机坐标 → 吸盘机器人基坐标（含固定偏移补偿）
-net/tcp_line_client.py       TcpLineClient 行分隔 TCP 基类（锁内惰性重连+探活，RobotClient/VmClient 共用）
+net/tcp_line_client.py       TcpLineClient 行分隔 TCP 基类（锁内惰性重连+探活+连接冷却：connect 失败后 5s 冷却期内快速失败，防离线雪崩；RobotClient/VmClient 共用）
 gui/                         Web GUI：FastAPI + Socket.IO 后端 + frontend/ 前端（日志/标定/校核/点位页面）
 debug/                       模块级调试 REST API（/api/debug/*，机械臂 jog 等，独立于业务路由）
 ```
