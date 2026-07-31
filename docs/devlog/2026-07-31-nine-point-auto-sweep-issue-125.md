@@ -1,0 +1,48 @@
+# 九点标定自动扫点重构（issue #125）
+
+> Web 九点标定流程重构：旧「每点人工挪块 + collect/confirm 9 次循环」废弃，改为「示教器对准物块一次（anchor）+ 臂按 3×3 网格自动扫点（sweep）+ 复核剔除/重扫（review）」，点对按相机纯平移恒等式合成，与旧挪块方案严格等价。
+
+## 背景
+
+旧 Web 九点标定每个点都要：人工把物块挪到视野中心 → `collect` 拍照检测 → 示教器把吸盘对准物块 → `confirm` 记录世界坐标，9 次循环。现场痛点是 **9 次示教对准耗时**且依赖人工对准精度；对齐环节的 nudge 也只是为这套人工流程服务。
+
+issue #125 的核心观察：物块固定、相机纯平移（同 Z 同姿态）时，**像素(臂在 Pᵢ 拍固定块) ≡ 像素(观察位拍「块 + (P_obs − Pᵢ)」)**——因此物块全程不动、只人工对齐一次，其余 8 个位置由臂按已知位姿自动走完，世界坐标直接合成 `world = F + (P_obs − Pᵢ)`，Pᵢ 取移动后实测位姿（GETPOSE，消除到位误差）。
+
+## 设计决策
+
+- **平移恒等式合成点对**：与旧挪块方案严格等价（数学上只是参考系平移），但物块不动、零重复示教。
+- **anchor 一次对齐**：用户用示教器把吸盘对准物块顶面中心（系统不参与）；`anchor` 端点 GETPOSE 记录物块世界坐标 F，臂自动回观察位进入扫点。`F.z` 即该层 `anchor_z`（≈物块顶面）。
+- **全自动扫点**：`sweep` 缺省按游标顺序扫 3×3 网格（以观察位为中心、±`grid_step_mm`、同 Z 同姿态纯平移），可指定 `index` 重扫失败点；检测失败不报错，该点自动 `skipped` 并带 `fail_reason` 分案引导文案（有档案未检出→引导重采样本；无档案未检出→引导先做颜色标定）。
+- **复核剔除/重扫**：9 点扫完进入 `review` 阶段，`exclude {index}` 人工剔除误识别点（置 `skipped`，`fail_reason="人工剔除（误识别）"`），失败点一键重扫；`finish` 语义不变（≥4 个 confirmed 点对求解、首层自动默认、热更新）。
+- **`anchor_z` 改名兼容**：`HomographyModel` 的 `height` 字段更名为 `anchor_z`（构造参数/属性/层 json 键；纯元数据不参与解算），load 回退读取旧 json 的 `height` 键；层列表 API 响应字段同步为 `anchor_z`。
+- **检测复用 DetectionService**：sweep 与颜色标定/业务识别同一检测管线——OpenCV 模式 `PROFILE_THEN_DEFAULT`、VM 模式 `DEFAULT_ONLY`（issue #94 语义不变），响应与日志带 `color_profile`。
+- **N 点标定留扩展未实现**：网格偏移集中在 `_grid_offsets()` 一处，扩展 N 点标定只动这里，本期未实现。
+- **旧端点删除**：`collect`/`nudge`/`confirm`/`skip` 全部删除（对齐全程用示教器，nudge 不需要了）。
+
+## 修改文件
+
+| 文件 | 改动 |
+|------|------|
+| `src/embodied_agent/gui/routes.py` | `HomographyStartRequest` 参数改为 `{waypoint, layer_name, color="RED", grid_step_mm=40, force=false}`（删 height）；新增 `anchor`/`sweep`/`exclude` 端点，删除 `collect`/`nudge`/`confirm`/`skip`；会话状态机 `phase: anchor→sweep→review`；`_session_view()` 新增 `grid_step_mm/anchor/point_index/total_points/records`（每点含 `status/pixel_xy/world_xy/image_filename/detection/fail_reason`）；层列表响应字段 `height`→`anchor_z`。 |
+| `src/embodied_agent/vision/opencv/homography.py` | `HomographyModel` 字段 `height`→`anchor_z`（构造参数/属性/json 键，纯元数据）；load 回退兼容旧 json 的 `height` 键。 |
+| `src/embodied_agent/gui/frontend/src/api.js` | 端点封装同步：删 collect/nudge/confirm/skip，新增 anchor/sweep/exclude，start 参数更新。 |
+| `src/embodied_agent/gui/frontend/src/views/HomographyView.vue` | 建层表单 = 层名 + 颜色 + 网格步长（不再填高度）；开始时弹窗确认 anchor 后自动 anchor → 自动逐点扫（每点实时显示图像 + 识别框）；复核表格点击行预览识别框、可剔除/重扫；失败点一键重扫。 |
+| `src/embodied_agent/gui/frontend/src/locales/{zh,en}.json` | 新流程文案（anchor 确认弹窗、扫点/复核状态、fail_reason 引导等）。 |
+| `tests/vision/test_homography_layers.py` | 适配新会话状态机与 anchor_z 改名。 |
+| `tests/vision/test_calibration_api.py` | 适配 start 新参数与新端点。 |
+| `tests/vision/test_review_fixes.py` | 复核剔除/重扫语义适配。 |
+| `tests/vision/test_homography_calibration.py` | `HomographyModel` anchor_z 构造/持久化兼容适配。 |
+| `docs/design/08-gui.md` | homography API 表格：start/collect/nudge/confirm/skip 五行替换为 start（新参数）/anchor/sweep/exclude，session 视图字段同步，finish 行保留。 |
+| `docs/design/03-vision.md` | SearchPolicy 列表「九点标定采集」→「九点标定扫点（sweep）」。 |
+| `docs/calibration/nine-point-calibration-guide.md` | 「本项目代码对应」标定采集（Web）行改为新流程；层 json 字段 `height`→`anchor_z`（含旧键兼容）；新增「Web 自动扫点流程（issue #125）」小节（流程 + 平移恒等式原理 + 与旧方案等价性说明）。 |
+| `src/embodied_agent/gui/AGENTS.md` | collect 条目改为 sweep 条目（DetectionService 策略与分案语义不变），补 anchor→sweep→review 新会话流程说明。 |
+| `docs/devlog/2026-07-31-nine-point-auto-sweep-issue-125.md` | 本文档。 |
+
+## 测试结果
+
+- `uv run pytest tests/vision/ tests/gui/`：**293 passed**（vision + gui 全量）。
+
+## 遗留
+
+- N 点标定（非 3×3 网格）留了扩展点（`_grid_offsets()`）但未实现。
+- 旧 json 的 `height` 键仅 load 时回退读取，保存即写新键 `anchor_z`；存量层文件加载一次后自然迁移。
