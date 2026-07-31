@@ -267,7 +267,7 @@ export default {
       anchorZMm: null,      // 层高度（mm，可编辑，finish 时提交覆盖）
       totalPoints: 9,
       homoCollected: 0,
-      homoColorProfile: '',  // 最近一次扫点的档案状态："calibrated" | "default"
+      homoColorProfile: '',  // 最近一次扫点的档案状态："calibrated" | "default" | "fallback"（issue #129 两级降级兜底命中）
       sweeping: false,       // 自动扫点循环进行中
       // 图像与检测
       currentImageFilename: '',
