@@ -275,20 +275,35 @@ class TestSessionRoutes:
         assert resp.status_code == 200
         assert resp.json()["index"] == 4
 
-    def test_exclude_marks_confirmed_point_skipped(self, calib_client):
+    def test_exclude_requires_review_phase(self, calib_client):
+        """剔除仅复核阶段可用：sweep 阶段调用返回 400。"""
         client, *_ = calib_client
         client.post("/api/calibration/homography/start", json={"waypoint": "obs"})
         client.post("/api/calibration/homography/anchor")
         client.post("/api/calibration/homography/sweep")
+        assert client.post("/api/calibration/homography/exclude", json={"index": 0}).status_code == 400
+
+    def test_exclude_marks_confirmed_point_skipped(self, calib_client):
+        client, *_ = calib_client
+        client.post("/api/calibration/homography/start", json={"waypoint": "obs"})
+        client.post("/api/calibration/homography/anchor")
+        for _ in range(9):
+            client.post("/api/calibration/homography/sweep")
 
         resp = client.post("/api/calibration/homography/exclude", json={"index": 0})
 
         assert resp.status_code == 200
         view = client.get("/api/calibration/homography/session").json()
         assert view["records"][0]["status"] == "skipped"
+        assert view["records"][0]["excluded"] is True
         assert view["records"][0]["fail_reason"] == "人工剔除（误识别）"
         # 已 skipped 的点再剔除报 400
         assert client.post("/api/calibration/homography/exclude", json={"index": 0}).status_code == 400
+        # 重扫复位 excluded 标记
+        assert client.post("/api/calibration/homography/sweep", json={"index": 0}).status_code == 200
+        view = client.get("/api/calibration/homography/session").json()
+        assert view["records"][0]["status"] == "confirmed"
+        assert view["records"][0]["excluded"] is False
 
 
 class TestLayerRoutes:

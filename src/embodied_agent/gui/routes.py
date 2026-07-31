@@ -95,6 +95,10 @@ class HomographyExcludeRequest(BaseModel):
     index: int  # 复核环节剔除误识别点（置 skipped）
 
 
+class HomographyFinishRequest(BaseModel):
+    anchor_z: float | None = None  # 层高度手动修正（米）；缺省取 anchor 时刻法兰 Z
+
+
 class ColorCaptureRequest(BaseModel):
     waypoint: str  # 观察位（须已示教）
 
@@ -685,6 +689,7 @@ def create_router(
                 "image_filename": None,
                 "detection": None,
                 "fail_reason": None,
+                "excluded": False,  # 人工剔除标记（与检测失败区分，前端重扫判定用）
             }
             for _ in range(_total_points)
         ]
@@ -923,6 +928,7 @@ def create_router(
                         "color": color,
                     },
                     "fail_reason": None,
+                    "excluded": False,  # 重扫复位人工剔除标记
                 }
             )
         else:
@@ -944,6 +950,7 @@ def create_router(
                     "world_xy": None,
                     "detection": None,
                     "fail_reason": fail_reason,
+                    "excluded": False,  # 重扫复位人工剔除标记
                 }
             )
         if req.index is None:
@@ -978,9 +985,11 @@ def create_router(
 
     @router.post("/calibration/homography/exclude")
     async def homography_exclude(req: HomographyExcludeRequest):
-        """复核环节剔除误识别点：状态置 skipped（finish 只取 confirmed 点对）。"""
+        """复核环节剔除误识别点：状态置 skipped + excluded 标记（finish 只取 confirmed 点对）。"""
         if not _homography_session:
             raise HTTPException(status_code=400, detail="未开始标定会话")
+        if _homography_session["phase"] != "review":
+            raise HTTPException(status_code=400, detail="剔除仅复核（review）阶段可用")
         if not 0 <= req.index < _total_points:
             raise HTTPException(status_code=400, detail=f"点序号越界: {req.index}")
         record = _homography_session["records"][req.index]
@@ -988,12 +997,16 @@ def create_router(
             raise HTTPException(status_code=400, detail=f"点 {req.index + 1} 非 confirmed，无需剔除")
         record["status"] = "skipped"
         record["fail_reason"] = "人工剔除（误识别）"
+        record["excluded"] = True
         gui.logger.log("calibration", "homography_exclude", f"点 {req.index + 1}/{_total_points} 已人工剔除")
         return {"ok": True, "index": req.index}
 
     @router.post("/calibration/homography/finish")
-    async def homography_finish():
-        """求解并保存标定层：首层自动成为默认层；保存后热更新识别后端（免重启）。"""
+    async def homography_finish(req: HomographyFinishRequest = HomographyFinishRequest()):
+        """求解并保存标定层：首层自动成为默认层；保存后热更新识别后端（免重启）。
+
+        anchor_z 缺省取 anchor 时刻法兰 Z，可用请求参数手动修正（前端 finish 前可改）。
+        """
         if not _homography_session:
             raise HTTPException(status_code=400, detail="未开始标定会话")
         waypoint = _homography_session["waypoint"]
@@ -1005,7 +1018,8 @@ def create_router(
         ]
         if len(pairs) < 4:
             raise HTTPException(status_code=400, detail=f"点对不足（{len(pairs)}/4 最低要求）")
-        model = HomographyModel(waypoint=waypoint, layer=layer_name, anchor_z=_homography_session["anchor"]["z"])
+        anchor_z = req.anchor_z if req.anchor_z is not None else _homography_session["anchor"]["z"]
+        model = HomographyModel(waypoint=waypoint, layer=layer_name, anchor_z=anchor_z)
         try:
             # CPU 密集求解卸载到工作线程，不阻塞事件循环
             reproj = await asyncio.to_thread(model.calibrate, pairs)

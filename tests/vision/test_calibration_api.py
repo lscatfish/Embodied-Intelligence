@@ -169,6 +169,26 @@ class TestHomographyCalibrationAPI:
         assert model.load(tmp_path)
         assert model.anchor_z == pytest.approx(0.09)
 
+    def test_finish_anchor_z_override(self, calibration_app):
+        """finish 可选 anchor_z 参数手动修正层高度（缺省取 anchor 时刻法兰 Z）。"""
+        client, tmp_path, gui = calibration_app
+        img_dir = tmp_path / "images"
+
+        _start_and_anchor(client)
+        for i in range(9):
+            row, col = divmod(i, 3)
+            gui._latest_image["path"] = _write_block_image(img_dir, f"{i:02d}_pt.jpeg", 150 + col * 170, 120 + row * 130)
+            assert client.post("/api/calibration/homography/sweep").status_code == 200
+
+        resp = client.post("/api/calibration/homography/finish", json={"anchor_z": 0.123})
+        assert resp.status_code == 200
+
+        from embodied_agent.vision.opencv.homography import HomographyModel
+
+        model = HomographyModel(waypoint="source_area_obs", layer="default")
+        assert model.load(tmp_path)
+        assert model.anchor_z == pytest.approx(0.123)
+
     def test_finish_with_degenerate_points_returns_400(self, calibration_app):
         """所有点像素坐标相同（冒烟服务返回同一张图）→ 标定退化，应返回 400 而非 500。"""
         client, tmp_path, gui = calibration_app
