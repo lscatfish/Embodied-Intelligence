@@ -45,8 +45,17 @@ JOINT_MAX_ACCELERATION = {0.30, 0.30, 0.30, 0.30, 0.30, 0.30}
 -- 末端最大速度和加速度，单位分别为 m/s 和 m/s^2。
 END_MAX_VELOCITY = 0.10
 END_MAX_ACCELERATION = 0.20
+-- 每段运动可选的五挡速度倍率；当前固定速度定义为 MEDIUM。
+DEFAULT_SPEED_GEAR = "MEDIUM"
+SPEED_GEAR_MULTIPLIERS = {
+    VERY_SLOW = 0.25,
+    SLOW = 0.50,
+    MEDIUM = 1.00,
+    FAST = 1.50,
+    VERY_FAST = 2.00
+}
 -- 速度和加速度首次调试必须使用低速，并确保可以随时急停。
--- SPEED 命令会在运行时覆盖末端最大速度和六轴最大速度。
+-- SPEED 命令会临时覆盖速度；下一条运动命令会按挡位重新设置速度。
 
 -- HOME 位置在脚本启动时记录，不在这里填写固定坐标。
 
@@ -79,6 +88,17 @@ EXPECTED_FIELD_COUNTS = {
     LIGHT_ON = 1,
     LIGHT_OFF = 1,
     STOP = 1
+}
+
+-- 运动命令携带挡位时，挡位所在的字段序号；不携带时使用 MEDIUM。
+MOTION_GEAR_FIELD_INDEX = {
+    MOVEJ = 9,
+    MOVEL = 9,
+    MOVE_REL = 5,
+    ROTATE_REL = 5,
+    DESCEND = 3,
+    ASCEND = 3,
+    HOME = 2
 }
 
 -- Commands whose fields from this index onward must be finite numbers.
@@ -167,6 +187,38 @@ function is_finite_number(value)
 end
 
 
+function normalize_speed_gear(value)
+    local gear = string.upper(value or DEFAULT_SPEED_GEAR)
+    if (SPEED_GEAR_MULTIPLIERS[gear] == nil) then
+        return nil
+    end
+    return gear
+end
+
+
+function motion_speed_gear(fields)
+    local gear_index = MOTION_GEAR_FIELD_INDEX[fields[1]]
+    if (gear_index == nil) then
+        return nil
+    end
+    if (#fields < gear_index) then
+        return DEFAULT_SPEED_GEAR
+    end
+    return normalize_speed_gear(fields[gear_index])
+end
+
+
+function apply_speed_gear(gear)
+    local multiplier = SPEED_GEAR_MULTIPLIERS[gear]
+    local joint_velocity = {}
+    for i = 1, 6 do
+        joint_velocity[i] = JOINT_MAX_VELOCITY[i] * multiplier
+    end
+    set_joint_maxvelc(joint_velocity)
+    set_end_maxvelc(END_MAX_VELOCITY * multiplier)
+end
+
+
 -- Validate the command name, exact field count, and numeric fields.
 -- This function performs no robot motion and writes no IO.
 function validate_command(fields)
@@ -184,7 +236,15 @@ function validate_command(fields)
         return false, "UNKNOWN_COMMAND"
     end
 
-    if (#fields ~= expected_count) then
+    local gear_index = MOTION_GEAR_FIELD_INDEX[command]
+    if (gear_index ~= nil) then
+        if (#fields ~= expected_count and #fields ~= gear_index) then
+            return false, "BAD_FIELD_COUNT"
+        end
+        if (#fields == gear_index and normalize_speed_gear(fields[gear_index]) == nil) then
+            return false, "BAD_SPEED_GEAR"
+        end
+    elseif (#fields ~= expected_count) then
         return false, "BAD_FIELD_COUNT"
     end
 
@@ -439,9 +499,19 @@ while (true) do
 
             if (not command_valid) then
                 print("VALIDATION rejected: " .. tostring(validation_reason))
-                send_message("ERROR,BAD_COMMAND")
+                if (validation_reason == "BAD_SPEED_GEAR") then
+                    send_message("ERROR,BAD_SPEED_GEAR")
+                else
+                    send_message("ERROR,BAD_COMMAND")
+                end
             else
                 print("CMD dispatch: " .. tostring(command))
+
+                local speed_gear = motion_speed_gear(fields)
+                if (speed_gear ~= nil) then
+                    apply_speed_gear(speed_gear)
+                    print("Motion speed gear applied: " .. tostring(speed_gear))
+                end
 
                 if (command == "MOVEJ") then
                     print("MOVEJ command begin")
