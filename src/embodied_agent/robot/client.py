@@ -96,9 +96,7 @@ class RobotClient(TcpLineClient):
     # ─── 相对运动 ───
 
     @logged("robot", level="debug")
-    async def move_rel(
-        self, dx: float, dy: float, dz: float, speed_gear: SpeedGear | str = SpeedGear.MEDIUM
-    ) -> bool:
+    async def move_rel(self, dx: float, dy: float, dz: float, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
         """相对当前位置平移（米）。"""
         return await self._send_motion(f"MOVE_REL,{dx},{dy},{dz}", speed_gear)
 
@@ -161,9 +159,13 @@ class RobotClient(TcpLineClient):
     # ─── 热更新 ───
 
     async def apply_config(self, *, host: str, port: int) -> bool:
-        """热更新连接参数。断开当前连接即可，下条命令在锁内惰性重连新地址。"""
+        """热更新连接参数。断开当前连接即可，下条命令在锁内惰性重连新地址。
+
+        换地址时清除连接冷却：新地址不背旧地址的离线冷却，允许立即重连。
+        """
         if (host, port) == (self._host, self._port):
             return True
         self._host, self._port = host, port
+        self._clear_cooldown()
         await self._close()
         return True
