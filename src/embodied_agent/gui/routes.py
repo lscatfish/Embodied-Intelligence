@@ -742,12 +742,28 @@ def create_router(
 
     @router.post("/eai_box/status")
     async def eai_box_status(req: EaiBoxRequest):
-        """检查 systemd 服务状态。"""
+        """检查 systemd 服务状态。
+
+        bridge 是 PC 语音服务的硬外设、无重连循环：PC 服务不在就崩溃循环，
+        is-active 永远拿不到 active。非 active 时区分「等待 PC 语音服务」与
+        真异常，避免把依赖缺失误报成桥接故障（issue #122）。
+        """
         cmd = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user is-active {SERVICE_NAME}"
         try:
             ok, out = await _ssh(req.ip, req.user, req.password, cmd, timeout=10)
             running = out.strip() == "active"
-            return {"ok": running, "msg": "运行中" if running else f"未运行({out.strip()})", "detail": out}
+            if running:
+                return {"ok": True, "msg": "运行中", "detail": out}
+            # 端口探测是同步阻塞调用，卸载到工作线程
+            speech_running = await asyncio.to_thread(gui.speech_service.is_running)
+            if not speech_running:
+                return {
+                    "ok": False,
+                    "waiting_pc_speech": True,
+                    "msg": f"桥接等待 PC 语音服务（未启动），systemd: {out.strip()}",
+                    "detail": out,
+                }
+            return {"ok": False, "msg": f"未运行({out.strip()})", "detail": out}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "msg": f"检查失败: {exc}"}
 
