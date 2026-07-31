@@ -18,7 +18,7 @@ from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 from embodied_agent.vision.opencv.detector import ColorDetector
-from embodied_agent.vision.opencv.homography import CALIB_DIR, HomographyModel
+from embodied_agent.vision.opencv.homography import CALIB_DIR, PURPOSE_TRAY_BLOCK_TOP, HomographyModel
 
 
 class CalibrationNotReadyError(RuntimeError):
@@ -223,6 +223,27 @@ class OpenCVDetectBackend:
             reason = "layer_not_found" if layer else "uncalibrated"
             raise CalibrationNotReadyError(reason, waypoint, layer_name)
         return model
+
+    # ─── 层用途解析（issue #132） ───
+
+    def purpose_layer(self, waypoint: str, purpose: str) -> str | None:
+        """用途指派的层名（须已加载）。未指派/未加载返回 None——调用方回退默认层（=现状）。"""
+        name = HomographyModel.purpose_layer_name(waypoint, purpose, self._base_dir)
+        if name is not None and _key(waypoint, name) in self._models:
+            return name
+        return None
+
+    def place_anchor_z(self, waypoint: str) -> float | None:
+        """放置工作高度：槽内物块顶层 anchor_z；未指派回退**默认层** anchor_z（= issue #132 前行为）。
+
+        回退目标必须是默认层而非检测层：托盘 XY 切到底板层后，检测层 anchor_z 是槽底
+        高度，直接沿用会让 press 点压到槽底以下把物块怼进托盘（issue #132 讨论结论）。
+        无任何已加载层返回 None（调用方维持检测层 z）。
+        """
+        layer = self.purpose_layer(waypoint, PURPOSE_TRAY_BLOCK_TOP) or self._defaults.get(waypoint)
+        model = self._models.get(_key(waypoint, layer)) if layer else None
+        # getattr 宽容：测试替身可能以裸对象充当模型（无 anchor_z 字段时按未标定处理）
+        return getattr(model, "anchor_z", None) if model is not None else None
 
     def _detect_sync(self, path: str, color: str, waypoint: str | None = None) -> list[dict]:
         """同步检测（在 to_thread 中执行，不阻塞事件循环）。waypoint 有颜色档案时按档案过滤。"""
