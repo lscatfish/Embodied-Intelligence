@@ -222,6 +222,7 @@ data/calibration/homography/
 
 - 旧格式 `{waypoint}.json` 启动/加载时自动迁移为 `{waypoint}/default.json`；
 - 每个 `{layer}.json` 记录 `anchor_z`（米）：anchor 对齐时的法兰 Z（≈物块顶面），与 `config.work_z` 同单位，纯元数据不参与解算；旧格式 json 的 `height` 键加载时自动回退兼容；
+- 每个 `{layer}.json` 还记录 `calibrated_at`：标定完成时间（ISO 字符串），由 `HomographyModel.calibrate()` 成功时自动打时间戳（issue #130），不再依赖路由层赋值；save 落盘、load 往返保留，旧文件无此键时加载为空串；
 - 识别时显式传入 `layer`，或缺省使用 `_meta.json` 标记的默认层。
 
 ### 推荐用法
@@ -243,7 +244,7 @@ Web 九点标定页（`/homography`）提供层列表管理：新建层、切换
 1. **人工对齐（anchor 预备）**：用户用示教器把吸盘对准物块顶面中心，系统不参与；物块之后**全程不动**。
 2. **start**：`POST /api/calibration/homography/start` `{waypoint, layer_name, color="RED", grid_step_mm=40, force=false}`——不再有 height 参数；不移动机器人，会话进入 `anchor` 阶段。
 3. **anchor**：`POST /api/calibration/homography/anchor`——GETPOSE 记录物块世界坐标 F（法兰位姿），`F.z` 即该层 `anchor_z`；臂自动 goto 观察位，进入 `sweep` 阶段。
-4. **sweep**：`POST /api/calibration/homography/sweep` `{index?}`——臂依次移到 3×3 网格位姿（以观察位为中心、±`grid_step_mm`、同 Z 同姿态纯平移）→ 拍照 → `DetectionService` 检测（与颜色标定/业务识别同一管线，OpenCV 模式 `PROFILE_THEN_DEFAULT`、VM 模式 `DEFAULT_ONLY`，响应带 `color_profile`）→ 合成点对。检测失败不报错，该点自动 `skipped` 并带 `fail_reason` 分案引导文案；缺省按游标顺序扫，可指定 `index` 重扫失败点；9 点扫完进入 `review` 阶段。
+4. **sweep**：`POST /api/calibration/homography/sweep` `{index?}`——臂依次移到 3×3 网格位姿（以观察位为中心、±`grid_step_mm`、同 Z 同姿态纯平移）→ 拍照 → `DetectionService` 检测（与颜色标定/业务识别同一管线，OpenCV 模式 `PROFILE_THEN_DEFAULT`、VM 模式 `DEFAULT_ONLY`，响应带 `color_profile`）→ 合成点对。检测有两级降级（issue #129）：档案存在但档案检测空检（`profile_status=="calibrated"` 且结果为空）时，自动用 `UNION` 策略（档案∪默认阈值并集）兜底重试一次；兜底命中则响应与日志的 `color_profile` 标记为 `fallback`，前端弹出提示「档案未命中，已用兜底策略检出该点；档案可能失效或采错了颜色，请到颜色标定页检查颜色档案」。检测失败不报错，该点自动 `skipped` 并带 `fail_reason` 分案引导文案——即档案空检会先 UNION 兜底，兜底也空才 `skipped`；缺省按游标顺序扫，可指定 `index` 重扫失败点（自动扫点循环与手动重扫适用同一降级逻辑）；9 点扫完进入 `review` 阶段。
 5. **复核（review）**：`POST /api/calibration/homography/exclude` `{index}` 人工剔除误识别点（置 `skipped`），失败点可一键重扫。
 6. **finish**：不变——≥4 个 confirmed 点对求解，首层自动成默认层，保存后热更新识别后端免重启。
 

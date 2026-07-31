@@ -210,12 +210,14 @@ class TestHomographyCalibrationAPI:
         assert resp.status_code == 200
 
     def test_sweep_uses_color_profile_when_present(self, calibration_app):
-        """issue #94 回归：有颜色档案的观察位，扫点必须走档案而非裸默认阈值。
+        """issue #94 回归 + issue #129 两级降级：有颜色档案的观察位，扫点必须先走档案。
 
-        预置 Hue 落在蓝色段的档案（与图中红色块不匹配）：若档案被注入，
-        该点自动跳过且 fail_reason 为档案分案；若仍走默认阈值（bug），红色块会被检出。
+        预置 Hue 落在蓝色段的档案（与图中红色块不匹配）：档案被优先尝试但空检，
+        经 issue #129 两级降级走 UNION 兜底检出，响应标 color_profile="fallback"。
+        若档案被绕开裸走默认阈值（#94 bug），状态会是 "default" 而非 "fallback"。
         """
         from embodied_agent.vision.opencv.color_profile import ColorSample
+        from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 
         client, tmp_path, gui = calibration_app
         gui._test_store.add_sample(
@@ -224,12 +226,20 @@ class TestHomographyCalibrationAPI:
             ColorSample(ranges=[{"H": (100, 115), "S": (150, 210), "V": (100, 160)}], area=3600),
         )
 
+        # 机制前置断言（原 test_homography_layers.py::TestSweepProfileFallback 并入此处）：
+        # 失配档案下仅档案策略确实空检（兜底前的现场状态）；UNION 能检出红块
+        detection = DetectionService(color_profiles=gui._test_store)
+        image = cv2.imread(gui._latest_image["path"])
+        assert detection.detect(image, "RED", "source_area_obs", policy=SearchPolicy.PROFILE_THEN_DEFAULT)[0] == []
+        assert detection.detect(image, "RED", "source_area_obs", policy=SearchPolicy.UNION)[0] != []
+
         _start_and_anchor(client)
         resp = client.post("/api/calibration/homography/sweep")
         assert resp.status_code == 200
         data = resp.json()
-        assert data["status"] == "skipped"
-        assert "使用颜色档案" in data["fail_reason"]
+        assert data["status"] == "confirmed"
+        assert data["color_profile"] == "fallback"
+        assert data["pixel_xy"] is not None
 
     def test_sweep_profile_status_calibrated(self, calibration_app):
         """档案匹配时扫点确认成功，响应带 color_profile="calibrated"。"""
