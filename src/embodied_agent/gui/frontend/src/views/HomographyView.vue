@@ -60,6 +60,10 @@
           <select v-model="homoColor">
             <option v-for="c in colors" :key="c.en" :value="c.en">{{ c.zh }}</option>
           </select>
+          <span class="dim">{{ $t('homography.gridShape') }}:</span>
+          <select v-model="gridShape">
+            <option v-for="s in shapes" :key="s.name" :value="s.name">{{ s.label }}（{{ s.total_points }}{{ $t('homography.points') }}）</option>
+          </select>
           <span class="dim">{{ $t('homography.gridStepMm') }}:</span>
           <input v-model.number="gridStepMm" type="number" class="num-input" min="10" max="200" step="5" />
         </div>
@@ -113,6 +117,7 @@
           </div>
           <div class="row">
             <span class="dim">{{ $t('homography.color') }}: {{ homoColor }}</span>
+            <span class="dim">{{ $t('homography.gridShape') }}: {{ gridShapeLabel }}</span>
           </div>
         </template>
       </div>
@@ -259,6 +264,8 @@ export default {
       newLayerName: 'default',
       homoColor: 'RED',
       gridStepMm: 40,
+      gridShape: 'grid3x3',  // 网格形状（issue #128）：注册名，选项由后端 /shapes 下发
+      shapes: [],
       // 会话（anchor → sweep → review，issue #125 自动扫点流程）
       homoActive: false,
       phase: '',
@@ -291,6 +298,10 @@ export default {
       // 检测失败的点（不含人工剔除）可一键重扫
       return this.history.some((h) => h.status === 'skipped' && !h.excluded)
     },
+    gridShapeLabel() {
+      const s = this.shapes.find((x) => x.name === this.gridShape)
+      return s ? s.label : this.gridShape
+    },
   },
   async mounted() {
     // 支持 ?waypoint= 预选中（校核页"未标定"引导跳转带参）
@@ -298,9 +309,18 @@ export default {
     if (q) this.homoWaypoint = q
     await Promise.all([this.loadZones()])
     await this.loadLayers()
+    await this.loadShapes()
     await this.restoreSession()
   },
   methods: {
+    async loadShapes() {
+      try {
+        const res = await api.homographyShapes()
+        this.shapes = res.shapes || []
+      } catch { this.shapes = [] }
+      // 端点不可用（旧后端）时保底默认九宫格，表单仍可用
+      if (!this.shapes.length) this.shapes = [{ name: 'grid3x3', label: '九点', total_points: 9 }]
+    },
     async run(fn) {
       this.busy = true
       this.message = ''
@@ -343,6 +363,7 @@ export default {
         this.sessionLayerName = s.layer_name
         this.homoColor = s.color || 'RED'
         this.gridStepMm = s.grid_step_mm || 40
+        this.gridShape = s.shape || 'grid3x3'
         this.phase = s.phase
         this.sessionAnchor = s.anchor
         this.anchorZMm = s.anchor ? Math.round(s.anchor.z * 1000) : null
@@ -386,7 +407,7 @@ export default {
       try {
         this.busy = true
         this.message = ''
-        var startRes = await api.homographyStart(this.homoWaypoint, this.newLayerName, this.homoColor, this.gridStepMm)
+        var startRes = await api.homographyStart(this.homoWaypoint, this.newLayerName, this.homoColor, this.gridStepMm, this.gridShape)
       } catch (e) {
         if (e.status === 409 && e.detail && e.detail.session) {
           const s = e.detail.session
@@ -394,7 +415,7 @@ export default {
             this.$t('homography.conflictConfirm', { n: s.point_index, waypoint: s.waypoint, layer: s.layer_name })
           )
           if (!ok) { this.busy = false; return }
-          startRes = await api.homographyStart(this.homoWaypoint, this.newLayerName, this.homoColor, this.gridStepMm, true)
+          startRes = await api.homographyStart(this.homoWaypoint, this.newLayerName, this.homoColor, this.gridStepMm, this.gridShape, true)
         } else {
           this.notify(String(e.message || e), true)
           this.busy = false
