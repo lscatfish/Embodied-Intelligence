@@ -9,7 +9,7 @@ import pytest
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.pose import PickTarget, RobotPose
 from embodied_agent.robot.service import RobotService
-from embodied_agent.robot.speed import SpeedGear
+from embodied_agent.robot.speed import PickPlaceSpeeds, SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.transform.coordinate import CoordinateTransform
 
@@ -107,9 +107,7 @@ class TestPickAt:
     async def test_forwards_three_speed_gears(self, service, mock_client, config):
         await service.pick_at(
             _target(),
-            hover_speed="FAST",
-            descend_speed="VERY_SLOW",
-            ascend_speed="SLOW",
+            PickPlaceSpeeds(hover="FAST", descend="VERY_SLOW", ascend="SLOW"),
         )
 
         expected = config.hover_clearance - config.pick_press_offset
@@ -121,7 +119,7 @@ class TestPickAt:
     @pytest.mark.asyncio
     async def test_invalid_later_stage_speed_rejected_before_any_motion(self, service, mock_client):
         with pytest.raises(ValueError, match="速度挡位"):
-            await service.pick_at(_target(), descend_speed="turbo")
+            await service.pick_at(_target(), PickPlaceSpeeds(descend="turbo"))
 
         mock_client.movel.assert_not_awaited()
         mock_client.descend.assert_not_awaited()
@@ -176,6 +174,29 @@ class TestPlaceAt:
         mock_client.movel.assert_awaited_once_with(hover_pose, SpeedGear.MEDIUM)
         mock_client.descend.assert_awaited_once_with(pytest.approx(expected), SpeedGear.MEDIUM)
         mock_client.ascend.assert_awaited_once_with(pytest.approx(expected), SpeedGear.MEDIUM)
+
+    @pytest.mark.asyncio
+    async def test_forwards_three_speed_gears(self, service, mock_client, config):
+        """place_at 同 pick_at：三挡分别传到 movel 悬停、下降、抬升段（规格验收项 8）。"""
+        await service.place_at(
+            _target(),
+            PickPlaceSpeeds(hover="FAST", descend="VERY_SLOW", ascend="SLOW"),
+        )
+
+        expected = config.hover_clearance - config.pick_press_offset
+        hover_pose = mock_client.movel.call_args.args[0]
+        mock_client.movel.assert_awaited_once_with(hover_pose, "FAST")
+        mock_client.descend.assert_awaited_once_with(pytest.approx(expected), "VERY_SLOW")
+        mock_client.ascend.assert_awaited_once_with(pytest.approx(expected), "SLOW")
+
+    @pytest.mark.asyncio
+    async def test_invalid_later_stage_speed_rejected_before_any_motion(self, service, mock_client):
+        with pytest.raises(ValueError, match="速度挡位"):
+            await service.place_at(_target(), PickPlaceSpeeds(ascend="turbo"))
+
+        mock_client.movel.assert_not_awaited()
+        mock_client.descend.assert_not_awaited()
+        mock_client.release.assert_not_awaited()
 
 
 class TestMotionSpeedGear:
