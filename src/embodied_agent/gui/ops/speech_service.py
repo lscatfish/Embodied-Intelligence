@@ -57,7 +57,9 @@ class LocalSpeechServiceManager:
         cmd = [uv, "run", "embodied-agent", "speech", "pc"]
         # stdout/stderr 重定向到文件，绝不用 PIPE：Windows 管道读端不消费时，
         # 子进程 loguru 写 stderr 会永久阻塞、冻结整个事件循环（loop_dump 实锤）
-        log_path = REPO_ROOT / "data" / "logs" / f"speech_console_{datetime.now():%Y%m%d_%H%M%S}.log"
+        # 文件名用 console_ 前缀（不是 speech_console_）：避开 FileLogTail/log_reader
+        # 的 speech_* glob，否则原始文本行会遮蔽结构化 JSONL（issue #124）
+        log_path = REPO_ROOT / "data" / "logs" / f"console_speech_{datetime.now():%Y%m%d_%H%M%S}.log"
         try:
             self._proc = _spawn_with_file_log(cmd, log_path, cwd=str(REPO_ROOT))
         except Exception as exc:  # noqa: BLE001
