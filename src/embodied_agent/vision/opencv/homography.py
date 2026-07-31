@@ -6,8 +6,12 @@
 
 存储（目录制）：
     data/calibration/homography/{waypoint}/{layer}.json   每层的矩阵与元数据
-    data/calibration/homography/{waypoint}/_meta.json     {"default_layer": "..."}
+    data/calibration/homography/{waypoint}/_meta.json     {"default_layer": "...", "purpose_layers": {...}}
 旧格式 {waypoint}.json 加载时自动迁移为 default 层（migrate_legacy）。
+
+层用途（issue #132）：托盘相关解算按用途选层——托盘底板层（槽底高度，find_tray）
+与槽内物块顶层（place 工作高度来源）；用途指派记录在 _meta.json 的 purpose_layers，
+未指派时调用方回退默认层。
 """
 
 from __future__ import annotations
@@ -29,6 +33,16 @@ CALIB_DIR = Path("data/calibration/homography")
 REPROJ_WARN_PX = 3.0
 DEFAULT_LAYER = "default"
 _META_FILE = "_meta.json"
+
+# 层用途枚举（issue #132）。新增用途 = 这里加枚举 + 业务侧加消费点 + 路由下发标签。
+PURPOSE_TRAY_FLOOR = "tray_floor"  # 托盘底板层（槽底高度）：find_tray/confirm_placed 的托盘 XY 解算
+PURPOSE_TRAY_BLOCK_TOP = "tray_block_top"  # 槽内物块顶层：place 目标工作高度（anchor_z）来源
+PURPOSES = (PURPOSE_TRAY_FLOOR, PURPOSE_TRAY_BLOCK_TOP)
+# 用途中文标签（建层下拉/日志/前端展示单一来源）
+PURPOSE_LABELS = {
+    PURPOSE_TRAY_FLOOR: "托盘底板层",
+    PURPOSE_TRAY_BLOCK_TOP: "槽内物块层",
+}
 
 
 class HomographyModel:
@@ -149,6 +163,25 @@ class HomographyModel:
         except (json.JSONDecodeError, KeyError, ValueError):
             return False
 
+    # ─── _meta.json 读写（默认层与用途层共用同一份文件） ───
+
+    @classmethod
+    def _meta_path(cls, waypoint: str, base_dir: Path | str) -> Path:
+        return Path(base_dir) / waypoint / _META_FILE
+
+    @classmethod
+    def _read_meta(cls, waypoint: str, base_dir: Path | str) -> dict:
+        try:
+            return json.loads(cls._meta_path(waypoint, base_dir).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, ValueError):
+            return {}
+
+    @classmethod
+    def _write_meta(cls, waypoint: str, meta: dict, base_dir: Path | str) -> None:
+        cls._meta_path(waypoint, base_dir).write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
     # ─── 层管理（类方法，路由与后端热更新共用） ───
 
     @classmethod
@@ -186,42 +219,67 @@ class HomographyModel:
     def default_layer_name(cls, waypoint: str, base_dir: Path | str = CALIB_DIR) -> str | None:
         """该观察位的默认层名。无 _meta.json 时取层名排序的第一个（稳定缺省）。无层返回 None。"""
         cls.migrate_legacy(base_dir)
-        meta_path = Path(base_dir) / waypoint / _META_FILE
-        if meta_path.exists():
-            try:
-                name = json.loads(meta_path.read_text(encoding="utf-8")).get("default_layer")
-                if name and (Path(base_dir) / waypoint / f"{name}.json").exists():
-                    return name
-            except (json.JSONDecodeError, ValueError):
-                pass
+        name = cls._read_meta(waypoint, base_dir).get("default_layer")
+        if name and (Path(base_dir) / waypoint / f"{name}.json").exists():
+            return name
         models = cls.list_layers(waypoint, base_dir)
         return models[0].layer if models else None
 
     @classmethod
     def set_default_layer(cls, waypoint: str, layer: str, base_dir: Path | str = CALIB_DIR) -> None:
-        """写默认层标记。层不存在时抛 LookupError。"""
+        """写默认层标记。层不存在时抛 LookupError。保留同文件的其他字段（用途指派等）。"""
         if not (Path(base_dir) / waypoint / f"{layer}.json").exists():
             raise LookupError(f"标定层不存在: {waypoint}/{layer}")
-        meta_path = Path(base_dir) / waypoint / _META_FILE
-        meta_path.write_text(json.dumps({"default_layer": layer}, ensure_ascii=False), encoding="utf-8")
+        meta = cls._read_meta(waypoint, base_dir)
+        meta["default_layer"] = layer
+        cls._write_meta(waypoint, meta, base_dir)
+
+    # ─── 层用途指派（issue #132） ───
+
+    @classmethod
+    def purpose_layer_name(cls, waypoint: str, purpose: str, base_dir: Path | str = CALIB_DIR) -> str | None:
+        """该观察位某用途指派的层名。未指派、或指派的层文件已不存在时返回 None（调用方回退默认层）。"""
+        cls.migrate_legacy(base_dir)
+        layer = cls._read_meta(waypoint, base_dir).get("purpose_layers", {}).get(purpose)
+        if layer and (Path(base_dir) / waypoint / f"{layer}.json").exists():
+            return layer
+        return None
+
+    @classmethod
+    def set_purpose_layer(cls, waypoint: str, purpose: str, layer: str, base_dir: Path | str = CALIB_DIR) -> None:
+        """指派用途层。未知用途抛 ValueError；层不存在抛 LookupError。"""
+        if purpose not in PURPOSES:
+            raise ValueError(f"未知层用途: {purpose!r}（合法值: {PURPOSES}）")
+        if not (Path(base_dir) / waypoint / f"{layer}.json").exists():
+            raise LookupError(f"标定层不存在: {waypoint}/{layer}")
+        meta = cls._read_meta(waypoint, base_dir)
+        meta.setdefault("purpose_layers", {})[purpose] = layer
+        cls._write_meta(waypoint, meta, base_dir)
 
     @classmethod
     def delete_layer(cls, waypoint: str, layer: str, base_dir: Path | str = CALIB_DIR) -> bool:
-        """删除指定层。删除的是默认层时，默认标记重指到剩余的第一层。返回是否删到文件。"""
+        """删除指定层。删除的是默认层时，默认标记重指到剩余的第一层；指向它的用途
+        指派一并清除（issue #132）。元数据清空时删除 _meta.json。返回是否删到文件。"""
         path = Path(base_dir) / waypoint / f"{layer}.json"
         if not path.exists():
             return False
         path.unlink()
-        meta_path = Path(base_dir) / waypoint / _META_FILE
+        meta_path = cls._meta_path(waypoint, base_dir)
         if meta_path.exists():
-            try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, ValueError):
-                meta = {}
+            meta = cls._read_meta(waypoint, base_dir)
             if meta.get("default_layer") == layer:
                 remaining = cls.list_layers(waypoint, base_dir)
                 if remaining:
-                    cls.set_default_layer(waypoint, remaining[0].layer, base_dir)
+                    meta["default_layer"] = remaining[0].layer
                 else:
-                    meta_path.unlink()
+                    meta.pop("default_layer", None)
+            purposes = meta.get("purpose_layers", {})
+            for purpose in [p for p, assigned in purposes.items() if assigned == layer]:
+                del purposes[purpose]
+            if not purposes:
+                meta.pop("purpose_layers", None)
+            if meta:
+                cls._write_meta(waypoint, meta, base_dir)
+            else:
+                meta_path.unlink()
         return True
