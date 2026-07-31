@@ -312,6 +312,7 @@
     "layerAnchorZ": "anchor Z",
     "layerError": "Reproj. Error",
     "layerTime": "Calibrated At",
+    "layerPurpose": "Purpose",
     "layerDefault": "Default",
     "isDefault": "Default",
     "setDefault": "Set Default",
