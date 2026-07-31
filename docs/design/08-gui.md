@@ -293,7 +293,11 @@ Debug 页现在只提供机械臂手动调试，后端由
 
 任一项不通过时返回 `412` 和逐项原因，机械臂不运动。活动会话或正式任务冲突返回 `409`。
 步骤执行、失败和取消都进入 `AgentOrchestrator` 的同一任务生命周期；页面的中止按钮复用
-`POST /api/task/abort`。调试步骤遇到任何可预期或未预期失败都立即停止，不提供跳过后继续。
+`POST /api/task/abort`，仅在会话 `running` 态显示（ready 态步间 Agent 已回 IDLE，中止够不到
+会话）。`ready` 态（步间等待）提供「复位会话」按钮调 `POST /api/color-recognition/session/reset`：
+当前步标记取消、存证据、会话转 `cancelled` 后创建区回归可重建（issue #131 前 ready 态无出口，
+create 被 409 拒绝且中止按钮失效，半成品会话无法重来）。调试步骤遇到任何可预期或未预期失败都
+立即停止，不提供跳过后继续。
 
 每步结果显示源区与托盘区原图、全部像素候选、中心/四角点、面积、世界坐标与世界角度、
 排除/选中状态、原因、到已放置位置/建图提示的距离、最终选择，以及实际默认层和颜色档案
@@ -506,6 +510,7 @@ class AgentLogger:
 | GET | `/api/color-recognition/session` | 获取内存态颜色识别会话快照 |
 | POST | `/api/color-recognition/session` | 创建 1～6 步会话 `{steps, scene_reset_confirmed}`；严格预检失败返回 412，冲突返回 409 |
 | POST | `/api/color-recognition/session/next` | 执行当前会话下一步；状态冲突返回 409 |
+| POST | `/api/color-recognition/session/reset` | 复位 `ready` 态（步间等待）会话：复用取消路径存证据并转 `cancelled`；仅 ready 态可用，非 ready（含 running，须先中止）返回 409 |
 | POST | `/api/precheck` | 触发预检（真实探活） |
 | GET | `/api/service_status` | App 头部状态条：机器人/视觉/语音/EAI_BOX/大模型五项聚合（短缓存，5s 轮询） |
 | GET | `/api/speech/status` | 本地语音服务状态 |

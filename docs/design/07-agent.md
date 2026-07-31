@@ -511,6 +511,10 @@ class AssemblyStepExecutor:
 - 会话状态为 `inactive`、`ready`、`running`、`completed`、`failed`、`cancelled`；同一时间只允许一个活动会话。
 - 用户每次显式触发“下一步”。步骤间保留同一个 `WorldState`，使后续托盘识别能够排除前一步已经放置的同色方块。
 - 每步完成、失败或取消都会把当前会话快照写入 `data/evidence/`；进程重启后会话不恢复。
+- `reset()` 是 ready 态（步间等待）的显式出口（issue #131）：仅 ready 态可用，内部复用
+  `cancel()`——当前步标记 cancelled、存证据、状态转 `cancelled`，之后可重新 create；
+  非 ready 态抛 `DebugSessionError("session_not_ready")`（running 态须先走任务中止路径，
+  任务取消会调 `cancel()` 使会话转 cancelled），避免与在跑步骤竞争。
 
 ## 任务完成与 ALL_DONE
 
