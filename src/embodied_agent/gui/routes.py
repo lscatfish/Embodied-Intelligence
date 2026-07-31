@@ -91,6 +91,7 @@ class HomographyStartRequest(BaseModel):
     color: str = "RED"  # 扫点检测的色块颜色
     grid_step_mm: float = 40.0  # 网格步长（毫米，相邻点间距），以观察位为中心
     shape: str = "grid3x3"  # 网格形状（issue #128）：注册名见 GET /calibration/homography/shapes
+    purpose: str | None = None  # 层用途（issue #132）：注册名见 GET /calibration/homography/targets
     force: bool = False  # 放弃进行中的会话强制重开
 
 
@@ -153,6 +154,9 @@ ZONE_KEYS = ["scene_obs", "task_card_obs", "source_area_obs", "target_area_obs"]
 # 任务一场景拍照位 / 任务二卡拍照位拍照后交大模型识图（analyze_scene / parse_assembly），
 # 不做坐标解算，只需保存机器人位姿，无需标定。
 CALIB_ZONE_KEYS = {"source_area_obs", "target_area_obs"}
+# 提供托盘用途层建层入口的观察位（issue #132）：托盘只在目标区，
+# 建层下拉在标准层入口外追加"托盘底板层/槽内物块层"两个入口。
+TRAY_PURPOSE_WAYPOINTS = {"target_area_obs"}
 
 
 def create_router(
@@ -808,7 +812,7 @@ def create_router(
     # ─── 九点标定（Homography，多层标定层） ───
 
     from embodied_agent.calibration.homography_sweep import HomographySessionError, HomographySweepService
-    from embodied_agent.vision.opencv.homography import CALIB_DIR, HomographyModel
+    from embodied_agent.vision.opencv.homography import CALIB_DIR, PURPOSE_LABELS, PURPOSES, HomographyModel
 
     def _homo_base() -> str:
         return homography_dir or str(CALIB_DIR)
@@ -853,10 +857,16 @@ def create_router(
 
     @router.get("/calibration/homography/layers")
     async def homography_layers(waypoint: str):
-        """某观察位的全部标定层（层名/高度/误差/时间/是否默认）。"""
+        """某观察位的全部标定层（层名/高度/误差/时间/是否默认/用途指派）。"""
         base = _homo_base()
         models = HomographyModel.list_layers(waypoint, base)
         default = HomographyModel.default_layer_name(waypoint, base)
+        # 用途 → 层名 反查为 层名 → [用途]（issue #132，层列表展示用）
+        purpose_by_layer: dict[str, list[str]] = {}
+        for purpose in PURPOSES:
+            assigned = HomographyModel.purpose_layer_name(waypoint, purpose, base)
+            if assigned:
+                purpose_by_layer.setdefault(assigned, []).append(purpose)
         return {
             "waypoint": waypoint,
             "default_layer": default,
@@ -869,10 +879,43 @@ def create_router(
                     "point_count": m.point_count,
                     "calibrated_at": m.calibrated_at,
                     "is_default": m.layer == default,
+                    "purposes": purpose_by_layer.get(m.layer, []),
+                    "purpose_labels": [PURPOSE_LABELS[p] for p in purpose_by_layer.get(m.layer, [])],
                 }
                 for m in models
             ],
         }
+
+    @router.get("/calibration/homography/targets")
+    async def homography_targets():
+        """建层标定目标下拉（issue #132）：每个可标定观察位一个标准层入口，
+        托盘观察位追加用途层入口（托盘底板层/槽内物块层）。
+
+        选项由后端下发（同 #128 shapes 模式）：新增用途 = PURPOSES 加枚举 +
+        TRAY_PURPOSE_WAYPOINTS 配置，前端零改动。key 带用途时为 "{waypoint}:{purpose}"，
+        前端原样回传 waypoint + purpose 两个字段。
+        """
+        all_wp = gui.waypoints.list_all()
+
+        def _label(key: str) -> str:
+            return (all_wp.get(key) or {}).get("note") or key
+
+        targets = []
+        for key in ZONE_KEYS:
+            if key in CALIB_ZONE_KEYS:
+                targets.append({"key": key, "waypoint": key, "purpose": None, "label": _label(key)})
+        for key in ZONE_KEYS:
+            if key in TRAY_PURPOSE_WAYPOINTS:
+                for purpose in PURPOSES:
+                    targets.append(
+                        {
+                            "key": f"{key}:{purpose}",
+                            "waypoint": key,
+                            "purpose": purpose,
+                            "label": f"{_label(key)}·{PURPOSE_LABELS[purpose]}",
+                        }
+                    )
+        return {"targets": targets}
 
     @router.post("/calibration/homography/layers/default")
     async def homography_set_default(req: HomographyDefaultLayerRequest):
@@ -915,6 +958,7 @@ def create_router(
                 grid_step_mm=req.grid_step_mm,
                 force=req.force,
                 shape_name=req.shape,
+                purpose=req.purpose,
             )
         except HomographySessionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
