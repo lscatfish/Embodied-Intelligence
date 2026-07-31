@@ -18,7 +18,9 @@
       "colorRecognition": "任务二识别调试",
       "colorRecognition_en": "Task 2 Vision Debug",
       "debug": "调试",
-      "debug_en": "Debug"
+      "debug_en": "Debug",
+      "deploy": "部署",
+      "deploy_en": "Deploy"
     },
     "language": "语言",
     "language_en": "Language"
@@ -205,6 +207,19 @@
   "logsPage": {
     "back": "返回首页"
   },
+  "voiceState": {
+    "title": "语音状态",
+    "detail": "详情",
+    "history": "最近状态",
+    "noHistory": "暂无状态记录",
+    "idle": "待机",
+    "listening": "监听中",
+    "wakeup": "已唤醒",
+    "recording": "录音中",
+    "thinking": "思考中",
+    "speaking": "播报中",
+    "error": "错误"
+  },
   "networkPanel": {
     "title": "本机网络",
     "iface": "接口",
@@ -351,5 +366,30 @@
     "noImage": "尚未拍照",
     "guessedColor": "猜测",
     "area": "面积"
+  },
+  "deploy": {
+    "title": "盒子部署",
+    "modeSelect": "架构模式",
+    "modeBridge": "Bridge 模式",
+    "modeBridgeDesc": "盒子只做音频采集/播放，PC 做所有 AI 推理",
+    "modeDistributed": "分布式模式",
+    "modeDistributedDesc": "AI 盒子做完整语音管线（唤醒+ASR+TTS），PC 做 LLM/视觉/控制",
+    "sshConfig": "SSH 连接配置",
+    "ip": "IP",
+    "user": "用户名",
+    "password": "密码",
+    "passwordPlaceholder": "每次部署时输入",
+    "pcHost": "PC IP（留空自动探测）",
+    "pcHostPlaceholder": "自动探测",
+    "pcPort": "PC 端口",
+    "test": "测试连接",
+    "deploy": "一键部署",
+    "deploying": "部署中…",
+    "start": "启动",
+    "stop": "停止",
+    "status": "状态",
+    "deployWait": "部署中（传输 + 配置 + systemd），可能需 1-3 分钟，请等待…",
+    "deployFailed": "部署失败",
+    "steps": "部署步骤"
   }
 }

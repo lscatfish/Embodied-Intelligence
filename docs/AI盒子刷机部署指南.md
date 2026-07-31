@@ -248,7 +248,7 @@ OFFLINE_WHEELS=~/wheels ./setup.sh
 cd ~/ai_box_dist
 python3 -m venv venv
 source venv/bin/activate
-pip install sounddevice numpy pydantic pydantic-settings
+pip install sounddevice numpy pydantic pydantic-settings piper-tts
 ```
 
 注意：`aubo_app` 不通过 pip 安装，它靠 `ai_box_client.py` 启动时自动搜索 `~/aubo_dev/` 目录并加入 `sys.path`。`sherpa-onnx`、`onnxruntime` 等推理依赖由 `aubo_app` 管理，需确认 `aubo_dev` 目录下已装好。
@@ -330,6 +330,7 @@ python ai_box_client.py --pc-host <PC-IP> --pc-port 8766
 - `VAD 模型缺失` → `silero_vad.onnx` 文件不在
 - `ASR 模型目录缺失` → `~/MODELS/asr/` 不存在或文件不全
 - `TTS 初始化失败` → Piper TTS 模型缺失或 `tts_backends` 导入失败
+- `TTS 播报失败: piper is not installed` → `piper-tts` Python 包未安装，检查 `pip list | grep piper`，重新运行 `setup.sh` 或手动 `pip install piper-tts`
 - `语音模块导入失败` → `aubo_app` 内部依赖（sherpa-onnx 等）未装
 
 确认 `已连接 PC` 后，对着麦克风喊"小具同学"，应看到：
@@ -530,6 +531,7 @@ nc -zv <PC-IP> 8766
 - `ASR 模型目录缺失` → 确认 `~/MODELS/asr/` 下有 4 个文件（conv_frontend.onnx、encoder.int8.onnx、decoder.int8.onnx、tokenizer/）
 - `ASR 引擎初始化失败` → sherpa-onnx 版本不对或 onnxruntime 缺失
 - `TTS 初始化失败` → Piper TTS 模型缺失或 `tts_backends` 导入失败
+- `TTS 播报失败: piper is not installed` → `piper-tts` Python 包未安装，重新运行 `setup.sh` 或手动 `pip install piper-tts`
 
 ### 3. TTS 播报到一半停止
 

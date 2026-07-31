@@ -9,6 +9,7 @@
     <ConfigPanel :groups="configGroups" @save="onSaveConfig" />
     <PrecheckPanel :items="precheckItems" @run="onPrecheck" />
     <SpeechServicePanel />
+    <VoiceStatePanel />
     <NetworkPanel />
     <div class="row">
       <AiBoxPanel />
@@ -30,10 +31,11 @@ import PrecheckPanel from '../components/PrecheckPanel.vue'
 import SpeechServicePanel from '../components/SpeechServicePanel.vue'
 import AiBoxPanel from '../components/AiBoxPanel.vue'
 import AiBoxEnvPanel from '../components/AiBoxEnvPanel.vue'
+import VoiceStatePanel from '../components/VoiceStatePanel.vue'
 
 export default {
   name: 'HomeView',
-  components: { NetworkPanel, StatusBar, TaskProgress, TextCommand, ImagePreview, ConfigPanel, PrecheckPanel, SpeechServicePanel, AiBoxPanel, AiBoxEnvPanel },
+  components: { NetworkPanel, StatusBar, TaskProgress, TextCommand, ImagePreview, ConfigPanel, PrecheckPanel, SpeechServicePanel, AiBoxPanel, AiBoxEnvPanel, VoiceStatePanel },
   data() {
     return {
       connected: false,

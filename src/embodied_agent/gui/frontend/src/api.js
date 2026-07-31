@@ -40,6 +40,12 @@ export const api = {
   eaiBoxStart: (ip, user, password) => request('POST', '/eai_box/start', { ip, user, password }),
   eaiBoxStop: (ip, user, password) => request('POST', '/eai_box/stop', { ip, user, password }),
   eaiBoxStatus: (ip, user, password) => request('POST', '/eai_box/status', { ip, user, password }),
+  aiBoxDistTest: (ip, user, password) => request('POST', '/ai_box_dist/test', { ip, user, password }),
+  aiBoxDistDeploy: (ip, user, password, pcHost, pcPort) =>
+    request('POST', '/ai_box_dist/deploy', { ip, user, password, pc_host: pcHost, pc_port: pcPort }),
+  aiBoxDistStart: (ip, user, password) => request('POST', '/ai_box_dist/start', { ip, user, password }),
+  aiBoxDistStop: (ip, user, password) => request('POST', '/ai_box_dist/stop', { ip, user, password }),
+  aiBoxDistStatus: (ip, user, password) => request('POST', '/ai_box_dist/status', { ip, user, password }),
   getEaiBoxEnv: () => request('GET', '/eai_box/env'),
   updateEaiBoxEnv: (data) => request('POST', '/eai_box/env', { data }),
   getHostIps: () => request('GET', '/host/ips'),

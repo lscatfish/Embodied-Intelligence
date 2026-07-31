@@ -14,6 +14,7 @@
         <router-link to="/color-calibration" class="nav-link" active-class="active">{{ $t('app.nav.colorCalib') }}</router-link>
         <router-link to="/color-recognition" class="nav-link" active-class="active">{{ $t('app.nav.colorRecognition') }}</router-link>
         <router-link to="/debug" class="nav-link" active-class="active">{{ $t('app.nav.debug') }}</router-link>
+        <router-link to="/deploy" class="nav-link" active-class="active">{{ $t('app.nav.deploy') }}</router-link>
         <router-link to="/logs" class="nav-link" active-class="active">{{ $t('app.nav.logs') }}</router-link>
         <button class="lang-btn" @click="toggleLocale">{{ currentLang === 'zh' ? '中文 / English' : 'English / 中文' }}</button>
       </nav>

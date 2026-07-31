@@ -16,6 +16,7 @@ AI 盒子负责语音唤醒+ASR+TTS，通过 TCP Socket 连接 PC 主控，把�
 - sounddevice（音频采集）
 - numpy
 - pydantic / pydantic-settings
+- piper-tts（离线 TTS 语音合成）
 
 ### 外部模块
 - `aubo_app`：语音处理核心模块（VAD/ASR/TTS），需从项目根目录的 `aubo_dev/` 获取
@@ -94,5 +95,5 @@ JSON over TCP，LF 分隔。
 - **麦克风无法打开**：检查 `arecord -l` 是否列出设备，安装 `portaudio19-dev`
 - **ASR 模型缺失**：确认 `MODELS/asr/` 下有 `conv_frontend.onnx`、`encoder.int32.onnx`、`decoder.int32.onnx`、`tokenizer/`
 - **VAD 模型缺失**：确认 `resources/silero_vad.onnx` 存在
-- **TTS 不可用**：确认 Piper TTS 模型已安装，`aubo_app` 的 `tts_backends` 可正常导入
+- **TTS 不可用**：确认 `piper-tts` 已安装（`pip list | grep piper`），Piper TTS 模型已安装，`aubo_app` 的 `tts_backends` 可正常导入
 - **连接 PC 失败**：检查 `AI_BOX_PC_HOST` 和 `AI_BOX_PC_PORT`，确认 PC 端 `embodied-agent serve` 已启动且 `speech_mode=distributed`

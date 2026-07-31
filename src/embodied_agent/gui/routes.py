@@ -13,6 +13,8 @@ from embodied_agent.agent.tasks.color_recognition_debug import DebugSessionError
 from embodied_agent.config import AppConfig
 from embodied_agent.gui import log_reader
 from embodied_agent.gui.ops import env_file, host_info, speech_env
+from embodied_agent.gui.ops.ai_box_deploy import SERVICE_NAME as DIST_SERVICE_NAME
+from embodied_agent.gui.ops.ai_box_deploy import AiBoxDistDeployer
 from embodied_agent.gui.ops.eai_deploy import SERVICE_NAME, EaiBoxDeployer
 from embodied_agent.gui.server import GuiServer
 
@@ -64,6 +66,15 @@ class EaiBoxRequest(BaseModel):
     ip: str
     user: str
     password: str
+
+
+class AiBoxDistDeployRequest(BaseModel):
+    ip: str
+    user: str
+    password: str
+    pc_host: str | None = None
+    pc_port: int = 8766
+    model_paths: dict[str, str] | None = None
 
 
 class EaiBoxEnvUpdateRequest(BaseModel):
@@ -678,6 +689,64 @@ def create_router(
     async def eai_box_status(req: EaiBoxRequest):
         """检查 systemd 服务状态。"""
         cmd = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user is-active {SERVICE_NAME}"
+        try:
+            ok, out = await _ssh(req.ip, req.user, req.password, cmd, timeout=10)
+            running = out.strip() == "active"
+            return {"ok": running, "msg": "运行中" if running else f"未运行({out.strip()})", "detail": out}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "msg": f"检查失败: {exc}"}
+
+    # ─── AI 盒子分布式模式 SSH 部署 ───
+
+    @router.post("/ai_box_dist/test")
+    async def ai_box_dist_test(req: EaiBoxRequest):
+        """测试 SSH 连接（密码认证）。"""
+        try:
+            ok, out = await _ssh(req.ip, req.user, req.password, "echo ok", timeout=8)
+            return {"ok": ok and "ok" in out, "msg": "连接成功" if ok else f"连接失败: {out}"}
+        except Exception as exc:
+            return {"ok": False, "msg": f"连接失败: {exc}"}
+
+    @router.post("/ai_box_dist/deploy")
+    async def ai_box_dist_deploy(req: AiBoxDistDeployRequest):
+        """一键部署：传输 ai_box_dist + 预打包 venv + systemd 服务 + 启动。"""
+        deployer = AiBoxDistDeployer(
+            req.ip,
+            req.user,
+            req.password,
+            pc_host=req.pc_host,
+            pc_port=req.pc_port,
+            model_paths=req.model_paths,
+        )
+        try:
+            return await asyncio.to_thread(deployer.deploy)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "msg": f"部署失败: {exc}", "steps": []}
+
+    @router.post("/ai_box_dist/start")
+    async def ai_box_dist_start(req: EaiBoxRequest):
+        """启动 systemd 服务。"""
+        cmd = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user start {DIST_SERVICE_NAME} && echo started"
+        try:
+            ok, out = await _ssh(req.ip, req.user, req.password, cmd, timeout=20)
+            return {"ok": ok, "msg": "已启动" if ok else f"启动失败: {out}"}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "msg": f"启动失败: {exc}"}
+
+    @router.post("/ai_box_dist/stop")
+    async def ai_box_dist_stop(req: EaiBoxRequest):
+        """停止 systemd 服务。"""
+        cmd = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user stop {DIST_SERVICE_NAME} && echo stopped"
+        try:
+            ok, out = await _ssh(req.ip, req.user, req.password, cmd, timeout=20)
+            return {"ok": ok, "msg": "已停止" if ok else f"停止失败: {out}"}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "msg": f"停止失败: {exc}"}
+
+    @router.post("/ai_box_dist/status")
+    async def ai_box_dist_status(req: EaiBoxRequest):
+        """检查 systemd 服务状态。"""
+        cmd = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user is-active {DIST_SERVICE_NAME}"
         try:
             ok, out = await _ssh(req.ip, req.user, req.password, cmd, timeout=10)
             running = out.strip() == "active"

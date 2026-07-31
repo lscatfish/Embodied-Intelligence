@@ -1,5 +1,6 @@
 #!/bin/bash
 # AI 盒子分布式客户端安装脚本
+# 优先使用预打包 venv_box.tar.gz（盒子端 pip 不可用时的方案）
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -9,44 +10,53 @@ echo "=== AI 盒子分布式客户端安装 ==="
 
 # 检查 Python
 if ! command -v python3 &>/dev/null; then
-    echo "❌ Python 3 未安装"
+    echo "错误: Python 3 未安装"
     exit 1
 fi
 
-# 创建虚拟环境（如果不存在）
-if [ ! -d "venv" ]; then
-    echo "⏳ 创建虚拟环境..."
-    python3 -m venv venv
-fi
-
-# 激活虚拟环境
-source venv/bin/activate
-
-# 时间校准（嵌入式板子可能无 RTC）
-TIME_DIFF=$(curl -s -I http://1.1.1.1 2>/dev/null | grep -i date | head -1 || true)
-if [ -n "$TIME_DIFF" ]; then
-    REMOTE_TIME=$(echo "$TIME_DIFF" | grep -o 'Date:.*' | cut -d' ' -f2-)
-    if [ -n "$REMOTE_TIME" ]; then
-        CURRENT=$(date +%s)
-        REMOTE=$(date -d "$REMOTE_TIME" +%s 2>/dev/null || echo 0)
-        if [ "$REMOTE" -gt 0 ]; then
-            DIFF=$((CURRENT - REMOTE))
-            if [ ${DIFF#-} -gt 300 ]; then
-                echo "⏳ 时间偏差 ${DIFF}s，校准中..."
-                sudo date -s "$REMOTE_TIME" 2>/dev/null || true
-            fi
-        fi
+# 优先解压预打包 venv
+if [ -f "venv_box.tar.gz" ]; then
+    echo "解压预打包 venv_box.tar.gz..."
+    tar xzf venv_box.tar.gz
+    rm venv_box.tar.gz
+    echo "venv_box 解压完成"
+elif [ -d "venv_box" ]; then
+    echo "venv_box 已存在，跳过解压"
+else
+    echo "未找到预打包 venv，创建本地 venv..."
+    if [ ! -d "venv" ]; then
+        python3 -m venv venv
     fi
+    source venv/bin/activate
+    echo "安装依赖..."
+    # 如果有离线 wheels 目录，优先使用离线安装
+    if [ -d "wheels" ]; then
+        echo "使用离线 wheels 安装..."
+        pip install --upgrade pip --no-index --find-links wheels -q
+        pip install -r requirements.txt --no-index --find-links wheels -q
+    else
+        pip install -r requirements.txt -q
+    fi
+    echo "本地 venv 安装完成"
 fi
 
-# 安装依赖
-echo "⏳ 安装依赖..."
-pip install -r requirements.txt -q
+# 验证 piper-tts 可用
+echo "验证 piper-tts..."
+if [ -d "venv_box" ]; then
+    ./venv_box/bin/python -c "import piper; print('piper-tts OK')" 2>&1 || {
+        echo "警告: piper-tts 未安装或不可用，TTS 功能将失效"
+        echo "请检查 wheels/ 目录是否包含 piper_tts wheel，或手动安装: pip install piper-tts"
+    }
+elif [ -d "venv" ]; then
+    ./venv/bin/python -c "import piper; print('piper-tts OK')" 2>&1 || {
+        echo "警告: piper-tts 未安装或不可用，TTS 功能将失效"
+        echo "请检查 wheels/ 目录是否包含 piper_tts wheel，或手动安装: pip install piper-tts"
+    }
+fi
 
-echo "✅ 安装完成"
 echo ""
+echo "安装完成"
 echo "使用方法:"
-echo "  source venv/bin/activate"
-echo "  python ai_box_client.py --pc-host <PC_IP> --pc-port 8766"
+echo "  ./start.sh"
 echo ""
-echo "或用 systemd 服务管理（见 start.sh / stop.sh）"
+echo "或用 systemd 服务管理"

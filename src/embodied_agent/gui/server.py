@@ -47,6 +47,9 @@ class GuiServer:
     def set_orchestrator(self, orchestrator) -> None:
         """注入 AgentOrchestrator（避免循环依赖）。"""
         self._orchestrator = orchestrator
+        # 注册语音状态回调（分布式模式下实时推送语音状态到前端）
+        if orchestrator and hasattr(orchestrator.ctx.speech, 'on_voice_state_change'):
+            orchestrator.ctx.speech.on_voice_state_change(self.push_voice_state)
 
     # ─── Facade（routes 通过这些方法访问 orchestrator，不穿透私有字段） ───
 
@@ -140,6 +143,10 @@ class GuiServer:
 
     def push_waypoint_update(self, name: str, pose_dict: dict) -> None:
         self._emit("waypoint.update", {"name": name, "pose": pose_dict})
+
+    def push_voice_state(self, state: str, detail: str = "") -> None:
+        """推送语音状态到前端（实时状态面板）。"""
+        self._emit("voice.state", {"state": state, "detail": detail})
 
     # ─── Socket.IO 事件（前端 → 后端） ───
 

@@ -18,7 +18,9 @@
       "colorRecognition": "Task 2 Vision Debug",
       "colorRecognition_en": "Task 2 Vision Debug",
       "debug": "Debug",
-      "debug_en": "Debug"
+      "debug_en": "Debug",
+      "deploy": "Deploy",
+      "deploy_en": "Deploy"
     },
     "language": "Language",
     "language_en": "Language"
@@ -205,6 +207,19 @@
   "logsPage": {
     "back": "Back to Home"
   },
+  "voiceState": {
+    "title": "Voice State",
+    "detail": "Detail",
+    "history": "Recent States",
+    "noHistory": "No state history",
+    "idle": "Idle",
+    "listening": "Listening",
+    "wakeup": "Woken Up",
+    "recording": "Recording",
+    "thinking": "Thinking",
+    "speaking": "Speaking",
+    "error": "Error"
+  },
   "networkPanel": {
     "title": "Host Network",
     "iface": "Interface",
@@ -351,5 +366,30 @@
     "noImage": "No capture yet",
     "guessedColor": "Guess",
     "area": "Area"
+  },
+  "deploy": {
+    "title": "Box Deployment",
+    "modeSelect": "Architecture Mode",
+    "modeBridge": "Bridge Mode",
+    "modeBridgeDesc": "Box handles audio I/O only; PC runs all AI inference",
+    "modeDistributed": "Distributed Mode",
+    "modeDistributedDesc": "AI Box runs full speech pipeline (wake+ASR+TTS); PC handles LLM/vision/control",
+    "sshConfig": "SSH Connection",
+    "ip": "IP",
+    "user": "Username",
+    "password": "Password",
+    "passwordPlaceholder": "Enter each time",
+    "pcHost": "PC IP (auto-detect if empty)",
+    "pcHostPlaceholder": "Auto-detect",
+    "pcPort": "PC Port",
+    "test": "Test Connection",
+    "deploy": "Deploy",
+    "deploying": "Deploying…",
+    "start": "Start",
+    "stop": "Stop",
+    "status": "Status",
+    "deployWait": "Deploying (transfer + config + systemd), may take 1-3 minutes...",
+    "deployFailed": "Deploy failed",
+    "steps": "Deploy Steps"
   }
 }

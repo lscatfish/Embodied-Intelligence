@@ -79,6 +79,12 @@ class DistributedServer:
         self._stop_event = asyncio.Event()
         self._watchdog_task: asyncio.Task | None = None
 
+        # ─── 语音状态跟踪（用于 Web 实时显示）───
+        # 状态机：idle → listening → wakeup → recording → thinking → speaking → idle
+        self._voice_state = "idle"  # 当前语音状态
+        self._voice_detail = ""     # 状态详情（如识别到的文本）
+        self._state_callbacks: list[Callable[[str, str], None]] = []  # 状态变化回调
+
     # ─── SpeechProtocol 接口 ───
 
     @property
@@ -98,9 +104,34 @@ class DistributedServer:
     def on_connection_change(self, callback: Callable[[bool], None]) -> None:
         self._connection_change_callbacks.append(callback)
 
+    def on_voice_state_change(self, callback: Callable[[str, str], None]) -> None:
+        """注册语音状态变化回调（用于 Web 实时显示）。
+
+        callback(state: str, detail: str)
+        state: idle/listening/wakeup/recording/thinking/speaking/error
+        detail: 状态详情（如识别到的文本、错误信息）
+        """
+        self._state_callbacks.append(callback)
+
+    def _set_voice_state(self, state: str, detail: str = "") -> None:
+        """更新语音状态并广播给所有回调。"""
+        if self._voice_state == state and self._voice_detail == detail:
+            return
+        self._voice_state = state
+        self._voice_detail = detail
+        self._log("distributed", "voice_state", f"{state}: {detail}" if detail else state)
+        for cb in self._state_callbacks:
+            try:
+                result = cb(state, detail)
+                if asyncio.iscoroutine(result):
+                    asyncio.create_task(result)
+            except Exception:  # noqa: BLE001
+                _log.exception("voice_state callback failed")
+
     @logged("distributed")
     async def speak(self, text: str) -> None:
         """让盒子播报文本。"""
+        self._set_voice_state("speaking", text[:50])  # 截取前50字避免过长
         await self._send_to_box(create_speak_text(text, request_id=self._new_request_id()))
 
     # 预合成 WAV 文件名 → 中文文本映射
@@ -128,10 +159,12 @@ class DistributedServer:
         text = self._WAV_TEXT_MAP.get(filename)
         if text:
             # 找到映射，用文本 TTS 代替文件播放
+            self._set_voice_state("speaking", text)
             await self._send_to_box(create_speak_text(text, request_id=self._new_request_id()))
         else:
             # 未映射的文件，回退到发文件路径（盒子端可能有自己的音频文件）
             _log.warning("未映射的语音文件: %s，尝试直接发送文件路径", filename)
+            self._set_voice_state("speaking", filename)
             await self._send_to_box(create_speak_file(filename, request_id=self._new_request_id()))
 
     @logged("distributed")
@@ -252,6 +285,7 @@ class DistributedServer:
         if msg.msg_type == MessageType.VOICE_COMMAND:
             command = msg.data.get("command", "")
             self._log("distributed", "voice_command", f"语音指令: {command}")
+            self._set_voice_state("thinking", command)  # 收到指令，Agent 处理中
             for cb in self._asr_callbacks:
                 result = cb(command)
                 if asyncio.iscoroutine(result):
@@ -260,6 +294,7 @@ class DistributedServer:
         elif msg.msg_type == MessageType.WAKEUP_DETECTED:
             word = msg.data.get("wakeup_word", "")
             self._log("distributed", "wakeup", f"唤醒检测: {word}")
+            self._set_voice_state("wakeup", word)  # 唤醒成功
             for cb in self._wakeup_callbacks:
                 result = cb()
                 if asyncio.iscoroutine(result):
@@ -272,6 +307,7 @@ class DistributedServer:
             req_id = msg.data.get("request_id", "")
             if req_id == self._tts_request_id:
                 self._tts_event.set()
+                self._set_voice_state("idle")  # 播报完成，回到待机
                 for cb in self._tts_finished_callbacks:
                     result = cb()
                     if asyncio.iscoroutine(result):
