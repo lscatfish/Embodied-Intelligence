@@ -1,0 +1,228 @@
+"""issue #128：N 点标定网格形状（GridShape 对象体系 + start shape 参数 + shapes 端点）。"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+cv2 = pytest.importorskip("cv2")
+
+from fastapi import FastAPI  # noqa: E402  # cv2 importorskip 之后的延迟导入
+from fastapi.testclient import TestClient  # noqa: E402
+
+from embodied_agent.calibration.grid_shapes import GRID_SHAPES, resolve_shape, shapes_info  # noqa: E402
+
+
+class TestGridShapes:
+    """形状对象体系：注册表 + 逐形状几何正确性。"""
+
+    def test_total_points_matches_offsets_length(self):
+        step = 0.04
+        for shape in GRID_SHAPES.values():
+            offsets = shape.offsets(step)
+            assert len(offsets) == shape.total_points
+            assert len(set(offsets)) == shape.total_points  # 无重复点位
+
+    def test_default_shape_is_grid3x3(self):
+        shape = resolve_shape("grid3x3")
+        assert shape.total_points == 9
+        # 行优先 3×3，中心为观察位
+        assert shape.offsets(0.04)[4] == (0.0, 0.0)
+
+    def test_ring8_excludes_center(self):
+        shape = resolve_shape("ring8")
+        offsets = shape.offsets(0.04)
+        assert shape.total_points == 8
+        assert (0.0, 0.0) not in offsets
+        assert (-0.04, -0.04) in offsets  # 其余 3×3 点位保留
+
+    def test_cross5_is_center_plus_edge_midpoints(self):
+        shape = resolve_shape("cross5")
+        offsets = shape.offsets(0.04)
+        assert shape.total_points == 5
+        assert (0.0, 0.0) in offsets
+        assert (-0.04, -0.04) not in offsets  # 四角不在十字内
+        assert (0.04, 0.0) in offsets and (0.0, 0.04) in offsets
+
+    def test_grid4x4_half_integer_offsets(self):
+        shape = resolve_shape("grid4x4")
+        offsets = shape.offsets(0.04)
+        assert shape.total_points == 16
+        # 相邻点间距 = step（与 3×3 同语义）→ 半整数倍偏移，不含 (0,0)
+        assert (0.0, 0.0) not in offsets
+        assert (-0.06, -0.06) in offsets and (0.06, 0.06) in offsets
+
+    def test_resolve_unknown_raises(self):
+        with pytest.raises(LookupError, match="未知网格形状"):
+            resolve_shape("nope")
+
+    def test_shapes_info_lists_all(self):
+        info = {s["name"]: s for s in shapes_info()}
+        assert set(info) == {"grid3x3", "ring8", "cross5", "grid4x4"}
+        assert info["ring8"]["total_points"] == 8
+        assert all(s["label"] for s in info.values())
+
+
+# ─── 路由接缝 ───
+
+
+@pytest.fixture
+def shape_app(tmp_path):
+    """带标定路由的 TestClient（mock gui/ctx + 状态驱动 robot；结构同 test_calibration_api）。"""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from embodied_agent.config import AppConfig
+    from embodied_agent.gui.routes import create_router
+    from embodied_agent.robot.pose import RobotPose
+
+    cfg = AppConfig(_env_file=None)
+    cfg.vision_backend = "opencv"
+
+    img_dir = tmp_path / "images"
+    img_dir.mkdir()
+
+    gui = MagicMock()
+    gui.waypoints = MagicMock()
+    obs_pose = RobotPose(x=0.3, y=0.1, z=0.15)
+    gui.waypoints.get = MagicMock(return_value=obs_pose)
+
+    ctx = MagicMock()
+    latest_image = {"path": None}
+
+    async def fake_capture():
+        return latest_image["path"]
+
+    ctx.vision.capture_task_card = AsyncMock(side_effect=fake_capture)
+    gui.get_context = MagicMock(return_value=ctx)
+    gui._latest_image = latest_image
+
+    # 状态驱动 robot：move_to 更新当前位姿，get_pose 读回（world 合成随点位变化，防退化）
+    robot_state = {"pose": RobotPose(x=0.32, y=0.12, z=0.09)}  # anchor 预备位
+
+    async def fake_move_to(pose):
+        robot_state["pose"] = pose
+
+    async def fake_get_pose():
+        return robot_state["pose"]
+
+    async def fake_goto(name):
+        robot_state["pose"] = obs_pose
+        return True
+
+    robot = MagicMock()
+    robot.get_pose = AsyncMock(side_effect=fake_get_pose)
+    robot.move_to = AsyncMock(side_effect=fake_move_to)
+    robot.goto_waypoint = AsyncMock(side_effect=fake_goto)
+
+    router = create_router(gui, cfg, calibration=None, homography_dir=str(tmp_path), robot=robot, image_dir=str(img_dir))
+    app = FastAPI()
+    app.include_router(router)
+    return TestClient(app), tmp_path, gui
+
+
+def _write_block_image(img_dir, name, cx, cy):
+    img = np.zeros((480, 640, 3), dtype=np.uint8)
+    img[:] = (40, 40, 40)
+    box = cv2.boxPoints(((cx, cy), (60, 60), 0)).astype(np.int32)
+    cv2.fillPoly(img, [box], (0, 0, 220))
+    path = str(img_dir / name)
+    cv2.imwrite(path, img)
+    return path
+
+
+def _start_anchor_sweep_all(client, gui, tmp_path, total):
+    """start → anchor → 按游标扫完全部点（每点不同像素位置），返回最后一次 sweep 响应。"""
+    assert client.post("/api/calibration/homography/anchor").status_code == 200
+    img_dir = tmp_path / "images"
+    last = None
+    for i in range(total):
+        gui._latest_image["path"] = _write_block_image(img_dir, f"{i:02d}_pt.jpeg", 100 + (i % 4) * 140, 100 + (i // 4) * 110)
+        last = client.post("/api/calibration/homography/sweep")
+        assert last.status_code == 200
+    return last.json()
+
+
+class TestShapeApi:
+    """start shape 参数 + shapes 端点 + N 点全流程。"""
+
+    def test_shapes_endpoint_lists_four(self, shape_app):
+        client, *_ = shape_app
+        resp = client.get("/api/calibration/homography/shapes")
+        assert resp.status_code == 200
+        by_name = {s["name"]: s for s in resp.json()["shapes"]}
+        assert set(by_name) == {"grid3x3", "ring8", "cross5", "grid4x4"}
+        assert by_name["grid4x4"]["total_points"] == 16
+
+    def test_start_unknown_shape_400(self, shape_app):
+        client, *_ = shape_app
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "nope"})
+        assert resp.status_code == 400
+        assert "未知网格形状" in resp.json()["detail"]
+
+    def test_start_default_shape_grid3x3(self, shape_app):
+        client, *_ = shape_app
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs"})
+        assert resp.status_code == 200
+        assert resp.json()["total_points"] == 9
+        view = client.get("/api/calibration/homography/session").json()
+        assert view["shape"] == "grid3x3"
+        assert len(view["records"]) == 9
+
+    def test_ring8_full_flow(self, shape_app):
+        """8 点去心全流程：start(ring8) → 8 点扫完进 review → finish 8 点求解成功。"""
+        client, tmp_path, gui = shape_app
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "ring8"})
+        assert resp.status_code == 200
+        assert resp.json()["total_points"] == 8
+
+        last = _start_anchor_sweep_all(client, gui, tmp_path, 8)
+
+        assert last["phase"] == "review"
+        assert last["total"] == 8
+        view = client.get("/api/calibration/homography/session").json()
+        assert view["shape"] == "ring8"
+        assert len(view["records"]) == 8
+        assert all(r["status"] == "confirmed" for r in view["records"])
+
+        resp = client.post("/api/calibration/homography/finish")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["point_count"] == 8
+        assert "reprojection_error_px" in data
+
+    def test_cross5_full_flow(self, shape_app):
+        """十字 5 点全流程含 finish 求解（issue #128 待做第 3 条：最易退化的形状必须验证求解路径）。"""
+        client, tmp_path, gui = shape_app
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "cross5"})
+        assert resp.json()["total_points"] == 5
+
+        last = _start_anchor_sweep_all(client, gui, tmp_path, 5)
+
+        assert last["phase"] == "review"
+        resp = client.post("/api/calibration/homography/finish")
+        assert resp.status_code == 200
+        assert resp.json()["point_count"] == 5
+
+    def test_cross5_cursor_and_bounds(self, shape_app):
+        """十字 5 点：游标/越界/收尾全部按形状的 total_points 泛化。"""
+        client, tmp_path, gui = shape_app
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "cross5"})
+        assert resp.json()["total_points"] == 5
+        assert client.post("/api/calibration/homography/anchor").status_code == 200
+
+        # 指定 index 重扫语义按 5 点校验
+        assert client.post("/api/calibration/homography/sweep", json={"index": 5}).status_code == 400
+        gui._latest_image["path"] = _write_block_image(tmp_path / "images", "pt4.jpeg", 320, 240)
+        resp = client.post("/api/calibration/homography/sweep", json={"index": 4})
+        assert resp.status_code == 200
+        assert resp.json()["index"] == 4
+
+        last = None
+        img_dir = tmp_path / "images"
+        for i in range(5):
+            gui._latest_image["path"] = _write_block_image(img_dir, f"c{i:02d}.jpeg", 120 + i * 110, 140 + i * 60)
+            last = client.post("/api/calibration/homography/sweep")
+            assert last.status_code == 200
+        assert last.json()["phase"] == "review"
+        # 扫完后缺省调用被拒（游标越界 400），须指定 index 重扫
+        assert client.post("/api/calibration/homography/sweep").status_code == 400

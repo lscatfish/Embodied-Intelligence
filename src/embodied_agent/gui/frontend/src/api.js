@@ -87,12 +87,14 @@ export const api = {
   homographySetDefault: (waypoint, layer) => request('POST', '/calibration/homography/layers/default', { waypoint, layer }),
   homographyDeleteLayer: (waypoint, layer) => request('DELETE', `/calibration/homography/layers/${encodeURIComponent(waypoint)}/${encodeURIComponent(layer)}`),
   homographySession: () => request('GET', '/calibration/homography/session'),
-  homographyStart: (waypoint, layerName, color = 'RED', gridStepMm = 40, force = false) =>
+  homographyShapes: () => request('GET', '/calibration/homography/shapes'),
+  homographyStart: (waypoint, layerName, color = 'RED', gridStepMm = 40, shape = 'grid3x3', force = false) =>
     request('POST', '/calibration/homography/start', {
       waypoint,
       layer_name: layerName,
       color,
       grid_step_mm: gridStepMm,
+      shape,
       force,
     }),
   homographyAnchor: () => request('POST', '/calibration/homography/anchor'),

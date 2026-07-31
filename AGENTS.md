@@ -75,6 +75,8 @@ vision/opencv/homography.py  HomographyModel（单应性标定+像素→世界�
 vision/opencv/backend.py     OpenCVDetectBackend（CAPTURE+DetectionService+homography+位移补偿）
 vision/colors.py             中英颜色映射（红 ↔ RED）
 calibration/offset.py        CalibrationService：固定偏移校核（识别→理论位→示教微调→样本→平均→offset.json 热更新）
+calibration/grid_shapes.py   GridShape 扫点网格形状对象体系（注册表按名解析；grid3x3/ring8/cross5/grid4x4，N 点扩展只动这里）
+calibration/homography_sweep.py HomographySweepService 标定扫点会话服务（会话 dataclass + 网格/合成/检测/求解编排，issue #127 从 gui/routes.py 提取）
 ai/client.py                 AIClient（AsyncOpenAI）
 speech/client.py             SpeechClient（WS 事件分发，自动重连）
 logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/异常日志
