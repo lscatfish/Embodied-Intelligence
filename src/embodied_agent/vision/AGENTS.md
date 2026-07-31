@@ -11,10 +11,10 @@
 - `service.py` — VisionService（检测路由 + 同色消歧，消歧阈值 20mm 基坐标）+ WorldState（已放置状态/建图缓存，唯一事实来源）
 - `models.py` — VisionObject/BlockObject/TrayObject 数据类（携带绝对坐标、capture_pose，可产出 PickTarget）
 - `colors.py` — 颜色映射：中文（AI 输出/播报）↔ 英文大写（VM 命令）
-- `opencv/backend.py` — OpenCVDetectBackend：组合 detector + homography，像素级检测委托 `DetectionService`；多层标定（"waypoint@layer"），支持标定热更新
+- `opencv/backend.py` — OpenCVDetectBackend：组合 detector + homography，像素级检测委托 `DetectionService`；多层标定（"waypoint@layer"）+ 用途层解析（`tray_floor` / `tray_block_top`），支持标定热更新
 - `opencv/detection_service.py` — `DetectionService`：色块检测统一入口（构造注入 detector + color_profiles），显式 `SearchPolicy` 策略；`find_candidates` 供颜色标定页用
 - `opencv/detector.py` — HSV 颜色块检测管线（6 色同逻辑，仅阈值不同）
-- `opencv/homography.py` — HomographyModel：像素 → 世界坐标映射；标定存 `data/calibration/homography/{waypoint}/{layer}.json`
+- `opencv/homography.py` — HomographyModel：像素 → 世界坐标映射；标定存 `data/calibration/homography/{waypoint}/{layer}.json`，`_meta.json` 记录 `default_layer` 与 `purpose_layers`（issue #132）
 - `opencv/color_profile.py` — 颜色档案：标定时采样 HSV 分布，检测时编译为过滤档案；存 `data/calibration/colors/{waypoint}.json`
 
 ## 关键约定
@@ -27,11 +27,18 @@
 - **单例接线**：`cli.py` 组合根创建 `DetectionService` 全局单例，注入 `OpenCVDetectBackend.load_all()` 与 `create_router()`；`ColorProfileStore` 随该单例全局共享，标定页写盘与 OpenCV 后端/GUI 路由检测缓存天然一致（issue #94）。
 - **VM 协议切换**：`config.vm_protocol`（.env `VM_PROTOCOL`）经 `create_protocol()` 注入 VmClient。
 - **坐标系约定**：统一绝对坐标（基坐标系，米），angle 为世界系逆时针正（= Rz，度）。VM 报"图像顺时针为正"，协议层解析时已取反；OpenCV 侧 transform_angle 直接输出世界系角。完整约定见 `docs/design/coordinate-system.md`；VM 报文权威说明见 `docs/VisionMaster_TCP视觉接口协议.md`。
+- **多层标定与层用途（issue #132）**：同一观察位可在不同高度各建一层，运行时按用途选层。
+  - 机制基石：扫点时标记物全程静止、相机纯平移，世界坐标由机械臂恒等式 `world = F + (P_obs − Pᵢ)` 合成，因此任意高度平面都可用同一流程建层（色卡平放槽底=底板层；物块放槽里=槽内物块顶层）。
+  - 用途枚举：`tray_floor`（托盘底板层）与 `tray_block_top`（槽内物块层），`PURPOSE_LABELS` 提供中文标签。指派持久化在 `{waypoint}/_meta.json` 的 `purpose_layers`。
+  - 消费点：`find_tray` / `detect_trays` / `confirm_placed` / `find_tray_detailed` 缺省时按 `tray_floor` 取层解算托盘 XY；`place_anchor_z()` 提供 `tray_block_top` 层的 `anchor_z`，由 `TrayObject.z` 覆写为放置工作高度。
+  - 回退语义：`purpose_layer()` 未指派/未加载返回 `None`（调用方回退默认层）。`place_anchor_z()` 未指派时回退**默认层** `anchor_z`（= #132 前行为）——不能沿用检测层 z：检测层为底板层时那是槽底高度，press 会压到槽底以下把物块怼进托盘；无已加载层时返回 `None`（调用方维持检测层 z）。
+  - `TrayObject.z` 语义：托盘 XY 在底板层解算，但 z 是放置工作高度（槽内物块顶层 `anchor_z`，未指派回退默认层 `anchor_z`）；显式传层的调试/校核路径不做 z 覆写。
 - **协议扩展方式**：视觉侧改协议（如规划中的 V3：请求携带机器人位姿 x,y,r、VM 直接返回世界坐标）时，新增 `VmProtocolV3` 策略类并注册进 `protocol.py` 的 `_PROTOCOLS` 表，再把 .env 的 `VM_PROTOCOL` 切到新 name——业务层（VisionService/任务对象）不动。
 
 ## 注意事项
 
 - VM 无标定层/图像证据概念：VmDetectAdapter 的 reload/remove 是空实现，`VisionService.evidence_backend` 对 VM 后端返回 None（isinstance 判能力），带证据检测仅 OpenCV 可用。
+- **畸变与精度（issue #142）**：当前链路不纠畸变；真机实测表明，在工作包络 r≤980px 范围内镜头畸变低于噪声底——标定残差 0.1px 级平坦、边缘 30mm 物块边长 29.5~30.2mm 无半径趋势、静态物边缘重复测量 σ=0.04mm。超出该半径范围未测。量化评论与原始数据见 GitHub issue #142 评论：https://github.com/lscatfish/Embodied-Intelligence/issues/142#issuecomment-5146220499。issue 保持 open 半关闭；重开条件：业务进入 r>1000px / #132 修完复验仍超差 / 换相机镜头。
 - 调用方面向 DetectBackend Protocol 编程，不要 isinstance 下转到具体后端类。
 - 消歧与占用比较只在基坐标系进行（不同拍照位姿下相机坐标不可比）。
 - capture_pose 由 VisionService 在检测时记录，缺失时 to_pick_target/to_place_target 会抛错。
