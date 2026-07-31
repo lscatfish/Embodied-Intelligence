@@ -1,8 +1,8 @@
 """HomographyModel：一个观察位 × 一个标定层 = 一个实例。像素 → 世界坐标映射。
 
 标定层（layer）：同一观察位可按高度存多份标定（高层粗定位、低层精校准），
-层 = 层名 + 高度 Z（米，与 config.work_z 同单位）。运行时识别按（观察位, 层）取模型，
-缺省用该观察位的默认层（{waypoint}/_meta.json 记录）。
+层 = 层名 + anchor_z（anchor 对齐时法兰 Z，米，与 config.work_z 同单位；≈物块顶面）。
+运行时识别按（观察位, 层）取模型，缺省用该观察位的默认层（{waypoint}/_meta.json 记录）。
 
 存储（目录制）：
     data/calibration/homography/{waypoint}/{layer}.json   每层的矩阵与元数据
@@ -33,10 +33,10 @@ _META_FILE = "_meta.json"
 class HomographyModel:
     """单应性矩阵模型。标定时从点对计算，运行时做像素→世界坐标映射。"""
 
-    def __init__(self, waypoint: str, layer: str = DEFAULT_LAYER, height: float = 0.0):
+    def __init__(self, waypoint: str, layer: str = DEFAULT_LAYER, anchor_z: float = 0.0):
         self.waypoint = waypoint
         self.layer = layer
-        self.height = height  # 标定平面 Z（米）
+        self.anchor_z = anchor_z  # anchor 对齐时法兰 Z（米）≈物块顶面；纯元数据，不参与解算
         self._matrix: np.ndarray | None = None
         self._reproj_error: float = 0.0
         self._point_count: int = 0
@@ -116,7 +116,7 @@ class HomographyModel:
         data = {
             "waypoint": self.waypoint,
             "layer": self.layer,
-            "height": self.height,
+            "anchor_z": self.anchor_z,
             "matrix": self._matrix.tolist() if self._matrix is not None else None,
             "calibrated_at": self._calibrated_at,
             "point_count": self._point_count,
@@ -138,7 +138,8 @@ class HomographyModel:
             self._reproj_error = data.get("reprojection_error_px", 99.0)
             self._point_count = data.get("point_count", 0)
             self._calibrated_at = data.get("calibrated_at", "")
-            self.height = data.get("height", self.height)
+            # 旧格式回退：anchor_z 更名前字段为 height（issue #125）
+            self.anchor_z = data.get("anchor_z", data.get("height", self.anchor_z))
             pose = data.get("calibration_pose")
             self.calibration_pose = tuple(pose) if pose else None
             return True
