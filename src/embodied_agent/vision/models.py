@@ -24,7 +24,7 @@ class VisionObject:
 
     x: float  # 绝对坐标 x（米）
     y: float  # 绝对坐标 y（米）
-    z: float = 0.0  # 绝对坐标 z（米，工作高度）
+    z: float = 0.0  # 工作高度（米）：OpenCV=标定层 anchor_z（≈物块顶面），VM=config.work_z
     angle: float = 0.0  # 世界系逆时针正（度）
     capture_pose: RobotPose | None = None
 

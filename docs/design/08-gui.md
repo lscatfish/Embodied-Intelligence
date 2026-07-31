@@ -531,13 +531,12 @@ class AgentLogger:
 | GET | `/api/calibration/homography/layers` | 某观察位的全部标定层（`waypoint` 参数） |
 | POST | `/api/calibration/homography/layers/default` | 切换默认层 `{waypoint, layer}` |
 | DELETE | `/api/calibration/homography/layers/{waypoint}/{layer}` | 删除指定标定层 |
-| GET | `/api/calibration/homography/session` | 当前标定会话全量状态（切页恢复） |
-| POST | `/api/calibration/homography/start` | 开始新层 `{waypoint, layer_name, height, force?}`；已有会话且 `force=false` 返回 409 |
-| POST | `/api/calibration/homography/collect` | 采集当前点（拍照 + 检测色块） |
-| POST | `/api/calibration/homography/nudge` | Z 微调 `{dz}`，新 Z 直接透传 `move_to`（Z 保护只剩 RobotService 的 `z_lower_m` 目标预检），不再限幅 |
-| POST | `/api/calibration/homography/confirm` | 确认对齐并记录世界坐标 |
-| POST | `/api/calibration/homography/skip` | 跳过当前点 |
-| POST | `/api/calibration/homography/finish` | 求解并保存标定层；首层自动成默认层；保存后热更新识别后端免重启 |
+| GET | `/api/calibration/homography/session` | 当前标定会话全量状态（切页恢复）：`phase(anchor|sweep|review)`、`waypoint`、`layer_name`、`color`、`grid_step_mm`、`anchor({x,y,z})`、`point_index`、`total_points`、`records`（每点含 `status/pixel_xy/world_xy/image_filename/detection/fail_reason/excluded`，`excluded` 为人工剔除标记，与检测失败区分——前端"重扫失败点"判定用此字段，不再匹配 `fail_reason` 文案；sweep 重扫该点时复位为 false） |
+| POST | `/api/calibration/homography/start` | 开始新层 `{waypoint, layer_name, color="RED", grid_step_mm=40, force=false}`；不移动机器人（用户已用示教器对准物块），会话进入 anchor 阶段；已有会话且 `force=false` 返回 409 |
+| POST | `/api/calibration/homography/anchor` | anchor 对齐确认：GETPOSE 记录物块世界坐标 F（`F.z` 即该层 `anchor_z`），臂自动回观察位，`phase→sweep` |
+| POST | `/api/calibration/homography/sweep` | 扫一个点 `{index?}`：臂移到 3×3 网格位姿（以观察位为中心、`±grid_step_mm`、同 Z 同姿态纯平移）→ 拍照 → `DetectionService` 检测 → 按平移恒等式合成点对（`world = F + (P_obs − Pᵢ)`，Pᵢ 取移动后实测位姿）；检测失败自动 `skipped` 并带 `fail_reason` 分案引导；缺省按游标顺序扫、可指定 `index` 重扫，9 点扫完 `phase→review` |
+| POST | `/api/calibration/homography/exclude` | 复核环节剔除误识别点 `{index}`（置 `skipped`，`fail_reason="人工剔除（误识别）"`）；仅 review（复核）阶段可用，其他阶段返回 400（前端剔除按钮也只在 review 阶段显示） |
+| POST | `/api/calibration/homography/finish` | 求解并保存标定层；首层自动成默认层；保存后热更新识别后端免重启。可选请求体 `{anchor_z?}`（米）：手动修正层高度，缺省取 anchor 时刻法兰 Z（前端会话区提供 anchor Z 输入框，mm） |
 | DELETE | `/api/calibration/homography/{waypoint}` | 删除该观察位全部标定层 |
 | GET | `/api/eai_box/env` | 读取 bridge_dist `.env` |
 | POST | `/api/eai_box/env` | 保存 bridge_dist `.env` |

@@ -126,30 +126,50 @@ class RobotService:
 
     # ─── 抓取 / 放置序列 ───
 
+    def _grip_heights(self, work_z: float) -> tuple[float, float]:
+        """抓放高度解算：(hover_z, press_z)，全部相对工作高度（anchor_z / work_z）。
+
+        hover = 工作高度 + hover_clearance（高于物块顶，保证接近轨迹不扫到物块）；
+        下降终点 press = 工作高度 + pick_press_offset（负值=轻压弹簧）。
+        对最低点 press_z 做 Z 下限预检——抓放通道曾绕过预检，
+        过期绝对高度配置直接导致臂撞向台面（issue #125 撞机修复）。
+        """
+        hover_z = work_z + self._config.hover_clearance
+        press_z = work_z + self._config.pick_press_offset
+        if hover_z <= press_z:
+            raise ValueError(
+                f"配置错误：hover_clearance({self._config.hover_clearance}) 必须大于 "
+                f"pick_press_offset({self._config.pick_press_offset})"
+            )
+        self._check_z_lower(press_z)
+        return hover_z, press_z
+
     @logged("robot")
     async def pick_at(self, target: PickTarget) -> bool:
-        """在绝对坐标目标处吸取：合成位姿 → 上方安全高度 → 下降 → 吸取 → 抬升。"""
+        """在绝对坐标目标处吸取：movel 直线到 hover → 垂直下降 → 吸取 → 垂直抬升。
+
+        接近段用 movel（直线插值）：movej 是关节空间曲线，轨迹不可预测，
+        曾在下降途中扫撞台面/物块（issue #125 撞机修复，用户明确要求直上直下）。
+        """
         pose = self.compute_pick_target(target)
-        safe_z = self._config.safe_height
-        desc = self._config.descend_distance
-        hover = RobotPose(x=pose.x, y=pose.y, z=safe_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
-        await self._client.movej(hover)
-        await self._client.descend(desc)
+        hover_z, press_z = self._grip_heights(pose.z)
+        hover = RobotPose(x=pose.x, y=pose.y, z=hover_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
+        await self._client.movel(hover)
+        await self._client.descend(hover_z - press_z)
         await self._client.grip()
-        await self._client.ascend(desc)
+        await self._client.ascend(hover_z - press_z)
         return True
 
     @logged("robot")
     async def place_at(self, target: PickTarget) -> bool:
-        """在绝对坐标目标处放置：合成位姿 → 上方安全高度 → 下降 → 释放 → 抬升。"""
+        """在绝对坐标目标处放置：movel 直线到 hover → 垂直下降 → 释放 → 垂直抬升。"""
         pose = self.compute_place_target(target)
-        safe_z = self._config.safe_height
-        desc = self._config.descend_distance
-        hover = RobotPose(x=pose.x, y=pose.y, z=safe_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
-        await self._client.movej(hover)
-        await self._client.descend(desc)
+        hover_z, press_z = self._grip_heights(pose.z)
+        hover = RobotPose(x=pose.x, y=pose.y, z=hover_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
+        await self._client.movel(hover)
+        await self._client.descend(hover_z - press_z)
         await self._client.release()
-        await self._client.ascend(desc)
+        await self._client.ascend(hover_z - press_z)
         return True
 
     # ─── 位姿合成（绝对坐标 → 完整运动位姿） ───

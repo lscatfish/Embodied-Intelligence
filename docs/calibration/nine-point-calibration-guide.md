@@ -192,7 +192,7 @@ VM 用这个值补偿相机位移：
 | 环节 | 代码位置 | 说明 |
 |------|----------|------|
 | 标定采集（CLI） | `src/embodied_agent/calibration/nine_point.py` | 交互式采集 + 求解偏移 |
-| 标定采集（Web） | `src/embodied_agent/gui/frontend/src/views/HomographyView.vue` | 九点标定页：多层管理、层名 + 高度必填、误差 >3px 标红但可用、`finish` 后热更新识别后端免重启、切页会话恢复、对齐环节 Z 微调不再限幅（Z 保护只剩 RobotService 的 `z_lower_m` 目标预检） |
+| 标定采集（Web） | `src/embodied_agent/gui/frontend/src/views/HomographyView.vue` | 九点标定页（issue #125 自动扫点流程，详见下文「Web 自动扫点流程」）：多层管理、建层表单 = 层名 + 颜色 + 网格步长（不再填高度）、示教器对准物块一次后 anchor → 自动逐点扫（每点实时显示图像 + 识别框）、复核表格可剔除/重扫、误差 >3px 标红但可用、`finish` 后热更新识别后端免重启、切页会话恢复 |
 | 标定模型 | `src/embodied_agent/vision/opencv/homography.py` | `HomographyModel`：单观察位多标定层、目录制存储、旧格式自动迁移为 `default` 层 |
 | VM 通信 | `src/embodied_agent/vision/vm_client.py` | TCP 发命令、收结果 |
 | 视觉服务 | `src/embodied_agent/vision/service.py` | `detect_blocks`/`detect_trays` 支持可选 `layer` 参数，缺省用该观察位默认层 |
@@ -221,7 +221,7 @@ data/calibration/homography/
 ```
 
 - 旧格式 `{waypoint}.json` 启动/加载时自动迁移为 `{waypoint}/default.json`；
-- 每个 `{layer}.json` 记录标定平面高度 `height`（米），与 `config.work_z` 同单位；
+- 每个 `{layer}.json` 记录 `anchor_z`（米）：anchor 对齐时的法兰 Z（≈物块顶面），与 `config.work_z` 同单位，纯元数据不参与解算；旧格式 json 的 `height` 键加载时自动回退兼容；
 - 识别时显式传入 `layer`，或缺省使用 `_meta.json` 标记的默认层。
 
 ### 推荐用法
@@ -233,6 +233,35 @@ data/calibration/homography/
 | 粗精分阶段 | `coarse` + `fine` 两层 | 先用 `coarse` 粗定位，再移动到 `fine` 高度精校准 |
 
 Web 九点标定页（`/homography`）提供层列表管理：新建层、切换默认层、删除层；列表中重投影误差 >3px 的层标红警示，但仍可继续使用（比赛现场能用先顶着）。
+
+---
+
+## Web 自动扫点流程（issue #125）
+
+旧 Web 九点标定流程（已废弃）要求每个点人工把物块挪到视野中心 → collect 拍照检测 → 示教器对准 → confirm 记录世界坐标，9 次循环耗时且依赖人工对准精度。issue #125 重构为**一次对齐 + 臂自动扫点**：
+
+1. **人工对齐（anchor 预备）**：用户用示教器把吸盘对准物块顶面中心，系统不参与；物块之后**全程不动**。
+2. **start**：`POST /api/calibration/homography/start` `{waypoint, layer_name, color="RED", grid_step_mm=40, force=false}`——不再有 height 参数；不移动机器人，会话进入 `anchor` 阶段。
+3. **anchor**：`POST /api/calibration/homography/anchor`——GETPOSE 记录物块世界坐标 F（法兰位姿），`F.z` 即该层 `anchor_z`；臂自动 goto 观察位，进入 `sweep` 阶段。
+4. **sweep**：`POST /api/calibration/homography/sweep` `{index?}`——臂依次移到 3×3 网格位姿（以观察位为中心、±`grid_step_mm`、同 Z 同姿态纯平移）→ 拍照 → `DetectionService` 检测（与颜色标定/业务识别同一管线，OpenCV 模式 `PROFILE_THEN_DEFAULT`、VM 模式 `DEFAULT_ONLY`，响应带 `color_profile`）→ 合成点对。检测失败不报错，该点自动 `skipped` 并带 `fail_reason` 分案引导文案；缺省按游标顺序扫，可指定 `index` 重扫失败点；9 点扫完进入 `review` 阶段。
+5. **复核（review）**：`POST /api/calibration/homography/exclude` `{index}` 人工剔除误识别点（置 `skipped`），失败点可一键重扫。
+6. **finish**：不变——≥4 个 confirmed 点对求解，首层自动成默认层，保存后热更新识别后端免重启。
+
+### 合成原理：相机纯平移恒等式
+
+物块固定、相机只做纯平移（同 Z 同姿态）时，有恒等式：
+
+```
+像素(臂在 Pᵢ 拍固定块) ≡ 像素(观察位拍「块 + (P_obs − Pᵢ)」)
+```
+
+因此每一点的世界坐标直接合成：
+
+```
+world = F + (P_obs − Pᵢ)
+```
+
+其中 F 是 anchor 时记录的物块世界坐标，P_obs 是观察位点位，Pᵢ 取臂**移动后实测位姿**（GETPOSE，不用指令目标位，消除到位误差）。这与旧「挪块方案」（块挪到网格点、臂始终在观察位拍）严格等价——数学上只是参考系平移，但物块不动、只人工对齐一次，其余 8 个位置由臂按已知位姿自动走完。
 
 ---
 

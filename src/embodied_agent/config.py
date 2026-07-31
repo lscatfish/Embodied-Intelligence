@@ -41,8 +41,11 @@ class AppConfig(BaseSettings):
     capture_positions: int = 3
 
     # ─── 运动参数 ───
-    safe_height: float = 0.15
-    descend_distance: float = 0.05
+    # 抓放高度全部相对工作高度推导（OpenCV=标定层 anchor_z ≈物块顶面；VM=work_z）：
+    # hover = 工作高度 + hover_clearance；下降终点 = 工作高度 + pick_press_offset。
+    # 旧绝对值配置（safe_height/descend_distance）因台面变化过期曾致撞机（issue #125 撞机修复）。
+    hover_clearance: float = 0.05  # 抓放 hover 相对工作高度的抬升余量（米，>0 保证轨迹高于物块顶）
+    pick_press_offset: float = -0.005  # 下降终点相对工作高度的偏移（米，负值=轻压弹簧保证吸附密封）
     robot_speed_default: float = 0.10
     robot_speed_precise: float = 0.05
     # 软限幅（目标预检，不监控轨迹）：Z 下限 = 极限层，低于它的目标位姿一律拒绝
@@ -134,8 +137,8 @@ class AppConfig(BaseSettings):
                 "capture_positions": self.capture_positions,
             },
             "运动参数": {
-                "safe_height": self.safe_height,
-                "descend_distance": self.descend_distance,
+                "hover_clearance": self.hover_clearance,
+                "pick_press_offset": self.pick_press_offset,
                 "robot_speed_default": self.robot_speed_default,
                 "robot_speed_precise": self.robot_speed_precise,
                 "z_lower_m": self.z_lower_m,

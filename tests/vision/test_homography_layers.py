@@ -16,9 +16,9 @@ from embodied_agent.vision.opencv.homography import DEFAULT_LAYER, HomographyMod
 cv2 = pytest.importorskip("cv2")
 
 
-def _make_model(waypoint: str = "obs", layer: str = DEFAULT_LAYER, height: float = 0.1) -> HomographyModel:
+def _make_model(waypoint: str = "obs", layer: str = DEFAULT_LAYER, anchor_z: float = 0.1) -> HomographyModel:
     """构造带简单缩放矩阵的模型（1px = 0.1mm）。"""
-    model = HomographyModel(waypoint=waypoint, layer=layer, height=height)
+    model = HomographyModel(waypoint=waypoint, layer=layer, anchor_z=anchor_z)
     model._matrix = np.array([[0.1, 0, 0], [0, 0.1, 0], [0, 0, 1]], dtype=np.float64)
     model._reproj_error = 0.5
     return model
@@ -28,16 +28,19 @@ class TestLayerStorage:
     """目录制多层存取 + 旧格式迁移。"""
 
     def test_save_and_list_multiple_layers(self, tmp_path):
-        _make_model(layer="high", height=0.45).save(tmp_path)
-        _make_model(layer="low", height=0.30).save(tmp_path)
+        _make_model(layer="high", anchor_z=0.45).save(tmp_path)
+        _make_model(layer="low", anchor_z=0.30).save(tmp_path)
 
         models = HomographyModel.list_layers("obs", tmp_path)
         assert [m.layer for m in models] == ["high", "low"]  # 按层名排序
-        assert models[0].height == 0.45
+        assert models[0].anchor_z == 0.45
         assert models[1].is_calibrated
 
     def test_legacy_file_migrated_to_default_layer(self, tmp_path):
-        """旧格式 {waypoint}.json → {waypoint}/default.json（幂等）。"""
+        """旧格式 {waypoint}.json → {waypoint}/default.json（幂等）。
+
+        旧 json 的 height 键（anchor_z 更名前，issue #125）加载时回退兼容。
+        """
         legacy = tmp_path / "obs.json"
         legacy.write_text(json.dumps({"waypoint": "obs", "height": 0.2, "matrix": np.eye(3).tolist()}))
 
@@ -49,7 +52,7 @@ class TestLayerStorage:
         # 迁移后可正常加载
         model = HomographyModel(waypoint="obs", layer=DEFAULT_LAYER)
         assert model.load(tmp_path)
-        assert model.height == 0.2
+        assert model.anchor_z == 0.2
 
     def test_default_layer_marker_and_fallback(self, tmp_path):
         _make_model(layer="a").save(tmp_path)
@@ -136,7 +139,7 @@ class TestBackendLayerResolution:
 
 @pytest.fixture
 def calib_client(tmp_path):
-    """带标定路由的 TestClient（mock gui/ctx/robot；含红色块图像供 collect 检测）。"""
+    """带标定路由的 TestClient（mock gui/ctx/robot；含红色块图像供 sweep 检测）。"""
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.routes import create_router
     from embodied_agent.robot.pose import RobotPose
@@ -152,7 +155,7 @@ def calib_client(tmp_path):
     cv2.imwrite(img_path, img)
 
     gui = MagicMock()
-    pose = RobotPose(x=0.3, y=0.1, z=0.15)  # 真实值对象：nudge 的 dataclasses.replace 依赖它
+    pose = RobotPose(x=0.3, y=0.1, z=0.15)  # 真实值对象：sweep 网格 move_to 的 dataclasses.replace 依赖它
     gui.waypoints.get = MagicMock(return_value=pose)
     ctx = MagicMock()
     ctx.vision.capture_task_card = AsyncMock(return_value=img_path)
@@ -172,7 +175,7 @@ def calib_client(tmp_path):
 
 
 class TestSessionRoutes:
-    """会话：GET 恢复视图、409 + force、Z 微调限幅。"""
+    """会话：GET 恢复视图、409 + force、anchor/sweep 状态机。"""
 
     def test_session_inactive_when_empty(self, calib_client):
         client, *_ = calib_client
@@ -180,42 +183,127 @@ class TestSessionRoutes:
 
     def test_session_view_after_start(self, calib_client):
         client, *_ = calib_client
-        client.post("/api/calibration/homography/start", json={"waypoint": "obs", "layer_name": "粗层", "height": 0.45})
+        client.post("/api/calibration/homography/start", json={"waypoint": "obs", "layer_name": "粗层"})
         view = client.get("/api/calibration/homography/session").json()
         assert view["active"] is True
+        assert view["phase"] == "anchor"
         assert view["waypoint"] == "obs"
         assert view["layer_name"] == "粗层"
-        assert view["height"] == 0.45
+        assert view["color"] == "RED"
+        assert view["grid_step_mm"] == 40.0
+        assert view["anchor"] is None
         assert len(view["records"]) == 9
         assert all(r["status"] == "pending" for r in view["records"])
 
+    def test_start_does_not_move_robot(self, calib_client):
+        """start 不移动机器人——用户已用示教器预对准（anchor 预备位）。"""
+        client, _, robot, _ = calib_client
+        client.post("/api/calibration/homography/start", json={"waypoint": "obs"})
+        robot.goto_waypoint.assert_not_awaited()
+        robot.move_to.assert_not_awaited()
+
     def test_start_conflict_409_then_force(self, calib_client):
         client, *_ = calib_client
-        client.post("/api/calibration/homography/start", json={"waypoint": "obs", "height": 0.1})
+        client.post("/api/calibration/homography/start", json={"waypoint": "obs"})
 
-        resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "height": 0.1})
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs"})
         assert resp.status_code == 409
         assert resp.json()["detail"]["session"]["active"] is True
 
-        resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "height": 0.2, "force": True})
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "force": True})
         assert resp.status_code == 200
 
-    def test_nudge_moves_and_returns_z(self, calib_client):
+    def test_anchor_records_pose_and_enters_sweep(self, calib_client):
+        """anchor：GETPOSE 记 F（含 anchor_z），臂自动回观察位，阶段切到 sweep。"""
         client, _, robot, _ = calib_client
-        client.post("/api/calibration/homography/start", json={"waypoint": "obs", "height": 0.1})
-        resp = client.post("/api/calibration/homography/nudge", json={"dz": 0.005})
-        assert resp.status_code == 200
-        assert resp.json()["z"] == pytest.approx(0.155)
-        robot.move_to.assert_awaited_once()
+        client.post("/api/calibration/homography/start", json={"waypoint": "obs"})
 
-    def test_nudge_large_dz_allowed(self, calib_client):
-        """nudge 不再限幅：大 dz 直接透传 move_to（Z 保护只剩 service 的 z_lower_m）。"""
-        client, _, robot, _ = calib_client
-        client.post("/api/calibration/homography/start", json={"waypoint": "obs", "height": 0.1})
-        resp = client.post("/api/calibration/homography/nudge", json={"dz": 0.06})
+        resp = client.post("/api/calibration/homography/anchor")
+
         assert resp.status_code == 200
-        assert resp.json()["z"] == pytest.approx(0.21)
-        robot.move_to.assert_awaited_once()
+        data = resp.json()
+        assert data["phase"] == "sweep"
+        assert data["anchor"] == {"x": 0.3, "y": 0.1, "z": 0.15}
+        robot.goto_waypoint.assert_awaited_once_with("obs")
+
+    def test_anchor_twice_rejected(self, calib_client):
+        client, *_ = calib_client
+        client.post("/api/calibration/homography/start", json={"waypoint": "obs"})
+        assert client.post("/api/calibration/homography/anchor").status_code == 200
+        resp = client.post("/api/calibration/homography/anchor")
+        assert resp.status_code == 400
+
+    def test_sweep_before_anchor_rejected(self, calib_client):
+        client, *_ = calib_client
+        client.post("/api/calibration/homography/start", json={"waypoint": "obs"})
+        resp = client.post("/api/calibration/homography/sweep")
+        assert resp.status_code == 400
+
+    def test_sweep_moves_to_grid_and_synthesizes_world(self, calib_client):
+        """sweep 点 0：臂移到观察位+网格偏移(-40mm,-40mm)；world = F + (P_obs − Pᵢ) 合成。"""
+        client, _, robot, _ = calib_client
+        client.post("/api/calibration/homography/start", json={"waypoint": "obs"})
+        client.post("/api/calibration/homography/anchor")
+
+        resp = client.post("/api/calibration/homography/sweep")
+
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "confirmed"
+        # 网格点 0 = 观察位 (-40mm, -40mm)
+        target = robot.move_to.call_args.args[0]
+        assert target.x == pytest.approx(0.3 - 0.04)
+        assert target.y == pytest.approx(0.1 - 0.04)
+        assert target.z == pytest.approx(0.15)  # 同 Z 纯平移
+        # mock 臂实测位姿 = (0.3, 0.1) → world = F + obs − Pᵢ = (0.3, 0.1) = (300, 100)mm
+        assert data["world_xy"][0] == pytest.approx(300.0)
+        assert data["world_xy"][1] == pytest.approx(100.0)
+        assert data["pixel_xy"] is not None
+        assert data["image_filename"] == "00_test.jpeg"
+
+    def test_sweep_advances_to_review_after_nine(self, calib_client):
+        client, *_ = calib_client
+        client.post("/api/calibration/homography/start", json={"waypoint": "obs"})
+        client.post("/api/calibration/homography/anchor")
+        for _ in range(9):
+            client.post("/api/calibration/homography/sweep")
+        view = client.get("/api/calibration/homography/session").json()
+        assert view["phase"] == "review"
+        # 扫完后缺省调用被拒，须指定 index 重扫
+        assert client.post("/api/calibration/homography/sweep").status_code == 400
+        resp = client.post("/api/calibration/homography/sweep", json={"index": 4})
+        assert resp.status_code == 200
+        assert resp.json()["index"] == 4
+
+    def test_exclude_requires_review_phase(self, calib_client):
+        """剔除仅复核阶段可用：sweep 阶段调用返回 400。"""
+        client, *_ = calib_client
+        client.post("/api/calibration/homography/start", json={"waypoint": "obs"})
+        client.post("/api/calibration/homography/anchor")
+        client.post("/api/calibration/homography/sweep")
+        assert client.post("/api/calibration/homography/exclude", json={"index": 0}).status_code == 400
+
+    def test_exclude_marks_confirmed_point_skipped(self, calib_client):
+        client, *_ = calib_client
+        client.post("/api/calibration/homography/start", json={"waypoint": "obs"})
+        client.post("/api/calibration/homography/anchor")
+        for _ in range(9):
+            client.post("/api/calibration/homography/sweep")
+
+        resp = client.post("/api/calibration/homography/exclude", json={"index": 0})
+
+        assert resp.status_code == 200
+        view = client.get("/api/calibration/homography/session").json()
+        assert view["records"][0]["status"] == "skipped"
+        assert view["records"][0]["excluded"] is True
+        assert view["records"][0]["fail_reason"] == "人工剔除（误识别）"
+        # 已 skipped 的点再剔除报 400
+        assert client.post("/api/calibration/homography/exclude", json={"index": 0}).status_code == 400
+        # 重扫复位 excluded 标记
+        assert client.post("/api/calibration/homography/sweep", json={"index": 0}).status_code == 200
+        view = client.get("/api/calibration/homography/session").json()
+        assert view["records"][0]["status"] == "confirmed"
+        assert view["records"][0]["excluded"] is False
 
 
 class TestLayerRoutes:
@@ -241,7 +329,7 @@ class TestLayerRoutes:
         by_name = {layer_info["layer"]: layer_info for layer_info in data["layers"]}
         assert by_name["fine"]["is_default"] is True
         assert by_name["coarse"]["is_default"] is False
-        assert by_name["coarse"]["height"] == 0.45
+        assert by_name["coarse"]["anchor_z"] == 0.45
 
     def test_set_default_layer_reloads_backend(self, calib_client):
         client, ctx, _, calib_dir = calib_client

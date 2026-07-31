@@ -87,6 +87,8 @@ target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W"]
+# 行长不设限：用户明确不喜欢 E501 硬限制，长行交给评审把关（issue #125 期间决定，仓级偏好）
+ignore = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
