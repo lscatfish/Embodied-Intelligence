@@ -36,7 +36,7 @@ class HomographyModel:
     def __init__(self, waypoint: str, layer: str = DEFAULT_LAYER, anchor_z: float = 0.0):
         self.waypoint = waypoint
         self.layer = layer
-        self.anchor_z = anchor_z  # anchor 对齐时法兰 Z（米）≈物块顶面；纯元数据，不参与解算
+        self.anchor_z = anchor_z  # anchor 对齐时法兰 Z（米）≈物块顶面；抓放工作高度的来源（VisionObject.z，issue #125）
         self._matrix: np.ndarray | None = None
         self._reproj_error: float = 0.0
         self._point_count: int = 0

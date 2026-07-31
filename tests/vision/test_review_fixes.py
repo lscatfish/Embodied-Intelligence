@@ -113,6 +113,32 @@ class TestDetectWithDisplacement:
         assert abs(results[0].x - 0.160) < 0.001  # 160mm → 0.160m，未补偿
 
 
+class TestDetectReturnsAnchorZ:
+    """detect 返回的 z = 标定层 anchor_z（抓放工作高度唯一来源，issue #125 撞机修复）。"""
+
+    @pytest.mark.asyncio
+    async def test_z_is_layer_anchor_z(self, tmp_path):
+        from embodied_agent.robot.pose import RobotPose
+        from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+        from embodied_agent.vision.opencv.homography import HomographyModel
+
+        model = HomographyModel(waypoint="obs", anchor_z=0.231)
+        model._matrix = np.array([[0.5, 0, 0], [0, 0.5, 0], [0, 0, 1]], dtype=np.float64)
+        model._reproj_error = 0.5
+
+        img = make_red_block_image(center=(320, 240))
+        cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
+
+        backend = OpenCVDetectBackend(
+            models={"obs@default": model}, defaults={"obs": "default"}, image_dir=str(tmp_path)
+        )
+
+        pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1.0)
+        results = await backend.detect("RED", "obs", pose)
+        assert len(results) == 1
+        assert results[0].z == pytest.approx(0.231)
+
+
 class TestCalibrationRealDetection:
     """标定 confirm 端点使用真实像素检测。"""
 

@@ -167,10 +167,11 @@ class OpenCVDetectBackend:
         *,
         layer: str | None = None,
     ) -> list[VisionObject]:
-        """检测指定颜色目标，返回绝对坐标 VisionObject 列表（x/y 米，angle 度，世界系）。
+        """检测指定颜色目标，返回绝对坐标 VisionObject 列表（x/y/z 米，angle 度，世界系）。
 
         layer: 标定层名；None 时用该观察位的默认层。
         capture_pose: 拍照位姿，用于位移补偿（多点采样：相机从标定位平移到当前位）。
+        z 取标定层 anchor_z（≈物块顶面法兰 Z），供抓放高度解算（issue #125）。
         拍照统一经 VmClient CAPTURE 后取最新图。
         """
         batch = await self.detect_with_evidence(color, waypoint, capture_pose, layer=layer)
@@ -201,7 +202,8 @@ class OpenCVDetectBackend:
             x_mm, y_mm = self._compensate_displacement(x_mm, y_mm, current_pose_xy=current_pose_xy, model=model)
             angle_deg = model.transform_angle(det["corners_px"])
             results.append(
-                VisionObject(x=x_mm / 1000.0, y=y_mm / 1000.0, z=0.0, angle=angle_deg, capture_pose=capture_pose)
+                # z=标定层 anchor_z（≈物块顶面法兰 Z）：抓放工作高度的唯一来源（issue #125 撞机修复）
+                VisionObject(x=x_mm / 1000.0, y=y_mm / 1000.0, z=model.anchor_z, angle=angle_deg, capture_pose=capture_pose)
             )
         return OpenCVDetectionBatch(
             objects=results,

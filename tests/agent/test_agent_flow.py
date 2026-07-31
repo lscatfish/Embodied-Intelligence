@@ -321,18 +321,18 @@ async def test_color_recognition_debug_session_keeps_world_state_for_two_step_am
             key = (waypoint, color_en)
             self._calls[key] = self._calls.get(key, 0) + 1
             if waypoint == "source_area_obs":
-                objects = [VisionObject(x=0.30, y=-0.10, angle=3.0, capture_pose=capture_pose)]
+                objects = [VisionObject(x=0.30, y=-0.10, z=0.23, angle=3.0, capture_pose=capture_pose)]
             elif color_en == "YELLOW":
                 objects = (
-                    [VisionObject(x=0.40, y=0.20, angle=4.0, capture_pose=capture_pose)]
+                    [VisionObject(x=0.40, y=0.20, z=0.23, angle=4.0, capture_pose=capture_pose)]
                     if self._calls[key] == 1
                     else []
                 )
             elif color_en == "RED":
                 objects = (
                     [
-                        VisionObject(x=0.40, y=0.20, angle=1.0, capture_pose=capture_pose),
-                        VisionObject(x=0.52, y=0.21, angle=2.0, capture_pose=capture_pose),
+                        VisionObject(x=0.40, y=0.20, z=0.23, angle=1.0, capture_pose=capture_pose),
+                        VisionObject(x=0.52, y=0.21, z=0.23, angle=2.0, capture_pose=capture_pose),
                     ]
                     if self._calls[key] == 1
                     else []
