@@ -22,7 +22,7 @@ AUBO 机械臂运行 Lua 脚本（AUBOScript），与 PC Agent 通过 TCP 通信
 
 | PC 角色 | 机器人 / Lua 角色 | Lua 脚本 | 手册接口 |
 |---------|-----------------|----------|----------|
-| TCP 客户端（主动连接机械臂） | TCP 服务端（监听 8888） | `robot_tcp_server.aubo` | 10.2 `tcp.server` |
+| TCP 客户端（主动连接机械臂） | TCP 服务端（监听 8888） | `0731LYX_SuperCode.aubo` | 10.2 `tcp.server` |
 
 Lua 脚本调用 `tcp.server.listen(LISTEN_PORT)` 监听，PC 以 `asyncio.open_connection` 主动连接
 `robot_host:robot_port`。脚本带断线重等循环，PC 断开后 Lua 继续监听，无需重启。
@@ -297,7 +297,7 @@ Agent 在调用前后可插入视觉检查。
 
 ## Lua 脚本设计（AUBO 端）
 
-现役脚本：`src/embodied_agent/robot/lua/robot_tcp_server.aubo`
+现役脚本：`src/embodied_agent/robot/lua/0731LYX_SuperCode.aubo`
 
 ### 工作模式
 
@@ -309,10 +309,10 @@ Agent 在调用前后可插入视觉检查。
 ### I/O 配置
 
 ```lua
-SUCTION_IO_TYPE = RobotIOTYPE.RobotToolDO
-SUCTION_IO_NAME = "T_DI/O_00"
+SUCTION_IO_TYPE = RobotIOType.RobotToolDO
+SUCTION_IO_NAME = "T_DI/O_01"
 
-LIGHT_IO_TYPE = RobotIOTYPE.RobotBoardUserDO
+LIGHT_IO_TYPE = RobotIOType.RobotBoardUserDO
 LIGHT_IO_NAME = "U_DO_00"
 ```
 
@@ -334,7 +334,7 @@ LIGHT_IO_NAME = "U_DO_00"
 
 路径：`tools/aubo_smoke_server/main.py`
 
-与现役 `robot_tcp_server.aubo` **同角色**（机器人做 TCP 服务端），协议一致，用于无真机时离线跑通任务流程。
+与现役 `0731LYX_SuperCode.aubo` **同角色**（机器人做 TCP 服务端），协议一致，用于无真机时离线跑通任务流程。
 
 ```python
 @dataclass
@@ -395,7 +395,7 @@ src/embodied_agent/robot/
 ├── service.py              # RobotService（高阶方法：点位、抓放、复位）
 ├── pose.py                 # RobotPose 数据类 + RPY/四元数转换
 └── lua/
-    └── robot_tcp_server.aubo  # 现役 Lua 脚本（机器人做 TCP 服务端）
+    └── 0731LYX_SuperCode.aubo  # 现役 Lua 脚本（机器人做 TCP 服务端）
 
 tools/aubo_smoke_server/
 └── main.py                 # 状态化位姿冒烟服务端（离线联调）

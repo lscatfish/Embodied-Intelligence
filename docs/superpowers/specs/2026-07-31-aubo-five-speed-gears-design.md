@@ -107,7 +107,8 @@ place_at(
 )
 ```
 
-三个参数依次传给 `movej`、`descend` 和 `ascend`。吸盘吸取或释放动作不接收速度挡位。所有参数均为可选，
+三个参数依次传给现有安全抓放流程的 `movel`、`descend` 和 `ascend`。悬停高度及下降距离继续按
+`hover_clearance`、`pick_press_offset` 和工作高度计算，不恢复旧的固定绝对高度。吸盘吸取或释放动作不接收速度挡位。所有参数均为可选，
 所以现有任务编排和调用方保持兼容。
 
 示例：
@@ -139,7 +140,7 @@ await robot.pick_at(
 5. 挡位大小写兼容。
 6. 非法挡位返回 `ERROR,BAD_SPEED_GEAR` 且不执行运动。
 7. Python 客户端每个运动方法生成正确命令，非法挡位不发送。
-8. `RobotService.pick_at()` 和 `place_at()` 将三个挡位传递到对应运动阶段。
+8. `RobotService.pick_at()` 和 `place_at()` 将三个挡位传递到 `movel` 直线接近、下降和抬升阶段。
 9. 未指定挡位的现有业务测试保持通过。
 10. 服务端只在动作到位确认完成后回复 `OK`。
 
