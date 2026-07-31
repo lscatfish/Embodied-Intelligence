@@ -30,7 +30,7 @@ except ImportError:
 from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
 from embodied_agent.config import AppConfig
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
-from embodied_agent.vision.opencv.homography import CALIB_DIR, REPROJ_WARN_PX, HomographyModel
+from embodied_agent.vision.opencv.homography import CALIB_DIR, PURPOSE_LABELS, PURPOSES, REPROJ_WARN_PX, HomographyModel
 
 
 class HomographySessionError(Exception):
@@ -106,6 +106,7 @@ class HomographySession:
     color: str
     grid_step_mm: float
     shape: GridShape
+    purpose: str | None = None  # 层用途（issue #132）：finish 时自动写入 _meta.json 用途指派
     anchor: dict | None = None  # anchor 对齐时法兰位姿 F {"x","y","z"}（米）
     point_index: int = 0  # 游标：下一个待扫点序号
     records: list[SweepRecord] = field(default_factory=list)
@@ -129,6 +130,7 @@ class HomographySession:
             "color": self.color,
             "grid_step_mm": self.grid_step_mm,
             "shape": self.shape.name,  # 网格形状注册名（issue #128，前端恢复显示用）
+            "purpose": self.purpose,  # 层用途（issue #132，前端恢复显示用）
             "anchor": self.anchor,
             "point_index": self.point_index,
             "total_points": self.total_points,
@@ -203,15 +205,20 @@ class HomographySweepService:
         grid_step_mm: float,
         force: bool = False,
         shape_name: str = DEFAULT_SHAPE,
+        purpose: str | None = None,
     ) -> dict:
         """开始标定新层。不移动机器人——用户已用示教器把吸盘对准物块（anchor 预备位）。
 
+        purpose: 层用途（issue #132，tray_floor/tray_block_top），finish 时自动写入
+        _meta.json 用途指派；None = 标准层（无用途指派）。
         已有进行中会话时抛 409（前端弹确认后以 force=true 重试）。
         """
         if self._session is not None and not force:
             raise HomographySessionError(
                 {"message": "已有进行中的标定会话", "session": self.session_view()}, status_code=409
             )
+        if purpose is not None and purpose not in PURPOSES:
+            raise HomographySessionError(f"未知层用途: {purpose!r}（合法值: {list(PURPOSES)}）")
         if self._waypoints.get(waypoint) is None:
             raise HomographySessionError(f"点位 {waypoint} 未示教，请先在点位与校核页示教")
         try:
@@ -219,17 +226,19 @@ class HomographySweepService:
         except LookupError as exc:
             raise HomographySessionError(str(exc)) from exc
         self._session = HomographySession(
-            waypoint=waypoint, layer_name=layer_name, color=color, grid_step_mm=grid_step_mm, shape=shape
+            waypoint=waypoint, layer_name=layer_name, color=color, grid_step_mm=grid_step_mm, shape=shape, purpose=purpose
         )
+        purpose_hint = f"，用途={PURPOSE_LABELS[purpose]}" if purpose else ""
         self._log(
             "homography_start",
-            f"{shape.label}标定开始: {waypoint}/{layer_name}（{color}，{shape.total_points} 点，步长 {grid_step_mm:.0f}mm，待 anchor 对齐）",
+            f"{shape.label}标定开始: {waypoint}/{layer_name}（{color}，{shape.total_points} 点，步长 {grid_step_mm:.0f}mm{purpose_hint}，待 anchor 对齐）",
         )
         return {
             "ok": True,
             "phase": "anchor",
             "waypoint": waypoint,
             "layer_name": layer_name,
+            "purpose": purpose,
             "total_points": shape.total_points,
         }
 
@@ -376,6 +385,7 @@ class HomographySweepService:
         """求解并保存标定层：首层自动成为默认层；保存后热更新识别后端（免重启）。
 
         anchor_z 缺省取 anchor 时刻法兰 Z，可用参数手动修正（前端 finish 前可改）。
+        会话带 purpose（issue #132）时，保存后自动把该层指派为对应用途层。
         """
         session = self._require_session()
         pairs = [(tuple(r.pixel_xy), tuple(r.world_xy)) for r in session.records if r.status == "confirmed"]
@@ -396,17 +406,24 @@ class HomographySweepService:
         # 首层自动成为默认层；后续层不抢默认（用户在层列表显式切换）
         if HomographyModel.default_layer_name(session.waypoint, self._base) is None:
             HomographyModel.set_default_layer(session.waypoint, session.layer_name, self._base)
+        # 用途层指派（issue #132）：建层入口即用途，finish 自动写 _meta.json
+        if session.purpose:
+            HomographyModel.set_purpose_layer(session.waypoint, session.purpose, session.layer_name, self._base)
         self._reload_backend(session.waypoint)
         waypoint, layer_name = session.waypoint, session.layer_name
+        purpose, purpose_label = session.purpose, PURPOSE_LABELS.get(session.purpose or "", "")
         self._session = None
         self._log(
             "homography_finish",
-            f"标定完成: {waypoint}/{layer_name}，{len(pairs)} 点，重投影误差 {reproj:.3f}px（已热更新）",
+            f"标定完成: {waypoint}/{layer_name}，{len(pairs)} 点，重投影误差 {reproj:.3f}px"
+            + (f"（已指派为{purpose_label}）" if purpose else "")
+            + "（已热更新）",
         )
         return {
             "ok": True,
             "waypoint": waypoint,
             "layer_name": layer_name,
+            "purpose": purpose,
             "reprojection_error_px": round(reproj, 3),
             "error_excessive": reproj > REPROJ_WARN_PX,
             "point_count": len(pairs),
