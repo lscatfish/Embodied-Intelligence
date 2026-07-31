@@ -19,6 +19,7 @@ from __future__ import annotations
 from embodied_agent.logging_utils import logged
 from embodied_agent.net.tcp_line_client import TcpLineClient
 from embodied_agent.robot.pose import RobotPose
+from embodied_agent.robot.speed import SpeedGear, normalize_speed_gear
 
 
 class RobotCommandError(RuntimeError):
@@ -78,43 +79,54 @@ class RobotClient(TcpLineClient):
     # ─── 绝对运动（笛卡尔位姿输入，机器人侧 IK 逆解） ───
 
     @logged("robot", level="debug")
-    async def movej(self, pose: RobotPose) -> bool:
+    async def movej(self, pose: RobotPose, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
         """关节插值运动到笛卡尔位姿（Lua 侧 get_target_pose 逆解后 move_joint）。"""
-        return await self._send_and_expect_ok(f"MOVEJ,{pose.to_command_args()}")
+        gear = normalize_speed_gear(speed_gear)
+        return await self._send_and_expect_ok(f"MOVEJ,{pose.to_command_args()},{gear}")
 
     @logged("robot", level="debug")
-    async def movel(self, pose: RobotPose) -> bool:
+    async def movel(self, pose: RobotPose, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
         """直线插值运动到笛卡尔位姿（Lua 侧 get_target_pose 逆解后 move_line）。"""
-        return await self._send_and_expect_ok(f"MOVEL,{pose.to_command_args()}")
+        gear = normalize_speed_gear(speed_gear)
+        return await self._send_and_expect_ok(f"MOVEL,{pose.to_command_args()},{gear}")
 
     # ─── 相对运动 ───
 
     @logged("robot", level="debug")
-    async def move_rel(self, dx: float, dy: float, dz: float) -> bool:
+    async def move_rel(
+        self, dx: float, dy: float, dz: float, speed_gear: SpeedGear | str = SpeedGear.MEDIUM
+    ) -> bool:
         """相对当前位置平移（米）。"""
-        return await self._send_and_expect_ok(f"MOVE_REL,{dx},{dy},{dz}")
+        gear = normalize_speed_gear(speed_gear)
+        return await self._send_and_expect_ok(f"MOVE_REL,{dx},{dy},{dz},{gear}")
 
     @logged("robot", level="debug")
-    async def rotate_rel(self, droll: float, dpitch: float, dyaw: float) -> bool:
+    async def rotate_rel(
+        self, droll: float, dpitch: float, dyaw: float, speed_gear: SpeedGear | str = SpeedGear.MEDIUM
+    ) -> bool:
         """相对当前姿态旋转（弧度）。"""
-        return await self._send_and_expect_ok(f"ROTATE_REL,{droll},{dpitch},{dyaw}")
+        gear = normalize_speed_gear(speed_gear)
+        return await self._send_and_expect_ok(f"ROTATE_REL,{droll},{dpitch},{dyaw},{gear}")
 
     @logged("robot", level="debug")
-    async def descend(self, distance: float) -> bool:
+    async def descend(self, distance: float, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
         """从当前位置直线下降 N 米。"""
-        return await self._send_and_expect_ok(f"DESCEND,{distance}")
+        gear = normalize_speed_gear(speed_gear)
+        return await self._send_and_expect_ok(f"DESCEND,{distance},{gear}")
 
     @logged("robot", level="debug")
-    async def ascend(self, distance: float) -> bool:
+    async def ascend(self, distance: float, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
         """从当前位置直线上升 N 米。"""
-        return await self._send_and_expect_ok(f"ASCEND,{distance}")
+        gear = normalize_speed_gear(speed_gear)
+        return await self._send_and_expect_ok(f"ASCEND,{distance},{gear}")
 
     # ─── 快捷运动 ───
 
     @logged("robot", level="debug")
-    async def go_home(self) -> bool:
+    async def go_home(self, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
         """关节运动回原点（拍照位）。"""
-        return await self._send_and_expect_ok("HOME")
+        gear = normalize_speed_gear(speed_gear)
+        return await self._send_and_expect_ok(f"HOME,{gear}")
 
     # ─── I/O 控制 ───
 
