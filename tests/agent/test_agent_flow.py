@@ -396,6 +396,50 @@ async def test_color_recognition_debug_session_keeps_world_state_for_two_step_am
     assert snapshot["world_state"]["placed"] == {"红": "黄", "绿": "红"}
 
 
+@pytest.mark.asyncio
+async def test_color_recognition_debug_session_reset_from_ready(tmp_path):
+    """issue #131：ready 态（步间等待）会话可复位——清空会话数据、回到 inactive，可重新创建。
+
+    与 /task/abort 的中止路径（cancel()、保留快照供复盘）不同：reset 等同删除会话，
+    对应 issue #131"没法删除创建的那一个对话"的诉求。
+    """
+    from unittest.mock import AsyncMock, MagicMock
+
+    from embodied_agent.agent.tasks.color_recognition_debug import DebugSessionError
+
+    ctx = MagicMock()
+    ctx.config.vision_backend = "opencv"
+    backend = MagicMock()
+    backend.runtime_readiness = MagicMock(return_value=[])
+    ctx.vision.evidence_backend = backend
+    ctx.vision.probe = AsyncMock(return_value=True)
+    ctx.robot.probe = AsyncMock(return_value=True)
+    ctx.robot.waypoint_readiness = MagicMock(return_value=[])
+
+    tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+
+    # 非 ready 态（inactive）不可复位
+    fresh = ColorRecognitionDebugSession(ctx)
+    with pytest.raises(DebugSessionError) as exc_info:
+        fresh.reset()
+    assert exc_info.value.reason == "session_not_ready"
+
+    session = ColorRecognitionDebugSession(ctx)
+    created = await session.create(tasks, scene_reset_confirmed=True)
+    assert created["state"] == "ready"
+
+    session.reset()
+    snapshot = session.snapshot()
+    assert snapshot["state"] == "inactive"
+    assert snapshot["steps"] == []  # 会话数据清空，界面不再展示旧会话
+    assert snapshot["precheck"] == []
+    assert snapshot["error"] is None
+
+    # 复位后可重新创建
+    recreated = await session.create(tasks, scene_reset_confirmed=True)
+    assert recreated["state"] == "ready"
+
+
 class TestAssemblyTask:
     @pytest.mark.asyncio
     async def test_full_flow(self, tmp_path):

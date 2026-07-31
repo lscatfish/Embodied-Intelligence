@@ -69,6 +69,7 @@ export const api = {
       scene_reset_confirmed: sceneResetConfirmed,
     }),
   runNextColorRecognitionStep: () => request('POST', '/color-recognition/session/next'),
+  resetColorRecognitionSession: () => request('POST', '/color-recognition/session/reset'),
   // 机械臂手动调试（issue #67）
   debugArmPose: () => request('GET', '/debug/arm/pose'),
   debugArmStatus: () => request('GET', '/debug/arm/status'),
