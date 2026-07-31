@@ -118,6 +118,15 @@ class TestPickAt:
         mock_client.descend.assert_awaited_once_with(pytest.approx(expected), "VERY_SLOW")
         mock_client.ascend.assert_awaited_once_with(pytest.approx(expected), "SLOW")
 
+    @pytest.mark.asyncio
+    async def test_invalid_later_stage_speed_rejected_before_any_motion(self, service, mock_client):
+        with pytest.raises(ValueError, match="速度挡位"):
+            await service.pick_at(_target(), descend_speed="turbo")
+
+        mock_client.movel.assert_not_awaited()
+        mock_client.descend.assert_not_awaited()
+        mock_client.grip.assert_not_awaited()
+
 
 class TestPlaceAt:
     """place_at 命令序列：movel(悬停) → descend → release → ascend。"""

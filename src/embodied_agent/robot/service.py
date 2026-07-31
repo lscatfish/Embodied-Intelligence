@@ -11,7 +11,7 @@ from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.client import RobotClient
 from embodied_agent.robot.pose import PickTarget, RobotPose, rpy_to_quaternion
-from embodied_agent.robot.speed import SpeedGear
+from embodied_agent.robot.speed import SpeedGear, normalize_speed_gear
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.transform.coordinate import CoordinateTransform
 
@@ -162,6 +162,9 @@ class RobotService:
         接近段用 movel（直线插值）：movej 是关节空间曲线，轨迹不可预测，
         曾在下降途中扫撞台面/物块（issue #125 撞机修复，用户明确要求直上直下）。
         """
+        hover_speed = normalize_speed_gear(hover_speed)
+        descend_speed = normalize_speed_gear(descend_speed)
+        ascend_speed = normalize_speed_gear(ascend_speed)
         pose = self.compute_pick_target(target)
         hover_z, press_z = self._grip_heights(pose.z)
         hover = RobotPose(x=pose.x, y=pose.y, z=hover_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
@@ -180,6 +183,9 @@ class RobotService:
         ascend_speed: SpeedGear | str = SpeedGear.MEDIUM,
     ) -> bool:
         """在绝对坐标目标处放置：movel 直线到 hover → 垂直下降 → 释放 → 垂直抬升。"""
+        hover_speed = normalize_speed_gear(hover_speed)
+        descend_speed = normalize_speed_gear(descend_speed)
+        ascend_speed = normalize_speed_gear(ascend_speed)
         pose = self.compute_place_target(target)
         hover_z, press_z = self._grip_heights(pose.z)
         hover = RobotPose(x=pose.x, y=pose.y, z=hover_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
