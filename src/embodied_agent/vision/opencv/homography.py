@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import math
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -98,6 +99,8 @@ class HomographyModel:
             raise RuntimeError("findHomography 失败：点对不足或共线")
         self._matrix = matrix
         self._point_count = len(point_pairs)
+        # 标定完成时间随模型走：任何调用方（GUI finish/CLI/测试）calibrate 成功即有时间戳（issue #130）
+        self._calibrated_at = datetime.now().isoformat()
 
         # 计算重投影误差
         projected = cv2.perspectiveTransform(src.reshape(-1, 1, 2), matrix).reshape(-1, 2)

@@ -130,6 +130,27 @@ class ColorRecognitionDebugSession:
         self._error = "cancelled"
         self._save_evidence()
 
+    def reset(self) -> None:
+        """复位 ready 态（步间等待）会话：存证据后清空会话数据，等同删除会话（issue #131）。
+
+        与 /task/abort 的中止路径（_handle_stop_locked → cancel()）分工不同：中止保留
+        会话快照供复盘；复位把会话清回 INACTIVE 初始态，界面不再展示旧会话，可直接重新
+        create——对应 issue #131"没法删除创建的那一个对话"的诉求。ready 态本来就有中止
+        出口，本方法是不停止任务、不复位机器人的轻量专用出口。running 态须先中止任务
+        （任务取消路径会调 cancel()），此处拒绝以免与在跑步骤竞争。
+        """
+        if self._state is not DebugSessionState.READY:
+            raise DebugSessionError(
+                "session_not_ready",
+                f"当前会话状态不可复位: {self._state.value}（执行中请先中止会话）",
+            )
+        self.cancel()  # 先按中止语义存证据，证据文件保留完整步骤记录
+        self._steps = []
+        self._current_index = 0
+        self._precheck = []
+        self._error = None
+        self._state = DebugSessionState.INACTIVE
+
     def snapshot(self) -> dict:
         return {
             "state": self._state.value,

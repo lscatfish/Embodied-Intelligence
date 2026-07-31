@@ -75,6 +75,27 @@ class TestLayerStorage:
         with pytest.raises(LookupError):
             HomographyModel.set_default_layer("obs", "ghost", tmp_path)
 
+    def test_calibrate_stamps_calibrated_at(self, tmp_path):
+        """calibrate 成功即打 ISO 时间戳，save 落盘、load 往返保留（issue #130）。"""
+        model = HomographyModel(waypoint="obs")
+        pairs = [
+            ((0.0, 0.0), (0.0, 0.0)),
+            ((100.0, 0.0), (10.0, 0.0)),
+            ((0.0, 100.0), (0.0, 10.0)),
+            ((100.0, 100.0), (10.0, 10.0)),
+            ((50.0, 50.0), (5.0, 5.0)),
+        ]
+        model.calibrate(pairs)
+
+        assert model.calibrated_at  # 非空 ISO 字符串
+        model.save(tmp_path)
+        data = json.loads((tmp_path / "obs" / f"{DEFAULT_LAYER}.json").read_text(encoding="utf-8"))
+        assert data["calibrated_at"] == model.calibrated_at
+
+        loaded = HomographyModel(waypoint="obs")
+        assert loaded.load(tmp_path)
+        assert loaded.calibrated_at == model.calibrated_at
+
 
 class TestBackendLayerResolution:
     """backend 多层解析 + reload/remove 热更新 + 错误三分。"""

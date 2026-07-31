@@ -289,6 +289,8 @@
     "progress": "Progress",
     "profileCalibrated": "Using color profile",
     "profileDefault": "No profile, default thresholds",
+    "profileFallback": "Profile missed, fallback hit",
+    "fallbackHint": "Profile for {color} at {waypoint} missed; point detected via fallback. The profile may be stale or sampled under the wrong color — check the {color} profile in Color Calibration",
     "finish": "Finish Calibration",
     "cancel": "Collapse (Session Kept)",
     "pixelCoord": "Pixel Coord",
