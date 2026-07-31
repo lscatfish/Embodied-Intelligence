@@ -270,6 +270,7 @@
     "layerAnchorZ": "anchor Z",
     "layerError": "重投影误差",
     "layerTime": "标定时间",
+    "layerPurpose": "用途",
     "layerDefault": "默认层",
     "isDefault": "默认",
     "setDefault": "设为默认",

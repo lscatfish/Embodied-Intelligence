@@ -10,8 +10,8 @@
       <h3>{{ $t('homography.layersTitle') }}</h3>
       <div class="row">
         <span class="dim">{{ $t('homography.zone') }}:</span>
-        <select v-model="homoWaypoint" @change="onWaypointChange">
-          <option v-for="z in zones" :key="z.key" :value="z.key">{{ z.label }}</option>
+        <select v-model="homoTarget" @change="onTargetChange">
+          <option v-for="t in targets" :key="t.key" :value="t.key">{{ t.label }}</option>
         </select>
       </div>
       <table v-if="layers.length">
@@ -21,6 +21,7 @@
             <th>{{ $t('homography.layerAnchorZ') }}</th>
             <th>{{ $t('homography.layerError') }}</th>
             <th>{{ $t('homography.layerTime') }}</th>
+            <th>{{ $t('homography.layerPurpose') }}</th>
             <th>{{ $t('homography.layerDefault') }}</th>
             <th></th>
           </tr>
@@ -34,6 +35,7 @@
               <span v-if="l.error_excessive" class="warn-tag">{{ $t('homography.errorLargeTag') }}</span>
             </td>
             <td class="mono dim">{{ l.calibrated_at || '—' }}</td>
+            <td>{{ (l.purpose_labels || []).join('、') || '—' }}</td>
             <td>
               <span v-if="l.is_default" class="default-tag">✓ {{ $t('homography.isDefault') }}</span>
               <button v-else :disabled="busy" @click="onSetDefault(l.layer)">{{ $t('homography.setDefault') }}</button>
@@ -257,8 +259,10 @@ export default {
   data() {
     return {
       colors: COLORS,
-      zones: [],
-      homoWaypoint: 'source_area_obs',
+      targets: [],  // 建层标定目标（issue #132）：标准层入口 + 托盘用途层入口，后端下发
+      homoTarget: 'source_area_obs',  // 选中的标定目标 key（"{waypoint}" 或 "{waypoint}:{purpose}"）
+      homoWaypoint: 'source_area_obs',  // 由 homoTarget 同步（层列表/标定 API 用）
+      homoPurpose: null,  // 由 homoTarget 同步（start 时随参数上送）
       layers: [],
       // 建层表单
       newLayerName: 'default',
@@ -306,8 +310,9 @@ export default {
   async mounted() {
     // 支持 ?waypoint= 预选中（校核页"未标定"引导跳转带参）
     const q = this.$route.query.waypoint
-    if (q) this.homoWaypoint = q
-    await Promise.all([this.loadZones()])
+    if (q) this.homoTarget = q
+    await Promise.all([this.loadTargets()])
+    this.syncTarget()
     await this.loadLayers()
     await this.loadShapes()
     await this.restoreSession()
@@ -337,11 +342,25 @@ export default {
       this.messageIsError = isError
       setTimeout(() => { this.message = '' }, 4000)
     },
-    async loadZones() {
+    async loadTargets() {
       try {
-        const res = await api.getZones()
-        this.zones = res.zones || []
-      } catch { this.zones = [] }
+        const res = await api.homographyTargets()
+        this.targets = res.targets || []
+      } catch { this.targets = [] }
+      // 端点不可用（旧后端）时保底两个标准层入口，表单仍可用
+      if (!this.targets.length) {
+        this.targets = [
+          { key: 'source_area_obs', waypoint: 'source_area_obs', purpose: null, label: '源区标定' },
+          { key: 'target_area_obs', waypoint: 'target_area_obs', purpose: null, label: '目标区域标定' },
+        ]
+      }
+    },
+    syncTarget() {
+      // homoTarget → homoWaypoint/homoPurpose 同步（层列表与 start 参数的数据源）
+      const t = this.targets.find((x) => x.key === this.homoTarget)
+      if (!t) return
+      this.homoWaypoint = t.waypoint
+      this.homoPurpose = t.purpose
     },
     async loadLayers() {
       try {
@@ -349,7 +368,8 @@ export default {
         this.layers = res.layers || []
       } catch { this.layers = [] }
     },
-    onWaypointChange() {
+    onTargetChange() {
+      this.syncTarget()
       this.loadLayers()
     },
 
@@ -360,6 +380,10 @@ export default {
         if (!s.active) return
         this.homoActive = true
         this.homoWaypoint = s.waypoint
+        this.homoPurpose = s.purpose || null
+        // 下拉回显：用途会话选 "{waypoint}:{purpose}" 入口，无该入口时回退标准入口
+        const purposeKey = s.purpose ? `${s.waypoint}:${s.purpose}` : s.waypoint
+        this.homoTarget = this.targets.some((t) => t.key === purposeKey) ? purposeKey : s.waypoint
         this.sessionLayerName = s.layer_name
         this.homoColor = s.color || 'RED'
         this.gridStepMm = s.grid_step_mm || 40
@@ -407,7 +431,14 @@ export default {
       try {
         this.busy = true
         this.message = ''
-        var startRes = await api.homographyStart(this.homoWaypoint, this.newLayerName, this.homoColor, this.gridStepMm, this.gridShape)
+        var startRes = await api.homographyStart({
+          waypoint: this.homoWaypoint,
+          layerName: this.newLayerName,
+          color: this.homoColor,
+          gridStepMm: this.gridStepMm,
+          shape: this.gridShape,
+          purpose: this.homoPurpose,
+        })
       } catch (e) {
         if (e.status === 409 && e.detail && e.detail.session) {
           const s = e.detail.session
@@ -415,7 +446,15 @@ export default {
             this.$t('homography.conflictConfirm', { n: s.point_index, waypoint: s.waypoint, layer: s.layer_name })
           )
           if (!ok) { this.busy = false; return }
-          startRes = await api.homographyStart(this.homoWaypoint, this.newLayerName, this.homoColor, this.gridStepMm, this.gridShape, true)
+          startRes = await api.homographyStart({
+            waypoint: this.homoWaypoint,
+            layerName: this.newLayerName,
+            color: this.homoColor,
+            gridStepMm: this.gridStepMm,
+            shape: this.gridShape,
+            force: true,
+            purpose: this.homoPurpose,
+          })
         } else {
           this.notify(String(e.message || e), true)
           this.busy = false
