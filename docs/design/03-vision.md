@@ -211,7 +211,7 @@ class VisionService:
 
 `OpenCVDetectBackend.detect_with_evidence` 是详细定位的 OpenCV 接缝，其像素级检测统一委托 `DetectionService`（`src/embodied_agent/vision/opencv/detection_service.py`）。`DetectionService` 是色块检测的统一入口，构造时注入 `ColorDetector` 与 `ColorProfileStore`，对外暴露显式 `SearchPolicy`：
 
-- `PROFILE_THEN_DEFAULT`：有档案用档案，无档案回退默认阈值——**工作检测**与**九点标定扫点（sweep）**使用。
+- `PROFILE_THEN_DEFAULT`：有档案用档案，无档案回退默认阈值——**工作检测**与**九点标定扫点（sweep）**使用（sweep 侧另有二级降级：档案存在但档案检测空检时，自动用 `UNION` 兜底重试一次，兜底命中则 `color_profile` 标 `fallback` 并提醒档案可能失效或采错颜色，issue #129）。
 - `UNION`：档案 ∪ 默认阈值并集，档案命中优先去重——**颜色标定页找候选**使用（重做标定时旧档案可能失效，单靠旧范围会漏掉要重采的块）。
 - `DEFAULT_ONLY`：仅默认阈值——**VM 模式九点标定**保持旧行为。
 
@@ -220,7 +220,7 @@ class VisionService:
 1. 按观察位解析指定层；未指定 `layer` 时使用该观察位的默认 Homography。
 2. 通过 `VmClient` 执行一次 `CAPTURE`，读取本次最新图片。
 3. 颜色统一经 `to_en` 归一化。
-4. `DetectionService.detect(image, color, waypoint, policy=PROFILE_THEN_DEFAULT)` 返回像素候选与本次使用的档案状态（`calibrated` / `default`）。
+4. `DetectionService.detect(image, color, waypoint, policy=PROFILE_THEN_DEFAULT)` 返回像素候选与本次使用的档案状态（`calibrated` / `default`；九点标定 sweep 兜底命中时为第三个值 `fallback`，表示档案未命中、由 `UNION` 兜底检出，档案仍需到颜色标定页核查重采，issue #129）。
 5. Homography 把中心与角点解算为世界坐标和世界角度，并应用拍照位姿相对标定位姿的位移补偿。
 6. `OpenCVDetectionBatch` 返回世界坐标对象、像素检测结果、原图路径，以及本次实际使用的 `layer` 和 `color_profile`。
 
