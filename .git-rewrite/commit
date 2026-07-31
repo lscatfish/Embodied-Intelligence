@@ -1,0 +1,12 @@
+tree f47d695ae90c04395ecea712a798d15b2c06f00e
+parent 171d0300fe8e1bd11e2953e2403472fe1a9efab5
+author lscatfish <2561925435@qq.com> 1785167349 +0800
+committer lscatfish <2561925435@qq.com> 1785167349 +0800
+
+feat(gui): 服务状态聚合与心跳日志降级（后端）
+
+- ai/client.py：AIClient.probe 轻量探活
+- gui/server.py：get_service_status 五项服务聚合 + EAI_BOX 被动心跳 last_seen
+- gui/routes.py：GET /api/service_status
+- gui/log_reader.py：hb alive / pc hb alive 归一化降级 debug
+- gui/log_ingest.py：每条推送记录盒子存活时间 + 坏消息路径心跳降级
