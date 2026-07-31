@@ -1,19 +1,21 @@
 <template>
   <div class="panel">
     <h3>{{ $t('configPanel.title') }} <button class="save-btn" @click="save">{{ $t('configPanel.save') }}</button></h3>
-    <div v-for="(fields, group) in groups" :key="group" class="group">
-      <h4>{{ $t('configPanel.groups.' + group) }}</h4>
-      <div class="field" v-for="(val, key) in fields" :key="key">
-        <label :title="key">{{ fieldLabel(key) }}</label>
-        <select v-if="key === 'vision_backend'" v-model="form[key]">
-          <option value="vm">VisionMaster</option>
-          <option value="opencv">OpenCV</option>
-        </select>
-        <!-- 速度挡位字段统一五挡下拉（issue #138） -->
-        <select v-else-if="key.startsWith('speed_gear_')" v-model="form[key]">
-          <option v-for="g in SPEED_GEARS" :key="g" :value="g">{{ g }}</option>
-        </select>
-        <input v-else v-model="form[key]" :placeholder="String(val)" />
+    <div class="groups-grid">
+      <div v-for="(fields, group) in groups" :key="group" class="group">
+        <h4>{{ $t('configPanel.groups.' + group) }}</h4>
+        <div class="field" v-for="(val, key) in fields" :key="key">
+          <label :title="key">{{ fieldLabel(key) }}</label>
+          <select v-if="key === 'vision_backend'" v-model="form[key]">
+            <option value="vm">VisionMaster</option>
+            <option value="opencv">OpenCV</option>
+          </select>
+          <!-- 速度挡位字段统一五挡下拉（issue #138） -->
+          <select v-else-if="key.startsWith('speed_gear_')" v-model="form[key]">
+            <option v-for="g in SPEED_GEARS" :key="g" :value="g">{{ g }}</option>
+          </select>
+          <input v-else v-model="form[key]" :placeholder="String(val)" />
+        </div>
       </div>
     </div>
   </div>
@@ -58,6 +60,11 @@ export default {
 .panel { background: #fff; border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
 h3 { font-size: 14px; margin-bottom: 8px; display: flex; align-items: center; gap: 12px; }
 .save-btn { padding: 4px 12px; background: #22c55e; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
+/* 分组卡片两列网格（issue #153），≤768px 回落单列（断点与 HomeView .row 一致） */
+.groups-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px; }
+@media (max-width: 768px) {
+  .groups-grid { grid-template-columns: 1fr; }
+}
 .group { margin-bottom: 12px; }
 h4 { font-size: 13px; color: #666; margin-bottom: 6px; border-bottom: 1px solid #eee; padding-bottom: 4px; }
 .field { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
