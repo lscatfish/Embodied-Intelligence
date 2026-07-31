@@ -22,7 +22,7 @@ AUBO 机械臂运行 Lua 脚本（AUBOScript），与 PC Agent 通过 TCP 通信
 
 | PC 角色 | 机器人 / Lua 角色 | Lua 脚本 | 手册接口 |
 |---------|-----------------|----------|----------|
-| TCP 客户端（主动连接机械臂） | TCP 服务端（监听 8888） | `0731LYX_SuperCode.aubo` | 10.2 `tcp.server` |
+| TCP 客户端（主动连接机械臂） | TCP 服务端（监听 8888） | `robot_tcp_server.aubo` | 10.2 `tcp.server` |
 
 Lua 脚本调用 `tcp.server.listen(LISTEN_PORT)` 监听，PC 以 `asyncio.open_connection` 主动连接
 `robot_host:robot_port`。脚本带断线重等循环，PC 断开后 Lua 继续监听，无需重启。
@@ -258,16 +258,11 @@ class RobotService:
     async def go_home(self, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
 
     # 抓取 / 放置序列
-    async def pick_at(self, target: PickTarget,
-                      hover_speed: SpeedGear | str = SpeedGear.MEDIUM,
-                      descend_speed: SpeedGear | str = SpeedGear.MEDIUM,
-                      ascend_speed: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
-        """在目标位姿吸取：movel 直线到 hover → 垂直下降 → 吸取 → 垂直抬升。"""
+    async def pick_at(self, target: PickTarget, speeds: PickPlaceSpeeds | None = None) -> bool:
+        """在目标位姿吸取：movel 直线到 hover → 垂直下降 → 吸取 → 垂直抬升。
+        speeds 三段挡位（hover 接近 / descend 下降 / ascend 抬升），缺省全 MEDIUM。"""
 
-    async def place_at(self, target: PickTarget,
-                       hover_speed: SpeedGear | str = SpeedGear.MEDIUM,
-                       descend_speed: SpeedGear | str = SpeedGear.MEDIUM,
-                       ascend_speed: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
+    async def place_at(self, target: PickTarget, speeds: PickPlaceSpeeds | None = None) -> bool:
         """在目标位姿放置：movel 直线到 hover → 垂直下降 → 释放 → 垂直抬升。"""
 
     # I/O 与控制
@@ -297,7 +292,7 @@ Agent 在调用前后可插入视觉检查。
 
 ## Lua 脚本设计（AUBO 端）
 
-现役脚本：`src/embodied_agent/robot/lua/0731LYX_SuperCode.aubo`
+现役脚本：`src/embodied_agent/robot/lua/robot_tcp_server.aubo`
 
 ### 工作模式
 
@@ -334,7 +329,7 @@ LIGHT_IO_NAME = "U_DO_00"
 
 路径：`tools/aubo_smoke_server/main.py`
 
-与现役 `0731LYX_SuperCode.aubo` **同角色**（机器人做 TCP 服务端），协议一致，用于无真机时离线跑通任务流程。
+与现役 `robot_tcp_server.aubo` **同角色**（机器人做 TCP 服务端），协议一致，用于无真机时离线跑通任务流程。
 
 ```python
 @dataclass
@@ -393,9 +388,11 @@ src/embodied_agent/robot/
 ├── __init__.py
 ├── client.py               # RobotClient（asyncio TCP 客户端 + 原子命令收发）
 ├── service.py              # RobotService（高阶方法：点位、抓放、复位）
+├── speed.py                # SpeedGear 五挡速度枚举 + PickPlaceSpeeds 抓放三挡 + 规范化
 ├── pose.py                 # RobotPose 数据类 + RPY/四元数转换
+├── waypoint.py             # WaypointManager（命名点位示教与持久化）
 └── lua/
-    └── 0731LYX_SuperCode.aubo  # 现役 Lua 脚本（机器人做 TCP 服务端）
+    └── robot_tcp_server.aubo  # 现役 Lua 脚本（机器人做 TCP 服务端）
 
 tools/aubo_smoke_server/
 └── main.py                 # 状态化位姿冒烟服务端（离线联调）
