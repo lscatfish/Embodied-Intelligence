@@ -85,7 +85,6 @@
       "offline": "未连接",
       "estop": "急停",
       "stopped": "已急停",
-      "speed": "速度",
       "posStep": "位置步长",
       "rotStep": "旋转步长",
       "translate": "平移（基坐标系）",

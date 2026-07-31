@@ -35,10 +35,6 @@ class JogRequest(BaseModel):
     step: float  # 平移轴:mm；旋转轴:度
 
 
-class SpeedRequest(BaseModel):
-    v: float  # m/s
-
-
 class GotoRequest(BaseModel):
     name: str
 
@@ -128,10 +124,6 @@ async def _dispatch_command(robot, cmd: str, args: list[str]) -> str:
     if cmd == "GETPOSE":
         p = await robot.get_pose()
         return f"POSE,{p.x},{p.y},{p.z},{p.qw},{p.qx},{p.qy},{p.qz}"
-    if cmd == "SPEED":
-        (v,) = _parse_args(args, 1, cmd)
-        await robot.set_speed(v)
-        return "OK"
     return f"ERROR,UNKNOWN_CMD,{cmd}"
 
 
@@ -206,12 +198,6 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
                 raise HTTPException(status_code=502, detail=f"旋转失败: {exc}") from exc
             return {"ok": True, "axis": req.axis, "rotated": {"droll": dr, "dpitch": dp, "dyaw": dyaw}}
         raise HTTPException(status_code=400, detail=f"非法 axis: {req.axis}（应为 x/y/z/roll/pitch/yaw）")
-
-    @router.post("/speed")
-    async def set_speed(req: SpeedRequest):
-        """设置末端速度（m/s）。"""
-        await _ctx().robot.set_speed(req.v)
-        return {"ok": True, "v": req.v}
 
     @router.post("/goto")
     async def goto(req: GotoRequest):
