@@ -70,7 +70,6 @@ Lua 脚本调用 `tcp.server.listen(LISTEN_PORT)` 监听，PC 以 `asyncio.open_
 | 吸盘吸取 | `GRIP\n` | 开启吸盘（Tool DO `T_DI/O_01`） |
 | 吸盘释放 | `RELEASE\n` | 关闭吸盘 |
 | 查询位姿 | `GETPOSE\n` | 返回当前末端位姿（必有 `POSE,...` 回执） |
-| 设置速度 | `SPEED,value\n` | 设置末端速度（m/s） |
 | 光源开 | `LIGHT_ON\n` | User DO `U_DO_00` = 1 |
 | 光源关 | `LIGHT_OFF\n` | User DO `U_DO_00` = 0 |
 | 急停 | `STOP\n` | 立即停止所有运动 |
@@ -94,7 +93,7 @@ Lua 脚本调用 `tcp.server.listen(LISTEN_PORT)` 监听，PC 以 `asyncio.open_
 | `VERY_FAST` | 2.00 | 0.20 m/s | 0.40 rad/s |
 
 挡位只缩放速度，关节加速度保持 `0.30 rad/s²`，末端加速度保持 `0.20 m/s²`。非法挡位不执行运动并返回
-`ERROR,BAD_SPEED_GEAR`。现有 `SPEED,value` 暂时保留；下一条运动命令会按显式挡位或默认 `MEDIUM` 覆盖速度。
+`ERROR,BAD_SPEED_GEAR`。PC 侧已废弃 `SPEED` 命令（`RobotClient.set_speed` 已删除）；Lua 端仍保留协议兼容性，但不再由 Agent 下发。
 
 ### 坐标系统
 
@@ -213,7 +212,6 @@ class RobotClient:
     async def get_pose(self) -> RobotPose:
         """获取当前末端位姿。ERROR 响应抛 RobotCommandError，不静默。"""
 
-    async def set_speed(self, speed: float) -> bool: ...
     async def stop(self) -> bool:
         """急停。与其他命令同锁串行：当前命令结束后立即执行（命令间隙停止）。"""
 ```
@@ -243,8 +241,8 @@ class RobotService:
     async def probe(self) -> bool: ...
 
     # 精确坐标运动
-    async def move_to(self, pose: RobotPose, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
-    async def move_line_to(self, pose: RobotPose, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
+    async def move_to(self, pose: RobotPose, speed_gear: SpeedGear | str | None = None) -> bool: ...
+    async def move_line_to(self, pose: RobotPose, speed_gear: SpeedGear | str | None = None) -> bool: ...
     async def move_rel(self, dx: float, dy: float, dz: float,
                        speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
     async def rotate_rel(self, droll: float, dpitch: float, dyaw: float,
@@ -252,29 +250,44 @@ class RobotService:
     async def get_pose(self) -> RobotPose: ...
 
     # 点位运动
-    async def goto_waypoint(self, name: str) -> bool:
-        """按命名点位查表后 move_to。点位不存在抛 KeyError。"""
+    @property
+    def calibration_gear(self) -> str: ...
 
-    async def go_home(self, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
+    async def goto_waypoint(self, name: str, speed_gear: SpeedGear | str | None = None) -> bool:
+        """按命名点位查表后 move_to。点位不存在抛 KeyError。挡位缺省走 config.speed_gear_travel。"""
+
+    async def go_home(self, speed_gear: SpeedGear | str | None = None) -> bool: ...
 
     # 抓取 / 放置序列
     async def pick_at(self, target: PickTarget, speeds: PickPlaceSpeeds | None = None) -> bool:
         """在目标位姿吸取：movel 直线到 hover → 垂直下降 → 吸取 → 垂直抬升。
-        speeds 三段挡位（hover 接近 / descend 下降 / ascend 抬升），缺省全 MEDIUM。"""
+        speeds 三段挡位（hover 接近 / descend 下降 / ascend 抬升），缺省从 AppConfig 三挡读取。"""
 
     async def place_at(self, target: PickTarget, speeds: PickPlaceSpeeds | None = None) -> bool:
-        """在目标位姿放置：movel 直线到 hover → 垂直下降 → 释放 → 垂直抬升。"""
+        """在目标位姿放置：movel 直线到 hover → 垂直下降 → 释放 → 垂直抬升。
+        speeds 三段挡位（hover 接近 / descend 下降 / ascend 抬升），缺省从 AppConfig 三挡读取。"""
 
     # I/O 与控制
     async def grip(self) -> bool: ...
     async def release(self) -> bool: ...
     async def light(self, on: bool) -> bool: ...
-    async def set_speed(self, speed: float) -> bool: ...
     async def stop(self) -> bool: ...
 
     async def reset(self) -> None:
         """复位：急停 → 释放 → 关灯 → 回原点。未连接时跳过（不抛异常）。"""
 ```
+
+### 速度挡位的业务接线
+
+issue #138 把五挡协议能力（PR #136）按业务动作段接入配置：
+
+- `RobotService` 长距离/点位/回原点方法（`move_to` / `move_line_to` / `goto_waypoint` / `go_home`）的 `speed_gear` 默认 `None`，缺省走 `AppConfig.speed_gear_travel`；显式传参优先。
+- `pick_at` / `place_at` 的 `speeds` 为 `None` 时，从 `AppConfig.speed_gear_hover` / `speed_gear_descend` / `speed_gear_ascend` 构造 `PickPlaceSpeeds`；pick 与 place 共享 `descend` 挡位。
+- 标定流程（`calibration/homography_sweep.py`、`calibration/offset.py`）显式传入 `calibration_gear`（即 `AppConfig.speed_gear_calibration`），慢速优先。
+- 调试点动 `move_rel` / `rotate_rel` 保持 `MEDIUM` 默认不变，避免 travel 挡位影响精细微调。
+- `reset()` 回原点也走 `speed_gear_travel`。
+
+所有挡位默认 `MEDIUM`（倍率 1.0），部署后行为与改造前一致。
 
 `pick_at` / `place_at` 的抓放高度全部相对工作高度推导（issue #125 撞机修复，旧 `safe_height` / `descend_distance` 绝对值配置已删除）：
 

@@ -80,8 +80,13 @@ class AppConfig(BaseSettings):
     # hover = 工作高度 + hover_clearance；下降终点 = 工作高度 + pick_press_offset。
     hover_clearance: float = 0.05    # 抓放 hover 相对工作高度的抬升余量（米）
     pick_press_offset: float = -0.005  # 下降终点相对工作高度的偏移（米，负值=轻压弹簧）
-    robot_speed_default: float = 0.10
-    robot_speed_precise: float = 0.05
+    # 速度挡位（issue #138）：VERY_SLOW/SLOW/MEDIUM/FAST/VERY_FAST（倍率 0.25/0.5/1.0/1.5/2.0）
+    # 按业务动作分段配置，默认全 MEDIUM（倍率 1.0 = 原固定速度），部署后行为与改造前一致
+    speed_gear_hover: str = "MEDIUM"      # 抓放接近段（movel 直线到 hover）
+    speed_gear_descend: str = "MEDIUM"    # 下降吸/放段（pick/place 共享，最危险段）
+    speed_gear_ascend: str = "MEDIUM"     # 抬升段
+    speed_gear_travel: str = "MEDIUM"     # 空载长距离移动（观察位/回原点/坐标移动）
+    speed_gear_calibration: str = "SLOW"  # 标定扫点/偏移校核移动（慢速优先）
     # 软限幅（目标预检，不监控轨迹）：Z 下限 = 极限层，低于它的目标位姿一律拒绝
     z_lower_m: float = 0.0
 
@@ -403,8 +408,13 @@ CAPTURE_POSITIONS=3
 # ─── 运动 ───
 HOVER_CLEARANCE=0.05
 PICK_PRESS_OFFSET=-0.005
-ROBOT_SPEED_DEFAULT=0.10
-ROBOT_SPEED_PRECISE=0.05
+
+# 速度挡位：VERY_SLOW/SLOW/MEDIUM/FAST/VERY_FAST（倍率 0.25/0.5/1.0/1.5/2.0）
+SPEED_GEAR_HOVER=MEDIUM
+SPEED_GEAR_DESCEND=MEDIUM
+SPEED_GEAR_ASCEND=MEDIUM
+SPEED_GEAR_TRAVEL=MEDIUM
+SPEED_GEAR_CALIBRATION=SLOW
 
 # ─── 视觉 ───
 VISION_TIMEOUT=5.0
