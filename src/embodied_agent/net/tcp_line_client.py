@@ -8,14 +8,25 @@ _parse_response 响应后处理。VmClient（CRLF）与 RobotClient（LF）共�
 VM/AUBO 是单客户端服务端，业务连接占着槽位时独立连接拿不到响应，会假离线
 （首页状态条红、标定页拍照却成功的根因）。探活整体 _PROBE_TIMEOUT_S 封顶，
 离线时锁内惰性建连也被截断，不会等满业务超时堵死业务命令。
+
+连接冷却（防离线雪崩）：
+- connect 失败/被截断后进入 _CONNECT_COOLDOWN_S 冷却期，期内 _open 与 _send_locked
+  直接快速失败、不再真连：Windows 上 TCP connect 到不可达 IP 要等内核 21s 超时
+  （wait_for 封顶对 IOCP connect 不生效），若无冷却，每个排队请求各真连一次，
+  阻塞时长 = 21s×队长的雪崩（250ms 位姿轮询下曾积压到 9 分钟+，#148）。
+- 锁外预检 + 锁内复检：并发请求共享"离线/连接中"结论，任意时刻最多一次真连（单飞）。
+- 冷却清除：connect 成功 / disconnect() / apply_config 换地址（新地址不背旧冷却）。
 """
 
 from __future__ import annotations
 
 import asyncio
+import time
 
 # 探活整体封顶（秒，含锁内惰性建连）：远短于业务超时，状态条轮询才不会卡住业务
 _PROBE_TIMEOUT_S = 2.0
+# connect 失败后的冷却期（秒）：期内不再真连、快速失败；硬件恢复最多晚一个冷却期被发现
+_CONNECT_COOLDOWN_S = 5.0
 
 
 class TcpLineClient:
@@ -23,6 +34,7 @@ class TcpLineClient:
 
     _DELIMITER: bytes = b"\n"  # 子类覆盖（VM 为 b"\r\n"）
     _PROBE_TIMEOUT_S: float = _PROBE_TIMEOUT_S
+    _CONNECT_COOLDOWN_S: float = _CONNECT_COOLDOWN_S
 
     def __init__(self, host: str, port: int, timeout: float = 5.0, logger=None):
         self._host = host
@@ -32,13 +44,24 @@ class TcpLineClient:
         self._writer: asyncio.StreamWriter | None = None
         self._cmd_lock = asyncio.Lock()
         self._logger = logger  # AgentLogger | None（None 时 @logged 零开销透传）
+        # 连接冷却状态：最近一次 connect 失败时刻（monotonic）+ 真连进行中标志
+        self._connect_failed_at: float | None = None
+        self._connect_in_progress = False
 
     # ─── 连接生命周期（共性） ───
 
     async def _open(self) -> None:
-        """主动建立连接。失败抛 ConnectionError（软失败语义由调用方决定）。"""
+        """主动建立连接。失败抛 ConnectionError（软失败语义由调用方决定）。
+
+        冷却/单飞：connect 失败（含探活 2s 截断导致的取消，本次尝试作废等价失败）
+        记录时间戳，冷却期内直接快速失败；连接进行中的并发进入者也快速失败。
+        """
         if self._writer is not None:
             return
+        reason = self._connect_blocked_reason()
+        if reason is not None:
+            raise ConnectionError(f"无法连接 {self._host}:{self._port}: {reason}")
+        self._connect_in_progress = True
         try:
             self._reader, self._writer = await asyncio.wait_for(
                 asyncio.open_connection(self._host, self._port), timeout=self._timeout
@@ -46,11 +69,39 @@ class TcpLineClient:
         except (OSError, asyncio.TimeoutError) as exc:
             self._reader = None
             self._writer = None
+            self._connect_failed_at = time.monotonic()
             raise ConnectionError(f"无法连接 {self._host}:{self._port}: {exc}") from exc
+        except asyncio.CancelledError:
+            # 探活封顶截断建连：尝试作废进冷却——否则看门狗每轮都真连一次，
+            # 锁长期被探活建连占用，业务命令拿不到锁
+            self._reader = None
+            self._writer = None
+            self._connect_failed_at = time.monotonic()
+            raise
+        finally:
+            self._connect_in_progress = False
+        self._connect_failed_at = None  # 连接成功：清冷却
+
+    def _connect_blocked_reason(self) -> str | None:
+        """快速失败判定（锁外预检/锁内复检共用）：连接中或冷却中返回原因文案，否则 None。"""
+        if self._writer is not None:
+            return None
+        if self._connect_in_progress:
+            return "连接进行中"
+        if self._connect_failed_at is not None:
+            remaining = self._CONNECT_COOLDOWN_S - (time.monotonic() - self._connect_failed_at)
+            if remaining > 0:
+                return f"离线冷却中（{remaining:.0f}s 后重试）"
+        return None
+
+    def _clear_cooldown(self) -> None:
+        """清除连接冷却（apply_config 换地址 / 手动断开后允许立即重连）。"""
+        self._connect_failed_at = None
 
     async def disconnect(self) -> None:
-        """断开连接。"""
+        """断开连接并清冷却（手动断开不背离线冷却，允许立即重连）。"""
         await self._close()
+        self._clear_cooldown()
 
     async def _close(self) -> None:
         if self._writer is not None:
@@ -126,7 +177,12 @@ class TcpLineClient:
         - shield 保证取消时底层收发完成；锁持有到事务真正结束才释放，
           后续命令永远看到一致的 socket 流，不会并发 readline。
         - 代次校验：取消/异常关连时仅关 task 所用连接，避免误关重连后的新连接。
+        - 锁外预检：连接中/冷却中的请求不等锁直接报错——否则一次 21s 真连期间
+          高频轮询请求在锁外排队，形成 21s×队长的积压雪崩。
         """
+        reason = self._connect_blocked_reason()
+        if reason is not None:
+            raise ConnectionError(f"无法连接 {self._host}:{self._port}: {reason}")
         async with self._cmd_lock:
             if self._writer is None or self._reader is None:
                 await self._open()  # 锁内惰性重连（失败抛 ConnectionError）
