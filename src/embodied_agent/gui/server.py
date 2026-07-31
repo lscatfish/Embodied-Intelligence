@@ -45,6 +45,10 @@ class GuiServer:
         self._status_items: list[dict] | None = None
         self._status_fail_counts: dict[str, int] = {}
         self._status_watchdog_task: asyncio.Task | None = None
+        # 语音健康检查专用 httpx.Client（lazy 复用）：每次新建要重跑 create_default_context
+        # 枚举 Windows 证书存储（本机实测 ~700ms，多线程并发劣化至 1s+），看门狗
+        # 高频轮探下会拖垮线程池（#148）；Client 线程安全且 URL/超时逐请求指定，一个够用
+        self._health_client: httpx.Client | None = None
 
     def set_orchestrator(self, orchestrator) -> None:
         """注入 AgentOrchestrator（避免循环依赖）。"""
@@ -199,8 +203,9 @@ class GuiServer:
         # 假离线（同 ai.probe）；挪到线程只阻塞线程，事件循环不受影响。
         def _sync_check() -> tuple[bool, str]:
             try:
-                with httpx.Client(timeout=2.0) as client:
-                    resp = client.get(f"{self.config.speech_url}/health")
+                if self._health_client is None:
+                    self._health_client = httpx.Client()
+                resp = self._health_client.get(f"{self.config.speech_url}/health", timeout=2.0)
                 if resp.status_code != 200:
                     return False, f"HTTP {resp.status_code}"
                 data = resp.json()
