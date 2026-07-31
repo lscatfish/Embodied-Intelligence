@@ -47,7 +47,12 @@ class BlockObject(VisionObject):
 
 @dataclass
 class TrayObject(VisionObject):
-    """目标托盘色块。"""
+    """目标托盘色块。
+
+    z 语义（issue #132）：放置工作高度 = 槽内物块顶层 anchor_z（VisionService 包装时覆写）；
+    用途未指派时维持检测层 anchor_z（旧行为）。XY 在托盘底板层解算，与 z 来自不同层是正常的——
+    托盘定位用槽底平面，放置 press 基准用槽内物块顶面。
+    """
 
     color: str = ""
 
