@@ -53,7 +53,8 @@
         <div class="actions">
           <button v-if="session.state === 'ready'" :disabled="busy" @click="runNext">执行下一步</button>
           <button v-if="session.state === 'ready'" :disabled="busy" @click="resetSession">复位会话</button>
-          <button v-if="session.state === 'running'" class="danger" @click="abort">
+          <!-- ready 态保留中止作重兜底：reset 遇 task_busy 409 时仍能经 /task/abort 取消会话（停任务+机器人复位） -->
+          <button v-if="session.state === 'ready' || session.state === 'running'" class="danger" @click="abort">
             中止会话
           </button>
         </div>
@@ -177,7 +178,8 @@ export default {
       finally { this.busy = false }
     },
     async resetSession() {
-      // 复位 ready 态会话（issue #131）：步间等待时中止按钮够不到会话，需显式复位才能重来
+      // 复位 ready 态会话（issue #131）：清空会话数据回到初始态，旧"对话"从界面消失；
+      // 中止（/task/abort）是会停任务+复位机器人的重出口，复位是不碰机器人的轻量出口
       this.busy = true
       this.message = ''
       try { this.session = await api.resetColorRecognitionSession() }

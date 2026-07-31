@@ -278,7 +278,7 @@ def create_router(
 
     @router.post("/color-recognition/session/reset")
     async def color_recognition_session_reset():
-        """复位 ready 态调试会话（issue #131：执行过一步后卡在步间等待、无法重来）。"""
+        """复位 ready 态调试会话（issue #131）：清空会话数据，回到可重新创建的初始态。"""
         if not gui.agent_running:
             raise HTTPException(status_code=503, detail="Agent 未启动")
         try:

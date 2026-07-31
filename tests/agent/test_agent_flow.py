@@ -397,9 +397,10 @@ async def test_color_recognition_debug_session_keeps_world_state_for_two_step_am
 
 @pytest.mark.asyncio
 async def test_color_recognition_debug_session_reset_from_ready(tmp_path):
-    """issue #131：ready 态（步间等待）会话可复位——复位后 cancelled、可重新创建。
+    """issue #131：ready 态（步间等待）会话可复位——清空会话数据、回到 inactive，可重新创建。
 
-    复位前的卡死态：create 拒绝（session_active）、/task/abort 够不到步间空闲会话。
+    与 /task/abort 的中止路径（cancel()、保留快照供复盘）不同：reset 等同删除会话，
+    对应 issue #131"没法删除创建的那一个对话"的诉求。
     """
     from unittest.mock import AsyncMock, MagicMock
 
@@ -428,10 +429,12 @@ async def test_color_recognition_debug_session_reset_from_ready(tmp_path):
 
     session.reset()
     snapshot = session.snapshot()
-    assert snapshot["state"] == "cancelled"
-    assert snapshot["steps"][0]["status"] == "cancelled"
+    assert snapshot["state"] == "inactive"
+    assert snapshot["steps"] == []  # 会话数据清空，界面不再展示旧会话
+    assert snapshot["precheck"] == []
+    assert snapshot["error"] is None
 
-    # 复位后可重新创建（此前卡 ready 永远 409）
+    # 复位后可重新创建
     recreated = await session.create(tasks, scene_reset_confirmed=True)
     assert recreated["state"] == "ready"
 

@@ -222,7 +222,7 @@ class AgentOrchestrator:
         return self._color_debug_session.snapshot()
 
     async def reset_color_recognition_debug_session(self) -> dict:
-        """复位 ready 态调试会话（issue #131：步间等待无出口的卡死态）。"""
+        """复位 ready 态调试会话（issue #131）：清空会话数据，回到可重新创建的初始态。"""
         async with self._event_lock:
             if self.state is not AgentState.IDLE or self._intent_busy or self._debug_precheck_busy:
                 raise DebugSessionError("task_busy", "Agent 正在执行其他工作")
