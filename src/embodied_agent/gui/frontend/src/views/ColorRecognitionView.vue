@@ -52,7 +52,8 @@
         </div>
         <div class="actions">
           <button v-if="session.state === 'ready'" :disabled="busy" @click="runNext">执行下一步</button>
-          <button v-if="session.state === 'ready' || session.state === 'running'" class="danger" @click="abort">
+          <button v-if="session.state === 'ready'" :disabled="busy" @click="resetSession">复位会话</button>
+          <button v-if="session.state === 'running'" class="danger" @click="abort">
             中止会话
           </button>
         </div>
@@ -174,6 +175,18 @@ export default {
         }
       } catch (error) { this.showError(error) }
       finally { this.busy = false }
+    },
+    async resetSession() {
+      // 复位 ready 态会话（issue #131）：步间等待时中止按钮够不到会话，需显式复位才能重来
+      this.busy = true
+      this.message = ''
+      try { this.session = await api.resetColorRecognitionSession() }
+      catch (error) {
+        this.showError(error)
+        await this.refresh()
+      } finally {
+        this.busy = false
+      }
     },
     showError(error) { this.message = String(error.message || error) },
     checkText(item) {

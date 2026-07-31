@@ -221,6 +221,14 @@ class AgentOrchestrator:
             await running
         return self._color_debug_session.snapshot()
 
+    async def reset_color_recognition_debug_session(self) -> dict:
+        """复位 ready 态调试会话（issue #131：步间等待无出口的卡死态）。"""
+        async with self._event_lock:
+            if self.state is not AgentState.IDLE or self._intent_busy or self._debug_precheck_busy:
+                raise DebugSessionError("task_busy", "Agent 正在执行其他工作")
+            self._color_debug_session.reset()
+            return self._color_debug_session.snapshot()
+
     # ─── 任务生命周期 ───
 
     def _start_task(self, task: BaseTask, executing_state: AgentState) -> None:

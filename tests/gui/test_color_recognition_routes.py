@@ -25,6 +25,7 @@ def _client(tmp_path):
     gui.run_next_color_recognition_debug_step = AsyncMock(
         return_value={"state": "ready", "current_step": 2, "steps": []}
     )
+    gui.reset_color_recognition_debug_session = AsyncMock(return_value={"state": "cancelled", "steps": []})
     app = FastAPI()
     app.include_router(create_router(gui, config))
     return TestClient(app), gui
@@ -51,3 +52,22 @@ def test_color_recognition_session_rest_contract(tmp_path):
     assert next_step.json()["current_step"] == 2
     gui.create_color_recognition_debug_session.assert_awaited_once()
     gui.run_next_color_recognition_debug_step.assert_awaited_once()
+
+
+def test_color_recognition_session_reset(tmp_path):
+    """issue #131：ready 态复位 → cancelled；状态不可复位时 409。"""
+    from embodied_agent.agent.tasks.color_recognition_debug import DebugSessionError
+
+    client, gui = _client(tmp_path)
+
+    resp = client.post("/api/color-recognition/session/reset")
+    assert resp.status_code == 200
+    assert resp.json()["state"] == "cancelled"
+    gui.reset_color_recognition_debug_session.assert_awaited_once()
+
+    gui.reset_color_recognition_debug_session = AsyncMock(
+        side_effect=DebugSessionError("session_not_ready", "当前会话状态不可复位: running（执行中请先中止会话）")
+    )
+    resp = client.post("/api/color-recognition/session/reset")
+    assert resp.status_code == 409
+    assert resp.json()["detail"]["reason"] == "session_not_ready"

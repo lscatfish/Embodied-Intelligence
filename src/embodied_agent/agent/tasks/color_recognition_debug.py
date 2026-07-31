@@ -130,6 +130,20 @@ class ColorRecognitionDebugSession:
         self._error = "cancelled"
         self._save_evidence()
 
+    def reset(self) -> None:
+        """复位 ready 态（步间等待）会话：标记取消并存证据，回到可重建状态（issue #131）。
+
+        此前会话卡在 ready 无出口：create 拒绝（session_active）、/task/abort 够不到
+        步间空闲的会话，用户无法放弃半成品会话重来。running 态须先中止任务
+        （任务取消路径会调 cancel()），此处拒绝以免与在跑步骤竞争。
+        """
+        if self._state is not DebugSessionState.READY:
+            raise DebugSessionError(
+                "session_not_ready",
+                f"当前会话状态不可复位: {self._state.value}（执行中请先中止会话）",
+            )
+        self.cancel()
+
     def snapshot(self) -> dict:
         return {
             "state": self._state.value,

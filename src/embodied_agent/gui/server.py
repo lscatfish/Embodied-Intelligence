@@ -97,6 +97,11 @@ class GuiServer:
             scene_reset_confirmed=scene_reset_confirmed,
         )
 
+    async def reset_color_recognition_debug_session(self) -> dict:
+        if not self._orchestrator:
+            raise RuntimeError("Agent 未启动")
+        return await self._orchestrator.reset_color_recognition_debug_session()
+
     async def run_next_color_recognition_debug_step(self) -> dict:
         if not self._orchestrator:
             raise RuntimeError("Agent 未启动")
