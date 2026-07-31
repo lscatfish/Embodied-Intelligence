@@ -53,6 +53,27 @@ class TestConfig:
         motion = c.to_groups()["运动参数"]
         assert motion["z_lower_m"] == 0.0
 
+    def test_speed_gears_in_motion_group(self):
+        """五挡速度字段出现在"运动参数"分组，默认 MEDIUM×4 + 标定 SLOW（issue #138）。"""
+        c = AppConfig(_env_file=None)
+        motion = c.to_groups()["运动参数"]
+        assert motion["speed_gear_hover"] == "MEDIUM"
+        assert motion["speed_gear_descend"] == "MEDIUM"
+        assert motion["speed_gear_ascend"] == "MEDIUM"
+        assert motion["speed_gear_travel"] == "MEDIUM"
+        assert motion["speed_gear_calibration"] == "SLOW"
+
+    def test_legacy_speed_mechanism_gone(self):
+        """旧速度机制已删除（issue #138）：死配置字段与 set_speed 封装不应存在。"""
+        from embodied_agent.robot.client import RobotClient
+        from embodied_agent.robot.service import RobotService
+
+        c = AppConfig(_env_file=None)
+        assert not hasattr(c, "robot_speed_default")
+        assert not hasattr(c, "robot_speed_precise")
+        assert not hasattr(RobotClient, "set_speed")
+        assert not hasattr(RobotService, "set_speed")
+
     def test_removed_limit_mechanisms_gone(self):
         """XY 半径 / 抓放预检 / warnings 已删除：字段与方法不应存在。"""
         c = AppConfig(_env_file=None)

@@ -191,9 +191,6 @@ class MockRobotClient:
     async def get_pose(self):
         return RobotPose(x=0.3, y=-0.2, z=0.15)
 
-    async def set_speed(self, s):
-        return await self._rec("SPEED")
-
 
 # ─── 上下文工厂 ───
 

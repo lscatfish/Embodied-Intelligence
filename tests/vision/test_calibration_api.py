@@ -74,13 +74,13 @@ def calibration_app(tmp_path):
     # mock robot service：状态驱动——move_to/goto 更新当前位姿，get_pose 读回
     robot_state = {"pose": RobotPose(x=0.32, y=0.12, z=0.09)}  # anchor 预备位（吸盘贴块顶）
 
-    async def fake_move_to(pose):
+    async def fake_move_to(pose, speed_gear=None):
         robot_state["pose"] = pose
 
     async def fake_get_pose():
         return robot_state["pose"]
 
-    async def fake_goto(name):
+    async def fake_goto(name, speed_gear=None):
         robot_state["pose"] = wp_get(name)
         return True
 

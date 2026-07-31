@@ -117,12 +117,14 @@ class MockRobot:
         self.pose = _pose()
         self.moves: list[str] = []
         self._transform = transform
+        # 标定移动挡位（对齐 RobotService.calibration_gear，issue #138）
+        self.calibration_gear = "SLOW"
 
-    async def goto_waypoint(self, name):
+    async def goto_waypoint(self, name, speed_gear=None):
         self.moves.append(f"goto:{name}")
         return True
 
-    async def move_to(self, pose):
+    async def move_to(self, pose, speed_gear=None):
         self.moves.append(f"move:{pose.x:.3f},{pose.y:.3f}")
         return True
 
