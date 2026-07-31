@@ -355,7 +355,7 @@ def _spawn_with_file_log(cmd: list[str], log_path: Path, cwd: str | None = None)
 
 原因：Windows 管道缓冲区满后，若读端不消费，子进程 `loguru` 写 `stderr` 会永久阻塞，导致整个事件循环冻结。四次语音"播放黑洞"事故的终局根因已被 `loop_dump` 栈转储实锤（事件循环主线程卡在 `loguru` write）。
 
-`LocalSpeechServiceManager.start()` 将 `stdout/stderr` 重定向到 `data/logs/speech_console_*.log`，启动失败时读文件尾部获取诊断信息，停止时关闭日志句柄。
+`LocalSpeechServiceManager.start()` 将 `stdout/stderr` 重定向到 `data/logs/console_speech_*.log`，启动失败时读文件尾部获取诊断信息，停止时关闭日志句柄。
 
 ### 停止：按端口反查 PID
 
@@ -550,7 +550,7 @@ class AgentLogger:
 | POST | `/api/eai_box/deploy` | 一键部署 bridge_dist + systemd |
 | POST | `/api/eai_box/start` | 启动 systemd 服务 |
 | POST | `/api/eai_box/stop` | 停止 systemd 服务 |
-| POST | `/api/eai_box/status` | 检查 systemd 服务状态 |
+| POST | `/api/eai_box/status` | 检查 systemd 服务状态；非 active 且 PC 语音服务未启动时返回 `waiting_pc_speech: true` |
 | GET | `/api/host/ips` | 本机候选 IP 列表 |
 
 ## 界面布局

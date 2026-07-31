@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -22,7 +23,8 @@ def manager(tmp_path):
 
 
 def test_manager_uses_repo_root_as_cwd(manager):
-    assert REPO_ROOT.name == "Embodied-Intelligence"
+    # 不断言目录名（worktree 下目录名不同），断言根特征文件存在
+    assert (REPO_ROOT / "pyproject.toml").exists()
 
 
 def test_start_reports_already_running_if_port_open(manager):
@@ -126,4 +128,7 @@ def test_start_uses_file_redirect_not_pipe(manager):
     # _spawn_with_file_log 内部用 stdout=fh（文件句柄），而非 subprocess.PIPE
     call_kwargs = spawn_mock.call_args
     log_path = call_kwargs[0][1]
-    assert "speech_console_" in str(log_path)  # 日志写入文件
+    # 日志写入文件；文件名必须避开 speech_* 前缀——否则撞上 FileLogTail/log_reader
+    # 的 speech 源 glob，遮蔽结构化 JSONL（issue #124）
+    assert "console_speech_" in Path(str(log_path)).name
+    assert not Path(str(log_path)).name.startswith("speech_")

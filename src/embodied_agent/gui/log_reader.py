@@ -5,6 +5,10 @@
 - PC 语音：speech_{ts}.log，JSONL {time, level, message, source:"speech"}
 - EAI_BOX：eai_box_{ts}.log，JSONL {time, level, message, source:"eai_box"}
 
+console_*（如 console_speech_{ts}.log）是 GUI 拉起子进程时的 stdout/stderr
+崩溃取证文件，内容未经归一化，不属于任何日志源：tail/历史读取一律排除
+（issue #124，旧名 speech_console_* 会撞上 speech_ 前缀遮蔽 JSONL）。
+
 读取时统一归一化为 {time, source, level, message, module, action}。
 """
 
@@ -106,10 +110,9 @@ def normalize_line(line: str, source: str) -> dict:
 def _source_files(log_dir: Path, source: str) -> list[Path]:
     """返回某源的全部日志文件，按 mtime 倒序（最新在前）。"""
     if source == "agent":
-        # 无前缀：排除 speech_/eai_box_ 前缀的文件
-        files = [
-            p for p in log_dir.glob("*.log") if not (p.name.startswith("speech_") or p.name.startswith("eai_box_"))
-        ]
+        # 无前缀：排除 speech_/eai_box_ 前缀的文件；console_* 是 GUI 拉起子进程时的
+        # stdout/stderr 崩溃取证文件（未经归一化），不属于任何日志源（issue #124）
+        files = [p for p in log_dir.glob("*.log") if not p.name.startswith(("speech_", "eai_box_", "console_"))]
     else:
         prefix = SOURCE_PREFIXES[source]
         files = list(log_dir.glob(f"{prefix}*.log"))

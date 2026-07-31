@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from unittest.mock import MagicMock
 
 from embodied_agent.gui.log_ingest import LogIngestServer
 from embodied_agent.gui.log_reader import (
@@ -93,6 +94,40 @@ def test_list_log_files_classifies_by_prefix(tmp_path):
 
 def test_list_log_files_missing_dir(tmp_path):
     assert list_log_files(str(tmp_path / "nope")) == []
+
+
+def test_list_log_files_ignores_console_capture(tmp_path):
+    """console 捕获文件（console_speech_*）不属于任何日志源（issue #124）。
+
+    它是 GUI 启动语音服务时的 stderr/stdout 崩溃取证文件，内容未经归一化；
+    若被 speech_* glob 拾取会遮蔽结构化 JSONL，混进 agent 桶则是错误归因。
+    """
+    _write(tmp_path / "20260724_100000.log", [_agent_line(0)])
+    _write(
+        tmp_path / "speech_20260724_100000.log",
+        [json.dumps({"time": "2026-07-24T10:00:00.000", "level": "info", "message": "m", "source": "speech"})],
+    )
+    _write(tmp_path / "console_speech_20260724_100000.log", ["raw console line"])
+    for source in ("agent", "speech", "eai_box"):
+        names = [f["name"] for f in list_log_files(str(tmp_path), source)]
+        assert not any(n.startswith("console_") for n in names), source
+
+
+def test_tail_latest_file_ignores_console_capture(tmp_path):
+    """FileLogTail(speech_) 不得选中 console 捕获文件，即使它 mtime 更新（issue #124）。"""
+    import os
+    import time
+
+    jsonl = _write(
+        tmp_path / "speech_20260724_100000.log",
+        [json.dumps({"time": "2026-07-24T10:00:00.000", "level": "info", "message": "m", "source": "speech"})],
+    )
+    console = _write(tmp_path / "console_speech_20260724_100001.log", ["raw console line"])
+    # console 文件 mtime 人为调新：改名前它正是靠 mtime 最新遮蔽 JSONL 的
+    newer = time.time() + 10
+    os.utime(console, (newer, newer))
+    tail = FileLogTail(MagicMock(), tmp_path, "speech_", "speech")
+    assert tail._latest_file() == jsonl
 
 
 def test_read_tail_returns_last_n(tmp_path):

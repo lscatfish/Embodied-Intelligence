@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import time
 import uuid
 import wave
@@ -571,16 +572,29 @@ def create_app(config: SpeechConfig | None = None) -> FastAPI:
     return app
 
 
+def _configure_logging(log_dir: Path) -> None:
+    """配置 loguru sinks（issue #124）。
+
+    默认 stderr sink 是 DEBUG 级：GUI 把 stderr 重定向到 console 捕获文件后，
+    看门狗每 5s 一条的 "pc hb alive" 会淹没该文件。重配为：
+    - stderr 只留 WARNING+——console 文件回归崩溃/告警取证本位（faulthandler
+      的冻结 dump 走独立文件，不受影响）；
+    - INFO+ 写 speech_*.log JSONL——Web 日志查看器的数据源，失败不阻塞服务。
+    """
+    logger.remove()
+    logger.add(sys.stderr, level="WARNING")
+    try:
+        speech_log = log_dir / f"speech_{datetime.now():%Y%m%d_%H%M%S}.log"
+        logger.add(_JsonFileSink(str(speech_log)), level="INFO")
+    except Exception as exc:  # noqa: BLE001 - 辅助日志降级
+        logger.warning(f"speech 文件日志 sink 启动失败（不影响服务）：{exc}")
+
+
 def run_pc_service() -> None:
     import uvicorn
 
     config = SpeechConfig()
-    # 文件日志（供前端日志查看器 tail）；失败不阻塞语音服务
-    try:
-        speech_log = Path("data/logs") / f"speech_{datetime.now():%Y%m%d_%H%M%S}.log"
-        logger.add(_JsonFileSink(str(speech_log)), level="INFO")
-    except Exception as exc:  # noqa: BLE001 - 辅助日志降级
-        logger.warning(f"speech 文件日志 sink 启动失败（不影响服务）：{exc}")
+    _configure_logging(Path("data/logs"))
     # 组合根注入默认日志 sink：语音进程内 get_logger/@logged 汇入同一 loguru 管道
     from embodied_agent.logging_utils import LoguruSink, set_default_sink
 

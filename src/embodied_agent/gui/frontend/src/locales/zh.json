@@ -156,7 +156,10 @@
     "stop": "停止",
     "status": "状态",
     "deployWait": "部署中（传输 bridge_dist + 装依赖 + systemd），可能需 1-2 分钟，请等待…",
-    "deployReqFailed": "部署请求失败: "
+    "deployReqFailed": "部署请求失败: ",
+    "pcSpeechMissing": "桥接依赖 PC 语音服务，当前未启动——桥接会反复重启，状态将显示未连接。",
+    "startPcSpeech": "一并启动 PC 语音服务",
+    "startingPcSpeech": "PC 语音服务启动中…"
   },
   "eaiBoxEnvPanel": {
     "title": "EAI_BOX 配置",
