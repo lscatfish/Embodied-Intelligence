@@ -362,3 +362,52 @@ class TestEaiBoxEnv:
         resp = client.post("/api/eai_box/env", json={"data": {"INVALID_KEY_XYZ": "val"}})
         # update_bridge_env 对未知 key 抛 ValueError → 400
         assert resp.status_code in (200, 400)
+
+
+class TestEaiBoxStatusRoute:
+    """POST /api/eai_box/status：非 active 时区分「等待 PC 语音服务」与真异常（issue #122）。
+
+    bridge 无重连循环，PC 语音服务不在就崩溃循环——「未运行(activating)」对用户的
+    真实含义是「先启动 PC 语音服务」，路由必须把这两种情况分开表达。
+    """
+
+    def _fake_paramiko(self, monkeypatch, is_active_output: str, exit_status: int = 0):
+        import paramiko
+
+        stdout = MagicMock()
+        stdout.read.return_value = is_active_output.encode()
+        stdout.channel.recv_exit_status.return_value = exit_status
+        stderr = MagicMock()
+        stderr.read.return_value = b""
+        ssh = MagicMock()
+        ssh.exec_command.return_value = (None, stdout, stderr)
+        monkeypatch.setattr(paramiko, "SSHClient", MagicMock(return_value=ssh))
+
+    def test_status_waiting_pc_speech(self, client, gui, monkeypatch):
+        """bridge 非 active 且 PC 语音服务未运行 → 提示依赖缺失，带 waiting_pc_speech 标记。"""
+        self._fake_paramiko(monkeypatch, "activating\n", exit_status=3)
+        gui.speech_service.is_running = MagicMock(return_value=False)
+        resp = client.post("/api/eai_box/status", json={"ip": "1.2.3.4", "user": "u", "password": "p"})
+        data = resp.json()
+        assert data["ok"] is False
+        assert data["waiting_pc_speech"] is True
+        assert "PC 语音服务" in data["msg"]
+
+    def test_status_abnormal_when_pc_speech_running(self, client, gui, monkeypatch):
+        """bridge 非 active 但 PC 语音服务在跑 → 原样报 systemd 状态，不误报依赖缺失。"""
+        self._fake_paramiko(monkeypatch, "activating\n", exit_status=3)
+        gui.speech_service.is_running = MagicMock(return_value=True)
+        resp = client.post("/api/eai_box/status", json={"ip": "1.2.3.4", "user": "u", "password": "p"})
+        data = resp.json()
+        assert data["ok"] is False
+        assert "waiting_pc_speech" not in data
+        assert "activating" in data["msg"]
+
+    def test_status_running(self, client, gui, monkeypatch):
+        """active → 运行中，不触发 PC 语音服务检查。"""
+        self._fake_paramiko(monkeypatch, "active\n")
+        gui.speech_service.is_running = MagicMock(side_effect=AssertionError("不应被调用"))
+        resp = client.post("/api/eai_box/status", json={"ip": "1.2.3.4", "user": "u", "password": "p"})
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["msg"] == "运行中"
