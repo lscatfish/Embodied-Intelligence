@@ -1,7 +1,7 @@
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT_PATH = PROJECT_ROOT / "src/embodied_agent/robot/lua/0730LSC_HANDLE.aubo"
+SCRIPT_PATH = PROJECT_ROOT / "src/embodied_agent/robot/lua/0731LYX_SuperCode.aubo"
 
 
 def load_script() -> str:
@@ -110,3 +110,50 @@ def test_motion_profile_uses_named_parameters():
     assert "set_joint_maxacc(JOINT_MAX_ACCELERATION)" in text
     assert "set_end_maxvelc(END_MAX_VELOCITY)" in text
     assert "set_end_maxacc(END_MAX_ACCELERATION)" in text
+
+
+def test_five_speed_gears_scale_velocity_only():
+    text = load_script()
+
+    for definition in (
+        "VERY_SLOW = 0.25",
+        "SLOW = 0.50",
+        "MEDIUM = 1.00",
+        "FAST = 1.50",
+        "VERY_FAST = 2.00",
+    ):
+        assert definition in text
+
+    apply_section = section(text, "function apply_speed_gear", "function parse_pose_fields")
+    assert "set_joint_maxvelc" in apply_section
+    assert "set_end_maxvelc" in apply_section
+    assert "set_joint_maxacc" not in apply_section
+    assert "set_end_maxacc" not in apply_section
+
+
+def test_motion_commands_accept_optional_gear_and_reject_bad_gear():
+    text = load_script()
+
+    assert "MOTION_GEAR_FIELD_INDEX" in text
+    assert 'DEFAULT_SPEED_GEAR = "MEDIUM"' in text
+    assert 'return false, "BAD_SPEED_GEAR"' in text
+    assert 'send_message("ERROR,BAD_SPEED_GEAR")' in text
+
+    dispatch = section(text, 'print("CMD dispatch: "', 'elseif (command == "GRIP")')
+    assert dispatch.index("apply_speed_gear") < dispatch.index('if (command == "MOVEJ")')
+
+
+def test_all_motion_commands_have_optional_gear_field_indexes():
+    text = load_script()
+    gear_fields = section(text, "MOTION_GEAR_FIELD_INDEX = {", "NUMERIC_FIELD_START = {")
+
+    for definition in (
+        "MOVEJ = 9",
+        "MOVEL = 9",
+        "MOVE_REL = 5",
+        "ROTATE_REL = 5",
+        "DESCEND = 3",
+        "ASCEND = 3",
+        "HOME = 2",
+    ):
+        assert definition in gear_fields

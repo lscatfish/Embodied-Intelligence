@@ -9,6 +9,7 @@ import pytest
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.pose import PickTarget, RobotPose
 from embodied_agent.robot.service import RobotService
+from embodied_agent.robot.speed import SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.transform.coordinate import CoordinateTransform
 
@@ -99,8 +100,32 @@ class TestPickAt:
         await service.pick_at(_target(x=0.2, y=0.1))
 
         expected = config.hover_clearance - config.pick_press_offset
-        mock_client.descend.assert_awaited_once_with(pytest.approx(expected))
-        mock_client.ascend.assert_awaited_once_with(pytest.approx(expected))
+        mock_client.descend.assert_awaited_once_with(pytest.approx(expected), SpeedGear.MEDIUM)
+        mock_client.ascend.assert_awaited_once_with(pytest.approx(expected), SpeedGear.MEDIUM)
+
+    @pytest.mark.asyncio
+    async def test_forwards_three_speed_gears(self, service, mock_client, config):
+        await service.pick_at(
+            _target(),
+            hover_speed="FAST",
+            descend_speed="VERY_SLOW",
+            ascend_speed="SLOW",
+        )
+
+        expected = config.hover_clearance - config.pick_press_offset
+        hover_pose = mock_client.movel.call_args.args[0]
+        mock_client.movel.assert_awaited_once_with(hover_pose, "FAST")
+        mock_client.descend.assert_awaited_once_with(pytest.approx(expected), "VERY_SLOW")
+        mock_client.ascend.assert_awaited_once_with(pytest.approx(expected), "SLOW")
+
+    @pytest.mark.asyncio
+    async def test_invalid_later_stage_speed_rejected_before_any_motion(self, service, mock_client):
+        with pytest.raises(ValueError, match="速度挡位"):
+            await service.pick_at(_target(), descend_speed="turbo")
+
+        mock_client.movel.assert_not_awaited()
+        mock_client.descend.assert_not_awaited()
+        mock_client.grip.assert_not_awaited()
 
 
 class TestPlaceAt:
@@ -141,6 +166,26 @@ class TestPlaceAt:
 
         mock_client.release.assert_awaited_once()
         mock_client.grip.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_defaults_each_stage_to_medium(self, service, mock_client, config):
+        await service.place_at(_target())
+
+        expected = config.hover_clearance - config.pick_press_offset
+        hover_pose = mock_client.movel.call_args.args[0]
+        mock_client.movel.assert_awaited_once_with(hover_pose, SpeedGear.MEDIUM)
+        mock_client.descend.assert_awaited_once_with(pytest.approx(expected), SpeedGear.MEDIUM)
+        mock_client.ascend.assert_awaited_once_with(pytest.approx(expected), SpeedGear.MEDIUM)
+
+
+class TestMotionSpeedGear:
+    @pytest.mark.asyncio
+    async def test_move_to_forwards_speed_gear(self, service, mock_client):
+        pose = RobotPose(x=0.3, y=0.0, z=0.15, qw=1.0)
+
+        await service.move_to(pose, SpeedGear.FAST)
+
+        mock_client.movej.assert_awaited_once_with(pose, SpeedGear.FAST)
 
 
 class TestPoseComposition:
@@ -238,7 +283,7 @@ class TestSoftLimits:
         mock_client.get_pose.return_value = RobotPose(x=0.3, y=0.0, z=0.15, qw=1.0)
         result = await service.move_rel(0.01, 0.0, -0.01)
         assert result is True
-        mock_client.move_rel.assert_awaited_once_with(0.01, 0.0, -0.01)
+        mock_client.move_rel.assert_awaited_once_with(0.01, 0.0, -0.01, SpeedGear.MEDIUM)
 
     @pytest.mark.asyncio
     async def test_move_rel_xy_far_allowed(self, service, mock_client):
@@ -246,7 +291,7 @@ class TestSoftLimits:
         mock_client.get_pose.return_value = RobotPose(x=0.84, y=0.0, z=0.15, qw=1.0)
         result = await service.move_rel(0.05, 0.0, 0.0)
         assert result is True
-        mock_client.move_rel.assert_awaited_once_with(0.05, 0.0, 0.0)
+        mock_client.move_rel.assert_awaited_once_with(0.05, 0.0, 0.0, SpeedGear.MEDIUM)
 
     @pytest.mark.asyncio
     async def test_goto_waypoint_target_out_of_limits_rejected(self, service, mock_client, waypoints):
