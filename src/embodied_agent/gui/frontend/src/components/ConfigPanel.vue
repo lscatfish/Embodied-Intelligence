@@ -4,7 +4,7 @@
     <div v-for="(fields, group) in groups" :key="group" class="group">
       <h4>{{ $t('configPanel.groups.' + group) }}</h4>
       <div class="field" v-for="(val, key) in fields" :key="key">
-        <label>{{ key }}</label>
+        <label :title="key">{{ fieldLabel(key) }}</label>
         <select v-if="key === 'vision_backend'" v-model="form[key]">
           <option value="vm">VisionMaster</option>
           <option value="opencv">OpenCV</option>
@@ -45,6 +45,11 @@ export default {
   },
   methods: {
     save() { this.$emit('save', { ...this.form }) },
+    // 字段名走翻译表（configPanel.keys.*），未收录的新字段回退原始 key；原始 key 始终经 title 悬停可见
+    fieldLabel(key) {
+      const path = 'configPanel.keys.' + key
+      return this.$te(path) ? this.$t(path) : key
+    },
   },
 }
 </script>
