@@ -86,12 +86,18 @@ export const api = {
   homographySetDefault: (waypoint, layer) => request('POST', '/calibration/homography/layers/default', { waypoint, layer }),
   homographyDeleteLayer: (waypoint, layer) => request('DELETE', `/calibration/homography/layers/${encodeURIComponent(waypoint)}/${encodeURIComponent(layer)}`),
   homographySession: () => request('GET', '/calibration/homography/session'),
-  homographyStart: (waypoint, layerName, height, force = false) =>
-    request('POST', '/calibration/homography/start', { waypoint, layer_name: layerName, height, force }),
-  homographyCollect: (color) => request('POST', '/calibration/homography/collect', { color: color || 'RED' }),
-  homographyNudge: (dz) => request('POST', '/calibration/homography/nudge', { dz }),
-  homographyConfirm: () => request('POST', '/calibration/homography/confirm'),
-  homographySkip: () => request('POST', '/calibration/homography/skip'),
+  homographyStart: (waypoint, layerName, color = 'RED', gridStepMm = 40, force = false) =>
+    request('POST', '/calibration/homography/start', {
+      waypoint,
+      layer_name: layerName,
+      color,
+      grid_step_mm: gridStepMm,
+      force,
+    }),
+  homographyAnchor: () => request('POST', '/calibration/homography/anchor'),
+  homographySweep: (index = null) =>
+    request('POST', '/calibration/homography/sweep', index === null ? {} : { index }),
+  homographyExclude: (index) => request('POST', '/calibration/homography/exclude', { index }),
   homographyFinish: () => request('POST', '/calibration/homography/finish'),
   homographyDelete: (waypoint) => request('DELETE', `/calibration/homography/${waypoint}`),
   // 颜色标定（按观察位 HSV 档案）
