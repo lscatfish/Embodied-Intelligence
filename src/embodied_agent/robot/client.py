@@ -158,13 +158,6 @@ class RobotClient(TcpLineClient):
             raise RobotCommandError(f"AUBO 查询失败: GETPOSE → {resp!r}")
         return RobotPose.from_command_string(resp)
 
-    # ─── 控制 ───
-
-    @logged("robot", level="debug")
-    async def set_speed(self, speed: float) -> bool:
-        """设置末端速度 (m/s)。"""
-        return await self._send_and_expect_ok(f"SPEED,{speed}")
-
     # ─── 热更新 ───
 
     async def apply_config(self, *, host: str, port: int) -> bool:
