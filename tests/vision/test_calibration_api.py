@@ -48,6 +48,15 @@ def calibration_app(tmp_path):
         return obs_pose if name in known else None
 
     gui.waypoints.get = MagicMock(side_effect=wp_get)
+    # /targets 端点的显示名从点位 note 读取（中文名单一来源）
+    gui.waypoints.list_all = MagicMock(
+        return_value={
+            "source_area_obs": {"note": "源区标定"},
+            "target_area_obs": {"note": "目标区域标定"},
+            "scene_obs": {"note": "场景拍照"},
+            "task_card_obs": {"note": "任务卡拍照"},
+        }
+    )
 
     # mock context（homography_sweep 需要 ctx.vision.capture_task_card）
     ctx = MagicMock()
@@ -299,3 +308,89 @@ class TestHomographyCalibrationAPI:
         resp = client.post("/api/calibration/homography/sweep")
         assert resp.status_code == 200
         assert resp.json()["color_profile"] == "default"
+
+
+class TestCalibrationTargets:
+    """建层标定目标下拉 + 用途层贯通（issue #132）。"""
+
+    def test_targets_endpoint(self, calibration_app):
+        """标准层入口（purpose=None）+ 目标区追加托盘底板层/槽内物块层入口；源区无托盘入口。"""
+        client, _, _ = calibration_app
+        resp = client.get("/api/calibration/homography/targets")
+        assert resp.status_code == 200
+        by_key = {t["key"]: t for t in resp.json()["targets"]}
+
+        assert by_key["source_area_obs"]["purpose"] is None
+        assert by_key["target_area_obs"]["purpose"] is None
+        floor = by_key["target_area_obs:tray_floor"]
+        assert floor["waypoint"] == "target_area_obs"
+        assert floor["purpose"] == "tray_floor"
+        assert floor["label"] == "目标区域标定·托盘底板层"
+        top = by_key["target_area_obs:tray_block_top"]
+        assert top["purpose"] == "tray_block_top"
+        assert top["label"] == "目标区域标定·槽内物块层"
+        assert "source_area_obs:tray_floor" not in by_key
+
+    def test_start_unknown_purpose_rejected(self, calibration_app):
+        client, _, _ = calibration_app
+        resp = client.post(
+            "/api/calibration/homography/start",
+            json={"waypoint": "target_area_obs", "purpose": "nonsense"},
+        )
+        assert resp.status_code == 400
+
+    def test_purpose_flow_finish_assigns_layer(self, calibration_app):
+        """带用途建层全流程：会话回显用途 → finish 自动写 _meta.json 用途指派 → 层列表带出。"""
+        import json
+
+        client, tmp_path, gui = calibration_app
+        img_dir = tmp_path / "images"
+
+        resp = client.post(
+            "/api/calibration/homography/start",
+            json={"waypoint": "target_area_obs", "layer_name": "02", "purpose": "tray_floor"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["purpose"] == "tray_floor"
+        assert client.post("/api/calibration/homography/anchor").status_code == 200
+        for i in range(9):
+            row, col = divmod(i, 3)
+            gui._latest_image["path"] = _write_block_image(img_dir, f"{i:02d}_pt.jpeg", 150 + col * 170, 120 + row * 130)
+            assert client.post("/api/calibration/homography/sweep").status_code == 200
+
+        view = client.get("/api/calibration/homography/session").json()
+        assert view["purpose"] == "tray_floor"
+
+        resp = client.post("/api/calibration/homography/finish")
+        assert resp.status_code == 200
+        assert resp.json()["purpose"] == "tray_floor"
+
+        from embodied_agent.vision.opencv.homography import HomographyModel
+
+        assert HomographyModel.purpose_layer_name("target_area_obs", "tray_floor", tmp_path) == "02"
+        meta = json.loads((tmp_path / "target_area_obs" / "_meta.json").read_text(encoding="utf-8"))
+        assert meta["purpose_layers"] == {"tray_floor": "02"}
+
+        layers = client.get("/api/calibration/homography/layers", params={"waypoint": "target_area_obs"}).json()
+        assert layers["layers"][0]["purposes"] == ["tray_floor"]
+        assert layers["layers"][0]["purpose_labels"] == ["托盘底板层"]
+
+    def test_standard_flow_leaves_meta_without_purposes(self, calibration_app):
+        """标准层（无用途）建层：finish 后 _meta.json 不含 purpose_layers（首层靠排序缺省，
+        未必落 _meta.json，两种形态都接受）。"""
+        import json
+
+        client, tmp_path, gui = calibration_app
+        img_dir = tmp_path / "images"
+
+        _start_and_anchor(client)
+        for i in range(9):
+            row, col = divmod(i, 3)
+            gui._latest_image["path"] = _write_block_image(img_dir, f"{i:02d}_pt.jpeg", 150 + col * 170, 120 + row * 130)
+            assert client.post("/api/calibration/homography/sweep").status_code == 200
+        assert client.post("/api/calibration/homography/finish").status_code == 200
+
+        meta_path = tmp_path / "source_area_obs" / "_meta.json"
+        if meta_path.exists():
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            assert "purpose_layers" not in meta

@@ -97,6 +97,68 @@ class TestLayerStorage:
         assert loaded.calibrated_at == model.calibrated_at
 
 
+class TestPurposeLayers:
+    """层用途指派（issue #132）：托盘相关解算按用途选层，未指派回退默认层。"""
+
+    def test_set_and_resolve_purpose_layer(self, tmp_path):
+        _make_model(layer="a").save(tmp_path)
+        _make_model(layer="b").save(tmp_path)
+
+        HomographyModel.set_purpose_layer("obs", "tray_floor", "b", tmp_path)
+
+        assert HomographyModel.purpose_layer_name("obs", "tray_floor", tmp_path) == "b"
+        # 未指派的用途/未指派的观察位 → None（调用方回退默认层）
+        assert HomographyModel.purpose_layer_name("obs", "tray_block_top", tmp_path) is None
+        assert HomographyModel.purpose_layer_name("ghost_wp", "tray_floor", tmp_path) is None
+
+    def test_purpose_assignment_overwrites(self, tmp_path):
+        _make_model(layer="a").save(tmp_path)
+        _make_model(layer="b").save(tmp_path)
+        HomographyModel.set_purpose_layer("obs", "tray_floor", "a", tmp_path)
+        HomographyModel.set_purpose_layer("obs", "tray_floor", "b", tmp_path)
+        assert HomographyModel.purpose_layer_name("obs", "tray_floor", tmp_path) == "b"
+
+    def test_unknown_purpose_raises(self, tmp_path):
+        _make_model(layer="a").save(tmp_path)
+        with pytest.raises(ValueError):
+            HomographyModel.set_purpose_layer("obs", "nonsense", "a", tmp_path)
+
+    def test_set_purpose_missing_layer_raises(self, tmp_path):
+        with pytest.raises(LookupError):
+            HomographyModel.set_purpose_layer("obs", "tray_floor", "ghost", tmp_path)
+
+    def test_purpose_resolution_drops_stale_layer(self, tmp_path):
+        """指派后层文件被删 → 解析返回 None（不回退到不存在的层）。"""
+        _make_model(layer="a").save(tmp_path)
+        HomographyModel.set_purpose_layer("obs", "tray_floor", "a", tmp_path)
+        (tmp_path / "obs" / "a.json").unlink()
+        assert HomographyModel.purpose_layer_name("obs", "tray_floor", tmp_path) is None
+
+    def test_delete_layer_purges_purpose_assignment(self, tmp_path):
+        """删层级联清理指向它的用途指派；默认层重指逻辑不受影响。"""
+        _make_model(layer="a").save(tmp_path)
+        _make_model(layer="b").save(tmp_path)
+        HomographyModel.set_default_layer("obs", "a", tmp_path)
+        HomographyModel.set_purpose_layer("obs", "tray_floor", "a", tmp_path)
+        HomographyModel.set_purpose_layer("obs", "tray_block_top", "b", tmp_path)
+
+        HomographyModel.delete_layer("obs", "a", tmp_path)
+
+        assert HomographyModel.purpose_layer_name("obs", "tray_floor", tmp_path) is None
+        assert HomographyModel.purpose_layer_name("obs", "tray_block_top", tmp_path) == "b"
+        assert HomographyModel.default_layer_name("obs", tmp_path) == "b"
+
+    def test_set_default_preserves_purpose_assignments(self, tmp_path):
+        """切默认层不清除已有用途指派（_meta.json 同文件两个字段）。"""
+        _make_model(layer="a").save(tmp_path)
+        _make_model(layer="b").save(tmp_path)
+        HomographyModel.set_purpose_layer("obs", "tray_floor", "b", tmp_path)
+
+        HomographyModel.set_default_layer("obs", "a", tmp_path)
+
+        assert HomographyModel.purpose_layer_name("obs", "tray_floor", tmp_path) == "b"
+
+
 class TestBackendLayerResolution:
     """backend 多层解析 + reload/remove 热更新 + 错误三分。"""
 
@@ -123,6 +185,62 @@ class TestBackendLayerResolution:
         with pytest.raises(CalibrationNotReadyError) as exc_info:
             backend._resolve_model("obs", "ghost")
         assert exc_info.value.reason == "layer_not_found"
+
+    def test_purpose_layer_resolution(self, tmp_path):
+        """用途层解析（issue #132）：指派且已加载才生效；place_anchor_z 取槽内物块顶层。"""
+        floor = _make_model(layer="floor", anchor_z=0.20)
+        floor.save(tmp_path)
+        top = _make_model(layer="top", anchor_z=0.24)
+        top.save(tmp_path)
+        HomographyModel.set_purpose_layer("obs", "tray_floor", "floor", tmp_path)
+        HomographyModel.set_purpose_layer("obs", "tray_block_top", "top", tmp_path)
+        backend = OpenCVDetectBackend(
+            models={"obs@default": _make_model(), "obs@floor": floor, "obs@top": top},
+            defaults={"obs": "default"},
+            base_dir=tmp_path,
+        )
+        assert backend.purpose_layer("obs", "tray_floor") == "floor"
+        assert backend.purpose_layer("obs", "tray_block_top") == "top"
+        assert backend.place_anchor_z("obs") == 0.24
+
+    def test_purpose_unassigned_returns_none(self, tmp_path):
+        """未指派：purpose_layer 返回 None（回退默认层）；place_anchor_z 回退默认层 anchor_z。"""
+        backend = OpenCVDetectBackend(
+            models={"obs@default": _make_model(anchor_z=0.23)}, defaults={"obs": "default"}, base_dir=tmp_path
+        )
+        assert backend.purpose_layer("obs", "tray_floor") is None
+        assert backend.place_anchor_z("obs") == 0.23
+
+    def test_place_anchor_z_none_when_no_layers(self, tmp_path):
+        """无任何已加载层：place_anchor_z 返回 None（调用方维持检测层 z）。"""
+        backend = OpenCVDetectBackend(base_dir=tmp_path)
+        assert backend.place_anchor_z("obs") is None
+
+    def test_purpose_assigned_but_layer_not_loaded(self, tmp_path):
+        """指派了但后端未加载该层 → 不生效（标定写盘后需 reload 热更新）。"""
+        _make_model(layer="floor").save(tmp_path)
+        HomographyModel.set_purpose_layer("obs", "tray_floor", "floor", tmp_path)
+        backend = OpenCVDetectBackend(
+            models={"obs@default": _make_model()}, defaults={"obs": "default"}, base_dir=tmp_path
+        )
+        assert backend.purpose_layer("obs", "tray_floor") is None
+
+    def test_place_anchor_z_falls_back_to_default_not_floor(self, tmp_path):
+        """混合态（只指派底板层）：place_anchor_z 回退**默认层** anchor_z（=issue #132 前行为）。
+
+        不能沿用检测层（底板层）的槽底 anchor_z——否则 place 的 press 点压到槽底以下
+        把物块怼进托盘（issue #132 讨论结论，code review 规格轴指出）。
+        """
+        floor = _make_model(layer="floor", anchor_z=0.20)
+        floor.save(tmp_path)
+        HomographyModel.set_purpose_layer("obs", "tray_floor", "floor", tmp_path)
+        backend = OpenCVDetectBackend(
+            models={"obs@default": _make_model(anchor_z=0.23), "obs@floor": floor},
+            defaults={"obs": "default"},
+            base_dir=tmp_path,
+        )
+        assert backend.purpose_layer("obs", "tray_floor") == "floor"
+        assert backend.place_anchor_z("obs") == 0.23
 
     def test_load_all_scans_directory(self, tmp_path):
         _make_model("obs_a", "default").save(tmp_path)

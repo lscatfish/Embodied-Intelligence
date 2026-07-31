@@ -15,6 +15,7 @@ from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.backend import DetectBackend, EvidenceBackend
 from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
+from embodied_agent.vision.opencv.homography import PURPOSE_TRAY_FLOOR
 from embodied_agent.vision.vm_client import VmClient
 
 # 消歧距离阈值（基坐标，米）：已放置方块 20mm 内的同色物体判定为"已放置的方块"
@@ -170,9 +171,16 @@ class VisionService:
     async def detect_trays(
         self, color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None
     ) -> list[TrayObject]:
-        """检测目标区指定颜色托盘（绝对坐标，米）。layer 语义同 detect_blocks。"""
+        """检测目标区指定颜色托盘（绝对坐标，米）。
+
+        layer 缺省时按用途指派取托盘底板层（issue #132），未指派回退默认层；
+        返回对象的 z = 放置工作高度（槽内物块顶层 anchor_z，未指派回退默认层 anchor_z）。
+        显式传层为调试/校核路径：z 维持该检测层 anchor_z，不做放置高度覆写。
+        """
+        explicit = layer is not None
+        layer = layer or self._purpose_layer(waypoint, PURPOSE_TRAY_FLOOR)
         objects = await self._backend.detect(color, waypoint, capture_pose, layer=layer)
-        return [self._wrap(obj, TrayObject, color, capture_pose) for obj in objects]
+        return [self._wrap_tray(obj, color, capture_pose, waypoint, override_z=not explicit) for obj in objects]
 
     @logged("vision")
     async def detect_blocks_with_evidence(
@@ -200,12 +208,14 @@ class VisionService:
         waypoint: str,
         layer: str | None = None,
     ):
-        """OpenCV 检测托盘，并返回同次拍照的世界对象、像素检测与图片路径。"""
+        """OpenCV 检测托盘，并返回同次拍照的世界对象、像素检测与图片路径。层与 z 语义同 detect_trays。"""
         backend = self.evidence_backend
         if backend is None:
             raise RuntimeError("带图像证据的检测仅支持 OpenCV 视觉后端")
+        explicit = layer is not None
+        layer = layer or self._purpose_layer(waypoint, PURPOSE_TRAY_FLOOR)
         batch = await backend.detect_with_evidence(color, waypoint, capture_pose, layer=layer)
-        batch.objects = [self._wrap(obj, TrayObject, color, capture_pose) for obj in batch.objects]
+        batch.objects = [self._wrap_tray(obj, color, capture_pose, waypoint, override_z=not explicit) for obj in batch.objects]
         return batch
 
     # ─── 高阶：消歧 + 绝对坐标，一步到位 ───
@@ -278,6 +288,32 @@ class VisionService:
     def _wrap(obj: VisionObject, cls, color: str, capture_pose: RobotPose):
         """绝对坐标包装为业务对象（带颜色与拍照位姿）。"""
         return cls(x=obj.x, y=obj.y, z=obj.z, angle=obj.angle, color=to_zh(color), capture_pose=capture_pose)
+
+    def _wrap_tray(
+        self, obj: VisionObject, color: str, capture_pose: RobotPose, waypoint: str, *, override_z: bool
+    ) -> TrayObject:
+        """托盘包装：业务路径（override_z）把 z 覆写为放置工作高度（issue #132）。
+
+        托盘 XY 在底板层解算，但 place 的 press 基准必须是槽内物块顶面（未指派时回退
+        默认层 anchor_z = 旧行为）——不能沿用检测层 z：检测层是底板层时那是槽底高度，
+        会压到槽底以下把物块怼进托盘。显式传层的调试/校核路径（override_z=False）不覆写。
+        """
+        wrapped = self._wrap(obj, TrayObject, color, capture_pose)
+        if override_z:
+            place_z = self._place_anchor_z(waypoint)
+            if place_z is not None:
+                wrapped.z = place_z
+        return wrapped
+
+    def _purpose_layer(self, waypoint: str, purpose: str) -> str | None:
+        """用途层解析（issue #132）：OpenCV 后端按 _meta.json 指派；VM 后端无层概念返回 None。"""
+        backend = self.evidence_backend
+        return backend.purpose_layer(waypoint, purpose) if backend is not None else None
+
+    def _place_anchor_z(self, waypoint: str) -> float | None:
+        """放置工作高度（槽内物块顶层 anchor_z，未指派回退默认层）；VM 后端返回 None。"""
+        backend = self.evidence_backend
+        return backend.place_anchor_z(waypoint) if backend is not None else None
 
     def _disambiguate(self, objects: list, hint_key: str | None = None):
         """同色消歧（基坐标系）：排除已放置位置附近的物体；

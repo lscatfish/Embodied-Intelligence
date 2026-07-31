@@ -88,7 +88,9 @@ export const api = {
   homographyDeleteLayer: (waypoint, layer) => request('DELETE', `/calibration/homography/layers/${encodeURIComponent(waypoint)}/${encodeURIComponent(layer)}`),
   homographySession: () => request('GET', '/calibration/homography/session'),
   homographyShapes: () => request('GET', '/calibration/homography/shapes'),
-  homographyStart: (waypoint, layerName, color = 'RED', gridStepMm = 40, shape = 'grid3x3', force = false) =>
+  // 建层标定目标下拉（issue #132）：标准层入口 + 托盘用途层入口，选项后端下发
+  homographyTargets: () => request('GET', '/calibration/homography/targets'),
+  homographyStart: ({ waypoint, layerName, color = 'RED', gridStepMm = 40, shape = 'grid3x3', force = false, purpose = null }) =>
     request('POST', '/calibration/homography/start', {
       waypoint,
       layer_name: layerName,
@@ -96,6 +98,7 @@ export const api = {
       grid_step_mm: gridStepMm,
       shape,
       force,
+      purpose,
     }),
   homographyAnchor: () => request('POST', '/calibration/homography/anchor'),
   homographySweep: (index = null) =>
