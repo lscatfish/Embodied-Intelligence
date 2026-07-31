@@ -11,6 +11,7 @@ from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.client import RobotClient
 from embodied_agent.robot.pose import PickTarget, RobotPose, rpy_to_quaternion
+from embodied_agent.robot.speed import SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.transform.coordinate import CoordinateTransform
 
@@ -56,28 +57,32 @@ class RobotService:
             raise ValueError(f"越界：Z {z:.3f} 低于下限 {self._config.z_lower_m}m")
 
     @logged("robot")
-    async def move_to(self, pose: RobotPose) -> bool:
+    async def move_to(self, pose: RobotPose, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
         """关节插值运动到绝对位姿（软限幅预检，越界抛 ValueError）。"""
         self._check_z_lower(pose.z)
-        return await self._client.movej(pose)
+        return await self._client.movej(pose, speed_gear)
 
     @logged("robot")
-    async def move_line_to(self, pose: RobotPose) -> bool:
+    async def move_line_to(self, pose: RobotPose, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
         """直线插值运动到绝对位姿（软限幅预检，越界抛 ValueError）。"""
         self._check_z_lower(pose.z)
-        return await self._client.movel(pose)
+        return await self._client.movel(pose, speed_gear)
 
     @logged("robot")
-    async def move_rel(self, dx: float, dy: float, dz: float) -> bool:
+    async def move_rel(
+        self, dx: float, dy: float, dz: float, speed_gear: SpeedGear | str = SpeedGear.MEDIUM
+    ) -> bool:
         """相对平移（米）。先读当前位姿算目标做软限幅预检，越界抛 ValueError。"""
         pose = await self.get_pose()
         self._check_z_lower(pose.z + dz)
-        return await self._client.move_rel(dx, dy, dz)
+        return await self._client.move_rel(dx, dy, dz, speed_gear)
 
     @logged("robot")
-    async def rotate_rel(self, droll: float, dpitch: float, dyaw: float) -> bool:
+    async def rotate_rel(
+        self, droll: float, dpitch: float, dyaw: float, speed_gear: SpeedGear | str = SpeedGear.MEDIUM
+    ) -> bool:
         """相对旋转（弧度）。"""
-        return await self._client.rotate_rel(droll, dpitch, dyaw)
+        return await self._client.rotate_rel(droll, dpitch, dyaw, speed_gear)
 
     @logged("robot")
     async def get_pose(self) -> RobotPose:
@@ -120,9 +125,9 @@ class RobotService:
         return items
 
     @logged("robot")
-    async def go_home(self) -> bool:
+    async def go_home(self, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
         """回原点（拍照位）。"""
-        return await self._client.go_home()
+        return await self._client.go_home(speed_gear)
 
     # ─── 抓取 / 放置序列 ───
 
@@ -145,7 +150,13 @@ class RobotService:
         return hover_z, press_z
 
     @logged("robot")
-    async def pick_at(self, target: PickTarget) -> bool:
+    async def pick_at(
+        self,
+        target: PickTarget,
+        hover_speed: SpeedGear | str = SpeedGear.MEDIUM,
+        descend_speed: SpeedGear | str = SpeedGear.MEDIUM,
+        ascend_speed: SpeedGear | str = SpeedGear.MEDIUM,
+    ) -> bool:
         """在绝对坐标目标处吸取：movel 直线到 hover → 垂直下降 → 吸取 → 垂直抬升。
 
         接近段用 movel（直线插值）：movej 是关节空间曲线，轨迹不可预测，
@@ -154,22 +165,28 @@ class RobotService:
         pose = self.compute_pick_target(target)
         hover_z, press_z = self._grip_heights(pose.z)
         hover = RobotPose(x=pose.x, y=pose.y, z=hover_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
-        await self._client.movel(hover)
-        await self._client.descend(hover_z - press_z)
+        await self._client.movel(hover, hover_speed)
+        await self._client.descend(hover_z - press_z, descend_speed)
         await self._client.grip()
-        await self._client.ascend(hover_z - press_z)
+        await self._client.ascend(hover_z - press_z, ascend_speed)
         return True
 
     @logged("robot")
-    async def place_at(self, target: PickTarget) -> bool:
+    async def place_at(
+        self,
+        target: PickTarget,
+        hover_speed: SpeedGear | str = SpeedGear.MEDIUM,
+        descend_speed: SpeedGear | str = SpeedGear.MEDIUM,
+        ascend_speed: SpeedGear | str = SpeedGear.MEDIUM,
+    ) -> bool:
         """在绝对坐标目标处放置：movel 直线到 hover → 垂直下降 → 释放 → 垂直抬升。"""
         pose = self.compute_place_target(target)
         hover_z, press_z = self._grip_heights(pose.z)
         hover = RobotPose(x=pose.x, y=pose.y, z=hover_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
-        await self._client.movel(hover)
-        await self._client.descend(hover_z - press_z)
+        await self._client.movel(hover, hover_speed)
+        await self._client.descend(hover_z - press_z, descend_speed)
         await self._client.release()
-        await self._client.ascend(hover_z - press_z)
+        await self._client.ascend(hover_z - press_z, ascend_speed)
         return True
 
     # ─── 位姿合成（绝对坐标 → 完整运动位姿） ───

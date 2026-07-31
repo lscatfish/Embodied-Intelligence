@@ -18,6 +18,7 @@ from embodied_agent.ai.models import AssemblyResult, AssemblyTask, IntentResult,
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.robot.service import RobotService
+from embodied_agent.robot.speed import SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.colors import ZH_TO_EN, to_en, to_zh
@@ -150,27 +151,27 @@ class MockRobotClient:
     async def probe(self):
         return True
 
-    async def movej(self, pose):
+    async def movej(self, pose, speed_gear=SpeedGear.MEDIUM):
         if self._vm is not None:
             self._vm.region = "tray" if pose.y > 0 else "block"  # 区域由机械臂所在拍照位决定
         return await self._rec("MOVEJ")
 
-    async def movel(self, pose):
+    async def movel(self, pose, speed_gear=SpeedGear.MEDIUM):
         return await self._rec("MOVEL")
 
-    async def move_rel(self, *a):
+    async def move_rel(self, *a, speed_gear=SpeedGear.MEDIUM):
         return await self._rec("MOVE_REL")
 
-    async def rotate_rel(self, *a):
+    async def rotate_rel(self, *a, speed_gear=SpeedGear.MEDIUM):
         return await self._rec("ROTATE_REL")
 
-    async def descend(self, d):
+    async def descend(self, d, speed_gear=SpeedGear.MEDIUM):
         return await self._rec("DESCEND")
 
-    async def ascend(self, d):
+    async def ascend(self, d, speed_gear=SpeedGear.MEDIUM):
         return await self._rec("ASCEND")
 
-    async def go_home(self):
+    async def go_home(self, speed_gear=SpeedGear.MEDIUM):
         return await self._rec("HOME")
 
     async def grip(self):
