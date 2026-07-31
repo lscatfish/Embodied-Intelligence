@@ -91,27 +91,27 @@ class CalibrationService:
     @logged("calibration")
     async def start_pick_check(self, color: str) -> RobotPose:
         """上半校核：源区识别方块 → 移动到理论吸取位 → 返回理论位姿（人工微调后保存样本）。"""
-        await self._robot.goto_waypoint("source_area_obs")
+        await self._robot.goto_waypoint("source_area_obs", self._robot.calibration_gear)
         pose = await self._robot.get_pose()
         block = await self._vision.find_block(color, pose, waypoint="source_area_obs")
         if block is None:
             raise LookupError(f"源区未识别到{color}方块，无法开始校核")
         target = self._robot.compute_pick_target(block.to_pick_target())
         self._pending = {"kind": "pick", "theoretical": target}
-        await self._robot.move_to(target)
+        await self._robot.move_to(target, self._robot.calibration_gear)
         return target
 
     @logged("calibration")
     async def start_place_check(self, color: str) -> RobotPose:
         """下半校核：托盘区识别托盘 → 移动到理论放置位 → 返回理论位姿（人工调整后保存样本）。"""
-        await self._robot.goto_waypoint("target_area_obs")
+        await self._robot.goto_waypoint("target_area_obs", self._robot.calibration_gear)
         pose = await self._robot.get_pose()
         tray = await self._vision.find_tray(color, pose, waypoint="target_area_obs")
         if tray is None:
             raise LookupError(f"托盘区未识别到{color}托盘，无法开始校核")
         target = self._robot.compute_place_target(tray.to_place_target())
         self._pending = {"kind": "place", "theoretical": target}
-        await self._robot.move_to(target)
+        await self._robot.move_to(target, self._robot.calibration_gear)
         return target
 
     @logged("calibration")

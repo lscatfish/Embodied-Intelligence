@@ -46,10 +46,17 @@ class AppConfig(BaseSettings):
     # 旧绝对值配置（safe_height/descend_distance）因台面变化过期曾致撞机（issue #125 撞机修复）。
     hover_clearance: float = 0.05  # 抓放 hover 相对工作高度的抬升余量（米，>0 保证轨迹高于物块顶）
     pick_press_offset: float = -0.005  # 下降终点相对工作高度的偏移（米，负值=轻压弹簧保证吸附密封）
-    robot_speed_default: float = 0.10
-    robot_speed_precise: float = 0.05
     # 软限幅（目标预检，不监控轨迹）：Z 下限 = 极限层，低于它的目标位姿一律拒绝
     z_lower_m: float = 0.0
+
+    # ─── 速度挡位（issue #138，五挡 VERY_SLOW/SLOW/MEDIUM/FAST/VERY_FAST，倍率 0.25/0.5/1/1.5/2）───
+    # 按业务动作分段配置；默认全 MEDIUM（倍率 1.0 = 原固定速度），部署后行为与改造前一致。
+    # 真机注意事项：从 VERY_SLOW 空载开始逐挡验证后再上调；descend（下降吸/放）是最危险段。
+    speed_gear_hover: str = "MEDIUM"  # 抓放接近段（movel 直线到 hover）
+    speed_gear_descend: str = "MEDIUM"  # 下降吸/放段（共享，pick/place 同为最危险段）
+    speed_gear_ascend: str = "MEDIUM"  # 抬升段
+    speed_gear_travel: str = "MEDIUM"  # 空载长距离移动（观察位/回原点/坐标移动）；点动 move_rel/rotate_rel 不受影响
+    speed_gear_calibration: str = "SLOW"  # 标定扫点/偏移校核的移动（慢速优先）
 
     # ─── 视觉参数 ───
     vision_backend: str = "vm"  # "vm" | "opencv"：检测后端切换
@@ -146,9 +153,12 @@ class AppConfig(BaseSettings):
             "运动参数": {
                 "hover_clearance": self.hover_clearance,
                 "pick_press_offset": self.pick_press_offset,
-                "robot_speed_default": self.robot_speed_default,
-                "robot_speed_precise": self.robot_speed_precise,
                 "z_lower_m": self.z_lower_m,
+                "speed_gear_hover": self.speed_gear_hover,
+                "speed_gear_descend": self.speed_gear_descend,
+                "speed_gear_ascend": self.speed_gear_ascend,
+                "speed_gear_travel": self.speed_gear_travel,
+                "speed_gear_calibration": self.speed_gear_calibration,
             },
             "视觉": {
                 "vision_backend": self.vision_backend,
