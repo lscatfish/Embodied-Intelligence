@@ -99,13 +99,13 @@ def shape_app(tmp_path):
     # 状态驱动 robot：move_to 更新当前位姿，get_pose 读回（world 合成随点位变化，防退化）
     robot_state = {"pose": RobotPose(x=0.32, y=0.12, z=0.09)}  # anchor 预备位
 
-    async def fake_move_to(pose):
+    async def fake_move_to(pose, speed_gear=None):
         robot_state["pose"] = pose
 
     async def fake_get_pose():
         return robot_state["pose"]
 
-    async def fake_goto(name):
+    async def fake_goto(name, speed_gear=None):
         robot_state["pose"] = obs_pose
         return True
 

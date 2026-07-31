@@ -32,7 +32,6 @@ def _make_client(*, connected=True, pose=None, waypoints=None):
     robot.rotate_rel = AsyncMock(return_value=True)
     robot.move_to = AsyncMock(return_value=True)
     robot.move_line_to = AsyncMock(return_value=True)
-    robot.set_speed = AsyncMock(return_value=True)
     robot.goto_waypoint = AsyncMock(return_value=True)
     robot.go_home = AsyncMock(return_value=True)
     robot.grip = AsyncMock(return_value=True)
@@ -134,13 +133,7 @@ class TestArmJog:
 
 
 class TestArmControl:
-    """POST /speed /goto /save /home /grip /release /light：透传 RobotService。"""
-
-    def test_speed_calls_set_speed(self):
-        client, gui, _ = _make_client()
-        resp = client.post("/api/debug/arm/speed", json={"v": 0.08})
-        assert resp.status_code == 200
-        gui._orchestrator.ctx.robot.set_speed.assert_awaited_once_with(0.08)
+    """POST /goto /save /home /grip /release /light：透传 RobotService。"""
 
     def test_goto_calls_goto_waypoint(self):
         client, gui, _ = _make_client()
@@ -423,12 +416,6 @@ class TestArmCommand:
         assert resp.json()["response"].startswith("POSE,")
         gui._orchestrator.ctx.robot.get_pose.assert_awaited_once()
 
-    def test_command_speed_calls_set_speed(self):
-        client, gui, _ = _make_client()
-        resp = client.post("/api/debug/arm/command", json={"command": "SPEED,0.1"})
-        assert resp.status_code == 200
-        gui._orchestrator.ctx.robot.set_speed.assert_awaited_once_with(0.1)
-
     def test_command_unknown_returns_error_string(self):
         client, _, _ = _make_client()
         resp = client.post("/api/debug/arm/command", json={"command": "FOO,1,2"})
@@ -463,7 +450,7 @@ class TestArmCommand:
 
     def test_command_non_numeric_args_400(self):
         client, _, _ = _make_client()
-        resp = client.post("/api/debug/arm/command", json={"command": "SPEED,abc"})
+        resp = client.post("/api/debug/arm/command", json={"command": "MOVE_REL,0,0,abc"})
         assert resp.status_code == 400
 
     def test_command_connection_error_502(self):

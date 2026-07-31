@@ -371,3 +371,117 @@ class TestSoftLimits:
         with pytest.raises(ValueError, match="配置错误"):
             await service.pick_at(_target())
         mock_client.movel.assert_not_awaited()
+
+
+class TestConfigSpeedGears:
+    """速度挡位从 AppConfig 接线（issue #138）：默认分支读 config，显式参数优先。"""
+
+    @pytest.mark.asyncio
+    async def test_pick_at_default_speeds_from_config(self, service, mock_client, config):
+        """speeds=None 时三段挡位取 config 的 speed_gear_hover/descend/ascend。"""
+        config.speed_gear_hover = "FAST"
+        config.speed_gear_descend = "VERY_SLOW"
+        config.speed_gear_ascend = "SLOW"
+
+        await service.pick_at(_target())
+
+        expected = config.hover_clearance - config.pick_press_offset
+        hover_pose = mock_client.movel.call_args.args[0]
+        mock_client.movel.assert_awaited_once_with(hover_pose, "FAST")
+        mock_client.descend.assert_awaited_once_with(pytest.approx(expected), "VERY_SLOW")
+        mock_client.ascend.assert_awaited_once_with(pytest.approx(expected), "SLOW")
+
+    @pytest.mark.asyncio
+    async def test_place_at_default_speeds_from_config(self, service, mock_client, config):
+        config.speed_gear_hover = "FAST"
+        config.speed_gear_descend = "VERY_SLOW"
+        config.speed_gear_ascend = "SLOW"
+
+        await service.place_at(_target())
+
+        expected = config.hover_clearance - config.pick_press_offset
+        hover_pose = mock_client.movel.call_args.args[0]
+        mock_client.movel.assert_awaited_once_with(hover_pose, "FAST")
+        mock_client.descend.assert_awaited_once_with(pytest.approx(expected), "VERY_SLOW")
+        mock_client.ascend.assert_awaited_once_with(pytest.approx(expected), "SLOW")
+
+    @pytest.mark.asyncio
+    async def test_hot_update_takes_effect_on_next_command(self, service, mock_client, config):
+        """GUI 热更新（config.update）后下一条命令即用新挡位。"""
+        await service.pick_at(_target())
+        assert mock_client.movel.call_args.args[1] == "MEDIUM"
+
+        config.update({"speed_gear_hover": "FAST"})
+        await service.pick_at(_target())
+        assert mock_client.movel.call_args.args[1] == "FAST"
+
+    @pytest.mark.asyncio
+    async def test_explicit_speeds_override_config(self, service, mock_client, config):
+        """显式传入 PickPlaceSpeeds 优先于 config。"""
+        config.speed_gear_hover = "VERY_SLOW"
+
+        await service.pick_at(_target(), PickPlaceSpeeds(hover="FAST"))
+
+        assert mock_client.movel.call_args.args[1] == "FAST"
+
+    @pytest.mark.asyncio
+    async def test_invalid_config_gear_rejected_before_any_motion(self, service, mock_client, config):
+        """config 里挡位非法（手改 .env 出错）→ 任何运动前抛 ValueError。"""
+        config.speed_gear_descend = "turbo"
+        with pytest.raises(ValueError, match="速度挡位"):
+            await service.pick_at(_target())
+        mock_client.movel.assert_not_awaited()
+        mock_client.descend.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_long_moves_default_to_travel_gear(self, service, mock_client, config, waypoints):
+        """move_to/move_line_to/go_home/goto_waypoint 缺省走 travel 挡位。"""
+        config.speed_gear_travel = "FAST"
+        pose = RobotPose(x=0.3, y=0.0, z=0.15, qw=1.0)
+        waypoints.set("wp", pose)
+
+        await service.move_to(pose)
+        await service.move_line_to(pose)
+        await service.go_home()
+        await service.goto_waypoint("wp")
+
+        mock_client.movej.assert_awaited_with(pose, "FAST")
+        mock_client.movel.assert_awaited_once_with(pose, "FAST")
+        mock_client.go_home.assert_awaited_once_with("FAST")
+
+    @pytest.mark.asyncio
+    async def test_explicit_gear_overrides_travel(self, service, mock_client, config):
+        """显式挡位优先于 travel（标定流程靠这个走 calibration 挡位）。"""
+        config.speed_gear_travel = "FAST"
+        pose = RobotPose(x=0.3, y=0.0, z=0.15, qw=1.0)
+
+        await service.move_to(pose, "VERY_SLOW")
+
+        mock_client.movej.assert_awaited_once_with(pose, "VERY_SLOW")
+
+    @pytest.mark.asyncio
+    async def test_jog_moves_unaffected_by_travel(self, service, mock_client, config):
+        """精细点动 move_rel/rotate_rel 保持 MEDIUM 默认，不随 travel 加速。"""
+        config.speed_gear_travel = "FAST"
+
+        await service.move_rel(0.01, 0.0, 0.0)
+        await service.rotate_rel(0.1, 0.0, 0.0)
+
+        mock_client.move_rel.assert_awaited_once_with(0.01, 0.0, 0.0, SpeedGear.MEDIUM)
+        mock_client.rotate_rel.assert_awaited_once_with(0.1, 0.0, 0.0, SpeedGear.MEDIUM)
+
+    @pytest.mark.asyncio
+    async def test_reset_home_uses_travel_gear(self, service, mock_client, config):
+        """reset 的回原点走 travel 挡位。"""
+        config.speed_gear_travel = "SLOW"
+
+        await service.reset()
+
+        mock_client.go_home.assert_awaited_once_with("SLOW")
+
+    def test_calibration_gear_property(self, service, config):
+        """标定挡位属性透传 config.speed_gear_calibration。"""
+        assert service.calibration_gear == "SLOW"
+        config.speed_gear_calibration = "VERY_SLOW"
+        assert service.calibration_gear == "VERY_SLOW"
+
