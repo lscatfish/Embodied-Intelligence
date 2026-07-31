@@ -35,7 +35,7 @@ class TestAIProbe:
         http = _mock_http(status_code=200)
         with patch("httpx.Client", return_value=http):
             assert await client.probe() is True
-        http.get.assert_called_once_with("http://localhost:1234/v1/models")
+        http.get.assert_called_once_with("http://localhost:1234/v1/models", timeout=2.0)
 
     @pytest.mark.asyncio
     async def test_probe_unreachable(self):

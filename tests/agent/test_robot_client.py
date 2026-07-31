@@ -130,6 +130,7 @@ class TestLazyReconnect:
 
         server = await start_tcp_server(state, "127.0.0.1", port)
         try:
+            client._clear_cooldown()  # 上次失败进了冷却：本用例测惰性重连本身，显式放行
             assert await client.go_home() is True
             assert state.connection_count == 1
         finally:
@@ -151,6 +152,7 @@ class TestLazyReconnect:
         state = ArmState()
         server = await start_tcp_server(state, "127.0.0.1", port)
         try:
+            client._clear_cooldown()  # 上次失败进了冷却：本用例测惰性重连本身，显式放行
             assert await client.go_home() is True
             assert client.is_connected
         finally:
