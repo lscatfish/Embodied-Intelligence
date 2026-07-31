@@ -117,7 +117,7 @@ class TestCalibrationRealDetection:
     """标定 confirm 端点使用真实像素检测。"""
 
     def test_confirm_stores_real_pixel_coords(self, tmp_path):
-        """confirm 后标定会话中的像素坐标来自实际检测，非硬编码。"""
+        """sweep 后标定会话中的像素坐标来自实际检测，非硬编码。"""
         from unittest.mock import AsyncMock, MagicMock
 
         from fastapi import FastAPI
@@ -125,11 +125,13 @@ class TestCalibrationRealDetection:
 
         from embodied_agent.config import AppConfig
         from embodied_agent.gui.routes import create_router
+        from embodied_agent.robot.pose import RobotPose
 
         cfg = AppConfig(_env_file=None)
         gui = MagicMock()
         gui.waypoints = MagicMock()
-        gui.waypoints.get = MagicMock(return_value={"x": 0.3})
+        obs_pose = RobotPose(x=0.3, y=0.1, z=0.15)
+        gui.waypoints.get = MagicMock(return_value=obs_pose)
 
         # 写一张红色块图像到 image_dir
         img_dir = tmp_path / "images"
@@ -138,13 +140,14 @@ class TestCalibrationRealDetection:
         img_path = str(img_dir / "00_test.jpeg")
         cv2.imwrite(img_path, img)
 
-        # mock context（homography_collect 需要 ctx.vision.capture_task_card）
+        # mock context（homography_sweep 需要 ctx.vision.capture_task_card）
         ctx = MagicMock()
         ctx.vision.capture_task_card = AsyncMock(return_value=img_path)
         gui.get_context = MagicMock(return_value=ctx)
 
         robot = MagicMock()
         robot.goto_waypoint = AsyncMock(return_value=True)
+        robot.move_to = AsyncMock()
 
         async def fake_pose():
             p = MagicMock()
@@ -165,15 +168,17 @@ class TestCalibrationRealDetection:
         app.include_router(router)
         client = TestClient(app)
 
-        # 开始标定
-        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs", "height": 0.1})
+        # 开始标定 → anchor 对齐 → 扫第一个点
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"})
+        assert resp.status_code == 200
+        resp = client.post("/api/calibration/homography/anchor")
         assert resp.status_code == 200
 
-        # collect 应检测图像中的红色块
-        resp = client.post("/api/calibration/homography/collect")
+        # sweep 应检测图像中的红色块
+        resp = client.post("/api/calibration/homography/sweep")
         assert resp.status_code == 200
         data = resp.json()
+        assert data["status"] == "confirmed"
         # 像素坐标应接近 (200, 150)（图像中红色块中心）
-        assert "pixel_xy" in data
         assert abs(data["pixel_xy"][0] - 200) < 10
         assert abs(data["pixel_xy"][1] - 150) < 10
