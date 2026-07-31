@@ -87,7 +87,7 @@ target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W"]
-# 行长不设限（issue #125 讨论决定）：长行交给格式化与评审把关，不做硬性 lint
+# 行长不设限：用户明确不喜欢 E501 硬限制，长行交给评审把关（issue #125 期间决定，仓级偏好）
 ignore = ["E501"]
 
 [tool.pytest.ini_options]

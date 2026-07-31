@@ -46,3 +46,15 @@ issue #125 的核心观察：物块固定、相机纯平移（同 Z 同姿态）
 
 - N 点标定（非 3×3 网格）留了扩展点（`_grid_offsets()`）但未实现。
 - 旧 json 的 `height` 键仅 load 时回退读取，保存即写新键 `anchor_z`；存量层文件加载一次后自然迁移。
+
+## code review 修复
+
+重构合入后的 code review 修复（测试全过），共五项：
+
+1. **finish 支持手动修正层高度**：`POST /api/calibration/homography/finish` 新增可选请求体 `{anchor_z?: float}`（米），缺省仍取 anchor 时刻法兰 Z（`src/embodied_agent/gui/routes.py` 的 `HomographyFinishRequest`）。前端标定页会话区显示可编辑的 anchor Z 输入框（mm），finish 时提交（`HomographyView.vue` 的 `anchorZMm`）。
+2. **exclude 阶段校验**：`POST /api/calibration/homography/exclude` 仅 review（复核）阶段可用，其他阶段返回 400（`src/embodied_agent/gui/routes.py`）；前端剔除按钮同样只在 review 阶段显示（`HomographyView.vue`）。
+3. **records 新增 `excluded` 字段**：会话每点带 `excluded` 布尔，标记人工剔除、与检测失败区分；前端"重扫失败点"判定改用此字段（`skipped && !excluded`），不再匹配 `fail_reason` 文案；sweep 重扫该点时复位为 false；`GET session` 会话视图 records 内含此字段（`src/embodied_agent/gui/routes.py` + `HomographyView.vue`）。
+4. **前端进度不再硬编码 9**：改用 session 下发的 `total_points`（`HomographyView.vue` 的 `totalPoints`），为 N 点标定留扩展。
+5. **ruff 行长不设限**：`pyproject.toml` 的 `[tool.ruff.lint]` 增加 `ignore = ["E501"]`（仓级偏好，长行交给评审把关）。
+
+文档同步：`docs/design/08-gui.md`（homography API 表格 finish/exclude/session 行）、`AGENTS.md`（ruff 配置说明）、`docs/spec-homography-dedicated-page.md`（编者按，标注 collect 等端点已被取代）。

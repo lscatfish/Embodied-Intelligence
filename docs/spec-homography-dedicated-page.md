@@ -1,5 +1,7 @@
 # Spec: 九点标定独立页面 + 实时图像可视化
 
+> **编者按（2026-07-31）**：本文档为历史 spec。文中描述的 `collect`/`nudge`/`confirm`/`skip` 端点已被 issue #125 的 anchor/sweep/exclude 流程取代（`collect` 端点已删除），现行端点与流程见 `docs/design/08-gui.md` 与 `docs/devlog/2026-07-31-nine-point-auto-sweep-issue-125.md`。
+
 ## Problem Statement
 
 当前九点标定（OpenCV Homography）功能嵌套在「校核」页面（CalibrationView）的第四个面板中，存在以下问题：
