@@ -289,6 +289,8 @@
     "progress": "进度",
     "profileCalibrated": "使用颜色档案",
     "profileDefault": "无档案，使用默认阈值",
+    "profileFallback": "档案未命中，兜底检出",
+    "fallbackHint": "{waypoint} 的 {color} 色档案未命中，已用兜底策略检出该点；档案可能失效或采错了颜色，请到颜色标定页检查 {color} 色档案",
     "finish": "完成标定",
     "cancel": "收起（会话保留）",
     "pixelCoord": "像素坐标",

@@ -98,7 +98,7 @@
         <template v-else>
           <div v-if="sweeping" class="pending">
             <span>{{ $t('homography.sweeping', { n: homoCollected, total: totalPoints }) }}</span>
-            <span v-if="homoColorProfile" class="dim">{{ $t(homoColorProfile === 'calibrated' ? 'homography.profileCalibrated' : 'homography.profileDefault') }}</span>
+            <span v-if="homoColorProfile" class="dim">{{ $t(homoColorProfile === 'calibrated' ? 'homography.profileCalibrated' : homoColorProfile === 'fallback' ? 'homography.profileFallback' : 'homography.profileDefault') }}</span>
           </div>
           <div v-else-if="phase === 'review'" class="pending"><span>{{ $t('homography.reviewHint') }}</span></div>
           <div class="row">
@@ -468,6 +468,10 @@ export default {
       this.homoCollected = res.collected
       this.homoColorProfile = res.color_profile || ''
       this.phase = res.phase
+      // 兜底命中（issue #129）：档案失效/采错颜色时明确提醒，不掩盖档案仍不可信的事实
+      if (res.color_profile === 'fallback') {
+        this.notify(this.$t('homography.fallbackHint', { waypoint: this.homoWaypoint, color: this.homoColor }), true)
+      }
       // 实时展示当前点图像与识别框（用户盯着确认识别是否正确）
       if (res.image_filename) {
         this.currentImageFilename = res.image_filename

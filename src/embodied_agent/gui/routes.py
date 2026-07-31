@@ -860,7 +860,8 @@ def create_router(
         （前端可指定 index 重扫）；缺省按游标顺序扫，9 点扫完进入 review 阶段。
 
         检测统一走 DetectionService（与颜色标定/业务识别同一管线，策略=仅档案，无档案回退
-        默认阈值，issue #94 语义）；档案状态随响应与日志带出。
+        默认阈值，issue #94 语义）；档案空检时 UNION 两级降级兜底并标 fallback（issue #129），
+        档案状态随响应与日志带出。
         """
         if not _homography_session:
             raise HTTPException(status_code=400, detail="未开始标定会话")
@@ -904,6 +905,15 @@ def create_router(
         detections, profile_status = await asyncio.to_thread(
             detection.detect, image, color, waypoint, policy=policy
         )
+        # 两级降级（issue #129）：档案失效时"仅档案"会把本来可用的默认阈值路堵死——
+        # 档案空检时 UNION 兜底（档案∪默认并集），命中则标 fallback 提醒档案仍需重采。
+        # 九点标定有人工 review + 剔除兜底，召回优先的误检代价可控。
+        if not detections and profile_status == "calibrated":
+            detections, _ = await asyncio.to_thread(
+                detection.detect, image, color, waypoint, policy=SearchPolicy.UNION
+            )
+            if detections:
+                profile_status = "fallback"
 
         record = _homography_session["records"][idx]
         record["image_filename"] = Path(image_path).name
@@ -961,6 +971,7 @@ def create_router(
             "calibration",
             "homography_sweep",
             f"点 {idx + 1}/{_total_points}: {record['status']}"
+            + ("（fallback：档案未命中，兜底检出，建议到颜色标定页检查颜色档案）" if profile_status == "fallback" else "")
             + (
                 f" 像素=({record['pixel_xy'][0]:.0f},{record['pixel_xy'][1]:.0f})"
                 f" 世界=({record['world_xy'][0]:.1f},{record['world_xy'][1]:.1f})mm"
