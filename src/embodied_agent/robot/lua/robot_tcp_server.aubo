@@ -188,7 +188,8 @@ end
 
 
 function normalize_speed_gear(value)
-    local gear = string.upper(value or DEFAULT_SPEED_GEAR)
+    -- 先 strip 再 upper：CRLF 直连客户端的挡位字段可能带 \r 等空白。
+    local gear = string.upper((value or DEFAULT_SPEED_GEAR):match("^%s*(.-)%s*$"))
     if (SPEED_GEAR_MULTIPLIERS[gear] == nil) then
         return nil
     end

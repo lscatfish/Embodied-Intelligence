@@ -11,7 +11,7 @@ from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.client import RobotClient
 from embodied_agent.robot.pose import PickTarget, RobotPose, rpy_to_quaternion
-from embodied_agent.robot.speed import SpeedGear, normalize_speed_gear
+from embodied_agent.robot.speed import PickPlaceSpeeds, SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.transform.coordinate import CoordinateTransform
 
@@ -150,49 +150,33 @@ class RobotService:
         return hover_z, press_z
 
     @logged("robot")
-    async def pick_at(
-        self,
-        target: PickTarget,
-        hover_speed: SpeedGear | str = SpeedGear.MEDIUM,
-        descend_speed: SpeedGear | str = SpeedGear.MEDIUM,
-        ascend_speed: SpeedGear | str = SpeedGear.MEDIUM,
-    ) -> bool:
+    async def pick_at(self, target: PickTarget, speeds: PickPlaceSpeeds | None = None) -> bool:
         """在绝对坐标目标处吸取：movel 直线到 hover → 垂直下降 → 吸取 → 垂直抬升。
 
         接近段用 movel（直线插值）：movej 是关节空间曲线，轨迹不可预测，
         曾在下降途中扫撞台面/物块（issue #125 撞机修复，用户明确要求直上直下）。
         """
-        hover_speed = normalize_speed_gear(hover_speed)
-        descend_speed = normalize_speed_gear(descend_speed)
-        ascend_speed = normalize_speed_gear(ascend_speed)
+        speeds = (speeds or PickPlaceSpeeds()).normalized()
         pose = self.compute_pick_target(target)
         hover_z, press_z = self._grip_heights(pose.z)
         hover = RobotPose(x=pose.x, y=pose.y, z=hover_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
-        await self._client.movel(hover, hover_speed)
-        await self._client.descend(hover_z - press_z, descend_speed)
+        await self._client.movel(hover, speeds.hover)
+        await self._client.descend(hover_z - press_z, speeds.descend)
         await self._client.grip()
-        await self._client.ascend(hover_z - press_z, ascend_speed)
+        await self._client.ascend(hover_z - press_z, speeds.ascend)
         return True
 
     @logged("robot")
-    async def place_at(
-        self,
-        target: PickTarget,
-        hover_speed: SpeedGear | str = SpeedGear.MEDIUM,
-        descend_speed: SpeedGear | str = SpeedGear.MEDIUM,
-        ascend_speed: SpeedGear | str = SpeedGear.MEDIUM,
-    ) -> bool:
+    async def place_at(self, target: PickTarget, speeds: PickPlaceSpeeds | None = None) -> bool:
         """在绝对坐标目标处放置：movel 直线到 hover → 垂直下降 → 释放 → 垂直抬升。"""
-        hover_speed = normalize_speed_gear(hover_speed)
-        descend_speed = normalize_speed_gear(descend_speed)
-        ascend_speed = normalize_speed_gear(ascend_speed)
+        speeds = (speeds or PickPlaceSpeeds()).normalized()
         pose = self.compute_place_target(target)
         hover_z, press_z = self._grip_heights(pose.z)
         hover = RobotPose(x=pose.x, y=pose.y, z=hover_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
-        await self._client.movel(hover, hover_speed)
-        await self._client.descend(hover_z - press_z, descend_speed)
+        await self._client.movel(hover, speeds.hover)
+        await self._client.descend(hover_z - press_z, speeds.descend)
         await self._client.release()
-        await self._client.ascend(hover_z - press_z, ascend_speed)
+        await self._client.ascend(hover_z - press_z, speeds.ascend)
         return True
 
     # ─── 位姿合成（绝对坐标 → 完整运动位姿） ───

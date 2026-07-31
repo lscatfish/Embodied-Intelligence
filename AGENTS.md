@@ -185,7 +185,7 @@ tests/
 `aubo_smoke_server` 内部结构：
 
 - `state.py`：ArmState（位姿 + IO + 四元数运算 + IK 越界检查）
-- `server.py`：asyncio TCP 服务端，完整实现 `robot_tcp_server.aubo` 的 14 条命令
+- `server.py`：asyncio TCP 服务端，完整实现 `robot_tcp_server.aubo` 的 14 条命令（运动命令含可选速度挡位字段）
 - `web.py`：aiohttp REST API（位姿/IO/预设/错误注入/延迟/命令终端/连接数）
 - `static/index.html`：单文件 Web 控制台（深色主题，500ms 轮询）
 - `data/presets.json`：预设位姿（git 跟踪，Web 可编辑）
