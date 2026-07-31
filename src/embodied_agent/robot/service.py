@@ -56,17 +56,21 @@ class RobotService:
         if z < self._config.z_lower_m:
             raise ValueError(f"越界：Z {z:.3f} 低于下限 {self._config.z_lower_m}m")
 
-    @logged("robot")
-    async def move_to(self, pose: RobotPose, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
-        """关节插值运动到绝对位姿（软限幅预检，越界抛 ValueError）。"""
-        self._check_z_lower(pose.z)
-        return await self._client.movej(pose, speed_gear)
+    def _travel_gear(self, speed_gear: SpeedGear | str | None) -> SpeedGear | str:
+        """长距离移动默认挡位：未显式指定时用 config.speed_gear_travel（issue #138）。"""
+        return speed_gear if speed_gear is not None else self._config.speed_gear_travel
 
     @logged("robot")
-    async def move_line_to(self, pose: RobotPose, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
-        """直线插值运动到绝对位姿（软限幅预检，越界抛 ValueError）。"""
+    async def move_to(self, pose: RobotPose, speed_gear: SpeedGear | str | None = None) -> bool:
+        """关节插值运动到绝对位姿（软限幅预检，越界抛 ValueError）。挡位缺省走 travel。"""
         self._check_z_lower(pose.z)
-        return await self._client.movel(pose, speed_gear)
+        return await self._client.movej(pose, self._travel_gear(speed_gear))
+
+    @logged("robot")
+    async def move_line_to(self, pose: RobotPose, speed_gear: SpeedGear | str | None = None) -> bool:
+        """直线插值运动到绝对位姿（软限幅预检，越界抛 ValueError）。挡位缺省走 travel。"""
+        self._check_z_lower(pose.z)
+        return await self._client.movel(pose, self._travel_gear(speed_gear))
 
     @logged("robot")
     async def move_rel(
@@ -99,13 +103,18 @@ class RobotService:
 
     # ─── 点位运动 ───
 
+    @property
+    def calibration_gear(self) -> str:
+        """标定流程移动挡位（config.speed_gear_calibration，慢速优先，issue #138）。"""
+        return self._config.speed_gear_calibration
+
     @logged("robot")
-    async def goto_waypoint(self, name: str) -> bool:
-        """移动到命名点位（内部 = 查表 + move_to 精确坐标）。"""
+    async def goto_waypoint(self, name: str, speed_gear: SpeedGear | str | None = None) -> bool:
+        """移动到命名点位（内部 = 查表 + move_to 精确坐标）。挡位缺省走 travel。"""
         pose = self._waypoints.get(name)
         if pose is None:
             raise KeyError(f"点位 {name} 不存在（先在点位管理中示教保存）")
-        return await self.move_to(pose)
+        return await self.move_to(pose, speed_gear)
 
     def waypoint_readiness(self, names: list[str]) -> list[dict]:
         """检查任务点位是否已示教为有效位姿，不触发机械臂运动。"""
@@ -125,9 +134,9 @@ class RobotService:
         return items
 
     @logged("robot")
-    async def go_home(self, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
-        """回原点（拍照位）。"""
-        return await self._client.go_home(speed_gear)
+    async def go_home(self, speed_gear: SpeedGear | str | None = None) -> bool:
+        """回原点（拍照位）。挡位缺省走 travel。"""
+        return await self._client.go_home(self._travel_gear(speed_gear))
 
     # ─── 抓取 / 放置序列 ───
 
@@ -149,6 +158,14 @@ class RobotService:
         self._check_z_lower(press_z)
         return hover_z, press_z
 
+    def _default_pick_place_speeds(self) -> PickPlaceSpeeds:
+        """抓放三段默认挡位：从 config 读（issue #138，GUI 热更新后下条命令生效）。"""
+        return PickPlaceSpeeds(
+            hover=self._config.speed_gear_hover,
+            descend=self._config.speed_gear_descend,
+            ascend=self._config.speed_gear_ascend,
+        )
+
     @logged("robot")
     async def pick_at(self, target: PickTarget, speeds: PickPlaceSpeeds | None = None) -> bool:
         """在绝对坐标目标处吸取：movel 直线到 hover → 垂直下降 → 吸取 → 垂直抬升。
@@ -156,7 +173,7 @@ class RobotService:
         接近段用 movel（直线插值）：movej 是关节空间曲线，轨迹不可预测，
         曾在下降途中扫撞台面/物块（issue #125 撞机修复，用户明确要求直上直下）。
         """
-        speeds = (speeds or PickPlaceSpeeds()).normalized()
+        speeds = (speeds or self._default_pick_place_speeds()).normalized()
         pose = self.compute_pick_target(target)
         hover_z, press_z = self._grip_heights(pose.z)
         hover = RobotPose(x=pose.x, y=pose.y, z=hover_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
@@ -169,7 +186,7 @@ class RobotService:
     @logged("robot")
     async def place_at(self, target: PickTarget, speeds: PickPlaceSpeeds | None = None) -> bool:
         """在绝对坐标目标处放置：movel 直线到 hover → 垂直下降 → 释放 → 垂直抬升。"""
-        speeds = (speeds or PickPlaceSpeeds()).normalized()
+        speeds = (speeds or self._default_pick_place_speeds()).normalized()
         pose = self.compute_place_target(target)
         hover_z, press_z = self._grip_heights(pose.z)
         hover = RobotPose(x=pose.x, y=pose.y, z=hover_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
@@ -222,14 +239,10 @@ class RobotService:
         return await (self._client.light_on() if on else self._client.light_off())
 
     @logged("robot")
-    async def set_speed(self, speed: float) -> bool:
-        return await self._client.set_speed(speed)
-
-    @logged("robot")
     async def reset(self) -> None:
         """复位：释放 → 关灯 → 回原点。未连接时跳过（不抛异常）。"""
         if not self._client.is_connected:
             return
         await self._client.release()
         await self._client.light_off()
-        await self._client.go_home()
+        await self._client.go_home(self._config.speed_gear_travel)

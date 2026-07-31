@@ -18,11 +18,8 @@
           <div><span>Yaw</span><b>{{ pose.rz_deg.toFixed(1) }}</b><i>°</i></div>
         </div>
 
-        <!-- 调节滑块 -->
+        <!-- 调节滑块（速度已改五挡机制，在设置页"运动参数"组按动作段配置，issue #138） -->
         <div class="sliders">
-          <label>{{ $t('debugView.arm.speed') }}:
-            <input type="range" min="0.01" max="0.25" step="0.01" v-model.number="speed" @change="setSpeed" />
-            <b>{{ speed.toFixed(2) }}</b> m/s</label>
           <label>{{ $t('debugView.arm.posStep') }}:
             <input type="range" min="1" max="50" step="1" v-model.number="posStep" />
             <b>{{ posStep }}</b> mm</label>
@@ -195,7 +192,6 @@ export default {
     return {
       pose: null,
       connected: false,
-      speed: 0.10,
       posStep: 10,
       rotStep: 5,
       waypoints: [],
@@ -255,10 +251,6 @@ export default {
         this.waypoints = Object.entries(res).map(([k, v]) => ({ key: k, note: v.note || k }))
         if (this.waypoints.length && !this.wpName) this.wpName = this.waypoints[0].key
       } catch (e) { /* 忽略 */ }
-    },
-    async setSpeed() {
-      try { await api.debugArmSpeed(this.speed) }
-      catch (e) { this.show(false, String(e)) }
     },
     // 软限幅：挂载时读当前值（与设置页同一份 AppConfig）
     async loadLimits() {

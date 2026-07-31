@@ -9,6 +9,10 @@
           <option value="vm">VisionMaster</option>
           <option value="opencv">OpenCV</option>
         </select>
+        <!-- 速度挡位字段统一五挡下拉（issue #138） -->
+        <select v-else-if="key.startsWith('speed_gear_')" v-model="form[key]">
+          <option v-for="g in SPEED_GEARS" :key="g" :value="g">{{ g }}</option>
+        </select>
         <input v-else v-model="form[key]" :placeholder="String(val)" />
       </div>
     </div>
@@ -20,7 +24,13 @@ export default {
   name: 'ConfigPanel',
   props: { groups: { type: Object, default: () => ({}) } },
   emits: ['save'],
-  data() { return { form: {} } },
+  data() {
+    return {
+      form: {},
+      // AUBO 五挡速度（倍率 0.25/0.5/1.0/1.5/2.0，与 SpeedGear 枚举一致）
+      SPEED_GEARS: ['VERY_SLOW', 'SLOW', 'MEDIUM', 'FAST', 'VERY_FAST'],
+    }
+  },
   watch: {
     groups: {
       immediate: true,

@@ -253,7 +253,7 @@ class HomographySweepService:
         robot = self._require_robot()
         pose = await robot.get_pose()
         session.anchor = {"x": pose.x, "y": pose.y, "z": pose.z}
-        await robot.goto_waypoint(session.waypoint)
+        await robot.goto_waypoint(session.waypoint, self._config.speed_gear_calibration)
         session.phase = "sweep"
         self._log(
             "homography_anchor",
@@ -281,7 +281,8 @@ class HomographySweepService:
         obs = self._waypoints.get(session.waypoint)
         step_m = session.grid_step_mm / 1000.0
         dx, dy = session.shape.offsets(step_m)[idx]
-        await robot.move_to(replace(obs, x=obs.x + dx, y=obs.y + dy))
+        # 标定移动走 calibration 挡位（慢速优先，覆盖 travel 默认，issue #138）
+        await robot.move_to(replace(obs, x=obs.x + dx, y=obs.y + dy), self._config.speed_gear_calibration)
         pose_i = await robot.get_pose()  # 实测位姿：恒等式按实际到达位置合成
 
         ctx = self._get_context()

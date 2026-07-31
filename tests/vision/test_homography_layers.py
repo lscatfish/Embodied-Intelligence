@@ -363,7 +363,8 @@ class TestSessionRoutes:
         data = resp.json()
         assert data["phase"] == "sweep"
         assert data["anchor"] == {"x": 0.3, "y": 0.1, "z": 0.15}
-        robot.goto_waypoint.assert_awaited_once_with("obs")
+        # 标定移动走 calibration 挡位（默认 SLOW，issue #138）
+        robot.goto_waypoint.assert_awaited_once_with("obs", "SLOW")
 
     def test_anchor_twice_rejected(self, calib_client):
         client, *_ = calib_client

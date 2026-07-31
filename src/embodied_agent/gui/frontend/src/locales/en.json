@@ -85,7 +85,6 @@
       "offline": "Disconnected",
       "estop": "E-Stop",
       "stopped": "Stopped",
-      "speed": "Speed",
       "posStep": "Pos Step",
       "rotStep": "Rot Step",
       "translate": "Translate (Base)",
