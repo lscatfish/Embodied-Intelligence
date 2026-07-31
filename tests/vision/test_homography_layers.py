@@ -200,7 +200,7 @@ class TestSessionRoutes:
         resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "height": 0.2, "force": True})
         assert resp.status_code == 200
 
-    def test_nudge_within_limit(self, calib_client):
+    def test_nudge_moves_and_returns_z(self, calib_client):
         client, _, robot, _ = calib_client
         client.post("/api/calibration/homography/start", json={"waypoint": "obs", "height": 0.1})
         resp = client.post("/api/calibration/homography/nudge", json={"dz": 0.005})
@@ -208,12 +208,14 @@ class TestSessionRoutes:
         assert resp.json()["z"] == pytest.approx(0.155)
         robot.move_to.assert_awaited_once()
 
-    def test_nudge_over_limit_rejected(self, calib_client):
-        client, *_ = calib_client
+    def test_nudge_large_dz_allowed(self, calib_client):
+        """nudge 不再限幅：大 dz 直接透传 move_to（Z 保护只剩 service 的 z_lower_m）。"""
+        client, _, robot, _ = calib_client
         client.post("/api/calibration/homography/start", json={"waypoint": "obs", "height": 0.1})
         resp = client.post("/api/calibration/homography/nudge", json={"dz": 0.06})
-        assert resp.status_code == 400
-        assert "超程" in resp.json()["detail"]
+        assert resp.status_code == 200
+        assert resp.json()["z"] == pytest.approx(0.21)
+        robot.move_to.assert_awaited_once()
 
 
 class TestLayerRoutes:

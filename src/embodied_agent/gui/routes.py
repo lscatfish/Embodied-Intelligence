@@ -668,8 +668,6 @@ def create_router(
 
     from embodied_agent.vision.opencv.homography import CALIB_DIR, HomographyModel
 
-    # Z 微调安全限幅（米）：相对会话开始时法兰 Z，超出拒绝
-    _nudge_limit_m = 0.05
     _total_points = 9
 
     _homography_session: dict = {}
@@ -779,11 +777,8 @@ def create_router(
         wp = gui.waypoints.get(req.waypoint)
         if wp is None:
             raise HTTPException(status_code=400, detail=f"点位 {req.waypoint} 未示教，请先在点位与校核页示教")
-        base_flange_z = None
         if robot:
             await robot.goto_waypoint(req.waypoint)
-            pose = await robot.get_pose()
-            base_flange_z = pose.z  # Z 微调限幅基准
         _homography_session.clear()
         _homography_session.update(
             {
@@ -793,7 +788,6 @@ def create_router(
                 "records": _fresh_records(),
                 "point_index": 0,
                 "last_pixel_xy": None,
-                "base_flange_z": base_flange_z,
             }
         )
         gui.logger.log(
@@ -880,19 +874,13 @@ def create_router(
 
     @router.post("/calibration/homography/nudge")
     async def homography_nudge(req: HomographyNudgeRequest):
-        """Z 微调（对齐环节专用）：相对会话开始时的法兰 Z 限幅 ±50mm，超程拒绝。"""
+        """Z 微调（对齐环节专用）：透传 move_to，Z 保护只剩 service 的 z_lower_m 预检。"""
         if not _homography_session:
             raise HTTPException(status_code=400, detail="未开始标定会话")
         if robot is None:
             raise HTTPException(status_code=503, detail="机器人服务未注入")
         pose = await robot.get_pose()
-        base_z = _homography_session.get("base_flange_z")
         new_z = pose.z + req.dz
-        if base_z is not None and abs(new_z - base_z) > _nudge_limit_m:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Z 微调超程：新 Z={new_z:.4f}m 超出基准 {base_z:.4f}m ±{_nudge_limit_m * 1000:.0f}mm",
-            )
         await robot.move_to(_dc_replace(pose, z=new_z))
         gui.logger.log("calibration", "homography_nudge", f"Z 微调 {req.dz * 1000:+.0f}mm → Z={new_z:.4f}m")
         return {"ok": True, "z": new_z}
