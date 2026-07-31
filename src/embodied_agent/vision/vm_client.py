@@ -51,12 +51,16 @@ class VmClient(TcpLineClient):
             return False
 
     async def apply_config(self, *, host: str, port: int, timeout: float, image_dir: str) -> None:
-        """热更新连接参数：host/port 变化时断开并尝试重连一次（失败不抛，后续调用报未连接）。"""
+        """热更新连接参数：host/port 变化时断开并尝试重连一次（失败不抛，后续调用报未连接）。
+
+        换地址时清除连接冷却：新地址不背旧地址的离线冷却，下面的 connect 才能立即真连。
+        """
         self._timeout = timeout
         self._image_dir = Path(image_dir)
         if (host, port) == (self._host, self._port):
             return
         self._host, self._port = host, port
+        self._clear_cooldown()
         await self._close()
         await self.connect()
 

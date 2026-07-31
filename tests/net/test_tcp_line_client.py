@@ -78,11 +78,107 @@ class TestTransactLine:
 
         server, _ = await _start_echo(lambda line: "PONG", port)
         try:
+            client._clear_cooldown()  # 上次失败进了冷却：本用例测惰性重连本身，显式放行
             await client._open()  # 服务起来后可建连
             assert client.is_connected
         finally:
             await client.disconnect()
             server.close()
+
+
+class _FastCoolClient(_EchoLineClient):
+    """短冷却测试客户端：0.3s 冷却，测试不等真实 5s。"""
+
+    _CONNECT_COOLDOWN_S = 0.3
+
+
+class TestConnectCooldown:
+    """连接冷却回归（#148：Windows connect 21s 不可截断 × 无冷却 = 21s×队长的积压雪崩）。
+
+    用 127.0.0.1 拒连端口（RST 毫秒级失败）触发冷却，验证行为而非等待真实超时。
+    """
+
+    @staticmethod
+    async def _refused_port() -> int:
+        """拿一个已关闭的端口（拒连：connect 毫秒级 RST 失败）。"""
+        probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+        port = probe.sockets[0].getsockname()[1]
+        probe.close()
+        await probe.wait_closed()
+        return port
+
+    @pytest.mark.asyncio
+    async def test_cooldown_fast_fails_without_real_connect(self):
+        """connect 失败后冷却期内：_open 立即抛「冷却中」，不再真连。"""
+        port = await self._refused_port()
+        client = _FastCoolClient("127.0.0.1", port, timeout=1.0)
+        with pytest.raises(ConnectionError):
+            await client._open()  # 真连一次，失败进冷却
+
+        with pytest.raises(ConnectionError, match="冷却中"):
+            await asyncio.wait_for(client._open(), timeout=0.2)  # 冷却期内快速失败（远快于真连）
+
+    @pytest.mark.asyncio
+    async def test_cooldown_expires_allows_real_retry(self):
+        """冷却期过后：允许真连（报真实连接错误，不再是「冷却中」）。"""
+        port = await self._refused_port()
+        client = _FastCoolClient("127.0.0.1", port, timeout=1.0)
+        with pytest.raises(ConnectionError):
+            await client._open()
+
+        await asyncio.sleep(0.35)  # 越过 0.3s 冷却
+        with pytest.raises(ConnectionError) as exc_info:
+            await client._open()
+        assert "冷却中" not in str(exc_info.value)  # 真连被拒，非冷却拦截
+
+    @pytest.mark.asyncio
+    async def test_send_locked_fast_fails_during_cooldown(self):
+        """锁外预检：冷却中 _send_locked 立即抛，不排队等锁（防积压雪崩的关键一道）。"""
+        port = await self._refused_port()
+        client = _FastCoolClient("127.0.0.1", port, timeout=1.0)
+        with pytest.raises(ConnectionError):
+            await client._open()
+
+        async with client._cmd_lock:  # 锁被占也不等：预检先于进锁
+            with pytest.raises(ConnectionError, match="冷却中"):
+                await asyncio.wait_for(client._send_locked("PING"), timeout=0.2)
+
+    @pytest.mark.asyncio
+    async def test_send_locked_fast_fails_while_connect_in_progress(self):
+        """连接进行中：并发请求快速失败共享单飞结论，不各自真连。"""
+        client = _FastCoolClient("127.0.0.1", 1, timeout=1.0)
+        client._connect_in_progress = True  # 模拟另一请求正在真连
+        with pytest.raises(ConnectionError, match="连接进行中"):
+            await asyncio.wait_for(client._send_locked("PING"), timeout=0.2)
+
+    @pytest.mark.asyncio
+    async def test_success_clears_cooldown(self):
+        """连接成功清冷却：失败后服务恢复，冷却期外重连成功，后续请求不再被拦。"""
+        port = await self._refused_port()
+        client = _FastCoolClient("127.0.0.1", port, timeout=1.0)
+        with pytest.raises(ConnectionError):
+            await client._open()
+
+        server, _ = await _start_echo(lambda line: "PONG", port)
+        try:
+            await asyncio.sleep(0.35)  # 越过冷却
+            await client._open()
+            assert client.is_connected
+            assert client._connect_failed_at is None  # 冷却已清
+            assert client._connect_blocked_reason() is None
+        finally:
+            await client.disconnect()
+            server.close()
+
+    @pytest.mark.asyncio
+    async def test_disconnect_clears_cooldown(self):
+        """手动断开清冷却：disconnect 后允许立即重连（不背离线冷却）。"""
+        port = await self._refused_port()
+        client = _FastCoolClient("127.0.0.1", port, timeout=1.0)
+        with pytest.raises(ConnectionError):
+            await client._open()
+        await client.disconnect()
+        assert client._connect_failed_at is None
 
 
 class TestProbeTemplate:
