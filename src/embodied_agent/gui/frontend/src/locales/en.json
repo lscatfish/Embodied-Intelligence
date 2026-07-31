@@ -156,7 +156,10 @@
     "stop": "Stop",
     "status": "Status",
     "deployWait": "Deploying (transfer bridge_dist + install deps + systemd), may take 1-2 minutes...",
-    "deployReqFailed": "Deploy request failed: "
+    "deployReqFailed": "Deploy request failed: ",
+    "pcSpeechMissing": "The bridge depends on the PC speech service, which is not running — the bridge will keep restarting and show as disconnected.",
+    "startPcSpeech": "Also start PC speech service",
+    "startingPcSpeech": "Starting PC speech service…"
   },
   "eaiBoxEnvPanel": {
     "title": "EAI_BOX Configuration",

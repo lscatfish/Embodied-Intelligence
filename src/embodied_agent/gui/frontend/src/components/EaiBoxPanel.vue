@@ -14,6 +14,12 @@
       <button @click="status" :disabled="loading">{{ $t('eaiBoxPanel.status') }}</button>
     </div>
     <p class="msg" :class="result.ok ? 'ok' : 'fail'" v-if="result.msg">{{ result.msg }}</p>
+    <div class="pc-speech-hint" v-if="pcSpeechMissing">
+      <span>{{ $t('eaiBoxPanel.pcSpeechMissing') }}</span>
+      <button @click="startPcSpeech" :disabled="pcSpeechStarting" class="primary">
+        {{ pcSpeechStarting ? $t('eaiBoxPanel.startingPcSpeech') : $t('eaiBoxPanel.startPcSpeech') }}
+      </button>
+    </div>
     <div class="steps" v-if="result.steps && result.steps.length">
       <div v-for="(s, i) in result.steps" :key="i" class="step" :class="s.ok ? 'ok' : 'fail'">
         <span class="step-name">{{ s.ok ? '✓' : '✗' }} {{ s.name }}</span>
@@ -36,6 +42,10 @@ export default {
       password: localStorage.getItem('eaiBox.password') || '',
       result: {},
       loading: false,
+      // bridge 是 PC 语音服务的硬外设（无重连循环）：PC 服务不在就崩溃循环。
+      // 提示用户依赖并提供手动连带启动入口，不静默代劳（issue #122）
+      pcSpeechMissing: false,
+      pcSpeechStarting: false,
     }
   },
   watch: {
@@ -56,9 +66,36 @@ export default {
         this.loading = false
       }
     },
-    async start() { this.result = await api.eaiBoxStart(this.ip, this.user, this.password) },
+    async start() {
+      this.result = await api.eaiBoxStart(this.ip, this.user, this.password)
+      await this.checkPcSpeech()
+    },
     async stop() { this.result = await api.eaiBoxStop(this.ip, this.user, this.password) },
-    async status() { this.result = await api.eaiBoxStatus(this.ip, this.user, this.password) },
+    async status() {
+      this.result = await api.eaiBoxStatus(this.ip, this.user, this.password)
+      // 后端在非 active 且 PC 语音服务未运行时带 waiting_pc_speech 标记
+      this.pcSpeechMissing = !!this.result.waiting_pc_speech
+    },
+    async checkPcSpeech() {
+      try {
+        const s = await api.speechStatus()
+        this.pcSpeechMissing = !s.running
+      } catch {
+        this.pcSpeechMissing = false
+      }
+    },
+    async startPcSpeech() {
+      this.pcSpeechStarting = true
+      try {
+        const r = await api.speechStart()
+        this.result = r
+        this.pcSpeechMissing = !r.ok
+      } catch (e) {
+        this.result = { ok: false, msg: '' + e }
+      } finally {
+        this.pcSpeechStarting = false
+      }
+    },
   },
 }
 </script>
@@ -78,6 +115,10 @@ h3 { font-size: 14px; margin-bottom: 8px; }
 .msg { margin-top: 8px; font-size: 13px; }
 .msg.ok { color: #166534; }
 .msg.fail { color: #991b1b; }
+.pc-speech-hint { margin-top: 8px; font-size: 13px; color: #92400e; background: #fef3c7; border: 1px solid #fcd34d; border-radius: 4px; padding: 6px 10px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pc-speech-hint button { padding: 4px 12px; background: #16a34a; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
+.pc-speech-hint button:hover:not(:disabled) { background: #15803d; }
+.pc-speech-hint button:disabled { opacity: .5; cursor: not-allowed; }
 .steps { margin-top: 8px; font-size: 12px; }
 .step { margin-bottom: 4px; }
 .step-name { font-weight: 600; }
