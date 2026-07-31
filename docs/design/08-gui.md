@@ -534,7 +534,7 @@ class AgentLogger:
 | GET | `/api/calibration/homography/session` | 当前标定会话全量状态（切页恢复） |
 | POST | `/api/calibration/homography/start` | 开始新层 `{waypoint, layer_name, height, force?}`；已有会话且 `force=false` 返回 409 |
 | POST | `/api/calibration/homography/collect` | 采集当前点（拍照 + 检测色块） |
-| POST | `/api/calibration/homography/nudge` | Z 微调 `{dz}`，相对会话开始法兰 Z 限幅 ±50mm |
+| POST | `/api/calibration/homography/nudge` | Z 微调 `{dz}`，新 Z 直接透传 `move_to`（Z 保护只剩 RobotService 的 `z_lower_m` 目标预检），不再限幅 |
 | POST | `/api/calibration/homography/confirm` | 确认对齐并记录世界坐标 |
 | POST | `/api/calibration/homography/skip` | 跳过当前点 |
 | POST | `/api/calibration/homography/finish` | 求解并保存标定层；首层自动成默认层；保存后热更新识别后端免重启 |

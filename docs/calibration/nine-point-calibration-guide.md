@@ -192,7 +192,7 @@ VM 用这个值补偿相机位移：
 | 环节 | 代码位置 | 说明 |
 |------|----------|------|
 | 标定采集（CLI） | `src/embodied_agent/calibration/nine_point.py` | 交互式采集 + 求解偏移 |
-| 标定采集（Web） | `src/embodied_agent/gui/frontend/src/views/HomographyView.vue` | 九点标定页：多层管理、层名 + 高度必填、误差 >3px 标红但可用、`finish` 后热更新识别后端免重启、切页会话恢复、对齐环节 Z 微调 ±50mm 限幅 |
+| 标定采集（Web） | `src/embodied_agent/gui/frontend/src/views/HomographyView.vue` | 九点标定页：多层管理、层名 + 高度必填、误差 >3px 标红但可用、`finish` 后热更新识别后端免重启、切页会话恢复、对齐环节 Z 微调不再限幅（Z 保护只剩 RobotService 的 `z_lower_m` 目标预检） |
 | 标定模型 | `src/embodied_agent/vision/opencv/homography.py` | `HomographyModel`：单观察位多标定层、目录制存储、旧格式自动迁移为 `default` 层 |
 | VM 通信 | `src/embodied_agent/vision/vm_client.py` | TCP 发命令、收结果 |
 | 视觉服务 | `src/embodied_agent/vision/service.py` | `detect_blocks`/`detect_trays` 支持可选 `layer` 参数，缺省用该观察位默认层 |
