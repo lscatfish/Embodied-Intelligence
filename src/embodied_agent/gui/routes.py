@@ -78,7 +78,8 @@ class HomographyStartRequest(BaseModel):
     waypoint: str
     layer_name: str = "default"
     color: str = "RED"  # 扫点检测的色块颜色
-    grid_step_mm: float = 40.0  # 3×3 网格步长（毫米，±），以观察位为中心
+    grid_step_mm: float = 40.0  # 网格步长（毫米，相邻点间距），以观察位为中心
+    shape: str = "grid3x3"  # 网格形状（issue #128）：注册名见 GET /calibration/homography/shapes
     force: bool = False  # 放弃进行中的会话强制重开
 
 
@@ -682,51 +683,23 @@ def create_router(
 
     # ─── 九点标定（Homography，多层标定层） ───
 
-    from dataclasses import replace as _dc_replace
-
+    from embodied_agent.calibration.homography_sweep import HomographySessionError, HomographySweepService
     from embodied_agent.vision.opencv.homography import CALIB_DIR, HomographyModel
-
-    _total_points = 9
-
-    _homography_session: dict = {}
 
     def _homo_base() -> str:
         return homography_dir or str(CALIB_DIR)
 
-    def _fresh_records() -> list[dict]:
-        return [
-            {
-                "status": "pending",
-                "pixel_xy": None,
-                "world_xy": None,
-                "image_filename": None,
-                "detection": None,
-                "fail_reason": None,
-                "excluded": False,  # 人工剔除标记（与检测失败区分，前端重扫判定用）
-            }
-            for _ in range(_total_points)
-        ]
-
-    def _grid_offsets(step_m: float) -> list[tuple[float, float]]:
-        """3×3 网格 XY 偏移（中心为观察位）。N 点标定扩展只动这里。"""
-        return [(col * step_m, row * step_m) for row in (-1, 0, 1) for col in (-1, 0, 1)]
-
-    def _session_view() -> dict:
-        """会话全量状态（前端切页恢复用；无会话时 active=False）。"""
-        if not _homography_session:
-            return {"active": False}
-        return {
-            "active": True,
-            "phase": _homography_session["phase"],  # anchor=待对齐确认 / sweep=扫点中 / review=待复核
-            "waypoint": _homography_session["waypoint"],
-            "layer_name": _homography_session["layer_name"],
-            "color": _homography_session["color"],
-            "grid_step_mm": _homography_session["grid_step_mm"],
-            "anchor": _homography_session["anchor"],
-            "point_index": _homography_session["point_index"],
-            "total_points": _total_points,
-            "records": _homography_session["records"],
-        }
+    # 扫点会话服务对象（issue #127）：会话状态 + 网格/合成/检测编排全部在服务对象内，
+    # 路由只做参数校验 + 转发；HomographySessionError 统一转 HTTP（保持 API 契约）。
+    sweep_service = HomographySweepService(
+        robot=robot,
+        waypoints=gui.waypoints,
+        get_context=gui.get_context,
+        detection=detection,
+        config=config,
+        logger=gui.logger,
+        homography_dir=homography_dir,
+    )
 
     def _reload_backend(waypoint: str) -> None:
         """标定写盘后热更新识别后端（免重启）。VM 模式下 VisionService 静默跳过。"""
@@ -802,7 +775,7 @@ def create_router(
     @router.get("/calibration/homography/session")
     async def homography_session_view():
         """当前标定会话全量状态（前端进入标定页时拉取恢复）。"""
-        return _session_view()
+        return sweep_service.session_view()
 
     @router.post("/calibration/homography/start")
     async def homography_start(req: HomographyStartRequest):
@@ -810,59 +783,35 @@ def create_router(
 
         已有进行中会话时返回 409（前端弹确认后以 force=true 重试）。
         """
-        if _homography_session and not req.force:
-            raise HTTPException(status_code=409, detail={"message": "已有进行中的标定会话", "session": _session_view()})
-        wp = gui.waypoints.get(req.waypoint)
-        if wp is None:
-            raise HTTPException(status_code=400, detail=f"点位 {req.waypoint} 未示教，请先在点位与校核页示教")
-        _homography_session.clear()
-        _homography_session.update(
-            {
-                "phase": "anchor",
-                "waypoint": req.waypoint,
-                "layer_name": req.layer_name,
-                "color": req.color,
-                "grid_step_mm": req.grid_step_mm,
-                "anchor": None,
-                "records": _fresh_records(),
-                "point_index": 0,
-            }
-        )
-        gui.logger.log(
-            "calibration",
-            "homography_start",
-            f"九点标定开始: {req.waypoint}/{req.layer_name}（{req.color}，网格 ±{req.grid_step_mm:.0f}mm，待 anchor 对齐）",
-        )
-        return {
-            "ok": True,
-            "phase": "anchor",
-            "waypoint": req.waypoint,
-            "layer_name": req.layer_name,
-            "total_points": _total_points,
-        }
+        try:
+            return sweep_service.start(
+                waypoint=req.waypoint,
+                layer_name=req.layer_name,
+                color=req.color,
+                grid_step_mm=req.grid_step_mm,
+                force=req.force,
+                shape_name=req.shape,
+            )
+        except HomographySessionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    @router.get("/calibration/homography/shapes")
+    async def homography_shapes():
+        """全部已注册网格形状（前端建层表单下拉：名称/中文标签/点数，issue #128）。"""
+        from embodied_agent.calibration.grid_shapes import shapes_info
+
+        return {"shapes": shapes_info()}
 
     @router.post("/calibration/homography/anchor")
     async def homography_anchor():
         """anchor 对齐确认：GETPOSE 记录物块世界坐标 F，臂自动回观察位进入扫点。
 
-        物块全程不动，F 的 xy 复用于全部 9 个合成点对；F 的 z 即该层 anchor_z（≈物块顶面）。
+        物块全程不动，F 的 xy 复用于全部点对；F 的 z 即该层 anchor_z（≈物块顶面）。
         """
-        if not _homography_session:
-            raise HTTPException(status_code=400, detail="未开始标定会话")
-        if _homography_session["phase"] != "anchor":
-            raise HTTPException(status_code=400, detail=f"当前阶段不允许 anchor（phase={_homography_session['phase']}）")
-        if robot is None:
-            raise HTTPException(status_code=503, detail="机器人服务未注入")
-        pose = await robot.get_pose()
-        _homography_session["anchor"] = {"x": pose.x, "y": pose.y, "z": pose.z}
-        await robot.goto_waypoint(_homography_session["waypoint"])
-        _homography_session["phase"] = "sweep"
-        gui.logger.log(
-            "calibration",
-            "homography_anchor",
-            f"anchor 对齐: 物块世界=({pose.x * 1000:.1f},{pose.y * 1000:.1f})mm，anchor_z={pose.z:.4f}m（已回观察位）",
-        )
-        return {"ok": True, "phase": "sweep", "anchor": _homography_session["anchor"]}
+        try:
+            return await sweep_service.anchor()
+        except HomographySessionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     @router.post("/calibration/homography/sweep")
     async def homography_sweep(req: HomographySweepRequest = HomographySweepRequest()):
@@ -870,160 +819,24 @@ def create_router(
 
         合成依据相机纯平移恒等式：像素(臂在Pᵢ拍固定块) ≡ 像素(观察位拍「块+(P_obs−Pᵢ)」)，
         故 world = F + (P_obs − Pᵢ)，Pᵢ 取移动后实测位姿。检测失败不报错——自动跳过该点
-        （前端可指定 index 重扫）；缺省按游标顺序扫，9 点扫完进入 review 阶段。
+        （前端可指定 index 重扫）；缺省按游标顺序扫，全部点扫完进入 review 阶段。
 
         检测统一走 DetectionService（与颜色标定/业务识别同一管线，策略=仅档案，无档案回退
         默认阈值，issue #94 语义）；档案空检时 UNION 两级降级兜底并标 fallback（issue #129），
-        档案状态随响应与日志带出。
+        档案状态随响应与日志带出。编排在 HomographySweepService（issue #127）。
         """
-        if not _homography_session:
-            raise HTTPException(status_code=400, detail="未开始标定会话")
-        if _homography_session["phase"] == "anchor":
-            raise HTTPException(status_code=400, detail="请先完成 anchor 对齐确认")
-        if robot is None:
-            raise HTTPException(status_code=503, detail="机器人服务未注入")
-        idx = req.index if req.index is not None else _homography_session["point_index"]
-        if not 0 <= idx < _total_points:
-            raise HTTPException(status_code=400, detail=f"点序号越界: {idx}")
-        if req.index is None and _homography_session["phase"] == "review":
-            raise HTTPException(status_code=400, detail="9 点已扫完，请复核后 finish（或指定 index 重扫）")
-
-        import asyncio
-
-        import cv2
-
-        waypoint = _homography_session["waypoint"]
-        obs = gui.waypoints.get(waypoint)
-        step_m = _homography_session["grid_step_mm"] / 1000.0
-        dx, dy = _grid_offsets(step_m)[idx]
-        await robot.move_to(_dc_replace(obs, x=obs.x + dx, y=obs.y + dy))
-        pose_i = await robot.get_pose()  # 实测位姿：恒等式按实际到达位置合成
-
-        ctx = gui.get_context()
         try:
-            image_path = await ctx.vision.capture_task_card()
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"CAPTURE 失败: {exc}") from exc
-        if not image_path:
-            raise HTTPException(status_code=400, detail="拍照后未等到新图片，请检查冒烟服务或 VM 连接")
-        image = await asyncio.to_thread(cv2.imread, image_path)
-        if image is None:
-            raise HTTPException(status_code=400, detail=f"无法读取图像: {image_path}")
-
-        color = _homography_session["color"]
-        # OpenCV 模式：仅档案策略（无档案回退默认）；VM 模式：保持纯默认阈值
-        from embodied_agent.vision.opencv.detection_service import SearchPolicy
-
-        policy = SearchPolicy.PROFILE_THEN_DEFAULT if config.vision_backend == "opencv" else SearchPolicy.DEFAULT_ONLY
-        detections, profile_status = await asyncio.to_thread(
-            detection.detect, image, color, waypoint, policy=policy
-        )
-        # 两级降级（issue #129）：档案失效时"仅档案"会把本来可用的默认阈值路堵死——
-        # 档案空检时 UNION 兜底（档案∪默认并集），命中则标 fallback 提醒档案仍需重采。
-        # 九点标定有人工 review + 剔除兜底，召回优先的误检代价可控。
-        if not detections and profile_status == "calibrated":
-            detections, _ = await asyncio.to_thread(
-                detection.detect, image, color, waypoint, policy=SearchPolicy.UNION
-            )
-            if detections:
-                profile_status = "fallback"
-
-        record = _homography_session["records"][idx]
-        record["image_filename"] = Path(image_path).name
-        if detections:
-            det = detections[0]
-            anchor = _homography_session["anchor"]
-            world_xy = (
-                (anchor["x"] + obs.x - pose_i.x) * 1000.0,
-                (anchor["y"] + obs.y - pose_i.y) * 1000.0,
-            )
-            record.update(
-                {
-                    "status": "confirmed",
-                    "pixel_xy": [det["center_u"], det["center_v"]],
-                    "world_xy": list(world_xy),
-                    "detection": {
-                        "center_u": det["center_u"],
-                        "center_v": det["center_v"],
-                        "angle_deg": det["angle_deg"],
-                        "area": det["area"],
-                        "corners_px": det["corners_px"],
-                        "color": color,
-                    },
-                    "fail_reason": None,
-                    "excluded": False,  # 重扫复位人工剔除标记
-                }
-            )
-        else:
-            # 检测失败按档案状态分案指路（同旧 collect 的引导文案），自动跳过该点
-            if profile_status == "calibrated":
-                fail_reason = (
-                    f"使用颜色档案未检测到{color}色块：档案可能已因光照变化失效，"
-                    f"请到颜色标定页重采 {waypoint} 的{color}色样本"
-                )
-            else:
-                fail_reason = (
-                    f"未检测到{color}色块（无颜色档案，使用默认阈值），请确认色块在视野内；"
-                    "到颜色标定页完成采样可提升检出率"
-                )
-            record.update(
-                {
-                    "status": "skipped",
-                    "pixel_xy": None,
-                    "world_xy": None,
-                    "detection": None,
-                    "fail_reason": fail_reason,
-                    "excluded": False,  # 重扫复位人工剔除标记
-                }
-            )
-        if req.index is None:
-            _homography_session["point_index"] = idx + 1
-            if _homography_session["point_index"] >= _total_points:
-                _homography_session["phase"] = "review"
-        gui.logger.log(
-            "calibration",
-            "homography_sweep",
-            f"点 {idx + 1}/{_total_points}: {record['status']}"
-            + ("（fallback：档案未命中，兜底检出，建议到颜色标定页检查颜色档案）" if profile_status == "fallback" else "")
-            + (
-                f" 像素=({record['pixel_xy'][0]:.0f},{record['pixel_xy'][1]:.0f})"
-                f" 世界=({record['world_xy'][0]:.1f},{record['world_xy'][1]:.1f})mm"
-                if record["status"] == "confirmed"
-                else f"（{record['fail_reason']}）"
-            ),
-        )
-        return {
-            "ok": True,
-            "index": idx,
-            "status": record["status"],
-            "pixel_xy": record["pixel_xy"],
-            "world_xy": record["world_xy"],
-            "image_filename": record["image_filename"],
-            "detection": record["detection"],
-            "fail_reason": record["fail_reason"],
-            "color_profile": profile_status,
-            "collected": _homography_session["point_index"],
-            "total": _total_points,
-            "phase": _homography_session["phase"],
-        }
+            return await sweep_service.sweep(req.index)
+        except HomographySessionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     @router.post("/calibration/homography/exclude")
     async def homography_exclude(req: HomographyExcludeRequest):
         """复核环节剔除误识别点：状态置 skipped + excluded 标记（finish 只取 confirmed 点对）。"""
-        if not _homography_session:
-            raise HTTPException(status_code=400, detail="未开始标定会话")
-        if _homography_session["phase"] != "review":
-            raise HTTPException(status_code=400, detail="剔除仅复核（review）阶段可用")
-        if not 0 <= req.index < _total_points:
-            raise HTTPException(status_code=400, detail=f"点序号越界: {req.index}")
-        record = _homography_session["records"][req.index]
-        if record["status"] != "confirmed":
-            raise HTTPException(status_code=400, detail=f"点 {req.index + 1} 非 confirmed，无需剔除")
-        record["status"] = "skipped"
-        record["fail_reason"] = "人工剔除（误识别）"
-        record["excluded"] = True
-        gui.logger.log("calibration", "homography_exclude", f"点 {req.index + 1}/{_total_points} 已人工剔除")
-        return {"ok": True, "index": req.index}
+        try:
+            return sweep_service.exclude(req.index)
+        except HomographySessionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     @router.post("/calibration/homography/finish")
     async def homography_finish(req: HomographyFinishRequest = HomographyFinishRequest()):
@@ -1031,51 +844,10 @@ def create_router(
 
         anchor_z 缺省取 anchor 时刻法兰 Z，可用请求参数手动修正（前端 finish 前可改）。
         """
-        if not _homography_session:
-            raise HTTPException(status_code=400, detail="未开始标定会话")
-        waypoint = _homography_session["waypoint"]
-        layer_name = _homography_session["layer_name"]
-        pairs = [
-            (tuple(r["pixel_xy"]), tuple(r["world_xy"]))
-            for r in _homography_session["records"]
-            if r["status"] == "confirmed"
-        ]
-        if len(pairs) < 4:
-            raise HTTPException(status_code=400, detail=f"点对不足（{len(pairs)}/4 最低要求）")
-        anchor_z = req.anchor_z if req.anchor_z is not None else _homography_session["anchor"]["z"]
-        model = HomographyModel(waypoint=waypoint, layer=layer_name, anchor_z=anchor_z)
         try:
-            # CPU 密集求解卸载到工作线程，不阻塞事件循环
-            reproj = await asyncio.to_thread(model.calibrate, pairs)
-        except Exception as exc:
-            raise HTTPException(
-                status_code=400,
-                detail=f"标定失败（点对可能退化/重复）: {exc}",
-            ) from exc
-        # 位移补偿基准：观察位点位即工作时的基准拍照位（此前从未写入，补偿一直空转）
-        wp = gui.waypoints.get(waypoint)
-        if wp is not None:
-            model.calibration_pose = (wp.x, wp.y)
-        base = _homo_base()
-        await asyncio.to_thread(lambda: model.save(base_dir=base))
-        # 首层自动成为默认层；后续层不抢默认（用户在层列表显式切换）
-        if HomographyModel.default_layer_name(waypoint, base) is None:
-            HomographyModel.set_default_layer(waypoint, layer_name, base)
-        _reload_backend(waypoint)
-        _homography_session.clear()
-        gui.logger.log(
-            "calibration",
-            "homography_finish",
-            f"标定完成: {waypoint}/{layer_name}，{len(pairs)} 点，重投影误差 {reproj:.3f}px（已热更新）",
-        )
-        return {
-            "ok": True,
-            "waypoint": waypoint,
-            "layer_name": layer_name,
-            "reprojection_error_px": round(reproj, 3),
-            "error_excessive": reproj > 3.0,
-            "point_count": len(pairs),
-        }
+            return await sweep_service.finish(req.anchor_z)
+        except HomographySessionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     @router.delete("/calibration/homography/{waypoint}")
     async def homography_delete(waypoint: str):
