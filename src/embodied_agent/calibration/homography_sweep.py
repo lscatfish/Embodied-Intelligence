@@ -226,7 +226,9 @@ class HomographySweepService:
         if purpose is not None and purpose not in PURPOSES:
             raise HomographySessionError(f"未知层用途: {purpose!r}（合法值: {list(PURPOSES)}）")
         if purpose is not None and waypoint not in PURPOSE_WAYPOINTS:
-            raise HomographySessionError(f"观察位 {waypoint} 不支持用途层标定（用途层观察位: {sorted(PURPOSE_WAYPOINTS)}）")
+            raise HomographySessionError(
+                f"观察位 {waypoint} 不支持用途层标定（用途层观察位: {sorted(PURPOSE_WAYPOINTS)}）"
+            )
         if purpose is None and waypoint in PURPOSE_WAYPOINTS:
             raise HomographySessionError(f"观察位 {waypoint} 必须指定层用途（合法值: {list(PURPOSES)}）")
         if self._waypoints.get(waypoint) is None:
@@ -236,7 +238,12 @@ class HomographySweepService:
         except LookupError as exc:
             raise HomographySessionError(str(exc)) from exc
         self._session = HomographySession(
-            waypoint=waypoint, layer_name=layer_name, color=color, grid_step_mm=grid_step_mm, shape=shape, purpose=purpose
+            waypoint=waypoint,
+            layer_name=layer_name,
+            color=color,
+            grid_step_mm=grid_step_mm,
+            shape=shape,
+            purpose=purpose,
         )
         purpose_hint = f"，用途={PURPOSE_LABELS[purpose]}" if purpose else ""
         self._log(
@@ -256,12 +263,26 @@ class HomographySweepService:
         """anchor 对齐确认：GETPOSE 记录物块世界坐标 F，臂自动回观察位进入扫点。
 
         物块全程不动，F 的 xy 复用于全部点对；F 的 z 即该层 anchor_z（≈物块顶面）。
+        issue #190 校验链（#161/#181 诊断定案）：臂必须先降到物块正上方——当前 z 比
+        观察位 z 至少低 anchor_min_drop_m（默认 50mm），否则拒绝记录（防臂停在观察位
+        直接 anchor 把相机高度当块顶）。拒绝时会话停在 anchor 阶段，移臂后可重试。
         """
         session = self._require_session()
         if session.phase != "anchor":
             raise HomographySessionError(f"当前阶段不允许 anchor（phase={session.phase}）")
         robot = self._require_robot()
         pose = await robot.get_pose()
+        obs = self._waypoints.get(session.waypoint)
+        min_drop = self._config.anchor_min_drop_m
+        if obs is not None and obs.z - pose.z < min_drop:
+            self._log(
+                "homography_anchor_rejected",
+                f"anchor 拒绝: 当前 z={pose.z * 1000:.0f}mm 未比观察位 z={obs.z * 1000:.0f}mm 低 {min_drop * 1000:.0f}mm 以上",
+            )
+            raise HomographySessionError(
+                f"臂还在观察位附近（当前 z={pose.z * 1000:.0f}mm，观察位 z={obs.z * 1000:.0f}mm）。"
+                f"请先把臂移到物块正上方（z 至少比观察位低 {min_drop * 1000:.0f}mm），再确认 anchor"
+            )
         session.anchor = {"x": pose.x, "y": pose.y, "z": pose.z}
         await robot.goto_waypoint(session.waypoint, self._config.speed_gear_calibration)
         session.phase = "sweep"
@@ -308,7 +329,9 @@ class HomographySweepService:
 
         color = session.color
         # OpenCV 模式：仅档案策略（无档案回退默认）；VM 模式：保持纯默认阈值
-        policy = SearchPolicy.PROFILE_THEN_DEFAULT if self._config.vision_backend == "opencv" else SearchPolicy.DEFAULT_ONLY
+        policy = (
+            SearchPolicy.PROFILE_THEN_DEFAULT if self._config.vision_backend == "opencv" else SearchPolicy.DEFAULT_ONLY
+        )
         detections, profile_status = await asyncio.to_thread(
             self._detection.detect, image, color, session.waypoint, policy=policy
         )
@@ -355,7 +378,11 @@ class HomographySweepService:
         self._log(
             "homography_sweep",
             f"点 {idx + 1}/{total}: {record.status}"
-            + ("（fallback：档案未命中，兜底检出，建议到颜色标定页检查颜色档案）" if profile_status == "fallback" else "")
+            + (
+                "（fallback：档案未命中，兜底检出，建议到颜色标定页检查颜色档案）"
+                if profile_status == "fallback"
+                else ""
+            )
             + (
                 f" 像素=({record.pixel_xy[0]:.0f},{record.pixel_xy[1]:.0f})"
                 f" 世界=({record.world_xy[0]:.1f},{record.world_xy[1]:.1f})mm"
@@ -397,13 +424,32 @@ class HomographySweepService:
 
         anchor_z 缺省取 anchor 时刻法兰 Z，可用参数手动修正（前端 finish 前可改）。
         会话带 purpose（issue #159）时，层保存进对应用途子文件夹——用途即目录，无指派。
+        issue #190 质量门：anchor_z 距观察位 z 不足 anchor_min_drop_m、或 confirmed 点占比
+        低于 sweep_min_confirmed_ratio 时产生 warnings（入日志 + 响应，不阻断，保持可救场）。
         """
         session = self._require_session()
         pairs = [(tuple(r.pixel_xy), tuple(r.world_xy)) for r in session.records if r.status == "confirmed"]
         if len(pairs) < 4:
             raise HomographySessionError(f"点对不足（{len(pairs)}/4 最低要求）")
         z = anchor_z if anchor_z is not None else session.anchor["z"]
-        model = HomographyModel(waypoint=session.waypoint, layer=session.layer_name, anchor_z=z, purpose=session.purpose)
+        # issue #190 质量门：警告不阻断（保持可救场），入日志与响应，前端弹提示
+        warnings: list[str] = []
+        obs = self._waypoints.get(session.waypoint)
+        min_drop = self._config.anchor_min_drop_m
+        if obs is not None and obs.z - z < min_drop:
+            warnings.append(
+                f"anchor_z 与观察位 z 之差仅 {(obs.z - z) * 1000:.0f}mm（阈值 {min_drop * 1000:.0f}mm），"
+                "疑似在观察位做的 anchor，请复核层高度"
+            )
+        min_ratio = self._config.sweep_min_confirmed_ratio
+        if len(pairs) < session.total_points * min_ratio:
+            warnings.append(
+                f"confirmed 点 {len(pairs)}/{session.total_points} 低于 {min_ratio:.0%}，"
+                "覆盖率偏低，建议复核采集点（失败/剔除过多会拉低标定可信度）"
+            )
+        model = HomographyModel(
+            waypoint=session.waypoint, layer=session.layer_name, anchor_z=z, purpose=session.purpose
+        )
         try:
             # CPU 密集求解卸载到工作线程，不阻塞事件循环
             reproj = await asyncio.to_thread(model.calibrate, pairs)
@@ -427,6 +473,8 @@ class HomographySweepService:
             + (f"（已存入{purpose_label}）" if purpose else "")
             + "（已热更新）",
         )
+        for warning in warnings:
+            self._log("homography_finish_warn", f"{waypoint}/{layer_name}: {warning}")
         return {
             "ok": True,
             "waypoint": waypoint,
@@ -435,4 +483,5 @@ class HomographySweepService:
             "reprojection_error_px": round(reproj, 3),
             "error_excessive": reproj > REPROJ_WARN_PX,
             "point_count": len(pairs),
+            "warnings": warnings,
         }
