@@ -189,7 +189,44 @@ finally {
 
 这里 `RED`、`YELLOW` 两次查询都在服务启动时固定的区域内进行（区域由 `--region` 决定，不随请求切换）。`ReadLine()` 会读取并移除行尾的 `\r\n`，所以终端显示的返回文字中看不到 `\r\n`，但线路上实际存在。
 
-## 7. 注意事项
+## 7. 自定义图像池（HTTP API）
+
+服务启动后可通过 HTTP 控制页（默认 `:9090`）动态切换图像来源：
+
+| 接口 | 方法 | 说明 |
+|------|------|------|
+| `/pool` | GET | 查询当前池状态 |
+| `/pool/image?name=xxx.jpg` | POST | 上传一张 JPEG 到暂存区 |
+| `/pool/commit` | POST | 把暂存区按文件名升序提交为自定义池 |
+| `/pool/reorder` | POST | 对未发送区按 `id` 重新排序 |
+| `/pool/sort` | POST | 对未发送区按文件名升序/降序排序 |
+| `/pool/reset` | POST | 指针拨回 0，全部重发 |
+
+`/pool` 返回的 `items` 包含 `id`、`name`、`state`（`sent/next/pending`），以及可选的 `waypoint` 字段：
+
+- `waypoint` 表示该图片在回放池中的**点位归属**；
+- 场景模式与手动上传池的 `waypoint` 为 `null`；
+- 回放池装载时，`waypoint` 来自 `timeline.json` 中每张照片的 `waypoint` 字段。
+
+## 8. 回放池装载（issue #174）
+
+从管线测试集目录（`replay_parser` 输出的 `timeline.json` + `photos/`）直接装载一次性回放队列：
+
+```powershell
+POST http://localhost:9090/pool/replay
+Content-Type: application/json
+
+{"dataset_dir":"C:/path/to/dataset"}
+```
+
+装载规则：
+
+- 照片顺序按 `timeline.json` 的 `capture_event_idx` 升序排列，**不是文件名序**；
+- 每张照片携带 `waypoint` 点位归属，可在 `/pool` 状态里查看；
+- 装载成功后 `CAPTURE` 按该顺序一张一张出图，耗尽后回 `FAILED;0;CAPTURE;`；
+- 若 `timeline.json` 引用的照片文件缺失，接口返回 `FileNotFoundError` 错误信息。
+
+## 9. 注意事项
 
 - `--region` 是必填项；要同时测物块区和托盘区，需用不同端口各起一个服务（如 `--port 18000 --region block` 与 `--port 18001 --region tray`）。
 - 真实 VisionMaster 和模拟服务端不能同时监听同一个 IP、同一个端口。
