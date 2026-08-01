@@ -283,6 +283,10 @@ class AgentOrchestrator:
         if self._color_debug_session.state is DebugSessionState.READY:
             self._color_debug_session.cancel()
         await self._cancel_current_task()
+        # 打断在途播报（issue #189）：复述改为 create_task 后台并行后，任务取消时
+        # 服务端可能仍在播报（如建图途中喊停止），必须在 stopped.wav 前掐断，
+        # 否则两段音频叠播
+        await self.ctx.speech.cancel_speak()
         await self.ctx.robot.reset()  # 未连接时自动跳过
         await self._speak_asset("stopped.wav")
         self.state = AgentState.IDLE

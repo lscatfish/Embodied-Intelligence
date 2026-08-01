@@ -54,6 +54,9 @@ class MockSpeech:
     async def speak_file(self, path):
         self.files.append(path)
 
+    async def cancel_speak(self):
+        self.cancelled = getattr(self, "cancelled", 0) + 1
+
     async def wait_for_tts_done(self, timeout=30.0):
         return True
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 import time
 
@@ -101,17 +102,27 @@ class AssemblyTaskRunner(BaseTask):
             return False
         ctx.evidence.save_assembly(result.tasks, ctx.ai.model_name, result.raw)
 
-        # 2. 语音复述指令（任务书要求）
+        # 2. 语音复述指令（任务书要求）：create_task 后台并行播报（issue #189）
+        # 必须 create_task 而非直接 await：服务端把 speak 的 HTTP 响应押到播报完才返回
+        # （speech/pc_service.py 等 playback_done 回执），顺序 await 会让机械臂在整个
+        # 复述期间空闲（#180 问题 A 实测 22.6s 空等）。后台播报与建图并行。
         recap = self._build_recap_text(result.tasks)
         ctx.log("agent", "recap", recap)
-        await ctx.speech.speak(recap)
-        await ctx.speech.wait_for_tts_done()
-        ctx.check_cancel()
+        recap_task = asyncio.create_task(ctx.speech.speak(recap))
 
-        # 3. 可选：3 点采样建图（CAPTURE_POSITIONS=3）
+        # 3. 可选：3 点采样建图（CAPTURE_POSITIONS=3），与复述播报并行
         if ctx.config.capture_positions == 3:
             await self._initial_mapping(result.tasks)
             ctx.check_cancel()
+
+        # 复述收口：进单步循环前必须等播报任务结束 + TTS 播完。
+        # request_id 单槽不变量（speech/client.py）：收口完成前不得发起下一次 speak，
+        # 否则新 speak 覆盖 _tts_request_id，tts.finished 按 id 精确匹配会错位。
+        # 本函数之后所有播报（_speak_and_wait 失败路径、结尾 task_done.wav）均在收口
+        # 之后触发，天然满足不变量；此处改动时不得把任何 speak 挪到收口之前。
+        await recap_task
+        await ctx.speech.wait_for_tts_done()
+        ctx.check_cancel()
 
         # 4. 逐条执行装配
         total = len(result.tasks)
