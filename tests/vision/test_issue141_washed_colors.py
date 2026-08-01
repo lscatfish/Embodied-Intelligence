@@ -23,11 +23,9 @@ from embodied_agent.vision.opencv.detector import ColorDetector  # noqa: E402
 from embodied_agent.vision.opencv.lighting import boost_saturation_if_washed  # noqa: E402
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_DATA = _REPO_ROOT / "tools/vm_smoke_server/data/smoke_images/testing-data"
-_ISSUE_IMG = _DATA / "issue141/00_20260731122432932.jpg"
-_VIVID_IMG = _DATA / "01/full/1_1.jpg"  # 早期未洗白图（p99(S)≈211），作自适应开关对照
+_ISSUE_IMG = _REPO_ROOT / "tests/data/issue141/00_20260731122432932.jpg"
 
-pytestmark = pytest.mark.skipif(not _ISSUE_IMG.exists(), reason="testing-data 测试图缺失")
+pytestmark = pytest.mark.skipif(not _ISSUE_IMG.exists(), reason="issue141 测试图缺失")
 
 # 图上两个绿色目标（原图坐标）：左下绿色物块、上方中间暗绿托盘
 _CUBE_CENTER = (874, 1459)
@@ -90,10 +88,12 @@ class TestWashedDefaultPathBoost:
         assert any(abs(d["center_u"] - 2442) <= 60 and abs(d["center_v"] - 1444) <= 60 for d in yellow)
 
     def test_boost_only_on_washed_images(self, issue_image):
-        """自适应开关：洗白图触发增强，正常光照图原样通过（不伤 01/full 类图）。"""
+        """自适应开关：洗白图触发增强，高饱和图原样通过。"""
         _, boosted = boost_saturation_if_washed(issue_image)
         assert boosted is True
-        if _VIVID_IMG.exists():
-            vivid = cv2.imread(str(_VIVID_IMG))
-            _, boosted_vivid = boost_saturation_if_washed(vivid)
-            assert boosted_vivid is False
+        # 合成高饱和对照：将洗白图饱和度翻倍，模拟正常光照图
+        hsv = cv2.cvtColor(issue_image, cv2.COLOR_BGR2HSV).astype("float32")
+        hsv[:, :, 1] = (hsv[:, :, 1] * 2.5).clip(0, 255)
+        vivid = cv2.cvtColor(hsv.astype("uint8"), cv2.COLOR_HSV2BGR)
+        _, boosted_vivid = boost_saturation_if_washed(vivid)
+        assert boosted_vivid is False

@@ -101,7 +101,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--initial-scene",
         default=None,
-        choices=("scene_obs", "task_card_obs", "source_area", "target_area", "full_area"),
+        choices=("scene_obs", "task_card_obs", "source_area", "target_area"),
         help="初始场景（覆盖 --region 推导）",
     )
 

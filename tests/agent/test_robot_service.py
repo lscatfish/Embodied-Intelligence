@@ -14,6 +14,63 @@ from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.transform.coordinate import CoordinateTransform
 
 
+_ENV_VARS_FROM_DOTENV = [
+    "ROBOT_HOST",
+    "ROBOT_PORT",
+    "ROBOT_MODE",
+    "VISION_HOST",
+    "VISION_PORT",
+    "SPEECH_URL",
+    "AI_BASE_URL",
+    "WEB_HOST",
+    "WEB_PORT",
+    "WEB_OPEN",
+    "AI_MODEL",
+    "AI_API_KEY",
+    "AI_MAX_TOKENS",
+    "AI_TEMPERATURE",
+    "AI_TIMEOUT_S",
+    "CAMERA_TO_SUCTION_DX",
+    "CAMERA_TO_SUCTION_DY",
+    "COMPENSATION_DX",
+    "COMPENSATION_DY",
+    "WORK_Z",
+    "CAPTURE_POSITIONS",
+    "HOVER_CLEARANCE",
+    "PICK_PRESS_OFFSET",
+    "ROBOT_SPEED_DEFAULT",
+    "ROBOT_SPEED_PRECISE",
+    "VISION_TIMEOUT",
+    "IMAGE_DIR",
+    "SPEECH_ASSETS_DIR",
+    "TASK_TIMEOUT_S",
+    "LOG_LEVEL",
+    "LOG_DIR",
+    "LOG_INGEST_HOST",
+    "LOG_INGEST_PORT",
+    "WAYPOINT_FILE",
+    "COMPENSATION_DZ",
+    "COMPENSATION_DR",
+    "VISION_CAPTURE_CMD",
+    "VM_PROTOCOL",
+    "VISION_BACKEND",
+    "AUBO_SPEECH_WAKEUP_ENGINE",
+    "Z_LOWER_M",
+    "XY_RADIUS_M",
+    "SPEED_GEAR_HOVER",
+    "SPEED_GEAR_DESCEND",
+    "SPEED_GEAR_ASCEND",
+    "SPEED_GEAR_TRAVEL",
+    "SPEED_GEAR_CALIBRATION",
+]
+
+
+@pytest.fixture(autouse=True)
+def _isolate_env(monkeypatch):
+    for var in _ENV_VARS_FROM_DOTENV:
+        monkeypatch.delenv(var, raising=False)
+
+
 @pytest.fixture()
 def config():
     """不加载 .env 的干净配置。"""

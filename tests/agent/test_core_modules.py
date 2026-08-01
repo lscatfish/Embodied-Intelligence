@@ -17,13 +17,65 @@ from embodied_agent.vision.models import VisionObject, average_detections
 
 # ─── Config ───
 
+_ENV_VARS_FROM_DOTENV = [
+    "ROBOT_HOST",
+    "ROBOT_PORT",
+    "ROBOT_MODE",
+    "VISION_HOST",
+    "VISION_PORT",
+    "SPEECH_URL",
+    "AI_BASE_URL",
+    "WEB_HOST",
+    "WEB_PORT",
+    "WEB_OPEN",
+    "AI_MODEL",
+    "AI_API_KEY",
+    "AI_MAX_TOKENS",
+    "AI_TEMPERATURE",
+    "AI_TIMEOUT_S",
+    "CAMERA_TO_SUCTION_DX",
+    "CAMERA_TO_SUCTION_DY",
+    "COMPENSATION_DX",
+    "COMPENSATION_DY",
+    "WORK_Z",
+    "CAPTURE_POSITIONS",
+    "HOVER_CLEARANCE",
+    "PICK_PRESS_OFFSET",
+    "ROBOT_SPEED_DEFAULT",
+    "ROBOT_SPEED_PRECISE",
+    "VISION_TIMEOUT",
+    "IMAGE_DIR",
+    "SPEECH_ASSETS_DIR",
+    "TASK_TIMEOUT_S",
+    "LOG_LEVEL",
+    "LOG_DIR",
+    "LOG_INGEST_HOST",
+    "LOG_INGEST_PORT",
+    "WAYPOINT_FILE",
+    "COMPENSATION_DZ",
+    "COMPENSATION_DR",
+    "VISION_CAPTURE_CMD",
+    "VM_PROTOCOL",
+    "VISION_BACKEND",
+    "AUBO_SPEECH_WAKEUP_ENGINE",
+    "Z_LOWER_M",
+    "XY_RADIUS_M",
+    "SPEED_GEAR_HOVER",
+    "SPEED_GEAR_DESCEND",
+    "SPEED_GEAR_ASCEND",
+    "SPEED_GEAR_TRAVEL",
+    "SPEED_GEAR_CALIBRATION",
+]
+
+
+@pytest.fixture(autouse=True)
+def _isolate_env(monkeypatch):
+    for var in _ENV_VARS_FROM_DOTENV:
+        monkeypatch.delenv(var, raising=False)
+
 
 class TestConfig:
-    def test_defaults(self, monkeypatch):
-        monkeypatch.delenv("AI_MAX_TOKENS", raising=False)
-        monkeypatch.delenv("ROBOT_HOST", raising=False)
-        monkeypatch.delenv("ROBOT_PORT", raising=False)
-        monkeypatch.delenv("VISION_PORT", raising=False)
+    def test_defaults(self):
         c = AppConfig(_env_file=None)
         assert c.robot_port == 8888
         assert c.vision_port == 8000
