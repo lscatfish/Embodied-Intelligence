@@ -274,6 +274,7 @@ hardware_refs/aubo_dev/
 .claude/worktree/
 !.claude/agents/**
 .opencode/
+.scratch/
 
 Qwen3.5-dataset/
 .qoder-cn/
