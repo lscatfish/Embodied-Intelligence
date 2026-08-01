@@ -19,7 +19,7 @@ class _PlacementBackend:
         self._target_visible_after_placement = target_visible_after_placement
         self._target_detections = 0
 
-    async def detect(self, color, waypoint, capture_pose, *, layer=None):
+    async def detect(self, color, waypoint, capture_pose, *, layer=None, purpose=None):
         if waypoint == "source_area_obs":
             return [VisionObject(x=0.1, y=0.2, z=0.0, angle=0.0)]
         self._target_detections += 1

@@ -196,7 +196,11 @@ export default {
       if (item.kind === 'robot') return '机械臂业务连接'
       if (item.kind === 'vision') return '视觉 CAPTURE 连接'
       if (item.kind === 'waypoint') return `示教点位：${item.waypoint}`
-      if (item.kind === 'homography') return `默认 Homography：${item.waypoint}@${item.layer || '—'}`
+      if (item.kind === 'homography') {
+        // 用途文件夹作用域（issue #159）：target_area_obs@tray_floor/01 形式标明是哪个用途层
+        const scope = item.purpose ? `${item.waypoint}@${item.purpose}` : item.waypoint
+        return `默认 Homography：${scope}/${item.layer || '—'}`
+      }
       if (item.kind === 'color_profile') return `颜色档案：${item.waypoint}/${item.color}`
       return item.kind
     },

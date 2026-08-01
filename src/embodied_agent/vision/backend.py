@@ -25,13 +25,14 @@ class DetectBackend(Protocol):
     """检测后端接口。实现者负责完成「拍照 → 检测 → 绝对坐标解算」全链路。"""
 
     async def detect(
-        self, color: str, waypoint: str, capture_pose: RobotPose, *, layer: str | None = None
+        self, color: str, waypoint: str, capture_pose: RobotPose, *, layer: str | None = None, purpose: str | None = None
     ) -> list[VisionObject]:
         """检测指定颜色目标，返回绝对坐标候选（x/y/z 米，angle 度，世界系逆时针正）。
 
         waypoint: 观察位名（OpenCV 据此选标定层；VM 忽略）。
         capture_pose: 拍照位姿（VM 据此相机→基坐标解算；OpenCV 据其做位移补偿）。
-        layer: 标定层名；None 时用该观察位默认层（无标定概念的后端忽略）。
+        layer: 标定层名；None 时用该作用域默认层（无标定概念的后端忽略）。
+        purpose: 用途文件夹作用域（issue #159；无标定概念的后端忽略）。
         """
         ...
 
@@ -59,7 +60,7 @@ class EvidenceBackend(DetectBackend, Protocol):
     def runtime_readiness(self, required_colors: dict[str, set[str]]) -> list[dict]: ...
 
     async def detect_with_evidence(
-        self, color: str, waypoint: str, capture_pose: RobotPose, *, layer: str | None = None
+        self, color: str, waypoint: str, capture_pose: RobotPose, *, layer: str | None = None, purpose: str | None = None
     ) -> OpenCVDetectionBatch: ...
 
     def detect_pixels(self, image, color: str, waypoint: str | None = None) -> tuple[list[dict], str]: ...
@@ -67,10 +68,10 @@ class EvidenceBackend(DetectBackend, Protocol):
     def find_candidates(self, image, waypoint: str | None = None) -> list[dict]: ...
 
     def purpose_layer(self, waypoint: str, purpose: str) -> str | None:
-        """用途指派的层名（issue #132）；未指派返回 None（调用方回退默认层）。"""
+        """用途文件夹的默认层名（issue #159）；文件夹为空返回 None（调用方显式报错，零回退）。"""
         ...
 
     def place_anchor_z(self, waypoint: str) -> float | None:
-        """放置工作高度（issue #132）：槽内物块顶层 anchor_z，未指派回退默认层 anchor_z；
-        无已加载层返回 None（调用方维持检测层 z）。"""
+        """放置工作高度：槽内物块层文件夹默认层的 anchor_z（issue #159）；
+        缺失返回 None——业务层必须显式报错，零跨用途回退。"""
         ...

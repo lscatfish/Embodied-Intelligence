@@ -1,7 +1,8 @@
 """OpenCVDetectBackend：组合 detector + homography + 图像读取。
 
-多层标定：models 以 "waypoint@layer" 为键，defaults 记录各观察位的默认层；
-识别按（观察位, 层）取模型，缺省用默认层。reload/remove 支持标定热更新（免重启）。
+多层标定：models 以 "waypoint@layer"（无用途）或 "waypoint@purpose:layer"（用途文件夹，
+issue #159）为键，defaults 记录各作用域的默认层；识别按（观察位, 用途, 层）取模型，
+缺省用该作用域默认层。reload/remove 支持标定热更新（免重启）。
 """
 
 from __future__ import annotations
@@ -18,29 +19,48 @@ from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 from embodied_agent.vision.opencv.detector import ColorDetector
-from embodied_agent.vision.opencv.homography import CALIB_DIR, PURPOSE_TRAY_BLOCK_TOP, HomographyModel
+from embodied_agent.vision.opencv.homography import (
+    CALIB_DIR,
+    PURPOSE_LABELS,
+    PURPOSE_TRAY_BLOCK_TOP,
+    PURPOSES,
+    HomographyModel,
+)
 
 
 class CalibrationNotReadyError(RuntimeError):
     """标定未就绪。reason 机器可读，路由层据此给引导文案：
 
-    - "uncalibrated"：该观察位没有任何标定层 → 引导去九点标定页标定
+    - "uncalibrated"：该观察位（或指定用途文件夹）没有任何标定层 → 引导去九点标定页标定
     - "layer_not_found"：指定的标定层不存在 → 引导检查层名或标定该层
+
+    purpose（issue #159）：错误发生在哪个用途文件夹作用域，None = 无用途平铺。
     """
 
-    def __init__(self, reason: str, waypoint: str, layer: str | None = None):
+    def __init__(self, reason: str, waypoint: str, layer: str | None = None, purpose: str | None = None):
         self.reason = reason
         self.waypoint = waypoint
         self.layer = layer
+        self.purpose = purpose
+        scope = f"观察位 {waypoint} 的「{PURPOSE_LABELS[purpose]}」" if purpose else f"观察位 {waypoint}"
         if reason == "uncalibrated":
-            msg = f"观察位 {waypoint} 未标定（无任何标定层），请先在九点标定页完成标定"
+            msg = f"{scope}未标定（无任何标定层），请先在九点标定页完成标定"
         else:
-            msg = f"观察位 {waypoint} 没有标定层 {layer!r}，请检查层名或先标定该层"
+            msg = f"{scope}没有标定层 {layer!r}，请检查层名或先标定该层"
         super().__init__(msg)
 
 
-def _key(waypoint: str, layer: str) -> str:
+def _key(waypoint: str, layer: str, purpose: str | None = None) -> str:
+    if purpose is not None:
+        return f"{waypoint}@{purpose}:{layer}"
     return f"{waypoint}@{layer}"
+
+
+def _dkey(waypoint: str, purpose: str | None = None) -> str:
+    """默认层标记的键：无用途观察位按 waypoint，用途作用域按 waypoint#purpose。"""
+    if purpose is not None:
+        return f"{waypoint}#{purpose}"
+    return waypoint
 
 
 @dataclass
@@ -51,6 +71,7 @@ class OpenCVDetectionBatch:
     detections: list[dict]
     image_path: str
     layer: str | None = None
+    purpose: str | None = None  # 解算所用层所在的用途文件夹（issue #159）
     color_profile: str | None = None
 
 
@@ -88,20 +109,26 @@ class OpenCVDetectBackend:
         return len(self._models)
 
     def runtime_readiness(self, required_colors: dict[str, set[str]]) -> list[dict]:
-        """返回正式 OpenCV 任务所需默认层与逐色档案状态，不触发任何运动或拍照。"""
+        """返回正式 OpenCV 任务所需默认层与逐色档案状态，不触发任何运动或拍照。
+
+        有用途观察位（issue #159）按用途文件夹逐个检查：任一用途缺层即该条 not ok。
+        """
         items: list[dict] = []
         for waypoint, colors in required_colors.items():
-            default_layer = self._defaults.get(waypoint)
-            homography_ok = default_layer is not None and _key(waypoint, default_layer) in self._models
-            items.append(
-                {
-                    "kind": "homography",
-                    "waypoint": waypoint,
-                    "ok": homography_ok,
-                    "layer": default_layer,
-                    "reason": None if homography_ok else "default_homography_missing",
-                }
-            )
+            purposes = PURPOSES if HomographyModel.waypoint_has_purposes(waypoint) else (None,)
+            for purpose in purposes:
+                default_layer = self._defaults.get(_dkey(waypoint, purpose))
+                homography_ok = default_layer is not None and _key(waypoint, default_layer, purpose) in self._models
+                items.append(
+                    {
+                        "kind": "homography",
+                        "waypoint": waypoint,
+                        "ok": homography_ok,
+                        "layer": default_layer,
+                        "purpose": purpose,
+                        "reason": None if homography_ok else "default_homography_missing",
+                    }
+                )
             for color in sorted(colors):
                 profile_ok = self.color_profiles.profile_for(waypoint, color) is not None
                 items.append(
@@ -143,20 +170,23 @@ class OpenCVDetectBackend:
         return backend
 
     def reload(self, waypoint: str) -> None:
-        """热更新：重新加载该观察位的全部层与默认层标记（标定完成/删层/切默认后调用）。"""
+        """热更新：重新加载该观察位的全部层与各作用域默认层标记（标定完成/删层/切默认后调用）。"""
         self.remove(waypoint)
-        for model in HomographyModel.list_layers(waypoint, self._base_dir):
-            self._models[_key(waypoint, model.layer)] = model
-        default = HomographyModel.default_layer_name(waypoint, self._base_dir)
-        if default:
-            self._defaults[waypoint] = default
+        purposes = PURPOSES if HomographyModel.waypoint_has_purposes(waypoint) else (None,)
+        for purpose in purposes:
+            for model in HomographyModel.list_layers(waypoint, self._base_dir, purpose=purpose):
+                self._models[_key(waypoint, model.layer, purpose)] = model
+            default = HomographyModel.default_layer_name(waypoint, self._base_dir, purpose=purpose)
+            if default:
+                self._defaults[_dkey(waypoint, purpose)] = default
 
     def remove(self, waypoint: str) -> None:
         """移除该观察位的全部层（观察位标定整体失效时）。颜色档案缓存同步失效。"""
         prefix = f"{waypoint}@"
         for key in [k for k in self._models if k.startswith(prefix)]:
             del self._models[key]
-        self._defaults.pop(waypoint, None)
+        for key in [k for k in self._defaults if k == waypoint or k.startswith(f"{waypoint}#")]:
+            del self._defaults[key]
         self.color_profiles.reload(waypoint)
 
     async def detect(
@@ -166,15 +196,17 @@ class OpenCVDetectBackend:
         capture_pose: RobotPose,
         *,
         layer: str | None = None,
+        purpose: str | None = None,
     ) -> list[VisionObject]:
         """检测指定颜色目标，返回绝对坐标 VisionObject 列表（x/y/z 米，angle 度，世界系）。
 
-        layer: 标定层名；None 时用该观察位的默认层。
+        layer: 标定层名；None 时用该作用域的默认层。
+        purpose: 用途文件夹作用域（issue #159）；None = 无用途平铺。
         capture_pose: 拍照位姿，用于位移补偿（多点采样：相机从标定位平移到当前位）。
         z 取标定层 anchor_z（≈物块顶面法兰 Z），供抓放高度解算（issue #125）。
         拍照统一经 VmClient CAPTURE 后取最新图。
         """
-        batch = await self.detect_with_evidence(color, waypoint, capture_pose, layer=layer)
+        batch = await self.detect_with_evidence(color, waypoint, capture_pose, layer=layer, purpose=purpose)
         return batch.objects
 
     async def detect_with_evidence(
@@ -184,9 +216,10 @@ class OpenCVDetectBackend:
         capture_pose: RobotPose,
         *,
         layer: str | None = None,
+        purpose: str | None = None,
     ) -> OpenCVDetectionBatch:
         """检测并保留同一次 CAPTURE 的像素结果和图片路径，供权威校核接口展示。"""
-        model = self._resolve_model(waypoint, layer)
+        model = self._resolve_model(waypoint, layer, purpose)
 
         if self._vm_client is not None:
             await self._vm_client.capture_task_card()
@@ -210,38 +243,38 @@ class OpenCVDetectBackend:
             detections=detections,
             image_path=path,
             layer=model.layer,
+            purpose=model.purpose,
             color_profile="calibrated" if profile is not None else "default",
         )
 
-    def _resolve_model(self, waypoint: str, layer: str | None) -> HomographyModel:
-        """按（观察位, 层）取标定模型。层缺省用默认层；错误三分见 CalibrationNotReadyError。"""
-        layer_name = layer or self._defaults.get(waypoint)
+    def _resolve_model(self, waypoint: str, layer: str | None, purpose: str | None = None) -> HomographyModel:
+        """按（观察位, 用途, 层）取标定模型。层缺省用该作用域默认层；错误分类见 CalibrationNotReadyError。"""
+        layer_name = layer or self._defaults.get(_dkey(waypoint, purpose))
         if layer_name is None:
-            raise CalibrationNotReadyError("uncalibrated", waypoint)
-        model = self._models.get(_key(waypoint, layer_name))
+            raise CalibrationNotReadyError("uncalibrated", waypoint, purpose=purpose)
+        model = self._models.get(_key(waypoint, layer_name, purpose))
         if model is None:
             reason = "layer_not_found" if layer else "uncalibrated"
-            raise CalibrationNotReadyError(reason, waypoint, layer_name)
+            raise CalibrationNotReadyError(reason, waypoint, layer_name, purpose=purpose)
         return model
 
-    # ─── 层用途解析（issue #132） ───
+    # ─── 用途层解析（issue #159：用途 = 子文件夹，零跨用途回退） ───
 
     def purpose_layer(self, waypoint: str, purpose: str) -> str | None:
-        """用途指派的层名（须已加载）。未指派/未加载返回 None——调用方回退默认层（=现状）。"""
+        """用途文件夹的默认层名（须已加载）。文件夹为空/未加载返回 None——调用方显式报错，零回退。"""
         name = HomographyModel.purpose_layer_name(waypoint, purpose, self._base_dir)
-        if name is not None and _key(waypoint, name) in self._models:
+        if name is not None and _key(waypoint, name, purpose) in self._models:
             return name
         return None
 
     def place_anchor_z(self, waypoint: str) -> float | None:
-        """放置工作高度：槽内物块顶层 anchor_z；未指派回退**默认层** anchor_z（= issue #132 前行为）。
+        """放置工作高度：槽内物块层文件夹默认层的 anchor_z。
 
-        回退目标必须是默认层而非检测层：托盘 XY 切到底板层后，检测层 anchor_z 是槽底
-        高度，直接沿用会让 press 点压到槽底以下把物块怼进托盘（issue #132 讨论结论）。
-        无任何已加载层返回 None（调用方维持检测层 z）。
+        缺失返回 None——业务层必须显式报错（issue #159 零回退）：回退到别的层
+        意味着用错高度，是 #125 撞机事故的同类风险。
         """
-        layer = self.purpose_layer(waypoint, PURPOSE_TRAY_BLOCK_TOP) or self._defaults.get(waypoint)
-        model = self._models.get(_key(waypoint, layer)) if layer else None
+        layer = self.purpose_layer(waypoint, PURPOSE_TRAY_BLOCK_TOP)
+        model = self._models.get(_key(waypoint, layer, PURPOSE_TRAY_BLOCK_TOP)) if layer else None
         # getattr 宽容：测试替身可能以裸对象充当模型（无 anchor_z 字段时按未标定处理）
         return getattr(model, "anchor_z", None) if model is not None else None
 

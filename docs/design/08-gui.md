@@ -1,5 +1,7 @@
 # Web 前端（GUI）详细设计
 
+> **实现演进说明（2026-08-01）**：九点标定层的"用途"机制已从 #132 的 `_meta.json` 指针改为 #159 的**用途文件夹隔离存储**：`target_area_obs` 的层按 `tray_floor` / `tray_block_top` 分子文件夹，`/targets` / `/layers` / `/status` / `/calibration/detect` 等契约同步变更，缺层不再跨用途回退。下文九点标定与颜色识别预检相关段落已同步。
+>
 > **实现演进说明（2026-07-30）**：独立颜色识别页已改为实验性任务二会话，按用户显式
 > “下一步”执行真实定位、抓放和同色消歧，并展示与正式业务同源的详细证据。原 Debug 页视觉
 > 模块及 `/api/debug/vision/*` 已删除；Debug 页现在只保留机械臂手动调试。VM 冒烟工具和
@@ -288,7 +290,7 @@ Debug 页现在只提供机械臂手动调试，后端由
 - Agent 空闲，机器人与视觉服务真实探活通过；
 - 当前后端为 OpenCV；
 - `source_area_obs` / `target_area_obs` 点位已经示教；
-- 两个观察位存在默认 Homography；
+- 两个观察位存在默认 Homography（`target_area_obs` 须 `tray_floor` 与 `tray_block_top` 两个用途文件夹均有可用默认层）；
 - 本次步骤涉及的每个观察位/颜色组合存在颜色标定档案。
 
 任一项不通过时返回 `412` 和逐项原因，机械臂不运动。活动会话或正式任务冲突返回 `409`。
@@ -526,23 +528,23 @@ class AgentLogger:
 | GET | `/api/zones` | 四个拍照区点位（`label` 从点位 `note` 读取） |
 | POST | `/api/zones/save` | 把当前位姿保存为拍照区点位 |
 | POST | `/api/zones/goto` | 移动到拍照区点位 |
-| POST | `/api/calibration/detect` | 校核页裸检测 `{waypoint, color, layer?}`（旧 `zone: source|target` 兼容） |
+| POST | `/api/calibration/detect` | 校核页裸检测 `{waypoint, color, layer?, purpose?}`（旧 `zone: source|target` 兼容）；托盘区 `purpose` 指定用途文件夹作用域 `tray_floor`/`tray_block_top` |
 | POST | `/api/calibration/check/start` | 开始 pick/place 校核 |
 | POST | `/api/calibration/sample` | 保存校核样本 |
 | GET | `/api/calibration/samples` | 样本列表 |
 | DELETE | `/api/calibration/samples/{sample_id}` | 删除样本 |
 | GET | `/api/calibration/offset` | 当前固定偏移 |
 | POST | `/api/calibration/apply` | 计算平均偏移并生效 |
-| GET | `/api/calibration/homography/status` | 四个拍照区标定概况（默认层/层数/误差警示） |
-| GET | `/api/calibration/homography/layers` | 某观察位的全部标定层（`waypoint` 参数） |
-| POST | `/api/calibration/homography/layers/default` | 切换默认层 `{waypoint, layer}` |
-| DELETE | `/api/calibration/homography/layers/{waypoint}/{layer}` | 删除指定标定层 |
+| GET | `/api/calibration/homography/status` | 四个拍照区标定概况；`target_area_obs` 按用途分组返回 `{calibrated, purposes: {tray_floor: {...}, tray_block_top: {...}}}`，全部用途有层才 `calibrated`；其余观察位保持原结构 |
+| GET | `/api/calibration/homography/layers` | 某观察位的全部标定层，按作用域分组返回 `{waypoint, groups: [{purpose, purpose_label, default_layer, layers: [...]}]}`；有用途观察位每个用途文件夹一组，无用途观察位一个平铺组（`purpose: null`） |
+| POST | `/api/calibration/homography/layers/default` | 切换指定作用域默认层 `{waypoint, layer, purpose?}`；有用途观察位必填 `purpose` |
+| DELETE | `/api/calibration/homography/layers/{waypoint}/{layer}` | 删除指定标定层；有用途观察位须带 `purpose` 查询参数 |
 | GET | `/api/calibration/homography/session` | 当前标定会话全量状态（切页恢复）：`phase(anchor|sweep|review)`、`waypoint`、`layer_name`、`color`、`grid_step_mm`、`anchor({x,y,z})`、`point_index`、`total_points`、`records`（每点含 `status/pixel_xy/world_xy/image_filename/detection/fail_reason/excluded`，`excluded` 为人工剔除标记，与检测失败区分——前端"重扫失败点"判定用此字段，不再匹配 `fail_reason` 文案；sweep 重扫该点时复位为 false） |
-| POST | `/api/calibration/homography/start` | 开始新层 `{waypoint, layer_name, color="RED", grid_step_mm=40, force=false}`；不移动机器人（用户已用示教器对准物块），会话进入 anchor 阶段；已有会话且 `force=false` 返回 409 |
+| POST | `/api/calibration/homography/start` | 开始新层 `{waypoint, layer_name, color="RED", grid_step_mm=40, shape="grid3x3", purpose?, force=false}`；`purpose` 对 `target_area_obs` 必填（`tray_floor`/`tray_block_top`），对无用途观察位禁止携带；不移动机器人（用户已用示教器对准物块），会话进入 anchor 阶段；已有会话且 `force=false` 返回 409 |
 | POST | `/api/calibration/homography/anchor` | anchor 对齐确认：GETPOSE 记录物块世界坐标 F（`F.z` 即该层 `anchor_z`），臂自动回观察位，`phase→sweep` |
 | POST | `/api/calibration/homography/sweep` | 扫一个点 `{index?}`：臂移到 3×3 网格位姿（以观察位为中心、`±grid_step_mm`、同 Z 同姿态纯平移）→ 拍照 → `DetectionService` 检测 → 按平移恒等式合成点对（`world = F + (P_obs − Pᵢ)`，Pᵢ 取移动后实测位姿）；检测失败自动 `skipped` 并带 `fail_reason` 分案引导；缺省按游标顺序扫、可指定 `index` 重扫，9 点扫完 `phase→review` |
 | POST | `/api/calibration/homography/exclude` | 复核环节剔除误识别点 `{index}`（置 `skipped`，`fail_reason="人工剔除（误识别）"`）；仅 review（复核）阶段可用，其他阶段返回 400（前端剔除按钮也只在 review 阶段显示） |
-| POST | `/api/calibration/homography/finish` | 求解并保存标定层；首层自动成默认层；保存后热更新识别后端免重启。可选请求体 `{anchor_z?}`（米）：手动修正层高度，缺省取 anchor 时刻法兰 Z（前端会话区提供 anchor Z 输入框，mm） |
+| POST | `/api/calibration/homography/finish` | 求解并保存标定层；会话带 `purpose` 时存入 `{waypoint}/{purpose}/{layer}.json`，否则平铺；首层自动成该作用域默认层；保存后热更新识别后端免重启。可选请求体 `{anchor_z?}`（米）：手动修正层高度，缺省取 anchor 时刻法兰 Z（前端会话区提供 anchor Z 输入框，mm） |
 | DELETE | `/api/calibration/homography/{waypoint}` | 删除该观察位全部标定层 |
 | GET | `/api/eai_box/env` | 读取 bridge_dist `.env` |
 | POST | `/api/eai_box/env` | 保存 bridge_dist `.env` |

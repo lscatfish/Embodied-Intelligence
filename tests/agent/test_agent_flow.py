@@ -302,19 +302,31 @@ async def test_color_recognition_debug_session_keeps_world_state_for_two_step_am
 
     class AmbiguousOpenCVBackend(OpenCVDetectBackend):
         def __init__(self, image_path, color_profiles):
+            # 用途文件夹隔离（issue #159）：目标区按用途作用域键注册 + 逐用途默认层标记
             models = {
                 "source_area_obs@default": object(),
-                "target_area_obs@default": object(),
+                "target_area_obs@tray_floor:default": object(),
+                "target_area_obs@tray_block_top:default": object(),
             }
             super().__init__(
                 models=models,
-                defaults={"source_area_obs": "default", "target_area_obs": "default"},
+                defaults={
+                    "source_area_obs": "default",
+                    "target_area_obs#tray_floor": "default",
+                    "target_area_obs#tray_block_top": "default",
+                },
                 color_profiles=color_profiles,
             )
             self._test_image_path = str(image_path)
             self._calls = {}
 
-        async def detect_with_evidence(self, color, waypoint, capture_pose, *, layer=None):
+        def purpose_layer(self, waypoint, purpose):
+            return "default"  # 不读盘：本测试的层只活在内存 models 里
+
+        def place_anchor_z(self, waypoint):
+            return 0.24  # 槽内物块层已标定的放置工作高度（缺层语义由专用测试覆盖）
+
+        async def detect_with_evidence(self, color, waypoint, capture_pose, *, layer=None, purpose=None):
             color_en = to_en(color)
             key = (waypoint, color_en)
             self._calls[key] = self._calls.get(key, 0) + 1

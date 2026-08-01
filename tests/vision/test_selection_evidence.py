@@ -14,7 +14,7 @@ from embodied_agent.vision.service import VisionService, WorldState
 class _CandidateBackend:
     """检测后端边界替身：返回真实业务坐标候选，不替代 VisionService 决策。"""
 
-    async def detect(self, color, waypoint, capture_pose, *, layer=None):
+    async def detect(self, color, waypoint, capture_pose, *, layer=None, purpose=None):
         return [
             VisionObject(x=0.40, y=0.20, z=0.0, angle=1.0, capture_pose=capture_pose),
             VisionObject(x=0.52, y=0.21, z=0.0, angle=2.0, capture_pose=capture_pose),

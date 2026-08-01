@@ -3,7 +3,7 @@
     <div class="evidence-head">
       <h4>{{ title }}</h4>
       <div class="tags">
-        <span>默认层：{{ selection.layer || '—' }}</span>
+        <span>解算层：{{ selection.purpose ? selection.purpose + '/' : '' }}{{ selection.layer || '—' }}</span>
         <span :class="{ bad: selection.color_profile !== 'calibrated' }">
           颜色档案：{{ selection.color_profile || '—' }}
         </span>
