@@ -27,6 +27,7 @@ def _make_client(*, connected=True, pose=None, waypoints=None):
     robot.is_connected = connected
     robot.probe = AsyncMock(return_value=connected)
     robot.get_pose = AsyncMock(return_value=pose or RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
+    robot.read_pose = AsyncMock(return_value=pose or RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
     robot.move_rel = AsyncMock(return_value=True)
     robot.rotate_rel = AsyncMock(return_value=True)
     robot.move_to = AsyncMock(return_value=True)
@@ -65,7 +66,7 @@ class TestArmPose:
         assert data["rx_deg"] == pytest.approx(0.0)
         assert data["ry_deg"] == pytest.approx(0.0)
         assert data["rz_deg"] == pytest.approx(0.0)
-        gui._orchestrator.ctx.robot.get_pose.assert_awaited_once()
+        gui._orchestrator.ctx.robot.read_pose.assert_awaited_once()
 
     def test_pose_agent_not_started_503(self):
         gui = MagicMock()
@@ -108,13 +109,6 @@ class TestArmJog:
 
     def test_jog_soft_limit_rejection_maps_to_400(self):
         """软限幅校验收口在 RobotService：service 抛 ValueError → 端点转 400。"""
-        client, gui, _ = _make_client()
-        gui._orchestrator.ctx.robot.move_rel = AsyncMock(side_effect=ValueError("越界：XY(0.890,0.000) 超 0.85m"))
-        resp = client.post("/api/debug/arm/jog", json={"axis": "x", "dir": 1, "step": 50})
-        assert resp.status_code == 400
-        assert "越界" in resp.json()["detail"]
-
-    def test_jog_z_lower_rejection_maps_to_400(self):
         client, gui, _ = _make_client()
         gui._orchestrator.ctx.robot.move_rel = AsyncMock(side_effect=ValueError("越界：Z -0.010 低于下限 0.0m"))
         resp = client.post("/api/debug/arm/jog", json={"axis": "z", "dir": -1, "step": 20})
@@ -227,47 +221,25 @@ class TestArmStatus:
 
 
 class TestArmLimits:
-    """GET/POST /api/debug/arm/limits：读写 AppConfig 软限幅字段（持久化到 .env + warnings）。"""
+    """GET/POST /api/debug/arm/limits：读写 AppConfig 的 z_lower_m（持久化到 .env）。"""
 
     def test_get_limits_reflects_config(self):
         client, _, config = _make_client()
         resp = client.get("/api/debug/arm/limits")
         assert resp.status_code == 200
         data = resp.json()
-        assert data["xy_radius_m"] == pytest.approx(config.xy_radius_m)
         assert data["z_lower_m"] == pytest.approx(config.z_lower_m)
+        assert "xy_radius_m" not in data
 
-    def test_set_limits_updates_config_and_persists(self):
-        """POST 部分更新写入 config 并触发 save（落 .env），响应回当前值。"""
-        client, _, config = _make_client()
-        resp = client.post("/api/debug/arm/limits", json={"xy_radius_m": 0.95})
-        assert resp.status_code == 200
-        assert resp.json()["xy_radius_m"] == pytest.approx(0.95)
-        assert config.xy_radius_m == pytest.approx(0.95)
-        assert config.z_lower_m == pytest.approx(0.0)  # 未传字段不变
-        config.save.assert_called_once()
-
-    def test_set_limits_z_lower_updates_config(self):
+    def test_set_limits_z_lower_updates_config_and_persists(self):
+        """POST 更新 z_lower_m 写入 config 并触发 save（落 .env），响应回当前值、无 warnings。"""
         client, _, config = _make_client()
         resp = client.post("/api/debug/arm/limits", json={"z_lower_m": 0.02})
         assert resp.status_code == 200
+        assert resp.json()["z_lower_m"] == pytest.approx(0.02)
+        assert "warnings" not in resp.json()
         assert config.z_lower_m == pytest.approx(0.02)
         config.save.assert_called_once()
-
-    def test_set_limits_warnings_when_floor_above_pick_depth(self):
-        """z_lower_m 抬过抓放最低点（0.15−0.05=0.10）→ 响应带 warnings，保存不拦。"""
-        client, _, _ = _make_client()
-        resp = client.post("/api/debug/arm/limits", json={"z_lower_m": 0.12})
-        assert resp.status_code == 200
-        warnings = resp.json()["warnings"]
-        assert len(warnings) == 1
-        assert "抓放" in warnings[0]
-
-    def test_set_limits_no_warnings_when_consistent(self):
-        client, _, _ = _make_client()
-        resp = client.post("/api/debug/arm/limits", json={"z_lower_m": 0.05})
-        assert resp.status_code == 200
-        assert resp.json()["warnings"] == []
 
 
 class TestArmErrors:
@@ -275,7 +247,7 @@ class TestArmErrors:
 
     def test_pose_connection_error_502(self):
         client, gui, _ = _make_client()
-        gui._orchestrator.ctx.robot.get_pose = AsyncMock(side_effect=ConnectionError("机械臂掉线"))
+        gui._orchestrator.ctx.robot.read_pose = AsyncMock(side_effect=ConnectionError("机械臂掉线"))
         resp = client.get("/api/debug/arm/pose")
         assert resp.status_code == 502
 
@@ -335,15 +307,8 @@ class TestArmGotoPose:
         assert pose.qx == pytest.approx(0.0, abs=1e-9)
         assert pose.qy == pytest.approx(0.0, abs=1e-9)
 
-    def test_goto_pose_soft_limit_xy_rejected(self):
-        """service 抛越界 ValueError → 400（收口在 RobotService.move_to）。"""
-        client, gui, _ = _make_client()
-        gui._orchestrator.ctx.robot.move_to = AsyncMock(side_effect=ValueError("越界：XY(0.900,0.000) 超 0.85m"))
-        resp = client.post("/api/debug/arm/goto_pose", json={"x": 900, "y": 0, "z": 150, "rx": 0, "ry": 0, "rz": 0})
-        assert resp.status_code == 400
-        assert "越界" in resp.json()["detail"]
-
     def test_goto_pose_soft_limit_z_rejected(self):
+        """service 抛越界 ValueError → 400（收口在 RobotService.move_to）。"""
         client, gui, _ = _make_client()
         gui._orchestrator.ctx.robot.move_to = AsyncMock(side_effect=ValueError("越界：Z -0.010 低于下限 0.0m"))
         resp = client.post("/api/debug/arm/goto_pose", json={"x": 300, "y": 0, "z": -10, "rx": 0, "ry": 0, "rz": 0})
@@ -479,15 +444,15 @@ class TestArmCommand:
     def test_command_movej_soft_limit_rejected(self):
         """service 抛越界 ValueError → 400。"""
         client, gui, _ = _make_client()
-        gui._orchestrator.ctx.robot.move_to = AsyncMock(side_effect=ValueError("越界：XY(0.900,0.000) 超 0.85m"))
-        resp = client.post("/api/debug/arm/command", json={"command": "MOVEJ,0.9,0,0.15,1,0,0,0"})
+        gui._orchestrator.ctx.robot.move_to = AsyncMock(side_effect=ValueError("越界：Z -0.010 低于下限 0.0m"))
+        resp = client.post("/api/debug/arm/command", json={"command": "MOVEJ,0.9,0,-0.01,1,0,0,0"})
         assert resp.status_code == 400
         assert "越界" in resp.json()["detail"]
 
     def test_command_move_rel_soft_limit_rejected(self):
         client, gui, _ = _make_client(pose=RobotPose(x=0.84, y=0.0, z=0.15, qw=1.0))
-        gui._orchestrator.ctx.robot.move_rel = AsyncMock(side_effect=ValueError("越界：XY(0.890,0.000) 超 0.85m"))
-        resp = client.post("/api/debug/arm/command", json={"command": "MOVE_REL,0.05,0,0"})
+        gui._orchestrator.ctx.robot.move_rel = AsyncMock(side_effect=ValueError("越界：Z -0.010 低于下限 0.0m"))
+        resp = client.post("/api/debug/arm/command", json={"command": "MOVE_REL,0,0,-0.2"})
         assert resp.status_code == 400
         assert "越界" in resp.json()["detail"]
 

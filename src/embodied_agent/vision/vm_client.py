@@ -75,22 +75,9 @@ class VmClient(TcpLineClient):
         """发送命令（自动追加 CRLF），读取一条完整响应报文（一问一答串行）。
 
         超时/断连时抛 ConnectionError；响应内容的对错由 VmProtocol 判定。
-        锁内惰性重连：断连时先尝试重建连接。
+        shield/锁/惰性重连/代次校验由基类 _send_locked 提供（顺带覆盖取消时流一致）。
         """
-        async with self._cmd_lock:
-            if self._writer is None or self._reader is None:
-                await self.connect()
-            if self._writer is None or self._reader is None:
-                raise ConnectionError("VM 未连接")
-            try:
-                return await self._transact(command)
-            except (OSError, asyncio.TimeoutError, ConnectionError) as exc:
-                await self._close()
-                raise ConnectionError(f"VM 通信失败: {exc}") from exc
-
-    async def _transact(self, command: str) -> str:
-        """复用基类行事务（CRLF 由 _DELIMITER 提供）。"""
-        return await self._transact_line(command)
+        return await self._send_locked(command)
 
     # ─── 业务方法 ───
 

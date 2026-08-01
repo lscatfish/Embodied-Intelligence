@@ -1,12 +1,12 @@
 <template>
   <div class="panel arm-panel">
     <h3>
-      {{ $t('debugView.arm.title') }}
+      {{ compact ? $t('debugView.arm.moveTitle') : $t('debugView.arm.title') }}
       <span class="badge" :class="connected ? 'ok' : 'fail'">{{ connected ? $t('debugView.arm.online') : $t('debugView.arm.offline') }}</span>
     </h3>
 
     <div class="arm-cols">
-      <!-- 左栏：位姿 / 滑块 / jog / 点位 -->
+      <!-- 左栏：位姿 / 滑块 / jog / 点位 / 拍照预览 -->
       <div class="arm-left">
         <!-- 实时位姿（250ms 轮询） -->
         <div class="pose-grid" v-if="pose">
@@ -31,13 +31,11 @@
             <b>{{ rotStep }}</b> °</label>
         </div>
 
-        <!-- 软限幅（目标预检：Z 下限=极限层 / XY 半径），回车/失焦即存，与设置页同一份配置 -->
-        <div class="limits-bar">
+        <!-- 软限幅（目标预检：Z 下限=极限层），回车/失焦即存，与设置页同一份配置 -->
+        <div class="limits-bar" v-if="!compact">
           <span class="limits-title">{{ $t('debugView.arm.limits') }}</span>
           <label>{{ $t('debugView.arm.zLower') }}
             <input type="number" step="0.01" min="0" v-model.number="limits.z_lower_m" @keyup.enter="saveLimits" @blur="saveLimits" /><i>m</i></label>
-          <label>{{ $t('debugView.arm.xyRadius') }}
-            <input type="number" step="0.05" min="0" v-model.number="limits.xy_radius_m" @keyup.enter="saveLimits" @blur="saveLimits" /><i>m</i></label>
         </div>
 
         <div class="jog-area">
@@ -83,7 +81,7 @@
         </details>
 
         <!-- 点位快捷 -->
-        <div class="waypoints">
+        <div class="waypoints" v-if="!compact">
           <select v-model="wpName">
             <option v-for="w in waypoints" :key="w.key" :value="w.key">{{ w.note }}</option>
           </select>
@@ -91,10 +89,18 @@
           <input v-model="saveName" :placeholder="$t('debugView.arm.saveName')" />
           <button @click="save">{{ $t('debugView.arm.save') }}</button>
         </div>
+
+        <!-- 拍照预览（全量模式放左栏底部；compact 模式放右栏，见下） -->
+        <ArmSnapshot v-if="!compact" />
       </div>
 
-      <!-- 右栏：手动位姿 / 命令终端 / 快捷命令（仿冒烟服务控制台客户端） -->
-      <div class="arm-right">
+      <!-- 拍照预览右栏（compact 模式：右侧空位放照片） -->
+      <div class="arm-snap-col" v-if="compact">
+        <ArmSnapshot />
+      </div>
+
+      <!-- 右栏：手动位姿 / 命令终端 / 快捷命令（仿冒烟服务控制台客户端；仅全量模式） -->
+      <div class="arm-right" v-if="!compact">
         <!-- 手动位姿 -->
         <div class="card">
           <div class="card-title">{{ $t('debugView.arm.manualPose') }}</div>
@@ -144,6 +150,7 @@
 
 <script>
 import { api } from '../api.js'
+import ArmSnapshot from './ArmSnapshot.vue'
 
 // 键盘码 -> [axis, dir]
 const KBD_MAP = {
@@ -170,8 +177,20 @@ const QUICK_CMDS = [
 const POLL_MS = 250
 const JOG_INTERVAL_MS = 200
 
+// 焦点在可输入元素上时不响应键盘 jog（否则输入框打字 W/A/S/D 会误触机械臂）
+function isEditableTarget(t) {
+  if (!t || !t.tagName) return false
+  return ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || t.isContentEditable
+}
+
 export default {
-  name: 'ArmDebugPanel',
+  name: 'ArmMovePanel',
+  components: { ArmSnapshot },
+  props: {
+    // 精简模式（标定页嵌入）：只显示 位姿/滑块/jog/键盘说明/拍照预览；
+    // 软限幅、点位、手动位姿、终端、快捷命令留在调试页（全量模式）
+    compact: { type: Boolean, default: false },
+  },
   data() {
     return {
       pose: null,
@@ -185,12 +204,13 @@ export default {
       msg: null,
       jogTimer: null,
       jogAxis: null,
+      jogInFlight: false,  // 上一发 jog 未回 OK 期间为 true：此期间新按下直接丢，不排队（避免松手后机器人继续动）
       pollTimer: null,
       // 手动位姿（XYZ mm / RPY 度）
       manualPose: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
       linear: false,  // false=movej（默认），true=movel
-      // 软限幅（与 AppConfig 同源，改完即存并落 .env）
-      limits: { z_lower_m: 0, xy_radius_m: 0.85 },
+      // 软限幅（与 AppConfig 同源，改完即存并落 .env）：唯一规则 = 目标 z ≥ z_lower_m
+      limits: { z_lower_m: 0 },
       limitsSaved: null,  // 上次成功保存的快照，用于跳过重复提交（enter 后 blur 双触发）
       // 命令终端
       cmdInput: '',
@@ -205,8 +225,10 @@ export default {
     window.addEventListener('keyup', this.onKeyup)
     window.addEventListener('blur', this.stopJog)
     document.addEventListener('visibilitychange', this.onVisibility)
-    this.loadWaypoints()
-    this.loadLimits()
+    if (!this.compact) {
+      this.loadWaypoints()
+      this.loadLimits()
+    }
   },
   beforeUnmount() {
     clearInterval(this.pollTimer)
@@ -218,7 +240,6 @@ export default {
   },
   methods: {
     show(ok, text) { this.msg = { kind: ok ? 'ok' : 'fail', text } },
-    showWarn(text) { this.msg = { kind: 'warn', text } },
     async poll() {
       try {
         const [p, s] = await Promise.all([api.debugArmPose(), api.debugArmStatus()])
@@ -243,35 +264,32 @@ export default {
     async loadLimits() {
       try {
         const res = await api.debugArmGetLimits()
-        this.limits = { z_lower_m: res.z_lower_m, xy_radius_m: res.xy_radius_m }
+        this.limits = { z_lower_m: res.z_lower_m }
         this.limitsSaved = { ...this.limits }
       } catch (e) { /* 忽略：保留默认值显示 */ }
     },
     // 软限幅：回车/失焦即存（POST /limits 写 AppConfig + 落 .env，热加载）
     async saveLimits() {
-      const payload = { z_lower_m: this.limits.z_lower_m, xy_radius_m: this.limits.xy_radius_m }
-      if (payload.z_lower_m == null || payload.xy_radius_m == null) return
-      if (this.limitsSaved && payload.z_lower_m === this.limitsSaved.z_lower_m
-        && payload.xy_radius_m === this.limitsSaved.xy_radius_m) return
+      const payload = { z_lower_m: this.limits.z_lower_m }
+      if (payload.z_lower_m == null) return
+      if (this.limitsSaved && payload.z_lower_m === this.limitsSaved.z_lower_m) return
       try {
         const res = await api.debugArmSetLimits(payload)
-        this.limits = { z_lower_m: res.z_lower_m, xy_radius_m: res.xy_radius_m }
+        this.limits = { z_lower_m: res.z_lower_m }
         this.limitsSaved = { ...this.limits }
-        // 保存已成功；矛盾组合用警示样式（琥珀色），不用错误红
-        if (res.warnings && res.warnings.length) {
-          this.showWarn(this.$t('debugView.arm.limitsSaved') + '；' + res.warnings.join('；'))
-        } else {
-          this.show(true, this.$t('debugView.arm.limitsSaved'))
-        }
+        this.show(true, this.$t('debugView.arm.limitsSaved'))
       } catch (e) { this.show(false, String(e)) }
     },
     stepFor(axis) { return ['x', 'y', 'z'].includes(axis) ? this.posStep : this.rotStep },
     async jog(axis, dir) {
+      this.jogInFlight = true
       try { await api.debugArmJog(axis, dir, this.stepFor(axis)) }
       catch (e) { this.show(false, String(e)); this.stopJog() }
+      finally { this.jogInFlight = false }
     },
     startJog(axis, dir) {
-      if (this.jogAxis) return
+      // 正在按住（jogAxis）或上一发未回 OK（jogInFlight）时，新按下直接丢弃，不进队列
+      if (this.jogAxis || this.jogInFlight) return
       this.jogAxis = axis
       // 递归 setTimeout：等上一次 jog 完成才排下一次，避免命令堆积（松手即停更可靠）
       const loop = async () => {
@@ -287,6 +305,7 @@ export default {
     },
     onKeydown(e) {
       if (e.repeat) return
+      if (isEditableTarget(e.target)) return
       const m = KBD_MAP[e.code]
       if (!m) return
       e.preventDefault()
@@ -400,6 +419,7 @@ h3 { font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; g
 .waypoints select, .waypoints input { padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; }
 .waypoints input { flex: 1; min-width: 120px; }
 .waypoints button { padding: 4px 12px; background: #3b82f6; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
+.arm-snap-col { flex: 0 0 auto; }
 .card { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 6px; padding: 10px 12px; }
 .card-title { font-size: 13px; color: #374151; margin-bottom: 8px; font-weight: 600; }
 .card-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
@@ -426,5 +446,4 @@ h3 { font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; g
 .msg { font-size: 13px; margin-top: 8px; }
 .msg.ok { color: #166534; }
 .msg.fail { color: #991b1b; }
-.msg.warn { color: #b45309; }
 </style>

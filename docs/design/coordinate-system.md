@@ -113,7 +113,7 @@ BRANCH;COUNT;COLOR;(X;Y;ANGLE);(X;Y;ANGLE);...
 
 - 标定后世界系单位：毫米 (mm)。
 - 世界系 X/Y 方向与机器人基坐标系 X/Y 一致（标定过程确定对应关系）。
-- Z 轴不参与 homography（相机固定高度，Z 由配置 `work_z` 决定）。
+- Z 轴不参与 homography；OpenCV 后端的抓放工作高度取自标定层 `anchor_z`（≈物块顶面法兰 Z，issue #125 起由检测输出携带），VM 后端仍由配置 `work_z` 决定。
 
 ### 角度变换（homography.transform_angle）
 

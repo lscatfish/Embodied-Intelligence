@@ -74,7 +74,7 @@ class TestSaveLoadRoundtrip:
     def test_roundtrip_matrix_identical(self, tmp_path):
         from embodied_agent.vision.opencv.homography import HomographyModel
 
-        model = HomographyModel(waypoint="source_area_obs", height=0.0)
+        model = HomographyModel(waypoint="source_area_obs", anchor_z=0.0)
         pairs = [
             ((float(i * 50), float(j * 50)), (float(i * 5), float(j * 5))) for i in range(1, 8) for j in range(1, 6)
         ]

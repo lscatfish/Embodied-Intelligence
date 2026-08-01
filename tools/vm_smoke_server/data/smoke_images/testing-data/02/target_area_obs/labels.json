@@ -1,0 +1,347 @@
+{
+  "waypoint": "target_area_obs",
+  "layer": "01",
+  "color": "GREEN",
+  "grid_step_mm": 40,
+  "anchor_world_mm": [
+    -695.2,
+    -203.2
+  ],
+  "anchor_z_m": 0.2343,
+  "note": "最终有效记录=每点最后一条 attempt；status=skipped 表示该点未检出色块、无有效像素，未参与 finish 的单应拟合",
+  "points": [
+    {
+      "index": 1,
+      "status": "confirmed",
+      "pixel_xy": [
+        1908,
+        1538
+      ],
+      "world_xy": [
+        -655.2,
+        -163.2
+      ],
+      "expected_world_xy": [
+        -655.2,
+        -163.2
+      ],
+      "image_filename": "point_1_px1908x1538.jpg",
+      "log_time": "2026-07-31T10:39:28.497",
+      "attempt_count": 1,
+      "attempts": [
+        {
+          "attempt": 1,
+          "status": "confirmed",
+          "pixel_xy": [
+            1908,
+            1538
+          ],
+          "world_xy": [
+            -655.2,
+            -163.2
+          ],
+          "log_time": "2026-07-31T10:39:28.497",
+          "source_photo": "00_20260731103928207.jpg",
+          "photo_dt_s": 0.29,
+          "image_filename": "point_1_px1908x1538.jpg"
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "status": "confirmed",
+      "pixel_xy": [
+        1904,
+        1142
+      ],
+      "world_xy": [
+        -695.2,
+        -163.2
+      ],
+      "expected_world_xy": [
+        -695.2,
+        -163.2
+      ],
+      "image_filename": "point_2_px1904x1142.jpg",
+      "log_time": "2026-07-31T10:39:31.171",
+      "attempt_count": 1,
+      "attempts": [
+        {
+          "attempt": 1,
+          "status": "confirmed",
+          "pixel_xy": [
+            1904,
+            1142
+          ],
+          "world_xy": [
+            -695.2,
+            -163.2
+          ],
+          "log_time": "2026-07-31T10:39:31.171",
+          "source_photo": "00_20260731103930853.jpg",
+          "photo_dt_s": 0.318,
+          "image_filename": "point_2_px1904x1142.jpg"
+        }
+      ]
+    },
+    {
+      "index": 3,
+      "status": "confirmed",
+      "pixel_xy": [
+        1906,
+        737
+      ],
+      "world_xy": [
+        -735.2,
+        -163.2
+      ],
+      "expected_world_xy": [
+        -735.2,
+        -163.2
+      ],
+      "image_filename": "point_3_px1906x737.jpg",
+      "log_time": "2026-07-31T10:39:33.830",
+      "attempt_count": 1,
+      "attempts": [
+        {
+          "attempt": 1,
+          "status": "confirmed",
+          "pixel_xy": [
+            1906,
+            737
+          ],
+          "world_xy": [
+            -735.2,
+            -163.2
+          ],
+          "log_time": "2026-07-31T10:39:33.830",
+          "source_photo": "00_20260731103933541.jpg",
+          "photo_dt_s": 0.289,
+          "image_filename": "point_3_px1906x737.jpg"
+        }
+      ]
+    },
+    {
+      "index": 4,
+      "status": "confirmed",
+      "pixel_xy": [
+        1513,
+        1540
+      ],
+      "world_xy": [
+        -655.2,
+        -203.2
+      ],
+      "expected_world_xy": [
+        -655.2,
+        -203.2
+      ],
+      "image_filename": "point_4_px1513x1540.jpg",
+      "log_time": "2026-07-31T10:39:37.086",
+      "attempt_count": 1,
+      "attempts": [
+        {
+          "attempt": 1,
+          "status": "confirmed",
+          "pixel_xy": [
+            1513,
+            1540
+          ],
+          "world_xy": [
+            -655.2,
+            -203.2
+          ],
+          "log_time": "2026-07-31T10:39:37.086",
+          "source_photo": "00_20260731103936808.jpg",
+          "photo_dt_s": 0.278,
+          "image_filename": "point_4_px1513x1540.jpg"
+        }
+      ]
+    },
+    {
+      "index": 5,
+      "status": "confirmed",
+      "pixel_xy": [
+        1504,
+        1147
+      ],
+      "world_xy": [
+        -695.2,
+        -203.2
+      ],
+      "expected_world_xy": [
+        -695.2,
+        -203.2
+      ],
+      "image_filename": "point_5_px1504x1147.jpg",
+      "log_time": "2026-07-31T10:39:39.578",
+      "attempt_count": 1,
+      "attempts": [
+        {
+          "attempt": 1,
+          "status": "confirmed",
+          "pixel_xy": [
+            1504,
+            1147
+          ],
+          "world_xy": [
+            -695.2,
+            -203.2
+          ],
+          "log_time": "2026-07-31T10:39:39.578",
+          "source_photo": "00_20260731103939305.jpg",
+          "photo_dt_s": 0.273,
+          "image_filename": "point_5_px1504x1147.jpg"
+        }
+      ]
+    },
+    {
+      "index": 6,
+      "status": "confirmed",
+      "pixel_xy": [
+        1495,
+        745
+      ],
+      "world_xy": [
+        -735.3,
+        -203.2
+      ],
+      "expected_world_xy": [
+        -735.2,
+        -203.2
+      ],
+      "image_filename": "point_6_px1495x745.jpg",
+      "log_time": "2026-07-31T10:39:42.056",
+      "attempt_count": 1,
+      "attempts": [
+        {
+          "attempt": 1,
+          "status": "confirmed",
+          "pixel_xy": [
+            1495,
+            745
+          ],
+          "world_xy": [
+            -735.3,
+            -203.2
+          ],
+          "log_time": "2026-07-31T10:39:42.056",
+          "source_photo": "00_20260731103941754.jpg",
+          "photo_dt_s": 0.302,
+          "image_filename": "point_6_px1495x745.jpg"
+        }
+      ]
+    },
+    {
+      "index": 7,
+      "status": "confirmed",
+      "pixel_xy": [
+        1123,
+        1543
+      ],
+      "world_xy": [
+        -655.2,
+        -243.2
+      ],
+      "expected_world_xy": [
+        -655.2,
+        -243.2
+      ],
+      "image_filename": "point_7_px1123x1543.jpg",
+      "log_time": "2026-07-31T10:39:45.212",
+      "attempt_count": 1,
+      "attempts": [
+        {
+          "attempt": 1,
+          "status": "confirmed",
+          "pixel_xy": [
+            1123,
+            1543
+          ],
+          "world_xy": [
+            -655.2,
+            -243.2
+          ],
+          "log_time": "2026-07-31T10:39:45.212",
+          "source_photo": "00_20260731103944918.jpg",
+          "photo_dt_s": 0.294,
+          "image_filename": "point_7_px1123x1543.jpg"
+        }
+      ]
+    },
+    {
+      "index": 8,
+      "status": "confirmed",
+      "pixel_xy": [
+        1110,
+        1152
+      ],
+      "world_xy": [
+        -695.3,
+        -243.2
+      ],
+      "expected_world_xy": [
+        -695.2,
+        -243.2
+      ],
+      "image_filename": "point_8_px1110x1152.jpg",
+      "log_time": "2026-07-31T10:39:47.826",
+      "attempt_count": 1,
+      "attempts": [
+        {
+          "attempt": 1,
+          "status": "confirmed",
+          "pixel_xy": [
+            1110,
+            1152
+          ],
+          "world_xy": [
+            -695.3,
+            -243.2
+          ],
+          "log_time": "2026-07-31T10:39:47.826",
+          "source_photo": "00_20260731103947584.jpg",
+          "photo_dt_s": 0.242,
+          "image_filename": "point_8_px1110x1152.jpg"
+        }
+      ]
+    },
+    {
+      "index": 9,
+      "status": "confirmed",
+      "pixel_xy": [
+        1099,
+        754
+      ],
+      "world_xy": [
+        -735.2,
+        -243.2
+      ],
+      "expected_world_xy": [
+        -735.2,
+        -243.2
+      ],
+      "image_filename": "point_9_px1099x754.jpg",
+      "log_time": "2026-07-31T10:39:50.109",
+      "attempt_count": 1,
+      "attempts": [
+        {
+          "attempt": 1,
+          "status": "confirmed",
+          "pixel_xy": [
+            1099,
+            754
+          ],
+          "world_xy": [
+            -735.2,
+            -243.2
+          ],
+          "log_time": "2026-07-31T10:39:50.109",
+          "source_photo": "00_20260731103949822.jpg",
+          "photo_dt_s": 0.287,
+          "image_filename": "point_9_px1099x754.jpg"
+        }
+      ]
+    }
+  ]
+}

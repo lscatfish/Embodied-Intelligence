@@ -54,6 +54,7 @@ class ArmState:
     suction: bool = False
     light: bool = False
     speed: float = 0.10
+    speed_gear: str = "MEDIUM"
     connection_count: int = 0
 
     # 动态配置（Web 可调）

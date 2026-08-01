@@ -135,3 +135,21 @@ class TestProbeTemplate:
 
         await client.disconnect()
         server.close()
+
+    @pytest.mark.asyncio
+    async def test_probe_skips_when_business_lock_held(self, echo_server):
+        """业务命令持锁期间探活：直接判活（连接在用），不抢锁、不发命令、不断连。
+
+        回归 #95/#91：运动命令持 _cmd_lock 期间，探活若等锁会被 2s 封顶超时进而
+        _close() 断连、打断运动。快速路径让探活在锁占用时立即返回 True。
+        """
+        client = _EchoLineClient("127.0.0.1", echo_server, timeout=2.0)
+        await client._open()
+        assert client.is_connected is True
+
+        async with client._cmd_lock:  # 模拟业务命令持锁
+            # 探活必须立即返回 True，不等待锁、不触碰连接
+            assert await asyncio.wait_for(client.probe(), timeout=1.0) is True
+            assert client.is_connected is True  # 未断连
+
+        await client.disconnect()

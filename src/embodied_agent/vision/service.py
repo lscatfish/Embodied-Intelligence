@@ -12,7 +12,7 @@ from math import hypot
 
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.pose import RobotPose
-from embodied_agent.vision.backend import DetectBackend
+from embodied_agent.vision.backend import DetectBackend, EvidenceBackend
 from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.vm_client import VmClient
@@ -96,11 +96,9 @@ class VisionService:
         return self._vm.is_connected
 
     @property
-    def opencv_backend(self):
-        """OpenCV 后端（调试路由/标定页取颜色档案用）；非 opencv 后端时返回 None。"""
-        from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
-
-        return self._backend if isinstance(self._backend, OpenCVDetectBackend) else None
+    def evidence_backend(self) -> EvidenceBackend | None:
+        """富证据后端（detect_with_evidence/颜色档案/标定候选等）；VM 后端返回 None。"""
+        return self._backend if isinstance(self._backend, EvidenceBackend) else None
 
     async def apply_config(self, *, host: str, port: int, timeout: float, image_dir: str) -> None:
         """热更新视觉连接参数（透传 VmClient；host/port 变化自动重连一次）。"""
@@ -120,6 +118,43 @@ class VisionService:
     async def capture_task_card(self) -> str:
         """触发任务卡拍照，返回新图片路径。"""
         return await self._vm.capture_task_card()
+
+    @logged("vision")
+    async def capture_preview(self, dest_dir: str) -> str:
+        """纯预览拍照：拍一张并覆盖写为固定文件名，返回目标路径（失败返回 ""）。
+
+        供 GUI 各标定页移动面板"拍照确认视野"用，不触发任何标定流程。VM 拍照
+        命名不可控（00_时间戳.jpeg/.jpg），拍完复制为固定名 _preview.<原扩展名>
+        并删除原文件，避免图像目录被预览图堆积；同名覆写配合 /images/{filename}
+        的 ETag 语义保证前端刷新。扩展名切换时清掉旧的另一变体，不留陈旧预览图。
+        """
+        import asyncio
+        import shutil
+        from contextlib import suppress
+        from pathlib import Path
+
+        src = await self.capture_task_card()
+        if not src:
+            return ""
+        src_path = Path(src)
+        suffix = src_path.suffix.lower()
+        if suffix not in (".jpeg", ".jpg"):
+            suffix = ".jpeg"
+        dst_dir = Path(dest_dir)
+        dst_path = dst_dir / f"_preview{suffix}"
+
+        def _replace() -> None:
+            # 清掉旧的另一扩展名预览文件，避免 _preview.jpeg/_preview.jpg 并存留旧图
+            for stale in dst_dir.glob("_preview.*"):
+                if stale != dst_path:
+                    stale.unlink(missing_ok=True)
+            shutil.copyfile(src_path, dst_path)
+
+        await asyncio.to_thread(_replace)
+        if src_path != dst_path:
+            with suppress(OSError):
+                await asyncio.to_thread(src_path.unlink)
+        return str(dst_path)
 
     # ─── 检测（原始列表，物体已带绝对坐标与 capture_pose） ───
 
@@ -149,7 +184,7 @@ class VisionService:
         layer: str | None = None,
     ):
         """OpenCV 检测方块，并返回同次拍照的世界对象、像素检测与图片路径。"""
-        backend = self.opencv_backend
+        backend = self.evidence_backend
         if backend is None:
             raise RuntimeError("带图像证据的检测仅支持 OpenCV 视觉后端")
         batch = await backend.detect_with_evidence(color, waypoint, capture_pose, layer=layer)
@@ -166,7 +201,7 @@ class VisionService:
         layer: str | None = None,
     ):
         """OpenCV 检测托盘，并返回同次拍照的世界对象、像素检测与图片路径。"""
-        backend = self.opencv_backend
+        backend = self.evidence_backend
         if backend is None:
             raise RuntimeError("带图像证据的检测仅支持 OpenCV 视觉后端")
         batch = await backend.detect_with_evidence(color, waypoint, capture_pose, layer=layer)
@@ -259,7 +294,7 @@ class VisionService:
         object_kind: str,
         hint_key: str,
     ) -> VisionSelectionResult:
-        if self.opencv_backend is None:
+        if self.evidence_backend is None:
             if object_kind == "block":
                 objects = await self.detect_blocks(color, capture_pose, waypoint=waypoint, layer=layer)
             else:

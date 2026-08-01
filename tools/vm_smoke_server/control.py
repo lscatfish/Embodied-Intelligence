@@ -53,9 +53,7 @@ class ControlHTTPHandler(socketserver.StreamRequestHandler):
         vm_server: VmSmokeServer = self.server.vm_server  # type: ignore[attr-defined]
 
         if method == "GET" and path == "/scene":
-            resp_body = json.dumps(
-                {"scene": vm_server.current_scene, "pool_count": len(vm_server.image_pool)}
-            ).encode()
+            resp_body = json.dumps({"scene": vm_server.current_scene, "pool_count": len(vm_server.image_pool)}).encode()
             self._respond(200, resp_body, "application/json")
         elif method == "POST" and path == "/scene":
             data = json.loads(self._read_body(content_length)) if content_length else {}

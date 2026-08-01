@@ -2,6 +2,9 @@
   <div class="homo-page">
     <h2>{{ $t('homography.title') }}</h2>
 
+    <!-- 机械臂移动（精简模式，issue #107）：就地 jog + 拍照确认视野，免于切调试页 -->
+    <ArmMovePanel compact />
+
     <!-- 标定层管理 -->
     <div class="panel">
       <h3>{{ $t('homography.layersTitle') }}</h3>
@@ -15,7 +18,7 @@
         <thead>
           <tr>
             <th>{{ $t('homography.layerName') }}</th>
-            <th>{{ $t('homography.layerHeight') }}</th>
+            <th>{{ $t('homography.layerAnchorZ') }}</th>
             <th>{{ $t('homography.layerError') }}</th>
             <th>{{ $t('homography.layerTime') }}</th>
             <th>{{ $t('homography.layerDefault') }}</th>
@@ -25,7 +28,7 @@
         <tbody>
           <tr v-for="l in layers" :key="l.layer" :class="{ 'error-row': l.error_excessive }">
             <td>{{ l.layer }}</td>
-            <td class="mono">{{ (l.height * 1000).toFixed(0) }}mm</td>
+            <td class="mono">{{ (l.anchor_z * 1000).toFixed(0) }}mm</td>
             <td class="mono">
               {{ l.reprojection_error_px.toFixed(2) }}px
               <span v-if="l.error_excessive" class="warn-tag">{{ $t('homography.errorLargeTag') }}</span>
@@ -53,50 +56,70 @@
         <div class="row">
           <span class="dim">{{ $t('homography.layerName') }}:</span>
           <input v-model="newLayerName" class="text-input" :placeholder="$t('homography.layerNamePlaceholder')" />
-          <span class="dim">{{ $t('homography.heightMm') }}:</span>
-          <input v-model.number="newLayerHeightMm" type="number" class="num-input" min="1" max="2000" />
+          <span class="dim">{{ $t('homography.color') }}:</span>
+          <select v-model="homoColor">
+            <option v-for="c in colors" :key="c.en" :value="c.en">{{ c.zh }}</option>
+          </select>
+          <span class="dim">{{ $t('homography.gridShape') }}:</span>
+          <select v-model="gridShape">
+            <option v-for="s in shapes" :key="s.name" :value="s.name">{{ s.label }}（{{ s.total_points }}{{ $t('homography.points') }}）</option>
+          </select>
+          <span class="dim">{{ $t('homography.gridStepMm') }}:</span>
+          <input v-model.number="gridStepMm" type="number" class="num-input" min="10" max="200" step="5" />
         </div>
-        <div class="row dim hint">{{ $t('homography.heightHint') }}</div>
+        <div class="row dim hint">{{ $t('homography.startHint') }}</div>
         <div class="row">
-          <button class="primary" :disabled="busy || !newLayerName || !newLayerHeightMm" @click="onHomoStart">
+          <button class="primary" :disabled="busy || !newLayerName" @click="onHomoStart">
             {{ layers.length ? $t('homography.startNew') : $t('homography.start') }}
           </button>
         </div>
       </template>
 
-      <!-- 进行中：采集控制 -->
+      <!-- 进行中：anchor → 自动扫点 → 复核 -->
       <div v-else class="homo-progress">
         <div class="row">
-          <span>{{ $t('homography.progress') }}: {{ homoCollected }}/9</span>
-          <div class="progress-bar"><div class="progress-fill" :style="{ width: (homoCollected / 9 * 100) + '%' }"></div></div>
-          <span class="dim mono">{{ sessionLayerName }} @ {{ (sessionHeight * 1000).toFixed(0) }}mm</span>
+          <span>{{ $t('homography.progress') }}: {{ homoCollected }}/{{ totalPoints }}</span>
+          <div class="progress-bar"><div class="progress-fill" :style="{ width: (homoCollected / totalPoints * 100) + '%' }"></div></div>
+          <span class="dim mono">{{ sessionLayerName }}</span>
+          <template v-if="sessionAnchor">
+            <span class="dim">anchor Z:</span>
+            <input v-model.number="anchorZMm" type="number" class="num-input" min="1" max="2000" :disabled="sweeping" />
+            <span class="dim">mm</span>
+          </template>
+          <span class="phase-tag">{{ $t('homography.phase_' + phase) }}</span>
         </div>
-        <div v-if="homoHint" class="pending">
-          <span>{{ homoHint }}</span>
-          <span v-if="homoPixel" class="mono">{{ $t('homography.pixel') }}: ({{ homoPixel[0].toFixed(1) }}, {{ homoPixel[1].toFixed(1) }})</span>
-        </div>
-        <!-- Z 微调：collect 后 confirm 前可用 -->
-        <div v-if="homoPixel" class="row nudge-row">
-          <span class="dim">{{ $t('homography.nudgeTitle') }}:</span>
-          <button :disabled="busy" @click="onNudge(-0.005)">-5mm</button>
-          <button :disabled="busy" @click="onNudge(-0.001)">-1mm</button>
-          <button :disabled="busy" @click="onNudge(0.001)">+1mm</button>
-          <button :disabled="busy" @click="onNudge(0.005)">+5mm</button>
-          <span v-if="currentZ !== null" class="mono dim">Z = {{ (currentZ * 1000).toFixed(0) }}mm</span>
-        </div>
-        <div class="row">
-          <button :disabled="busy || homoCollected >= 9" @click="onHomoCollect">{{ $t('homography.collect') }}</button>
-          <button class="primary" :disabled="busy || !homoPixel || homoCollected >= 9" @click="onHomoConfirm">{{ $t('homography.confirm') }}</button>
-          <button :disabled="busy || homoCollected >= 9" @click="onHomoSkip">{{ $t('homography.skip') }}</button>
-          <button :disabled="busy" @click="onHomoFinish">{{ $t('homography.finish') }}</button>
-          <button @click="onCancel">{{ $t('homography.cancel') }}</button>
-        </div>
-        <div class="row">
-          <span class="dim">{{ $t('homography.color') }}:</span>
-          <select v-model="homoColor">
-            <option v-for="c in colors" :key="c.en" :value="c.en">{{ c.zh }}</option>
-          </select>
-        </div>
+
+        <!-- anchor 阶段：等待用户确认对齐（正常流程在 start 时弹窗一次到位，此处兜底会话恢复） -->
+        <template v-if="phase === 'anchor'">
+          <div class="pending"><span>{{ $t('homography.hintAnchor') }}</span></div>
+          <div class="row">
+            <button class="primary" :disabled="busy" @click="onAnchor">{{ $t('homography.anchorConfirm') }}</button>
+            <button @click="onCancel">{{ $t('homography.cancel') }}</button>
+          </div>
+        </template>
+
+        <!-- sweep / review 阶段 -->
+        <template v-else>
+          <div v-if="sweeping" class="pending">
+            <span>{{ $t('homography.sweeping', { n: homoCollected, total: totalPoints }) }}</span>
+            <span v-if="homoColorProfile" class="dim">{{ $t(homoColorProfile === 'calibrated' ? 'homography.profileCalibrated' : homoColorProfile === 'fallback' ? 'homography.profileFallback' : 'homography.profileDefault') }}</span>
+          </div>
+          <div v-else-if="phase === 'review'" class="pending"><span>{{ $t('homography.reviewHint') }}</span></div>
+          <div class="row">
+            <button v-if="phase === 'sweep'" class="primary" :disabled="busy || sweeping" @click="runSweepLoop">
+              {{ $t('homography.sweepContinue') }}
+            </button>
+            <button v-if="phase === 'review'" :disabled="busy || sweeping || !hasSweepFailures" @click="onResweepFailed">
+              {{ $t('homography.resweepFailed') }}
+            </button>
+            <button :disabled="busy || sweeping" @click="onHomoFinish">{{ $t('homography.finish') }}</button>
+            <button @click="onCancel">{{ $t('homography.cancel') }}</button>
+          </div>
+          <div class="row">
+            <span class="dim">{{ $t('homography.color') }}: {{ homoColor }}</span>
+            <span class="dim">{{ $t('homography.gridShape') }}: {{ gridShapeLabel }}</span>
+          </div>
+        </template>
       </div>
     </div>
 
@@ -127,7 +150,7 @@
       </div>
     </div>
 
-    <!-- 历史采集点表格 -->
+    <!-- 采集点复核表格（点击行预览该点图像与识别框） -->
     <div v-if="history.length && homoActive" class="panel">
       <h3>{{ $t('homography.historyTitle') }}</h3>
       <table>
@@ -137,10 +160,16 @@
             <th>{{ $t('homography.pixelCoord') }}</th>
             <th>{{ $t('homography.worldCoord') }} (mm)</th>
             <th>{{ $t('homography.status') }}</th>
+            <th></th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="(h, i) in history" :key="i" :class="{ skipped: h.status === 'skipped' }">
+          <tr
+            v-for="(h, i) in history"
+            :key="i"
+            :class="{ skipped: h.status === 'skipped', clickable: !!h.image_filename }"
+            @click="onPreview(i)"
+          >
             <td>{{ i + 1 }}</td>
             <td class="mono" v-if="h.pixel_xy">({{ h.pixel_xy[0].toFixed(1) }}, {{ h.pixel_xy[1].toFixed(1) }})</td>
             <td class="mono dim" v-else>—</td>
@@ -148,8 +177,21 @@
             <td class="mono dim" v-else>—</td>
             <td>
               <span v-if="h.status === 'confirmed'">✅ {{ $t('homography.confirmed') }}</span>
-              <span v-else-if="h.status === 'skipped'">⏭ {{ $t('homography.skipped') }}</span>
+              <span v-else-if="h.status === 'skipped'">⏭ {{ h.fail_reason || $t('homography.skipped') }}</span>
               <span v-else class="dim">⏳ {{ $t('homography.pending') }}</span>
+            </td>
+            <td>
+              <button
+                v-if="h.status === 'confirmed' && phase === 'review'"
+                class="danger"
+                :disabled="busy || sweeping"
+                @click.stop="onExclude(i)"
+              >{{ $t('homography.exclude') }}</button>
+              <button
+                v-if="h.status === 'skipped' && phase === 'review'"
+                :disabled="busy || sweeping"
+                @click.stop="onResweep(i)"
+              >{{ $t('homography.resweep') }}</button>
             </td>
           </tr>
         </tbody>
@@ -177,6 +219,7 @@
 
 <script>
 import { api } from '../api.js'
+import ArmMovePanel from '../components/ArmMovePanel.vue'
 
 const COLORS = [
   { zh: '红', en: 'RED', hex: '#ef4444' },
@@ -196,27 +239,43 @@ const COLOR_HEX = {
   PURPLE: '#a855f7',
 }
 
+function emptyRecords(n) {
+  return Array.from({ length: n }, () => ({
+    pixel_xy: null,
+    world_xy: null,
+    status: 'pending',
+    image_filename: null,
+    detection: null,
+    fail_reason: null,
+    excluded: false,
+  }))
+}
+
 export default {
   name: 'HomographyView',
+  components: { ArmMovePanel },
   data() {
     return {
       colors: COLORS,
       zones: [],
       homoWaypoint: 'source_area_obs',
       layers: [],
-      // 建层表单（高度 UI 用 mm，提交转米）
+      // 建层表单
       newLayerName: 'default',
-      newLayerHeightMm: 100,
-      // 会话
-      homoActive: false,
-      sessionLayerName: '',
-      sessionHeight: 0,
-      homoCollected: 0,
-      currentPointIndex: 0,
-      homoPixel: null,
-      homoHint: '',
       homoColor: 'RED',
-      currentZ: null,
+      gridStepMm: 40,
+      gridShape: 'grid3x3',  // 网格形状（issue #128）：注册名，选项由后端 /shapes 下发
+      shapes: [],
+      // 会话（anchor → sweep → review，issue #125 自动扫点流程）
+      homoActive: false,
+      phase: '',
+      sessionLayerName: '',
+      sessionAnchor: null,  // {x, y, z}：anchor 时刻法兰位姿，xy=物块世界坐标，z=anchor_z
+      anchorZMm: null,      // 层高度（mm，可编辑，finish 时提交覆盖）
+      totalPoints: 9,
+      homoCollected: 0,
+      homoColorProfile: '',  // 最近一次扫点的档案状态："calibrated" | "default" | "fallback"（issue #129 两级降级兜底命中）
+      sweeping: false,       // 自动扫点循环进行中
       // 图像与检测
       currentImageFilename: '',
       currentDetection: null,
@@ -235,16 +294,33 @@ export default {
       if (!this.currentImageFilename) return ''
       return `/api/images/${this.currentImageFilename}?t=${this.imageTimestamp}`
     },
+    hasSweepFailures() {
+      // 检测失败的点（不含人工剔除）可一键重扫
+      return this.history.some((h) => h.status === 'skipped' && !h.excluded)
+    },
+    gridShapeLabel() {
+      const s = this.shapes.find((x) => x.name === this.gridShape)
+      return s ? s.label : this.gridShape
+    },
   },
   async mounted() {
     // 支持 ?waypoint= 预选中（校核页"未标定"引导跳转带参）
     const q = this.$route.query.waypoint
     if (q) this.homoWaypoint = q
-    await Promise.all([this.loadZones(), this.loadWorkZ()])
+    await Promise.all([this.loadZones()])
     await this.loadLayers()
+    await this.loadShapes()
     await this.restoreSession()
   },
   methods: {
+    async loadShapes() {
+      try {
+        const res = await api.homographyShapes()
+        this.shapes = res.shapes || []
+      } catch { this.shapes = [] }
+      // 端点不可用（旧后端）时保底默认九宫格，表单仍可用
+      if (!this.shapes.length) this.shapes = [{ name: 'grid3x3', label: '九点', total_points: 9 }]
+    },
     async run(fn) {
       this.busy = true
       this.message = ''
@@ -267,14 +343,6 @@ export default {
         this.zones = res.zones || []
       } catch { this.zones = [] }
     },
-    async loadWorkZ() {
-      // 全局吸盘工作高度（work_z，米）作为建层高度默认值
-      try {
-        const groups = await api.getConfig()
-        const wz = groups['坐标解算'] && groups['坐标解算'].work_z
-        if (wz) this.newLayerHeightMm = Math.round(wz * 1000)
-      } catch { /* 保留默认 100mm */ }
-    },
     async loadLayers() {
       try {
         const res = await api.homographyLayers(this.homoWaypoint)
@@ -293,18 +361,24 @@ export default {
         this.homoActive = true
         this.homoWaypoint = s.waypoint
         this.sessionLayerName = s.layer_name
-        this.sessionHeight = s.height
-        this.currentPointIndex = s.point_index
+        this.homoColor = s.color || 'RED'
+        this.gridStepMm = s.grid_step_mm || 40
+        this.gridShape = s.shape || 'grid3x3'
+        this.phase = s.phase
+        this.sessionAnchor = s.anchor
+        this.anchorZMm = s.anchor ? Math.round(s.anchor.z * 1000) : null
+        this.totalPoints = s.total_points || 9
         this.homoCollected = s.point_index
         this.history = s.records.map((r) => ({
           pixel_xy: r.pixel_xy,
           world_xy: r.world_xy,
           status: r.status,
+          image_filename: r.image_filename,
+          detection: r.detection,
+          fail_reason: r.fail_reason,
+          excluded: !!r.excluded,
         }))
-        this.homoPixel = s.last_pixel_xy
-        this.homoHint = s.point_index >= 9
-          ? this.$t('homography.hintDone')
-          : this.$t('homography.hintResume', { n: s.point_index })
+        // 恢复后停在原阶段由用户继续（不自动驱动机械臂）
         await this.loadLayers()
       } catch { /* 无会话或后端不支持——按未开始处理 */ }
     },
@@ -328,11 +402,12 @@ export default {
 
     // ─── 标定操作 ───
     async onHomoStart() {
-      const height = this.newLayerHeightMm / 1000.0
+      // 开始前用户已用示教器把吸盘对准物块顶面中心（anchor 预备位）
+      if (!window.confirm(this.$t('homography.anchorPreconfirm'))) return
       try {
         this.busy = true
         this.message = ''
-        await api.homographyStart(this.homoWaypoint, this.newLayerName, height)
+        var startRes = await api.homographyStart(this.homoWaypoint, this.newLayerName, this.homoColor, this.gridStepMm, this.gridShape)
       } catch (e) {
         if (e.status === 409 && e.detail && e.detail.session) {
           const s = e.detail.session
@@ -340,7 +415,7 @@ export default {
             this.$t('homography.conflictConfirm', { n: s.point_index, waypoint: s.waypoint, layer: s.layer_name })
           )
           if (!ok) { this.busy = false; return }
-          await api.homographyStart(this.homoWaypoint, this.newLayerName, height, true)
+          startRes = await api.homographyStart(this.homoWaypoint, this.newLayerName, this.homoColor, this.gridStepMm, this.gridShape, true)
         } else {
           this.notify(String(e.message || e), true)
           this.busy = false
@@ -350,58 +425,125 @@ export default {
         this.busy = false
       }
       this.homoActive = true
+      this.phase = 'anchor'
       this.sessionLayerName = this.newLayerName
-      this.sessionHeight = height
+      this.sessionAnchor = null
+      this.anchorZMm = null
+      this.totalPoints = (startRes && startRes.total_points) || 9
       this.homoCollected = 0
-      this.currentPointIndex = 0
-      this.homoPixel = null
-      this.currentZ = null
-      this.homoHint = this.$t('homography.hintStart')
+      this.homoColorProfile = ''
       this.currentImageFilename = ''
       this.currentDetection = null
-      this.history = Array.from({ length: 9 }, () => ({ pixel_xy: null, world_xy: null, status: 'pending' }))
+      this.history = emptyRecords(this.totalPoints)
       this.finishResult = null
+      // start 已在弹窗中确认过对齐，直接 anchor（记录物块位置并自动回观察位扫点）
+      await this.onAnchor()
     },
-    async onHomoCollect() {
-      await this.run(async () => {
-        const res = await api.homographyCollect(this.homoColor)
-        if (!res.ok) throw new Error(res.detail || '采集失败')
-        this.homoPixel = res.pixel_xy
-        this.homoHint = res.hint || this.$t('homography.hintConfirm')
-        this.currentImageFilename = res.image_filename || ''
+    async onAnchor() {
+      try {
+        this.busy = true
+        this.message = ''
+        const res = await api.homographyAnchor()
+        this.sessionAnchor = res.anchor
+        this.anchorZMm = Math.round(res.anchor.z * 1000)
+        this.phase = res.phase
+        this.notify(this.$t('homography.anchorDone', {
+          x: (res.anchor.x * 1000).toFixed(0),
+          y: (res.anchor.y * 1000).toFixed(0),
+        }))
+      } catch (e) {
+        this.notify(String(e.message || e), true)
+        this.busy = false
+        return
+      } finally {
+        this.busy = false
+      }
+      await this.runSweepLoop()
+    },
+    async runSweepLoop() {
+      // 全自动扫点：逐点调 sweep（臂移动+拍照+检测在后端串行完成）；
+      // 系统级错误（CAPTURE 失败等）中断循环，可从「继续扫点」断点恢复
+      this.sweeping = true
+      try {
+        while (this.phase === 'sweep') {
+          const res = await api.homographySweep()
+          this.applySweepResult(res)
+        }
+      } catch (e) {
+        this.notify(this.$t('homography.sweepInterrupted', { msg: String(e.message || e) }), true)
+      } finally {
+        this.sweeping = false
+      }
+    },
+    applySweepResult(res) {
+      const slot = this.history[res.index]
+      if (slot) {
+        slot.status = res.status
+        slot.pixel_xy = res.pixel_xy
+        slot.world_xy = res.world_xy
+        slot.image_filename = res.image_filename
+        slot.detection = res.detection
+        slot.fail_reason = res.fail_reason
+        slot.excluded = false  // 重扫复位人工剔除标记（与后端一致）
+      }
+      this.homoCollected = res.collected
+      this.homoColorProfile = res.color_profile || ''
+      this.phase = res.phase
+      // 兜底命中（issue #129）：档案失效/采错颜色时明确提醒，不掩盖档案仍不可信的事实
+      if (res.color_profile === 'fallback') {
+        this.notify(this.$t('homography.fallbackHint', { waypoint: this.homoWaypoint, color: this.homoColor }), true)
+      }
+      // 实时展示当前点图像与识别框（用户盯着确认识别是否正确）
+      if (res.image_filename) {
+        this.currentImageFilename = res.image_filename
         this.currentDetection = res.detection || null
         this.imageTimestamp = Date.now()
+      }
+    },
+    async onResweep(i) {
+      await this.run(async () => {
+        const res = await api.homographySweep(i)
+        this.applySweepResult(res)
       })
     },
-    async onNudge(dz) {
-      await this.run(async () => {
-        const res = await api.homographyNudge(dz)
-        this.currentZ = res.z
-      })
-    },
-    async onHomoConfirm() {
-      await this.run(async () => {
-        const res = await api.homographyConfirm()
-        if (!res.ok) throw new Error(res.detail || '确认失败')
-        const slot = this.history[this.currentPointIndex]
-        if (slot) {
-          slot.status = 'confirmed'
-          if (res.world_xy) slot.world_xy = res.world_xy
-          if (this.homoPixel) slot.pixel_xy = [...this.homoPixel]
+    async onResweepFailed() {
+      this.sweeping = true
+      try {
+        for (let i = 0; i < this.history.length; i++) {
+          const h = this.history[i]
+          if (h.status === 'skipped' && !h.excluded) {
+            const res = await api.homographySweep(i)
+            this.applySweepResult(res)
+          }
         }
-        this.currentPointIndex = res.collected
-        this.homoCollected = res.collected
-        this.homoPixel = null
-        this.currentImageFilename = ''
-        this.currentDetection = null
-        this.homoHint = this.homoCollected >= 9
-          ? this.$t('homography.hintDone')
-          : this.$t('homography.hintNext')
+      } catch (e) {
+        this.notify(String(e.message || e), true)
+      } finally {
+        this.sweeping = false
+      }
+    },
+    async onExclude(i) {
+      await this.run(async () => {
+        await api.homographyExclude(i)
+        const slot = this.history[i]
+        if (slot) {
+          slot.status = 'skipped'
+          slot.fail_reason = this.$t('homography.excludedReason')
+          slot.excluded = true
+        }
+        this.notify(this.$t('homography.excluded'))
       })
+    },
+    onPreview(i) {
+      const h = this.history[i]
+      if (!h || !h.image_filename) return
+      this.currentImageFilename = h.image_filename
+      this.currentDetection = h.detection || null
+      this.imageTimestamp = Date.now()
     },
     async onHomoFinish() {
       await this.run(async () => {
-        const res = await api.homographyFinish()
+        const res = await api.homographyFinish(this.anchorZMm != null ? this.anchorZMm / 1000 : null)
         if (!res.ok) throw new Error(res.detail || '标定失败')
         this.homoActive = false
         this.finishResult = res
@@ -413,29 +555,10 @@ export default {
         await this.loadLayers()
       })
     },
-    async onHomoSkip() {
-      await this.run(async () => {
-        const res = await api.homographySkip()
-        if (!res.ok) throw new Error(res.detail || '跳过失败')
-        const slot = this.history[this.currentPointIndex]
-        if (slot) {
-          slot.status = 'skipped'
-        }
-        this.currentPointIndex = res.collected
-        this.homoCollected = res.collected
-        this.homoPixel = null
-        this.currentImageFilename = ''
-        this.currentDetection = null
-        this.homoHint = this.homoCollected >= 9
-          ? this.$t('homography.hintDone')
-          : this.$t('homography.hintSkip')
-      })
-    },
     onCancel() {
       // 仅退出页面侧采集态；后端会话保留，下次进入可从 session 恢复
       this.homoActive = false
-      this.homoPixel = null
-      this.homoHint = ''
+      this.phase = ''
     },
     onImageLoad() {
       this.$nextTick(() => { this.drawOverlay() })
@@ -534,9 +657,9 @@ select { padding: 4px 8px; font-size: 13px; }
 .homo-progress { margin-top: 12px; padding: 12px; background: #f0f9ff; border-radius: 6px; }
 .progress-bar { flex: 1; height: 8px; background: #e5e7eb; border-radius: 4px; overflow: hidden; }
 .progress-fill { height: 100%; background: #2563eb; transition: width 0.3s; }
-.nudge-row { padding: 6px 8px; background: #f8fafc; border-radius: 6px; }
 .default-tag { color: #166534; font-size: 12px; }
 .warn-tag { color: #b91c1c; font-size: 12px; margin-left: 4px; }
+.phase-tag { padding: 2px 8px; background: #dbeafe; color: #1e40af; border-radius: 10px; font-size: 12px; }
 tr.error-row { background: #fef2f2; }
 tr.error-row td { color: #991b1b; }
 
@@ -582,6 +705,8 @@ tr.error-row td { color: #991b1b; }
   font-size: 13px;
 }
 tr.skipped { opacity: 0.5; }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover { background: #f0f9ff; }
 .error-warn { color: #b91c1c; font-weight: 600; }
 .error-alert {
   margin-top: 8px;

@@ -1,7 +1,8 @@
-"""行分隔 TCP 客户端基类：连接 / 锁内惰性重连 / 一问一答 transact / 模板探活。
+"""行分隔 TCP 客户端基类：连接 / 锁内惰性重连 / _send_locked 一问一答（shield+代次校验）/ 模板探活。
 
 子类提供协议差异：分隔符（_DELIMITER）、探活命令与成功判定（_probe_command/_probe_ok）、
-各自的协议解析。VmClient（CRLF）与 RobotClient（LF）共用本基类。
+_parse_response 响应后处理。VmClient（CRLF）与 RobotClient（LF）共用本基类的 _send_locked
+收发模板（业务命令与探活共用同一 shield+代次校验路径）。
 
 探活复用业务连接（同一把命令锁、同一条 socket），不开独立短连接——
 VM/AUBO 是单客户端服务端，业务连接占着槽位时独立连接拿不到响应，会假离线
@@ -71,7 +72,7 @@ class TcpLineClient:
     async def _transact_line(self, command: str, *, timeout: float | None = None) -> str:
         """写一行（追加 _DELIMITER）+ 带超时读一行。EOF 抛 ConnectionError。
 
-        不含锁与惰性重连——由调用方（send_raw/_send_command）持锁并先确保连接。
+        不含锁与惰性重连——由 _send_locked 持锁并先确保连接后，经 _do_transact 调用。
         """
         assert self._writer is not None and self._reader is not None
         self._writer.write(command.encode("ascii") + self._DELIMITER)
@@ -90,7 +91,17 @@ class TcpLineClient:
         （VM/AUBO）下独立连接拿不到响应会假离线。探活是廉价只读往返，任何收发
         失败（超时/EOF/重置）即判定业务连接可疑并断开（下次命令锁内惰性重连）——
         Windows 上半开常表现为 readline 超时而非 EOF，不断开会让 is_connected 假在线。
+
+        业务命令持锁期间不抢锁、不探活：探活若等锁会被 2s 封顶超时、进而 _close()
+        断连打断正在进行的运动（#95 任务流程退出、#91 调试 jog 中断）。但"持锁"有
+        两种语义，按连接实况（writer 是否存在）区分：writer 在 = 业务命令正用既有
+        连接（运动/拍照等可能远超 2s），判在线，既不干扰业务也不误判离线；writer
+        不在 = 占用方正卡在 _open() 重连里 = 连接已断，判离线——否则调试页 250ms
+        轮询在机械臂断电时近乎持续卡重连持锁，状态条会常亮假绿灯（实际从未连通）。
         """
+        # 锁被占用：writer 在 = 连接正被业务使用 = 在线；writer 不在 = 卡在重连 = 离线
+        if self._cmd_lock.locked():
+            return self.is_connected
         try:
             resp = await asyncio.wait_for(self._probe_transact(), timeout=self._PROBE_TIMEOUT_S)
         except (OSError, asyncio.TimeoutError, ConnectionError):
@@ -99,12 +110,63 @@ class TcpLineClient:
         return self._probe_ok(resp)
 
     async def _probe_transact(self) -> str:
-        """探活收发：默认走基类锁内惰性重连 + transact。子类可覆盖以套用自身命令路径
-        （如 RobotClient 走带 shield 的 _send_command，保证取消时流不错位）。"""
+        """探活收发：走 _send_locked（自带 shield + 锁内惰性重连），整体由 probe() 封顶 2s。
+
+        复用业务连接与命令锁；离线时锁内惰性重连失败抛 ConnectionError -> 基类返回 False。
+        """
+        return await self._send_locked(self._probe_command(), timeout=self._PROBE_TIMEOUT_S)
+
+    # ─── 一问一答（锁内惰性重连 + shield + 代次校验） ───
+
+    async def _send_locked(self, cmd: str, *, timeout: float | None = None) -> str:
+        """发送命令 + 读响应（锁内惰性重连 + shield + 代次校验）。
+
+        并发模型：
+        - asyncio.Lock 串行化一问一答；惰性重连在锁内进行，并发命令不会双重连接。
+        - shield 保证取消时底层收发完成；锁持有到事务真正结束才释放，
+          后续命令永远看到一致的 socket 流，不会并发 readline。
+        - 代次校验：取消/异常关连时仅关 task 所用连接，避免误关重连后的新连接。
+        """
         async with self._cmd_lock:
             if self._writer is None or self._reader is None:
-                await self._open()
-            return await self._transact_line(self._probe_command(), timeout=self._PROBE_TIMEOUT_S)
+                await self._open()  # 锁内惰性重连（失败抛 ConnectionError）
+            if self._writer is None or self._reader is None:
+                raise ConnectionError(f"{self._host}:{self._port} 未连接")
+            task = asyncio.create_task(self._do_transact(cmd, timeout))
+            try:
+                return await asyncio.shield(task)
+            except asyncio.CancelledError:
+                # 外层被取消：锁继续持有，等 shield 内事务把响应读完（流保持一致）
+                try:
+                    await asyncio.shield(task)
+                except (OSError, ConnectionError, asyncio.TimeoutError, ValueError):
+                    pass
+                except asyncio.CancelledError:
+                    # 二次取消：放弃等待，关闭连接让孤儿 readline 退出
+                    await self._close_conn_if_current(task)
+                raise
+            except (OSError, ConnectionError, asyncio.TimeoutError, ValueError) as exc:
+                await self._close_conn_if_current(task)
+                raise ConnectionError(f"{self._host}:{self._port} 通信失败: {exc}") from exc
+
+    async def _do_transact(self, cmd: str, timeout: float | None) -> str:
+        """实际收发：记录当前 writer 供代次校验，调 _transact_line，再 _parse_response。
+
+        连接对象在锁内已确定（重连只发生在 _send_locked 入口），self._writer 即 task 所用连接。
+        """
+        asyncio.current_task()._conn_writer = self._writer  # type: ignore[attr-defined]
+        line = await self._transact_line(cmd, timeout=timeout)
+        return self._parse_response(line)
+
+    def _parse_response(self, line: str) -> str:
+        """响应后处理钩子。基类原样返回；子类可覆盖（如 RobotClient 剥离行尾分隔符）。"""
+        return line
+
+    async def _close_conn_if_current(self, task: asyncio.Task) -> None:
+        """仅当当前连接仍是 task 所用连接时才关闭（避免误关重连后的新连接）。"""
+        writer = getattr(task, "_conn_writer", None)
+        if writer is not None and self._writer is writer:
+            await self._close()
 
     # ─── 子类钩子 ───
 

@@ -60,14 +60,14 @@ Lua 脚本调用 `tcp.server.listen(LISTEN_PORT)` 监听，PC 以 `asyncio.open_
 
 | 命令 | 格式 | 说明 |
 |------|------|------|
-| 关节运动（绝对） | `MOVEJ,x,y,z,qw,qx,qy,qz\n` | 关节插值到目标位姿 |
-| 直线运动（绝对） | `MOVEL,x,y,z,qw,qx,qy,qz\n` | 直线插值到目标位姿 |
-| 相对平移 | `MOVE_REL,dx,dy,dz\n` | 相对当前位置平移（米） |
-| 相对旋转 | `ROTATE_REL,droll,dpitch,dyaw\n` | 相对当前姿态旋转（弧度） |
-| 下降 | `DESCEND,distance\n` | 从当前位置直线下降 N 米 |
-| 上升 | `ASCEND,distance\n` | 从当前位置直线上升 N 米 |
-| 回原点 | `HOME\n` | 关节运动回启动时记录的原点（拍照位） |
-| 吸盘吸取 | `GRIP\n` | 开启吸盘（Tool DO `T_DI/O_00`） |
+| 关节运动（绝对） | `MOVEJ,x,y,z,qw,qx,qy,qz[,speed_gear]\n` | 关节插值到目标位姿 |
+| 直线运动（绝对） | `MOVEL,x,y,z,qw,qx,qy,qz[,speed_gear]\n` | 直线插值到目标位姿 |
+| 相对平移 | `MOVE_REL,dx,dy,dz[,speed_gear]\n` | 相对当前位置平移（米） |
+| 相对旋转 | `ROTATE_REL,droll,dpitch,dyaw[,speed_gear]\n` | 相对当前姿态旋转（弧度） |
+| 下降 | `DESCEND,distance[,speed_gear]\n` | 从当前位置直线下降 N 米 |
+| 上升 | `ASCEND,distance[,speed_gear]\n` | 从当前位置直线上升 N 米 |
+| 回原点 | `HOME[,speed_gear]\n` | 关节运动回启动时记录的原点（拍照位） |
+| 吸盘吸取 | `GRIP\n` | 开启吸盘（Tool DO `T_DI/O_01`） |
 | 吸盘释放 | `RELEASE\n` | 关闭吸盘 |
 | 查询位姿 | `GETPOSE\n` | 返回当前末端位姿（必有 `POSE,...` 回执） |
 | 设置速度 | `SPEED,value\n` | 设置末端速度（m/s） |
@@ -82,6 +82,19 @@ Lua 脚本调用 `tcp.server.listen(LISTEN_PORT)` 监听，PC 以 `asyncio.open_
 | 成功 | `OK\n` | 命令执行完成 |
 | 位姿回复 | `POSE,x,y,z,qw,qx,qy,qz\n` | `GETPOSE` 的回复 |
 | 错误 | `ERROR,reason\n` | 执行失败（IK 失败、超限、未知命令、参数错误等） |
+
+运动挡位作为最后一个可选字段，不区分大小写；省略时使用 `MEDIUM`：
+
+| 挡位 | 当前基准倍率 | 末端速度 | 关节速度 |
+|------|------------:|---------:|---------:|
+| `VERY_SLOW` | 0.25 | 0.025 m/s | 0.05 rad/s |
+| `SLOW` | 0.50 | 0.05 m/s | 0.10 rad/s |
+| `MEDIUM` | 1.00 | 0.10 m/s | 0.20 rad/s |
+| `FAST` | 1.50 | 0.15 m/s | 0.30 rad/s |
+| `VERY_FAST` | 2.00 | 0.20 m/s | 0.40 rad/s |
+
+挡位只缩放速度，关节加速度保持 `0.30 rad/s²`，末端加速度保持 `0.20 m/s²`。非法挡位不执行运动并返回
+`ERROR,BAD_SPEED_GEAR`。现有 `SPEED,value` 暂时保留；下一条运动命令会按显式挡位或默认 `MEDIUM` 覆盖速度。
 
 ### 坐标系统
 
@@ -174,21 +187,25 @@ class RobotClient:
 
     # ─── 绝对运动 ───
 
-    async def move_joint(self, x: float, y: float, z: float,
-                         qw: float, qx: float, qy: float, qz: float) -> bool: ...
-    async def move_line(self, x: float, y: float, z: float,
-                        qw: float, qx: float, qy: float, qz: float) -> bool: ...
+    async def movej(self, pose: RobotPose,
+                    speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
+    async def movel(self, pose: RobotPose,
+                    speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
 
     # ─── 相对运动 ───
 
-    async def move_rel(self, dx: float, dy: float, dz: float) -> bool: ...
-    async def rotate_rel(self, droll: float, dpitch: float, dyaw: float) -> bool: ...
-    async def descend(self, distance: float) -> bool: ...
-    async def ascend(self, distance: float) -> bool: ...
+    async def move_rel(self, dx: float, dy: float, dz: float,
+                       speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
+    async def rotate_rel(self, droll: float, dpitch: float, dyaw: float,
+                         speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
+    async def descend(self, distance: float,
+                      speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
+    async def ascend(self, distance: float,
+                     speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
 
     # ─── 快捷运动 / I/O / 查询 / 控制 ───
 
-    async def go_home(self) -> bool: ...
+    async def go_home(self, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
     async def grip(self) -> bool: ...
     async def release(self) -> bool: ...
     async def light_on(self) -> bool: ...
@@ -226,24 +243,27 @@ class RobotService:
     async def probe(self) -> bool: ...
 
     # 精确坐标运动
-    async def move_to(self, pose: RobotPose) -> bool: ...      # 关节运动（软限幅目标预检：XY 半径 + Z 下限，越界抛 ValueError）
-    async def move_line_to(self, pose: RobotPose) -> bool: ... # 直线运动（软限幅目标预检：XY 半径 + Z 下限，越界抛 ValueError）
-    async def move_rel(self, dx: float, dy: float, dz: float) -> bool: ...  # 先读当前位姿算目标再做软限幅预检
-    async def rotate_rel(self, droll: float, dpitch: float, dyaw: float) -> bool: ...
+    async def move_to(self, pose: RobotPose, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
+    async def move_line_to(self, pose: RobotPose, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
+    async def move_rel(self, dx: float, dy: float, dz: float,
+                       speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
+    async def rotate_rel(self, droll: float, dpitch: float, dyaw: float,
+                         speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
     async def get_pose(self) -> RobotPose: ...
 
     # 点位运动
     async def goto_waypoint(self, name: str) -> bool:
         """按命名点位查表后 move_to。点位不存在抛 KeyError。"""
 
-    async def go_home(self) -> bool: ...
+    async def go_home(self, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
 
     # 抓取 / 放置序列
-    async def pick_at(self, pose: RobotPose) -> bool:
-        """在目标位姿吸取：上方安全高度 → 下降 → 吸取 → 抬升。"""
+    async def pick_at(self, target: PickTarget, speeds: PickPlaceSpeeds | None = None) -> bool:
+        """在目标位姿吸取：movel 直线到 hover → 垂直下降 → 吸取 → 垂直抬升。
+        speeds 三段挡位（hover 接近 / descend 下降 / ascend 抬升），缺省全 MEDIUM。"""
 
-    async def place_at(self, pose: RobotPose) -> bool:
-        """在目标位姿放置：上方安全高度 → 下降 → 释放 → 抬升。"""
+    async def place_at(self, target: PickTarget, speeds: PickPlaceSpeeds | None = None) -> bool:
+        """在目标位姿放置：movel 直线到 hover → 垂直下降 → 释放 → 垂直抬升。"""
 
     # I/O 与控制
     async def grip(self) -> bool: ...
@@ -256,10 +276,15 @@ class RobotService:
         """复位：急停 → 释放 → 关灯 → 回原点。未连接时跳过（不抛异常）。"""
 ```
 
-`pick_at` / `place_at` 使用 `AppConfig.safe_height` 与 `AppConfig.descend_distance` 组合运动：
+`pick_at` / `place_at` 的抓放高度全部相对工作高度推导（issue #125 撞机修复，旧 `safe_height` / `descend_distance` 绝对值配置已删除）：
 
-- 两方法启动前校验抓放最低点 `pick_floor_z = safe_height − descend_distance` 是否 `≥ z_lower_m`；配置矛盾抛 `ValueError` 中止，不钳位。
-- 软限幅阈值来自 `AppConfig.z_lower_m` / `xy_radius_m`；目标预检只校验运动命令的目标位姿，不监控机械臂插值轨迹的瞬态越界。
+1. **movel 直线接近 hover**：hover z = 工作高度 + `AppConfig.hover_clearance`。接近段用 `movel`（直线插值）而非 `movej`（关节空间曲线，轨迹不可预测），保证直上直下。
+2. **垂直下降**到工作高度 + `AppConfig.pick_press_offset`（负值=轻压弹簧）；下降/抬升距离 = `hover_clearance − pick_press_offset`。
+3. **吸取 / 释放**后垂直抬升回 hover。
+
+其中工作高度：OpenCV 后端 = 标定层 `anchor_z`（≈物块顶面法兰 Z，由检测输出携带）；VM 后端 = 配置 `work_z`（+ offset dz）。最低点（press_z）在 `_grip_heights()` 中做 Z 下限预检（`_check_z_lower`），抓放通道不再绕过软限幅。
+
+- 软限幅阈值来自 `AppConfig.z_lower_m`；目标预检只校验运动命令的目标位姿，不监控机械臂插值轨迹的瞬态越界。
 - `go_home()` / `rotate_rel()` 不受软限幅约束。
 
 Agent 在调用前后可插入视觉检查。
@@ -279,10 +304,10 @@ Agent 在调用前后可插入视觉检查。
 ### I/O 配置
 
 ```lua
-SUCTION_IO_TYPE = RobotIOTYPE.RobotToolDO
-SUCTION_IO_NAME = "T_DI/O_00"
+SUCTION_IO_TYPE = RobotIOType.RobotToolDO
+SUCTION_IO_NAME = "T_DI/O_01"
 
-LIGHT_IO_TYPE = RobotIOTYPE.RobotBoardUserDO
+LIGHT_IO_TYPE = RobotIOType.RobotBoardUserDO
 LIGHT_IO_NAME = "U_DO_00"
 ```
 
@@ -363,7 +388,9 @@ src/embodied_agent/robot/
 ├── __init__.py
 ├── client.py               # RobotClient（asyncio TCP 客户端 + 原子命令收发）
 ├── service.py              # RobotService（高阶方法：点位、抓放、复位）
+├── speed.py                # SpeedGear 五挡速度枚举 + PickPlaceSpeeds 抓放三挡 + 规范化
 ├── pose.py                 # RobotPose 数据类 + RPY/四元数转换
+├── waypoint.py             # WaypointManager（命名点位示教与持久化）
 └── lua/
     └── robot_tcp_server.aubo  # 现役 Lua 脚本（机器人做 TCP 服务端）
 

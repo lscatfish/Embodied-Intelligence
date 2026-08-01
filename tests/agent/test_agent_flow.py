@@ -18,6 +18,7 @@ from embodied_agent.ai.models import AssemblyResult, AssemblyTask, IntentResult,
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.robot.service import RobotService
+from embodied_agent.robot.speed import SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.colors import ZH_TO_EN, to_en, to_zh
@@ -150,27 +151,27 @@ class MockRobotClient:
     async def probe(self):
         return True
 
-    async def movej(self, pose):
+    async def movej(self, pose, speed_gear=SpeedGear.MEDIUM):
         if self._vm is not None:
             self._vm.region = "tray" if pose.y > 0 else "block"  # 区域由机械臂所在拍照位决定
         return await self._rec("MOVEJ")
 
-    async def movel(self, pose):
+    async def movel(self, pose, speed_gear=SpeedGear.MEDIUM):
         return await self._rec("MOVEL")
 
-    async def move_rel(self, *a):
+    async def move_rel(self, *a, speed_gear=SpeedGear.MEDIUM):
         return await self._rec("MOVE_REL")
 
-    async def rotate_rel(self, *a):
+    async def rotate_rel(self, *a, speed_gear=SpeedGear.MEDIUM):
         return await self._rec("ROTATE_REL")
 
-    async def descend(self, d):
+    async def descend(self, d, speed_gear=SpeedGear.MEDIUM):
         return await self._rec("DESCEND")
 
-    async def ascend(self, d):
+    async def ascend(self, d, speed_gear=SpeedGear.MEDIUM):
         return await self._rec("ASCEND")
 
-    async def go_home(self):
+    async def go_home(self, speed_gear=SpeedGear.MEDIUM):
         return await self._rec("HOME")
 
     async def grip(self):
@@ -269,7 +270,7 @@ class TestSceneTask:
     @pytest.mark.asyncio
     async def test_cancel_checkpoint(self, tmp_path):
         ctx, vm, robot = make_ctx(tmp_path)
-        ctx.cancel_flag = True
+        ctx.cancel.request_cancel()
         task = SceneRecognitionTask(ctx)
         from embodied_agent.agent.context import TaskCancelledError
 
@@ -321,18 +322,18 @@ async def test_color_recognition_debug_session_keeps_world_state_for_two_step_am
             key = (waypoint, color_en)
             self._calls[key] = self._calls.get(key, 0) + 1
             if waypoint == "source_area_obs":
-                objects = [VisionObject(x=0.30, y=-0.10, angle=3.0, capture_pose=capture_pose)]
+                objects = [VisionObject(x=0.30, y=-0.10, z=0.23, angle=3.0, capture_pose=capture_pose)]
             elif color_en == "YELLOW":
                 objects = (
-                    [VisionObject(x=0.40, y=0.20, angle=4.0, capture_pose=capture_pose)]
+                    [VisionObject(x=0.40, y=0.20, z=0.23, angle=4.0, capture_pose=capture_pose)]
                     if self._calls[key] == 1
                     else []
                 )
             elif color_en == "RED":
                 objects = (
                     [
-                        VisionObject(x=0.40, y=0.20, angle=1.0, capture_pose=capture_pose),
-                        VisionObject(x=0.52, y=0.21, angle=2.0, capture_pose=capture_pose),
+                        VisionObject(x=0.40, y=0.20, z=0.23, angle=1.0, capture_pose=capture_pose),
+                        VisionObject(x=0.52, y=0.21, z=0.23, angle=2.0, capture_pose=capture_pose),
                     ]
                     if self._calls[key] == 1
                     else []
@@ -393,6 +394,50 @@ async def test_color_recognition_debug_session_keeps_world_state_for_two_step_am
     assert second_candidates[0]["reason"] == "near_placed_object"
     assert second_candidates[1]["selected"] is True
     assert snapshot["world_state"]["placed"] == {"红": "黄", "绿": "红"}
+
+
+@pytest.mark.asyncio
+async def test_color_recognition_debug_session_reset_from_ready(tmp_path):
+    """issue #131：ready 态（步间等待）会话可复位——清空会话数据、回到 inactive，可重新创建。
+
+    与 /task/abort 的中止路径（cancel()、保留快照供复盘）不同：reset 等同删除会话，
+    对应 issue #131"没法删除创建的那一个对话"的诉求。
+    """
+    from unittest.mock import AsyncMock, MagicMock
+
+    from embodied_agent.agent.tasks.color_recognition_debug import DebugSessionError
+
+    ctx = MagicMock()
+    ctx.config.vision_backend = "opencv"
+    backend = MagicMock()
+    backend.runtime_readiness = MagicMock(return_value=[])
+    ctx.vision.evidence_backend = backend
+    ctx.vision.probe = AsyncMock(return_value=True)
+    ctx.robot.probe = AsyncMock(return_value=True)
+    ctx.robot.waypoint_readiness = MagicMock(return_value=[])
+
+    tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+
+    # 非 ready 态（inactive）不可复位
+    fresh = ColorRecognitionDebugSession(ctx)
+    with pytest.raises(DebugSessionError) as exc_info:
+        fresh.reset()
+    assert exc_info.value.reason == "session_not_ready"
+
+    session = ColorRecognitionDebugSession(ctx)
+    created = await session.create(tasks, scene_reset_confirmed=True)
+    assert created["state"] == "ready"
+
+    session.reset()
+    snapshot = session.snapshot()
+    assert snapshot["state"] == "inactive"
+    assert snapshot["steps"] == []  # 会话数据清空，界面不再展示旧会话
+    assert snapshot["precheck"] == []
+    assert snapshot["error"] is None
+
+    # 复位后可重新创建
+    recreated = await session.create(tasks, scene_reset_confirmed=True)
+    assert recreated["state"] == "ready"
 
 
 class TestAssemblyTask:

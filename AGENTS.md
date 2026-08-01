@@ -5,7 +5,7 @@ This file provides guidance to the AI agent when working with code in this repos
 ## 语言与风格
 
 - 所有输出、代码注释、commit message 使用简体中文。
-- Ruff 配置：line-length=120，target py310，lint select E/F/I/N/W。
+- Ruff 配置：line-length=120，target py310，lint select E/F/I/N/W；lint ignore 含 `E501`（行长不设限，issue #125 期间确定的仓级偏好，长行交给评审把关）。
 
 ## 开发命令
 
@@ -57,6 +57,8 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 代码分层（调整任务流程只改任务对象，加功能给服务对象加方法）：
 
 ```
+cli.py                       Click 命令入口（embodied-agent：speech pc/eai-bridge、debug vm/robot 等子命令）
+config.py                    统一配置层 AppConfig（.env 加载：IP/端口/偏移量/阈值集中管理）
 agent/orchestrator.py        薄状态机：事件 → judge_intent → 任务对象 → 可取消 Task
 agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）
 agent/context.py             AgentContext（服务对象容器 + 协作式中止检查点）
@@ -68,13 +70,20 @@ vision/protocol.py           VM 协议策略层（VmProtocolV2：裸颜色/多�
 vision/service.py            VisionService + WorldState：find_block/find_tray/confirm_placed（基坐标消歧；支持 backend 注入）
 vision/backend.py            DetectBackend Protocol（vm/opencv 切换接口）
 vision/opencv/detector.py    OpenCV HSV 颜色检测管线（6 色复用，高斯模糊+形态学+轮廓+minAreaRect）
+vision/opencv/detection_service.py DetectionService：色块检测统一入口 + SearchPolicy（PROFILE_THEN_DEFAULT / UNION / DEFAULT_ONLY）
 vision/opencv/homography.py  HomographyModel（单应性标定+像素→世界坐标映射+持久化）
-vision/opencv/backend.py     OpenCVDetectBackend（CAPTURE+检测+homography+位移补偿）
+vision/opencv/backend.py     OpenCVDetectBackend（CAPTURE+DetectionService+homography+位移补偿）
 vision/colors.py             中英颜色映射（红 ↔ RED）
 calibration/offset.py        CalibrationService：固定偏移校核（识别→理论位→示教微调→样本→平均→offset.json 热更新）
+calibration/grid_shapes.py   GridShape 扫点网格形状对象体系（注册表按名解析；grid3x3/ring8/cross5/grid4x4，N 点扩展只动这里）
+calibration/homography_sweep.py HomographySweepService 标定扫点会话服务（会话 dataclass + 网格/合成/检测/求解编排，issue #127 从 gui/routes.py 提取）
 ai/client.py                 AIClient（AsyncOpenAI）
 speech/client.py             SpeechClient（WS 事件分发，自动重连）
 logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/异常日志
+transform/coordinate.py      坐标解算：VM 相机坐标 → 吸盘机器人基坐标（含固定偏移补偿）
+net/tcp_line_client.py       TcpLineClient 行分隔 TCP 基类（锁内惰性重连+探活，RobotClient/VmClient 共用）
+gui/                         Web GUI：FastAPI + Socket.IO 后端 + frontend/ 前端（日志/标定/校核/点位页面）
+debug/                       模块级调试 REST API（/api/debug/*，机械臂 jog 等，独立于业务路由）
 ```
 
 - EAI_BOX 只做音频采集/播放，所有 AI 推理（唤醒、VAD、ASR、TTS）在 PC 端完成。
@@ -108,6 +117,7 @@ logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/�
 - **git 提交分工**：大量变更的提交委派给 `.claude/agents/git-committer.md` 子代理（haiku，按逻辑分组拆分 commit）；少量变更由用户自己提交，agent 不要顺手 commit。
 - **文档修改分工**：文档修改委派给 `.claude/agents/doc-editor.md` 子代理（haiku）——主对话给出修改点，子代理核验事实后落地；禁止虚构、禁止改代码。
 - **前后端通信必须严格对应**：API 路径、字段名、事件名必须前后端一致，改了后端必须同步前端。
+- **代码与文档同步（强制）**：改动涉及以下情况时，必须同 commit 更新对应文档——新增/删除/重命名顶层目录或 `src` 模块（更新根 `AGENTS.md` 根目录速查表/代码分层）；改变某模块的文件结构、接口、端口、配置项（更新该模块的 `AGENTS.md`）；前后端 API/事件名变化（更新 `gui/AGENTS.md` 对应表）。文档找不到对应条目时先补再改。
 
 ## 开发日志
 
@@ -122,23 +132,24 @@ logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/�
 
 > 开发日志是项目交付物的一部分，不得省略。
 
-## 待完成项
-
-- [ ] 上机联调：`robot_tcp_server.aubo`（含断线重等循环）+ 九点标定采集 + 真实 VM 协议 V2.0 联调
-- [ ] Lua 的 SPEED 命令补 `set_joint_maxvelc`（目前只影响 MOVEL，MOVEJ 不受控；且 agent 侧暂无调用方）
-- [ ] pc_service 真机回归一轮连续播报（request_id 匹配修复后；此前已在 EAI_BOX 两轮验证不串话）
-- [ ] VM 协议 V3（请求携带机器人位姿 x,y,r → VM 直接返回世界坐标）：视觉侧未定稿，落地时新增 `VmProtocolV3` 策略类并切 `VM_PROTOCOL`
-- [ ] 固定偏移校核上机：Web 校核页走完整流程（上半/下半样本 → 应用偏移）
-- [ ] 3 点采样建图路径（CAPTURE_POSITIONS=3）端到端验证
-- [ ] "小具同学"正式唤醒词模型（可选优化：现有 Azure `.table` 已可识别，非阻塞项）
-- [ ] Playwright 前端完整 E2E
-- [x] ~~VM 协议 V2.0 对齐 + CAPTURE 拍照~~（已完成：vision/protocol.py + vm_smoke_server CAPTURE）
-- [x] ~~固定偏移校核（dx/dy/dz/dr）~~（已完成：calibration/offset.py + Web 校核页，待上机）
-- [x] ~~虚拟 IP mock 服务集成到 pytest~~（已完成：test_integration_mock）
-- [x] ~~Lua 脚本重写（命令-响应模式）~~（已完成：robot/lua/robot_tcp_server.aubo，机器人做 TCP 服务端）
-- [x] ~~九点标定脚本~~（已完成：calibration/nine_point.py，待上机采集）
-
 ## 目录结构约定
+
+### 根目录速查
+
+| 目录 | 作用 | 备注 |
+| ------ | ------ | ------ |
+| `src/` | 源码在 `src/embodied_agent/`，见"架构概览" | — |
+| `tests/` | 测试，按功能模块分子目录 | 见下文 tests/ 小节 |
+| `tools/` | 独立辅助工具包（VM/AUBO 冒烟服务等） | 见下文 tools/ 小节；绝对不得侵入 `src/` |
+| `assets/` | 预合成语音素材（`speech/*.wav`：唤醒应答"我在"、任务开始/完成播报等） | — |
+| `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案，详见其 README） | 不参与主线构建/引用/CI，仅主线无法运行时考虑 |
+| `data/` | 运行时数据：标定（calibration）、证据（evidence）、图池（image_pool）、拍照图片（images/real）、日志（logs）、waypoints.json | 已 gitignore，运行时生成 |
+| `deploy/` | 部署到 EAI_BOX 的 Linux 包：`linux/bridge_dist/`（自包含音频桥接）+ `remote_deploy.py`（一键 SSH 部署） | 改 `speech/eai_bridge.py` 等必须同步 bridge_dist/ |
+| `docs/` | 文档：`design/` 设计文档、`devlog/` 开发日志、`agents/` agent 指南、协议/环境/调试指南 | — |
+| `hardware_refs/` | 参考资料：`aubo_pe/`（AUBO 主程序 + 中文注释版）；`aubo_dev/` 已 gitignore 且禁止参考/修改 | aubo_dev 禁令见"重要约束" |
+| `openWakeWord/` | "小具同学"唤醒词训练工程：vendored 第三方 openWakeWord 库 + `train_model.py` 等训练脚本；src 只读取其产物（`models/` ONNX + `output/` 分类器 pkl），不 import 该包 | 有独立 pyproject.toml（oww-xiaoju-demo）与 .venv；`train_data/` 已 gitignore |
+| `speech_models/` | 语音模型文件：`asr/`（sherpa-onnx）、`tts/`（piper 中/英文）、`speech_resources/`（silero VAD + Azure 唤醒表） | 已 gitignore |
+| `赛事文件/` | 比赛任务书、AUBO 用户手册/脚本接口、VisionMaster 帮助文档 | 已 gitignore |
 
 ### tests/
 
@@ -146,16 +157,21 @@ logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/�
 
 ```
 tests/
-├── agent/      # Agent 编排 + 核心模块
+├── agent/      # Agent 编排 + 核心模块（含机械臂/VM 客户端、冒烟服务）
 ├── ai/         # 大模型连通
 ├── deploy/     # EAI_BOX 环境 + 部署包
 ├── gui/        # 前端/日志查看器
 ├── infra/      # 日志装饰器等基础设施
-└── speech/     # 语音全链路
+├── vision/     # 视觉链路（OpenCV 检测、标定、VM 适配）
+├── net/        # TCP 行协议客户端
+├── speech/     # 语音全链路
+├── debug/      # 调试路由（机械臂调试接口）
+└── e2e/        # 端到端冒烟
 ```
 
 - 新增测试文件放入对应功能目录，不要放在 tests/ 根目录。
 - 目录名不得与 Python 标准库重名（如 logging → infra）。
+- 各目录详细覆盖范围与运行方式见 [tests/AGENTS.md](tests/AGENTS.md)。
 
 ### tools/
 
@@ -171,7 +187,7 @@ tests/
 `aubo_smoke_server` 内部结构：
 
 - `state.py`：ArmState（位姿 + IO + 四元数运算 + IK 越界检查）
-- `server.py`：asyncio TCP 服务端，完整实现 `robot_tcp_server.aubo` 的 14 条命令
+- `server.py`：asyncio TCP 服务端，完整实现 `robot_tcp_server.aubo` 的 14 条命令（运动命令含可选速度挡位字段）
 - `web.py`：aiohttp REST API（位姿/IO/预设/错误注入/延迟/命令终端/连接数）
 - `static/index.html`：单文件 Web 控制台（深色主题，500ms 轮询）
 - `data/presets.json`：预设位姿（git 跟踪，Web 可编辑）

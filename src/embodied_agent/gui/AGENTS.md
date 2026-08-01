@@ -1,0 +1,41 @@
+# gui 模块指导
+
+Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`frontend/`），供现场人员控制 Agent、查看日志、做标定/校核。
+
+## 结构地图
+
+| 路径 | 说明 |
+| --- | --- |
+| `server.py` | `GuiServer`：Socket.IO 事件注册、`push_*` 推送、五项服务状态条看门狗 |
+| `routes.py` | REST API 全部路由（`prefix="/api"`）；请求体 Pydantic 模型在文件头部 |
+| `logger.py` | `AgentLogger`：JSONL 落盘 `data/logs/` + `gui.push_log()` |
+| `log_reader.py` | 日志历史读取/归一化；`SOURCE_PREFIXES` = agent/speech/eai_box 三源 |
+| `log_visibility.py` | `VisibilityPolicy`：Web 可见性裁决（debug 隐藏 + info 节流），单一拥有点 |
+| `log_tail.py` | `FileLogTail`：tail 日志文件增量推 GUI（支持轮转） |
+| `log_ingest.py` | `LogIngestServer`：WS 接收 EAI_BOX bridge 推送（`log_ingest_port`，默认 8081） |
+| `ops/` | 主机侧操作：语音服务生命周期、`.env` 读写、本机 IP 发现、EAI_BOX SSH 部署 |
+| `frontend/` | Vue 3 + Vite 前端（详见下节） |
+
+## 前后端通信（根 AGENTS.md「前后端必须严格对应」在此的具体化）
+
+- REST：后端路由在 `routes.py`（`/api/*`），前端封装在 `frontend/src/api.js`（`BASE='/api'`，逐方法对应）。**改 `routes.py` 的路径/请求体模型/响应字段，必须同步改 `api.js` 及调用它的组件。**
+- Socket.IO 推送（后端 → 前端）：事件名定义在 `server.py` 的 `push_*`——`state.update`、`log.entry`、`robot.progress`、`image.new`、`waypoint.update`；前端在组件中 `socket.on(...)` 监听（连接封装 `frontend/src/socket.js`）。
+- Socket.IO 上行（前端 → 后端）：`task_abort`、`precheck_run`，见 `server.py::_register_events`。
+- 字段名以后端 Pydantic 模型与 `push_*` 的 payload 为单一事实来源，前端照抄。
+- 例外：`/api/debug/*` 路由不在本目录，在 `src/embodied_agent/debug/`（`create_debug_router`）；前端同样在 `api.js` 中。
+
+## 构建 / 运行
+
+- 后端：仓库根 `embodied-agent serve`（`cli.py::serve`），组装 FastAPI + Socket.IO，挂 `frontend/dist/` 为静态站，监听 `web_port`（默认 8080）。
+- **前端是构建产物生效**：改 `frontend/src/` 后必须 `cd frontend && npm run build` 才会出现在 8080 页面。
+- 前端热开发：`cd frontend && npm run dev`（vite 5173 端口，`vite.config.js` 已配 `/api` 与 `/socket.io` 代理到 8080）。
+
+## 注意事项
+
+- `frontend/dist/` 是构建产物，**禁止手改**（已被 .gitignore 忽略）；`frontend/node_modules/` 同理。
+- 依赖注入在 `cli.py::serve`：`GuiServer` 经 `set_orchestrator()` 回接 `AgentOrchestrator`（避免循环依赖）；routes 只能走 `GuiServer` 的 Facade 方法，不穿透私有字段。
+- `create_router(gui, config, calibration=None, *, homography_dir=None, robot=None, image_dir=None, detection=None)` 新增 `detection` 参数：生产由 `cli.py::serve` 注入 `DetectionService` 全局单例，未注入时现场创建（测试/独立用法）。
+- 九点标定扫点 `POST /api/calibration/homography/sweep` 统一走 `DetectionService.detect`：OpenCV 模式策略为 `PROFILE_THEN_DEFAULT`（有档案用档案，无档案回退默认），VM 模式为 `DEFAULT_ONLY`（保持旧行为）。响应 `color_profile` 字段取值为 `calibrated` | `default` | `fallback`，日志同步带档案状态；当次检测为空且档案状态为 `calibrated`（有档案但未检出）时，路由用 `SearchPolicy.UNION`（档案∪默认阈值并集）重试一次，重试命中则该点状态标 `fallback`，日志附带「建议到颜色标定页检查颜色档案」的引导语，重试仍空或无档案时按原逻辑报错：有档案未检出→引导重采该观察位该颜色样本；无档案未检出→引导先做颜色标定；`fallback` 仅当次兜底、不改档案本身，命中后仍需到颜色标定页重采。设计动机：旧档案失效时「仅档案」策略会把本来可用的默认阈值路堵死，导致九点重扫全灭；九点标定有人工 review/剔除兜底，召回优先的误检代价可控。新会话流程（issue #125）：用户先用示教器把吸盘对准物块，`start`（不移动机器人）→ `anchor`（GETPOSE 记录物块世界坐标 F，臂自动回观察位）→ `sweep` 逐点自动扫（物块全程不动，点对按平移恒等式合成）→ 9 点扫完进入 `review` 复核（可剔除误识别点/重扫失败点）→ `finish` 求解保存。扫点会话编排已提取为 `HomographySweepService`（`calibration/homography_sweep.py`，issue #127）：路由只做参数校验 + 转发，会话状态为 dataclass（`HomographySession`），`HomographySessionError` 统一转 HTTP。issue #128 N 点标定：`start` 请求体新增 `shape` 字段（网格形状注册名，默认 `grid3x3`）；形状集合 `grid3x3`（9点）/`ring8`（8点去心）/`cross5`（十字5点）/`grid4x4`（16点），由 GridShape 对象体系注册表管理（`calibration/grid_shapes.py`）；新端点 `GET /api/calibration/homography/shapes` 返回全部形状（name/label/total_points）供前端建层表单下拉；会话视图 session 新增 `shape` 字段；`total_points` 由形状推导。旧端点 collect/nudge/confirm/skip 已删除。
+- 日志三源格式与文件名前缀见 `log_reader.py` 头注；改格式需同步它。
+- 路由实例每次 `create_router()` 新建（防测试间闭包残留），勿改回模块级共享实例。
+- 机械臂移动面板为共享组件 `frontend/src/components/ArmMovePanel.vue`（原 `ArmDebugPanel.vue`）：`compact` prop 控制模式——精简模式（`compact=true`，位姿/滑块/jog/键盘说明/拍照预览）嵌入 `/calibration`、`/homography`、`/color-calibration` 三个标定页顶部，全量模式在 `/debug`。拍照预览是独立自包含组件 `ArmSnapshot.vue`（面板内嵌：compact 模式放右栏，全量模式放左栏底部；320x200 固定容器 + 点击全屏放大）。键盘 jog 有焦点保护：焦点在 input/textarea/select/contentEditable 上时按键不触发。预览拍照走 `POST /api/camera/snapshot` → `VisionService.capture_preview()`（覆写固定名 `_preview.<扩展名>`，jpeg/jpg 跟随源文件，删 VM 原文件防堆积；失败返回空，路由转 502）；`/api/images` 列表排除 `_` 前缀内部文件、jpeg/jpg 都收。

@@ -21,6 +21,7 @@ class AppConfig(BaseSettings):
     ai_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     web_host: str = "0.0.0.0"
     web_port: int = 8080
+    web_open: bool = True  # serve 启动后是否自动打开浏览器
 
     # ─── AI 大模型（阿里云百炼，OpenAI 兼容协议）───
     ai_model: str = "qwen-vl-max"
@@ -40,13 +41,15 @@ class AppConfig(BaseSettings):
     capture_positions: int = 3
 
     # ─── 运动参数 ───
-    safe_height: float = 0.15
-    descend_distance: float = 0.05
+    # 抓放高度全部相对工作高度推导（OpenCV=标定层 anchor_z ≈物块顶面；VM=work_z）：
+    # hover = 工作高度 + hover_clearance；下降终点 = 工作高度 + pick_press_offset。
+    # 旧绝对值配置（safe_height/descend_distance）因台面变化过期曾致撞机（issue #125 撞机修复）。
+    hover_clearance: float = 0.05  # 抓放 hover 相对工作高度的抬升余量（米，>0 保证轨迹高于物块顶）
+    pick_press_offset: float = -0.005  # 下降终点相对工作高度的偏移（米，负值=轻压弹簧保证吸附密封）
     robot_speed_default: float = 0.10
     robot_speed_precise: float = 0.05
     # 软限幅（目标预检，不监控轨迹）：Z 下限 = 极限层，低于它的目标位姿一律拒绝
     z_lower_m: float = 0.0
-    xy_radius_m: float = 0.85  # AUBO-i5 臂展 ~0.924m，留余量
 
     # ─── 视觉参数 ───
     vision_backend: str = "vm"  # "vm" | "opencv"：检测后端切换
@@ -111,27 +114,6 @@ class AppConfig(BaseSettings):
                 field_type = type(getattr(self, key))
                 setattr(self, key, field_type(value))
 
-    @property
-    def pick_floor_z(self) -> float:
-        """抓放最低点（米）= safe_height − descend_distance。
-
-        hover 在 safe_height 再相对下降，最低点由配置唯一决定；
-        软限幅校验与 warnings 共用它作为唯一事实来源。
-        """
-        return self.safe_height - self.descend_distance
-
-    def soft_limit_warnings(self) -> list[str]:
-        """软限幅配置矛盾警告（保存不拦、运行时才拒，此处仅提示）。
-
-        z_lower_m 抬过抓放最低点时，所有自动抓放都会在启动前被 RobotService 拒绝。
-        """
-        if self.z_lower_m > self.pick_floor_z:
-            return [
-                f"z_lower_m={self.z_lower_m}m 高于抓放最低点 {self.pick_floor_z:.2f}m"
-                "（safe_height − descend_distance），所有自动抓放将被拒"
-            ]
-        return []
-
     def to_groups(self) -> dict[str, dict]:
         """按分组返回配置（供 GUI 渲染）。"""
         return {
@@ -162,12 +144,11 @@ class AppConfig(BaseSettings):
                 "capture_positions": self.capture_positions,
             },
             "运动参数": {
-                "safe_height": self.safe_height,
-                "descend_distance": self.descend_distance,
+                "hover_clearance": self.hover_clearance,
+                "pick_press_offset": self.pick_press_offset,
                 "robot_speed_default": self.robot_speed_default,
                 "robot_speed_precise": self.robot_speed_precise,
                 "z_lower_m": self.z_lower_m,
-                "xy_radius_m": self.xy_radius_m,
             },
             "视觉": {
                 "vision_backend": self.vision_backend,

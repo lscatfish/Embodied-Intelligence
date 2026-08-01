@@ -45,7 +45,7 @@ class AgentContext:
     transform: CoordinateTransform
     gui: object = None
     logger: object = None
-    cancel_flag: bool = False
+    cancel: CancellationGuard = field(default_factory=CancellationGuard)  # 协作式中止单一拥有者
 ```
 
 ## 状态机
@@ -282,7 +282,7 @@ def _reset_round(self) -> None:
 ```python
 def _start_task(self, task: BaseTask, executing_state: AgentState) -> None:
     """后台启动任务对象。"""
-    self.ctx.cancel_flag = False
+    self.ctx.cancel.begin_task()
     self.state = executing_state
     self._push_state()
     self._log("agent", f"{task.name}_start", f"开始执行{task.name}")
@@ -292,7 +292,7 @@ async def _run_task(self, task: BaseTask) -> None:
     """任务执行包装：成功标记完成；取消静默；异常复位。"""
     try:
         success = await task.start()
-    except TaskCancelledError:
+    except (TaskCancelledError, asyncio.CancelledError):
         self._log("agent", f"{task.name}_cancelled", "任务被停止")
         return
     except Exception as exc:
@@ -315,16 +315,16 @@ async def _run_task(self, task: BaseTask) -> None:
         await self._recover_to_idle()
 
 async def _cancel_current_task(self) -> None:
-    """取消当前任务并复位取消标记（需在 _event_lock 内调用）。"""
+    """取消当前任务（cooperative flag + preemptive task.cancel）并结束取消域（需在 _event_lock 内调用）。"""
     if self._current_task is not None and not self._current_task.done():
-        self.ctx.cancel_flag = True
+        self.ctx.cancel.request_cancel()
         self._current_task.cancel()
         try:
             await self._current_task
         except asyncio.CancelledError:
             pass
     self._current_task = None
-    self.ctx.cancel_flag = False
+    self.ctx.cancel.end_task()
 ```
 
 颜色识别调试的“下一步”也通过 `_start_task(..., AgentState.EXECUTING_DEBUG)` 创建并跟踪
@@ -511,6 +511,14 @@ class AssemblyStepExecutor:
 - 会话状态为 `inactive`、`ready`、`running`、`completed`、`failed`、`cancelled`；同一时间只允许一个活动会话。
 - 用户每次显式触发“下一步”。步骤间保留同一个 `WorldState`，使后续托盘识别能够排除前一步已经放置的同色方块。
 - 每步完成、失败或取消都会把当前会话快照写入 `data/evidence/`；进程重启后会话不恢复。
+- `reset()` 是 ready 态（步间等待）的显式轻量出口（issue #131）：仅 ready 态可用，内部先
+  `cancel()`——当前步标记 cancelled、存证据；随后清空 `_steps`/`_current_index`/`_precheck`/
+  `_error`，状态回 `inactive`，这等同于删除会话，前端旧会话面板随之消失，可直接重新 create。
+  非 ready 态抛 `DebugSessionError("session_not_ready")`（running 态须先走任务中止路径，
+  任务取消会调 `cancel()` 使会话转 cancelled）。注意：既有中止路径
+  （`GuiServer.handle_stop()` → `AgentOrchestrator._handle_stop_locked()`）在 READY 态本就会
+  调 `session.cancel()`，但它同时停止任务并重置机器人，且保留旧会话快照；`reset()` 提供的是
+  不影响任务与机器人的轻量专用出口。
 
 ## 任务完成与 ALL_DONE
 
@@ -536,7 +544,7 @@ async def _finish_task(self) -> None:
 async def _recover_to_idle(self) -> None:
     """异常/失败后恢复到 IDLE。"""
     self._current_task = None
-    self.ctx.cancel_flag = False
+    self.ctx.cancel.end_task()
     await self.ctx.robot.reset()
     self.state = AgentState.IDLE
     self._push_state()

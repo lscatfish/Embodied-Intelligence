@@ -56,6 +56,7 @@ class AppConfig(BaseSettings):
     ai_base_url: str = "http://198.18.0.1:1234/v1"
     web_host: str = "0.0.0.0"
     web_port: int = 8080
+    web_open: bool = True                # serve 启动后是否自动打开浏览器
 
     # ─── AI 大模型 ───
     ai_model: str = "unsloth/qwen3.5-2b"
@@ -75,13 +76,14 @@ class AppConfig(BaseSettings):
     capture_positions: int = 3
 
     # ─── 运动参数 ───
-    safe_height: float = 0.15
-    descend_distance: float = 0.05
+    # 抓放高度全部相对工作高度推导（OpenCV=标定层 anchor_z ≈物块顶面；VM=work_z）：
+    # hover = 工作高度 + hover_clearance；下降终点 = 工作高度 + pick_press_offset。
+    hover_clearance: float = 0.05    # 抓放 hover 相对工作高度的抬升余量（米）
+    pick_press_offset: float = -0.005  # 下降终点相对工作高度的偏移（米，负值=轻压弹簧）
     robot_speed_default: float = 0.10
     robot_speed_precise: float = 0.05
     # 软限幅（目标预检，不监控轨迹）：Z 下限 = 极限层，低于它的目标位姿一律拒绝
     z_lower_m: float = 0.0
-    xy_radius_m: float = 0.85  # AUBO-i5 臂展 ~0.924m，留余量
 
     # ─── 视觉参数 ───
     vision_timeout: float = 5.0
@@ -156,7 +158,7 @@ def update(self, data: dict) -> None:
 按分组返回字典，供前端配置面板渲染。当前分组：网络、AI 大模型、坐标解算、运动参数、视觉、语音、任务、日志。
 注意：`web_host` 当前不在返回分组中（前端只展示 `web_port`），但 `cli.py` 启动 Web 服务时会使用它。
 
-软限幅目标预检由 `RobotService` 收口（见 `04-robot.md`）；`soft_limit_warnings()` 在 `z_lower_m` 高于抓放最低点（`pick_floor_z = safe_height − descend_distance`）时给保存接口返回警告但不阻断。
+软限幅目标预检由 `RobotService` 收口（见 `04-robot.md`），唯一规则为目标 z ≥ `z_lower_m`，越界抛错中止；不再有 warnings 机制。
 
 
 ## SpeechConfig
@@ -379,6 +381,7 @@ SPEECH_URL=http://192.168.1.153:8765
 AI_BASE_URL=http://198.18.0.1:1234/v1
 WEB_HOST=0.0.0.0
 WEB_PORT=8080
+WEB_OPEN=true                    # serve 启动后自动打开浏览器（false 禁用）
 
 # ─── AI ───
 AI_MODEL=unsloth/qwen3.5-2b
@@ -398,8 +401,8 @@ WORK_Z=0.10
 CAPTURE_POSITIONS=3
 
 # ─── 运动 ───
-SAFE_HEIGHT=0.15
-DESCEND_DISTANCE=0.05
+HOVER_CLEARANCE=0.05
+PICK_PRESS_OFFSET=-0.005
 ROBOT_SPEED_DEFAULT=0.10
 ROBOT_SPEED_PRECISE=0.05
 

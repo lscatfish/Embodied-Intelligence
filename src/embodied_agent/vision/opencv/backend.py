@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from pathlib import Path
-from statistics import median
 
 import cv2
 
@@ -17,6 +16,7 @@ from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.colors import to_en
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
+from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 from embodied_agent.vision.opencv.detector import ColorDetector
 from embodied_agent.vision.opencv.homography import CALIB_DIR, HomographyModel
 
@@ -43,17 +43,6 @@ def _key(waypoint: str, layer: str) -> str:
     return f"{waypoint}@{layer}"
 
 
-# find_candidates：同块去重的中心距（px）
-_DEDUPE_DIST_PX = 80
-# 碎片过滤下限 = 画面面积 × 比例（1_2 警示牌 1028px² / 6.3MP ≈ 0.016%）。
-# 故意不用"最大候选面积×比例"：坏样本罩住桌面时巨型误检会把下限撑过真块（红托盘被误杀事件）
-_FRAGMENT_IMG_RATIO = 0.0005
-# 同一观察平面的综合色块面积应接近中位数；真实完整色块均落在 ±25%，更偏离的视为局部或异常框。
-_UNIFORM_AREA_MIN_FACTOR = 0.75
-_UNIFORM_AREA_MAX_FACTOR = 1.25
-_UNIFORM_AREA_MIN_COUNT = 3
-
-
 @dataclass
 class OpenCVDetectionBatch:
     """同一次 CAPTURE 的世界坐标对象、像素检测结果和原图路径。"""
@@ -77,19 +66,21 @@ class OpenCVDetectBackend:
         defaults: dict[str, str] | None = None,
         base_dir: Path | str = CALIB_DIR,
         color_profiles: ColorProfileStore | None = None,
+        detection: DetectionService | None = None,
     ):
         self._models: dict[str, HomographyModel] = models or {}  # 键 "waypoint@layer"
         self._defaults: dict[str, str] = defaults or {}  # waypoint -> 默认层名
         self._image_dir = image_dir
-        self._detector = detector or ColorDetector()
         self._vm_client = vm_client  # VmClient | None（用于 CAPTURE 拍照）
         self._base_dir = base_dir
-        self._color_profiles = color_profiles or ColorProfileStore()
+        # 像素级检测统一委托 DetectionService（issue #94：策略显式化）。
+        # 未注入时按 detector/color_profiles 参数现场组合（测试与独立用法保持兼容）。
+        self._detection = detection or DetectionService(detector=detector, color_profiles=color_profiles)
 
     @property
     def color_profiles(self) -> ColorProfileStore:
-        """颜色档案存储（标定页写盘与本后端检测共用同一实例，缓存天然一致）。"""
-        return self._color_profiles
+        """颜色档案存储（检测服务持有的共享实例，标定页写盘与本后端检测缓存天然一致）。"""
+        return self._detection.color_profiles
 
     @property
     def loaded_layer_count(self) -> int:
@@ -112,7 +103,7 @@ class OpenCVDetectBackend:
                 }
             )
             for color in sorted(colors):
-                profile_ok = self._color_profiles.profile_for(waypoint, color) is not None
+                profile_ok = self.color_profiles.profile_for(waypoint, color) is not None
                 items.append(
                     {
                         "kind": "color_profile",
@@ -132,6 +123,7 @@ class OpenCVDetectBackend:
         detector: ColorDetector | None = None,
         vm_client=None,
         color_profiles: ColorProfileStore | None = None,
+        detection: DetectionService | None = None,
     ) -> OpenCVDetectBackend:
         """扫描标定目录，加载全部观察位的全部层（cli 启动与热更新共用同一套加载逻辑）。"""
         backend = cls(
@@ -141,6 +133,7 @@ class OpenCVDetectBackend:
             vm_client=vm_client,
             base_dir=base_dir,
             color_profiles=color_profiles,
+            detection=detection,
         )
         base = Path(base_dir)
         HomographyModel.migrate_legacy(base)
@@ -164,7 +157,7 @@ class OpenCVDetectBackend:
         for key in [k for k in self._models if k.startswith(prefix)]:
             del self._models[key]
         self._defaults.pop(waypoint, None)
-        self._color_profiles.reload(waypoint)
+        self.color_profiles.reload(waypoint)
 
     async def detect(
         self,
@@ -174,10 +167,11 @@ class OpenCVDetectBackend:
         *,
         layer: str | None = None,
     ) -> list[VisionObject]:
-        """检测指定颜色目标，返回绝对坐标 VisionObject 列表（x/y 米，angle 度，世界系）。
+        """检测指定颜色目标，返回绝对坐标 VisionObject 列表（x/y/z 米，angle 度，世界系）。
 
         layer: 标定层名；None 时用该观察位的默认层。
         capture_pose: 拍照位姿，用于位移补偿（多点采样：相机从标定位平移到当前位）。
+        z 取标定层 anchor_z（≈物块顶面法兰 Z），供抓放高度解算（issue #125）。
         拍照统一经 VmClient CAPTURE 后取最新图。
         """
         batch = await self.detect_with_evidence(color, waypoint, capture_pose, layer=layer)
@@ -198,7 +192,7 @@ class OpenCVDetectBackend:
             await self._vm_client.capture_task_card()
         path = self._latest_image()
         color_en = to_en(color)
-        profile = self._color_profiles.profile_for(waypoint, color_en)
+        profile = self.color_profiles.profile_for(waypoint, color_en)
         detections = await asyncio.to_thread(self._detect_sync, path, color, waypoint)
 
         current_pose_xy = (capture_pose.x, capture_pose.y)
@@ -208,7 +202,8 @@ class OpenCVDetectBackend:
             x_mm, y_mm = self._compensate_displacement(x_mm, y_mm, current_pose_xy=current_pose_xy, model=model)
             angle_deg = model.transform_angle(det["corners_px"])
             results.append(
-                VisionObject(x=x_mm / 1000.0, y=y_mm / 1000.0, z=0.0, angle=angle_deg, capture_pose=capture_pose)
+                # z=标定层 anchor_z（≈物块顶面法兰 Z）：抓放工作高度的唯一来源（issue #125 撞机修复）
+                VisionObject(x=x_mm / 1000.0, y=y_mm / 1000.0, z=model.anchor_z, angle=angle_deg, capture_pose=capture_pose)
             )
         return OpenCVDetectionBatch(
             objects=results,
@@ -234,83 +229,20 @@ class OpenCVDetectBackend:
         image = cv2.imread(path)
         if image is None:
             raise FileNotFoundError(f"无法读取图像: {path}")
-        color_en = to_en(color)
-        profile = self._color_profiles.profile_for(waypoint, color_en) if waypoint else None
-        return self._detector.detect(image, color_en, profile=profile)
+        # 工作检测策略=仅档案（无档案回退默认阈值）
+        detections, _ = self._detection.detect(image, color, waypoint, policy=SearchPolicy.PROFILE_THEN_DEFAULT)
+        return detections
 
     def detect_pixels(self, image, color: str, waypoint: str | None = None) -> tuple[list[dict], str]:
         """调试用：对内存中的图像做检测，返回 (候选列表, 档案状态)。
 
         档案状态："calibrated" = 用了该观察位的颜色档案；"default" = 无档案回退默认阈值。
         """
-        color_en = to_en(color)
-        profile = self._color_profiles.profile_for(waypoint, color_en) if waypoint else None
-        detections = self._detector.detect(image, color_en, profile=profile)
-        return detections, ("calibrated" if profile is not None else "default")
+        return self._detection.detect(image, color, waypoint, policy=SearchPolicy.PROFILE_THEN_DEFAULT)
 
     def find_candidates(self, image, waypoint: str | None = None) -> list[dict]:
-        """颜色标定页用：全 6 色扫描汇总候选色块，标注猜测色。
-
-        候选来源取并集：该观察位有颜色档案时档案检测（框准、色对）+ 默认阈值检测
-        （召回兜底——重做标定的场景正是旧档案已失效，单靠旧范围会把要重采的块漏掉）；
-        同一色块两路都检出时按中心距去重，档案命中优先（猜测色以档案为准）。
-        最后按画面面积比例下限过滤碎片；候选不少于 3 个时，再按中位面积 ±25%
-        过滤局部或异常框，保证同一观察平面的综合色块面积近似一致。
-        """
-        raw: list[tuple[str, dict, bool]] = []  # (颜色, 检出, 是否档案命中)
-        for color in sorted(self._detector.colors()):
-            profile = self._color_profiles.profile_for(waypoint, color) if waypoint else None
-            if profile is not None:
-                for det in self._detector.detect(image, color, profile=profile):
-                    raw.append((color, det, True))
-            for det in self._detector.detect(image, color):
-                raw.append((color, det, False))
-
-        # 去重：档案命中排前，中心距 < _DEDUPE_DIST_PX 视为同一块
-        kept: list[tuple[str, dict, bool]] = []
-        for color, det, is_profile in sorted(raw, key=lambda t: not t[2]):
-            if all(
-                (det["center_u"] - k[1]["center_u"]) ** 2 + (det["center_v"] - k[1]["center_v"]) ** 2
-                > _DEDUPE_DIST_PX**2
-                for k in kept
-            ):
-                kept.append((color, det, is_profile))
-
-        # 同色嵌套碎片合并（整盘 + 盘中一条的场景），跨色保留（红块压黄托盘是两个目标）
-        by_color: dict[str, list[dict]] = {}
-        for color, det, _ in kept:
-            by_color.setdefault(color, []).append(det)
-        contained_free = []
-        for color, dets in by_color.items():
-            kept_ids = {id(d) for d in ColorDetector.drop_contained(dets)}
-            contained_free.extend((color, d) for d in dets if id(d) in kept_ids)
-
-        if not contained_free:
-            return []
-        img_area = image.shape[0] * image.shape[1]
-        floor = img_area * _FRAGMENT_IMG_RATIO
-        area_candidates = [(color, det) for color, det in contained_free if det["area"] >= floor]
-        if len(area_candidates) >= _UNIFORM_AREA_MIN_COUNT:
-            reference_area = median(det["area"] for _, det in area_candidates)
-            area_candidates = [
-                (color, det)
-                for color, det in area_candidates
-                if reference_area * _UNIFORM_AREA_MIN_FACTOR <= det["area"] <= reference_area * _UNIFORM_AREA_MAX_FACTOR
-            ]
-
-        candidates = []
-        for color, det in area_candidates:
-            candidates.append(
-                {
-                    "index": len(candidates),
-                    "guessed_color": color,
-                    "center_u": det["center_u"],
-                    "center_v": det["center_v"],
-                    "area": det["area"],
-                    "corners_px": det["corners_px"],
-                }
-            )
-        return candidates
+        """颜色标定页用：全 6 色扫描汇总候选色块（委托 DetectionService，策略=档案∪默认并集）。"""
+        return self._detection.find_candidates(image, waypoint)
 
     def _latest_image(self) -> str:
         """取最新 00_*.jpeg / 00_*.jpg（按文件名倒序 = 时间戳倒序），与 VmClient 选择器一致。"""

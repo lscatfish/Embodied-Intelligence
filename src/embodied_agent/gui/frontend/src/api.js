@@ -34,6 +34,7 @@ export const api = {
   precheck: () => request('POST', '/precheck'),
   getServiceStatus: () => request('GET', '/service_status'),
   getImages: () => request('GET', '/images'),
+  cameraSnapshot: () => request('POST', '/camera/snapshot'),
   health: () => request('GET', '/health'),
   eaiBoxTest: (ip, user, password) => request('POST', '/eai_box/test', { ip, user, password }),
   eaiBoxDeploy: (ip, user, password) => request('POST', '/eai_box/deploy', { ip, user, password }),
@@ -75,6 +76,7 @@ export const api = {
       scene_reset_confirmed: sceneResetConfirmed,
     }),
   runNextColorRecognitionStep: () => request('POST', '/color-recognition/session/next'),
+  resetColorRecognitionSession: () => request('POST', '/color-recognition/session/reset'),
   // 机械臂手动调试（issue #67）
   debugArmPose: () => request('GET', '/debug/arm/pose'),
   debugArmStatus: () => request('GET', '/debug/arm/status'),
@@ -92,13 +94,22 @@ export const api = {
   homographySetDefault: (waypoint, layer) => request('POST', '/calibration/homography/layers/default', { waypoint, layer }),
   homographyDeleteLayer: (waypoint, layer) => request('DELETE', `/calibration/homography/layers/${encodeURIComponent(waypoint)}/${encodeURIComponent(layer)}`),
   homographySession: () => request('GET', '/calibration/homography/session'),
-  homographyStart: (waypoint, layerName, height, force = false) =>
-    request('POST', '/calibration/homography/start', { waypoint, layer_name: layerName, height, force }),
-  homographyCollect: (color) => request('POST', '/calibration/homography/collect', { color: color || 'RED' }),
-  homographyNudge: (dz) => request('POST', '/calibration/homography/nudge', { dz }),
-  homographyConfirm: () => request('POST', '/calibration/homography/confirm'),
-  homographySkip: () => request('POST', '/calibration/homography/skip'),
-  homographyFinish: () => request('POST', '/calibration/homography/finish'),
+  homographyShapes: () => request('GET', '/calibration/homography/shapes'),
+  homographyStart: (waypoint, layerName, color = 'RED', gridStepMm = 40, shape = 'grid3x3', force = false) =>
+    request('POST', '/calibration/homography/start', {
+      waypoint,
+      layer_name: layerName,
+      color,
+      grid_step_mm: gridStepMm,
+      shape,
+      force,
+    }),
+  homographyAnchor: () => request('POST', '/calibration/homography/anchor'),
+  homographySweep: (index = null) =>
+    request('POST', '/calibration/homography/sweep', index === null ? {} : { index }),
+  homographyExclude: (index) => request('POST', '/calibration/homography/exclude', { index }),
+  homographyFinish: (anchorZ = null) =>
+    request('POST', '/calibration/homography/finish', anchorZ === null ? {} : { anchor_z: anchorZ }),
   homographyDelete: (waypoint) => request('DELETE', `/calibration/homography/${waypoint}`),
   // 颜色标定（按观察位 HSV 档案）
   colorCalibCapture: (waypoint) => request('POST', '/calibration/color/capture', { waypoint }),

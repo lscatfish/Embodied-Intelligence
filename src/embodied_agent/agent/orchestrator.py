@@ -219,11 +219,19 @@ class AgentOrchestrator:
             await running
         return self._color_debug_session.snapshot()
 
+    async def reset_color_recognition_debug_session(self) -> dict:
+        """复位 ready 态调试会话（issue #131）：清空会话数据，回到可重新创建的初始态。"""
+        async with self._event_lock:
+            if self.state is not AgentState.IDLE or self._intent_busy or self._debug_precheck_busy:
+                raise DebugSessionError("task_busy", "Agent 正在执行其他工作")
+            self._color_debug_session.reset()
+            return self._color_debug_session.snapshot()
+
     # ─── 任务生命周期 ───
 
     def _start_task(self, task: BaseTask, executing_state: AgentState) -> None:
         """后台启动任务对象。"""
-        self.ctx.cancel_flag = False
+        self.ctx.cancel.begin_task()
         self.state = executing_state
         self._push_state()
         self._log("agent", f"{task.name}_start", f"开始执行{task.name}")
@@ -233,7 +241,7 @@ class AgentOrchestrator:
         """任务执行包装：成功标记完成；取消静默；异常复位。"""
         try:
             success = await task.start()
-        except TaskCancelledError:
+        except (TaskCancelledError, asyncio.CancelledError):
             self._log("agent", f"{task.name}_cancelled", "任务被停止")
             return  # handle_stop 负责复位与状态
         except Exception as exc:  # noqa: BLE001 - 未预期错误 → 复位回 IDLE
@@ -256,16 +264,16 @@ class AgentOrchestrator:
             await self._recover_to_idle()
 
     async def _cancel_current_task(self) -> None:
-        """取消当前任务并复位取消标记（需在 _event_lock 内调用）。"""
+        """取消当前任务（cooperative flag + preemptive task.cancel）并结束取消域（需在 _event_lock 内调用）。"""
         if self._current_task is not None and not self._current_task.done():
-            self.ctx.cancel_flag = True
+            self.ctx.cancel.request_cancel()
             self._current_task.cancel()
             try:
                 await self._current_task
             except asyncio.CancelledError:
                 pass
         self._current_task = None
-        self.ctx.cancel_flag = False
+        self.ctx.cancel.end_task()
 
     async def _handle_stop_locked(self) -> None:
         """停止所有工作，机器人复位（需在 _event_lock 内调用）。"""
@@ -281,7 +289,7 @@ class AgentOrchestrator:
     async def _recover_to_idle(self) -> None:
         """异常/失败后恢复到 IDLE。"""
         self._current_task = None
-        self.ctx.cancel_flag = False
+        self.ctx.cancel.end_task()
         await self.ctx.robot.reset()
         self.state = AgentState.IDLE
         self._push_state()

@@ -2,7 +2,34 @@
 
 from __future__ import annotations
 
+import asyncio
+import socket
+import webbrowser
+
 import click
+
+
+async def _open_browser_when_ready(host: str, port: int, max_wait_s: float = 10.0) -> None:
+    """服务就绪后自动打开系统默认浏览器。
+
+    `host` 为 ``0.0.0.0`` 时，浏览器使用 ``127.0.0.1`` 访问；
+    探测端口就绪最多等待 ``max_wait_s`` 秒，超时静默放弃。
+    """
+    probe_host = "127.0.0.1" if host in ("0.0.0.0", "") else host
+    url = f"http://{probe_host}:{port}"
+    attempts = int(max_wait_s / 0.2)
+
+    for _ in range(attempts):
+        try:
+            with socket.create_connection((probe_host, port), timeout=0.2):
+                break
+        except OSError:
+            await asyncio.sleep(0.2)
+    else:
+        return
+
+    webbrowser.open(url)
+    click.echo(f"已自动打开浏览器：{url}")
 
 
 @click.group()
@@ -206,7 +233,6 @@ def debug_robot(
 @cli.command()
 def serve() -> None:
     """启动 Agent 主控 + Web GUI（串联所有模块）。"""
-    import asyncio
     from pathlib import Path
 
     import socketio
@@ -261,13 +287,19 @@ def serve() -> None:
     transform = CoordinateTransform(config)
     world = WorldState()
 
+    # 色块检测服务：全局单例（不依赖 Agent 生命周期），OpenCV 后端与 GUI 路由
+    # 共用同一实例 → 颜色档案存储随之单例，标定写盘与检测读取缓存天然一致（issue #94）
+    from embodied_agent.vision.opencv.detection_service import DetectionService
+
+    detection = DetectionService()
+
     # 检测后端（vision_backend 切换；两适配器都输出绝对坐标米）
     if config.vision_backend == "opencv":
         from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 
         # 扫描标定目录加载全部观察位的全部标定层（旧格式自动迁移）；
         # 标定完成后的热更新走 VisionService.reload_calibration，免重启
-        backend = OpenCVDetectBackend.load_all(image_dir=config.image_dir, vm_client=vm_client)
+        backend = OpenCVDetectBackend.load_all(image_dir=config.image_dir, vm_client=vm_client, detection=detection)
         loaded = backend.loaded_layer_count
         if loaded:
             gui.logger.log("vision", "opencv_init", f"OpenCV 后端已加载 {loaded} 个标定层")
@@ -335,7 +367,7 @@ def serve() -> None:
     # 构建 FastAPI + Socket.IO ASGI 应用
     app = FastAPI(title="Embodied Agent GUI")
     app.include_router(
-        create_router(gui, config, calibration=calibration, robot=robot_service, image_dir=config.image_dir)
+        create_router(gui, config, calibration=calibration, robot=robot_service, image_dir=config.image_dir, detection=detection)
     )
     from embodied_agent.debug.router import create_debug_router
 
@@ -411,12 +443,19 @@ def serve() -> None:
         # 启动 Web 服务
         server_config = uvicorn.Config(asgi_app, host=config.web_host, port=config.web_port, log_level="info")
         server = uvicorn.Server(server_config)
+
+        browser_task: asyncio.Task | None = None
+        if config.web_open:
+            browser_task = asyncio.create_task(_open_browser_when_ready(config.web_host, config.web_port))
+
         await server.serve()
 
-        agent_task.cancel()
-        ingest_task.cancel()
-        tail_task.cancel()
-        await asyncio.gather(agent_task, ingest_task, tail_task, return_exceptions=True)
+        tasks = [agent_task, ingest_task, tail_task]
+        if browser_task is not None:
+            tasks.append(browser_task)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     asyncio.run(main())
 

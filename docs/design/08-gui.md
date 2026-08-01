@@ -30,14 +30,14 @@ Web GUI 是比赛时的展示界面 + 调试工具，通过浏览器访问。
 1. 实时状态展示（Agent 状态、各模块连接）
 2. 日志流（每步操作、每模块收发、时间戳；聚合 Agent / PC 语音 / EAI_BOX 三源）
 3. 配置面板（分组编辑 + 保存到 `.env`，保存即热更新运行时内存）
-4. **机器人点位管理**（点位与校核页 `/calibration`：示教保存、命名、持久化到文件）
+4. **机器人点位管理**（点位与校核页 `/calibration`：示教保存、命名、持久化到文件；顶部内嵌机械臂移动面板精简模式）
 5. 图片预览（最新拍照；ETag + 304 缓存校验）
-6. **九点标定**（`/homography`：多层标定层管理、采集、热更新）
+6. **九点标定**（`/homography`：多层标定层管理、采集、热更新；顶部内嵌机械臂移动面板精简模式）
 7. 预检面板（真实探活，启动前检查设备）
 8. 任务进度（装配第几步/共几步）
 9. **文字输入备用**（语音不可用时，文字直接送大模型判断）
 10. **AI 盒子部署配置**（输入 IP/用户名/密码，一键部署拉起语音 bridge）
-11. **Debug 独立页**（仅机械臂手动调试）
+11. **Debug 独立页**（仅机械臂手动调试，全量模式；移动面板组件与标定页共享）
 12. **颜色识别实验页**（任务二逐步会话、严格预检、真实抓放和同色消歧证据）
 
 ## 技术选型
@@ -47,7 +47,7 @@ Web GUI 是比赛时的展示界面 + 调试工具，通过浏览器访问。
 | 后端 | FastAPI | 已有依赖 |
 | 实时通信 | Socket.IO（python-socketio 后端 + socket.io-client 前端） | 状态推送、日志流 |
 | 前端框架 | Vue 3 + Vite | npm 构建，组件化 |
-| 路由 | Vue Router（hash 模式） | `/`（首页）、`/calibration`（点位与校核）、`/homography`（九点标定）、`/debug`（调试）、`/logs`（日志） |
+| 路由 | Vue Router（hash 模式） | `/`（首页）、`/calibration`（点位与校核）、`/homography`（九点标定）、`/debug`（调试）、`/logs`（日志）；三个标定页（/calibration、/homography、/color-calibration）顶部均内嵌机械臂移动面板精简模式 |
 | UI 库 | 先跑通结构，后续加（Element Plus 或 Naive UI） | 先功能后美观 |
 | 样式 | 简单 CSS | 结构优先 |
 | 持久化 | JSON 文件 + `.env` | 点位、配置写文件，掉电不丢 |
@@ -250,7 +250,22 @@ App 头部常驻五项服务徽标：**机器人 / 视觉 / 语音 / EAI_BOX / �
 
 Debug 页现在只提供机械臂手动调试，后端由
 `src/embodied_agent/debug/router.py` 聚合 `/api/debug/arm/*` 路由，前端
-`DebugView.vue` 只挂载 `ArmDebugPanel.vue`。
+`DebugView.vue` 挂载 `ArmMovePanel.vue`（原 `ArmDebugPanel.vue`，issue #107 改名并改为共享组件）。
+
+`ArmMovePanel.vue` 通过 `compact` prop 区分两种模式：
+
+- **全量模式（默认，`/debug`）**：原有全部功能（位姿 / 滑块 / 软限幅 / jog / 键盘说明 /
+  点位 / 手动位姿 / 命令终端 / 快捷命令）+ 拍照预览区（左栏底部）。
+- **精简模式（`compact=true`）**：只显示位姿 / 滑块 / jog / 键盘说明 / 拍照预览（面板右栏），
+  以 `<ArmMovePanel compact />` 嵌入三个标定页 h2 标题正下方——
+  `/calibration`（点位与校核）、`/homography`（九点标定）、`/color-calibration`（颜色标定）。
+
+拍照预览为独立自包含组件 `ArmSnapshot.vue`（ArmMovePanel 内嵌）：点按
+`POST /api/camera/snapshot` 拍照，320x200 固定容器 `object-fit: contain`（不随图片
+尺寸变化），点击放大为全屏遮罩。
+
+键盘 jog 带焦点保护：焦点在 input / textarea / select / contentEditable 上时按键不触发
+（此前在输入框打 W/A/S/D 会误触机械臂）。
 
 原 `VisionDebugPanel.vue`、后端视觉调试路由模块和下列端点均已删除：
 
@@ -278,7 +293,12 @@ Debug 页现在只提供机械臂手动调试，后端由
 
 任一项不通过时返回 `412` 和逐项原因，机械臂不运动。活动会话或正式任务冲突返回 `409`。
 步骤执行、失败和取消都进入 `AgentOrchestrator` 的同一任务生命周期；页面的中止按钮复用
-`POST /api/task/abort`。调试步骤遇到任何可预期或未预期失败都立即停止，不提供跳过后继续。
+`POST /api/task/abort`，在会话 `running` 态显示，ready 态仍保留作重兜底（会取消任务并重
+置机器人）。`ready` 态（步间等待）提供「复位会话」按钮调 `POST /api/color-recognition/session/reset`：
+仅 ready 态可用，先 `cancel()` 存证据，再清空会话数据、状态回 `inactive`（等同删除会话，
+前端旧会话面板消失，创建区回归可重建）；非 ready（含 running，须先中止）返回 409
+（issue #131 前 ready 态只有中止这一重出口，无法轻量删除会话）。调试步骤遇到任何可预期或未预期失败都
+立即停止，不提供跳过后继续。
 
 每步结果显示源区与托盘区原图、全部像素候选、中心/四角点、面积、世界坐标与世界角度、
 排除/选中状态、原因、到已放置位置/建图提示的距离、最终选择，以及实际默认层和颜色档案
@@ -491,13 +511,15 @@ class AgentLogger:
 | GET | `/api/color-recognition/session` | 获取内存态颜色识别会话快照 |
 | POST | `/api/color-recognition/session` | 创建 1～6 步会话 `{steps, scene_reset_confirmed}`；严格预检失败返回 412，冲突返回 409 |
 | POST | `/api/color-recognition/session/next` | 执行当前会话下一步；状态冲突返回 409 |
+| POST | `/api/color-recognition/session/reset` | 复位 `ready` 态（步间等待）会话：先 `cancel()` 存证据，再清空会话数据、状态回 `inactive`（等同删除会话，界面旧会话消失）；仅 ready 态可用，非 ready（含 running，须先中止）返回 409 |
 | POST | `/api/precheck` | 触发预检（真实探活） |
 | GET | `/api/service_status` | App 头部状态条：机器人/视觉/语音/EAI_BOX/大模型五项聚合（短缓存，5s 轮询） |
 | GET | `/api/speech/status` | 本地语音服务状态 |
 | POST | `/api/speech/start` | 启动本地语音服务 |
 | POST | `/api/speech/stop` | 停止本地语音服务 |
-| GET | `/api/images` | 图片列表 |
+| GET | `/api/images` | 图片列表（jpeg/jpg 都收，排除 `_` 前缀的内部文件，如 `_preview.jpeg`） |
 | GET | `/api/images/{filename}` | 单张图片（ETag + `Cache-Control: no-cache`，支持 304） |
+| POST | `/api/camera/snapshot` | 纯预览拍照（不触发标定流程）：调 `VisionService.capture_preview()` 覆写固定名 `_preview.<扩展名>`（jpeg/jpg 跟随源文件）并删除 VM 原文件防堆积；返回 `image_filename`，失败返回 502 |
 | GET | `/api/logs/files` | 日志文件列表（可选 `source` 过滤） |
 | GET | `/api/logs/read` | 日志尾部（`source`、`file`、`tail`） |
 | GET | `/api/logs/read_before` | 往前翻页（`before_time` 游标） |
@@ -515,13 +537,12 @@ class AgentLogger:
 | GET | `/api/calibration/homography/layers` | 某观察位的全部标定层（`waypoint` 参数） |
 | POST | `/api/calibration/homography/layers/default` | 切换默认层 `{waypoint, layer}` |
 | DELETE | `/api/calibration/homography/layers/{waypoint}/{layer}` | 删除指定标定层 |
-| GET | `/api/calibration/homography/session` | 当前标定会话全量状态（切页恢复） |
-| POST | `/api/calibration/homography/start` | 开始新层 `{waypoint, layer_name, height, force?}`；已有会话且 `force=false` 返回 409 |
-| POST | `/api/calibration/homography/collect` | 采集当前点（拍照 + 检测色块） |
-| POST | `/api/calibration/homography/nudge` | Z 微调 `{dz}`，相对会话开始法兰 Z 限幅 ±50mm |
-| POST | `/api/calibration/homography/confirm` | 确认对齐并记录世界坐标 |
-| POST | `/api/calibration/homography/skip` | 跳过当前点 |
-| POST | `/api/calibration/homography/finish` | 求解并保存标定层；首层自动成默认层；保存后热更新识别后端免重启 |
+| GET | `/api/calibration/homography/session` | 当前标定会话全量状态（切页恢复）：`phase(anchor|sweep|review)`、`waypoint`、`layer_name`、`color`、`grid_step_mm`、`anchor({x,y,z})`、`point_index`、`total_points`、`records`（每点含 `status/pixel_xy/world_xy/image_filename/detection/fail_reason/excluded`，`excluded` 为人工剔除标记，与检测失败区分——前端"重扫失败点"判定用此字段，不再匹配 `fail_reason` 文案；sweep 重扫该点时复位为 false） |
+| POST | `/api/calibration/homography/start` | 开始新层 `{waypoint, layer_name, color="RED", grid_step_mm=40, force=false}`；不移动机器人（用户已用示教器对准物块），会话进入 anchor 阶段；已有会话且 `force=false` 返回 409 |
+| POST | `/api/calibration/homography/anchor` | anchor 对齐确认：GETPOSE 记录物块世界坐标 F（`F.z` 即该层 `anchor_z`），臂自动回观察位，`phase→sweep` |
+| POST | `/api/calibration/homography/sweep` | 扫一个点 `{index?}`：臂移到 3×3 网格位姿（以观察位为中心、`±grid_step_mm`、同 Z 同姿态纯平移）→ 拍照 → `DetectionService` 检测 → 按平移恒等式合成点对（`world = F + (P_obs − Pᵢ)`，Pᵢ 取移动后实测位姿）；检测失败自动 `skipped` 并带 `fail_reason` 分案引导；缺省按游标顺序扫、可指定 `index` 重扫，9 点扫完 `phase→review` |
+| POST | `/api/calibration/homography/exclude` | 复核环节剔除误识别点 `{index}`（置 `skipped`，`fail_reason="人工剔除（误识别）"`）；仅 review（复核）阶段可用，其他阶段返回 400（前端剔除按钮也只在 review 阶段显示） |
+| POST | `/api/calibration/homography/finish` | 求解并保存标定层；首层自动成默认层；保存后热更新识别后端免重启。可选请求体 `{anchor_z?}`（米）：手动修正层高度，缺省取 anchor 时刻法兰 Z（前端会话区提供 anchor Z 输入框，mm） |
 | DELETE | `/api/calibration/homography/{waypoint}` | 删除该观察位全部标定层 |
 | GET | `/api/eai_box/env` | 读取 bridge_dist `.env` |
 | POST | `/api/eai_box/env` | 保存 bridge_dist `.env` |

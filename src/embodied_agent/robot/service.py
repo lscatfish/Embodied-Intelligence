@@ -11,6 +11,7 @@ from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.client import RobotClient
 from embodied_agent.robot.pose import PickTarget, RobotPose, rpy_to_quaternion
+from embodied_agent.robot.speed import PickPlaceSpeeds, SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.transform.coordinate import CoordinateTransform
 
@@ -46,43 +47,54 @@ class RobotService:
 
     # ─── 精确坐标运动 ───
 
-    def _check_soft_limits(self, x: float, y: float, z: float) -> None:
-        """软限幅目标预检：XY 半径 + Z 下限（极限层）。越界抛 ValueError，命令不下发。
+    def _check_z_lower(self, z: float) -> None:
+        """软限幅目标预检：Z 下限（极限层）。越界抛 ValueError，命令不下发。
 
         只校验运动命令的目标位姿；机械臂自身插值轨迹的瞬态姿态不监控。
+        XY 平面不设限制（issue #120）。
         """
-        if math.hypot(x, y) > self._config.xy_radius_m:
-            raise ValueError(f"越界：XY({x:.3f},{y:.3f}) 超 {self._config.xy_radius_m}m")
         if z < self._config.z_lower_m:
             raise ValueError(f"越界：Z {z:.3f} 低于下限 {self._config.z_lower_m}m")
 
     @logged("robot")
-    async def move_to(self, pose: RobotPose) -> bool:
+    async def move_to(self, pose: RobotPose, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
         """关节插值运动到绝对位姿（软限幅预检，越界抛 ValueError）。"""
-        self._check_soft_limits(pose.x, pose.y, pose.z)
-        return await self._client.movej(pose)
+        self._check_z_lower(pose.z)
+        return await self._client.movej(pose, speed_gear)
 
     @logged("robot")
-    async def move_line_to(self, pose: RobotPose) -> bool:
+    async def move_line_to(self, pose: RobotPose, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
         """直线插值运动到绝对位姿（软限幅预检，越界抛 ValueError）。"""
-        self._check_soft_limits(pose.x, pose.y, pose.z)
-        return await self._client.movel(pose)
+        self._check_z_lower(pose.z)
+        return await self._client.movel(pose, speed_gear)
 
     @logged("robot")
-    async def move_rel(self, dx: float, dy: float, dz: float) -> bool:
+    async def move_rel(
+        self, dx: float, dy: float, dz: float, speed_gear: SpeedGear | str = SpeedGear.MEDIUM
+    ) -> bool:
         """相对平移（米）。先读当前位姿算目标做软限幅预检，越界抛 ValueError。"""
         pose = await self.get_pose()
-        self._check_soft_limits(pose.x + dx, pose.y + dy, pose.z + dz)
-        return await self._client.move_rel(dx, dy, dz)
+        self._check_z_lower(pose.z + dz)
+        return await self._client.move_rel(dx, dy, dz, speed_gear)
 
     @logged("robot")
-    async def rotate_rel(self, droll: float, dpitch: float, dyaw: float) -> bool:
+    async def rotate_rel(
+        self, droll: float, dpitch: float, dyaw: float, speed_gear: SpeedGear | str = SpeedGear.MEDIUM
+    ) -> bool:
         """相对旋转（弧度）。"""
-        return await self._client.rotate_rel(droll, dpitch, dyaw)
+        return await self._client.rotate_rel(droll, dpitch, dyaw, speed_gear)
 
     @logged("robot")
     async def get_pose(self) -> RobotPose:
         """当前末端位姿。"""
+        return await self._client.get_pose()
+
+    async def read_pose(self) -> RobotPose:
+        """当前末端位姿（静默：供调试页高频轮询，不打业务日志）。
+
+        与 get_pose 同一 wire 调用，但不经 @logged--业务流程用 get_pose（Web 可见），
+        调试轮询用 read_pose（静默），避免 250ms 轮询把 info 当心跳刷屏 Web。
+        """
         return await self._client.get_pose()
 
     # ─── 点位运动 ───
@@ -113,50 +125,58 @@ class RobotService:
         return items
 
     @logged("robot")
-    async def go_home(self) -> bool:
+    async def go_home(self, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
         """回原点（拍照位）。"""
-        return await self._client.go_home()
+        return await self._client.go_home(speed_gear)
 
     # ─── 抓取 / 放置序列 ───
 
-    def _check_pick_floor(self) -> None:
-        """抓放启动前校验：最低点（config.pick_floor_z）不得低于 Z 下限（极限层）。
+    def _grip_heights(self, work_z: float) -> tuple[float, float]:
+        """抓放高度解算：(hover_z, press_z)，全部相对工作高度（anchor_z / work_z）。
 
-        最低点由配置唯一决定（hover 在 safe_height 再相对下降），无需读位姿。
-        配置组合矛盾时抛 ValueError 中止，绝不钳位。
+        hover = 工作高度 + hover_clearance（高于物块顶，保证接近轨迹不扫到物块）；
+        下降终点 press = 工作高度 + pick_press_offset（负值=轻压弹簧）。
+        对最低点 press_z 做 Z 下限预检——抓放通道曾绕过预检，
+        过期绝对高度配置直接导致臂撞向台面（issue #125 撞机修复）。
         """
-        if self._config.pick_floor_z < self._config.z_lower_m:
+        hover_z = work_z + self._config.hover_clearance
+        press_z = work_z + self._config.pick_press_offset
+        if hover_z <= press_z:
             raise ValueError(
-                f"配置矛盾：抓放最低点 {self._config.pick_floor_z:.3f}m（safe_height − descend_distance）"
-                f"低于下限 {self._config.z_lower_m}m，抓放被拒"
+                f"配置错误：hover_clearance({self._config.hover_clearance}) 必须大于 "
+                f"pick_press_offset({self._config.pick_press_offset})"
             )
+        self._check_z_lower(press_z)
+        return hover_z, press_z
 
     @logged("robot")
-    async def pick_at(self, target: PickTarget) -> bool:
-        """在绝对坐标目标处吸取：合成位姿 → 上方安全高度 → 下降 → 吸取 → 抬升。"""
-        self._check_pick_floor()
+    async def pick_at(self, target: PickTarget, speeds: PickPlaceSpeeds | None = None) -> bool:
+        """在绝对坐标目标处吸取：movel 直线到 hover → 垂直下降 → 吸取 → 垂直抬升。
+
+        接近段用 movel（直线插值）：movej 是关节空间曲线，轨迹不可预测，
+        曾在下降途中扫撞台面/物块（issue #125 撞机修复，用户明确要求直上直下）。
+        """
+        speeds = (speeds or PickPlaceSpeeds()).normalized()
         pose = self.compute_pick_target(target)
-        safe_z = self._config.safe_height
-        desc = self._config.descend_distance
-        hover = RobotPose(x=pose.x, y=pose.y, z=safe_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
-        await self._client.movej(hover)
-        await self._client.descend(desc)
+        hover_z, press_z = self._grip_heights(pose.z)
+        hover = RobotPose(x=pose.x, y=pose.y, z=hover_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
+        await self._client.movel(hover, speeds.hover)
+        await self._client.descend(hover_z - press_z, speeds.descend)
         await self._client.grip()
-        await self._client.ascend(desc)
+        await self._client.ascend(hover_z - press_z, speeds.ascend)
         return True
 
     @logged("robot")
-    async def place_at(self, target: PickTarget) -> bool:
-        """在绝对坐标目标处放置：合成位姿 → 上方安全高度 → 下降 → 释放 → 抬升。"""
-        self._check_pick_floor()
+    async def place_at(self, target: PickTarget, speeds: PickPlaceSpeeds | None = None) -> bool:
+        """在绝对坐标目标处放置：movel 直线到 hover → 垂直下降 → 释放 → 垂直抬升。"""
+        speeds = (speeds or PickPlaceSpeeds()).normalized()
         pose = self.compute_place_target(target)
-        safe_z = self._config.safe_height
-        desc = self._config.descend_distance
-        hover = RobotPose(x=pose.x, y=pose.y, z=safe_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
-        await self._client.movej(hover)
-        await self._client.descend(desc)
+        hover_z, press_z = self._grip_heights(pose.z)
+        hover = RobotPose(x=pose.x, y=pose.y, z=hover_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
+        await self._client.movel(hover, speeds.hover)
+        await self._client.descend(hover_z - press_z, speeds.descend)
         await self._client.release()
-        await self._client.ascend(desc)
+        await self._client.ascend(hover_z - press_z, speeds.ascend)
         return True
 
     # ─── 位姿合成（绝对坐标 → 完整运动位姿） ───

@@ -2,6 +2,9 @@
   <div class="cc-page">
     <h2>{{ $t('colorCalib.title') }}</h2>
 
+    <!-- 机械臂移动（精简模式，issue #107）：就地 jog + 拍照确认视野，免于切调试页 -->
+    <ArmMovePanel compact />
+
     <!-- 控制区 -->
     <div class="panel">
       <div class="row">
@@ -79,6 +82,7 @@
 
 <script>
 import { api } from '../api.js'
+import ArmMovePanel from '../components/ArmMovePanel.vue'
 
 const COLORS = [
   { zh: '红', en: 'RED', hex: '#ef4444' },
@@ -92,6 +96,7 @@ const COLOR_HEX = Object.fromEntries(COLORS.map((c) => [c.en, c.hex]))
 
 export default {
   name: 'ColorCalibView',
+  components: { ArmMovePanel },
   data() {
     return {
       colors: COLORS,

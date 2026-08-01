@@ -24,5 +24,7 @@ tools/<工具名>/
 | `speech_assets/` | 批量生成预合成 TTS 语音文件 | lscatfish |
 | `vm_smoke_server/` | VisionMaster TCP 冒烟模拟服务端（V2.0 协议，--region 定区域） | lscatfish |
 | `vm_tcp_test/` | VisionMaster TCP 协议全面测试（六色/边界/连续/恢复） | lscatfish |
+| `eai_diag/` | EAI_BOX 卡死瞬间取证（SSH 采集进程/日志/网络/内存证据；单文件工具） | lscatfish |
+| `benchmarks/` | 一次性基准脚本（如 tts_cpu_vs_gpu.py），非独立包、无 README | lscatfish |
 
 各工具的用法见其自身 README.md。

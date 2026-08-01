@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -20,6 +21,7 @@ from aubo_smoke_server.state import ArmState
 
 from embodied_agent.robot.client import RobotClient, RobotCommandError
 from embodied_agent.robot.pose import RobotPose
+from embodied_agent.robot.speed import SpeedGear, normalize_speed_gear
 
 
 @pytest_asyncio.fixture()
@@ -62,6 +64,53 @@ class TestCommandResponse:
         assert pose.y == pytest.approx(-0.2)
         assert pose.qw == pytest.approx(1.0)
         await client.disconnect()
+
+
+class TestSpeedGear:
+    def test_normalizes_enum_and_case(self):
+        assert normalize_speed_gear(SpeedGear.VERY_SLOW) == "VERY_SLOW"
+        assert normalize_speed_gear("fast") == "FAST"
+
+    def test_rejects_unknown_value(self):
+        with pytest.raises(ValueError, match="速度挡位"):
+            normalize_speed_gear("turbo")
+
+    @pytest.mark.asyncio
+    async def test_motion_commands_append_speed_gear(self):
+        client = RobotClient()
+        client._send_and_expect_ok = AsyncMock(return_value=True)
+        pose = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
+
+        await client.movej(pose)
+        client._send_and_expect_ok.assert_awaited_with(f"MOVEJ,{pose.to_command_args()},MEDIUM")
+
+        await client.movel(pose, "slow")
+        client._send_and_expect_ok.assert_awaited_with(f"MOVEL,{pose.to_command_args()},SLOW")
+
+        await client.move_rel(0.1, 0.0, 0.0, SpeedGear.FAST)
+        client._send_and_expect_ok.assert_awaited_with("MOVE_REL,0.1,0.0,0.0,FAST")
+
+        await client.rotate_rel(0.0, 0.0, 0.1, "VERY_SLOW")
+        client._send_and_expect_ok.assert_awaited_with("ROTATE_REL,0.0,0.0,0.1,VERY_SLOW")
+
+        await client.descend(0.05, "VERY_SLOW")
+        client._send_and_expect_ok.assert_awaited_with("DESCEND,0.05,VERY_SLOW")
+
+        await client.ascend(0.05, "FAST")
+        client._send_and_expect_ok.assert_awaited_with("ASCEND,0.05,FAST")
+
+        await client.go_home("VERY_FAST")
+        client._send_and_expect_ok.assert_awaited_with("HOME,VERY_FAST")
+
+    @pytest.mark.asyncio
+    async def test_invalid_speed_gear_does_not_send(self):
+        client = RobotClient()
+        client._send_and_expect_ok = AsyncMock(return_value=True)
+
+        with pytest.raises(ValueError, match="速度挡位"):
+            await client.go_home("turbo")
+
+        client._send_and_expect_ok.assert_not_awaited()
 
 
 class TestLazyReconnect:
@@ -154,6 +203,38 @@ class TestProbe:
         client = RobotClient("127.0.0.1", port)
         assert await client.probe() is False
         await client.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_probe_skips_when_business_lock_held(self, smoke):
+        """运动命令持锁期间探活：直接判活，不抢锁、不断连（回归 #95/#91）。
+
+        运动命令持 _cmd_lock 等待 lua 阻塞运动完成（可能 >2s）；探活若等锁会 2s
+        超时断连、打断运动。快速路径让探活在锁占用时立即返回 True。
+        """
+        _, port = smoke
+        client = RobotClient("127.0.0.1", port)
+        await client.establish()
+        assert client.is_connected is True
+
+        async with client._cmd_lock:  # 模拟运动命令持锁
+            assert await asyncio.wait_for(client.probe(), timeout=1.0) is True
+            assert client.is_connected is True  # 未断连
+
+        await client.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_probe_lock_held_while_reconnecting_returns_false(self):
+        """锁被占用但连接不存在（占用方卡在 _open 重连）→ False（离线不冒充满在线）。
+
+        回归：机械臂断电时调试页 250ms 轮询持续卡 _open 持锁，旧实现持锁即 True，
+        状态条常亮假绿灯（实际从未连通）。持锁快速路径必须按 is_connected 区分
+        "连接正被业务使用"（True）与"卡在重连"（False）。
+        """
+        client = RobotClient("127.0.0.1", 1, timeout=1.0)  # 未建立连接：writer 为 None
+        assert client.is_connected is False
+
+        async with client._cmd_lock:  # 模拟占用方卡在重连里持锁
+            assert await asyncio.wait_for(client.probe(), timeout=1.0) is False
 
 
 class TestShieldCancelSemantics:

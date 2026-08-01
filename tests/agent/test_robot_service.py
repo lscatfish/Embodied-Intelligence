@@ -9,6 +9,7 @@ import pytest
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.pose import PickTarget, RobotPose
 from embodied_agent.robot.service import RobotService
+from embodied_agent.robot.speed import PickPlaceSpeeds, SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.transform.coordinate import CoordinateTransform
 
@@ -61,74 +62,97 @@ def _target(x=0.3, y=-0.1, z=0.05, angle_deg=0.0):
 
 
 class TestPickAt:
-    """pick_at 命令序列：movej(悬停) → descend → grip → ascend。"""
+    """pick_at 命令序列：movel(悬停) → descend → grip → ascend（issue #125 后接近段走直线）。"""
 
     @pytest.mark.asyncio
     async def test_command_sequence(self, service, mock_client):
-        """验证 pick_at 按正确顺序调用 movej → descend → grip → ascend。"""
+        """验证 pick_at 按正确顺序调用 movel → descend → grip → ascend。"""
         result = await service.pick_at(_target())
 
         assert result is True
-        assert mock_client.movej.await_count == 1
+        assert mock_client.movel.await_count == 1
         assert mock_client.descend.await_count == 1
         assert mock_client.grip.await_count == 1
         assert mock_client.ascend.await_count == 1
 
         # 验证调用顺序
         calls = mock_client.method_calls
-        assert calls[0][0] == "movej"
+        assert calls[0][0] == "movel"
         assert calls[1][0] == "descend"
         assert calls[2][0] == "grip"
         assert calls[3][0] == "ascend"
 
     @pytest.mark.asyncio
-    async def test_hover_uses_safe_z(self, service, mock_client, config):
-        """悬停位姿的 z 应为 config.safe_height，而非目标 z；x/y 取绝对坐标。"""
+    async def test_hover_above_work_z(self, service, mock_client, config):
+        """悬停 z = 目标工作高度 + hover_clearance（anchor_z 相对语义，issue #125 撞机修复）。"""
         await service.pick_at(_target(x=0.3, y=-0.1, z=0.02))
 
-        hover_pose: RobotPose = mock_client.movej.call_args[0][0]
-        assert hover_pose.z == pytest.approx(config.safe_height)
+        hover_pose: RobotPose = mock_client.movel.call_args[0][0]
+        assert hover_pose.z == pytest.approx(0.02 + config.hover_clearance)
         assert hover_pose.z != pytest.approx(0.02)  # 不是目标的 z
         assert hover_pose.x == pytest.approx(0.3)
         assert hover_pose.y == pytest.approx(-0.1)
         assert hover_pose.qw == pytest.approx(1.0)  # 单位姿态（angle=0、拍照位恒等、offset=0）
 
     @pytest.mark.asyncio
-    async def test_descend_ascend_use_config_distance(self, service, mock_client, config):
-        """descend/ascend 距离来自 config.descend_distance。"""
+    async def test_descend_ascend_distance(self, service, mock_client, config):
+        """descend/ascend 距离 = hover_clearance − pick_press_offset（hover → 轻压点）。"""
         await service.pick_at(_target(x=0.2, y=0.1))
 
-        mock_client.descend.assert_awaited_once_with(config.descend_distance)
-        mock_client.ascend.assert_awaited_once_with(config.descend_distance)
+        expected = config.hover_clearance - config.pick_press_offset
+        mock_client.descend.assert_awaited_once_with(pytest.approx(expected), SpeedGear.MEDIUM)
+        mock_client.ascend.assert_awaited_once_with(pytest.approx(expected), SpeedGear.MEDIUM)
+
+    @pytest.mark.asyncio
+    async def test_forwards_three_speed_gears(self, service, mock_client, config):
+        await service.pick_at(
+            _target(),
+            PickPlaceSpeeds(hover="FAST", descend="VERY_SLOW", ascend="SLOW"),
+        )
+
+        expected = config.hover_clearance - config.pick_press_offset
+        hover_pose = mock_client.movel.call_args.args[0]
+        mock_client.movel.assert_awaited_once_with(hover_pose, "FAST")
+        mock_client.descend.assert_awaited_once_with(pytest.approx(expected), "VERY_SLOW")
+        mock_client.ascend.assert_awaited_once_with(pytest.approx(expected), "SLOW")
+
+    @pytest.mark.asyncio
+    async def test_invalid_later_stage_speed_rejected_before_any_motion(self, service, mock_client):
+        with pytest.raises(ValueError, match="速度挡位"):
+            await service.pick_at(_target(), PickPlaceSpeeds(descend="turbo"))
+
+        mock_client.movel.assert_not_awaited()
+        mock_client.descend.assert_not_awaited()
+        mock_client.grip.assert_not_awaited()
 
 
 class TestPlaceAt:
-    """place_at 命令序列：movej(悬停) → descend → release → ascend。"""
+    """place_at 命令序列：movel(悬停) → descend → release → ascend。"""
 
     @pytest.mark.asyncio
     async def test_command_sequence(self, service, mock_client):
-        """验证 place_at 按正确顺序调用 movej → descend → release → ascend。"""
+        """验证 place_at 按正确顺序调用 movel → descend → release → ascend。"""
         result = await service.place_at(_target(x=0.4, y=0.2, z=0.06))
 
         assert result is True
-        assert mock_client.movej.await_count == 1
+        assert mock_client.movel.await_count == 1
         assert mock_client.descend.await_count == 1
         assert mock_client.release.await_count == 1
         assert mock_client.ascend.await_count == 1
 
         calls = mock_client.method_calls
-        assert calls[0][0] == "movej"
+        assert calls[0][0] == "movel"
         assert calls[1][0] == "descend"
         assert calls[2][0] == "release"
         assert calls[3][0] == "ascend"
 
     @pytest.mark.asyncio
-    async def test_hover_uses_safe_z(self, service, mock_client, config):
-        """悬停位姿的 z 应为 config.safe_height，而非目标 z。"""
+    async def test_hover_above_work_z(self, service, mock_client, config):
+        """悬停 z = 目标工作高度 + hover_clearance（同 pick_at 的 anchor_z 相对语义）。"""
         await service.place_at(_target(x=0.4, y=0.2, z=0.03))
 
-        hover_pose: RobotPose = mock_client.movej.call_args[0][0]
-        assert hover_pose.z == pytest.approx(config.safe_height)
+        hover_pose: RobotPose = mock_client.movel.call_args[0][0]
+        assert hover_pose.z == pytest.approx(0.03 + config.hover_clearance)
         assert hover_pose.z != pytest.approx(0.03)
         assert hover_pose.x == pytest.approx(0.4)
         assert hover_pose.y == pytest.approx(0.2)
@@ -140,6 +164,49 @@ class TestPlaceAt:
 
         mock_client.release.assert_awaited_once()
         mock_client.grip.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_defaults_each_stage_to_medium(self, service, mock_client, config):
+        await service.place_at(_target())
+
+        expected = config.hover_clearance - config.pick_press_offset
+        hover_pose = mock_client.movel.call_args.args[0]
+        mock_client.movel.assert_awaited_once_with(hover_pose, SpeedGear.MEDIUM)
+        mock_client.descend.assert_awaited_once_with(pytest.approx(expected), SpeedGear.MEDIUM)
+        mock_client.ascend.assert_awaited_once_with(pytest.approx(expected), SpeedGear.MEDIUM)
+
+    @pytest.mark.asyncio
+    async def test_forwards_three_speed_gears(self, service, mock_client, config):
+        """place_at 同 pick_at：三挡分别传到 movel 悬停、下降、抬升段（规格验收项 8）。"""
+        await service.place_at(
+            _target(),
+            PickPlaceSpeeds(hover="FAST", descend="VERY_SLOW", ascend="SLOW"),
+        )
+
+        expected = config.hover_clearance - config.pick_press_offset
+        hover_pose = mock_client.movel.call_args.args[0]
+        mock_client.movel.assert_awaited_once_with(hover_pose, "FAST")
+        mock_client.descend.assert_awaited_once_with(pytest.approx(expected), "VERY_SLOW")
+        mock_client.ascend.assert_awaited_once_with(pytest.approx(expected), "SLOW")
+
+    @pytest.mark.asyncio
+    async def test_invalid_later_stage_speed_rejected_before_any_motion(self, service, mock_client):
+        with pytest.raises(ValueError, match="速度挡位"):
+            await service.place_at(_target(), PickPlaceSpeeds(ascend="turbo"))
+
+        mock_client.movel.assert_not_awaited()
+        mock_client.descend.assert_not_awaited()
+        mock_client.release.assert_not_awaited()
+
+
+class TestMotionSpeedGear:
+    @pytest.mark.asyncio
+    async def test_move_to_forwards_speed_gear(self, service, mock_client):
+        pose = RobotPose(x=0.3, y=0.0, z=0.15, qw=1.0)
+
+        await service.move_to(pose, SpeedGear.FAST)
+
+        mock_client.movej.assert_awaited_once_with(pose, SpeedGear.FAST)
 
 
 class TestPoseComposition:
@@ -187,10 +254,12 @@ class TestGotoWaypoint:
 
 
 class TestSoftLimits:
-    """软限幅目标预检（XY 半径 + Z 下限）：越界抛 ValueError，命令不下发。
+    """软限幅目标预检（仅 Z 下限 = 极限层）：越界抛 ValueError，命令不下发。
 
     只校验运动命令的目标位姿；机械臂自身插值轨迹不监控。
-    go_home / rotate_rel / grip 等不改位置或不达标面的操作不受限。
+    XY 平面无任何限制；go_home / rotate_rel / grip 等不受限；
+    pick/place 对最低点 press_z 做 Z 下限预检（issue #125 撞机修复：
+    抓放曾绕过预检，过期绝对高度配置直接撞向台面）。
     """
 
     @pytest.mark.asyncio
@@ -201,11 +270,11 @@ class TestSoftLimits:
         mock_client.movej.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_move_to_xy_beyond_radius_rejected(self, service, mock_client):
-        """move_to 目标 XY 半径超 xy_radius_m → 抛错，movej 不下发。"""
-        with pytest.raises(ValueError, match="XY"):
-            await service.move_to(RobotPose(x=0.9, y=0.0, z=0.15, qw=1.0))
-        mock_client.movej.assert_not_awaited()
+    async def test_move_to_xy_far_allowed(self, service, mock_client):
+        """XY 平面无限制：大范围 XY 目标只要 z 合法即放行。"""
+        result = await service.move_to(RobotPose(x=0.9, y=0.0, z=0.15, qw=1.0))
+        assert result is True
+        mock_client.movej.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_move_to_at_boundary_allowed(self, service, mock_client):
@@ -222,16 +291,8 @@ class TestSoftLimits:
         mock_client.movel.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_move_rel_target_beyond_radius_rejected(self, service, mock_client):
-        """move_rel：先读当前位姿算目标，目标越界抛错，move_rel 不下发。"""
-        mock_client.get_pose.return_value = RobotPose(x=0.84, y=0.0, z=0.15, qw=1.0)
-        with pytest.raises(ValueError, match="XY"):
-            await service.move_rel(0.05, 0.0, 0.0)  # 0.84+0.05=0.89 > 0.85
-        mock_client.move_rel.assert_not_awaited()
-
-    @pytest.mark.asyncio
     async def test_move_rel_z_below_lower_rejected(self, service, mock_client):
-        """move_rel：z 方向下探越过下限抛错。"""
+        """move_rel：先读当前位姿算目标，z 方向下探越过下限抛错，move_rel 不下发。"""
         mock_client.get_pose.return_value = RobotPose(x=0.3, y=0.0, z=0.01, qw=1.0)
         with pytest.raises(ValueError, match="低于下限"):
             await service.move_rel(0.0, 0.0, -0.02)  # 0.01-0.02=-0.01 < 0.0
@@ -243,7 +304,15 @@ class TestSoftLimits:
         mock_client.get_pose.return_value = RobotPose(x=0.3, y=0.0, z=0.15, qw=1.0)
         result = await service.move_rel(0.01, 0.0, -0.01)
         assert result is True
-        mock_client.move_rel.assert_awaited_once_with(0.01, 0.0, -0.01)
+        mock_client.move_rel.assert_awaited_once_with(0.01, 0.0, -0.01, SpeedGear.MEDIUM)
+
+    @pytest.mark.asyncio
+    async def test_move_rel_xy_far_allowed(self, service, mock_client):
+        """move_rel：XY 目标再远也不受限（仅 z 受限）。"""
+        mock_client.get_pose.return_value = RobotPose(x=0.84, y=0.0, z=0.15, qw=1.0)
+        result = await service.move_rel(0.05, 0.0, 0.0)
+        assert result is True
+        mock_client.move_rel.assert_awaited_once_with(0.05, 0.0, 0.0, SpeedGear.MEDIUM)
 
     @pytest.mark.asyncio
     async def test_goto_waypoint_target_out_of_limits_rejected(self, service, mock_client, waypoints):
@@ -262,30 +331,43 @@ class TestSoftLimits:
         mock_client.rotate_rel.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_pick_at_rejected_when_floor_above_pick_depth(self, service, mock_client, config):
-        """z_lower_m 抬高到超过抓放最低点（safe_height − descend_distance）时，
-        pick_at 启动即抛错，不下发任何运动命令（绝不钳位）。"""
-        config.z_lower_m = 0.12  # 最低点 = 0.15 − 0.05 = 0.10 < 0.12
-        with pytest.raises(ValueError, match="低于下限|极限层|矛盾|抓放"):
-            await service.pick_at(_target())
-        mock_client.movej.assert_not_awaited()
+    async def test_pick_at_blocked_by_z_lower(self, service, mock_client, config):
+        """抓放最低点 press_z 低于 z_lower_m → 抛错，movel/descend 均不下发。
+
+        回归（issue #125 撞机）：现场 z_lower_m=0.22、hover 目标 0.15 时 pick_at
+        曾绕过预检直接下发 movej，臂撞向台面触发保护性停止。
+        """
+        config.z_lower_m = 0.10  # press_z = 0.05 − 0.005 = 0.045 < 0.10
+        with pytest.raises(ValueError, match="低于下限"):
+            await service.pick_at(_target())  # _target 默认工作高度 z=0.05
+        mock_client.movel.assert_not_awaited()
         mock_client.descend.assert_not_awaited()
-        mock_client.grip.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_place_at_rejected_when_floor_above_pick_depth(self, service, mock_client, config):
-        """place_at 同款启动前校验。"""
-        config.z_lower_m = 0.12
-        with pytest.raises(ValueError):
+    async def test_place_at_blocked_by_z_lower(self, service, mock_client, config):
+        """place_at 同款：最低点越界抛错，命令不下发。"""
+        config.z_lower_m = 0.10
+        with pytest.raises(ValueError, match="低于下限"):
             await service.place_at(_target())
-        mock_client.movej.assert_not_awaited()
-        mock_client.release.assert_not_awaited()
+        mock_client.movel.assert_not_awaited()
+        mock_client.descend.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_pick_at_allowed_when_floor_below_pick_depth(self, service, mock_client, config):
-        """z_lower_m 在抓放最低点之下时正常执行完整序列。"""
-        config.z_lower_m = 0.08  # < 最低点 0.10
+    async def test_pick_at_within_z_lower_executes(self, service, mock_client, config):
+        """press_z 在下限之上时抓放完整执行（下限不误伤正常吸取）。"""
+        config.z_lower_m = 0.04  # press_z = 0.045 > 0.04
         result = await service.pick_at(_target())
         assert result is True
-        assert mock_client.movej.await_count == 1
+        assert mock_client.movel.await_count == 1
+        assert mock_client.descend.await_count == 1
         assert mock_client.grip.await_count == 1
+        assert mock_client.ascend.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_pick_at_rejects_inverted_height_config(self, service, mock_client, config):
+        """hover_clearance ≤ pick_press_offset（配置矛盾）→ 抛错不下发。"""
+        config.hover_clearance = 0.0
+        config.pick_press_offset = 0.01
+        with pytest.raises(ValueError, match="配置错误"):
+            await service.pick_at(_target())
+        mock_client.movel.assert_not_awaited()
