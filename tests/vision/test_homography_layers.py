@@ -327,7 +327,8 @@ def calib_client(tmp_path):
 
     robot = MagicMock()
     robot.goto_waypoint = AsyncMock(return_value=True)
-    robot.get_pose = AsyncMock(return_value=pose)
+    # anchor 预备位：z 低于观察位 0.15（issue #190 anchor 校验要求明显降下，x/y 同观察位）
+    robot.get_pose = AsyncMock(return_value=RobotPose(x=0.3, y=0.1, z=0.09))
     robot.move_to = AsyncMock()
 
     router = create_router(
@@ -387,7 +388,7 @@ class TestSessionRoutes:
         assert resp.status_code == 200
         data = resp.json()
         assert data["phase"] == "sweep"
-        assert data["anchor"] == {"x": 0.3, "y": 0.1, "z": 0.15}
+        assert data["anchor"] == {"x": 0.3, "y": 0.1, "z": 0.09}
         # 标定移动走 calibration 挡位（默认 SLOW，issue #138）
         robot.goto_waypoint.assert_awaited_once_with("obs", "SLOW")
 

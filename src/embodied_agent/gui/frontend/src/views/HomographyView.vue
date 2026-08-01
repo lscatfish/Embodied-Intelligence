@@ -214,6 +214,10 @@
       <div v-if="finishResult.error_excessive" class="error-alert">
         ⚠️ {{ $t('homography.errorWarning') }}
       </div>
+      <!-- 质量门警告（issue #190）：疑似观察位 anchor / confirmed 覆盖率偏低，不阻断但须提示复核 -->
+      <div v-if="finishResult.warnings && finishResult.warnings.length" class="error-alert">
+        <div v-for="(w, i) in finishResult.warnings" :key="i">⚠️ {{ w }}</div>
+      </div>
     </div>
 
     <div v-if="message" class="toast" :class="{ error: messageIsError }">{{ message }}</div>
@@ -598,7 +602,10 @@ export default {
         if (!res.ok) throw new Error(res.detail || '标定失败')
         this.homoActive = false
         this.finishResult = res
-        if (res.error_excessive) {
+        if (res.warnings && res.warnings.length) {
+          // 质量门警告（issue #190）：疑似观察位 anchor / 覆盖率偏低，提示复核
+          this.notify(res.warnings[0], true)
+        } else if (res.error_excessive) {
           this.notify(this.$t('homography.errorLarge', { error: res.reprojection_error_px }), true)
         } else {
           this.notify(this.$t('homography.done', { error: res.reprojection_error_px }))

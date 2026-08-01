@@ -88,11 +88,18 @@ def calibration_app(tmp_path):
     robot.get_pose = AsyncMock(side_effect=fake_get_pose)
     robot.move_to = AsyncMock(side_effect=fake_move_to)
     robot.goto_waypoint = AsyncMock(side_effect=fake_goto)
+    gui._robot_state = robot_state  # 测试经此改当前位姿（anchor 校验场景，issue #190）
 
     from embodied_agent.gui.routes import create_router
 
     router = create_router(
-        gui, cfg, calibration=None, homography_dir=str(tmp_path), robot=robot, image_dir=str(img_dir), detection=detection
+        gui,
+        cfg,
+        calibration=None,
+        homography_dir=str(tmp_path),
+        robot=robot,
+        image_dir=str(img_dir),
+        detection=detection,
     )
 
     from fastapi import FastAPI
@@ -177,6 +184,8 @@ class TestHomographyCalibrationAPI:
         model = HomographyModel(waypoint="source_area_obs", layer="default")
         assert model.load(tmp_path)
         assert model.anchor_z == pytest.approx(0.09)
+        # 健康流程无质量门警告（issue #190）
+        assert data["warnings"] == []
 
     def test_finish_anchor_z_override(self, calibration_app):
         """finish 可选 anchor_z 参数手动修正层高度（缺省取 anchor 时刻法兰 Z）。"""
@@ -186,7 +195,9 @@ class TestHomographyCalibrationAPI:
         _start_and_anchor(client)
         for i in range(9):
             row, col = divmod(i, 3)
-            gui._latest_image["path"] = _write_block_image(img_dir, f"{i:02d}_pt.jpeg", 150 + col * 170, 120 + row * 130)
+            gui._latest_image["path"] = _write_block_image(
+                img_dir, f"{i:02d}_pt.jpeg", 150 + col * 170, 120 + row * 130
+            )
             assert client.post("/api/calibration/homography/sweep").status_code == 200
 
         resp = client.post("/api/calibration/homography/finish", json={"anchor_z": 0.123})
@@ -357,7 +368,9 @@ class TestCalibrationTargets:
         assert client.post("/api/calibration/homography/anchor").status_code == 200
         for i in range(9):
             row, col = divmod(i, 3)
-            gui._latest_image["path"] = _write_block_image(img_dir, f"{i:02d}_pt.jpeg", 150 + col * 170, 120 + row * 130)
+            gui._latest_image["path"] = _write_block_image(
+                img_dir, f"{i:02d}_pt.jpeg", 150 + col * 170, 120 + row * 130
+            )
             assert client.post("/api/calibration/homography/sweep").status_code == 200
 
         view = client.get("/api/calibration/homography/session").json()
@@ -414,7 +427,9 @@ class TestCalibrationTargets:
         _start_and_anchor(client)
         for i in range(9):
             row, col = divmod(i, 3)
-            gui._latest_image["path"] = _write_block_image(img_dir, f"{i:02d}_pt.jpeg", 150 + col * 170, 120 + row * 130)
+            gui._latest_image["path"] = _write_block_image(
+                img_dir, f"{i:02d}_pt.jpeg", 150 + col * 170, 120 + row * 130
+            )
             assert client.post("/api/calibration/homography/sweep").status_code == 200
         assert client.post("/api/calibration/homography/finish").status_code == 200
 
@@ -423,3 +438,91 @@ class TestCalibrationTargets:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             assert "purpose_defaults" not in meta
             assert "purpose_layers" not in meta  # #132 指针字段退役后也不再生
+
+
+class TestAnchorValidation:
+    """issue #190 anchor 校验链 + finish 质量门（#161/#181 诊断定案）。
+
+    夹具观察位 z=0.15m；anchor 校验要求当前 z 至少低 50mm（anchor_min_drop_m 默认）。
+    """
+
+    def test_anchor_at_observation_pose_rejected_then_retry_ok(self, calibration_app):
+        """臂停在观察位直接 anchor → 400 拒绝（明确提示移到物块正上方）；
+        会话停在 anchor 阶段，移臂降下后重试通过。"""
+        from embodied_agent.robot.pose import RobotPose
+
+        client, _, gui = calibration_app
+        gui._robot_state["pose"] = RobotPose(x=0.3, y=0.1, z=0.15)  # 观察位高度
+
+        assert client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"}).status_code == 200
+        resp = client.post("/api/calibration/homography/anchor")
+        assert resp.status_code == 400
+        assert "物块正上方" in resp.json()["detail"]
+        # 拒绝不推进状态机：仍可重试
+        assert client.get("/api/calibration/homography/session").json()["phase"] == "anchor"
+
+        gui._robot_state["pose"] = RobotPose(x=0.32, y=0.12, z=0.09)  # 降到物块上方
+        resp = client.post("/api/calibration/homography/anchor")
+        assert resp.status_code == 200
+        assert resp.json()["anchor"]["z"] == pytest.approx(0.09)
+
+    def test_anchor_insufficient_drop_rejected(self, calibration_app):
+        """z 仅比观察位低 30mm（< 50mm 阈值）→ 拒绝。"""
+        from embodied_agent.robot.pose import RobotPose
+
+        client, _, gui = calibration_app
+        gui._robot_state["pose"] = RobotPose(x=0.3, y=0.1, z=0.12)
+
+        assert client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"}).status_code == 200
+        resp = client.post("/api/calibration/homography/anchor")
+        assert resp.status_code == 400
+        assert "物块正上方" in resp.json()["detail"]
+
+    def test_finish_warns_when_anchor_z_close_to_obs(self, calibration_app):
+        """质量门：finish 手动修正 anchor_z 到观察位附近 → 警告疑似观察位 anchor（不阻断）。"""
+        client, tmp_path, gui = calibration_app
+        img_dir = tmp_path / "images"
+
+        _start_and_anchor(client)
+        for i in range(9):
+            row, col = divmod(i, 3)
+            gui._latest_image["path"] = _write_block_image(
+                img_dir, f"{i:02d}_pt.jpeg", 150 + col * 170, 120 + row * 130
+            )
+            assert client.post("/api/calibration/homography/sweep").status_code == 200
+
+        resp = client.post("/api/calibration/homography/finish", json={"anchor_z": 0.14})  # 距观察位仅 10mm
+        assert resp.status_code == 200
+        warnings = resp.json()["warnings"]
+        assert any("疑似在观察位" in w for w in warnings)
+
+    def test_finish_warns_when_confirmed_ratio_low(self, calibration_app):
+        """质量门：9 点中 4 点检测失败（confirmed 5/9 < 67%）→ 警告覆盖率偏低（不阻断）。"""
+        client, tmp_path, gui = calibration_app
+        img_dir = tmp_path / "images"
+
+        blank = np.zeros((480, 640, 3), dtype=np.uint8)
+        blank[:] = (40, 40, 40)
+        blank_path = str(img_dir / "blank.jpeg")
+        cv2.imwrite(blank_path, blank)
+
+        _start_and_anchor(client)
+        confirmed = 0
+        for i in range(9):
+            if i < 5:
+                row, col = divmod(i, 3)
+                gui._latest_image["path"] = _write_block_image(
+                    img_dir, f"{i:02d}_pt.jpeg", 150 + col * 170, 120 + row * 130
+                )
+                confirmed += 1
+            else:
+                gui._latest_image["path"] = blank_path
+            assert client.post("/api/calibration/homography/sweep").status_code == 200
+
+        resp = client.post("/api/calibration/homography/finish")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["point_count"] == confirmed == 5
+        assert any("覆盖率偏低" in w for w in data["warnings"])
+        # anchor_z 正常（0.09 vs 观察位 0.15）→ 无观察位警告
+        assert not any("疑似在观察位" in w for w in data["warnings"])

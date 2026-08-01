@@ -62,6 +62,10 @@ class AppConfig(BaseSettings):
     speed_gear_travel: str = "MEDIUM"  # 空载长距离移动（观察位/回原点/坐标移动）；点动 move_rel/rotate_rel 不受影响
     speed_gear_calibration: str = "SLOW"  # 标定扫点/偏移校核的移动（慢速优先）
 
+    # ─── 标定质量门（issue #190，GUI 九点标定 anchor 校验链）───
+    anchor_min_drop_m: float = 0.05  # anchor 校验：anchor 位姿 z 须比观察位 z 至少低该值（米），防观察位直接 anchor
+    sweep_min_confirmed_ratio: float = 0.67  # finish 质量门：confirmed 点占比低于该值时警告复核（不阻断）
+
     # ─── 视觉参数 ───
     vision_backend: str = "vm"  # "vm" | "opencv"：检测后端切换
     vision_timeout: float = 5.0
@@ -156,6 +160,10 @@ class AppConfig(BaseSettings):
                 "speed_gear_ascend": self.speed_gear_ascend,
                 "speed_gear_travel": self.speed_gear_travel,
                 "speed_gear_calibration": self.speed_gear_calibration,
+            },
+            "标定": {
+                "anchor_min_drop_m": self.anchor_min_drop_m,
+                "sweep_min_confirmed_ratio": self.sweep_min_confirmed_ratio,
             },
             "视觉": {
                 "vision_backend": self.vision_backend,
