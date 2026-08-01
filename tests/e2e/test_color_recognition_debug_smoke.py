@@ -107,8 +107,20 @@ async def test_two_step_debug_session_runs_through_external_smoke_services(tmp_p
     robot_client = RobotClient("127.0.0.1", robot_port, timeout=5.0)
     vm_client = VmClient("127.0.0.1", vm_port, timeout=5.0, image_dir=str(image_dir))
     robot = RobotService(robot_client, waypoints, config, transform)
+    # 标定数据物化到 tmp（issue #159 用途文件夹隔离）：真实数据复制后，若 tray_floor
+    # 文件夹缺失则从 tray_block_top 复制一份——冒烟合成场景两层几何一致（不区分槽底/块顶
+    # 高度），业务链路要验证的是"按用途文件夹取层"，不是两层的高度差。
+    import shutil
+
+    homo_src = _ROOT / "data" / "calibration" / "homography"
+    homo_dir = tmp_path / "homography"
+    shutil.copytree(homo_src, homo_dir)
+    floor_dir = homo_dir / "target_area_obs" / "tray_floor"
+    top_dir = homo_dir / "target_area_obs" / "tray_block_top"
+    if not floor_dir.is_dir() and top_dir.is_dir():
+        shutil.copytree(top_dir, floor_dir)
     backend = OpenCVDetectBackend.load_all(
-        base_dir=_ROOT / "data" / "calibration" / "homography",
+        base_dir=homo_dir,
         image_dir=str(image_dir),
         vm_client=vm_client,
         color_profiles=ColorProfileStore(base_dir=_ROOT / "data" / "calibration" / "colors"),
