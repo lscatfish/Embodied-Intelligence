@@ -177,7 +177,7 @@ class TestCalibrationRealDetection:
 
         async def fake_pose():
             p = MagicMock()
-            p.x, p.y, p.z = 0.3, 0.1, 0.15
+            p.x, p.y, p.z = 0.3, 0.1, 0.09  # anchor 预备位（z 低于观察位 0.15，过 issue #190 校验）
             return p
 
         robot.get_pose = AsyncMock(side_effect=fake_pose)
