@@ -273,9 +273,18 @@ class VisionService:
     async def confirm_placed(
         self, tray_color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None, purpose: str | None = None
     ) -> bool:
-        """放置后复测：T_ 色块被遮挡/消失 = 放置成功；仍清晰可见 = 疑似未放上。"""
+        """放置后复测：T_ 色块被遮挡/消失 = 放置成功；仍清晰可见 = 疑似未放上。
+
+        空检出双帧确认（issue #193）：放置确认与托盘检测共用的检测器并不稳健，
+        单帧漏检会把"放置失败"误判为成功（带块上移/空中掉落场景的复检盲区）。
+        首帧空检出时重拍一帧复核，两帧皆空才判成功；复核帧检出托盘则维持
+        失败结论。首帧即检出（失败路径）不多拍，零额外耗时。
+        """
         tray = await self.find_tray(tray_color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
-        return tray is None
+        if tray is not None:
+            return False
+        retry = await self.find_tray(tray_color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
+        return retry is None
 
     # ─── 标定热更新（九点标定完成/删层/切默认后由路由调用） ───
 

@@ -5,7 +5,8 @@
   → AssemblyTaskRunner（拍任务卡 → 真实 LM Studio 解析 → 3 点采样建图 → 6 步抓放复测）；
 - 真实 TCP 客户端：VmClient / RobotClient ↔ 两个编程式拉起的冒烟服务；
 - VM 冒烟（backend="opencv"，仅 CAPTURE）：load_replay_pool 装载 tests/data/pack4_task2/
-  的 55 张录制照片，按时间线事件序喂图；颜色查询回 ERROR，视觉检测全走业务自己的
+  的 55 张录制照片，按时间线事件序喂图（建图去重剔除 12 张、复测双帧确认各补 1 次，
+  实际消费 49 次 CAPTURE）；颜色查询回 ERROR，视觉检测全走业务自己的
   OpenCVDetectBackend（测试集标定：homography 用途文件夹 + 颜色档案）——视觉算法在回路里；
 - aubo 冒烟：ArmState 初始位姿 = 测试集 waypoints.json 的 home，指令环形日志留证。
 
@@ -66,8 +67,9 @@ _LIVE = AppConfig()
 # 录制当次 AI 从任务卡解析出的 6 步（timeline.json recap 事件原样）
 EXPECTED_PLACED = {"橙": "绿", "绿": "黄", "红": "紫", "紫": "红", "黄": "蓝", "蓝": "橙"}
 # 建图位姿去重（issue #187）后业务不再在被去重的站位拍照：pack4 的 left/right==home，
-# 每色每区 right 与 left 重复被去重 → 建图 36→24，回放池按新 CAPTURE 序列剔除 12 张
-EXPECTED_CAPTURES = 43  # 1 任务卡 + 24 建图 + 18 抓放复测
+# 每色每区 right 与 left 重复被去重 → 建图 36→24，回放池按新 CAPTURE 序列剔除 12 张；
+# confirm_placed 空检出双帧确认（issue #193）后每步复测拍两帧 → 6 张复测照各喂两次 +6
+EXPECTED_CAPTURES = 49  # 1 任务卡 + 24 建图 + 18 抓放复测 + 6 复测双帧（issue #193）
 
 
 def _dedup_skipped_waypoints() -> set[str]:
@@ -139,13 +141,18 @@ class ReplaySpeech:
 @pytest_asyncio.fixture
 async def replay_stack(tmp_path):
     """全栈回放：VM 冒烟（回放池）+ aubo 冒烟（测试集 home 位姿）+ 真实业务服务对象。"""
-    # ── VM 冒烟：opencv 模式（颜色查询回 ERROR）+ 55 张录制照片回放池 ──
+    # ── VM 冒烟：opencv 模式（颜色查询回 ERROR）+ 录制照片回放池（49 条：剔除+双帧后） ──
     image_dir = tmp_path / "images"
     image_dir.mkdir()
     vm_server = smoke.VmSmokeServer(
         ("127.0.0.1", 0), smoke.Scene({}), "block", image_dir=str(image_dir), backend="opencv"
     )
-    pool_state = load_replay_pool(vm_server, DATASET, skip_waypoints=_dedup_skipped_waypoints())
+    pool_state = load_replay_pool(
+        vm_server,
+        DATASET,
+        skip_waypoints=_dedup_skipped_waypoints(),
+        repeat_consecutive_same_waypoint=True,  # 复测照双帧确认各喂两次（issue #193）
+    )
     assert pool_state["total"] == EXPECTED_CAPTURES
     vm_thread = threading.Thread(target=vm_server.serve_forever, daemon=True)
     vm_thread.start()
@@ -252,7 +259,7 @@ class TestE2EReplayPack4Task2:
         assert commands.count("GRIP") == 6
         assert commands.count("RELEASE") == 6
 
-        # ── VM 回放池：55 张照片按序全部消费（1 任务卡 + 36 建图 + 18 抓放复测） ──
+        # ── VM 回放池：照片按序全部消费（1 任务卡 + 24 建图 + 18 抓放复测 + 6 复测双帧） ──
         assert vm_server.pool_index > 10
         assert vm_server.pool_index == EXPECTED_CAPTURES
 
