@@ -65,7 +65,33 @@ _LIVE = AppConfig()
 
 # 录制当次 AI 从任务卡解析出的 6 步（timeline.json recap 事件原样）
 EXPECTED_PLACED = {"橙": "绿", "绿": "黄", "红": "紫", "紫": "红", "黄": "蓝", "蓝": "橙"}
-EXPECTED_CAPTURES = 55  # 1 任务卡 + 36 建图 + 18 抓放复测（见模块 docstring）
+# 建图位姿去重（issue #187）后业务不再在被去重的站位拍照：pack4 的 left/right==home，
+# 每色每区 right 与 left 重复被去重 → 建图 36→24，回放池按新 CAPTURE 序列剔除 12 张
+EXPECTED_CAPTURES = 43  # 1 任务卡 + 24 建图 + 18 抓放复测
+
+
+def _dedup_skipped_waypoints() -> set[str]:
+    """与 src 建图位姿去重（_STATION_DEDUP_M）同口径：数据集点位中与前序站位重复的被跳过。"""
+    import math
+
+    wp = json.loads((DATASET / "waypoints.json").read_text(encoding="utf-8"))
+    groups = [
+        ["source_area_obs", "source_area_left", "source_area_right"],
+        ["target_area_obs", "target_area_left", "target_area_right"],
+    ]
+    skipped: set[str] = set()
+    for group in groups:
+        visited: list[tuple[float, float, float]] = []
+        for name in group:
+            w = wp.get(name)
+            if w is None:
+                continue
+            pos = (w["x"], w["y"], w["z"])
+            if any(math.dist(pos, v) < 0.02 for v in visited):
+                skipped.add(name)
+            else:
+                visited.append(pos)
+    return skipped
 
 
 def _lm_studio_up() -> bool:
@@ -119,7 +145,7 @@ async def replay_stack(tmp_path):
     vm_server = smoke.VmSmokeServer(
         ("127.0.0.1", 0), smoke.Scene({}), "block", image_dir=str(image_dir), backend="opencv"
     )
-    pool_state = load_replay_pool(vm_server, DATASET)
+    pool_state = load_replay_pool(vm_server, DATASET, skip_waypoints=_dedup_skipped_waypoints())
     assert pool_state["total"] == EXPECTED_CAPTURES
     vm_thread = threading.Thread(target=vm_server.serve_forever, daemon=True)
     vm_thread.start()

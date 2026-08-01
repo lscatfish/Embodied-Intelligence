@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 
 from embodied_agent.agent.context import TaskCancelledError
@@ -34,6 +35,32 @@ _CONFIRMATION_LOG_TEXT = {
     PlacementConfirmation.FAILED: "复测异常",
     PlacementConfirmation.INDETERMINATE: "同色不可视觉判定",
 }
+
+# ─── 建图退化治理（issue #187，诊断 #178/#179/#181）───
+# 回退策略是去重而非关闭：站位将来真示教后多点采样自动恢复。
+_STATION_DEDUP_M = 0.02  # 站位位姿去重阈值（米）：与本次已到访站位距离小于它则跳过
+_SAMPLE_OUTLIER_M = 0.05  # 样本合理性门（米）：偏离 obs 基准样本超过它则拒绝纳入平均
+
+
+def _accept_samples(samples: list[tuple[float, float]]) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """样本合理性门：以首个（obs 站位）样本为基准，剔除发散样本。
+
+    返回 (accepted, rejected)。诊断依据：未示教采样位拍到同色他物（红托盘当红块）时，
+    发散样本会把建图基准拉偏 16~21cm（pack2 实测），有检出即平均是污染源。
+    """
+    if not samples:
+        return [], []
+    base = samples[0]
+    accepted = [s for s in samples if math.dist(s, base) <= _SAMPLE_OUTLIER_M]
+    return accepted, [s for s in samples if math.dist(s, base) > _SAMPLE_OUTLIER_M]
+
+
+def _pose_distance(a, b) -> float:
+    return math.dist((a.x, a.y, a.z), (b.x, b.y, b.z))
+
+
+def _quat_norm(pose) -> float:
+    return (pose.qw**2 + pose.qx**2 + pose.qy**2 + pose.qz**2) ** 0.5
 
 
 class AssemblyTaskRunner(BaseTask):
@@ -83,7 +110,7 @@ class AssemblyTaskRunner(BaseTask):
 
         # 3. 可选：3 点采样建图（CAPTURE_POSITIONS=3）
         if ctx.config.capture_positions == 3:
-            await self._initial_mapping()
+            await self._initial_mapping(result.tasks)
             ctx.check_cancel()
 
         # 4. 逐条执行装配
@@ -153,16 +180,33 @@ class AssemblyTaskRunner(BaseTask):
 
     # ─── 3 点采样建图 ───
 
-    async def _initial_mapping(self) -> None:
-        """3 位置采样源区/目标区所有颜色，平均基坐标写入 WorldState.mapped。"""
+    async def _initial_mapping(self, tasks: list[AssemblyTask] | None = None) -> None:
+        """3 位置采样源区/目标区颜色，平均基坐标写入 WorldState.mapped。
+
+        tasks 给出时按需扫描（B 区只块色、T 区只盘色），否则全 6 色。
+        退化治理（issue #187）：位姿无效站位拒往、重复站位去重、发散样本拒入平均——
+        回退是去重而非关闭，站位真示教后多点采样自动恢复。
+        """
         ctx = self.ctx
+        block_colors = {to_zh(t.block_color) for t in tasks} if tasks else set(ZH_TO_EN)
+        tray_colors = {to_zh(t.target_color) for t in tasks} if tasks else set(ZH_TO_EN)
+        area_colors = {"B": block_colors, "T": tray_colors}
         ctx.log("agent", "mapping_start", "开始 3 点采样建图")
         for area, waypoints in _SAMPLE_POSITIONS.items():
-            for color_zh in ZH_TO_EN:
+            for color_zh in (c for c in ZH_TO_EN if c in area_colors[area]):
                 samples: list[tuple[float, float]] = []
+                visited: list = []  # 本颜色已到访站位（位姿去重，每色重置）
                 for wp in waypoints:
                     ctx.check_cancel()
+                    target = ctx.robot.waypoint_pose(wp)
+                    if target is None or _quat_norm(target) < 0.5:
+                        ctx.log("agent", "mapping_skip_invalid", f"站位 {wp} 位姿无效（未示教占位），跳过")
+                        continue
+                    if any(_pose_distance(target, v) < _STATION_DEDUP_M for v in visited):
+                        ctx.log("agent", "mapping_skip_dup", f"站位 {wp} 与已到访站位重复，去重跳过")
+                        continue
                     await self._goto_obs(wp)
+                    visited.append(target)
                     pose = await ctx.robot.get_pose()
                     calib_wp = _CALIB_OWNER.get(wp, wp)
                     if area == "B":
@@ -171,10 +215,17 @@ class AssemblyTaskRunner(BaseTask):
                         objs = await ctx.vision.detect_trays(color_zh, pose, waypoint=calib_wp)
                     if objs:
                         samples.append(ctx.vision.base_position(objs[0]))
-                if samples:
+                accepted, rejected = _accept_samples(samples)
+                if rejected:
+                    ctx.log(
+                        "agent",
+                        "mapping_sample_rejected",
+                        f"{area}_{color_zh} 拒绝 {len(rejected)} 个发散样本（疑似拍到区域外同色物体）",
+                    )
+                if accepted:
                     avg = (
-                        sum(s[0] for s in samples) / len(samples),
-                        sum(s[1] for s in samples) / len(samples),
+                        sum(s[0] for s in accepted) / len(accepted),
+                        sum(s[1] for s in accepted) / len(accepted),
                     )
                     ctx.world.set_mapped(f"{area}_{color_zh}", avg)
         ctx.log("agent", "mapping_done", f"建图完成，{len(ctx.world.mapped)} 个基准位置")

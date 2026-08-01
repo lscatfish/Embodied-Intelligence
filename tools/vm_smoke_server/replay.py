@@ -17,12 +17,17 @@ except ImportError:
     from server import VmSmokeServer
 
 
-def load_replay_pool(server: VmSmokeServer, dataset_dir: Path | str) -> dict:
-    """把管线测试集目录装进 VM 冒烟服务，返回池状态快照。"""
+def load_replay_pool(server: VmSmokeServer, dataset_dir: Path | str, skip_waypoints: set[str] | None = None) -> dict:
+    """把管线测试集目录装进 VM 冒烟服务，返回池状态快照。
+
+    skip_waypoints：不从池装载这些点位的照片——业务行为演进（如建图位姿去重，
+    issue #187）后不再在这些站位拍照，对应的录制照片按新 CAPTURE 序列剔除。
+    """
     ds = Path(dataset_dir)
     timeline = json.loads((ds / "timeline.json").read_text(encoding="utf-8"))
+    skip = skip_waypoints or set()
     photos = sorted(
-        (p for p in timeline["photos"] if p.get("capture_event_idx") is not None),
+        (p for p in timeline["photos"] if p.get("capture_event_idx") is not None and p.get("waypoint") not in skip),
         key=lambda p: p["capture_event_idx"],
     )
     entries = []
