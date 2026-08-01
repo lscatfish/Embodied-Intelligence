@@ -44,6 +44,9 @@ class _Robot:
     def __init__(self, *, fail_place: bool = False):
         self._fail_place = fail_place
 
+    def waypoint_pose(self, name):
+        return None  # 无点位表：跳过判定不适用，维持 goto 语义（issue #188 接口）
+
     async def goto_waypoint(self, waypoint):
         pass
 
