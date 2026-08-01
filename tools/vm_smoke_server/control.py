@@ -83,6 +83,8 @@ class ControlHTTPHandler(socketserver.StreamRequestHandler):
         elif method == "POST" and path == "/pool/reset":
             vm_server.reset_pointer()
             self._respond(200, b'{"ok":true}', "application/json")
+        elif method == "POST" and path == "/pool/replay":
+            self._handle_pool_replay(vm_server, json.loads(self._read_body(content_length)) if content_length else {})
         elif method == "GET" and path == "/pool/thumb":
             self._handle_pool_thumb(vm_server, query)
         else:
@@ -137,6 +139,24 @@ class ControlHTTPHandler(socketserver.StreamRequestHandler):
             self._respond(400, json.dumps({"error": str(exc)}).encode(), "application/json")
             return
         self._respond(200, b'{"ok":true}', "application/json")
+
+    def _handle_pool_replay(self, vm_server: VmSmokeServer, data: dict) -> None:
+        """POST /pool/replay {"dataset_dir": "..."}：从管线测试集目录装载回放池。"""
+        dataset_dir = data.get("dataset_dir", "")
+        if not dataset_dir:
+            self._respond(400, b'{"error":"missing dataset_dir"}', "application/json")
+            return
+        try:
+            from .replay import load_replay_pool
+        except ImportError:
+            from replay import load_replay_pool
+        try:
+            state = load_replay_pool(vm_server, dataset_dir)
+        except (FileNotFoundError, ValueError, KeyError) as exc:
+            self._respond(400, json.dumps({"error": str(exc)}).encode(), "application/json")
+            return
+        print(f"  回放池装载 -> {state['total']} 张（{dataset_dir}）", flush=True)
+        self._respond(200, json.dumps(state).encode(), "application/json")
 
     def _handle_pool_thumb(self, vm_server: VmSmokeServer, query: str) -> None:
         params = parse_qs(query)

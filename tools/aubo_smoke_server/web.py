@@ -48,6 +48,7 @@ def create_web_app(state: ArmState, presets_path: str) -> web.Application:
     app.router.add_get("/api/config", _handle_get_config)
     app.router.add_post("/api/config", _handle_set_config)
     app.router.add_post("/api/command", _handle_command)
+    app.router.add_get("/api/commands", _handle_get_commands)
     app.router.add_get("/api/connections", _handle_connections)
     return app
 
@@ -162,6 +163,19 @@ async def _handle_command(request: web.Request) -> web.Response:
     command = body.get("command", "")
     response = handle_command(state, command)
     return web.json_response({"response": response})
+
+
+async def _handle_get_commands(request: web.Request) -> web.Response:
+    """GET /api/commands?limit=N&cmd=MOVEJ：指令环形日志查询（回放比对用）。"""
+    state: ArmState = request.app["state"]
+    entries = list(state.command_log)
+    cmd_filter = request.query.get("cmd", "").strip().upper()
+    if cmd_filter:
+        entries = [e for e in entries if e["command"] == cmd_filter]
+    limit = request.query.get("limit", "").strip()
+    if limit.isdigit():
+        entries = entries[-int(limit) :]
+    return web.json_response({"commands": entries, "total": len(state.command_log)})
 
 
 async def _handle_connections(request: web.Request) -> web.Response:

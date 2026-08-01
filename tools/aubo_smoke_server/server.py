@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 from .state import ArmState, check_ik
 
@@ -182,6 +183,8 @@ async def _handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWri
 
             response = handle_command(state, line)
             logger.debug("[%s:%s] %s -> %s", peer[0], peer[1], line, response)
+            cmd_name = line.strip().split(",", 1)[0].strip().upper()
+            state.command_log.append({"time": time.time(), "command": cmd_name, "raw": line, "response": response})
             writer.write((response + "\n").encode("ascii"))
             await writer.drain()
     except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError):
