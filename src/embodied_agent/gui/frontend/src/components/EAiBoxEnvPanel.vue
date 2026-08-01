@@ -1,11 +1,11 @@
 <template>
   <div class="panel">
-    <h3>{{ $t('aiBoxEnvPanel.title') }}<button class="save-btn" @click="save" :disabled="saving">{{ saving ? '...' : $t('aiBoxEnvPanel.save') }}</button>
+    <h3>{{ $t('eaiBoxEnvPanel.title') }}<button class="save-btn" @click="save" :disabled="saving">{{ saving ? '...' : $t('eaiBoxEnvPanel.save') }}</button>
     </h3>
     <div v-for="key in keys" :key="key" class="field">
-      <label>{{ $t(`aiBoxEnvPanel.fields.${key}`) }}</label>
-      <select v-if="key === 'AI_BOX_PC_HOST' && hostIps.length" v-model="form[key]" class="ip-select">
-        <option v-for="ip in hostIps" :key="ip.ip" :value="ip.ip">{{ ip.ip }} ({{ $t('aiBoxEnvPanel.kinds.' + ip.kind) }} - {{ ip.name }})</option>
+      <label>{{ $t(`eaiBoxEnvPanel.fields.${key}`) }}</label>
+      <select v-if="key === 'AUBO_SPEECH_BRIDGE_TARGET_HOST' && hostIps.length" v-model="form[key]" class="ip-select">
+        <option v-for="ip in hostIps" :key="ip.ip" :value="ip.ip">{{ ip.ip }} ({{ $t('eaiBoxEnvPanel.kinds.' + ip.kind) }} - {{ ip.name }})</option>
       </select>
       <input v-else v-model="form[key]" />
     </div>
@@ -17,18 +17,19 @@
 import { api } from '../api.js'
 
 const KEYS = [
-  'AI_BOX_PC_HOST',
-  'AI_BOX_PC_PORT',
-  'AI_BOX_SAMPLE_RATE',
-  'AI_BOX_CHANNELS',
-  'AI_BOX_SAMPLE_WIDTH',
-  'AI_BOX_CHUNK_MS',
+  'AUBO_SPEECH_BRIDGE_TARGET_HOST',
+  'AUBO_SPEECH_PC_HTTP_PORT',
+  'AUBO_SPEECH_LOG_INGEST_PORT',
+  'AUBO_SPEECH_SAMPLE_RATE',
+  'AUBO_SPEECH_CHANNELS',
+  'AUBO_SPEECH_SAMPLE_WIDTH',
+  'AUBO_SPEECH_BRIDGE_CHUNK_MS',
 ]
 
 const DEFAULT_IP_PATTERN = /^192\.168\.\d+\.\d+$|^(10\.|172\.(1[6-9]|2\d|3[01])\.)/
 
 export default {
-  name: 'AiBoxEnvPanel',
+  name: 'EaiBoxEnvPanel',
   data() {
     return {
       keys: KEYS,
@@ -48,7 +49,7 @@ export default {
         const res = await api.getEaiBoxEnv()
         if (res.ok) this.form = { ...res.data }
       } catch (e) {
-        this.show(false, this.$t('aiBoxEnvPanel.loadFailed') + e)
+        this.show(false, this.$t('eaiBoxEnvPanel.loadFailed') + e)
       }
     },
     async loadHostIps() {
@@ -56,8 +57,9 @@ export default {
         const res = await api.getHostIps()
         if (!res.ok || !res.ips) return
         this.hostIps = res.ips
-        const hostKey = 'AI_BOX_PC_HOST'
+        const hostKey = 'AUBO_SPEECH_BRIDGE_TARGET_HOST'
         const current = (this.form[hostKey] || '').trim()
+        // 如果当前值是占位符或空，自动填入优先级最高的 IP（有线/交换机优先）
         if (!current || current === '192.168.0.100' || DEFAULT_IP_PATTERN.test(current)) {
           const best = res.ips[0]
           if (best) {
@@ -65,6 +67,7 @@ export default {
           }
         }
       } catch (e) {
+        // 自动获取失败不阻塞，用户可手动填写
         console.warn('host ips detection failed:', e)
       }
     },
@@ -73,12 +76,12 @@ export default {
       try {
         const res = await api.updateEaiBoxEnv(this.form)
         if (res.ok) {
-          this.show(true, this.$t('aiBoxEnvPanel.saved'))
+          this.show(true, this.$t('eaiBoxEnvPanel.saved'))
         } else {
-          this.show(false, this.$t('aiBoxEnvPanel.saveFailed') + (res.detail || 'unknown'))
+          this.show(false, this.$t('eaiBoxEnvPanel.saveFailed') + (res.detail || 'unknown'))
         }
       } catch (e) {
-        this.show(false, this.$t('aiBoxEnvPanel.saveFailed') + e)
+        this.show(false, this.$t('eaiBoxEnvPanel.saveFailed') + e)
       } finally {
         this.saving = false
       }
