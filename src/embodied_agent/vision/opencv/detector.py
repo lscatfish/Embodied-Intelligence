@@ -5,14 +5,18 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from embodied_agent.vision.opencv.lighting import BOOSTED_CLOSE_KERNEL, boost_saturation_if_washed
+
 # 默认 HSV 阈值（H: 0-179, S/V: 0-255）。红色跨越 H=0/179 边界，用两组。
+# 橙/黄边界定在 24/25：gamma 洗白相机的黄色物块实测 H=25（issue #141），
+# 旧边界 25/26 会把黄块漏进橙色、黄色自身永远漏检。
 DEFAULT_THRESHOLDS: dict[str, list[dict[str, tuple[int, int]]]] = {
     "RED": [
         {"H": (0, 10), "S": (100, 255), "V": (100, 255)},
         {"H": (170, 179), "S": (100, 255), "V": (100, 255)},
     ],
-    "ORANGE": [{"H": (11, 25), "S": (100, 255), "V": (100, 255)}],
-    "YELLOW": [{"H": (26, 40), "S": (100, 255), "V": (100, 255)}],
+    "ORANGE": [{"H": (11, 24), "S": (100, 255), "V": (100, 255)}],
+    "YELLOW": [{"H": (25, 40), "S": (100, 255), "V": (100, 255)}],
     "GREEN": [{"H": (41, 90), "S": (80, 255), "V": (80, 255)}],
     "BLUE": [{"H": (91, 130), "S": (100, 255), "V": (100, 255)}],
     "PURPLE": [{"H": (131, 169), "S": (80, 255), "V": (80, 255)}],
@@ -71,16 +75,23 @@ class ColorDetector:
             - {"ranges", "area": (下限,上限)}：旧形态，视为单个匹配器。
             None 时用默认阈值与默认面积规则。
         所有模式最终都必须通过实心正方形约束。
+        默认阈值路径（profile=None）先做低饱和自适应增强（gamma 洗白场景，issue #141）；
+        档案路径始终用原图——档案的 S 值域与采样时一致，不可增强。
         返回 [{"center_u", "center_v", "angle_deg", "area", "corners_px"}, ...]
         """
         color_upper = color.upper()
+        close_kernel: int | None = None
+        if profile is None:
+            image, boosted = boost_saturation_if_washed(image)
+            if boosted:
+                close_kernel = BOOSTED_CLOSE_KERNEL
         blurred = cv2.GaussianBlur(image, (5, 5), 0)
         hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
         if profile is None:
             ranges = self._thresholds.get(color_upper)
             if ranges is None:
                 return []
-            detections = self._detect_with(hsv, image.shape, ranges, area_window=None)
+            detections = self._detect_with(hsv, image.shape, ranges, area_window=None, close_kernel=close_kernel)
             return [det for det in detections if self.is_square_block(det)]
 
         matchers = profile.get("matchers") or [profile]  # 旧形态 {"ranges","area"} → 单匹配器
@@ -194,11 +205,15 @@ class ColorDetector:
         area_window: tuple[float, float] | None,
         *,
         require_block_shape: bool = False,
+        close_kernel: int | None = None,
     ) -> list[dict]:
-        """单组范围 + 单个面积窗口的检测管线；HSV 由 detect 预处理一次后传入。"""
+        """单组范围 + 单个面积窗口的检测管线；HSV 由 detect 预处理一次后传入。
+
+        close_kernel: 闭运算核大小覆盖（洗白增强场景掩码碎裂需更大核），None 用默认。
+        """
         mask = self._build_mask(hsv, ranges)
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        close_size = 7 if require_block_shape else 5
+        close_size = close_kernel if close_kernel is not None else (7 if require_block_shape else 5)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((close_size, close_size), np.uint8))
 
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
