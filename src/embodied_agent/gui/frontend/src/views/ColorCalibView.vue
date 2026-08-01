@@ -76,7 +76,7 @@
       <div v-else class="dim">{{ $t('colorCalib.noSamples') }}</div>
     </div>
 
-    <div v-if="message" class="toast" :class="{ error: messageIsError }">{{ message }}</div>
+    <div v-if="message" class="toast" :class="{ error: messageKind === 'error', warning: messageKind === 'warning' }">{{ message }}</div>
   </div>
 </template>
 
@@ -104,7 +104,7 @@ export default {
       waypoint: 'source_area_obs',
       busy: false,
       message: '',
-      messageIsError: false,
+      messageKind: 'info', // info | warning | error
       imageFilename: '',
       candidates: [],
       profileState: 'default',
@@ -137,18 +137,19 @@ export default {
     await Promise.all([this.loadZones(), this.loadProfile()])
   },
   methods: {
-    notify(text, isError = false) {
+    notify(text, kind = 'info') {
       this.message = text
-      this.messageIsError = isError
+      this.messageKind = kind
       clearTimeout(this._toastTimer)
-      this._toastTimer = setTimeout(() => { this.message = '' }, 4000)
+      // 警告需要阅读时间，比成功/错误提示多停留一倍
+      this._toastTimer = setTimeout(() => { this.message = '' }, kind === 'warning' ? 8000 : 4000)
     },
     async run(fn) {
       this.busy = true
       try {
         await fn()
       } catch (e) {
-        this.notify(String(e.message || e), true)
+        this.notify(String(e.message || e), 'error')
       } finally {
         this.busy = false
       }
@@ -191,7 +192,12 @@ export default {
       payload.corners_px = this.selection ? this.candidates[this.selection.index].corners_px : this.quad
       await this.run(async () => {
         const res = await api.colorCalibSample(payload)
-        this.notify(this.$t('colorCalib.sampleOk', { color: colorEn, count: res.count }))
+        // 样本已入库；后端 warning（低饱和疑似框错）降级为警告提示，不打断流程（issue #141）
+        if (res.warning) {
+          this.notify(res.warning, 'warning')
+        } else {
+          this.notify(this.$t('colorCalib.sampleOk', { color: colorEn, count: res.count }))
+        }
         this.clearSelection()
         await this.loadProfile()
       })
@@ -437,6 +443,7 @@ th { background: #f9fafb; }
 .color-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
 .flag-row { background: #fef9c3; }
 .flag-tag { font-size: 11px; background: #facc15; color: #713f12; padding: 1px 6px; border-radius: 4px; margin-left: 6px; }
-.toast { position: fixed; bottom: 20px; right: 20px; background: #166534; color: #fff; padding: 10px 16px; border-radius: 6px; font-size: 13px; }
+.toast { position: fixed; bottom: 20px; right: 20px; background: #166534; color: #fff; padding: 10px 16px; border-radius: 6px; font-size: 13px; max-width: 420px; }
+.toast.warning { background: #b45309; }
 .toast.error { background: #991b1b; }
 </style>
