@@ -21,15 +21,22 @@ def load_replay_pool(
     server: VmSmokeServer,
     dataset_dir: Path | str,
     skip_waypoints: set[str] | None = None,
-    repeat_consecutive_same_waypoint: bool = False,
+    repeat_filenames: set[str] | None = None,
+    order: list[str] | None = None,
 ) -> dict:
     """把管线测试集目录装进 VM 冒烟服务，返回池状态快照。
 
     skip_waypoints：不从池装载这些点位的照片——业务行为演进（如建图位姿去重，
     issue #187）后不再在这些站位拍照，对应的录制照片按新 CAPTURE 序列剔除。
-    repeat_consecutive_same_waypoint：连续同点位的照片（抓放段的复测照）重复喂
-    两次——confirm_placed 空检出双帧确认（issue #193）后业务复测会拍两帧，
-    录制场景在两帧之间静态（臂停在观察位未动），同一张录制照喂两次即忠实回放。
+    repeat_filenames：这些文件名的照片各喂两次——confirm_placed 空检出双帧确认
+    （issue #193）后业务复测会拍两帧，录制场景在两帧之间静态（臂停在观察位未动），
+    同一张录制照喂两次即忠实回放。显式按文件名指定（不用位置启发式）：与 order
+    组合时先按 order 重排、再重复，重排后复测照与本步托盘照不再相邻，位置推断会
+    喂错内容。
+
+    order：过滤后照片的文件名重排（完整置换）——业务 CAPTURE 事件序变化（如拍摄路径
+    换序"先托盘后物块"，issue #188）时，录制顺序（先物块后托盘）按新业务序列重剪。
+    给定时必须与过滤后的照片集合一一对应，否则抛 ValueError。
     """
     ds = Path(dataset_dir)
     timeline = json.loads((ds / "timeline.json").read_text(encoding="utf-8"))
@@ -38,15 +45,25 @@ def load_replay_pool(
         (p for p in timeline["photos"] if p.get("capture_event_idx") is not None and p.get("waypoint") not in skip),
         key=lambda p: p["capture_event_idx"],
     )
+    if order is not None:
+        by_name = {p["filename"]: p for p in photos}
+        if len(order) != len(photos) or set(order) != set(by_name):
+            raise ValueError(
+                f"order 与过滤后照片集合不一致：order {len(order)} 张，过滤后 {len(photos)} 张"
+                "（order 必须是过滤后照片文件名的完整置换）"
+            )
+        photos = [by_name[name] for name in order]
+    repeat = repeat_filenames or set()
+    unknown = repeat - {p["filename"] for p in photos}
+    if unknown:
+        raise ValueError(f"repeat_filenames 含过滤后照片中不存在的文件名: {sorted(unknown)}")
     entries = []
-    prev_waypoint: str | None = None
     for p in photos:
         path = ds / "photos" / p["filename"]
         if not path.is_file():
             raise FileNotFoundError(f"清单引用但缺失的照片: {path}")
         entry = (p["filename"], p.get("waypoint"), path.read_bytes())
         entries.append(entry)
-        if repeat_consecutive_same_waypoint and p.get("waypoint") == prev_waypoint:
+        if p["filename"] in repeat:
             entries.append(entry)
-        prev_waypoint = p.get("waypoint")
     return server.commit_replay_pool(entries)

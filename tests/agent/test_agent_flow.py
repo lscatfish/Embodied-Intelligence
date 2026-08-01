@@ -54,6 +54,9 @@ class MockSpeech:
     async def speak_file(self, path):
         self.files.append(path)
 
+    async def cancel_speak(self):
+        self.cancelled = getattr(self, "cancelled", 0) + 1
+
     async def wait_for_tts_done(self, timeout=30.0):
         return True
 
@@ -98,13 +101,16 @@ class MockVm:
 
     region 由机械臂所在拍照位决定（MockRobotClient.move_joint 按目标 y 翻转），
     与真机语义一致：同一颜色查询，在物块区返回方块、在托盘区返回托盘。
-    tray_covered=True 时托盘区检测返回空（模拟被方块遮挡）。遮挡在离开托盘区
-    （下一步回物块区）时复位——真实世界遮挡是持续的，单 flag 无法按色跟踪，
-    复位是流程测试的务实建模（issue #193 双帧确认：遮挡须在托盘区持续存在）。
+    tray_covered=True 时托盘区检测返回空（模拟被方块遮挡）。遮挡按色持续：
+    release 遮挡的是本次放置的托盘色（_covered_color），其他颜色托盘仍可见
+    （issue #193 双帧确认要求遮挡持续 + issue #188 换序后下一步先查托盘，
+    简单的"离开托盘区复位"会把下一步的不同色托盘也误遮）。
     """
 
     def __init__(self):
         self.tray_covered = False
+        self._covered_color: str | None = None  # None = 遮挡所有色（测试直接置 flag 的旧语义）
+        self._last_tray_color: str | None = None
         self.region = "block"
 
     @property
@@ -119,14 +125,15 @@ class MockVm:
 
     async def detect_objects(self, color):
         if self.region == "block":
-            self.tray_covered = False  # 离开托盘区后遮挡复位（见类 docstring）
             return DetectResult(command=to_en(color), objects=[VisionObject(x=40.2, y=-15.3)])
-        if self.tray_covered:
-            return DetectResult(command=to_en(color), objects=[], not_found=True)
+        color_en = to_en(color)
+        if self.tray_covered and (self._covered_color is None or color_en == self._covered_color):
+            return DetectResult(command=color_en, objects=[], not_found=True)
+        self._last_tray_color = color_en  # release 据此确定遮挡的是哪色托盘
         # 不同颜色托盘返回不同坐标（避免与已放置位置混淆）
         idx = list(ZH_TO_EN).index(to_zh(color)) if to_zh(color) in ZH_TO_EN else 0
         return DetectResult(
-            command=to_en(color),
+            command=color_en,
             objects=[VisionObject(x=10.5 + idx * 20.0, y=30.2)],
         )
 
@@ -135,10 +142,16 @@ class MockVm:
 
 
 class MockRobotClient:
+    """位姿跟踪 mock：movej/movel 更新当前位姿，get_pose 返回真实所在（issue #188 起
+    单步循环按"当前位姿 vs 观察位点位"决定是否跳过 goto，mock 必须反映运动结果）。"""
+
+    _HOME_POSE = RobotPose(x=0.3, y=-0.2, z=0.15)  # 初始位姿 = source 拍照位
+
     def __init__(self, vm=None, move_delay=0.0):
         self.commands: list[str] = []
         self._vm = vm
         self._move_delay = move_delay
+        self._pose = self._HOME_POSE
 
     @property
     def is_connected(self):
@@ -154,11 +167,13 @@ class MockRobotClient:
         return True
 
     async def movej(self, pose, speed_gear=SpeedGear.MEDIUM):
+        self._pose = pose
         if self._vm is not None:
             self._vm.region = "tray" if pose.y > 0 else "block"  # 区域由机械臂所在拍照位决定
         return await self._rec("MOVEJ")
 
     async def movel(self, pose, speed_gear=SpeedGear.MEDIUM):
+        self._pose = pose
         return await self._rec("MOVEL")
 
     async def move_rel(self, *a, speed_gear=SpeedGear.MEDIUM):
@@ -174,6 +189,7 @@ class MockRobotClient:
         return await self._rec("ASCEND")
 
     async def go_home(self, speed_gear=SpeedGear.MEDIUM):
+        self._pose = self._HOME_POSE
         return await self._rec("HOME")
 
     async def grip(self):
@@ -182,6 +198,7 @@ class MockRobotClient:
     async def release(self):
         if self._vm is not None:
             self._vm.tray_covered = True  # 放下方块后托盘被遮挡
+            self._vm._covered_color = self._vm._last_tray_color  # 遮挡按色持续（见 MockVm）
         return await self._rec("RELEASE")
 
     async def light_on(self):
@@ -191,7 +208,7 @@ class MockRobotClient:
         return await self._rec("LIGHT_OFF")
 
     async def get_pose(self):
-        return RobotPose(x=0.3, y=-0.2, z=0.15)
+        return self._pose
 
 
 # ─── 上下文工厂 ───
@@ -504,21 +521,47 @@ class TestAssemblyTask:
 
     @pytest.mark.asyncio
     async def test_block_missing_skipped(self, tmp_path):
-        """源区找不到方块 → 播报缺失并跳过。"""
+        """托盘定位成功而源区找不到方块 → 播报缺失并跳过（issue #188 换序后先拍托盘）。"""
 
-        class EmptyVm(MockVm):
+        class NoBlockVm(MockVm):
             async def detect_objects(self, color):
-                return DetectResult(command=to_en(color), objects=[], not_found=True)
+                if self.region == "block":
+                    return DetectResult(command=to_en(color), objects=[], not_found=True)
+                return await super().detect_objects(color)
 
         tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
-        empty_vm = EmptyVm()
-        empty_vm._image_path = vm._image_path
-        ctx.vision = VisionService(empty_vm, VmDetectAdapter(empty_vm, CoordinateTransform(ctx.config)), ctx.world)
+        no_block_vm = NoBlockVm()
+        no_block_vm._image_path = vm._image_path
+        ctx.vision = VisionService(
+            no_block_vm, VmDetectAdapter(no_block_vm, CoordinateTransform(ctx.config)), ctx.world
+        )
+        robot._vm = no_block_vm  # 区域翻转同步到新 VM
         runner = AssemblyTaskRunner(ctx)
         assert await runner.start() is True
         assert "GRIP" not in robot.commands
         assert any("缺失" in s for s in ctx.speech.spoken)
+
+    @pytest.mark.asyncio
+    async def test_tray_missing_skipped_before_block_visit(self, tmp_path):
+        """目标区找不到托盘 → 播报托盘识别失败并跳过（换序后先于方块缺失判断，issue #188）。"""
+
+        class NoTrayVm(MockVm):
+            async def detect_objects(self, color):
+                if self.region == "tray":
+                    return DetectResult(command=to_en(color), objects=[], not_found=True)
+                return await super().detect_objects(color)
+
+        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        no_tray_vm = NoTrayVm()
+        no_tray_vm._image_path = vm._image_path
+        ctx.vision = VisionService(no_tray_vm, VmDetectAdapter(no_tray_vm, CoordinateTransform(ctx.config)), ctx.world)
+        robot._vm = no_tray_vm
+        runner = AssemblyTaskRunner(ctx)
+        assert await runner.start() is True
+        assert "GRIP" not in robot.commands
+        assert any("托盘识别失败" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
     async def test_full_six_block_assembly(self, tmp_path):
@@ -536,13 +579,14 @@ class TestAssemblyTask:
 
             async def detect_objects(self, color):
                 if self.region == "block":
-                    self.tray_covered = False
                     return DetectResult(command=to_en(color), objects=[VisionObject(x=40.2, y=-15.3)])
-                if self.tray_covered:
-                    return DetectResult(command=to_en(color), objects=[], not_found=True)
+                color_en = to_en(color)
+                if self.tray_covered and (self._covered_color is None or color_en == self._covered_color):
+                    return DetectResult(command=color_en, objects=[], not_found=True)
+                self._last_tray_color = color_en
                 idx = list(ZH_TO_EN).index(to_zh(color)) if to_zh(color) in ZH_TO_EN else 0
                 return DetectResult(
-                    command=to_en(color),
+                    command=color_en,
                     objects=[VisionObject(x=10.5 + idx * 50.0, y=30.2)],
                 )
 

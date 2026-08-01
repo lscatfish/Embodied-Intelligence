@@ -98,6 +98,50 @@ def test_replay_missing_photo_file_raises(tmp_path: Path) -> None:
     server.server_close()
 
 
+def test_replay_pool_order_resequences_photos(tmp_path: Path) -> None:
+    """order 参数按给定文件名序重剪回放池（业务 CAPTURE 事件序演进，issue #188）。"""
+    ds = _make_dataset(tmp_path)
+    server = _make_vm_server(tmp_path)
+    state = load_replay_pool(server, ds, order=["00_20260801113900000.jpg", "00_20260801114000000.jpg"])
+    first, second = state["items"]
+    assert first["name"] == "00_20260801113900000.jpg"
+    assert first["waypoint"] == "target_area_obs"  # 点位归属随照片走，不因重排错位
+    assert second["name"] == "00_20260801114000000.jpg"
+    assert second["waypoint"] == "source_area_obs"
+    server.server_close()
+
+
+def test_replay_pool_order_must_be_complete_permutation(tmp_path: Path) -> None:
+    """order 与过滤后照片集合不一致时报错而非静默喂错图。"""
+    ds = _make_dataset(tmp_path)
+    server = _make_vm_server(tmp_path)
+    with pytest.raises(ValueError, match="order"):
+        load_replay_pool(server, ds, order=["00_20260801113900000.jpg"])  # 缺一张
+    with pytest.raises(ValueError, match="order"):
+        load_replay_pool(server, ds, order=["00_20260801113900000.jpg", "nonexistent.jpg"])
+    server.server_close()
+
+
+def test_replay_pool_repeat_filenames_serves_twice(tmp_path: Path) -> None:
+    """repeat_filenames 的照片各喂两次（复测双帧确认，issue #193），不影响其余照片序。"""
+    ds = _make_dataset(tmp_path)
+    server = _make_vm_server(tmp_path)
+    state = load_replay_pool(server, ds, repeat_filenames={"00_20260801114000000.jpg"})
+    assert state["total"] == 3
+    names = [item["name"] for item in state["items"]]
+    assert names == ["00_20260801114000000.jpg", "00_20260801114000000.jpg", "00_20260801113900000.jpg"]
+    server.server_close()
+
+
+def test_replay_pool_repeat_filenames_unknown_raises(tmp_path: Path) -> None:
+    """repeat_filenames 含过滤后照片中不存在的文件名时报错而非静默喂错图。"""
+    ds = _make_dataset(tmp_path)
+    server = _make_vm_server(tmp_path)
+    with pytest.raises(ValueError, match="repeat_filenames"):
+        load_replay_pool(server, ds, repeat_filenames={"nonexistent.jpg"})
+    server.server_close()
+
+
 # ---------- aubo 指令日志 ----------
 
 
