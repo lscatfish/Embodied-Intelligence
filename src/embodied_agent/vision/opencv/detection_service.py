@@ -16,9 +16,12 @@ from statistics import median
 
 import numpy as np
 
+from embodied_agent.logging_utils import get_logger
 from embodied_agent.vision.colors import to_en
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detector import ColorDetector
+
+_logger = get_logger("vision")
 
 
 class SearchPolicy(Enum):
@@ -84,9 +87,24 @@ class DetectionService:
             detections = self._detect_union(image, color_en, profile)
         elif profile is not None:
             detections = self._detector.detect(image, color_en, profile=profile)
+            if not detections:
+                self._warn_if_profile_suspect_stale(image, color_en, waypoint)
         else:
             detections = self._detector.detect(image, color_en)
         return detections, ("calibrated" if profile is not None else "default")
+
+    def _warn_if_profile_suspect_stale(self, image: np.ndarray, color_en: str, waypoint: str) -> None:
+        """档案疑似过期告警（issue #193）：档案路径检出为空时做默认阈值旁路试检，
+        旁路能检出即告警"请重新标定"。只告警不回退——守住 PROFILE_THEN_DEFAULT
+        有档案锁死的精度语义（Hue 不放宽防串色，issue #182）；旁路仅空检出路径
+        触发，正常路径零开销。
+        """
+        if self._detector.detect(image, color_en):
+            _logger.log(
+                "color_profile_suspect_stale",
+                f"观察位 {waypoint} 的 {color_en} 颜色档案疑似过期：档案检出为空但默认阈值可检出，请重新标定",
+                level="warning",
+            )
 
     def _detect_union(self, image: np.ndarray, color_en: str, profile: dict | None) -> list[dict]:
         """档案∪默认并集：档案命中排前，中心距 < _DEDUPE_DIST_PX 视为同一块去重。"""

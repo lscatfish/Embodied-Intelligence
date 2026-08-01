@@ -21,12 +21,18 @@ def load_replay_pool(
     server: VmSmokeServer,
     dataset_dir: Path | str,
     skip_waypoints: set[str] | None = None,
+    repeat_filenames: set[str] | None = None,
     order: list[str] | None = None,
 ) -> dict:
     """把管线测试集目录装进 VM 冒烟服务，返回池状态快照。
 
     skip_waypoints：不从池装载这些点位的照片——业务行为演进（如建图位姿去重，
     issue #187）后不再在这些站位拍照，对应的录制照片按新 CAPTURE 序列剔除。
+    repeat_filenames：这些文件名的照片各喂两次——confirm_placed 空检出双帧确认
+    （issue #193）后业务复测会拍两帧，录制场景在两帧之间静态（臂停在观察位未动），
+    同一张录制照喂两次即忠实回放。显式按文件名指定（不用位置启发式）：与 order
+    组合时先按 order 重排、再重复，重排后复测照与本步托盘照不再相邻，位置推断会
+    喂错内容。
 
     order：过滤后照片的文件名重排（完整置换）——业务 CAPTURE 事件序变化（如拍摄路径
     换序"先托盘后物块"，issue #188）时，录制顺序（先物块后托盘）按新业务序列重剪。
@@ -47,10 +53,17 @@ def load_replay_pool(
                 "（order 必须是过滤后照片文件名的完整置换）"
             )
         photos = [by_name[name] for name in order]
+    repeat = repeat_filenames or set()
+    unknown = repeat - {p["filename"] for p in photos}
+    if unknown:
+        raise ValueError(f"repeat_filenames 含过滤后照片中不存在的文件名: {sorted(unknown)}")
     entries = []
     for p in photos:
         path = ds / "photos" / p["filename"]
         if not path.is_file():
             raise FileNotFoundError(f"清单引用但缺失的照片: {path}")
-        entries.append((p["filename"], p.get("waypoint"), path.read_bytes()))
+        entry = (p["filename"], p.get("waypoint"), path.read_bytes())
+        entries.append(entry)
+        if p["filename"] in repeat:
+            entries.append(entry)
     return server.commit_replay_pool(entries)

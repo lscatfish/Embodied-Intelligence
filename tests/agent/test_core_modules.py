@@ -63,6 +63,23 @@ class TestConfig:
         assert motion["speed_gear_travel"] == "MEDIUM"
         assert motion["speed_gear_calibration"] == "SLOW"
 
+    def test_settle_fields_in_motion_group(self):
+        """吸盘 settle 字段进"运动参数"分组（issue #193：GUI 设置页可改、保存即热更新）。
+
+        默认值守住 ADR 0002 下限语义：置 0 会重新引入 #162 带块上移/掉块风险。
+        """
+        c = AppConfig(_env_file=None)
+        motion = c.to_groups()["运动参数"]
+        assert motion["release_settle_s"] == 1.5
+        assert motion["grip_settle_s"] == 0.5
+
+    def test_settle_fields_hot_updatable(self):
+        """settle 字段走通用 update() 热更新通道（RobotService 每次调用实时读 config）。"""
+        c = AppConfig(_env_file=None)
+        c.update({"grip_settle_s": "0.8", "release_settle_s": 2.0})
+        assert c.grip_settle_s == 0.8
+        assert c.release_settle_s == 2.0
+
     def test_legacy_speed_mechanism_gone(self):
         """旧速度机制已删除（issue #138）：死配置字段与 set_speed 封装不应存在。"""
         from embodied_agent.robot.client import RobotClient

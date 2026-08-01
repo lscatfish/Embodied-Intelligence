@@ -225,7 +225,7 @@ Content-Type: application/json
 - 每张照片携带 `waypoint` 点位归属，可在 `/pool` 状态里查看；
 - 装载成功后 `CAPTURE` 按该顺序一张一张出图，耗尽后回 `FAILED;0;CAPTURE;`；
 - 若 `timeline.json` 引用的照片文件缺失，接口返回 `FileNotFoundError` 错误信息。
-- Python 装载入口 `load_replay_pool` 支持业务演进重剪：`skip_waypoints` 剔除不再前往站位的照片（建图位姿去重，issue #187），`order` 按文件名完整置换重排 CAPTURE 事件序（拍摄路径换序"先托盘后物块"，issue #188）；`order` 与过滤后照片集合不一致时报 `ValueError`。
+- Python 装载入口 `load_replay_pool` 支持业务演进重剪：`skip_waypoints` 剔除不再前往站位的照片（建图位姿去重，issue #187），`order` 按文件名完整置换重排 CAPTURE 事件序（拍摄路径换序"先托盘后物块"，issue #188），`repeat_filenames` 让指定照片各喂两次（confirm_placed 空检出双帧确认，issue #193；与 `order` 组合时先重排再重复）；`order` 与过滤后照片集合不一致、`repeat_filenames` 含未知文件名时报 `ValueError`。
 
 ## 9. 注意事项
 

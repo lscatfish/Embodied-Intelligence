@@ -94,6 +94,8 @@
       "capture_positions": "建图采样点数",
       "hover_clearance": "悬停余量（米）",
       "pick_press_offset": "下压偏移（米，负值轻压）",
+      "release_settle_s": "释放稳定等待（秒，勿置 0，防带块上移）",
+      "grip_settle_s": "吸取稳定等待（秒，勿置 0，防掉块）",
       "z_lower_m": "Z 轴软下限（米）",
       "speed_gear_hover": "接近段速度挡位",
       "speed_gear_descend": "下降吸/放段速度挡位",

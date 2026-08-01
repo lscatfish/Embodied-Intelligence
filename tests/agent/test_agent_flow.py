@@ -101,11 +101,16 @@ class MockVm:
 
     region 由机械臂所在拍照位决定（MockRobotClient.move_joint 按目标 y 翻转），
     与真机语义一致：同一颜色查询，在物块区返回方块、在托盘区返回托盘。
-    tray_covered=True 时托盘区检测返回空（模拟被方块遮挡）。
+    tray_covered=True 时托盘区检测返回空（模拟被方块遮挡）。遮挡按色持续：
+    release 遮挡的是本次放置的托盘色（_covered_color），其他颜色托盘仍可见
+    （issue #193 双帧确认要求遮挡持续 + issue #188 换序后下一步先查托盘，
+    简单的"离开托盘区复位"会把下一步的不同色托盘也误遮）。
     """
 
     def __init__(self):
         self.tray_covered = False
+        self._covered_color: str | None = None  # None = 遮挡所有色（测试直接置 flag 的旧语义）
+        self._last_tray_color: str | None = None
         self.region = "block"
 
     @property
@@ -121,13 +126,14 @@ class MockVm:
     async def detect_objects(self, color):
         if self.region == "block":
             return DetectResult(command=to_en(color), objects=[VisionObject(x=40.2, y=-15.3)])
-        if self.tray_covered:
-            self.tray_covered = False  # 一次性遮挡：复测返回空后，下次检测恢复可见
-            return DetectResult(command=to_en(color), objects=[], not_found=True)
+        color_en = to_en(color)
+        if self.tray_covered and (self._covered_color is None or color_en == self._covered_color):
+            return DetectResult(command=color_en, objects=[], not_found=True)
+        self._last_tray_color = color_en  # release 据此确定遮挡的是哪色托盘
         # 不同颜色托盘返回不同坐标（避免与已放置位置混淆）
         idx = list(ZH_TO_EN).index(to_zh(color)) if to_zh(color) in ZH_TO_EN else 0
         return DetectResult(
-            command=to_en(color),
+            command=color_en,
             objects=[VisionObject(x=10.5 + idx * 20.0, y=30.2)],
         )
 
@@ -192,6 +198,7 @@ class MockRobotClient:
     async def release(self):
         if self._vm is not None:
             self._vm.tray_covered = True  # 放下方块后托盘被遮挡
+            self._vm._covered_color = self._vm._last_tray_color  # 遮挡按色持续（见 MockVm）
         return await self._rec("RELEASE")
 
     async def light_on(self):
@@ -573,12 +580,13 @@ class TestAssemblyTask:
             async def detect_objects(self, color):
                 if self.region == "block":
                     return DetectResult(command=to_en(color), objects=[VisionObject(x=40.2, y=-15.3)])
-                if self.tray_covered:
-                    self.tray_covered = False
-                    return DetectResult(command=to_en(color), objects=[], not_found=True)
+                color_en = to_en(color)
+                if self.tray_covered and (self._covered_color is None or color_en == self._covered_color):
+                    return DetectResult(command=color_en, objects=[], not_found=True)
+                self._last_tray_color = color_en
                 idx = list(ZH_TO_EN).index(to_zh(color)) if to_zh(color) in ZH_TO_EN else 0
                 return DetectResult(
-                    command=to_en(color),
+                    command=color_en,
                     objects=[VisionObject(x=10.5 + idx * 50.0, y=30.2)],
                 )
 

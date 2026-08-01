@@ -94,6 +94,8 @@
       "capture_positions": "Capture Positions",
       "hover_clearance": "Hover Clearance (m)",
       "pick_press_offset": "Press Offset (m)",
+      "release_settle_s": "Release Settle (s, do not set 0)",
+      "grip_settle_s": "Grip Settle (s, do not set 0)",
       "z_lower_m": "Z Lower Limit (m)",
       "speed_gear_hover": "Approach Speed Gear",
       "speed_gear_descend": "Descend Speed Gear",
