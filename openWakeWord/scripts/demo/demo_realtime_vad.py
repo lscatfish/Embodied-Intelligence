@@ -26,7 +26,7 @@ from src.detector.wakeword_detector import WakeWordDetector
 from src.models.neural_classifier import WakeWordClassifier
 
 PROJECT_ROOT = Path(__file__).parent.parent.parent
-MODELS_DIR = PROJECT_ROOT / "src" / "models"
+MODELS_DIR = PROJECT_ROOT / "models"
 OUTPUT_DIR = PROJECT_ROOT / "output"
 
 SAMPLE_RATE = 16000

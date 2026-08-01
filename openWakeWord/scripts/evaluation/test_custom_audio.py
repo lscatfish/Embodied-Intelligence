@@ -21,7 +21,7 @@ import onnxruntime as ort
 import scipy.io.wavfile
 
 PROJECT_ROOT = Path(__file__).parent.parent.parent
-MODELS_DIR = PROJECT_ROOT / "src" / "models"
+MODELS_DIR = PROJECT_ROOT / "models"
 OUTPUT_DIR = PROJECT_ROOT / "output"
 
 N_FEATURE_FRAMES = 16
