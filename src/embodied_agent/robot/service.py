@@ -115,6 +115,10 @@ class RobotService:
             raise KeyError(f"点位 {name} 不存在（先在点位管理中示教保存）")
         return await self.move_to(pose, speed_gear)
 
+    def waypoint_pose(self, name: str) -> RobotPose | None:
+        """查询点位位姿（建图位姿去重等只读场景，不触发机械臂运动）。"""
+        return self._waypoints.get(name)
+
     def waypoint_readiness(self, names: list[str]) -> list[dict]:
         """检查任务点位是否已示教为有效位姿，不触发机械臂运动。"""
         items = []
