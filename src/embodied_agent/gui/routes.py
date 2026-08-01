@@ -1055,8 +1055,8 @@ def create_router(
     from embodied_agent.vision.opencv.color_profile import ColorProfileStore, sample_color_region
 
     _six_colors = set(ZH_TO_EN.values())
-    # 采样护栏：饱和度中位数下限（低于此值视为框错目标——白边/阴影/灰面）。
-    # 阈值给 20 而非 60：暗色托盘（如暗绿 S≈48）是合法采样对象，白色背景 S≈7 才该拦
+    # 低饱和警告线：S 中位数低于此值的样本照常入库但响应带 warning（issue #141）。
+    # 阈值给 20 而非 60：暗色托盘（如暗绿 S≈48）是合法采样对象，白色背景 S≈7 才该提示
     _min_sample_saturation = 20
     # 档案健康标记：S 下限低于此值的样本标记为 low_saturation（疑似坏样本，供前端标黄）。
     # 阈值给 10 而非 30：暗色托盘样本量化下限本就二十几（含边距），S 下限≈0 才是真框错
@@ -1134,14 +1134,14 @@ def create_router(
             sample = await asyncio.to_thread(sample_color_region, image, contour=contour, rect=req.rect)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        # 采样护栏：低饱和样本多半是框到了托盘白边/阴影/灰面（GREEN S=0 污染事件的教训），拒绝入库
+        # 低饱和样本（多半是框到白边/阴影）不再拒绝入库，降级为警告（issue #141：
+        # gamma 洗白现场的绿托盘 S=17 是合法采样对象，强制拦截会把用户卡死在标定页）。
+        # 防呆交给后续机制：响应 warning 前端提示 + 档案 low_saturation 标黄 + 样本可删除。
+        warning = None
         if sample.median_hsv is not None and sample.median_hsv[1] < _min_sample_saturation:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"采样区域饱和度中位数过低（S={sample.median_hsv[1]} < {_min_sample_saturation}），"
-                    "可能框到了托盘白边/阴影/灰面，请重新框选彩色区域"
-                ),
+            warning = (
+                f"采样区域饱和度中位数偏低（S={sample.median_hsv[1]} < {_min_sample_saturation}），"
+                "可能框到了白边/阴影/灰面；样本已保存，如检测异常请删除后重新框选彩色区域"
             )
         store = _color_store()
         store.add_sample(req.waypoint, color_en, sample)
@@ -1157,6 +1157,7 @@ def create_router(
             "color": color_en,
             "count": count,
             "sample": sample.to_dict(),
+            "warning": warning,
         }
 
     @router.get("/calibration/color/profile/{waypoint}")
