@@ -78,12 +78,13 @@ async def test_two_step_debug_session_runs_through_external_smoke_services(tmp_p
         image_dir=str(image_dir),
         backend="opencv",
     )
+    # 自定义回放池按 issue #188 新 CAPTURE 事件序排布：每步 [托盘照, 物块照, 复测照]
     for name, image in (
-        ("01_source_red.jpeg", source),
-        ("02_target_yellow.jpeg", target),
+        ("01_target_yellow.jpeg", target),
+        ("02_source_red.jpeg", source),
         ("03_confirm_yellow.jpeg", blank),
-        ("04_source_green.jpeg", source),
-        ("05_target_red_ambiguity.jpeg", ambiguity),
+        ("04_target_red_ambiguity.jpeg", ambiguity),
+        ("05_source_green.jpeg", source),
         ("06_confirm_red.jpeg", blank),
     ):
         vm_server.stage_image(name, _jpeg(image))

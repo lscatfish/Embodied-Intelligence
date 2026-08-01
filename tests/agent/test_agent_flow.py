@@ -133,10 +133,16 @@ class MockVm:
 
 
 class MockRobotClient:
+    """位姿跟踪 mock：movej/movel 更新当前位姿，get_pose 返回真实所在（issue #188 起
+    单步循环按"当前位姿 vs 观察位点位"决定是否跳过 goto，mock 必须反映运动结果）。"""
+
+    _HOME_POSE = RobotPose(x=0.3, y=-0.2, z=0.15)  # 初始位姿 = source 拍照位
+
     def __init__(self, vm=None, move_delay=0.0):
         self.commands: list[str] = []
         self._vm = vm
         self._move_delay = move_delay
+        self._pose = self._HOME_POSE
 
     @property
     def is_connected(self):
@@ -152,11 +158,13 @@ class MockRobotClient:
         return True
 
     async def movej(self, pose, speed_gear=SpeedGear.MEDIUM):
+        self._pose = pose
         if self._vm is not None:
             self._vm.region = "tray" if pose.y > 0 else "block"  # 区域由机械臂所在拍照位决定
         return await self._rec("MOVEJ")
 
     async def movel(self, pose, speed_gear=SpeedGear.MEDIUM):
+        self._pose = pose
         return await self._rec("MOVEL")
 
     async def move_rel(self, *a, speed_gear=SpeedGear.MEDIUM):
@@ -172,6 +180,7 @@ class MockRobotClient:
         return await self._rec("ASCEND")
 
     async def go_home(self, speed_gear=SpeedGear.MEDIUM):
+        self._pose = self._HOME_POSE
         return await self._rec("HOME")
 
     async def grip(self):
@@ -189,7 +198,7 @@ class MockRobotClient:
         return await self._rec("LIGHT_OFF")
 
     async def get_pose(self):
-        return RobotPose(x=0.3, y=-0.2, z=0.15)
+        return self._pose
 
 
 # ─── 上下文工厂 ───
@@ -502,21 +511,47 @@ class TestAssemblyTask:
 
     @pytest.mark.asyncio
     async def test_block_missing_skipped(self, tmp_path):
-        """源区找不到方块 → 播报缺失并跳过。"""
+        """托盘定位成功而源区找不到方块 → 播报缺失并跳过（issue #188 换序后先拍托盘）。"""
 
-        class EmptyVm(MockVm):
+        class NoBlockVm(MockVm):
             async def detect_objects(self, color):
-                return DetectResult(command=to_en(color), objects=[], not_found=True)
+                if self.region == "block":
+                    return DetectResult(command=to_en(color), objects=[], not_found=True)
+                return await super().detect_objects(color)
 
         tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
-        empty_vm = EmptyVm()
-        empty_vm._image_path = vm._image_path
-        ctx.vision = VisionService(empty_vm, VmDetectAdapter(empty_vm, CoordinateTransform(ctx.config)), ctx.world)
+        no_block_vm = NoBlockVm()
+        no_block_vm._image_path = vm._image_path
+        ctx.vision = VisionService(
+            no_block_vm, VmDetectAdapter(no_block_vm, CoordinateTransform(ctx.config)), ctx.world
+        )
+        robot._vm = no_block_vm  # 区域翻转同步到新 VM
         runner = AssemblyTaskRunner(ctx)
         assert await runner.start() is True
         assert "GRIP" not in robot.commands
         assert any("缺失" in s for s in ctx.speech.spoken)
+
+    @pytest.mark.asyncio
+    async def test_tray_missing_skipped_before_block_visit(self, tmp_path):
+        """目标区找不到托盘 → 播报托盘识别失败并跳过（换序后先于方块缺失判断，issue #188）。"""
+
+        class NoTrayVm(MockVm):
+            async def detect_objects(self, color):
+                if self.region == "tray":
+                    return DetectResult(command=to_en(color), objects=[], not_found=True)
+                return await super().detect_objects(color)
+
+        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        no_tray_vm = NoTrayVm()
+        no_tray_vm._image_path = vm._image_path
+        ctx.vision = VisionService(no_tray_vm, VmDetectAdapter(no_tray_vm, CoordinateTransform(ctx.config)), ctx.world)
+        robot._vm = no_tray_vm
+        runner = AssemblyTaskRunner(ctx)
+        assert await runner.start() is True
+        assert "GRIP" not in robot.commands
+        assert any("托盘识别失败" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
     async def test_full_six_block_assembly(self, tmp_path):
