@@ -155,8 +155,8 @@ class TestColorSampleFlow:
         )
         assert resp.status_code in (400, 404)
 
-    def test_sample_rejects_low_saturation(self, color_app):
-        """护栏：框到灰色背景（S 中位数≈0）的采样被拒绝，不入库。"""
+    def test_sample_low_saturation_warns_but_saves(self, color_app):
+        """低饱和采样不再被拒绝（issue #141）：照常入库，响应带 warning 提示疑似框错。"""
         client, _ = color_app
         resp = client.post(
             "/api/calibration/color/sample",
@@ -167,10 +167,26 @@ class TestColorSampleFlow:
                 "rect": [40, 40, 80, 80],  # 纯灰背景区
             },
         )
-        assert resp.status_code == 400
-        assert "饱和度" in resp.json()["detail"]
+        assert resp.status_code == 200
+        body = resp.json()
+        assert "饱和度" in body["warning"]
         resp = client.get("/api/calibration/color/profile/source_area_obs")
-        assert resp.json()["colors"]["GREEN"]["count"] == 0
+        assert resp.json()["colors"]["GREEN"]["count"] == 1
+
+    def test_sample_normal_saturation_no_warning(self, color_app):
+        """正常饱和度采样：warning 为 None，不打搅用户。"""
+        client, _ = color_app
+        resp = client.post(
+            "/api/calibration/color/sample",
+            json={
+                "waypoint": "source_area_obs",
+                "color": "BLUE",
+                "image_filename": "00_test.jpeg",
+                "rect": [486, 356, 68, 68],  # 蓝色块区（fixture 图右下角高饱和蓝块）
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json()["warning"] is None
 
     def test_profile_marks_low_saturation_samples(self, color_app):
         """健康标记：S 下限 < 30 的存量样本在档案查询中被打 low_saturation 标。"""
