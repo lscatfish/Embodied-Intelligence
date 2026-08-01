@@ -1,19 +1,25 @@
 <template>
   <div class="panel">
-    <h3>{{ $t('aiBoxPanel.title') }}</h3>
+    <h3>{{ $t('eaiBoxPanel.title') }}</h3>
     <div class="fields">
-      <label>{{ $t('aiBoxPanel.ip') }} <input v-model="ip" placeholder="192.168.0.197" /></label>
-      <label>{{ $t('aiBoxPanel.user') }} <input v-model="user" placeholder="lscatfish" /></label>
-      <label>{{ $t('aiBoxPanel.password') }} <input v-model="password" type="password" placeholder="****" /></label>
+      <label>{{ $t('eaiBoxPanel.ip') }} <input v-model="ip" placeholder="192.168.0.197" /></label>
+      <label>{{ $t('eaiBoxPanel.user') }} <input v-model="user" placeholder="lscatfish" /></label>
+      <label>{{ $t('eaiBoxPanel.password') }} <input v-model="password" type="password" placeholder="****" /></label>
     </div>
     <div class="actions">
-      <button @click="test" :disabled="loading">{{ $t('aiBoxPanel.test') }}</button>
-      <button @click="deploy" :disabled="loading" class="primary">{{ loading ? $t('aiBoxPanel.deploying') : $t('aiBoxPanel.deploy') }}</button>
-      <button @click="start" :disabled="loading">{{ $t('aiBoxPanel.start') }}</button>
-      <button @click="stop" :disabled="loading">{{ $t('aiBoxPanel.stop') }}</button>
-      <button @click="status" :disabled="loading">{{ $t('aiBoxPanel.status') }}</button>
+      <button @click="test" :disabled="loading">{{ $t('eaiBoxPanel.test') }}</button>
+      <button @click="deploy" :disabled="loading" class="primary">{{ loading ? $t('eaiBoxPanel.deploying') : $t('eaiBoxPanel.deploy') }}</button>
+      <button @click="start" :disabled="loading">{{ $t('eaiBoxPanel.start') }}</button>
+      <button @click="stop" :disabled="loading">{{ $t('eaiBoxPanel.stop') }}</button>
+      <button @click="status" :disabled="loading">{{ $t('eaiBoxPanel.status') }}</button>
     </div>
     <p class="msg" :class="result.ok ? 'ok' : 'fail'" v-if="result.msg">{{ result.msg }}</p>
+    <div class="pc-speech-hint" v-if="pcSpeechMissing">
+      <span>{{ $t('eaiBoxPanel.pcSpeechMissing') }}</span>
+      <button @click="startPcSpeech" :disabled="pcSpeechStarting" class="primary">
+        {{ pcSpeechStarting ? $t('eaiBoxPanel.startingPcSpeech') : $t('eaiBoxPanel.startPcSpeech') }}
+      </button>
+    </div>
     <div class="steps" v-if="result.steps && result.steps.length">
       <div v-for="(s, i) in result.steps" :key="i" class="step" :class="s.ok ? 'ok' : 'fail'">
         <span class="step-name">{{ s.ok ? '✓' : '✗' }} {{ s.name }}</span>
@@ -27,37 +33,69 @@
 import { api } from '../api.js'
 
 export default {
-  name: 'AiBoxPanel',
+  name: 'EaiBoxPanel',
   data() {
+    // 凭据持久化到 localStorage：切页面/刷新不丢（仅局域网调试用途）
     return {
-      ip: localStorage.getItem('aiBox.ip') || '192.168.0.197',
-      user: localStorage.getItem('aiBox.user') || 'lscatfish',
-      password: localStorage.getItem('aiBox.password') || '',
+      ip: localStorage.getItem('eaiBox.ip') || '192.168.0.197',
+      user: localStorage.getItem('eaiBox.user') || 'lscatfish',
+      password: localStorage.getItem('eaiBox.password') || '',
       result: {},
       loading: false,
+      // bridge 是 PC 语音服务的硬外设（无重连循环）：PC 服务不在就崩溃循环。
+      // 提示用户依赖并提供手动连带启动入口，不静默代劳（issue #122）
+      pcSpeechMissing: false,
+      pcSpeechStarting: false,
     }
   },
   watch: {
-    ip(v) { localStorage.setItem('aiBox.ip', v) },
-    user(v) { localStorage.setItem('aiBox.user', v) },
-    password(v) { localStorage.setItem('aiBox.password', v) },
+    ip(v) { localStorage.setItem('eaiBox.ip', v) },
+    user(v) { localStorage.setItem('eaiBox.user', v) },
+    password(v) { localStorage.setItem('eaiBox.password', v) },
   },
   methods: {
     async test() { this.result = await api.eaiBoxTest(this.ip, this.user, this.password) },
     async deploy() {
       this.loading = true
-      this.result = { msg: this.$t('aiBoxPanel.deployWait') }
+      this.result = { msg: this.$t('eaiBoxPanel.deployWait') }
       try {
         this.result = await api.eaiBoxDeploy(this.ip, this.user, this.password)
       } catch (e) {
-        this.result = { ok: false, msg: this.$t('aiBoxPanel.deployReqFailed') + e }
+        this.result = { ok: false, msg: this.$t('eaiBoxPanel.deployReqFailed') + e }
       } finally {
         this.loading = false
       }
     },
-    async start() { this.result = await api.eaiBoxStart(this.ip, this.user, this.password) },
+    async start() {
+      this.result = await api.eaiBoxStart(this.ip, this.user, this.password)
+      await this.checkPcSpeech()
+    },
     async stop() { this.result = await api.eaiBoxStop(this.ip, this.user, this.password) },
-    async status() { this.result = await api.eaiBoxStatus(this.ip, this.user, this.password) },
+    async status() {
+      this.result = await api.eaiBoxStatus(this.ip, this.user, this.password)
+      // 后端在非 active 且 PC 语音服务未运行时带 waiting_pc_speech 标记
+      this.pcSpeechMissing = !!this.result.waiting_pc_speech
+    },
+    async checkPcSpeech() {
+      try {
+        const s = await api.speechStatus()
+        this.pcSpeechMissing = !s.running
+      } catch {
+        this.pcSpeechMissing = false
+      }
+    },
+    async startPcSpeech() {
+      this.pcSpeechStarting = true
+      try {
+        const r = await api.speechStart()
+        this.result = r
+        this.pcSpeechMissing = !r.ok
+      } catch (e) {
+        this.result = { ok: false, msg: '' + e }
+      } finally {
+        this.pcSpeechStarting = false
+      }
+    },
   },
 }
 </script>
@@ -77,6 +115,10 @@ h3 { font-size: 14px; margin-bottom: 8px; }
 .msg { margin-top: 8px; font-size: 13px; }
 .msg.ok { color: #166534; }
 .msg.fail { color: #991b1b; }
+.pc-speech-hint { margin-top: 8px; font-size: 13px; color: #92400e; background: #fef3c7; border: 1px solid #fcd34d; border-radius: 4px; padding: 6px 10px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pc-speech-hint button { padding: 4px 12px; background: #16a34a; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
+.pc-speech-hint button:hover:not(:disabled) { background: #15803d; }
+.pc-speech-hint button:disabled { opacity: .5; cursor: not-allowed; }
 .steps { margin-top: 8px; font-size: 12px; }
 .step { margin-bottom: 4px; }
 .step-name { font-weight: 600; }
