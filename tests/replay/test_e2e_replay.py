@@ -1,0 +1,242 @@
+"""端到端回放测试（issue #175/#176）：真实业务全链路回放第 4 包任务 2。
+
+整条管线的 tracer bullet：
+- 真实业务代码：AgentOrchestrator 文本注入 "开始任务二" → judge_intent（真实 AI）
+  → AssemblyTaskRunner（拍任务卡 → 真实 LM Studio 解析 → 3 点采样建图 → 6 步抓放复测）；
+- 真实 TCP 客户端：VmClient / RobotClient ↔ 两个编程式拉起的冒烟服务；
+- VM 冒烟（backend="opencv"，仅 CAPTURE）：load_replay_pool 装载 tests/data/pack4_task2/
+  的 55 张录制照片，按时间线事件序喂图；颜色查询回 ERROR，视觉检测全走业务自己的
+  OpenCVDetectBackend（测试集标定：homography 用途文件夹 + 颜色档案）——视觉算法在回路里；
+- aubo 冒烟：ArmState 初始位姿 = 测试集 waypoints.json 的 home，指令环形日志留证。
+
+录制当次的关键事实（timeline.json 提取，作为断言基准）：
+- CAPTURE_POSITIONS=3（含 source/target_area_left+right 采样照）；
+- AI 解析出 6 步：橙→绿, 绿→黄, 红→紫, 紫→红, 黄→蓝, 蓝→橙；
+- CAPTURE 总数 55 = 1（任务卡）+ 36（6 色 × 双区 3 点位建图）+ 18（6 步 × 找块/找盘/复测）。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+from openai import OpenAI
+
+# 让 tools/ 可 import（与 tests/e2e、tests/replay 既有惯例一致）
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+
+# vm_smoke_server 经 main.py 加载（dataclass 需要 sys.modules 可查找，同 test_smoke_replay 惯例）
+_spec = importlib.util.spec_from_file_location(
+    "vm_smoke_main", Path(__file__).resolve().parents[2] / "tools" / "vm_smoke_server" / "main.py"
+)
+smoke = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = smoke
+_spec.loader.exec_module(smoke)
+
+from aubo_smoke_server.server import start_tcp_server  # noqa: E402
+from aubo_smoke_server.state import ArmState  # noqa: E402
+from vm_smoke_server.replay import load_replay_pool  # noqa: E402
+
+from embodied_agent.agent.context import AgentContext  # noqa: E402
+from embodied_agent.agent.evidence import EvidenceStore  # noqa: E402
+from embodied_agent.agent.orchestrator import AgentOrchestrator  # noqa: E402
+from embodied_agent.ai.client import AIClient  # noqa: E402
+from embodied_agent.config import AppConfig  # noqa: E402
+from embodied_agent.robot.client import RobotClient  # noqa: E402
+from embodied_agent.robot.service import RobotService  # noqa: E402
+from embodied_agent.robot.waypoint import WaypointManager  # noqa: E402
+from embodied_agent.transform.coordinate import CoordinateTransform  # noqa: E402
+from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
+from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
+from embodied_agent.vision.opencv.detection_service import DetectionService  # noqa: E402
+from embodied_agent.vision.service import VisionService, WorldState  # noqa: E402
+from embodied_agent.vision.vm_client import VmClient  # noqa: E402
+
+DATASET = Path(__file__).resolve().parents[1] / "data" / "pack4_task2"
+
+# AI 连接参数读真实 .env（本机 LM Studio http://127.0.0.1:1234/v1，unsloth/qwen3.5-2b）；
+# 业务 config 用 AppConfig(_env_file=None) 显式构造，保证回放确定性（不受本机 .env 漂移影响）
+_LIVE = AppConfig()
+
+# 录制当次 AI 从任务卡解析出的 6 步（timeline.json recap 事件原样）
+EXPECTED_PLACED = {"橙": "绿", "绿": "黄", "红": "紫", "紫": "红", "黄": "蓝", "蓝": "橙"}
+EXPECTED_CAPTURES = 55  # 1 任务卡 + 36 建图 + 18 抓放复测（见模块 docstring）
+
+
+def _lm_studio_up() -> bool:
+    """LM Studio 在线探测（同 tests/ai/test_ai_live.py 跳过方式）。"""
+    try:
+        client = OpenAI(base_url=_LIVE.ai_base_url, api_key=_LIVE.ai_api_key, timeout=3.0)
+        return len(client.models.list().data) > 0
+    except Exception:
+        return False
+
+
+pytestmark = [
+    pytest.mark.skipif(not _lm_studio_up(), reason="LM Studio 不在线"),
+    pytest.mark.skipif(not DATASET.is_dir(), reason="管线测试集缺失"),
+]
+
+
+class ReplaySpeech:
+    """即发即完的语音 mock：不进真实 ASR/TTS，全部调用立即返回并留痕。"""
+
+    def __init__(self):
+        self.spoken: list[str] = []
+        self.files: list[str] = []
+
+    @property
+    def is_connected(self):
+        return True
+
+    def on_wakeup(self, cb):
+        pass
+
+    def on_asr_result(self, cb):
+        pass
+
+    async def speak(self, text):
+        self.spoken.append(text)
+
+    async def speak_file(self, path):
+        self.files.append(path)
+
+    async def wait_for_tts_done(self, timeout=30.0):
+        return True
+
+
+@pytest_asyncio.fixture
+async def replay_stack(tmp_path):
+    """全栈回放：VM 冒烟（回放池）+ aubo 冒烟（测试集 home 位姿）+ 真实业务服务对象。"""
+    # ── VM 冒烟：opencv 模式（颜色查询回 ERROR）+ 55 张录制照片回放池 ──
+    image_dir = tmp_path / "images"
+    image_dir.mkdir()
+    vm_server = smoke.VmSmokeServer(
+        ("127.0.0.1", 0), smoke.Scene({}), "block", image_dir=str(image_dir), backend="opencv"
+    )
+    pool_state = load_replay_pool(vm_server, DATASET)
+    assert pool_state["total"] == EXPECTED_CAPTURES
+    vm_thread = threading.Thread(target=vm_server.serve_forever, daemon=True)
+    vm_thread.start()
+    vm_port = vm_server.server_address[1]
+
+    # ── aubo 冒烟：初始位姿 = 测试集 home（录制当次的真实原点） ──
+    wp = json.loads((DATASET / "waypoints.json").read_text(encoding="utf-8"))["home"]
+    home_pose = [wp["x"], wp["y"], wp["z"], wp["qw"], wp["qx"], wp["qy"], wp["qz"]]
+    arm_state = ArmState(pose=list(home_pose), home=list(home_pose))
+    arm_server = await start_tcp_server(arm_state, "127.0.0.1", 0)
+    robot_port = arm_server.sockets[0].getsockname()[1]
+
+    # ── 业务配置：确定性回放（不读本机 .env），录制当次为 3 点采样 ──
+    config = AppConfig(_env_file=None)
+    config.vision_backend = "opencv"
+    config.capture_positions = 3  # 录制当次开了 3 点采样建图（timeline 含 left/right 采样照）
+    config.image_dir = str(image_dir)  # 与 VM 冒烟共享目录语义
+    config.speech_assets_dir = str(tmp_path)  # 语音 mock 只记路径不读文件
+    config.vision_timeout = 3.0
+
+    # ── 真实客户端与服务对象（组装方式对齐 cli.serve 的生产路径） ──
+    vm_client = VmClient("127.0.0.1", vm_port, timeout=config.vision_timeout, image_dir=str(image_dir))
+    robot_client = RobotClient("127.0.0.1", robot_port, timeout=5.0)
+    transform = CoordinateTransform(config)
+    world = WorldState()
+
+    # OpenCV 检测后端：测试集标定（homography 用途文件夹 + 颜色档案），生产同款 load_all
+    detection = DetectionService(color_profiles=ColorProfileStore(base_dir=DATASET / "calibration" / "colors"))
+    backend = OpenCVDetectBackend.load_all(
+        base_dir=DATASET / "calibration" / "homography",
+        image_dir=str(image_dir),
+        vm_client=vm_client,
+        detection=detection,
+    )
+
+    waypoints = WaypointManager(file_path=str(DATASET / "waypoints.json"))
+
+    # 真实 AI：任务卡解析真实发生（离线时本文件整体跳过）
+    ai = AIClient(
+        base_url=_LIVE.ai_base_url,
+        model=_LIVE.ai_model,
+        max_tokens=_LIVE.ai_max_tokens,
+        temperature=_LIVE.ai_temperature,
+        timeout_s=_LIVE.ai_timeout_s,
+        api_key=_LIVE.ai_api_key,
+    )
+
+    ctx = AgentContext(
+        config=config,
+        speech=ReplaySpeech(),
+        vision=VisionService(vm_client, backend, world),
+        robot=RobotService(robot_client, waypoints, config, transform),
+        ai=ai,
+        world=world,
+        evidence=EvidenceStore(str(tmp_path / "evidence")),
+        gui=None,
+        logger=None,
+    )
+
+    yield {
+        "ctx": ctx,
+        "vm_server": vm_server,
+        "arm_state": arm_state,
+        "evidence_dir": tmp_path / "evidence",
+    }
+
+    await vm_client.disconnect()
+    await robot_client.disconnect()
+    arm_server.close()
+    vm_server.shutdown()
+    vm_server.server_close()
+    vm_thread.join(timeout=2)
+
+
+class TestE2EReplayPack4Task2:
+    @pytest.mark.asyncio
+    # e2e 特例（仓规单测试 <5s/硬上限 120s 的正当豁免）：真实 LM Studio 跑意图判断 +
+    # 任务卡多模态解析（思考型 2B 模型，实测当次解析 ~12s），叠加 55 次 CAPTURE 与
+    # 55 张真实照片的 OpenCV 检测，整链路必然超过 5s；放宽到 180s 覆盖模型冷启动抖动。
+    @pytest.mark.timeout(180)
+    async def test_full_replay_six_blocks_into_trays(self, replay_stack):
+        """文本注入"开始任务二"，回放第 4 包全流程：6 个方块按序入托盘。"""
+        ctx = replay_stack["ctx"]
+        vm_server = replay_stack["vm_server"]
+        arm_state = replay_stack["arm_state"]
+
+        orch = AgentOrchestrator(ctx)
+        await orch.handle_text_command("开始任务二")
+        assert orch._current_task is not None, "文本注入未触发任务（意图判断未命中 task2）"
+        await orch._current_task
+
+        # ── 任务返回成功 ──
+        assert orch.task2_done is True, f"任务未成功完成，语音留痕: {ctx.speech.spoken}"
+
+        # ── world.placed：6 个方块→托盘映射，与录制当次 AI 解析一致 ──
+        assert ctx.world.placed == EXPECTED_PLACED
+        assert len(ctx.world.placed_positions) == 6
+
+        # ── 复测全部通过（无"放置异常"播报） ──
+        assert not any("放置异常" in text for text in ctx.speech.spoken)
+
+        # ── aubo 冒烟指令日志：GRIP×6、RELEASE×6 ──
+        commands = [entry["command"] for entry in arm_state.command_log]
+        assert commands.count("GRIP") == 6
+        assert commands.count("RELEASE") == 6
+
+        # ── VM 回放池：55 张照片按序全部消费（1 任务卡 + 36 建图 + 18 抓放复测） ──
+        assert vm_server.pool_index > 10
+        assert vm_server.pool_index == EXPECTED_CAPTURES
+
+        # ── 关键中间事件：任务卡照片被拍摄且 AI parse_assembly 被调用 ──
+        evidence_files = [f.name for f in replay_stack["evidence_dir"].glob("*")]
+        assert any(name.startswith("taskcard2_") for name in evidence_files)  # 任务卡照片落盘
+        assert any(name.startswith("ai_raw_assembly_") for name in evidence_files)  # parse_assembly 原始响应
+        assert any(name.startswith("assembly_") for name in evidence_files)  # 解析出的指令 JSON
+        assert any(name.startswith("report_task2_") for name in evidence_files)  # 完成报告
+
+        # ── 复述播报覆盖全部 6 步 ──
+        recap = [s for s in ctx.speech.spoken if "装配指令" in s]
+        assert len(recap) == 1 and "第6步" in recap[0]

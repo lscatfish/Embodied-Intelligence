@@ -93,6 +93,12 @@ def build_argument_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--capture-fail", action="store_true", help="模拟拍照失败")
     parser.add_argument(
+        "--replay-pool",
+        default=None,
+        metavar="数据集目录",
+        help="回放模式：从管线测试集目录（timeline.json + photos/）装载一次性图片队列，CAPTURE 按时间线序喂图",
+    )
+    parser.add_argument(
         "--initial-scene",
         default=None,
         choices=("scene_obs", "task_card_obs", "source_area", "target_area", "full_area"),
@@ -145,6 +151,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         ) as server:
             if args.initial_scene:
                 server.switch_scene(args.initial_scene)
+            if args.replay_pool:
+                try:
+                    from .replay import load_replay_pool
+                except ImportError:
+                    from replay import load_replay_pool
+                state = load_replay_pool(server, args.replay_pool)
+                print(f"回放池：{state['total']} 张（{args.replay_pool}，按时间线序喂图）", flush=True)
             http_server = ControlHTTPServer((args.host, args.http_port), server)
             http_thread = threading.Thread(target=http_server.serve_forever, daemon=True)
             http_thread.start()
