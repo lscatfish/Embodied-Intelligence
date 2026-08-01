@@ -177,6 +177,8 @@ tests/
 
 每个工具独立成包（包名即工具名），详见 [tools/README.md](tools/README.md)。
 
+新增工具 `replay_parser/`：实测数据快照解析器，输入解压后的 `data/` 快照目录，解析 `logs/` 主日志并关联照片、`CAPTURE` 事件、点位、`calibration/` 标定文件，输出结构化时间线（issue #171）；CLI 入口为 `uv run python tools/replay_parser/main.py <data目录> [-o 输出]`。
+
 冒烟服务架构（离线联调用，替代真实硬件）：
 
 | 工具 | 启动方式 | 端口 | 技术栈 |
