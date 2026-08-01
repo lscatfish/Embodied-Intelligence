@@ -14,7 +14,7 @@
 - `opencv/backend.py` — OpenCVDetectBackend：组合 detector + homography，像素级检测委托 `DetectionService`；多层标定（"waypoint@layer"）+ 用途层解析（`tray_floor` / `tray_block_top`），支持标定热更新
 - `opencv/detection_service.py` — `DetectionService`：色块检测统一入口（构造注入 detector + color_profiles），显式 `SearchPolicy` 策略；`find_candidates` 供颜色标定页用
 - `opencv/detector.py` — HSV 颜色块检测管线（6 色同逻辑，仅阈值不同）
-- `opencv/homography.py` — HomographyModel：像素 → 世界坐标映射；标定存 `data/calibration/homography/{waypoint}/{layer}.json`，`_meta.json` 记录 `default_layer` 与 `purpose_layers`（issue #132）
+- `opencv/homography.py` — HomographyModel：像素 → 世界坐标映射；标定存 `data/calibration/homography/{waypoint}/{layer}.json`（无用途观察位平铺）或 `{waypoint}/{purpose}/{layer}.json`（有用途观察位按用途分子文件夹），`_meta.json` 记录 `default_layer`（平铺作用域）与 `purpose_defaults`（用途作用域），issue #159 已取代 #132 的 `purpose_layers` 指针方案
 - `opencv/color_profile.py` — 颜色档案：标定时采样 HSV 分布，检测时编译为过滤档案；存 `data/calibration/colors/{waypoint}.json`
 
 ## 关键约定
@@ -27,12 +27,17 @@
 - **单例接线**：`cli.py` 组合根创建 `DetectionService` 全局单例，注入 `OpenCVDetectBackend.load_all()` 与 `create_router()`；`ColorProfileStore` 随该单例全局共享，标定页写盘与 OpenCV 后端/GUI 路由检测缓存天然一致（issue #94）。
 - **VM 协议切换**：`config.vm_protocol`（.env `VM_PROTOCOL`）经 `create_protocol()` 注入 VmClient。
 - **坐标系约定**：统一绝对坐标（基坐标系，米），angle 为世界系逆时针正（= Rz，度）。VM 报"图像顺时针为正"，协议层解析时已取反；OpenCV 侧 transform_angle 直接输出世界系角。完整约定见 `docs/design/coordinate-system.md`；VM 报文权威说明见 `docs/VisionMaster_TCP视觉接口协议.md`。
-- **多层标定与层用途（issue #132）**：同一观察位可在不同高度各建一层，运行时按用途选层。
-  - 机制基石：扫点时标记物全程静止、相机纯平移，世界坐标由机械臂恒等式 `world = F + (P_obs − Pᵢ)` 合成，因此任意高度平面都可用同一流程建层（色卡平放槽底=底板层；物块放槽里=槽内物块顶层）。
-  - 用途枚举：`tray_floor`（托盘底板层）与 `tray_block_top`（槽内物块层），`PURPOSE_LABELS` 提供中文标签。指派持久化在 `{waypoint}/_meta.json` 的 `purpose_layers`。
-  - 消费点：`find_tray` / `detect_trays` / `confirm_placed` / `find_tray_detailed` 缺省时按 `tray_floor` 取层解算托盘 XY；`place_anchor_z()` 提供 `tray_block_top` 层的 `anchor_z`，由 `TrayObject.z` 覆写为放置工作高度。
-  - 回退语义：`purpose_layer()` 未指派/未加载返回 `None`（调用方回退默认层）。`place_anchor_z()` 未指派时回退**默认层** `anchor_z`（= #132 前行为）——不能沿用检测层 z：检测层为底板层时那是槽底高度，press 会压到槽底以下把物块怼进托盘；无已加载层时返回 `None`（调用方维持检测层 z）。
-  - `TrayObject.z` 语义：托盘 XY 在底板层解算，但 z 是放置工作高度（槽内物块顶层 `anchor_z`，未指派回退默认层 `anchor_z`）；显式传层的调试/校核路径不做 z 覆写。
+> **实现演进说明（issue #159，2026-08-01）**：#132 的 `_meta.json` 用途指针已被**用途文件夹隔离存储**取代。`tray_floor` / `tray_block_top` 不再是指向某层的不可见指针，而是 `{waypoint}/{purpose}/` 子文件夹；物理含义与存储位置完全对应，杜绝"多个目标共享同一参数"的黑户层。缺层不再回退默认层，避免 #125 同类撞机风险。下段已按 #159 重写。
+
+- **多层标定与层用途（issue #159）**：同一观察位可在不同高度各建一层，有用途观察位按用途分子文件夹存储，运行时按（用途, 层）取模型。
+  - 机制基石：扫点时标记物全程静止、相机纯平移，世界坐标由机械臂恒等式 `world = F + (P_obs − Pᵢ)` 合成，因此任意高度平面都可用同一流程建层（色卡平放槽底 = 托盘底板层；物块放槽里 = 槽内物块层）。
+  - 用途枚举与物理含义：`tray_floor`（托盘底板层，槽底，即物块下表面）与 `tray_block_top`（槽内物块层，物块上表面）。`PURPOSE_LABELS` 提供中文标签，`PURPOSE_WAYPOINTS = {"target_area_obs"}` 定义在 `homography.py`（从 `routes.py` 移入）。
+  - 存储契约：无用途观察位仍平铺 `{waypoint}/{layer}.json`；有用途观察位按 `{waypoint}/{purpose}/{layer}.json` 隔离；`_meta.json` 的 `purpose_layers` 指针字段已退役。平铺作用域用 `default_layer` 标记默认层，用途作用域用 `purpose_defaults: {purpose: layer}` 标记默认层。有用途观察位目录下的平铺旧文件一律无视（不扫描/不列举/不加载）。
+  - 层管理 API：`set_purpose_layer` 已删除；`purpose_layer_name` 改为"用途文件夹的默认层"；`list_layers` / `default_layer_name` / `set_default_layer` / `delete_layer` 全部加 `purpose` 参数；`delete_layer` 删空用途文件夹时移除空目录。
+  - 消费点：`find_tray` / `detect_trays` / `confirm_placed` / `find_tray_detailed` 缺省时按 `tray_floor` 取层解算托盘 XY；`place_anchor_z()` 提供 `tray_block_top` 文件夹默认层的 `anchor_z`，由 `VisionService._wrap_tray` 覆写为 `TrayObject.z`（放置工作高度）。
+  - 零跨用途回退（issue #159）：`OpenCVDetectBackend.place_anchor_z` 不再回退默认层，缺槽内物块层返回 `None`；`VisionService._wrap_tray` 在 `place_anchor_z` 为 `None` 时抛 `CalibrationNotReadyError`（`purpose=PURPOSE_TRAY_BLOCK_TOP`）。显式传层的调试/校核路径不做 z 覆写。
+  - 链路签名：`detect` / `detect_with_evidence` 新增 `purpose` 关键字参数；`DetectBackend` 与 `EvidenceBackend` 协议同步增加；`VmDetectAdapter` 忽略该参数（VM 无层概念）。`CalibrationNotReadyError` 新增 `purpose` 字段，错误消息含用途标签。`runtime_readiness` 对有用途观察位按用途逐条检查（item 新增 `purpose` 字段）。
+  - `TrayObject.z` 语义：托盘 XY 在底板层解算，但 z 是放置工作高度（槽内物块层文件夹默认层的 `anchor_z`）；显式传层的调试/校核路径不做 z 覆写。
 - **协议扩展方式**：视觉侧改协议（如规划中的 V3：请求携带机器人位姿 x,y,r、VM 直接返回世界坐标）时，新增 `VmProtocolV3` 策略类并注册进 `protocol.py` 的 `_PROTOCOLS` 表，再把 .env 的 `VM_PROTOCOL` 切到新 name——业务层（VisionService/任务对象）不动。
 
 ## 注意事项
