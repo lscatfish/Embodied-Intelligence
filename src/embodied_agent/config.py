@@ -154,6 +154,8 @@ class AppConfig(BaseSettings):
             "运动参数": {
                 "hover_clearance": self.hover_clearance,
                 "pick_press_offset": self.pick_press_offset,
+                "release_settle_s": self.release_settle_s,
+                "grip_settle_s": self.grip_settle_s,
                 "z_lower_m": self.z_lower_m,
                 "speed_gear_hover": self.speed_gear_hover,
                 "speed_gear_descend": self.speed_gear_descend,
