@@ -46,6 +46,10 @@ class AppConfig(BaseSettings):
     # 旧绝对值配置（safe_height/descend_distance）因台面变化过期曾致撞机（issue #125 撞机修复）。
     hover_clearance: float = 0.05  # 抓放 hover 相对工作高度的抬升余量（米，>0 保证轨迹高于物块顶）
     pick_press_offset: float = -0.005  # 下降终点相对工作高度的偏移（米，负值=轻压弹簧保证吸附密封）
+    # 吸盘时序（issue #162）：Lua 端 DO 切换后仅 0.5s 盲等且无真空传感器反馈，
+    # 残压/真空建立不足时立即 ascend 会把物块带上移、中途掉落。这里在 Python 侧追加 settle。
+    release_settle_s: float = 1.5  # release 完成后到 ascend 的等待（秒，叠加 Lua 0.5s 共 2.0s）
+    grip_settle_s: float = 0.5  # grip 完成后到 ascend 的等待（秒，叠加 Lua 0.5s 共 1.0s）
     # 软限幅（目标预检，不监控轨迹）：Z 下限 = 极限层，低于它的目标位姿一律拒绝
     z_lower_m: float = 0.0
 

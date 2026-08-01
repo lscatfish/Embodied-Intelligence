@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 
 from embodied_agent.config import AppConfig
@@ -73,9 +74,7 @@ class RobotService:
         return await self._client.movel(pose, self._travel_gear(speed_gear))
 
     @logged("robot")
-    async def move_rel(
-        self, dx: float, dy: float, dz: float, speed_gear: SpeedGear | str = SpeedGear.MEDIUM
-    ) -> bool:
+    async def move_rel(self, dx: float, dy: float, dz: float, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
         """相对平移（米）。先读当前位姿算目标做软限幅预检，越界抛 ValueError。"""
         pose = await self.get_pose()
         self._check_z_lower(pose.z + dz)
@@ -180,6 +179,9 @@ class RobotService:
         await self._client.movel(hover, speeds.hover)
         await self._client.descend(hover_z - press_z, speeds.descend)
         await self._client.grip()
+        # 真空建立需要物理时间（Lua 端仅 0.5s 盲等、无传感器反馈），settle 不足就 ascend 会掉块
+        if self._config.grip_settle_s > 0:
+            await asyncio.sleep(self._config.grip_settle_s)
         await self._client.ascend(hover_z - press_z, speeds.ascend)
         return True
 
@@ -193,6 +195,9 @@ class RobotService:
         await self._client.movel(hover, speeds.hover)
         await self._client.descend(hover_z - press_z, speeds.descend)
         await self._client.release()
+        # 残压泄放需要物理时间（issue #162：release→ascend 零间隔曾把物块带上移、空中掉落）
+        if self._config.release_settle_s > 0:
+            await asyncio.sleep(self._config.release_settle_s)
         await self._client.ascend(hover_z - press_z, speeds.ascend)
         return True
 

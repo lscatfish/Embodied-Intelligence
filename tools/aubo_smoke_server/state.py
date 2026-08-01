@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections import deque
 from dataclasses import dataclass, field
 
 ARM_REACH = 0.924  # AUBO-i5 臂展（米）
@@ -56,6 +57,8 @@ class ArmState:
     speed: float = 0.10
     speed_gear: str = "MEDIUM"
     connection_count: int = 0
+    # 指令环形日志（回放比对用：断言业务实际发出了什么指令序列）
+    command_log: deque = field(default_factory=lambda: deque(maxlen=1000))
 
     # 动态配置（Web 可调）
     error_cmd: str | None = None

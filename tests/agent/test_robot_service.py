@@ -485,3 +485,57 @@ class TestConfigSpeedGears:
         config.speed_gear_calibration = "VERY_SLOW"
         assert service.calibration_gear == "VERY_SLOW"
 
+
+class TestSuctionSettle:
+    """吸盘时序回归（issue #162）：grip/release 完成后必须等 settle 才能 ascend。
+
+    事故原型：place_at 内 release 完成与 ascend 发起间隔 0ms，物理真空未泄，
+    机械臂把物块带上移、中途掉落，后续任务连锁崩溃。
+    """
+
+    @staticmethod
+    def _recorder(mock_client, events):
+        """给 release/grip/ascend 挂时间戳记录（call 发起时刻）。"""
+        import time
+
+        def rec(name):
+            async def _impl(*a, **kw):
+                events.append((name, time.monotonic()))
+                return True
+
+            return _impl
+
+        mock_client.grip.side_effect = rec("grip")
+        mock_client.release.side_effect = rec("release")
+        mock_client.ascend.side_effect = rec("ascend")
+
+    @pytest.mark.asyncio
+    async def test_place_at_waits_release_settle_before_ascend(self, service, mock_client, config):
+        """place_at：release 与 ascend 的间隔 >= config.release_settle_s。"""
+        config.release_settle_s = 0.05
+        events = []
+        self._recorder(mock_client, events)
+
+        await service.place_at(_target())
+
+        t_release = next(t for n, t in events if n == "release")
+        t_ascend = next(t for n, t in events if n == "ascend")
+        assert t_ascend - t_release >= 0.05
+
+    @pytest.mark.asyncio
+    async def test_pick_at_waits_grip_settle_before_ascend(self, service, mock_client, config):
+        """pick_at：grip 与 ascend 的间隔 >= config.grip_settle_s。"""
+        config.grip_settle_s = 0.05
+        events = []
+        self._recorder(mock_client, events)
+
+        await service.pick_at(_target())
+
+        t_grip = next(t for n, t in events if n == "grip")
+        t_ascend = next(t for n, t in events if n == "ascend")
+        assert t_grip is not None and t_ascend - t_grip >= 0.05
+
+    def test_settle_defaults_cover_physical_delay(self, config):
+        """默认 settle：release 1.5s（残压泄放，叠加 Lua 端 0.5s 盲等共 2.0s）、grip 0.5s。"""
+        assert config.release_settle_s == 1.5
+        assert config.grip_settle_s == 0.5
