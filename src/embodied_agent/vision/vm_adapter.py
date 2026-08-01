@@ -15,16 +15,19 @@ from embodied_agent.vision.vm_client import VmClient
 
 
 class VmDetectAdapter:
-    """VM 检测后端。忽略 waypoint/layer（VM 无标定层概念）。"""
+    """VM 检测后端。忽略 waypoint/layer/purpose（VM 无标定层概念）。"""
 
     def __init__(self, vm: VmClient, transform: CoordinateTransform):
         self._vm = vm
         self._transform = transform
 
     async def detect(
-        self, color: str, waypoint: str, capture_pose: RobotPose, *, layer: str | None = None
+        self, color: str, waypoint: str, capture_pose: RobotPose, *, layer: str | None = None, purpose: str | None = None
     ) -> list[VisionObject]:
-        """VM 检测 → 相机系 mm → 绝对坐标米。angle 已是世界系逆时针正（协议层取反）。"""
+        """VM 检测 → 相机系 mm → 绝对坐标米。angle 已是世界系逆时针正（协议层取反）。
+
+        layer/purpose：VM 无标定层概念，一律忽略（issue #159 签名对齐）。
+        """
         result = await self._vm.detect_objects(color)
         objects: list[VisionObject] = []
         for obj in result.objects:
