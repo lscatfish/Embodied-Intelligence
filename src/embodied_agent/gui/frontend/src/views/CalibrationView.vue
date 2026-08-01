@@ -228,7 +228,20 @@ export default {
       setTimeout(() => { this.message = '' }, 4000)
     },
     calibState(key) {
-      return this.homoStatus[key] || { calibrated: false, layer_count: 0, reprojection_error_px: null, error_excessive: false }
+      const s = this.homoStatus[key]
+      if (!s) return { calibrated: false, layer_count: 0, reprojection_error_px: null, error_excessive: false }
+      // 有用途观察位（issue #159）：按用途文件夹分别汇报，校核页聚合展示
+      if (s.purposes) {
+        const scopes = Object.values(s.purposes)
+        const errors = scopes.map((p) => p.reprojection_error_px).filter((e) => e !== null && e !== undefined)
+        return {
+          calibrated: !!s.calibrated,
+          layer_count: scopes.reduce((n, p) => n + (p.layer_count || 0), 0),
+          reprojection_error_px: errors.length ? Math.max(...errors) : null,
+          error_excessive: scopes.some((p) => p.error_excessive),
+        }
+      }
+      return s
     },
     goHomography(waypoint) {
       this.$router.push({ path: '/homography', query: { waypoint } })

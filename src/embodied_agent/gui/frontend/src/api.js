@@ -55,7 +55,7 @@ export const api = {
   getZones: () => request('GET', '/zones'),
   saveZone: (key) => request('POST', '/zones/save', { key }),
   gotoZone: (key) => request('POST', '/zones/goto', { key }),
-  calibDetect: (waypoint, color, layer = null) => request('POST', '/calibration/detect', { waypoint, color, layer }),
+  calibDetect: (waypoint, color, layer = null, purpose = null) => request('POST', '/calibration/detect', { waypoint, color, layer, purpose }),
   calibCheckStart: (kind, color) => request('POST', '/calibration/check/start', { kind, color }),
   calibSample: () => request('POST', '/calibration/sample'),
   getCalibSamples: () => request('GET', '/calibration/samples'),
@@ -83,11 +83,12 @@ export const api = {
   // 九点标定（Homography，多层标定层）
   homographyStatus: () => request('GET', '/calibration/homography/status'),
   homographyLayers: (waypoint) => request('GET', '/calibration/homography/layers?waypoint=' + encodeURIComponent(waypoint)),
-  homographySetDefault: (waypoint, layer) => request('POST', '/calibration/homography/layers/default', { waypoint, layer }),
-  homographyDeleteLayer: (waypoint, layer) => request('DELETE', `/calibration/homography/layers/${encodeURIComponent(waypoint)}/${encodeURIComponent(layer)}`),
+  homographySetDefault: (waypoint, layer, purpose = null) => request('POST', '/calibration/homography/layers/default', { waypoint, layer, purpose }),
+  homographyDeleteLayer: (waypoint, layer, purpose = null) =>
+    request('DELETE', `/calibration/homography/layers/${encodeURIComponent(waypoint)}/${encodeURIComponent(layer)}` + (purpose ? `?purpose=${encodeURIComponent(purpose)}` : '')),
   homographySession: () => request('GET', '/calibration/homography/session'),
   homographyShapes: () => request('GET', '/calibration/homography/shapes'),
-  // 建层标定目标下拉（issue #132）：标准层入口 + 托盘用途层入口，选项后端下发
+  // 建层标定目标下拉（issue #159）：无用途观察位标准入口 + 用途层入口，选项后端下发
   homographyTargets: () => request('GET', '/calibration/homography/targets'),
   homographyStart: ({ waypoint, layerName, color = 'RED', gridStepMm = 40, shape = 'grid3x3', force = false, purpose = null }) =>
     request('POST', '/calibration/homography/start', {

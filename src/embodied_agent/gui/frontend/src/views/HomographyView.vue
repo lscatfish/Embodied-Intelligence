@@ -14,39 +14,40 @@
           <option v-for="t in targets" :key="t.key" :value="t.key">{{ t.label }}</option>
         </select>
       </div>
-      <table v-if="layers.length">
-        <thead>
-          <tr>
-            <th>{{ $t('homography.layerName') }}</th>
-            <th>{{ $t('homography.layerAnchorZ') }}</th>
-            <th>{{ $t('homography.layerError') }}</th>
-            <th>{{ $t('homography.layerTime') }}</th>
-            <th>{{ $t('homography.layerPurpose') }}</th>
-            <th>{{ $t('homography.layerDefault') }}</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="l in layers" :key="l.layer" :class="{ 'error-row': l.error_excessive }">
-            <td>{{ l.layer }}</td>
-            <td class="mono">{{ (l.anchor_z * 1000).toFixed(0) }}mm</td>
-            <td class="mono">
-              {{ l.reprojection_error_px.toFixed(2) }}px
-              <span v-if="l.error_excessive" class="warn-tag">{{ $t('homography.errorLargeTag') }}</span>
-            </td>
-            <td class="mono dim">{{ l.calibrated_at || '—' }}</td>
-            <td>{{ (l.purpose_labels || []).join('、') || '—' }}</td>
-            <td>
-              <span v-if="l.is_default" class="default-tag">✓ {{ $t('homography.isDefault') }}</span>
-              <button v-else :disabled="busy" @click="onSetDefault(l.layer)">{{ $t('homography.setDefault') }}</button>
-            </td>
-            <td>
-              <button class="danger" :disabled="busy" @click="onDeleteLayer(l.layer)">{{ $t('homography.deleteLayer') }}</button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-      <div v-else class="dim">{{ $t('homography.noLayers') }}</div>
+      <div v-for="g in layerGroups" :key="g.purpose || 'flat'" class="layer-group">
+        <h4 v-if="g.purpose_label" class="group-title">{{ g.purpose_label }}</h4>
+        <table v-if="g.layers.length">
+          <thead>
+            <tr>
+              <th>{{ $t('homography.layerName') }}</th>
+              <th>{{ $t('homography.layerAnchorZ') }}</th>
+              <th>{{ $t('homography.layerError') }}</th>
+              <th>{{ $t('homography.layerTime') }}</th>
+              <th>{{ $t('homography.layerDefault') }}</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="l in g.layers" :key="l.layer" :class="{ 'error-row': l.error_excessive }">
+              <td>{{ l.layer }}</td>
+              <td class="mono">{{ (l.anchor_z * 1000).toFixed(0) }}mm</td>
+              <td class="mono">
+                {{ l.reprojection_error_px.toFixed(2) }}px
+                <span v-if="l.error_excessive" class="warn-tag">{{ $t('homography.errorLargeTag') }}</span>
+              </td>
+              <td class="mono dim">{{ l.calibrated_at || '—' }}</td>
+              <td>
+                <span v-if="l.is_default" class="default-tag">✓ {{ $t('homography.isDefault') }}</span>
+                <button v-else :disabled="busy" @click="onSetDefault(l.layer, g.purpose)">{{ $t('homography.setDefault') }}</button>
+              </td>
+              <td>
+                <button class="danger" :disabled="busy" @click="onDeleteLayer(l.layer, g.purpose)">{{ $t('homography.deleteLayer') }}</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-else class="dim">{{ $t('homography.noLayers') }}</div>
+      </div>
     </div>
 
     <!-- 标定采集 -->
@@ -72,7 +73,7 @@
         <div class="row dim hint">{{ $t('homography.startHint') }}</div>
         <div class="row">
           <button class="primary" :disabled="busy || !newLayerName" @click="onHomoStart">
-            {{ layers.length ? $t('homography.startNew') : $t('homography.start') }}
+            {{ hasLayers ? $t('homography.startNew') : $t('homography.start') }}
           </button>
         </div>
       </template>
@@ -259,11 +260,11 @@ export default {
   data() {
     return {
       colors: COLORS,
-      targets: [],  // 建层标定目标（issue #132）：标准层入口 + 托盘用途层入口，后端下发
+      targets: [],  // 建层标定目标（issue #159）：标准层入口（无用途观察位）+ 用途层入口，后端下发
       homoTarget: 'source_area_obs',  // 选中的标定目标 key（"{waypoint}" 或 "{waypoint}:{purpose}"）
       homoWaypoint: 'source_area_obs',  // 由 homoTarget 同步（层列表/标定 API 用）
       homoPurpose: null,  // 由 homoTarget 同步（start 时随参数上送）
-      layers: [],
+      layerGroups: [],  // 层列表分组（issue #159）：[{purpose, purpose_label, default_layer, layers}]
       // 建层表单
       newLayerName: 'default',
       homoColor: 'RED',
@@ -301,6 +302,9 @@ export default {
     hasSweepFailures() {
       // 检测失败的点（不含人工剔除）可一键重扫
       return this.history.some((h) => h.status === 'skipped' && !h.excluded)
+    },
+    hasLayers() {
+      return this.layerGroups.some((g) => g.layers.length)
     },
     gridShapeLabel() {
       const s = this.shapes.find((x) => x.name === this.gridShape)
@@ -347,12 +351,20 @@ export default {
         const res = await api.homographyTargets()
         this.targets = res.targets || []
       } catch { this.targets = [] }
-      // 端点不可用（旧后端）时保底两个标准层入口，表单仍可用
+      // 端点不可用（旧后端）时保底三个入口，表单仍可用
       if (!this.targets.length) {
         this.targets = [
           { key: 'source_area_obs', waypoint: 'source_area_obs', purpose: null, label: '源区标定' },
-          { key: 'target_area_obs', waypoint: 'target_area_obs', purpose: null, label: '目标区域标定' },
+          { key: 'target_area_obs:tray_floor', waypoint: 'target_area_obs', purpose: 'tray_floor', label: '目标区域标定·托盘底板层' },
+          { key: 'target_area_obs:tray_block_top', waypoint: 'target_area_obs', purpose: 'tray_block_top', label: '目标区域标定·槽内物块层' },
         ]
+      }
+      // ?waypoint= 预选中兼容：query 给的是裸观察位时，落到该观察位的第一个入口
+      // （issue #159 后有用途观察位不再有标准层入口，"target_area_obs" 匹配不到任何 key）
+      const q = this.$route.query.waypoint
+      if (q && !this.targets.some((t) => t.key === q)) {
+        const byWaypoint = this.targets.find((t) => t.waypoint === q)
+        if (byWaypoint) this.homoTarget = byWaypoint.key
       }
     },
     syncTarget() {
@@ -365,8 +377,8 @@ export default {
     async loadLayers() {
       try {
         const res = await api.homographyLayers(this.homoWaypoint)
-        this.layers = res.layers || []
-      } catch { this.layers = [] }
+        this.layerGroups = res.groups || []
+      } catch { this.layerGroups = [] }
     },
     onTargetChange() {
       this.syncTarget()
@@ -408,17 +420,17 @@ export default {
     },
 
     // ─── 层管理 ───
-    async onSetDefault(layer) {
+    async onSetDefault(layer, purpose) {
       await this.run(async () => {
-        await api.homographySetDefault(this.homoWaypoint, layer)
+        await api.homographySetDefault(this.homoWaypoint, layer, purpose)
         this.notify(this.$t('homography.defaultSet', { layer }))
         await this.loadLayers()
       })
     },
-    async onDeleteLayer(layer) {
+    async onDeleteLayer(layer, purpose) {
       if (!window.confirm(this.$t('homography.confirmDeleteLayer', { layer }))) return
       await this.run(async () => {
-        await api.homographyDeleteLayer(this.homoWaypoint, layer)
+        await api.homographyDeleteLayer(this.homoWaypoint, layer, purpose)
         this.notify(this.$t('homography.deleted'))
         await this.loadLayers()
       })
@@ -698,6 +710,8 @@ select { padding: 4px 8px; font-size: 13px; }
 .progress-fill { height: 100%; background: #2563eb; transition: width 0.3s; }
 .default-tag { color: #166534; font-size: 12px; }
 .warn-tag { color: #b91c1c; font-size: 12px; margin-left: 4px; }
+.layer-group { margin-top: 8px; }
+.group-title { font-size: 13px; margin: 10px 0 2px; color: #374151; }
 .phase-tag { padding: 2px 8px; background: #dbeafe; color: #1e40af; border-radius: 10px; font-size: 12px; }
 tr.error-row { background: #fef2f2; }
 tr.error-row td { color: #991b1b; }
