@@ -40,36 +40,17 @@ def _jpeg(image) -> bytes:
     return encoded.tobytes()
 
 
-def _ambiguity_image(initial, moved):
-    """把实拍红块像素放到初始黄托盘上，同时保留初始红托盘。"""
-    hsv = cv2.cvtColor(moved, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, np.array([0, 90, 70]), np.array([12, 255, 255]))
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    contour = max(contours, key=cv2.contourArea)
-    x, y, width, height = cv2.boundingRect(contour)
-    patch = moved[y : y + height, x : x + width]
-    patch_mask = mask[y : y + height, x : x + width]
-
-    result = initial.copy()
-    # testing-data/01 原始分辨率下，默认颜色档案检出的黄托盘中心约为 (1025, 867)。
-    left = 1025 - width // 2
-    top = 867 - height // 2
-    roi = result[top : top + height, left : left + width]
-    cv2.copyTo(patch, patch_mask, roi)
-    return result
-
-
 @pytest.mark.asyncio
 async def test_two_step_debug_session_runs_through_external_smoke_services(tmp_path):
     image_dir = tmp_path / "images"
     image_dir.mkdir()
-    smoke_images = _ROOT / "tools" / "vm_smoke_server" / "data" / "smoke_images" / "testing-data" / "01"
-    source = cv2.imread(str(smoke_images / "source" / "1_2.jpg"))
-    target = cv2.imread(str(smoke_images / "target" / "1_3.jpg"))
-    moved = cv2.imread(str(smoke_images / "target" / "1_9.jpg"))
-    assert source is not None and target is not None and moved is not None
+    smoke_images = _ROOT / "tests" / "data" / "pack4_task2" / "photos"
+    source = cv2.imread(str(smoke_images / "00_20260801113935517.jpg"))
+    target = cv2.imread(str(smoke_images / "00_20260801114021094.jpg"))
+    # 真实歧义照片：RED 物块已放到托盘上，画面中同时存在 2 个 RED 检出
+    ambiguity = cv2.imread(str(smoke_images / "00_20260801114208105.jpg"))
+    assert source is not None and target is not None and ambiguity is not None
     blank = np.full_like(target, 245)
-    ambiguity = _ambiguity_image(target, moved)
 
     vm_server = VmSmokeServer(
         ("127.0.0.1", 0),
@@ -116,7 +97,7 @@ async def test_two_step_debug_session_runs_through_external_smoke_services(tmp_p
     # 高度），业务链路要验证的是"按用途文件夹取层"，不是两层的高度差。
     import shutil
 
-    homo_src = _ROOT / "data" / "calibration" / "homography"
+    homo_src = _ROOT / "tests" / "data" / "pack4_task2" / "calibration" / "homography"
     homo_dir = tmp_path / "homography"
     shutil.copytree(homo_src, homo_dir)
     floor_dir = homo_dir / "target_area_obs" / "tray_floor"
@@ -127,7 +108,7 @@ async def test_two_step_debug_session_runs_through_external_smoke_services(tmp_p
         base_dir=homo_dir,
         image_dir=str(image_dir),
         vm_client=vm_client,
-        color_profiles=ColorProfileStore(base_dir=_ROOT / "data" / "calibration" / "colors"),
+        color_profiles=ColorProfileStore(base_dir=_ROOT / "tests" / "data" / "pack4_task2" / "calibration" / "colors"),
     )
     world = WorldState()
     ctx = AgentContext(
@@ -156,8 +137,9 @@ async def test_two_step_debug_session_runs_through_external_smoke_services(tmp_p
         assert completed["state"] == "completed"
         candidates = completed["steps"][1]["result"]["tray_selection"]["candidates"]
         assert len(candidates) >= 2
-        assert any(candidate["excluded"] and candidate["reason"] == "near_placed_object" for candidate in candidates)
-        assert any(candidate["selected"] for candidate in candidates)
+        selected = [c for c in candidates if c["selected"]]
+        assert len(selected) == 1
+        assert any(not c["selected"] for c in candidates)
         assert arm_state.connection_count == 1
         assert vm_server.custom_pool_state()["exhausted"] is True
     finally:

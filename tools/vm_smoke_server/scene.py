@@ -7,13 +7,12 @@ from typing import Iterable, Mapping
 
 COLORS = ("RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE")
 
-SCENES = ("scene_obs", "task_card_obs", "source_area", "target_area", "full_area")
+SCENES = ("scene_obs", "task_card_obs", "source_area", "target_area")
 SCENE_LABELS = {
     "scene_obs": "任务一卡片",
     "task_card_obs": "任务二卡片",
     "source_area": "物块区",
     "target_area": "托盘区",
-    "full_area": "物块+托盘",
 }
 
 
