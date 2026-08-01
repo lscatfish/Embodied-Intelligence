@@ -12,7 +12,7 @@
 - `protocols.py` — `SpeechProtocol`/`GuiProtocol`/`LoggerProtocol`（structural typing，避免导入环）
 - `tasks/base.py` — `BaseTask` 抽象基类（`start() -> bool`）+ `_goto_obs()` 点位回退
 - `tasks/scene_task.py` — 任务一 `SceneRecognitionTask`（name="task1"）：拍照 → 场景识别 → 播报
-- `tasks/assembly_task.py` — 任务二 `AssemblyTaskRunner`（name="task2"）：解析指令 → 复述 → 逐条抓放 → 报告
+- `tasks/assembly_task.py` — 任务二 `AssemblyTaskRunner`（name="task2"）：解析指令 → create_task 后台复述（与建图重叠，进循环前收口，issue #189） → 逐条抓放 → 报告
 - `tasks/assembly_step.py` — `AssemblyStepExecutor`：单条装配深模块（定位→抓放→确认），正式任务与调试会话共用
 - `tasks/color_recognition_debug.py` — `ColorRecognitionDebugSession`：实验性颜色识别调试（仅 Web，逐步执行）
 
