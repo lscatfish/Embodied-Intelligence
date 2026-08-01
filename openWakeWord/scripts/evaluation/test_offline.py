@@ -17,7 +17,7 @@ import onnxruntime as ort
 import scipy.io.wavfile
 
 PROJECT_ROOT = Path(__file__).parent.parent.parent
-MODELS_DIR = PROJECT_ROOT / "src" / "models"
+MODELS_DIR = PROJECT_ROOT / "models"
 OUTPUT_DIR = PROJECT_ROOT / "output"
 TRAIN_WAV_DIR = PROJECT_ROOT / "train_data" / "wav"
 

@@ -28,7 +28,7 @@ from tqdm import tqdm
 from src.models.neural_classifier import create_classifier
 
 PROJECT_ROOT = Path(__file__).parent.parent.parent
-MODELS_DIR = PROJECT_ROOT / "src" / "models"
+MODELS_DIR = PROJECT_ROOT / "models"
 TRAIN_DATA_DIR = PROJECT_ROOT / "train_data"
 NEGATIVE_DIR = TRAIN_DATA_DIR / "negative"
 QUIET_DIR = TRAIN_DATA_DIR / "quiet"

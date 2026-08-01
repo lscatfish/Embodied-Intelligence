@@ -87,46 +87,53 @@ openWakeWord/
 
 ## 🚀 常用命令
 
+> **注意**：`scripts/` 下的脚本通过 `from src.xxx import ...` 导入模块，运行时需要 `PYTHONPATH=.`。
+> 根目录的 `train_model.py` / `demo_realtime.py` / `test_offline.py` 是自包含的快捷入口，不需要 PYTHONPATH。
+
 ### 训练模型
 
 ```bash
-# SGD 基线模型（快速验证）
-uv run python scripts/training/train_model.py
+# SGD 基线模型（快速验证，自包含无需 PYTHONPATH）
+uv run python train_model.py --max-neg 60000 --neg-mix 1:2:2:1
 
-# 神经网络模型（推荐）
-uv run python scripts/training/train_neural.py --model-type cnn1d --epochs 100
+# 神经网络模型（需要 PYTHONPATH）
+PYTHONPATH=. uv run python scripts/training/train_neural.py --model-type mlp --reuse-cache
+PYTHONPATH=. uv run python scripts/training/train_neural.py --model-type cnn1d --reuse-cache
 
-# 增强版模型（最佳性能）
-uv run python scripts/training/train_enhanced.py --model-type cnn1d --use-reverb --use-far-field --epochs 100
+# 增强版模型（混响+远场+噪声增强，需重新提取特征）
+PYTHONPATH=. uv run python scripts/training/train_enhanced.py --model-type mlp --max-neg 60000 --neg-mix 1:2:2:1
 ```
 
 ### 评估模型
 
 ```bash
 # 评估单个模型
-uv run python scripts/evaluation/evaluate_model.py --model-type cnn1d
+PYTHONPATH=. uv run python scripts/evaluation/evaluate_model.py --model-type cnn1d
 
 # 生成综合评估报告
-uv run python scripts/evaluation/generate_evaluation_report.py --models sgd mlp cnn1d
+PYTHONPATH=. uv run python scripts/evaluation/generate_evaluation_report.py --models sgd mlp cnn1d
 
-# 离线测试
-uv run python scripts/evaluation/test_offline.py
+# 离线测试（自包含）
+uv run python test_offline.py
 ```
 
 ### 实时检测
 
 ```bash
-# 基础实时检测
-uv run python scripts/demo/demo_realtime.py
+# 基础实时检测（自包含）
+uv run python demo_realtime.py
+
+# 神经网络版（支持 mlp/cnn1d/sgd 切换）
+PYTHONPATH=. uv run python scripts/demo/demo_realtime_neural.py --model-type cnn1d
 
 # VAD 增强版
-uv run python scripts/demo/demo_realtime_vad.py --model-type cnn1d
+PYTHONPATH=. uv run python scripts/demo/demo_realtime_vad.py --model-type cnn1d
 
-# 完整增强版（推荐）
-uv run python scripts/demo/demo_realtime_enhanced.py --model-type cnn1d
+# 完整增强版
+PYTHONPATH=. uv run python scripts/demo/demo_realtime_enhanced.py --model-type cnn1d
 
 # 带性能监控
-uv run python scripts/demo/demo_realtime_monitored.py --model-type cnn1d
+PYTHONPATH=. uv run python scripts/demo/demo_realtime_monitored.py --model-type cnn1d
 ```
 
 ### 工具

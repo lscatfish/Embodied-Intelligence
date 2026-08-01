@@ -202,7 +202,7 @@ def main():
     args = parser.parse_args()
 
     # 模型路径
-    MODELS_DIR = Path(__file__).parent.parent / "models"
+    MODELS_DIR = Path(__file__).parent.parent.parent / "models"
     OUTPUT_DIR = Path(__file__).parent.parent / "output"
 
     melspec_path = MODELS_DIR / "melspectrogram.onnx"

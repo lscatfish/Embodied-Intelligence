@@ -22,7 +22,7 @@ from sklearn.metrics import accuracy_score, classification_report, roc_curve, au
 from src.models.neural_classifier import WakeWordClassifier
 
 PROJECT_ROOT = Path(__file__).parent.parent.parent
-MODELS_DIR = PROJECT_ROOT / "src" / "models"
+MODELS_DIR = PROJECT_ROOT / "models"
 OUTPUT_DIR = PROJECT_ROOT / "output"
 TRAIN_DATA_DIR = PROJECT_ROOT / "train_data"
 TRAIN_WAV_DIR = TRAIN_DATA_DIR / "wav"
