@@ -53,7 +53,8 @@ class WaypointNoteRequest(BaseModel):
 class CalibDetectRequest(BaseModel):
     color: str
     waypoint: str | None = None  # 新入参：拍照点位 key（优先）
-    layer: str | None = None  # 标定层名（缺省 = 该点位默认层）
+    layer: str | None = None  # 标定层名（缺省 = 该作用域默认层）
+    purpose: str | None = None  # 用途文件夹作用域（issue #159）：tray_floor / tray_block_top
     zone: str | None = None  # 旧入参（兼容一个版本周期）：source→物块源区 / target→托盘区
 
 
@@ -98,6 +99,7 @@ class HomographyStartRequest(BaseModel):
 class HomographyDefaultLayerRequest(BaseModel):
     waypoint: str
     layer: str
+    purpose: str | None = None  # 用途文件夹作用域（issue #159）：有用途观察位必填
 
 
 class HomographySweepRequest(BaseModel):
@@ -154,9 +156,10 @@ ZONE_KEYS = ["scene_obs", "task_card_obs", "source_area_obs", "target_area_obs"]
 # 任务一场景拍照位 / 任务二卡拍照位拍照后交大模型识图（analyze_scene / parse_assembly），
 # 不做坐标解算，只需保存机器人位姿，无需标定。
 CALIB_ZONE_KEYS = {"source_area_obs", "target_area_obs"}
-# 提供托盘用途层建层入口的观察位（issue #132）：托盘只在目标区，
-# 建层下拉在标准层入口外追加"托盘底板层/槽内物块层"两个入口。
-TRAY_PURPOSE_WAYPOINTS = {"target_area_obs"}
+# 有用途层的观察位定义在 homography.PURPOSE_WAYPOINTS（存储契约单一来源，issue #159）：
+# 这些观察位只发用途层建层入口（不发标准层入口），层按用途子文件夹隔离存储。
+# 标准层入口的物理平面描述后缀（issue #159）：label = note + "（描述）"，凭标签即可确认标定对象。
+STANDARD_TARGET_DESCS = {"source_area_obs": "物块上表面"}
 
 
 def create_router(
@@ -583,6 +586,7 @@ def create_router(
                         pose,
                         waypoint=waypoint,
                         layer=req.layer,
+                        purpose=req.purpose,
                     )
                 else:
                     batch = await ctx.vision.detect_blocks_with_evidence(
@@ -607,14 +611,14 @@ def create_router(
                     )
                 return {"objects": objects, "image_filename": Path(batch.image_path).name}
             if waypoint == "target_area_obs":
-                objs = await ctx.vision.detect_trays(req.color, pose, waypoint=waypoint, layer=req.layer)
+                objs = await ctx.vision.detect_trays(req.color, pose, waypoint=waypoint, layer=req.layer, purpose=req.purpose)
             else:
                 objs = await ctx.vision.detect_blocks(req.color, pose, waypoint=waypoint, layer=req.layer)
         except CalibrationNotReadyError as exc:
             # 错误三分（无标定/层不存在），前端据此渲染跳九点标定页的引导
             raise HTTPException(
                 status_code=400,
-                detail={"reason": exc.reason, "waypoint": exc.waypoint, "layer": exc.layer, "message": str(exc)},
+                detail={"reason": exc.reason, "waypoint": exc.waypoint, "layer": exc.layer, "purpose": exc.purpose, "message": str(exc)},
             ) from exc
         return {"objects": [{"x": o.x, "y": o.y, "angle": o.angle, "base": ctx.vision.base_position(o)} for o in objs]}
 
@@ -828,7 +832,13 @@ def create_router(
     # ─── 九点标定（Homography，多层标定层） ───
 
     from embodied_agent.calibration.homography_sweep import HomographySessionError, HomographySweepService
-    from embodied_agent.vision.opencv.homography import CALIB_DIR, PURPOSE_LABELS, PURPOSES, HomographyModel
+    from embodied_agent.vision.opencv.homography import (
+        CALIB_DIR,
+        PURPOSE_LABELS,
+        PURPOSE_WAYPOINTS,
+        PURPOSES,
+        HomographyModel,
+    )
 
     def _homo_base() -> str:
         return homography_dir or str(CALIB_DIR)
@@ -853,62 +863,82 @@ def create_router(
 
     @router.get("/calibration/homography/status")
     async def homography_status():
-        """四个拍照区的标定概况（默认层 + 层数 + 误差警示）。"""
+        """四个拍照区的标定概况（默认层 + 层数 + 误差警示）。
+
+        有用途观察位（issue #159）按用途文件夹分别汇报（purposes 字段），
+        calibrated = 全部用途文件夹均有可用层。
+        """
         base = _homo_base()
-        status = {}
-        for key in ZONE_KEYS:
-            models = HomographyModel.list_layers(key, base)
-            default = HomographyModel.default_layer_name(key, base)
+
+        def _scope_status(waypoint: str, purpose: str | None) -> dict:
+            models = HomographyModel.list_layers(waypoint, base, purpose=purpose)
+            default = HomographyModel.default_layer_name(waypoint, base, purpose=purpose)
             default_model = next((m for m in models if m.layer == default), None)
-            status[key] = {
+            return {
                 "calibrated": default_model is not None,
                 "default_layer": default,
                 "layer_count": len(models),
                 "reprojection_error_px": default_model.reprojection_error if default_model else None,
                 "error_excessive": default_model.error_excessive if default_model else False,
             }
+
+        status = {}
+        for key in ZONE_KEYS:
+            if key in PURPOSE_WAYPOINTS:
+                purposes = {p: _scope_status(key, p) for p in PURPOSES}
+                status[key] = {
+                    "calibrated": all(s["calibrated"] for s in purposes.values()),
+                    "purposes": purposes,
+                }
+            else:
+                status[key] = _scope_status(key, None)
         return status
 
     # ─── 层管理 ───
 
     @router.get("/calibration/homography/layers")
     async def homography_layers(waypoint: str):
-        """某观察位的全部标定层（层名/高度/误差/时间/是否默认/用途指派）。"""
+        """某观察位的标定层，按作用域分组（issue #159：用途 = 子文件夹）。
+
+        有用途观察位返回每个用途文件夹一组；无用途观察位返回单个平铺组（purpose=None）。
+        每组含默认层标记与层列表（层名/高度/误差/时间/是否默认）。
+        """
         base = _homo_base()
-        models = HomographyModel.list_layers(waypoint, base)
-        default = HomographyModel.default_layer_name(waypoint, base)
-        # 用途 → 层名 反查为 层名 → [用途]（issue #132，层列表展示用）
-        purpose_by_layer: dict[str, list[str]] = {}
-        for purpose in PURPOSES:
-            assigned = HomographyModel.purpose_layer_name(waypoint, purpose, base)
-            if assigned:
-                purpose_by_layer.setdefault(assigned, []).append(purpose)
-        return {
-            "waypoint": waypoint,
-            "default_layer": default,
-            "layers": [
-                {
-                    "layer": m.layer,
-                    "anchor_z": m.anchor_z,
-                    "reprojection_error_px": m.reprojection_error,
-                    "error_excessive": m.error_excessive,
-                    "point_count": m.point_count,
-                    "calibrated_at": m.calibrated_at,
-                    "is_default": m.layer == default,
-                    "purposes": purpose_by_layer.get(m.layer, []),
-                    "purpose_labels": [PURPOSE_LABELS[p] for p in purpose_by_layer.get(m.layer, [])],
-                }
-                for m in models
-            ],
-        }
+
+        def _group(purpose: str | None) -> dict:
+            models = HomographyModel.list_layers(waypoint, base, purpose=purpose)
+            default = HomographyModel.default_layer_name(waypoint, base, purpose=purpose)
+            return {
+                "purpose": purpose,
+                "purpose_label": PURPOSE_LABELS.get(purpose) if purpose else None,
+                "default_layer": default,
+                "layers": [
+                    {
+                        "layer": m.layer,
+                        "anchor_z": m.anchor_z,
+                        "reprojection_error_px": m.reprojection_error,
+                        "error_excessive": m.error_excessive,
+                        "point_count": m.point_count,
+                        "calibrated_at": m.calibrated_at,
+                        "is_default": m.layer == default,
+                    }
+                    for m in models
+                ],
+            }
+
+        if waypoint in PURPOSE_WAYPOINTS:
+            groups = [_group(p) for p in PURPOSES]
+        else:
+            groups = [_group(None)]
+        return {"waypoint": waypoint, "groups": groups}
 
     @router.get("/calibration/homography/targets")
     async def homography_targets():
-        """建层标定目标下拉（issue #132）：每个可标定观察位一个标准层入口，
-        托盘观察位追加用途层入口（托盘底板层/槽内物块层）。
+        """建层标定目标下拉（issue #159）：无用途观察位一个标准层入口（带物理平面描述），
+        有用途观察位只发用途层入口（不再发标准层入口——目标区只能标托盘底板层/槽内物块层）。
 
         选项由后端下发（同 #128 shapes 模式）：新增用途 = PURPOSES 加枚举 +
-        TRAY_PURPOSE_WAYPOINTS 配置，前端零改动。key 带用途时为 "{waypoint}:{purpose}"，
+        PURPOSE_WAYPOINTS 配置，前端零改动。key 带用途时为 "{waypoint}:{purpose}"，
         前端原样回传 waypoint + purpose 两个字段。
         """
         all_wp = gui.waypoints.list_all()
@@ -918,10 +948,12 @@ def create_router(
 
         targets = []
         for key in ZONE_KEYS:
-            if key in CALIB_ZONE_KEYS:
-                targets.append({"key": key, "waypoint": key, "purpose": None, "label": _label(key)})
+            if key in CALIB_ZONE_KEYS and key not in PURPOSE_WAYPOINTS:
+                desc = STANDARD_TARGET_DESCS.get(key)
+                label = _label(key) + (f"（{desc}）" if desc else "")
+                targets.append({"key": key, "waypoint": key, "purpose": None, "label": label})
         for key in ZONE_KEYS:
-            if key in TRAY_PURPOSE_WAYPOINTS:
+            if key in PURPOSE_WAYPOINTS:
                 for purpose in PURPOSES:
                     targets.append(
                         {
@@ -935,22 +967,25 @@ def create_router(
 
     @router.post("/calibration/homography/layers/default")
     async def homography_set_default(req: HomographyDefaultLayerRequest):
-        """切换默认层（识别缺省用默认层），并热更新识别后端。"""
+        """切换指定作用域的默认层（识别缺省用默认层），并热更新识别后端。"""
         try:
-            HomographyModel.set_default_layer(req.waypoint, req.layer, _homo_base())
+            HomographyModel.set_default_layer(req.waypoint, req.layer, _homo_base(), purpose=req.purpose)
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         _reload_backend(req.waypoint)
-        gui.logger.log("calibration", "homography_default", f"默认层切换: {req.waypoint} → {req.layer}")
+        scope = f"{req.waypoint}/{req.purpose}" if req.purpose else req.waypoint
+        gui.logger.log("calibration", "homography_default", f"默认层切换: {scope} → {req.layer}")
         return {"ok": True}
 
     @router.delete("/calibration/homography/layers/{waypoint}/{layer}")
-    async def homography_delete_layer(waypoint: str, layer: str):
-        """删除指定标定层（默认层被删时默认标记自动重指），并热更新识别后端。"""
-        if not HomographyModel.delete_layer(waypoint, layer, _homo_base()):
-            raise HTTPException(status_code=404, detail=f"标定层不存在: {waypoint}/{layer}")
+    async def homography_delete_layer(waypoint: str, layer: str, purpose: str | None = None):
+        """删除指定作用域的标定层（默认层被删时默认标记自动重指），并热更新识别后端。"""
+        if not HomographyModel.delete_layer(waypoint, layer, _homo_base(), purpose=purpose):
+            scope = f"{waypoint}/{purpose}" if purpose else waypoint
+            raise HTTPException(status_code=404, detail=f"标定层不存在: {scope}/{layer}")
         _reload_backend(waypoint)
-        gui.logger.log("calibration", "homography_delete", f"已删除标定层: {waypoint}/{layer}")
+        scope = f"{waypoint}/{purpose}" if purpose else waypoint
+        gui.logger.log("calibration", "homography_delete", f"已删除标定层: {scope}/{layer}")
         return {"ok": True}
 
     # ─── 标定会话 ───

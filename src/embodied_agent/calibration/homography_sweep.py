@@ -30,7 +30,14 @@ except ImportError:
 from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
 from embodied_agent.config import AppConfig
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
-from embodied_agent.vision.opencv.homography import CALIB_DIR, PURPOSE_LABELS, PURPOSES, REPROJ_WARN_PX, HomographyModel
+from embodied_agent.vision.opencv.homography import (
+    CALIB_DIR,
+    PURPOSE_LABELS,
+    PURPOSE_WAYPOINTS,
+    PURPOSES,
+    REPROJ_WARN_PX,
+    HomographyModel,
+)
 
 
 class HomographySessionError(Exception):
@@ -106,7 +113,7 @@ class HomographySession:
     color: str
     grid_step_mm: float
     shape: GridShape
-    purpose: str | None = None  # 层用途（issue #132）：finish 时自动写入 _meta.json 用途指派
+    purpose: str | None = None  # 层用途（issue #159）：finish 时层写入对应用途子文件夹
     anchor: dict | None = None  # anchor 对齐时法兰位姿 F {"x","y","z"}（米）
     point_index: int = 0  # 游标：下一个待扫点序号
     records: list[SweepRecord] = field(default_factory=list)
@@ -209,9 +216,8 @@ class HomographySweepService:
     ) -> dict:
         """开始标定新层。不移动机器人——用户已用示教器把吸盘对准物块（anchor 预备位）。
 
-        purpose: 层用途（issue #132，tray_floor/tray_block_top），finish 时自动写入
-        _meta.json 用途指派；None = 标准层（无用途指派）。
-        已有进行中会话时抛 409（前端弹确认后以 force=true 重试）。
+        purpose: 层用途（issue #159，tray_floor/tray_block_top），层写入对应用途子文件夹；
+        None = 标准层（平铺，仅无用途观察位）。已有进行中会话时抛 409（前端弹确认后以 force=true 重试）。
         """
         if self._session is not None and not force:
             raise HomographySessionError(
@@ -219,6 +225,10 @@ class HomographySweepService:
             )
         if purpose is not None and purpose not in PURPOSES:
             raise HomographySessionError(f"未知层用途: {purpose!r}（合法值: {list(PURPOSES)}）")
+        if purpose is not None and waypoint not in PURPOSE_WAYPOINTS:
+            raise HomographySessionError(f"观察位 {waypoint} 不支持用途层标定（用途层观察位: {sorted(PURPOSE_WAYPOINTS)}）")
+        if purpose is None and waypoint in PURPOSE_WAYPOINTS:
+            raise HomographySessionError(f"观察位 {waypoint} 必须指定层用途（合法值: {list(PURPOSES)}）")
         if self._waypoints.get(waypoint) is None:
             raise HomographySessionError(f"点位 {waypoint} 未示教，请先在点位与校核页示教")
         try:
@@ -383,17 +393,17 @@ class HomographySweepService:
         return {"ok": True, "index": index}
 
     async def finish(self, anchor_z: float | None = None) -> dict:
-        """求解并保存标定层：首层自动成为默认层；保存后热更新识别后端（免重启）。
+        """求解并保存标定层：作用域首层自动成为默认层；保存后热更新识别后端（免重启）。
 
         anchor_z 缺省取 anchor 时刻法兰 Z，可用参数手动修正（前端 finish 前可改）。
-        会话带 purpose（issue #132）时，保存后自动把该层指派为对应用途层。
+        会话带 purpose（issue #159）时，层保存进对应用途子文件夹——用途即目录，无指派。
         """
         session = self._require_session()
         pairs = [(tuple(r.pixel_xy), tuple(r.world_xy)) for r in session.records if r.status == "confirmed"]
         if len(pairs) < 4:
             raise HomographySessionError(f"点对不足（{len(pairs)}/4 最低要求）")
         z = anchor_z if anchor_z is not None else session.anchor["z"]
-        model = HomographyModel(waypoint=session.waypoint, layer=session.layer_name, anchor_z=z)
+        model = HomographyModel(waypoint=session.waypoint, layer=session.layer_name, anchor_z=z, purpose=session.purpose)
         try:
             # CPU 密集求解卸载到工作线程，不阻塞事件循环
             reproj = await asyncio.to_thread(model.calibrate, pairs)
@@ -404,12 +414,9 @@ class HomographySweepService:
         if wp is not None:
             model.calibration_pose = (wp.x, wp.y)
         await asyncio.to_thread(model.save, self._base)
-        # 首层自动成为默认层；后续层不抢默认（用户在层列表显式切换）
-        if HomographyModel.default_layer_name(session.waypoint, self._base) is None:
-            HomographyModel.set_default_layer(session.waypoint, session.layer_name, self._base)
-        # 用途层指派（issue #132）：建层入口即用途，finish 自动写 _meta.json
-        if session.purpose:
-            HomographyModel.set_purpose_layer(session.waypoint, session.purpose, session.layer_name, self._base)
+        # 作用域首层自动成为默认层；后续层不抢默认（用户在层列表显式切换）
+        if HomographyModel.default_layer_name(session.waypoint, self._base, purpose=session.purpose) is None:
+            HomographyModel.set_default_layer(session.waypoint, session.layer_name, self._base, purpose=session.purpose)
         self._reload_backend(session.waypoint)
         waypoint, layer_name = session.waypoint, session.layer_name
         purpose, purpose_label = session.purpose, PURPOSE_LABELS.get(session.purpose or "", "")
@@ -417,7 +424,7 @@ class HomographySweepService:
         self._log(
             "homography_finish",
             f"标定完成: {waypoint}/{layer_name}，{len(pairs)} 点，重投影误差 {reproj:.3f}px"
-            + (f"（已指派为{purpose_label}）" if purpose else "")
+            + (f"（已存入{purpose_label}）" if purpose else "")
             + "（已热更新）",
         )
         return {

@@ -267,6 +267,7 @@ class ColorRecognitionDebugSession:
             "selection_reason": result.selection_reason,
             "image_filename": Path(result.image_path).name if result.image_path else None,
             "layer": result.layer,
+            "purpose": result.purpose,  # 解算层所在用途文件夹（issue #159）
             "color_profile": result.color_profile,
             "candidates": [cls._candidate_dict(candidate) for candidate in result.candidates],
         }
