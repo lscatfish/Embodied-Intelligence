@@ -6,6 +6,7 @@ import DebugView from '../views/DebugView.vue'
 import HomographyView from '../views/HomographyView.vue'
 import ColorCalibView from '../views/ColorCalibView.vue'
 import ColorRecognitionView from '../views/ColorRecognitionView.vue'
+import DeployView from '../views/DeployView.vue'
 
 const routes = [
   { path: '/', component: HomeView },
@@ -15,6 +16,7 @@ const routes = [
   { path: '/color-calibration', component: ColorCalibView },
   { path: '/color-recognition', component: ColorRecognitionView },
   { path: '/debug', component: DebugView },
+  { path: '/deploy', component: DeployView },
 ]
 
 export const router = createRouter({

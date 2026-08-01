@@ -53,6 +53,9 @@ class GuiServer:
     def set_orchestrator(self, orchestrator) -> None:
         """注入 AgentOrchestrator（避免循环依赖）。"""
         self._orchestrator = orchestrator
+        # 注册语音状态回调（分布式模式下实时推送语音状态到前端）
+        if orchestrator and hasattr(orchestrator.ctx.speech, 'on_voice_state_change'):
+            orchestrator.ctx.speech.on_voice_state_change(self.push_voice_state)
 
     # ─── Facade（routes 通过这些方法访问 orchestrator，不穿透私有字段） ───
 
@@ -153,6 +156,10 @@ class GuiServer:
 
     def push_waypoint_update(self, name: str, pose_dict: dict) -> None:
         self._emit("waypoint.update", {"name": name, "pose": pose_dict})
+
+    def push_voice_state(self, state: str, detail: str = "") -> None:
+        """推送语音状态到前端（实时状态面板）。"""
+        self._emit("voice.state", {"state": state, "detail": detail})
 
     # ─── Socket.IO 事件（前端 → 后端） ───
 
@@ -278,6 +285,8 @@ class GuiServer:
         每路探活隔离：return_exceptions=True，一路抛异常只降级该项，不丢整轮
         （旧实现裸 gather 一路异常整轮作废 → 缓存定格、徽标永不更新的根因）。
         文案三态（在线/离线/异常）在此统一生成，两个面板共享同一份结果。
+
+        distributed 模式下 "语音" = AI 盒子 TCP 连接状态，"EAI_BOX" 改名 "AI 盒子"。
         """
         if not self._orchestrator:
             return [{"name": n, "ok": False, "msg": "Agent 未启动"} for n in _SERVICE_NAMES]
@@ -297,6 +306,35 @@ class GuiServer:
             if isinstance(result, BaseException):
                 return f"无响应（{result}）"
             return offline_text
+
+        # distributed 模式下盒子 = 语音（同一设备），不再单独列 EAI_BOX
+        if ctx.config.speech_mode == "distributed":
+            return [
+                {
+                    "name": "机器人",
+                    "ok": robot_r is True,
+                    "msg": _link_msg(
+                        robot_r,
+                        "已连接（GETPOSE 探活通过）",
+                        "未连接（PC 主动连机械臂，核对 robot_host:robot_port 与臂上 Lua 服务端脚本）",
+                    ),
+                },
+                {
+                    "name": "视觉",
+                    "ok": vision_r is True,
+                    "msg": _link_msg(
+                        vision_r,
+                        "已连接（探活通过）",
+                        "未连接（无法与 VisionMaster 通信，核对 vision_host:vision_port 与 VM 服务）",
+                    ),
+                },
+                {"name": "语音", "ok": speech_ok, "msg": speech_msg},
+                {
+                    "name": "大模型",
+                    "ok": ai_r is True,
+                    "msg": "已连接" if ai_r is True else f"不可达（{ctx.config.ai_base_url}）",
+                },
+            ]
 
         return [
             {
@@ -327,6 +365,12 @@ class GuiServer:
         ]
 
     async def _speech_status(self, ctx) -> tuple[bool, str]:
+        # distributed 模式：speech 实现 DistributedServer，is_connected 即盒子是否连接
+        if ctx.config.speech_mode == "distributed":
+            if ctx.speech.is_connected:
+                return True, "AI 盒子已连接"
+            return False, "AI 盒子未连接（等待盒子通过 TCP 连接 PC）"
+        # local 模式：SpeechClient 连接 PC 语音服务
         if ctx.speech.is_connected:
             return True, "已连接"
         return await self._check_speech_health()

@@ -126,9 +126,7 @@ class AgentOrchestrator:
                     self._start_task(AssemblyTaskRunner(self.ctx), AgentState.EXECUTING_TASK2)
             else:
                 await self._speak_asset("not_clear.wav")
-                if self.state == AgentState.WAITING:
-                    self.state = AgentState.IDLE
-                    self._push_state()
+                # 意图不明时保持 WAITING 状态，让用户直接重新说指令，不用再喊唤醒词
         finally:
             self._intent_busy = False
 
@@ -343,6 +341,8 @@ class AgentOrchestrator:
             timeout_s=cfg.ai_timeout_s,
             api_key=cfg.ai_api_key,
         )
+        # 语音热更新：distributed 模式下 apply_config 为空操作（地址由分布式配置项控制）；
+        # local 模式下变更 speech_url 会触发重连
         await ctx.speech.apply_config(cfg.speech_url)
         await ctx.vision.apply_config(
             host=cfg.vision_host,
@@ -355,5 +355,9 @@ class AgentOrchestrator:
             ctx.robot.set_transform_offset(
                 cfg.compensation_dx, cfg.compensation_dy, cfg.compensation_dz, cfg.compensation_dr
             )
-        restart.extend(k for k in ("web_port", "log_ingest_port", "vision_backend") if k in changed_keys)
+        restart.extend(
+            k
+            for k in ("web_port", "log_ingest_port", "vision_backend", "speech_mode", "distributed_listen_port")
+            if k in changed_keys
+        )
         return restart

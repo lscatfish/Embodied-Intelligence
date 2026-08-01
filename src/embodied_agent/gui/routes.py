@@ -13,6 +13,8 @@ from embodied_agent.agent.tasks.color_recognition_debug import DebugSessionError
 from embodied_agent.config import AppConfig
 from embodied_agent.gui import log_reader
 from embodied_agent.gui.ops import env_file, host_info, speech_env
+from embodied_agent.gui.ops.ai_box_deploy import SERVICE_NAME as DIST_SERVICE_NAME
+from embodied_agent.gui.ops.ai_box_deploy import AiBoxDistDeployer
 from embodied_agent.gui.ops.eai_deploy import SERVICE_NAME, EaiBoxDeployer
 from embodied_agent.gui.server import GuiServer
 
@@ -65,6 +67,15 @@ class EaiBoxRequest(BaseModel):
     ip: str
     user: str
     password: str
+
+
+class AiBoxDistDeployRequest(BaseModel):
+    ip: str
+    user: str
+    password: str
+    pc_host: str | None = None
+    pc_port: int = 8766
+    model_paths: dict[str, str] | None = None
 
 
 class EaiBoxEnvUpdateRequest(BaseModel):
@@ -309,16 +320,55 @@ def create_router(
 
     @router.get("/speech/status")
     async def speech_status():
-        # 同步阻塞（socket + httpx）卸载到工作线程，不冻结事件循环
+        """语音服务状态。
+
+        distributed 模式：返回 AI 盒子 TCP 连接状态（盒子主动连 PC）。
+        local 模式：返回 PC 本地语音服务的运行状态（可启停）。
+        """
+        if config.speech_mode == "distributed":
+            # 分布式模式：语音在盒子上，PC 只看盒子是否已连接
+            orch = gui._orchestrator
+            if orch and orch.ctx.speech.is_connected:
+                return {
+                    "ok": True,
+                    "running": True,
+                    "reachable": True,
+                    "ready": True,
+                    "url": "AI 盒子",
+                    "msg": "AI 盒子已连接",
+                }
+            return {
+                "ok": False,
+                "running": False,
+                "reachable": False,
+                "ready": False,
+                "url": "AI 盒子",
+                "msg": "等待 AI 盒子连接",
+            }
+        # 本地模式：查 PC 语音服务进程状态
         return await asyncio.to_thread(gui.speech_service.status)
 
     @router.post("/speech/start")
     async def speech_start():
+        """启动语音服务。
+
+        distributed 模式：语音在盒子上，PC 端无需启动（返回提示）。
+        local 模式：启动 PC 本地语音服务进程。
+        """
+        if config.speech_mode == "distributed":
+            return {"ok": False, "msg": "分布式模式下语音在 AI 盒子上运行，无需在 PC 端启动"}
         # start 含 ≤30s 端口轮询 + 子进程启动，必须卸载到工作线程
         return await asyncio.to_thread(gui.speech_service.start)
 
     @router.post("/speech/stop")
     async def speech_stop():
+        """停止语音服务。
+
+        distributed 模式：语音在盒子上，PC 端无法停止（返回提示）。
+        local 模式：停止 PC 本地语音服务进程。
+        """
+        if config.speech_mode == "distributed":
+            return {"ok": False, "msg": "分布式模式下语音在 AI 盒子上运行，请在盒子上停止"}
         # stop 含 subprocess（netstat/taskkill）杀进程树，卸载到工作线程
         return await asyncio.to_thread(gui.speech_service.stop)
 
@@ -432,6 +482,22 @@ def create_router(
     async def host_ips():
         """返回本机候选 IP 列表，已按「优先有线/交换机」规则排序。"""
         return {"ok": True, "ips": host_info.get_host_ips()}
+
+    @router.get("/distributed/status")
+    async def distributed_status():
+        """分布式语音服务状态详情。"""
+        if config.speech_mode != "distributed":
+            return {"ok": True, "mode": "local", "box_connected": False, "msg": "非分布式模式"}
+        orch = gui._orchestrator
+        box_connected = bool(orch and orch.ctx.speech.is_connected)
+        return {
+            "ok": True,
+            "mode": "distributed",
+            "listen_host": config.distributed_listen_host,
+            "listen_port": config.distributed_listen_port,
+            "box_connected": box_connected,
+            "msg": "AI 盒子已连接" if box_connected else "等待 AI 盒子连接",
+        }
 
     # ─── 拍照区（校核页） ───
 
@@ -702,6 +768,64 @@ def create_router(
                     "detail": out,
                 }
             return {"ok": False, "msg": f"未运行({out.strip()})", "detail": out}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "msg": f"检查失败: {exc}"}
+
+    # ─── AI 盒子分布式模式 SSH 部署 ───
+
+    @router.post("/ai_box_dist/test")
+    async def ai_box_dist_test(req: EaiBoxRequest):
+        """测试 SSH 连接（密码认证）。"""
+        try:
+            ok, out = await _ssh(req.ip, req.user, req.password, "echo ok", timeout=8)
+            return {"ok": ok and "ok" in out, "msg": "连接成功" if ok else f"连接失败: {out}"}
+        except Exception as exc:
+            return {"ok": False, "msg": f"连接失败: {exc}"}
+
+    @router.post("/ai_box_dist/deploy")
+    async def ai_box_dist_deploy(req: AiBoxDistDeployRequest):
+        """一键部署：传输 ai_box_dist + 预打包 venv + systemd 服务 + 启动。"""
+        deployer = AiBoxDistDeployer(
+            req.ip,
+            req.user,
+            req.password,
+            pc_host=req.pc_host,
+            pc_port=req.pc_port,
+            model_paths=req.model_paths,
+        )
+        try:
+            return await asyncio.to_thread(deployer.deploy)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "msg": f"部署失败: {exc}", "steps": []}
+
+    @router.post("/ai_box_dist/start")
+    async def ai_box_dist_start(req: EaiBoxRequest):
+        """启动 systemd 服务。"""
+        cmd = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user start {DIST_SERVICE_NAME} && echo started"
+        try:
+            ok, out = await _ssh(req.ip, req.user, req.password, cmd, timeout=20)
+            return {"ok": ok, "msg": "已启动" if ok else f"启动失败: {out}"}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "msg": f"启动失败: {exc}"}
+
+    @router.post("/ai_box_dist/stop")
+    async def ai_box_dist_stop(req: EaiBoxRequest):
+        """停止 systemd 服务。"""
+        cmd = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user stop {DIST_SERVICE_NAME} && echo stopped"
+        try:
+            ok, out = await _ssh(req.ip, req.user, req.password, cmd, timeout=20)
+            return {"ok": ok, "msg": "已停止" if ok else f"停止失败: {out}"}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "msg": f"停止失败: {exc}"}
+
+    @router.post("/ai_box_dist/status")
+    async def ai_box_dist_status(req: EaiBoxRequest):
+        """检查 systemd 服务状态。"""
+        cmd = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user is-active {DIST_SERVICE_NAME}"
+        try:
+            ok, out = await _ssh(req.ip, req.user, req.password, cmd, timeout=10)
+            running = out.strip() == "active"
+            return {"ok": running, "msg": "运行中" if running else f"未运行({out.strip()})", "detail": out}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "msg": f"检查失败: {exc}"}
 

@@ -249,7 +249,6 @@ def serve() -> None:
     from embodied_agent.gui.server import GuiServer
     from embodied_agent.robot.client import RobotClient
     from embodied_agent.robot.service import RobotService
-    from embodied_agent.speech.client import SpeechClient
     from embodied_agent.transform.coordinate import CoordinateTransform
     from embodied_agent.vision.protocol import create_protocol
     from embodied_agent.vision.service import VisionService, WorldState
@@ -283,7 +282,6 @@ def serve() -> None:
         api_key=config.ai_api_key,
         logger=gui.logger,
     )
-    speech_client = SpeechClient(base_url=config.speech_url, assets_dir=config.speech_assets_dir, logger=gui.logger)
 
     # 服务对象（高阶方法封装）
     transform = CoordinateTransform(config)
@@ -323,10 +321,38 @@ def serve() -> None:
         robot_service.set_transform_offset(**saved_offset)
     calibration = CalibrationService(robot_service, vision_service, calib_store, logger=gui.logger)
 
+    # 语音实现：按 speech_mode 切换
+    # - "distributed"：AI 盒子做语音（TCP 连 PC），DistributedServer 实现 SpeechProtocol
+    # - "local"：PC 做语音（旧架构），SpeechClient 连本地 PC 语音服务
+    if config.speech_mode == "distributed":
+        from embodied_agent.distributed.server import DistributedServer
+
+        speech_impl = DistributedServer(
+            host=config.distributed_listen_host,
+            port=config.distributed_listen_port,
+            assets_dir=config.speech_assets_dir,
+            logger=gui.logger,
+        )
+        gui.logger.log(
+            "speech",
+            "mode_distributed",
+            f"语音模式：分布式（AI 盒子做语音，PC 监听 "
+            f"{config.distributed_listen_host}:{config.distributed_listen_port}）",
+        )
+    else:
+        from embodied_agent.speech.client import SpeechClient
+
+        speech_impl = SpeechClient(
+            base_url=config.speech_url,
+            assets_dir=config.speech_assets_dir,
+            logger=gui.logger,
+        )
+        gui.logger.log("speech", "mode_local", f"语音模式：本地 PC 推理（{config.speech_url}）")
+
     # 上下文 + 主控
     ctx = AgentContext(
         config=config,
-        speech=speech_client,
+        speech=speech_impl,
         vision=vision_service,
         robot=robot_service,
         ai=ai,
@@ -373,10 +399,30 @@ def serve() -> None:
             gui.logger.log("vision", "connect_fail", "VisionMaster 未连接（可稍后重试）")
 
         # 连接语音服务（可选，连不上不影响 Agent 启动，文字指令仍可用）
-        if await speech_client.connect():
-            gui.logger.log("speech", "connect", f"语音服务已连接 {config.speech_url}")
+        if config.speech_mode == "distributed":
+            # 分布式模式：启动 TCP 服务端等待 AI 盒子连接
+            await speech_impl.start()
+            gui.logger.log(
+                "speech",
+                "distributed_listen",
+                f"分布式服务端已启动，等待 AI 盒子连接 "
+                f"{config.distributed_listen_host}:{config.distributed_listen_port}",
+            )
         else:
-            gui.logger.log("speech", "connect_fail", f"语音服务未连接 {config.speech_url}（文字指令仍可用）")
+            # 本地模式：创建 SpeechClient 并连接 PC 语音服务
+            from embodied_agent.speech.client import SpeechClient
+
+            local_speech = SpeechClient(
+                base_url=config.speech_url,
+                assets_dir=config.speech_assets_dir,
+                logger=gui.logger,
+            )
+            # 替换 ctx.speech 为已连接的 SpeechClient
+            ctx.speech = local_speech
+            if await local_speech.connect():
+                gui.logger.log("speech", "connect", f"语音服务已连接 {config.speech_url}")
+            else:
+                gui.logger.log("speech", "connect_fail", f"语音服务未连接 {config.speech_url}（文字指令仍可用）")
         gui.logger.log("agent", "start", "Agent 主控启动")
 
         # 启动 Agent 事件循环（后台任务）

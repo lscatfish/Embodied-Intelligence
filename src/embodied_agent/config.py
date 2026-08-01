@@ -17,15 +17,15 @@ class AppConfig(BaseSettings):
     robot_port: int = 8888
     vision_host: str = "192.168.1.151"
     vision_port: int = 8000
-    speech_url: str = "http://192.168.1.153:8765"
-    ai_base_url: str = "http://198.18.0.1:1234/v1"
+    speech_url: str = "http://192.168.1.101:8765"
+    ai_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     web_host: str = "0.0.0.0"
     web_port: int = 8080
     web_open: bool = True  # serve 启动后是否自动打开浏览器
 
-    # ─── AI 大模型 ───
-    ai_model: str = "unsloth/qwen3.5-2b"
-    ai_api_key: str = "not-needed"
+    # ─── AI 大模型（阿里云百炼，OpenAI 兼容协议）───
+    ai_model: str = "qwen-vl-max"
+    ai_api_key: str = "sk-your-dashscope-api-key"
     ai_max_tokens: int = 8000
     ai_temperature: float = 0.0
     ai_timeout_s: float = 120.0
@@ -67,6 +67,13 @@ class AppConfig(BaseSettings):
 
     # ─── 语音参数 ───
     speech_assets_dir: str = "./assets/speech"
+    # 语音模式："distributed"=AI 盒子做语音（TCP 连 PC），"local"=PC 做语音（旧架构）
+    speech_mode: str = "distributed"
+
+    # ─── 分布式通信（speech_mode=distributed 时生效）───
+    distributed_listen_host: str = "0.0.0.0"  # PC 端 TCP 服务端监听地址
+    distributed_listen_port: int = 8766  # PC 端 TCP 服务端监听端口
+    ai_box_host: str = "192.168.1.101"  # AI 盒子地址（状态展示用，盒子主动连 PC）
 
     # ─── 任务参数 ───
     task_timeout_s: float = 300
@@ -161,8 +168,15 @@ class AppConfig(BaseSettings):
                 "vm_protocol": self.vm_protocol,
             },
             "语音": {
+                "speech_mode": self.speech_mode,
                 "speech_url": self.speech_url,
                 "speech_assets_dir": self.speech_assets_dir,
+            },
+            "分布式": {
+                "speech_mode": self.speech_mode,
+                "distributed_listen_host": self.distributed_listen_host,
+                "distributed_listen_port": self.distributed_listen_port,
+                "ai_box_host": self.ai_box_host,
             },
             "任务": {
                 "task_timeout_s": self.task_timeout_s,

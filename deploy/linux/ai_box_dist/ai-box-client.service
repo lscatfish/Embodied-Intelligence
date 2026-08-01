@@ -1,0 +1,15 @@
+[Unit]
+Description=AI Box Distributed Client
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/ai_box_dist
+ExecStart=%h/ai_box_dist/venv/bin/python %h/ai_box_dist/ai_box_client.py
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

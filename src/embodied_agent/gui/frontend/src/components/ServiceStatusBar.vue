@@ -20,6 +20,7 @@ const NAME_KEYS = {
   '视觉': 'vision',
   '语音': 'speech',
   'EAI_BOX': 'eaiBox',
+  'AI 盒子': 'aiBox',
   '大模型': 'ai',
 }
 
