@@ -24,6 +24,7 @@ from embodied_agent.calibration.homography_sweep import HomographySessionError, 
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.api.zones import CALIB_ZONE_KEYS, STANDARD_TARGET_DESCS, ZONE_KEYS
 from embodied_agent.gui.server import GuiServer
+from embodied_agent.robot.operation_gate import RobotOperationBusyError
 
 
 class HomographyStartRequest(BaseModel):
@@ -62,6 +63,7 @@ def create_homography_router(
     homography_dir: str | None,
     robot,
     detection,
+    placement_correction=None,
 ) -> APIRouter:
     """创建 Homography 目录管理与扫点会话路由。"""
     router = APIRouter()
@@ -73,12 +75,13 @@ def create_homography_router(
 
     def _apply_catalog_change(change: CatalogChange) -> None:
         ctx = gui.get_context()
-        if ctx is None:
-            return
-        if change.kind is ChangeKind.REMOVE:
-            ctx.vision.remove_calibration(change.waypoint)
-        else:
-            _reload_vision_calibration(change.waypoint)
+        if ctx is not None:
+            if change.kind is ChangeKind.REMOVE:
+                ctx.vision.remove_calibration(change.waypoint)
+            else:
+                _reload_vision_calibration(change.waypoint)
+        if placement_correction is not None:
+            placement_correction.refresh_current_correction()
 
     catalog = HomographyCatalog(homography_dir or str(CALIB_DIR), on_change=_apply_catalog_change)
     sweep_service = HomographySweepService(
@@ -212,7 +215,11 @@ def create_homography_router(
 
     @router.post("/calibration/homography/start")
     async def homography_start(req: HomographyStartRequest):
+        gate = getattr(gui, "robot_operation_gate", None)
+        already_owned = gate is not None and gate.owner == "homography"
         try:
+            if gate is not None:
+                gate.acquire("homography")
             return sweep_service.start(
                 waypoint=req.waypoint,
                 layer_name=req.layer_name,
@@ -222,7 +229,11 @@ def create_homography_router(
                 shape_name=req.shape,
                 purpose=req.purpose,
             )
+        except RobotOperationBusyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except HomographySessionError as exc:
+            if gate is not None and not already_owned:
+                gate.release("homography")
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     @router.get("/calibration/homography/shapes")
@@ -255,7 +266,11 @@ def create_homography_router(
     @router.post("/calibration/homography/finish")
     async def homography_finish(req: HomographyFinishRequest = HomographyFinishRequest()):
         try:
-            return await sweep_service.finish(req.anchor_z)
+            result = await sweep_service.finish(req.anchor_z)
+            gate = getattr(gui, "robot_operation_gate", None)
+            if gate is not None:
+                gate.release("homography")
+            return result
         except HomographySessionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 

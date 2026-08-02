@@ -223,6 +223,8 @@ class HomographyCatalog:
         self._atomic_write(path, data)
         if not layer.error_excessive:
             self._write_default(draft.ref.scope, draft.ref.name)
+        else:
+            self._clear_default_if_matches(draft.ref)
         self._notify(draft.ref.scope.waypoint, ChangeKind.RELOAD)
         return layer
 
@@ -342,7 +344,7 @@ class HomographyCatalog:
         meta = self._read_meta(ref.scope.waypoint)
         changed = False
         if ref.scope.purpose is None and meta.get("default_layer") == ref.name:
-            remaining = self._inspect_layers_without_default(ref.scope)
+            remaining = [layer for layer in self._inspect_layers_without_default(ref.scope) if not layer.error_excessive]
             if remaining:
                 meta["default_layer"] = remaining[0].ref.name
             else:
@@ -351,11 +353,31 @@ class HomographyCatalog:
         elif ref.scope.purpose is not None:
             defaults = meta.get("purpose_defaults", {})
             if defaults.get(ref.scope.purpose) == ref.name:
-                remaining = self._inspect_layers_without_default(ref.scope)
+                remaining = [layer for layer in self._inspect_layers_without_default(ref.scope) if not layer.error_excessive]
                 if remaining:
                     defaults[ref.scope.purpose] = remaining[0].ref.name
                 else:
                     defaults.pop(ref.scope.purpose, None)
+                if not defaults:
+                    meta.pop("purpose_defaults", None)
+                changed = True
+        if changed:
+            if meta:
+                self._write_meta(ref.scope.waypoint, meta)
+            else:
+                self._meta_path(ref.scope.waypoint).unlink(missing_ok=True)
+
+    def _clear_default_if_matches(self, ref: LayerRef) -> None:
+        """同名重标变成告警层时，不能让旧的默认指针静默指向新告警内容。"""
+        meta = self._read_meta(ref.scope.waypoint)
+        changed = False
+        if ref.scope.purpose is None and meta.get("default_layer") == ref.name:
+            meta.pop("default_layer", None)
+            changed = True
+        elif ref.scope.purpose is not None:
+            defaults = meta.get("purpose_defaults", {})
+            if defaults.get(ref.scope.purpose) == ref.name:
+                defaults.pop(ref.scope.purpose, None)
                 if not defaults:
                     meta.pop("purpose_defaults", None)
                 changed = True

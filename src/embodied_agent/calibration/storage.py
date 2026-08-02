@@ -47,7 +47,12 @@ def migrate_calibration_storage(*, workspace_root: Path | str = ".") -> dict[str
     root = Path(workspace_root).resolve()
     old_colors = _checked_child(root, "data", "calibration", "colors")
     new_colors = _checked_child(root, "calibration_data", "colors")
-    source_files = sorted(old_colors.glob("*.json")) if old_colors.is_dir() else []
+    source_files: list[Path] = []
+    if old_colors.is_dir():
+        for entry in sorted(old_colors.iterdir()):
+            if not entry.is_file() or not (entry.name.endswith(".json") or entry.name.endswith(".json.bak")):
+                raise ValueError(f"旧颜色目录含未知条目，拒绝删除: {entry}")
+            source_files.append(entry)
     validated = [(source, _validate_color_profile(source)) for source in source_files]
 
     migrated = 0

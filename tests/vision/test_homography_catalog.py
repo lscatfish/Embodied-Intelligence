@@ -159,6 +159,28 @@ def test_reprojection_warning_layer_does_not_replace_current_default_without_for
     assert catalog.inspect("source_area_obs").scope().default.ref.name == "warning"
 
 
+def test_same_name_recalibration_with_warning_clears_its_previous_default(tmp_path):
+    catalog = HomographyCatalog(tmp_path)
+    catalog.publish(_draft(name="same"))
+    warning_model = HomographyModel.from_matrix(_model().matrix, reprojection_error=4.0, point_count=4)
+
+    catalog.publish(replace(_draft(name="same"), model=warning_model))
+
+    assert catalog.inspect("source_area_obs").scope().default is None
+
+
+def test_delete_default_only_repairs_to_non_warning_layer(tmp_path):
+    catalog = HomographyCatalog(tmp_path)
+    warning_model = HomographyModel.from_matrix(_model().matrix, reprojection_error=4.0, point_count=4)
+    catalog.publish(replace(_draft(name="a_warning"), model=warning_model))
+    catalog.publish(_draft(name="b_good"))
+    catalog.publish(_draft(name="c_default"))
+
+    catalog.discard_layer(LayerRef(LayerScope("source_area_obs"), "c_default"))
+
+    assert catalog.inspect("source_area_obs").scope().default.ref.name == "b_good"
+
+
 def test_change_notification_observes_persisted_state(tmp_path):
     observed: list[str] = []
     catalog: HomographyCatalog

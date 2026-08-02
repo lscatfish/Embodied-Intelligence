@@ -36,6 +36,7 @@ import sys
 import threading
 from pathlib import Path
 
+import numpy as np
 import pytest
 import pytest_asyncio
 from openai import OpenAI
@@ -59,14 +60,24 @@ from embodied_agent.agent.context import AgentContext  # noqa: E402
 from embodied_agent.agent.evidence import EvidenceStore  # noqa: E402
 from embodied_agent.agent.orchestrator import AgentOrchestrator  # noqa: E402
 from embodied_agent.ai.client import AIClient  # noqa: E402
+from embodied_agent.calibration.homography_catalog import (  # noqa: E402
+    PURPOSE_TRAY_BLOCK_TOP,
+    PURPOSE_TRAY_FLOOR,
+    HomographyCatalog,
+    LayerDraft,
+    LayerRef,
+    LayerScope,
+)
 from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.robot.client import RobotClient  # noqa: E402
+from embodied_agent.robot.pose import RobotPose  # noqa: E402
 from embodied_agent.robot.service import RobotService  # noqa: E402
 from embodied_agent.robot.waypoint import WaypointManager  # noqa: E402
 from embodied_agent.transform.coordinate import CoordinateTransform  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
 from embodied_agent.vision.opencv.detection_service import DetectionService  # noqa: E402
+from embodied_agent.vision.opencv.homography import HomographyModel  # noqa: E402
 from embodied_agent.vision.service import VisionService, WorldState  # noqa: E402
 from embodied_agent.vision.vm_client import VmClient  # noqa: E402
 
@@ -219,7 +230,8 @@ async def replay_stack(tmp_path):
     vm_port = vm_server.server_address[1]
 
     # ── aubo 冒烟：初始位姿 = 测试集 home（录制当次的真实原点） ──
-    wp = json.loads((DATASET / "waypoints.json").read_text(encoding="utf-8"))["home"]
+    waypoint_data = json.loads((DATASET / "waypoints.json").read_text(encoding="utf-8"))
+    wp = waypoint_data["home"]
     home_pose = [wp["x"], wp["y"], wp["z"], wp["qw"], wp["qx"], wp["qy"], wp["qz"]]
     arm_state = ArmState(pose=list(home_pose), home=list(home_pose))
     arm_server = await start_tcp_server(arm_state, "127.0.0.1", 0)
@@ -239,10 +251,34 @@ async def replay_stack(tmp_path):
     transform = CoordinateTransform(config)
     world = WorldState()
 
-    # OpenCV 检测后端：测试集标定（homography 用途文件夹 + 颜色档案），生产同款 load_all
+    # 录制矩阵通过生产 HomographyCatalog 发布为 schema v2 测试层；生产运行时不兼容旧层。
+    legacy_homography = DATASET / "calibration" / "homography"
+    homography_dir = tmp_path / "homography"
+    catalog = HomographyCatalog(homography_dir)
+    for relative, purpose in (
+        (Path("source_area_obs/01.json"), None),
+        (Path("target_area_obs/tray_floor/01.json"), PURPOSE_TRAY_FLOOR),
+        (Path("target_area_obs/tray_block_top/01.json"), PURPOSE_TRAY_BLOCK_TOP),
+    ):
+        data = json.loads((legacy_homography / relative).read_text(encoding="utf-8"))
+        pose_data = waypoint_data[data["waypoint"]]
+        catalog.publish(
+            LayerDraft(
+                LayerRef(LayerScope(data["waypoint"], purpose), data["layer"]),
+                HomographyModel.from_matrix(
+                    np.asarray(data["matrix"], dtype=np.float64),
+                    reprojection_error=data["reprojection_error_px"],
+                    point_count=data["point_count"],
+                ),
+                anchor_z=data["anchor_z"],
+                calibration_pose=RobotPose(**{key: pose_data[key] for key in ("x", "y", "z", "qw", "qx", "qy", "qz")}),
+            )
+        )
+
+    # OpenCV 检测后端：测试集新 schema Homography + 颜色档案，生产同款 load_all
     detection = DetectionService(color_profiles=ColorProfileStore(base_dir=DATASET / "calibration" / "colors"))
     backend = OpenCVDetectBackend.load_all(
-        base_dir=DATASET / "calibration" / "homography",
+        base_dir=homography_dir,
         image_dir=str(image_dir),
         vm_client=vm_client,
         detection=detection,

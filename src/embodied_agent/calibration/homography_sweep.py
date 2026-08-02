@@ -348,16 +348,6 @@ class HomographySweepService:
         detections, profile_status = await asyncio.to_thread(
             self._detection.detect, image, color, session.waypoint, policy=policy
         )
-        # 两级降级（issue #129）：档案失效时"仅档案"会把本来可用的默认阈值路堵死——
-        # 档案空检时 UNION 兜底（档案∪默认并集），命中则标 fallback 提醒档案仍需重采。
-        # 标定有人工 review + 剔除兜底，召回优先的误检代价可控。
-        if not detections and profile_status == "calibrated":
-            detections, _ = await asyncio.to_thread(
-                self._detection.detect, image, color, session.waypoint, policy=SearchPolicy.UNION
-            )
-            if detections:
-                profile_status = "fallback"
-
         record = session.records[idx]
         record.image_filename = Path(image_path).name
         if detections:
@@ -391,11 +381,6 @@ class HomographySweepService:
         self._log(
             "homography_sweep",
             f"点 {idx + 1}/{total}: {record.status}"
-            + (
-                "（fallback：档案未命中，兜底检出，建议到颜色标定页检查颜色档案）"
-                if profile_status == "fallback"
-                else ""
-            )
             + (
                 f" 像素=({record.pixel_xy[0]:.0f},{record.pixel_xy[1]:.0f})"
                 f" 世界=({record.world_xy[0]:.1f},{record.world_xy[1]:.1f})mm"

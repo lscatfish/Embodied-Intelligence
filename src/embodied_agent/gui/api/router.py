@@ -48,6 +48,7 @@ def create_router(
             homography_dir=homography_dir,
             robot=robot,
             detection=detection,
+            placement_correction=placement_correction,
         )
     )
     router.include_router(create_color_calibration_router(gui, detection, image_dir))

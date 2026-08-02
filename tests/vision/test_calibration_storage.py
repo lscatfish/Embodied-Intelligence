@@ -32,6 +32,7 @@ def test_migration_moves_valid_colors_and_removes_only_obsolete_calibration_data
     colors = old / "colors"
     colors.mkdir(parents=True)
     (colors / "source_area_obs.json").write_text(json.dumps(_color_profile()), encoding="utf-8")
+    (colors / "source_area_obs.json.bak").write_text(json.dumps(_color_profile()), encoding="utf-8")
     (old / "homography" / "source_area_obs").mkdir(parents=True)
     (old / "homography" / "source_area_obs" / "default.json").write_text("{}", encoding="utf-8")
     (old / "samples.json").write_text("[]", encoding="utf-8")
@@ -44,12 +45,13 @@ def test_migration_moves_valid_colors_and_removes_only_obsolete_calibration_data
 
     destination = tmp_path / "calibration_data" / "colors" / "source_area_obs.json"
     assert json.loads(destination.read_text(encoding="utf-8")) == _color_profile()
+    assert json.loads((tmp_path / "calibration_data" / "colors" / "source_area_obs.json.bak").read_text(encoding="utf-8")) == _color_profile()
     assert not colors.exists()
     assert not (old / "homography").exists()
     assert not (old / "samples.json").exists()
     assert not (old / "offset.json").exists()
     assert unrelated.read_bytes() == b"keep"
-    assert result["colors_migrated"] == 1
+    assert result["colors_migrated"] == 2
 
 
 def test_invalid_color_profile_aborts_before_deleting_old_data(tmp_path):
@@ -68,6 +70,18 @@ def test_invalid_color_profile_aborts_before_deleting_old_data(tmp_path):
     assert invalid.exists()
     assert legacy_homography.exists()
     assert not (tmp_path / "calibration_data" / "colors" / "source_area_obs.json").exists()
+
+
+def test_unknown_color_directory_entry_aborts_without_deleting_it(tmp_path):
+    colors = tmp_path / "data" / "calibration" / "colors"
+    colors.mkdir(parents=True)
+    unknown = colors / "operator-note.txt"
+    unknown.write_text("keep", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="未知条目"):
+        migrate_calibration_storage(workspace_root=tmp_path)
+
+    assert unknown.read_text(encoding="utf-8") == "keep"
 
 
 def test_migration_is_idempotent_after_old_location_is_gone(tmp_path):
