@@ -194,6 +194,9 @@ class AssemblyTaskRunner(BaseTask):
     async def _initial_mapping(self, tasks: list[AssemblyTask] | None = None) -> None:
         """3 位置采样源区/目标区颜色，平均基坐标写入 WorldState.mapped。
 
+        站位外循环（issue #208）：每到一个站位只移动一次、拍一张照，同帧识别该区域
+        全部待测颜色——移动次数 = 去重后有效站位数（每区 ≤3，两区 ≤6），与颜色数解耦
+        （旧结构是颜色外循环：6 色 × 3 站位 × 2 区最多 36 次移动，现场实测约 18 次往返）。
         tasks 给出时按需扫描（B 区只块色、T 区只盘色），否则全 6 色。
         退化治理（issue #187）：位姿无效站位拒往、重复站位去重、发散样本拒入平均——
         回退是去重而非关闭，站位真示教后多点采样自动恢复。
@@ -204,29 +207,36 @@ class AssemblyTaskRunner(BaseTask):
         area_colors = {"B": block_colors, "T": tray_colors}
         ctx.log("agent", "mapping_start", "开始 3 点采样建图")
         for area, waypoints in _SAMPLE_POSITIONS.items():
-            for color_zh in (c for c in ZH_TO_EN if c in area_colors[area]):
-                samples: list[tuple[float, float]] = []
-                visited: list = []  # 本颜色已到访站位（位姿去重，每色重置）
-                for wp in waypoints:
-                    ctx.check_cancel()
-                    target = ctx.robot.waypoint_pose(wp)
-                    if target is None or _quat_norm(target) < 0.5:
-                        ctx.log("agent", "mapping_skip_invalid", f"站位 {wp} 位姿无效（未示教占位），跳过")
-                        continue
-                    if any(_pose_distance(target, v) < _STATION_DEDUP_M for v in visited):
-                        ctx.log("agent", "mapping_skip_dup", f"站位 {wp} 与已到访站位重复，去重跳过")
-                        continue
-                    await self._goto_obs(wp)
-                    visited.append(target)
-                    pose = await ctx.robot.get_pose()
-                    calib_wp = _CALIB_OWNER.get(wp, wp)
-                    if area == "B":
-                        objs = await ctx.vision.detect_blocks(color_zh, pose, waypoint=calib_wp)
-                    else:
-                        objs = await ctx.vision.detect_trays(color_zh, pose, waypoint=calib_wp)
+            colors = [c for c in ZH_TO_EN if c in area_colors[area]]
+            if not colors:
+                continue  # 按需扫描：该区域无待测色则一次都不移动（与旧结构一致）
+            samples: dict[str, list[tuple[float, float]]] = {c: [] for c in colors}
+            visited: list = []  # 已到访站位（位姿去重）：站位外循环下去重天然按站位生效（语义同旧"每色重置"）
+            for wp in waypoints:
+                ctx.check_cancel()
+                target = ctx.robot.waypoint_pose(wp)
+                if target is None or _quat_norm(target) < 0.5:
+                    ctx.log("agent", "mapping_skip_invalid", f"站位 {wp} 位姿无效（未示教占位），跳过")
+                    continue
+                if any(_pose_distance(target, v) < _STATION_DEDUP_M for v in visited):
+                    ctx.log("agent", "mapping_skip_dup", f"站位 {wp} 与已到访站位重复，去重跳过")
+                    continue
+                await self._goto_obs(wp)
+                visited.append(target)
+                pose = await ctx.robot.get_pose()
+                calib_wp = _CALIB_OWNER.get(wp, wp)
+                # 一图多色（issue #208）：OpenCV 后端同帧识别全部待测色；VM 后端协议
+                # 一次请求一个色（裸颜色命令即触发拍照），逐色检测、行为不变
+                if area == "B":
+                    found = await ctx.vision.detect_blocks_multi(colors, pose, waypoint=calib_wp)
+                else:
+                    found = await ctx.vision.detect_trays_multi(colors, pose, waypoint=calib_wp)
+                for color_zh in colors:
+                    objs = found.get(color_zh) or []
                     if objs:
-                        samples.append(ctx.vision.base_position(objs[0]))
-                accepted, rejected = _accept_samples(samples)
+                        samples[color_zh].append(ctx.vision.base_position(objs[0]))
+            for color_zh in colors:
+                accepted, rejected = _accept_samples(samples[color_zh])
                 if rejected:
                     ctx.log(
                         "agent",

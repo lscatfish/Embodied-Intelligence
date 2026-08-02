@@ -220,10 +220,37 @@ class OpenCVDetectBackend:
     ) -> OpenCVDetectionBatch:
         """检测并保留同一次 CAPTURE 的像素结果和图片路径，供权威校核接口展示。"""
         model = self._resolve_model(waypoint, layer, purpose)
+        path = await self._capture_once()
+        return await self._detect_from_image(model, path, color, waypoint, capture_pose)
 
+    async def detect_colors(
+        self,
+        colors: list[str],
+        waypoint: str,
+        capture_pose: RobotPose,
+        *,
+        layer: str | None = None,
+        purpose: str | None = None,
+    ) -> dict[str, OpenCVDetectionBatch]:
+        """一次拍照、同帧多色检测（issue #208 站位外循环建图）：每站位只 CAPTURE 一次。
+
+        检测输入是已拍照片，多色共用同一图像路径逐色检测，各色结果与逐色
+        detect_with_evidence 等价（场景静态，同站位照片内容一致）。
+        """
+        model = self._resolve_model(waypoint, layer, purpose)
+        path = await self._capture_once()
+        return {color: await self._detect_from_image(model, path, color, waypoint, capture_pose) for color in colors}
+
+    async def _capture_once(self) -> str:
+        """CAPTURE 一次并返回最新图路径。"""
         if self._vm_client is not None:
             await self._vm_client.capture_task_card()
-        path = self._latest_image()
+        return self._latest_image()
+
+    async def _detect_from_image(
+        self, model: HomographyModel, path: str, color: str, waypoint: str, capture_pose: RobotPose
+    ) -> OpenCVDetectionBatch:
+        """对已有图像做单色检测 + 绝对坐标解算（不触发拍照）。"""
         color_en = to_en(color)
         profile = self.color_profiles.profile_for(waypoint, color_en)
         detections = await asyncio.to_thread(self._detect_sync, path, color, waypoint)

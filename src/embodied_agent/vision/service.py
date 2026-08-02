@@ -222,6 +222,43 @@ class VisionService:
         batch.objects = [self._wrap_tray(obj, color, capture_pose, waypoint, override_z=not explicit) for obj in batch.objects]
         return batch
 
+    @logged("vision")
+    async def detect_blocks_multi(
+        self, colors: list[str], capture_pose: RobotPose, *, waypoint: str
+    ) -> dict[str, list[BlockObject]]:
+        """一次拍照、同帧多色检测源区方块（issue #208 站位外循环建图），返回各色候选。
+
+        OpenCV 后端检测输入是已拍照片，同帧多色天然支持（每站位只拍一张）；
+        VM 后端协议限制（裸颜色命令即触发一次拍照，协议 V2.0）无同帧多色能力——
+        逐色走 detect_blocks 旧路径，拍照/移动次数与重构前一致（VM 后端行为不变）。
+        """
+        backend = self.evidence_backend
+        if backend is None:
+            return {color: await self.detect_blocks(color, capture_pose, waypoint=waypoint) for color in colors}
+        batches = await backend.detect_colors(colors, waypoint, capture_pose)
+        return {
+            color: [self._wrap(obj, BlockObject, color, capture_pose) for obj in batches[color].objects]
+            for color in colors
+        }
+
+    @logged("vision")
+    async def detect_trays_multi(
+        self, colors: list[str], capture_pose: RobotPose, *, waypoint: str
+    ) -> dict[str, list[TrayObject]]:
+        """一次拍照、同帧多色检测目标区托盘，返回各色候选。
+
+        层/z 语义同 detect_trays 业务路径（托盘底板层解算 XY、z 覆写为放置工作高度）；
+        VM 后端逐色旧路径说明见 detect_blocks_multi。
+        """
+        backend = self.evidence_backend
+        if backend is None:
+            return {color: await self.detect_trays(color, capture_pose, waypoint=waypoint) for color in colors}
+        batches = await backend.detect_colors(colors, waypoint, capture_pose, purpose=PURPOSE_TRAY_FLOOR)
+        return {
+            color: [self._wrap_tray(obj, color, capture_pose, waypoint, override_z=True) for obj in batches[color].objects]
+            for color in colors
+        }
+
     # ─── 高阶：消歧 + 绝对坐标，一步到位 ───
 
     @logged("vision")

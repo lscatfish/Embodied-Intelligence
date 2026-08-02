@@ -63,6 +63,16 @@ class EvidenceBackend(DetectBackend, Protocol):
         self, color: str, waypoint: str, capture_pose: RobotPose, *, layer: str | None = None, purpose: str | None = None
     ) -> OpenCVDetectionBatch: ...
 
+    async def detect_colors(
+        self, colors: list[str], waypoint: str, capture_pose: RobotPose, *, layer: str | None = None, purpose: str | None = None
+    ) -> dict[str, OpenCVDetectionBatch]:
+        """一次拍照、同帧多色检测（issue #208 站位外循环建图）：返回各色检测批次（共用同一张图）。
+
+        检测输入是已拍照片的后端（OpenCV）天然支持；VM 协议裸颜色命令即触发一次拍照，
+        无同帧多色能力，故本接口只挂在 EvidenceBackend（VM 适配器不实现）。
+        """
+        ...
+
     def detect_pixels(self, image, color: str, waypoint: str | None = None) -> tuple[list[dict], str]: ...
 
     def find_candidates(self, image, waypoint: str | None = None) -> list[dict]: ...
