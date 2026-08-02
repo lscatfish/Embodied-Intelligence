@@ -289,6 +289,11 @@ def serve() -> None:
     transform = CoordinateTransform(config)
     world = WorldState()
 
+    # 标定数据升级必须先于任何颜色/Homography 存储实例加载；旧 Homography 按规格直接清理重标。
+    from embodied_agent.calibration.storage import migrate_calibration_storage
+
+    migrate_calibration_storage()
+
     # 色块检测服务：全局单例（不依赖 Agent 生命周期），OpenCV 后端与 GUI 路由
     # 共用同一实例 → 颜色档案存储随之单例，标定写盘与检测读取缓存天然一致（issue #94）
     from embodied_agent.vision.opencv.detection_service import DetectionService
@@ -299,7 +304,7 @@ def serve() -> None:
     if config.vision_backend == "opencv":
         from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 
-        # 扫描标定目录加载全部观察位的全部标定层（旧格式自动迁移）；
+        # 扫描新标定目录加载全部观察位的全部标定层（旧格式拒绝读取）；
         # 标定完成后的热更新走 VisionService.reload_calibration，免重启
         backend = OpenCVDetectBackend.load_all(image_dir=config.image_dir, vm_client=vm_client, detection=detection)
         loaded = backend.loaded_layer_count
@@ -314,14 +319,22 @@ def serve() -> None:
     vision_service = VisionService(vm_client, backend, world, logger=gui.logger)
     robot_service = RobotService(robot_client, gui.waypoints, config, transform, logger=gui.logger)
 
-    # 固定偏移校核：offset.json 存在时优先于 .env 的手动补偿值
-    from embodied_agent.calibration.offset import CalibrationService, CalibrationStore
+    # 放置专用六自由度校正：全局结果始终由当前基础标定下的生效样本派生。
+    from embodied_agent.calibration.homography_catalog import HomographyCatalog
+    from embodied_agent.calibration.placement import PlacementCorrectionStore
+    from embodied_agent.calibration.placement_session import PlacementCorrectionService
 
-    calib_store = CalibrationStore()
-    saved_offset = calib_store.load_offset()
-    if saved_offset is not None:
-        robot_service.set_transform_offset(**saved_offset)
-    calibration = CalibrationService(robot_service, vision_service, calib_store, logger=gui.logger)
+    placement_store = PlacementCorrectionStore()
+    placement_correction = PlacementCorrectionService(
+        robot=robot_service,
+        vision=vision_service,
+        catalog=HomographyCatalog(),
+        store=placement_store,
+        config=config,
+        is_task_busy=lambda: gui.get_state() != "idle",
+        logger=gui.logger,
+    )
+    robot_service.set_placement_correction_provider(placement_correction.current_correction)
 
     # 上下文 + 主控
     ctx = AgentContext(
@@ -337,11 +350,19 @@ def serve() -> None:
     )
     orchestrator = AgentOrchestrator(ctx)
     gui.set_orchestrator(orchestrator)
+    gui.set_placement_correction(placement_correction)
 
     # 构建 FastAPI + Socket.IO ASGI 应用
     app = FastAPI(title="Embodied Agent GUI")
     app.include_router(
-        create_router(gui, config, calibration=calibration, robot=robot_service, image_dir=config.image_dir, detection=detection)
+        create_router(
+            gui,
+            config,
+            robot=robot_service,
+            image_dir=config.image_dir,
+            detection=detection,
+            placement_correction=placement_correction,
+        )
     )
     from embodied_agent.debug.router import create_debug_router
 

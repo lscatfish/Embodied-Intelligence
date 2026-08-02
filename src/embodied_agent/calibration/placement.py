@@ -253,6 +253,7 @@ class PlacementCorrectionStore:
         self.samples_dir = self.root / "samples"
         self.evidence_dir = self.root / "evidence"
         self.settings_path = self.root / "settings.json"
+        self.session_marker_path = self.root / "session.json"
 
     @staticmethod
     def _atomic_write(path: Path, data: dict[str, Any]) -> None:
@@ -320,6 +321,24 @@ class PlacementCorrectionStore:
         if data.get("schema_version") != SCHEMA_VERSION:
             raise ValueError("不支持的放置校正设置格式")
         return {"approach_margin_mm": float(data["approach_margin_mm"])}
+
+    def save_session_marker(self, session: dict[str, Any]) -> None:
+        """记录尚未安全结束的运动会话；仅用于重启后提示人工恢复，不自动续跑。"""
+        self._atomic_write(
+            self.session_marker_path,
+            {"schema_version": SCHEMA_VERSION, "session": dict(session)},
+        )
+
+    def load_session_marker(self) -> dict[str, Any] | None:
+        if not self.session_marker_path.exists():
+            return None
+        data = json.loads(self.session_marker_path.read_text(encoding="utf-8"))
+        if data.get("schema_version") != SCHEMA_VERSION or not isinstance(data.get("session"), dict):
+            raise ValueError("不支持的放置校正会话标记格式")
+        return dict(data["session"])
+
+    def clear_session_marker(self) -> None:
+        self.session_marker_path.unlink(missing_ok=True)
 
 
 __all__ = [

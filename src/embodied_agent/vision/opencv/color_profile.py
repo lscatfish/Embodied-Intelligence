@@ -21,7 +21,7 @@ try:
 except ImportError:
     cv2 = None  # type: ignore[assignment]
 
-COLOR_CALIB_DIR = Path("data/calibration/colors")
+COLOR_CALIB_DIR = Path("calibration_data/colors")
 
 # 分位数裁剪：去头尾各 5% 离群像素（高光、阴影、描边噪点）
 _QUANTILE_LO = 5.0

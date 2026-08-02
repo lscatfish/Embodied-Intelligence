@@ -174,30 +174,6 @@ class TestOrchestratorApplyConfig:
         return AgentOrchestrator(ctx)
 
     @pytest.mark.asyncio
-    async def test_compensation_keys_sync_transform_offset(self, tmp_path):
-        orch = self._make_orch(tmp_path)
-        orch.ctx.config.compensation_dx = 0.01
-        orch.ctx.robot.apply_config = AsyncMock(return_value=True)
-        orch.ctx.robot.set_transform_offset = MagicMock()  # 同步方法
-
-        restart = await orch.apply_config({"compensation_dx"})
-
-        # offset 热更新经机器人服务（transform 唯一归属 RobotService）
-        orch.ctx.robot.set_transform_offset.assert_called_once()
-        assert restart == []
-
-    @pytest.mark.asyncio
-    async def test_offset_untouched_without_compensation_keys(self, tmp_path):
-        orch = self._make_orch(tmp_path)
-        orch.ctx.robot.apply_config = AsyncMock(return_value=True)
-        orch.ctx.robot.set_transform_offset = MagicMock()  # 同步方法
-
-        restart = await orch.apply_config({"ai_max_tokens"})
-
-        orch.ctx.robot.set_transform_offset.assert_not_called()
-        assert restart == []
-
-    @pytest.mark.asyncio
     async def test_structural_keys_reported_for_restart(self, tmp_path):
         orch = self._make_orch(tmp_path)
         orch.ctx.robot.apply_config = AsyncMock(return_value=True)

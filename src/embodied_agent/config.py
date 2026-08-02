@@ -1,4 +1,4 @@
-"""统一配置层。所有 IP/端口/偏移量/阈值集中管理，从 .env 加载。"""
+"""统一配置层。所有 IP、端口与运行参数集中管理，从 .env 加载。"""
 
 from __future__ import annotations
 
@@ -33,19 +33,14 @@ class AppConfig(BaseSettings):
     # ─── 坐标解算 ───
     camera_to_suction_dx: float = 0.0
     camera_to_suction_dy: float = 0.0
-    compensation_dx: float = 0.0  # 固定偏移补偿（米/度）——手动兜底；校核流程生成的 offset.json 优先
-    compensation_dy: float = 0.0
-    compensation_dz: float = 0.0
-    compensation_dr: float = 0.0
     work_z: float = 0.10
     capture_positions: int = 3
 
     # ─── 运动参数 ───
     # 抓放高度全部相对工作高度推导（OpenCV=标定层 anchor_z ≈物块顶面；VM=work_z）：
-    # hover = 工作高度 + hover_clearance；下降终点 = 工作高度 + pick_press_offset。
+    # hover = 工作高度 + hover_clearance；下降终点 = 标定层 anchor_z，不额外下压。
     # 旧绝对值配置（safe_height/descend_distance）因台面变化过期曾致撞机（issue #125 撞机修复）。
     hover_clearance: float = 0.05  # 抓放 hover 相对工作高度的抬升余量（米，>0 保证轨迹高于物块顶）
-    pick_press_offset: float = -0.005  # 下降终点相对工作高度的偏移（米，负值=轻压弹簧保证吸附密封）
     # 吸盘时序（issue #162）：Lua 端 DO 切换后仅 0.5s 盲等且无真空传感器反馈，
     # 残压/真空建立不足时立即 ascend 会把物块带上移、中途掉落。这里在 Python 侧追加 settle。
     release_settle_s: float = 1.5  # release 完成后到 ascend 的等待（秒，叠加 Lua 0.5s 共 2.0s）
@@ -144,16 +139,11 @@ class AppConfig(BaseSettings):
             "坐标解算": {
                 "camera_to_suction_dx": self.camera_to_suction_dx,
                 "camera_to_suction_dy": self.camera_to_suction_dy,
-                "compensation_dx": self.compensation_dx,
-                "compensation_dy": self.compensation_dy,
-                "compensation_dz": self.compensation_dz,
-                "compensation_dr": self.compensation_dr,
                 "work_z": self.work_z,
                 "capture_positions": self.capture_positions,
             },
             "运动参数": {
                 "hover_clearance": self.hover_clearance,
-                "pick_press_offset": self.pick_press_offset,
                 "release_settle_s": self.release_settle_s,
                 "grip_settle_s": self.grip_settle_s,
                 "z_lower_m": self.z_lower_m,

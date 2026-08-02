@@ -1,15 +1,14 @@
-"""九点标定：求解相机→吸盘偏移，确定 config 中的补偿参数。
+"""九点标定：求解相机→吸盘平移。
 
-用于确定 `camera_to_suction_dx/dy` 与 `compensation_dx/dy`，
-使机械臂最终把吸盘（而不是相机）移动到目标方块/托盘上。
+用于确定 `camera_to_suction_dx/dy`，使机械臂最终把吸盘（而不是相机）移动到目标方块/托盘上。
 
 模型推导：
     transform 模块把相机移动到：
-        move_target = camera_pose + vm_offset/1000 + camera_to_suction + compensation
+        move_target = camera_pose + vm_offset/1000 + camera_to_suction
     移动后吸盘位于 move_target + physical_offset，其中
     physical_offset = 吸盘位置 - 相机位置（固定物理量）。
     要让吸盘落在目标点上，必须满足：
-        camera_to_suction + compensation = -physical_offset
+        camera_to_suction = -physical_offset
 
 测量方法（每个标定点）：
     1.（自动）相机看到参考目标，VM 返回目标相对相机的偏移，
@@ -17,7 +16,7 @@
     2.（手动）用示教器把吸盘精确移动到目标正上方，记录此时相机位姿 C2，
        physical_offset = target - C2
     对 N 个点取平均后：
-        camera_to_suction + compensation = mean(C2 - target)
+        camera_to_suction = mean(C2 - target)
 
 用法：
     # 采集（交互式，逐个点采集，数据实时存盘）
@@ -105,7 +104,7 @@ class NinePointCalibration:
     # ─── 求解 ───
 
     def solve(self) -> dict:
-        """从样本求解 camera_to_suction + compensation，返回推荐配置。"""
+        """从样本求解 camera_to_suction，返回推荐配置。"""
         if not self._samples:
             raise ValueError("没有标定样本，请先运行 collect")
 
@@ -119,8 +118,6 @@ class NinePointCalibration:
         result = {
             "camera_to_suction_dx": round(dx_mean, 6),
             "camera_to_suction_dy": round(dy_mean, 6),
-            "compensation_dx": 0.0,
-            "compensation_dy": 0.0,
             "samples": n,
             "dx_std": round(dx_std, 6),
             "dy_std": round(dy_std, 6),
@@ -136,8 +133,6 @@ class NinePointCalibration:
         print("\n请将以下行粘贴到 .env：")
         print(f"CAMERA_TO_SUCTION_DX={result['camera_to_suction_dx']}")
         print(f"CAMERA_TO_SUCTION_DY={result['camera_to_suction_dy']}")
-        print("COMPENSATION_DX=0.0")
-        print("COMPENSATION_DY=0.0")
         if result["dx_std"] > 0.003 or result["dy_std"] > 0.003:
             print("\n[警告] 标准差超过 3mm，样本一致性较差，建议重新采集。")
 
