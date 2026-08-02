@@ -20,31 +20,18 @@
       </tbody>
     </table>
     <div v-else class="empty">{{ $t('networkPanel.empty') }}</div>
-    <button class="refresh" @click="load">{{ $t('networkPanel.refresh') }}</button>
+    <button class="refresh" @click="$emit('refresh')">{{ $t('networkPanel.refresh') }}</button>
   </div>
 </template>
 
 <script>
-import { api } from '../api.js'
-
 export default {
   name: 'NetworkPanel',
-  data() {
-    return { interfaces: [] }
+  props: {
+    // IP 列表由 HomeView 统一持有并下发；刷新按钮 emit 给父组件重拉（issue #158）
+    interfaces: { type: Array, default: () => [] },
   },
-  async mounted() {
-    await this.load()
-  },
-  methods: {
-    async load() {
-      try {
-        const res = await api.getHostIps()
-        this.interfaces = res.ips || []
-      } catch (e) {
-        this.interfaces = []
-      }
-    },
-  },
+  emits: ['refresh'],
 }
 </script>
 
