@@ -169,7 +169,7 @@ class WorldState:
 
 ```python
 class VisionService:
-    def __init__(self, vm: VmClient, transform: CoordinateTransform,
+    def __init__(self, vm: VmClient, backend: DetectBackend,
                  world: WorldState, logger=None): ...
 
     @property
@@ -181,18 +181,27 @@ class VisionService:
 
     async def capture_task_card(self) -> str: ...
 
+    def color_calibration_available(self) -> bool: ...
+    def runtime_readiness(self, required_colors: dict[str, set[str]]) -> list[dict]: ...
+
     async def detect_blocks(self, color, capture_pose, *, waypoint, layer=None) -> list[BlockObject]: ...
-    async def detect_trays(self, color, capture_pose, *, waypoint, layer=None) -> list[TrayObject]: ...
+    async def detect_trays(
+        self, color, capture_pose, *, waypoint, layer=None, purpose=None
+    ) -> list[TrayObject]: ...
 
     async def find_block(self, color, capture_pose, *, waypoint, layer=None) -> BlockObject | None: ...
-    async def find_tray(self, color, capture_pose, *, waypoint, layer=None) -> TrayObject | None: ...
+    async def find_tray(
+        self, color, capture_pose, *, waypoint, layer=None, purpose=None
+    ) -> TrayObject | None: ...
     async def find_block_detailed(
         self, color, capture_pose, *, waypoint, layer=None
     ) -> VisionSelectionResult: ...
     async def find_tray_detailed(
-        self, color, capture_pose, *, waypoint, layer=None
+        self, color, capture_pose, *, waypoint, layer=None, purpose=None
     ) -> VisionSelectionResult: ...
-    async def confirm_placed(self, tray_color, capture_pose, *, waypoint, layer=None) -> bool: ...
+    async def confirm_placed(
+        self, tray_color, capture_pose, *, waypoint, layer=None, purpose=None
+    ) -> bool: ...
 
     def base_position(self, obj: VisionObject) -> (float, float): ...
 ```
@@ -206,10 +215,18 @@ class VisionService:
 - 同色消歧排除位于已放置方块 20 mm 内的候选；若仍有多个候选且存在建图缓存，则取离建图位置最近的一个。没有候选、全部候选被排除、按建图提示选择和取首个可用候选分别给出明确原因。
 - `confirm_placed` 是颜色可区分时的放置后复测：在该托盘拍照位再查一次该颜色托盘。若**找不到清晰的托盘色块**（被放置的方块遮挡或消失），返回 `True` 表示放置成功；若仍能看见托盘，则返回 `False` 表示疑似未放上。方块与托盘同色时不调用该二值复测。
 - `base_position(obj)` 返回后端已经解算出的机器人基坐标 `(x, y)`，供 `WorldState.mark_placed` 记录。
+- `color_calibration_available()` 按当前实际接线返回是否支持本地颜色标定，避免配置已切换但尚未重启接线时误放行。
+- `runtime_readiness(required_colors)` 是颜色识别调试的公开高阶接口：OpenCV 模式返回后端、标定层与逐色档案状态；VM 模式返回 `opencv_backend_required`，不暴露后端对象给调用方。
+
+### 检测后端接缝
+
+`src/embodied_agent/vision/backend.py` 只定义 `DetectBackend`。这是一个真实接缝：`VmDetectAdapter` 与 `OpenCVDetectBackend` 两个 adapter 都实现 `detect` / `reload` / `remove`。`detect(..., purpose=None)` 的 `purpose` 表示用途文件夹作用域；VM 无标定层概念，因此忽略 `waypoint` / `layer` / `purpose`，OpenCV 则据此选择 Homography。
+
+原先仅由 OpenCV 实现的 `EvidenceBackend` 以及向调用方暴露具体能力的 `VisionService.evidence_backend` 已删除。带证据检测、同帧多色检测、运行就绪检查和放置工作高度解析仍由 `OpenCVDetectBackend` 提供 concrete 实现，但只在 VisionService 内部使用；业务调用方通过 `detect_*_with_evidence`、`detect_*_multi`、`find_*_detailed` 和 `runtime_readiness` 等 VisionService 高阶接口取得结果。VM 的正式检测行为不变：基础检测继续走 `DetectBackend`，多色检测继续逐色执行。
 
 ### OpenCV 正式检测与运行元数据
 
-`OpenCVDetectBackend.detect_with_evidence` 是详细定位的 OpenCV 接缝，其像素级检测统一委托 `DetectionService`（`src/embodied_agent/vision/opencv/detection_service.py`）。`DetectionService` 是色块检测的统一入口，构造时注入 `ColorDetector` 与 `ColorProfileStore`，对外暴露显式 `SearchPolicy`：
+VisionService 的详细定位与同帧多色路径在内部调用 concrete `OpenCVDetectBackend.detect_with_evidence` / `detect_colors`，其像素级检测统一委托 `DetectionService`（`src/embodied_agent/vision/opencv/detection_service.py`）。`DetectionService` 是色块检测的统一入口，构造时注入 `ColorDetector` 与 `ColorProfileStore`，对外暴露显式 `SearchPolicy`：
 
 - `PROFILE_THEN_DEFAULT`：有档案用档案，无档案回退默认阈值——**工作检测**与**九点标定扫点（sweep）**使用（sweep 侧另有二级降级：档案存在但档案检测空检时，自动用 `UNION` 兜底重试一次，兜底命中则 `color_profile` 标 `fallback` 并提醒档案可能失效或采错颜色，issue #129）。
 - `UNION`：档案 ∪ 默认阈值并集，档案命中优先去重——**颜色标定页找候选**使用（重做标定时旧档案可能失效，单靠旧范围会漏掉要重采的块）。
@@ -224,8 +241,10 @@ class VisionService:
 5. Homography 把中心与角点解算为世界坐标和世界角度，并应用拍照位姿相对标定位姿的位移补偿。
 6. `OpenCVDetectionBatch` 返回世界坐标对象、像素检测结果、原图路径，以及本次实际使用的 `layer` 和 `color_profile`。
 
-常规检测后端仍允许缺少档案时使用默认 HSV 阈值，以保持既有正式任务和校核工具兼容；实验性颜色识别调试在运动前调用 `runtime_readiness`，严格要求
+常规检测后端仍允许缺少档案时使用默认 HSV 阈值，以保持既有正式任务和校核工具兼容；实验性颜色识别调试在运动前调用 `VisionService.runtime_readiness`，严格要求
 `source_area_obs` / `target_area_obs` 都存在默认 Homography，且本次步骤涉及的每个观察位/颜色组合都存在逐色档案。任一项缺失则预检失败，绝不通过默认 HSV 降级执行。
+
+颜色标定路由不属于检测后端接缝：它直接使用 `cli.py` 组合根注入的共享 `DetectionService` 读取颜色档案并执行 `find_candidates`，通过 VisionService 完成拍照和标定写入后的 `reload_calibration`，并调用 `VisionService.color_calibration_available()` 按当前实际接线判断是否支持 OpenCV 本地颜色标定。该调整不改变 `/api/calibration/color/*` 的 REST 路径、请求体或响应字段。
 
 ## "同色冲突"问题
 
