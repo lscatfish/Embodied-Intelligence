@@ -60,7 +60,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 cli.py                       Click 命令入口（embodied-agent：speech pc/eai-bridge、debug vm/robot 等子命令）
 config.py                    统一配置层 AppConfig（.env 加载：IP/端口/偏移量/阈值集中管理）
 agent/orchestrator.py        薄状态机：事件 → judge_intent → 任务对象 → 可取消 Task
-agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）
+agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）；AssemblyPositionPriorBuilder 建立可选同色候选位置先验
 agent/context.py             AgentContext（服务对象容器 + 协作式中止检查点）
 agent/evidence.py            证据保存（data/evidence/，任务书硬性要求）
 robot/client.py              RobotClient（async TCP，client 模式锁内惰性重连；ERROR 响应抛 RobotCommandError）

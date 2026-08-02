@@ -155,7 +155,7 @@ class VmClient:
 class WorldState:
     placed: dict[str, str]              # 方块色(中文) -> 托盘色(中文)
     placed_positions: list[(x, y)]      # 已放置方块的基坐标
-    mapped: dict[str, (x, y)]           # 建图缓存："B_红"/"T_黄" -> 平均基坐标
+    mapped: dict[str, (x, y)]           # 可选装配位置先验："B_红"/"T_黄" -> 可靠样本平均基坐标
 
     def mark_placed(self, block, tray, tray_base): ...
     def is_occupied(self, tray_color: str) -> bool: ...
@@ -182,6 +182,7 @@ class VisionService:
     async def capture_task_card(self) -> str: ...
 
     def color_calibration_available(self) -> bool: ...
+    def position_prior_colors(self, required_colors: dict[str, set[str]]) -> dict[str, set[str]]: ...
     def runtime_readiness(self, required_colors: dict[str, set[str]]) -> list[dict]: ...
 
     async def detect_blocks(self, color, capture_pose, *, waypoint, layer=None) -> list[BlockObject]: ...
@@ -211,12 +212,13 @@ class VisionService:
 - `detect_blocks` / `detect_trays` 都向 VM 发**同一个裸颜色命令**；区别只在调用方传入的 `capture_pose` 以及结果包装成 `BlockObject` 还是 `TrayObject`。
 - `find_block_detailed` / `find_tray_detailed` 是正式业务的权威选择接口：检测和消歧只做一次，并返回 `VisionSelectionResult`。
 - `find_block` / `find_tray` 调用对应详细接口并只返回 `selected`，是保持原有签名语义的兼容包装，不存在另一套选择规则。
-- 详细结果的每个 `SelectionCandidate` 同时保留像素检测字典（中心、角点、面积等）、世界坐标对象、是否排除/选中、原因、到最近已放置位置的距离和到建图提示的距离；结果本身还保留最终选择原因、原图路径、实际 Homography 层和颜色档案状态。
-- 同色消歧排除位于已放置方块 20 mm 内的候选；若仍有多个候选且存在建图缓存，则取离建图位置最近的一个。没有候选、全部候选被排除、按建图提示选择和取首个可用候选分别给出明确原因。
+- 详细结果的每个 `SelectionCandidate` 同时保留像素检测字典（中心、角点、面积等）、世界坐标对象、是否排除/选中、原因、到最近已放置位置的距离和到位置先验的距离；结果本身还保留最终选择原因、原图路径、实际 Homography 层和颜色档案状态。
+- 同色消歧排除位于已放置方块 20 mm 内的候选；若仍有多个候选且存在装配位置先验，则取离先验位置最近的一个。没有候选、全部候选被排除、按先验选择和取首个可用候选分别给出明确原因。
 - `confirm_placed` 是颜色可区分时的放置后复测：在该托盘拍照位再查一次该颜色托盘。若**找不到清晰的托盘色块**（被放置的方块遮挡或消失），返回 `True` 表示放置成功；若仍能看见托盘，则返回 `False` 表示疑似未放上。方块与托盘同色时不调用该二值复测。
 - `base_position(obj)` 返回后端已经解算出的机器人基坐标 `(x, y)`，供 `WorldState.mark_placed` 记录。
 - `color_calibration_available()` 按当前实际接线返回是否支持本地颜色标定，避免配置已切换但尚未重启接线时误放行。
 - `runtime_readiness(required_colors)` 是颜色识别调试的公开高阶接口：OpenCV 模式返回后端、标定层与逐色档案状态；VM 模式返回 `opencv_backend_required`，不暴露后端对象给调用方。
+- `position_prior_colors(required_colors)` 是装配位置先验的颜色门：OpenCV 仅允许已有本地颜色档案的颜色参与先验采样；VM 视 VisionMaster 内部标定经验为有效，保留全部请求颜色。它不改变正式检测的 HSV/档案策略、Homography 标定、候选过滤或本次任务所需颜色的完整性要求。
 
 ### 检测后端接缝
 
@@ -265,7 +267,7 @@ VisionService 的详细定位与同帧多色路径在内部调用 concrete `Open
 2. 检测返回多个同色结果时，把每个候选先转成基坐标。
 3. 若候选基坐标落在任一已放置位置 20 mm 范围内，则判定为"已放置的方块"并排除。
 4. 剩余候选即为真正的托盘/源区目标。
-5. 仍有多候选时，若有 `mapped` 建图缓存（`B_红` / `T_黄`），取离缓存位置最近的一个。
+5. 仍有多候选时，若有 `mapped` 装配位置先验（`B_红` / `T_黄`），取离先验位置最近的一个。
 
 ### 同色放置的确认边界
 

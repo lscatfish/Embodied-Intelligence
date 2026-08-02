@@ -228,7 +228,7 @@ EAI_BOX 麦克风
 2. 移动到 task_card_obs 拍照位，拍任务卡 2
 3. AIClient.parse_assembly(image_path) 解析为 [(方块色, 托盘色), ...]
 4. SpeechClient 复述装配指令（create_task 后台并行播报，issue #189）
-5. 可选：CAPTURE_POSITIONS=3 时先做 3 点采样建图（source_area_obs/left/right、target_area_obs/left/right），与复述并行；进入单步循环前 await recap_task + wait_for_tts_done 收口
+5. 可选：CAPTURE_POSITIONS=3 时建立装配位置先验（source_area_obs/left/right、target_area_obs/left/right）；它不是 Homography 或完整地图，只在多同色候选时参与排序。该步骤与复述并行；进入单步循环前 await recap_task + wait_for_tts_done 收口
 6. 循环执行每一步：
    a. 源区定位方块（VisionService.find_block，已放置同色物体消歧）
    b. 目标区定位托盘（VisionService.find_tray）
