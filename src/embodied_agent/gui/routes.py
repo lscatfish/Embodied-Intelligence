@@ -981,17 +981,9 @@ def create_router(
     # 阈值给 10 而非 30：暗色托盘样本量化下限本就二十几（含边距），S 下限≈0 才是真框错
     _low_sat_flag_threshold = 10
 
-    def _color_backend():
-        """富证据后端（取共享档案存储与 detect_pixels）。Agent 未启动或非 OpenCV 模式返回 None。"""
-        ctx = gui.get_context()
-        if ctx is None:
-            return None
-        return ctx.vision.evidence_backend
-
     def _color_store() -> ColorProfileStore:
-        """档案存储：优先用后端持有的共享实例（生产中与 detection 是同一实例）；无后端时用检测服务的。"""
-        backend = _color_backend()
-        return backend.color_profiles if backend is not None else detection.color_profiles
+        """档案存储：使用组合根注入的共享检测服务实例。"""
+        return detection.color_profiles
 
     def _check_color_waypoint(waypoint: str) -> None:
         if gui.waypoints.get(waypoint) is None:
@@ -1015,10 +1007,9 @@ def create_router(
         """拍照并返回全部候选色块（固定默认阈值全量检测，猜测色标注）。档案状态一并返回。"""
         _check_color_waypoint(req.waypoint)
         ctx = gui.get_context()
-        backend = _color_backend()
         if ctx is None:
             raise HTTPException(status_code=503, detail="Agent 未启动")
-        if backend is None:
+        if not ctx.vision.color_calibration_available():
             raise HTTPException(status_code=400, detail="仅 OpenCV 视觉模式支持颜色标定")
         try:
             image_path = await ctx.vision.capture_task_card()
@@ -1028,7 +1019,7 @@ def create_router(
             raise HTTPException(status_code=502, detail="拍照后未等到新图片")
         image, _ = await _read_calib_image(Path(image_path).name)
 
-        candidates = await asyncio.to_thread(backend.find_candidates, image, req.waypoint)
+        candidates = await asyncio.to_thread(detection.find_candidates, image, req.waypoint)
         store = _color_store()
         return {
             "ok": True,

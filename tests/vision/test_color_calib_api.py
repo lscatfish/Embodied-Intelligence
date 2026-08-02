@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import numpy as np
@@ -17,10 +18,11 @@ def color_app(tmp_path):
     """构建带颜色标定路由的测试应用：真实 backend + 真实档案存储（tmp_path），拍照 mock。"""
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.routes import create_router
-    from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
     from embodied_agent.vision.opencv.color_profile import ColorProfileStore
+    from embodied_agent.vision.opencv.detection_service import DetectionService
 
     cfg = AppConfig(_env_file=None)
+    cfg.vision_backend = "opencv"
 
     # 测试图：灰底 + 红块（中）+ 蓝块（右下）
     img_dir = tmp_path / "images"
@@ -38,24 +40,30 @@ def color_app(tmp_path):
         )
     )
 
-    ctx = MagicMock()
-    ctx.vision.capture_task_card = AsyncMock(return_value=str(img_dir / "00_test.jpeg"))
-    backend = OpenCVDetectBackend(
-        image_dir=str(img_dir),
-        color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"),
-        base_dir=tmp_path / "homography",
+    ctx = SimpleNamespace(
+        vision=SimpleNamespace(
+            capture_task_card=AsyncMock(return_value=str(img_dir / "00_test.jpeg")),
+            color_calibration_available=MagicMock(return_value=True),
+            reload_calibration=MagicMock(),
+        )
     )
-    ctx.vision.evidence_backend = backend
     gui.get_context = MagicMock(return_value=ctx)
+    detection = DetectionService(color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"))
 
     router = create_router(
-        gui, cfg, calibration=None, homography_dir=str(tmp_path / "homography"), image_dir=str(img_dir)
+        gui,
+        cfg,
+        calibration=None,
+        homography_dir=str(tmp_path / "homography"),
+        image_dir=str(img_dir),
+        detection=detection,
     )
 
     from fastapi import FastAPI
 
     app = FastAPI()
     app.include_router(router)
+    app.state.ctx = ctx
     return TestClient(app), tmp_path
 
 
@@ -75,6 +83,16 @@ class TestColorCapture:
         client, _ = color_app
         resp = client.post("/api/calibration/color/capture", json={"waypoint": "nope"})
         assert resp.status_code == 400
+
+    def test_capture_rejects_when_actual_backend_is_not_opencv(self, color_app):
+        """配置已切换但尚未重启接线时，仍按实际 adapter 拒绝颜色标定。"""
+        client, _ = color_app
+        client.app.state.ctx.vision.color_calibration_available.return_value = False
+
+        resp = client.post("/api/calibration/color/capture", json={"waypoint": "source_area_obs"})
+
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "仅 OpenCV 视觉模式支持颜色标定"
 
 
 class TestColorSampleFlow:
