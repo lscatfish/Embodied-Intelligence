@@ -1,6 +1,6 @@
 """站位外循环 + 一图多色建图测试（issue #208）。
 
-根因：旧 `_initial_mapping` 是颜色外循环 × 站位内循环，每（颜色, 站位）组合都
+根因：旧建图实现是颜色外循环 × 站位内循环，每（颜色, 站位）组合都
 goto + detect，6 色 × 3 站位 × 2 区最多 36 次移动（现场实测约 18 次往返）。
 修复：站位外循环——每站位移动一次、拍一张照、同帧识别该区域全部待测色，
 移动次数 = 去重后有效站位数（每区 ≤3，两区 ≤6），与颜色数解耦。
@@ -21,17 +21,18 @@ from pathlib import Path
 
 import pytest
 
+from embodied_agent.agent.tasks.assembly_position_prior import AssemblyPositionPriorBuilder
+from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.colors import ZH_TO_EN
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch
+from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample
 from embodied_agent.vision.service import VisionService
 
 # 复用 test_agent_flow 的 Mock 群（tests/agent 目录入 sys.path，同 test_mapping_guard 惯例）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_agent_flow import make_ctx  # noqa: E402
-
-from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner, _accept_samples  # noqa: E402
 
 # 每区 3 个互异有效站位（obs 由 make_ctx 示教，left/right 本文件示教）
 _STATIONS = {
@@ -64,7 +65,8 @@ class FakeMultiColorBackend(OpenCVDetectBackend):
     在站位外循环建图路径下不得再被调用（被调即断言失败）。
     """
 
-    def __init__(self, polluted: tuple[str, str] | None = None):
+    def __init__(self, color_profiles: ColorProfileStore, base_dir: Path, polluted: tuple[str, str] | None = None):
+        super().__init__(color_profiles=color_profiles, base_dir=base_dir)
         # polluted: (area, color) —— 该色在 right 站位返回发散样本（模拟拍到区域外同色物体）
         self._polluted = polluted
         self.multi_calls: list[tuple[str, tuple[str, ...], str | None]] = []  # (waypoint, colors, purpose)
@@ -100,12 +102,22 @@ class FakeMultiColorBackend(OpenCVDetectBackend):
         return batches
 
 
-def _make_opencv_ctx(tmp_path, *, polluted=None):
-    """make_ctx 基础上把视觉后端换成假 OpenCV 证据后端（走一图多色路径）。"""
+def _make_opencv_ctx(tmp_path, *, polluted=None, calibrated=True, profile_colors=None):
+    """make_ctx 基础上换成 OpenCV 测试 adapter（走一图多色路径）。"""
     ctx, vm, robot = make_ctx(tmp_path)
     ctx.config.capture_positions = 3
     ctx.config.vision_backend = "opencv"
-    backend = FakeMultiColorBackend(polluted=polluted)
+    color_profiles = ColorProfileStore(base_dir=tmp_path / "colors")
+    if calibrated:
+        sample = ColorSample(ranges=[{"H": (0, 10), "S": (80, 255), "V": (80, 255)}], area=1000)
+        selected = profile_colors or {
+            "source_area_obs": set(ZH_TO_EN.values()),
+            "target_area_obs": set(ZH_TO_EN.values()),
+        }
+        for waypoint in ("source_area_obs", "target_area_obs"):
+            for color in selected.get(waypoint, set()):
+                color_profiles.add_sample(waypoint, color, sample)
+    backend = FakeMultiColorBackend(color_profiles, tmp_path / "homography", polluted=polluted)
     ctx.vision = VisionService(vm, backend, ctx.world)
     return ctx, robot, backend
 
@@ -119,7 +131,7 @@ def _expected_mapped(area: str, colors, *, polluted_color: str | None = None) ->
             _sample_xy(prefix, station_idx, color, polluted=(color == polluted_color and station_idx == 2))
             for station_idx in range(3)
         ]
-        accepted, _ = _accept_samples(samples)
+        accepted = samples[:2] if color == polluted_color else samples
         expected[f"{area}_{color}"] = (
             sum(s[0] for s in accepted) / len(accepted),
             sum(s[1] for s in accepted) / len(accepted),
@@ -141,7 +153,7 @@ class TestStationOuterMapping:
         ctx.config.capture_positions = 3
         _teach_distinct_stations(ctx)
 
-        await AssemblyTaskRunner(ctx)._initial_mapping()
+        await AssemblyPositionPriorBuilder(ctx).build()
 
         assert robot.commands.count("MOVEJ") == 6
         assert vm.detect_count == 36  # VM 后端逐色旧路径 pinning
@@ -153,7 +165,7 @@ class TestStationOuterMapping:
         ctx, robot, backend = _make_opencv_ctx(tmp_path)
         _teach_distinct_stations(ctx)
 
-        await AssemblyTaskRunner(ctx)._initial_mapping()
+        await AssemblyPositionPriorBuilder(ctx).build()
 
         assert robot.commands.count("MOVEJ") == 6  # 移动次数与颜色数解耦
         assert len(backend.multi_calls) == 6  # 每站位一次 detect_colors（旧结构为 36 次单色 detect）
@@ -166,12 +178,40 @@ class TestStationOuterMapping:
         assert [c[2] for c in backend.multi_calls[3:]] == ["tray_floor"] * 3
 
     @pytest.mark.asyncio
+    async def test_opencv_without_color_profiles_does_not_build_position_prior(self, tmp_path):
+        """本地颜色经验缺失时不采纳默认 HSV 结果，但不抛错阻断任务。"""
+        ctx, robot, backend = _make_opencv_ctx(tmp_path, calibrated=False)
+        _teach_distinct_stations(ctx)
+
+        await AssemblyPositionPriorBuilder(ctx).build()
+
+        assert ctx.world.mapped == {}
+        assert robot.commands.count("MOVEJ") == 0
+        assert backend.multi_calls == []
+
+    @pytest.mark.asyncio
+    async def test_missing_profile_skips_only_that_color_without_requiring_all_six(self, tmp_path):
+        """位置先验允许部分颜色经验：已有档案照常建，缺档案颜色单独跳过。"""
+        ctx, robot, _ = _make_opencv_ctx(
+            tmp_path,
+            profile_colors={"source_area_obs": {"RED"}, "target_area_obs": set()},
+        )
+        _teach_distinct_stations(ctx)
+
+        await AssemblyPositionPriorBuilder(ctx).build(
+            [AssemblyTask(seq=1, block_color="红", target_color="绿")]
+        )
+
+        assert set(ctx.world.mapped) == {"B_红"}
+        assert robot.commands.count("MOVEJ") == 3
+
+    @pytest.mark.asyncio
     async def test_mapping_results_equivalent_to_old_logic(self, tmp_path):
         """相同视觉输入下建图结果与旧逻辑口径一致：逐键断言 12 个基准坐标。"""
         ctx, _, _ = _make_opencv_ctx(tmp_path)
         _teach_distinct_stations(ctx)
 
-        await AssemblyTaskRunner(ctx)._initial_mapping()
+        await AssemblyPositionPriorBuilder(ctx).build()
 
         expected = {**_expected_mapped("B", ZH_TO_EN), **_expected_mapped("T", ZH_TO_EN)}
         assert set(ctx.world.mapped) == set(expected)
@@ -186,7 +226,7 @@ class TestStationOuterMapping:
         ctx, _, _ = _make_opencv_ctx(tmp_path, polluted=("source", "绿"))
         _teach_distinct_stations(ctx)
 
-        await AssemblyTaskRunner(ctx)._initial_mapping()
+        await AssemblyPositionPriorBuilder(ctx).build()
 
         expected = _expected_mapped("B", ZH_TO_EN, polluted_color="绿")["B_绿"]
         assert ctx.world.mapped["B_绿"] == pytest.approx(expected, abs=1e-9)
@@ -204,7 +244,7 @@ class TestStationOuterMapping:
             ctx.robot._waypoints.set(f"{area}_area_left", home)
             ctx.robot._waypoints.set(f"{area}_area_right", home)
 
-        await AssemblyTaskRunner(ctx)._initial_mapping()
+        await AssemblyPositionPriorBuilder(ctx).build()
 
         assert robot.commands.count("MOVEJ") == 4  # 每区 obs+left（right 去重）
         assert len(backend.multi_calls) == 4

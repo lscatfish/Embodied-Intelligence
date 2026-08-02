@@ -14,7 +14,7 @@ from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.backend import DetectBackend
-from embodied_agent.vision.colors import to_zh
+from embodied_agent.vision.colors import to_en, to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import CalibrationNotReadyError, OpenCVDetectBackend
 from embodied_agent.vision.vm_client import VmClient
@@ -102,6 +102,24 @@ class VisionService:
     def color_calibration_available(self) -> bool:
         """当前实际接线是否支持本地颜色标定。"""
         return self._opencv_backend is not None
+
+    def position_prior_colors(self, required_colors: dict[str, set[str]]) -> dict[str, set[str]]:
+        """返回各观察位可用于建立位置先验的颜色。
+
+        OpenCV 只采纳存在本地颜色档案的经验；VM 的颜色经验由 VisionMaster 内部
+        管理，PC 无本地档案可查，因此保留全部请求颜色。返回集合沿用调用方传入的
+        颜色表示，不改变正式检测策略。
+        """
+        if self._opencv_backend is None:
+            return {waypoint: set(colors) for waypoint, colors in required_colors.items()}
+        return {
+            waypoint: {
+                color
+                for color in colors
+                if self._opencv_backend.color_profiles.profile_for(waypoint, to_en(color)) is not None
+            }
+            for waypoint, colors in required_colors.items()
+        }
 
     def runtime_readiness(self, required_colors: dict[str, set[str]]) -> list[dict]:
         """返回颜色识别调试所需的视觉后端、标定层与颜色档案状态。"""
