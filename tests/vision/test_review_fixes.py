@@ -7,6 +7,8 @@ import asyncio
 import numpy as np
 import pytest
 
+from embodied_agent.robot.pose import RobotPose
+
 cv2 = pytest.importorskip("cv2")
 
 
@@ -22,6 +24,7 @@ def make_red_block_image(center=(320, 240), size_px=60):
 def make_backend(tmp_path, *, calibration_pose=None, anchor_z=0.0):
     """通过标定层目录公开接口装配一个真实 OpenCV 后端。"""
     from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
+    from embodied_agent.robot.pose import RobotPose
     from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
     from embodied_agent.vision.opencv.homography import HomographyModel
 
@@ -30,6 +33,7 @@ def make_backend(tmp_path, *, calibration_pose=None, anchor_z=0.0):
         reprojection_error=0.5,
     )
     catalog = HomographyCatalog(tmp_path / "homography")
+    calibration_pose = calibration_pose or RobotPose(x=0.0, y=0.0, z=0.15, qw=1.0)
     catalog.publish(
         LayerDraft(
             LayerRef(LayerScope("obs"), "default"),
@@ -83,7 +87,7 @@ class TestDetectWithDisplacement:
         img = make_red_block_image(center=(320, 240))
         cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
 
-        backend = make_backend(tmp_path, calibration_pose=(0.300, 0.100))
+        backend = make_backend(tmp_path, calibration_pose=RobotPose(x=0.300, y=0.100, z=0.15, qw=1.0))
 
         # 无位移：capture_pose=calibration_pose → 320*0.5=160mm → 0.160m
         pose_calib = RobotPose(x=0.300, y=0.100, z=0.15, qw=1.0)
@@ -98,17 +102,42 @@ class TestDetectWithDisplacement:
         assert abs(results[0].y - 0.120) < 0.001
 
     @pytest.mark.asyncio
-    async def test_detect_without_calibration_pose_skips_compensation(self, tmp_path):
+    async def test_evidence_records_both_poses_and_xy_displacement(self, tmp_path):
         from embodied_agent.robot.pose import RobotPose
         img = make_red_block_image(center=(320, 240))
         cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
 
-        # calibration_pose 为 None → 不补偿（无论 capture_pose 为何）
-        backend = make_backend(tmp_path)
+        calibration_pose = RobotPose(x=0.300, y=0.100, z=0.15, qw=1.0)
+        backend = make_backend(tmp_path, calibration_pose=calibration_pose)
 
         pose = RobotPose(x=0.350, y=0.100, z=0.15, qw=1.0)
-        results = await backend.detect("RED", "obs", pose)
-        assert abs(results[0].x - 0.160) < 0.001  # 160mm → 0.160m，未补偿
+        batch = await backend.detect_with_evidence("RED", "obs", pose)
+        assert batch.calibration_pose == calibration_pose
+        assert batch.capture_pose == pose
+        assert batch.displacement_xy_m == pytest.approx((0.05, 0.0))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("pose", "delta_z_m", "rotation_deg"),
+        [
+            (RobotPose(x=0.0, y=0.0, z=0.156, qw=1.0), 0.006, 0.0),
+            (RobotPose(x=0.0, y=0.0, z=0.15, qw=0.999847695, qx=0.017452406), 0.0, 2.0),
+        ],
+    )
+    async def test_z_or_rotation_over_tolerance_stops_without_fallback(
+        self, tmp_path, pose, delta_z_m, rotation_deg
+    ):
+        from embodied_agent.vision.opencv.backend import ObservationPoseMismatchError
+
+        img = make_red_block_image(center=(320, 240))
+        cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
+        backend = make_backend(tmp_path)
+
+        with pytest.raises(ObservationPoseMismatchError) as caught:
+            await backend.detect("RED", "obs", pose)
+
+        assert caught.value.delta_z_m == pytest.approx(delta_z_m)
+        assert caught.value.rotation_deg == pytest.approx(rotation_deg, abs=1e-5)
 
 
 class TestDetectReturnsAnchorZ:

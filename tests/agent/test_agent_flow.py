@@ -335,6 +335,12 @@ async def test_color_recognition_debug_session_keeps_world_state_for_two_step_am
                         LayerRef(LayerScope(waypoint, purpose), "default"),
                         model,
                         anchor_z=anchor_z,
+                        calibration_pose=RobotPose(
+                            x=0.3,
+                            y=-0.2 if waypoint == "source_area_obs" else 0.4,
+                            z=0.15,
+                            qw=1.0,
+                        ),
                     )
                 )
             super().__init__(

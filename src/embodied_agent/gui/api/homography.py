@@ -40,6 +40,7 @@ class HomographyDefaultLayerRequest(BaseModel):
     waypoint: str
     layer: str
     purpose: str | None = None
+    force: bool = False
 
 
 class HomographySweepRequest(BaseModel):
@@ -94,12 +95,17 @@ def create_homography_router(
     async def homography_status():
         def _scope_status(scope) -> dict:
             default_model = scope.default
+            warning_models = [layer for layer in scope.layers if layer.error_excessive]
             return {
                 "calibrated": default_model is not None,
                 "default_layer": default_model.ref.name if default_model else None,
                 "layer_count": len(scope.layers),
-                "reprojection_error_px": default_model.reprojection_error if default_model else None,
-                "error_excessive": default_model.error_excessive if default_model else False,
+                "reprojection_error_px": (
+                    default_model.reprojection_error
+                    if default_model
+                    else max((layer.reprojection_error for layer in warning_models), default=None)
+                ),
+                "error_excessive": bool(warning_models),
             }
 
         def _build_status() -> dict:
@@ -134,6 +140,8 @@ def create_homography_router(
                         "error_excessive": layer.error_excessive,
                         "point_count": layer.point_count,
                         "calibrated_at": layer.calibrated_at,
+                        "revision_id": layer.revision_id,
+                        "fingerprint": layer.fingerprint,
                         "is_default": layer.ref.name == default,
                     }
                     for layer in scope.layers
@@ -175,9 +183,12 @@ def create_homography_router(
             await asyncio.to_thread(
                 catalog.choose_default,
                 LayerRef(LayerScope(req.waypoint, req.purpose), req.layer),
+                force=req.force,
             )
         except (InvalidLayerScopeError, LayerNotFoundError) as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         scope = f"{req.waypoint}/{req.purpose}" if req.purpose else req.waypoint
         gui.logger.log("calibration", "homography_default", f"默认层切换: {scope} → {req.layer}")
         return {"ok": True}

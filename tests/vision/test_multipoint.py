@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from embodied_agent.robot.pose import RobotPose
+
 cv2 = pytest.importorskip("cv2")
 
 
@@ -45,9 +47,9 @@ class TestCalibrationPosePersistence:
                 LayerRef(LayerScope("test_obs"), "default"),
                 model,
                 anchor_z=0.0,
-                calibration_pose=(0.350, 0.120),
+                calibration_pose=RobotPose(x=0.350, y=0.120, z=0.150, qw=1.0),
             )
         )
 
         loaded = catalog.inspect("test_obs").scope().resolve("default")
-        assert loaded.calibration_pose == (0.350, 0.120)
+        assert loaded.calibration_pose == RobotPose(x=0.350, y=0.120, z=0.150, qw=1.0)

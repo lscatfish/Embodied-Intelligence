@@ -46,6 +46,7 @@ class _StubDetectBackend(OpenCVDetectBackend):
                 LayerRef(LayerScope("source_area_obs"), "default"),
                 model,
                 anchor_z=0.0,
+                calibration_pose=RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0),
             )
         )
         super().__init__(

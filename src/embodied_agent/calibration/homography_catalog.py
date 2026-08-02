@@ -2,22 +2,28 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
+from uuid import uuid4
 
 import numpy as np
 
+from embodied_agent.calibration.placement import normalize_quaternion
+from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.opencv.homography import HomographyModel
 
-CALIB_DIR = Path("data/calibration/homography")
+CALIB_DIR = Path("calibration_data/homography")
 DEFAULT_LAYER = "default"
 REPROJ_WARN_PX = 3.0
 _META_FILE = "_meta.json"
+HOMOGRAPHY_SCHEMA_VERSION = 2
 
 PURPOSE_TRAY_FLOOR = "tray_floor"
 PURPOSE_TRAY_BLOCK_TOP = "tray_block_top"
@@ -75,7 +81,7 @@ class LayerDraft:
     ref: LayerRef
     model: HomographyModel
     anchor_z: float
-    calibration_pose: tuple[float, float] | None = None
+    calibration_pose: RobotPose | None = None
     calibrated_at: str | None = None
 
 
@@ -86,8 +92,11 @@ class StoredLayer:
     ref: LayerRef
     model: HomographyModel
     anchor_z: float
-    calibration_pose: tuple[float, float] | None
+    calibration_pose: RobotPose
     calibrated_at: str
+    revision_id: str
+    content_sha256: str
+    fingerprint: str
 
     @property
     def reprojection_error(self) -> float:
@@ -166,12 +175,10 @@ class HomographyCatalog:
         return self._root
 
     def inspect(self, waypoint: str) -> WaypointView:
-        self._migrate_legacy()
         purposes = PURPOSES if waypoint in PURPOSE_WAYPOINTS else (None,)
         return WaypointView(waypoint, tuple(self._inspect_scope(LayerScope(waypoint, purpose)) for purpose in purposes))
 
     def inventory(self) -> CatalogView:
-        self._migrate_legacy()
         if not self._root.is_dir():
             return CatalogView(())
         waypoints = tuple(self.inspect(path.name) for path in sorted(self._root.iterdir()) if path.is_dir())
@@ -179,18 +186,27 @@ class HomographyCatalog:
 
     def publish(self, draft: LayerDraft) -> StoredLayer:
         self._validate_scope(draft.ref.scope)
-        self._migrate_legacy()
+        if draft.calibration_pose is None:
+            raise ValueError("新格式 Homography 必须保存完整标定观察法兰位姿")
+        pose = self._normalized_pose(draft.calibration_pose)
         calibrated_at = draft.calibrated_at or datetime.now().isoformat()
+        revision_id = str(uuid4())
+        content_sha256 = self._content_sha256(draft, pose)
+        fingerprint = self._fingerprint(draft.ref, revision_id, content_sha256)
         layer = StoredLayer(
             ref=draft.ref,
             model=draft.model,
             anchor_z=draft.anchor_z,
-            calibration_pose=draft.calibration_pose,
+            calibration_pose=pose,
             calibrated_at=calibrated_at,
+            revision_id=revision_id,
+            content_sha256=content_sha256,
+            fingerprint=fingerprint,
         )
         path = self._layer_path(draft.ref)
         path.parent.mkdir(parents=True, exist_ok=True)
         data = {
+            "schema_version": HOMOGRAPHY_SCHEMA_VERSION,
             "waypoint": draft.ref.scope.waypoint,
             "layer": draft.ref.name,
             "purpose": draft.ref.scope.purpose,
@@ -199,25 +215,31 @@ class HomographyCatalog:
             "calibrated_at": calibrated_at,
             "point_count": draft.model.point_count,
             "reprojection_error_px": round(draft.model.reprojection_error, 3),
-            "calibration_pose": list(draft.calibration_pose) if draft.calibration_pose else None,
+            "calibration_pose": self._pose_dict(pose),
+            "revision_id": revision_id,
+            "content_sha256": content_sha256,
+            "fingerprint": fingerprint,
         }
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        if self._default_name(draft.ref.scope) is None:
+        self._atomic_write(path, data)
+        if not layer.error_excessive:
             self._write_default(draft.ref.scope, draft.ref.name)
         self._notify(draft.ref.scope.waypoint, ChangeKind.RELOAD)
         return layer
 
-    def choose_default(self, ref: LayerRef) -> None:
+    def choose_default(self, ref: LayerRef, *, force: bool = False) -> None:
         self._validate_scope(ref.scope)
-        self._migrate_legacy()
         if not self._layer_path(ref).exists():
             raise LayerNotFoundError(f"标定层不存在: {self._scope_text(ref.scope)}/{ref.name}")
+        layer = self._read_layer(ref, self._layer_path(ref))
+        if layer is None:
+            raise LayerNotFoundError(f"标定层格式无效: {self._scope_text(ref.scope)}/{ref.name}")
+        if layer.error_excessive and not force:
+            raise ValueError("该层重投影误差超限，必须二次确认后强制设为默认")
         self._write_default(ref.scope, ref.name)
         self._notify(ref.scope.waypoint, ChangeKind.RELOAD)
 
     def discard_layer(self, ref: LayerRef) -> bool:
         self._validate_scope(ref.scope)
-        self._migrate_legacy()
         path = self._layer_path(ref)
         if not path.exists():
             return False
@@ -230,7 +252,6 @@ class HomographyCatalog:
         return True
 
     def discard_waypoint(self, waypoint: str) -> None:
-        self._migrate_legacy()
         path = self._root / waypoint
         if path.is_dir():
             shutil.rmtree(path)
@@ -258,31 +279,32 @@ class HomographyCatalog:
     def _read_layer(self, ref: LayerRef, path: Path) -> StoredLayer | None:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            if data.get("matrix") is None:
+            if data.get("schema_version") != HOMOGRAPHY_SCHEMA_VERSION or data.get("matrix") is None:
                 return None
+            revision_id = str(data["revision_id"])
+            pose = self._pose_from_dict(data["calibration_pose"])
             model = HomographyModel.from_matrix(
                 np.array(data["matrix"], dtype=np.float64),
                 reprojection_error=data.get("reprojection_error_px", 99.0),
                 point_count=data.get("point_count", 0),
             )
-            pose = data.get("calibration_pose")
+            draft = LayerDraft(ref=ref, model=model, anchor_z=float(data["anchor_z"]), calibration_pose=pose)
+            content_sha256 = self._content_sha256(draft, pose)
+            fingerprint = self._fingerprint(ref, revision_id, content_sha256)
+            if data.get("content_sha256") != content_sha256 or data.get("fingerprint") != fingerprint:
+                return None
             return StoredLayer(
                 ref=ref,
                 model=model,
-                anchor_z=float(data.get("anchor_z", data.get("height", 0.0))),
-                calibration_pose=tuple(pose) if pose else None,
+                anchor_z=float(data["anchor_z"]),
+                calibration_pose=pose,
                 calibrated_at=data.get("calibrated_at", ""),
+                revision_id=revision_id,
+                content_sha256=content_sha256,
+                fingerprint=fingerprint,
             )
         except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
             return None
-
-    def _migrate_legacy(self) -> None:
-        if not self._root.exists():
-            return
-        for path in self._root.glob("*.json"):
-            target_dir = self._root / path.stem
-            target_dir.mkdir(parents=True, exist_ok=True)
-            path.replace(target_dir / f"{DEFAULT_LAYER}.json")
 
     def _default_name(self, scope: LayerScope, *, layers: list[StoredLayer] | None = None) -> str | None:
         if scope.purpose is None and scope.waypoint in PURPOSE_WAYPOINTS:
@@ -294,8 +316,7 @@ class HomographyCatalog:
             name = meta.get("purpose_defaults", {}).get(scope.purpose)
         if name and self._layer_path(LayerRef(scope, name)).exists():
             return name
-        available = layers if layers is not None else list(self._inspect_layers_without_default(scope))
-        return available[0].ref.name if available else None
+        return None
 
     def _inspect_layers_without_default(self, scope: LayerScope) -> tuple[StoredLayer, ...]:
         layers: list[StoredLayer] = []
@@ -369,8 +390,61 @@ class HomographyCatalog:
 
     def _write_meta(self, waypoint: str, meta: dict) -> None:
         path = self._meta_path(waypoint)
+        self._atomic_write(path, meta)
+
+    @staticmethod
+    def _atomic_write(path: Path, data: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+        try:
+            with temporary.open("w", encoding="utf-8", newline="\n") as stream:
+                json.dump(data, stream, ensure_ascii=False, indent=2, sort_keys=True)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    @staticmethod
+    def _normalized_pose(pose: RobotPose) -> RobotPose:
+        quaternion = normalize_quaternion(pose.quaternion)
+        values = (pose.x, pose.y, pose.z, *quaternion)
+        if not all(np.isfinite(value) for value in values):
+            raise ValueError("标定观察法兰位姿必须全部为有限数")
+        return RobotPose(pose.x, pose.y, pose.z, *quaternion)
+
+    @staticmethod
+    def _pose_dict(pose: RobotPose) -> dict[str, float]:
+        return {name: float(getattr(pose, name)) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")}
+
+    @classmethod
+    def _pose_from_dict(cls, data: dict) -> RobotPose:
+        return cls._normalized_pose(
+            RobotPose(**{name: float(data[name]) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")})
+        )
+
+    @classmethod
+    def _content_sha256(cls, draft: LayerDraft, pose: RobotPose) -> str:
+        content = {
+            "matrix": np.asarray(draft.model.matrix, dtype=np.float64).tolist(),
+            "anchor_z": float(draft.anchor_z),
+            "calibration_pose": cls._pose_dict(pose),
+        }
+        encoded = json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _fingerprint(ref: LayerRef, revision_id: str, content_sha256: str) -> str:
+        identity = {
+            "waypoint": ref.scope.waypoint,
+            "purpose": ref.scope.purpose,
+            "layer": ref.name,
+            "revision_id": revision_id,
+            "content_sha256": content_sha256,
+        }
+        encoded = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
     def _notify(self, waypoint: str, kind: ChangeKind) -> None:
         if self._on_change is not None:
@@ -387,6 +461,7 @@ __all__ = [
     "CatalogView",
     "ChangeKind",
     "DEFAULT_LAYER",
+    "HOMOGRAPHY_SCHEMA_VERSION",
     "PURPOSE_LABELS",
     "PURPOSE_TRAY_BLOCK_TOP",
     "PURPOSE_TRAY_FLOOR",

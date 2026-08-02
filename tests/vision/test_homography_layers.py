@@ -17,6 +17,7 @@ from embodied_agent.calibration.homography_catalog import (
     LayerRef,
     LayerScope,
 )
+from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.opencv.backend import CalibrationNotReadyError, OpenCVDetectBackend
 from embodied_agent.vision.opencv.homography import HomographyModel
 
@@ -45,6 +46,7 @@ def _publish_model(
             ref=LayerRef(LayerScope(waypoint, purpose), layer),
             model=_make_model(),
             anchor_z=anchor_z,
+            calibration_pose=RobotPose(z=0.15),
         )
     )
 
@@ -58,7 +60,14 @@ class TestBackendLayerResolution:
 
         model = HomographyModel()
         model._matrix = np.eye(3)
-        catalog.publish(LayerDraft(LayerRef(LayerScope(waypoint, purpose), layer), model, anchor_z))
+        catalog.publish(
+            LayerDraft(
+                LayerRef(LayerScope(waypoint, purpose), layer),
+                model,
+                anchor_z,
+                calibration_pose=RobotPose(z=0.15),
+            )
+        )
 
     def test_purpose_layers_and_place_height_use_loaded_snapshot(self, tmp_path):
         from embodied_agent.calibration.homography_catalog import HomographyCatalog
@@ -430,12 +439,17 @@ class TestLayerRoutes:
         model = _make_model()
         model._reproj_error = 5.0  # 超警示阈值
         HomographyCatalog(calib_dir).publish(
-            LayerDraft(LayerRef(LayerScope("source_area_obs"), "default"), model, 0.1)
+            LayerDraft(
+                LayerRef(LayerScope("source_area_obs"), "default"),
+                model,
+                0.1,
+                calibration_pose=RobotPose(z=0.15),
+            )
         )
 
         data = client.get("/api/calibration/homography/status").json()
         zone = data["source_area_obs"]
-        assert zone["calibrated"] is True  # 新语义：误差大也算已标定
+        assert zone["calibrated"] is False  # 告警层可保存，但不自动晋升默认层
         assert zone["layer_count"] == 1
         assert zone["error_excessive"] is True  # 但 UI 应标红
         assert data["scene_obs"]["calibrated"] is False  # 4 区全部出现在状态里

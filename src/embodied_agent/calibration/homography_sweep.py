@@ -468,7 +468,7 @@ class HomographySweepService:
             raise HomographySessionError(f"标定失败（点对可能退化/重复）: {exc}") from exc
         # 位移补偿基准：观察位点位即工作时的基准拍照位（此前从未写入，补偿一直空转）
         wp = self._waypoints.get(session.waypoint)
-        calibration_pose = (wp.x, wp.y) if wp is not None else None
+        calibration_pose = wp
         await asyncio.to_thread(
             self._catalog.publish,
             LayerDraft(
