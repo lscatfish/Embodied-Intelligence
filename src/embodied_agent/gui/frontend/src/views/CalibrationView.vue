@@ -104,6 +104,12 @@
     <div class="panel">
       <h3>{{ $t('placement.title') }}</h3>
       <div class="dim hint">{{ $t('placement.entryHint') }}</div>
+      <div v-if="placementStatus" class="row">
+        <span :class="placementStatus.uncalibrated_warning ? 'placement-warn' : 'placement-ok'">
+          {{ placementStatus.uncalibrated_warning ? $t('placement.uncalibrated') : $t('placement.effectiveCount', { count: effectivePlacementSamples }) }}
+        </span>
+        <span class="mono">{{ $t('placement.sessionStage') }}: {{ placementStatus.session.stage }}</span>
+      </div>
       <div class="row">
         <router-link class="placement-link" to="/placement-correction">{{ $t('placement.open') }}</router-link>
       </div>
@@ -126,6 +132,7 @@ export default {
       zones: [],
       waypoints: {},
       homoStatus: {},
+      placementStatus: null,
       editingNote: null,
       editingNoteValue: '',
       newWpName: '',
@@ -142,10 +149,13 @@ export default {
         .filter(([name]) => !zoneKeys.has(name))
         .map(([name, wp]) => ({ name, ...wp }))
     },
+    effectivePlacementSamples() {
+      return (this.placementStatus?.samples || []).filter((sample) => sample.effective).length
+    },
   },
   async mounted() {
     await Promise.all([
-      this.loadZones(), this.loadWaypoints(), this.loadHomoStatus(),
+      this.loadZones(), this.loadWaypoints(), this.loadHomoStatus(), this.loadPlacementStatus(),
     ])
   },
   methods: {
@@ -196,6 +206,9 @@ export default {
     },
     async loadHomoStatus() {
       try { this.homoStatus = await api.homographyStatus() } catch { this.homoStatus = {} }
+    },
+    async loadPlacementStatus() {
+      try { this.placementStatus = await api.placementCorrectionStatus() } catch { this.placementStatus = null }
     },
     async onGotoZone(key) {
       if (!window.confirm(this.$t('calib.confirmGoto'))) return
@@ -278,6 +291,7 @@ select { padding: 4px 8px; font-size: 13px; }
 .calib-link.warn { color: #d97706; }
 .pending { display: flex; align-items: center; gap: 12px; margin-top: 8px; padding: 8px; background: #fef9c3; border-radius: 6px; }
 .placement-link { display: inline-block; padding: 6px 12px; border-radius: 4px; background: #2563eb; color: #fff; text-decoration: none; }
+.placement-ok { color: #166534; } .placement-warn { color: #92400e; }
 .toast { position: fixed; bottom: 24px; right: 24px; padding: 10px 18px; border-radius: 6px; background: #dcfce7; color: #166534; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
 .toast.error { background: #fee2e2; color: #b91c1c; }
 </style>

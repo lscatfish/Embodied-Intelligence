@@ -38,7 +38,7 @@
               <td class="mono dim">{{ l.calibrated_at || '—' }}</td>
               <td>
                 <span v-if="l.is_default" class="default-tag">✓ {{ $t('homography.isDefault') }}</span>
-                <button v-else :disabled="busy" @click="onSetDefault(l.layer, g.purpose)">{{ $t('homography.setDefault') }}</button>
+                <button v-else :disabled="busy" @click="onSetDefault(l, g.purpose)">{{ $t('homography.setDefault') }}</button>
               </td>
               <td>
                 <button class="danger" :disabled="busy" @click="onDeleteLayer(l.layer, g.purpose)">{{ $t('homography.deleteLayer') }}</button>
@@ -424,9 +424,12 @@ export default {
     },
 
     // ─── 层管理 ───
-    async onSetDefault(layer, purpose) {
+    async onSetDefault(item, purpose) {
+      const layer = item.layer
+      const force = Boolean(item.error_excessive)
+      if (force && !window.confirm(this.$t('homography.confirmForceDefault', { layer }))) return
       await this.run(async () => {
-        await api.homographySetDefault(this.homoWaypoint, layer, purpose)
+        await api.homographySetDefault(this.homoWaypoint, layer, purpose, force)
         this.notify(this.$t('homography.defaultSet', { layer }))
         await this.loadLayers()
       })

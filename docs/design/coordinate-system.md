@@ -66,7 +66,7 @@ AUBO-i5 基坐标系遵循**右手定则**，原点位于基座中心底面：
 
 ## 2. 图像坐标系（Image Frame）
 
-相机朝下安装，图像坐标系：
+相机固定安装在法兰刚体上，主视方向朝向工作台；允许存在固定倾斜。图像坐标系：
 
 ```
 原点(0,0) —————→ u（右）
@@ -105,7 +105,7 @@ BRANCH;COUNT;COLOR;(X;Y;ANGLE);(X;Y;ANGLE);...
 
 ## 3. 世界坐标系（World Frame / 标定后）
 
-通过单应性标定（Homography），将像素坐标映射到机器人基坐标系的 XY 平面：
+OpenCV 后端通过单应性标定（Homography），将像素坐标映射到机器人基坐标系的指定 XY 平面：
 
 ```
 像素 (u, v) ——H矩阵——→ 世界 (x_mm, y_mm)
@@ -113,7 +113,10 @@ BRANCH;COUNT;COLOR;(X;Y;ANGLE);(X;Y;ANGLE);...
 
 - 标定后世界系单位：毫米 (mm)。
 - 世界系 X/Y 方向与机器人基坐标系 X/Y 一致（标定过程确定对应关系）。
-- Z 轴不参与 homography；OpenCV 后端的抓放工作高度取自标定层 `anchor_z`（≈物块顶面法兰 Z，issue #125 起由检测输出携带），VM 后端仍由配置 `work_z` 决定。
+- Z 轴不参与 homography；OpenCV 后端的抓放工作高度取自标定层 `anchor_z`（由检测输出携带），VM 后端由配置 `work_z` 决定。
+- 固定的相机倾斜和透视关系由各工作平面的 Homography 吸收；目标区的 `tray_floor` 与 `tray_block_top` 必须分层标定。
+- schema v2 标定层同时保存完整 `calibration_pose`。运行检测允许法兰在 XY 平移，并按 `capture_pose - calibration_pose` 补偿；Z 偏差超过 5 mm 或整体旋转超过 1°时拒绝解算。
+- Homography 作用域没有默认层、层格式无效或用途不匹配时直接报错，不跨用途、不跨层回退。
 
 ### 角度变换（homography.transform_angle）
 
@@ -130,69 +133,53 @@ angle_deg = math.degrees(math.atan2(dy, dx))
 
 ---
 
-## 4. 坐标转换链路
+## 4. 坐标转换与放置校正链路
+
+### OpenCV 后端
 
 ```
-┌─────────────────────────────────────────────────────────────────────┐
-│  图像像素 (u_px, v_px, angle_cw_deg)                                │
-│       │                                                             │
-│       │  [Homography 标定矩阵]                                      │
-│       ↓                                                             │
-│  世界坐标 (x_mm, y_mm, angle_ccw_deg)                               │
-│       │                                                             │
-│       │  [CoordinateTransform.camera_to_robot]                      │
-│       ↓                                                             │
-│  机器人基坐标 (x_m, y_m, z_m, qw, qx, qy, qz)                      │
-└─────────────────────────────────────────────────────────────────────┘
+像素 (u, v)
+  → 当前用途默认 Homography
+  → 标定平面世界坐标 (x_mm, y_mm)
+  → capture_pose 与 calibration_pose 的 XY 平移补偿
+  → VisionObject(x_m, y_m, anchor_z, angle_ccw_deg, capture_pose)
 ```
 
-### 位置转换（camera_to_robot）
+OpenCV 的 Homography 已直接输出机器人基坐标系世界位置，不再经过 `CoordinateTransform`。固定相机倾斜由标定矩阵吸收；相机/法兰姿态改变超过 1°或 Z 改变超过 5 mm 时拒绝复用该层。
+
+### VM 后端（camera_to_robot）
 
 ```
-target_x = robot_pose.x + x_mm/1000 + camera_to_suction_dx + offset_dx
-target_y = robot_pose.y + y_mm/1000 + camera_to_suction_dy + offset_dy
-target_z = work_z + offset_dz
+target_x = capture_pose.x + x_mm/1000 + camera_to_suction_dx
+target_y = capture_pose.y + y_mm/1000 + camera_to_suction_dy
+target_z = work_z
 ```
 
-- `robot_pose.x/y`：拍照时机器人位姿（米）。
-- `x_mm/1000`：VM/OpenCV 返回的毫米偏移 → 米。
-- `camera_to_suction_dx/dy`：相机光心到吸盘中心的固定机械偏移（米）。
-- `offset_dx/dy/dz`：校核补偿（米），来自 `CalibrationService`。
+- VM 给出相机系毫米偏移，`CoordinateTransform` 只负责上述平移和单位换算。
+- `camera_to_suction_dx/dy` 是相机光心到吸盘中心的固定机械偏移。
+- 旧 `COMPENSATION_DX/DY/DZ/DR`、`CalibrationService` 与 `offset.json` 已删除。
+- VM 协议层已用 `angle=-float(angle)` 把顺时针图像角统一为世界系逆时针角。
 
-### 角度转换（compute_pick_target）
-
-```
-Rz = radians(obj_angle + offset_dr)
-quaternion = rpy_to_quaternion(robot_pose.rx, robot_pose.ry, Rz)
-```
-
-- `obj_angle`：`VisionObject.angle`，直接当作 Rz（世界系逆时针为正）。
-- `offset_dr`：校核角度补偿（度），吸收相机安装旋转等固定偏移。
-- Rx/Ry 保持拍照位姿态不变，仅 Rz 匹配方块角度。
-
-> **⚠️ 已确认的符号 Bug（VM 后端）**
->
-> `VisionObject.angle` 在两个后端约定**不一致**：
-> - **OpenCV 后端**：`transform_angle` 输出世界系逆时针角（= Rz 约定）。直接当 Rz 用 **正确**。
-> - **VM 后端**：VM 报"图像顺时针为正"。相机朝下无水平翻转时，图像顺时针 = 俯视顺时针 = **负 Rz**。
->   所以 VM 角度必须先**取反**才能当 Rz 用，但 `protocol.py` 直接把 `float(angle)` 塞进 `VisionObject`，
->   `compute_pick_target` 也没取反 → **符号错误**。
->
-> 后果：方块转 θ（非 45° 倍数）时，吸盘会转到 -θ，误差 2θ。0°/45°/90° 时恰好不显现（方块对称），
-> 裁判随机摆角（如 30°）会导致抓取/放置歪斜。
->
-> **修复方案**：在 VM 协议解析处取反（`angle=-float(angle)`），使 `VisionObject.angle` 统一为
-> "世界系逆时针为正"，并同步更新 `models.py` 的字段注释。修复后 `dr` 需重新校核。
->
-> 已确认前提：工业相机**无水平翻转**（若有翻转则现有代码反而正确）。
-
-### 放置角度（compute_place_target）
+### 抓取位姿
 
 ```
-Rz = robot_pose.rz + radians(offset_dr)
+Rz = radians(block.angle)
+T_pick = (block.x, block.y, block.z, capture_pose.Rx, capture_pose.Ry, Rz)
 ```
 
-- 放置时不匹配方块角度，保持拍照位姿态 + 补偿。
+抓取只服从来源区 N 点标定结果和方块世界角，不使用放置校正。
+
+### 放置位姿
+
+```
+T_raw   = (tray.x, tray.y, tray.z, capture_pose.Rx, capture_pose.Ry, capture_pose.Rz)
+T_final = T_raw * ΔT_mean
+```
+
+- `tray.x/y` 由 `tray_floor` 默认层解算，`tray.z` 由 `tray_block_top` 默认层的 `anchor_z` 提供。
+- `ΔT_mean` 是法兰局部坐标系中的六自由度放置校正：三轴平移算术平均，旋转用 Markley 四元数等权平均。
+- 只有与当前三类 Homography 指纹完全匹配且已启用的样本参与平均。
+- 没有有效样本时使用单位校正并记录 warning；这不是 Homography 回退。任一必需 Homography 默认层缺失时仍直接阻断。
 
 ---
 
@@ -208,10 +195,9 @@ Rz = robot_pose.rz + radians(offset_dr)
 
 **关键结论**：
 
-- VM 和 OpenCV 对同一物理旋转报**相反符号**。
+- VM 原始角和 OpenCV 世界角对同一物理旋转报**相反符号**。
 - 正确 Rz = OpenCV 的符号（世界系逆时针为正）。
-- VM 角度必须**取反**后才等于正确 Rz：`Rz = radians(-vm_angle + dr)`。
-- 现有代码对 VM 没取反（`coordinate.py:50`），是已确认的符号 Bug（见第 4 节）。
+- VM 协议解析已经取反，因此两个后端输出的 `VisionObject.angle` 均可直接作为正确 Rz：`Rz = radians(angle)`。
 
 > "俯视逆时针" = 右手定则正方向 = Rz 正值。
 > VM 的"顺时针正"是图像视角约定；相机朝下时图像顺时针 = 俯视顺时针 = 负 Rz。
@@ -236,9 +222,11 @@ Rz = robot_pose.rz + radians(offset_dr)
 |------|------|
 | `src/embodied_agent/robot/pose.py` | RobotPose + rpy_to_quaternion |
 | `src/embodied_agent/transform/coordinate.py` | CoordinateTransform（位置+角度解算） |
-| `src/embodied_agent/vision/models.py` | VisionObject（angle 定义：顺时针为正） |
+| `src/embodied_agent/vision/models.py` | VisionObject（基坐标米；angle 为世界系逆时针正） |
 | `src/embodied_agent/vision/opencv/homography.py` | HomographyModel（像素→世界 + transform_angle） |
-| `src/embodied_agent/calibration/homography_catalog.py` | 标定层作用域、工作高度、默认选择与持久化；向 OpenCV 后端发布目录快照 |
+| `src/embodied_agent/calibration/homography_catalog.py` | schema v2 标定层、用途作用域、完整标定位姿、指纹、默认选择与热更新 |
 | `src/embodied_agent/vision/opencv/detector.py` | ColorDetector（minAreaRect + corners） |
-| `src/embodied_agent/calibration/offset.py` | CalibrationService（dx/dy/dz/dr 校核） |
+| `src/embodied_agent/calibration/placement.py` | 法兰局部六自由度刚体校正、样本与平均数学 |
+| `src/embodied_agent/calibration/placement_session.py` | 放置校正会话、Homography 指纹绑定与内存快照 |
+| `src/embodied_agent/robot/service.py` | 抓取/原始放置位姿合成及正式放置校正出口 |
 | `src/embodied_agent/robot/lua/robot_tcp_server.aubo` | 真机 Lua（quaternion2rpy / rpy2quaternion） |

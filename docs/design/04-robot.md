@@ -2,6 +2,8 @@
 
 > ⚠️ **实现演进说明（2026-07-26）**：本文档已按当前代码（`src/embodied_agent/robot/`、`tools/aubo_smoke_server/main.py`、`src/embodied_agent/cli.py`）全面重写。当前实现为 **asyncio 原生 + RobotClient / RobotService 双层架构**：`RobotClient` 负责 TCP 连接与原子命令收发，`RobotService` 负责点位查表与高阶抓放序列。协议字段、类名、方法签名以代码为准。
 
+> ⚠️ **实现演进说明（2026-08-02）**：抓放终点改为标定工作高度本身，不再叠加 `pick_press_offset` 或任何固定下压；正式放置在 `T_raw` 上应用六自由度放置校正内存快照。新增 `RobotOperationGate`，在 Agent 任务、Homography 会话、放置校正会话与调试请求之间提供全局独占租约。
+
 
 ## 概述
 
@@ -231,7 +233,7 @@ class RobotService:
     """机械臂服务。任务对象只调这里的方法，不关心原子命令细节。"""
 
     def __init__(self, client: RobotClient, waypoints: WaypointManager,
-                 config: AppConfig, logger=None):
+                 config: AppConfig, transform: CoordinateTransform, logger=None):
         ...
 
     @property
@@ -267,14 +269,24 @@ class RobotService:
         """在目标位姿放置：movel 直线到 hover → 垂直下降 → 释放 → 垂直抬升。
         speeds 三段挡位（hover 接近 / descend 下降 / ascend 抬升），缺省从 AppConfig 三挡读取。"""
 
+    def compute_pick_target(self, target: PickTarget) -> RobotPose:
+        """来源区理论抓取位姿；不使用放置校正。"""
+
+    def compute_raw_place_target(self, target: PickTarget) -> RobotPose:
+        """目标区未经放置校正的 N 点理论法兰位姿。"""
+
+    def compute_place_target(self, target: PickTarget) -> RobotPose:
+        """正式放置位姿：T_final = T_raw * ΔT_mean。"""
+
+    def set_placement_correction_provider(self, provider) -> None:
+        """注入放置校正内存快照读取器。"""
+
     # I/O 与控制
     async def grip(self) -> bool: ...
     async def release(self) -> bool: ...
     async def light(self, on: bool) -> bool: ...
-    async def stop(self) -> bool: ...
-
     async def reset(self) -> None:
-        """复位：急停 → 释放 → 关灯 → 回原点。未连接时跳过（不抛异常）。"""
+        """复位：释放 → 关灯 → 回原点。未连接时跳过（不抛异常）。"""
 ```
 
 ### 速度挡位的业务接线
@@ -283,7 +295,7 @@ issue #138 把五挡协议能力（PR #136）按业务动作段接入配置：
 
 - `RobotService` 长距离/点位/回原点方法（`move_to` / `move_line_to` / `goto_waypoint` / `go_home`）的 `speed_gear` 默认 `None`，缺省走 `AppConfig.speed_gear_travel`；显式传参优先。
 - `pick_at` / `place_at` 的 `speeds` 为 `None` 时，从 `AppConfig.speed_gear_hover` / `speed_gear_descend` / `speed_gear_ascend` 构造 `PickPlaceSpeeds`；pick 与 place 共享 `descend` 挡位。
-- 标定流程（`calibration/homography_sweep.py`、`calibration/offset.py`）显式传入 `calibration_gear`（即 `AppConfig.speed_gear_calibration`），慢速优先。
+- 标定流程（`calibration/homography_sweep.py`、`calibration/placement_session.py`）显式传入 `calibration_gear`（即 `AppConfig.speed_gear_calibration`），慢速优先。
 - 调试点动 `move_rel` / `rotate_rel` 保持 `MEDIUM` 默认不变，避免 travel 挡位影响精细微调。
 - `reset()` 回原点也走 `speed_gear_travel`。
 
@@ -292,15 +304,32 @@ issue #138 把五挡协议能力（PR #136）按业务动作段接入配置：
 `pick_at` / `place_at` 的抓放高度全部相对工作高度推导（issue #125 撞机修复，旧 `safe_height` / `descend_distance` 绝对值配置已删除）：
 
 1. **movel 直线接近 hover**：hover z = 工作高度 + `AppConfig.hover_clearance`。接近段用 `movel`（直线插值）而非 `movej`（关节空间曲线，轨迹不可预测），保证直上直下。
-2. **垂直下降**到工作高度 + `AppConfig.pick_press_offset`（负值=轻压弹簧）；下降/抬升距离 = `hover_clearance − pick_press_offset`。
+2. **垂直下降**到工作高度本身；下降/抬升距离 = `hover_clearance`，不再额外下压或主动压缩吸盘弹簧。
 3. **吸取 / 释放**后垂直抬升回 hover。
 
-其中工作高度：OpenCV 后端 = 标定层 `anchor_z`（≈物块顶面法兰 Z，由检测输出携带）；VM 后端 = 配置 `work_z`（+ offset dz）。最低点（press_z）在 `_grip_heights()` 中做 Z 下限预检（`_check_z_lower`），抓放通道不再绕过软限幅。
+其中工作高度：OpenCV 后端 = 标定层 `anchor_z`（由检测输出携带）；VM 后端 = 配置 `work_z`。最低点（touch_z）在 `_grip_heights()` 中做 Z 下限预检（`_check_z_lower`），抓放通道不再绕过软限幅。
 
 - 软限幅阈值来自 `AppConfig.z_lower_m`；目标预检只校验运动命令的目标位姿，不监控机械臂插值轨迹的瞬态越界。
 - `go_home()` / `rotate_rel()` 不受软限幅约束。
 
 Agent 在调用前后可插入视觉检查。
+
+### 正式放置校正内存快照
+
+- `compute_raw_place_target()` 使用托盘绝对 XYZ 与目标区 `capture_pose` 的完整 RPY 合成 `T_raw`。
+- `compute_place_target()` 读取注入的 `PlacementCorrectionService.current_correction()`，计算 `T_final = T_raw * ΔT_mean`。
+- `current_correction()` 只返回内存中的不可变 `RigidCorrection` 快照，正式放置热路径不读样本文件、不扫描 Homography 目录。
+- 样本启停/删除以及基础标定变更后由校正服务显式刷新快照；没有有效样本时使用单位校正并记录 warning。
+- `pick_at()` 的抓取目标不使用放置校正，避免目标区校正污染来源区抓取。
+
+### 全局机械臂操作租约
+
+`RobotClient` 的锁只保证 TCP 一问一答不串包；`RobotOperationGate` 进一步保证不同业务流程不会交错下发一整段机械臂动作。
+
+- `GuiServer` 持有全局单例 gate；owner 包括 `agent`、`homography`、`placement`，调试路由为每个请求使用独立 `debug:*` owner。
+- 同一 owner 重复 `acquire()` 幂等，允许长会话跨多个 REST 请求持有；其他 owner 获取时抛 `RobotOperationBusyError`，API 转为 409。
+- Agent 任务从启动到任务完成持有租约；Homography 从 `start` 到 `finish` 持有；放置校正从开始到确认/安全结束持有，恢复确认态仍保持占用。
+- 调试请求只在单次请求期间持有。放置校正活动时，普通语音/文字任务被拒绝；停止指令转交校正会话执行安全取消。
 
 
 ## Lua 脚本设计（AUBO 端）
@@ -367,7 +396,7 @@ class ArmState:
 ### CLI 启动
 
 ```bash
-python -m embodied_agent.cli debug robot [OPTIONS]
+uv run embodied-agent debug robot [OPTIONS]
 ```
 
 选项：
@@ -391,7 +420,8 @@ python -m embodied_agent.cli debug robot [OPTIONS]
 | 通信超时 | 30s 无响应 | 关闭连接，下次命令锁内重连 |
 | 连接断开 | recv 返回空 | 锁内惰性重连 |
 | `GETPOSE` 失败 | 收到 `ERROR,*` | 抛 `RobotCommandError`，与命令方法一致 |
-| 急停后恢复 | Agent 判断 | 调用 `reset()`：急停 → 释放 → 关灯 → 回原点 |
+| 操作租约冲突 | `RobotOperationBusyError` | 拒绝新流程/API 返回 409，当前持有者继续完成或安全取消 |
+| 任务停止后恢复 | Agent 判断 | 先停止当前任务，再调用 `reset()`：释放 → 关灯 → 回原点 |
 
 
 ## 文件结构
@@ -401,6 +431,7 @@ src/embodied_agent/robot/
 ├── __init__.py
 ├── client.py               # RobotClient（asyncio TCP 客户端 + 原子命令收发）
 ├── service.py              # RobotService（高阶方法：点位、抓放、复位）
+├── operation_gate.py       # RobotOperationGate（跨业务流程的全局机械臂独占租约）
 ├── speed.py                # SpeedGear 五挡速度枚举 + PickPlaceSpeeds 抓放三挡 + 规范化
 ├── pose.py                 # RobotPose 数据类 + RPY/四元数转换
 ├── waypoint.py             # WaypointManager（命名点位示教与持久化）
@@ -420,9 +451,10 @@ tools/aubo_smoke_server/
 | `AgentOrchestrator` | `robot_service.pick_at(...)` / `place_at(...)` | 抓取 / 放置物块 |
 | `AgentOrchestrator` | `robot_service.get_pose()` | 拍照时记录位姿（坐标转换用） |
 | `AgentOrchestrator` | `robot_service.go_home()` | 回拍照位 |
-| `AgentOrchestrator` | `robot_service.reset()` | 复位（急停 → 释放 → 关灯 → 回原点） |
-| `AgentOrchestrator` | `robot_service.stop()` | 紧急停止 |
-| `CalibrationService` | `robot_service.get_pose()` | 手眼标定 |
+| `AgentOrchestrator` | `robot_service.reset()` | 复位（释放 → 关灯 → 回原点） |
+| `HomographySweepService` | `get_pose()` / `move_line_to()` | N 点标定扫点 |
+| `PlacementCorrectionService` | 抓放、六轴点动与 `current_correction()` | 采集样本并向正式放置提供内存快照 |
+| GUI / Agent / 标定服务 | `RobotOperationGate` | 跨流程互斥机械臂操作 |
 | GUI / Config | `robot_client.apply_config(...)` | 热更新连接参数（断开即惰性重连） |
 | GUI | `robot_client.probe()` | 连接状态检查 |
 | `Config` | 提供 `robot_host` / `robot_port` / `timeout` | 初始化 |

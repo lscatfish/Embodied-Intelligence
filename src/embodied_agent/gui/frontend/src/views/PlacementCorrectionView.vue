@@ -49,6 +49,8 @@
         <div>{{ $t('placement.remaining') }} {{ num(session.boundary_remaining?.translation_mm) }} mm / {{ num(session.boundary_remaining?.rotation_deg) }}°</div>
       </div>
       <div v-if="session.abnormal_now" class="notice warn">{{ $t('placement.abnormalNow') }}</div>
+      <h4>{{ $t('placement.predicted') }}</h4>
+      <CorrectionReadout :correction="session.predicted_correction" />
       <p class="hint">{{ $t('placement.keyHint') }}</p>
       <div class="actions">
         <button class="primary" :disabled="busy" @click="confirmSample">{{ $t('placement.confirmSave') }}</button>
@@ -82,7 +84,7 @@
             <td>{{ sample.block_color }} → {{ sample.tray_color }}</td>
             <td>{{ sampleState(sample) }}</td>
             <td class="actions">
-              <button :disabled="held || busy || !sample.calibration_valid" @click="toggleSample(sample)">{{ sample.status.active ? $t('placement.disable') : $t('placement.enable') }}</button>
+              <button :class="{ force: sample.status.abnormal && !sample.status.active }" :disabled="held || busy || !sample.calibration_valid" @click="toggleSample(sample)">{{ sample.status.active ? $t('placement.disable') : (sample.status.abnormal ? $t('placement.forceEnable') : $t('placement.enable')) }}</button>
               <button class="danger" :disabled="held || busy" @click="deleteSample(sample)">{{ $t('placement.delete') }}</button>
             </td>
           </tr>
@@ -123,6 +125,7 @@ export default {
       status: { session: { stage: 'idle' }, samples: [], settings: {}, layer_fingerprints: {} },
       blockColor: 'RED', trayColor: 'BLUE', sceneConfirmed: false,
       translationStep: 0.5, rotationStep: 0.5, margin: 2.0, busy: false, error: '', colors: COLORS,
+      startPending: false,
       marginOptions: Array.from({ length: 20 }, (_, index) => (index + 1) * 0.5),
       axes: [
         { name: 'x', label: 'X', minus: 'S', plus: 'W' }, { name: 'y', label: 'Y', minus: 'A', plus: 'D' },
@@ -140,8 +143,12 @@ export default {
   async mounted() {
     window.addEventListener('keydown', this.onKeydown)
     await this.refresh()
+    if (this.stage === 'automatic') {
+      this.startPending = true
+      void this.pollAutomatic()
+    }
   },
-  beforeUnmount() { window.removeEventListener('keydown', this.onKeydown) },
+  beforeUnmount() { this.startPending = false; window.removeEventListener('keydown', this.onKeydown) },
   methods: {
     short(value) { return value ? value.slice(0, 12) + '…' : '—' },
     num(value) { return Number(value || 0).toFixed(2) },
@@ -168,8 +175,28 @@ export default {
     async saveMargin() { await this.run(async () => { this.status = await api.placementCorrectionSettings(this.margin) }) },
     async start() {
       if (!window.confirm(this.$t('placement.startConfirm'))) return
+      this.error = ''
       this.status.session = { stage: 'automatic', step: this.$t('placement.working'), held: false }
-      await this.run(async () => { await api.placementCorrectionStart(this.blockColor, this.trayColor, this.sceneConfirmed); this.status = await api.placementCorrectionStatus() })
+      this.startPending = true
+      const polling = this.pollAutomatic()
+      try {
+        try { await api.placementCorrectionStart(this.blockColor, this.trayColor, this.sceneConfirmed) }
+        finally {
+          this.startPending = false
+          await polling
+          this.status = await api.placementCorrectionStatus()
+        }
+      } catch (error) { this.error = String(error.message || error) }
+    },
+    async pollAutomatic() {
+      while (this.startPending) {
+        await new Promise(resolve => window.setTimeout(resolve, 500))
+        if (!this.startPending) break
+        try {
+          this.status = await api.placementCorrectionStatus()
+          if (this.stage !== 'automatic') this.startPending = false
+        } catch { /* 启动请求负责展示主错误 */ }
+      }
     },
     async jog(axis, direction) { await this.run(async () => { this.status.session = await api.placementCorrectionJog(axis, direction, this.translationStep, this.rotationStep) }) },
     async confirmSample() { await this.run(async () => { await api.placementCorrectionConfirm(); this.status = await api.placementCorrectionStatus() }) },
@@ -206,6 +233,7 @@ export default {
 .layers > div { display: flex; flex-direction: column; padding: 8px; background: #f3f4f6; border-radius: 5px; }
 select { padding: 5px 8px; } button { padding: 6px 12px; border: 0; border-radius: 4px; cursor: pointer; background: #e5e7eb; }
 button:disabled { opacity: .5; cursor: not-allowed; } .primary { background: #2563eb; color: #fff; } .danger { background: #fee2e2; color: #b91c1c; }
+button.force { background: #f59e0b; color: #fff; }
 .confirm { display: block; margin: 12px 0; } .jog-grid { display: grid; grid-template-columns: repeat(2, minmax(240px, 1fr)); gap: 8px; }
 .jog-row { display: grid; grid-template-columns: 70px 1fr 1fr; gap: 6px; align-items: center; } kbd { font-size: 11px; }
 .readout { background: #eef2ff; padding: 10px; border-radius: 6px; line-height: 1.8; margin: 12px 0; }

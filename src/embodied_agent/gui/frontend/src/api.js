@@ -96,7 +96,7 @@ export const api = {
   // 九点标定（Homography，多层标定层）
   homographyStatus: () => request('GET', '/calibration/homography/status'),
   homographyLayers: (waypoint) => request('GET', '/calibration/homography/layers?waypoint=' + encodeURIComponent(waypoint)),
-  homographySetDefault: (waypoint, layer, purpose = null) => request('POST', '/calibration/homography/layers/default', { waypoint, layer, purpose }),
+  homographySetDefault: (waypoint, layer, purpose = null, force = false) => request('POST', '/calibration/homography/layers/default', { waypoint, layer, purpose, force }),
   homographyDeleteLayer: (waypoint, layer, purpose = null) =>
     request('DELETE', `/calibration/homography/layers/${encodeURIComponent(waypoint)}/${encodeURIComponent(layer)}` + (purpose ? `?purpose=${encodeURIComponent(purpose)}` : '')),
   homographySession: () => request('GET', '/calibration/homography/session'),

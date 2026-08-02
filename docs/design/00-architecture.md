@@ -60,11 +60,11 @@ PC 是唯一决策中心，所有外设通过 TCP/WebSocket 接入：
 |------|------|------|------|
 | **config** | `src/embodied_agent/config.py` | 已实现 | `AppConfig` 统一从 `.env` 加载，支持分组展示与热更新 |
 | **agent** | `src/embodied_agent/agent/` | 已实现 | 薄状态机 `AgentOrchestrator` + `AgentContext` + 任务对象 `agent/tasks/` |
-| **robot** | `src/embodied_agent/robot/` | 已实现 | `RobotClient`（async TCP）+ `RobotService`（点位/抓放/复位） |
+| **robot** | `src/embodied_agent/robot/` | 已实现 | `RobotClient`（async TCP）+ `RobotService`（点位/抓放/复位）+ `RobotOperationGate`（跨流程独占租约） |
 | **vision** | `src/embodied_agent/vision/` | 已实现 | `VmClient` + `VisionService` + `WorldState` + `VmProtocolV2` |
 | **ai** | `src/embodied_agent/ai/` | 已实现 | `AIClient`（`AsyncOpenAI`，意图/场景/装配解析） |
 | **speech** | `src/embodied_agent/speech/` | 已实现 | PC 语音服务 + EAI_BOX bridge + `SpeechClient` |
-| **calibration** | `src/embodied_agent/calibration/` | 已实现 | 固定偏移校核 `CalibrationService` / `CalibrationStore` |
+| **calibration** | `src/embodied_agent/calibration/` | 已实现 | N 点 Homography 目录/扫点 + 六自由度放置校正 `PlacementCorrectionService` / `PlacementCorrectionStore` |
 | **gui** | `src/embodied_agent/gui/` | 已实现 | FastAPI + Socket.IO + 点位管理 + 预检 + 日志查看器 |
 | **logging** | `src/embodied_agent/logging_utils.py` | 已实现 | `@logged` 方法级调用/结果/耗时/异常日志 |
 
@@ -85,7 +85,7 @@ PC 是唯一决策中心，所有外设通过 TCP/WebSocket 接入：
 ├─────────────────────────────────────────────────────────┤
 │  服务对象（高阶业务接口）                                │
 │  RobotService / VisionService / AIClient / SpeechClient │
-│  CalibrationService（固定偏移校核）                      │
+│  HomographySweepService / PlacementCorrectionService    │
 ├─────────────────────────────────────────────────────────┤
 │  连接/协议客户端（底层）                                 │
 │  RobotClient / VmClient / AsyncOpenAI / websockets      │
