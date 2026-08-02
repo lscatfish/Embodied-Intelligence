@@ -103,11 +103,11 @@ class AIClient:
 
     @logged("ai")
     async def recognize_intent(self, text: str) -> IntentResult:
-        """语音文本 → 结构化意图。/no_think 关闭思考型模型的推理（防思考烧光 max_tokens）。"""
+        """语音文本 → 结构化意图。思考模式由推理服务配置决定。"""
         content = await self._chat(
             [
                 {"role": "system", "content": INTENT_SYSTEM},
-                {"role": "user", "content": f"用户输入: {text}\n/no_think"},
+                {"role": "user", "content": f"用户输入: {text}"},
             ]
         )
         intent = self._parse_intent(content)
