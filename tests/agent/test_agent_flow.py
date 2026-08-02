@@ -192,10 +192,6 @@ class MockRobotClient:
     async def ascend(self, d, speed_gear=SpeedGear.MEDIUM):
         return await self._rec("ASCEND")
 
-    async def go_home(self, speed_gear=SpeedGear.MEDIUM):
-        self._pose = self._HOME_POSE
-        return await self._rec("HOME")
-
     async def grip(self):
         return await self._rec("GRIP")
 
@@ -782,7 +778,7 @@ class TestOrchestrator:
         await orch._on_wakeup()
         await orch._on_asr("复位")
 
-        assert "HOME" in robot.commands
+        assert "MOVEJ" in robot.commands
         assert orch.task1_done is False
         assert orch.state == AgentState.IDLE
         assert any("已复位" in s for s in ctx.speech.spoken)
@@ -816,7 +812,7 @@ class TestOrchestrator:
         await orch._current_task
 
         assert any("任务执行出错" in s for s in ctx.speech.spoken)
-        assert "HOME" in robot.commands
+        assert "MOVEJ" in robot.commands
         assert orch.state == AgentState.IDLE
         assert orch._current_task is None
 
@@ -840,7 +836,7 @@ class TestOrchestrator:
         await orch._on_asr("启动场景识别")
         await orch._current_task
 
-        assert "HOME" in robot.commands
+        assert "MOVEJ" in robot.commands
         assert orch.state == AgentState.IDLE
         assert orch._current_task is None
 

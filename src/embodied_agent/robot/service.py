@@ -16,6 +16,9 @@ from embodied_agent.robot.speed import PickPlaceSpeeds, SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.transform.coordinate import CoordinateTransform
 
+# 复位原点对应的命名点位（点位管理固定项，可现场示教覆盖坐标）
+HOME_WAYPOINT = "home"
+
 
 class RobotService:
     """机械臂服务。任务对象只调这里的方法，不关心原子命令细节。"""
@@ -138,8 +141,8 @@ class RobotService:
 
     @logged("robot")
     async def go_home(self, speed_gear: SpeedGear | str | None = None) -> bool:
-        """回原点（拍照位）。挡位缺省走 travel。"""
-        return await self._client.go_home(self._travel_gear(speed_gear))
+        """回原点（home 命名点位）。挡位缺省走 travel。"""
+        return await self.goto_waypoint(HOME_WAYPOINT, speed_gear)
 
     # ─── 抓取 / 放置序列 ───
 
@@ -254,4 +257,4 @@ class RobotService:
             return
         await self._client.release()
         await self._client.light_off()
-        await self._client.go_home(self._config.speed_gear_travel)
+        await self.go_home(self._config.speed_gear_travel)

@@ -30,18 +30,28 @@ const DEFAULT_IP_PATTERN = /^192\.168\.\d+\.\d+$|^(10\.|172\.(1[6-9]|2\d|3[01])\
 
 export default {
   name: 'EaiBoxEnvPanel',
+  props: {
+    // IP 列表由 HomeView 统一持有并下发；网络刷新后父组件重拉，下拉响应式重渲（issue #158）
+    hostIps: { type: Array, default: () => [] },
+  },
   data() {
     return {
       keys: KEYS,
       form: {},
-      hostIps: [],
       saving: false,
       message: null,
+      formLoaded: false,
     }
+  },
+  watch: {
+    hostIps() {
+      this.maybeAutofillHost()
+    },
   },
   async mounted() {
     await this.load()
-    await this.loadHostIps()
+    this.formLoaded = true
+    this.maybeAutofillHost()
   },
   methods: {
     async load() {
@@ -52,23 +62,19 @@ export default {
         this.show(false, this.$t('eaiBoxEnvPanel.loadFailed') + e)
       }
     },
-    async loadHostIps() {
-      try {
-        const res = await api.getHostIps()
-        if (!res.ok || !res.ips) return
-        this.hostIps = res.ips
-        const hostKey = 'AUBO_SPEECH_BRIDGE_TARGET_HOST'
-        const current = (this.form[hostKey] || '').trim()
-        // 如果当前值是占位符或空，自动填入优先级最高的 IP（有线/交换机优先）
-        if (!current || current === '192.168.0.100' || DEFAULT_IP_PATTERN.test(current)) {
-          const best = res.ips[0]
-          if (best) {
-            this.form = { ...this.form, [hostKey]: best.ip }
-          }
+    // 自动填最优 IP（有线优先）：仅在表单加载完成后执行，避免与 load() 竞争；
+    // 当前值为空/占位符/默认网段时填入 hostIps[0]。hostIps 变化（网络刷新）会再次触发。
+    maybeAutofillHost() {
+      if (!this.formLoaded) return
+      const ips = this.hostIps
+      if (!ips || !ips.length) return
+      const hostKey = 'AUBO_SPEECH_BRIDGE_TARGET_HOST'
+      const current = (this.form[hostKey] || '').trim()
+      if (!current || current === '192.168.0.100' || DEFAULT_IP_PATTERN.test(current)) {
+        const best = ips[0]
+        if (best) {
+          this.form = { ...this.form, [hostKey]: best.ip }
         }
-      } catch (e) {
-        // 自动获取失败不阻塞，用户可手动填写
-        console.warn('host ips detection failed:', e)
       }
     },
     async save() {

@@ -223,7 +223,9 @@ class TestE2EReplayPack2Task1:
         commands = [entry["command"] for entry in arm_state.command_log]
         assert commands.count("LIGHT_ON") == 1
         assert commands.count("LIGHT_OFF") == 1
-        assert commands.count("HOME") == 1
+        # 回原点改走 home 命名点位（MOVEJ），HOME 命令已下线（issue #212）
+        assert commands.count("HOME") == 0
+        assert commands[-1].startswith("MOVEJ")
         assert commands.count("GRIP") == 0
 
         # ── 证据落盘：任务卡照片 + AI 原始响应 + 完成报告 ──

@@ -9,10 +9,10 @@
     <ConfigPanel :groups="configGroups" @save="onSaveConfig" />
     <PrecheckPanel :items="precheckItems" @run="onPrecheck" />
     <SpeechServicePanel />
-    <NetworkPanel />
+    <NetworkPanel :interfaces="hostIps" @refresh="refreshHostIps" />
     <div class="row">
       <EaiBoxPanel />
-      <EaiBoxEnvPanel />
+      <EaiBoxEnvPanel :hostIps="hostIps" />
     </div>
   </div>
 </template>
@@ -42,6 +42,7 @@ export default {
       images: [],
       configGroups: {},
       precheckItems: [],
+      hostIps: [],
     }
   },
   mounted() {
@@ -60,6 +61,7 @@ export default {
     }
     this.loadConfig()
     this.loadImages()
+    this.refreshHostIps()
   },
   beforeUnmount() {
     for (const [event, handler] of Object.entries(this._handlers)) {
@@ -69,6 +71,14 @@ export default {
   methods: {
     async loadConfig() { this.configGroups = await api.getConfig() },
     async loadImages() { this.images = await api.getImages() },
+    async refreshHostIps() {
+      try {
+        const res = await api.getHostIps()
+        this.hostIps = res.ips || []
+      } catch (e) {
+        this.hostIps = []
+      }
+    },
     async onTextCommand(text) { await api.textCommand(text) },
     async onSaveConfig(data) {
       const res = await api.updateConfig(data)

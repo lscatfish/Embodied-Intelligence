@@ -162,7 +162,6 @@ const KBD_MAP = {
 // 快捷命令（对标冒烟服务控制台；按钮=预填命令串，走 /command）
 const QUICK_CMDS = [
   { label: 'GETPOSE', cmd: 'GETPOSE' },
-  { label: 'HOME', cmd: 'HOME' },
   { label: 'GRIP', cmd: 'GRIP' },
   { label: 'RELEASE', cmd: 'RELEASE' },
   { label: 'LIGHT_ON', cmd: 'LIGHT_ON' },

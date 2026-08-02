@@ -102,7 +102,6 @@ def mock_client():
     client.ascend.return_value = True
     client.grip.return_value = True
     client.release.return_value = True
-    client.go_home.return_value = True
     client.stop.return_value = True
     return client
 
@@ -379,11 +378,13 @@ class TestSoftLimits:
         mock_client.movej.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_go_home_and_rotate_rel_not_limited(self, service, mock_client):
-        """go_home / rotate_rel 不改目标位置，不受软限幅约束。"""
+    async def test_go_home_uses_move_to_not_client_command(self, service, mock_client):
+        """go_home 走 home 命名点位 -> move_to -> movej，不调用 client.go_home。"""
         await service.go_home()
         await service.rotate_rel(0.1, 0.0, 0.0)
-        mock_client.go_home.assert_awaited_once()
+        # go_home 经 goto_waypoint -> move_to -> movej，不再走 client.go_home
+        mock_client.go_home.assert_not_awaited()
+        mock_client.movej.assert_awaited_once()
         mock_client.rotate_rel.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -503,7 +504,8 @@ class TestConfigSpeedGears:
 
         mock_client.movej.assert_awaited_with(pose, "FAST")
         mock_client.movel.assert_awaited_once_with(pose, "FAST")
-        mock_client.go_home.assert_awaited_once_with("FAST")
+        # go_home 经 goto_waypoint -> move_to -> movej，不走 client.go_home
+        mock_client.go_home.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_explicit_gear_overrides_travel(self, service, mock_client, config):
@@ -527,13 +529,38 @@ class TestConfigSpeedGears:
         mock_client.rotate_rel.assert_awaited_once_with(0.1, 0.0, 0.0, SpeedGear.MEDIUM)
 
     @pytest.mark.asyncio
-    async def test_reset_home_uses_travel_gear(self, service, mock_client, config):
-        """reset 的回原点走 travel 挡位。"""
+    async def test_reset_home_uses_travel_gear(self, service, mock_client, config, waypoints):
+        """reset 的回原点走 travel 挡位（经 go_home -> goto_waypoint -> move_to）。"""
         config.speed_gear_travel = "SLOW"
 
         await service.reset()
 
-        mock_client.go_home.assert_awaited_once_with("SLOW")
+        # go_home 走 home 点位 -> move_to -> movej，不走 client.go_home
+        mock_client.go_home.assert_not_awaited()
+        mock_client.movej.assert_awaited_once()
+        # movej 收到的挡位 = travel
+        assert mock_client.movej.call_args.args[1] == "SLOW"
+        # movej 收到的 pose = home 点位
+        home_pose = waypoints.get("home")
+        actual_pose = mock_client.movej.call_args.args[0]
+        assert actual_pose.x == pytest.approx(home_pose.x)
+        assert actual_pose.y == pytest.approx(home_pose.y)
+        assert actual_pose.z == pytest.approx(home_pose.z)
+
+    @pytest.mark.asyncio
+    async def test_go_home_target_pose_from_home_waypoint(self, service, mock_client, waypoints):
+        """go_home 目标 pose 来自 home 命名点位（改点位坐标后 move_to 收到对应值）。"""
+        custom_pose = RobotPose(x=0.5, y=0.1, z=0.2, qw=1.0)
+        waypoints.set("home", custom_pose)
+
+        await service.go_home()
+
+        mock_client.go_home.assert_not_awaited()
+        mock_client.movej.assert_awaited_once()
+        actual = mock_client.movej.call_args.args[0]
+        assert actual.x == pytest.approx(0.5)
+        assert actual.y == pytest.approx(0.1)
+        assert actual.z == pytest.approx(0.2)
 
     def test_calibration_gear_property(self, service, config):
         """标定挡位属性透传 config.speed_gear_calibration。"""

@@ -40,7 +40,7 @@ class TestCommandResponse:
         _, port = smoke
         client = RobotClient("127.0.0.1", port)
         await client.establish()
-        assert await client.go_home() is True
+        assert await client.grip() is True
         await client.disconnect()
 
     @pytest.mark.asyncio
@@ -99,16 +99,13 @@ class TestSpeedGear:
         await client.ascend(0.05, "FAST")
         client._send_and_expect_ok.assert_awaited_with("ASCEND,0.05,FAST")
 
-        await client.go_home("VERY_FAST")
-        client._send_and_expect_ok.assert_awaited_with("HOME,VERY_FAST")
-
     @pytest.mark.asyncio
     async def test_invalid_speed_gear_does_not_send(self):
         client = RobotClient()
         client._send_and_expect_ok = AsyncMock(return_value=True)
 
         with pytest.raises(ValueError, match="速度挡位"):
-            await client.go_home("turbo")
+            await client.movej(RobotPose(), "turbo")
 
         client._send_and_expect_ok.assert_not_awaited()
 
@@ -126,12 +123,12 @@ class TestLazyReconnect:
 
         client = RobotClient("127.0.0.1", port, timeout=1.0)
         with pytest.raises(ConnectionError):
-            await client.go_home()
+            await client.grip()
 
         server = await start_tcp_server(state, "127.0.0.1", port)
         try:
             client._clear_cooldown()  # 上次失败进了冷却：本用例测惰性重连本身，显式放行
-            assert await client.go_home() is True
+            assert await client.grip() is True
             assert state.connection_count == 1
         finally:
             await client.disconnect()
@@ -153,7 +150,7 @@ class TestLazyReconnect:
         server = await start_tcp_server(state, "127.0.0.1", port)
         try:
             client._clear_cooldown()  # 上次失败进了冷却：本用例测惰性重连本身，显式放行
-            assert await client.go_home() is True
+            assert await client.grip() is True
             assert client.is_connected
         finally:
             await client.disconnect()
@@ -250,7 +247,7 @@ class TestShieldCancelSemantics:
         client = RobotClient("127.0.0.1", port, timeout=5.0)
         await client.establish()
 
-        task = asyncio.create_task(client.go_home())
+        task = asyncio.create_task(client.movej(RobotPose(x=0.1, y=0.2, z=0.3)))
         await asyncio.sleep(0.05)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -259,7 +256,7 @@ class TestShieldCancelSemantics:
         await asyncio.sleep(0.4)
 
         state.latency = 0.0
-        assert await client.go_home() is True
+        assert await client.grip() is True
         await client.disconnect()
 
     @pytest.mark.asyncio
@@ -279,7 +276,7 @@ class TestShieldCancelSemantics:
         await asyncio.sleep(0.4)
 
         state.latency = 0.0
-        assert await client.go_home() is True
+        assert await client.grip() is True
         await client.disconnect()
 
 
