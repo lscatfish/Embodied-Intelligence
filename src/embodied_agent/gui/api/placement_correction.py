@@ -105,7 +105,7 @@ def create_placement_correction_router(service: PlacementCorrectionService) -> A
     @router.post("/session/end")
     async def placement_end(req: PlacementEndRequest = PlacementEndRequest()):
         try:
-            return service.end_session(recovery_confirmed=req.recovery_confirmed)
+            return await service.end_session(recovery_confirmed=req.recovery_confirmed)
         except PlacementCorrectionError as exc:
             _raise(exc)
 

@@ -269,7 +269,7 @@ class PlacementCorrectionService:
                 step="locating_block",
                 layer_fingerprints=fingerprints,
             )
-            self._persist_session_marker()
+            await self._persist_session_marker()
         try:
             await self._run_automatic()
         except Exception as exc:
@@ -304,11 +304,11 @@ class PlacementCorrectionService:
         session.hover_z = pick_target.z + self._config.hover_clearance
         session.current_pose = source_pose
         session.hold_uncertain = True
-        self._persist_session_marker()
+        await self._persist_session_marker()
         await self._robot.pick_at(pick_target)
         session.held = True
         session.hold_uncertain = False
-        self._persist_session_marker()
+        await self._persist_session_marker()
         self._raise_if_cancelled()
 
         session.step = "locating_tray"
@@ -342,7 +342,7 @@ class PlacementCorrectionService:
         session.current_pose = approach
         session.stage = PlacementStage.MANUAL
         session.step = "manual"
-        self._persist_session_marker()
+        await self._persist_session_marker()
 
     @logged("placement_correction")
     async def jog(
@@ -467,7 +467,7 @@ class PlacementCorrectionService:
             session.sample = sample
             session.stage = PlacementStage.COMPLETE
             session.step = "complete"
-            self._store.clear_session_marker()
+            await asyncio.to_thread(self._store.clear_session_marker)
             if self._operation_gate is not None:
                 self._operation_gate.release("placement")
             return self.session_view()
@@ -545,9 +545,9 @@ class PlacementCorrectionService:
             session.stage = PlacementStage.RECOVERY_REQUIRED if holding else PlacementStage.IDLE
             session.step = "cancelled_holding" if holding else "cancelled"
             if holding:
-                self._persist_session_marker()
+                await self._persist_session_marker()
             else:
-                self._store.clear_session_marker()
+                await asyncio.to_thread(self._store.clear_session_marker)
                 if self._operation_gate is not None:
                     self._operation_gate.release("placement")
 
@@ -557,7 +557,8 @@ class PlacementCorrectionService:
         self._session = PlacementSession()
         return self.status_view()
 
-    def end_session(self, *, recovery_confirmed: bool) -> dict[str, Any]:
+    @logged("placement_correction")
+    async def end_session(self, *, recovery_confirmed: bool) -> dict[str, Any]:
         if self._session.stage is PlacementStage.RECOVERY_REQUIRED and not recovery_confirmed:
             raise PlacementCorrectionError(
                 "需要先确认已人工恢复现场状态",
@@ -566,7 +567,7 @@ class PlacementCorrectionService:
             )
         if self._session.stage not in (PlacementStage.IDLE, PlacementStage.COMPLETE, PlacementStage.RECOVERY_REQUIRED):
             raise PlacementCorrectionError("持物运动中请使用安全取消", status_code=409, reason="session_active")
-        self._store.clear_session_marker()
+        await asyncio.to_thread(self._store.clear_session_marker)
         self._session = PlacementSession()
         if self._operation_gate is not None:
             self._operation_gate.release("placement")
@@ -596,15 +597,14 @@ class PlacementCorrectionService:
         finally:
             self._disconnect_task = None
 
-    def _persist_session_marker(self) -> None:
-        self._store.save_session_marker(
-            {
-                "stage": self._session.stage.value,
-                "held": self._session.held or self._session.hold_uncertain,
-                "block_color": self._session.block_color,
-                "tray_color": self._session.tray_color,
-            }
-        )
+    async def _persist_session_marker(self) -> None:
+        marker = {
+            "stage": self._session.stage.value,
+            "held": self._session.held or self._session.hold_uncertain,
+            "block_color": self._session.block_color,
+            "tray_color": self._session.tray_color,
+        }
+        await asyncio.to_thread(self._store.save_session_marker, marker)
 
     @logged("placement_correction")
     async def set_approach_margin(self, value_mm: float) -> dict[str, Any]:
@@ -675,9 +675,10 @@ class PlacementCorrectionService:
             manual_motion = relative_correction(session.approach_pose, pose)
         translation_difference = math.dist(live.translation, self._cached_correction.translation)
         rotation_difference = quaternion_angle_deg(live.quaternion, self._cached_correction.quaternion)
+        abnormal_now = translation_difference > ABNORMAL_TRANSLATION_M or rotation_difference > ABNORMAL_ROTATION_DEG
         predicted = (
             mean_correction([*self._cached_effective_corrections, live])
-            if session.raw_pose is not None
+            if session.raw_pose is not None and not abnormal_now
             else self._cached_correction
         )
         return {
@@ -694,7 +695,7 @@ class PlacementCorrectionService:
                 "translation_mm": max(0.0, MOTION_TRANSLATION_LIMIT_M * 1000.0 - manual_motion.distance_m * 1000.0),
                 "rotation_deg": max(0.0, MOTION_ROTATION_LIMIT_DEG - manual_motion.angle_deg),
             },
-            "abnormal_now": translation_difference > ABNORMAL_TRANSLATION_M or rotation_difference > ABNORMAL_ROTATION_DEG,
+            "abnormal_now": abnormal_now,
             "predicted_correction": _correction_dict(predicted),
             "sample": session.sample.to_dict() if session.sample else None,
             "error": session.error,

@@ -202,6 +202,8 @@ def test_abnormal_sample_requires_force_and_activation_is_reversible(placement_c
             json={"axis": "x", "direction": 1, "translation_step_mm": step, "rotation_step_deg": 0.5},
         )
         assert moved.status_code == 200
+    assert moved.json()["abnormal_now"] is True
+    assert moved.json()["predicted_correction"]["translation_m"] == pytest.approx([0.0, 0.0, 0.0])
     confirmed = client.post("/api/placement-correction/session/confirm")
     sample = confirmed.json()["sample"]
     assert sample["status"] == {"abnormal": True, "active": False, "forced": False}
