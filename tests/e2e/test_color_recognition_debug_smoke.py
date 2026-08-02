@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import threading
 from pathlib import Path
@@ -22,6 +23,14 @@ from vm_smoke_server.server import VmSmokeServer  # noqa: E402
 from embodied_agent.agent.context import AgentContext  # noqa: E402
 from embodied_agent.agent.evidence import EvidenceStore  # noqa: E402
 from embodied_agent.agent.orchestrator import AgentOrchestrator  # noqa: E402
+from embodied_agent.calibration.homography_catalog import (  # noqa: E402
+    PURPOSE_TRAY_BLOCK_TOP,
+    PURPOSE_TRAY_FLOOR,
+    HomographyCatalog,
+    LayerDraft,
+    LayerRef,
+    LayerScope,
+)
 from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.robot.client import RobotClient  # noqa: E402
 from embodied_agent.robot.pose import RobotPose  # noqa: E402
@@ -30,6 +39,7 @@ from embodied_agent.robot.waypoint import WaypointManager  # noqa: E402
 from embodied_agent.transform.coordinate import CoordinateTransform  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
+from embodied_agent.vision.opencv.homography import HomographyModel  # noqa: E402
 from embodied_agent.vision.service import VisionService, WorldState  # noqa: E402
 from embodied_agent.vision.vm_client import VmClient  # noqa: E402
 
@@ -92,18 +102,33 @@ async def test_two_step_debug_session_runs_through_external_smoke_services(tmp_p
     robot_client = RobotClient("127.0.0.1", robot_port, timeout=5.0)
     vm_client = VmClient("127.0.0.1", vm_port, timeout=5.0, image_dir=str(image_dir))
     robot = RobotService(robot_client, waypoints, config, transform)
-    # 标定数据物化到 tmp（issue #159 用途文件夹隔离）：真实数据复制后，若 tray_floor
-    # 文件夹缺失则从 tray_block_top 复制一份——冒烟合成场景两层几何一致（不区分槽底/块顶
-    # 高度），业务链路要验证的是"按用途文件夹取层"，不是两层的高度差。
-    import shutil
-
-    homo_src = _ROOT / "tests" / "data" / "pack4_task2" / "calibration" / "homography"
+    # 录制矩阵通过生产 HomographyCatalog 发布为 schema v2 测试层；生产运行时不兼容旧层。
+    legacy_homography = _ROOT / "tests" / "data" / "pack4_task2" / "calibration" / "homography"
     homo_dir = tmp_path / "homography"
-    shutil.copytree(homo_src, homo_dir)
-    floor_dir = homo_dir / "target_area_obs" / "tray_floor"
-    top_dir = homo_dir / "target_area_obs" / "tray_block_top"
-    if not floor_dir.is_dir() and top_dir.is_dir():
-        shutil.copytree(top_dir, floor_dir)
+    catalog = HomographyCatalog(homo_dir)
+    poses = {
+        "source_area_obs": RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0),
+        "target_area_obs": RobotPose(x=0.3, y=0.2, z=0.15, qw=1.0),
+    }
+    for relative, purpose in (
+        (Path("source_area_obs/01.json"), None),
+        (Path("target_area_obs/tray_floor/01.json"), PURPOSE_TRAY_FLOOR),
+        (Path("target_area_obs/tray_block_top/01.json"), PURPOSE_TRAY_BLOCK_TOP),
+    ):
+        data = json.loads((legacy_homography / relative).read_text(encoding="utf-8"))
+        waypoint = data["waypoint"]
+        catalog.publish(
+            LayerDraft(
+                LayerRef(LayerScope(waypoint, purpose), data["layer"]),
+                HomographyModel.from_matrix(
+                    np.asarray(data["matrix"], dtype=np.float64),
+                    reprojection_error=data["reprojection_error_px"],
+                    point_count=data["point_count"],
+                ),
+                anchor_z=data["anchor_z"],
+                calibration_pose=poses[waypoint],
+            )
+        )
     backend = OpenCVDetectBackend.load_all(
         base_dir=homo_dir,
         image_dir=str(image_dir),

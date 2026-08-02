@@ -231,8 +231,7 @@ class TestHomographyCalibrationAPI:
         """issue #94 回归 + issue #129 两级降级：有颜色档案的观察位，扫点必须先走档案。
 
         预置 Hue 落在蓝色段的档案（与图中红色块不匹配）：档案被优先尝试但空检，
-        经 issue #129 两级降级走 UNION 兜底检出，响应标 color_profile="fallback"。
-        若档案被绕开裸走默认阈值（#94 bug），状态会是 "default" 而非 "fallback"。
+        已有颜色档案但未检出时必须保持失败，不允许 Homography 层用默认阈值回退。
         """
         from embodied_agent.vision.opencv.color_profile import ColorSample
         from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
@@ -255,9 +254,9 @@ class TestHomographyCalibrationAPI:
         resp = client.post("/api/calibration/homography/sweep")
         assert resp.status_code == 200
         data = resp.json()
-        assert data["status"] == "confirmed"
-        assert data["color_profile"] == "fallback"
-        assert data["pixel_xy"] is not None
+        assert data["status"] == "skipped"
+        assert data["color_profile"] == "calibrated"
+        assert data["pixel_xy"] is None
 
     def test_sweep_profile_status_calibrated(self, calibration_app):
         """档案匹配时扫点确认成功，响应带 color_profile="calibrated"。"""

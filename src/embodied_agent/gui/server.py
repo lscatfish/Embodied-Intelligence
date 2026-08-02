@@ -14,6 +14,7 @@ from embodied_agent.gui.log_reader import normalize_entry
 from embodied_agent.gui.log_visibility import VisibilityPolicy
 from embodied_agent.gui.logger import AgentLogger
 from embodied_agent.gui.ops.speech_service import LocalSpeechServiceManager
+from embodied_agent.robot.operation_gate import RobotOperationGate
 from embodied_agent.robot.waypoint import WaypointManager
 
 # EAI_BOX 被动探活：盒子心跳 5s 一拍，>10s 无推送（容忍丢一拍）判失联
@@ -38,6 +39,8 @@ class GuiServer:
         self.speech_service = LocalSpeechServiceManager(config)
         self.sio = socketio.AsyncServer(async_mode="asgi", cors_allowed_origins="*")
         self._orchestrator = None
+        self._placement_correction = None
+        self.robot_operation_gate = RobotOperationGate()
         self._emit_tasks: set = set()
         # EAI_BOX 最近一次推送时间（monotonic）；None = 从未收到
         self._eai_box_last_seen: float | None = None
@@ -53,6 +56,10 @@ class GuiServer:
     def set_orchestrator(self, orchestrator) -> None:
         """注入 AgentOrchestrator（避免循环依赖）。"""
         self._orchestrator = orchestrator
+
+    def set_placement_correction(self, service) -> None:
+        """注入后端持有的放置校正会话，用于全局前端连接生命周期。"""
+        self._placement_correction = service
 
     # ─── Facade（routes 通过这些方法访问 orchestrator，不穿透私有字段） ───
 
@@ -111,9 +118,6 @@ class GuiServer:
             raise RuntimeError("Agent 未启动")
         return await self._orchestrator.run_next_color_recognition_debug_step()
 
-    def get_transform_offset(self) -> dict:
-        return self._orchestrator.ctx.robot.transform_offset
-
     # ─── 推送（Agent 调用，均为同步，内部调度 emit） ───
 
     def _emit(self, event: str, data: dict) -> None:
@@ -159,9 +163,16 @@ class GuiServer:
     def _register_events(self) -> None:
         @self.sio.event
         async def connect(sid, environ):
+            if self._placement_correction is not None:
+                self._placement_correction.client_connected(sid)
             await self.sio.emit(
                 "state.update", {"state": self._orchestrator.state.value if self._orchestrator else "idle"}
             )
+
+        @self.sio.event
+        async def disconnect(sid):
+            if self._placement_correction is not None:
+                self._placement_correction.client_disconnected(sid)
 
         @self.sio.event
         async def task_abort(sid):

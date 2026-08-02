@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 
 from embodied_agent.agent.context import AgentContext, TaskCancelledError
 from embodied_agent.agent.intent import fuzzy_match, judge_intent
@@ -22,6 +23,7 @@ from embodied_agent.agent.tasks.color_recognition_debug import (
     DebugSessionState,
 )
 from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.robot.operation_gate import RobotOperationBusyError
 
 _EXECUTING_STATES = {
     AgentState.EXECUTING_TASK1,
@@ -43,6 +45,18 @@ class AgentOrchestrator:
         self._intent_busy = False  # 意图判断进行中（防重入；不阻塞停止路径）
         self._debug_precheck_busy = False
         self._color_debug_session = ColorRecognitionDebugSession(ctx)
+        self._external_operation_busy: Callable[[], bool] = lambda: False
+        self._external_operation_cancel: Callable[[], Awaitable[object]] | None = None
+
+    def set_external_operation_guard(
+        self,
+        *,
+        is_busy: Callable[[], bool],
+        cancel: Callable[[], Awaitable[object]],
+    ) -> None:
+        """接入共享机械臂的外部服务会话，阻止与正式任务并发下发命令。"""
+        self._external_operation_busy = is_busy
+        self._external_operation_cancel = cancel
 
     # ─── 主循环 ───
 
@@ -58,6 +72,9 @@ class AgentOrchestrator:
 
     async def _on_wakeup(self) -> None:
         async with self._event_lock:
+            if self._external_operation_busy():
+                self._log("agent", "wakeup_ignored", "放置校正会话占用机械臂，忽略唤醒")
+                return
             if self._debug_precheck_busy or self._debug_session_active():
                 return
             if self.state == AgentState.ALL_DONE:
@@ -78,6 +95,13 @@ class AgentOrchestrator:
 
     async def _on_asr(self, text: str) -> None:
         self._log("agent", "asr_received", f"识别文本: {text}")
+        if self._external_operation_busy():
+            fuzzy = fuzzy_match(text)
+            if fuzzy == "stop" and self._external_operation_cancel is not None:
+                await self._external_operation_cancel()
+            else:
+                self._log("agent", "asr_ignored", "放置校正会话占用机械臂，忽略普通任务指令")
+            return
 
         # 任务执行中：只响应"停止/复位"（fuzzy 快速匹配，不走大模型）
         if self.state in _EXECUTING_STATES:
@@ -134,6 +158,13 @@ class AgentOrchestrator:
 
     async def handle_text_command(self, text: str) -> None:
         """文字指令入口（语音备用）。IDLE 状态也接受（先切 WAITING 再走同一流程）。"""
+        if self._external_operation_busy():
+            fuzzy = fuzzy_match(text)
+            if fuzzy == "stop" and self._external_operation_cancel is not None:
+                await self._external_operation_cancel()
+            else:
+                self._log("agent", "text_ignored", "放置校正会话占用机械臂，忽略普通任务指令")
+            return
         async with self._event_lock:
             if self.state in _EXECUTING_STATES:
                 fuzzy = fuzzy_match(text)
@@ -165,12 +196,20 @@ class AgentOrchestrator:
 
     async def handle_stop(self) -> None:
         """外部停止入口（GUI 中止按钮）。"""
+        if self._external_operation_busy() and self._external_operation_cancel is not None:
+            await self._external_operation_cancel()
+            return
         async with self._event_lock:
             await self._handle_stop_locked()
 
     async def handle_reset(self) -> None:
         """语音复位入口：停止当前工作 + 机器人复位 + 一轮状态复位 + 回报。"""
+        if self._external_operation_busy() and self._external_operation_cancel is not None:
+            await self._external_operation_cancel()
+            return
         async with self._event_lock:
+            if self._external_operation_busy():
+                raise DebugSessionError("task_busy", "放置校正会话正在占用机械臂")
             self._log("agent", "reset", "收到复位指令")
             await self._cancel_current_task()
             await self.ctx.robot.reset()  # 未连接时自动跳过
@@ -191,6 +230,8 @@ class AgentOrchestrator:
         scene_reset_confirmed: bool,
     ) -> dict:
         async with self._event_lock:
+            if self._external_operation_busy():
+                raise DebugSessionError("task_busy", "放置校正会话正在占用机械臂")
             if self.state is not AgentState.IDLE or self._intent_busy or self._debug_precheck_busy:
                 raise DebugSessionError("task_busy", "Agent 正在执行其他工作")
             self._debug_precheck_busy = True
@@ -212,6 +253,8 @@ class AgentOrchestrator:
 
     async def run_next_color_recognition_debug_step(self) -> dict:
         async with self._event_lock:
+            if self._external_operation_busy():
+                raise DebugSessionError("task_busy", "放置校正会话正在占用机械臂")
             if self.state is not AgentState.IDLE or self._intent_busy or self._debug_precheck_busy:
                 raise DebugSessionError("task_busy", "Agent 正在执行其他工作")
             task = self._color_debug_session.build_next_task()
@@ -233,11 +276,22 @@ class AgentOrchestrator:
 
     def _start_task(self, task: BaseTask, executing_state: AgentState) -> None:
         """后台启动任务对象。"""
+        gate = getattr(self.ctx.gui, "robot_operation_gate", None) if self.ctx.gui is not None else None
+        try:
+            if gate is not None:
+                gate.acquire("agent")
+        except RobotOperationBusyError as exc:
+            self.state = AgentState.IDLE
+            self._push_state()
+            self._log("agent", "robot_operation_busy", str(exc))
+            return
         self.ctx.cancel.begin_task()
         self.state = executing_state
         self._push_state()
         self._log("agent", f"{task.name}_start", f"开始执行{task.name}")
         self._current_task = asyncio.create_task(self._run_task(task))
+        if gate is not None:
+            self._current_task.add_done_callback(lambda _task: gate.release("agent"))
 
     async def _run_task(self, task: BaseTask) -> None:
         """任务执行包装：成功标记完成；取消静默；异常复位。"""
@@ -360,9 +414,5 @@ class AgentOrchestrator:
             image_dir=cfg.image_dir,
         )
         await ctx.robot.apply_config(host=cfg.robot_host, port=cfg.robot_port)
-        if changed_keys & {"compensation_dx", "compensation_dy", "compensation_dz", "compensation_dr"}:
-            ctx.robot.set_transform_offset(
-                cfg.compensation_dx, cfg.compensation_dy, cfg.compensation_dz, cfg.compensation_dr
-            )
         restart.extend(k for k in ("web_port", "log_ingest_port", "vision_backend") if k in changed_keys)
         return restart

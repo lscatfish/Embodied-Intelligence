@@ -5,6 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from embodied_agent.robot.pose import RobotPose
+
 cv2 = pytest.importorskip("cv2")
 
 
@@ -65,7 +67,12 @@ class TestCalibratePrecision:
         model = HomographyModel.from_matrix(np.eye(3), reprojection_error=5.0)
         assert model.is_calibrated
         stored = HomographyCatalog(tmp_path).publish(
-            LayerDraft(LayerRef(LayerScope("bad"), "default"), model, anchor_z=0.0)
+            LayerDraft(
+                LayerRef(LayerScope("bad"), "default"),
+                model,
+                anchor_z=0.0,
+                calibration_pose=RobotPose(z=0.15),
+            )
         )
         assert stored.error_excessive
 
@@ -84,7 +91,15 @@ class TestCatalogRoundtrip:
         model.calibrate(pairs)
         catalog = HomographyCatalog(tmp_path)
         ref = LayerRef(LayerScope("source_area_obs"), "default")
-        catalog.publish(LayerDraft(ref, model, anchor_z=0.0, calibrated_at="2026-07-26T14:30:00"))
+        catalog.publish(
+            LayerDraft(
+                ref,
+                model,
+                anchor_z=0.0,
+                calibration_pose=RobotPose(z=0.15),
+                calibrated_at="2026-07-26T14:30:00",
+            )
+        )
 
         loaded = catalog.inspect("source_area_obs").scope().resolve("default")
         assert np.allclose(model.matrix, loaded.model.matrix, atol=1e-10)
@@ -108,14 +123,14 @@ class TestCatalogRoundtrip:
             ((float(i * 80), float(j * 80)), (float(i * 8), float(j * 8))) for i in range(1, 7) for j in range(1, 6)
         ]
         model.calibrate(pairs1)
-        catalog.publish(LayerDraft(ref, model, anchor_z=0.0))
+        catalog.publish(LayerDraft(ref, model, anchor_z=0.0, calibration_pose=RobotPose(z=0.15)))
         old_matrix = model.matrix
 
         pairs2 = [
             ((float(i * 80), float(j * 80)), (float(i * 16), float(j * 16))) for i in range(1, 7) for j in range(1, 6)
         ]
         model.calibrate(pairs2)
-        catalog.publish(LayerDraft(ref, model, anchor_z=0.0))
+        catalog.publish(LayerDraft(ref, model, anchor_z=0.0, calibration_pose=RobotPose(z=0.15)))
 
         assert not np.allclose(old_matrix, model.matrix)
         loaded = catalog.inspect("overwrite_test").scope().resolve("default")

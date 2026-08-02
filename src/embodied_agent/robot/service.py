@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import math
+from collections.abc import Callable
 
+from embodied_agent.calibration.placement import RigidCorrection, apply_correction
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.client import RobotClient
@@ -34,8 +36,9 @@ class RobotService:
         self._client = client
         self._waypoints = waypoints
         self._config = config
-        self._transform = transform  # 唯一 transform 实例（与 VM 适配器共享）：位姿合成 + offset 热更新
+        self._transform = transform  # 唯一 transform 实例（与 VM 适配器共享）：相机→吸盘坐标解算
         self._logger = logger  # AgentLogger | None
+        self._placement_correction_provider: Callable[[], RigidCorrection] = RigidCorrection
 
     @property
     def is_connected(self) -> bool:
@@ -147,22 +150,18 @@ class RobotService:
     # ─── 抓取 / 放置序列 ───
 
     def _grip_heights(self, work_z: float) -> tuple[float, float]:
-        """抓放高度解算：(hover_z, press_z)，全部相对工作高度（anchor_z / work_z）。
+        """抓放高度解算：(hover_z, touch_z)，工作高度就是轻触法兰位。
 
         hover = 工作高度 + hover_clearance（高于物块顶，保证接近轨迹不扫到物块）；
-        下降终点 press = 工作高度 + pick_press_offset（负值=轻压弹簧）。
-        对最低点 press_z 做 Z 下限预检——抓放通道曾绕过预检，
+        下降终点 touch = 工作高度，不再叠加额外下压。
+        对最低点 touch_z 做 Z 下限预检——抓放通道曾绕过预检，
         过期绝对高度配置直接导致臂撞向台面（issue #125 撞机修复）。
         """
         hover_z = work_z + self._config.hover_clearance
-        press_z = work_z + self._config.pick_press_offset
-        if hover_z <= press_z:
-            raise ValueError(
-                f"配置错误：hover_clearance({self._config.hover_clearance}) 必须大于 "
-                f"pick_press_offset({self._config.pick_press_offset})"
-            )
-        self._check_z_lower(press_z)
-        return hover_z, press_z
+        if self._config.hover_clearance <= 0.0:
+            raise ValueError(f"配置错误：hover_clearance({self._config.hover_clearance}) 必须大于 0")
+        self._check_z_lower(work_z)
+        return hover_z, work_z
 
     def _default_pick_place_speeds(self) -> PickPlaceSpeeds:
         """抓放三段默认挡位：从 config 读（issue #138，GUI 热更新后下条命令生效）。"""
@@ -181,15 +180,15 @@ class RobotService:
         """
         speeds = (speeds or self._default_pick_place_speeds()).normalized()
         pose = self.compute_pick_target(target)
-        hover_z, press_z = self._grip_heights(pose.z)
+        hover_z, touch_z = self._grip_heights(pose.z)
         hover = RobotPose(x=pose.x, y=pose.y, z=hover_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
         await self._client.movel(hover, speeds.hover)
-        await self._client.descend(hover_z - press_z, speeds.descend)
+        await self._client.descend(hover_z - touch_z, speeds.descend)
         await self._client.grip()
         # 真空建立需要物理时间（Lua 端仅 0.5s 盲等、无传感器反馈），settle 不足就 ascend 会掉块
         if self._config.grip_settle_s > 0:
             await asyncio.sleep(self._config.grip_settle_s)
-        await self._client.ascend(hover_z - press_z, speeds.ascend)
+        await self._client.ascend(hover_z - touch_z, speeds.ascend)
         return True
 
     @logged("robot")
@@ -197,43 +196,38 @@ class RobotService:
         """在绝对坐标目标处放置：movel 直线到 hover → 垂直下降 → 释放 → 垂直抬升。"""
         speeds = (speeds or self._default_pick_place_speeds()).normalized()
         pose = self.compute_place_target(target)
-        hover_z, press_z = self._grip_heights(pose.z)
+        hover_z, touch_z = self._grip_heights(pose.z)
         hover = RobotPose(x=pose.x, y=pose.y, z=hover_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
         await self._client.movel(hover, speeds.hover)
-        await self._client.descend(hover_z - press_z, speeds.descend)
+        await self._client.descend(hover_z - touch_z, speeds.descend)
         await self._client.release()
         # 残压泄放需要物理时间（issue #162：release→ascend 零间隔曾把物块带上移、空中掉落）
         if self._config.release_settle_s > 0:
             await asyncio.sleep(self._config.release_settle_s)
-        await self._client.ascend(hover_z - press_z, speeds.ascend)
+        await self._client.ascend(hover_z - touch_z, speeds.ascend)
         return True
 
     # ─── 位姿合成（绝对坐标 → 完整运动位姿） ───
 
     def compute_pick_target(self, target: PickTarget) -> RobotPose:
-        """合成吸取位姿：xy 取绝对坐标，z=工作高度+dz 补偿，Rz 匹配方块角度+dr 补偿，Rx/Ry 取拍照位。"""
-        offset = self._transform.offset
-        rz_rad = math.radians(target.angle_deg + offset["dr"])
+        """合成吸取位姿：只服从源区 N 点结果与方块角度，不使用放置校正。"""
+        rz_rad = math.radians(target.angle_deg)
         qw, qx, qy, qz = rpy_to_quaternion(target.capture_pose.rx, target.capture_pose.ry, rz_rad)
-        return RobotPose(x=target.x, y=target.y, z=target.z + offset["dz"], qw=qw, qx=qx, qy=qy, qz=qz)
+        return RobotPose(x=target.x, y=target.y, z=target.z, qw=qw, qx=qx, qy=qy, qz=qz)
+
+    def compute_raw_place_target(self, target: PickTarget) -> RobotPose:
+        """合成未经放置校正的 N 点理论法兰位姿。"""
+        rz_rad = target.capture_pose.rz
+        qw, qx, qy, qz = rpy_to_quaternion(target.capture_pose.rx, target.capture_pose.ry, rz_rad)
+        return RobotPose(x=target.x, y=target.y, z=target.z, qw=qw, qx=qx, qy=qy, qz=qz)
 
     def compute_place_target(self, target: PickTarget) -> RobotPose:
-        """合成放置位姿：xy 取绝对坐标，z=工作高度+dz 补偿，保持拍照位姿态（Rz 取拍照位 rz+dr 补偿）。"""
-        offset = self._transform.offset
-        rz_rad = target.capture_pose.rz + math.radians(offset["dr"])
-        qw, qx, qy, qz = rpy_to_quaternion(target.capture_pose.rx, target.capture_pose.ry, rz_rad)
-        return RobotPose(x=target.x, y=target.y, z=target.z + offset["dz"], qw=qw, qx=qx, qy=qy, qz=qz)
+        """以 ``T_raw * ΔT_mean`` 合成正式放置位姿。"""
+        return apply_correction(self.compute_raw_place_target(target), self._placement_correction_provider())
 
-    # ─── 固定偏移补偿（校核热更新） ───
-
-    def set_transform_offset(self, dx: float, dy: float, dz: float = 0.0, dr: float = 0.0) -> None:
-        """更新固定偏移补偿（dx/dy/dz 米，dr 度），立即生效。"""
-        self._transform.set_offset(dx, dy, dz, dr)
-
-    @property
-    def transform_offset(self) -> dict[str, float]:
-        """当前生效的固定偏移补偿。"""
-        return self._transform.offset
+    def set_placement_correction_provider(self, provider: Callable[[], RigidCorrection]) -> None:
+        """注入当前全局放置校正读取器；样本启停后下一次放置立即读取新结果。"""
+        self._placement_correction_provider = provider
 
     # ─── I/O 与控制 ───
 

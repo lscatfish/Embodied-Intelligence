@@ -5,6 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from embodied_agent.robot.pose import RobotPose
+
 cv2 = pytest.importorskip("cv2")
 
 
@@ -48,6 +50,7 @@ class TestOpenCVSmokeEndToEnd:
                 LayerRef(LayerScope("source_area_obs"), "default"),
                 model,
                 anchor_z=0.0,
+                calibration_pose=RobotPose(x=0.0, y=0.0, z=0.15, qw=1.0),
             )
         )
         assert catalog.inspect("source_area_obs").scope().default.model.is_calibrated
@@ -94,8 +97,8 @@ class TestOpenCVSmokeEndToEnd:
 
         assert block is not None
         # 绝对坐标（米）
-        assert abs(block.x - 0.160) < 0.005
-        assert abs(block.y - 0.120) < 0.005
+        assert abs(block.x - 0.460) < 0.005
+        assert abs(block.y - 0.220) < 0.005
 
     @pytest.mark.asyncio
     async def test_smoke_no_target_returns_none(self, calibrated_backend, tmp_path):

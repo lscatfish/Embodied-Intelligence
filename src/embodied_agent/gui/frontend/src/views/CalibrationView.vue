@@ -100,56 +100,18 @@
       </div>
     </div>
 
-    <!-- ② 校核流程 -->
+    <!-- ② 放置校正入口：操作位于独立页面 -->
     <div class="panel">
-      <h3>{{ $t('calib.checkTitle') }}</h3>
-      <div class="dim hint">{{ $t('calib.checkHint') }}</div>
-      <div class="row">
-        <select v-model="checkColor">
-          <option v-for="c in colors" :key="c.en" :value="c.en">{{ c.zh }}</option>
-        </select>
-        <button :disabled="busy" @click="onCheckStart('pick')">{{ $t('calib.startPick') }}</button>
-        <button :disabled="busy" @click="onCheckStart('place')">{{ $t('calib.startPlace') }}</button>
-      </div>
-      <div v-if="pending" class="pending">
-        <span>{{ $t('calib.theoretical') }}: <span class="mono">({{ fmt(pending.x) }}, {{ fmt(pending.y) }}, {{ fmt(pending.z) }})</span></span>
-        <span class="dim">{{ $t('calib.pendingHint') }}</span>
-        <button class="primary" :disabled="busy" @click="onSaveSample">{{ $t('calib.saveSample') }}</button>
-      </div>
-    </div>
-
-    <!-- ③ 样本与偏移 -->
-    <div class="panel">
-      <h3>{{ $t('calib.samplesTitle') }}</h3>
-      <table v-if="samples.length">
-        <thead>
-          <tr>
-            <th>#</th><th>{{ $t('calib.time') }}</th><th>{{ $t('calib.kind') }}</th>
-            <th>dx</th><th>dy</th><th>dz</th><th>dr</th><th></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="s in samples" :key="s.id">
-            <td>{{ s.id }}</td>
-            <td class="mono">{{ s.timestamp }}</td>
-            <td>{{ $t('calib.kind' + (s.kind === 'pick' ? 'Pick' : 'Place')) }}</td>
-            <td class="mono">{{ fmtMm(s.dx) }}</td>
-            <td class="mono">{{ fmtMm(s.dy) }}</td>
-            <td class="mono">{{ fmtMm(s.dz) }}</td>
-            <td class="mono">{{ s.dr.toFixed(2) }}°</td>
-            <td><button class="danger" @click="onDeleteSample(s.id)">{{ $t('calib.delete') }}</button></td>
-          </tr>
-        </tbody>
-      </table>
-      <div v-else class="dim">{{ $t('calib.empty') }}</div>
-
-      <h3 class="offset-title">{{ $t('calib.offsetTitle') }}</h3>
-      <div class="row">
-        <span>{{ $t('calib.currentOffset') }}:</span>
-        <span class="mono" v-if="offset">
-          dx={{ fmtMm(offset.dx) }} dy={{ fmtMm(offset.dy) }} dz={{ fmtMm(offset.dz) }} dr={{ offset.dr.toFixed(2) }}°
+      <h3>{{ $t('placement.title') }}</h3>
+      <div class="dim hint">{{ $t('placement.entryHint') }}</div>
+      <div v-if="placementStatus" class="row">
+        <span :class="placementStatus.uncalibrated_warning ? 'placement-warn' : 'placement-ok'">
+          {{ placementStatus.uncalibrated_warning ? $t('placement.uncalibrated') : $t('placement.effectiveCount', { count: effectivePlacementSamples }) }}
         </span>
-        <button class="primary" :disabled="busy || !samples.length" @click="onApply">{{ $t('calib.apply') }}</button>
+        <span class="mono">{{ $t('placement.sessionStage') }}: {{ placementStatus.session.stage }}</span>
+      </div>
+      <div class="row">
+        <router-link class="placement-link" to="/placement-correction">{{ $t('placement.open') }}</router-link>
       </div>
     </div>
 
@@ -161,34 +123,20 @@
 import { api } from '../api.js'
 import ArmMovePanel from '../components/ArmMovePanel.vue'
 
-const COLORS = [
-  { zh: '红', en: 'RED' },
-  { zh: '橙', en: 'ORANGE' },
-  { zh: '黄', en: 'YELLOW' },
-  { zh: '绿', en: 'GREEN' },
-  { zh: '蓝', en: 'BLUE' },
-  { zh: '紫', en: 'PURPLE' },
-]
-
 export default {
   name: 'CalibrationView',
   components: { ArmMovePanel },
   data() {
     return {
-      colors: COLORS,
       // 点位管理
       zones: [],
       waypoints: {},
       homoStatus: {},
+      placementStatus: null,
       editingNote: null,
       editingNoteValue: '',
       newWpName: '',
       newWpNote: '',
-      // 校核流程
-      checkColor: 'RED',
-      pending: null,
-      samples: [],
-      offset: null,
       busy: false,
       message: '',
       messageIsError: false,
@@ -201,16 +149,17 @@ export default {
         .filter(([name]) => !zoneKeys.has(name))
         .map(([name, wp]) => ({ name, ...wp }))
     },
+    effectivePlacementSamples() {
+      return (this.placementStatus?.samples || []).filter((sample) => sample.effective).length
+    },
   },
   async mounted() {
     await Promise.all([
-      this.loadZones(), this.loadWaypoints(), this.loadHomoStatus(),
-      this.loadSamples(), this.loadOffset(),
+      this.loadZones(), this.loadWaypoints(), this.loadHomoStatus(), this.loadPlacementStatus(),
     ])
   },
   methods: {
     fmt(v) { return Number(v).toFixed(4) },
-    fmtMm(v) { return (v * 1000).toFixed(1) + 'mm' },
     async run(fn) {
       this.busy = true
       this.message = ''
@@ -257,6 +206,9 @@ export default {
     },
     async loadHomoStatus() {
       try { this.homoStatus = await api.homographyStatus() } catch { this.homoStatus = {} }
+    },
+    async loadPlacementStatus() {
+      try { this.placementStatus = await api.placementCorrectionStatus() } catch { this.placementStatus = null }
     },
     async onGotoZone(key) {
       if (!window.confirm(this.$t('calib.confirmGoto'))) return
@@ -307,45 +259,6 @@ export default {
         await this.loadWaypoints()
       })
     },
-
-    // ─── 校核流程 ───
-    async loadSamples() {
-      const res = await api.getCalibSamples()
-      this.samples = res.samples || []
-    },
-    async loadOffset() {
-      const res = await api.getCalibOffset()
-      this.offset = res.offset || null
-    },
-    async onCheckStart(kind) {
-      if (!window.confirm(this.$t('calib.confirmGoto'))) return
-      await this.run(async () => {
-        const res = await api.calibCheckStart(kind, this.checkColor)
-        if (!res.ok) throw new Error(res.detail || 'failed')
-        this.pending = res.theoretical
-      })
-    },
-    async onSaveSample() {
-      await this.run(async () => {
-        const res = await api.calibSample()
-        if (!res.ok) throw new Error(res.detail || 'failed')
-        this.pending = null
-        await this.loadSamples()
-      })
-    },
-    async onDeleteSample(id) {
-      await api.deleteCalibSample(id)
-      await this.loadSamples()
-    },
-    async onApply() {
-      if (!window.confirm(this.$t('calib.confirmApply'))) return
-      await this.run(async () => {
-        const res = await api.calibApply()
-        if (!res.ok) throw new Error(res.detail || 'failed')
-        this.offset = res.offset
-        this.notify(this.$t('calib.applied'))
-      })
-    },
   },
 }
 </script>
@@ -377,7 +290,8 @@ select { padding: 4px 8px; font-size: 13px; }
 .calib-link.bad { color: #b91c1c; }
 .calib-link.warn { color: #d97706; }
 .pending { display: flex; align-items: center; gap: 12px; margin-top: 8px; padding: 8px; background: #fef9c3; border-radius: 6px; }
-.offset-title { margin-top: 16px; }
+.placement-link { display: inline-block; padding: 6px 12px; border-radius: 4px; background: #2563eb; color: #fff; text-decoration: none; }
+.placement-ok { color: #166534; } .placement-warn { color: #92400e; }
 .toast { position: fixed; bottom: 24px; right: 24px; padding: 10px 18px; border-radius: 6px; background: #dcfce7; color: #166534; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
 .toast.error { background: #fee2e2; color: #b91c1c; }
 </style>

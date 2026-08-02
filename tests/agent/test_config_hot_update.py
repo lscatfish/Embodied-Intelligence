@@ -8,6 +8,7 @@ import pytest
 
 from embodied_agent.agent.context import AgentContext
 from embodied_agent.agent.orchestrator import AgentOrchestrator
+from embodied_agent.agent.state import AgentState
 from embodied_agent.ai.client import AIClient
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.client import RobotClient
@@ -174,30 +175,6 @@ class TestOrchestratorApplyConfig:
         return AgentOrchestrator(ctx)
 
     @pytest.mark.asyncio
-    async def test_compensation_keys_sync_transform_offset(self, tmp_path):
-        orch = self._make_orch(tmp_path)
-        orch.ctx.config.compensation_dx = 0.01
-        orch.ctx.robot.apply_config = AsyncMock(return_value=True)
-        orch.ctx.robot.set_transform_offset = MagicMock()  # 同步方法
-
-        restart = await orch.apply_config({"compensation_dx"})
-
-        # offset 热更新经机器人服务（transform 唯一归属 RobotService）
-        orch.ctx.robot.set_transform_offset.assert_called_once()
-        assert restart == []
-
-    @pytest.mark.asyncio
-    async def test_offset_untouched_without_compensation_keys(self, tmp_path):
-        orch = self._make_orch(tmp_path)
-        orch.ctx.robot.apply_config = AsyncMock(return_value=True)
-        orch.ctx.robot.set_transform_offset = MagicMock()  # 同步方法
-
-        restart = await orch.apply_config({"ai_max_tokens"})
-
-        orch.ctx.robot.set_transform_offset.assert_not_called()
-        assert restart == []
-
-    @pytest.mark.asyncio
     async def test_structural_keys_reported_for_restart(self, tmp_path):
         orch = self._make_orch(tmp_path)
         orch.ctx.robot.apply_config = AsyncMock(return_value=True)
@@ -206,3 +183,16 @@ class TestOrchestratorApplyConfig:
 
         assert "web_port" in restart
         assert "ai_model" not in restart
+
+    @pytest.mark.asyncio
+    async def test_external_placement_session_blocks_normal_task_and_routes_stop_to_safe_cancel(self, tmp_path):
+        orch = self._make_orch(tmp_path)
+        cancel = AsyncMock(return_value={})
+        orch.set_external_operation_guard(is_busy=lambda: True, cancel=cancel)
+
+        await orch.handle_text_command("开始任务二")
+        assert orch.state is AgentState.IDLE
+        assert orch._current_task is None
+
+        await orch.handle_text_command("停止")
+        cancel.assert_awaited_once()

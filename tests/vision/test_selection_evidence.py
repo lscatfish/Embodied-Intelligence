@@ -71,6 +71,7 @@ def test_opencv_readiness_requires_default_layers_and_each_needed_color_profile(
             LayerRef(LayerScope("source_area_obs"), "default"),
             HomographyModel.from_matrix([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
             anchor_z=0.0,
+            calibration_pose=RobotPose(x=0.3, y=0.1, z=0.2, qw=1.0),
         )
     )
     backend = OpenCVDetectBackend(

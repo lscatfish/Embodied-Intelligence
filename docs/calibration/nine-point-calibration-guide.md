@@ -1,5 +1,7 @@
 # 九点标定完整流程指南
 
+> **当前实现说明（2026-08-02）**：Web 主线已经扩展为 N 点标定，支持 `grid3x3`、`ring8`、`cross5`、`grid4x4`。本文前半保留 VM 九点原理作为背景；现场 OpenCV 操作以“本项目代码对应”“多层标定（Web）”和“Web 自动扫点流程”的 schema v2 规则为准。
+
 ## 概述
 
 九点标定用于建立**相机像素坐标系**与**机械臂世界坐标系（基坐标系）**之间的映射关系。
@@ -183,7 +185,7 @@ VM 用这个值补偿相机位移：
 最终世界坐标 = 标定映射(像素偏移) + 拍照基准坐标(相机当前位置)
 ```
 
-只要 Z 不变，相机在 X/Y/R 方向任意移动，更新拍照基准坐标就能持续输出正确世界坐标。
+上述结论只适用于 VM 内部支持的平移旋转标定方案。本项目 OpenCV 后端只补偿标定观察位到当前拍照位的 XY 平移；Z 偏差超过 5 mm 或整体旋转差超过 1°时会拒绝解算。
 
 ---
 
@@ -191,12 +193,12 @@ VM 用这个值补偿相机位移：
 
 | 环节 | 代码位置 | 说明 |
 |------|----------|------|
-| 标定采集（CLI） | `src/embodied_agent/calibration/nine_point.py` | 交互式采集 + 求解偏移 |
-| 标定采集（Web） | `src/embodied_agent/gui/frontend/src/views/HomographyView.vue` | 九点标定页（issue #125 自动扫点流程，详见下文「Web 自动扫点流程」）：多层管理、建层表单 = 层名 + 颜色 + 网格步长（不再填高度）、示教器对准物块一次后 anchor → 自动逐点扫（每点实时显示图像 + 识别框）、复核表格可剔除/重扫、误差 >3px 标红但可用、`finish` 后热更新识别后端免重启、切页会话恢复 |
-| 标定模型 | `src/embodied_agent/vision/opencv/homography.py` | `HomographyModel`：单观察位多标定层、目录制存储、旧格式自动迁移为 `default` 层 |
+| 标定采集（Web） | `src/embodied_agent/gui/frontend/src/views/HomographyView.vue` | N 点标定页：形状选择、用途层、多层管理、anchor、自动扫点、人工复核与热更新 |
+| 标定数学 | `src/embodied_agent/vision/opencv/homography.py` | `HomographyModel`：单应矩阵求解、像素到世界坐标和角度变换，不负责存储 |
+| 标定目录 | `src/embodied_agent/calibration/homography_catalog.py` | `HomographyCatalog`：schema v2、作用域/用途、完整标定位姿、指纹、默认层与热更新 |
 | VM 通信 | `src/embodied_agent/vision/vm_client.py` | TCP 发命令、收结果 |
-| 视觉服务 | `src/embodied_agent/vision/service.py` | `detect_blocks`/`detect_trays` 支持可选 `layer` 参数，缺省用该观察位默认层 |
-| OpenCV 后端 | `src/embodied_agent/vision/opencv/backend.py` | `OpenCVDetectBackend`：按 `(waypoint, layer)` 解析标定模型，支持热更新/移除 |
+| 视觉服务 | `src/embodied_agent/vision/service.py` | 缺用途默认层时抛 `CalibrationNotReadyError`，不跨用途回退 |
+| OpenCV 后端 | `src/embodied_agent/vision/opencv/backend.py` | 按 `(waypoint, purpose, layer)` 解算，校验观察位姿并补偿 XY 平移 |
 | 坐标转换 | VM 方案内「标定转换」模块 | 像素→世界坐标 |
 | 配置参数 | `.env` 中 CAMERA_TO_SUCTION_DX/DY | 相机到吸盘偏移补偿 |
 
@@ -204,36 +206,35 @@ VM 用这个值补偿相机位移：
 
 ## 多层标定（Web）
 
-同一观察位可以按不同高度保存多份标定层，典型工作模式是**高层粗定位 + 低层精校准**：
-
-```
-高层（如 120mm）：视野大、覆盖广，用于初始粗定位
-低层（如 80mm）：  贴近工作平面，用于精校准/最终抓取
-```
+同一观察位可以保存多份层。目标区按物理用途隔离，`tray_floor` 用于托盘槽底 XY，`tray_block_top` 用于正式放置工作 Z；两者不能互相替代。
 
 ### 存储结构
 
 ```
-data/calibration/homography/
-├── {waypoint}/
-│   ├── {layer}.json    # 层矩阵 + 高度 + 误差 + 时间
-│   └── _meta.json      # {"default_layer": "..."}
+calibration_data/homography/
+├── source_area_obs/
+│   ├── {layer}.json
+│   └── _meta.json                 # default_layer
+└── target_area_obs/
+    ├── tray_floor/{layer}.json
+    ├── tray_block_top/{layer}.json
+    └── _meta.json                 # purpose_defaults
 ```
 
-- 旧格式 `{waypoint}.json` 启动/加载时自动迁移为 `{waypoint}/default.json`；
-- 每个 `{layer}.json` 记录 `anchor_z`（米）：anchor 对齐时的法兰 Z（≈物块顶面），与 `config.work_z` 同单位，纯元数据不参与解算；旧格式 json 的 `height` 键加载时自动回退兼容；
-- 每个 `{layer}.json` 还记录 `calibrated_at`：标定完成时间（ISO 字符串），由 `HomographyModel.calibrate()` 成功时自动打时间戳（issue #130），不再依赖路由层赋值；save 落盘、load 往返保留，旧文件无此键时加载为空串；
-- 识别时显式传入 `layer`，或缺省使用 `_meta.json` 标记的默认层。
+- 当前只接受 `HomographyCatalog.publish()` 生成的 schema v2；旧 schema、缺少完整 `calibration_pose`、摘要或指纹不匹配的文件均视为无效，不自动迁移、不回退。
+- 每层记录矩阵、`anchor_z`、完整标定法兰位姿、时间、点数、重投影误差、revision、内容摘要与 fingerprint。
+- 每个作用域由 `_meta.json` 明确指定默认层；未指定默认层时运行检测直接失败。
+- 启动存储升级只迁移校验通过的颜色档案；旧 `data/calibration/homography/` 会被清理，必须重新标定。
 
 ### 推荐用法
 
 | 场景 | 层设计 | 识别策略 |
 |------|--------|----------|
-| 物块高度单一 | `default` 一层 | 不指定 `layer`，用默认层 |
-| 物块高度变化大 | 按高度建层（如 `h80`、`h120`） | 任务中按当前物块高度显式选层 |
-| 粗精分阶段 | `coarse` + `fine` 两层 | 先用 `coarse` 粗定位，再移动到 `fine` 高度精校准 |
+| 来源区物块上表面 | `source_area_obs/default` | 抓取 XY/Z 与方块角度 |
+| 目标托盘底板 | `target_area_obs/tray_floor/default` | 托盘 XY 定位 |
+| 目标区槽内物块上表面 | `target_area_obs/tray_block_top/default` | 正式放置工作 Z |
 
-Web 九点标定页（`/homography`）提供层列表管理：新建层、切换默认层、删除层；列表中重投影误差 >3px 的层标红警示，但仍可继续使用（比赛现场能用先顶着）。
+Web N 点标定页（`/homography`）提供层列表管理。重投影误差 >3 px 的告警层会保存供复核，但不会自动成为默认层；同名重标为告警层时原默认指针会被清除。确需使用时必须二次确认并强制设为默认。
 
 ---
 
@@ -242,11 +243,11 @@ Web 九点标定页（`/homography`）提供层列表管理：新建层、切换
 旧 Web 九点标定流程（已废弃）要求每个点人工把物块挪到视野中心 → collect 拍照检测 → 示教器对准 → confirm 记录世界坐标，9 次循环耗时且依赖人工对准精度。issue #125 重构为**一次对齐 + 臂自动扫点**：
 
 1. **人工对齐（anchor 预备）**：用户用示教器把吸盘对准物块顶面中心，系统不参与；物块之后**全程不动**。
-2. **start**：`POST /api/calibration/homography/start` `{waypoint, layer_name, color="RED", grid_step_mm=40, force=false}`——不再有 height 参数；不移动机器人，会话进入 `anchor` 阶段。
+2. **start**：`POST /api/calibration/homography/start` `{waypoint, purpose?, layer_name, color="RED", grid_step_mm=40, shape="grid3x3", force=false}`——不再有 height 参数；不移动机器人，会话进入 `anchor` 阶段。网格形状可选 `grid3x3`、`ring8`、`cross5`、`grid4x4`。
 3. **anchor**：`POST /api/calibration/homography/anchor`——GETPOSE 记录物块世界坐标 F（法兰位姿），`F.z` 即该层 `anchor_z`；臂自动 goto 观察位，进入 `sweep` 阶段。
-4. **sweep**：`POST /api/calibration/homography/sweep` `{index?}`——臂依次移到 3×3 网格位姿（以观察位为中心、±`grid_step_mm`、同 Z 同姿态纯平移）→ 拍照 → `DetectionService` 检测（与颜色标定/业务识别同一管线，OpenCV 模式 `PROFILE_THEN_DEFAULT`、VM 模式 `DEFAULT_ONLY`，响应带 `color_profile`）→ 合成点对。检测有两级降级（issue #129）：档案存在但档案检测空检（`profile_status=="calibrated"` 且结果为空）时，自动用 `UNION` 策略（档案∪默认阈值并集）兜底重试一次；兜底命中则响应与日志的 `color_profile` 标记为 `fallback`，前端弹出提示「档案未命中，已用兜底策略检出该点；档案可能失效或采错了颜色，请到颜色标定页检查颜色档案」。检测失败不报错，该点自动 `skipped` 并带 `fail_reason` 分案引导文案——即档案空检会先 UNION 兜底，兜底也空才 `skipped`；缺省按游标顺序扫，可指定 `index` 重扫失败点（自动扫点循环与手动重扫适用同一降级逻辑）；9 点扫完进入 `review` 阶段。
+4. **sweep**：`POST /api/calibration/homography/sweep` `{index?}`——臂依当前形状逐点移动（以观察位为中心、同 Z 同姿态纯平移）→ 拍照 → `DetectionService` 检测 → 合成点对。N 点采集允许颜色档案空检后用 `UNION` 做一次受控颜色阈值兜底并标记 `color_profile=fallback`；这只属于颜色候选检出，不代表 Homography 层可以回退。失败点自动 `skipped`，可按 index 重扫；全部点处理后进入 `review`。
 5. **复核（review）**：`POST /api/calibration/homography/exclude` `{index}` 人工剔除误识别点（置 `skipped`），失败点可一键重扫。
-6. **finish**：不变——≥4 个 confirmed 点对求解，首层自动成默认层，保存后热更新识别后端免重启。
+6. **finish**：≥4 个 confirmed 点对求解并发布 schema v2 层，保存完整 `calibration_pose` 并热更新识别后端。误差未超限的层自动成为当前作用域默认层；告警层默认不激活。
 
 ### 合成原理：相机纯平移恒等式
 
@@ -284,7 +285,7 @@ world = F + (P_obs − Pᵢ)
 |------|------|----------|
 | **Z 高度敏感** | 标定平面 ≠ 工作平面时产生视差，高度差越大误差越大 | 标定板垫高到物块顶面同高 |
 | **不支持旋转** | 纯平移标定（旋转次数=0），工作时相机若旋转则结果不准 | 需要旋转时改用「平移旋转标定」（9平移+3旋转） |
-| **单平面限制** | 只能对一个 Z 平面有效 | 现已支持**每观察位多份标定层**：目录制 `data/calibration/homography/{观察位}/{层名}.json` + `_meta.json` 默认层标记；旧单文件格式自动迁移为 `default` 层。按高度建层，识别时显式选层或缺省用默认层 |
+| **单平面限制** | 一份 Homography 只对一个 Z 平面有效 | 使用 `calibration_data/homography/` 下的 schema v2 多作用域层；来源区、`tray_floor`、`tray_block_top` 分别标定并各自选择默认层，旧格式不迁移、不回退 |
 | **依赖特征识别** | 标定时每个点必须成功识别特征，否则该点无效 | 确保光照稳定、特征明显 |
 | **机械臂精度耦合** | 标定精度受机械臂重复定位精度影响 | 使用高精度模式、避免高速运动 |
 | **标定物固定要求** | 标定时参考目标不能动，否则图像点无意义 | 用夹具固定标定板/色块 |
@@ -292,21 +293,11 @@ world = F + (P_obs − Pᵢ)
 
 ---
 
-## 进阶：需要相机旋转时
+## 进阶：固定倾斜与运行时姿态变化
 
-如果工作时相机可能绕光心旋转（R 轴），需改用**平移旋转标定**：
-
-| 参数变化 | 值 |
-|----------|-----|
-| 标定类型 | 平移旋转标定 |
-| 平移次数 | 9 |
-| 旋转次数 | **3**（在第 5 点位置旋转） |
-| 基准角度 | -10° |
-| 角度偏移 | 10°（即 -10°, 0°, +10°） |
-| 图像角度 | 订阅特征匹配角度 |
-| 物理角度 | 订阅机械臂当前 R 轴角度 |
-
-标定转换时额外传入当前 R 角度，VM 自动补偿旋转偏移。
+- 相机在安装时已有固定倾斜并不要求调正；在每个实际工作平面重新做 N 点标定，Homography 会吸收固定透视关系。
+- 相机、吸盘与法兰必须保持刚性固联。OpenCV 运行时只补偿法兰 XY 平移，不对 Z 或旋转做近似回退。
+- 当前拍照姿态相对层内 `calibration_pose` 的整体旋转超过 1°，或 Z 偏差超过 5 mm 时，检测明确失败。应回到标定观察姿态，或针对新姿态重新标定，不能强行沿用旧层。
 
 ---
 
@@ -322,7 +313,7 @@ A: 标定时把标定板/参考物垫高到物块顶面高度，使标定平面 
 A: 是的。焦距、安装角度变了，映射关系就变了，必须重新标定。
 
 **Q: 标定文件支持什么格式？**
-A: .xml、.iwcal、.txt 三种，推荐用 VM 默认生成的 .xml。
+A: OpenCV 主线只接受 `HomographyCatalog` 生成的 schema v2 JSON；旧 JSON 和 VM 的 `.xml`/`.iwcal`/`.txt` 不能作为 OpenCV 层加载。
 
 **Q: 工作时 VM 需要机器人坐标吗？**
 A: 眼在手上模式需要。每次拍照时把当前 (X, Y, R) 通过 TCP 发给 VM 的「拍照基准坐标」。

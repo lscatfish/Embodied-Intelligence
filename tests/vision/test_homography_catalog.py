@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -18,6 +19,7 @@ from embodied_agent.calibration.homography_catalog import (
     LayerRef,
     LayerScope,
 )
+from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.opencv.homography import HomographyModel
 
 pytest.importorskip("cv2")
@@ -47,7 +49,7 @@ def _draft(
         ref=LayerRef(LayerScope(waypoint, purpose), name),
         model=_model(),
         anchor_z=anchor_z,
-        calibration_pose=(0.1, 0.2),
+        calibration_pose=RobotPose(x=0.1, y=0.2, z=0.3, qw=1.0),
     )
 
 
@@ -67,7 +69,20 @@ def test_publish_exposes_layer_and_preserves_json_contract(tmp_path):
     assert data["layer"] == "fine"
     assert data["purpose"] is None
     assert data["anchor_z"] == pytest.approx(0.23)
-    assert data["calibration_pose"] == [0.1, 0.2]
+    assert data["schema_version"] == 2
+    assert data["revision_id"] == stored.revision_id
+    assert data["calibration_pose"] == {"x": 0.1, "y": 0.2, "z": 0.3, "qw": 1.0, "qx": 0.0, "qy": 0.0, "qz": 0.0}
+    assert data["fingerprint"] == stored.fingerprint
+
+
+def test_same_name_recalibration_gets_new_revision_and_fingerprint(tmp_path):
+    catalog = HomographyCatalog(tmp_path)
+
+    first = catalog.publish(_draft(name="fine"))
+    second = catalog.publish(_draft(name="fine"))
+
+    assert first.revision_id != second.revision_id
+    assert first.fingerprint != second.fingerprint
 
 
 def test_default_selection_and_deletion_share_one_scope(tmp_path):
@@ -114,7 +129,7 @@ def test_purpose_scopes_never_fall_back_to_flat_layers(tmp_path):
     assert all(layer.ref.name != "legacy" for scope in waypoint.scopes for layer in scope.layers)
 
 
-def test_legacy_file_migrates_and_height_remains_readable(tmp_path):
+def test_old_format_layer_is_not_migrated_or_read(tmp_path):
     legacy = tmp_path / "source_area_obs.json"
     legacy.write_text(
         json.dumps({"waypoint": "source_area_obs", "height": 0.21, "matrix": _model().matrix.tolist()}),
@@ -122,12 +137,48 @@ def test_legacy_file_migrates_and_height_remains_readable(tmp_path):
     )
     catalog = HomographyCatalog(tmp_path)
 
-    layer = catalog.inspect("source_area_obs").scope().default
+    scope = catalog.inspect("source_area_obs").scope()
 
-    assert layer.ref.name == DEFAULT_LAYER
-    assert layer.anchor_z == pytest.approx(0.21)
-    assert not legacy.exists()
-    assert (tmp_path / "source_area_obs" / f"{DEFAULT_LAYER}.json").exists()
+    assert scope.layers == ()
+    assert scope.default is None
+    assert legacy.exists()
+
+
+def test_reprojection_warning_layer_does_not_replace_current_default_without_force(tmp_path):
+    catalog = HomographyCatalog(tmp_path)
+    good = catalog.publish(_draft(name="good"))
+    warning_model = HomographyModel.from_matrix(_model().matrix, reprojection_error=4.0, point_count=4)
+    warning = catalog.publish(replace(_draft(name="warning"), model=warning_model))
+
+    assert warning.error_excessive is True
+    assert catalog.inspect("source_area_obs").scope().default.ref.name == good.ref.name
+
+    with pytest.raises(ValueError, match="强制"):
+        catalog.choose_default(warning.ref)
+    catalog.choose_default(warning.ref, force=True)
+    assert catalog.inspect("source_area_obs").scope().default.ref.name == "warning"
+
+
+def test_same_name_recalibration_with_warning_clears_its_previous_default(tmp_path):
+    catalog = HomographyCatalog(tmp_path)
+    catalog.publish(_draft(name="same"))
+    warning_model = HomographyModel.from_matrix(_model().matrix, reprojection_error=4.0, point_count=4)
+
+    catalog.publish(replace(_draft(name="same"), model=warning_model))
+
+    assert catalog.inspect("source_area_obs").scope().default is None
+
+
+def test_delete_default_only_repairs_to_non_warning_layer(tmp_path):
+    catalog = HomographyCatalog(tmp_path)
+    warning_model = HomographyModel.from_matrix(_model().matrix, reprojection_error=4.0, point_count=4)
+    catalog.publish(replace(_draft(name="a_warning"), model=warning_model))
+    catalog.publish(_draft(name="b_good"))
+    catalog.publish(_draft(name="c_default"))
+
+    catalog.discard_layer(LayerRef(LayerScope("source_area_obs"), "c_default"))
+
+    assert catalog.inspect("source_area_obs").scope().default.ref.name == "b_good"
 
 
 def test_change_notification_observes_persisted_state(tmp_path):

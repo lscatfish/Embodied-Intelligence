@@ -11,6 +11,7 @@ from embodied_agent.gui.api.color_calibration import create_color_calibration_ro
 from embodied_agent.gui.api.eai import create_eai_router
 from embodied_agent.gui.api.homography import create_homography_router
 from embodied_agent.gui.api.media import create_media_router
+from embodied_agent.gui.api.placement_correction import create_placement_correction_router
 from embodied_agent.gui.api.speech import create_speech_router
 from embodied_agent.gui.api.zones import create_zone_router
 from embodied_agent.gui.server import GuiServer
@@ -25,6 +26,7 @@ def create_router(
     robot=None,
     image_dir: str | None = None,
     detection=None,
+    placement_correction=None,
 ) -> APIRouter:
     """创建完整 REST 路由；公开 interface 与拆分前保持一致。"""
     if detection is None:
@@ -46,7 +48,10 @@ def create_router(
             homography_dir=homography_dir,
             robot=robot,
             detection=detection,
+            placement_correction=placement_correction,
         )
     )
     router.include_router(create_color_calibration_router(gui, detection, image_dir))
+    if placement_correction is not None:
+        router.include_router(create_placement_correction_router(placement_correction))
     return router

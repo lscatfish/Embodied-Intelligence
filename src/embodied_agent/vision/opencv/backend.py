@@ -20,6 +20,7 @@ from embodied_agent.calibration.homography_catalog import (
     LayerNotFoundError,
     StoredLayer,
 )
+from embodied_agent.calibration.placement import quaternion_angle_deg
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.colors import to_en
 from embodied_agent.vision.models import VisionObject
@@ -50,6 +51,18 @@ class CalibrationNotReadyError(RuntimeError):
         super().__init__(msg)
 
 
+class ObservationPoseMismatchError(RuntimeError):
+    """拍照法兰的 Z/旋转超出 Homography 可接受容差。"""
+
+    def __init__(self, *, delta_z_m: float, rotation_deg: float):
+        self.delta_z_m = delta_z_m
+        self.rotation_deg = rotation_deg
+        super().__init__(
+            f"观察位姿超限：|ΔZ|={abs(delta_z_m) * 1000:.1f}mm（限 5mm），"
+            f"旋转夹角={rotation_deg:.2f}°（限 1°）"
+        )
+
+
 @dataclass
 class OpenCVDetectionBatch:
     """同一次 CAPTURE 的世界坐标对象、像素检测结果和原图路径。"""
@@ -60,6 +73,9 @@ class OpenCVDetectionBatch:
     layer: str | None = None
     purpose: str | None = None  # 解算所用层所在的用途文件夹（issue #159）
     color_profile: str | None = None
+    calibration_pose: RobotPose | None = None
+    capture_pose: RobotPose | None = None
+    displacement_xy_m: tuple[float, float] = (0.0, 0.0)
 
 
 class OpenCVDetectBackend:
@@ -194,6 +210,7 @@ class OpenCVDetectBackend:
     ) -> OpenCVDetectionBatch:
         """检测并保留同一次 CAPTURE 的像素结果和图片路径，供权威校核接口展示。"""
         calibration = self._resolve_layer(waypoint, layer, purpose)
+        self._validate_observation_pose(calibration, capture_pose)
         path = await self._capture_once()
         return await self._detect_from_image(calibration, path, color, waypoint, capture_pose)
 
@@ -212,6 +229,7 @@ class OpenCVDetectBackend:
         detect_with_evidence 等价（场景静态，同站位照片内容一致）。
         """
         calibration = self._resolve_layer(waypoint, layer, purpose)
+        self._validate_observation_pose(calibration, capture_pose)
         path = await self._capture_once()
         return {
             color: await self._detect_from_image(calibration, path, color, waypoint, capture_pose) for color in colors
@@ -232,14 +250,17 @@ class OpenCVDetectBackend:
         profile = self.color_profiles.profile_for(waypoint, color_en)
         detections = await asyncio.to_thread(self._detect_sync, path, color, waypoint)
 
-        current_pose_xy = (capture_pose.x, capture_pose.y)
+        delta_xy_m = (
+            capture_pose.x - calibration.calibration_pose.x,
+            capture_pose.y - calibration.calibration_pose.y,
+        )
         results = []
         for det in detections:
             x_mm, y_mm = model.transform(det["center_u"], det["center_v"])
             x_mm, y_mm = self._compensate_displacement(
                 x_mm,
                 y_mm,
-                current_pose_xy=current_pose_xy,
+                current_pose_xy=(capture_pose.x, capture_pose.y),
                 calibration_pose=calibration.calibration_pose,
             )
             angle_deg = model.transform_angle(det["corners_px"])
@@ -260,6 +281,9 @@ class OpenCVDetectBackend:
             layer=calibration.ref.name,
             purpose=calibration.ref.scope.purpose,
             color_profile="calibrated" if profile is not None else "default",
+            calibration_pose=calibration.calibration_pose,
+            capture_pose=capture_pose,
+            displacement_xy_m=delta_xy_m,
         )
 
     def _resolve_layer(self, waypoint: str, layer: str | None, purpose: str | None = None) -> StoredLayer:
@@ -340,18 +364,23 @@ class OpenCVDetectBackend:
         y_mm: float,
         *,
         current_pose_xy: tuple[float, float],
-        calibration_pose: tuple[float, float] | None,
+        calibration_pose: RobotPose,
     ) -> tuple[float, float]:
         """位移补偿：相机从标定位平移到当前位时，修正世界坐标。
 
         current_pose_xy: 当前机器人 XY (m)
-        calibration_pose: 标定时机器人 XY (m)
+        calibration_pose: 标定时完整法兰位姿
         """
-        if calibration_pose is None:
-            return (x_mm, y_mm)
-        dx_mm = (current_pose_xy[0] - calibration_pose[0]) * 1000.0
-        dy_mm = (current_pose_xy[1] - calibration_pose[1]) * 1000.0
+        dx_mm = (current_pose_xy[0] - calibration_pose.x) * 1000.0
+        dy_mm = (current_pose_xy[1] - calibration_pose.y) * 1000.0
         return (x_mm + dx_mm, y_mm + dy_mm)
+
+    @staticmethod
+    def _validate_observation_pose(calibration: StoredLayer, capture_pose: RobotPose) -> None:
+        delta_z_m = capture_pose.z - calibration.calibration_pose.z
+        rotation_deg = quaternion_angle_deg(capture_pose.quaternion, calibration.calibration_pose.quaternion)
+        if abs(delta_z_m) > 0.005 + 1e-12 or rotation_deg > 1.0 + 1e-9:
+            raise ObservationPoseMismatchError(delta_z_m=delta_z_m, rotation_deg=rotation_deg)
 
     @staticmethod
     def average_detections(detections: list[tuple[float, float]]) -> tuple[float, float]:

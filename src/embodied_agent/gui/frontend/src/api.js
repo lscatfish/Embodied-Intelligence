@@ -56,12 +56,25 @@ export const api = {
   saveZone: (key) => request('POST', '/zones/save', { key }),
   gotoZone: (key) => request('POST', '/zones/goto', { key }),
   calibDetect: (waypoint, color, layer = null, purpose = null) => request('POST', '/calibration/detect', { waypoint, color, layer, purpose }),
-  calibCheckStart: (kind, color) => request('POST', '/calibration/check/start', { kind, color }),
-  calibSample: () => request('POST', '/calibration/sample'),
-  getCalibSamples: () => request('GET', '/calibration/samples'),
-  deleteCalibSample: (id) => request('DELETE', `/calibration/samples/${id}`),
-  getCalibOffset: () => request('GET', '/calibration/offset'),
-  calibApply: () => request('POST', '/calibration/apply'),
+  placementCorrectionStatus: () => request('GET', '/placement-correction'),
+  placementCorrectionSettings: (approachMarginMm) => request('PUT', '/placement-correction/settings', { approach_margin_mm: approachMarginMm }),
+  placementCorrectionStart: (blockColor, trayColor, sceneConfirmed) => request('POST', '/placement-correction/session/start', {
+    block_color: blockColor,
+    tray_color: trayColor,
+    scene_confirmed: sceneConfirmed,
+  }),
+  placementCorrectionJog: (axis, direction, translationStepMm, rotationStepDeg) => request('POST', '/placement-correction/session/jog', {
+    axis,
+    direction,
+    translation_step_mm: translationStepMm,
+    rotation_step_deg: rotationStepDeg,
+  }),
+  placementCorrectionConfirm: () => request('POST', '/placement-correction/session/confirm'),
+  placementCorrectionCancel: () => request('POST', '/placement-correction/session/cancel'),
+  placementCorrectionContinue: () => request('POST', '/placement-correction/session/continue'),
+  placementCorrectionEnd: (recoveryConfirmed = false) => request('POST', '/placement-correction/session/end', { recovery_confirmed: recoveryConfirmed }),
+  placementCorrectionActivate: (id, active, force = false) => request('POST', `/placement-correction/samples/${id}/activation`, { active, force }),
+  placementCorrectionDelete: (id) => request('DELETE', `/placement-correction/samples/${id}?confirmed=true`),
   getColorRecognitionSession: () => request('GET', '/color-recognition/session'),
   createColorRecognitionSession: (steps, sceneResetConfirmed) =>
     request('POST', '/color-recognition/session', {
@@ -83,7 +96,7 @@ export const api = {
   // 九点标定（Homography，多层标定层）
   homographyStatus: () => request('GET', '/calibration/homography/status'),
   homographyLayers: (waypoint) => request('GET', '/calibration/homography/layers?waypoint=' + encodeURIComponent(waypoint)),
-  homographySetDefault: (waypoint, layer, purpose = null) => request('POST', '/calibration/homography/layers/default', { waypoint, layer, purpose }),
+  homographySetDefault: (waypoint, layer, purpose = null, force = false) => request('POST', '/calibration/homography/layers/default', { waypoint, layer, purpose, force }),
   homographyDeleteLayer: (waypoint, layer, purpose = null) =>
     request('DELETE', `/calibration/homography/layers/${encodeURIComponent(waypoint)}/${encodeURIComponent(layer)}` + (purpose ? `?purpose=${encodeURIComponent(purpose)}` : '')),
   homographySession: () => request('GET', '/calibration/homography/session'),

@@ -1,8 +1,7 @@
 """VmDetectAdapter 隔离单测：VM 相机系 mm → 绝对坐标米解算。
 
 接缝契约：detect(color, waypoint, capture_pose, *, layer) 输出绝对坐标 VisionObject
-（x/y/z 米，angle 度世界系逆时针正）。与 RobotService 共享同一 transform 实例，
-offset 热更新后立即生效。
+（x/y/z 米，angle 度世界系逆时针正）。相机→吸盘平移来自 N 点标定配置。
 """
 
 from __future__ import annotations
@@ -22,11 +21,10 @@ from embodied_agent.vision.vm_client import VmClient
 POSE_ORIGIN = RobotPose(x=0.0, y=0.0, z=0.1, qw=1.0)
 
 
-def _adapter(offset=(0.0, 0.0, 0.0, 0.0)):
+def _adapter(*, camera_dx=0.0, camera_dy=0.0):
     """mock VmClient + 真 CoordinateTransform 的适配器。"""
-    config = AppConfig(_env_file=None)
+    config = AppConfig(_env_file=None, camera_to_suction_dx=camera_dx, camera_to_suction_dy=camera_dy)
     transform = CoordinateTransform(config)
-    transform.set_offset(*offset)
     vm = AsyncMock(spec=VmClient)
     return VmDetectAdapter(vm, transform), vm, transform
 
@@ -77,16 +75,12 @@ class TestVmDetectAdapter:
         assert result[0].capture_pose is POSE_ORIGIN
 
     @pytest.mark.asyncio
-    async def test_offset_hot_update_takes_effect(self):
-        """与 RobotService 共享 transform：offset 热更新后解算立即生效。"""
-        adapter, vm, transform = _adapter()
+    async def test_n_point_camera_to_suction_translation_takes_effect(self):
+        adapter, vm, _ = _adapter(camera_dx=0.01, camera_dy=-0.02)
         vm.detect_objects = AsyncMock(return_value=DetectResult(command="RED", objects=[VisionObject(x=0.0, y=0.0)]))
-        before = await adapter.detect("RED", "source_area_obs", POSE_ORIGIN)
-        assert before[0].x == pytest.approx(0.0)
-
-        transform.set_offset(0.01, 0.0, 0.0, 0.0)  # 模拟校核 apply_offset 经 robot 热更新
-        after = await adapter.detect("RED", "source_area_obs", POSE_ORIGIN)
-        assert after[0].x == pytest.approx(0.01)  # dx 补偿立即生效
+        result = await adapter.detect("RED", "source_area_obs", POSE_ORIGIN)
+        assert result[0].x == pytest.approx(0.01)
+        assert result[0].y == pytest.approx(-0.02)
 
     @pytest.mark.asyncio
     async def test_reload_remove_are_noop(self):

@@ -2,8 +2,8 @@
 
 VmClient 检测返回相机系 mm；本适配器用 CoordinateTransform.camera_to_robot
 解算为机器人基坐标（米），输出与 OpenCV 后端同构的绝对坐标 VisionObject。
-transform 实例与 RobotService 共享（cli.py 注入同一实例）：VM 适配器用其
-camera_to_robot 出绝对坐标，RobotService 用其 offset 合成抓取/放置位姿。
+transform 实例与 RobotService 共享（cli.py 注入同一实例），只承载 N 点标定得到的
+相机→吸盘平移；放置六自由度校正在 RobotService 的放置目标出口单独应用。
 """
 
 from __future__ import annotations

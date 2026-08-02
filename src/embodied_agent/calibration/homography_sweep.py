@@ -8,7 +8,7 @@ DetectionService 检测 → 平移恒等式合成 → 状态机推进；路由�
 全部点对；F 的 z 即该层 anchor_z（≈物块顶面）。
 
 检测统一走 DetectionService（与颜色标定/业务识别同一管线，策略=仅档案，无档案回退
-默认阈值，issue #94 语义）；档案空检时 UNION 两级降级兜底并标 fallback（issue #129）。
+默认阈值，issue #94 语义）；档案存在但空检时直接失败并引导重采，不允许 UNION/fallback。
 
 网格形状由 GridShape 对象体系管理（grid_shapes.py）：会话持有形状对象，
 total_points/offsets 全部走形状属性，N 点扩展只动形状类（issue #128）。
@@ -348,16 +348,6 @@ class HomographySweepService:
         detections, profile_status = await asyncio.to_thread(
             self._detection.detect, image, color, session.waypoint, policy=policy
         )
-        # 两级降级（issue #129）：档案失效时"仅档案"会把本来可用的默认阈值路堵死——
-        # 档案空检时 UNION 兜底（档案∪默认并集），命中则标 fallback 提醒档案仍需重采。
-        # 标定有人工 review + 剔除兜底，召回优先的误检代价可控。
-        if not detections and profile_status == "calibrated":
-            detections, _ = await asyncio.to_thread(
-                self._detection.detect, image, color, session.waypoint, policy=SearchPolicy.UNION
-            )
-            if detections:
-                profile_status = "fallback"
-
         record = session.records[idx]
         record.image_filename = Path(image_path).name
         if detections:
@@ -391,11 +381,6 @@ class HomographySweepService:
         self._log(
             "homography_sweep",
             f"点 {idx + 1}/{total}: {record.status}"
-            + (
-                "（fallback：档案未命中，兜底检出，建议到颜色标定页检查颜色档案）"
-                if profile_status == "fallback"
-                else ""
-            )
             + (
                 f" 像素=({record.pixel_xy[0]:.0f},{record.pixel_xy[1]:.0f})"
                 f" 世界=({record.world_xy[0]:.1f},{record.world_xy[1]:.1f})mm"
@@ -468,7 +453,7 @@ class HomographySweepService:
             raise HomographySessionError(f"标定失败（点对可能退化/重复）: {exc}") from exc
         # 位移补偿基准：观察位点位即工作时的基准拍照位（此前从未写入，补偿一直空转）
         wp = self._waypoints.get(session.waypoint)
-        calibration_pose = (wp.x, wp.y) if wp is not None else None
+        calibration_pose = wp
         await asyncio.to_thread(
             self._catalog.publish,
             LayerDraft(

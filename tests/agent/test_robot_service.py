@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from embodied_agent.calibration.placement import RigidCorrection, quaternion_angle_deg
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.pose import PickTarget, RobotPose
 from embodied_agent.robot.service import RobotService
@@ -151,10 +152,10 @@ class TestPickAt:
 
     @pytest.mark.asyncio
     async def test_descend_ascend_distance(self, service, mock_client, config):
-        """descend/ascend 距离 = hover_clearance − pick_press_offset（hover → 轻压点）。"""
+        """下降和抬升只覆盖 hover_clearance，不再越过轻触法兰位下压。"""
         await service.pick_at(_target(x=0.2, y=0.1))
 
-        expected = config.hover_clearance - config.pick_press_offset
+        expected = config.hover_clearance
         mock_client.descend.assert_awaited_once_with(pytest.approx(expected), SpeedGear.MEDIUM)
         mock_client.ascend.assert_awaited_once_with(pytest.approx(expected), SpeedGear.MEDIUM)
 
@@ -165,7 +166,7 @@ class TestPickAt:
             PickPlaceSpeeds(hover="FAST", descend="VERY_SLOW", ascend="SLOW"),
         )
 
-        expected = config.hover_clearance - config.pick_press_offset
+        expected = config.hover_clearance
         hover_pose = mock_client.movel.call_args.args[0]
         mock_client.movel.assert_awaited_once_with(hover_pose, "FAST")
         mock_client.descend.assert_awaited_once_with(pytest.approx(expected), "VERY_SLOW")
@@ -224,7 +225,7 @@ class TestPlaceAt:
     async def test_defaults_each_stage_to_medium(self, service, mock_client, config):
         await service.place_at(_target())
 
-        expected = config.hover_clearance - config.pick_press_offset
+        expected = config.hover_clearance
         hover_pose = mock_client.movel.call_args.args[0]
         mock_client.movel.assert_awaited_once_with(hover_pose, SpeedGear.MEDIUM)
         mock_client.descend.assert_awaited_once_with(pytest.approx(expected), SpeedGear.MEDIUM)
@@ -238,7 +239,7 @@ class TestPlaceAt:
             PickPlaceSpeeds(hover="FAST", descend="VERY_SLOW", ascend="SLOW"),
         )
 
-        expected = config.hover_clearance - config.pick_press_offset
+        expected = config.hover_clearance
         hover_pose = mock_client.movel.call_args.args[0]
         mock_client.movel.assert_awaited_once_with(hover_pose, "FAST")
         mock_client.descend.assert_awaited_once_with(pytest.approx(expected), "VERY_SLOW")
@@ -273,16 +274,22 @@ class TestPoseComposition:
         assert pose.x == pytest.approx(0.35)
         assert pose.y == pytest.approx(-0.15)
 
-    def test_pick_z_adds_offset_dz(self, service):
-        """吸取位姿 z = 目标 z + offset dz。"""
-        service.set_transform_offset(0.0, 0.0, 0.01, 0.0)
+    def test_pick_does_not_use_placement_correction(self, service):
+        """放置专用校正不反向作用于抓取。"""
+        service.set_placement_correction_provider(lambda: RigidCorrection((0.0, 0.0, 0.01)))
         pose = service.compute_pick_target(_target(z=0.05))
-        assert pose.z == pytest.approx(0.06)
+        assert pose.z == pytest.approx(0.05)
 
-    def test_transform_offset_roundtrip(self, service):
-        """set_transform_offset / transform_offset 热更新往返。"""
-        service.set_transform_offset(0.01, 0.02, 0.03, 4.0)
-        assert service.transform_offset == {"dx": 0.01, "dy": 0.02, "dz": 0.03, "dr": 4.0}
+    def test_place_right_multiplies_local_six_dof_correction(self, service):
+        correction = RigidCorrection((0.01, 0.0, 0.002), (0.999048222, 0.0, 0.0, 0.043619387))
+        service.set_placement_correction_provider(lambda: correction)
+
+        pose = service.compute_place_target(_target(x=0.4, y=0.2, z=0.05))
+
+        assert pose.x == pytest.approx(0.41)
+        assert pose.y == pytest.approx(0.2)
+        assert pose.z == pytest.approx(0.052)
+        assert quaternion_angle_deg(pose.quaternion, correction.quaternion) == pytest.approx(0.0, abs=1e-6)
 
 
 class TestGotoWaypoint:
@@ -394,7 +401,7 @@ class TestSoftLimits:
         回归（issue #125 撞机）：现场 z_lower_m=0.22、hover 目标 0.15 时 pick_at
         曾绕过预检直接下发 movej，臂撞向台面触发保护性停止。
         """
-        config.z_lower_m = 0.10  # press_z = 0.05 − 0.005 = 0.045 < 0.10
+        config.z_lower_m = 0.10  # 轻触位 0.05 < 0.10
         with pytest.raises(ValueError, match="低于下限"):
             await service.pick_at(_target())  # _target 默认工作高度 z=0.05
         mock_client.movel.assert_not_awaited()
@@ -411,8 +418,8 @@ class TestSoftLimits:
 
     @pytest.mark.asyncio
     async def test_pick_at_within_z_lower_executes(self, service, mock_client, config):
-        """press_z 在下限之上时抓放完整执行（下限不误伤正常吸取）。"""
-        config.z_lower_m = 0.04  # press_z = 0.045 > 0.04
+        """轻触位在下限之上时抓放完整执行（下限不误伤正常吸取）。"""
+        config.z_lower_m = 0.04
         result = await service.pick_at(_target())
         assert result is True
         assert mock_client.movel.await_count == 1
@@ -421,10 +428,9 @@ class TestSoftLimits:
         assert mock_client.ascend.await_count == 1
 
     @pytest.mark.asyncio
-    async def test_pick_at_rejects_inverted_height_config(self, service, mock_client, config):
-        """hover_clearance ≤ pick_press_offset（配置矛盾）→ 抛错不下发。"""
+    async def test_pick_at_rejects_non_positive_hover_clearance(self, service, mock_client, config):
+        """悬停余量非正数时抛错且不下发运动。"""
         config.hover_clearance = 0.0
-        config.pick_press_offset = 0.01
         with pytest.raises(ValueError, match="配置错误"):
             await service.pick_at(_target())
         mock_client.movel.assert_not_awaited()
@@ -442,7 +448,7 @@ class TestConfigSpeedGears:
 
         await service.pick_at(_target())
 
-        expected = config.hover_clearance - config.pick_press_offset
+        expected = config.hover_clearance
         hover_pose = mock_client.movel.call_args.args[0]
         mock_client.movel.assert_awaited_once_with(hover_pose, "FAST")
         mock_client.descend.assert_awaited_once_with(pytest.approx(expected), "VERY_SLOW")
@@ -456,7 +462,7 @@ class TestConfigSpeedGears:
 
         await service.place_at(_target())
 
-        expected = config.hover_clearance - config.pick_press_offset
+        expected = config.hover_clearance
         hover_pose = mock_client.movel.call_args.args[0]
         mock_client.movel.assert_awaited_once_with(hover_pose, "FAST")
         mock_client.descend.assert_awaited_once_with(pytest.approx(expected), "VERY_SLOW")

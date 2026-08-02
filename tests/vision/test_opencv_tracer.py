@@ -5,6 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from embodied_agent.robot.pose import RobotPose
+
 cv2 = pytest.importorskip("cv2")
 
 
@@ -121,6 +123,7 @@ class TestOpenCVDetectBackend:
                 LayerRef(LayerScope("source_area_obs"), "default"),
                 model,
                 anchor_z=0.0,
+                calibration_pose=RobotPose(x=0.0, y=0.0, z=0.15, qw=1.0),
             )
         )
 

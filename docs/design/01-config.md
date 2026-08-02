@@ -4,6 +4,8 @@
 > `src/embodied_agent/config.py`、`src/embodied_agent/speech/config.py` 及
 > `src/embodied_agent/agent/context.py` 为准。
 
+> ⚠️ **实现演进说明（2026-08-02）**：旧 `compensation_dx/dy/dz/dr` 与 `pick_press_offset` 配置已删除。放置误差由 `calibration_data/placement_correction/` 中绑定 Homography 指纹的六自由度样本校正；抓放下降终点就是标定工作高度，不叠加额外下压。
+
 
 ## 概述
 
@@ -24,7 +26,7 @@
 - 修改 IP/端口/阈值只改配置，代码零改动。
 - Web 保存 → 内存立即生效 + 写回 `.env`（下次启动保留）。
 - 连接参数变化时由对应客户端自动重连；无法热更新的结构性参数返回 `restart_required`。
-- `.env` 不进入 git，由 `.gitignore` 排除；部署时通过模板或手动下发。
+- 仓库根 `.env` 当前受版本控制，现场按设备网络与运行参数修改；不得在其中写入真实密钥。
 
 
 ## 配置层级
@@ -68,29 +70,31 @@ class AppConfig(BaseSettings):
     # ─── 坐标解算 ───
     camera_to_suction_dx: float = 0.0
     camera_to_suction_dy: float = 0.0
-    compensation_dx: float = 0.0          # 固定偏移补偿（米/度）
-    compensation_dy: float = 0.0
-    compensation_dz: float = 0.0
-    compensation_dr: float = 0.0
     work_z: float = 0.10
     capture_positions: int = 3
 
     # ─── 运动参数 ───
     # 抓放高度全部相对工作高度推导（OpenCV=标定层 anchor_z ≈物块顶面；VM=work_z）：
-    # hover = 工作高度 + hover_clearance；下降终点 = 工作高度 + pick_press_offset。
+    # hover = 工作高度 + hover_clearance；下降终点 = 工作高度，不额外下压。
     hover_clearance: float = 0.05    # 抓放 hover 相对工作高度的抬升余量（米）
-    pick_press_offset: float = -0.005  # 下降终点相对工作高度的偏移（米，负值=轻压弹簧）
+    release_settle_s: float = 1.5    # release 后到 ascend 的 Python 侧等待（秒）
+    grip_settle_s: float = 0.5       # grip 后到 ascend 的 Python 侧等待（秒）
     # 速度挡位（issue #138）：VERY_SLOW/SLOW/MEDIUM/FAST/VERY_FAST（倍率 0.25/0.5/1.0/1.5/2.0）
     # 按业务动作分段配置，默认全 MEDIUM（倍率 1.0 = 原固定速度），部署后行为与改造前一致
     speed_gear_hover: str = "MEDIUM"      # 抓放接近段（movel 直线到 hover）
     speed_gear_descend: str = "MEDIUM"    # 下降吸/放段（pick/place 共享，最危险段）
     speed_gear_ascend: str = "MEDIUM"     # 抬升段
     speed_gear_travel: str = "MEDIUM"     # 空载长距离移动（观察位/回原点/坐标移动）
-    speed_gear_calibration: str = "SLOW"  # 标定扫点/偏移校核移动（慢速优先）
+    speed_gear_calibration: str = "SLOW"  # N 点标定/放置校正移动（慢速优先）
     # 软限幅（目标预检，不监控轨迹）：Z 下限 = 极限层，低于它的目标位姿一律拒绝
     z_lower_m: float = 0.0
 
+    # ─── 标定质量门 ───
+    anchor_min_drop_m: float = 0.05
+    sweep_min_confirmed_ratio: float = 0.67
+
     # ─── 视觉参数 ───
+    vision_backend: str = "vm"             # "vm" | "opencv"
     vision_timeout: float = 5.0
     image_dir: str = "./data/images"
     vision_capture_cmd: str = "CAPTURE"   # VM 拍照分支命令名
@@ -160,7 +164,7 @@ def update(self, data: dict) -> None:
 
 #### `to_groups()`
 
-按分组返回字典，供前端配置面板渲染。当前分组：网络、AI 大模型、坐标解算、运动参数、视觉、语音、任务、日志。
+按分组返回字典，供前端配置面板渲染。当前分组：网络、AI 大模型、坐标解算、运动参数、标定、视觉、语音、任务、日志。
 注意：`web_host` 当前不在返回分组中（前端只展示 `web_port`），但 `cli.py` 启动 Web 服务时会使用它。
 
 软限幅目标预检由 `RobotService` 收口（见 `04-robot.md`），唯一规则为目标 z ≥ `z_lower_m`，越界抛错中止；不再有 warnings 机制。
@@ -241,7 +245,7 @@ class SpeechConfig(BaseSettings):
     │ 用户修改参数，点击 [保存]
     │
     ▼ POST /api/config
-    │ body: {"compensation_dx": 0.002, "robot_host": "192.168.1.200", ...}
+    │ body: {"hover_clearance": 0.05, "robot_host": "192.168.1.200", ...}
     │
 FastAPI 后端（src/embodied_agent/gui/routes.py）
     │
@@ -316,18 +320,9 @@ async def apply_config(self, *, host: str, port: int) -> bool:
     return True
 ```
 
-### 固定偏移（`AgentOrchestrator.apply_config`）
+### 放置校正（独立于 `AppConfig`）
 
-仅当用户显式修改了 `compensation_dx/dy/dz/dr` 时，才经机器人服务热更新偏移
-（`transform` 唯一归属 `RobotService`）。校核流程生成的 `offset.json` 运行时偏移优先；
-此处的热更新仅覆盖手动兜底值。
-
-```python
-if changed_keys & {"compensation_dx", "compensation_dy", "compensation_dz", "compensation_dr"}:
-    ctx.robot.set_transform_offset(
-        cfg.compensation_dx, cfg.compensation_dy, cfg.compensation_dz, cfg.compensation_dr
-    )
-```
+六自由度放置校正不是 `.env` 配置，也不经过 `AgentOrchestrator.apply_config`。样本、启用状态、证据和微调起始余量由 `PlacementCorrectionService` / `PlacementCorrectionStore` 管理，存于 `calibration_data/placement_correction/`；正式放置仅读取服务维护的内存快照。
 
 
 ## 哪些参数改后必须重启
@@ -341,14 +336,13 @@ if changed_keys & {"compensation_dx", "compensation_dy", "compensation_dz", "com
 | `vision_backend` | 检测后端（vm/opencv）在启动时构建适配器，切换需重启。 |
 
 **注意**：`web_host` 也决定 uvicorn 绑定地址，但当前 `restart_required` 列表中未包含它
-（代码只检查 `web_port`）；实际修改后同样建议重启。其余字段（AI 模型、温度、速度、偏移、
+（代码只检查 `web_port`）；实际修改后同样建议重启。其余字段（AI 模型、温度、速度、吸盘时序、
 视觉 IP、语音 URL 等）均可热更新。
 
 
 ## `.env` 管理
 
-- `.env` 被 `.gitignore` 排除，**不进入 git**。
-- 首次部署时从模板复制或手动填写。
+- 仓库根 `.env` 当前受版本控制；首次部署后按现场网络和设备参数修改。
 - `AppConfig.save()` 保证语音段的 `AUBO_SPEECH_*` 变量、注释、空行不被破坏，
   实现 AppConfig 与 SpeechConfig 在同一份 `.env` 中安全共存。
 
@@ -379,7 +373,6 @@ src/embodied_agent/
 # ─── 网络 ───
 ROBOT_HOST=192.168.1.152
 ROBOT_PORT=8888
-ROBOT_MODE=client
 VISION_HOST=192.168.1.151
 VISION_PORT=8000
 SPEECH_URL=http://192.168.1.153:8765
@@ -398,16 +391,14 @@ AI_TIMEOUT_S=120.0
 # ─── 坐标解算 ───
 CAMERA_TO_SUCTION_DX=0.0
 CAMERA_TO_SUCTION_DY=0.0
-COMPENSATION_DX=0.0
-COMPENSATION_DY=0.0
-COMPENSATION_DZ=0.0
-COMPENSATION_DR=0.0
 WORK_Z=0.10
 CAPTURE_POSITIONS=3
 
 # ─── 运动 ───
 HOVER_CLEARANCE=0.05
-PICK_PRESS_OFFSET=-0.005
+RELEASE_SETTLE_S=1.5
+GRIP_SETTLE_S=0.5
+Z_LOWER_M=0.0
 
 # 速度挡位：VERY_SLOW/SLOW/MEDIUM/FAST/VERY_FAST（倍率 0.25/0.5/1.0/1.5/2.0）
 SPEED_GEAR_HOVER=MEDIUM
@@ -416,7 +407,12 @@ SPEED_GEAR_ASCEND=MEDIUM
 SPEED_GEAR_TRAVEL=MEDIUM
 SPEED_GEAR_CALIBRATION=SLOW
 
+# ─── 标定 ───
+ANCHOR_MIN_DROP_M=0.05
+SWEEP_MIN_CONFIRMED_RATIO=0.67
+
 # ─── 视觉 ───
+VISION_BACKEND=opencv
 VISION_TIMEOUT=5.0
 IMAGE_DIR=./data/images
 VISION_CAPTURE_CMD=CAPTURE

@@ -24,6 +24,7 @@ from embodied_agent.calibration.homography_sweep import HomographySessionError, 
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.api.zones import CALIB_ZONE_KEYS, STANDARD_TARGET_DESCS, ZONE_KEYS
 from embodied_agent.gui.server import GuiServer
+from embodied_agent.robot.operation_gate import RobotOperationBusyError
 
 
 class HomographyStartRequest(BaseModel):
@@ -40,6 +41,7 @@ class HomographyDefaultLayerRequest(BaseModel):
     waypoint: str
     layer: str
     purpose: str | None = None
+    force: bool = False
 
 
 class HomographySweepRequest(BaseModel):
@@ -61,6 +63,7 @@ def create_homography_router(
     homography_dir: str | None,
     robot,
     detection,
+    placement_correction=None,
 ) -> APIRouter:
     """创建 Homography 目录管理与扫点会话路由。"""
     router = APIRouter()
@@ -72,12 +75,13 @@ def create_homography_router(
 
     def _apply_catalog_change(change: CatalogChange) -> None:
         ctx = gui.get_context()
-        if ctx is None:
-            return
-        if change.kind is ChangeKind.REMOVE:
-            ctx.vision.remove_calibration(change.waypoint)
-        else:
-            _reload_vision_calibration(change.waypoint)
+        if ctx is not None:
+            if change.kind is ChangeKind.REMOVE:
+                ctx.vision.remove_calibration(change.waypoint)
+            else:
+                _reload_vision_calibration(change.waypoint)
+        if placement_correction is not None:
+            placement_correction.refresh_current_correction()
 
     catalog = HomographyCatalog(homography_dir or str(CALIB_DIR), on_change=_apply_catalog_change)
     sweep_service = HomographySweepService(
@@ -94,12 +98,17 @@ def create_homography_router(
     async def homography_status():
         def _scope_status(scope) -> dict:
             default_model = scope.default
+            warning_models = [layer for layer in scope.layers if layer.error_excessive]
             return {
                 "calibrated": default_model is not None,
                 "default_layer": default_model.ref.name if default_model else None,
                 "layer_count": len(scope.layers),
-                "reprojection_error_px": default_model.reprojection_error if default_model else None,
-                "error_excessive": default_model.error_excessive if default_model else False,
+                "reprojection_error_px": (
+                    default_model.reprojection_error
+                    if default_model
+                    else max((layer.reprojection_error for layer in warning_models), default=None)
+                ),
+                "error_excessive": bool(warning_models),
             }
 
         def _build_status() -> dict:
@@ -134,6 +143,8 @@ def create_homography_router(
                         "error_excessive": layer.error_excessive,
                         "point_count": layer.point_count,
                         "calibrated_at": layer.calibrated_at,
+                        "revision_id": layer.revision_id,
+                        "fingerprint": layer.fingerprint,
                         "is_default": layer.ref.name == default,
                     }
                     for layer in scope.layers
@@ -175,9 +186,12 @@ def create_homography_router(
             await asyncio.to_thread(
                 catalog.choose_default,
                 LayerRef(LayerScope(req.waypoint, req.purpose), req.layer),
+                force=req.force,
             )
         except (InvalidLayerScopeError, LayerNotFoundError) as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         scope = f"{req.waypoint}/{req.purpose}" if req.purpose else req.waypoint
         gui.logger.log("calibration", "homography_default", f"默认层切换: {scope} → {req.layer}")
         return {"ok": True}
@@ -201,7 +215,11 @@ def create_homography_router(
 
     @router.post("/calibration/homography/start")
     async def homography_start(req: HomographyStartRequest):
+        gate = getattr(gui, "robot_operation_gate", None)
+        already_owned = gate is not None and gate.owner == "homography"
         try:
+            if gate is not None:
+                gate.acquire("homography")
             return sweep_service.start(
                 waypoint=req.waypoint,
                 layer_name=req.layer_name,
@@ -211,7 +229,11 @@ def create_homography_router(
                 shape_name=req.shape,
                 purpose=req.purpose,
             )
+        except RobotOperationBusyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except HomographySessionError as exc:
+            if gate is not None and not already_owned:
+                gate.release("homography")
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     @router.get("/calibration/homography/shapes")
@@ -244,7 +266,11 @@ def create_homography_router(
     @router.post("/calibration/homography/finish")
     async def homography_finish(req: HomographyFinishRequest = HomographyFinishRequest()):
         try:
-            return await sweep_service.finish(req.anchor_z)
+            result = await sweep_service.finish(req.anchor_z)
+            gate = getattr(gui, "robot_operation_gate", None)
+            if gate is not None:
+                gate.release("homography")
+            return result
         except HomographySessionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 

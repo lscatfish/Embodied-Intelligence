@@ -579,20 +579,18 @@ async def apply_config(self, changed_keys: set[str]) -> list[str]:
     await self.vision.apply_config(...)
     # 机器人：断开即惰性重连（机器人恒为服务端，PC 主动连接）
     await self.robot.apply_config(...)
-    # 固定偏移：仅当用户显式改了 compensation_* 才经机器人服务同步
-    if changed_keys & {"compensation_dx", "compensation_dy",
-                       "compensation_dz", "compensation_dr"}:
-        self.robot.set_transform_offset(...)
     # 结构性参数：Web 服务端口 / 检测后端需重启
     restart.extend(k for k in ("web_port", "log_ingest_port", "vision_backend")
                    if k in changed_keys)
     return restart
 ```
 
-- **标量参数**（AI 温度、token、速度/偏移等）立即生效。
+- **标量参数**（AI 温度、token、速度、吸盘时序等）立即生效。
 - **连接参数**（host/port/url）变化时自动重连。
 - **结构性参数**（`web_port`、`log_ingest_port`、`vision_backend`）无法热更新，
   函数返回对应字段名，提示用户重启。
+
+六自由度放置校正不属于 `AppConfig` 热更新：它由 `PlacementCorrectionService` 管理样本和 Homography 指纹，并向 `RobotService` 提供正式放置内存快照。抓放终点使用标定工作高度本身，不存在旧 `pick_press_offset` 配置。
 
 ## 证据落盘
 

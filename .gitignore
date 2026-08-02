@@ -271,6 +271,7 @@ deploy/linux/config/.env
 
 # Data
 data/
+calibration_data/
 !tools/vm_smoke_server/data/
 !tools/aubo_smoke_server/data/
 !tests/data/

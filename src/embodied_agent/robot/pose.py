@@ -18,6 +18,11 @@ class RobotPose:
     qy: float = 0.0
     qz: float = 0.0
 
+    @property
+    def quaternion(self) -> tuple[float, float, float, float]:
+        """按机器人协议顺序返回姿态真值 ``(qw, qx, qy, qz)``。"""
+        return (self.qw, self.qx, self.qy, self.qz)
+
     def to_command_args(self) -> str:
         """转为命令参数字符串：x,y,z,qw,qx,qy,qz"""
         return f"{self.x},{self.y},{self.z},{self.qw},{self.qx},{self.qy},{self.qz}"
