@@ -295,10 +295,10 @@ class TestE2EReplayPack4Task2:
         # ── 复测全部通过（无"放置异常"播报） ──
         assert not any("放置异常" in text for text in ctx.speech.spoken)
 
-        # ── aubo 冒烟指令日志：GRIP×6、RELEASE×6 ──
+        # ── aubo 冒烟指令日志：GRIP×6、RELEASE×12（release() 双发兜底，每次调用发 2 条，issue #207）──
         commands = [entry["command"] for entry in arm_state.command_log]
         assert commands.count("GRIP") == 6
-        assert commands.count("RELEASE") == 6
+        assert commands.count("RELEASE") == 12
 
         # ── VM 回放池：49 条按新序（任务卡→建图→每步[托盘,物块,复测,复测双帧]）全部消费 ──
         assert vm_server.pool_index > 10
