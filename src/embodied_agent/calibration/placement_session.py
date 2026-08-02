@@ -551,11 +551,12 @@ class PlacementCorrectionService:
                 if self._operation_gate is not None:
                     self._operation_gate.release("placement")
 
-    def continue_session(self) -> dict[str, Any]:
+    @logged("placement_correction")
+    async def continue_session(self) -> dict[str, Any]:
         if self._session.stage is not PlacementStage.COMPLETE:
             raise PlacementCorrectionError("只有已完成样本后才能继续采集", status_code=409, reason="wrong_stage")
         self._session = PlacementSession()
-        return self.status_view()
+        return await asyncio.to_thread(self.status_view)
 
     @logged("placement_correction")
     async def end_session(self, *, recovery_confirmed: bool) -> dict[str, Any]:
@@ -571,7 +572,7 @@ class PlacementCorrectionService:
         self._session = PlacementSession()
         if self._operation_gate is not None:
             self._operation_gate.release("placement")
-        return self.status_view()
+        return await asyncio.to_thread(self.status_view)
 
     def client_connected(self, sid: str) -> None:
         self._connected_clients.add(sid)

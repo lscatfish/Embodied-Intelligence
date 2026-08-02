@@ -8,7 +8,7 @@ DetectionService 检测 → 平移恒等式合成 → 状态机推进；路由�
 全部点对；F 的 z 即该层 anchor_z（≈物块顶面）。
 
 检测统一走 DetectionService（与颜色标定/业务识别同一管线，策略=仅档案，无档案回退
-默认阈值，issue #94 语义）；档案空检时 UNION 两级降级兜底并标 fallback（issue #129）。
+默认阈值，issue #94 语义）；档案存在但空检时直接失败并引导重采，不允许 UNION/fallback。
 
 网格形状由 GridShape 对象体系管理（grid_shapes.py）：会话持有形状对象，
 total_points/offsets 全部走形状属性，N 点扩展只动形状类（issue #128）。

@@ -98,7 +98,7 @@ def create_placement_correction_router(service: PlacementCorrectionService) -> A
     @router.post("/session/continue")
     async def placement_continue():
         try:
-            return service.continue_session()
+            return await service.continue_session()
         except PlacementCorrectionError as exc:
             _raise(exc)
 
