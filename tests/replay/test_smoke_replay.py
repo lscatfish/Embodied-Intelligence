@@ -142,6 +142,25 @@ def test_replay_pool_repeat_filenames_unknown_raises(tmp_path: Path) -> None:
     server.server_close()
 
 
+def test_replay_pool_drop_filenames_excludes_photos(tmp_path: Path) -> None:
+    """drop_filenames 按文件名剔除单张照片（一图多色建图后冗余录制照，issue #208）。"""
+    ds = _make_dataset(tmp_path)
+    server = _make_vm_server(tmp_path)
+    state = load_replay_pool(server, ds, drop_filenames={"00_20260801114000000.jpg"})
+    assert state["total"] == 1
+    assert state["items"][0]["name"] == "00_20260801113900000.jpg"
+    server.server_close()
+
+
+def test_replay_pool_drop_filenames_unknown_raises(tmp_path: Path) -> None:
+    """drop_filenames 含过滤后照片中不存在的文件名时报错而非静默喂错图。"""
+    ds = _make_dataset(tmp_path)
+    server = _make_vm_server(tmp_path)
+    with pytest.raises(ValueError, match="drop_filenames"):
+        load_replay_pool(server, ds, drop_filenames={"nonexistent.jpg"})
+    server.server_close()
+
+
 # ---------- aubo 指令日志 ----------
 
 

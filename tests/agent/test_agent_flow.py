@@ -112,6 +112,7 @@ class MockVm:
         self._covered_color: str | None = None  # None = 遮挡所有色（测试直接置 flag 的旧语义）
         self._last_tray_color: str | None = None
         self.region = "block"
+        self.detect_count = 0  # detect_objects 调用次数（pinning VM 后端逐色检测行为用）
 
     @property
     def is_connected(self):
@@ -124,6 +125,7 @@ class MockVm:
         return True
 
     async def detect_objects(self, color):
+        self.detect_count += 1
         if self.region == "block":
             return DetectResult(command=to_en(color), objects=[VisionObject(x=40.2, y=-15.3)])
         color_en = to_en(color)

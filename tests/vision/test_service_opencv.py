@@ -114,7 +114,7 @@ class FakeTrayPurposeBackend:
     """模拟 OpenCV 证据后端：记录层/用途参数 + 放置高度（issue #159）。
 
     结构上满足 EvidenceBackend 协议（color_profiles/runtime_readiness/
-    detect_with_evidence/detect_pixels/find_candidates + purpose 两方法）。
+    detect_with_evidence/detect_colors/detect_pixels/find_candidates + purpose 两方法）。
     """
 
     def __init__(self, objects: list, place_z: float | None = 0.244):
@@ -156,6 +156,15 @@ class FakeTrayPurposeBackend:
 
         self.calls.append((color, waypoint, layer, purpose))
         return OpenCVDetectionBatch(objects=list(self._objects), detections=[], image_path="", layer=layer, purpose=purpose)
+
+    async def detect_colors(self, colors, waypoint, capture_pose, *, layer=None, purpose=None):
+        """一图多色（issue #208 协议成员）：逐色返回同批预设对象（本测试不触发，仅满足协议）。"""
+        from embodied_agent.vision.opencv.backend import OpenCVDetectionBatch
+
+        return {
+            color: OpenCVDetectionBatch(objects=list(self._objects), detections=[], image_path="", layer=layer, purpose=purpose)
+            for color in colors
+        }
 
 
 class TestTrayPurposeLayers:
