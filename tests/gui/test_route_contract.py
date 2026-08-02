@@ -1,0 +1,106 @@
+"""GUI REST 路由公开 interface 契约测试。"""
+
+from __future__ import annotations
+
+from unittest.mock import MagicMock
+
+from fastapi import FastAPI
+
+from embodied_agent.config import AppConfig
+from embodied_agent.gui.routes import create_router
+from embodied_agent.gui.server import GuiServer
+
+_ROUTE_CONTRACT = {
+    ("GET", "/api/config"),
+    ("POST", "/api/config"),
+    ("GET", "/api/waypoints"),
+    ("POST", "/api/waypoints/capture"),
+    ("POST", "/api/waypoints/create"),
+    ("POST", "/api/waypoints/goto"),
+    ("DELETE", "/api/waypoints/{name}"),
+    ("POST", "/api/waypoints/note"),
+    ("POST", "/api/text_command"),
+    ("POST", "/api/task/abort"),
+    ("GET", "/api/color-recognition/session"),
+    ("POST", "/api/color-recognition/session"),
+    ("POST", "/api/color-recognition/session/next"),
+    ("POST", "/api/color-recognition/session/reset"),
+    ("POST", "/api/precheck"),
+    ("GET", "/api/service_status"),
+    ("GET", "/api/speech/status"),
+    ("POST", "/api/speech/start"),
+    ("POST", "/api/speech/stop"),
+    ("GET", "/api/speech/env"),
+    ("POST", "/api/speech/env"),
+    ("GET", "/api/images"),
+    ("POST", "/api/camera/snapshot"),
+    ("GET", "/api/images/{filename}"),
+    ("GET", "/api/health"),
+    ("GET", "/api/logs/files"),
+    ("GET", "/api/logs/read"),
+    ("GET", "/api/logs/read_before"),
+    ("GET", "/api/eai_box/env"),
+    ("POST", "/api/eai_box/env"),
+    ("GET", "/api/host/ips"),
+    ("GET", "/api/zones"),
+    ("POST", "/api/zones/save"),
+    ("POST", "/api/zones/goto"),
+    ("POST", "/api/calibration/detect"),
+    ("POST", "/api/calibration/check/start"),
+    ("POST", "/api/calibration/sample"),
+    ("GET", "/api/calibration/samples"),
+    ("DELETE", "/api/calibration/samples/{sample_id}"),
+    ("GET", "/api/calibration/offset"),
+    ("POST", "/api/calibration/apply"),
+    ("POST", "/api/eai_box/test"),
+    ("POST", "/api/eai_box/deploy"),
+    ("POST", "/api/eai_box/start"),
+    ("POST", "/api/eai_box/stop"),
+    ("POST", "/api/eai_box/status"),
+    ("GET", "/api/calibration/homography/status"),
+    ("GET", "/api/calibration/homography/layers"),
+    ("GET", "/api/calibration/homography/targets"),
+    ("POST", "/api/calibration/homography/layers/default"),
+    ("DELETE", "/api/calibration/homography/layers/{waypoint}/{layer}"),
+    ("GET", "/api/calibration/homography/session"),
+    ("POST", "/api/calibration/homography/start"),
+    ("GET", "/api/calibration/homography/shapes"),
+    ("POST", "/api/calibration/homography/anchor"),
+    ("POST", "/api/calibration/homography/sweep"),
+    ("POST", "/api/calibration/homography/exclude"),
+    ("POST", "/api/calibration/homography/finish"),
+    ("DELETE", "/api/calibration/homography/{waypoint}"),
+    ("POST", "/api/calibration/color/capture"),
+    ("POST", "/api/calibration/color/sample"),
+    ("GET", "/api/calibration/color/profile/{waypoint}"),
+    ("DELETE", "/api/calibration/color/sample"),
+}
+
+
+def test_create_router_preserves_http_interface(tmp_path):
+    """路由拆分前后必须保留全部 HTTP 方法与路径。"""
+    config = AppConfig(
+        _env_file=None,
+        image_dir=str(tmp_path / "images"),
+        waypoint_file=str(tmp_path / "waypoints.json"),
+    )
+    gui = GuiServer(config)
+
+    app = FastAPI()
+    app.include_router(
+        create_router(
+            gui,
+            config,
+            calibration=MagicMock(),
+            homography_dir=str(tmp_path / "homography"),
+            image_dir=str(tmp_path / "images"),
+        )
+    )
+
+    actual = {
+        (method.upper(), path)
+        for path, operations in app.openapi()["paths"].items()
+        if path.startswith("/api/")
+        for method in operations
+    }
+    assert actual == _ROUTE_CONTRACT

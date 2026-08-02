@@ -623,7 +623,7 @@ class AgentLogger:
 - **功能化**：一个方法做一件事（和视觉模块一样）
 - **已有业务逻辑非必要不重构**
 - **前后端通信严格对应**：API 路径、字段名、事件名一一对应
-- **路由实例每次新建**：`create_router(gui, config, calibration)` 每次调用返回新的 `APIRouter`，禁止模块级共享实例，避免测试/重复启动时闭包污染
+- **路由实例每次新建**：公开入口 `routes.py::create_router(gui, config, calibration, ...)` 重导出 `api.router.create_router`；组合根每次调用返回新的 `APIRouter`，禁止模块级共享实例，避免测试/重复启动时闭包污染。`api/` 内的 agent、speech、media、eai、zones、calibration、homography、color_calibration adapter 只按领域注册既有端点，不改变 `/api` 方法、路径、请求体或响应字段。
 
 ## 文件结构
 
@@ -631,7 +631,17 @@ class AgentLogger:
 src/embodied_agent/gui/
 ├── __init__.py
 ├── server.py             # GuiServer（FastAPI + Socket.IO）
-├── routes.py             # 业务 REST API 路由（create_router 每次新建实例）
+├── routes.py             # REST API 兼容入口（重导出 api.router.create_router）
+├── api/                  # REST adapter（组合根 + 按领域路由）
+│   ├── router.py         # create_router：创建 /api 路由并组合各领域 adapter
+│   ├── agent.py          # 配置、点位、任务、预检与服务状态
+│   ├── speech.py         # PC 语音服务与语音环境
+│   ├── media.py          # 图片、相机预览与日志读取
+│   ├── eai.py            # EAI_BOX 环境、部署与主机 IP
+│   ├── zones.py          # 拍照区点位
+│   ├── calibration.py    # 固定偏移校核
+│   ├── homography.py     # Homography 标定层与扫点会话
+│   └── color_calibration.py # OpenCV HSV 颜色标定
 ├── waypoint.py           # WaypointManager（点位管理）
 ├── logger.py             # AgentLogger（Agent 日志写文件 + 推 GUI）
 ├── log_reader.py         # 日志历史读取与归一化

@@ -7,7 +7,8 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 | 路径 | 说明 |
 | --- | --- |
 | `server.py` | `GuiServer`：Socket.IO 事件注册、`push_*` 推送、五项服务状态条看门狗 |
-| `routes.py` | REST API 全部路由（`prefix="/api"`）；请求体 Pydantic 模型在文件头部 |
+| `routes.py` | REST API 兼容入口，仅重导出 `api.router.create_router` |
+| `api/` | REST 路由 adapter：`router.py` 组合根（`prefix="/api"`）；按 agent、speech、media、eai、zones、calibration、homography、color_calibration 分领域注册，请求体 Pydantic 模型与路由闭包随领域模块放置 |
 | `logger.py` | `AgentLogger`：JSONL 落盘 `data/logs/` + `gui.push_log()` |
 | `log_reader.py` | 日志历史读取/归一化；`SOURCE_PREFIXES` = agent/speech/eai_box 三源 |
 | `log_visibility.py` | `VisibilityPolicy`：Web 可见性裁决（debug 隐藏 + info 节流），单一拥有点 |
@@ -18,7 +19,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 
 ## 前后端通信（根 AGENTS.md「前后端必须严格对应」在此的具体化）
 
-- REST：后端路由在 `routes.py`（`/api/*`），前端封装在 `frontend/src/api.js`（`BASE='/api'`，逐方法对应）。**改 `routes.py` 的路径/请求体模型/响应字段，必须同步改 `api.js` 及调用它的组件。**
+- REST：公开入口仍是 `routes.py::create_router`，实际由 `api/router.py` 组合各领域 adapter（`/api/*`）；前端封装在 `frontend/src/api.js`（`BASE='/api'`，逐方法对应）。**改任一 adapter 的路径/请求体模型/响应字段，必须同步改 `api.js` 及调用它的组件。**
 - Socket.IO 推送（后端 → 前端）：事件名定义在 `server.py` 的 `push_*`——`state.update`、`log.entry`、`robot.progress`、`image.new`、`waypoint.update`；前端在组件中 `socket.on(...)` 监听（连接封装 `frontend/src/socket.js`）。
 - Socket.IO 上行（前端 → 后端）：`task_abort`、`precheck_run`，见 `server.py::_register_events`。
 - 字段名以后端 Pydantic 模型与 `push_*` 的 payload 为单一事实来源，前端照抄。
@@ -49,5 +50,5 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
   - 前端：`frontend/src/api.js` 新增 `homographyTargets()`，`homographyStart` 增加第 7 参 `purpose`，`calibDetect` / `homographySetDefault` / `homographyDeleteLayer` 加 `purpose`；`frontend/src/views/HomographyView.vue` 层列表按文件夹分组展示（每组小标题=用途标签），删"用途"列，无"未分组"区，`?waypoint=` 预选兼容裸观察位；`frontend/src/views/CalibrationView.vue` 校核状态聚合用途分组；`ColorRecognitionView.vue` readiness 项显示用途作用域；`SelectionEvidencePanel.vue` 显示"解算层：purpose/layer"；`locales/zh.json` / `en.json` 删除 `homography.layerPurpose` 键。
 - 日志三源格式与文件名前缀见 `log_reader.py` 头注；改格式需同步它。
 - `AppConfig.to_groups()`「运动参数」分组已暴露 `release_settle_s` / `grip_settle_s`（issue #193），设置页可改、`POST /api/config` 保存即热更新（`RobotService` 每次调用实时读 `config`）；前端标签含"勿置 0"提示，置 0 会重新引入 #162 带块上移风险，见 `docs/adr/0002-suction-settle-python-configurable.md`。
-- 路由实例每次 `create_router()` 新建（防测试间闭包残留），勿改回模块级共享实例。
+- 路由实例每次 `routes.py::create_router()` 新建（由 `api/router.py` 组合，防测试间闭包残留），勿改回模块级共享实例；领域 adapter 只注册本域端点，不改变公开方法、路径、请求体或响应字段。
 - 机械臂移动面板为共享组件 `frontend/src/components/ArmMovePanel.vue`（原 `ArmDebugPanel.vue`）：`compact` prop 控制模式——精简模式（`compact=true`，位姿/滑块/jog/键盘说明/拍照预览）嵌入 `/calibration`、`/homography`、`/color-calibration` 三个标定页顶部，全量模式在 `/debug`。拍照预览是独立自包含组件 `ArmSnapshot.vue`（面板内嵌：compact 模式放右栏，全量模式放左栏底部；320x200 固定容器 + 点击全屏放大）。键盘 jog 有焦点保护：焦点在 input/textarea/select/contentEditable 上时按键不触发。预览拍照走 `POST /api/camera/snapshot` → `VisionService.capture_preview()`（覆写固定名 `_preview.<扩展名>`，jpeg/jpg 跟随源文件，删 VM 原文件防堆积；失败返回空，路由转 502）；`/api/images` 列表排除 `_` 前缀内部文件、jpeg/jpg 都收。

@@ -1,0 +1,52 @@
+"""GUI REST 路由聚合模块。"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter
+
+from embodied_agent.config import AppConfig
+from embodied_agent.gui.api.agent import create_agent_router
+from embodied_agent.gui.api.calibration import create_calibration_router
+from embodied_agent.gui.api.color_calibration import create_color_calibration_router
+from embodied_agent.gui.api.eai import create_eai_router
+from embodied_agent.gui.api.homography import create_homography_router
+from embodied_agent.gui.api.media import create_media_router
+from embodied_agent.gui.api.speech import create_speech_router
+from embodied_agent.gui.api.zones import create_zone_router
+from embodied_agent.gui.server import GuiServer
+
+
+def create_router(
+    gui: GuiServer,
+    config: AppConfig,
+    calibration=None,
+    *,
+    homography_dir: str | None = None,
+    robot=None,
+    image_dir: str | None = None,
+    detection=None,
+) -> APIRouter:
+    """创建完整 REST 路由；公开 interface 与拆分前保持一致。"""
+    if detection is None:
+        from embodied_agent.vision.opencv.detection_service import DetectionService
+
+        detection = DetectionService()
+
+    router = APIRouter(prefix="/api")
+    router.include_router(create_agent_router(gui, config))
+    router.include_router(create_speech_router(gui))
+    router.include_router(create_media_router(gui, config))
+    router.include_router(create_eai_router(gui))
+    router.include_router(create_zone_router(gui))
+    router.include_router(create_calibration_router(gui, calibration))
+    router.include_router(
+        create_homography_router(
+            gui,
+            config,
+            homography_dir=homography_dir,
+            robot=robot,
+            detection=detection,
+        )
+    )
+    router.include_router(create_color_calibration_router(gui, detection, image_dir))
+    return router
