@@ -166,16 +166,12 @@ class ColorRecognitionDebugSession:
         }
 
     async def _run_precheck(self, tasks: list[AssemblyTask]) -> list[dict]:
-        backend = self._ctx.vision.evidence_backend
-        backend_ok = self._ctx.config.vision_backend == "opencv" and backend is not None
-        items = [
-            {
-                "kind": "vision_backend",
-                "ok": backend_ok,
-                "value": self._ctx.config.vision_backend,
-                "reason": None if backend_ok else "opencv_backend_required",
-            }
-        ]
+        required = {
+            "source_area_obs": {to_en(task.block_color) for task in tasks},
+            "target_area_obs": {to_en(task.target_color) for task in tasks},
+        }
+        vision_readiness = self._ctx.vision.runtime_readiness(required)
+        items = vision_readiness[:1]
         robot_ok, vision_ok = await asyncio.gather(
             self._probe(self._ctx.robot.probe),
             self._probe(self._ctx.vision.probe),
@@ -195,12 +191,7 @@ class ColorRecognitionDebugSession:
             ]
         )
         items.extend(self._ctx.robot.waypoint_readiness(["source_area_obs", "target_area_obs"]))
-        if backend is not None:
-            required = {
-                "source_area_obs": {to_en(task.block_color) for task in tasks},
-                "target_area_obs": {to_en(task.target_color) for task in tasks},
-            }
-            items.extend(backend.runtime_readiness(required))
+        items.extend(vision_readiness[1:])
         return items
 
     @staticmethod

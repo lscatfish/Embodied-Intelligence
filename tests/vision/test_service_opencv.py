@@ -6,6 +6,8 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
+
 
 class FakeOpenCVBackend:
     """模拟 OpenCV 后端：返回预设绝对坐标（米）。"""
@@ -110,42 +112,16 @@ class TestVisionServiceOpenCVIntegration:
         assert result.x == pytest.approx(0.4)
 
 
-class FakeTrayPurposeBackend:
-    """模拟 OpenCV 证据后端：记录层/用途参数 + 放置高度（issue #159）。
-
-    结构上满足 EvidenceBackend 协议（color_profiles/runtime_readiness/
-    detect_with_evidence/detect_colors/detect_pixels/find_candidates + purpose 两方法）。
-    """
+class FakeTrayPurposeBackend(OpenCVDetectBackend):
+    """OpenCV 测试 adapter：记录层/用途参数 + 放置高度（issue #159）。"""
 
     def __init__(self, objects: list, place_z: float | None = 0.244):
         self._objects = objects
         self._place_z = place_z
         self.calls: list[tuple[str, str, str | None, str | None]] = []
 
-    @property
-    def color_profiles(self):
-        return None
-
-    def runtime_readiness(self, required_colors):
-        return []
-
-    def detect_pixels(self, image, color, waypoint=None):
-        return ([], "default")
-
-    def find_candidates(self, image, waypoint=None):
-        return []
-
-    def purpose_layer(self, waypoint: str, purpose: str) -> str | None:
-        return None
-
     def place_anchor_z(self, waypoint: str) -> float | None:
         return self._place_z
-
-    def reload(self, waypoint: str) -> None:
-        pass
-
-    def remove(self, waypoint: str) -> None:
-        pass
 
     async def detect(self, color: str, waypoint: str, capture_pose, *, layer=None, purpose=None) -> list:
         self.calls.append((color, waypoint, layer, purpose))

@@ -7,8 +7,8 @@
 - `vm_client.py` — VmClient：VM TCP 连接层（继承 TcpLineClient，CRLF 一问一答串行），只管收发，不解析协议
 - `protocol.py` — VM 协议策略层：VmProtocol 抽象 + VmProtocolV2（请求构造/响应解析）；`create_protocol(name)` 按配置名实例化
 - `vm_adapter.py` — VmDetectAdapter：VM 检测结果（相机系 mm）经 CoordinateTransform 解算为基坐标（米）；忽略 waypoint/layer
-- `backend.py` — 检测后端接缝：DetectBackend Protocol（两后端都实现）+ EvidenceBackend Protocol（仅 OpenCV 实现，富证据能力）
-- `service.py` — VisionService（检测路由 + 同色消歧，消歧阈值 20mm 基坐标）+ WorldState（已放置状态/建图缓存，唯一事实来源）；`confirm_placed` 已引入空检出双帧确认（首帧空则重拍复核，两帧皆空才判成功，issue #193）
+- `backend.py` — 检测后端接缝：只保留 `DetectBackend` Protocol，由 `VmDetectAdapter` 与 `OpenCVDetectBackend` 两个真实 adapter 实现
+- `service.py` — VisionService（检测路由 + 同色消歧，消歧阈值 20mm 基坐标）+ WorldState（已放置状态/建图缓存，唯一事实来源）；OpenCV 特有的证据、多色、就绪检查与放置高度能力封装在 VisionService 实现内部；`confirm_placed` 已引入空检出双帧确认（首帧空则重拍复核，两帧皆空才判成功，issue #193）
 - `models.py` — VisionObject/BlockObject/TrayObject 数据类（携带绝对坐标、capture_pose，可产出 PickTarget）
 - `colors.py` — 颜色映射：中文（AI 输出/播报，兼容“红”/“红色”等六色别名）↔ 英文大写（VM 命令）
 - `opencv/backend.py` — OpenCVDetectBackend：组合 detector + 标定层目录不可变快照，像素级检测委托 `DetectionService`；按观测点/用途/层解析，支持标定热更新
@@ -21,6 +21,7 @@
 ## 关键约定
 
 - **后端注入**：`config.vision_backend`（"vm" | "opencv"，定义于 `src/embodied_agent/config.py`，.env 用 `VISION_BACKEND`）在 `src/embodied_agent/cli.py` 组合根处切换——opencv 走 `OpenCVDetectBackend.load_all()`，vm 走 `VmDetectAdapter(vm_client, transform)`（与 RobotService 共享同一 transform 实例）。
+- **后端能力封装**：`DetectBackend` 是两个真实 adapter 共用的唯一检测接缝。原单 adapter 的 `EvidenceBackend` 与 `VisionService.evidence_backend` 已删除；VisionService 在实现内部使用 concrete OpenCV adapter 完成带证据检测、同帧多色检测、标定就绪检查与放置高度解析，调用方只使用 VisionService 的高阶接口。`VisionService.color_calibration_available()` 按当前实际接线判断本地颜色标定能力；`VisionService.runtime_readiness(required_colors)` 是颜色识别调试的公开就绪检查入口，OpenCV 模式返回后端、标定层和逐色档案状态，VM 模式明确返回 `opencv_backend_required`。
 - **OpenCV 检测策略（显式化）**：`DetectionService.SearchPolicy` 定义三条策略，调用方必须显式选择，禁止静默退化。
   - `PROFILE_THEN_DEFAULT`：有档案用档案，无档案回退默认阈值——**工作检测**与**九点标定采集**使用。有档案且档案路径检出为空时，会用默认阈值做一次旁路试检；若旁路命中则记 warning「颜色档案疑似过期，请重新标定」（action=`color_profile_suspect_stale`），只告警不回退，守住有档案锁死的精度语义（issue #193）。
   - `UNION`：档案 ∪ 默认阈值并集，档案命中优先去重——**颜色标定页找候选**使用（重做标定时旧档案可能失效，单靠旧范围会漏掉要重采的块）。
@@ -37,14 +38,14 @@
   - 层管理接口：调用方只通过 `HomographyCatalog.inspect/inventory/publish/choose_default/discard_layer/discard_waypoint` 管理生命周期；`HomographyModel` 不提供存储兼容包装。删空用途文件夹时目录同步移除。
   - 消费点：`find_tray` / `detect_trays` / `confirm_placed` / `find_tray_detailed` 缺省时按 `tray_floor` 取层解算托盘 XY；`place_anchor_z()` 提供 `tray_block_top` 文件夹默认层的 `anchor_z`，由 `VisionService._wrap_tray` 覆写为 `TrayObject.z`（放置工作高度）。
   - 零跨用途回退（issue #159）：`OpenCVDetectBackend.place_anchor_z` 不再回退默认层，缺槽内物块层返回 `None`；`VisionService._wrap_tray` 在 `place_anchor_z` 为 `None` 时抛 `CalibrationNotReadyError`（`purpose=PURPOSE_TRAY_BLOCK_TOP`）。显式传层的调试/校核路径不做 z 覆写。
-  - 链路签名：`detect` / `detect_with_evidence` 新增 `purpose` 关键字参数；`DetectBackend` 与 `EvidenceBackend` 协议同步增加；`VmDetectAdapter` 忽略该参数（VM 无层概念）。`CalibrationNotReadyError` 新增 `purpose` 字段，错误消息含用途标签。`runtime_readiness` 对有用途观察位按用途逐条检查（item 新增 `purpose` 字段）。
+  - 链路签名：`DetectBackend.detect(..., purpose=None)` 携带用途文件夹作用域，`VmDetectAdapter` 忽略该参数（VM 无层概念），`OpenCVDetectBackend` 的 concrete `detect_with_evidence(..., purpose=None)` 在 VisionService 内部使用同一语义。`detect_trays` / `find_tray` / `find_tray_detailed` / `confirm_placed` 同样接受 `purpose`；业务路径缺省为 `tray_floor`，显式传层的调试/校核路径不强制用途。`CalibrationNotReadyError` 带 `purpose` 字段，错误消息含用途标签；`VisionService.runtime_readiness` 返回的用途观察位检查项也带 `purpose` 字段。
   - `TrayObject.z` 语义：托盘 XY 在底板层解算，但 z 是放置工作高度（槽内物块层文件夹默认层的 `anchor_z`）；显式传层的调试/校核路径不做 z 覆写。
 - **协议扩展方式**：视觉侧改协议（如规划中的 V3：请求携带机器人位姿 x,y,r、VM 直接返回世界坐标）时，新增 `VmProtocolV3` 策略类并注册进 `protocol.py` 的 `_PROTOCOLS` 表，再把 .env 的 `VM_PROTOCOL` 切到新 name——业务层（VisionService/任务对象）不动。
 
 ## 注意事项
 
-- VM 无标定层/图像证据概念：VmDetectAdapter 的 reload/remove 是空实现，`VisionService.evidence_backend` 对 VM 后端返回 None（isinstance 判能力），带证据检测仅 OpenCV 可用。
+- VM 无标定层/图像证据概念：VmDetectAdapter 的 reload/remove 是空实现；VisionService 在 VM 模式保持基础检测与逐色多次检测旧路径，调用 OpenCV 专属的带证据接口时明确报错。
 - **畸变与精度（issue #142）**：当前链路不纠畸变；真机实测表明，在工作包络 r≤980px 范围内镜头畸变低于噪声底——标定残差 0.1px 级平坦、边缘 30mm 物块边长 29.5~30.2mm 无半径趋势、静态物边缘重复测量 σ=0.04mm。超出该半径范围未测。量化评论与原始数据见 GitHub issue #142 评论：https://github.com/lscatfish/Embodied-Intelligence/issues/142#issuecomment-5146220499。issue 保持 open 半关闭；重开条件：业务进入 r>1000px / #132 修完复验仍超差 / 换相机镜头。
-- 调用方面向 DetectBackend Protocol 编程，不要 isinstance 下转到具体后端类。
+- 组合根通过 `DetectBackend` Protocol 注入后端；业务调用方面向 VisionService 高阶接口，不下转到具体后端类。concrete OpenCV adapter 的能力判断只留在 VisionService 实现内部。
 - 消歧与占用比较只在基坐标系进行（不同拍照位姿下相机坐标不可比）。
 - capture_pose 由 VisionService 在检测时记录，缺失时 to_pick_target/to_place_target 会抛错。

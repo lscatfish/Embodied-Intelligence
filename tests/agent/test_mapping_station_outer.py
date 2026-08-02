@@ -24,7 +24,7 @@ import pytest
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.colors import ZH_TO_EN
 from embodied_agent.vision.models import VisionObject
-from embodied_agent.vision.opencv.backend import OpenCVDetectionBatch
+from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch
 from embodied_agent.vision.service import VisionService
 
 # 复用 test_agent_flow 的 Mock 群（tests/agent 目录入 sys.path，同 test_mapping_guard 惯例）
@@ -57,8 +57,8 @@ def _sample_xy(area: str, station_idx: int, color: str, *, polluted: bool = Fals
     return (base[0] + offset[0], base[1] + offset[1])
 
 
-class FakeMultiColorBackend:
-    """满足 EvidenceBackend 协议的假 OpenCV 后端：按 (站位位姿, 颜色) 返回预设绝对坐标。
+class FakeMultiColorBackend(OpenCVDetectBackend):
+    """OpenCV 测试 adapter：按 (站位位姿, 颜色) 返回预设绝对坐标。
 
     detect_colors（一图多色）每站位只应被调一次；单色 detect / detect_with_evidence
     在站位外循环建图路径下不得再被调用（被调即断言失败）。
@@ -69,30 +69,8 @@ class FakeMultiColorBackend:
         self._polluted = polluted
         self.multi_calls: list[tuple[str, tuple[str, ...], str | None]] = []  # (waypoint, colors, purpose)
 
-    @property
-    def color_profiles(self):
-        return None
-
-    def runtime_readiness(self, required_colors):
-        return []
-
-    def detect_pixels(self, image, color, waypoint=None):
-        return ([], "default")
-
-    def find_candidates(self, image, waypoint=None):
-        return []
-
-    def purpose_layer(self, waypoint, purpose):
-        return "default"
-
     def place_anchor_z(self, waypoint):
         return 0.24
-
-    def reload(self, waypoint) -> None:
-        pass
-
-    def remove(self, waypoint) -> None:
-        pass
 
     async def detect(self, color, waypoint, capture_pose, *, layer=None, purpose=None):
         raise AssertionError("站位外循环建图不得走单色 detect（应走 detect_colors 一图多色）")
