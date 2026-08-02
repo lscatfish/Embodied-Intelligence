@@ -16,20 +16,28 @@ EN_TO_ZH: dict[str, str] = {en: zh for zh, en in ZH_TO_EN.items()}
 VALID_COLORS_ZH: set[str] = set(ZH_TO_EN)
 
 
+def _normalize_zh_alias(color: str) -> str:
+    """归一化六色中文别名：接受“红”及自然表达“红色”，其他文本保持原样。"""
+    color = color.strip()
+    if color.endswith("色") and color[:-1] in ZH_TO_EN:
+        return color[:-1]
+    return color
+
+
 def to_en(color: str) -> str:
-    """颜色统一转英文大写（VM 命令用）。接受中文（红）或英文（red/RED）。
+    """颜色统一转英文大写（VM 命令用）。接受中文（红/红色）或英文（red/RED）。
 
     未知颜色原样返回大写形式，由 VM 侧判定为未知命令。
     """
-    color = color.strip()
+    color = _normalize_zh_alias(color)
     if color in ZH_TO_EN:
         return ZH_TO_EN[color]
     return color.upper()
 
 
 def to_zh(color: str) -> str:
-    """颜色统一转中文（播报/日志用）。接受中文或英文。未知颜色原样返回。"""
-    color = color.strip()
+    """颜色统一转中文（播报/日志用）。接受中文（红/红色）或英文。未知颜色原样返回。"""
+    color = _normalize_zh_alias(color)
     if color in ZH_TO_EN:
         return color
     return EN_TO_ZH.get(color.upper(), color)

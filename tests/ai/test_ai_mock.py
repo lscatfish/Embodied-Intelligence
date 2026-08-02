@@ -54,6 +54,17 @@ class TestRecognizeIntent:
     """recognize_intent：AI 输出数字 → 结构化意图映射。"""
 
     @pytest.mark.asyncio
+    async def test_intent_request_does_not_append_no_think(self):
+        """意图请求不追加关闭思考模式的软开关。"""
+        client, mock_create = _make_client()
+        mock_create.return_value = _make_response("0")
+
+        await client.recognize_intent("停下来")
+
+        messages = mock_create.call_args.kwargs["messages"]
+        assert messages[1]["content"] == "用户输入: 停下来"
+
+    @pytest.mark.asyncio
     async def test_intent_0_maps_to_stop(self):
         """AI 回复含 '0' → stop。"""
         client, mock_create = _make_client()
@@ -131,6 +142,26 @@ class TestRecognizeIntent:
 
 class TestParseAssembly:
     """parse_assembly：AI 输出 JSON → AssemblyResult。"""
+
+    def test_assembly_accepts_chinese_color_suffixes(self):
+        """模型输出“橙色/绿色”等自然表达时仍保留有效任务。"""
+        content = json.dumps(
+            {
+                "tasks": [
+                    {"seq": 1, "block_color": "橙色", "target_color": "绿色"},
+                    {"seq": 2, "block_color": "红色", "target_color": "紫色"},
+                ]
+            }
+        )
+
+        result = AIClient._parse_assembly_json(content)
+
+        assert result.success is True
+        assert result.total == 2
+        assert result.tasks == [
+            AssemblyTask(seq=1, block_color="橙色", target_color="绿色"),
+            AssemblyTask(seq=2, block_color="红色", target_color="紫色"),
+        ]
 
     @pytest.mark.asyncio
     async def test_valid_assembly_response(self, tmp_path):
