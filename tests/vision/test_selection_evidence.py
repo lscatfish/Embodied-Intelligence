@@ -11,6 +11,7 @@ from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.homography import HomographyModel
 from embodied_agent.vision.service import VisionService, WorldState
+from embodied_agent.vision.vm_adapter import VmDetectAdapter
 
 
 class _CandidateBackend:
@@ -78,13 +79,22 @@ def test_opencv_readiness_requires_default_layers_and_each_needed_color_profile(
         color_profiles=ColorProfileStore(base_dir=color_dir),
     )
 
-    items = backend.runtime_readiness(
+    vision = VisionService(object(), backend, WorldState())
+
+    assert vision.color_calibration_available() is True
+    items = vision.runtime_readiness(
         {
             "source_area_obs": {"RED", "GREEN"},
             "target_area_obs": {"YELLOW"},
         }
     )
 
+    assert items[0] == {
+        "kind": "vision_backend",
+        "ok": True,
+        "value": "opencv",
+        "reason": None,
+    }
     assert {item["reason"] for item in items if not item["ok"]} == {
         "color_profile_missing",
         "default_homography_missing",
@@ -96,3 +106,19 @@ def test_opencv_readiness_requires_default_layers_and_each_needed_color_profile(
         and item["color"] == "RED"
         for item in items
     )
+
+
+def test_vm_readiness_explicitly_reports_opencv_required():
+    vision = VisionService(object(), VmDetectAdapter(object(), object()), WorldState())
+
+    assert vision.color_calibration_available() is False
+    items = vision.runtime_readiness({"source_area_obs": {"RED"}})
+
+    assert items == [
+        {
+            "kind": "vision_backend",
+            "ok": False,
+            "value": "vm",
+            "reason": "opencv_backend_required",
+        }
+    ]

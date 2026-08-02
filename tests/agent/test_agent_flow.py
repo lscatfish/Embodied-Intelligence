@@ -445,9 +445,9 @@ async def test_color_recognition_debug_session_reset_from_ready(tmp_path):
 
     ctx = MagicMock()
     ctx.config.vision_backend = "opencv"
-    backend = MagicMock()
-    backend.runtime_readiness = MagicMock(return_value=[])
-    ctx.vision.evidence_backend = backend
+    ctx.vision.runtime_readiness = MagicMock(
+        return_value=[{"kind": "vision_backend", "ok": True, "value": "opencv", "reason": None}]
+    )
     ctx.vision.probe = AsyncMock(return_value=True)
     ctx.robot.probe = AsyncMock(return_value=True)
     ctx.robot.waypoint_readiness = MagicMock(return_value=[])
@@ -463,6 +463,9 @@ async def test_color_recognition_debug_session_reset_from_ready(tmp_path):
     session = ColorRecognitionDebugSession(ctx)
     created = await session.create(tasks, scene_reset_confirmed=True)
     assert created["state"] == "ready"
+    ctx.vision.runtime_readiness.assert_called_once_with(
+        {"source_area_obs": {"RED"}, "target_area_obs": {"YELLOW"}}
+    )
 
     session.reset()
     snapshot = session.snapshot()

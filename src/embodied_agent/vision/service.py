@@ -13,10 +13,10 @@ from math import hypot
 from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, PURPOSE_TRAY_FLOOR
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.pose import RobotPose
-from embodied_agent.vision.backend import DetectBackend, EvidenceBackend
+from embodied_agent.vision.backend import DetectBackend
 from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
-from embodied_agent.vision.opencv.backend import CalibrationNotReadyError
+from embodied_agent.vision.opencv.backend import CalibrationNotReadyError, OpenCVDetectBackend
 from embodied_agent.vision.vm_client import VmClient
 
 # 消歧距离阈值（基坐标，米）：已放置方块 20mm 内的同色物体判定为"已放置的方块"
@@ -91,6 +91,7 @@ class VisionService:
     def __init__(self, vm: VmClient, backend: DetectBackend, world: WorldState, logger=None):
         self._vm = vm  # 共享连接层：拍照 / 探活 / 裸检测（两后端都走 VM TCP）
         self._backend = backend  # 检测接缝：VmDetectAdapter / OpenCVDetectBackend
+        self._opencv_backend = backend if isinstance(backend, OpenCVDetectBackend) else None
         self._world = world
         self._logger = logger  # AgentLogger | None
 
@@ -98,10 +99,30 @@ class VisionService:
     def is_connected(self) -> bool:
         return self._vm.is_connected
 
-    @property
-    def evidence_backend(self) -> EvidenceBackend | None:
-        """富证据后端（detect_with_evidence/颜色档案/标定候选等）；VM 后端返回 None。"""
-        return self._backend if isinstance(self._backend, EvidenceBackend) else None
+    def color_calibration_available(self) -> bool:
+        """当前实际接线是否支持本地颜色标定。"""
+        return self._opencv_backend is not None
+
+    def runtime_readiness(self, required_colors: dict[str, set[str]]) -> list[dict]:
+        """返回颜色识别调试所需的视觉后端、标定层与颜色档案状态。"""
+        if self._opencv_backend is None:
+            return [
+                {
+                    "kind": "vision_backend",
+                    "ok": False,
+                    "value": "vm",
+                    "reason": "opencv_backend_required",
+                }
+            ]
+        return [
+            {
+                "kind": "vision_backend",
+                "ok": True,
+                "value": "opencv",
+                "reason": None,
+            },
+            *self._opencv_backend.runtime_readiness(required_colors),
+        ]
 
     async def apply_config(self, *, host: str, port: int, timeout: float, image_dir: str) -> None:
         """热更新视觉连接参数（透传 VmClient；host/port 变化自动重连一次）。"""
@@ -195,7 +216,7 @@ class VisionService:
         layer: str | None = None,
     ):
         """OpenCV 检测方块，并返回同次拍照的世界对象、像素检测与图片路径。"""
-        backend = self.evidence_backend
+        backend = self._opencv_backend
         if backend is None:
             raise RuntimeError("带图像证据的检测仅支持 OpenCV 视觉后端")
         batch = await backend.detect_with_evidence(color, waypoint, capture_pose, layer=layer)
@@ -213,7 +234,7 @@ class VisionService:
         purpose: str | None = None,
     ):
         """OpenCV 检测托盘，并返回同次拍照的世界对象、像素检测与图片路径。层与 z 语义同 detect_trays。"""
-        backend = self.evidence_backend
+        backend = self._opencv_backend
         if backend is None:
             raise RuntimeError("带图像证据的检测仅支持 OpenCV 视觉后端")
         explicit = layer is not None
@@ -232,7 +253,7 @@ class VisionService:
         VM 后端协议限制（裸颜色命令即触发一次拍照，协议 V2.0）无同帧多色能力——
         逐色走 detect_blocks 旧路径，拍照/移动次数与重构前一致（VM 后端行为不变）。
         """
-        backend = self.evidence_backend
+        backend = self._opencv_backend
         if backend is None:
             return {color: await self.detect_blocks(color, capture_pose, waypoint=waypoint) for color in colors}
         batches = await backend.detect_colors(colors, waypoint, capture_pose)
@@ -250,7 +271,7 @@ class VisionService:
         层/z 语义同 detect_trays 业务路径（托盘底板层解算 XY、z 覆写为放置工作高度）；
         VM 后端逐色旧路径说明见 detect_blocks_multi。
         """
-        backend = self.evidence_backend
+        backend = self._opencv_backend
         if backend is None:
             return {color: await self.detect_trays(color, capture_pose, waypoint=waypoint) for color in colors}
         batches = await backend.detect_colors(colors, waypoint, capture_pose, purpose=PURPOSE_TRAY_FLOOR)
@@ -351,7 +372,7 @@ class VisionService:
         显式传层的调试/校核路径（override_z=False）不覆写。
         """
         wrapped = self._wrap(obj, TrayObject, color, capture_pose)
-        if override_z and self.evidence_backend is not None:
+        if override_z and self._opencv_backend is not None:
             place_z = self._place_anchor_z(waypoint)
             if place_z is None:
                 raise CalibrationNotReadyError("uncalibrated", waypoint, purpose=PURPOSE_TRAY_BLOCK_TOP)
@@ -360,7 +381,7 @@ class VisionService:
 
     def _place_anchor_z(self, waypoint: str) -> float | None:
         """放置工作高度（槽内物块层文件夹默认层 anchor_z，缺失返回 None）；VM 后端返回 None。"""
-        backend = self.evidence_backend
+        backend = self._opencv_backend
         return backend.place_anchor_z(waypoint) if backend is not None else None
 
     def _disambiguate(self, objects: list, hint_key: str | None = None):
@@ -379,7 +400,7 @@ class VisionService:
         hint_key: str,
         purpose: str | None = None,
     ) -> VisionSelectionResult:
-        if self.evidence_backend is None:
+        if self._opencv_backend is None:
             if object_kind == "block":
                 objects = await self.detect_blocks(color, capture_pose, waypoint=waypoint, layer=layer)
             else:
