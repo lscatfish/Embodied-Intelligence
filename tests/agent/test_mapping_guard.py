@@ -37,7 +37,8 @@ class TestMappingGuards:
         """站位位姿重复时去重（只去一次），不是关闭多点采样。
 
         模拟 pack4 实况：left/right 均为 home 位姿（未示教但坐标有效）。
-        每色每区 = obs + left（home，去一次）+ right（与 left 重复，去重跳过）= 2 次 goto。
+        站位外循环（issue #208）下每区 = obs + left（home，去一次）+ right（与 left
+        重复，去重跳过）= 2 次 goto，两区共 4 次（颜色外循环旧结构为每色 2 次 × 12 = 24）。
         """
         ctx, _, robot = make_ctx(tmp_path)
         ctx.config.capture_positions = 3
@@ -50,7 +51,7 @@ class TestMappingGuards:
         runner = AssemblyTaskRunner(ctx)
         await runner._initial_mapping()
 
-        assert _mapping_gotos(robot) == 24  # 治理前 36；重复站位每色每区只去一次
+        assert _mapping_gotos(robot) == 4  # 站位外循环：每区 obs+left 各一次（right 去重），与颜色数解耦
         assert len(ctx.world.mapped) == 12  # 建图结果仍完整（不关闭）
 
     @pytest.mark.asyncio
@@ -67,7 +68,7 @@ class TestMappingGuards:
         runner = AssemblyTaskRunner(ctx)
         await runner._initial_mapping()
 
-        assert _mapping_gotos(robot) == 36  # 3 站位全去
+        assert _mapping_gotos(robot) == 6  # 站位外循环：3 站位 × 2 区全去（旧颜色外循环为 36）
         assert len(ctx.world.mapped) == 12
 
     @pytest.mark.asyncio
@@ -81,7 +82,7 @@ class TestMappingGuards:
         runner = AssemblyTaskRunner(ctx)
         await runner._initial_mapping()
 
-        assert _mapping_gotos(robot) == 12  # 只走 obs
+        assert _mapping_gotos(robot) == 2  # 只走 obs（每区 1 次；旧颜色外循环为 12）
         assert len(ctx.world.mapped) == 12
 
     @pytest.mark.asyncio
@@ -111,5 +112,7 @@ class TestMappingGuards:
         runner = AssemblyTaskRunner(ctx)
         await runner._initial_mapping([AssemblyTask(seq=1, block_color="红", target_color="绿")])
 
-        assert _mapping_gotos(robot) == 4  # B_红 + T_绿，各 obs+left（right 去重）
+        # 每区 obs+left（right 去重）各 2 次 goto，两区共 4 次（与旧结构数值巧合相同：
+        # 旧为 2 色 × 2 站位，新为 2 区 × 2 站位，移动次数已与颜色数解耦）
+        assert _mapping_gotos(robot) == 4
         assert set(ctx.world.mapped) == {"B_红", "T_绿"}
