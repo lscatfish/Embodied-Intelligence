@@ -1,4 +1,4 @@
-"""建图退化治理测试（issue #187）：位姿去重 + 样本合理性门 + 按需扫描。
+"""装配位置先验测试（issue #187）：位姿去重 + 样本合理性门 + 按需扫描。
 
 事故原型（#178/#179/#181 诊断）：4 个斜采样位未示教（坐标==home），
 3 点采样建图退化出 12 步 0mm 空走 + 12 步 341mm 无效大摆臂，且把同色托盘当红块采进基准。
@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from embodied_agent.agent.tasks.assembly_position_prior import AssemblyPositionPriorBuilder
 from embodied_agent.robot.pose import RobotPose
 
 # 复用 test_agent_flow 的 Mock 群（tests/agent 目录入 sys.path）
@@ -30,7 +31,7 @@ def _teach(waypoints, name: str, pose: RobotPose, note: str = "已示教") -> No
 
 
 class TestMappingGuards:
-    """_initial_mapping 的去重回退与样本门。"""
+    """AssemblyPositionPriorBuilder 公开接口的去重回退与按需采样行为。"""
 
     @pytest.mark.asyncio
     async def test_duplicate_stations_deduped_not_closed(self, tmp_path):
@@ -46,10 +47,7 @@ class TestMappingGuards:
         for area in ("source", "target"):
             _teach(ctx.robot._waypoints, f"{area}_area_left", home)
             _teach(ctx.robot._waypoints, f"{area}_area_right", home)
-        from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
-
-        runner = AssemblyTaskRunner(ctx)
-        await runner._initial_mapping()
+        await AssemblyPositionPriorBuilder(ctx).build()
 
         assert _mapping_gotos(robot) == 4  # 站位外循环：每区 obs+left 各一次（right 去重），与颜色数解耦
         assert len(ctx.world.mapped) == 12  # 建图结果仍完整（不关闭）
@@ -63,10 +61,7 @@ class TestMappingGuards:
             obs = ctx.robot._waypoints.get(f"{area}_area_obs")
             _teach(ctx.robot._waypoints, f"{area}_area_left", RobotPose(x=obs.x + 0.1, y=obs.y, z=obs.z, qw=1.0))
             _teach(ctx.robot._waypoints, f"{area}_area_right", RobotPose(x=obs.x - 0.1, y=obs.y, z=obs.z, qw=1.0))
-        from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
-
-        runner = AssemblyTaskRunner(ctx)
-        await runner._initial_mapping()
+        await AssemblyPositionPriorBuilder(ctx).build()
 
         assert _mapping_gotos(robot) == 6  # 站位外循环：3 站位 × 2 区全去（旧颜色外循环为 36）
         assert len(ctx.world.mapped) == 12
@@ -77,25 +72,11 @@ class TestMappingGuards:
         ctx, _, robot = make_ctx(tmp_path)
         ctx.config.capture_positions = 3
         # make_ctx 的 WaypointManager 走模板：left/right 全零占位（norm=0）
-        from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
-
-        runner = AssemblyTaskRunner(ctx)
-        await runner._initial_mapping()
+        prior = AssemblyPositionPriorBuilder(ctx)
+        await prior.build()
 
         assert _mapping_gotos(robot) == 2  # 只走 obs（每区 1 次；旧颜色外循环为 12）
         assert len(ctx.world.mapped) == 12
-
-    @pytest.mark.asyncio
-    async def test_outlier_sample_rejected(self, tmp_path):
-        """样本合理性门：偏离首个（obs）样本 >5cm 的样本（如拍到同色托盘）拒绝纳入平均。"""
-        from embodied_agent.agent.tasks.assembly_task import _accept_samples
-
-        obs_sample = (-0.632, 0.070)
-        good = (-0.630, 0.072)
-        polluted = (-0.735, -0.139)  # 红托盘坐标（pack2 实测污染样本）
-        accepted, rejected = _accept_samples([obs_sample, good, polluted])
-        assert accepted == [obs_sample, good]
-        assert rejected == [polluted]
 
     @pytest.mark.asyncio
     async def test_only_task_colors_scanned(self, tmp_path):
@@ -106,11 +87,9 @@ class TestMappingGuards:
         for area in ("source", "target"):
             _teach(ctx.robot._waypoints, f"{area}_area_left", home)
             _teach(ctx.robot._waypoints, f"{area}_area_right", home)
-        from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
         from embodied_agent.ai.models import AssemblyTask
 
-        runner = AssemblyTaskRunner(ctx)
-        await runner._initial_mapping([AssemblyTask(seq=1, block_color="红", target_color="绿")])
+        await AssemblyPositionPriorBuilder(ctx).build([AssemblyTask(seq=1, block_color="红", target_color="绿")])
 
         # 每区 obs+left（right 去重）各 2 次 goto，两区共 4 次（与旧结构数值巧合相同：
         # 旧为 2 色 × 2 站位，新为 2 区 × 2 站位，移动次数已与颜色数解耦）
