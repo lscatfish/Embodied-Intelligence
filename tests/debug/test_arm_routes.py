@@ -335,12 +335,13 @@ class TestArmGotoPose:
 class TestArmCommand:
     """POST /api/debug/arm/command：命令终端分发到 RobotService 方法（对标冒烟服务 14 条）。"""
 
-    def test_command_home_calls_go_home(self):
+    def test_command_home_returns_unknown(self):
+        """HOME 命令已下线：命令终端返回 ERROR,UNKNOWN_CMD,HOME，不调 go_home。"""
         client, gui, _ = _make_client()
         resp = client.post("/api/debug/arm/command", json={"command": "HOME"})
         assert resp.status_code == 200
-        assert resp.json()["response"] == "OK"
-        gui._orchestrator.ctx.robot.go_home.assert_awaited_once()
+        assert resp.json()["response"] == "ERROR,UNKNOWN_CMD,HOME"
+        gui._orchestrator.ctx.robot.go_home.assert_not_awaited()
 
     def test_command_grip_calls_grip(self):
         client, gui, _ = _make_client()
@@ -424,9 +425,9 @@ class TestArmCommand:
 
     def test_command_case_insensitive(self):
         client, gui, _ = _make_client()
-        resp = client.post("/api/debug/arm/command", json={"command": "home"})
+        resp = client.post("/api/debug/arm/command", json={"command": "grip"})
         assert resp.status_code == 200
-        gui._orchestrator.ctx.robot.go_home.assert_awaited_once()
+        gui._orchestrator.ctx.robot.grip.assert_awaited_once()
 
     def test_command_movej_soft_limit_rejected(self):
         """service 抛越界 ValueError → 400。"""
@@ -455,8 +456,8 @@ class TestArmCommand:
 
     def test_command_connection_error_502(self):
         client, gui, _ = _make_client()
-        gui._orchestrator.ctx.robot.go_home = AsyncMock(side_effect=ConnectionError("掉线"))
-        resp = client.post("/api/debug/arm/command", json={"command": "HOME"})
+        gui._orchestrator.ctx.robot.grip = AsyncMock(side_effect=ConnectionError("掉线"))
+        resp = client.post("/api/debug/arm/command", json={"command": "GRIP"})
         assert resp.status_code == 502
 
     def test_command_agent_not_started_503(self):
@@ -465,5 +466,5 @@ class TestArmCommand:
         app = FastAPI()
         app.include_router(create_debug_router(gui, AppConfig(_env_file=None)))
         client = TestClient(app)
-        resp = client.post("/api/debug/arm/command", json={"command": "HOME"})
+        resp = client.post("/api/debug/arm/command", json={"command": "GRIP"})
         assert resp.status_code == 503

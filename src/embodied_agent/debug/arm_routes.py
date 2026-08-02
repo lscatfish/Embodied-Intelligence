@@ -106,9 +106,6 @@ async def _dispatch_command(robot, cmd: str, args: list[str]) -> str:
         (d,) = _parse_args(args, 1, cmd)
         await robot.move_rel(0.0, 0.0, d)
         return "OK"
-    if cmd == "HOME":
-        await robot.go_home()
-        return "OK"
     if cmd == "GRIP":
         await robot.grip()
         return "OK"

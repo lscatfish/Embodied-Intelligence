@@ -122,13 +122,6 @@ class RobotClient(TcpLineClient):
         """从当前位置直线上升 N 米。"""
         return await self._send_motion(f"ASCEND,{distance}", speed_gear)
 
-    # ─── 快捷运动 ───
-
-    @logged("robot", level="debug")
-    async def go_home(self, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool:
-        """关节运动回原点（拍照位）。"""
-        return await self._send_motion("HOME", speed_gear)
-
     # ─── I/O 控制 ───
 
     @logged("robot", level="debug")
