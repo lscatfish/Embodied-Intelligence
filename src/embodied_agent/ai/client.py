@@ -39,7 +39,9 @@ class AIClient:
         # 兼容裸主机写法："localhost:1234/v1" / "127.0.0.1:1234" → 自动补 http://
         if "://" not in base_url:
             base_url = "http://" + base_url
-        self._client = AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s)
+        # max_retries=0：视觉推理数十秒级，SDK 默认 2 次重试会把一次超时放大成
+        # 3 倍计算量（issue #206）；失败一次即抛，重试与否由业务层决定
+        self._client = AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s, max_retries=0)
         self._base_url = base_url
         self._api_key = api_key
         self._timeout_s = timeout_s
@@ -62,7 +64,8 @@ class AIClient:
         self._max_tokens = max_tokens
         self._temperature = temperature
         if (base_url, api_key, timeout_s) != (self._base_url, self._api_key, self._timeout_s):
-            self._client = AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s)
+            # max_retries=0 同 __init__（issue #206）：不在 SDK 层隐式重试放大计算量
+            self._client = AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s, max_retries=0)
             self._base_url, self._api_key, self._timeout_s = base_url, api_key, timeout_s
 
     @property
