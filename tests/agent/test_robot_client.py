@@ -281,3 +281,58 @@ class TestShieldCancelSemantics:
         state.latency = 0.0
         assert await client.go_home() is True
         await client.disconnect()
+
+
+class TestReleaseDoubleSend:
+    """release() 双发兜底回归（issue #207）：物理层无回读校验，连发两次 RELEASE 防偶发丢失。"""
+
+    @pytest.mark.asyncio
+    async def test_release_sends_exactly_two_commands(self, smoke):
+        """真实 TCP 环路：一次 release() 发出 exactly 2 条 RELEASE，均等到 OK，间隔 ~0.3s。"""
+        state, port = smoke
+        client = RobotClient("127.0.0.1", port)
+        await client.establish()
+        assert await client.release() is True
+        await client.disconnect()
+
+        releases = [e for e in state.command_log if e["command"] == "RELEASE"]
+        assert len(releases) == 2, f"应发 2 条 RELEASE，实际: {[e['raw'] for e in state.command_log]}"
+        assert all(e["response"] == "OK" for e in releases)  # 两次都等到了响应
+        interval = releases[1]["time"] - releases[0]["time"]
+        assert 0.25 <= interval <= 1.0, f"双发间隔应 ~0.3s，实际 {interval:.3f}s"
+
+    @pytest.mark.asyncio
+    async def test_first_failure_still_sends_second(self):
+        """第一次回 ERROR：第二次仍补发且成功 → 返回 True（best-effort，不早退）。"""
+        client = RobotClient()
+        client._send_and_expect_ok = AsyncMock(side_effect=[RobotCommandError("ERROR,INJECTED"), True])
+        assert await client.release() is True
+        assert client._send_and_expect_ok.await_count == 2
+        client._send_and_expect_ok.assert_awaited_with("RELEASE")
+
+    @pytest.mark.asyncio
+    async def test_second_failure_after_first_success_returns_true(self):
+        """第一次 OK、第二次失败：不推翻第一次已确认状态 → 返回 True（与单发语义兼容）。"""
+        client = RobotClient()
+        client._send_and_expect_ok = AsyncMock(side_effect=[True, RobotCommandError("ERROR,INJECTED")])
+        assert await client.release() is True
+        assert client._send_and_expect_ok.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_both_fail_raises(self):
+        """两次都失败 → 抛 RobotCommandError（异常类型与单发一致），且确实尝试了 2 次。"""
+        client = RobotClient()
+        client._send_and_expect_ok = AsyncMock(
+            side_effect=[RobotCommandError("ERROR,INJECTED"), RobotCommandError("ERROR,INJECTED")]
+        )
+        with pytest.raises(RobotCommandError):
+            await client.release()
+        assert client._send_and_expect_ok.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_connection_error_on_first_still_sends_second(self):
+        """第一次通信异常（ConnectionError）：第二次仍补发；成功 → True。"""
+        client = RobotClient()
+        client._send_and_expect_ok = AsyncMock(side_effect=[ConnectionError("对端断开"), True])
+        assert await client.release() is True
+        assert client._send_and_expect_ok.await_count == 2

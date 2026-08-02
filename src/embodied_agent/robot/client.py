@@ -16,10 +16,15 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from embodied_agent.logging_utils import logged
 from embodied_agent.net.tcp_line_client import TcpLineClient
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.robot.speed import SpeedGear, normalize_speed_gear
+
+# RELEASE 双发间隔（秒）：指令层与物理层之间偶发丢失/未生效的兜底间隔（issue #207）
+_RELEASE_DOUBLE_SEND_INTERVAL_S = 0.3
 
 
 class RobotCommandError(RuntimeError):
@@ -133,7 +138,32 @@ class RobotClient(TcpLineClient):
 
     @logged("robot", level="debug")
     async def release(self) -> bool:
-        """吸盘释放。"""
+        """吸盘释放：连发两次 RELEASE 兜底（issue #207），间隔 ~0.3s，各自独立等 OK。
+
+        双发原因：吸盘控制链路全程"盲发"——Lua 侧 set_robot_io_status 写 IO 后
+        sleep 0.5s 直接回 OK，无回读校验，指令层 OK ≠ 物理层已释放（2026-08-02 实测：
+        指令层回 OK 但吸盘物理保持吸附约 5 分钟，同轮前 4 次释放均成功，属间歇性
+        丢包/未执行）。连发两次防中间环节偶发丢失/未生效，重复释放幂等无害。
+        Lua 侧写 IO 后回读校验的硬化是后续另一张票，本方法不改 Lua。
+
+        语义（与既有单发调用方兼容）：两次均 best-effort——第一次失败
+        （RobotCommandError/ConnectionError）仍补发第二次；任一次指令层 OK 即返回
+        True（第二次失败不推翻第一次已确认的状态）；两次都失败才抛异常，抛第二次的
+        异常，类型与单发一致（RobotCommandError 或 ConnectionError）。
+        """
+        first_exc: RobotCommandError | ConnectionError | None = None
+        try:
+            await self._send_and_expect_ok("RELEASE")
+        except (RobotCommandError, ConnectionError) as exc:
+            first_exc = exc  # 第一次失败不早退：间隔后仍补发第二次
+        await asyncio.sleep(_RELEASE_DOUBLE_SEND_INTERVAL_S)
+        if first_exc is None:
+            try:
+                await self._send_and_expect_ok("RELEASE")
+            except (RobotCommandError, ConnectionError):
+                pass  # 第二次兜底失败：第一次已指令层确认，维持返回 True
+            return True
+        # 第一次已失败：第二次是最后确认机会，失败原样上抛（异常类型与单发一致）
         return await self._send_and_expect_ok("RELEASE")
 
     @logged("robot", level="debug")

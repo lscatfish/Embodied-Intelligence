@@ -177,7 +177,9 @@ class AssemblyTaskRunner(BaseTask):
                 "place_failed",
                 f"{block_color}→{target_color} 异常（{_CONFIRMATION_LOG_TEXT[result.confirmation]}）",
             )
-            await self._speak_and_wait(f"{block_color}方块放置异常，跳过")
+            # 文案点明吸盘（issue #207）：复测异常的最常见物理原因是吸盘未释放
+            # （方块被带走、拍到空托盘），原"放置异常，跳过"不区分原因，现场无从排查
+            await self._speak_and_wait(f"{block_color}方块放置异常，吸盘可能未释放，请检查")
             return False
 
         if ctx.gui:
