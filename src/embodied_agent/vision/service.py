@@ -10,13 +10,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import hypot
 
+from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, PURPOSE_TRAY_FLOOR
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.backend import DetectBackend, EvidenceBackend
 from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import CalibrationNotReadyError
-from embodied_agent.vision.opencv.homography import PURPOSE_TRAY_BLOCK_TOP, PURPOSE_TRAY_FLOOR
 from embodied_agent.vision.vm_client import VmClient
 
 # 消歧距离阈值（基坐标，米）：已放置方块 20mm 内的同色物体判定为"已放置的方块"

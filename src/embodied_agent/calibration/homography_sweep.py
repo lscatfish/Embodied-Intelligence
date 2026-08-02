@@ -28,16 +28,22 @@ except ImportError:
     cv2 = None  # type: ignore[assignment]
 
 from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
-from embodied_agent.config import AppConfig
-from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
-from embodied_agent.vision.opencv.homography import (
+from embodied_agent.calibration.homography_catalog import (
     CALIB_DIR,
     PURPOSE_LABELS,
     PURPOSE_WAYPOINTS,
     PURPOSES,
     REPROJ_WARN_PX,
-    HomographyModel,
+    CatalogChange,
+    ChangeKind,
+    HomographyCatalog,
+    LayerDraft,
+    LayerRef,
+    LayerScope,
 )
+from embodied_agent.config import AppConfig
+from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
+from embodied_agent.vision.opencv.homography import HomographyModel
 
 
 class HomographySessionError(Exception):
@@ -163,6 +169,7 @@ class HomographySweepService:
         config: AppConfig | None = None,
         logger=None,
         homography_dir: str | None = None,
+        catalog: HomographyCatalog | None = None,
     ):
         self._robot = robot
         self._waypoints = waypoints
@@ -170,7 +177,10 @@ class HomographySweepService:
         self._detection = detection
         self._config = config
         self._logger = logger
-        self._base = homography_dir or str(CALIB_DIR)
+        self._catalog = catalog or HomographyCatalog(
+            homography_dir or CALIB_DIR,
+            on_change=self._reload_backend,
+        )
         self._session: HomographySession | None = None
 
     # ─── 内部 ───
@@ -189,11 +199,14 @@ class HomographySweepService:
             raise HomographySessionError("机器人服务未注入", status_code=503)
         return self._robot
 
-    def _reload_backend(self, waypoint: str) -> None:
+    def _reload_backend(self, change: CatalogChange) -> None:
         """标定写盘后热更新识别后端（免重启）。VM 模式下 VisionService 静默跳过。"""
         ctx = self._get_context()
         if ctx is not None:
-            ctx.vision.reload_calibration(waypoint)
+            if change.kind is ChangeKind.REMOVE:
+                ctx.vision.remove_calibration(change.waypoint)
+            else:
+                ctx.vision.reload_calibration(change.waypoint)
 
     # ─── 会话 ───
 
@@ -447,9 +460,7 @@ class HomographySweepService:
                 f"confirmed 点 {len(pairs)}/{session.total_points} 低于 {min_ratio:.0%}，"
                 "覆盖率偏低，建议复核采集点（失败/剔除过多会拉低标定可信度）"
             )
-        model = HomographyModel(
-            waypoint=session.waypoint, layer=session.layer_name, anchor_z=z, purpose=session.purpose
-        )
+        model = HomographyModel()
         try:
             # CPU 密集求解卸载到工作线程，不阻塞事件循环
             reproj = await asyncio.to_thread(model.calibrate, pairs)
@@ -457,13 +468,16 @@ class HomographySweepService:
             raise HomographySessionError(f"标定失败（点对可能退化/重复）: {exc}") from exc
         # 位移补偿基准：观察位点位即工作时的基准拍照位（此前从未写入，补偿一直空转）
         wp = self._waypoints.get(session.waypoint)
-        if wp is not None:
-            model.calibration_pose = (wp.x, wp.y)
-        await asyncio.to_thread(model.save, self._base)
-        # 作用域首层自动成为默认层；后续层不抢默认（用户在层列表显式切换）
-        if HomographyModel.default_layer_name(session.waypoint, self._base, purpose=session.purpose) is None:
-            HomographyModel.set_default_layer(session.waypoint, session.layer_name, self._base, purpose=session.purpose)
-        self._reload_backend(session.waypoint)
+        calibration_pose = (wp.x, wp.y) if wp is not None else None
+        await asyncio.to_thread(
+            self._catalog.publish,
+            LayerDraft(
+                ref=LayerRef(LayerScope(session.waypoint, session.purpose), session.layer_name),
+                model=model,
+                anchor_z=z,
+                calibration_pose=calibration_pose,
+            ),
+        )
         waypoint, layer_name = session.waypoint, session.layer_name
         purpose, purpose_label = session.purpose, PURPOSE_LABELS.get(session.purpose or "", "")
         self._session = None

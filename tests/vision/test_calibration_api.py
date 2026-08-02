@@ -177,13 +177,12 @@ class TestHomographyCalibrationAPI:
         assert "reprojection_error_px" in data
         # finish 后热更新识别后端（免重启）+ 首层自动成为默认层
         gui.get_context.return_value.vision.reload_calibration.assert_called_with("source_area_obs")
-        from embodied_agent.vision.opencv.homography import HomographyModel
+        from embodied_agent.calibration.homography_catalog import HomographyCatalog
 
-        assert HomographyModel.default_layer_name("source_area_obs", tmp_path) == "default"
+        layer = HomographyCatalog(tmp_path).inspect("source_area_obs").scope().default
+        assert layer.ref.name == "default"
         # anchor_z 取自 anchor 时刻法兰 Z（夹具 0.09m）
-        model = HomographyModel(waypoint="source_area_obs", layer="default")
-        assert model.load(tmp_path)
-        assert model.anchor_z == pytest.approx(0.09)
+        assert layer.anchor_z == pytest.approx(0.09)
         # 健康流程无质量门警告（issue #190）
         assert data["warnings"] == []
 
@@ -203,11 +202,10 @@ class TestHomographyCalibrationAPI:
         resp = client.post("/api/calibration/homography/finish", json={"anchor_z": 0.123})
         assert resp.status_code == 200
 
-        from embodied_agent.vision.opencv.homography import HomographyModel
+        from embodied_agent.calibration.homography_catalog import HomographyCatalog
 
-        model = HomographyModel(waypoint="source_area_obs", layer="default")
-        assert model.load(tmp_path)
-        assert model.anchor_z == pytest.approx(0.123)
+        layer = HomographyCatalog(tmp_path).inspect("source_area_obs").scope().default
+        assert layer.anchor_z == pytest.approx(0.123)
 
     def test_finish_with_degenerate_points_returns_400(self, calibration_app):
         """所有点像素坐标相同（冒烟服务返回同一张图）→ 标定退化，应返回 400 而非 500。"""
@@ -380,11 +378,11 @@ class TestCalibrationTargets:
         assert resp.status_code == 200
         assert resp.json()["purpose"] == "tray_floor"
 
-        from embodied_agent.vision.opencv.homography import HomographyModel
+        from embodied_agent.calibration.homography_catalog import HomographyCatalog
 
         # 层文件物理隔离在用途子文件夹
         assert (tmp_path / "target_area_obs" / "tray_floor" / "02.json").exists()
-        assert HomographyModel.purpose_layer_name("target_area_obs", "tray_floor", tmp_path) == "02"
+        assert HomographyCatalog(tmp_path).inspect("target_area_obs").scope("tray_floor").default.ref.name == "02"
         # 首层靠排序缺省，未必落 _meta.json；落了则默认标记按作用域记录且无 #132 指针字段
         meta_path = tmp_path / "target_area_obs" / "_meta.json"
         if meta_path.exists():

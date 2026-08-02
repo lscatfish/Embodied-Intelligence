@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import pytest
 
+from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
+from embodied_agent.vision.opencv.homography import HomographyModel
 from embodied_agent.vision.service import VisionService, WorldState
 
 
@@ -62,9 +64,17 @@ def test_opencv_readiness_requires_default_layers_and_each_needed_color_profile(
         '{"colors":{"RED":{"samples":[{"ranges":[{"H":[0,10],"S":[80,255],"V":[80,255]}],"area":1000}]}}}',
         encoding="utf-8",
     )
+    catalog = HomographyCatalog(tmp_path / "homography")
+    catalog.publish(
+        LayerDraft(
+            LayerRef(LayerScope("source_area_obs"), "default"),
+            HomographyModel.from_matrix([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+            anchor_z=0.0,
+        )
+    )
     backend = OpenCVDetectBackend(
-        models={"source_area_obs@default": object()},
-        defaults={"source_area_obs": "default"},
+        calibrations=catalog.inventory(),
+        catalog=catalog,
         color_profiles=ColorProfileStore(base_dir=color_dir),
     )
 

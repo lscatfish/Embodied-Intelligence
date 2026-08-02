@@ -217,7 +217,7 @@ class VisionService:
 
 调用流程：
 
-1. 按观察位解析指定层；未指定 `layer` 时使用该观察位的默认 Homography。
+1. 从 `HomographyCatalog` 发布给后端的不可变目录快照中，按观察位和用途解析指定层；未指定 `layer` 时使用该作用域的默认 Homography。
 2. 通过 `VmClient` 执行一次 `CAPTURE`，读取本次最新图片。
 3. 颜色统一经 `to_en` 归一化。
 4. `DetectionService.detect(image, color, waypoint, policy=PROFILE_THEN_DEFAULT)` 返回像素候选与本次使用的档案状态（`calibrated` / `default`；九点标定 sweep 兜底命中时为第三个值 `fallback`，表示档案未命中、由 `UNION` 兜底检出，档案仍需到颜色标定页核查重采，issue #129）。
@@ -345,11 +345,15 @@ src/embodied_agent/vision/
 ├── colors.py               # ZH_TO_EN 映射与 to_en / to_zh
 ├── transformer.py          # CoordinateTransformer（旧预留文件，现役用 transform/coordinate.py）
 └── opencv/
-    ├── backend.py          # OpenCVDetectBackend（CAPTURE+DetectionService+homography+位移补偿）
+    ├── backend.py          # OpenCVDetectBackend（CAPTURE+DetectionService+标定目录快照+位移补偿）
     ├── detection_service.py # DetectionService：色块检测统一入口 + SearchPolicy
     ├── detector.py         # ColorDetector（HSV 颜色块检测管线）
-    ├── homography.py       # HomographyModel（单应性标定+像素→世界坐标映射）
+    ├── homography.py       # HomographyModel（纯数学：单应性求解+像素→世界坐标映射）
     └── color_profile.py    # 颜色档案：按观察位采样、持久化、编译
+
+src/embodied_agent/calibration/
+├── homography_catalog.py  # HomographyCatalog（层作用域/默认层/持久化/迁移/热更新）
+└── homography_sweep.py    # HomographySweepService（扫点会话与求解编排）
 
 src/embodied_agent/gui/
 └── routes.py               # /api/images/*、颜色识别调试会话、标定与业务端点

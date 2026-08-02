@@ -24,13 +24,14 @@ class TestOpenCVSmokeEndToEnd:
     @pytest.fixture
     def calibrated_backend(self, tmp_path):
         """完成标定的 OpenCV 后端。"""
+        from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
         from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
         from embodied_agent.vision.opencv.color_profile import ColorProfileStore
         from embodied_agent.vision.opencv.detector import ColorDetector
         from embodied_agent.vision.opencv.homography import HomographyModel
 
         # 模拟 9 点标定（3x3 网格）
-        model = HomographyModel(waypoint="source_area_obs")
+        model = HomographyModel()
         pairs = []
         for row in range(3):
             for col in range(3):
@@ -41,15 +42,18 @@ class TestOpenCVSmokeEndToEnd:
                 pairs.append(((u, v), (x_mm, y_mm)))
         reproj = model.calibrate(pairs)
         assert reproj < 1.0
-        model.save(base_dir=tmp_path)
-
-        # 验证 load 往返
-        loaded = HomographyModel(waypoint="source_area_obs")
-        assert loaded.load(base_dir=tmp_path)
-        assert loaded.is_calibrated
+        catalog = HomographyCatalog(tmp_path / "homography")
+        catalog.publish(
+            LayerDraft(
+                LayerRef(LayerScope("source_area_obs"), "default"),
+                model,
+                anchor_z=0.0,
+            )
+        )
+        assert catalog.inspect("source_area_obs").scope().default.model.is_calibrated
 
         backend = OpenCVDetectBackend.load_all(
-            base_dir=str(tmp_path),
+            base_dir=str(catalog.root),
             image_dir=str(tmp_path),
             detector=ColorDetector(),
             color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"),  # 隔离真实标定数据

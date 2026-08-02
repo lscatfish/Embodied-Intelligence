@@ -546,6 +546,8 @@ class AgentLogger:
 | POST | `/api/calibration/homography/exclude` | 复核环节剔除误识别点 `{index}`（置 `skipped`，`fail_reason="人工剔除（误识别）"`）；仅 review（复核）阶段可用，其他阶段返回 400（前端剔除按钮也只在 review 阶段显示） |
 | POST | `/api/calibration/homography/finish` | 求解并保存标定层；会话带 `purpose` 时存入 `{waypoint}/{purpose}/{layer}.json`，否则平铺；首层自动成该作用域默认层；保存后热更新识别后端免重启。可选请求体 `{anchor_z?}`（米）：手动修正层高度，缺省取 anchor 时刻法兰 Z（前端会话区提供 anchor Z 输入框，mm） |
 | DELETE | `/api/calibration/homography/{waypoint}` | 删除该观察位全部标定层 |
+
+这些端点的路径、请求体和响应字段保持稳定；内部统一通过 `HomographyCatalog` 完成查询、发布、默认层切换和删除。目录在持久化成功后通知视觉后端重载对应观察位快照，路由不直接拼接或删除标定文件。
 | GET | `/api/eai_box/env` | 读取 bridge_dist `.env` |
 | POST | `/api/eai_box/env` | 保存 bridge_dist `.env` |
 | POST | `/api/eai_box/test` | 测试 AI 盒子 SSH 连接 `{ip, user, password}` |

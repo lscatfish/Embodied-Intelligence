@@ -15,6 +15,7 @@ from embodied_agent.agent.tasks import AssemblyTaskRunner, SceneRecognitionTask
 from embodied_agent.agent.tasks.assembly_step import AssemblyStepExecutor
 from embodied_agent.agent.tasks.color_recognition_debug import ColorRecognitionDebugSession
 from embodied_agent.ai.models import AssemblyResult, AssemblyTask, IntentResult, SceneResult
+from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.robot.service import RobotService
@@ -25,6 +26,7 @@ from embodied_agent.vision.colors import ZH_TO_EN, to_en, to_zh
 from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
+from embodied_agent.vision.opencv.homography import HomographyModel
 from embodied_agent.vision.service import VisionService, WorldState
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
 
@@ -324,30 +326,28 @@ async def test_color_recognition_debug_session_keeps_world_state_for_two_step_am
     """第二步应排除第一步放到黄托盘上的红块，并选中真正的红托盘。"""
 
     class AmbiguousOpenCVBackend(OpenCVDetectBackend):
-        def __init__(self, image_path, color_profiles):
-            # 用途文件夹隔离（issue #159）：目标区按用途作用域键注册 + 逐用途默认层标记
-            models = {
-                "source_area_obs@default": object(),
-                "target_area_obs@tray_floor:default": object(),
-                "target_area_obs@tray_block_top:default": object(),
-            }
+        def __init__(self, image_path, color_profiles, homography_dir):
+            catalog = HomographyCatalog(homography_dir)
+            model = HomographyModel.from_matrix([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+            for waypoint, purpose, anchor_z in (
+                ("source_area_obs", None, 0.23),
+                ("target_area_obs", "tray_floor", 0.23),
+                ("target_area_obs", "tray_block_top", 0.24),
+            ):
+                catalog.publish(
+                    LayerDraft(
+                        LayerRef(LayerScope(waypoint, purpose), "default"),
+                        model,
+                        anchor_z=anchor_z,
+                    )
+                )
             super().__init__(
-                models=models,
-                defaults={
-                    "source_area_obs": "default",
-                    "target_area_obs#tray_floor": "default",
-                    "target_area_obs#tray_block_top": "default",
-                },
+                calibrations=catalog.inventory(),
+                catalog=catalog,
                 color_profiles=color_profiles,
             )
             self._test_image_path = str(image_path)
             self._calls = {}
-
-        def purpose_layer(self, waypoint, purpose):
-            return "default"  # 不读盘：本测试的层只活在内存 models 里
-
-        def place_anchor_z(self, waypoint):
-            return 0.24  # 槽内物块层已标定的放置工作高度（缺层语义由专用测试覆盖）
 
         async def detect_with_evidence(self, color, waypoint, capture_pose, *, layer=None, purpose=None):
             color_en = to_en(color)
@@ -401,7 +401,11 @@ async def test_color_recognition_debug_session_keeps_world_state_for_two_step_am
             json.dumps({"colors": {color: {"samples": [sample]} for color in colors}}),
             encoding="utf-8",
         )
-    backend = AmbiguousOpenCVBackend(vm._image_path, ColorProfileStore(base_dir=color_dir))
+    backend = AmbiguousOpenCVBackend(
+        vm._image_path,
+        ColorProfileStore(base_dir=color_dir),
+        tmp_path / "homography",
+    )
     ctx.vision = VisionService(vm, backend, ctx.world)
     session = ColorRecognitionDebugSession(ctx)
 

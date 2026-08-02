@@ -19,6 +19,32 @@ def make_red_block_image(center=(320, 240), size_px=60):
     return img
 
 
+def make_backend(tmp_path, *, calibration_pose=None, anchor_z=0.0):
+    """通过标定层目录公开接口装配一个真实 OpenCV 后端。"""
+    from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
+    from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+    from embodied_agent.vision.opencv.homography import HomographyModel
+
+    model = HomographyModel.from_matrix(
+        np.array([[0.5, 0, 0], [0, 0.5, 0], [0, 0, 1]], dtype=np.float64),
+        reprojection_error=0.5,
+    )
+    catalog = HomographyCatalog(tmp_path / "homography")
+    catalog.publish(
+        LayerDraft(
+            LayerRef(LayerScope("obs"), "default"),
+            model,
+            anchor_z=anchor_z,
+            calibration_pose=calibration_pose,
+        )
+    )
+    return OpenCVDetectBackend(
+        calibrations=catalog.inventory(),
+        image_dir=str(tmp_path),
+        catalog=catalog,
+    )
+
+
 class TestDetectUsesToThread:
     """detect() 内 CPU 密集操作不阻塞事件循环。"""
 
@@ -26,19 +52,10 @@ class TestDetectUsesToThread:
     async def test_detect_does_not_block_loop(self, tmp_path):
         """detect 执行期间事件循环仍能处理其他协程。"""
         from embodied_agent.robot.pose import RobotPose
-        from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
-        from embodied_agent.vision.opencv.homography import HomographyModel
-
-        model = HomographyModel(waypoint="obs")
-        model._matrix = np.array([[0.5, 0, 0], [0, 0.5, 0], [0, 0, 1]], dtype=np.float64)
-        model._reproj_error = 0.5
-
         img = make_red_block_image()
         cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
 
-        backend = OpenCVDetectBackend(
-            models={"obs@default": model}, defaults={"obs": "default"}, image_dir=str(tmp_path)
-        )
+        backend = make_backend(tmp_path)
 
         # 并发：detect + 一个 sleep(0) 协程
         loop_responsive = False
@@ -63,20 +80,10 @@ class TestDetectWithDisplacement:
     @pytest.mark.asyncio
     async def test_detect_applies_displacement(self, tmp_path):
         from embodied_agent.robot.pose import RobotPose
-        from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
-        from embodied_agent.vision.opencv.homography import HomographyModel
-
-        model = HomographyModel(waypoint="obs")
-        model._matrix = np.array([[0.5, 0, 0], [0, 0.5, 0], [0, 0, 1]], dtype=np.float64)
-        model._reproj_error = 0.5
-        model.calibration_pose = (0.300, 0.100)
-
         img = make_red_block_image(center=(320, 240))
         cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
 
-        backend = OpenCVDetectBackend(
-            models={"obs@default": model}, defaults={"obs": "default"}, image_dir=str(tmp_path)
-        )
+        backend = make_backend(tmp_path, calibration_pose=(0.300, 0.100))
 
         # 无位移：capture_pose=calibration_pose → 320*0.5=160mm → 0.160m
         pose_calib = RobotPose(x=0.300, y=0.100, z=0.15, qw=1.0)
@@ -93,20 +100,11 @@ class TestDetectWithDisplacement:
     @pytest.mark.asyncio
     async def test_detect_without_calibration_pose_skips_compensation(self, tmp_path):
         from embodied_agent.robot.pose import RobotPose
-        from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
-        from embodied_agent.vision.opencv.homography import HomographyModel
-
-        model = HomographyModel(waypoint="obs")
-        model._matrix = np.array([[0.5, 0, 0], [0, 0.5, 0], [0, 0, 1]], dtype=np.float64)
-        model._reproj_error = 0.5
-        # calibration_pose 为 None → 不补偿（无论 capture_pose 为何）
-
         img = make_red_block_image(center=(320, 240))
         cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
 
-        backend = OpenCVDetectBackend(
-            models={"obs@default": model}, defaults={"obs": "default"}, image_dir=str(tmp_path)
-        )
+        # calibration_pose 为 None → 不补偿（无论 capture_pose 为何）
+        backend = make_backend(tmp_path)
 
         pose = RobotPose(x=0.350, y=0.100, z=0.15, qw=1.0)
         results = await backend.detect("RED", "obs", pose)
@@ -119,19 +117,10 @@ class TestDetectReturnsAnchorZ:
     @pytest.mark.asyncio
     async def test_z_is_layer_anchor_z(self, tmp_path):
         from embodied_agent.robot.pose import RobotPose
-        from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
-        from embodied_agent.vision.opencv.homography import HomographyModel
-
-        model = HomographyModel(waypoint="obs", anchor_z=0.231)
-        model._matrix = np.array([[0.5, 0, 0], [0, 0.5, 0], [0, 0, 1]], dtype=np.float64)
-        model._reproj_error = 0.5
-
         img = make_red_block_image(center=(320, 240))
         cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
 
-        backend = OpenCVDetectBackend(
-            models={"obs@default": model}, defaults={"obs": "default"}, image_dir=str(tmp_path)
-        )
+        backend = make_backend(tmp_path, anchor_z=0.231)
 
         pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1.0)
         results = await backend.detect("RED", "obs", pose)

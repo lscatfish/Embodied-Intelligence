@@ -34,7 +34,7 @@ class TestRealCalibrationAccuracy:
         from embodied_agent.vision.opencv.homography import HomographyModel
 
         detector = ColorDetector()
-        model = HomographyModel(waypoint="integration_test")
+        model = HomographyModel()
 
         pairs = []
         for img_path in real_images[:9]:

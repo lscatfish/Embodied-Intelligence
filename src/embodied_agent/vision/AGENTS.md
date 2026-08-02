@@ -11,10 +11,11 @@
 - `service.py` — VisionService（检测路由 + 同色消歧，消歧阈值 20mm 基坐标）+ WorldState（已放置状态/建图缓存，唯一事实来源）；`confirm_placed` 已引入空检出双帧确认（首帧空则重拍复核，两帧皆空才判成功，issue #193）
 - `models.py` — VisionObject/BlockObject/TrayObject 数据类（携带绝对坐标、capture_pose，可产出 PickTarget）
 - `colors.py` — 颜色映射：中文（AI 输出/播报，兼容“红”/“红色”等六色别名）↔ 英文大写（VM 命令）
-- `opencv/backend.py` — OpenCVDetectBackend：组合 detector + homography，像素级检测委托 `DetectionService`；多层标定（"waypoint@layer"）+ 用途层解析（`tray_floor` / `tray_block_top`），支持标定热更新
+- `opencv/backend.py` — OpenCVDetectBackend：组合 detector + 标定层目录不可变快照，像素级检测委托 `DetectionService`；按观测点/用途/层解析，支持标定热更新
 - `opencv/detection_service.py` — `DetectionService`：色块检测统一入口（构造注入 detector + color_profiles），显式 `SearchPolicy` 策略；`find_candidates` 供颜色标定页用
 - `opencv/detector.py` — HSV 颜色块检测管线（6 色同逻辑，仅阈值不同）
-- `opencv/homography.py` — HomographyModel：像素 → 世界坐标映射；标定存 `data/calibration/homography/{waypoint}/{layer}.json`（无用途观察位平铺）或 `{waypoint}/{purpose}/{layer}.json`（有用途观察位按用途分子文件夹），`_meta.json` 记录 `default_layer`（平铺作用域）与 `purpose_defaults`（用途作用域），issue #159 已取代 #132 的 `purpose_layers` 指针方案
+- `opencv/homography.py` — HomographyModel：纯数学模型，只负责单应性求解、像素 → 世界坐标与角度变换；不持有层身份、工作高度、文件存储或热更新生命周期
+- `../calibration/homography_catalog.py` — HomographyCatalog：标定层目录，统一拥有层作用域、默认选择、JSON 持久化、旧格式迁移与写后热更新通知；对消费者提供不可变聚合视图
 - `opencv/color_profile.py` — 颜色档案：标定时采样 HSV 分布，检测时编译为过滤档案；存 `data/calibration/colors/{waypoint}.json`
 
 ## 关键约定
@@ -31,9 +32,9 @@
 
 - **多层标定与层用途（issue #159）**：同一观察位可在不同高度各建一层，有用途观察位按用途分子文件夹存储，运行时按（用途, 层）取模型。
   - 机制基石：扫点时标记物全程静止、相机纯平移，世界坐标由机械臂恒等式 `world = F + (P_obs − Pᵢ)` 合成，因此任意高度平面都可用同一流程建层（色卡平放槽底 = 托盘底板层；物块放槽里 = 槽内物块层）。
-  - 用途枚举与物理含义：`tray_floor`（托盘底板层，槽底，即物块下表面）与 `tray_block_top`（槽内物块层，物块上表面）。`PURPOSE_LABELS` 提供中文标签，`PURPOSE_WAYPOINTS = {"target_area_obs"}` 定义在 `homography.py`（从 `routes.py` 移入）。
+  - 用途枚举与物理含义：`tray_floor`（托盘底板层，槽底，即物块下表面）与 `tray_block_top`（槽内物块层，物块上表面）。`PURPOSE_LABELS` 提供中文标签，`PURPOSE_WAYPOINTS = {"target_area_obs"}` 定义在 `calibration/homography_catalog.py`。
   - 存储契约：无用途观察位仍平铺 `{waypoint}/{layer}.json`；有用途观察位按 `{waypoint}/{purpose}/{layer}.json` 隔离；`_meta.json` 的 `purpose_layers` 指针字段已退役。平铺作用域用 `default_layer` 标记默认层，用途作用域用 `purpose_defaults: {purpose: layer}` 标记默认层。有用途观察位目录下的平铺旧文件一律无视（不扫描/不列举/不加载）。
-  - 层管理 API：`set_purpose_layer` 已删除；`purpose_layer_name` 改为"用途文件夹的默认层"；`list_layers` / `default_layer_name` / `set_default_layer` / `delete_layer` 全部加 `purpose` 参数；`delete_layer` 删空用途文件夹时移除空目录。
+  - 层管理接口：调用方只通过 `HomographyCatalog.inspect/inventory/publish/choose_default/discard_layer/discard_waypoint` 管理生命周期；`HomographyModel` 不提供存储兼容包装。删空用途文件夹时目录同步移除。
   - 消费点：`find_tray` / `detect_trays` / `confirm_placed` / `find_tray_detailed` 缺省时按 `tray_floor` 取层解算托盘 XY；`place_anchor_z()` 提供 `tray_block_top` 文件夹默认层的 `anchor_z`，由 `VisionService._wrap_tray` 覆写为 `TrayObject.z`（放置工作高度）。
   - 零跨用途回退（issue #159）：`OpenCVDetectBackend.place_anchor_z` 不再回退默认层，缺槽内物块层返回 `None`；`VisionService._wrap_tray` 在 `place_anchor_z` 为 `None` 时抛 `CalibrationNotReadyError`（`purpose=PURPOSE_TRAY_BLOCK_TOP`）。显式传层的调试/校核路径不做 z 覆写。
   - 链路签名：`detect` / `detect_with_evidence` 新增 `purpose` 关键字参数；`DetectBackend` 与 `EvidenceBackend` 协议同步增加；`VmDetectAdapter` 忽略该参数（VM 无层概念）。`CalibrationNotReadyError` 新增 `purpose` 字段，错误消息含用途标签。`runtime_readiness` 对有用途观察位按用途逐条检查（item 新增 `purpose` 字段）。

@@ -71,11 +71,12 @@ vision/service.py            VisionService + WorldState：find_block/find_tray/c
 vision/backend.py            DetectBackend Protocol（vm/opencv 切换接口）
 vision/opencv/detector.py    OpenCV HSV 颜色检测管线（6 色复用，高斯模糊+形态学+轮廓+minAreaRect）
 vision/opencv/detection_service.py DetectionService：色块检测统一入口 + SearchPolicy（PROFILE_THEN_DEFAULT / UNION / DEFAULT_ONLY）
-vision/opencv/homography.py  HomographyModel（单应性标定+像素→世界坐标映射+持久化）
-vision/opencv/backend.py     OpenCVDetectBackend（CAPTURE+DetectionService+homography+位移补偿）
+vision/opencv/homography.py  HomographyModel（纯数学：单应性求解+像素→世界坐标映射）
+vision/opencv/backend.py     OpenCVDetectBackend（CAPTURE+DetectionService+标定目录快照+位移补偿）
 vision/colors.py             中英颜色映射（红 ↔ RED）
 calibration/offset.py        CalibrationService：固定偏移校核（识别→理论位→示教微调→样本→平均→offset.json 热更新）
 calibration/grid_shapes.py   GridShape 扫点网格形状对象体系（注册表按名解析；grid3x3/ring8/cross5/grid4x4，N 点扩展只动这里）
+calibration/homography_catalog.py HomographyCatalog 标定层目录（作用域/默认层/持久化/迁移/热更新生命周期）
 calibration/homography_sweep.py HomographySweepService 标定扫点会话服务（会话 dataclass + 网格/合成/检测/求解编排，issue #127 从 gui/routes.py 提取）
 ai/client.py                 AIClient（AsyncOpenAI）
 speech/client.py             SpeechClient（WS 事件分发，自动重连）
