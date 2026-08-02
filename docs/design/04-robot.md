@@ -68,7 +68,7 @@ Lua 脚本调用 `tcp.server.listen(LISTEN_PORT)` 监听，PC 以 `asyncio.open_
 | 上升 | `ASCEND,distance[,speed_gear]\n` | 从当前位置直线上升 N 米 |
 | 回原点 | `HOME[,speed_gear]\n` | 关节运动回启动时记录的原点（拍照位） |
 | 吸盘吸取 | `GRIP\n` | 开启吸盘（Tool DO `T_DI/O_01`） |
-| 吸盘释放 | `RELEASE\n` | 关闭吸盘 |
+| 吸盘释放 | `RELEASE\n` | 关闭吸盘（PC 侧 `release()` 连发两次、间隔 ~0.3s 各自等 OK：Lua 写 IO 后无回读校验，指令层 OK ≠ 物理已释放，双发防偶发丢失/未生效，幂等无害，issue #207） |
 | 查询位姿 | `GETPOSE\n` | 返回当前末端位姿（必有 `POSE,...` 回执） |
 | 光源开 | `LIGHT_ON\n` | User DO `U_DO_00` = 1 |
 | 光源关 | `LIGHT_OFF\n` | User DO `U_DO_00` = 0 |
