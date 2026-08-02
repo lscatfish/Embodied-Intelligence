@@ -23,11 +23,15 @@ def load_replay_pool(
     skip_waypoints: set[str] | None = None,
     repeat_filenames: set[str] | None = None,
     order: list[str] | None = None,
+    drop_filenames: set[str] | None = None,
 ) -> dict:
     """把管线测试集目录装进 VM 冒烟服务，返回池状态快照。
 
     skip_waypoints：不从池装载这些点位的照片——业务行为演进（如建图位姿去重，
     issue #187）后不再在这些站位拍照，对应的录制照片按新 CAPTURE 序列剔除。
+    drop_filenames：按文件名剔除单张照片——业务行为演进（如站位外循环一图多色建图，
+    issue #208）后同站位只拍一张，录制时"每色每站位一张"的冗余照片逐张剔除
+    （skip_waypoints 是点位级剔除，表达不了"同点位保留首张、剔除其余"）。
     repeat_filenames：这些文件名的照片各喂两次——confirm_placed 空检出双帧确认
     （issue #193）后业务复测会拍两帧，录制场景在两帧之间静态（臂停在观察位未动），
     同一张录制照喂两次即忠实回放。显式按文件名指定（不用位置启发式）：与 order
@@ -45,6 +49,11 @@ def load_replay_pool(
         (p for p in timeline["photos"] if p.get("capture_event_idx") is not None and p.get("waypoint") not in skip),
         key=lambda p: p["capture_event_idx"],
     )
+    drop = drop_filenames or set()
+    unknown_drop = drop - {p["filename"] for p in photos}
+    if unknown_drop:
+        raise ValueError(f"drop_filenames 含过滤后照片中不存在的文件名: {sorted(unknown_drop)}")
+    photos = [p for p in photos if p["filename"] not in drop]
     if order is not None:
         by_name = {p["filename"]: p for p in photos}
         if len(order) != len(photos) or set(order) != set(by_name):
