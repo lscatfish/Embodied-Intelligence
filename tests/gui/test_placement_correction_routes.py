@@ -266,6 +266,24 @@ def test_approach_margin_is_validated_and_persisted(placement_client):
     assert store.load_settings()["approach_margin_mm"] == 5.0
 
 
+def test_sample_activation_is_rejected_during_held_manual_session(placement_client):
+    client, _service, _robot, _store = placement_client
+    payload = {"block_color": "RED", "tray_color": "BLUE", "scene_confirmed": True}
+    client.post("/api/placement-correction/session/start", json=payload)
+    completed = client.post("/api/placement-correction/session/confirm").json()
+    sample_id = completed["sample"]["id"]
+    client.post("/api/placement-correction/session/continue")
+    client.post("/api/placement-correction/session/start", json=payload)
+
+    response = client.post(
+        f"/api/placement-correction/samples/{sample_id}/activation",
+        json={"active": False, "force": False},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["reason"] == "session_active"
+
+
 @pytest.mark.asyncio
 async def test_cancel_during_automatic_stops_after_current_atomic_command_and_keeps_suction(tmp_path):
     class BlockingRobot(_RobotBoundary):
@@ -337,3 +355,4 @@ async def test_sample_write_failure_keeps_object_held_at_current_pose(tmp_path):
     assert robot.pose == pose_before
     assert not any(command[0] == "release" for command in robot.commands)
     assert store.load_samples() == []
+    assert not list(store.evidence_dir.glob("*"))

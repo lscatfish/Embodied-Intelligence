@@ -48,6 +48,9 @@ class VisionSelectionResult:
     layer: str | None = None
     purpose: str | None = None  # 解算所用层的用途文件夹（issue #159）
     color_profile: str | None = None
+    calibration_pose: RobotPose | None = None
+    capture_pose: RobotPose | None = None
+    displacement_xy_m: tuple[float, float] = (0.0, 0.0)
 
 
 class WorldState:
@@ -434,6 +437,9 @@ class VisionService:
         result.layer = getattr(batch, "layer", layer)
         result.purpose = getattr(batch, "purpose", purpose)
         result.color_profile = getattr(batch, "color_profile", None)
+        result.calibration_pose = getattr(batch, "calibration_pose", None)
+        result.capture_pose = getattr(batch, "capture_pose", capture_pose)
+        result.displacement_xy_m = tuple(getattr(batch, "displacement_xy_m", (0.0, 0.0)))
         return result
 
     def _select(

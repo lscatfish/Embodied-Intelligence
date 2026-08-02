@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import numpy as np
 
@@ -292,11 +292,30 @@ class PlacementCorrectionStore:
         self.save_sample(sample)
 
     def delete_sample(self, sample_id: str) -> bool:
+        self._validate_sample_id(sample_id)
         path = self.samples_dir / f"{sample_id}.json"
         if not path.exists():
+            self.delete_evidence(sample_id)
             return False
         path.unlink()
+        self.delete_evidence(sample_id)
         return True
+
+    def delete_evidence(self, sample_id: str) -> None:
+        """删除样本绑定的机制证据；UUID 仅作为固定文件名前缀，不参与路径拼接。"""
+        self._validate_sample_id(sample_id)
+        if self.evidence_dir.is_dir():
+            for path in self.evidence_dir.glob(f"{sample_id}_*"):
+                if path.is_file():
+                    path.unlink()
+
+    @staticmethod
+    def _validate_sample_id(sample_id: str) -> None:
+        try:
+            if str(UUID(sample_id)) != sample_id:
+                raise ValueError
+        except (ValueError, AttributeError) as exc:
+            raise ValueError("放置校正样本 ID 必须是规范 UUID") from exc
 
     def current_correction(self, layer_fingerprints: dict[str, str]) -> RigidCorrection:
         active = [

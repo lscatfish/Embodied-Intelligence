@@ -14,6 +14,7 @@ from embodied_agent.gui.log_reader import normalize_entry
 from embodied_agent.gui.log_visibility import VisibilityPolicy
 from embodied_agent.gui.logger import AgentLogger
 from embodied_agent.gui.ops.speech_service import LocalSpeechServiceManager
+from embodied_agent.robot.operation_gate import RobotOperationGate
 from embodied_agent.robot.waypoint import WaypointManager
 
 # EAI_BOX 被动探活：盒子心跳 5s 一拍，>10s 无推送（容忍丢一拍）判失联
@@ -39,6 +40,7 @@ class GuiServer:
         self.sio = socketio.AsyncServer(async_mode="asgi", cors_allowed_origins="*")
         self._orchestrator = None
         self._placement_correction = None
+        self.robot_operation_gate = RobotOperationGate()
         self._emit_tasks: set = set()
         # EAI_BOX 最近一次推送时间（monotonic）；None = 从未收到
         self._eai_box_last_seen: float | None = None

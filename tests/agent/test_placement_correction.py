@@ -89,3 +89,37 @@ def test_store_keeps_one_atomic_schema_file_per_sample_and_derives_mean(tmp_path
     )
     assert not (tmp_path / "placement_correction" / "offset.json").exists()
 
+
+def test_deleting_sample_also_deletes_its_bound_evidence(tmp_path) -> None:
+    store = PlacementCorrectionStore(tmp_path)
+    sample = PlacementSample.create(
+        block_color="RED",
+        tray_color="BLUE",
+        layer_fingerprints={"source": "a", "tray_floor": "b", "tray_block_top": "c"},
+        raw_pose=_pose(),
+        approach_pose=_pose(z=0.002),
+        actual_pose=_pose(),
+        correction=RigidCorrection(),
+        abnormal=False,
+        active=True,
+        evidence={},
+    )
+    store.save_sample(sample)
+    store.evidence_dir.mkdir(parents=True)
+    evidence = store.evidence_dir / f"{sample.id}_block.jpeg"
+    evidence.write_bytes(b"evidence")
+
+    assert store.delete_sample(sample.id) is True
+    assert not evidence.exists()
+
+
+def test_invalid_sample_id_cannot_expand_evidence_delete_scope(tmp_path) -> None:
+    store = PlacementCorrectionStore(tmp_path)
+    store.evidence_dir.mkdir(parents=True)
+    evidence = store.evidence_dir / "legitimate_block.jpeg"
+    evidence.write_bytes(b"evidence")
+
+    with pytest.raises(ValueError, match="UUID"):
+        store.delete_sample("*")
+
+    assert evidence.exists()

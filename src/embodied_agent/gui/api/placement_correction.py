@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
@@ -45,12 +47,12 @@ def create_placement_correction_router(service: PlacementCorrectionService) -> A
 
     @router.get("")
     async def placement_status():
-        return service.status_view()
+        return await asyncio.to_thread(service.status_view)
 
     @router.put("/settings")
     async def placement_settings(req: PlacementSettingsRequest):
         try:
-            return service.set_approach_margin(req.approach_margin_mm)
+            return await service.set_approach_margin(req.approach_margin_mm)
         except (PlacementCorrectionError, ValueError) as exc:
             if isinstance(exc, PlacementCorrectionError):
                 _raise(exc)
@@ -110,16 +112,16 @@ def create_placement_correction_router(service: PlacementCorrectionService) -> A
     @router.post("/samples/{sample_id}/activation")
     async def placement_sample_activation(sample_id: str, req: SampleActivationRequest):
         try:
-            sample = service.set_sample_activation(sample_id, active=req.active, force=req.force)
-            return {"ok": True, "sample": sample.to_dict(), "status": service.status_view()}
+            sample = await service.set_sample_activation(sample_id, active=req.active, force=req.force)
+            return {"ok": True, "sample": sample.to_dict(), "status": await asyncio.to_thread(service.status_view)}
         except PlacementCorrectionError as exc:
             _raise(exc)
 
     @router.delete("/samples/{sample_id}")
     async def placement_sample_delete(sample_id: str, confirmed: bool = False):
         try:
-            service.delete_sample(sample_id, confirmed=confirmed)
-            return {"ok": True, "status": service.status_view()}
+            await service.delete_sample(sample_id, confirmed=confirmed)
+            return {"ok": True, "status": await asyncio.to_thread(service.status_view)}
         except PlacementCorrectionError as exc:
             _raise(exc)
 

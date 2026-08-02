@@ -12,14 +12,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.robot.client import RobotCommandError
+from embodied_agent.robot.operation_gate import RobotOperationBusyError
 from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
 
 _TRANS_AXES = ("x", "y", "z")
@@ -129,7 +131,22 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
 
     config：AppConfig 活引用——/limits 读写软限幅字段，热加载（service 持有同一实例）。
     """
-    router = APIRouter(prefix="/arm")
+    async def _exclusive_robot_operation():
+        gate = getattr(gui, "robot_operation_gate", None)
+        if gate is None:
+            yield
+            return
+        owner = f"debug:{id(asyncio.current_task())}"
+        try:
+            gate.acquire(owner)
+        except RobotOperationBusyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        try:
+            yield
+        finally:
+            gate.release(owner)
+
+    router = APIRouter(prefix="/arm", dependencies=[Depends(_exclusive_robot_operation)])
 
     def _ctx():
         if not gui._orchestrator:

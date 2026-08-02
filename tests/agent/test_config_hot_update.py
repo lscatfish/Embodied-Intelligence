@@ -8,6 +8,7 @@ import pytest
 
 from embodied_agent.agent.context import AgentContext
 from embodied_agent.agent.orchestrator import AgentOrchestrator
+from embodied_agent.agent.state import AgentState
 from embodied_agent.ai.client import AIClient
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.client import RobotClient
@@ -182,3 +183,16 @@ class TestOrchestratorApplyConfig:
 
         assert "web_port" in restart
         assert "ai_model" not in restart
+
+    @pytest.mark.asyncio
+    async def test_external_placement_session_blocks_normal_task_and_routes_stop_to_safe_cancel(self, tmp_path):
+        orch = self._make_orch(tmp_path)
+        cancel = AsyncMock(return_value={})
+        orch.set_external_operation_guard(is_busy=lambda: True, cancel=cancel)
+
+        await orch.handle_text_command("开始任务二")
+        assert orch.state is AgentState.IDLE
+        assert orch._current_task is None
+
+        await orch.handle_text_command("停止")
+        cancel.assert_awaited_once()

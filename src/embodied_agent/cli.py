@@ -332,6 +332,7 @@ def serve() -> None:
         store=placement_store,
         config=config,
         is_task_busy=lambda: gui.get_state() != "idle",
+        operation_gate=gui.robot_operation_gate,
         logger=gui.logger,
     )
     robot_service.set_placement_correction_provider(placement_correction.current_correction)
@@ -349,6 +350,10 @@ def serve() -> None:
         logger=gui.logger,
     )
     orchestrator = AgentOrchestrator(ctx)
+    orchestrator.set_external_operation_guard(
+        is_busy=placement_correction.is_active,
+        cancel=placement_correction.cancel,
+    )
     gui.set_orchestrator(orchestrator)
     gui.set_placement_correction(placement_correction)
 
