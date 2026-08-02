@@ -248,6 +248,11 @@ class AgentOrchestrator:
             return  # handle_stop 负责复位与状态
         except Exception as exc:  # noqa: BLE001 - 未预期错误 → 复位回 IDLE
             self._log("agent", f"{task.name}_error", str(exc))
+            # 异常路径必须有语音反馈（issue #206）：否则用户视角是"灵异卡死"
+            try:
+                await self.ctx.speech.speak("任务执行出错，已复位")
+            except Exception as speak_exc:  # noqa: BLE001 - 播报失败不得阻塞复位
+                self._log("agent", f"{task.name}_error_speak_failed", str(speak_exc))
             await self._recover_to_idle()
             return
 

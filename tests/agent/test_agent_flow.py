@@ -789,6 +789,50 @@ class TestOrchestrator:
         await orch._on_asr("重置")
         assert orch.state == AgentState.IDLE
 
+    @pytest.mark.asyncio
+    async def test_task_exception_speaks_error_and_recovers(self, tmp_path):
+        """任务异常路径（issue #206）：出错语音反馈 + 机器人复位 + 回 IDLE。"""
+        ctx, vm, robot = make_ctx(tmp_path, intent="task1")
+
+        class BoomAI(MockAI):
+            async def analyze_scene(self, image_path):
+                raise TimeoutError("AI 调用超时")
+
+        ctx.ai = BoomAI()
+        orch = AgentOrchestrator(ctx)
+        await orch._on_wakeup()
+        await orch._on_asr("启动场景识别")
+        await orch._current_task
+
+        assert any("任务执行出错" in s for s in ctx.speech.spoken)
+        assert "HOME" in robot.commands
+        assert orch.state == AgentState.IDLE
+        assert orch._current_task is None
+
+    @pytest.mark.asyncio
+    async def test_task_exception_speak_failure_does_not_block_recovery(self, tmp_path):
+        """出错播报本身失败不得阻塞复位（issue #206）。"""
+        ctx, vm, robot = make_ctx(tmp_path, intent="task1")
+
+        class BoomAI(MockAI):
+            async def analyze_scene(self, image_path):
+                raise TimeoutError("AI 调用超时")
+
+        class MuteSpeech(MockSpeech):
+            async def speak(self, text):
+                raise ConnectionError("语音服务离线")
+
+        ctx.ai = BoomAI()
+        ctx.speech = MuteSpeech()
+        orch = AgentOrchestrator(ctx)
+        await orch._on_wakeup()
+        await orch._on_asr("启动场景识别")
+        await orch._current_task
+
+        assert "HOME" in robot.commands
+        assert orch.state == AgentState.IDLE
+        assert orch._current_task is None
+
 
 class TestFuzzyStopPriority:
     """停止关键词优先（review #8）："停止装配"不能被"装配"截胡。"""
