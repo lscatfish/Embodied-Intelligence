@@ -26,7 +26,7 @@ class TestCalibratePrecision:
     def test_calibrate_ideal_pairs_transform_error(self):
         from embodied_agent.vision.opencv.homography import HomographyModel
 
-        model = HomographyModel(waypoint="test")
+        model = HomographyModel()
         pairs = self._make_ideal_pairs(36)
         reproj = model.calibrate(pairs)
 
@@ -51,71 +51,72 @@ class TestCalibratePrecision:
             v_noisy = v + rng.uniform(-1, 1)
             pairs.append(((u_noisy, v_noisy), (u * 0.1, v * 0.1)))
 
-        model = HomographyModel(waypoint="noisy")
+        model = HomographyModel()
         reproj = model.calibrate(pairs)
 
         assert reproj < 2.0  # ±1px 噪声下重投影误差应 <2px
         assert model.is_calibrated
 
-    def test_reproj_over_threshold_still_calibrated_but_flagged(self):
+    def test_reproj_over_threshold_still_calibrated_but_flagged(self, tmp_path):
         """新语义：有矩阵即已标定（比赛现场能用先顶着）；误差 >3px 仅标记警示。"""
+        from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
         from embodied_agent.vision.opencv.homography import HomographyModel
 
-        model = HomographyModel(waypoint="bad")
-        model._matrix = np.eye(3)
-        model._reproj_error = 5.0  # 超过 3px 警示阈值
+        model = HomographyModel.from_matrix(np.eye(3), reprojection_error=5.0)
         assert model.is_calibrated
-        assert model.error_excessive
+        stored = HomographyCatalog(tmp_path).publish(
+            LayerDraft(LayerRef(LayerScope("bad"), "default"), model, anchor_z=0.0)
+        )
+        assert stored.error_excessive
 
 
-class TestSaveLoadRoundtrip:
-    """save/load 往返一致性。"""
+class TestCatalogRoundtrip:
+    """标定层目录的持久化往返一致性。"""
 
     def test_roundtrip_matrix_identical(self, tmp_path):
+        from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
         from embodied_agent.vision.opencv.homography import HomographyModel
 
-        model = HomographyModel(waypoint="source_area_obs", anchor_z=0.0)
+        model = HomographyModel()
         pairs = [
             ((float(i * 50), float(j * 50)), (float(i * 5), float(j * 5))) for i in range(1, 8) for j in range(1, 6)
         ]
         model.calibrate(pairs)
-        model._calibrated_at = "2026-07-26T14:30:00"
-        model.save(base_dir=tmp_path)
+        catalog = HomographyCatalog(tmp_path)
+        ref = LayerRef(LayerScope("source_area_obs"), "default")
+        catalog.publish(LayerDraft(ref, model, anchor_z=0.0, calibrated_at="2026-07-26T14:30:00"))
 
-        loaded = HomographyModel(waypoint="source_area_obs")
-        assert loaded.load(base_dir=tmp_path) is True
-        assert np.allclose(model._matrix, loaded._matrix, atol=1e-10)
-        assert loaded._point_count == model._point_count
-        assert abs(loaded._reproj_error - model._reproj_error) < 0.001
+        loaded = catalog.inspect("source_area_obs").scope().resolve("default")
+        assert np.allclose(model.matrix, loaded.model.matrix, atol=1e-10)
+        assert loaded.point_count == model.point_count
+        assert abs(loaded.reprojection_error - model.reprojection_error) < 0.001
+        assert loaded.calibrated_at == "2026-07-26T14:30:00"
 
-    def test_load_nonexistent_returns_false(self, tmp_path):
+    def test_inspect_nonexistent_returns_empty_scope(self, tmp_path):
+        from embodied_agent.calibration.homography_catalog import HomographyCatalog
+
+        assert HomographyCatalog(tmp_path).inspect("missing").scope().default is None
+
+    def test_republish_overwrites_layer(self, tmp_path):
+        from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
         from embodied_agent.vision.opencv.homography import HomographyModel
 
-        model = HomographyModel(waypoint="missing")
-        assert model.load(base_dir=tmp_path) is False
-        assert not model.is_calibrated
-
-    def test_recalibrate_overwrites(self, tmp_path):
-        from embodied_agent.vision.opencv.homography import HomographyModel
-
-        model = HomographyModel(waypoint="overwrite_test")
+        model = HomographyModel()
+        catalog = HomographyCatalog(tmp_path)
+        ref = LayerRef(LayerScope("overwrite_test"), "default")
         pairs1 = [
             ((float(i * 80), float(j * 80)), (float(i * 8), float(j * 8))) for i in range(1, 7) for j in range(1, 6)
         ]
         model.calibrate(pairs1)
-        model.save(base_dir=tmp_path)
-        old_matrix = model._matrix.copy()
+        catalog.publish(LayerDraft(ref, model, anchor_z=0.0))
+        old_matrix = model.matrix
 
-        # 重新标定（不同缩放）
         pairs2 = [
             ((float(i * 80), float(j * 80)), (float(i * 16), float(j * 16))) for i in range(1, 7) for j in range(1, 6)
         ]
         model.calibrate(pairs2)
-        model.save(base_dir=tmp_path)
+        catalog.publish(LayerDraft(ref, model, anchor_z=0.0))
 
-        assert not np.allclose(old_matrix, model._matrix)
-
-        # 加载后应为新矩阵
-        loaded = HomographyModel(waypoint="overwrite_test")
-        loaded.load(base_dir=tmp_path)
-        assert np.allclose(loaded._matrix, model._matrix)
+        assert not np.allclose(old_matrix, model.matrix)
+        loaded = catalog.inspect("overwrite_test").scope().resolve("default")
+        assert np.allclose(loaded.model.matrix, model.matrix)

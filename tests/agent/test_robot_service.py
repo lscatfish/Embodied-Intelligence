@@ -13,7 +13,6 @@ from embodied_agent.robot.speed import PickPlaceSpeeds, SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.transform.coordinate import CoordinateTransform
 
-
 _ENV_VARS_FROM_DOTENV = [
     "ROBOT_HOST",
     "ROBOT_PORT",

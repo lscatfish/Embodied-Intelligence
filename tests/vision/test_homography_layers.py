@@ -10,292 +10,136 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from embodied_agent.calibration.homography_catalog import (
+    DEFAULT_LAYER,
+    HomographyCatalog,
+    LayerDraft,
+    LayerRef,
+    LayerScope,
+)
 from embodied_agent.vision.opencv.backend import CalibrationNotReadyError, OpenCVDetectBackend
-from embodied_agent.vision.opencv.homography import DEFAULT_LAYER, HomographyModel
+from embodied_agent.vision.opencv.homography import HomographyModel
 
 cv2 = pytest.importorskip("cv2")
 
 
-def _make_model(waypoint: str = "obs", layer: str = DEFAULT_LAYER, anchor_z: float = 0.1) -> HomographyModel:
+def _make_model() -> HomographyModel:
     """构造带简单缩放矩阵的模型（1px = 0.1mm）。"""
-    model = HomographyModel(waypoint=waypoint, layer=layer, anchor_z=anchor_z)
+    model = HomographyModel()
     model._matrix = np.array([[0.1, 0, 0], [0, 0.1, 0], [0, 0, 1]], dtype=np.float64)
     model._reproj_error = 0.5
     return model
 
 
-class TestLayerStorage:
-    """目录制多层存取 + 旧格式迁移。"""
-
-    def test_save_and_list_multiple_layers(self, tmp_path):
-        _make_model(layer="high", anchor_z=0.45).save(tmp_path)
-        _make_model(layer="low", anchor_z=0.30).save(tmp_path)
-
-        models = HomographyModel.list_layers("obs", tmp_path)
-        assert [m.layer for m in models] == ["high", "low"]  # 按层名排序
-        assert models[0].anchor_z == 0.45
-        assert models[1].is_calibrated
-
-    def test_legacy_file_migrated_to_default_layer(self, tmp_path):
-        """旧格式 {waypoint}.json → {waypoint}/default.json（幂等）。
-
-        旧 json 的 height 键（anchor_z 更名前，issue #125）加载时回退兼容。
-        """
-        legacy = tmp_path / "obs.json"
-        legacy.write_text(json.dumps({"waypoint": "obs", "height": 0.2, "matrix": np.eye(3).tolist()}))
-
-        migrated = HomographyModel.migrate_legacy(tmp_path)
-
-        assert migrated == ["obs"]
-        assert not legacy.exists()
-        assert (tmp_path / "obs" / f"{DEFAULT_LAYER}.json").exists()
-        # 迁移后可正常加载
-        model = HomographyModel(waypoint="obs", layer=DEFAULT_LAYER)
-        assert model.load(tmp_path)
-        assert model.anchor_z == 0.2
-
-    def test_default_layer_marker_and_fallback(self, tmp_path):
-        _make_model(layer="a").save(tmp_path)
-        _make_model(layer="b").save(tmp_path)
-        # 无标记时取层名排序第一个
-        assert HomographyModel.default_layer_name("obs", tmp_path) == "a"
-        HomographyModel.set_default_layer("obs", "b", tmp_path)
-        assert HomographyModel.default_layer_name("obs", tmp_path) == "b"
-
-    def test_delete_default_layer_repoints_to_remaining(self, tmp_path):
-        _make_model(layer="a").save(tmp_path)
-        _make_model(layer="b").save(tmp_path)
-        HomographyModel.set_default_layer("obs", "a", tmp_path)
-
-        assert HomographyModel.delete_layer("obs", "a", tmp_path)
-        assert HomographyModel.default_layer_name("obs", tmp_path) == "b"
-        assert not (tmp_path / "obs" / "a.json").exists()
-
-    def test_set_default_missing_layer_raises(self, tmp_path):
-        with pytest.raises(LookupError):
-            HomographyModel.set_default_layer("obs", "ghost", tmp_path)
-
-    def test_calibrate_stamps_calibrated_at(self, tmp_path):
-        """calibrate 成功即打 ISO 时间戳，save 落盘、load 往返保留（issue #130）。"""
-        model = HomographyModel(waypoint="obs")
-        pairs = [
-            ((0.0, 0.0), (0.0, 0.0)),
-            ((100.0, 0.0), (10.0, 0.0)),
-            ((0.0, 100.0), (0.0, 10.0)),
-            ((100.0, 100.0), (10.0, 10.0)),
-            ((50.0, 50.0), (5.0, 5.0)),
-        ]
-        model.calibrate(pairs)
-
-        assert model.calibrated_at  # 非空 ISO 字符串
-        model.save(tmp_path)
-        data = json.loads((tmp_path / "obs" / f"{DEFAULT_LAYER}.json").read_text(encoding="utf-8"))
-        assert data["calibrated_at"] == model.calibrated_at
-
-        loaded = HomographyModel(waypoint="obs")
-        assert loaded.load(tmp_path)
-        assert loaded.calibrated_at == model.calibrated_at
-
-
-class TestPurposeFolders:
-    """用途文件夹隔离（issue #159）：用途 = 子文件夹，取该文件夹默认层，零跨用途回退。"""
-
-    def test_purpose_layer_saved_into_subfolder(self, tmp_path):
-        """带 purpose 的模型写入 {waypoint}/{purpose}/{layer}.json，并按作用域列举。"""
-        _make_model(layer="a", anchor_z=0.20).save(tmp_path)  # 平铺（无用途作用域）
-        floor = HomographyModel(waypoint="obs", layer="floor", anchor_z=0.20, purpose="tray_floor")
-        floor._matrix = np.eye(3)
-        floor.save(tmp_path)
-
-        assert (tmp_path / "obs" / "tray_floor" / "floor.json").exists()
-        models = HomographyModel.list_layers("obs", tmp_path, purpose="tray_floor")
-        assert [m.layer for m in models] == ["floor"]
-        assert models[0].purpose == "tray_floor"
-        # 平铺作用域不受用途文件夹影响
-        assert [m.layer for m in HomographyModel.list_layers("obs", tmp_path)] == ["a"]
-
-    def test_purpose_layer_name_resolves_folder_default(self, tmp_path):
-        floor = HomographyModel(waypoint="obs", layer="x", anchor_z=0.2, purpose="tray_floor")
-        floor._matrix = np.eye(3)
-        floor.save(tmp_path)
-
-        assert HomographyModel.purpose_layer_name("obs", "tray_floor", tmp_path) == "x"
-        # 文件夹为空的用途/未知用途/无文件夹的观察位 → None（调用方显式报错，零回退）
-        assert HomographyModel.purpose_layer_name("obs", "tray_block_top", tmp_path) is None
-        assert HomographyModel.purpose_layer_name("obs", "nonsense", tmp_path) is None
-        assert HomographyModel.purpose_layer_name("ghost_wp", "tray_floor", tmp_path) is None
-
-    def test_purpose_default_marker_per_folder(self, tmp_path):
-        """默认层标记按用途文件夹分别记录（purpose_defaults），互不干扰。"""
-        for purpose in ("tray_floor", "tray_block_top"):
-            for layer in ("a", "b"):
-                m = HomographyModel(waypoint="obs", layer=layer, anchor_z=0.2, purpose=purpose)
-                m._matrix = np.eye(3)
-                m.save(tmp_path)
-
-        HomographyModel.set_default_layer("obs", "b", tmp_path, purpose="tray_floor")
-
-        assert HomographyModel.purpose_layer_name("obs", "tray_floor", tmp_path) == "b"
-        # 另一用途文件夹不受影响（无标记取层名排序第一个）
-        assert HomographyModel.purpose_layer_name("obs", "tray_block_top", tmp_path) == "a"
-
-    def test_flat_files_ignored_for_purpose_waypoint(self, tmp_path):
-        """有用途观察位的平铺旧文件一律无视：不列举、无默认层、不参与用途解析。"""
-        _make_model(waypoint="target_area_obs", layer="01", anchor_z=0.234).save(tmp_path)
-        m = HomographyModel(waypoint="target_area_obs", layer="02", anchor_z=0.20, purpose="tray_floor")
-        m._matrix = np.eye(3)
-        m.save(tmp_path)
-
-        assert HomographyModel.list_layers("target_area_obs", tmp_path) == []
-        assert HomographyModel.default_layer_name("target_area_obs", tmp_path) is None
-        assert HomographyModel.purpose_layer_name("target_area_obs", "tray_floor", tmp_path) == "02"
-        assert HomographyModel.purpose_layer_name("target_area_obs", "tray_block_top", tmp_path) is None
-
-    def test_delete_layer_scoped_and_removes_empty_folder(self, tmp_path):
-        """删层按作用域定位；默认标记重指；用途文件夹删空时目录一并移除。"""
-        for layer in ("a", "b"):
-            m = HomographyModel(waypoint="obs", layer=layer, anchor_z=0.2, purpose="tray_floor")
-            m._matrix = np.eye(3)
-            m.save(tmp_path)
-        HomographyModel.set_default_layer("obs", "a", tmp_path, purpose="tray_floor")
-
-        assert HomographyModel.delete_layer("obs", "a", tmp_path, purpose="tray_floor")
-        assert HomographyModel.purpose_layer_name("obs", "tray_floor", tmp_path) == "b"
-        assert not (tmp_path / "obs" / "tray_floor" / "a.json").exists()
-        assert (tmp_path / "obs" / "tray_floor").is_dir()  # 还有 b，文件夹保留
-
-        assert HomographyModel.delete_layer("obs", "b", tmp_path, purpose="tray_floor")
-        assert not (tmp_path / "obs" / "tray_floor").exists()  # 删空即移除
-        # 作用域隔离：平铺的同名层不受影响
-        _make_model(layer="a").save(tmp_path)
-        assert HomographyModel.delete_layer("obs", "ghost", tmp_path, purpose="tray_floor") is False
+def _publish_model(
+    base_dir,
+    waypoint: str = "obs",
+    layer: str = DEFAULT_LAYER,
+    anchor_z: float = 0.1,
+    *,
+    purpose: str | None = None,
+):
+    catalog = HomographyCatalog(base_dir)
+    return catalog.publish(
+        LayerDraft(
+            ref=LayerRef(LayerScope(waypoint, purpose), layer),
+            model=_make_model(),
+            anchor_z=anchor_z,
+        )
+    )
 
 
 class TestBackendLayerResolution:
-    """backend 多层解析 + reload/remove 热更新 + 错误三分。"""
+    """backend 只消费 Catalog 聚合快照；错误通过公开检测 interface 观察。"""
 
-    def test_resolve_default_layer(self):
-        model = _make_model()
-        backend = OpenCVDetectBackend(models={"obs@default": model}, defaults={"obs": "default"})
-        assert backend._resolve_model("obs", None) is model
+    @staticmethod
+    def _publish(catalog, waypoint: str, layer: str, anchor_z: float, purpose: str | None = None):
+        from embodied_agent.calibration.homography_catalog import LayerDraft, LayerRef, LayerScope
 
-    def test_resolve_explicit_layer(self):
-        m_default, m_fine = _make_model(layer="default"), _make_model(layer="fine")
-        backend = OpenCVDetectBackend(
-            models={"obs@default": m_default, "obs@fine": m_fine}, defaults={"obs": "default"}
-        )
-        assert backend._resolve_model("obs", "fine") is m_fine
+        model = HomographyModel()
+        model._matrix = np.eye(3)
+        catalog.publish(LayerDraft(LayerRef(LayerScope(waypoint, purpose), layer), model, anchor_z))
 
-    def test_uncalibrated_when_no_layers(self):
+    def test_purpose_layers_and_place_height_use_loaded_snapshot(self, tmp_path):
+        from embodied_agent.calibration.homography_catalog import HomographyCatalog
+
+        catalog = HomographyCatalog(tmp_path)
+        self._publish(catalog, "target_area_obs", "floor", 0.20, "tray_floor")
+        self._publish(catalog, "target_area_obs", "top", 0.24, "tray_block_top")
+        backend = OpenCVDetectBackend.load_all(base_dir=tmp_path, image_dir=str(tmp_path))
+
+        assert backend.loaded_layer_count == 2
+        assert backend.purpose_layer("target_area_obs", "tray_floor") == "floor"
+        assert backend.purpose_layer("target_area_obs", "tray_block_top") == "top"
+        assert backend.place_anchor_z("target_area_obs") == 0.24
+
+    def test_place_height_never_falls_back_to_floor(self, tmp_path):
+        from embodied_agent.calibration.homography_catalog import HomographyCatalog
+
+        catalog = HomographyCatalog(tmp_path)
+        self._publish(catalog, "target_area_obs", "floor", 0.20, "tray_floor")
+        backend = OpenCVDetectBackend.load_all(base_dir=tmp_path, image_dir=str(tmp_path))
+
+        assert backend.purpose_layer("target_area_obs", "tray_floor") == "floor"
+        assert backend.place_anchor_z("target_area_obs") is None
+
+    @pytest.mark.asyncio
+    async def test_uncalibrated_error_is_observable_through_detection(self):
+        from embodied_agent.robot.pose import RobotPose
+
         backend = OpenCVDetectBackend()
         with pytest.raises(CalibrationNotReadyError) as exc_info:
-            backend._resolve_model("obs", None)
+            await backend.detect("RED", "obs", RobotPose(), layer=None)
         assert exc_info.value.reason == "uncalibrated"
 
-    def test_layer_not_found_when_explicit_missing(self):
-        backend = OpenCVDetectBackend(models={"obs@default": _make_model()}, defaults={"obs": "default"})
+    @pytest.mark.asyncio
+    async def test_explicit_missing_layer_error_is_observable_through_detection(self, tmp_path):
+        from embodied_agent.calibration.homography_catalog import HomographyCatalog
+        from embodied_agent.robot.pose import RobotPose
+
+        catalog = HomographyCatalog(tmp_path)
+        self._publish(catalog, "obs", "default", 0.20)
+        backend = OpenCVDetectBackend.load_all(base_dir=tmp_path, image_dir=str(tmp_path))
         with pytest.raises(CalibrationNotReadyError) as exc_info:
-            backend._resolve_model("obs", "ghost")
+            await backend.detect("RED", "obs", RobotPose(), layer="ghost")
         assert exc_info.value.reason == "layer_not_found"
 
-    def test_purpose_layer_resolution(self, tmp_path):
-        """用途层解析（issue #159）：文件夹默认层且已加载才生效；place_anchor_z 取槽内物块层。"""
-        floor = HomographyModel(waypoint="obs", layer="floor", anchor_z=0.20, purpose="tray_floor")
-        floor._matrix = np.eye(3)
-        floor.save(tmp_path)
-        top = HomographyModel(waypoint="obs", layer="top", anchor_z=0.24, purpose="tray_block_top")
-        top._matrix = np.eye(3)
-        top.save(tmp_path)
-        backend = OpenCVDetectBackend(
-            models={"obs@tray_floor:floor": floor, "obs@tray_block_top:top": top},
-            defaults={"obs#tray_floor": "floor", "obs#tray_block_top": "top"},
-            base_dir=tmp_path,
-        )
-        assert backend.purpose_layer("obs", "tray_floor") == "floor"
-        assert backend.purpose_layer("obs", "tray_block_top") == "top"
-        assert backend.place_anchor_z("obs") == 0.24
+    @pytest.mark.asyncio
+    async def test_purpose_waypoint_without_scope_remains_uncalibrated_error(self, tmp_path):
+        """调试调用漏传用途时仍走既有未标定错误，不泄漏目录内部校验异常。"""
+        from embodied_agent.robot.pose import RobotPose
 
-    def test_purpose_folder_empty_returns_none(self, tmp_path):
-        """用途文件夹为空：purpose_layer 与 place_anchor_z 都返回 None（业务层报错，零跨用途回退）。"""
-        backend = OpenCVDetectBackend(
-            models={"obs@default": _make_model(anchor_z=0.23)}, defaults={"obs": "default"}, base_dir=tmp_path
-        )
-        assert backend.purpose_layer("obs", "tray_floor") is None
-        assert backend.place_anchor_z("obs") is None
+        catalog = HomographyCatalog(tmp_path)
+        self._publish(catalog, "target_area_obs", "floor", 0.20, purpose="tray_floor")
+        backend = OpenCVDetectBackend.load_all(base_dir=tmp_path, image_dir=str(tmp_path))
 
-    def test_place_anchor_z_none_when_no_layers(self, tmp_path):
-        """无任何已加载层：place_anchor_z 返回 None（业务层报错）。"""
-        backend = OpenCVDetectBackend(base_dir=tmp_path)
-        assert backend.place_anchor_z("obs") is None
-
-    def test_purpose_folder_has_layer_but_not_loaded(self, tmp_path):
-        """文件夹有层但后端未加载 → 不生效（标定写盘后需 reload 热更新）。"""
-        floor = HomographyModel(waypoint="obs", layer="floor", anchor_z=0.20, purpose="tray_floor")
-        floor._matrix = np.eye(3)
-        floor.save(tmp_path)
-        backend = OpenCVDetectBackend(
-            models={"obs@default": _make_model()}, defaults={"obs": "default"}, base_dir=tmp_path
-        )
-        assert backend.purpose_layer("obs", "tray_floor") is None
-
-    def test_place_anchor_z_no_fallback_when_only_floor_calibrated(self, tmp_path):
-        """混合态（只标了底板层）：place_anchor_z 返回 None——不回退默认层/检测层（issue #159 零回退）。
-
-        沿用默认层或底板层的 anchor_z 都会让 place 的 press 点用错高度
-        （#125 撞机同类风险），缺层必须显式失败。
-        """
-        floor = HomographyModel(waypoint="obs", layer="floor", anchor_z=0.20, purpose="tray_floor")
-        floor._matrix = np.eye(3)
-        floor.save(tmp_path)
-        backend = OpenCVDetectBackend(
-            models={"obs@default": _make_model(anchor_z=0.23), "obs@tray_floor:floor": floor},
-            defaults={"obs": "default", "obs#tray_floor": "floor"},
-            base_dir=tmp_path,
-        )
-        assert backend.purpose_layer("obs", "tray_floor") == "floor"
-        assert backend.place_anchor_z("obs") is None
-
-    def test_resolve_model_with_purpose_scope(self, tmp_path):
-        """_resolve_model 按（观察位, 用途, 层）解析；作用域缺层时报错带 purpose。"""
-        floor = _make_model(layer="floor", anchor_z=0.20)
-        backend = OpenCVDetectBackend(
-            models={"obs@tray_floor:floor": floor}, defaults={"obs#tray_floor": "floor"}, base_dir=tmp_path
-        )
-        assert backend._resolve_model("obs", None, "tray_floor") is floor
         with pytest.raises(CalibrationNotReadyError) as exc_info:
-            backend._resolve_model("obs", None, "tray_block_top")
+            await backend.detect("RED", "target_area_obs", RobotPose())
+
         assert exc_info.value.reason == "uncalibrated"
-        assert exc_info.value.purpose == "tray_block_top"
 
-    def test_load_all_scans_directory(self, tmp_path):
-        _make_model("obs_a", "default").save(tmp_path)
-        _make_model("obs_a", "fine").save(tmp_path)
-        _make_model("obs_b", "default").save(tmp_path)
+    def test_reload_picks_up_published_layer(self, tmp_path):
+        from embodied_agent.calibration.homography_catalog import HomographyCatalog
 
+        catalog = HomographyCatalog(tmp_path)
+        self._publish(catalog, "obs", "default", 0.20)
         backend = OpenCVDetectBackend.load_all(base_dir=tmp_path, image_dir=str(tmp_path))
+        self._publish(catalog, "obs", "fine", 0.20)
 
-        assert backend.loaded_layer_count == 3
-        assert backend._resolve_model("obs_a", "fine").layer == "fine"
-        assert backend._resolve_model("obs_b", None).layer == "default"
-
-    def test_reload_picks_up_new_layer(self, tmp_path):
-        _make_model("obs", "default").save(tmp_path)
-        backend = OpenCVDetectBackend.load_all(base_dir=tmp_path, image_dir=str(tmp_path))
-        assert backend.loaded_layer_count == 1
-
-        _make_model("obs", "fine").save(tmp_path)
         backend.reload("obs")
 
         assert backend.loaded_layer_count == 2
-        assert backend._resolve_model("obs", "fine").layer == "fine"
 
-    def test_remove_drops_all_layers(self, tmp_path):
-        _make_model("obs", "default").save(tmp_path)
+    def test_remove_drops_observation_snapshot(self, tmp_path):
+        from embodied_agent.calibration.homography_catalog import HomographyCatalog
+
+        catalog = HomographyCatalog(tmp_path)
+        self._publish(catalog, "obs", "default", 0.20)
         backend = OpenCVDetectBackend.load_all(base_dir=tmp_path, image_dir=str(tmp_path))
+
         backend.remove("obs")
+
         assert backend.loaded_layer_count == 0
-        with pytest.raises(CalibrationNotReadyError):
-            backend._resolve_model("obs", None)
 
 
 # ─── 路由接缝 ───
@@ -490,9 +334,9 @@ class TestLayerRoutes:
 
     def test_layers_list_and_default_flag(self, calib_client):
         client, _, _, calib_dir = calib_client
-        _make_model("obs", "coarse", 0.45).save(calib_dir)
-        _make_model("obs", "fine", 0.30).save(calib_dir)
-        HomographyModel.set_default_layer("obs", "fine", calib_dir)
+        _publish_model(calib_dir, "obs", "coarse", 0.45)
+        _publish_model(calib_dir, "obs", "fine", 0.30)
+        HomographyCatalog(calib_dir).choose_default(LayerRef(LayerScope("obs"), "fine"))
 
         data = client.get("/api/calibration/homography/layers", params={"waypoint": "obs"}).json()
         group = data["groups"][0]
@@ -505,11 +349,22 @@ class TestLayerRoutes:
     def test_layers_grouped_by_purpose_folder(self, calib_client):
         """有用途观察位（issue #159）：按用途文件夹分组返回，平铺旧文件不出现。"""
         client, _, _, calib_dir = calib_client
-        _make_model("target_area_obs", "legacy", 0.234).save(calib_dir)  # 平铺旧文件：应被无视
+        flat_dir = calib_dir / "target_area_obs"
+        flat_dir.mkdir(parents=True)
+        (flat_dir / "legacy.json").write_text(
+            json.dumps(
+                {
+                    "waypoint": "target_area_obs",
+                    "layer": "legacy",
+                    "purpose": None,
+                    "anchor_z": 0.234,
+                    "matrix": _make_model().matrix.tolist(),
+                }
+            ),
+            encoding="utf-8",
+        )
         for purpose, layer, z in (("tray_floor", "f1", 0.20), ("tray_block_top", "t1", 0.24)):
-            m = HomographyModel(waypoint="target_area_obs", layer=layer, anchor_z=z, purpose=purpose)
-            m._matrix = np.eye(3)
-            m.save(calib_dir)
+            _publish_model(calib_dir, "target_area_obs", layer, z, purpose=purpose)
 
         data = client.get("/api/calibration/homography/layers", params={"waypoint": "target_area_obs"}).json()
         assert [g["purpose"] for g in data["groups"]] == ["tray_floor", "tray_block_top"]
@@ -524,9 +379,7 @@ class TestLayerRoutes:
     def test_set_default_layer_with_purpose_scope(self, calib_client):
         client, ctx, _, calib_dir = calib_client
         for layer in ("a", "b"):
-            m = HomographyModel(waypoint="target_area_obs", layer=layer, anchor_z=0.2, purpose="tray_floor")
-            m._matrix = np.eye(3)
-            m.save(calib_dir)
+            _publish_model(calib_dir, "target_area_obs", layer, 0.2, purpose="tray_floor")
 
         resp = client.post(
             "/api/calibration/homography/layers/default",
@@ -534,14 +387,12 @@ class TestLayerRoutes:
         )
 
         assert resp.status_code == 200
-        assert HomographyModel.purpose_layer_name("target_area_obs", "tray_floor", calib_dir) == "b"
+        assert HomographyCatalog(calib_dir).inspect("target_area_obs").scope("tray_floor").default.ref.name == "b"
         ctx.vision.reload_calibration.assert_called_with("target_area_obs")
 
     def test_delete_layer_with_purpose_scope(self, calib_client):
         client, ctx, _, calib_dir = calib_client
-        m = HomographyModel(waypoint="target_area_obs", layer="a", anchor_z=0.2, purpose="tray_floor")
-        m._matrix = np.eye(3)
-        m.save(calib_dir)
+        _publish_model(calib_dir, "target_area_obs", "a", 0.2, purpose="tray_floor")
 
         resp = client.delete("/api/calibration/homography/layers/target_area_obs/a?purpose=tray_floor")
 
@@ -551,18 +402,18 @@ class TestLayerRoutes:
 
     def test_set_default_layer_reloads_backend(self, calib_client):
         client, ctx, _, calib_dir = calib_client
-        _make_model("obs", "a").save(calib_dir)
-        _make_model("obs", "b").save(calib_dir)
+        _publish_model(calib_dir, "obs", "a")
+        _publish_model(calib_dir, "obs", "b")
 
         resp = client.post("/api/calibration/homography/layers/default", json={"waypoint": "obs", "layer": "b"})
 
         assert resp.status_code == 200
-        assert HomographyModel.default_layer_name("obs", calib_dir) == "b"
+        assert HomographyCatalog(calib_dir).inspect("obs").scope().default.ref.name == "b"
         ctx.vision.reload_calibration.assert_called_with("obs")
 
     def test_delete_layer_reloads_backend(self, calib_client):
         client, ctx, _, calib_dir = calib_client
-        _make_model("obs", "a").save(calib_dir)
+        _publish_model(calib_dir, "obs", "a")
 
         resp = client.delete("/api/calibration/homography/layers/obs/a")
 
@@ -576,9 +427,11 @@ class TestLayerRoutes:
 
     def test_status_reports_layer_overview(self, calib_client):
         client, _, _, calib_dir = calib_client
-        model = _make_model("source_area_obs", "default")
+        model = _make_model()
         model._reproj_error = 5.0  # 超警示阈值
-        model.save(calib_dir)
+        HomographyCatalog(calib_dir).publish(
+            LayerDraft(LayerRef(LayerScope("source_area_obs"), "default"), model, 0.1)
+        )
 
         data = client.get("/api/calibration/homography/status").json()
         zone = data["source_area_obs"]
@@ -590,9 +443,7 @@ class TestLayerRoutes:
     def test_status_reports_purpose_scopes(self, calib_client):
         """有用途观察位（issue #159）：按用途文件夹分别汇报；全部用途有层才算 calibrated。"""
         client, _, _, calib_dir = calib_client
-        m = HomographyModel(waypoint="target_area_obs", layer="t1", anchor_z=0.24, purpose="tray_block_top")
-        m._matrix = np.eye(3)
-        m.save(calib_dir)
+        _publish_model(calib_dir, "target_area_obs", "t1", 0.24, purpose="tray_block_top")
 
         data = client.get("/api/calibration/homography/status").json()
         zone = data["target_area_obs"]

@@ -238,6 +238,7 @@ Rz = robot_pose.rz + radians(offset_dr)
 | `src/embodied_agent/transform/coordinate.py` | CoordinateTransform（位置+角度解算） |
 | `src/embodied_agent/vision/models.py` | VisionObject（angle 定义：顺时针为正） |
 | `src/embodied_agent/vision/opencv/homography.py` | HomographyModel（像素→世界 + transform_angle） |
+| `src/embodied_agent/calibration/homography_catalog.py` | 标定层作用域、工作高度、默认选择与持久化；向 OpenCV 后端发布目录快照 |
 | `src/embodied_agent/vision/opencv/detector.py` | ColorDetector（minAreaRect + corners） |
 | `src/embodied_agent/calibration/offset.py` | CalibrationService（dx/dy/dz/dr 校核） |
 | `src/embodied_agent/robot/lua/robot_tcp_server.aubo` | 真机 Lua（quaternion2rpy / rpy2quaternion） |

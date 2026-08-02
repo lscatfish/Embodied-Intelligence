@@ -52,7 +52,7 @@ class TestRefitMatchesRecorded:
         assert len(pairs) == expected_points == result["point_count"]
 
         cv2.setRNGSeed(0)  # findHomography RANSAC 内部用 RNG，定种子保重放稳定
-        model = HomographyModel(waypoint=waypoint, layer=labels["layer"])
+        model = HomographyModel()
         reproj = model.calibrate(pairs)
 
         # 同一批点对 + 同一求解器：重投影误差应与落盘值一致（容忍 RANSAC 残差抖动）

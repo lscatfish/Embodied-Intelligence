@@ -145,7 +145,7 @@ ZONE_KEYS = ["scene_obs", "task_card_obs", "source_area_obs", "target_area_obs"]
 # 任务一场景拍照位 / 任务二卡拍照位拍照后交大模型识图（analyze_scene / parse_assembly），
 # 不做坐标解算，只需保存机器人位姿，无需标定。
 CALIB_ZONE_KEYS = {"source_area_obs", "target_area_obs"}
-# 有用途层的观察位定义在 homography.PURPOSE_WAYPOINTS（存储契约单一来源，issue #159）：
+# 有用途层的观察位定义在 homography_catalog.PURPOSE_WAYPOINTS（存储契约单一来源，issue #159）：
 # 这些观察位只发用途层建层入口（不发标准层入口），层按用途子文件夹隔离存储。
 # 标准层入口的物理平面描述后缀（issue #159）：label = note + "（描述）"，凭标签即可确认标定对象。
 STANDARD_TARGET_DESCS = {"source_area_obs": "物块上表面"}
@@ -707,17 +707,40 @@ def create_router(
 
     # ─── 九点标定（Homography，多层标定层） ───
 
-    from embodied_agent.calibration.homography_sweep import HomographySessionError, HomographySweepService
-    from embodied_agent.vision.opencv.homography import (
+    from embodied_agent.calibration.homography_catalog import (
         CALIB_DIR,
         PURPOSE_LABELS,
         PURPOSE_WAYPOINTS,
         PURPOSES,
-        HomographyModel,
+        CatalogChange,
+        ChangeKind,
+        HomographyCatalog,
+        InvalidLayerScopeError,
+        LayerNotFoundError,
+        LayerRef,
+        LayerScope,
     )
+    from embodied_agent.calibration.homography_sweep import HomographySessionError, HomographySweepService
 
     def _homo_base() -> str:
         return homography_dir or str(CALIB_DIR)
+
+    def _reload_vision_calibration(waypoint: str) -> None:
+        """热更新视觉侧的单应性快照与颜色档案；VM 模式下静默跳过。"""
+        ctx = gui.get_context()
+        if ctx is not None:
+            ctx.vision.reload_calibration(waypoint)
+
+    def _apply_catalog_change(change: CatalogChange) -> None:
+        """标定写盘后热更新识别后端（免重启）。VM 模式下 VisionService 静默跳过。"""
+        ctx = gui.get_context()
+        if ctx is not None:
+            if change.kind is ChangeKind.REMOVE:
+                ctx.vision.remove_calibration(change.waypoint)
+            else:
+                _reload_vision_calibration(change.waypoint)
+
+    catalog = HomographyCatalog(_homo_base(), on_change=_apply_catalog_change)
 
     # 扫点会话服务对象（issue #127）：会话状态 + 网格/合成/检测编排全部在服务对象内，
     # 路由只做参数校验 + 转发；HomographySessionError 统一转 HTTP（保持 API 契约）。
@@ -728,14 +751,8 @@ def create_router(
         detection=detection,
         config=config,
         logger=gui.logger,
-        homography_dir=homography_dir,
+        catalog=catalog,
     )
-
-    def _reload_backend(waypoint: str) -> None:
-        """标定写盘后热更新识别后端（免重启）。VM 模式下 VisionService 静默跳过。"""
-        ctx = gui.get_context()
-        if ctx is not None:
-            ctx.vision.reload_calibration(waypoint)
 
     @router.get("/calibration/homography/status")
     async def homography_status():
@@ -744,31 +761,31 @@ def create_router(
         有用途观察位（issue #159）按用途文件夹分别汇报（purposes 字段），
         calibrated = 全部用途文件夹均有可用层。
         """
-        base = _homo_base()
+        def _build_status() -> dict:
+            status = {}
+            for key in ZONE_KEYS:
+                view = catalog.inspect(key)
+                if key in PURPOSE_WAYPOINTS:
+                    purposes = {scope.scope.purpose: _scope_status(scope) for scope in view.scopes}
+                    status[key] = {
+                        "calibrated": all(item["calibrated"] for item in purposes.values()),
+                        "purposes": purposes,
+                    }
+                else:
+                    status[key] = _scope_status(view.scope())
+            return status
 
-        def _scope_status(waypoint: str, purpose: str | None) -> dict:
-            models = HomographyModel.list_layers(waypoint, base, purpose=purpose)
-            default = HomographyModel.default_layer_name(waypoint, base, purpose=purpose)
-            default_model = next((m for m in models if m.layer == default), None)
+        def _scope_status(scope) -> dict:
+            default_model = scope.default
             return {
                 "calibrated": default_model is not None,
-                "default_layer": default,
-                "layer_count": len(models),
+                "default_layer": default_model.ref.name if default_model else None,
+                "layer_count": len(scope.layers),
                 "reprojection_error_px": default_model.reprojection_error if default_model else None,
                 "error_excessive": default_model.error_excessive if default_model else False,
             }
 
-        status = {}
-        for key in ZONE_KEYS:
-            if key in PURPOSE_WAYPOINTS:
-                purposes = {p: _scope_status(key, p) for p in PURPOSES}
-                status[key] = {
-                    "calibrated": all(s["calibrated"] for s in purposes.values()),
-                    "purposes": purposes,
-                }
-            else:
-                status[key] = _scope_status(key, None)
-        return status
+        return await asyncio.to_thread(_build_status)
 
     # ─── 层管理 ───
 
@@ -779,33 +796,28 @@ def create_router(
         有用途观察位返回每个用途文件夹一组；无用途观察位返回单个平铺组（purpose=None）。
         每组含默认层标记与层列表（层名/高度/误差/时间/是否默认）。
         """
-        base = _homo_base()
-
-        def _group(purpose: str | None) -> dict:
-            models = HomographyModel.list_layers(waypoint, base, purpose=purpose)
-            default = HomographyModel.default_layer_name(waypoint, base, purpose=purpose)
+        def _group(scope) -> dict:
+            default = scope.default.ref.name if scope.default else None
             return {
-                "purpose": purpose,
-                "purpose_label": PURPOSE_LABELS.get(purpose) if purpose else None,
+                "purpose": scope.scope.purpose,
+                "purpose_label": scope.purpose_label,
                 "default_layer": default,
                 "layers": [
                     {
-                        "layer": m.layer,
-                        "anchor_z": m.anchor_z,
-                        "reprojection_error_px": m.reprojection_error,
-                        "error_excessive": m.error_excessive,
-                        "point_count": m.point_count,
-                        "calibrated_at": m.calibrated_at,
-                        "is_default": m.layer == default,
+                        "layer": layer.ref.name,
+                        "anchor_z": layer.anchor_z,
+                        "reprojection_error_px": layer.reprojection_error,
+                        "error_excessive": layer.error_excessive,
+                        "point_count": layer.point_count,
+                        "calibrated_at": layer.calibrated_at,
+                        "is_default": layer.ref.name == default,
                     }
-                    for m in models
+                    for layer in scope.layers
                 ],
             }
 
-        if waypoint in PURPOSE_WAYPOINTS:
-            groups = [_group(p) for p in PURPOSES]
-        else:
-            groups = [_group(None)]
+        view = await asyncio.to_thread(catalog.inspect, waypoint)
+        groups = [_group(scope) for scope in view.scopes]
         return {"waypoint": waypoint, "groups": groups}
 
     @router.get("/calibration/homography/targets")
@@ -845,10 +857,12 @@ def create_router(
     async def homography_set_default(req: HomographyDefaultLayerRequest):
         """切换指定作用域的默认层（识别缺省用默认层），并热更新识别后端。"""
         try:
-            HomographyModel.set_default_layer(req.waypoint, req.layer, _homo_base(), purpose=req.purpose)
-        except LookupError as exc:
+            await asyncio.to_thread(
+                catalog.choose_default,
+                LayerRef(LayerScope(req.waypoint, req.purpose), req.layer),
+            )
+        except (InvalidLayerScopeError, LayerNotFoundError) as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        _reload_backend(req.waypoint)
         scope = f"{req.waypoint}/{req.purpose}" if req.purpose else req.waypoint
         gui.logger.log("calibration", "homography_default", f"默认层切换: {scope} → {req.layer}")
         return {"ok": True}
@@ -856,10 +870,13 @@ def create_router(
     @router.delete("/calibration/homography/layers/{waypoint}/{layer}")
     async def homography_delete_layer(waypoint: str, layer: str, purpose: str | None = None):
         """删除指定作用域的标定层（默认层被删时默认标记自动重指），并热更新识别后端。"""
-        if not HomographyModel.delete_layer(waypoint, layer, _homo_base(), purpose=purpose):
+        try:
+            removed = await asyncio.to_thread(catalog.discard_layer, LayerRef(LayerScope(waypoint, purpose), layer))
+        except InvalidLayerScopeError:
+            removed = False
+        if not removed:
             scope = f"{waypoint}/{purpose}" if purpose else waypoint
             raise HTTPException(status_code=404, detail=f"标定层不存在: {scope}/{layer}")
-        _reload_backend(waypoint)
         scope = f"{waypoint}/{purpose}" if purpose else waypoint
         gui.logger.log("calibration", "homography_delete", f"已删除标定层: {scope}/{layer}")
         return {"ok": True}
@@ -947,16 +964,7 @@ def create_router(
     @router.delete("/calibration/homography/{waypoint}")
     async def homography_delete(waypoint: str):
         """删除该观察位的全部标定层（整目录），并从识别后端移除。"""
-        import shutil
-
-        base = _homo_base()
-        HomographyModel.migrate_legacy(base)
-        path = Path(base) / waypoint
-        if path.is_dir():
-            shutil.rmtree(path)
-        ctx = gui.get_context()
-        if ctx is not None:
-            ctx.vision.remove_calibration(waypoint)
+        await asyncio.to_thread(catalog.discard_waypoint, waypoint)
         gui.logger.log("calibration", "homography_delete", f"已删除观察位全部标定: {waypoint}")
         return {"ok": True}
 
@@ -1056,7 +1064,7 @@ def create_router(
             )
         store = _color_store()
         store.add_sample(req.waypoint, color_en, sample)
-        _reload_backend(req.waypoint)
+        _reload_vision_calibration(req.waypoint)
         count = len(store.list_samples(req.waypoint, color_en))
         gui.logger.log(
             "calibration",
@@ -1097,7 +1105,7 @@ def create_router(
         store = _color_store()
         if not store.delete_sample(req.waypoint, to_en(req.color), req.index):
             raise HTTPException(status_code=404, detail=f"样本不存在: {req.waypoint}/{req.color}[{req.index}]")
-        _reload_backend(req.waypoint)
+        _reload_vision_calibration(req.waypoint)
         return {"ok": True}
 
     return router

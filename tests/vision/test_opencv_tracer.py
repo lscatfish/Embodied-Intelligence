@@ -76,11 +76,9 @@ class TestHomographyModel:
         """创建简单缩放 homography（1px = 0.1mm）。"""
         from embodied_agent.vision.opencv.homography import HomographyModel
 
-        model = HomographyModel(waypoint="test_obs")
         # 简单缩放矩阵：x_mm = u * 0.1, y_mm = v * 0.1
         matrix = np.array([[0.1, 0, 0], [0, 0.1, 0], [0, 0, 1]], dtype=np.float64)
-        model._matrix = matrix
-        return model
+        return HomographyModel.from_matrix(matrix)
 
     def test_transform_center(self):
         model = self._make_simple_model()
@@ -98,7 +96,7 @@ class TestHomographyModel:
     def test_not_calibrated_raises(self):
         from embodied_agent.vision.opencv.homography import HomographyModel
 
-        model = HomographyModel(waypoint="empty")
+        model = HomographyModel()
         with pytest.raises(RuntimeError, match="未标定"):
             model.transform(100, 100)
 
@@ -109,18 +107,28 @@ class TestOpenCVDetectBackend:
     @pytest.fixture
     def backend_with_identity_homography(self, tmp_path):
         """OpenCVDetectBackend + 简单缩放 homography。"""
+        from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
         from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
         from embodied_agent.vision.opencv.color_profile import ColorProfileStore
         from embodied_agent.vision.opencv.homography import HomographyModel
 
-        model = HomographyModel(waypoint="source_area_obs")
-        model._matrix = np.array([[0.1, 0, 0], [0, 0.1, 0], [0, 0, 1]], dtype=np.float64)
+        model = HomographyModel.from_matrix(
+            np.array([[0.1, 0, 0], [0, 0.1, 0], [0, 0, 1]], dtype=np.float64)
+        )
+        catalog = HomographyCatalog(tmp_path / "homography")
+        catalog.publish(
+            LayerDraft(
+                LayerRef(LayerScope("source_area_obs"), "default"),
+                model,
+                anchor_z=0.0,
+            )
+        )
 
         backend = OpenCVDetectBackend(
-            models={"source_area_obs@default": model},
-            defaults={"source_area_obs": "default"},
+            calibrations=catalog.inventory(),
             image_dir=str(tmp_path),
             color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"),  # 隔离真实标定数据
+            catalog=catalog,
         )
         return backend
 

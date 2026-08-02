@@ -11,6 +11,12 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from embodied_agent.calibration.homography_catalog import (  # noqa: E402
+    HomographyCatalog,
+    LayerDraft,
+    LayerRef,
+    LayerScope,
+)
 from embodied_agent.robot.pose import RobotPose  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 from embodied_agent.vision.opencv.homography import HomographyModel  # noqa: E402
@@ -31,14 +37,22 @@ class _StubDetectBackend(OpenCVDetectBackend):
     """本地像素检测打桩（不读真图）：记录每次检测用的图像路径，按色返回固定候选。"""
 
     def __init__(self, image_dir, vm):
-        model = HomographyModel(waypoint="source_area_obs")
+        model = HomographyModel()
         model._matrix = np.array([[0.5, 0, 0], [0, 0.5, 0], [0, 0, 1]], dtype=np.float64)  # pixel * 0.5 = mm
         model._reproj_error = 0.5
+        catalog = HomographyCatalog(image_dir / "homography")
+        catalog.publish(
+            LayerDraft(
+                LayerRef(LayerScope("source_area_obs"), "default"),
+                model,
+                anchor_z=0.0,
+            )
+        )
         super().__init__(
-            models={"source_area_obs@default": model},
-            defaults={"source_area_obs": "default"},
+            calibrations=catalog.inventory(),
             image_dir=str(image_dir),
             vm_client=vm,
+            catalog=catalog,
         )
         self.detect_calls: list[tuple[str, str]] = []  # (image_path, color)
 
