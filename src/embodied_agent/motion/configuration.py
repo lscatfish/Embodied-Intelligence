@@ -161,7 +161,7 @@ class LegacyMotionProfiles:
         return LegacyMotionProfiles(**{key: normalize_speed_gear(value) for key, value in self.__dict__.items()})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, order=True)
 class OverrideConfirmation:
     action_id: str
     selected_profile: str
@@ -257,13 +257,17 @@ class MotionConfigurationRepository:
                 action.id
                 for action in ACTION_CATALOG
                 if _PROFILE_ORDER[normalized[action.id]] > _PROFILE_ORDER[action.recommended_max]
-                and (action.id, normalized[action.id], action.recommended_max) not in accepted
+                and OverrideConfirmation(action.id, normalized[action.id], action.recommended_max) not in accepted
             )
             if missing:
                 raise OverrideConfirmationRequiredError(missing)
             serialized_confirmations = [
-                {"action_id": action_id, "selected_profile": selected, "recommended_max": recommended}
-                for action_id, selected, recommended in sorted(accepted)
+                {
+                    "action_id": confirmation.action_id,
+                    "selected_profile": confirmation.selected_profile,
+                    "recommended_max": confirmation.recommended_max,
+                }
+                for confirmation in sorted(accepted)
             ]
             document = {
                 "schema_version": SCHEMA_VERSION,
@@ -301,15 +305,15 @@ class MotionConfigurationRepository:
     @staticmethod
     def _valid_confirmations(
         confirmations: tuple[OverrideConfirmation, ...], assignments: Mapping[str, str]
-    ) -> set[tuple[str, str, str]]:
-        valid: set[tuple[str, str, str]] = set()
+    ) -> set[OverrideConfirmation]:
+        valid: set[OverrideConfirmation] = set()
         for confirmation in confirmations:
             action = ACTION_BY_ID.get(confirmation.action_id)
             if action is None:
                 continue
             selected = assignments[action.id]
             if confirmation.selected_profile == selected and confirmation.recommended_max == action.recommended_max:
-                valid.add((action.id, selected, action.recommended_max))
+                valid.add(OverrideConfirmation(action.id, selected, action.recommended_max))
         return valid
 
     def _read_document(self) -> dict:
@@ -331,14 +335,10 @@ class MotionConfigurationRepository:
         if not isinstance(revision, int) or revision < 1:
             raise MotionConfigurationError(f"运动配置 revision 无效: {revision!r}")
         valid = self._valid_confirmations(confirmations, assignments)
-        normalized_confirmations = tuple(
-            OverrideConfirmation(action_id=action_id, selected_profile=selected, recommended_max=recommended)
-            for action_id, selected, recommended in sorted(valid)
-        )
         return MotionConfigurationSnapshot(
             revision=revision,
             assignments=MappingProxyType(assignments),
-            confirmations=normalized_confirmations,
+            confirmations=tuple(sorted(valid)),
         )
 
     def _write_document(self, document: dict) -> None:
