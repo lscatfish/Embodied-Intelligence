@@ -26,6 +26,7 @@ def create_router(
     robot=None,
     image_dir: str | None = None,
     detection=None,
+    motion=None,
     placement_correction=None,
 ) -> APIRouter:
     """创建完整 REST 路由；公开 interface 与拆分前保持一致。"""
@@ -48,6 +49,7 @@ def create_router(
             homography_dir=homography_dir,
             robot=robot,
             detection=detection,
+            motion=motion,
             placement_correction=placement_correction,
         )
     )

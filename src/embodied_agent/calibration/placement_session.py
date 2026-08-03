@@ -110,6 +110,7 @@ class PlacementCorrectionService:
         catalog: HomographyCatalog,
         store: PlacementCorrectionStore,
         config: AppConfig,
+        motion,
         is_task_busy: Callable[[], bool],
         operation_gate: RobotOperationGate | None = None,
         logger=None,
@@ -119,6 +120,8 @@ class PlacementCorrectionService:
         self._catalog = catalog
         self._store = store
         self._config = config
+        self._motion_manager = motion
+        self._motion = None
         self._is_task_busy = is_task_busy
         self._operation_gate = operation_gate
         self._logger = logger
@@ -244,6 +247,7 @@ class PlacementCorrectionService:
                 tray_color=tray_color,
                 step="prechecking",
             )
+            self._motion = self._motion_manager.start_placement()
             self._cancel_requested.clear()
             self._automatic_finished.clear()
             try:
@@ -258,6 +262,7 @@ class PlacementCorrectionService:
                 fingerprints = await asyncio.to_thread(self.layer_fingerprints)
             except BaseException:
                 self._session = PlacementSession()
+                self._motion = None
                 if self._operation_gate is not None:
                     self._operation_gate.release("placement")
                 self._automatic_finished.set()
@@ -285,7 +290,8 @@ class PlacementCorrectionService:
     async def _run_automatic(self) -> None:
         session = self._session
         self._raise_if_cancelled()
-        await self._robot.goto_waypoint(SOURCE_WAYPOINT, self._robot.calibration_gear)
+        motion = self._require_motion()
+        await motion.move_to_source_observation()
         self._raise_if_cancelled()
         source_pose = await self._robot.get_pose()
         block_result = await self._vision.find_block_detailed(
@@ -305,14 +311,14 @@ class PlacementCorrectionService:
         session.current_pose = source_pose
         session.hold_uncertain = True
         await self._persist_session_marker()
-        await self._robot.pick_at(pick_target)
+        await motion.pick_block(pick_target)
         session.held = True
         session.hold_uncertain = False
         await self._persist_session_marker()
         self._raise_if_cancelled()
 
         session.step = "locating_tray"
-        await self._robot.goto_waypoint(TARGET_WAYPOINT, self._robot.calibration_gear)
+        await motion.move_to_target_observation()
         self._raise_if_cancelled()
         target_pose = await self._robot.get_pose()
         tray_result = await self._vision.find_tray_detailed(
@@ -335,9 +341,9 @@ class PlacementCorrectionService:
         session.current_pose = hover
         session.hover_z = hover.z
         session.step = "approaching"
-        await self._robot.move_line_to(hover, self._config.speed_gear_hover)
+        await motion.move_to_place_hover(hover)
         self._raise_if_cancelled()
-        await self._robot.move_line_to(approach, self._config.speed_gear_descend)
+        await motion.move_near_tray(approach)
         self._raise_if_cancelled()
         session.current_pose = approach
         session.stage = PlacementStage.MANUAL
@@ -371,7 +377,7 @@ class PlacementCorrectionService:
                     z=current.z + offsets["z"],
                 )
                 self._check_motion_boundary(candidate, session.approach_pose)
-                await self._robot.move_rel(offsets["x"], offsets["y"], offsets["z"], self._robot.calibration_gear)
+                await self._require_motion().jog_translation(offsets["x"], offsets["y"], offsets["z"])
             elif axis in ("roll", "pitch", "yaw"):
                 if rotation_step_deg not in ROTATION_STEPS_DEG:
                     raise PlacementCorrectionError("无效的旋转步长")
@@ -385,11 +391,10 @@ class PlacementCorrectionService:
                 )
                 candidate = replace(current, qw=candidate_q[0], qx=candidate_q[1], qy=candidate_q[2], qz=candidate_q[3])
                 self._check_motion_boundary(candidate, session.approach_pose)
-                await self._robot.rotate_rel(
+                await self._require_motion().jog_rotation(
                     deltas["roll"],
                     deltas["pitch"],
                     deltas["yaw"],
-                    self._robot.calibration_gear,
                 )
             else:
                 raise PlacementCorrectionError("axis 必须为 x/y/z/roll/pitch/yaw")
@@ -462,7 +467,7 @@ class PlacementCorrectionService:
             if self._config.release_settle_s > 0:
                 await asyncio.sleep(self._config.release_settle_s)
             if session.hover_z is not None:
-                await self._robot.move_line_to(replace(actual, z=session.hover_z), self._config.speed_gear_ascend)
+                await self._require_motion().ascend_after_release(replace(actual, z=session.hover_z))
             session.held = False
             session.sample = sample
             session.stage = PlacementStage.COMPLETE
@@ -470,6 +475,7 @@ class PlacementCorrectionService:
             await asyncio.to_thread(self._store.clear_session_marker)
             if self._operation_gate is not None:
                 self._operation_gate.release("placement")
+            self._motion = None
             return self.session_view()
 
     async def _save_evidence(
@@ -540,7 +546,7 @@ class PlacementCorrectionService:
         try:
             pose = await self._robot.get_pose()
             if session.hover_z is not None and pose.z < session.hover_z:
-                await self._robot.move_line_to(replace(pose, z=session.hover_z), self._config.speed_gear_ascend)
+                await self._require_motion().safe_ascend(replace(pose, z=session.hover_z))
         finally:
             session.stage = PlacementStage.RECOVERY_REQUIRED if holding else PlacementStage.IDLE
             session.step = "cancelled_holding" if holding else "cancelled"
@@ -550,6 +556,7 @@ class PlacementCorrectionService:
                 await asyncio.to_thread(self._store.clear_session_marker)
                 if self._operation_gate is not None:
                     self._operation_gate.release("placement")
+            self._motion = None
 
     @logged("placement_correction")
     async def continue_session(self) -> dict[str, Any]:
@@ -662,6 +669,11 @@ class PlacementCorrectionService:
         if self._session.stage is not PlacementStage.MANUAL:
             raise PlacementCorrectionError("当前不在等待人工微调阶段", status_code=409, reason="wrong_stage")
         return self._session
+
+    def _require_motion(self):
+        if self._motion is None:
+            raise PlacementCorrectionError("放置校正运动快照缺失", status_code=409, reason="motion_unavailable")
+        return self._motion
 
     def session_view(self, current_pose: RobotPose | None = None) -> dict[str, Any]:
         session = self._session

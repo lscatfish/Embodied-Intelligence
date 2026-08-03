@@ -247,7 +247,8 @@ def serve() -> None:
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.routes import create_router
     from embodied_agent.gui.server import GuiServer
-    from embodied_agent.motion.configuration import LegacyMotionProfiles
+    from embodied_agent.motion.configuration import LegacyMotionProfiles, MotionConfigurationRepository
+    from embodied_agent.motion.executor import MotionManager
     from embodied_agent.robot.client import RobotClient
     from embodied_agent.robot.service import RobotService
     from embodied_agent.runtime_config import prepare_runtime_config
@@ -325,6 +326,11 @@ def serve() -> None:
 
     vision_service = VisionService(vm_client, backend, world, logger=gui.logger)
     robot_service = RobotService(robot_client, gui.waypoints, config, transform, logger=gui.logger)
+    motion_manager = MotionManager(
+        MotionConfigurationRepository(runtime_paths.motion_assignments),
+        robot_service,
+        logger=gui.logger,
+    )
 
     # 放置专用六自由度校正：全局结果始终由当前基础标定下的生效样本派生。
     from embodied_agent.calibration.homography_catalog import HomographyCatalog
@@ -338,6 +344,7 @@ def serve() -> None:
         catalog=HomographyCatalog(),
         store=placement_store,
         config=config,
+        motion=motion_manager,
         is_task_busy=lambda: gui.get_state() != "idle",
         operation_gate=gui.robot_operation_gate,
         logger=gui.logger,
@@ -350,6 +357,7 @@ def serve() -> None:
         speech=speech_client,
         vision=vision_service,
         robot=robot_service,
+        motion=motion_manager,
         ai=ai,
         world=world,
         evidence=EvidenceStore(),
@@ -371,6 +379,7 @@ def serve() -> None:
             gui,
             config,
             robot=robot_service,
+            motion=motion_manager,
             image_dir=config.image_dir,
             detection=detection,
             placement_correction=placement_correction,

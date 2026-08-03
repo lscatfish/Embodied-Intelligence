@@ -46,6 +46,8 @@ from embodied_agent.agent.evidence import EvidenceStore  # noqa: E402
 from embodied_agent.agent.orchestrator import AgentOrchestrator  # noqa: E402
 from embodied_agent.ai.client import AIClient  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
+from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
+from embodied_agent.motion.executor import MotionManager  # noqa: E402
 from embodied_agent.robot.client import RobotClient  # noqa: E402
 from embodied_agent.robot.service import RobotService  # noqa: E402
 from embodied_agent.robot.waypoint import WaypointManager  # noqa: E402
@@ -164,11 +166,16 @@ async def replay_stack(tmp_path):
         api_key=_LIVE.ai_api_key,
     )
 
+    robot_service = RobotService(robot_client, waypoints, config, transform)
     ctx = AgentContext(
         config=config,
         speech=ReplaySpeech(),
         vision=VisionService(vm_client, backend, world),
-        robot=RobotService(robot_client, waypoints, config, transform),
+        robot=robot_service,
+        motion=MotionManager(
+            MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
+            robot_service,
+        ),
         ai=ai,
         world=world,
         evidence=EvidenceStore(str(tmp_path / "evidence")),

@@ -63,6 +63,7 @@ def create_homography_router(
     homography_dir: str | None,
     robot,
     detection,
+    motion=None,
     placement_correction=None,
 ) -> APIRouter:
     """创建 Homography 目录管理与扫点会话路由。"""
@@ -90,6 +91,7 @@ def create_homography_router(
         get_context=gui.get_context,
         detection=detection,
         config=config,
+        motion=motion,
         logger=gui.logger,
         catalog=catalog,
     )
