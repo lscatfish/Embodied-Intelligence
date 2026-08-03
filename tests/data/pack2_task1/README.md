@@ -4,7 +4,7 @@
 
 ## 来源
 
-- 实测数据第 2 包（`实测数据/extracted/pack2-no-thinking/`，2026-08-01 11:09:19~11:15:15）：
+- 实测数据第 2 包 `pack2-no-thinking`（原始快照 `实测数据/extracted/pack2-no-thinking/` 已于 2026-08-04 废弃删除；运行时段 2026-08-01 11:09:19~11:15:15）：
   同一次运行里**先跑任务 1 再跑任务 2**，本测试集只精剪**任务 1 时段**
   （11:10:56 语音唤醒"开始执行任务一" → 11:11:35 任务完成回原点）。
 - 任务 1 = 场景识别：移动 scene_obs → 开灯拍任务卡 1 → AI analyze_scene → 语音播报场景描述 → 回原点。
@@ -26,9 +26,5 @@
 
 ## 重新生成
 
-```bash
-uv run python tools/replay_parser/main.py 实测数据/extracted/pack2-no-thinking/data -o 实测数据/extracted/pack2-no-thinking/timeline.json
-# 然后裁剪事件流到任务 1 时段（原下标 526 wakeup ~ 612 go_home 完成），
-# photos 取 capture_event_idx 落在时段内者，capture_event_idx/referenced_by 减去 526 重映射，
-# 再按四要素格局复制 photos/calibration/waypoints.json（colors 排除 .bak）
-```
+原始实测快照（`实测数据/extracted/pack2-no-thinking/`）已于 2026-08-04 废弃删除，本仓库不再具备重新生成条件；
+`timeline.json` 以本目录入库版本为准（完整性由 `tests/replay/test_pack2_task1_dataset.py` 守护）。

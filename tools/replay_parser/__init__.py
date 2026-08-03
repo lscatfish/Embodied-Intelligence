@@ -1,6 +1,6 @@
 """replay_parser：实测数据快照解析器（issue #171，回放式测试管线的数据加载层）。
 
-输入一个解压后的运行时 `data/` 快照目录（见 实测数据/extracted/ 各包），输出：
+输入一个解压后的运行时 `data/` 快照目录（原始实测包已于 2026-08-04 废弃删除；已入库测试集见 `tests/data/pack4_task2/`、`tests/data/pack2_task1/`），输出：
 
 - 结构化时间线：日志事件（JSONL）↔ 照片（real/00_*.jpg）↔ 点位（waypoints.json）互相关联；
 - 空洞报告：对不上的照片 / 无落地照片的 CAPTURE。

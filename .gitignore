@@ -297,3 +297,4 @@ openWakeWord/train_data
 .claude/tmp/
 实测数据/
 .claude/skills/
+.codex/

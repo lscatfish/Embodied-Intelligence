@@ -4,7 +4,7 @@
 
 ## 来源
 
-- 实测数据第 4 包（`实测数据/extracted/pack4-recolor-success/`，2026-08-01 11:35:49~11:43:29）：
+- 2026-08-01 11:35:49~11:43:29 真机运行（实测数据第 4 包 `pack4-recolor-success`；原始快照 `实测数据/extracted/pack4-recolor-success/` 已于 2026-08-04 废弃删除）：
   更换方块颜色并**重新色彩标定后任务 2 成功**的一次完整运行（6 个方块按序入托盘）。
 - 该包是 4 个实测包中管线最全、逻辑最清晰的一组，作为回放基准。
 
@@ -24,7 +24,5 @@
 
 ## 重新生成
 
-```bash
-uv run python tools/replay_parser/main.py 实测数据/extracted/pack4-recolor-success/data -o 实测数据/extracted/pack4-recolor-success/timeline.json
-# 然后按"口径"复制 photos/calibration/waypoints.json，photos 取 timeline 中 waypoint 非空者
-```
+原始实测快照（`实测数据/extracted/pack4-recolor-success/`）已于 2026-08-04 废弃删除，本仓库不再具备重新生成条件；
+`timeline.json` 以本目录入库版本为准（完整性由 `tests/replay/test_pack4_dataset.py` 守护）。

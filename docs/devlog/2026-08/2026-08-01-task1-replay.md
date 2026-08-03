@@ -12,7 +12,7 @@
 
 ### pack2_task1 测试集（精剪）
 
-- 来源：`实测数据/extracted/pack2-no-thinking/`（2026-08-01 11:09:19~11:15:15），该包同次运行先任务 1 后任务 2，本集只精剪**任务 1 时段**（原时间线下标 526 wakeup"开始执行任务一" ~ 612 go_home 完成，11:10:56~11:11:35）。
+- 来源：`实测数据/extracted/pack2-no-thinking/`（原始快照已于 2026-08-04 废弃删除，保留物即本测试集；2026-08-01 11:09:19~11:15:15），该包同次运行先任务 1 后任务 2，本集只精剪**任务 1 时段**（原时间线下标 526 wakeup"开始执行任务一" ~ 612 go_home 完成，11:10:56~11:11:35）。
 - 内容：87 条日志事件（下标已按裁剪后事件流重映射，`capture_event_idx`/`referenced_by` 同步减偏移）；1 张任务卡照片（scene_obs 点位，任务 1 全程唯一一次 CAPTURE）；11 个点位原样保留；标定四要素格局对齐 pack4_task2（colors 2 份 + homography 3 层，任务 1 不跑检测，随包保留）。
 - 守护测试 7 条：四要素齐全、索引照片存在、无散兵照片、点位/CAPTURE 关联、重映射后 capture_event_idx 仍指向 CAPTURE 事件、任务 1 关键事件（task1_start/analyze_scene/scene）在位且不含 task2_start、scene_obs/home 点位可用。
 
