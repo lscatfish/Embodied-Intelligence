@@ -5,6 +5,18 @@
       <span class="badge" :class="statusBadgeClass">{{ statusText }}</span>
     </h3>
     <div class="field">
+      <label>{{ $t('speechServicePanel.inferenceLocation') }}</label>
+      <select v-model="location" :disabled="applying" class="location-select">
+        <option value="pc">{{ $t('speechServicePanel.locationPc') }}</option>
+        <option value="box">{{ $t('speechServicePanel.locationBox') }}</option>
+      </select>
+      <label class="box-ip">{{ $t('speechServicePanel.boxIp') }}</label>
+      <input v-model="boxIp" :disabled="applying || location !== 'box'" placeholder="192.168.0.197" />
+      <button class="save-btn" @click="applyLocation" :disabled="applying || location === savedLocation">
+        {{ applying ? $t('speechServicePanel.applyingLocation') : $t('speechServicePanel.applyLocation') }}
+      </button>
+    </div>
+    <div class="field">
       <label>{{ $t('speechServicePanel.url') }}</label>
       <input :value="speechUrl" readonly />
     </div>
@@ -17,7 +29,7 @@
       <button class="save-btn" @click="saveEngine" :disabled="loading || wakeupEngine === savedEngine">{{ $t('speechServicePanel.save') }}</button>
     </div>
     <div class="actions">
-      <button class="start-btn" @click="start" :disabled="loading || status.running">{{ $t('speechServicePanel.start') }}</button>
+      <button class="start-btn" @click="start" :disabled="loading || status.running || location === 'box'">{{ $t('speechServicePanel.start') }}</button>
       <button class="stop-btn" @click="stop" :disabled="loading || !status.running">{{ $t('speechServicePanel.stop') }}</button>
       <button @click="loadStatus" :disabled="loading">{{ $t('speechServicePanel.refresh') }}</button>
     </div>
@@ -39,10 +51,15 @@ export default {
       wakeupEngine: 'azure',
       savedEngine: 'azure',
       readiness: { azure: true, oww: true },
+      location: 'pc',
+      savedLocation: 'pc',
+      boxIp: '',
+      applying: false,
     }
   },
   async mounted() {
     await this.loadConfig()
+    await this.loadLocation()
     await this.loadStatus()
     await this.loadSpeechEnv()
   },
@@ -60,10 +77,20 @@ export default {
     async loadConfig() {
       try {
         const groups = await api.getConfig()
-        // 后端分组名为「语音」（config.py to_groups），status.url 兜底
         this.speechUrl = (groups['语音'] && groups['语音'].speech_url) || this.status.url || ''
       } catch (e) {
         console.warn('load speech config failed:', e)
+      }
+    },
+    async loadLocation() {
+      try {
+        const res = await api.getInferenceLocation()
+        this.location = res.location
+        this.savedLocation = res.location
+        this.boxIp = res.box_ip || ''
+        if (!this.speechUrl && res.speech_url) this.speechUrl = res.speech_url
+      } catch (e) {
+        console.warn('load inference location failed:', e)
       }
     },
     async loadStatus() {
@@ -75,6 +102,25 @@ export default {
         this.show(false, '状态获取失败: ' + e)
       } finally {
         this.loading = false
+      }
+    },
+    async applyLocation() {
+      this.applying = true
+      try {
+        const res = await api.updateInferenceLocation(this.location, this.boxIp)
+        this.show(res.ok, res.ok ? res.msg : res.msg || this.$t('speechServicePanel.locationFail'))
+        if (res.ok) {
+          this.savedLocation = res.location
+          this.speechUrl = res.speech_url
+        } else {
+          this.location = this.savedLocation
+        }
+        await this.loadStatus()
+      } catch (e) {
+        this.show(false, this.$t('speechServicePanel.locationFail') + e)
+        this.location = this.savedLocation
+      } finally {
+        this.applying = false
       }
     },
     async start() {
@@ -116,7 +162,7 @@ export default {
       try {
         await api.updateSpeechEnv(this.wakeupEngine)
         this.savedEngine = this.wakeupEngine
-        if (this.status.running) {
+        if (this.status.running && this.location === 'pc') {
           let text = this.$t('speechServicePanel.restartConfirm')
           if (!this.readiness[this.wakeupEngine]) {
             text = this.$t('speechServicePanel.restartWarnMissing') + '\n' + text
@@ -138,7 +184,7 @@ export default {
     },
     show(ok, text) {
       this.message = { ok, text }
-      setTimeout(() => { this.message = null }, 3000)
+      setTimeout(() => { this.message = null }, 4000)
     },
   },
 }
@@ -152,9 +198,11 @@ h3 { font-size: 14px; margin-bottom: 8px; display: flex; align-items: center; ga
 .badge.warn { background: #fef3c7; color: #92400e; }
 .badge.fail { background: #fee2e2; color: #991b1b; }
 .field { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-.field label { width: 80px; font-size: 12px; color: #555; }
+.field label { width: 80px; font-size: 12px; color: #555; flex-shrink: 0; }
+.field .box-ip { width: auto; }
 .field input { flex: 1; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; background: #f9fafb; }
 .field select { flex: 1; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; background: #fff; }
+.location-select { flex: 0 0 140px; }
 .save-btn { padding: 4px 12px; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; color: #fff; background: #3b82f6; }
 .save-btn:disabled { opacity: .5; cursor: not-allowed; }
 .actions { display: flex; gap: 8px; }

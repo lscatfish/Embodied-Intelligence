@@ -174,7 +174,14 @@
     "saveFailed": "保存失败",
     "restartConfirm": "唤醒引擎已保存。是否立即重启语音服务使其生效？",
     "restartWarnMissing": "警告：所选引擎的模型文件缺失，重启后语音服务可能无法启动。",
-    "restarted": "语音服务已重启，新唤醒引擎已生效"
+    "restarted": "语音服务已重启，新唤醒引擎已生效",
+    "inferenceLocation": "推理位置",
+    "locationPc": "PC 端推理",
+    "locationBox": "盒子端推理",
+    "boxIp": "盒子 IP",
+    "applyLocation": "切换",
+    "applyingLocation": "切换中…",
+    "locationFail": "切换失败: "
   },
   "eaiBoxPanel": {
     "title": "AI 盒子音频桥接（EAI_BOX）",
@@ -191,10 +198,18 @@
     "deployReqFailed": "部署请求失败: ",
     "pcSpeechMissing": "桥接依赖 PC 语音服务，当前未启动——桥接会反复重启，状态将显示未连接。",
     "startPcSpeech": "一并启动 PC 语音服务",
-    "startingPcSpeech": "PC 语音服务启动中…"
+    "startingPcSpeech": "PC 语音服务启动中…",
+    "package": "部署目标",
+    "packageBridge": "音频桥（PC 端推理）",
+    "packageSpeech": "盒子端推理包",
+    "forceModels": "强制重传模型",
+    "deployWait": "部署中（传输代码+模型+装依赖+systemd），可能需数分钟，请等待…"
   },
   "eaiBoxEnvPanel": {
     "title": "EAI_BOX 配置",
+    "target": "部署目标",
+    "targetBridge": "音频桥（PC 端推理）",
+    "targetSpeech": "盒子端推理包",
     "save": "保存",
     "saved": "保存成功",
     "saveFailed": "保存失败: ",
@@ -212,7 +227,12 @@
       "AUBO_SPEECH_SAMPLE_RATE": "采样率",
       "AUBO_SPEECH_CHANNELS": "声道数",
       "AUBO_SPEECH_SAMPLE_WIDTH": "采样位宽",
-      "AUBO_SPEECH_BRIDGE_CHUNK_MS": "分块时长(ms)"
+      "AUBO_SPEECH_BRIDGE_CHUNK_MS": "分块时长(ms)",
+      "AUBO_SPEECH_PC_HOST": "服务监听地址",
+      "AUBO_SPEECH_WAKEUP_ENGINE": "唤醒引擎",
+      "AUBO_SPEECH_ASR_PROVIDER": "ASR 推理后端",
+      "AUBO_SPEECH_ASR_NUM_THREADS": "ASR 解码线程数",
+      "AUBO_SPEECH_ASR_IDLE_UNLOAD_S": "ASR 空闲卸载(秒)"
     }
   },
   "logViewer": {
@@ -470,3 +490,5 @@
     "area": "面积"
   }
 }
+
+

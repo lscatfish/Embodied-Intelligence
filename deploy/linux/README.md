@@ -289,3 +289,46 @@ sudo loginctl disable-linger $USER
 
 8. **显存持续增长（非泄漏）**
    onnxruntime CUDA arena 涨到"最长一句话"的峰值后封顶复用，不会无限涨；nvidia-smi 看不到 arena 内部空闲。服务默认在解码完 2s 后卸载 ASR 引擎（`AUBO_SPEECH_ASR_IDLE_UNLOAD_S`），显存回落基线 ~1.8GB，下次解码重载 ~4.3s。
+
+---
+
+## 盒子端推理（speech_dist）部署
+
+架构：**盒子端推理模式下，唤醒/VAD/ASR/TTS 全部在 AI 盒子（aarch64 CPU）上运行**，PC 仅作为客户端连接盒子语音服务（8765，同一套 /v1/tts、/v1/events、/health 接口）。与上文"PC 端推理 + 盒子桥接"并列，由前端推理位置切换选择。
+
+### 一键部署（CLI，推荐）
+
+```powershell
+uv run python deploy/linux/remote_deploy.py <user>@<eai-box-ip> deploy --package speech
+# 模型损坏/版本不一致时强制全量重传：
+uv run python deploy/linux/remote_deploy.py <user>@<eai-box-ip> deploy --package speech --force-models
+```
+
+- 模型**增量同步**：SHA-256 manifest，首次全量约 1GB，之后只传缺失/变化文件；
+- 无外部网络时加 `--proxy 18080`（PC 代理，机制与 bridge 一致）。
+
+### 前端部署
+
+推理位置切到"盒子端推理"后，EAI_BOX 面板的部署按钮自动以 speech 为目标（可勾选"强制重传模型"）。
+
+### 模型布局
+
+模型独立存放盒子 `~/MyProj/speech_models/`（与代码包分离，重部署代码不清模型）：
+
+```
+~/MyProj/speech_models/
+├── asr/                    # Qwen3-ASR（conv_frontend/encoder.int8/decoder.int8/tokenizer）
+├── speech_resources/       # silero_vad.onnx + wakeup_xiaoyitx.table
+├── tts/zh/                 # zh_CN-huayan-medium.onnx(.json)
+├── oww/models/             # openWakeWord ONNX
+├── oww/output/             # xiaoju_wakeword.pkl
+└── speech/                 # wakeup_reply.wav 等预合成音频
+```
+
+### 服务与运维
+
+- systemd 用户服务：`eai-speech.service`（部署器自动 enable-linger）；
+- 端口：`0.0.0.0:8765`（HTTP/WS 同端口）；
+- 日志：盒子端服务经 WS 推 PC 日志采集端口（默认 8081），source=speech；
+- 状态：`uv run python deploy/linux/remote_deploy.py <user>@<eai-box-ip> status --package speech`；
+- 环境变量、同步纪律与注意事项见 `deploy/linux/speech_dist/README.md`。

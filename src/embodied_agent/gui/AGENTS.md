@@ -26,6 +26,15 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 - 字段名以后端 Pydantic 模型与 `push_*` 的 payload 为单一事实来源，前端照抄。
 - 例外：`/api/debug/*` 路由不在本目录，在 `src/embodied_agent/debug/`（`create_debug_router`）；前端同样在 `api.js` 中。
 
+### 语音推理位置与盒子端部署 REST 契约
+
+- `GET /api/speech/inference-location`：返回 `{ok, location("pc"|"box"), box_ip, speech_url}`。
+- `POST /api/speech/inference-location`：请求 `{location, box_ip}`。切盒子端推理前先探测盒子 `http://<box_ip>:8765/health`，未就绪返回 `{ok:false, code:"BOX_NOT_READY", msg}` 且不改变配置；成功则持久化 `SPEECH_INFERENCE_LOCATION` / 盒子 IP / `speech_url`（PC 端推理=`http://127.0.0.1:8765`），本地语音服务生命周期自动跟随（box→stop，pc→start），并热更新 `SpeechClient` 地址（经 `GuiServer.apply_config`）。主服务启动不自动拉起语音。
+- `GET /api/speech/status`：盒子端推理时返回盒子 `/health` 探测结果（`location:"box"`），否则返回本地语音服务状态并带 `location:"pc"`。
+- `POST /api/eai_box/deploy`：请求体含 `package`（`"bridge"` 默认 / `"speech"`）与 `force_models`；`speech` 走 `SpeechBoxDeployer`（含模型增量同步，首次全量约 1GB），`bridge` 走原 `EaiBoxDeployer`。
+- `POST /api/eai_box/start|stop|status`：请求体含 `package`，按 `eai-bridge.service` / `eai-speech.service` 选择 systemd 服务。
+- `GET/POST /api/eai_box/speech_env`：读写 `deploy/linux/speech_dist/.env`（白名单键见 `gui/ops/speech_box_env.py`）。
+- 前端 `frontend/src/api.js` 与 `SpeechServicePanel.vue`（推理位置选择器）、`EaiBoxPanel.vue`（部署目标/强制重传模型）严格对应上述端点；i18n 键在 `locales/*.json` 的 `speechServicePanel` / `eaiBoxPanel` 下。
 ### 运动配置 REST 契约
 
 - `GET /api/motion/configuration`：返回 `revision`、五档 ID 列表 `profiles`、完整 `assignments`，以及 45 项 `actions`。动作项字段为 `id`、`flow`、`label`、`default_profile`、`recommended_max`、`risk_level`、`over_recommended`、`override_confirmed`。
@@ -68,3 +77,4 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 - `AppConfig.to_groups()`「运动参数」分组已暴露 `release_settle_s` / `grip_settle_s`（issue #193），设置页可改、`POST /api/config` 保存即热更新（`RobotService` 每次调用实时读 `config`）；前端标签含"勿置 0"提示，置 0 会重新引入 #162 带块上移风险，见 `docs/adr/0002-suction-settle-python-configurable.md`。
 - 路由实例每次 `routes.py::create_router()` 新建（由 `api/router.py` 组合，防测试间闭包残留），勿改回模块级共享实例；领域 adapter 只注册本域端点，不改变公开方法、路径、请求体或响应字段。
 - 机械臂移动面板为共享组件 `frontend/src/components/ArmMovePanel.vue`（原 `ArmDebugPanel.vue`）：`compact` prop 控制模式——精简模式（`compact=true`，位姿/滑块/jog/键盘说明/拍照预览）嵌入 `/calibration`、`/homography`、`/color-calibration` 三个标定页顶部，全量模式在 `/debug`。拍照预览是独立自包含组件 `ArmSnapshot.vue`（面板内嵌：compact 模式放右栏，全量模式放左栏底部；320x200 固定容器 + 点击全屏放大）。键盘 jog 有焦点保护：焦点在 input/textarea/select/contentEditable 上时按键不触发。预览拍照走 `POST /api/camera/snapshot` → `VisionService.capture_preview()`（覆写固定名 `_preview.<扩展名>`，jpeg/jpg 跟随源文件，删 VM 原文件防堆积；失败返回空，路由转 502）；`/api/images` 列表排除 `_` 前缀内部文件、jpeg/jpg 都收。
+

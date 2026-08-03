@@ -1,27 +1,85 @@
-"""PC 语音服务 REST adapter。"""
+"""PC 语音服务与推理位置 REST adapter。
+
+除既有的本地语音服务生命周期外，新增「推理位置」（PC 端推理 / 盒子端推理）：
+- GET/POST /speech/inference-location：读写并执行切换；
+- /speech/status：盒子端推理时返回盒子语音服务健康状态（GUI 后端代查）。
+"""
 
 from __future__ import annotations
 
 import asyncio
+from typing import Literal
 
+import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.gui.ops import speech_env
 from embodied_agent.gui.server import GuiServer
 
+PC_SPEECH_URL = "http://127.0.0.1:8765"
+BOX_SPEECH_PORT = 8765
+
 
 class SpeechEnvUpdateRequest(BaseModel):
     wakeup_engine: str
 
 
+class InferenceLocationRequest(BaseModel):
+    location: Literal["pc", "box"]
+    box_ip: str = ""
+
+
+def _box_service_url(box_ip: str) -> str:
+    return f"http://{box_ip}:{BOX_SPEECH_PORT}"
+
+
+async def _box_health(url: str) -> dict:
+    """探测盒子语音服务 /health（async，不阻塞事件循环）。"""
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.get(f"{url}/health")
+        if resp.status_code != 200:
+            return {"ok": False, "ready": False, "msg": f"HTTP {resp.status_code}"}
+        data = resp.json()
+        ready = bool(data.get("ready"))
+        return {"ok": True, "ready": ready, "msg": "已就绪" if ready else "服务未就绪（模型检查失败）"}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "ready": False, "msg": f"盒子语音服务不可达: {exc}"}
+
+
 def create_speech_router(gui: GuiServer) -> APIRouter:
-    """创建语音服务生命周期与环境配置路由。"""
+    """创建语音服务生命周期、环境配置与推理位置路由。"""
     router = APIRouter()
 
     @router.get("/speech/status")
     async def speech_status():
-        return await asyncio.to_thread(gui.speech_service.status)
+        config = gui.config
+        if config.speech_inference_location == "box":
+            if not config.speech_box_ip:
+                return {
+                    "ok": True,
+                    "running": False,
+                    "reachable": False,
+                    "ready": False,
+                    "url": "",
+                    "location": "box",
+                    "msg": "盒子 IP 未配置，请先切换盒子端推理时填写",
+                }
+            url = _box_service_url(config.speech_box_ip)
+            health = await _box_health(url)
+            return {
+                "ok": True,
+                "running": health["ready"],
+                "reachable": health["ok"],
+                "ready": health["ready"],
+                "url": url,
+                "location": "box",
+                "msg": health["msg"],
+            }
+        status = await asyncio.to_thread(gui.speech_service.status)
+        status["location"] = "pc"
+        return status
 
     @router.post("/speech/start")
     async def speech_start():
@@ -30,6 +88,58 @@ def create_speech_router(gui: GuiServer) -> APIRouter:
     @router.post("/speech/stop")
     async def speech_stop():
         return await asyncio.to_thread(gui.speech_service.stop)
+
+    @router.get("/speech/inference-location")
+    async def inference_location_get():
+        config = gui.config
+        return {
+            "ok": True,
+            "location": config.speech_inference_location,
+            "box_ip": config.speech_box_ip,
+            "speech_url": config.speech_url,
+        }
+
+    @router.post("/speech/inference-location")
+    async def inference_location_update(req: InferenceLocationRequest):
+        """切换推理位置：持久化配置 + 本地服务生命周期自动跟随 + SpeechClient 热更新。
+
+        - 切盒子端推理：先探测盒子 /health，未就绪则拒绝并提示先部署；
+        - 切 PC 端推理：启动本地语音服务（用户显式操作触发，主服务启动不自动拉起）。
+        """
+        config = gui.config
+        if req.location == "box":
+            box_ip = req.box_ip.strip()
+            if not box_ip:
+                raise HTTPException(status_code=400, detail="盒子端推理需要盒子 IP")
+            health = await _box_health(_box_service_url(box_ip))
+            if not health["ready"]:
+                return {
+                    "ok": False,
+                    "code": "BOX_NOT_READY",
+                    "msg": f"盒子语音服务未就绪（{health['msg']}），请先在前端部署盒子端推理包",
+                }
+            new_url = _box_service_url(box_ip)
+        else:
+            new_url = PC_SPEECH_URL
+            box_ip = config.speech_box_ip
+
+        config.update(
+            {
+                "speech_inference_location": req.location,
+                "speech_box_ip": box_ip,
+                "speech_url": new_url,
+            }
+        )
+        config.save()
+
+        if req.location == "box":
+            await asyncio.to_thread(gui.speech_service.stop)
+        else:
+            await asyncio.to_thread(gui.speech_service.start)
+        await gui.apply_config({"speech_url"})
+
+        label = "盒子端推理" if req.location == "box" else "PC 端推理"
+        return {"ok": True, "location": req.location, "speech_url": new_url, "msg": f"已切换为{label}"}
 
     @router.get("/speech/env")
     async def speech_env_get():

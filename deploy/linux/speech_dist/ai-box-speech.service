@@ -1,0 +1,13 @@
+[Unit]
+Description=EAI_BOX Speech Service (box-side inference)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory={remote_dir}
+ExecStart={remote_dir}/venv/bin/python {remote_dir}/box_service.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

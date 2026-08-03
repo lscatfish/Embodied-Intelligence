@@ -6,6 +6,17 @@
       <label>{{ $t('eaiBoxPanel.user') }} <input v-model="user" placeholder="lscatfish" /></label>
       <label>{{ $t('eaiBoxPanel.password') }} <input v-model="password" type="password" placeholder="****" /></label>
     </div>
+    <div class="fields">
+      <label>{{ $t('eaiBoxPanel.package') }}
+        <select v-model="package">
+          <option value="bridge">{{ $t('eaiBoxPanel.packageBridge') }}</option>
+          <option value="speech">{{ $t('eaiBoxPanel.packageSpeech') }}</option>
+        </select>
+      </label>
+      <label v-if="package === 'speech'" class="force-models">
+        <input type="checkbox" v-model="forceModels" /> {{ $t('eaiBoxPanel.forceModels') }}
+      </label>
+    </div>
     <div class="actions">
       <button @click="test" :disabled="loading">{{ $t('eaiBoxPanel.test') }}</button>
       <button @click="deploy" :disabled="loading" class="primary">{{ loading ? $t('eaiBoxPanel.deploying') : $t('eaiBoxPanel.deploy') }}</button>
@@ -42,6 +53,9 @@ export default {
       password: localStorage.getItem('eaiBox.password') || '',
       result: {},
       loading: false,
+      // 部署目标：bridge（音频桥，PC 端推理）| speech（盒子端推理包）；默认跟随推理位置
+      package: 'bridge',
+      forceModels: false,
       // bridge 是 PC 语音服务的硬外设（无重连循环）：PC 服务不在就崩溃循环。
       // 提示用户依赖并提供手动连带启动入口，不静默代劳（issue #122）
       pcSpeechMissing: false,
@@ -53,13 +67,22 @@ export default {
     user(v) { localStorage.setItem('eaiBox.user', v) },
     password(v) { localStorage.setItem('eaiBox.password', v) },
   },
+  async mounted() {
+    // 部署按钮跟着推理位置走：PC 端推理 → 部署音频桥；盒子端推理 → 部署盒子端推理包
+    try {
+      const loc = await api.getInferenceLocation()
+      this.package = loc.location === 'box' ? 'speech' : 'bridge'
+    } catch (e) {
+      console.warn('load inference location failed:', e)
+    }
+  },
   methods: {
     async test() { this.result = await api.eaiBoxTest(this.ip, this.user, this.password) },
     async deploy() {
       this.loading = true
       this.result = { msg: this.$t('eaiBoxPanel.deployWait') }
       try {
-        this.result = await api.eaiBoxDeploy(this.ip, this.user, this.password)
+        this.result = await api.eaiBoxDeploy(this.ip, this.user, this.password, this.package, this.forceModels)
       } catch (e) {
         this.result = { ok: false, msg: this.$t('eaiBoxPanel.deployReqFailed') + e }
       } finally {
@@ -67,12 +90,12 @@ export default {
       }
     },
     async start() {
-      this.result = await api.eaiBoxStart(this.ip, this.user, this.password)
-      await this.checkPcSpeech()
+      this.result = await api.eaiBoxStart(this.ip, this.user, this.password, this.package)
+      if (this.package === 'bridge') await this.checkPcSpeech()
     },
-    async stop() { this.result = await api.eaiBoxStop(this.ip, this.user, this.password) },
+    async stop() { this.result = await api.eaiBoxStop(this.ip, this.user, this.password, this.package) },
     async status() {
-      this.result = await api.eaiBoxStatus(this.ip, this.user, this.password)
+      this.result = await api.eaiBoxStatus(this.ip, this.user, this.password, this.package)
       // 后端在非 active 且 PC 语音服务未运行时带 waiting_pc_speech 标记
       this.pcSpeechMissing = !!this.result.waiting_pc_speech
     },
@@ -106,6 +129,8 @@ h3 { font-size: 14px; margin-bottom: 8px; }
 .fields { display: flex; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
 .fields label { font-size: 13px; color: #555; display: flex; align-items: center; gap: 6px; }
 .fields input { padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; width: 160px; }
+.fields select { padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; background: #fff; }
+.force-models { font-size: 13px; color: #555; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .actions button { padding: 5px 14px; background: #3b82f6; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
 .actions button:hover:not(:disabled) { background: #2563eb; }
