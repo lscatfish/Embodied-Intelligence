@@ -51,7 +51,8 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | ------ | ------ | ------ | ------ |
 | AUBO 机械臂 ↔ PC | 8888 | LF 分隔 ASCII | 臂=服务端, PC=客户端 |
 | PC ↔ VisionMaster | 8000 | CRLF 分隔 ASCII | PC=客户端, VM=服务端 |
-| EAI_BOX ↔ PC | 8765 | WebSocket (JSON+PCM) | 盒子=客户端, PC=FastAPI 服务端 |
+| EAI_BOX ↔ PC | 8765 | WebSocket (JSON+PCM) | PC 端推理：盒子=客户端, PC=FastAPI 服务端 |
+| PC ↔ EAI_BOX | 8765 | HTTP/WS 语音服务 | 盒子端推理：盒子=服务端（推理在盒子 CPU）, PC=客户端 |
 | EAI_BOX → PC 日志 | 8081 | WebSocket (JSONL) | 盒子推送，PC 落盘 |
 
 代码分层（调整任务流程只改任务对象，加功能给服务对象加方法）：
@@ -91,8 +92,8 @@ gui/                         Web GUI：FastAPI + Socket.IO 后端 + frontend/ �
 debug/                       模块级调试 REST API（/api/debug/*，机械臂 jog 等，独立于业务路由）
 ```
 
-- EAI_BOX 只做音频采集/播放，所有 AI 推理（唤醒、VAD、ASR、TTS）在 PC 端完成。
-- 部署到盒子的代码是 `deploy/linux/bridge_dist/`（自包含包），改 `speech/eai_bridge.py` 等必须同步该目录。
+- 语音推理位置双模式（ADR 0008）：PC 端推理（现状，EAI_BOX 只做音频采集/播放，所有 AI 推理在 PC 完成）与盒子端推理（新增，唤醒/VAD/ASR/TTS 全部在 AI 盒子 CPU 上运行，PC 仅作为客户端）。
+- 部署到盒子的代码分两个自包含包：`deploy/linux/bridge_dist/`（音频桥，PC 端推理用）与 `deploy/linux/speech_dist/`（盒子端推理用，模型部署到盒子 ~/MyProj/speech_models）；改 `speech/` 相关源码必须同步对应部署包，见 `speech/AGENTS.md`。
 
 ## 重要约束
 
@@ -150,7 +151,7 @@ debug/                       模块级调试 REST API（/api/debug/*，机械臂
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案，详见其 README） | 不参与主线构建/引用/CI，仅主线无法运行时考虑 |
 | `runtime_config/` | 统一现场配置包：清单、点位、运动动作分配、颜色档案、Homography 层、放置校正样本与证据 | 运行时生成；启动时完整校验，仅在目录完全不存在时一次性生成/迁移（旧 `calibration_data/` 曾为首次迁移源，已收口清理） |
 | `data/` | 运行时业务数据：证据（evidence）、图池（image_pool）、拍照图片（images/real）、日志（logs） | 已 gitignore，运行时生成；旧 `data/waypoints.json` 仅作首次迁移源，迁移后保留 |
-| `deploy/` | 部署到 EAI_BOX 的 Linux 包：`linux/bridge_dist/`（自包含音频桥接）+ `remote_deploy.py`（一键 SSH 部署） | 改 `speech/eai_bridge.py` 等必须同步 bridge_dist/ |
+| `deploy/` | 部署到 EAI_BOX 的 Linux 包：`linux/bridge_dist/`（自包含音频桥接，PC 端推理）+ `linux/speech_dist/`（盒子端推理语音服务，模型部署到盒子 ~/MyProj/speech_models）+ `remote_deploy.py`（一键 SSH 部署，`--package` 选目标） | 改 `speech/` 相关源码必须同步对应部署包 |
 | `docs/` | 文档：`design/` 设计文档、`devlog/` 开发日志（按月份子目录归档）、`agents/` agent 指南、`adr/` 架构决策记录、协议/环境/调试指南 | — |
 | `hardware_refs/` | 参考资料：`aubo_pe/`（AUBO 主程序 + 中文注释版）；`aubo_dev/` 已 gitignore 且禁止参考/修改 | aubo_dev 禁令见"重要约束" |
 | `openWakeWord/` | "小具同学"唤醒词训练工程：vendored 第三方 openWakeWord 库 + `train_model.py` 等训练脚本；src 只读取其产物（`models/` ONNX + `output/` 分类器 pkl），不 import 该包 | 有独立 pyproject.toml（oww-xiaoju-demo）与 .venv；`train_data/` 已 gitignore |
@@ -223,3 +224,4 @@ Issues 追踪在 GitHub Issues（lscatfish/Embodied-Intelligence），使用 `gh
 ### Domain docs
 
 单上下文布局：领域文档在 `docs/design/`，源码在 `src/embodied_agent/`。详见 `docs/agents/domain.md`。
+
