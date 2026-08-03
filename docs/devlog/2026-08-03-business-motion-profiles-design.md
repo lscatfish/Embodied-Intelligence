@@ -173,3 +173,30 @@
 - Lua 五档四参数与 `GET_MOTION_PROFILES` 查询协议尚未实现。
 - 运动配置 REST API 与前端页面尚未实现。
 - 五档参数与完整业务流程仍需真机逐级验证。
+
+
+## 第三阶段 Lua 档案与只读协议记录
+
+### 修改文件
+
+- Lua 与 PC 客户端：`src/embodied_agent/robot/lua/robot_tcp_server.aubo`、`src/embodied_agent/robot/client.py`
+- 冒烟服务：`tools/aubo_smoke_server/server.py`
+- 测试：`tests/agent/test_robot_client.py`、`tests/agent/test_robot_tcp_server_script.py`、`tests/agent/test_aubo_smoke_server_v2.py`
+- 同步文档：`docs/design/04-robot.md`、本开发日志
+
+### 功能点
+
+- Lua `MOTION_PROFILES` 固定定义五档关节速度、关节加速度、末端速度和末端加速度；每次运动同时应用四项参数，`VERY_FAST` 末端速度为 `0.4 m/s`。
+- 新增无运动副作用的只读 `GET_MOTION_PROFILES` 命令，按固定顺序返回五档四参数；冒烟服务保持相同协议。
+- 新增不可变 `MotionProfileParameters` 与 `RobotClient.get_motion_profiles()`；客户端严格校验响应前缀、26 个字段、五档顺序及全部参数为大于零的有限数，异常时抛 `RobotCommandError`。
+- Lua 是物理参数唯一事实来源，PC 端只读取，不保存或编辑四项物理参数。
+
+### 测试结果
+
+- `uv run pytest tests/agent/test_robot_client.py tests/agent/test_robot_tcp_server_script.py tests/agent/test_aubo_smoke_server_v2.py -q`：61 passed in 3.00s。
+- 无失败或跳过项。
+
+### 遗留问题或下一步计划
+
+- 下一阶段实现运动配置 REST API 与前端页面。
+- 五档参数与完整业务流程仍需真机逐级验证。

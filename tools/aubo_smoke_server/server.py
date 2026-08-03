@@ -12,9 +12,16 @@ logger = logging.getLogger("aubo_smoke")
 
 _MOTION_COMMANDS = {"MOVEJ", "MOVEL", "MOVE_REL", "ROTATE_REL", "DESCEND", "ASCEND", "HOME"}
 _IO_COMMANDS = {"GRIP", "RELEASE", "LIGHT_ON", "LIGHT_OFF"}
-_OTHER_COMMANDS = {"SPEED", "GETPOSE"}
+_OTHER_COMMANDS = {"SPEED", "GETPOSE", "GET_MOTION_PROFILES"}
 _ALL_COMMANDS = _MOTION_COMMANDS | _IO_COMMANDS | _OTHER_COMMANDS
 _SPEED_GEARS = {"VERY_SLOW", "SLOW", "MEDIUM", "FAST", "VERY_FAST"}
+_MOTION_PROFILES = (
+    ("VERY_SLOW", 0.05, 0.075, 0.025, 0.05),
+    ("SLOW", 0.10, 0.15, 0.05, 0.10),
+    ("MEDIUM", 0.20, 0.30, 0.10, 0.20),
+    ("FAST", 0.40, 0.60, 0.20, 0.40),
+    ("VERY_FAST", 0.80, 1.20, 0.40, 0.80),
+)
 _MOTION_ARG_COUNTS = {
     "MOVEJ": 7,
     "MOVEL": 7,
@@ -75,6 +82,12 @@ def handle_command(state: ArmState, line: str) -> str:
 
     if cmd == "GETPOSE":
         return state.format_pose()
+
+    if cmd == "GET_MOTION_PROFILES":
+        fields = ["MOTION_PROFILES"]
+        for profile in _MOTION_PROFILES:
+            fields.extend(str(value) for value in profile)
+        return ",".join(fields)
 
     if cmd in ("MOVEJ", "MOVEL"):
         args = _parse_floats(parts[1:])

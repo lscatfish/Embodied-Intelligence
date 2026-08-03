@@ -4,7 +4,9 @@
 
 > ⚠️ **实现演进说明（2026-08-02）**：抓放终点改为标定工作高度本身，不再叠加 `pick_press_offset` 或任何固定下压；正式放置在 `T_raw` 上应用六自由度放置校正内存快照。新增 `RobotOperationGate`，在 Agent 任务、Homography 会话、放置校正会话与调试请求之间提供全局独占租约。
 
-> ⚠️ **实现演进说明（2026-08-03，第二阶段）**：已新增 `MotionManager` 与七类业务 flow，任务、标定、调试和恢复运动均通过严格 `motion` 边界执行，并绑定动作分配快照。Lua 档案参数、`GET_MOTION_PROFILES` 协议、运动配置 REST API 与前端页面尚未实现。
+> ⚠️ **实现演进说明（2026-08-03，第二阶段）**：新增 `MotionManager` 与七类业务 flow，任务、标定、调试和恢复运动均通过严格 `motion` 边界执行，并绑定动作分配快照。Lua 档案与只读协议在下述第三阶段接续完成。
+
+> ⚠️ **实现演进说明（2026-08-03，第三阶段）**：Lua 五档四参数和只读 `GET_MOTION_PROFILES` 协议已实现，`RobotClient.get_motion_profiles()` 负责严格解析。Lua 是物理参数唯一事实来源，PC 不复制、保存或编辑这些参数；运动配置 REST API 与前端页面仍未接入。
 
 
 ## 概述
@@ -74,6 +76,7 @@ Lua 脚本调用 `tcp.server.listen(LISTEN_PORT)` 监听，PC 以 `asyncio.open_
 | 吸盘吸取 | `GRIP\n` | 开启吸盘（Tool DO `T_DI/O_01`） |
 | 吸盘释放 | `RELEASE\n` | 关闭吸盘（PC 侧 `release()` 连发两次、间隔 ~0.3s 各自等 OK：Lua 写 IO 后无回读校验，指令层 OK ≠ 物理已释放，双发防偶发丢失/未生效，幂等无害，issue #207） |
 | 查询位姿 | `GETPOSE\n` | 返回当前末端位姿（必有 `POSE,...` 回执） |
+| 查询运动档案 | `GET_MOTION_PROFILES\n` | 只读返回 Lua 当前五档四参数，不改变运动或参数 |
 | 光源开 | `LIGHT_ON\n` | User DO `U_DO_00` = 1 |
 | 光源关 | `LIGHT_OFF\n` | User DO `U_DO_00` = 0 |
 | 急停 | `STOP\n` | 立即停止所有运动 |
@@ -84,20 +87,20 @@ Lua 脚本调用 `tcp.server.listen(LISTEN_PORT)` 监听，PC 以 `asyncio.open_
 |------|------|------|
 | 成功 | `OK\n` | 命令执行完成 |
 | 位姿回复 | `POSE,x,y,z,qw,qx,qy,qz\n` | `GETPOSE` 的回复 |
+| 运动档案回复 | `MOTION_PROFILES,<name>,<joint_velocity>,<joint_acceleration>,<end_velocity>,<end_acceleration>,...\n` | `GET_MOTION_PROFILES` 的回复；固定五档顺序，共 26 个字段 |
 | 错误 | `ERROR,reason\n` | 执行失败（IK 失败、超限、未知命令、参数错误等） |
 
-运动挡位作为最后一个可选字段，不区分大小写；省略时使用 `MEDIUM`：
+运动挡位作为最后一个可选字段，不区分大小写；省略时使用 `MEDIUM`。Lua 固定定义每档的四项物理参数：
 
-| 挡位 | 当前基准倍率 | 末端速度 | 关节速度 |
-|------|------------:|---------:|---------:|
-| `VERY_SLOW` | 0.25 | 0.025 m/s | 0.05 rad/s |
-| `SLOW` | 0.50 | 0.05 m/s | 0.10 rad/s |
-| `MEDIUM` | 1.00 | 0.10 m/s | 0.20 rad/s |
-| `FAST` | 1.50 | 0.15 m/s | 0.30 rad/s |
-| `VERY_FAST` | 2.00 | 0.20 m/s | 0.40 rad/s |
+| 档案 | 关节速度（rad/s） | 关节加速度（rad/s²） | 末端速度（m/s） | 末端加速度（m/s²） |
+| --- | ---: | ---: | ---: | ---: |
+| `VERY_SLOW` | 0.05 | 0.075 | 0.025 | 0.05 |
+| `SLOW` | 0.10 | 0.15 | 0.05 | 0.10 |
+| `MEDIUM` | 0.20 | 0.30 | 0.10 | 0.20 |
+| `FAST` | 0.40 | 0.60 | 0.20 | 0.40 |
+| `VERY_FAST` | 0.80 | 1.20 | 0.40 | 0.80 |
 
-挡位只缩放速度，关节加速度保持 `0.30 rad/s²`，末端加速度保持 `0.20 m/s²`。非法挡位不执行运动并返回
-`ERROR,BAD_SPEED_GEAR`。PC 侧已废弃 `SPEED` 命令（`RobotClient.set_speed` 已删除）；Lua 端仍保留协议兼容性，但不再由 Agent 下发。
+每次运动前，Lua 同时应用所选档案的关节速度、关节加速度、末端速度和末端加速度；`VERY_FAST` 末端速度为 `0.4 m/s`。非法挡位不执行运动并返回 `ERROR,BAD_SPEED_GEAR`。Lua 的 `MOTION_PROFILES` 表是四项物理参数的唯一事实来源；PC 只通过只读协议查询，不维护另一份可编辑参数表。PC 侧已废弃 `SPEED` 命令（`RobotClient.set_speed` 已删除）；Lua 端仍保留协议兼容性，但不再由 Agent 下发。
 
 ### 坐标系统
 
@@ -152,6 +155,14 @@ def rpy_to_quaternion(roll: float, pitch: float, yaw: float) -> tuple[float, flo
 ```python
 class RobotCommandError(RuntimeError):
     """Lua 返回 ERROR,* 或异常响应（IK 失败/参数错误/未知命令）。"""
+
+
+@dataclass(frozen=True)
+class MotionProfileParameters:
+    joint_velocity: float
+    joint_acceleration: float
+    end_velocity: float
+    end_acceleration: float
 
 
 class RobotClient:
@@ -216,13 +227,15 @@ class RobotClient:
     async def get_pose(self) -> RobotPose:
         """获取当前末端位姿。ERROR 响应抛 RobotCommandError，不静默。"""
 
-    async def stop(self) -> bool:
-        """急停。与其他命令同锁串行：当前命令结束后立即执行（命令间隙停止）。"""
+    async def get_motion_profiles(self) -> dict[str, MotionProfileParameters]:
+        """读取 Lua 固定的五档四参数；异常或不完整响应立即报错。"""
 ```
+
+`get_motion_profiles()` 严格要求 `MOTION_PROFILES` 前缀、26 个字段以及 `VERY_SLOW → SLOW → MEDIUM → FAST → VERY_FAST` 固定顺序；每项参数必须可解析为大于零的有限浮点数。字段数、档位名/顺序或数值任一不符均抛 `RobotCommandError`，不返回部分结果、不缓存旧值。
 
 ### 并发与取消保护
 
-- `asyncio.Lock` 串行化一问一答（含 `STOP`），保证“命令间隙停止”语义。
+- `asyncio.Lock` 串行化一问一答，保证同一连接上的命令与响应不交错。
 - `client` 模式的惰性重连在锁内进行，避免并发命令双重连接。
 - `asyncio.shield` 保护底层收发：调用方协程被取消时，当前事务仍会完成，确保 socket 流不错位，Lua 的响应总能被正确消费。
 - Lua 返回 `ERROR,*` 时，所有命令方法（含 `get_pose`）抛 `RobotCommandError`，禁止带病继续抓放序列。
@@ -312,7 +325,7 @@ RobotService 保留旧五项配置作为底层兼容默认值：长距离方法�
 - 严格边界由架构测试扫描：除 `motion/` 与 `robot/` 外，生产源码不得直接调用 `move_to`、`move_line_to`、`move_rel`、`rotate_rel`、`goto_waypoint`、`go_home`、`pick_at`、`place_at`、`reset`。位姿、探活、点位就绪和 I/O 读取不在运动边界内。
 - 每次业务运动前记录一条最小日志，包含 flow、公开操作、配置 `revision`，以及各动作的 ID、实际档案和是否超出建议上限；复合抓取/放置在同一条日志记录三段映射，不复制 Lua 四参数。
 
-当前 `assignments.json` 已影响上述生产运动。尚未完成的是 Lua 五档四参数调整与 `GET_MOTION_PROFILES` 查询协议、运动配置 REST API 和前端页面；不得把这些后续能力写成已接入。
+当前 `assignments.json` 已影响上述生产运动，Lua 五档四参数及其只读查询协议也已完成。尚未完成的是运动配置 REST API 和前端页面；不得把这些后续能力写成已接入。
 
 `pick_at` / `place_at` 的抓放高度全部相对工作高度推导（issue #125 撞机修复，旧 `safe_height` / `descend_distance` 绝对值配置已删除）：
 
@@ -376,6 +389,7 @@ LIGHT_IO_NAME = "U_DO_00"
 - `GRIP` / `RELEASE`：设置 Tool DO。
 - `LIGHT_ON` / `LIGHT_OFF`：设置 User DO。
 - `GETPOSE`：返回 `POSE,x,y,z,qw,qx,qy,qz`（必有回执）。
+- `GET_MOTION_PROFILES`：按固定档位顺序返回 Lua `MOTION_PROFILES` 表中的四项参数，只读且无运动副作用。
 - `STOP`：`pcall(robot_fast_stop)` 后回 `OK`。
 - 未知命令回 `ERROR,UNKNOWN_CMD`，参数错误回 `ERROR,BAD_ARGS`。
 

@@ -39,23 +39,37 @@ LIGHT_IO_TYPE = RobotIOType.RobotBoardUserDO
 LIGHT_IO_NAME = "U_DO_00"
 
 -- -------------------- 运动速度和加速度 --------------------
--- 六轴最大速度和加速度，单位分别为 rad/s 和 rad/s^2。
-JOINT_MAX_VELOCITY = {0.20, 0.20, 0.20, 0.20, 0.20, 0.20}
-JOINT_MAX_ACCELERATION = {0.30, 0.30, 0.30, 0.30, 0.30, 0.30}
--- 末端最大速度和加速度，单位分别为 m/s 和 m/s^2。
-END_MAX_VELOCITY = 0.10
-END_MAX_ACCELERATION = 0.20
--- 每段运动可选的五挡速度倍率；当前固定速度定义为 MEDIUM。
+-- 五挡运动参数依次为：关节速度(rad/s)、关节加速度(rad/s^2)、末端速度(m/s)、末端加速度(m/s^2)。
 DEFAULT_SPEED_GEAR = "MEDIUM"
-SPEED_GEAR_MULTIPLIERS = {
-    VERY_SLOW = 0.25,
-    SLOW = 0.50,
-    MEDIUM = 1.00,
-    FAST = 1.50,
-    VERY_FAST = 2.00
+MOTION_PROFILE_ORDER = {"VERY_SLOW", "SLOW", "MEDIUM", "FAST", "VERY_FAST"}
+MOTION_PROFILES = {
+    VERY_SLOW = {joint_velocity = 0.05, joint_acceleration = 0.075, end_velocity = 0.025, end_acceleration = 0.05},
+    SLOW = {joint_velocity = 0.10, joint_acceleration = 0.15, end_velocity = 0.05, end_acceleration = 0.10},
+    MEDIUM = {joint_velocity = 0.20, joint_acceleration = 0.30, end_velocity = 0.10, end_acceleration = 0.20},
+    FAST = {joint_velocity = 0.40, joint_acceleration = 0.60, end_velocity = 0.20, end_acceleration = 0.40},
+    VERY_FAST = {joint_velocity = 0.80, joint_acceleration = 1.20, end_velocity = 0.40, end_acceleration = 0.80}
 }
+-- 启动默认参数从 MEDIUM 档案派生，避免出现第二套数值定义。
+JOINT_MAX_VELOCITY = {
+    MOTION_PROFILES[DEFAULT_SPEED_GEAR].joint_velocity,
+    MOTION_PROFILES[DEFAULT_SPEED_GEAR].joint_velocity,
+    MOTION_PROFILES[DEFAULT_SPEED_GEAR].joint_velocity,
+    MOTION_PROFILES[DEFAULT_SPEED_GEAR].joint_velocity,
+    MOTION_PROFILES[DEFAULT_SPEED_GEAR].joint_velocity,
+    MOTION_PROFILES[DEFAULT_SPEED_GEAR].joint_velocity
+}
+JOINT_MAX_ACCELERATION = {
+    MOTION_PROFILES[DEFAULT_SPEED_GEAR].joint_acceleration,
+    MOTION_PROFILES[DEFAULT_SPEED_GEAR].joint_acceleration,
+    MOTION_PROFILES[DEFAULT_SPEED_GEAR].joint_acceleration,
+    MOTION_PROFILES[DEFAULT_SPEED_GEAR].joint_acceleration,
+    MOTION_PROFILES[DEFAULT_SPEED_GEAR].joint_acceleration,
+    MOTION_PROFILES[DEFAULT_SPEED_GEAR].joint_acceleration
+}
+END_MAX_VELOCITY = MOTION_PROFILES[DEFAULT_SPEED_GEAR].end_velocity
+END_MAX_ACCELERATION = MOTION_PROFILES[DEFAULT_SPEED_GEAR].end_acceleration
 -- 速度和加速度首次调试必须使用低速，并确保可以随时急停。
--- SPEED 命令会临时覆盖速度；下一条运动命令会按挡位重新设置速度。
+-- SPEED 命令会临时覆盖速度；下一条运动命令会按档案重新设置四项参数。
 
 -- HOME 位置在脚本启动时记录，不在这里填写固定坐标。
 
@@ -85,6 +99,7 @@ EXPECTED_FIELD_COUNTS = {
     GRIP = 1,
     RELEASE = 1,
     GETPOSE = 1,
+    GET_MOTION_PROFILES = 1,
     LIGHT_ON = 1,
     LIGHT_OFF = 1,
     STOP = 1
@@ -190,7 +205,7 @@ end
 function normalize_speed_gear(value)
     -- 先 strip 再 upper：CRLF 直连客户端的挡位字段可能带 \r 等空白。
     local gear = string.upper((value or DEFAULT_SPEED_GEAR):match("^%s*(.-)%s*$"))
-    if (SPEED_GEAR_MULTIPLIERS[gear] == nil) then
+    if (MOTION_PROFILES[gear] == nil) then
         return nil
     end
     return gear
@@ -209,14 +224,32 @@ function motion_speed_gear(fields)
 end
 
 
-function apply_speed_gear(gear)
-    local multiplier = SPEED_GEAR_MULTIPLIERS[gear]
+function apply_motion_profile(gear)
+    local profile = MOTION_PROFILES[gear]
     local joint_velocity = {}
+    local joint_acceleration = {}
     for i = 1, 6 do
-        joint_velocity[i] = JOINT_MAX_VELOCITY[i] * multiplier
+        joint_velocity[i] = profile.joint_velocity
+        joint_acceleration[i] = profile.joint_acceleration
     end
     set_joint_maxvelc(joint_velocity)
-    set_end_maxvelc(END_MAX_VELOCITY * multiplier)
+    set_joint_maxacc(joint_acceleration)
+    set_end_maxvelc(profile.end_velocity)
+    set_end_maxacc(profile.end_acceleration)
+end
+
+
+function format_motion_profiles()
+    local fields = {"MOTION_PROFILES"}
+    for _, gear in ipairs(MOTION_PROFILE_ORDER) do
+        local profile = MOTION_PROFILES[gear]
+        table.insert(fields, gear)
+        table.insert(fields, tostring(profile.joint_velocity))
+        table.insert(fields, tostring(profile.joint_acceleration))
+        table.insert(fields, tostring(profile.end_velocity))
+        table.insert(fields, tostring(profile.end_acceleration))
+    end
+    return table.concat(fields, ",")
 end
 
 
@@ -510,8 +543,8 @@ while (true) do
 
                 local speed_gear = motion_speed_gear(fields)
                 if (speed_gear ~= nil) then
-                    apply_speed_gear(speed_gear)
-                    print("Motion speed gear applied: " .. tostring(speed_gear))
+                    apply_motion_profile(speed_gear)
+                    print("Motion profile applied: " .. tostring(speed_gear))
                 end
 
                 if (command == "MOVEJ") then
@@ -655,6 +688,11 @@ while (true) do
                     ))
 
                     print("GETPOSE complete")
+
+                elseif (command == "GET_MOTION_PROFILES") then
+                    print("GET_MOTION_PROFILES begin")
+                    send_message(format_motion_profiles())
+                    print("GET_MOTION_PROFILES complete")
 
                 elseif (command == "SPEED") then
                     print("SPEED begin")
