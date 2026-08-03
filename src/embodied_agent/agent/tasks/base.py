@@ -18,6 +18,15 @@ class BaseTask(ABC):
 
     def __init__(self, ctx: AgentContext):
         self.ctx = ctx
+        self._recovery_motion = None
+
+    @property
+    def recovery_motion(self):
+        return self._recovery_motion
+
+    def _bind_motion(self, motion):
+        self._recovery_motion = self.ctx.motion.recovery_for(motion)
+        return motion
 
     @abstractmethod
     async def start(self) -> bool:

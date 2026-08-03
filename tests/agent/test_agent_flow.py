@@ -17,7 +17,7 @@ from embodied_agent.agent.tasks.color_recognition_debug import ColorRecognitionD
 from embodied_agent.ai.models import AssemblyResult, AssemblyTask, IntentResult, SceneResult
 from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
 from embodied_agent.config import AppConfig
-from embodied_agent.motion.configuration import MotionConfigurationRepository
+from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.robot.service import RobotService
@@ -155,6 +155,7 @@ class MockRobotClient:
 
     def __init__(self, vm=None, move_delay=0.0):
         self.commands: list[str] = []
+        self.movej_speeds: list[SpeedGear | str] = []
         self._vm = vm
         self._move_delay = move_delay
         self._pose = self._HOME_POSE
@@ -173,6 +174,7 @@ class MockRobotClient:
         return True
 
     async def movej(self, pose, speed_gear=SpeedGear.MEDIUM):
+        self.movej_speeds.append(speed_gear)
         self._pose = pose
         if self._vm is not None:
             self._vm.region = "tray" if pose.y > 0 else "block"  # 区域由机械臂所在拍照位决定
@@ -742,6 +744,23 @@ class TestOrchestrator:
         await orch.handle_stop()
         assert orch.state == AgentState.IDLE
         assert any("stopped.wav" in f for f in ctx.speech.files)
+
+    @pytest.mark.asyncio
+    async def test_stop_recovery_keeps_task_start_revision(self, tmp_path):
+        ctx, _vm, robot = make_ctx(tmp_path, intent="task1", move_delay=0.3)
+        orch = AgentOrchestrator(ctx)
+        await orch._on_wakeup()
+        await orch._on_asr("启动场景识别")
+        await asyncio.sleep(0.1)
+
+        current = ctx.motion.load_configuration()
+        assignments = dict(current.assignments)
+        assignments[MotionActionId.RECOVERY_AGENT_HOME.value] = "MEDIUM"
+        ctx.motion.save_configuration(assignments, expected_revision=current.revision)
+
+        await orch.handle_stop()
+
+        assert robot.movej_speeds[-1] == "SLOW"
 
     @pytest.mark.asyncio
     async def test_stop_intent_during_execution(self, tmp_path):

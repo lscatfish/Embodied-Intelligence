@@ -10,6 +10,7 @@ from embodied_agent.motion.configuration import (
     MotionConfigurationSnapshot,
     OverrideConfirmation,
 )
+from embodied_agent.motion.flows.base import MotionFlowBase
 from embodied_agent.motion.flows.color_debug import ColorDebugMotion
 from embodied_agent.motion.flows.homography import HomographyMotion
 from embodied_agent.motion.flows.manual import ManualMotion
@@ -47,6 +48,10 @@ class MotionManager:
 
     async def recovery(self) -> RecoveryMotion:
         return RecoveryMotion(self._robot, await self._load_snapshot(), logger=self._logger)
+
+    def recovery_for(self, flow: MotionFlowBase) -> RecoveryMotion:
+        """创建与既有业务流程使用同一配置快照的恢复动作。"""
+        return RecoveryMotion(self._robot, flow._recovery_snapshot(), logger=self._logger)
 
     async def _load_snapshot(self) -> MotionConfigurationSnapshot:
         return await asyncio.to_thread(self._repository.load)

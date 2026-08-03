@@ -20,6 +20,9 @@ class MotionFlowBase:
     def _profile(self, action_id: MotionActionId) -> str:
         return self._snapshot.profile_for(action_id)
 
+    def _recovery_snapshot(self) -> MotionConfigurationSnapshot:
+        return self._snapshot
+
     def _log(self, operation: str, *action_ids: MotionActionId) -> None:
         if self._logger is None:
             return

@@ -309,7 +309,7 @@ class ColorRecognitionDebugTask(BaseTask):
         self._session = session
         self._task = task
         self._executor = executor
-        self._motion = motion
+        self._motion = self._bind_motion(motion)
 
     async def start(self) -> bool:
         try:

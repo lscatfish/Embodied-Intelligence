@@ -41,6 +41,7 @@ class AgentOrchestrator:
         self.task1_done = False
         self.task2_done = False
         self._current_task: asyncio.Task | None = None
+        self._active_task: BaseTask | None = None
         self._event_lock = asyncio.Lock()  # 状态校验/迁移的短锁（不得跨大模型/播报持有）
         self._intent_busy = False  # 意图判断进行中（防重入；不阻塞停止路径）
         self._debug_precheck_busy = False
@@ -172,8 +173,10 @@ class AgentOrchestrator:
                     await self._handle_stop_locked()
                 elif fuzzy == "reset":
                     self._log("agent", "reset", "收到复位指令")
+                    task = self._active_task
                     await self._cancel_current_task()
-                    await (await self.ctx.motion.recovery()).reset_after_agent_event()
+                    await self._reset_after_agent_event(task)
+                    self._active_task = None
                     self._reset_round()
                     self.state = AgentState.IDLE
                     self._push_state()
@@ -211,8 +214,10 @@ class AgentOrchestrator:
             if self._external_operation_busy():
                 raise DebugSessionError("task_busy", "放置校正会话正在占用机械臂")
             self._log("agent", "reset", "收到复位指令")
+            task = self._active_task
             await self._cancel_current_task()
-            await (await self.ctx.motion.recovery()).reset_after_agent_event()  # 未连接时自动跳过
+            await self._reset_after_agent_event(task)  # 未连接时自动跳过
+            self._active_task = None
             self._reset_round()
             await self.ctx.speech.speak("已复位，可以重新开始")
             self.state = AgentState.IDLE
@@ -289,6 +294,7 @@ class AgentOrchestrator:
         self.state = executing_state
         self._push_state()
         self._log("agent", f"{task.name}_start", f"开始执行{task.name}")
+        self._active_task = task
         self._current_task = asyncio.create_task(self._run_task(task))
         if gate is not None:
             self._current_task.add_done_callback(lambda _task: gate.release("agent"))
@@ -307,7 +313,7 @@ class AgentOrchestrator:
                 await self.ctx.speech.speak("任务执行出错，已复位")
             except Exception as speak_exc:  # noqa: BLE001 - 播报失败不得阻塞复位
                 self._log("agent", f"{task.name}_error_speak_failed", str(speak_exc))
-            await self._recover_to_idle()
+            await self._recover_to_idle(task)
             return
 
         if success:
@@ -317,12 +323,13 @@ class AgentOrchestrator:
                 self.task2_done = True
             if task.name == "color_recognition_debug":
                 self._current_task = None
+                self._active_task = None
                 self.state = AgentState.IDLE
                 self._push_state()
             else:
                 await self._finish_task()
         else:
-            await self._recover_to_idle()
+            await self._recover_to_idle(task)
 
     async def _cancel_current_task(self) -> None:
         """取消当前任务（cooperative flag + preemptive task.cancel）并结束取消域（需在 _event_lock 内调用）。"""
@@ -341,27 +348,31 @@ class AgentOrchestrator:
         self._log("agent", "stop", "收到停止指令")
         if self._color_debug_session.state is DebugSessionState.READY:
             self._color_debug_session.cancel()
+        task = self._active_task
         await self._cancel_current_task()
         # 打断在途播报（issue #189）：复述改为 create_task 后台并行后，任务取消时
         # 服务端可能仍在播报（如建图途中喊停止），必须在 stopped.wav 前掐断，
         # 否则两段音频叠播
         await self.ctx.speech.cancel_speak()
-        await (await self.ctx.motion.recovery()).reset_after_agent_event()  # 未连接时自动跳过
+        await self._reset_after_agent_event(task)  # 未连接时自动跳过
+        self._active_task = None
         await self._speak_asset("stopped.wav")
         self.state = AgentState.IDLE
         self._push_state()
 
-    async def _recover_to_idle(self) -> None:
+    async def _recover_to_idle(self, task: BaseTask) -> None:
         """异常/失败后恢复到 IDLE。"""
         self._current_task = None
         self.ctx.cancel.end_task()
-        await (await self.ctx.motion.recovery()).reset_after_agent_event()
+        await self._reset_after_agent_event(task)
+        self._active_task = None
         self.state = AgentState.IDLE
         self._push_state()
 
     async def _finish_task(self) -> None:
         """单任务完成后的判断。"""
         self._current_task = None
+        self._active_task = None
         if self.task1_done and self.task2_done:
             await self._speak_asset("all_done.wav")
             self.state = AgentState.ALL_DONE
@@ -375,6 +386,12 @@ class AgentOrchestrator:
         """播报预合成语音并等待播完。语音离线时立即返回（不阻塞主流程）。"""
         await self.ctx.speech.speak_file(self.ctx.asset(filename))
         await self.ctx.speech.wait_for_tts_done()
+
+    async def _reset_after_agent_event(self, task: BaseTask | None) -> None:
+        recovery = task.recovery_motion if task is not None else None
+        if recovery is None:
+            recovery = await self.ctx.motion.recovery()
+        await recovery.reset_after_agent_event()
 
     def _push_state(self) -> None:
         if self.ctx.gui:
