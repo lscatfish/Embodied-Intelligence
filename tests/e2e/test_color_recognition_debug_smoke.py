@@ -32,6 +32,8 @@ from embodied_agent.calibration.homography_catalog import (  # noqa: E402
     LayerScope,
 )
 from embodied_agent.config import AppConfig  # noqa: E402
+from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
+from embodied_agent.motion.executor import MotionManager  # noqa: E402
 from embodied_agent.robot.client import RobotClient  # noqa: E402
 from embodied_agent.robot.pose import RobotPose  # noqa: E402
 from embodied_agent.robot.service import RobotService  # noqa: E402
@@ -141,6 +143,10 @@ async def test_two_step_debug_session_runs_through_external_smoke_services(tmp_p
         speech=object(),
         vision=VisionService(vm_client, backend, world),
         robot=robot,
+        motion=MotionManager(
+            MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
+            robot,
+        ),
         ai=object(),
         world=world,
         evidence=EvidenceStore(str(tmp_path / "evidence")),

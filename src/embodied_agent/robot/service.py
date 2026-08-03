@@ -12,7 +12,7 @@ from collections.abc import Callable
 from embodied_agent.calibration.placement import RigidCorrection, apply_correction
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
-from embodied_agent.robot.client import RobotClient
+from embodied_agent.robot.client import MotionProfileParameters, RobotClient
 from embodied_agent.robot.pose import PickTarget, RobotPose, rpy_to_quaternion
 from embodied_agent.robot.speed import PickPlaceSpeeds, SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
@@ -51,6 +51,10 @@ class RobotService:
     async def probe(self) -> bool:
         """探活：GETPOSE 真实收发往返验证机械臂在线（透传 client）。"""
         return await self._client.probe()
+
+    async def get_motion_profiles(self) -> dict[str, MotionProfileParameters]:
+        """实时读取 Lua 五档四参数，不缓存、不参与运动门禁。"""
+        return await self._client.get_motion_profiles()
 
     # ─── 精确坐标运动 ───
 
@@ -245,10 +249,10 @@ class RobotService:
         return await (self._client.light_on() if on else self._client.light_off())
 
     @logged("robot")
-    async def reset(self) -> None:
+    async def reset(self, speed_gear: SpeedGear | str | None = None) -> None:
         """复位：释放 → 关灯 → 回原点。未连接时跳过（不抛异常）。"""
         if not self._client.is_connected:
             return
         await self._client.release()
         await self._client.light_off()
-        await self.go_home(self._config.speed_gear_travel)
+        await self.go_home(speed_gear if speed_gear is not None else self._config.speed_gear_travel)

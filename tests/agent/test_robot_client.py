@@ -110,6 +110,67 @@ class TestSpeedGear:
         client._send_and_expect_ok.assert_not_awaited()
 
 
+class TestMotionProfiles:
+    @pytest.mark.asyncio
+    async def test_parses_five_four_parameter_profiles(self):
+        client = RobotClient()
+        client._send_command = AsyncMock(
+            return_value=(
+                "MOTION_PROFILES,"
+                "VERY_SLOW,0.05,0.075,0.025,0.05,"
+                "SLOW,0.10,0.15,0.05,0.10,"
+                "MEDIUM,0.20,0.30,0.10,0.20,"
+                "FAST,0.40,0.60,0.20,0.40,"
+                "VERY_FAST,0.80,1.20,0.40,0.80"
+            )
+        )
+
+        profiles = await client.get_motion_profiles()
+
+        assert tuple(profiles) == ("VERY_SLOW", "SLOW", "MEDIUM", "FAST", "VERY_FAST")
+        assert profiles["VERY_FAST"].joint_velocity == pytest.approx(0.80)
+        assert profiles["VERY_FAST"].joint_acceleration == pytest.approx(1.20)
+        assert profiles["VERY_FAST"].end_velocity == pytest.approx(0.40)
+        assert profiles["VERY_FAST"].end_acceleration == pytest.approx(0.80)
+
+    @pytest.mark.asyncio
+    async def test_rejects_malformed_profiles_response(self):
+        client = RobotClient()
+        client._send_command = AsyncMock(return_value="MOTION_PROFILES,VERY_SLOW,0.05")
+
+        with pytest.raises(RobotCommandError, match="运动档案响应无效"):
+            await client.get_motion_profiles()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "response",
+        (
+            (
+                "MOTION_PROFILES,"
+                "SLOW,0.05,0.075,0.025,0.05,"
+                "VERY_SLOW,0.10,0.15,0.05,0.10,"
+                "MEDIUM,0.20,0.30,0.10,0.20,"
+                "FAST,0.40,0.60,0.20,0.40,"
+                "VERY_FAST,0.80,1.20,0.40,0.80"
+            ),
+            (
+                "MOTION_PROFILES,"
+                "VERY_SLOW,nan,0.075,0.025,0.05,"
+                "SLOW,0.10,0.15,0.05,0.10,"
+                "MEDIUM,0.20,0.30,0.10,0.20,"
+                "FAST,0.40,0.60,0.20,0.40,"
+                "VERY_FAST,0.80,1.20,0.40,0.80"
+            ),
+        ),
+    )
+    async def test_rejects_wrong_order_or_non_finite_parameter(self, response):
+        client = RobotClient()
+        client._send_command = AsyncMock(return_value=response)
+
+        with pytest.raises(RobotCommandError, match="运动档案响应无效"):
+            await client.get_motion_profiles()
+
+
 class TestLazyReconnect:
     @pytest.mark.asyncio
     async def test_reconnects_after_server_restart(self):

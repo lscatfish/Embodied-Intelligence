@@ -16,6 +16,8 @@ def calibration_app(tmp_path):
     from unittest.mock import AsyncMock, MagicMock
 
     from embodied_agent.config import AppConfig
+    from embodied_agent.motion.configuration import MotionConfigurationRepository
+    from embodied_agent.motion.executor import MotionManager
     from embodied_agent.robot.pose import RobotPose
     from embodied_agent.vision.opencv.color_profile import ColorProfileStore
     from embodied_agent.vision.opencv.detection_service import DetectionService
@@ -98,6 +100,10 @@ def calibration_app(tmp_path):
         calibration=None,
         homography_dir=str(tmp_path),
         robot=robot,
+        motion=MotionManager(
+            MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
+            robot,
+        ),
         image_dir=str(img_dir),
         detection=detection,
     )

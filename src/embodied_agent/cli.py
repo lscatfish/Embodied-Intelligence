@@ -247,8 +247,11 @@ def serve() -> None:
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.routes import create_router
     from embodied_agent.gui.server import GuiServer
+    from embodied_agent.motion.configuration import LegacyMotionProfiles, MotionConfigurationRepository
+    from embodied_agent.motion.executor import MotionManager
     from embodied_agent.robot.client import RobotClient
     from embodied_agent.robot.service import RobotService
+    from embodied_agent.runtime_config import prepare_runtime_config
     from embodied_agent.speech.client import SpeechClient
     from embodied_agent.transform.coordinate import CoordinateTransform
     from embodied_agent.vision.protocol import create_protocol
@@ -256,6 +259,16 @@ def serve() -> None:
     from embodied_agent.vision.vm_client import VmClient
 
     config = AppConfig()
+    runtime_paths = prepare_runtime_config(
+        legacy_motion=LegacyMotionProfiles(
+            hover=config.speed_gear_hover,
+            descend=config.speed_gear_descend,
+            ascend=config.speed_gear_ascend,
+            travel=config.speed_gear_travel,
+            calibration=config.speed_gear_calibration,
+        )
+    )
+    config.waypoint_file = str(runtime_paths.waypoints)
     gui = GuiServer(config)
 
     # 组合根注入进程默认日志 sink：未显式注入 logger 的模块也经 AgentLogger 记录
@@ -289,11 +302,6 @@ def serve() -> None:
     transform = CoordinateTransform(config)
     world = WorldState()
 
-    # 标定数据升级必须先于任何颜色/Homography 存储实例加载；旧 Homography 按规格直接清理重标。
-    from embodied_agent.calibration.storage import migrate_calibration_storage
-
-    migrate_calibration_storage()
-
     # 色块检测服务：全局单例（不依赖 Agent 生命周期），OpenCV 后端与 GUI 路由
     # 共用同一实例 → 颜色档案存储随之单例，标定写盘与检测读取缓存天然一致（issue #94）
     from embodied_agent.vision.opencv.detection_service import DetectionService
@@ -318,6 +326,11 @@ def serve() -> None:
 
     vision_service = VisionService(vm_client, backend, world, logger=gui.logger)
     robot_service = RobotService(robot_client, gui.waypoints, config, transform, logger=gui.logger)
+    motion_manager = MotionManager(
+        MotionConfigurationRepository(runtime_paths.motion_assignments),
+        robot_service,
+        logger=gui.logger,
+    )
 
     # 放置专用六自由度校正：全局结果始终由当前基础标定下的生效样本派生。
     from embodied_agent.calibration.homography_catalog import HomographyCatalog
@@ -331,6 +344,7 @@ def serve() -> None:
         catalog=HomographyCatalog(),
         store=placement_store,
         config=config,
+        motion=motion_manager,
         is_task_busy=lambda: gui.get_state() != "idle",
         operation_gate=gui.robot_operation_gate,
         logger=gui.logger,
@@ -343,6 +357,7 @@ def serve() -> None:
         speech=speech_client,
         vision=vision_service,
         robot=robot_service,
+        motion=motion_manager,
         ai=ai,
         world=world,
         evidence=EvidenceStore(),
@@ -364,6 +379,7 @@ def serve() -> None:
             gui,
             config,
             robot=robot_service,
+            motion=motion_manager,
             image_dir=config.image_dir,
             detection=detection,
             placement_correction=placement_correction,

@@ -57,7 +57,7 @@ class AssemblyPositionPriorBuilder:
     def __init__(self, ctx: AgentContext):
         self._ctx = ctx
 
-    async def build(self, tasks: list[AssemblyTask] | None = None) -> None:
+    async def build(self, tasks: list[AssemblyTask] | None = None, *, motion) -> None:
         """采样任务涉及的物块/托盘颜色，把可靠均值写入世界状态。
 
         ``tasks`` 缺省时扫描六色，供独立测试与诊断使用；正式任务传入解析后的
@@ -93,7 +93,7 @@ class AssemblyPositionPriorBuilder:
                 if any(_pose_distance(target, previous) < _STATION_DEDUP_M for previous in visited):
                     ctx.log("agent", "mapping_skip_dup", f"站位 {waypoint} 与已到访站位重复，去重跳过")
                     continue
-                await self._goto_obs(waypoint)
+                await self._goto_obs(waypoint, area=area, motion=motion)
                 visited.append(target)
                 pose = await ctx.robot.get_pose()
                 calibration_waypoint = _CALIB_OWNER.get(waypoint, waypoint)
@@ -121,10 +121,9 @@ class AssemblyPositionPriorBuilder:
                     ctx.world.set_mapped(f"{area}_{color}", average)
         ctx.log("agent", "mapping_done", f"建图完成，{len(ctx.world.mapped)} 个基准位置")
 
-    async def _goto_obs(self, waypoint: str) -> None:
-        """保持任务对象既有的点位缺失回原点语义。"""
-        try:
-            await self._ctx.robot.goto_waypoint(waypoint)
-        except KeyError:
-            self._ctx.log("robot", "waypoint_missing", f"点位 {waypoint} 未示教，回退 go_home")
-            await self._ctx.robot.go_home()
+    @staticmethod
+    async def _goto_obs(waypoint: str, *, area: str, motion) -> None:
+        if area == "B":
+            await motion.sample_source_prior(waypoint)
+        else:
+            await motion.sample_target_prior(waypoint)

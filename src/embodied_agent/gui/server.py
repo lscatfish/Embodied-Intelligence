@@ -81,7 +81,7 @@ class GuiServer:
         return await self._orchestrator.ctx.robot.get_pose()
 
     async def robot_move_to(self, pose) -> None:
-        await self._orchestrator.ctx.robot.move_to(pose)
+        await (await self._orchestrator.ctx.motion.manual()).move_joint(pose)
 
     async def handle_text_command(self, text: str) -> None:
         await self._orchestrator.handle_text_command(text)

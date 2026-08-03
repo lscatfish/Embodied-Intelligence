@@ -34,12 +34,13 @@ class AssemblyTaskRunner(BaseTask):
 
     async def start(self) -> bool:
         ctx = self.ctx
+        motion = self._bind_motion(await ctx.motion.start_task2())
         started = time.monotonic()
         ctx.check_cancel()
         ctx.world.reset()  # 新一局：清空已放置状态
 
         # 1. 拍任务卡2 + 大模型解析装配指令
-        await self._goto_obs("task_card_obs")
+        await motion.move_to_task_card_observation()
         await ctx.robot.light(True)
         image_path = await ctx.vision.capture_task_card()
         await ctx.robot.light(False)
@@ -71,7 +72,7 @@ class AssemblyTaskRunner(BaseTask):
 
         # 3. 可选：3 点采样建图（CAPTURE_POSITIONS=3），与复述播报并行
         if ctx.config.capture_positions == 3:
-            await self._position_prior.build(result.tasks)
+            await self._position_prior.build(result.tasks, motion=motion)
             ctx.check_cancel()
 
         # 复述收口：进单步循环前必须等播报任务结束 + TTS 播完。
@@ -89,7 +90,7 @@ class AssemblyTaskRunner(BaseTask):
         skipped = 0
         for task in result.tasks:
             ctx.check_cancel()
-            ok = await self._execute_one(task, total)
+            ok = await self._execute_one(task, total, motion=motion)
             if ok:
                 done += 1
             else:
@@ -110,17 +111,17 @@ class AssemblyTaskRunner(BaseTask):
             },
         )
         await ctx.speech.speak_file(ctx.asset("task_done.wav"))
-        await ctx.robot.go_home()
+        await motion.return_home()
         return True
 
     # ─── 单条装配指令 ───
 
-    async def _execute_one(self, task: AssemblyTask, total: int) -> bool:
+    async def _execute_one(self, task: AssemblyTask, total: int, *, motion) -> bool:
         """执行一条装配指令（抓 block_color 放到 target_color）。返回是否成功。"""
         ctx = self.ctx
         block_color = to_zh(task.block_color)
         target_color = to_zh(task.target_color)
-        result = await self._step_executor.execute(task)
+        result = await self._step_executor.execute(task, motion=motion)
         if result.failure is AssemblyStepFailure.TRAY_OCCUPIED:
             await self._speak_and_wait(f"{target_color}位置已占用，跳过")
             return False

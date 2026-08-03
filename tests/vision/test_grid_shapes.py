@@ -73,6 +73,8 @@ def shape_app(tmp_path):
 
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.routes import create_router
+    from embodied_agent.motion.configuration import MotionConfigurationRepository
+    from embodied_agent.motion.executor import MotionManager
     from embodied_agent.robot.pose import RobotPose
 
     cfg = AppConfig(_env_file=None)
@@ -114,7 +116,18 @@ def shape_app(tmp_path):
     robot.move_to = AsyncMock(side_effect=fake_move_to)
     robot.goto_waypoint = AsyncMock(side_effect=fake_goto)
 
-    router = create_router(gui, cfg, calibration=None, homography_dir=str(tmp_path), robot=robot, image_dir=str(img_dir))
+    router = create_router(
+        gui,
+        cfg,
+        calibration=None,
+        homography_dir=str(tmp_path),
+        robot=robot,
+        motion=MotionManager(
+            MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
+            robot,
+        ),
+        image_dir=str(img_dir),
+    )
     app = FastAPI()
     app.include_router(router)
     return TestClient(app), tmp_path, gui

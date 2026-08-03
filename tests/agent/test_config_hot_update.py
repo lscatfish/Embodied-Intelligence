@@ -168,6 +168,7 @@ class TestOrchestratorApplyConfig:
             speech=AsyncMock(),
             vision=AsyncMock(),
             robot=AsyncMock(),
+            motion=MagicMock(),
             ai=MagicMock(),
             world=MagicMock(),
             evidence=MagicMock(),

@@ -4,6 +4,14 @@
 
 > ⚠️ **实现演进说明（2026-08-02）**：抓放终点改为标定工作高度本身，不再叠加 `pick_press_offset` 或任何固定下压；正式放置在 `T_raw` 上应用六自由度放置校正内存快照。新增 `RobotOperationGate`，在 Agent 任务、Homography 会话、放置校正会话与调试请求之间提供全局独占租约。
 
+> ⚠️ **实现演进说明（2026-08-03，第二阶段）**：新增 `MotionManager` 与七类业务 flow，任务、标定、调试和恢复运动均通过严格 `motion` 边界执行，并绑定动作分配快照。Lua 档案与只读协议在下述第三阶段接续完成。
+
+> ⚠️ **实现演进说明（2026-08-03，第三阶段）**：Lua 五档四参数和只读 `GET_MOTION_PROFILES` 协议已实现，`RobotClient.get_motion_profiles()` 负责严格解析。Lua 是物理参数唯一事实来源，PC 不复制、保存或编辑这些参数；REST API 在下述第四阶段接续完成。
+
+> ⚠️ **实现演进说明（2026-08-03，第四阶段）**：运动配置 REST API 已接入，配置读写经 `MotionManager` 门面，Lua 参数查询经 RobotService 只读透传；页面在下述第五阶段接续完成。
+
+> ⚠️ **实现演进说明（2026-08-03，第五阶段）**：`/motion` 运动配置页面已接入三条 REST 端点，支持完整草稿、七流程 45 项动作编辑、Lua 参数只读展示、放弃、集中超档确认和 revision 冲突人工重载。剩余工作仅为真机验证。
+
 
 ## 概述
 
@@ -72,6 +80,7 @@ Lua 脚本调用 `tcp.server.listen(LISTEN_PORT)` 监听，PC 以 `asyncio.open_
 | 吸盘吸取 | `GRIP\n` | 开启吸盘（Tool DO `T_DI/O_01`） |
 | 吸盘释放 | `RELEASE\n` | 关闭吸盘（PC 侧 `release()` 连发两次、间隔 ~0.3s 各自等 OK：Lua 写 IO 后无回读校验，指令层 OK ≠ 物理已释放，双发防偶发丢失/未生效，幂等无害，issue #207） |
 | 查询位姿 | `GETPOSE\n` | 返回当前末端位姿（必有 `POSE,...` 回执） |
+| 查询运动档案 | `GET_MOTION_PROFILES\n` | 只读返回 Lua 当前五档四参数，不改变运动或参数 |
 | 光源开 | `LIGHT_ON\n` | User DO `U_DO_00` = 1 |
 | 光源关 | `LIGHT_OFF\n` | User DO `U_DO_00` = 0 |
 | 急停 | `STOP\n` | 立即停止所有运动 |
@@ -82,20 +91,20 @@ Lua 脚本调用 `tcp.server.listen(LISTEN_PORT)` 监听，PC 以 `asyncio.open_
 |------|------|------|
 | 成功 | `OK\n` | 命令执行完成 |
 | 位姿回复 | `POSE,x,y,z,qw,qx,qy,qz\n` | `GETPOSE` 的回复 |
+| 运动档案回复 | `MOTION_PROFILES,<name>,<joint_velocity>,<joint_acceleration>,<end_velocity>,<end_acceleration>,...\n` | `GET_MOTION_PROFILES` 的回复；固定五档顺序，共 26 个字段 |
 | 错误 | `ERROR,reason\n` | 执行失败（IK 失败、超限、未知命令、参数错误等） |
 
-运动挡位作为最后一个可选字段，不区分大小写；省略时使用 `MEDIUM`：
+运动挡位作为最后一个可选字段，不区分大小写；省略时使用 `MEDIUM`。Lua 固定定义每档的四项物理参数：
 
-| 挡位 | 当前基准倍率 | 末端速度 | 关节速度 |
-|------|------------:|---------:|---------:|
-| `VERY_SLOW` | 0.25 | 0.025 m/s | 0.05 rad/s |
-| `SLOW` | 0.50 | 0.05 m/s | 0.10 rad/s |
-| `MEDIUM` | 1.00 | 0.10 m/s | 0.20 rad/s |
-| `FAST` | 1.50 | 0.15 m/s | 0.30 rad/s |
-| `VERY_FAST` | 2.00 | 0.20 m/s | 0.40 rad/s |
+| 档案 | 关节速度（rad/s） | 关节加速度（rad/s²） | 末端速度（m/s） | 末端加速度（m/s²） |
+| --- | ---: | ---: | ---: | ---: |
+| `VERY_SLOW` | 0.05 | 0.075 | 0.025 | 0.05 |
+| `SLOW` | 0.10 | 0.15 | 0.05 | 0.10 |
+| `MEDIUM` | 0.20 | 0.30 | 0.10 | 0.20 |
+| `FAST` | 0.40 | 0.60 | 0.20 | 0.40 |
+| `VERY_FAST` | 0.80 | 1.20 | 0.40 | 0.80 |
 
-挡位只缩放速度，关节加速度保持 `0.30 rad/s²`，末端加速度保持 `0.20 m/s²`。非法挡位不执行运动并返回
-`ERROR,BAD_SPEED_GEAR`。PC 侧已废弃 `SPEED` 命令（`RobotClient.set_speed` 已删除）；Lua 端仍保留协议兼容性，但不再由 Agent 下发。
+每次运动前，Lua 同时应用所选档案的关节速度、关节加速度、末端速度和末端加速度；`VERY_FAST` 末端速度为 `0.4 m/s`。非法挡位不执行运动并返回 `ERROR,BAD_SPEED_GEAR`。Lua 的 `MOTION_PROFILES` 表是四项物理参数的唯一事实来源；PC 只通过只读协议查询，不维护另一份可编辑参数表。PC 侧已废弃 `SPEED` 命令（`RobotClient.set_speed` 已删除）；Lua 端仍保留协议兼容性，但不再由 Agent 下发。
 
 ### 坐标系统
 
@@ -150,6 +159,14 @@ def rpy_to_quaternion(roll: float, pitch: float, yaw: float) -> tuple[float, flo
 ```python
 class RobotCommandError(RuntimeError):
     """Lua 返回 ERROR,* 或异常响应（IK 失败/参数错误/未知命令）。"""
+
+
+@dataclass(frozen=True)
+class MotionProfileParameters:
+    joint_velocity: float
+    joint_acceleration: float
+    end_velocity: float
+    end_acceleration: float
 
 
 class RobotClient:
@@ -214,13 +231,15 @@ class RobotClient:
     async def get_pose(self) -> RobotPose:
         """获取当前末端位姿。ERROR 响应抛 RobotCommandError，不静默。"""
 
-    async def stop(self) -> bool:
-        """急停。与其他命令同锁串行：当前命令结束后立即执行（命令间隙停止）。"""
+    async def get_motion_profiles(self) -> dict[str, MotionProfileParameters]:
+        """读取 Lua 固定的五档四参数；异常或不完整响应立即报错。"""
 ```
+
+`get_motion_profiles()` 严格要求 `MOTION_PROFILES` 前缀、26 个字段以及 `VERY_SLOW → SLOW → MEDIUM → FAST → VERY_FAST` 固定顺序；每项参数必须可解析为大于零的有限浮点数。字段数、档位名/顺序或数值任一不符均抛 `RobotCommandError`，不返回部分结果、不缓存旧值。
 
 ### 并发与取消保护
 
-- `asyncio.Lock` 串行化一问一答（含 `STOP`），保证“命令间隙停止”语义。
+- `asyncio.Lock` 串行化一问一答，保证同一连接上的命令与响应不交错。
 - `client` 模式的惰性重连在锁内进行，避免并发命令双重连接。
 - `asyncio.shield` 保护底层收发：调用方协程被取消时，当前事务仍会完成，确保 socket 流不错位，Lua 的响应总能被正确消费。
 - Lua 返回 `ERROR,*` 时，所有命令方法（含 `get_pose`）抛 `RobotCommandError`，禁止带病继续抓放序列。
@@ -289,17 +308,49 @@ class RobotService:
         """复位：释放 → 关灯 → 回原点。未连接时跳过（不抛异常）。"""
 ```
 
-### 速度挡位的业务接线
+### RobotService 兼容默认值与 motion 接线
 
-issue #138 把五挡协议能力（PR #136）按业务动作段接入配置：
+RobotService 保留旧五项配置作为底层兼容默认值：长距离方法未显式传档案时使用 `speed_gear_travel`，`pick_at` / `place_at` 未传 `PickPlaceSpeeds` 时读取 hover/descend/ascend，`reset()` 未传档案时同样回退 travel。
 
-- `RobotService` 长距离/点位/回原点方法（`move_to` / `move_line_to` / `goto_waypoint` / `go_home`）的 `speed_gear` 默认 `None`，缺省走 `AppConfig.speed_gear_travel`；显式传参优先。
-- `pick_at` / `place_at` 的 `speeds` 为 `None` 时，从 `AppConfig.speed_gear_hover` / `speed_gear_descend` / `speed_gear_ascend` 构造 `PickPlaceSpeeds`；pick 与 place 共享 `descend` 挡位。
-- 标定流程（`calibration/homography_sweep.py`、`calibration/placement_session.py`）显式传入 `calibration_gear`（即 `AppConfig.speed_gear_calibration`），慢速优先。
-- 调试点动 `move_rel` / `rotate_rel` 保持 `MEDIUM` 默认不变，避免 travel 挡位影响精细微调。
-- `reset()` 回原点也走 `speed_gear_travel`。
+生产业务运动不依赖这些缺省值。七类 motion flow 从不可变动作分配快照解析档案并显式传给 RobotService；复合抓取/放置一次解析接近、下降、抬升三项并构造 `PickPlaceSpeeds`，继续复用既有安全序列。
 
-所有挡位默认 `MEDIUM`（倍率 1.0），部署后行为与改造前一致。
+### 业务运动档案配置与执行边界（第二阶段）
+
+`src/embodied_agent/motion/` 已实现配置层、组合入口与按流程划分的语义执行层：
+
+- `ACTION_CATALOG` 静态登记 45 项动作，覆盖任务一 2 项、任务二 13 项、颜色识别调试 9 项、Homography 标定 2 项、放置校正 9 项、调试与手动 5 项、恢复与复位 5 项。每项包含稳定动作 ID、流程、中文标签、默认档案、建议上限、风险等级及可选旧配置迁移来源。
+- `runtime_config/motion/assignments.json` 使用 `schema_version=1`，保存完整 45 项档案分配、从 1 开始递增的 `revision` 与超建议上限确认。缺项、未知项、非法档案、无效版本或无效 revision 均明确报错。
+- 超建议上限确认绑定 `(action_id, selected_profile, recommended_max)` 三元组；动作选择或静态建议上限变化后，旧确认自动失效。保存时若仍有未确认超档动作，整次保存失败。
+- `MotionConfigurationRepository.load()` 每次返回 `MotionConfigurationSnapshot`；分配表由只读映射包装，快照不可变。保存必须提交完整分配和 `expected_revision`，版本不一致抛 `RevisionConflictError`，不自动合并或覆盖。
+- 保存先写同目录临时文件，读回并执行完整性校验后再原子替换正式文件；成功保存将 `revision` 加一。首次创建可按旧五项 `speed_gear_*` 的真实动作语义生成分配。
+
+- `MotionManager` 每次创建 flow 时从仓库加载一个完整不可变快照。七类 flow 为 `Task1Motion`、`Task2Motion`、`ColorDebugMotion`、`HomographyMotion`、`PlacementMotion`、`ManualMotion`、`RecoveryMotion`；业务层只调用显式语义方法，不传字符串动作 ID。
+- 任务一、任务二和颜色调试在任务/会话启动时冻结快照；Homography 与放置校正从会话开始到结束复用同一 flow；普通人工操作和恢复动作每次触发创建新 flow，因此读取最新配置。
+- 严格边界由架构测试扫描：除 `motion/` 与 `robot/` 外，生产源码不得直接调用 `move_to`、`move_line_to`、`move_rel`、`rotate_rel`、`goto_waypoint`、`go_home`、`pick_at`、`place_at`、`reset`。位姿、探活、点位就绪和 I/O 读取不在运动边界内。
+- 每次业务运动前记录一条最小日志，包含 flow、公开操作、配置 `revision`，以及各动作的 ID、实际档案和是否超出建议上限；复合抓取/放置在同一条日志记录三段映射，不复制 Lua 四参数。
+
+当前 `assignments.json` 已影响上述生产运动，Lua 五档四参数、只读查询协议、REST API 和前端页面均已完成。五档参数与完整业务流程仍需真机验证。
+
+### 运动配置 REST API
+
+`MotionManager.load_configuration()` / `save_configuration()` 是 REST adapter 的配置门面，继续由 `MotionConfigurationRepository` 统一负责完整性、revision、超档确认和原子保存。`RobotService.get_motion_profiles()` 只透传 `RobotClient` 的实时查询，不缓存物理参数，也不参与运动门禁。
+
+| 端点 | 请求 | 成功响应 | 错误语义 |
+| --- | --- | --- | --- |
+| `GET /api/motion/configuration` | 无 | `revision`、五档 ID、完整 assignments、45 项动作目录及风险/确认状态 | 配置读取失败返回 500 |
+| `PUT /api/motion/configuration` | `expected_revision`、完整 `assignments`、确认三元组列表 | 保存后的完整 configuration view | revision 冲突或缺少超档确认返回 409；其他配置错误返回 400 |
+| `GET /api/motion/profiles` | 无 | `available=true` 与 Lua 五档四参数 | 查询失败仍返回 200、`available=false`，不影响 configuration |
+
+409 的 `detail.reason` 分别为 `revision_conflict` 和 `override_confirmation_required`。前者附当前 `current_revision`；后者附 `risks`，每项包含 `action_id`、中文 `label`、`selected_profile`、`recommended_max`。profiles 查询失败不使用缓存冒充实时值。
+
+### 运动配置前端
+
+`frontend/src/views/MotionConfigurationView.vue` 注册为 `/motion` 页面，`api.js` 的 `getMotionConfiguration()`、`updateMotionConfiguration(...)`、`getMotionProfiles()` 分别对应上述三条 REST 端点。
+
+- configuration 加载后复制为完整本地草稿，45 项动作按 task1、task2、color_debug、homography、placement、manual、recovery 七类 flow 分组编辑；Lua 五档四参数以只读表展示。
+- “放弃更改”恢复当前已加载配置；保存时提交完整 assignments。超档 409 将全部风险集中到一个确认弹窗，确认后一次提交三元组列表。
+- revision 409 保留本地草稿并显示服务端当前 revision，不自动合并；只有用户确认“重新加载”后才覆盖草稿。
+- configuration 与 profiles 独立加载和报错；profiles 不可读取只显示不可用，不阻断 configuration 的查看、编辑或保存。
 
 `pick_at` / `place_at` 的抓放高度全部相对工作高度推导（issue #125 撞机修复，旧 `safe_height` / `descend_distance` 绝对值配置已删除）：
 
@@ -363,6 +414,7 @@ LIGHT_IO_NAME = "U_DO_00"
 - `GRIP` / `RELEASE`：设置 Tool DO。
 - `LIGHT_ON` / `LIGHT_OFF`：设置 User DO。
 - `GETPOSE`：返回 `POSE,x,y,z,qw,qx,qy,qz`（必有回执）。
+- `GET_MOTION_PROFILES`：按固定档位顺序返回 Lua `MOTION_PROFILES` 表中的四项参数，只读且无运动副作用。
 - `STOP`：`pcall(robot_fast_stop)` 后回 `OK`。
 - 未知命令回 `ERROR,UNKNOWN_CMD`，参数错误回 `ERROR,BAD_ARGS`。
 
@@ -438,6 +490,11 @@ src/embodied_agent/robot/
 └── lua/
     └── robot_tcp_server.aubo  # 现役 Lua 脚本（机器人做 TCP 服务端）
 
+src/embodied_agent/motion/
+├── configuration.py       # 动作目录、不可变快照与原子持久化
+├── executor.py            # MotionManager：按生命周期创建 flow
+└── flows/                 # task1/task2/color_debug/homography/placement/manual/recovery
+
 tools/aubo_smoke_server/
 └── main.py                 # 状态化位姿冒烟服务端（离线联调）
 ```
@@ -447,13 +504,12 @@ tools/aubo_smoke_server/
 
 | 调用方 | 调用什么 | 场景 |
 |--------|----------|------|
-| `AgentOrchestrator` | `robot_service.goto_waypoint(...)` | 移动到命名点位 |
-| `AgentOrchestrator` | `robot_service.pick_at(...)` / `place_at(...)` | 抓取 / 放置物块 |
-| `AgentOrchestrator` | `robot_service.get_pose()` | 拍照时记录位姿（坐标转换用） |
-| `AgentOrchestrator` | `robot_service.go_home()` | 回拍照位 |
-| `AgentOrchestrator` | `robot_service.reset()` | 复位（释放 → 关灯 → 回原点） |
-| `HomographySweepService` | `get_pose()` / `move_line_to()` | N 点标定扫点 |
-| `PlacementCorrectionService` | 抓放、六轴点动与 `current_correction()` | 采集样本并向正式放置提供内存快照 |
+| Agent 任务 / 颜色调试 | `Task1Motion` / `Task2Motion` / `ColorDebugMotion` | 按任务或会话快照执行移动、抓放与回原点 |
+| `AgentOrchestrator` | `RecoveryMotion` | 停止、复位或异常后恢复 |
+| `HomographySweepService` | `HomographyMotion` + `robot_service.get_pose()` | 按会话快照扫点；位姿读取直接走 RobotService |
+| `PlacementCorrectionService` | `PlacementMotion` + RobotService 非运动接口 | 按会话快照抓放/点动，并维护放置校正内存快照 |
+| 调试路由 | `ManualMotion` / `RecoveryMotion` | 每次请求读取最新配置后执行人工移动或回原点 |
+| `motion/flows/*` | RobotService 运动方法 | 严格运动边界内唯一生产调用方 |
 | GUI / Agent / 标定服务 | `RobotOperationGate` | 跨流程互斥机械臂操作 |
 | GUI / Config | `robot_client.apply_config(...)` | 热更新连接参数（断开即惰性重连） |
 | GUI | `robot_client.probe()` | 连接状态检查 |

@@ -18,15 +18,16 @@ class BaseTask(ABC):
 
     def __init__(self, ctx: AgentContext):
         self.ctx = ctx
+        self._recovery_motion = None
+
+    @property
+    def recovery_motion(self):
+        return self._recovery_motion
+
+    def _bind_motion(self, motion):
+        self._recovery_motion = self.ctx.motion.recovery_for(motion)
+        return motion
 
     @abstractmethod
     async def start(self) -> bool:
         """执行任务。返回是否成功。被停止时抛 TaskCancelledError。"""
-
-    async def _goto_obs(self, waypoint: str) -> None:
-        """移动到观察位；点位未示教时回退 go_home 并记日志。"""
-        try:
-            await self.ctx.robot.goto_waypoint(waypoint)
-        except KeyError:
-            self.ctx.log("robot", "waypoint_missing", f"点位 {waypoint} 未示教，回退 go_home")
-            await self.ctx.robot.go_home()

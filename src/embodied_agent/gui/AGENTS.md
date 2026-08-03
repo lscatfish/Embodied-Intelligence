@@ -8,14 +8,15 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 | --- | --- |
 | `server.py` | `GuiServer`：Socket.IO 事件注册、`push_*` 推送、五项服务状态条看门狗 |
 | `routes.py` | REST API 兼容入口，仅重导出 `api.router.create_router` |
-| `api/` | REST 路由 adapter：`router.py` 组合根（`prefix="/api"`）；按 agent、speech、media、eai、zones、calibration、homography、color_calibration、placement_correction 分领域注册，请求体 Pydantic 模型与路由闭包随领域模块放置 |
+| `api/` | REST 路由 adapter：`router.py` 组合根（`prefix="/api"`）；按 agent、speech、media、eai、zones、motion、calibration、homography、color_calibration、placement_correction 分领域注册，请求体 Pydantic 模型与路由闭包随领域模块放置 |
+| `api/motion.py` | 运动配置完整草稿读写、revision/超档冲突响应，以及 Lua 五档四参数实时只读查询 |
 | `logger.py` | `AgentLogger`：JSONL 落盘 `data/logs/` + `gui.push_log()` |
 | `log_reader.py` | 日志历史读取/归一化；`SOURCE_PREFIXES` = agent/speech/eai_box 三源 |
 | `log_visibility.py` | `VisibilityPolicy`：Web 可见性裁决（debug 隐藏 + info 节流），单一拥有点 |
 | `log_tail.py` | `FileLogTail`：tail 日志文件增量推 GUI（支持轮转） |
 | `log_ingest.py` | `LogIngestServer`：WS 接收 EAI_BOX bridge 推送（`log_ingest_port`，默认 8081） |
 | `ops/` | 主机侧操作：语音服务生命周期、`.env` 读写、本机 IP 发现、EAI_BOX SSH 部署 |
-| `frontend/` | Vue 3 + Vite 前端（详见下节） |
+| `frontend/` | Vue 3 + Vite 前端；`src/views/MotionConfigurationView.vue` 为 `/motion` 运动配置页 |
 
 ## 前后端通信（根 AGENTS.md「前后端必须严格对应」在此的具体化）
 
@@ -25,17 +26,31 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 - 字段名以后端 Pydantic 模型与 `push_*` 的 payload 为单一事实来源，前端照抄。
 - 例外：`/api/debug/*` 路由不在本目录，在 `src/embodied_agent/debug/`（`create_debug_router`）；前端同样在 `api.js` 中。
 
+### 运动配置 REST 契约
+
+- `GET /api/motion/configuration`：返回 `revision`、五档 ID 列表 `profiles`、完整 `assignments`，以及 45 项 `actions`。动作项字段为 `id`、`flow`、`label`、`default_profile`、`recommended_max`、`risk_level`、`over_recommended`、`override_confirmed`。
+- `PUT /api/motion/configuration`：请求必须提交 `expected_revision`、完整 `assignments` 和 `confirmations`；每项确认绑定 `action_id`、`selected_profile`、`recommended_max` 三元组。成功返回与 GET 相同的 configuration view。
+- revision 冲突返回 HTTP 409，`detail={"reason":"revision_conflict","current_revision":...}`；缺少超档确认返回 HTTP 409，`detail={"reason":"override_confirmation_required","risks":[{"action_id","label","selected_profile","recommended_max"}]}`；其他 `MotionConfigurationError` 返回 HTTP 400，禁止部分保存。
+- `GET /api/motion/profiles` 实时查询 Lua。成功返回 `{"available":true,"profiles":[{"id","joint_velocity","joint_acceleration","end_velocity","end_acceleration"}]}`；查询、连接、I/O 或超时失败仍返回 HTTP 200，body 为 `{"available":false,"profiles":[],"message":"无法读取机器人运动档案"}`。该失败不阻断本地 configuration 的读取或保存。
+- `frontend/src/api.js` 严格一一对应三条端点：`getMotionConfiguration()` → GET configuration，`updateMotionConfiguration(expectedRevision, assignments, confirmations)` → PUT configuration，`getMotionProfiles()` → GET profiles。
+- `/motion` 由 `MotionConfigurationView.vue` 提供：以完整 assignments 创建本地草稿，按七类流程展示 45 项动作；Lua 五档四参数表只读展示。页面支持保存和放弃本地更改。
+- 保存发现超档时，一个弹窗集中列出全部风险，确认后提交 `(action_id, selected_profile, recommended_max)` 三元组。revision 409 只提示当前 revision 并保留本地草稿，不自动合并或覆盖；用户明确确认重新加载后才用服务端配置替换草稿。
+- configuration 与 profiles 分别捕获加载错误；Lua profiles 不可读取时显示不可用状态，不阻断本地 configuration 的展示、编辑和保存。
+- 已通过 mock API 浏览器验证桌面端七组 45 项无页面横向溢出、移动端表格内部滚动、超档确认三元组提交、revision 409 草稿保留，以及 profiles 不可用时完整配置仍可编辑；对应 REST 与 `api.js` 静态契约测试为 9 passed、6 warnings。
+
 ## 构建 / 运行
 
 - 后端：仓库根 `embodied-agent serve`（`cli.py::serve`），组装 FastAPI + Socket.IO，挂 `frontend/dist/` 为静态站，监听 `web_port`（默认 8080）。
 - **前端是构建产物生效**：改 `frontend/src/` 后必须 `cd frontend && npm run build` 才会出现在 8080 页面。
 - 前端热开发：`cd frontend && npm run dev`（vite 5173 端口，`vite.config.js` 已配 `/api` 与 `/socket.io` 代理到 8080）。
+- 运动配置页面：导航入口和路由均为 `/motion`，实现位于 `frontend/src/views/MotionConfigurationView.vue`；中英文文案分别在 `locales/zh.json` / `en.json` 的 `motionConfig` 下。
 
 ## 注意事项
 
 - `frontend/dist/` 是构建产物，**禁止手改**（已被 .gitignore 忽略）；`frontend/node_modules/` 同理。
 - 依赖注入在 `cli.py::serve`：`GuiServer` 经 `set_orchestrator()` 回接 `AgentOrchestrator`（避免循环依赖）；routes 只能走 `GuiServer` 的 Facade 方法，不穿透私有字段。
-- `create_router(gui, config, calibration=None, *, homography_dir=None, robot=None, image_dir=None, detection=None, placement_correction=None)`：生产由 `cli.py::serve` 注入共享 `DetectionService` 与 `PlacementCorrectionService`；未注入 `detection` 时现场创建供测试/独立使用。
+- `create_router(gui, config, calibration=None, *, homography_dir=None, robot=None, image_dir=None, detection=None, motion=None, placement_correction=None)`：生产由 `cli.py::serve` 注入共享 `DetectionService`、`MotionManager` 与 `PlacementCorrectionService`；未注入 `detection` 时现场创建供测试/独立使用。
+- **运动边界**：Homography 扫点服务从 `create_router(..., motion=...)` 接收共享 `MotionManager`，会话开始时创建 `HomographyMotion`；放置校正服务由组合根注入同一 manager，并从 `start` 到 `confirm`/`cancel` 持有同一 `PlacementMotion`；`/api/debug/arm/*` 的移动、点动与回原点分别走逐请求创建的 `ManualMotion` / `RecoveryMotion`。GUI 路由与标定服务不得直接调用 RobotService 的运动方法；位姿读取、探活、吸盘和光源 I/O 不属于运动动作。
 - **放置校正独立流程**：旧固定偏移校核服务与原面板已退役；现场在 `/placement-correction` 页面完成“自动抓取并贴近托盘 → 键盘六轴点动 → 确认样本”。可创建任意数量样本，逐条启用/停用，当前补偿由所有有效且启用的样本平均得到；异常样本默认停用，必须二次确认并强制启用。主要接口严格对应 `frontend/src/api.js`：`GET /api/placement-correction`、`PUT /api/placement-correction/settings`、`POST /api/placement-correction/session/{start|jog|confirm|cancel|continue|end}`、`POST /api/placement-correction/samples/{sample_id}/activation`、`DELETE /api/placement-correction/samples/{sample_id}`。
 - **颜色标定依赖**：`/api/calibration/color/*` 路由直接使用组合根注入的共享 `DetectionService` 读取 `ColorProfileStore` 并执行 `find_candidates`；拍照与标定写入后的后端热更新仍通过 VisionService 的 `capture_task_card` / `reload_calibration` 完成，是否允许颜色标定由 `VisionService.color_calibration_available()` 按当前实际接线检查。路由不再从 VisionService 取出具体 OpenCV 后端，既有 REST 路径、请求体与响应字段保持不变。
 - N 点标定扫点 `POST /api/calibration/homography/sweep` 统一走 `DetectionService.detect`。OpenCV 模式使用 `PROFILE_THEN_DEFAULT`：观察位存在该颜色档案时只使用档案，档案空检直接把该点标为 `skipped`，并引导到颜色标定页重采该观察位、该颜色的样本；只有颜色档案缺失时才允许使用默认颜色阈值。VM 模式使用 `DEFAULT_ONLY`。扫点响应与日志的 `color_profile` 在此流程中为 `calibrated` 或 `default`，不再执行 `UNION` 重试、不产生 `fallback`。该规则只区分颜色候选检测来源；Homography 层本身始终零回退，默认层缺失、旧 schema、用途不匹配或姿态校验失败均直接阻断。会话流程为：用户用示教器把吸盘对准物块，`start`（不移动机器人）→ `anchor`（GETPOSE 记录物块世界坐标 F，臂自动回观察位）→ `sweep` 按所选形状逐点自动扫（物块全程不动，点对按平移恒等式合成）→ `review` 复核（可剔除误识别点/重扫失败点）→ `finish` 求解并由 `HomographyCatalog` 发布 schema v2 层、热更新后端。形状由 `GridShape` 注册表管理，当前支持 `grid3x3`、`ring8`、`cross5`、`grid4x4`，`GET /api/calibration/homography/shapes` 返回可选项。anchor 阶段要求当前 Z 比观察位至少低 `anchor_min_drop_m`；finish 在 confirmed 比例低于 `sweep_min_confirmed_ratio` 等情况下返回 warnings，但不绕过默认层安全规则。

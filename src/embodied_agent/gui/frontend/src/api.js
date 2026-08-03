@@ -33,6 +33,13 @@ export const api = {
   abortTask: () => request('POST', '/task/abort'),
   precheck: () => request('POST', '/precheck'),
   getServiceStatus: () => request('GET', '/service_status'),
+  getMotionConfiguration: () => request('GET', '/motion/configuration'),
+  updateMotionConfiguration: (expectedRevision, assignments, confirmations = []) => request('PUT', '/motion/configuration', {
+    expected_revision: expectedRevision,
+    assignments,
+    confirmations,
+  }),
+  getMotionProfiles: () => request('GET', '/motion/profiles'),
   getImages: () => request('GET', '/images'),
   cameraSnapshot: () => request('POST', '/camera/snapshot'),
   health: () => request('GET', '/health'),

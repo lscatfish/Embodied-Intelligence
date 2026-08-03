@@ -112,23 +112,35 @@ def test_motion_profile_uses_named_parameters():
     assert "set_end_maxacc(END_MAX_ACCELERATION)" in text
 
 
-def test_five_speed_gears_scale_velocity_only():
+def test_five_motion_profiles_set_velocity_and_acceleration():
     text = load_script()
 
     for definition in (
-        "VERY_SLOW = 0.25",
-        "SLOW = 0.50",
-        "MEDIUM = 1.00",
-        "FAST = 1.50",
-        "VERY_FAST = 2.00",
+        "VERY_SLOW = {joint_velocity = 0.05, joint_acceleration = 0.075, end_velocity = 0.025, end_acceleration = 0.05}",
+        "SLOW = {joint_velocity = 0.10, joint_acceleration = 0.15, end_velocity = 0.05, end_acceleration = 0.10}",
+        "MEDIUM = {joint_velocity = 0.20, joint_acceleration = 0.30, end_velocity = 0.10, end_acceleration = 0.20}",
+        "FAST = {joint_velocity = 0.40, joint_acceleration = 0.60, end_velocity = 0.20, end_acceleration = 0.40}",
+        "VERY_FAST = {joint_velocity = 0.80, joint_acceleration = 1.20, end_velocity = 0.40, end_acceleration = 0.80}",
     ):
         assert definition in text
 
-    apply_section = section(text, "function apply_speed_gear", "function parse_pose_fields")
+    apply_section = section(text, "function apply_motion_profile", "function format_motion_profiles")
     assert "set_joint_maxvelc" in apply_section
     assert "set_end_maxvelc" in apply_section
-    assert "set_joint_maxacc" not in apply_section
-    assert "set_end_maxacc" not in apply_section
+    assert "set_joint_maxacc" in apply_section
+    assert "set_end_maxacc" in apply_section
+
+
+def test_motion_profiles_query_returns_five_four_parameter_profiles():
+    text = load_script()
+    format_section = section(text, "function format_motion_profiles", "function parse_pose_fields")
+
+    assert 'local fields = {"MOTION_PROFILES"}' in format_section
+    assert "MOTION_PROFILE_ORDER" in format_section
+    for field in ("joint_velocity", "joint_acceleration", "end_velocity", "end_acceleration"):
+        assert field in format_section
+    assert 'GET_MOTION_PROFILES = 1' in text
+    assert 'elseif (command == "GET_MOTION_PROFILES")' in text
 
 
 def test_motion_commands_accept_optional_gear_and_reject_bad_gear():
@@ -140,7 +152,7 @@ def test_motion_commands_accept_optional_gear_and_reject_bad_gear():
     assert 'send_message("ERROR,BAD_SPEED_GEAR")' in text
 
     dispatch = section(text, 'print("CMD dispatch: "', 'elseif (command == "GRIP")')
-    assert dispatch.index("apply_speed_gear") < dispatch.index('if (command == "MOVEJ")')
+    assert dispatch.index("apply_motion_profile") < dispatch.index('if (command == "MOVEJ")')
 
 
 def test_all_motion_commands_have_optional_gear_field_indexes():

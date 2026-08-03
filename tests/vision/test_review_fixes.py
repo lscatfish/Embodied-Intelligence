@@ -169,6 +169,8 @@ class TestCalibrationRealDetection:
 
         from embodied_agent.config import AppConfig
         from embodied_agent.gui.routes import create_router
+        from embodied_agent.motion.configuration import MotionConfigurationRepository
+        from embodied_agent.motion.executor import MotionManager
         from embodied_agent.robot.pose import RobotPose
 
         cfg = AppConfig(_env_file=None)
@@ -206,6 +208,10 @@ class TestCalibrationRealDetection:
             calibration=None,
             homography_dir=str(tmp_path / "calib"),
             robot=robot,
+            motion=MotionManager(
+                MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
+                robot,
+            ),
             image_dir=str(img_dir),
         )
         app = FastAPI()

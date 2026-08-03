@@ -63,6 +63,7 @@ class ColorRecognitionDebugSession:
         self._current_index = 0
         self._precheck: list[dict] = []
         self._error: str | None = None
+        self._motion = None
 
     @property
     def state(self) -> DebugSessionState:
@@ -80,6 +81,7 @@ class ColorRecognitionDebugSession:
             raise DebugSessionPrecheckError(precheck)
 
         self._ctx.world.reset()
+        self._motion = await self._ctx.motion.start_color_debug()
         self._steps = [DebugStepRecord(task=task) for task in normalized]
         self._current_index = 0
         self._precheck = precheck
@@ -96,7 +98,7 @@ class ColorRecognitionDebugSession:
         self._state = DebugSessionState.RUNNING
         record = self._steps[self._current_index]
         record.status = "running"
-        return ColorRecognitionDebugTask(self._ctx, self, record.task, self._executor)
+        return ColorRecognitionDebugTask(self._ctx, self, record.task, self._executor, self._motion)
 
     def complete_step(self, result: AssemblyStepResult) -> None:
         record = self._steps[self._current_index]
@@ -149,6 +151,7 @@ class ColorRecognitionDebugSession:
         self._current_index = 0
         self._precheck = []
         self._error = None
+        self._motion = None
         self._state = DebugSessionState.INACTIVE
 
     def snapshot(self) -> dict:
@@ -300,15 +303,17 @@ class ColorRecognitionDebugTask(BaseTask):
         session: ColorRecognitionDebugSession,
         task: AssemblyTask,
         executor: AssemblyStepExecutor,
+        motion,
     ):
         super().__init__(ctx)
         self._session = session
         self._task = task
         self._executor = executor
+        self._motion = self._bind_motion(motion)
 
     async def start(self) -> bool:
         try:
-            result = await self._executor.execute(self._task)
+            result = await self._executor.execute(self._task, motion=self._motion)
         except asyncio.CancelledError:
             self._session.cancel()
             raise  # 不再转 TaskCancelledError；_run_task 统一 catch CancelledError

@@ -15,8 +15,9 @@
 - `opencv/detection_service.py` — `DetectionService`：色块检测统一入口（构造注入 detector + color_profiles），显式 `SearchPolicy` 策略；`find_candidates` 供颜色标定页用
 - `opencv/detector.py` — HSV 颜色块检测管线（6 色同逻辑，仅阈值不同）
 - `opencv/homography.py` — HomographyModel：纯数学模型，只负责单应性求解、像素 → 世界坐标与角度变换；不持有层身份、工作高度、文件存储或热更新生命周期
-- `../calibration/homography_catalog.py` — HomographyCatalog：管理 `calibration_data/homography/` 下的标定层，统一拥有层作用域、默认选择、JSON 持久化与写后热更新通知；对消费者提供不可变聚合视图
-- `opencv/color_profile.py` — 颜色档案：标定时采样 HSV 分布，检测时编译为过滤档案；存 `calibration_data/colors/{waypoint}.json`
+- `../calibration/homography_catalog.py` — HomographyCatalog：管理 `runtime_config/calibration/homography/` 下的标定层，统一拥有层作用域、默认选择、JSON 持久化与写后热更新通知；对消费者提供不可变聚合视图
+- `../calibration/placement.py` — 放置校正持久化：默认根为 `runtime_config/calibration/`，样本、会话标记和证据位于 `placement_correction/`
+- `opencv/color_profile.py` — 颜色档案：标定时采样 HSV 分布，检测时编译为过滤档案；存 `runtime_config/calibration/colors/{waypoint}.json`
 
 ## 关键约定
 
@@ -35,7 +36,7 @@
 - **多层标定与层用途（issue #159）**：同一观察位可在不同高度各建一层，有用途观察位按用途分子文件夹存储，运行时按（用途, 层）取模型。
   - 机制基石：扫点时标记物全程静止、相机纯平移，世界坐标由机械臂恒等式 `world = F + (P_obs − Pᵢ)` 合成，因此任意高度平面都可用同一流程建层（色卡平放槽底 = 托盘底板层；物块放槽里 = 槽内物块层）。
   - 用途枚举与物理含义：`tray_floor`（托盘底板层，槽底，即物块下表面）与 `tray_block_top`（槽内物块层，物块上表面）。`PURPOSE_LABELS` 提供中文标签，`PURPOSE_WAYPOINTS = {"target_area_obs"}` 定义在 `calibration/homography_catalog.py`。
-  - 存储契约：根目录为 `calibration_data/homography/`。无用途观察位平铺 `{waypoint}/{layer}.json`；有用途观察位按 `{waypoint}/{purpose}/{layer}.json` 隔离；`_meta.json` 的 `purpose_layers` 指针字段已退役。平铺作用域用 `default_layer` 标记默认层，用途作用域用 `purpose_defaults: {purpose: layer}` 标记默认层。有用途观察位目录下的平铺旧文件一律无视（不扫描/不列举/不加载）。
+  - 存储契约：根目录为 `runtime_config/calibration/homography/`。无用途观察位平铺 `{waypoint}/{layer}.json`；有用途观察位按 `{waypoint}/{purpose}/{layer}.json` 隔离；`_meta.json` 的 `purpose_layers` 指针字段已退役。平铺作用域用 `default_layer` 标记默认层，用途作用域用 `purpose_defaults: {purpose: layer}` 标记默认层。有用途观察位目录下的平铺旧文件一律无视（不扫描/不列举/不加载）。
   - 层管理接口：调用方只通过 `HomographyCatalog.inspect/inventory/publish/choose_default/discard_layer/discard_waypoint` 管理生命周期；`HomographyModel` 不提供存储兼容包装。删空用途文件夹时目录同步移除。
   - 消费点：`find_tray` / `detect_trays` / `confirm_placed` / `find_tray_detailed` 缺省时按 `tray_floor` 取层解算托盘 XY；`place_anchor_z()` 提供 `tray_block_top` 文件夹默认层的 `anchor_z`，由 `VisionService._wrap_tray` 覆写为 `TrayObject.z`（放置工作高度）。
   - 零跨用途回退（issue #159）：`OpenCVDetectBackend.place_anchor_z` 不再回退默认层，缺槽内物块层返回 `None`；`VisionService._wrap_tray` 在 `place_anchor_z` 为 `None` 时抛 `CalibrationNotReadyError`（`purpose=PURPOSE_TRAY_BLOCK_TOP`）。显式传层的调试/校核路径不做 z 覆写。
@@ -45,6 +46,7 @@
 
 ## 注意事项
 
+- `calibration_data/` 仅是统一现场配置根首次创建时的旧标定迁移源；迁移采用完整复制并保留旧目录。新根存在后只使用 `runtime_config/calibration/`，不回退读取或双写旧目录。
 - VM 无标定层/图像证据概念：VmDetectAdapter 的 reload/remove 是空实现；VisionService 在 VM 模式保持基础检测与逐色多次检测旧路径，调用 OpenCV 专属的带证据接口时明确报错。
 - **畸变与精度（issue #142）**：当前链路不纠畸变；真机实测表明，在工作包络 r≤980px 范围内镜头畸变低于噪声底——标定残差 0.1px 级平坦、边缘 30mm 物块边长 29.5~30.2mm 无半径趋势、静态物边缘重复测量 σ=0.04mm。超出该半径范围未测。量化评论与原始数据见 GitHub issue #142 评论：https://github.com/lscatfish/Embodied-Intelligence/issues/142#issuecomment-5146220499。issue 保持 open 半关闭；重开条件：业务进入 r>1000px / #132 修完复验仍超差 / 换相机镜头。
 - 组合根通过 `DetectBackend` Protocol 注入后端；业务调用方面向 VisionService 高阶接口，不下转到具体后端类。concrete OpenCV adapter 的能力判断只留在 VisionService 实现内部。

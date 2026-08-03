@@ -57,6 +57,27 @@ class TestSpeedGearProtocol:
         assert await _send_recv(port, "MOVE_REL,0.1,0,0,TURBO") == "ERROR,BAD_SPEED_GEAR"
         assert state.pose == before
 
+    @pytest.mark.asyncio
+    async def test_get_motion_profiles_returns_five_four_parameter_profiles(self, smoke_server):
+        _, port = smoke_server
+
+        response = await _send_recv(port, "GET_MOTION_PROFILES")
+        fields = response.split(",")
+
+        assert fields[0] == "MOTION_PROFILES"
+        assert len(fields) == 26
+        profiles = {
+            fields[index]: tuple(float(value) for value in fields[index + 1 : index + 5])
+            for index in range(1, len(fields), 5)
+        }
+        assert profiles == {
+            "VERY_SLOW": (0.05, 0.075, 0.025, 0.05),
+            "SLOW": (0.10, 0.15, 0.05, 0.10),
+            "MEDIUM": (0.20, 0.30, 0.10, 0.20),
+            "FAST": (0.40, 0.60, 0.20, 0.40),
+            "VERY_FAST": (0.80, 1.20, 0.40, 0.80),
+        }
+
 
 class TestAbsoluteMove:
     @pytest.mark.asyncio

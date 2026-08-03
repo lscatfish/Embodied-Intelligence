@@ -16,7 +16,7 @@ import numpy as np
 from embodied_agent.robot.pose import RobotPose
 
 SCHEMA_VERSION = 1
-DEFAULT_CALIBRATION_ROOT = Path("calibration_data")
+DEFAULT_CALIBRATION_ROOT = Path("runtime_config/calibration")
 IDENTITY_QUATERNION = (1.0, 0.0, 0.0, 0.0)
 
 

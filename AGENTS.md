@@ -59,6 +59,8 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 ```
 cli.py                       Click 命令入口（embodied-agent：speech pc/eai-bridge、debug vm/robot 等子命令）
 config.py                    统一配置层 AppConfig（.env 加载：IP/端口/阈值/运动参数集中管理）
+runtime_config.py            统一现场配置包初始化、一次性旧数据迁移与完整性校验
+motion/configuration.py      45 项运动动作目录、档案分配不可变快照、超档确认与原子持久化；由 MotionManager 与七类 flow 接入全部生产运动边界
 agent/orchestrator.py        薄状态机：事件 → judge_intent → 任务对象 → 可取消 Task
 agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）；AssemblyPositionPriorBuilder 建立可选同色候选位置先验
 agent/context.py             AgentContext（服务对象容器 + 协作式中止检查点）
@@ -76,7 +78,7 @@ vision/opencv/backend.py     OpenCVDetectBackend（CAPTURE+DetectionService+标�
 vision/colors.py             中英颜色映射（红 ↔ RED）
 calibration/placement.py     放置专用六自由度刚体校正数学、样本模型与持久化仓库（启用样本平均、标定指纹绑定）
 calibration/placement_session.py PlacementCorrectionService：自动抓放→贴近托盘→键盘六轴点动→确认样本的会话编排
-calibration/storage.py       calibration_data 运行时标定目录迁移（颜色档案校验后迁移；旧 Homography/固定偏移数据不沿用）
+calibration/storage.py       统一现场配置迁移的兼容入口（旧点位与旧标定数据只复制、不删除、不回退读取）
 calibration/grid_shapes.py   GridShape 扫点网格形状对象体系（注册表按名解析；grid3x3/ring8/cross5/grid4x4，N 点扩展只动这里）
 calibration/homography_catalog.py HomographyCatalog 标定层目录（作用域/默认层/持久化/迁移/热更新生命周期）
 calibration/homography_sweep.py HomographySweepService 标定扫点会话服务（会话 dataclass + 网格/合成/检测/求解编排，issue #127 从 gui/routes.py 提取）
@@ -104,7 +106,7 @@ debug/                       模块级调试 REST API（/api/debug/*，机械臂
 - **修改不得破坏已有业务逻辑**：改动以"新增方法/新增类"为首选；必须改已有方法时，
   对外签名与语义保持不变（任务对象/页面无感知），并保证既有测试全部通过。
 - **禁止在事件循环中调用阻塞 I/O**：所有 socket/HTTP/子进程调用必须 `await`；新增耗时操作一律 async。同步 CPU 密集（如 TTS 合成）放 `run_in_executor`。
-- **日志分级**：业务方法日志用 `@logged("模块")`（info，Web 可见）；wire 级收发用 `@logged("模块", level="debug")`（只进 .log 文件，Web 默认隐藏）；异常自动记 `{方法}_error`（error，必上浮）。服务对象构造时接 `logger` 参数（None 则静默）。
+- **日志分级**：业务方法日志用 `@logged("模块")`（info，Web 可见）；wire 级收发用 `@logged("模块", level="debug")`（只进 .log 文件，Web 默认隐藏）；异常自动记 `{方法}_error`（error，必上浮）。服务对象构造时接 `logger` 参数（None 则静默）。运动流程（motion/flows）的执行日志例外：按 issue #224 最小运动日志规格，每次业务运动前输出结构化 JSON（流程、业务操作、动作 ID、实际档案、配置 revision、超限状态；复合抓放一条日志携带三段映射），复用 `AgentLogger.log` 而非 `@logged` 装饰器，故不套用上述自动调用/耗时记录。
 - **排除 `hardware_refs/aubo_dev/`**：该目录是旧版 HTTP 协议实现，已 gitignore，不要参考或修改。
 - **所有的网络服务都要对标交换机**：PC 与 AUBO 机械臂、VisionMaster、EAI_BOX 等硬件通信时，优先使用有线以太网/交换机所在网卡的 IP。自动获取本机 IP 时，必须优先选择有线接口（如 `以太网`、`Ethernet`、`eth*`），其次才是无线（`WLAN`、`Wi-Fi`、`wlan*`），并过滤掉虚拟/VPN/回环地址。最终用户仍可手动覆盖。
 - **无现场网络**：比赛现场不提供网络，大模型可用本地或云端 API 但需自备网络。
@@ -146,8 +148,9 @@ debug/                       模块级调试 REST API（/api/debug/*，机械臂
 | `tools/` | 独立辅助工具包（VM/AUBO 冒烟服务等） | 见下文 tools/ 小节；绝对不得侵入 `src/` |
 | `assets/` | 预合成语音素材（`speech/*.wav`：唤醒应答"我在"、任务开始/完成播报等） | — |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案，详见其 README） | 不参与主线构建/引用/CI，仅主线无法运行时考虑 |
-| `data/` | 运行时业务数据：证据（evidence）、图池（image_pool）、拍照图片（images/real）、日志（logs）、waypoints.json | 已 gitignore，运行时生成 |
-| `calibration_data/` | 运行时标定数据：颜色档案（colors）、Homography 层（homography）、放置校正样本与证据（placement_correction） | 整体已 gitignore，由程序按需创建 |
+| `runtime_config/` | 统一现场配置包：清单、点位、运动动作分配、颜色档案、Homography 层、放置校正样本与证据 | 运行时生成；启动时完整校验，仅在目录完全不存在时一次性生成/迁移 |
+| `data/` | 运行时业务数据：证据（evidence）、图池（image_pool）、拍照图片（images/real）、日志（logs） | 已 gitignore，运行时生成；旧 `data/waypoints.json` 仅作首次迁移源，迁移后保留 |
+| `calibration_data/` | 旧标定数据目录 | 仅作 `runtime_config/` 首次迁移源，迁移后保留供人工核对，不再作为运行时默认存储根 |
 | `deploy/` | 部署到 EAI_BOX 的 Linux 包：`linux/bridge_dist/`（自包含音频桥接）+ `remote_deploy.py`（一键 SSH 部署） | 改 `speech/eai_bridge.py` 等必须同步 bridge_dist/ |
 | `docs/` | 文档：`design/` 设计文档、`devlog/` 开发日志、`agents/` agent 指南、协议/环境/调试指南 | — |
 | `hardware_refs/` | 参考资料：`aubo_pe/`（AUBO 主程序 + 中文注释版）；`aubo_dev/` 已 gitignore 且禁止参考/修改 | aubo_dev 禁令见"重要约束" |

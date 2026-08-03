@@ -37,6 +37,36 @@ def _make_client(*, connected=True, pose=None, waypoints=None):
     robot.grip = AsyncMock(return_value=True)
     robot.release = AsyncMock(return_value=True)
     robot.light = AsyncMock(return_value=True)
+    manual = MagicMock()
+
+    async def move_relative(*args):
+        return await robot.move_rel(*args)
+
+    async def rotate_relative(*args):
+        return await robot.rotate_rel(*args)
+
+    async def move_joint(*args):
+        return await robot.move_to(*args)
+
+    async def move_linear(*args):
+        return await robot.move_line_to(*args)
+
+    async def goto_named(*args):
+        return await robot.goto_waypoint(*args)
+
+    manual.move_relative = AsyncMock(side_effect=move_relative)
+    manual.rotate_relative = AsyncMock(side_effect=rotate_relative)
+    manual.move_joint = AsyncMock(side_effect=move_joint)
+    manual.move_linear = AsyncMock(side_effect=move_linear)
+    manual.goto_named = AsyncMock(side_effect=goto_named)
+    recovery = MagicMock()
+
+    async def manual_home():
+        return await robot.go_home()
+
+    recovery.manual_home = AsyncMock(side_effect=manual_home)
+    ctx.motion.manual = AsyncMock(return_value=manual)
+    ctx.motion.recovery = AsyncMock(return_value=recovery)
     gui.waypoints = waypoints if waypoints is not None else MagicMock()
     config = AppConfig(_env_file=None)
     # 实例级 save 打桩（绕开 pydantic __setattr__ 限制）：POST /limits 不落盘

@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
+from math import isfinite
 
 from embodied_agent.logging_utils import logged
 from embodied_agent.net.tcp_line_client import TcpLineClient
@@ -25,10 +27,21 @@ from embodied_agent.robot.speed import SpeedGear, normalize_speed_gear
 
 # RELEASE 双发间隔（秒）：指令层与物理层之间偶发丢失/未生效的兜底间隔（issue #207）
 _RELEASE_DOUBLE_SEND_INTERVAL_S = 0.3
+_MOTION_PROFILE_ORDER = tuple(gear.value for gear in SpeedGear)
 
 
 class RobotCommandError(RuntimeError):
     """Lua 返回 ERROR,* 或异常响应（IK 失败/参数错误/未知命令）。"""
+
+
+@dataclass(frozen=True)
+class MotionProfileParameters:
+    """Lua 中一个运动档案的四项只读物理参数。"""
+
+    joint_velocity: float
+    joint_acceleration: float
+    end_velocity: float
+    end_acceleration: float
 
 
 class RobotClient(TcpLineClient):
@@ -178,6 +191,27 @@ class RobotClient(TcpLineClient):
         if resp.startswith("ERROR"):
             raise RobotCommandError(f"AUBO 查询失败: GETPOSE → {resp!r}")
         return RobotPose.from_command_string(resp)
+
+    @logged("robot", level="debug")
+    async def get_motion_profiles(self) -> dict[str, MotionProfileParameters]:
+        """读取 Lua 固定的五档四参数；异常或不完整响应立即报错。"""
+        resp = await self._send_command("GET_MOTION_PROFILES")
+        fields = resp.split(",")
+        if len(fields) != 1 + len(_MOTION_PROFILE_ORDER) * 5 or fields[0] != "MOTION_PROFILES":
+            raise RobotCommandError(f"运动档案响应无效: {resp!r}")
+
+        profiles: dict[str, MotionProfileParameters] = {}
+        try:
+            for index, expected_name in enumerate(_MOTION_PROFILE_ORDER):
+                offset = 1 + index * 5
+                name = fields[offset]
+                values = tuple(float(value) for value in fields[offset + 1 : offset + 5])
+                if name != expected_name or not all(isfinite(value) and value > 0 for value in values):
+                    raise ValueError
+                profiles[name] = MotionProfileParameters(*values)
+        except (TypeError, ValueError) as exc:
+            raise RobotCommandError(f"运动档案响应无效: {resp!r}") from exc
+        return profiles
 
     # ─── 热更新 ───
 

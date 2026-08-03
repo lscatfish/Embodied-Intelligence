@@ -159,6 +159,8 @@ def calib_client(tmp_path):
     """带标定路由的 TestClient（mock gui/ctx/robot；含红色块图像供 sweep 检测）。"""
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.routes import create_router
+    from embodied_agent.motion.configuration import MotionConfigurationRepository
+    from embodied_agent.motion.executor import MotionManager
     from embodied_agent.robot.pose import RobotPose
 
     cfg = AppConfig(_env_file=None)
@@ -185,7 +187,16 @@ def calib_client(tmp_path):
     robot.move_to = AsyncMock()
 
     router = create_router(
-        gui, cfg, calibration=None, homography_dir=str(tmp_path / "calib"), robot=robot, image_dir=str(img_dir)
+        gui,
+        cfg,
+        calibration=None,
+        homography_dir=str(tmp_path / "calib"),
+        robot=robot,
+        motion=MotionManager(
+            MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
+            robot,
+        ),
+        image_dir=str(img_dir),
     )
     app = FastAPI()
     app.include_router(router)

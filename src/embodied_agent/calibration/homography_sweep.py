@@ -167,6 +167,7 @@ class HomographySweepService:
         get_context: Callable | None = None,
         detection: DetectionService | None = None,
         config: AppConfig | None = None,
+        motion=None,
         logger=None,
         homography_dir: str | None = None,
         catalog: HomographyCatalog | None = None,
@@ -176,6 +177,8 @@ class HomographySweepService:
         self._get_context = get_context
         self._detection = detection
         self._config = config
+        self._motion_manager = motion
+        self._motion = None
         self._logger = logger
         self._catalog = catalog or HomographyCatalog(
             homography_dir or CALIB_DIR,
@@ -216,7 +219,7 @@ class HomographySweepService:
             return {"active": False}
         return self._session.view()
 
-    def start(
+    async def start(
         self,
         *,
         waypoint: str,
@@ -258,6 +261,10 @@ class HomographySweepService:
             shape=shape,
             purpose=purpose,
         )
+        if self._motion_manager is None:
+            self._session = None
+            raise HomographySessionError("运动管理器未注入", status_code=503)
+        self._motion = await self._motion_manager.start_homography()
         purpose_hint = f"，用途={PURPOSE_LABELS[purpose]}" if purpose else ""
         self._log(
             "homography_start",
@@ -297,7 +304,7 @@ class HomographySweepService:
                 f"请先把臂移到物块正上方（z 至少比观察位低 {min_drop * 1000:.0f}mm），再确认 anchor"
             )
         session.anchor = {"x": pose.x, "y": pose.y, "z": pose.z}
-        await robot.goto_waypoint(session.waypoint, self._config.speed_gear_calibration)
+        await self._motion.return_to_observation(session.waypoint)
         session.phase = "sweep"
         self._log(
             "homography_anchor",
@@ -325,8 +332,7 @@ class HomographySweepService:
         obs = self._waypoints.get(session.waypoint)
         step_m = session.grid_step_mm / 1000.0
         dx, dy = session.shape.offsets(step_m)[idx]
-        # 标定移动走 calibration 挡位（慢速优先，覆盖 travel 默认，issue #138）
-        await robot.move_to(replace(obs, x=obs.x + dx, y=obs.y + dy), self._config.speed_gear_calibration)
+        await self._motion.move_sweep(replace(obs, x=obs.x + dx, y=obs.y + dy))
         pose_i = await robot.get_pose()  # 实测位姿：恒等式按实际到达位置合成
 
         ctx = self._get_context()
@@ -466,6 +472,7 @@ class HomographySweepService:
         waypoint, layer_name = session.waypoint, session.layer_name
         purpose, purpose_label = session.purpose, PURPOSE_LABELS.get(session.purpose or "", "")
         self._session = None
+        self._motion = None
         self._log(
             "homography_finish",
             f"标定完成: {waypoint}/{layer_name}，{len(pairs)} 点，重投影误差 {reproj:.3f}px"
