@@ -257,3 +257,38 @@
 ### 遗留问题或下一步计划
 
 - 五档参数与完整业务流程仍需真机逐级验证。
+
+
+## 第六阶段审查修复记录
+
+### 修改文件
+
+- 异步配置读取：`src/embodied_agent/motion/executor.py` 及 agent、calibration、debug、gui 的流程工厂调用方；相关测试位于 `tests/agent/test_motion_flows.py` 等文件。
+- 恢复快照一致性：`src/embodied_agent/agent/orchestrator.py`、`src/embodied_agent/agent/tasks/base.py`、任务对象、`src/embodied_agent/motion/executor.py`、`src/embodied_agent/motion/flows/base.py` 及 `tests/agent/test_agent_flow.py`。
+- 现场配置严格校验：`src/embodied_agent/runtime_config.py`、`tests/agent/test_runtime_config.py`、`tests/vision/test_calibration_storage.py`。
+- 同步文档：根 `AGENTS.md`、`docs/design/01-config.md`、本开发日志。
+
+### 阶段提交
+
+- `864d3ae fix: 避免运动配置读取阻塞事件循环`
+- `58acdda fix: 保持任务恢复运动快照一致`
+- `fc95888 fix: 严格校验现场配置标定数据`
+
+### 功能点
+
+- 核验运动 flow 已接入全部生产运动边界，生产模块的机械臂运动统一通过 `motion` 模块执行。
+- `MotionManager` 的流程工厂均为异步方法，通过 `asyncio.to_thread` 读取配置并创建绑定不可变快照的流程对象，避免文件 I/O 阻塞事件循环。
+- 自动任务在启动时绑定恢复运动对象；停止、失败和异常恢复均复用任务启动时的配置快照，不受运行中保存的新 revision 影响。
+- `runtime_config` 完整性校验已覆盖颜色档案内容、Homography 层及默认层引用、放置校正样本，以及证据路径边界与 SHA-256 哈希。
+- 修正根架构速查和配置设计文档中“执行流程尚未接入”的过期描述。
+
+### 测试结果
+
+- `uv run pytest tests/agent/test_motion_architecture.py tests/agent/test_motion_flows.py tests/agent/test_agent_flow.py tests/agent/test_runtime_config.py tests/vision/test_calibration_storage.py -q`：45 passed in 18.32s。
+- `uv run pytest tests/ -v`：938 passed，8 skipped，72 warnings。
+- `uv run ruff check src/ tests/`：通过。
+- 前端 `npm run build`：通过。
+
+### 遗留问题或下一步计划
+
+- 五档参数与完整业务流程仍需真机逐级验证。

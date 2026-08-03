@@ -6,7 +6,7 @@
 
 > ⚠️ **实现演进说明（2026-08-02）**：旧 `compensation_dx/dy/dz/dr` 与 `pick_press_offset` 配置已删除。放置误差由放置校正目录中绑定 Homography 指纹的六自由度样本校正；抓放下降终点就是标定工作高度，不叠加额外下压。该目录的当前默认路径见下方 2026-08-03 说明。
 
-> ⚠️ **实现演进说明（2026-08-03）**：现场点位、运动动作分配和三类标定数据已收口到 `runtime_config/`。旧 `data/waypoints.json` 与 `calibration_data/` 只作首次迁移源且迁移后保留。对新的动作分配而言，`.env` 中五项 `speed_gear_*` 只用于首次迁移；在 executor/flows 尚未接入期间，既有 RobotService 与标定执行链仍读取它们作为过渡接线。
+> ⚠️ **实现演进说明（2026-08-03）**：现场点位、运动动作分配和三类标定数据已收口到 `runtime_config/`。旧 `data/waypoints.json` 与 `calibration_data/` 只作首次迁移源且迁移后保留。运动执行已由 `MotionManager` 与七类 flow 接入全部生产运动边界；`.env` 中五项 `speed_gear_*` 用于首次迁移，并保留为 `RobotService` 未显式传入档案时的底层兼容默认，生产 flow 不依赖这些默认值。
 
 
 ## 概述
@@ -19,7 +19,7 @@
    环境变量前缀为 `AUBO_SPEECH_`，同样从 `.env` 加载。
 
 `AppConfig.to_groups()` 暴露的字段可以通过 Web 前端实时调整、持久化，并在保存时同步到运行时内存。
-旧五项 `speed_gear_*` 仍由 `AppConfig` 读取，但不再进入 `to_groups()`。它们为新动作分配提供 `runtime_config/` 首次迁移输入，同时在 executor/flows 接入前继续供既有 RobotService 与标定执行链使用。
+旧五项 `speed_gear_*` 仍由 `AppConfig` 读取，但不再进入 `to_groups()`。它们为新动作分配提供 `runtime_config/` 首次迁移输入，并保留为 `RobotService` 未显式传入档案时的底层兼容默认；生产 flow 均显式传入来自不可变配置快照的档案。
 语音子系统配置因涉及引擎初始化参数，目前随进程启动读取，Web 保存 `.env` 后需重启语音服务生效。
 
 
@@ -108,7 +108,7 @@ class AppConfig(BaseSettings):
     hover_clearance: float = 0.05    # 抓放 hover 相对工作高度的抬升余量（米）
     release_settle_s: float = 1.5    # release 后到 ascend 的 Python 侧等待（秒）
     grip_settle_s: float = 0.5       # grip 后到 ascend 的 Python 侧等待（秒）
-    # 旧五项运动配置：供 runtime_config 首次迁移；过渡期既有执行链仍读取，不再由通用设置页编辑
+    # 旧五项运动配置：供 runtime_config 首次迁移及 RobotService 底层兼容默认，不再由通用设置页编辑
     speed_gear_hover: str = "MEDIUM"      # 抓放接近段（movel 直线到 hover）
     speed_gear_descend: str = "MEDIUM"    # 下降吸/放段（pick/place 共享，最危险段）
     speed_gear_ascend: str = "MEDIUM"     # 抬升段
@@ -193,7 +193,7 @@ def update(self, data: dict) -> None:
 #### `to_groups()`
 
 按分组返回字典，供前端配置面板渲染。当前分组：网络、AI 大模型、坐标解算、运动参数、标定、视觉、语音、任务、日志。
-旧 `speed_gear_hover`、`speed_gear_descend`、`speed_gear_ascend`、`speed_gear_travel`、`speed_gear_calibration` 不进入返回结果。对新动作分配而言，它们只在 `runtime_config/` 完全不存在时生成首份分配；executor/flows 接入前，既有 RobotService 与标定执行链仍读取这些字段。
+旧 `speed_gear_hover`、`speed_gear_descend`、`speed_gear_ascend`、`speed_gear_travel`、`speed_gear_calibration` 不进入返回结果。它们只在 `runtime_config/` 完全不存在时生成首份分配，并保留为 `RobotService` 未显式传入档案时的底层兼容默认；生产 flow 不依赖这些默认值。
 注意：`web_host` 当前不在返回分组中（前端只展示 `web_port`），但 `cli.py` 启动 Web 服务时会使用它。
 
 软限幅目标预检由 `RobotService` 收口（见 `04-robot.md`），唯一规则为目标 z ≥ `z_lower_m`，越界抛错中止；不再有 warnings 机制。
@@ -383,7 +383,9 @@ src/embodied_agent/
 ├── config.py              # AppConfig
 ├── runtime_config.py      # 现场配置包准备、迁移与完整性校验
 ├── motion/
-│   └── configuration.py   # 运动动作目录与档案分配持久化（执行流程尚未接入）
+│   ├── configuration.py   # 运动动作目录、不可变快照与档案分配持久化
+│   ├── executor.py        # MotionManager 异步读取配置快照并创建流程对象
+│   └── flows/             # 七类 flow 接入全部生产运动边界
 ├── speech/
 │   └── config.py          # SpeechConfig（AUBO_SPEECH_ 前缀）
 ├── agent/
@@ -432,7 +434,7 @@ RELEASE_SETTLE_S=1.5
 GRIP_SETTLE_S=0.5
 Z_LOWER_M=0.0
 
-# 旧五项运动配置：供 runtime_config 首次迁移；过渡期既有执行链仍读取
+# 旧五项运动配置：供 runtime_config 首次迁移及 RobotService 底层兼容默认
 SPEED_GEAR_HOVER=MEDIUM
 SPEED_GEAR_DESCEND=MEDIUM
 SPEED_GEAR_ASCEND=MEDIUM
