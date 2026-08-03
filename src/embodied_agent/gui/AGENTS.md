@@ -8,7 +8,8 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 | --- | --- |
 | `server.py` | `GuiServer`：Socket.IO 事件注册、`push_*` 推送、五项服务状态条看门狗 |
 | `routes.py` | REST API 兼容入口，仅重导出 `api.router.create_router` |
-| `api/` | REST 路由 adapter：`router.py` 组合根（`prefix="/api"`）；按 agent、speech、media、eai、zones、calibration、homography、color_calibration、placement_correction 分领域注册，请求体 Pydantic 模型与路由闭包随领域模块放置 |
+| `api/` | REST 路由 adapter：`router.py` 组合根（`prefix="/api"`）；按 agent、speech、media、eai、zones、motion、calibration、homography、color_calibration、placement_correction 分领域注册，请求体 Pydantic 模型与路由闭包随领域模块放置 |
+| `api/motion.py` | 运动配置完整草稿读写、revision/超档冲突响应，以及 Lua 五档四参数实时只读查询 |
 | `logger.py` | `AgentLogger`：JSONL 落盘 `data/logs/` + `gui.push_log()` |
 | `log_reader.py` | 日志历史读取/归一化；`SOURCE_PREFIXES` = agent/speech/eai_box 三源 |
 | `log_visibility.py` | `VisibilityPolicy`：Web 可见性裁决（debug 隐藏 + info 节流），单一拥有点 |
@@ -24,6 +25,14 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 - Socket.IO 上行（前端 → 后端）：`task_abort`、`precheck_run`，见 `server.py::_register_events`。
 - 字段名以后端 Pydantic 模型与 `push_*` 的 payload 为单一事实来源，前端照抄。
 - 例外：`/api/debug/*` 路由不在本目录，在 `src/embodied_agent/debug/`（`create_debug_router`）；前端同样在 `api.js` 中。
+
+### 运动配置 REST 契约
+
+- `GET /api/motion/configuration`：返回 `revision`、五档 ID 列表 `profiles`、完整 `assignments`，以及 45 项 `actions`。动作项字段为 `id`、`flow`、`label`、`default_profile`、`recommended_max`、`risk_level`、`over_recommended`、`override_confirmed`。
+- `PUT /api/motion/configuration`：请求必须提交 `expected_revision`、完整 `assignments` 和 `confirmations`；每项确认绑定 `action_id`、`selected_profile`、`recommended_max` 三元组。成功返回与 GET 相同的 configuration view。
+- revision 冲突返回 HTTP 409，`detail={"reason":"revision_conflict","current_revision":...}`；缺少超档确认返回 HTTP 409，`detail={"reason":"override_confirmation_required","risks":[{"action_id","label","selected_profile","recommended_max"}]}`；其他 `MotionConfigurationError` 返回 HTTP 400，禁止部分保存。
+- `GET /api/motion/profiles` 实时查询 Lua。成功返回 `{"available":true,"profiles":[{"id","joint_velocity","joint_acceleration","end_velocity","end_acceleration"}]}`；查询、连接、I/O 或超时失败仍返回 HTTP 200，body 为 `{"available":false,"profiles":[],"message":"无法读取机器人运动档案"}`。该失败不阻断本地 configuration 的读取或保存。
+- 本阶段只完成后端 REST；运动配置前端页面和 `frontend/src/api.js` 接线尚未实现。
 
 ## 构建 / 运行
 

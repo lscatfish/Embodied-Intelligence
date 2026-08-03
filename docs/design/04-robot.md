@@ -6,7 +6,9 @@
 
 > ⚠️ **实现演进说明（2026-08-03，第二阶段）**：新增 `MotionManager` 与七类业务 flow，任务、标定、调试和恢复运动均通过严格 `motion` 边界执行，并绑定动作分配快照。Lua 档案与只读协议在下述第三阶段接续完成。
 
-> ⚠️ **实现演进说明（2026-08-03，第三阶段）**：Lua 五档四参数和只读 `GET_MOTION_PROFILES` 协议已实现，`RobotClient.get_motion_profiles()` 负责严格解析。Lua 是物理参数唯一事实来源，PC 不复制、保存或编辑这些参数；运动配置 REST API 与前端页面仍未接入。
+> ⚠️ **实现演进说明（2026-08-03，第三阶段）**：Lua 五档四参数和只读 `GET_MOTION_PROFILES` 协议已实现，`RobotClient.get_motion_profiles()` 负责严格解析。Lua 是物理参数唯一事实来源，PC 不复制、保存或编辑这些参数；REST API 在下述第四阶段接续完成。
+
+> ⚠️ **实现演进说明（2026-08-03，第四阶段）**：运动配置 REST API 已接入，配置读写经 `MotionManager` 门面，Lua 参数查询经 RobotService 只读透传。运动配置前端页面仍未实现。
 
 
 ## 概述
@@ -325,7 +327,19 @@ RobotService 保留旧五项配置作为底层兼容默认值：长距离方法�
 - 严格边界由架构测试扫描：除 `motion/` 与 `robot/` 外，生产源码不得直接调用 `move_to`、`move_line_to`、`move_rel`、`rotate_rel`、`goto_waypoint`、`go_home`、`pick_at`、`place_at`、`reset`。位姿、探活、点位就绪和 I/O 读取不在运动边界内。
 - 每次业务运动前记录一条最小日志，包含 flow、公开操作、配置 `revision`，以及各动作的 ID、实际档案和是否超出建议上限；复合抓取/放置在同一条日志记录三段映射，不复制 Lua 四参数。
 
-当前 `assignments.json` 已影响上述生产运动，Lua 五档四参数及其只读查询协议也已完成。尚未完成的是运动配置 REST API 和前端页面；不得把这些后续能力写成已接入。
+当前 `assignments.json` 已影响上述生产运动，Lua 五档四参数、只读查询协议和运动配置 REST API 均已完成。尚未完成的是运动配置前端页面；不得把页面写成已接入。
+
+### 运动配置 REST API
+
+`MotionManager.load_configuration()` / `save_configuration()` 是 REST adapter 的配置门面，继续由 `MotionConfigurationRepository` 统一负责完整性、revision、超档确认和原子保存。`RobotService.get_motion_profiles()` 只透传 `RobotClient` 的实时查询，不缓存物理参数，也不参与运动门禁。
+
+| 端点 | 请求 | 成功响应 | 错误语义 |
+| --- | --- | --- | --- |
+| `GET /api/motion/configuration` | 无 | `revision`、五档 ID、完整 assignments、45 项动作目录及风险/确认状态 | 配置读取失败返回 500 |
+| `PUT /api/motion/configuration` | `expected_revision`、完整 `assignments`、确认三元组列表 | 保存后的完整 configuration view | revision 冲突或缺少超档确认返回 409；其他配置错误返回 400 |
+| `GET /api/motion/profiles` | 无 | `available=true` 与 Lua 五档四参数 | 查询失败仍返回 200、`available=false`，不影响 configuration |
+
+409 的 `detail.reason` 分别为 `revision_conflict` 和 `override_confirmation_required`。前者附当前 `current_revision`；后者附 `risks`，每项包含 `action_id`、中文 `label`、`selected_profile`、`recommended_max`。profiles 查询失败不使用缓存冒充实时值。
 
 `pick_at` / `place_at` 的抓放高度全部相对工作高度推导（issue #125 撞机修复，旧 `safe_height` / `descend_distance` 绝对值配置已删除）：
 

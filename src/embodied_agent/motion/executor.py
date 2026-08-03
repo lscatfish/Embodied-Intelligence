@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from embodied_agent.motion.configuration import MotionConfigurationRepository
+from collections.abc import Mapping
+
+from embodied_agent.motion.configuration import (
+    MotionConfigurationRepository,
+    MotionConfigurationSnapshot,
+    OverrideConfirmation,
+)
 from embodied_agent.motion.flows.color_debug import ColorDebugMotion
 from embodied_agent.motion.flows.homography import HomographyMotion
 from embodied_agent.motion.flows.manual import ManualMotion
@@ -40,6 +46,24 @@ class MotionManager:
 
     def recovery(self) -> RecoveryMotion:
         return RecoveryMotion(self._robot, self._repository.load(), logger=self._logger)
+
+    def load_configuration(self) -> MotionConfigurationSnapshot:
+        """读取供配置界面使用的完整不可变快照。"""
+        return self._repository.load()
+
+    def save_configuration(
+        self,
+        assignments: Mapping[str, str],
+        *,
+        expected_revision: int,
+        confirmations: tuple[OverrideConfirmation, ...] = (),
+    ) -> MotionConfigurationSnapshot:
+        """保存完整草稿；revision、超档确认和原子写入由仓库统一校验。"""
+        return self._repository.save(
+            assignments,
+            expected_revision=expected_revision,
+            confirmations=confirmations,
+        )
 
 
 __all__ = ["MotionManager"]

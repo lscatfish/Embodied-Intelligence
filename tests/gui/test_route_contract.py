@@ -27,6 +27,9 @@ _ROUTE_CONTRACT = {
     ("POST", "/api/color-recognition/session/reset"),
     ("POST", "/api/precheck"),
     ("GET", "/api/service_status"),
+    ("GET", "/api/motion/configuration"),
+    ("PUT", "/api/motion/configuration"),
+    ("GET", "/api/motion/profiles"),
     ("GET", "/api/speech/status"),
     ("POST", "/api/speech/start"),
     ("POST", "/api/speech/stop"),
@@ -98,6 +101,8 @@ def test_create_router_preserves_http_interface(tmp_path):
             calibration=MagicMock(),
             homography_dir=str(tmp_path / "homography"),
             image_dir=str(tmp_path / "images"),
+            motion=MagicMock(),
+            robot=MagicMock(),
             placement_correction=MagicMock(),
         )
     )

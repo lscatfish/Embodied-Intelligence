@@ -200,3 +200,31 @@
 
 - 下一阶段实现运动配置 REST API 与前端页面。
 - 五档参数与完整业务流程仍需真机逐级验证。
+
+
+## 第四阶段 REST 接入记录
+
+### 修改文件
+
+- REST adapter 与注册：`src/embodied_agent/gui/api/motion.py`、`src/embodied_agent/gui/api/router.py`
+- 配置/查询门面：`src/embodied_agent/motion/executor.py`、`src/embodied_agent/robot/service.py`
+- 测试：`tests/gui/test_motion_configuration_routes.py`、`tests/gui/test_route_contract.py`
+- 同步文档：`src/embodied_agent/gui/AGENTS.md`、`docs/design/04-robot.md`、本开发日志
+
+### 功能点
+
+- 新增 `GET`/`PUT /api/motion/configuration`，提供完整 45 项动作目录、分配、风险状态和 revision 的读取与原子保存。
+- revision 冲突和缺少超档确认分别返回带结构化 detail 的 HTTP 409；其他运动配置错误返回 400，不部分保存。
+- 新增 `GET /api/motion/profiles`，通过 RobotService 实时透传 Lua 五档四参数。查询失败返回 `available=false` 且保持 HTTP 200，不阻断本地 configuration。
+- MotionManager 提供配置读取/保存门面；RobotService 的档案查询不缓存、不参与运动门禁。
+
+### 测试结果
+
+- `uv run pytest tests/gui tests/agent/test_motion_configuration.py tests/agent/test_motion_flows.py -q`：149 passed，6 warnings（Starlette TestClient 弃用警告）。
+- `uv run ruff check src/embodied_agent/gui src/embodied_agent/motion src/embodied_agent/robot tests/gui tests/agent/test_motion_configuration.py tests/agent/test_motion_flows.py`：通过。
+- 无失败或跳过项。
+
+### 遗留问题或下一步计划
+
+- 下一阶段实现运动配置前端页面及 `frontend/src/api.js` 接线。
+- 五档参数与完整业务流程仍需真机逐级验证。
