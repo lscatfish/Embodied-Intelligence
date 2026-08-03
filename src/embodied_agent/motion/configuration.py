@@ -11,10 +11,10 @@ from types import MappingProxyType
 from typing import Mapping
 from uuid import uuid4
 
-from embodied_agent.robot.speed import normalize_speed_gear
+from embodied_agent.robot.speed import SpeedGear, normalize_speed_gear
 
 SCHEMA_VERSION = 1
-_PROFILE_ORDER = {name: index for index, name in enumerate(("VERY_SLOW", "SLOW", "MEDIUM", "FAST", "VERY_FAST"))}
+_PROFILE_ORDER = {gear.value: index for index, gear in enumerate(SpeedGear)}
 
 
 class MotionActionId(str, Enum):
@@ -131,8 +131,8 @@ ACTION_CATALOG: tuple[MotionActionDefinition, ...] = (
     _action(MotionActionId.PLACEMENT_TARGET_OBSERVATION, "placement", "持物前往托盘观察位", "SLOW", "MEDIUM", "contact", "calibration"),
     _action(MotionActionId.PLACEMENT_PLACE_APPROACH, "placement", "持物前往放置悬停位", "SLOW", "MEDIUM", "contact", "hover"),
     _action(MotionActionId.PLACEMENT_NEAR_TRAY, "placement", "持物贴近托盘", "SLOW", "MEDIUM", "contact", "descend"),
-    _action(MotionActionId.PLACEMENT_TRANSLATION_JOG, "placement", "平移微调", "VERY_SLOW", "SLOW", "manual", legacy_fixed="MEDIUM"),
-    _action(MotionActionId.PLACEMENT_ROTATION_JOG, "placement", "旋转微调", "VERY_SLOW", "SLOW", "manual", legacy_fixed="MEDIUM"),
+    _action(MotionActionId.PLACEMENT_TRANSLATION_JOG, "placement", "平移微调", "VERY_SLOW", "SLOW", "manual", "calibration"),
+    _action(MotionActionId.PLACEMENT_ROTATION_JOG, "placement", "旋转微调", "VERY_SLOW", "SLOW", "manual", "calibration"),
     _action(MotionActionId.MANUAL_NAMED_WAYPOINT, "manual", "命名点位移动", "SLOW", "VERY_FAST", "transit", "travel"),
     _action(MotionActionId.MANUAL_ABSOLUTE_JOINT, "manual", "任意关节绝对移动", "SLOW", "MEDIUM", "contact", "travel"),
     _action(MotionActionId.MANUAL_ABSOLUTE_LINEAR, "manual", "任意直线绝对移动", "SLOW", "MEDIUM", "contact", "travel"),
@@ -145,7 +145,7 @@ ACTION_CATALOG: tuple[MotionActionDefinition, ...] = (
     _action(MotionActionId.RECOVERY_PLACEMENT_UNCERTAIN_ASCEND, "recovery", "放置校正取消或持物不确定时安全抬升", "VERY_SLOW", "SLOW", "manual", "ascend"),
 )
 
-_ACTION_BY_ID = {action.id: action for action in ACTION_CATALOG}
+ACTION_BY_ID = {action.id: action for action in ACTION_CATALOG}
 
 
 @dataclass(frozen=True)
@@ -195,11 +195,11 @@ class MotionConfigurationSnapshot:
 
     def is_over_recommended(self, action_id: MotionActionId | str) -> bool:
         key = action_id.value if isinstance(action_id, MotionActionId) else action_id
-        return _PROFILE_ORDER[self.assignments[key]] > _PROFILE_ORDER[_ACTION_BY_ID[key].recommended_max]
+        return _PROFILE_ORDER[self.assignments[key]] > _PROFILE_ORDER[ACTION_BY_ID[key].recommended_max]
 
     def is_override_confirmed(self, action_id: MotionActionId | str) -> bool:
         key = action_id.value if isinstance(action_id, MotionActionId) else action_id
-        action = _ACTION_BY_ID[key]
+        action = ACTION_BY_ID[key]
         selected = self.assignments[key]
         return any(
             confirmation.action_id == key
@@ -286,7 +286,7 @@ class MotionConfigurationRepository:
 
     @staticmethod
     def _validate_assignments(assignments: Mapping[str, str]) -> dict[str, str]:
-        expected = set(_ACTION_BY_ID)
+        expected = set(ACTION_BY_ID)
         actual = set(assignments)
         if actual != expected:
             missing = sorted(expected - actual)
@@ -303,7 +303,7 @@ class MotionConfigurationRepository:
     ) -> set[tuple[str, str, str]]:
         valid: set[tuple[str, str, str]] = set()
         for confirmation in confirmations:
-            action = _ACTION_BY_ID.get(confirmation.action_id)
+            action = ACTION_BY_ID.get(confirmation.action_id)
             if action is None:
                 continue
             selected = assignments[action.id]
@@ -353,6 +353,7 @@ class MotionConfigurationRepository:
 
 
 __all__ = [
+    "ACTION_BY_ID",
     "ACTION_CATALOG",
     "LegacyMotionProfiles",
     "MotionActionId",

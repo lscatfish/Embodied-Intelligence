@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from embodied_agent.motion.configuration import MotionActionId
 from embodied_agent.motion.flows.base import MotionFlowBase
-from embodied_agent.robot.speed import PickPlaceSpeeds
 
 
 class ColorDebugMotion(MotionFlowBase):
@@ -27,34 +26,24 @@ class ColorDebugMotion(MotionFlowBase):
         )
 
     async def pick_block(self, target) -> bool:
-        actions = (
-            MotionActionId.COLOR_DEBUG_PICK_APPROACH,
-            MotionActionId.COLOR_DEBUG_PICK_DESCEND,
-            MotionActionId.COLOR_DEBUG_PICK_ASCEND,
-        )
-        self._log("pick_block", *actions)
-        return await self._robot.pick_at(
+        return await self._pick(
+            "pick_block",
             target,
-            PickPlaceSpeeds(
-                hover=self._profile(actions[0]),
-                descend=self._profile(actions[1]),
-                ascend=self._profile(actions[2]),
+            (
+                MotionActionId.COLOR_DEBUG_PICK_APPROACH,
+                MotionActionId.COLOR_DEBUG_PICK_DESCEND,
+                MotionActionId.COLOR_DEBUG_PICK_ASCEND,
             ),
         )
 
     async def place_block(self, target) -> bool:
-        actions = (
-            MotionActionId.COLOR_DEBUG_PLACE_APPROACH,
-            MotionActionId.COLOR_DEBUG_PLACE_DESCEND,
-            MotionActionId.COLOR_DEBUG_PLACE_ASCEND,
-        )
-        self._log("place_block", *actions)
-        return await self._robot.place_at(
+        return await self._place(
+            "place_block",
             target,
-            PickPlaceSpeeds(
-                hover=self._profile(actions[0]),
-                descend=self._profile(actions[1]),
-                ascend=self._profile(actions[2]),
+            (
+                MotionActionId.COLOR_DEBUG_PLACE_APPROACH,
+                MotionActionId.COLOR_DEBUG_PLACE_DESCEND,
+                MotionActionId.COLOR_DEBUG_PLACE_ASCEND,
             ),
         )
 

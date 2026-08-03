@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from embodied_agent.motion.configuration import MotionActionId
 from embodied_agent.motion.flows.base import MotionFlowBase
-from embodied_agent.robot.speed import PickPlaceSpeeds
 
 
 class PlacementMotion(MotionFlowBase):
@@ -16,18 +15,13 @@ class PlacementMotion(MotionFlowBase):
         )
 
     async def pick_block(self, target) -> bool:
-        actions = (
-            MotionActionId.PLACEMENT_PICK_APPROACH,
-            MotionActionId.PLACEMENT_PICK_DESCEND,
-            MotionActionId.PLACEMENT_PICK_ASCEND,
-        )
-        self._log("pick_block", *actions)
-        return await self._robot.pick_at(
+        return await self._pick(
+            "pick_block",
             target,
-            PickPlaceSpeeds(
-                hover=self._profile(actions[0]),
-                descend=self._profile(actions[1]),
-                ascend=self._profile(actions[2]),
+            (
+                MotionActionId.PLACEMENT_PICK_APPROACH,
+                MotionActionId.PLACEMENT_PICK_DESCEND,
+                MotionActionId.PLACEMENT_PICK_ASCEND,
             ),
         )
 

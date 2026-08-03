@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationSnapshot
+from embodied_agent.robot.speed import PickPlaceSpeeds
 
 
 class MotionFlowBase:
@@ -17,11 +18,13 @@ class MotionFlowBase:
         self._snapshot = snapshot
         self._logger = logger
 
+    @property
+    def snapshot(self) -> MotionConfigurationSnapshot:
+        """绑定本流程的不可变配置快照（供 MotionManager 派生同快照的恢复对象）。"""
+        return self._snapshot
+
     def _profile(self, action_id: MotionActionId) -> str:
         return self._snapshot.profile_for(action_id)
-
-    def _recovery_snapshot(self) -> MotionConfigurationSnapshot:
-        return self._snapshot
 
     def _log(self, operation: str, *action_ids: MotionActionId) -> None:
         if self._logger is None:
@@ -39,6 +42,26 @@ class MotionFlowBase:
             sort_keys=True,
         )
         self._logger.log("motion", "execute", data)
+
+    def _pick_place_speeds(self, action_ids: tuple[MotionActionId, MotionActionId, MotionActionId]) -> PickPlaceSpeeds:
+        """按接近、下降、抬升三项动作解析复合抓放档案。"""
+        return PickPlaceSpeeds(
+            hover=self._profile(action_ids[0]),
+            descend=self._profile(action_ids[1]),
+            ascend=self._profile(action_ids[2]),
+        )
+
+    async def _pick(
+        self, operation: str, target, action_ids: tuple[MotionActionId, MotionActionId, MotionActionId]
+    ) -> bool:
+        self._log(operation, *action_ids)
+        return await self._robot.pick_at(target, self._pick_place_speeds(action_ids))
+
+    async def _place(
+        self, operation: str, target, action_ids: tuple[MotionActionId, MotionActionId, MotionActionId]
+    ) -> bool:
+        self._log(operation, *action_ids)
+        return await self._robot.place_at(target, self._pick_place_speeds(action_ids))
 
     async def _goto_waypoint(
         self,

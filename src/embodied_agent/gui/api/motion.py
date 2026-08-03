@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from embodied_agent.motion.configuration import (
+    ACTION_BY_ID,
     ACTION_CATALOG,
     MotionConfigurationError,
     MotionConfigurationSnapshot,
@@ -15,8 +16,6 @@ from embodied_agent.motion.configuration import (
 )
 from embodied_agent.robot.client import RobotCommandError
 from embodied_agent.robot.speed import SpeedGear
-
-_ACTION_BY_ID = {action.id: action for action in ACTION_CATALOG}
 
 
 class OverrideConfirmationRequest(BaseModel):
@@ -82,9 +81,9 @@ def create_motion_router(motion, robot) -> APIRouter:
             risks = [
                 {
                     "action_id": action_id,
-                    "label": _ACTION_BY_ID[action_id].label,
+                    "label": ACTION_BY_ID[action_id].label,
                     "selected_profile": req.assignments[action_id],
-                    "recommended_max": _ACTION_BY_ID[action_id].recommended_max,
+                    "recommended_max": ACTION_BY_ID[action_id].recommended_max,
                 }
                 for action_id in exc.action_ids
             ]

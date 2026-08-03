@@ -51,7 +51,7 @@ class MotionManager:
 
     def recovery_for(self, flow: MotionFlowBase) -> RecoveryMotion:
         """创建与既有业务流程使用同一配置快照的恢复动作。"""
-        return RecoveryMotion(self._robot, flow._recovery_snapshot(), logger=self._logger)
+        return RecoveryMotion(self._robot, flow.snapshot, logger=self._logger)
 
     async def _load_snapshot(self) -> MotionConfigurationSnapshot:
         return await asyncio.to_thread(self._repository.load)

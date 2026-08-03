@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from embodied_agent.motion.configuration import MotionActionId
 from embodied_agent.motion.flows.base import MotionFlowBase
-from embodied_agent.robot.speed import PickPlaceSpeeds
 
 
 class Task2Motion(MotionFlowBase):
@@ -51,34 +50,24 @@ class Task2Motion(MotionFlowBase):
         )
 
     async def pick_block(self, target) -> bool:
-        action_ids = (
-            MotionActionId.TASK2_PICK_APPROACH,
-            MotionActionId.TASK2_PICK_DESCEND,
-            MotionActionId.TASK2_PICK_ASCEND,
-        )
-        self._log("pick_block", *action_ids)
-        return await self._robot.pick_at(
+        return await self._pick(
+            "pick_block",
             target,
-            PickPlaceSpeeds(
-                hover=self._profile(action_ids[0]),
-                descend=self._profile(action_ids[1]),
-                ascend=self._profile(action_ids[2]),
+            (
+                MotionActionId.TASK2_PICK_APPROACH,
+                MotionActionId.TASK2_PICK_DESCEND,
+                MotionActionId.TASK2_PICK_ASCEND,
             ),
         )
 
     async def place_block(self, target) -> bool:
-        action_ids = (
-            MotionActionId.TASK2_PLACE_APPROACH,
-            MotionActionId.TASK2_PLACE_DESCEND,
-            MotionActionId.TASK2_PLACE_ASCEND,
-        )
-        self._log("place_block", *action_ids)
-        return await self._robot.place_at(
+        return await self._place(
+            "place_block",
             target,
-            PickPlaceSpeeds(
-                hover=self._profile(action_ids[0]),
-                descend=self._profile(action_ids[1]),
-                ascend=self._profile(action_ids[2]),
+            (
+                MotionActionId.TASK2_PLACE_APPROACH,
+                MotionActionId.TASK2_PLACE_DESCEND,
+                MotionActionId.TASK2_PLACE_ASCEND,
             ),
         )
 

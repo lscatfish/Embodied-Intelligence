@@ -42,7 +42,7 @@ def test_legacy_profiles_migrate_by_action_semantics(tmp_path: Path) -> None:
             descend="VERY_SLOW",
             ascend="SLOW",
             travel="VERY_FAST",
-            calibration="MEDIUM",
+            calibration="VERY_SLOW",
         ),
     )
 
@@ -52,7 +52,13 @@ def test_legacy_profiles_migrate_by_action_semantics(tmp_path: Path) -> None:
     assert snapshot.profile_for(MotionActionId.TASK2_PICK_DESCEND) == "VERY_SLOW"
     assert snapshot.profile_for(MotionActionId.TASK2_PICK_ASCEND) == "SLOW"
     assert snapshot.profile_for(MotionActionId.TASK2_SOURCE_OBSERVATION) == "VERY_FAST"
-    assert snapshot.profile_for(MotionActionId.HOMOGRAPHY_SWEEP_MOVE) == "MEDIUM"
+    assert snapshot.profile_for(MotionActionId.HOMOGRAPHY_SWEEP_MOVE) == "VERY_SLOW"
+    # 放置校正微调旧语义为 calibration_gear，迁移必须跟随现场值而非固定档位
+    assert snapshot.profile_for(MotionActionId.PLACEMENT_TRANSLATION_JOG) == "VERY_SLOW"
+    assert snapshot.profile_for(MotionActionId.PLACEMENT_ROTATION_JOG) == "VERY_SLOW"
+    # 手动点动旧语义固定 MEDIUM（move_rel/rotate_rel 默认参数），与现场档位无关
+    assert snapshot.profile_for(MotionActionId.MANUAL_RELATIVE_TRANSLATION) == "MEDIUM"
+    assert snapshot.profile_for(MotionActionId.MANUAL_RELATIVE_ROTATION) == "MEDIUM"
 
 
 def test_save_requires_confirmation_for_new_override(tmp_path: Path) -> None:
