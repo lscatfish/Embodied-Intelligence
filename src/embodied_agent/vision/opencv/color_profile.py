@@ -1,7 +1,7 @@
 """颜色档案：标定时采样色块 HSV 分布与面积，检测时按观察位编译为过滤档案。
 
 存储（观察位级，与 homography 层目录平级）：
-    data/calibration/colors/{waypoint}.json   {"colors": {"RED": {"samples": [...]}, ...}}
+    runtime_config/calibration/colors/{waypoint}.json   {"colors": {"RED": {"samples": [...]}, ...}}
 
 采样（sample_color_region）：轮廓或手动矩形内像素的 HSV 分位数（去头尾各 5%）
 外扩固定安全边距；红色 H 跨 0/179 边界时拆双段。检测时同色多样本范围取并集、

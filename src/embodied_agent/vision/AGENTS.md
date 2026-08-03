@@ -46,7 +46,7 @@
 
 ## 注意事项
 
-- `calibration_data/` 仅是统一现场配置根首次创建时的旧标定迁移源；迁移采用完整复制并保留旧目录。新根存在后只使用 `runtime_config/calibration/`，不回退读取或双写旧目录。
+- `calibration_data/` 仅是统一现场配置根首次创建时的旧标定迁移源；迁移已收口至 `runtime_config/calibration/`，旧目录已清理。新根存在后只使用 `runtime_config/calibration/`，不回退读取旧目录。
 - VM 无标定层/图像证据概念：VmDetectAdapter 的 reload/remove 是空实现；VisionService 在 VM 模式保持基础检测与逐色多次检测旧路径，调用 OpenCV 专属的带证据接口时明确报错。
 - **畸变与精度（issue #142）**：当前链路不纠畸变；真机实测表明，在工作包络 r≤980px 范围内镜头畸变低于噪声底——标定残差 0.1px 级平坦、边缘 30mm 物块边长 29.5~30.2mm 无半径趋势、静态物边缘重复测量 σ=0.04mm。超出该半径范围未测。量化评论与原始数据见 GitHub issue #142 评论：https://github.com/lscatfish/Embodied-Intelligence/issues/142#issuecomment-5146220499。issue 保持 open 半关闭；重开条件：业务进入 r>1000px / #132 修完复验仍超差 / 换相机镜头。
 - 组合根通过 `DetectBackend` Protocol 注入后端；业务调用方面向 VisionService 高阶接口，不下转到具体后端类。concrete OpenCV adapter 的能力判断只留在 VisionService 实现内部。

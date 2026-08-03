@@ -126,7 +126,7 @@ debug/                       模块级调试 REST API（/api/debug/*，机械臂
 
 ## 开发日志
 
-每次开发会话必须在 `docs/devlog/` 下创建或追加日志文件，命名格式：`YYYY-MM-DD-<主题>.md`。
+每次开发会话必须在 `docs/devlog/<YYYY-MM>/` 下创建或追加日志文件（按月份归入对应子目录，如 `2026-08/`），命名格式：`YYYY-MM-DD-<主题>.md`。
 
 日志内容至少包含：
 
@@ -148,11 +148,10 @@ debug/                       模块级调试 REST API（/api/debug/*，机械臂
 | `tools/` | 独立辅助工具包（VM/AUBO 冒烟服务等） | 见下文 tools/ 小节；绝对不得侵入 `src/` |
 | `assets/` | 预合成语音素材（`speech/*.wav`：唤醒应答"我在"、任务开始/完成播报等） | — |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案，详见其 README） | 不参与主线构建/引用/CI，仅主线无法运行时考虑 |
-| `runtime_config/` | 统一现场配置包：清单、点位、运动动作分配、颜色档案、Homography 层、放置校正样本与证据 | 运行时生成；启动时完整校验，仅在目录完全不存在时一次性生成/迁移 |
+| `runtime_config/` | 统一现场配置包：清单、点位、运动动作分配、颜色档案、Homography 层、放置校正样本与证据 | 运行时生成；启动时完整校验，仅在目录完全不存在时一次性生成/迁移（旧 `calibration_data/` 曾为首次迁移源，已收口清理） |
 | `data/` | 运行时业务数据：证据（evidence）、图池（image_pool）、拍照图片（images/real）、日志（logs） | 已 gitignore，运行时生成；旧 `data/waypoints.json` 仅作首次迁移源，迁移后保留 |
-| `calibration_data/` | 旧标定数据目录 | 仅作 `runtime_config/` 首次迁移源，迁移后保留供人工核对，不再作为运行时默认存储根 |
 | `deploy/` | 部署到 EAI_BOX 的 Linux 包：`linux/bridge_dist/`（自包含音频桥接）+ `remote_deploy.py`（一键 SSH 部署） | 改 `speech/eai_bridge.py` 等必须同步 bridge_dist/ |
-| `docs/` | 文档：`design/` 设计文档、`devlog/` 开发日志、`agents/` agent 指南、协议/环境/调试指南 | — |
+| `docs/` | 文档：`design/` 设计文档、`devlog/` 开发日志（按月份子目录归档）、`agents/` agent 指南、`adr/` 架构决策记录、协议/环境/调试指南 | — |
 | `hardware_refs/` | 参考资料：`aubo_pe/`（AUBO 主程序 + 中文注释版）；`aubo_dev/` 已 gitignore 且禁止参考/修改 | aubo_dev 禁令见"重要约束" |
 | `openWakeWord/` | "小具同学"唤醒词训练工程：vendored 第三方 openWakeWord 库 + `train_model.py` 等训练脚本；src 只读取其产物（`models/` ONNX + `output/` 分类器 pkl），不 import 该包 | 有独立 pyproject.toml（oww-xiaoju-demo）与 .venv；`train_data/` 已 gitignore |
 | `speech_models/` | 语音模型文件：`asr/`（sherpa-onnx）、`tts/`（piper 中/英文）、`speech_resources/`（silero VAD + Azure 唤醒表） | 已 gitignore |
