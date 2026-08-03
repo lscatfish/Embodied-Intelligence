@@ -55,7 +55,7 @@ def test_configuration_returns_complete_catalog_and_assignments(tmp_path):
     assert first == {
         "id": "task1.task_card_observation",
         "flow": "task1",
-        "label": "前往任务卡观察位",
+        "label": "前往场景拍照位",
         "default_profile": "MEDIUM",
         "recommended_max": "VERY_FAST",
         "risk_level": "transit",

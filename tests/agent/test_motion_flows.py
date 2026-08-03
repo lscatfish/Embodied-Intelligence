@@ -101,7 +101,7 @@ async def test_flow_semantics_select_profiles_for_each_business_group(tmp_path: 
     robot = FakeRobotService()
     manager = MotionManager(repository, robot)
 
-    await (await manager.start_task1()).move_to_task_card_observation()
+    await (await manager.start_task1()).move_to_scene_observation()
     await (await manager.start_task2()).place_block("tray")
     await (await manager.start_color_debug()).move_to_source_observation()
     await (await manager.start_homography()).move_sweep("grid-pose")

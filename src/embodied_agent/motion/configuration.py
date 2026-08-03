@@ -18,7 +18,8 @@ _PROFILE_ORDER = {gear.value: index for index, gear in enumerate(SpeedGear)}
 
 
 class MotionActionId(str, Enum):
-    TASK1_TASK_CARD_OBSERVATION = "task1.task_card_observation"
+    # 值为稳定配置键（历史命名，实际指向任务一场景拍照位 scene_obs），不可改
+    TASK1_SCENE_OBSERVATION = "task1.task_card_observation"
     TASK1_RETURN_HOME = "task1.return_home"
 
     TASK2_TASK_CARD_OBSERVATION = "task2.task_card_observation"
@@ -98,7 +99,7 @@ def _action(
 
 
 ACTION_CATALOG: tuple[MotionActionDefinition, ...] = (
-    _action(MotionActionId.TASK1_TASK_CARD_OBSERVATION, "task1", "前往任务卡观察位", "MEDIUM", "VERY_FAST", "transit", "travel"),
+    _action(MotionActionId.TASK1_SCENE_OBSERVATION, "task1", "前往场景拍照位", "MEDIUM", "VERY_FAST", "transit", "travel"),
     _action(MotionActionId.TASK1_RETURN_HOME, "task1", "完成后回原点", "MEDIUM", "VERY_FAST", "transit", "travel"),
     _action(MotionActionId.TASK2_TASK_CARD_OBSERVATION, "task2", "前往任务卡观察位", "MEDIUM", "VERY_FAST", "transit", "travel"),
     _action(MotionActionId.TASK2_SOURCE_PRIOR_SAMPLING, "task2", "物块区位置先验采样", "MEDIUM", "FAST", "precise", "travel"),

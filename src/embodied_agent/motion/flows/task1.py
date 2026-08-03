@@ -9,11 +9,11 @@ from embodied_agent.motion.flows.base import MotionFlowBase
 class Task1Motion(MotionFlowBase):
     flow = "task1"
 
-    async def move_to_task_card_observation(self) -> bool:
+    async def move_to_scene_observation(self) -> bool:
         return await self._goto_waypoint(
-            "move_to_task_card_observation",
+            "move_to_scene_observation",
             "scene_obs",
-            MotionActionId.TASK1_TASK_CARD_OBSERVATION,
+            MotionActionId.TASK1_SCENE_OBSERVATION,
             missing_fallback=MotionActionId.RECOVERY_MISSING_WAYPOINT_HOME,
         )
 

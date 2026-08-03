@@ -112,4 +112,4 @@ def test_loaded_snapshot_is_immutable(tmp_path: Path) -> None:
     snapshot = repository.load()
 
     with pytest.raises(TypeError):
-        snapshot.assignments[MotionActionId.TASK1_TASK_CARD_OBSERVATION.value] = "FAST"
+        snapshot.assignments[MotionActionId.TASK1_SCENE_OBSERVATION.value] = "FAST"

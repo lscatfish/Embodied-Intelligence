@@ -19,7 +19,7 @@ class SceneRecognitionTask(BaseTask):
         ctx.check_cancel()
 
         # 1. 移动到任务一场景拍照位，开灯拍照
-        await motion.move_to_task_card_observation()
+        await motion.move_to_scene_observation()
         ctx.check_cancel()
         await ctx.robot.light(True)
         image_path = await ctx.vision.capture_task_card()
