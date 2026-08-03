@@ -228,3 +228,32 @@
 
 - 下一阶段实现运动配置前端页面及 `frontend/src/api.js` 接线。
 - 五档参数与完整业务流程仍需真机逐级验证。
+
+
+## 第五阶段前端页面接入记录
+
+### 修改文件
+
+- API 与路由：`src/embodied_agent/gui/frontend/src/api.js`、`src/embodied_agent/gui/frontend/src/router/index.js`
+- 页面与导航：`src/embodied_agent/gui/frontend/src/views/MotionConfigurationView.vue`、`src/embodied_agent/gui/frontend/src/App.vue`
+- 双语文案：`src/embodied_agent/gui/frontend/src/locales/zh.json`、`src/embodied_agent/gui/frontend/src/locales/en.json`
+- 测试：`tests/gui/test_motion_configuration_routes.py`
+- 同步文档：`src/embodied_agent/gui/AGENTS.md`、`docs/design/04-robot.md`、本开发日志
+
+### 功能点
+
+- 新增 `/motion` 运动配置页面与导航入口，`api.js` 三个方法严格对应 configuration GET/PUT 和 profiles GET。
+- 页面以完整 assignments 维护本地草稿，按七类流程展示 45 项动作；支持保存、放弃修改及 Lua 五档四参数只读展示。
+- 超档保存时集中显示全部风险，确认后一次提交三元组列表；revision 冲突保留本地草稿，不自动合并，用户确认重新加载后才覆盖。
+- configuration 与 profiles 独立加载；Lua 参数不可读取不阻断本地配置编辑与保存。
+
+### 测试结果
+
+- npm run build：通过。
+- `uv run pytest tests/gui/test_motion_configuration_routes.py tests/gui/test_route_contract.py -q`：9 passed，6 warnings。
+- Playwright mock API 浏览器验证：`1440x900` 下七组 45 项无页面横向溢出；`390x844` 下无页面横向溢出，表格可在内部横向滚动。
+- Playwright 已验证超档弹窗及 PUT 确认三元组、revision 409 保留本地草稿，以及 profiles unavailable 时 45 项仍可编辑。
+
+### 遗留问题或下一步计划
+
+- 五档参数与完整业务流程仍需真机逐级验证。

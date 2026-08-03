@@ -16,7 +16,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 | `log_tail.py` | `FileLogTail`：tail 日志文件增量推 GUI（支持轮转） |
 | `log_ingest.py` | `LogIngestServer`：WS 接收 EAI_BOX bridge 推送（`log_ingest_port`，默认 8081） |
 | `ops/` | 主机侧操作：语音服务生命周期、`.env` 读写、本机 IP 发现、EAI_BOX SSH 部署 |
-| `frontend/` | Vue 3 + Vite 前端（详见下节） |
+| `frontend/` | Vue 3 + Vite 前端；`src/views/MotionConfigurationView.vue` 为 `/motion` 运动配置页 |
 
 ## 前后端通信（根 AGENTS.md「前后端必须严格对应」在此的具体化）
 
@@ -32,13 +32,18 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 - `PUT /api/motion/configuration`：请求必须提交 `expected_revision`、完整 `assignments` 和 `confirmations`；每项确认绑定 `action_id`、`selected_profile`、`recommended_max` 三元组。成功返回与 GET 相同的 configuration view。
 - revision 冲突返回 HTTP 409，`detail={"reason":"revision_conflict","current_revision":...}`；缺少超档确认返回 HTTP 409，`detail={"reason":"override_confirmation_required","risks":[{"action_id","label","selected_profile","recommended_max"}]}`；其他 `MotionConfigurationError` 返回 HTTP 400，禁止部分保存。
 - `GET /api/motion/profiles` 实时查询 Lua。成功返回 `{"available":true,"profiles":[{"id","joint_velocity","joint_acceleration","end_velocity","end_acceleration"}]}`；查询、连接、I/O 或超时失败仍返回 HTTP 200，body 为 `{"available":false,"profiles":[],"message":"无法读取机器人运动档案"}`。该失败不阻断本地 configuration 的读取或保存。
-- 本阶段只完成后端 REST；运动配置前端页面和 `frontend/src/api.js` 接线尚未实现。
+- `frontend/src/api.js` 严格一一对应三条端点：`getMotionConfiguration()` → GET configuration，`updateMotionConfiguration(expectedRevision, assignments, confirmations)` → PUT configuration，`getMotionProfiles()` → GET profiles。
+- `/motion` 由 `MotionConfigurationView.vue` 提供：以完整 assignments 创建本地草稿，按七类流程展示 45 项动作；Lua 五档四参数表只读展示。页面支持保存和放弃本地更改。
+- 保存发现超档时，一个弹窗集中列出全部风险，确认后提交 `(action_id, selected_profile, recommended_max)` 三元组。revision 409 只提示当前 revision 并保留本地草稿，不自动合并或覆盖；用户明确确认重新加载后才用服务端配置替换草稿。
+- configuration 与 profiles 分别捕获加载错误；Lua profiles 不可读取时显示不可用状态，不阻断本地 configuration 的展示、编辑和保存。
+- 已通过 mock API 浏览器验证桌面端七组 45 项无页面横向溢出、移动端表格内部滚动、超档确认三元组提交、revision 409 草稿保留，以及 profiles 不可用时完整配置仍可编辑；对应 REST 与 `api.js` 静态契约测试为 9 passed、6 warnings。
 
 ## 构建 / 运行
 
 - 后端：仓库根 `embodied-agent serve`（`cli.py::serve`），组装 FastAPI + Socket.IO，挂 `frontend/dist/` 为静态站，监听 `web_port`（默认 8080）。
 - **前端是构建产物生效**：改 `frontend/src/` 后必须 `cd frontend && npm run build` 才会出现在 8080 页面。
 - 前端热开发：`cd frontend && npm run dev`（vite 5173 端口，`vite.config.js` 已配 `/api` 与 `/socket.io` 代理到 8080）。
+- 运动配置页面：导航入口和路由均为 `/motion`，实现位于 `frontend/src/views/MotionConfigurationView.vue`；中英文文案分别在 `locales/zh.json` / `en.json` 的 `motionConfig` 下。
 
 ## 注意事项
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -9,6 +11,8 @@ from embodied_agent.gui.api.motion import create_motion_router
 from embodied_agent.motion.configuration import MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.client import MotionProfileParameters, RobotCommandError
+
+_FRONTEND_API = Path(__file__).resolve().parents[2] / "src" / "embodied_agent" / "gui" / "frontend" / "src" / "api.js"
 
 
 class _RobotBoundary:
@@ -170,3 +174,13 @@ def test_profiles_query_failure_is_readable_and_does_not_block_configuration(tmp
     assert profiles.status_code == 200
     assert profiles.json() == {"available": False, "profiles": [], "message": "无法读取机器人运动档案"}
     assert client.get("/api/motion/configuration").status_code == 200
+
+
+def test_frontend_motion_api_matches_rest_contract():
+    source = _FRONTEND_API.read_text(encoding="utf-8")
+
+    assert "getMotionConfiguration: () => request('GET', '/motion/configuration')" in source
+    assert "request('PUT', '/motion/configuration'" in source
+    assert "getMotionProfiles: () => request('GET', '/motion/profiles')" in source
+    for field in ("expected_revision: expectedRevision", "assignments", "confirmations"):
+        assert field in source
