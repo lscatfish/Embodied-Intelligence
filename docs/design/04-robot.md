@@ -4,7 +4,7 @@
 
 > ⚠️ **实现演进说明（2026-08-02）**：抓放终点改为标定工作高度本身，不再叠加 `pick_press_offset` 或任何固定下压；正式放置在 `T_raw` 上应用六自由度放置校正内存快照。新增 `RobotOperationGate`，在 Agent 任务、Homography 会话、放置校正会话与调试请求之间提供全局独占租约。
 
-> ⚠️ **实现演进说明（2026-08-03）**：已新增 `motion/configuration.py`，完成业务运动动作目录与配置持久化；现有 `RobotService`、业务流程和 AUBO 协议尚未接入该配置层，以下“速度挡位的业务接线”仍描述当前实际执行路径。
+> ⚠️ **实现演进说明（2026-08-03，第二阶段）**：已新增 `MotionManager` 与七类业务 flow，任务、标定、调试和恢复运动均通过严格 `motion` 边界执行，并绑定动作分配快照。Lua 档案参数、`GET_MOTION_PROFILES` 协议、运动配置 REST API 与前端页面尚未实现。
 
 
 ## 概述
@@ -291,21 +291,15 @@ class RobotService:
         """复位：释放 → 关灯 → 回原点。未连接时跳过（不抛异常）。"""
 ```
 
-### 速度挡位的业务接线
+### RobotService 兼容默认值与 motion 接线
 
-issue #138 把五挡协议能力（PR #136）按业务动作段接入配置：
+RobotService 保留旧五项配置作为底层兼容默认值：长距离方法未显式传档案时使用 `speed_gear_travel`，`pick_at` / `place_at` 未传 `PickPlaceSpeeds` 时读取 hover/descend/ascend，`reset()` 未传档案时同样回退 travel。
 
-- `RobotService` 长距离/点位/回原点方法（`move_to` / `move_line_to` / `goto_waypoint` / `go_home`）的 `speed_gear` 默认 `None`，缺省走 `AppConfig.speed_gear_travel`；显式传参优先。
-- `pick_at` / `place_at` 的 `speeds` 为 `None` 时，从 `AppConfig.speed_gear_hover` / `speed_gear_descend` / `speed_gear_ascend` 构造 `PickPlaceSpeeds`；pick 与 place 共享 `descend` 挡位。
-- 标定流程（`calibration/homography_sweep.py`、`calibration/placement_session.py`）显式传入 `calibration_gear`（即 `AppConfig.speed_gear_calibration`），慢速优先。
-- 调试点动 `move_rel` / `rotate_rel` 保持 `MEDIUM` 默认不变，避免 travel 挡位影响精细微调。
-- `reset()` 回原点也走 `speed_gear_travel`。
+生产业务运动不依赖这些缺省值。七类 motion flow 从不可变动作分配快照解析档案并显式传给 RobotService；复合抓取/放置一次解析接近、下降、抬升三项并构造 `PickPlaceSpeeds`，继续复用既有安全序列。
 
-所有挡位默认 `MEDIUM`（倍率 1.0），部署后行为与改造前一致。
+### 业务运动档案配置与执行边界（第二阶段）
 
-### 业务运动档案配置（第一阶段）
-
-`src/embodied_agent/motion/configuration.py` 当前只实现配置层，不负责下发机械臂运动：
+`src/embodied_agent/motion/` 已实现配置层、组合入口与按流程划分的语义执行层：
 
 - `ACTION_CATALOG` 静态登记 45 项动作，覆盖任务一 2 项、任务二 13 项、颜色识别调试 9 项、Homography 标定 2 项、放置校正 9 项、调试与手动 5 项、恢复与复位 5 项。每项包含稳定动作 ID、流程、中文标签、默认档案、建议上限、风险等级及可选旧配置迁移来源。
 - `runtime_config/motion/assignments.json` 使用 `schema_version=1`，保存完整 45 项档案分配、从 1 开始递增的 `revision` 与超建议上限确认。缺项、未知项、非法档案、无效版本或无效 revision 均明确报错。
@@ -313,7 +307,12 @@ issue #138 把五挡协议能力（PR #136）按业务动作段接入配置：
 - `MotionConfigurationRepository.load()` 每次返回 `MotionConfigurationSnapshot`；分配表由只读映射包装，快照不可变。保存必须提交完整分配和 `expected_revision`，版本不一致抛 `RevisionConflictError`，不自动合并或覆盖。
 - 保存先写同目录临时文件，读回并执行完整性校验后再原子替换正式文件；成功保存将 `revision` 加一。首次创建可按旧五项 `speed_gear_*` 的真实动作语义生成分配。
 
-第一阶段尚未实现或接入 `motion/executor.py`、`motion/flows/*`、AUBO 运动档案查询协议、REST API 和前端页面。业务任务、标定、调试和人工操作仍走现有 `RobotService` 与旧五项配置，因此不能把 `assignments.json` 视为已经影响实际运动。
+- `MotionManager` 每次创建 flow 时从仓库加载一个完整不可变快照。七类 flow 为 `Task1Motion`、`Task2Motion`、`ColorDebugMotion`、`HomographyMotion`、`PlacementMotion`、`ManualMotion`、`RecoveryMotion`；业务层只调用显式语义方法，不传字符串动作 ID。
+- 任务一、任务二和颜色调试在任务/会话启动时冻结快照；Homography 与放置校正从会话开始到结束复用同一 flow；普通人工操作和恢复动作每次触发创建新 flow，因此读取最新配置。
+- 严格边界由架构测试扫描：除 `motion/` 与 `robot/` 外，生产源码不得直接调用 `move_to`、`move_line_to`、`move_rel`、`rotate_rel`、`goto_waypoint`、`go_home`、`pick_at`、`place_at`、`reset`。位姿、探活、点位就绪和 I/O 读取不在运动边界内。
+- 每次业务运动前记录一条最小日志，包含 flow、公开操作、配置 `revision`，以及各动作的 ID、实际档案和是否超出建议上限；复合抓取/放置在同一条日志记录三段映射，不复制 Lua 四参数。
+
+当前 `assignments.json` 已影响上述生产运动。尚未完成的是 Lua 五档四参数调整与 `GET_MOTION_PROFILES` 查询协议、运动配置 REST API 和前端页面；不得把这些后续能力写成已接入。
 
 `pick_at` / `place_at` 的抓放高度全部相对工作高度推导（issue #125 撞机修复，旧 `safe_height` / `descend_distance` 绝对值配置已删除）：
 
@@ -452,6 +451,11 @@ src/embodied_agent/robot/
 └── lua/
     └── robot_tcp_server.aubo  # 现役 Lua 脚本（机器人做 TCP 服务端）
 
+src/embodied_agent/motion/
+├── configuration.py       # 动作目录、不可变快照与原子持久化
+├── executor.py            # MotionManager：按生命周期创建 flow
+└── flows/                 # task1/task2/color_debug/homography/placement/manual/recovery
+
 tools/aubo_smoke_server/
 └── main.py                 # 状态化位姿冒烟服务端（离线联调）
 ```
@@ -461,13 +465,12 @@ tools/aubo_smoke_server/
 
 | 调用方 | 调用什么 | 场景 |
 |--------|----------|------|
-| `AgentOrchestrator` | `robot_service.goto_waypoint(...)` | 移动到命名点位 |
-| `AgentOrchestrator` | `robot_service.pick_at(...)` / `place_at(...)` | 抓取 / 放置物块 |
-| `AgentOrchestrator` | `robot_service.get_pose()` | 拍照时记录位姿（坐标转换用） |
-| `AgentOrchestrator` | `robot_service.go_home()` | 回拍照位 |
-| `AgentOrchestrator` | `robot_service.reset()` | 复位（释放 → 关灯 → 回原点） |
-| `HomographySweepService` | `get_pose()` / `move_line_to()` | N 点标定扫点 |
-| `PlacementCorrectionService` | 抓放、六轴点动与 `current_correction()` | 采集样本并向正式放置提供内存快照 |
+| Agent 任务 / 颜色调试 | `Task1Motion` / `Task2Motion` / `ColorDebugMotion` | 按任务或会话快照执行移动、抓放与回原点 |
+| `AgentOrchestrator` | `RecoveryMotion` | 停止、复位或异常后恢复 |
+| `HomographySweepService` | `HomographyMotion` + `robot_service.get_pose()` | 按会话快照扫点；位姿读取直接走 RobotService |
+| `PlacementCorrectionService` | `PlacementMotion` + RobotService 非运动接口 | 按会话快照抓放/点动，并维护放置校正内存快照 |
+| 调试路由 | `ManualMotion` / `RecoveryMotion` | 每次请求读取最新配置后执行人工移动或回原点 |
+| `motion/flows/*` | RobotService 运动方法 | 严格运动边界内唯一生产调用方 |
 | GUI / Agent / 标定服务 | `RobotOperationGate` | 跨流程互斥机械臂操作 |
 | GUI / Config | `robot_client.apply_config(...)` | 热更新连接参数（断开即惰性重连） |
 | GUI | `robot_client.probe()` | 连接状态检查 |

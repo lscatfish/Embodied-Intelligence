@@ -1,4 +1,4 @@
-# 业务运动档案设计与第一阶段实现
+# 业务运动档案设计与分阶段实现
 
 ## 修改文件
 
@@ -142,3 +142,34 @@
 - 尚未实现或接入 `motion/executor.py` 与 `motion/flows/*`，`assignments.json` 当前不影响实际机械臂运动。
 - 尚未实现 AUBO 运动档案查询协议、运动配置 REST API 与前端页面。
 - 五档 Lua 档案参数和完整业务流程仍需真机逐级验证。
+
+
+## 第二阶段执行边界接入记录
+
+### 修改文件类别
+
+- 运动执行层：新增 `motion/executor.py`、flow 公共基类及 task1、task2、color_debug、homography、placement、manual、recovery 七类 flow。
+- Agent 编排：`AgentContext`、orchestrator、任务一/二、装配位置先验、单步装配和颜色调试会话接入 MotionManager 与流程快照。
+- 标定与调试：Homography 扫点、放置校正、机械臂调试路由改用对应 flow。
+- 组合与底层：CLI 注入共享 MotionManager，GUI 路由增加 motion 注入，RobotService 为 flow 补充带显式档案的复位入口。
+- 测试：新增 motion flow 与架构边界测试，并同步 Agent、GUI、debug、vision、replay 和 e2e 既有测试夹具。
+- 同步文档：`src/embodied_agent/gui/AGENTS.md`、`src/embodied_agent/agent/AGENTS.md`、`docs/design/04-robot.md`、本开发日志。
+
+### 功能点
+
+- `MotionManager` 为七类业务 flow 创建绑定完整不可变配置快照的语义对象；任务、颜色调试及两类标定会话在各自生命周期内保持 revision 一致，人工与恢复操作从下一次触发读取最新配置。
+- 正式任务、Homography、放置校正、调试移动和恢复动作已统一通过 motion flow 调用 RobotService；架构测试阻止其他生产模块新增直接运动调用。
+- 抓取/放置仍复用 RobotService 的安全复合序列，flow 负责把三段动作档案解析为 `PickPlaceSpeeds`。
+- 新增最小运动执行日志，记录流程、业务操作、动作档案、配置 revision 与超建议上限状态。
+
+### 测试结果
+
+- 全量测试：722 passed，2 skipped。
+- Ruff 检查通过。
+- 无失败项。
+
+### 遗留问题或下一步计划
+
+- Lua 五档四参数与 `GET_MOTION_PROFILES` 查询协议尚未实现。
+- 运动配置 REST API 与前端页面尚未实现。
+- 五档参数与完整业务流程仍需真机逐级验证。

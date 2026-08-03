@@ -5,12 +5,12 @@
 ## 文件地图
 
 - `orchestrator.py` — `AgentOrchestrator`：状态机核心（IDLE/WAITING/EXECUTING_*/ERROR/ALL_DONE），语音/文字事件分发，任务启动/停止/复位，配置热更新 `apply_config()`
-- `context.py` — `AgentContext`（服务对象+运行时状态容器，注入任务对象）、`CancellationGuard`（协作式中止）、`TaskCancelledError`
+- `context.py` — `AgentContext`（服务对象+运行时状态容器，包含 `MotionManager` 并注入任务对象）、`CancellationGuard`（协作式中止）、`TaskCancelledError`
 - `state.py` — `AgentState` 枚举
 - `intent.py` — 意图判断：大模型 `judge_intent` → `fuzzy_match` 关键词兜底（FUZZY_RULES 顺序有讲究：stop > reset > task1/task2）
 - `evidence.py` — `EvidenceStore`：证据落盘 `data/evidence/`（任务卡原图、AI 原始响应、装配 JSON、任务报告）
 - `protocols.py` — `SpeechProtocol`/`GuiProtocol`/`LoggerProtocol`（structural typing，避免导入环）
-- `tasks/base.py` — `BaseTask` 抽象基类（`start() -> bool`）+ `_goto_obs()` 点位回退
+- `tasks/base.py` — `BaseTask` 抽象基类（`start() -> bool`）；运动语义和点位缺失恢复由具体 motion flow 提供
 - `tasks/scene_task.py` — 任务一 `SceneRecognitionTask`（name="task1"）：拍照 → 场景识别 → 播报
 - `tasks/assembly_task.py` — 任务二 `AssemblyTaskRunner`（name="task2"）：解析指令 → create_task 后台复述（与可选位置先验建立重叠，进循环前收口，issue #189） → 逐条抓放 → 报告
 - `tasks/assembly_position_prior.py` — `AssemblyPositionPriorBuilder`：装配位置先验深模块，唯一公开入口 `build(tasks)`；为同色多候选排序建立可选基坐标提示，不参与颜色检测、Homography、候选过滤或颜色完整性判断
@@ -37,6 +37,13 @@
 - 构建器按源区 B、目标区 T 的 obs → left → right 顺序采样，20 mm 内重复站位去重，无效示教位姿跳过，距首个有效样本超过 50 mm 的发散样本拒绝。
 - 仅采样本次任务涉及的颜色。OpenCV 每个有效站位同帧多色检测，且只有已有本地颜色档案的颜色可写入先验；VM 保留逐色检测，视 VisionMaster 内部标定经验为有效。
 - 样本不足、先验缺失或颜色未标定均只跳过该颜色先验，不阻断正式装配。正式检测、标定、候选过滤与颜色完整性策略保持不变。
+
+### 运动配置快照与严格边界
+
+- `AgentContext.motion` 持有组合根注入的共享 `MotionManager`。任务对象不读取动作 ID、档案分配或配置 `revision`，只调用具体 flow 的业务语义方法。
+- `SceneRecognitionTask.start()` 创建一次 `Task1Motion`；`AssemblyTaskRunner.start()` 创建一次 `Task2Motion`，位置先验、逐条抓放和回原点复用同一对象，因此任务启动后冻结本轮不可变配置快照。
+- `ColorRecognitionDebugSession.create()` 在预检通过后创建一次 `ColorDebugMotion`，会话内各步骤复用该快照；重建会话才读取最新配置。
+- 停止、复位与异常恢复通过 `ctx.motion.recovery()`；tasks 不得直接调用 RobotService 的运动方法。`get_pose`、`probe`、`waypoint_readiness`、吸盘和光源等非运动读取/I/O 仍可按职责直接调用 RobotService。
 
 ### 证据保存（任务书硬性要求）
 
