@@ -175,14 +175,15 @@ def _fake_paramiko(monkeypatch):
 
     ssh = MagicMock()
     ssh.exec_command.side_effect = exec_command
-    ssh.open_sftp.return_value = FakeSftp()
+    sftp = FakeSftp()
+    ssh.open_sftp.return_value = sftp
     monkeypatch.setattr(paramiko, "SSHClient", MagicMock(return_value=ssh))
-    return ssh
+    return ssh, sftp
 
 
 class TestSpeechBoxDeployer:
     def test_deploy_runs_full_flow(self, monkeypatch, tmp_path):
-        _fake_paramiko(monkeypatch)
+        ssh, sftp = _fake_paramiko(monkeypatch)
         monkeypatch.setattr(speech_box_deploy, "_ensure_pc_proxy", lambda: (None, True, "ok"))
 
         fake_model = tmp_path / "tiny.onnx"
@@ -209,6 +210,12 @@ class TestSpeechBoxDeployer:
 
         assert result["ok"] is True
         names = [s["name"] for s in result["steps"]]
+        # .env 必须随代码传输（部署器随后在远端 patch PC IP），engines/ 子目录文件必须到位
+        remote_files = list(sftp.files)
+        assert any(k.endswith("/.env") for k in remote_files), remote_files
+        assert any(k.endswith("/engines/base.py") for k in remote_files), remote_files
+        cmds = [c.args[0] for c in ssh.exec_command.call_args_list]
+        assert any("mkdir -p" in cmd and "/engines" in cmd for cmd in cmds), cmds
         for expected in (
             "传输代码",
             "传输模型(增量同步)",
@@ -233,4 +240,5 @@ class TestSpeechBoxDeployer:
         result = deployer.deploy()
         assert result["ok"] is False
         assert "SSH 连接失败" in result["msg"]
+
 

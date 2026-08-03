@@ -47,7 +47,7 @@ RestartSec=5
 WantedBy=default.target
 """
 
-_SKIP_NAMES = {"venv", "logs", "__pycache__", ".env"}
+_SKIP_NAMES = {"venv", "logs", "__pycache__"}
 
 
 def build_model_sources(repo_root: Path = REPO_ROOT) -> list[tuple[Path, str]]:
@@ -123,7 +123,7 @@ class SpeechBoxDeployer:
         try:
             if not self._prepare_pc_proxy():
                 return {"ok": False, "msg": "PC 代理未就绪，无法安装依赖（不使用盒子网络）", "steps": self._steps}
-            self._step("创建目录", f"mkdir -p {self.remote_dir} {self.remote_models_dir}")
+            self._step("创建目录", f"mkdir -p {self.remote_dir}/engines {self.remote_models_dir}")
             self._transfer_code()
             self._sync_models()
             self._step(
@@ -314,4 +314,5 @@ class SpeechBoxDeployer:
         self._steps.append(
             {"name": "健康验证(/health)", "ok": ready, "output": "盒子端推理服务已就绪" if ready else f"未就绪: {detail}"}
         )
+
 

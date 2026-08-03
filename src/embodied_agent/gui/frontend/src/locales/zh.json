@@ -207,6 +207,9 @@
   },
   "eaiBoxEnvPanel": {
     "title": "EAI_BOX 配置",
+    "target": "部署目标",
+    "targetBridge": "音频桥（PC 端推理）",
+    "targetSpeech": "盒子端推理包",
     "save": "保存",
     "saved": "保存成功",
     "saveFailed": "保存失败: ",
@@ -224,7 +227,12 @@
       "AUBO_SPEECH_SAMPLE_RATE": "采样率",
       "AUBO_SPEECH_CHANNELS": "声道数",
       "AUBO_SPEECH_SAMPLE_WIDTH": "采样位宽",
-      "AUBO_SPEECH_BRIDGE_CHUNK_MS": "分块时长(ms)"
+      "AUBO_SPEECH_BRIDGE_CHUNK_MS": "分块时长(ms)",
+      "AUBO_SPEECH_PC_HOST": "服务监听地址",
+      "AUBO_SPEECH_WAKEUP_ENGINE": "唤醒引擎",
+      "AUBO_SPEECH_ASR_PROVIDER": "ASR 推理后端",
+      "AUBO_SPEECH_ASR_NUM_THREADS": "ASR 解码线程数",
+      "AUBO_SPEECH_ASR_IDLE_UNLOAD_S": "ASR 空闲卸载(秒)"
     }
   },
   "logViewer": {
@@ -482,4 +490,5 @@
     "area": "面积"
   }
 }
+
 
