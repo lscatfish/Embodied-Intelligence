@@ -174,7 +174,14 @@
     "saveFailed": "Save failed",
     "restartConfirm": "Wake engine saved. Restart the speech service now to apply?",
     "restartWarnMissing": "Warning: model files for the selected engine are missing; the service may fail to start.",
-    "restarted": "Speech service restarted with the new wake engine"
+    "restarted": "Speech service restarted with the new wake engine",
+    "inferenceLocation": "Inference Location",
+    "locationPc": "PC-side Inference",
+    "locationBox": "Box-side Inference",
+    "boxIp": "Box IP",
+    "applyLocation": "Apply",
+    "applyingLocation": "Applying…",
+    "locationFail": "Switch failed: "
   },
   "eaiBoxPanel": {
     "title": "EAI_BOX Audio Bridge",
@@ -191,7 +198,12 @@
     "deployReqFailed": "Deploy request failed: ",
     "pcSpeechMissing": "The bridge depends on the PC speech service, which is not running — the bridge will keep restarting and show as disconnected.",
     "startPcSpeech": "Also start PC speech service",
-    "startingPcSpeech": "Starting PC speech service…"
+    "startingPcSpeech": "Starting PC speech service…",
+    "package": "Deploy Target",
+    "packageBridge": "Audio Bridge (PC-side Inference)",
+    "packageSpeech": "Box-side Inference Package",
+    "forceModels": "Force re-upload models",
+    "deployWait": "Deploying (code + models + deps + systemd), may take a few minutes..."
   },
   "eaiBoxEnvPanel": {
     "title": "EAI_BOX Configuration",
@@ -470,3 +482,4 @@
     "area": "Area"
   }
 }
+

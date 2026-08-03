@@ -1,4 +1,8 @@
-"""EAI_BOX 配置、部署与主机网络 REST adapter。"""
+"""EAI_BOX 配置、部署与主机网络 REST adapter。
+
+部署目标（package）：bridge（音频桥，PC 端推理时盒子跑它）或 speech（盒子端推理包，
+完整语音服务 + 模型）。前端部署按钮按当前推理位置选择目标。
+"""
 
 from __future__ import annotations
 
@@ -7,8 +11,11 @@ import asyncio
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from embodied_agent.gui.ops import env_file, host_info
-from embodied_agent.gui.ops.eai_deploy import SERVICE_NAME, EaiBoxDeployer
+from embodied_agent.gui.ops import env_file, host_info, speech_box_env
+from embodied_agent.gui.ops.eai_deploy import SERVICE_NAME as BRIDGE_SERVICE_NAME
+from embodied_agent.gui.ops.eai_deploy import EaiBoxDeployer
+from embodied_agent.gui.ops.speech_box_deploy import SERVICE_NAME as SPEECH_SERVICE_NAME
+from embodied_agent.gui.ops.speech_box_deploy import SpeechBoxDeployer
 from embodied_agent.gui.server import GuiServer
 
 
@@ -16,10 +23,16 @@ class EaiBoxRequest(BaseModel):
     ip: str
     user: str
     password: str
+    package: str = "bridge"  # bridge | speech
+    force_models: bool = False
 
 
 class EaiBoxEnvUpdateRequest(BaseModel):
     data: dict[str, str]
+
+
+def _service_name(package: str) -> str:
+    return SPEECH_SERVICE_NAME if package == "speech" else BRIDGE_SERVICE_NAME
 
 
 def _ssh_run(ip: str, user: str, password: str, command: str, timeout: float = 10.0) -> tuple[bool, str]:
@@ -67,6 +80,18 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True}
 
+    @router.get("/eai_box/speech_env")
+    async def eai_box_speech_env():
+        return {"ok": True, "data": speech_box_env.read_speech_box_env()}
+
+    @router.post("/eai_box/speech_env")
+    async def eai_box_speech_env_update(req: EaiBoxEnvUpdateRequest):
+        try:
+            speech_box_env.update_speech_box_env(req.data)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True}
+
     @router.get("/host/ips")
     async def host_ips():
         return {"ok": True, "ips": host_info.get_host_ips()}
@@ -81,7 +106,10 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
 
     @router.post("/eai_box/deploy")
     async def eai_box_deploy(req: EaiBoxRequest):
-        deployer = EaiBoxDeployer(req.ip, req.user, req.password)
+        if req.package == "speech":
+            deployer = SpeechBoxDeployer(req.ip, req.user, req.password, force_models=req.force_models)
+        else:
+            deployer = EaiBoxDeployer(req.ip, req.user, req.password)
         try:
             return await asyncio.to_thread(deployer.deploy)
         except Exception as exc:  # noqa: BLE001
@@ -89,7 +117,7 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
 
     @router.post("/eai_box/start")
     async def eai_box_start(req: EaiBoxRequest):
-        command = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user start {SERVICE_NAME} && echo started"
+        command = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user start {_service_name(req.package)} && echo started"
         try:
             ok, out = await _ssh(req.ip, req.user, req.password, command, timeout=20)
             return {"ok": ok, "msg": "已启动" if ok else f"启动失败: {out}"}
@@ -98,7 +126,7 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
 
     @router.post("/eai_box/stop")
     async def eai_box_stop(req: EaiBoxRequest):
-        command = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user stop {SERVICE_NAME} && echo stopped"
+        command = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user stop {_service_name(req.package)} && echo stopped"
         try:
             ok, out = await _ssh(req.ip, req.user, req.password, command, timeout=20)
             return {"ok": ok, "msg": "已停止" if ok else f"停止失败: {out}"}
@@ -107,11 +135,13 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
 
     @router.post("/eai_box/status")
     async def eai_box_status(req: EaiBoxRequest):
-        command = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user is-active {SERVICE_NAME}"
+        command = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user is-active {_service_name(req.package)}"
         try:
             _, out = await _ssh(req.ip, req.user, req.password, command, timeout=10)
             if out.strip() == "active":
                 return {"ok": True, "msg": "运行中", "detail": out}
+            if req.package == "speech":
+                return {"ok": False, "msg": f"未运行({out.strip()})", "detail": out}
             speech_running = await asyncio.to_thread(gui.speech_service.is_running)
             if not speech_running:
                 return {
