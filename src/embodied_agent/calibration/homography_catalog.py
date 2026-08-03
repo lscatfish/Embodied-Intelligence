@@ -19,7 +19,7 @@ from embodied_agent.calibration.placement import normalize_quaternion
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.opencv.homography import HomographyModel
 
-CALIB_DIR = Path("calibration_data/homography")
+CALIB_DIR = Path("runtime_config/calibration/homography")
 DEFAULT_LAYER = "default"
 REPROJ_WARN_PX = 3.0
 _META_FILE = "_meta.json"

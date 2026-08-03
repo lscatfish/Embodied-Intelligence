@@ -4,6 +4,8 @@
 
 > ⚠️ **实现演进说明（2026-08-02）**：抓放终点改为标定工作高度本身，不再叠加 `pick_press_offset` 或任何固定下压；正式放置在 `T_raw` 上应用六自由度放置校正内存快照。新增 `RobotOperationGate`，在 Agent 任务、Homography 会话、放置校正会话与调试请求之间提供全局独占租约。
 
+> ⚠️ **实现演进说明（2026-08-03）**：已新增 `motion/configuration.py`，完成业务运动动作目录与配置持久化；现有 `RobotService`、业务流程和 AUBO 协议尚未接入该配置层，以下“速度挡位的业务接线”仍描述当前实际执行路径。
+
 
 ## 概述
 
@@ -300,6 +302,18 @@ issue #138 把五挡协议能力（PR #136）按业务动作段接入配置：
 - `reset()` 回原点也走 `speed_gear_travel`。
 
 所有挡位默认 `MEDIUM`（倍率 1.0），部署后行为与改造前一致。
+
+### 业务运动档案配置（第一阶段）
+
+`src/embodied_agent/motion/configuration.py` 当前只实现配置层，不负责下发机械臂运动：
+
+- `ACTION_CATALOG` 静态登记 45 项动作，覆盖任务一 2 项、任务二 13 项、颜色识别调试 9 项、Homography 标定 2 项、放置校正 9 项、调试与手动 5 项、恢复与复位 5 项。每项包含稳定动作 ID、流程、中文标签、默认档案、建议上限、风险等级及可选旧配置迁移来源。
+- `runtime_config/motion/assignments.json` 使用 `schema_version=1`，保存完整 45 项档案分配、从 1 开始递增的 `revision` 与超建议上限确认。缺项、未知项、非法档案、无效版本或无效 revision 均明确报错。
+- 超建议上限确认绑定 `(action_id, selected_profile, recommended_max)` 三元组；动作选择或静态建议上限变化后，旧确认自动失效。保存时若仍有未确认超档动作，整次保存失败。
+- `MotionConfigurationRepository.load()` 每次返回 `MotionConfigurationSnapshot`；分配表由只读映射包装，快照不可变。保存必须提交完整分配和 `expected_revision`，版本不一致抛 `RevisionConflictError`，不自动合并或覆盖。
+- 保存先写同目录临时文件，读回并执行完整性校验后再原子替换正式文件；成功保存将 `revision` 加一。首次创建可按旧五项 `speed_gear_*` 的真实动作语义生成分配。
+
+第一阶段尚未实现或接入 `motion/executor.py`、`motion/flows/*`、AUBO 运动档案查询协议、REST API 和前端页面。业务任务、标定、调试和人工操作仍走现有 `RobotService` 与旧五项配置，因此不能把 `assignments.json` 视为已经影响实际运动。
 
 `pick_at` / `place_at` 的抓放高度全部相对工作高度推导（issue #125 撞机修复，旧 `safe_height` / `descend_distance` 绝对值配置已删除）：
 

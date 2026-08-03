@@ -48,9 +48,7 @@ class AppConfig(BaseSettings):
     # 软限幅（目标预检，不监控轨迹）：Z 下限 = 极限层，低于它的目标位姿一律拒绝
     z_lower_m: float = 0.0
 
-    # ─── 速度挡位（issue #138，五挡 VERY_SLOW/SLOW/MEDIUM/FAST/VERY_FAST，倍率 0.25/0.5/1/1.5/2）───
-    # 按业务动作分段配置；默认全 MEDIUM（倍率 1.0 = 原固定速度），部署后行为与改造前一致。
-    # 真机注意事项：从 VERY_SLOW 空载开始逐挡验证后再上调；descend（下降吸/放）是最危险段。
+    # ─── 旧五项运动配置（仅供 runtime_config 首次迁移，不再由通用设置页编辑）───
     speed_gear_hover: str = "MEDIUM"  # 抓放接近段（movel 直线到 hover）
     speed_gear_descend: str = "MEDIUM"  # 下降吸/放段（共享，pick/place 同为最危险段）
     speed_gear_ascend: str = "MEDIUM"  # 抬升段
@@ -81,7 +79,7 @@ class AppConfig(BaseSettings):
     log_ingest_port: int = 8081  # EAI_BOX bridge 推送日志的专用端口
 
     # ─── 点位文件 ───
-    waypoint_file: str = "./data/waypoints.json"
+    waypoint_file: str = "./runtime_config/waypoints.json"
 
     def save(self, path: str | Path = ".env") -> None:
         """将当前配置写回 .env（持久化）。
@@ -147,11 +145,6 @@ class AppConfig(BaseSettings):
                 "release_settle_s": self.release_settle_s,
                 "grip_settle_s": self.grip_settle_s,
                 "z_lower_m": self.z_lower_m,
-                "speed_gear_hover": self.speed_gear_hover,
-                "speed_gear_descend": self.speed_gear_descend,
-                "speed_gear_ascend": self.speed_gear_ascend,
-                "speed_gear_travel": self.speed_gear_travel,
-                "speed_gear_calibration": self.speed_gear_calibration,
             },
             "标定": {
                 "anchor_min_drop_m": self.anchor_min_drop_m,

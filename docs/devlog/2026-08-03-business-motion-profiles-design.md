@@ -1,4 +1,4 @@
-# 业务运动档案设计访谈
+# 业务运动档案设计与第一阶段实现
 
 ## 修改文件
 
@@ -111,3 +111,34 @@
 ## 遗留问题或下一步计划
 
 - 最终规格已完成并发布到 GitHub Issue #224（标题：按业务流程配置机械臂运动档案并统一运动边界），标签 `ready-for-agent`；待后续实现与真机验证。
+
+
+## 第一阶段实现记录
+
+### 修改文件
+
+- 运行时配置与组合根：`src/embodied_agent/runtime_config.py`、`src/embodied_agent/config.py`、`src/embodied_agent/cli.py`
+- 运动配置：`src/embodied_agent/motion/__init__.py`、`src/embodied_agent/motion/configuration.py`
+- 标定与视觉存储默认路径：`src/embodied_agent/calibration/storage.py`、`src/embodied_agent/calibration/homography_catalog.py`、`src/embodied_agent/calibration/placement.py`、`src/embodied_agent/vision/opencv/color_profile.py`
+- 测试：`tests/agent/test_core_modules.py`、`tests/agent/test_motion_configuration.py`、`tests/agent/test_runtime_config.py`、`tests/vision/test_calibration_storage.py`
+- 同步文档：`AGENTS.md`、`docs/design/01-config.md`、`docs/design/04-robot.md`、`src/embodied_agent/vision/AGENTS.md`、`docs/devlog/2026-08-03-business-motion-profiles-design.md`
+
+### 功能点
+
+- 新增 `runtime_config/` 统一现场配置包，收口清单、点位、运动动作分配、颜色档案、Homography 层及放置校正数据。
+- `prepare_runtime_config()` 在新根存在时只做完整性校验；仅在新根完全不存在时，从旧点位与旧标定目录复制数据并由旧五项运动配置生成首份动作分配。迁移使用临时目录、读回校验和原子目录替换，旧数据保留，不回退读取或双写。
+- 新增 45 项静态运动动作目录，登记默认档案、建议上限、风险等级及旧五项迁移语义。
+- 新增带 `schema_version=1` 和 `revision` 的完整动作分配持久化；支持不可变快照、超档三元组确认、乐观并发、临时文件读回校验与原子保存。
+- `AppConfig.waypoint_file` 及颜色档案、Homography、放置校正的默认路径切换到 `runtime_config/`；旧五项运动配置不再进入通用设置页分组，但 executor/flows 接入前既有执行链仍将其作为过渡配置读取。
+
+### 测试结果
+
+- 本阶段针对性测试：58 passed。
+- Ruff 检查通过。
+- 无失败或跳过项记录。
+
+### 遗留问题或下一步计划
+
+- 尚未实现或接入 `motion/executor.py` 与 `motion/flows/*`，`assignments.json` 当前不影响实际机械臂运动。
+- 尚未实现 AUBO 运动档案查询协议、运动配置 REST API 与前端页面。
+- 五档 Lua 档案参数和完整业务流程仍需真机逐级验证。

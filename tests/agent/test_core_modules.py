@@ -105,15 +105,16 @@ class TestConfig:
         motion = c.to_groups()["运动参数"]
         assert motion["z_lower_m"] == 0.0
 
-    def test_speed_gears_in_motion_group(self):
-        """五挡速度字段出现在"运动参数"分组，默认 MEDIUM×4 + 标定 SLOW（issue #138）。"""
+    def test_legacy_speed_gears_are_hidden_from_general_settings(self):
+        """旧五项只供首次迁移读取，不再由通用设置页编辑。"""
         c = AppConfig(_env_file=None)
         motion = c.to_groups()["运动参数"]
-        assert motion["speed_gear_hover"] == "MEDIUM"
-        assert motion["speed_gear_descend"] == "MEDIUM"
-        assert motion["speed_gear_ascend"] == "MEDIUM"
-        assert motion["speed_gear_travel"] == "MEDIUM"
-        assert motion["speed_gear_calibration"] == "SLOW"
+        assert not any(key.startswith("speed_gear_") for key in motion)
+        assert c.speed_gear_hover == "MEDIUM"
+        assert c.speed_gear_descend == "MEDIUM"
+        assert c.speed_gear_ascend == "MEDIUM"
+        assert c.speed_gear_travel == "MEDIUM"
+        assert c.speed_gear_calibration == "SLOW"
 
     def test_settle_fields_in_motion_group(self):
         """吸盘 settle 字段进"运动参数"分组（issue #193：GUI 设置页可改、保存即热更新）。
