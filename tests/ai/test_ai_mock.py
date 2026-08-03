@@ -304,8 +304,24 @@ class TestAnalyzeScene:
         result = await client.analyze_scene(str(img))
         assert isinstance(result, SceneResult)
         assert result.success is True
-        assert len(result.description) <= 40  # 截断逻辑
+        assert result.description == "桌面上有红色方块、绿色方块和黄色托盘，背景整洁。"
         assert result.raw == "桌面上有红色方块、绿色方块和黄色托盘，背景整洁。"
+
+    @pytest.mark.asyncio
+    async def test_scene_long_description_kept_full(self, tmp_path):
+        """超 40 字的长描述不截断，完整保留（issue #213）。"""
+        img = tmp_path / "scene.jpeg"
+        img.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
+
+        long_text = "桌面上有一个红色的苹果，一个绿色的杯子，一本蓝色封面的书，一支黑色的钢笔，以及一个黄色的橡皮擦，整体摆放整齐。"
+        client, mock_create = _make_client()
+        mock_create.return_value = _make_response(long_text)
+
+        result = await client.analyze_scene(str(img))
+        assert result.success is True
+        assert len(result.description) > 40
+        assert result.description == long_text
+        assert result.raw == long_text
 
     @pytest.mark.asyncio
     async def test_scene_short_description_not_truncated(self, tmp_path):

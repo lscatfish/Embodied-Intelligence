@@ -216,7 +216,7 @@ EAI_BOX 麦克风
 3. Agent 播报"开始执行场景识别任务"
 4. RobotService 移动到 scene_obs 拍照位，开灯
 5. VisionService.capture_task_card() 触发拍照
-6. AIClient.analyze_scene(image_path) 生成 ≤40 字场景描述
+6. AIClient.analyze_scene(image_path) 生成场景描述（Prompt 目标 ≤40 字，不做截断）
 7. SpeechClient.speak(description) 语音播报
 8. 保存证据 → 关灯 → 回原点
 ```
