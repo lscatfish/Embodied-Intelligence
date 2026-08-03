@@ -11,7 +11,7 @@ from embodied_agent.agent.intent import fuzzy_match
 from embodied_agent.agent.state import AgentState
 from embodied_agent.ai.client import AIClient
 from embodied_agent.ai.models import AssemblyTask
-from embodied_agent.config import AppConfig
+from embodied_agent.config import CONFIG_GROUP_KEYS, AppConfig
 from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
 from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.models import VisionObject, average_detections
@@ -90,11 +90,9 @@ class TestConfig:
         assert groups["网络"]["robot_port"] == 8888
 
     def test_group_order_logging_before_calibration(self):
-        """分组顺序：日志在标定前、标定垫底（issue #227 字面交换语义）。"""
+        """分组顺序与 CONFIG_GROUP_KEYS 一致（issue #227：日志在标定前、标定垫底）。"""
         c = AppConfig(_env_file=None)
-        groups = list(c.to_groups())
-        assert groups.index("日志") < groups.index("标定")
-        assert groups[-1] == "标定"
+        assert list(c.to_groups()) == list(CONFIG_GROUP_KEYS)
 
     def test_config_groups_i18n_coverage(self):
         """to_groups() 每个分组/字段在 zh/en 翻译表中都有条目，且翻译表无残留 key。

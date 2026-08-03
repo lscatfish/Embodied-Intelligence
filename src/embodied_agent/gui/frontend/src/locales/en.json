@@ -63,7 +63,7 @@
     "groups": {
       "网络": "Network",
       "AI 大模型": "AI Model",
-      "坐标解算": "Coordinate Calibration",
+      "坐标解算": "Coordinate Transform",
       "运动参数": "Motion",
       "日志": "Logging",
       "视觉": "Vision",

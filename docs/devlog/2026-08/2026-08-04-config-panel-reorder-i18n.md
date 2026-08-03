@@ -24,6 +24,12 @@
 - 新增前端测试基建（vitest/playwright）。
 - 除「标定」「日志」外的其他分组重排；`to_groups()` 字段成员与字段名不动。
 
+## 评审跟进（code-review 遗留项修复）
+
+- `en.json`：「坐标解算」英文标签由误导的 "Coordinate Calibration" 修正为 "Coordinate Transform"（与 `transform/coordinate.py` 模块名一致）。
+- `config.py`：抽取模块常量 `CONFIG_GROUP_KEYS` 作为分组顺序契约，顺序测试改引用该常量锁定全序（消除测试内散落的中文字面量）。
+- `docs/design/08-gui.md`：配置面板 ASCII 分组草图改为两行展示全部 9 组（原缺日志/任务/标定、顺序旧）。
+
 ## 修改文件
 
 - `src/embodied_agent/config.py`
