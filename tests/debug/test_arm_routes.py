@@ -65,8 +65,8 @@ def _make_client(*, connected=True, pose=None, waypoints=None):
         return await robot.go_home()
 
     recovery.manual_home = AsyncMock(side_effect=manual_home)
-    ctx.motion.manual = MagicMock(return_value=manual)
-    ctx.motion.recovery = MagicMock(return_value=recovery)
+    ctx.motion.manual = AsyncMock(return_value=manual)
+    ctx.motion.recovery = AsyncMock(return_value=recovery)
     gui.waypoints = waypoints if waypoints is not None else MagicMock()
     config = AppConfig(_env_file=None)
     # 实例级 save 打桩（绕开 pydantic __setattr__ 限制）：POST /limits 不落盘

@@ -244,7 +244,9 @@ class TestZones:
         from embodied_agent.robot.waypoint import RobotPose
 
         orchestrator = MagicMock()
-        orchestrator.ctx.motion.manual.return_value.move_joint = AsyncMock(return_value=True)
+        manual = MagicMock()
+        manual.move_joint = AsyncMock(return_value=True)
+        orchestrator.ctx.motion.manual = AsyncMock(return_value=manual)
         gui.set_orchestrator(orchestrator)
         gui.waypoints.set("target_area_obs", RobotPose(x=0.4, y=0.2, z=0.15, qw=1, qx=0, qy=0, qz=0))
 
