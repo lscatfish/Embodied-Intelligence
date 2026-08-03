@@ -13,7 +13,7 @@
 - `tasks/base.py` — `BaseTask` 抽象基类（`start() -> bool`）；运动语义和点位缺失恢复由具体 motion flow 提供
 - `tasks/scene_task.py` — 任务一 `SceneRecognitionTask`（name="task1"）：拍照 → 场景识别 → 播报
 - `tasks/assembly_task.py` — 任务二 `AssemblyTaskRunner`（name="task2"）：解析指令 → create_task 后台复述（与可选位置先验建立重叠，进循环前收口，issue #189） → 逐条抓放 → 报告
-- `tasks/assembly_position_prior.py` — `AssemblyPositionPriorBuilder`：装配位置先验深模块，唯一公开入口 `build(tasks)`；为同色多候选排序建立可选基坐标提示，不参与颜色检测、Homography、候选过滤或颜色完整性判断
+- `tasks/assembly_position_prior.py` — `AssemblyPositionPriorBuilder`：装配位置先验深模块，唯一公开入口 `build(tasks, *, motion)`（`motion` 为流程绑定的运动语义对象，采样移动经其 `sample_source_prior`/`sample_target_prior` 执行）；为同色多候选排序建立可选基坐标提示，不参与颜色检测、Homography、候选过滤或颜色完整性判断
 - `tasks/assembly_step.py` — `AssemblyStepExecutor`：单条装配深模块（定位→抓放→确认），正式任务与调试会话共用
 - `tasks/color_recognition_debug.py` — `ColorRecognitionDebugSession`：实验性颜色识别调试（仅 Web，逐步执行）
 
@@ -33,7 +33,7 @@
 
 ### 任务二装配位置先验
 
-- `AssemblyTaskRunner` 仅在 `CAPTURE_POSITIONS=3` 时调用 `AssemblyPositionPriorBuilder.build(tasks)`；它与复述并行，进入逐条抓放前仍会等待复述完成。
+- `AssemblyTaskRunner` 仅在 `CAPTURE_POSITIONS=3` 时调用 `AssemblyPositionPriorBuilder.build(tasks, motion=motion)`；它与复述并行，进入逐条抓放前仍会等待复述完成。
 - 构建器按源区 B、目标区 T 的 obs → left → right 顺序采样，20 mm 内重复站位去重，无效示教位姿跳过，距首个有效样本超过 50 mm 的发散样本拒绝。
 - 仅采样本次任务涉及的颜色。OpenCV 每个有效站位同帧多色检测，且只有已有本地颜色档案的颜色可写入先验；VM 保留逐色检测，视 VisionMaster 内部标定经验为有效。
 - 样本不足、先验缺失或颜色未标定均只跳过该颜色先验，不阻断正式装配。正式检测、标定、候选过滤与颜色完整性策略保持不变。
