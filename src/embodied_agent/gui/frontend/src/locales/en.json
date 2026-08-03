@@ -62,17 +62,14 @@
     "restartRequired": "Saved and hot-applied. These require a restart: ",
     "groups": {
       "网络": "Network",
-      "坐标解算": "Coordinate Calibration",
       "AI 大模型": "AI Model",
+      "坐标解算": "Coordinate Transform",
       "运动参数": "Motion",
-      "视觉参数": "Vision",
-      "语音参数": "Speech",
-      "任务参数": "Task",
       "日志": "Logging",
-      "点位文件": "Waypoints",
       "视觉": "Vision",
       "语音": "Speech",
-      "任务": "Task"
+      "任务": "Task",
+      "标定": "Calibration"
     },
     "keys": {
       "robot_host": "Robot Host",
@@ -94,6 +91,8 @@
       "release_settle_s": "Release Settle (s, do not set 0)",
       "grip_settle_s": "Grip Settle (s, do not set 0)",
       "z_lower_m": "Z Lower Limit (m)",
+      "anchor_min_drop_m": "Min Anchor Drop (m)",
+      "sweep_min_confirmed_ratio": "Min Confirmed Sweep Ratio",
       "vision_backend": "Vision Backend",
       "vision_timeout": "Vision Timeout (s)",
       "image_dir": "Image Directory",

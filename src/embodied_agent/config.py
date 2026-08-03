@@ -6,6 +6,21 @@ from pathlib import Path
 
 from pydantic_settings import BaseSettings
 
+# 配置面板分组渲染顺序（issue #227：标定/日志字面交换，标定垫底）。
+# 中文键即配置面板分组名，locale 翻译表 configPanel.groups.* 与设计文档须与之对齐。
+# to_groups() 按此顺序返回；新增分组须同时登记到此元组。
+CONFIG_GROUP_KEYS: tuple[str, ...] = (
+    "网络",
+    "AI 大模型",
+    "坐标解算",
+    "运动参数",
+    "日志",
+    "视觉",
+    "语音",
+    "任务",
+    "标定",
+)
+
 
 class AppConfig(BaseSettings):
     """统一配置。所有字段可在 GUI 中调整并持久化到 .env。"""
@@ -116,7 +131,11 @@ class AppConfig(BaseSettings):
                 setattr(self, key, field_type(value))
 
     def to_groups(self) -> dict[str, dict]:
-        """按分组返回配置（供 GUI 渲染）。"""
+        """按分组返回配置（供 GUI 渲染）。
+
+        分组顺序须与 CONFIG_GROUP_KEYS 一致（issue #227：标定/日志字面交换，标定垫底），
+        由 test_group_order_logging_before_calibration 锁定全序。
+        """
         return {
             "网络": {
                 "robot_host": self.robot_host,
@@ -146,9 +165,11 @@ class AppConfig(BaseSettings):
                 "grip_settle_s": self.grip_settle_s,
                 "z_lower_m": self.z_lower_m,
             },
-            "标定": {
-                "anchor_min_drop_m": self.anchor_min_drop_m,
-                "sweep_min_confirmed_ratio": self.sweep_min_confirmed_ratio,
+            "日志": {
+                "log_level": self.log_level,
+                "log_dir": self.log_dir,
+                "log_ingest_host": self.log_ingest_host,
+                "log_ingest_port": self.log_ingest_port,
             },
             "视觉": {
                 "vision_backend": self.vision_backend,
@@ -164,10 +185,8 @@ class AppConfig(BaseSettings):
             "任务": {
                 "task_timeout_s": self.task_timeout_s,
             },
-            "日志": {
-                "log_level": self.log_level,
-                "log_dir": self.log_dir,
-                "log_ingest_host": self.log_ingest_host,
-                "log_ingest_port": self.log_ingest_port,
+            "标定": {
+                "anchor_min_drop_m": self.anchor_min_drop_m,
+                "sweep_min_confirmed_ratio": self.sweep_min_confirmed_ratio,
             },
         }

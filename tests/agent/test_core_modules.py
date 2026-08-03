@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ from embodied_agent.agent.intent import fuzzy_match
 from embodied_agent.agent.state import AgentState
 from embodied_agent.ai.client import AIClient
 from embodied_agent.ai.models import AssemblyTask
-from embodied_agent.config import AppConfig
+from embodied_agent.config import CONFIG_GROUP_KEYS, AppConfig
 from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
 from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.models import VisionObject, average_detections
@@ -87,6 +88,33 @@ class TestConfig:
         assert "网络" in groups
         assert "坐标解算" in groups
         assert groups["网络"]["robot_port"] == 8888
+
+    def test_group_order_logging_before_calibration(self):
+        """分组顺序与 CONFIG_GROUP_KEYS 一致（issue #227：日志在标定前、标定垫底）。"""
+        c = AppConfig(_env_file=None)
+        assert list(c.to_groups()) == list(CONFIG_GROUP_KEYS)
+
+    def test_config_groups_i18n_coverage(self):
+        """to_groups() 每个分组/字段在 zh/en 翻译表中都有条目，且翻译表无残留 key。
+
+        双向锁定，防两类回归：新增分组/字段未补翻译（原始 key 泄漏到界面，即「标定」
+        当初的 bug）；翻译表残留已不存在的分组/字段 key（本次清理的 4 个旧 key 属此类）。
+        """
+        c = AppConfig(_env_file=None)
+        groups = c.to_groups()
+        all_fields = {key for fields in groups.values() for key in fields}
+        root = Path(__file__).resolve().parents[2]
+        locales_dir = root / "src" / "embodied_agent" / "gui" / "frontend" / "src" / "locales"
+        for name in ("zh.json", "en.json"):
+            panel = json.loads((locales_dir / name).read_text(encoding="utf-8"))["configPanel"]
+            translated_groups = set(panel["groups"])
+            translated_keys = set(panel["keys"])
+            # 前向：to_groups() 暴露的分组/字段必须都有翻译
+            assert set(groups) <= translated_groups, f"{name}: 分组缺翻译: {set(groups) - translated_groups}"
+            assert all_fields <= translated_keys, f"{name}: 字段缺翻译: {all_fields - translated_keys}"
+            # 反向：翻译表不得残留已不存在的分组/字段
+            assert translated_groups <= set(groups), f"{name}: 残留分组: {translated_groups - set(groups)}"
+            assert translated_keys <= all_fields, f"{name}: 残留字段: {translated_keys - all_fields}"
 
     def test_update(self):
         c = AppConfig()

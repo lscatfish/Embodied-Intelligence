@@ -192,7 +192,7 @@ def update(self, data: dict) -> None:
 
 #### `to_groups()`
 
-按分组返回字典，供前端配置面板渲染。当前分组：网络、AI 大模型、坐标解算、运动参数、标定、视觉、语音、任务、日志。
+按分组返回字典，供前端配置面板渲染。当前分组：网络、AI 大模型、坐标解算、运动参数、日志、视觉、语音、任务、标定（issue #227：标定/日志字面交换，标定垫底）。
 旧 `speed_gear_hover`、`speed_gear_descend`、`speed_gear_ascend`、`speed_gear_travel`、`speed_gear_calibration` 不进入返回结果。它们只在 `runtime_config/` 完全不存在时生成首份分配，并保留为 `RobotService` 未显式传入档案时的底层兼容默认；生产 flow 不依赖这些默认值。
 注意：`web_host` 当前不在返回分组中（前端只展示 `web_port`），但 `cli.py` 启动 Web 服务时会使用它。
 
