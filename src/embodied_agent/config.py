@@ -116,7 +116,10 @@ class AppConfig(BaseSettings):
                 setattr(self, key, field_type(value))
 
     def to_groups(self) -> dict[str, dict]:
-        """按分组返回配置（供 GUI 渲染）。"""
+        """按分组返回配置（供 GUI 渲染）。
+
+        分组字典顺序即配置面板渲染顺序（issue #227：标定/日志字面交换，标定垫底）。
+        """
         return {
             "网络": {
                 "robot_host": self.robot_host,
@@ -146,9 +149,11 @@ class AppConfig(BaseSettings):
                 "grip_settle_s": self.grip_settle_s,
                 "z_lower_m": self.z_lower_m,
             },
-            "标定": {
-                "anchor_min_drop_m": self.anchor_min_drop_m,
-                "sweep_min_confirmed_ratio": self.sweep_min_confirmed_ratio,
+            "日志": {
+                "log_level": self.log_level,
+                "log_dir": self.log_dir,
+                "log_ingest_host": self.log_ingest_host,
+                "log_ingest_port": self.log_ingest_port,
             },
             "视觉": {
                 "vision_backend": self.vision_backend,
@@ -164,10 +169,8 @@ class AppConfig(BaseSettings):
             "任务": {
                 "task_timeout_s": self.task_timeout_s,
             },
-            "日志": {
-                "log_level": self.log_level,
-                "log_dir": self.log_dir,
-                "log_ingest_host": self.log_ingest_host,
-                "log_ingest_port": self.log_ingest_port,
+            "标定": {
+                "anchor_min_drop_m": self.anchor_min_drop_m,
+                "sweep_min_confirmed_ratio": self.sweep_min_confirmed_ratio,
             },
         }
