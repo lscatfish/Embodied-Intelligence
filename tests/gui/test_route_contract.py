@@ -35,6 +35,8 @@ _ROUTE_CONTRACT = {
     ("POST", "/api/speech/stop"),
     ("GET", "/api/speech/env"),
     ("POST", "/api/speech/env"),
+    ("GET", "/api/speech/inference-location"),
+    ("POST", "/api/speech/inference-location"),
     ("GET", "/api/images"),
     ("POST", "/api/camera/snapshot"),
     ("GET", "/api/images/{filename}"),
@@ -44,6 +46,8 @@ _ROUTE_CONTRACT = {
     ("GET", "/api/logs/read_before"),
     ("GET", "/api/eai_box/env"),
     ("POST", "/api/eai_box/env"),
+    ("GET", "/api/eai_box/speech_env"),
+    ("POST", "/api/eai_box/speech_env"),
     ("GET", "/api/host/ips"),
     ("GET", "/api/zones"),
     ("POST", "/api/zones/save"),
@@ -114,3 +118,5 @@ def test_create_router_preserves_http_interface(tmp_path):
         for method in operations
     }
     assert actual == _ROUTE_CONTRACT
+
+
