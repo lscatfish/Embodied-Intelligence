@@ -14,11 +14,12 @@ class SceneRecognitionTask(BaseTask):
 
     async def start(self) -> bool:
         ctx = self.ctx
+        motion = ctx.motion.start_task1()
         started = time.monotonic()
         ctx.check_cancel()
 
         # 1. 移动到任务一场景拍照位，开灯拍照
-        await self._goto_obs("scene_obs")
+        await motion.move_to_task_card_observation()
         ctx.check_cancel()
         await ctx.robot.light(True)
         image_path = await ctx.vision.capture_task_card()
@@ -57,5 +58,5 @@ class SceneRecognitionTask(BaseTask):
             },
         )
         await ctx.speech.speak_file(ctx.asset("task_done.wav"))
-        await ctx.robot.go_home()
+        await motion.return_home()
         return True

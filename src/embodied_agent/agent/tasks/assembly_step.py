@@ -60,7 +60,7 @@ class AssemblyStepExecutor:
     def __init__(self, ctx: AgentContext):
         self._ctx = ctx
 
-    async def execute(self, task: AssemblyTask) -> AssemblyStepResult:
+    async def execute(self, task: AssemblyTask, *, motion) -> AssemblyStepResult:
         """执行一条装配指令；不决定播报、继续还是终止。"""
         ctx = self._ctx
         block_color = to_zh(task.block_color)
@@ -71,7 +71,7 @@ class AssemblyStepExecutor:
             return AssemblyStepResult(task=task, success=False, failure=AssemblyStepFailure.TRAY_OCCUPIED)
 
         # 先托盘后物块（issue #188）：上一步复测后臂在 target 侧，原地拍托盘
-        await self._goto_obs("target_area_obs")
+        await self._goto_obs("target_area_obs", motion.move_to_target_observation)
         tray_selection = await self._locate_tray(target_color)
         ctx.check_cancel()
         tray = tray_selection.selected
@@ -83,7 +83,7 @@ class AssemblyStepExecutor:
                 failure=AssemblyStepFailure.TRAY_NOT_FOUND,
             )
 
-        await self._goto_obs("source_area_obs")
+        await self._goto_obs("source_area_obs", motion.move_to_source_observation)
         block_selection = await self._locate_block(block_color)
         ctx.check_cancel()
         block = block_selection.selected
@@ -96,15 +96,15 @@ class AssemblyStepExecutor:
                 failure=AssemblyStepFailure.BLOCK_NOT_FOUND,
             )
 
-        await ctx.robot.pick_at(block.to_pick_target())
+        await motion.pick_block(block.to_pick_target())
         ctx.check_cancel()
-        await ctx.robot.place_at(tray.to_place_target())
+        await motion.place_block(tray.to_place_target())
         ctx.check_cancel()
 
         if block_color == target_color:
             confirmation = PlacementConfirmation.INDETERMINATE
         else:
-            await self._goto_obs("target_area_obs")
+            await self._goto_obs("target_area_obs", motion.reobserve_target)
             pose = await ctx.robot.get_pose()
             placed_ok = await ctx.vision.confirm_placed(target_color, pose, waypoint="target_area_obs")
             confirmation = PlacementConfirmation.CONFIRMED if placed_ok else PlacementConfirmation.FAILED
@@ -137,7 +137,7 @@ class AssemblyStepExecutor:
         finally:
             await ctx.robot.light(False)
 
-    async def _goto_obs(self, waypoint: str) -> None:
+    async def _goto_obs(self, waypoint: str, move) -> None:
         """移动到观察位；当前已在该点位（位置容差内）则跳过运动（issue #188）。
 
         保持正式任务既有兼容语义；严格调试流程会在运动前预检点位。
@@ -148,8 +148,4 @@ class AssemblyStepExecutor:
             if math.dist((pose.x, pose.y, pose.z), (target.x, target.y, target.z)) < _OBS_SKIP_TOLERANCE_M:
                 self._ctx.log("robot", "obs_skip", f"已在观察位 {waypoint}，跳过 goto")
                 return
-        try:
-            await self._ctx.robot.goto_waypoint(waypoint)
-        except KeyError:
-            self._ctx.log("robot", "waypoint_missing", f"点位 {waypoint} 未示教，回退 go_home")
-            await self._ctx.robot.go_home()
+        await move()

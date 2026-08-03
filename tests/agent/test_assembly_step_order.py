@@ -16,6 +16,8 @@ from embodied_agent.agent.tasks.assembly_step import (
 )
 from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
 from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
+from embodied_agent.motion.flows.task2 import Task2Motion
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject
@@ -46,7 +48,7 @@ class RecordingRobot:
     async def get_pose(self):
         return self._pose
 
-    async def goto_waypoint(self, name):
+    async def goto_waypoint(self, name, speed_gear=None):
         self.calls.append(f"goto:{name}")
         pose = self._waypoints.get(name)
         if pose is None:
@@ -54,18 +56,18 @@ class RecordingRobot:
         self._pose = pose
         return True
 
-    async def go_home(self):
+    async def go_home(self, speed_gear=None):
         self.calls.append("go_home")
         return True
 
     async def light(self, enabled):
         pass
 
-    async def pick_at(self, target):
+    async def pick_at(self, target, speeds=None):
         self.calls.append("pick")
         return True
 
-    async def place_at(self, target):
+    async def place_at(self, target, speeds=None):
         self.calls.append("place")
         return True
 
@@ -143,6 +145,15 @@ def make_ctx(*, robot_pose=AWAY_POSE, block_found=True, tray_found=True, placed_
     return StepCtx(robot, vision)
 
 
+def make_motion(ctx) -> Task2Motion:
+    snapshot = MotionConfigurationSnapshot(
+        revision=1,
+        assignments={action.id: action.default_profile for action in ACTION_CATALOG},
+        confirmations=(),
+    )
+    return Task2Motion(ctx.robot, snapshot)
+
+
 class TestStepOrder:
     """换序后的单步业务顺序（issue #188）。"""
 
@@ -152,7 +163,9 @@ class TestStepOrder:
         ctx = make_ctx()
         executor = AssemblyStepExecutor(ctx)
 
-        result = await executor.execute(AssemblyTask(seq=1, block_color="红", target_color="黄"))
+        result = await executor.execute(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+        )
 
         assert result.success is True
         assert ctx.robot.calls == [
@@ -171,7 +184,9 @@ class TestStepOrder:
         ctx = make_ctx(robot_pose=TARGET_POSE)
         executor = AssemblyStepExecutor(ctx)
 
-        result = await executor.execute(AssemblyTask(seq=1, block_color="红", target_color="黄"))
+        result = await executor.execute(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+        )
 
         assert result.success is True
         assert ctx.robot.calls == ["goto:source_area_obs", "pick", "place", "goto:target_area_obs"]
@@ -182,12 +197,13 @@ class TestStepOrder:
         """连续两步：第一步复测后臂在 target 侧，第二步不再长途往返 target。"""
         ctx = make_ctx()
         executor = AssemblyStepExecutor(ctx)
+        motion = make_motion(ctx)
 
-        first = await executor.execute(AssemblyTask(seq=1, block_color="红", target_color="黄"))
+        first = await executor.execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=motion)
         assert first.success is True
         ctx.robot.calls.clear()
 
-        second = await executor.execute(AssemblyTask(seq=2, block_color="绿", target_color="紫"))
+        second = await executor.execute(AssemblyTask(seq=2, block_color="绿", target_color="紫"), motion=motion)
 
         assert second.success is True
         assert ctx.robot.calls == ["goto:source_area_obs", "pick", "place", "goto:target_area_obs"]
@@ -198,11 +214,14 @@ class TestStepOrder:
     async def test_no_skip_when_pose_outside_tolerance(self):
         """在观察位容差外（>2cm）不跳过：正常 goto。"""
         near = RobotPose(x=TARGET_POSE.x + _OBS_SKIP_TOLERANCE_M + 0.01, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
-        ctx = make_ctx(robot_pose=near)
+        ctx = make_ctx(robot_pose=near, tray_found=False)
         executor = AssemblyStepExecutor(ctx)
 
-        await executor._goto_obs("target_area_obs")
+        result = await executor.execute(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+        )
 
+        assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
         assert ctx.robot.calls == ["goto:target_area_obs"]
         assert ctx.skip_logs() == []
 
@@ -210,25 +229,30 @@ class TestStepOrder:
     async def test_skip_within_tolerance(self):
         """在观察位容差内（<2cm）跳过 goto。"""
         near = RobotPose(x=TARGET_POSE.x + _OBS_SKIP_TOLERANCE_M - 0.01, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
-        ctx = make_ctx(robot_pose=near)
+        ctx = make_ctx(robot_pose=near, tray_found=False)
         executor = AssemblyStepExecutor(ctx)
 
-        await executor._goto_obs("target_area_obs")
+        result = await executor.execute(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+        )
 
+        assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
         assert ctx.robot.calls == []
         assert len(ctx.skip_logs()) == 1
 
     @pytest.mark.asyncio
     async def test_missing_waypoint_still_falls_back_go_home(self):
         """点位未示教：跳过判定不适用，维持既有 go_home 回退。"""
-        ctx = make_ctx()
+        ctx = make_ctx(tray_found=False)
         ctx.robot._waypoints = {}  # 无任何点位
         executor = AssemblyStepExecutor(ctx)
 
-        await executor._goto_obs("target_area_obs")
+        result = await executor.execute(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+        )
 
+        assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
         assert "go_home" in ctx.robot.calls
-        assert any(action == "waypoint_missing" for _, action, _ in ctx.logs)
 
 
 class TestFailureOrder:
@@ -240,7 +264,9 @@ class TestFailureOrder:
         ctx = make_ctx(tray_found=False, block_found=False)
         executor = AssemblyStepExecutor(ctx)
 
-        result = await executor.execute(AssemblyTask(seq=1, block_color="红", target_color="黄"))
+        result = await executor.execute(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+        )
 
         assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
         assert ctx.vision.calls == ["find_tray"]  # 方块定位未发生
@@ -253,7 +279,9 @@ class TestFailureOrder:
         ctx = make_ctx(block_found=False)
         executor = AssemblyStepExecutor(ctx)
 
-        result = await executor.execute(AssemblyTask(seq=1, block_color="红", target_color="黄"))
+        result = await executor.execute(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+        )
 
         assert result.failure is AssemblyStepFailure.BLOCK_NOT_FOUND
         assert result.tray_selection is not None and result.tray_selection.selected is not None
@@ -267,7 +295,11 @@ class TestFailureOrder:
         ctx = make_ctx(tray_found=False, block_found=False)
         runner = AssemblyTaskRunner(ctx)
 
-        ok = await runner._execute_one(AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1)
+        ok = await runner._execute_one(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"),
+            total=1,
+            motion=make_motion(ctx),
+        )
 
         assert ok is False
         assert any("托盘识别失败" in s for s in ctx.speech.spoken)

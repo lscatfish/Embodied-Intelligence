@@ -17,6 +17,8 @@ from embodied_agent.agent.tasks.color_recognition_debug import ColorRecognitionD
 from embodied_agent.ai.models import AssemblyResult, AssemblyTask, IntentResult, SceneResult
 from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
 from embodied_agent.config import AppConfig
+from embodied_agent.motion.configuration import MotionConfigurationRepository
+from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.speed import SpeedGear
@@ -236,11 +238,16 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
     waypoints.set("target_area_obs", RobotPose(x=0.3, y=0.4, z=0.15, qw=1.0))
 
     backend = VmDetectAdapter(vm, transform)
+    robot_service = RobotService(robot_client, waypoints, config, transform)
     ctx = AgentContext(
         config=config,
         speech=MockSpeech(),
         vision=VisionService(vm, backend, world),
-        robot=RobotService(robot_client, waypoints, config, transform),
+        robot=robot_service,
+        motion=MotionManager(
+            MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
+            robot_service,
+        ),
         ai=MockAI(intent=intent, assembly_tasks=assembly_tasks),
         world=world,
         evidence=EvidenceStore(str(tmp_path / "evidence")),
@@ -305,7 +312,10 @@ async def test_shared_step_executor_returns_the_exact_visual_selections(tmp_path
     ctx, _, robot = make_ctx(tmp_path)
     executor = AssemblyStepExecutor(ctx)
 
-    result = await executor.execute(AssemblyTask(seq=1, block_color="红", target_color="黄"))
+    result = await executor.execute(
+        AssemblyTask(seq=1, block_color="红", target_color="黄"),
+        motion=ctx.motion.start_task2(),
+    )
 
     assert result.success is True
     assert result.block_selection.selected is not None

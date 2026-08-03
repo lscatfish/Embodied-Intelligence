@@ -173,7 +173,7 @@ class AgentOrchestrator:
                 elif fuzzy == "reset":
                     self._log("agent", "reset", "收到复位指令")
                     await self._cancel_current_task()
-                    await self.ctx.robot.reset()
+                    await self.ctx.motion.recovery().reset_after_agent_event()
                     self._reset_round()
                     self.state = AgentState.IDLE
                     self._push_state()
@@ -212,7 +212,7 @@ class AgentOrchestrator:
                 raise DebugSessionError("task_busy", "放置校正会话正在占用机械臂")
             self._log("agent", "reset", "收到复位指令")
             await self._cancel_current_task()
-            await self.ctx.robot.reset()  # 未连接时自动跳过
+            await self.ctx.motion.recovery().reset_after_agent_event()  # 未连接时自动跳过
             self._reset_round()
             await self.ctx.speech.speak("已复位，可以重新开始")
             self.state = AgentState.IDLE
@@ -346,7 +346,7 @@ class AgentOrchestrator:
         # 服务端可能仍在播报（如建图途中喊停止），必须在 stopped.wav 前掐断，
         # 否则两段音频叠播
         await self.ctx.speech.cancel_speak()
-        await self.ctx.robot.reset()  # 未连接时自动跳过
+        await self.ctx.motion.recovery().reset_after_agent_event()  # 未连接时自动跳过
         await self._speak_asset("stopped.wav")
         self.state = AgentState.IDLE
         self._push_state()
@@ -355,7 +355,7 @@ class AgentOrchestrator:
         """异常/失败后恢复到 IDLE。"""
         self._current_task = None
         self.ctx.cancel.end_task()
-        await self.ctx.robot.reset()
+        await self.ctx.motion.recovery().reset_after_agent_event()
         self.state = AgentState.IDLE
         self._push_state()
 

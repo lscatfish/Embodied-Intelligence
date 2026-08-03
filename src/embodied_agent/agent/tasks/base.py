@@ -22,11 +22,3 @@ class BaseTask(ABC):
     @abstractmethod
     async def start(self) -> bool:
         """执行任务。返回是否成功。被停止时抛 TaskCancelledError。"""
-
-    async def _goto_obs(self, waypoint: str) -> None:
-        """移动到观察位；点位未示教时回退 go_home 并记日志。"""
-        try:
-            await self.ctx.robot.goto_waypoint(waypoint)
-        except KeyError:
-            self.ctx.log("robot", "waypoint_missing", f"点位 {waypoint} 未示教，回退 go_home")
-            await self.ctx.robot.go_home()

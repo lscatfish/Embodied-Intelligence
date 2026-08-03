@@ -245,10 +245,10 @@ class RobotService:
         return await (self._client.light_on() if on else self._client.light_off())
 
     @logged("robot")
-    async def reset(self) -> None:
+    async def reset(self, speed_gear: SpeedGear | str | None = None) -> None:
         """复位：释放 → 关灯 → 回原点。未连接时跳过（不抛异常）。"""
         if not self._client.is_connected:
             return
         await self._client.release()
         await self._client.light_off()
-        await self.go_home(self._config.speed_gear_travel)
+        await self.go_home(speed_gear if speed_gear is not None else self._config.speed_gear_travel)

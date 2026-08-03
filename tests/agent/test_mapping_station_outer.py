@@ -153,7 +153,7 @@ class TestStationOuterMapping:
         ctx.config.capture_positions = 3
         _teach_distinct_stations(ctx)
 
-        await AssemblyPositionPriorBuilder(ctx).build()
+        await AssemblyPositionPriorBuilder(ctx).build(motion=ctx.motion.start_task2())
 
         assert robot.commands.count("MOVEJ") == 6
         assert vm.detect_count == 36  # VM 后端逐色旧路径 pinning
@@ -165,7 +165,7 @@ class TestStationOuterMapping:
         ctx, robot, backend = _make_opencv_ctx(tmp_path)
         _teach_distinct_stations(ctx)
 
-        await AssemblyPositionPriorBuilder(ctx).build()
+        await AssemblyPositionPriorBuilder(ctx).build(motion=ctx.motion.start_task2())
 
         assert robot.commands.count("MOVEJ") == 6  # 移动次数与颜色数解耦
         assert len(backend.multi_calls) == 6  # 每站位一次 detect_colors（旧结构为 36 次单色 detect）
@@ -183,7 +183,7 @@ class TestStationOuterMapping:
         ctx, robot, backend = _make_opencv_ctx(tmp_path, calibrated=False)
         _teach_distinct_stations(ctx)
 
-        await AssemblyPositionPriorBuilder(ctx).build()
+        await AssemblyPositionPriorBuilder(ctx).build(motion=ctx.motion.start_task2())
 
         assert ctx.world.mapped == {}
         assert robot.commands.count("MOVEJ") == 0
@@ -199,7 +199,8 @@ class TestStationOuterMapping:
         _teach_distinct_stations(ctx)
 
         await AssemblyPositionPriorBuilder(ctx).build(
-            [AssemblyTask(seq=1, block_color="红", target_color="绿")]
+            [AssemblyTask(seq=1, block_color="红", target_color="绿")],
+            motion=ctx.motion.start_task2(),
         )
 
         assert set(ctx.world.mapped) == {"B_红"}
@@ -211,7 +212,7 @@ class TestStationOuterMapping:
         ctx, _, _ = _make_opencv_ctx(tmp_path)
         _teach_distinct_stations(ctx)
 
-        await AssemblyPositionPriorBuilder(ctx).build()
+        await AssemblyPositionPriorBuilder(ctx).build(motion=ctx.motion.start_task2())
 
         expected = {**_expected_mapped("B", ZH_TO_EN), **_expected_mapped("T", ZH_TO_EN)}
         assert set(ctx.world.mapped) == set(expected)
@@ -226,7 +227,7 @@ class TestStationOuterMapping:
         ctx, _, _ = _make_opencv_ctx(tmp_path, polluted=("source", "绿"))
         _teach_distinct_stations(ctx)
 
-        await AssemblyPositionPriorBuilder(ctx).build()
+        await AssemblyPositionPriorBuilder(ctx).build(motion=ctx.motion.start_task2())
 
         expected = _expected_mapped("B", ZH_TO_EN, polluted_color="绿")["B_绿"]
         assert ctx.world.mapped["B_绿"] == pytest.approx(expected, abs=1e-9)
@@ -244,7 +245,7 @@ class TestStationOuterMapping:
             ctx.robot._waypoints.set(f"{area}_area_left", home)
             ctx.robot._waypoints.set(f"{area}_area_right", home)
 
-        await AssemblyPositionPriorBuilder(ctx).build()
+        await AssemblyPositionPriorBuilder(ctx).build(motion=ctx.motion.start_task2())
 
         assert robot.commands.count("MOVEJ") == 4  # 每区 obs+left（right 去重）
         assert len(backend.multi_calls) == 4

@@ -6,6 +6,8 @@ import pytest
 
 from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
 from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
+from embodied_agent.motion.flows.task2 import Task2Motion
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.colors import ZH_TO_EN, to_zh
 from embodied_agent.vision.models import VisionObject
@@ -47,7 +49,7 @@ class _Robot:
     def waypoint_pose(self, name):
         return None  # 无点位表：跳过判定不适用，维持 goto 语义（issue #188 接口）
 
-    async def goto_waypoint(self, waypoint):
+    async def goto_waypoint(self, waypoint, speed_gear=None):
         pass
 
     async def light(self, enabled):
@@ -56,14 +58,14 @@ class _Robot:
     async def get_pose(self):
         return RobotPose(x=0.0, y=0.0, z=0.2, qw=1.0)
 
-    async def pick_at(self, target):
+    async def pick_at(self, target, speeds=None):
         pass
 
-    async def place_at(self, target):
+    async def place_at(self, target, speeds=None):
         if self._fail_place:
             raise RuntimeError("模拟放置失败")
 
-    async def go_home(self):
+    async def go_home(self, speed_gear=None):
         pass
 
 
@@ -102,6 +104,17 @@ class _Context:
         self.logs.append((module, action, message))
 
 
+def _motion(ctx) -> Task2Motion:
+    return Task2Motion(
+        ctx.robot,
+        MotionConfigurationSnapshot(
+            revision=1,
+            assignments={action.id: action.default_profile for action in ACTION_CATALOG},
+            confirmations=(),
+        ),
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("block_color,target_color", [(color, color) for color in ZH_TO_EN] + [("RED", "RED")])
 @pytest.mark.parametrize("target_visible_after_placement", [True, False])
@@ -115,6 +128,7 @@ async def test_same_color_placement_is_completed_without_claiming_visual_confirm
     ok = await runner._execute_one(
         AssemblyTask(seq=1, block_color=block_color, target_color=target_color),
         total=1,
+        motion=_motion(ctx),
     )
 
     assert ok is True
@@ -129,7 +143,9 @@ async def test_different_color_placement_keeps_visual_success_flow():
     ctx = _Context(_PlacementBackend(target_visible_after_placement=False))
     runner = AssemblyTaskRunner(ctx)
 
-    ok = await runner._execute_one(AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1)
+    ok = await runner._execute_one(
+        AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx)
+    )
 
     assert ok is True
     assert ctx.world.is_occupied("黄")
@@ -144,7 +160,9 @@ async def test_different_color_visible_tray_is_failed_and_protected():
     ctx = _Context(_PlacementBackend(target_visible_after_placement=True), gui=gui)
     runner = AssemblyTaskRunner(ctx)
 
-    ok = await runner._execute_one(AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1)
+    ok = await runner._execute_one(
+        AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx)
+    )
 
     assert ok is False
     assert ctx.world.is_occupied("黄")
@@ -164,6 +182,8 @@ async def test_place_command_failure_does_not_mark_target_occupied():
     runner = AssemblyTaskRunner(ctx)
 
     with pytest.raises(RuntimeError, match="模拟放置失败"):
-        await runner._execute_one(AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1)
+        await runner._execute_one(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx)
+        )
 
     assert not ctx.world.is_occupied("黄")
