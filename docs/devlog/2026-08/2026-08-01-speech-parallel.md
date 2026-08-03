@@ -54,7 +54,7 @@ await ctx.speech.wait_for_tts_done()
 | `docs/design/07-agent.md` | 任务二代码块同步为并行实现 |
 | `docs/design/00-architecture.md` | 任务二流程步骤 4/5 同步 |
 | `src/embodied_agent/agent/AGENTS.md` | `assembly_task.py` 简介同步 |
-| `docs/devlog/2026-08-01-speech-parallel.md` | 本日志 |
+| `docs/devlog/2026-08/2026-08-01-speech-parallel.md` | 本日志 |
 
 ## 测试结果
 

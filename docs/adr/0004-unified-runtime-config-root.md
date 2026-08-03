@@ -1,7 +1,7 @@
 # ADR 0004：统一现场配置根目录
 
 - **状态**：已接受（设计访谈确认，尚未实施）
-- **关联**：`CONTEXT.md`「现场配置包」；`docs/devlog/2026-08-03-business-motion-profiles-design.md`
+- **关联**：`CONTEXT.md`「现场配置包」；`docs/devlog/2026-08/2026-08-03-business-motion-profiles-design.md`
 
 ## 背景
 

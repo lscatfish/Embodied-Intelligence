@@ -314,7 +314,7 @@ readLogBefore: (source, file, beforeTime, limit) => request('GET', `/logs/read_b
 - `src/embodied_agent/gui/log_reader.py`
 - `src/embodied_agent/gui/frontend/src/components/LogViewer.vue`
 - `tests/test_log_viewer.py`
-- `docs/devlog/2026-07-24-frontend-scrolling-log-viewer.md`（开发日志，AGENTS.md 要求）
+- `docs/devlog/2026-07/2026-07-24-frontend-scrolling-log-viewer.md`（开发日志，AGENTS.md 要求）
 
 ### 修改
 

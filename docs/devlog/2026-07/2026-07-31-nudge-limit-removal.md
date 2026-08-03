@@ -16,7 +16,7 @@
 | `tests/vision/test_homography_layers.py` | `test_nudge_over_limit_rejected` 改为 `test_nudge_large_dz_allowed`：dz=0.06（超原 ±50mm 限幅）断言 200 且透传 `move_to`。 |
 | `docs/design/08-gui.md` | nudge 接口行同步现状描述，删除 ±50mm 限幅表述。 |
 | `docs/calibration/nine-point-calibration-guide.md` | 标定采集（Web）行同步现状：对齐环节 Z 微调不再限幅，Z 保护只剩 `z_lower_m` 预检。 |
-| `docs/devlog/2026-07-31-nudge-limit-removal.md` | 本文档。 |
+| `docs/devlog/2026-07/2026-07-31-nudge-limit-removal.md` | 本文档。 |
 
 ## 测试结果
 

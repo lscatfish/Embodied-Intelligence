@@ -5,7 +5,7 @@
 - `CONTEXT.md`
 - `docs/adr/0004-unified-runtime-config-root.md`
 - `docs/adr/0005-motion-business-boundary.md`
-- `docs/devlog/2026-08-03-business-motion-profiles-design.md`
+- `docs/devlog/2026-08/2026-08-03-business-motion-profiles-design.md`
 - `docs/superpowers/specs/2026-08-03-business-motion-profiles-spec.md`
 
 ## 功能点
@@ -121,7 +121,7 @@
 - 运动配置：`src/embodied_agent/motion/__init__.py`、`src/embodied_agent/motion/configuration.py`
 - 标定与视觉存储默认路径：`src/embodied_agent/calibration/storage.py`、`src/embodied_agent/calibration/homography_catalog.py`、`src/embodied_agent/calibration/placement.py`、`src/embodied_agent/vision/opencv/color_profile.py`
 - 测试：`tests/agent/test_core_modules.py`、`tests/agent/test_motion_configuration.py`、`tests/agent/test_runtime_config.py`、`tests/vision/test_calibration_storage.py`
-- 同步文档：`AGENTS.md`、`docs/design/01-config.md`、`docs/design/04-robot.md`、`src/embodied_agent/vision/AGENTS.md`、`docs/devlog/2026-08-03-business-motion-profiles-design.md`
+- 同步文档：`AGENTS.md`、`docs/design/01-config.md`、`docs/design/04-robot.md`、`src/embodied_agent/vision/AGENTS.md`、`docs/devlog/2026-08/2026-08-03-business-motion-profiles-design.md`
 
 ### 功能点
 

@@ -121,7 +121,7 @@ PURPOSE_LABELS = {
 | `src/embodied_agent/vision/AGENTS.md` | 按 #159 更新 homography 存储与用途层描述 |
 | `src/embodied_agent/gui/AGENTS.md` | 按 #159 更新 targets/layers/status/detect/start/finish 契约描述 |
 | `docs/design/08-gui.md` | 按 #159 更新九点标定 API 表与颜色识别预检描述 |
-| `docs/devlog/2026-08-01-homography-purpose-folders.md` | 本日志 |
+| `docs/devlog/2026-08/2026-08-01-homography-purpose-folders.md` | 本日志 |
 
 ## 测试结果
 

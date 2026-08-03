@@ -140,7 +140,7 @@
   - `docs/VisionMaster_TCP视觉接口协议.md` 第 8 节"待确认"更新
     （CAPTURE 保留 + SUCCESS/FAILED 弱解析约定）。
   - `docs/design/03-vision.md`、`09-transform.md` 加实现演进头注。
-  - `docs/devlog/2026-07-25-vm-v2-capture-calibration.md` 开发日志。
+  - `docs/devlog/2026-07/2026-07-25-vm-v2-capture-calibration.md` 开发日志。
   - `AGENTS.md` 待完成项刷新。
 
 ## 5. 待确认小问题（不阻塞，plan 确认后可边做边定）

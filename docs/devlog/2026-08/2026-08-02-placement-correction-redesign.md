@@ -8,7 +8,7 @@
 - GUI 后端：`gui/api/placement_correction.py`、`gui/api/router.py`、`gui/server.py`。
 - GUI 前端：`frontend/src/views/PlacementCorrectionView.vue`、`CalibrationView.vue`、`api.js`、`frontend/src/router/index.js`、`App.vue`、中英文文案。
 - 测试：放置校正数学/会话/路由、机械臂服务、路由契约、存储迁移、配置热更新与 VM 适配相关测试。
-- 文档与运行目录：根 `AGENTS.md`、GUI/视觉模块 `AGENTS.md`、架构/配置/Agent/坐标/变换/机械臂设计文档、启动与 N 点标定指南、`tests/AGENTS.md`、`.gitignore`、`放置微调校正机制共识.md`。
+- 文档与运行目录：根 `AGENTS.md`、GUI/视觉模块 `AGENTS.md`、架构/配置/Agent/坐标/变换/机械臂设计文档、启动与 N 点标定指南、`tests/AGENTS.md`、`.gitignore`、`docs/adr/0006-placement-correction-consensus.md`。
 
 ## 新增与变更功能
 

@@ -78,7 +78,7 @@ sweep_min_confirmed_ratio: float = 0.67 # finish 质量门：confirmed 点占比
 | `tests/vision/test_homography_layers.py` | mock 机器人 anchor 位姿 z 改为 0.09m |
 | `tests/vision/test_review_fixes.py` | mock 机器人 anchor 位姿 z 改为 0.09m |
 | `src/embodied_agent/gui/AGENTS.md` | 九点标定扫点契约追加 #190 anchor 校验与 finish warnings 说明 |
-| `docs/devlog/2026-08-01-anchor-validation.md` | 本日志 |
+| `docs/devlog/2026-08/2026-08-01-anchor-validation.md` | 本日志 |
 
 ## 测试结果
 

@@ -36,7 +36,7 @@ issue #125 的核心观察：物块固定、相机纯平移（同 Z 同姿态）
 | `docs/design/03-vision.md` | SearchPolicy 列表「九点标定采集」→「九点标定扫点（sweep）」。 |
 | `docs/calibration/nine-point-calibration-guide.md` | 「本项目代码对应」标定采集（Web）行改为新流程；层 json 字段 `height`→`anchor_z`（含旧键兼容）；新增「Web 自动扫点流程（issue #125）」小节（流程 + 平移恒等式原理 + 与旧方案等价性说明）。 |
 | `src/embodied_agent/gui/AGENTS.md` | collect 条目改为 sweep 条目（DetectionService 策略与分案语义不变），补 anchor→sweep→review 新会话流程说明。 |
-| `docs/devlog/2026-07-31-nine-point-auto-sweep-issue-125.md` | 本文档。 |
+| `docs/devlog/2026-07/2026-07-31-nine-point-auto-sweep-issue-125.md` | 本文档。 |
 
 ## 测试结果
 
