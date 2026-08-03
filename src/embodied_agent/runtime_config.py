@@ -7,14 +7,17 @@ import json
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+from embodied_agent.calibration.homography_catalog import HomographyCatalog
+from embodied_agent.calibration.placement import PlacementCorrectionStore
 from embodied_agent.motion.configuration import (
     LegacyMotionProfiles,
     MotionConfigurationError,
     MotionConfigurationRepository,
 )
 from embodied_agent.robot.waypoint import DEFAULT_WAYPOINTS
+from embodied_agent.vision.opencv.color_profile import ColorSample
 
 RUNTIME_CONFIG_SCHEMA_VERSION = 1
 
@@ -138,6 +141,105 @@ def _validate_runtime_config(paths: RuntimeConfigPaths) -> None:
         MotionConfigurationRepository(paths.motion_assignments).load()
     except MotionConfigurationError as exc:
         raise RuntimeConfigError(str(exc)) from exc
+    _validate_colors(paths.colors)
+    _validate_homography(paths.homography)
+    _validate_placement(paths.calibration)
+
+
+def _validate_colors(root: Path) -> None:
+    for path in root.rglob("*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if path.parent != root or not isinstance(data, dict) or data.get("waypoint") != path.stem:
+                raise ValueError
+            colors = data["colors"]
+            if not isinstance(colors, dict):
+                raise ValueError
+            for color, entry in colors.items():
+                if not isinstance(color, str) or not isinstance(entry, dict) or not isinstance(entry["samples"], list):
+                    raise ValueError
+                for sample in entry["samples"]:
+                    ColorSample.from_dict(sample)
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            raise RuntimeConfigError(f"颜色档案格式无效: {path}") from exc
+
+
+def _validate_homography(root: Path) -> None:
+    catalog = HomographyCatalog(root)
+    loaded = {
+        (
+            Path(layer.ref.scope.waypoint)
+            / (layer.ref.scope.purpose or "")
+            / f"{layer.ref.name}.json"
+        ).as_posix()
+        for waypoint in catalog.inventory().waypoints
+        for scope in waypoint.scopes
+        for layer in scope.layers
+    }
+    actual = {
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*.json")
+        if path.name != "_meta.json"
+    }
+    if actual != loaded:
+        invalid = sorted(actual - loaded)
+        raise RuntimeConfigError(f"Homography 标定层格式或指纹无效: {invalid}")
+
+    for path in root.rglob("_meta.json"):
+        try:
+            meta = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RuntimeConfigError(f"Homography 默认层目录无效: {path}") from exc
+        if not isinstance(meta, dict):
+            raise RuntimeConfigError(f"Homography 默认层目录无效: {path}")
+        if len(path.relative_to(root).parts) != 2:
+            raise RuntimeConfigError(f"Homography 默认层目录位置无效: {path}")
+        waypoint = path.parent.relative_to(root).as_posix()
+        default = meta.get("default_layer")
+        if default is not None and f"{waypoint}/{default}.json" not in loaded:
+            raise RuntimeConfigError(f"Homography 默认层引用无效: {path}")
+        purpose_defaults = meta.get("purpose_defaults", {})
+        if not isinstance(purpose_defaults, dict) or any(
+            f"{waypoint}/{purpose}/{layer}.json" not in loaded for purpose, layer in purpose_defaults.items()
+        ):
+            raise RuntimeConfigError(f"Homography 用途默认层引用无效: {path}")
+
+
+def _validate_placement(calibration_root: Path) -> None:
+    store = PlacementCorrectionStore(calibration_root)
+    try:
+        settings = store.load_settings()
+        margin = settings["approach_margin_mm"]
+        if margin < 0.5 or margin > 10.0 or margin * 2 % 1 > 1e-9:
+            raise ValueError("微调起始余量越界")
+        store.load_session_marker()
+        samples = store.load_samples()
+        for sample in samples:
+            if str(UUID(sample.id)) != sample.id:
+                raise ValueError("样本 ID 不是规范 UUID")
+        actual_sample_ids = {path.stem for path in store.samples_dir.glob("*.json")}
+        if actual_sample_ids != {sample.id for sample in samples}:
+            raise ValueError("样本 ID 与文件名不一致")
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        raise RuntimeConfigError(f"放置校正数据格式无效: {store.root}") from exc
+
+    root = store.root.resolve()
+    for sample in samples:
+        for kind in ("block", "tray"):
+            binding = sample.evidence.get(kind)
+            if not isinstance(binding, dict):
+                raise RuntimeConfigError(f"放置校正证据绑定缺失: {sample.id}/{kind}")
+            relative = Path(str(binding.get("path", "")))
+            expected_hash = binding.get("sha256")
+            if relative.is_absolute() or ".." in relative.parts or not isinstance(expected_hash, str):
+                raise RuntimeConfigError(f"放置校正证据绑定无效: {sample.id}/{kind}")
+            target = (store.root / relative).resolve()
+            try:
+                target.relative_to(root)
+            except ValueError as exc:
+                raise RuntimeConfigError(f"放置校正证据路径越界: {sample.id}/{kind}") from exc
+            if not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest() != expected_hash:
+                raise RuntimeConfigError(f"放置校正证据文件或哈希无效: {sample.id}/{kind}")
 
 
 __all__ = ["RuntimeConfigError", "RuntimeConfigPaths", "prepare_runtime_config"]

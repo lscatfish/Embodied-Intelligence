@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import json
 
+import numpy as np
+
+from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
 from embodied_agent.calibration.placement import PlacementCorrectionStore
 from embodied_agent.calibration.storage import migrate_calibration_storage
+from embodied_agent.robot.pose import RobotPose
+from embodied_agent.vision.opencv.homography import HomographyModel
 
 
 def _color_profile(waypoint: str = "source_area_obs") -> dict:
@@ -31,8 +36,14 @@ def test_migration_copies_legacy_calibration_without_deleting_sources(tmp_path):
     colors.mkdir(parents=True)
     (colors / "source_area_obs.json").write_text(json.dumps(_color_profile()), encoding="utf-8")
     (colors / "source_area_obs.json.bak").write_text(json.dumps(_color_profile()), encoding="utf-8")
-    (old / "homography" / "source_area_obs").mkdir(parents=True)
-    (old / "homography" / "source_area_obs" / "default.json").write_text("{}", encoding="utf-8")
+    HomographyCatalog(old / "homography").publish(
+        LayerDraft(
+            ref=LayerRef(LayerScope("source_area_obs"), "default"),
+            model=HomographyModel.from_matrix(np.eye(3), reprojection_error=0.2, point_count=4),
+            anchor_z=0.01,
+            calibration_pose=RobotPose(x=0.3, y=-0.2, z=0.1),
+        )
+    )
     (old / "samples.json").write_text("[]", encoding="utf-8")
     (old / "offset.json").write_text("{}", encoding="utf-8")
     result = migrate_calibration_storage(workspace_root=tmp_path)

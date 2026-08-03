@@ -1,12 +1,20 @@
 from __future__ import annotations
 
+import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
+from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
+from embodied_agent.calibration.placement import PlacementCorrectionStore, PlacementSample, RigidCorrection
 from embodied_agent.motion.configuration import LegacyMotionProfiles, MotionActionId, MotionConfigurationRepository
+from embodied_agent.robot.pose import RobotPose
 from embodied_agent.runtime_config import RuntimeConfigError, prepare_runtime_config
+from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample
+from embodied_agent.vision.opencv.homography import HomographyModel
 
 
 def _legacy_profiles() -> LegacyMotionProfiles:
@@ -19,17 +27,65 @@ def _legacy_profiles() -> LegacyMotionProfiles:
     )
 
 
+def _pose() -> RobotPose:
+    return RobotPose(x=0.3, y=-0.2, z=0.1)
+
+
+def _write_valid_homography(calibration_root: Path) -> None:
+    HomographyCatalog(calibration_root / "homography").publish(
+        LayerDraft(
+            ref=LayerRef(LayerScope("source_area_obs"), "default"),
+            model=HomographyModel.from_matrix(np.eye(3), reprojection_error=0.2, point_count=4),
+            anchor_z=0.01,
+            calibration_pose=_pose(),
+        )
+    )
+
+
+def _write_valid_color_profile(calibration_root: Path) -> None:
+    ColorProfileStore(calibration_root / "colors").add_sample(
+        "source_area_obs",
+        "RED",
+        ColorSample(ranges=[{"H": (0, 5), "S": (150, 255), "V": (80, 200)}], area=30000),
+    )
+
+
+def _write_valid_placement_sample(calibration_root: Path) -> PlacementSample:
+    store = PlacementCorrectionStore(calibration_root)
+    sample = PlacementSample.create(
+        block_color="RED",
+        tray_color="BLUE",
+        layer_fingerprints={"source": "a", "tray_floor": "b", "tray_block_top": "c"},
+        raw_pose=_pose(),
+        approach_pose=_pose(),
+        actual_pose=_pose(),
+        correction=RigidCorrection(),
+        abnormal=False,
+        active=True,
+        evidence={},
+    )
+    evidence = {}
+    store.evidence_dir.mkdir(parents=True)
+    for kind in ("block", "tray"):
+        path = store.evidence_dir / f"{sample.id}_{kind}.jpeg"
+        path.write_bytes(f"{kind}-evidence".encode())
+        evidence[kind] = {
+            "path": path.relative_to(store.root).as_posix(),
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        }
+    sample = replace(sample, evidence=evidence)
+    store.save_sample(sample)
+    return sample
+
+
 def test_missing_runtime_root_migrates_complete_site_configuration(tmp_path: Path) -> None:
     legacy_waypoints = tmp_path / "data" / "waypoints.json"
     legacy_waypoints.parent.mkdir(parents=True)
     legacy_waypoints.write_text('{"home":{"x":1}}', encoding="utf-8")
     legacy_calibration = tmp_path / "calibration_data"
-    evidence = legacy_calibration / "placement_correction" / "evidence" / "sample.jpeg"
-    evidence.parent.mkdir(parents=True)
-    evidence.write_bytes(b"evidence")
-    homography = legacy_calibration / "homography" / "source_area_obs" / "default.json"
-    homography.parent.mkdir(parents=True)
-    homography.write_text('{"schema_version":2}', encoding="utf-8")
+    _write_valid_color_profile(legacy_calibration)
+    _write_valid_homography(legacy_calibration)
+    sample = _write_valid_placement_sample(legacy_calibration)
 
     paths = prepare_runtime_config(
         root=tmp_path / "runtime_config",
@@ -39,10 +95,12 @@ def test_missing_runtime_root_migrates_complete_site_configuration(tmp_path: Pat
     )
 
     assert paths.waypoints.read_text(encoding="utf-8") == '{"home":{"x":1}}'
-    assert (paths.calibration / "placement_correction" / "evidence" / "sample.jpeg").read_bytes() == b"evidence"
+    migrated_samples = PlacementCorrectionStore(paths.calibration).load_samples()
+    assert migrated_samples == [sample]
+    assert ColorProfileStore(paths.colors).list_samples("source_area_obs", "RED")
     assert (paths.calibration / "homography" / "source_area_obs" / "default.json").is_file()
     assert legacy_waypoints.is_file()
-    assert evidence.is_file()
+    assert (legacy_calibration / "placement_correction" / "evidence" / f"{sample.id}_block.jpeg").is_file()
     snapshot = MotionConfigurationRepository(paths.motion_assignments).load()
     assert snapshot.profile_for(MotionActionId.TASK2_PICK_APPROACH) == "FAST"
     assert json.loads(paths.manifest.read_text(encoding="utf-8"))["schema_version"] == 1
@@ -82,4 +140,46 @@ def test_invalid_manifest_schema_fails(tmp_path: Path) -> None:
     paths.manifest.write_text('{"schema_version":99}', encoding="utf-8")
 
     with pytest.raises(RuntimeConfigError, match="schema_version"):
+        prepare_runtime_config(root=paths.root, legacy_motion=_legacy_profiles())
+
+
+def test_invalid_homography_layer_fails(tmp_path: Path) -> None:
+    paths = prepare_runtime_config(root=tmp_path / "runtime_config", legacy_motion=_legacy_profiles())
+    layer = paths.homography / "source_area_obs" / "broken.json"
+    layer.parent.mkdir(parents=True)
+    layer.write_text('{"schema_version":2}', encoding="utf-8")
+
+    with pytest.raises(RuntimeConfigError, match="Homography"):
+        prepare_runtime_config(root=paths.root, legacy_motion=_legacy_profiles())
+
+
+def test_invalid_color_profile_fails(tmp_path: Path) -> None:
+    paths = prepare_runtime_config(root=tmp_path / "runtime_config", legacy_motion=_legacy_profiles())
+    profile = paths.colors / "source_area_obs.json"
+    profile.write_text(
+        '{"waypoint":"source_area_obs","colors":{"RED":{"samples":[{}]}}}',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RuntimeConfigError, match="颜色档案"):
+        prepare_runtime_config(root=paths.root, legacy_motion=_legacy_profiles())
+
+
+def test_placement_evidence_hash_mismatch_fails(tmp_path: Path) -> None:
+    paths = prepare_runtime_config(root=tmp_path / "runtime_config", legacy_motion=_legacy_profiles())
+    sample = _write_valid_placement_sample(paths.calibration)
+    evidence_path = paths.placement_correction / sample.evidence["block"]["path"]
+    evidence_path.write_bytes(b"damaged")
+
+    with pytest.raises(RuntimeConfigError, match="放置校正证据"):
+        prepare_runtime_config(root=paths.root, legacy_motion=_legacy_profiles())
+
+
+def test_invalid_placement_sample_fails(tmp_path: Path) -> None:
+    paths = prepare_runtime_config(root=tmp_path / "runtime_config", legacy_motion=_legacy_profiles())
+    samples = paths.placement_correction / "samples"
+    samples.mkdir(parents=True)
+    (samples / "broken.json").write_text("{}", encoding="utf-8")
+
+    with pytest.raises(RuntimeConfigError, match="放置校正数据"):
         prepare_runtime_config(root=paths.root, legacy_motion=_legacy_profiles())
