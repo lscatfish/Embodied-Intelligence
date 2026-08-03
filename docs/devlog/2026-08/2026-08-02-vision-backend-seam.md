@@ -22,7 +22,7 @@
 - `src/embodied_agent/vision/AGENTS.md`
 - `src/embodied_agent/gui/AGENTS.md`
 - `docs/design/03-vision.md`
-- `docs/devlog/2026-08-02-vision-backend-seam.md`
+- `docs/devlog/2026-08/2026-08-02-vision-backend-seam.md`
 
 ## 新增与变更
 

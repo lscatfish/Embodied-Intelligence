@@ -17,7 +17,7 @@
 
 两层：
 
-1. **直接根因**：`tools/vm_smoke_server/assets/empty_pool.jpg` 从未进入 main。`docs/devlog/2026-07-30-vm-smoke-stub-jpeg-fix.md` 记载该文件曾新增（320×240 灰底 "EMPTY POOL" 真实 JPEG），但实际只存在于游离 commit `5b95486 备选方案测试`（`git merge-base --is-ancestor 5b95486 main` 返回非零，确认不在 main 历史）。且该 commit 内的文件实为 PNG（magic bytes `89 50 4e 47`）、约 1.6MB，不满足测试的 JPEG SOI/EOI 断言，不可直接取用。
+1. **直接根因**：`tools/vm_smoke_server/assets/empty_pool.jpg` 从未进入 main。`docs/devlog/2026-07/2026-07-30-vm-smoke-stub-jpeg-fix.md` 记载该文件曾新增（320×240 灰底 "EMPTY POOL" 真实 JPEG），但实际只存在于游离 commit `5b95486 备选方案测试`（`git merge-base --is-ancestor 5b95486 main` 返回非零，确认不在 main 历史）。且该 commit 内的文件实为 PNG（magic bytes `89 50 4e 47`）、约 1.6MB，不满足测试的 JPEG SOI/EOI 断言，不可直接取用。
 
 2. **放大因素**：`tools/vm_smoke_server/capture.py` 原在模块加载时执行 `_STUB_JPEG = (Path(__file__).parent / "assets" / "empty_pool.jpg").read_bytes()`，使「资源缺失」升级为「import 即崩」——import 链 `main -> control -> server -> capture` 在 collection 阶段就触发 `read_bytes()`，连累 4 个测试模块无法收集。
 

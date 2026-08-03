@@ -1,7 +1,7 @@
 # 视觉单一接缝 + TCP 基类 + 探活复用业务连接 —— 重构实施方案
 
 > 日期：2026-07-28 · 分支：`refactor/vision-seam-tcp-base`
-> 状态：**批次①已完成**（459 passed / 8 skipped，见 `docs/devlog/2026-07-28-视觉单一接缝重构批次1.md`）。
+> 状态：**批次①已完成**（459 passed / 8 skipped，见 `docs/devlog/2026-07/2026-07-28-视觉单一接缝重构批次1.md`）。
 > 本方案经 grilling 逐条确认（14 项决策），分三批次落地。
 > 权威约束：[`AGENTS.md`](../../../AGENTS.md)、[`docs/design/coordinate-system.md`](../../design/coordinate-system.md)、赛题任务书（业务目标不可动）。
 

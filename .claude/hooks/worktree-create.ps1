@@ -2,7 +2,7 @@
 #
 # Why: Claude Code's WorktreeCreate hook replaces the default git worktree behavior,
 # so .worktreeinclude is NOT processed automatically. This hook reproduces the default
-# git worktree creation and then copies data/calibration and junctions frontend node_modules.
+# git worktree creation and then copies runtime_config and junctions frontend node_modules.
 #
 # Rules: idempotent (reuses existing worktree); any non-blocking failure prints a warning
 # and still returns the path; a blocking failure exits non-zero so Claude Code reports it.
@@ -73,15 +73,14 @@ try {
     # worktreePath is already absolute because $main is absolute.
     Write-Log "worktreePath=$worktreePath"
 
-    # 1) data/calibration: copy from main checkout (tests write data; keep main isolated).
-    $calSrc = Join-Path $main 'data\calibration'
-    $calDst = Join-Path $worktreePath 'data\calibration'
-    if ((Test-Path $calSrc) -and -not (Test-Path $calDst)) {
-        Write-Log "copying data/calibration"
-        New-Item -ItemType Directory -Force (Join-Path $worktreePath 'data') | Out-Null
-        Copy-Item -Recurse $calSrc $calDst
+    # 1) runtime_config: copy from main checkout (worktree tests read calibration data; keep main isolated).
+    $rcSrc = Join-Path $main 'runtime_config'
+    $rcDst = Join-Path $worktreePath 'runtime_config'
+    if ((Test-Path $rcSrc) -and -not (Test-Path $rcDst)) {
+        Write-Log "copying runtime_config"
+        Copy-Item -Recurse $rcSrc $rcDst
     } else {
-        Write-Log "skip data/calibration copy (src=$calSrc exists=$(Test-Path $calSrc), dst=$calDst exists=$(Test-Path $calDst))"
+        Write-Log "skip runtime_config copy (src=$rcSrc exists=$(Test-Path $rcSrc), dst=$rcDst exists=$(Test-Path $rcDst))"
     }
 
     # 2) frontend node_modules: junction to main checkout (read-only, avoids huge copy).

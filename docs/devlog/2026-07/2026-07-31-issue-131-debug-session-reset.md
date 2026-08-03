@@ -33,7 +33,7 @@
 | `tests/gui/test_color_recognition_routes.py` | 新增 `test_color_recognition_session_reset`：断言路由返回 `state == "inactive"`、不可复位时 409。 |
 | `docs/design/08-gui.md` | REST API 表补 reset 行；颜色识别实验页小节补复位入口与「ready 态保留中止作重兜底」语义。 |
 | `docs/design/07-agent.md` | 调试会话小节补 `reset()` 生命周期出口说明。 |
-| `docs/devlog/2026-07-31-issue-131-debug-session-reset.md` | 本文档。 |
+| `docs/devlog/2026-07/2026-07-31-issue-131-debug-session-reset.md` | 本文档。 |
 
 ## 测试结果
 
