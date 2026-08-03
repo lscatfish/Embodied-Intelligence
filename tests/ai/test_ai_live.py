@@ -55,10 +55,10 @@ class TestAIClientLive:
 
     @pytest.mark.asyncio
     async def test_analyze_scene_multimodal(self, ai):
-        """场景识别：多模态调用必须被接受，描述 ≤40 字。"""
+        """场景识别：多模态调用必须被接受，描述非空且不截断（issue #213）。"""
         result = await ai.analyze_scene(str(_SAMPLE_IMAGE))
         assert result.success
-        assert 0 < len(result.description) <= 40
+        assert 0 < len(result.description)
         assert result.raw  # 原始响应已记录（证据保存用）
 
     @pytest.mark.asyncio

@@ -120,8 +120,8 @@ class AIClient:
         if not content:
             return SceneResult(success=False)
         desc = content.strip().strip('"').strip("'")
-        if len(desc) > 40:
-            desc = desc[:40]
+        # 不截断长文本（issue #213）：模型超出 Prompt 目标字数时仍完整保留，
+        # 由 Piper TTS 整段合成播报，与任务二复述行为一致
         return SceneResult(description=desc, objects=[], success=True, raw=content)
 
     @logged("ai")
