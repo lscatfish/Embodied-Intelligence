@@ -219,7 +219,7 @@ class HomographySweepService:
             return {"active": False}
         return self._session.view()
 
-    def start(
+    async def start(
         self,
         *,
         waypoint: str,
@@ -264,7 +264,7 @@ class HomographySweepService:
         if self._motion_manager is None:
             self._session = None
             raise HomographySessionError("运动管理器未注入", status_code=503)
-        self._motion = self._motion_manager.start_homography()
+        self._motion = await self._motion_manager.start_homography()
         purpose_hint = f"，用途={PURPOSE_LABELS[purpose]}" if purpose else ""
         self._log(
             "homography_start",

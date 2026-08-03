@@ -222,7 +222,7 @@ def create_homography_router(
         try:
             if gate is not None:
                 gate.acquire("homography")
-            return sweep_service.start(
+            return await sweep_service.start(
                 waypoint=req.waypoint,
                 layer_name=req.layer_name,
                 color=req.color,

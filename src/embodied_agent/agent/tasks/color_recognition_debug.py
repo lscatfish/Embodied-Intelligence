@@ -81,7 +81,7 @@ class ColorRecognitionDebugSession:
             raise DebugSessionPrecheckError(precheck)
 
         self._ctx.world.reset()
-        self._motion = self._ctx.motion.start_color_debug()
+        self._motion = await self._ctx.motion.start_color_debug()
         self._steps = [DebugStepRecord(task=task) for task in normalized]
         self._current_index = 0
         self._precheck = precheck

@@ -314,7 +314,7 @@ async def test_shared_step_executor_returns_the_exact_visual_selections(tmp_path
 
     result = await executor.execute(
         AssemblyTask(seq=1, block_color="红", target_color="黄"),
-        motion=ctx.motion.start_task2(),
+        motion=await ctx.motion.start_task2(),
     )
 
     assert result.success is True
@@ -463,6 +463,7 @@ async def test_color_recognition_debug_session_reset_from_ready(tmp_path):
     ctx.vision.probe = AsyncMock(return_value=True)
     ctx.robot.probe = AsyncMock(return_value=True)
     ctx.robot.waypoint_readiness = MagicMock(return_value=[])
+    ctx.motion.start_color_debug = AsyncMock(return_value=MagicMock())
 
     tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
 

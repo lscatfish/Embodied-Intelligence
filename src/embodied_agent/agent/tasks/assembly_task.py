@@ -34,7 +34,7 @@ class AssemblyTaskRunner(BaseTask):
 
     async def start(self) -> bool:
         ctx = self.ctx
-        motion = ctx.motion.start_task2()
+        motion = await ctx.motion.start_task2()
         started = time.monotonic()
         ctx.check_cancel()
         ctx.world.reset()  # 新一局：清空已放置状态

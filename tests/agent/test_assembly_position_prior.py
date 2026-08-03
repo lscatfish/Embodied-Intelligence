@@ -47,7 +47,7 @@ class TestMappingGuards:
         for area in ("source", "target"):
             _teach(ctx.robot._waypoints, f"{area}_area_left", home)
             _teach(ctx.robot._waypoints, f"{area}_area_right", home)
-        await AssemblyPositionPriorBuilder(ctx).build(motion=ctx.motion.start_task2())
+        await AssemblyPositionPriorBuilder(ctx).build(motion=await ctx.motion.start_task2())
 
         assert _mapping_gotos(robot) == 4  # 站位外循环：每区 obs+left 各一次（right 去重），与颜色数解耦
         assert len(ctx.world.mapped) == 12  # 建图结果仍完整（不关闭）
@@ -61,7 +61,7 @@ class TestMappingGuards:
             obs = ctx.robot._waypoints.get(f"{area}_area_obs")
             _teach(ctx.robot._waypoints, f"{area}_area_left", RobotPose(x=obs.x + 0.1, y=obs.y, z=obs.z, qw=1.0))
             _teach(ctx.robot._waypoints, f"{area}_area_right", RobotPose(x=obs.x - 0.1, y=obs.y, z=obs.z, qw=1.0))
-        await AssemblyPositionPriorBuilder(ctx).build(motion=ctx.motion.start_task2())
+        await AssemblyPositionPriorBuilder(ctx).build(motion=await ctx.motion.start_task2())
 
         assert _mapping_gotos(robot) == 6  # 站位外循环：3 站位 × 2 区全去（旧颜色外循环为 36）
         assert len(ctx.world.mapped) == 12
@@ -73,7 +73,7 @@ class TestMappingGuards:
         ctx.config.capture_positions = 3
         # make_ctx 的 WaypointManager 走模板：left/right 全零占位（norm=0）
         prior = AssemblyPositionPriorBuilder(ctx)
-        await prior.build(motion=ctx.motion.start_task2())
+        await prior.build(motion=await ctx.motion.start_task2())
 
         assert _mapping_gotos(robot) == 2  # 只走 obs（每区 1 次；旧颜色外循环为 12）
         assert len(ctx.world.mapped) == 12
@@ -91,7 +91,7 @@ class TestMappingGuards:
 
         await AssemblyPositionPriorBuilder(ctx).build(
             [AssemblyTask(seq=1, block_color="红", target_color="绿")],
-            motion=ctx.motion.start_task2(),
+            motion=await ctx.motion.start_task2(),
         )
 
         # 每区 obs+left（right 去重）各 2 次 goto，两区共 4 次（与旧结构数值巧合相同：

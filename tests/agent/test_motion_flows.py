@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -63,7 +65,7 @@ async def test_task2_flow_keeps_snapshot_and_new_flow_reads_latest_revision(tmp_
     robot = FakeRobotService()
     logger = FakeLogger()
     manager = MotionManager(repository, robot, logger=logger)
-    first_flow = manager.start_task2()
+    first_flow = await manager.start_task2()
 
     current = repository.load()
     assignments = dict(current.assignments)
@@ -73,7 +75,7 @@ async def test_task2_flow_keeps_snapshot_and_new_flow_reads_latest_revision(tmp_
     repository.save(assignments, expected_revision=current.revision)
 
     await first_flow.pick_block("first-target")
-    second_flow = manager.start_task2()
+    second_flow = await manager.start_task2()
     await second_flow.pick_block("second-target")
 
     first_speeds = robot.calls[0][2]
@@ -99,14 +101,14 @@ async def test_flow_semantics_select_profiles_for_each_business_group(tmp_path: 
     robot = FakeRobotService()
     manager = MotionManager(repository, robot)
 
-    await manager.start_task1().move_to_task_card_observation()
-    await manager.start_task2().place_block("tray")
-    await manager.start_color_debug().move_to_source_observation()
-    await manager.start_homography().move_sweep("grid-pose")
-    placement = manager.start_placement()
+    await (await manager.start_task1()).move_to_task_card_observation()
+    await (await manager.start_task2()).place_block("tray")
+    await (await manager.start_color_debug()).move_to_source_observation()
+    await (await manager.start_homography()).move_sweep("grid-pose")
+    placement = await manager.start_placement()
     await placement.jog_translation(0.001, 0.0, 0.0)
-    await manager.manual().move_linear("manual-pose")
-    await manager.recovery().reset_after_agent_event()
+    await (await manager.manual()).move_linear("manual-pose")
+    await (await manager.recovery()).reset_after_agent_event()
 
     assert robot.calls[0] == ("goto_waypoint", "scene_obs", "MEDIUM")
     place_speeds = robot.calls[1][2]
@@ -123,7 +125,7 @@ async def test_manual_operation_reads_latest_configuration_on_next_request(tmp_p
     repository = MotionConfigurationRepository.create(tmp_path / "assignments.json")
     robot = FakeRobotService()
     manager = MotionManager(repository, robot)
-    first_request = manager.manual()
+    first_request = await manager.manual()
 
     current = repository.load()
     assignments = dict(current.assignments)
@@ -131,9 +133,34 @@ async def test_manual_operation_reads_latest_configuration_on_next_request(tmp_p
     repository.save(assignments, expected_revision=current.revision)
 
     await first_request.move_joint("first-pose")
-    await manager.manual().move_joint("second-pose")
+    await (await manager.manual()).move_joint("second-pose")
 
     assert robot.calls == [
         ("move_to", "first-pose", "SLOW"),
         ("move_to", "second-pose", "MEDIUM"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_starting_flow_does_not_block_event_loop_while_reading_configuration(tmp_path: Path) -> None:
+    repository = MotionConfigurationRepository.create(tmp_path / "assignments.json")
+    original_load = repository.load
+    reading = threading.Event()
+    release = threading.Event()
+
+    def slow_load():
+        reading.set()
+        if not release.wait(timeout=1):
+            raise TimeoutError("测试未能及时释放配置读取")
+        return original_load()
+
+    repository.load = slow_load
+    manager = MotionManager(repository, FakeRobotService())
+
+    flow_task = asyncio.create_task(manager.start_task2())
+    await asyncio.to_thread(reading.wait, 1)
+    await asyncio.sleep(0)
+
+    assert not flow_task.done()
+    release.set()
+    assert await flow_task is not None

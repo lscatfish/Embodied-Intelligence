@@ -185,7 +185,7 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         软限幅预检在 RobotService.move_rel 内（读当前位姿算目标），越界 ValueError 转 400。
         """
         ctx = _ctx()
-        motion = ctx.motion.manual()
+        motion = await ctx.motion.manual()
         if req.dir not in (1, -1):
             raise HTTPException(status_code=400, detail="dir 必须为 +1 或 -1")
         if req.axis in _TRANS_AXES:
@@ -217,7 +217,7 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def goto(req: GotoRequest):
         """移动到命名点位（透传 goto_waypoint；点位不存在 400）。"""
         try:
-            await _ctx().motion.manual().goto_named(req.name)
+            await (await _ctx().motion.manual()).goto_named(req.name)
         except KeyError as exc:
             raise HTTPException(status_code=400, detail=str(exc).strip("'")) from exc
         return {"ok": True, "name": req.name}
@@ -232,7 +232,7 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     @router.post("/home")
     async def home():
         """回原点。"""
-        await _ctx().motion.recovery().manual_home()
+        await (await _ctx().motion.recovery()).manual_home()
         return {"ok": True}
 
     @router.post("/grip")
@@ -275,7 +275,7 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         与 /goto（命名点位）最终都走 move_to，只是省去查表、改用输入位姿。
         """
         ctx = _ctx()
-        motion = ctx.motion.manual()
+        motion = await ctx.motion.manual()
         x_m = req.x / 1000.0
         y_m = req.y / 1000.0
         z_m = req.z / 1000.0
@@ -305,7 +305,7 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         """
         ctx = _ctx()
         robot = ctx.robot
-        motion = ctx.motion.manual()
+        motion = await ctx.motion.manual()
         parts = req.command.split(",")
         cmd = parts[0].strip().upper()
         args = parts[1:]

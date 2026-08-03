@@ -14,7 +14,7 @@ class SceneRecognitionTask(BaseTask):
 
     async def start(self) -> bool:
         ctx = self.ctx
-        motion = ctx.motion.start_task1()
+        motion = await ctx.motion.start_task1()
         started = time.monotonic()
         ctx.check_cancel()
 

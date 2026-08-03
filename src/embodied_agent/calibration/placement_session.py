@@ -247,7 +247,7 @@ class PlacementCorrectionService:
                 tray_color=tray_color,
                 step="prechecking",
             )
-            self._motion = self._motion_manager.start_placement()
+            self._motion = await self._motion_manager.start_placement()
             self._cancel_requested.clear()
             self._automatic_finished.clear()
             try:

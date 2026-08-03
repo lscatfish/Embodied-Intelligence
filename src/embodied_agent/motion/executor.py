@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 
 from embodied_agent.motion.configuration import (
@@ -26,26 +27,29 @@ class MotionManager:
         self._robot = robot
         self._logger = logger
 
-    def start_task2(self) -> Task2Motion:
-        return Task2Motion(self._robot, self._repository.load(), logger=self._logger)
+    async def start_task2(self) -> Task2Motion:
+        return Task2Motion(self._robot, await self._load_snapshot(), logger=self._logger)
 
-    def start_task1(self) -> Task1Motion:
-        return Task1Motion(self._robot, self._repository.load(), logger=self._logger)
+    async def start_task1(self) -> Task1Motion:
+        return Task1Motion(self._robot, await self._load_snapshot(), logger=self._logger)
 
-    def start_color_debug(self) -> ColorDebugMotion:
-        return ColorDebugMotion(self._robot, self._repository.load(), logger=self._logger)
+    async def start_color_debug(self) -> ColorDebugMotion:
+        return ColorDebugMotion(self._robot, await self._load_snapshot(), logger=self._logger)
 
-    def start_homography(self) -> HomographyMotion:
-        return HomographyMotion(self._robot, self._repository.load(), logger=self._logger)
+    async def start_homography(self) -> HomographyMotion:
+        return HomographyMotion(self._robot, await self._load_snapshot(), logger=self._logger)
 
-    def start_placement(self) -> PlacementMotion:
-        return PlacementMotion(self._robot, self._repository.load(), logger=self._logger)
+    async def start_placement(self) -> PlacementMotion:
+        return PlacementMotion(self._robot, await self._load_snapshot(), logger=self._logger)
 
-    def manual(self) -> ManualMotion:
-        return ManualMotion(self._robot, self._repository.load(), logger=self._logger)
+    async def manual(self) -> ManualMotion:
+        return ManualMotion(self._robot, await self._load_snapshot(), logger=self._logger)
 
-    def recovery(self) -> RecoveryMotion:
-        return RecoveryMotion(self._robot, self._repository.load(), logger=self._logger)
+    async def recovery(self) -> RecoveryMotion:
+        return RecoveryMotion(self._robot, await self._load_snapshot(), logger=self._logger)
+
+    async def _load_snapshot(self) -> MotionConfigurationSnapshot:
+        return await asyncio.to_thread(self._repository.load)
 
     def load_configuration(self) -> MotionConfigurationSnapshot:
         """读取供配置界面使用的完整不可变快照。"""
