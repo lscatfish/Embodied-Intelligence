@@ -2,7 +2,7 @@
 
 > 本文是 issue #183 的交付物《流程与诊断文档》。以**第 4 包**（`pack4-recolor-success`，2026-08-01 11:35:49~11:43:29，更换方块颜色并重新色彩标定后任务二成功运行）的业务流程为骨架，把 5 份诊断结论嵌入其发生的步骤。读者：后续做优化/重构的开发者。本文只描述现状是什么、问题在哪，怎么改见配套的《改进方案文档》。
 >
-> 事实来源：结构化时间线 `实测数据/extracted/pack4-recolor-success/timeline.json` 提取的关键事件流（`.scratch/reports/pack4-flow-skeleton.txt`）与 5 份诊断报告（`.scratch/reports/diag-178~182-*.md`）。所有代码行号以诊断报告为准。
+> 事实来源：结构化时间线 `tests/data/pack4_task2/timeline.json`（原 `实测数据/extracted/pack4-recolor-success/timeline.json`，原始快照已于 2026-08-04 废弃删除）提取的关键事件流（`.scratch/reports/pack4-flow-skeleton.txt`）与 5 份诊断报告（`.scratch/reports/diag-178~182-*.md`）。所有代码行号以诊断报告为准。
 
 ## 1. 流程总览
 
@@ -126,10 +126,12 @@
 
 ## 附录：数据索引
 
+> 注：`实测数据/` 原始快照与 `.scratch/reports/` 诊断报告均为会话期产物，原始快照已于 2026-08-04 废弃删除；保留物为入库测试集 `tests/data/pack4_task2/`、`tests/data/pack2_task1/` 及本文档中的分析结论。
+
 | 条目 | 路径 | 用途 |
 |---|---|---|
-| 实测包（原始快照） | `实测数据/extracted/pack4-recolor-success/`（`data/` 为运行时 `data/` 完整快照：logs、calibration、waypoints.json、real/ 照片等） | 一切分析的事实来源；第 4 包 = 换色重标定后任务二成功运行（11:35:49~11:43:29） |
-| 结构化时间线 | `实测数据/extracted/pack4-recolor-success/timeline.json`（2299 条日志事件 + 照片↔CAPTURE↔点位关联 + 空洞报告，由 `tools/replay_parser` 生成，很大勿全读） | 流程骨架与诊断的时间线依据；本文关键事件流提取自它（中间产物 `.scratch/reports/pack4-flow-skeleton.txt`） |
-| 诊断报告 | `.scratch/reports/diag-178-swing.md`、`diag-179-small-steps.md`、`diag-180-speech-path.md`、`diag-181-calib-start.md`、`diag-182-color-profile.md` | 本文各"诊断"块的完整版（含逐次时间线、证据数据、完整建议清单） |
+| 实测包（原始快照，已废弃） | 原 `实测数据/extracted/pack4-recolor-success/`（`data/` 为运行时 `data/` 完整快照：logs、calibration、waypoints.json、real/ 照片等），2026-08-04 已删除；保留物 = `tests/data/pack4_task2/` | 一切分析的事实来源；第 4 包 = 换色重标定后任务二成功运行（11:35:49~11:43:29） |
+| 结构化时间线 | `tests/data/pack4_task2/timeline.json`（2299 条日志事件 + 照片↔CAPTURE↔点位关联 + 空洞报告，由 `tools/replay_parser` 生成，很大勿全读；原始快照删除后以此入库版为准） | 流程骨架与诊断的时间线依据；本文关键事件流提取自它（中间产物 `.scratch/reports/pack4-flow-skeleton.txt`） |
+| 诊断报告 | `.scratch/reports/diag-178-swing.md`、`diag-179-small-steps.md`、`diag-180-speech-path.md`、`diag-181-calib-start.md`、`diag-182-color-profile.md`（会话期产物，可能已清理） | 本文各"诊断"块的完整版（含逐次时间线、证据数据、完整建议清单） |
 | 管线测试集 | `tests/data/pack4_task2/`（精剪照片 55 张 + timeline.json + waypoints.json + calibration/，入库，LFS；生成与口径见该目录 README） | 回放式测试管线的事实来源：冒烟服务按 timeline 事件序喂照片，完整性由 `tests/replay/test_pack4_dataset.py` 守护 |
-| 对照包 | `实测数据/extracted/pack2-no-thinking/`（#181 的建图污染证据）、`实测数据/extracted/pack3-recolor-fail/`（#182 的过期档案失败证据） | 跨包对比证据：同一根因在未重标定/未示教场景下的失败形态 |
+| 对照包（已废弃） | 原 `实测数据/extracted/pack2-no-thinking/`（#181 的建图污染证据）、`实测数据/extracted/pack3-recolor-fail/`（#182 的过期档案失败证据），2026-08-04 已删除 | 跨包对比证据：同一根因在未重标定/未示教场景下的失败形态（结论以本文诊断块与 issue #181/#182 为留档） |
