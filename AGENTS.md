@@ -225,4 +225,3 @@ Issues 追踪在 GitHub Issues（lscatfish/Embodied-Intelligence），使用 `gh
 ### Domain docs
 
 单上下文布局：领域文档在 `docs/design/`，源码在 `src/embodied_agent/`。详见 `docs/agents/domain.md`。
-
