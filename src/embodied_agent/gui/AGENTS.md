@@ -34,6 +34,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 - `POST /api/eai_box/deploy`：请求体含 `package`（`Literal["bridge","speech"]`，默认 `"bridge"`）与 `force_models`；非法 `package` 返回 HTTP 422。部署为后台任务：校验通过后立即返回 `{"ok": true, "started": true}`；同一时刻只允许一个部署任务，进行中再发返回 HTTP 409。`speech` 走 `SpeechBoxDeployer`（含模型增量同步，首次全量约 1GB），`bridge` 走原 `EaiBoxDeployer`。前端 `EaiBoxPanel` 约每 1.5s 轮询 `GET /api/eai_box/deploy-status` 渲染逐步进度。
 - `GET /api/eai_box/deploy-status`：返回 `{"ok", "running", "steps", "result"}`；`steps` 随部署推进实时追加，`running=false` 时 `result` 为最终结果。
 - `POST /api/eai_box/start|stop|status`：请求体含 `package`，按 `eai-bridge.service` / `eai-speech.service` 选择 systemd 服务。
+  `start` 会先 `systemctl --user stop` 对端语音服务（互斥，issue #237；对端未安装/未运行不阻塞），再启动目标服务；`stop` / `status` 仅操作目标服务。
 - `GET/POST /api/speech/env`：读写 PC 根 `.env` 的 `AUBO_SPEECH_WAKEUP_ENGINE`（选项 `azure` / `kws`；`kws` = sherpa-onnx 中文关键词检测），就绪口径与语音服务 `/health` 一致（见 `gui/ops/speech_env.py`）。`POST` 现在同时把 `AUBO_SPEECH_WAKEUP_ENGINE` 写进 `deploy/linux/speech_dist/.env`，PC 与盒子端推理包配置同源；响应含 `box_env_synced=true` 与提示 `msg`（盒子端推理需重新部署或重启盒子语音服务后生效）。`GET/POST /api/eai_box/speech_env`：直接读写 `deploy/linux/speech_dist/.env`（白名单键见 `gui/ops/speech_box_env.py`）。
 - 前端 `frontend/src/api.js` 与 `SpeechServicePanel.vue`（推理位置选择器）、`EaiBoxPanel.vue`（部署目标/强制重传模型）严格对应上述端点；i18n 键在 `locales/*.json` 的 `speechServicePanel` / `eaiBoxPanel` 下。
 ### 运动配置 REST 契约

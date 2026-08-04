@@ -57,11 +57,14 @@ def _tail_file(path: Path | None, limit: int = 800) -> str:
 LOCAL_DIST = Path(__file__).resolve().parents[4] / "deploy" / "linux" / "bridge_dist"
 
 SERVICE_NAME = "eai-bridge.service"
+# 对端互斥服务（盒子端推理包）：两语音服务抢同一麦克风/喇叭，绝不允许同时运行（issue #237）
+PEER_SERVICE_NAME = "eai-speech.service"
 PC_PROXY_PORT = 18080
 
 UNIT_TEMPLATE = """[Unit]
 Description=EAI_BOX Audio Bridge
 After=network.target
+Conflicts=eai-speech.service
 
 [Service]
 Type=simple
@@ -309,6 +312,12 @@ class EaiBoxDeployer:
         self._step("写 systemd unit", write_cmd)
         # daemon-reload 不需要服务名
         self._step("daemon-reload", "XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user daemon-reload")
+        # 互斥（issue #237）：bridge 与 speech 两语音服务抢同一麦克风/喇叭，
+        # 部署本包即停用对端；对端未安装时命令失败属正常，不阻塞部署
+        self._step(
+            "停用对端语音服务(互斥)",
+            f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user disable --now {PEER_SERVICE_NAME} 2>&1 || true",
+        )
         self._step("enable", _systemctl_cmd("enable"))
         self._step("restart(启动)", _systemctl_cmd("restart"))
 
