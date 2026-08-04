@@ -15,8 +15,6 @@
       "homography_en": "Homography",
       "colorCalib": "颜色标定",
       "colorCalib_en": "Color Calibration",
-      "colorRecognition": "任务二识别调试",
-      "colorRecognition_en": "Task 2 Vision Debug",
       "placementCorrection": "放置校正",
       "motionConfig": "运动配置",
       "debug": "调试",
@@ -40,7 +38,6 @@
     "waiting": "等待指令",
     "task1": "执行任务一",
     "task2": "执行任务二",
-    "color_recognition_debug": "任务二识别调试",
     "error": "异常",
     "all_done": "全部完成"
   },
@@ -400,7 +397,6 @@
     "flows": {
       "task1": "任务一",
       "task2": "任务二",
-      "color_debug": "颜色识别调试",
       "homography": "Homography 标定",
       "placement": "放置校正",
       "manual": "调试与手动",
