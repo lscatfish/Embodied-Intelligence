@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import sys
+from unittest.mock import MagicMock
 
 from embodied_agent.gui.ops.eai_deploy import (
     _SKIP_NAMES,
     LOCAL_DIST,
+    PEER_SERVICE_NAME,
     SERVICE_NAME,
     UNIT_TEMPLATE,
     EaiBoxDeployer,
@@ -16,11 +18,46 @@ from embodied_agent.gui.ops.eai_deploy import (
 )
 
 
+def _fake_ssh_client(commands: list[str]) -> MagicMock:
+    """记录 exec_command 命令并恒返回成功的假 SSH 客户端。"""
+
+    def exec_command(cmd, timeout=None):
+        commands.append(cmd)
+        stdout = MagicMock()
+        stderr = MagicMock()
+        stdout.read.return_value = b""
+        stderr.read.return_value = b""
+        stdout.channel.recv_exit_status.return_value = 0
+        return MagicMock(), stdout, stderr
+
+    client = MagicMock()
+    client.exec_command = exec_command
+    return client
+
+
 def test_unit_template_execstart():
     unit = UNIT_TEMPLATE.format(remote_dir="/home/u/MyProj/bridge_dist")
     assert "ExecStart=/home/u/MyProj/bridge_dist/venv/bin/python /home/u/MyProj/bridge_dist/eai_bridge.py" in unit
     assert "Restart=always" in unit
     assert "WantedBy=default.target" in unit
+
+
+def test_unit_template_conflicts_peer():
+    """issue #237：bridge 与 speech 两语音服务互斥，unit 声明 Conflicts 防手动 start 并存。"""
+    assert f"Conflicts={PEER_SERVICE_NAME}" in UNIT_TEMPLATE
+    assert PEER_SERVICE_NAME == "eai-speech.service"
+
+
+def test_install_service_disables_peer():
+    """issue #237：部署 bridge 时停用对端 speech 服务（对端未安装也不阻塞部署）。"""
+    commands: list[str] = []
+    deployer = EaiBoxDeployer("10.0.0.1", "u", "p")
+    deployer._client = _fake_ssh_client(commands)
+    deployer._install_service()
+    peer_cmds = [c for c in commands if f"disable --now {PEER_SERVICE_NAME}" in c]
+    assert peer_cmds, "安装步骤应包含 disable --now 对端服务"
+    assert "|| true" in peer_cmds[0], "对端未安装时不得阻塞部署"
+    assert all(s["ok"] for s in deployer.steps)
 
 
 def test_systemctl_cmd():

@@ -149,6 +149,33 @@ class TestSpeechStatusBoxMode:
         assert data["location"] == "pc"
 
 
+class TestEaiBoxStartMutex:
+    """issue #237：启动任一语音服务前先停对端（两服务抢同一麦克风/喇叭，不得并存）。"""
+
+    @patch("embodied_agent.gui.api.eai._ssh", new_callable=AsyncMock)
+    def test_start_speech_stops_bridge(self, mock_ssh, client):
+        mock_ssh.return_value = (True, "started")
+        resp = client.post(
+            "/api/eai_box/start", json={"ip": "1.2.3.4", "user": "u", "password": "p", "package": "speech"}
+        )
+        assert resp.status_code == 200
+        command = mock_ssh.call_args[0][3]
+        assert "stop eai-bridge.service" in command
+        assert "start eai-speech.service" in command
+        assert command.index("stop eai-bridge.service") < command.index("start eai-speech.service")
+
+    @patch("embodied_agent.gui.api.eai._ssh", new_callable=AsyncMock)
+    def test_start_bridge_stops_speech(self, mock_ssh, client):
+        mock_ssh.return_value = (True, "started")
+        resp = client.post(
+            "/api/eai_box/start", json={"ip": "1.2.3.4", "user": "u", "password": "p", "package": "bridge"}
+        )
+        assert resp.status_code == 200
+        command = mock_ssh.call_args[0][3]
+        assert "stop eai-speech.service" in command
+        assert "start eai-bridge.service" in command
+
+
 class TestEaiBoxDeployDispatch:
     @staticmethod
     def _wait_deploy_done(client, timeout_s: float = 5.0) -> dict:
@@ -250,4 +277,3 @@ class TestEaiBoxDeployDispatch:
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
         assert "data" in resp.json()
-

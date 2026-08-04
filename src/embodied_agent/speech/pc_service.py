@@ -93,6 +93,22 @@ class AgentEventBus:
             self._clients.discard(client)
 
 
+def dump_asr_debug_wav(dump_dir: Path, audio: np.ndarray, sample_rate: int) -> Path:
+    """把喂给 ASR 的 VAD 段存为 16bit 单声道 wav（issue #237 取证：回放确切输入定位乱码）。
+
+    由 AUBO_SPEECH_DEBUG_DUMP_DIR 开关控制，仅在 speech_end 解码前调用。
+    """
+    dump_dir.mkdir(parents=True, exist_ok=True)
+    path = dump_dir / f"asr_dump_{datetime.now():%Y%m%d_%H%M%S_%f}.wav"
+    pcm16 = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(sample_rate)
+        handle.writeframes(pcm16.tobytes())
+    return path
+
+
 class SpeechPipeline:
     """Orchestrates wake word, VAD, ASR, and TTS on the PC."""
 
@@ -193,6 +209,11 @@ class SpeechPipeline:
             self._last_vad_status = status
             if status == "speech_end":
                 audio = self.session.get_audio()
+                if self.config.debug_dump_dir is not None:
+                    dump_path = await asyncio.get_running_loop().run_in_executor(
+                        None, dump_asr_debug_wav, self.config.debug_dump_dir, audio, self.config.sample_rate
+                    )
+                    logger.info(f"ASR debug wav dumped: {dump_path}")
                 logger.info(f"VAD: speech end, {len(audio) / self.config.sample_rate:.2f}s audio, decoding...")
                 text = await asyncio.get_running_loop().run_in_executor(None, self.asr.decode, audio)
                 logger.info(f"ASR result: {text!r}")

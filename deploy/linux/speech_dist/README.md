@@ -56,6 +56,7 @@ PC 端 `SpeechClient` 只需把地址指向盒子 IP:8765。
 | `AUBO_SPEECH_ASR_PROVIDER` | `cpu` | 推理 provider（只支持 CPU） |
 | `AUBO_SPEECH_ASR_NUM_THREADS` | `4` | ASR 解码线程数 |
 | `AUBO_SPEECH_ASR_IDLE_UNLOAD_S` | `0` | 解码后卸载 ASR 释放内存（>0 启用） |
+| `AUBO_SPEECH_DEBUG_DUMP_DIR` | （空） | 默认关闭；设置为目录后，每个喂给 ASR 的 VAD 段会转储为 `asr_dump_<时间戳>.wav`，用于 issue #237 取证 |
 
 模型路径默认指向 `~/MyProj/speech_models`，如需覆盖在 `.env` 显式配置
 （`AUBO_SPEECH_KEYWORD_MODEL_PATH`、`AUBO_SPEECH_VAD_MODEL_PATH`、`AUBO_SPEECH_ASR_MODEL_DIR`、
@@ -83,3 +84,7 @@ systemd 单元模板唯一来源为部署器内置 `UNIT_TEMPLATE`（`src/embodi
 - 日志经 WS 推 PC 日志采集端口，source=speech；推送断线自动重连、队列满丢弃，不阻塞主循环；
   本地 stderr/journald 仍保留兜底。
 - `venv/`、`data/`、`logs/`、`*.pid` 均为本地生成，不要提交 Git；`.env` 由 PC 编辑并随部署同步。
+- **speech 与 bridge 两语音服务互斥**（issue #237）：`eai-speech.service` 与 `eai-bridge.service`
+  同时运行会抢同一麦克风/喇叭。unit 模板已声明 `Conflicts=eai-bridge.service`，部署/启动 speech 服务
+  前会自动停用对端 bridge 服务；对端未安装/未运行不阻塞。互斥修复生效前需重新部署 speech 包或
+  在部署面板手动停止 bridge。

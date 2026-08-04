@@ -83,6 +83,8 @@ class SpeechConfig(BaseSettings):
         default=0.0,
         description="ASR 解码完成后卸载引擎释放内存：>0 启用，0 禁用（CPU 常驻）",
     )
+    # 调试取证（issue #237）：设置后每个喂给 ASR 的 VAD 段转储为 wav，默认关闭
+    debug_dump_dir: Path | None = Field(default=None, description="ASR 输入音频调试转储目录；None 关闭")
 
     tts_model_path: Path = Field(
         default=MODELS_ROOT / "tts" / "zh" / "zh_CN-huayan-medium.onnx",
