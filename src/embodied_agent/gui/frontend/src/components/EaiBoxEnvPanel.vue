@@ -71,6 +71,14 @@ export default {
     },
   },
   async mounted() {
+    // 目标包跟随推理位置（issue #237：切到盒子端推理后，回本页不应跳回 bridge）；
+    // 与 EaiBoxPanel 部署目标同一口径
+    try {
+      const loc = await api.getInferenceLocation()
+      this.target = loc.location === 'box' ? 'speech' : 'bridge'
+    } catch (e) {
+      console.warn('load inference location failed:', e)
+    }
     await this.load()
     this.formLoaded = true
     this.maybeAutofillHost()
