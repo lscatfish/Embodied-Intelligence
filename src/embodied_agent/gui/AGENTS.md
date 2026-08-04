@@ -38,15 +38,15 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 - 前端 `frontend/src/api.js` 与 `SpeechServicePanel.vue`（推理位置选择器）、`EaiBoxPanel.vue`（部署目标/强制重传模型）严格对应上述端点；i18n 键在 `locales/*.json` 的 `speechServicePanel` / `eaiBoxPanel` 下。
 ### 运动配置 REST 契约
 
-- `GET /api/motion/configuration`：返回 `revision`、五档 ID 列表 `profiles`、完整 `assignments`，以及 45 项 `actions`。动作项字段为 `id`、`flow`、`label`、`default_profile`、`recommended_max`、`risk_level`、`over_recommended`、`override_confirmed`。
+- `GET /api/motion/configuration`：返回 `revision`、五档 ID 列表 `profiles`、完整 `assignments`，以及 36 项 `actions`。动作项字段为 `id`、`flow`、`label`、`default_profile`、`recommended_max`、`risk_level`、`over_recommended`、`override_confirmed`。
 - `PUT /api/motion/configuration`：请求必须提交 `expected_revision`、完整 `assignments` 和 `confirmations`；每项确认绑定 `action_id`、`selected_profile`、`recommended_max` 三元组。成功返回与 GET 相同的 configuration view。
 - revision 冲突返回 HTTP 409，`detail={"reason":"revision_conflict","current_revision":...}`；缺少超档确认返回 HTTP 409，`detail={"reason":"override_confirmation_required","risks":[{"action_id","label","selected_profile","recommended_max"}]}`；其他 `MotionConfigurationError` 返回 HTTP 400，禁止部分保存。
 - `GET /api/motion/profiles` 实时查询 Lua。成功返回 `{"available":true,"profiles":[{"id","joint_velocity","joint_acceleration","end_velocity","end_acceleration"}]}`；查询、连接、I/O 或超时失败仍返回 HTTP 200，body 为 `{"available":false,"profiles":[],"message":"无法读取机器人运动档案"}`。该失败不阻断本地 configuration 的读取或保存。
 - `frontend/src/api.js` 严格一一对应三条端点：`getMotionConfiguration()` → GET configuration，`updateMotionConfiguration(expectedRevision, assignments, confirmations)` → PUT configuration，`getMotionProfiles()` → GET profiles。
-- `/motion` 由 `MotionConfigurationView.vue` 提供：以完整 assignments 创建本地草稿，按七类流程展示 45 项动作；Lua 五档四参数表只读展示。页面支持保存和放弃本地更改。
+- `/motion` 由 `MotionConfigurationView.vue` 提供：以完整 assignments 创建本地草稿，按六类流程展示 36 项动作；Lua 五档四参数表只读展示。页面支持保存和放弃本地更改。
 - 保存发现超档时，一个弹窗集中列出全部风险，确认后提交 `(action_id, selected_profile, recommended_max)` 三元组。revision 409 只提示当前 revision 并保留本地草稿，不自动合并或覆盖；用户明确确认重新加载后才用服务端配置替换草稿。
 - configuration 与 profiles 分别捕获加载错误；Lua profiles 不可读取时显示不可用状态，不阻断本地 configuration 的展示、编辑和保存。
-- 已通过 mock API 浏览器验证桌面端七组 45 项无页面横向溢出、移动端表格内部滚动、超档确认三元组提交、revision 409 草稿保留，以及 profiles 不可用时完整配置仍可编辑；对应 REST 与 `api.js` 静态契约测试为 9 passed、6 warnings。
+- 已通过 mock API 浏览器验证桌面端六组 36 项无页面横向溢出、移动端表格内部滚动、超档确认三元组提交、revision 409 草稿保留，以及 profiles 不可用时完整配置仍可编辑；对应 REST 与 `api.js` 静态契约测试为 9 passed、6 warnings。
 
 ## 构建 / 运行
 
@@ -73,9 +73,8 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
   - `GET /api/calibration/homography/status`：有用途观察位返回 `{"calibrated": bool, "purposes": {purpose: {...}}}`，`calibrated` 仅当全部用途文件夹均有可用层时为 `true`；无用途观察位保持原结构。
   - `POST /api/calibration/homography/layers/default` 请求体加 `purpose`；`DELETE /api/calibration/homography/layers/{waypoint}/{layer}` 加 `purpose` 查询参数。
   - `POST /api/calibration/detect` 请求体加 `purpose`。
-  - 前端：`frontend/src/api.js` 新增 `homographyTargets()`，`homographyStart` 增加第 7 参 `purpose`，`calibDetect` / `homographySetDefault` / `homographyDeleteLayer` 加 `purpose`；`frontend/src/views/HomographyView.vue` 层列表按文件夹分组展示（每组小标题=用途标签），删"用途"列，无"未分组"区，`?waypoint=` 预选兼容裸观察位；`frontend/src/views/CalibrationView.vue` 校核状态聚合用途分组；`ColorRecognitionView.vue` readiness 项显示用途作用域；`SelectionEvidencePanel.vue` 显示"解算层：purpose/layer"；`locales/zh.json` / `en.json` 删除 `homography.layerPurpose` 键。
+  - 前端：`frontend/src/api.js` 新增 `homographyTargets()`，`homographyStart` 增加第 7 参 `purpose`，`calibDetect` / `homographySetDefault` / `homographyDeleteLayer` 加 `purpose`；`frontend/src/views/HomographyView.vue` 层列表按文件夹分组展示（每组小标题=用途标签），删"用途"列，无"未分组"区，`?waypoint=` 预选兼容裸观察位；`frontend/src/views/CalibrationView.vue` 校核状态聚合用途分组；`locales/zh.json` / `en.json` 删除 `homography.layerPurpose` 键。
 - 日志三源格式与文件名前缀见 `log_reader.py` 头注；改格式需同步它。
 - `AppConfig.to_groups()`「运动参数」分组已暴露 `release_settle_s` / `grip_settle_s`（issue #193），设置页可改、`POST /api/config` 保存即热更新（`RobotService` 每次调用实时读 `config`）；前端标签含"勿置 0"提示，置 0 会重新引入 #162 带块上移风险，见 `docs/adr/0002-suction-settle-python-configurable.md`。
 - 路由实例每次 `routes.py::create_router()` 新建（由 `api/router.py` 组合，防测试间闭包残留），勿改回模块级共享实例；领域 adapter 只注册本域端点，不改变公开方法、路径、请求体或响应字段。
 - 机械臂移动面板为共享组件 `frontend/src/components/ArmMovePanel.vue`（原 `ArmDebugPanel.vue`）：`compact` prop 控制模式——精简模式（`compact=true`，位姿/滑块/jog/键盘说明/拍照预览）嵌入 `/calibration`、`/homography`、`/color-calibration` 三个标定页顶部，全量模式在 `/debug`。拍照预览是独立自包含组件 `ArmSnapshot.vue`（面板内嵌：compact 模式放右栏，全量模式放左栏底部；320x200 固定容器 + 点击全屏放大）。键盘 jog 有焦点保护：焦点在 input/textarea/select/contentEditable 上时按键不触发。预览拍照走 `POST /api/camera/snapshot` → `VisionService.capture_preview()`（覆写固定名 `_preview.<扩展名>`，jpeg/jpg 跟随源文件，删 VM 原文件防堆积；失败返回空，路由转 502）；`/api/images` 列表排除 `_` 前缀内部文件、jpeg/jpg 都收。
-

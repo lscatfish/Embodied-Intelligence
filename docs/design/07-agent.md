@@ -1,9 +1,11 @@
 # Agent 主控状态机详细设计
 
 > **实现演进说明（2026-07-30）**：任务二单步装配已提取为小而深的
-> `AssemblyStepExecutor.execute(step)`；正式 `AssemblyTaskRunner` 与仅供 Web 使用的实验性
-> `ColorRecognitionDebugTask` 复用同一业务实现。调试会话纳入 `AgentOrchestrator` 的同一
-> 可取消任务生命周期，但不会扩展为通用会话框架。
+> `AssemblyStepExecutor.execute(step)`；正式 `AssemblyTaskRunner` 通过该执行器执行单步业务。
+
+> **实现演进说明（2026-08-05，issue #240）**：实验性"任务二识别调试"已整体删除：
+> `ColorRecognitionDebugSession/Task`、`EXECUTING_DEBUG` 状态与编排器内相关分支全部移除，
+> 正式任务一/任务二生命周期不受影响。
 
 > **实现演进说明（2026-07-25）**：当前 Agent 实现为 **asyncio 原生 + 服务对象/任务对象** 架构。本文档按
 > `src/embodied_agent/agent/` 下当前代码重写，不再保留早期同步架构的细节。
@@ -87,7 +89,6 @@ class AgentState(Enum):
     WAITING = "waiting"             # 已唤醒，等待语音指令
     EXECUTING_TASK1 = "task1"       # 执行场景识别
     EXECUTING_TASK2 = "task2"       # 执行智能装配
-    EXECUTING_DEBUG = "debug"        # 实验性颜色识别调试的单步执行
     ERROR = "error"                 # 保留状态，当前由 recover_to_idle 直接回 IDLE
     ALL_DONE = "all_done"           # 两个任务都完成
 ```
@@ -305,12 +306,7 @@ async def _run_task(self, task: BaseTask) -> None:
             self.task1_done = True
         elif task.name == "task2":
             self.task2_done = True
-        if task.name == "color_recognition_debug":
-            self._current_task = None
-            self.state = AgentState.IDLE
-            self._push_state()
-        else:
-            await self._finish_task()
+        await self._finish_task()
     else:
         await self._recover_to_idle()
 
@@ -326,12 +322,6 @@ async def _cancel_current_task(self) -> None:
     self._current_task = None
     self.ctx.cancel.end_task()
 ```
-
-颜色识别调试的“下一步”也通过 `_start_task(..., AgentState.EXECUTING_DEBUG)` 创建并跟踪
-`asyncio.Task`，不会在路由中启动无主后台协程。因此现有 `POST /api/task/abort` /
-`handle_stop` / `_cancel_current_task` 能取消正式任务或调试步骤；停止时
-`ColorRecognitionDebugTask` 把内存会话标记为 `cancelled` 并保存已有证据。调试步骤成功后只回
-`IDLE` 等待用户显式触发下一步，不设置 `task2_done`，也不进入 `ALL_DONE`。
 
 任务对象必须继承 `BaseTask`：
 
@@ -504,31 +494,10 @@ class AssemblyStepExecutor:
 
 - **小而深的共享接口**：`AssemblyStepExecutor.execute(step)` 内部完成托盘占用检查、两个观察位运动、开灯拍照、详细定位、抓取、放置、异色复测和 `WorldState` 更新；调用方只收到包含失败枚举、三态确认和两次详细定位证据的 `AssemblyStepResult`。
 - **正式任务拥有正式策略**：`AssemblyTaskRunner` 继续负责任务卡拍照、大模型解析、复述、可选三点建图、进度播报，以及可预期失败后“跳过并继续”的策略。
-- **调试任务拥有调试策略**：`ColorRecognitionDebugTask` 只执行当前会话的一步；任何可预期失败或未预期异常都立即把会话标记为失败并保留结果，不跳过到后续步骤。
 - **复述播报**：解析出装配指令后先语音复诵一遍，让用户确认。
 - **跳过已占用托盘**：通过 `WorldState.is_occupied` 避免重复放置。
 - **缺失方块跳过**：源区找不到对应颜色方块时语音说明并继续下一条。
 - **三态放置确认**：异色通过 `vision.confirm_placed` 得到已确认/异常；同色在当前颜色检测信号下记为“不可判定”，机械臂放置命令正常完成后按完成处理且不播报异常。
-
-### 实验性颜色识别调试会话
-
-`ColorRecognitionDebugSession` 是颜色识别 Web 调试的内存态对象，不属于正式任务模型，也不作为
-通用会话基础设施：
-
-- 新建时必须显式确认物块与托盘已恢复初始现场；步骤数限制为 1～6，方块颜色与目标托盘颜色分别不可重复。
-- 严格预检机器人和视觉真实探活、OpenCV 后端、`source_area_obs` /
-  `target_area_obs` 点位、两个观察位的默认 Homography，以及本次步骤涉及的逐色档案；失败时不运动。
-- 会话状态为 `inactive`、`ready`、`running`、`completed`、`failed`、`cancelled`；同一时间只允许一个活动会话。
-- 用户每次显式触发“下一步”。步骤间保留同一个 `WorldState`，使后续托盘识别能够排除前一步已经放置的同色方块。
-- 每步完成、失败或取消都会把当前会话快照写入 `data/evidence/`；进程重启后会话不恢复。
-- `reset()` 是 ready 态（步间等待）的显式轻量出口（issue #131）：仅 ready 态可用，内部先
-  `cancel()`——当前步标记 cancelled、存证据；随后清空 `_steps`/`_current_index`/`_precheck`/
-  `_error`，状态回 `inactive`，这等同于删除会话，前端旧会话面板随之消失，可直接重新 create。
-  非 ready 态抛 `DebugSessionError("session_not_ready")`（running 态须先走任务中止路径，
-  任务取消会调 `cancel()` 使会话转 cancelled）。注意：既有中止路径
-  （`GuiServer.handle_stop()` → `AgentOrchestrator._handle_stop_locked()`）在 READY 态本就会
-  调 `session.cancel()`，但它同时停止任务并重置机器人，且保留旧会话快照；`reset()` 提供的是
-  不影响任务与机器人的轻量专用出口。
 
 ## 任务完成与 ALL_DONE
 
@@ -630,8 +599,6 @@ src/embodied_agent/agent/
     ├── __init__.py
     ├── base.py           # BaseTask 抽象基类
     ├── scene_task.py     # SceneRecognitionTask
-    ├── assembly_step.py  # AssemblyStepExecutor：正式/调试共享单步业务
-    ├── assembly_task.py  # AssemblyTaskRunner：正式任务二策略
-    └── color_recognition_debug.py
-                           # 实验性内存会话与 ColorRecognitionDebugTask
+    ├── assembly_step.py  # AssemblyStepExecutor：正式任务二单步业务
+    └── assembly_task.py  # AssemblyTaskRunner：正式任务二策略
 ```

@@ -22,7 +22,7 @@
 ## 关键约定
 
 - **后端注入**：`config.vision_backend`（"vm" | "opencv"，定义于 `src/embodied_agent/config.py`，.env 用 `VISION_BACKEND`）在 `src/embodied_agent/cli.py` 组合根处切换——opencv 走 `OpenCVDetectBackend.load_all()`，vm 走 `VmDetectAdapter(vm_client, transform)`（与 RobotService 共享同一 transform 实例）。
-- **后端能力封装**：`DetectBackend` 是两个真实 adapter 共用的唯一检测接缝。原单 adapter 的 `EvidenceBackend` 与 `VisionService.evidence_backend` 已删除；VisionService 在实现内部使用 concrete OpenCV adapter 完成带证据检测、同帧多色检测、标定就绪检查与放置高度解析，调用方只使用 VisionService 的高阶接口。`VisionService.color_calibration_available()` 按当前实际接线判断本地颜色标定能力；`VisionService.runtime_readiness(required_colors)` 是颜色识别调试的公开就绪检查入口，OpenCV 模式返回后端、标定层和逐色档案状态，VM 模式明确返回 `opencv_backend_required`。
+- **后端能力封装**：`DetectBackend` 是两个真实 adapter 共用的唯一检测接缝。原单 adapter 的 `EvidenceBackend` 与 `VisionService.evidence_backend` 已删除；VisionService 在实现内部使用 concrete OpenCV adapter 完成带证据检测、同帧多色检测、标定就绪检查与放置高度解析，调用方只使用 VisionService 的高阶接口。`VisionService.color_calibration_available()` 按当前实际接线判断本地颜色标定能力。
 - **装配位置先验颜色门**：`VisionService.position_prior_colors(required_colors)` 返回可建立装配位置先验的颜色。OpenCV 仅返回已有本地颜色档案的颜色；VM 无法由 PC 检查其内部颜色经验，视 VisionMaster 内部标定有效并保留全部请求颜色。该接口只约束先验采样，正式检测策略不变。
 - **OpenCV 检测策略（显式化）**：`DetectionService.SearchPolicy` 定义三条策略，调用方必须显式选择，禁止静默退化。
   - `PROFILE_THEN_DEFAULT`：有档案用档案，无档案回退默认阈值——**工作检测**与**九点标定采集**使用。有档案且档案路径检出为空时，会用默认阈值做一次旁路试检；若旁路命中则记 warning「颜色档案疑似过期，请重新标定」（action=`color_profile_suspect_stale`），只告警不回退，守住有档案锁死的精度语义（issue #193）。
@@ -40,7 +40,7 @@
   - 层管理接口：调用方只通过 `HomographyCatalog.inspect/inventory/publish/choose_default/discard_layer/discard_waypoint` 管理生命周期；`HomographyModel` 不提供存储兼容包装。删空用途文件夹时目录同步移除。
   - 消费点：`find_tray` / `detect_trays` / `confirm_placed` / `find_tray_detailed` 缺省时按 `tray_floor` 取层解算托盘 XY；`place_anchor_z()` 提供 `tray_block_top` 文件夹默认层的 `anchor_z`，由 `VisionService._wrap_tray` 覆写为 `TrayObject.z`（放置工作高度）。
   - 零跨用途回退（issue #159）：`OpenCVDetectBackend.place_anchor_z` 不再回退默认层，缺槽内物块层返回 `None`；`VisionService._wrap_tray` 在 `place_anchor_z` 为 `None` 时抛 `CalibrationNotReadyError`（`purpose=PURPOSE_TRAY_BLOCK_TOP`）。显式传层的调试/校核路径不做 z 覆写。
-  - 链路签名：`DetectBackend.detect(..., purpose=None)` 携带用途文件夹作用域，`VmDetectAdapter` 忽略该参数（VM 无层概念），`OpenCVDetectBackend` 的 concrete `detect_with_evidence(..., purpose=None)` 在 VisionService 内部使用同一语义。`detect_trays` / `find_tray` / `find_tray_detailed` / `confirm_placed` 同样接受 `purpose`；业务路径缺省为 `tray_floor`，显式传层的调试/校核路径不强制用途。`CalibrationNotReadyError` 带 `purpose` 字段，错误消息含用途标签；`VisionService.runtime_readiness` 返回的用途观察位检查项也带 `purpose` 字段。
+  - 链路签名：`DetectBackend.detect(..., purpose=None)` 携带用途文件夹作用域，`VmDetectAdapter` 忽略该参数（VM 无层概念），`OpenCVDetectBackend` 的 concrete `detect_with_evidence(..., purpose=None)` 在 VisionService 内部使用同一语义。`detect_trays` / `find_tray` / `find_tray_detailed` / `confirm_placed` 同样接受 `purpose`；业务路径缺省为 `tray_floor`，显式传层的调试/校核路径不强制用途。`CalibrationNotReadyError` 带 `purpose` 字段，错误消息含用途标签。
   - `TrayObject.z` 语义：托盘 XY 在底板层解算，但 z 是放置工作高度（槽内物块层文件夹默认层的 `anchor_z`）；显式传层的调试/校核路径不做 z 覆写。
 - **协议扩展方式**：视觉侧改协议（如规划中的 V3：请求携带机器人位姿 x,y,r、VM 直接返回世界坐标）时，新增 `VmProtocolV3` 策略类并注册进 `protocol.py` 的 `_PROTOCOLS` 表，再把 .env 的 `VM_PROTOCOL` 切到新 name——业务层（VisionService/任务对象）不动。
 

@@ -1,9 +1,11 @@
 # 视觉模块详细设计
 
-> ⚠️ **实现演进说明（2026-07-30）**：任务二正式链路与实验性颜色识别调试现已共享
-> `VisionService` 的详细定位接口。定位结果同时携带原图、像素候选、世界坐标和同色消歧证据；
-> `find_block` / `find_tray` 保留为兼容包装。颜色识别调试只允许使用已配置默认
-> Homography 与逐色标定档案的 OpenCV 后端。
+> ⚠️ **实现演进说明（2026-07-30）**：任务二正式链路统一走 `VisionService` 的详细定位接口。
+> 定位结果同时携带原图、像素候选、世界坐标和同色消歧证据；
+> `find_block` / `find_tray` 保留为兼容包装。
+
+> ⚠️ **实现演进说明（2026-08-05，issue #240）**：实验性"任务二识别调试"功能已整体删除，
+> `runtime_readiness` 等调试专用接口随之移除；正式任务二视觉链路不受影响。
 
 > ⚠️ **实现演进说明（2026-07-26）**：本文档已按当前代码重写。现役实现为
 > **asyncio 原生 + `VisionService`/`VmClient` + `VmProtocolV2` 协议策略** 架构。
@@ -183,7 +185,6 @@ class VisionService:
 
     def color_calibration_available(self) -> bool: ...
     def position_prior_colors(self, required_colors: dict[str, set[str]]) -> dict[str, set[str]]: ...
-    def runtime_readiness(self, required_colors: dict[str, set[str]]) -> list[dict]: ...
 
     async def detect_blocks(self, color, capture_pose, *, waypoint, layer=None) -> list[BlockObject]: ...
     async def detect_trays(
@@ -217,14 +218,13 @@ class VisionService:
 - `confirm_placed` 是颜色可区分时的放置后复测：在该托盘拍照位再查一次该颜色托盘。若**找不到清晰的托盘色块**（被放置的方块遮挡或消失），返回 `True` 表示放置成功；若仍能看见托盘，则返回 `False` 表示疑似未放上。方块与托盘同色时不调用该二值复测。
 - `base_position(obj)` 返回后端已经解算出的机器人基坐标 `(x, y)`，供 `WorldState.mark_placed` 记录。
 - `color_calibration_available()` 按当前实际接线返回是否支持本地颜色标定，避免配置已切换但尚未重启接线时误放行。
-- `runtime_readiness(required_colors)` 是颜色识别调试的公开高阶接口：OpenCV 模式返回后端、标定层与逐色档案状态；VM 模式返回 `opencv_backend_required`，不暴露后端对象给调用方。
 - `position_prior_colors(required_colors)` 是装配位置先验的颜色门：OpenCV 仅允许已有本地颜色档案的颜色参与先验采样；VM 视 VisionMaster 内部标定经验为有效，保留全部请求颜色。它不改变正式检测的 HSV/档案策略、Homography 标定、候选过滤或本次任务所需颜色的完整性要求。
 
 ### 检测后端接缝
 
 `src/embodied_agent/vision/backend.py` 只定义 `DetectBackend`。这是一个真实接缝：`VmDetectAdapter` 与 `OpenCVDetectBackend` 两个 adapter 都实现 `detect` / `reload` / `remove`。`detect(..., purpose=None)` 的 `purpose` 表示用途文件夹作用域；VM 无标定层概念，因此忽略 `waypoint` / `layer` / `purpose`，OpenCV 则据此选择 Homography。
 
-原先仅由 OpenCV 实现的 `EvidenceBackend` 以及向调用方暴露具体能力的 `VisionService.evidence_backend` 已删除。带证据检测、同帧多色检测、运行就绪检查和放置工作高度解析仍由 `OpenCVDetectBackend` 提供 concrete 实现，但只在 VisionService 内部使用；业务调用方通过 `detect_*_with_evidence`、`detect_*_multi`、`find_*_detailed` 和 `runtime_readiness` 等 VisionService 高阶接口取得结果。VM 的正式检测行为不变：基础检测继续走 `DetectBackend`，多色检测继续逐色执行。
+原先仅由 OpenCV 实现的 `EvidenceBackend` 以及向调用方暴露具体能力的 `VisionService.evidence_backend` 已删除。带证据检测、同帧多色检测和放置工作高度解析仍由 `OpenCVDetectBackend` 提供 concrete 实现，但只在 VisionService 内部使用；业务调用方通过 `detect_*_with_evidence`、`detect_*_multi`、`find_*_detailed` 等 VisionService 高阶接口取得结果。VM 的正式检测行为不变：基础检测继续走 `DetectBackend`，多色检测继续逐色执行。
 
 ### OpenCV 正式检测与运行元数据
 
@@ -243,8 +243,7 @@ VisionService 的详细定位与同帧多色路径在内部调用 concrete `Open
 5. Homography 把中心与角点解算为世界坐标和世界角度，并应用拍照位姿相对标定位姿的位移补偿。
 6. `OpenCVDetectionBatch` 返回世界坐标对象、像素检测结果、原图路径，以及本次实际使用的 `layer` 和 `color_profile`。
 
-常规检测后端仍允许缺少档案时使用默认 HSV 阈值，以保持既有正式任务和校核工具兼容；实验性颜色识别调试在运动前调用 `VisionService.runtime_readiness`，严格要求
-`source_area_obs` / `target_area_obs` 都存在默认 Homography，且本次步骤涉及的每个观察位/颜色组合都存在逐色档案。任一项缺失则预检失败，绝不通过默认 HSV 降级执行。
+常规检测后端仍允许缺少档案时使用默认 HSV 阈值，以保持既有正式任务和校核工具兼容。
 
 颜色标定路由不属于检测后端接缝：它直接使用 `cli.py` 组合根注入的共享 `DetectionService` 读取颜色档案并执行 `find_candidates`，通过 VisionService 完成拍照和标定写入后的 `reload_calibration`，并调用 `VisionService.color_calibration_available()` 按当前实际接线判断是否支持 OpenCV 本地颜色标定。该调整不改变 `/api/calibration/color/*` 的 REST 路径、请求体或响应字段。
 
@@ -377,7 +376,7 @@ src/embodied_agent/calibration/
 └── homography_sweep.py    # HomographySweepService（扫点会话与求解编排）
 
 src/embodied_agent/gui/
-└── routes.py               # /api/images/*、颜色识别调试会话、标定与业务端点
+└── routes.py               # /api/images/*、标定与业务端点
 
 src/embodied_agent/cli.py   # debug vm / debug robot 命令
 
@@ -391,11 +390,11 @@ tools/vm_smoke_server/
 |--------|----------|------|
 | Agent 主控 / 任务对象 | `vision.find_block(color, pose, waypoint=...)` | 抓取前定位源区方块 |
 | Agent 主控 / 任务对象 | `vision.find_tray(color, pose, waypoint=...)` | 放置前定位目标托盘 |
-| 单步装配 / 颜色识别调试 | `vision.find_*_detailed(...)` | 与正式选择同源的候选、坐标和消歧证据 |
+| 单步装配 | `vision.find_*_detailed(...)` | 与正式选择同源的候选、坐标和消歧证据 |
 | Agent 主控 / 任务对象 | `vision.capture_task_card()` | 任务卡拍照 |
 | Agent 主控 / 任务对象 | `vision.confirm_placed(color, pose)` | 异色放置后的托盘色消失复测 |
 | Agent 主控 | `world.mark_placed(...)` / `world.is_occupied(...)` | 放置记录与占用检查 |
-| 预检 / 颜色识别会话 | `vision.probe()` | 真实探活 |
+| 预检 | `vision.probe()` | 真实探活 |
 | Robot 模块 | 提供 `RobotPose`（`GETPOSE`） | 检测时记录 `capture_pose` |
 | Config | 提供 `vision_host`/`vision_port`/`vision_timeout`/`image_dir`/`vm_protocol`/`vision_capture_cmd` | 初始化与热更新 |
 | GUI | `GET /api/images/{filename}` | 图片展示 |
