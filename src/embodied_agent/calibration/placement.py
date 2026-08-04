@@ -245,6 +245,17 @@ class PlacementSample:
         )
 
 
+def _jsonable(value: Any) -> Any:
+    """递归把非 JSON 原生类型规范化为可序列化形式（元组→列表、字典键→字符串），保证写后回读一致。"""
+    if isinstance(value, tuple):
+        return [_jsonable(item) for item in value]
+    if isinstance(value, list):
+        return [_jsonable(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    return value
+
+
 class PlacementCorrectionStore:
     """以独立 UUID 文件持久化样本；全局校正始终从有效样本派生。"""
 
@@ -271,9 +282,10 @@ class PlacementCorrectionStore:
 
     def save_sample(self, sample: PlacementSample) -> None:
         path = self.samples_dir / f"{sample.id}.json"
-        self._atomic_write(path, sample.to_dict())
+        payload = _jsonable(sample.to_dict())
+        self._atomic_write(path, payload)
         restored = PlacementSample.from_dict(json.loads(path.read_text(encoding="utf-8")))
-        if restored != sample:
+        if restored.to_dict() != payload:
             raise OSError(f"放置校正样本写后校验失败: {sample.id}")
 
     def load_samples(self) -> list[PlacementSample]:

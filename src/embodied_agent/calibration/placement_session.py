@@ -446,7 +446,7 @@ class PlacementCorrectionService:
                 actual_pose=actual,
                 correction=correction,
                 abnormal=abnormal,
-                active=not abnormal,
+                active=True,
                 evidence={},
             )
             try:
@@ -622,16 +622,14 @@ class PlacementCorrectionService:
             return await asyncio.to_thread(self.status_view)
 
     @logged("placement_correction")
-    async def set_sample_activation(self, sample_id: str, *, active: bool, force: bool) -> PlacementSample:
+    async def set_sample_activation(self, sample_id: str, *, active: bool) -> PlacementSample:
         async with self._lock:
             self._reject_active_mutation("切换样本状态")
             sample = await asyncio.to_thread(self._sample, sample_id)
             current_fingerprints = await asyncio.to_thread(self.layer_fingerprints)
             if sample.layer_fingerprints != current_fingerprints:
                 raise PlacementCorrectionError("基础标定已变更，旧样本不能重新启用", status_code=409, reason="stale_sample")
-            if active and sample.abnormal and not force:
-                raise PlacementCorrectionError("异常样本必须二次确认后强制启用", status_code=409, reason="force_required")
-            updated = replace(sample, active=active, forced=bool(active and sample.abnormal and force))
+            updated = replace(sample, active=active)
             try:
                 await asyncio.to_thread(self._store.replace_sample, updated)
                 await asyncio.to_thread(self.refresh_current_correction)
@@ -691,7 +689,7 @@ class PlacementCorrectionService:
         abnormal_now = translation_difference > ABNORMAL_TRANSLATION_M or rotation_difference > ABNORMAL_ROTATION_DEG
         predicted = (
             mean_correction([*self._cached_effective_corrections, live])
-            if session.raw_pose is not None and not abnormal_now
+            if session.raw_pose is not None
             else self._cached_correction
         )
         return {
