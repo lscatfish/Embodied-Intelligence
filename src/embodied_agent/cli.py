@@ -240,17 +240,49 @@ def debug_robot(
     help="网格形状（GridShape 注册名：grid3x3/ring8/cross5/grid4x4）",
 )
 @click.option("--step-mm", default=25.0, show_default=True, type=float, help="网格步长（mm）")
-@click.option("--output-root", default="data/vision_error", show_default=True, help="输出根目录")
-def debug_vision_error(waypoint: str, shape_name: str, step_mm: float, output_root: str) -> None:
+@click.option("--output-root", default=None, help="输出根目录（默认 data/vision_error）")
+@click.option("--ring-bounds", default="0.333,0.667", show_default=True, help="环带内/外界（归一化半径，逗号分隔）")
+@click.option("--min-samples", default=5, show_default=True, type=int, help="单色样本不足警示线")
+def debug_vision_error(
+    waypoint: str, shape_name: str, step_mm: float, output_root: str | None, ring_bounds: str, min_samples: int
+) -> None:
     """视觉误差自一致性测量（issue #255）：网格走位拍照 + 手调补点，六色同帧采样。
 
     色块固定不动，臂在观察平面内 XY 平移采样；同一色块世界坐标散差即视觉链路
     误差。网格走完后进入手调补点（回车拍照、q 结束），全部原图/位姿/样本落盘。
     """
-    asyncio.run(_vision_error_main(waypoint, shape_name, step_mm, output_root))
+    asyncio.run(_vision_error_main(waypoint, shape_name, step_mm, output_root, ring_bounds, min_samples))
 
 
-async def _vision_error_main(waypoint: str, shape_name: str, step_mm: float, output_root: str) -> None:
+def _parse_ring_bounds(raw: str) -> tuple[float, float]:
+    """解析 "内界,外界" 环界参数；格式非法显式报错。"""
+    from embodied_agent.vision.error_analysis import DEFAULT_RING_BOUNDS
+
+    try:
+        inner, outer = (float(part.strip()) for part in raw.split(","))
+    except ValueError:
+        raise SystemExit(
+            f"环界格式非法（应为 内界,外界 如 0.333,0.667）: {raw!r}，默认 {DEFAULT_RING_BOUNDS}"
+        ) from None
+    if not 0 < inner < outer:
+        raise SystemExit(f"环界必须满足 0 < 内界 < 外界: {raw!r}")
+    return (inner, outer)
+
+
+def _echo_station_outcome(outcome) -> None:
+    """站位结果回显（网格/手调两段共用）。"""
+    if outcome.status == "rejected":
+        click.echo(f"  [{outcome.label}] 已拒绝：{outcome.reject_reason}")
+    else:
+        click.echo(
+            f"  [{outcome.label}] 检出 {len(outcome.detected_colors)} 色"
+            + (f"，缺失 {','.join(outcome.missing_colors)}" if outcome.missing_colors else "")
+        )
+
+
+async def _vision_error_main(
+    waypoint: str, shape_name: str, step_mm: float, output_root: str | None, ring_bounds: str, min_samples: int
+) -> None:
     from embodied_agent.config import AppConfig
     from embodied_agent.motion.configuration import LegacyMotionProfiles, MotionConfigurationRepository
     from embodied_agent.motion.executor import MotionManager
@@ -259,7 +291,11 @@ async def _vision_error_main(waypoint: str, shape_name: str, step_mm: float, out
     from embodied_agent.robot.waypoint import WaypointManager
     from embodied_agent.runtime_config import prepare_runtime_config
     from embodied_agent.transform.coordinate import CoordinateTransform
-    from embodied_agent.vision.error_session import VisionErrorSessionError, VisionErrorSessionService
+    from embodied_agent.vision.error_session import (
+        DEFAULT_OUTPUT_ROOT,
+        VisionErrorSessionError,
+        VisionErrorSessionService,
+    )
     from embodied_agent.vision.opencv.backend import CalibrationNotReadyError, OpenCVDetectBackend
     from embodied_agent.vision.opencv.detection_service import DetectionService
     from embodied_agent.vision.protocol import create_protocol
@@ -308,7 +344,9 @@ async def _vision_error_main(waypoint: str, shape_name: str, step_mm: float, out
         waypoint=waypoint,
         shape_name=shape_name,
         step_mm=step_mm,
-        output_root=output_root,
+        output_root=output_root or DEFAULT_OUTPUT_ROOT,
+        ring_bounds=_parse_ring_bounds(ring_bounds),
+        min_samples=min_samples,
     )
     try:
         info = await session.start()
@@ -319,27 +357,14 @@ async def _vision_error_main(waypoint: str, shape_name: str, step_mm: float, out
     click.echo(f"开始网格走位：{info['shape']} {info['grid_points']} 点，步长 {info['step_mm']:.0f}mm")
     await motion.return_to_observation(waypoint)  # 先回观察位，网格偏移以观察位为基准
     for outcome in await session.run_grid():
-        if outcome.status == "rejected":
-            click.echo(f"  [{outcome.label}] 已拒绝：{outcome.reject_reason}")
-        else:
-            click.echo(
-                f"  [{outcome.label}] 检出 {len(outcome.detected_colors)} 色"
-                + (f"，缺失 {','.join(outcome.missing_colors)}" if outcome.missing_colors else "")
-            )
+        _echo_station_outcome(outcome)
 
     click.echo("网格完成。手调补点：jog 到位后回车拍照，输入 q 结束。")
     while True:
         answer = await asyncio.to_thread(input, "回车拍照 / q 结束: ")
         if answer.strip().lower() == "q":
             break
-        outcome = await session.capture_manual()
-        if outcome.status == "rejected":
-            click.echo(f"  [{outcome.label}] 已拒绝：{outcome.reject_reason}")
-        else:
-            click.echo(
-                f"  [{outcome.label}] 检出 {len(outcome.detected_colors)} 色"
-                + (f"，缺失 {','.join(outcome.missing_colors)}" if outcome.missing_colors else "")
-            )
+        _echo_station_outcome(await session.capture_manual())
 
     report_path = await session.finalize()
     click.echo(f"\n报告已生成: {report_path}")
@@ -358,20 +383,28 @@ async def _vision_error_main(waypoint: str, shape_name: str, step_mm: float, out
     show_default=True,
     help="解算算法（可多次指定做 A/B；当前注册：minarect=生产 minAreaRect）",
 )
-def debug_vision_error_recompute(session_dir: str, algorithm_names: tuple[str, ...]) -> None:
+@click.option("--ring-bounds", default="0.333,0.667", show_default=True, help="环带内/外界（归一化半径，逗号分隔）")
+@click.option("--min-samples", default=5, show_default=True, type=int, help="单色样本不足警示线")
+def debug_vision_error_recompute(
+    session_dir: str, algorithm_names: tuple[str, ...], ring_bounds: str, min_samples: int
+) -> None:
     """视觉误差离线重算（issue #255）：对存盘会话用注入算法重新解算并出对比报告。
 
     用完全相同的输入（原图 + 站位位姿 + 标定层）做算法 A/B，无需二次现场测量。
     """
-    asyncio.run(_vision_error_recompute_main(session_dir, algorithm_names))
+    asyncio.run(_vision_error_recompute_main(session_dir, algorithm_names, ring_bounds, min_samples))
 
 
-async def _vision_error_recompute_main(session_dir: str, algorithm_names: tuple[str, ...]) -> None:
+async def _vision_error_recompute_main(
+    session_dir: str, algorithm_names: tuple[str, ...], ring_bounds: str, min_samples: int
+) -> None:
     from embodied_agent.vision.error_recompute import ErrorRecomputeService, RecomputeError, resolve_algorithm
 
     try:
         algorithms = [resolve_algorithm(name) for name in algorithm_names]
-        result = await ErrorRecomputeService().recompute(session_dir, algorithms)
+        result = await ErrorRecomputeService().recompute(
+            session_dir, algorithms, ring_bounds=_parse_ring_bounds(ring_bounds), min_samples=min_samples
+        )
     except RecomputeError as exc:
         raise SystemExit(str(exc)) from exc
     click.echo(f"对比报告: {result.compare_path}")

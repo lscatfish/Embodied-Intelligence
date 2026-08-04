@@ -216,6 +216,21 @@ class VisionErrorSessionService:
             return f"拍照位姿旋转差 {rotation_deg:.2f}° 超过 ±{self._rot_tol}°，请调整姿态后重试该站位"
         return None
 
+    def _expected_pixel(self, color: str, pose: RobotPose) -> tuple[float, float] | None:
+        """掉色色的预期像素位置：该色已有样本世界均值 → 减站位位移 → 单应逆映射回像素。
+
+        该色此前无任何样本时不可得（无均值可算），返回 None。
+        """
+        own = [s for s in self._samples if s.color == color]
+        if not own:
+            return None
+        mean_x = sum(s.world_x_mm for s in own) / len(own)
+        mean_y = sum(s.world_y_mm for s in own) / len(own)
+        calib = self._calibration.calibration_pose
+        plane_x = mean_x - (pose.x - calib.x) * 1000.0
+        plane_y = mean_y - (pose.y - calib.y) * 1000.0
+        return self._calibration.model.inverse_transform(plane_x, plane_y)
+
     async def _capture_station(self, kind: str, label: str, offset_mm: tuple[float, float] | None) -> StationOutcome:
         """单站位：位姿门槛 → 六色同帧检测 → 样本/缺失记录 → 原图与位姿落盘。"""
         index = len(self._stations)
@@ -256,7 +271,16 @@ class VisionErrorSessionService:
         for color in self._colors:
             batch = batches[color]
             if not batch.objects:
-                self._missing.append(MissingEvent(color=color, station_index=index, station_label=label))
+                expected = self._expected_pixel(color, pose)
+                self._missing.append(
+                    MissingEvent(
+                        color=color,
+                        station_index=index,
+                        station_label=label,
+                        expected_u=expected[0] if expected else None,
+                        expected_v=expected[1] if expected else None,
+                    )
+                )
                 missed.append(color)
                 continue
             det = batch.detections[0]  # 与 objects[0] 平行（同一次检测循环产出）
@@ -346,6 +370,8 @@ class VisionErrorSessionService:
                     "color": m.color,
                     "station_index": m.station_index,
                     "station_label": m.station_label,
+                    "expected_u": m.expected_u,
+                    "expected_v": m.expected_v,
                     "image": self._stations[m.station_index].image,
                 }
                 for m in self._missing

@@ -196,3 +196,26 @@ class TestReportText:
         assert data["image_width"] == W and data["image_height"] == H
         assert data["colors"][0]["color"] == "RED"
         assert data["colors"][0]["sample_count"] == 1
+
+
+class TestMissingExpectedPixel:
+    def test_expected_pixel_rendered_in_missing_detail(self):
+        """掉色事件带预期像素 → 报告出缺失明细段（spec：缺失事件含站位与像素预期区域）。"""
+        samples = [
+            _sample("RED", 0, 640, 480, 100.0, 200.0),
+            _sample("RED", 2, 640, 480, 101.0, 200.0),
+        ]
+        missing = [
+            MissingEvent(color="RED", station_index=1, station_label="station-1", expected_u=150.0, expected_v=100.0)
+        ]
+        text = _analyzer().analyze(samples, missing).render_text()
+        assert "缺失明细" in text
+        assert "预期像素=(150.0,100.0)" in text
+
+    def test_no_expected_pixel_no_detail_section(self):
+        """预期像素不可得（该色无既有样本）→ 不出缺失明细段，只记缺失站位。"""
+        samples = [_sample("RED", 0, 640, 480, 100.0, 200.0)]
+        missing = [MissingEvent(color="GREEN", station_index=0, station_label="station-0")]
+        text = _analyzer().analyze(samples, missing).render_text()
+        assert "缺失站位" in text
+        assert "缺失明细" not in text

@@ -100,6 +100,22 @@ class _StubBackend(OpenCVDetectBackend):
         return [dict(det) for det in self._per_color.get(to_en(color), [])]
 
 
+class _FirstOnlyBackend(_StubBackend):
+    """某色仅首次调用检出（之后掉色）：掉色预期像素反投影测试用。"""
+
+    def __init__(self, image_dir, vm, color, det):
+        super().__init__(image_dir, vm, {})
+        self._once = {color: det}
+
+    def _detect_sync(self, path, color, waypoint=None):
+        from embodied_agent.vision.colors import to_en
+
+        key = to_en(color)
+        if key in self._once:
+            return [dict(self._once.pop(key))]
+        return []
+
+
 def _det(u: float, v: float) -> dict:
     return {
         "center_u": u,
@@ -283,6 +299,47 @@ class TestPersistence:
         data = json.loads((tmp_path / "vision_error" / "session" / "samples.json").read_text(encoding="utf-8"))
         assert all(station["status"] == "rejected" for station in data["stations"])
         assert data["stations"][0]["reject_reason"]
+
+
+class TestMissingExpectedPixel:
+    @pytest.mark.asyncio
+    async def test_missing_event_expected_pixel_backprojected(self, tmp_path):
+        """掉色事件含预期像素（spec：含站位与像素预期区域）：该色世界均值 → 减站位位移 → 单应逆映射。
+
+        stub 单应：像素*0.5=mm。RED 仅站位 0（偏移 -25,-25mm）检出，像素(200,100)
+        → 世界(75,25)；站位 1（偏移 0,-25mm）掉色 → 预期平面(75,50) → 像素(150,100)。
+        从未检出的颜色预期像素为 None。
+        """
+        image_dir = tmp_path / "images"
+        image_dir.mkdir()
+        vm = _CaptureVm(image_dir)
+        backend = _FirstOnlyBackend(image_dir, vm, "RED", _det(200.0, 100.0))
+        robot = _FakeRobot()
+        motion = _FakeMotion(robot)
+        session = VisionErrorSessionService(
+            robot=robot,
+            backend=backend,
+            motion=motion,
+            waypoint="source_area_obs",
+            step_mm=25.0,
+            output_dir=tmp_path / "vision_error" / "session",
+        )
+        await session.start()
+        await session.run_grid()
+
+        red_missing = [m for m in session.missing if m.color == "RED"]
+        assert len(red_missing) == 8  # 9 站位仅首站检出
+        first = red_missing[0]  # 站位 1（偏移 0,-25mm）
+        assert first.expected_u == pytest.approx(150.0)
+        assert first.expected_v == pytest.approx(100.0)
+        never_seen = [m for m in session.missing if m.color == "PURPLE"]
+        assert never_seen
+        assert all(m.expected_u is None and m.expected_v is None for m in never_seen)
+
+        payload = json.loads((session.output_dir / "samples.json").read_text(encoding="utf-8"))
+        red_entry = next(m for m in payload["missing"] if m["color"] == "RED")
+        assert red_entry["expected_u"] == pytest.approx(150.0)
+        assert red_entry["expected_v"] == pytest.approx(100.0)
 
 
 class TestStartValidation:

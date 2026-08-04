@@ -65,6 +65,14 @@ class HomographyModel:
         result = cv2.perspectiveTransform(point, self._matrix)
         return (float(result[0, 0, 0]), float(result[0, 0, 1]))
 
+    def inverse_transform(self, x_mm: float, y_mm: float) -> tuple[float, float]:
+        """世界坐标 (mm) → 像素（单应逆映射）。未标定时抛 RuntimeError。"""
+        if self._matrix is None:
+            raise RuntimeError("HomographyModel 未标定，无法执行逆变换")
+        point = np.array([[[x_mm, y_mm]]], dtype=np.float64)
+        result = cv2.perspectiveTransform(point, np.linalg.inv(self._matrix))
+        return (float(result[0, 0, 0]), float(result[0, 0, 1]))
+
     def transform_angle(self, corners_px: list[tuple[float, float]]) -> float:
         """4 角点像素 → 世界系角度（度）。取第一条边方向。"""
         world_pts = [self.transform(u, v) for u, v in corners_px]

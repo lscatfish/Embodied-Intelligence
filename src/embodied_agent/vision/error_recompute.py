@@ -20,7 +20,14 @@ import cv2
 
 from embodied_agent.calibration.homography_catalog import CALIB_DIR, HomographyCatalog, StoredLayer
 from embodied_agent.robot.pose import RobotPose
-from embodied_agent.vision.error_analysis import ErrorAnalysisReport, ErrorAnalyzer, ErrorSample, MissingEvent
+from embodied_agent.vision.error_analysis import (
+    DEFAULT_MIN_SAMPLES,
+    DEFAULT_RING_BOUNDS,
+    ErrorAnalysisReport,
+    ErrorAnalyzer,
+    ErrorSample,
+    MissingEvent,
+)
 from embodied_agent.vision.error_session import SIX_COLORS
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 
@@ -97,10 +104,19 @@ class ErrorRecomputeService:
         try:
             scope = self._catalog.inspect(waypoint).scope(None)
             return scope.resolve(payload.get("layer"))
-        except Exception as exc:
+        except (ValueError, LookupError) as exc:
+            # 目录层领域错误（InvalidLayerScopeError/LayerNotFoundError/无标定目录/层格式无效）
+            # 均为 ValueError/LookupError 子类；编程错误（TypeError/AttributeError 等）不上包，直接上浮
             raise RecomputeError(f"观察位 {waypoint} 的标定层解析失败: {exc}") from exc
 
-    async def recompute(self, session_dir: str | Path, algorithms: list[SolveAlgorithm]) -> RecomputeResult:
+    async def recompute(
+        self,
+        session_dir: str | Path,
+        algorithms: list[SolveAlgorithm],
+        *,
+        ring_bounds: tuple[float, float] = DEFAULT_RING_BOUNDS,
+        min_samples: int = DEFAULT_MIN_SAMPLES,
+    ) -> RecomputeResult:
         """对存盘会话逐算法重新解算并出对比报告。"""
         session_dir = Path(session_dir)
         payload = await asyncio.to_thread(self._load_session, session_dir)
@@ -117,7 +133,9 @@ class ErrorRecomputeService:
             colors = list(SIX_COLORS)
 
         # 存盘样本报告（对比基准列）
-        analyzer = ErrorAnalyzer(image_width=width, image_height=height)
+        analyzer = ErrorAnalyzer(
+            image_width=width, image_height=height, ring_bounds=ring_bounds, min_samples=min_samples
+        )
         stored_samples = [
             ErrorSample(
                 color=s["color"],
@@ -131,7 +149,13 @@ class ErrorRecomputeService:
             for s in payload["samples"]
         ]
         stored_missing = [
-            MissingEvent(color=m["color"], station_index=m["station_index"], station_label=m["station_label"])
+            MissingEvent(
+                color=m["color"],
+                station_index=m["station_index"],
+                station_label=m["station_label"],
+                expected_u=m.get("expected_u"),
+                expected_v=m.get("expected_v"),
+            )
             for m in payload["missing"]
         ]
         stored_report = analyzer.analyze(stored_samples, stored_missing)
@@ -180,8 +204,15 @@ class ErrorRecomputeService:
             for color in colors:
                 detections = await asyncio.to_thread(algorithm.detect, image, color, waypoint)
                 if not detections:
+                    expected = self._expected_pixel(samples, color, layer, dx_mm, dy_mm)
                     missing.append(
-                        MissingEvent(color=color, station_index=station["index"], station_label=station["label"])
+                        MissingEvent(
+                            color=color,
+                            station_index=station["index"],
+                            station_label=station["label"],
+                            expected_u=expected[0] if expected else None,
+                            expected_v=expected[1] if expected else None,
+                        )
                     )
                     continue
                 det = max(detections, key=lambda d: d.get("area", 0.0))  # 取最大面积候选（同生产 detections[0] 语义）
@@ -198,6 +229,18 @@ class ErrorRecomputeService:
                     )
                 )
         return samples, missing
+
+    @staticmethod
+    def _expected_pixel(
+        samples: list[ErrorSample], color: str, layer: StoredLayer, dx_mm: float, dy_mm: float
+    ) -> tuple[float, float] | None:
+        """掉色色的预期像素位置：该算法本轮该色世界均值 → 减站位位移 → 单应逆映射。"""
+        own = [s for s in samples if s.color == color]
+        if not own:
+            return None
+        mean_x = sum(s.world_x_mm for s in own) / len(own) - dx_mm
+        mean_y = sum(s.world_y_mm for s in own) / len(own) - dy_mm
+        return layer.model.inverse_transform(mean_x, mean_y)
 
     @staticmethod
     def _render_compare(

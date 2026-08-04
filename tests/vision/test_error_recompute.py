@@ -59,6 +59,17 @@ class _AlgoB:
         return [_det(200.0, 100.0) if image.mean() < 128 else _det(220.0, 100.0)]
 
 
+class _AlgoC:
+    """算法 C：RED 仅暗图（站位 0）检出、亮图掉色；GREEN 两站恒检出。"""
+
+    name = "algo_c"
+
+    def detect(self, image, color, waypoint):
+        if color == "RED":
+            return [_det(200.0, 100.0)] if image.mean() < 128 else []
+        return [_det(400.0, 300.0)]
+
+
 def _make_session_dir(tmp_path):
     """构造存盘会话：2 站位（±25mm 偏移）× RED/GREEN 两色。
 
@@ -187,3 +198,54 @@ class TestOfflineRecompute:
         service = ErrorRecomputeService(catalog=HomographyCatalog(tmp_path / "homography"))
         with pytest.raises(RecomputeError):
             await service.recompute(tmp_path / "nonexistent", [_AlgoA()])
+
+    @pytest.mark.asyncio
+    async def test_uncalibrated_waypoint_raises_recompute_error(self, tmp_path):
+        """目录层领域错误仍包装为 RecomputeError（except 收窄后不回退；编程错误不上包）。"""
+        from embodied_agent.vision.error_recompute import RecomputeError
+
+        session_dir, catalog = _make_session_dir(tmp_path)
+        payload_path = session_dir / "samples.json"
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        payload["waypoint"] = "nowhere_obs"
+        payload_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+        with pytest.raises(RecomputeError):
+            await ErrorRecomputeService(catalog=catalog).recompute(session_dir, [_AlgoA()])
+
+    @pytest.mark.asyncio
+    async def test_algorithm_missing_event_has_expected_pixel(self, tmp_path):
+        """算法路径掉色也含预期像素：该算法本轮该色世界均值 → 减站位位移 → 单应逆映射。
+
+        RED 站位 0（暗图）像素(200,100) → 世界(75,25)；站位 1（亮图，偏移 +25,+25mm）
+        掉色 → 预期平面(50,0) → 像素(100,0)。
+        """
+        session_dir, catalog = _make_session_dir(tmp_path)
+        service = ErrorRecomputeService(catalog=catalog)
+
+        result = await service.recompute(session_dir, [_AlgoC()])
+
+        text = result.algorithm_reports["algo_c"].render_text()
+        assert "预期像素=(100.0,0.0)" in text
+
+    @pytest.mark.asyncio
+    async def test_stored_missing_expected_pixel_roundtrip(self, tmp_path):
+        """存盘缺失事件的预期像素原样进入存盘基准报告。"""
+        session_dir, catalog = _make_session_dir(tmp_path)
+        payload_path = session_dir / "samples.json"
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        payload["missing"].append(
+            {
+                "color": "RED",
+                "station_index": 2,
+                "station_label": "manual-0",
+                "expected_u": 150.0,
+                "expected_v": 100.0,
+                "image": "station_000.jpeg",
+            }
+        )
+        payload_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+        result = await ErrorRecomputeService(catalog=catalog).recompute(session_dir, [_AlgoA()])
+
+        assert "预期像素=(150.0,100.0)" in result.stored_report.render_text()

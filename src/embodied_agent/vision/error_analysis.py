@@ -43,11 +43,26 @@ class ErrorSample:
 
 @dataclass(frozen=True)
 class MissingEvent:
-    """掉色事件：某站位某颜色未检出（不报错，只记录）。"""
+    """掉色事件：某站位某颜色未检出（不报错，只记录）。
+
+    expected_u/expected_v：该色的预期像素位置（由该色已有样本的世界均值
+    反投影回当前站位像素系）；该色此前无任何样本时不可得，为 None。
+    """
 
     color: str
     station_index: int
     station_label: str
+    expected_u: float | None = None
+    expected_v: float | None = None
+
+
+@dataclass(frozen=True)
+class AnalyzedSample:
+    """样本 + 其分析结果（偏差/环带随样本成对存放，不依赖对象身份键）。"""
+
+    sample: ErrorSample
+    deviation_mm: float
+    ring: str
 
 
 @dataclass(frozen=True)
@@ -111,18 +126,16 @@ class ErrorAnalysisReport:
         self,
         *,
         colors: list[ColorAnalysis],
-        samples: list[ErrorSample],
-        deviations: dict[int, float],  # id(sample) → 偏差 mm（逐样本明细用）
+        samples: list[AnalyzedSample],
+        missing: list[MissingEvent],
         image_width: int,
         image_height: int,
         ring_bounds: tuple[float, float],
         min_samples: int,
-        rings_of: dict[int, str],  # id(sample) → 环带名
     ):
         self._colors = colors
         self._samples = samples
-        self._deviations = deviations
-        self._rings_of = rings_of
+        self._missing = missing
         self.image_width = image_width
         self.image_height = image_height
         self.ring_bounds = ring_bounds
@@ -182,20 +195,29 @@ class ErrorAnalysisReport:
                     )
             if color.missing_stations:
                 lines.append(f"  缺失站位: {list(color.missing_stations)}")
+                expected_lines = [
+                    f"    {m.station_label}: 预期像素=({m.expected_u:.1f},{m.expected_v:.1f})"
+                    for m in self._missing
+                    if m.color == color.color and m.expected_u is not None and m.expected_v is not None
+                ]
+                if expected_lines:
+                    lines.append("  缺失明细（预期像素位置由该色世界均值反投影）:")
+                    lines.extend(expected_lines)
             if color.persistent_missing_from is not None:
                 last = color.detected_stations[-1] if color.detected_stations else None
                 lines.append(f"  可检出边界: 最后检出站位 {last}，自站位 {color.persistent_missing_from} 起持续缺失")
             for warning in color.warnings:
                 lines.append(f"  ⚠ {warning}")
-            color_samples = [s for s in self._samples if s.color == color.color]
+            color_samples = [a for a in self._samples if a.sample.color == color.color]
             if color_samples:
                 lines.append("  逐样本明细:")
-                for sample in color_samples:
+                for analyzed in color_samples:
+                    sample = analyzed.sample
                     lines.append(
                         f"    {sample.station_label}: 像素=({sample.pixel_u:.1f},{sample.pixel_v:.1f}) "
                         f"世界=({sample.world_x_mm:.2f},{sample.world_y_mm:.2f})mm "
-                        f"偏差={self._fmt(self._deviations.get(id(sample)))}mm "
-                        f"环带={self._rings_of.get(id(sample), '-')}"
+                        f"偏差={analyzed.deviation_mm:.3f}mm "
+                        f"环带={analyzed.ring}"
                     )
             lines.append("")
         return "\n".join(lines)
@@ -226,10 +248,10 @@ class ErrorAnalyzer:
         radius = math.hypot(pixel_u - self._width / 2, pixel_v - self._height / 2)
         normalized = radius / (math.hypot(self._width, self._height) / 2)
         if normalized < self._ring_bounds[0]:
-            return "内环"
+            return RING_NAMES[0]
         if normalized < self._ring_bounds[1]:
-            return "中环"
-        return "外环"
+            return RING_NAMES[1]
+        return RING_NAMES[2]
 
     @staticmethod
     def _deviation_stats(deviations: list[float]) -> tuple[float | None, float | None, float | None]:
@@ -245,8 +267,7 @@ class ErrorAnalyzer:
             if item.color not in color_order:
                 color_order.append(item.color)
 
-        deviations: dict[int, float] = {}
-        rings_of: dict[int, str] = {}
+        analyzed: list[AnalyzedSample] = []
         colors: list[ColorAnalysis] = []
         for color in color_order:
             own = [s for s in samples if s.color == color]
@@ -257,14 +278,20 @@ class ErrorAnalyzer:
             if own:
                 mean_x = mean(s.world_x_mm for s in own)
                 mean_y = mean(s.world_y_mm for s in own)
-                for sample in own:
-                    deviations[id(sample)] = math.hypot(sample.world_x_mm - mean_x, sample.world_y_mm - mean_y)
-                    rings_of[id(sample)] = self.ring_of(sample.pixel_u, sample.pixel_v)
-                own_devs = [deviations[id(s)] for s in own]
+                own_analyzed = [
+                    AnalyzedSample(
+                        sample=s,
+                        deviation_mm=math.hypot(s.world_x_mm - mean_x, s.world_y_mm - mean_y),
+                        ring=self.ring_of(s.pixel_u, s.pixel_v),
+                    )
+                    for s in own
+                ]
+                analyzed.extend(own_analyzed)
+                own_devs = [a.deviation_mm for a in own_analyzed]
                 mean_dev, max_dev, std_dev = self._deviation_stats(own_devs)
                 rings = []
                 for ring_name in RING_NAMES:
-                    ring_devs = [deviations[id(s)] for s in own if rings_of[id(s)] == ring_name]
+                    ring_devs = [a.deviation_mm for a in own_analyzed if a.ring == ring_name]
                     r_mean, r_max, r_std = self._deviation_stats(ring_devs)
                     rings.append(
                         RingStats(
@@ -306,9 +333,8 @@ class ErrorAnalyzer:
 
         return ErrorAnalysisReport(
             colors=colors,
-            samples=list(samples),
-            deviations=deviations,
-            rings_of=rings_of,
+            samples=analyzed,
+            missing=list(missing),
             image_width=self._width,
             image_height=self._height,
             ring_bounds=self._ring_bounds,
@@ -320,6 +346,7 @@ __all__ = [
     "DEFAULT_MIN_SAMPLES",
     "DEFAULT_RING_BOUNDS",
     "RING_NAMES",
+    "AnalyzedSample",
     "ColorAnalysis",
     "ErrorAnalysisReport",
     "ErrorAnalyzer",
