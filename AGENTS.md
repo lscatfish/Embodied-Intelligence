@@ -36,10 +36,10 @@ uv run ruff format src/ tests/
 uv run embodied-agent --help
 
 # 视觉误差自一致性测量（issue #255，现场调试用，需机械臂+VM 在线）
-uv run embodied-agent debug vision-error [--waypoint source_area_obs] [--shape grid3x3] [--step-mm 25]
+uv run embodied-agent debug vision-error [--waypoint source_area_obs] [--shape grid3x3] [--step-mm 25] [--ring-bounds 0.333,0.667] [--min-samples 5]
 
 # 视觉误差离线重算（算法 A/B，对存盘会话重新解算出对比报告）
-uv run embodied-agent debug vision-error-recompute data/vision_error/<时间戳> [--algorithm minarect]
+uv run embodied-agent debug vision-error-recompute data/vision_error/<时间戳> [--algorithm minarect] [--ring-bounds 0.333,0.667] [--min-samples 5]
 ```
 
 ## 架构概览
