@@ -15,12 +15,18 @@ from fastapi.testclient import TestClient
 
 from embodied_agent.config import AppConfig
 from embodied_agent.debug.router import create_debug_router
+from embodied_agent.robot.operation_gate import RobotOperationGate
 from embodied_agent.robot.pose import RobotPose
 
 
-def _make_client(*, connected=True, pose=None, waypoints=None):
-    """构造 TestClient + mock gui + 真实 config（save 打桩不写 .env）。pose 默认一个安全位姿。"""
+def _make_client(*, connected=True, pose=None, waypoints=None, gate=None):
+    """构造 TestClient + mock gui + 真实 config（save 打桩不写 .env）。pose 默认一个安全位姿。
+
+    gate：真实 RobotOperationGate 实例。None 时 MagicMock 属性走"从不占锁"路径（兼容既有测试）。
+    """
     gui = MagicMock()
+    if gate is not None:
+        gui.robot_operation_gate = gate
     gui._orchestrator = MagicMock()
     ctx = gui._orchestrator.ctx
     robot = ctx.robot
@@ -498,3 +504,72 @@ class TestArmCommand:
         client = TestClient(app)
         resp = client.post("/api/debug/arm/command", json={"command": "GRIP"})
         assert resp.status_code == 503
+
+
+class TestArmLockScope:
+    """独占锁只覆盖写端点：只读/纯配置端点（pose/status/limits）不被锁误伤。
+
+    锁挂载范围回归：前端 250ms 并行轮询 pose+status 不应互相 409（面板曾显示"未连接"），
+    轮询也不应占用锁导致用户 jog 误报"被 debug:xxx 占用"；写端点仍需与外部流程互斥。
+    """
+
+    def _busy_client(self, owner="task:搬运"):
+        """构造 gate 已被外部流程占用（Agent 任务）的 client。"""
+        gate = RobotOperationGate()
+        gate.acquire(owner)
+        client, _, _ = _make_client(gate=gate)
+        return client, owner
+
+    def test_status_not_blocked_when_busy(self):
+        client, _ = self._busy_client()
+        resp = client.get("/api/debug/arm/status")
+        assert resp.status_code == 200
+        assert resp.json()["connected"] is True
+
+    def test_pose_not_blocked_when_busy(self):
+        client, _ = self._busy_client()
+        resp = client.get("/api/debug/arm/pose")
+        assert resp.status_code == 200
+
+    def test_get_limits_not_blocked_when_busy(self):
+        client, _ = self._busy_client()
+        resp = client.get("/api/debug/arm/limits")
+        assert resp.status_code == 200
+
+    def test_jog_blocked_when_busy_409(self):
+        client, owner = self._busy_client()
+        resp = client.post("/api/debug/arm/jog", json={"axis": "x", "dir": 1, "step": 10})
+        assert resp.status_code == 409
+        assert f"被 {owner} 占用" in resp.json()["detail"]
+
+    def test_jog_allowed_when_gate_free(self):
+        client, _, _ = _make_client(gate=RobotOperationGate())
+        resp = client.post("/api/debug/arm/jog", json={"axis": "x", "dir": 1, "step": 10})
+        assert resp.status_code == 200
+
+    @pytest.mark.parametrize(
+        ("path", "payload"),
+        [
+            ("/api/debug/arm/goto", {"name": "home"}),
+            ("/api/debug/arm/save", {"name": "test_wp"}),
+            ("/api/debug/arm/home", {}),
+            ("/api/debug/arm/grip", {}),
+            ("/api/debug/arm/release", {}),
+            ("/api/debug/arm/light", {"on": True}),
+            ("/api/debug/arm/goto_pose", {"x": 300, "y": 0, "z": 150, "rx": 0, "ry": 0, "rz": 0}),
+            ("/api/debug/arm/command", {"command": "GRIP"}),
+        ],
+    )
+    def test_write_endpoints_blocked_when_busy_409(self, path, payload):
+        """除 /jog 外其余带锁写端点：gate 被外部占用时同样 409（逐端点验证锁已挂载）。"""
+        client, owner = self._busy_client()
+        resp = client.post(path, json=payload)
+        assert resp.status_code == 409
+        assert f"被 {owner} 占用" in resp.json()["detail"]
+
+    def test_post_limits_not_blocked_when_busy(self):
+        """POST /limits 是纯配置写、与机械臂状态无关，gate 被占用时不应被锁误伤。"""
+        client, _ = self._busy_client()
+        resp = client.post("/api/debug/arm/limits", json={"z_lower_m": 0.02})
+        assert resp.status_code == 200
+        assert resp.json()["z_lower_m"] == pytest.approx(0.02)
