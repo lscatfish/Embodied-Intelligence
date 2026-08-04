@@ -43,7 +43,7 @@ class TestSpeedGearProtocol:
     async def test_motion_speed_gear_and_legacy_default(self, smoke_server):
         state, port = smoke_server
 
-        assert await _send_recv(port, "HOME,fast") == "OK"
+        assert await _send_recv(port, "DESCEND,0.01,fast") == "OK"
         assert state.speed_gear == "FAST"
 
         assert await _send_recv(port, "DESCEND,0.01") == "OK"
@@ -157,15 +157,7 @@ class TestRotateRel:
         assert resp == "ERROR,BAD_ARGS"
 
 
-class TestHomeAndIO:
-    @pytest.mark.asyncio
-    async def test_home_resets_pose(self, smoke_server):
-        state, port = smoke_server
-        await _send_recv(port, "MOVEJ,0.5,0.1,0.3,1.0,0.0,0.0,0.0")
-        resp = await _send_recv(port, "HOME")
-        assert resp == "OK"
-        assert state.pose == pytest.approx(list(state.home))
-
+class TestIO:
     @pytest.mark.asyncio
     async def test_grip_release(self, smoke_server):
         state, port = smoke_server
@@ -217,6 +209,13 @@ class TestErrorHandling:
         _, port = smoke_server
         resp = await _send_recv(port, "FLY_TO_MOON")
         assert resp == "ERROR,UNKNOWN_CMD,FLY_TO_MOON"
+
+    @pytest.mark.asyncio
+    async def test_home_command_removed(self, smoke_server):
+        """issue #238：HOME 命令已从协议删除，发 HOME 视为未知命令。"""
+        _, port = smoke_server
+        resp = await _send_recv(port, "HOME")
+        assert resp == "ERROR,UNKNOWN_CMD,HOME"
 
     @pytest.mark.asyncio
     async def test_empty_line(self, smoke_server):

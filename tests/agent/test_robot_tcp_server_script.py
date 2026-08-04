@@ -29,16 +29,23 @@ def test_motion_commands_use_arrival_confirmation_before_ok():
     absolute = section(text, "function execute_absolute_move", "function execute_relative_move")
     relative = section(text, "function execute_relative_move", 'print("TCP server script started")')
     rotate = section(text, 'elseif (command == "ROTATE_REL")', 'elseif (command == "DESCEND")')
-    home = section(text, 'elseif (command == "HOME")', 'elseif (command == "GRIP")')
 
     assert "execute_blocking_motion(joint, move_fn)" in absolute
     assert "execute_blocking_motion(joint, move_line)" in relative
     assert "execute_blocking_motion(joint, move_line)" in rotate
-    assert "execute_blocking_motion(home_joint, move_joint)" in home
 
-    for command_section in (absolute, relative, rotate, home):
+    for command_section in (absolute, relative, rotate):
         assert command_section.index("execute_blocking_motion") < command_section.index('send_message("OK")')
         assert 'send_message("ERROR,MOTION_TIMEOUT")' in command_section
+
+
+def test_home_command_and_startup_capture_removed():
+    """issue #238：HOME 命令与启动捕获块已整体移除（死码清理）。"""
+    text = load_script()
+
+    assert 'elseif (command == "HOME")' not in text
+    assert "home_joint" not in text
+    assert "startup_waypoint" not in text
 
 
 def test_suction_uses_verified_tool_output_and_stabilization_delay():
@@ -99,7 +106,6 @@ def test_adjustable_parameters_are_grouped_before_functions():
     for parameter in expected_parameters:
         assert parameter in config
 
-    assert "HOME 位置在脚本启动时记录" in config
     assert "首次调试必须使用低速" in config
 
 
@@ -166,6 +172,5 @@ def test_all_motion_commands_have_optional_gear_field_indexes():
         "ROTATE_REL = 5",
         "DESCEND = 3",
         "ASCEND = 3",
-        "HOME = 2",
     ):
         assert definition in gear_fields

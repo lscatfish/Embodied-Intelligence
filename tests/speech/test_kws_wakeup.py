@@ -25,7 +25,7 @@ from embodied_agent.speech.engines.kws_wakeup import (
 REPO_ROOT = Path(__file__).resolve().parents[2]
 KWS_MODEL_DIR = REPO_ROOT / "kws" / KWS_MODEL_DIR_NAME
 KEYWORDS_FILE = REPO_ROOT / "kws" / "keywords_xiaoju.txt"
-TRAIN_DATA = REPO_ROOT / "openWakeWord" / "train_data"
+TRAIN_DATA = REPO_ROOT / "kws" / "train_data"
 
 pytestmark = pytest.mark.skipif(
     not (KWS_MODEL_DIR / kws_model_files()[0]).exists(),

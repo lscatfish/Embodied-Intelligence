@@ -255,11 +255,6 @@ docs/superpowers/plans/
 
 # Speech model files (large / proprietary / trained)
 MODELS/
-# openWakeWord/src/models/ 下有 Python 脚本需要跟踪，放行目录和 .py，排除 .onnx
-!openWakeWord/src/models/
-!openWakeWord/src/models/*.py
-openWakeWord/src/models/*.onnx
-openWakeWord/models/
 resources/*.onnx
 resources/*.ppn
 resources/*.tflite
@@ -293,7 +288,7 @@ src/embodied_agent/gui/frontend/dist/
 .codegraph/
 !.env
 !tools/vm_smoke_server/
-openWakeWord/train_data
+kws/train_data
 .claude/tmp/
 实测数据/
 .claude/skills/

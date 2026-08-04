@@ -19,7 +19,7 @@ import sherpa_onnx  # noqa: E402
 from embodied_agent.speech.engines.kws_wakeup import KWS_MODEL_DIR_NAME, kws_model_files  # noqa: E402
 
 MODEL_DIR = Path(__file__).resolve().parent / KWS_MODEL_DIR_NAME
-TRAIN_DATA = Path(__file__).resolve().parents[1] / "openWakeWord" / "train_data"
+TRAIN_DATA = Path(__file__).resolve().parents[1] / "kws" / "train_data"
 KEYWORD_FILE = Path(__file__).resolve().parent / "keywords_xiaoju.txt"
 
 

@@ -369,7 +369,7 @@ class TestArmGotoPose:
 
 
 class TestArmCommand:
-    """POST /api/debug/arm/command：命令终端分发到 RobotService 方法（对标冒烟服务 14 条）。"""
+    """POST /api/debug/arm/command：命令终端分发到 RobotService 方法（对标冒烟服务 13 条）。"""
 
     def test_command_home_returns_unknown(self):
         """HOME 命令已下线：命令终端返回 ERROR,UNKNOWN_CMD,HOME，不调 go_home。"""
