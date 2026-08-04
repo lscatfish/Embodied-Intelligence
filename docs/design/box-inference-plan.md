@@ -87,7 +87,7 @@ AI 盒子只跑 `deploy/linux/bridge_dist` 做音频采集/播放。目标：支
 
 - 当前 main：PC 推理 + 盒子桥接；GUI 已有 `/eai_box/deploy`（paramiko + PC 18080 代理 + systemd `eai-bridge.service`）。
 - PR #166（未合）：`distributed/` WS 协议 + `ai_box_dist` 客户端 + `DeployView.vue` + `speech_mode` 配置，与 main 现有桥接链路功能重复。
-- issue #14：验收标准即"src 支持以配置切换 PC 全推理与盒子本地推理"；`backup_plans/distributed_competition/` 有旧实现可参考。
+- issue #14：验收标准即"src 支持以配置切换 PC 全推理与盒子本地推理"；该目标已通过 `speech_dist` 方案落地。
 - 盒子硬件：黑芝麻智能开发板，Ubuntu aarch64（A78 集群 + NPU），Python 3.10，root/bst2025。
 - 模型体积（`speech_models/`）：ASR 约 938MB（encoder 174MB + decoder 722MB + frontend 42MB + tokenizer）、
   TTS 中文 60MB、VAD 1.7MB、Azure 唤醒表 4.6MB、KWS 模型约 3MB、唤醒应答 WAV 若干。
