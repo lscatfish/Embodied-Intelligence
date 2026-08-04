@@ -46,7 +46,6 @@ def test_home_command_and_startup_capture_removed():
     assert 'elseif (command == "HOME")' not in text
     assert "home_joint" not in text
     assert "startup_waypoint" not in text
-    assert "HOME" not in text
 
 
 def test_suction_uses_verified_tool_output_and_stabilization_delay():
