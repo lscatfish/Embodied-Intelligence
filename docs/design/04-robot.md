@@ -455,7 +455,7 @@ uv run embodied-agent debug robot [OPTIONS]
 |------|------|
 | `--host` | 监听地址（默认 `0.0.0.0`） |
 | `--port` | 监听端口（默认 `8888`） |
-| `--pose X,Y,Z` 或 `--pose X,Y,Z,qw,qx,qy,qz` | 启动 / 原点 位姿（默认 `0.3,-0.2,0.15`） |
+| `--pose X,Y,Z` 或 `--pose X,Y,Z,qw,qx,qy,qz` | 启动位姿（默认 `0.3,-0.2,0.15`） |
 | `--latency SECONDS` | 运动命令响应前 sleep，模拟机械臂运动耗时 |
 | `--error-cmd CMD` | 指定命令恒回 `ERROR,INJECTED`（如 `MOVEJ`） |
 
