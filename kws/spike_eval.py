@@ -24,7 +24,7 @@ import sherpa_onnx  # noqa: E402
 from embodied_agent.speech.engines.kws_wakeup import KWS_MODEL_DIR_NAME, kws_model_files  # noqa: E402
 
 MODEL_DIR = Path(__file__).resolve().parent / KWS_MODEL_DIR_NAME
-TRAIN_DATA = Path(__file__).resolve().parents[1] / "openWakeWord" / "train_data"
+TRAIN_DATA = Path(__file__).resolve().parents[1] / "kws" / "train_data"
 
 # 拼音分解格式见官方示例 create_stream("y ǎn y uán @演员")
 KEYWORD = "x iǎo j ù t óng x ué @小具同学"
