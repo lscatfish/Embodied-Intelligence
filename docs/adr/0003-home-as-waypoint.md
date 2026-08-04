@@ -21,7 +21,7 @@ PC 侧本就存在完整的命名点位机制：`WaypointManager` 持久化 `dat
 - 移除调试命令终端 `_dispatch_command` 的 `HOME` 分支（`/arm/command` 收 "HOME" 返回 `ERROR,UNKNOWN_CMD,HOME`）。
 - 移除调试页 `ArmMovePanel` 的 `HOME` 快捷按钮。
 - 保留 `/api/debug/arm/home` 端点（语义=回 PC 侧 home 点位，经服务方法走 `move_to`，不再发裸 HOME）。
-- Lua 侧 `HOME` 分支不动（ADR 0001 红线），仅不再被 PC 调用。
+- Lua 侧 `HOME` 分支不动（ADR 0001 红线），仅不再被 PC 调用（该保留由 issue #238 撤销，后随冒烟服务两侧同步移除，见后果段）。
 
 ## 理由
 
@@ -43,5 +43,5 @@ PC 侧本就存在完整的命名点位机制：`WaypointManager` 持久化 `dat
 **代价与遗留：**
 
 - `home` 默认 pose 是占位值（`y=-0.2, z=0.15, qw=1.0, x=0`），未示教时 `waypoint_readiness` 因四元数合法（qw=1.0）仍放行--操作员须现场示教原点才安全。是否未来加"home 必须显式示教"的 precheck 留待后续。
-- Lua `HOME` 分支与冒烟服务的 HOME 处理保留为未用代码（红线/tools 独立，不动）。
+- Lua `HOME` 分支与冒烟服务的 HOME 处理原保留为未用代码（红线/tools 独立，不动），issue #238 已改为**两侧同步移除**：协议死命令清删，等价性由"Lua 与冒烟同步"保持，不违背 ADR 0001。Lua 变更需现场重新烧录脚本。
 - `RobotClient.go_home()` 移除后，客户端层无 `go_home` 残留；服务层 `go_home` 成为复位唯一入口。

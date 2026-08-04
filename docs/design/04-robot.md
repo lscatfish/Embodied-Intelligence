@@ -78,7 +78,6 @@ Lua 脚本调用 `tcp.server.listen(LISTEN_PORT)` 监听，PC 以 `asyncio.open_
 | 相对旋转 | `ROTATE_REL,droll,dpitch,dyaw[,speed_gear]\n` | 相对当前姿态旋转（弧度） |
 | 下降 | `DESCEND,distance[,speed_gear]\n` | 从当前位置直线下降 N 米 |
 | 上升 | `ASCEND,distance[,speed_gear]\n` | 从当前位置直线上升 N 米 |
-| 回原点 | `HOME[,speed_gear]\n` | 关节运动回启动时记录的原点（拍照位） |
 | 吸盘吸取 | `GRIP\n` | 开启吸盘（Tool DO `T_DI/O_01`） |
 | 吸盘释放 | `RELEASE\n` | 关闭吸盘（PC 侧 `release()` 连发两次、间隔 ~0.3s 各自等 OK：Lua 写 IO 后无回读校验，指令层 OK ≠ 物理已释放，双发防偶发丢失/未生效，幂等无害，issue #207） |
 | 查询位姿 | `GETPOSE\n` | 返回当前末端位姿（必有 `POSE,...` 回执） |
@@ -392,7 +391,7 @@ Agent 在调用前后可插入视觉检查。
 ### 工作模式
 
 1. 调用 `tcp.server.listen(LISTEN_PORT)` 监听 PC 连接。
-2. 等待 PC 连入后，记录当前路点为 `home_joint`（原点）。
+2. 等待 PC 连入后，应用默认运动档案（启动阶段不改变机械臂位姿）。
 3. 进入**命令等待循环**：收一条 → 执行 → 回 `OK` / `ERROR` / `POSE` → 等下一条。
 4. PC 断开后关闭当前连接并等待重连，脚本不退出。
 
@@ -412,7 +411,6 @@ LIGHT_IO_NAME = "U_DO_00"
 - `MOVE_REL`：取当前位姿加 `dx,dy,dz` 后直线运动。
 - `ROTATE_REL`：当前 RPY 加 `droll,dpitch,dyaw`，转回四元数后求逆解直线运动。
 - `DESCEND` / `ASCEND`：等价于 `MOVE_REL(0, 0, ±distance)`。
-- `HOME`：回到启动时记录的 `home_joint`。
 - `GRIP` / `RELEASE`：设置 Tool DO。
 - `LIGHT_ON` / `LIGHT_OFF`：设置 User DO。
 - `GETPOSE`：返回 `POSE,x,y,z,qw,qx,qy,qz`（必有回执）。
@@ -431,7 +429,6 @@ LIGHT_IO_NAME = "U_DO_00"
 @dataclass
 class ArmState:
     pose: list[float]            # 当前位姿
-    home: tuple[float, ...]      # 启动位姿
     lock: threading.Lock
 ```
 
@@ -443,7 +440,6 @@ class ArmState:
 | `MOVE_REL` | `x/y/z` 累加 |
 | `DESCEND` / `ASCEND` | `z` 减 / 加 |
 | `ROTATE_REL` | 仅打印确认，姿态不变（调试不做四元数乘法） |
-| `HOME` | 回到 `state.home` |
 | `GETPOSE` | 返回 `POSE,...`（必有回执） |
 | 其他 | 与真机一致回 `OK` |
 

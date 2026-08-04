@@ -307,7 +307,7 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
 
     @router.post("/command", dependencies=_arm_write_lock)
     async def command(req: CommandRequest):
-        """命令终端：解析命令字符串分发到 RobotService 方法（对标冒烟服务 14 条）。
+        """命令终端：解析命令字符串分发到 RobotService 方法（对标冒烟服务 13 条）。
 
         全部经 service 方法，不走裸 socket。未知命令返回 ERROR,UNKNOWN_CMD（200）；
         参数非法/越界 400；通信异常 502。

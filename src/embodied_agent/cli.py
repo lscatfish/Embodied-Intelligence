@@ -209,7 +209,7 @@ def debug_robot(
 ) -> None:
     """启动 AUBO 冒烟服务端（asyncio TCP + Web 控制页，替代真实机械臂离线联调）。
 
-    与现役 robot_tcp_server.aubo 同角色（机器人做 TCP 服务端）：完整实现 14 条命令，
+    与现役 robot_tcp_server.aubo 同角色（机器人做 TCP 服务端）：完整实现 13 条命令，
     含四元数旋转和 IK 越界检查。Web 控制页可实时调位姿、切预设、注入故障。
     """
     from embodied_agent.gui.ops import host_info
