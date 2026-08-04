@@ -301,9 +301,9 @@ class MotionConfigurationRepository:
         """动作目录变更后的一次性迁移：丢弃目录外旧键、补齐目录内缺失键并落盘。
 
         现场文件在目录收缩后可能仍含旧动作键（如 color_debug.*）。迁移保留目录内
-        键的现场档案值、以默认值补齐缺失键、推进 revision 并原子重写；随后仍走
-        严格校验（键集合必须与目录完全一致）。文件损坏（revision/assignments
-        类型异常）时不迁移，交给校验报错。
+        键的现场档案值、以默认值补齐缺失键、丢弃指向目录外动作的陈旧确认、推进
+        revision 并原子重写。落盘前先校验键集与档位值合法性：非法档案不迁移、不
+        落盘，直接交上层校验报错，现场文件保持不变。
         """
         assignments = document.get("assignments")
         revision = document.get("revision")
@@ -314,10 +314,18 @@ class MotionConfigurationRepository:
         migrated = {
             action.id: assignments.get(action.id, action.default_profile) for action in ACTION_CATALOG
         }
+        self._validate_assignments(migrated)
+        confirmations = []
+        for confirmation in document.get("confirmations", []):
+            action_id = confirmation.get("action_id") if isinstance(confirmation, dict) else None
+            if action_id is not None and action_id not in ACTION_BY_ID:
+                continue
+            confirmations.append(confirmation)
         migrated_document = {
             **document,
             "revision": revision + 1,
             "assignments": migrated,
+            "confirmations": confirmations,
         }
         self._write_document(migrated_document)
         return migrated_document

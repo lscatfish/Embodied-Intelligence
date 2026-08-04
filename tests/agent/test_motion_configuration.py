@@ -9,6 +9,7 @@ from embodied_agent.motion.configuration import (
     ACTION_CATALOG,
     LegacyMotionProfiles,
     MotionActionId,
+    MotionConfigurationError,
     MotionConfigurationRepository,
     OverrideConfirmation,
     OverrideConfirmationRequiredError,
@@ -67,6 +68,68 @@ def test_load_migrates_document_after_action_catalog_change(tmp_path: Path) -> N
     persisted = MotionConfigurationRepository(path).load()
     assert persisted.revision == migrated.revision
     assert set(persisted.assignments) == set(migrated.assignments)
+
+
+def test_load_migration_rejects_invalid_gear_without_writing(tmp_path: Path) -> None:
+    """迁移落盘前先校验：旧文件含非法档位值时 load 失败，现场文件不被改写、revision 不推进。"""
+    repository = MotionConfigurationRepository.create(tmp_path / "assignments.json")
+    current = repository.load()
+    path = tmp_path / "assignments.json"
+    legacy = {
+        "schema_version": 1,
+        "revision": current.revision,
+        "assignments": {
+            **dict(current.assignments),
+            "color_debug.target_observation": "FAST",
+            MotionActionId.TASK1_SCENE_OBSERVATION.value: "INVALID_GEAR",
+        },
+        "confirmations": [],
+    }
+    path.write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+
+    with pytest.raises(MotionConfigurationError):
+        repository.load()
+
+    persisted = json.loads(path.read_text(encoding="utf-8"))
+    assert persisted["revision"] == current.revision
+    assert persisted["assignments"][MotionActionId.TASK1_SCENE_OBSERVATION.value] == "INVALID_GEAR"
+    assert "color_debug.target_observation" in persisted["assignments"]
+
+
+def test_load_migration_drops_stale_confirmations(tmp_path: Path) -> None:
+    """迁移丢弃指向目录外动作的陈旧确认，迁移后落盘文件不再残留死条目。"""
+    repository = MotionConfigurationRepository.create(tmp_path / "assignments.json")
+    current = repository.load()
+    path = tmp_path / "assignments.json"
+    legacy = {
+        "schema_version": 1,
+        "revision": current.revision,
+        "assignments": {
+            **dict(current.assignments),
+            "color_debug.target_observation": "FAST",
+        },
+        "confirmations": [
+            {
+                "action_id": "color_debug.target_observation",
+                "selected_profile": "FAST",
+                "recommended_max": "FAST",
+            },
+            {
+                "action_id": MotionActionId.TASK2_PICK_APPROACH.value,
+                "selected_profile": "VERY_FAST",
+                "recommended_max": "FAST",
+            },
+        ],
+    }
+    path.write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+
+    migrated = repository.load()
+
+    persisted = json.loads(path.read_text(encoding="utf-8"))
+    persisted_action_ids = {item["action_id"] for item in persisted["confirmations"]}
+    assert "color_debug.target_observation" not in persisted_action_ids
+    assert MotionActionId.TASK2_PICK_APPROACH.value in persisted_action_ids
+    assert migrated.confirmations == ()
 
 
 def test_legacy_profiles_migrate_by_action_semantics(tmp_path: Path) -> None:
