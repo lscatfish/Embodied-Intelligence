@@ -10,7 +10,7 @@ from .state import ArmState, check_ik
 
 logger = logging.getLogger("aubo_smoke")
 
-_MOTION_COMMANDS = {"MOVEJ", "MOVEL", "MOVE_REL", "ROTATE_REL", "DESCEND", "ASCEND", "HOME"}
+_MOTION_COMMANDS = {"MOVEJ", "MOVEL", "MOVE_REL", "ROTATE_REL", "DESCEND", "ASCEND"}
 _IO_COMMANDS = {"GRIP", "RELEASE", "LIGHT_ON", "LIGHT_OFF"}
 _OTHER_COMMANDS = {"SPEED", "GETPOSE", "GET_MOTION_PROFILES"}
 _ALL_COMMANDS = _MOTION_COMMANDS | _IO_COMMANDS | _OTHER_COMMANDS
@@ -29,7 +29,6 @@ _MOTION_ARG_COUNTS = {
     "ROTATE_REL": 3,
     "DESCEND": 1,
     "ASCEND": 1,
-    "HOME": 0,
 }
 
 
@@ -134,10 +133,6 @@ def handle_command(state: ArmState, line: str) -> str:
         if not check_ik(state.x, state.y, nz):
             return "ERROR,IK_FAIL"
         state.translate(0, 0, args[0])
-        return "OK"
-
-    if cmd == "HOME":
-        state.go_home()
         return "OK"
 
     if cmd == "GRIP":

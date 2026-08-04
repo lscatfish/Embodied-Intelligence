@@ -235,7 +235,7 @@ async def replay_stack(tmp_path):
     waypoint_data = json.loads((DATASET / "waypoints.json").read_text(encoding="utf-8"))
     wp = waypoint_data["home"]
     home_pose = [wp["x"], wp["y"], wp["z"], wp["qw"], wp["qx"], wp["qy"], wp["qz"]]
-    arm_state = ArmState(pose=list(home_pose), home=list(home_pose))
+    arm_state = ArmState(pose=list(home_pose))
     arm_server = await start_tcp_server(arm_state, "127.0.0.1", 0)
     robot_port = arm_server.sockets[0].getsockname()[1]
 

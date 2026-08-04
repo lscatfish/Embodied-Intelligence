@@ -51,7 +51,6 @@ class ArmState:
     """机械臂完整状态。"""
 
     pose: list[float] = field(default_factory=lambda: list(DEFAULT_POSE))
-    home: list[float] = field(default_factory=lambda: list(DEFAULT_POSE))
     suction: bool = False
     light: bool = False
     speed: float = 0.10
@@ -95,6 +94,3 @@ class ArmState:
         self.pose[4] = nqx
         self.pose[5] = nqy
         self.pose[6] = nqz
-
-    def go_home(self) -> None:
-        self.pose = list(self.home)

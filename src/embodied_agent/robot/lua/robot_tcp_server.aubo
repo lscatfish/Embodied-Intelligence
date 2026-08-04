@@ -71,8 +71,6 @@ END_MAX_ACCELERATION = MOTION_PROFILES[DEFAULT_SPEED_GEAR].end_acceleration
 -- 速度和加速度首次调试必须使用低速，并确保可以随时急停。
 -- SPEED 命令会临时覆盖速度；下一条运动命令会按档案重新设置四项参数。
 
--- HOME 位置在脚本启动时记录，不在这里填写固定坐标。
-
 -- ============================================================
 -- Module 2: Internal protocol constants and runtime state
 -- ============================================================
@@ -95,7 +93,6 @@ EXPECTED_FIELD_COUNTS = {
     DESCEND = 2,
     ASCEND = 2,
     SPEED = 2,
-    HOME = 1,
     GRIP = 1,
     RELEASE = 1,
     GETPOSE = 1,
@@ -112,8 +109,7 @@ MOTION_GEAR_FIELD_INDEX = {
     MOVE_REL = 5,
     ROTATE_REL = 5,
     DESCEND = 3,
-    ASCEND = 3,
-    HOME = 2
+    ASCEND = 3
 }
 
 -- Commands whose fields from this index onward must be finite numbers.
@@ -464,7 +460,7 @@ end
 
 
 -- ============================================================
--- Module 6: Listen, wait for PC, record home, set motion profile
+-- Module 6: Listen, wait for PC, set motion profile
 -- ============================================================
 print("TCP server script started")
 print("Listening on port " .. tostring(LISTEN_PORT))
@@ -479,24 +475,6 @@ while (tcp.server.is_connected(PC_IP) ~= true) do
 end
 
 print("PC connected: " .. tostring(PC_IP))
-
-print("Startup waypoint read begin")
-startup_waypoint = get_current_waypoint()
-print(string.format(
-    "Startup waypoint success: x=%.6f, y=%.6f, z=%.6f",
-    startup_waypoint.pos.x,
-    startup_waypoint.pos.y,
-    startup_waypoint.pos.z
-))
-
-home_joint = {
-    startup_waypoint.joint.j1,
-    startup_waypoint.joint.j2,
-    startup_waypoint.joint.j3,
-    startup_waypoint.joint.j4,
-    startup_waypoint.joint.j5,
-    startup_waypoint.joint.j6
-}
 
 print("Motion profile initialization begin")
 init_global_move_profile()
@@ -634,18 +612,6 @@ while (true) do
                         print("ASCEND error: BAD_ARGS")
                         send_message("ERROR,BAD_ARGS")
                     end
-
-                elseif (command == "HOME") then
-                    print("HOME move_joint begin")
-                    local motion_ok = execute_blocking_motion(home_joint, move_joint)
-                    if (motion_ok) then
-                        print("HOME move_joint success")
-                        send_message("OK")
-                    else
-                        print("HOME error: MOTION_TIMEOUT")
-                        send_message("ERROR,MOTION_TIMEOUT")
-                    end
-                    print("HOME complete")
 
                 elseif (command == "GRIP") then
                     print("GRIP IO begin")
