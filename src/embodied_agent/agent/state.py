@@ -12,6 +12,5 @@ class AgentState(Enum):
     WAITING = "waiting"
     EXECUTING_TASK1 = "task1"
     EXECUTING_TASK2 = "task2"
-    EXECUTING_DEBUG = "color_recognition_debug"
     ERROR = "error"
     ALL_DONE = "all_done"

@@ -11,7 +11,6 @@ from embodied_agent.motion.configuration import (
     OverrideConfirmation,
 )
 from embodied_agent.motion.flows.base import MotionFlowBase
-from embodied_agent.motion.flows.color_debug import ColorDebugMotion
 from embodied_agent.motion.flows.homography import HomographyMotion
 from embodied_agent.motion.flows.manual import ManualMotion
 from embodied_agent.motion.flows.placement import PlacementMotion
@@ -33,9 +32,6 @@ class MotionManager:
 
     async def start_task1(self) -> Task1Motion:
         return Task1Motion(self._robot, await self._load_snapshot(), logger=self._logger)
-
-    async def start_color_debug(self) -> ColorDebugMotion:
-        return ColorDebugMotion(self._robot, await self._load_snapshot(), logger=self._logger)
 
     async def start_homography(self) -> HomographyMotion:
         return HomographyMotion(self._robot, await self._load_snapshot(), logger=self._logger)

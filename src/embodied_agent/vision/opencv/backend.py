@@ -12,8 +12,6 @@ from embodied_agent.calibration.homography_catalog import (
     CALIB_DIR,
     PURPOSE_LABELS,
     PURPOSE_TRAY_BLOCK_TOP,
-    PURPOSE_WAYPOINTS,
-    PURPOSES,
     CatalogView,
     HomographyCatalog,
     InvalidLayerScopeError,
@@ -109,42 +107,6 @@ class OpenCVDetectBackend:
     def loaded_layer_count(self) -> int:
         """已加载的标定层总数（启动日志用）。"""
         return sum(len(scope.layers) for view in self._calibrations.values() for scope in view.scopes)
-
-    def runtime_readiness(self, required_colors: dict[str, set[str]]) -> list[dict]:
-        """返回正式 OpenCV 任务所需默认层与逐色档案状态，不触发任何运动或拍照。
-
-        有用途观察位（issue #159）按用途文件夹逐个检查：任一用途缺层即该条 not ok。
-        """
-        items: list[dict] = []
-        for waypoint, colors in required_colors.items():
-            purposes = PURPOSES if waypoint in PURPOSE_WAYPOINTS else (None,)
-            for purpose in purposes:
-                view = self._calibrations.get(waypoint)
-                scope = view.scope(purpose) if view is not None else None
-                default_layer = scope.default.ref.name if scope is not None and scope.default is not None else None
-                homography_ok = default_layer is not None
-                items.append(
-                    {
-                        "kind": "homography",
-                        "waypoint": waypoint,
-                        "ok": homography_ok,
-                        "layer": default_layer,
-                        "purpose": purpose,
-                        "reason": None if homography_ok else "default_homography_missing",
-                    }
-                )
-            for color in sorted(colors):
-                profile_ok = self.color_profiles.profile_for(waypoint, color) is not None
-                items.append(
-                    {
-                        "kind": "color_profile",
-                        "waypoint": waypoint,
-                        "color": color,
-                        "ok": profile_ok,
-                        "reason": None if profile_ok else "color_profile_missing",
-                    }
-                )
-        return items
 
     @classmethod
     def load_all(
