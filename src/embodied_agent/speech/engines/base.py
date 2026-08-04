@@ -33,19 +33,20 @@ def create_wake_word_engine(
 
     Supported engines:
       - "azure": Azure Speech keyword recognition (.table model)
-      - "oww": openWakeWord embedding + sklearn 分类器
+      - "kws": sherpa-onnx KeywordSpotter 中文关键词检测（拼音建模，自定义关键词）
     """
     keyword_model_path = Path(keyword_model_path)
     if engine == "azure":
         from .azure_wakeup import AzureKeywordWakeWord
 
         return AzureKeywordWakeWord(keyword_model_path)
-    if engine == "oww":
-        from .oww_wakeup import OwwWakeWord
+    if engine == "kws":
+        from .kws_wakeup import KwsWakeWord
 
-        return OwwWakeWord(
-            model_dir=kwargs.get("oww_model_dir", keyword_model_path.parent),
-            classifier_path=kwargs.get("oww_classifier_path", keyword_model_path),
-            threshold=kwargs.get("oww_threshold", 0.6),
+        return KwsWakeWord(
+            model_dir=kwargs.get("kws_model_dir", keyword_model_path.parent),
+            keywords_file=kwargs.get("kws_keywords_file", keyword_model_path),
+            threshold=kwargs.get("kws_threshold", 0.4),
+            num_threads=kwargs.get("kws_num_threads", 2),
         )
     raise ValueError(f"unsupported wake word engine: {engine}")

@@ -133,7 +133,7 @@ class TestModelManifest:
         assert sources
         for local, rel in sources:
             assert local.is_file()
-            assert rel.startswith(("asr/", "speech_resources/", "tts/", "oww/", "speech/"))
+            assert rel.startswith(("asr/", "speech_resources/", "tts/", "kws/", "speech/"))
 
 
 # ─── speech_box_env ───
@@ -142,11 +142,11 @@ class TestSpeechBoxEnv:
     def test_update_and_read_env(self, tmp_path, monkeypatch):
         monkeypatch.setattr(speech_box_env, "ENV_PATH", tmp_path / "speech_dist" / ".env")
         speech_box_env.update_speech_box_env(
-            {"AUBO_SPEECH_PC_HTTP_PORT": "9000", "AUBO_SPEECH_WAKEUP_ENGINE": "oww", "BAD_KEY": "x"}
+            {"AUBO_SPEECH_PC_HTTP_PORT": "9000", "AUBO_SPEECH_WAKEUP_ENGINE": "kws", "BAD_KEY": "x"}
         )
         data = speech_box_env.read_speech_box_env()
         assert data["AUBO_SPEECH_PC_HTTP_PORT"] == "9000"
-        assert data["AUBO_SPEECH_WAKEUP_ENGINE"] == "oww"
+        assert data["AUBO_SPEECH_WAKEUP_ENGINE"] == "kws"
         assert "BAD_KEY" not in data
 
     def test_update_rejects_non_int(self, tmp_path, monkeypatch):

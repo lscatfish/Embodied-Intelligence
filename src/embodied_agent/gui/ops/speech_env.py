@@ -1,6 +1,6 @@
 """读写根目录 `.env` 的语音服务唤醒引擎配置（AUBO_SPEECH_WAKEUP_ENGINE）。
 
-前端「本地语音服务」面板通过 REST API 切换唤醒引擎（azure / oww）。
+前端「本地语音服务」面板通过 REST API 切换唤醒引擎（azure / kws）。
 该值仅在语音服务进程启动时读取一次，保存后需重启 `speech pc` 生效。
 """
 
@@ -12,7 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 ENV_PATH = REPO_ROOT / ".env"
 
 WAKEUP_ENGINE_KEY = "AUBO_SPEECH_WAKEUP_ENGINE"
-ALLOWED_ENGINES = ("azure", "oww")
+ALLOWED_ENGINES = ("azure", "kws")
 DEFAULT_ENGINE = "azure"
 
 
@@ -38,10 +38,12 @@ def engine_readiness() -> dict[str, bool]:
     config = SpeechConfig()
     return {
         "azure": Path(config.keyword_model_path).exists(),
-        "oww": (
-            (Path(config.oww_model_dir) / "melspectrogram.onnx").exists()
-            and (Path(config.oww_model_dir) / "embedding_model.onnx").exists()
-            and Path(config.oww_classifier_path).exists()
+        "kws": (
+            Path(config.kws_model_dir / "encoder-epoch-12-avg-2-chunk-16-left-64.onnx").exists()
+            and Path(config.kws_model_dir / "decoder-epoch-12-avg-2-chunk-16-left-64.onnx").exists()
+            and Path(config.kws_model_dir / "joiner-epoch-12-avg-2-chunk-16-left-64.onnx").exists()
+            and Path(config.kws_model_dir / "tokens.txt").exists()
+            and Path(config.kws_keywords_file).exists()
         ),
     }
 

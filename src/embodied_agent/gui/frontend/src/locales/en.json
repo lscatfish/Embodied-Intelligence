@@ -167,7 +167,7 @@
     "stopped": "Stopped",
     "wakeupEngine": "Wake Engine",
     "engineAzure": "Azure Keyword",
-    "engineOww": "openWakeWord",
+    "engineKws": "sherpa-onnx KWS",
     "modelMissing": " (model missing)",
     "save": "Save",
     "saved": "Saved to .env; takes effect on next service start",

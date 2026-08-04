@@ -167,7 +167,7 @@
     "stopped": "未运行",
     "wakeupEngine": "唤醒引擎",
     "engineAzure": "Azure 关键词识别",
-    "engineOww": "openWakeWord",
+    "engineKws": "sherpa-onnx KWS",
     "modelMissing": "（模型缺失）",
     "save": "保存",
     "saved": "已保存到 .env，下次启动语音服务生效",

@@ -13,8 +13,8 @@
 - `audio_io.py` — sounddevice 采集/播放封装（AudioIO / CaptureAudioIO）
 - `session.py` — RealtimeSession：PCM 流经 VAD 切分为语音段
 - `vad.py` — SileroVAD 封装（ONNX Runtime）
-- `engines/base.py` — WakeWordEngine 抽象 + 工厂 `create_wake_word_engine()`（"azure" / "oww"）
-- `engines/oww_wakeup.py` — openWakeWord 唤醒引擎（embedding + sklearn 分类器，纯 CPU）
+- `engines/base.py` — WakeWordEngine 抽象 + 工厂 `create_wake_word_engine()`（"azure" / "kws"）
+- `engines/kws_wakeup.py` — sherpa-onnx KWS 唤醒引擎（中文关键词检测，拼音建模，纯 CPU；Windows 需预加载 onnxruntime DLL）
 - `engines/azure_wakeup.py` — Azure 关键词唤醒引擎（临时方案）
 - `engines/qwen3_asr.py` — Qwen3-ASR 识别引擎（sherpa-onnx）
 - `engines/piper_tts.py` — Piper 离线 TTS 引擎

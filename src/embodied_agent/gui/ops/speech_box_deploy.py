@@ -73,8 +73,11 @@ def build_model_sources(repo_root: Path = REPO_ROOT) -> list[tuple[Path, str]]:
     add_file(models / "speech_resources" / "silero_vad.onnx", "speech_resources/silero_vad.onnx")
     add_file(models / "speech_resources" / "wakeup_xiaoyitx.table", "speech_resources/wakeup_xiaoyitx.table")
     add_dir(models / "tts" / "zh", "tts/zh")
-    add_dir(repo_root / "openWakeWord" / "models", "oww/models")
-    add_file(repo_root / "openWakeWord" / "output" / "xiaoju_wakeword.pkl", "oww/output/xiaoju_wakeword.pkl")
+    add_dir(
+        repo_root / "kws" / "sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01",
+        "kws/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01",
+    )
+    add_file(repo_root / "kws" / "keywords_xiaoju.txt", "kws/keywords_xiaoju.txt")
     add_dir(repo_root / "assets" / "speech", "speech")
     return sources
 
