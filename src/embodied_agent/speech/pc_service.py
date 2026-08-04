@@ -395,7 +395,7 @@ async def _loop_watchdog(dump_dir: Path, interval_s: float = 5.0, dump_threshold
 
     dump_dir.mkdir(parents=True, exist_ok=True)
     dump_file = open(  # noqa: SIM115 - 生命周期与看门狗一致，进程退出即关闭
-        dump_dir / f"loop_dump_{datetime.now():%Y%m%d_%H%M%S}.txt", "a", encoding="utf-8"
+        dump_dir / f"loop_dump_{datetime.now():%Y%m%d_%H%M%S}_{uuid.uuid4().hex[:8]}.txt", "a", encoding="utf-8"
     )
     faulthandler.dump_traceback_later(dump_threshold_s, file=dump_file)
     last = time.monotonic()
