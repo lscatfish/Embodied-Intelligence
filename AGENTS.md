@@ -34,6 +34,12 @@ uv run ruff format src/ tests/
 
 # 运行 CLI
 uv run embodied-agent --help
+
+# 视觉误差自一致性测量（issue #255，现场调试用，需机械臂+VM 在线）
+uv run embodied-agent debug vision-error [--waypoint source_area_obs] [--shape grid3x3] [--step-mm 25]
+
+# 视觉误差离线重算（算法 A/B，对存盘会话重新解算出对比报告）
+uv run embodied-agent debug vision-error-recompute data/vision_error/<时间戳> [--algorithm minarect]
 ```
 
 ## 架构概览
@@ -58,7 +64,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 代码分层（调整任务流程只改任务对象，加功能给服务对象加方法）：
 
 ```
-cli.py                       Click 命令入口（embodied-agent：speech pc/eai-bridge、debug vm/robot 等子命令）
+cli.py                       Click 命令入口（embodied-agent：speech pc/eai-bridge、debug vm/robot/vision-error 等子命令）
 config.py                    统一配置层 AppConfig（.env 加载：IP/端口/阈值/运动参数集中管理）
 runtime_config.py            统一现场配置包初始化、一次性旧数据迁移与完整性校验
 motion/configuration.py      36 项运动动作目录、档案分配不可变快照、超档确认与原子持久化；由 MotionManager 与六类 flow 接入全部生产运动边界
@@ -76,6 +82,9 @@ vision/opencv/detector.py    OpenCV HSV 颜色检测管线（6 色复用，高�
 vision/opencv/detection_service.py DetectionService：色块检测统一入口 + SearchPolicy（PROFILE_THEN_DEFAULT / UNION / DEFAULT_ONLY）
 vision/opencv/homography.py  HomographyModel（纯数学：单应性求解+像素→世界坐标映射）
 vision/opencv/backend.py     OpenCVDetectBackend（CAPTURE+DetectionService+标定目录快照+位移补偿）
+vision/error_analysis.py     视觉误差分析核心（issue #255，纯计算零 I/O：样本集→按色/按环带散差统计→报告文本）
+vision/error_session.py      VisionErrorSessionService 视觉误差测量会话（网格走位→六色同帧采样→落盘，位姿门槛 Z±1mm/旋转±0.2°）
+vision/error_recompute.py    视觉误差离线重算（解算算法注入点，默认生产 minAreaRect；存盘样本+原图 A/B 对比报告）
 vision/colors.py             中英颜色映射（红 ↔ RED）
 calibration/placement.py     放置专用六自由度刚体校正数学、样本模型与持久化仓库（启用样本平均、标定指纹绑定）
 calibration/placement_session.py PlacementCorrectionService：自动抓放→贴近托盘→键盘六轴点动→确认样本的会话编排
