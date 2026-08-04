@@ -129,6 +129,11 @@ async def _dispatch_command(robot, motion, cmd: str, args: list[str]) -> str:
 def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     """创建机械臂调试路由。Agent 未启动时端点返回 503。
 
+    独占锁只挂在会下发运动/硬件命令的写端点（jog/goto/save/home/grip/release/light/
+    goto_pose/command），防止与 Agent 任务等流程并发控制机械臂；只读/纯配置端点
+    （pose/status/limits）不占用锁，否则前端 250ms 并行轮询 pose+status 会互相 409、
+    并把锁误占导致用户操作报"被 debug:xxx 占用"。
+
     config：AppConfig 活引用——/limits 读写软限幅字段，热加载（service 持有同一实例）。
     """
     async def _exclusive_robot_operation():
@@ -146,7 +151,8 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         finally:
             gate.release(owner)
 
-    router = APIRouter(prefix="/arm", dependencies=[Depends(_exclusive_robot_operation)])
+    # 独占锁不在 router 级挂：只读端点（pose/status/limits）需高频轮询，套锁会互相 409
+    router = APIRouter(prefix="/arm")
 
     def _ctx():
         if not gui._orchestrator:
@@ -178,7 +184,7 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         """机械臂连接状态。"""
         return {"connected": _ctx().robot.is_connected}
 
-    @router.post("/jog")
+    @router.post("/jog", dependencies=[Depends(_exclusive_robot_operation)])
     async def jog(req: JogRequest):
         """点按一步：平移轴 step=mm->m 调 move_rel；旋转轴 step=度->弧度调 rotate_rel。
 
@@ -213,7 +219,7 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
             return {"ok": True, "axis": req.axis, "rotated": {"droll": dr, "dpitch": dp, "dyaw": dyaw}}
         raise HTTPException(status_code=400, detail=f"非法 axis: {req.axis}（应为 x/y/z/roll/pitch/yaw）")
 
-    @router.post("/goto")
+    @router.post("/goto", dependencies=[Depends(_exclusive_robot_operation)])
     async def goto(req: GotoRequest):
         """移动到命名点位（透传 goto_waypoint；点位不存在 400）。"""
         try:
@@ -222,32 +228,32 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc).strip("'")) from exc
         return {"ok": True, "name": req.name}
 
-    @router.post("/save")
+    @router.post("/save", dependencies=[Depends(_exclusive_robot_operation)])
     async def save(req: SaveRequest):
         """把当前位姿存为命名点位（读 get_pose + WaypointManager.set）。"""
         pose = await _ctx().robot.get_pose()
         gui.waypoints.set(req.name, pose)
         return {"ok": True, "name": req.name}
 
-    @router.post("/home")
+    @router.post("/home", dependencies=[Depends(_exclusive_robot_operation)])
     async def home():
         """回原点。"""
         await (await _ctx().motion.recovery()).manual_home()
         return {"ok": True}
 
-    @router.post("/grip")
+    @router.post("/grip", dependencies=[Depends(_exclusive_robot_operation)])
     async def grip():
         """吸盘吸取。"""
         await _ctx().robot.grip()
         return {"ok": True}
 
-    @router.post("/release")
+    @router.post("/release", dependencies=[Depends(_exclusive_robot_operation)])
     async def release():
         """吸盘释放。"""
         await _ctx().robot.release()
         return {"ok": True}
 
-    @router.post("/light")
+    @router.post("/light", dependencies=[Depends(_exclusive_robot_operation)])
     async def light(req: LightRequest):
         """光源开关。"""
         await _ctx().robot.light(req.on)
@@ -267,7 +273,7 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
             config.save()
         return {"z_lower_m": config.z_lower_m}
 
-    @router.post("/goto_pose")
+    @router.post("/goto_pose", dependencies=[Depends(_exclusive_robot_operation)])
     async def goto_pose(req: GotoPoseRequest):
         """按绝对 XYZ(mm) + RPY(度) 直接到位：构 RobotPose 后调 move_to/move_line_to。
 
@@ -296,7 +302,7 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
             "pose": {"x": pose.x, "y": pose.y, "z": pose.z, "qw": pose.qw, "qx": pose.qx, "qy": pose.qy, "qz": pose.qz},
         }
 
-    @router.post("/command")
+    @router.post("/command", dependencies=[Depends(_exclusive_robot_operation)])
     async def command(req: CommandRequest):
         """命令终端：解析命令字符串分发到 RobotService 方法（对标冒烟服务 14 条）。
 
