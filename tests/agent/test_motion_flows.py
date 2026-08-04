@@ -103,7 +103,6 @@ async def test_flow_semantics_select_profiles_for_each_business_group(tmp_path: 
 
     await (await manager.start_task1()).move_to_scene_observation()
     await (await manager.start_task2()).place_block("tray")
-    await (await manager.start_color_debug()).move_to_source_observation()
     await (await manager.start_homography()).move_sweep("grid-pose")
     placement = await manager.start_placement()
     await placement.jog_translation(0.001, 0.0, 0.0)
@@ -113,11 +112,10 @@ async def test_flow_semantics_select_profiles_for_each_business_group(tmp_path: 
     assert robot.calls[0] == ("goto_waypoint", "scene_obs", "MEDIUM")
     place_speeds = robot.calls[1][2]
     assert (place_speeds.hover, place_speeds.descend, place_speeds.ascend) == ("MEDIUM", "SLOW", "SLOW")
-    assert robot.calls[2] == ("goto_waypoint", "source_area_obs", "SLOW")
-    assert robot.calls[3] == ("move_to", "grid-pose", "SLOW")
-    assert robot.calls[4] == ("move_rel", 0.001, 0.0, 0.0, "VERY_SLOW")
-    assert robot.calls[5] == ("move_line_to", "manual-pose", "SLOW")
-    assert robot.calls[6] == ("reset", "SLOW")
+    assert robot.calls[2] == ("move_to", "grid-pose", "SLOW")
+    assert robot.calls[3] == ("move_rel", 0.001, 0.0, 0.0, "VERY_SLOW")
+    assert robot.calls[4] == ("move_line_to", "manual-pose", "SLOW")
+    assert robot.calls[5] == ("reset", "SLOW")
 
 
 @pytest.mark.asyncio

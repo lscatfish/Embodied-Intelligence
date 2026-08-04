@@ -15,8 +15,6 @@
       "homography_en": "Homography",
       "colorCalib": "Color Calibration",
       "colorCalib_en": "Color Calibration",
-      "colorRecognition": "Task 2 Vision Debug",
-      "colorRecognition_en": "Task 2 Vision Debug",
       "placementCorrection": "Placement Correction",
       "motionConfig": "Motion Profiles",
       "debug": "Debug",
@@ -40,7 +38,6 @@
     "waiting": "Waiting",
     "task1": "Task 1",
     "task2": "Task 2",
-    "color_recognition_debug": "Task 2 Vision Debug",
     "error": "Error",
     "all_done": "All Done"
   },
@@ -400,7 +397,6 @@
     "flows": {
       "task1": "Task 1",
       "task2": "Task 2",
-      "color_debug": "Color Recognition Debug",
       "homography": "Homography Calibration",
       "placement": "Placement Correction",
       "manual": "Debug and Manual",

@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
+from embodied_agent.calibration.homography_catalog import HomographyCatalog
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
-from embodied_agent.vision.opencv.color_profile import ColorProfileStore
-from embodied_agent.vision.opencv.homography import HomographyModel
 from embodied_agent.vision.service import VisionService, WorldState
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
 
@@ -58,68 +56,15 @@ async def test_find_tray_detailed_exposes_same_color_exclusion_and_selected_cand
     assert selected.x == pytest.approx(result.selected.x)
 
 
-def test_opencv_readiness_requires_default_layers_and_each_needed_color_profile(tmp_path):
-    color_dir = tmp_path / "colors"
-    color_dir.mkdir()
-    (color_dir / "source_area_obs.json").write_text(
-        '{"colors":{"RED":{"samples":[{"ranges":[{"H":[0,10],"S":[80,255],"V":[80,255]}],"area":1000}]}}}',
-        encoding="utf-8",
-    )
-    catalog = HomographyCatalog(tmp_path / "homography")
-    catalog.publish(
-        LayerDraft(
-            LayerRef(LayerScope("source_area_obs"), "default"),
-            HomographyModel.from_matrix([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
-            anchor_z=0.0,
-            calibration_pose=RobotPose(x=0.3, y=0.1, z=0.2, qw=1.0),
-        )
-    )
-    backend = OpenCVDetectBackend(
-        calibrations=catalog.inventory(),
-        catalog=catalog,
-        color_profiles=ColorProfileStore(base_dir=color_dir),
+def test_color_calibration_available_follows_backend_type(tmp_path):
+    """颜色标定可用性判断：OpenCV 后端为 True，VM 后端为 False（issue #240 保留接口）。"""
+    opencv_vision = VisionService(
+        object(),
+        OpenCVDetectBackend(catalog=HomographyCatalog(tmp_path / "homography")),
+        WorldState(),
     )
 
-    vision = VisionService(object(), backend, WorldState())
+    assert opencv_vision.color_calibration_available() is True
 
-    assert vision.color_calibration_available() is True
-    items = vision.runtime_readiness(
-        {
-            "source_area_obs": {"RED", "GREEN"},
-            "target_area_obs": {"YELLOW"},
-        }
-    )
-
-    assert items[0] == {
-        "kind": "vision_backend",
-        "ok": True,
-        "value": "opencv",
-        "reason": None,
-    }
-    assert {item["reason"] for item in items if not item["ok"]} == {
-        "color_profile_missing",
-        "default_homography_missing",
-    }
-    assert any(
-        item["ok"]
-        and item["kind"] == "color_profile"
-        and item["waypoint"] == "source_area_obs"
-        and item["color"] == "RED"
-        for item in items
-    )
-
-
-def test_vm_readiness_explicitly_reports_opencv_required():
-    vision = VisionService(object(), VmDetectAdapter(object(), object()), WorldState())
-
-    assert vision.color_calibration_available() is False
-    items = vision.runtime_readiness({"source_area_obs": {"RED"}})
-
-    assert items == [
-        {
-            "kind": "vision_backend",
-            "ok": False,
-            "value": "vm",
-            "reason": "opencv_backend_required",
-        }
-    ]
+    vm_vision = VisionService(object(), VmDetectAdapter(object(), object()), WorldState())
+    assert vm_vision.color_calibration_available() is False

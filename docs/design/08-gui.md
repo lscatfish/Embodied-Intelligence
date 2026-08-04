@@ -1,11 +1,12 @@
 # Web 前端（GUI）详细设计
 
-> **实现演进说明（2026-08-01）**：九点标定层的"用途"机制已从 #132 的 `_meta.json` 指针改为 #159 的**用途文件夹隔离存储**：`target_area_obs` 的层按 `tray_floor` / `tray_block_top` 分子文件夹，`/targets` / `/layers` / `/status` / `/calibration/detect` 等契约同步变更，缺层不再跨用途回退。下文九点标定与颜色识别预检相关段落已同步。
+> **实现演进说明（2026-08-01）**：九点标定层的"用途"机制已从 #132 的 `_meta.json` 指针改为 #159 的**用途文件夹隔离存储**：`target_area_obs` 的层按 `tray_floor` / `tray_block_top` 分子文件夹，`/targets` / `/layers` / `/status` / `/calibration/detect` 等契约同步变更，缺层不再跨用途回退。下文九点标定相关段落已同步。
 >
-> **实现演进说明（2026-07-30）**：独立颜色识别页已改为实验性任务二会话，按用户显式
-> “下一步”执行真实定位、抓放和同色消歧，并展示与正式业务同源的详细证据。原 Debug 页视觉
-> 模块及 `/api/debug/vision/*` 已删除；Debug 页现在只保留机械臂手动调试。VM 冒烟工具和
-> `embodied-agent debug vm` CLI 不受影响。
+> **实现演进说明（2026-07-30）**：原 Debug 页视觉模块及 `/api/debug/vision/*` 已删除；
+> Debug 页现在只保留机械臂手动调试。VM 冒烟工具和 `embodied-agent debug vm` CLI 不受影响。
+>
+> **实现演进说明（2026-08-05，issue #240）**：实验性"任务二识别调试"已整体删除——前端页面、
+> `/api/color-recognition/*` 接口、内存会话与专用运动流程全部移除；正式任务二链路不受影响。
 
 > **实现演进说明（2026-07-28）**：三批次 Web GUI 重构完成，本文档已同步。核心改动包括：
 >
@@ -40,7 +41,6 @@ Web GUI 是比赛时的展示界面 + 调试工具，通过浏览器访问。
 9. **文字输入备用**（语音不可用时，文字直接送大模型判断）
 10. **AI 盒子部署配置**（输入 IP/用户名/密码，一键部署拉起语音 bridge）
 11. **Debug 独立页**（仅机械臂手动调试，全量模式；移动面板组件与标定页共享）
-12. **颜色识别实验页**（任务二逐步会话、严格预检、真实抓放和同色消歧证据）
 
 ## 技术选型
 
@@ -278,34 +278,6 @@ Debug 页现在只提供机械臂手动调试，后端由
 视觉标定、`VisionService.probe` / `capture_task_card`、外部
 `tools/vm_smoke_server` 和 `embodied-agent debug vm` CLI 均保留。
 
-## 颜色识别实验页
-
-`/color-recognition` 是任务二业务的实验性调试入口，不是通用会话页面。用户配置 1～6 条
-“方块色 → 目标托盘色”步骤并确认现场已复原后创建内存会话；方块颜色和目标托盘颜色分别
-不可重复。页面每次只允许显式执行一条“下一步”，步骤间保留 `WorldState`，从而能在真实抓放
-后制造并验证托盘区同色歧义。
-
-创建会话时后端先展示并校验严格预检：
-
-- Agent 空闲，机器人与视觉服务真实探活通过；
-- 当前后端为 OpenCV；
-- `source_area_obs` / `target_area_obs` 点位已经示教；
-- 两个观察位存在默认 Homography（`target_area_obs` 须 `tray_floor` 与 `tray_block_top` 两个用途文件夹均有可用默认层）；
-- 本次步骤涉及的每个观察位/颜色组合存在颜色标定档案。
-
-任一项不通过时返回 `412` 和逐项原因，机械臂不运动。活动会话或正式任务冲突返回 `409`。
-步骤执行、失败和取消都进入 `AgentOrchestrator` 的同一任务生命周期；页面的中止按钮复用
-`POST /api/task/abort`，在会话 `running` 态显示，ready 态仍保留作重兜底（会取消任务并重
-置机器人）。`ready` 态（步间等待）提供「复位会话」按钮调 `POST /api/color-recognition/session/reset`：
-仅 ready 态可用，先 `cancel()` 存证据，再清空会话数据、状态回 `inactive`（等同删除会话，
-前端旧会话面板消失，创建区回归可重建）；非 ready（含 running，须先中止）返回 409
-（issue #131 前 ready 态只有中止这一重出口，无法轻量删除会话）。调试步骤遇到任何可预期或未预期失败都
-立即停止，不提供跳过后继续。
-
-每步结果显示源区与托盘区原图、全部像素候选、中心/四角点、面积、世界坐标与世界角度、
-排除/选中状态、原因、到已放置位置/建图提示的距离、最终选择，以及实际默认层和颜色档案
-状态。`SelectionEvidencePanel.vue` 只负责呈现后端返回的权威选择结果，不在前端重新决策。
-
 ## AI 盒子（EAI_BOX）部署配置
 
 EAI_BOX 没有网络，通过 SSH（paramiko 密码认证）一键部署语音 bridge。
@@ -509,11 +481,7 @@ class AgentLogger:
 | DELETE | `/api/waypoints/{name}` | 删除点位 |
 | POST | `/api/waypoints/note` | 点位改名 `{name, note}` |
 | POST | `/api/text_command` | 文字指令 `{text}` → 走意图判断 |
-| POST | `/api/task/abort` | 中止正式任务或当前颜色识别调试步骤 |
-| GET | `/api/color-recognition/session` | 获取内存态颜色识别会话快照 |
-| POST | `/api/color-recognition/session` | 创建 1～6 步会话 `{steps, scene_reset_confirmed}`；严格预检失败返回 412，冲突返回 409 |
-| POST | `/api/color-recognition/session/next` | 执行当前会话下一步；状态冲突返回 409 |
-| POST | `/api/color-recognition/session/reset` | 复位 `ready` 态（步间等待）会话：先 `cancel()` 存证据，再清空会话数据、状态回 `inactive`（等同删除会话，界面旧会话消失）；仅 ready 态可用，非 ready（含 running，须先中止）返回 409 |
+| POST | `/api/task/abort` | 中止正式任务 |
 | POST | `/api/precheck` | 触发预检（真实探活） |
 | GET | `/api/service_status` | App 头部状态条：机器人/视觉/语音/EAI_BOX/大模型五项聚合（短缓存，5s 轮询） |
 | GET | `/api/speech/status` | 本地语音服务状态 |
@@ -666,8 +634,6 @@ src/embodied_agent/gui/
     │   │   ├── HomeView.vue
     │   │   ├── CalibrationView.vue    # 点位与校核页
     │   │   ├── HomographyView.vue     # 九点标定页
-    │   │   ├── ColorRecognitionView.vue
-    │   │   │                              # 实验性任务二颜色识别会话
     │   │   ├── DebugView.vue          # 仅机械臂调试页
     │   │   └── LogsView.vue
     │   └── components/

@@ -5,6 +5,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.routes import create_router
@@ -21,10 +22,6 @@ _ROUTE_CONTRACT = {
     ("POST", "/api/waypoints/note"),
     ("POST", "/api/text_command"),
     ("POST", "/api/task/abort"),
-    ("GET", "/api/color-recognition/session"),
-    ("POST", "/api/color-recognition/session"),
-    ("POST", "/api/color-recognition/session/next"),
-    ("POST", "/api/color-recognition/session/reset"),
     ("POST", "/api/precheck"),
     ("GET", "/api/service_status"),
     ("GET", "/api/motion/configuration"),
@@ -119,3 +116,38 @@ def test_create_router_preserves_http_interface(tmp_path):
         for method in operations
     }
     assert actual == _ROUTE_CONTRACT
+
+
+def test_color_recognition_routes_removed(tmp_path):
+    """issue #240：任务二识别调试接口随功能整体删除，不再注册（404）。"""
+    config = AppConfig(
+        _env_file=None,
+        image_dir=str(tmp_path / "images"),
+        waypoint_file=str(tmp_path / "waypoints.json"),
+    )
+    gui = GuiServer(config)
+
+    app = FastAPI()
+    app.include_router(
+        create_router(
+            gui,
+            config,
+            calibration=MagicMock(),
+            homography_dir=str(tmp_path / "homography"),
+            image_dir=str(tmp_path / "images"),
+            motion=MagicMock(),
+            robot=MagicMock(),
+            placement_correction=MagicMock(),
+        )
+    )
+    client = TestClient(app)
+
+    removed_routes = (
+        ("GET", "/api/color-recognition/session"),
+        ("POST", "/api/color-recognition/session"),
+        ("POST", "/api/color-recognition/session/next"),
+        ("POST", "/api/color-recognition/session/reset"),
+    )
+    for method, path in removed_routes:
+        response = client.request(method, path, json={} if method == "POST" else None)
+        assert response.status_code == 404

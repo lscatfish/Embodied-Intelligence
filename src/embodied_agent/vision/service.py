@@ -124,27 +124,6 @@ class VisionService:
             for waypoint, colors in required_colors.items()
         }
 
-    def runtime_readiness(self, required_colors: dict[str, set[str]]) -> list[dict]:
-        """返回颜色识别调试所需的视觉后端、标定层与颜色档案状态。"""
-        if self._opencv_backend is None:
-            return [
-                {
-                    "kind": "vision_backend",
-                    "ok": False,
-                    "value": "vm",
-                    "reason": "opencv_backend_required",
-                }
-            ]
-        return [
-            {
-                "kind": "vision_backend",
-                "ok": True,
-                "value": "opencv",
-                "reason": None,
-            },
-            *self._opencv_backend.runtime_readiness(required_colors),
-        ]
-
     async def apply_config(self, *, host: str, port: int, timeout: float, image_dir: str) -> None:
         """热更新视觉连接参数（透传 VmClient；host/port 变化自动重连一次）。"""
         await self._vm.apply_config(host=host, port=port, timeout=timeout, image_dir=image_dir)

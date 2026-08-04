@@ -6,7 +6,7 @@
 
 > ⚠️ **实现演进说明（2026-08-02）**：旧 `compensation_dx/dy/dz/dr` 与 `pick_press_offset` 配置已删除。放置误差由放置校正目录中绑定 Homography 指纹的六自由度样本校正；抓放下降终点就是标定工作高度，不叠加额外下压。该目录的当前默认路径见下方 2026-08-03 说明。
 
-> ⚠️ **实现演进说明（2026-08-03）**：现场点位、运动动作分配和三类标定数据已收口到 `runtime_config/`。旧 `data/waypoints.json` 与 `calibration_data/` 只作首次迁移源且迁移后保留。运动执行已由 `MotionManager` 与七类 flow 接入全部生产运动边界；`.env` 中五项 `speed_gear_*` 用于首次迁移，并保留为 `RobotService` 未显式传入档案时的底层兼容默认，生产 flow 不依赖这些默认值。
+> ⚠️ **实现演进说明（2026-08-03）**：现场点位、运动动作分配和三类标定数据已收口到 `runtime_config/`。旧 `data/waypoints.json` 与 `calibration_data/` 只作首次迁移源且迁移后保留。运动执行已由 `MotionManager` 与六类 flow 接入全部生产运动边界；`.env` 中五项 `speed_gear_*` 用于首次迁移，并保留为 `RobotService` 未显式传入档案时的底层兼容默认，生产 flow 不依赖这些默认值。
 
 
 ## 概述
@@ -385,7 +385,7 @@ src/embodied_agent/
 ├── motion/
 │   ├── configuration.py   # 运动动作目录、不可变快照与档案分配持久化
 │   ├── executor.py        # MotionManager 异步读取配置快照并创建流程对象
-│   └── flows/             # 七类 flow 接入全部生产运动边界
+│   └── flows/             # 六类 flow 接入全部生产运动边界
 ├── speech/
 │   └── config.py          # SpeechConfig（AUBO_SPEECH_ 前缀）
 ├── agent/

@@ -17,18 +17,11 @@ from embodied_agent.agent.context import AgentContext, TaskCancelledError
 from embodied_agent.agent.intent import fuzzy_match, judge_intent
 from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import AssemblyTaskRunner, BaseTask, SceneRecognitionTask
-from embodied_agent.agent.tasks.color_recognition_debug import (
-    ColorRecognitionDebugSession,
-    DebugSessionError,
-    DebugSessionState,
-)
-from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.robot.operation_gate import RobotOperationBusyError
 
 _EXECUTING_STATES = {
     AgentState.EXECUTING_TASK1,
     AgentState.EXECUTING_TASK2,
-    AgentState.EXECUTING_DEBUG,
 }
 
 
@@ -44,8 +37,6 @@ class AgentOrchestrator:
         self._active_task: BaseTask | None = None
         self._event_lock = asyncio.Lock()  # 状态校验/迁移的短锁（不得跨大模型/播报持有）
         self._intent_busy = False  # 意图判断进行中（防重入；不阻塞停止路径）
-        self._debug_precheck_busy = False
-        self._color_debug_session = ColorRecognitionDebugSession(ctx)
         self._external_operation_busy: Callable[[], bool] = lambda: False
         self._external_operation_cancel: Callable[[], Awaitable[object]] | None = None
 
@@ -75,8 +66,6 @@ class AgentOrchestrator:
         async with self._event_lock:
             if self._external_operation_busy():
                 self._log("agent", "wakeup_ignored", "放置校正会话占用机械臂，忽略唤醒")
-                return
-            if self._debug_precheck_busy or self._debug_session_active():
                 return
             if self.state == AgentState.ALL_DONE:
                 # 一轮完成后唤醒 = 开新一轮：复位完成标记与已放置状态
@@ -183,9 +172,6 @@ class AgentOrchestrator:
                 else:
                     self._log("agent", "text_ignored", "任务执行中，忽略非停止/复位文字指令")
                 return
-            if self._debug_precheck_busy or self._debug_session_active():
-                self._log("agent", "text_ignored", "颜色识别调试会话进行中，忽略普通任务指令")
-                return
             if self.state == AgentState.ALL_DONE:
                 self._reset_round()  # 与唤醒一致：完成后开新一轮
             if self.state == AgentState.IDLE:
@@ -212,7 +198,7 @@ class AgentOrchestrator:
             return
         async with self._event_lock:
             if self._external_operation_busy():
-                raise DebugSessionError("task_busy", "放置校正会话正在占用机械臂")
+                raise RuntimeError("放置校正会话正在占用机械臂")
             self._log("agent", "reset", "收到复位指令")
             task = self._active_task
             await self._cancel_current_task()
@@ -222,60 +208,6 @@ class AgentOrchestrator:
             await self.ctx.speech.speak("已复位，可以重新开始")
             self.state = AgentState.IDLE
             self._push_state()
-
-    # ─── 实验性颜色识别调试（仅 Web） ───
-
-    def get_color_recognition_debug_session(self) -> dict:
-        return self._color_debug_session.snapshot()
-
-    async def create_color_recognition_debug_session(
-        self,
-        steps: list[dict],
-        *,
-        scene_reset_confirmed: bool,
-    ) -> dict:
-        async with self._event_lock:
-            if self._external_operation_busy():
-                raise DebugSessionError("task_busy", "放置校正会话正在占用机械臂")
-            if self.state is not AgentState.IDLE or self._intent_busy or self._debug_precheck_busy:
-                raise DebugSessionError("task_busy", "Agent 正在执行其他工作")
-            self._debug_precheck_busy = True
-        try:
-            tasks = [
-                AssemblyTask(
-                    seq=index,
-                    block_color=step["block_color"],
-                    target_color=step["target_color"],
-                )
-                for index, step in enumerate(steps, start=1)
-            ]
-            return await self._color_debug_session.create(
-                tasks,
-                scene_reset_confirmed=scene_reset_confirmed,
-            )
-        finally:
-            self._debug_precheck_busy = False
-
-    async def run_next_color_recognition_debug_step(self) -> dict:
-        async with self._event_lock:
-            if self._external_operation_busy():
-                raise DebugSessionError("task_busy", "放置校正会话正在占用机械臂")
-            if self.state is not AgentState.IDLE or self._intent_busy or self._debug_precheck_busy:
-                raise DebugSessionError("task_busy", "Agent 正在执行其他工作")
-            task = self._color_debug_session.build_next_task()
-            self._start_task(task, AgentState.EXECUTING_DEBUG)
-            running = self._current_task
-        if running is not None:
-            await running
-        return self._color_debug_session.snapshot()
-
-    async def reset_color_recognition_debug_session(self) -> dict:
-        """复位 ready 态调试会话（issue #131）：清空会话数据，回到可重新创建的初始态。"""
-        async with self._event_lock:
-            if self.state is not AgentState.IDLE or self._intent_busy or self._debug_precheck_busy:
-                raise DebugSessionError("task_busy", "Agent 正在执行其他工作")
-            self._color_debug_session.reset()
-            return self._color_debug_session.snapshot()
 
     # ─── 任务生命周期 ───
 
@@ -321,13 +253,7 @@ class AgentOrchestrator:
                 self.task1_done = True
             elif task.name == "task2":
                 self.task2_done = True
-            if task.name == "color_recognition_debug":
-                self._current_task = None
-                self._active_task = None
-                self.state = AgentState.IDLE
-                self._push_state()
-            else:
-                await self._finish_task()
+            await self._finish_task()
         else:
             await self._recover_to_idle(task)
 
@@ -346,8 +272,6 @@ class AgentOrchestrator:
     async def _handle_stop_locked(self) -> None:
         """停止所有工作，机器人复位（需在 _event_lock 内调用）。"""
         self._log("agent", "stop", "收到停止指令")
-        if self._color_debug_session.state is DebugSessionState.READY:
-            self._color_debug_session.cancel()
         task = self._active_task
         await self._cancel_current_task()
         # 打断在途播报（issue #189）：复述改为 create_task 后台并行后，任务取消时
@@ -399,9 +323,6 @@ class AgentOrchestrator:
 
     def _log(self, module: str, action: str, data: str) -> None:
         self.ctx.log(module, action, data)
-
-    def _debug_session_active(self) -> bool:
-        return self._color_debug_session.state in {DebugSessionState.READY, DebugSessionState.RUNNING}
 
     # ─── 配置热更新 ───
 

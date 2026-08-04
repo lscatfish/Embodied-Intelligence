@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 
 import pytest
 
@@ -13,9 +12,7 @@ from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import AssemblyTaskRunner, SceneRecognitionTask
 from embodied_agent.agent.tasks.assembly_step import AssemblyStepExecutor
-from embodied_agent.agent.tasks.color_recognition_debug import ColorRecognitionDebugSession
 from embodied_agent.ai.models import AssemblyResult, AssemblyTask, IntentResult, SceneResult
-from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
 from embodied_agent.config import AppConfig
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
@@ -26,9 +23,6 @@ from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.colors import ZH_TO_EN, to_en, to_zh
 from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
-from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch
-from embodied_agent.vision.opencv.color_profile import ColorProfileStore
-from embodied_agent.vision.opencv.homography import HomographyModel
 from embodied_agent.vision.service import VisionService, WorldState
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
 
@@ -310,7 +304,7 @@ class TestSceneTask:
 
 @pytest.mark.asyncio
 async def test_shared_step_executor_returns_the_exact_visual_selections(tmp_path):
-    """共享单步业务同时服务正式任务与调试会话，并携带原始视觉选择结果。"""
+    """共享单步业务服务正式任务，并携带原始视觉选择结果。"""
     ctx, _, robot = make_ctx(tmp_path)
     executor = AssemblyStepExecutor(ctx)
 
@@ -327,171 +321,6 @@ async def test_shared_step_executor_returns_the_exact_visual_selections(tmp_path
     assert robot.commands.count("GRIP") == 1
     assert robot.commands.count("RELEASE") == 1
     assert ctx.world.placed == {"红": "黄"}
-
-
-@pytest.mark.asyncio
-async def test_color_recognition_debug_session_keeps_world_state_for_two_step_ambiguity(tmp_path):
-    """第二步应排除第一步放到黄托盘上的红块，并选中真正的红托盘。"""
-
-    class AmbiguousOpenCVBackend(OpenCVDetectBackend):
-        def __init__(self, image_path, color_profiles, homography_dir):
-            catalog = HomographyCatalog(homography_dir)
-            model = HomographyModel.from_matrix([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
-            for waypoint, purpose, anchor_z in (
-                ("source_area_obs", None, 0.23),
-                ("target_area_obs", "tray_floor", 0.23),
-                ("target_area_obs", "tray_block_top", 0.24),
-            ):
-                catalog.publish(
-                    LayerDraft(
-                        LayerRef(LayerScope(waypoint, purpose), "default"),
-                        model,
-                        anchor_z=anchor_z,
-                        calibration_pose=RobotPose(
-                            x=0.3,
-                            y=-0.2 if waypoint == "source_area_obs" else 0.4,
-                            z=0.15,
-                            qw=1.0,
-                        ),
-                    )
-                )
-            super().__init__(
-                calibrations=catalog.inventory(),
-                catalog=catalog,
-                color_profiles=color_profiles,
-            )
-            self._test_image_path = str(image_path)
-            self._calls = {}
-
-        async def detect_with_evidence(self, color, waypoint, capture_pose, *, layer=None, purpose=None):
-            color_en = to_en(color)
-            key = (waypoint, color_en)
-            self._calls[key] = self._calls.get(key, 0) + 1
-            if waypoint == "source_area_obs":
-                objects = [VisionObject(x=0.30, y=-0.10, z=0.23, angle=3.0, capture_pose=capture_pose)]
-            elif color_en == "YELLOW":
-                objects = (
-                    [VisionObject(x=0.40, y=0.20, z=0.23, angle=4.0, capture_pose=capture_pose)]
-                    if self._calls[key] == 1
-                    else []
-                )
-            elif color_en == "RED":
-                objects = (
-                    [
-                        VisionObject(x=0.40, y=0.20, z=0.23, angle=1.0, capture_pose=capture_pose),
-                        VisionObject(x=0.52, y=0.21, z=0.23, angle=2.0, capture_pose=capture_pose),
-                    ]
-                    if self._calls[key] == 1
-                    else []
-                )
-            else:
-                objects = []
-            detections = [
-                {
-                    "center_u": 100.0 + index,
-                    "center_v": 200.0 + index,
-                    "corners_px": [(90.0, 190.0), (110.0, 190.0), (110.0, 210.0), (90.0, 210.0)],
-                }
-                for index, _ in enumerate(objects)
-            ]
-            return OpenCVDetectionBatch(
-                objects=objects,
-                detections=detections,
-                image_path=self._test_image_path,
-                layer="default",
-                color_profile="calibrated",
-            )
-
-    ctx, vm, _ = make_ctx(tmp_path)
-    ctx.config.vision_backend = "opencv"
-    color_dir = tmp_path / "colors"
-    color_dir.mkdir()
-    sample = {"ranges": [{"H": [0, 10], "S": [80, 255], "V": [80, 255]}], "area": 1000}
-    for waypoint, colors in {
-        "source_area_obs": ["RED", "GREEN"],
-        "target_area_obs": ["YELLOW", "RED"],
-    }.items():
-        (color_dir / f"{waypoint}.json").write_text(
-            json.dumps({"colors": {color: {"samples": [sample]} for color in colors}}),
-            encoding="utf-8",
-        )
-    backend = AmbiguousOpenCVBackend(
-        vm._image_path,
-        ColorProfileStore(base_dir=color_dir),
-        tmp_path / "homography",
-    )
-    ctx.vision = VisionService(vm, backend, ctx.world)
-    session = ColorRecognitionDebugSession(ctx)
-
-    created = await session.create(
-        [
-            AssemblyTask(seq=1, block_color="红", target_color="黄"),
-            AssemblyTask(seq=2, block_color="绿", target_color="红"),
-        ],
-        scene_reset_confirmed=True,
-    )
-    assert created["state"] == "ready"
-    assert all(item["ok"] for item in created["precheck"])
-
-    assert await session.build_next_task().start() is True
-    assert session.snapshot()["state"] == "ready"
-    assert await session.build_next_task().start() is True
-
-    snapshot = session.snapshot()
-    assert snapshot["state"] == "completed"
-    second_candidates = snapshot["steps"][1]["result"]["tray_selection"]["candidates"]
-    assert second_candidates[0]["excluded"] is True
-    assert second_candidates[0]["reason"] == "near_placed_object"
-    assert second_candidates[1]["selected"] is True
-    assert snapshot["world_state"]["placed"] == {"红": "黄", "绿": "红"}
-
-
-@pytest.mark.asyncio
-async def test_color_recognition_debug_session_reset_from_ready(tmp_path):
-    """issue #131：ready 态（步间等待）会话可复位——清空会话数据、回到 inactive，可重新创建。
-
-    与 /task/abort 的中止路径（cancel()、保留快照供复盘）不同：reset 等同删除会话，
-    对应 issue #131"没法删除创建的那一个对话"的诉求。
-    """
-    from unittest.mock import AsyncMock, MagicMock
-
-    from embodied_agent.agent.tasks.color_recognition_debug import DebugSessionError
-
-    ctx = MagicMock()
-    ctx.config.vision_backend = "opencv"
-    ctx.vision.runtime_readiness = MagicMock(
-        return_value=[{"kind": "vision_backend", "ok": True, "value": "opencv", "reason": None}]
-    )
-    ctx.vision.probe = AsyncMock(return_value=True)
-    ctx.robot.probe = AsyncMock(return_value=True)
-    ctx.robot.waypoint_readiness = MagicMock(return_value=[])
-    ctx.motion.start_color_debug = AsyncMock(return_value=MagicMock())
-
-    tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
-
-    # 非 ready 态（inactive）不可复位
-    fresh = ColorRecognitionDebugSession(ctx)
-    with pytest.raises(DebugSessionError) as exc_info:
-        fresh.reset()
-    assert exc_info.value.reason == "session_not_ready"
-
-    session = ColorRecognitionDebugSession(ctx)
-    created = await session.create(tasks, scene_reset_confirmed=True)
-    assert created["state"] == "ready"
-    ctx.vision.runtime_readiness.assert_called_once_with(
-        {"source_area_obs": {"RED"}, "target_area_obs": {"YELLOW"}}
-    )
-
-    session.reset()
-    snapshot = session.snapshot()
-    assert snapshot["state"] == "inactive"
-    assert snapshot["steps"] == []  # 会话数据清空，界面不再展示旧会话
-    assert snapshot["precheck"] == []
-    assert snapshot["error"] is None
-
-    # 复位后可重新创建
-    recreated = await session.create(tasks, scene_reset_confirmed=True)
-    assert recreated["state"] == "ready"
 
 
 class TestAssemblyTask:

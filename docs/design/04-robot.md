@@ -4,13 +4,15 @@
 
 > ⚠️ **实现演进说明（2026-08-02）**：抓放终点改为标定工作高度本身，不再叠加 `pick_press_offset` 或任何固定下压；正式放置在 `T_raw` 上应用六自由度放置校正内存快照。新增 `RobotOperationGate`，在 Agent 任务、Homography 会话、放置校正会话与调试请求之间提供全局独占租约。
 
-> ⚠️ **实现演进说明（2026-08-03，第二阶段）**：新增 `MotionManager` 与七类业务 flow，任务、标定、调试和恢复运动均通过严格 `motion` 边界执行，并绑定动作分配快照。Lua 档案与只读协议在下述第三阶段接续完成。
+> ⚠️ **实现演进说明（2026-08-03，第二阶段）**：新增 `MotionManager` 与六类业务 flow，任务、标定、调试和恢复运动均通过严格 `motion` 边界执行，并绑定动作分配快照。Lua 档案与只读协议在下述第三阶段接续完成。
 
 > ⚠️ **实现演进说明（2026-08-03，第三阶段）**：Lua 五档四参数和只读 `GET_MOTION_PROFILES` 协议已实现，`RobotClient.get_motion_profiles()` 负责严格解析。Lua 是物理参数唯一事实来源，PC 不复制、保存或编辑这些参数；REST API 在下述第四阶段接续完成。
 
 > ⚠️ **实现演进说明（2026-08-03，第四阶段）**：运动配置 REST API 已接入，配置读写经 `MotionManager` 门面，Lua 参数查询经 RobotService 只读透传；页面在下述第五阶段接续完成。
 
-> ⚠️ **实现演进说明（2026-08-03，第五阶段）**：`/motion` 运动配置页面已接入三条 REST 端点，支持完整草稿、七流程 45 项动作编辑、Lua 参数只读展示、放弃、集中超档确认和 revision 冲突人工重载。剩余工作仅为真机验证。
+> ⚠️ **实现演进说明（2026-08-03，第五阶段）**：`/motion` 运动配置页面已接入三条 REST 端点，支持完整草稿、六流程 36 项动作编辑、Lua 参数只读展示、放弃、集中超档确认和 revision 冲突人工重载。剩余工作仅为真机验证。
+
+> ⚠️ **实现演进说明（2026-08-05，issue #240）**：实验性"任务二识别调试"已删除，`ColorDebugMotion` 与 9 项 `color_debug.*` 动作随之移除，动作目录收敛为六类 36 项；仓库加载时对旧现场文件做一次性迁移（丢弃目录外旧键、补齐缺失键），其余流程不受影响。
 
 
 ## 概述
@@ -312,20 +314,20 @@ class RobotService:
 
 RobotService 保留旧五项配置作为底层兼容默认值：长距离方法未显式传档案时使用 `speed_gear_travel`，`pick_at` / `place_at` 未传 `PickPlaceSpeeds` 时读取 hover/descend/ascend，`reset()` 未传档案时同样回退 travel。
 
-生产业务运动不依赖这些缺省值。七类 motion flow 从不可变动作分配快照解析档案并显式传给 RobotService；复合抓取/放置一次解析接近、下降、抬升三项并构造 `PickPlaceSpeeds`，继续复用既有安全序列。
+生产业务运动不依赖这些缺省值。六类 motion flow 从不可变动作分配快照解析档案并显式传给 RobotService；复合抓取/放置一次解析接近、下降、抬升三项并构造 `PickPlaceSpeeds`，继续复用既有安全序列。
 
 ### 业务运动档案配置与执行边界（第二阶段）
 
 `src/embodied_agent/motion/` 已实现配置层、组合入口与按流程划分的语义执行层：
 
-- `ACTION_CATALOG` 静态登记 45 项动作，覆盖任务一 2 项、任务二 13 项、颜色识别调试 9 项、Homography 标定 2 项、放置校正 9 项、调试与手动 5 项、恢复与复位 5 项。每项包含稳定动作 ID、流程、中文标签、默认档案、建议上限、风险等级及可选旧配置迁移来源。
-- `runtime_config/motion/assignments.json` 使用 `schema_version=1`，保存完整 45 项档案分配、从 1 开始递增的 `revision` 与超建议上限确认。缺项、未知项、非法档案、无效版本或无效 revision 均明确报错。
+- `ACTION_CATALOG` 静态登记 36 项动作，覆盖任务一 2 项、任务二 13 项、Homography 标定 2 项、放置校正 9 项、调试与手动 5 项、恢复与复位 5 项。每项包含稳定动作 ID、流程、中文标签、默认档案、建议上限、风险等级及可选旧配置迁移来源。
+- `runtime_config/motion/assignments.json` 使用 `schema_version=1`，保存完整 36 项档案分配、从 1 开始递增的 `revision` 与超建议上限确认。缺项、未知项、非法档案、无效版本或无效 revision 均明确报错。目录变更后首次加载会自动迁移旧文件（丢弃目录外旧键、以默认值补齐缺失键并重写），迁移后仍严格校验。
 - 超建议上限确认绑定 `(action_id, selected_profile, recommended_max)` 三元组；动作选择或静态建议上限变化后，旧确认自动失效。保存时若仍有未确认超档动作，整次保存失败。
 - `MotionConfigurationRepository.load()` 每次返回 `MotionConfigurationSnapshot`；分配表由只读映射包装，快照不可变。保存必须提交完整分配和 `expected_revision`，版本不一致抛 `RevisionConflictError`，不自动合并或覆盖。
 - 保存先写同目录临时文件，读回并执行完整性校验后再原子替换正式文件；成功保存将 `revision` 加一。首次创建可按旧五项 `speed_gear_*` 的真实动作语义生成分配。
 
-- `MotionManager` 每次创建 flow 时从仓库加载一个完整不可变快照。七类 flow 为 `Task1Motion`、`Task2Motion`、`ColorDebugMotion`、`HomographyMotion`、`PlacementMotion`、`ManualMotion`、`RecoveryMotion`；业务层只调用显式语义方法，不传字符串动作 ID。
-- 任务一、任务二和颜色调试在任务/会话启动时冻结快照；Homography 与放置校正从会话开始到结束复用同一 flow；普通人工操作和恢复动作每次触发创建新 flow，因此读取最新配置。
+- `MotionManager` 每次创建 flow 时从仓库加载一个完整不可变快照。六类 flow 为 `Task1Motion`、`Task2Motion`、`HomographyMotion`、`PlacementMotion`、`ManualMotion`、`RecoveryMotion`；业务层只调用显式语义方法，不传字符串动作 ID。
+- 任务一、任务二在任务启动时冻结快照；Homography 与放置校正从会话开始到结束复用同一 flow；普通人工操作和恢复动作每次触发创建新 flow，因此读取最新配置。
 - 严格边界由架构测试扫描：除 `motion/` 与 `robot/` 外，生产源码不得直接调用 `move_to`、`move_line_to`、`move_rel`、`rotate_rel`、`goto_waypoint`、`go_home`、`pick_at`、`place_at`、`reset`。位姿、探活、点位就绪和 I/O 读取不在运动边界内。
 - 每次业务运动前记录一条最小日志，包含 flow、公开操作、配置 `revision`，以及各动作的 ID、实际档案和是否超出建议上限；复合抓取/放置在同一条日志记录三段映射，不复制 Lua 四参数。
 
@@ -337,7 +339,7 @@ RobotService 保留旧五项配置作为底层兼容默认值：长距离方法�
 
 | 端点 | 请求 | 成功响应 | 错误语义 |
 | --- | --- | --- | --- |
-| `GET /api/motion/configuration` | 无 | `revision`、五档 ID、完整 assignments、45 项动作目录及风险/确认状态 | 配置读取失败返回 500 |
+| `GET /api/motion/configuration` | 无 | `revision`、五档 ID、完整 assignments、36 项动作目录及风险/确认状态 | 配置读取失败返回 500 |
 | `PUT /api/motion/configuration` | `expected_revision`、完整 `assignments`、确认三元组列表 | 保存后的完整 configuration view | revision 冲突或缺少超档确认返回 409；其他配置错误返回 400 |
 | `GET /api/motion/profiles` | 无 | `available=true` 与 Lua 五档四参数 | 查询失败仍返回 200、`available=false`，不影响 configuration |
 
@@ -347,7 +349,7 @@ RobotService 保留旧五项配置作为底层兼容默认值：长距离方法�
 
 `frontend/src/views/MotionConfigurationView.vue` 注册为 `/motion` 页面，`api.js` 的 `getMotionConfiguration()`、`updateMotionConfiguration(...)`、`getMotionProfiles()` 分别对应上述三条 REST 端点。
 
-- configuration 加载后复制为完整本地草稿，45 项动作按 task1、task2、color_debug、homography、placement、manual、recovery 七类 flow 分组编辑；Lua 五档四参数以只读表展示。
+- configuration 加载后复制为完整本地草稿，36 项动作按 task1、task2、homography、placement、manual、recovery 六类 flow 分组编辑；Lua 五档四参数以只读表展示。
 - “放弃更改”恢复当前已加载配置；保存时提交完整 assignments。超档 409 将全部风险集中到一个确认弹窗，确认后一次提交三元组列表。
 - revision 409 保留本地草稿并显示服务端当前 revision，不自动合并；只有用户确认“重新加载”后才覆盖草稿。
 - configuration 与 profiles 独立加载和报错；profiles 不可读取只显示不可用，不阻断 configuration 的查看、编辑或保存。
@@ -493,7 +495,7 @@ src/embodied_agent/robot/
 src/embodied_agent/motion/
 ├── configuration.py       # 动作目录、不可变快照与原子持久化
 ├── executor.py            # MotionManager：按生命周期创建 flow
-└── flows/                 # task1/task2/color_debug/homography/placement/manual/recovery
+└── flows/                 # task1/task2/homography/placement/manual/recovery
 
 tools/aubo_smoke_server/
 └── main.py                 # 状态化位姿冒烟服务端（离线联调）
@@ -504,7 +506,7 @@ tools/aubo_smoke_server/
 
 | 调用方 | 调用什么 | 场景 |
 |--------|----------|------|
-| Agent 任务 / 颜色调试 | `Task1Motion` / `Task2Motion` / `ColorDebugMotion` | 按任务或会话快照执行移动、抓放与回原点 |
+| Agent 任务 | `Task1Motion` / `Task2Motion` | 按任务快照执行移动、抓放与回原点 |
 | `AgentOrchestrator` | `RecoveryMotion` | 停止、复位或异常后恢复 |
 | `HomographySweepService` | `HomographyMotion` + `robot_service.get_pose()` | 按会话快照扫点；位姿读取直接走 RobotService |
 | `PlacementCorrectionService` | `PlacementMotion` + RobotService 非运动接口 | 按会话快照抓放/点动，并维护放置校正内存快照 |

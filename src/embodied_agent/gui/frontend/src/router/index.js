@@ -5,7 +5,6 @@ import CalibrationView from '../views/CalibrationView.vue'
 import DebugView from '../views/DebugView.vue'
 import HomographyView from '../views/HomographyView.vue'
 import ColorCalibView from '../views/ColorCalibView.vue'
-import ColorRecognitionView from '../views/ColorRecognitionView.vue'
 import PlacementCorrectionView from '../views/PlacementCorrectionView.vue'
 import MotionConfigurationView from '../views/MotionConfigurationView.vue'
 
@@ -15,7 +14,6 @@ const routes = [
   { path: '/calibration', component: CalibrationView },
   { path: '/homography', component: HomographyView },
   { path: '/color-calibration', component: ColorCalibView },
-  { path: '/color-recognition', component: ColorRecognitionView },
   { path: '/placement-correction', component: PlacementCorrectionView },
   { path: '/motion', component: MotionConfigurationView },
   { path: '/debug', component: DebugView },

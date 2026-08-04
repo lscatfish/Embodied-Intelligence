@@ -36,16 +36,6 @@ class MotionActionId(str, Enum):
     TASK2_TARGET_REOBSERVATION = "task2.target_reobservation"
     TASK2_RETURN_HOME = "task2.return_home"
 
-    COLOR_DEBUG_TARGET_OBSERVATION = "color_debug.target_observation"
-    COLOR_DEBUG_SOURCE_OBSERVATION = "color_debug.source_observation"
-    COLOR_DEBUG_PICK_APPROACH = "color_debug.pick_approach"
-    COLOR_DEBUG_PICK_DESCEND = "color_debug.pick_descend"
-    COLOR_DEBUG_PICK_ASCEND = "color_debug.pick_ascend"
-    COLOR_DEBUG_PLACE_APPROACH = "color_debug.place_approach"
-    COLOR_DEBUG_PLACE_DESCEND = "color_debug.place_descend"
-    COLOR_DEBUG_PLACE_ASCEND = "color_debug.place_ascend"
-    COLOR_DEBUG_TARGET_REOBSERVATION = "color_debug.target_reobservation"
-
     HOMOGRAPHY_RETURN_TO_OBSERVATION = "homography.return_to_observation"
     HOMOGRAPHY_SWEEP_MOVE = "homography.sweep_move"
 
@@ -114,15 +104,6 @@ ACTION_CATALOG: tuple[MotionActionDefinition, ...] = (
     _action(MotionActionId.TASK2_PLACE_ASCEND, "task2", "释放后抬升", "SLOW", "MEDIUM", "contact", "ascend"),
     _action(MotionActionId.TASK2_TARGET_REOBSERVATION, "task2", "前往托盘观察位复测", "MEDIUM", "VERY_FAST", "transit", "travel"),
     _action(MotionActionId.TASK2_RETURN_HOME, "task2", "完成后回原点", "MEDIUM", "VERY_FAST", "transit", "travel"),
-    _action(MotionActionId.COLOR_DEBUG_TARGET_OBSERVATION, "color_debug", "前往托盘观察位", "SLOW", "FAST", "precise", "travel"),
-    _action(MotionActionId.COLOR_DEBUG_SOURCE_OBSERVATION, "color_debug", "前往物块观察位", "SLOW", "FAST", "precise", "travel"),
-    _action(MotionActionId.COLOR_DEBUG_PICK_APPROACH, "color_debug", "抓取接近", "SLOW", "FAST", "precise", "hover"),
-    _action(MotionActionId.COLOR_DEBUG_PICK_DESCEND, "color_debug", "抓取下降", "SLOW", "MEDIUM", "contact", "descend"),
-    _action(MotionActionId.COLOR_DEBUG_PICK_ASCEND, "color_debug", "持物抬升", "SLOW", "FAST", "precise", "ascend"),
-    _action(MotionActionId.COLOR_DEBUG_PLACE_APPROACH, "color_debug", "持物前往放置悬停位", "SLOW", "FAST", "precise", "hover"),
-    _action(MotionActionId.COLOR_DEBUG_PLACE_DESCEND, "color_debug", "放置下降", "SLOW", "MEDIUM", "contact", "descend"),
-    _action(MotionActionId.COLOR_DEBUG_PLACE_ASCEND, "color_debug", "释放后抬升", "SLOW", "MEDIUM", "contact", "ascend"),
-    _action(MotionActionId.COLOR_DEBUG_TARGET_REOBSERVATION, "color_debug", "前往托盘观察位复测", "SLOW", "FAST", "precise", "travel"),
     _action(MotionActionId.HOMOGRAPHY_RETURN_TO_OBSERVATION, "homography", "Anchor 后返回观察位", "SLOW", "MEDIUM", "contact", "calibration"),
     _action(MotionActionId.HOMOGRAPHY_SWEEP_MOVE, "homography", "网格扫点移动", "SLOW", "MEDIUM", "contact", "calibration"),
     _action(MotionActionId.PLACEMENT_SOURCE_OBSERVATION, "placement", "前往物块观察位", "SLOW", "MEDIUM", "contact", "calibration"),
@@ -235,7 +216,7 @@ class MotionConfigurationRepository:
 
     def load(self) -> MotionConfigurationSnapshot:
         with self._lock:
-            return self._snapshot_from_document(self._read_document())
+            return self._snapshot_from_document(self._migrate_if_needed(self._read_document()))
 
     def save(
         self,
@@ -245,7 +226,7 @@ class MotionConfigurationRepository:
         confirmations: tuple[OverrideConfirmation, ...] = (),
     ) -> MotionConfigurationSnapshot:
         with self._lock:
-            current = self._snapshot_from_document(self._read_document())
+            current = self._snapshot_from_document(self._migrate_if_needed(self._read_document()))
             if current.revision != expected_revision:
                 raise RevisionConflictError(
                     f"配置版本冲突: expected={expected_revision}, current={current.revision}"
@@ -315,6 +296,39 @@ class MotionConfigurationRepository:
             if confirmation.selected_profile == selected and confirmation.recommended_max == action.recommended_max:
                 valid.add(OverrideConfirmation(action.id, selected, action.recommended_max))
         return valid
+
+    def _migrate_if_needed(self, document: dict) -> dict:
+        """动作目录变更后的一次性迁移：丢弃目录外旧键、补齐目录内缺失键并落盘。
+
+        现场文件在目录收缩后可能仍含旧动作键（如 color_debug.*）。迁移保留目录内
+        键的现场档案值、以默认值补齐缺失键、丢弃指向目录外动作的陈旧确认、推进
+        revision 并原子重写。落盘前先校验键集与档位值合法性：非法档案不迁移、不
+        落盘，直接交上层校验报错，现场文件保持不变。
+        """
+        assignments = document.get("assignments")
+        revision = document.get("revision")
+        if not isinstance(assignments, dict) or not isinstance(revision, int):
+            return document
+        if set(assignments) == set(ACTION_BY_ID):
+            return document
+        migrated = {
+            action.id: assignments.get(action.id, action.default_profile) for action in ACTION_CATALOG
+        }
+        self._validate_assignments(migrated)
+        confirmations = []
+        for confirmation in document.get("confirmations", []):
+            action_id = confirmation.get("action_id") if isinstance(confirmation, dict) else None
+            if action_id is not None and action_id not in ACTION_BY_ID:
+                continue
+            confirmations.append(confirmation)
+        migrated_document = {
+            **document,
+            "revision": revision + 1,
+            "assignments": migrated,
+            "confirmations": confirmations,
+        }
+        self._write_document(migrated_document)
+        return migrated_document
 
     def _read_document(self) -> dict:
         try:
