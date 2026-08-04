@@ -302,3 +302,6 @@ openWakeWord/train_data
 # sherpa-onnx KWS 模型文件（大文件，从 GitHub Releases 下载，不提交）
 kws/*.tar.bz2
 kws/sherpa-onnx-*/
+
+# 本地 agent 个人配置（不提交）
+AGENTS.local.md

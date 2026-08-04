@@ -84,7 +84,7 @@
             <td>{{ sample.block_color }} → {{ sample.tray_color }}</td>
             <td>{{ sampleState(sample) }}</td>
             <td class="actions">
-              <button :class="{ force: sample.status.abnormal && !sample.status.active }" :disabled="held || busy || !sample.calibration_valid" @click="toggleSample(sample)">{{ sample.status.active ? $t('placement.disable') : (sample.status.abnormal ? $t('placement.forceEnable') : $t('placement.enable')) }}</button>
+              <button :disabled="held || busy || !sample.calibration_valid" @click="toggleSample(sample)">{{ sample.status.active ? $t('placement.disable') : $t('placement.enable') }}</button>
               <button class="danger" :disabled="held || busy" @click="deleteSample(sample)">{{ $t('placement.delete') }}</button>
             </td>
           </tr>
@@ -157,8 +157,8 @@ export default {
     colorName(value) { return this.$t(`placement.color.${value}`) },
     sampleState(sample) {
       if (!sample.calibration_valid) return this.$t('placement.stale')
-      if (sample.status.abnormal && !sample.status.active) return this.$t('placement.abnormalDisabled')
-      return sample.status.active ? this.$t('placement.active') : this.$t('placement.disabled')
+      if (sample.status.active) return sample.status.abnormal ? this.$t('placement.abnormalActive') : this.$t('placement.active')
+      return sample.status.abnormal ? this.$t('placement.abnormalDisabled') : this.$t('placement.disabled')
     },
     async run(action) {
       this.busy = true; this.error = ''
@@ -205,12 +205,7 @@ export default {
     async endSession(recovery) { await this.run(async () => { this.status = await api.placementCorrectionEnd(recovery) }) },
     async toggleSample(sample) {
       const active = !sample.status.active
-      let force = false
-      if (active && sample.status.abnormal) {
-        force = window.confirm(this.$t('placement.forceConfirm'))
-        if (!force) return
-      }
-      await this.run(async () => { await api.placementCorrectionActivate(sample.id, active, force); this.status = await api.placementCorrectionStatus() })
+      await this.run(async () => { await api.placementCorrectionActivate(sample.id, active); this.status = await api.placementCorrectionStatus() })
     },
     async deleteSample(sample) {
       if (!window.confirm(this.$t('placement.deleteConfirm'))) return
@@ -233,7 +228,6 @@ export default {
 .layers > div { display: flex; flex-direction: column; padding: 8px; background: #f3f4f6; border-radius: 5px; }
 select { padding: 5px 8px; } button { padding: 6px 12px; border: 0; border-radius: 4px; cursor: pointer; background: #e5e7eb; }
 button:disabled { opacity: .5; cursor: not-allowed; } .primary { background: #2563eb; color: #fff; } .danger { background: #fee2e2; color: #b91c1c; }
-button.force { background: #f59e0b; color: #fff; }
 .confirm { display: block; margin: 12px 0; } .jog-grid { display: grid; grid-template-columns: repeat(2, minmax(240px, 1fr)); gap: 8px; }
 .jog-row { display: grid; grid-template-columns: 70px 1fr 1fr; gap: 6px; align-items: center; } kbd { font-size: 11px; }
 .readout { background: #eef2ff; padding: 10px; border-radius: 6px; line-height: 1.8; margin: 12px 0; }

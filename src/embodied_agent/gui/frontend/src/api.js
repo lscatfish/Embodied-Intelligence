@@ -85,7 +85,7 @@ export const api = {
   placementCorrectionCancel: () => request('POST', '/placement-correction/session/cancel'),
   placementCorrectionContinue: () => request('POST', '/placement-correction/session/continue'),
   placementCorrectionEnd: (recoveryConfirmed = false) => request('POST', '/placement-correction/session/end', { recovery_confirmed: recoveryConfirmed }),
-  placementCorrectionActivate: (id, active, force = false) => request('POST', `/placement-correction/samples/${id}/activation`, { active, force }),
+  placementCorrectionActivate: (id, active) => request('POST', `/placement-correction/samples/${id}/activation`, { active }),
   placementCorrectionDelete: (id) => request('DELETE', `/placement-correction/samples/${id}?confirmed=true`),
   getColorRecognitionSession: () => request('GET', '/color-recognition/session'),
   createColorRecognitionSession: (steps, sceneResetConfirmed) =>

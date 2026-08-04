@@ -123,3 +123,23 @@ def test_invalid_sample_id_cannot_expand_evidence_delete_scope(tmp_path) -> None
         store.delete_sample("*")
 
     assert evidence.exists()
+
+def test_store_round_trips_evidence_with_tuple_values(tmp_path) -> None:
+    store = PlacementCorrectionStore(tmp_path)
+    sample = PlacementSample.create(
+        block_color="RED",
+        tray_color="BLUE",
+        layer_fingerprints={"source": "a", "tray_floor": "b", "tray_block_top": "c"},
+        raw_pose=_pose(),
+        approach_pose=_pose(z=0.002),
+        actual_pose=_pose(),
+        correction=RigidCorrection(),
+        abnormal=False,
+        active=True,
+        evidence={"selected_pixel": {"corners_px": [(1.0, 2.0), (3.0, 4.0), (5.0, 6.0), (7.0, 8.0)]}},
+    )
+
+    store.save_sample(sample)
+
+    stored = store.load_samples()[0]
+    assert stored.evidence["selected_pixel"]["corners_px"] == [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]]

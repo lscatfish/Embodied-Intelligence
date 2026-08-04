@@ -197,7 +197,7 @@ def test_complete_session_saves_active_sample_before_release(placement_client):
     assert robot.commands[-1][0] == "movel"
 
 
-def test_abnormal_sample_requires_force_and_activation_is_reversible(placement_client):
+def test_abnormal_sample_is_saved_active_and_toggleable_without_force(placement_client):
     client, _service, _robot, store = placement_client
     client.post(
         "/api/placement-correction/session/start",
@@ -210,25 +210,23 @@ def test_abnormal_sample_requires_force_and_activation_is_reversible(placement_c
         )
         assert moved.status_code == 200
     assert moved.json()["abnormal_now"] is True
-    assert moved.json()["predicted_correction"]["translation_m"] == pytest.approx([0.0, 0.0, 0.0])
+    # 超限样本也参与预计平均，保存前看到的即保存后得到的
+    assert moved.json()["predicted_correction"]["translation_m"] == pytest.approx([0.012, 0.0, 0.002])
     confirmed = client.post("/api/placement-correction/session/confirm")
     sample = confirmed.json()["sample"]
-    assert sample["status"] == {"abnormal": True, "active": False, "forced": False}
+    assert sample["status"] == {"abnormal": True, "active": True, "forced": False}
+    assert store.load_samples()[0].active is True
+    # 超限样本确认后立即进入全局平均（异常线只警告不拦截）
+    status = client.get("/api/placement-correction").json()
+    assert status["current_correction"]["translation_m"] == pytest.approx([0.012, 0.0, 0.002])
 
-    rejected = client.post(
-        f"/api/placement-correction/samples/{sample['id']}/activation", json={"active": True, "force": False}
-    )
-    assert rejected.status_code == 409
-    forced = client.post(
-        f"/api/placement-correction/samples/{sample['id']}/activation", json={"active": True, "force": True}
-    )
-    assert forced.status_code == 200
-    assert forced.json()["sample"]["status"]["forced"] is True
-    disabled = client.post(
-        f"/api/placement-correction/samples/{sample['id']}/activation", json={"active": False, "force": False}
-    )
+    disabled = client.post(f"/api/placement-correction/samples/{sample['id']}/activation", json={"active": False})
     assert disabled.status_code == 200
-    assert store.load_samples()[0].active is False
+    assert disabled.json()["sample"]["status"]["active"] is False
+    enabled = client.post(f"/api/placement-correction/samples/{sample['id']}/activation", json={"active": True})
+    assert enabled.status_code == 200
+    assert enabled.json()["sample"]["status"]["active"] is True
+    assert store.load_samples()[0].active is True
 
 
 def test_complete_requires_explicit_continue_or_end(placement_client):
@@ -286,7 +284,7 @@ def test_sample_activation_is_rejected_during_held_manual_session(placement_clie
 
     response = client.post(
         f"/api/placement-correction/samples/{sample_id}/activation",
-        json={"active": False, "force": False},
+        json={"active": False},
     )
 
     assert response.status_code == 409

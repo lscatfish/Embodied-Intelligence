@@ -29,7 +29,6 @@ class PlacementSettingsRequest(BaseModel):
 
 class SampleActivationRequest(BaseModel):
     active: bool
-    force: bool = False
 
 
 class PlacementEndRequest(BaseModel):
@@ -112,7 +111,7 @@ def create_placement_correction_router(service: PlacementCorrectionService) -> A
     @router.post("/samples/{sample_id}/activation")
     async def placement_sample_activation(sample_id: str, req: SampleActivationRequest):
         try:
-            sample = await service.set_sample_activation(sample_id, active=req.active, force=req.force)
+            sample = await service.set_sample_activation(sample_id, active=req.active)
             return {"ok": True, "sample": sample.to_dict(), "status": await asyncio.to_thread(service.status_view)}
         except PlacementCorrectionError as exc:
             _raise(exc)
