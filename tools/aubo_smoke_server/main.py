@@ -44,7 +44,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
         type=_parse_pose,
         default=DEFAULT_POSE,
         metavar="X,Y,Z",
-        help="启动/原点 位姿（默认：0.3,-0.2,0.15）",
+        help="启动位姿（默认：0.3,-0.2,0.15）",
     )
     parser.add_argument("--latency", type=float, default=0.0, help="运动命令响应前 sleep 秒数（默认：0）")
     parser.add_argument("--error-cmd", default=None, metavar="CMD", help="ERROR 注入：指定命令恒回 ERROR,INJECTED")
@@ -58,7 +58,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
 async def _run(args: argparse.Namespace) -> None:
     from .server import close_all_clients, start_tcp_server
 
-    state = ArmState(pose=list(args.pose), home=list(args.pose))
+    state = ArmState(pose=list(args.pose))
     state.latency = args.latency
     state.error_cmd = args.error_cmd
 
