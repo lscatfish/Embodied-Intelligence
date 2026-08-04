@@ -31,3 +31,25 @@
 
 - 待现场验证：旧运动档案文件迁移后其余 36 项档案值与保存流程正常。
 - 按约定将本次变更委派 git-committer 子代理逻辑分组提交，并创建 PR 关联 issue #240。
+
+## Review 修复（2026-08-05）
+
+PR #244（关联 issue #240）经 review 后做了如下修复，未改动上方既有删除范围。
+
+### 本次修改了哪些文件
+
+- `src/embodied_agent/motion/configuration.py`：`_migrate_if_needed` 迁移逻辑调整（见下方功能点）。
+- `tests/agent/test_motion_configuration.py`：新增 2 个回归用例。
+- 根 `AGENTS.md`：代码分层表 `motion/configuration.py` 行由「45 项运动动作目录、七类 flow」同步为「36 项运动动作目录、六类 flow」。
+- 本 devlog：`docs/devlog/2026-08/2026-08-05-issue240-remove-color-recognition-debug.md`。
+
+### 新增/变更的功能点
+
+- 迁移先校验后落盘：`_migrate_if_needed` 在迁移落盘前先调用 `self._validate_assignments(migrated)` 校验档位值合法性；非法档案不迁移、不落盘，直接交上层校验报错，现场文件保持不变。
+- 陈旧 confirmations 过滤：迁移时过滤指向目录外动作的陈旧 confirmations，迁移后落盘文件不再残留指向已删 `color_debug.*` 动作的死条目。
+
+### 测试结果
+
+- `tests/agent/test_motion_configuration.py`：8 passed（6 原有用例 + 2 新增回归用例）。
+- `uv run pytest tests/agent/ tests/gui/test_route_contract.py tests/gui/test_motion_configuration_routes.py`：311 passed。
+- `uv run ruff check`：通过。
