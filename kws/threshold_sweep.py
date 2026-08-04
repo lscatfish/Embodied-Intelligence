@@ -1,34 +1,24 @@
 """阈值扫描：在正样本 100% 命中与自建负样本 0 误触发之间找 keywords_threshold。"""
-import ctypes
-import os
+from __future__ import annotations
+
+import sys
 import wave
 from pathlib import Path
 
 import numpy as np
 
+# 自包含引导：脚本位于 kws/ 下，需把仓库 src/ 加入 sys.path 才能 import 产品引擎。
+# DLL 预加载（Windows onnxruntime 冲突规避）随 kws_wakeup 模块导入自动完成。
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = REPO_ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
 
-def _preload_onnxruntime() -> None:
-    if os.name != "nt":
-        return
-    try:
-        import onnxruntime
-    except Exception:
-        return
-    capi = Path(onnxruntime.__file__).resolve().parent / "capi"
-    for name in ("onnxruntime.dll", "onnxruntime_providers_shared.dll"):
-        dll = capi / name
-        if dll.exists():
-            try:
-                ctypes.WinDLL(str(dll))
-            except OSError:
-                pass
+import sherpa_onnx  # noqa: E402
 
+from embodied_agent.speech.engines.kws_wakeup import KWS_MODEL_DIR_NAME, kws_model_files  # noqa: E402
 
-_preload_onnxruntime()
-
-import sherpa_onnx
-
-MODEL_DIR = Path(__file__).resolve().parent / "sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01"
+MODEL_DIR = Path(__file__).resolve().parent / KWS_MODEL_DIR_NAME
 TRAIN_DATA = Path(__file__).resolve().parents[1] / "openWakeWord" / "train_data"
 KEYWORD_FILE = Path(__file__).resolve().parent / "keywords_xiaoju.txt"
 
@@ -57,11 +47,12 @@ def scan_file(path: Path, spotter) -> tuple[list[str], float]:
 
 
 def build(threshold: float):
+    encoder, decoder, joiner = kws_model_files()
     return sherpa_onnx.KeywordSpotter(
         tokens=str(MODEL_DIR / "tokens.txt"),
-        encoder=str(MODEL_DIR / "encoder-epoch-12-avg-2-chunk-16-left-64.onnx"),
-        decoder=str(MODEL_DIR / "decoder-epoch-12-avg-2-chunk-16-left-64.onnx"),
-        joiner=str(MODEL_DIR / "joiner-epoch-12-avg-2-chunk-16-left-64.onnx"),
+        encoder=str(MODEL_DIR / encoder),
+        decoder=str(MODEL_DIR / decoder),
+        joiner=str(MODEL_DIR / joiner),
         num_threads=2,
         keywords_file=str(KEYWORD_FILE),
         keywords_threshold=threshold,

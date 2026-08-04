@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -148,11 +150,24 @@ class TestSpeechStatusBoxMode:
 
 
 class TestEaiBoxDeployDispatch:
+    @staticmethod
+    def _wait_deploy_done(client, timeout_s: float = 5.0) -> dict:
+        """轮询 /eai_box/deploy-status 直到后台部署结束，返回最终状态。"""
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            st = client.get("/api/eai_box/deploy-status").json()
+            if not st["running"]:
+                return st
+            time.sleep(0.05)
+        raise AssertionError("deploy did not finish in time")
+
     def test_deploy_speech_uses_speech_deployer(self, client, monkeypatch):
         speech_deployer = MagicMock()
         speech_deployer.deploy = MagicMock(return_value={"ok": True, "msg": "ok", "steps": []})
+        speech_deployer.steps = []
         bridge_deployer = MagicMock()
         bridge_deployer.deploy = MagicMock(return_value={"ok": True, "msg": "ok", "steps": []})
+        bridge_deployer.steps = []
         monkeypatch.setattr(
             "embodied_agent.gui.api.eai.SpeechBoxDeployer",
             MagicMock(return_value=speech_deployer),
@@ -169,8 +184,62 @@ class TestEaiBoxDeployDispatch:
 
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
+        assert resp.json()["started"] is True
+        st = self._wait_deploy_done(client)
+        assert st["result"]["ok"] is True
         speech_deployer.deploy.assert_called_once()
         bridge_deployer.deploy.assert_not_called()
+
+    def test_deploy_rejects_invalid_package(self, client):
+        resp = client.post(
+            "/api/eai_box/deploy",
+            json={"ip": "1.2.3.4", "user": "u", "password": "p", "package": "brigde"},
+        )
+        assert resp.status_code == 422
+
+    def test_deploy_progress_streams_steps(self, client, monkeypatch):
+        """US7：部署步骤随进度实时可见——先启动，再轮询到逐步追加的 steps 与最终结果。"""
+        step_barrier = threading.Event()
+
+        class SlowDeployer:
+            def __init__(self, *args, **kwargs):
+                self._steps = []
+
+            @property
+            def steps(self):
+                return list(self._steps)
+
+            def deploy(self):
+                self._steps.append({"name": "传输代码", "ok": True, "output": "1 个文件"})
+                step_barrier.wait(timeout=5)
+                self._steps.append({"name": "健康验证(/health)", "ok": True, "output": "已就绪"})
+                return {"ok": True, "msg": "部署完成", "steps": self._steps}
+
+        monkeypatch.setattr("embodied_agent.gui.api.eai.EaiBoxDeployer", SlowDeployer)
+
+        resp = client.post("/api/eai_box/deploy", json={"ip": "1.2.3.4", "user": "u", "password": "p"})
+        assert resp.json()["started"] is True
+
+        # 部署仍在进行时，已完成的步骤即可见（不是结束后一次性返回）
+        deadline = time.monotonic() + 5
+        st = None
+        while time.monotonic() < deadline:
+            st = client.get("/api/eai_box/deploy-status").json()
+            if st["steps"]:
+                break
+            time.sleep(0.05)
+        assert st["running"] is True
+        assert [s["name"] for s in st["steps"]] == ["传输代码"]
+        assert st["result"] is None
+
+        # 进行中的部署拒绝第二个任务
+        resp2 = client.post("/api/eai_box/deploy", json={"ip": "1.2.3.4", "user": "u", "password": "p"})
+        assert resp2.status_code == 409
+
+        step_barrier.set()
+        st = self._wait_deploy_done(client)
+        assert st["result"]["ok"] is True
+        assert len(st["steps"]) == 2
 
     def test_speech_env_get(self, client, monkeypatch, tmp_path):
         monkeypatch.setattr(

@@ -85,6 +85,9 @@ uv sync --extra speech-pc --extra dev
 - `speech_models/asr/` — Qwen3-ASR（`conv_frontend.onnx`、`encoder.int8.onnx`、`decoder.int8.onnx`、`tokenizer/`）
 - `speech_models/tts/zh/zh_CN-huayan-medium.onnx` — Piper TTS
 
+- `kws/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/` — sherpa-onnx KWS 模型（encoder/decoder/joiner/tokens.txt，fp32 与 `.int8.onnx` 两套）
+- `kws/keywords_xiaoju.txt` — KWS 关键词文件（PC 端 kws 引擎所需；盒子端经模型同步进 `~/MyProj/speech_models/kws/`）
+
 唤醒应答音频 `assets/speech/wakeup_reply.wav` 已预合成并随仓库分发，无需模型生成。
 
 ### 第 2.5 步：关键环境变量（可选）

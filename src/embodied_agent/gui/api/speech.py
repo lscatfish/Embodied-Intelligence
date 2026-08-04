@@ -14,7 +14,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from embodied_agent.gui.ops import speech_env
+from embodied_agent.gui.ops import speech_box_env, speech_env
 from embodied_agent.gui.server import GuiServer
 
 PC_SPEECH_URL = "http://127.0.0.1:8765"
@@ -151,10 +151,22 @@ def create_speech_router(gui: GuiServer) -> APIRouter:
 
     @router.post("/speech/env")
     async def speech_env_update(req: SpeechEnvUpdateRequest):
+        """切换唤醒引擎：同时写 PC 根 .env 与 speech_dist/.env（盒子端推理包配置）。
+
+        两端配置同源，切引擎后无需手工改盒子配置；PC 端推理重启本地语音服务生效，
+        盒子端推理重新部署（模型增量同步会跳过未变化文件）或重启盒子语音服务后生效。
+        """
         try:
             speech_env.update_wakeup_engine(req.wakeup_engine)
+            speech_box_env.update_speech_box_env(
+                {speech_env.WAKEUP_ENGINE_KEY: req.wakeup_engine}
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {"ok": True}
+        return {
+            "ok": True,
+            "box_env_synced": True,
+            "msg": "已同步 PC 与盒子端推理包配置；盒子端推理需重新部署或重启盒子语音服务后生效",
+        }
 
     return router

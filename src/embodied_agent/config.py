@@ -194,4 +194,3 @@ class AppConfig(BaseSettings):
                 "sweep_min_confirmed_ratio": self.sweep_min_confirmed_ratio,
             },
         }
-

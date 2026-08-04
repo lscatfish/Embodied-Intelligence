@@ -2,6 +2,9 @@
 
 纯函数（build_manifest / diff_manifests）可单测；sync_models 依赖 paramiko SFTP
 （fake 可测）。部署时首次全量（约 1GB），之后只传缺失/变化文件。
+
+build_model_sources 是模型传输范围的唯一来源：GUI 部署器（speech_box_deploy）
+与 CLI（deploy/linux/remote_deploy.py）共用，改动一处两端一致。
 """
 
 from __future__ import annotations
@@ -11,9 +14,17 @@ import json
 import logging
 from pathlib import Path, PurePosixPath
 
+from embodied_agent.speech.engines.kws_wakeup import KWS_MODEL_DIR_NAME
+
 _log = logging.getLogger(__name__)
 
 MANIFEST_NAME = "model_manifest.json"
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+class ModelSyncError(RuntimeError):
+    """模型同步失败（上传或 manifest 回写）；部署步骤应据此判定失败。"""
 
 
 def sha256_file(path: Path) -> str:
@@ -32,6 +43,37 @@ def build_manifest(sources: list[tuple[Path, str]]) -> dict[str, str]:
         if local.is_file():
             manifest[PurePosixPath(rel).as_posix()] = sha256_file(local)
     return manifest
+
+
+def build_model_sources(repo_root: Path = REPO_ROOT) -> list[tuple[Path, str]]:
+    """枚举本地模型文件 → (本地路径, 盒子端相对路径)。
+
+    模型布局见 deploy/linux/speech_dist/README.md；只收录存在的文件。
+    必传范围：ASR 全套 + VAD + 中文 TTS + Azure 唤醒表 + KWS 模型与关键词 + 唤醒应答音频
+    （英文 TTS 不进盒子）。
+    """
+    sources: list[tuple[Path, str]] = []
+    models = repo_root / "speech_models"
+
+    def add_dir(local_dir: Path, remote_rel: str) -> None:
+        if not local_dir.is_dir():
+            return
+        for p in sorted(local_dir.rglob("*")):
+            if p.is_file() and p.name != ".gitattributes":
+                sources.append((p, f"{remote_rel}/{p.relative_to(local_dir).as_posix()}"))
+
+    def add_file(local: Path, remote_rel: str) -> None:
+        if local.is_file():
+            sources.append((local, remote_rel))
+
+    add_dir(models / "asr", "asr")
+    add_file(models / "speech_resources" / "silero_vad.onnx", "speech_resources/silero_vad.onnx")
+    add_file(models / "speech_resources" / "wakeup_xiaoyitx.table", "speech_resources/wakeup_xiaoyitx.table")
+    add_dir(models / "tts" / "zh", "tts/zh")
+    add_dir(repo_root / "kws" / KWS_MODEL_DIR_NAME, f"kws/{KWS_MODEL_DIR_NAME}")
+    add_file(repo_root / "kws" / "keywords_xiaoju.txt", "kws/keywords_xiaoju.txt")
+    add_dir(repo_root / "assets" / "speech", "speech")
+    return sources
 
 
 def diff_manifests(remote: dict[str, str], local: dict[str, str]) -> tuple[list[str], list[str]]:
@@ -72,6 +114,8 @@ def sync_models(
     """增量同步模型文件并回写远端 manifest。
 
     返回 {total, uploaded, skipped, force}；force=True 时全量重传。
+    任一文件上传失败或 manifest 回写失败都会抛 ModelSyncError——失败文件绝不
+    写入远端 manifest，下次同步会重试（不会被误标为已同步而永久跳过）。
     """
     local = build_manifest(sources)
     if force:
@@ -83,6 +127,7 @@ def sync_models(
 
     rel_to_local = {PurePosixPath(rel).as_posix(): local_path for local_path, rel in sources}
     uploaded = 0
+    failures: list[str] = []
     for rel in targets:
         local_path = rel_to_local[rel]
         remote_path = f"{remote_dir}/{rel}"
@@ -90,13 +135,17 @@ def sync_models(
         try:
             sftp.put(str(local_path), remote_path)
             uploaded += 1
-        except Exception as exc:  # noqa: BLE001 - 单个文件失败继续，最终由报告暴露
+        except Exception as exc:  # noqa: BLE001 - 收集全部失败后统一抛出
             _log.warning("模型上传失败 %s: %s", rel, exc)
+            failures.append(f"{rel}: {exc}")
+
+    if failures:
+        raise ModelSyncError(f"{len(failures)} 个模型文件上传失败: " + "; ".join(failures[:5]))
 
     try:
         with sftp.open(f"{remote_dir}/{MANIFEST_NAME}", "w") as handle:
             handle.write(json.dumps(local, ensure_ascii=False, sort_keys=True))
-    except Exception as exc:  # noqa: BLE001 - 清单写失败只告警
-        _log.warning("写入远端模型清单失败: %s", exc)
+    except Exception as exc:  # noqa: BLE001
+        raise ModelSyncError(f"写入远端模型清单失败（下次同步将全量重传）: {exc}") from exc
 
     return {"total": len(local), "uploaded": uploaded, "skipped": len(local) - uploaded, "force": force}

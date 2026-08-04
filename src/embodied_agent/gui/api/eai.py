@@ -2,11 +2,16 @@
 
 部署目标（package）：bridge（音频桥，PC 端推理时盒子跑它）或 speech（盒子端推理包，
 完整语音服务 + 模型）。前端部署按钮按当前推理位置选择目标。
+
+部署为后台任务：POST /eai_box/deploy 立即返回，前端轮询 GET /eai_box/deploy-status
+获取逐步进度（步骤随部署推进实时追加，不是黑盒等待）。
 """
 
 from __future__ import annotations
 
 import asyncio
+import threading
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -18,12 +23,14 @@ from embodied_agent.gui.ops.speech_box_deploy import SERVICE_NAME as SPEECH_SERV
 from embodied_agent.gui.ops.speech_box_deploy import SpeechBoxDeployer
 from embodied_agent.gui.server import GuiServer
 
+Package = Literal["bridge", "speech"]
+
 
 class EaiBoxRequest(BaseModel):
     ip: str
     user: str
     password: str
-    package: str = "bridge"  # bridge | speech
+    package: Package = "bridge"
     force_models: bool = False
 
 
@@ -31,7 +38,7 @@ class EaiBoxEnvUpdateRequest(BaseModel):
     data: dict[str, str]
 
 
-def _service_name(package: str) -> str:
+def _service_name(package: Package) -> str:
     return SPEECH_SERVICE_NAME if package == "speech" else BRIDGE_SERVICE_NAME
 
 
@@ -67,6 +74,8 @@ async def _ssh(ip: str, user: str, password: str, command: str, timeout: float =
 def create_eai_router(gui: GuiServer) -> APIRouter:
     """创建 EAI_BOX 与主机网络路由。"""
     router = APIRouter()
+    # 单次部署会话状态（同一时刻只允许一个部署任务）
+    deploy_state: dict = {"running": False, "deployer": None, "result": None}
 
     @router.get("/eai_box/env")
     async def eai_box_env():
@@ -106,14 +115,43 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
 
     @router.post("/eai_box/deploy")
     async def eai_box_deploy(req: EaiBoxRequest):
+        """启动后台部署并立即返回；进度经 GET /eai_box/deploy-status 轮询。
+
+        同时只允许一个部署任务：进行中的任务未结束时返回 409。
+        """
+        if deploy_state["running"]:
+            raise HTTPException(status_code=409, detail="已有部署任务进行中，请等待完成")
         if req.package == "speech":
             deployer = SpeechBoxDeployer(req.ip, req.user, req.password, force_models=req.force_models)
         else:
             deployer = EaiBoxDeployer(req.ip, req.user, req.password)
-        try:
-            return await asyncio.to_thread(deployer.deploy)
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "msg": f"部署失败: {exc}", "steps": []}
+        deploy_state["running"] = True
+        deploy_state["deployer"] = deployer
+        deploy_state["result"] = None
+
+        def _run() -> None:
+            # deploy 全程阻塞（paramiko/轮询健康检查），放 daemon 线程跑，
+            # 与事件循环解耦；并发由 deploy_state 的 409 守卫挡在入口
+            try:
+                deploy_state["result"] = deployer.deploy()
+            except Exception as exc:  # noqa: BLE001
+                deploy_state["result"] = {"ok": False, "msg": f"部署失败: {exc}", "steps": deployer.steps}
+            finally:
+                deploy_state["running"] = False
+
+        threading.Thread(target=_run, daemon=True).start()
+        return {"ok": True, "started": True, "msg": "部署已开始，轮询 /eai_box/deploy-status 获取进度"}
+
+    @router.get("/eai_box/deploy-status")
+    async def eai_box_deploy_status():
+        """部署进度：steps 随部署推进实时追加；running=False 时 result 为最终结果。"""
+        deployer = deploy_state["deployer"]
+        return {
+            "ok": True,
+            "running": deploy_state["running"],
+            "steps": deployer.steps if deployer is not None else [],
+            "result": deploy_state["result"],
+        }
 
     @router.post("/eai_box/start")
     async def eai_box_start(req: EaiBoxRequest):

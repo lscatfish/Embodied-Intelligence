@@ -2,7 +2,7 @@
 
 > 状态：共识已闭环（2026-08-04，grill-with-docs 会话）｜ 分支：`feat/box-speech-inference`
 > 关联：PR #166（借鉴其部署 UI/ops/测试/文档写法，不引入其协议层，新 PR 取代之）、issue #14（验收标准）
-> 配套：ADR 0008（推理位置双模式）、ADR 0009（拒绝 PR #166 协议层）、devlog 2026-08-04-box-inference-plan
+> 配套：ADR 0008（推理位置双模式）、ADR 0009（拒绝 PR #166 协议层）、devlog 2026-08-04-box-inference-plan；OWW→KWS 替换见 issue #234 与 docs/devlog/2026-08/2026-08-04-kws-wakeup-engine.md。
 
 ## 背景
 
@@ -22,7 +22,7 @@ AI 盒子只跑 `deploy/linux/bridge_dist` 做音频采集/播放。目标：支
 4. **落地身份**：包目录 `speech_dist`；systemd 用户服务 `eai-speech.service`；
    盒子服务监听 `0.0.0.0:8765`（HTTP/WS 同端口，与 PC 端同端口但不同机器，`SpeechClient` 只改 host）；
    远端安装目录 `~/MyProj/speech_dist`。
-5. **唤醒引擎**：与前端界面同步（前端已有 azure/oww 切换，`/speech/env`）；盒子端 azure 实现参考
+5. **唤醒引擎**：与前端界面同步（前端已有 azure/kws 切换，`/speech/env`）；盒子端 azure 实现参考
    `hardware_refs/aubo_dev`（`aubo_app/adapters/speech/` + `tools/arm_speech_service/`）。
 6. **推理位置切换语义（前端）**：
    - 新增配置 `SPEECH_INFERENCE_LOCATION=pc|box`（写 PC 侧 `.env`，沿用 `gui/ops` 编辑机制），
@@ -44,7 +44,7 @@ AI 盒子只跑 `deploy/linux/bridge_dist` 做音频采集/播放。目标：支
      提供"强制重传模型"兜底；
    - 盒子端模型目录独立于代码包：`~/MyProj/speech_models/`（ASR/TTS/VAD/唤醒/应答 WAV），
      `speech_dist/.env` 的 `AUBO_SPEECH_*` 路径指向它，重部署代码不清模型；
-   - 模型范围：ASR 全套 + VAD + 中文 TTS + 唤醒应答 WAV 必传；Azure 唤醒表与 OWW 模型都传
+   - 模型范围：ASR 全套 + VAD + 中文 TTS + 唤醒应答 WAV 必传；Azure 唤醒表与 KWS 模型都传
      （合计 <10MB，前端切唤醒引擎无需重部署）；英文 TTS 模型不进盒子。
 8. **CPU 性能与 ASR**：盒子内存充足；ASR 默认并长期使用 Qwen3-ASR int8（与 PC 端一致），
    `provider=cpu`、解码线程数可调（默认 4）、解码后 unload 释放内存；**不规划模型降级**，
@@ -90,6 +90,6 @@ AI 盒子只跑 `deploy/linux/bridge_dist` 做音频采集/播放。目标：支
 - issue #14：验收标准即"src 支持以配置切换 PC 全推理与盒子本地推理"；`backup_plans/distributed_competition/` 有旧实现可参考。
 - 盒子硬件：黑芝麻智能开发板，Ubuntu aarch64（A78 集群 + NPU），Python 3.10，root/bst2025。
 - 模型体积（`speech_models/`）：ASR 约 938MB（encoder 174MB + decoder 722MB + frontend 42MB + tokenizer）、
-  TTS 中文 60MB、VAD 1.7MB、Azure 唤醒表 4.6MB、OWW 模型约 3MB、唤醒应答 WAV 若干。
+  TTS 中文 60MB、VAD 1.7MB、Azure 唤醒表 4.6MB、KWS 模型约 3MB、唤醒应答 WAV 若干。
 - 现有测试骨架：`tests/speech/`（SpeechPipeline mock 引擎、SpeechClient、service manager、wakeup/session/vad、qwen3_asr/piper 真实模型 skipif）、
   `tests/gui/`（fake paramiko 部署路由、speech_env、service_status、log_ingest/heartbeat）。

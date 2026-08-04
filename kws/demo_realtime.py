@@ -29,7 +29,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from embodied_agent.speech.config import SpeechConfig  # noqa: E402
-from embodied_agent.speech.engines.kws_wakeup import KwsWakeWord  # noqa: E402
+from embodied_agent.speech.engines.kws_wakeup import KWS_MODEL_DIR_NAME, KwsWakeWord, kws_model_ready  # noqa: E402
 
 SAMPLE_RATE = 16000
 CHUNK_SIZE = 1600  # 100ms @ 16kHz，与引擎 frame_length 一致
@@ -49,9 +49,9 @@ def main() -> None:
     config = SpeechConfig()
     threshold = args.threshold if args.threshold is not None else config.kws_threshold
 
-    if not (config.kws_model_dir / "encoder-epoch-12-avg-2-chunk-16-left-64.onnx").exists():
-        print(f"错误：KWS 模型不存在: {config.kws_model_dir}")
-        print("请先把 sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01 解压到 kws/ 目录")
+    if not kws_model_ready(config.kws_model_dir, config.kws_keywords_file, config.kws_precision):
+        print(f"错误：KWS 模型或关键词文件不存在: {config.kws_model_dir}")
+        print(f"请先把 {KWS_MODEL_DIR_NAME} 解压到 kws/ 目录")
         return
 
     engine = KwsWakeWord(
@@ -59,6 +59,7 @@ def main() -> None:
         keywords_file=config.kws_keywords_file,
         threshold=threshold,
         num_threads=config.kws_num_threads,
+        precision=config.kws_precision,
     )
     print(f"已加载 KWS 模型: {config.kws_model_dir}")
     print(f"关键词文件: {config.kws_keywords_file}")

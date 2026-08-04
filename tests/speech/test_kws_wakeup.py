@@ -13,15 +13,22 @@ import numpy as np
 import pytest
 
 from embodied_agent.speech.engines.base import WakeWordEngine, create_wake_word_engine
-from embodied_agent.speech.engines.kws_wakeup import KwsWakeWord
+from embodied_agent.speech.engines.kws_wakeup import (
+    KWS_MODEL_DIR_NAME,
+    KWS_TOKENS_FILE,
+    KwsWakeWord,
+    kws_model_files,
+    kws_model_ready,
+    kws_required_files,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-KWS_MODEL_DIR = REPO_ROOT / "kws" / "sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01"
+KWS_MODEL_DIR = REPO_ROOT / "kws" / KWS_MODEL_DIR_NAME
 KEYWORDS_FILE = REPO_ROOT / "kws" / "keywords_xiaoju.txt"
 TRAIN_DATA = REPO_ROOT / "openWakeWord" / "train_data"
 
 pytestmark = pytest.mark.skipif(
-    not (KWS_MODEL_DIR / "encoder-epoch-12-avg-2-chunk-16-left-64.onnx").exists(),
+    not (KWS_MODEL_DIR / kws_model_files()[0]).exists(),
     reason="KWS model not available",
 )
 
@@ -54,6 +61,33 @@ def _feed_wav(engine: KwsWakeWord, path: Path) -> list[int]:
     for i in range(0, len(pcm) - CHUNK + 1, CHUNK):
         results.append(engine.process(pcm[i : i + CHUNK]))
     return results
+
+
+class TestKwsModelFiles:
+    """模型文件名/就绪口径（精度可选：fp32 / int8）。"""
+
+    def test_fp32_and_int8_names(self) -> None:
+        encoder, decoder, joiner = kws_model_files("fp32")
+        assert encoder == "encoder-epoch-12-avg-2-chunk-16-left-64.onnx"
+        assert decoder.endswith(".onnx") and ".int8." not in decoder
+        int8_files = kws_model_files("int8")
+        assert all(name.endswith(".int8.onnx") for name in int8_files)
+        assert joiner.startswith("joiner-")
+
+    def test_invalid_precision_raises(self) -> None:
+        with pytest.raises(ValueError, match="fp32 / int8"):
+            kws_model_files("fp16")
+
+    def test_required_files_and_ready(self) -> None:
+        assert kws_required_files("fp32")[-1] == KWS_TOKENS_FILE
+        assert len(kws_required_files("int8")) == 4
+        assert kws_model_ready(KWS_MODEL_DIR, KEYWORDS_FILE, "fp32") is True
+        assert kws_model_ready(KWS_MODEL_DIR, KEYWORDS_FILE, "int8") is True
+        assert kws_model_ready(KWS_MODEL_DIR / "nonexistent", KEYWORDS_FILE) is False
+
+    def test_int8_precision_engine_loads(self) -> None:
+        engine = _make_engine(precision="int8")
+        assert engine.process(np.zeros(CHUNK, dtype=np.int16)) == -1
 
 
 class TestKwsWakeWordInterface:
@@ -138,6 +172,7 @@ class TestFactory:
             kws_keywords_file=KEYWORDS_FILE,
             kws_threshold=0.4,
             kws_num_threads=2,
+            kws_precision="fp32",
         )
         assert isinstance(engine, KwsWakeWord)
 

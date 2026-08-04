@@ -164,6 +164,11 @@ class EaiBoxDeployer:
         self._steps: list[dict] = []
         self._proxy_proc: subprocess.Popen | None = None
 
+    @property
+    def steps(self) -> list[dict]:
+        """部署步骤快照（进度查询用，随部署推进实时追加）。"""
+        return list(self._steps)
+
     def deploy(self) -> dict:
         """执行全流程部署，返回 {ok, msg, steps}。阻塞，需在线程中调用。"""
         import paramiko

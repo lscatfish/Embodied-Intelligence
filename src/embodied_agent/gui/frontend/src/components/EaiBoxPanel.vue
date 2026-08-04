@@ -80,11 +80,20 @@ export default {
     async test() { this.result = await api.eaiBoxTest(this.ip, this.user, this.password) },
     async deploy() {
       this.loading = true
-      this.result = { msg: this.$t('eaiBoxPanel.deployWait') }
+      this.result = { msg: this.$t('eaiBoxPanel.deployWait'), steps: [] }
       try {
-        this.result = await api.eaiBoxDeploy(this.ip, this.user, this.password, this.package, this.forceModels)
+        await api.eaiBoxDeploy(this.ip, this.user, this.password, this.package, this.forceModels)
+        // 部署在后台执行：轮询进度，步骤随部署推进实时渲染
+        for (;;) {
+          await new Promise((r) => setTimeout(r, 1500))
+          const st = await api.eaiBoxDeployStatus()
+          this.result = st.running
+            ? { msg: this.$t('eaiBoxPanel.deploying') + '…', steps: st.steps }
+            : { ...(st.result || {}), steps: (st.result && st.result.steps) || st.steps }
+          if (!st.running) break
+        }
       } catch (e) {
-        this.result = { ok: false, msg: this.$t('eaiBoxPanel.deployReqFailed') + e }
+        this.result = { ok: false, msg: this.$t('eaiBoxPanel.deployReqFailed') + e, steps: this.result.steps }
       } finally {
         this.loading = false
       }

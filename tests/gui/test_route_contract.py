@@ -65,6 +65,7 @@ _ROUTE_CONTRACT = {
     ("DELETE", "/api/placement-correction/samples/{sample_id}"),
     ("POST", "/api/eai_box/test"),
     ("POST", "/api/eai_box/deploy"),
+    ("GET", "/api/eai_box/deploy-status"),
     ("POST", "/api/eai_box/start"),
     ("POST", "/api/eai_box/stop"),
     ("POST", "/api/eai_box/status"),
@@ -118,5 +119,3 @@ def test_create_router_preserves_http_interface(tmp_path):
         for method in operations
     }
     assert actual == _ROUTE_CONTRACT
-
-

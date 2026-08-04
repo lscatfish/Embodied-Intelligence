@@ -5,40 +5,25 @@
 
 from __future__ import annotations
 
+import sys
 import time
 import wave
 from pathlib import Path
 
 import numpy as np
-import ctypes
-import os
 
+# 自包含引导：脚本位于 kws/ 下，需把仓库 src/ 加入 sys.path 才能 import 产品引擎。
+# DLL 预加载（Windows onnxruntime 冲突规避）随 kws_wakeup 模块导入自动完成。
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = REPO_ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
 
-def _preload_onnxruntime() -> None:
-    """Windows 11 自带 System32\onnxruntime.dll (1.17.x)，sherpa-onnx 的 pyd 会误加载它，
-    导致 API 版本协商失败（同 qwen3_asr.py 既有注释）。先把 venv 内的 onnxruntime.dll
-    预加载进进程，让加载器复用已加载模块。"""
-    if os.name != "nt":
-        return
-    try:
-        import onnxruntime
-    except Exception:
-        return
-    capi = Path(onnxruntime.__file__).resolve().parent / "capi"
-    for name in ("onnxruntime.dll", "onnxruntime_providers_shared.dll"):
-        dll = capi / name
-        if dll.exists():
-            try:
-                ctypes.WinDLL(str(dll))
-            except OSError:
-                pass
+import sherpa_onnx  # noqa: E402
 
+from embodied_agent.speech.engines.kws_wakeup import KWS_MODEL_DIR_NAME, kws_model_files  # noqa: E402
 
-_preload_onnxruntime()
-
-import sherpa_onnx
-
-MODEL_DIR = Path(__file__).resolve().parent / "sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01"
+MODEL_DIR = Path(__file__).resolve().parent / KWS_MODEL_DIR_NAME
 TRAIN_DATA = Path(__file__).resolve().parents[1] / "openWakeWord" / "train_data"
 
 # 拼音分解格式见官方示例 create_stream("y ǎn y uán @演员")
@@ -58,11 +43,12 @@ def read_wave(path: Path) -> tuple[np.ndarray, int]:
 
 
 def make_spotter() -> sherpa_onnx.KeywordSpotter:
+    encoder, decoder, joiner = kws_model_files()
     return sherpa_onnx.KeywordSpotter(
         tokens=str(MODEL_DIR / "tokens.txt"),
-        encoder=str(MODEL_DIR / "encoder-epoch-12-avg-2-chunk-16-left-64.onnx"),
-        decoder=str(MODEL_DIR / "decoder-epoch-12-avg-2-chunk-16-left-64.onnx"),
-        joiner=str(MODEL_DIR / "joiner-epoch-12-avg-2-chunk-16-left-64.onnx"),
+        encoder=str(MODEL_DIR / encoder),
+        decoder=str(MODEL_DIR / decoder),
+        joiner=str(MODEL_DIR / joiner),
         num_threads=2,
         keywords_file=str(KEYWORD_FILE),
         provider="cpu",

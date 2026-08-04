@@ -18,10 +18,9 @@ PC 端 `SpeechClient` 只需把地址指向盒子 IP:8765。
 | `audio_io.py` | sounddevice 采集（拷贝自 bridge_dist） |
 | `engines/` | 唤醒（azure/kws）、ASR（Qwen3-ASR int8）、TTS（Piper）引擎（铺平拷贝） |
 | `session.py` / `vad.py` / `config.py` / `protocol.py` | 会话/VAD/配置/协议（铺平拷贝） |
-| `requirements.txt` | aarch64 CPU 依赖（onnxruntime CPU，非 GPU） |
+| `requirements.txt` | aarch64 CPU 依赖（onnxruntime CPU、 sherpa-onnx 等；已移除 OWW 时代的 scikit-learn/scipy） |
 | `setup.sh` | 创建 venv + 经 PC 18080 代理装依赖（自动探测 PC IP） |
 | `.env` | 盒子端配置（PC 编辑后随部署下发；`AUBO_SPEECH_BRIDGE_TARGET_HOST` 部署时自动 patch 为 PC IP） |
-| `ai-box-speech.service` | systemd 用户服务单元模板（部署器按远程目录实例化） |
 | `start.sh` / `stop.sh` | 前台调试用启动/停止 |
 
 ## 同步纪律（强制）
@@ -72,6 +71,8 @@ uv run python deploy/linux/remote_deploy.py <user>@<eai-box-ip> deploy --package
 ```
 
 systemd 用户服务名 `eai-speech.service`；断 SSH 存活依赖 `loginctl enable-linger`（部署器自动处理）。
+
+systemd 单元模板唯一来源为部署器内置 `UNIT_TEMPLATE`（`src/embodied_agent/gui/ops/speech_box_deploy.py`），CLI 与 GUI 共用；本包内不再保留 `ai-box-speech.service` 死文件。
 
 ## 注意事项
 
