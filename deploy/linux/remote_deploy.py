@@ -29,7 +29,6 @@ Options:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import subprocess
 import sys
@@ -38,46 +37,30 @@ from pathlib import Path, PurePosixPath
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+# 复用 src 内 GUI 部署器的模型清单与 systemd unit 模板（单一来源，两端不漂移）；
+# 脚本直接以 `python deploy/linux/remote_deploy.py` 运行，需把 src/ 加入 sys.path
+SRC_DIR = REPO_ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from embodied_agent.gui.ops.eai_deploy import UNIT_TEMPLATE as BRIDGE_UNIT_TEMPLATE  # noqa: E402
+from embodied_agent.gui.ops.model_sync import build_manifest, build_model_sources, diff_manifests  # noqa: E402
+from embodied_agent.gui.ops.speech_box_deploy import UNIT_TEMPLATE as SPEECH_UNIT_TEMPLATE  # noqa: E402
+
 PACKAGE_INFO = {
     "bridge": {
         "local_dist": REPO_ROOT / "deploy" / "linux" / "bridge_dist",
         "service": "eai-bridge.service",
         "description": "EAI_BOX Audio Bridge",
         "entry": "eai_bridge.py",
-        "unit": """[Unit]
-Description=EAI_BOX Audio Bridge
-After=network.target
-
-[Service]
-Type=simple
-WorkingDirectory={remote_dir}
-ExecStart={remote_dir}/venv/bin/python {remote_dir}/eai_bridge.py
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-""",
+        "unit": BRIDGE_UNIT_TEMPLATE,
     },
     "speech": {
         "local_dist": REPO_ROOT / "deploy" / "linux" / "speech_dist",
         "service": "eai-speech.service",
         "description": "EAI_BOX Speech Service (box-side inference)",
         "entry": "box_service.py",
-        "unit": """[Unit]
-Description=EAI_BOX Speech Service (box-side inference)
-After=network.target
-
-[Service]
-Type=simple
-WorkingDirectory={remote_dir}
-ExecStart={remote_dir}/venv/bin/python {remote_dir}/box_service.py
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-""",
+        "unit": SPEECH_UNIT_TEMPLATE,
     },
 }
 
@@ -102,44 +85,7 @@ def systemctl_user(target: str, action: str) -> subprocess.CompletedProcess:
     return ssh(target, f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user {action}")
 
 
-# ─── speech 目标：模型清单与增量同步 ───
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _model_sources() -> list[tuple[Path, str]]:
-    """枚举本地模型文件 → (本地路径, 盒子端相对路径)，只收录存在的文件。"""
-    sources: list[tuple[Path, str]] = []
-    models = REPO_ROOT / "speech_models"
-
-    def add_dir(local_dir: Path, remote_rel: str) -> None:
-        if not local_dir.is_dir():
-            return
-        for p in sorted(local_dir.rglob("*")):
-            if p.is_file() and p.name != ".gitattributes":
-                sources.append((p, f"{remote_rel}/{p.relative_to(local_dir).as_posix()}"))
-
-    def add_file(local: Path, remote_rel: str) -> None:
-        if local.is_file():
-            sources.append((local, remote_rel))
-
-    add_dir(models / "asr", "asr")
-    add_file(models / "speech_resources" / "silero_vad.onnx", "speech_resources/silero_vad.onnx")
-    add_file(models / "speech_resources" / "wakeup_xiaoyitx.table", "speech_resources/wakeup_xiaoyitx.table")
-    add_dir(models / "tts" / "zh", "tts/zh")
-    add_dir(
-        REPO_ROOT / "kws" / "sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01",
-        "kws/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01",
-    )
-    add_file(REPO_ROOT / "kws" / "keywords_xiaoju.txt", "kws/keywords_xiaoju.txt")
-    add_dir(REPO_ROOT / "assets" / "speech", "speech")
-    return sources
-
+# ─── speech 目标：模型清单与增量同步（清单逻辑见 src/embodied_agent/gui/ops/model_sync.py）───
 
 def _remote_manifest(target: str, models_dir: str) -> dict[str, str]:
     """读取远端 manifest；不存在/损坏返回空（触发全量）。"""
@@ -166,16 +112,21 @@ def _write_remote_manifest(target: str, models_dir: str, manifest: dict[str, str
 
 
 def sync_models_cli(target: str, home: str, force: bool = False) -> dict:
-    """通过 ssh + scp 增量同步模型（sha256 manifest），返回 {total, uploaded, skipped}。"""
+    """通过 ssh + scp 增量同步模型（sha256 manifest），返回 {total, uploaded, skipped}。
+
+    scp 失败经 run(check=True) 抛 CalledProcessError 中断部署；manifest 只在全部
+    上传成功后回写，失败文件不会被误标为已同步。
+    """
     models_dir = f"{home}/MyProj/speech_models"
     ssh(target, f"mkdir -p {models_dir}")
-    sources = _model_sources()
-    local = {PurePosixPath(rel).as_posix(): _sha256(p) for p, rel in sources}
+    sources = build_model_sources(REPO_ROOT)
+    local = build_manifest(sources)
     if force:
         targets = sorted(local)
     else:
         remote = _remote_manifest(target, models_dir)
-        targets = sorted(p for p in local if p not in remote or remote[p] != local[p])
+        missing, changed = diff_manifests(remote, local)
+        targets = sorted(set(missing) | set(changed))
 
     rel_to_local = {PurePosixPath(rel).as_posix(): p for p, rel in sources}
     if targets:

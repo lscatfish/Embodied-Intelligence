@@ -160,7 +160,7 @@ export default {
     async saveEngine() {
       this.loading = true
       try {
-        await api.updateSpeechEnv(this.wakeupEngine)
+        const envRes = await api.updateSpeechEnv(this.wakeupEngine)
         this.savedEngine = this.wakeupEngine
         if (this.status.running && this.location === 'pc') {
           let text = this.$t('speechServicePanel.restartConfirm')
@@ -175,7 +175,8 @@ export default {
             return
           }
         }
-        this.show(true, this.$t('speechServicePanel.saved'))
+        // 盒子端推理：后端已把引擎同步进 speech_dist/.env，提示需重部署/重启盒子服务生效
+        this.show(true, this.location === 'box' && envRes.msg ? envRes.msg : this.$t('speechServicePanel.saved'))
       } catch (e) {
         this.show(false, this.$t('speechServicePanel.saveFailed') + ': ' + e)
       } finally {

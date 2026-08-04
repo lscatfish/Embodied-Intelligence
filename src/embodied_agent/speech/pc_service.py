@@ -20,6 +20,7 @@ from loguru import logger
 from embodied_agent.speech.bridge import BridgeConnection
 from embodied_agent.speech.config import SpeechConfig
 from embodied_agent.speech.engines.base import create_wake_word_engine
+from embodied_agent.speech.engines.kws_wakeup import kws_model_ready
 from embodied_agent.speech.engines.piper_tts import PiperTTS
 from embodied_agent.speech.engines.qwen3_asr import Qwen3ASR
 from embodied_agent.speech.protocol import (
@@ -105,6 +106,7 @@ class SpeechPipeline:
             kws_keywords_file=config.kws_keywords_file,
             kws_threshold=config.kws_threshold,
             kws_num_threads=config.kws_num_threads,
+            kws_precision=config.kws_precision,
         )
         self.asr = Qwen3ASR(
             model_dir=config.asr_model_dir,
@@ -456,13 +458,7 @@ def create_app(config: SpeechConfig | None = None) -> FastAPI:
     @app.get("/health")
     async def health():
         if _config.wakeup_engine == "kws":
-            keyword_ok = (
-                Path(_config.kws_model_dir / "encoder-epoch-12-avg-2-chunk-16-left-64.onnx").exists()
-                and Path(_config.kws_model_dir / "decoder-epoch-12-avg-2-chunk-16-left-64.onnx").exists()
-                and Path(_config.kws_model_dir / "joiner-epoch-12-avg-2-chunk-16-left-64.onnx").exists()
-                and Path(_config.kws_model_dir / "tokens.txt").exists()
-                and Path(_config.kws_keywords_file).exists()
-            )
+            keyword_ok = kws_model_ready(_config.kws_model_dir, _config.kws_keywords_file, _config.kws_precision)
         else:
             keyword_ok = Path(_config.keyword_model_path).exists()
         checks = {

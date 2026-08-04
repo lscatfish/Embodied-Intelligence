@@ -11,7 +11,13 @@ from unittest.mock import MagicMock
 import pytest
 
 from embodied_agent.gui.ops import speech_box_deploy, speech_box_env
-from embodied_agent.gui.ops.model_sync import build_manifest, diff_manifests, sync_models
+from embodied_agent.gui.ops.model_sync import (
+    ModelSyncError,
+    build_manifest,
+    diff_manifests,
+    read_remote_manifest,
+    sync_models,
+)
 from embodied_agent.gui.ops.speech_box_deploy import SpeechBoxDeployer
 
 # ─── fake sftp（内存文件系统，manifest 写入可持久） ───
@@ -128,6 +134,41 @@ class TestModelManifest:
         assert force["uploaded"] == 3
         assert force["force"] is True
 
+    def test_sync_models_upload_failure_raises_and_not_marked_synced(self, tmp_path):
+        """上传失败必须上浮（禁止静默吞掉），且失败文件不得写入远端 manifest。"""
+        files = [tmp_path / f"m{i}.onnx" for i in range(3)]
+        for i, f in enumerate(files):
+            f.write_bytes(b"x" * (i + 1))
+        sources = [(f, f"models/m{i}.onnx") for i, f in enumerate(files)]
+
+        class FailingSftp(FakeSftp):
+            def put(self, local: str, remote: str) -> None:
+                if remote.endswith("m1.onnx"):
+                    raise OSError("disk full")
+                super().put(local, remote)
+
+        sftp = FailingSftp()
+        remote_dir = "/home/u/speech_models"
+        with pytest.raises(ModelSyncError, match="m1.onnx"):
+            sync_models(sftp, sources, remote_dir)
+
+        # 失败文件未被标记为已同步：下次增量同步仍会尝试它
+        remote = read_remote_manifest(sftp, remote_dir)
+        assert "models/m1.onnx" not in remote
+
+    def test_sync_models_manifest_write_failure_raises(self, tmp_path):
+        f = tmp_path / "m.onnx"
+        f.write_bytes(b"x")
+
+        class NoWriteSftp(FakeSftp):
+            def open(self, path: str, mode: str = "r"):
+                if "w" in mode:
+                    raise OSError("read-only fs")
+                return super().open(path, mode)
+
+        with pytest.raises(ModelSyncError, match="清单"):
+            sync_models(NoWriteSftp(), [(f, "models/m.onnx")], "/home/u/speech_models")
+
     def test_build_model_sources_lists_existing_files(self):
         sources = speech_box_deploy.build_model_sources()
         assert sources
@@ -240,5 +281,37 @@ class TestSpeechBoxDeployer:
         result = deployer.deploy()
         assert result["ok"] is False
         assert "SSH 连接失败" in result["msg"]
+
+    def test_model_upload_failure_marks_deploy_failed(self, monkeypatch, tmp_path):
+        """模型上传失败 → 传输模型步骤失败、整体部署失败（不再静默报 ok）。"""
+        ssh, sftp = _fake_paramiko(monkeypatch)
+
+        def fail_put(local, remote):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(sftp, "put", fail_put)
+
+        fake_model = tmp_path / "tiny.onnx"
+        fake_model.write_bytes(b"model")
+        monkeypatch.setattr(
+            speech_box_deploy,
+            "build_model_sources",
+            lambda: [(fake_model, "asr/tiny.onnx")],
+        )
+
+        def fake_prepare(self):
+            self._pc_ip = "10.0.0.2"
+            self._steps.append({"name": "PC 代理(:18080)", "ok": True, "output": "就绪（打桩）"})
+            return True
+
+        monkeypatch.setattr(SpeechBoxDeployer, "_prepare_pc_proxy", fake_prepare)
+
+        deployer = SpeechBoxDeployer("1.2.3.4", "u", "p")
+        result = deployer.deploy()
+
+        assert result["ok"] is False
+        model_steps = [s for s in result["steps"] if s["name"].startswith("传输模型")]
+        assert model_steps and model_steps[0]["ok"] is False
+        assert "tiny.onnx" in model_steps[0]["output"]
 
 

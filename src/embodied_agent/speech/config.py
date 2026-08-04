@@ -58,6 +58,7 @@ class SpeechConfig(BaseSettings):
     )
     kws_threshold: float = Field(default=0.4, ge=0.0, le=1.0, description="KWS 触发阈值（spike 验证区间 0.2~0.4）")
     kws_num_threads: int = Field(default=2, ge=1, description="KWS 推理线程数")
+    kws_precision: Literal["fp32", "int8"] = Field(default="fp32", description="KWS 模型精度（fp32 / int8 量化）")
     vad_model_path: Path = Field(
         default=SPEECH_RESOURCES / "silero_vad.onnx",
         description="Silero VAD ONNX model",

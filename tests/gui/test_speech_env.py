@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from embodied_agent.config import AppConfig
-from embodied_agent.gui.ops import speech_env
+from embodied_agent.gui.ops import speech_box_env, speech_env
 from embodied_agent.gui.routes import create_router
 from embodied_agent.gui.server import GuiServer
 
@@ -27,6 +27,8 @@ def _client(tmp_path):
 @pytest.fixture(autouse=True)
 def _patch_env_path(tmp_path, monkeypatch):
     monkeypatch.setattr(speech_env, "ENV_PATH", tmp_path / ".env")
+    # 切引擎会同步写 speech_dist/.env（盒子端推理包配置），隔离到临时目录
+    monkeypatch.setattr(speech_box_env, "ENV_PATH", tmp_path / "speech_dist" / ".env")
 
 
 # ─── 单元测试 ───
@@ -100,7 +102,11 @@ def test_api_update_speech_env(tmp_path):
     client = _client(tmp_path)
     res = client.post("/api/speech/env", json={"wakeup_engine": "kws"})
     assert res.status_code == 200
+    assert res.json()["box_env_synced"] is True
     assert "AUBO_SPEECH_WAKEUP_ENGINE=kws" in speech_env.ENV_PATH.read_text(encoding="utf-8")
+    # 盒子端推理包配置同步（US10：前端切引擎，盒子端推理使用同样的引擎）
+    box_data = speech_box_env.read_speech_box_env()
+    assert box_data["AUBO_SPEECH_WAKEUP_ENGINE"] == "kws"
 
 
 def test_api_update_speech_env_rejects_invalid(tmp_path):
@@ -108,3 +114,4 @@ def test_api_update_speech_env_rejects_invalid(tmp_path):
     res = client.post("/api/speech/env", json={"wakeup_engine": "bogus"})
     assert res.status_code == 400
     assert not speech_env.ENV_PATH.exists()
+    assert not speech_box_env.ENV_PATH.exists()

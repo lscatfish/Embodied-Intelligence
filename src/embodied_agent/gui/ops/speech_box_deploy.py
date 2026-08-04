@@ -20,13 +20,10 @@ from pathlib import Path
 import httpx
 
 from embodied_agent.gui.ops.eai_deploy import _ensure_pc_proxy
-from embodied_agent.gui.ops.model_sync import sync_models
+from embodied_agent.gui.ops.model_sync import build_model_sources, sync_models
+from embodied_agent.gui.ops.speech_box_env import LOCAL_SPEECH_DIST
 
 _log = logging.getLogger(__name__)
-
-# speech_dist 在 PC 上的位置：项目根/deploy/linux/speech_dist
-LOCAL_SPEECH_DIST = Path(__file__).resolve().parents[4] / "deploy" / "linux" / "speech_dist"
-REPO_ROOT = Path(__file__).resolve().parents[4]
 
 SERVICE_NAME = "eai-speech.service"
 PC_PROXY_PORT = 18080
@@ -50,36 +47,13 @@ WantedBy=default.target
 _SKIP_NAMES = {"venv", "logs", "__pycache__"}
 
 
-def build_model_sources(repo_root: Path = REPO_ROOT) -> list[tuple[Path, str]]:
-    """枚举本地模型文件 → (本地路径, 盒子端相对路径)。
-
-    模型布局见 deploy/linux/speech_dist/README.md；只收录存在的文件。
-    """
-    sources: list[tuple[Path, str]] = []
-    models = repo_root / "speech_models"
-
-    def add_dir(local_dir: Path, remote_rel: str) -> None:
-        if not local_dir.is_dir():
-            return
-        for p in sorted(local_dir.rglob("*")):
-            if p.is_file() and p.name != ".gitattributes":
-                sources.append((p, f"{remote_rel}/{p.relative_to(local_dir).as_posix()}"))
-
-    def add_file(local: Path, remote_rel: str) -> None:
-        if local.is_file():
-            sources.append((local, remote_rel))
-
-    add_dir(models / "asr", "asr")
-    add_file(models / "speech_resources" / "silero_vad.onnx", "speech_resources/silero_vad.onnx")
-    add_file(models / "speech_resources" / "wakeup_xiaoyitx.table", "speech_resources/wakeup_xiaoyitx.table")
-    add_dir(models / "tts" / "zh", "tts/zh")
-    add_dir(
-        repo_root / "kws" / "sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01",
-        "kws/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01",
-    )
-    add_file(repo_root / "kws" / "keywords_xiaoju.txt", "kws/keywords_xiaoju.txt")
-    add_dir(repo_root / "assets" / "speech", "speech")
-    return sources
+def _put_normalized(sftp, local: Path, remote_path: str) -> None:
+    """上传单个文件；含 CRLF 时归一化为 LF（Windows 编辑的脚本在盒子上必须 LF）。"""
+    data = local.read_bytes()
+    if b"\r\n" in data:
+        sftp.putfo(BytesIO(data.replace(b"\r\n", b"\n")), remote_path)
+    else:
+        sftp.put(str(local), remote_path)
 
 
 class SpeechBoxDeployer:
@@ -104,6 +78,11 @@ class SpeechBoxDeployer:
         self._steps: list[dict] = []
         self._proxy_proc = None
         self._pc_ip = ""
+
+    @property
+    def steps(self) -> list[dict]:
+        """部署步骤快照（进度查询用，随部署推进实时追加）。"""
+        return list(self._steps)
 
     def deploy(self) -> dict:
         """执行全流程部署，返回 {ok, msg, steps}。阻塞，需在线程中调用。"""
@@ -210,24 +189,14 @@ class SpeechBoxDeployer:
                 ):
                     continue
                 remote_path = f"{self.remote_dir}/{p.name}"
-                data = p.read_bytes()
-                if b"\r\n" in data:
-                    data = data.replace(b"\r\n", b"\n")
-                    sftp.putfo(BytesIO(data), remote_path)
-                else:
-                    sftp.put(str(p), remote_path)
+                _put_normalized(sftp, p, remote_path)
                 sftp.chmod(remote_path, p.stat().st_mode)
                 transferred.append(p.name)
             # engines 子目录
             for p in (LOCAL_SPEECH_DIST / "engines").iterdir():
                 if p.is_file() and not p.name.endswith((".pyc", ".pyo")):
                     remote_path = f"{self.remote_dir}/engines/{p.name}"
-                    data = p.read_bytes()
-                    if b"\r\n" in data:
-                        data = data.replace(b"\r\n", b"\n")
-                        sftp.putfo(BytesIO(data), remote_path)
-                    else:
-                        sftp.put(str(p), remote_path)
+                    _put_normalized(sftp, p, remote_path)
                     transferred.append(f"engines/{p.name}")
             self._steps.append(
                 {"name": "传输代码", "ok": True, "output": f"{len(transferred)} 个文件: " + ", ".join(transferred)}

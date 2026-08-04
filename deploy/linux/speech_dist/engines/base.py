@@ -48,5 +48,6 @@ def create_wake_word_engine(
             keywords_file=kwargs.get("kws_keywords_file", keyword_model_path),
             threshold=kwargs.get("kws_threshold", 0.4),
             num_threads=kwargs.get("kws_num_threads", 2),
+            precision=kwargs.get("kws_precision", "fp32"),
         )
     raise ValueError(f"unsupported wake word engine: {engine}")

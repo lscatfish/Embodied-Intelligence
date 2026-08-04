@@ -34,17 +34,12 @@ def read_wakeup_engine() -> str:
 def engine_readiness() -> dict[str, bool]:
     """检查两种引擎的模型文件就绪状态（口径与语音服务 /health 一致）。"""
     from embodied_agent.speech.config import SpeechConfig
+    from embodied_agent.speech.engines.kws_wakeup import kws_model_ready
 
     config = SpeechConfig()
     return {
         "azure": Path(config.keyword_model_path).exists(),
-        "kws": (
-            Path(config.kws_model_dir / "encoder-epoch-12-avg-2-chunk-16-left-64.onnx").exists()
-            and Path(config.kws_model_dir / "decoder-epoch-12-avg-2-chunk-16-left-64.onnx").exists()
-            and Path(config.kws_model_dir / "joiner-epoch-12-avg-2-chunk-16-left-64.onnx").exists()
-            and Path(config.kws_model_dir / "tokens.txt").exists()
-            and Path(config.kws_keywords_file).exists()
-        ),
+        "kws": kws_model_ready(config.kws_model_dir, config.kws_keywords_file, config.kws_precision),
     }
 
 
