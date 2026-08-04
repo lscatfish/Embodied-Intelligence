@@ -26,3 +26,25 @@
 
 - 待现场/真机验证：面板状态灯与顶部一致、jog 不再误报；Agent 运行中手动操作面板仍提示"被占用"（预期互斥）。
 - 本次未改前端；若后续需区分"Agent 未启动(503)"与"机械臂掉线"的状态展示，可再细化 `ArmMovePanel.vue` 的 poll 错误处理。
+
+## Review 修复（2026-08-05）
+
+PR #247 经 code review 后按两条意见修复，未改动上方既有修复范围。
+
+### 本次修改了哪些文件
+
+- `src/embodied_agent/debug/arm_routes.py`：提取 `_arm_write_lock` 依赖常量（函数内 snake_case——`_exclusive_robot_operation` 是依赖 gui 的闭包，无法提升为模块级 UPPER_SNAKE 常量，ruff N806），9 处写端点统一引用，消除逐字重复。
+- `tests/debug/test_arm_routes.py`：`TestArmLockScope` 新增 8 个带锁写端点（goto/save/home/grip/release/light/goto_pose/command）busy-gate 参数化 409 用例 + `POST /limits` busy 时仍 200 用例。
+- `src/embodied_agent/gui/AGENTS.md`：「运动边界」段落补充 `/api/debug/arm/*` 独占锁作用域说明。
+- 本 devlog。
+
+### 新增/变更的功能点
+
+- 锁依赖单点化：写端点统一引用 `dependencies=_arm_write_lock`，后续新增写端点不易漏挂锁。
+- 测试覆盖补齐：全部 9 个带锁写端点均有 busy-gate 409 验证；`POST /limits` 确认纯配置写在 gate 被占用时不返回 409。
+
+### 测试结果
+
+- `uv run pytest tests/debug/test_arm_routes.py -q`：65 passed（51 既有 + 14 锁作用域用例）。
+- 关联回归 `uv run pytest tests/agent/test_robot_operation_gate.py tests/gui/ -q`：164 passed。
+- `uv run ruff check`：通过。

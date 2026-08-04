@@ -546,3 +546,30 @@ class TestArmLockScope:
         client, _, _ = _make_client(gate=RobotOperationGate())
         resp = client.post("/api/debug/arm/jog", json={"axis": "x", "dir": 1, "step": 10})
         assert resp.status_code == 200
+
+    @pytest.mark.parametrize(
+        ("path", "payload"),
+        [
+            ("/api/debug/arm/goto", {"name": "home"}),
+            ("/api/debug/arm/save", {"name": "test_wp"}),
+            ("/api/debug/arm/home", {}),
+            ("/api/debug/arm/grip", {}),
+            ("/api/debug/arm/release", {}),
+            ("/api/debug/arm/light", {"on": True}),
+            ("/api/debug/arm/goto_pose", {"x": 300, "y": 0, "z": 150, "rx": 0, "ry": 0, "rz": 0}),
+            ("/api/debug/arm/command", {"command": "GRIP"}),
+        ],
+    )
+    def test_write_endpoints_blocked_when_busy_409(self, path, payload):
+        """除 /jog 外其余带锁写端点：gate 被外部占用时同样 409（逐端点验证锁已挂载）。"""
+        client, owner = self._busy_client()
+        resp = client.post(path, json=payload)
+        assert resp.status_code == 409
+        assert f"被 {owner} 占用" in resp.json()["detail"]
+
+    def test_post_limits_not_blocked_when_busy(self):
+        """POST /limits 是纯配置写、与机械臂状态无关，gate 被占用时不应被锁误伤。"""
+        client, _ = self._busy_client()
+        resp = client.post("/api/debug/arm/limits", json={"z_lower_m": 0.02})
+        assert resp.status_code == 200
+        assert resp.json()["z_lower_m"] == pytest.approx(0.02)
