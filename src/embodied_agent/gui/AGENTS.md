@@ -33,7 +33,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 - `GET /api/speech/status`：盒子端推理时返回盒子 `/health` 探测结果（`location:"box"`），否则返回本地语音服务状态并带 `location:"pc"`。
 - `POST /api/eai_box/deploy`：请求体含 `package`（`"bridge"` 默认 / `"speech"`）与 `force_models`；`speech` 走 `SpeechBoxDeployer`（含模型增量同步，首次全量约 1GB），`bridge` 走原 `EaiBoxDeployer`。
 - `POST /api/eai_box/start|stop|status`：请求体含 `package`，按 `eai-bridge.service` / `eai-speech.service` 选择 systemd 服务。
-- `GET/POST /api/eai_box/speech_env`：读写 `deploy/linux/speech_dist/.env`（白名单键见 `gui/ops/speech_box_env.py`）。
+- GET/POST /api/speech/env：读写根 .env 的 AUBO_SPEECH_WAKEUP_ENGINE（选项 azure / kws；kws = sherpa-onnx 中文关键词检测），就绪口径与语音服务 /health 一致（见 gui/ops/speech_env.py）。GET/POST /api/eai_box/speech_env：读写 deploy/linux/speech_dist/.env（白名单键见 gui/ops/speech_box_env.py）。
 - 前端 `frontend/src/api.js` 与 `SpeechServicePanel.vue`（推理位置选择器）、`EaiBoxPanel.vue`（部署目标/强制重传模型）严格对应上述端点；i18n 键在 `locales/*.json` 的 `speechServicePanel` / `eaiBoxPanel` 下。
 ### 运动配置 REST 契约
 

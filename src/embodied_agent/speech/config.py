@@ -44,19 +44,20 @@ class SpeechConfig(BaseSettings):
         default=SPEECH_RESOURCES / "wakeup_xiaoyitx.table",
         description="Azure keyword recognition model (.table)",
     )
-    wakeup_engine: Literal["azure", "oww"] = Field(
+    wakeup_engine: Literal["azure", "kws"] = Field(
         default="azure",
         description="Wake word engine type",
     )
-    oww_model_dir: Path = Field(
-        default=REPO_ROOT / "openWakeWord" / "models",
-        description="openWakeWord ONNX 模型目录（melspectrogram.onnx + embedding_model.onnx）",
+    kws_model_dir: Path = Field(
+        default=REPO_ROOT / "kws" / "sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01",
+        description="sherpa-onnx KWS 模型目录（encoder/decoder/joiner/tokens）",
     )
-    oww_classifier_path: Path = Field(
-        default=REPO_ROOT / "openWakeWord" / "output" / "xiaoju_wakeword.pkl",
-        description="openWakeWord 唤醒词分类器模型路径",
+    kws_keywords_file: Path = Field(
+        default=REPO_ROOT / "kws" / "keywords_xiaoju.txt",
+        description="KWS 关键词文件（拼音分解 + 中文标注，默认小具同学）",
     )
-    oww_threshold: float = Field(default=0.6, ge=0.0, le=1.0, description="OWW 唤醒词检测阈值")
+    kws_threshold: float = Field(default=0.4, ge=0.0, le=1.0, description="KWS 触发阈值（spike 验证区间 0.2~0.4）")
+    kws_num_threads: int = Field(default=2, ge=1, description="KWS 推理线程数")
     vad_model_path: Path = Field(
         default=SPEECH_RESOURCES / "silero_vad.onnx",
         description="Silero VAD ONNX model",

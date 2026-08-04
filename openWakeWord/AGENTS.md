@@ -21,14 +21,12 @@ git submodule。
 | `demo_realtime.py` | 快捷入口：实时检测（自包含） |
 | `test_offline.py` | 快捷入口：离线验证（自包含） |
 
-## 项目实际使用方式
+## 项目实际使用方式（已废弃）
 
-主项目把它当作**可选唤醒词引擎**（`src/embodied_agent/speech/engines/oww_wakeup.py`）：
-
-- 默认读取本目录 `models/` 下的预训练 ONNX 模型
-  （`melspectrogram.onnx` + `embedding_model.onnx`，见 `speech/config.py` 的 `oww_model_dir` 默认值）；
-- 分类器模型默认取 `output/xiaoju_wakeword.pkl`（`oww_classifier_path` 默认值）；
-- 注意：`wakeup_engine` 默认是 `"azure"`（Azure `.table` 方案），OWW 引擎需显式配置启用。
+> **废弃说明（2026-08-04，issue #234）**：产品侧唤醒引擎已切换为 sherpa-onnx KWS
+> （`src/embodied_agent/speech/engines/kws_wakeup.py`，模型在 `kws/` 目录），
+> `engines/oww_wakeup.py` 与 `speech/config.py` 的 `oww_*` 字段已删除。
+> 本目录仅保留作训练与实验参考，主项目不再引用。
 
 ## 训练命令
 

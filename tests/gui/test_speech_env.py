@@ -42,8 +42,8 @@ def test_read_returns_default_when_key_absent():
 
 
 def test_read_parses_configured_engine():
-    speech_env.ENV_PATH.write_text("AUBO_SPEECH_WAKEUP_ENGINE=oww\n", encoding="utf-8")
-    assert speech_env.read_wakeup_engine() == "oww"
+    speech_env.ENV_PATH.write_text("AUBO_SPEECH_WAKEUP_ENGINE=kws\n", encoding="utf-8")
+    assert speech_env.read_wakeup_engine() == "kws"
 
 
 def test_read_falls_back_on_invalid_value():
@@ -56,19 +56,19 @@ def test_update_replaces_value_and_keeps_other_lines():
         "# keep me\nOPENAI_API_KEY=sk-xxx\nAUBO_SPEECH_WAKEUP_ENGINE=azure\n",
         encoding="utf-8",
     )
-    speech_env.update_wakeup_engine("oww")
+    speech_env.update_wakeup_engine("kws")
     text = speech_env.ENV_PATH.read_text(encoding="utf-8")
-    assert "AUBO_SPEECH_WAKEUP_ENGINE=oww" in text
+    assert "AUBO_SPEECH_WAKEUP_ENGINE=kws" in text
     assert "# keep me" in text
     assert "OPENAI_API_KEY=sk-xxx" in text
 
 
 def test_update_appends_key_when_absent():
     speech_env.ENV_PATH.write_text("OPENAI_API_KEY=sk-xxx", encoding="utf-8")
-    speech_env.update_wakeup_engine("oww")
+    speech_env.update_wakeup_engine("kws")
     text = speech_env.ENV_PATH.read_text(encoding="utf-8")
     assert "OPENAI_API_KEY=sk-xxx\n" in text
-    assert text.endswith("AUBO_SPEECH_WAKEUP_ENGINE=oww\n")
+    assert text.endswith("AUBO_SPEECH_WAKEUP_ENGINE=kws\n")
 
 
 def test_update_creates_env_when_missing():
@@ -77,7 +77,7 @@ def test_update_creates_env_when_missing():
 
 
 def test_update_rejects_invalid_engine():
-    with pytest.raises(ValueError, match="azure / oww"):
+    with pytest.raises(ValueError, match="azure / kws"):
         speech_env.update_wakeup_engine("picovoice")
 
 
@@ -85,22 +85,22 @@ def test_update_rejects_invalid_engine():
 
 
 def test_api_get_speech_env(tmp_path):
-    speech_env.ENV_PATH.write_text("AUBO_SPEECH_WAKEUP_ENGINE=oww\n", encoding="utf-8")
+    speech_env.ENV_PATH.write_text("AUBO_SPEECH_WAKEUP_ENGINE=kws\n", encoding="utf-8")
     client = _client(tmp_path)
     res = client.get("/api/speech/env")
     assert res.status_code == 200
     data = res.json()
     assert data["ok"] is True
-    assert data["wakeup_engine"] == "oww"
-    assert set(data["readiness"]) == {"azure", "oww"}
+    assert data["wakeup_engine"] == "kws"
+    assert set(data["readiness"]) == {"azure", "kws"}
     assert all(isinstance(v, bool) for v in data["readiness"].values())
 
 
 def test_api_update_speech_env(tmp_path):
     client = _client(tmp_path)
-    res = client.post("/api/speech/env", json={"wakeup_engine": "oww"})
+    res = client.post("/api/speech/env", json={"wakeup_engine": "kws"})
     assert res.status_code == 200
-    assert "AUBO_SPEECH_WAKEUP_ENGINE=oww" in speech_env.ENV_PATH.read_text(encoding="utf-8")
+    assert "AUBO_SPEECH_WAKEUP_ENGINE=kws" in speech_env.ENV_PATH.read_text(encoding="utf-8")
 
 
 def test_api_update_speech_env_rejects_invalid(tmp_path):

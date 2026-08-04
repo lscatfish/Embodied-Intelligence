@@ -16,7 +16,7 @@ PC 端 `SpeechClient` 只需把地址指向盒子 IP:8765。
 | `playback.py` | 本地播放（aplay）与播放回执追踪（对应 PC 侧 BridgeConnection 接口） |
 | `log_push.py` | 日志 WS 推 PC 日志采集端口（source=speech，队列+独立 sender，不阻塞） |
 | `audio_io.py` | sounddevice 采集（拷贝自 bridge_dist） |
-| `engines/` | 唤醒（azure/oww）、ASR（Qwen3-ASR int8）、TTS（Piper）引擎（铺平拷贝） |
+| `engines/` | 唤醒（azure/kws）、ASR（Qwen3-ASR int8）、TTS（Piper）引擎（铺平拷贝） |
 | `session.py` / `vad.py` / `config.py` / `protocol.py` | 会话/VAD/配置/协议（铺平拷贝） |
 | `requirements.txt` | aarch64 CPU 依赖（onnxruntime CPU，非 GPU） |
 | `setup.sh` | 创建 venv + 经 PC 18080 代理装依赖（自动探测 PC IP） |
@@ -40,8 +40,7 @@ PC 端 `SpeechClient` 只需把地址指向盒子 IP:8765。
 ├── asr/                    # Qwen3-ASR（conv_frontend/encoder.int8/decoder.int8/tokenizer）
 ├── speech_resources/       # silero_vad.onnx + wakeup_xiaoyitx.table
 ├── tts/zh/                 # zh_CN-huayan-medium.onnx(.json)
-├── oww/models/             # openWakeWord ONNX（melspectrogram/embedding）
-├── oww/output/             # xiaoju_wakeword.pkl
+├── kws/                    # sherpa-onnx KWS 模型 + keywords_xiaoju.txt
 └── speech/                 # wakeup_reply.wav 等预合成音频
 ```
 
@@ -54,14 +53,14 @@ PC 端 `SpeechClient` 只需把地址指向盒子 IP:8765。
 | `AUBO_SPEECH_PC_HTTP_PORT` | `8765` | 服务端口（HTTP/WS 同端口） |
 | `AUBO_SPEECH_BRIDGE_TARGET_HOST` | `192.168.0.100` | PC IP（日志推送目标，部署时自动 patch） |
 | `AUBO_SPEECH_LOG_INGEST_PORT` | `8081` | PC 日志采集端口 |
-| `AUBO_SPEECH_WAKEUP_ENGINE` | `azure` | 唤醒引擎（azure / oww，与前端同步） |
+| `AUBO_SPEECH_WAKEUP_ENGINE` | `azure` | 唤醒引擎（azure / kws，与前端同步） |
 | `AUBO_SPEECH_ASR_PROVIDER` | `cpu` | 推理 provider（只支持 CPU） |
 | `AUBO_SPEECH_ASR_NUM_THREADS` | `4` | ASR 解码线程数 |
 | `AUBO_SPEECH_ASR_IDLE_UNLOAD_S` | `0` | 解码后卸载 ASR 释放内存（>0 启用） |
 
 模型路径默认指向 `~/MyProj/speech_models`，如需覆盖在 `.env` 显式配置
 （`AUBO_SPEECH_KEYWORD_MODEL_PATH`、`AUBO_SPEECH_VAD_MODEL_PATH`、`AUBO_SPEECH_ASR_MODEL_DIR`、
-`AUBO_SPEECH_TTS_MODEL_PATH`、`AUBO_SPEECH_OWW_MODEL_DIR`、`AUBO_SPEECH_OWW_CLASSIFIER_PATH`、
+`AUBO_SPEECH_TTS_MODEL_PATH`、`AUBO_SPEECH_KWS_MODEL_DIR`、`AUBO_SPEECH_KWS_KEYWORDS_FILE`、`AUBO_SPEECH_KWS_THRESHOLD`、
 `AUBO_SPEECH_WAKEUP_REPLY_PATH`）。
 
 ## 部署与运维
@@ -77,8 +76,8 @@ systemd 用户服务名 `eai-speech.service`；断 SSH 存活依赖 `loginctl en
 ## 注意事项
 
 - 只考虑 CPU 推理：`AUBO_SPEECH_ASR_PROVIDER` 固定为 `cpu`；ASR 为 Qwen3-ASR int8，不降级。
-- Azure 唤醒引擎依赖 `azure-cognitiveservices-speech`（aarch64 需系统库），装不上时请切换 OWW
-  （纯 ONNX + sklearn，跨平台）；引擎 import 失败延迟到使用时抛错，服务仍可启动。
+- Azure 唤醒引擎依赖 `azure-cognitiveservices-speech`（aarch64 需系统库），装不上时请切换 KWS
+  （纯 ONNX + sherpa-onnx，跨平台）；引擎 import 失败延迟到使用时抛错，服务仍可启动。
 - 播放依赖 ALSA `aplay`，无声卡/权限问题时先手动 `aplay some.wav` 验证。
 - 日志经 WS 推 PC 日志采集端口，source=speech；推送断线自动重连、队列满丢弃，不阻塞主循环；
   本地 stderr/journald 仍保留兜底。

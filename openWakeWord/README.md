@@ -1,5 +1,8 @@
 # 小具同学 唤醒词检测 - 基于 openWakeWord
 
+> **废弃说明（2026-08-04，issue #234）**：产品唤醒引擎已切换 sherpa-onnx KWS，本工作区仅作训练/实验参考保留，不再作为产品引擎。
+
+
 ## 概述
 
 使用 [openWakeWord](https://github.com/dscripka/openWakeWord) 的音频 embedding 模型作为特征提取器，

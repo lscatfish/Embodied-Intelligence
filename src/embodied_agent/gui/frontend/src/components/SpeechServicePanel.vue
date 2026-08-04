@@ -24,7 +24,7 @@
       <label>{{ $t('speechServicePanel.wakeupEngine') }}</label>
       <select v-model="wakeupEngine" :disabled="loading">
         <option value="azure">{{ $t('speechServicePanel.engineAzure') }}{{ readiness.azure ? '' : $t('speechServicePanel.modelMissing') }}</option>
-        <option value="oww">{{ $t('speechServicePanel.engineOww') }}{{ readiness.oww ? '' : $t('speechServicePanel.modelMissing') }}</option>
+        <option value="kws">{{ $t('speechServicePanel.engineKws') }}{{ readiness.kws ? '' : $t('speechServicePanel.modelMissing') }}</option>
       </select>
       <button class="save-btn" @click="saveEngine" :disabled="loading || wakeupEngine === savedEngine">{{ $t('speechServicePanel.save') }}</button>
     </div>
@@ -50,7 +50,7 @@ export default {
       message: null,
       wakeupEngine: 'azure',
       savedEngine: 'azure',
-      readiness: { azure: true, oww: true },
+      readiness: { azure: true, kws: true },
       location: 'pc',
       savedLocation: 'pc',
       boxIp: '',

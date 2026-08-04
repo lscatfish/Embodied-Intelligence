@@ -320,8 +320,7 @@ uv run python deploy/linux/remote_deploy.py <user>@<eai-box-ip> deploy --package
 ├── asr/                    # Qwen3-ASR（conv_frontend/encoder.int8/decoder.int8/tokenizer）
 ├── speech_resources/       # silero_vad.onnx + wakeup_xiaoyitx.table
 ├── tts/zh/                 # zh_CN-huayan-medium.onnx(.json)
-├── oww/models/             # openWakeWord ONNX
-├── oww/output/             # xiaoju_wakeword.pkl
+├── kws/                    # sherpa-onnx KWS 模型 + keywords_xiaoju.txt
 └── speech/                 # wakeup_reply.wav 等预合成音频
 ```
 
