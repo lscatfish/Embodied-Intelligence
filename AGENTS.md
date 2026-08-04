@@ -154,9 +154,8 @@ debug/                       模块级调试 REST API（/api/debug/*，机械臂
 | `deploy/` | 部署到 EAI_BOX 的 Linux 包：`linux/bridge_dist/`（自包含音频桥接，PC 端推理）+ `linux/speech_dist/`（盒子端推理语音服务，模型部署到盒子 ~/MyProj/speech_models）+ `remote_deploy.py`（一键 SSH 部署，`--package` 选目标） | 改 `speech/` 相关源码必须同步对应部署包 |
 | `docs/` | 文档：`design/` 设计文档、`devlog/` 开发日志（按月份子目录归档）、`agents/` agent 指南、`adr/` 架构决策记录、协议/环境/调试指南 | — |
 | `hardware_refs/` | 参考资料：`aubo_pe/`（AUBO 主程序 + 中文注释版）；`aubo_dev/` 已 gitignore 且禁止参考/修改 | aubo_dev 禁令见"重要约束" |
-| `openWakeWord/` | "小具同学"唤醒词训练工程（**已废弃**，仅训练/实验参考）：vendored 第三方 openWakeWord 库 + `train_model.py` 等训练脚本；产品唤醒引擎已切换 sherpa-onnx KWS（issue #234），src 不再引用该目录 | 有独立 pyproject.toml（oww-xiaoju-demo）与 .venv；`train_data/` 已 gitignore |
 | `speech_models/` | 语音模型文件：`asr/`（sherpa-onnx）、`tts/`（piper 中/英文）、`speech_resources/`（silero VAD + Azure 唤醒表） | 已 gitignore |
-| `kws/` | sherpa-onnx KWS 唤醒模型、评估与实时录音演示脚本（产品唤醒引擎 kws 的模型目录）；模型文件 gitignore，脚本入库 | 模型来源：k2-fsa/sherpa-onnx kws-models（WenetSpeech 中文），见 speech/AGENTS.md |
+| `kws/` | sherpa-onnx KWS 唤醒模型、评估与实时录音演示脚本（产品唤醒引擎 kws 的模型目录）；模型文件与评估样本 `train_data/` 均 gitignore，脚本入库 | 模型来源：k2-fsa/sherpa-onnx kws-models（WenetSpeech 中文），见 speech/AGENTS.md |
 | `赛事文件/` | 比赛任务书、AUBO 用户手册/脚本接口、VisionMaster 帮助文档 | 已 gitignore |
 
 ### tests/

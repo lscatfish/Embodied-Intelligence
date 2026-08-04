@@ -1,5 +1,5 @@
 """
-"小具同学"唤醒词实时录音测试（sherpa-onnx KWS 版，对应 openWakeWord/demo_realtime.py）。
+"小具同学"唤醒词实时录音测试（sherpa-onnx KWS 版）。
 
 通过麦克风采集音频，实时检测是否有人说了"小具同学"。
 检测到唤醒词时打印提示（引擎内置 2 秒冷却，防止重复触发）。
