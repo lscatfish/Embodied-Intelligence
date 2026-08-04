@@ -14,6 +14,7 @@ from embodied_agent.speech.pc_service import create_app
 @pytest.fixture
 def client(tmp_path):
     config = SpeechConfig(
+        wakeup_engine="azure",
         keyword_model_path=tmp_path / "dummy.table",
         vad_model_path=tmp_path / "dummy.onnx",
         asr_model_dir=tmp_path / "asr",
@@ -46,8 +47,9 @@ def client(tmp_path):
 
 @pytest.fixture
 def client_no_models(tmp_path):
-    """Client fixture with missing model files to test /health ready=false."""
+    """Client fixture with missing model files to test /health ready=false（固定 azure 引擎，避免本机 kws 模型目录干扰 keyword 检查）。"""
     config = SpeechConfig(
+        wakeup_engine="azure",
         keyword_model_path=tmp_path / "missing.table",
         vad_model_path=tmp_path / "missing.onnx",
         asr_model_dir=tmp_path / "asr",
