@@ -32,6 +32,13 @@
 - `ruff check src/ tests/ deploy/linux/remote_deploy.py deploy/linux/speech_dist/`：通过
 - 前端 `npm run build`：通过（113 modules）
 
+## 补充：实时录音测试脚本
+
+- 新增 `kws/demo_realtime.py`：对应 `openWakeWord/demo_realtime.py` 的实时录音测试；
+  复用产品引擎 `KwsWakeWord` 与 `SpeechConfig` 默认配置（阈值 0.4、模型/关键词路径），
+  麦克风 16k 单声道采集、100ms 分片喂引擎，检测到"小具同学"打印提示，引擎内置 2 秒冷却。
+- 验证：`ruff check` 通过；脚本启动 sanity 通过（引擎加载、横幅打印）。
+
 ## 遗留问题/下一步
 
 - 真麦现场验收：连喊 10 次命中 ≥9、现场噪声/对话 1 小时误触发 ≤1、唤醒到应答 ≤1.5s；
