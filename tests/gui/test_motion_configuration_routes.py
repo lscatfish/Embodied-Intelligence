@@ -49,8 +49,8 @@ def test_configuration_returns_complete_catalog_and_assignments(tmp_path):
     body = response.json()
     assert body["revision"] == 1
     assert body["profiles"] == ["VERY_SLOW", "SLOW", "MEDIUM", "FAST", "VERY_FAST"]
-    assert len(body["actions"]) == 45
-    assert len(body["assignments"]) == 45
+    assert len(body["actions"]) == 36
+    assert len(body["assignments"]) == 36
     first = body["actions"][0]
     assert first == {
         "id": "task1.task_card_observation",

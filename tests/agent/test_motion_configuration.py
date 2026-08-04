@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -25,13 +26,47 @@ def test_motion_catalog_covers_all_business_flows() -> None:
     assert counts == {
         "task1": 2,
         "task2": 13,
-        "color_debug": 9,
         "homography": 2,
         "placement": 9,
         "manual": 5,
         "recovery": 5,
     }
-    assert len({action.id for action in ACTION_CATALOG}) == 45
+    assert len({action.id for action in ACTION_CATALOG}) == 36
+
+
+def test_load_migrates_document_after_action_catalog_change(tmp_path: Path) -> None:
+    """动作目录收缩后，旧现场文件（含 color_debug.* 键）加载时自动迁移并落盘。
+
+    迁移保留目录内键的现场值，丢弃目录外旧键，补齐目录内缺失键的默认值，
+    并推进 revision；迁移后仍严格校验（键集合必须与目录完全一致）。
+    """
+    repository = MotionConfigurationRepository.create(tmp_path / "assignments.json")
+    current = repository.load()
+    path = tmp_path / "assignments.json"
+    legacy = {
+        "schema_version": 1,
+        "revision": current.revision,
+        "assignments": {
+            **dict(current.assignments),
+            "color_debug.target_observation": "FAST",
+        },
+        "confirmations": [],
+    }
+    del legacy["assignments"][MotionActionId.TASK1_RETURN_HOME.value]
+    legacy["assignments"][MotionActionId.TASK2_PICK_APPROACH.value] = "VERY_SLOW"
+    path.write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+
+    migrated = repository.load()
+
+    assert migrated.revision == current.revision + 1
+    assert set(migrated.assignments) == {action.id for action in ACTION_CATALOG}
+    assert "color_debug.target_observation" not in migrated.assignments
+    assert migrated.profile_for(MotionActionId.TASK1_RETURN_HOME) == "MEDIUM"
+    assert migrated.profile_for(MotionActionId.TASK2_PICK_APPROACH) == "VERY_SLOW"
+
+    persisted = MotionConfigurationRepository(path).load()
+    assert persisted.revision == migrated.revision
+    assert set(persisted.assignments) == set(migrated.assignments)
 
 
 def test_legacy_profiles_migrate_by_action_semantics(tmp_path: Path) -> None:
