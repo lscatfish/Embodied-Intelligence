@@ -8,6 +8,20 @@ disable-model-invocation: true
 
 协助 release owner 完成一次从 `building` 合并后的 `main` 版本发布。调用时可以附带期望的 bump 级别，例如 `/release-version minor` 或 `/release-version patch`。
 
+## 提交 building → main 集成 PR
+
+当 building 集成线积累到一定阶段，需要把已合入验收的独立工作带到 main 时，提交 building→main 的集成 PR。
+
+1. **发布范围从上一个 tag 起**：PR 描述以「自上一个 Git tag（如 v0.4.1）之后的完整发布」为组织视角，把 **main 侧已合入的变更**与 **building 侧本次合入的变更**两边都包含进来，链接所有涉及的 issue 和 PR。
+
+2. **技术事实（务必写对，避免误导）**：PR 的 diff 由 Git 基于 merge-base 客观决定 = `main..building`。main 侧早在更早的 PR 合入的变更（如 oww 删除）不会也不需要在本次 diff 里重复出现；把它们并列在 PR 描述里只是体现发布范围，不是本次合并再引入。
+
+3. **对齐 merge 要单独标注，不冒充功能**：如果 building 历史里包含 `Merge branch 'main' into building` 这类仅把 main 的变更（常见是紧急删除）同步进 building 的 merge commit，必须在 PR 描述里单独标注为「对齐 main 的 X，非 building 侧新功能」，绝不能混进功能分组。
+
+4. **Closes 策略**：列出本发布范围内解决的、仍处于 open 状态的 issue 全部 Closes（含早期在 main 已合入但 issue 未关的）。已 closed 的不必重复。
+
+5. **创建方式**：新提交的集成 PR 默认先创建为 draft（`gh pr create --draft --base main --head building`），便于审阅 body 后再 mark ready。
+
 ## 前置检查
 
 1. 确认当前分支是 `main`：
