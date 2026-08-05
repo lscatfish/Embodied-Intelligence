@@ -1,6 +1,7 @@
 ---
 name: release-version
 description: 在 main 分支上完成一次正式版本发布：决定 bump 级别、更新 CHANGELOG、打附注标签并推送。
+disable-model-invocation: true
 ---
 
 # release-version
