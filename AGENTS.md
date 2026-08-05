@@ -106,8 +106,10 @@ debug/                       模块级调试 REST API（/api/debug/*，机械臂
 
 ## 重要约束
 
-- **⚠️【强制】`tools/` 绝对不得侵入 `src/`**：`tools/` 下的工具（冒烟服务等）是独立辅助包，不得 import `src/embodied_agent` 的任何模块，
-  不得在 `src/` 中创建文件或修改 `src/` 代码。`src/` 可以调用 `tools/`（如 CLI 启动冒烟服务），但反向禁止。**任何对 `src/` 的改动都不允许由 `tools/` 需求驱动。**
+- **⚠️【强制】`src/` 与 `tools/` 依赖方向已翻转**：
+  1. `src/` 禁止静态 import `tools/` 的任何模块——产品代码不得依赖辅助包。唯一例外：CLI 经 `importlib` 动态加载 `tools/*/main.py` 插件（冒烟服务启动机制），以及 tests/ 经 `sys.path.insert` import 工具包。
+  2. `tools/` 可以 import `src/`：调试/测量/诊断工具可复用 `src/embodied_agent` 的既有公共能力（检测管线、单应、位姿等）。
+  3. "不得侵入 `src/`"含义保留但重定义：`tools/` 不得在 `src/` 中创建或修改文件；不得要求 `src/` 为工具新增或修改接口——工具确需 `src/` 尚不具备的通用能力时，该能力须作为 `src/` 自身的改进独立评审落地，禁止只服务单一工具的私有钩子。
 - **面向对象范式（强制）**：业务封装为服务对象/任务对象的单元组件。服务对象暴露高阶方法
   （如 `robot.pick_at(pose)`、`vision.find_block(color, pose)`），调用方不关心内部实现；
   任务对象内部编排各服务对象的方法。新增功能 = 给服务对象加方法 / 加任务对象，
@@ -155,7 +157,7 @@ debug/                       模块级调试 REST API（/api/debug/*，机械臂
 | ------ | ------ | ------ |
 | `src/` | 源码在 `src/embodied_agent/`，见"架构概览" | — |
 | `tests/` | 测试，按功能模块分子目录 | 见下文 tests/ 小节 |
-| `tools/` | 独立辅助工具包（VM/AUBO 冒烟服务等） | 见下文 tools/ 小节；绝对不得侵入 `src/` |
+| `tools/` | 独立辅助工具包（VM/AUBO 冒烟服务等） | 见下文 tools/ 小节；`src/` 禁静态 import `tools/`，`tools/` 可复用 `src/` 公共能力 |
 | `assets/` | 预合成语音素材（`speech/*.wav`：唤醒应答"我在"、任务开始/完成播报等） | — |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案，详见其 README） | 不参与主线构建/引用/CI，仅主线无法运行时考虑 |
 | `runtime_config/` | 统一现场配置包：清单、点位、运动动作分配、颜色档案、Homography 层、放置校正样本与证据 | 运行时生成；启动时完整校验，仅在目录完全不存在时一次性生成/迁移（旧 `calibration_data/` 曾为首次迁移源，已收口清理） |
@@ -210,8 +212,7 @@ tests/
 - `static/index.html`：单文件 Web 控制台（深色主题，500ms 轮询）
 - `data/presets.json`：预设位姿（git 跟踪，Web 可编辑）
 
-冒烟服务与 `src/` 的关系：CLI（`src/embodied_agent/cli.py`）通过 `importlib` 动态加载 `tools/*/main.py` 并传 argv，
-冒烟服务不 import `src/` 的任何模块。测试通过 `sys.path.insert` 直接 import 冒烟服务包。
+冒烟服务与 `src/` 的关系：CLI（`src/embodied_agent/cli.py`）通过 `importlib` 动态加载 `tools/*/main.py` 并传 argv；该动态加载是新规则下 `src/` 对 `tools/` 的唯一例外（动态插件加载，非静态 import，产品代码不得静态依赖辅助包）。冒烟服务不 import `src/` 的任何模块。测试通过 `sys.path.insert` 直接 import 冒烟服务包。
 
 ## 补充说明
 
