@@ -15,12 +15,15 @@
 | `speech_assets/` | 批量生成预合成 TTS 语音文件 |
 | `eai_diag/` | EAI_BOX 卡死瞬间取证（SSH 采集进程/日志/网络/内存证据） |
 | `benchmarks/` | 一次性基准脚本（如 tts_cpu_vs_gpu.py），非独立包 |
+| `place_verify/` | 放置后复检测量（issue #258/#260/#261：复用 src 检测/单应/task2 运动/放置校正公共能力；含位置先验消歧、规范角 A/B 离线验证） |
+| `vision_error/` | 视觉误差自一致性测量 + 离线重算 A/B（issue #255/#257，复用 src 检测/单应/运动边界公共能力） |
 
 ## 铁律（根 AGENTS.md 的重申与具体化）
 
-- **`tools/` 绝对不得侵入 `src/`**：不得 import `src/embodied_agent` 的任何模块；不得在 `src/` 中创建或修改文件。
-- **反向允许**：`src/` 可以调用 `tools/`——CLI 通过 `importlib` 动态加载 `tools/*/main.py`；测试通过 `sys.path.insert` 直接 import 工具包。
-- **任何对 `src/` 的改动都不允许由 `tools/` 需求驱动**。工具需要共享逻辑时，逻辑提到 `src/`，而不是工具去够 `src/`。
+- **`src/` 禁止静态 import `tools/`**：产品代码不得依赖辅助包。唯一例外：CLI 经 `importlib` 动态加载 `tools/*/main.py` 插件（冒烟服务启动机制），以及 tests/ 经 `sys.path.insert` import 工具包。
+- **`tools/` 可以 import `src/`**：调试/测量/诊断工具可复用 `src/embodied_agent` 的既有公共能力（检测管线、单应、位姿等）。
+- **"不得侵入 `src/`"含义保留但重定义**：`tools/` 不得在 `src/` 中创建或修改文件；不得要求 `src/` 为工具新增或修改接口——工具确需 `src/` 尚不具备的通用能力时，该能力须作为 `src/` 自身的改进独立评审落地，禁止只服务单一工具的私有钩子。
+- **冒烟服务保持独立**：不 import `src/` 任何模块（协议替身必须可独立运行），此约束不变。
 - 工具间不互相 import。
 - 新增工具必须独立成包（包名即工具名）并附带 README.md（创建时间、功能清单、贡献人、用法），格式见 `tools/README.md`。
 

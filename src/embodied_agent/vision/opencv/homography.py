@@ -12,6 +12,11 @@ except ImportError:
     cv2 = None  # type: ignore[assignment]
 
 
+def _fold_square_angle(angle_deg: float) -> float:
+    """角度折叠到正方形对称的规范区间 [-45, 45)。"""
+    return (angle_deg + 45.0) % 90.0 - 45.0
+
+
 class HomographyModel:
     """单应性矩阵数学模型；不拥有标定层身份、文件存储或运行时生命周期。"""
 
@@ -65,12 +70,38 @@ class HomographyModel:
         result = cv2.perspectiveTransform(point, self._matrix)
         return (float(result[0, 0, 0]), float(result[0, 0, 1]))
 
+    def inverse_transform(self, x_mm: float, y_mm: float) -> tuple[float, float]:
+        """世界坐标 (mm) → 像素（单应逆映射）。未标定时抛 RuntimeError。"""
+        if self._matrix is None:
+            raise RuntimeError("HomographyModel 未标定，无法执行逆变换")
+        point = np.array([[[x_mm, y_mm]]], dtype=np.float64)
+        result = cv2.perspectiveTransform(point, np.linalg.inv(self._matrix))
+        return (float(result[0, 0, 0]), float(result[0, 0, 1]))
+
     def transform_angle(self, corners_px: list[tuple[float, float]]) -> float:
-        """4 角点像素 → 世界系角度（度）。取第一条边方向。"""
+        """4 角点像素 → 世界系规范角度（度，恒在 [-45, 45)）。
+
+        正方形 90° 旋转对称：两对平行边各自向量平均得两个方向估计
+        （v01−v23、v12−v30，对边相消即角点噪声对消），mod 90 折叠后用
+        4θ 圆平均合成。minAreaRect 的 w/h 交换歧义（"第一条边"是哪条）
+        在数学上消去，输出不再在 θ/θ+90° 间跳变——该跳变曾使抓取对正
+        yaw 逐次掷硬币、吸盘不对称贴合把落点偏置旋转 90°（issue #261）。
+        """
         world_pts = [self.transform(u, v) for u, v in corners_px]
-        dx = world_pts[1][0] - world_pts[0][0]
-        dy = world_pts[1][1] - world_pts[0][1]
-        return math.degrees(math.atan2(dy, dx))
+        edge1 = (
+            (world_pts[1][0] - world_pts[0][0]) - (world_pts[3][0] - world_pts[2][0]),
+            (world_pts[1][1] - world_pts[0][1]) - (world_pts[3][1] - world_pts[2][1]),
+        )
+        edge2 = (
+            (world_pts[2][0] - world_pts[1][0]) - (world_pts[0][0] - world_pts[3][0]),
+            (world_pts[2][1] - world_pts[1][1]) - (world_pts[0][1] - world_pts[3][1]),
+        )
+        a1 = _fold_square_angle(math.degrees(math.atan2(edge1[1], edge1[0])))
+        a2 = _fold_square_angle(math.degrees(math.atan2(edge2[1], edge2[0])))
+        # 4θ 圆平均：折叠边界（±45°）附近直接算术平均会被回绕污染
+        s = math.sin(math.radians(4 * a1)) + math.sin(math.radians(4 * a2))
+        c = math.cos(math.radians(4 * a1)) + math.cos(math.radians(4 * a2))
+        return _fold_square_angle(math.degrees(math.atan2(s, c)) / 4.0)
 
     def calibrate(self, point_pairs: list[tuple[tuple[float, float], tuple[float, float]]]) -> float:
         """从点对计算 Homography，返回平均重投影误差 (px)。"""

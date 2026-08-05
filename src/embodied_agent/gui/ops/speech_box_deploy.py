@@ -26,12 +26,15 @@ from embodied_agent.gui.ops.speech_box_env import LOCAL_SPEECH_DIST
 _log = logging.getLogger(__name__)
 
 SERVICE_NAME = "eai-speech.service"
+# 对端互斥服务（PC 端推理音频桥）：两语音服务抢同一麦克风/喇叭，绝不允许同时运行（issue #237）
+PEER_SERVICE_NAME = "eai-bridge.service"
 PC_PROXY_PORT = 18080
 REMOTE_MODELS_DIR = "MyProj/speech_models"
 
 UNIT_TEMPLATE = """[Unit]
 Description=EAI_BOX Speech Service (box-side inference)
 After=network.target
+Conflicts=eai-bridge.service
 
 [Service]
 Type=simple
@@ -140,7 +143,9 @@ class SpeechBoxDeployer:
             {
                 "name": f"PC 代理(:{PC_PROXY_PORT})",
                 "ok": ok,
-                "output": f"就绪（{tag}），box 经 http://{pc_ip}:{PC_PROXY_PORT} 下载\n{diagnostic}" if ok else diagnostic,
+                "output": f"就绪（{tag}），box 经 http://{pc_ip}:{PC_PROXY_PORT} 下载\n{diagnostic}"
+                if ok
+                else diagnostic,
             }
         )
         return ok
@@ -244,6 +249,12 @@ class SpeechBoxDeployer:
         )
         self._step("写 systemd unit", write_cmd)
         self._step("daemon-reload", "XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user daemon-reload")
+        # 互斥（issue #237）：speech 与 bridge 两语音服务抢同一麦克风/喇叭，
+        # 部署本包即停用对端；对端未安装时命令失败属正常，不阻塞部署
+        self._step(
+            "停用对端语音服务(互斥)",
+            f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user disable --now {PEER_SERVICE_NAME} 2>&1 || true",
+        )
         self._step("enable", f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user enable {SERVICE_NAME}")
         self._step("restart(启动)", f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user restart {SERVICE_NAME}")
 
@@ -284,7 +295,9 @@ class SpeechBoxDeployer:
                 detail = str(exc)[:200]
             time.sleep(2.5)
         self._steps.append(
-            {"name": "健康验证(/health)", "ok": ready, "output": "盒子端推理服务已就绪" if ready else f"未就绪: {detail}"}
+            {
+                "name": "健康验证(/health)",
+                "ok": ready,
+                "output": "盒子端推理服务已就绪" if ready else f"未就绪: {detail}",
+            }
         )
-
-

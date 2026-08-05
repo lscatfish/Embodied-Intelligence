@@ -71,3 +71,7 @@ journalctl --user -u eai-bridge.service -f     # 实时日志
 - 播放依赖 ALSA `aplay`，无声卡/权限问题时先手动 `aplay some.wav` 验证。
 - bridge 运行时会通过 WS 把自身日志推送到 PC 的 `AUBO_SPEECH_LOG_INGEST_PORT`（默认 8081），
   供前端日志查看器实时展示；PC 端需放行该端口。推送断线自动重连，本地 stderr/journald 仍保留兜底。
+- **bridge 与 speech 两语音服务互斥**（issue #237）：`eai-bridge.service` 与 `eai-speech.service`
+  同时运行会抢同一麦克风/喇叭。unit 模板已声明 `Conflicts=eai-speech.service`，部署/启动 bridge 服务
+  前会自动停用对端 speech 服务；对端未安装/未运行不阻塞。互斥修复生效前需重新部署 bridge 包或
+  在部署面板手动停止 speech。

@@ -56,8 +56,7 @@ class ObservationPoseMismatchError(RuntimeError):
         self.delta_z_m = delta_z_m
         self.rotation_deg = rotation_deg
         super().__init__(
-            f"观察位姿超限：|ΔZ|={abs(delta_z_m) * 1000:.1f}mm（限 5mm），"
-            f"旋转夹角={rotation_deg:.2f}°（限 1°）"
+            f"观察位姿超限：|ΔZ|={abs(delta_z_m) * 1000:.1f}mm（限 5mm），旋转夹角={rotation_deg:.2f}°（限 1°）"
         )
 
 
@@ -247,6 +246,14 @@ class OpenCVDetectBackend:
             capture_pose=capture_pose,
             displacement_xy_m=delta_xy_m,
         )
+
+    def calibration_for(self, waypoint: str, layer: str | None = None, purpose: str | None = None) -> StoredLayer:
+        """解析标定层（公开只读入口，与检测同一目录快照）。
+
+        视觉误差测量等工具需要用标定位姿做位姿门槛校验；与检测共用同一
+        不可变快照，保证测量口径与生产口径一致（issue #255）。
+        """
+        return self._resolve_layer(waypoint, layer, purpose)
 
     def _resolve_layer(self, waypoint: str, layer: str | None, purpose: str | None = None) -> StoredLayer:
         """按（观测点, 用途层, 标定层）解析不可变目录快照。"""

@@ -42,6 +42,11 @@ def _service_name(package: Package) -> str:
     return SPEECH_SERVICE_NAME if package == "speech" else BRIDGE_SERVICE_NAME
 
 
+def _peer_service_name(package: Package) -> str:
+    """对端互斥语音服务：两服务抢同一麦克风/喇叭，启动前先停对端（issue #237）。"""
+    return BRIDGE_SERVICE_NAME if package == "speech" else SPEECH_SERVICE_NAME
+
+
 def _ssh_run(ip: str, user: str, password: str, command: str, timeout: float = 10.0) -> tuple[bool, str]:
     """通过 paramiko 执行 SSH 命令（密码认证，阻塞，需在线程中调用）。"""
     import paramiko
@@ -155,7 +160,11 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
 
     @router.post("/eai_box/start")
     async def eai_box_start(req: EaiBoxRequest):
-        command = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user start {_service_name(req.package)} && echo started"
+        # 先停对端语音服务（互斥，issue #237）；对端未安装/未运行不阻塞启动
+        command = (
+            f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user stop {_peer_service_name(req.package)} 2>/dev/null; "
+            f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user start {_service_name(req.package)} && echo started"
+        )
         try:
             ok, out = await _ssh(req.ip, req.user, req.password, command, timeout=20)
             return {"ok": ok, "msg": "已启动" if ok else f"启动失败: {out}"}
@@ -164,7 +173,9 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
 
     @router.post("/eai_box/stop")
     async def eai_box_stop(req: EaiBoxRequest):
-        command = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user stop {_service_name(req.package)} && echo stopped"
+        command = (
+            f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user stop {_service_name(req.package)} && echo stopped"
+        )
         try:
             ok, out = await _ssh(req.ip, req.user, req.password, command, timeout=20)
             return {"ok": ok, "msg": "已停止" if ok else f"停止失败: {out}"}

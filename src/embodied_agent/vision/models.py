@@ -15,7 +15,8 @@ class VisionObject:
     输出同构的绝对坐标 VisionObject：
     - VM 后端：协议解析得相机系 mm，适配器经 CoordinateTransform.camera_to_robot 解算为基坐标米；
       角度在协议层已取反为世界系逆时针正。
-    - OpenCV 后端：homography 得世界系 mm，适配器转米；transform_angle 直接输出世界系逆时针角。
+    - OpenCV 后端：homography 得世界系 mm，适配器转米；transform_angle 输出世界系逆时针
+      规范角（正方形 mod 90° 折叠到 [-45°,45°)，issue #261：消灭 w/h 交换跳变）。
 
     capture_pose：拍照那一刻的机器人位姿（检测时由 VisionService 记录），
     供抓取/放置位姿合成提供 Rx/Ry 姿态基准（放置时 Rz 亦取其 rz）。

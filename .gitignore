@@ -291,7 +291,11 @@ src/embodied_agent/gui/frontend/dist/
 kws/train_data
 .claude/tmp/
 实测数据/
-.claude/skills/
+.claude/skills/*
+!.claude/skills/*/
+!.claude/skills/*/SKILL.md
+# parallel-issues 暂不入库（如需入库，删除下一行）
+.claude/skills/parallel-issues/
 .codex/
 
 # sherpa-onnx KWS 模型文件（大文件，从 GitHub Releases 下载，不提交）
