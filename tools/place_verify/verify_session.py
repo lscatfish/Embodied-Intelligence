@@ -14,6 +14,12 @@
 含观察位门槛 Z±5mm/旋转±1°），抓放走 Task2Motion 运动边界（task2 三段
 挡位），放置经 RobotService.place_at 自动施加 ΔT_mean 生效值。
 
+同色多候选消歧（issue #260 故障一）：复检/现测一律位置先验
+select_nearest_object（离预期最近 + 20mm 容差显式失败），拒绝 objects[0]
+沉默取最大面积。yaw 口径（issue #260 故障二 + #261）：样本记录抓取时
+视觉角（pick_angle_deg，规范角），报告 yaw 差 = 复检角−抓取角 mod 90°。
+每轮源区抓取照片落盘 r{轮}_pick_source（抓取角原始证据可回溯）。
+
 双保险：启动前由 CLI 打印目标位清单等回车（start() 返回计划）；
 第一轮在每次下降/释放前经 confirm 回调暂停等回车，之后放开自动。
 
@@ -30,7 +36,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from analysis import PlaceSample, render_report
+from analysis import PlaceSample, render_report, select_nearest_object
 
 from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, PURPOSE_TRAY_FLOOR
 from embodied_agent.robot.pose import PickTarget, RobotPose
@@ -90,6 +96,7 @@ class PlaceVerifySessionService:
 
         self._place_z_m: float | None = None  # 槽内物块顶层 anchor_z（start 解析）
         self._source_original: dict | None = None  # 首轮实测块原始位 {x,y,z,angle,capture_pose}（固定空区目标）
+        self._tray_prior: tuple[float, float] | None = None  # 托盘框位置先验（start 侦察建立，逐轮现测消歧用）
         self._samples: list[PlaceSample] = []
         self._started = False
 
@@ -131,9 +138,10 @@ class PlaceVerifySessionService:
             self._output_dir = self._output_root / datetime.now().strftime("%Y%m%d_%H%M%S")
         await asyncio.to_thread(self._output_dir.mkdir, parents=True, exist_ok=True)
 
-        # 首轮侦察：托盘框中心（槽位目标预览）
+        # 首轮侦察：托盘框中心（槽位目标预览 + 逐轮现测的位置先验）
         await self._motion.move_to_target_observation()
         tray = await self._detect_tray()
+        self._tray_prior = (tray.x, tray.y)
         # 源区块原始位（固定空区目标）
         await self._motion.move_to_source_observation()
         block, _pose, _path = await self._detect_block()
@@ -191,9 +199,10 @@ class PlaceVerifySessionService:
             await self._motion.move_to_target_observation()
             tray = await self._detect_tray()
 
-            # 源区检测块（视觉实测位 + 块角度对齐）
+            # 源区检测块（视觉实测位 + 块角度对齐）；抓取照片落盘（抓取角原始证据可回溯，#261 实锤链）
             await self._motion.move_to_source_observation()
-            block, block_pose, _ = await self._detect_block()
+            block, block_pose, block_image = await self._detect_block()
+            await self._save_recheck_image(block_image, round_index, "pick_source")
 
             # 源区抓块（task2 三段挡位）
             await self._confirm(first, f"轮 {round_index}: 即将在源区下降吸取 {self._block_color} 块，回车继续")
@@ -228,8 +237,16 @@ class PlaceVerifySessionService:
                 raise _RecheckMissedError(
                     f"复检未检出 {self._block_color} 块（槽内）", image=image_name, recheck_pose=recheck_pose
                 )
-            actual = block_batch.objects[0]
-            tray_frame = batches[self._tray_color].objects[0] if batches[self._tray_color].objects else None
+            # 位置先验消歧（#260）：离指令落点最近 + 容差显式失败，拒绝面积最大沉默误选
+            try:
+                actual = select_nearest_object(block_batch.objects, tray.x, tray.y)
+                tray_frame = (
+                    select_nearest_object(batches[self._tray_color].objects, tray.x, tray.y)
+                    if batches[self._tray_color].objects
+                    else None
+                )
+            except LookupError as exc:
+                raise _RecheckMissedError(f"槽内复检消歧失败：{exc}", image=image_name, recheck_pose=recheck_pose) from exc
             rel = (
                 (
                     (actual.x - tray_frame.x) * 1000.0,
@@ -255,6 +272,7 @@ class PlaceVerifySessionService:
                     commanded_pose=commanded_pose,
                     recheck_pose=_pose_dict(recheck_pose),
                     image=image_name,
+                    pick_angle_deg=block.angle,
                 )
             )
 
@@ -289,7 +307,13 @@ class PlaceVerifySessionService:
                 raise _RecheckMissedError(
                     f"复检未检出 {self._block_color} 块（源区）", image=src_image, recheck_pose=src_recheck_pose
                 )
-            src_actual = src_batch.objects[0]
+            # 位置先验消歧（#260）：离固定指令落点（首轮实测原始位）最近 + 容差显式失败
+            try:
+                src_actual = select_nearest_object(src_batch.objects, origin["x"], origin["y"])
+            except LookupError as exc:
+                raise _RecheckMissedError(
+                    f"源区复检消歧失败：{exc}", image=src_image, recheck_pose=src_recheck_pose
+                ) from exc
             await self._record(
                 PlaceSample(
                     round_index=round_index,
@@ -305,6 +329,7 @@ class PlaceVerifySessionService:
                     commanded_pose=commanded_pose,
                     recheck_pose=_pose_dict(src_recheck_pose),
                     image=src_image,
+                    pick_angle_deg=actual.angle,  # 抓回用槽内复检检测角
                 )
             )
             self._log("place_verify_round", f"轮 {round_index} 完成（已采 {len(self._samples)} 样本）")
@@ -337,7 +362,12 @@ class PlaceVerifySessionService:
     # ─── 检测（生产口径：亮灯拍照 + backend 检测，观察位门槛在 backend 内） ───
 
     async def _detect_tray(self):
-        """target_area_obs 现测托盘框中心（托盘底板层，生产同款）。找不到 → 显式报错。"""
+        """target_area_obs 现测托盘框中心（托盘底板层，生产同款）。找不到 → 显式报错。
+
+        位置先验（#260）：start 侦察建立 _tray_prior 后，逐轮现测按离先验最近
+        消歧（同帧可能有其他同色托盘框）；侦察本身尚无先验——多候选即歧义，
+        显式报错拒绝沉默取最大（#260 歧义显式化），单候选才采纳。
+        """
         pose = await self._robot.get_pose()
         await self._robot.light(True)
         try:
@@ -346,7 +376,17 @@ class PlaceVerifySessionService:
             await self._robot.light(False)
         if not objects:
             raise PlaceVerifySessionError(f"{TARGET_WAYPOINT} 未检出 {self._tray_color} 托盘框")
-        return objects[0]
+        if self._tray_prior is None:
+            if len(objects) > 1:
+                raise PlaceVerifySessionError(
+                    f"{TARGET_WAYPOINT} 检出 {len(objects)} 个 {self._tray_color} 候选且无位置先验，"
+                    "歧义检出：请确认目标区无同色干扰框后重试"
+                )
+            return objects[0]
+        try:
+            return select_nearest_object(objects, self._tray_prior[0], self._tray_prior[1])
+        except LookupError as exc:
+            raise PlaceVerifySessionError(f"托盘框现测消歧失败：{exc}") from exc
 
     async def _detect_block_batch(self, pose: RobotPose):
         """source_area_obs 检测块（默认层，生产同款），返回完整 batch（含图像路径）。"""
@@ -358,12 +398,28 @@ class PlaceVerifySessionService:
         return batch
 
     async def _detect_block(self):
-        """source_area_obs 检测块，返回 (块对象, 拍照位姿, 图像路径)。找不到 → 显式报错。"""
+        """source_area_obs 检测块，返回 (块对象, 拍照位姿, 图像路径)。找不到 → 显式报错。
+
+        位置先验（#260）：_source_original 建立后按离原始位最近消歧（同帧可能有
+        其他同色块/框）；start 侦察本身尚无先验——多候选即歧义，显式报错拒绝
+        沉默取最大（#260 歧义显式化），单候选才采纳。
+        """
         pose = await self._robot.get_pose()
         batch = await self._detect_block_batch(pose)
         if not batch.objects:
             raise PlaceVerifySessionError(f"{SOURCE_WAYPOINT} 未检出 {self._block_color} 块")
-        return batch.objects[0], pose, batch.image_path
+        if self._source_original is None:
+            if len(batch.objects) > 1:
+                raise PlaceVerifySessionError(
+                    f"{SOURCE_WAYPOINT} 检出 {len(batch.objects)} 个 {self._block_color} 候选且无位置先验，"
+                    "歧义检出：请确认源区无同色干扰物后重试"
+                )
+            return batch.objects[0], pose, batch.image_path
+        try:
+            block = select_nearest_object(batch.objects, self._source_original["x"], self._source_original["y"])
+        except LookupError as exc:
+            raise PlaceVerifySessionError(f"源区抓取检测消歧失败：{exc}") from exc
+        return block, pose, batch.image_path
 
     # ─── 首轮确认与落盘 ───
 
@@ -373,7 +429,7 @@ class PlaceVerifySessionService:
             await self._confirm_cb(prompt)
 
     async def _save_recheck_image(self, image_path: str, round_index: int, direction: str) -> str:
-        """复检原图落盘（每轮每方向一张），返回会话目录内文件名。"""
+        """检测原图落盘（复检每轮每方向一张 + 源区抓取每轮一张），返回会话目录内文件名。"""
         filename = f"r{round_index:02d}_{direction}{Path(image_path).suffix}"
         await asyncio.to_thread(shutil.copyfile, image_path, self.output_dir / filename)
         return filename

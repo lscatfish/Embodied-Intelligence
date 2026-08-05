@@ -4,6 +4,13 @@
 偏差 = 复检实测落点 - 指令落点（世界系，mm）。报告按方向分组：
 n、均值向量、均值模、标准差、最大模、逐轮明细。
 
+yaw 口径（issue #260 故障二 + #261 规范角）：执行端引入的块旋转 =
+复检视觉角 − 抓取视觉角（同一视觉链、同一规范角约定，帧间偏置相消），
+mod 90 折叠到 [-45°,45°)；不再与法兰 rz 跨坐标系直比。
+
+同色多候选消歧（issue #260 故障一）：有预期位置的场景一律
+select_nearest_object（离预期最近 + 容差显式报错），拒绝沉默取最大面积。
+
 判定树（issue #258 Further Notes）：
 - 槽内 ≈ 空区 → 吸盘/释放通用扰动
 - 槽内 ≫ 空区 → 框壁交互
@@ -19,10 +26,35 @@ from statistics import mean, stdev
 DIRECTIONS = ("into_tray", "onto_source")
 DIRECTION_LABELS = {"into_tray": "槽内放置（into_tray）", "onto_source": "空区放置（onto_source）"}
 
+# 同色消歧位置容差：实测误检距离 106/164mm 远超此值，正常落点偏差 <2mm 远低此值
+DISAMBIGUATE_TOLERANCE_M = 0.02
+
 
 def wrap_angle_deg(angle: float) -> float:
     """角度差归一化到 [-180, 180)。"""
     return (angle + 180.0) % 360.0 - 180.0
+
+
+def wrap_square_angle_deg(angle: float) -> float:
+    """角度差折叠到正方形对称区间 [-45, 45)。"""
+    return (angle + 45.0) % 90.0 - 45.0
+
+
+def select_nearest_object(objects: list, expected_x_m: float, expected_y_m: float, tolerance_m: float = DISAMBIGUATE_TOLERANCE_M):
+    """同色多候选位置先验消歧：取离预期位置最近者，超容差显式报错。
+
+    替代 objects[0]（面积最大）口径——面积排序在同帧多同色候选时不稳定
+    （issue #260：红块/红框面积第 7 轮反超，误检 164.6mm）。
+    """
+    if not objects:
+        raise LookupError("候选为空，无法按位置先验消歧")
+    nearest = min(objects, key=lambda obj: math.hypot(obj.x - expected_x_m, obj.y - expected_y_m))
+    distance = math.hypot(nearest.x - expected_x_m, nearest.y - expected_y_m)
+    if distance > tolerance_m:
+        raise LookupError(
+            f"最近候选距预期 {distance * 1000.0:.1f}mm，超容差 {tolerance_m * 1000.0:.0f}mm（疑似同色干扰误检）"
+        )
+    return nearest
 
 
 @dataclass(frozen=True)
@@ -46,6 +78,7 @@ class PlaceSample:
     commanded_pose: dict | None = None  # ΔT_mean 生效后的法兰位姿（compute_place_target 结果）
     recheck_pose: dict | None = None  # 复检拍照位姿
     image: str | None = None  # 复检照片（会话目录内文件名）
+    pick_angle_deg: float | None = None  # 抓取时视觉角（规范角口径，yaw 差基准）
     fail_reason: str | None = None
 
     @property
@@ -69,9 +102,10 @@ class PlaceSample:
 
     @property
     def yaw_diff_deg(self) -> float | None:
-        if self.actual_yaw_deg is None or self.commanded_yaw_deg is None:
+        """执行端引入的块旋转 = 复检视觉角 − 抓取视觉角，mod 90 折叠（#260/#261 口径）。"""
+        if self.actual_yaw_deg is None or self.pick_angle_deg is None:
             return None
-        return wrap_angle_deg(self.actual_yaw_deg - self.commanded_yaw_deg)
+        return wrap_square_angle_deg(self.actual_yaw_deg - self.pick_angle_deg)
 
     def to_dict(self) -> dict:
         return {
@@ -103,6 +137,7 @@ class PlaceSample:
             "commanded_pose": self.commanded_pose,
             "recheck_pose": self.recheck_pose,
             "image": self.image,
+            "pick_angle_deg": self.pick_angle_deg,
             "status": self.status,
             "fail_reason": self.fail_reason,
         }
@@ -157,7 +192,7 @@ def summarize(samples: list[PlaceSample], directions: tuple[str, ...] = DIRECTIO
         dxs = [s.dx_mm for s in own]
         dys = [s.dy_mm for s in own]
         devs = [s.deviation_mm for s in own]
-        yaws = [abs(s.yaw_diff_deg) for s in own]
+        yaws = [abs(s.yaw_diff_deg) for s in own if s.yaw_diff_deg is not None]
         groups[direction] = GroupStats(
             direction=direction,
             n=len(own),
@@ -200,7 +235,7 @@ def render_report(samples: list[PlaceSample], *, meta: dict | None = None) -> st
             )
             lines.append(f"  分轴标准差: dx {_fmt(stats.std_dx_mm)}mm / dy {_fmt(stats.std_dy_mm)}mm")
             lines.append(
-                f"  yaw 差绝对值: 均值 {_fmt(stats.mean_abs_yaw_diff_deg, 2)}° / "
+                f"  yaw 差（复检−抓取 mod 90°）绝对值: 均值 {_fmt(stats.mean_abs_yaw_diff_deg, 2)}° / "
                 f"最大 {_fmt(stats.max_abs_yaw_diff_deg, 2)}°"
             )
         own = [s for s in samples if s.direction == direction]
@@ -213,11 +248,12 @@ def render_report(samples: list[PlaceSample], *, meta: dict | None = None) -> st
                 rel = ""
                 if sample.rel_frame_dx_mm is not None:
                     rel = f" 块-框=({sample.rel_frame_dx_mm:+.3f},{sample.rel_frame_dy_mm:+.3f})mm"
+                yaw_text = f"yaw差={sample.yaw_diff_deg:+.2f}°" if sample.yaw_diff_deg is not None else "yaw差=-"
                 lines.append(
                     f"    轮{sample.round_index}: 指令=({sample.commanded_x_mm:.2f},{sample.commanded_y_mm:.2f})mm "
                     f"实测=({sample.actual_x_mm:.2f},{sample.actual_y_mm:.2f})mm "
                     f"偏差=({sample.dx_mm:+.3f},{sample.dy_mm:+.3f})mm 模={sample.deviation_mm:.3f}mm "
-                    f"yaw差={sample.yaw_diff_deg:+.2f}°{rel}"
+                    f"{yaw_text}{rel}"
                 )
         lines.append("")
     failed = [s for s in samples if s.status != "ok"]
@@ -233,9 +269,12 @@ def render_report(samples: list[PlaceSample], *, meta: dict | None = None) -> st
 __all__ = [
     "DIRECTIONS",
     "DIRECTION_LABELS",
+    "DISAMBIGUATE_TOLERANCE_M",
     "GroupStats",
     "PlaceSample",
     "render_report",
+    "select_nearest_object",
     "summarize",
     "wrap_angle_deg",
+    "wrap_square_angle_deg",
 ]

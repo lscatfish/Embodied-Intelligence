@@ -16,8 +16,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from analysis import (  # noqa: E402
     PlaceSample,
     render_report,
+    select_nearest_object,
     summarize,
-    wrap_angle_deg,
+    wrap_square_angle_deg,
 )
 
 
@@ -46,10 +47,15 @@ class TestDeviation:
         assert sample.deviation_mm == pytest.approx(5.0)
 
     def test_yaw_diff_wraps(self):
-        """yaw 差归一化到 [-180,180)：350° 实测 - 10° 指令 = -20°。"""
-        sample = _sample(1, "onto_source", (0.0, 0.0, 10.0), (0.0, 0.0, 350.0))
-        assert sample.yaw_diff_deg == pytest.approx(-20.0)
-        assert wrap_angle_deg(190.0) == pytest.approx(-170.0)
+        """yaw 差 = 复检角−抓取角，mod 90 折叠到 [-45,45)：44°−(−44°)=88° → −2°。"""
+        sample = _sample(1, "onto_source", (0.0, 0.0, 10.0), (0.0, 0.0, 44.0), pick_angle_deg=-44.0)
+        assert sample.yaw_diff_deg == pytest.approx(-2.0)
+        assert wrap_square_angle_deg(190.0) == pytest.approx(10.0)
+
+    def test_yaw_diff_none_without_pick_angle(self):
+        """旧会话样本无 pick_angle_deg：yaw 差为 None（口径不可算，不用法兰 rz 凑数）。"""
+        sample = _sample(1, "onto_source", (0.0, 0.0, -89.0), (0.0, 0.0, -179.0))
+        assert sample.yaw_diff_deg is None
 
     def test_failed_sample_has_no_deviation(self):
         """failed 样本偏差/yaw 差为 None，不计入统计。"""
@@ -115,14 +121,41 @@ class TestSummarize:
         assert groups["onto_source"].n == 0
 
     def test_yaw_stats(self):
-        """yaw 差绝对值均值/最大。"""
+        """yaw 差绝对值均值/最大（复检−抓取口径）。"""
         samples = [
-            _sample(1, "into_tray", (0.0, 0.0, 0.0), (0.0, 0.0, 2.0)),
-            _sample(2, "into_tray", (0.0, 0.0, 0.0), (0.0, 0.0, -4.0)),
+            _sample(1, "into_tray", (0.0, 0.0, 0.0), (0.0, 0.0, 2.0), pick_angle_deg=0.0),
+            _sample(2, "into_tray", (0.0, 0.0, 0.0), (0.0, 0.0, -4.0), pick_angle_deg=0.0),
         ]
         stats = summarize(samples)["into_tray"]
         assert stats.mean_abs_yaw_diff_deg == pytest.approx(3.0)
         assert stats.max_abs_yaw_diff_deg == pytest.approx(4.0)
+
+
+class _Obj:
+    """消歧测试用候选对象（仅 x/y）。"""
+
+    def __init__(self, x: float, y: float):
+        self.x = x
+        self.y = y
+
+
+class TestSelectNearestObject:
+    def test_nearest_wins_over_order(self):
+        """离预期最近者胜出，与列表顺序（面积降序）无关——#260 面积最大误选的反面。"""
+        far = _Obj(0.2, 0.2)  # 列表在前（旧口径 objects[0] 会选它）
+        near = _Obj(0.101, 0.049)
+        selected = select_nearest_object([far, near], 0.1, 0.05)
+        assert selected is near
+
+    def test_over_tolerance_raises(self):
+        """最近候选超容差 → 显式报错（拒绝沉默取最大）。"""
+        far = _Obj(0.2, 0.2)  # 距预期 ~212mm
+        with pytest.raises(LookupError, match="超容差"):
+            select_nearest_object([far], 0.1, 0.05)
+
+    def test_empty_raises(self):
+        with pytest.raises(LookupError, match="候选为空"):
+            select_nearest_object([], 0.1, 0.05)
 
 
 class TestRenderReport:
@@ -154,8 +187,15 @@ class TestRenderReport:
         assert "复检未检出 RED 块（槽内）" in text
         assert "判定树" in text
 
+    def test_report_yaw_dash_without_pick_angle(self):
+        """旧会话样本（无 pick_angle_deg）：逐轮明细 yaw 显示 "-"，不拼角度符号、不崩溃。"""
+        samples = [_sample(1, "into_tray", (100.0, 200.0), (100.5, 200.5))]
+        text = render_report(samples)
+        assert "yaw差=-" in text
+        assert "yaw差=-°" not in text
+
     def test_sample_to_dict_roundtrip_fields(self):
-        """落盘字段：轮次/方向/颜色/指令/实测/偏差/位姿/照片/状态。"""
+        """落盘字段：轮次/方向/颜色/指令/实测/偏差/位姿/照片/抓取角/状态。"""
         sample = _sample(
             3,
             "into_tray",
@@ -164,6 +204,7 @@ class TestRenderReport:
             commanded_pose={"x": 0.1},
             recheck_pose={"x": 0.2},
             image="r03_into_tray.jpeg",
+            pick_angle_deg=15.0,
         )
         data = sample.to_dict()
         assert data["round_index"] == 3
@@ -175,4 +216,5 @@ class TestRenderReport:
         assert data["commanded_pose"] == {"x": 0.1}
         assert data["recheck_pose"] == {"x": 0.2}
         assert data["image"] == "r03_into_tray.jpeg"
+        assert data["pick_angle_deg"] == 15.0
         assert data["status"] == "ok"

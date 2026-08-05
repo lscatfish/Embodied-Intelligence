@@ -30,7 +30,7 @@
   - `DEFAULT_ONLY`：仅默认阈值——**VM 模式九点标定**保持旧行为。
 - **单例接线**：`cli.py` 组合根创建 `DetectionService` 全局单例，注入 `OpenCVDetectBackend.load_all()` 与 `create_router()`；`ColorProfileStore` 随该单例全局共享，标定页写盘与 OpenCV 后端/GUI 路由检测缓存天然一致（issue #94）。
 - **VM 协议切换**：`config.vm_protocol`（.env `VM_PROTOCOL`）经 `create_protocol()` 注入 VmClient。
-- **坐标系约定**：统一绝对坐标（基坐标系，米），angle 为世界系逆时针正（= Rz，度）。VM 报"图像顺时针为正"，协议层解析时已取反；OpenCV 侧 transform_angle 直接输出世界系角。完整约定见 `docs/design/coordinate-system.md`；VM 报文权威说明见 `docs/VisionMaster_TCP视觉接口协议.md`。
+- **坐标系约定**：统一绝对坐标（基坐标系，米），angle 为世界系逆时针正（= Rz，度）。VM 报"图像顺时针为正"，协议层解析时已取反；OpenCV 侧 transform_angle 直接输出世界系角，且为 mod 90 折叠后的规范角 `[-45°, 45°)`（issue #261）。完整约定见 `docs/design/coordinate-system.md`；VM 报文权威说明见 `docs/VisionMaster_TCP视觉接口协议.md`。
 > **实现演进说明（issue #159，2026-08-01）**：#132 的 `_meta.json` 用途指针已被**用途文件夹隔离存储**取代。`tray_floor` / `tray_block_top` 不再是指向某层的不可见指针，而是 `{waypoint}/{purpose}/` 子文件夹；物理含义与存储位置完全对应，杜绝"多个目标共享同一参数"的黑户层。缺层不再回退默认层，避免 #125 同类撞机风险。下段已按 #159 重写。
 
 - **多层标定与层用途（issue #159）**：同一观察位可在不同高度各建一层，有用途观察位按用途分子文件夹存储，运行时按（用途, 层）取模型。
