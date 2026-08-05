@@ -34,9 +34,9 @@ from session import (  # noqa: E402
 def _build_correction_provider(robot, catalog_root=None):
     """ΔT_mean 生效值读取器：与生产同一口径（启用样本均值 + 标定指纹绑定）。
 
-    生产经 PlacementCorrectionService 热路径读取内存快照；本工具会话内样本
-    不会变化，启动时计算一次后固定返回（指纹绑定缺失/无生效样本时为单位
-    校正，与生产 mean_correction(空集) 语义一致）。
+    生产经 PlacementCorrectionService 热路径读取内存快照（样本启停后下一次
+    放置立即读取新结果）；本工具不设校正会话，provider 每次放置现算
+    （PlacementCorrectionStore 读盘，量级 ms），语义与生产一致。
     """
     from embodied_agent.calibration.homography_catalog import (
         CALIB_DIR,
@@ -47,17 +47,46 @@ def _build_correction_provider(robot, catalog_root=None):
     from embodied_agent.calibration.placement import PlacementCorrectionStore
 
     catalog = HomographyCatalog(catalog_root or CALIB_DIR)
+
+    def _fingerprint(waypoint: str, purpose: str | None = None) -> str:
+        """单作用域默认层指纹（与 PlacementCorrectionService.layer_fingerprints 同一解析路径）。"""
+        return catalog.inspect(waypoint).scope(purpose).resolve().fingerprint
+
     try:
         fingerprints = {
-            "source": catalog.inspect(SOURCE_WAYPOINT).scope().resolve().fingerprint,
-            "tray_floor": catalog.inspect(TARGET_WAYPOINT).scope(PURPOSE_TRAY_FLOOR).resolve().fingerprint,
-            "tray_block_top": catalog.inspect(TARGET_WAYPOINT).scope(PURPOSE_TRAY_BLOCK_TOP).resolve().fingerprint,
+            "source": _fingerprint(SOURCE_WAYPOINT),
+            "tray_floor": _fingerprint(TARGET_WAYPOINT, PURPOSE_TRAY_FLOOR),
+            "tray_block_top": _fingerprint(TARGET_WAYPOINT, PURPOSE_TRAY_BLOCK_TOP),
         }
     except (LookupError, ValueError) as exc:
         raise PlaceVerifySessionError(f"三类默认标定未全部就绪，ΔT_mean 指纹绑定失败: {exc}") from exc
-    correction = PlacementCorrectionStore().current_correction(fingerprints)
-    robot.set_placement_correction_provider(lambda: correction)
-    return correction
+    store = PlacementCorrectionStore()
+    robot.set_placement_correction_provider(lambda: store.current_correction(fingerprints))
+    return store.current_correction(fingerprints)
+
+
+def _task2_speeds(snapshot) -> dict:
+    """task2 抓放三段挡位快照（目标位清单展示用）。"""
+    from embodied_agent.motion.configuration import MotionActionId
+
+    return {
+        "pick": tuple(
+            snapshot.profile_for(action)
+            for action in (
+                MotionActionId.TASK2_PICK_APPROACH,
+                MotionActionId.TASK2_PICK_DESCEND,
+                MotionActionId.TASK2_PICK_ASCEND,
+            )
+        ),
+        "place": tuple(
+            snapshot.profile_for(action)
+            for action in (
+                MotionActionId.TASK2_PLACE_APPROACH,
+                MotionActionId.TASK2_PLACE_DESCEND,
+                MotionActionId.TASK2_PLACE_ASCEND,
+            )
+        ),
+    }
 
 
 def _echo_plan(plan: dict, speeds: dict, correction) -> None:
@@ -89,7 +118,7 @@ def _echo_plan(plan: dict, speeds: dict, correction) -> None:
 
 async def _run(args: argparse.Namespace) -> int:
     from embodied_agent.config import AppConfig
-    from embodied_agent.motion.configuration import LegacyMotionProfiles, MotionActionId, MotionConfigurationRepository
+    from embodied_agent.motion.configuration import LegacyMotionProfiles, MotionConfigurationRepository
     from embodied_agent.motion.executor import MotionManager
     from embodied_agent.robot.client import RobotClient
     from embodied_agent.robot.service import RobotService
@@ -162,26 +191,7 @@ async def _run(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 1
 
-    snapshot = motion.snapshot
-    speeds = {
-        "pick": tuple(
-            snapshot.profile_for(action)
-            for action in (
-                MotionActionId.TASK2_PICK_APPROACH,
-                MotionActionId.TASK2_PICK_DESCEND,
-                MotionActionId.TASK2_PICK_ASCEND,
-            )
-        ),
-        "place": tuple(
-            snapshot.profile_for(action)
-            for action in (
-                MotionActionId.TASK2_PLACE_APPROACH,
-                MotionActionId.TASK2_PLACE_DESCEND,
-                MotionActionId.TASK2_PLACE_ASCEND,
-            )
-        ),
-    }
-    _echo_plan(plan, speeds, correction)
+    _echo_plan(plan, _task2_speeds(motion.snapshot), correction)
     await asyncio.to_thread(input, "确认目标位清单无误，回车开始测量（Ctrl+C 中止）: ")
 
     try:

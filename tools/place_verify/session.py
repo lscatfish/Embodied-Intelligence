@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -42,6 +43,15 @@ DEFAULT_OUTPUT_ROOT = Path("data/place_verify")
 
 class PlaceVerifySessionError(RuntimeError):
     """测量会话错误（点位未示教/标定缺失/复检失败等）：CLI 转换为明确错误退出。"""
+
+
+class _RecheckMissedError(Exception):
+    """复检未检出块（内部信号）：携带复检照片与拍照位姿，由 _run_round 统一落 failed 样本。"""
+
+    def __init__(self, reason: str, *, image: str | None, recheck_pose: RobotPose):
+        super().__init__(reason)
+        self.image = image
+        self.recheck_pose = recheck_pose
 
 
 def _pose_dict(pose: RobotPose) -> dict[str, float]:
@@ -154,11 +164,9 @@ class PlaceVerifySessionService:
         for round_index in range(1, self._rounds + 1):
             try:
                 await self._run_round(round_index)
-            except Exception as exc:
-                await self.finalize()
-                if isinstance(exc, PlaceVerifySessionError):
-                    raise
-                raise PlaceVerifySessionError(f"轮 {round_index} 失败: {exc}") from exc
+            except PlaceVerifySessionError:
+                await self.finalize()  # 失败停止：已采样本与报告照常落盘
+                raise
         return list(self._samples)
 
     async def finalize(self) -> Path:
@@ -174,156 +182,157 @@ class PlaceVerifySessionService:
 
     async def _run_round(self, round_index: int) -> None:
         first = round_index == 1
+        # 失败上下文：direction 随轮内阶段推进；commanded 在放置位姿合成后可用
+        direction = "into_tray"
+        commanded: tuple[float, float, float, float] | None = None  # (x_m, y_m, z_m, yaw_deg)
+        commanded_pose: dict | None = None
+        try:
+            # 槽位目标每轮现测托盘框中心（生产同款：托盘底板层解算 XY，指令落点零手写）
+            await self._motion.move_to_target_observation()
+            tray = await self._detect_tray()
 
-        # 槽位目标每轮现测托盘框中心（生产同款：托盘底板层解算 XY，指令落点零手写）
-        await self._motion.move_to_target_observation()
-        tray = await self._detect_tray()
+            # 源区检测块（视觉实测位 + 块角度对齐）
+            await self._motion.move_to_source_observation()
+            block, block_pose, _ = await self._detect_block()
 
-        # 源区检测块（视觉实测位 + 块角度对齐）
-        await self._motion.move_to_source_observation()
-        block, block_pose, _ = await self._detect_block()
+            # 源区抓块（task2 三段挡位）
+            await self._confirm(first, f"轮 {round_index}: 即将在源区下降吸取 {self._block_color} 块，回车继续")
+            pick_target = PickTarget(x=block.x, y=block.y, z=block.z, angle_deg=block.angle, capture_pose=block_pose)
+            await self._motion.pick_block(pick_target)
 
-        # 源区抓块（task2 三段挡位）
-        await self._confirm(first, f"轮 {round_index}: 即将在源区下降吸取 {self._block_color} 块，回车继续")
-        pick_target = PickTarget(x=block.x, y=block.y, z=block.z, angle_deg=block.angle, capture_pose=block_pose)
-        await self._motion.pick_block(pick_target)
-
-        # 放槽（现测框中心 + 槽内物块顶层 anchor_z；ΔT_mean 由 place_at 内部生效）
-        await self._confirm(first, f"轮 {round_index}: 即将下降放置到 {self._tray_color} 托盘槽，回车继续")
-        place_target = PickTarget(
-            x=tray.x, y=tray.y, z=self._place_z_m, angle_deg=tray.angle, capture_pose=tray.capture_pose
-        )
-        commanded_pose = _pose_dict(self._robot.compute_place_target(place_target))
-        await self._motion.place_block(place_target)
-
-        # 回 target 复检（块+框同帧，槽内物块顶层解算）
-        await self._motion.move_to_target_observation()
-        recheck_pose = await self._robot.get_pose()
-        batches = await self._backend.detect_colors(
-            [self._block_color, self._tray_color], TARGET_WAYPOINT, recheck_pose, purpose=PURPOSE_TRAY_BLOCK_TOP
-        )
-        block_batch = batches[self._block_color]
-        image_name = await self._save_recheck_image(block_batch.image_path, round_index, "into_tray")
-        if not block_batch.objects:
-            await self._fail(
-                round_index,
-                "into_tray",
-                commanded=(tray.x, tray.y, self._place_z_m, block.angle),
-                commanded_pose=commanded_pose,
-                recheck_pose=recheck_pose,
-                image=image_name,
-                reason=f"复检未检出 {self._block_color} 块（槽内）",
+            # 放槽（现测框中心 + 槽内物块顶层 anchor_z；ΔT_mean 由 place_at 内部生效）。
+            # 指令 yaw = ΔT_mean 生效后法兰位姿的 rz（生产 compute_raw_place_target 忽略 angle_deg、
+            # 放置 yaw 取拍照位姿态 rz），放歪量化以此为准而非块检测角。
+            await self._confirm(first, f"轮 {round_index}: 即将下降放置到 {self._tray_color} 托盘槽，回车继续")
+            place_target = PickTarget(
+                x=tray.x, y=tray.y, z=self._place_z_m, angle_deg=tray.angle, capture_pose=tray.capture_pose
             )
-        actual = block_batch.objects[0]
-        tray_frame = batches[self._tray_color].objects[0] if batches[self._tray_color].objects else None
-        rel = (
-            (
-                (actual.x - tray_frame.x) * 1000.0,
-                (actual.y - tray_frame.y) * 1000.0,
-            )
-            if tray_frame is not None
-            else (None, None)
-        )
-        await self._record(
-            PlaceSample(
-                round_index=round_index,
-                direction="into_tray",
-                color=self._block_color,
-                commanded_x_mm=tray.x * 1000.0,
-                commanded_y_mm=tray.y * 1000.0,
-                commanded_yaw_deg=block.angle,
-                commanded_z_mm=self._place_z_m * 1000.0,
-                actual_x_mm=actual.x * 1000.0,
-                actual_y_mm=actual.y * 1000.0,
-                actual_yaw_deg=actual.angle,
-                rel_frame_dx_mm=rel[0],
-                rel_frame_dy_mm=rel[1],
-                commanded_pose=commanded_pose,
-                recheck_pose=_pose_dict(recheck_pose),
-                image=image_name,
-            )
-        )
+            place_pose = self._robot.compute_place_target(place_target)
+            commanded_pose = _pose_dict(place_pose)
+            commanded = (tray.x, tray.y, self._place_z_m, math.degrees(place_pose.rz))
+            await self._motion.place_block(place_target)
 
-        # 从槽抓回（复检实测位）
-        await self._confirm(first, f"轮 {round_index}: 即将在槽内下降抓回 {self._block_color} 块，回车继续")
-        pick_back = PickTarget(x=actual.x, y=actual.y, z=actual.z, angle_deg=actual.angle, capture_pose=recheck_pose)
-        await self._motion.pick_block(pick_back)
-
-        # 放源区（首轮实测原始位，固定）
-        await self._confirm(first, f"轮 {round_index}: 即将下降放置回源区原始位，回车继续")
-        origin = self._source_original
-        source_target = PickTarget(
-            x=origin["x"], y=origin["y"], z=origin["z"], angle_deg=origin["angle"], capture_pose=block_pose
-        )
-        source_commanded_pose = _pose_dict(self._robot.compute_place_target(source_target))
-        await self._motion.place_block(source_target)
-
-        # 回 source 复检
-        await self._motion.move_to_source_observation()
-        src_recheck_pose = await self._robot.get_pose()
-        src_batch = await self._detect_block_batch(src_recheck_pose)
-        src_image = await self._save_recheck_image(src_batch.image_path, round_index, "onto_source")
-        if not src_batch.objects:
-            await self._fail(
-                round_index,
-                "onto_source",
-                commanded=(origin["x"], origin["y"], origin["z"], origin["angle"]),
-                commanded_pose=source_commanded_pose,
-                recheck_pose=src_recheck_pose,
-                image=src_image,
-                reason=f"复检未检出 {self._block_color} 块（源区）",
+            # 回 target 复检（块+框同帧，槽内物块顶层解算；亮灯拍照，生产口径）
+            await self._motion.move_to_target_observation()
+            recheck_pose = await self._robot.get_pose()
+            await self._robot.light(True)
+            try:
+                batches = await self._backend.detect_colors(
+                    [self._block_color, self._tray_color], TARGET_WAYPOINT, recheck_pose, purpose=PURPOSE_TRAY_BLOCK_TOP
+                )
+            finally:
+                await self._robot.light(False)
+            block_batch = batches[self._block_color]
+            image_name = await self._save_recheck_image(block_batch.image_path, round_index, "into_tray")
+            if not block_batch.objects:
+                raise _RecheckMissedError(
+                    f"复检未检出 {self._block_color} 块（槽内）", image=image_name, recheck_pose=recheck_pose
+                )
+            actual = block_batch.objects[0]
+            tray_frame = batches[self._tray_color].objects[0] if batches[self._tray_color].objects else None
+            rel = (
+                (
+                    (actual.x - tray_frame.x) * 1000.0,
+                    (actual.y - tray_frame.y) * 1000.0,
+                )
+                if tray_frame is not None
+                else (None, None)
             )
-        src_actual = src_batch.objects[0]
-        await self._record(
-            PlaceSample(
-                round_index=round_index,
-                direction="onto_source",
-                color=self._block_color,
-                commanded_x_mm=origin["x"] * 1000.0,
-                commanded_y_mm=origin["y"] * 1000.0,
-                commanded_yaw_deg=origin["angle"],
-                commanded_z_mm=origin["z"] * 1000.0,
-                actual_x_mm=src_actual.x * 1000.0,
-                actual_y_mm=src_actual.y * 1000.0,
-                actual_yaw_deg=src_actual.angle,
-                commanded_pose=source_commanded_pose,
-                recheck_pose=_pose_dict(src_recheck_pose),
-                image=src_image,
+            await self._record(
+                PlaceSample(
+                    round_index=round_index,
+                    direction="into_tray",
+                    color=self._block_color,
+                    commanded_x_mm=commanded[0] * 1000.0,
+                    commanded_y_mm=commanded[1] * 1000.0,
+                    commanded_yaw_deg=commanded[3],
+                    commanded_z_mm=commanded[2] * 1000.0,
+                    actual_x_mm=actual.x * 1000.0,
+                    actual_y_mm=actual.y * 1000.0,
+                    actual_yaw_deg=actual.angle,
+                    rel_frame_dx_mm=rel[0],
+                    rel_frame_dy_mm=rel[1],
+                    commanded_pose=commanded_pose,
+                    recheck_pose=_pose_dict(recheck_pose),
+                    image=image_name,
+                )
             )
-        )
-        self._log("place_verify_round", f"轮 {round_index} 完成（已采 {len(self._samples)} 样本）")
 
-    async def _fail(
-        self,
-        round_index: int,
-        direction: str,
-        *,
-        commanded: tuple[float, float, float, float],  # (x, y, z, yaw_deg)，单位米/度
-        commanded_pose: dict | None,
-        recheck_pose: RobotPose,
-        image: str | None,
-        reason: str,
-    ) -> None:
-        """当轮标记 failed 并停止：落盘失败样本后抛错（不自动重试，等人工处理）。"""
-        cx, cy, cz, cyaw = commanded
-        await self._record(
-            PlaceSample(
-                round_index=round_index,
-                direction=direction,
-                color=self._block_color,
-                commanded_x_mm=cx * 1000.0,
-                commanded_y_mm=cy * 1000.0,
-                commanded_yaw_deg=cyaw,
-                commanded_z_mm=cz * 1000.0,
-                status="failed",
-                commanded_pose=commanded_pose,
-                recheck_pose=_pose_dict(recheck_pose),
-                image=image,
-                fail_reason=reason,
+            direction = "onto_source"
+            commanded = None
+            commanded_pose = None
+
+            # 从槽抓回（复检实测位）
+            await self._confirm(first, f"轮 {round_index}: 即将在槽内下降抓回 {self._block_color} 块，回车继续")
+            pick_back = PickTarget(
+                x=actual.x, y=actual.y, z=actual.z, angle_deg=actual.angle, capture_pose=recheck_pose
             )
-        )
-        self._log("place_verify_failed", f"轮 {round_index} {direction} 失败: {reason}")
-        raise PlaceVerifySessionError(f"轮 {round_index} {direction}: {reason}；循环停止，等人工处理")
+            await self._motion.pick_block(pick_back)
+
+            # 放源区（首轮实测原始位，固定；指令 yaw 同取生效后法兰位姿 rz）
+            await self._confirm(first, f"轮 {round_index}: 即将下降放置回源区原始位，回车继续")
+            origin = self._source_original
+            source_target = PickTarget(
+                x=origin["x"], y=origin["y"], z=origin["z"], angle_deg=origin["angle"], capture_pose=block_pose
+            )
+            source_pose = self._robot.compute_place_target(source_target)
+            commanded_pose = _pose_dict(source_pose)
+            commanded = (origin["x"], origin["y"], origin["z"], math.degrees(source_pose.rz))
+            await self._motion.place_block(source_target)
+
+            # 回 source 复检
+            await self._motion.move_to_source_observation()
+            src_recheck_pose = await self._robot.get_pose()
+            src_batch = await self._detect_block_batch(src_recheck_pose)
+            src_image = await self._save_recheck_image(src_batch.image_path, round_index, "onto_source")
+            if not src_batch.objects:
+                raise _RecheckMissedError(
+                    f"复检未检出 {self._block_color} 块（源区）", image=src_image, recheck_pose=src_recheck_pose
+                )
+            src_actual = src_batch.objects[0]
+            await self._record(
+                PlaceSample(
+                    round_index=round_index,
+                    direction="onto_source",
+                    color=self._block_color,
+                    commanded_x_mm=commanded[0] * 1000.0,
+                    commanded_y_mm=commanded[1] * 1000.0,
+                    commanded_yaw_deg=commanded[3],
+                    commanded_z_mm=commanded[2] * 1000.0,
+                    actual_x_mm=src_actual.x * 1000.0,
+                    actual_y_mm=src_actual.y * 1000.0,
+                    actual_yaw_deg=src_actual.angle,
+                    commanded_pose=commanded_pose,
+                    recheck_pose=_pose_dict(src_recheck_pose),
+                    image=src_image,
+                )
+            )
+            self._log("place_verify_round", f"轮 {round_index} 完成（已采 {len(self._samples)} 样本）")
+        except PlaceVerifySessionError:
+            raise
+        except Exception as exc:
+            # 复检未检出 / 抓放失败 / 位姿门槛拒绝：当轮标记 failed 与原因后停止（不自动重试，等人工处理）
+            reason = str(exc)
+            image = exc.image if isinstance(exc, _RecheckMissedError) else None
+            failed_recheck_pose = _pose_dict(exc.recheck_pose) if isinstance(exc, _RecheckMissedError) else None
+            await self._record(
+                PlaceSample(
+                    round_index=round_index,
+                    direction=direction,
+                    color=self._block_color,
+                    commanded_x_mm=commanded[0] * 1000.0 if commanded else None,
+                    commanded_y_mm=commanded[1] * 1000.0 if commanded else None,
+                    commanded_yaw_deg=commanded[3] if commanded else None,
+                    commanded_z_mm=commanded[2] * 1000.0 if commanded else None,
+                    status="failed",
+                    commanded_pose=commanded_pose,
+                    recheck_pose=failed_recheck_pose,
+                    image=image,
+                    fail_reason=reason,
+                )
+            )
+            self._log("place_verify_failed", f"轮 {round_index} {direction} 失败: {reason}")
+            raise PlaceVerifySessionError(f"轮 {round_index} {direction}: {reason}；循环停止，等人工处理") from exc
 
     # ─── 检测（生产口径：亮灯拍照 + backend 检测，观察位门槛在 backend 内） ───
 

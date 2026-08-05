@@ -1,6 +1,7 @@
 """place-verify 测量会话编排测试（issue #258）：fake 机械臂/运动边界 + 打桩检测后端。
 
-组合根注入 fake（先例 tools/vision_error/tests/test_error_session.py）：
+组合根注入 fake（先例 issue #255 视觉误差会话测试的 fake 组合根，原
+tests/vision/test_error_session.py，随 issue #257 迁至 tools/vision_error/tests/）：
 HomographyCatalog 真目录（源区默认层 + 目标区托盘底板层/槽内物块顶层三层）
 + 打桩 _detect_sync（脚本化像素检出）+ 假臂 + 假 Task2Motion。
 断言走位序列、指令落点来源、首轮确认次数、失败停止与落盘结构。
@@ -9,7 +10,9 @@ HomographyCatalog 真目录（源区默认层 + 目标区托盘底板层/槽内�
 from __future__ import annotations
 
 import json
+import math
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -63,7 +66,9 @@ def _det(u: float, v: float) -> dict:
 
 
 class _FakeRobot:
-    """假机械臂：只读接口 + 灯 + 放置位姿合成（单位校正，不施加 ΔT）。"""
+    """假机械臂：只读接口 + 灯 + 放置位姿合成（固定 yaw 偏置 5°，验证指令 yaw 取法兰位姿 rz）。"""
+
+    PLACE_YAW_DEG = 5.0
 
     def __init__(self):
         self._pose = TARGET_OBS
@@ -80,7 +85,10 @@ class _FakeRobot:
         return True
 
     def compute_place_target(self, target):
-        return RobotPose(x=target.x, y=target.y, z=target.z, qw=1.0)
+        from embodied_agent.robot.pose import rpy_to_quaternion
+
+        qw, qx, qy, qz = rpy_to_quaternion(0.0, 0.0, math.radians(self.PLACE_YAW_DEG))
+        return RobotPose(x=target.x, y=target.y, z=target.z, qw=qw, qx=qx, qy=qy, qz=qz)
 
 
 class _FakeMotion:
@@ -271,7 +279,11 @@ class TestPlanAndWalkSequence:
 class TestSamples:
     @pytest.mark.asyncio
     async def test_into_tray_sample_deviation_and_rel_frame(self, tmp_path):
-        """槽内样本：实测槽内顶层解算 (103,54)；偏差 vs 指令 (100,50) = (3,4) 模 5mm；块-框同帧 (2,2)。"""
+        """槽内样本：实测槽内顶层解算 (103,54)；偏差 vs 指令 (100,50) = (3,4) 模 5mm；块-框同帧 (2,2)。
+
+        指令 yaw = ΔT_mean 生效后法兰位姿 rz（fake 固定 5°），不是块检测角（生产
+        compute_raw_place_target 忽略 angle_deg，放置 yaw 取拍照位姿态 rz）。
+        """
         session, _, _, _ = _make_session(tmp_path, rounds=1)
         await session.start()
         await session.run()
@@ -279,6 +291,7 @@ class TestSamples:
         sample = [s for s in session.samples if s.direction == "into_tray"][0]
         assert sample.commanded_x_mm == pytest.approx(100.0)
         assert sample.commanded_y_mm == pytest.approx(50.0)
+        assert sample.commanded_yaw_deg == pytest.approx(_FakeRobot.PLACE_YAW_DEG)
         assert sample.actual_x_mm == pytest.approx(103.0)
         assert sample.actual_y_mm == pytest.approx(54.0)
         assert sample.deviation_mm == pytest.approx(5.0)
@@ -299,6 +312,7 @@ class TestSamples:
         for sample in samples:
             assert sample.commanded_x_mm == pytest.approx(50.0)
             assert sample.commanded_y_mm == pytest.approx(30.0)
+            assert sample.commanded_yaw_deg == pytest.approx(_FakeRobot.PLACE_YAW_DEG)
             assert sample.actual_x_mm == pytest.approx(51.0)  # 复检 (102,62) → (51,31)
             assert sample.actual_y_mm == pytest.approx(31.0)
 
@@ -361,7 +375,7 @@ class TestFailureStops:
 
     @pytest.mark.asyncio
     async def test_pick_failure_marks_round_failed(self, tmp_path):
-        """抓放异常：轮次失败上浮，循环停止，报告落盘。"""
+        """抓放异常：当轮落 failed 样本（含指令与原因），循环停止，报告落盘。"""
 
         class _FailMotion(_FakeMotion):
             async def place_block(self, target):
@@ -383,9 +397,49 @@ class TestFailureStops:
             output_dir=tmp_path / "place_verify" / "session",
         )
         await session.start()
-        with pytest.raises(PlaceVerifySessionError, match="轮 1 失败"):
+        with pytest.raises(PlaceVerifySessionError, match="吸盘释放失败"):
             await session.run()
+
+        assert len(session.samples) == 1
+        failed = session.samples[0]
+        assert failed.status == "failed"
+        assert failed.direction == "into_tray"
+        assert failed.commanded_x_mm == pytest.approx(100.0)  # 放置位姿已合成，指令落点照记
+        assert failed.commanded_pose is not None
+        assert "吸盘释放失败" in failed.fail_reason
         assert (tmp_path / "place_verify" / "session" / "report.txt").exists()
+
+    @pytest.mark.asyncio
+    async def test_observation_pose_gate_marks_round_failed(self, tmp_path):
+        """位姿门槛拒绝（ObservationPoseMismatchError）：当轮落 failed 样本（指令未生成则为 None）。"""
+        session, robot, _, _ = _make_session(tmp_path, rounds=2)
+        await session.start()
+
+        async def bad_pose():
+            return replace(robot._pose, z=robot._pose.z + 0.01)  # +10mm，超生产 Z±5mm 门槛
+
+        robot.get_pose = bad_pose
+        with pytest.raises(PlaceVerifySessionError, match="循环停止"):
+            await session.run()
+
+        assert len(session.samples) == 1
+        failed = session.samples[0]
+        assert failed.status == "failed"
+        assert failed.direction == "into_tray"  # 失败于槽位现测阶段
+        assert failed.commanded_x_mm is None  # 指令尚未生成
+        assert failed.fail_reason
+
+    @pytest.mark.asyncio
+    async def test_light_toggled_for_all_captures(self, tmp_path):
+        """亮灯拍照生产口径：全部检测（含槽内同帧复检）都包在 light(True/False) 内。"""
+        session, robot, _, _ = _make_session(tmp_path, rounds=1)
+        await session.start()
+        await session.run()
+
+        assert robot.light_states
+        assert len(robot.light_states) % 2 == 0  # 严格成对开关
+        assert all(on for on in robot.light_states[::2])
+        assert all(not off for off in robot.light_states[1::2])
 
 
 class TestPersistence:

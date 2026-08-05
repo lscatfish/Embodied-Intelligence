@@ -27,15 +27,16 @@ def wrap_angle_deg(angle: float) -> float:
 
 @dataclass(frozen=True)
 class PlaceSample:
-    """一次放置的测量样本。status=failed 时实测字段为 None（偏差不可算）。"""
+    """一次放置的测量样本。status=failed 时实测字段为 None（偏差不可算）；
+    失败发生在指令生成前时指令字段亦为 None（只记方向与原因）。"""
 
     round_index: int
     direction: str  # "into_tray" | "onto_source"
     color: str
-    commanded_x_mm: float
-    commanded_y_mm: float
-    commanded_yaw_deg: float
-    commanded_z_mm: float
+    commanded_x_mm: float | None
+    commanded_y_mm: float | None
+    commanded_yaw_deg: float | None
+    commanded_z_mm: float | None
     status: str = "ok"  # "ok" | "failed"
     actual_x_mm: float | None = None
     actual_y_mm: float | None = None
@@ -49,13 +50,13 @@ class PlaceSample:
 
     @property
     def dx_mm(self) -> float | None:
-        if self.actual_x_mm is None:
+        if self.actual_x_mm is None or self.commanded_x_mm is None:
             return None
         return self.actual_x_mm - self.commanded_x_mm
 
     @property
     def dy_mm(self) -> float | None:
-        if self.actual_y_mm is None:
+        if self.actual_y_mm is None or self.commanded_y_mm is None:
             return None
         return self.actual_y_mm - self.commanded_y_mm
 
@@ -68,7 +69,7 @@ class PlaceSample:
 
     @property
     def yaw_diff_deg(self) -> float | None:
-        if self.actual_yaw_deg is None:
+        if self.actual_yaw_deg is None or self.commanded_yaw_deg is None:
             return None
         return wrap_angle_deg(self.actual_yaw_deg - self.commanded_yaw_deg)
 
@@ -77,7 +78,9 @@ class PlaceSample:
             "round_index": self.round_index,
             "direction": self.direction,
             "color": self.color,
-            "commanded": {
+            "commanded": None
+            if self.commanded_x_mm is None
+            else {
                 "x_mm": self.commanded_x_mm,
                 "y_mm": self.commanded_y_mm,
                 "z_mm": self.commanded_z_mm,
