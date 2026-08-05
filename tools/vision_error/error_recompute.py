@@ -1,4 +1,4 @@
-"""视觉误差离线重算（issue #255）：算法注入点 + A/B 对比报告。
+"""视觉误差离线重算（issue #255，issue #257 起落 tools/vision_error/）：算法注入点 + A/B 对比报告。
 
 对存盘会话（samples.json + 每帧原图 + 站位位姿）用注入的解算算法重新
 检测/解算，出每算法报告与多算法对比报告。算法改进（如 L1 正方形约束
@@ -17,10 +17,7 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 import cv2
-
-from embodied_agent.calibration.homography_catalog import CALIB_DIR, HomographyCatalog, StoredLayer
-from embodied_agent.robot.pose import RobotPose
-from embodied_agent.vision.error_analysis import (
+from error_analysis import (
     DEFAULT_MIN_SAMPLES,
     DEFAULT_RING_BOUNDS,
     ErrorAnalysisReport,
@@ -28,7 +25,10 @@ from embodied_agent.vision.error_analysis import (
     ErrorSample,
     MissingEvent,
 )
-from embodied_agent.vision.error_session import SIX_COLORS
+from error_session import SIX_COLORS
+
+from embodied_agent.calibration.homography_catalog import CALIB_DIR, HomographyCatalog, StoredLayer
+from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 
 

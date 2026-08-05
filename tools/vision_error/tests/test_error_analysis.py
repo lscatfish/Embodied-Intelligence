@@ -1,4 +1,4 @@
-"""视觉误差分析核心测试（issue #255）：纯计算，零 I/O。
+"""视觉误差分析核心测试（issue #255，issue #257 迁 tools/vision_error/）：纯计算，零 I/O。
 
 主测试缝：构造样本集（掉色、离群、样本不足、跨环带）→ 断言散差统计、
 环带分组、警示与报告文本。
@@ -7,10 +7,14 @@
 from __future__ import annotations
 
 import math
+import sys
+from pathlib import Path
 
 import pytest
 
-from embodied_agent.vision.error_analysis import (
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from error_analysis import (  # noqa: E402
     ErrorAnalyzer,
     ErrorSample,
     MissingEvent,

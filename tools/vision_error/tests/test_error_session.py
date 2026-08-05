@@ -1,4 +1,4 @@
-"""视觉误差测量会话编排测试（issue #255）：fake 机械臂 + 打桩检测后端。
+"""视觉误差测量会话编排测试（issue #255，issue #257 迁 tools/vision_error/）：fake 机械臂 + 打桩检测后端。
 
 复用 tests/vision/test_detect_colors.py 的 backend 注入先例（HomographyCatalog
 真目录 + 打桩 _detect_sync），机械臂用假对象。断言走位序列、门槛拒绝、
@@ -8,12 +8,22 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 cv2 = pytest.importorskip("cv2")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from error_session import (  # noqa: E402
+    SIX_COLORS,
+    VisionErrorSessionError,
+    VisionErrorSessionService,
+)
 
 from embodied_agent.calibration.homography_catalog import (  # noqa: E402
     HomographyCatalog,
@@ -22,11 +32,6 @@ from embodied_agent.calibration.homography_catalog import (  # noqa: E402
     LayerScope,
 )
 from embodied_agent.robot.pose import RobotPose  # noqa: E402
-from embodied_agent.vision.error_session import (  # noqa: E402
-    SIX_COLORS,
-    VisionErrorSessionError,
-    VisionErrorSessionService,
-)
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 from embodied_agent.vision.opencv.homography import HomographyModel  # noqa: E402
 

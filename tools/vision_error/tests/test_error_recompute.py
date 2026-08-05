@@ -1,4 +1,4 @@
-"""视觉误差离线重算测试（issue #255）：同一构造图像 + 两种注入算法 → A/B 对比报告。
+"""视觉误差离线重算测试（issue #255，issue #257 迁 tools/vision_error/）：同一构造图像 + 两种注入算法 → A/B 对比报告。
 
 算法注入点验收：解算算法可插拔，对存盘样本 + 原图重新解算，产出结构化
 对比结果与对比报告文件。
@@ -7,11 +7,20 @@
 from __future__ import annotations
 
 import json
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 cv2 = pytest.importorskip("cv2")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from error_recompute import (  # noqa: E402
+    ErrorRecomputeService,
+    ProductionSolveAlgorithm,
+)
 
 from embodied_agent.calibration.homography_catalog import (  # noqa: E402
     HomographyCatalog,
@@ -20,10 +29,6 @@ from embodied_agent.calibration.homography_catalog import (  # noqa: E402
     LayerScope,
 )
 from embodied_agent.robot.pose import RobotPose  # noqa: E402
-from embodied_agent.vision.error_recompute import (  # noqa: E402
-    ErrorRecomputeService,
-    ProductionSolveAlgorithm,
-)
 from embodied_agent.vision.opencv.homography import HomographyModel  # noqa: E402
 
 OBS_POSE = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
@@ -193,7 +198,7 @@ class TestOfflineRecompute:
     @pytest.mark.asyncio
     async def test_missing_session_dir_raises(self, tmp_path):
         """会话目录/samples.json 缺失 → 显式报错（零兜底）。"""
-        from embodied_agent.vision.error_recompute import RecomputeError
+        from error_recompute import RecomputeError
 
         service = ErrorRecomputeService(catalog=HomographyCatalog(tmp_path / "homography"))
         with pytest.raises(RecomputeError):
@@ -202,7 +207,7 @@ class TestOfflineRecompute:
     @pytest.mark.asyncio
     async def test_uncalibrated_waypoint_raises_recompute_error(self, tmp_path):
         """目录层领域错误仍包装为 RecomputeError（except 收窄后不回退；编程错误不上包）。"""
-        from embodied_agent.vision.error_recompute import RecomputeError
+        from error_recompute import RecomputeError
 
         session_dir, catalog = _make_session_dir(tmp_path)
         payload_path = session_dir / "samples.json"

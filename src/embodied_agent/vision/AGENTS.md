@@ -18,9 +18,6 @@
 - `../calibration/homography_catalog.py` — HomographyCatalog：管理 `runtime_config/calibration/homography/` 下的标定层，统一拥有层作用域、默认选择、JSON 持久化与写后热更新通知；对消费者提供不可变聚合视图
 - `../calibration/placement.py` — 放置校正持久化：默认根为 `runtime_config/calibration/`，样本、会话标记和证据位于 `placement_correction/`
 - `opencv/color_profile.py` — 颜色档案：标定时采样 HSV 分布，检测时编译为过滤档案；存 `runtime_config/calibration/colors/{waypoint}.json`
-- `error_analysis.py` — 视觉误差分析核心（issue #255）：纯计算零 I/O，样本集 → 按色/按环带（内/中/外）散差统计 → 报告文本；自一致性口径（每色均值独立计算，无绝对真值）；测量工具唯一新建测试缝
-- `error_session.py` — VisionErrorSessionService：视觉误差测量会话编排（网格走位跨 HomographyMotion 运动边界 → 六色同帧检测 → 位移补偿解算 → 落盘 `data/vision_error/<时间戳>/`）；测量位姿门槛 Z±1mm/旋转±0.2°（比生产严），掉色只记缺失不报错
-- `error_recompute.py` — 离线重算：`SolveAlgorithm` 解算算法注入点（默认 `minarect`=生产 DetectionService PROFILE_THEN_DEFAULT），对存盘会话重新解算并出 `report_<算法>.txt` + `report_compare.txt` 对比报告
 
 ## 关键约定
 

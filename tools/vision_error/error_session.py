@@ -1,4 +1,4 @@
-"""视觉误差测量会话服务（issue #255）：编排层。
+"""视觉误差测量会话服务（issue #255，issue #257 起落 tools/vision_error/）：编排层。
 
 走位 → CAPTURE → 六色同帧检测 → 位移补偿解算 → 样本落盘。
 混合走位：先按 GridShape 网格自动走位保底覆盖（默认 grid3x3、步长 25mm），
@@ -24,17 +24,17 @@ from datetime import datetime
 from pathlib import Path
 
 import cv2
-
-from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, resolve_shape
-from embodied_agent.calibration.placement import quaternion_angle_deg
-from embodied_agent.robot.pose import RobotPose
-from embodied_agent.vision.error_analysis import (
+from error_analysis import (
     DEFAULT_MIN_SAMPLES,
     DEFAULT_RING_BOUNDS,
     ErrorAnalyzer,
     ErrorSample,
     MissingEvent,
 )
+
+from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, resolve_shape
+from embodied_agent.calibration.placement import quaternion_angle_deg
+from embodied_agent.robot.pose import RobotPose
 
 SIX_COLORS: tuple[str, ...] = ("RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE")
 
