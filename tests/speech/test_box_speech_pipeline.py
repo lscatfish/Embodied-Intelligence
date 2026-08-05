@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -85,6 +86,37 @@ class TestLocalTts:
         events = [c.args[0].event for c in mock_bus.publish.await_args_list]
         assert "tts.started" in events
         assert "tts.finished" in events
+
+    @pytest.mark.asyncio
+    async def test_tts_playback_done_extends_vad_suppress(self, pipeline):
+        """真实播完后追加 VAD 抑制窗口，兜底喇叭回声尾音（issue #237 bug 2）。
+
+        播放前按 duration 提前算的窗口可能早于实际播完回归，回声漏进 VAD 会被
+        ASR 解码成乱码；wait_playback_done 成功后必须把 _vad_suppress_until 延长到未来。
+        """
+        pipe, _ = pipeline
+        pipe.tts.synthesize = MagicMock(return_value=(np.zeros(16000, dtype=np.int16), 16000))
+
+        req = TtsRequest(request_id="r-box-echo", text="播报一段内容")
+        resp = await pipe._do_agent_tts(req)
+
+        assert resp.ok is True
+        assert pipe._vad_suppress_until >= time.monotonic() + 0.4
+
+    @pytest.mark.asyncio
+    async def test_wakeup_reply_playback_done_extends_vad_suppress(self, pipeline):
+        """唤醒应答真实播完后同样追加抑制窗口（issue #237 bug 2）。
+
+        应答是预合成短音，若按预期时长提前算抑制窗口，实际播完回归时窗口已过期，
+        应答回声会被 VAD 当成命令采集。播放完成后必须把 _vad_suppress_until 延长到未来。
+        """
+        pipe, _ = pipeline
+        pipe._wakeup_reply = (np.zeros(1600, dtype=np.int16), 16000)
+
+        await pipe._play_wakeup_reply()
+
+        assert pipe.playback.wait_playback_done.await_count == 1
+        assert pipe._vad_suppress_until >= time.monotonic() + 0.4
 
 
 class TestWakeupAsrChain:

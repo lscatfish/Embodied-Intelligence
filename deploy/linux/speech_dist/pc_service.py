@@ -245,17 +245,28 @@ class SpeechPipeline:
             return
         logger.info("wakeup reply task start")
         pcm, sr = self._wakeup_reply
+        seq = self.playback.next_playback_seq()
         self._vad_suppress_until = time.monotonic() + len(pcm) / sr + 0.4
         try:
-            await self.playback.send_playback(pcm, sr, self.playback.next_playback_seq())
+            await self.playback.send_playback(pcm, sr, seq)
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"wakeup reply send failed: {exc}")
             return
+        # 待唤醒应答真实播完再追加抑制窗口，兜底回声尾音（issue #237 bug 2）
+        await self.playback.wait_playback_done(seq, timeout=len(pcm) / sr + 5.0)
+        self._vad_suppress_until = max(self._vad_suppress_until, time.monotonic() + 0.4)
         logger.info("wakeup reply played locally")
 
     def on_playback_done(self, seq: int | None) -> None:
-        """本地播放完成记账（接口兼容，供外部回执场景使用）。"""
+        """本地播放完成记账；播放结束后追加 VAD 抑制窗口，兜底回声尾音。
+
+        与 src 侧 pc_service.on_playback_done 对齐（issue #237 bug 2）：
+        播放完成时刻的真实抑制以前置的 duration 计算更可靠，
+        避免喇叭回声被麦克风采集、VAD 误判、ASR 解码成乱码。
+        """
         self.playback.on_playback_done(seq)
+        if seq is not None:
+            self._vad_suppress_until = max(self._vad_suppress_until, time.monotonic() + 0.4)
 
     @staticmethod
     def _load_wav_file(path_str: str) -> tuple[np.ndarray, int]:
@@ -298,6 +309,9 @@ class SpeechPipeline:
                     logger.warning(f"playback_done 回执超时 (seq={seq})，按已播完处理")
                 else:
                     logger.info(f"TTS playback finished (seq={seq}, duration={duration_s:.2f}s)")
+                    # 真实播完后追加抑制窗口，兜底喇叭回声尾音（issue #237 bug 2）：
+                    # 播放前按 duration 提前算的窗口可能早于实际播完回归，导致回声漏进 VAD 被 ASR 解码成乱码。
+                    self._vad_suppress_until = max(self._vad_suppress_until, time.monotonic() + 0.4)
             await self.bus.publish(
                 AgentEvent(
                     event="tts.finished",
