@@ -22,7 +22,7 @@ cv2 = pytest.importorskip("cv2")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from session import (  # noqa: E402
+from verify_session import (  # noqa: E402
     SOURCE_WAYPOINT,
     TARGET_WAYPOINT,
     PlaceVerifySessionError,

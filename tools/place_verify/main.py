@@ -22,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from session import (  # noqa: E402
+from verify_session import (  # noqa: E402
     DEFAULT_OUTPUT_ROOT,
     SOURCE_WAYPOINT,
     TARGET_WAYPOINT,
