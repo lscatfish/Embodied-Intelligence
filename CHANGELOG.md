@@ -5,7 +5,30 @@
 ## [Unreleased]
 
 ### Added
-- 建立版本管理工作流（ADR-0010）：`main` 打 tag、`building` 预发布标签、hatch-vcs 动态版本等。
+*（待下次发布整理）*
+
+## [0.5.0] - 2026-08-05
+
+### Added
+- 新增视觉误差分析工具 `vision_error`：自一致性多点采样测量与离线 A/B 重算 + CLI（issue #255/#257）。
+- 新增放置后复检测量工具 `place-verify`：放置后复检与执行端误差量化（issue #258）。
+- 建立版本管理工作流（ADR-0010）：`main` 打正式 tag、`building` 预发布标签、hatch-vcs 动态版本。
+- 新增 ASR 调试音频转储取证开关 `AUBO_SPEECH_DEBUG_DUMP_DIR`（issue #237）。
+
+### Changed
+- 前端环境面板跟随语音推理位置同步更新（issue #237）。
+- 正方形规范角估计器消灭 w/h 跳变；place-verify 位置先验消歧 + 抓取角记录 + yaw 新口径（issue #260/#261）。
+- 记录夹持偏置 90° 翻转根因与视觉/执行误差线排查文档。
+
+### Fixed
+- 修复 AI 盒子语音服务并存导致的互斥冲突（issue #237）。
+- 机械臂独占锁收敛到写端点，修复只读轮询 409（PR #247）。
+
+### Removed
+- 完全废弃 openWakeWord（issue #248）。
+- 废弃 aubo TCP 的 HOME 死码并同步命令表/ADR（issue #238）。
+- 删除任务二识别调试前端页面与后端链路（issue #240）。
+- 删除 backup_plans 与 distributed protocol（PR #253）。
 
 ## [0.4.1] - 2026-08-05
 
