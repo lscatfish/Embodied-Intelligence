@@ -442,10 +442,151 @@ class TestFailureStops:
         assert all(not off for off in robot.light_states[1::2])
 
 
+class TestSameColorDisambiguation:
+    """同色多候选位置先验消歧（issue #260 故障一）：最近邻 + 20mm 容差 + 超容差显式失败。"""
+
+    # 干扰项像素：源区层 (300,200)→(150,100)mm 距原始位 ~122mm；槽内顶层 (400,300)→(201,152)mm 距指令 ~143mm
+    DISTRACTOR_SOURCE_PX = (300.0, 200.0)
+    DISTRACTOR_TRAY_PX = (400.0, 300.0)
+
+    @pytest.mark.asyncio
+    async def test_recheck_nearest_wins_over_area_order(self, tmp_path):
+        """槽内复检：远距干扰项排在列表首位（旧口径 objects[0] 必中）时仍选近端真块。"""
+
+        def handler(color, waypoint, call_no):
+            if color == "BLUE":
+                return [_det(*TRAY_PX)]
+            if waypoint == TARGET_WAYPOINT:
+                return [_det(*self.DISTRACTOR_TRAY_PX), _det(*BLOCK_IN_TRAY_PX)]  # 干扰项在前
+            return [_det(*(BLOCK_BACK_SOURCE_PX if call_no >= 3 else BLOCK_ORIGIN_PX))]
+
+        session, _, _, _ = _make_session(tmp_path, handler=handler, rounds=1)
+        await session.start()
+        await session.run()
+
+        sample = [s for s in session.samples if s.direction == "into_tray"][0]
+        assert sample.status == "ok"
+        assert sample.actual_x_mm == pytest.approx(103.0)  # 近端真块，不是 201mm 干扰项
+        assert sample.deviation_mm == pytest.approx(5.0)
+
+    @pytest.mark.asyncio
+    async def test_recheck_over_tolerance_fails_and_stops(self, tmp_path):
+        """槽内复检只有超容差候选：显式失败（疑似同色干扰误检），循环停止，照片照落。"""
+
+        def handler(color, waypoint, call_no):
+            if color == "BLUE":
+                return [_det(*TRAY_PX)]
+            if waypoint == TARGET_WAYPOINT:
+                return [_det(*self.DISTRACTOR_TRAY_PX)]  # 真块丢失，只剩干扰项
+            return [_det(*BLOCK_ORIGIN_PX)]
+
+        session, _, _, _ = _make_session(tmp_path, handler=handler, rounds=2)
+        await session.start()
+        with pytest.raises(PlaceVerifySessionError, match="消歧失败"):
+            await session.run()
+
+        assert len(session.samples) == 1
+        failed = session.samples[0]
+        assert failed.status == "failed"
+        assert "超容差" in failed.fail_reason
+        assert failed.image == "r01_into_tray.jpeg"  # 失败现场照片落盘
+        assert (tmp_path / "place_verify" / "session" / "report.txt").exists()
+
+    @pytest.mark.asyncio
+    async def test_source_pick_uses_prior_not_first_candidate(self, tmp_path):
+        """源区抓取：干扰项排在首位时仍按原始位先验取真块（抓取目标 = 首轮实测原始位）。"""
+
+        def handler(color, waypoint, call_no):
+            if color == "BLUE":
+                return [_det(*TRAY_PX)]
+            if waypoint == TARGET_WAYPOINT:
+                return [_det(*BLOCK_IN_TRAY_PX)]
+            if call_no == 1:  # start 侦察：无先验，单候选
+                return [_det(*BLOCK_ORIGIN_PX)]
+            return [_det(*self.DISTRACTOR_SOURCE_PX), _det(*BLOCK_BACK_SOURCE_PX)]  # 干扰项在前
+
+        session, _, _, motion = _make_session(tmp_path, handler=handler, rounds=1)
+        await session.start()
+        await session.run()
+
+        pick = [op[1] for op in motion.ops if op[0] == "pick"][0]
+        assert pick.x == pytest.approx(0.051)  # 近端真块 (102,62)→(51,31)mm，不是 150mm 干扰项
+        assert pick.y == pytest.approx(0.031)
+
+    @pytest.mark.asyncio
+    async def test_recon_tray_multi_candidate_raises(self, tmp_path):
+        """start 侦察（无先验）：托盘框多候选 → 歧义检出显式报错，拒绝沉默取最大（#260）。"""
+
+        def handler(color, waypoint, call_no):
+            if color == "BLUE":
+                return [_det(*TRAY_PX), _det(*self.DISTRACTOR_TRAY_PX)]
+            return [_det(*BLOCK_ORIGIN_PX)]
+
+        session, _, _, _ = _make_session(tmp_path, handler=handler, rounds=1)
+        with pytest.raises(PlaceVerifySessionError, match="歧义检出"):
+            await session.start()
+
+    @pytest.mark.asyncio
+    async def test_recon_block_multi_candidate_raises(self, tmp_path):
+        """start 侦察（无先验）：源区块多候选 → 歧义检出显式报错（#260）。"""
+
+        def handler(color, waypoint, call_no):
+            if color == "BLUE":
+                return [_det(*TRAY_PX)]
+            if waypoint == TARGET_WAYPOINT:
+                return [_det(*BLOCK_IN_TRAY_PX)]
+            return [_det(*BLOCK_ORIGIN_PX), _det(*self.DISTRACTOR_SOURCE_PX)]
+
+        session, _, _, _ = _make_session(tmp_path, handler=handler, rounds=1)
+        with pytest.raises(PlaceVerifySessionError, match="歧义检出"):
+            await session.start()
+
+    @pytest.mark.asyncio
+    async def test_tray_remeasure_uses_recon_prior(self, tmp_path):
+        """托盘框逐轮现测：同帧出现其他同色框时按侦察先验消歧，指令落点不被带走。"""
+
+        def handler(color, waypoint, call_no):
+            if color == "BLUE":
+                if call_no == 1:  # start 侦察
+                    return [_det(*TRAY_PX)]
+                return [_det(*self.DISTRACTOR_TRAY_PX), _det(*TRAY_PX)]  # 第 2 轮起混入同色框
+            if waypoint == TARGET_WAYPOINT:
+                return [_det(*BLOCK_IN_TRAY_PX)]
+            return [_det(*(BLOCK_BACK_SOURCE_PX if call_no >= 3 else BLOCK_ORIGIN_PX))]
+
+        session, _, _, motion = _make_session(tmp_path, handler=handler, rounds=2)
+        await session.start()
+        await session.run()
+
+        places = [op[1] for op in motion.ops if op[0] == "place"]
+        into_tray_round2 = places[2]  # [r1 放槽, r1 放源区, r2 放槽, r2 放源区]
+        assert into_tray_round2.x == pytest.approx(0.1)  # 仍是先验框中心，未被 (201,152)mm 同色框带走
+        assert into_tray_round2.y == pytest.approx(0.05)
+
+
+class TestPickAngleRecord:
+    @pytest.mark.asyncio
+    async def test_pick_angle_and_yaw_diff_recorded(self, tmp_path):
+        """pick_angle_deg 落样本：槽内=源区抓取检测角，空区=槽内抓回复检角；yaw 差=复检−抓取 mod 90°。"""
+        session, _, _, _ = _make_session(tmp_path, rounds=1)
+        await session.start()
+        await session.run()
+
+        into_tray = [s for s in session.samples if s.direction == "into_tray"][0]
+        onto_source = [s for s in session.samples if s.direction == "onto_source"][0]
+        assert into_tray.pick_angle_deg == pytest.approx(0.0)  # 打桩角点轴对齐 → 规范角 0
+        assert onto_source.pick_angle_deg == pytest.approx(0.0)
+        assert into_tray.yaw_diff_deg == pytest.approx(0.0)
+        assert onto_source.yaw_diff_deg == pytest.approx(0.0)
+
+        data = json.loads((tmp_path / "place_verify" / "session" / "samples.json").read_text(encoding="utf-8"))
+        assert data["samples"][0]["pick_angle_deg"] == pytest.approx(0.0)
+
+
 class TestPersistence:
     @pytest.mark.asyncio
     async def test_disk_layout(self, tmp_path):
-        """落盘结构：samples.json + report.txt + 每轮每方向复检 JPEG。"""
+        """落盘结构：samples.json + report.txt + 每轮每方向复检 JPEG + 每轮源区抓取 JPEG（#261 实锤链）。"""
         session, _, _, _ = _make_session(tmp_path, rounds=2)
         await session.start()
         await session.run()
@@ -460,8 +601,10 @@ class TestPersistence:
         assert images == [
             "r01_into_tray.jpeg",
             "r01_onto_source.jpeg",
+            "r01_pick_source.jpeg",
             "r02_into_tray.jpeg",
             "r02_onto_source.jpeg",
+            "r02_pick_source.jpeg",
         ]
 
         data = json.loads((out / "samples.json").read_text(encoding="utf-8"))
