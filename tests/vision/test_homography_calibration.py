@@ -40,6 +40,20 @@ class TestCalibratePrecision:
             assert abs(x - x_expected) < 0.01
             assert abs(y - y_expected) < 0.01
 
+    def test_inverse_transform_round_trip(self):
+        """单应逆映射：transform → inverse_transform 回到原像素（掉色预期区域反投影依赖）。"""
+        from embodied_agent.vision.opencv.homography import HomographyModel
+
+        model = HomographyModel()
+        pairs = self._make_ideal_pairs(36)
+        model.calibrate(pairs)
+
+        for (u, v), _ in pairs[:5]:
+            x_mm, y_mm = model.transform(u, v)
+            u2, v2 = model.inverse_transform(x_mm, y_mm)
+            assert abs(u2 - u) < 0.01
+            assert abs(v2 - v) < 0.01
+
     def test_calibrate_noisy_pairs_reproj_in_range(self):
         from embodied_agent.vision.opencv.homography import HomographyModel
 
