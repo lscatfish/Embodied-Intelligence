@@ -15,7 +15,7 @@ from embodied_agent.ai.models import AssemblyResult
 from embodied_agent.config import AppConfig
 
 _CONFIG = AppConfig()
-_SAMPLE_IMAGE = Path("data/images/20260723172556.jpeg")
+_SAMPLE_IMAGE = Path(__file__).resolve().parents[2] / "tests" / "data" / "pack4_task2" / "photos" / "00_20260801113901127.jpg"
 
 
 def _lm_studio_up() -> bool:

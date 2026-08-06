@@ -19,7 +19,6 @@ from embodied_agent.transform.coordinate import CoordinateTransform
 _ENV_VARS_FROM_DOTENV = [
     "ROBOT_HOST",
     "ROBOT_PORT",
-    "ROBOT_MODE",
     "VISION_HOST",
     "VISION_PORT",
     "SPEECH_URL",
@@ -34,14 +33,9 @@ _ENV_VARS_FROM_DOTENV = [
     "AI_TIMEOUT_S",
     "CAMERA_TO_SUCTION_DX",
     "CAMERA_TO_SUCTION_DY",
-    "COMPENSATION_DX",
-    "COMPENSATION_DY",
     "WORK_Z",
     "CAPTURE_POSITIONS",
     "HOVER_CLEARANCE",
-    "PICK_PRESS_OFFSET",
-    "ROBOT_SPEED_DEFAULT",
-    "ROBOT_SPEED_PRECISE",
     "VISION_TIMEOUT",
     "IMAGE_DIR",
     "SPEECH_ASSETS_DIR",
@@ -51,14 +45,11 @@ _ENV_VARS_FROM_DOTENV = [
     "LOG_INGEST_HOST",
     "LOG_INGEST_PORT",
     "WAYPOINT_FILE",
-    "COMPENSATION_DZ",
-    "COMPENSATION_DR",
     "VISION_CAPTURE_CMD",
     "VM_PROTOCOL",
     "VISION_BACKEND",
     "AUBO_SPEECH_WAKEUP_ENGINE",
     "Z_LOWER_M",
-    "XY_RADIUS_M",
     "SPEED_GEAR_HOVER",
     "SPEED_GEAR_DESCEND",
     "SPEED_GEAR_ASCEND",
@@ -107,7 +98,6 @@ def mock_client():
     client.ascend.return_value = True
     client.grip.return_value = True
     client.release.return_value = True
-    client.stop.return_value = True
     return client
 
 
@@ -464,7 +454,7 @@ class TestSoftLimits:
 
     只校验运动命令的目标位姿；机械臂自身插值轨迹不监控。
     XY 平面无任何限制；go_home / rotate_rel / grip 等不受限；
-    pick/place 对最低点 press_z 做 Z 下限预检（issue #125 撞机修复：
+    pick/place 对合成目标位姿的 Z 做下限预检（issue #125 撞机修复：
     抓放曾绕过预检，过期绝对高度配置直接撞向台面）。
     """
 
@@ -540,7 +530,7 @@ class TestSoftLimits:
 
     @pytest.mark.asyncio
     async def test_pick_at_blocked_by_z_lower(self, service, mock_client, config):
-        """抓放最低点 press_z 低于 z_lower_m → 抛错，movel/descend 均不下发。
+        """抓放目标位姿 Z 低于 z_lower_m → 抛错，movel/descend 均不下发。
 
         回归（issue #125 撞机）：现场 z_lower_m=0.22、hover 目标 0.15 时 pick_at
         曾绕过预检直接下发 movej，臂撞向台面触发保护性停止。
