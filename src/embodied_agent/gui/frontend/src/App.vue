@@ -12,6 +12,7 @@
         <router-link to="/calibration" class="nav-link" active-class="active">{{ $t('app.nav.calibration') }}</router-link>
         <router-link to="/homography" class="nav-link" active-class="active">{{ $t('app.nav.homography') }}</router-link>
         <router-link to="/color-calibration" class="nav-link" active-class="active">{{ $t('app.nav.colorCalib') }}</router-link>
+        <router-link to="/verticality" class="nav-link" active-class="active">{{ $t('app.nav.verticality') }}</router-link>
         <router-link to="/placement-correction" class="nav-link" active-class="active">{{ $t('app.nav.placementCorrection') }}</router-link>
         <router-link to="/placement-compensation" class="nav-link" active-class="active">{{ $t('app.nav.placementCompensation') }}</router-link>
         <router-link to="/motion" class="nav-link" active-class="active">{{ $t('app.nav.motionConfig') }}</router-link>

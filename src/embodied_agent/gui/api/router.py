@@ -15,6 +15,7 @@ from embodied_agent.gui.api.motion import create_motion_router
 from embodied_agent.gui.api.placement_compensation import create_placement_compensation_router
 from embodied_agent.gui.api.placement_correction import create_placement_correction_router
 from embodied_agent.gui.api.speech import create_speech_router
+from embodied_agent.gui.api.verticality import create_verticality_router
 from embodied_agent.gui.api.zones import create_zone_router
 from embodied_agent.gui.server import GuiServer
 
@@ -31,6 +32,7 @@ def create_router(
     motion=None,
     placement_correction=None,
     placement_compensation=None,
+    verticality=None,
 ) -> APIRouter:
     """创建完整 REST 路由；公开 interface 与拆分前保持一致。"""
     if detection is None:
@@ -63,4 +65,6 @@ def create_router(
         router.include_router(create_placement_correction_router(placement_correction))
     if placement_compensation is not None:
         router.include_router(create_placement_compensation_router(placement_compensation))
+    if verticality is not None:
+        router.include_router(create_verticality_router(verticality))
     return router

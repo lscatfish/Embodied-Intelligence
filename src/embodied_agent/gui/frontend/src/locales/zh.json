@@ -19,7 +19,8 @@
       "motionConfig": "运动配置",
       "debug": "调试",
       "debug_en": "Debug",
-      "placementCompensation": "放置补偿"
+      "placementCompensation": "放置补偿",
+      "verticality": "垂直度标定"
     },
     "language": "语言",
     "language_en": "Language"
@@ -524,5 +525,32 @@
     "verdictPass": "验收通过",
     "verdictFail": "验收未通过",
     "verdictDetail": "最大 {max}mm / 均值 {mean}mm"
+  },
+  "verticality": {
+    "title": "吸盘垂直度标定",
+    "hint": "先用任意方式吸住一个物块并提升到安全高度，再开始本会话；点动 Roll/Pitch 直到块底面与台面平行后确认。",
+    "flow": "流程位置：颜色标定之后、九点标定之前。确认后六自由度样本与补偿经验自动作废，需重做。",
+    "current": "当前校正",
+    "uncalibrated": "未标定（抓取/放置按名义姿态合成）",
+    "angle": "倾斜角",
+    "measuredAt": "测量时间",
+    "reference": "参考观察位",
+    "sceneConfirmed": "我已确认吸住物块并提升到安全高度",
+    "start": "开始标定",
+    "jogging": "点动调整中",
+    "rotationStep": "旋转步长",
+    "boundary": "剩余安全边界",
+    "livePose": "当前姿态 (Roll/Pitch/Yaw)",
+    "confirm": "确认保存（块底面已与台面平行）",
+    "cancel": "取消",
+    "cancelConfirm": "确定取消本次垂直度标定？",
+    "startConfirm": "确认已吸住物块并提升到安全高度？",
+    "complete": "标定完成",
+    "invalidated": "六自由度放置校正样本与放置补偿经验已自动作废，请按流程重采。",
+    "end": "完成",
+    "recovery": "后端曾重启",
+    "recoveryHint": "点动会话中断。请确认机械臂与现场安全后解除恢复态。",
+    "recoveryConfirmed": "已确认现场安全",
+    "keyHint": "键盘：U/O=Roll∓，I/K=Pitch±，J/L=Yaw∓（Yaw 不进入校正量，仅供换面观察）"
   }
 }
