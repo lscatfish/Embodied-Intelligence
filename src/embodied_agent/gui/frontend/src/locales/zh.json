@@ -18,7 +18,8 @@
       "placementCorrection": "放置校正",
       "motionConfig": "运动配置",
       "debug": "调试",
-      "debug_en": "Debug"
+      "debug_en": "Debug",
+      "placementCompensation": "放置补偿"
     },
     "language": "语言",
     "language_en": "Language"
@@ -191,7 +192,7 @@
     "start": "启动",
     "stop": "停止",
     "status": "状态",
-    "deployWait": "部署中（传输 bridge_dist + 装依赖 + systemd），可能需 1-2 分钟，请等待…",
+    "deployWait": "部署中（传输代码+模型+装依赖+systemd），可能需数分钟，请等待…",
     "deployReqFailed": "部署请求失败: ",
     "pcSpeechMissing": "桥接依赖 PC 语音服务，当前未启动——桥接会反复重启，状态将显示未连接。",
     "startPcSpeech": "一并启动 PC 语音服务",
@@ -199,8 +200,7 @@
     "package": "部署目标",
     "packageBridge": "音频桥（PC 端推理）",
     "packageSpeech": "盒子端推理包",
-    "forceModels": "强制重传模型",
-    "deployWait": "部署中（传输代码+模型+装依赖+systemd），可能需数分钟，请等待…"
+    "forceModels": "强制重传模型"
   },
   "eaiBoxEnvPanel": {
     "title": "EAI_BOX 配置",
@@ -455,7 +455,14 @@
     "delete": "永久删除",
     "deleteConfirm": "确认永久删除该样本及其校正数据？",
     "noSamples": "暂无已确认样本",
-    "color": { "RED": "红", "ORANGE": "橙", "YELLOW": "黄", "GREEN": "绿", "BLUE": "蓝", "PURPLE": "紫" }
+    "color": {
+      "RED": "红",
+      "ORANGE": "橙",
+      "YELLOW": "黄",
+      "GREEN": "绿",
+      "BLUE": "蓝",
+      "PURPLE": "紫"
+    }
   },
   "colorCalib": {
     "title": "颜色标定（按观察位 HSV 档案）",
@@ -483,5 +490,35 @@
     "noImage": "尚未拍照",
     "guessedColor": "猜测",
     "area": "面积"
+  },
+  "compensation": {
+    "title": "放置自动补偿校正",
+    "hint": "独立于六自由度校正：一轮=6 块全放（随机错排映射），每放一块复检并递推更新双层经验（全局+按托盘）。生产装配只读消费经验。",
+    "ready": "启动补偿会话",
+    "mode": "模式",
+    "learn": "学习（测量并更新经验）",
+    "verify": "验证（冻结经验，只出报告）",
+    "rounds": "轮数",
+    "start": "开始会话",
+    "running": "会话执行中",
+    "progress": "第 {round}/{total} 轮，已采 {samples} 个样本",
+    "cancel": "安全取消",
+    "waitingReset": "等待人工摆回",
+    "waitingResetHint": "本轮 6 块已放置完毕。请把全部方块手工摆回源区（托盘保持不动），然后点击继续。",
+    "confirmReset": "已摆回，继续下一轮",
+    "complete": "会话完成",
+    "completeHint": "报告与样本已落盘到会话目录。学习模式下建议另跑一轮验证模式确认收敛。",
+    "back": "刷新状态",
+    "recovery": "需要人工恢复现场",
+    "recoveryHint": "后端检测到未安全结束的历史会话。请人工检查吸盘、方块与机械臂状态后确认。",
+    "recoveryConfirmed": "我已人工恢复，清除会话",
+    "experience": "双层补偿经验",
+    "fingerprintStale": "基础标定指纹已变化，当前经验暂不生效（重跑会话可重新绑定）。",
+    "globalLayer": "全局层 ΔC_A",
+    "trayLayer": "按托盘层 ΔC_B",
+    "globalValue": "全局经验",
+    "tray": "托盘",
+    "residual": "残差（扣全局后）",
+    "resetExperience": "清空经验"
   }
 }

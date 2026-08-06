@@ -67,7 +67,7 @@ class RecordingRobot:
         self.calls.append("pick")
         return True
 
-    async def place_at(self, target, speeds=None):
+    async def place_at(self, target, speeds=None, *, tray_key=None):
         self.calls.append("place")
         return True
 

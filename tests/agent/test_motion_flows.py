@@ -19,7 +19,7 @@ class FakeRobotService:
         self.calls.append(("pick_at", target, speeds))
         return True
 
-    async def place_at(self, target, speeds=None):
+    async def place_at(self, target, speeds=None, *, tray_key=None):
         self.calls.append(("place_at", target, speeds))
         return True
 

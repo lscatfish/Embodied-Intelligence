@@ -9,6 +9,7 @@ import asyncio
 import math
 from collections.abc import Callable
 
+from embodied_agent.calibration.compensation import CompensationDeviation, derive_compensation
 from embodied_agent.calibration.placement import RigidCorrection, apply_correction
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
@@ -39,6 +40,10 @@ class RobotService:
         self._transform = transform  # 唯一 transform 实例（与 VM 适配器共享）：相机→吸盘坐标解算
         self._logger = logger  # AgentLogger | None
         self._placement_correction_provider: Callable[[], RigidCorrection] = RigidCorrection
+        # 自动补偿层读取器（issue #265）：tray_key → 世界系 (ΔC_A, ΔC_B) 偏差；None=补偿层未启用
+        self._compensation_provider: (
+            Callable[[str | None], tuple[CompensationDeviation, CompensationDeviation]] | None
+        ) = None
 
     @property
     def is_connected(self) -> bool:
@@ -196,10 +201,15 @@ class RobotService:
         return True
 
     @logged("robot")
-    async def place_at(self, target: PickTarget, speeds: PickPlaceSpeeds | None = None) -> bool:
-        """在绝对坐标目标处放置：movel 直线到 hover → 垂直下降 → 释放 → 垂直抬升。"""
+    async def place_at(
+        self, target: PickTarget, speeds: PickPlaceSpeeds | None = None, *, tray_key: str | None = None
+    ) -> bool:
+        """在绝对坐标目标处放置：movel 直线到 hover → 垂直下降 → 释放 → 垂直抬升。
+
+        tray_key 传入时叠加自动补偿层（ΔC_A/ΔC_B，issue #265）；缺省行为不变。
+        """
         speeds = (speeds or self._default_pick_place_speeds()).normalized()
-        pose = self.compute_place_target(target)
+        pose = self.compute_place_target_for_tray(target, tray_key)
         hover_z, touch_z = self._grip_heights(pose.z)
         hover = RobotPose(x=pose.x, y=pose.y, z=hover_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
         await self._client.movel(hover, speeds.hover)
@@ -229,9 +239,33 @@ class RobotService:
         """以 ``T_raw * ΔT_mean`` 合成正式放置位姿。"""
         return apply_correction(self.compute_raw_place_target(target), self._placement_correction_provider())
 
+    def compute_place_target_for_tray(self, target: PickTarget, tray_key: str | None = None) -> RobotPose:
+        """三层串联合成：``T_raw ∘ ΔT_mean ∘ ΔC_A ∘ ΔC_B(tray_key)``（issue #265）。
+
+        补偿 provider 返回世界系偏差 (ΔC_A, ΔC_B)；在合成点经 derive_compensation
+        映射到当前法兰系逐层施加——帧映射必须在此做（只有这里知道 raw 位姿）。
+        provider 未注入或 tray_key 缺省时退化为 compute_place_target（零行为差异）。
+        """
+        pose = apply_correction(self.compute_raw_place_target(target), self._placement_correction_provider())
+        if self._compensation_provider is not None and tray_key is not None:
+            global_deviation, tray_deviation = self._compensation_provider(tray_key)
+            for deviation in (global_deviation, tray_deviation):
+                if deviation.magnitude_m() > 0.0 or deviation.yaw_deg != 0.0:
+                    correction = derive_compensation(
+                        pose, dx_m=deviation.dx_m, dy_m=deviation.dy_m, yaw_deg=deviation.yaw_deg
+                    )
+                    pose = apply_correction(pose, correction)
+        return pose
+
     def set_placement_correction_provider(self, provider: Callable[[], RigidCorrection]) -> None:
         """注入当前全局放置校正读取器；样本启停后下一次放置立即读取新结果。"""
         self._placement_correction_provider = provider
+
+    def set_compensation_provider(
+        self, provider: Callable[[str | None], tuple["CompensationDeviation", "CompensationDeviation"]] | None
+    ) -> None:
+        """注入自动补偿层读取器（tray_key → 世界系 (ΔC_A, ΔC_B) 偏差）；None 关闭补偿层。"""
+        self._compensation_provider = provider
 
     # ─── I/O 与控制 ───
 

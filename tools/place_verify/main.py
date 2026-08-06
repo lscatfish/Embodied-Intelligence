@@ -32,12 +32,13 @@ from verify_session import (  # noqa: E402
 
 
 def _build_correction_provider(robot, catalog_root=None):
-    """ΔT_mean 生效值读取器：与生产同一口径（启用样本均值 + 标定指纹绑定）。
+    """ΔT_mean + 自动补偿层读取器：与生产同一口径（指纹绑定 + 层启停）。
 
-    生产经 PlacementCorrectionService 热路径读取内存快照（样本启停后下一次
-    放置立即读取新结果）；本工具不设校正会话，provider 每次放置现算
-    （PlacementCorrectionStore 读盘，量级 ms），语义与生产一致。
+    生产经 PlacementCorrectionService / PlacementCompensationService 热路径读取
+    内存快照；本工具不设会话，provider 现算（读盘，量级 ms），语义与生产一致。
     """
+    from embodied_agent.calibration.compensation import CompensationDeviation
+    from embodied_agent.calibration.compensation_store import PlacementCompensationStore
     from embodied_agent.calibration.homography_catalog import (
         CALIB_DIR,
         PURPOSE_TRAY_BLOCK_TOP,
@@ -62,7 +63,21 @@ def _build_correction_provider(robot, catalog_root=None):
         raise PlaceVerifySessionError(f"三类默认标定未全部就绪，ΔT_mean 指纹绑定失败: {exc}") from exc
     store = PlacementCorrectionStore()
     robot.set_placement_correction_provider(lambda: store.current_correction(fingerprints))
-    return store.current_correction(fingerprints)
+
+    comp_state = PlacementCompensationStore().load_state()
+    comp_bound = comp_state["layer_fingerprints"] == fingerprints and bool(comp_state["layer_fingerprints"])
+
+    def _compensation(tray_key):
+        zero = CompensationDeviation()
+        if not comp_bound or not tray_key:
+            return (zero, zero)
+        estimator = comp_state["estimator"]
+        global_deviation = estimator.global_deviation() if comp_state["global_active"] else zero
+        tray_deviation = estimator.tray_deviation(tray_key) if comp_state["tray_active"] else zero
+        return (global_deviation, tray_deviation)
+
+    robot.set_compensation_provider(_compensation)
+    return store.current_correction(fingerprints), comp_state, comp_bound
 
 
 def _task2_speeds(snapshot) -> dict:
@@ -89,7 +104,7 @@ def _task2_speeds(snapshot) -> dict:
     }
 
 
-def _echo_plan(plan: dict, speeds: dict, correction) -> None:
+def _echo_plan(plan: dict, speeds: dict, correction, comp_state: dict, comp_bound: bool) -> None:
     """双保险之一：启动前打印全部目标位清单，等回车确认后才动臂。"""
     tray = plan["tray_target"]
     source = plan["source_target"]
@@ -112,6 +127,15 @@ def _echo_plan(plan: dict, speeds: dict, correction) -> None:
         f"ΔT_mean 生效值: 平移 ({translation_mm[0]:.2f}, {translation_mm[1]:.2f}, {translation_mm[2]:.2f}) mm，"
         f"旋转 {correction.angle_deg:.2f}°"
     )
+    if comp_bound:
+        global_dev = comp_state["estimator"].global_deviation()
+        print(
+            f"自动补偿层（issue #265）: 全局 ΔC_A ({global_dev.dx_m * 1000.0:.2f}, {global_dev.dy_m * 1000.0:.2f}) mm / "
+            f"{global_dev.yaw_deg:.2f}°，全局层{'启用' if comp_state['global_active'] else '停用'}，"
+            f"托盘层{'启用' if comp_state['tray_active'] else '停用'}"
+        )
+    else:
+        print("自动补偿层（issue #265）: 未绑定当前标定指纹，本次测量不生效")
     print(f"输出目录: {plan['output_dir']}")
     print("=" * 50)
 
@@ -167,7 +191,7 @@ async def _run(args: argparse.Namespace) -> int:
     # 全部运动跨 task2 运动边界（生产同款三段挡位 + 最小运动日志）
     motion = await MotionManager(MotionConfigurationRepository(runtime_paths.motion_assignments), robot).start_task2()
     try:
-        correction = _build_correction_provider(robot)
+        correction, comp_state, comp_bound = _build_correction_provider(robot)
     except PlaceVerifySessionError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -191,7 +215,7 @@ async def _run(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 1
 
-    _echo_plan(plan, _task2_speeds(motion.snapshot), correction)
+    _echo_plan(plan, _task2_speeds(motion.snapshot), correction, comp_state, comp_bound)
     await asyncio.to_thread(input, "确认目标位清单无误，回车开始测量（Ctrl+C 中止）: ")
 
     try:
