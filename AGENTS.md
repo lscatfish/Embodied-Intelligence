@@ -85,6 +85,9 @@ vision/opencv/backend.py     OpenCVDetectBackend（CAPTURE+DetectionService+标�
 vision/colors.py             中英颜色映射（红 ↔ RED）
 calibration/placement.py     放置专用六自由度刚体校正数学、样本模型与持久化仓库（启用样本平均、标定指纹绑定）
 calibration/placement_session.py PlacementCorrectionService：自动抓放→贴近托盘→键盘六轴点动→确认样本的会话编排
+calibration/compensation.py  放置自动补偿数学（issue #265）：双层递推经验（全局+按托盘残差）、复检偏差→修正推导（yaw 参考抓取角、最右乘保吸盘轴向）、世界系偏差帧映射
+calibration/compensation_store.py PlacementCompensationStore：补偿经验/会话样本/恢复标记的原子持久化（runtime_config 标定目录）
+calibration/compensation_session.py PlacementCompensationService：六块双模式会话（学习=每块复检递推更新经验；验证=冻结经验出报告），随机错排映射，轮间人工摆回
 calibration/storage.py       统一现场配置迁移的兼容入口（旧点位与旧标定数据只复制、不删除、不回退读取）
 calibration/grid_shapes.py   GridShape 扫点网格形状对象体系（注册表按名解析；grid3x3/ring8/cross5/grid4x4，N 点扩展只动这里）
 calibration/homography_catalog.py HomographyCatalog 标定层目录（作用域/默认层/持久化/迁移/热更新生命周期）

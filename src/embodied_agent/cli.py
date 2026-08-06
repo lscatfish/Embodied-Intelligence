@@ -337,11 +337,12 @@ def serve() -> None:
     from embodied_agent.calibration.placement import PlacementCorrectionStore
     from embodied_agent.calibration.placement_session import PlacementCorrectionService
 
+    homography_catalog = HomographyCatalog()
     placement_store = PlacementCorrectionStore()
     placement_correction = PlacementCorrectionService(
         robot=robot_service,
         vision=vision_service,
-        catalog=HomographyCatalog(),
+        catalog=homography_catalog,
         store=placement_store,
         config=config,
         motion=motion_manager,
@@ -350,6 +351,25 @@ def serve() -> None:
         logger=gui.logger,
     )
     robot_service.set_placement_correction_provider(placement_correction.current_correction)
+
+    # 放置自动补偿校正（issue #265）：独立功能，双层递推经验只读注入放置热路径。
+    from embodied_agent.calibration.compensation_session import PlacementCompensationService
+    from embodied_agent.calibration.compensation_store import PlacementCompensationStore
+
+    placement_compensation = PlacementCompensationService(
+        robot=robot_service,
+        vm=vm_client,
+        backend=backend,
+        catalog=homography_catalog,
+        store=PlacementCompensationStore(),
+        config=config,
+        motion=motion_manager,
+        is_task_busy=lambda: gui.get_state() != "idle",
+        operation_gate=gui.robot_operation_gate,
+        mean_correction_reader=placement_correction.current_correction,
+        logger=gui.logger,
+    )
+    robot_service.set_compensation_provider(placement_compensation.compensation_provider)
 
     # 上下文 + 主控
     ctx = AgentContext(
@@ -365,9 +385,16 @@ def serve() -> None:
         logger=gui.logger,
     )
     orchestrator = AgentOrchestrator(ctx)
+
+    async def _cancel_external_operation() -> None:
+        if placement_compensation.is_active():
+            await placement_compensation.cancel()
+        else:
+            await placement_correction.cancel()
+
     orchestrator.set_external_operation_guard(
-        is_busy=placement_correction.is_active,
-        cancel=placement_correction.cancel,
+        is_busy=lambda: placement_correction.is_active() or placement_compensation.is_active(),
+        cancel=_cancel_external_operation,
     )
     gui.set_orchestrator(orchestrator)
     gui.set_placement_correction(placement_correction)
@@ -383,6 +410,7 @@ def serve() -> None:
             image_dir=config.image_dir,
             detection=detection,
             placement_correction=placement_correction,
+            placement_compensation=placement_compensation,
         )
     )
     from embodied_agent.debug.router import create_debug_router

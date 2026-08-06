@@ -34,9 +34,7 @@ def normalize_quaternion(quaternion: tuple[float, float, float, float]) -> tuple
     return tuple(float(value) for value in values)
 
 
-def quaternion_angle_deg(
-    first: tuple[float, float, float, float], second: tuple[float, float, float, float]
-) -> float:
+def quaternion_angle_deg(first: tuple[float, float, float, float], second: tuple[float, float, float, float]) -> float:
     """返回两个旋转的整体夹角（度），对 ``q/-q`` 不敏感。"""
     q1 = np.asarray(normalize_quaternion(first))
     q2 = np.asarray(normalize_quaternion(second))
@@ -372,6 +370,35 @@ class PlacementCorrectionStore:
         self.session_marker_path.unlink(missing_ok=True)
 
 
+def quaternion_inverse(quaternion: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+    """四元数逆（共轭，输入已归一化语义）。公开 API，供同包模块复用。"""
+    return _quaternion_inverse(quaternion)
+
+
+def rotate_vector(
+    quaternion: tuple[float, float, float, float], vector: tuple[float, float, float]
+) -> tuple[float, float, float]:
+    """四元数旋转向量。公开 API，供同包模块复用。"""
+    return _rotate_vector(quaternion, vector)
+
+
+def resolve_layer_fingerprints(
+    catalog, source_waypoint: str = "source_area_obs", target_waypoint: str = "target_area_obs"
+) -> dict[str, str]:
+    """三层默认标定指纹（源区默认层 + 托盘底板层 + 槽内物块顶层）统一解析入口。
+
+    放置校正、自动补偿与 place-verify 共用同一口径；缺层抛 LookupError/ValueError
+    由调用方映射为各自的业务错误。
+    """
+    from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, PURPOSE_TRAY_FLOOR
+
+    return {
+        "source": catalog.inspect(source_waypoint).scope().resolve().fingerprint,
+        "tray_floor": catalog.inspect(target_waypoint).scope(PURPOSE_TRAY_FLOOR).resolve().fingerprint,
+        "tray_block_top": catalog.inspect(target_waypoint).scope(PURPOSE_TRAY_BLOCK_TOP).resolve().fingerprint,
+    }
+
+
 __all__ = [
     "DEFAULT_CALIBRATION_ROOT",
     "IDENTITY_QUATERNION",
@@ -382,5 +409,8 @@ __all__ = [
     "mean_correction",
     "normalize_quaternion",
     "quaternion_angle_deg",
+    "quaternion_inverse",
     "relative_correction",
+    "resolve_layer_fingerprints",
+    "rotate_vector",
 ]

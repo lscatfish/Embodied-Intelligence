@@ -1,0 +1,754 @@
+"""放置自动补偿校正会话：六块双模式（学习/验证）闭环（issue #265）。
+
+一轮 = 6 块全放（随机块→托盘双射），每放一块回目标观察位复检：
+- 学习模式：偏差（取负号 = 应施加的修正量）递推进双层经验，下一块立即生效；
+- 验证模式：经验冻结，只出偏差报告（逐块 <0.4mm 且均值 <0.3mm 为验收线）。
+轮间暂停等人工把块摆回源区。生产装配对本服务经验只读消费（provider 注入）。
+
+yaw 参考系 = 抓取角（执行端引入的块旋转），放置原始 yaw 永不跟随托盘；
+复检"块-框相对角"仅作诊断量进报告，不进反馈回路。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import random
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from pathlib import Path
+from typing import Any, Callable
+
+from embodied_agent.calibration.compensation import (
+    CompensationDeviation,
+    CompensationEstimator,
+    wrap_yaw_deviation_deg,
+    yaw_error_deg,
+)
+from embodied_agent.calibration.compensation_store import PlacementCompensationStore
+from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, HomographyCatalog
+from embodied_agent.calibration.placement import resolve_layer_fingerprints
+from embodied_agent.config import AppConfig
+from embodied_agent.logging_utils import logged
+from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
+from embodied_agent.vision.colors import to_en, to_zh
+from embodied_agent.vision.service import VisionService, WorldState
+
+SOURCE_WAYPOINT = "source_area_obs"
+TARGET_WAYPOINT = "target_area_obs"
+DEFAULT_ROUNDS = 3
+DEFAULT_COLORS = ("RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE")
+RECHECK_TOLERANCE_M = 0.02
+VERIFY_PER_BLOCK_LIMIT_MM = 0.4
+VERIFY_MEAN_LIMIT_MM = 0.3
+MIN_ACCEPTED_SAMPLES = 4
+LARGE_RESIDUAL_MM = 3.0
+
+
+class CompensationStage(Enum):
+    IDLE = "idle"
+    RUNNING = "running"
+    WAITING_RESET = "waiting_reset"
+    COMPLETE = "complete"
+    RECOVERY_REQUIRED = "recovery_required"
+
+
+class CompensationSessionError(RuntimeError):
+    """补偿会话可展示业务错误。"""
+
+    def __init__(self, detail: str, *, status_code: int = 400, reason: str = "invalid_operation") -> None:
+        self.detail = detail
+        self.status_code = status_code
+        self.reason = reason
+        super().__init__(detail)
+
+
+@dataclass
+class CompensationSession:
+    stage: CompensationStage = CompensationStage.IDLE
+    mode: str = "learn"
+    rounds_total: int = DEFAULT_ROUNDS
+    round_index: int = 0
+    held: bool = False
+    mapping: dict[str, str] = field(default_factory=dict)
+    block_colors: tuple[str, ...] = ()
+    tray_colors: tuple[str, ...] = ()
+    session_dir: str | None = None
+    error: str | None = None
+
+
+class PlacementCompensationService:
+    """放置自动补偿深模块；REST adapter 只做请求校验和错误转换。"""
+
+    def __init__(
+        self,
+        *,
+        robot,
+        vm,
+        backend,
+        catalog: HomographyCatalog,
+        store: PlacementCompensationStore,
+        config: AppConfig,
+        motion,
+        is_task_busy: Callable[[], bool],
+        operation_gate: RobotOperationGate | None = None,
+        vision=None,
+        mean_correction_reader: Callable[[], Any] | None = None,
+        logger=None,
+    ) -> None:
+        self._robot = robot
+        self._backend = backend
+        self._catalog = catalog
+        self._store = store
+        self._config = config
+        self._motion_manager = motion
+        self._motion = None
+        self._is_task_busy = is_task_busy
+        self._operation_gate = operation_gate
+        self._logger = logger
+        # 注入既有 VisionService（共享 WorldState）或内部新建（独立已放置状态）
+        if vision is not None:
+            self._vision = vision
+            self._world = None
+        else:
+            self._world = WorldState()
+            self._vision = VisionService(vm, backend, self._world, logger=None)
+        self._samples: list[dict[str, Any]] = []
+        self._round_mappings: list[dict[str, str]] = []
+        self._mean_correction_reader = mean_correction_reader
+        self._last_verdict: dict[str, Any] | None = None
+        marker = self._store.load_session_marker()
+        self._session = CompensationSession(
+            stage=CompensationStage.RECOVERY_REQUIRED if marker else CompensationStage.IDLE,
+            held=bool(marker and marker.get("held")),
+            error="backend_restarted" if marker else None,
+        )
+        self._lock = asyncio.Lock()
+        self._cancel_requested = asyncio.Event()
+        self._round_finished = asyncio.Event()
+        self._round_finished.set()
+        if marker and self._operation_gate is not None:
+            self._operation_gate.acquire("compensation")
+        self.refresh_state()
+
+    # ─── 经验读写（provider 热路径只读内存快照） ───
+
+    def layer_fingerprints(self) -> dict[str, str]:
+        try:
+            return resolve_layer_fingerprints(self._catalog, SOURCE_WAYPOINT, TARGET_WAYPOINT)
+        except (LookupError, ValueError) as exc:
+            raise CompensationSessionError(
+                "三类默认 N 点标定未全部就绪，且 Homography 不允许回退",
+                status_code=409,
+                reason="homography_not_ready",
+            ) from exc
+
+    def refresh_state(self) -> dict[str, Any]:
+        """重建经验内存快照（启动/每次学习落盘/启停切换后调用）。"""
+        try:
+            fingerprints = self.layer_fingerprints()
+        except CompensationSessionError:
+            fingerprints = {}
+        self._state = self._store.load_state()
+        self._fingerprints = fingerprints
+        return self._state
+
+    def compensation_provider(self, tray_key: str | None) -> tuple[CompensationDeviation, CompensationDeviation]:
+        """robot 热路径读取器：tray_key → 世界系 (ΔC_A, ΔC_B) 偏差。指纹不匹配或层停用给零偏差。"""
+        zero = CompensationDeviation()
+        state = self._state
+        if not tray_key or not state["layer_fingerprints"] or state["layer_fingerprints"] != self._fingerprints:
+            return (zero, zero)
+        estimator: CompensationEstimator = state["estimator"]
+        global_deviation = estimator.global_deviation() if state["global_active"] else zero
+        tray_deviation = estimator.tray_deviation(tray_key) if state["tray_active"] else zero
+        return (global_deviation, tray_deviation)
+
+    def set_layers(self, *, global_active: bool | None = None, tray_active: bool | None = None) -> dict[str, Any]:
+        """启停补偿层（不影响样本数据；指纹沿用经验采集时绑定值）。"""
+        state = self._state
+        self._store.save_state(
+            layer_fingerprints=state["layer_fingerprints"],
+            estimator=state["estimator"],
+            global_active=state["global_active"] if global_active is None else global_active,
+            tray_active=state["tray_active"] if tray_active is None else tray_active,
+        )
+        return self.refresh_state()
+
+    def reset_experience(self) -> dict[str, Any]:
+        """清空经验（保留会话数据）；指纹绑定当前标定。"""
+        try:
+            fingerprints = self.layer_fingerprints()
+        except CompensationSessionError:
+            fingerprints = {}
+        self._store.save_state(layer_fingerprints=fingerprints, estimator=CompensationEstimator())
+        return self.refresh_state()
+
+    # ─── 会话生命周期 ───
+
+    def is_active(self) -> bool:
+        return self._session.stage in (
+            CompensationStage.RUNNING,
+            CompensationStage.WAITING_RESET,
+            CompensationStage.RECOVERY_REQUIRED,
+        )
+
+    async def precheck(self) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = [
+            {
+                "kind": "vision_backend",
+                "ok": self._config.vision_backend == "opencv",
+                "reason": None if self._config.vision_backend == "opencv" else "opencv_backend_required",
+            }
+        ]
+        try:
+            fingerprints = await asyncio.to_thread(self.layer_fingerprints)
+            items.extend(
+                {"kind": "homography", "scope": key, "ok": True, "fingerprint": value}
+                for key, value in fingerprints.items()
+            )
+        except CompensationSessionError as exc:
+            items.append({"kind": "homography", "ok": False, "reason": exc.reason})
+        items.extend(self._robot.waypoint_readiness([SOURCE_WAYPOINT, TARGET_WAYPOINT]))
+        robot_ok, vision_ok = await asyncio.gather(self._robot.probe(), self._vision.probe())
+        items.extend(
+            (
+                {"kind": "robot", "ok": robot_ok, "reason": None if robot_ok else "robot_unavailable"},
+                {"kind": "vision", "ok": vision_ok, "reason": None if vision_ok else "vision_unavailable"},
+                {
+                    "kind": "task_mutex",
+                    "ok": not self._is_task_busy(),
+                    "reason": "task_busy" if self._is_task_busy() else None,
+                },
+            )
+        )
+        return items
+
+    @logged("placement_compensation")
+    async def start(
+        self,
+        *,
+        mode: str,
+        rounds: int = DEFAULT_ROUNDS,
+        block_colors: list[str] | None = None,
+        tray_colors: list[str] | None = None,
+        seed: int | None = None,
+    ) -> dict[str, Any]:
+        async with self._lock:
+            if self._session.stage is not CompensationStage.IDLE:
+                raise CompensationSessionError("请先继续或结束当前补偿会话", status_code=409, reason="session_not_idle")
+            if mode not in ("learn", "verify"):
+                raise CompensationSessionError("模式必须为 learn 或 verify")
+            if rounds < 1:
+                raise CompensationSessionError("轮数必须 >= 1")
+            blocks = tuple(to_en(color) for color in (block_colors or DEFAULT_COLORS))
+            trays = tuple(to_en(color) for color in (tray_colors or DEFAULT_COLORS))
+            if len(blocks) != len(trays):
+                raise CompensationSessionError("块色与托盘色数量必须相等（双射映射）")
+            try:
+                if self._operation_gate is not None:
+                    self._operation_gate.acquire("compensation")
+            except RobotOperationBusyError as exc:
+                raise CompensationSessionError(str(exc), status_code=409, reason="task_busy") from exc
+            self._session = CompensationSession(
+                stage=CompensationStage.RUNNING, mode=mode, rounds_total=rounds, block_colors=blocks, tray_colors=trays
+            )
+            self._rng = random.Random(seed)
+            self._samples = []
+            self._round_mappings = []
+            self._motion = await self._motion_manager.start_task2()
+            self._cancel_requested.clear()
+            try:
+                precheck = await self.precheck()
+                failed = [item for item in precheck if not item.get("ok")]
+                if failed:
+                    raise CompensationSessionError(
+                        "补偿会话预检未通过", status_code=409, reason=str(failed[0].get("reason") or "precheck_failed")
+                    )
+                fingerprints = await asyncio.to_thread(self.layer_fingerprints)
+            except BaseException:
+                self._session = CompensationSession()
+                self._motion = None
+                if self._operation_gate is not None:
+                    self._operation_gate.release("compensation")
+                raise
+            session_dir = await asyncio.to_thread(self._store.new_session_dir)
+            self._session.session_dir = str(session_dir)
+            self._session.round_index = 1
+            self._session_fingerprints = fingerprints
+            self._last_verdict = None
+            await self._persist_marker()
+        self._round_finished.clear()
+        try:
+            await self._run_round()
+        except Exception as exc:
+            await self._abort(exc)
+            if isinstance(exc, CompensationSessionError):
+                raise
+            raise CompensationSessionError(str(exc), status_code=500, reason="round_failed") from exc
+        finally:
+            self._round_finished.set()
+        self._advance_or_wait()
+        return self.session_view()
+
+    @logged("placement_compensation")
+    async def confirm_reset(self) -> dict[str, Any]:
+        """人工已把块摆回源区：进入下一轮或收尾。"""
+        async with self._lock:
+            if self._session.stage is not CompensationStage.WAITING_RESET:
+                raise CompensationSessionError("当前会话不在等待摆回状态", status_code=409, reason="not_waiting_reset")
+            if self._world is not None:
+                self._world.reset()
+            self._session.stage = CompensationStage.RUNNING
+            self._session.round_index += 1
+            await self._persist_marker()
+        self._round_finished.clear()
+        try:
+            await self._run_round()
+        except Exception as exc:
+            await self._abort(exc)
+            if isinstance(exc, CompensationSessionError):
+                raise
+            raise CompensationSessionError(str(exc), status_code=500, reason="round_failed") from exc
+        finally:
+            self._round_finished.set()
+        self._advance_or_wait()
+        return self.session_view()
+
+    @logged("placement_compensation")
+    async def cancel(self) -> dict[str, Any]:
+        """安全取消：执行中轮次先等其到达检查点完成收尾（避免与运动序列交错）。"""
+        async with self._lock:
+            session = self._session
+            if session.stage not in (CompensationStage.RUNNING, CompensationStage.WAITING_RESET):
+                raise CompensationSessionError("当前会话不可取消", status_code=409, reason="not_cancellable")
+            was_running = session.stage is CompensationStage.RUNNING
+            self._cancel_requested.set()
+        if was_running:
+            # start/confirm_reset 侧的检查点会抛取消错误并执行 _abort 收尾，这里只等不重复清理
+            await self._round_finished.wait()
+            return self.session_view()
+        try:
+            if self._session.held:
+                await self._robot.release()
+            if self._motion is not None:
+                await self._motion.return_home()
+        finally:
+            await self._teardown(error="已人工取消")
+        return self.session_view()
+
+    async def resolve_recovery(self) -> dict[str, Any]:
+        """后端重启后的恢复确认：人工已确认现场安全，释放占用。"""
+        async with self._lock:
+            if self._session.stage is not CompensationStage.RECOVERY_REQUIRED:
+                raise CompensationSessionError("当前会话不在恢复态", status_code=409, reason="not_recovery")
+            if self._operation_gate is not None:
+                self._operation_gate.release("compensation")
+            self._store.clear_session_marker()
+            self._session = CompensationSession()
+        return self.session_view()
+
+    async def _abort(self, exc: Exception) -> None:
+        session = self._session
+        session.error = str(exc)
+        try:
+            if session.held:
+                await self._robot.release()
+            if self._motion is not None:
+                await self._motion.return_home()
+        except Exception:  # noqa: BLE001 - 收尾失败不掩盖原错误
+            pass
+        await self._teardown(error=str(exc))
+
+    async def _teardown(self, *, error: str | None) -> None:
+        await asyncio.to_thread(self._persist_samples)
+        self._store.clear_session_marker()
+        if self._operation_gate is not None:
+            self._operation_gate.release("compensation")
+        self._session.stage = CompensationStage.IDLE
+        self._session.held = False
+        self._session.error = error
+        self._motion = None
+
+    def _advance_or_wait(self) -> None:
+        session = self._session
+        if session.round_index >= session.rounds_total:
+            self._finalize()
+        else:
+            session.stage = CompensationStage.WAITING_RESET
+            self._persist_marker_sync()
+
+    def _finalize(self) -> None:
+        session = self._session
+        report = render_session_report(self._samples, meta=self._report_meta())
+        session_dir = Path(session.session_dir) if session.session_dir else None
+        if session_dir is not None:
+            (session_dir / "report.txt").write_text(report, encoding="utf-8")
+        self._store.clear_session_marker()
+        if self._operation_gate is not None:
+            self._operation_gate.release("compensation")
+        session.stage = CompensationStage.COMPLETE
+        session.held = False
+        self._motion = None
+        self._log("compensation_complete", f"补偿会话完成（{session.mode}，{len(self._samples)} 样本）")
+
+    # ─── 单轮编排 ───
+
+    async def _run_round(self) -> None:
+        session = self._session
+        mapping = dict(zip(session.block_colors, self._derangement(list(session.tray_colors))))
+        session.mapping = mapping
+        self._round_mappings.append(dict(mapping))
+        self._log(
+            "compensation_round", f"轮 {session.round_index}/{session.rounds_total} 映射: {_format_mapping(mapping)}"
+        )
+        for block_color in session.block_colors:
+            self._raise_if_cancelled()
+            await self._place_one(block_color, mapping[block_color])
+            self._raise_if_cancelled()
+        await asyncio.to_thread(self._persist_samples)
+
+    def _derangement(self, trays: list[str]) -> list[str]:
+        """随机错排：块→托盘必异色（同色配对时复检同帧消歧不可靠，#260 教训）。"""
+        if len(trays) < 2:
+            raise CompensationSessionError("至少需要两种颜色才能生成无同色配对的映射")
+        shuffled = list(trays)
+        for _ in range(100):
+            self._rng.shuffle(shuffled)
+            if all(block != tray for block, tray in zip(self._session.block_colors, shuffled)):
+                return list(shuffled)
+        raise CompensationSessionError("随机错排映射生成失败", reason="mapping_failed")
+
+    def _raise_if_cancelled(self) -> None:
+        if self._cancel_requested.is_set():
+            raise CompensationSessionError("会话已取消", reason="cancelled")
+
+    async def _place_one(self, block_color: str, tray_color: str) -> None:
+        session = self._session
+        tray_key = f"T_{tray_color}"
+        sample: dict[str, Any] = {
+            "round": session.round_index,
+            "block_color": block_color,
+            "tray_color": tray_color,
+            "tray_key": tray_key,
+            "mode": session.mode,
+            "status": "ok",
+            "timestamp": datetime.now().isoformat(),
+        }
+        motion = self._motion
+        try:
+            # 1. 目标区现测托盘（生产同款：底板层 XY + WorldState 消歧）
+            await motion.move_to_target_observation()
+            target_pose = await self._robot.get_pose()
+            tray = await self._vision.find_tray(tray_color, target_pose, waypoint=TARGET_WAYPOINT)
+            if tray is None:
+                self._fail_sample(sample, f"目标区未检出 {tray_color} 托盘", "tray_not_found")
+                return
+
+            # 2. 源区定位块（生产同款消歧管线；抓取角 = 规范角）
+            await motion.move_to_source_observation()
+            source_pose = await self._robot.get_pose()
+            block = await self._vision.find_block(block_color, source_pose, waypoint=SOURCE_WAYPOINT)
+            if block is None:
+                self._fail_sample(sample, f"源区未检出 {block_color} 方块", "block_not_found")
+                return
+            sample["pick_angle_deg"] = block.angle
+
+            # 3. 抓取 → 放置（三层串联由 place_at(tray_key=...) 内部生效；指令位姿同口径记录）
+            place_target = tray.to_place_target()
+            commanded_pose = self._robot.compute_place_target_for_tray(place_target, tray_key)
+            session.held = True
+            await self._persist_marker()
+            await motion.pick_block(block.to_pick_target())
+            await motion.place_block(place_target, tray_key=tray_key)
+            session.held = False
+            await self._persist_marker()
+            if self._world is not None:
+                self._world.mark_placed(block, tray, self._vision.base_position(tray))
+
+            # 4. 复检：块顶层同帧检测块+框（亮灯拍照，生产口径）
+            await motion.reobserve_target()
+            recheck_pose = await self._robot.get_pose()
+            await self._robot.light(True)
+            try:
+                batches = await self._backend.detect_colors(
+                    [block_color, tray_color], TARGET_WAYPOINT, recheck_pose, purpose=PURPOSE_TRAY_BLOCK_TOP
+                )
+            finally:
+                await self._robot.light(False)
+            block_batch = batches[block_color]
+            image = await asyncio.to_thread(
+                self._store.copy_image,
+                Path(session.session_dir),
+                block_batch.image_path,
+                f"r{session.round_index:02d}_{block_color}_into_{tray_color}.jpg",
+            )
+            sample["image"] = image
+            actual = self._select_nearest(block_batch.objects, tray.x, tray.y)
+            if actual is None:
+                self._fail_sample(sample, "复检消歧失败（无候选或超容差）", "recheck_missed")
+                return
+
+            # 5. 偏差结算：XY 对指令目标，yaw 参考抓取角；块-框相对角仅诊断
+            dx = actual.x - tray.x
+            dy = actual.y - tray.y
+            yaw_err = yaw_error_deg(recheck_angle_deg=actual.angle, pick_angle_deg=block.angle)
+            tray_frame = self._select_nearest(batches[tray_color].objects, tray.x, tray.y)
+            sample.update(
+                {
+                    "commanded": {
+                        "x_mm": tray.x * 1000.0,
+                        "y_mm": tray.y * 1000.0,
+                        "z_mm": tray.z * 1000.0,
+                        "yaw_deg": math.degrees(commanded_pose.rz),
+                        "pose": {
+                            name: getattr(commanded_pose, name) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")
+                        },
+                    },
+                    "actual": {
+                        "x_mm": actual.x * 1000.0,
+                        "y_mm": actual.y * 1000.0,
+                        "z_mm": getattr(actual, "z", None),
+                        "yaw_deg": actual.angle,
+                    },
+                    "deviation": {
+                        "dx_mm": dx * 1000.0,
+                        "dy_mm": dy * 1000.0,
+                        "magnitude_mm": math.hypot(dx, dy) * 1000.0,
+                        "yaw_err_deg": yaw_err,
+                        "block_tray_rel_angle_deg": (
+                            wrap_yaw_deviation_deg(actual.angle - tray_frame.angle) if tray_frame is not None else None
+                        ),
+                    },
+                }
+            )
+
+            # 6. 学习：喂"应施加的修正量"（实测残差的负值），落盘并刷新 provider 快照
+            if session.mode == "learn":
+                accepted = self._state["estimator"].observe(tray_key, CompensationDeviation(-dx, -dy, -yaw_err))
+                sample["accepted"] = accepted
+                if not accepted:
+                    self._log("compensation_reject", f"{block_color}→{tray_color} 偏差超拒收半径，不入经验")
+                await asyncio.to_thread(
+                    self._store.save_state,
+                    layer_fingerprints=self._session_fingerprints,
+                    estimator=self._state["estimator"],
+                    global_active=self._state["global_active"],
+                    tray_active=self._state["tray_active"],
+                )
+                self.refresh_state()
+            else:
+                sample["accepted"] = False
+            self._samples.append(sample)
+            self._log(
+                "compensation_sample",
+                f"轮{session.round_index} {block_color}→{tray_color}: "
+                f"({sample['deviation']['dx_mm']:+.2f}, {sample['deviation']['dy_mm']:+.2f})mm "
+                f"yaw {sample['deviation']['yaw_err_deg']:+.2f}°",
+            )
+        except CompensationSessionError:
+            raise
+        except Exception as exc:
+            self._fail_sample(sample, f"抓放失败: {exc}", "pick_place_failed")
+            raise CompensationSessionError(
+                f"{block_color}→{tray_color} 抓放失败: {exc}", status_code=500, reason="pick_place_failed"
+            ) from exc
+
+    def _fail_sample(self, sample: dict[str, Any], reason: str, code: str) -> None:
+        sample.update({"status": "failed", "fail_reason": reason, "fail_code": code, "accepted": False})
+        self._samples.append(sample)
+        self._log(
+            "compensation_sample_failed",
+            f"轮{self._session.round_index} {sample['block_color']}→{sample['tray_color']}: {reason}",
+        )
+
+    @staticmethod
+    def _select_nearest(objects: list, expected_x: float, expected_y: float):
+        """复检消歧：离指令落点最近 + 容差显式失败（同 place-verify 口径，src 侧实现）。"""
+        if not objects:
+            return None
+        nearest = min(objects, key=lambda obj: math.hypot(obj.x - expected_x, obj.y - expected_y))
+        if math.hypot(nearest.x - expected_x, nearest.y - expected_y) > RECHECK_TOLERANCE_M:
+            return None
+        return nearest
+
+    # ─── 状态出口 ───
+
+    def session_view(self) -> dict[str, Any]:
+        session = self._session
+        state = self._state
+        estimator: CompensationEstimator = state["estimator"]
+        global_dev = estimator.global_deviation()
+        delta_t_mean = None
+        if self._mean_correction_reader is not None:
+            correction = self._mean_correction_reader()
+            delta_t_mean = {
+                "translation_mm": [value * 1000.0 for value in correction.translation],
+                "angle_deg": correction.angle_deg,
+            }
+        return {
+            "stage": session.stage.value,
+            "mode": session.mode,
+            "round_index": session.round_index,
+            "rounds_total": session.rounds_total,
+            "mapping": dict(session.mapping),
+            "block_colors": list(session.block_colors),
+            "tray_colors": list(session.tray_colors),
+            "held": session.held,
+            "error": session.error,
+            "session_dir": session.session_dir,
+            "sample_count": len(self._samples),
+            "delta_t_mean": delta_t_mean,
+            "verify_verdict": self._last_verdict,
+            "experience": {
+                "fingerprints_match": state["layer_fingerprints"] == self._fingerprints
+                and bool(state["layer_fingerprints"]),
+                "global_active": state["global_active"],
+                "tray_active": state["tray_active"],
+                "global_mm": [global_dev.dx_m * 1000.0, global_dev.dy_m * 1000.0, global_dev.yaw_deg],
+                "trays": {
+                    key: [dev.dx_m * 1000.0, dev.dy_m * 1000.0, dev.yaw_deg]
+                    for key, dev in ((key, estimator.tray_deviation(key)) for key in estimator.to_dict()["trays"])
+                },
+            },
+        }
+
+    def _report_meta(self) -> dict[str, Any]:
+        session = self._session
+        accepted = [s for s in self._samples if s.get("status") == "ok" and "deviation" in s]
+        magnitudes = [s["deviation"]["magnitude_mm"] for s in accepted]
+        dx_values = [s["deviation"]["dx_mm"] for s in accepted]
+        dy_values = [s["deviation"]["dy_mm"] for s in accepted]
+        verify_verdict = None
+        if session.mode == "verify" and magnitudes:
+            verify_verdict = {
+                "per_block_limit_mm": VERIFY_PER_BLOCK_LIMIT_MM,
+                "mean_limit_mm": VERIFY_MEAN_LIMIT_MM,
+                "max_mm": max(magnitudes),
+                "mean_mm": sum(magnitudes) / len(magnitudes),
+                "passed": max(magnitudes) < VERIFY_PER_BLOCK_LIMIT_MM
+                and sum(magnitudes) / len(magnitudes) < VERIFY_MEAN_LIMIT_MM,
+            }
+        self._last_verdict = verify_verdict
+        warnings: list[str] = []
+        if session.mode == "learn":
+            accepted_count = sum(1 for s in accepted if s.get("accepted"))
+            if accepted_count < MIN_ACCEPTED_SAMPLES:
+                warnings.append(f"生效样本仅 {accepted_count} 条（< {MIN_ACCEPTED_SAMPLES}），经验不可靠，建议加轮")
+            if magnitudes and sum(magnitudes) / len(magnitudes) > LARGE_RESIDUAL_MM:
+                warnings.append(
+                    f"残余偏置均值 {sum(magnitudes) / len(magnitudes):.2f}mm 异常大，"
+                    "建议重做六自由度校正（补偿层吃不掉的可能是残余 roll/pitch 倾斜）"
+                )
+        return {
+            "mode": session.mode,
+            "rounds": session.rounds_total,
+            "block_colors": list(session.block_colors),
+            "tray_colors": list(session.tray_colors),
+            "round_mappings": self._round_mappings,
+            "verify_verdict": verify_verdict,
+            "warnings": warnings,
+            "axis_spread": {
+                "std_dx_mm": _std(dx_values),
+                "std_dy_mm": _std(dy_values),
+            },
+            "learn_note": None
+            if session.mode == "verify"
+            else "学习模式：轮内前期样本带收敛前残差，验收应另跑验证模式",
+        }
+
+    # ─── 落盘与内部工具 ───
+
+    def _persist_samples(self) -> None:
+        if not self._session.session_dir:
+            return
+        payload = {
+            "version": 1,
+            "mode": self._session.mode,
+            "rounds": self._session.rounds_total,
+            "block_colors": list(self._session.block_colors),
+            "tray_colors": list(self._session.tray_colors),
+            "round_mappings": self._round_mappings,
+            "samples": self._samples,
+        }
+        self._store.save_session_payload(Path(self._session.session_dir), payload)
+
+    async def _persist_marker(self) -> None:
+        await asyncio.to_thread(self._persist_marker_sync)
+
+    def _persist_marker_sync(self) -> None:
+        session = self._session
+        self._store.save_session_marker(
+            {
+                "stage": session.stage.value,
+                "mode": session.mode,
+                "round_index": session.round_index,
+                "held": session.held,
+                "session_dir": session.session_dir,
+            }
+        )
+
+    def _log(self, action: str, message: str) -> None:
+        if self._logger is not None:
+            self._logger.log("placement_compensation", action, message)
+
+
+def _format_mapping(mapping: dict[str, str]) -> str:
+    return "、".join(f"{to_zh(block)}→{to_zh(tray)}" for block, tray in mapping.items())
+
+
+def _std(values: list[float]) -> float | None:
+    if len(values) < 2:
+        return None
+    mean = sum(values) / len(values)
+    return math.sqrt(sum((value - mean) ** 2 for value in values) / (len(values) - 1))
+
+
+def render_session_report(samples: list[dict[str, Any]], *, meta: dict[str, Any]) -> str:
+    """会话报告（report.txt）：逐块明细 + 统计 + 验证模式验收判定。"""
+    lines = ["放置自动补偿会话报告（issue #265）", "=" * 46]
+    lines.append(f"模式: {meta['mode']}（learn=学习/verify=验证） | 轮数: {meta['rounds']}")
+    for index, mapping in enumerate(meta.get("round_mappings", []), start=1):
+        lines.append(f"轮 {index} 映射: {_format_mapping(mapping)}")
+    lines.append("")
+    for sample in samples:
+        header = f"轮{sample['round']} {sample['block_color']}→{sample['tray_color']}"
+        if sample.get("status") != "ok" or "deviation" not in sample:
+            lines.append(f"{header}: 失败（{sample.get('fail_reason', '未知')}）")
+            continue
+        deviation = sample["deviation"]
+        extra = f" accepted={sample['accepted']}" if sample.get("mode") == "learn" else ""
+        lines.append(
+            f"{header}: dx {deviation['dx_mm']:+.2f} / dy {deviation['dy_mm']:+.2f} mm"
+            f"（模 {deviation['magnitude_mm']:.2f}） yaw {deviation['yaw_err_deg']:+.2f}°"
+            f" 块框相对角 {deviation['block_tray_rel_angle_deg']:+.2f}°{extra}"
+            if deviation["block_tray_rel_angle_deg"] is not None
+            else f"{header}: dx {deviation['dx_mm']:+.2f} / dy {deviation['dy_mm']:+.2f} mm"
+            f"（模 {deviation['magnitude_mm']:.2f}） yaw {deviation['yaw_err_deg']:+.2f}°{extra}"
+        )
+    verdict = meta.get("verify_verdict")
+    if verdict is not None:
+        lines.append("")
+        lines.append(
+            f"验收判定: {'通过' if verdict['passed'] else '未通过'}"
+            f"（最大 {verdict['max_mm']:.2f}mm < {verdict['per_block_limit_mm']}mm，"
+            f"均值 {verdict['mean_mm']:.2f}mm < {verdict['mean_limit_mm']}mm）"
+        )
+    spread = meta.get("axis_spread") or {}
+    if spread.get("std_dx_mm") is not None:
+        lines.append(f"分轴散布: std_dx {spread['std_dx_mm']:.2f}mm / std_dy {spread['std_dy_mm']:.2f}mm")
+    for warning in meta.get("warnings") or []:
+        lines.append(f"警告: {warning}")
+    if meta.get("learn_note"):
+        lines.append("")
+        lines.append(f"注: {meta['learn_note']}")
+    return "\n".join(lines) + "\n"
+
+
+__all__ = [
+    "CompensationSessionError",
+    "CompensationStage",
+    "PlacementCompensationService",
+    "render_session_report",
+]

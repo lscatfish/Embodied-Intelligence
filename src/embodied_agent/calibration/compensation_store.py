@@ -1,0 +1,124 @@
+"""放置自动补偿校正存储层：双层经验、会话样本与恢复标记的原子持久化（issue #265）。
+
+目录结构（runtime_config/calibration/placement_compensation/）：
+- experience.json      双层经验 + 启停标记 + 采集时标定指纹（原子写，写后校验）
+- sessions/<时间戳>/   会话落盘：samples.json（全特征样本）+ 复检照片
+- session.json         崩溃恢复标记（重启后提示人工恢复，不自动续跑）
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from embodied_agent.calibration.compensation import CompensationEstimator
+from embodied_agent.calibration.placement import DEFAULT_CALIBRATION_ROOT
+
+COMPENSATION_SCHEMA_VERSION = 1
+
+
+class PlacementCompensationStore:
+    """补偿经验与会话数据的持久化仓库；全局经验始终可整体重写（递推量快照）。"""
+
+    def __init__(self, calibration_root: Path | str = DEFAULT_CALIBRATION_ROOT) -> None:
+        self.root = Path(calibration_root) / "placement_compensation"
+        self.experience_path = self.root / "experience.json"
+        self.sessions_dir = self.root / "sessions"
+        self.session_marker_path = self.root / "session.json"
+
+    # ─── 双层经验 ───
+
+    def load_state(self) -> dict[str, Any]:
+        """读取经验快照；文件缺失返回空态，格式/版本错误显式报错。"""
+        if not self.experience_path.exists():
+            return {
+                "layer_fingerprints": {},
+                "global_active": True,
+                "tray_active": True,
+                "estimator": CompensationEstimator(),
+            }
+        data = json.loads(self.experience_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("schema_version") != COMPENSATION_SCHEMA_VERSION:
+            raise ValueError("不支持的放置补偿经验格式")
+        return {
+            "layer_fingerprints": dict(data.get("layer_fingerprints", {})),
+            "global_active": bool(data.get("global_active", True)),
+            "tray_active": bool(data.get("tray_active", True)),
+            "estimator": CompensationEstimator.from_dict(data.get("estimator", {})),
+        }
+
+    def save_state(
+        self,
+        *,
+        layer_fingerprints: dict[str, str],
+        estimator: CompensationEstimator,
+        global_active: bool = True,
+        tray_active: bool = True,
+    ) -> None:
+        payload = {
+            "schema_version": COMPENSATION_SCHEMA_VERSION,
+            "layer_fingerprints": dict(layer_fingerprints),
+            "global_active": bool(global_active),
+            "tray_active": bool(tray_active),
+            "estimator": estimator.to_dict(),
+        }
+        self._atomic_write(self.experience_path, payload)
+        restored = json.loads(self.experience_path.read_text(encoding="utf-8"))
+        if restored != payload:
+            raise OSError("放置补偿经验写后校验失败")
+
+    # ─── 会话数据 ───
+
+    def new_session_dir(self) -> Path:
+        session_dir = self.sessions_dir / f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid4().hex[:6]}"
+        session_dir.mkdir(parents=True, exist_ok=False)
+        return session_dir
+
+    def save_session_payload(self, session_dir: Path, payload: dict[str, Any]) -> None:
+        self._atomic_write(session_dir / "samples.json", payload)
+
+    def copy_image(self, session_dir: Path, source_path: str, filename: str) -> str:
+        shutil.copyfile(source_path, session_dir / filename)
+        return filename
+
+    # ─── 崩溃恢复标记 ───
+
+    def save_session_marker(self, session: dict[str, Any]) -> None:
+        self._atomic_write(
+            self.session_marker_path, {"schema_version": COMPENSATION_SCHEMA_VERSION, "session": dict(session)}
+        )
+
+    def load_session_marker(self) -> dict[str, Any] | None:
+        if not self.session_marker_path.exists():
+            return None
+        data = json.loads(self.session_marker_path.read_text(encoding="utf-8"))
+        if data.get("schema_version") != COMPENSATION_SCHEMA_VERSION or not isinstance(data.get("session"), dict):
+            raise ValueError("不支持的放置补偿会话标记格式")
+        return dict(data["session"])
+
+    def clear_session_marker(self) -> None:
+        self.session_marker_path.unlink(missing_ok=True)
+
+    # ─── 原子写 ───
+
+    @staticmethod
+    def _atomic_write(path: Path, data: dict[str, Any]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+        try:
+            with temporary.open("w", encoding="utf-8", newline="\n") as stream:
+                json.dump(data, stream, ensure_ascii=False, indent=2, sort_keys=True)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+__all__ = ["COMPENSATION_SCHEMA_VERSION", "PlacementCompensationStore"]

@@ -60,7 +60,7 @@ class Task2Motion(MotionFlowBase):
             ),
         )
 
-    async def place_block(self, target) -> bool:
+    async def place_block(self, target, *, tray_key: str | None = None) -> bool:
         return await self._place(
             "place_block",
             target,
@@ -69,6 +69,7 @@ class Task2Motion(MotionFlowBase):
                 MotionActionId.TASK2_PLACE_DESCEND,
                 MotionActionId.TASK2_PLACE_ASCEND,
             ),
+            tray_key=tray_key,
         )
 
     async def reobserve_target(self) -> bool:

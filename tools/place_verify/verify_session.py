@@ -209,17 +209,18 @@ class PlaceVerifySessionService:
             pick_target = PickTarget(x=block.x, y=block.y, z=block.z, angle_deg=block.angle, capture_pose=block_pose)
             await self._motion.pick_block(pick_target)
 
-            # 放槽（现测框中心 + 槽内物块顶层 anchor_z；ΔT_mean 由 place_at 内部生效）。
-            # 指令 yaw = ΔT_mean 生效后法兰位姿的 rz（生产 compute_raw_place_target 忽略 angle_deg、
+            # 放槽（现测框中心 + 槽内物块顶层 anchor_z；ΔT_mean 与自动补偿层由 place_at 内部生效）。
+            # 指令 yaw = 修正生效后法兰位姿的 rz（生产 compute_raw_place_target 忽略 angle_deg、
             # 放置 yaw 取拍照位姿态 rz），放歪量化以此为准而非块检测角。
             await self._confirm(first, f"轮 {round_index}: 即将下降放置到 {self._tray_color} 托盘槽，回车继续")
             place_target = PickTarget(
                 x=tray.x, y=tray.y, z=self._place_z_m, angle_deg=tray.angle, capture_pose=tray.capture_pose
             )
-            place_pose = self._robot.compute_place_target(place_target)
+            tray_key = f"T_{self._tray_color}"
+            place_pose = self._robot.compute_place_target_for_tray(place_target, tray_key)
             commanded_pose = _pose_dict(place_pose)
             commanded = (tray.x, tray.y, self._place_z_m, math.degrees(place_pose.rz))
-            await self._motion.place_block(place_target)
+            await self._motion.place_block(place_target, tray_key=tray_key)
 
             # 回 target 复检（块+框同帧，槽内物块顶层解算；亮灯拍照，生产口径）
             await self._motion.move_to_target_observation()
@@ -246,7 +247,9 @@ class PlaceVerifySessionService:
                     else None
                 )
             except LookupError as exc:
-                raise _RecheckMissedError(f"槽内复检消歧失败：{exc}", image=image_name, recheck_pose=recheck_pose) from exc
+                raise _RecheckMissedError(
+                    f"槽内复检消歧失败：{exc}", image=image_name, recheck_pose=recheck_pose
+                ) from exc
             rel = (
                 (
                     (actual.x - tray_frame.x) * 1000.0,

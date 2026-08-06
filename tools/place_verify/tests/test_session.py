@@ -90,6 +90,10 @@ class _FakeRobot:
         qw, qx, qy, qz = rpy_to_quaternion(0.0, 0.0, math.radians(self.PLACE_YAW_DEG))
         return RobotPose(x=target.x, y=target.y, z=target.z, qw=qw, qx=qx, qy=qy, qz=qz)
 
+    def compute_place_target_for_tray(self, target, tray_key=None):
+        # 测试口径：无补偿 provider 注入，三层合成退化为 compute_place_target
+        return self.compute_place_target(target)
+
 
 class _FakeMotion:
     """假 Task2Motion 运动边界：记录全部运动语义调用并同步假臂位姿。"""
@@ -112,7 +116,7 @@ class _FakeMotion:
         self.ops.append(("pick", target))
         return True
 
-    async def place_block(self, target):
+    async def place_block(self, target, *, tray_key=None):
         self.ops.append(("place", target))
         return True
 
@@ -378,7 +382,7 @@ class TestFailureStops:
         """抓放异常：当轮落 failed 样本（含指令与原因），循环停止，报告落盘。"""
 
         class _FailMotion(_FakeMotion):
-            async def place_block(self, target):
+            async def place_block(self, target, *, tray_key=None):
                 self.ops.append(("place", target))
                 raise RuntimeError("吸盘释放失败")
 

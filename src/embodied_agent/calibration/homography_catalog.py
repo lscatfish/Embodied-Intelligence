@@ -344,7 +344,9 @@ class HomographyCatalog:
         meta = self._read_meta(ref.scope.waypoint)
         changed = False
         if ref.scope.purpose is None and meta.get("default_layer") == ref.name:
-            remaining = [layer for layer in self._inspect_layers_without_default(ref.scope) if not layer.error_excessive]
+            remaining = [
+                layer for layer in self._inspect_layers_without_default(ref.scope) if not layer.error_excessive
+            ]
             if remaining:
                 meta["default_layer"] = remaining[0].ref.name
             else:
@@ -353,7 +355,9 @@ class HomographyCatalog:
         elif ref.scope.purpose is not None:
             defaults = meta.get("purpose_defaults", {})
             if defaults.get(ref.scope.purpose) == ref.name:
-                remaining = [layer for layer in self._inspect_layers_without_default(ref.scope) if not layer.error_excessive]
+                remaining = [
+                    layer for layer in self._inspect_layers_without_default(ref.scope) if not layer.error_excessive
+                ]
                 if remaining:
                     defaults[ref.scope.purpose] = remaining[0].ref.name
                 else:

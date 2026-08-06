@@ -18,7 +18,8 @@
       "placementCorrection": "Placement Correction",
       "motionConfig": "Motion Profiles",
       "debug": "Debug",
-      "debug_en": "Debug"
+      "debug_en": "Debug",
+      "placementCompensation": "Compensation"
     },
     "language": "Language",
     "language_en": "Language"
@@ -191,7 +192,7 @@
     "start": "Start",
     "stop": "Stop",
     "status": "Status",
-    "deployWait": "Deploying (transfer bridge_dist + install deps + systemd), may take 1-2 minutes...",
+    "deployWait": "Deploying (code + models + deps + systemd), may take a few minutes...",
     "deployReqFailed": "Deploy request failed: ",
     "pcSpeechMissing": "The bridge depends on the PC speech service, which is not running — the bridge will keep restarting and show as disconnected.",
     "startPcSpeech": "Also start PC speech service",
@@ -199,8 +200,7 @@
     "package": "Deploy Target",
     "packageBridge": "Audio Bridge (PC-side Inference)",
     "packageSpeech": "Box-side Inference Package",
-    "forceModels": "Force re-upload models",
-    "deployWait": "Deploying (code + models + deps + systemd), may take a few minutes..."
+    "forceModels": "Force re-upload models"
   },
   "eaiBoxEnvPanel": {
     "title": "EAI_BOX Configuration",
@@ -455,7 +455,14 @@
     "delete": "Delete Permanently",
     "deleteConfirm": "Permanently delete this sample and correction data?",
     "noSamples": "No confirmed samples",
-    "color": { "RED": "Red", "ORANGE": "Orange", "YELLOW": "Yellow", "GREEN": "Green", "BLUE": "Blue", "PURPLE": "Purple" }
+    "color": {
+      "RED": "Red",
+      "ORANGE": "Orange",
+      "YELLOW": "Yellow",
+      "GREEN": "Green",
+      "BLUE": "Blue",
+      "PURPLE": "Purple"
+    }
   },
   "colorCalib": {
     "title": "Color Calibration (per-waypoint HSV profile)",
@@ -483,5 +490,39 @@
     "noImage": "No capture yet",
     "guessedColor": "Guess",
     "area": "Area"
+  },
+  "compensation": {
+    "title": "Placement Auto-Compensation",
+    "hint": "Independent from 6-DoF correction: one round = all 6 blocks placed (random deranged mapping), each placement rechecked and fed into the two-layer experience (global + per-tray). Production assembly consumes experience read-only.",
+    "ready": "Start compensation session",
+    "mode": "Mode",
+    "learn": "Learn (measure & update experience)",
+    "verify": "Verify (freeze experience, report only)",
+    "rounds": "Rounds",
+    "start": "Start session",
+    "running": "Session running",
+    "progress": "Round {round}/{total}, {samples} samples collected",
+    "cancel": "Safe cancel",
+    "waitingReset": "Waiting for manual reset",
+    "waitingResetHint": "All 6 blocks placed. Put every block back into the source area by hand (keep trays untouched), then continue.",
+    "confirmReset": "Blocks reset, next round",
+    "complete": "Session complete",
+    "completeHint": "Report and samples saved to the session directory. In learn mode, run a verify round to confirm convergence.",
+    "back": "Refresh status",
+    "recovery": "Manual recovery required",
+    "recoveryHint": "A previous session did not finish safely. Check the suction cup, blocks and arm state, then confirm.",
+    "recoveryConfirmed": "Recovered, clear session",
+    "experience": "Two-layer compensation experience",
+    "fingerprintStale": "Calibration fingerprints changed; experience is inactive until a new session rebinds.",
+    "globalLayer": "Global layer ΔC_A",
+    "trayLayer": "Per-tray layer ΔC_B",
+    "globalValue": "Global experience",
+    "tray": "Tray",
+    "residual": "Residual (after global)",
+    "resetExperience": "Reset experience",
+    "deltaTMean": "Current 6-DoF ΔT_mean",
+    "verdictPass": "Acceptance passed",
+    "verdictFail": "Acceptance failed",
+    "verdictDetail": "max {max}mm / mean {mean}mm"
   }
 }

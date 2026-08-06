@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from embodied_agent.calibration.compensation import CompensationDeviation
 from embodied_agent.calibration.placement import RigidCorrection, quaternion_angle_deg
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.pose import PickTarget, RobotPose
@@ -62,6 +63,8 @@ _ENV_VARS_FROM_DOTENV = [
     "SPEED_GEAR_ASCEND",
     "SPEED_GEAR_TRAVEL",
     "SPEED_GEAR_CALIBRATION",
+    "RELEASE_SETTLE_S",
+    "GRIP_SETTLE_S",
 ]
 
 
@@ -290,6 +293,66 @@ class TestPoseComposition:
         assert pose.y == pytest.approx(0.2)
         assert pose.z == pytest.approx(0.052)
         assert quaternion_angle_deg(pose.quaternion, correction.quaternion) == pytest.approx(0.0, abs=1e-6)
+
+
+class TestCompensationComposition:
+    """三层串联放置合成：T_raw ∘ ΔT_mean ∘ ΔC_A ∘ ΔC_B(目标托盘)（issue #265）。"""
+
+    def test_no_provider_matches_legacy_composition(self, service):
+        target = _target(x=0.4, y=0.2, z=0.05)
+        legacy = service.compute_place_target(target)
+        composed = service.compute_place_target_for_tray(target, "T_RED")
+        assert (composed.x, composed.y, composed.z) == pytest.approx((legacy.x, legacy.y, legacy.z), abs=1e-12)
+        assert composed.quaternion == pytest.approx(legacy.quaternion, abs=1e-12)
+
+    def test_world_deviations_applied_serially_after_mean(self, service):
+        service.set_placement_correction_provider(lambda: RigidCorrection((0.001, 0.0, 0.0)))
+        service.set_compensation_provider(
+            lambda tray_key: (
+                CompensationDeviation(dx_m=0.0, dy_m=0.002, yaw_deg=0.0),
+                CompensationDeviation(dx_m=0.0, dy_m=0.0005, yaw_deg=0.0),
+            )
+        )
+
+        target = _target(x=0.4, y=0.2, z=0.05)  # 单位拍照位姿态：世界系偏差直接叠加
+        pose = service.compute_place_target_for_tray(target, "T_RED")
+
+        assert pose.x == pytest.approx(0.401)
+        assert pose.y == pytest.approx(0.2025)
+        assert pose.z == pytest.approx(0.05)
+
+    def test_tray_key_routed_to_provider(self, service):
+        seen: list[str | None] = []
+
+        def provider(tray_key):
+            seen.append(tray_key)
+            return (CompensationDeviation(), CompensationDeviation())
+
+        service.set_compensation_provider(provider)
+        service.compute_place_target_for_tray(_target(), "T_YELLOW")
+        assert seen == ["T_YELLOW"]
+
+    def test_legacy_method_ignores_compensation_layer(self, service):
+        """既有 compute_place_target 语义不变：只吃 ΔT_mean，不碰补偿层。"""
+        service.set_placement_correction_provider(lambda: RigidCorrection((0.001, 0.0, 0.0)))
+        service.set_compensation_provider(lambda tray_key: (CompensationDeviation(dy_m=0.05), CompensationDeviation()))
+        pose = service.compute_place_target(_target(x=0.4, y=0.2, z=0.05))
+        assert pose.x == pytest.approx(0.401)
+        assert pose.y == pytest.approx(0.2)
+
+    @pytest.mark.asyncio
+    async def test_place_at_with_tray_key_applies_compensation(self, service, mock_client):
+        service.set_compensation_provider(lambda tray_key: (CompensationDeviation(dy_m=0.003), CompensationDeviation()))
+        await service.place_at(_target(x=0.4, y=0.2, z=0.05), tray_key="T_RED")
+        hover_pose = mock_client.movel.call_args.args[0]
+        assert hover_pose.y == pytest.approx(0.203)
+
+    @pytest.mark.asyncio
+    async def test_place_at_without_tray_key_unchanged(self, service, mock_client):
+        service.set_compensation_provider(lambda tray_key: (CompensationDeviation(dy_m=0.003), CompensationDeviation()))
+        await service.place_at(_target(x=0.4, y=0.2, z=0.05))
+        hover_pose = mock_client.movel.call_args.args[0]
+        assert hover_pose.y == pytest.approx(0.2)
 
 
 class TestGotoWaypoint:

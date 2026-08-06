@@ -11,11 +11,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 
-from embodied_agent.calibration.homography_catalog import (
-    PURPOSE_TRAY_BLOCK_TOP,
-    PURPOSE_TRAY_FLOOR,
-    HomographyCatalog,
-)
+from embodied_agent.calibration.homography_catalog import HomographyCatalog
 from embodied_agent.calibration.placement import (
     PlacementCorrectionStore,
     PlacementSample,
@@ -24,6 +20,7 @@ from embodied_agent.calibration.placement import (
     mean_correction,
     quaternion_angle_deg,
     relative_correction,
+    resolve_layer_fingerprints,
 )
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
@@ -148,20 +145,13 @@ class PlacementCorrectionService:
 
     def layer_fingerprints(self) -> dict[str, str]:
         try:
-            source = self._catalog.inspect(SOURCE_WAYPOINT).scope().resolve()
-            tray_floor = self._catalog.inspect(TARGET_WAYPOINT).scope(PURPOSE_TRAY_FLOOR).resolve()
-            tray_top = self._catalog.inspect(TARGET_WAYPOINT).scope(PURPOSE_TRAY_BLOCK_TOP).resolve()
+            return resolve_layer_fingerprints(self._catalog, SOURCE_WAYPOINT, TARGET_WAYPOINT)
         except (LookupError, ValueError) as exc:
             raise PlacementCorrectionError(
                 "三类默认 N 点标定未全部就绪，且 Homography 不允许回退",
                 status_code=409,
                 reason="homography_not_ready",
             ) from exc
-        return {
-            "source": source.fingerprint,
-            "tray_floor": tray_floor.fingerprint,
-            "tray_block_top": tray_top.fingerprint,
-        }
 
     def current_correction(self) -> RigidCorrection:
         """正式放置热路径仅读取内存快照，不做磁盘或目录 I/O。"""
@@ -178,7 +168,9 @@ class PlacementCorrectionService:
             has_effective = False
         else:
             samples = self._store.load_samples()
-            effective = [sample.correction for sample in samples if sample.active and sample.layer_fingerprints == fingerprints]
+            effective = [
+                sample.correction for sample in samples if sample.active and sample.layer_fingerprints == fingerprints
+            ]
             correction = mean_correction(effective)
             has_effective = bool(effective)
         self._cached_fingerprints = fingerprints
@@ -215,7 +207,10 @@ class PlacementCorrectionService:
         )
         try:
             fingerprints = await asyncio.to_thread(self.layer_fingerprints)
-            items.extend({"kind": "homography", "scope": key, "ok": True, "fingerprint": value} for key, value in fingerprints.items())
+            items.extend(
+                {"kind": "homography", "scope": key, "ok": True, "fingerprint": value}
+                for key, value in fingerprints.items()
+            )
         except PlacementCorrectionError as exc:
             items.append({"kind": "homography", "ok": False, "reason": exc.reason})
         items.extend(self._robot.waypoint_readiness([SOURCE_WAYPOINT, TARGET_WAYPOINT]))
@@ -224,7 +219,11 @@ class PlacementCorrectionService:
             (
                 {"kind": "robot", "ok": robot_ok, "reason": None if robot_ok else "robot_unavailable"},
                 {"kind": "vision", "ok": vision_ok, "reason": None if vision_ok else "vision_unavailable"},
-                {"kind": "task_mutex", "ok": not self._is_task_busy(), "reason": "task_busy" if self._is_task_busy() else None},
+                {
+                    "kind": "task_mutex",
+                    "ok": not self._is_task_busy(),
+                    "reason": "task_busy" if self._is_task_busy() else None,
+                },
                 {"kind": "scene", "ok": scene_confirmed, "reason": None if scene_confirmed else "scene_unconfirmed"},
             )
         )
@@ -234,7 +233,9 @@ class PlacementCorrectionService:
     async def start(self, *, block_color: str, tray_color: str, scene_confirmed: bool) -> dict[str, Any]:
         async with self._lock:
             if self._session.stage is not PlacementStage.IDLE:
-                raise PlacementCorrectionError("请先继续或结束当前放置校正会话", status_code=409, reason="session_not_idle")
+                raise PlacementCorrectionError(
+                    "请先继续或结束当前放置校正会话", status_code=409, reason="session_not_idle"
+                )
             try:
                 if self._operation_gate is not None:
                     self._operation_gate.acquire("placement")
@@ -628,7 +629,9 @@ class PlacementCorrectionService:
             sample = await asyncio.to_thread(self._sample, sample_id)
             current_fingerprints = await asyncio.to_thread(self.layer_fingerprints)
             if sample.layer_fingerprints != current_fingerprints:
-                raise PlacementCorrectionError("基础标定已变更，旧样本不能重新启用", status_code=409, reason="stale_sample")
+                raise PlacementCorrectionError(
+                    "基础标定已变更，旧样本不能重新启用", status_code=409, reason="stale_sample"
+                )
             updated = replace(sample, active=active)
             try:
                 await asyncio.to_thread(self._store.replace_sample, updated)
@@ -643,7 +646,9 @@ class PlacementCorrectionService:
     async def delete_sample(self, sample_id: str, *, confirmed: bool) -> None:
         async with self._lock:
             if not confirmed:
-                raise PlacementCorrectionError("永久删除样本需要二次确认", status_code=409, reason="confirmation_required")
+                raise PlacementCorrectionError(
+                    "永久删除样本需要二次确认", status_code=409, reason="confirmation_required"
+                )
             self._reject_active_mutation("删除样本")
             if not await asyncio.to_thread(self._store.delete_sample, sample_id):
                 raise PlacementCorrectionError("放置校正样本不存在", status_code=404, reason="sample_not_found")
