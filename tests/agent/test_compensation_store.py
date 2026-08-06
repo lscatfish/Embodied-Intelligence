@@ -57,6 +57,36 @@ class TestExperience:
         with pytest.raises(ValueError):
             store.load_state()
 
+    def test_legacy_v1_experience_auto_cleared(self, store):
+        """v1 经验（旧 yaw 语义，已实锤污染）加载时自动备份并清零，不进入反馈回路（issue #268）。"""
+        store.experience_path.parent.mkdir(parents=True, exist_ok=True)
+        legacy = {
+            "schema_version": 1,
+            "layer_fingerprints": {"source": "aaa"},
+            "global_active": True,
+            "tray_active": True,
+            "estimator": {
+                "tray_alpha": 0.5,
+                "reject_radius_m": 0.02,
+                "trays": {"T_BLUE": {"dx_m": -0.0002, "dy_m": -0.0007, "yaw_deg": 19.4}},
+            },
+        }
+        store.experience_path.write_text(json.dumps(legacy), encoding="utf-8")
+        state = store.load_state()
+        assert state["estimator"].global_deviation() == CompensationDeviation()
+        assert state["layer_fingerprints"] == {}
+        assert not store.experience_path.exists()
+        backups = list(store.root.glob("experience.v1.*.bak"))
+        assert len(backups) == 1
+
+    def test_legacy_v1_session_marker_discarded(self, store):
+        store.session_marker_path.parent.mkdir(parents=True, exist_ok=True)
+        store.session_marker_path.write_text(
+            json.dumps({"schema_version": 1, "session": {"stage": "running", "held": True}}), encoding="utf-8"
+        )
+        assert store.load_session_marker() is None
+        assert not store.session_marker_path.exists()
+
 
 class TestSessionData:
     def test_new_session_dir_unique_and_timestamped(self, store):

@@ -155,3 +155,57 @@ class TestLogAbstraction:
         sink = LoguruSink(_FakeLoguru())
         sink.log("speech", "tts", "合成", level="error")
         assert captured == [("ERROR", "[speech] tts: 合成")]
+
+
+class TestLogFormatting:
+    """日志摘要格式（issue #268）：姿态/角度字段必须完整，不得截断在角度之前。"""
+
+    @pytest.mark.asyncio
+    async def test_robot_pose_includes_quaternion(self, default_sink):
+        import math
+
+        from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
+
+        class _Svc:
+            _logger = None
+
+            @logged("robot")
+            async def movel(self, pose):
+                return True
+
+        qw, qx, qy, qz = rpy_to_quaternion(math.pi, 0.0, math.radians(-89.0))
+        await _Svc().movel(RobotPose(x=-0.6446, y=-0.1103, z=0.2827, qw=qw, qx=qx, qy=qy, qz=qz))
+        data = default_sink.records[0][2]
+        assert "-0.6446" in data and "0.2827" in data
+        # 四元数完整出现（角度信息的唯一无歧义载体）
+        assert f"{qw:.4f}" in data and f"{qz:.4f}" in data
+
+    @pytest.mark.asyncio
+    async def test_pick_target_includes_angle(self, default_sink):
+        from embodied_agent.robot.pose import PickTarget, RobotPose
+
+        class _Svc:
+            _logger = None
+
+            @logged("robot")
+            async def pick_at(self, target):
+                return True
+
+        await _Svc().pick_at(PickTarget(x=0.3, y=-0.1, z=0.05, angle_deg=20.0, capture_pose=RobotPose()))
+        data = default_sink.records[0][2]
+        assert "20.0" in data  # 角度不得被 repr 截断吃掉
+
+    @pytest.mark.asyncio
+    async def test_vision_object_includes_angle(self, default_sink):
+        from embodied_agent.vision.models import BlockObject
+
+        class _Svc:
+            _logger = None
+
+            @logged("vision")
+            async def find_block(self, block):
+                return True
+
+        await _Svc().find_block(BlockObject(x=0.3, y=0.1, z=0.05, angle=18.14, color="RED"))
+        data = default_sink.records[0][2]
+        assert "18.1" in data

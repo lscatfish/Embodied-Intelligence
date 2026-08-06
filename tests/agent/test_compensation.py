@@ -11,8 +11,9 @@ from embodied_agent.calibration.compensation import (
     CompensationEstimator,
     compose_place_corrections,
     derive_compensation,
+    frame_yaw_error_deg,
+    transport_rotation_deg,
     wrap_yaw_deviation_deg,
-    yaw_error_deg,
 )
 from embodied_agent.calibration.placement import RigidCorrection, apply_correction
 from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
@@ -32,13 +33,31 @@ class TestWrapYawDeviation:
         assert wrap_yaw_deviation_deg(0.0) == pytest.approx(0.0)
 
 
-class TestYawError:
+class TestTransportRotation:
+    """搬运旋转（复检角 − 抓取角）：纯诊断量，不进反馈回路（issue #268）。"""
+
     def test_execution_rotation_reference_is_pick_angle(self):
-        assert yaw_error_deg(recheck_angle_deg=2.0, pick_angle_deg=1.0) == pytest.approx(1.0)
+        assert transport_rotation_deg(recheck_angle_deg=2.0, pick_angle_deg=1.0) == pytest.approx(1.0)
 
     def test_square_symmetry_folds_90(self):
-        assert yaw_error_deg(recheck_angle_deg=91.0, pick_angle_deg=1.0) == pytest.approx(0.0)
-        assert yaw_error_deg(recheck_angle_deg=-88.5, pick_angle_deg=1.0) == pytest.approx(0.5)
+        assert transport_rotation_deg(recheck_angle_deg=91.0, pick_angle_deg=1.0) == pytest.approx(0.0)
+        assert transport_rotation_deg(recheck_angle_deg=-88.5, pick_angle_deg=1.0) == pytest.approx(0.5)
+
+
+class TestFrameYawError:
+    """yaw 误差 = 复检块角 − 同托盘框角（块-框相对角，issue #268 学习反馈唯一口径）。"""
+
+    def test_block_relative_to_tray_frame(self):
+        assert frame_yaw_error_deg(recheck_angle_deg=3.0, tray_angle_deg=1.0) == pytest.approx(2.0)
+        assert frame_yaw_error_deg(recheck_angle_deg=-2.0, tray_angle_deg=1.0) == pytest.approx(-3.0)
+
+    def test_square_symmetry_folds_90(self):
+        assert frame_yaw_error_deg(recheck_angle_deg=91.0, tray_angle_deg=1.0) == pytest.approx(0.0)
+        assert frame_yaw_error_deg(recheck_angle_deg=-44.0, tray_angle_deg=2.0) == pytest.approx(44.0)
+
+    def test_pick_angle_does_not_participate(self):
+        """源区块的随机朝向（抓取角）不影响块-框误差：同一落点同一框角，读数唯一。"""
+        assert frame_yaw_error_deg(recheck_angle_deg=-1.2, tray_angle_deg=0.4) == pytest.approx(-1.6)
 
 
 class TestDeriveCompensation:
@@ -175,3 +194,25 @@ class TestCompensationEstimator:
         estimator = CompensationEstimator()
         assert estimator.global_deviation() == CompensationDeviation(dx_m=0.0, dy_m=0.0, yaw_deg=0.0)
         assert estimator.combined("T_YELLOW") == CompensationDeviation(dx_m=0.0, dy_m=0.0, yaw_deg=0.0)
+
+    def test_yaw_unmeasured_keeps_previous_estimate(self):
+        """框角缺失的样本只更新 XY，yaw 通道保持既有估计（issue #268 降级路径）。"""
+        estimator = CompensationEstimator(tray_alpha=0.5)
+        estimator.observe("T_RED", CompensationDeviation(dx_m=0.002, dy_m=0.0, yaw_deg=3.0))
+        accepted = estimator.observe(
+            "T_RED", CompensationDeviation(dx_m=0.004, dy_m=0.0, yaw_deg=0.0), yaw_measured=False
+        )
+        assert accepted is True
+        combined = estimator.combined("T_RED")
+        assert combined.dx_m == pytest.approx(0.003, abs=1e-9)
+        assert combined.yaw_deg == pytest.approx(3.0, abs=1e-9)
+
+    def test_yaw_unmeasured_first_sample_creates_tray_with_zero_yaw(self):
+        estimator = CompensationEstimator(tray_alpha=0.5)
+        accepted = estimator.observe(
+            "T_BLUE", CompensationDeviation(dx_m=0.001, dy_m=0.0, yaw_deg=0.0), yaw_measured=False
+        )
+        assert accepted is True
+        combined = estimator.combined("T_BLUE")
+        assert combined.dx_m == pytest.approx(0.001, abs=1e-9)
+        assert combined.yaw_deg == pytest.approx(0.0, abs=1e-9)

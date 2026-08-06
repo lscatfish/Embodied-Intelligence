@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,6 +22,7 @@ from embodied_agent.vision.models import BlockObject, TrayObject
 
 CAPTURE = RobotPose(x=0.5, y=0.0, z=0.25)
 TRAY_XY = {"RED": (0.40, 0.20), "YELLOW": (0.55, -0.10)}
+TRAY_ANGLE = 0.5  # 放前现测的托盘框角（底板层规范角）
 BIAS = (0.002, 0.0)  # 执行端恒定偏置：块落点偏 +x 2mm
 EXEC_ROTATION_DEG = 0.9  # 执行端引入的块旋转
 BLOCK_ANGLE = 1.0
@@ -121,7 +123,7 @@ class FakeVision:
 
     async def find_tray(self, color, capture_pose, *, waypoint, layer=None, purpose=None):
         x, y = TRAY_XY[color]
-        return TrayObject(x=x, y=y, z=0.06, angle=0.0, capture_pose=CAPTURE, color=color)
+        return TrayObject(x=x, y=y, z=0.06, angle=TRAY_ANGLE, capture_pose=CAPTURE, color=color)
 
     async def find_block(self, color, capture_pose, *, waypoint, layer=None):
         return BlockObject(x=0.3, y=0.1, z=0.05, angle=BLOCK_ANGLE, capture_pose=CAPTURE, color=color)
@@ -131,10 +133,15 @@ class FakeVision:
 
 
 class FakeBackend:
-    """复检：块落点 = 托盘中心 + 恒定偏置；块角 = 抓取角 + 执行旋转。"""
+    """复检：块落点 = 托盘中心 + 恒定偏置；块角 = 抓取角 + 执行旋转。
 
-    def __init__(self, image_path, *, block_bias=BIAS, exec_rotation=EXEC_ROTATION_DEG, miss_colors=()):
+    当前托盘从 motion.places 最后一次放置的 tray_key 推出（服务侧复检只传块色，
+    issue #268：框角取放前现测，不再同帧复检）。
+    """
+
+    def __init__(self, image_path, motion, *, block_bias=BIAS, exec_rotation=EXEC_ROTATION_DEG, miss_colors=()):
         self.image_path = str(image_path)
+        self.motion = motion
         self.block_bias = block_bias
         self.exec_rotation = exec_rotation
         self.miss_colors = set(miss_colors)
@@ -142,8 +149,9 @@ class FakeBackend:
 
     async def detect_colors(self, colors, waypoint, capture_pose, *, purpose=None):
         self.purposes.append(purpose)
-        block_color, tray_color = colors[0], colors[1]  # 服务侧固定按 [块, 框] 传参
-        tray_x, tray_y = TRAY_XY[tray_color]
+        block_color = colors[0]
+        tray_key = self.motion.places[-1][1]  # "T_RED" -> "RED"
+        tray_x, tray_y = TRAY_XY[tray_key.removeprefix("T_")]
         block_objects = []
         if block_color not in self.miss_colors:
             block_objects = [
@@ -153,12 +161,7 @@ class FakeBackend:
                     angle=BLOCK_ANGLE + self.exec_rotation,
                 )
             ]
-        return {
-            block_color: SimpleNamespace(objects=block_objects, image_path=self.image_path),
-            tray_color: SimpleNamespace(
-                objects=[SimpleNamespace(x=tray_x, y=tray_y, angle=0.0)], image_path=self.image_path
-            ),
-        }
+        return {block_color: SimpleNamespace(objects=block_objects, image_path=self.image_path)}
 
 
 @pytest.fixture
@@ -176,7 +179,7 @@ def harness(tmp_path, config):
     service = PlacementCompensationService(
         robot=FakeRobot(),
         vm=None,
-        backend=FakeBackend(image),
+        backend=FakeBackend(image, motion),
         catalog=FakeCatalog(),
         store=store,
         config=config,
@@ -210,15 +213,50 @@ class TestLearnSession:
         assert sorted(view["mapping"].values()) == ["RED", "YELLOW"]
         # 放置带 tray_key（B 层路由依据）
         assert {tray_key for _target, tray_key in harness.motion.places} == {"T_RED", "T_YELLOW"}
-        # 经验 = 实测偏置的负值（应施加的修正量）：全局 -2mm x / -0.9° yaw
+        # 经验 = 实测偏置的负值（应施加的修正量）：全局 -2mm x；
+        # yaw 新口径（issue #268）= 块-框相对角取负 = -(1.9 - 0.5) = -1.4°
         experience = view["experience"]
         assert experience["fingerprints_match"] is True
         assert experience["global_mm"][0] == pytest.approx(-2.0, abs=1e-6)
-        assert experience["global_mm"][2] == pytest.approx(-0.9, abs=1e-6)
+        assert experience["global_mm"][2] == pytest.approx(-1.4, abs=1e-6)
         # provider 热路径同口径
         global_dev, tray_dev = harness.service.compensation_provider("T_RED")
         assert global_dev.dx_m == pytest.approx(-0.002)
         assert tray_dev == CompensationDeviation()
+
+    @pytest.mark.asyncio
+    async def test_sample_records_tray_angle_and_transport_rotation(self, harness):
+        """样本落盘：框角（学习参考）+ 搬运旋转（诊断）双通道（issue #268）。"""
+        await harness.service.start(**_start_kwargs(rounds=1))
+        sample = next(s for s in harness.service._samples if s["status"] == "ok")
+        assert sample["tray_angle_deg"] == pytest.approx(TRAY_ANGLE)
+        assert sample["deviation"]["yaw_err_deg"] == pytest.approx(BLOCK_ANGLE + EXEC_ROTATION_DEG - TRAY_ANGLE)
+        assert sample["deviation"]["transport_rotation_deg"] == pytest.approx(EXEC_ROTATION_DEG)
+
+    @pytest.mark.asyncio
+    async def test_yaw_outlier_skips_yaw_channel_but_learns_xy(self, tmp_path, config):
+        """块-框 yaw 超学习上限（检测伪影）：yaw 不学、XY 照学（issue #268 降级路径）。"""
+        image = tmp_path / "capture.jpg"
+        image.write_bytes(b"fake-image")
+        motion = FakeMotion()
+        store = PlacementCompensationStore(calibration_root=tmp_path / "calib")
+        service = PlacementCompensationService(
+            robot=FakeRobot(),
+            vm=None,
+            backend=FakeBackend(image, motion, exec_rotation=12.0),  # 块框 yaw = 12.5-0.5 = 12° > 上限
+            catalog=FakeCatalog(),
+            store=store,
+            config=config,
+            motion=FakeMotionManager(motion),
+            is_task_busy=lambda: False,
+            vision=FakeVision(),
+        )
+        view = await service.start(**_start_kwargs(rounds=1))
+        experience = view["experience"]
+        assert experience["global_mm"][0] == pytest.approx(-2.0, abs=1e-6)  # XY 照学
+        assert experience["global_mm"][2] == pytest.approx(0.0, abs=1e-9)  # yaw 未学
+        sample = next(s for s in service._samples if s["status"] == "ok")
+        assert sample["yaw_status"] == "skipped_outlier"
 
     @pytest.mark.asyncio
     async def test_confirm_reset_completes_and_writes_report(self, harness):
@@ -270,14 +308,15 @@ class TestVerifySession:
         image = tmp_path / "capture.jpg"
         image.write_bytes(b"fake-image")
         store = PlacementCompensationStore(calibration_root=tmp_path / "calib")
+        motion = FakeMotion()
         service = PlacementCompensationService(
             robot=FakeRobot(),
             vm=None,
-            backend=FakeBackend(image, block_bias=(0.0002, 0.0), exec_rotation=0.1),
+            backend=FakeBackend(image, motion, block_bias=(0.0002, 0.0), exec_rotation=0.1),
             catalog=FakeCatalog(),
             store=store,
             config=config,
-            motion=FakeMotionManager(FakeMotion()),
+            motion=FakeMotionManager(motion),
             is_task_busy=lambda: False,
             vision=FakeVision(),
         )
@@ -293,14 +332,15 @@ class TestFailureHandling:
         image = tmp_path / "capture.jpg"
         image.write_bytes(b"fake-image")
         store = PlacementCompensationStore(calibration_root=tmp_path / "calib")
+        motion = FakeMotion()
         service = PlacementCompensationService(
             robot=FakeRobot(),
             vm=None,
-            backend=FakeBackend(image, miss_colors={"RED"}),
+            backend=FakeBackend(image, motion, miss_colors={"RED"}),
             catalog=FakeCatalog(),
             store=store,
             config=config,
-            motion=FakeMotionManager(FakeMotion()),
+            motion=FakeMotionManager(motion),
             is_task_busy=lambda: False,
             vision=FakeVision(),
         )
@@ -318,14 +358,15 @@ class TestFailureHandling:
         config = AppConfig(_env_file=None)
         image = tmp_path / "capture.jpg"
         image.write_bytes(b"fake-image")
+        motion = FakeMotion()
         service = PlacementCompensationService(
             robot=FakeRobot(),
             vm=None,
-            backend=FakeBackend(image),
+            backend=FakeBackend(image, motion),
             catalog=FakeCatalog(),
             store=PlacementCompensationStore(calibration_root=tmp_path / "calib"),
             config=config,
-            motion=FakeMotionManager(FakeMotion()),
+            motion=FakeMotionManager(motion),
             is_task_busy=lambda: False,
             vision=FakeVision(),
         )
@@ -384,7 +425,7 @@ class TestReportRendering:
                     "dy_mm": -0.1,
                     "magnitude_mm": 0.224,
                     "yaw_err_deg": 0.3,
-                    "block_tray_rel_angle_deg": 0.4,
+                    "transport_rotation_deg": 0.4,
                 },
             },
         ]
@@ -393,3 +434,62 @@ class TestReportRendering:
         )
         assert "失败（复检消歧失败）" in report
         assert "GREEN→YELLOW" in report
+        assert "块框 yaw +0.30°" in report
+        assert "搬运旋转 +0.40°" in report
+
+
+class TestGripAngleRegression:
+    """落点偏差 vs 抓取角回归诊断（issue #268）：吸盘带载偏心的零成本测量通道。"""
+
+    @staticmethod
+    def _samples_with_rotating_bias(n: int, amplitude_mm: float, *, span_deg: float = 80.0):
+        """构造偏差向量随抓取角旋转的合成样本：dev = 均值 + R(-θ)·v。"""
+        samples = []
+        v = (amplitude_mm, amplitude_mm / 5.0)
+        for i in range(n):
+            theta = -span_deg / 2 + span_deg * i / max(n - 1, 1)
+            rad = math.radians(theta)
+            dx = 0.5 + v[0] * math.cos(rad) + v[1] * math.sin(rad)
+            dy = -0.4 - v[0] * math.sin(rad) + v[1] * math.cos(rad)
+            samples.append(
+                {
+                    "round": 1,
+                    "block_color": "RED",
+                    "tray_color": "BLUE",
+                    "mode": "learn",
+                    "status": "ok",
+                    "accepted": True,
+                    "pick_angle_deg": theta,
+                    "deviation": {
+                        "dx_mm": dx,
+                        "dy_mm": dy,
+                        "magnitude_mm": math.hypot(dx, dy),
+                        "yaw_err_deg": 0.0,
+                        "transport_rotation_deg": 0.0,
+                    },
+                }
+            )
+        return samples
+
+    def test_significant_rotating_bias_estimates_amplitude(self):
+        samples = self._samples_with_rotating_bias(12, 1.5)
+        report = render_session_report(
+            samples, meta={"mode": "learn", "rounds": 1, "round_mappings": [], "verify_verdict": None}
+        )
+        assert "抓取角耦合诊断" in report
+        assert "偏心幅值估计 1.5" in report  # 幅值还原到 0.1mm 精度
+        assert "显著" in report
+
+    def test_flat_deviation_reports_not_significant(self):
+        samples = self._samples_with_rotating_bias(12, 0.02)
+        report = render_session_report(
+            samples, meta={"mode": "learn", "rounds": 1, "round_mappings": [], "verify_verdict": None}
+        )
+        assert "抓取角耦合诊断: 未见显著旋转耦合" in report
+
+    def test_insufficient_span_or_count_is_honest(self):
+        samples = self._samples_with_rotating_bias(3, 1.5, span_deg=10.0)
+        report = render_session_report(
+            samples, meta={"mode": "learn", "rounds": 1, "round_mappings": [], "verify_verdict": None}
+        )
+        assert "抓取角耦合诊断: 数据不足" in report

@@ -5,8 +5,9 @@
 - 验证模式：经验冻结，只出偏差报告（逐块 <0.4mm 且均值 <0.3mm 为验收线）。
 轮间暂停等人工把块摆回源区。生产装配对本服务经验只读消费（provider 注入）。
 
-yaw 参考系 = 抓取角（执行端引入的块旋转），放置原始 yaw 永不跟随托盘；
-复检"块-框相对角"仅作诊断量进报告，不进反馈回路。
+yaw 误差口径（issue #268）：块-框相对角 = 复检块角 − 放前现测的托盘框角（底板层规范角，
+托盘不动故跨复检有效）。旧口径「复检角 − 抓取角」是搬运旋转（含故意执行的转正动作），
+仅作诊断量监控搬运滑移，不进反馈回路。
 """
 
 from __future__ import annotations
@@ -21,10 +22,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 from embodied_agent.calibration.compensation import (
+    REGRESSION_MIN_SAMPLES,
+    REGRESSION_MIN_SPAN_DEG,
     CompensationDeviation,
     CompensationEstimator,
-    wrap_yaw_deviation_deg,
-    yaw_error_deg,
+    frame_yaw_error_deg,
+    grip_angle_regression,
+    transport_rotation_deg,
 )
 from embodied_agent.calibration.compensation_store import PlacementCompensationStore
 from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, HomographyCatalog
@@ -44,6 +48,8 @@ VERIFY_PER_BLOCK_LIMIT_MM = 0.4
 VERIFY_MEAN_LIMIT_MM = 0.3
 MIN_ACCEPTED_SAMPLES = 4
 LARGE_RESIDUAL_MM = 3.0
+# 块-框 yaw 误差的学习上限：真值天然只有几度，超限视为检测伪影，只学 XY 不学 yaw
+YAW_LEARN_LIMIT_DEG = 10.0
 
 
 class CompensationStage(Enum):
@@ -95,6 +101,7 @@ class PlacementCompensationService:
         operation_gate: RobotOperationGate | None = None,
         vision=None,
         mean_correction_reader: Callable[[], Any] | None = None,
+        verticality_store=None,
         logger=None,
     ) -> None:
         self._robot = robot
@@ -106,6 +113,7 @@ class PlacementCompensationService:
         self._motion = None
         self._is_task_busy = is_task_busy
         self._operation_gate = operation_gate
+        self._verticality_store = verticality_store
         self._logger = logger
         # 注入既有 VisionService（共享 WorldState）或内部新建（独立已放置状态）
         if vision is not None:
@@ -136,7 +144,14 @@ class PlacementCompensationService:
 
     def layer_fingerprints(self) -> dict[str, str]:
         try:
-            return resolve_layer_fingerprints(self._catalog, SOURCE_WAYPOINT, TARGET_WAYPOINT)
+            return resolve_layer_fingerprints(
+                self._catalog,
+                SOURCE_WAYPOINT,
+                TARGET_WAYPOINT,
+                verticality_fingerprint=(
+                    self._verticality_store.fingerprint() if self._verticality_store is not None else None
+                ),
+            )
         except (LookupError, ValueError) as exc:
             raise CompensationSessionError(
                 "三类默认 N 点标定未全部就绪，且 Homography 不允许回退",
@@ -467,13 +482,14 @@ class PlacementCompensationService:
             if self._world is not None:
                 self._world.mark_placed(block, tray, self._vision.base_position(tray))
 
-            # 4. 复检：块顶层同帧检测块+框（亮灯拍照，生产口径）
+            # 4. 复检：块顶层检测块（亮灯拍照，生产口径）。框角不复检——复检开灯场景下
+            # 冷色框像素级检出不稳定（issue #268 诊断），且托盘不动，放前现测框角即真值。
             await motion.reobserve_target()
             recheck_pose = await self._robot.get_pose()
             await self._robot.light(True)
             try:
                 batches = await self._backend.detect_colors(
-                    [block_color, tray_color], TARGET_WAYPOINT, recheck_pose, purpose=PURPOSE_TRAY_BLOCK_TOP
+                    [block_color], TARGET_WAYPOINT, recheck_pose, purpose=PURPOSE_TRAY_BLOCK_TOP
                 )
             finally:
                 await self._robot.light(False)
@@ -490,13 +506,16 @@ class PlacementCompensationService:
                 self._fail_sample(sample, "复检消歧失败（无候选或超容差）", "recheck_missed")
                 return
 
-            # 5. 偏差结算：XY 对指令目标，yaw 参考抓取角；块-框相对角仅诊断
+            # 5. 偏差结算：XY 对指令目标；yaw = 块-框相对角（学习口径）；
+            # 搬运旋转（对抓取角）仅诊断，监控块随法兰的跟随性
             dx = actual.x - tray.x
             dy = actual.y - tray.y
-            yaw_err = yaw_error_deg(recheck_angle_deg=actual.angle, pick_angle_deg=block.angle)
-            tray_frame = self._select_nearest(batches[tray_color].objects, tray.x, tray.y)
+            yaw_err = frame_yaw_error_deg(recheck_angle_deg=actual.angle, tray_angle_deg=tray.angle)
+            transport = transport_rotation_deg(recheck_angle_deg=actual.angle, pick_angle_deg=block.angle)
+            yaw_learnable = abs(yaw_err) <= YAW_LEARN_LIMIT_DEG
             sample.update(
                 {
+                    "tray_angle_deg": tray.angle,
                     "commanded": {
                         "x_mm": tray.x * 1000.0,
                         "y_mm": tray.y * 1000.0,
@@ -517,17 +536,39 @@ class PlacementCompensationService:
                         "dy_mm": dy * 1000.0,
                         "magnitude_mm": math.hypot(dx, dy) * 1000.0,
                         "yaw_err_deg": yaw_err,
-                        "block_tray_rel_angle_deg": (
-                            wrap_yaw_deviation_deg(actual.angle - tray_frame.angle) if tray_frame is not None else None
-                        ),
+                        "transport_rotation_deg": transport,
                     },
                 }
             )
 
-            # 6. 学习：喂"应施加的修正量"（实测残差的负值），落盘并刷新 provider 快照
+            sample["yaw_chain"] = {
+                "pick_angle_deg": block.angle,
+                "commanded_place_yaw_deg": math.degrees(commanded_pose.rz),
+                "recheck_angle_deg": actual.angle,
+                "tray_angle_deg": tray.angle,
+            }
+            self._log(
+                "compensation_angles",
+                f"轮{session.round_index} {block_color}→{tray_color}: "
+                f"抓取角 {block.angle:+.2f}° 指令放置yaw {math.degrees(commanded_pose.rz):+.2f}° "
+                f"复检块角 {actual.angle:+.2f}° 框角 {tray.angle:+.2f}°",
+            )
+
+            # 6. 学习：喂"应施加的修正量"（实测残差的负值），落盘并刷新 provider 快照；
+            # yaw 超学习上限视为检测伪影——XY 照学，yaw 通道保持既有估计
             if session.mode == "learn":
-                accepted = self._state["estimator"].observe(tray_key, CompensationDeviation(-dx, -dy, -yaw_err))
+                accepted = self._state["estimator"].observe(
+                    tray_key,
+                    CompensationDeviation(-dx, -dy, -yaw_err if yaw_learnable else 0.0),
+                    yaw_measured=yaw_learnable,
+                )
                 sample["accepted"] = accepted
+                sample["yaw_status"] = "learned" if yaw_learnable else "skipped_outlier"
+                if not yaw_learnable:
+                    self._log(
+                        "compensation_yaw_skipped",
+                        f"{block_color}→{tray_color} 块-框 yaw {yaw_err:+.2f}° 超学习上限，仅学 XY",
+                    )
                 if not accepted:
                     self._log("compensation_reject", f"{block_color}→{tray_color} 偏差超拒收半径，不入经验")
                 await asyncio.to_thread(
@@ -545,7 +586,8 @@ class PlacementCompensationService:
                 "compensation_sample",
                 f"轮{session.round_index} {block_color}→{tray_color}: "
                 f"({sample['deviation']['dx_mm']:+.2f}, {sample['deviation']['dy_mm']:+.2f})mm "
-                f"yaw {sample['deviation']['yaw_err_deg']:+.2f}°",
+                f"块框 yaw {sample['deviation']['yaw_err_deg']:+.2f}° "
+                f"搬运旋转 {sample['deviation']['transport_rotation_deg']:+.2f}°",
             )
         except CompensationSessionError:
             raise
@@ -718,14 +760,16 @@ def render_session_report(samples: list[dict[str, Any]], *, meta: dict[str, Any]
             lines.append(f"{header}: 失败（{sample.get('fail_reason', '未知')}）")
             continue
         deviation = sample["deviation"]
-        extra = f" accepted={sample['accepted']}" if sample.get("mode") == "learn" else ""
+        extras = []
+        if sample.get("mode") == "learn":
+            extras.append(f"accepted={sample['accepted']}")
+        if sample.get("yaw_status") == "skipped_outlier":
+            extras.append("yaw未学(超上限)")
+        suffix = f" {' '.join(extras)}" if extras else ""
         lines.append(
             f"{header}: dx {deviation['dx_mm']:+.2f} / dy {deviation['dy_mm']:+.2f} mm"
-            f"（模 {deviation['magnitude_mm']:.2f}） yaw {deviation['yaw_err_deg']:+.2f}°"
-            f" 块框相对角 {deviation['block_tray_rel_angle_deg']:+.2f}°{extra}"
-            if deviation["block_tray_rel_angle_deg"] is not None
-            else f"{header}: dx {deviation['dx_mm']:+.2f} / dy {deviation['dy_mm']:+.2f} mm"
-            f"（模 {deviation['magnitude_mm']:.2f}） yaw {deviation['yaw_err_deg']:+.2f}°{extra}"
+            f"（模 {deviation['magnitude_mm']:.2f}） 块框 yaw {deviation['yaw_err_deg']:+.2f}°"
+            f" 搬运旋转 {deviation['transport_rotation_deg']:+.2f}°{suffix}"
         )
     verdict = meta.get("verify_verdict")
     if verdict is not None:
@@ -738,6 +782,25 @@ def render_session_report(samples: list[dict[str, Any]], *, meta: dict[str, Any]
     spread = meta.get("axis_spread") or {}
     if spread.get("std_dx_mm") is not None:
         lines.append(f"分轴散布: std_dx {spread['std_dx_mm']:.2f}mm / std_dy {spread['std_dy_mm']:.2f}mm")
+    regression = grip_angle_regression(samples)
+    if regression is not None:
+        if not regression["sufficient"]:
+            lines.append(
+                f"抓取角耦合诊断: 数据不足（{regression['n']} 样本，抓取角跨度 {regression['span_deg']:.0f}°；"
+                f"需 ≥{REGRESSION_MIN_SAMPLES} 样本且跨度 ≥{REGRESSION_MIN_SPAN_DEG:.0f}°）"
+            )
+        elif regression["significant"]:
+            lines.append(
+                f"抓取角耦合诊断: 显著——偏心幅值估计 {regression['amplitude_mm']:.2f}mm"
+                f"（{regression['n']} 样本，抓取角跨度 {regression['span_deg']:.0f}°，"
+                f"拟合残差 {regression['residual_mm']:.2f}mm / 原始散布 {regression['baseline_mm']:.2f}mm）；"
+                "多轮复现显著时可拟合偏心向量上软件 TCP 补偿"
+            )
+        else:
+            lines.append(
+                f"抓取角耦合诊断: 未见显著旋转耦合（偏心幅值估计 {regression['amplitude_mm']:.2f}mm，"
+                f"{regression['n']} 样本，跨度 {regression['span_deg']:.0f}°）"
+            )
     for warning in meta.get("warnings") or []:
         lines.append(f"警告: {warning}")
     if meta.get("learn_note"):
@@ -750,5 +813,6 @@ __all__ = [
     "CompensationSessionError",
     "CompensationStage",
     "PlacementCompensationService",
+    "grip_angle_regression",
     "render_session_report",
 ]

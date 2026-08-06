@@ -102,12 +102,19 @@ def _resolve_logger(obj, module: str):
 
 
 def _fmt_value(v) -> str:
-    """单个值的摘要：位姿/视觉物体给关键字段，其余 repr 截断。"""
+    """单个值的摘要：位姿给坐标+四元数，目标/视觉物体给坐标+角度，其余 repr 截断。
+
+    角度字段必须完整（issue #268：旧格式只打 xyz 或在角度前截断，
+    整个补偿会话没有一条 yaw 指令落日志，排查全靠 runtime_config 反推）。
+    """
     if hasattr(v, "to_command_args"):  # RobotPose
-        return f"({v.x:.4f},{v.y:.4f},{v.z:.4f})"
+        return f"({v.x:.4f},{v.y:.4f},{v.z:.4f} q={v.qw:.4f},{v.qx:.4f},{v.qy:.4f},{v.qz:.4f})"
+    if hasattr(v, "angle_deg") and hasattr(v, "capture_pose"):  # PickTarget
+        return f"{type(v).__name__}({v.x:.4f},{v.y:.4f},{v.z:.4f} @{v.angle_deg:+.2f}°)"
     if hasattr(v, "camera_x") or (hasattr(v, "x") and hasattr(v, "color")):  # VisionObject
         color = getattr(v, "color", "")
-        return f"{type(v).__name__}({color} {v.x:.1f},{v.y:.1f})"
+        angle = getattr(v, "angle", 0.0)
+        return f"{type(v).__name__}({color} {v.x:.4f},{v.y:.4f} @{angle:+.2f}°)"
     r = repr(v)
     return r if len(r) <= 60 else r[:57] + "..."
 
