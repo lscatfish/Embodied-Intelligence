@@ -15,7 +15,8 @@ from embodied_agent.ai.models import AssemblyResult
 from embodied_agent.config import AppConfig
 
 _CONFIG = AppConfig()
-_SAMPLE_IMAGE = Path(__file__).resolve().parents[2] / "tests" / "data" / "pack4_task2" / "photos" / "00_20260801113901127.jpg"
+# 任务一场景识别照片（pack2_task1 管线测试集，LFS 入库长期不变）
+_SAMPLE_IMAGE = Path(__file__).resolve().parents[2] / "tests" / "data" / "pack2_task1" / "photos" / "00_20260801111117859.jpg"
 
 
 def _lm_studio_up() -> bool:
@@ -28,8 +29,9 @@ def _lm_studio_up() -> bool:
 
 pytestmark = [
     pytest.mark.skipif(not _lm_studio_up(), reason="LM Studio 不在线"),
-    pytest.mark.skipif(not _SAMPLE_IMAGE.exists(), reason="样例图片缺失"),
 ]
+# 图片缺失只跳过图片用例，不连坐纯文本意图用例（曾因此掩盖 intent_task1 失败）
+_IMAGE_SKIP = pytest.mark.skipif(not _SAMPLE_IMAGE.exists(), reason="样例图片缺失")
 
 
 @pytest.fixture
@@ -44,15 +46,19 @@ def ai() -> AIClient:
 
 class TestAIClientLive:
     @pytest.mark.asyncio
-    async def test_intent_task2(self, ai):
-        result = await ai.recognize_intent("启动装配任务")
+    @pytest.mark.parametrize("text", ["启动装配任务", "开始任务二"])
+    async def test_intent_task2(self, ai, text):
+        """ASR 触发文本（含回放管线真实注入口径）→ 任务二。"""
+        result = await ai.recognize_intent(text)
         assert result.intent == "task2"
 
     @pytest.mark.asyncio
     async def test_intent_task1(self, ai):
-        result = await ai.recognize_intent("帮我看看周围有什么东西")
+        """ASR 触发文本（回放管线真实注入口径）→ 任务一。"""
+        result = await ai.recognize_intent("开始任务一")
         assert result.intent == "task1"
 
+    @_IMAGE_SKIP
     @pytest.mark.asyncio
     async def test_analyze_scene_multimodal(self, ai):
         """场景识别：多模态调用必须被接受，描述非空且不截断（issue #213）。"""
@@ -61,6 +67,7 @@ class TestAIClientLive:
         assert 0 < len(result.description)
         assert result.raw  # 原始响应已记录（证据保存用）
 
+    @_IMAGE_SKIP
     @pytest.mark.asyncio
     async def test_parse_assembly_error_path(self, ai):
         """非任务卡图片：模型应走"无法识别"的结构化错误路径，不抛异常。"""
