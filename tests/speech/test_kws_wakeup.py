@@ -25,17 +25,16 @@ from embodied_agent.speech.engines.kws_wakeup import (
 REPO_ROOT = Path(__file__).resolve().parents[2]
 KWS_MODEL_DIR = REPO_ROOT / "kws" / KWS_MODEL_DIR_NAME
 KEYWORDS_FILE = REPO_ROOT / "kws" / "keywords_xiaoju.txt"
-TRAIN_DATA = REPO_ROOT / "kws" / "train_data"
+# 精剪样本已入库（原 kws/train_data 目录被 gitignore）；两个误标注负样本
+# （录音 (34)/(60).wav）在入库时已排除，无需运行时过滤（issue #234）
+TRAIN_DATA = REPO_ROOT / "tests" / "data" / "kws_samples"
 
 pytestmark = pytest.mark.skipif(
     not (KWS_MODEL_DIR / kws_model_files()[0]).exists(),
-    reason="KWS model not available",
+    reason="KWS model not available（模型获取见 kws/README.md）",
 )
 
 CHUNK = 1600  # 100ms @ 16kHz，与 bridge 分片一致
-
-# 这两个文件经人工确认实际含唤醒词/同音词，属负样本标注错误，误触发判定中排除（issue #234）
-_MISLABELED_NEGATIVES = {"录音 (34).wav", "录音 (60).wav"}
 
 
 def _make_engine(**kwargs: object) -> KwsWakeWord:
@@ -115,7 +114,7 @@ class TestKwsDetection:
     def test_detects_all_positive_samples(self) -> None:
         engine = _make_engine()
         positives = sorted((TRAIN_DATA / "wav").glob("小具同学*.wav"))
-        assert len(positives) == 11
+        assert len(positives) == 2
         missed = []
         for path in positives:
             engine.reset()
@@ -126,11 +125,7 @@ class TestKwsDetection:
     def test_no_trigger_on_clean_negatives(self) -> None:
         engine = _make_engine()
         negatives = sorted((TRAIN_DATA / "wav_quiet").glob("*.wav"))
-        negatives += sorted(
-            p
-            for p in (TRAIN_DATA / "wav_negative").glob("*.wav")
-            if p.name not in _MISLABELED_NEGATIVES
-        )
+        negatives += sorted((TRAIN_DATA / "wav_negative").glob("*.wav"))
         triggered = []
         for path in negatives:
             engine.reset()
