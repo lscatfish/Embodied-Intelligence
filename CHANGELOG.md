@@ -19,20 +19,28 @@
 - 新增放置自动补偿校正（issue #265）：全局层 + 按托盘残差层的双层递推经验 + 六块双模式标定会话，CLI 与 GUI 全栈（PR #266）。
 - 新增吸盘垂直度标定会话全栈：垂直度测量与标定 + CLI + GUI 页面（issue #268）。
 - 抓取就近对正与垂直度校正在位姿合成中的应用（issue #268）。
+- KWS 唤醒词测试样本入库（git-lfs 追踪）并补充模型获取说明（kws/README.md，PR #271）。
+- tests/speech 共享测试 fixture（conftest：dummy_speech_config + engine_env，PR #271）。
 
 ### Changed
 - 放置补偿 yaw 误差口径重定义为块-框相对角，schema v2 自动失效旧经验并增强回归诊断与日志观测性（issue #268）。
+- 意图分类提示词拓展口语触发词（"帮我看看周围有什么东西"等），拓展小模型业务边界（PR #271）。
+- pytest 并发进程数 6 → 8（PR #271）。
 
 ### Fixed
 - 修复盒子端回声抑制漂移：播放完成后追加 VAD 抑制窗口（issue #237 bug 2）。
 - 修复机械臂探活连续失败判离线，消除"能重连但不响应"时状态条假绿。
 - 修正 waypoint 文件位置与释放稳定时间参数。
+- 修复 ai_live 冒烟测试被模块级图片 skipif 连坐的问题：纯文本意图用例此前从未真实运行，改用入库测试集照片与回放管线真实触发文本后恢复守卫（PR #271）。
 
 ### Removed
 - 移除 AUBO PE 逐轮抓取放置程序及其注释版（PR #267）。
 - 移除 Handoff 视觉/执行误差线文档。
 - 移除最小 TCP 客户端示例代码。
 - 删除不再需要的环境配置文件 .env.save。
+- 删除零调用者的兼容 shim（migrate_calibration_storage）与配套迁移测试（PR #271）。
+- 删除已无消费方的死 API（detect_pixels / load_thresholds / average_detections）与死函数（compose_place_corrections）及背书测试（PR #271）。
+- 删除永远跳过的 test_integration_real.py（数据目录缺失 + 恒等点对恒真断言，PR #271）。
 
 ## [0.5.0] - 2026-08-05
 
