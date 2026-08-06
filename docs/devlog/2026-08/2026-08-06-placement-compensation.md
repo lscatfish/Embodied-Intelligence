@@ -63,3 +63,14 @@
 - 上机验证：学习 3 轮 → 验证模式逐块 <0.4mm/均值 <0.3mm 验收。
 - 操作规程：托盘被动过 → 跑一轮学习即可自愈（平移靠现测天然免疫）。
 - 样本带全量特征落盘，为将来离线 ML（漂移/抓取点相关性）留数据；本票不引入 ML 框架。
+
+## 追加：预存失败用例修复（b29c6fd）
+
+- 现象：`tests/vision/test_review_fixes.py::test_confirm_stores_real_pixel_coords`
+  失败（sweep 点记 skipped）。经净基线（stash）复跑证实与本票无关，为预存失败。
+- 根因：测试未隔离颜色档案目录，读到机器 `runtime_config/calibration/colors/`
+  真机采集的 source_area_obs RED 档案（面积窗 ~85000px、S∈[54,146]）；
+  合成图色块（60×60=3600px、S=255）被 PROFILE_THEN_DEFAULT 档案优先策略拒检。
+  昨日全绿是因为当时档案尚未采集/环境不同——测试隔离漏洞一直潜伏。
+- 修复：给 create_router 注入空档案目录的 DetectionService，恢复"无档案走默认阈值"原意。
+- 结果：全量 1086 通过、8 跳过、0 失败（首次真正全绿）。生产行为不受影响。
