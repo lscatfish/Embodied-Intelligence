@@ -1,4 +1,4 @@
-"""OpenCVDetectBackend 颜色档案接线：按观察位编译 profile、热更新、detect_pixels 标记。"""
+"""OpenCVDetectBackend 颜色档案接线：按观察位编译 profile、热更新。"""
 
 from __future__ import annotations
 
@@ -41,22 +41,6 @@ class TestBackendColorProfile:
 
         dets_default = backend._detect_sync(str(img_path), "BLUE", "wp2")
         assert len(dets_default) == 2  # 默认规则下碎片（144px² ≥ 100）照样检出
-
-    def test_detect_pixels_marks_profile_state(self, tmp_path):
-        """detect_pixels 返回 (检测结果, "calibrated"|"default")。"""
-        img_path = tmp_path / "00_test.jpeg"
-        _write_image(img_path)
-        store = ColorProfileStore(base_dir=tmp_path / "colors")
-        store.add_sample("wp1", "BLUE", _blue_sample())
-        backend = OpenCVDetectBackend(image_dir=str(tmp_path), color_profiles=store)
-        image = cv2.imread(str(img_path))
-
-        _, state = backend.detect_pixels(image, "BLUE", "wp1")
-        assert state == "calibrated"
-        _, state2 = backend.detect_pixels(image, "BLUE", "wp2")
-        assert state2 == "default"
-        _, state3 = backend.detect_pixels(image, "BLUE", None)
-        assert state3 == "default"
 
     def test_reload_refreshes_color_profile(self, tmp_path):
         """档案文件变更后 reload(waypoint) 使新档案生效（免重启）。"""

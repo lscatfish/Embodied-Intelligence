@@ -23,7 +23,6 @@ from embodied_agent.calibration.placement import (
     RigidCorrection,
     _quaternion_inverse,
     _rotate_vector,
-    apply_correction,
 )
 from embodied_agent.robot.pose import RobotPose
 
@@ -77,20 +76,6 @@ def derive_compensation(raw_pose: RobotPose, *, dx_m: float, dy_m: float, yaw_de
     translation = _rotate_vector(inverse, (dx_m, dy_m, 0.0))
     yaw_quaternion = _yaw_quaternion(math.radians(yaw_deg))
     return RigidCorrection(translation=translation, quaternion=yaw_quaternion)
-
-
-def compose_place_corrections(
-    raw_pose: RobotPose,
-    mean_correction: RigidCorrection,
-    global_correction: RigidCorrection | None,
-    tray_correction: RigidCorrection | None,
-) -> RobotPose:
-    """三层串联合成：T_raw ∘ ΔT_mean ∘ ΔC_A ∘ ΔC_B。None 层按单位修正处理。"""
-    pose = apply_correction(raw_pose, mean_correction)
-    for correction in (global_correction, tray_correction):
-        if correction is not None:
-            pose = apply_correction(pose, correction)
-    return pose
 
 
 @dataclass(frozen=True)
@@ -269,7 +254,6 @@ __all__ = [
     "REGRESSION_SIGNIFICANCE_MM",
     "CompensationDeviation",
     "CompensationEstimator",
-    "compose_place_corrections",
     "derive_compensation",
     "frame_yaw_error_deg",
     "grip_angle_regression",
