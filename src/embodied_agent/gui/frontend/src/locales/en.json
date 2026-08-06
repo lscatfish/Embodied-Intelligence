@@ -519,6 +519,10 @@
     "globalValue": "Global experience",
     "tray": "Tray",
     "residual": "Residual (after global)",
-    "resetExperience": "Reset experience"
+    "resetExperience": "Reset experience",
+    "deltaTMean": "Current 6-DoF ΔT_mean",
+    "verdictPass": "Acceptance passed",
+    "verdictFail": "Acceptance failed",
+    "verdictDetail": "max {max}mm / mean {mean}mm"
   }
 }

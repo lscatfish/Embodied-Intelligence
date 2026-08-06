@@ -519,6 +519,10 @@
     "globalValue": "全局经验",
     "tray": "托盘",
     "residual": "残差（扣全局后）",
-    "resetExperience": "清空经验"
+    "resetExperience": "清空经验",
+    "deltaTMean": "当前六自由度 ΔT_mean",
+    "verdictPass": "验收通过",
+    "verdictFail": "验收未通过",
+    "verdictDetail": "最大 {max}mm / 均值 {mean}mm"
   }
 }

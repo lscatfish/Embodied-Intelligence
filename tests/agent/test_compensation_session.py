@@ -46,6 +46,10 @@ class FakeRobot:
     def waypoint_readiness(self, names):
         return [{"kind": "waypoint", "name": name, "ok": True, "reason": None} for name in names]
 
+    def compute_place_target_for_tray(self, target, tray_key=None):
+        # 测试口径：无 ΔT_mean/补偿，指令位姿 = 目标坐标 + 单位姿态
+        return RobotPose(x=target.x, y=target.y, z=target.z)
+
 
 class FakeMotion:
     def __init__(self):

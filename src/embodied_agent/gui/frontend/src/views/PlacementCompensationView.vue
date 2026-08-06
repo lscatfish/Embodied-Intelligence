@@ -6,6 +6,12 @@
 
     <section v-if="stage === 'idle'" class="panel">
       <h3>{{ $t('compensation.ready') }}</h3>
+      <p v-if="view.delta_t_mean">{{ $t('compensation.deltaTMean') }}：<span class="mono">{{ fmt([...view.delta_t_mean.translation_mm, view.delta_t_mean.angle_deg]) }}</span></p>
+      <ul v-if="precheck.length" class="precheck">
+        <li v-for="(item, index) in precheck" :key="index" :class="item.ok ? 'ok' : 'fail'">
+          {{ item.kind }}{{ item.scope ? '/' + item.scope : '' }}：{{ item.ok ? '✓' : (item.reason || '✗') }}
+        </li>
+      </ul>
       <div class="selectors">
         <label>{{ $t('compensation.mode') }}
           <select v-model="mode">
@@ -19,7 +25,7 @@
           </select>
         </label>
       </div>
-      <button class="primary" :disabled="busy" @click="start">{{ $t('compensation.start') }}</button>
+      <button class="primary" :disabled="busy || !precheckAllOk" @click="start">{{ $t('compensation.start') }}</button>
     </section>
 
     <section v-else-if="stage === 'running'" class="panel">
@@ -39,6 +45,11 @@
     <section v-else-if="stage === 'complete'" class="panel">
       <h3>{{ $t('compensation.complete') }}</h3>
       <p>{{ $t('compensation.completeHint') }}</p>
+      <p v-if="view.verify_verdict" :class="view.verify_verdict.passed ? 'verdict pass' : 'verdict fail'">
+        {{ view.verify_verdict.passed ? $t('compensation.verdictPass') : $t('compensation.verdictFail') }}
+        （{{ $t('compensation.verdictDetail', { max: view.verify_verdict.max_mm.toFixed(2), mean: view.verify_verdict.mean_mm.toFixed(2) }) }}）
+      </p>
+      <p v-if="view.session_dir" class="mono">{{ view.session_dir }}</p>
       <button :disabled="busy" @click="refresh">{{ $t('compensation.back') }}</button>
     </section>
 
@@ -73,7 +84,8 @@ import { useI18n } from 'vue-i18n'
 import { api } from '../api.js'
 
 const { t } = useI18n()
-const view = reactive({ stage: 'idle', sample_count: 0, round_index: 0, rounds_total: 0, mapping: {}, experience: {} })
+const view = reactive({ stage: 'idle', sample_count: 0, round_index: 0, rounds_total: 0, mapping: {}, experience: {}, delta_t_mean: null, verify_verdict: null, session_dir: '' })
+const precheck = ref([])
 const mode = ref('learn')
 const rounds = ref(3)
 const busy = ref(false)
@@ -82,6 +94,7 @@ let timer = null
 
 const stage = computed(() => view.stage)
 const experience = computed(() => view.experience || {})
+const precheckAllOk = computed(() => precheck.value.length > 0 && precheck.value.every((item) => item.ok))
 const trayRows = computed(() => Object.entries(experience.value.trays || {}).map(([key, value]) => ({ key, value })))
 const mappingText = computed(() => Object.entries(view.mapping || {}).map(([block, tray]) => `${colorName(block)}→${colorName(tray)}`).join('、'))
 
@@ -99,6 +112,9 @@ async function refresh() {
   try {
     Object.assign(view, await api.placementCompensationStatus())
     error.value = view.error && view.stage !== 'idle' ? view.error : ''
+    if (view.stage === 'idle') {
+      precheck.value = await api.placementCompensationPrecheck()
+    }
   } catch (exc) {
     error.value = String(exc.message || exc)
   }
@@ -144,4 +160,9 @@ onUnmounted(() => clearInterval(timer))
 button { margin-right: 8px; }
 table { border-collapse: collapse; margin: 8px 0; }
 td, th { border: 1px solid var(--border, #ccc); padding: 4px 10px; }
+.precheck { list-style: none; padding: 0; margin: 8px 0; }
+.precheck li.ok { color: #15803d; }
+.precheck li.fail { color: #b91c1c; }
+.verdict.pass { color: #15803d; font-weight: bold; }
+.verdict.fail { color: #b91c1c; font-weight: bold; }
 </style>

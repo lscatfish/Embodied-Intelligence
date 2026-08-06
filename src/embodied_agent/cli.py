@@ -366,6 +366,7 @@ def serve() -> None:
         motion=motion_manager,
         is_task_busy=lambda: gui.get_state() != "idle",
         operation_gate=gui.robot_operation_gate,
+        mean_correction_reader=placement_correction.current_correction,
         logger=gui.logger,
     )
     robot_service.set_compensation_provider(placement_compensation.compensation_provider)

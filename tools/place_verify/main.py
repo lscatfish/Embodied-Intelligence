@@ -39,26 +39,13 @@ def _build_correction_provider(robot, catalog_root=None):
     """
     from embodied_agent.calibration.compensation import CompensationDeviation
     from embodied_agent.calibration.compensation_store import PlacementCompensationStore
-    from embodied_agent.calibration.homography_catalog import (
-        CALIB_DIR,
-        PURPOSE_TRAY_BLOCK_TOP,
-        PURPOSE_TRAY_FLOOR,
-        HomographyCatalog,
-    )
-    from embodied_agent.calibration.placement import PlacementCorrectionStore
+    from embodied_agent.calibration.homography_catalog import CALIB_DIR, HomographyCatalog
+    from embodied_agent.calibration.placement import PlacementCorrectionStore, resolve_layer_fingerprints
 
     catalog = HomographyCatalog(catalog_root or CALIB_DIR)
 
-    def _fingerprint(waypoint: str, purpose: str | None = None) -> str:
-        """单作用域默认层指纹（与 PlacementCorrectionService.layer_fingerprints 同一解析路径）。"""
-        return catalog.inspect(waypoint).scope(purpose).resolve().fingerprint
-
     try:
-        fingerprints = {
-            "source": _fingerprint(SOURCE_WAYPOINT),
-            "tray_floor": _fingerprint(TARGET_WAYPOINT, PURPOSE_TRAY_FLOOR),
-            "tray_block_top": _fingerprint(TARGET_WAYPOINT, PURPOSE_TRAY_BLOCK_TOP),
-        }
+        fingerprints = resolve_layer_fingerprints(catalog, SOURCE_WAYPOINT, TARGET_WAYPOINT)
     except (LookupError, ValueError) as exc:
         raise PlaceVerifySessionError(f"三类默认标定未全部就绪，ΔT_mean 指纹绑定失败: {exc}") from exc
     store = PlacementCorrectionStore()

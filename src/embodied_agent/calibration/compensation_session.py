@@ -15,6 +15,7 @@ import asyncio
 import math
 import random
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
@@ -26,11 +27,8 @@ from embodied_agent.calibration.compensation import (
     yaw_error_deg,
 )
 from embodied_agent.calibration.compensation_store import PlacementCompensationStore
-from embodied_agent.calibration.homography_catalog import (
-    PURPOSE_TRAY_BLOCK_TOP,
-    PURPOSE_TRAY_FLOOR,
-    HomographyCatalog,
-)
+from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, HomographyCatalog
+from embodied_agent.calibration.placement import resolve_layer_fingerprints
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
@@ -45,6 +43,7 @@ RECHECK_TOLERANCE_M = 0.02
 VERIFY_PER_BLOCK_LIMIT_MM = 0.4
 VERIFY_MEAN_LIMIT_MM = 0.3
 MIN_ACCEPTED_SAMPLES = 4
+LARGE_RESIDUAL_MM = 3.0
 
 
 class CompensationStage(Enum):
@@ -95,6 +94,7 @@ class PlacementCompensationService:
         is_task_busy: Callable[[], bool],
         operation_gate: RobotOperationGate | None = None,
         vision=None,
+        mean_correction_reader: Callable[[], Any] | None = None,
         logger=None,
     ) -> None:
         self._robot = robot
@@ -116,6 +116,8 @@ class PlacementCompensationService:
             self._vision = VisionService(vm, backend, self._world, logger=None)
         self._samples: list[dict[str, Any]] = []
         self._round_mappings: list[dict[str, str]] = []
+        self._mean_correction_reader = mean_correction_reader
+        self._last_verdict: dict[str, Any] | None = None
         marker = self._store.load_session_marker()
         self._session = CompensationSession(
             stage=CompensationStage.RECOVERY_REQUIRED if marker else CompensationStage.IDLE,
@@ -124,6 +126,8 @@ class PlacementCompensationService:
         )
         self._lock = asyncio.Lock()
         self._cancel_requested = asyncio.Event()
+        self._round_finished = asyncio.Event()
+        self._round_finished.set()
         if marker and self._operation_gate is not None:
             self._operation_gate.acquire("compensation")
         self.refresh_state()
@@ -132,20 +136,13 @@ class PlacementCompensationService:
 
     def layer_fingerprints(self) -> dict[str, str]:
         try:
-            source = self._catalog.inspect(SOURCE_WAYPOINT).scope().resolve()
-            tray_floor = self._catalog.inspect(TARGET_WAYPOINT).scope(PURPOSE_TRAY_FLOOR).resolve()
-            tray_top = self._catalog.inspect(TARGET_WAYPOINT).scope(PURPOSE_TRAY_BLOCK_TOP).resolve()
+            return resolve_layer_fingerprints(self._catalog, SOURCE_WAYPOINT, TARGET_WAYPOINT)
         except (LookupError, ValueError) as exc:
             raise CompensationSessionError(
                 "三类默认 N 点标定未全部就绪，且 Homography 不允许回退",
                 status_code=409,
                 reason="homography_not_ready",
             ) from exc
-        return {
-            "source": source.fingerprint,
-            "tray_floor": tray_floor.fingerprint,
-            "tray_block_top": tray_top.fingerprint,
-        }
 
     def refresh_state(self) -> dict[str, Any]:
         """重建经验内存快照（启动/每次学习落盘/启停切换后调用）。"""
@@ -161,7 +158,7 @@ class PlacementCompensationService:
         """robot 热路径读取器：tray_key → 世界系 (ΔC_A, ΔC_B) 偏差。指纹不匹配或层停用给零偏差。"""
         zero = CompensationDeviation()
         state = self._state
-        if not tray_key or state["layer_fingerprints"] != self._fingerprints:
+        if not tray_key or not state["layer_fingerprints"] or state["layer_fingerprints"] != self._fingerprints:
             return (zero, zero)
         estimator: CompensationEstimator = state["estimator"]
         global_deviation = estimator.global_deviation() if state["global_active"] else zero
@@ -280,7 +277,9 @@ class PlacementCompensationService:
             self._session.session_dir = str(session_dir)
             self._session.round_index = 1
             self._session_fingerprints = fingerprints
+            self._last_verdict = None
             await self._persist_marker()
+        self._round_finished.clear()
         try:
             await self._run_round()
         except Exception as exc:
@@ -288,6 +287,8 @@ class PlacementCompensationService:
             if isinstance(exc, CompensationSessionError):
                 raise
             raise CompensationSessionError(str(exc), status_code=500, reason="round_failed") from exc
+        finally:
+            self._round_finished.set()
         self._advance_or_wait()
         return self.session_view()
 
@@ -302,6 +303,7 @@ class PlacementCompensationService:
             self._session.stage = CompensationStage.RUNNING
             self._session.round_index += 1
             await self._persist_marker()
+        self._round_finished.clear()
         try:
             await self._run_round()
         except Exception as exc:
@@ -309,20 +311,26 @@ class PlacementCompensationService:
             if isinstance(exc, CompensationSessionError):
                 raise
             raise CompensationSessionError(str(exc), status_code=500, reason="round_failed") from exc
+        finally:
+            self._round_finished.set()
         self._advance_or_wait()
         return self.session_view()
 
     @logged("placement_compensation")
     async def cancel(self) -> dict[str, Any]:
-        """安全取消：持块时先释放再回原点（人工目击下执行）。"""
+        """安全取消：执行中轮次先等其到达检查点完成收尾（避免与运动序列交错）。"""
         async with self._lock:
             session = self._session
             if session.stage not in (CompensationStage.RUNNING, CompensationStage.WAITING_RESET):
                 raise CompensationSessionError("当前会话不可取消", status_code=409, reason="not_cancellable")
+            was_running = session.stage is CompensationStage.RUNNING
             self._cancel_requested.set()
-        session = self._session
+        if was_running:
+            # start/confirm_reset 侧的检查点会抛取消错误并执行 _abort 收尾，这里只等不重复清理
+            await self._round_finished.wait()
+            return self.session_view()
         try:
-            if session.held:
+            if self._session.held:
                 await self._robot.release()
             if self._motion is not None:
                 await self._motion.return_home()
@@ -426,6 +434,7 @@ class PlacementCompensationService:
             "tray_key": tray_key,
             "mode": session.mode,
             "status": "ok",
+            "timestamp": datetime.now().isoformat(),
         }
         motion = self._motion
         try:
@@ -446,11 +455,13 @@ class PlacementCompensationService:
                 return
             sample["pick_angle_deg"] = block.angle
 
-            # 3. 抓取 → 放置（三层串联由 place_at(tray_key=...) 内部生效）
+            # 3. 抓取 → 放置（三层串联由 place_at(tray_key=...) 内部生效；指令位姿同口径记录）
+            place_target = tray.to_place_target()
+            commanded_pose = self._robot.compute_place_target_for_tray(place_target, tray_key)
             session.held = True
             await self._persist_marker()
             await motion.pick_block(block.to_pick_target())
-            await motion.place_block(tray.to_place_target(), tray_key=tray_key)
+            await motion.place_block(place_target, tray_key=tray_key)
             session.held = False
             await self._persist_marker()
             if self._world is not None:
@@ -486,8 +497,21 @@ class PlacementCompensationService:
             tray_frame = self._select_nearest(batches[tray_color].objects, tray.x, tray.y)
             sample.update(
                 {
-                    "commanded": {"x_mm": tray.x * 1000.0, "y_mm": tray.y * 1000.0, "z_mm": tray.z * 1000.0},
-                    "actual": {"x_mm": actual.x * 1000.0, "y_mm": actual.y * 1000.0, "yaw_deg": actual.angle},
+                    "commanded": {
+                        "x_mm": tray.x * 1000.0,
+                        "y_mm": tray.y * 1000.0,
+                        "z_mm": tray.z * 1000.0,
+                        "yaw_deg": math.degrees(commanded_pose.rz),
+                        "pose": {
+                            name: getattr(commanded_pose, name) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")
+                        },
+                    },
+                    "actual": {
+                        "x_mm": actual.x * 1000.0,
+                        "y_mm": actual.y * 1000.0,
+                        "z_mm": getattr(actual, "z", None),
+                        "yaw_deg": actual.angle,
+                    },
                     "deviation": {
                         "dx_mm": dx * 1000.0,
                         "dy_mm": dy * 1000.0,
@@ -556,6 +580,13 @@ class PlacementCompensationService:
         state = self._state
         estimator: CompensationEstimator = state["estimator"]
         global_dev = estimator.global_deviation()
+        delta_t_mean = None
+        if self._mean_correction_reader is not None:
+            correction = self._mean_correction_reader()
+            delta_t_mean = {
+                "translation_mm": [value * 1000.0 for value in correction.translation],
+                "angle_deg": correction.angle_deg,
+            }
         return {
             "stage": session.stage.value,
             "mode": session.mode,
@@ -568,6 +599,8 @@ class PlacementCompensationService:
             "error": session.error,
             "session_dir": session.session_dir,
             "sample_count": len(self._samples),
+            "delta_t_mean": delta_t_mean,
+            "verify_verdict": self._last_verdict,
             "experience": {
                 "fingerprints_match": state["layer_fingerprints"] == self._fingerprints
                 and bool(state["layer_fingerprints"]),
@@ -583,8 +616,10 @@ class PlacementCompensationService:
 
     def _report_meta(self) -> dict[str, Any]:
         session = self._session
-        accepted = [s for s in self._samples if s.get("status") == "ok"]
-        magnitudes = [s["deviation"]["magnitude_mm"] for s in accepted if "deviation" in s]
+        accepted = [s for s in self._samples if s.get("status") == "ok" and "deviation" in s]
+        magnitudes = [s["deviation"]["magnitude_mm"] for s in accepted]
+        dx_values = [s["deviation"]["dx_mm"] for s in accepted]
+        dy_values = [s["deviation"]["dy_mm"] for s in accepted]
         verify_verdict = None
         if session.mode == "verify" and magnitudes:
             verify_verdict = {
@@ -595,6 +630,17 @@ class PlacementCompensationService:
                 "passed": max(magnitudes) < VERIFY_PER_BLOCK_LIMIT_MM
                 and sum(magnitudes) / len(magnitudes) < VERIFY_MEAN_LIMIT_MM,
             }
+        self._last_verdict = verify_verdict
+        warnings: list[str] = []
+        if session.mode == "learn":
+            accepted_count = sum(1 for s in accepted if s.get("accepted"))
+            if accepted_count < MIN_ACCEPTED_SAMPLES:
+                warnings.append(f"生效样本仅 {accepted_count} 条（< {MIN_ACCEPTED_SAMPLES}），经验不可靠，建议加轮")
+            if magnitudes and sum(magnitudes) / len(magnitudes) > LARGE_RESIDUAL_MM:
+                warnings.append(
+                    f"残余偏置均值 {sum(magnitudes) / len(magnitudes):.2f}mm 异常大，"
+                    "建议重做六自由度校正（补偿层吃不掉的可能是残余 roll/pitch 倾斜）"
+                )
         return {
             "mode": session.mode,
             "rounds": session.rounds_total,
@@ -602,6 +648,11 @@ class PlacementCompensationService:
             "tray_colors": list(session.tray_colors),
             "round_mappings": self._round_mappings,
             "verify_verdict": verify_verdict,
+            "warnings": warnings,
+            "axis_spread": {
+                "std_dx_mm": _std(dx_values),
+                "std_dy_mm": _std(dy_values),
+            },
             "learn_note": None
             if session.mode == "verify"
             else "学习模式：轮内前期样本带收敛前残差，验收应另跑验证模式",
@@ -647,6 +698,13 @@ def _format_mapping(mapping: dict[str, str]) -> str:
     return "、".join(f"{to_zh(block)}→{to_zh(tray)}" for block, tray in mapping.items())
 
 
+def _std(values: list[float]) -> float | None:
+    if len(values) < 2:
+        return None
+    mean = sum(values) / len(values)
+    return math.sqrt(sum((value - mean) ** 2 for value in values) / (len(values) - 1))
+
+
 def render_session_report(samples: list[dict[str, Any]], *, meta: dict[str, Any]) -> str:
     """会话报告（report.txt）：逐块明细 + 统计 + 验证模式验收判定。"""
     lines = ["放置自动补偿会话报告（issue #265）", "=" * 46]
@@ -677,6 +735,11 @@ def render_session_report(samples: list[dict[str, Any]], *, meta: dict[str, Any]
             f"（最大 {verdict['max_mm']:.2f}mm < {verdict['per_block_limit_mm']}mm，"
             f"均值 {verdict['mean_mm']:.2f}mm < {verdict['mean_limit_mm']}mm）"
         )
+    spread = meta.get("axis_spread") or {}
+    if spread.get("std_dx_mm") is not None:
+        lines.append(f"分轴散布: std_dx {spread['std_dx_mm']:.2f}mm / std_dy {spread['std_dy_mm']:.2f}mm")
+    for warning in meta.get("warnings") or []:
+        lines.append(f"警告: {warning}")
     if meta.get("learn_note"):
         lines.append("")
         lines.append(f"注: {meta['learn_note']}")
