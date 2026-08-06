@@ -27,6 +27,8 @@ import time
 _PROBE_TIMEOUT_S = 2.0
 # connect 失败后的冷却期（秒）：期内不再真连、快速失败；硬件恢复最多晚一个冷却期被发现
 _CONNECT_COOLDOWN_S = 5.0
+# 连续通信失败达到该次数后，探活无视"锁被占用"捷径直接判离线（防重连风暴假绿灯）
+_PROBE_OFFLINE_FAILURES = 2
 
 
 class TcpLineClient:
@@ -47,6 +49,8 @@ class TcpLineClient:
         # 连接冷却状态：最近一次 connect 失败时刻（monotonic）+ 真连进行中标志
         self._connect_failed_at: float | None = None
         self._connect_in_progress = False
+        # 连续通信失败计数：成功清零；探活据此识破"能重连但命令全失败"的假在线
+        self._consecutive_comm_failures = 0
 
     # ─── 连接生命周期（共性） ───
 
@@ -149,7 +153,13 @@ class TcpLineClient:
         连接（运动/拍照等可能远超 2s），判在线，既不干扰业务也不误判离线；writer
         不在 = 占用方正卡在 _open() 重连里 = 连接已断，判离线——否则调试页 250ms
         轮询在机械臂断电时近乎持续卡重连持锁，状态条会常亮假绿灯（实际从未连通）。
+
+        重连风暴例外：对端"TCP 能连上但连上即断、不响应命令"（臂上 Lua 停摆）时，
+        高频轮询同样持续持锁且 writer 常在（刚重连上），上面的捷径会常亮假绿。
+        故连续通信失败达到阈值后无视锁状态直接判离线；任一事务成功即清零恢复原语义。
         """
+        if self._consecutive_comm_failures >= _PROBE_OFFLINE_FAILURES:
+            return False
         # 锁被占用：writer 在 = 连接正被业务使用 = 在线；writer 不在 = 卡在重连 = 离线
         if self._cmd_lock.locked():
             return self.is_connected
@@ -182,6 +192,8 @@ class TcpLineClient:
         """
         reason = self._connect_blocked_reason()
         if reason is not None:
+            # 冷却/连接中 = 最近已有连接失败：同样计入连续失败，探活口径与实况一致
+            self._consecutive_comm_failures += 1
             raise ConnectionError(f"无法连接 {self._host}:{self._port}: {reason}")
         async with self._cmd_lock:
             if self._writer is None or self._reader is None:
@@ -190,7 +202,7 @@ class TcpLineClient:
                 raise ConnectionError(f"{self._host}:{self._port} 未连接")
             task = asyncio.create_task(self._do_transact(cmd, timeout))
             try:
-                return await asyncio.shield(task)
+                result = await asyncio.shield(task)
             except asyncio.CancelledError:
                 # 外层被取消：锁继续持有，等 shield 内事务把响应读完（流保持一致）
                 try:
@@ -203,7 +215,10 @@ class TcpLineClient:
                 raise
             except (OSError, ConnectionError, asyncio.TimeoutError, ValueError) as exc:
                 await self._close_conn_if_current(task)
+                self._consecutive_comm_failures += 1
                 raise ConnectionError(f"{self._host}:{self._port} 通信失败: {exc}") from exc
+            self._consecutive_comm_failures = 0
+            return result
 
     async def _do_transact(self, cmd: str, timeout: float | None) -> str:
         """实际收发：记录当前 writer 供代次校验，调 _transact_line，再 _parse_response。

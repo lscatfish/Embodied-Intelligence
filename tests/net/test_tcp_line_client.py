@@ -249,3 +249,45 @@ class TestProbeTemplate:
             assert client.is_connected is True  # 未断连
 
         await client.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_probe_false_after_consecutive_failures_despite_lock(self):
+        """重连风暴假绿回归：对端 TCP 能连上但连上即断、不响应命令（臂上 Lua 停摆）。
+
+        高频轮询持续持锁且 writer 常在（刚重连上），旧捷径会常亮假绿；
+        连续通信失败达阈值后探活必须无视锁状态判离线。
+        """
+
+        async def _drop(reader, writer):
+            writer.close()
+
+        server = await asyncio.start_server(_drop, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        client = _EchoLineClient("127.0.0.1", port, timeout=2.0)
+        await client._open()  # TCP 建连成功（对端接受连接）
+        assert client.is_connected is True
+
+        for _ in range(2):  # 连续两次通信失败（对端连上即断）
+            assert await client.probe() is False
+
+        await client._open()  # 再次重连成功：writer 存在（风暴现场）
+        async with client._cmd_lock:
+            assert client.is_connected is True
+            assert await client.probe() is False  # 无修复时此处为 True（假绿）
+
+        server.close()
+
+    @pytest.mark.asyncio
+    async def test_success_clears_failure_count_restores_lock_shortcut(self, echo_server):
+        """任一事务成功清零连续失败计数，持锁捷径恢复原语义（不误伤长运动命令）。"""
+        client = _EchoLineClient("127.0.0.1", echo_server, timeout=2.0)
+        client._consecutive_comm_failures = 2
+
+        reply = await client._send_locked("PING")  # 业务事务成功 → 清零
+        assert reply.strip() == "PONG"
+        assert client._consecutive_comm_failures == 0
+
+        async with client._cmd_lock:
+            assert await client.probe() is True  # 恢复"持锁 + writer 在 = 在线"
+
+        await client.disconnect()
