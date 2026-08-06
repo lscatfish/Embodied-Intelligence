@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from unittest.mock import AsyncMock
 
 import pytest
@@ -9,7 +10,7 @@ import pytest
 from embodied_agent.calibration.compensation import CompensationDeviation
 from embodied_agent.calibration.placement import RigidCorrection, quaternion_angle_deg
 from embodied_agent.config import AppConfig
-from embodied_agent.robot.pose import PickTarget, RobotPose
+from embodied_agent.robot.pose import PickTarget, RobotPose, rpy_to_quaternion
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.speed import PickPlaceSpeeds, SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
@@ -134,12 +135,13 @@ class TestPickAt:
         assert mock_client.grip.await_count == 1
         assert mock_client.ascend.await_count == 1
 
-        # 验证调用顺序
+        # 验证调用顺序（get_pose 是就近对正参照读取，issue #268；运动序列紧随其后）
         calls = mock_client.method_calls
-        assert calls[0][0] == "movel"
-        assert calls[1][0] == "descend"
-        assert calls[2][0] == "grip"
-        assert calls[3][0] == "ascend"
+        assert calls[0][0] == "get_pose"
+        assert calls[1][0] == "movel"
+        assert calls[2][0] == "descend"
+        assert calls[3][0] == "grip"
+        assert calls[4][0] == "ascend"
 
     @pytest.mark.asyncio
     async def test_hover_above_work_z(self, service, mock_client, config):
@@ -282,6 +284,85 @@ class TestPoseComposition:
         service.set_placement_correction_provider(lambda: RigidCorrection((0.0, 0.0, 0.01)))
         pose = service.compute_pick_target(_target(z=0.05))
         assert pose.z == pytest.approx(0.05)
+
+    def test_pick_nearest_alignment_defaults_off(self, service):
+        """未提供当前 rz 时保持旧行为（rz = 规范角本身）。"""
+        pose = service.compute_pick_target(_target(angle_deg=20.0))
+        assert math.degrees(pose.rz) == pytest.approx(20.0)
+
+
+class TestPickNearestAlignment:
+    """抓取就近对正（issue #268）：{θ, θ±90°} 中选离当前法兰 rz 最近者，旋转恒 ≤45°。
+
+    物理等价依据：正方形块 90° 对称 + 放置 rz 固定 → 落点与偏置世界方向与选择无关。
+    """
+
+    def test_chooses_minus_90_equivalent_when_closer(self, service):
+        """从放置位（rz≈-89°）去抓 θ=20° 的块：-70° 比 20° 近（19° vs 109°）。"""
+        pose = service.compute_pick_target(_target(angle_deg=20.0), current_rz_rad=math.radians(-89.0))
+        assert math.degrees(pose.rz) == pytest.approx(-70.0)
+
+    def test_rotation_never_exceeds_45_deg(self, service):
+        for angle in range(-45, 45, 3):
+            for current in range(-180, 180, 7):
+                pose = service.compute_pick_target(
+                    _target(angle_deg=float(angle)), current_rz_rad=math.radians(float(current))
+                )
+                diff = (math.degrees(pose.rz) - current + 180.0) % 360.0 - 180.0
+                assert abs(diff) <= 45.0 + 1e-9
+
+    def test_tie_prefers_canonical_angle(self, service):
+        """等距时保持规范角（不引入无谓旋转）。"""
+        pose = service.compute_pick_target(_target(angle_deg=0.0), current_rz_rad=math.radians(45.0))
+        assert math.degrees(pose.rz) == pytest.approx(0.0)
+
+    def test_wraps_across_180_boundary(self, service):
+        # θ=-40° 的四候选 {-40, -130, 50, 140}：ref=179° 最近的是 140°（环绕差 39°）
+        pose = service.compute_pick_target(_target(angle_deg=-40.0), current_rz_rad=math.radians(179.0))
+        assert math.degrees(pose.rz) == pytest.approx(140.0)
+
+    @pytest.mark.asyncio
+    async def test_pick_at_uses_current_pose_for_nearest_alignment(self, service, mock_client):
+        """pick_at 以当前实测位姿 rz 为参照选择对正角（消除 >90° 行进旋转）。"""
+        # 真机下视姿态的欧拉约定：翻转由 rx 承载（rx≈±180°, ry≈0°），rz 干净提取
+        qw, qx, qy, qz = rpy_to_quaternion(math.pi, 0.0, math.radians(-89.0))
+        mock_client.get_pose.return_value = RobotPose(x=0.3, y=0.0, z=0.15, qw=qw, qx=qx, qy=qy, qz=qz)
+        await service.pick_at(_target(angle_deg=20.0))
+        hover = mock_client.movel.call_args[0][0]
+        assert math.degrees(hover.rz) == pytest.approx(-70.0)
+
+
+class TestVerticalityApplication:
+    """垂直度校正 ΔR 在抓取/放置合成中的应用（issue #268/#254）。"""
+
+    @staticmethod
+    def _tilt_correction(deg: float = 2.0) -> RigidCorrection:
+        half = math.radians(deg) / 2.0
+        return RigidCorrection(quaternion=(math.cos(half), math.sin(half), 0.0, 0.0))
+
+    def test_pick_applies_verticality_when_provider_set(self, service):
+        service.set_verticality_provider(self._tilt_correction)
+        with_correction = service.compute_pick_target(_target(angle_deg=10.0))
+        service.set_verticality_provider(None)
+        baseline = service.compute_pick_target(_target(angle_deg=10.0))
+        assert quaternion_angle_deg(with_correction.quaternion, baseline.quaternion) == pytest.approx(2.0, abs=1e-9)
+        # 校正只改姿态，不改位置
+        assert (with_correction.x, with_correction.y, with_correction.z) == pytest.approx(
+            (baseline.x, baseline.y, baseline.z), abs=1e-12
+        )
+
+    def test_raw_place_applies_verticality(self, service):
+        service.set_verticality_provider(self._tilt_correction)
+        with_correction = service.compute_raw_place_target(_target())
+        service.set_verticality_provider(None)
+        baseline = service.compute_raw_place_target(_target())
+        assert quaternion_angle_deg(with_correction.quaternion, baseline.quaternion) == pytest.approx(2.0, abs=1e-9)
+
+    def test_none_correction_is_identity(self, service):
+        service.set_verticality_provider(lambda: None)
+        pose = service.compute_pick_target(_target(angle_deg=10.0))
+        service.set_verticality_provider(None)
+        assert pose.quaternion == pytest.approx(service.compute_pick_target(_target(angle_deg=10.0)).quaternion)
 
     def test_place_right_multiplies_local_six_dof_correction(self, service):
         correction = RigidCorrection((0.01, 0.0, 0.002), (0.999048222, 0.0, 0.0, 0.043619387))

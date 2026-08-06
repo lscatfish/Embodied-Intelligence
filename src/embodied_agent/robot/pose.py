@@ -91,3 +91,24 @@ def rpy_to_quaternion(roll: float, pitch: float, yaw: float) -> tuple[float, flo
     qy = cr * sp * cy + sr * cp * sy
     qz = cr * cp * sy - sr * sp * cy
     return (qw, qx, qy, qz)
+
+
+def nearest_square_alignment_rad(angle_rad: float, reference_rad: float) -> float:
+    """正方形 90° 旋转对称下，在 {θ, θ±90°, θ+180°} 中选离 reference 最近的角度（issue #268）。
+
+    四个候选间隔 90° 覆盖整圆，行进旋转恒 ≤45°，消除 >90° 大角度行进的撞击风险；
+    等距时保持 θ 不变。物理等价依据：正方形块 90° 对称 + 放置 rz 固定 →
+    落点与偏置世界方向与选择无关。
+    """
+
+    def _wrapped_distance(candidate: float) -> float:
+        return abs((candidate - reference_rad + math.pi) % (2.0 * math.pi) - math.pi)
+
+    best = angle_rad
+    best_distance = _wrapped_distance(angle_rad)
+    for k in (-1, 1, 2):
+        candidate = angle_rad + k * (math.pi / 2.0)
+        distance = _wrapped_distance(candidate)
+        if distance < best_distance - 1e-12:
+            best, best_distance = candidate, distance
+    return best
