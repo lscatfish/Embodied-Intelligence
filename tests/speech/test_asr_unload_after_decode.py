@@ -12,33 +12,16 @@ from embodied_agent.speech.pc_service import SpeechPipeline
 
 
 @pytest.fixture
-def pipeline(tmp_path):
-    config = SpeechConfig(
-        _env_file=None,
-        keyword_model_path=tmp_path / "dummy.table",
-        vad_model_path=tmp_path / "dummy.onnx",
-        asr_model_dir=tmp_path / "asr",
-        tts_model_path=tmp_path / "dummy_tts.onnx",
-        wakeup_reply_path=None,
-        asr_idle_unload_s=1.0,  # 启用解码后卸载
-    )
-    mock_asr = MagicMock()
-    mock_asr.init_asr_engine.return_value = True
-    mock_asr.decode.return_value = "开始任务一"
-    mock_session = MagicMock()
-    mock_session.push_chunk.return_value = "speech_end"
-    mock_session.get_audio.return_value = np.zeros(16000, dtype=np.float32)
-    mock_bus = MagicMock()
-    mock_bus.publish = AsyncMock()
-    with (
-        patch("embodied_agent.speech.pc_service.create_wake_word_engine", return_value=MagicMock()),
-        patch("embodied_agent.speech.pc_service.Qwen3ASR", return_value=mock_asr),
-        patch("embodied_agent.speech.pc_service.PiperTTS", return_value=MagicMock()),
-        patch("embodied_agent.speech.pc_service.RealtimeSession", return_value=mock_session),
-    ):
-        pipe = SpeechPipeline(config, mock_bus)
-        pipe._wakeup_enabled = False  # 跳过唤醒检测，直接走 VAD/ASR 路径
-        yield pipe, mock_asr, mock_bus
+def pipeline(dummy_speech_config, engine_env):
+    mocks, bus = engine_env
+    config = dummy_speech_config.model_copy(update={"asr_idle_unload_s": 1.0})  # 启用解码后卸载
+    mocks["asr"].init_asr_engine.return_value = True
+    mocks["asr"].decode.return_value = "开始任务一"
+    mocks["session"].push_chunk.return_value = "speech_end"
+    mocks["session"].get_audio.return_value = np.zeros(16000, dtype=np.float32)
+    pipe = SpeechPipeline(config, bus)
+    pipe._wakeup_enabled = False  # 跳过唤醒检测，直接走 VAD/ASR 路径
+    yield pipe, mocks["asr"], bus
 
 
 class TestUnloadAfterDecode:

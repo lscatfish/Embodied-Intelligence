@@ -1,53 +1,85 @@
 ---
 name: release-version
-description: 在 main 分支上完成一次正式版本发布：决定 bump 级别、更新 CHANGELOG、打附注标签并推送。
+description: 完成一次从 building 合并到 main 的版本发布：先在 building 上准备发布内容（CHANGELOG/版本/log），随集成 PR 合入 main，再打附注标签并推送。
 disable-model-invocation: true
 ---
 
 # release-version
 
-协助 release owner 完成一次从 `building` 合并后的 `main` 版本发布。调用时可以附带期望的 bump 级别，例如 `/release-version minor` 或 `/release-version patch`。
+协助 release owner 完成一次版本发布。调用时可以附带期望的 bump 级别，例如 `/release-version minor` 或 `/release-version patch`。
+
+## 总流程（先准备，再合并，合并后不单独提交）
+
+发布内容（CHANGELOG、版本、log）**必须在 `building` 分支上、开集成 PR 之前**作为单独 commit 准备好，随 building→main 集成 PR 一起合入 `main`。合并后 `main` 直接包含完整发布内容，**不要再另开一个 commit 直接推到 `main`**。合并完成后只需打标签。
+
+流程顺序：前置检查 → 确定 bump → 在 building 上准备内容并提交 → 提交集成 PR → 合并 PR → 打标签推送。
 
 ## 前置检查
 
-1. 确认当前分支是 `main`：
-   ```bash
-   git branch --show-current
-   ```
-   如果不是，提示用户先切换或合并。
-2. 确认 `main` 与远端同步：
+1. 确认 `main` 与 `building` 均与远端同步：
    ```bash
    git fetch origin
    git status -uno
    ```
-   如果本地落后或领先，先让用户处理。
-3. 确认当前没有未提交改动；如有，询问是否先提交或 stash。
+   落后或领先时先处理。
+2. 确认当前没有未提交改动；如有，询问是否先提交或 stash。
 
 ## 确定 bump 级别
 
 - 如果用户在调用时给出了级别（`major`/`minor`/`patch`），直接使用。
-- 如果没有给出，列出自最新 tag 以来合并到 `main` 的 PR，询问用户按这批 PR 的最大变更级别选择。
-- 计算新版本号：基于最新 Git tag `vX.Y.Z` 按 SemVer 规则 bump。
+- 如果没有给出，基于上一个 Git tag `vX.Y.Z`，列出自最新 tag 以来 `building` 与 `main` 两边的变更，询问用户按这批变更的最大级别选择。
+- 计算新版本号：基于最新 tag 按 SemVer 规则 bump。
 
-## 更新 CHANGELOG.md
+## 在 building 上准备发布内容（合并 PR 之前）
+
+这是发布工作的主体，必须在 `building` 分支、提交集成 PR **之前**完成，作为单独 commit。
 
 1. 读取根目录 `CHANGELOG.md`。
-2. 在 `## [Unreleased]` 区块下按类别（Added/Changed/Fixed/Deprecated/Removed/Security）整理本次要发布的条目。
+2. 在 `## [Unreleased]` 区块下按类别（Added/Changed/Fixed/Deprecated/Removed/Security）整理本次发布（自上一 tag 起，涵盖 main 侧与 building 侧两边变更）的条目。
 3. 将 `## [Unreleased]` 替换为 `## [X.Y.Z] - YYYY-MM-DD`，保留其下内容。
 4. 在文件顶部重新插入一个空的 `## [Unreleased]` 区块，包含空白的 `### Added/Changed/Fixed` 模板。
-5. `git add CHANGELOG.md` 并提交：
+5. 一并整理版本/log 相关文档。
+6. 在 `building` 上以单独 commit 提交：
    ```bash
+   git add CHANGELOG.md <其他发布文档>
    git commit -m "chore(release): bump version to vX.Y.Z"
    ```
 
-## 打标签并推送
+> 关键：此 commit 属于 `building`，将随下方集成 PR 一起进入 `main`，而不是合并后再单独推送。
 
-1. 写一句精炼的 tag message，概述本次发布的最主要变更。
-2. 打附注标签：
+## 提交 building → main 集成 PR
+
+此 PR 已包含上述发布准备的 commit。
+
+1. **发布范围从上一个 tag 起**：PR 描述以「自上一个 Git tag（如 v0.4.1）之后的完整发布」为组织视角，把 **main 侧已合入的变更**与 **building 侧本次合入的变更**两边都包含进来，链接所有涉及的 issue 和 PR。
+
+2. **技术事实（务必写对，避免误导）**：PR 的 diff 由 Git 基于 merge-base 客观决定 = `main..building`。main 侧早在更早的 PR 合入的变更（如 oww 删除）不会也不需要在本次 diff 里重复出现；把它们并列在 PR 描述里只是体现发布范围，不是本次合并再引入。
+
+3. **对齐 merge 要单独标注，不冒充功能**：如果 building 历史里包含 `Merge branch 'main' into building` 这类仅把 main 的变更（常见是紧急删除）同步进 building 的 merge commit，必须在 PR 描述里单独标注为「对齐 main 的 X，非 building 侧新功能」，绝不能混进功能分组。
+
+4. **Closes 策略**：列出本发布范围内解决的、仍处于 open 状态的 issue 全部 Closes（含早期在 main 已合入但 issue 未关的）；需保持 open 的（如待现场验证）明确排除。已 closed 的不必重复。
+
+5. **创建方式**：新提交的集成 PR 默认先创建为 draft（`gh pr create --draft --base main --head building`），审阅 body 后再 mark ready。
+
+## 合并 PR
+
+1. 审阅 PR body 后由 draft 转 ready。
+2. 合并 building→main（`gh pr merge <n> --merge --admin`）。
+3. 合并后 `main` 已包含完整发布内容（CHANGELOG/版本/log），**不要再另开 commit 推送 main**。
+
+## 打标签并推送（main 上）
+
+1. 切到 `main` 并同步：
+   ```bash
+   git checkout main
+   git pull origin main
+   ```
+2. 写一句精炼的 tag message，概述本次发布的最主要变更。
+3. 打附注标签：
    ```bash
    git tag -a vX.Y.Z -m "release: vX.Y.Z — <摘要>"
    ```
-3. 推送 commit 与标签：
+4. 推送 commit 与标签：
    ```bash
    git push origin main
    git push origin vX.Y.Z
@@ -80,6 +112,7 @@ disable-model-invocation: true
 
 ## 红线
 
+- **不在合并后单独开 commit 直接推 `main`**：发布内容必须在 `building` 上提前准备、随集成 PR 一起合入 `main`。
 - 不在 `building` 或其他分支上打正式版本标签。
 - 不修改 `pyproject.toml` 中的版本号（它由 hatch-vcs 从 Git tag 动态读取）。
-- 不自动 bump MAJOR  unless 用户明确确认。
+- 不自动 bump MAJOR，除非用户明确确认。

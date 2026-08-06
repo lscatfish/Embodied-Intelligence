@@ -221,15 +221,6 @@ def test_pc_proxy_port_constant():
     assert PC_PROXY_PORT == 18080
 
 
-class _FakeClient:
-    """占位，避免后续如需 import 时不为空。"""
-
-    pass
-
-
-# remote_deploy.py 相关测试已迁移到 integration 目录，本文件保持单元测试。
-
-
 def test_spawn_with_file_log_no_pipe(tmp_path):
     """子进程输出重定向到文件（回归：PIPE 不消费会把子进程 stderr 写阻塞，冻结事件循环）。"""
     log_path = tmp_path / "out" / "console.log"

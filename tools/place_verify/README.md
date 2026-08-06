@@ -15,7 +15,7 @@
 ```
 tools/place_verify/
 ├── __init__.py
-├── main.py                 # argparse CLI + 组合根装配（RobotService / OpenCVDetectBackend / Task2Motion / ΔT_mean provider）
+├── main.py                 # argparse CLI + 组合根装配（RobotService / OpenCVDetectBackend / Task2Motion / ΔT_mean 与自动补偿层（issue #265，指纹绑定时同生产生效） provider）
 ├── verify_session.py       # PlaceVerifySessionService：往返循环、复检采样、失败处理、落盘
 ├── analysis.py             # 纯计算：PlaceSample + 分组统计 + report.txt 渲染，零 I/O
 ├── angle_ab_recheck.py     # 离线 A/B：旧会话复检照片用新旧角度估计器重新结算（issue #261）

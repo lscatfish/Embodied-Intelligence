@@ -17,7 +17,7 @@ from enum import Enum
 
 from embodied_agent.agent.context import AgentContext
 from embodied_agent.ai.models import AssemblyTask
-from embodied_agent.vision.colors import to_zh
+from embodied_agent.vision.colors import to_en, to_zh
 from embodied_agent.vision.service import VisionSelectionResult
 
 # 观察位跳过阈值（米）：当前位姿与目标点位距离小于它则已在观察位，跳过 goto
@@ -98,7 +98,8 @@ class AssemblyStepExecutor:
 
         await motion.pick_block(block.to_pick_target())
         ctx.check_cancel()
-        await motion.place_block(tray.to_place_target())
+        # tray_key 路由自动补偿层 B（issue #265）；缺省行为与无补偿时完全一致
+        await motion.place_block(tray.to_place_target(), tray_key=f"T_{to_en(target_color)}")
         ctx.check_cancel()
 
         if block_color == target_color:

@@ -61,7 +61,7 @@ class _Robot:
     async def pick_at(self, target, speeds=None):
         pass
 
-    async def place_at(self, target, speeds=None):
+    async def place_at(self, target, speeds=None, *, tray_key=None):
         if self._fail_place:
             raise RuntimeError("模拟放置失败")
 

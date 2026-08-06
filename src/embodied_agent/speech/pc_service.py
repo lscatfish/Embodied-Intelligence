@@ -343,6 +343,9 @@ class SpeechPipeline:
                     logger.warning(f"playback_done 回执超时 (seq={seq})，按已播完处理")
                 else:
                     logger.info(f"TTS playback finished (seq={seq}, duration={duration_s:.2f}s)")
+                    # 真实播完后追加抑制窗口，兜底回声尾音（issue #237 bug 2）：
+                    # 播放前按 duration 提前算的窗口可能早于实际播完回归；bridge 回执兜底在此显式补齐。
+                    self._vad_suppress_until = max(self._vad_suppress_until, time.monotonic() + 0.4)
             await self.bus.publish(
                 AgentEvent(
                     event="tts.finished",

@@ -12,8 +12,10 @@
 | `gui/` | Web 路由、日志查看器/心跳/可见性、预检、服务状态、放置校正与航点区域接口 |
 | `infra/` | 分级日志装饰器等基础设施 |
 | `speech/` | 语音全链路（ASR/TTS/VAD/唤醒/会话/协议/eai_bridge/服务管理） |
-| `vision/` | 视觉链路（OpenCV 检测、Homography schema v2 目录/用途层/无回退、标定存储迁移、VM 适配、后端协议、多采样） |
+| `vision/` | 视觉链路（OpenCV 检测、Homography schema v2 目录/用途层/无回退、VM 适配、后端协议、多采样） |
 | `net/` | TCP 行协议客户端 |
+| `cli/` | CLI 服务入口冒烟（`test_serve_browser`） |
+| `data/` | 测试数据集（issue141 照片、pack2_task1/pack4_task2 管线测试集、kws_samples 唤醒词样本） |
 | `debug/` | 调试路由（机械臂调试接口） |
 | `e2e/` | 端到端冒烟（装配流程） |
 | `replay/` | 回放式测试管线：实测数据解析器（tools/replay_parser）的快照→时间线接缝测试 |

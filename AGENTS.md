@@ -74,6 +74,7 @@ agent/context.py             AgentContext（服务对象容器 + 协作式中止
 agent/evidence.py            证据保存（data/evidence/，任务书硬性要求）
 robot/client.py              RobotClient（async TCP，client 模式锁内惰性重连；ERROR 响应抛 RobotCommandError）
 robot/service.py             RobotService：move_to/goto_waypoint/pick_at/place_at/reset
+robot/pose.py                RobotPose / PickTarget 数据类；新增 nearest_square_alignment_rad（正方形 90° 对称就近对正，行进旋转恒 ≤45°，issue #268）
 vision/vm_client.py          VmClient（async TCP 连接层，CRLF 单报文；锁内惰性重连）
 vision/protocol.py           VM 协议策略层（VmProtocolV2：裸颜色/多点解析/ERROR·FAILED 弱匹配；VM_PROTOCOL 配置切换）
 vision/service.py            VisionService + WorldState：find_block/find_tray/confirm_placed（基坐标消歧；支持 backend 注入）
@@ -85,7 +86,11 @@ vision/opencv/backend.py     OpenCVDetectBackend（CAPTURE+DetectionService+标�
 vision/colors.py             中英颜色映射（红 ↔ RED）
 calibration/placement.py     放置专用六自由度刚体校正数学、样本模型与持久化仓库（启用样本平均、标定指纹绑定）
 calibration/placement_session.py PlacementCorrectionService：自动抓放→贴近托盘→键盘六轴点动→确认样本的会话编排
-calibration/storage.py       统一现场配置迁移的兼容入口（旧点位与旧标定数据只复制、不删除、不回退读取）
+calibration/compensation.py  放置自动补偿数学（issue #265/#268）：双层递推经验（全局+按托盘残差）；yaw 误差口径改为块-框相对角 frame_yaw_error_deg（复检块角 − 同托盘框角），旧「复检角−抓取角」改名 transport_rotation_deg 仅作诊断；新增 grip_angle_regression（落点偏差 vs 抓取角最小二乘回归，吸盘带载偏心测量通道）；复检偏差→修正推导（yaw 最右乘保吸盘轴向）、世界系偏差帧映射
+calibration/compensation_store.py PlacementCompensationStore：补偿经验/会话样本/恢复标记的原子持久化（runtime_config 标定目录）
+calibration/compensation_session.py PlacementCompensationService：六块双模式会话（学习=每块复检递推更新经验；验证=冻结经验出报告），随机错排映射，轮间人工摆回
+calibration/verticality.py    吸盘垂直度标定：带载倾斜的法兰系常量校正（ΔR = R_nom(rz_确认)⁻¹·R_jog，完整旋转不剥离扭转）+ VerticalityStore 持久化（runtime_config/calibration/verticality/，issue #268 / #254）
+calibration/verticality_session.py VerticalityCalibrationService：垂直度标定会话服务（点动 roll/pitch/yaw 仅旋转、45° 硬边界、确认落盘并触发失效链，复用放置会话旋转点动语义）
 calibration/grid_shapes.py   GridShape 扫点网格形状对象体系（注册表按名解析；grid3x3/ring8/cross5/grid4x4，N 点扩展只动这里）
 calibration/homography_catalog.py HomographyCatalog 标定层目录（作用域/默认层/持久化/迁移/热更新生命周期）
 calibration/homography_sweep.py HomographySweepService 标定扫点会话服务（会话 dataclass + 网格/合成/检测/求解编排，issue #127 从 gui/routes.py 提取）

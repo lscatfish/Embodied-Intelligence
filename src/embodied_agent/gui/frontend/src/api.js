@@ -87,6 +87,29 @@ export const api = {
   placementCorrectionEnd: (recoveryConfirmed = false) => request('POST', '/placement-correction/session/end', { recovery_confirmed: recoveryConfirmed }),
   placementCorrectionActivate: (id, active) => request('POST', `/placement-correction/samples/${id}/activation`, { active }),
   placementCorrectionDelete: (id) => request('DELETE', `/placement-correction/samples/${id}?confirmed=true`),
+  // 放置自动补偿校正（issue #265）
+  placementCompensationStatus: () => request('GET', '/placement-compensation'),
+  placementCompensationPrecheck: () => request('GET', '/placement-compensation/precheck'),
+  placementCompensationStart: (mode, rounds, blockColors = null, trayColors = null) => request('POST', '/placement-compensation/session/start', {
+    mode, rounds, block_colors: blockColors, tray_colors: trayColors,
+  }),
+  placementCompensationConfirmReset: () => request('POST', '/placement-compensation/session/confirm-reset'),
+  placementCompensationCancel: () => request('POST', '/placement-compensation/session/cancel'),
+  placementCompensationResolveRecovery: () => request('POST', '/placement-compensation/session/resolve-recovery'),
+  placementCompensationLayers: (globalActive = null, trayActive = null) => request('PUT', '/placement-compensation/layers', {
+    global_active: globalActive, tray_active: trayActive,
+  }),
+  placementCompensationResetExperience: () => request('POST', '/placement-compensation/experience/reset'),
+  // 吸盘垂直度标定（issue #268/#254）
+  verticalityStatus: () => request('GET', '/verticality'),
+  verticalityStart: (sceneConfirmed) => request('POST', '/verticality/session/start', { scene_confirmed: sceneConfirmed }),
+  verticalityJog: (axis, direction, rotationStepDeg) => request('POST', '/verticality/session/jog', {
+    axis, direction, rotation_step_deg: rotationStepDeg,
+  }),
+  verticalityConfirm: () => request('POST', '/verticality/session/confirm'),
+  verticalityCancel: () => request('POST', '/verticality/session/cancel'),
+  verticalityEnd: () => request('POST', '/verticality/session/end'),
+  verticalityResolveRecovery: () => request('POST', '/verticality/session/resolve-recovery'),
   // 机械臂手动调试（issue #67）
   debugArmPose: () => request('GET', '/debug/arm/pose'),
   debugArmStatus: () => request('GET', '/debug/arm/status'),

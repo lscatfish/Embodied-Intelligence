@@ -149,7 +149,9 @@ def _start_anchor_sweep_all(client, gui, tmp_path, total):
     img_dir = tmp_path / "images"
     last = None
     for i in range(total):
-        gui._latest_image["path"] = _write_block_image(img_dir, f"{i:02d}_pt.jpeg", 100 + (i % 4) * 140, 100 + (i // 4) * 110)
+        gui._latest_image["path"] = _write_block_image(
+            img_dir, f"{i:02d}_pt.jpeg", 100 + (i % 4) * 140, 100 + (i // 4) * 110
+        )
         last = client.post("/api/calibration/homography/sweep")
         assert last.status_code == 200
     return last.json()

@@ -56,6 +56,7 @@ class TestDetectUsesToThread:
     async def test_detect_does_not_block_loop(self, tmp_path):
         """detect 执行期间事件循环仍能处理其他协程。"""
         from embodied_agent.robot.pose import RobotPose
+
         img = make_red_block_image()
         cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
 
@@ -84,6 +85,7 @@ class TestDetectWithDisplacement:
     @pytest.mark.asyncio
     async def test_detect_applies_displacement(self, tmp_path):
         from embodied_agent.robot.pose import RobotPose
+
         img = make_red_block_image(center=(320, 240))
         cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
 
@@ -104,6 +106,7 @@ class TestDetectWithDisplacement:
     @pytest.mark.asyncio
     async def test_evidence_records_both_poses_and_xy_displacement(self, tmp_path):
         from embodied_agent.robot.pose import RobotPose
+
         img = make_red_block_image(center=(320, 240))
         cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
 
@@ -124,9 +127,7 @@ class TestDetectWithDisplacement:
             (RobotPose(x=0.0, y=0.0, z=0.15, qw=0.999847695, qx=0.017452406), 0.0, 2.0),
         ],
     )
-    async def test_z_or_rotation_over_tolerance_stops_without_fallback(
-        self, tmp_path, pose, delta_z_m, rotation_deg
-    ):
+    async def test_z_or_rotation_over_tolerance_stops_without_fallback(self, tmp_path, pose, delta_z_m, rotation_deg):
         from embodied_agent.vision.opencv.backend import ObservationPoseMismatchError
 
         img = make_red_block_image(center=(320, 240))
@@ -146,6 +147,7 @@ class TestDetectReturnsAnchorZ:
     @pytest.mark.asyncio
     async def test_z_is_layer_anchor_z(self, tmp_path):
         from embodied_agent.robot.pose import RobotPose
+
         img = make_red_block_image(center=(320, 240))
         cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
 
@@ -172,6 +174,8 @@ class TestCalibrationRealDetection:
         from embodied_agent.motion.configuration import MotionConfigurationRepository
         from embodied_agent.motion.executor import MotionManager
         from embodied_agent.robot.pose import RobotPose
+        from embodied_agent.vision.opencv.color_profile import ColorProfileStore
+        from embodied_agent.vision.opencv.detection_service import DetectionService
 
         cfg = AppConfig(_env_file=None)
         gui = MagicMock()
@@ -213,6 +217,10 @@ class TestCalibrationRealDetection:
                 robot,
             ),
             image_dir=str(img_dir),
+            # 隔离机器上的真实颜色档案（runtime_config 现场采样数据）：
+            # 合成图色块面积/HSV 不在现场档案窗内，档案优先策略会检不出；
+            # 本测试的原意是"无档案走默认阈值"，故注入空档案目录。
+            detection=DetectionService(color_profiles=ColorProfileStore(base_dir=tmp_path / "profiles")),
         )
         app = FastAPI()
         app.include_router(router)

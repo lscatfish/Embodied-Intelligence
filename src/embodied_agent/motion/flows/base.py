@@ -58,10 +58,15 @@ class MotionFlowBase:
         return await self._robot.pick_at(target, self._pick_place_speeds(action_ids))
 
     async def _place(
-        self, operation: str, target, action_ids: tuple[MotionActionId, MotionActionId, MotionActionId]
+        self,
+        operation: str,
+        target,
+        action_ids: tuple[MotionActionId, MotionActionId, MotionActionId],
+        *,
+        tray_key: str | None = None,
     ) -> bool:
         self._log(operation, *action_ids)
-        return await self._robot.place_at(target, self._pick_place_speeds(action_ids))
+        return await self._robot.place_at(target, self._pick_place_speeds(action_ids), tray_key=tray_key)
 
     async def _goto_waypoint(
         self,
