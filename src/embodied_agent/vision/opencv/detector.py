@@ -48,24 +48,6 @@ class ColorDetector:
         """该检测器支持的颜色名列表（标定页全色扫描用）。"""
         return list(self._thresholds.keys())
 
-    @staticmethod
-    def load_thresholds(path: str) -> dict | None:
-        """从 JSON 文件加载阈值。文件不存在或格式错误时返回 None（使用默认）。"""
-        import json
-        from pathlib import Path
-
-        p = Path(path)
-        if not p.exists():
-            return None
-        try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
-            result = {}
-            for color, ranges in raw.items():
-                result[color.upper()] = [{k: tuple(v) for k, v in r.items()} for r in ranges]
-            return result
-        except (json.JSONDecodeError, KeyError, TypeError):
-            return None
-
     def detect(self, image: np.ndarray, color: str, profile: dict | None = None) -> list[dict]:
         """检测指定颜色的目标。
 

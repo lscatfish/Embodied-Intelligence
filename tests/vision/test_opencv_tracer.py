@@ -31,18 +31,6 @@ def make_red_block_image(
 class TestColorDetector:
     """detector.py 单元测试：合成图像 → 像素坐标。"""
 
-    def test_detect_red_block_center(self):
-        from embodied_agent.vision.opencv.detector import ColorDetector
-
-        detector = ColorDetector()
-        img = make_red_block_image(center=(320, 240), size_px=60)
-        results = detector.detect(img, "RED")
-
-        assert len(results) == 1
-        r = results[0]
-        assert abs(r["center_u"] - 320) < 3
-        assert abs(r["center_v"] - 240) < 3
-
     def test_detect_red_block_angle(self):
         from embodied_agent.vision.opencv.detector import ColorDetector
 
@@ -193,21 +181,6 @@ class TestOpenCVDetectBackend:
             catalog=catalog,
         )
         return backend
-
-    @pytest.mark.asyncio
-    async def test_detect_red_returns_world_coords(self, backend_with_identity_homography, tmp_path):
-        from embodied_agent.robot.pose import RobotPose
-
-        img = make_red_block_image(center=(320, 240), size_px=60)
-        cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)  # 00_*.jpeg 供 _latest_image 取用
-
-        pose = RobotPose(x=0.0, y=0.0, z=0.15, qw=1.0)
-        results = await backend_with_identity_homography.detect("RED", "source_area_obs", pose)
-
-        assert len(results) == 1
-        obj = results[0]
-        assert abs(obj.x - 0.032) < 0.001  # 32mm → 0.032m（绝对坐标米）
-        assert abs(obj.y - 0.024) < 0.001  # 24mm → 0.024m
 
     @pytest.mark.asyncio
     async def test_detect_with_evidence_uses_same_image(self, backend_with_identity_homography, tmp_path):

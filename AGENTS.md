@@ -91,7 +91,6 @@ calibration/compensation_store.py PlacementCompensationStore：补偿经验/会�
 calibration/compensation_session.py PlacementCompensationService：六块双模式会话（学习=每块复检递推更新经验；验证=冻结经验出报告），随机错排映射，轮间人工摆回
 calibration/verticality.py    吸盘垂直度标定：带载倾斜的法兰系常量校正（ΔR = R_nom(rz_确认)⁻¹·R_jog，完整旋转不剥离扭转）+ VerticalityStore 持久化（runtime_config/calibration/verticality/，issue #268 / #254）
 calibration/verticality_session.py VerticalityCalibrationService：垂直度标定会话服务（点动 roll/pitch/yaw 仅旋转、45° 硬边界、确认落盘并触发失效链，复用放置会话旋转点动语义）
-calibration/storage.py       统一现场配置迁移的兼容入口（旧点位与旧标定数据只复制、不删除、不回退读取）
 calibration/grid_shapes.py   GridShape 扫点网格形状对象体系（注册表按名解析；grid3x3/ring8/cross5/grid4x4，N 点扩展只动这里）
 calibration/homography_catalog.py HomographyCatalog 标定层目录（作用域/默认层/持久化/迁移/热更新生命周期）
 calibration/homography_sweep.py HomographySweepService 标定扫点会话服务（会话 dataclass + 网格/合成/检测/求解编排，issue #127 从 gui/routes.py 提取）

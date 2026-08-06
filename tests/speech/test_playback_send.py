@@ -3,37 +3,21 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import numpy as np
 import pytest
 
-from embodied_agent.speech.config import SpeechConfig
 from embodied_agent.speech.pc_service import SpeechPipeline
 from embodied_agent.speech.protocol import TtsRequest
 
 
 @pytest.fixture
-def pipeline(tmp_path):
-    config = SpeechConfig(
-        _env_file=None,
-        keyword_model_path=tmp_path / "dummy.table",
-        vad_model_path=tmp_path / "dummy.onnx",
-        asr_model_dir=tmp_path / "asr",
-        tts_model_path=tmp_path / "dummy_tts.onnx",
-        wakeup_reply_path=None,
-    )
-    mock_bus = MagicMock()
-    mock_bus.publish = AsyncMock()
-    with (
-        patch("embodied_agent.speech.pc_service.create_wake_word_engine", return_value=MagicMock()),
-        patch("embodied_agent.speech.pc_service.Qwen3ASR", return_value=MagicMock()),
-        patch("embodied_agent.speech.pc_service.PiperTTS", return_value=MagicMock()),
-        patch("embodied_agent.speech.pc_service.RealtimeSession", return_value=MagicMock()),
-    ):
-        pipe = SpeechPipeline(config, mock_bus)
-        pipe._SEND_RETRY_BACKOFF_S = 0.0  # 测试不等退避
-        yield pipe, mock_bus
+def pipeline(dummy_speech_config, engine_env):
+    mocks, bus = engine_env
+    pipe = SpeechPipeline(dummy_speech_config, bus)
+    pipe._SEND_RETRY_BACKOFF_S = 0.0  # 测试不等退避
+    yield pipe, bus
 
 
 def _mock_ws() -> MagicMock:

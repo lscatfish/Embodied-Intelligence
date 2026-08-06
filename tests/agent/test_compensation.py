@@ -9,7 +9,6 @@ import pytest
 from embodied_agent.calibration.compensation import (
     CompensationDeviation,
     CompensationEstimator,
-    compose_place_corrections,
     derive_compensation,
     frame_yaw_error_deg,
     transport_rotation_deg,
@@ -117,25 +116,6 @@ def _approach_axis(pose: RobotPose) -> tuple[float, float, float]:
         2 * (qy * qz - qx * qw),
         1 - 2 * (qx * qx + qy * qy),
     )
-
-
-class TestComposePlaceCorrections:
-    def test_serial_order_raw_then_mean_then_layers(self):
-        raw = _downward_pose()
-        dt = RigidCorrection(translation=(0.001, 0.0, 0.0))
-        ca = RigidCorrection(translation=(0.0, 0.002, 0.0))
-        cb = RigidCorrection(translation=(0.0, 0.0, 0.0005))
-        composed = compose_place_corrections(raw, dt, ca, cb)
-        expected = apply_correction(apply_correction(apply_correction(raw, dt), ca), cb)
-        assert (composed.x, composed.y, composed.z) == pytest.approx((expected.x, expected.y, expected.z), abs=1e-12)
-        assert composed.quaternion == pytest.approx(expected.quaternion, abs=1e-12)
-
-    def test_none_layers_behave_as_identity(self):
-        raw = _downward_pose()
-        dt = RigidCorrection(translation=(0.001, 0.002, 0.0))
-        composed = compose_place_corrections(raw, dt, None, None)
-        expected = apply_correction(raw, dt)
-        assert (composed.x, composed.y, composed.z) == pytest.approx((expected.x, expected.y, expected.z), abs=1e-12)
 
 
 class TestCompensationEstimator:

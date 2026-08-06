@@ -11,3 +11,4 @@ tools/vm_smoke_server/data/smoke_images/**/*.jpg filter=lfs diff=lfs merge=lfs -
 tools/vm_smoke_server/data/smoke_images/**/*.jpeg filter=lfs diff=lfs merge=lfs -text
 tests/data/**/*.jpg filter=lfs diff=lfs merge=lfs -text
 tests/data/**/*.jpeg filter=lfs diff=lfs merge=lfs -text
+tests/data/kws_samples/**/*.wav filter=lfs diff=lfs merge=lfs -text

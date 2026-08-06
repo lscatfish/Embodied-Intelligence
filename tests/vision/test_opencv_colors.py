@@ -1,8 +1,6 @@
-"""ticket-03: 全 6 色检测 + 阈值配置化。"""
+"""ticket-03: 全 6 色检测。"""
 
 from __future__ import annotations
-
-import json
 
 import numpy as np
 import pytest
@@ -90,31 +88,3 @@ class TestNoiseRobustness:
         results = detector.detect(img, "RED")
         assert len(results) >= 1
         assert abs(results[0]["center_u"] - 320) < 5
-
-
-class TestThresholdConfigFile:
-    """阈值从 JSON 文件加载。"""
-
-    def test_load_thresholds_from_json(self, tmp_path):
-        from embodied_agent.vision.opencv.detector import DEFAULT_THRESHOLDS, ColorDetector
-
-        # 写出默认阈值到 JSON
-        cfg_path = tmp_path / "color_thresholds.json"
-        serializable = {}
-        for color, ranges in DEFAULT_THRESHOLDS.items():
-            serializable[color] = [{k: list(v) for k, v in r.items()} for r in ranges]
-        cfg_path.write_text(json.dumps(serializable), encoding="utf-8")
-
-        # 从文件加载
-        loaded = ColorDetector.load_thresholds(str(cfg_path))
-        detector = ColorDetector(thresholds=loaded)
-
-        img = make_color_block_image((0, 0, 220))
-        results = detector.detect(img, "RED")
-        assert len(results) == 1
-
-    def test_missing_file_uses_defaults(self):
-        from embodied_agent.vision.opencv.detector import ColorDetector
-
-        loaded = ColorDetector.load_thresholds("/nonexistent/path.json")
-        assert loaded is None  # 返回 None 表示使用默认

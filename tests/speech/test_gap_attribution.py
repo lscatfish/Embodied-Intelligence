@@ -8,40 +8,24 @@ connected 日志记录，gap 只报连接内卡顿。
 from __future__ import annotations
 
 import time
-from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
 from loguru import logger
 
-from embodied_agent.speech.config import SpeechConfig
 from embodied_agent.speech.pc_service import SpeechPipeline
 
 
 @pytest.fixture
-def pipeline(tmp_path):
-    config = SpeechConfig(
-        _env_file=None,
-        keyword_model_path=tmp_path / "dummy.table",
-        vad_model_path=tmp_path / "dummy.onnx",
-        asr_model_dir=tmp_path / "asr",
-        tts_model_path=tmp_path / "dummy_tts.onnx",
-        wakeup_reply_path=None,
-    )
-    mock_session = MagicMock()
-    mock_session.push_chunk.return_value = "silence"
-    mock_session.get_audio.return_value = np.zeros(16000, dtype=np.float32)
-    with (
-        patch("embodied_agent.speech.pc_service.create_wake_word_engine", return_value=MagicMock()),
-        patch("embodied_agent.speech.pc_service.Qwen3ASR", return_value=MagicMock()),
-        patch("embodied_agent.speech.pc_service.PiperTTS", return_value=MagicMock()),
-        patch("embodied_agent.speech.pc_service.RealtimeSession", return_value=mock_session),
-    ):
-        pipe = SpeechPipeline(config, MagicMock())
-        # 跳过唤醒 + 抑制 VAD（设未来时间），让 on_bridge_pcm 走完 gap 逻辑后直接 return
-        pipe._wakeup_enabled = False
-        pipe._vad_suppress_until = time.monotonic() + 1000.0
-        yield pipe
+def pipeline(dummy_speech_config, engine_env):
+    mocks, bus = engine_env
+    mocks["session"].push_chunk.return_value = "silence"
+    mocks["session"].get_audio.return_value = np.zeros(16000, dtype=np.float32)
+    pipe = SpeechPipeline(dummy_speech_config, bus)
+    # 跳过唤醒 + 抑制 VAD（设未来时间），让 on_bridge_pcm 走完 gap 逻辑后直接 return
+    pipe._wakeup_enabled = False
+    pipe._vad_suppress_until = time.monotonic() + 1000.0
+    yield pipe
 
 
 class TestGapAttribution:

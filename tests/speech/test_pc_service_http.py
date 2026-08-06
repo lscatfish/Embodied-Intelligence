@@ -2,52 +2,29 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
-
 import pytest
 from fastapi.testclient import TestClient
 
-from embodied_agent.speech.config import SpeechConfig
 from embodied_agent.speech.pc_service import create_app
 
 
 @pytest.fixture
-def client(tmp_path):
-    config = SpeechConfig(
-        wakeup_engine="azure",
-        keyword_model_path=tmp_path / "dummy.table",
-        vad_model_path=tmp_path / "dummy.onnx",
-        asr_model_dir=tmp_path / "asr",
-        tts_model_path=tmp_path / "dummy_tts.onnx",
-    )
-    (tmp_path / "dummy.table").touch()
-    (tmp_path / "dummy.onnx").touch()
-    (tmp_path / "dummy_tts.onnx").touch()
-    (tmp_path / "asr").mkdir()
+def client(tmp_path, dummy_speech_config, engine_env):
+    mocks, _ = engine_env
+    mocks["wake"].frame_length = 1600
+    mocks["wake"].process.return_value = -1
+    mocks["asr"].init_asr_engine.return_value = True
     (tmp_path / "asr" / "encoder.int8.onnx").touch()
-
-    mock_wake = MagicMock()
-    mock_wake.frame_length = 1600
-    mock_wake.process.return_value = -1
-    mock_asr = MagicMock()
-    mock_asr.init_asr_engine.return_value = True
-    mock_tts = MagicMock()
-    mock_session = MagicMock()
-
-    with (
-        patch("embodied_agent.speech.pc_service.create_wake_word_engine", return_value=mock_wake),
-        patch("embodied_agent.speech.pc_service.Qwen3ASR", return_value=mock_asr),
-        patch("embodied_agent.speech.pc_service.PiperTTS", return_value=mock_tts),
-        patch("embodied_agent.speech.pc_service.RealtimeSession", return_value=mock_session),
-    ):
-        app = create_app(config)
-        with TestClient(app) as test_client:
-            yield test_client
+    app = create_app(dummy_speech_config)
+    with TestClient(app) as test_client:
+        yield test_client
 
 
 @pytest.fixture
-def client_no_models(tmp_path):
+def client_no_models(tmp_path, engine_env):
     """Client fixture with missing model files to test /health ready=false（固定 azure 引擎，避免本机 kws 模型目录干扰 keyword 检查）。"""
+    from embodied_agent.speech.config import SpeechConfig
+
     config = SpeechConfig(
         wakeup_engine="azure",
         keyword_model_path=tmp_path / "missing.table",
@@ -57,23 +34,14 @@ def client_no_models(tmp_path):
     )
     (tmp_path / "asr").mkdir()
 
-    mock_wake = MagicMock()
-    mock_wake.frame_length = 1600
-    mock_wake.process.return_value = -1
-    mock_asr = MagicMock()
-    mock_asr.init_asr_engine.return_value = True
-    mock_tts = MagicMock()
-    mock_session = MagicMock()
+    mocks, _ = engine_env
+    mocks["wake"].frame_length = 1600
+    mocks["wake"].process.return_value = -1
+    mocks["asr"].init_asr_engine.return_value = True
 
-    with (
-        patch("embodied_agent.speech.pc_service.create_wake_word_engine", return_value=mock_wake),
-        patch("embodied_agent.speech.pc_service.Qwen3ASR", return_value=mock_asr),
-        patch("embodied_agent.speech.pc_service.PiperTTS", return_value=mock_tts),
-        patch("embodied_agent.speech.pc_service.RealtimeSession", return_value=mock_session),
-    ):
-        app = create_app(config)
-        with TestClient(app) as test_client:
-            yield test_client
+    app = create_app(config)
+    with TestClient(app) as test_client:
+        yield test_client
 
 
 def test_health(client) -> None:

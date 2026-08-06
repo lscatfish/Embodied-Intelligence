@@ -304,13 +304,6 @@ class OpenCVDetectBackend:
         detections, _ = self._detection.detect(image, color, waypoint, policy=SearchPolicy.PROFILE_THEN_DEFAULT)
         return detections
 
-    def detect_pixels(self, image, color: str, waypoint: str | None = None) -> tuple[list[dict], str]:
-        """调试用：对内存中的图像做检测，返回 (候选列表, 档案状态)。
-
-        档案状态："calibrated" = 用了该观察位的颜色档案；"default" = 无档案回退默认阈值。
-        """
-        return self._detection.detect(image, color, waypoint, policy=SearchPolicy.PROFILE_THEN_DEFAULT)
-
     def find_candidates(self, image, waypoint: str | None = None) -> list[dict]:
         """颜色标定页用：全 6 色扫描汇总候选色块（委托 DetectionService，策略=档案∪默认并集）。"""
         return self._detection.find_candidates(image, waypoint)
@@ -351,12 +344,3 @@ class OpenCVDetectBackend:
         if abs(delta_z_m) > 0.005 + 1e-12 or rotation_deg > 1.0 + 1e-9:
             raise ObservationPoseMismatchError(delta_z_m=delta_z_m, rotation_deg=rotation_deg)
 
-    @staticmethod
-    def average_detections(detections: list[tuple[float, float]]) -> tuple[float, float]:
-        """K 点采样取平均。detections: [(x_mm, y_mm), ...]"""
-        if not detections:
-            return (0.0, 0.0)
-        n = len(detections)
-        avg_x = sum(d[0] for d in detections) / n
-        avg_y = sum(d[1] for d in detections) / n
-        return (avg_x, avg_y)
