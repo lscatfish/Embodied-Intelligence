@@ -383,20 +383,29 @@ def rotate_vector(
 
 
 def resolve_layer_fingerprints(
-    catalog, source_waypoint: str = "source_area_obs", target_waypoint: str = "target_area_obs"
+    catalog,
+    source_waypoint: str = "source_area_obs",
+    target_waypoint: str = "target_area_obs",
+    *,
+    verticality_fingerprint: str | None = None,
 ) -> dict[str, str]:
     """三层默认标定指纹（源区默认层 + 托盘底板层 + 槽内物块顶层）统一解析入口。
 
     放置校正、自动补偿与 place-verify 共用同一口径；缺层抛 LookupError/ValueError
     由调用方映射为各自的业务错误。
+    verticality_fingerprint（issue #268）：垂直度标定内容指纹，仅在已标定时并入——
+    重测垂直度 → 指纹变化 → 下游 ΔT_mean 样本与补偿经验自动失效（防双重计数）。
     """
     from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, PURPOSE_TRAY_FLOOR
 
-    return {
+    fingerprints = {
         "source": catalog.inspect(source_waypoint).scope().resolve().fingerprint,
         "tray_floor": catalog.inspect(target_waypoint).scope(PURPOSE_TRAY_FLOOR).resolve().fingerprint,
         "tray_block_top": catalog.inspect(target_waypoint).scope(PURPOSE_TRAY_BLOCK_TOP).resolve().fingerprint,
     }
+    if verticality_fingerprint is not None:
+        fingerprints["verticality"] = verticality_fingerprint
+    return fingerprints
 
 
 __all__ = [

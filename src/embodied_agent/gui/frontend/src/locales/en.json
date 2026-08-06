@@ -19,7 +19,8 @@
       "motionConfig": "Motion Profiles",
       "debug": "Debug",
       "debug_en": "Debug",
-      "placementCompensation": "Compensation"
+      "placementCompensation": "Compensation",
+      "verticality": "Verticality"
     },
     "language": "Language",
     "language_en": "Language"
@@ -524,5 +525,32 @@
     "verdictPass": "Acceptance passed",
     "verdictFail": "Acceptance failed",
     "verdictDetail": "max {max}mm / mean {mean}mm"
+  },
+  "verticality": {
+    "title": "Suction Cup Verticality Calibration",
+    "hint": "Grip a block and lift it to a safe height first, then jog Roll/Pitch until the block bottom is parallel to the table.",
+    "flow": "Order: after color calibration, before N-point homography. Confirming invalidates placement samples and compensation experience.",
+    "current": "Current correction",
+    "uncalibrated": "Not calibrated (nominal orientations in use)",
+    "angle": "Tilt angle",
+    "measuredAt": "Measured at",
+    "reference": "Reference waypoint",
+    "sceneConfirmed": "Block gripped and lifted to a safe height",
+    "start": "Start",
+    "jogging": "Jogging",
+    "rotationStep": "Rotation step",
+    "boundary": "Boundary remaining",
+    "livePose": "Current pose (Roll/Pitch/Yaw)",
+    "confirm": "Confirm & save (block bottom parallel to table)",
+    "cancel": "Cancel",
+    "cancelConfirm": "Cancel this verticality calibration?",
+    "startConfirm": "Block gripped and lifted to a safe height?",
+    "complete": "Calibration complete",
+    "invalidated": "Placement samples and compensation experience were invalidated; please redo them.",
+    "end": "Done",
+    "recovery": "Backend restarted",
+    "recoveryHint": "Jog session interrupted. Confirm the scene is safe to clear the recovery state.",
+    "recoveryConfirmed": "Scene confirmed safe",
+    "keyHint": "Keys: U/O=Roll∓, I/K=Pitch±, J/L=Yaw∓ (Yaw is not part of the correction; view aid only)"
   }
 }

@@ -8,6 +8,7 @@ import ColorCalibView from '../views/ColorCalibView.vue'
 import PlacementCorrectionView from '../views/PlacementCorrectionView.vue'
 import PlacementCompensationView from '../views/PlacementCompensationView.vue'
 import MotionConfigurationView from '../views/MotionConfigurationView.vue'
+import VerticalityView from '../views/VerticalityView.vue'
 
 const routes = [
   { path: '/', component: HomeView },
@@ -15,6 +16,7 @@ const routes = [
   { path: '/calibration', component: CalibrationView },
   { path: '/homography', component: HomographyView },
   { path: '/color-calibration', component: ColorCalibView },
+  { path: '/verticality', component: VerticalityView },
   { path: '/placement-correction', component: PlacementCorrectionView },
   { path: '/placement-compensation', component: PlacementCompensationView },
   { path: '/motion', component: MotionConfigurationView },

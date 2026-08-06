@@ -5,14 +5,19 @@
 - 本模块产出 ΔC_A（全局）与 ΔC_B（按托盘残差），管"校正后残余 + 之后的漂移"；
 - 最终放置位姿 = T_raw ∘ ΔT_mean ∘ ΔC_A ∘ ΔC_B(目标托盘)，全部复用 RigidCorrection 串联。
 
-观测边界（2D 视觉复检）：XY 与 yaw 可测，Z/roll/pitch 恒等——
-yaw 参考系是抓取角（执行端引入的块旋转），放置原始 yaw 永不跟随托盘检测角。
+观测边界（2D 视觉复检）：XY 与 yaw 可测，Z/roll/pitch 恒等。
+yaw 误差口径（issue #268）：块-框相对角（复检块角 − 同托盘框角）——产品要的量，
+参考系稳定（框角不随源区块朝向跳变），天然只有几度、远离 ±45° 折叠边界。
+旧口径「复检角 − 抓取角」是搬运旋转，含故意执行的转正动作，仅作诊断量保留。
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
 
 from embodied_agent.calibration.placement import (
     RigidCorrection,
@@ -21,6 +26,11 @@ from embodied_agent.calibration.placement import (
     apply_correction,
 )
 from embodied_agent.robot.pose import RobotPose
+
+# 抓取角耦合回归（issue #268）：样本量/角度跨度门槛与显著性判据
+REGRESSION_MIN_SAMPLES = 6
+REGRESSION_MIN_SPAN_DEG = 30.0
+REGRESSION_SIGNIFICANCE_MM = 0.3
 
 
 def wrap_yaw_deviation_deg(angle_deg: float) -> float:
@@ -36,11 +46,22 @@ def wrap_yaw_deviation_deg(angle_deg: float) -> float:
     return folded
 
 
-def yaw_error_deg(*, recheck_angle_deg: float, pick_angle_deg: float) -> float:
-    """执行端引入的块旋转 = 复检块角 − 抓取角（mod 90 折叠）。
+def frame_yaw_error_deg(*, recheck_angle_deg: float, tray_angle_deg: float) -> float:
+    """yaw 误差 = 复检块角 − 同托盘框角（块-框相对角，mod 90 折叠）。
 
-    参考系是抓取角而非指令放置 yaw：块原始朝向逐块不同、指令 yaw 是固定常数，
-    唯一不变的物理量是抓取瞬间的块朝向（place-verify yaw_diff 同口径）。
+    学习反馈的唯一 yaw 口径（issue #268）：产品要的是"块在框里摆正"，框角是
+    稳定的参考（不随源区块的随机朝向跳变），真值天然只有几度，远离 ±45° 折叠边界。
+    框角取放前现测的托盘检测角（底板层规范角），托盘不动则跨复检有效。
+    """
+    return wrap_yaw_deviation_deg(recheck_angle_deg - tray_angle_deg)
+
+
+def transport_rotation_deg(*, recheck_angle_deg: float, pick_angle_deg: float) -> float:
+    """搬运旋转 = 复检块角 − 抓取角（mod 90 折叠）。纯诊断量，不进反馈回路。
+
+    该值含"为转正而故意执行的旋转"（放置 yaw 恒定设计下逐块合法变化），
+    不能作为误差学习（issue #268：旧口径把它当误差，形成自我强化的假补偿循环）；
+    它的价值是监控搬运滑移——块随法兰的跟随性好坏。
     """
     return wrap_yaw_deviation_deg(recheck_angle_deg - pick_angle_deg)
 
@@ -131,8 +152,11 @@ class CompensationEstimator:
     reject_radius_m: float = 0.02
     _trays: dict[str, CompensationDeviation] = field(default_factory=dict, repr=False)
 
-    def observe(self, tray_key: str, measured: CompensationDeviation) -> bool:
-        """纳入一次复检偏差；超拒收半径返回 False 且不改变经验。"""
+    def observe(self, tray_key: str, measured: CompensationDeviation, *, yaw_measured: bool = True) -> bool:
+        """纳入一次复检偏差；超拒收半径返回 False 且不改变经验。
+
+        yaw_measured=False（框角缺失/读数不可信）时只更新 XY，yaw 通道保持既有估计。
+        """
         if measured.magnitude_m() > self.reject_radius_m:
             return False
         normalized = CompensationDeviation(
@@ -140,13 +164,19 @@ class CompensationEstimator:
         )
         current = self._trays.get(tray_key)
         if current is None:
-            self._trays[tray_key] = normalized
+            self._trays[tray_key] = (
+                normalized if yaw_measured else CompensationDeviation(dx_m=normalized.dx_m, dy_m=normalized.dy_m)
+            )
         else:
             innovation = normalized - current
             self._trays[tray_key] = CompensationDeviation(
                 dx_m=current.dx_m + self.tray_alpha * innovation.dx_m,
                 dy_m=current.dy_m + self.tray_alpha * innovation.dy_m,
-                yaw_deg=wrap_yaw_deviation_deg(current.yaw_deg + self.tray_alpha * innovation.yaw_deg),
+                yaw_deg=(
+                    wrap_yaw_deviation_deg(current.yaw_deg + self.tray_alpha * innovation.yaw_deg)
+                    if yaw_measured
+                    else current.yaw_deg
+                ),
             )
         return True
 
@@ -193,11 +223,56 @@ def _yaw_quaternion(yaw_rad: float) -> tuple[float, float, float, float]:
     return (math.cos(half), 0.0, 0.0, math.sin(half))
 
 
+def grip_angle_regression(samples: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """落点偏差 vs 抓取角回归（issue #268）：吸盘带载偏心/推挤的零成本测量通道。
+
+    模型：偏差向量 = 常量 + R(±θ_pick)·v（v = 随法兰旋转的带载偏置）。
+    按轴对 [1, cosθ, sinθ] 做最小二乘（窄跨度下 cosθ 均值非零，直接去均值会把
+    旋转信号吃进常量项）；幅值 = 两轴旋转系数能量的均方根，旋向由符号关系自然体现。
+    样本不足或抓取角跨度不够时返回 sufficient=False——诚实声明，不勉强拟合。
+    """
+    points = [
+        (math.radians(sample["pick_angle_deg"]), sample["deviation"]["dx_mm"], sample["deviation"]["dy_mm"])
+        for sample in samples
+        if sample.get("status") == "ok" and "deviation" in sample and sample.get("pick_angle_deg") is not None
+    ]
+    n = len(points)
+    if n == 0:
+        return None
+    span = math.degrees(max(theta for theta, _, _ in points) - min(theta for theta, _, _ in points))
+    if n < REGRESSION_MIN_SAMPLES or span < REGRESSION_MIN_SPAN_DEG:
+        return {"sufficient": False, "n": n, "span_deg": span}
+    thetas = np.array([theta for theta, _, _ in points])
+    observed = np.array([[dx, dy] for _, dx, dy in points])
+    basis = np.column_stack([np.ones(n), np.cos(thetas), np.sin(thetas)])
+    coeffs, _residuals, *_ = np.linalg.lstsq(basis, observed, rcond=None)
+    fitted = basis @ coeffs
+    baseline = float(np.mean(np.sum((observed - observed.mean(axis=0)) ** 2, axis=1)))
+    residual = float(np.mean(np.sum((observed - fitted) ** 2, axis=1)))
+    # 两轴旋转系数 (a,b)/(d,e) 能量的均方根 = 旋转偏置幅值
+    rotating_energy = float(np.sum(coeffs[1:, :] ** 2)) / 2.0
+    amplitude = math.sqrt(rotating_energy)
+    return {
+        "sufficient": True,
+        "n": n,
+        "span_deg": span,
+        "amplitude_mm": amplitude,
+        "baseline_mm": math.sqrt(baseline),
+        "residual_mm": math.sqrt(residual),
+        "significant": amplitude >= REGRESSION_SIGNIFICANCE_MM and residual <= 0.5 * baseline,
+    }
+
+
 __all__ = [
+    "REGRESSION_MIN_SAMPLES",
+    "REGRESSION_MIN_SPAN_DEG",
+    "REGRESSION_SIGNIFICANCE_MM",
     "CompensationDeviation",
     "CompensationEstimator",
     "compose_place_corrections",
     "derive_compensation",
+    "frame_yaw_error_deg",
+    "grip_angle_regression",
+    "transport_rotation_deg",
     "wrap_yaw_deviation_deg",
-    "yaw_error_deg",
 ]

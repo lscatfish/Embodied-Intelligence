@@ -336,6 +336,10 @@ def serve() -> None:
     from embodied_agent.calibration.homography_catalog import HomographyCatalog
     from embodied_agent.calibration.placement import PlacementCorrectionStore
     from embodied_agent.calibration.placement_session import PlacementCorrectionService
+    from embodied_agent.calibration.verticality import VerticalityStore
+
+    # 垂直度校正存储先于各服务创建：指纹并入两层指纹链（issue #268 失效链）
+    verticality_store = VerticalityStore()
 
     homography_catalog = HomographyCatalog()
     placement_store = PlacementCorrectionStore()
@@ -348,6 +352,7 @@ def serve() -> None:
         motion=motion_manager,
         is_task_busy=lambda: gui.get_state() != "idle",
         operation_gate=gui.robot_operation_gate,
+        verticality_store=verticality_store,
         logger=gui.logger,
     )
     robot_service.set_placement_correction_provider(placement_correction.current_correction)
@@ -367,9 +372,30 @@ def serve() -> None:
         is_task_busy=lambda: gui.get_state() != "idle",
         operation_gate=gui.robot_operation_gate,
         mean_correction_reader=placement_correction.current_correction,
+        verticality_store=verticality_store,
         logger=gui.logger,
     )
     robot_service.set_compensation_provider(placement_compensation.compensation_provider)
+
+    # 吸盘垂直度标定（issue #268/#254）：确认后触发失效链——ΔT_mean 与补偿经验作废
+    from embodied_agent.calibration.verticality_session import VerticalityCalibrationService
+
+    def _on_verticality_change() -> None:
+        placement_correction.refresh_current_correction()
+        placement_compensation.refresh_state()
+
+    verticality = VerticalityCalibrationService(
+        robot=robot_service,
+        waypoints=gui.waypoints,
+        store=verticality_store,
+        config=config,
+        motion=motion_manager,
+        is_task_busy=lambda: gui.get_state() != "idle",
+        operation_gate=gui.robot_operation_gate,
+        on_change=_on_verticality_change,
+        logger=gui.logger,
+    )
+    robot_service.set_verticality_provider(verticality.current_correction)
 
     # 上下文 + 主控
     ctx = AgentContext(
@@ -389,11 +415,15 @@ def serve() -> None:
     async def _cancel_external_operation() -> None:
         if placement_compensation.is_active():
             await placement_compensation.cancel()
+        elif verticality.is_active():
+            await verticality.cancel()
         else:
             await placement_correction.cancel()
 
     orchestrator.set_external_operation_guard(
-        is_busy=lambda: placement_correction.is_active() or placement_compensation.is_active(),
+        is_busy=lambda: (
+            placement_correction.is_active() or placement_compensation.is_active() or verticality.is_active()
+        ),
         cancel=_cancel_external_operation,
     )
     gui.set_orchestrator(orchestrator)
@@ -411,6 +441,7 @@ def serve() -> None:
             detection=detection,
             placement_correction=placement_correction,
             placement_compensation=placement_compensation,
+            verticality=verticality,
         )
     )
     from embodied_agent.debug.router import create_debug_router

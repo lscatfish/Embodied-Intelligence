@@ -19,7 +19,8 @@ from uuid import uuid4
 from embodied_agent.calibration.compensation import CompensationEstimator
 from embodied_agent.calibration.placement import DEFAULT_CALIBRATION_ROOT
 
-COMPENSATION_SCHEMA_VERSION = 1
+COMPENSATION_SCHEMA_VERSION = 2
+LEGACY_SCHEMA_VERSION = 1  # v1 yaw 语义已实锤污染（issue #268）：加载即备份清零，不进反馈回路
 
 
 class PlacementCompensationStore:
@@ -33,16 +34,28 @@ class PlacementCompensationStore:
 
     # ─── 双层经验 ───
 
+    @staticmethod
+    def _empty_state() -> dict[str, Any]:
+        return {
+            "layer_fingerprints": {},
+            "global_active": True,
+            "tray_active": True,
+            "estimator": CompensationEstimator(),
+        }
+
     def load_state(self) -> dict[str, Any]:
-        """读取经验快照；文件缺失返回空态，格式/版本错误显式报错。"""
+        """读取经验快照；文件缺失返回空态，格式/版本错误显式报错。
+
+        v1 旧经验（yaw 参考系为抓取角，已实锤为假值）自动备份到 experience.v1.*.bak
+        并返回空态——污染数据不允许复活（issue #268）。
+        """
         if not self.experience_path.exists():
-            return {
-                "layer_fingerprints": {},
-                "global_active": True,
-                "tray_active": True,
-                "estimator": CompensationEstimator(),
-            }
+            return self._empty_state()
         data = json.loads(self.experience_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("schema_version") == LEGACY_SCHEMA_VERSION:
+            backup = self.experience_path.with_name(f"experience.v1.{datetime.now().strftime('%Y%m%d_%H%M%S')}.bak")
+            self.experience_path.replace(backup)
+            return self._empty_state()
         if not isinstance(data, dict) or data.get("schema_version") != COMPENSATION_SCHEMA_VERSION:
             raise ValueError("不支持的放置补偿经验格式")
         return {
@@ -97,6 +110,10 @@ class PlacementCompensationStore:
         if not self.session_marker_path.exists():
             return None
         data = json.loads(self.session_marker_path.read_text(encoding="utf-8"))
+        # v1 标记属于旧 yaw 语义会话，直接作废（不触发恢复流程）
+        if isinstance(data, dict) and data.get("schema_version") == LEGACY_SCHEMA_VERSION:
+            self.session_marker_path.unlink(missing_ok=True)
+            return None
         if data.get("schema_version") != COMPENSATION_SCHEMA_VERSION or not isinstance(data.get("session"), dict):
             raise ValueError("不支持的放置补偿会话标记格式")
         return dict(data["session"])

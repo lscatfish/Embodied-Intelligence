@@ -100,6 +100,16 @@ export const api = {
     global_active: globalActive, tray_active: trayActive,
   }),
   placementCompensationResetExperience: () => request('POST', '/placement-compensation/experience/reset'),
+  // 吸盘垂直度标定（issue #268/#254）
+  verticalityStatus: () => request('GET', '/verticality'),
+  verticalityStart: (sceneConfirmed) => request('POST', '/verticality/session/start', { scene_confirmed: sceneConfirmed }),
+  verticalityJog: (axis, direction, rotationStepDeg) => request('POST', '/verticality/session/jog', {
+    axis, direction, rotation_step_deg: rotationStepDeg,
+  }),
+  verticalityConfirm: () => request('POST', '/verticality/session/confirm'),
+  verticalityCancel: () => request('POST', '/verticality/session/cancel'),
+  verticalityEnd: () => request('POST', '/verticality/session/end'),
+  verticalityResolveRecovery: () => request('POST', '/verticality/session/resolve-recovery'),
   // 机械臂手动调试（issue #67）
   debugArmPose: () => request('GET', '/debug/arm/pose'),
   debugArmStatus: () => request('GET', '/debug/arm/status'),

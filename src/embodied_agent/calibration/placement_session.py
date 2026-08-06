@@ -110,6 +110,7 @@ class PlacementCorrectionService:
         motion,
         is_task_busy: Callable[[], bool],
         operation_gate: RobotOperationGate | None = None,
+        verticality_store=None,
         logger=None,
     ) -> None:
         self._robot = robot
@@ -121,6 +122,7 @@ class PlacementCorrectionService:
         self._motion = None
         self._is_task_busy = is_task_busy
         self._operation_gate = operation_gate
+        self._verticality_store = verticality_store
         self._logger = logger
         self._cached_correction = RigidCorrection()
         self._cached_fingerprints: dict[str, str] = {}
@@ -145,13 +147,24 @@ class PlacementCorrectionService:
 
     def layer_fingerprints(self) -> dict[str, str]:
         try:
-            return resolve_layer_fingerprints(self._catalog, SOURCE_WAYPOINT, TARGET_WAYPOINT)
+            return resolve_layer_fingerprints(
+                self._catalog,
+                SOURCE_WAYPOINT,
+                TARGET_WAYPOINT,
+                verticality_fingerprint=self._verticality_fingerprint(),
+            )
         except (LookupError, ValueError) as exc:
             raise PlacementCorrectionError(
                 "三类默认 N 点标定未全部就绪，且 Homography 不允许回退",
                 status_code=409,
                 reason="homography_not_ready",
             ) from exc
+
+    def _verticality_fingerprint(self) -> str | None:
+        """垂直度标定内容指纹（issue #268 失效链）；未注入/未标定返回 None（指纹键缺省）。"""
+        if self._verticality_store is None:
+            return None
+        return self._verticality_store.fingerprint()
 
     def current_correction(self) -> RigidCorrection:
         """正式放置热路径仅读取内存快照，不做磁盘或目录 I/O。"""
