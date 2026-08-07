@@ -143,6 +143,7 @@ export const api = {
   homographyAnchor: () => request('POST', '/calibration/homography/anchor'),
   homographySweep: (index = null) =>
     request('POST', '/calibration/homography/sweep', index === null ? {} : { index }),
+  homographyCancel: () => request('POST', '/calibration/homography/cancel'),
   homographyExclude: (index) => request('POST', '/calibration/homography/exclude', { index }),
   homographyFinish: (anchorZ = null) =>
     request('POST', '/calibration/homography/finish', anchorZ === null ? {} : { anchor_z: anchorZ }),

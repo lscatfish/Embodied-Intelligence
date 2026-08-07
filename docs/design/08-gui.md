@@ -513,6 +513,7 @@ class AgentLogger:
 | POST | `/api/calibration/homography/sweep` | 扫一个点 `{index?}`：臂移到 3×3 网格位姿（以观察位为中心、`±grid_step_mm`、同 Z 同姿态纯平移）→ 拍照 → `DetectionService` 检测 → 按平移恒等式合成点对（`world = F + (P_obs − Pᵢ)`，Pᵢ 取移动后实测位姿）；检测失败自动 `skipped` 并带 `fail_reason` 分案引导；缺省按游标顺序扫、可指定 `index` 重扫，9 点扫完 `phase→review` |
 | POST | `/api/calibration/homography/exclude` | 复核环节剔除误识别点 `{index}`（置 `skipped`，`fail_reason="人工剔除（误识别）"`）；仅 review（复核）阶段可用，其他阶段返回 400（前端剔除按钮也只在 review 阶段显示） |
 | POST | `/api/calibration/homography/finish` | 求解并保存标定层；会话带 `purpose` 时存入 `{waypoint}/{purpose}/{layer}.json`，否则平铺；首层自动成该作用域默认层；保存后热更新识别后端免重启。可选请求体 `{anchor_z?}`（米）：手动修正层高度，缺省取 anchor 时刻法兰 Z（前端会话区提供 anchor Z 输入框，mm） |
+| POST | `/api/calibration/homography/cancel` | 安全取消当前 N 点标定；若单点扫点正在执行，等待该原子操作完成后丢弃未发布会话，返回 `{ok: true, active: false}` 并释放机械臂操作租约。前端发出取消后立即停止调度后续 sweep 请求 |
 | DELETE | `/api/calibration/homography/{waypoint}` | 删除该观察位全部标定层 |
 
 这些端点的路径、请求体和响应字段保持稳定；内部统一通过 `HomographyCatalog` 完成查询、发布、默认层切换和删除。目录在持久化成功后通知视觉后端重载对应观察位快照，路由不直接拼接或删除标定文件。

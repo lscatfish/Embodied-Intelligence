@@ -276,6 +276,14 @@ def create_homography_router(
         except HomographySessionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
+    @router.post("/calibration/homography/cancel")
+    async def homography_cancel():
+        result = await sweep_service.cancel()
+        gate = getattr(gui, "robot_operation_gate", None)
+        if gate is not None:
+            gate.release("homography")
+        return result
+
     @router.delete("/calibration/homography/{waypoint}")
     async def homography_delete(waypoint: str):
         await asyncio.to_thread(catalog.discard_waypoint, waypoint)

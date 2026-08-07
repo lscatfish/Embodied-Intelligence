@@ -97,7 +97,9 @@
           <div class="pending"><span>{{ $t('homography.hintAnchor') }}</span></div>
           <div class="row">
             <button class="primary" :disabled="busy" @click="onAnchor">{{ $t('homography.anchorConfirm') }}</button>
-            <button @click="onCancel">{{ $t('homography.cancel') }}</button>
+            <button class="danger" :disabled="busy || cancelling" @click="onCancel">
+              {{ cancelling ? $t('homography.cancelling') : $t('homography.cancel') }}
+            </button>
           </div>
         </template>
 
@@ -116,7 +118,9 @@
               {{ $t('homography.resweepFailed') }}
             </button>
             <button :disabled="busy || sweeping" @click="onHomoFinish">{{ $t('homography.finish') }}</button>
-            <button @click="onCancel">{{ $t('homography.cancel') }}</button>
+            <button class="danger" :disabled="busy || cancelling" @click="onCancel">
+              {{ cancelling ? $t('homography.cancelling') : $t('homography.cancel') }}
+            </button>
           </div>
           <div class="row">
             <span class="dim">{{ $t('homography.color') }}: {{ homoColor }}</span>
@@ -285,6 +289,7 @@ export default {
       homoCollected: 0,
       homoColorProfile: '',  // 最近一次扫点的档案状态："calibrated" | "default" | "fallback"（issue #129 两级降级兜底命中）
       sweeping: false,       // 自动扫点循环进行中
+      cancelRequested: false, // 协作式取消：在途单点完成后不再发下一次 sweep
       // 图像与检测
       currentImageFilename: '',
       currentDetection: null,
@@ -294,6 +299,7 @@ export default {
       finishResult: null,
       // UI
       busy: false,
+      cancelling: false,
       message: '',
       messageIsError: false,
     }
@@ -447,6 +453,7 @@ export default {
     async onHomoStart() {
       // 开始前用户已用示教器把吸盘对准物块顶面中心（anchor 预备位）
       if (!window.confirm(this.$t('homography.anchorPreconfirm'))) return
+      this.cancelRequested = false
       try {
         this.busy = true
         this.message = ''
@@ -516,14 +523,14 @@ export default {
       } finally {
         this.busy = false
       }
-      await this.runSweepLoop()
+      if (!this.cancelRequested) await this.runSweepLoop()
     },
     async runSweepLoop() {
       // 全自动扫点：逐点调 sweep（臂移动+拍照+检测在后端串行完成）；
       // 系统级错误（CAPTURE 失败等）中断循环，可从「继续扫点」断点恢复
       this.sweeping = true
       try {
-        while (this.phase === 'sweep') {
+        while (this.phase === 'sweep' && !this.cancelRequested) {
           const res = await api.homographySweep()
           this.applySweepResult(res)
         }
@@ -567,7 +574,7 @@ export default {
     async onResweepFailed() {
       this.sweeping = true
       try {
-        for (let i = 0; i < this.history.length; i++) {
+        for (let i = 0; i < this.history.length && !this.cancelRequested; i++) {
           const h = this.history[i]
           if (h.status === 'skipped' && !h.excluded) {
             const res = await api.homographySweep(i)
@@ -616,10 +623,21 @@ export default {
         await this.loadLayers()
       })
     },
-    onCancel() {
-      // 仅退出页面侧采集态；后端会话保留，下次进入可从 session 恢复
-      this.homoActive = false
-      this.phase = ''
+    async onCancel() {
+      if (!window.confirm(this.$t('homography.cancelConfirm'))) return
+      this.cancelRequested = true
+      this.cancelling = true
+      try {
+        await api.homographyCancel()
+        this.homoActive = false
+        this.phase = ''
+        this.notify(this.$t('homography.cancelled'))
+      } catch (e) {
+        this.cancelRequested = false
+        this.notify(String(e.message || e), true)
+      } finally {
+        this.cancelling = false
+      }
     },
     onImageLoad() {
       this.$nextTick(() => { this.drawOverlay() })
