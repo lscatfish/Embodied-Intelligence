@@ -26,6 +26,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 
+from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
 from embodied_agent.calibration.compensation import (
     REGRESSION_MIN_SAMPLES,
     REGRESSION_MIN_SPAN_DEG,
@@ -144,6 +145,8 @@ class PlacementCompensationService:
         # 会话严格守卫的会话级基准（issue #272）：start 时重置
         self._tray_references: dict[str, tuple[float, float]] = {}
         self._tray_frame_angles: dict[str, float] = {}
+        # 板位姿锚点建档（issue #273）：会话内测得的六槽 constellation，完成时落盘
+        self._anchor_slots: dict[str, SlotObservation] = {}
         # 完成态页内报告与验证 verdict 历史（A/B 对比；仅内存，start 时清报告）
         self._last_report: dict[str, Any] | None = None
         self._verdict_history: list[dict[str, Any]] = []
@@ -199,6 +202,9 @@ class PlacementCompensationService:
 
         通道级启停（issue #272）：xy_active/yaw_active 对两层统一掩码——某通道异常时
         可单独关闭（如 yaw 通道出问题时只保留 XY 补偿），不放弃另一通道。
+        板 yaw 偏移（issue #273，ADR 0011）：板位姿跟随累计的真实旋转按 wrap90 折叠
+        施加到放置 yaw——板位姿事实而非学习经验，独立于全局层开关，但随 yaw 通道
+        安全阀一并关闭。
         """
         zero = CompensationDeviation()
         state = self._state
@@ -206,8 +212,45 @@ class PlacementCompensationService:
             return (zero, zero)
         estimator = state.estimator
         global_deviation = estimator.global_deviation() if state.global_active else zero
+        global_deviation = global_deviation + state.board_yaw_deviation()
         tray_deviation = estimator.tray_deviation(tray_key) if state.tray_active else zero
         return (self._mask_channels(global_deviation, state), self._mask_channels(tray_deviation, state))
+
+    # ─── 板位姿跟随（issue #273，ADR 0011） ───
+
+    @property
+    def board_anchor(self) -> dict[str, SlotObservation] | None:
+        """当前板位姿锚点（六槽 constellation）；无锚点返回 None。"""
+        anchor = self._state.board_anchor
+        return None if anchor is None else dict(anchor)
+
+    async def set_board_anchor(self, anchor: dict[str, SlotObservation], *, reason: str) -> ExperienceState:
+        """锚点建档：学习会话记录 / v3 旧经验首局自举。不动估计值，记审计日志。"""
+        async with self._lock:
+            new_state = self._state.with_board_anchor(anchor)
+            await asyncio.to_thread(self._store.save_state, new_state)
+            self._state = new_state
+        self._log("compensation_board_anchor", f"板位姿锚点已建档（{reason}，{len(anchor)} 槽）")
+        return new_state
+
+    async def apply_board_follow(
+        self, transform: BoardTransform, observed_anchor: dict[str, SlotObservation]
+    ) -> ExperienceState:
+        """板位姿跟随：残差按真实 Δθ 旋转、yaw 偏移累计、锚点更新；持久化 + 审计日志。"""
+        async with self._lock:
+            before = self._state
+            new_state = before.with_board_follow(transform, observed_anchor)
+            await asyncio.to_thread(self._store.save_state, new_state)
+            self._state = new_state
+        self._log(
+            "compensation_board_follow",
+            f"板位姿跟随：平移 ({transform.dx_m * 1000.0:+.1f}, {transform.dy_m * 1000.0:+.1f})mm "
+            f"旋转 {transform.rotation_deg:+.2f}°（inlier {transform.inlier_count}，"
+            f"RMS {transform.rms_residual_m * 1000.0:.2f}mm）；"
+            f"板 yaw 偏移 {before.board_yaw_offset_deg:+.2f}° → {new_state.board_yaw_offset_deg:+.2f}°"
+            f"（施加 {wrap_yaw_deviation_deg(new_state.board_yaw_offset_deg):+.2f}°）",
+        )
+        return new_state
 
     @staticmethod
     def _mask_channels(deviation: CompensationDeviation, state: ExperienceState) -> CompensationDeviation:
@@ -336,6 +379,7 @@ class PlacementCompensationService:
             self._round_mappings = []
             self._tray_references = {}
             self._tray_frame_angles = {}
+            self._anchor_slots = {}
             self._last_report = None
             self._motion = await self._motion_manager.start_task2()
             self._cancel_requested.clear()
@@ -530,6 +574,13 @@ class PlacementCompensationService:
         session.stage = CompensationStage.COMPLETE
         session.held = False
         self._motion = None
+        # 板位姿锚点建档（issue #273）：会话测得的六槽 constellation 随经验落盘，
+        # 作为任务二开局对齐与局中跟随的比对基准
+        if self._anchor_slots:
+            new_state = self._state.with_board_anchor(self._anchor_slots)
+            self._store.save_state(new_state)
+            self._state = new_state
+            self._log("compensation_board_anchor", f"板位姿锚点已建档（学习会话，{len(self._anchor_slots)} 槽）")
         self._log("compensation_complete", f"补偿会话完成（{session.mode}，{len(self._samples)} 样本）")
 
     # ─── 单轮编排 ───
@@ -609,6 +660,8 @@ class PlacementCompensationService:
                         "tray_position_anomaly",
                     )
                     return
+            # 板位姿锚点建档（issue #273）：守卫通过后的槽位观测累积进 constellation
+            self._anchor_slots[tray_key] = SlotObservation(x_m=tray.x, y_m=tray.y, frame_angle_deg=tray.angle)
 
             # 2. 源区定位块（生产同款消歧管线；抓取角 = 规范角）
             await motion.move_to_source_observation()
