@@ -403,6 +403,31 @@ class TestCompensationComposition:
         service.compute_place_target_for_tray(_target(), "T_YELLOW")
         assert seen == ["T_YELLOW"]
 
+    def test_compensation_yaw_counterclockwise_with_downward_capture(self, service):
+        """符号回归（issue #272）：拍照位/放置姿态法兰 z 朝下（π pitch，与世界 z 反平行）时，
+        补偿 yaw 必须绕世界 z 逆时针施加（与视觉角度约定一致）。旧实现（法兰局部最右乘）
+        在此姿态下给出 −γ——正是 fake 姿态直立时抓不到的发散根因。"""
+        from embodied_agent.calibration.placement import _rotate_vector
+
+        qw, qx, qy, qz = rpy_to_quaternion(0.0, math.pi, math.radians(-90.0))
+        capture = RobotPose(x=0.5, y=0.0, z=0.25, qw=qw, qx=qx, qy=qy, qz=qz)
+        target = PickTarget(x=0.4, y=0.2, z=0.05, angle_deg=0.0, capture_pose=capture)
+
+        baseline = service.compute_place_target_for_tray(target, "T_RED")
+        service.set_compensation_provider(
+            lambda tray_key: (CompensationDeviation(yaw_deg=2.0), CompensationDeviation())
+        )
+        corrected = service.compute_place_target_for_tray(target, "T_RED")
+
+        before = _rotate_vector(baseline.quaternion, (1.0, 0.0, 0.0))
+        after = _rotate_vector(corrected.quaternion, (1.0, 0.0, 0.0))
+        angle_before = math.degrees(math.atan2(before[1], before[0]))
+        angle_after = math.degrees(math.atan2(after[1], after[0]))
+        delta = (angle_after - angle_before + 180.0) % 360.0 - 180.0
+        assert delta == pytest.approx(2.0, abs=1e-9)
+        # 位置不变（纯 yaw 补偿）
+        assert (corrected.x, corrected.y, corrected.z) == pytest.approx((baseline.x, baseline.y, baseline.z), abs=1e-12)
+
     def test_legacy_method_ignores_compensation_layer(self, service):
         """既有 compute_place_target 语义不变：只吃 ΔT_mean，不碰补偿层。"""
         service.set_placement_correction_provider(lambda: RigidCorrection((0.001, 0.0, 0.0)))
