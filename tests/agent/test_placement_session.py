@@ -13,6 +13,7 @@ placement.py 的数学与 store——_run_automatic 编排、jog 硬边界、con
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -27,6 +28,8 @@ from embodied_agent.calibration.placement_session import (
     PlacementStage,
 )
 from embodied_agent.config import AppConfig
+from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
+from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.operation_gate import RobotOperationGate
 from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
 from embodied_agent.vision.models import BlockObject, TrayObject
@@ -44,6 +47,7 @@ class FakeRobot:
         self.pose = SOURCE_POSE
         self.released = False
         self.probe_ok = probe_ok
+        self.profiles: list[tuple[str, str]] = []
 
     async def get_pose(self):
         return self.pose
@@ -60,6 +64,37 @@ class FakeRobot:
 
     def compute_raw_place_target(self, target):
         return RAW_PLACE
+
+    async def goto_waypoint(self, name, speed_gear=None):
+        self.profiles.append(("goto_waypoint", speed_gear))
+        self.pose = SOURCE_POSE if name == "source_area_obs" else TARGET_POSE
+        return True
+
+    async def pick_at(self, target, speeds=None):
+        self.profiles.append(("pick_at", speeds.hover))
+        return True
+
+    async def move_line_to(self, pose, speed_gear=None):
+        self.profiles.append(("move_line_to", speed_gear))
+        self.pose = pose
+        return True
+
+    async def move_rel(self, dx, dy, dz, speed_gear="MEDIUM"):
+        self.profiles.append(("move_rel", speed_gear))
+        self.pose = replace(self.pose, x=self.pose.x + dx, y=self.pose.y + dy, z=self.pose.z + dz)
+        return True
+
+    async def rotate_rel(self, droll, dpitch, dyaw, speed_gear="MEDIUM"):
+        self.profiles.append(("rotate_rel", speed_gear))
+        quaternion = rpy_to_quaternion(self.pose.rx + droll, self.pose.ry + dpitch, self.pose.rz + dyaw)
+        self.pose = replace(
+            self.pose,
+            qw=quaternion[0],
+            qx=quaternion[1],
+            qy=quaternion[2],
+            qz=quaternion[3],
+        )
+        return True
 
 
 class FakeMotion:
@@ -222,25 +257,34 @@ class Harness:
         assert self.service.session_view()["stage"] == PlacementStage.MANUAL.value
 
 
-def _build(tmp_path, **kwargs):
+def _build(
+    tmp_path,
+    *,
+    robot_probe_ok=True,
+    robot=None,
+    motion=None,
+    store=None,
+    motion_manager=None,
+    **vision_kwargs,
+):
     img_dir = tmp_path / "images"
     img_dir.mkdir(exist_ok=True)
     cfg = AppConfig(_env_file=None)
     cfg.vision_backend = "opencv"
     cfg.release_settle_s = 0.0
-    robot = FakeRobot(probe_ok=kwargs.pop("robot_probe_ok", True))
-    motion = FakeMotion(robot)
-    vision = FakeVision(image_dir=img_dir, **kwargs)
+    robot = robot or FakeRobot(probe_ok=robot_probe_ok)
+    motion = motion or FakeMotion(robot)
+    vision = FakeVision(image_dir=img_dir, **vision_kwargs)
     catalog = FakeCatalog()
     gate = RobotOperationGate()
-    store = PlacementCorrectionStore(calibration_root=tmp_path / "calib")
+    store = store or PlacementCorrectionStore(calibration_root=tmp_path / "calib")
     service = PlacementCorrectionService(
         robot=robot,
         vision=vision,
         catalog=catalog,
         store=store,
         config=cfg,
-        motion=FakeMotionManager(motion),
+        motion=motion_manager or FakeMotionManager(motion),
         is_task_busy=lambda: False,
         operation_gate=gate,
     )
@@ -309,6 +353,38 @@ class TestStart:
             await harness.service.start(block_color="红", tray_color="黄", scene_confirmed=True)
         assert exc.value.reason == "robot_unavailable"
         assert harness.gate.owner is None
+
+    @pytest.mark.asyncio
+    async def test_cancel_during_automatic_waits_atomic_motion_then_keeps_suction(self, tmp_path):
+        robot = FakeRobot()
+
+        class BlockingMotion(FakeMotion):
+            def __init__(self, boundary):
+                super().__init__(boundary)
+                self.target_motion_started = asyncio.Event()
+                self.target_motion_release = asyncio.Event()
+
+            async def move_to_target_observation(self):
+                self.calls.append("target_obs")
+                self.target_motion_started.set()
+                await self.target_motion_release.wait()
+                self._robot.pose = TARGET_POSE
+                return True
+
+        motion = BlockingMotion(robot)
+        harness = _build(tmp_path, robot=robot, motion=motion)
+        starting = asyncio.create_task(harness.service.start(block_color="红", tray_color="黄", scene_confirmed=True))
+        await motion.target_motion_started.wait()
+        cancelling = asyncio.create_task(harness.service.cancel())
+        await asyncio.sleep(0)
+        motion.target_motion_release.set()
+
+        with pytest.raises(PlacementCorrectionError, match="安全取消"):
+            await starting
+        cancelled = await cancelling
+        assert cancelled["stage"] == PlacementStage.RECOVERY_REQUIRED.value
+        assert harness.robot.released is False
+        assert "hover" not in harness.motion.calls
 
 
 class TestJog:
@@ -440,6 +516,25 @@ class TestConfirm:
         with pytest.raises(PlacementCorrectionError) as exc:
             await harness.service.confirm()
         assert exc.value.reason == "wrong_stage"
+
+    @pytest.mark.asyncio
+    async def test_sample_write_failure_keeps_object_held_at_current_pose(self, tmp_path):
+        class FailingStore(PlacementCorrectionStore):
+            def save_sample(self, sample):
+                raise OSError("模拟原子写入失败")
+
+        store = FailingStore(calibration_root=tmp_path / "calib")
+        harness = _build(tmp_path, store=store)
+        await harness.reach_manual()
+        pose_before = harness.robot.pose
+
+        with pytest.raises(OSError, match="原子写入失败"):
+            await harness.service.confirm()
+
+        assert harness.robot.released is False
+        assert harness.robot.pose == pose_before
+        assert store.load_samples() == []
+        assert not list(store.evidence_dir.glob("*"))
 
 
 class TestCancelAndRecovery:
@@ -595,3 +690,30 @@ class TestCorrectionSnapshot:
         await harness.service.set_sample_activation(sample_id, active=False)
         # 停用后回到单位校正（生效样本集为空）
         assert harness.service.current_correction() == RigidCorrection()
+
+
+class TestMotionConfigurationSnapshot:
+    @pytest.mark.asyncio
+    async def test_session_keeps_snapshot_until_confirm(self, tmp_path):
+        robot = FakeRobot()
+        repository = MotionConfigurationRepository.create(tmp_path / "motion_assignments.json")
+        harness = _build(
+            tmp_path,
+            robot=robot,
+            motion_manager=MotionManager(repository, robot),
+        )
+
+        await harness.reach_manual()
+        current = repository.load()
+        assignments = dict(current.assignments)
+        assignments[MotionActionId.PLACEMENT_TRANSLATION_JOG.value] = "SLOW"
+        repository.save(assignments, expected_revision=current.revision)
+
+        await harness.service.jog(axis="x", direction=1, translation_step_mm=0.1, rotation_step_deg=0.5)
+        assert robot.profiles[-1] == ("move_rel", "VERY_SLOW")
+
+        await harness.service.confirm()
+        await harness.service.continue_session()
+        await harness.reach_manual()
+        await harness.service.jog(axis="x", direction=1, translation_step_mm=0.1, rotation_step_deg=0.5)
+        assert robot.profiles[-1] == ("move_rel", "SLOW")

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import replace
 
 import numpy as np
@@ -19,10 +18,10 @@ from embodied_agent.calibration.homography_catalog import (
     LayerScope,
 )
 from embodied_agent.calibration.placement import PlacementCorrectionStore
-from embodied_agent.calibration.placement_session import PlacementCorrectionError, PlacementCorrectionService
+from embodied_agent.calibration.placement_session import PlacementCorrectionService
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.api.placement_correction import create_placement_correction_router
-from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
+from embodied_agent.motion.configuration import MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.pose import PickTarget, RobotPose
 from embodied_agent.vision.models import BlockObject, TrayObject
@@ -243,30 +242,6 @@ def test_complete_requires_explicit_continue_or_end(placement_client):
     assert client.post("/api/placement-correction/session/start", json=start_payload).status_code == 200
 
 
-def test_motion_hard_boundary_rejects_command_before_robot_moves(placement_client):
-    client, _service, robot, _store = placement_client
-    client.post(
-        "/api/placement-correction/session/start",
-        json={"block_color": "RED", "tray_color": "BLUE", "scene_confirmed": True},
-    )
-    before = list(robot.commands)
-    for _ in range(3):
-        assert (
-            client.post(
-                "/api/placement-correction/session/jog",
-                json={"axis": "x", "direction": 1, "translation_step_mm": 10.0, "rotation_step_deg": 0.5},
-            ).status_code
-            == 200
-        )
-    rejected = client.post(
-        "/api/placement-correction/session/jog",
-        json={"axis": "x", "direction": 1, "translation_step_mm": 0.1, "rotation_step_deg": 0.5},
-    )
-    assert rejected.status_code == 409
-    assert len([command for command in robot.commands if command[0] == "move_rel"]) == 3
-    assert len(robot.commands) == len(before) + 3
-
-
 def test_approach_margin_is_validated_and_persisted(placement_client):
     client, _service, _robot, store = placement_client
     invalid = client.put("/api/placement-correction/settings", json={"approach_margin_mm": 0.6})
@@ -292,124 +267,3 @@ def test_sample_activation_is_rejected_during_held_manual_session(placement_clie
 
     assert response.status_code == 409
     assert response.json()["detail"]["reason"] == "session_active"
-
-
-@pytest.mark.asyncio
-async def test_cancel_during_automatic_stops_after_current_atomic_command_and_keeps_suction(tmp_path):
-    class BlockingRobot(_RobotBoundary):
-        def __init__(self, store):
-            super().__init__(store)
-            self.target_motion_started = asyncio.Event()
-            self.target_motion_release = asyncio.Event()
-
-        async def goto_waypoint(self, name, speed_gear=None):
-            await super().goto_waypoint(name, speed_gear)
-            if name == "target_area_obs":
-                self.target_motion_started.set()
-                await self.target_motion_release.wait()
-            return True
-
-    service, robot, _store = _service(tmp_path, BlockingRobot)
-    started = asyncio.create_task(service.start(block_color="RED", tray_color="BLUE", scene_confirmed=True))
-    await robot.target_motion_started.wait()
-    cancelling = asyncio.create_task(service.cancel())
-    await asyncio.sleep(0)
-    robot.target_motion_release.set()
-
-    with pytest.raises(PlacementCorrectionError, match="安全取消"):
-        await started
-    cancelled = await cancelling
-    assert cancelled["stage"] == "recovery_required"
-    assert robot.holding is True
-    assert not any(command[0] == "movel" for command in robot.commands)
-
-
-@pytest.mark.asyncio
-async def test_global_frontend_disconnect_timeout_safely_cancels_manual_session(tmp_path):
-    service, robot, _store = _service(tmp_path)
-    service.client_connected("browser")
-    await service.start(block_color="RED", tray_color="BLUE", scene_confirmed=True)
-
-    service.client_disconnected("browser", grace_seconds=0.01)
-    await asyncio.sleep(0.03)
-
-    assert service.session_view()["stage"] == "recovery_required"
-    assert robot.holding is True
-
-
-@pytest.mark.asyncio
-async def test_sample_write_failure_keeps_object_held_at_current_pose(tmp_path):
-    class FailingStore(PlacementCorrectionStore):
-        def save_sample(self, sample):
-            raise OSError("模拟原子写入失败")
-
-    image_path = tmp_path / "capture.jpeg"
-    image_path.write_bytes(b"evidence")
-    store = FailingStore(tmp_path)
-    robot = _RobotBoundary(store)
-    motion = MotionManager(
-        MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
-        robot,
-    )
-    service = PlacementCorrectionService(
-        robot=robot,
-        vision=_VisionBoundary(image_path),
-        catalog=_catalog(tmp_path),
-        store=store,
-        config=AppConfig(_env_file=None, vision_backend="opencv", release_settle_s=0.0),
-        motion=motion,
-        is_task_busy=lambda: False,
-    )
-    await service.start(block_color="RED", tray_color="BLUE", scene_confirmed=True)
-    pose_before = robot.pose
-
-    with pytest.raises(OSError, match="原子写入失败"):
-        await service.confirm()
-
-    assert robot.holding is True
-    assert robot.pose == pose_before
-    assert not any(command[0] == "release" for command in robot.commands)
-    assert store.load_samples() == []
-    assert not list(store.evidence_dir.glob("*"))
-
-
-@pytest.mark.asyncio
-async def test_placement_session_keeps_snapshot_until_confirm(tmp_path):
-    class SpeedRecordingRobot(_RobotBoundary):
-        def __init__(self, store):
-            super().__init__(store)
-            self.profiles: list[tuple[str, str]] = []
-
-        async def move_rel(self, dx, dy, dz, speed_gear="MEDIUM"):
-            self.profiles.append(("move_rel", speed_gear))
-            return await super().move_rel(dx, dy, dz, speed_gear)
-
-    image_path = tmp_path / "capture.jpeg"
-    image_path.write_bytes(b"evidence")
-    store = PlacementCorrectionStore(tmp_path)
-    robot = SpeedRecordingRobot(store)
-    repository = MotionConfigurationRepository.create(tmp_path / "motion_assignments.json")
-    service = PlacementCorrectionService(
-        robot=robot,
-        vision=_VisionBoundary(image_path),
-        catalog=_catalog(tmp_path),
-        store=store,
-        config=AppConfig(_env_file=None, vision_backend="opencv", release_settle_s=0.0),
-        motion=MotionManager(repository, robot),
-        is_task_busy=lambda: False,
-    )
-
-    await service.start(block_color="RED", tray_color="BLUE", scene_confirmed=True)
-    current = repository.load()
-    assignments = dict(current.assignments)
-    assignments[MotionActionId.PLACEMENT_TRANSLATION_JOG.value] = "SLOW"
-    repository.save(assignments, expected_revision=current.revision)
-
-    await service.jog(axis="x", direction=1, translation_step_mm=0.1, rotation_step_deg=0.5)
-    assert robot.profiles[-1] == ("move_rel", "VERY_SLOW")
-
-    await service.confirm()
-    await service.continue_session()
-    await service.start(block_color="RED", tray_color="BLUE", scene_confirmed=True)
-    await service.jog(axis="x", direction=1, translation_step_mm=0.1, rotation_step_deg=0.5)
-    assert robot.profiles[-1] == ("move_rel", "SLOW")
