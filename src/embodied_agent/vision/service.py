@@ -192,7 +192,13 @@ class VisionService:
 
     @logged("vision")
     async def detect_trays(
-        self, color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None, purpose: str | None = None
+        self,
+        color: str,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+        layer: str | None = None,
+        purpose: str | None = None,
     ) -> list[TrayObject]:
         """检测目标区指定颜色托盘（绝对坐标，米）。
 
@@ -240,7 +246,9 @@ class VisionService:
         explicit = layer is not None
         purpose = purpose or (None if explicit else PURPOSE_TRAY_FLOOR)
         batch = await backend.detect_with_evidence(color, waypoint, capture_pose, layer=layer, purpose=purpose)
-        batch.objects = [self._wrap_tray(obj, color, capture_pose, waypoint, override_z=not explicit) for obj in batch.objects]
+        batch.objects = [
+            self._wrap_tray(obj, color, capture_pose, waypoint, override_z=not explicit) for obj in batch.objects
+        ]
         return batch
 
     @logged("vision")
@@ -276,7 +284,9 @@ class VisionService:
             return {color: await self.detect_trays(color, capture_pose, waypoint=waypoint) for color in colors}
         batches = await backend.detect_colors(colors, waypoint, capture_pose, purpose=PURPOSE_TRAY_FLOOR)
         return {
-            color: [self._wrap_tray(obj, color, capture_pose, waypoint, override_z=True) for obj in batches[color].objects]
+            color: [
+                self._wrap_tray(obj, color, capture_pose, waypoint, override_z=True) for obj in batches[color].objects
+            ]
             for color in colors
         }
 
@@ -292,7 +302,13 @@ class VisionService:
 
     @logged("vision")
     async def find_tray(
-        self, color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None, purpose: str | None = None
+        self,
+        color: str,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+        layer: str | None = None,
+        purpose: str | None = None,
     ) -> TrayObject | None:
         """找到真正的托盘色块（已排除已放置同色方块的误检）。找不到返回 None。"""
         result = await self.find_tray_detailed(color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
@@ -314,7 +330,13 @@ class VisionService:
 
     @logged("vision")
     async def find_tray_detailed(
-        self, color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None, purpose: str | None = None
+        self,
+        color: str,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+        layer: str | None = None,
+        purpose: str | None = None,
     ) -> VisionSelectionResult:
         """定位托盘并返回同色排除距离、原因与最终选择。"""
         return await self._find_detailed(
@@ -329,7 +351,13 @@ class VisionService:
 
     @logged("vision")
     async def confirm_placed(
-        self, tray_color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None, purpose: str | None = None
+        self,
+        tray_color: str,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+        layer: str | None = None,
+        purpose: str | None = None,
     ) -> bool:
         """放置后复测：T_ 色块被遮挡/消失 = 放置成功；仍清晰可见 = 疑似未放上。
 
@@ -410,7 +438,9 @@ class VisionService:
         if object_kind == "block":
             batch = await self.detect_blocks_with_evidence(color, capture_pose, waypoint=waypoint, layer=layer)
         else:
-            batch = await self.detect_trays_with_evidence(color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
+            batch = await self.detect_trays_with_evidence(
+                color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose
+            )
         result = self._select(batch.objects, hint_key=hint_key, pixels=batch.detections)
         result.image_path = batch.image_path
         result.layer = getattr(batch, "layer", layer)

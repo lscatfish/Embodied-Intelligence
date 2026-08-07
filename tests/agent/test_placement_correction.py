@@ -84,9 +84,9 @@ def test_store_keeps_one_atomic_schema_file_per_sample_and_derives_mean(tmp_path
     assert payload["schema_version"] == 1
     assert payload["correction"]["translation_m"] == pytest.approx([0.001, 0.0, 0.002])
     assert store.load_samples() == [sample]
-    assert store.current_correction({"source": "a", "tray_floor": "b", "tray_block_top": "c"}).translation == pytest.approx(
-        (0.001, 0.0, 0.002)
-    )
+    assert store.current_correction(
+        {"source": "a", "tray_floor": "b", "tray_block_top": "c"}
+    ).translation == pytest.approx((0.001, 0.0, 0.002))
     assert not (tmp_path / "placement_correction" / "offset.json").exists()
 
 
@@ -123,6 +123,7 @@ def test_invalid_sample_id_cannot_expand_evidence_delete_scope(tmp_path) -> None
         store.delete_sample("*")
 
     assert evidence.exists()
+
 
 def test_store_round_trips_evidence_with_tuple_values(tmp_path) -> None:
     store = PlacementCorrectionStore(tmp_path)

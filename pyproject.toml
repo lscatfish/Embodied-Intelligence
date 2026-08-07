@@ -7,7 +7,7 @@ name = "embodied-agent"
 dynamic = ["version"]
 description = "Embodied Intelligence Agent for Innovation Competition - AUBO robot control via TCP, VisionMaster integration, and AI-powered decision making"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.13"
 dependencies = [
     "click>=8.0.0",
     "fastapi>=0.139.2",
@@ -83,7 +83,9 @@ packages = ["src/embodied_agent"]
 
 [tool.ruff]
 line-length = 120
-target-version = "py310"
+target-version = "py313"
+# deploy/（盒子端 3.10 独立副本）与 hardware_refs/（外部参考代码）不参与日常检查
+exclude = ["deploy", "hardware_refs"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W"]

@@ -32,11 +32,7 @@ def _load_case(waypoint: str) -> tuple[list, dict, dict]:
     case_dir = _DATASET_DIR / waypoint
     labels = json.loads((case_dir / "labels.json").read_text(encoding="utf-8"))
     result = json.loads((case_dir / "homography_result.json").read_text(encoding="utf-8"))
-    pairs = [
-        (tuple(p["pixel_xy"]), tuple(p["world_xy"]))
-        for p in labels["points"]
-        if p["status"] == "confirmed"
-    ]
+    pairs = [(tuple(p["pixel_xy"]), tuple(p["world_xy"])) for p in labels["points"] if p["status"] == "confirmed"]
     return pairs, labels, result
 
 

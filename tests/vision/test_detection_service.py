@@ -154,4 +154,3 @@ class TestStaleProfileWarning:
         service = _service(tmp_path, with_profile=False)
         service.detect(_make_image(), "BLUE", "wp1")
         assert not any(r[1] == "color_profile_suspect_stale" for r in sink.records)
-

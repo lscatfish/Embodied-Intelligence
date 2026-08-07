@@ -16,7 +16,9 @@ from embodied_agent.config import AppConfig
 
 _CONFIG = AppConfig()
 # 任务一场景识别照片（pack2_task1 管线测试集，LFS 入库长期不变）
-_SAMPLE_IMAGE = Path(__file__).resolve().parents[2] / "tests" / "data" / "pack2_task1" / "photos" / "00_20260801111117859.jpg"
+_SAMPLE_IMAGE = (
+    Path(__file__).resolve().parents[2] / "tests" / "data" / "pack2_task1" / "photos" / "00_20260801111117859.jpg"
+)
 
 
 def _lm_studio_up() -> bool:

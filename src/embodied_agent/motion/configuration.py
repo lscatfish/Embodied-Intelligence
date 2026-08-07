@@ -89,42 +89,142 @@ def _action(
 
 
 ACTION_CATALOG: tuple[MotionActionDefinition, ...] = (
-    _action(MotionActionId.TASK1_SCENE_OBSERVATION, "task1", "前往场景拍照位", "MEDIUM", "VERY_FAST", "transit", "travel"),
+    _action(
+        MotionActionId.TASK1_SCENE_OBSERVATION, "task1", "前往场景拍照位", "MEDIUM", "VERY_FAST", "transit", "travel"
+    ),
     _action(MotionActionId.TASK1_RETURN_HOME, "task1", "完成后回原点", "MEDIUM", "VERY_FAST", "transit", "travel"),
-    _action(MotionActionId.TASK2_TASK_CARD_OBSERVATION, "task2", "前往任务卡观察位", "MEDIUM", "VERY_FAST", "transit", "travel"),
-    _action(MotionActionId.TASK2_SOURCE_PRIOR_SAMPLING, "task2", "物块区位置先验采样", "MEDIUM", "FAST", "precise", "travel"),
-    _action(MotionActionId.TASK2_TARGET_PRIOR_SAMPLING, "task2", "托盘区位置先验采样", "MEDIUM", "FAST", "precise", "travel"),
-    _action(MotionActionId.TASK2_TARGET_OBSERVATION, "task2", "前往托盘观察位", "MEDIUM", "VERY_FAST", "transit", "travel"),
-    _action(MotionActionId.TASK2_SOURCE_OBSERVATION, "task2", "前往物块观察位", "MEDIUM", "VERY_FAST", "transit", "travel"),
+    _action(
+        MotionActionId.TASK2_TASK_CARD_OBSERVATION,
+        "task2",
+        "前往任务卡观察位",
+        "MEDIUM",
+        "VERY_FAST",
+        "transit",
+        "travel",
+    ),
+    _action(
+        MotionActionId.TASK2_SOURCE_PRIOR_SAMPLING, "task2", "物块区位置先验采样", "MEDIUM", "FAST", "precise", "travel"
+    ),
+    _action(
+        MotionActionId.TASK2_TARGET_PRIOR_SAMPLING, "task2", "托盘区位置先验采样", "MEDIUM", "FAST", "precise", "travel"
+    ),
+    _action(
+        MotionActionId.TASK2_TARGET_OBSERVATION, "task2", "前往托盘观察位", "MEDIUM", "VERY_FAST", "transit", "travel"
+    ),
+    _action(
+        MotionActionId.TASK2_SOURCE_OBSERVATION, "task2", "前往物块观察位", "MEDIUM", "VERY_FAST", "transit", "travel"
+    ),
     _action(MotionActionId.TASK2_PICK_APPROACH, "task2", "抓取接近", "MEDIUM", "FAST", "precise", "hover"),
     _action(MotionActionId.TASK2_PICK_DESCEND, "task2", "抓取下降", "SLOW", "MEDIUM", "contact", "descend"),
     _action(MotionActionId.TASK2_PICK_ASCEND, "task2", "持物抬升", "MEDIUM", "FAST", "precise", "ascend"),
     _action(MotionActionId.TASK2_PLACE_APPROACH, "task2", "持物前往放置悬停位", "MEDIUM", "FAST", "precise", "hover"),
     _action(MotionActionId.TASK2_PLACE_DESCEND, "task2", "放置下降", "SLOW", "MEDIUM", "contact", "descend"),
     _action(MotionActionId.TASK2_PLACE_ASCEND, "task2", "释放后抬升", "SLOW", "MEDIUM", "contact", "ascend"),
-    _action(MotionActionId.TASK2_TARGET_REOBSERVATION, "task2", "前往托盘观察位复测", "MEDIUM", "VERY_FAST", "transit", "travel"),
+    _action(
+        MotionActionId.TASK2_TARGET_REOBSERVATION,
+        "task2",
+        "前往托盘观察位复测",
+        "MEDIUM",
+        "VERY_FAST",
+        "transit",
+        "travel",
+    ),
     _action(MotionActionId.TASK2_RETURN_HOME, "task2", "完成后回原点", "MEDIUM", "VERY_FAST", "transit", "travel"),
-    _action(MotionActionId.HOMOGRAPHY_RETURN_TO_OBSERVATION, "homography", "Anchor 后返回观察位", "SLOW", "MEDIUM", "contact", "calibration"),
-    _action(MotionActionId.HOMOGRAPHY_SWEEP_MOVE, "homography", "网格扫点移动", "SLOW", "MEDIUM", "contact", "calibration"),
-    _action(MotionActionId.PLACEMENT_SOURCE_OBSERVATION, "placement", "前往物块观察位", "SLOW", "MEDIUM", "contact", "calibration"),
+    _action(
+        MotionActionId.HOMOGRAPHY_RETURN_TO_OBSERVATION,
+        "homography",
+        "Anchor 后返回观察位",
+        "SLOW",
+        "MEDIUM",
+        "contact",
+        "calibration",
+    ),
+    _action(
+        MotionActionId.HOMOGRAPHY_SWEEP_MOVE, "homography", "网格扫点移动", "SLOW", "MEDIUM", "contact", "calibration"
+    ),
+    _action(
+        MotionActionId.PLACEMENT_SOURCE_OBSERVATION,
+        "placement",
+        "前往物块观察位",
+        "SLOW",
+        "MEDIUM",
+        "contact",
+        "calibration",
+    ),
     _action(MotionActionId.PLACEMENT_PICK_APPROACH, "placement", "抓取接近", "SLOW", "MEDIUM", "contact", "hover"),
     _action(MotionActionId.PLACEMENT_PICK_DESCEND, "placement", "抓取下降", "SLOW", "MEDIUM", "contact", "descend"),
     _action(MotionActionId.PLACEMENT_PICK_ASCEND, "placement", "持物抬升", "SLOW", "MEDIUM", "contact", "ascend"),
-    _action(MotionActionId.PLACEMENT_TARGET_OBSERVATION, "placement", "持物前往托盘观察位", "SLOW", "MEDIUM", "contact", "calibration"),
-    _action(MotionActionId.PLACEMENT_PLACE_APPROACH, "placement", "持物前往放置悬停位", "SLOW", "MEDIUM", "contact", "hover"),
+    _action(
+        MotionActionId.PLACEMENT_TARGET_OBSERVATION,
+        "placement",
+        "持物前往托盘观察位",
+        "SLOW",
+        "MEDIUM",
+        "contact",
+        "calibration",
+    ),
+    _action(
+        MotionActionId.PLACEMENT_PLACE_APPROACH, "placement", "持物前往放置悬停位", "SLOW", "MEDIUM", "contact", "hover"
+    ),
     _action(MotionActionId.PLACEMENT_NEAR_TRAY, "placement", "持物贴近托盘", "SLOW", "MEDIUM", "contact", "descend"),
-    _action(MotionActionId.PLACEMENT_TRANSLATION_JOG, "placement", "平移微调", "VERY_SLOW", "SLOW", "manual", "calibration"),
-    _action(MotionActionId.PLACEMENT_ROTATION_JOG, "placement", "旋转微调", "VERY_SLOW", "SLOW", "manual", "calibration"),
+    _action(
+        MotionActionId.PLACEMENT_TRANSLATION_JOG, "placement", "平移微调", "VERY_SLOW", "SLOW", "manual", "calibration"
+    ),
+    _action(
+        MotionActionId.PLACEMENT_ROTATION_JOG, "placement", "旋转微调", "VERY_SLOW", "SLOW", "manual", "calibration"
+    ),
     _action(MotionActionId.MANUAL_NAMED_WAYPOINT, "manual", "命名点位移动", "SLOW", "VERY_FAST", "transit", "travel"),
     _action(MotionActionId.MANUAL_ABSOLUTE_JOINT, "manual", "任意关节绝对移动", "SLOW", "MEDIUM", "contact", "travel"),
     _action(MotionActionId.MANUAL_ABSOLUTE_LINEAR, "manual", "任意直线绝对移动", "SLOW", "MEDIUM", "contact", "travel"),
-    _action(MotionActionId.MANUAL_RELATIVE_TRANSLATION, "manual", "相对平移", "SLOW", "SLOW", "manual", legacy_fixed="MEDIUM"),
-    _action(MotionActionId.MANUAL_RELATIVE_ROTATION, "manual", "相对旋转", "SLOW", "SLOW", "manual", legacy_fixed="MEDIUM"),
-    _action(MotionActionId.RECOVERY_AGENT_HOME, "recovery", "Agent 停止、复位或异常后回原点", "SLOW", "MEDIUM", "contact", "travel"),
-    _action(MotionActionId.RECOVERY_MISSING_WAYPOINT_HOME, "recovery", "点位缺失兜底回原点", "SLOW", "MEDIUM", "contact", "travel"),
+    _action(
+        MotionActionId.MANUAL_RELATIVE_TRANSLATION,
+        "manual",
+        "相对平移",
+        "SLOW",
+        "SLOW",
+        "manual",
+        legacy_fixed="MEDIUM",
+    ),
+    _action(
+        MotionActionId.MANUAL_RELATIVE_ROTATION, "manual", "相对旋转", "SLOW", "SLOW", "manual", legacy_fixed="MEDIUM"
+    ),
+    _action(
+        MotionActionId.RECOVERY_AGENT_HOME,
+        "recovery",
+        "Agent 停止、复位或异常后回原点",
+        "SLOW",
+        "MEDIUM",
+        "contact",
+        "travel",
+    ),
+    _action(
+        MotionActionId.RECOVERY_MISSING_WAYPOINT_HOME,
+        "recovery",
+        "点位缺失兜底回原点",
+        "SLOW",
+        "MEDIUM",
+        "contact",
+        "travel",
+    ),
     _action(MotionActionId.RECOVERY_MANUAL_HOME, "recovery", "手动回原点", "SLOW", "VERY_FAST", "transit", "travel"),
-    _action(MotionActionId.RECOVERY_PLACEMENT_RELEASE_ASCEND, "recovery", "放置校正确认释放后抬升", "VERY_SLOW", "MEDIUM", "contact", "ascend"),
-    _action(MotionActionId.RECOVERY_PLACEMENT_UNCERTAIN_ASCEND, "recovery", "放置校正取消或持物不确定时安全抬升", "VERY_SLOW", "SLOW", "manual", "ascend"),
+    _action(
+        MotionActionId.RECOVERY_PLACEMENT_RELEASE_ASCEND,
+        "recovery",
+        "放置校正确认释放后抬升",
+        "VERY_SLOW",
+        "MEDIUM",
+        "contact",
+        "ascend",
+    ),
+    _action(
+        MotionActionId.RECOVERY_PLACEMENT_UNCERTAIN_ASCEND,
+        "recovery",
+        "放置校正取消或持物不确定时安全抬升",
+        "VERY_SLOW",
+        "SLOW",
+        "manual",
+        "ascend",
+    ),
 )
 
 ACTION_BY_ID = {action.id: action for action in ACTION_CATALOG}
@@ -228,9 +328,7 @@ class MotionConfigurationRepository:
         with self._lock:
             current = self._snapshot_from_document(self._migrate_if_needed(self._read_document()))
             if current.revision != expected_revision:
-                raise RevisionConflictError(
-                    f"配置版本冲突: expected={expected_revision}, current={current.revision}"
-                )
+                raise RevisionConflictError(f"配置版本冲突: expected={expected_revision}, current={current.revision}")
             normalized = self._validate_assignments(assignments)
             accepted = self._valid_confirmations(current.confirmations, normalized)
             accepted.update(self._valid_confirmations(confirmations, normalized))
@@ -266,7 +364,9 @@ class MotionConfigurationRepository:
         normalized = legacy.normalized()
         values = normalized.__dict__
         return {
-            action.id: action.legacy_fixed or values[action.legacy_source] if action.legacy_source else action.legacy_fixed or action.default_profile
+            action.id: action.legacy_fixed or values[action.legacy_source]
+            if action.legacy_source
+            else action.legacy_fixed or action.default_profile
             for action in ACTION_CATALOG
         }
 
@@ -311,9 +411,7 @@ class MotionConfigurationRepository:
             return document
         if set(assignments) == set(ACTION_BY_ID):
             return document
-        migrated = {
-            action.id: assignments.get(action.id, action.default_profile) for action in ACTION_CATALOG
-        }
+        migrated = {action.id: assignments.get(action.id, action.default_profile) for action in ACTION_CATALOG}
         self._validate_assignments(migrated)
         confirmations = []
         for confirmation in document.get("confirmations", []):

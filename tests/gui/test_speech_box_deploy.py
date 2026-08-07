@@ -22,6 +22,7 @@ from embodied_agent.gui.ops.speech_box_deploy import SpeechBoxDeployer
 
 # ─── fake sftp（内存文件系统，manifest 写入可持久） ───
 
+
 class _ReadFile:
     def __init__(self, data: bytes) -> None:
         self._data = data
@@ -88,6 +89,7 @@ class FakeSftp:
 
 
 # ─── model_sync 纯函数 ───
+
 
 class TestModelManifest:
     def test_build_manifest_and_diff(self, tmp_path):
@@ -179,6 +181,7 @@ class TestModelManifest:
 
 # ─── speech_box_env ───
 
+
 class TestSpeechBoxEnv:
     def test_update_and_read_env(self, tmp_path, monkeypatch):
         monkeypatch.setattr(speech_box_env, "ENV_PATH", tmp_path / "speech_dist" / ".env")
@@ -197,6 +200,7 @@ class TestSpeechBoxEnv:
 
 
 # ─── SpeechBoxDeployer 全流程 ───
+
 
 def _fake_paramiko(monkeypatch):
     import paramiko
@@ -313,5 +317,3 @@ class TestSpeechBoxDeployer:
         model_steps = [s for s in result["steps"] if s["name"].startswith("传输模型")]
         assert model_steps and model_steps[0]["ok"] is False
         assert "tiny.onnx" in model_steps[0]["output"]
-
-

@@ -96,7 +96,10 @@ class TestHomographyModel:
         cx, cy = center
         r = side / 2
         pts = [
-            (cx + r * math.cos(math.radians(angle_deg + 45 + 90 * k)), cy + r * math.sin(math.radians(angle_deg + 45 + 90 * k)))
+            (
+                cx + r * math.cos(math.radians(angle_deg + 45 + 90 * k)),
+                cy + r * math.sin(math.radians(angle_deg + 45 + 90 * k)),
+            )
             for k in range(4)
         ]
         return pts[start_corner:] + pts[:start_corner]
@@ -161,9 +164,7 @@ class TestOpenCVDetectBackend:
         from embodied_agent.vision.opencv.color_profile import ColorProfileStore
         from embodied_agent.vision.opencv.homography import HomographyModel
 
-        model = HomographyModel.from_matrix(
-            np.array([[0.1, 0, 0], [0, 0.1, 0], [0, 0, 1]], dtype=np.float64)
-        )
+        model = HomographyModel.from_matrix(np.array([[0.1, 0, 0], [0, 0.1, 0], [0, 0, 1]], dtype=np.float64))
         catalog = HomographyCatalog(tmp_path / "homography")
         catalog.publish(
             LayerDraft(
