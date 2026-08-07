@@ -37,13 +37,17 @@ class StubService:
         self.calls.append(("resolve_recovery",))
         return {"stage": "idle"}
 
-    def set_layers(self, *, global_active=None, tray_active=None):
-        self.calls.append(("set_layers", global_active, tray_active))
-        return {"global_active": True, "tray_active": True}
+    async def dismiss(self):
+        self.calls.append(("dismiss",))
+        return {"stage": "idle"}
+
+    def set_layers(self, *, global_active=None, tray_active=None, xy_active=None, yaw_active=None):
+        self.calls.append(("set_layers", global_active, tray_active, xy_active, yaw_active))
+        return {"global_active": True, "tray_active": True, "xy_active": True, "yaw_active": True}
 
     def reset_experience(self):
         self.calls.append(("reset_experience",))
-        return {"global_active": True, "tray_active": True}
+        return {"global_active": True, "tray_active": True, "xy_active": True, "yaw_active": True}
 
 
 @pytest.fixture
@@ -84,11 +88,21 @@ def test_confirm_reset_cancel_recovery_routes(client):
     assert [call[0] for call in service.calls] == ["confirm_reset", "cancel", "resolve_recovery"]
 
 
+def test_dismiss_route(client):
+    http, service = client
+    assert http.post("/placement-compensation/session/dismiss").json()["stage"] == "idle"
+    assert service.calls[-1] == ("dismiss",)
+
+
 def test_layers_and_experience_reset(client):
     http, service = client
     response = http.put("/placement-compensation/layers", json={"global_active": False})
     assert response.status_code == 200
-    assert ("set_layers", False, None) in service.calls
+    assert ("set_layers", False, None, None, None) in service.calls
+    # 通道级启停（issue #272）：xy/yaw 字段透传
+    response = http.put("/placement-compensation/layers", json={"yaw_active": False})
+    assert response.status_code == 200
+    assert ("set_layers", None, None, None, False) in service.calls
     assert http.post("/placement-compensation/experience/reset").status_code == 200
     assert ("reset_experience",) in service.calls
 
