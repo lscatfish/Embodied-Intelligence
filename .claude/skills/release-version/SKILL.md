@@ -23,6 +23,11 @@ disable-model-invocation: true
    ```
    落后或领先时先处理。
 2. 确认当前没有未提交改动；如有，询问是否先提交或 stash。
+3. **确认 `building` 无未推送的本地 commit**：
+   ```bash
+   git log origin/building..building --oneline
+   ```
+   输出必须为空。`gh pr create --head building` 基于**远端** `origin/building`，未推送的本地 commit（含刚提交的发布 commit）不会进入集成 PR——本次发布即因此漏掉 release commit、引发后续撤销重发。有未推送 commit 时先 `git push origin building` 再继续。
 
 ## 确定 bump 级别
 
@@ -59,7 +64,7 @@ disable-model-invocation: true
 
 4. **Closes 策略**：列出本发布范围内解决的、仍处于 open 状态的 issue 全部 Closes（含早期在 main 已合入但 issue 未关的）；需保持 open 的（如待现场验证）明确排除。已 closed 的不必重复。
 
-5. **创建方式**：新提交的集成 PR 默认先创建为 draft（`gh pr create --draft --base main --head building`），审阅 body 后再 mark ready。
+5. **创建方式**：创建 PR **前**先确认 `building` 已推送（`git push origin building`，确保发布 commit 在远端），再创建为 draft（`gh pr create --draft --base main --head building`），审阅 body 后再 mark ready。`gh pr create --head` 读的是远端分支，本地未推送的 commit 不会进 PR。
 
 ## 合并 PR
 
