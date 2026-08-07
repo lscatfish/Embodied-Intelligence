@@ -241,13 +241,27 @@ class PlacementCompensationService:
         return new_state
 
     def reset_experience(self) -> dict[str, Any]:
-        """清空经验（保留会话数据）；指纹绑定当前标定。写审计日志。"""
-        prior = self._state["estimator"]
+        """清空经验（保留会话数据与层/通道启停）；指纹绑定当前标定。写审计日志。
+
+        启停标记必须整套透传（issue #281）：save_state 的四个 flag 默认值为 True，
+        漏传即把操作工关掉的通道静默打开——yaw 通道是学习闭环发散的安全阀
+        （issue #272），"清空经验"无权代其决策。
+        """
+        state = self._state
+        prior = state["estimator"]
+        flags = {key: state[key] for key in ("global_active", "tray_active", "xy_active", "yaw_active")}
         try:
             fingerprints = self.layer_fingerprints()
         except CompensationSessionError:
             fingerprints = {}
-        self._store.save_state(layer_fingerprints=fingerprints, estimator=CompensationEstimator())
+        self._store.save_state(
+            layer_fingerprints=fingerprints,
+            estimator=CompensationEstimator(),
+            global_active=flags["global_active"],
+            tray_active=flags["tray_active"],
+            xy_active=flags["xy_active"],
+            yaw_active=flags["yaw_active"],
+        )
         new_state = self.refresh_state()
         self._log(
             "compensation_reset_experience",

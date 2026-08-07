@@ -773,6 +773,41 @@ class TestChannelToggles:
         assert experience["xy_active"] is True
         assert experience["yaw_active"] is True
 
+    @pytest.mark.asyncio
+    async def test_reset_experience_keeps_channel_toggles(self, harness):
+        """清空经验不得重置启停开关（issue #281）。
+
+        yaw 通道是安全阀：操作工在 yaw 异常时关掉它只保留 XY 补偿。旧实现
+        reset_experience 未回传 4 个 flag，save_state 默认值 True 把关掉的安全阀
+        静默打开——下一次放置立刻恢复施加已被判定不可信的 yaw 补偿。
+        """
+        await harness.service.start(**_start_kwargs(rounds=1))
+        harness.service.set_layers(global_active=False, tray_active=False, xy_active=False, yaw_active=False)
+
+        state = harness.service.reset_experience()
+
+        # 启停原样保留（旧实现此处 4 项全部变 True）
+        assert state["global_active"] is False
+        assert state["tray_active"] is False
+        assert state["xy_active"] is False
+        assert state["yaw_active"] is False
+        # 经验确实被清空（本票不改清空语义）
+        assert state["estimator"].global_deviation() == CompensationDeviation()
+        assert state["estimator"].to_dict()["trays"] == {}
+
+    @pytest.mark.asyncio
+    async def test_reset_experience_keeps_partial_toggles(self, harness):
+        """只关 yaw 的常见现场配置：清空经验后 yaw 仍关、XY 仍开。"""
+        await harness.service.start(**_start_kwargs(rounds=1))
+        harness.service.set_layers(yaw_active=False)
+
+        state = harness.service.reset_experience()
+
+        assert state["yaw_active"] is False
+        assert state["xy_active"] is True
+        assert state["global_active"] is True
+        assert state["tray_active"] is True
+
 
 # ─── 闭环收敛回归（issue #272 核心）：fake 物理一致（z 朝下 + 补偿真实施加） ───
 
