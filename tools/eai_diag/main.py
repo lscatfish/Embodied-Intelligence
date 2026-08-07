@@ -17,13 +17,22 @@ import paramiko
 
 _COMMANDS = [
     ("bridge 进程", "pgrep -fa 'eai_bridge|bridge_dist|python' | grep -v grep || echo 'NO BRIDGE PROCESS'"),
-    ("服务状态", "XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user status eai-bridge.service --no-pager -l | head -25"),
-    ("本地日志（地面真相）", "XDG_RUNTIME_DIR=/run/user/$(id -u) journalctl --user -u eai-bridge.service -n 60 --no-pager"),
+    (
+        "服务状态",
+        "XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user status eai-bridge.service --no-pager -l | head -25",
+    ),
+    (
+        "本地日志（地面真相）",
+        "XDG_RUNTIME_DIR=/run/user/$(id -u) journalctl --user -u eai-bridge.service -n 60 --no-pager",
+    ),
     ("aplay 进程", "pgrep -fa aplay || echo 'no aplay'"),
     ("残留 WAV", "ls -la /tmp/eai_box_tts_* 2>/dev/null || echo 'no tmp wav'"),
     ("内存", "free -m"),
     ("网卡统计", "ip -s link 2>/dev/null | tail -30"),
-    ("网络连通（回 PC）", "timeout 3 bash -c 'echo > /dev/tcp/192.168.0.100/8765' && echo 'PC:8765 reachable' || echo 'PC:8765 UNREACHABLE'"),
+    (
+        "网络连通（回 PC）",
+        "timeout 3 bash -c 'echo > /dev/tcp/192.168.0.100/8765' && echo 'PC:8765 reachable' || echo 'PC:8765 UNREACHABLE'",
+    ),
 ]
 
 
@@ -36,14 +45,16 @@ def main() -> int:
 
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    client.connect(args.host, username=args.user, password=args.password,
-                   timeout=8, allow_agent=False, look_for_keys=False)
+    client.connect(
+        args.host, username=args.user, password=args.password, timeout=8, allow_agent=False, look_for_keys=False
+    )
     try:
         for title, command in _COMMANDS:
             print(f"\n{'=' * 20} {title} {'=' * 20}")
             _, stdout, stderr = client.exec_command(command, timeout=15)
-            out = (stdout.read().decode("utf-8", errors="replace")
-                   + stderr.read().decode("utf-8", errors="replace")).strip()
+            out = (
+                stdout.read().decode("utf-8", errors="replace") + stderr.read().decode("utf-8", errors="replace")
+            ).strip()
             print(out or "(无输出)")
     finally:
         client.close()

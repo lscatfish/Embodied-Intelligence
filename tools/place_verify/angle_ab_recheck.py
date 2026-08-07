@@ -72,9 +72,7 @@ def _residual_std(angles: list[float]) -> float | None:
 
 def _flip_count(raw_angles: list[float]) -> int:
     """逐轮原始角 90° 跳变次数：相邻轮 |wrap180(Δ)| > 45°。"""
-    return sum(
-        1 for prev, cur in zip(raw_angles, raw_angles[1:]) if abs(wrap_angle_deg(cur - prev)) > 45.0
-    )
+    return sum(1 for prev, cur in zip(raw_angles, raw_angles[1:]) if abs(wrap_angle_deg(cur - prev)) > 45.0)
 
 
 def _analyze_session(session_dir: Path, detection: DetectionService, catalogs: dict) -> tuple[list[str], int]:
@@ -122,7 +120,9 @@ def _analyze_session(session_dir: Path, detection: DetectionService, catalogs: d
         canonical = [item[2] for item in seq]
         lines.append(f"  {direction}: n={len(seq)}")
         for round_index, legacy, canon in seq:
-            lines.append(f"    轮{round_index:02d}: 旧原始={legacy:+8.2f}° 旧折叠={wrap_square_angle_deg(legacy):+7.2f}° 新规范={canon:+7.2f}°")
+            lines.append(
+                f"    轮{round_index:02d}: 旧原始={legacy:+8.2f}° 旧折叠={wrap_square_angle_deg(legacy):+7.2f}° 新规范={canon:+7.2f}°"
+            )
         flips = _flip_count(legacy_raw)
         total_flips += flips
         legacy_std = _residual_std(legacy_folded)

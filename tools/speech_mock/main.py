@@ -39,12 +39,14 @@ app = FastAPI(title="Mock EAI_BOX Speech Service", lifespan=lifespan)
 
 @app.get("/health")
 async def health():
-    return JSONResponse({
-        "ready": True,
-        "service": "mock-speech",
-        "version": "0.1.0",
-        "provider": "mock",
-    })
+    return JSONResponse(
+        {
+            "ready": True,
+            "service": "mock-speech",
+            "version": "0.1.0",
+            "provider": "mock",
+        }
+    )
 
 
 @app.post("/v1/asr")
@@ -75,20 +77,24 @@ async def tts(request: dict = None):
     text = (request or {}).get("text", "模拟播报")
 
     async def tts_lifecycle():
-        await broadcast_event({
-            "event": "tts.started",
-            "session_id": session_id,
-            "text": text,
-            "backend": "mock",
-        })
+        await broadcast_event(
+            {
+                "event": "tts.started",
+                "session_id": session_id,
+                "text": text,
+                "backend": "mock",
+            }
+        )
         await asyncio.sleep(1.5)
-        await broadcast_event({
-            "event": "tts.finished",
-            "session_id": session_id,
-            "text": text,
-            "backend": "mock",
-            "duration_ms": 1500,
-        })
+        await broadcast_event(
+            {
+                "event": "tts.finished",
+                "session_id": session_id,
+                "text": text,
+                "backend": "mock",
+                "duration_ms": 1500,
+            }
+        )
 
     asyncio.create_task(tts_lifecycle())
     return JSONResponse({"status": "ok", "session_id": session_id})
@@ -108,11 +114,13 @@ async def events_ws(ws: WebSocket):
 
     # 连接后立即推送一个 wakeup 事件（模拟唤醒）
     await asyncio.sleep(1.0)
-    await ws.send_json({
-        "event": "wakeup.detected",
-        "session_id": str(uuid.uuid4())[:8],
-        "wakeup_source": "mock",
-    })
+    await ws.send_json(
+        {
+            "event": "wakeup.detected",
+            "session_id": str(uuid.uuid4())[:8],
+            "wakeup_source": "mock",
+        }
+    )
 
     try:
         while True:

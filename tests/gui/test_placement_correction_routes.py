@@ -251,10 +251,13 @@ def test_motion_hard_boundary_rejects_command_before_robot_moves(placement_clien
     )
     before = list(robot.commands)
     for _ in range(3):
-        assert client.post(
-            "/api/placement-correction/session/jog",
-            json={"axis": "x", "direction": 1, "translation_step_mm": 10.0, "rotation_step_deg": 0.5},
-        ).status_code == 200
+        assert (
+            client.post(
+                "/api/placement-correction/session/jog",
+                json={"axis": "x", "direction": 1, "translation_step_mm": 10.0, "rotation_step_deg": 0.5},
+            ).status_code
+            == 200
+        )
     rejected = client.post(
         "/api/placement-correction/session/jog",
         json={"axis": "x", "direction": 1, "translation_step_mm": 0.1, "rotation_step_deg": 0.5},

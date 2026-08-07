@@ -15,7 +15,10 @@ import cv2
 
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 
-SESSION = Path(__file__).resolve().parents[2] / "runtime_config/calibration/placement_compensation/sessions/20260806_132240_d951f8"
+SESSION = (
+    Path(__file__).resolve().parents[2]
+    / "runtime_config/calibration/placement_compensation/sessions/20260806_132240_d951f8"
+)
 TARGET_WAYPOINT = "target_area_obs"
 
 # (图片, 托盘色, 块色, tray.x/y mm) 取自 samples.json
@@ -37,7 +40,9 @@ def main() -> None:
         if image is None:
             print(f"{image_name}: 读图失败")
             continue
-        detections, status = service.detect(image, tray_color, TARGET_WAYPOINT, policy=SearchPolicy.PROFILE_THEN_DEFAULT)
+        detections, status = service.detect(
+            image, tray_color, TARGET_WAYPOINT, policy=SearchPolicy.PROFILE_THEN_DEFAULT
+        )
         block_dets, _ = service.detect(image, block_color, TARGET_WAYPOINT, policy=SearchPolicy.PROFILE_THEN_DEFAULT)
         print(f"{image_name} 托盘={tray_color}(档案={status}):")
         for det in detections:

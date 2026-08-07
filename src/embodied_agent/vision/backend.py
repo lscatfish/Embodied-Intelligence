@@ -17,7 +17,13 @@ class DetectBackend(Protocol):
     """检测后端接口。实现者负责完成「拍照 → 检测 → 绝对坐标解算」全链路。"""
 
     async def detect(
-        self, color: str, waypoint: str, capture_pose: RobotPose, *, layer: str | None = None, purpose: str | None = None
+        self,
+        color: str,
+        waypoint: str,
+        capture_pose: RobotPose,
+        *,
+        layer: str | None = None,
+        purpose: str | None = None,
     ) -> list[VisionObject]:
         """检测指定颜色目标，返回绝对坐标候选（x/y/z 米，angle 度，世界系逆时针正）。
 

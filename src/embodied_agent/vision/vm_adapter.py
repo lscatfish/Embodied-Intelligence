@@ -22,7 +22,13 @@ class VmDetectAdapter:
         self._transform = transform
 
     async def detect(
-        self, color: str, waypoint: str, capture_pose: RobotPose, *, layer: str | None = None, purpose: str | None = None
+        self,
+        color: str,
+        waypoint: str,
+        capture_pose: RobotPose,
+        *,
+        layer: str | None = None,
+        purpose: str | None = None,
     ) -> list[VisionObject]:
         """VM 检测 → 相机系 mm → 绝对坐标米。angle 已是世界系逆时针正（协议层取反）。
 

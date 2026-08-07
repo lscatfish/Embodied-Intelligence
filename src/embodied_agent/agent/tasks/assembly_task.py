@@ -22,6 +22,7 @@ _CONFIRMATION_LOG_TEXT = {
     PlacementConfirmation.INDETERMINATE: "同色不可视觉判定",
 }
 
+
 class AssemblyTaskRunner(BaseTask):
     """任务卡2：拍照解析指令 → 复述 → 逐条抓取放置。"""
 

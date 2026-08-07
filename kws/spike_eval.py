@@ -71,7 +71,9 @@ def scan(samples: np.ndarray, sample_rate: int, spotter: sherpa_onnx.KeywordSpot
     return hits
 
 
-def scan_file(path: Path, spotter: sherpa_onnx.KeywordSpotter, max_seconds: float | None = None) -> tuple[list[str], float, float]:
+def scan_file(
+    path: Path, spotter: sherpa_onnx.KeywordSpotter, max_seconds: float | None = None
+) -> tuple[list[str], float, float]:
     """返回 (命中列表, 音频时长秒, 处理耗时秒)。"""
     samples, sample_rate = read_wave(path)
     if max_seconds is not None:
@@ -113,7 +115,7 @@ def run_negatives(spotter: sherpa_onnx.KeywordSpotter) -> None:
                 trig_files.append((p.name, det, round(dur, 1)))
             print(f"  scan {p.name}: dur={dur:8.1f}s triggers={len(det)} proc={elapsed:.1f}s")
         print(
-            f"== {label}: {len(files)} 文件, 扫描 {total_dur/60:.1f} 分钟, "
+            f"== {label}: {len(files)} 文件, 扫描 {total_dur / 60:.1f} 分钟, "
             f"误触发 {triggers} 次 = {triggers / (total_dur / 3600):.1f} 次/小时 =="
         )
         for name, det, dur in trig_files:

@@ -343,4 +343,3 @@ class OpenCVDetectBackend:
         rotation_deg = quaternion_angle_deg(capture_pose.quaternion, calibration.calibration_pose.quaternion)
         if abs(delta_z_m) > 0.005 + 1e-12 or rotation_deg > 1.0 + 1e-9:
             raise ObservationPoseMismatchError(delta_z_m=delta_z_m, rotation_deg=rotation_deg)
-
