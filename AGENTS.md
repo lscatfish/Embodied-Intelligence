@@ -70,7 +70,7 @@ runtime_config.py            统一现场配置包初始化、一次性旧数据
 atomic_io.py                 共享原子 JSON 持久化（临时文件写入、fsync、原子替换与可选写后校验）
 motion/configuration.py      36 项运动动作目录、档案分配不可变快照、超档确认与原子持久化；由 MotionManager 与六类 flow 接入全部生产运动边界
 agent/orchestrator.py        薄状态机：事件 → judge_intent → 任务对象 → 可取消 Task
-agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）；AssemblyPositionPriorBuilder 建立可选同色候选位置先验
+agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）；AssemblyPositionPriorBuilder 建立可选同色候选位置先验；BoardPoseFollower（板位姿跟随：三信号触发 → 全板观测估计整板刚体变换 → 同步建图先验与补偿经验，误识别/不可重建中止该步）
 agent/context.py             AgentContext（服务对象容器 + 协作式中止检查点）
 agent/evidence.py            证据保存（data/evidence/，任务书硬性要求）
 robot/client.py              RobotClient（async TCP，client 模式锁内惰性重连；ERROR 响应抛 RobotCommandError）
@@ -79,7 +79,7 @@ robot/placement_composition.py PlacementCorrectionStack + 纯放置位姿合成�
 robot/pose.py                RobotPose / PickTarget 数据类；新增 nearest_square_alignment_rad（正方形 90° 对称就近对正，行进旋转恒 ≤45°，issue #268）
 vision/vm_client.py          VmClient（async TCP 连接层，CRLF 单报文；锁内惰性重连）
 vision/protocol.py           VM 协议策略层（VmProtocolV2：裸颜色/多点解析/ERROR·FAILED 弱匹配；VM_PROTOCOL 配置切换）
-vision/service.py            VisionService + WorldState：find_block/find_tray/confirm_placed（基坐标消歧；支持 backend 注入）
+vision/service.py            VisionService + WorldState：find_block/find_tray/confirm_placed（基坐标消歧；支持 backend 注入）；confirm_placed 升级——OpenCV 路径验证「块落预期槽位」（块顶层检测，在槽容差内=成功、检出在别处=误放失败、两帧皆空=失败），VM 后端维持旧口径；WorldState 增建图框角建档（mapped_frame_angles，仅 T_ 槽位，issue #273 / ADR 0011）
 vision/backend.py            DetectBackend Protocol（vm/opencv 切换接口）
 vision/opencv/detector.py    OpenCV HSV 颜色检测管线（6 色复用，高斯模糊+形态学+轮廓+minAreaRect）
 vision/opencv/detection_service.py DetectionService：色块检测统一入口 + SearchPolicy（PROFILE_THEN_DEFAULT / UNION / DEFAULT_ONLY）
@@ -88,8 +88,9 @@ vision/opencv/backend.py     OpenCVDetectBackend（CAPTURE+DetectionService+标�
 vision/colors.py             中英颜色映射（红 ↔ RED）
 calibration/placement.py     放置专用六自由度刚体校正数学、样本模型与持久化仓库（启用样本平均、标定指纹绑定）
 calibration/placement_session.py PlacementCorrectionService：自动抓放→贴近托盘→键盘六轴点动→确认样本的会话编排
-calibration/compensation.py  放置自动补偿数学（issue #265/#268）：双层递推经验（全局+按托盘残差）；yaw 误差口径改为块-框相对角 frame_yaw_error_deg（复检块角 − 同托盘框角），旧「复检角−抓取角」改名 transport_rotation_deg 仅作诊断；新增 grip_angle_regression（落点偏差 vs 抓取角最小二乘回归，吸盘带载偏心测量通道）；复检偏差→修正推导（yaw 最右乘保吸盘轴向）、世界系偏差帧映射
-calibration/compensation_store.py PlacementCompensationStore + ExperienceState：统一承载补偿经验字段与三种指纹语义，store 以单一状态类型进出并持久化会话样本/恢复标记（runtime_config 标定目录）
+calibration/board_pose.py    托盘整板位姿估计纯函数（观测六槽 constellation + 锚点 → 刚体变换 M；贪心剔离群 + 多数原则 + 框角交叉验证；不可重建诚实声明 None；issue #273 / ADR 0011）
+calibration/compensation.py  放置自动补偿数学（issue #265/#268）：双层递推经验（全局+按托盘残差）；yaw 误差口径改为块-框相对角 frame_yaw_error_deg（复检块角 − 同托盘框角），旧「复检角−抓取角」改名 transport_rotation_deg 仅作诊断；新增 grip_angle_regression（落点偏差 vs 抓取角最小二乘回归，吸盘带载偏心测量通道）；复检偏差→修正推导（yaw 最右乘保吸盘轴向）、世界系偏差帧映射；rotate_deviation / CompensationEstimator.rotated（板绑定跟随：XY 残差按真实 Δθ 旋转，yaw 不变，issue #273 / ADR 0011）
+calibration/compensation_store.py PlacementCompensationStore + ExperienceState：统一承载补偿经验字段与三种指纹语义，store 以单一状态类型进出并持久化会话样本/恢复标记（runtime_config 标定目录）；schema v3→v4 增板位姿锚点（六槽 constellation）与板 yaw 偏移；v3 旧经验不清零、开局自举锚点（issue #273 / ADR 0011）
 calibration/compensation_session.py PlacementCompensationService：六块双模式会话（学习=每块复检递推更新经验；验证=冻结经验出报告），随机错排映射，轮间人工摆回
 calibration/verticality.py    吸盘垂直度标定：带载倾斜的法兰系常量校正（ΔR = R_nom(rz_确认)⁻¹·R_jog，完整旋转不剥离扭转）+ VerticalityStore 持久化（runtime_config/calibration/verticality/，issue #268 / #254）
 calibration/verticality_session.py VerticalityCalibrationService：垂直度标定会话服务（点动 roll/pitch/yaw 仅旋转、45° 硬边界、确认落盘并触发失效链，复用放置会话旋转点动语义）
