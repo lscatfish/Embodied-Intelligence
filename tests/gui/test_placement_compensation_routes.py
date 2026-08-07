@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from embodied_agent.calibration.compensation_session import CompensationSessionError
+from embodied_agent.calibration.compensation_store import ExperienceState
 from embodied_agent.gui.api.placement_compensation import create_placement_compensation_router
 
 
@@ -43,11 +44,11 @@ class StubService:
 
     def set_layers(self, *, global_active=None, tray_active=None, xy_active=None, yaw_active=None):
         self.calls.append(("set_layers", global_active, tray_active, xy_active, yaw_active))
-        return {"global_active": True, "tray_active": True, "xy_active": True, "yaw_active": True}
+        return ExperienceState.empty()
 
     def reset_experience(self):
         self.calls.append(("reset_experience",))
-        return {"global_active": True, "tray_active": True, "xy_active": True, "yaw_active": True}
+        return ExperienceState.empty()
 
 
 @pytest.fixture

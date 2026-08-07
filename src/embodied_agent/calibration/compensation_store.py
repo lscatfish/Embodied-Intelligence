@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 from uuid import uuid4
 
@@ -27,6 +30,85 @@ COMPENSATION_SCHEMA_VERSION = 3
 LEGACY_SCHEMA_VERSIONS = (1, 2)
 
 
+@dataclass(frozen=True)
+class ExperienceState:
+    """补偿经验快照；字段与三种指纹绑定语义集中在一个值对象中。"""
+
+    layer_fingerprints: Mapping[str, str]
+    global_active: bool
+    tray_active: bool
+    xy_active: bool
+    yaw_active: bool
+    estimator: CompensationEstimator
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "layer_fingerprints", MappingProxyType(dict(self.layer_fingerprints)))
+        for field_name in ("global_active", "tray_active", "xy_active", "yaw_active"):
+            object.__setattr__(self, field_name, bool(getattr(self, field_name)))
+
+    @classmethod
+    def empty(cls) -> ExperienceState:
+        return cls({}, True, True, True, True, CompensationEstimator())
+
+    @classmethod
+    def from_payload(cls, data: Mapping[str, Any]) -> ExperienceState:
+        return cls(
+            layer_fingerprints=dict(data.get("layer_fingerprints", {})),
+            global_active=bool(data.get("global_active", True)),
+            tray_active=bool(data.get("tray_active", True)),
+            xy_active=bool(data.get("xy_active", True)),
+            yaw_active=bool(data.get("yaw_active", True)),
+            estimator=CompensationEstimator.from_dict(data.get("estimator", {})),
+        )
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "schema_version": COMPENSATION_SCHEMA_VERSION,
+            "layer_fingerprints": dict(self.layer_fingerprints),
+            "global_active": self.global_active,
+            "tray_active": self.tray_active,
+            "xy_active": self.xy_active,
+            "yaw_active": self.yaw_active,
+            "estimator": self.estimator.to_dict(),
+        }
+
+    def activation_flags(self) -> dict[str, bool]:
+        return {
+            "global_active": self.global_active,
+            "tray_active": self.tray_active,
+            "xy_active": self.xy_active,
+            "yaw_active": self.yaw_active,
+        }
+
+    def is_bound_to(self, fingerprints: Mapping[str, str]) -> bool:
+        return bool(self.layer_fingerprints) and self.layer_fingerprints == fingerprints
+
+    def with_activation(
+        self,
+        *,
+        global_active: bool | None = None,
+        tray_active: bool | None = None,
+        xy_active: bool | None = None,
+        yaw_active: bool | None = None,
+    ) -> ExperienceState:
+        """变更启停标记，保留经验采集时绑定的指纹与估计值。"""
+        return replace(
+            self,
+            global_active=self.global_active if global_active is None else global_active,
+            tray_active=self.tray_active if tray_active is None else tray_active,
+            xy_active=self.xy_active if xy_active is None else xy_active,
+            yaw_active=self.yaw_active if yaw_active is None else yaw_active,
+        )
+
+    def reset_for_current_calibration(self, fingerprints: Mapping[str, str]) -> ExperienceState:
+        """清空估计值并绑定调用时解析到的当前标定指纹。"""
+        return replace(self, layer_fingerprints=fingerprints, estimator=CompensationEstimator())
+
+    def for_session_checkpoint(self, session_fingerprints: Mapping[str, str]) -> ExperienceState:
+        """保存学习检查点时绑定会话启动阶段锁定的标定指纹。"""
+        return replace(self, layer_fingerprints=session_fingerprints)
+
+
 class PlacementCompensationStore:
     """补偿经验与会话数据的持久化仓库；全局经验始终可整体重写（递推量快照）。"""
 
@@ -38,63 +120,31 @@ class PlacementCompensationStore:
 
     # ─── 双层经验 ───
 
-    @staticmethod
-    def _empty_state() -> dict[str, Any]:
-        return {
-            "layer_fingerprints": {},
-            "global_active": True,
-            "tray_active": True,
-            "xy_active": True,
-            "yaw_active": True,
-            "estimator": CompensationEstimator(),
-        }
-
-    def load_state(self) -> dict[str, Any]:
+    def load_state(self) -> ExperienceState:
         """读取经验快照；文件缺失返回空态，格式/版本错误显式报错。
 
         v1/v2 旧经验自动备份到 experience.v<N>.*.bak 并返回空态——污染数据不允许复活
         （v1：issue #268 yaw 假值；v2：issue #272 yaw 施加方向反转）。
         """
         if not self.experience_path.exists():
-            return self._empty_state()
+            return ExperienceState.empty()
         data = json.loads(self.experience_path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and data.get("schema_version") in LEGACY_SCHEMA_VERSIONS:
             backup = self.experience_path.with_name(
                 f"experience.v{data['schema_version']}.{datetime.now().strftime('%Y%m%d_%H%M%S')}.bak"
             )
             self.experience_path.replace(backup)
-            return self._empty_state()
+            return ExperienceState.empty()
         if not isinstance(data, dict) or data.get("schema_version") != COMPENSATION_SCHEMA_VERSION:
             raise ValueError("不支持的放置补偿经验格式")
-        return {
-            "layer_fingerprints": dict(data.get("layer_fingerprints", {})),
-            "global_active": bool(data.get("global_active", True)),
-            "tray_active": bool(data.get("tray_active", True)),
-            "xy_active": bool(data.get("xy_active", True)),
-            "yaw_active": bool(data.get("yaw_active", True)),
-            "estimator": CompensationEstimator.from_dict(data.get("estimator", {})),
-        }
+        return ExperienceState.from_payload(data)
 
-    def save_state(
-        self,
-        *,
-        layer_fingerprints: dict[str, str],
-        estimator: CompensationEstimator,
-        global_active: bool = True,
-        tray_active: bool = True,
-        xy_active: bool = True,
-        yaw_active: bool = True,
-    ) -> None:
-        payload = {
-            "schema_version": COMPENSATION_SCHEMA_VERSION,
-            "layer_fingerprints": dict(layer_fingerprints),
-            "global_active": bool(global_active),
-            "tray_active": bool(tray_active),
-            "xy_active": bool(xy_active),
-            "yaw_active": bool(yaw_active),
-            "estimator": estimator.to_dict(),
-        }
-        write_json_verified(self.experience_path, payload, error_message="放置补偿经验写后校验失败")
+    def save_state(self, state: ExperienceState) -> None:
+        write_json_verified(
+            self.experience_path,
+            state.to_payload(),
+            error_message="放置补偿经验写后校验失败",
+        )
 
     # ─── 会话数据 ───
 
@@ -131,4 +181,4 @@ class PlacementCompensationStore:
         self.session_marker_path.unlink(missing_ok=True)
 
 
-__all__ = ["COMPENSATION_SCHEMA_VERSION", "PlacementCompensationStore"]
+__all__ = ["COMPENSATION_SCHEMA_VERSION", "ExperienceState", "PlacementCompensationStore"]

@@ -50,6 +50,14 @@ class ChangeKind(Enum):
     REMOVE = "remove"
 
 
+class _DefaultEvent(Enum):
+    """触发默认层指针协调的目录事件。"""
+
+    PROMOTE = "promote"
+    DEMOTE = "demote"
+    REMOVE = "remove"
+
+
 @dataclass(frozen=True)
 class CatalogChange:
     """已完成持久化的标定层目录变更。"""
@@ -222,9 +230,9 @@ class HomographyCatalog:
         }
         write_json(path, data)
         if not layer.error_excessive:
-            self._write_default(draft.ref.scope, draft.ref.name)
+            self._reconcile_default(draft.ref, _DefaultEvent.PROMOTE)
         else:
-            self._clear_default_if_matches(draft.ref)
+            self._reconcile_default(draft.ref, _DefaultEvent.DEMOTE)
         self._notify(draft.ref.scope.waypoint, ChangeKind.RELOAD)
         return layer
 
@@ -237,7 +245,7 @@ class HomographyCatalog:
             raise LayerNotFoundError(f"标定层格式无效: {self._scope_text(ref.scope)}/{ref.name}")
         if layer.error_excessive and not force:
             raise ValueError("该层重投影误差超限，必须二次确认后强制设为默认")
-        self._write_default(ref.scope, ref.name)
+        self._reconcile_default(ref, _DefaultEvent.PROMOTE)
         self._notify(ref.scope.waypoint, ChangeKind.RELOAD)
 
     def discard_layer(self, ref: LayerRef) -> bool:
@@ -246,7 +254,7 @@ class HomographyCatalog:
         if not path.exists():
             return False
         path.unlink()
-        self._repair_default_after_delete(ref)
+        self._reconcile_default(ref, _DefaultEvent.REMOVE)
         layer_dir = path.parent
         if ref.scope.purpose is not None and layer_dir.is_dir() and not any(layer_dir.iterdir()):
             layer_dir.rmdir()
@@ -260,6 +268,17 @@ class HomographyCatalog:
         self._notify(waypoint, ChangeKind.REMOVE)
 
     def _inspect_scope(self, scope: LayerScope) -> ScopeView:
+        layers = self._read_layers(scope)
+        default_name = self._default_name(scope)
+        default = next((layer for layer in layers if layer.ref.name == default_name), None)
+        return ScopeView(
+            scope=scope,
+            purpose_label=PURPOSE_LABELS.get(scope.purpose) if scope.purpose else None,
+            layers=layers,
+            default=default,
+        )
+
+    def _read_layers(self, scope: LayerScope) -> tuple[StoredLayer, ...]:
         layers: list[StoredLayer] = []
         layer_dir = self._layer_dir(scope)
         if layer_dir.is_dir():
@@ -269,14 +288,7 @@ class HomographyCatalog:
                 layer = self._read_layer(LayerRef(scope, path.stem), path)
                 if layer is not None:
                     layers.append(layer)
-        default_name = self._default_name(scope, layers=layers)
-        default = next((layer for layer in layers if layer.ref.name == default_name), None)
-        return ScopeView(
-            scope=scope,
-            purpose_label=PURPOSE_LABELS.get(scope.purpose) if scope.purpose else None,
-            layers=tuple(layers),
-            default=default,
-        )
+        return tuple(layers)
 
     def _read_layer(self, ref: LayerRef, path: Path) -> StoredLayer | None:
         try:
@@ -308,7 +320,7 @@ class HomographyCatalog:
         except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
             return None
 
-    def _default_name(self, scope: LayerScope, *, layers: list[StoredLayer] | None = None) -> str | None:
+    def _default_name(self, scope: LayerScope) -> str | None:
         if scope.purpose is None and scope.waypoint in PURPOSE_WAYPOINTS:
             return None
         meta = self._read_meta(scope.waypoint)
@@ -320,76 +332,50 @@ class HomographyCatalog:
             return name
         return None
 
-    def _inspect_layers_without_default(self, scope: LayerScope) -> tuple[StoredLayer, ...]:
-        layers: list[StoredLayer] = []
-        layer_dir = self._layer_dir(scope)
-        if layer_dir.is_dir():
-            for path in sorted(layer_dir.glob("*.json")):
-                if path.name == _META_FILE:
-                    continue
-                layer = self._read_layer(LayerRef(scope, path.stem), path)
-                if layer is not None:
-                    layers.append(layer)
-        return tuple(layers)
-
-    def _write_default(self, scope: LayerScope, name: str) -> None:
-        meta = self._read_meta(scope.waypoint)
-        if scope.purpose is None:
-            meta["default_layer"] = name
+    def _reconcile_default(self, ref: LayerRef, event: _DefaultEvent) -> None:
+        """按发布、降级或删除事件统一协调作用域的默认层指针。"""
+        meta = self._read_meta(ref.scope.waypoint)
+        current = self._meta_default(meta, ref.scope)
+        if event is _DefaultEvent.PROMOTE:
+            replacement = ref.name
+        elif current != ref.name:
+            return
+        elif event is _DefaultEvent.REMOVE:
+            replacement = next(
+                (layer.ref.name for layer in self._read_layers(ref.scope) if not layer.error_excessive),
+                None,
+            )
         else:
-            meta.setdefault("purpose_defaults", {})[scope.purpose] = name
-        self._write_meta(scope.waypoint, meta)
+            replacement = None
+        self._set_meta_default(meta, ref.scope, replacement)
+        if meta:
+            self._write_meta(ref.scope.waypoint, meta)
+        else:
+            self._meta_path(ref.scope.waypoint).unlink(missing_ok=True)
 
-    def _repair_default_after_delete(self, ref: LayerRef) -> None:
-        meta = self._read_meta(ref.scope.waypoint)
-        changed = False
-        if ref.scope.purpose is None and meta.get("default_layer") == ref.name:
-            remaining = [
-                layer for layer in self._inspect_layers_without_default(ref.scope) if not layer.error_excessive
-            ]
-            if remaining:
-                meta["default_layer"] = remaining[0].ref.name
-            else:
+    @staticmethod
+    def _meta_default(meta: dict, scope: LayerScope) -> str | None:
+        if scope.purpose is None:
+            return meta.get("default_layer")
+        return meta.get("purpose_defaults", {}).get(scope.purpose)
+
+    @staticmethod
+    def _set_meta_default(meta: dict, scope: LayerScope, name: str | None) -> None:
+        if scope.purpose is None:
+            if name is None:
                 meta.pop("default_layer", None)
-            changed = True
-        elif ref.scope.purpose is not None:
-            defaults = meta.get("purpose_defaults", {})
-            if defaults.get(ref.scope.purpose) == ref.name:
-                remaining = [
-                    layer for layer in self._inspect_layers_without_default(ref.scope) if not layer.error_excessive
-                ]
-                if remaining:
-                    defaults[ref.scope.purpose] = remaining[0].ref.name
-                else:
-                    defaults.pop(ref.scope.purpose, None)
-                if not defaults:
-                    meta.pop("purpose_defaults", None)
-                changed = True
-        if changed:
-            if meta:
-                self._write_meta(ref.scope.waypoint, meta)
             else:
-                self._meta_path(ref.scope.waypoint).unlink(missing_ok=True)
-
-    def _clear_default_if_matches(self, ref: LayerRef) -> None:
-        """同名重标变成告警层时，不能让旧的默认指针静默指向新告警内容。"""
-        meta = self._read_meta(ref.scope.waypoint)
-        changed = False
-        if ref.scope.purpose is None and meta.get("default_layer") == ref.name:
-            meta.pop("default_layer", None)
-            changed = True
-        elif ref.scope.purpose is not None:
-            defaults = meta.get("purpose_defaults", {})
-            if defaults.get(ref.scope.purpose) == ref.name:
-                defaults.pop(ref.scope.purpose, None)
-                if not defaults:
-                    meta.pop("purpose_defaults", None)
-                changed = True
-        if changed:
-            if meta:
-                self._write_meta(ref.scope.waypoint, meta)
-            else:
-                self._meta_path(ref.scope.waypoint).unlink(missing_ok=True)
+                meta["default_layer"] = name
+            return
+        defaults = meta.get("purpose_defaults", {})
+        if name is None:
+            defaults.pop(scope.purpose, None)
+        else:
+            defaults[scope.purpose] = name
+        if defaults:
+            meta["purpose_defaults"] = defaults
+        else:
+            meta.pop("purpose_defaults", None)
 
     def _validate_scope(self, scope: LayerScope) -> None:
         has_purposes = scope.waypoint in PURPOSE_WAYPOINTS

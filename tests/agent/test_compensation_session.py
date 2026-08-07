@@ -662,7 +662,7 @@ class TestSessionGuards:
         assert sample["yaw_status"] == "skipped_frame_guard"
         # 闭环动力学（issue #272）：轮 1 T_RED 顶着全局层收敛、yaw 经验为 0；
         # 守卫挡住伪影（无守卫时 yaw 会被 +1.6° 伪误差拽到 +0.8°），XY 照常积分
-        estimator = harness.service._state["estimator"]
+        estimator = harness.service._state.estimator
         assert estimator.combined("T_RED").yaw_deg == pytest.approx(0.0, abs=1e-9)
         assert estimator.combined("T_RED").dx_m == pytest.approx(-0.001, abs=1e-9)
 
@@ -787,13 +787,13 @@ class TestChannelToggles:
         state = harness.service.reset_experience()
 
         # 启停原样保留（旧实现此处 4 项全部变 True）
-        assert state["global_active"] is False
-        assert state["tray_active"] is False
-        assert state["xy_active"] is False
-        assert state["yaw_active"] is False
+        assert state.global_active is False
+        assert state.tray_active is False
+        assert state.xy_active is False
+        assert state.yaw_active is False
         # 经验确实被清空（本票不改清空语义）
-        assert state["estimator"].global_deviation() == CompensationDeviation()
-        assert state["estimator"].to_dict()["trays"] == {}
+        assert state.estimator.global_deviation() == CompensationDeviation()
+        assert state.estimator.to_dict()["trays"] == {}
 
     @pytest.mark.asyncio
     async def test_reset_experience_keeps_partial_toggles(self, harness):
@@ -803,10 +803,10 @@ class TestChannelToggles:
 
         state = harness.service.reset_experience()
 
-        assert state["yaw_active"] is False
-        assert state["xy_active"] is True
-        assert state["global_active"] is True
-        assert state["tray_active"] is True
+        assert state.yaw_active is False
+        assert state.xy_active is True
+        assert state.global_active is True
+        assert state.tray_active is True
 
 
 # ─── 闭环收敛回归（issue #272 核心）：fake 物理一致（z 朝下 + 补偿真实施加） ───

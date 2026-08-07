@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from dataclasses import FrozenInstanceError
 
 import pytest
 
 from embodied_agent.calibration.compensation import CompensationDeviation, CompensationEstimator
 from embodied_agent.calibration.compensation_store import (
     COMPENSATION_SCHEMA_VERSION,
+    ExperienceState,
     PlacementCompensationStore,
 )
 
@@ -21,33 +23,49 @@ def store(tmp_path):
 class TestExperience:
     def test_load_without_file_is_empty_state(self, store):
         state = store.load_state()
-        assert state["layer_fingerprints"] == {}
-        assert state["global_active"] is True
-        assert state["tray_active"] is True
-        assert state["xy_active"] is True
-        assert state["yaw_active"] is True
-        assert state["estimator"].global_deviation() == CompensationDeviation()
+        assert state.layer_fingerprints == {}
+        assert state.global_active is True
+        assert state.tray_active is True
+        assert state.xy_active is True
+        assert state.yaw_active is True
+        assert state.estimator.global_deviation() == CompensationDeviation()
 
     def test_save_and_load_round_trip(self, store):
         estimator = CompensationEstimator(tray_alpha=0.4)
         estimator.observe("T_RED", CompensationDeviation(dx_m=-0.002, dy_m=0.001, yaw_deg=-0.8))
         fingerprints = {"source": "aaa", "tray_floor": "bbb", "tray_block_top": "ccc"}
-        store.save_state(
-            layer_fingerprints=fingerprints,
-            estimator=estimator,
-            global_active=True,
-            tray_active=False,
-            xy_active=True,
-            yaw_active=False,
-        )
+        store.save_state(ExperienceState(fingerprints, True, False, True, False, estimator))
         state = store.load_state()
-        assert state["layer_fingerprints"] == fingerprints
-        assert state["global_active"] is True
-        assert state["tray_active"] is False
-        assert state["xy_active"] is True
-        assert state["yaw_active"] is False
-        assert state["estimator"].combined("T_RED") == estimator.combined("T_RED")
-        assert state["estimator"].tray_alpha == pytest.approx(0.4)
+        assert state.layer_fingerprints == fingerprints
+        assert state.global_active is True
+        assert state.tray_active is False
+        assert state.xy_active is True
+        assert state.yaw_active is False
+        assert state.estimator.combined("T_RED") == estimator.combined("T_RED")
+        assert state.estimator.tray_alpha == pytest.approx(0.4)
+
+    def test_state_changes_return_new_snapshot_and_preserve_fingerprint_semantics(self):
+        source = {"source": "old"}
+        estimator = CompensationEstimator()
+        estimator.observe("T_RED", CompensationDeviation(dx_m=-0.002))
+        state = ExperienceState(source, True, True, True, True, estimator)
+        source["source"] = "mutated"
+
+        toggled = state.with_activation(yaw_active=False)
+        checkpoint = toggled.for_session_checkpoint({"source": "session"})
+        reset = checkpoint.reset_for_current_calibration({"source": "current"})
+
+        assert state.layer_fingerprints == {"source": "old"}
+        assert toggled.layer_fingerprints == state.layer_fingerprints
+        assert toggled.yaw_active is False
+        assert state.yaw_active is True
+        assert checkpoint.layer_fingerprints == {"source": "session"}
+        assert checkpoint.estimator is estimator
+        assert reset.layer_fingerprints == {"source": "current"}
+        assert reset.yaw_active is False
+        assert reset.estimator.global_deviation() == CompensationDeviation()
+        with pytest.raises(FrozenInstanceError):
+            state.yaw_active = False
 
     def test_corrupt_file_raises(self, store):
         store.experience_path.parent.mkdir(parents=True, exist_ok=True)
@@ -56,7 +74,7 @@ class TestExperience:
             store.load_state()
 
     def test_unknown_schema_raises(self, store):
-        store.save_state(layer_fingerprints={}, estimator=CompensationEstimator())
+        store.save_state(ExperienceState.empty())
         data = json.loads(store.experience_path.read_text(encoding="utf-8"))
         data["schema_version"] = COMPENSATION_SCHEMA_VERSION + 1
         store.experience_path.write_text(json.dumps(data), encoding="utf-8")
@@ -79,8 +97,8 @@ class TestExperience:
         }
         store.experience_path.write_text(json.dumps(legacy), encoding="utf-8")
         state = store.load_state()
-        assert state["estimator"].global_deviation() == CompensationDeviation()
-        assert state["layer_fingerprints"] == {}
+        assert state.estimator.global_deviation() == CompensationDeviation()
+        assert state.layer_fingerprints == {}
         assert not store.experience_path.exists()
         backups = list(store.root.glob("experience.v1.*.bak"))
         assert len(backups) == 1
@@ -109,8 +127,8 @@ class TestExperience:
         }
         store.experience_path.write_text(json.dumps(legacy), encoding="utf-8")
         state = store.load_state()
-        assert state["estimator"].global_deviation() == CompensationDeviation()
-        assert state["layer_fingerprints"] == {}
+        assert state.estimator.global_deviation() == CompensationDeviation()
+        assert state.layer_fingerprints == {}
         assert not store.experience_path.exists()
         backups = list(store.root.glob("experience.v2.*.bak"))
         assert len(backups) == 1
