@@ -160,8 +160,12 @@ def _match_waypoint(xyz: tuple[float, float, float], waypoints: dict) -> Pose | 
     return best[1] if best else None
 
 
-def build_plan(timeline_path: Path) -> ReplayPlan:
-    """解析 timeline.json，重建命令序列。"""
+def build_plan(timeline_path: Path, *, skip_io: bool = False) -> ReplayPlan:
+    """解析 timeline.json，重建命令序列。
+
+    skip_io=True 时跳过 GRIP/RELEASE/LIGHT_ON/LIGHT_OFF（虚拟环境无真实 IO 端口，
+    写硬件 DO 会卡死；运动命令不受影响）。
+    """
     doc = _read_timeline(timeline_path)
     waypoints = doc.get("waypoints", {})
     events = doc.get("events", [])
@@ -243,7 +247,8 @@ def build_plan(timeline_path: Path) -> ReplayPlan:
             emit(f"{cmd},{dist},{_gear(data) or 'MEDIUM'}", ev.get("idx", 0), ts)
             continue
         if action in _IO_ACTIONS:
-            emit(action.upper(), ev.get("idx", 0), ts)
+            if not skip_io:
+                emit(action.upper(), ev.get("idx", 0), ts)
             continue
 
     plan.end_ts = doc.get("log_span", {}).get("end")
@@ -302,13 +307,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Lua 服务端端口（默认 8888）")
     parser.add_argument("--send", action="store_true", help="联网发送（默认 dry-run 只打印）")
     parser.add_argument("--delay", type=float, default=None, help="固定命令间隔秒（默认按时间线原始间隔步进）")
+    parser.add_argument("--skip-io", action="store_true", help="跳过 IO 命令（GRIP/RELEASE/LIGHT_ON/LIGHT_OFF；虚拟环境无真实 IO 端口）")
     args = parser.parse_args(argv)
 
     if not args.timeline.exists():
         print(f"错误: timeline 不存在: {args.timeline}", file=sys.stderr)
         return 2
     try:
-        plan = build_plan(args.timeline)
+        plan = build_plan(args.timeline, skip_io=args.skip_io)
     except (KeyError, ValueError, json.JSONDecodeError) as exc:
         print(f"错误: 解析 timeline 失败: {exc}", file=sys.stderr)
         return 2
