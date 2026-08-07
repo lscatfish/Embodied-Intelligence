@@ -65,6 +65,9 @@ TRAY_POSITION_TOLERANCE_M = 0.015
 FRAME_ANGLE_GUARD_DEG = 1.5
 # 验证 verdict 页内留存条数上限（A/B 对比用，仅内存，重启即失）
 VERDICT_HISTORY_LIMIT = 6
+# meta 中"回归结论未预置"的哨兵：不能用 None——样本不足时 grip_angle_regression
+# 本身就合法返回 None，用 None 当哨兵会让预置的 None 被误判为缺省而重算一遍。
+_MISSING = object()
 
 
 class CompensationStage(Enum):
@@ -518,7 +521,7 @@ class PlacementCompensationService:
             "warnings": meta["warnings"],
             "learn_note": meta["learn_note"],
             "verify_verdict": meta["verify_verdict"],
-            "regression": grip_angle_regression(self._samples),
+            "regression": meta["regression"],
         }
         if session.mode == "verify" and meta["verify_verdict"] is not None:
             state = self._state
@@ -877,6 +880,9 @@ class PlacementCompensationService:
                 "std_dx_mm": _std(dx_values),
                 "std_dy_mm": _std(dy_values),
             },
+            # 抓取角耦合回归只在此算一次（含 np.linalg.lstsq）：report.txt 文本与
+            # 结构化留存同源共享，避免收尾期对同一批样本重复拟合（issue #282）
+            "regression": grip_angle_regression(self._samples),
             "learn_note": None
             if session.mode == "verify"
             else "学习模式：轮内前期样本带收敛前残差，验收应另跑验证模式",
@@ -992,7 +998,11 @@ def render_session_report(samples: list[dict[str, Any]], *, meta: dict[str, Any]
     spread = meta.get("axis_spread") or {}
     if spread.get("std_dx_mm") is not None:
         lines.append(f"分轴散布: std_dx {spread['std_dx_mm']:.2f}mm / std_dy {spread['std_dy_mm']:.2f}mm")
-    regression = grip_angle_regression(samples)
+    # 回归结论优先取 meta 预置（_finalize 已算过一次，含 np.linalg.lstsq）；
+    # 缺省时就地解算，保持工具/测试直接构造 meta 调用本函数的既有用法
+    regression = meta.get("regression", _MISSING)
+    if regression is _MISSING:
+        regression = grip_angle_regression(samples)
     if regression is not None:
         if not regression["sufficient"]:
             lines.append(
