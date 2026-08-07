@@ -41,6 +41,7 @@ def _build_correction_provider(robot, catalog_root=None):
     from embodied_agent.calibration.compensation_store import PlacementCompensationStore
     from embodied_agent.calibration.homography_catalog import CALIB_DIR, HomographyCatalog
     from embodied_agent.calibration.placement import PlacementCorrectionStore, resolve_layer_fingerprints
+    from embodied_agent.robot.placement_composition import PlacementCorrectionStack
 
     catalog = HomographyCatalog(catalog_root or CALIB_DIR)
 
@@ -49,22 +50,27 @@ def _build_correction_provider(robot, catalog_root=None):
     except (LookupError, ValueError) as exc:
         raise PlaceVerifySessionError(f"三类默认标定未全部就绪，ΔT_mean 指纹绑定失败: {exc}") from exc
     store = PlacementCorrectionStore()
-    robot.set_placement_correction_provider(lambda: store.current_correction(fingerprints))
+    placement_correction = store.current_correction(fingerprints)
 
     comp_state = PlacementCompensationStore().load_state()
     comp_bound = comp_state.is_bound_to(fingerprints)
 
-    def _compensation(tray_key):
+    def _correction_stack(tray_key):
         zero = CompensationDeviation()
         if not comp_bound or not tray_key:
-            return (zero, zero)
-        estimator = comp_state.estimator
-        global_deviation = estimator.global_deviation() if comp_state.global_active else zero
-        tray_deviation = estimator.tray_deviation(tray_key) if comp_state.tray_active else zero
-        return (global_deviation, tray_deviation)
+            global_deviation, tray_deviation = zero, zero
+        else:
+            estimator = comp_state.estimator
+            global_deviation = estimator.global_deviation() if comp_state.global_active else zero
+            tray_deviation = estimator.tray_deviation(tray_key) if comp_state.tray_active else zero
+        return PlacementCorrectionStack(
+            placement_correction=placement_correction,
+            global_compensation=global_deviation,
+            tray_compensation=tray_deviation,
+        )
 
-    robot.set_compensation_provider(_compensation)
-    return store.current_correction(fingerprints), comp_state, comp_bound
+    robot.set_placement_correction_stack_provider(_correction_stack)
+    return placement_correction, comp_state, comp_bound
 
 
 def _task2_speeds(snapshot) -> dict:

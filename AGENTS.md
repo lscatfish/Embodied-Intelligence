@@ -75,6 +75,7 @@ agent/context.py             AgentContext（服务对象容器 + 协作式中止
 agent/evidence.py            证据保存（data/evidence/，任务书硬性要求）
 robot/client.py              RobotClient（async TCP，client 模式锁内惰性重连；ERROR 响应抛 RobotCommandError）
 robot/service.py             RobotService：move_to/goto_waypoint/pick_at/place_at/reset
+robot/placement_composition.py PlacementCorrectionStack + 纯放置位姿合成：集中垂直度/人工校正/全局补偿/托盘补偿的施加顺序
 robot/pose.py                RobotPose / PickTarget 数据类；新增 nearest_square_alignment_rad（正方形 90° 对称就近对正，行进旋转恒 ≤45°，issue #268）
 vision/vm_client.py          VmClient（async TCP 连接层，CRLF 单报文；锁内惰性重连）
 vision/protocol.py           VM 协议策略层（VmProtocolV2：裸颜色/多点解析/ERROR·FAILED 弱匹配；VM_PROTOCOL 配置切换）

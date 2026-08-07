@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from embodied_agent.calibration.compensation import CompensationDeviation, apply_world_compensation
+from embodied_agent.calibration.compensation import CompensationDeviation
 from embodied_agent.calibration.compensation_session import (
     CompensationSessionError,
     CompensationStage,
@@ -17,10 +17,23 @@ from embodied_agent.calibration.compensation_session import (
 )
 from embodied_agent.calibration.compensation_store import PlacementCompensationStore
 from embodied_agent.config import AppConfig
+from embodied_agent.robot.placement_composition import (
+    PlacementCorrectionStack,
+    compose_place_pose,
+)
 from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
 from embodied_agent.vision.models import BlockObject, TrayObject
 
-CAPTURE = RobotPose(x=0.5, y=0.0, z=0.25)
+_CAPTURE_QUATERNION = rpy_to_quaternion(0.0, math.pi, math.radians(-90.0))
+CAPTURE = RobotPose(
+    x=0.5,
+    y=0.0,
+    z=0.25,
+    qw=_CAPTURE_QUATERNION[0],
+    qx=_CAPTURE_QUATERNION[1],
+    qy=_CAPTURE_QUATERNION[2],
+    qz=_CAPTURE_QUATERNION[3],
+)
 TRAY_XY = {"RED": (0.40, 0.20), "YELLOW": (0.55, -0.10)}
 TRAY_ANGLE = 0.5  # 放前现测的托盘框角（底板层规范角）
 BIAS = (0.002, 0.0)  # 物理偏置：块落点偏 +x 2mm
@@ -28,24 +41,17 @@ EXEC_ROTATION_DEG = 0.9  # 执行端引入的块旋转
 BLOCK_ANGLE = 1.0
 
 
-def _z_down_place_pose(x, y, z, yaw_deg=-90.0):
-    """真实放置朝向：π pitch（吸盘朝下、法兰 z 与世界 z 反平行）+ yaw。"""
-    qw, qx, qy, qz = rpy_to_quaternion(0.0, math.pi, math.radians(yaw_deg))
-    return RobotPose(x=x, y=y, z=z, qw=qw, qx=qx, qy=qy, qz=qz)
-
-
 class FakeRobot:
-    """fake 机器人：放置合成带真实朝向（法兰 z 朝下）与补偿施加（provider 接线）。
+    """fake 机器人：I/O 由测试替身承担，放置数学调用生产纯合成。
 
-    闭环语义（issue #272）：provider 由 _wire 在服务构建后注入
-    （与生产 cli.py 的 set_compensation_provider 同构）；applied 记录本次放置
-    累计施加的世界系 (dx, dy, yaw_deg)，供 FakeBackend 做物理一致落点建模——
-    旧 fake 姿态直立且不施加补偿，正是 yaw 符号反转与积分静差两个 bug 的测试盲区。
+    闭环语义（issue #272/#285）：stack_provider 由 _wire 在服务构建后整体注入；
+    applied 只记录测试物理模型需要的世界系补偿，不参与位姿数学。生产合成变更时，
+    收敛测试会直接经过同一 compose_place_pose 实现。
     """
 
     def __init__(self):
         self.released = False
-        self.provider = None
+        self.stack_provider = lambda _tray_key: PlacementCorrectionStack()
         self.applied = (0.0, 0.0, 0.0)
 
     async def get_pose(self):
@@ -65,17 +71,13 @@ class FakeRobot:
         return [{"kind": "waypoint", "name": name, "ok": True, "reason": None} for name in names]
 
     def compute_place_target_for_tray(self, target, tray_key=None):
-        pose = _z_down_place_pose(target.x, target.y, target.z)
-        applied = [0.0, 0.0, 0.0]
-        if self.provider is not None and tray_key is not None:
-            for deviation in self.provider(tray_key):
-                pose = apply_world_compensation(
-                    pose, dx_m=deviation.dx_m, dy_m=deviation.dy_m, yaw_deg=deviation.yaw_deg
-                )
-                applied[0] += deviation.dx_m
-                applied[1] += deviation.dy_m
-                applied[2] += deviation.yaw_deg
-        self.applied = tuple(applied)
+        stack = self.stack_provider(tray_key)
+        pose = compose_place_pose(target, stack)
+        self.applied = (
+            stack.global_compensation.dx_m + stack.tray_compensation.dx_m,
+            stack.global_compensation.dy_m + stack.tray_compensation.dy_m,
+            stack.global_compensation.yaw_deg + stack.tray_compensation.yaw_deg,
+        )
         return pose
 
 
@@ -229,8 +231,16 @@ class FakeBackend:
 
 
 def _wire(service):
-    """闭环接线（与生产 cli.py 同构）：robot 读补偿 provider，backend 读已施加补偿。"""
-    service._robot.provider = service.compensation_provider
+    """闭环接线（与生产 cli.py 同构）：robot 整体读取校正栈，backend 读取已施加补偿。"""
+
+    def _stack(tray_key):
+        global_deviation, tray_deviation = service.compensation_provider(tray_key)
+        return PlacementCorrectionStack(
+            global_compensation=global_deviation,
+            tray_compensation=tray_deviation,
+        )
+
+    service._robot.stack_provider = _stack
     if hasattr(service._backend, "robot"):
         service._backend.robot = service._robot
     return service
@@ -807,6 +817,9 @@ class TestChannelToggles:
         assert state.xy_active is True
         assert state.global_active is True
         assert state.tray_active is True
+        global_deviation, tray_deviation = harness.service.compensation_provider("T_RED")
+        assert global_deviation.yaw_deg == pytest.approx(0.0)
+        assert tray_deviation.yaw_deg == pytest.approx(0.0)
 
 
 # ─── 闭环收敛回归（issue #272 核心）：fake 物理一致（z 朝下 + 补偿真实施加） ───
