@@ -13,6 +13,7 @@ from embodied_agent.agent.tasks.assembly_step import (
     PlacementConfirmation,
 )
 from embodied_agent.agent.tasks.base import BaseTask
+from embodied_agent.agent.tasks.board_follow import BoardAlignResult
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.colors import to_zh
 
@@ -20,6 +21,13 @@ _CONFIRMATION_LOG_TEXT = {
     PlacementConfirmation.CONFIRMED: "复测通过",
     PlacementConfirmation.FAILED: "复测异常",
     PlacementConfirmation.INDETERMINATE: "同色不可视觉判定",
+}
+
+# 板位姿跟随中止原因 → 播报文案（issue #273）
+_ABORT_REASON_TEXT = {
+    "misidentification": "托盘候选疑似误识别",
+    "unreconstructable": "托盘位姿不可重建",
+    "no_prior": "托盘缺少建图先验",
 }
 
 
@@ -72,9 +80,14 @@ class AssemblyTaskRunner(BaseTask):
         recap_task = asyncio.create_task(ctx.speech.speak(recap))
 
         # 3. 可选：3 点采样建图（CAPTURE_POSITIONS=3），与复述播报并行
+        board_alignment = BoardAlignResult.NOOP
         if ctx.config.capture_positions == 3:
             await self._position_prior.build(result.tasks, motion=motion)
             ctx.check_cancel()
+            # 板位姿锚点对齐（issue #273）：板在开局前被重摆时，补偿经验先对齐再生产；
+            # 纯比对计算（无运动无拍照），可与复述播报并行
+            if ctx.board_follow is not None:
+                board_alignment = await ctx.board_follow.align_at_game_start()
 
         # 复述收口：进单步循环前必须等播报任务结束 + TTS 播完。
         # request_id 单槽不变量（speech/client.py）：收口完成前不得发起下一次 speak，
@@ -84,6 +97,9 @@ class AssemblyTaskRunner(BaseTask):
         await recap_task
         await ctx.speech.wait_for_tts_done()
         ctx.check_cancel()
+        if board_alignment is BoardAlignResult.FAILED:
+            # 锚点比对不可重建：补偿经验与当前板位姿关系不明（收口后播报，守住 speak 单槽不变量）
+            await self._speak_and_wait("托盘位姿对齐失败，请检查目标区或重新学习补偿")
 
         # 4. 逐条执行装配
         total = len(result.tasks)
@@ -131,6 +147,11 @@ class AssemblyTaskRunner(BaseTask):
             return False
         if result.failure is AssemblyStepFailure.TRAY_NOT_FOUND:
             await self._speak_and_wait(f"{target_color}托盘识别失败，跳过")
+            return False
+        if result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN:
+            # 板位姿跟随裁决中止（issue #273）：不放置不毒化；语音带明确原因，提示人工检查
+            reason_text = _ABORT_REASON_TEXT.get(result.abort_reason or "", "托盘位姿不确定")
+            await self._speak_and_wait(f"{target_color}{reason_text}，已跳过，请检查目标区")
             return False
         if result.failure is AssemblyStepFailure.PLACEMENT_FAILED:
             ctx.log(

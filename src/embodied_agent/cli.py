@@ -423,6 +423,10 @@ def serve() -> None:
         gui=gui,
         logger=gui.logger,
     )
+    # 板位姿跟随（issue #273，ADR 0011）：识别整板移动/旋转并把 M 同步到先验与补偿经验
+    from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
+
+    ctx.board_follow = BoardPoseFollower(ctx, placement_compensation)
     orchestrator = AgentOrchestrator(ctx)
 
     async def _cancel_external_operation() -> None:

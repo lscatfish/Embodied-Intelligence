@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from embodied_agent.agent.evidence import EvidenceStore
 from embodied_agent.agent.protocols import GuiProtocol, LoggerProtocol, SpeechProtocol
@@ -11,6 +12,9 @@ from embodied_agent.config import AppConfig
 from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.service import RobotService
 from embodied_agent.vision.service import VisionService, WorldState
+
+if TYPE_CHECKING:
+    from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
 
 
 class TaskCancelledError(Exception):
@@ -61,6 +65,8 @@ class AgentContext:
     evidence: EvidenceStore
     gui: GuiProtocol | None = None
     logger: LoggerProtocol | None = None
+    # 板位姿跟随（issue #273）：cli 装配后注入；None = 无触发器（旧行为）
+    board_follow: BoardPoseFollower | None = None
     cancel: CancellationGuard = field(default_factory=CancellationGuard)
 
     def check_cancel(self) -> None:

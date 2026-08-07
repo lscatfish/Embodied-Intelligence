@@ -11,6 +11,7 @@ import math
 
 from embodied_agent.agent.context import AgentContext
 from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.calibration.board_pose import mean_frame_angle_deg
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.colors import ZH_TO_EN, to_zh
 
@@ -83,6 +84,7 @@ class AssemblyPositionPriorBuilder:
             if not colors:
                 continue
             samples: dict[str, list[tuple[float, float]]] = {color: [] for color in colors}
+            frame_angles: dict[str, list[float]] = {color: [] for color in colors}
             visited: list[RobotPose] = []
             for waypoint in waypoints:
                 ctx.check_cancel()
@@ -105,6 +107,7 @@ class AssemblyPositionPriorBuilder:
                     objects = found.get(color) or []
                     if objects:
                         samples[color].append(ctx.vision.base_position(objects[0]))
+                        frame_angles[color].append(objects[0].angle)
             for color in colors:
                 accepted, rejected = _accept_samples(samples[color])
                 if rejected:
@@ -118,7 +121,10 @@ class AssemblyPositionPriorBuilder:
                         sum(sample[0] for sample in accepted) / len(accepted),
                         sum(sample[1] for sample in accepted) / len(accepted),
                     )
-                    ctx.world.set_mapped(f"{area}_{color}", average)
+                    # 框角建档（issue #273）：仅 T_ 槽位（刚性整板）——纯旋转移动的触发信号；
+                    # 多站位折叠角取 4θ 圆均值，样本离散到对称分支时不可信不建档
+                    angle = mean_frame_angle_deg(frame_angles[color]) if area == "T" else None
+                    ctx.world.set_mapped(f"{area}_{color}", average, frame_angle_deg=angle)
         ctx.log("agent", "mapping_done", f"建图完成，{len(ctx.world.mapped)} 个基准位置")
 
     @staticmethod
