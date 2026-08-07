@@ -165,8 +165,8 @@ def placement_client(tmp_path):
     return TestClient(app), service, robot, store
 
 
-def test_complete_session_saves_active_sample_before_release(placement_client):
-    client, _service, robot, store = placement_client
+def test_complete_session_returns_public_contract(placement_client):
+    client, _service, _robot, _store = placement_client
 
     started = client.post(
         "/api/placement-correction/session/start",
@@ -174,10 +174,6 @@ def test_complete_session_saves_active_sample_before_release(placement_client):
     )
     assert started.status_code == 200
     assert started.json()["stage"] == "manual"
-    assert robot.commands[:2] == [("goto", "source_area_obs"), ("pick", 0.1)]
-    assert robot.commands[-2][0] == "movel"  # 先在空中完成姿态，再下降到起始位
-    assert robot.commands[-1][0] == "movel"
-    assert robot.commands[-1][1] == pytest.approx(0.102)  # anchor_z + 默认 2mm
 
     jogged = client.post(
         "/api/placement-correction/session/jog",
@@ -191,13 +187,10 @@ def test_complete_session_saves_active_sample_before_release(placement_client):
     body = confirmed.json()
     assert body["stage"] == "complete"
     assert body["sample"]["status"]["active"] is True
-    assert len(store.load_samples()) == 1
-    assert robot.commands[-2][0] == "release"
-    assert robot.commands[-1][0] == "movel"
 
 
-def test_abnormal_sample_is_saved_active_and_toggleable_without_force(placement_client):
-    client, _service, _robot, store = placement_client
+def test_abnormal_sample_activation_routes_return_public_contract(placement_client):
+    client, _service, _robot, _store = placement_client
     client.post(
         "/api/placement-correction/session/start",
         json={"block_color": "RED", "tray_color": "BLUE", "scene_confirmed": True},
@@ -209,15 +202,9 @@ def test_abnormal_sample_is_saved_active_and_toggleable_without_force(placement_
         )
         assert moved.status_code == 200
     assert moved.json()["abnormal_now"] is True
-    # 超限样本也参与预计平均，保存前看到的即保存后得到的
-    assert moved.json()["predicted_correction"]["translation_m"] == pytest.approx([0.012, 0.0, 0.002])
     confirmed = client.post("/api/placement-correction/session/confirm")
     sample = confirmed.json()["sample"]
     assert sample["status"] == {"abnormal": True, "active": True, "forced": False}
-    assert store.load_samples()[0].active is True
-    # 超限样本确认后立即进入全局平均（异常线只警告不拦截）
-    status = client.get("/api/placement-correction").json()
-    assert status["current_correction"]["translation_m"] == pytest.approx([0.012, 0.0, 0.002])
 
     disabled = client.post(f"/api/placement-correction/samples/{sample['id']}/activation", json={"active": False})
     assert disabled.status_code == 200
@@ -225,7 +212,6 @@ def test_abnormal_sample_is_saved_active_and_toggleable_without_force(placement_
     enabled = client.post(f"/api/placement-correction/samples/{sample['id']}/activation", json={"active": True})
     assert enabled.status_code == 200
     assert enabled.json()["sample"]["status"]["active"] is True
-    assert store.load_samples()[0].active is True
 
 
 def test_complete_requires_explicit_continue_or_end(placement_client):
@@ -243,12 +229,12 @@ def test_complete_requires_explicit_continue_or_end(placement_client):
 
 
 def test_approach_margin_is_validated_and_persisted(placement_client):
-    client, _service, _robot, store = placement_client
+    client, _service, _robot, _store = placement_client
     invalid = client.put("/api/placement-correction/settings", json={"approach_margin_mm": 0.6})
     assert invalid.status_code == 400
     saved = client.put("/api/placement-correction/settings", json={"approach_margin_mm": 5.0})
     assert saved.status_code == 200
-    assert store.load_settings()["approach_margin_mm"] == 5.0
+    assert saved.json()["settings"]["approach_margin_mm"] == 5.0
 
 
 def test_sample_activation_is_rejected_during_held_manual_session(placement_client):

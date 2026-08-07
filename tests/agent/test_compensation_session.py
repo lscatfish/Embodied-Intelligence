@@ -16,6 +16,7 @@ from embodied_agent.calibration.compensation_session import (
     render_session_report,
 )
 from embodied_agent.calibration.compensation_store import PlacementCompensationStore
+from embodied_agent.calibration.placement import _rotate_vector
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.placement_composition import (
     PlacementCorrectionStack,
@@ -39,6 +40,12 @@ TRAY_ANGLE = 0.5  # 放前现测的托盘框角（底板层规范角）
 BIAS = (0.002, 0.0)  # 物理偏置：块落点偏 +x 2mm
 EXEC_ROTATION_DEG = 0.9  # 执行端引入的块旋转
 BLOCK_ANGLE = 1.0
+
+
+def _world_heading_deg(pose: RobotPose) -> float:
+    """从最终法兰位姿观测工具 x 轴在世界 XY 平面的朝向。"""
+    axis = _rotate_vector(pose.quaternion, (1.0, 0.0, 0.0))
+    return math.degrees(math.atan2(axis[1], axis[0]))
 
 
 class FakeRobot:
@@ -72,11 +79,13 @@ class FakeRobot:
 
     def compute_place_target_for_tray(self, target, tray_key=None):
         stack = self.stack_provider(tray_key)
+        baseline = compose_place_pose(target, stack.without_compensation())
         pose = compose_place_pose(target, stack)
+        yaw_delta = (_world_heading_deg(pose) - _world_heading_deg(baseline) + 180.0) % 360.0 - 180.0
         self.applied = (
-            stack.global_compensation.dx_m + stack.tray_compensation.dx_m,
-            stack.global_compensation.dy_m + stack.tray_compensation.dy_m,
-            stack.global_compensation.yaw_deg + stack.tray_compensation.yaw_deg,
+            pose.x - baseline.x,
+            pose.y - baseline.y,
+            yaw_delta,
         )
         return pose
 
