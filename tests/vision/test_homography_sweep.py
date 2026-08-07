@@ -386,17 +386,9 @@ class TestSweep:
         await harness.sweep_all(9)
         assert harness.service.session_view()["phase"] == "review"
 
-    @pytest.mark.xfail(
-        reason="issue #286：「已扫完」文案不可达——越界检查先命中，操作工只看到「点序号越界: 9」",
-        strict=True,
-    )
     @pytest.mark.asyncio
     async def test_cursorless_sweep_rejected_in_review(self, harness):
-        """扫完全部点后无参数再 sweep，应得可操作的「已扫完，请 finish」提示。
-
-        当前实现里该文案不可达（phase=review 恒含 point_index>=total，越界检查先抛），
-        故本用例 xfail；#286 修复后去掉标记即为其回归用例。
-        """
+        """扫完全部点后无参数再 sweep，应得可操作的「已扫完，请 finish」提示。"""
         await harness.reach_sweep()
         await harness.sweep_all(9)
         with pytest.raises(HomographySessionError) as exc:
