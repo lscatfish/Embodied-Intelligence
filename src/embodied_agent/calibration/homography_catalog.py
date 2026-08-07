@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -15,6 +14,7 @@ from uuid import uuid4
 
 import numpy as np
 
+from embodied_agent.atomic_io import write_json
 from embodied_agent.calibration.placement import normalize_quaternion
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.opencv.homography import HomographyModel
@@ -220,7 +220,7 @@ class HomographyCatalog:
             "content_sha256": content_sha256,
             "fingerprint": fingerprint,
         }
-        self._atomic_write(path, data)
+        write_json(path, data)
         if not layer.error_excessive:
             self._write_default(draft.ref.scope, draft.ref.name)
         else:
@@ -416,21 +416,7 @@ class HomographyCatalog:
 
     def _write_meta(self, waypoint: str, meta: dict) -> None:
         path = self._meta_path(waypoint)
-        self._atomic_write(path, meta)
-
-    @staticmethod
-    def _atomic_write(path: Path, data: dict) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-        try:
-            with temporary.open("w", encoding="utf-8", newline="\n") as stream:
-                json.dump(data, stream, ensure_ascii=False, indent=2, sort_keys=True)
-                stream.write("\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        write_json(path, meta)
 
     @staticmethod
     def _normalized_pose(pose: RobotPose) -> RobotPose:

@@ -9,13 +9,13 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from embodied_agent.atomic_io import write_json, write_json_verified
 from embodied_agent.calibration.compensation import CompensationEstimator
 from embodied_agent.calibration.placement import DEFAULT_CALIBRATION_ROOT
 
@@ -94,10 +94,7 @@ class PlacementCompensationStore:
             "yaw_active": bool(yaw_active),
             "estimator": estimator.to_dict(),
         }
-        self._atomic_write(self.experience_path, payload)
-        restored = json.loads(self.experience_path.read_text(encoding="utf-8"))
-        if restored != payload:
-            raise OSError("放置补偿经验写后校验失败")
+        write_json_verified(self.experience_path, payload, error_message="放置补偿经验写后校验失败")
 
     # ─── 会话数据 ───
 
@@ -107,7 +104,7 @@ class PlacementCompensationStore:
         return session_dir
 
     def save_session_payload(self, session_dir: Path, payload: dict[str, Any]) -> None:
-        self._atomic_write(session_dir / "samples.json", payload)
+        write_json(session_dir / "samples.json", payload)
 
     def copy_image(self, session_dir: Path, source_path: str, filename: str) -> str:
         shutil.copyfile(source_path, session_dir / filename)
@@ -116,9 +113,7 @@ class PlacementCompensationStore:
     # ─── 崩溃恢复标记 ───
 
     def save_session_marker(self, session: dict[str, Any]) -> None:
-        self._atomic_write(
-            self.session_marker_path, {"schema_version": COMPENSATION_SCHEMA_VERSION, "session": dict(session)}
-        )
+        write_json(self.session_marker_path, {"schema_version": COMPENSATION_SCHEMA_VERSION, "session": dict(session)})
 
     def load_session_marker(self) -> dict[str, Any] | None:
         if not self.session_marker_path.exists():
@@ -134,22 +129,6 @@ class PlacementCompensationStore:
 
     def clear_session_marker(self) -> None:
         self.session_marker_path.unlink(missing_ok=True)
-
-    # ─── 原子写 ───
-
-    @staticmethod
-    def _atomic_write(path: Path, data: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-        try:
-            with temporary.open("w", encoding="utf-8", newline="\n") as stream:
-                json.dump(data, stream, ensure_ascii=False, indent=2, sort_keys=True)
-                stream.write("\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
 
 
 __all__ = ["COMPENSATION_SCHEMA_VERSION", "PlacementCompensationStore"]
