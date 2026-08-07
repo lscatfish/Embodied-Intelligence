@@ -37,7 +37,12 @@ from embodied_agent.calibration.homography_catalog import (  # noqa: E402
     LayerRef,
     LayerScope,
 )
-from embodied_agent.robot.pose import RobotPose  # noqa: E402
+from embodied_agent.calibration.placement import RigidCorrection  # noqa: E402
+from embodied_agent.robot.placement_composition import (  # noqa: E402
+    PlacementCorrectionStack,
+    compose_place_pose,
+)
+from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 from embodied_agent.vision.opencv.homography import HomographyModel  # noqa: E402
 
@@ -73,6 +78,11 @@ class _FakeRobot:
     def __init__(self):
         self._pose = TARGET_OBS
         self.light_states: list[bool] = []
+        self._stack = PlacementCorrectionStack(
+            placement_correction=RigidCorrection(
+                quaternion=rpy_to_quaternion(0.0, 0.0, math.radians(self.PLACE_YAW_DEG))
+            )
+        )
 
     def waypoint_pose(self, name: str):
         return {SOURCE_WAYPOINT: SOURCE_OBS, TARGET_WAYPOINT: TARGET_OBS}.get(name)
@@ -85,14 +95,10 @@ class _FakeRobot:
         return True
 
     def compute_place_target(self, target):
-        from embodied_agent.robot.pose import rpy_to_quaternion
-
-        qw, qx, qy, qz = rpy_to_quaternion(0.0, 0.0, math.radians(self.PLACE_YAW_DEG))
-        return RobotPose(x=target.x, y=target.y, z=target.z, qw=qw, qx=qx, qy=qy, qz=qz)
+        return compose_place_pose(target, self._stack.without_compensation())
 
     def compute_place_target_for_tray(self, target, tray_key=None):
-        # 测试口径：无补偿 provider 注入，三层合成退化为 compute_place_target
-        return self.compute_place_target(target)
+        return compose_place_pose(target, self._stack)
 
 
 class _FakeMotion:

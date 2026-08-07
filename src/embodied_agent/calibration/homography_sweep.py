@@ -358,10 +358,10 @@ class HomographySweepService:
         robot = self._require_robot()
         total = session.total_points
         idx = index if index is not None else session.point_index
-        if not 0 <= idx < total:
-            raise HomographySessionError(f"点序号越界: {idx}")
         if index is None and session.phase == "review":
             raise HomographySessionError(f"{total} 点已扫完，请复核后 finish（或指定 index 重扫）")
+        if not 0 <= idx < total:
+            raise HomographySessionError(f"点序号越界: {idx}")
 
         obs = self._waypoints.get(session.waypoint)
         step_m = session.grid_step_mm / 1000.0

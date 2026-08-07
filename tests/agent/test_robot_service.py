@@ -10,6 +10,7 @@ import pytest
 from embodied_agent.calibration.compensation import CompensationDeviation
 from embodied_agent.calibration.placement import RigidCorrection, quaternion_angle_deg
 from embodied_agent.config import AppConfig
+from embodied_agent.robot.placement_composition import PlacementCorrectionStack
 from embodied_agent.robot.pose import PickTarget, RobotPose, rpy_to_quaternion
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.speed import PickPlaceSpeeds, SpeedGear
@@ -109,6 +110,10 @@ def service(mock_client, waypoints, config, transform):
 def _target(x=0.3, y=-0.1, z=0.05, angle_deg=0.0):
     """绝对坐标目标 + 单位姿态拍照位（默认 offset 为 0 → 合成位姿即恒等姿态）。"""
     return PickTarget(x=x, y=y, z=z, angle_deg=angle_deg, capture_pose=RobotPose())
+
+
+def _bind_stack(service, **corrections) -> None:
+    service.set_placement_correction_stack_provider(lambda _tray_key: PlacementCorrectionStack(**corrections))
 
 
 class TestPickAt:
@@ -271,7 +276,7 @@ class TestPoseComposition:
 
     def test_pick_does_not_use_placement_correction(self, service):
         """放置专用校正不反向作用于抓取。"""
-        service.set_placement_correction_provider(lambda: RigidCorrection((0.0, 0.0, 0.01)))
+        _bind_stack(service, placement_correction=RigidCorrection((0.0, 0.0, 0.01)))
         pose = service.compute_pick_target(_target(z=0.05))
         assert pose.z == pytest.approx(0.05)
 
@@ -331,9 +336,9 @@ class TestVerticalityApplication:
         return RigidCorrection(quaternion=(math.cos(half), math.sin(half), 0.0, 0.0))
 
     def test_pick_applies_verticality_when_provider_set(self, service):
-        service.set_verticality_provider(self._tilt_correction)
+        _bind_stack(service, verticality_correction=self._tilt_correction())
         with_correction = service.compute_pick_target(_target(angle_deg=10.0))
-        service.set_verticality_provider(None)
+        _bind_stack(service)
         baseline = service.compute_pick_target(_target(angle_deg=10.0))
         assert quaternion_angle_deg(with_correction.quaternion, baseline.quaternion) == pytest.approx(2.0, abs=1e-9)
         # 校正只改姿态，不改位置
@@ -342,21 +347,20 @@ class TestVerticalityApplication:
         )
 
     def test_raw_place_applies_verticality(self, service):
-        service.set_verticality_provider(self._tilt_correction)
+        _bind_stack(service, verticality_correction=self._tilt_correction())
         with_correction = service.compute_raw_place_target(_target())
-        service.set_verticality_provider(None)
+        _bind_stack(service)
         baseline = service.compute_raw_place_target(_target())
         assert quaternion_angle_deg(with_correction.quaternion, baseline.quaternion) == pytest.approx(2.0, abs=1e-9)
 
-    def test_none_correction_is_identity(self, service):
-        service.set_verticality_provider(lambda: None)
+    def test_explicit_identity_stack_is_identity(self, service):
+        _bind_stack(service)
         pose = service.compute_pick_target(_target(angle_deg=10.0))
-        service.set_verticality_provider(None)
         assert pose.quaternion == pytest.approx(service.compute_pick_target(_target(angle_deg=10.0)).quaternion)
 
     def test_place_right_multiplies_local_six_dof_correction(self, service):
         correction = RigidCorrection((0.01, 0.0, 0.002), (0.999048222, 0.0, 0.0, 0.043619387))
-        service.set_placement_correction_provider(lambda: correction)
+        _bind_stack(service, placement_correction=correction)
 
         pose = service.compute_place_target(_target(x=0.4, y=0.2, z=0.05))
 
@@ -377,12 +381,11 @@ class TestCompensationComposition:
         assert composed.quaternion == pytest.approx(legacy.quaternion, abs=1e-12)
 
     def test_world_deviations_applied_serially_after_mean(self, service):
-        service.set_placement_correction_provider(lambda: RigidCorrection((0.001, 0.0, 0.0)))
-        service.set_compensation_provider(
-            lambda tray_key: (
-                CompensationDeviation(dx_m=0.0, dy_m=0.002, yaw_deg=0.0),
-                CompensationDeviation(dx_m=0.0, dy_m=0.0005, yaw_deg=0.0),
-            )
+        _bind_stack(
+            service,
+            placement_correction=RigidCorrection((0.001, 0.0, 0.0)),
+            global_compensation=CompensationDeviation(dx_m=0.0, dy_m=0.002, yaw_deg=0.0),
+            tray_compensation=CompensationDeviation(dx_m=0.0, dy_m=0.0005, yaw_deg=0.0),
         )
 
         target = _target(x=0.4, y=0.2, z=0.05)  # 单位拍照位姿态：世界系偏差直接叠加
@@ -397,9 +400,9 @@ class TestCompensationComposition:
 
         def provider(tray_key):
             seen.append(tray_key)
-            return (CompensationDeviation(), CompensationDeviation())
+            return PlacementCorrectionStack()
 
-        service.set_compensation_provider(provider)
+        service.set_placement_correction_stack_provider(provider)
         service.compute_place_target_for_tray(_target(), "T_YELLOW")
         assert seen == ["T_YELLOW"]
 
@@ -414,8 +417,8 @@ class TestCompensationComposition:
         target = PickTarget(x=0.4, y=0.2, z=0.05, angle_deg=0.0, capture_pose=capture)
 
         baseline = service.compute_place_target_for_tray(target, "T_RED")
-        service.set_compensation_provider(
-            lambda tray_key: (CompensationDeviation(yaw_deg=2.0), CompensationDeviation())
+        service.set_placement_correction_stack_provider(
+            lambda _tray_key: PlacementCorrectionStack(global_compensation=CompensationDeviation(yaw_deg=2.0))
         )
         corrected = service.compute_place_target_for_tray(target, "T_RED")
 
@@ -430,22 +433,25 @@ class TestCompensationComposition:
 
     def test_legacy_method_ignores_compensation_layer(self, service):
         """既有 compute_place_target 语义不变：只吃 ΔT_mean，不碰补偿层。"""
-        service.set_placement_correction_provider(lambda: RigidCorrection((0.001, 0.0, 0.0)))
-        service.set_compensation_provider(lambda tray_key: (CompensationDeviation(dy_m=0.05), CompensationDeviation()))
+        _bind_stack(
+            service,
+            placement_correction=RigidCorrection((0.001, 0.0, 0.0)),
+            global_compensation=CompensationDeviation(dy_m=0.05),
+        )
         pose = service.compute_place_target(_target(x=0.4, y=0.2, z=0.05))
         assert pose.x == pytest.approx(0.401)
         assert pose.y == pytest.approx(0.2)
 
     @pytest.mark.asyncio
     async def test_place_at_with_tray_key_applies_compensation(self, service, mock_client):
-        service.set_compensation_provider(lambda tray_key: (CompensationDeviation(dy_m=0.003), CompensationDeviation()))
+        _bind_stack(service, global_compensation=CompensationDeviation(dy_m=0.003))
         await service.place_at(_target(x=0.4, y=0.2, z=0.05), tray_key="T_RED")
         hover_pose = mock_client.movel.call_args.args[0]
         assert hover_pose.y == pytest.approx(0.203)
 
     @pytest.mark.asyncio
     async def test_place_at_without_tray_key_unchanged(self, service, mock_client):
-        service.set_compensation_provider(lambda tray_key: (CompensationDeviation(dy_m=0.003), CompensationDeviation()))
+        _bind_stack(service, global_compensation=CompensationDeviation(dy_m=0.003))
         await service.place_at(_target(x=0.4, y=0.2, z=0.05))
         hover_pose = mock_client.movel.call_args.args[0]
         assert hover_pose.y == pytest.approx(0.2)

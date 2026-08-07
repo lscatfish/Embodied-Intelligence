@@ -18,12 +18,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
+from embodied_agent.atomic_io import write_json, write_json_verified
 from embodied_agent.calibration.placement import (
     DEFAULT_CALIBRATION_ROOT,
     RigidCorrection,
@@ -81,10 +80,7 @@ class VerticalityStore:
             "reference": dict(reference),
             "measured_at": datetime.now().isoformat(),
         }
-        self._atomic_write(self.correction_path, payload)
-        restored = json.loads(self.correction_path.read_text(encoding="utf-8"))
-        if restored != payload:
-            raise OSError("垂直度校正写后校验失败")
+        write_json_verified(self.correction_path, payload, error_message="垂直度校正写后校验失败")
 
     def delete(self) -> None:
         self.correction_path.unlink(missing_ok=True)
@@ -110,9 +106,7 @@ class VerticalityStore:
     # ─── 会话恢复标记 ───
 
     def save_session_marker(self, session: dict[str, Any]) -> None:
-        self._atomic_write(
-            self.session_marker_path, {"schema_version": VERTICALITY_SCHEMA_VERSION, "session": dict(session)}
-        )
+        write_json(self.session_marker_path, {"schema_version": VERTICALITY_SCHEMA_VERSION, "session": dict(session)})
 
     def load_session_marker(self) -> dict[str, Any] | None:
         if not self.session_marker_path.exists():
@@ -124,20 +118,6 @@ class VerticalityStore:
 
     def clear_session_marker(self) -> None:
         self.session_marker_path.unlink(missing_ok=True)
-
-    @staticmethod
-    def _atomic_write(path: Path, data: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-        try:
-            with temporary.open("w", encoding="utf-8", newline="\n") as stream:
-                json.dump(data, stream, ensure_ascii=False, indent=2, sort_keys=True)
-                stream.write("\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
 
 
 __all__ = [

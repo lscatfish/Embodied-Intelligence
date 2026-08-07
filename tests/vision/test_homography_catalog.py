@@ -181,6 +181,25 @@ def test_delete_default_only_repairs_to_non_warning_layer(tmp_path):
     assert catalog.inspect("source_area_obs").scope().default.ref.name == "b_good"
 
 
+def test_purpose_default_events_reconcile_without_affecting_other_scope(tmp_path):
+    catalog = HomographyCatalog(tmp_path)
+    floor_scope = LayerScope("target_area_obs", PURPOSE_TRAY_FLOOR)
+    catalog.publish(_draft("target_area_obs", "floor_a", purpose=PURPOSE_TRAY_FLOOR))
+    catalog.publish(_draft("target_area_obs", "floor_b", purpose=PURPOSE_TRAY_FLOOR))
+    catalog.publish(_draft("target_area_obs", "top", purpose=PURPOSE_TRAY_BLOCK_TOP))
+
+    catalog.discard_layer(LayerRef(floor_scope, "floor_b"))
+    waypoint = catalog.inspect("target_area_obs")
+    assert waypoint.scope(PURPOSE_TRAY_FLOOR).default.ref.name == "floor_a"
+    assert waypoint.scope(PURPOSE_TRAY_BLOCK_TOP).default.ref.name == "top"
+
+    warning_model = HomographyModel.from_matrix(_model().matrix, reprojection_error=4.0, point_count=4)
+    catalog.publish(replace(_draft("target_area_obs", "floor_a", purpose=PURPOSE_TRAY_FLOOR), model=warning_model))
+    waypoint = catalog.inspect("target_area_obs")
+    assert waypoint.scope(PURPOSE_TRAY_FLOOR).default is None
+    assert waypoint.scope(PURPOSE_TRAY_BLOCK_TOP).default.ref.name == "top"
+
+
 def test_change_notification_observes_persisted_state(tmp_path):
     observed: list[str] = []
     catalog: HomographyCatalog

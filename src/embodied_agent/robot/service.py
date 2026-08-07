@@ -9,11 +9,15 @@ import asyncio
 import math
 from collections.abc import Callable
 
-from embodied_agent.calibration.compensation import CompensationDeviation, apply_world_compensation
-from embodied_agent.calibration.placement import RigidCorrection, apply_correction
+from embodied_agent.calibration.placement import apply_correction
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.client import MotionProfileParameters, RobotClient
+from embodied_agent.robot.placement_composition import (
+    PlacementCorrectionStack,
+    compose_place_pose,
+    compose_raw_place_pose,
+)
 from embodied_agent.robot.pose import PickTarget, RobotPose, nearest_square_alignment_rad, rpy_to_quaternion
 from embodied_agent.robot.speed import PickPlaceSpeeds, SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
@@ -39,13 +43,10 @@ class RobotService:
         self._config = config
         self._transform = transform  # 唯一 transform 实例（与 VM 适配器共享）：相机→吸盘坐标解算
         self._logger = logger  # AgentLogger | None
-        self._placement_correction_provider: Callable[[], RigidCorrection] = RigidCorrection
-        # 自动补偿层读取器（issue #265）：tray_key → 世界系 (ΔC_A, ΔC_B) 偏差；None=补偿层未启用
-        self._compensation_provider: (
-            Callable[[str | None], tuple[CompensationDeviation, CompensationDeviation]] | None
-        ) = None
-        # 垂直度校正读取器（issue #268/#254）：None=未标定/未注入，按单位校正
-        self._verticality_provider: Callable[[], RigidCorrection | None] | None = None
+        # 组合根完成校正服务构建后整体替换；构建期间的显式单位栈是合法业务状态。
+        self._placement_correction_stack_provider: Callable[[str | None], PlacementCorrectionStack] = lambda _tray_key: (
+            PlacementCorrectionStack()
+        )
 
     @property
     def is_connected(self) -> bool:
@@ -239,25 +240,17 @@ class RobotService:
             rz_rad = nearest_square_alignment_rad(rz_rad, current_rz_rad)
         qw, qx, qy, qz = rpy_to_quaternion(target.capture_pose.rx, target.capture_pose.ry, rz_rad)
         pose = RobotPose(x=target.x, y=target.y, z=target.z, qw=qw, qx=qx, qy=qy, qz=qz)
-        return self._apply_verticality(pose)
+        return apply_correction(pose, self._placement_correction_stack_provider(None).verticality_correction)
 
     def compute_raw_place_target(self, target: PickTarget) -> RobotPose:
         """合成未经放置校正的 N 点理论法兰位姿（含垂直度校正，属"原始姿态"一层）。"""
-        rz_rad = target.capture_pose.rz
-        qw, qx, qy, qz = rpy_to_quaternion(target.capture_pose.rx, target.capture_pose.ry, rz_rad)
-        return self._apply_verticality(RobotPose(x=target.x, y=target.y, z=target.z, qw=qw, qx=qx, qy=qy, qz=qz))
-
-    def _apply_verticality(self, pose: RobotPose) -> RobotPose:
-        if self._verticality_provider is None:
-            return pose
-        correction = self._verticality_provider()
-        if correction is None or correction.angle_deg == 0.0:
-            return pose
-        return apply_correction(pose, correction)
+        stack = self._placement_correction_stack_provider(None)
+        return compose_raw_place_pose(target, stack.verticality_correction)
 
     def compute_place_target(self, target: PickTarget) -> RobotPose:
         """以 ``T_raw * ΔT_mean`` 合成正式放置位姿。"""
-        return apply_correction(self.compute_raw_place_target(target), self._placement_correction_provider())
+        stack = self._placement_correction_stack_provider(None).without_compensation()
+        return compose_place_pose(target, stack)
 
     def compute_place_target_for_tray(self, target: PickTarget, tray_key: str | None = None) -> RobotPose:
         """三层串联合成：``T_raw ∘ ΔT_mean ∘ ΔC_A ∘ ΔC_B(tray_key)``（issue #265）。
@@ -267,29 +260,16 @@ class RobotService:
         左乘——旧法兰局部最右乘在放置姿态 z 反平行下符号反转，正反馈发散）。
         provider 未注入或 tray_key 缺省时退化为 compute_place_target（零行为差异）。
         """
-        pose = apply_correction(self.compute_raw_place_target(target), self._placement_correction_provider())
-        if self._compensation_provider is not None and tray_key is not None:
-            global_deviation, tray_deviation = self._compensation_provider(tray_key)
-            for deviation in (global_deviation, tray_deviation):
-                if deviation.magnitude_m() > 0.0 or deviation.yaw_deg != 0.0:
-                    pose = apply_world_compensation(
-                        pose, dx_m=deviation.dx_m, dy_m=deviation.dy_m, yaw_deg=deviation.yaw_deg
-                    )
-        return pose
+        stack = self._placement_correction_stack_provider(tray_key)
+        if tray_key is None:
+            stack = stack.without_compensation()
+        return compose_place_pose(target, stack)
 
-    def set_placement_correction_provider(self, provider: Callable[[], RigidCorrection]) -> None:
-        """注入当前全局放置校正读取器；样本启停后下一次放置立即读取新结果。"""
-        self._placement_correction_provider = provider
-
-    def set_compensation_provider(
-        self, provider: Callable[[str | None], tuple["CompensationDeviation", "CompensationDeviation"]] | None
+    def set_placement_correction_stack_provider(
+        self, provider: Callable[[str | None], PlacementCorrectionStack]
     ) -> None:
-        """注入自动补偿层读取器（tray_key → 世界系 (ΔC_A, ΔC_B) 偏差）；None 关闭补偿层。"""
-        self._compensation_provider = provider
-
-    def set_verticality_provider(self, provider: Callable[[], "RigidCorrection | None"] | None) -> None:
-        """注入垂直度校正读取器（issue #268/#254）；None 或返回 None 时按单位校正。"""
-        self._verticality_provider = provider
+        """整体注入当前校正栈读取器；各层更新后下一次放置立即读取新快照。"""
+        self._placement_correction_stack_provider = provider
 
     # ─── I/O 与控制 ───
 

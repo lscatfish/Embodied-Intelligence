@@ -67,6 +67,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 cli.py                       Click 命令入口（embodied-agent：speech pc/eai-bridge、debug vm/robot 等子命令）
 config.py                    统一配置层 AppConfig（.env 加载：IP/端口/阈值/运动参数集中管理）
 runtime_config.py            统一现场配置包初始化、一次性旧数据迁移与完整性校验
+atomic_io.py                 共享原子 JSON 持久化（临时文件写入、fsync、原子替换与可选写后校验）
 motion/configuration.py      36 项运动动作目录、档案分配不可变快照、超档确认与原子持久化；由 MotionManager 与六类 flow 接入全部生产运动边界
 agent/orchestrator.py        薄状态机：事件 → judge_intent → 任务对象 → 可取消 Task
 agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）；AssemblyPositionPriorBuilder 建立可选同色候选位置先验
@@ -74,6 +75,7 @@ agent/context.py             AgentContext（服务对象容器 + 协作式中止
 agent/evidence.py            证据保存（data/evidence/，任务书硬性要求）
 robot/client.py              RobotClient（async TCP，client 模式锁内惰性重连；ERROR 响应抛 RobotCommandError）
 robot/service.py             RobotService：move_to/goto_waypoint/pick_at/place_at/reset
+robot/placement_composition.py PlacementCorrectionStack + 纯放置位姿合成：集中垂直度/人工校正/全局补偿/托盘补偿的施加顺序
 robot/pose.py                RobotPose / PickTarget 数据类；新增 nearest_square_alignment_rad（正方形 90° 对称就近对正，行进旋转恒 ≤45°，issue #268）
 vision/vm_client.py          VmClient（async TCP 连接层，CRLF 单报文；锁内惰性重连）
 vision/protocol.py           VM 协议策略层（VmProtocolV2：裸颜色/多点解析/ERROR·FAILED 弱匹配；VM_PROTOCOL 配置切换）
@@ -87,12 +89,12 @@ vision/colors.py             中英颜色映射（红 ↔ RED）
 calibration/placement.py     放置专用六自由度刚体校正数学、样本模型与持久化仓库（启用样本平均、标定指纹绑定）
 calibration/placement_session.py PlacementCorrectionService：自动抓放→贴近托盘→键盘六轴点动→确认样本的会话编排
 calibration/compensation.py  放置自动补偿数学（issue #265/#268）：双层递推经验（全局+按托盘残差）；yaw 误差口径改为块-框相对角 frame_yaw_error_deg（复检块角 − 同托盘框角），旧「复检角−抓取角」改名 transport_rotation_deg 仅作诊断；新增 grip_angle_regression（落点偏差 vs 抓取角最小二乘回归，吸盘带载偏心测量通道）；复检偏差→修正推导（yaw 最右乘保吸盘轴向）、世界系偏差帧映射
-calibration/compensation_store.py PlacementCompensationStore：补偿经验/会话样本/恢复标记的原子持久化（runtime_config 标定目录）
+calibration/compensation_store.py PlacementCompensationStore + ExperienceState：统一承载补偿经验字段与三种指纹语义，store 以单一状态类型进出并持久化会话样本/恢复标记（runtime_config 标定目录）
 calibration/compensation_session.py PlacementCompensationService：六块双模式会话（学习=每块复检递推更新经验；验证=冻结经验出报告），随机错排映射，轮间人工摆回
 calibration/verticality.py    吸盘垂直度标定：带载倾斜的法兰系常量校正（ΔR = R_nom(rz_确认)⁻¹·R_jog，完整旋转不剥离扭转）+ VerticalityStore 持久化（runtime_config/calibration/verticality/，issue #268 / #254）
 calibration/verticality_session.py VerticalityCalibrationService：垂直度标定会话服务（点动 roll/pitch/yaw 仅旋转、45° 硬边界、确认落盘并触发失效链，复用放置会话旋转点动语义）
 calibration/grid_shapes.py   GridShape 扫点网格形状对象体系（注册表按名解析；grid3x3/ring8/cross5/grid4x4，N 点扩展只动这里）
-calibration/homography_catalog.py HomographyCatalog 标定层目录（作用域/默认层/持久化/迁移/热更新生命周期）
+calibration/homography_catalog.py HomographyCatalog 标定层目录（作用域/持久化/迁移/热更新生命周期；默认层发布/降级/删除由单一 reconcile 维护）
 calibration/homography_sweep.py HomographySweepService 标定扫点会话服务（会话 dataclass + 网格/合成/检测/求解编排，issue #127 从 gui/routes.py 提取）
 ai/client.py                 AIClient（AsyncOpenAI）
 speech/client.py             SpeechClient（WS 事件分发，自动重连）
@@ -117,6 +119,20 @@ debug/                       模块级调试 REST API（/api/debug/*，机械臂
   任务对象内部编排各服务对象的方法。新增功能 = 给服务对象加方法 / 加任务对象，
   不得在路由/CLI 里堆过程式逻辑。服务对象方法不得引入大的性能问题（禁止隐式阻塞、
   禁止无谓的重复连接/重复加载）。
+- **同一功能禁止重复实现（强制）**：一个功能在仓库里只允许有一处实现，调用方一律复用，
+  不得复制粘贴出第二份。已发现过的四类违规，禁止再犯：
+  1. **工具函数复制**：如原子写 `_atomic_write` 曾在 `calibration/` 下有 4 份逐字相同的副本。
+     跨模块共用的通用能力提到共享模块，不要每个 store 抄一份。
+  2. **测试 fake 复刻生产数学**：测试替身只许伪造 I/O（连接、拍照、运动下发），
+     **不得重写业务算法或位姿合成逻辑**。fake 里抄一份生产公式，等于让测试给自己的副本背书——
+     生产代码改了而 fake 没跟，测试照样全绿（issue #272 的补偿收敛回归就踩在这上面）。
+     生产逻辑难以在测试中复用时，说明该逻辑该被抽成不依赖 I/O 的独立模块，而不是抄一遍。
+  3. **同一结果重复计算**：一次流程里对同一份数据反复解算（如会话收尾对同一批样本
+     两次最小二乘拟合），既浪费也可能给出两个不一致的结论。算一次，多处消费同一结果。
+  4. **同一状态多处拆装**：同一份结构化状态不要在 N 个地方用字符串键手工读写。
+     给它一个类型（dataclass/值对象），让字段增减只动一处——宽 dict 加带默认值的多 kwarg
+     落盘接口，会把"漏传一个字段"从报错退化成静默行为变更。
+  发现重复时的正确动作是**合并到一处**，不是"再抄一份并努力保持同步"。
 - **修改不得破坏已有业务逻辑**：改动以"新增方法/新增类"为首选；必须改已有方法时，
   对外签名与语义保持不变（任务对象/页面无感知），并保证既有测试全部通过。
 - **禁止在事件循环中调用阻塞 I/O**：所有 socket/HTTP/子进程调用必须 `await`；新增耗时操作一律 async。同步 CPU 密集（如 TTS 合成）放 `run_in_executor`。
