@@ -249,6 +249,8 @@ Web N 点标定页（`/homography`）提供层列表管理。重投影误差 >3 
 5. **复核（review）**：`POST /api/calibration/homography/exclude` `{index}` 人工剔除误识别点（置 `skipped`），失败点可一键重扫。
 6. **finish**：≥4 个 confirmed 点对求解并发布 schema v2 层，保存完整 `calibration_pose` 并热更新识别后端。误差未超限的层自动成为当前作用域默认层；告警层默认不激活。
 
+会话进行中可点击“取消标定”。前端调用 `POST /api/calibration/homography/cancel` 并停止调度后续扫点；若机械臂正在执行当前单点动作，系统会等待该动作完成，再丢弃尚未发布的采集数据并释放机械臂操作租约。取消不会生成或覆盖标定层。
+
 ### 合成原理：相机纯平移恒等式
 
 物块固定、相机只做纯平移（同 Z 同姿态）时，有恒等式：
