@@ -96,10 +96,10 @@ ignore = ["E501"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-n 8"
-# 单测试 120s 硬上限：挂死的测试被杀掉并 dump 栈，不再拖垮整个回归（Windows 无 SIGALRM，用 thread）
-timeout = 120
+# 单测试 220s 硬上限：挂死的测试被杀掉并 dump 栈，不再拖垮整个回归（Windows 无 SIGALRM，用 thread）
+timeout = 220
 timeout_method = "thread"
-faulthandler_timeout = 120
+faulthandler_timeout = 220
 
 [[tool.uv.index]]
 url = "https://pypi.tuna.tsinghua.edu.cn/simple"

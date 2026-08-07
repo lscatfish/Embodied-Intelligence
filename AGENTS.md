@@ -5,7 +5,7 @@ This file provides guidance to the AI agent when working with code in this repos
 ## 语言与风格
 
 - 所有输出、代码注释、commit message 使用简体中文。
-- Ruff 配置：line-length=120，target py310，lint select E/F/I/N/W；lint ignore 含 `E501`（行长不设限，issue #125 期间确定的仓级偏好，长行交给评审把关）。
+- Ruff 配置：target py313，lint select E/F/I/N/W；lint ignore 含 `E501`（行长不设限，issue #125 期间确定的仓级偏好，长行交给评审把关）。
 
 ## 开发命令
 
