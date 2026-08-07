@@ -21,7 +21,8 @@ import numpy as np
 
 from embodied_agent.calibration.placement import (
     RigidCorrection,
-    _quaternion_multiply,
+    _quaternion_inverse,
+    _rotate_vector,
 )
 from embodied_agent.robot.pose import RobotPose
 
@@ -64,30 +65,17 @@ def transport_rotation_deg(*, recheck_angle_deg: float, pick_angle_deg: float) -
     return wrap_yaw_deviation_deg(recheck_angle_deg - pick_angle_deg)
 
 
-def apply_world_compensation(pose: RobotPose, *, dx_m: float, dy_m: float, yaw_deg: float) -> RobotPose:
-    """世界系补偿直接施加到放置位姿（issue #272）：与视觉复检测量同系施加。
+def derive_compensation(raw_pose: RobotPose, *, dx_m: float, dy_m: float, yaw_deg: float) -> RigidCorrection:
+    """复检偏差（世界系 XY + yaw）→ 法兰局部系修正。
 
-    - 平移：位置直接加 (dx, dy, 0)（视觉测的是世界系偏差，无需帧变换）；
-    - yaw：姿态四元数左乘绕世界 z 的旋转，q' = Rz(γ) ⊗ q。
-      视觉角度与机器人 yaw 同为世界系逆时针正（robot/pose.py PickTarget 契约），
-      左乘后施加方向与测量符号一致；Rz(γ)ẑ=ẑ 在世界系同样成立，垂直性校准不被破坏。
-
-    历史教训（issue #272，2026-08-07 上机实锤）：旧实现 derive_compensation 把 yaw 做
-    法兰局部最右乘 Rz(γ)（q' = q ⊗ Rz(γ)）——放置姿态下吸盘朝下、法兰 z 与世界 z
-    反平行，局部 +γ 等于世界系 −γ，施加方向与测量相反，学习闭环形成正反馈
-    （残差被放大而非抵消，yaw 补偿每轮约 −1° 单调发散）。平移未受影响是因为
-    旧实现经逆四元数做了正确的帧映射。
+    世界系平移经 raw 姿态逆变入法兰系（relative_correction 同机制）；
+    yaw 为最右乘纯 z 旋转——Rz(γ)ẑ=ẑ，吸盘轴向不变，垂直性校准不被破坏；
+    Z/roll/pitch 不可观测，恒等。
     """
-    quaternion = _quaternion_multiply(_yaw_quaternion(math.radians(yaw_deg)), pose.quaternion)
-    return RobotPose(
-        x=pose.x + dx_m,
-        y=pose.y + dy_m,
-        z=pose.z,
-        qw=quaternion[0],
-        qx=quaternion[1],
-        qy=quaternion[2],
-        qz=quaternion[3],
-    )
+    inverse = _quaternion_inverse(raw_pose.quaternion)
+    translation = _rotate_vector(inverse, (dx_m, dy_m, 0.0))
+    yaw_quaternion = _yaw_quaternion(math.radians(yaw_deg))
+    return RigidCorrection(translation=translation, quaternion=yaw_quaternion)
 
 
 @dataclass(frozen=True)
@@ -136,17 +124,13 @@ _ZERO = CompensationDeviation()
 
 @dataclass
 class CompensationEstimator:
-    """双层递推经验：按托盘积分式递推存总偏置，全局层派生为各托盘估计的均值。
+    """双层递推经验：按托盘 EMA 存总偏置，全局层派生为各托盘估计的均值。
 
-    学习喂入的是「残差负值」= 当前补偿施加后**还应追加的修正增量**（不是总补偿的
-    绝对读数——复检残差是补偿已生效后的剩余误差）。更新按增量积分
-    ``est += alpha · delta``（issue #272）：闭环无静差，真收敛到偏置负值；
-    alpha 同时是遗忘率——旧观测影响按 (1-alpha)^n 指数衰减，天然适应漂移。
-    旧实现把增量当绝对读数做 EMA（est += alpha·(delta − est)），闭环稳态只剩
-    一半偏置（est* = −bias/2），验证验收永远过不了线。
-    全局层 = 现有托盘估计的算术均值（消去槽位差异后的共同项），托盘层 = 托盘估计
-    − 全局（扣除全局后的残差）。分解为派生量，交错观测下收敛无偏；两层展示/启停
-    独立，合成时 combined = 全局 + 托盘残差。异常样本（残差模超拒收半径）不入经验。
+    每个托盘的总偏置用指数加权递推均值跟踪（新样本权重 alpha，兼有遗忘/
+    漂移适应）；全局层 = 现有托盘估计的算术均值（消去槽位差异后的共同项），
+    托盘层 = 托盘估计 − 全局（扣除全局后的残差）。分解为派生量，交错观测
+    下收敛无偏；两层展示/启停独立，合成时 combined = 全局 + 托盘残差。
+    异常样本（偏差模超拒收半径）不入经验。
     """
 
     tray_alpha: float = 0.5
@@ -154,9 +138,9 @@ class CompensationEstimator:
     _trays: dict[str, CompensationDeviation] = field(default_factory=dict, repr=False)
 
     def observe(self, tray_key: str, measured: CompensationDeviation, *, yaw_measured: bool = True) -> bool:
-        """纳入一次复检修正增量（残差负值）；残差模超拒收半径返回 False 且不改变经验。
+        """纳入一次复检偏差；超拒收半径返回 False 且不改变经验。
 
-        yaw_measured=False（框角缺失/读数不可信）时只积分 XY，yaw 通道保持既有估计。
+        yaw_measured=False（框角缺失/读数不可信）时只更新 XY，yaw 通道保持既有估计。
         """
         if measured.magnitude_m() > self.reject_radius_m:
             return False
@@ -169,11 +153,12 @@ class CompensationEstimator:
                 normalized if yaw_measured else CompensationDeviation(dx_m=normalized.dx_m, dy_m=normalized.dy_m)
             )
         else:
+            innovation = normalized - current
             self._trays[tray_key] = CompensationDeviation(
-                dx_m=current.dx_m + self.tray_alpha * normalized.dx_m,
-                dy_m=current.dy_m + self.tray_alpha * normalized.dy_m,
+                dx_m=current.dx_m + self.tray_alpha * innovation.dx_m,
+                dy_m=current.dy_m + self.tray_alpha * innovation.dy_m,
                 yaw_deg=(
-                    wrap_yaw_deviation_deg(current.yaw_deg + self.tray_alpha * normalized.yaw_deg)
+                    wrap_yaw_deviation_deg(current.yaw_deg + self.tray_alpha * innovation.yaw_deg)
                     if yaw_measured
                     else current.yaw_deg
                 ),
@@ -269,7 +254,7 @@ __all__ = [
     "REGRESSION_SIGNIFICANCE_MM",
     "CompensationDeviation",
     "CompensationEstimator",
-    "apply_world_compensation",
+    "derive_compensation",
     "frame_yaw_error_deg",
     "grip_angle_regression",
     "transport_rotation_deg",

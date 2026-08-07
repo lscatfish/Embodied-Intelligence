@@ -22,8 +22,6 @@ class CompensationStartRequest(BaseModel):
 class CompensationLayersRequest(BaseModel):
     global_active: bool | None = None
     tray_active: bool | None = None
-    xy_active: bool | None = None
-    yaw_active: bool | None = None
 
 
 def create_placement_compensation_router(service: PlacementCompensationService) -> APIRouter:
@@ -79,22 +77,10 @@ def create_placement_compensation_router(service: PlacementCompensationService) 
         except CompensationSessionError as exc:
             _raise(exc)
 
-    @router.post("/session/dismiss")
-    async def compensation_dismiss():
-        try:
-            return await service.dismiss()
-        except CompensationSessionError as exc:
-            _raise(exc)
-
     @router.put("/layers")
     async def compensation_layers(req: CompensationLayersRequest):
         try:
-            state = service.set_layers(
-                global_active=req.global_active,
-                tray_active=req.tray_active,
-                xy_active=req.xy_active,
-                yaw_active=req.yaw_active,
-            )
+            state = service.set_layers(global_active=req.global_active, tray_active=req.tray_active)
             return {"ok": True, "experience": _experience_view(service), "state_flags": _flags(state)}
         except CompensationSessionError as exc:
             _raise(exc)
@@ -111,12 +97,7 @@ def create_placement_compensation_router(service: PlacementCompensationService) 
         return svc.session_view()["experience"]
 
     def _flags(state: dict) -> dict:
-        return {
-            "global_active": state["global_active"],
-            "tray_active": state["tray_active"],
-            "xy_active": state["xy_active"],
-            "yaw_active": state["yaw_active"],
-        }
+        return {"global_active": state["global_active"], "tray_active": state["tray_active"]}
 
     return router
 

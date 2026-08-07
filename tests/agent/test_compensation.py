@@ -1,4 +1,4 @@
-"""放置自动补偿校正数学层（issue #265）：偏差口径、样本推导、世界系施加、双层递推估计器。"""
+"""放置自动补偿校正数学层（issue #265）：偏差口径、样本推导、串联合成、双层递推估计器。"""
 
 from __future__ import annotations
 
@@ -9,12 +9,12 @@ import pytest
 from embodied_agent.calibration.compensation import (
     CompensationDeviation,
     CompensationEstimator,
-    apply_world_compensation,
+    derive_compensation,
     frame_yaw_error_deg,
     transport_rotation_deg,
     wrap_yaw_deviation_deg,
 )
-from embodied_agent.calibration.placement import _quaternion_multiply, _rotate_vector
+from embodied_agent.calibration.placement import RigidCorrection, apply_correction
 from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
 
 
@@ -59,58 +59,54 @@ class TestFrameYawError:
         assert frame_yaw_error_deg(recheck_angle_deg=-1.2, tray_angle_deg=0.4) == pytest.approx(-1.6)
 
 
-class TestApplyWorldCompensation:
-    """世界系补偿施加（issue #272）：与视觉复检测量同系——平移直接加，yaw 绕世界 z 左乘。
+class TestDeriveCompensation:
+    def test_world_deviation_maps_into_flange_frame(self):
+        raw = _downward_pose(yaw_deg=0.0)  # π pitch：世界 +X 偏差在法兰系为 -X
+        correction = derive_compensation(raw, dx_m=0.002, dy_m=0.0, yaw_deg=0.0)
+        assert correction.translation == pytest.approx((-0.002, 0.0, 0.0), abs=1e-12)
+        corrected = apply_correction(raw, correction)
+        assert corrected.x == pytest.approx(raw.x + 0.002, abs=1e-9)
+        assert corrected.y == pytest.approx(raw.y, abs=1e-9)
+        assert corrected.z == pytest.approx(raw.z, abs=1e-9)
 
-    旧实现（derive_compensation，法兰局部最右乘）在放置姿态法兰 z 与世界 z 反平行时
-    yaw 施加方向反转，学习闭环正反馈发散（2026-08-07 上机实锤，每轮约 -1°）。
-    """
+    def test_round_trip_world_deviation_reproduced(self):
+        """推导的自洽性：任意 raw 姿态下，施加修正后世界 XY 恰好偏移 (dx, dy)。"""
+        raw = _downward_pose(yaw_deg=-89.08)
+        for dx, dy in ((0.002, 0.0), (0.0, 0.0015), (-0.001, -0.002)):
+            corrected = apply_correction(raw, derive_compensation(raw, dx_m=dx, dy_m=dy, yaw_deg=0.0))
+            assert corrected.x == pytest.approx(raw.x + dx, abs=1e-9)
+            assert corrected.y == pytest.approx(raw.y + dy, abs=1e-9)
 
-    def test_world_translation_applied_directly(self):
+    def test_z_unchanged_and_yaw_rightmost(self):
         raw = _downward_pose(yaw_deg=-89.0)
-        corrected = apply_world_compensation(raw, dx_m=0.002, dy_m=-0.0015, yaw_deg=0.0)
-        assert corrected.x == pytest.approx(raw.x + 0.002, abs=1e-12)
-        assert corrected.y == pytest.approx(raw.y - 0.0015, abs=1e-12)
-        assert corrected.z == pytest.approx(raw.z, abs=1e-12)
-        assert corrected.quaternion == pytest.approx(raw.quaternion, abs=1e-12)
-
-    def test_yaw_rotates_flange_fixed_vector_counterclockwise_in_world(self):
-        """符号回归（issue #272 核心）：放置姿态法兰 z 朝下时，施加 +γ 必须让
-        法兰固连向量的世界方向绕世界 z 逆时针转 +γ（与视觉角度世界系逆时针正一致）。
-        旧实现给出 −γ（方向反转），本测试正是当时 fake 姿态直立抓不到的盲区。
-        """
-        raw = _downward_pose(yaw_deg=-89.0)
-        gamma = 2.0
-        corrected = apply_world_compensation(raw, dx_m=0.0, dy_m=0.0, yaw_deg=gamma)
-        before = _rotate_vector(raw.quaternion, (1.0, 0.0, 0.0))
-        after = _rotate_vector(corrected.quaternion, (1.0, 0.0, 0.0))
-        angle_before = math.degrees(math.atan2(before[1], before[0]))
-        angle_after = math.degrees(math.atan2(after[1], after[0]))
-        delta = (angle_after - angle_before + 180.0) % 360.0 - 180.0
-        assert delta == pytest.approx(gamma, abs=1e-9)
-
-    def test_yaw_left_multiplies_world_z_rotation(self):
-        raw = _downward_pose(yaw_deg=-89.0)
-        corrected = apply_world_compensation(raw, dx_m=0.0, dy_m=0.0, yaw_deg=1.5)
+        correction = derive_compensation(raw, dx_m=0.0, dy_m=0.0, yaw_deg=1.5)
+        corrected = apply_correction(raw, correction)
+        assert corrected.z == pytest.approx(raw.z, abs=1e-9)
+        # π pitch 下欧拉 yaw 提取不直观，直接比四元数：期望 = raw ∘ Rz(1.5°)
         half = math.radians(1.5) / 2.0
         rz_quat = (math.cos(half), 0.0, 0.0, math.sin(half))
-        expected = _quaternion_multiply(rz_quat, raw.quaternion)
+        qw, qx, qy, qz = raw.quaternion
+        expected = (
+            qw * rz_quat[0] - qz * rz_quat[3],
+            qx * rz_quat[0] + qy * rz_quat[3],
+            qy * rz_quat[0] - qx * rz_quat[3],
+            qz * rz_quat[0] + qw * rz_quat[3],
+        )
         assert corrected.quaternion == pytest.approx(expected, abs=1e-9)
 
-    def test_verticality_axis_preserved(self):
-        """Rz(γ)ẑ=ẑ 在世界系同样成立：吸盘轴向（姿态 z 轴）不变，垂直性校准不被破坏。"""
+    def test_yaw_invariance_of_approach_axis(self):
+        """纯 yaw 修正最右乘：吸盘轴向（姿态 z 轴）不变——垂直性校准不被破坏。"""
         raw = _downward_pose(yaw_deg=-89.0)
-        corrected = apply_world_compensation(raw, dx_m=0.0, dy_m=0.0, yaw_deg=7.0)
+        base = apply_correction(raw, RigidCorrection())
+        corrected = apply_correction(raw, derive_compensation(raw, dx_m=0.0, dy_m=0.0, yaw_deg=7.0))
         for axis in range(3):
-            assert _approach_axis(raw)[axis] == pytest.approx(_approach_axis(corrected)[axis], abs=1e-9)
+            assert _approach_axis(base)[axis] == pytest.approx(_approach_axis(corrected)[axis], abs=1e-9)
 
-    def test_zero_deviation_is_identity(self):
+    def test_zero_deviation_gives_identity(self):
         raw = _downward_pose()
-        corrected = apply_world_compensation(raw, dx_m=0.0, dy_m=0.0, yaw_deg=0.0)
-        assert corrected.x == pytest.approx(raw.x, abs=1e-12)
-        assert corrected.y == pytest.approx(raw.y, abs=1e-12)
-        assert corrected.z == pytest.approx(raw.z, abs=1e-12)
-        assert corrected.quaternion == pytest.approx(raw.quaternion, abs=1e-12)
+        correction = derive_compensation(raw, dx_m=0.0, dy_m=0.0, yaw_deg=0.0)
+        assert correction.distance_m == pytest.approx(0.0, abs=1e-12)
+        assert correction.angle_deg == pytest.approx(0.0, abs=1e-9)
 
 
 def _approach_axis(pose: RobotPose) -> tuple[float, float, float]:
@@ -131,39 +127,34 @@ class TestCompensationEstimator:
         assert estimator.combined("T_RED") == CompensationDeviation(dx_m=0.002, dy_m=-0.001, yaw_deg=1.0)
 
     def test_repeated_samples_converge_to_constant_bias(self):
-        """闭环收敛（issue #272 积分语义）：喂「残差负值」（应追加的修正增量），
-        无静差收敛到物理偏置的负值。旧 EMA 语义把增量当绝对读数，稳态只剩一半偏置。"""
         estimator = CompensationEstimator(tray_alpha=0.5)
         bias = CompensationDeviation(dx_m=0.0025, dy_m=-0.0018, yaw_deg=0.9)
         for _ in range(30):
-            total = estimator.combined("T_RED")
-            residual = bias + total  # 闭环：残差 = 物理偏置 + 已施加补偿
-            estimator.observe("T_RED", CompensationDeviation() - residual)  # 喂残差负值（增量）
+            estimator.observe("T_RED", bias)
         total = estimator.combined("T_RED")
-        assert total.dx_m == pytest.approx(-0.0025, abs=1e-4)
-        assert total.dy_m == pytest.approx(0.0018, abs=1e-4)
-        assert total.yaw_deg == pytest.approx(-0.9, abs=0.05)
+        assert total.dx_m == pytest.approx(0.0025, abs=1e-4)
+        assert total.dy_m == pytest.approx(-0.0018, abs=1e-4)
+        assert total.yaw_deg == pytest.approx(0.9, abs=0.05)
 
     def test_tray_layer_captures_residual_after_global(self):
-        """交错观测（会话每轮逐托盘各放一块的真实顺序）下双层闭环收敛到真分解。"""
+        """交错观测（会话每轮逐托盘各放一块的真实顺序）下双层收敛到真分解。"""
         estimator = CompensationEstimator(tray_alpha=0.5)
         biases = {"T_RED": 0.003, "T_BLUE": 0.001}
         for _ in range(40):
             for tray, dx in biases.items():
-                total = estimator.combined(tray)
-                residual_dx = dx + total.dx_m
-                estimator.observe(tray, CompensationDeviation(dx_m=-residual_dx, dy_m=0.0, yaw_deg=0.0))
-        assert estimator.global_deviation().dx_m == pytest.approx(-0.002, abs=2e-4)
-        assert estimator.tray_deviation("T_RED").dx_m == pytest.approx(-0.001, abs=2e-4)
-        assert estimator.tray_deviation("T_BLUE").dx_m == pytest.approx(0.001, abs=2e-4)
-        assert estimator.combined("T_RED").dx_m == pytest.approx(-0.003, abs=2e-4)
+                estimator.observe(tray, CompensationDeviation(dx_m=dx, dy_m=0.0, yaw_deg=0.0))
+        assert estimator.global_deviation().dx_m == pytest.approx(0.002, abs=2e-4)
+        assert estimator.tray_deviation("T_RED").dx_m == pytest.approx(0.001, abs=2e-4)
+        assert estimator.tray_deviation("T_BLUE").dx_m == pytest.approx(-0.001, abs=2e-4)
+        assert estimator.combined("T_RED").dx_m == pytest.approx(0.003, abs=2e-4)
 
     def test_outlier_rejected_and_experience_untouched(self):
         estimator = CompensationEstimator(tray_alpha=0.5, reject_radius_m=0.01)
-        estimator.observe("T_RED", CompensationDeviation(dx_m=-0.002, dy_m=0.0, yaw_deg=0.0))
+        for _ in range(3):
+            estimator.observe("T_RED", CompensationDeviation(dx_m=0.002, dy_m=0.0, yaw_deg=0.0))
         accepted = estimator.observe("T_RED", CompensationDeviation(dx_m=0.05, dy_m=0.0, yaw_deg=0.0))
         assert accepted is False
-        assert estimator.global_deviation().dx_m == pytest.approx(-0.002, abs=1e-9)
+        assert estimator.global_deviation().dx_m == pytest.approx(0.002, abs=1e-9)
 
     def test_yaw_wraps_inside_estimator(self):
         estimator = CompensationEstimator(tray_alpha=0.5)
@@ -185,16 +176,16 @@ class TestCompensationEstimator:
         assert estimator.combined("T_YELLOW") == CompensationDeviation(dx_m=0.0, dy_m=0.0, yaw_deg=0.0)
 
     def test_yaw_unmeasured_keeps_previous_estimate(self):
-        """框角缺失的样本只积分 XY，yaw 通道保持既有估计（issue #268 降级路径）。"""
+        """框角缺失的样本只更新 XY，yaw 通道保持既有估计（issue #268 降级路径）。"""
         estimator = CompensationEstimator(tray_alpha=0.5)
-        estimator.observe("T_RED", CompensationDeviation(dx_m=-0.002, dy_m=0.0, yaw_deg=-3.0))
+        estimator.observe("T_RED", CompensationDeviation(dx_m=0.002, dy_m=0.0, yaw_deg=3.0))
         accepted = estimator.observe(
-            "T_RED", CompensationDeviation(dx_m=-0.002, dy_m=0.0, yaw_deg=0.0), yaw_measured=False
+            "T_RED", CompensationDeviation(dx_m=0.004, dy_m=0.0, yaw_deg=0.0), yaw_measured=False
         )
         assert accepted is True
         combined = estimator.combined("T_RED")
-        assert combined.dx_m == pytest.approx(-0.003, abs=1e-9)  # 积分：-0.002 + 0.5·(-0.002)
-        assert combined.yaw_deg == pytest.approx(-3.0, abs=1e-9)
+        assert combined.dx_m == pytest.approx(0.003, abs=1e-9)
+        assert combined.yaw_deg == pytest.approx(3.0, abs=1e-9)
 
     def test_yaw_unmeasured_first_sample_creates_tray_with_zero_yaw(self):
         estimator = CompensationEstimator(tray_alpha=0.5)

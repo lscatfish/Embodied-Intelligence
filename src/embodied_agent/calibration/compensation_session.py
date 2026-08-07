@@ -8,11 +8,6 @@
 yaw 误差口径（issue #268）：块-框相对角 = 复检块角 − 放前现测的托盘框角（底板层规范角，
 托盘不动故跨复检有效）。旧口径「复检角 − 抓取角」是搬运旋转（含故意执行的转正动作），
 仅作诊断量监控搬运滑移，不进反馈回路。
-
-会话严格守卫（issue #272，人工在场场景宁可停绝不猜）：
-- 同色多候选 → 歧义即失败（场上疑似残留块/异物，提示清场）；
-- 托盘位置容差：会话内首测建档，后续候选偏差超限显式失败（残留块误识别防线）；
-- 框角一致性：框角相对该托盘上轮跳变超阈值 → 检测伪影，yaw 拒学、XY 照学。
 """
 
 from __future__ import annotations
@@ -34,7 +29,6 @@ from embodied_agent.calibration.compensation import (
     frame_yaw_error_deg,
     grip_angle_regression,
     transport_rotation_deg,
-    wrap_yaw_deviation_deg,
 )
 from embodied_agent.calibration.compensation_store import PlacementCompensationStore
 from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, HomographyCatalog
@@ -56,15 +50,6 @@ MIN_ACCEPTED_SAMPLES = 4
 LARGE_RESIDUAL_MM = 3.0
 # 块-框 yaw 误差的学习上限：真值天然只有几度，超限视为检测伪影，只学 XY 不学 yaw
 YAW_LEARN_LIMIT_DEG = 10.0
-# 托盘位置容差守卫（issue #272）：会话内首测建档，后续候选偏差超限显式失败——
-# 残留同色块被误识别为托盘的防线（2026-08-07 实锤：89mm 外残留块曾被无条件接受）。
-# 槽位间距约 85mm，15mm 远在半间距之下、检测噪声（毫米级）之上。
-TRAY_POSITION_TOLERANCE_M = 0.015
-# 框角一致性守卫（issue #272）：会话内托盘物理不动，框角跳变超阈值即检测伪影，
-# 该样本 yaw 拒学（XY 照学），框角基准保持旧值不被污染
-FRAME_ANGLE_GUARD_DEG = 1.5
-# 验证 verdict 页内留存条数上限（A/B 对比用，仅内存，重启即失）
-VERDICT_HISTORY_LIMIT = 6
 
 
 class CompensationStage(Enum):
@@ -139,14 +124,6 @@ class PlacementCompensationService:
             self._vision = VisionService(vm, backend, self._world, logger=None)
         self._samples: list[dict[str, Any]] = []
         self._round_mappings: list[dict[str, str]] = []
-        # 会话严格守卫的会话级基准（issue #272）：start 时重置
-        self._tray_references: dict[str, tuple[float, float]] = {}
-        self._tray_frame_angles: dict[str, float] = {}
-        # 完成态页内报告与验证 verdict 历史（A/B 对比；仅内存，start 时清报告）
-        self._last_report: dict[str, Any] | None = None
-        self._verdict_history: list[dict[str, Any]] = []
-        # 上一轮有效样本统计（0 样本轮醒目告警用，issue #277）
-        self._last_round: dict[str, Any] | None = None
         self._mean_correction_reader = mean_correction_reader
         self._last_verdict: dict[str, Any] | None = None
         marker = self._store.load_session_marker()
@@ -193,11 +170,7 @@ class PlacementCompensationService:
         return self._state
 
     def compensation_provider(self, tray_key: str | None) -> tuple[CompensationDeviation, CompensationDeviation]:
-        """robot 热路径读取器：tray_key → 世界系 (ΔC_A, ΔC_B) 偏差。指纹不匹配或层停用给零偏差。
-
-        通道级启停（issue #272）：xy_active/yaw_active 对两层统一掩码——某通道异常时
-        可单独关闭（如 yaw 通道出问题时只保留 XY 补偿），不放弃另一通道。
-        """
+        """robot 热路径读取器：tray_key → 世界系 (ΔC_A, ΔC_B) 偏差。指纹不匹配或层停用给零偏差。"""
         zero = CompensationDeviation()
         state = self._state
         if not tray_key or not state["layer_fingerprints"] or state["layer_fingerprints"] != self._fingerprints:
@@ -205,55 +178,27 @@ class PlacementCompensationService:
         estimator: CompensationEstimator = state["estimator"]
         global_deviation = estimator.global_deviation() if state["global_active"] else zero
         tray_deviation = estimator.tray_deviation(tray_key) if state["tray_active"] else zero
-        return (self._mask_channels(global_deviation, state), self._mask_channels(tray_deviation, state))
+        return (global_deviation, tray_deviation)
 
-    @staticmethod
-    def _mask_channels(deviation: CompensationDeviation, state: dict[str, Any]) -> CompensationDeviation:
-        return CompensationDeviation(
-            dx_m=deviation.dx_m if state["xy_active"] else 0.0,
-            dy_m=deviation.dy_m if state["xy_active"] else 0.0,
-            yaw_deg=deviation.yaw_deg if state["yaw_active"] else 0.0,
-        )
-
-    def set_layers(
-        self,
-        *,
-        global_active: bool | None = None,
-        tray_active: bool | None = None,
-        xy_active: bool | None = None,
-        yaw_active: bool | None = None,
-    ) -> dict[str, Any]:
-        """启停补偿层与通道（不影响样本数据；指纹沿用经验采集时绑定值）。写审计日志。"""
+    def set_layers(self, *, global_active: bool | None = None, tray_active: bool | None = None) -> dict[str, Any]:
+        """启停补偿层（不影响样本数据；指纹沿用经验采集时绑定值）。"""
         state = self._state
-        before = {key: state[key] for key in ("global_active", "tray_active", "xy_active", "yaw_active")}
         self._store.save_state(
             layer_fingerprints=state["layer_fingerprints"],
             estimator=state["estimator"],
             global_active=state["global_active"] if global_active is None else global_active,
             tray_active=state["tray_active"] if tray_active is None else tray_active,
-            xy_active=state["xy_active"] if xy_active is None else xy_active,
-            yaw_active=state["yaw_active"] if yaw_active is None else yaw_active,
         )
-        new_state = self.refresh_state()
-        after = {key: new_state[key] for key in before}
-        if after != before:
-            self._log("compensation_set_layers", f"补偿层/通道启停变更: {before} → {after}")
-        return new_state
+        return self.refresh_state()
 
     def reset_experience(self) -> dict[str, Any]:
-        """清空经验（保留会话数据）；指纹绑定当前标定。写审计日志。"""
-        prior = self._state["estimator"]
+        """清空经验（保留会话数据）；指纹绑定当前标定。"""
         try:
             fingerprints = self.layer_fingerprints()
         except CompensationSessionError:
             fingerprints = {}
         self._store.save_state(layer_fingerprints=fingerprints, estimator=CompensationEstimator())
-        new_state = self.refresh_state()
-        self._log(
-            "compensation_reset_experience",
-            f"补偿经验已清空（清前托盘数 {len(prior.to_dict()['trays'])}，全局 {prior.global_deviation().to_dict()}）",
-        )
-        return new_state
+        return self.refresh_state()
 
     # ─── 会话生命周期 ───
 
@@ -327,9 +272,6 @@ class PlacementCompensationService:
             self._rng = random.Random(seed)
             self._samples = []
             self._round_mappings = []
-            self._tray_references = {}
-            self._tray_frame_angles = {}
-            self._last_report = None
             self._motion = await self._motion_manager.start_task2()
             self._cancel_requested.clear()
             try:
@@ -422,19 +364,6 @@ class PlacementCompensationService:
             self._session = CompensationSession()
         return self.session_view()
 
-    @logged("placement_compensation")
-    async def dismiss(self) -> dict[str, Any]:
-        """完成态确认退出（issue #272）：报告已落盘并留存于 last_report，回 idle 可开新会话。
-
-        经验不清空——新会话在既有经验上续学（与六自由度「继续校正」语义一致）；
-        清空经验只能走 reset_experience 显式操作。
-        """
-        async with self._lock:
-            if self._session.stage is not CompensationStage.COMPLETE:
-                raise CompensationSessionError("当前会话不在完成态", status_code=409, reason="not_complete")
-            self._session = CompensationSession()
-        return self.session_view()
-
     async def _abort(self, exc: Exception) -> None:
         session = self._session
         session.error = str(exc)
@@ -459,64 +388,18 @@ class PlacementCompensationService:
 
     def _advance_or_wait(self) -> None:
         session = self._session
-        self._record_round_stats()
         if session.round_index >= session.rounds_total:
             self._finalize()
         else:
             session.stage = CompensationStage.WAITING_RESET
             self._persist_marker_sync()
 
-    def _record_round_stats(self) -> None:
-        """轮末统计（issue #277）：整轮 0 有效样本写 warning 并暴露到 session_view——
-        目标区托盘未就位/源区无块时空转一轮不再静默（2026-08-07 实锤：轮 1 六块
-        全部"目标区未检出托盘"空转 6.9s 即过，用户观感等同"轮次被跳过"）。"""
-        session = self._session
-        samples = [sample for sample in self._samples if sample["round"] == session.round_index]
-        accepted = sum(
-            1
-            for sample in samples
-            if sample.get("status") == "ok" and (session.mode == "verify" or sample.get("accepted"))
-        )
-        self._last_round = {"round": session.round_index, "total": len(samples), "accepted": accepted}
-        if samples and accepted == 0:
-            self._log(
-                "compensation_zero_sample_round",
-                f"轮 {session.round_index} 无有效样本（{len(samples)} 块全部失败）"
-                "——目标区托盘未就位/源区无块？请检查现场后再继续",
-                level="warning",
-            )
-
     def _finalize(self) -> None:
         session = self._session
-        meta = self._report_meta()
-        report = render_session_report(self._samples, meta=meta)
+        report = render_session_report(self._samples, meta=self._report_meta())
         session_dir = Path(session.session_dir) if session.session_dir else None
         if session_dir is not None:
             (session_dir / "report.txt").write_text(report, encoding="utf-8")
-        # 结构化报告留存（页内展示，issue #272）：与 report.txt 同源，dismiss 后不消失
-        self._last_report = {
-            "mode": session.mode,
-            "rounds": session.rounds_total,
-            "session_dir": session.session_dir,
-            "finished_at": datetime.now().isoformat(),
-            "samples": [_report_sample_row(sample) for sample in self._samples],
-            "axis_spread": meta["axis_spread"],
-            "warnings": meta["warnings"],
-            "learn_note": meta["learn_note"],
-            "verify_verdict": meta["verify_verdict"],
-            "regression": grip_angle_regression(self._samples),
-        }
-        if session.mode == "verify" and meta["verify_verdict"] is not None:
-            state = self._state
-            self._verdict_history.append(
-                {
-                    "finished_at": self._last_report["finished_at"],
-                    "session_dir": session.session_dir,
-                    "verdict": meta["verify_verdict"],
-                    "layers": {key: state[key] for key in ("global_active", "tray_active", "xy_active", "yaw_active")},
-                }
-            )
-            self._verdict_history = self._verdict_history[-VERDICT_HISTORY_LIMIT:]
         self._store.clear_session_marker()
         if self._operation_gate is not None:
             self._operation_gate.release("compensation")
@@ -570,38 +453,13 @@ class PlacementCompensationService:
         }
         motion = self._motion
         try:
-            # 1. 目标区现测托盘（生产同款：底板层 XY + WorldState 消歧）+ 严格守卫（issue #272）
+            # 1. 目标区现测托盘（生产同款：底板层 XY + WorldState 消歧）
             await motion.move_to_target_observation()
             target_pose = await self._robot.get_pose()
-            tray_selection = await self._vision.find_tray_detailed(tray_color, target_pose, waypoint=TARGET_WAYPOINT)
-            tray = tray_selection.selected
+            tray = await self._vision.find_tray(tray_color, target_pose, waypoint=TARGET_WAYPOINT)
             if tray is None:
                 self._fail_sample(sample, f"目标区未检出 {tray_color} 托盘", "tray_not_found")
                 return
-            # 歧义即失败：同色多候选 = 场上疑似残留块/异物，绝不猜（宁可停，不放错）
-            available = [candidate for candidate in tray_selection.candidates if not candidate.excluded]
-            if len(available) > 1:
-                self._fail_sample(
-                    sample,
-                    f"目标区 {tray_color} 色检出 {len(available)} 个候选（疑似残留块未清或异物混入），请人工清场后继续",
-                    "tray_ambiguous",
-                )
-                return
-            # 托盘位置容差守卫：会话内首测建档，后续候选偏差超限显式失败
-            reference = self._tray_references.get(tray_key)
-            if reference is None:
-                self._tray_references[tray_key] = (tray.x, tray.y)
-            else:
-                drift_mm = math.hypot(tray.x - reference[0], tray.y - reference[1]) * 1000.0
-                if drift_mm > TRAY_POSITION_TOLERANCE_M * 1000.0:
-                    self._fail_sample(
-                        sample,
-                        f"{tray_color} 托盘选中位置偏离本会话首测 {drift_mm:.1f}mm"
-                        f"（限 {TRAY_POSITION_TOLERANCE_M * 1000.0:.0f}mm，疑似残留块误识别或托盘被移动），"
-                        "请人工确认现场后继续",
-                        "tray_position_anomaly",
-                    )
-                    return
 
             # 2. 源区定位块（生产同款消歧管线；抓取角 = 规范角）
             await motion.move_to_source_observation()
@@ -654,23 +512,7 @@ class PlacementCompensationService:
             dy = actual.y - tray.y
             yaw_err = frame_yaw_error_deg(recheck_angle_deg=actual.angle, tray_angle_deg=tray.angle)
             transport = transport_rotation_deg(recheck_angle_deg=actual.angle, pick_angle_deg=block.angle)
-            # 框角一致性守卫（issue #272）：会话内托盘物理不动，框角跳变 = 检测伪影，
-            # 该样本 yaw 拒学（XY 照学）；框角基准保持旧值，不被伪影污染
-            previous_frame_angle = self._tray_frame_angles.get(tray_key)
-            frame_jump_deg = (
-                None if previous_frame_angle is None else abs(wrap_yaw_deviation_deg(tray.angle - previous_frame_angle))
-            )
-            frame_angle_suspect = frame_jump_deg is not None and frame_jump_deg > FRAME_ANGLE_GUARD_DEG
-            if previous_frame_angle is None or not frame_angle_suspect:
-                self._tray_frame_angles[tray_key] = tray.angle
-            yaw_learnable = abs(yaw_err) <= YAW_LEARN_LIMIT_DEG and not frame_angle_suspect
-            if frame_angle_suspect:
-                self._log(
-                    "compensation_frame_guard",
-                    f"轮{session.round_index} {block_color}→{tray_color}: 框角 {tray.angle:+.2f}° "
-                    f"相对该托盘基准 {previous_frame_angle:+.2f}° 跳变 {frame_jump_deg:.2f}°"
-                    f"（限 {FRAME_ANGLE_GUARD_DEG}°），判定检测伪影，yaw 拒学",
-                )
+            yaw_learnable = abs(yaw_err) <= YAW_LEARN_LIMIT_DEG
             sample.update(
                 {
                     "tray_angle_deg": tray.angle,
@@ -712,8 +554,8 @@ class PlacementCompensationService:
                 f"复检块角 {actual.angle:+.2f}° 框角 {tray.angle:+.2f}°",
             )
 
-            # 6. 学习：喂"应追加的修正增量"（实测残差的负值，积分进经验，issue #272），
-            # 落盘并刷新 provider 快照；yaw 超上限/框角伪影——XY 照学，yaw 通道保持既有估计
+            # 6. 学习：喂"应施加的修正量"（实测残差的负值），落盘并刷新 provider 快照；
+            # yaw 超学习上限视为检测伪影——XY 照学，yaw 通道保持既有估计
             if session.mode == "learn":
                 accepted = self._state["estimator"].observe(
                     tray_key,
@@ -721,11 +563,8 @@ class PlacementCompensationService:
                     yaw_measured=yaw_learnable,
                 )
                 sample["accepted"] = accepted
-                if yaw_learnable:
-                    sample["yaw_status"] = "learned"
-                else:
-                    sample["yaw_status"] = "skipped_frame_guard" if frame_angle_suspect else "skipped_outlier"
-                if not yaw_learnable and not frame_angle_suspect:
+                sample["yaw_status"] = "learned" if yaw_learnable else "skipped_outlier"
+                if not yaw_learnable:
                     self._log(
                         "compensation_yaw_skipped",
                         f"{block_color}→{tray_color} 块-框 yaw {yaw_err:+.2f}° 超学习上限，仅学 XY",
@@ -738,8 +577,6 @@ class PlacementCompensationService:
                     estimator=self._state["estimator"],
                     global_active=self._state["global_active"],
                     tray_active=self._state["tray_active"],
-                    xy_active=self._state["xy_active"],
-                    yaw_active=self._state["yaw_active"],
                 )
                 self.refresh_state()
             else:
@@ -806,16 +643,11 @@ class PlacementCompensationService:
             "sample_count": len(self._samples),
             "delta_t_mean": delta_t_mean,
             "verify_verdict": self._last_verdict,
-            "report": self._last_report,
-            "verdict_history": list(self._verdict_history),
-            "last_round": self._last_round,
             "experience": {
                 "fingerprints_match": state["layer_fingerprints"] == self._fingerprints
                 and bool(state["layer_fingerprints"]),
                 "global_active": state["global_active"],
                 "tray_active": state["tray_active"],
-                "xy_active": state["xy_active"],
-                "yaw_active": state["yaw_active"],
                 "global_mm": [global_dev.dx_m * 1000.0, global_dev.dy_m * 1000.0, global_dev.yaw_deg],
                 "trays": {
                     key: [dev.dx_m * 1000.0, dev.dy_m * 1000.0, dev.yaw_deg]
@@ -899,9 +731,9 @@ class PlacementCompensationService:
             }
         )
 
-    def _log(self, action: str, message: str, level: str = "info") -> None:
+    def _log(self, action: str, message: str) -> None:
         if self._logger is not None:
-            self._logger.log("placement_compensation", action, message, level)
+            self._logger.log("placement_compensation", action, message)
 
 
 def _format_mapping(mapping: dict[str, str]) -> str:
@@ -913,32 +745,6 @@ def _std(values: list[float]) -> float | None:
         return None
     mean = sum(values) / len(values)
     return math.sqrt(sum((value - mean) ** 2 for value in values) / (len(values) - 1))
-
-
-def _report_sample_row(sample: dict[str, Any]) -> dict[str, Any]:
-    """结构化报告的逐块行（与 report.txt 明细同源，页内表格用，issue #272）。"""
-    row = {
-        "round": sample["round"],
-        "block_color": sample["block_color"],
-        "tray_color": sample["tray_color"],
-        "status": sample.get("status"),
-        "fail_reason": sample.get("fail_reason"),
-        "fail_code": sample.get("fail_code"),
-        "accepted": sample.get("accepted"),
-        "yaw_status": sample.get("yaw_status"),
-    }
-    deviation = sample.get("deviation")
-    if deviation is not None:
-        row.update(
-            {
-                "dx_mm": deviation["dx_mm"],
-                "dy_mm": deviation["dy_mm"],
-                "magnitude_mm": deviation["magnitude_mm"],
-                "yaw_err_deg": deviation["yaw_err_deg"],
-                "transport_rotation_deg": deviation["transport_rotation_deg"],
-            }
-        )
-    return row
 
 
 def render_session_report(samples: list[dict[str, Any]], *, meta: dict[str, Any]) -> str:
@@ -959,8 +765,6 @@ def render_session_report(samples: list[dict[str, Any]], *, meta: dict[str, Any]
             extras.append(f"accepted={sample['accepted']}")
         if sample.get("yaw_status") == "skipped_outlier":
             extras.append("yaw未学(超上限)")
-        if sample.get("yaw_status") == "skipped_frame_guard":
-            extras.append("yaw未学(框角伪影)")
         suffix = f" {' '.join(extras)}" if extras else ""
         lines.append(
             f"{header}: dx {deviation['dx_mm']:+.2f} / dy {deviation['dy_mm']:+.2f} mm"
