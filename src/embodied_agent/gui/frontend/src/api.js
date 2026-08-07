@@ -96,9 +96,9 @@ export const api = {
   placementCompensationConfirmReset: () => request('POST', '/placement-compensation/session/confirm-reset'),
   placementCompensationCancel: () => request('POST', '/placement-compensation/session/cancel'),
   placementCompensationResolveRecovery: () => request('POST', '/placement-compensation/session/resolve-recovery'),
-  placementCompensationLayers: (globalActive = null, trayActive = null) => request('PUT', '/placement-compensation/layers', {
-    global_active: globalActive, tray_active: trayActive,
-  }),
+  placementCompensationDismiss: () => request('POST', '/placement-compensation/session/dismiss'),
+  // flags: { global_active?, tray_active?, xy_active?, yaw_active? }（issue #272 通道级启停）
+  placementCompensationLayers: (flags) => request('PUT', '/placement-compensation/layers', flags),
   placementCompensationResetExperience: () => request('POST', '/placement-compensation/experience/reset'),
   // 吸盘垂直度标定（issue #268/#254）
   verticalityStatus: () => request('GET', '/verticality'),

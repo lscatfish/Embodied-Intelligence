@@ -24,6 +24,11 @@ from embodied_agent.vision.service import VisionSelectionResult
 # （与建图站位去重 _STATION_DEDUP_M 同口径）
 _OBS_SKIP_TOLERANCE_M = 0.02
 
+# 选中托盘偏离建图先验的告警阈值（米，issue #272）：只告警不拒放——托盘合法移动的
+# 在线跟随由 P1 issue #273 跟踪，跟随落地前硬拒会误伤。槽位间距约 85mm，25mm 远在
+# 半间距之下、检测噪声之上。
+_HINT_DEVIATION_WARN_M = 0.025
+
 
 class PlacementConfirmation(Enum):
     """单条装配的放置确认结果。"""
@@ -82,6 +87,7 @@ class AssemblyStepExecutor:
                 tray_selection=tray_selection,
                 failure=AssemblyStepFailure.TRAY_NOT_FOUND,
             )
+        self._warn_on_hint_deviation(task, target_color, tray)
 
         await self._goto_obs("source_area_obs", motion.move_to_source_observation)
         block_selection = await self._locate_block(block_color)
@@ -119,6 +125,26 @@ class AssemblyStepExecutor:
             confirmation=confirmation,
             failure=AssemblyStepFailure.PLACEMENT_FAILED if confirmation is PlacementConfirmation.FAILED else None,
         )
+
+    def _warn_on_hint_deviation(self, task: AssemblyTask, target_color: str, tray) -> None:
+        """选中托盘偏离建图先验超阈值时记 warning（issue #272，只告警不拒放）。
+
+        托盘合法移动的在线跟随由 P1 issue #273 跟踪；跟随落地前此 warning 是
+        「托盘被移动/误识别」的唯一观测线索。
+        """
+        ctx = self._ctx
+        hint = ctx.world.mapped_xy(f"T_{target_color}")
+        if hint is None:
+            return
+        base = ctx.vision.base_position(tray)
+        distance_mm = math.hypot(base[0] - hint[0], base[1] - hint[1]) * 1000.0
+        if distance_mm > _HINT_DEVIATION_WARN_M * 1000.0:
+            ctx.log(
+                "agent",
+                "tray_hint_deviation",
+                f"第{task.seq}步: {target_color}托盘选中位置偏离建图先验 {distance_mm:.1f}mm"
+                f"（阈值 {_HINT_DEVIATION_WARN_M * 1000.0:.0f}mm）——托盘可能被移动或误识别",
+            )
 
     async def _locate_block(self, color: str) -> VisionSelectionResult:
         ctx = self._ctx
