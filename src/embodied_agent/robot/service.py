@@ -9,7 +9,7 @@ import asyncio
 import math
 from collections.abc import Callable
 
-from embodied_agent.calibration.compensation import CompensationDeviation, derive_compensation
+from embodied_agent.calibration.compensation import CompensationDeviation, apply_world_compensation
 from embodied_agent.calibration.placement import RigidCorrection, apply_correction
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
@@ -262,8 +262,9 @@ class RobotService:
     def compute_place_target_for_tray(self, target: PickTarget, tray_key: str | None = None) -> RobotPose:
         """三层串联合成：``T_raw ∘ ΔT_mean ∘ ΔC_A ∘ ΔC_B(tray_key)``（issue #265）。
 
-        补偿 provider 返回世界系偏差 (ΔC_A, ΔC_B)；在合成点经 derive_compensation
-        映射到当前法兰系逐层施加——帧映射必须在此做（只有这里知道 raw 位姿）。
+        补偿 provider 返回世界系偏差 (ΔC_A, ΔC_B)；在合成点直接世界系施加
+        （apply_world_compensation，issue #272：施加与视觉测量同系，yaw 绕世界 z
+        左乘——旧法兰局部最右乘在放置姿态 z 反平行下符号反转，正反馈发散）。
         provider 未注入或 tray_key 缺省时退化为 compute_place_target（零行为差异）。
         """
         pose = apply_correction(self.compute_raw_place_target(target), self._placement_correction_provider())
@@ -271,10 +272,9 @@ class RobotService:
             global_deviation, tray_deviation = self._compensation_provider(tray_key)
             for deviation in (global_deviation, tray_deviation):
                 if deviation.magnitude_m() > 0.0 or deviation.yaw_deg != 0.0:
-                    correction = derive_compensation(
+                    pose = apply_world_compensation(
                         pose, dx_m=deviation.dx_m, dy_m=deviation.dy_m, yaw_deg=deviation.yaw_deg
                     )
-                    pose = apply_correction(pose, correction)
         return pose
 
     def set_placement_correction_provider(self, provider: Callable[[], RigidCorrection]) -> None:

@@ -24,6 +24,8 @@ class TestExperience:
         assert state["layer_fingerprints"] == {}
         assert state["global_active"] is True
         assert state["tray_active"] is True
+        assert state["xy_active"] is True
+        assert state["yaw_active"] is True
         assert state["estimator"].global_deviation() == CompensationDeviation()
 
     def test_save_and_load_round_trip(self, store):
@@ -35,11 +37,15 @@ class TestExperience:
             estimator=estimator,
             global_active=True,
             tray_active=False,
+            xy_active=True,
+            yaw_active=False,
         )
         state = store.load_state()
         assert state["layer_fingerprints"] == fingerprints
         assert state["global_active"] is True
         assert state["tray_active"] is False
+        assert state["xy_active"] is True
+        assert state["yaw_active"] is False
         assert state["estimator"].combined("T_RED") == estimator.combined("T_RED")
         assert state["estimator"].tray_alpha == pytest.approx(0.4)
 
@@ -83,6 +89,36 @@ class TestExperience:
         store.session_marker_path.parent.mkdir(parents=True, exist_ok=True)
         store.session_marker_path.write_text(
             json.dumps({"schema_version": 1, "session": {"stage": "running", "held": True}}), encoding="utf-8"
+        )
+        assert store.load_session_marker() is None
+        assert not store.session_marker_path.exists()
+
+    def test_legacy_v2_experience_auto_cleared(self, store):
+        """v2 经验（yaw 施加方向实锤反转，issue #272）加载时自动备份并清零，不进反馈回路。"""
+        store.experience_path.parent.mkdir(parents=True, exist_ok=True)
+        legacy = {
+            "schema_version": 2,
+            "layer_fingerprints": {"source": "aaa"},
+            "global_active": True,
+            "tray_active": True,
+            "estimator": {
+                "tray_alpha": 0.5,
+                "reject_radius_m": 0.02,
+                "trays": {"T_BLUE": {"dx_m": -0.0002, "dy_m": -0.0007, "yaw_deg": 3.9}},
+            },
+        }
+        store.experience_path.write_text(json.dumps(legacy), encoding="utf-8")
+        state = store.load_state()
+        assert state["estimator"].global_deviation() == CompensationDeviation()
+        assert state["layer_fingerprints"] == {}
+        assert not store.experience_path.exists()
+        backups = list(store.root.glob("experience.v2.*.bak"))
+        assert len(backups) == 1
+
+    def test_legacy_v2_session_marker_discarded(self, store):
+        store.session_marker_path.parent.mkdir(parents=True, exist_ok=True)
+        store.session_marker_path.write_text(
+            json.dumps({"schema_version": 2, "session": {"stage": "running", "held": True}}), encoding="utf-8"
         )
         assert store.load_session_marker() is None
         assert not store.session_marker_path.exists()
