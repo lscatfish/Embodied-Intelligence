@@ -33,7 +33,7 @@ print("== 六色 ==")
 for x in ["RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE"]:
     print(f"  {x:7}-> {req(x.encode() + b'\r\n')!r}")
 print("== 边界 ==")
-for raw, l in [
+for raw, label in [
     (b"\r\n", "空CRLF"),
     (b"", "完全空"),
     (b"PINK\r\n", "非法"),
@@ -42,7 +42,7 @@ for raw, l in [
     (b"  RED  \r\n", "带空格"),
     (b"RED", "无CRLF"),
 ]:
-    print(f"  {l:8}{raw!r:18}-> {req(raw)!r}")
+    print(f"  {label:8}{raw!r:18}-> {req(raw)!r}")
 print("== 同连接连续 ==")
 c = socket.create_connection((H, P), timeout=4)
 c.settimeout(4)
