@@ -42,6 +42,9 @@ def calibration_app(tmp_path):
     # mock gui server
     gui = MagicMock()
     gui.waypoints = MagicMock()
+    from embodied_agent.robot.operation_gate import RobotOperationGate
+
+    gui.robot_operation_gate = RobotOperationGate()
 
     obs_pose = RobotPose(x=0.3, y=0.1, z=0.15)
 
@@ -154,6 +157,19 @@ class TestHomographyCalibrationAPI:
         assert resp.status_code == 200
         data = resp.json()
         assert data.get("ok") is True or "session" in str(data)
+
+    def test_cancel_discards_session_releases_gate_and_allows_restart(self, calibration_app):
+        client, _, gui = calibration_app
+        assert client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"}).status_code == 200
+        assert gui.robot_operation_gate.owner == "homography"
+
+        response = client.post("/api/calibration/homography/cancel")
+
+        assert response.status_code == 200
+        assert response.json() == {"ok": True, "active": False}
+        assert client.get("/api/calibration/homography/session").json() == {"active": False}
+        assert gui.robot_operation_gate.owner is None
+        assert client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"}).status_code == 200
 
     def test_full_calibration_flow(self, calibration_app):
         client, tmp_path, gui = calibration_app

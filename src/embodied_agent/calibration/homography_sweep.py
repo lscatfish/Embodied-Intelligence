@@ -185,6 +185,7 @@ class HomographySweepService:
             on_change=self._reload_backend,
         )
         self._session: HomographySession | None = None
+        self._operation_lock = asyncio.Lock()
 
     # ─── 内部 ───
 
@@ -220,6 +221,29 @@ class HomographySweepService:
         return self._session.view()
 
     async def start(
+        self,
+        *,
+        waypoint: str,
+        layer_name: str,
+        color: str,
+        grid_step_mm: float,
+        force: bool = False,
+        shape_name: str = DEFAULT_SHAPE,
+        purpose: str | None = None,
+    ) -> dict:
+        """串行创建会话，避免与在途取消或扫点交错。"""
+        async with self._operation_lock:
+            return await self._start(
+                waypoint=waypoint,
+                layer_name=layer_name,
+                color=color,
+                grid_step_mm=grid_step_mm,
+                force=force,
+                shape_name=shape_name,
+                purpose=purpose,
+            )
+
+    async def _start(
         self,
         *,
         waypoint: str,
@@ -280,6 +304,11 @@ class HomographySweepService:
         }
 
     async def anchor(self) -> dict:
+        """等待当前原子操作后执行 anchor。"""
+        async with self._operation_lock:
+            return await self._anchor()
+
+    async def _anchor(self) -> dict:
         """anchor 对齐确认：GETPOSE 记录物块世界坐标 F，臂自动回观察位进入扫点。
 
         物块全程不动，F 的 xy 复用于全部点对；F 的 z 即该层 anchor_z（≈物块顶面）。
@@ -313,6 +342,11 @@ class HomographySweepService:
         return {"ok": True, "phase": "sweep", "anchor": session.anchor}
 
     async def sweep(self, index: int | None = None) -> dict:
+        """串行完成单个扫点；取消会等待该原子操作结束。"""
+        async with self._operation_lock:
+            return await self._sweep(index)
+
+    async def _sweep(self, index: int | None = None) -> dict:
         """扫一个点：臂移到网格位姿 → 拍照 → DetectionService 检测 → 合成点对。
 
         检测失败不报错——自动跳过该点（前端可指定 index 重扫）；缺省按游标顺序扫，
@@ -424,6 +458,11 @@ class HomographySweepService:
         return {"ok": True, "index": index}
 
     async def finish(self, anchor_z: float | None = None) -> dict:
+        """串行完成求解发布，避免与取消交错。"""
+        async with self._operation_lock:
+            return await self._finish(anchor_z)
+
+    async def _finish(self, anchor_z: float | None = None) -> dict:
         """求解并保存标定层：作用域首层自动成为默认层；保存后热更新识别后端（免重启）。
 
         anchor_z 缺省取 anchor 时刻法兰 Z，可用参数手动修正（前端 finish 前可改）。
@@ -491,3 +530,15 @@ class HomographySweepService:
             "point_count": len(pairs),
             "warnings": warnings,
         }
+
+    async def cancel(self) -> dict:
+        """等待在途原子操作结束后丢弃会话；不发布任何标定层。"""
+        async with self._operation_lock:
+            if self._session is None:
+                return {"ok": True, "active": False}
+            waypoint = self._session.waypoint
+            layer_name = self._session.layer_name
+            self._session = None
+            self._motion = None
+            self._log("homography_cancel", f"标定已取消: {waypoint}/{layer_name}")
+            return {"ok": True, "active": False}

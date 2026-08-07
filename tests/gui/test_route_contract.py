@@ -78,6 +78,7 @@ _ROUTE_CONTRACT = {
     ("POST", "/api/calibration/homography/sweep"),
     ("POST", "/api/calibration/homography/exclude"),
     ("POST", "/api/calibration/homography/finish"),
+    ("POST", "/api/calibration/homography/cancel"),
     ("DELETE", "/api/calibration/homography/{waypoint}"),
     ("POST", "/api/calibration/color/capture"),
     ("POST", "/api/calibration/color/sample"),
