@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import FrozenInstanceError
 
 import pytest
 
+from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
 from embodied_agent.calibration.compensation import CompensationDeviation, CompensationEstimator
 from embodied_agent.calibration.compensation_store import (
     COMPENSATION_SCHEMA_VERSION,
@@ -140,6 +142,77 @@ class TestExperience:
         )
         assert store.load_session_marker() is None
         assert not store.session_marker_path.exists()
+
+
+class TestBoardAnchor:
+    """板位姿锚点与板绑定跟随（issue #273，ADR 0011）：schema v4 增锚点，v3 旧经验不清零。"""
+
+    @staticmethod
+    def _anchor() -> dict[str, SlotObservation]:
+        return {
+            "T_RED": SlotObservation(x_m=0.40, y_m=-0.10, frame_angle_deg=5.0),
+            "T_GREEN": SlotObservation(x_m=0.485, y_m=-0.10, frame_angle_deg=5.0),
+            "T_BLUE": SlotObservation(x_m=0.57, y_m=-0.10, frame_angle_deg=5.0),
+        }
+
+    def test_v3_experience_loads_with_empty_anchor_and_preserves_estimator(self, store):
+        """v3 旧经验（无锚点字段）加载不清零不备份：锚点为空、yaw 偏移为零，经验保留。"""
+        estimator = CompensationEstimator()
+        estimator.observe("T_RED", CompensationDeviation(dx_m=-0.002, dy_m=0.001, yaw_deg=-0.8))
+        payload = ExperienceState({"source": "aaa"}, True, True, True, True, estimator).to_payload()
+        payload["schema_version"] = 3
+        store.root.mkdir(parents=True)
+        store.experience_path.write_text(json.dumps(payload), encoding="utf-8")
+
+        state = store.load_state()
+        assert state.estimator.combined("T_RED") == estimator.combined("T_RED")
+        assert state.board_anchor is None
+        assert state.board_yaw_offset_deg == 0.0
+        assert not list(store.root.glob("experience.v3.*.bak"))
+
+    def test_anchor_and_yaw_offset_round_trip(self, store):
+        estimator = CompensationEstimator()
+        estimator.observe("T_RED", CompensationDeviation(dx_m=0.001))
+        state = ExperienceState({"source": "aaa"}, True, True, True, True, estimator).with_board_anchor(self._anchor())
+        store.save_state(state)
+        loaded = store.load_state()
+        assert loaded.board_anchor == self._anchor()
+        assert loaded.board_yaw_offset_deg == pytest.approx(0.0)
+
+    def test_with_board_follow_rotates_residuals_by_true_angle(self):
+        """板绑定跟随：XY 残差按真实 Δθ 旋转，yaw 残差不变，锚点更新，yaw 偏移累计。"""
+        estimator = CompensationEstimator()
+        estimator.observe("T_RED", CompensationDeviation(dx_m=0.002, dy_m=0.0, yaw_deg=1.5))
+        state = ExperienceState({}, True, True, True, True, estimator).with_board_anchor(self._anchor())
+
+        observed = {
+            key: SlotObservation(x_m=slot.x_m, y_m=slot.y_m, frame_angle_deg=slot.frame_angle_deg)
+            for key, slot in self._anchor().items()
+        }
+        transform = BoardTransform(dx_m=0.01, dy_m=0.0, rotation_deg=80.0, inlier_count=6, rms_residual_m=0.001)
+        followed = state.with_board_follow(transform, observed)
+
+        deviation = followed.estimator.combined("T_RED")
+        theta = math.radians(80.0)
+        assert deviation.dx_m == pytest.approx(math.cos(theta) * 0.002, abs=1e-12)
+        assert deviation.dy_m == pytest.approx(math.sin(theta) * 0.002, abs=1e-12)
+        assert deviation.yaw_deg == pytest.approx(1.5)
+        assert followed.board_yaw_offset_deg == pytest.approx(80.0)
+        assert followed.board_anchor == observed
+        # 原快照不可变
+        assert state.estimator.combined("T_RED").dx_m == pytest.approx(0.002)
+
+    def test_reset_clears_anchor_and_yaw_offset(self):
+        estimator = CompensationEstimator()
+        estimator.observe("T_RED", CompensationDeviation(dx_m=0.002))
+        state = ExperienceState({}, True, True, True, True, estimator).with_board_anchor(self._anchor())
+        followed = state.with_board_follow(
+            BoardTransform(dx_m=0.0, dy_m=0.0, rotation_deg=10.0, inlier_count=6, rms_residual_m=0.0),
+            self._anchor(),
+        )
+        reset = followed.reset_for_current_calibration({"source": "current"})
+        assert reset.board_anchor is None
+        assert reset.board_yaw_offset_deg == pytest.approx(0.0)
 
 
 class TestSessionData:

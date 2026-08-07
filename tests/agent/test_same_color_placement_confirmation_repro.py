@@ -95,6 +95,7 @@ class _Context:
         self.robot = robot or _Robot()
         self.speech = _Speech()
         self.gui = gui
+        self.board_follow = None  # 板位姿跟随（issue #273）；未接线=无触发器
         self.logs: list[tuple[str, str, str]] = []
 
     def check_cancel(self):

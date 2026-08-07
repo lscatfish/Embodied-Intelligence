@@ -1,0 +1,188 @@
+"""托盘整板位姿估计（issue #273，ADR 0011）：观测 constellation + 锚点 → 刚体变换 M。
+
+板绑定假设下补偿残差随板旋转；特征不足/几何矛盾时诚实声明不可重建（None）。
+"""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from embodied_agent.calibration.board_pose import (
+    SlotObservation,
+    estimate_board_transform,
+    mean_frame_angle_deg,
+)
+from embodied_agent.calibration.compensation import (
+    CompensationDeviation,
+    rotate_deviation,
+    wrap_yaw_deviation_deg,
+)
+
+_TRAY_KEYS = ["T_RED", "T_ORANGE", "T_YELLOW", "T_GREEN", "T_BLUE", "T_PURPLE"]
+_SLOT_STEP_M = 0.085
+
+
+def _anchor() -> dict[str, SlotObservation]:
+    """2 行 × 3 列六槽整板锚点，框角统一 5°。"""
+    return {
+        key: SlotObservation(
+            x_m=0.40 + (index % 3) * _SLOT_STEP_M,
+            y_m=-0.10 + (index // 3) * _SLOT_STEP_M,
+            frame_angle_deg=5.0,
+        )
+        for index, key in enumerate(_TRAY_KEYS)
+    }
+
+
+def _rigid_moved(
+    constellation: dict[str, SlotObservation],
+    *,
+    dx_m: float,
+    dy_m: float,
+    rotation_deg: float,
+    origin: tuple[float, float] = (0.0, 0.0),
+) -> dict[str, SlotObservation]:
+    """独立真值：对 constellation 施加刚体变换（框角按 mod 90 折叠，与检测口径一致）。"""
+    theta = math.radians(rotation_deg)
+    cos_t, sin_t = math.cos(theta), math.sin(theta)
+    moved = {}
+    for key, slot in constellation.items():
+        rx, ry = slot.x_m - origin[0], slot.y_m - origin[1]
+        moved[key] = SlotObservation(
+            x_m=origin[0] + rx * cos_t - ry * sin_t + dx_m,
+            y_m=origin[1] + rx * sin_t + ry * cos_t + dy_m,
+            frame_angle_deg=wrap_yaw_deviation_deg(slot.frame_angle_deg + rotation_deg),
+        )
+    return moved
+
+
+class TestEstimateBoardTransform:
+    def test_pure_translation(self):
+        moved = _rigid_moved(_anchor(), dx_m=0.030, dy_m=-0.012, rotation_deg=0.0)
+        result = estimate_board_transform(observed=moved, anchor=_anchor())
+        assert result is not None
+        assert result.dx_m == pytest.approx(0.030, abs=1e-9)
+        assert result.dy_m == pytest.approx(-0.012, abs=1e-9)
+        assert result.rotation_deg == pytest.approx(0.0, abs=1e-9)
+        assert result.inlier_count == 6
+        assert result.rms_residual_m == pytest.approx(0.0, abs=1e-9)
+
+    def test_translation_with_rotation_about_board_center(self):
+        anchor = _anchor()
+        center = (0.40 + _SLOT_STEP_M, -0.10 + _SLOT_STEP_M / 2)
+        moved = _rigid_moved(anchor, dx_m=0.0, dy_m=0.0, rotation_deg=10.0, origin=center)
+        result = estimate_board_transform(observed=moved, anchor=anchor)
+        assert result is not None
+        assert result.rotation_deg == pytest.approx(10.0, abs=1e-9)
+        # 绕非原点旋转 ≡ 绕原点旋转 + 平移：以 apply_point 逐槽还原为独立判据
+        for key, slot in anchor.items():
+            assert result.apply_point(slot.x_m, slot.y_m) == pytest.approx((moved[key].x_m, moved[key].y_m), abs=1e-9)
+
+    def test_large_rotation_disambiguated_by_color_constellation(self):
+        """板转 80°：框角 mod 90 后只剩 -10°，但六槽颜色排列使 80° 可识别（ADR 0011）。"""
+        moved = _rigid_moved(_anchor(), dx_m=0.01, dy_m=0.0, rotation_deg=80.0)
+        result = estimate_board_transform(observed=moved, anchor=_anchor())
+        assert result is not None
+        assert result.rotation_deg == pytest.approx(80.0, abs=1e-9)
+
+    def test_noise_within_tolerance(self):
+        anchor = _anchor()
+        moved = _rigid_moved(anchor, dx_m=0.020, dy_m=0.005, rotation_deg=6.0)
+        noisy = {
+            key: SlotObservation(
+                x_m=slot.x_m + (0.001 if index % 2 else -0.001),
+                y_m=slot.y_m + (0.0005 if index % 3 else -0.0005),
+                frame_angle_deg=slot.frame_angle_deg,
+            )
+            for index, (key, slot) in enumerate(moved.items())
+        }
+        result = estimate_board_transform(observed=noisy, anchor=anchor)
+        assert result is not None
+        assert result.inlier_count == 6
+        assert result.dx_m == pytest.approx(0.020, abs=0.002)
+        assert result.dy_m == pytest.approx(0.005, abs=0.002)
+        assert result.rotation_deg == pytest.approx(6.0, abs=0.5)
+
+    def test_insufficient_slots_declared_not_reconstructable(self):
+        moved = _rigid_moved(_anchor(), dx_m=0.03, dy_m=0.0, rotation_deg=0.0)
+        partial = {key: moved[key] for key in _TRAY_KEYS[:2]}
+        assert estimate_board_transform(observed=partial, anchor=_anchor()) is None
+
+    def test_outlier_slot_excluded(self):
+        """单槽 89mm 离群（残留块误识别场景）：剔除后由其余 5 槽给出估计。"""
+        anchor = _anchor()
+        moved = _rigid_moved(anchor, dx_m=0.015, dy_m=0.0, rotation_deg=4.0)
+        outlier = moved["T_GREEN"]
+        moved["T_GREEN"] = SlotObservation(
+            x_m=outlier.x_m + 0.089, y_m=outlier.y_m, frame_angle_deg=outlier.frame_angle_deg
+        )
+        result = estimate_board_transform(observed=moved, anchor=anchor)
+        assert result is not None
+        assert result.inlier_count == 5
+        assert result.dx_m == pytest.approx(0.015, abs=0.005)
+        assert result.rotation_deg == pytest.approx(4.0, abs=1.0)
+
+    def test_inconsistent_geometry_declared_not_reconstructable(self):
+        """几何对不上刚性约束（三槽平移、三槽不动）→ 不可重建。"""
+        anchor = _anchor()
+        moved = _rigid_moved(anchor, dx_m=0.0, dy_m=0.0, rotation_deg=0.0)
+        for key in _TRAY_KEYS[:3]:
+            slot = moved[key]
+            moved[key] = SlotObservation(x_m=slot.x_m + 0.060, y_m=slot.y_m, frame_angle_deg=slot.frame_angle_deg)
+        assert estimate_board_transform(observed=moved, anchor=anchor) is None
+
+    def test_frame_angle_crosscheck_rejects_contradiction(self):
+        """槽位未动但框角集体跳 10°：刚体不可能，判定不可重建（检测伪影不进入跟随）。"""
+        anchor = _anchor()
+        contradictory = {
+            key: SlotObservation(
+                x_m=slot.x_m, y_m=slot.y_m, frame_angle_deg=wrap_yaw_deviation_deg(slot.frame_angle_deg + 10.0)
+            )
+            for key, slot in anchor.items()
+        }
+        assert estimate_board_transform(observed=contradictory, anchor=anchor) is None
+
+    def test_missing_anchor_keys_use_intersection(self):
+        anchor = _anchor()
+        moved = _rigid_moved(anchor, dx_m=-0.02, dy_m=0.01, rotation_deg=-7.0)
+        partial_anchor = {key: anchor[key] for key in _TRAY_KEYS[:4]}
+        partial_moved = {key: moved[key] for key in _TRAY_KEYS[:4]}
+        result = estimate_board_transform(observed=partial_moved, anchor=partial_anchor)
+        assert result is not None
+        assert result.dx_m == pytest.approx(-0.02, abs=1e-9)
+        assert result.rotation_deg == pytest.approx(-7.0, abs=1e-9)
+
+
+class TestRotateDeviation:
+    def test_xy_rotates_yaw_untouched(self):
+        deviation = CompensationDeviation(dx_m=0.002, dy_m=0.0, yaw_deg=1.5)
+        rotated = rotate_deviation(deviation, 90.0)
+        assert rotated.dx_m == pytest.approx(0.0, abs=1e-12)
+        assert rotated.dy_m == pytest.approx(0.002, abs=1e-12)
+        assert rotated.yaw_deg == pytest.approx(1.5)
+
+    def test_rotation_by_true_angle_not_folded(self):
+        """XY 残差按真实 Δθ 旋转（不折叠）：80° 与 -10° 结果不同（ADR 0011 不对称施加）。"""
+        deviation = CompensationDeviation(dx_m=0.001, dy_m=0.0, yaw_deg=0.0)
+        rotated = rotate_deviation(deviation, 80.0)
+        theta = math.radians(80.0)
+        assert rotated.dx_m == pytest.approx(math.cos(theta) * 0.001, abs=1e-12)
+        assert rotated.dy_m == pytest.approx(math.sin(theta) * 0.001, abs=1e-12)
+
+
+class TestMeanFrameAngle:
+    """mod 90 折叠角的圆均值（4θ 映射）：跨 ±45° 折叠边界的样本不发散。"""
+
+    def test_fold_boundary_straddle(self):
+        assert mean_frame_angle_deg([44.0, -44.0]) == pytest.approx(45.0, abs=0.5) or mean_frame_angle_deg(
+            [44.0, -44.0]
+        ) == pytest.approx(-45.0, abs=0.5)
+
+    def test_clustered_samples(self):
+        assert mean_frame_angle_deg([5.0, 5.4, 4.6]) == pytest.approx(5.0, abs=0.5)
+
+    def test_dispersed_samples_unreliable(self):
+        """样本离散到 90° 对称各分支（0°/45°/-45° 均有）→ 结果不可信，返回 None。"""
+        assert mean_frame_angle_deg([0.0, 44.0, -44.0]) is None

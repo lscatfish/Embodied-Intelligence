@@ -8,14 +8,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from embodied_agent.calibration.compensation import CompensationDeviation
+from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
+from embodied_agent.calibration.compensation import CompensationDeviation, CompensationEstimator
 from embodied_agent.calibration.compensation_session import (
     CompensationSessionError,
     CompensationStage,
     PlacementCompensationService,
     render_session_report,
 )
-from embodied_agent.calibration.compensation_store import PlacementCompensationStore
+from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
 from embodied_agent.calibration.placement import _rotate_vector
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.placement_composition import (
@@ -508,6 +509,45 @@ class TestProviderFingerprints:
         assert global_dev.dx_m == pytest.approx(-0.001)
 
 
+class TestBoardFollowProvider:
+    """板位姿跟随的 yaw 偏移经 provider 注入放置合成（issue #273，ADR 0011）。"""
+
+    @staticmethod
+    def _bind(harness, *, yaw_offset_deg: float, **flags):
+        fingerprints = harness.service.layer_fingerprints()
+        state = ExperienceState(
+            fingerprints, True, True, True, True, CompensationEstimator(), board_yaw_offset_deg=yaw_offset_deg
+        ).with_activation(**flags)
+        harness.store.save_state(state)
+        harness.service.refresh_state()
+
+    def test_yaw_offset_applied_to_global_channel(self, harness):
+        self._bind(harness, yaw_offset_deg=10.0)
+        global_dev, tray_dev = harness.service.compensation_provider("T_RED")
+        assert global_dev.yaw_deg == pytest.approx(10.0)
+        assert global_dev.dx_m == pytest.approx(0.0)
+        # 托盘残差层不携带板 yaw 偏移（偏移是整板量，不重复施加）
+        assert tray_dev.yaw_deg == pytest.approx(0.0)
+
+    def test_yaw_offset_masked_by_yaw_channel_valve(self, harness):
+        """yaw 通道安全阀（issue #272）同时关闭板 yaw 跟随。"""
+        self._bind(harness, yaw_offset_deg=10.0, yaw_active=False)
+        global_dev, _ = harness.service.compensation_provider("T_RED")
+        assert global_dev.yaw_deg == pytest.approx(0.0)
+
+    def test_yaw_offset_independent_of_global_layer_toggle(self, harness):
+        """板 yaw 偏移是板位姿事实而非学习经验：关闭全局层不关闭跟随。"""
+        self._bind(harness, yaw_offset_deg=10.0, global_active=False)
+        global_dev, _ = harness.service.compensation_provider("T_RED")
+        assert global_dev.yaw_deg == pytest.approx(10.0)
+
+    def test_yaw_offset_wraps_into_safe_band(self, harness):
+        """板转 80°：放置 yaw 施加 wrap90 折叠后的 -10°，法兰转角恒在 ±45° 内。"""
+        self._bind(harness, yaw_offset_deg=80.0)
+        global_dev, _ = harness.service.compensation_provider("T_RED")
+        assert global_dev.yaw_deg == pytest.approx(-10.0)
+
+
 class TestReportRendering:
     def test_report_lists_failed_and_ok_samples(self):
         samples = [
@@ -603,7 +643,7 @@ class TestGripAngleRegression:
 # ─── issue #272：会话严格守卫 / 完成态 / 通道启停 / 闭环收敛 ───
 
 
-def _make_service(tmp_path, config, *, vision=None, backend=None, motion=None, robot=None):
+def _make_service(tmp_path, config, *, vision=None, backend=None, motion=None, robot=None, logger=None):
     image = tmp_path / "capture.jpg"
     image.write_bytes(b"fake-image")
     motion = motion or FakeMotion()
@@ -618,9 +658,40 @@ def _make_service(tmp_path, config, *, vision=None, backend=None, motion=None, r
             motion=FakeMotionManager(motion),
             is_task_busy=lambda: False,
             vision=vision or FakeVision(),
+            logger=logger,
         )
     )
     return SimpleNamespace(service=service, motion=motion, image=image)
+
+
+class TestBoardFollowAuditLog:
+    """板位姿跟随审计日志（issue #273）：锚点建档与跟随事件全程留痕。"""
+
+    @pytest.mark.asyncio
+    async def test_follow_and_anchor_write_audit_log(self, tmp_path, config):
+        logs = []
+        logger = SimpleNamespace(log=lambda *args: logs.append(args))
+        harness = _make_service(tmp_path, config, logger=logger)
+        anchor = {
+            "T_RED": SlotObservation(x_m=0.40, y_m=-0.10, frame_angle_deg=5.0),
+            "T_GREEN": SlotObservation(x_m=0.485, y_m=-0.10, frame_angle_deg=5.0),
+            "T_BLUE": SlotObservation(x_m=0.57, y_m=-0.10, frame_angle_deg=5.0),
+        }
+
+        await harness.service.set_board_anchor(anchor, reason="开局建图自举（板未动默认假设）")
+        transform = BoardTransform(dx_m=0.01, dy_m=0.0, rotation_deg=10.0, inlier_count=6, rms_residual_m=0.001)
+        await harness.service.apply_board_follow(transform, anchor)
+
+        actions = [entry[1] for entry in logs]
+        assert "compensation_board_anchor" in actions
+        assert "compensation_board_follow" in actions
+        follow_message = next(entry[2] for entry in logs if entry[1] == "compensation_board_follow")
+        assert "+10.00" in follow_message  # 旧 → 新 yaw 偏移
+        assert "RMS" in follow_message  # 估计质量
+        # 持久化：锚点与累计偏移落盘
+        state = harness.service.refresh_state()
+        assert state.board_anchor is not None
+        assert state.board_yaw_offset_deg == pytest.approx(10.0)
 
 
 class TestSessionGuards:
