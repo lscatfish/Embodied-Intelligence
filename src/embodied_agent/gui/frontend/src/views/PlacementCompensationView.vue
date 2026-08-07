@@ -40,6 +40,9 @@
 
     <section v-else-if="stage === 'waiting_reset'" class="panel">
       <h3>{{ $t('compensation.waitingReset') }}</h3>
+      <p v-if="zeroSampleRound" class="notice error">
+        {{ $t('compensation.zeroSampleRound', { round: view.last_round.round, total: view.last_round.total }) }}
+      </p>
       <p>{{ $t('compensation.waitingResetHint') }}</p>
       <button class="primary" :disabled="busy" @click="confirmReset">{{ $t('compensation.confirmReset') }}</button>
       <button class="danger" :disabled="busy" @click="cancel">{{ $t('compensation.cancel') }}</button>
@@ -172,7 +175,7 @@ const { t } = useI18n()
 const view = reactive({
   stage: 'idle', sample_count: 0, round_index: 0, rounds_total: 0, mapping: {},
   experience: {}, delta_t_mean: null, verify_verdict: null, session_dir: '',
-  report: null, verdict_history: [],
+  report: null, verdict_history: [], last_round: null,
 })
 const precheck = ref([])
 const mode = ref('learn')
@@ -186,6 +189,7 @@ const experience = computed(() => view.experience || {})
 const report = computed(() => view.report)
 const verdictHistory = computed(() => view.verdict_history || [])
 const precheckAllOk = computed(() => precheck.value.length > 0 && precheck.value.every((item) => item.ok))
+const zeroSampleRound = computed(() => view.last_round && view.last_round.accepted === 0 && view.last_round.total > 0)
 const trayRows = computed(() => Object.entries(experience.value.trays || {}).map(([key, value]) => ({ key, value })))
 const mappingText = computed(() => Object.entries(view.mapping || {}).map(([block, tray]) => `${colorName(block)}→${colorName(tray)}`).join('、'))
 

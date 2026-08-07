@@ -149,11 +149,12 @@ class FakeVision:
     - angle_overrides: color → [angle, ...]，该托盘逐次检出的框角序列（末值保持）。
     """
 
-    def __init__(self, *, extra_candidates=None, position_overrides=None, angle_overrides=None):
+    def __init__(self, *, extra_candidates=None, position_overrides=None, angle_overrides=None, not_found=False):
         self.placed: list[str] = []
         self.extra_candidates = extra_candidates or {}
         self.position_overrides = position_overrides or {}
         self.angle_overrides = angle_overrides or {}
+        self.not_found = not_found  # True 时目标区全盲（托盘未就位场景，issue #277）
 
     async def probe(self):
         return True
@@ -165,6 +166,8 @@ class FakeVision:
         return values.pop(0) if len(values) > 1 else values[0]
 
     async def find_tray_detailed(self, color, capture_pose, *, waypoint, layer=None, purpose=None):
+        if self.not_found:
+            return SimpleNamespace(selected=None, candidates=[], selection_reason="not_found")
         x, y = self._next(self.position_overrides, color) or TRAY_XY[color]
         angle = self._next(self.angle_overrides, color)
         if angle is None:
@@ -680,6 +683,24 @@ class TestSessionGuards:
 
 class TestCompletionFlow:
     """完成态出口 + 页内报告 + 续学（issue #272）。"""
+
+    @pytest.mark.asyncio
+    async def test_zero_sample_round_exposed_and_warned(self, tmp_path, config):
+        """整轮 0 有效样本（目标区托盘未就位场景）→ last_round 暴露 + 不静默（issue #277）。"""
+        vision = FakeVision(not_found=True)
+        harness = _make_service(tmp_path, config, vision=vision)
+        view = await harness.service.start(**_start_kwargs())
+        assert view["stage"] == CompensationStage.WAITING_RESET.value
+        assert view["last_round"] == {"round": 1, "total": 2, "accepted": 0}
+        assert view["sample_count"] == 2  # 失败样本照常计入
+        view = await harness.service.confirm_reset()
+        assert view["stage"] == CompensationStage.COMPLETE.value
+        assert view["last_round"]["accepted"] == 0
+
+    @pytest.mark.asyncio
+    async def test_normal_round_last_round_stats(self, harness):
+        view = await harness.service.start(**_start_kwargs())
+        assert view["last_round"] == {"round": 1, "total": 2, "accepted": 2}
 
     @pytest.mark.asyncio
     async def test_dismiss_returns_idle_and_keeps_report(self, harness):

@@ -506,6 +506,7 @@
     "cancel": "安全取消",
     "waitingReset": "等待人工摆回",
     "waitingResetHint": "本轮 6 块已放置完毕。请把全部方块手工摆回源区（托盘保持不动），然后点击继续。",
+    "zeroSampleRound": "第 {round} 轮 0 个有效样本（{total} 块全部失败）——目标区托盘未就位或源区无块？请检查现场后再继续。",
     "confirmReset": "已摆回，继续下一轮",
     "complete": "会话完成",
     "completeHint": "报告与样本已落盘，本次报告见下方表格。学习模式建议再跑一轮验证模式确认收敛。",

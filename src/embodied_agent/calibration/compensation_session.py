@@ -145,6 +145,8 @@ class PlacementCompensationService:
         # 完成态页内报告与验证 verdict 历史（A/B 对比；仅内存，start 时清报告）
         self._last_report: dict[str, Any] | None = None
         self._verdict_history: list[dict[str, Any]] = []
+        # 上一轮有效样本统计（0 样本轮醒目告警用，issue #277）
+        self._last_round: dict[str, Any] | None = None
         self._mean_correction_reader = mean_correction_reader
         self._last_verdict: dict[str, Any] | None = None
         marker = self._store.load_session_marker()
@@ -457,11 +459,32 @@ class PlacementCompensationService:
 
     def _advance_or_wait(self) -> None:
         session = self._session
+        self._record_round_stats()
         if session.round_index >= session.rounds_total:
             self._finalize()
         else:
             session.stage = CompensationStage.WAITING_RESET
             self._persist_marker_sync()
+
+    def _record_round_stats(self) -> None:
+        """轮末统计（issue #277）：整轮 0 有效样本写 warning 并暴露到 session_view——
+        目标区托盘未就位/源区无块时空转一轮不再静默（2026-08-07 实锤：轮 1 六块
+        全部"目标区未检出托盘"空转 6.9s 即过，用户观感等同"轮次被跳过"）。"""
+        session = self._session
+        samples = [sample for sample in self._samples if sample["round"] == session.round_index]
+        accepted = sum(
+            1
+            for sample in samples
+            if sample.get("status") == "ok" and (session.mode == "verify" or sample.get("accepted"))
+        )
+        self._last_round = {"round": session.round_index, "total": len(samples), "accepted": accepted}
+        if samples and accepted == 0:
+            self._log(
+                "compensation_zero_sample_round",
+                f"轮 {session.round_index} 无有效样本（{len(samples)} 块全部失败）"
+                "——目标区托盘未就位/源区无块？请检查现场后再继续",
+                level="warning",
+            )
 
     def _finalize(self) -> None:
         session = self._session
@@ -785,6 +808,7 @@ class PlacementCompensationService:
             "verify_verdict": self._last_verdict,
             "report": self._last_report,
             "verdict_history": list(self._verdict_history),
+            "last_round": self._last_round,
             "experience": {
                 "fingerprints_match": state["layer_fingerprints"] == self._fingerprints
                 and bool(state["layer_fingerprints"]),
@@ -875,9 +899,9 @@ class PlacementCompensationService:
             }
         )
 
-    def _log(self, action: str, message: str) -> None:
+    def _log(self, action: str, message: str, level: str = "info") -> None:
         if self._logger is not None:
-            self._logger.log("placement_compensation", action, message)
+            self._logger.log("placement_compensation", action, message, level)
 
 
 def _format_mapping(mapping: dict[str, str]) -> str:

@@ -506,6 +506,7 @@
     "cancel": "Safe cancel",
     "waitingReset": "Waiting for manual reset",
     "waitingResetHint": "All 6 blocks placed. Put every block back into the source area by hand (keep trays untouched), then continue.",
+    "zeroSampleRound": "Round {round} collected 0 valid samples (all {total} blocks failed) — trays not in the target area or no blocks in the source area? Check the scene before continuing.",
     "confirmReset": "Blocks reset, next round",
     "complete": "Session complete",
     "completeHint": "Report and samples saved; this session's report is shown below. In learn mode, run a verify session to confirm convergence.",
