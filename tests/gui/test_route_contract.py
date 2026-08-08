@@ -35,6 +35,7 @@ _ROUTE_CONTRACT = {
     ("GET", "/api/speech/inference-location"),
     ("POST", "/api/speech/inference-location"),
     ("GET", "/api/images"),
+    ("GET", "/api/task-image-preview"),
     ("POST", "/api/camera/snapshot"),
     ("GET", "/api/images/{filename}"),
     ("GET", "/api/health"),
