@@ -1,7 +1,6 @@
 <template>
   <div class="home">
     <StatusBar :state="agentState" />
-    <TaskProgress :step="progress.step" :total="progress.total" :info="progress.info" />
     <div class="row">
       <TextCommand @send="onTextCommand" />
     </div>
@@ -21,7 +20,6 @@
 import socket from '../socket.js'
 import { api } from '../api.js'
 import StatusBar from '../components/StatusBar.vue'
-import TaskProgress from '../components/TaskProgress.vue'
 import TextCommand from '../components/TextCommand.vue'
 import ImagePreview from '../components/ImagePreview.vue'
 import NetworkPanel from '../components/NetworkPanel.vue'
@@ -33,12 +31,11 @@ import EaiBoxEnvPanel from '../components/EaiBoxEnvPanel.vue'
 
 export default {
   name: 'HomeView',
-  components: { NetworkPanel, StatusBar, TaskProgress, TextCommand, ImagePreview, ConfigPanel, PrecheckPanel, SpeechServicePanel, EaiBoxPanel, EaiBoxEnvPanel },
+  components: { NetworkPanel, StatusBar, TextCommand, ImagePreview, ConfigPanel, PrecheckPanel, SpeechServicePanel, EaiBoxPanel, EaiBoxEnvPanel },
   data() {
     return {
       connected: false,
       agentState: 'idle',
-      progress: { step: 0, total: 0, info: '' },
       imageSession: null,
       configGroups: {},
       precheckItems: [],
@@ -52,9 +49,9 @@ export default {
       connect: () => { this.connected = true },
       disconnect: () => { this.connected = false },
       'state.update': (d) => { this.agentState = d.state },
-      'robot.progress': (d) => { this.progress = d },
       'task_image.snapshot': (d) => { this.applyImageSnapshot(d) },
       'task_image.upsert': (d) => { this.applyImageUpdate(d) },
+      'task_image.activity': (d) => { this.applyImageActivity(d) },
       'precheck.result': (d) => { this.precheckItems = d.items },
     }
     for (const [event, handler] of Object.entries(this._handlers)) {
@@ -91,7 +88,21 @@ export default {
       const index = records.findIndex((record) => record.record_id === payload.record.record_id)
       if (index >= 0) records.splice(index, 1, payload.record)
       else records.push(payload.record)
-      this.imageSession = { ...this.imageSession, revision: payload.revision, records }
+      this.imageSession = {
+        ...this.imageSession,
+        revision: payload.revision,
+        activity: payload.activity || this.imageSession.activity,
+        records,
+      }
+    },
+    applyImageActivity(payload) {
+      if (!payload || !payload.activity) return
+      if (!this.imageSession || this.imageSession.session_id !== payload.session_id) {
+        this.loadTaskImages()
+        return
+      }
+      if (payload.revision <= this.imageSession.revision) return
+      this.imageSession = { ...this.imageSession, revision: payload.revision, activity: payload.activity }
     },
     async refreshHostIps() {
       try {

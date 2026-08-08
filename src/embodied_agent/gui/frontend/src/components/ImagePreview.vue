@@ -1,6 +1,18 @@
 <template>
   <section class="image-workspace">
-    <div v-if="!session" class="empty">等待任务拍照</div>
+    <header :class="['activity-bar', activityTone]">
+      <span class="activity-mark" aria-hidden="true"></span>
+      <div class="activity-copy">
+        <span class="activity-label">{{ $t('imagePreview.activity.title') }}</span>
+        <strong>{{ activityText }}</strong>
+        <span v-if="activityMeta" class="activity-meta">{{ activityMeta }}</span>
+        <span v-if="lastResultText" class="activity-result">{{ lastResultText }}</span>
+      </div>
+      <div v-if="activityProgress !== null" class="activity-progress" aria-hidden="true">
+        <span :style="{ width: activityProgress + '%' }"></span>
+      </div>
+    </header>
+    <div v-if="!session" class="empty workspace-empty">等待任务拍照</div>
     <template v-else>
       <div class="viewer">
         <div v-if="selected" class="media" @click="zoomed = true">
@@ -25,6 +37,8 @@
 
 <script>
 const COLORS = { 红: '#ef4444', 橙: '#f97316', 黄: '#eab308', 绿: '#22c55e', 蓝: '#3b82f6', 紫: '#a855f7' }
+const COLOR_KEYS = { 红: 'red', 橙: 'orange', 黄: 'yellow', 绿: 'green', 蓝: 'blue', 紫: 'purple' }
+const TERMINAL_TONES = { completed: 'success', failed: 'error', stopped: 'warning' }
 export default {
   name: 'ImagePreview',
   props: { session: { type: Object, default: null } },
@@ -33,6 +47,44 @@ export default {
     records() { return this.session ? this.session.records || [] : [] },
     selected() { return this.records.find((record) => record.record_id === this.selectedId) || this.records.at(-1) || null },
     imageUrl() { return this.selected ? `${this.selected.image_url}?v=${this.selected.revision}` : '' },
+    activity() { return this.session?.activity || { code: 'waiting', params: {}, step: null, total: null, last_result: null } },
+    activityTone() { return TERMINAL_TONES[this.activity.code] || 'active' },
+    activityParams() {
+      const params = this.activity.params || {}
+      return {
+        ...params,
+        block_color: this.colorName(params.block_color),
+        tray_color: this.colorName(params.tray_color),
+        task: this.taskName,
+      }
+    },
+    taskName() { return this.$t(`imagePreview.activity.tasks.${this.session?.task_kind || 'task'}`) },
+    activityText() {
+      const key = `imagePreview.activity.steps.${this.activity.code}`
+      return this.$te(key) ? this.$t(key, this.activityParams) : this.$t('imagePreview.activity.steps.working')
+    },
+    activityMeta() {
+      if (this.activity.step && this.activity.total) {
+        return this.$t('imagePreview.activity.instructionProgress', { step: this.activity.step, total: this.activity.total })
+      }
+      if (this.activity.total) return this.$t('imagePreview.activity.plannedTotal', { total: this.activity.total })
+      return ''
+    },
+    activityProgress() {
+      if (!this.activity.step || !this.activity.total) return null
+      return Math.min(100, Math.round(this.activity.step / this.activity.total * 100))
+    },
+    lastResultText() {
+      const result = this.activity.last_result
+      if (!result) return ''
+      const key = `imagePreview.activity.results.${result.code}`
+      if (!this.$te(key)) return ''
+      const params = result.params || {}
+      return this.$t(key, {
+        block_color: this.colorName(params.block_color),
+        tray_color: this.colorName(params.tray_color),
+      })
+    },
   },
   watch: { records: { deep: true, handler(records, previous) { const latest = records.at(-1); if (!latest) return; if (this.followLatest || !this.selectedId) this.selectedId = latest.record_id; else if (!previous || latest.record_id !== previous.at(-1)?.record_id) this.newCount += 1; this.$nextTick(this.draw) } } },
   mounted() { window.addEventListener('resize', this.draw) },
@@ -43,6 +95,11 @@ export default {
     formatTime(value) { return new Date(value).toLocaleTimeString() },
     status(record) { return { raw_only: '原图', detecting: '识别中', detected: '已识别', no_detections: '未检出', detection_failed: '识别失败' }[record.status] || record.status },
     selectionLabel(value) { return { selected: '已选', candidate: '候选', excluded: '已排除' }[value] || '候选' },
+    colorName(value) {
+      if (!value) return ''
+      const key = COLOR_KEYS[value]
+      return key ? this.$t(`imagePreview.activity.colors.${key}`) : value
+    },
     draw() { this.drawOn(this.$refs.image, this.$refs.canvas) },
     drawZoom() { this.drawOn(this.$refs.zoomImage, this.$refs.zoomCanvas) },
     drawOn(image, canvas) {
@@ -56,7 +113,7 @@ export default {
 </script>
 
 <style scoped>
-.image-workspace { --workspace-height: clamp(430px, 62vh, 584px); display: grid; grid-template-columns: minmax(0, 7fr) minmax(260px, 3fr); height: var(--workspace-height); background: #fff; border: 1px solid #e5e7eb; border-radius: 6px; overflow: hidden; }
-.viewer { display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; overflow: hidden; padding: 12px; background: #f8fafc; }.media { position: relative; max-width: 100%; cursor: zoom-in; }.media img { display: block; max-width: 100%; max-height: calc(var(--workspace-height) - 24px); object-fit: contain; }.media canvas { position: absolute; inset: 0; pointer-events: none; }.history { min-height: 0; overflow-y: auto; border-left: 1px solid #e5e7eb; padding: 12px; }.history-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }.history h3 { font-size: 14px; }.history button { border: 1px solid #d1d5db; background: #fff; border-radius: 4px; padding: 4px 8px; cursor: pointer; }.record { display: flex; width: 100%; text-align: left; flex-direction: column; gap: 3px; margin-bottom: 6px; font-size: 12px; }.record.active { border-color: #2563eb; background: #eff6ff; }.record span, .details span { color: #64748b; }.details { display: flex; flex-direction: column; gap: 5px; margin-top: 12px; padding-top: 10px; border-top: 1px solid #e5e7eb; font-size: 12px; }.new-notice { color: #1d4ed8; font-size: 12px; padding: 6px 0; }.empty { display: flex; min-height: 240px; align-items: center; justify-content: center; color: #94a3b8; }.image-error { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #991b1b; background: #fee2e2cc; }.zoom { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 24px; background: #000b; }.zoom-media { position: relative; max-width: 100%; max-height: 100%; }.zoom img { display: block; max-width: calc(100vw - 48px); max-height: calc(100vh - 48px); }.zoom canvas { position: absolute; inset: 0; pointer-events: none; }
-@media (max-width: 768px) { .image-workspace { grid-template-columns: 1fr; height: auto; min-height: 430px; }.history { border-left: 0; border-top: 1px solid #e5e7eb; max-height: 280px; }.media img { max-height: 360px; } }
+.image-workspace { --workspace-height: clamp(430px, 62vh, 584px); display: grid; grid-template-columns: minmax(0, 7fr) minmax(260px, 3fr); grid-template-rows: auto minmax(0, 1fr); height: var(--workspace-height); background: #fff; border: 1px solid #e5e7eb; border-radius: 6px; overflow: hidden; }
+.activity-bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 70px; padding: 11px 16px; border-bottom: 1px solid #e5e7eb; background: #fff; }.activity-mark { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; background: #2563eb; }.activity-copy { display: flex; flex: 1; min-width: 0; align-items: baseline; gap: 8px; flex-wrap: wrap; }.activity-label { flex-basis: 100%; color: #64748b; font-size: 12px; }.activity-copy strong { min-width: 0; font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; }.activity-meta { color: #475569; font-size: 12px; }.activity-result { flex-basis: 100%; color: #92400e; font-size: 12px; line-height: 1.35; }.activity-progress { flex: 0 0 160px; height: 6px; overflow: hidden; border-radius: 3px; background: #e5e7eb; }.activity-progress span { display: block; height: 100%; background: #2563eb; transition: width .3s; }.activity-bar.success .activity-mark, .activity-bar.success .activity-progress span { background: #16a34a; }.activity-bar.warning .activity-mark, .activity-bar.warning .activity-progress span { background: #d97706; }.activity-bar.error .activity-mark, .activity-bar.error .activity-progress span { background: #dc2626; }.activity-bar.error .activity-copy strong { color: #991b1b; }.workspace-empty { grid-column: 1 / -1; }.viewer { display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; overflow: hidden; padding: 12px; background: #f8fafc; }.media { position: relative; max-width: 100%; cursor: zoom-in; }.media img { display: block; max-width: 100%; max-height: calc(var(--workspace-height) - 106px); object-fit: contain; }.media canvas { position: absolute; inset: 0; pointer-events: none; }.history { min-height: 0; overflow-y: auto; border-left: 1px solid #e5e7eb; padding: 12px; }.history-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }.history h3 { font-size: 14px; }.history button { border: 1px solid #d1d5db; background: #fff; border-radius: 4px; padding: 4px 8px; cursor: pointer; }.record { display: flex; width: 100%; text-align: left; flex-direction: column; gap: 3px; margin-bottom: 6px; font-size: 12px; }.record.active { border-color: #2563eb; background: #eff6ff; }.record span, .details span { color: #64748b; }.details { display: flex; flex-direction: column; gap: 5px; margin-top: 12px; padding-top: 10px; border-top: 1px solid #e5e7eb; font-size: 12px; }.new-notice { color: #1d4ed8; font-size: 12px; padding: 6px 0; }.empty { display: flex; min-height: 240px; align-items: center; justify-content: center; color: #94a3b8; }.image-error { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #991b1b; background: #fee2e2cc; }.zoom { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 24px; background: #000b; }.zoom-media { position: relative; max-width: 100%; max-height: 100%; }.zoom img { display: block; max-width: calc(100vw - 48px); max-height: calc(100vh - 48px); }.zoom canvas { position: absolute; inset: 0; pointer-events: none; }
+@media (max-width: 768px) { .image-workspace { grid-template-columns: 1fr; grid-template-rows: auto auto auto; height: auto; min-height: 430px; }.activity-bar { align-items: flex-start; flex-wrap: wrap; }.activity-progress { flex-basis: 100%; }.history { border-left: 0; border-top: 1px solid #e5e7eb; max-height: 280px; }.media img { max-height: 360px; } }
 </style>
