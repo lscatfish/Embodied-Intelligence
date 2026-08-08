@@ -33,6 +33,11 @@ def create_media_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         )
         return [path.name for path in files[:20]]
 
+    @router.get("/task-image-preview")
+    async def task_image_preview():
+        """返回当前任务图片展示会话，不扫描图片目录。"""
+        return gui.task_images.snapshot()
+
     @router.post("/camera/snapshot")
     async def camera_snapshot():
         ctx = gui.get_context()

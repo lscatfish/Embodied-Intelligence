@@ -223,6 +223,8 @@ class AgentOrchestrator:
             self._log("agent", "robot_operation_busy", str(exc))
             return
         self.ctx.cancel.begin_task()
+        if self.ctx.gui is not None:
+            self.ctx.gui.begin_task_image_session(task.name)
         self.state = executing_state
         self._push_state()
         self._log("agent", f"{task.name}_start", f"开始执行{task.name}")

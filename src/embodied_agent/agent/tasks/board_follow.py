@@ -29,6 +29,7 @@ from embodied_agent.calibration.board_pose import (
 from embodied_agent.calibration.compensation import wrap_yaw_deviation_deg
 from embodied_agent.vision.colors import ZH_TO_EN, to_en
 from embodied_agent.vision.models import TrayObject
+from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
 
 if TYPE_CHECKING:
     from embodied_agent.agent.context import AgentContext
@@ -203,7 +204,8 @@ class BoardPoseFollower:
         await ctx.robot.light(True)
         try:
             pose = await ctx.robot.get_pose()
-            found = await ctx.vision.detect_trays_multi(list(ZH_TO_EN), pose, waypoint=_TARGET_WAYPOINT)
+            with image_stage_scope(ctx.vision, TaskImageStage("board_observation")):
+                found = await ctx.vision.detect_trays_multi(list(ZH_TO_EN), pose, waypoint=_TARGET_WAYPOINT)
         finally:
             await ctx.robot.light(False)
         observed: dict[str, SlotObservation] = {}

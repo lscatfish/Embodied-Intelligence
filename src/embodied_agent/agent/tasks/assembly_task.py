@@ -16,6 +16,7 @@ from embodied_agent.agent.tasks.base import BaseTask
 from embodied_agent.agent.tasks.board_follow import BoardAlignResult
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.colors import to_zh
+from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
 
 _CONFIRMATION_LOG_TEXT = {
     PlacementConfirmation.CONFIRMED: "复测通过",
@@ -51,7 +52,8 @@ class AssemblyTaskRunner(BaseTask):
         # 1. 拍任务卡2 + 大模型解析装配指令
         await motion.move_to_task_card_observation()
         await ctx.robot.light(True)
-        image_path = await ctx.vision.capture_task_card()
+        with image_stage_scope(ctx.vision, TaskImageStage("task_card")):
+            image_path = await ctx.vision.capture_task_card()
         await ctx.robot.light(False)
         ctx.check_cancel()
 

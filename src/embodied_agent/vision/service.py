@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from math import hypot
 
@@ -19,6 +20,7 @@ from embodied_agent.vision.backend import DetectBackend
 from embodied_agent.vision.colors import to_en, to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import CalibrationNotReadyError, OpenCVDetectBackend
+from embodied_agent.vision.task_image import TaskImagePresentationPort, TaskImageStage
 from embodied_agent.vision.vm_client import VmClient
 
 # 消歧距离阈值（基坐标，米）：已放置方块 20mm 内的同色物体判定为"已放置的方块"
@@ -135,12 +137,41 @@ class WorldState:
 class VisionService:
     """视觉服务。任务对象只调这里的方法，不关心后端与消歧细节。"""
 
-    def __init__(self, vm: VmClient, backend: DetectBackend, world: WorldState, logger=None):
+    def __init__(
+        self,
+        vm: VmClient,
+        backend: DetectBackend,
+        world: WorldState,
+        logger=None,
+        image_presentation: TaskImagePresentationPort | None = None,
+    ):
         self._vm = vm  # 共享连接层：拍照 / 探活 / 裸检测（两后端都走 VM TCP）
         self._backend = backend  # 检测接缝：VmDetectAdapter / OpenCVDetectBackend
         self._opencv_backend = backend if isinstance(backend, OpenCVDetectBackend) else None
+        self._image_presentation = image_presentation
+        self._image_stage: TaskImageStage | None = None
+        self._image_stage_paths: list[str] = []
         self._world = world
         self._logger = logger  # AgentLogger | None
+
+    @contextmanager
+    def image_stage(self, stage: TaskImageStage):
+        """为一次既有视觉调用附加 GUI 展示阶段，不改变其业务语义。"""
+        previous = self._image_stage
+        previous_paths = self._image_stage_paths
+        self._image_stage = stage
+        self._image_stage_paths = []
+        try:
+            yield
+        finally:
+            self._image_stage = previous
+            self._image_stage_paths = previous_paths
+
+    def on_image_captured(self, image_path: str) -> None:
+        """OpenCV 已取得原图时立即通知展示旁路。"""
+        if self._image_presentation is not None and self._image_stage is not None:
+            self._image_stage_paths.append(image_path)
+            self._present(lambda: self._image_presentation.captured(self._image_stage, image_path, backend="opencv"))
 
     @property
     def is_connected(self) -> bool:
@@ -185,7 +216,12 @@ class VisionService:
     @logged("vision")
     async def capture_task_card(self) -> str:
         """触发任务卡拍照，返回新图片路径。"""
-        return await self._vm.capture_task_card()
+        image_path = await self._vm.capture_task_card()
+        if self._image_presentation is not None and self._image_stage is not None and image_path:
+            self._present(
+                lambda: self._image_presentation.captured(self._image_stage, image_path, backend="vm", raw_only=True)
+            )
+        return image_path
 
     @logged("vision")
     async def capture_preview(self, dest_dir: str) -> str:
@@ -308,7 +344,12 @@ class VisionService:
         backend = self._opencv_backend
         if backend is None:
             return {color: await self.detect_blocks(color, capture_pose, waypoint=waypoint) for color in colors}
-        batches = await backend.detect_colors(colors, waypoint, capture_pose)
+        try:
+            batches = await backend.detect_colors(colors, waypoint, capture_pose)
+        except Exception:
+            self._publish_detection_failure()
+            raise
+        self._publish_batches(batches)
         return {
             color: [self._wrap(obj, BlockObject, color, capture_pose) for obj in batches[color].objects]
             for color in colors
@@ -326,7 +367,12 @@ class VisionService:
         backend = self._opencv_backend
         if backend is None:
             return {color: await self.detect_trays(color, capture_pose, waypoint=waypoint) for color in colors}
-        batches = await backend.detect_colors(colors, waypoint, capture_pose, purpose=PURPOSE_TRAY_FLOOR)
+        try:
+            batches = await backend.detect_colors(colors, waypoint, capture_pose, purpose=PURPOSE_TRAY_FLOOR)
+        except Exception:
+            self._publish_detection_failure()
+            raise
+        self._publish_batches(batches)
         return {
             color: [
                 self._wrap_tray(obj, color, capture_pose, waypoint, override_z=True) for obj in batches[color].objects
@@ -429,9 +475,14 @@ class VisionService:
     ) -> bool:
         """块落槽验证（块顶层用途，与补偿会话复检同层口径）：同色块一局仅一块，位置即结论。"""
         for _ in range(2):
-            batches = await self._opencv_backend.detect_colors(
-                [block_color], waypoint, capture_pose, purpose=PURPOSE_TRAY_BLOCK_TOP
-            )
+            try:
+                batches = await self._opencv_backend.detect_colors(
+                    [block_color], waypoint, capture_pose, purpose=PURPOSE_TRAY_BLOCK_TOP
+                )
+            except Exception:
+                self._publish_detection_failure()
+                raise
+            self._publish_batches(batches)
             objects = batches[block_color].objects
             if not objects:
                 continue  # 空检出：重拍一帧复核（单帧漏检不误判）
@@ -502,12 +553,16 @@ class VisionService:
                 objects = await self.detect_trays(color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
             return self._select(objects, hint_key=hint_key)
 
-        if object_kind == "block":
-            batch = await self.detect_blocks_with_evidence(color, capture_pose, waypoint=waypoint, layer=layer)
-        else:
-            batch = await self.detect_trays_with_evidence(
-                color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose
-            )
+        try:
+            if object_kind == "block":
+                batch = await self.detect_blocks_with_evidence(color, capture_pose, waypoint=waypoint, layer=layer)
+            else:
+                batch = await self.detect_trays_with_evidence(
+                    color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose
+                )
+        except Exception:
+            self._publish_detection_failure()
+            raise
         result = self._select(batch.objects, hint_key=hint_key, pixels=batch.detections)
         result.image_path = batch.image_path
         result.layer = getattr(batch, "layer", layer)
@@ -516,7 +571,47 @@ class VisionService:
         result.calibration_pose = getattr(batch, "calibration_pose", None)
         result.capture_pose = getattr(batch, "capture_pose", capture_pose)
         result.displacement_xy_m = tuple(getattr(batch, "displacement_xy_m", (0.0, 0.0)))
+        self._publish_selection(result)
         return result
+
+    def _publish_batches(self, batches: dict) -> None:
+        if self._image_presentation is None or self._image_stage is None:
+            return
+        grouped: dict[str, list[dict]] = {}
+        for color, batch in batches.items():
+            grouped.setdefault(batch.image_path, []).extend(
+                [
+                    {**detection, "color": to_zh(color), "selection": "candidate", "reason": ""}
+                    for detection in batch.detections
+                ]
+            )
+        for image_path, detections in grouped.items():
+            self._present(lambda: self._image_presentation.detections(self._image_stage, image_path, detections))
+
+    def _publish_selection(self, result: VisionSelectionResult) -> None:
+        if self._image_presentation is None or self._image_stage is None or not result.image_path:
+            return
+        detections = []
+        for candidate in result.candidates:
+            if candidate.pixel is None:
+                continue
+            selection = "excluded" if candidate.excluded else "selected" if candidate.selected else "candidate"
+            detections.append({**candidate.pixel, "selection": selection, "reason": candidate.reason})
+        self._present(lambda: self._image_presentation.detections(self._image_stage, result.image_path, detections))
+
+    def _present(self, action) -> None:
+        """展示旁路失败只记日志，不能改变视觉业务路径。"""
+        try:
+            action()
+        except Exception as exc:  # noqa: BLE001 - GUI 是观察者，不得反向中断任务
+            if self._logger is not None:
+                self._logger.log("vision", "task_image_presentation_error", str(exc))
+
+    def _publish_detection_failure(self) -> None:
+        if self._image_presentation is None or self._image_stage is None:
+            return
+        for image_path in set(self._image_stage_paths):
+            self._present(lambda: self._image_presentation.detection_failed(self._image_stage, image_path))
 
     def _select(
         self,

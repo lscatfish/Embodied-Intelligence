@@ -1,24 +1,62 @@
 <template>
-  <div class="panel">
-    <h3>{{ $t('imagePreview.title') }}</h3>
-    <div v-if="images.length" class="img-list">
-      <span v-for="img in images.slice(0, 5)" :key="img" class="img-tag">{{ img }}</span>
-    </div>
-    <p v-else class="empty">{{ $t('imagePreview.empty') }}</p>
-  </div>
+  <section class="image-workspace">
+    <div v-if="!session" class="empty">等待任务拍照</div>
+    <template v-else>
+      <div class="viewer">
+        <div v-if="selected" class="media" @click="zoomed = true">
+          <img ref="image" :src="imageUrl" @load="draw" @error="imageError = true" />
+          <canvas ref="canvas"></canvas>
+          <span v-if="imageError" class="image-error">图片已不可用</span>
+        </div>
+        <div v-else class="empty">等待任务拍照</div>
+      </div>
+      <aside class="history">
+        <div class="history-head"><h3>任务图片</h3><button v-if="!followLatest" @click="follow">回到最新</button></div>
+        <button v-for="record in records" :key="record.record_id" :class="['record', { active: record.record_id === selectedId }]" @click="select(record.record_id)">
+          <b>#{{ record.sequence }} {{ record.stage.label }}</b><span>{{ formatTime(record.captured_at) }} · {{ record.detection_count }} 框 · {{ status(record) }}</span>
+        </button>
+        <div v-if="newCount" class="new-notice">有 {{ newCount }} 张新照片</div>
+        <div v-if="selected" class="details"><b>{{ selected.stage.label }}</b><span v-if="!selected.overlay_available">当前后端不提供检测框</span><span v-for="item in selected.detections" :key="item.candidate_id || item.center_u + ':' + item.center_v">{{ item.color }}·{{ selectionLabel(item.selection) }} ({{ item.center_u.toFixed(0) }}, {{ item.center_v.toFixed(0) }}) {{ item.area.toFixed(0) }}px² {{ item.angle_deg.toFixed(1) }}°</span></div>
+      </aside>
+    </template>
+    <div v-if="zoomed && selected" class="zoom" @click="zoomed = false"><div class="zoom-media" @click.stop><img ref="zoomImage" :src="imageUrl" @load="drawZoom" /><canvas ref="zoomCanvas"></canvas></div></div>
+  </section>
 </template>
 
 <script>
+const COLORS = { 红: '#ef4444', 橙: '#f97316', 黄: '#eab308', 绿: '#22c55e', 蓝: '#3b82f6', 紫: '#a855f7' }
 export default {
   name: 'ImagePreview',
-  props: { images: { type: Array, default: () => [] } },
+  props: { session: { type: Object, default: null } },
+  data: () => ({ selectedId: null, followLatest: true, newCount: 0, zoomed: false, imageError: false }),
+  computed: {
+    records() { return this.session ? this.session.records || [] : [] },
+    selected() { return this.records.find((record) => record.record_id === this.selectedId) || this.records.at(-1) || null },
+    imageUrl() { return this.selected ? `${this.selected.image_url}?v=${this.selected.revision}` : '' },
+  },
+  watch: { records: { deep: true, handler(records, previous) { const latest = records.at(-1); if (!latest) return; if (this.followLatest || !this.selectedId) this.selectedId = latest.record_id; else if (!previous || latest.record_id !== previous.at(-1)?.record_id) this.newCount += 1; this.$nextTick(this.draw) } } },
+  mounted() { window.addEventListener('resize', this.draw) },
+  beforeUnmount() { window.removeEventListener('resize', this.draw) },
+  methods: {
+    select(id) { this.selectedId = id; this.followLatest = false; this.newCount = 0; this.imageError = false },
+    follow() { const latest = this.records.at(-1); if (latest) this.selectedId = latest.record_id; this.followLatest = true; this.newCount = 0 },
+    formatTime(value) { return new Date(value).toLocaleTimeString() },
+    status(record) { return { raw_only: '原图', detecting: '识别中', detected: '已识别', no_detections: '未检出', detection_failed: '识别失败' }[record.status] || record.status },
+    selectionLabel(value) { return { selected: '已选', candidate: '候选', excluded: '已排除' }[value] || '候选' },
+    draw() { this.drawOn(this.$refs.image, this.$refs.canvas) },
+    drawZoom() { this.drawOn(this.$refs.zoomImage, this.$refs.zoomCanvas) },
+    drawOn(image, canvas) {
+      if (!image || !canvas || !this.selected || !image.naturalWidth) return
+      const rect = image.getBoundingClientRect(); canvas.width = rect.width; canvas.height = rect.height; canvas.style.width = `${rect.width}px`; canvas.style.height = `${rect.height}px`
+      const ctx = canvas.getContext('2d'); ctx.clearRect(0, 0, canvas.width, canvas.height); const sx = rect.width / image.naturalWidth; const sy = rect.height / image.naturalHeight
+      for (const item of this.selected.detections || []) { const corners = item.corners_px; if (!corners || corners.length !== 4) continue; const color = item.selection === 'excluded' ? '#9ca3af' : (COLORS[item.color] || '#ef4444'); ctx.save(); ctx.setLineDash(item.selection === 'excluded' ? [6, 4] : []); ctx.strokeStyle = color; ctx.lineWidth = item.selection === 'selected' ? 4 : 2; ctx.beginPath(); ctx.moveTo(corners[0][0] * sx, corners[0][1] * sy); for (let i = 1; i < 4; i++) ctx.lineTo(corners[i][0] * sx, corners[i][1] * sy); ctx.closePath(); ctx.stroke(); ctx.fillStyle = color + '22'; ctx.fill(); ctx.setLineDash([]); ctx.fillStyle = color; ctx.font = '13px sans-serif'; ctx.fillText(`${item.color}·${this.selectionLabel(item.selection)}`, corners[0][0] * sx, Math.max(14, corners[0][1] * sy - 4)); ctx.restore() }
+    },
+  },
 }
 </script>
 
 <style scoped>
-.panel { background: #fff; border-radius: 8px; padding: 12px 16px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
-h3 { font-size: 14px; margin-bottom: 8px; }
-.img-list { display: flex; flex-wrap: wrap; gap: 6px; }
-.img-tag { font-size: 12px; background: #f3f4f6; padding: 2px 8px; border-radius: 3px; font-family: monospace; }
-.empty { color: #999; font-size: 13px; }
+.image-workspace { display: grid; grid-template-columns: minmax(0, 7fr) minmax(260px, 3fr); min-height: 430px; background: #fff; border: 1px solid #e5e7eb; border-radius: 6px; overflow: hidden; }
+.viewer { display: flex; align-items: center; justify-content: center; padding: 12px; background: #f8fafc; min-width: 0; }.media { position: relative; max-width: 100%; cursor: zoom-in; }.media img { display: block; max-width: 100%; max-height: 560px; object-fit: contain; }.media canvas { position: absolute; inset: 0; pointer-events: none; }.history { border-left: 1px solid #e5e7eb; overflow: auto; padding: 12px; }.history-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }.history h3 { font-size: 14px; }.history button { border: 1px solid #d1d5db; background: #fff; border-radius: 4px; padding: 4px 8px; cursor: pointer; }.record { display: flex; width: 100%; text-align: left; flex-direction: column; gap: 3px; margin-bottom: 6px; font-size: 12px; }.record.active { border-color: #2563eb; background: #eff6ff; }.record span, .details span { color: #64748b; }.details { display: flex; flex-direction: column; gap: 5px; margin-top: 12px; padding-top: 10px; border-top: 1px solid #e5e7eb; font-size: 12px; }.new-notice { color: #1d4ed8; font-size: 12px; padding: 6px 0; }.empty { display: flex; min-height: 240px; align-items: center; justify-content: center; color: #94a3b8; }.image-error { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #991b1b; background: #fee2e2cc; }.zoom { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 24px; background: #000b; }.zoom-media { position: relative; max-width: 100%; max-height: 100%; }.zoom img { display: block; max-width: calc(100vw - 48px); max-height: calc(100vh - 48px); }.zoom canvas { position: absolute; inset: 0; pointer-events: none; }
+@media (max-width: 768px) { .image-workspace { grid-template-columns: 1fr; }.history { border-left: 0; border-top: 1px solid #e5e7eb; max-height: 280px; }.media img { max-height: 360px; } }
 </style>

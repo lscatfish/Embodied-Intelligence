@@ -324,7 +324,9 @@ def serve() -> None:
         # VM 适配器与 RobotService 共享同一 transform：前者解算绝对坐标，后者合成位姿
         backend = VmDetectAdapter(vm_client, transform)
 
-    vision_service = VisionService(vm_client, backend, world, logger=gui.logger)
+    vision_service = VisionService(vm_client, backend, world, logger=gui.logger, image_presentation=gui.task_images)
+    if config.vision_backend == "opencv":
+        backend.set_capture_observer(vision_service.on_image_captured)
     robot_service = RobotService(robot_client, gui.waypoints, config, transform, logger=gui.logger)
     motion_manager = MotionManager(
         MotionConfigurationRepository(runtime_paths.motion_assignments),

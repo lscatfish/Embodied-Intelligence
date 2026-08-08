@@ -14,6 +14,7 @@ from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.calibration.board_pose import mean_frame_angle_deg
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.colors import ZH_TO_EN, to_zh
+from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
 
 # 3 点采样位（CAPTURE_POSITIONS=3 时由 AssemblyTaskRunner 调用）
 _SAMPLE_POSITIONS = {
@@ -100,9 +101,11 @@ class AssemblyPositionPriorBuilder:
                 pose = await ctx.robot.get_pose()
                 calibration_waypoint = _CALIB_OWNER.get(waypoint, waypoint)
                 if area == "B":
-                    found = await ctx.vision.detect_blocks_multi(colors, pose, waypoint=calibration_waypoint)
+                    with image_stage_scope(ctx.vision, TaskImageStage("source_mapping")):
+                        found = await ctx.vision.detect_blocks_multi(colors, pose, waypoint=calibration_waypoint)
                 else:
-                    found = await ctx.vision.detect_trays_multi(colors, pose, waypoint=calibration_waypoint)
+                    with image_stage_scope(ctx.vision, TaskImageStage("tray_mapping")):
+                        found = await ctx.vision.detect_trays_multi(colors, pose, waypoint=calibration_waypoint)
                 for color in colors:
                     objects = found.get(color) or []
                     if objects:
