@@ -17,12 +17,15 @@ class PlacementCorrectionStack:
     placement_correction: RigidCorrection = field(default_factory=RigidCorrection)
     global_compensation: CompensationDeviation = field(default_factory=CompensationDeviation)
     tray_compensation: CompensationDeviation = field(default_factory=CompensationDeviation)
+    # 工具尖点 t̄（issue #291）：法兰系杯尖向量，抓取位姿杯尖回退用；None = 未标定不补偿
+    tool_tip: tuple[float, float, float] | None = None
 
     def without_compensation(self) -> PlacementCorrectionStack:
-        """保留垂直度与人工放置校正，显式关闭两层经验补偿。"""
+        """保留垂直度、人工放置校正与工具几何，显式关闭两层经验补偿。"""
         return PlacementCorrectionStack(
             verticality_correction=self.verticality_correction,
             placement_correction=self.placement_correction,
+            tool_tip=self.tool_tip,
         )
 
 

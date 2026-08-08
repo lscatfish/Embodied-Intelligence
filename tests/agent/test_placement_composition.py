@@ -89,3 +89,16 @@ def test_without_compensation_keeps_verticality_and_placement_layers() -> None:
     assert reduced.global_compensation == CompensationDeviation()
     assert pose.x == pytest.approx(0.401)
     assert quaternion_angle_deg(pose.quaternion, tilt.quaternion) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_without_compensation_preserves_tool_tip() -> None:
+    """t̄ 是工具几何不是经验补偿（issue #291）：剥离补偿层时随栈保留。"""
+    stack = PlacementCorrectionStack(
+        global_compensation=CompensationDeviation(dx_m=0.02),
+        tool_tip=(0.008, -0.005, -0.158),
+    )
+
+    reduced = stack.without_compensation()
+
+    assert reduced.tool_tip == (0.008, -0.005, -0.158)
+    assert reduced.global_compensation == CompensationDeviation()
