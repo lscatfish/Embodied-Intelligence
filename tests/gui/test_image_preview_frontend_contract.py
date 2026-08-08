@@ -54,3 +54,21 @@ def test_detection_marks_reuse_shared_high_contrast_canvas_helpers() -> None:
 
     assert "drawDetectionPolygon" in source
     assert "drawOutlinedLabel" in source
+
+
+def test_task_detection_boxes_do_not_tint_the_source_image() -> None:
+    source = _IMAGE_PREVIEW.read_text(encoding="utf-8")
+
+    assert "fillStyle: color +" not in source
+
+
+def test_detection_color_and_scene_result_have_display_fallbacks() -> None:
+    source = _IMAGE_PREVIEW.read_text(encoding="utf-8")
+    locales_dir = _IMAGE_PREVIEW.parent.parent / "locales"
+    zh = (locales_dir / "zh.json").read_text(encoding="utf-8")
+    en = (locales_dir / "en.json").read_text(encoding="utf-8")
+
+    assert "detectionColor(item)" in source
+    assert "...params" in source
+    assert '"scene_recognized"' in zh
+    assert '"scene_recognized"' in en
