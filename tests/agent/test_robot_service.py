@@ -9,6 +9,7 @@ import pytest
 
 from embodied_agent.calibration.compensation import CompensationDeviation
 from embodied_agent.calibration.placement import RigidCorrection, quaternion_angle_deg
+from embodied_agent.calibration.tool_tip import tip_offset_world
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.placement_composition import PlacementCorrectionStack
 from embodied_agent.robot.pose import PickTarget, RobotPose, rpy_to_quaternion
@@ -368,6 +369,40 @@ class TestVerticalityApplication:
         assert pose.y == pytest.approx(0.2)
         assert pose.z == pytest.approx(0.052)
         assert quaternion_angle_deg(pose.quaternion, correction.quaternion) == pytest.approx(0.0, abs=1e-6)
+
+
+class TestToolTipPickCompensation:
+    """抓取杯尖位置补偿（issue #291）：t̄ 姿态无关，位置与 ΔR 目测精度解耦。"""
+
+    def test_tool_tip_compensation_recenters_cup_tip(self, service):
+        """有 t̄ 时法兰目标回退 R(最终姿态)·t̄：杯尖（=法兰+R·t̄）精确落在视觉目标上。"""
+        tool_tip = (0.008, -0.005, -0.158)
+        _bind_stack(service, tool_tip=tool_tip)
+        target = _target(x=0.35, y=-0.15, z=0.05, angle_deg=10.0)
+        pose = service.compute_pick_target(target)
+        offset = tip_offset_world(pose.quaternion, tool_tip)
+        assert pose.x + offset[0] == pytest.approx(target.x, abs=1e-9)
+        assert pose.y + offset[1] == pytest.approx(target.y, abs=1e-9)
+        assert pose.z == pytest.approx(target.z, abs=1e-12)  # z 语义不变（法兰轻触高度）
+
+    def test_tool_tip_absent_keeps_legacy_target(self, service):
+        """无 t̄ 时维持旧口径：法兰目标 = 视觉目标。"""
+        _bind_stack(service)
+        pose = service.compute_pick_target(_target(x=0.35, y=-0.15, z=0.05))
+        assert (pose.x, pose.y, pose.z) == pytest.approx((0.35, -0.15, 0.05), abs=1e-12)
+
+    def test_tool_tip_compensation_applies_after_yaw_snap(self, service):
+        """补偿按就近对正后的最终姿态计算：不同 rz 下 R·t̄ 方向随动（几何随 rz 现算）。"""
+        tool_tip = (0.008, -0.005, -0.158)
+        _bind_stack(service, tool_tip=tool_tip)
+        pose_a = service.compute_pick_target(_target(angle_deg=10.0), current_rz_rad=math.radians(-89.0))
+        pose_b = service.compute_pick_target(_target(angle_deg=10.0), current_rz_rad=math.radians(45.0))
+        offset_a = tip_offset_world(pose_a.quaternion, tool_tip)
+        offset_b = tip_offset_world(pose_b.quaternion, tool_tip)
+        assert offset_a[:2] != pytest.approx(offset_b[:2], abs=1e-6)  # 姿态不同偏移方向不同
+        for pose, offset in ((pose_a, offset_a), (pose_b, offset_b)):
+            assert pose.x + offset[0] == pytest.approx(0.3, abs=1e-9)
+            assert pose.y + offset[1] == pytest.approx(-0.1, abs=1e-9)
 
 
 class TestCompensationComposition:

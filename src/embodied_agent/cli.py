@@ -406,6 +406,7 @@ def serve() -> None:
             placement_correction=placement_correction.current_correction(),
             global_compensation=global_deviation,
             tray_compensation=tray_deviation,
+            tool_tip=verticality.current_tool_tip(),
         )
 
     robot_service.set_placement_correction_stack_provider(_placement_correction_stack)

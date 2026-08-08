@@ -698,6 +698,36 @@ class TestSessionGuards:
     """会话严格守卫（issue #272）：人工在场场景宁可停绝不猜。"""
 
     @pytest.mark.asyncio
+    async def test_session_placed_same_color_excluded_from_ambiguity(self, tmp_path, config):
+        """回归（issue #291）：本会话放入槽位的同色块不参与歧义计数。
+
+        双色错排必为 RED→YELLOW、YELLOW→RED：第 1 步红块入黄槽后，第 2 步搜 RED
+        检出「红托盘 + 黄槽内红块」两候选。#285 注入共享 VisionService 后 _world=None，
+        就近已放置排除失效，该步曾以 tray_ambiguous 失败（自动校正不全实锤路径）；
+        恢复后红块按会话内排除集排除，样本照常学习。真异物（远离已放置位）仍歧义即失败，
+        由 test_ambiguous_tray_candidates_fail_sample 守住。
+        """
+        vision = FakeVision(extra_candidates={"RED": [(*TRAY_XY["YELLOW"], TRAY_ANGLE)]})
+        harness = _make_service(tmp_path, config, vision=vision)
+        view = await harness.service.start(**_start_kwargs(rounds=1))
+        assert view["stage"] == CompensationStage.COMPLETE.value
+        failed = [sample for sample in harness.service._samples if sample["status"] == "failed"]
+        assert failed == []
+        red_sample = next(sample for sample in harness.service._samples if sample["tray_color"] == "RED")
+        assert red_sample["status"] == "ok"
+
+    @pytest.mark.asyncio
+    async def test_session_placed_exclusion_resets_between_rounds(self, tmp_path, config):
+        """排除集随轮清空（issue #291）：轮间人工摆回后场上无残留，上轮落点不得带入本轮。"""
+        vision = FakeVision()
+        harness = _make_service(tmp_path, config, vision=vision)
+        await harness.service.start(**_start_kwargs())
+        assert harness.service._session_placed != []
+        vision.not_found = True  # 本轮目标区全盲：轮 2 不会产生任何新放置
+        await harness.service.confirm_reset()
+        assert harness.service._session_placed == []
+
+    @pytest.mark.asyncio
     async def test_ambiguous_tray_candidates_fail_sample(self, tmp_path, config):
         """同色多候选 → 歧义即失败（残留块/异物场景），该块不放、不污染经验。"""
         vision = FakeVision(extra_candidates={"RED": [(0.9, 0.9, 1.0)]})

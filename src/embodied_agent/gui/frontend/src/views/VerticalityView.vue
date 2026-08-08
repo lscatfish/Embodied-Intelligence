@@ -11,6 +11,11 @@
         <div>{{ $t('verticality.reference') }}: {{ status.reference?.waypoint || '—' }}</div>
       </div>
       <p v-else class="hint">{{ $t('verticality.uncalibrated') }}</p>
+      <div v-if="status.tool_tip" class="readout mono">
+        <div>{{ $t('verticality.toolTip') }}: {{ $t('verticality.toolTipOffset') }} {{ tipOffsetText }}</div>
+        <div>{{ $t('verticality.tipResidual') }}: {{ num(status.tool_tip.residual_rms_mm) }}mm · {{ status.tool_tip.measured_at || '—' }}</div>
+      </div>
+      <p v-else class="hint">{{ $t('verticality.toolTipUncalibrated') }}</p>
       <p class="hint">{{ $t('verticality.hint') }}</p>
       <p class="hint">{{ $t('verticality.flow') }}</p>
       <label class="confirm"><input v-model="sceneConfirmed" type="checkbox" /> {{ $t('verticality.sceneConfirmed') }}</label>
@@ -42,13 +47,54 @@
       </div>
     </section>
 
+    <section v-else-if="stage === 'tip_calibration'" class="panel manual">
+      <h3>{{ $t('verticality.tipStage') }}</h3>
+      <p class="hint">{{ $t('verticality.tipHint') }}</p>
+      <div class="steps">
+        <label>{{ $t('verticality.translationStep') }}
+          <select v-model.number="translationStep"><option v-for="v in status.tip_translation_steps_mm" :key="v" :value="v">{{ v }}mm</option></select>
+        </label>
+        <label>{{ $t('verticality.rotationStep') }}
+          <select v-model.number="rotationStep"><option v-for="v in status.rotation_steps_deg" :key="v" :value="v">{{ v }}°</option></select>
+        </label>
+        <span class="mono">{{ $t('verticality.boundary') }}: {{ num(status.boundary_remaining_deg) }}°</span>
+      </div>
+      <div class="jog-grid">
+        <div v-for="axis in tipTranslationAxes" :key="axis" class="jog-row">
+          <span>{{ axis.toUpperCase() }}</span>
+          <button :disabled="busy" @click="tipJog(axis, -1)">−</button>
+          <button :disabled="busy" @click="tipJog(axis, 1)">+</button>
+        </div>
+        <div v-for="axis in axes" :key="axis.name" class="jog-row">
+          <span>{{ axis.label }}</span>
+          <button :disabled="busy" @click="tipJog(axis.name, -1)">− <kbd>{{ axis.minus }}</kbd></button>
+          <button :disabled="busy" @click="tipJog(axis.name, 1)">+ <kbd>{{ axis.plus }}</kbd></button>
+        </div>
+      </div>
+      <div class="readout mono">
+        <div>{{ $t('verticality.livePoseXyz') }}: {{ xyzText }}</div>
+        <div>{{ $t('verticality.livePose') }}: {{ rpyText }}</div>
+        <div>{{ $t('verticality.tipPressCount') }}: {{ status.tip_press_count || 0 }}</div>
+      </div>
+      <div class="actions">
+        <button class="primary" :disabled="busy" @click="tipPress">{{ $t('verticality.tipPress') }}</button>
+        <button class="primary" :disabled="busy || (status.tip_press_count || 0) < 3" @click="tipConfirm">{{ $t('verticality.tipConfirm') }}</button>
+        <button class="danger" :disabled="busy" @click="cancel">{{ $t('verticality.cancel') }}</button>
+      </div>
+    </section>
+
     <section v-else-if="stage === 'complete'" class="panel">
       <h3>{{ $t('verticality.complete') }}</h3>
       <div class="readout mono">
         <div>{{ $t('verticality.angle') }}: {{ num(status.correction_angle_deg) }}°</div>
+        <div v-if="status.tool_tip">{{ $t('verticality.toolTip') }}: {{ $t('verticality.toolTipOffset') }} {{ tipOffsetText }}</div>
       </div>
       <div class="notice warn">{{ $t('verticality.invalidated') }}</div>
-      <button class="primary" :disabled="busy" @click="end">{{ $t('verticality.end') }}</button>
+      <label class="confirm"><input v-model="tipSceneConfirmed" type="checkbox" /> {{ $t('verticality.tipSceneConfirmed') }}</label>
+      <div class="actions">
+        <button class="primary" :disabled="busy || !tipSceneConfirmed" @click="tipStart">{{ $t('verticality.tipStart') }}</button>
+        <button :disabled="busy" @click="end">{{ $t('verticality.tipEnd') }}</button>
+      </div>
     </section>
 
     <section v-else class="panel">
@@ -81,10 +127,13 @@ export default {
     return {
       status: { stage: 'idle' },
       sceneConfirmed: false,
+      tipSceneConfirmed: false,
       rotationStep: 0.5,
+      translationStep: 1.0,
       busy: false,
       error: '',
       axes: AXES,
+      tipTranslationAxes: ['x', 'y', 'z'],
     }
   },
   computed: {
@@ -93,6 +142,16 @@ export default {
       const rpy = this.status.current_pose_rpy_deg
       if (!rpy) return '—'
       return rpy.map((v) => Number(v).toFixed(2) + '°').join(' / ')
+    },
+    xyzText() {
+      const xyz = this.status.current_pose_xyz_mm
+      if (!xyz) return '—'
+      return xyz.map((v) => Number(v).toFixed(1)).join(' / ')
+    },
+    tipOffsetText() {
+      const tip = this.status.tool_tip?.tool_tip_mm
+      if (!tip) return '—'
+      return `${Math.hypot(tip[0], tip[1]).toFixed(1)}mm (${tip.map((v) => Number(v).toFixed(1)).join(', ')})`
     },
   },
   async mounted() {
@@ -113,8 +172,12 @@ export default {
     },
     async jog(axis, direction) { await this.run(async () => { this.status = await api.verticalityJog(axis, direction, this.rotationStep) }) },
     async confirm() { await this.run(async () => { this.status = await api.verticalityConfirm() }) },
+    async tipStart() { await this.run(async () => { this.status = await api.verticalityTipStart(this.tipSceneConfirmed) }) },
+    async tipJog(axis, direction) { await this.run(async () => { this.status = await api.verticalityTipJog(axis, direction, this.translationStep, this.rotationStep) }) },
+    async tipPress() { await this.run(async () => { this.status = await api.verticalityTipPress() }) },
+    async tipConfirm() { await this.run(async () => { this.status = await api.verticalityTipConfirm(); this.tipSceneConfirmed = false }) },
     async cancel() { if (window.confirm(this.$t('verticality.cancelConfirm'))) await this.run(async () => { this.status = await api.verticalityCancel() }) },
-    async end() { await this.run(async () => { this.status = await api.verticalityEnd(); this.sceneConfirmed = false }) },
+    async end() { await this.run(async () => { this.status = await api.verticalityEnd(); this.sceneConfirmed = false; this.tipSceneConfirmed = false }) },
     async resolveRecovery() { await this.run(async () => { this.status = await api.verticalityResolveRecovery() }) },
     onKeydown(event) {
       const editable = ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName) || document.activeElement?.isContentEditable

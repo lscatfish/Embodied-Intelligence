@@ -10,6 +10,7 @@ import math
 from collections.abc import Callable
 
 from embodied_agent.calibration.placement import apply_correction
+from embodied_agent.calibration.tool_tip import tip_offset_world
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.client import MotionProfileParameters, RobotClient
@@ -234,13 +235,29 @@ class RobotService:
         current_rz_rad（当前实测法兰 rz）提供时在 {θ, θ±90°, θ+180°} 中就选对正角，
         行进旋转恒 ≤45°（issue #268）；缺省保持旧行为（rz = 规范角）。
         垂直度校正 ΔR（issue #268/#254）右乘作用于抓取姿态——杯轴任意 rz 恒垂直。
+        杯尖位置补偿（issue #291）：t̄ 是姿态无关的几何真值，R(最终姿态)·t̄ 即杯尖
+        相对法兰的真实物理偏移——法兰目标回退该偏移后杯尖落在视觉目标上，
+        与 ΔR 目测精度彻底解耦（ΔR 只影响杯轴平行度，不影响位置）。
         """
         rz_rad = math.radians(target.angle_deg)
         if current_rz_rad is not None:
             rz_rad = nearest_square_alignment_rad(rz_rad, current_rz_rad)
         qw, qx, qy, qz = rpy_to_quaternion(target.capture_pose.rx, target.capture_pose.ry, rz_rad)
         pose = RobotPose(x=target.x, y=target.y, z=target.z, qw=qw, qx=qx, qy=qy, qz=qz)
-        return apply_correction(pose, self._placement_correction_stack_provider(None).verticality_correction)
+        stack = self._placement_correction_stack_provider(None)
+        pose = apply_correction(pose, stack.verticality_correction)
+        if stack.tool_tip is not None:
+            offset = tip_offset_world(pose.quaternion, stack.tool_tip)
+            pose = RobotPose(
+                x=pose.x - offset[0],
+                y=pose.y - offset[1],
+                z=pose.z,
+                qw=pose.qw,
+                qx=pose.qx,
+                qy=pose.qy,
+                qz=pose.qz,
+            )
+        return pose
 
     def compute_raw_place_target(self, target: PickTarget) -> RobotPose:
         """合成未经放置校正的 N 点理论法兰位姿（含垂直度校正，属"原始姿态"一层）。"""

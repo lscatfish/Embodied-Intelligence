@@ -22,10 +22,11 @@ from embodied_agent.calibration.homography_sweep import (  # noqa: E402
     HomographySessionError,
     HomographySweepService,
 )
+from embodied_agent.calibration.tool_tip import tip_offset_world  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
-from embodied_agent.robot.pose import RobotPose  # noqa: E402
+from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion  # noqa: E402
 
 OBS = RobotPose(x=0.3, y=0.1, z=0.15)
 # anchor 预备位：吸盘贴块顶，比观察位低 60mm（> 默认 anchor_min_drop_m=50mm）
@@ -325,6 +326,25 @@ class TestAnchor:
             await harness.service.anchor()
         harness.robot.pose = ANCHOR_POSE
         assert (await harness.service.anchor())["phase"] == "sweep"
+
+    @pytest.mark.asyncio
+    async def test_anchor_compensates_tool_tip_when_calibrated(self, harness):
+        """issue #291 工具刚体标定：有 t̄ 时 anchor 写杯尖（物块中心）XY——
+        补偿量 = R(锚点真实姿态)·t̄ 的世界 XY；无 t̄ 时维持法兰 XY（见上一条测试）。"""
+        quaternion = rpy_to_quaternion(np.pi, 0.0, -np.pi / 2)
+        harness.robot.pose = RobotPose(
+            x=0.32, y=0.12, z=0.09, qw=quaternion[0], qx=quaternion[1], qy=quaternion[2], qz=quaternion[3]
+        )
+        tool_tip = (0.008, -0.005, -0.15)
+        harness.service._tool_tip_reader = lambda: tool_tip
+        await harness.service.start(waypoint=PLAIN_WAYPOINT, layer_name="L1", color="红", grid_step_mm=STEP_MM)
+        result = await harness.service.anchor()
+        offset = tip_offset_world(quaternion, tool_tip)
+        assert result["anchor"]["x"] == pytest.approx(0.32 + offset[0], abs=1e-9)
+        assert result["anchor"]["y"] == pytest.approx(0.12 + offset[1], abs=1e-9)
+        assert result["anchor"]["z"] == pytest.approx(0.09, abs=1e-9)  # z 语义不变（≈物块顶面）
+        # 倾斜杯尖的水平补偿非零，且量级 = t̄ 水平分量
+        assert abs(offset[0]) + abs(offset[1]) > 0.005
 
 
 class TestSweep:
