@@ -11,6 +11,7 @@ yaw 误差口径（issue #268）：块-框相对角 = 复检块角 − 放前现
 
 会话严格守卫（issue #272，人工在场场景宁可停绝不猜）：
 - 同色多候选 → 歧义即失败（场上疑似残留块/异物，提示清场）；
+- 本会话已放入槽位的同色块 → 会话内排除集排除，不计歧义（issue #291，恢复 #285 回归丢掉的语义）；
 - 托盘位置容差：会话内首测建档，后续候选偏差超限显式失败（残留块误识别防线）；
 - 框角一致性：框角相对该托盘上轮跳变超阈值 → 检测伪影，yaw 拒学、XY 照学。
 """
@@ -43,7 +44,7 @@ from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
 from embodied_agent.vision.colors import to_en, to_zh
-from embodied_agent.vision.service import VisionService, WorldState
+from embodied_agent.vision.service import DISAMBIGUATE_THRESHOLD_M, VisionService, WorldState
 
 SOURCE_WAYPOINT = "source_area_obs"
 TARGET_WAYPOINT = "target_area_obs"
@@ -145,6 +146,10 @@ class PlacementCompensationService:
         # 会话严格守卫的会话级基准（issue #272）：start 时重置
         self._tray_references: dict[str, tuple[float, float]] = {}
         self._tray_frame_angles: dict[str, float] = {}
+        # 会话内同色排除集（issue #291）：本会话已放置块的落点（托盘基坐标）。
+        # #285 注入共享 VisionService 后 _world=None，「就近已放置排除」随 mark_placed
+        # 跳过而失效，改由会话自维护；语义同 PR 前内建 world——start/confirm_reset 清空
+        self._session_placed: list[tuple[float, float]] = []
         # 板位姿锚点建档（issue #273）：会话内测得的六槽 constellation，完成时落盘
         self._anchor_slots: dict[str, SlotObservation] = {}
         # 完成态页内报告与验证 verdict 历史（A/B 对比；仅内存，start 时清报告）
@@ -380,6 +385,7 @@ class PlacementCompensationService:
             self._tray_references = {}
             self._tray_frame_angles = {}
             self._anchor_slots = {}
+            self._session_placed = []
             self._last_report = None
             self._motion = await self._motion_manager.start_task2()
             self._cancel_requested.clear()
@@ -424,6 +430,7 @@ class PlacementCompensationService:
                 raise CompensationSessionError("当前会话不在等待摆回状态", status_code=409, reason="not_waiting_reset")
             if self._world is not None:
                 self._world.reset()
+            self._session_placed = []  # 轮间人工摆回（issue #291）：场上无残留，排除集随轮清空
             self._session.stage = CompensationStage.RUNNING
             self._session.round_index += 1
             await self._persist_marker()
@@ -632,12 +639,23 @@ class PlacementCompensationService:
             await motion.move_to_target_observation()
             target_pose = await self._robot.get_pose()
             tray_selection = await self._vision.find_tray_detailed(tray_color, target_pose, waypoint=TARGET_WAYPOINT)
-            tray = tray_selection.selected
-            if tray is None:
-                self._fail_sample(sample, f"目标区未检出 {tray_color} 托盘", "tray_not_found")
-                return
+            # 会话内同色排除（issue #291）：本会话放入槽位的同色块不是异物——错排映射下
+            # 它必然躺在已放槽位里，按「就近已放置」口径排除，不参与歧义计数与选中
+            for candidate in tray_selection.candidates:
+                if candidate.excluded:
+                    continue
+                base_xy = self._vision.base_position(candidate.obj)
+                if any(
+                    math.hypot(base_xy[0] - px, base_xy[1] - py) < DISAMBIGUATE_THRESHOLD_M
+                    for px, py in self._session_placed
+                ):
+                    candidate.excluded = True
+                    candidate.reason = "session_placed_object"
             # 歧义即失败：同色多候选 = 场上疑似残留块/异物，绝不猜（宁可停，不放错）
             available = [candidate for candidate in tray_selection.candidates if not candidate.excluded]
+            if not available:
+                self._fail_sample(sample, f"目标区未检出 {tray_color} 托盘", "tray_not_found")
+                return
             if len(available) > 1:
                 self._fail_sample(
                     sample,
@@ -645,6 +663,7 @@ class PlacementCompensationService:
                     "tray_ambiguous",
                 )
                 return
+            tray = available[0].obj
             # 托盘位置容差守卫：会话内首测建档，后续候选偏差超限显式失败
             reference = self._tray_references.get(tray_key)
             if reference is None:
@@ -683,6 +702,8 @@ class PlacementCompensationService:
             await self._persist_marker()
             if self._world is not None:
                 self._world.mark_placed(block, tray, self._vision.base_position(tray))
+            # 同色排除集建档（issue #291）：托盘基坐标即本块落点（20mm 排除半径的圆心）
+            self._session_placed.append(self._vision.base_position(tray))
 
             # 4. 复检：块顶层检测块（亮灯拍照，生产口径）。框角不复检——复检开灯场景下
             # 冷色框像素级检出不稳定（issue #268 诊断），且托盘不动，放前现测框角即真值。
