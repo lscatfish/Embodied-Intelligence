@@ -43,9 +43,6 @@
     "error": "Error",
     "all_done": "All Done"
   },
-  "taskProgress": {
-    "title": "Task Progress"
-  },
   "textCommand": {
     "title": "Text Command (Voice Fallback)",
     "placeholder": "Enter command...",
@@ -53,7 +50,60 @@
   },
   "imagePreview": {
     "title": "Image Preview",
-    "empty": "No images"
+    "empty": "No images",
+    "activity": {
+      "title": "Current activity",
+      "instructionProgress": "Instruction {step}/{total}",
+      "plannedTotal": "{total} instructions",
+      "tasks": {
+        "task": "Task",
+        "task1": "Task 1",
+        "task2": "Task 2"
+      },
+      "colors": {
+        "red": "red",
+        "orange": "orange",
+        "yellow": "yellow",
+        "green": "green",
+        "blue": "blue",
+        "purple": "purple"
+      },
+      "steps": {
+        "waiting": "Waiting for a task",
+        "working": "Running task",
+        "starting": "Starting {task}",
+        "moving_to_scene_observation": "Moving to the scene observation point",
+        "moving_to_task_card_observation": "Moving to the task-card observation point",
+        "reading_task_card": "Capturing the task card",
+        "analyzing_scene": "Analyzing the scene",
+        "parsing_assembly": "Parsing assembly instructions",
+        "announcing_scene": "Announcing the scene result",
+        "recapping_assembly": "Recapping assembly instructions",
+        "mapping_source_positions": "Mapping source positions",
+        "mapping_target_positions": "Mapping tray positions",
+        "starting_assembly_step": "Preparing to place the {block_color} block on the {tray_color} tray",
+        "moving_to_target_observation": "Moving to the tray observation point",
+        "locating_tray": "Locating the {tray_color} tray",
+        "observing_board": "Observing the tray board pose",
+        "moving_to_source_observation": "Moving to the block observation point",
+        "locating_block": "Locating the {block_color} block",
+        "picking_block": "Picking the {block_color} block",
+        "placing_block": "Placing the {block_color} block on the {tray_color} tray",
+        "moving_to_placement_check": "Moving to the placement-check point",
+        "checking_placement": "Checking placement of the {block_color} block",
+        "returning_home": "Returning home",
+        "completed": "{task} completed",
+        "failed": "{task} failed",
+        "stopped": "{task} stopped"
+      },
+      "results": {
+        "tray_occupied": "Previous instruction skipped: the {tray_color} tray is occupied",
+        "block_not_found": "Previous instruction skipped: the {block_color} block was not found",
+        "tray_not_found": "Previous instruction skipped: the {tray_color} tray was not found",
+        "tray_pose_uncertain": "Previous instruction skipped: the {tray_color} tray pose is uncertain",
+        "placement_failed": "Previous instruction skipped: placement check failed for the {block_color} block"
+      }
+    }
   },
   "configPanel": {
     "title": "Configuration",
