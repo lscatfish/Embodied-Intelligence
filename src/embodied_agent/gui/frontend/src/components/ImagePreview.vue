@@ -28,7 +28,7 @@
           <b>#{{ record.sequence }} {{ record.stage.label }}</b><span>{{ formatTime(record.captured_at) }} · {{ record.detection_count }} 框 · {{ status(record) }}</span>
         </button>
         <div v-if="newCount" class="new-notice">有 {{ newCount }} 张新照片</div>
-        <div v-if="selected" class="details"><b>{{ selected.stage.label }}</b><span v-if="!selected.overlay_available">当前后端不提供检测框</span><span v-for="item in selected.detections" :key="item.candidate_id || item.center_u + ':' + item.center_v">{{ item.color }}·{{ selectionLabel(item.selection) }} ({{ item.center_u.toFixed(0) }}, {{ item.center_v.toFixed(0) }}) {{ item.area.toFixed(0) }}px² {{ item.angle_deg.toFixed(1) }}°</span></div>
+        <div v-if="selected" class="details"><b>{{ selected.stage.label }}</b><span v-if="!selected.overlay_available">当前后端不提供检测框</span><span v-for="item in selected.detections" :key="item.candidate_id || item.center_u + ':' + item.center_v">{{ detectionColor(item) }}·{{ selectionLabel(item.selection) }} ({{ item.center_u.toFixed(0) }}, {{ item.center_v.toFixed(0) }}) {{ item.area.toFixed(0) }}px² {{ item.angle_deg.toFixed(1) }}°</span></div>
       </aside>
     </template>
     <div v-if="zoomed && selected" class="zoom" @click="zoomed = false"><div class="zoom-media" @click.stop><img ref="zoomImage" :src="imageUrl" @load="drawZoom" /><canvas ref="zoomCanvas"></canvas></div></div>
@@ -83,6 +83,7 @@ export default {
       if (!this.$te(key)) return ''
       const params = result.params || {}
       return this.$t(key, {
+        ...params,
         block_color: this.colorName(params.block_color),
         tray_color: this.colorName(params.tray_color),
       })
@@ -100,6 +101,10 @@ export default {
     formatTime(value) { return new Date(value).toLocaleTimeString() },
     status(record) { return { raw_only: '原图', detecting: '识别中', detected: '已识别', no_detections: '未检出', detection_failed: '识别失败' }[record.status] || record.status },
     selectionLabel(value) { return { selected: '已选', candidate: '候选', excluded: '已排除' }[value] || '候选' },
+    detectionColor(item) {
+      const stage = this.selected?.stage || {}
+      return item.color || stage.color || stage.block_color || stage.tray_color || this.$t('imagePreview.detectionTarget')
+    },
     colorName(value) {
       if (!value) return ''
       const key = COLOR_KEYS[value]
@@ -118,20 +123,20 @@ export default {
         if (!corners || corners.length !== 4) continue
         const selected = item.selection === 'selected'
         const excluded = item.selection === 'excluded'
-        const color = excluded ? '#6b7280' : (COLORS[item.color] || '#ef4444')
+        const displayColor = this.detectionColor(item)
+        const color = excluded ? '#6b7280' : (COLORS[displayColor] || '#ef4444')
         drawDetectionPolygon(ctx, corners, {
           scaleX: sx,
           scaleY: sy,
           strokeStyle: color,
           lineWidth: selected ? 5 : 3,
-          fillStyle: color + (selected ? '55' : '26'),
           lineDash: excluded ? [8, 5] : [],
           outlineStyle: '#ffffff',
           outlineWidth: 1.5,
         })
         drawOutlinedLabel(
           ctx,
-          `${item.color}·${this.selectionLabel(item.selection)}`,
+          `${displayColor}·${this.selectionLabel(item.selection)}`,
           corners[0][0] * sx + 5,
           Math.max(17, corners[0][1] * sy + 17),
           { font: 'bold 13px sans-serif', outlineWidth: 4 },

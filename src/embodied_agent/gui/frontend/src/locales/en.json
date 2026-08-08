@@ -51,6 +51,7 @@
   "imagePreview": {
     "title": "Image Preview",
     "empty": "No images",
+    "detectionTarget": "target",
     "activity": {
       "title": "Current activity",
       "instructionProgress": "Instruction {step}/{total}",
@@ -97,6 +98,7 @@
         "stopped": "{task} stopped"
       },
       "results": {
+        "scene_recognized": "Recognition result: {description}",
         "tray_occupied": "Previous instruction skipped: the {tray_color} tray is occupied",
         "block_not_found": "Previous instruction skipped: the {block_color} block was not found",
         "tray_not_found": "Previous instruction skipped: the {tray_color} tray was not found",
