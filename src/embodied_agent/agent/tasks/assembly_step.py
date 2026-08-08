@@ -20,6 +20,7 @@ from embodied_agent.agent.tasks.board_follow import BoardFollowAction
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.colors import to_en, to_zh
 from embodied_agent.vision.service import VisionSelectionResult
+from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
 
 # 观察位跳过阈值（米）：当前位姿与目标点位距离小于它则已在观察位，跳过 goto
 # （与建图站位去重 _STATION_DEDUP_M 同口径）
@@ -133,13 +134,16 @@ class AssemblyStepExecutor:
             pose = await ctx.robot.get_pose()
             # 复检升级（issue #273）：验证块落预期槽位；旧「托盘消失即成功」在残留/
             # 遮挡场景静默误判成功（2026-08-07 实锤）
-            placed_ok = await ctx.vision.confirm_placed(
-                target_color,
-                pose,
-                waypoint="target_area_obs",
-                block_color=block_color,
-                expected_xy=ctx.vision.base_position(tray),
-            )
+            with image_stage_scope(
+                ctx.vision, TaskImageStage("placement_check", block_color=block_color, tray_color=target_color)
+            ):
+                placed_ok = await ctx.vision.confirm_placed(
+                    target_color,
+                    pose,
+                    waypoint="target_area_obs",
+                    block_color=block_color,
+                    expected_xy=ctx.vision.base_position(tray),
+                )
             confirmation = PlacementConfirmation.CONFIRMED if placed_ok else PlacementConfirmation.FAILED
 
         # 复检 FAILED：只记占用保护（不重复触碰目标位），不记位置——放置位置未知，
@@ -162,7 +166,8 @@ class AssemblyStepExecutor:
         await ctx.robot.light(True)
         try:
             pose = await ctx.robot.get_pose()
-            return await ctx.vision.find_block_detailed(color, pose, waypoint="source_area_obs")
+            with image_stage_scope(ctx.vision, TaskImageStage("block_locate", color=color)):
+                return await ctx.vision.find_block_detailed(color, pose, waypoint="source_area_obs")
         finally:
             await ctx.robot.light(False)
 
@@ -171,7 +176,8 @@ class AssemblyStepExecutor:
         await ctx.robot.light(True)
         try:
             pose = await ctx.robot.get_pose()
-            return await ctx.vision.find_tray_detailed(color, pose, waypoint="target_area_obs")
+            with image_stage_scope(ctx.vision, TaskImageStage("tray_locate", color=color)):
+                return await ctx.vision.find_tray_detailed(color, pose, waypoint="target_area_obs")
         finally:
             await ctx.robot.light(False)
 

@@ -68,6 +68,15 @@ class TestHealthEndpoint:
         assert data["state"] == "idle"
 
 
+class TestTaskImagePreviewEndpoint:
+    """当前任务图片展示会话不回读图片目录。"""
+
+    def test_returns_empty_session_before_task(self, client):
+        response = client.get("/api/task-image-preview")
+        assert response.status_code == 200
+        assert response.json() == {"session": None}
+
+
 class TestConfigEndpoint:
     """POST /api/config 更新配置并返回 ok。"""
 

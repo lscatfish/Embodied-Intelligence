@@ -41,6 +41,7 @@ export const api = {
   }),
   getMotionProfiles: () => request('GET', '/motion/profiles'),
   getImages: () => request('GET', '/images'),
+  getTaskImagePreview: () => request('GET', '/task-image-preview'),
   cameraSnapshot: () => request('POST', '/camera/snapshot'),
   health: () => request('GET', '/health'),
   eaiBoxTest: (ip, user, password) => request('POST', '/eai_box/test', { ip, user, password }),

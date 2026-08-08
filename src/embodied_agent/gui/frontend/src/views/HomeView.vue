@@ -4,8 +4,8 @@
     <TaskProgress :step="progress.step" :total="progress.total" :info="progress.info" />
     <div class="row">
       <TextCommand @send="onTextCommand" />
-      <ImagePreview :images="images" />
     </div>
+    <ImagePreview :session="imageSession" />
     <ConfigPanel :groups="configGroups" @save="onSaveConfig" />
     <PrecheckPanel :items="precheckItems" @run="onPrecheck" />
     <SpeechServicePanel />
@@ -39,7 +39,7 @@ export default {
       connected: false,
       agentState: 'idle',
       progress: { step: 0, total: 0, info: '' },
-      images: [],
+      imageSession: null,
       configGroups: {},
       precheckItems: [],
       hostIps: [],
@@ -53,14 +53,15 @@ export default {
       disconnect: () => { this.connected = false },
       'state.update': (d) => { this.agentState = d.state },
       'robot.progress': (d) => { this.progress = d },
-      'image.new': () => { this.loadImages() },
+      'task_image.snapshot': (d) => { this.applyImageSnapshot(d) },
+      'task_image.upsert': (d) => { this.applyImageUpdate(d) },
       'precheck.result': (d) => { this.precheckItems = d.items },
     }
     for (const [event, handler] of Object.entries(this._handlers)) {
       socket.on(event, handler)
     }
     this.loadConfig()
-    this.loadImages()
+    this.loadTaskImages()
     this.refreshHostIps()
   },
   beforeUnmount() {
@@ -70,7 +71,28 @@ export default {
   },
   methods: {
     async loadConfig() { this.configGroups = await api.getConfig() },
-    async loadImages() { this.images = await api.getImages() },
+    async loadTaskImages() {
+      try { this.applyImageSnapshot(await api.getTaskImagePreview()) } catch { this.imageSession = null }
+    },
+    applyImageSnapshot(payload) {
+      const session = payload && payload.session
+      if (!session || !this.imageSession || session.session_id !== this.imageSession.session_id || session.revision >= this.imageSession.revision) {
+        this.imageSession = session || null
+      }
+    },
+    applyImageUpdate(payload) {
+      if (!payload || !payload.record) return
+      if (!this.imageSession || this.imageSession.session_id !== payload.session_id) {
+        this.loadTaskImages()
+        return
+      }
+      if (payload.revision <= this.imageSession.revision) return
+      const records = [...this.imageSession.records]
+      const index = records.findIndex((record) => record.record_id === payload.record.record_id)
+      if (index >= 0) records.splice(index, 1, payload.record)
+      else records.push(payload.record)
+      this.imageSession = { ...this.imageSession, revision: payload.revision, records }
+    },
     async refreshHostIps() {
       try {
         const res = await api.getHostIps()
