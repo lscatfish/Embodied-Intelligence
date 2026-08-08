@@ -587,6 +587,20 @@
     "recovery": "Backend restarted",
     "recoveryHint": "Jog session interrupted. Confirm the scene is safe to clear the recovery state.",
     "recoveryConfirmed": "Scene confirmed safe",
-    "keyHint": "Keys: U/O=Roll∓, I/K=Pitch±, J/L=Yaw∓ (Yaw is not part of the correction; view aid only)"
+    "keyHint": "Keys: U/O=Roll∓, I/K=Pitch±, J/L=Yaw∓ (Yaw is not part of the correction; view aid only)",
+    "toolTip": "Tool tip t̄",
+    "toolTipUncalibrated": "Not calibrated (anchor writes flange XY; tilted-cup alignment bakes the tip offset into the map)",
+    "toolTipOffset": "Flange-frame XY offset",
+    "tipResidual": "Press residual",
+    "tipStart": "Enter tip calibration (solve t̄)",
+    "tipSceneConfirmed": "Block released; cup tip is near the fixed spike",
+    "tipStage": "Tip calibration",
+    "tipHint": "Press the same fixed spike with at least 3 clearly different orientations (jog Roll/Pitch by 10°+ between presses), then Record press. No automatic motion in this stage: every move is a single user-confirmed jog; control Z height with fine steps.",
+    "translationStep": "Translation step",
+    "livePoseXyz": "Current position (X/Y/Z, mm)",
+    "tipPress": "Record press",
+    "tipPressCount": "Presses recorded",
+    "tipConfirm": "Solve & save t̄",
+    "tipEnd": "Skip tip calibration and finish"
   }
 }

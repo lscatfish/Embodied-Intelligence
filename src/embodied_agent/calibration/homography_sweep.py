@@ -41,6 +41,7 @@ from embodied_agent.calibration.homography_catalog import (
     LayerRef,
     LayerScope,
 )
+from embodied_agent.calibration.tool_tip import tip_offset_world
 from embodied_agent.config import AppConfig
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 from embodied_agent.vision.opencv.homography import HomographyModel
@@ -171,6 +172,7 @@ class HomographySweepService:
         logger=None,
         homography_dir: str | None = None,
         catalog: HomographyCatalog | None = None,
+        tool_tip_reader: Callable | None = None,
     ):
         self._robot = robot
         self._waypoints = waypoints
@@ -180,6 +182,7 @@ class HomographySweepService:
         self._motion_manager = motion
         self._motion = None
         self._logger = logger
+        self._tool_tip_reader = tool_tip_reader
         self._catalog = catalog or HomographyCatalog(
             homography_dir or CALIB_DIR,
             on_change=self._reload_backend,
@@ -312,6 +315,8 @@ class HomographySweepService:
         """anchor 对齐确认：GETPOSE 记录物块世界坐标 F，臂自动回观察位进入扫点。
 
         物块全程不动，F 的 xy 复用于全部点对；F 的 z 即该层 anchor_z（≈物块顶面）。
+        F 的 xy 语义（issue #291）：用户以杯尖对尖，GETPOSE 记的是法兰位姿——
+        有工具尖点 t̄ 时按锚点真实姿态补偿为杯尖（物块中心）XY，否则为法兰 XY。
         issue #190 校验链（#161/#181 诊断定案）：臂必须先降到物块正上方——当前 z 比
         观察位 z 至少低 anchor_min_drop_m（默认 50mm），否则拒绝记录（防臂停在观察位
         直接 anchor 把相机高度当块顶）。拒绝时会话停在 anchor 阶段，移臂后可重试。
@@ -332,12 +337,28 @@ class HomographySweepService:
                 f"臂还在观察位附近（当前 z={pose.z * 1000:.0f}mm，观察位 z={obs.z * 1000:.0f}mm）。"
                 f"请先把臂移到物块正上方（z 至少比观察位低 {min_drop * 1000:.0f}mm），再确认 anchor"
             )
-        session.anchor = {"x": pose.x, "y": pose.y, "z": pose.z}
+        # 杯尖补偿（issue #291 工具刚体标定）：GETPOSE 记的是法兰位姿，而用户以杯尖
+        # 对尖——斜杯时法兰 XY ≠ 物块中心。有 t̄ 时按锚点真实姿态把法兰 XY 补偿为
+        # 杯尖（物块中心）XY，否则维持旧口径（地图基准含杯尖偏移）。
+        anchor_x, anchor_y = pose.x, pose.y
+        tip_offset = None
+        tool_tip = self._tool_tip_reader() if self._tool_tip_reader is not None else None
+        if tool_tip is not None:
+            tip_offset = tip_offset_world(pose.quaternion, tool_tip)
+            anchor_x += tip_offset[0]
+            anchor_y += tip_offset[1]
+        session.anchor = {"x": anchor_x, "y": anchor_y, "z": pose.z}
         await self._motion.return_to_observation(session.waypoint)
         session.phase = "sweep"
+        tip_note = (
+            f"，杯尖补偿 {tip_offset[0] * 1000.0:+.1f},{tip_offset[1] * 1000.0:+.1f}mm"
+            if tip_offset is not None
+            else ""
+        )
         self._log(
             "homography_anchor",
-            f"anchor 对齐: 物块世界=({pose.x * 1000:.1f},{pose.y * 1000:.1f})mm，anchor_z={pose.z:.4f}m（已回观察位）",
+            f"anchor 对齐: 物块世界=({anchor_x * 1000:.1f},{anchor_y * 1000:.1f})mm，"
+            f"anchor_z={pose.z:.4f}m{tip_note}（已回观察位）",
         )
         return {"ok": True, "phase": "sweep", "anchor": session.anchor}
 

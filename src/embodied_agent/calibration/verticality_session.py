@@ -1,19 +1,26 @@
-"""吸盘垂直度标定会话：吸块后人工点动 roll/pitch 至块底面∥台面，解算 ΔR（issue #268 / #254）。
+"""工具刚体标定会话：垂直度 ΔR + 工具尖点 t̄，一次会话出齐吸盘刚体参数。
 
+ΔR 阶段（issue #268 / #254）：吸块后人工点动 roll/pitch 至块底面∥台面，解算 ΔR。
 流程：操作工先用任意手段吸住一个块并提到安全高度（本服务不自动抓放）→
 start（确认现场）→ jog（仅旋转，相对起始姿态 45° 硬边界）→ confirm（解算落盘 +
 触发失效链：六自由度样本与补偿经验经指纹机制自动作废）。
+
+尖点标定阶段（issue #291，可选）：ΔR 确认后放块，以 ≥3 个充分不同的姿态压同一
+固定尖点，GETPOSE 最小二乘解法兰系杯尖向量 t̄（anchor 写图补偿用）。
+安全语义：本阶段零自动运动——一切移动都是用户逐次确认的离散点动
+（x/y/z 平移细步控高 + roll/pitch/yaw 旋转，同 45° 硬边界）。
 """
 
 from __future__ import annotations
 
 import asyncio
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable
 
 from embodied_agent.calibration.placement import quaternion_angle_deg
+from embodied_agent.calibration.tool_tip import ToolTipSolveError, solve_tool_tip
 from embodied_agent.calibration.verticality import VerticalityStore, measure_tilt_correction
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
@@ -23,11 +30,14 @@ from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
 SOURCE_WAYPOINT = "source_area_obs"
 ROTATION_STEPS_DEG = (0.1, 0.5, 1.0, 2.0, 5.0)
 JOG_ROTATION_LIMIT_DEG = 45.0
+# 尖点标定平移点动步长（issue #291）：z 高度用户逐档控制，细步防撞
+TIP_TRANSLATION_STEPS_MM = (0.5, 1.0, 2.0, 5.0, 10.0)
 
 
 class VerticalityStage(Enum):
     IDLE = "idle"
     JOGGING = "jogging"
+    TIP_CALIBRATION = "tip_calibration"
     COMPLETE = "complete"
     RECOVERY_REQUIRED = "recovery_required"
 
@@ -47,6 +57,7 @@ class VerticalitySession:
     stage: VerticalityStage = VerticalityStage.IDLE
     start_pose: RobotPose | None = None
     current_pose: RobotPose | None = None
+    tip_presses: list[RobotPose] = field(default_factory=list)
     error: str | None = None
 
 
@@ -78,6 +89,8 @@ class VerticalityCalibrationService:
         self._logger = logger
         # 热路径只读内存快照（同 ΔT_mean 的 current_correction 惯例），确认/删除后刷新
         self._cached_correction = self._store.load()
+        # 工具尖点 t̄ 内存快照（issue #291）：anchor 补偿读取器注入点
+        self._cached_tool_tip = self._store.load_tool_tip()
         marker = self._store.load_session_marker()
         self._session = VerticalitySession(
             stage=VerticalityStage.RECOVERY_REQUIRED if marker else VerticalityStage.IDLE,
@@ -93,6 +106,10 @@ class VerticalityCalibrationService:
         """垂直度校正读取器（robot 合成热路径注入点）；未标定返回 None。"""
         return self._cached_correction
 
+    def current_tool_tip(self):
+        """工具尖点 t̄ 读取器（anchor 补偿注入点，issue #291）；未标定返回 None。"""
+        return self._cached_tool_tip
+
     def status_view(self) -> dict[str, Any]:
         session = self._session
         correction = self._cached_correction
@@ -104,18 +121,27 @@ class VerticalityCalibrationService:
             "rotation_limit_deg": JOG_ROTATION_LIMIT_DEG,
             "boundary_remaining_deg": self._boundary_remaining(),
             "current_pose_rpy_deg": self._current_rpy(),
+            "current_pose_xyz_mm": self._current_xyz_mm(),
             "calibrated": correction is not None,
             "correction_angle_deg": correction.angle_deg if correction is not None else None,
             "reference": (reference or {}).get("reference"),
             "measured_at": (reference or {}).get("measured_at"),
+            "tool_tip": self._store.tool_tip_status(),
+            "tip_press_count": len(session.tip_presses),
+            "tip_translation_steps_mm": list(TIP_TRANSLATION_STEPS_MM),
         }
 
     def is_active(self) -> bool:
-        return self._session.stage in (VerticalityStage.JOGGING, VerticalityStage.RECOVERY_REQUIRED)
+        return self._session.stage in (
+            VerticalityStage.JOGGING,
+            VerticalityStage.TIP_CALIBRATION,
+            VerticalityStage.RECOVERY_REQUIRED,
+        )
 
     def _boundary_remaining(self) -> float | None:
         session = self._session
-        if session.stage is not VerticalityStage.JOGGING or session.start_pose is None or session.current_pose is None:
+        jog_stages = (VerticalityStage.JOGGING, VerticalityStage.TIP_CALIBRATION)
+        if session.stage not in jog_stages or session.start_pose is None or session.current_pose is None:
             return None
         used = quaternion_angle_deg(session.start_pose.quaternion, session.current_pose.quaternion)
         return max(0.0, JOG_ROTATION_LIMIT_DEG - used)
@@ -125,6 +151,13 @@ class VerticalityCalibrationService:
         if pose is None:
             return None
         return [math.degrees(pose.rx), math.degrees(pose.ry), math.degrees(pose.rz)]
+
+    def _current_xyz_mm(self) -> list[float] | None:
+        """当前位姿 XYZ（毫米）：尖点标定 z 控高与压点对拍用。"""
+        pose = self._session.current_pose
+        if pose is None:
+            return None
+        return [pose.x * 1000.0, pose.y * 1000.0, pose.z * 1000.0]
 
     # ─── 会话生命周期 ───
 
@@ -233,6 +266,142 @@ class VerticalityCalibrationService:
             )
         return self.status_view()
 
+    # ─── 尖点标定阶段（issue #291 工具刚体标定：多姿态压固定尖点解 t̄） ───
+    # 安全语义：本阶段零自动运动——start 只切状态、press 只读 GETPOSE，
+    # 一切运动都是用户逐次确认的离散点动（x/y/z 平移 + roll/pitch/yaw 旋转，z 逐档控高）。
+
+    @logged("verticality")
+    async def start_tip_calibration(self, *, scene_confirmed: bool) -> dict[str, Any]:
+        """进入尖点标定：ΔR 确认后、放块并移杯尖到尖点附近。不移动机器人。"""
+        async with self._lock:
+            if self._session.stage is not VerticalityStage.COMPLETE:
+                raise VerticalityCalibrationError("请先完成垂直度调平确认", status_code=409, reason="not_complete")
+            if not scene_confirmed:
+                raise VerticalityCalibrationError(
+                    "请先确认已释放物块、杯尖已移到固定尖点附近", reason="scene_unconfirmed"
+                )
+            try:
+                if self._operation_gate is not None:
+                    self._operation_gate.acquire("verticality")
+            except RobotOperationBusyError as exc:
+                raise VerticalityCalibrationError(str(exc), status_code=409, reason="task_busy") from exc
+            try:
+                self._motion = await self._motion_manager.start_placement()
+                current = await self._robot.get_pose()
+                self._session = VerticalitySession(
+                    stage=VerticalityStage.TIP_CALIBRATION, start_pose=current, current_pose=current
+                )
+                await asyncio.to_thread(self._store.save_session_marker, {"stage": "tip_calibration", "held": False})
+            except BaseException:
+                self._session = VerticalitySession(stage=VerticalityStage.COMPLETE)
+                self._motion = None
+                if self._operation_gate is not None:
+                    self._operation_gate.release("verticality")
+                raise
+        return self.status_view()
+
+    @logged("verticality")
+    async def tip_jog(
+        self,
+        *,
+        axis: str,
+        direction: int,
+        translation_step_mm: float = 1.0,
+        rotation_step_deg: float = 1.0,
+    ) -> dict[str, Any]:
+        """尖点标定点动：x/y/z 平移（z 逐档控高）或 roll/pitch/yaw 旋转（45° 会话边界）。"""
+        async with self._lock:
+            session = self._session
+            if session.stage is not VerticalityStage.TIP_CALIBRATION:
+                raise VerticalityCalibrationError("当前会话不在尖点标定阶段", status_code=409, reason="not_tip_stage")
+            if direction not in (-1, 1):
+                raise VerticalityCalibrationError("direction 必须为 -1 或 1")
+            if self._motion is None:
+                raise VerticalityCalibrationError("运动会话未建立", status_code=409, reason="motion_missing")
+            if axis in ("x", "y", "z"):
+                if translation_step_mm not in TIP_TRANSLATION_STEPS_MM:
+                    raise VerticalityCalibrationError("无效的平移步长")
+                step_m = direction * translation_step_mm / 1000.0
+                deltas = {"x": 0.0, "y": 0.0, "z": 0.0}
+                deltas[axis] = step_m
+                await self._motion.jog_translation(deltas["x"], deltas["y"], deltas["z"])
+            elif axis in ("roll", "pitch", "yaw"):
+                if rotation_step_deg not in ROTATION_STEPS_DEG:
+                    raise VerticalityCalibrationError("无效的旋转步长")
+                current = await self._robot.get_pose()
+                delta_rad = math.radians(direction * rotation_step_deg)
+                deltas = {"roll": 0.0, "pitch": 0.0, "yaw": 0.0}
+                deltas[axis] = delta_rad
+                candidate_q = rpy_to_quaternion(
+                    current.rx + deltas["roll"], current.ry + deltas["pitch"], current.rz + deltas["yaw"]
+                )
+                if (
+                    session.start_pose is not None
+                    and quaternion_angle_deg(candidate_q, session.start_pose.quaternion) > JOG_ROTATION_LIMIT_DEG + 1e-9
+                ):
+                    raise VerticalityCalibrationError(
+                        f"拟执行点动超过 {JOG_ROTATION_LIMIT_DEG:.0f}° 会话安全边界",
+                        status_code=409,
+                        reason="motion_limit",
+                    )
+                await self._motion.jog_rotation(deltas["roll"], deltas["pitch"], deltas["yaw"])
+            else:
+                raise VerticalityCalibrationError("axis 必须为 x/y/z/roll/pitch/yaw")
+            session.current_pose = await self._robot.get_pose()  # 以真值刷新，不在前端累计
+            return self.status_view()
+
+    @logged("verticality")
+    async def tip_press(self) -> dict[str, Any]:
+        """记录一次压点：只读 GETPOSE，不移动机器人。"""
+        async with self._lock:
+            session = self._session
+            if session.stage is not VerticalityStage.TIP_CALIBRATION:
+                raise VerticalityCalibrationError("当前会话不在尖点标定阶段", status_code=409, reason="not_tip_stage")
+            pose = await self._robot.get_pose()
+            session.tip_presses.append(pose)
+        if self._logger is not None:
+            self._logger.log(
+                "verticality",
+                "verticality_tip_press",
+                f"尖点压点已记录（第 {len(session.tip_presses)} 次，至少 3 次且需 roll/pitch 姿态差异）",
+            )
+        return self.status_view()
+
+    @logged("verticality")
+    async def tip_confirm(self) -> dict[str, Any]:
+        """压点集解算 t̄ 并落盘；解算拒绝（姿态退化/残差超限）时不落盘、阶段不变。"""
+        async with self._lock:
+            session = self._session
+            if session.stage is not VerticalityStage.TIP_CALIBRATION:
+                raise VerticalityCalibrationError("当前会话不在尖点标定阶段", status_code=409, reason="not_tip_stage")
+            try:
+                result = solve_tool_tip(session.tip_presses)
+            except ToolTipSolveError as exc:
+                raise VerticalityCalibrationError(str(exc), reason="tip_solve_failed") from exc
+            await asyncio.to_thread(
+                self._store.save_tool_tip,
+                result.tool_tip,
+                presses=result.presses,
+                residual_rms_mm=result.residual_rms_mm,
+            )
+            self._cached_tool_tip = result.tool_tip
+            tip_xy_mm = math.hypot(result.tool_tip[0], result.tool_tip[1]) * 1000.0
+            await asyncio.to_thread(self._store.clear_session_marker)
+            if self._operation_gate is not None:
+                self._operation_gate.release("verticality")
+            self._session = VerticalitySession(stage=VerticalityStage.COMPLETE, current_pose=session.current_pose)
+            self._motion = None
+        if self._on_change is not None:
+            self._on_change()  # t̄ 并入垂直度指纹：失效链同 ΔR（issue #291）
+        if self._logger is not None:
+            self._logger.log(
+                "verticality",
+                "verticality_tip_confirmed",
+                f"工具尖点已落盘（法兰系水平偏移 {tip_xy_mm:.1f}mm，{result.presses} 压点，"
+                f"残差 {result.residual_rms_mm:.2f}mm），相关样本与经验按指纹作废",
+            )
+        return self.status_view()
+
     @logged("verticality")
     async def cancel(self) -> dict[str, Any]:
         async with self._lock:
@@ -244,7 +413,7 @@ class VerticalityCalibrationService:
                 self._session = VerticalitySession()
                 self._motion = None
                 return self.status_view()
-            if self._session.stage is not VerticalityStage.JOGGING:
+            if self._session.stage not in (VerticalityStage.JOGGING, VerticalityStage.TIP_CALIBRATION):
                 raise VerticalityCalibrationError("当前会话不可取消", status_code=409, reason="not_cancellable")
             await asyncio.to_thread(self._store.clear_session_marker)
             if self._operation_gate is not None:

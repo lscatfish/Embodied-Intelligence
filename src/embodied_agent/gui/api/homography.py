@@ -65,6 +65,7 @@ def create_homography_router(
     detection,
     motion=None,
     placement_correction=None,
+    tool_tip_reader=None,
 ) -> APIRouter:
     """创建 Homography 目录管理与扫点会话路由。"""
     router = APIRouter()
@@ -94,6 +95,7 @@ def create_homography_router(
         motion=motion,
         logger=gui.logger,
         catalog=catalog,
+        tool_tip_reader=tool_tip_reader,
     )
 
     @router.get("/calibration/homography/status")

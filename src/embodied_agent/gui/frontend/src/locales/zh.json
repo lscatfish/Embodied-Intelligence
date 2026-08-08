@@ -587,6 +587,20 @@
     "recovery": "后端曾重启",
     "recoveryHint": "点动会话中断。请确认机械臂与现场安全后解除恢复态。",
     "recoveryConfirmed": "已确认现场安全",
-    "keyHint": "键盘：U/O=Roll∓，I/K=Pitch±，J/L=Yaw∓（Yaw 不进入校正量，仅供换面观察）"
+    "keyHint": "键盘：U/O=Roll∓，I/K=Pitch±，J/L=Yaw∓（Yaw 不进入校正量，仅供换面观察）",
+    "toolTip": "工具尖点 t̄",
+    "toolTipUncalibrated": "未标定（anchor 按法兰坐标写图；斜杯对尖会把杯尖偏移烙入地图基准）",
+    "toolTipOffset": "法兰系水平偏移",
+    "tipResidual": "压点残差",
+    "tipStart": "进入尖点标定（解算 t̄）",
+    "tipSceneConfirmed": "我已确认释放物块，杯尖已移到固定尖点附近",
+    "tipStage": "尖点标定中",
+    "tipHint": "用同一固定尖点，以至少 3 个明显不同的姿态（Roll/Pitch 各甩 10° 以上）压点：点动对准尖点后点「记录压点」。本阶段无任何自动运动，每次移动都是单步点动，请盯住机械臂；Z 高度用细步逐档控制。",
+    "translationStep": "平移步长",
+    "livePoseXyz": "当前位置 (X/Y/Z, mm)",
+    "tipPress": "记录压点",
+    "tipPressCount": "已记录压点",
+    "tipConfirm": "解算并保存 t̄",
+    "tipEnd": "跳过尖点标定，直接完成"
   }
 }
