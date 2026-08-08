@@ -29,6 +29,5 @@ tools/<工具名>/
 | `replay_parser/` | 实测数据快照解析器（issue #171）：解析 logs/ 主日志，关联照片 / CAPTURE / 点位 / 标定文件，输出结构化时间线 | lscatfish |
 | `place_verify/` | 放置后复检测量工具（issue #258）：执行端误差量化，往返循环复检，槽内/空区分组统计；落盘 `data/place_verify/` | lscatfish |
 | `vision_error/` | 视觉误差测量工具（issue #255/#257）：自一致性测量（网格走位六色同帧采样）+ 离线重算算法 A/B 对比；落盘 data/vision_error/ | lscatfish |
-| `robot_replay/` | 机器人运动命令序列回放工具：从 timeline.json 提取机械臂命令序列，经 TCP 8888 重放给 VM 上的 Lua robot_tcp_server.aubo（仿真复现） | lscatfish |
 
 各工具的用法见其自身 README.md。
