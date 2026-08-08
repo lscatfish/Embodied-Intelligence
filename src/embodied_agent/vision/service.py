@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import hypot
 
+from embodied_agent.calibration.board_pose import SlotObservation
+from embodied_agent.calibration.compensation import wrap_yaw_deviation_deg
 from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, PURPOSE_TRAY_FLOOR
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.pose import RobotPose
@@ -21,6 +23,8 @@ from embodied_agent.vision.vm_client import VmClient
 
 # 消歧距离阈值（基坐标，米）：已放置方块 20mm 内的同色物体判定为"已放置的方块"
 DISAMBIGUATE_THRESHOLD_M = 0.02
+# 复检块落槽容差（米，issue #273）：检测噪声数 mm 之上、半槽间距（约 42mm）之下
+_CONFIRM_SLOT_TOLERANCE_M = 0.02
 
 
 @dataclass
@@ -60,11 +64,20 @@ class WorldState:
         self.placed: dict[str, str] = {}  # 方块色(中文) -> 托盘色(中文)
         self.placed_positions: list[tuple[float, float]] = []  # 已放置方块的基坐标 (x, y)
         self.mapped: dict[str, tuple[float, float]] = {}  # 建图缓存："B_红"/"T_黄" -> 平均基坐标
+        # 建图框角建档（issue #273）：仅 T_ 槽位（刚性整板）记录，纯旋转移动的触发信号；
+        # B_ 块每局随机摆放，角度无建档意义
+        self.mapped_frame_angles: dict[str, float] = {}
 
     def mark_placed(self, block: BlockObject, tray: TrayObject, tray_base: tuple[float, float]) -> None:
         """放置成功后记录。"""
         self.placed[to_zh(block.color)] = to_zh(tray.color)
         self.placed_positions.append(tray_base)
+
+    def mark_occupied(self, block: BlockObject, tray: TrayObject) -> None:
+        """只记占用、不记位置：复检 FAILED 的保护语义——目标位不再被后续步骤触碰，
+        但不写入 placed_positions（放置位置未知，写入即毒化「就近已放置排除」，
+        2026-08-07 连锁失败实锤，issue #273）。"""
+        self.placed[to_zh(block.color)] = to_zh(tray.color)
 
     def is_occupied(self, tray_color: str) -> bool:
         """目标托盘是否已被（自己）放置的方块占用。"""
@@ -74,18 +87,49 @@ class WorldState:
         """某基坐标是否靠近已放置方块（用于排除同色误检）。"""
         return any((base_xy[0] - px) ** 2 + (base_xy[1] - py) ** 2 < threshold**2 for px, py in self.placed_positions)
 
-    def set_mapped(self, key: str, base_xy: tuple[float, float]) -> None:
-        """写入建图平均位置。key: "B_红"（方块）或 "T_黄"（托盘）。"""
+    def set_mapped(self, key: str, base_xy: tuple[float, float], *, frame_angle_deg: float | None = None) -> None:
+        """写入建图平均位置。key: "B_红"（方块）或 "T_黄"（托盘）。框角建档可选。"""
         self.mapped[key] = base_xy
+        if frame_angle_deg is None:
+            self.mapped_frame_angles.pop(key, None)
+        else:
+            self.mapped_frame_angles[key] = frame_angle_deg
 
     def mapped_xy(self, key: str) -> tuple[float, float] | None:
         return self.mapped.get(key)
+
+    def mapped_frame_angle(self, key: str) -> float | None:
+        """建图框角建档值（mod 90 折叠规范角，度）；未建档返回 None。"""
+        return self.mapped_frame_angles.get(key)
+
+    def tray_constellation(self) -> dict:
+        """T_ 槽位建图先验 → constellation（tray_key 英文键 SlotObservation），板位姿跟随用。"""
+        constellation = {}
+        for key, xy in self.mapped.items():
+            if not key.startswith("T_"):
+                continue
+            constellation[f"T_{to_en(key.removeprefix('T_'))}"] = SlotObservation(
+                x_m=xy[0], y_m=xy[1], frame_angle_deg=self.mapped_frame_angles.get(key)
+            )
+        return constellation
+
+    def apply_board_transform(self, transform) -> None:
+        """板位姿跟随：T_ 先验位置随 M 变换、框角按真实 Δθ 叠加后 mod 90 折叠（ADR 0011）。"""
+        for key in [key for key in self.mapped if key.startswith("T_")]:
+            new_xy = transform.apply_point(*self.mapped[key])
+            angle = self.mapped_frame_angles.get(key)
+            self.set_mapped(
+                key,
+                new_xy,
+                frame_angle_deg=None if angle is None else wrap_yaw_deviation_deg(angle + transform.rotation_deg),
+            )
 
     def reset(self) -> None:
         """清空（新一局装配开始前调用）。"""
         self.placed.clear()
         self.placed_positions.clear()
         self.mapped.clear()
+        self.mapped_frame_angles.clear()
 
 
 class VisionService:
@@ -358,19 +402,42 @@ class VisionService:
         waypoint: str,
         layer: str | None = None,
         purpose: str | None = None,
+        block_color: str | None = None,
+        expected_xy: tuple[float, float] | None = None,
     ) -> bool:
-        """放置后复测：T_ 色块被遮挡/消失 = 放置成功；仍清晰可见 = 疑似未放上。
+        """放置后复测。
 
+        OpenCV 后端且给出块色与预期槽位（issue #273 复检升级）：验证「块落在预期
+        槽位」——在槽位容差内 = 成功；检出但在别处 = 误放失败（位置真相，不重试）；
+        未检出 = 双帧复核皆空才判失败。
+        否则维持旧口径：T_ 色块被遮挡/消失 = 放置成功；仍清晰可见 = 疑似未放上。
         空检出双帧确认（issue #193）：放置确认与托盘检测共用的检测器并不稳健，
         单帧漏检会把"放置失败"误判为成功（带块上移/空中掉落场景的复检盲区）。
-        首帧空检出时重拍一帧复核，两帧皆空才判成功；复核帧检出托盘则维持
-        失败结论。首帧即检出（失败路径）不多拍，零额外耗时。
         """
+        if self._opencv_backend is not None and block_color is not None and expected_xy is not None:
+            return await self._confirm_block_in_slot(
+                block_color, capture_pose, waypoint=waypoint, expected_xy=expected_xy
+            )
         tray = await self.find_tray(tray_color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
         if tray is not None:
             return False
         retry = await self.find_tray(tray_color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
         return retry is None
+
+    async def _confirm_block_in_slot(
+        self, block_color: str, capture_pose: RobotPose, *, waypoint: str, expected_xy: tuple[float, float]
+    ) -> bool:
+        """块落槽验证（块顶层用途，与补偿会话复检同层口径）：同色块一局仅一块，位置即结论。"""
+        for _ in range(2):
+            batches = await self._opencv_backend.detect_colors(
+                [block_color], waypoint, capture_pose, purpose=PURPOSE_TRAY_BLOCK_TOP
+            )
+            objects = batches[block_color].objects
+            if not objects:
+                continue  # 空检出：重拍一帧复核（单帧漏检不误判）
+            nearest = min(objects, key=lambda obj: hypot(obj.x - expected_xy[0], obj.y - expected_xy[1]))
+            return hypot(nearest.x - expected_xy[0], nearest.y - expected_xy[1]) <= _CONFIRM_SLOT_TOLERANCE_M
+        return False
 
     # ─── 标定热更新（九点标定完成/删层/切默认后由路由调用） ───
 

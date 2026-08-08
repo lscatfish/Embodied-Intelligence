@@ -63,6 +63,10 @@ def _build_correction_provider(robot, catalog_root=None):
             estimator = comp_state.estimator
             global_deviation = estimator.global_deviation() if comp_state.global_active else zero
             tray_deviation = estimator.tray_deviation(tray_key) if comp_state.tray_active else zero
+            # 板 yaw 偏移（issue #273，ADR 0011）：与生产 provider 同口径——wrap90 折叠
+            # 施加、独立于全局层开关、随 yaw 通道安全阀关闭
+            if comp_state.yaw_active:
+                global_deviation = global_deviation + comp_state.board_yaw_deviation()
         return PlacementCorrectionStack(
             placement_correction=placement_correction,
             global_compensation=global_deviation,

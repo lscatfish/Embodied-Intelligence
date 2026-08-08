@@ -1,0 +1,361 @@
+"""板位姿跟随（issue #273，ADR 0011）：三信号触发 → 全板观测 → 跟随/中止 + 失败不毒化。
+
+覆盖：位置偏离/框角跳变/同色歧义三触发器；constellation 一致跟随（先验+补偿同步）；
+误识别现形与特征不足两种中止（不放置、不毒化 WorldState）；confirm FAILED 不再毒化。
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+import pytest
+
+from embodied_agent.agent.tasks.assembly_step import (
+    AssemblyStepExecutor,
+    AssemblyStepFailure,
+)
+from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
+from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
+from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.vision.colors import to_en
+from embodied_agent.vision.models import BlockObject, TrayObject
+from embodied_agent.vision.service import SelectionCandidate, VisionSelectionResult
+
+# 复用 test_assembly_step_order 的 Mock 群（tests/agent 目录入 sys.path）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_assembly_step_order import (  # noqa: E402
+    SOURCE_POSE,
+    TARGET_POSE,
+    RecordingRobot,
+    StepCtx,
+    make_motion,
+)
+
+# 六槽整板建图先验：2 行 × 3 列，槽距 85mm，框角建档 5°
+_TRAY_PRIORS = {
+    "T_红": (0.30, 0.40),
+    "T_橙": (0.385, 0.40),
+    "T_黄": (0.47, 0.40),
+    "T_绿": (0.30, 0.485),
+    "T_蓝": (0.385, 0.485),
+    "T_紫": (0.47, 0.485),
+}
+_FRAME_ANGLE = 5.0
+
+
+class BoardFakeVision:
+    """目标区视觉 fake：单色选择结果与全板观测数据均可注入。"""
+
+    def __init__(
+        self,
+        *,
+        tray: TrayObject | None,
+        candidates: list[TrayObject] | None = None,
+        board: dict[str, list[TrayObject]] | None = None,
+        placed_ok: bool = True,
+    ):
+        self._tray = tray
+        self._candidates = candidates if candidates is not None else ([tray] if tray is not None else [])
+        self._board = board or {}
+        self._placed_ok = placed_ok
+        self.multi_calls = 0
+
+    async def find_tray_detailed(self, color, pose, *, waypoint):
+        candidates = [
+            SelectionCandidate(index=index, obj=obj, pixel=None) for index, obj in enumerate(self._candidates)
+        ]
+        return VisionSelectionResult(selected=self._tray, candidates=candidates, selection_reason="mock")
+
+    async def find_block_detailed(self, color, pose, *, waypoint):
+        block = BlockObject(x=0.34, y=-0.21, z=0.10, angle=0.0, color=color, capture_pose=SOURCE_POSE)
+        return VisionSelectionResult(selected=block, candidates=[], selection_reason="mock")
+
+    async def detect_trays_multi(self, colors, pose, *, waypoint):
+        self.multi_calls += 1
+        return {color: self._board.get(color, []) for color in colors}
+
+    async def confirm_placed(self, color, pose, *, waypoint, **_kwargs):
+        return self._placed_ok
+
+    def base_position(self, obj):
+        return (obj.x, obj.y)
+
+
+class FakeCompensation:
+    """补偿服务 fake：记录跟随与锚点调用（只伪造 I/O，不重写业务算法）。"""
+
+    def __init__(self, anchor=None):
+        self._anchor = anchor
+        self.follows: list = []
+        self.anchor_calls: list = []
+
+    @property
+    def board_anchor(self):
+        return self._anchor
+
+    async def set_board_anchor(self, anchor, *, reason):
+        self._anchor = anchor
+        self.anchor_calls.append(reason)
+
+    async def apply_board_follow(self, transform, observed_anchor):
+        self.follows.append(transform)
+        self._anchor = observed_anchor
+
+
+def _tray(color: str, x: float, y: float, angle: float = _FRAME_ANGLE) -> TrayObject:
+    return TrayObject(x=x, y=y, z=0.10, angle=angle, color=color, capture_pose=TARGET_POSE)
+
+
+def _board_at(*, dx: float = 0.0, dy: float = 0.0, angle: float = _FRAME_ANGLE) -> dict[str, list[TrayObject]]:
+    """全板观测：六槽位于 先验 + (dx, dy) 处（平移场景）。键为中文色（检测口径）。"""
+    return {
+        key.removeprefix("T_"): [_tray(key.removeprefix("T_"), xy[0] + dx, xy[1] + dy, angle)]
+        for key, xy in _TRAY_PRIORS.items()
+    }
+
+
+def _board_rotated(rotation_deg: float) -> dict[str, list[TrayObject]]:
+    """全板观测（独立真值）：整板绕板心旋转，槽位与框角随动（物理一致）。"""
+    cx = sum(xy[0] for xy in _TRAY_PRIORS.values()) / 6
+    cy = sum(xy[1] for xy in _TRAY_PRIORS.values()) / 6
+    theta = math.radians(rotation_deg)
+    cos_t, sin_t = math.cos(theta), math.sin(theta)
+    board = {}
+    for key, (x, y) in _TRAY_PRIORS.items():
+        color = key.removeprefix("T_")
+        rx, ry = x - cx, y - cy
+        board[color] = [
+            _tray(color, cx + rx * cos_t - ry * sin_t, cy + rx * sin_t + ry * cos_t, _FRAME_ANGLE + rotation_deg)
+        ]
+    return board
+
+
+def _slot_rotated(key: str, rotation_deg: float) -> tuple[float, float]:
+    """单槽绕板心旋转后的位置（与 _board_rotated 同真值）。"""
+    cx = sum(xy[0] for xy in _TRAY_PRIORS.values()) / 6
+    cy = sum(xy[1] for xy in _TRAY_PRIORS.values()) / 6
+    theta = math.radians(rotation_deg)
+    rx, ry = _TRAY_PRIORS[key][0] - cx, _TRAY_PRIORS[key][1] - cy
+    return (cx + rx * math.cos(theta) - ry * math.sin(theta), cy + rx * math.sin(theta) + ry * math.cos(theta))
+
+
+def _make_ctx(*, tray, candidates=None, board=None, placed_ok=True, anchor=None):
+    robot = RecordingRobot()
+    vision = BoardFakeVision(tray=tray, candidates=candidates, board=board, placed_ok=placed_ok)
+    ctx = StepCtx(robot, vision)
+    for key, xy in _TRAY_PRIORS.items():
+        ctx.world.set_mapped(key, xy, frame_angle_deg=_FRAME_ANGLE)
+    compensation = FakeCompensation(anchor=anchor)
+    ctx.board_follow = BoardPoseFollower(ctx, compensation)
+    return ctx, compensation
+
+
+class TestPositionDeviationTrigger:
+    @pytest.mark.asyncio
+    async def test_board_moved_follows_and_places(self):
+        """板平移 30mm：位置偏离触发 → 全板观测一致 → 跟随（先验+补偿同步），照常放置。"""
+        tray = _tray("黄", 0.47 + 0.03, 0.40)
+        ctx, compensation = _make_ctx(tray=tray, board=_board_at(dx=0.03))
+
+        result = await AssemblyStepExecutor(ctx).execute(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+        )
+
+        assert result.success is True
+        assert len(compensation.follows) == 1
+        assert compensation.follows[0].dx_m == pytest.approx(0.03, abs=0.005)
+        # 建图先验随 M 更新
+        assert ctx.world.mapped_xy("T_黄")[0] == pytest.approx(0.50, abs=0.005)
+        assert ctx.world.placed == {"红": "黄"}
+
+    @pytest.mark.asyncio
+    async def test_no_trigger_no_observation(self):
+        """选中位置/框角都在容差内：无触发、零观测开销。"""
+        tray = _tray("黄", 0.47, 0.40)
+        ctx, compensation = _make_ctx(tray=tray, board=_board_at())
+
+        result = await AssemblyStepExecutor(ctx).execute(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+        )
+
+        assert result.success is True
+        assert ctx.vision.multi_calls == 0
+        assert compensation.follows == []
+
+
+class TestAbortOutcomes:
+    @pytest.mark.asyncio
+    async def test_misidentification_aborts_without_poisoning(self):
+        """残留块冒充（89mm 实锤场景）：全板观测显示板未动、选中候选不在板几何上
+        → 中止该步，不放置、不写 WorldState、补偿不跟随。"""
+        residual = _tray("黄", 0.47 + 0.089, 0.40)  # 残留在邻槽的块被当成黄托盘
+        ctx, compensation = _make_ctx(tray=residual, board=_board_at())  # 全板观测：板未动
+
+        result = await AssemblyStepExecutor(ctx).execute(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+        )
+
+        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
+        assert result.success is False
+        assert "pick" not in ctx.robot.calls
+        assert "place" not in ctx.robot.calls
+        assert ctx.world.placed == {}
+        assert ctx.world.placed_positions == []
+        assert compensation.follows == []
+
+    @pytest.mark.asyncio
+    async def test_insufficient_features_aborts(self):
+        """全板观测只检到 2 槽（遮挡）：无法重建 → 中止该步，不勉强估计。"""
+        tray = _tray("黄", 0.47 + 0.03, 0.40)
+        partial = {color: objects for color, objects in _board_at(dx=0.03).items() if color in ("红", "橙")}
+        ctx, compensation = _make_ctx(tray=tray, board=partial)
+
+        result = await AssemblyStepExecutor(ctx).execute(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+        )
+
+        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
+        assert "place" not in ctx.robot.calls
+        assert compensation.follows == []
+
+
+class TestAmbiguityTrigger:
+    @pytest.mark.asyncio
+    async def test_ambiguity_resolved_by_constellation(self):
+        """同色多候选（真槽 + 40mm 外残留块）：歧义触发 → 全板观测裁决出在板几何上的真槽。"""
+        true_slot = _tray("黄", 0.47, 0.40)
+        residual = _tray("黄", 0.47 + 0.04, 0.40)
+        ctx, _ = _make_ctx(
+            tray=residual,  # 既有消歧取先验最近者之外的候选时可能选中残留块
+            candidates=[residual, true_slot],
+            board=_board_at(),
+        )
+
+        result = await AssemblyStepExecutor(ctx).execute(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+        )
+
+        assert result.success is True
+        # 裁决后放置目标 = 真槽位置（placed_positions 记录的是裁决后的托盘位置）
+        assert ctx.world.placed_positions[-1] == pytest.approx((0.47, 0.40), abs=1e-9)
+
+
+class TestFrameAngleTrigger:
+    @pytest.mark.asyncio
+    async def test_frame_angle_jump_triggers_follow(self):
+        """纯旋转（板绕心转 4°，槽位偏移 ~7mm < 25mm 位置触发器失明）：框角跳变触发跟随。"""
+        x, y = _slot_rotated("T_黄", 4.0)
+        tray = _tray("黄", x, y, angle=_FRAME_ANGLE + 4.0)
+        ctx, compensation = _make_ctx(tray=tray, board=_board_rotated(4.0))
+
+        result = await AssemblyStepExecutor(ctx).execute(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+        )
+
+        assert result.success is True
+        assert len(compensation.follows) == 1
+        assert compensation.follows[0].rotation_deg == pytest.approx(4.0, abs=1.0)
+        # 先验框角随 M 折叠更新
+        assert ctx.world.mapped_frame_angle("T_黄") == pytest.approx(_FRAME_ANGLE + 4.0, abs=1.0)
+
+
+class TestAbortSpeech:
+    @pytest.mark.asyncio
+    async def test_abort_speech_names_reason(self):
+        """中止播报带明确原因（误识别现形），不只笼统「位姿不确定」。"""
+        residual = _tray("黄", 0.47 + 0.089, 0.40)
+        ctx, _ = _make_ctx(tray=residual, board=_board_at())
+        runner = AssemblyTaskRunner(ctx)
+
+        ok = await runner._execute_one(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=make_motion(ctx)
+        )
+
+        assert ok is False
+        assert any("疑似误识别" in text for text in ctx.speech.spoken)
+
+
+class TestGameStartAlignment:
+    """开局锚点对齐（issue #273）：板在开局前被重摆时，补偿经验先对齐再生产。"""
+
+    @staticmethod
+    def _anchor_at(*, dx: float = 0.0):
+        from embodied_agent.calibration.board_pose import SlotObservation
+
+        return {
+            f"T_{to_en(key.removeprefix('T_'))}": SlotObservation(
+                x_m=xy[0] + dx, y_m=xy[1], frame_angle_deg=_FRAME_ANGLE
+            )
+            for key, xy in _TRAY_PRIORS.items()
+        }
+
+    @pytest.mark.asyncio
+    async def test_aligns_when_board_moved_before_game(self):
+        """板在开局前平移 40mm：建图是新的、锚点是旧的 → 比对出 M → 补偿跟随对齐。"""
+        tray = _tray("黄", 0.47 + 0.04, 0.40)
+        ctx, compensation = _make_ctx(tray=tray, board=_board_at(), anchor=self._anchor_at(dx=-0.04))
+
+        result = await ctx.board_follow.align_at_game_start()
+
+        assert result == "aligned"
+        assert len(compensation.follows) == 1
+        assert compensation.follows[0].dx_m == pytest.approx(0.04, abs=0.005)
+
+    @pytest.mark.asyncio
+    async def test_bootstrap_when_anchor_missing(self):
+        """无锚点（v3 旧经验）：按「板未动」默认假设以首局建图自举锚点。"""
+        tray = _tray("黄", 0.47, 0.40)
+        ctx, compensation = _make_ctx(tray=tray, board=_board_at(), anchor=None)
+
+        result = await ctx.board_follow.align_at_game_start()
+
+        assert result == "bootstrap"
+        assert compensation.board_anchor is not None
+        assert len(compensation.board_anchor) == 6
+        assert compensation.follows == []
+
+    @pytest.mark.asyncio
+    async def test_noop_when_consistent(self):
+        """锚点与建图一致：无事件、无跟随、无审计噪音。"""
+        tray = _tray("黄", 0.47, 0.40)
+        ctx, compensation = _make_ctx(tray=tray, board=_board_at(), anchor=self._anchor_at())
+
+        result = await ctx.board_follow.align_at_game_start()
+
+        assert result == "noop"
+        assert compensation.follows == []
+
+    @pytest.mark.asyncio
+    async def test_failed_when_unreconstructable(self):
+        """锚点与建图几何矛盾（对半分裂）：诚实声明失败，不勉强对齐。"""
+        tray = _tray("黄", 0.47, 0.40)
+        anchor = self._anchor_at()
+        # 锚点三个槽平移 60mm、三个不动：与新建图（未动）对半矛盾
+        for key in ("T_RED", "T_ORANGE", "T_YELLOW"):
+            slot = anchor[key]
+            anchor[key] = type(slot)(x_m=slot.x_m + 0.06, y_m=slot.y_m, frame_angle_deg=slot.frame_angle_deg)
+        ctx, compensation = _make_ctx(tray=tray, board=_board_at(), anchor=anchor)
+
+        result = await ctx.board_follow.align_at_game_start()
+
+        assert result == "failed"
+        assert compensation.follows == []
+
+
+class TestMarkPlacedFix:
+    @pytest.mark.asyncio
+    async def test_failed_confirmation_does_not_poison_world(self):
+        """复检 FAILED：占用保护保留（目标位不再触碰），但不写 placed_positions——
+        位置未知，写入即毒化「就近已放置排除」（issue #273 修复失败也毒化）。"""
+        tray = _tray("黄", 0.47, 0.40)
+        ctx, _ = _make_ctx(tray=tray, board=_board_at(), placed_ok=False)
+
+        result = await AssemblyStepExecutor(ctx).execute(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+        )
+
+        assert result.failure is AssemblyStepFailure.PLACEMENT_FAILED
+        assert ctx.world.is_occupied("黄")
+        assert ctx.world.placed_positions == []

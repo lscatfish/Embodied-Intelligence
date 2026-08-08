@@ -19,9 +19,8 @@
 拍摄路径换序（issue #188）后业务 CAPTURE 事件序变为：任务卡 → 建图段 →
 每步 [托盘照, 物块照, 复测照]；录制顺序是 [物块照, 托盘照, 复测照]，装载回放池时
 按新序列重剪（load_replay_pool 的 order 参数），照片内容不变、仅喂图顺序换序。
-confirm_placed 空检出双帧确认（issue #193）后每步复测拍两帧：6 张复测照经
-load_replay_pool 的 repeat_filenames 各喂两次（重排后与托盘照不相邻，显式按文件名
-指定而非位置推断），录制场景两帧间静态，同照喂两次即忠实回放。
+复检升级为块落槽验证（issue #273）后每步复测只拍一帧：首帧检出块即定结论
+（仅块未检出时才补拍复核帧，本回放正常路径不触发），#193 双帧喂图随之退役。
 站位外循环 + 一图多色建图（issue #208）后建图段每站位只拍一张：每区 obs+left 两张
 （right 被 #187 去重），共 4 张——按业务站位序取各站位首张录制照，其余 20 张
 "每色每站位一张"的冗余录制照经 load_replay_pool 的 drop_filenames 剔除
@@ -97,7 +96,7 @@ EXPECTED_PLACED = {"橙": "绿", "绿": "黄", "红": "紫", "紫": "红", "黄"
 # confirm_placed 空检出双帧确认（issue #193）后每步复测拍两帧 → 6 张复测照各喂两次 +6
 _RECORDED_CAPTURES = 43  # 过滤后录制照片：1 任务卡 + 24 建图 + 18 抓放复测
 _MAPPING_STATION_WAYPOINTS = ["source_area_obs", "source_area_left", "target_area_obs", "target_area_left"]
-EXPECTED_CAPTURES = 29  # 池消费数：1 任务卡 + 4 建图（issue #208）+ 18 抓放复测 + 6 复测双帧
+EXPECTED_CAPTURES = 23  # 池消费数：1 任务卡 + 4 建图（issue #208）+ 18 抓放复测（#273 复检升级后单帧）
 _STEP_CAPTURES = 18  # 6 步 × [托盘照, 物块照, 复测照]（issue #188 换序后的新序列）
 
 
@@ -125,15 +124,15 @@ def _dedup_skipped_waypoints() -> set[str]:
     return skipped
 
 
-def _reordered_capture_order() -> tuple[list[str], set[str], set[str]]:
-    """按业务新 CAPTURE 事件序重剪回放池：返回 (重排后文件名序, 复测双帧照, 剔除的冗余建图照)。
+def _reordered_capture_order() -> tuple[list[str], set[str]]:
+    """按业务新 CAPTURE 事件序重剪回放池：返回 (重排后文件名序, 剔除的冗余建图照)。
 
     任务卡不变；建图段（issue #208 站位外循环 + 一图多色）每站位只拍一张——按业务站位
     访问序（source obs/left → target obs/left）取各站位首张录制照，其余 20 张同色冗余照
     经 drop_filenames 剔除；抓放复测段（末尾 18 张）每步录制序 [物块照, 托盘照, 复测照]
-    重剪为新业务序 [托盘照, 物块照, 复测照]。双帧确认（issue #193）下业务每步实际消费
-    [托盘照, 物块照, 复测照, 复测照]：复测照显式按文件名标记喂两次——重排后它与本步
-    托盘照不再相邻，不能用"连续同点位"位置推断（会错喂下一步的托盘照且漏掉末步）。
+    重剪为新业务序 [托盘照, 物块照, 复测照]。复检升级为块落槽验证（issue #273）后业务
+    每步实际消费 [托盘照, 物块照, 复测照]——首帧检出块即定结论，不再喂第二帧
+    （旧 #193 双帧确认的 repeat_filenames 随之退役）。
     """
     skip = _dedup_skipped_waypoints()
     timeline = json.loads((DATASET / "timeline.json").read_text(encoding="utf-8"))
@@ -152,7 +151,6 @@ def _reordered_capture_order() -> tuple[list[str], set[str], set[str]]:
     drop_filenames = {p["filename"] for p in mapping} - {p["filename"] for p in kept_mapping}
     assert len(drop_filenames) == 20  # 24 张建图录制照只留 4 张（每站位首张）
     reordered = [card, *kept_mapping]
-    retest_filenames: set[str] = set()
     for i in range(0, _STEP_CAPTURES, 3):
         block, tray, retest = steps[i : i + 3]
         assert block["waypoint"] == "source_area_obs", f"录制序假设破坏（物块照）: {block}"
@@ -160,8 +158,7 @@ def _reordered_capture_order() -> tuple[list[str], set[str], set[str]]:
             f"录制序假设破坏（托盘/复测照）: {tray}, {retest}"
         )
         reordered.extend([tray, block, retest])
-        retest_filenames.add(retest["filename"])
-    return [p["filename"] for p in reordered], retest_filenames, drop_filenames
+    return [p["filename"] for p in reordered], drop_filenames
 
 
 def _lm_studio_up() -> bool:
@@ -217,13 +214,12 @@ async def replay_stack(tmp_path):
     vm_server = smoke.VmSmokeServer(
         ("127.0.0.1", 0), smoke.Scene({}), "block", image_dir=str(image_dir), backend="opencv"
     )
-    capture_order, retest_filenames, drop_filenames = _reordered_capture_order()
+    capture_order, drop_filenames = _reordered_capture_order()
     pool_state = load_replay_pool(
         vm_server,
         DATASET,
         skip_waypoints=_dedup_skipped_waypoints(),
         drop_filenames=drop_filenames,  # 一图多色建图后同站位只拍一张（issue #208）
-        repeat_filenames=retest_filenames,  # 复测照双帧确认各喂两次（issue #193）
         order=capture_order,
     )
     assert pool_state["total"] == EXPECTED_CAPTURES
