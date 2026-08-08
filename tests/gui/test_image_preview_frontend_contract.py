@@ -38,3 +38,19 @@ def test_mobile_history_keeps_independent_height_limit() -> None:
 
     assert ".image-workspace { grid-template-columns: 1fr; grid-template-rows: auto auto auto; height: auto; min-height: 430px; }" in source
     assert "max-height: 280px" in source
+
+
+def test_successful_image_load_clears_stale_error_state() -> None:
+    source = _IMAGE_PREVIEW.read_text(encoding="utf-8")
+
+    assert '@load="onImageLoad"' in source
+    assert "onImageLoad()" in source
+    assert "this.imageError = false" in source
+    assert "imageUrl() { this.imageError = false }" in source
+
+
+def test_detection_marks_reuse_shared_high_contrast_canvas_helpers() -> None:
+    source = _IMAGE_PREVIEW.read_text(encoding="utf-8")
+
+    assert "drawDetectionPolygon" in source
+    assert "drawOutlinedLabel" in source

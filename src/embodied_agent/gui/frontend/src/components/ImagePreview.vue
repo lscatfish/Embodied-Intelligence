@@ -16,7 +16,7 @@
     <template v-else>
       <div class="viewer">
         <div v-if="selected" class="media" @click="zoomed = true">
-          <img ref="image" :src="imageUrl" @load="draw" @error="imageError = true" />
+          <img ref="image" :src="imageUrl" @load="onImageLoad" @error="onImageError" />
           <canvas ref="canvas"></canvas>
           <span v-if="imageError" class="image-error">图片已不可用</span>
         </div>
@@ -36,6 +36,8 @@
 </template>
 
 <script>
+import { drawDetectionPolygon, drawOutlinedLabel } from '../utils/canvasOverlay.js'
+
 const COLORS = { 红: '#ef4444', 橙: '#f97316', 黄: '#eab308', 绿: '#22c55e', 蓝: '#3b82f6', 紫: '#a855f7' }
 const COLOR_KEYS = { 红: 'red', 橙: 'orange', 黄: 'yellow', 绿: 'green', 蓝: 'blue', 紫: 'purple' }
 const TERMINAL_TONES = { completed: 'success', failed: 'error', stopped: 'warning' }
@@ -86,12 +88,15 @@ export default {
       })
     },
   },
-  watch: { records: { deep: true, handler(records, previous) { const latest = records.at(-1); if (!latest) return; if (this.followLatest || !this.selectedId) this.selectedId = latest.record_id; else if (!previous || latest.record_id !== previous.at(-1)?.record_id) this.newCount += 1; this.$nextTick(this.draw) } } },
+  watch: {
+    imageUrl() { this.imageError = false },
+    records: { deep: true, handler(records, previous) { const latest = records.at(-1); if (!latest) return; if (this.followLatest || !this.selectedId) this.selectedId = latest.record_id; else if (!previous || latest.record_id !== previous.at(-1)?.record_id) this.newCount += 1; this.$nextTick(this.draw) } },
+  },
   mounted() { window.addEventListener('resize', this.draw) },
   beforeUnmount() { window.removeEventListener('resize', this.draw) },
   methods: {
     select(id) { this.selectedId = id; this.followLatest = false; this.newCount = 0; this.imageError = false },
-    follow() { const latest = this.records.at(-1); if (latest) this.selectedId = latest.record_id; this.followLatest = true; this.newCount = 0 },
+    follow() { const latest = this.records.at(-1); if (latest) this.selectedId = latest.record_id; this.followLatest = true; this.newCount = 0; this.imageError = false },
     formatTime(value) { return new Date(value).toLocaleTimeString() },
     status(record) { return { raw_only: '原图', detecting: '识别中', detected: '已识别', no_detections: '未检出', detection_failed: '识别失败' }[record.status] || record.status },
     selectionLabel(value) { return { selected: '已选', candidate: '候选', excluded: '已排除' }[value] || '候选' },
@@ -100,13 +105,38 @@ export default {
       const key = COLOR_KEYS[value]
       return key ? this.$t(`imagePreview.activity.colors.${key}`) : value
     },
+    onImageLoad() { this.imageError = false; this.draw() },
+    onImageError() { this.imageError = true },
     draw() { this.drawOn(this.$refs.image, this.$refs.canvas) },
     drawZoom() { this.drawOn(this.$refs.zoomImage, this.$refs.zoomCanvas) },
     drawOn(image, canvas) {
       if (!image || !canvas || !this.selected || !image.naturalWidth) return
       const rect = image.getBoundingClientRect(); canvas.width = rect.width; canvas.height = rect.height; canvas.style.width = `${rect.width}px`; canvas.style.height = `${rect.height}px`
       const ctx = canvas.getContext('2d'); ctx.clearRect(0, 0, canvas.width, canvas.height); const sx = rect.width / image.naturalWidth; const sy = rect.height / image.naturalHeight
-      for (const item of this.selected.detections || []) { const corners = item.corners_px; if (!corners || corners.length !== 4) continue; const color = item.selection === 'excluded' ? '#9ca3af' : (COLORS[item.color] || '#ef4444'); ctx.save(); ctx.setLineDash(item.selection === 'excluded' ? [6, 4] : []); ctx.strokeStyle = color; ctx.lineWidth = item.selection === 'selected' ? 4 : 2; ctx.beginPath(); ctx.moveTo(corners[0][0] * sx, corners[0][1] * sy); for (let i = 1; i < 4; i++) ctx.lineTo(corners[i][0] * sx, corners[i][1] * sy); ctx.closePath(); ctx.stroke(); ctx.fillStyle = color + '22'; ctx.fill(); ctx.setLineDash([]); ctx.fillStyle = color; ctx.font = '13px sans-serif'; ctx.fillText(`${item.color}·${this.selectionLabel(item.selection)}`, corners[0][0] * sx, Math.max(14, corners[0][1] * sy - 4)); ctx.restore() }
+      for (const item of this.selected.detections || []) {
+        const corners = item.corners_px
+        if (!corners || corners.length !== 4) continue
+        const selected = item.selection === 'selected'
+        const excluded = item.selection === 'excluded'
+        const color = excluded ? '#6b7280' : (COLORS[item.color] || '#ef4444')
+        drawDetectionPolygon(ctx, corners, {
+          scaleX: sx,
+          scaleY: sy,
+          strokeStyle: color,
+          lineWidth: selected ? 5 : 3,
+          fillStyle: color + (selected ? '55' : '26'),
+          lineDash: excluded ? [8, 5] : [],
+          outlineStyle: '#ffffff',
+          outlineWidth: 1.5,
+        })
+        drawOutlinedLabel(
+          ctx,
+          `${item.color}·${this.selectionLabel(item.selection)}`,
+          corners[0][0] * sx + 5,
+          Math.max(17, corners[0][1] * sy + 17),
+          { font: 'bold 13px sans-serif', outlineWidth: 4 },
+        )
+      }
     },
   },
 }

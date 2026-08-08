@@ -28,13 +28,15 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 - 字段名以后端 Pydantic 模型与 `push_*` 的 payload 为单一事实来源，前端照抄。
 - 例外：`/api/debug/*` 路由不在本目录，在 `src/embodied_agent/debug/`（`create_debug_router`）；前端同样在 `api.js` 中。
 
-### 首页当前任务图片流（issue #294 / #299）
+### 首页当前任务图片流（issue #294 / #299 / #301）
 
 - `HomeView.vue` 在挂载时通过 `api.getTaskImagePreview()` 恢复包含 `activity` 的快照，并监听 `task_image.snapshot` / `task_image.upsert` / `task_image.activity`，按会话与 revision 合并图片和当前工作增量；`ImagePreview.vue` 接收该会话，左侧显示当前原图与 canvas 框，右侧显示本轮图片历史和检测详情。默认跟随最新图片；人工选择历史项后暂停跟随，点击“回到最新”恢复，但顶部始终显示实时工作状态而非历史图片对应阶段。
 - `ImagePreview.vue` 顶部状态栏横跨大图与历史栏，按稳定 `activity.code` / `params` 在前端提供中英文业务动作，任务二显示当前指令 `step/total` 和进度条，并显示最近一次跳过原因。`completed` / `failed` / `stopped` 终态保留在本轮会话快照中，直到下一任务创建新会话；旧的独立 `TaskProgress.vue` 已删除，首页不再同时维护第二套进度状态。
 - 当前工作状态由 `TaskImagePresentationService` 在 GUI 展示层只读投影既有 agent、motion、AI 与 speech 结构化日志、Agent 状态迁移、既有任务二进度及视觉图片阶段；`GuiServer.push_log` / `push_state` / `push_progress` 仅把原有事件交给该服务消费，不修改任务对象、装配步骤或运动流程的业务调用顺序，也不向业务调用前后插入状态回调。
 - 每次 Agent 任务启动都会替换为新会话，旧会话记录不再出现在首页；任务结束后本轮记录保留到下一次任务启动。首页空闲时显示等待状态，不从 `/api/images` 或图片目录混入标定、调试或旧任务图片。
 - 展示旁路复用同一次 OpenCV 已有 CAPTURE 和检测证据，不触发额外检测，也不影响定位、消歧、放置确认或异常语义。`detections` 的像素证据包含原检测的 `corners_px`、中心、面积、角度等字段，并增补 `color`、`selection`（`selected` / `candidate` / `excluded`）和 `reason`；前端据此绘制已选加粗框、普通候选框和已排除虚线框。
+- `ImagePreview.vue` 的“图片已不可用”仅表示当前图源加载失败：图片成功触发 `load` 时必须清除旧错误，所选记录或其 `revision` 使图源变化时也要先复位旧错误，避免保持最新模式把前一次短暂失败遗留到后续图片。此修复不增加定时重试或额外请求，也不修改图片发布、视觉检测及任务业务调用。
+- 首页检测框与标签统一复用 `frontend/src/utils/canvasOverlay.js` 的 canvas 绘制能力：检测框增加白色外轮廓，已选框与候选框保持明显线宽差异，标签采用黑字白描边以兼顾明暗照片背景。颜色标定页的候选框和标签也复用同一工具，但保留既有候选选中状态、线宽及填充语义；手动画框交互不受影响。
 - 任务一与任务二开头的 `task_card` 阶段均为 `raw_only`，只显示原图，不进行色块检测或绘制框。VM 图片记录不提供像素框，`overlay_available=false` 时前端只显示原图及“当前后端不提供检测框”；当前 VM 常规检测接口也不返回图片路径，因此展示会话只会收到显式任务卡拍照的 VM 原图。OpenCV 检测过程先以 `detecting` 展示原图，成功后更新为 `detected` 或 `no_detections`；检测异常时，`VisionService` 会先将当前 `image_stage` 已捕获的图片更新为 `detection_failed`，再继续抛出原异常，既有任务异常语义不变，图片保留在历史中。
 
 ### 语音推理位置与盒子端部署 REST 契约
