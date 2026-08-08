@@ -22,8 +22,19 @@ def test_desktop_history_scrolls_inside_bounded_workspace() -> None:
     assert ".history { min-height: 0; overflow-y: auto;" in source
 
 
+def test_activity_bar_spans_image_and_history_without_a_second_progress_card() -> None:
+    source = _IMAGE_PREVIEW.read_text(encoding="utf-8")
+    home = (_IMAGE_PREVIEW.parent.parent / "views" / "HomeView.vue").read_text(encoding="utf-8")
+
+    assert "['activity-bar', activityTone]" in source
+    assert "grid-column: 1 / -1" in source
+    assert "'task_image.activity'" in home
+    assert "activity: payload.activity || this.imageSession.activity" in home
+    assert "TaskProgress" not in home
+
+
 def test_mobile_history_keeps_independent_height_limit() -> None:
     source = _IMAGE_PREVIEW.read_text(encoding="utf-8")
 
-    assert ".image-workspace { grid-template-columns: 1fr; height: auto; min-height: 430px; }" in source
+    assert ".image-workspace { grid-template-columns: 1fr; grid-template-rows: auto auto auto; height: auto; min-height: 430px; }" in source
     assert "max-height: 280px" in source

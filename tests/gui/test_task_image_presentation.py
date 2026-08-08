@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from embodied_agent.gui.task_image_presentation import TaskImagePresentationService
 from embodied_agent.vision.task_image import TaskImageStage
 
@@ -25,10 +27,12 @@ def test_session_replaces_old_records_and_hides_internal_path():
     assert second["records"] == []
     assert second["session_id"] != first["session_id"]
     assert events[0][0] == "task_image.snapshot"
+    assert second["activity"]["code"] == "starting"
 
 
 def test_same_capture_is_updated_with_existing_detection_evidence():
-    service = TaskImagePresentationService(lambda *_: None)
+    events = []
+    service = TaskImagePresentationService(lambda event, payload: events.append((event, payload)))
     stage = TaskImageStage("block_locate", color="红")
     service.begin_session("task2")
     service.captured(stage, "data/images/one.jpeg", backend="opencv")
@@ -54,3 +58,77 @@ def test_same_capture_is_updated_with_existing_detection_evidence():
     assert records[0]["status"] == "detected"
     assert records[0]["detection_count"] == 1
     assert records[0]["stage"]["label"] == "方块定位·红"
+    upsert = next(payload for event, payload in reversed(events) if event == "task_image.upsert")
+    assert upsert["activity"]["code"] == "locating_block"
+
+
+def test_existing_events_project_current_task_activity_without_task_callbacks():
+    events = []
+    service = TaskImagePresentationService(lambda event, payload: events.append((event, payload)))
+    service.begin_session("task2")
+
+    service.observe_log(
+        {
+            "module": "agent",
+            "action": "recap",
+            "data": "我将执行以下装配指令：第1步，把红方块放到黄托盘上，第2步，把蓝方块放到绿托盘上。",
+        }
+    )
+    service.observe_log({"module": "agent", "action": "pick_place", "data": "第1步: 红→黄"})
+    service.observe_log(
+        {
+            "module": "motion",
+            "action": "execute",
+            "data": json.dumps({"flow": "task2", "operation": "pick_block"}),
+        }
+    )
+
+    activity = service.snapshot()["session"]["activity"]
+    assert activity["code"] == "picking_block"
+    assert activity["step"] == 1
+    assert activity["total"] == 2
+    assert activity["params"] == {"block_color": "红", "tray_color": "黄"}
+    assert events[-1][0] == "task_image.activity"
+
+
+def test_skip_result_is_attached_to_next_instruction_instead_of_flashing():
+    service = TaskImagePresentationService(lambda *_: None)
+    service.begin_session("task2")
+    service.observe_log({"module": "agent", "action": "pick_place", "data": "第1步: 红→黄"})
+    service.observe_log({"module": "speech", "action": "speak", "data": "调用 '红方块缺失，跳过'"})
+
+    assert service.snapshot()["session"]["activity"]["last_result"] is None
+
+    service.observe_log({"module": "agent", "action": "pick_place", "data": "第2步: 蓝→绿"})
+    activity = service.snapshot()["session"]["activity"]
+    assert activity["step"] == 2
+    assert activity["last_result"] == {
+        "code": "block_not_found",
+        "params": {"block_color": "红", "tray_color": "黄"},
+    }
+
+
+def test_terminal_activity_persists_in_snapshot():
+    service = TaskImagePresentationService(lambda *_: None)
+    service.begin_session("task1")
+    service.observe_log({"module": "ai", "action": "analyze_scene", "data": "调用 'card.jpeg'"})
+    service.observe_state("idle")
+
+    activity = service.snapshot()["session"]["activity"]
+    assert activity["code"] == "completed"
+
+    service.observe_state("waiting")
+    assert service.snapshot()["session"]["activity"] == activity
+
+
+def test_task_failure_and_stop_are_terminal_states():
+    service = TaskImagePresentationService(lambda *_: None)
+    service.begin_session("task1")
+    service.observe_log({"module": "agent", "action": "task1_error", "data": "boom"})
+    service.observe_state("idle")
+    assert service.snapshot()["session"]["activity"]["code"] == "failed"
+
+    service.begin_session("task2")
+    service.observe_log({"module": "agent", "action": "stop", "data": "收到停止指令"})
+    service.observe_state("idle")
+    assert service.snapshot()["session"]["activity"]["code"] == "stopped"
