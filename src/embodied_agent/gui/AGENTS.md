@@ -7,7 +7,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 | 路径 | 说明 |
 | --- | --- |
 | `server.py` | `GuiServer`：Socket.IO 事件注册、`push_*` 推送、五项服务状态条看门狗 |
-| `task_image_presentation.py` | `TaskImagePresentationService`：首页当前任务图片展示会话的内存缓存、revision 与 Socket 推送单一拥有者；只保存公开展示记录，不参与视觉或任务决策 |
+| `task_image_presentation.py` | `TaskImagePresentationService`：首页当前任务图片与当前工作状态的内存缓存、只读事件投影、revision 与 Socket 推送单一拥有者；只保存公开展示状态，不参与视觉或任务决策 |
 | `routes.py` | REST API 兼容入口，仅重导出 `api.router.create_router` |
 | `api/` | REST 路由 adapter：`router.py` 组合根（`prefix="/api"`）；按 agent、speech、media、eai、zones、motion、calibration、homography、color_calibration、verticality、placement_correction 分领域注册，请求体 Pydantic 模型与路由闭包随领域模块放置 |
 | `api/motion.py` | 运动配置完整草稿读写、revision/超档冲突响应，以及 Lua 五档四参数实时只读查询 |
@@ -23,14 +23,16 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 
 - REST：公开入口仍是 `routes.py::create_router`，实际由 `api/router.py` 组合各领域 adapter（`/api/*`）；前端封装在 `frontend/src/api.js`（`BASE='/api'`，逐方法对应）。**改任一 adapter 的路径/请求体模型/响应字段，必须同步改 `api.js` 及调用它的组件。**
 - Socket.IO 推送（后端 → 前端）：事件名定义在 `server.py` 的 `push_*`——`state.update`、`log.entry`、`robot.progress`、`image.new`、`waypoint.update`；前端在组件中 `socket.on(...)` 监听（连接封装 `frontend/src/socket.js`）。
-- 当前任务图片展示：`GET /api/task-image-preview` 返回当前内存会话快照，形状为 `{"session": null}` 或 `{"session": {"session_id", "task_kind", "revision", "started_at", "records"}}`，**不扫描图片目录**。Socket.IO `task_image.snapshot` 载荷与该 REST 响应相同；每次任务会话创建及客户端连接时推送。`task_image.upsert` 载荷为 `{"session_id", "revision", "record"}`，其中 `record` 含 `record_id`、`sequence`、`revision`、`captured_at`、`image_url`、`stage`、`status`、`backend`、`overlay_available`、`detection_count`、`detections`、`notice`；仅以 `session_id` 和递增 `revision` 合并更新，内部原始图片路径不得出现在对外载荷中。
+- 当前任务图片展示：`GET /api/task-image-preview` 返回当前内存会话快照，形状为 `{"session": null}` 或 `{"session": {"session_id", "task_kind", "revision", "started_at", "activity", "records"}}`，**不扫描图片目录**。`activity` 含 `code`、`params`、`step`、`total`、`last_result`、`updated_at`；`last_result` 为 `null` 或含稳定 `code` / `params` 的最近可继续单步结果。Socket.IO `task_image.snapshot` 载荷与该 REST 响应相同；每次任务会话创建及客户端连接时推送。`task_image.upsert` 载荷为 `{"session_id", "revision", "activity", "record"}`，其中 `record` 含 `record_id`、`sequence`、`revision`、`captured_at`、`image_url`、`stage`、`status`、`backend`、`overlay_available`、`detection_count`、`detections`、`notice`；`activity` 是该 upsert 同一 revision 下的完整当前工作状态，前端将其与 `record` 原子合并，避免 `task_image.activity` / `task_image.upsert` 异步乱序导致状态丢失。新增 `task_image.activity` 增量事件，载荷为 `{"session_id", "revision", "activity"}`；图片与当前工作状态统一以 `session_id` 和递增 `revision` 合并更新，内部原始图片路径不得出现在对外载荷中。
 - Socket.IO 上行（前端 → 后端）：`task_abort`、`precheck_run`，见 `server.py::_register_events`。
 - 字段名以后端 Pydantic 模型与 `push_*` 的 payload 为单一事实来源，前端照抄。
 - 例外：`/api/debug/*` 路由不在本目录，在 `src/embodied_agent/debug/`（`create_debug_router`）；前端同样在 `api.js` 中。
 
-### 首页当前任务图片流（issue #294）
+### 首页当前任务图片流（issue #294 / #299）
 
-- `HomeView.vue` 在挂载时通过 `api.getTaskImagePreview()` 恢复快照，并监听 `task_image.snapshot` / `task_image.upsert`；`ImagePreview.vue` 接收该会话，左侧显示当前原图与 canvas 框，右侧显示本轮图片历史和检测详情。默认跟随最新图片；人工选择历史项后暂停跟随，点击“回到最新”恢复。
+- `HomeView.vue` 在挂载时通过 `api.getTaskImagePreview()` 恢复包含 `activity` 的快照，并监听 `task_image.snapshot` / `task_image.upsert` / `task_image.activity`，按会话与 revision 合并图片和当前工作增量；`ImagePreview.vue` 接收该会话，左侧显示当前原图与 canvas 框，右侧显示本轮图片历史和检测详情。默认跟随最新图片；人工选择历史项后暂停跟随，点击“回到最新”恢复，但顶部始终显示实时工作状态而非历史图片对应阶段。
+- `ImagePreview.vue` 顶部状态栏横跨大图与历史栏，按稳定 `activity.code` / `params` 在前端提供中英文业务动作，任务二显示当前指令 `step/total` 和进度条，并显示最近一次跳过原因。`completed` / `failed` / `stopped` 终态保留在本轮会话快照中，直到下一任务创建新会话；旧的独立 `TaskProgress.vue` 已删除，首页不再同时维护第二套进度状态。
+- 当前工作状态由 `TaskImagePresentationService` 在 GUI 展示层只读投影既有 agent、motion、AI 与 speech 结构化日志、Agent 状态迁移、既有任务二进度及视觉图片阶段；`GuiServer.push_log` / `push_state` / `push_progress` 仅把原有事件交给该服务消费，不修改任务对象、装配步骤或运动流程的业务调用顺序，也不向业务调用前后插入状态回调。
 - 每次 Agent 任务启动都会替换为新会话，旧会话记录不再出现在首页；任务结束后本轮记录保留到下一次任务启动。首页空闲时显示等待状态，不从 `/api/images` 或图片目录混入标定、调试或旧任务图片。
 - 展示旁路复用同一次 OpenCV 已有 CAPTURE 和检测证据，不触发额外检测，也不影响定位、消歧、放置确认或异常语义。`detections` 的像素证据包含原检测的 `corners_px`、中心、面积、角度等字段，并增补 `color`、`selection`（`selected` / `candidate` / `excluded`）和 `reason`；前端据此绘制已选加粗框、普通候选框和已排除虚线框。
 - 任务一与任务二开头的 `task_card` 阶段均为 `raw_only`，只显示原图，不进行色块检测或绘制框。VM 图片记录不提供像素框，`overlay_available=false` 时前端只显示原图及“当前后端不提供检测框”；当前 VM 常规检测接口也不返回图片路径，因此展示会话只会收到显式任务卡拍照的 VM 原图。OpenCV 检测过程先以 `detecting` 展示原图，成功后更新为 `detected` 或 `no_detections`；检测异常时，`VisionService` 会先将当前 `image_stage` 已捕获的图片更新为 `detection_failed`，再继续抛出原异常，既有任务异常语义不变，图片保留在历史中。

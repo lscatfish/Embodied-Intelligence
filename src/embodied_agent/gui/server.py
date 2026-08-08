@@ -118,9 +118,11 @@ class GuiServer:
             task.exception()
 
     def push_state(self, state: AgentState) -> None:
+        self.task_images.observe_state(state.value)
         self._emit("state.update", {"state": state.value})
 
     def push_log(self, entry: dict) -> None:
+        self.task_images.observe_log(entry)
         # Agent 条目（无 source 字段）归一化为统一格式；speech/eai_box 已统一，直接转发
         if "source" not in entry:
             entry = normalize_entry(entry, "agent")
@@ -129,6 +131,7 @@ class GuiServer:
             self._emit("log.entry", entry)
 
     def push_progress(self, step: int, total: int, info: str = "") -> None:
+        self.task_images.observe_progress(step, total)
         self._emit("robot.progress", {"step": step, "total": total, "info": info})
 
     def push_image(self, path: str) -> None:

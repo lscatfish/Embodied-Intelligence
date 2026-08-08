@@ -2,11 +2,74 @@
 
 from __future__ import annotations
 
+import json
+import re
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
 from embodied_agent.vision.task_image import TaskImageStage
+
+_MOTION_ACTIVITY = {
+    "move_to_scene_observation": "moving_to_scene_observation",
+    "move_to_task_card_observation": "moving_to_task_card_observation",
+    "sample_source_prior": "mapping_source_positions",
+    "sample_target_prior": "mapping_target_positions",
+    "move_to_target_observation": "moving_to_target_observation",
+    "move_to_source_observation": "moving_to_source_observation",
+    "pick_block": "picking_block",
+    "place_block": "placing_block",
+    "reobserve_target": "moving_to_placement_check",
+    "return_home": "returning_home",
+}
+
+_IMAGE_ACTIVITY = {
+    "task_card": "reading_task_card",
+    "source_mapping": "mapping_source_positions",
+    "tray_mapping": "mapping_target_positions",
+    "block_locate": "locating_block",
+    "tray_locate": "locating_tray",
+    "board_observation": "observing_board",
+    "placement_check": "checking_placement",
+}
+
+_TERMINAL_CODES = frozenset({"completed", "failed", "stopped"})
+_STEP_RE = re.compile(r"第(?P<step>\d+)步:\s*(?P<block>.+?)→(?P<tray>.+)$")
+_RECAP_STEP_RE = re.compile(r"第(\d+)步")
+
+
+@dataclass(frozen=True)
+class TaskActivityResult:
+    """当前任务最近一次可继续执行的单步结果。"""
+
+    code: str
+    params: dict[str, str]
+
+    def payload(self) -> dict:
+        return {"code": self.code, "params": dict(self.params)}
+
+
+@dataclass(frozen=True)
+class TaskActivity:
+    """首页当前工作的内部状态；公开边界统一转为 JSON payload。"""
+
+    code: str
+    params: dict[str, str]
+    step: int | None
+    total: int | None
+    last_result: TaskActivityResult | None
+    updated_at: str
+
+    def payload(self) -> dict:
+        return {
+            "code": self.code,
+            "params": dict(self.params),
+            "step": self.step,
+            "total": self.total,
+            "last_result": self.last_result.payload() if self.last_result is not None else None,
+            "updated_at": self.updated_at,
+        }
 
 
 class TaskImagePresentationService:
@@ -15,8 +78,12 @@ class TaskImagePresentationService:
     def __init__(self, emit) -> None:
         self._emit = emit
         self._session: dict | None = None
+        self._activity_state: TaskActivity | None = None
+        self._pending_last_result: TaskActivityResult | None = None
 
     def begin_session(self, task_kind: str) -> None:
+        self._pending_last_result = None
+        self._activity_state = self._activity("starting")
         self._session = {
             "session_id": str(uuid4()),
             "task_kind": task_kind,
@@ -34,6 +101,7 @@ class TaskImagePresentationService:
     def captured(self, stage: TaskImageStage, image_path: str, *, backend: str, raw_only: bool = False) -> None:
         if self._session is None or not image_path:
             return
+        self._set_stage_activity(stage)
         record = self._find(image_path)
         if record is None:
             self._session["revision"] += 1
@@ -80,6 +148,188 @@ class TaskImagePresentationService:
         record["notice"] = "识别失败"
         self._upsert(record)
 
+    def observe_log(self, entry: dict) -> None:
+        """把既有结构化日志投影为展示状态，不参与业务裁决。"""
+        if self._session is None:
+            return
+        module = entry.get("module")
+        action = entry.get("action")
+        data = str(entry.get("data", ""))
+        if module == "motion" and action == "execute":
+            self._observe_motion(data)
+        elif module == "ai" and data.startswith("调用 "):
+            if action == "analyze_scene":
+                self._set_activity("analyzing_scene")
+            elif action == "parse_assembly":
+                self._set_activity("parsing_assembly")
+        elif module == "agent":
+            self._observe_agent(action, data)
+        elif module == "speech" and action == "speak" and data.startswith("调用 "):
+            self._observe_skip_announcement(data)
+
+    def observe_state(self, state: str) -> None:
+        """根据既有 Agent 状态迁移收口任务终态。"""
+        if self._session is None:
+            return
+        if state == "error":
+            self._set_activity("failed", last_result=self._pending_last_result)
+            return
+        if state not in {"idle", "all_done"}:
+            return
+        current = self._activity_state
+        if current is None or current.code in _TERMINAL_CODES:
+            return
+        self._set_activity("completed", last_result=self._pending_last_result)
+
+    def observe_progress(self, step: int, total: int) -> None:
+        """兼容既有任务二进度事件，只补充编号，不改变其业务语义。"""
+        if self._session is None or self._session["task_kind"] != "task2":
+            return
+        current = self._activity_state
+        if current is None:
+            return
+        self._set_activity(
+            current.code,
+            params=current.params,
+            step=step,
+            total=total,
+            last_result=current.last_result,
+        )
+
+    def _observe_motion(self, data: str) -> None:
+        try:
+            payload = json.loads(data)
+        except json.JSONDecodeError:
+            return
+        if payload.get("flow") != self._session["task_kind"]:
+            return
+        code = _MOTION_ACTIVITY.get(payload.get("operation"))
+        if code is not None:
+            self._set_activity(code, params=self._current_params())
+
+    def _observe_agent(self, action: str, data: str) -> None:
+        if action == "recap":
+            steps = [int(value) for value in _RECAP_STEP_RE.findall(data)]
+            total = max(steps, default=None)
+            self._set_activity("recapping_assembly", total=total)
+            return
+        if action == "pick_place":
+            match = _STEP_RE.fullmatch(data)
+            if match is None:
+                return
+            params = {"block_color": match["block"], "tray_color": match["tray"]}
+            self._set_activity(
+                "starting_assembly_step",
+                params=params,
+                step=int(match["step"]),
+                total=self._activity_state.total if self._activity_state is not None else None,
+                last_result=self._consume_pending_result(),
+            )
+            return
+        if action == "scene":
+            self._set_activity("announcing_scene")
+            return
+        if action == "place_failed":
+            self._pending_last_result = TaskActivityResult("placement_failed", self._current_params())
+            return
+        if action == "stop" or action.endswith("_cancelled"):
+            self._set_activity("stopped", last_result=self._pending_last_result)
+            return
+        if action.endswith("_error") or action.endswith("_fail"):
+            self._set_activity("failed", last_result=self._pending_last_result)
+
+    def _observe_skip_announcement(self, data: str) -> None:
+        reason = None
+        if "位置已占用，跳过" in data:
+            reason = "tray_occupied"
+        elif "方块缺失，跳过" in data:
+            reason = "block_not_found"
+        elif "托盘识别失败，跳过" in data:
+            reason = "tray_not_found"
+        elif "已跳过，请检查目标区" in data:
+            reason = "tray_pose_uncertain"
+        elif "方块放置异常" in data:
+            reason = "placement_failed"
+        if reason is not None:
+            self._pending_last_result = TaskActivityResult(reason, self._current_params())
+
+    def _set_stage_activity(self, stage: TaskImageStage) -> None:
+        code = _IMAGE_ACTIVITY.get(stage.kind)
+        if code is None:
+            return
+        params = self._current_params()
+        if stage.color:
+            key = "block_color" if stage.kind in {"block_locate", "source_mapping"} else "tray_color"
+            params[key] = stage.color
+        if stage.block_color:
+            params["block_color"] = stage.block_color
+        if stage.tray_color:
+            params["tray_color"] = stage.tray_color
+        self._set_activity(code, params=params)
+
+    def _set_activity(
+        self,
+        code: str,
+        *,
+        params: dict | None = None,
+        step: int | None = None,
+        total: int | None = None,
+        last_result: TaskActivityResult | None = None,
+    ) -> None:
+        if self._session is None or self._activity_state is None:
+            return
+        current = self._activity_state
+        next_activity = self._activity(
+            code,
+            params=params if params is not None else self._current_params(),
+            step=step if step is not None else current.step,
+            total=total if total is not None else current.total,
+            last_result=last_result if last_result is not None else current.last_result,
+        )
+        comparable = (next_activity.code, next_activity.params, next_activity.step, next_activity.total, next_activity.last_result)
+        current_comparable = (current.code, current.params, current.step, current.total, current.last_result)
+        if comparable == current_comparable:
+            return
+        self._session["revision"] += 1
+        self._activity_state = next_activity
+        self._emit(
+            "task_image.activity",
+            {
+                "session_id": self._session["session_id"],
+                "revision": self._session["revision"],
+                "activity": next_activity.payload(),
+            },
+        )
+
+    def _current_params(self) -> dict:
+        if self._activity_state is None:
+            return {}
+        return dict(self._activity_state.params)
+
+    def _consume_pending_result(self) -> TaskActivityResult | None:
+        result = self._pending_last_result
+        self._pending_last_result = None
+        return result
+
+    @classmethod
+    def _activity(
+        cls,
+        code: str,
+        *,
+        params: dict | None = None,
+        step: int | None = None,
+        total: int | None = None,
+        last_result: TaskActivityResult | None = None,
+    ) -> TaskActivity:
+        return TaskActivity(
+            code=code,
+            params=dict(params or {}),
+            step=step,
+            total=total,
+            last_result=last_result,
+            updated_at=cls._now(),
+        )
+
     def _find(self, image_path: str) -> dict | None:
         if self._session is None:
             return None
@@ -96,6 +346,7 @@ class TaskImagePresentationService:
             {
                 "session_id": self._session["session_id"],
                 "revision": self._session["revision"],
+                "activity": self._activity_state.payload() if self._activity_state is not None else None,
                 "record": self._public_record(record),
             },
         )
@@ -103,6 +354,7 @@ class TaskImagePresentationService:
     def _public_session(self) -> dict:
         return {
             **{key: value for key, value in self._session.items() if key != "records"},
+            "activity": self._activity_state.payload() if self._activity_state is not None else None,
             "records": [self._public_record(record) for record in self._session["records"]],
         }
 
