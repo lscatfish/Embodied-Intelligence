@@ -62,6 +62,31 @@ def test_same_capture_is_updated_with_existing_detection_evidence():
     assert upsert["activity"]["code"] == "locating_block"
 
 
+def test_single_color_detection_inherits_color_from_stage():
+    service = TaskImagePresentationService(lambda *_: None)
+    stage = TaskImageStage("block_locate", color="红")
+    service.begin_session("task2")
+    service.captured(stage, "data/images/one.jpeg", backend="opencv")
+    service.detections(
+        stage,
+        "data/images/one.jpeg",
+        [
+            {
+                "center_u": 10.0,
+                "center_v": 20.0,
+                "corners_px": [],
+                "area": 1.0,
+                "angle_deg": 0.0,
+                "selection": "selected",
+                "reason": "first_available",
+            }
+        ],
+    )
+
+    detection = service.snapshot()["session"]["records"][0]["detections"][0]
+    assert detection["color"] == "红"
+
+
 def test_existing_events_project_current_task_activity_without_task_callbacks():
     events = []
     service = TaskImagePresentationService(lambda event, payload: events.append((event, payload)))
@@ -119,6 +144,20 @@ def test_terminal_activity_persists_in_snapshot():
 
     service.observe_state("waiting")
     assert service.snapshot()["session"]["activity"] == activity
+
+
+def test_scene_announcement_exposes_recognition_text():
+    service = TaskImagePresentationService(lambda *_: None)
+    service.begin_session("task1")
+
+    service.observe_log({"module": "agent", "action": "scene", "data": "桌面上有一个红色苹果"})
+
+    activity = service.snapshot()["session"]["activity"]
+    assert activity["code"] == "announcing_scene"
+    assert activity["last_result"] == {
+        "code": "scene_recognized",
+        "params": {"description": "桌面上有一个红色苹果"},
+    }
 
 
 def test_task_failure_and_stop_are_terminal_states():
