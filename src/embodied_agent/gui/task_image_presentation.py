@@ -132,10 +132,14 @@ class TaskImagePresentationService:
             record = self._find(image_path)
         if record is None:
             return
+        fallback_color = stage.color or stage.block_color or stage.tray_color or "目标"
+        public_detections = [
+            {**detection, "color": detection.get("color") or fallback_color} for detection in detections
+        ]
         record["stage"] = stage.payload()
         record["overlay_available"] = True
-        record["detections"] = detections
-        record["detection_count"] = len(detections)
+        record["detections"] = public_detections
+        record["detection_count"] = len(public_detections)
         record["status"] = "detected" if detections else "no_detections"
         self._upsert(record)
 
@@ -227,7 +231,8 @@ class TaskImagePresentationService:
             )
             return
         if action == "scene":
-            self._set_activity("announcing_scene")
+            result = TaskActivityResult("scene_recognized", {"description": data})
+            self._set_activity("announcing_scene", last_result=result)
             return
         if action == "place_failed":
             self._pending_last_result = TaskActivityResult("placement_failed", self._current_params())
