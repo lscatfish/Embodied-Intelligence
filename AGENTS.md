@@ -91,12 +91,13 @@ calibration/placement_session.py PlacementCorrectionService：自动抓放→贴
 calibration/board_pose.py    托盘整板位姿估计纯函数（观测六槽 constellation + 锚点 → 刚体变换 M；贪心剔离群 + 多数原则 + 框角交叉验证；不可重建诚实声明 None；issue #273 / ADR 0011）
 calibration/compensation.py  放置自动补偿数学（issue #265/#268）：双层递推经验（全局+按托盘残差）；yaw 误差口径改为块-框相对角 frame_yaw_error_deg（复检块角 − 同托盘框角），旧「复检角−抓取角」改名 transport_rotation_deg 仅作诊断；新增 grip_angle_regression（落点偏差 vs 抓取角最小二乘回归，吸盘带载偏心测量通道）；复检偏差→修正推导（yaw 最右乘保吸盘轴向）、世界系偏差帧映射；rotate_deviation / CompensationEstimator.rotated（板绑定跟随：XY 残差按真实 Δθ 旋转，yaw 不变，issue #273 / ADR 0011）
 calibration/compensation_store.py PlacementCompensationStore + ExperienceState：统一承载补偿经验字段与三种指纹语义，store 以单一状态类型进出并持久化会话样本/恢复标记（runtime_config 标定目录）；schema v3→v4 增板位姿锚点（六槽 constellation）与板 yaw 偏移；v3 旧经验不清零、开局自举锚点（issue #273 / ADR 0011）
-calibration/compensation_session.py PlacementCompensationService：六块双模式会话（学习=每块复检递推更新经验；验证=冻结经验出报告），随机错排映射，轮间人工摆回
-calibration/verticality.py    吸盘垂直度标定：带载倾斜的法兰系常量校正（ΔR = R_nom(rz_确认)⁻¹·R_jog，完整旋转不剥离扭转）+ VerticalityStore 持久化（runtime_config/calibration/verticality/，issue #268 / #254）
-calibration/verticality_session.py VerticalityCalibrationService：垂直度标定会话服务（点动 roll/pitch/yaw 仅旋转、45° 硬边界、确认落盘并触发失效链，复用放置会话旋转点动语义）
+calibration/compensation_session.py PlacementCompensationService：六块双模式会话（学习=每块复检递推更新经验；验证=冻结经验出报告），随机错排映射，轮间人工摆回；新增会话内同色排除集 `_session_placed`，歧义计数前把 20mm（`vision.service.DISAMBIGUATE_THRESHOLD_M`）内已放置落点标 `excluded`（reason="session_placed_object"），修复 #285 注入共享 VisionService 后 `_world=None` 导致 `mark_placed` 跳过、「就近已放置排除」失效的回归（issue #291）
+calibration/tool_tip.py         工具尖点标定：多姿态压同一固定尖点，GETPOSE 最小二乘解法兰系杯尖向量 t̄（`solve_tool_tip` / `tip_offset_world` / `ToolTipResult` / `ToolTipSolveError`；≥3 压点、姿态多样性奇异值校验、残差 RMS≤3mm，issue #291）
+calibration/verticality.py    吸盘垂直度标定：带载倾斜的法兰系常量校正（ΔR = R_nom(rz_确认)⁻¹·R_jog，完整旋转不剥离扭转）+ VerticalityStore 持久化（`correction.json` + `tool_tip.json`，issue #291）；`fingerprint()` 内容并入工具尖点 t̄，失效链同 ΔR（issue #268 / #254 / #291）
+calibration/verticality_session.py VerticalityCalibrationService：工具刚体标定会话（ΔR 阶段后新增可选尖点 t̄ 阶段：`start_tip_calibration` / `tip_jog` / `tip_press` / `tip_confirm`；零自动运动，x/y/z 平移步长 0.5/1/2/5/10mm + roll/pitch/yaw 旋转，45° 会话硬边界；`cancel` 覆盖新阶段，issue #268 / #254 / #291）
 calibration/grid_shapes.py   GridShape 扫点网格形状对象体系（注册表按名解析；grid3x3/ring8/cross5/grid4x4，N 点扩展只动这里）
 calibration/homography_catalog.py HomographyCatalog 标定层目录（作用域/持久化/迁移/热更新生命周期；默认层发布/降级/删除由单一 reconcile 维护）
-calibration/homography_sweep.py HomographySweepService 标定扫点会话服务（会话 dataclass + 网格/合成/检测/求解编排，issue #127 从 gui/routes.py 提取）
+calibration/homography_sweep.py HomographySweepService 标定扫点会话服务（会话 dataclass + 网格/合成/检测/求解编排；`__init__` 注入 `tool_tip_reader`，anchor 阶段有 t̄ 时把法兰 XY 补偿为杯尖（物块中心）XY，无 t̄ 维持旧口径；issue #127 / #291）
 ai/client.py                 AIClient（AsyncOpenAI）
 speech/client.py             SpeechClient（WS 事件分发，自动重连）
 logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/异常日志
