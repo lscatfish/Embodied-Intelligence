@@ -15,6 +15,11 @@
       <button class="save-btn" @click="applyLocation" :disabled="applying || !locationDirty">
         {{ applying ? $t('speechServicePanel.applyingLocation') : $t('speechServicePanel.applyLocation') }}
       </button>
+      <span class="applied-location" :class="{ pending: locationDirty }">
+        {{ $t('speechServicePanel.appliedLocation') }}:
+        {{ savedInferenceLocation === 'box' ? $t('speechServicePanel.locationBox') : $t('speechServicePanel.locationPc') }}
+        <strong v-if="locationDirty">{{ $t('speechServicePanel.pendingLocation') }}</strong>
+      </span>
     </div>
     <div class="field">
       <label>{{ $t('speechServicePanel.url') }}</label>
@@ -202,12 +207,15 @@ h3 { font-size: 14px; margin-bottom: 8px; display: flex; align-items: center; ga
 .badge.ok { background: #dcfce7; color: #166534; }
 .badge.warn { background: #fef3c7; color: #92400e; }
 .badge.fail { background: #fee2e2; color: #991b1b; }
-.field { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.field { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
 .field label { width: 80px; font-size: 12px; color: #555; flex-shrink: 0; }
 .field .box-ip { width: auto; }
 .field input { flex: 1; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; background: #f9fafb; }
 .field select { flex: 1; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; background: #fff; }
 .location-select { flex: 0 0 140px; }
+.applied-location { color: #166534; font-size: 12px; min-width: 0; }
+.applied-location.pending { color: #b45309; }
+.applied-location strong { margin-left: 4px; }
 .save-btn { padding: 4px 12px; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; color: #fff; background: #3b82f6; }
 .save-btn:disabled { opacity: .5; cursor: not-allowed; }
 .actions { display: flex; gap: 8px; }
@@ -219,4 +227,10 @@ h3 { font-size: 14px; margin-bottom: 8px; display: flex; align-items: center; ga
 .msg { margin-top: 8px; font-size: 13px; }
 .msg.ok { color: #166534; }
 .msg.fail { color: #991b1b; }
+@media (max-width: 640px) {
+  .field { align-items: stretch; }
+  .field label, .field .box-ip { width: 100%; }
+  .field input, .field select, .location-select { flex: 1 1 100%; min-width: 0; }
+  .applied-location { flex: 1 1 100%; }
+}
 </style>

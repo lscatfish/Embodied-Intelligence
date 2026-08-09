@@ -22,6 +22,7 @@
     <div v-if="inferenceLocationLoaded" class="row">
       <EaiBoxPanel
         :inference-location="inferenceLocation"
+        :saved-inference-location="savedInferenceLocation"
         @select-inference-location="selectInferenceLocation"
       />
       <EaiBoxEnvPanel
@@ -49,6 +50,7 @@ import EaiBoxEnvPanel from '../components/EaiBoxEnvPanel.vue'
 export default {
   name: 'HomeView',
   components: { NetworkPanel, StatusBar, TextCommand, ImagePreview, ConfigPanel, PrecheckPanel, SpeechServicePanel, EaiBoxPanel, EaiBoxEnvPanel },
+  inject: ['inferenceLocationState'],
   data() {
     return {
       connected: false,
@@ -57,12 +59,20 @@ export default {
       configGroups: {},
       precheckItems: [],
       hostIps: [],
-      inferenceLocation: 'pc',
-      savedInferenceLocation: 'pc',
-      speechBoxIp: '',
-      savedSpeechBoxIp: '',
-      inferenceLocationLoaded: false,
     }
+  },
+  computed: {
+    inferenceLocation: {
+      get() { return this.inferenceLocationState.location },
+      set(value) { this.inferenceLocationState.location = value },
+    },
+    savedInferenceLocation() { return this.inferenceLocationState.savedLocation },
+    speechBoxIp: {
+      get() { return this.inferenceLocationState.boxIp },
+      set(value) { this.inferenceLocationState.boxIp = value },
+    },
+    savedSpeechBoxIp() { return this.inferenceLocationState.savedBoxIp },
+    inferenceLocationLoaded() { return this.inferenceLocationState.loaded },
   },
   mounted() {
     // 具名 handler：beforeUnmount 带引用 off——无参 off(event) 会清掉该事件
@@ -80,7 +90,6 @@ export default {
       socket.on(event, handler)
     }
     this.loadConfig()
-    this.loadInferenceLocation()
     this.loadTaskImages()
     this.refreshHostIps()
   },
@@ -91,24 +100,14 @@ export default {
   },
   methods: {
     async loadConfig() { this.configGroups = await api.getConfig() },
-    async loadInferenceLocation() {
-      try {
-        const res = await api.getInferenceLocation()
-        this.applyInferenceLocation({ location: res.location, boxIp: res.box_ip || '' })
-      } catch (e) {
-        console.warn('load inference location failed:', e)
-      } finally {
-        this.inferenceLocationLoaded = true
-      }
-    },
     selectInferenceLocation(location) {
       this.inferenceLocation = location
     },
     applyInferenceLocation({ location, boxIp }) {
       this.inferenceLocation = location
-      this.savedInferenceLocation = location
+      this.inferenceLocationState.savedLocation = location
       this.speechBoxIp = boxIp
-      this.savedSpeechBoxIp = boxIp
+      this.inferenceLocationState.savedBoxIp = boxIp
     },
     revertInferenceLocation() {
       this.inferenceLocation = this.savedInferenceLocation
