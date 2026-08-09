@@ -18,6 +18,7 @@ from embodied_agent.agent.tasks.assembly_step import (
 )
 from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
+from embodied_agent.agent.workspace import AssemblyWorkspace, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.colors import to_en
 from embodied_agent.vision.models import BlockObject, TrayObject
@@ -28,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_assembly_step_order import (  # noqa: E402
     SOURCE_POSE,
     TARGET_POSE,
+    FakeCompensation,
     RecordingRobot,
     StepCtx,
     make_motion,
@@ -62,13 +64,13 @@ class BoardFakeVision:
         self._placed_ok = placed_ok
         self.multi_calls = 0
 
-    async def find_tray_detailed(self, color, pose, *, waypoint):
+    async def find_tray_detailed(self, color, pose, *, waypoint, **_kwargs):
         candidates = [
             SelectionCandidate(index=index, obj=obj, pixel=None) for index, obj in enumerate(self._candidates)
         ]
         return VisionSelectionResult(selected=self._tray, candidates=candidates, selection_reason="mock")
 
-    async def find_block_detailed(self, color, pose, *, waypoint):
+    async def find_block_detailed(self, color, pose, *, waypoint, **_kwargs):
         block = BlockObject(x=0.34, y=-0.21, z=0.10, angle=0.0, color=color, capture_pose=SOURCE_POSE)
         return VisionSelectionResult(selected=block, candidates=[], selection_reason="mock")
 
@@ -81,27 +83,6 @@ class BoardFakeVision:
 
     def base_position(self, obj):
         return (obj.x, obj.y)
-
-
-class FakeCompensation:
-    """补偿服务 fake：记录跟随与锚点调用（只伪造 I/O，不重写业务算法）。"""
-
-    def __init__(self, anchor=None):
-        self._anchor = anchor
-        self.follows: list = []
-        self.anchor_calls: list = []
-
-    @property
-    def board_anchor(self):
-        return self._anchor
-
-    async def set_board_anchor(self, anchor, *, reason):
-        self._anchor = anchor
-        self.anchor_calls.append(reason)
-
-    async def apply_board_follow(self, transform, observed_anchor):
-        self.follows.append(transform)
-        self._anchor = observed_anchor
 
 
 def _tray(color: str, x: float, y: float, angle: float = _FRAME_ANGLE) -> TrayObject:
@@ -145,10 +126,12 @@ def _make_ctx(*, tray, candidates=None, board=None, placed_ok=True, anchor=None)
     robot = RecordingRobot()
     vision = BoardFakeVision(tray=tray, candidates=candidates, board=board, placed_ok=placed_ok)
     ctx = StepCtx(robot, vision)
-    for key, xy in _TRAY_PRIORS.items():
-        ctx.world.set_mapped(key, xy, frame_angle_deg=_FRAME_ANGLE)
     compensation = FakeCompensation(anchor=anchor)
-    ctx.board_follow = BoardPoseFollower(ctx, compensation)
+    ctx.compensation = compensation
+    ctx.workspace = AssemblyWorkspace(compensation, log=ctx.log)
+    for key, xy in _TRAY_PRIORS.items():
+        ctx.workspace.record_mapping(WorkspaceObject.tray(key.removeprefix("T_")), xy, frame_angle_deg=_FRAME_ANGLE)
+    ctx.board_follow = BoardPoseFollower(ctx)
     return ctx, compensation
 
 
@@ -167,8 +150,8 @@ class TestPositionDeviationTrigger:
         assert len(compensation.follows) == 1
         assert compensation.follows[0].dx_m == pytest.approx(0.03, abs=0.005)
         # 建图先验随 M 更新
-        assert ctx.world.mapped_xy("T_黄")[0] == pytest.approx(0.50, abs=0.005)
-        assert ctx.world.placed == {"红": "黄"}
+        assert ctx.workspace.prior_positions(WorkspaceObject.tray("黄"))[0][0] == pytest.approx(0.50, abs=0.005)
+        assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == {"黄"}
 
     @pytest.mark.asyncio
     async def test_no_trigger_no_observation(self):
@@ -201,8 +184,8 @@ class TestAbortOutcomes:
         assert result.success is False
         assert "pick" not in ctx.robot.calls
         assert "place" not in ctx.robot.calls
-        assert ctx.world.placed == {}
-        assert ctx.world.placed_positions == []
+        assert not any(ctx.workspace.is_tray_occupied(c) for c in ("红", "橙", "黄", "绿", "蓝", "紫"))
+        assert ctx.workspace.placed_exclusions() == ()
         assert compensation.follows == []
 
     @pytest.mark.asyncio
@@ -238,8 +221,8 @@ class TestAmbiguityTrigger:
         )
 
         assert result.success is True
-        # 裁决后放置目标 = 真槽位置（placed_positions 记录的是裁决后的托盘位置）
-        assert ctx.world.placed_positions[-1] == pytest.approx((0.47, 0.40), abs=1e-9)
+        # 裁决后放置目标 = 真槽位置（排除集记录的是裁决后的托盘位置）
+        assert ctx.workspace.placed_exclusions()[-1] == pytest.approx((0.47, 0.40), abs=1e-9)
 
 
 class TestFrameAngleTrigger:
@@ -258,7 +241,7 @@ class TestFrameAngleTrigger:
         assert len(compensation.follows) == 1
         assert compensation.follows[0].rotation_deg == pytest.approx(4.0, abs=1.0)
         # 先验框角随 M 折叠更新
-        assert ctx.world.mapped_frame_angle("T_黄") == pytest.approx(_FRAME_ANGLE + 4.0, abs=1.0)
+        assert ctx.workspace.prior_frame_angle(WorkspaceObject.tray("黄")) == pytest.approx(_FRAME_ANGLE + 4.0, abs=1.0)
 
 
 class TestAbortSpeech:
@@ -297,7 +280,7 @@ class TestGameStartAlignment:
         tray = _tray("黄", 0.47 + 0.04, 0.40)
         ctx, compensation = _make_ctx(tray=tray, board=_board_at(), anchor=self._anchor_at(dx=-0.04))
 
-        result = await ctx.board_follow.align_at_game_start()
+        result = await ctx.workspace.align_at_game_start()
 
         assert result == "aligned"
         assert len(compensation.follows) == 1
@@ -309,7 +292,7 @@ class TestGameStartAlignment:
         tray = _tray("黄", 0.47, 0.40)
         ctx, compensation = _make_ctx(tray=tray, board=_board_at(), anchor=None)
 
-        result = await ctx.board_follow.align_at_game_start()
+        result = await ctx.workspace.align_at_game_start()
 
         assert result == "bootstrap"
         assert compensation.board_anchor is not None
@@ -322,7 +305,7 @@ class TestGameStartAlignment:
         tray = _tray("黄", 0.47, 0.40)
         ctx, compensation = _make_ctx(tray=tray, board=_board_at(), anchor=self._anchor_at())
 
-        result = await ctx.board_follow.align_at_game_start()
+        result = await ctx.workspace.align_at_game_start()
 
         assert result == "noop"
         assert compensation.follows == []
@@ -338,7 +321,7 @@ class TestGameStartAlignment:
             anchor[key] = type(slot)(x_m=slot.x_m + 0.06, y_m=slot.y_m, frame_angle_deg=slot.frame_angle_deg)
         ctx, compensation = _make_ctx(tray=tray, board=_board_at(), anchor=anchor)
 
-        result = await ctx.board_follow.align_at_game_start()
+        result = await ctx.workspace.align_at_game_start()
 
         assert result == "failed"
         assert compensation.follows == []
@@ -357,5 +340,5 @@ class TestMarkPlacedFix:
         )
 
         assert result.failure is AssemblyStepFailure.PLACEMENT_FAILED
-        assert ctx.world.is_occupied("黄")
-        assert ctx.world.placed_positions == []
+        assert ctx.workspace.is_tray_occupied("黄")
+        assert ctx.workspace.placed_exclusions() == ()

@@ -58,6 +58,7 @@ from vm_smoke_server.replay import load_replay_pool  # noqa: E402
 from embodied_agent.agent.context import AgentContext  # noqa: E402
 from embodied_agent.agent.evidence import EvidenceStore  # noqa: E402
 from embodied_agent.agent.orchestrator import AgentOrchestrator  # noqa: E402
+from embodied_agent.agent.workspace import AssemblyWorkspace  # noqa: E402
 from embodied_agent.ai.client import AIClient  # noqa: E402
 from embodied_agent.calibration.homography_catalog import (  # noqa: E402
     PURPOSE_TRAY_BLOCK_TOP,
@@ -79,8 +80,23 @@ from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E4
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
 from embodied_agent.vision.opencv.detection_service import DetectionService  # noqa: E402
 from embodied_agent.vision.opencv.homography import HomographyModel  # noqa: E402
-from embodied_agent.vision.service import VisionService, WorldState  # noqa: E402
+from embodied_agent.vision.service import VisionService  # noqa: E402
 from embodied_agent.vision.vm_client import VmClient  # noqa: E402
+
+
+class _FakeCompensation:
+    """补偿服务 fake：AssemblyWorkspace 构造所需最小 seam。"""
+
+    @property
+    def board_anchor(self):
+        return None
+
+    async def set_board_anchor(self, anchor, *, reason):
+        pass
+
+    async def apply_board_follow(self, transform, observed_anchor):
+        pass
+
 
 DATASET = Path(__file__).resolve().parents[1] / "data" / "pack4_task2"
 
@@ -247,7 +263,7 @@ async def replay_stack(tmp_path):
     vm_client = VmClient("127.0.0.1", vm_port, timeout=config.vision_timeout, image_dir=str(image_dir))
     robot_client = RobotClient("127.0.0.1", robot_port, timeout=5.0)
     transform = CoordinateTransform(config)
-    world = WorldState()
+    workspace = AssemblyWorkspace(_FakeCompensation())
 
     # 录制矩阵通过生产 HomographyCatalog 发布为 schema v2 测试层；生产运行时不兼容旧层。
     legacy_homography = DATASET / "calibration" / "homography"
@@ -298,14 +314,14 @@ async def replay_stack(tmp_path):
     ctx = AgentContext(
         config=config,
         speech=ReplaySpeech(),
-        vision=VisionService(vm_client, backend, world),
+        vision=VisionService(vm_client, backend),
         robot=robot_service,
         motion=MotionManager(
             MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
             robot_service,
         ),
         ai=ai,
-        world=world,
+        workspace=workspace,
         evidence=EvidenceStore(str(tmp_path / "evidence")),
         gui=None,
         logger=None,
@@ -346,9 +362,9 @@ class TestE2EReplayPack4Task2:
         # ── 任务返回成功 ──
         assert orch.task2_done is True, f"任务未成功完成，语音留痕: {ctx.speech.spoken}"
 
-        # ── world.placed：6 个方块→托盘映射，与录制当次 AI 解析一致 ──
-        assert ctx.world.placed == EXPECTED_PLACED
-        assert len(ctx.world.placed_positions) == 6
+        # ── workspace.placement_of：6 个方块→托盘映射，与录制当次 AI 解析一致 ──
+        assert all(ctx.workspace.placement_of(block) == tray for block, tray in EXPECTED_PLACED.items())
+        assert len(ctx.workspace.placed_exclusions()) == 6
 
         # ── 复测全部通过（无"放置异常"播报） ──
         assert not any("放置异常" in text for text in ctx.speech.spoken)

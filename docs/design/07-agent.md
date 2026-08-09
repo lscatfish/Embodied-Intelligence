@@ -42,9 +42,10 @@ class AgentContext:
     vision: VisionService
     robot: RobotService
     ai: AIClient
-    world: WorldState           # 已放置/占用状态
+    workspace: AssemblyWorkspace  # 任务二台面模型 aggregate（已放置/占用/建图先验/板位姿裁决）
     evidence: EvidenceStore     # 证据落盘
     transform: CoordinateTransform
+    board_follow: BoardPoseFollower | None = None  # 板位姿跟随薄协调层（None=旧行为无触发器）
     gui: object = None
     logger: object = None
     cancel: CancellationGuard = field(default_factory=CancellationGuard)  # 协作式中止单一拥有者
@@ -266,16 +267,16 @@ async def handle_reset(self) -> None:
         self._push_state()
 
 def _reset_round(self) -> None:
-    """复位一轮状态：完成标记 + 已放置记录。
+    """复位一轮状态：完成标记 + 任务二工作区已放置记录。
     机器人动作由各流程自行负责。"""
     self.task1_done = False
     self.task2_done = False
-    self.ctx.world.reset()
+    self.ctx.workspace.reset_game()
 ```
 
 **复位全链路**：语音/文字中的"复位"等关键词 → `fuzzy_match` 命中 `reset`（执行中）或
 `judge_intent` 命中 `reset`（WAITING 状态）→ `handle_reset` →
-取消当前后台任务 → 机器人复位 → 重置任务完成标记与世界状态 → 语音播报"已复位，可以重新开始" →
+取消当前后台任务 → 机器人复位 → 重置任务完成标记与任务二工作区 → 语音播报"已复位，可以重新开始" →
 回到 `IDLE`。
 
 ## 任务生命周期
@@ -401,7 +402,7 @@ class AssemblyTaskRunner(BaseTask):
         ctx = self.ctx
         started = time.monotonic()
         ctx.check_cancel()
-        ctx.world.reset()               # 新一局：清空已放置状态
+        ctx.workspace.reset_game()      # 新一局：清空工作区（已放置/占用/建图先验）
 
         # 1. 拍任务卡2 + 大模型解析装配指令
         await self._goto_obs("task_card_obs")
@@ -435,9 +436,12 @@ class AssemblyTaskRunner(BaseTask):
         recap_task = asyncio.create_task(ctx.speech.speak(recap))
 
         # 3. 可选：3 点采样建图（CAPTURE_POSITIONS=3），与复述播报并行
+        board_alignment = BoardAlignResult.NOOP
         if ctx.config.capture_positions == 3:
-            await self._initial_mapping(result.tasks)
+            await self._initial_mapping(result.tasks, motion=motion)
             ctx.check_cancel()
+            # 开局锚点比对：建图后与补偿经验的板位姿锚点比对，裁决归任务二工作区 aggregate
+            board_alignment = await ctx.workspace.align_at_game_start()
 
         # 复述收口：进单步循环前必须等播报任务结束 + TTS 播完。
         # request_id 单槽不变量（speech/client.py）：收口完成前不得发起下一次 speak，
@@ -447,6 +451,8 @@ class AssemblyTaskRunner(BaseTask):
         await recap_task
         await ctx.speech.wait_for_tts_done()
         ctx.check_cancel()
+        if board_alignment is BoardAlignResult.FAILED:
+            await self._speak_and_wait("托盘位姿对齐失败，请检查目标区或重新学习补偿")
 
         # 4. 逐条执行装配
         total = len(result.tasks)
@@ -454,7 +460,7 @@ class AssemblyTaskRunner(BaseTask):
         skipped = 0
         for task in result.tasks:
             ctx.check_cancel()
-            ok = await self._execute_one(task, total)
+            ok = await self._execute_one(task, total, motion=motion)
             if ok:
                 done += 1
             else:
@@ -485,17 +491,20 @@ class AssemblyStepExecutor:
     def __init__(self, ctx: AgentContext):
         self._ctx = ctx
 
-    async def execute(self, step: AssemblyTask) -> AssemblyStepResult:
+    async def execute(self, step: AssemblyTask, *, motion) -> AssemblyStepResult:
         """执行一次真实装配，不决定播报、继续或终止策略。"""
         ...
 ```
 
 **关键设计点**：
 
-- **小而深的共享接口**：`AssemblyStepExecutor.execute(step)` 内部完成托盘占用检查、两个观察位运动、开灯拍照、详细定位、抓取、放置、异色复测和 `WorldState` 更新；调用方只收到包含失败枚举、三态确认和两次详细定位证据的 `AssemblyStepResult`。
-- **正式任务拥有正式策略**：`AssemblyTaskRunner` 继续负责任务卡拍照、大模型解析、复述、可选三点建图、进度播报，以及可预期失败后“跳过并继续”的策略。
+- **小而深的共享接口**：`AssemblyStepExecutor.execute(step, motion=motion)` 内部完成托盘占用检查、两个观察位运动、开灯拍照、详细定位、板位姿跟随单口裁决、抓取、放置、异色复测和 `AssemblyWorkspace` 更新；调用方只收到包含失败枚举、三态确认和两次详细定位证据的 `AssemblyStepResult`。
+- **台面模型统一归 `AssemblyWorkspace`**：已放置、占用、建图先验、框角建档、板位姿跟随裁决与提交顺序都在 `src/embodied_agent/agent/workspace.py` 内完成；`VisionService` 只观测，不持有任务状态。
+- **板位姿跟随薄协调层**：`BoardPoseFollower.resolve(target_color, tray, selection)` 是无触发信号零观测开销的单口入口；触发后编排全板观测并交 `AssemblyWorkspace.follow_board` 裁决，调用方只消费「继续/中止 + 目标托盘」。
+- **建图站位配置化**：`AssemblyPositionPriorBuilder.build(tasks, motion=motion, stations=...)` 接受 `MappingStation` 站位列表；默认 `DEFAULT_MAPPING_STATIONS` 保持现行 3 点采样行为，同标定属主站位经观察位 XY 补偿复用同一标定层。
+- **正式任务拥有正式策略**：`AssemblyTaskRunner` 继续负责任务卡拍照、大模型解析、复述、可选三点建图、开局锚点比对、进度播报，以及可预期失败后“跳过并继续”的策略。
 - **复述播报**：解析出装配指令后先语音复诵一遍，让用户确认。
-- **跳过已占用托盘**：通过 `WorldState.is_occupied` 避免重复放置。
+- **跳过已占用托盘**：通过 `AssemblyWorkspace.is_tray_occupied` 避免重复放置。
 - **缺失方块跳过**：源区找不到对应颜色方块时语音说明并继续下一条。
 - **三态放置确认**：异色通过 `vision.confirm_placed` 得到已确认/异常；同色在当前颜色检测信号下记为“不可判定”，机械臂放置命令正常完成后按完成处理且不播报异常。
 
@@ -595,10 +604,13 @@ src/embodied_agent/agent/
 ├── intent.py             # judge_intent + fuzzy_match
 ├── context.py            # AgentContext + apply_config
 ├── evidence.py           # EvidenceStore 证据落盘
+├── workspace.py          # AssemblyWorkspace：任务二台面模型 aggregate
 └── tasks/
     ├── __init__.py
     ├── base.py           # BaseTask 抽象基类
     ├── scene_task.py     # SceneRecognitionTask
     ├── assembly_step.py  # AssemblyStepExecutor：正式任务二单步业务
-    └── assembly_task.py  # AssemblyTaskRunner：正式任务二策略
+    ├── assembly_task.py  # AssemblyTaskRunner：正式任务二策略
+    ├── assembly_position_prior.py  # AssemblyPositionPriorBuilder + MappingStation：建图站位配置化
+    └── board_follow.py   # BoardPoseFollower：板位姿跟随薄协调层（单口 resolve）
 ```

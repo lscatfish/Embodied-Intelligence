@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from embodied_agent.agent.tasks.assembly_position_prior import AssemblyPositionPriorBuilder
+from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.colors import ZH_TO_EN
@@ -48,6 +49,15 @@ def _teach_distinct_stations(ctx) -> None:
         obs = ctx.robot._waypoints.get(f"{area}_area_obs")
         ctx.robot._waypoints.set(f"{area}_area_left", RobotPose(x=obs.x + 0.1, y=obs.y, z=obs.z, qw=1.0))
         ctx.robot._waypoints.set(f"{area}_area_right", RobotPose(x=obs.x - 0.1, y=obs.y, z=obs.z, qw=1.0))
+
+
+def _mapped_obj(key: str) -> WorkspaceObject:
+    kind, color = key.split("_", 1)
+    return WorkspaceObject.block(color) if kind == "B" else WorkspaceObject.tray(color)
+
+
+def _mapped_xy(workspace, key: str) -> tuple[float, float]:
+    return workspace.prior_positions(_mapped_obj(key))[0]
 
 
 def _sample_xy(area: str, station_idx: int, color: str, *, polluted: bool = False) -> tuple[float, float]:
@@ -105,7 +115,6 @@ class FakeMultiColorBackend(OpenCVDetectBackend):
 def _make_opencv_ctx(tmp_path, *, polluted=None, calibrated=True, profile_colors=None):
     """make_ctx 基础上换成 OpenCV 测试 adapter（走一图多色路径）。"""
     ctx, vm, robot = make_ctx(tmp_path)
-    ctx.config.capture_positions = 3
     ctx.config.vision_backend = "opencv"
     color_profiles = ColorProfileStore(base_dir=tmp_path / "colors")
     if calibrated:
@@ -118,7 +127,7 @@ def _make_opencv_ctx(tmp_path, *, polluted=None, calibrated=True, profile_colors
             for color in selected.get(waypoint, set()):
                 color_profiles.add_sample(waypoint, color, sample)
     backend = FakeMultiColorBackend(color_profiles, tmp_path / "homography", polluted=polluted)
-    ctx.vision = VisionService(vm, backend, ctx.world)
+    ctx.vision = VisionService(vm, backend)
     return ctx, robot, backend
 
 
@@ -150,14 +159,13 @@ class TestStationOuterMapping:
         调用 6 色 × 3 站位 × 2 区 = 36 次（移动少了，VM 拍照/检测次数不变）。
         """
         ctx, vm, robot = make_ctx(tmp_path)
-        ctx.config.capture_positions = 3
         _teach_distinct_stations(ctx)
 
         await AssemblyPositionPriorBuilder(ctx).build(motion=await ctx.motion.start_task2())
 
         assert robot.commands.count("MOVEJ") == 6
         assert vm.detect_count == 36  # VM 后端逐色旧路径 pinning
-        assert len(ctx.world.mapped) == 12
+        assert ctx.workspace.mapped_count() == 12
 
     @pytest.mark.asyncio
     async def test_opencv_one_multi_color_detect_per_station(self, tmp_path):
@@ -185,7 +193,7 @@ class TestStationOuterMapping:
 
         await AssemblyPositionPriorBuilder(ctx).build(motion=await ctx.motion.start_task2())
 
-        assert ctx.world.mapped == {}
+        assert ctx.workspace.mapped_count() == 0
         assert robot.commands.count("MOVEJ") == 0
         assert backend.multi_calls == []
 
@@ -203,7 +211,8 @@ class TestStationOuterMapping:
             motion=await ctx.motion.start_task2(),
         )
 
-        assert set(ctx.world.mapped) == {"B_红"}
+        assert ctx.workspace.mapped_count() == 1
+        assert ctx.workspace.prior_positions(WorkspaceObject.block("红"))
         assert robot.commands.count("MOVEJ") == 3
 
     @pytest.mark.asyncio
@@ -215,9 +224,9 @@ class TestStationOuterMapping:
         await AssemblyPositionPriorBuilder(ctx).build(motion=await ctx.motion.start_task2())
 
         expected = {**_expected_mapped("B", ZH_TO_EN), **_expected_mapped("T", ZH_TO_EN)}
-        assert set(ctx.world.mapped) == set(expected)
+        assert ctx.workspace.mapped_count() == len(expected)
         for key, (ex, ey) in expected.items():
-            mx, my = ctx.world.mapped[key]
+            mx, my = _mapped_xy(ctx.workspace, key)
             assert mx == pytest.approx(ex, abs=1e-9), key
             assert my == pytest.approx(ey, abs=1e-9), key
 
@@ -230,11 +239,11 @@ class TestStationOuterMapping:
         await AssemblyPositionPriorBuilder(ctx).build(motion=await ctx.motion.start_task2())
 
         expected = _expected_mapped("B", ZH_TO_EN, polluted_color="绿")["B_绿"]
-        assert ctx.world.mapped["B_绿"] == pytest.approx(expected, abs=1e-9)
+        assert _mapped_xy(ctx.workspace, "B_绿") == pytest.approx(expected, abs=1e-9)
         # 其余颜色不受影响（抽查 B_红 与 T_绿 仍为三样本平均）
-        assert ctx.world.mapped["B_红"] == pytest.approx(_expected_mapped("B", ["红"])["B_红"], abs=1e-9)
-        assert ctx.world.mapped["T_绿"] == pytest.approx(_expected_mapped("T", ["绿"])["T_绿"], abs=1e-9)
-        assert len(ctx.world.mapped) == 12
+        assert _mapped_xy(ctx.workspace, "B_红") == pytest.approx(_expected_mapped("B", ["红"])["B_红"], abs=1e-9)
+        assert _mapped_xy(ctx.workspace, "T_绿") == pytest.approx(_expected_mapped("T", ["绿"])["T_绿"], abs=1e-9)
+        assert ctx.workspace.mapped_count() == 12
 
     @pytest.mark.asyncio
     async def test_duplicate_station_deduped_in_station_outer_loop(self, tmp_path):
@@ -249,4 +258,4 @@ class TestStationOuterMapping:
 
         assert robot.commands.count("MOVEJ") == 4  # 每区 obs+left（right 去重）
         assert len(backend.multi_calls) == 4
-        assert len(ctx.world.mapped) == 12  # 建图结果仍完整（去重而非关闭，issue #187）
+        assert ctx.workspace.mapped_count() == 12  # 建图结果仍完整（去重而非关闭，issue #187）

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -12,6 +14,7 @@ from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import AssemblyTaskRunner, SceneRecognitionTask
 from embodied_agent.agent.tasks.assembly_step import AssemblyStepExecutor
+from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyResult, AssemblyTask, IntentResult, SceneResult
 from embodied_agent.config import AppConfig
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
@@ -23,8 +26,12 @@ from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.colors import ZH_TO_EN, to_en, to_zh
 from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
-from embodied_agent.vision.service import VisionService, WorldState
+from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
+
+# 复用 test_assembly_step_order 的共享 FakeCompensation（tests/agent 目录入 sys.path）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_assembly_step_order import FakeCompensation  # noqa: E402
 
 # ─── Mock 语音 ───
 
@@ -223,7 +230,7 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
     vm = MockVm()
     vm._image_path = str(image)
     robot_client = MockRobotClient(vm=vm, move_delay=move_delay)
-    world = WorldState()
+    workspace = AssemblyWorkspace(FakeCompensation())
     transform = CoordinateTransform(config)
 
     waypoints = WaypointManager(str(tmp_path / "waypoints.json"))
@@ -238,14 +245,14 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
     ctx = AgentContext(
         config=config,
         speech=MockSpeech(),
-        vision=VisionService(vm, backend, world),
+        vision=VisionService(vm, backend),
         robot=robot_service,
         motion=MotionManager(
             MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
             robot_service,
         ),
         ai=MockAI(intent=intent, assembly_tasks=assembly_tasks),
-        world=world,
+        workspace=workspace,
         evidence=EvidenceStore(str(tmp_path / "evidence")),
         gui=None,
         logger=None,
@@ -320,7 +327,7 @@ async def test_shared_step_executor_returns_the_exact_visual_selections(tmp_path
     assert result.tray_selection.selected.color == "黄"
     assert robot.commands.count("GRIP") == 1
     assert robot.commands.count("RELEASE") == 1
-    assert ctx.world.placed == {"红": "黄"}
+    assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == {"黄"}
 
 
 class TestAssemblyTask:
@@ -340,7 +347,7 @@ class TestAssemblyTask:
         assert robot.commands.count("GRIP") == 2
         assert robot.commands.count("RELEASE") == 2
         # 已放置状态（中文键）
-        assert ctx.world.placed == {"红": "黄", "绿": "红"}
+        assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == {"黄", "红"}
         # 证据：指令 JSON + 报告
         evidence_files = list((tmp_path / "evidence").glob("*"))
         assert any(f.name.startswith("assembly_") for f in evidence_files)
@@ -375,7 +382,7 @@ class TestAssemblyTask:
         no_block_vm = NoBlockVm()
         no_block_vm._image_path = vm._image_path
         ctx.vision = VisionService(
-            no_block_vm, VmDetectAdapter(no_block_vm, CoordinateTransform(ctx.config)), ctx.world
+            no_block_vm, VmDetectAdapter(no_block_vm, CoordinateTransform(ctx.config))
         )
         robot._vm = no_block_vm  # 区域翻转同步到新 VM
         runner = AssemblyTaskRunner(ctx)
@@ -397,7 +404,7 @@ class TestAssemblyTask:
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         no_tray_vm = NoTrayVm()
         no_tray_vm._image_path = vm._image_path
-        ctx.vision = VisionService(no_tray_vm, VmDetectAdapter(no_tray_vm, CoordinateTransform(ctx.config)), ctx.world)
+        ctx.vision = VisionService(no_tray_vm, VmDetectAdapter(no_tray_vm, CoordinateTransform(ctx.config)))
         robot._vm = no_tray_vm
         runner = AssemblyTaskRunner(ctx)
         assert await runner.start() is True
@@ -410,8 +417,8 @@ class TestAssemblyTask:
 
         验证：
         - 6 次 GRIP + 6 次 RELEASE
-        - ctx.world.placed 累计 6 条记录
-        - 消歧正确：placed_positions 递增，后续 find_block/find_tray 不受干扰
+        - ctx.workspace 已放置累计 6 条记录
+        - 消歧正确：placed_exclusions 递增，后续 find_block/find_tray 不受干扰
         - 证据文件落盘
         """
 
@@ -443,7 +450,7 @@ class TestAssemblyTask:
         # 替换为宽间距 VM，避免消歧阈值边界问题
         six_vm = SixBlockVm()
         six_vm._image_path = vm._image_path
-        ctx.vision = VisionService(six_vm, VmDetectAdapter(six_vm, CoordinateTransform(ctx.config)), ctx.world)
+        ctx.vision = VisionService(six_vm, VmDetectAdapter(six_vm, CoordinateTransform(ctx.config)))
         robot._vm = six_vm  # release() 时同步 tray_covered 状态
 
         runner = AssemblyTaskRunner(ctx)
@@ -454,16 +461,16 @@ class TestAssemblyTask:
         assert robot.commands.count("RELEASE") == 6
 
         # 已放置状态：6 条记录，方块色→托盘色
-        assert len(ctx.world.placed) == 6
-        assert ctx.world.placed["红"] == "黄"
-        assert ctx.world.placed["绿"] == "红"
-        assert ctx.world.placed["蓝"] == "绿"
-        assert ctx.world.placed["紫"] == "蓝"
-        assert ctx.world.placed["橙"] == "紫"
-        assert ctx.world.placed["黄"] == "橙"
+        assert ctx.workspace.placement_of("红") == "黄"
+        assert ctx.workspace.placement_of("绿") == "红"
+        assert ctx.workspace.placement_of("蓝") == "绿"
+        assert ctx.workspace.placement_of("紫") == "蓝"
+        assert ctx.workspace.placement_of("橙") == "紫"
+        assert ctx.workspace.placement_of("黄") == "橙"
+        assert sum(1 for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)) == 6
 
-        # 消歧：placed_positions 累计 6 个基坐标（每次放置后递增）
-        assert len(ctx.world.placed_positions) == 6
+        # 消歧：placed_exclusions 累计 6 个基坐标（每次放置后递增）
+        assert len(ctx.workspace.placed_exclusions()) == 6
 
         # 复述播报包含全部 6 步
         recap_msgs = [s for s in ctx.speech.spoken if "装配指令" in s]
@@ -489,7 +496,7 @@ class TestDisambiguation:
 
         placed_tray = TrayObject(x=0.31, y=-0.17, color="yellow", capture_pose=pose)
         block = BlockObject(x=0.34, y=-0.185, color="red", capture_pose=pose)
-        ctx.world.mark_placed(block, placed_tray, ctx.vision.base_position(placed_tray))
+        ctx.workspace.record_placement(block.color, placed_tray.color, ctx.vision.base_position(placed_tray), confirmed=True)
 
         class TwoRedVm(MockVm):
             async def detect_objects(self, color):
@@ -502,8 +509,11 @@ class TestDisambiguation:
                 )
 
         two_red_vm = TwoRedVm()
-        ctx.vision = VisionService(two_red_vm, VmDetectAdapter(two_red_vm, CoordinateTransform(ctx.config)), ctx.world)
-        found = await ctx.vision.find_tray("红", pose, waypoint="target_area_obs")
+        ctx.vision = VisionService(two_red_vm, VmDetectAdapter(two_red_vm, CoordinateTransform(ctx.config)))
+        result = await ctx.vision.find_tray_detailed(
+            "红", pose, waypoint="target_area_obs", exclude_near=list(ctx.workspace.placed_exclusions())
+        )
+        found = result.selected
         assert found is not None
         assert found.x == pytest.approx(0.35)  # 选中的是远处的真托盘（绝对坐标米）
 
@@ -607,18 +617,14 @@ class TestOrchestrator:
         orch.state = AgentState.ALL_DONE
         orch.task1_done = True
         orch.task2_done = True
-        ctx.world.mark_placed(
-            BlockObject(x=40, y=-15, color="red", capture_pose=RobotPose(x=0.3, y=-0.2, z=0.15)),
-            TrayObject(x=10, y=30, color="yellow", capture_pose=RobotPose(x=0.3, y=-0.2, z=0.15)),
-            (0.0, 0.0),
-        )
+        ctx.workspace.record_placement("red", "yellow", (0.0, 0.0), confirmed=True)
 
         await orch._on_wakeup()
 
         assert orch.state == AgentState.WAITING
         assert orch.task1_done is False
         assert orch.task2_done is False
-        assert ctx.world.placed == {}
+        assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == set()
 
     @pytest.mark.asyncio
     async def test_reset_intent_full_flow(self, tmp_path):
