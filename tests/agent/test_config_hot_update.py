@@ -157,10 +157,10 @@ class TestConfigSave:
         assert "AI_MAX_TOKENS=8000" in content  # 缺失字段追加到末尾
 
 
-# ─── AgentOrchestrator.apply_config 编排 ───
+# ─── AgentOrchestrator ───
 
 
-class TestOrchestratorApplyConfig:
+class TestExternalOperationGuard:
     def _make_orch(self, tmp_path) -> AgentOrchestrator:
         config = _make_config(tmp_path)
         ctx = AgentContext(
@@ -174,16 +174,6 @@ class TestOrchestratorApplyConfig:
             evidence=MagicMock(),
         )
         return AgentOrchestrator(ctx)
-
-    @pytest.mark.asyncio
-    async def test_structural_keys_reported_for_restart(self, tmp_path):
-        orch = self._make_orch(tmp_path)
-        orch.ctx.robot.apply_config = AsyncMock(return_value=True)
-
-        restart = await orch.apply_config({"web_port", "ai_model"})
-
-        assert "web_port" in restart
-        assert "ai_model" not in restart
 
     @pytest.mark.asyncio
     async def test_external_placement_session_blocks_normal_task_and_routes_stop_to_safe_cancel(self, tmp_path):

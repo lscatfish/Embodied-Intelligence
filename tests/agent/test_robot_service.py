@@ -670,11 +670,11 @@ class TestConfigSpeedGears:
 
     @pytest.mark.asyncio
     async def test_hot_update_takes_effect_on_next_command(self, service, mock_client, config):
-        """GUI 热更新（config.update）后下一条命令即用新挡位。"""
+        """GUI 热更新（配置事务换内存，issue #309）后下一条命令即用新挡位。"""
         await service.pick_at(_target())
         assert mock_client.movel.call_args.args[1] == "MEDIUM"
 
-        config.update({"speed_gear_hover": "FAST"})
+        config.speed_gear_hover = "FAST"  # 读 live 字段：换内存即生效
         await service.pick_at(_target())
         assert mock_client.movel.call_args.args[1] == "FAST"
 

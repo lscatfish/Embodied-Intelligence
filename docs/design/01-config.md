@@ -8,6 +8,8 @@
 
 > ⚠️ **实现演进说明（2026-08-03）**：现场点位、运动动作分配和三类标定数据已收口到 `runtime_config/`。旧 `data/waypoints.json` 与 `calibration_data/` 只作首次迁移源且迁移后保留。运动执行已由 `MotionManager` 与六类 flow 接入全部生产运动边界；`.env` 中五项 `speed_gear_*` 用于首次迁移，并保留为 `RobotService` 未显式传入档案时的底层兼容默认，生产 flow 不依赖这些默认值。
 
+> ⚠️ **实现演进说明（2026-08-09）**：配置保存已由旧 `config.update() + ctx.apply_config()` 改写为 `ConfigCommitter` 事务流程。`AppConfig.update()` 已删除，`save()` 已原子化；`AgentOrchestrator.apply_config` / `GuiServer.apply_config` 已删除，restart 判定移入 `config_committer.FIELD_CLASSES`。具体流程、字段分类与三条写入口以 `src/embodied_agent/config_committer.py`、`gui/api/agent.py`、`gui/api/speech.py`、`debug/arm_routes.py` 为准。
+
 
 ## 概述
 
@@ -18,7 +20,7 @@
 2. **`SpeechConfig`**（`src/embodied_agent/speech/config.py`）：语音子系统独立配置，
    环境变量前缀为 `AUBO_SPEECH_`，同样从 `.env` 加载。
 
-`AppConfig.to_groups()` 暴露的字段可以通过 Web 前端实时调整、持久化，并在保存时同步到运行时内存。
+`AppConfig.to_groups()` 暴露的字段可以通过 Web 前端实时调整，但所有写操作（设置页、`/speech/inference-location`、`/debug/arm/limits`）统一经由 `ConfigCommitter` 提交：验证 → diff → 按字段分类热应用 → 全部成功才原子写 `.env` 并换入运行时内存。
 旧五项 `speed_gear_*` 仍由 `AppConfig` 读取，但不再进入 `to_groups()`。它们为新动作分配提供 `runtime_config/` 首次迁移输入，并保留为 `RobotService` 未显式传入档案时的底层兼容默认；生产 flow 均显式传入来自不可变配置快照的档案。
 语音子系统配置因涉及引擎初始化参数，目前随进程启动读取，Web 保存 `.env` 后需重启语音服务生效。
 
@@ -27,8 +29,8 @@
 
 - 各模块构造时注入 config，不硬编码任何地址/参数。
 - 修改 IP/端口/阈值只改配置，代码零改动。
-- Web 保存 → 内存立即生效 + 写回 `.env`（下次启动保留）。
-- 连接参数变化时由对应客户端自动重连；无法热更新的结构性参数返回 `restart_required`。
+- Web 保存 → 经 `ConfigCommitter` 验证、热应用后原子写回 `.env`，同时换入运行时内存（下次启动保留）。
+- 连接参数变化时由对应客户端自动重连；无法热更新的结构性参数返回 `restart_required`，不伪装成已生效。
 - 仓库根 `.env` 当前受版本控制，现场按设备网络与运行参数修改；不得在其中写入真实密钥。
 
 
@@ -130,6 +132,10 @@ class AppConfig(BaseSettings):
 
     # ─── 语音参数 ───
     speech_assets_dir: str = "./assets/speech"
+    # 语音推理位置：pc（PC 端推理，现状）/ box（盒子端推理，语音服务部署在 AI 盒子，CPU 推理）
+    speech_inference_location: str = "pc"
+    # 盒子端推理时盒子语音服务 IP（SpeechClient 指向 http://<box_ip>:8765）
+    speech_box_ip: str = ""
 
     # ─── 任务参数 ───
     task_timeout_s: float = 300
@@ -148,12 +154,13 @@ class AppConfig(BaseSettings):
 
 #### `save(path=".env")`
 
-将当前配置写回 `.env`，但**不再全量重写文件**：
+将当前配置**原子**写回 `.env`（issue #309）：
 
 1. 读取原文件逐行扫描。
 2. 对于已知的 `AppConfig` 字段，替换为当前值（key 转大写）。
 3. 原样保留注释行、空行以及未知 key（例如 `AUBO_SPEECH_*` 语音配置、部署模板里的其他变量）。
 4. 文件里还没有的字段追加到末尾。
+5. 通过 `atomic_io.write_text_atomic` 落盘：同目录临时文件 → flush → fsync → `Path.replace` 原子替换，崩溃/断电不留半截文件。
 
 ```python
 def save(self, path: str | Path = ".env") -> None:
@@ -175,20 +182,10 @@ def save(self, path: str | Path = ".env") -> None:
             else:
                 lines.append(line)
     lines.extend(f"{key}={value}" for key, value in known.items() if key not in written)
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    write_text_atomic(path, "\n".join(lines) + "\n")
 ```
 
-#### `update(data)`
-
-GUI 批量更新：仅修改对象上已存在的属性，按原类型强转后立即生效。
-
-```python
-def update(self, data: dict) -> None:
-    for key, value in data.items():
-        if hasattr(self, key):
-            field_type = type(getattr(self, key))
-            setattr(self, key, field_type(value))
-```
+`AppConfig` 不再提供 `update()`：配置更新统一走 `ConfigCommitter`，以避免 `bool("false")` 强转等类型安全问题，并保证「验证 → diff → 热应用 → 落盘」的事务顺序。
 
 #### `to_groups()`
 
@@ -266,31 +263,63 @@ class SpeechConfig(BaseSettings):
 - `0`（默认）：显存常驻，解码与结果返回之间不做卸载。
 
 
-## Web 保存流程：保存即同步运行时内存
+## Web 保存流程：统一走 ConfigCommitter 事务
+
+所有写入口共享同一条铁律链：收 patch → pydantic 整候选验证 → 类型安全 diff →
+按字段分类热应用 → **全部成功才原子写 `.env` + 换内存**。
 
 ```text
-前端配置面板（分组展示字段）
+前端配置面板 / 语音切换页面 / debug 软限幅面板
     │
-    │ 用户修改参数，点击 [保存]
+    │ 用户修改参数
     │
-    ▼ POST /api/config
-    │ body: {"hover_clearance": 0.05, "robot_host": "192.168.1.200", ...}
+    ▼ POST /api/config               (设置页)
+    │ POST /speech/inference-location (切换 PC/盒子推理)
+    │ POST /api/debug/arm/limits      (机械臂 Z 下限)
     │
-FastAPI 后端（src/embodied_agent/gui/routes.py）
+    ▼ gui.server.commit_config()
     │
-    ├── config.update(data)              → 内存立即生效
-    ├── config.save()                    → 写回 .env，保留注释与未知 key
-    ├── ctx.apply_config(set(data))      → 热更新各服务对象
+ConfigCommitter.commit(patch)
     │
-    ▼ 返回 {"ok": true, "restart_required": ["web_port", ...]}
+    ├── pydantic 候选验证（未知字段 / 非法值整批拒绝）→ ConfigPatchError
+    ├── diff：实际发生变化的字段
+    ├── 按 FIELD_CLASSES 调用对应 applier（ai / speech / vision / robot）
+    │   （任一失败抛 ConfigApplyError，磁盘与运行时保持旧值）
+    ├── 全部成功后换入内存
+    └── atomic write_text_atomic 写 .env
+        （落盘失败抛 ConfigPersistError：已生效但未落盘）
+    │
+    ▼ 返回 ConfigCommitResult
+前端收到 {"ok": true, "restart_required": [...]}
 ```
 
-这是用户核心诉求："Web 保存即同步运行时内存"。`config.update()` 先改内存，
-`config.save()` 再持久化，`ctx.apply_config()` 最后把变更同步到 AI/语音/视觉/机器人
-等运行时服务。
+为什么是这个顺序：先落盘再热应用会在中途失败时留下「磁盘新、运行时半旧」，
+重启后配置悄悄变化（母票 #297 明令禁止）；先应用再落盘则任何失败都让磁盘与配置对象
+保持旧值，仅落盘失败时「已生效但未落盘」——显式报错，不静默。
+
+三条写入口只负责 patch 组装与 HTTP 状态码映射：
+
+- `POST /api/config`（`gui/api/agent.py`）：通用设置面板，body 为字段字典。
+- `POST /speech/inference-location`（`gui/api/speech.py`）：切换 PC/盒子推理位置。
+  - 切 PC：先启动本地语音服务，起不来则配置不动；
+  - 切盒子：先探测盒子 `/health`，未就绪拒绝；提交配置后再停本地服务，停失败无害。
+- `POST /api/debug/arm/limits`（`debug/arm_routes.py`）：更新 `z_lower_m`。
+
+错误映射：`ConfigPatchError` → 400；`ConfigApplyError` → 502；`ConfigPersistError` → 500。
 
 
 ## 各模块热更新语义
+
+`ConfigCommitter` 通过 `FIELD_CLASSES` 显式决定每个字段的生效方式：
+
+- **推 AI / 语音 / 视觉 / 机器人**：对应字段变化时，把完整候选 `AppConfig` 推给对应外设的 `apply_config`。
+- **读 live**：消费方每次用的时候现读 `AppConfig`（`RobotService` 软限位/挡位、坐标解算、标定质量门、语音路由等），
+  提交换内存即生效，无需额外推送。
+- **需重启**：构造期捕获或无活读取路径，诚实归类；变更会落盘并换内存，但返回 `restart_required`，
+  不伪装成热生效。
+
+`test_every_field_classified` 强制 `AppConfig` 全字段必须在 `FIELD_CLASSES` 中登记，
+新增字段不归类就红。
 
 ### AI 大模型（`src/embodied_agent/ai/client.py`）
 
@@ -351,36 +380,46 @@ async def apply_config(self, *, host: str, port: int) -> bool:
 
 ### 放置校正（独立于 `AppConfig`）
 
-六自由度放置校正不是 `.env` 配置，也不经过 `AgentOrchestrator.apply_config`。样本、启用状态、证据和微调起始余量由 `PlacementCorrectionService` / `PlacementCorrectionStore` 管理，默认存于 `runtime_config/calibration/placement_correction/`；正式放置仅读取服务维护的内存快照。
+六自由度放置校正不是 `.env` 配置，也不经过 `ConfigCommitter`。样本、启用状态、证据和微调起始余量由 `PlacementCorrectionService` / `PlacementCorrectionStore` 管理，默认存于 `runtime_config/calibration/placement_correction/`；正式放置仅读取服务维护的内存快照。
 
 
 ## 哪些参数改后必须重启
 
-`AgentOrchestrator.apply_config` 最终返回的 `restart_required` 包括：
+`FIELD_CLASSES` 中标记为 `restart` 的字段会进入 `ConfigCommitResult.restart_required`：
 
 | 参数 | 原因 |
 |------|------|
+| `web_host` | uvicorn 绑定地址在进程启动时确定。 |
 | `web_port` | Web 服务端口在进程启动时绑定，FastAPI/uvicorn 不支持运行时换端口。 |
-| `log_ingest_port` | EAI_BOX bridge 日志推送监听端口同样在启动时绑定。 |
+| `web_open` | 服务启动后是否自动打开浏览器，由启动流程读取。 |
+| `log_level` | 当前 `src` 中无消费方（完全未接线），归 restart 是最不撒谎的分类。 |
+| `log_dir` | 日志目录由启动阶段初始化。 |
+| `log_ingest_host` | EAI_BOX 日志推送监听地址在启动时绑定。 |
+| `log_ingest_port` | EAI_BOX bridge 日志推送监听端口在启动时绑定。 |
 | `vision_backend` | 检测后端（vm/opencv）在启动时构建适配器，切换需重启。 |
+| `vision_capture_cmd` | VM 拍照分支命令名由 `VmClient` 构造时读取。 |
+| `vm_protocol` | VM 协议策略在启动时创建协议实例。 |
+| `speech_assets_dir` | 语音素材目录由 `SpeechClient` 构造时读取。 |
+| `waypoint_file` | 点位文件路径由启动阶段准备。 |
+| `task_timeout_s` | 当前 `src` 中无消费方（完全未接线），归 restart 是最不撒谎的分类。 |
 
-**注意**：`web_host` 也决定 uvicorn 绑定地址，但当前 `restart_required` 列表中未包含它
-（代码只检查 `web_port`）；实际修改后同样建议重启。其余通用设置字段（AI 模型、温度、吸盘时序、
-视觉 IP、语音 URL 等）均可热更新。
+其余通用设置字段（AI 模型、温度、吸盘时序、视觉 IP/端口、语音 URL、机械臂 IP/端口、
+`z_lower_m`、`speech_inference_location`、`speech_box_ip` 等）均可热更新，或换内存后由消费方 live 读取。
 
 
 ## `.env` 管理
 
 - 仓库根 `.env` 当前受版本控制；首次部署后按现场网络和设备参数修改。
-- `AppConfig.save()` 保证语音段的 `AUBO_SPEECH_*` 变量、注释、空行不被破坏，
-  实现 AppConfig 与 SpeechConfig 在同一份 `.env` 中安全共存。
+- `ConfigCommitter` 调用 `AppConfig.save()` 原子写回 `.env`，保证语音段的 `AUBO_SPEECH_*` 变量、注释、空行不被破坏，实现 AppConfig 与 SpeechConfig 在同一份 `.env` 中安全共存。
 
 
 ## 文件结构
 
-```
+```text
 src/embodied_agent/
 ├── config.py              # AppConfig
+├── config_committer.py    # ConfigCommitter：配置事务管家，.env 更新唯一入口
+├── atomic_io.py           # write_text_atomic（.env 原子落盘）
 ├── runtime_config.py      # 现场配置包准备、迁移与完整性校验
 ├── motion/
 │   ├── configuration.py   # 运动动作目录、不可变快照与档案分配持久化
@@ -389,12 +428,20 @@ src/embodied_agent/
 ├── speech/
 │   └── config.py          # SpeechConfig（AUBO_SPEECH_ 前缀）
 ├── agent/
-│   └── context.py         # apply_config(changed_keys) 热更新编排
+│   └── context.py         # 任务对象运行上下文（config 活引用）
 ├── gui/
-│   └── routes.py          # /api/config 保存入口
+│   ├── server.py          # set_config_committer / commit_config facade
+│   ├── routes.py          # create_router 公开入口
+│   └── api/
+│       ├── agent.py       # POST /api/config 保存入口
+│       └── speech.py      # POST /speech/inference-location
+├── debug/
+│   └── arm_routes.py      # POST /api/debug/arm/limits
 ├── ai/client.py           # AIClient.apply_config
 ├── speech/client.py       # SpeechClient.apply_config
-├── robot/client.py        # RobotClient.apply_config
+├── robot/
+│   ├── client.py          # RobotClient.apply_config
+│   └── service.py         # RobotService（读 live 挡位 / z_lower_m）
 └── vision/
     ├── service.py         # VisionService.apply_config
     └── vm_client.py       # VmClient.apply_config
@@ -454,6 +501,8 @@ VM_PROTOCOL=v2
 
 # ─── 语音（AppConfig 侧） ───
 SPEECH_ASSETS_DIR=./assets/speech
+SPEECH_INFERENCE_LOCATION=pc
+SPEECH_BOX_IP=
 
 # ─── 任务 ───
 TASK_TIMEOUT_S=300

@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.config import AppConfig
+from embodied_agent.config_committer import ConfigPatchError, ConfigPersistError
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.robot.client import RobotCommandError
 from embodied_agent.robot.operation_gate import RobotOperationBusyError
@@ -270,11 +271,15 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
 
     @router.post("/limits")
     async def set_limits(req: LimitsRequest):
-        """更新 z_lower_m（写 AppConfig + 落 .env，热加载）。"""
+        """更新 z_lower_m（配置事务提交：验证 + 原子落盘；读 live 字段换内存即生效）。"""
         data = req.model_dump(exclude_none=True)  # 仅传需改字段
         if data:
-            config.update(data)
-            config.save()
+            try:
+                await gui.commit_config(data)
+            except ConfigPatchError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except ConfigPersistError as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
         return {"z_lower_m": config.z_lower_m}
 
     @router.post("/goto_pose", dependencies=_arm_write_lock)

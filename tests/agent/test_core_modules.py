@@ -109,12 +109,6 @@ class TestConfig:
             assert translated_groups <= set(groups), f"{name}: 残留分组: {translated_groups - set(groups)}"
             assert translated_keys <= all_fields, f"{name}: 残留字段: {translated_keys - all_fields}"
 
-    def test_update(self):
-        c = AppConfig()
-        c.update({"robot_host": "10.0.0.1", "robot_port": "9999"})
-        assert c.robot_host == "10.0.0.1"
-        assert c.robot_port == 9999
-
     def test_soft_limit_defaults(self):
         """软限幅字段默认值：Z 下限 0.0（基座平面）。限位唯一规则 = 目标 z ≥ z_lower_m。"""
         c = AppConfig(_env_file=None)
@@ -146,13 +140,6 @@ class TestConfig:
         motion = c.to_groups()["运动参数"]
         assert motion["release_settle_s"] == 1.5
         assert motion["grip_settle_s"] == 0.5
-
-    def test_settle_fields_hot_updatable(self):
-        """settle 字段走通用 update() 热更新通道（RobotService 每次调用实时读 config）。"""
-        c = AppConfig(_env_file=None)
-        c.update({"grip_settle_s": "0.8", "release_settle_s": 2.0})
-        assert c.grip_settle_s == 0.8
-        assert c.release_settle_s == 2.0
 
     def test_legacy_speed_mechanism_gone(self):
         """旧速度机制已删除（issue #138）：死配置字段与 set_speed 封装不应存在。"""

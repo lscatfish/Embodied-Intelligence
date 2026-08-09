@@ -325,34 +325,3 @@ class AgentOrchestrator:
 
     def _log(self, module: str, action: str, data: str) -> None:
         self.ctx.log(module, action, data)
-
-    # ─── 配置热更新 ───
-
-    async def apply_config(self, changed_keys: set[str]) -> list[str]:
-        """把 config 最新值热更新到各服务对象（Web 保存配置后调用）。
-
-        标量参数（AI/速度/偏移等）立即生效；连接参数（host/port/url）变了自动重连；
-        结构性参数（web/日志端口）无法热更新，返回字段名提示需重启。
-        """
-        ctx = self.ctx
-        cfg = ctx.config
-        restart: list[str] = []
-
-        ctx.ai.apply_config(
-            base_url=cfg.ai_base_url,
-            model=cfg.ai_model,
-            max_tokens=cfg.ai_max_tokens,
-            temperature=cfg.ai_temperature,
-            timeout_s=cfg.ai_timeout_s,
-            api_key=cfg.ai_api_key,
-        )
-        await ctx.speech.apply_config(cfg.speech_url)
-        await ctx.vision.apply_config(
-            host=cfg.vision_host,
-            port=cfg.vision_port,
-            timeout=cfg.vision_timeout,
-            image_dir=cfg.image_dir,
-        )
-        await ctx.robot.apply_config(host=cfg.robot_host, port=cfg.robot_port)
-        restart.extend(k for k in ("web_port", "log_ingest_port", "vision_backend") if k in changed_keys)
-        return restart

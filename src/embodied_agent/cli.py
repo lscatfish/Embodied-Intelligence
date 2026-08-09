@@ -328,6 +328,41 @@ def serve() -> None:
     if config.vision_backend == "opencv":
         backend.set_capture_observer(vision_service.on_image_captured)
     robot_service = RobotService(robot_client, gui.waypoints, config, transform, logger=gui.logger)
+
+    # 配置事务管家（issue #309）：设置页/语音切换/debug 软限位共享同一提交语义
+    from embodied_agent.config_committer import ConfigCommitter
+
+    async def _apply_ai(candidate: AppConfig) -> None:
+        ai.apply_config(
+            base_url=candidate.ai_base_url,
+            model=candidate.ai_model,
+            max_tokens=candidate.ai_max_tokens,
+            temperature=candidate.ai_temperature,
+            timeout_s=candidate.ai_timeout_s,
+            api_key=candidate.ai_api_key,
+        )
+
+    async def _apply_speech(candidate: AppConfig) -> None:
+        await speech_client.apply_config(candidate.speech_url)
+
+    async def _apply_vision(candidate: AppConfig) -> None:
+        await vision_service.apply_config(
+            host=candidate.vision_host,
+            port=candidate.vision_port,
+            timeout=candidate.vision_timeout,
+            image_dir=candidate.image_dir,
+        )
+
+    async def _apply_robot(candidate: AppConfig) -> None:
+        await robot_service.apply_config(host=candidate.robot_host, port=candidate.robot_port)
+
+    gui.set_config_committer(
+        ConfigCommitter(
+            config,
+            appliers={"ai": _apply_ai, "speech": _apply_speech, "vision": _apply_vision, "robot": _apply_robot},
+            logger=gui.logger,
+        )
+    )
     motion_manager = MotionManager(
         MotionConfigurationRepository(runtime_paths.motion_assignments),
         robot_service,
