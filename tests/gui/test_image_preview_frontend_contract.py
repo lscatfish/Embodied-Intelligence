@@ -72,3 +72,18 @@ def test_detection_color_and_scene_result_have_display_fallbacks() -> None:
     assert "...params" in source
     assert '"scene_recognized"' in zh
     assert '"scene_recognized"' in en
+
+
+def test_assembly_instruction_stays_visible_above_changing_substep() -> None:
+    source = _IMAGE_PREVIEW.read_text(encoding="utf-8")
+    locales_dir = _IMAGE_PREVIEW.parent.parent / "locales"
+    zh = (locales_dir / "zh.json").read_text(encoding="utf-8")
+    en = (locales_dir / "en.json").read_text(encoding="utf-8")
+
+    assert "ASSEMBLY_STEP_CODES" in source
+    assert "activityHeadline" in source
+    assert "activitySubstepText" in source
+    assert '"currentInstruction"' in zh
+    assert '"currentSubstep"' in zh
+    assert '"currentInstruction"' in en
+    assert '"currentSubstep"' in en

@@ -4,8 +4,9 @@
       <span class="activity-mark" aria-hidden="true"></span>
       <div class="activity-copy">
         <span class="activity-label">{{ $t('imagePreview.activity.title') }}</span>
-        <strong>{{ activityText }}</strong>
+        <strong>{{ activityHeadline }}</strong>
         <span v-if="activityMeta" class="activity-meta">{{ activityMeta }}</span>
+        <span v-if="activitySubstepText" class="activity-substep">{{ activitySubstepText }}</span>
         <span v-if="lastResultText" class="activity-result">{{ lastResultText }}</span>
       </div>
       <div v-if="activityProgress !== null" class="activity-progress" aria-hidden="true">
@@ -41,6 +42,18 @@ import { drawDetectionPolygon, drawOutlinedLabel } from '../utils/canvasOverlay.
 const COLORS = { 红: '#ef4444', 橙: '#f97316', 黄: '#eab308', 绿: '#22c55e', 蓝: '#3b82f6', 紫: '#a855f7' }
 const COLOR_KEYS = { 红: 'red', 橙: 'orange', 黄: 'yellow', 绿: 'green', 蓝: 'blue', 紫: 'purple' }
 const TERMINAL_TONES = { completed: 'success', failed: 'error', stopped: 'warning' }
+const ASSEMBLY_STEP_CODES = new Set([
+  'starting_assembly_step',
+  'moving_to_target_observation',
+  'locating_tray',
+  'observing_board',
+  'moving_to_source_observation',
+  'locating_block',
+  'picking_block',
+  'placing_block',
+  'moving_to_placement_check',
+  'checking_placement',
+])
 export default {
   name: 'ImagePreview',
   props: { session: { type: Object, default: null } },
@@ -64,6 +77,20 @@ export default {
     activityText() {
       const key = `imagePreview.activity.steps.${this.activity.code}`
       return this.$te(key) ? this.$t(key, this.activityParams) : this.$t('imagePreview.activity.steps.working')
+    },
+    hasAssemblyInstruction() {
+      const params = this.activity.params || {}
+      return this.session?.task_kind === 'task2'
+        && ASSEMBLY_STEP_CODES.has(this.activity.code)
+        && Boolean(params.block_color && params.tray_color)
+    },
+    activityHeadline() {
+      if (!this.hasAssemblyInstruction) return this.activityText
+      return this.$t('imagePreview.activity.currentInstruction', this.activityParams)
+    },
+    activitySubstepText() {
+      if (!this.hasAssemblyInstruction) return ''
+      return this.$t('imagePreview.activity.currentSubstep', { action: this.activityText })
     },
     activityMeta() {
       if (this.activity.step && this.activity.total) {
@@ -149,6 +176,6 @@ export default {
 
 <style scoped>
 .image-workspace { --workspace-height: clamp(430px, 62vh, 584px); display: grid; grid-template-columns: minmax(0, 7fr) minmax(260px, 3fr); grid-template-rows: auto minmax(0, 1fr); height: var(--workspace-height); background: #fff; border: 1px solid #e5e7eb; border-radius: 6px; overflow: hidden; }
-.activity-bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 70px; padding: 11px 16px; border-bottom: 1px solid #e5e7eb; background: #fff; }.activity-mark { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; background: #2563eb; }.activity-copy { display: flex; flex: 1; min-width: 0; align-items: baseline; gap: 8px; flex-wrap: wrap; }.activity-label { flex-basis: 100%; color: #64748b; font-size: 12px; }.activity-copy strong { min-width: 0; font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; }.activity-meta { color: #475569; font-size: 12px; }.activity-result { flex-basis: 100%; color: #92400e; font-size: 12px; line-height: 1.35; }.activity-progress { flex: 0 0 160px; height: 6px; overflow: hidden; border-radius: 3px; background: #e5e7eb; }.activity-progress span { display: block; height: 100%; background: #2563eb; transition: width .3s; }.activity-bar.success .activity-mark, .activity-bar.success .activity-progress span { background: #16a34a; }.activity-bar.warning .activity-mark, .activity-bar.warning .activity-progress span { background: #d97706; }.activity-bar.error .activity-mark, .activity-bar.error .activity-progress span { background: #dc2626; }.activity-bar.error .activity-copy strong { color: #991b1b; }.workspace-empty { grid-column: 1 / -1; }.viewer { display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; overflow: hidden; padding: 12px; background: #f8fafc; }.media { position: relative; max-width: 100%; cursor: zoom-in; }.media img { display: block; max-width: 100%; max-height: calc(var(--workspace-height) - 106px); object-fit: contain; }.media canvas { position: absolute; inset: 0; pointer-events: none; }.history { min-height: 0; overflow-y: auto; border-left: 1px solid #e5e7eb; padding: 12px; }.history-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }.history h3 { font-size: 14px; }.history button { border: 1px solid #d1d5db; background: #fff; border-radius: 4px; padding: 4px 8px; cursor: pointer; }.record { display: flex; width: 100%; text-align: left; flex-direction: column; gap: 3px; margin-bottom: 6px; font-size: 12px; }.record.active { border-color: #2563eb; background: #eff6ff; }.record span, .details span { color: #64748b; }.details { display: flex; flex-direction: column; gap: 5px; margin-top: 12px; padding-top: 10px; border-top: 1px solid #e5e7eb; font-size: 12px; }.new-notice { color: #1d4ed8; font-size: 12px; padding: 6px 0; }.empty { display: flex; min-height: 240px; align-items: center; justify-content: center; color: #94a3b8; }.image-error { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #991b1b; background: #fee2e2cc; }.zoom { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 24px; background: #000b; }.zoom-media { position: relative; max-width: 100%; max-height: 100%; }.zoom img { display: block; max-width: calc(100vw - 48px); max-height: calc(100vh - 48px); }.zoom canvas { position: absolute; inset: 0; pointer-events: none; }
+.activity-bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 70px; padding: 11px 16px; border-bottom: 1px solid #e5e7eb; background: #fff; }.activity-mark { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; background: #2563eb; }.activity-copy { display: flex; flex: 1; min-width: 0; align-items: baseline; gap: 8px; flex-wrap: wrap; }.activity-label { flex-basis: 100%; color: #64748b; font-size: 12px; }.activity-copy strong { min-width: 0; font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; }.activity-meta { color: #475569; font-size: 12px; }.activity-substep { flex-basis: 100%; color: #334155; font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }.activity-result { flex-basis: 100%; color: #92400e; font-size: 12px; line-height: 1.35; }.activity-progress { flex: 0 0 160px; height: 6px; overflow: hidden; border-radius: 3px; background: #e5e7eb; }.activity-progress span { display: block; height: 100%; background: #2563eb; transition: width .3s; }.activity-bar.success .activity-mark, .activity-bar.success .activity-progress span { background: #16a34a; }.activity-bar.warning .activity-mark, .activity-bar.warning .activity-progress span { background: #d97706; }.activity-bar.error .activity-mark, .activity-bar.error .activity-progress span { background: #dc2626; }.activity-bar.error .activity-copy strong { color: #991b1b; }.workspace-empty { grid-column: 1 / -1; }.viewer { display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; overflow: hidden; padding: 12px; background: #f8fafc; }.media { position: relative; max-width: 100%; cursor: zoom-in; }.media img { display: block; max-width: 100%; max-height: calc(var(--workspace-height) - 106px); object-fit: contain; }.media canvas { position: absolute; inset: 0; pointer-events: none; }.history { min-height: 0; overflow-y: auto; border-left: 1px solid #e5e7eb; padding: 12px; }.history-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }.history h3 { font-size: 14px; }.history button { border: 1px solid #d1d5db; background: #fff; border-radius: 4px; padding: 4px 8px; cursor: pointer; }.record { display: flex; width: 100%; text-align: left; flex-direction: column; gap: 3px; margin-bottom: 6px; font-size: 12px; }.record.active { border-color: #2563eb; background: #eff6ff; }.record span, .details span { color: #64748b; }.details { display: flex; flex-direction: column; gap: 5px; margin-top: 12px; padding-top: 10px; border-top: 1px solid #e5e7eb; font-size: 12px; }.new-notice { color: #1d4ed8; font-size: 12px; padding: 6px 0; }.empty { display: flex; min-height: 240px; align-items: center; justify-content: center; color: #94a3b8; }.image-error { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #991b1b; background: #fee2e2cc; }.zoom { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 24px; background: #000b; }.zoom-media { position: relative; max-width: 100%; max-height: 100%; }.zoom img { display: block; max-width: calc(100vw - 48px); max-height: calc(100vh - 48px); }.zoom canvas { position: absolute; inset: 0; pointer-events: none; }
 @media (max-width: 768px) { .image-workspace { grid-template-columns: 1fr; grid-template-rows: auto auto auto; height: auto; min-height: 430px; }.activity-bar { align-items: flex-start; flex-wrap: wrap; }.activity-progress { flex-basis: 100%; }.history { border-left: 0; border-top: 1px solid #e5e7eb; max-height: 280px; }.media img { max-height: 360px; } }
 </style>
