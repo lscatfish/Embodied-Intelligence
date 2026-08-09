@@ -6,6 +6,7 @@
 
 - `orchestrator.py` — `AgentOrchestrator`：状态机核心（IDLE/WAITING/EXECUTING_*/ERROR/ALL_DONE），语音/文字事件分发，任务启动/停止/复位，配置热更新 `apply_config()`
 - `context.py` — `AgentContext`（服务对象+运行时状态容器，包含 `MotionManager` 并注入任务对象）、`CancellationGuard`（协作式中止）、`TaskCancelledError`
+- `workspace.py` — `AssemblyWorkspace`：任务二台面模型 aggregate，统一拥有已放置/占用/建图先验/框角建档/板位姿跟随裁决与提交顺序；`VisionService` 只观测，不持有本状态（issue #311）
 - `state.py` — `AgentState` 枚举
 - `intent.py` — 意图判断：大模型 `judge_intent` → `fuzzy_match` 关键词兜底（FUZZY_RULES 顺序有讲究：stop > reset > task1/task2）
 - `evidence.py` — `EvidenceStore`：证据落盘 `data/evidence/`（任务卡原图、AI 原始响应、装配 JSON、任务报告）
@@ -13,8 +14,9 @@
 - `tasks/base.py` — `BaseTask` 抽象基类（`start() -> bool`）；运动语义和点位缺失恢复由具体 motion flow 提供
 - `tasks/scene_task.py` — 任务一 `SceneRecognitionTask`（name="task1"）：拍照 → 场景识别 → 播报
 - `tasks/assembly_task.py` — 任务二 `AssemblyTaskRunner`（name="task2"）：解析指令 → create_task 后台复述（与可选位置先验建立重叠，进循环前收口，issue #189） → 逐条抓放 → 报告
-- `tasks/assembly_position_prior.py` — `AssemblyPositionPriorBuilder`：装配位置先验深模块，唯一公开入口 `build(tasks, *, motion)`（`motion` 为流程绑定的运动语义对象，采样移动经其 `sample_source_prior`/`sample_target_prior` 执行）；为同色多候选排序建立可选基坐标提示，不参与颜色检测、Homography、候选过滤或颜色完整性判断
-- `tasks/assembly_step.py` — `AssemblyStepExecutor`：单条装配深模块（定位→抓放→确认），正式任务二单步业务
+- `tasks/assembly_position_prior.py` — `AssemblyPositionPriorBuilder` + `MappingStation`：装配位置先验深模块，唯一公开入口 `build(tasks, *, motion, stations=None)`（`motion` 为流程绑定的运动语义对象，采样移动经其 `sample_source_prior`/`sample_target_prior` 执行；`stations` 缺省用 `DEFAULT_MAPPING_STATIONS`，同标定属主站位经观察位 XY 补偿复用标定层）；为同色多候选排序建立可选基坐标提示，不参与颜色检测、Homography、候选过滤或颜色完整性判断
+- `tasks/assembly_step.py` — `AssemblyStepExecutor`：单条装配深模块（定位 → 板位姿跟随单口裁决 → 抓放 → 确认），正式任务二单步业务
+- `tasks/board_follow.py` — `BoardPoseFollower`：板位姿跟随薄协调层，唯一公开入口 `resolve(...)`，无触发信号零观测开销，触发后编排全板观测并交 `AssemblyWorkspace` 裁决
 
 ## 关键约定
 
@@ -30,10 +32,16 @@
 - 任务对象必须在**每个服务调用之间**调 `ctx.check_cancel()`（AgentContext 委托 guard；现有任务均已逐点插入）
 - 抢占侧由 orchestrator `_cancel_current_task()` 发 `request_cancel()` + `asyncio.Task.cancel()`；`_run_task` 统一 catch 两种异常。生命周期 `begin_task/end_task` 由 orchestrator 在启停/取消/恢复时调，任务对象不得自调
 
+### 任务二工作区 aggregate（issue #311）
+
+- 台面模型统一由 `workspace.py` 的 `AssemblyWorkspace` 拥有：`record_placement` / `is_tray_occupied` / `placement_of` / `placed_exclusions` / `record_mapping` / `prior_positions` / `align_at_game_start` / `follow_trigger` / `follow_board` / `commit_board_follow`。
+- `VisionService` 只观测、不持有任务状态；调用方显式传入 `hint_xy`（建图先验）与 `exclude_near`（已放置排除集）。
+- `BoardPoseFollower.resolve(...)` 是板位姿跟随的唯一入口：无触发返回 `None`，触发后返回 `FOLLOW`/`ABORT` + 目标托盘 + 原因；裁决与提交顺序归 `AssemblyWorkspace`。
+
 ### 任务二装配位置先验
 
-- `AssemblyTaskRunner` 仅在 `CAPTURE_POSITIONS=3` 时调用 `AssemblyPositionPriorBuilder.build(tasks, motion=motion)`；它与复述并行，进入逐条抓放前仍会等待复述完成。
-- 构建器按源区 B、目标区 T 的 obs → left → right 顺序采样，20 mm 内重复站位去重，无效示教位姿跳过，距首个有效样本超过 50 mm 的发散样本拒绝。
+- `AssemblyTaskRunner` 仅在 `CAPTURE_POSITIONS=3` 时调用 `AssemblyPositionPriorBuilder.build(tasks, motion=motion, stations=...)`；它与复述并行，进入逐条抓放前仍会等待复述完成。
+- 构建器按 `MappingStation` 站位列表遍历；默认 `DEFAULT_MAPPING_STATIONS` 与现行 3 点采样行为一致（source_area_obs/left/right、target_area_obs/left/right）。同标定属主站位经观察位 XY 补偿复用标定层；无效示教位姿跳过，20 mm 内重复站位去重，距首个有效样本超过 50 mm 的发散样本拒绝。
 - 仅采样本次任务涉及的颜色。OpenCV 每个有效站位同帧多色检测，且只有已有本地颜色档案的颜色可写入先验；VM 保留逐色检测，视 VisionMaster 内部标定经验为有效。
 - 样本不足、先验缺失或颜色未标定均只跳过该颜色先验，不阻断正式装配。正式检测、标定、候选过滤与颜色完整性策略保持不变。
 

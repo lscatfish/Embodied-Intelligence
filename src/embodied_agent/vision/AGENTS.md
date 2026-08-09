@@ -8,7 +8,7 @@
 - `protocol.py` — VM 协议策略层：VmProtocol 抽象 + VmProtocolV2（请求构造/响应解析）；`create_protocol(name)` 按配置名实例化
 - `vm_adapter.py` — VmDetectAdapter：VM 检测结果（相机系 mm）经 CoordinateTransform 解算为基坐标（米）；忽略 waypoint/layer
 - `backend.py` — 检测后端接缝：只保留 `DetectBackend` Protocol，由 `VmDetectAdapter` 与 `OpenCVDetectBackend` 两个真实 adapter 实现
-- `service.py` — VisionService（检测路由 + 同色消歧，消歧阈值 20mm 基坐标）+ WorldState（已放置状态/建图缓存，唯一事实来源）；OpenCV 特有的证据、多色、就绪检查与放置高度能力封装在 VisionService 实现内部；`confirm_placed` 已引入空检出双帧确认（首帧空则重拍复核，两帧皆空才判成功，issue #193）
+- `service.py` — VisionService（检测路由 + 同色消歧，消歧阈值 20mm 基坐标）；`find_block_detailed`/`find_tray_detailed` 新增 `hint_xy`/`exclude_near` 参数，由调用方显式传入建图先验与排除点；OpenCV 特有的证据、多色、就绪检查与放置高度能力封装在 VisionService 实现内部；`confirm_placed` 已引入空检出双帧确认（首帧空则重拍复核，两帧皆空才判成功，issue #193）；台面模型（已放置/占用/建图先验/板位姿裁决）归 `agent/workspace.py` 的 `AssemblyWorkspace` 统一拥有，VisionService 不持有任务状态（issue #311）
 - `models.py` — VisionObject/BlockObject/TrayObject 数据类（携带绝对坐标、capture_pose，可产出 PickTarget）
 - `colors.py` — 颜色映射：中文（AI 输出/播报，兼容“红”/“红色”等六色别名）↔ 英文大写（VM 命令）
 - `opencv/backend.py` — OpenCVDetectBackend：组合 detector + 标定层目录不可变快照，像素级检测委托 `DetectionService`；按观测点/用途/层解析，支持标定热更新

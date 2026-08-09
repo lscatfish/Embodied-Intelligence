@@ -71,7 +71,7 @@ runtime_config.py            统一现场配置包初始化、一次性旧数据
 atomic_io.py                 共享原子 JSON 持久化（临时文件写入、fsync、原子替换与可选写后校验）
 motion/configuration.py      36 项运动动作目录、档案分配不可变快照、超档确认与原子持久化；由 MotionManager 与六类 flow 接入全部生产运动边界
 agent/orchestrator.py        薄状态机：事件 → judge_intent → 任务对象 → 可取消 Task
-agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）；AssemblyPositionPriorBuilder 建立可选同色候选位置先验；BoardPoseFollower（板位姿跟随：三信号触发 → 全板观测估计整板刚体变换 → 同步建图先验与补偿经验，误识别/不可重建中止该步）
+agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）；AssemblyPositionPriorBuilder 建立可选同色候选位置先验（MappingStation 站位配置化）；BoardPoseFollower（板位姿跟随薄协调层：单口 resolve 消费 aggregate 裁决，误识别/不可重建/持久化失败中止该步）
 agent/context.py             AgentContext（服务对象容器 + 协作式中止检查点）
 agent/evidence.py            证据保存（data/evidence/，任务书硬性要求）
 robot/client.py              RobotClient（async TCP，client 模式锁内惰性重连；ERROR 响应抛 RobotCommandError）
@@ -80,7 +80,7 @@ robot/placement_composition.py PlacementCorrectionStack + 纯放置位姿合成�
 robot/pose.py                RobotPose / PickTarget 数据类；新增 nearest_square_alignment_rad（正方形 90° 对称就近对正，行进旋转恒 ≤45°，issue #268）
 vision/vm_client.py          VmClient（async TCP 连接层，CRLF 单报文；锁内惰性重连）
 vision/protocol.py           VM 协议策略层（VmProtocolV2：裸颜色/多点解析/ERROR·FAILED 弱匹配；VM_PROTOCOL 配置切换）
-vision/service.py            VisionService + WorldState：find_block/find_tray/find_tray_detailed（新增 `exclude_near` 调用方排除点，与世界状态已放置位置同一条 20mm 就近排除）/confirm_placed（OpenCV 分支消费 `measure_placement`）/measure_placement（落槽测量，块顶层 `PURPOSE_TRAY_BLOCK_TOP`，统一双帧复核 + 最近点 + `_CONFIRM_SLOT_TOLERANCE_M` 容差，返回结构化 `PlacementMeasurement`）；基坐标消歧；VM 后端维持旧口径；WorldState 增建图框角建档（mapped_frame_angles，仅 T_ 槽位，issue #273 / ADR 0011 / issue #310）
+vision/service.py            VisionService：检测路由 + 同色消歧（`find_block`/`find_tray`/`find_block_detailed`/`find_tray_detailed` 新增 `hint_xy`/`exclude_near` 参数，调用方显式传入建图先验与排除点）/`confirm_placed`（OpenCV 分支消费 `measure_placement`）/`measure_placement`（落槽测量，块顶层 `PURPOSE_TRAY_BLOCK_TOP`，统一双帧复核 + 最近点 + `_CONFIRM_SLOT_TOLERANCE_M` 容差，返回结构化 `PlacementMeasurement`）；基坐标消歧；VM 后端维持旧口径；视觉不持有任务状态，台面模型归 `agent/workspace.py` 的 `AssemblyWorkspace` 统一拥有（issue #273 / ADR 0011 / issue #310 / issue #311）
 vision/backend.py            DetectBackend Protocol（vm/opencv 切换接口）
 vision/opencv/detector.py    OpenCV HSV 颜色检测管线（6 色复用，高斯模糊+形态学+轮廓+minAreaRect）
 vision/opencv/detection_service.py DetectionService：色块检测统一入口 + SearchPolicy（PROFILE_THEN_DEFAULT / UNION / DEFAULT_ONLY）
@@ -137,6 +137,7 @@ debug/                       模块级调试 REST API（/api/debug/*，机械臂
      给它一个类型（dataclass/值对象），让字段增减只动一处——宽 dict 加带默认值的多 kwarg
      落盘接口，会把"漏传一个字段"从报错退化成静默行为变更。
   发现重复时的正确动作是**合并到一处**，不是"再抄一份并努力保持同步"。
+- **任务二工作区 aggregate（issue #311）**：台面模型统一由 `src/embodied_agent/agent/workspace.py` 的 `AssemblyWorkspace` 拥有；`VisionService` 只观测、不持有任务状态；`AssemblyStepExecutor` 经 `BoardPoseFollower.resolve` 单口消费「继续/中止 + 目标托盘」裁决，不再驱动两阶段 interface。
 - **修改不得破坏已有业务逻辑**：改动以"新增方法/新增类"为首选；必须改已有方法时，
   对外签名与语义保持不变（任务对象/页面无感知），并保证既有测试全部通过。
 - **禁止在事件循环中调用阻塞 I/O**：所有 socket/HTTP/子进程调用必须 `await`；新增耗时操作一律 async。同步 CPU 密集（如 TTS 合成）放 `run_in_executor`。

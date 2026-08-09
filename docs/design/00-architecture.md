@@ -61,7 +61,7 @@ PC 是唯一决策中心，所有外设通过 TCP/WebSocket 接入：
 | **config** | `src/embodied_agent/config.py` | 已实现 | `AppConfig` 统一从 `.env` 加载，支持分组展示与热更新 |
 | **agent** | `src/embodied_agent/agent/` | 已实现 | 薄状态机 `AgentOrchestrator` + `AgentContext` + 任务对象 `agent/tasks/` |
 | **robot** | `src/embodied_agent/robot/` | 已实现 | `RobotClient`（async TCP）+ `RobotService`（点位/抓放/复位）+ `RobotOperationGate`（跨流程独占租约） |
-| **vision** | `src/embodied_agent/vision/` | 已实现 | `VmClient` + `VisionService` + `WorldState` + `VmProtocolV2` |
+| **vision** | `src/embodied_agent/vision/` | 已实现 | `VmClient` + `VisionService` + `VmProtocolV2`；视觉只观测，台面模型归 `agent/workspace.py` |
 | **ai** | `src/embodied_agent/ai/` | 已实现 | `AIClient`（`AsyncOpenAI`，意图/场景/装配解析） |
 | **speech** | `src/embodied_agent/speech/` | 已实现 | PC 语音服务 + EAI_BOX bridge + `SpeechClient` |
 | **calibration** | `src/embodied_agent/calibration/` | 已实现 | N 点 Homography 目录/扫点 + 六自由度放置校正 `PlacementCorrectionService` / `PlacementCorrectionStore` |
@@ -228,13 +228,19 @@ EAI_BOX 麦克风
 2. 移动到 task_card_obs 拍照位，拍任务卡 2
 3. AIClient.parse_assembly(image_path) 解析为 [(方块色, 托盘色), ...]
 4. SpeechClient 复述装配指令（create_task 后台并行播报，issue #189）
-5. 可选：CAPTURE_POSITIONS=3 时建立装配位置先验（source_area_obs/left/right、target_area_obs/left/right）；它不是 Homography 或完整地图，只在多同色候选时参与排序。该步骤与复述并行；进入单步循环前 await recap_task + wait_for_tts_done 收口
+5. 可选：CAPTURE_POSITIONS=3 时建立装配位置先验（source_area_obs/left/right、target_area_obs/left/right，
+   经 MappingStation 站位列表配置化，同标定属主站位复用同一标定层）；它不是 Homography 或完整地图，
+   只在多同色候选时参与排序。该步骤与复述并行；进入单步循环前 await recap_task + wait_for_tts_done 收口。
+   建图后调用 AssemblyWorkspace.align_at_game_start() 与补偿经验的板位姿锚点比对。
 6. 循环执行每一步：
-   a. 源区定位方块（VisionService.find_block，已放置同色物体消歧）
-   b. 目标区定位托盘（VisionService.find_tray）
-   c. RobotService.pick_at(block.to_pick_pose(transform))
-   d. RobotService.place_at(tray.to_place_pose(transform))
-   e. 异色调用 VisionService.confirm_placed() 复测；同色记为“不可视觉判定”并按已完成处理
+   a. 目标区定位托盘（VisionService.find_tray_detailed，传入 hint_xy 与已放置排除集）
+   b. 板位姿跟随单口裁决（BoardPoseFollower.resolve）：无触发则跳过，有触发则全板观测后由
+      AssemblyWorkspace.follow_board 裁决，返回继续/中止 + 目标托盘
+   c. 源区定位方块（VisionService.find_block_detailed，传入 hint_xy 与已放置排除集）
+   d. RobotService.pick_at(block.to_pick_pose(transform))
+   e. RobotService.place_at(tray.to_place_pose(transform))
+   f. 异色调用 VisionService.confirm_placed() 复测；同色记为“不可视觉判定”并按已完成处理
+   g. AssemblyWorkspace.record_placement(...) 更新已放置/占用/排除集
 7. 播报"任务已完成" → 回原点
 ```
 
