@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
 
 from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
+from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
 from embodied_agent.motion.flows.task2 import Task2Motion
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.colors import ZH_TO_EN, to_zh
 from embodied_agent.vision.models import VisionObject
-from embodied_agent.vision.service import VisionService, WorldState
+from embodied_agent.vision.service import VisionService
+
+# 复用 test_assembly_step_order 的 FakeCompensation（tests/agent 目录入 sys.path）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_assembly_step_order import FakeCompensation  # noqa: E402
 
 
 class _PlacementBackend:
@@ -90,8 +98,8 @@ class _Gui:
 
 class _Context:
     def __init__(self, backend, *, robot=None, gui=None):
-        self.world = WorldState()
-        self.vision = VisionService(_Vm(), backend, self.world)
+        self.workspace = AssemblyWorkspace(FakeCompensation())
+        self.vision = VisionService(_Vm(), backend)
         self.robot = robot or _Robot()
         self.speech = _Speech()
         self.gui = gui
@@ -133,7 +141,7 @@ async def test_same_color_placement_is_completed_without_claiming_visual_confirm
     )
 
     assert ok is True
-    assert ctx.world.is_occupied(to_zh(target_color))
+    assert ctx.workspace.is_tray_occupied(to_zh(target_color))
     assert not any("放置异常" in text for text in ctx.speech.spoken)
     assert any("同色不可视觉判定" in message for _, _, message in ctx.logs)
 
@@ -149,7 +157,7 @@ async def test_different_color_placement_keeps_visual_success_flow():
     )
 
     assert ok is True
-    assert ctx.world.is_occupied("黄")
+    assert ctx.workspace.is_tray_occupied("黄")
     assert not any("放置异常" in text for text in ctx.speech.spoken)
     assert any("复测通过" in message for _, _, message in ctx.logs)
 
@@ -166,7 +174,7 @@ async def test_different_color_visible_tray_is_failed_and_protected():
     )
 
     assert ok is False
-    assert ctx.world.is_occupied("黄")
+    assert ctx.workspace.is_tray_occupied("黄")
     assert gui.progress == []
     assert any("放置异常" in text for text in ctx.speech.spoken)
     assert any("复测异常" in message for _, _, message in ctx.logs)
@@ -187,4 +195,4 @@ async def test_place_command_failure_does_not_mark_target_occupied():
             AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx)
         )
 
-    assert not ctx.world.is_occupied("黄")
+    assert not ctx.workspace.is_tray_occupied("黄")

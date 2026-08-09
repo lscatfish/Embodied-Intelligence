@@ -1,24 +1,32 @@
 """VisionService 消歧逻辑隔离测试（经 VmDetectAdapter，绝对坐标米）。
 
 验证 _disambiguate 在不同场景下的行为：多候选取最近建图位、全部排除返回 None、
-无建图提示取首个、confirm_placed 依赖 find_tray、WorldState.reset 清空。
+无建图提示取首个、confirm_placed 依赖 find_tray、AssemblyWorkspace.reset_game 清空。
+建图先验与已放置排除集由调用方经 hint_xy/exclude_near 传入（issue #311）。
 """
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
+from embodied_agent.agent.workspace import AssemblyWorkspace, WorkspaceObject
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.transform.coordinate import CoordinateTransform
-from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
+from embodied_agent.vision.models import DetectResult, VisionObject
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
-from embodied_agent.vision.service import VisionService, WorldState
+from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
 from embodied_agent.vision.vm_client import VmClient
+
+# 复用 test_assembly_step_order 的共享 FakeCompensation（tests/agent 目录入 sys.path）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_assembly_step_order import FakeCompensation  # noqa: E402
 
 
 @pytest.fixture
@@ -34,7 +42,7 @@ def transform(config):
 
 @pytest.fixture
 def world():
-    return WorldState()
+    return AssemblyWorkspace(FakeCompensation())
 
 
 @pytest.fixture
@@ -46,9 +54,9 @@ def mock_vm():
 
 
 @pytest.fixture
-def vision_service(mock_vm, transform, world):
+def vision_service(mock_vm, transform):
     backend = VmDetectAdapter(mock_vm, transform)
-    return VisionService(vm=mock_vm, backend=backend, world=world)
+    return VisionService(vm=mock_vm, backend=backend)
 
 
 # 拍照位姿：原点（默认配置下 camera_to_robot = x_mm/1000 + pose.x）
@@ -70,13 +78,18 @@ class TestDisambiguateMultipleCandidatesUsesHint:
         obj_far = _vm_obj(300.0, 0.0)
         mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="RED", objects=[obj_far, obj_near]))
         # 建图提示：B_红 在 (0.1, 0.0) 附近
-        world.set_mapped("B_红", (0.1, 0.0))
+        world.record_mapping(WorkspaceObject.block("红"), (0.1, 0.0))
 
-        result = await vision_service.find_block("红", POSE_ORIGIN, waypoint="source_area_obs")
+        result = await vision_service.find_block_detailed(
+            "红",
+            POSE_ORIGIN,
+            waypoint="source_area_obs",
+            hint_xy=world.prior_positions(WorkspaceObject.block("红"))[0],
+        )
 
         # 应选离 (0.1, 0.0) 最近的 obj_near（绝对坐标 0.1m）
-        assert result is not None
-        assert result.x == pytest.approx(0.1)
+        assert result.selected is not None
+        assert result.selected.x == pytest.approx(0.1)
 
 
 class TestDisambiguateAllExcludedReturnsNone:
@@ -88,23 +101,28 @@ class TestDisambiguateAllExcludedReturnsNone:
         obj = _vm_obj(200.0, 100.0)
         mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="RED", objects=[obj]))
         # 已放置位置恰好在 (0.2, 0.1)（阈值 0.02m 内）
-        world.placed_positions.append((0.2, 0.1))
+        world.record_placement("红", "黄", (0.2, 0.1), confirmed=True)
 
-        result = await vision_service.find_block("红", POSE_ORIGIN, waypoint="source_area_obs")
+        result = await vision_service.find_block_detailed(
+            "红",
+            POSE_ORIGIN,
+            waypoint="source_area_obs",
+            exclude_near=list(world.placed_exclusions()),
+        )
 
-        assert result is None
+        assert result.selected is None
 
 
 class TestDisambiguateNoHintPicksFirst:
     """无建图提示时，多候选取第一个。"""
 
     @pytest.mark.asyncio
-    async def test_disambiguate_no_hint_picks_first(self, vision_service, mock_vm, world):
+    async def test_disambiguate_no_hint_picks_first(self, vision_service, mock_vm):
         obj_a = _vm_obj(100.0, 0.0)
         obj_b = _vm_obj(300.0, 0.0)
         # VM 返回顺序：obj_a 在前
         mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="RED", objects=[obj_a, obj_b]))
-        # 不设置 mapped（无建图提示）
+        # 不传 hint（无建图提示）
 
         result = await vision_service.find_block("红", POSE_ORIGIN, waypoint="source_area_obs")
 
@@ -153,16 +171,19 @@ class TestConfirmPlacedBlockVerification:
 
         async def detect_colors(self, colors, waypoint, capture_pose, *, layer=None, purpose=None):
             self.calls += 1
-            return {color: SimpleNamespace(objects=list(self._blocks.get(color, []))) for color in colors}
+            return {
+                color: SimpleNamespace(objects=list(self._blocks.get(color, [])), image_path="/fake/recheck.jpg")
+                for color in colors
+            }
 
-    def _service(self, world, blocks):
+    def _service(self, blocks):
         backend = self._FakeOpenCVBackend(blocks)
-        return VisionService(vm=AsyncMock(spec=VmClient), backend=backend, world=world), backend
+        return VisionService(vm=AsyncMock(spec=VmClient), backend=backend), backend
 
     @pytest.mark.asyncio
-    async def test_block_in_expected_slot_confirms(self, world):
+    async def test_block_in_expected_slot_confirms(self):
         block = VisionObject(x=0.472, y=0.401, angle=1.0)
-        service, _ = self._service(world, {"红": [block]})
+        service, _ = self._service({"红": [block]})
 
         ok = await service.confirm_placed(
             "黄", POSE_ORIGIN, waypoint="target_area_obs", block_color="红", expected_xy=(0.47, 0.40)
@@ -171,10 +192,10 @@ class TestConfirmPlacedBlockVerification:
         assert ok is True
 
     @pytest.mark.asyncio
-    async def test_block_elsewhere_is_misplacement(self, world):
+    async def test_block_elsewhere_is_misplacement(self):
         """块检出在 60mm 外（误放邻槽）→ FAILED，且不重试（位置真相）。"""
         block = VisionObject(x=0.47 + 0.06, y=0.40, angle=1.0)
-        service, backend = self._service(world, {"红": [block]})
+        service, backend = self._service({"红": [block]})
 
         ok = await service.confirm_placed(
             "黄", POSE_ORIGIN, waypoint="target_area_obs", block_color="红", expected_xy=(0.47, 0.40)
@@ -184,9 +205,9 @@ class TestConfirmPlacedBlockVerification:
         assert backend.calls == 1
 
     @pytest.mark.asyncio
-    async def test_block_missing_double_frame(self, world):
+    async def test_block_missing_double_frame(self):
         """块两帧皆未检出 → FAILED（单帧漏检不误判，#193 双帧口径沿用）。"""
-        service, backend = self._service(world, {})
+        service, backend = self._service({})
 
         ok = await service.confirm_placed(
             "黄", POSE_ORIGIN, waypoint="target_area_obs", block_color="红", expected_xy=(0.47, 0.40)
@@ -196,30 +217,28 @@ class TestConfirmPlacedBlockVerification:
         assert backend.calls == 2
 
 
-class TestWorldStateResetClearsAll:
-    """reset() 后 placed/placed_positions/mapped 全部清空。"""
+class TestWorkspaceResetClearsAll:
+    """reset_game() 后 placed/placed_positions/mapped 全部清空。"""
 
-    def test_world_state_reset_clears_all(self, world):
-        block = BlockObject(x=0.1, y=0.0, z=0.05, color="红", capture_pose=POSE_ORIGIN)
-        tray = TrayObject(x=0.3, y=0.2, z=0.05, color="黄", capture_pose=POSE_ORIGIN)
-        world.mark_placed(block, tray, (0.3, 0.2))
-        world.set_mapped("B_红", (0.1, 0.05), frame_angle_deg=5.0)
+    def test_workspace_reset_clears_all(self, world):
+        world.record_placement("红", "黄", (0.3, 0.2), confirmed=True)
+        world.record_mapping(WorkspaceObject.block("红"), (0.1, 0.05), frame_angle_deg=5.0)
 
-        assert len(world.placed) == 1
-        assert len(world.placed_positions) == 1
-        assert len(world.mapped) == 1
-        assert world.mapped_frame_angle("B_红") == pytest.approx(5.0)
+        assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if world.is_tray_occupied(c)} == {"黄"}
+        assert len(world.placed_exclusions()) == 1
+        assert world.mapped_count() == 1
+        assert world.prior_frame_angle(WorkspaceObject.block("红")) == pytest.approx(5.0)
 
-        world.reset()
+        world.reset_game()
 
-        assert world.placed == {}
-        assert world.placed_positions == []
-        assert world.mapped == {}
-        assert world.mapped_frame_angle("B_红") is None
+        assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if world.is_tray_occupied(c)} == set()
+        assert world.placed_exclusions() == ()
+        assert world.mapped_count() == 0
+        assert world.prior_frame_angle(WorkspaceObject.block("红")) is None
 
     def test_mapped_frame_angle_optional_and_rewritable(self, world):
         """框角建档（issue #273）：可选写入；无角度重写时清除旧角度，不残留。"""
-        world.set_mapped("T_红", (0.4, -0.1), frame_angle_deg=5.0)
-        assert world.mapped_frame_angle("T_红") == pytest.approx(5.0)
-        world.set_mapped("T_红", (0.4, -0.1))
-        assert world.mapped_frame_angle("T_红") is None
+        world.record_mapping(WorkspaceObject.tray("红"), (0.4, -0.1), frame_angle_deg=5.0)
+        assert world.prior_frame_angle(WorkspaceObject.tray("红")) == pytest.approx(5.0)
+        world.record_mapping(WorkspaceObject.tray("红"), (0.4, -0.1))
+        assert world.prior_frame_angle(WorkspaceObject.tray("红")) is None

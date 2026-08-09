@@ -37,20 +37,19 @@ from embodied_agent.calibration.compensation import (
     transport_rotation_deg,
     wrap_yaw_deviation_deg,
 )
+from embodied_agent.calibration.compensation_experience import CompensationExperience
 from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
-from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, HomographyCatalog
+from embodied_agent.calibration.homography_catalog import HomographyCatalog
 from embodied_agent.calibration.placement import resolve_layer_fingerprints
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
 from embodied_agent.vision.colors import to_en, to_zh
-from embodied_agent.vision.service import DISAMBIGUATE_THRESHOLD_M, VisionService, WorldState
 
 SOURCE_WAYPOINT = "source_area_obs"
 TARGET_WAYPOINT = "target_area_obs"
 DEFAULT_ROUNDS = 3
 DEFAULT_COLORS = ("RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE")
-RECHECK_TOLERANCE_M = 0.02
 VERIFY_PER_BLOCK_LIMIT_MM = 0.4
 VERIFY_MEAN_LIMIT_MM = 0.3
 MIN_ACCEPTED_SAMPLES = 4
@@ -110,21 +109,18 @@ class PlacementCompensationService:
         self,
         *,
         robot,
-        vm,
-        backend,
         catalog: HomographyCatalog,
         store: PlacementCompensationStore,
         config: AppConfig,
         motion,
         is_task_busy: Callable[[], bool],
+        vision,
         operation_gate: RobotOperationGate | None = None,
-        vision=None,
         mean_correction_reader: Callable[[], Any] | None = None,
         verticality_store=None,
         logger=None,
     ) -> None:
         self._robot = robot
-        self._backend = backend
         self._catalog = catalog
         self._store = store
         self._config = config
@@ -134,21 +130,16 @@ class PlacementCompensationService:
         self._operation_gate = operation_gate
         self._verticality_store = verticality_store
         self._logger = logger
-        # 注入既有 VisionService（共享 WorldState）或内部新建（独立已放置状态）
-        if vision is not None:
-            self._vision = vision
-            self._world = None
-        else:
-            self._world = WorldState()
-            self._vision = VisionService(vm, backend, self._world, logger=None)
+        # 视觉只跨 VisionService 高阶 seam（issue #310）：落槽测量、消歧与排除语义
+        # 全归它拥有；本服务不再认识 concrete backend，也不自建 VisionService
+        self._vision = vision
         self._samples: list[dict[str, Any]] = []
         self._round_mappings: list[dict[str, str]] = []
         # 会话严格守卫的会话级基准（issue #272）：start 时重置
         self._tray_references: dict[str, tuple[float, float]] = {}
         self._tray_frame_angles: dict[str, float] = {}
         # 会话内同色排除集（issue #291）：本会话已放置块的落点（托盘基坐标）。
-        # #285 注入共享 VisionService 后 _world=None，「就近已放置排除」随 mark_placed
-        # 跳过而失效，改由会话自维护；语义同 PR 前内建 world——start/confirm_reset 清空
+        # 状态归会话（开局/轮间清空），排除算法归 VisionService（exclude_near，#310）
         self._session_placed: list[tuple[float, float]] = []
         # 板位姿锚点建档（issue #273）：会话内测得的六槽 constellation，完成时落盘
         self._anchor_slots: dict[str, SlotObservation] = {}
@@ -171,6 +162,9 @@ class PlacementCompensationService:
         self._round_finished.set()
         if marker and self._operation_gate is not None:
             self._operation_gate.acquire("compensation")
+        # 经验状态管家（issue #308）：已发布快照 + 提交锁的唯一拥有者；
+        # 本类不再直接持有/涂改经验状态，变更只能走管家具名窗口
+        self._experience = CompensationExperience(store)
         self.refresh_state()
 
     # ─── 经验读写（provider 热路径只读内存快照） ───
@@ -193,14 +187,13 @@ class PlacementCompensationService:
             ) from exc
 
     def refresh_state(self) -> ExperienceState:
-        """重建经验内存快照（启动/每次学习落盘/启停切换后调用）。"""
+        """标定失效链重载（启动/垂直度标定变更后）：重解析指纹 + 管家从盘重读。"""
         try:
             fingerprints = self.layer_fingerprints()
         except CompensationSessionError:
             fingerprints = {}
-        self._state = self._store.load_state()
         self._fingerprints = fingerprints
-        return self._state
+        return self._experience.reload()
 
     def compensation_provider(self, tray_key: str | None) -> tuple[CompensationDeviation, CompensationDeviation]:
         """robot 热路径读取器：tray_key → 世界系 (ΔC_A, ΔC_B) 偏差。指纹不匹配或层停用给零偏差。
@@ -212,7 +205,7 @@ class PlacementCompensationService:
         安全阀一并关闭。
         """
         zero = CompensationDeviation()
-        state = self._state
+        state = self._experience.current
         if not tray_key or not state.is_bound_to(self._fingerprints):
             return (zero, zero)
         estimator = state.estimator
@@ -226,15 +219,12 @@ class PlacementCompensationService:
     @property
     def board_anchor(self) -> dict[str, SlotObservation] | None:
         """当前板位姿锚点（六槽 constellation）；无锚点返回 None。"""
-        anchor = self._state.board_anchor
+        anchor = self._experience.current.board_anchor
         return None if anchor is None else dict(anchor)
 
     async def set_board_anchor(self, anchor: dict[str, SlotObservation], *, reason: str) -> ExperienceState:
         """锚点建档：学习会话记录 / v3 旧经验首局自举。不动估计值，记审计日志。"""
-        async with self._lock:
-            new_state = self._state.with_board_anchor(anchor)
-            await asyncio.to_thread(self._store.save_state, new_state)
-            self._state = new_state
+        new_state = await self._experience.record_anchor(anchor)
         self._log("compensation_board_anchor", f"板位姿锚点已建档（{reason}，{len(anchor)} 槽）")
         return new_state
 
@@ -242,11 +232,8 @@ class PlacementCompensationService:
         self, transform: BoardTransform, observed_anchor: dict[str, SlotObservation]
     ) -> ExperienceState:
         """板位姿跟随：残差按真实 Δθ 旋转、yaw 偏移累计、锚点更新；持久化 + 审计日志。"""
-        async with self._lock:
-            before = self._state
-            new_state = before.with_board_follow(transform, observed_anchor)
-            await asyncio.to_thread(self._store.save_state, new_state)
-            self._state = new_state
+        before = self._experience.current
+        new_state = await self._experience.apply_board_follow(transform, observed_anchor)
         self._log(
             "compensation_board_follow",
             f"板位姿跟随：平移 ({transform.dx_m * 1000.0:+.1f}, {transform.dy_m * 1000.0:+.1f})mm "
@@ -265,7 +252,7 @@ class PlacementCompensationService:
             yaw_deg=deviation.yaw_deg if state.yaw_active else 0.0,
         )
 
-    def set_layers(
+    async def set_layers(
         self,
         *,
         global_active: bool | None = None,
@@ -273,37 +260,34 @@ class PlacementCompensationService:
         xy_active: bool | None = None,
         yaw_active: bool | None = None,
     ) -> ExperienceState:
-        """启停补偿层与通道（不影响样本数据；指纹沿用经验采集时绑定值）。写审计日志。"""
-        state = self._state
-        before = state.activation_flags()
-        self._store.save_state(
-            state.with_activation(
-                global_active=global_active,
-                tray_active=tray_active,
-                xy_active=xy_active,
-                yaw_active=yaw_active,
-            )
+        """启停补偿层与通道（不影响样本数据；指纹沿用经验采集时绑定值）。写审计日志。
+
+        经管家提交（issue #308）：与学习入账同一把锁序列化，写盘移出事件循环。
+        """
+        before = self._experience.current.activation_flags()
+        new_state = await self._experience.set_activation(
+            global_active=global_active,
+            tray_active=tray_active,
+            xy_active=xy_active,
+            yaw_active=yaw_active,
         )
-        new_state = self.refresh_state()
         after = new_state.activation_flags()
         if after != before:
             self._log("compensation_set_layers", f"补偿层/通道启停变更: {before} → {after}")
         return new_state
 
-    def reset_experience(self) -> ExperienceState:
+    async def reset_experience(self) -> ExperienceState:
         """清空经验（保留会话数据与层/通道启停）；指纹绑定当前标定。写审计日志。
 
         ExperienceState 在重置估计器时保留整套启停标记（issue #281），避免把操作工
         关掉的 yaw 安全阀静默打开；"清空经验"无权代替操作工修改通道决策。
         """
-        state = self._state
-        prior = state.estimator
+        prior = self._experience.current.estimator
         try:
             fingerprints = self.layer_fingerprints()
         except CompensationSessionError:
             fingerprints = {}
-        self._store.save_state(state.reset_for_current_calibration(fingerprints))
-        new_state = self.refresh_state()
+        new_state = await self._experience.reset(fingerprints)
         self._log(
             "compensation_reset_experience",
             f"补偿经验已清空（清前托盘数 {len(prior.to_dict()['trays'])}，全局 {prior.global_deviation().to_dict()}）",
@@ -419,7 +403,7 @@ class PlacementCompensationService:
             raise CompensationSessionError(str(exc), status_code=500, reason="round_failed") from exc
         finally:
             self._round_finished.set()
-        self._advance_or_wait()
+        await self._advance_or_wait()
         return self.session_view()
 
     @logged("placement_compensation")
@@ -428,8 +412,6 @@ class PlacementCompensationService:
         async with self._lock:
             if self._session.stage is not CompensationStage.WAITING_RESET:
                 raise CompensationSessionError("当前会话不在等待摆回状态", status_code=409, reason="not_waiting_reset")
-            if self._world is not None:
-                self._world.reset()
             self._session_placed = []  # 轮间人工摆回（issue #291）：场上无残留，排除集随轮清空
             self._session.stage = CompensationStage.RUNNING
             self._session.round_index += 1
@@ -444,7 +426,7 @@ class PlacementCompensationService:
             raise CompensationSessionError(str(exc), status_code=500, reason="round_failed") from exc
         finally:
             self._round_finished.set()
-        self._advance_or_wait()
+        await self._advance_or_wait()
         return self.session_view()
 
     @logged("placement_compensation")
@@ -515,11 +497,11 @@ class PlacementCompensationService:
         self._session.error = error
         self._motion = None
 
-    def _advance_or_wait(self) -> None:
+    async def _advance_or_wait(self) -> None:
         session = self._session
         self._record_round_stats()
         if session.round_index >= session.rounds_total:
-            self._finalize()
+            await self._finalize()
         else:
             session.stage = CompensationStage.WAITING_RESET
             self._persist_marker_sync()
@@ -544,7 +526,7 @@ class PlacementCompensationService:
                 level="warning",
             )
 
-    def _finalize(self) -> None:
+    async def _finalize(self) -> None:
         session = self._session
         meta = self._report_meta()
         report = render_session_report(self._samples, meta=meta)
@@ -565,7 +547,7 @@ class PlacementCompensationService:
             "regression": meta["regression"],
         }
         if session.mode == "verify" and meta["verify_verdict"] is not None:
-            state = self._state
+            state = self._experience.current
             self._verdict_history.append(
                 {
                     "finished_at": self._last_report["finished_at"],
@@ -582,11 +564,9 @@ class PlacementCompensationService:
         session.held = False
         self._motion = None
         # 板位姿锚点建档（issue #273）：会话测得的六槽 constellation 随经验落盘，
-        # 作为任务二开局对齐与局中跟随的比对基准
+        # 作为任务二开局对齐与局中跟随的比对基准；经管家提交（issue #308）
         if self._anchor_slots:
-            new_state = self._state.with_board_anchor(self._anchor_slots)
-            self._store.save_state(new_state)
-            self._state = new_state
+            await self._experience.record_anchor(self._anchor_slots)
             self._log("compensation_board_anchor", f"板位姿锚点已建档（学习会话，{len(self._anchor_slots)} 槽）")
         self._log("compensation_complete", f"补偿会话完成（{session.mode}，{len(self._samples)} 样本）")
 
@@ -635,22 +615,14 @@ class PlacementCompensationService:
         }
         motion = self._motion
         try:
-            # 1. 目标区现测托盘（生产同款：底板层 XY + WorldState 消歧）+ 严格守卫（issue #272）
+            # 1. 目标区现测托盘（生产同款：底板层 XY + 同色就近排除）+ 严格守卫（issue #272）
             await motion.move_to_target_observation()
             target_pose = await self._robot.get_pose()
-            tray_selection = await self._vision.find_tray_detailed(tray_color, target_pose, waypoint=TARGET_WAYPOINT)
-            # 会话内同色排除（issue #291）：本会话放入槽位的同色块不是异物——错排映射下
-            # 它必然躺在已放槽位里，按「就近已放置」口径排除，不参与歧义计数与选中
-            for candidate in tray_selection.candidates:
-                if candidate.excluded:
-                    continue
-                base_xy = self._vision.base_position(candidate.obj)
-                if any(
-                    math.hypot(base_xy[0] - px, base_xy[1] - py) < DISAMBIGUATE_THRESHOLD_M
-                    for px, py in self._session_placed
-                ):
-                    candidate.excluded = True
-                    candidate.reason = "session_placed_object"
+            # 会话内同色排除（issue #291/#310）：本会话放入槽位的同色块不是异物——错排映射下
+            # 它必然躺在已放槽位里；排除点传给 VisionService 走同一条 20mm 就近排除
+            tray_selection = await self._vision.find_tray_detailed(
+                tray_color, target_pose, waypoint=TARGET_WAYPOINT, exclude_near=self._session_placed
+            )
             # 歧义即失败：同色多候选 = 场上疑似残留块/异物，绝不猜（宁可停，不放错）
             available = [candidate for candidate in tray_selection.candidates if not candidate.excluded]
             if not available:
@@ -700,34 +672,44 @@ class PlacementCompensationService:
             await motion.place_block(place_target, tray_key=tray_key)
             session.held = False
             await self._persist_marker()
-            if self._world is not None:
-                self._world.mark_placed(block, tray, self._vision.base_position(tray))
             # 同色排除集建档（issue #291）：托盘基坐标即本块落点（20mm 排除半径的圆心）
             self._session_placed.append(self._vision.base_position(tray))
 
-            # 4. 复检：块顶层检测块（亮灯拍照，生产口径）。框角不复检——复检开灯场景下
-            # 冷色框像素级检出不稳定（issue #268 诊断），且托盘不动，放前现测框角即真值。
+            # 4. 复检：落槽测量收编进 VisionService 高阶方法（issue #310，生产同一测量）：
+            # 统一双帧复核 + 最近点 + 槽位容差，结构化结果。亮灯拍照（生产口径）。
+            # 框角不复检——复检开灯场景下冷色框像素级检出不稳定（issue #268 诊断），
+            # 且托盘不动，放前现测框角即真值。
             await motion.reobserve_target()
             recheck_pose = await self._robot.get_pose()
             await self._robot.light(True)
             try:
-                batches = await self._backend.detect_colors(
-                    [block_color], TARGET_WAYPOINT, recheck_pose, purpose=PURPOSE_TRAY_BLOCK_TOP
+                measurement = await self._vision.measure_placement(
+                    block_color, recheck_pose, waypoint=TARGET_WAYPOINT, expected_xy=(tray.x, tray.y)
                 )
             finally:
                 await self._robot.light(False)
-            block_batch = batches[block_color]
-            image = await asyncio.to_thread(
-                self._store.copy_image,
-                Path(session.session_dir),
-                block_batch.image_path,
-                f"r{session.round_index:02d}_{block_color}_into_{tray_color}.jpg",
-            )
-            sample["image"] = image
-            actual = self._select_nearest(block_batch.objects, tray.x, tray.y)
-            if actual is None:
-                self._fail_sample(sample, "复检消歧失败（无候选或超容差）", "recheck_missed")
+            if measurement.image_path is not None:
+                image = await asyncio.to_thread(
+                    self._store.copy_image,
+                    Path(session.session_dir),
+                    measurement.image_path,
+                    f"r{session.round_index:02d}_{block_color}_into_{tray_color}.jpg",
+                )
+                sample["image"] = image
+            if measurement.failure is not None:
+                detail = (
+                    "双帧皆空"
+                    if measurement.failure == "not_detected"
+                    else f"落点偏离期望槽位 {measurement.distance_m * 1000.0:.1f}mm"
+                )
+                self._fail_sample(sample, f"复检消歧失败（{detail}）", "recheck_missed")
                 return
+            if measurement.image_path is None:
+                # 证据缺失（issue #310 failure injection）：测量成功但后端没给证据帧——
+                # 人工在场会话不静默放行，显式失败
+                self._fail_sample(sample, "复检证据帧缺失（后端未返回图片路径）", "recheck_evidence_missing")
+                return
+            actual = measurement.measured
 
             # 5. 偏差结算：XY 对指令目标；yaw = 块-框相对角（学习口径）；
             # 搬运旋转（对抓取角）仅诊断，监控块随法兰的跟随性
@@ -794,12 +776,14 @@ class PlacementCompensationService:
             )
 
             # 6. 学习：喂"应追加的修正增量"（实测残差的负值，积分进经验，issue #272），
-            # 落盘并刷新 provider 快照；yaw 超上限/框角伪影——XY 照学，yaw 通道保持既有估计
+            # 经管家提交（issue #308）：持久化成功才发布新快照；yaw 超上限/框角伪影——
+            # XY 照学，yaw 通道保持既有估计
             if session.mode == "learn":
-                accepted = self._state.estimator.observe(
+                accepted, _ = await self._experience.record_observation(
                     tray_key,
                     CompensationDeviation(-dx, -dy, -yaw_err if yaw_learnable else 0.0),
                     yaw_measured=yaw_learnable,
+                    fingerprints=self._session_fingerprints,
                 )
                 sample["accepted"] = accepted
                 if yaw_learnable:
@@ -813,11 +797,6 @@ class PlacementCompensationService:
                     )
                 if not accepted:
                     self._log("compensation_reject", f"{block_color}→{tray_color} 偏差超拒收半径，不入经验")
-                await asyncio.to_thread(
-                    self._store.save_state,
-                    self._state.for_session_checkpoint(self._session_fingerprints),
-                )
-                self.refresh_state()
             else:
                 sample["accepted"] = False
             self._samples.append(sample)
@@ -844,21 +823,11 @@ class PlacementCompensationService:
             f"轮{self._session.round_index} {sample['block_color']}→{sample['tray_color']}: {reason}",
         )
 
-    @staticmethod
-    def _select_nearest(objects: list, expected_x: float, expected_y: float):
-        """复检消歧：离指令落点最近 + 容差显式失败（同 place-verify 口径，src 侧实现）。"""
-        if not objects:
-            return None
-        nearest = min(objects, key=lambda obj: math.hypot(obj.x - expected_x, obj.y - expected_y))
-        if math.hypot(nearest.x - expected_x, nearest.y - expected_y) > RECHECK_TOLERANCE_M:
-            return None
-        return nearest
-
     # ─── 状态出口 ───
 
     def session_view(self) -> dict[str, Any]:
         session = self._session
-        state = self._state
+        state = self._experience.current
         estimator = state.estimator
         global_dev = estimator.global_deviation()
         delta_t_mean = None

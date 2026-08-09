@@ -20,6 +20,7 @@ _ROUTE_CONTRACT = {
     ("POST", "/api/waypoints/goto"),
     ("DELETE", "/api/waypoints/{name}"),
     ("POST", "/api/waypoints/note"),
+    ("POST", "/api/waypoints/pin"),
     ("POST", "/api/text_command"),
     ("POST", "/api/task/abort"),
     ("POST", "/api/precheck"),

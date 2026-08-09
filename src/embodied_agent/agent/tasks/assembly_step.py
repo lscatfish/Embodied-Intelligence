@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from embodied_agent.agent.context import AgentContext
-from embodied_agent.agent.tasks.board_follow import BoardFollowAction
+from embodied_agent.agent.workspace import BoardFollowAction, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.colors import to_en, to_zh
 from embodied_agent.vision.service import VisionSelectionResult
@@ -56,7 +56,7 @@ class AssemblyStepResult:
     tray_selection: VisionSelectionResult | None = None
     confirmation: PlacementConfirmation | None = None
     failure: AssemblyStepFailure | None = None
-    # 板位姿跟随中止原因（issue #273）：misidentification / unreconstructable / no_prior
+    # 板位姿跟随中止原因（issue #273/#311）：misidentification / unreconstructable / no_prior / persist_failed
     abort_reason: str | None = None
 
 
@@ -73,7 +73,7 @@ class AssemblyStepExecutor:
         target_color = to_zh(task.target_color)
         ctx.log("agent", "pick_place", f"第{task.seq}步: {block_color}→{target_color}")
 
-        if ctx.world.is_occupied(target_color):
+        if ctx.workspace.is_tray_occupied(target_color):
             return AssemblyStepResult(task=task, success=False, failure=AssemblyStepFailure.TRAY_OCCUPIED)
 
         # 先托盘后物块（issue #188）：上一步复测后臂在 target 侧，原地拍托盘
@@ -88,16 +88,12 @@ class AssemblyStepExecutor:
                 tray_selection=tray_selection,
                 failure=AssemblyStepFailure.TRAY_NOT_FOUND,
             )
-        # 板位姿跟随（issue #273，ADR 0011）：三信号触发 → 全板观测裁决 → 跟随或中止。
-        # 取代 #272 的 hint 偏离 warning（warning 只观测，触发器升级为动作）
+        # 板位姿跟随（issue #273/#311，ADR 0011）：单口裁决——提交定位结果，
+        # 消费「继续/中止 + 目标托盘」，不再驱动两阶段 interface
         follower = ctx.board_follow
         if follower is not None:
-            trigger = follower.follow_trigger(target_color, tray, tray_selection)
-            if trigger is not None:
-                available = [candidate.obj for candidate in tray_selection.candidates if not candidate.excluded]
-                outcome = await follower.observe_and_follow(
-                    target_color=target_color, candidates=available or [tray], trigger=trigger
-                )
+            outcome = await follower.resolve(target_color, tray, tray_selection)
+            if outcome is not None:
                 if outcome.action is BoardFollowAction.ABORT:
                     return AssemblyStepResult(
                         task=task,
@@ -143,15 +139,18 @@ class AssemblyStepExecutor:
                     waypoint="target_area_obs",
                     block_color=block_color,
                     expected_xy=ctx.vision.base_position(tray),
+                    exclude_near=list(ctx.workspace.placed_exclusions()),
                 )
             confirmation = PlacementConfirmation.CONFIRMED if placed_ok else PlacementConfirmation.FAILED
 
         # 复检 FAILED：只记占用保护（不重复触碰目标位），不记位置——放置位置未知，
-        # 写入 placed_positions 即毒化「就近已放置排除」（issue #273 修复失败也毒化）
-        if confirmation is PlacementConfirmation.FAILED:
-            ctx.world.mark_occupied(block, tray)
-        else:
-            ctx.world.mark_placed(block, tray, ctx.vision.base_position(tray))
+        # 写入排除集即毒化「就近已放置排除」（issue #273 修复失败也毒化）
+        ctx.workspace.record_placement(
+            block_color,
+            target_color,
+            ctx.vision.base_position(tray),
+            confirmed=confirmation is not PlacementConfirmation.FAILED,
+        )
         return AssemblyStepResult(
             task=task,
             success=confirmation is not PlacementConfirmation.FAILED,
@@ -167,7 +166,13 @@ class AssemblyStepExecutor:
         try:
             pose = await ctx.robot.get_pose()
             with image_stage_scope(ctx.vision, TaskImageStage("block_locate", color=color)):
-                return await ctx.vision.find_block_detailed(color, pose, waypoint="source_area_obs")
+                return await ctx.vision.find_block_detailed(
+                    color,
+                    pose,
+                    waypoint="source_area_obs",
+                    hint_xy=self._prior_hint(WorkspaceObject.block(color)),
+                    exclude_near=list(ctx.workspace.placed_exclusions()),
+                )
         finally:
             await ctx.robot.light(False)
 
@@ -177,9 +182,20 @@ class AssemblyStepExecutor:
         try:
             pose = await ctx.robot.get_pose()
             with image_stage_scope(ctx.vision, TaskImageStage("tray_locate", color=color)):
-                return await ctx.vision.find_tray_detailed(color, pose, waypoint="target_area_obs")
+                return await ctx.vision.find_tray_detailed(
+                    color,
+                    pose,
+                    waypoint="target_area_obs",
+                    hint_xy=self._prior_hint(WorkspaceObject.tray(color)),
+                    exclude_near=list(ctx.workspace.placed_exclusions()),
+                )
         finally:
             await ctx.robot.light(False)
+
+    def _prior_hint(self, obj: WorkspaceObject) -> tuple[float, float] | None:
+        """建图先验作消歧 hint(清单形状,现行实现恰为 0 或 1 个)。"""
+        priors = self._ctx.workspace.prior_positions(obj)
+        return priors[0] if priors else None
 
     async def _goto_obs(self, waypoint: str, move) -> None:
         """移动到观察位；当前已在该点位（位置容差内）则跳过运动（issue #188）。

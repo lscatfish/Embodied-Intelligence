@@ -90,7 +90,7 @@ def create_placement_compensation_router(service: PlacementCompensationService) 
     @router.put("/layers")
     async def compensation_layers(req: CompensationLayersRequest):
         try:
-            state = service.set_layers(
+            state = await service.set_layers(
                 global_active=req.global_active,
                 tray_active=req.tray_active,
                 xy_active=req.xy_active,
@@ -103,7 +103,7 @@ def create_placement_compensation_router(service: PlacementCompensationService) 
     @router.post("/experience/reset")
     async def compensation_reset_experience():
         try:
-            state = service.reset_experience()
+            state = await service.reset_experience()
             return {"ok": True, "experience": _experience_view(service), "state_flags": _flags(state)}
         except CompensationSessionError as exc:
             _raise(exc)

@@ -25,12 +25,10 @@ class TestVisionServiceOpenCVIntegration:
     """VisionService 注入 OpenCV 后端后的行为。"""
 
     def _make_service(self, backend):
-        from embodied_agent.vision.service import VisionService, WorldState
+        from embodied_agent.vision.service import VisionService
 
-        world = WorldState()
         # vm=None：opencv 模式检测走 backend，capture/probe 才用 vm（本测试不涉及）
-        svc = VisionService(vm=None, backend=backend, world=world)
-        return svc, world
+        return VisionService(vm=None, backend=backend)
 
     @pytest.mark.asyncio
     async def test_find_block_opencv_returns_world_coords(self):
@@ -40,7 +38,7 @@ class TestVisionServiceOpenCVIntegration:
         # 后端返回绝对坐标（米）
         obj = VisionObject(x=0.35, y=0.12, z=0.0, angle=15.0)
         backend = FakeOpenCVBackend({"RED:source_area_obs": [obj]})
-        svc, _ = self._make_service(backend)
+        svc = self._make_service(backend)
 
         pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
         result = await svc.find_block("RED", pose, waypoint="source_area_obs")
@@ -56,7 +54,7 @@ class TestVisionServiceOpenCVIntegration:
 
         obj = VisionObject(x=0.2, y=0.3, z=0.0, angle=0.0)
         backend = FakeOpenCVBackend({"YELLOW:target_area_obs": [obj]})
-        svc, _ = self._make_service(backend)
+        svc = self._make_service(backend)
 
         pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
         result = await svc.find_tray("YELLOW", pose, waypoint="target_area_obs")
@@ -71,7 +69,7 @@ class TestVisionServiceOpenCVIntegration:
 
         # 后端返回空 = 色块消失 = 放置成功
         backend = FakeOpenCVBackend({})
-        svc, _ = self._make_service(backend)
+        svc = self._make_service(backend)
 
         pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
         result = await svc.confirm_placed("YELLOW", pose, waypoint="target_area_obs")
@@ -84,7 +82,7 @@ class TestVisionServiceOpenCVIntegration:
 
         obj = VisionObject(x=0.2, y=0.3, z=0.0, angle=0.0)
         backend = FakeOpenCVBackend({"YELLOW:target_area_obs": [obj]})
-        svc, _ = self._make_service(backend)
+        svc = self._make_service(backend)
 
         pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
         result = await svc.confirm_placed("YELLOW", pose, waypoint="target_area_obs")
@@ -99,17 +97,15 @@ class TestVisionServiceOpenCVIntegration:
         obj_near = VisionObject(x=0.1, y=0.1, z=0.0, angle=0.0)  # 靠近已放置
         obj_far = VisionObject(x=0.4, y=0.4, z=0.0, angle=0.0)  # 远离
         backend = FakeOpenCVBackend({"RED:source_area_obs": [obj_near, obj_far]})
-        svc, world = self._make_service(backend)
+        svc = self._make_service(backend)
 
-        # 标记 (0.1, 0.1) 为已放置位置
-        world.placed_positions.append((0.1, 0.1))
-
+        # 已放置位置 (0.1, 0.1) 由调用方经 exclude_near 传入（issue #311：视觉不持有任务状态）
         pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
-        result = await svc.find_block("RED", pose, waypoint="source_area_obs")
+        result = await svc.find_block_detailed("RED", pose, waypoint="source_area_obs", exclude_near=[(0.1, 0.1)])
 
         # 应排除 obj_near，返回 obj_far
-        assert result is not None
-        assert result.x == pytest.approx(0.4)
+        assert result.selected is not None
+        assert result.selected.x == pytest.approx(0.4)
 
 
 class FakeTrayPurposeBackend(OpenCVDetectBackend):
@@ -151,10 +147,9 @@ class TestTrayPurposeLayers:
     """托盘链路按用途文件夹切层 + 放置 z 覆写 + 缺层显式报错（issue #159）。"""
 
     def _make_service(self, backend):
-        from embodied_agent.vision.service import VisionService, WorldState
+        from embodied_agent.vision.service import VisionService
 
-        world = WorldState()
-        return VisionService(vm=None, backend=backend, world=world), world
+        return VisionService(vm=None, backend=backend)
 
     def _pose(self):
         from embodied_agent.robot.pose import RobotPose
@@ -168,7 +163,7 @@ class TestTrayPurposeLayers:
 
         obj = VisionObject(x=0.2, y=0.3, z=0.234, angle=0.0)
         backend = FakeTrayPurposeBackend([obj], place_z=0.244)
-        svc, _ = self._make_service(backend)
+        svc = self._make_service(backend)
 
         result = await svc.find_tray("YELLOW", self._pose(), waypoint="target_area_obs")
 
@@ -183,7 +178,7 @@ class TestTrayPurposeLayers:
         from embodied_agent.vision.models import VisionObject
 
         backend = FakeTrayPurposeBackend([VisionObject(x=0.2, y=0.3, z=0.234, angle=0.0)])
-        svc, _ = self._make_service(backend)
+        svc = self._make_service(backend)
 
         await svc.find_tray("YELLOW", self._pose(), waypoint="target_area_obs", layer="manual")
 
@@ -197,7 +192,7 @@ class TestTrayPurposeLayers:
 
         obj = VisionObject(x=0.2, y=0.3, z=0.234, angle=0.0)
         backend = FakeTrayPurposeBackend([obj], place_z=0.244)
-        svc, _ = self._make_service(backend)
+        svc = self._make_service(backend)
 
         result = await svc.find_tray("YELLOW", self._pose(), waypoint="target_area_obs", layer="manual")
 
@@ -215,7 +210,7 @@ class TestTrayPurposeLayers:
 
         obj = VisionObject(x=0.2, y=0.3, z=0.234, angle=0.0)
         backend = FakeTrayPurposeBackend([obj], place_z=None)
-        svc, _ = self._make_service(backend)
+        svc = self._make_service(backend)
 
         with pytest.raises(CalibrationNotReadyError) as exc_info:
             await svc.find_tray("YELLOW", self._pose(), waypoint="target_area_obs")
@@ -227,7 +222,7 @@ class TestTrayPurposeLayers:
         from embodied_agent.vision.models import VisionObject
 
         backend = FakeTrayPurposeBackend([VisionObject(x=0.2, y=0.3, z=0.234, angle=0.0)])
-        svc, _ = self._make_service(backend)
+        svc = self._make_service(backend)
 
         objects = await svc.detect_trays("YELLOW", self._pose(), waypoint="target_area_obs")
 

@@ -255,7 +255,7 @@ def serve() -> None:
     from embodied_agent.speech.client import SpeechClient
     from embodied_agent.transform.coordinate import CoordinateTransform
     from embodied_agent.vision.protocol import create_protocol
-    from embodied_agent.vision.service import VisionService, WorldState
+    from embodied_agent.vision.service import VisionService
     from embodied_agent.vision.vm_client import VmClient
 
     config = AppConfig()
@@ -300,7 +300,6 @@ def serve() -> None:
 
     # 服务对象（高阶方法封装）
     transform = CoordinateTransform(config)
-    world = WorldState()
 
     # 色块检测服务：全局单例（不依赖 Agent 生命周期），OpenCV 后端与 GUI 路由
     # 共用同一实例 → 颜色档案存储随之单例，标定写盘与检测读取缓存天然一致（issue #94）
@@ -324,10 +323,45 @@ def serve() -> None:
         # VM 适配器与 RobotService 共享同一 transform：前者解算绝对坐标，后者合成位姿
         backend = VmDetectAdapter(vm_client, transform)
 
-    vision_service = VisionService(vm_client, backend, world, logger=gui.logger, image_presentation=gui.task_images)
+    vision_service = VisionService(vm_client, backend, logger=gui.logger, image_presentation=gui.task_images)
     if config.vision_backend == "opencv":
         backend.set_capture_observer(vision_service.on_image_captured)
     robot_service = RobotService(robot_client, gui.waypoints, config, transform, logger=gui.logger)
+
+    # 配置事务管家（issue #309）：设置页/语音切换/debug 软限位共享同一提交语义
+    from embodied_agent.config_committer import ConfigCommitter
+
+    async def _apply_ai(candidate: AppConfig) -> None:
+        ai.apply_config(
+            base_url=candidate.ai_base_url,
+            model=candidate.ai_model,
+            max_tokens=candidate.ai_max_tokens,
+            temperature=candidate.ai_temperature,
+            timeout_s=candidate.ai_timeout_s,
+            api_key=candidate.ai_api_key,
+        )
+
+    async def _apply_speech(candidate: AppConfig) -> None:
+        await speech_client.apply_config(candidate.speech_url)
+
+    async def _apply_vision(candidate: AppConfig) -> None:
+        await vision_service.apply_config(
+            host=candidate.vision_host,
+            port=candidate.vision_port,
+            timeout=candidate.vision_timeout,
+            image_dir=candidate.image_dir,
+        )
+
+    async def _apply_robot(candidate: AppConfig) -> None:
+        await robot_service.apply_config(host=candidate.robot_host, port=candidate.robot_port)
+
+    gui.set_config_committer(
+        ConfigCommitter(
+            config,
+            appliers={"ai": _apply_ai, "speech": _apply_speech, "vision": _apply_vision, "robot": _apply_robot},
+            logger=gui.logger,
+        )
+    )
     motion_manager = MotionManager(
         MotionConfigurationRepository(runtime_paths.motion_assignments),
         robot_service,
@@ -364,19 +398,23 @@ def serve() -> None:
 
     placement_compensation = PlacementCompensationService(
         robot=robot_service,
-        vm=vm_client,
-        backend=backend,
         catalog=homography_catalog,
         store=PlacementCompensationStore(),
         config=config,
         motion=motion_manager,
         is_task_busy=lambda: gui.get_state() != "idle",
-        operation_gate=gui.robot_operation_gate,
         vision=vision_service,
+        operation_gate=gui.robot_operation_gate,
         mean_correction_reader=placement_correction.current_correction,
         verticality_store=verticality_store,
         logger=gui.logger,
     )
+
+    # 任务二工作区 aggregate(issue #311):台面模型的唯一 owner——建图先验、占用/已放、
+    # 候选排除、板跟随裁决与「补偿持久化成功后才发布新先验」的提交顺序
+    from embodied_agent.agent.workspace import AssemblyWorkspace
+
+    workspace = AssemblyWorkspace(placement_compensation, log=gui.logger.log)
 
     # 吸盘垂直度标定（issue #268/#254）：确认后触发失效链——ΔT_mean 与补偿经验作废
     from embodied_agent.calibration.verticality_session import VerticalityCalibrationService
@@ -421,15 +459,15 @@ def serve() -> None:
         robot=robot_service,
         motion=motion_manager,
         ai=ai,
-        world=world,
+        workspace=workspace,
         evidence=EvidenceStore(),
         gui=gui,
         logger=gui.logger,
     )
-    # 板位姿跟随（issue #273，ADR 0011）：识别整板移动/旋转并把 M 同步到先验与补偿经验
+    # 板位姿跟随（issue #273/#311，ADR 0011）：全板观测 I/O 编排;裁决与提交归 workspace
     from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
 
-    ctx.board_follow = BoardPoseFollower(ctx, placement_compensation)
+    ctx.board_follow = BoardPoseFollower(ctx)
     orchestrator = AgentOrchestrator(ctx)
 
     async def _cancel_external_operation() -> None:

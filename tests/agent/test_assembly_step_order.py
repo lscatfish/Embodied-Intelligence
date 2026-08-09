@@ -15,13 +15,14 @@ from embodied_agent.agent.tasks.assembly_step import (
     AssemblyStepFailure,
 )
 from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
+from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
 from embodied_agent.motion.flows.task2 import Task2Motion
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject
-from embodied_agent.vision.service import VisionSelectionResult, WorldState
+from embodied_agent.vision.service import VisionSelectionResult
 
 SOURCE_POSE = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
 TARGET_POSE = RobotPose(x=0.3, y=0.4, z=0.15, qw=1.0)
@@ -81,7 +82,7 @@ class RecordingVision:
         self._placed_ok = placed_ok
         self.calls: list[str] = []
 
-    async def find_tray_detailed(self, color, pose, *, waypoint):
+    async def find_tray_detailed(self, color, pose, *, waypoint, **_kwargs):
         self.calls.append("find_tray")
         tray = (
             TrayObject(x=0.31, y=0.43, z=0.10, angle=0.0, color=to_zh(color), capture_pose=TARGET_POSE)
@@ -90,7 +91,7 @@ class RecordingVision:
         )
         return VisionSelectionResult(selected=tray, candidates=[], selection_reason="mock")
 
-    async def find_block_detailed(self, color, pose, *, waypoint):
+    async def find_block_detailed(self, color, pose, *, waypoint, **_kwargs):
         self.calls.append("find_block")
         block = (
             BlockObject(x=0.34, y=-0.21, z=0.10, angle=0.0, color=to_zh(color), capture_pose=SOURCE_POSE)
@@ -105,6 +106,31 @@ class RecordingVision:
 
     def base_position(self, obj):
         return (obj.x, obj.y)
+
+
+class FakeCompensation:
+    """补偿服务 fake：记录跟随与锚点调用（只伪造 I/O，不重写业务算法）。
+
+    任务二工作区 aggregate(issue #311)的协作接缝:commit_board_follow 的
+    持久化调用与 align_at_game_start 的锚点读取都经此 fake 留痕。
+    """
+
+    def __init__(self, anchor=None):
+        self._anchor = anchor
+        self.follows: list = []
+        self.anchor_calls: list = []
+
+    @property
+    def board_anchor(self):
+        return self._anchor
+
+    async def set_board_anchor(self, anchor, *, reason):
+        self._anchor = anchor
+        self.anchor_calls.append(reason)
+
+    async def apply_board_follow(self, transform, observed_anchor):
+        self.follows.append(transform)
+        self._anchor = observed_anchor
 
 
 class MockSpeech:
@@ -124,11 +150,12 @@ class StepCtx:
     def __init__(self, robot, vision):
         self.robot = robot
         self.vision = vision
-        self.world = WorldState()
+        self.logs: list[tuple[str, str, str]] = []
+        self.compensation = FakeCompensation()
+        self.workspace = AssemblyWorkspace(self.compensation, log=self.log)
         self.speech = MockSpeech()
         self.gui = None
-        self.board_follow = None  # 板位姿跟随（issue #273）；默认未接线=无触发器
-        self.logs: list[tuple[str, str, str]] = []
+        self.board_follow = None  # 板位姿跟随（issue #273/#311）；默认未接线=无触发器
 
     def check_cancel(self):
         pass
@@ -177,7 +204,7 @@ class TestStepOrder:
             "goto:target_area_obs",  # 复测
         ]
         assert ctx.vision.calls == ["find_tray", "find_block", "confirm"]
-        assert ctx.world.placed == {"红": "黄"}
+        assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == {"黄"}
 
     @pytest.mark.asyncio
     async def test_skip_target_goto_when_already_there(self):
@@ -209,7 +236,7 @@ class TestStepOrder:
         assert second.success is True
         assert ctx.robot.calls == ["goto:source_area_obs", "pick", "place", "goto:target_area_obs"]
         assert len(ctx.skip_logs()) == 1
-        assert ctx.world.placed == {"红": "黄", "绿": "紫"}
+        assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == {"黄", "紫"}
 
     @pytest.mark.asyncio
     async def test_no_skip_when_pose_outside_tolerance(self):

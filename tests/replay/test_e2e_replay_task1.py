@@ -44,6 +44,7 @@ from vm_smoke_server.replay import load_replay_pool  # noqa: E402
 from embodied_agent.agent.context import AgentContext  # noqa: E402
 from embodied_agent.agent.evidence import EvidenceStore  # noqa: E402
 from embodied_agent.agent.orchestrator import AgentOrchestrator  # noqa: E402
+from embodied_agent.agent.workspace import AssemblyWorkspace  # noqa: E402
 from embodied_agent.ai.client import AIClient  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
@@ -55,8 +56,23 @@ from embodied_agent.transform.coordinate import CoordinateTransform  # noqa: E40
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
 from embodied_agent.vision.opencv.detection_service import DetectionService  # noqa: E402
-from embodied_agent.vision.service import VisionService, WorldState  # noqa: E402
+from embodied_agent.vision.service import VisionService  # noqa: E402
 from embodied_agent.vision.vm_client import VmClient  # noqa: E402
+
+
+class _FakeCompensation:
+    """补偿服务 fake：AssemblyWorkspace 构造所需最小 seam。"""
+
+    @property
+    def board_anchor(self):
+        return None
+
+    async def set_board_anchor(self, anchor, *, reason):
+        pass
+
+    async def apply_board_follow(self, transform, observed_anchor):
+        pass
+
 
 DATASET = Path(__file__).resolve().parents[1] / "data" / "pack2_task1"
 
@@ -143,7 +159,7 @@ async def replay_stack(tmp_path):
     vm_client = VmClient("127.0.0.1", vm_port, timeout=config.vision_timeout, image_dir=str(image_dir))
     robot_client = RobotClient("127.0.0.1", robot_port, timeout=5.0)
     transform = CoordinateTransform(config)
-    world = WorldState()
+    workspace = AssemblyWorkspace(_FakeCompensation())
 
     # OpenCV 检测后端：测试集标定（任务 1 不跑检测，装载以验证标定可用并对齐生产组装）
     detection = DetectionService(color_profiles=ColorProfileStore(base_dir=DATASET / "calibration" / "colors"))
@@ -170,14 +186,14 @@ async def replay_stack(tmp_path):
     ctx = AgentContext(
         config=config,
         speech=ReplaySpeech(),
-        vision=VisionService(vm_client, backend, world),
+        vision=VisionService(vm_client, backend),
         robot=robot_service,
         motion=MotionManager(
             MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
             robot_service,
         ),
         ai=ai,
-        world=world,
+        workspace=workspace,
         evidence=EvidenceStore(str(tmp_path / "evidence")),
         gui=None,
         logger=None,

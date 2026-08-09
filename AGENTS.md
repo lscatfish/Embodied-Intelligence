@@ -66,11 +66,12 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 ```
 cli.py                       Click 命令入口（embodied-agent：speech pc/eai-bridge、debug vm/robot 等子命令）
 config.py                    统一配置层 AppConfig（.env 加载：IP/端口/阈值/运动参数集中管理）
+config_committer.py          配置事务管家 ConfigCommitter：.env 更新的唯一入口（验证→diff→按分类表热应用→全成才原子落盘+换内存，issue #309）
 runtime_config.py            统一现场配置包初始化、一次性旧数据迁移与完整性校验
 atomic_io.py                 共享原子 JSON 持久化（临时文件写入、fsync、原子替换与可选写后校验）
 motion/configuration.py      36 项运动动作目录、档案分配不可变快照、超档确认与原子持久化；由 MotionManager 与六类 flow 接入全部生产运动边界
 agent/orchestrator.py        薄状态机：事件 → judge_intent → 任务对象 → 可取消 Task
-agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）；AssemblyPositionPriorBuilder 建立可选同色候选位置先验；BoardPoseFollower（板位姿跟随：三信号触发 → 全板观测估计整板刚体变换 → 同步建图先验与补偿经验，误识别/不可重建中止该步）
+agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）；AssemblyPositionPriorBuilder 建立可选同色候选位置先验（MappingStation 站位配置化）；BoardPoseFollower（板位姿跟随薄协调层：单口 resolve 消费 aggregate 裁决，误识别/不可重建/持久化失败中止该步）
 agent/context.py             AgentContext（服务对象容器 + 协作式中止检查点）
 agent/evidence.py            证据保存（data/evidence/，任务书硬性要求）
 robot/client.py              RobotClient（async TCP，client 模式锁内惰性重连；ERROR 响应抛 RobotCommandError）
@@ -79,7 +80,7 @@ robot/placement_composition.py PlacementCorrectionStack + 纯放置位姿合成�
 robot/pose.py                RobotPose / PickTarget 数据类；新增 nearest_square_alignment_rad（正方形 90° 对称就近对正，行进旋转恒 ≤45°，issue #268）
 vision/vm_client.py          VmClient（async TCP 连接层，CRLF 单报文；锁内惰性重连）
 vision/protocol.py           VM 协议策略层（VmProtocolV2：裸颜色/多点解析/ERROR·FAILED 弱匹配；VM_PROTOCOL 配置切换）
-vision/service.py            VisionService + WorldState：find_block/find_tray/confirm_placed（基坐标消歧；支持 backend 注入）；confirm_placed 升级——OpenCV 路径验证「块落预期槽位」（块顶层检测，在槽容差内=成功、检出在别处=误放失败、两帧皆空=失败），VM 后端维持旧口径；WorldState 增建图框角建档（mapped_frame_angles，仅 T_ 槽位，issue #273 / ADR 0011）
+vision/service.py            VisionService：检测路由 + 同色消歧（`find_block`/`find_tray`/`find_block_detailed`/`find_tray_detailed` 新增 `hint_xy`/`exclude_near` 参数，调用方显式传入建图先验与排除点）/`confirm_placed`（OpenCV 分支消费 `measure_placement`）/`measure_placement`（落槽测量，块顶层 `PURPOSE_TRAY_BLOCK_TOP`，统一双帧复核 + 最近点 + `_CONFIRM_SLOT_TOLERANCE_M` 容差，返回结构化 `PlacementMeasurement`）；基坐标消歧；VM 后端维持旧口径；视觉不持有任务状态，台面模型归 `agent/workspace.py` 的 `AssemblyWorkspace` 统一拥有（issue #273 / ADR 0011 / issue #310 / issue #311）
 vision/backend.py            DetectBackend Protocol（vm/opencv 切换接口）
 vision/opencv/detector.py    OpenCV HSV 颜色检测管线（6 色复用，高斯模糊+形态学+轮廓+minAreaRect）
 vision/opencv/detection_service.py DetectionService：色块检测统一入口 + SearchPolicy（PROFILE_THEN_DEFAULT / UNION / DEFAULT_ONLY）
@@ -89,9 +90,10 @@ vision/colors.py             中英颜色映射（红 ↔ RED）
 calibration/placement.py     放置专用六自由度刚体校正数学、样本模型与持久化仓库（启用样本平均、标定指纹绑定）
 calibration/placement_session.py PlacementCorrectionService：自动抓放→贴近托盘→键盘六轴点动→确认样本的会话编排
 calibration/board_pose.py    托盘整板位姿估计纯函数（观测六槽 constellation + 锚点 → 刚体变换 M；贪心剔离群 + 多数原则 + 框角交叉验证；不可重建诚实声明 None；issue #273 / ADR 0011）
-calibration/compensation.py  放置自动补偿数学（issue #265/#268）：双层递推经验（全局+按托盘残差）；yaw 误差口径改为块-框相对角 frame_yaw_error_deg（复检块角 − 同托盘框角），旧「复检角−抓取角」改名 transport_rotation_deg 仅作诊断；新增 grip_angle_regression（落点偏差 vs 抓取角最小二乘回归，吸盘带载偏心测量通道）；复检偏差→修正推导（yaw 最右乘保吸盘轴向）、世界系偏差帧映射；rotate_deviation / CompensationEstimator.rotated（板绑定跟随：XY 残差按真实 Δθ 旋转，yaw 不变，issue #273 / ADR 0011）
+calibration/compensation.py  放置自动补偿数学（issue #265/#268）：双层递推经验（全局+按托盘残差）；yaw 误差口径改为块-框相对角 frame_yaw_error_deg（复检块角 − 同托盘框角），旧「复检角−抓取角」改名 transport_rotation_deg 仅作诊断；新增 grip_angle_regression（落点偏差 vs 抓取角最小二乘回归，吸盘带载偏心测量通道）；复检偏差→修正推导（yaw 最右乘保吸盘轴向）、世界系偏差帧映射；rotate_deviation / CompensationEstimator.observed / rotated（纯函数：誊写式入账与板绑定旋转，issue #273 / ADR 0011 / #308）
+calibration/compensation_experience.py  CompensationExperience：补偿经验状态管家（issue #308），已发布快照与事务提交的唯一拥有者；六个具名窗口（record_observation / set_activation / apply_board_follow / record_anchor / reset / reload）共享 prepare → persist → publish 流程与同一把提交锁，持久化失败时旧快照继续生效，杜绝学习写盘与页面启停交错的 lost-update
 calibration/compensation_store.py PlacementCompensationStore + ExperienceState：统一承载补偿经验字段与三种指纹语义，store 以单一状态类型进出并持久化会话样本/恢复标记（runtime_config 标定目录）；schema v3→v4 增板位姿锚点（六槽 constellation）与板 yaw 偏移；v3 旧经验不清零、开局自举锚点（issue #273 / ADR 0011）
-calibration/compensation_session.py PlacementCompensationService：六块双模式会话（学习=每块复检递推更新经验；验证=冻结经验出报告），随机错排映射，轮间人工摆回；新增会话内同色排除集 `_session_placed`，歧义计数前把 20mm（`vision.service.DISAMBIGUATE_THRESHOLD_M`）内已放置落点标 `excluded`（reason="session_placed_object"），修复 #285 注入共享 VisionService 后 `_world=None` 导致 `mark_placed` 跳过、「就近已放置排除」失效的回归（issue #291）
+calibration/compensation_session.py PlacementCompensationService：六块双模式会话（学习=每块复检经 `CompensationExperience` 管家入账更新经验；验证=冻结经验出报告），随机错排映射，轮间人工摆回；补偿经验状态由管家持有，本服务只读消费 `current` 快照并经具名窗口提交变更（issue #308）；构造仅注入 `vision`，删除旧 `vm`/`backend` 参数与自建 `WorldState+VisionService` 死分支；本会话已放置落点 `_session_placed` 由会话持有，目标区现测通过 `find_tray_detailed(..., exclude_near=self._session_placed)` 复用 VisionService 20mm 就近排除，复检改为 `vision.measure_placement(...)` 统一双帧复核 + 最近点 + 槽位容差，失败文案区分为「双帧皆空」与「落点偏离期望槽位 X mm」，新增 `recheck_evidence_missing` 显式失败（issue #310 / issue #291）
 calibration/tool_tip.py         工具尖点标定：多姿态压同一固定尖点，GETPOSE 最小二乘解法兰系杯尖向量 t̄（`solve_tool_tip` / `tip_offset_world` / `ToolTipResult` / `ToolTipSolveError`；≥3 压点、姿态多样性奇异值校验、残差 RMS≤3mm，issue #291）；`tip_offset_world` 同时用于抓取位姿合成
 calibration/verticality.py    吸盘垂直度标定：带载倾斜的法兰系常量校正（ΔR = R_nom(rz_确认)⁻¹·R_jog，完整旋转不剥离扭转）+ VerticalityStore 持久化（`correction.json` + `tool_tip.json`，issue #291）；`fingerprint()` 内容并入工具尖点 t̄，失效链同 ΔR（issue #268 / #254 / #291）
 calibration/verticality_session.py VerticalityCalibrationService：工具刚体标定会话（ΔR 阶段后新增可选尖点 t̄ 阶段：`start_tip_calibration` / `tip_jog` / `tip_press` / `tip_confirm`；零自动运动，x/y/z 平移步长 0.5/1/2/5/10mm + roll/pitch/yaw 旋转，45° 会话硬边界；`cancel` 覆盖新阶段，issue #268 / #254 / #291）
@@ -135,6 +137,7 @@ debug/                       模块级调试 REST API（/api/debug/*，机械臂
      给它一个类型（dataclass/值对象），让字段增减只动一处——宽 dict 加带默认值的多 kwarg
      落盘接口，会把"漏传一个字段"从报错退化成静默行为变更。
   发现重复时的正确动作是**合并到一处**，不是"再抄一份并努力保持同步"。
+- **任务二工作区 aggregate（issue #311）**：台面模型统一由 `src/embodied_agent/agent/workspace.py` 的 `AssemblyWorkspace` 拥有；`VisionService` 只观测、不持有任务状态；`AssemblyStepExecutor` 经 `BoardPoseFollower.resolve` 单口消费「继续/中止 + 目标托盘」裁决，不再驱动两阶段 interface。
 - **修改不得破坏已有业务逻辑**：改动以"新增方法/新增类"为首选；必须改已有方法时，
   对外签名与语义保持不变（任务对象/页面无感知），并保证既有测试全部通过。
 - **禁止在事件循环中调用阻塞 I/O**：所有 socket/HTTP/子进程调用必须 `await`；新增耗时操作一律 async。同步 CPU 密集（如 TTS 合成）放 `run_in_executor`。

@@ -83,10 +83,9 @@ class TestOpenCVSmokeEndToEnd:
     async def test_smoke_vision_service_integration(self, calibrated_backend, tmp_path):
         """VisionService + OpenCV 后端完整链路。"""
         from embodied_agent.robot.pose import RobotPose
-        from embodied_agent.vision.service import VisionService, WorldState
+        from embodied_agent.vision.service import VisionService
 
-        world = WorldState()
-        svc = VisionService(vm=None, backend=calibrated_backend, world=world)
+        svc = VisionService(vm=None, backend=calibrated_backend)
 
         # 写一张测试图（00_*.jpeg 供 _latest_image 取用）
         img = make_calibration_image(center=(320, 240))
@@ -104,10 +103,9 @@ class TestOpenCVSmokeEndToEnd:
     async def test_smoke_no_target_returns_none(self, calibrated_backend, tmp_path):
         """无目标时 find_block 返回 None。"""
         from embodied_agent.robot.pose import RobotPose
-        from embodied_agent.vision.service import VisionService, WorldState
+        from embodied_agent.vision.service import VisionService
 
-        world = WorldState()
-        svc = VisionService(vm=None, backend=calibrated_backend, world=world)
+        svc = VisionService(vm=None, backend=calibrated_backend)
 
         img = np.zeros((480, 640, 3), dtype=np.uint8)
         cv2.imwrite(str(tmp_path / "00_empty.jpeg"), img)

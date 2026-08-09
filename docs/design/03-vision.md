@@ -7,6 +7,12 @@
 > ⚠️ **实现演进说明（2026-08-05，issue #240）**：实验性"任务二识别调试"功能已整体删除，
 > `runtime_readiness` 等调试专用接口随之移除；正式任务二视觉链路不受影响。
 
+> ⚠️ **实现演进说明（2026-08-09，issue #311）**：`WorldState` 从 `VisionService` 迁出，台面模型由 `agent/workspace.py` 的 `AssemblyWorkspace` 统一拥有；`VisionService` 只观测、不持有任务状态。`find_block_detailed` / `find_tray_detailed` 新增 `hint_xy` / `exclude_near` 参数，由调用方显式传入建图先验与排除点；排除算法仍全系统仅此一份，状态各归各。
+>
+> ⚠️ **实现演进说明（2026-08-09，issue #310）**：新增 `VisionService.measure_placement` 落槽测量，
+> 生产放置确认与补偿学习共用同一测量；`find_tray_detailed` 新增 `exclude_near` 参数，
+> 调用方额外排除点与世界状态已放置位置走同一条 20 mm 就近排除规则。
+
 > ⚠️ **实现演进说明（2026-07-26）**：本文档已按当前代码重写。现役实现为
 > **asyncio 原生 + `VisionService`/`VmClient` + `VmProtocolV2` 协议策略** 架构。
 > 协议细节以 [`docs/VisionMaster_TCP视觉接口协议.md`](../VisionMaster_TCP视觉接口协议.md)
@@ -72,7 +78,16 @@ class DetectResult:
     not_found: bool = False
     image_path: str = ""
     timestamp: str = ""
+
+@dataclass(frozen=True)
+class PlacementMeasurement:
+    measured: VisionObject | None      # 最近点块观测（基坐标，米）；未检出为 None
+    distance_m: float | None           # 最近点距期望槽位的距离
+    image_path: str | None             # 证据帧路径（含失败帧）
+    failure: Literal["not_detected", "out_of_tolerance"] | None  # None=在槽
 ```
+
+`src/embodied_agent/vision/service.py` 同时定义 `VisionSelectionResult` / `SelectionCandidate`（详细定位结果）与 `PlacementMeasurement`（落槽测量结果）。
 
 `src/embodied_agent/vision/colors.py`：中英文颜色映射。
 
@@ -147,32 +162,21 @@ class VmClient:
 - `apply_config`：热更新连接参数；`host`/`port` 变化时先断开再尝试重连一次。
 - `probe`：真实探活。先尝试建连，然后发送非法命令 `PING`，利用协议 4.3 的 `ERROR` 回执验证对端进程确实活着。仅靠 socket 对象存在会被 TCP 半开连接欺骗，因此必须真实收发往返。
 
-## VisionService + WorldState —— 业务层与消歧
+## VisionService —— 业务层与消歧
 
 `src/embodied_agent/vision/service.py`。
 
-### WorldState
-
-```python
-class WorldState:
-    placed: dict[str, str]              # 方块色(中文) -> 托盘色(中文)
-    placed_positions: list[(x, y)]      # 已放置方块的基坐标
-    mapped: dict[str, (x, y)]           # 可选装配位置先验："B_红"/"T_黄" -> 可靠样本平均基坐标
-
-    def mark_placed(self, block, tray, tray_base): ...
-    def is_occupied(self, tray_color: str) -> bool: ...
-    def is_near_placed(self, base_xy, threshold=0.02) -> bool: ...
-    def set_mapped(self, key, base_xy): ...
-    def mapped_xy(self, key) -> (x, y) | None: ...
-    def reset(self): ...
-```
+台面模型（已放置、占用、建图先验、框角建档）已从 `VisionService` 迁出，统一由
+`src/embodied_agent/agent/workspace.py` 的 `AssemblyWorkspace` 拥有。VisionService 只负责
+检测与消歧算法，不持有任务状态；调用方通过 `hint_xy` / `exclude_near` 参数显式传入
+建图先验与排除点。
 
 ### VisionService
 
 ```python
 class VisionService:
     def __init__(self, vm: VmClient, backend: DetectBackend,
-                 world: WorldState, logger=None): ...
+                 logger=None, image_presentation=None): ...
 
     @property
     def is_connected(self) -> bool: ...
@@ -196,14 +200,18 @@ class VisionService:
         self, color, capture_pose, *, waypoint, layer=None, purpose=None
     ) -> TrayObject | None: ...
     async def find_block_detailed(
-        self, color, capture_pose, *, waypoint, layer=None
+        self, color, capture_pose, *, waypoint, layer=None, hint_xy=None, exclude_near=None
     ) -> VisionSelectionResult: ...
     async def find_tray_detailed(
-        self, color, capture_pose, *, waypoint, layer=None, purpose=None
+        self, color, capture_pose, *, waypoint, layer=None, purpose=None, hint_xy=None, exclude_near=None
     ) -> VisionSelectionResult: ...
     async def confirm_placed(
-        self, tray_color, capture_pose, *, waypoint, layer=None, purpose=None
+        self, tray_color, capture_pose, *, waypoint, layer=None, purpose=None,
+        block_color=None, expected_xy=None
     ) -> bool: ...
+    async def measure_placement(
+        self, block_color, capture_pose, *, waypoint, expected_xy
+    ) -> PlacementMeasurement: ...
 
     def base_position(self, obj: VisionObject) -> (float, float): ...
 ```
@@ -213,12 +221,63 @@ class VisionService:
 - `detect_blocks` / `detect_trays` 都向 VM 发**同一个裸颜色命令**；区别只在调用方传入的 `capture_pose` 以及结果包装成 `BlockObject` 还是 `TrayObject`。
 - `find_block_detailed` / `find_tray_detailed` 是正式业务的权威选择接口：检测和消歧只做一次，并返回 `VisionSelectionResult`。
 - `find_block` / `find_tray` 调用对应详细接口并只返回 `selected`，是保持原有签名语义的兼容包装，不存在另一套选择规则。
-- 详细结果的每个 `SelectionCandidate` 同时保留像素检测字典（中心、角点、面积等）、世界坐标对象、是否排除/选中、原因、到最近已放置位置的距离和到位置先验的距离；结果本身还保留最终选择原因、原图路径、实际 Homography 层和颜色档案状态。
-- 同色消歧排除位于已放置方块 20 mm 内的候选；若仍有多个候选且存在装配位置先验，则取离先验位置最近的一个。没有候选、全部候选被排除、按先验选择和取首个可用候选分别给出明确原因。
-- `confirm_placed` 是颜色可区分时的放置后复测：在该托盘拍照位再查一次该颜色托盘。若**找不到清晰的托盘色块**（被放置的方块遮挡或消失），返回 `True` 表示放置成功；若仍能看见托盘，则返回 `False` 表示疑似未放上。方块与托盘同色时不调用该二值复测。
-- `base_position(obj)` 返回后端已经解算出的机器人基坐标 `(x, y)`，供 `WorldState.mark_placed` 记录。
+- `hint_xy`（`tuple[float, float] | None`）：调用方传入的建图先验位置提示；多候选时取离该点最近的候选，原因记为 `nearest_mapped_hint`。
+- `exclude_near`（`list[tuple[float, float]] | None`）：调用方额外排除点（如任务二已放置位置、补偿会话的会话内已放置落点）走 20 mm 就近排除（`DISAMBIGUATE_THRESHOLD_M`）；排除算法只此一份，状态各归各。
+- 详细结果的每个 `SelectionCandidate` 同时保留像素检测字典（中心、角点、面积等）、世界坐标对象、是否排除/选中、原因、到最近排除点的距离和到位置先验的距离；结果本身还保留最终选择原因、原图路径、实际 Homography 层和颜色档案状态。
+- 同色消歧排除位于任一排除点 20 mm 内的候选；若仍有多个候选且存在 `hint_xy`，则取离先验位置最近的一个。没有候选、全部候选被排除、按先验选择和取首个可用候选分别给出明确原因。
+- `measure_placement` 是 OpenCV 后端的落槽测量（块顶层用途 `PURPOSE_TRAY_BLOCK_TOP`）：统一双帧复核；取离期望槽位最近的块；距离 ≤ `_CONFIRM_SLOT_TOLERANCE_M`（20 mm）判为在槽，检出但在别处判为误放，两帧皆空判为未检出。返回结构化 `PlacementMeasurement`，供生产复检与补偿学习共用证据。
+- `confirm_placed` 在 OpenCV 后端且调用方提供 `block_color` 与 `expected_xy` 时，直接消费 `measure_placement` 的成败语义；否则维持旧口径：在托盘拍照位查该颜色托盘，托盘色块消失/遮挡为成功，仍清晰可见为失败。方块与托盘同色时仍按同色不可视觉判定处理，不调用块色落槽测量。
+- `base_position(obj)` 返回后端已经解算出的机器人基坐标 `(x, y)`，供 `AssemblyWorkspace` 记录放置结果。
 - `color_calibration_available()` 按当前实际接线返回是否支持本地颜色标定，避免配置已切换但尚未重启接线时误放行。
 - `position_prior_colors(required_colors)` 是装配位置先验的颜色门：OpenCV 仅允许已有本地颜色档案的颜色参与先验采样；VM 视 VisionMaster 内部标定经验为有效，保留全部请求颜色。它不改变正式检测的 HSV/档案策略、Homography 标定、候选过滤或本次任务所需颜色的完整性要求。
+
+### 与任务二工作区的关系
+
+`src/embodied_agent/agent/workspace.py` 的 `AssemblyWorkspace` 是台面模型的唯一 owner：
+
+- 记录已放置：`record_placement(block_color, tray_color, tray_base, confirmed=True/False)`。
+- 提供排除集：`placed_exclusions()` 返回已放置方块的基坐标元组。
+- 提供先验 hint：`prior_positions(obj)` 返回某对象的建图先验位置元组（清单语义形状，现行实现恰为 0 或 1 个）。
+- 板位姿跟随裁决：`follow_trigger` / `follow_board` / `commit_board_follow`，提交顺序保证补偿持久化成功后才会发布内存先验。
+
+`AssemblyStepExecutor` 在定位方块/托盘时，把 `hint_xy` 与 `exclude_near` 显式传入 `VisionService`；视觉只执行排除与选择算法，不感知「这是已放置位置还是建图先验」。
+
+### 落槽测量与详细定位参数扩展
+
+#### `measure_placement`
+
+`measure_placement(block_color, capture_pose, *, waypoint, expected_xy)` 是 OpenCV 后端的落槽测量接口，issue #310 把它从补偿会话的手搓复检循环里收编到 `VisionService`，供生产放置确认与补偿学习共用同一语义。
+
+- **用途层固定为块顶层** `PURPOSE_TRAY_BLOCK_TOP`：检测的是落在槽内的物块顶面，而不是托盘底板。
+- **统一双帧复核（issue #193）**：连续拍两帧；若第一帧空检不立即判失败，第二帧仍空才返回 `failure="not_detected"`，避免单帧漏检把真实落点误判为未放置。
+- **最近点原则**：两帧中只要有一帧检出，就取离 `expected_xy` 欧氏距离最近的块作为本次测量对象。
+- **槽位容差**：最近点距离 ≤ `vision.service._CONFIRM_SLOT_TOLERANCE_M`（20 mm）判为在槽（`failure=None`）；超过容差返回 `failure="out_of_tolerance"`，给出块实际偏离期望槽位的距离。
+- **结构化结果**：`PlacementMeasurement` 同时携带 `measured`（最近点观测）、`distance_m`、`image_path`（证据帧，含失败帧）与 `failure`，方便调用方按需落盘或区分失败原因。
+- **展示旁路不变（issue #294）**：`measure_placement` 内部仍走 `_publish_batches` 发布证据帧；补偿会话未设置 `task_image_stage`，因此不会向首页推送，与原先生产复检的展示契约一致。
+
+调用方前置校验后端：VM 后端没有块顶层用途层，直接调用会抛 `RuntimeError`。
+
+#### `find_block_detailed` / `find_tray_detailed` 的 `hint_xy` 与 `exclude_near`
+
+两个详细定位接口均新增可选参数：
+
+- `hint_xy: tuple[float, float] | None`：建图先验位置提示。调用方（`AssemblyWorkspace`）通过它把建图先验传入视觉；多候选且存在 hint 时取离 hint 最近的候选，选择原因记为 `nearest_mapped_hint`。
+- `exclude_near: list[tuple[float, float]] | None`：调用方排除点。任务二已放置位置、补偿会话本会话已放置落点等走同一条 20 mm 就近排除（`DISAMBIGUATE_THRESHOLD_M`）；状态归调用方持有，排除算法归 `VisionService`。
+
+排除原因统一标记为 `near_placed_object`，不再区分是任务二已放置位置还是调用方传入的其他排除点。
+
+调用流程示例：
+
+```python
+# 任务二单步定位托盘
+vision.find_tray_detailed(
+    "黄", capture_pose, waypoint="target_area_obs",
+    hint_xy=workspace.prior_positions(WorkspaceObject.tray("黄"))[0] or None,
+    exclude_near=list(workspace.placed_exclusions()),
+)
+```
+
+`AssemblyWorkspace` 通过 `prior_positions` 与 `placed_exclusions` 暴露形状，视觉只执行排除与选择。
 
 ### 检测后端接缝
 
@@ -260,24 +319,27 @@ VisionService 的详细定位与同帧多色路径在内部调用 concrete `Open
 
 ### 处理方案：基坐标系消歧
 
-`VisionService` 不依赖命令前缀区分区域，而是：
+`VisionService` 不依赖命令前缀区分区域，而是由调用方显式传入排除点与先验 hint：
 
-1. 维护 `WorldState.placed_positions`：每次放置成功后记录托盘基坐标。
+1. `AssemblyWorkspace` 维护 `placed_exclusions()`：每次放置成功后记录托盘基坐标。
 2. 检测返回多个同色结果时，把每个候选先转成基坐标。
-3. 若候选基坐标落在任一已放置位置 20 mm 范围内，则判定为"已放置的方块"并排除。
+3. 若候选基坐标落在任一排除点 20 mm 范围内，则判定为"已放置的方块"并排除。
 4. 剩余候选即为真正的托盘/源区目标。
-5. 仍有多候选时，若有 `mapped` 装配位置先验（`B_红` / `T_黄`），取离先验位置最近的一个。
+5. 仍有多候选时，若调用方传入 `hint_xy`（建图先验），取离先验位置最近的一个。
 
-### 同色放置的确认边界
+### 异色放置的确认边界
 
-方块色与目标托盘色相同时，放置后仍检测到一个同色候选，无法仅凭当前颜色检测判断该候选是方块还是托盘色块；
-候选消失也不能独立证明物理放置成功。任务对象因此使用三态确认语义：
+OpenCV 后端（issue #310）：`confirm_placed` 在调用方提供 `block_color` 与 `expected_xy` 时，直接消费 `measure_placement` 的落槽测量结果：
 
-- 异色且托盘色消失：`confirmed`；
-- 异色且托盘色仍可见：`failed`；
-- 同色：`indeterminate`，机械臂放置命令正常完成后按步骤完成处理，日志明确记录“同色不可视觉判定”。
+- 双帧皆空 → `failed`（未放置或掉落）；
+- 检出但偏离期望槽位 > `_CONFIRM_SLOT_TOLERANCE_M` → `failed`（误放）；
+- 检出且在容差内 → `confirmed`。
 
-不得在复测前提前写入 `WorldState` 来过滤目标位置候选，否则复测会由预写状态自证成功。
+VM 后端，或 OpenCV 调用方未提供块色/期望位姿时，维持旧口径：在托盘拍照位再次查询托盘色，托盘色块消失/被遮挡判为 `confirmed`，仍清晰可见判为 `failed`。
+
+方块色与目标托盘色相同时，放置后仍检测到一个同色候选，无法仅凭当前颜色检测判断该候选是方块还是托盘色块；候选消失也不能独立证明物理放置成功。任务对象因此对该情况使用 `indeterminate` 语义，机械臂放置命令正常完成后按步骤完成处理，日志明确记录“同色不可视觉判定”。
+
+不得在复测前提前写入 `AssemblyWorkspace` 来过滤目标位置候选，否则复测会由预写状态自证成功。
 
 ## 坐标获取完整流程
 
@@ -291,8 +353,13 @@ VisionService 的详细定位与同帧多色路径在内部调用 concrete `Open
 7. vision.find_tray("黄", capture_pose, waypoint="target_area_obs") → TrayObject | None
 8. 若找到：tray.to_place_pose(transform) → RobotPose（放置位姿）
 9. 放置
-10. 异色：vision.confirm_placed("黄", capture_pose, waypoint="target_area_obs") → confirmed/failed；同色：indeterminate
-11. world.mark_placed(block, tray, tray_base) → 记录占用与位置保护
+10. 异色 OpenCV：vision.confirm_placed(
+      "黄", capture_pose, waypoint="target_area_obs",
+      block_color="红", expected_xy=(tray.x, tray.y)
+    ) → confirmed / failed；
+    异色 VM：vision.confirm_placed("黄", capture_pose, waypoint="target_area_obs") → confirmed / failed；
+    同色：indeterminate
+11. workspace.record_placement(block_color, target_color, tray_base, confirmed=...) → 记录占用与位置保护
 ```
 
 ## 异常处理
@@ -358,7 +425,7 @@ python -m embodied_agent.cli debug vm \
 ```text
 src/embodied_agent/vision/
 ├── __init__.py
-├── service.py              # VisionService + WorldState（业务封装、消歧、复测）
+├── service.py              # VisionService（检测路由、消歧、复测；不持有任务状态）
 ├── vm_client.py            # VmClient（异步 TCP，连接/探活/拍照/取图）
 ├── protocol.py             # VmProtocolV2（协议 V2.0 请求构造与响应解析）
 ├── models.py               # VisionObject / BlockObject / TrayObject / DetectResult
@@ -390,10 +457,12 @@ tools/vm_smoke_server/
 |--------|----------|------|
 | Agent 主控 / 任务对象 | `vision.find_block(color, pose, waypoint=...)` | 抓取前定位源区方块 |
 | Agent 主控 / 任务对象 | `vision.find_tray(color, pose, waypoint=...)` | 放置前定位目标托盘 |
-| 单步装配 | `vision.find_*_detailed(...)` | 与正式选择同源的候选、坐标和消歧证据 |
+| 单步装配 | `vision.find_*_detailed(..., hint_xy=..., exclude_near=...)` | 与正式选择同源的候选、坐标和消歧证据 |
+| 补偿会话 | `vision.find_tray_detailed(..., exclude_near=...)` | 本会话已放置落点的额外排除 |
 | Agent 主控 / 任务对象 | `vision.capture_task_card()` | 任务卡拍照 |
-| Agent 主控 / 任务对象 | `vision.confirm_placed(color, pose)` | 异色放置后的托盘色消失复测 |
-| Agent 主控 | `world.mark_placed(...)` / `world.is_occupied(...)` | 放置记录与占用检查 |
+| Agent 主控 / 任务对象 | `vision.confirm_placed(color, pose, block_color=..., expected_xy=...)` | 异色放置后复测；OpenCV 走落槽测量，VM 走后端旧口径 |
+| 生产复检 / 补偿会话 | `vision.measure_placement(block_color, pose, waypoint=..., expected_xy=...)` | 块顶层落槽测量（双帧复核 + 最近点 + 容差） |
+| Agent 主控 | `workspace.record_placement(...)` / `workspace.is_tray_occupied(...)` / `workspace.placement_of(...)` | 放置记录与占用检查 |
 | 预检 | `vision.probe()` | 真实探活 |
 | Robot 模块 | 提供 `RobotPose`（`GETPOSE`） | 检测时记录 `capture_pose` |
 | Config | 提供 `vision_host`/`vision_port`/`vision_timeout`/`image_dir`/`vm_protocol`/`vision_capture_cmd` | 初始化与热更新 |

@@ -42,6 +42,7 @@ class GuiServer:
         self.task_images = TaskImagePresentationService(self._emit)
         self._orchestrator = None
         self._placement_correction = None
+        self._config_committer = None
         self.robot_operation_gate = RobotOperationGate()
         self._emit_tasks: set = set()
         # EAI_BOX 最近一次推送时间（monotonic）；None = 从未收到
@@ -63,6 +64,16 @@ class GuiServer:
         """注入后端持有的放置校正会话，用于全局前端连接生命周期。"""
         self._placement_correction = service
 
+    def set_config_committer(self, committer) -> None:
+        """注入配置事务管家（issue #309）：所有配置写入口的唯一提交 seam。"""
+        self._config_committer = committer
+
+    async def commit_config(self, patch):
+        """提交配置 patch：验证 → diff → 热应用 → 全成才落盘 + 换内存。"""
+        if self._config_committer is None:
+            raise RuntimeError("配置管家未接线（组合根未注入 ConfigCommitter）")
+        return await self._config_committer.commit(patch)
+
     # ─── Facade（routes 通过这些方法访问 orchestrator，不穿透私有字段） ───
 
     @property
@@ -73,11 +84,6 @@ class GuiServer:
         if self._orchestrator:
             return self._orchestrator.state.value
         return "idle"
-
-    async def apply_config(self, changed_keys: set[str]) -> list[str]:
-        if not self._orchestrator:
-            return []
-        return await self._orchestrator.apply_config(changed_keys)
 
     async def robot_get_pose(self):
         return await self._orchestrator.ctx.robot.get_pose()

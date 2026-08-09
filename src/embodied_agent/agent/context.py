@@ -7,11 +7,12 @@ from typing import TYPE_CHECKING
 
 from embodied_agent.agent.evidence import EvidenceStore
 from embodied_agent.agent.protocols import GuiProtocol, LoggerProtocol, SpeechProtocol
+from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.client import AIClient
 from embodied_agent.config import AppConfig
 from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.service import RobotService
-from embodied_agent.vision.service import VisionService, WorldState
+from embodied_agent.vision.service import VisionService
 
 if TYPE_CHECKING:
     from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
@@ -61,7 +62,7 @@ class AgentContext:
     robot: RobotService
     motion: MotionManager
     ai: AIClient
-    world: WorldState
+    workspace: AssemblyWorkspace
     evidence: EvidenceStore
     gui: GuiProtocol | None = None
     logger: LoggerProtocol | None = None

@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from embodied_agent.agent.tasks.assembly_position_prior import AssemblyPositionPriorBuilder
+from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.robot.pose import RobotPose
 
 # 复用 test_agent_flow 的 Mock 群（tests/agent 目录入 sys.path）
@@ -42,7 +43,6 @@ class TestMappingGuards:
         重复，去重跳过）= 2 次 goto，两区共 4 次（颜色外循环旧结构为每色 2 次 × 12 = 24）。
         """
         ctx, _, robot = make_ctx(tmp_path)
-        ctx.config.capture_positions = 3
         home = RobotPose(x=-0.643, y=-0.208, z=0.440, qw=1.0)
         for area in ("source", "target"):
             _teach(ctx.robot._waypoints, f"{area}_area_left", home)
@@ -50,13 +50,12 @@ class TestMappingGuards:
         await AssemblyPositionPriorBuilder(ctx).build(motion=await ctx.motion.start_task2())
 
         assert _mapping_gotos(robot) == 4  # 站位外循环：每区 obs+left 各一次（right 去重），与颜色数解耦
-        assert len(ctx.world.mapped) == 12  # 建图结果仍完整（不关闭）
+        assert ctx.workspace.mapped_count() == 12  # 建图结果仍完整（不关闭）
 
     @pytest.mark.asyncio
     async def test_distinct_stations_all_visited(self, tmp_path):
         """站位真示教为互异位姿时，3 点采样完整恢复（去重不误伤）。"""
         ctx, _, robot = make_ctx(tmp_path)
-        ctx.config.capture_positions = 3
         for area in ("source", "target"):
             obs = ctx.robot._waypoints.get(f"{area}_area_obs")
             _teach(ctx.robot._waypoints, f"{area}_area_left", RobotPose(x=obs.x + 0.1, y=obs.y, z=obs.z, qw=1.0))
@@ -64,25 +63,23 @@ class TestMappingGuards:
         await AssemblyPositionPriorBuilder(ctx).build(motion=await ctx.motion.start_task2())
 
         assert _mapping_gotos(robot) == 6  # 站位外循环：3 站位 × 2 区全去（旧颜色外循环为 36）
-        assert len(ctx.world.mapped) == 12
+        assert ctx.workspace.mapped_count() == 12
 
     @pytest.mark.asyncio
     async def test_invalid_zero_pose_station_skipped(self, tmp_path):
         """底线：四元数无效的占位零位姿（模板默认值）拒绝前往——真走 (0,0,0) 会撞基座。"""
         ctx, _, robot = make_ctx(tmp_path)
-        ctx.config.capture_positions = 3
         # make_ctx 的 WaypointManager 走模板：left/right 全零占位（norm=0）
         prior = AssemblyPositionPriorBuilder(ctx)
         await prior.build(motion=await ctx.motion.start_task2())
 
         assert _mapping_gotos(robot) == 2  # 只走 obs（每区 1 次；旧颜色外循环为 12）
-        assert len(ctx.world.mapped) == 12
+        assert ctx.workspace.mapped_count() == 12
 
     @pytest.mark.asyncio
     async def test_only_task_colors_scanned(self, tmp_path):
         """按需扫描：只扫任务涉及的颜色（B 区只块色、T 区只盘色），不再全 6 色。"""
         ctx, _, robot = make_ctx(tmp_path)
-        ctx.config.capture_positions = 3
         home = RobotPose(x=-0.643, y=-0.208, z=0.440, qw=1.0)
         for area in ("source", "target"):
             _teach(ctx.robot._waypoints, f"{area}_area_left", home)
@@ -97,7 +94,9 @@ class TestMappingGuards:
         # 每区 obs+left（right 去重）各 2 次 goto，两区共 4 次（与旧结构数值巧合相同：
         # 旧为 2 色 × 2 站位，新为 2 区 × 2 站位，移动次数已与颜色数解耦）
         assert _mapping_gotos(robot) == 4
-        assert set(ctx.world.mapped) == {"B_红", "T_绿"}
+        assert ctx.workspace.mapped_count() == 2
+        assert ctx.workspace.prior_positions(WorkspaceObject.block("红"))
+        assert ctx.workspace.prior_positions(WorkspaceObject.tray("绿"))
 
 
 class TestFrameAngleRecording:
@@ -106,13 +105,12 @@ class TestFrameAngleRecording:
     @pytest.mark.asyncio
     async def test_tray_priors_record_frame_angle_block_priors_skip(self, tmp_path):
         ctx, _, _ = make_ctx(tmp_path)
-        ctx.config.capture_positions = 3
         await AssemblyPositionPriorBuilder(ctx).build(motion=await ctx.motion.start_task2())
 
-        assert len(ctx.world.mapped) == 12
-        for key in ctx.world.mapped:
+        assert ctx.workspace.mapped_count() == 12
+        for key in ("B_红", "B_橙", "B_黄", "B_绿", "B_蓝", "B_紫", "T_红", "T_橙", "T_黄", "T_绿", "T_蓝", "T_紫"):
             if key.startswith("T_"):
-                assert ctx.world.mapped_frame_angle(key) is not None
+                assert ctx.workspace.prior_frame_angle(WorkspaceObject.tray(key.removeprefix("T_"))) is not None
             else:
                 # 源区块每局随机摆放，角度无建档意义
-                assert ctx.world.mapped_frame_angle(key) is None
+                assert ctx.workspace.prior_frame_angle(WorkspaceObject.block(key.removeprefix("B_"))) is None

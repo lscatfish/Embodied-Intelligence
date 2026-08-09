@@ -13,7 +13,7 @@ from embodied_agent.agent.tasks.assembly_step import (
     PlacementConfirmation,
 )
 from embodied_agent.agent.tasks.base import BaseTask
-from embodied_agent.agent.tasks.board_follow import BoardAlignResult
+from embodied_agent.agent.workspace import BoardAlignResult
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
@@ -24,11 +24,12 @@ _CONFIRMATION_LOG_TEXT = {
     PlacementConfirmation.INDETERMINATE: "同色不可视觉判定",
 }
 
-# 板位姿跟随中止原因 → 播报文案（issue #273）
+# 板位姿跟随中止原因 → 播报文案（issue #273/#311）
 _ABORT_REASON_TEXT = {
     "misidentification": "托盘候选疑似误识别",
     "unreconstructable": "托盘位姿不可重建",
     "no_prior": "托盘缺少建图先验",
+    "persist_failed": "托盘位姿同步失败",
 }
 
 
@@ -47,7 +48,7 @@ class AssemblyTaskRunner(BaseTask):
         motion = self._bind_motion(await ctx.motion.start_task2())
         started = time.monotonic()
         ctx.check_cancel()
-        ctx.world.reset()  # 新一局：清空已放置状态
+        ctx.workspace.reset_game()  # 新一局：清空工作区（已放置/占用/建图先验）
 
         # 1. 拍任务卡2 + 大模型解析装配指令
         await motion.move_to_task_card_observation()
@@ -86,10 +87,11 @@ class AssemblyTaskRunner(BaseTask):
         if ctx.config.capture_positions == 3:
             await self._position_prior.build(result.tasks, motion=motion)
             ctx.check_cancel()
-            # 板位姿锚点对齐（issue #273）：板在开局前被重摆时，补偿经验先对齐再生产；
-            # 纯比对计算（无运动无拍照），可与复述播报并行
+            # 板位姿锚点对齐（issue #273/#311）：板在开局前被重摆时，补偿经验先对齐再生产；
+            # 纯比对计算（无运动无拍照），可与复述播报并行；裁决归任务二工作区 aggregate。
+            # 跟随未接线（board_follow=None）维持旧行为边界：跳过对齐
             if ctx.board_follow is not None:
-                board_alignment = await ctx.board_follow.align_at_game_start()
+                board_alignment = await ctx.workspace.align_at_game_start()
 
         # 复述收口：进单步循环前必须等播报任务结束 + TTS 播完。
         # request_id 单槽不变量（speech/client.py）：收口完成前不得发起下一次 speak，
