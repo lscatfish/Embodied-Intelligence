@@ -6,9 +6,9 @@ import pytest
 
 from embodied_agent.calibration.homography_catalog import HomographyCatalog
 from embodied_agent.robot.pose import RobotPose
-from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
+from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
-from embodied_agent.vision.service import VisionService, WorldState
+from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
 
 
@@ -31,15 +31,10 @@ class _CandidateBackend:
 @pytest.mark.asyncio
 async def test_find_tray_detailed_exposes_same_color_exclusion_and_selected_candidate():
     pose = RobotPose(x=0.3, y=0.1, z=0.2, qw=1.0, qx=0.0, qy=0.0, qz=0.0)
-    world = WorldState()
-    world.mark_placed(
-        BlockObject(x=0.1, y=0.1, color="红", capture_pose=pose),
-        TrayObject(x=0.4, y=0.2, color="黄", capture_pose=pose),
-        (0.4, 0.2),
-    )
-    vision = VisionService(object(), _CandidateBackend(), world)
+    vision = VisionService(object(), _CandidateBackend())
 
-    result = await vision.find_tray_detailed("红", pose, waypoint="target_area_obs")
+    # 已放置位置 (0.4, 0.2) 由调用方经 exclude_near 传入（issue #311：视觉不持有任务状态）
+    result = await vision.find_tray_detailed("红", pose, waypoint="target_area_obs", exclude_near=[(0.4, 0.2)])
 
     assert result.selected is not None
     assert result.selected.x == pytest.approx(0.52)
@@ -51,9 +46,11 @@ async def test_find_tray_detailed_exposes_same_color_exclusion_and_selected_cand
     assert result.candidates[1].selected is True
 
     # 兼容接口必须复用同一个详细决策，不允许另写一套消歧。
+    # 排除集由调用方传入后，兼容口径无排除参数，只能在无排除场景比对同一决策路径。
     selected = await vision.find_tray("红", pose, waypoint="target_area_obs")
+    unfiltered = await vision.find_tray_detailed("红", pose, waypoint="target_area_obs")
     assert selected is not None
-    assert selected.x == pytest.approx(result.selected.x)
+    assert selected.x == pytest.approx(unfiltered.selected.x)
 
 
 def test_color_calibration_available_follows_backend_type(tmp_path):
@@ -61,10 +58,9 @@ def test_color_calibration_available_follows_backend_type(tmp_path):
     opencv_vision = VisionService(
         object(),
         OpenCVDetectBackend(catalog=HomographyCatalog(tmp_path / "homography")),
-        WorldState(),
     )
 
     assert opencv_vision.color_calibration_available() is True
 
-    vm_vision = VisionService(object(), VmDetectAdapter(object(), object()), WorldState())
+    vm_vision = VisionService(object(), VmDetectAdapter(object(), object()))
     assert vm_vision.color_calibration_available() is False

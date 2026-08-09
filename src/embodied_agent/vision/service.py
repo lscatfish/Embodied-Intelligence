@@ -12,8 +12,6 @@ from dataclasses import dataclass
 from math import hypot
 from typing import Literal
 
-from embodied_agent.calibration.board_pose import SlotObservation
-from embodied_agent.calibration.compensation import wrap_yaw_deviation_deg
 from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, PURPOSE_TRAY_FLOOR
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.pose import RobotPose
@@ -70,81 +68,6 @@ class PlacementMeasurement:
     failure: Literal["not_detected", "out_of_tolerance"] | None  # None=在槽
 
 
-class WorldState:
-    """已放置状态（基坐标系）。占用检查与消歧的唯一事实来源。"""
-
-    def __init__(self) -> None:
-        self.placed: dict[str, str] = {}  # 方块色(中文) -> 托盘色(中文)
-        self.placed_positions: list[tuple[float, float]] = []  # 已放置方块的基坐标 (x, y)
-        self.mapped: dict[str, tuple[float, float]] = {}  # 建图缓存："B_红"/"T_黄" -> 平均基坐标
-        # 建图框角建档（issue #273）：仅 T_ 槽位（刚性整板）记录，纯旋转移动的触发信号；
-        # B_ 块每局随机摆放，角度无建档意义
-        self.mapped_frame_angles: dict[str, float] = {}
-
-    def mark_placed(self, block: BlockObject, tray: TrayObject, tray_base: tuple[float, float]) -> None:
-        """放置成功后记录。"""
-        self.placed[to_zh(block.color)] = to_zh(tray.color)
-        self.placed_positions.append(tray_base)
-
-    def mark_occupied(self, block: BlockObject, tray: TrayObject) -> None:
-        """只记占用、不记位置：复检 FAILED 的保护语义——目标位不再被后续步骤触碰，
-        但不写入 placed_positions（放置位置未知，写入即毒化「就近已放置排除」，
-        2026-08-07 连锁失败实锤，issue #273）。"""
-        self.placed[to_zh(block.color)] = to_zh(tray.color)
-
-    def is_occupied(self, tray_color: str) -> bool:
-        """目标托盘是否已被（自己）放置的方块占用。"""
-        return to_zh(tray_color) in self.placed.values()
-
-    def is_near_placed(self, base_xy: tuple[float, float], threshold: float = DISAMBIGUATE_THRESHOLD_M) -> bool:
-        """某基坐标是否靠近已放置方块（用于排除同色误检）。"""
-        return any((base_xy[0] - px) ** 2 + (base_xy[1] - py) ** 2 < threshold**2 for px, py in self.placed_positions)
-
-    def set_mapped(self, key: str, base_xy: tuple[float, float], *, frame_angle_deg: float | None = None) -> None:
-        """写入建图平均位置。key: "B_红"（方块）或 "T_黄"（托盘）。框角建档可选。"""
-        self.mapped[key] = base_xy
-        if frame_angle_deg is None:
-            self.mapped_frame_angles.pop(key, None)
-        else:
-            self.mapped_frame_angles[key] = frame_angle_deg
-
-    def mapped_xy(self, key: str) -> tuple[float, float] | None:
-        return self.mapped.get(key)
-
-    def mapped_frame_angle(self, key: str) -> float | None:
-        """建图框角建档值（mod 90 折叠规范角，度）；未建档返回 None。"""
-        return self.mapped_frame_angles.get(key)
-
-    def tray_constellation(self) -> dict:
-        """T_ 槽位建图先验 → constellation（tray_key 英文键 SlotObservation），板位姿跟随用。"""
-        constellation = {}
-        for key, xy in self.mapped.items():
-            if not key.startswith("T_"):
-                continue
-            constellation[f"T_{to_en(key.removeprefix('T_'))}"] = SlotObservation(
-                x_m=xy[0], y_m=xy[1], frame_angle_deg=self.mapped_frame_angles.get(key)
-            )
-        return constellation
-
-    def apply_board_transform(self, transform) -> None:
-        """板位姿跟随：T_ 先验位置随 M 变换、框角按真实 Δθ 叠加后 mod 90 折叠（ADR 0011）。"""
-        for key in [key for key in self.mapped if key.startswith("T_")]:
-            new_xy = transform.apply_point(*self.mapped[key])
-            angle = self.mapped_frame_angles.get(key)
-            self.set_mapped(
-                key,
-                new_xy,
-                frame_angle_deg=None if angle is None else wrap_yaw_deviation_deg(angle + transform.rotation_deg),
-            )
-
-    def reset(self) -> None:
-        """清空（新一局装配开始前调用）。"""
-        self.placed.clear()
-        self.placed_positions.clear()
-        self.mapped.clear()
-        self.mapped_frame_angles.clear()
-
-
 class VisionService:
     """视觉服务。任务对象只调这里的方法，不关心后端与消歧细节。"""
 
@@ -152,7 +75,6 @@ class VisionService:
         self,
         vm: VmClient,
         backend: DetectBackend,
-        world: WorldState,
         logger=None,
         image_presentation: TaskImagePresentationPort | None = None,
     ):
@@ -162,7 +84,6 @@ class VisionService:
         self._image_presentation = image_presentation
         self._image_stage: TaskImageStage | None = None
         self._image_stage_paths: list[str] = []
-        self._world = world
         self._logger = logger  # AgentLogger | None
 
     @contextmanager
@@ -401,10 +322,19 @@ class VisionService:
 
     @logged("vision")
     async def find_block(
-        self, color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None
+        self,
+        color: str,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+        layer: str | None = None,
+        hint_xy: tuple[float, float] | None = None,
+        exclude_near: list[tuple[float, float]] | None = None,
     ) -> BlockObject | None:
-        """找到源区目标方块（已排除已放置同色物体的误检）。找不到返回 None。"""
-        result = await self.find_block_detailed(color, capture_pose, waypoint=waypoint, layer=layer)
+        """找到源区目标方块（找不到返回 None）。hint_xy/exclude_near 原样转发详细接口。"""
+        result = await self.find_block_detailed(
+            color, capture_pose, waypoint=waypoint, layer=layer, hint_xy=hint_xy, exclude_near=exclude_near
+        )
         return result.selected
 
     @logged("vision")
@@ -416,23 +346,45 @@ class VisionService:
         waypoint: str,
         layer: str | None = None,
         purpose: str | None = None,
+        hint_xy: tuple[float, float] | None = None,
+        exclude_near: list[tuple[float, float]] | None = None,
     ) -> TrayObject | None:
-        """找到真正的托盘色块（已排除已放置同色方块的误检）。找不到返回 None。"""
-        result = await self.find_tray_detailed(color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
+        """找到真正的托盘色块（找不到返回 None）。hint_xy/exclude_near 原样转发详细接口。"""
+        result = await self.find_tray_detailed(
+            color,
+            capture_pose,
+            waypoint=waypoint,
+            layer=layer,
+            purpose=purpose,
+            hint_xy=hint_xy,
+            exclude_near=exclude_near,
+        )
         return result.selected
 
     @logged("vision")
     async def find_block_detailed(
-        self, color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None
+        self,
+        color: str,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+        layer: str | None = None,
+        hint_xy: tuple[float, float] | None = None,
+        exclude_near: list[tuple[float, float]] | None = None,
     ) -> VisionSelectionResult:
-        """定位方块并返回与正式业务完全同源的候选选择证据。"""
+        """定位方块并返回与正式业务完全同源的候选选择证据。
+
+        hint_xy / exclude_near（issue #311）：建图先验与已放置排除集由调用方
+        （任务二工作区）按场景传入，视觉不持有任务状态。
+        """
         return await self._find_detailed(
             color,
             capture_pose,
             waypoint=waypoint,
             layer=layer,
             object_kind="block",
-            hint_key=f"B_{to_zh(color)}",
+            hint_xy=hint_xy,
+            exclude_near=exclude_near,
         )
 
     @logged("vision")
@@ -444,13 +396,14 @@ class VisionService:
         waypoint: str,
         layer: str | None = None,
         purpose: str | None = None,
+        hint_xy: tuple[float, float] | None = None,
         exclude_near: list[tuple[float, float]] | None = None,
     ) -> VisionSelectionResult:
         """定位托盘并返回同色排除距离、原因与最终选择。
 
-        exclude_near（issue #310）：调用方额外排除点（如补偿会话的会话内已放置
-        落点），与世界状态的已放置位置走同一条 20mm 就近排除——排除算法全系统
-        仅此一份，状态各归各。
+        exclude_near（issue #310/#311）：调用方排除点（任务二已放置位置、补偿会话
+        的会话内已放置落点等），走同一条 20mm 就近排除——排除算法全系统仅此一份，
+        状态各归各。
         """
         return await self._find_detailed(
             color,
@@ -459,7 +412,7 @@ class VisionService:
             layer=layer,
             purpose=purpose,
             object_kind="tray",
-            hint_key=f"T_{to_zh(color)}",
+            hint_xy=hint_xy,
             exclude_near=exclude_near,
         )
 
@@ -474,6 +427,7 @@ class VisionService:
         purpose: str | None = None,
         block_color: str | None = None,
         expected_xy: tuple[float, float] | None = None,
+        exclude_near: list[tuple[float, float]] | None = None,
     ) -> bool:
         """放置后复测。
 
@@ -483,16 +437,22 @@ class VisionService:
         否则维持旧口径：T_ 色块被遮挡/消失 = 放置成功；仍清晰可见 = 疑似未放上。
         空检出双帧确认（issue #193）：放置确认与托盘检测共用的检测器并不稳健，
         单帧漏检会把"放置失败"误判为成功（带块上移/空中掉落场景的复检盲区）。
+        exclude_near（issue #311）：调用方（任务二工作区）传入的已放置排除集，
+        旧口径路径经 find_tray 走同一条 20mm 就近排除。
         """
         if self._opencv_backend is not None and block_color is not None and expected_xy is not None:
             measurement = await self.measure_placement(
                 block_color, capture_pose, waypoint=waypoint, expected_xy=expected_xy
             )
             return measurement.failure is None
-        tray = await self.find_tray(tray_color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
+        tray = await self.find_tray(
+            tray_color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose, exclude_near=exclude_near
+        )
         if tray is not None:
             return False
-        retry = await self.find_tray(tray_color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
+        retry = await self.find_tray(
+            tray_color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose, exclude_near=exclude_near
+        )
         return retry is None
 
     @logged("vision")
@@ -572,11 +532,6 @@ class VisionService:
         backend = self._opencv_backend
         return backend.place_anchor_z(waypoint) if backend is not None else None
 
-    def _disambiguate(self, objects: list, hint_key: str | None = None):
-        """同色消歧（基坐标系）：排除已放置位置附近的物体；
-        仍有多个候选且有建图提示时，取离建图位置最近的。"""
-        return self._select(objects, hint_key=hint_key).selected
-
     async def _find_detailed(
         self,
         color: str,
@@ -585,8 +540,8 @@ class VisionService:
         waypoint: str,
         layer: str | None,
         object_kind: str,
-        hint_key: str,
         purpose: str | None = None,
+        hint_xy: tuple[float, float] | None = None,
         exclude_near: list[tuple[float, float]] | None = None,
     ) -> VisionSelectionResult:
         if self._opencv_backend is None:
@@ -594,7 +549,7 @@ class VisionService:
                 objects = await self.detect_blocks(color, capture_pose, waypoint=waypoint, layer=layer)
             else:
                 objects = await self.detect_trays(color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
-            return self._select(objects, hint_key=hint_key, exclude_near=exclude_near)
+            return self._select(objects, hint_xy=hint_xy, exclude_near=exclude_near)
 
         try:
             if object_kind == "block":
@@ -606,7 +561,7 @@ class VisionService:
         except Exception:
             self._publish_detection_failure()
             raise
-        result = self._select(batch.objects, hint_key=hint_key, pixels=batch.detections, exclude_near=exclude_near)
+        result = self._select(batch.objects, hint_xy=hint_xy, pixels=batch.detections, exclude_near=exclude_near)
         result.image_path = batch.image_path
         result.layer = getattr(batch, "layer", layer)
         result.purpose = getattr(batch, "purpose", purpose)
@@ -660,7 +615,7 @@ class VisionService:
         self,
         objects: list[VisionObject],
         *,
-        hint_key: str | None = None,
+        hint_xy: tuple[float, float] | None = None,
         pixels: list[dict] | None = None,
         exclude_near: list[tuple[float, float]] | None = None,
     ) -> VisionSelectionResult:
@@ -671,8 +626,9 @@ class VisionService:
         if not candidates:
             return VisionSelectionResult(selected=None, candidates=[], selection_reason="not_found")
 
-        # 就近排除：世界状态已放置位置 + 调用方额外排除点（issue #310），同一阈值同一规则
-        exclusion_points = [*self._world.placed_positions, *(exclude_near or ())]
+        # 就近排除：排除集完全由调用方传入（任务二已放置位置、会话内已放置落点等，
+        # issue #310/#311），视觉不持有任何任务状态；同一阈值同一规则
+        exclusion_points = exclude_near or []
         for candidate in candidates:
             base_xy = self._base_xy(candidate.obj)
             distances = [hypot(base_xy[0] - x, base_xy[1] - y) for x, y in exclusion_points]
@@ -690,11 +646,10 @@ class VisionService:
                 selection_reason="all_candidates_near_placed",
             )
 
-        hint = self._world.mapped_xy(hint_key) if hint_key else None
-        if len(available) > 1 and hint is not None:
+        if len(available) > 1 and hint_xy is not None:
             for candidate in available:
                 base_xy = self._base_xy(candidate.obj)
-                candidate.distance_to_hint_m = hypot(base_xy[0] - hint[0], base_xy[1] - hint[1])
+                candidate.distance_to_hint_m = hypot(base_xy[0] - hint_xy[0], base_xy[1] - hint_xy[1])
             selected = min(available, key=lambda candidate: candidate.distance_to_hint_m)
             selection_reason = "nearest_mapped_hint"
         else:
@@ -718,5 +673,5 @@ class VisionService:
         return (obj.x, obj.y)
 
     def base_position(self, obj: VisionObject) -> tuple[float, float]:
-        """公开：物体基坐标（WorldState.mark_placed 用）。"""
+        """公开：物体基坐标（任务二工作区记录放置结果用）。"""
         return self._base_xy(obj)

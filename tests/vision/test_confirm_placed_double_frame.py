@@ -11,7 +11,7 @@ import pytest
 
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.models import VisionObject
-from embodied_agent.vision.service import VisionService, WorldState
+from embodied_agent.vision.service import VisionService
 
 
 class _Vm:
@@ -40,7 +40,7 @@ class _ScriptedBackend:
 
 
 def _service(backend) -> VisionService:
-    return VisionService(_Vm(), backend, WorldState())
+    return VisionService(_Vm(), backend)
 
 
 _POSE = RobotPose(x=0.0, y=0.0, z=0.2, qw=1.0)

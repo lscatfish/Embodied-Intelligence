@@ -170,7 +170,7 @@ class TestExternalOperationGuard:
             robot=AsyncMock(),
             motion=MagicMock(),
             ai=MagicMock(),
-            world=MagicMock(),
+            workspace=MagicMock(),
             evidence=MagicMock(),
         )
         return AgentOrchestrator(ctx)

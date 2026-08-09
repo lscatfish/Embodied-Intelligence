@@ -13,7 +13,7 @@ cv2 = pytest.importorskip("cv2")
 from embodied_agent.robot.pose import RobotPose  # noqa: E402
 from embodied_agent.vision.models import VisionObject  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch  # noqa: E402
-from embodied_agent.vision.service import VisionService, WorldState  # noqa: E402
+from embodied_agent.vision.service import VisionService  # noqa: E402
 
 _POSE = RobotPose(x=0.0, y=0.0, z=0.2, qw=1.0)
 _EXPECTED = (0.40, 0.20)
@@ -46,8 +46,8 @@ class _ScriptedMeasureBackend(OpenCVDetectBackend):
         return OpenCVDetectionBatch(objects=objects, detections=[], image_path="/fake/evidence.jpg", layer=layer, purpose=purpose)
 
 
-def _service(backend, world=None) -> VisionService:
-    return VisionService(None, backend, world or WorldState())
+def _service(backend) -> VisionService:
+    return VisionService(None, backend)
 
 
 class TestMeasurePlacement:
@@ -152,7 +152,7 @@ class TestConfirmPlacedOnMeasurement:
 
 
 class TestExcludeNear:
-    """exclude_near：调用方额外排除点与世界状态走同一条就近排除（issue #310）。"""
+    """exclude_near：排除集完全由调用方传入，走同一条就近排除（issue #310/#311）。"""
 
     @pytest.mark.asyncio
     async def test_exclude_near_marks_candidate_excluded(self):
@@ -171,16 +171,16 @@ class TestExcludeNear:
         assert result.selected.x == pytest.approx(0.40)
 
     @pytest.mark.asyncio
-    async def test_exclude_near_combines_with_world_placed(self):
+    async def test_exclude_near_combines_all_caller_points(self):
         near_world = VisionObject(x=0.10, y=0.10, z=0.0, angle=0.0)
         near_caller = VisionObject(x=0.20, y=0.20, z=0.0, angle=0.0)
         far = VisionObject(x=0.40, y=0.40, z=0.0, angle=0.0)
         backend = _ScriptedMeasureBackend([[near_world, near_caller, far]])
-        world = WorldState()
-        world.placed_positions.append((0.10, 0.10))
-        svc = _service(backend, world)
+        svc = _service(backend)
+        # 已放置位置 (0.10, 0.10) 与调用方额外排除点 (0.20, 0.20) 由调用方合并传入
+        # （issue #311：视觉不再内部合并 world.placed_positions）
         result = await svc.find_tray_detailed(
-            "RED", _POSE, waypoint="target_area_obs", exclude_near=[(0.20, 0.20)]
+            "RED", _POSE, waypoint="target_area_obs", exclude_near=[(0.10, 0.10), (0.20, 0.20)]
         )
         assert result.selected.x == pytest.approx(0.40)
         assert sum(1 for c in result.candidates if c.excluded) == 2

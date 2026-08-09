@@ -81,7 +81,7 @@ class AgentOrchestrator:
         """复位一轮状态：完成标记 + 已放置记录（机器人动作由各流程自行负责）。"""
         self.task1_done = False
         self.task2_done = False
-        self.ctx.world.reset()
+        self.ctx.workspace.reset_game()
 
     async def _on_asr(self, text: str) -> None:
         self._log("agent", "asr_received", f"识别文本: {text}")

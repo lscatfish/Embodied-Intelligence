@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.routes import create_router
-from embodied_agent.vision.service import VisionService, WorldState
+from embodied_agent.vision.service import VisionService
 
 
 def _make_config(image_dir) -> AppConfig:
@@ -37,7 +37,7 @@ class TestCapturePreview:
         src = tmp_path / "00_20260731120000000.jpeg"
         src.write_bytes(b"\xff\xd8\xff-img")
         vm.capture_task_card = AsyncMock(return_value=str(src))
-        vision = VisionService(vm, MagicMock(), WorldState())
+        vision = VisionService(vm, MagicMock())
 
         result = await vision.capture_preview(str(tmp_path))
 
@@ -52,7 +52,7 @@ class TestCapturePreview:
         src = tmp_path / "00_20260731120000001.jpeg"
         src.write_bytes(b"\xff\xd8\xff-img-v2")
         vm.capture_task_card = AsyncMock(return_value=str(src))
-        vision = VisionService(vm, MagicMock(), WorldState())
+        vision = VisionService(vm, MagicMock())
         (tmp_path / "_preview.jpeg").write_bytes(b"\xff\xd8\xff-img-v1")
 
         await vision.capture_preview(str(tmp_path))
@@ -67,7 +67,7 @@ class TestCapturePreview:
         new_image = b"\xff\xd8\xff-new-image\xff\xd9"
         src.write_bytes(new_image)
         vm.capture_task_card = AsyncMock(return_value=str(src))
-        vision = VisionService(vm, MagicMock(), WorldState())
+        vision = VisionService(vm, MagicMock())
         preview = tmp_path / "_preview.jpeg"
         old_image = b"\xff\xd8\xff-old-image\xff\xd9"
         preview.write_bytes(old_image)
@@ -102,7 +102,7 @@ class TestCapturePreview:
         src = tmp_path / "00_20260731120000002.jpg"
         src.write_bytes(b"\xff\xd8\xff-jpg")
         vm.capture_task_card = AsyncMock(return_value=str(src))
-        vision = VisionService(vm, MagicMock(), WorldState())
+        vision = VisionService(vm, MagicMock())
         (tmp_path / "_preview.jpeg").write_bytes(b"\xff\xd8\xff-stale")
 
         result = await vision.capture_preview(str(tmp_path))
@@ -116,7 +116,7 @@ class TestCapturePreview:
     async def test_empty_capture_returns_empty(self, tmp_path):
         vm = MagicMock()
         vm.capture_task_card = AsyncMock(return_value="")
-        vision = VisionService(vm, MagicMock(), WorldState())
+        vision = VisionService(vm, MagicMock())
 
         assert await vision.capture_preview(str(tmp_path)) == ""
         assert not (tmp_path / "_preview.jpeg").exists()

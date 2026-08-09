@@ -138,7 +138,8 @@ class TestRecapParallelMapping:
 
         assert speech.grip_count_at_join == 0
         assert robot.commands.count("GRIP") == 1
-        assert ctx.world.placed == {"红": "黄"}
+        assert ctx.workspace.placement_of("红") == "黄"
+        assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == {"黄"}
 
 
 class TestStopCancelsSpeech:
