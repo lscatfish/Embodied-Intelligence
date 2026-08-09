@@ -399,15 +399,13 @@ def serve() -> None:
 
     placement_compensation = PlacementCompensationService(
         robot=robot_service,
-        vm=vm_client,
-        backend=backend,
         catalog=homography_catalog,
         store=PlacementCompensationStore(),
         config=config,
         motion=motion_manager,
         is_task_busy=lambda: gui.get_state() != "idle",
-        operation_gate=gui.robot_operation_gate,
         vision=vision_service,
+        operation_gate=gui.robot_operation_gate,
         mean_correction_reader=placement_correction.current_correction,
         verticality_store=verticality_store,
         logger=gui.logger,

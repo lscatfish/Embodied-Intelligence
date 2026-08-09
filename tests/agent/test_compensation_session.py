@@ -25,6 +25,7 @@ from embodied_agent.robot.placement_composition import (
 )
 from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
 from embodied_agent.vision.models import BlockObject, TrayObject
+from embodied_agent.vision.service import DISAMBIGUATE_THRESHOLD_M, PlacementMeasurement
 
 _CAPTURE_QUATERNION = rpy_to_quaternion(0.0, math.pi, math.radians(-90.0))
 CAPTURE = RobotPose(
@@ -153,20 +154,53 @@ class FakeCatalog:
 
 
 class FakeVision:
-    """fake 视觉：find_tray_detailed 与生产同形（候选 + 排除标记 + 选中）。
+    """fake 视觉（单 adapter，issue #310）：find_tray_detailed 与生产同形 + 落槽测量。
 
     守卫测试旋钮（issue #272）：
     - extra_candidates: color → [(x, y, angle)]，注入同色额外候选（歧义场景）；
     - position_overrides: color → [(x, y), ...]，该托盘逐次检出的位置序列（末值保持）；
-    - angle_overrides: color → [angle, ...]，该托盘逐次检出的框角序列（末值保持）。
+    - angle_overrides: color → [angle, ...]，该托盘逐次检出的框角序列（末值保持）；
+    - not_found: True 时目标区全盲（托盘未就位场景，issue #277）。
+    复检旋钮（原 FakeBackend 物理闭环）：block_bias 物理偏置 / exec_rotation 执行旋转 /
+    miss_colors 复检漏检；块落点 = 托盘中心 + 偏置 + 已施加补偿（块随法兰刚性跟随）。
+    force_failure：直接指定测量失败类别（interface 级注入）；evidence_missing：证据帧缺失。
+    容差判定归生产 measure_placement（tests/vision/test_measure_placement.py 覆盖），
+    fake 不复制该规则——检出即 failure=None。
     """
 
-    def __init__(self, *, extra_candidates=None, position_overrides=None, angle_overrides=None, not_found=False):
+    def __init__(
+        self,
+        *,
+        extra_candidates=None,
+        position_overrides=None,
+        angle_overrides=None,
+        not_found=False,
+        image_path=None,
+        motion=None,
+        block_bias=BIAS,
+        exec_rotation=EXEC_ROTATION_DEG,
+        miss_colors=(),
+        force_failure=None,
+        evidence_missing=False,
+    ):
         self.placed: list[str] = []
         self.extra_candidates = extra_candidates or {}
         self.position_overrides = position_overrides or {}
         self.angle_overrides = angle_overrides or {}
-        self.not_found = not_found  # True 时目标区全盲（托盘未就位场景，issue #277）
+        self.not_found = not_found
+        self._image_path = str(image_path) if image_path is not None else None
+        self._motion = motion
+        self._block_bias = block_bias
+        self._exec_rotation = exec_rotation
+        self._miss_colors = set(miss_colors)
+        self._force_failure = force_failure
+        self._evidence_missing = evidence_missing
+        self.robot = None  # _wire 接线：读取已施加补偿
+
+    def bind_recheck(self, *, image_path, motion) -> None:
+        """测试基建接线：复检闭环所需的图像证据与放置记录。"""
+        self._image_path = str(image_path)
+        self._motion = motion
 
     async def probe(self):
         return True
@@ -177,7 +211,7 @@ class FakeVision:
             return None
         return values.pop(0) if len(values) > 1 else values[0]
 
-    async def find_tray_detailed(self, color, capture_pose, *, waypoint, layer=None, purpose=None):
+    async def find_tray_detailed(self, color, capture_pose, *, waypoint, layer=None, purpose=None, exclude_near=None):
         if self.not_found:
             return SimpleNamespace(selected=None, candidates=[], selection_reason="not_found")
         x, y = self._next(self.position_overrides, color) or TRAY_XY[color]
@@ -193,6 +227,12 @@ class FakeVision:
                     obj=TrayObject(x=extra_x, y=extra_y, z=0.06, angle=extra_angle, capture_pose=CAPTURE, color=color),
                 )
             )
+        # exclude_near（issue #310）：与生产同一阈值的就近排除（I/O 整形，非状态转换）
+        for point in exclude_near or ():
+            for candidate in candidates:
+                if not candidate.excluded and math.hypot(candidate.obj.x - point[0], candidate.obj.y - point[1]) < DISAMBIGUATE_THRESHOLD_M:
+                    candidate.excluded = True
+                    candidate.reason = "near_placed_object"
         return SimpleNamespace(selected=tray, candidates=candidates, selection_reason="first_available")
 
     async def find_tray(self, color, capture_pose, *, waypoint, layer=None, purpose=None):
@@ -204,44 +244,41 @@ class FakeVision:
     def base_position(self, tray):
         return (tray.x, tray.y)
 
-
-class FakeBackend:
-    """复检（闭环物理一致）：块落点 = 托盘中心 + 物理偏置 + 已施加补偿（块随法兰刚性跟随）；
-    块角 = 抓取角 + 执行旋转 + 已施加 yaw。
-
-    当前托盘从 motion.places 最后一次放置的 tray_key 推出（服务侧复检只传块色，
-    issue #268：框角取放前现测，不再同帧复检）。
-    """
-
-    def __init__(self, image_path, motion, *, block_bias=BIAS, exec_rotation=EXEC_ROTATION_DEG, miss_colors=()):
-        self.image_path = str(image_path)
-        self.motion = motion
-        self.block_bias = block_bias
-        self.exec_rotation = exec_rotation
-        self.miss_colors = set(miss_colors)
-        self.purposes: list = []
-        self.robot = None  # _wire 接线：读取已施加补偿
-
-    async def detect_colors(self, colors, waypoint, capture_pose, *, purpose=None):
-        self.purposes.append(purpose)
-        block_color = colors[0]
-        tray_key = self.motion.places[-1][1]  # "T_RED" -> "RED"
+    async def measure_placement(self, block_color, capture_pose, *, waypoint, expected_xy):
+        """落槽测量 fake（issue #310）：闭环物理一致——块落点 = 托盘中心 + 物理偏置 + 已施加补偿。"""
+        image_path = None if self._evidence_missing else self._image_path
+        if self._force_failure is not None:
+            measured = (
+                None
+                if self._force_failure == "not_detected"
+                else SimpleNamespace(x=expected_xy[0] + 0.05, y=expected_xy[1], angle=0.0)
+            )
+            return PlacementMeasurement(
+                measured=measured,
+                distance_m=None if measured is None else 0.05,
+                image_path=image_path,
+                failure=self._force_failure,
+            )
+        tray_key = self._motion.places[-1][1]  # "T_RED" -> "RED"
         tray_x, tray_y = TRAY_XY[tray_key.removeprefix("T_")]
         applied_dx, applied_dy, applied_yaw = self.robot.applied if self.robot is not None else (0.0, 0.0, 0.0)
-        block_objects = []
-        if block_color not in self.miss_colors:
-            block_objects = [
-                SimpleNamespace(
-                    x=tray_x + self.block_bias[0] + applied_dx,
-                    y=tray_y + self.block_bias[1] + applied_dy,
-                    angle=BLOCK_ANGLE + self.exec_rotation + applied_yaw,
-                )
-            ]
-        return {block_color: SimpleNamespace(objects=block_objects, image_path=self.image_path)}
+        if block_color in self._miss_colors:
+            return PlacementMeasurement(measured=None, distance_m=None, image_path=image_path, failure="not_detected")
+        measured = SimpleNamespace(
+            x=tray_x + self._block_bias[0] + applied_dx,
+            y=tray_y + self._block_bias[1] + applied_dy,
+            angle=BLOCK_ANGLE + self._exec_rotation + applied_yaw,
+        )
+        return PlacementMeasurement(
+            measured=measured,
+            distance_m=math.hypot(measured.x - expected_xy[0], measured.y - expected_xy[1]),
+            image_path=image_path,
+            failure=None,
+        )
 
 
 def _wire(service):
-    """闭环接线（与生产 cli.py 同构）：robot 整体读取校正栈，backend 读取已施加补偿。"""
+    """闭环接线（与生产 cli.py 同构）：robot 整体读取校正栈，vision 读取已施加补偿。"""
 
     def _stack(tray_key):
         global_deviation, tray_deviation = service.compensation_provider(tray_key)
@@ -251,8 +288,7 @@ def _wire(service):
         )
 
     service._robot.stack_provider = _stack
-    if hasattr(service._backend, "robot"):
-        service._backend.robot = service._robot
+    service._vision.robot = service._robot
     return service
 
 
@@ -271,14 +307,12 @@ def harness(tmp_path, config):
     service = _wire(
         PlacementCompensationService(
             robot=FakeRobot(),
-            vm=None,
-            backend=FakeBackend(image, motion),
             catalog=FakeCatalog(),
             store=store,
             config=config,
             motion=FakeMotionManager(motion),
             is_task_busy=lambda: False,
-            vision=FakeVision(),
+            vision=FakeVision(image_path=image, motion=motion),
         )
     )
     return SimpleNamespace(service=service, motion=motion, store=store, catalog=service._catalog)
@@ -339,14 +373,12 @@ class TestLearnSession:
         service = _wire(
             PlacementCompensationService(
                 robot=FakeRobot(),
-                vm=None,
-                backend=FakeBackend(image, motion, exec_rotation=12.0),  # 块框 yaw = 12.5-0.5 = 12° > 上限
                 catalog=FakeCatalog(),
                 store=store,
                 config=config,
                 motion=FakeMotionManager(motion),
                 is_task_busy=lambda: False,
-                vision=FakeVision(),
+                vision=FakeVision(image_path=image, motion=motion, exec_rotation=12.0),  # 块框 yaw = 12.5-0.5 = 12° > 上限
             )
         )
         view = await service.start(**_start_kwargs(rounds=1))
@@ -376,14 +408,12 @@ class TestLearnSession:
         restarted = _wire(
             PlacementCompensationService(
                 robot=FakeRobot(),
-                vm=None,
-                backend=harness.service._backend,
                 catalog=harness.catalog,
                 store=harness.store,
                 config=config,
                 motion=FakeMotionManager(FakeMotion()),
                 is_task_busy=lambda: False,
-                vision=FakeVision(),
+                vision=harness.service._vision,
             )
         )
         assert restarted._session.stage is CompensationStage.RECOVERY_REQUIRED
@@ -413,14 +443,12 @@ class TestVerifySession:
         service = _wire(
             PlacementCompensationService(
                 robot=FakeRobot(),
-                vm=None,
-                backend=FakeBackend(image, motion, block_bias=(0.0002, 0.0), exec_rotation=0.1),
                 catalog=FakeCatalog(),
                 store=store,
                 config=config,
                 motion=FakeMotionManager(motion),
                 is_task_busy=lambda: False,
-                vision=FakeVision(),
+                vision=FakeVision(image_path=image, motion=motion, block_bias=(0.0002, 0.0), exec_rotation=0.1),
             )
         )
         view = await service.start(**_start_kwargs(mode="verify", rounds=1))
@@ -439,14 +467,12 @@ class TestFailureHandling:
         service = _wire(
             PlacementCompensationService(
                 robot=FakeRobot(),
-                vm=None,
-                backend=FakeBackend(image, motion, miss_colors={"RED"}),
                 catalog=FakeCatalog(),
                 store=store,
                 config=config,
                 motion=FakeMotionManager(motion),
                 is_task_busy=lambda: False,
-                vision=FakeVision(),
+                vision=FakeVision(image_path=image, motion=motion, miss_colors={"RED"}),
             )
         )
         view = await service.start(**_start_kwargs(rounds=1))
@@ -458,6 +484,29 @@ class TestFailureHandling:
         assert failed["fail_code"] == "recheck_missed"
 
     @pytest.mark.asyncio
+    async def test_recheck_out_of_tolerance_records_failed_sample(self, tmp_path, config):
+        """落点超容差（interface 注入）：样本显式失败，经验不污染。"""
+        vision = FakeVision(force_failure="out_of_tolerance")
+        harness = _make_service(tmp_path, config, vision=vision)
+        view = await harness.service.start(**_start_kwargs(rounds=1))
+        assert view["stage"] == CompensationStage.COMPLETE.value
+        failed = [sample for sample in harness.service._samples if sample["status"] == "failed"]
+        assert len(failed) == 2
+        assert all(sample["fail_code"] == "recheck_missed" for sample in failed)
+        assert "落点偏离" in failed[0]["fail_reason"]
+
+    @pytest.mark.asyncio
+    async def test_recheck_evidence_missing_fails_sample(self, tmp_path, config):
+        """证据缺失（issue #310）：测量成功但无证据帧 → 显式失败，不静默放行。"""
+        vision = FakeVision(evidence_missing=True)
+        harness = _make_service(tmp_path, config, vision=vision)
+        view = await harness.service.start(**_start_kwargs(rounds=1))
+        assert view["stage"] == CompensationStage.COMPLETE.value
+        failed = [sample for sample in harness.service._samples if sample["status"] == "failed"]
+        assert len(failed) == 2
+        assert all(sample["fail_code"] == "recheck_evidence_missing" for sample in failed)
+
+    @pytest.mark.asyncio
     async def test_precheck_rejects_vm_backend(self, tmp_path, monkeypatch):
         monkeypatch.setenv("VISION_BACKEND", "vm")
         config = AppConfig(_env_file=None)
@@ -466,14 +515,12 @@ class TestFailureHandling:
         motion = FakeMotion()
         service = PlacementCompensationService(
             robot=FakeRobot(),
-            vm=None,
-            backend=FakeBackend(image, motion),
             catalog=FakeCatalog(),
             store=PlacementCompensationStore(calibration_root=tmp_path / "calib"),
             config=config,
             motion=FakeMotionManager(motion),
             is_task_busy=lambda: False,
-            vision=FakeVision(),
+            vision=FakeVision(image_path=image, motion=motion),
         )
         with pytest.raises(CompensationSessionError, match="预检"):
             await service.start(**_start_kwargs())
@@ -665,21 +712,24 @@ class TestGripAngleRegression:
 # ─── issue #272：会话严格守卫 / 完成态 / 通道启停 / 闭环收敛 ───
 
 
-def _make_service(tmp_path, config, *, vision=None, backend=None, motion=None, robot=None, logger=None):
+def _make_service(tmp_path, config, *, vision=None, motion=None, robot=None, logger=None):
     image = tmp_path / "capture.jpg"
     image.write_bytes(b"fake-image")
     motion = motion or FakeMotion()
+    if vision is None:
+        vision = FakeVision(image_path=image, motion=motion)
+    else:
+        # 测试基建回填：守卫测试自建 FakeVision 时不重复传 image/motion
+        vision.bind_recheck(image_path=image, motion=motion)
     service = _wire(
         PlacementCompensationService(
             robot=robot or FakeRobot(),
-            vm=None,
-            backend=backend or FakeBackend(image, motion),
             catalog=FakeCatalog(),
             store=PlacementCompensationStore(calibration_root=tmp_path / "calib"),
             config=config,
             motion=FakeMotionManager(motion),
             is_task_busy=lambda: False,
-            vision=vision or FakeVision(),
+            vision=vision,
             logger=logger,
         )
     )
@@ -957,18 +1007,16 @@ class TestLearnClosedLoopConvergence:
         image = tmp_path / "capture.jpg"
         image.write_bytes(b"fake-image")
         # 物理偏置：XY (1.2, -0.8)mm；yaw = 1.0 + (-2.5) - 0.5 = -2.0°
-        backend = FakeBackend(image, motion, block_bias=(0.0012, -0.0008), exec_rotation=-2.5)
+        vision = FakeVision(image_path=image, motion=motion, block_bias=(0.0012, -0.0008), exec_rotation=-2.5)
         service = _wire(
             PlacementCompensationService(
                 robot=FakeRobot(),
-                vm=None,
-                backend=backend,
                 catalog=FakeCatalog(),
                 store=PlacementCompensationStore(calibration_root=tmp_path / "calib"),
                 config=config,
                 motion=FakeMotionManager(motion),
                 is_task_busy=lambda: False,
-                vision=FakeVision(),
+                vision=vision,
             )
         )
 

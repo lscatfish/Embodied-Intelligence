@@ -153,7 +153,10 @@ class TestConfirmPlacedBlockVerification:
 
         async def detect_colors(self, colors, waypoint, capture_pose, *, layer=None, purpose=None):
             self.calls += 1
-            return {color: SimpleNamespace(objects=list(self._blocks.get(color, []))) for color in colors}
+            return {
+                color: SimpleNamespace(objects=list(self._blocks.get(color, [])), image_path="/fake/recheck.jpg")
+                for color in colors
+            }
 
     def _service(self, world, blocks):
         backend = self._FakeOpenCVBackend(blocks)
