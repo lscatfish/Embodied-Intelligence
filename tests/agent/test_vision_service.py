@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -14,6 +15,7 @@ from embodied_agent.config import AppConfig
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
+from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.service import VisionService, WorldState
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
 from embodied_agent.vision.vm_client import VmClient
@@ -134,6 +136,66 @@ class TestConfirmPlacedUsesFindTray:
         assert result is False
 
 
+class TestConfirmPlacedBlockVerification:
+    """放置复检升级（issue #273）：OpenCV 路径验证「块落在预期槽位」，替代托盘消失即成功。
+
+    - 块在预期槽位容差内 → 成功；
+    - 块出现在别处（误放邻槽/弹出）→ FAILED（位置真相，不重试）；
+    - 块未检出 → 双帧复核皆空才 FAILED（沿用 #193 双帧精神）。
+    """
+
+    class _FakeOpenCVBackend(OpenCVDetectBackend):
+        """只伪造检测 I/O：detect_colors 返回注入的块对象（不重写业务算法）。"""
+
+        def __init__(self, blocks: dict[str, list[VisionObject]]):
+            self._blocks = blocks
+            self.calls = 0
+
+        async def detect_colors(self, colors, waypoint, capture_pose, *, layer=None, purpose=None):
+            self.calls += 1
+            return {color: SimpleNamespace(objects=list(self._blocks.get(color, []))) for color in colors}
+
+    def _service(self, world, blocks):
+        backend = self._FakeOpenCVBackend(blocks)
+        return VisionService(vm=AsyncMock(spec=VmClient), backend=backend, world=world), backend
+
+    @pytest.mark.asyncio
+    async def test_block_in_expected_slot_confirms(self, world):
+        block = VisionObject(x=0.472, y=0.401, angle=1.0)
+        service, _ = self._service(world, {"红": [block]})
+
+        ok = await service.confirm_placed(
+            "黄", POSE_ORIGIN, waypoint="target_area_obs", block_color="红", expected_xy=(0.47, 0.40)
+        )
+
+        assert ok is True
+
+    @pytest.mark.asyncio
+    async def test_block_elsewhere_is_misplacement(self, world):
+        """块检出在 60mm 外（误放邻槽）→ FAILED，且不重试（位置真相）。"""
+        block = VisionObject(x=0.47 + 0.06, y=0.40, angle=1.0)
+        service, backend = self._service(world, {"红": [block]})
+
+        ok = await service.confirm_placed(
+            "黄", POSE_ORIGIN, waypoint="target_area_obs", block_color="红", expected_xy=(0.47, 0.40)
+        )
+
+        assert ok is False
+        assert backend.calls == 1
+
+    @pytest.mark.asyncio
+    async def test_block_missing_double_frame(self, world):
+        """块两帧皆未检出 → FAILED（单帧漏检不误判，#193 双帧口径沿用）。"""
+        service, backend = self._service(world, {})
+
+        ok = await service.confirm_placed(
+            "黄", POSE_ORIGIN, waypoint="target_area_obs", block_color="红", expected_xy=(0.47, 0.40)
+        )
+
+        assert ok is False
+        assert backend.calls == 2
+
+
 class TestWorldStateResetClearsAll:
     """reset() 后 placed/placed_positions/mapped 全部清空。"""
 
@@ -141,14 +203,23 @@ class TestWorldStateResetClearsAll:
         block = BlockObject(x=0.1, y=0.0, z=0.05, color="红", capture_pose=POSE_ORIGIN)
         tray = TrayObject(x=0.3, y=0.2, z=0.05, color="黄", capture_pose=POSE_ORIGIN)
         world.mark_placed(block, tray, (0.3, 0.2))
-        world.set_mapped("B_红", (0.1, 0.05))
+        world.set_mapped("B_红", (0.1, 0.05), frame_angle_deg=5.0)
 
         assert len(world.placed) == 1
         assert len(world.placed_positions) == 1
         assert len(world.mapped) == 1
+        assert world.mapped_frame_angle("B_红") == pytest.approx(5.0)
 
         world.reset()
 
         assert world.placed == {}
         assert world.placed_positions == []
         assert world.mapped == {}
+        assert world.mapped_frame_angle("B_红") is None
+
+    def test_mapped_frame_angle_optional_and_rewritable(self, world):
+        """框角建档（issue #273）：可选写入；无角度重写时清除旧角度，不残留。"""
+        world.set_mapped("T_红", (0.4, -0.1), frame_angle_deg=5.0)
+        assert world.mapped_frame_angle("T_红") == pytest.approx(5.0)
+        world.set_mapped("T_红", (0.4, -0.1))
+        assert world.mapped_frame_angle("T_红") is None

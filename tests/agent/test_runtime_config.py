@@ -121,9 +121,10 @@ def test_existing_runtime_root_never_reads_legacy_data(tmp_path: Path) -> None:
     )
 
     assert loaded.waypoints.read_text(encoding="utf-8") == '{"source":"new"}'
-    assert MotionConfigurationRepository(loaded.motion_assignments).load().profile_for(
-        MotionActionId.TASK2_PICK_APPROACH
-    ) == "FAST"
+    assert (
+        MotionConfigurationRepository(loaded.motion_assignments).load().profile_for(MotionActionId.TASK2_PICK_APPROACH)
+        == "FAST"
+    )
 
 
 def test_partial_runtime_root_fails_without_fallback(tmp_path: Path) -> None:

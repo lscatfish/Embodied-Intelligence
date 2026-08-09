@@ -30,8 +30,8 @@ from embodied_agent.vision.opencv.detector import ColorDetector
 class CalibrationNotReadyError(RuntimeError):
     """标定未就绪。reason 机器可读，路由层据此给引导文案：
 
-    - "uncalibrated"：该观察位（或指定用途文件夹）没有任何标定层 → 引导去九点标定页标定
-    - "layer_not_found"：指定的标定层不存在 → 引导检查层名或标定该层
+    "uncalibrated"：该观察位（或指定用途文件夹）没有任何标定层 → 引导去九点标定页标定
+    "layer_not_found"：指定的标定层不存在 → 引导检查层名或标定该层
 
     purpose（issue #159）：错误发生在哪个用途文件夹作用域，None = 无用途平铺。
     """
@@ -88,6 +88,7 @@ class OpenCVDetectBackend:
         color_profiles: ColorProfileStore | None = None,
         detection: DetectionService | None = None,
         catalog: HomographyCatalog | None = None,
+        capture_observer=None,
     ):
         self._calibrations = {view.waypoint: view for view in calibrations.waypoints} if calibrations else {}
         self._image_dir = image_dir
@@ -96,6 +97,11 @@ class OpenCVDetectBackend:
         # 像素级检测统一委托 DetectionService（issue #94：策略显式化）。
         # 未注入时按 detector/color_profiles 参数现场组合（测试与独立用法保持兼容）。
         self._detection = detection or DetectionService(detector=detector, color_profiles=color_profiles)
+        self._capture_observer = capture_observer
+
+    def set_capture_observer(self, observer) -> None:
+        """设置已有 CAPTURE 完成后的展示观察者。"""
+        self._capture_observer = observer
 
     @property
     def color_profiles(self) -> ColorProfileStore:
@@ -200,7 +206,10 @@ class OpenCVDetectBackend:
         """CAPTURE 一次并返回最新图路径。"""
         if self._vm_client is not None:
             await self._vm_client.capture_task_card()
-        return self._latest_image()
+        path = self._latest_image()
+        if self._capture_observer is not None:
+            self._capture_observer(path)
+        return path
 
     async def _detect_from_image(
         self, calibration: StoredLayer, path: str, color: str, waypoint: str, capture_pose: RobotPose
@@ -343,4 +352,3 @@ class OpenCVDetectBackend:
         rotation_deg = quaternion_angle_deg(capture_pose.quaternion, calibration.calibration_pose.quaternion)
         if abs(delta_z_m) > 0.005 + 1e-12 or rotation_deg > 1.0 + 1e-9:
             raise ObservationPoseMismatchError(delta_z_m=delta_z_m, rotation_deg=rotation_deg)
-

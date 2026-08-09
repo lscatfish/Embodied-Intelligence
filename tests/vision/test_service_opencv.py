@@ -131,14 +131,18 @@ class FakeTrayPurposeBackend(OpenCVDetectBackend):
         from embodied_agent.vision.opencv.backend import OpenCVDetectionBatch
 
         self.calls.append((color, waypoint, layer, purpose))
-        return OpenCVDetectionBatch(objects=list(self._objects), detections=[], image_path="", layer=layer, purpose=purpose)
+        return OpenCVDetectionBatch(
+            objects=list(self._objects), detections=[], image_path="", layer=layer, purpose=purpose
+        )
 
     async def detect_colors(self, colors, waypoint, capture_pose, *, layer=None, purpose=None):
         """一图多色（issue #208 协议成员）：逐色返回同批预设对象（本测试不触发，仅满足协议）。"""
         from embodied_agent.vision.opencv.backend import OpenCVDetectionBatch
 
         return {
-            color: OpenCVDetectionBatch(objects=list(self._objects), detections=[], image_path="", layer=layer, purpose=purpose)
+            color: OpenCVDetectionBatch(
+                objects=list(self._objects), detections=[], image_path="", layer=layer, purpose=purpose
+            )
             for color in colors
         }
 

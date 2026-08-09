@@ -10,6 +10,7 @@ from embodied_agent.calibration.compensation_session import (
     CompensationSessionError,
     PlacementCompensationService,
 )
+from embodied_agent.calibration.compensation_store import ExperienceState
 
 
 class CompensationStartRequest(BaseModel):
@@ -110,13 +111,8 @@ def create_placement_compensation_router(service: PlacementCompensationService) 
     def _experience_view(svc: PlacementCompensationService) -> dict:
         return svc.session_view()["experience"]
 
-    def _flags(state: dict) -> dict:
-        return {
-            "global_active": state["global_active"],
-            "tray_active": state["tray_active"],
-            "xy_active": state["xy_active"],
-            "yaw_active": state["yaw_active"],
-        }
+    def _flags(state: ExperienceState) -> dict[str, bool]:
+        return state.activation_flags()
 
     return router
 

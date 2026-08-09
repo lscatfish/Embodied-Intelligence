@@ -144,6 +144,39 @@ class TestVerticalityStore:
         assert store.fingerprint() is None
 
 
+class TestToolTipStore:
+    """工具尖点 t̄ 持久化（issue #291）：与 ΔR 独立生命周期，并入失效链指纹。"""
+
+    def test_load_without_file_is_none(self, tmp_path):
+        store = VerticalityStore(calibration_root=tmp_path)
+        assert store.load_tool_tip() is None
+        assert store.tool_tip_status() is None
+
+    def test_save_load_round_trip(self, tmp_path):
+        store = VerticalityStore(calibration_root=tmp_path)
+        store.save_tool_tip((0.008, -0.005, -0.15), presses=4, residual_rms_mm=0.31)
+        assert store.load_tool_tip() == pytest.approx((0.008, -0.005, -0.15), abs=1e-12)
+        status = store.tool_tip_status()
+        assert status["tool_tip_mm"] == pytest.approx([8.0, -5.0, -150.0])
+        assert status["presses"] == 4
+        assert status["residual_rms_mm"] == pytest.approx(0.31)
+
+    def test_tool_tip_changes_fingerprint(self, tmp_path):
+        """t̄ 参与 anchor 地图基准补偿：重测后旧样本/经验必须按指纹失效。"""
+        store = VerticalityStore(calibration_root=tmp_path)
+        store.save(RigidCorrection(), reference={"waypoint": "source_area_obs"})
+        without_tip = store.fingerprint()
+        store.save_tool_tip((0.008, -0.005, -0.15), presses=3, residual_rms_mm=0.2)
+        assert store.fingerprint() != without_tip
+
+    def test_invalid_schema_rejected(self, tmp_path):
+        store = VerticalityStore(calibration_root=tmp_path)
+        store.root.mkdir(parents=True)
+        store.tool_tip_path.write_text('{"schema_version": 99, "tool_tip": [0, 0, -0.1]}', encoding="utf-8")
+        with pytest.raises(ValueError, match="工具尖点"):
+            store.load_tool_tip()
+
+
 class FakeRobot:
     def __init__(self, pose: RobotPose):
         self.pose = pose
@@ -172,12 +205,21 @@ class FakeMotion:
     def __init__(self, robot):
         self.robot = robot
         self.rotations: list[tuple] = []
+        self.translations: list[tuple] = []
 
     async def jog_rotation(self, droll, dpitch, dyaw):
         self.rotations.append((droll, dpitch, dyaw))
         pose = self.robot.pose
         qw, qx, qy, qz = rpy_to_quaternion(pose.rx + droll, pose.ry + dpitch, pose.rz + dyaw)
         self.robot.pose = RobotPose(x=pose.x, y=pose.y, z=pose.z, qw=qw, qx=qx, qy=qy, qz=qz)
+        return True
+
+    async def jog_translation(self, dx, dy, dz):
+        self.translations.append((dx, dy, dz))
+        pose = self.robot.pose
+        self.robot.pose = RobotPose(
+            x=pose.x + dx, y=pose.y + dy, z=pose.z + dz, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz
+        )
         return True
 
     async def return_home(self):
@@ -298,3 +340,103 @@ class TestVerticalitySession:
         assert restarted.status_view()["stage"] == VerticalityStage.RECOVERY_REQUIRED.value
         await restarted.resolve_recovery()
         assert restarted.status_view()["stage"] == VerticalityStage.IDLE.value
+
+
+# 尖点标定真值几何（issue #291）：杯尖向量与尖点世界坐标
+TIP_TRUE = (0.008, -0.005, -0.15)
+POINT_TRUE = (0.45, -0.18, 0.02)
+
+
+def _tip_press_pose(rx_deg: float, ry_deg: float, rz_deg: float) -> RobotPose:
+    """物理一致的压点位姿：F = p − R·t̄（杯尖恰在尖点上）。"""
+    quaternion = rpy_to_quaternion(math.radians(rx_deg), math.radians(ry_deg), math.radians(rz_deg))
+    offset = rotate_vector(quaternion, TIP_TRUE)
+    return RobotPose(
+        x=POINT_TRUE[0] - offset[0],
+        y=POINT_TRUE[1] - offset[1],
+        z=POINT_TRUE[2] - offset[2],
+        qw=quaternion[0],
+        qx=quaternion[1],
+        qy=quaternion[2],
+        qz=quaternion[3],
+    )
+
+
+class TestTipCalibration:
+    """尖点标定阶段（issue #291）：零自动运动，用户逐次点动压点解 t̄。"""
+
+    async def _reach_tip_stage(self, harness):
+        await harness.service.start(scene_confirmed=True)
+        await harness.service.confirm()
+        view = await harness.service.start_tip_calibration(scene_confirmed=True)
+        assert view["stage"] == VerticalityStage.TIP_CALIBRATION.value
+
+    @pytest.mark.asyncio
+    async def test_tip_start_requires_complete_and_scene_confirmation(self, harness):
+        await harness.service.start(scene_confirmed=True)
+        with pytest.raises(VerticalityCalibrationError, match="调平确认"):
+            await harness.service.start_tip_calibration(scene_confirmed=True)
+        await harness.service.confirm()
+        with pytest.raises(VerticalityCalibrationError, match="释放物块"):
+            await harness.service.start_tip_calibration(scene_confirmed=False)
+
+    @pytest.mark.asyncio
+    async def test_tip_flow_solves_saves_and_fires_invalidation(self, harness):
+        """主流程：4 个多样姿态压点 → 解出 t̄ → 落盘 + 缓存刷新 + 失效链触发。"""
+        await self._reach_tip_stage(harness)
+        for rx, ry, rz in ((180.0, 0.0, -90.0), (165.0, 0.0, -90.0), (180.0, 15.0, -90.0), (172.0, -12.0, 45.0)):
+            harness.robot.pose = _tip_press_pose(rx, ry, rz)
+            view = await harness.service.tip_press()
+        assert view["tip_press_count"] == 4
+        view = await harness.service.tip_confirm()
+        assert view["stage"] == VerticalityStage.COMPLETE.value
+        assert harness.store.load_tool_tip() == pytest.approx(TIP_TRUE, abs=1e-9)
+        assert harness.service.current_tool_tip() == pytest.approx(TIP_TRUE, abs=1e-9)
+        assert harness.changes == ["changed", "changed"]  # ΔR 一次、t̄ 一次
+        assert view["tool_tip"]["presses"] == 4
+
+    @pytest.mark.asyncio
+    async def test_tip_confirm_rejects_degenerate_presses(self, harness):
+        """近似同姿态压点集：拒解、不落盘、停在尖点阶段可继续补压。"""
+        await self._reach_tip_stage(harness)
+        for _ in range(3):
+            harness.robot.pose = _tip_press_pose(180.0, 0.0, -90.0)
+            await harness.service.tip_press()
+        with pytest.raises(VerticalityCalibrationError, match="姿态差异不足"):
+            await harness.service.tip_confirm()
+        assert harness.store.load_tool_tip() is None
+        assert harness.service.status_view()["stage"] == VerticalityStage.TIP_CALIBRATION.value
+
+    @pytest.mark.asyncio
+    async def test_tip_press_requires_tip_stage(self, harness):
+        await harness.service.start(scene_confirmed=True)
+        with pytest.raises(VerticalityCalibrationError, match="尖点标定阶段"):
+            await harness.service.tip_press()
+
+    @pytest.mark.asyncio
+    async def test_tip_jog_translation_controls_z(self, harness):
+        """z 高度用户逐档控制（防撞要求）：z 点动精确改变当前位姿真值。"""
+        await self._reach_tip_stage(harness)
+        start_z = harness.robot.pose.z
+        view = await harness.service.tip_jog(axis="z", direction=-1, translation_step_mm=2.0)
+        assert harness.robot.pose.z == pytest.approx(start_z - 0.002, abs=1e-9)
+        assert view["current_pose_xyz_mm"][2] == pytest.approx((start_z - 0.002) * 1000.0, abs=1e-6)
+        with pytest.raises(VerticalityCalibrationError, match="平移步长"):
+            await harness.service.tip_jog(axis="z", direction=-1, translation_step_mm=3.0)
+
+    @pytest.mark.asyncio
+    async def test_tip_jog_rotation_boundary_enforced(self, harness):
+        await self._reach_tip_stage(harness)
+        with pytest.raises(VerticalityCalibrationError, match="边界"):
+            for _ in range(20):
+                await harness.service.tip_jog(axis="roll", direction=1, rotation_step_deg=5.0)
+        assert len(harness.motion.rotations) <= 9
+
+    @pytest.mark.asyncio
+    async def test_tip_cancel_clears_stage_without_saving(self, harness):
+        await self._reach_tip_stage(harness)
+        harness.robot.pose = _tip_press_pose(180.0, 0.0, -90.0)
+        await harness.service.tip_press()
+        view = await harness.service.cancel()
+        assert view["stage"] == VerticalityStage.IDLE.value
+        assert harness.store.load_tool_tip() is None

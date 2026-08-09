@@ -98,3 +98,21 @@ class TestMappingGuards:
         # 旧为 2 色 × 2 站位，新为 2 区 × 2 站位，移动次数已与颜色数解耦）
         assert _mapping_gotos(robot) == 4
         assert set(ctx.world.mapped) == {"B_红", "T_绿"}
+
+
+class TestFrameAngleRecording:
+    """建图框角建档（issue #273）：T_ 槽位（刚性整板）记录框角，B_ 块不建档。"""
+
+    @pytest.mark.asyncio
+    async def test_tray_priors_record_frame_angle_block_priors_skip(self, tmp_path):
+        ctx, _, _ = make_ctx(tmp_path)
+        ctx.config.capture_positions = 3
+        await AssemblyPositionPriorBuilder(ctx).build(motion=await ctx.motion.start_task2())
+
+        assert len(ctx.world.mapped) == 12
+        for key in ctx.world.mapped:
+            if key.startswith("T_"):
+                assert ctx.world.mapped_frame_angle(key) is not None
+            else:
+                # 源区块每局随机摆放，角度无建档意义
+                assert ctx.world.mapped_frame_angle(key) is None

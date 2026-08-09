@@ -115,8 +115,7 @@ class DetectionService:
         kept: list[dict] = []
         for det in raw:
             if all(
-                (det["center_u"] - k["center_u"]) ** 2 + (det["center_v"] - k["center_v"]) ** 2
-                > _DEDUPE_DIST_PX**2
+                (det["center_u"] - k["center_u"]) ** 2 + (det["center_v"] - k["center_v"]) ** 2 > _DEDUPE_DIST_PX**2
                 for k in kept
             ):
                 kept.append(det)

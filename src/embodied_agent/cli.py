@@ -324,7 +324,9 @@ def serve() -> None:
         # VM 适配器与 RobotService 共享同一 transform：前者解算绝对坐标，后者合成位姿
         backend = VmDetectAdapter(vm_client, transform)
 
-    vision_service = VisionService(vm_client, backend, world, logger=gui.logger)
+    vision_service = VisionService(vm_client, backend, world, logger=gui.logger, image_presentation=gui.task_images)
+    if config.vision_backend == "opencv":
+        backend.set_capture_observer(vision_service.on_image_captured)
     robot_service = RobotService(robot_client, gui.waypoints, config, transform, logger=gui.logger)
     motion_manager = MotionManager(
         MotionConfigurationRepository(runtime_paths.motion_assignments),
@@ -355,7 +357,6 @@ def serve() -> None:
         verticality_store=verticality_store,
         logger=gui.logger,
     )
-    robot_service.set_placement_correction_provider(placement_correction.current_correction)
 
     # 放置自动补偿校正（issue #265）：独立功能，双层递推经验只读注入放置热路径。
     from embodied_agent.calibration.compensation_session import PlacementCompensationService
@@ -371,11 +372,11 @@ def serve() -> None:
         motion=motion_manager,
         is_task_busy=lambda: gui.get_state() != "idle",
         operation_gate=gui.robot_operation_gate,
+        vision=vision_service,
         mean_correction_reader=placement_correction.current_correction,
         verticality_store=verticality_store,
         logger=gui.logger,
     )
-    robot_service.set_compensation_provider(placement_compensation.compensation_provider)
 
     # 吸盘垂直度标定（issue #268/#254）：确认后触发失效链——ΔT_mean 与补偿经验作废
     from embodied_agent.calibration.verticality_session import VerticalityCalibrationService
@@ -395,7 +396,22 @@ def serve() -> None:
         on_change=_on_verticality_change,
         logger=gui.logger,
     )
-    robot_service.set_verticality_provider(verticality.current_correction)
+
+    # 三类服务均构建完成后一次性绑定完整校正栈，避免 RobotService 暴露部分注入中间态。
+    from embodied_agent.calibration.placement import RigidCorrection
+    from embodied_agent.robot.placement_composition import PlacementCorrectionStack
+
+    def _placement_correction_stack(tray_key: str | None) -> PlacementCorrectionStack:
+        global_deviation, tray_deviation = placement_compensation.compensation_provider(tray_key)
+        return PlacementCorrectionStack(
+            verticality_correction=verticality.current_correction() or RigidCorrection(),
+            placement_correction=placement_correction.current_correction(),
+            global_compensation=global_deviation,
+            tray_compensation=tray_deviation,
+            tool_tip=verticality.current_tool_tip(),
+        )
+
+    robot_service.set_placement_correction_stack_provider(_placement_correction_stack)
 
     # 上下文 + 主控
     ctx = AgentContext(
@@ -410,6 +426,10 @@ def serve() -> None:
         gui=gui,
         logger=gui.logger,
     )
+    # 板位姿跟随（issue #273，ADR 0011）：识别整板移动/旋转并把 M 同步到先验与补偿经验
+    from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
+
+    ctx.board_follow = BoardPoseFollower(ctx, placement_compensation)
     orchestrator = AgentOrchestrator(ctx)
 
     async def _cancel_external_operation() -> None:

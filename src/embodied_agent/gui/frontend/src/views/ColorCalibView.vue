@@ -83,6 +83,7 @@
 <script>
 import { api } from '../api.js'
 import ArmMovePanel from '../components/ArmMovePanel.vue'
+import { drawDetectionPolygon, drawOutlinedLabel } from '../utils/canvasOverlay.js'
 
 const COLORS = [
   { zh: '红', en: 'RED', hex: '#ef4444' },
@@ -366,24 +367,15 @@ export default {
       this.candidates.forEach((cand, i) => {
         const selected = this.selection && this.selection.kind === 'candidate' && this.selection.index === i
         const color = COLOR_HEX[cand.guessed_color] || '#ffffff'
-        ctx.beginPath()
-        cand.corners_px.forEach(([x, y], j) => {
-          if (j === 0) ctx.moveTo(x * sx, y * sy)
-          else ctx.lineTo(x * sx, y * sy)
+        drawDetectionPolygon(ctx, cand.corners_px, {
+          scaleX: sx,
+          scaleY: sy,
+          strokeStyle: color,
+          lineWidth: selected ? 4 : 2,
+          fillStyle: color + (selected ? '55' : '22'),
         })
-        ctx.closePath()
-        ctx.strokeStyle = color
-        ctx.lineWidth = selected ? 4 : 2
-        ctx.stroke()
-        ctx.fillStyle = color + (selected ? '55' : '22')
-        ctx.fill()
         // 标签：黑字白描边（亮底照片上白字看不见）
-        ctx.font = 'bold 12px monospace'
-        ctx.lineWidth = 3
-        ctx.strokeStyle = '#ffffff'
-        ctx.strokeText(`#${i + 1} ${cand.guessed_color}`, cand.corners_px[0][0] * sx + 4, cand.corners_px[0][1] * sy + 14)
-        ctx.fillStyle = '#111111'
-        ctx.fillText(`#${i + 1} ${cand.guessed_color}`, cand.corners_px[0][0] * sx + 4, cand.corners_px[0][1] * sy + 14)
+        drawOutlinedLabel(ctx, `#${i + 1} ${cand.guessed_color}`, cand.corners_px[0][0] * sx + 4, cand.corners_px[0][1] * sy + 14)
       })
 
       // 手动斜框：四边形 + 4 个角手柄

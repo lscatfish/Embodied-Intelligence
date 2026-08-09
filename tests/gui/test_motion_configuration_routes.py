@@ -124,9 +124,7 @@ def test_over_recommended_requires_and_accepts_explicit_confirmation(tmp_path):
         json={
             "expected_revision": 1,
             "assignments": assignments,
-            "confirmations": [
-                {"action_id": action_id, "selected_profile": "FAST", "recommended_max": "SLOW"}
-            ],
+            "confirmations": [{"action_id": action_id, "selected_profile": "FAST", "recommended_max": "SLOW"}],
         },
     )
     assert saved.status_code == 200

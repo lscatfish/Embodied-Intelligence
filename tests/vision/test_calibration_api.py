@@ -42,6 +42,9 @@ def calibration_app(tmp_path):
     # mock gui server
     gui = MagicMock()
     gui.waypoints = MagicMock()
+    from embodied_agent.robot.operation_gate import RobotOperationGate
+
+    gui.robot_operation_gate = RobotOperationGate()
 
     obs_pose = RobotPose(x=0.3, y=0.1, z=0.15)
 
@@ -154,6 +157,19 @@ class TestHomographyCalibrationAPI:
         assert resp.status_code == 200
         data = resp.json()
         assert data.get("ok") is True or "session" in str(data)
+
+    def test_cancel_discards_session_releases_gate_and_allows_restart(self, calibration_app):
+        client, _, gui = calibration_app
+        assert client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"}).status_code == 200
+        assert gui.robot_operation_gate.owner == "homography"
+
+        response = client.post("/api/calibration/homography/cancel")
+
+        assert response.status_code == 200
+        assert response.json() == {"ok": True, "active": False}
+        assert client.get("/api/calibration/homography/session").json() == {"active": False}
+        assert gui.robot_operation_gate.owner is None
+        assert client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"}).status_code == 200
 
     def test_full_calibration_flow(self, calibration_app):
         client, tmp_path, gui = calibration_app
@@ -469,35 +485,9 @@ class TestAnchorValidation:
         assert resp.status_code == 200
         assert resp.json()["anchor"]["z"] == pytest.approx(0.09)
 
-    def test_anchor_insufficient_drop_rejected(self, calibration_app):
-        """z 仅比观察位低 30mm（< 50mm 阈值）→ 拒绝。"""
-        from embodied_agent.robot.pose import RobotPose
-
-        client, _, gui = calibration_app
-        gui._robot_state["pose"] = RobotPose(x=0.3, y=0.1, z=0.12)
-
-        assert client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"}).status_code == 200
-        resp = client.post("/api/calibration/homography/anchor")
-        assert resp.status_code == 400
-        assert "物块正上方" in resp.json()["detail"]
-
-    def test_finish_warns_when_anchor_z_close_to_obs(self, calibration_app):
-        """质量门：finish 手动修正 anchor_z 到观察位附近 → 警告疑似观察位 anchor（不阻断）。"""
-        client, tmp_path, gui = calibration_app
-        img_dir = tmp_path / "images"
-
-        _start_and_anchor(client)
-        for i in range(9):
-            row, col = divmod(i, 3)
-            gui._latest_image["path"] = _write_block_image(
-                img_dir, f"{i:02d}_pt.jpeg", 150 + col * 170, 120 + row * 130
-            )
-            assert client.post("/api/calibration/homography/sweep").status_code == 200
-
-        resp = client.post("/api/calibration/homography/finish", json={"anchor_z": 0.14})  # 距观察位仅 10mm
-        assert resp.status_code == 200
-        warnings = resp.json()["warnings"]
-        assert any("疑似在观察位" in w for w in warnings)
+    # 阈值边界（低 30mm < 50mm 拒绝）与 anchor_z 质量门文案（"疑似在观察位"）的断言
+    # 已下沉到 tests/vision/test_homography_sweep.py（agent 级直测，issue #283）：
+    # 上一条用例已覆盖同一守卫的 400 映射与 detail 形状，本层不重复铺同构场景。
 
     def test_finish_warns_when_confirmed_ratio_low(self, calibration_app):
         """质量门：9 点中 4 点检测失败（confirmed 5/9 < 67%）→ 警告覆盖率偏低（不阻断）。"""

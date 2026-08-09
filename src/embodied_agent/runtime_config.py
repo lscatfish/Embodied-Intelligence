@@ -124,8 +124,10 @@ def _tree_fingerprints(root: Path) -> dict[str, str]:
 def _validate_runtime_config(paths: RuntimeConfigPaths) -> None:
     required_files = (paths.manifest, paths.waypoints, paths.motion_assignments)
     required_dirs = (paths.colors, paths.homography, paths.placement_correction)
-    if not paths.root.is_dir() or any(not path.is_file() for path in required_files) or any(
-        not path.is_dir() for path in required_dirs
+    if (
+        not paths.root.is_dir()
+        or any(not path.is_file() for path in required_files)
+        or any(not path.is_dir() for path in required_dirs)
     ):
         raise RuntimeConfigError(f"现场配置根不完整: {paths.root}")
     try:
@@ -167,20 +169,12 @@ def _validate_colors(root: Path) -> None:
 def _validate_homography(root: Path) -> None:
     catalog = HomographyCatalog(root)
     loaded = {
-        (
-            Path(layer.ref.scope.waypoint)
-            / (layer.ref.scope.purpose or "")
-            / f"{layer.ref.name}.json"
-        ).as_posix()
+        (Path(layer.ref.scope.waypoint) / (layer.ref.scope.purpose or "") / f"{layer.ref.name}.json").as_posix()
         for waypoint in catalog.inventory().waypoints
         for scope in waypoint.scopes
         for layer in scope.layers
     }
-    actual = {
-        path.relative_to(root).as_posix()
-        for path in root.rglob("*.json")
-        if path.name != "_meta.json"
-    }
+    actual = {path.relative_to(root).as_posix() for path in root.rglob("*.json") if path.name != "_meta.json"}
     if actual != loaded:
         invalid = sorted(actual - loaded)
         raise RuntimeConfigError(f"Homography 标定层格式或指纹无效: {invalid}")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 
 from embodied_agent.agent.tasks.base import BaseTask
+from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
 
 
 class SceneRecognitionTask(BaseTask):
@@ -22,7 +23,8 @@ class SceneRecognitionTask(BaseTask):
         await motion.move_to_scene_observation()
         ctx.check_cancel()
         await ctx.robot.light(True)
-        image_path = await ctx.vision.capture_task_card()
+        with image_stage_scope(ctx.vision, TaskImageStage("task_card")):
+            image_path = await ctx.vision.capture_task_card()
         await ctx.robot.light(False)
         ctx.check_cancel()
 

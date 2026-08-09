@@ -145,7 +145,7 @@ def test_motion_profiles_query_returns_five_four_parameter_profiles():
     assert "MOTION_PROFILE_ORDER" in format_section
     for field in ("joint_velocity", "joint_acceleration", "end_velocity", "end_acceleration"):
         assert field in format_section
-    assert 'GET_MOTION_PROFILES = 1' in text
+    assert "GET_MOTION_PROFILES = 1" in text
     assert 'elseif (command == "GET_MOTION_PROFILES")' in text
 
 

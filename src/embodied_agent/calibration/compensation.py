@@ -134,6 +134,22 @@ class CompensationDeviation:
 _ZERO = CompensationDeviation()
 
 
+def rotate_xy_deg(x: float, y: float, rotation_deg: float) -> tuple[float, float]:
+    """世界系二维点绕原点旋转（度，逆时针正）。板位姿跟随的唯一旋转原语（issue #273）。"""
+    theta = math.radians(rotation_deg)
+    cos_t, sin_t = math.cos(theta), math.sin(theta)
+    return (x * cos_t - y * sin_t, x * sin_t + y * cos_t)
+
+
+def rotate_deviation(deviation: CompensationDeviation, rotation_deg: float) -> CompensationDeviation:
+    """板绑定跟随（issue #273，ADR 0011）：XY 残差向量按真实 Δθ 旋转（不折叠）；yaw 不变。
+
+    yaw 分量是块-框相对角，天然板绑定（框随板转，相对关系不变），不随 M 调整。
+    """
+    dx, dy = rotate_xy_deg(deviation.dx_m, deviation.dy_m, rotation_deg)
+    return CompensationDeviation(dx_m=dx, dy_m=dy, yaw_deg=deviation.yaw_deg)
+
+
 @dataclass
 class CompensationEstimator:
     """双层递推经验：按托盘积分式递推存总偏置，全局层派生为各托盘估计的均值。
@@ -200,6 +216,16 @@ class CompensationEstimator:
     def combined(self, tray_key: str) -> CompensationDeviation:
         """全局 + 托盘残差 = 该托盘的最终补偿量（等价于该托盘的总偏置估计）。"""
         return self._trays.get(tray_key, _ZERO)
+
+    def rotated(self, rotation_deg: float) -> CompensationEstimator:
+        """板位姿跟随（issue #273）：全部托盘估计按真实 Δθ 旋转，返回新实例。
+
+        按托盘存的是总偏置（全局 + 残差的和），逐项旋转后派生的全局层与残差层
+        天然一致跟随；yaw 分量（块-框相对角）天然板绑定，不在此调整。
+        """
+        estimator = CompensationEstimator(tray_alpha=self.tray_alpha, reject_radius_m=self.reject_radius_m)
+        estimator._trays = {key: rotate_deviation(deviation, rotation_deg) for key, deviation in self._trays.items()}
+        return estimator
 
     def to_dict(self) -> dict:
         return {

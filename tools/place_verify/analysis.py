@@ -40,7 +40,9 @@ def wrap_square_angle_deg(angle: float) -> float:
     return (angle + 45.0) % 90.0 - 45.0
 
 
-def select_nearest_object(objects: list, expected_x_m: float, expected_y_m: float, tolerance_m: float = DISAMBIGUATE_TOLERANCE_M):
+def select_nearest_object(
+    objects: list, expected_x_m: float, expected_y_m: float, tolerance_m: float = DISAMBIGUATE_TOLERANCE_M
+):
     """同色多候选位置先验消歧：取离预期位置最近者，超容差显式报错。
 
     替代 objects[0]（面积最大）口径——面积排序在同帧多同色候选时不稳定

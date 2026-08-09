@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +12,7 @@ from uuid import UUID, uuid4
 
 import numpy as np
 
+from embodied_agent.atomic_io import write_json
 from embodied_agent.robot.pose import RobotPose
 
 SCHEMA_VERSION = 1
@@ -264,24 +264,10 @@ class PlacementCorrectionStore:
         self.settings_path = self.root / "settings.json"
         self.session_marker_path = self.root / "session.json"
 
-    @staticmethod
-    def _atomic_write(path: Path, data: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-        try:
-            with temporary.open("w", encoding="utf-8", newline="\n") as stream:
-                json.dump(data, stream, ensure_ascii=False, indent=2, sort_keys=True)
-                stream.write("\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
-
     def save_sample(self, sample: PlacementSample) -> None:
         path = self.samples_dir / f"{sample.id}.json"
         payload = _jsonable(sample.to_dict())
-        self._atomic_write(path, payload)
+        write_json(path, payload)
         restored = PlacementSample.from_dict(json.loads(path.read_text(encoding="utf-8")))
         if restored.to_dict() != payload:
             raise OSError(f"放置校正样本写后校验失败: {sample.id}")
@@ -338,7 +324,7 @@ class PlacementCorrectionStore:
     def save_settings(self, *, approach_margin_mm: float) -> None:
         if approach_margin_mm < 0.5 or approach_margin_mm > 10.0 or approach_margin_mm * 2 % 1 > 1e-9:
             raise ValueError("微调起始余量必须为 0.5～10.0 mm，步进 0.5 mm")
-        self._atomic_write(
+        write_json(
             self.settings_path,
             {"schema_version": SCHEMA_VERSION, "approach_margin_mm": float(approach_margin_mm)},
         )
@@ -353,7 +339,7 @@ class PlacementCorrectionStore:
 
     def save_session_marker(self, session: dict[str, Any]) -> None:
         """记录尚未安全结束的运动会话；仅用于重启后提示人工恢复，不自动续跑。"""
-        self._atomic_write(
+        write_json(
             self.session_marker_path,
             {"schema_version": SCHEMA_VERSION, "session": dict(session)},
         )

@@ -5,7 +5,7 @@ This file provides guidance to the AI agent when working with code in this repos
 ## 语言与风格
 
 - 所有输出、代码注释、commit message 使用简体中文。
-- Ruff 配置：line-length=120，target py310，lint select E/F/I/N/W；lint ignore 含 `E501`（行长不设限，issue #125 期间确定的仓级偏好，长行交给评审把关）。
+- Ruff 配置：target py313，lint select E/F/I/N/W；lint ignore 含 `E501`（行长不设限，issue #125 期间确定的仓级偏好，长行交给评审把关）。
 
 ## 开发命令
 
@@ -67,17 +67,19 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 cli.py                       Click 命令入口（embodied-agent：speech pc/eai-bridge、debug vm/robot 等子命令）
 config.py                    统一配置层 AppConfig（.env 加载：IP/端口/阈值/运动参数集中管理）
 runtime_config.py            统一现场配置包初始化、一次性旧数据迁移与完整性校验
+atomic_io.py                 共享原子 JSON 持久化（临时文件写入、fsync、原子替换与可选写后校验）
 motion/configuration.py      36 项运动动作目录、档案分配不可变快照、超档确认与原子持久化；由 MotionManager 与六类 flow 接入全部生产运动边界
 agent/orchestrator.py        薄状态机：事件 → judge_intent → 任务对象 → 可取消 Task
-agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）；AssemblyPositionPriorBuilder 建立可选同色候选位置先验
+agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）；AssemblyPositionPriorBuilder 建立可选同色候选位置先验；BoardPoseFollower（板位姿跟随：三信号触发 → 全板观测估计整板刚体变换 → 同步建图先验与补偿经验，误识别/不可重建中止该步）
 agent/context.py             AgentContext（服务对象容器 + 协作式中止检查点）
 agent/evidence.py            证据保存（data/evidence/，任务书硬性要求）
 robot/client.py              RobotClient（async TCP，client 模式锁内惰性重连；ERROR 响应抛 RobotCommandError）
-robot/service.py             RobotService：move_to/goto_waypoint/pick_at/place_at/reset
+robot/service.py             RobotService：move_to/goto_waypoint/pick_at/place_at/reset；抓取位姿在垂直度 ΔR 右乘后按 tool_tip 回退杯尖 XY，使杯尖精确落在视觉目标上（issue #291）
+robot/placement_composition.py PlacementCorrectionStack + 纯放置位姿合成：集中垂直度/人工校正/全局补偿/托盘补偿的施加顺序；新增 tool_tip 字段供抓取 compute_pick_target 做杯尖位置补偿（issue #291）
 robot/pose.py                RobotPose / PickTarget 数据类；新增 nearest_square_alignment_rad（正方形 90° 对称就近对正，行进旋转恒 ≤45°，issue #268）
 vision/vm_client.py          VmClient（async TCP 连接层，CRLF 单报文；锁内惰性重连）
 vision/protocol.py           VM 协议策略层（VmProtocolV2：裸颜色/多点解析/ERROR·FAILED 弱匹配；VM_PROTOCOL 配置切换）
-vision/service.py            VisionService + WorldState：find_block/find_tray/confirm_placed（基坐标消歧；支持 backend 注入）
+vision/service.py            VisionService + WorldState：find_block/find_tray/confirm_placed（基坐标消歧；支持 backend 注入）；confirm_placed 升级——OpenCV 路径验证「块落预期槽位」（块顶层检测，在槽容差内=成功、检出在别处=误放失败、两帧皆空=失败），VM 后端维持旧口径；WorldState 增建图框角建档（mapped_frame_angles，仅 T_ 槽位，issue #273 / ADR 0011）
 vision/backend.py            DetectBackend Protocol（vm/opencv 切换接口）
 vision/opencv/detector.py    OpenCV HSV 颜色检测管线（6 色复用，高斯模糊+形态学+轮廓+minAreaRect）
 vision/opencv/detection_service.py DetectionService：色块检测统一入口 + SearchPolicy（PROFILE_THEN_DEFAULT / UNION / DEFAULT_ONLY）
@@ -86,14 +88,16 @@ vision/opencv/backend.py     OpenCVDetectBackend（CAPTURE+DetectionService+标�
 vision/colors.py             中英颜色映射（红 ↔ RED）
 calibration/placement.py     放置专用六自由度刚体校正数学、样本模型与持久化仓库（启用样本平均、标定指纹绑定）
 calibration/placement_session.py PlacementCorrectionService：自动抓放→贴近托盘→键盘六轴点动→确认样本的会话编排
-calibration/compensation.py  放置自动补偿数学（issue #265/#268）：双层递推经验（全局+按托盘残差）；yaw 误差口径改为块-框相对角 frame_yaw_error_deg（复检块角 − 同托盘框角），旧「复检角−抓取角」改名 transport_rotation_deg 仅作诊断；新增 grip_angle_regression（落点偏差 vs 抓取角最小二乘回归，吸盘带载偏心测量通道）；复检偏差→修正推导（yaw 最右乘保吸盘轴向）、世界系偏差帧映射
-calibration/compensation_store.py PlacementCompensationStore：补偿经验/会话样本/恢复标记的原子持久化（runtime_config 标定目录）
-calibration/compensation_session.py PlacementCompensationService：六块双模式会话（学习=每块复检递推更新经验；验证=冻结经验出报告），随机错排映射，轮间人工摆回
-calibration/verticality.py    吸盘垂直度标定：带载倾斜的法兰系常量校正（ΔR = R_nom(rz_确认)⁻¹·R_jog，完整旋转不剥离扭转）+ VerticalityStore 持久化（runtime_config/calibration/verticality/，issue #268 / #254）
-calibration/verticality_session.py VerticalityCalibrationService：垂直度标定会话服务（点动 roll/pitch/yaw 仅旋转、45° 硬边界、确认落盘并触发失效链，复用放置会话旋转点动语义）
+calibration/board_pose.py    托盘整板位姿估计纯函数（观测六槽 constellation + 锚点 → 刚体变换 M；贪心剔离群 + 多数原则 + 框角交叉验证；不可重建诚实声明 None；issue #273 / ADR 0011）
+calibration/compensation.py  放置自动补偿数学（issue #265/#268）：双层递推经验（全局+按托盘残差）；yaw 误差口径改为块-框相对角 frame_yaw_error_deg（复检块角 − 同托盘框角），旧「复检角−抓取角」改名 transport_rotation_deg 仅作诊断；新增 grip_angle_regression（落点偏差 vs 抓取角最小二乘回归，吸盘带载偏心测量通道）；复检偏差→修正推导（yaw 最右乘保吸盘轴向）、世界系偏差帧映射；rotate_deviation / CompensationEstimator.rotated（板绑定跟随：XY 残差按真实 Δθ 旋转，yaw 不变，issue #273 / ADR 0011）
+calibration/compensation_store.py PlacementCompensationStore + ExperienceState：统一承载补偿经验字段与三种指纹语义，store 以单一状态类型进出并持久化会话样本/恢复标记（runtime_config 标定目录）；schema v3→v4 增板位姿锚点（六槽 constellation）与板 yaw 偏移；v3 旧经验不清零、开局自举锚点（issue #273 / ADR 0011）
+calibration/compensation_session.py PlacementCompensationService：六块双模式会话（学习=每块复检递推更新经验；验证=冻结经验出报告），随机错排映射，轮间人工摆回；新增会话内同色排除集 `_session_placed`，歧义计数前把 20mm（`vision.service.DISAMBIGUATE_THRESHOLD_M`）内已放置落点标 `excluded`（reason="session_placed_object"），修复 #285 注入共享 VisionService 后 `_world=None` 导致 `mark_placed` 跳过、「就近已放置排除」失效的回归（issue #291）
+calibration/tool_tip.py         工具尖点标定：多姿态压同一固定尖点，GETPOSE 最小二乘解法兰系杯尖向量 t̄（`solve_tool_tip` / `tip_offset_world` / `ToolTipResult` / `ToolTipSolveError`；≥3 压点、姿态多样性奇异值校验、残差 RMS≤3mm，issue #291）；`tip_offset_world` 同时用于抓取位姿合成
+calibration/verticality.py    吸盘垂直度标定：带载倾斜的法兰系常量校正（ΔR = R_nom(rz_确认)⁻¹·R_jog，完整旋转不剥离扭转）+ VerticalityStore 持久化（`correction.json` + `tool_tip.json`，issue #291）；`fingerprint()` 内容并入工具尖点 t̄，失效链同 ΔR（issue #268 / #254 / #291）
+calibration/verticality_session.py VerticalityCalibrationService：工具刚体标定会话（ΔR 阶段后新增可选尖点 t̄ 阶段：`start_tip_calibration` / `tip_jog` / `tip_press` / `tip_confirm`；零自动运动，x/y/z 平移步长 0.5/1/2/5/10mm + roll/pitch/yaw 旋转，45° 会话硬边界；`cancel` 覆盖新阶段，issue #268 / #254 / #291）
 calibration/grid_shapes.py   GridShape 扫点网格形状对象体系（注册表按名解析；grid3x3/ring8/cross5/grid4x4，N 点扩展只动这里）
-calibration/homography_catalog.py HomographyCatalog 标定层目录（作用域/默认层/持久化/迁移/热更新生命周期）
-calibration/homography_sweep.py HomographySweepService 标定扫点会话服务（会话 dataclass + 网格/合成/检测/求解编排，issue #127 从 gui/routes.py 提取）
+calibration/homography_catalog.py HomographyCatalog 标定层目录（作用域/持久化/迁移/热更新生命周期；默认层发布/降级/删除由单一 reconcile 维护）
+calibration/homography_sweep.py HomographySweepService 标定扫点会话服务（会话 dataclass + 网格/合成/检测/求解编排；`__init__` 注入 `tool_tip_reader`，anchor 阶段有 t̄ 时把法兰 XY 补偿为杯尖（物块中心）XY，无 t̄ 维持旧口径；issue #127 / #291）
 ai/client.py                 AIClient（AsyncOpenAI）
 speech/client.py             SpeechClient（WS 事件分发，自动重连）
 logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/异常日志
@@ -117,6 +121,20 @@ debug/                       模块级调试 REST API（/api/debug/*，机械臂
   任务对象内部编排各服务对象的方法。新增功能 = 给服务对象加方法 / 加任务对象，
   不得在路由/CLI 里堆过程式逻辑。服务对象方法不得引入大的性能问题（禁止隐式阻塞、
   禁止无谓的重复连接/重复加载）。
+- **同一功能禁止重复实现（强制）**：一个功能在仓库里只允许有一处实现，调用方一律复用，
+  不得复制粘贴出第二份。已发现过的四类违规，禁止再犯：
+  1. **工具函数复制**：如原子写 `_atomic_write` 曾在 `calibration/` 下有 4 份逐字相同的副本。
+     跨模块共用的通用能力提到共享模块，不要每个 store 抄一份。
+  2. **测试 fake 复刻生产数学**：测试替身只许伪造 I/O（连接、拍照、运动下发），
+     **不得重写业务算法或位姿合成逻辑**。fake 里抄一份生产公式，等于让测试给自己的副本背书——
+     生产代码改了而 fake 没跟，测试照样全绿（issue #272 的补偿收敛回归就踩在这上面）。
+     生产逻辑难以在测试中复用时，说明该逻辑该被抽成不依赖 I/O 的独立模块，而不是抄一遍。
+  3. **同一结果重复计算**：一次流程里对同一份数据反复解算（如会话收尾对同一批样本
+     两次最小二乘拟合），既浪费也可能给出两个不一致的结论。算一次，多处消费同一结果。
+  4. **同一状态多处拆装**：同一份结构化状态不要在 N 个地方用字符串键手工读写。
+     给它一个类型（dataclass/值对象），让字段增减只动一处——宽 dict 加带默认值的多 kwarg
+     落盘接口，会把"漏传一个字段"从报错退化成静默行为变更。
+  发现重复时的正确动作是**合并到一处**，不是"再抄一份并努力保持同步"。
 - **修改不得破坏已有业务逻辑**：改动以"新增方法/新增类"为首选；必须改已有方法时，
   对外签名与语义保持不变（任务对象/页面无感知），并保证既有测试全部通过。
 - **禁止在事件循环中调用阻塞 I/O**：所有 socket/HTTP/子进程调用必须 `await`；新增耗时操作一律 async。同步 CPU 密集（如 TTS 合成）放 `run_in_executor`。
@@ -140,7 +158,7 @@ debug/                       模块级调试 REST API（/api/debug/*，机械臂
 
 ## 开发日志
 
-每次开发会话必须在 `docs/devlog/<YYYY-MM>/` 下创建或追加日志文件（按月份归入对应子目录，如 `2026-08/`），命名格式：`YYYY-MM-DD-<主题>.md`。
+每次开发会话（只有修改了代码才需要写，如果没有代码更改则不用做这个操作）必须在 `docs/devlog/<YYYY-MM>/` 下创建或追加日志文件（按月份归入对应子目录，如 `2026-08/`），命名格式：`YYYY-MM-DD-<主题>.md`。
 
 日志内容至少包含：
 

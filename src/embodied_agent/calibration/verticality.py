@@ -18,12 +18,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
+import math
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
+from embodied_agent.atomic_io import write_json, write_json_verified
 from embodied_agent.calibration.placement import (
     DEFAULT_CALIBRATION_ROOT,
     RigidCorrection,
@@ -32,6 +32,7 @@ from embodied_agent.calibration.placement import (
 from embodied_agent.robot.pose import RobotPose
 
 VERTICALITY_SCHEMA_VERSION = 1
+TOOL_TIP_SCHEMA_VERSION = 1
 
 
 def measure_tilt_correction(
@@ -60,6 +61,7 @@ class VerticalityStore:
     def __init__(self, calibration_root: Path | str = DEFAULT_CALIBRATION_ROOT) -> None:
         self.root = Path(calibration_root) / "verticality"
         self.correction_path = self.root / "correction.json"
+        self.tool_tip_path = self.root / "tool_tip.json"
         self.session_marker_path = self.root / "session.json"
 
     def load(self) -> RigidCorrection | None:
@@ -81,13 +83,51 @@ class VerticalityStore:
             "reference": dict(reference),
             "measured_at": datetime.now().isoformat(),
         }
-        self._atomic_write(self.correction_path, payload)
-        restored = json.loads(self.correction_path.read_text(encoding="utf-8"))
-        if restored != payload:
-            raise OSError("垂直度校正写后校验失败")
+        write_json_verified(self.correction_path, payload, error_message="垂直度校正写后校验失败")
 
     def delete(self) -> None:
         self.correction_path.unlink(missing_ok=True)
+
+    # ─── 工具尖点 t̄（issue #291 工具刚体标定；与 ΔR 独立生命周期——杯物理几何不随 ΔR 测量变） ───
+
+    def save_tool_tip(self, tool_tip: tuple[float, float, float], *, presses: int, residual_rms_mm: float) -> None:
+        """落盘法兰系杯尖向量 t̄（米）与解算质量；写后校验。"""
+        payload = {
+            "schema_version": TOOL_TIP_SCHEMA_VERSION,
+            "tool_tip": [float(value) for value in tool_tip],
+            "presses": int(presses),
+            "residual_rms_mm": float(residual_rms_mm),
+            "measured_at": datetime.now().isoformat(),
+        }
+        write_json_verified(self.tool_tip_path, payload, error_message="工具尖点写后校验失败")
+
+    def load_tool_tip(self) -> tuple[float, float, float] | None:
+        """读取法兰系杯尖向量；未标定返回 None（anchor 按旧口径不补偿）。"""
+        if not self.tool_tip_path.exists():
+            return None
+        data = json.loads(self.tool_tip_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("schema_version") != TOOL_TIP_SCHEMA_VERSION:
+            raise ValueError("不支持的工具尖点格式")
+        values = [float(value) for value in data["tool_tip"]]
+        if len(values) != 3 or not all(math.isfinite(value) for value in values):
+            raise ValueError("工具尖点必须是三个有限数")
+        return (values[0], values[1], values[2])
+
+    def tool_tip_status(self) -> dict[str, Any] | None:
+        """状态展示用：t̄（mm）、压点数、残差与测量时间；未标定返回 None。"""
+        if not self.tool_tip_path.exists():
+            return None
+        data = json.loads(self.tool_tip_path.read_text(encoding="utf-8"))
+        tip = data.get("tool_tip")
+        return {
+            "tool_tip_mm": [float(value) * 1000.0 for value in tip] if isinstance(tip, list) else None,
+            "presses": data.get("presses"),
+            "residual_rms_mm": data.get("residual_rms_mm"),
+            "measured_at": data.get("measured_at"),
+        }
+
+    def delete_tool_tip(self) -> None:
+        self.tool_tip_path.unlink(missing_ok=True)
 
     def reference(self) -> dict[str, Any] | None:
         """状态展示用：参考观察位与测量时间。"""
@@ -97,12 +137,19 @@ class VerticalityStore:
         return {"reference": data.get("reference"), "measured_at": data.get("measured_at")}
 
     def fingerprint(self) -> str | None:
-        """内容指纹（失效链用）：未标定返回 None（指纹键缺省，旧样本不受影响）。"""
+        """内容指纹（失效链用）：未标定返回 None（指纹键缺省，旧样本不受影响）。
+
+        覆盖 ΔR 与工具尖点 t̄（issue #291）：t̄ 参与 anchor 地图基准补偿，
+        重测后旧标定层/六自由度样本/补偿经验一并按指纹失效。
+        """
         if not self.correction_path.exists():
             return None
         data = json.loads(self.correction_path.read_text(encoding="utf-8"))
+        tool_tip = None
+        if self.tool_tip_path.exists():
+            tool_tip = json.loads(self.tool_tip_path.read_text(encoding="utf-8")).get("tool_tip")
         content = json.dumps(
-            {"quaternion": data.get("quaternion"), "reference": data.get("reference")},
+            {"quaternion": data.get("quaternion"), "reference": data.get("reference"), "tool_tip": tool_tip},
             sort_keys=True,
         )
         return hashlib.sha256(content.encode("utf-8")).hexdigest()
@@ -110,9 +157,7 @@ class VerticalityStore:
     # ─── 会话恢复标记 ───
 
     def save_session_marker(self, session: dict[str, Any]) -> None:
-        self._atomic_write(
-            self.session_marker_path, {"schema_version": VERTICALITY_SCHEMA_VERSION, "session": dict(session)}
-        )
+        write_json(self.session_marker_path, {"schema_version": VERTICALITY_SCHEMA_VERSION, "session": dict(session)})
 
     def load_session_marker(self) -> dict[str, Any] | None:
         if not self.session_marker_path.exists():
@@ -124,20 +169,6 @@ class VerticalityStore:
 
     def clear_session_marker(self) -> None:
         self.session_marker_path.unlink(missing_ok=True)
-
-    @staticmethod
-    def _atomic_write(path: Path, data: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-        try:
-            with temporary.open("w", encoding="utf-8", newline="\n") as stream:
-                json.dump(data, stream, ensure_ascii=False, indent=2, sort_keys=True)
-                stream.write("\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
 
 
 __all__ = [

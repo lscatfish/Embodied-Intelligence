@@ -14,6 +14,7 @@ from embodied_agent.gui.log_reader import normalize_entry
 from embodied_agent.gui.log_visibility import VisibilityPolicy
 from embodied_agent.gui.logger import AgentLogger
 from embodied_agent.gui.ops.speech_service import LocalSpeechServiceManager
+from embodied_agent.gui.task_image_presentation import TaskImagePresentationService
 from embodied_agent.robot.operation_gate import RobotOperationGate
 from embodied_agent.robot.waypoint import WaypointManager
 
@@ -38,6 +39,7 @@ class GuiServer:
         self._visibility = VisibilityPolicy()
         self.speech_service = LocalSpeechServiceManager(config)
         self.sio = socketio.AsyncServer(async_mode="asgi", cors_allowed_origins="*")
+        self.task_images = TaskImagePresentationService(self._emit)
         self._orchestrator = None
         self._placement_correction = None
         self.robot_operation_gate = RobotOperationGate()
@@ -116,9 +118,11 @@ class GuiServer:
             task.exception()
 
     def push_state(self, state: AgentState) -> None:
+        self.task_images.observe_state(state.value)
         self._emit("state.update", {"state": state.value})
 
     def push_log(self, entry: dict) -> None:
+        self.task_images.observe_log(entry)
         # Agent 条目（无 source 字段）归一化为统一格式；speech/eai_box 已统一，直接转发
         if "source" not in entry:
             entry = normalize_entry(entry, "agent")
@@ -127,10 +131,14 @@ class GuiServer:
             self._emit("log.entry", entry)
 
     def push_progress(self, step: int, total: int, info: str = "") -> None:
+        self.task_images.observe_progress(step, total)
         self._emit("robot.progress", {"step": step, "total": total, "info": info})
 
     def push_image(self, path: str) -> None:
         self._emit("image.new", {"path": path})
+
+    def begin_task_image_session(self, task_kind: str) -> None:
+        self.task_images.begin_session(task_kind)
 
     def push_waypoint_update(self, name: str, pose_dict: dict) -> None:
         self._emit("waypoint.update", {"name": name, "pose": pose_dict})
@@ -145,6 +153,7 @@ class GuiServer:
             await self.sio.emit(
                 "state.update", {"state": self._orchestrator.state.value if self._orchestrator else "idle"}
             )
+            await self.sio.emit("task_image.snapshot", self.task_images.snapshot(), to=sid)
 
         @self.sio.event
         async def disconnect(sid):

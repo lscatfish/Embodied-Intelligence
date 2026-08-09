@@ -99,7 +99,7 @@ class RecordingVision:
         )
         return VisionSelectionResult(selected=block, candidates=[], selection_reason="mock")
 
-    async def confirm_placed(self, color, pose, *, waypoint):
+    async def confirm_placed(self, color, pose, *, waypoint, **_kwargs):
         self.calls.append("confirm")
         return self._placed_ok
 
@@ -127,6 +127,7 @@ class StepCtx:
         self.world = WorldState()
         self.speech = MockSpeech()
         self.gui = None
+        self.board_follow = None  # 板位姿跟随（issue #273）；默认未接线=无触发器
         self.logs: list[tuple[str, str, str]] = []
 
     def check_cancel(self):

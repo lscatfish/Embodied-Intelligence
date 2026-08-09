@@ -65,6 +65,7 @@ def create_homography_router(
     detection,
     motion=None,
     placement_correction=None,
+    tool_tip_reader=None,
 ) -> APIRouter:
     """创建 Homography 目录管理与扫点会话路由。"""
     router = APIRouter()
@@ -94,6 +95,7 @@ def create_homography_router(
         motion=motion,
         logger=gui.logger,
         catalog=catalog,
+        tool_tip_reader=tool_tip_reader,
     )
 
     @router.get("/calibration/homography/status")
@@ -275,6 +277,14 @@ def create_homography_router(
             return result
         except HomographySessionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    @router.post("/calibration/homography/cancel")
+    async def homography_cancel():
+        result = await sweep_service.cancel()
+        gate = getattr(gui, "robot_operation_gate", None)
+        if gate is not None:
+            gate.release("homography")
+        return result
 
     @router.delete("/calibration/homography/{waypoint}")
     async def homography_delete(waypoint: str):

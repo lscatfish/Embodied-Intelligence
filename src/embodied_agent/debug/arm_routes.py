@@ -136,6 +136,7 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
 
     config：AppConfig 活引用——/limits 读写软限幅字段，热加载（service 持有同一实例）。
     """
+
     async def _exclusive_robot_operation():
         gate = getattr(gui, "robot_operation_gate", None)
         if gate is None:

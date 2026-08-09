@@ -7,9 +7,12 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from math import hypot
 
+from embodied_agent.calibration.board_pose import SlotObservation
+from embodied_agent.calibration.compensation import wrap_yaw_deviation_deg
 from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, PURPOSE_TRAY_FLOOR
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.pose import RobotPose
@@ -17,10 +20,13 @@ from embodied_agent.vision.backend import DetectBackend
 from embodied_agent.vision.colors import to_en, to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import CalibrationNotReadyError, OpenCVDetectBackend
+from embodied_agent.vision.task_image import TaskImagePresentationPort, TaskImageStage
 from embodied_agent.vision.vm_client import VmClient
 
 # 消歧距离阈值（基坐标，米）：已放置方块 20mm 内的同色物体判定为"已放置的方块"
 DISAMBIGUATE_THRESHOLD_M = 0.02
+# 复检块落槽容差（米，issue #273）：检测噪声数 mm 之上、半槽间距（约 42mm）之下
+_CONFIRM_SLOT_TOLERANCE_M = 0.02
 
 
 @dataclass
@@ -60,11 +66,20 @@ class WorldState:
         self.placed: dict[str, str] = {}  # 方块色(中文) -> 托盘色(中文)
         self.placed_positions: list[tuple[float, float]] = []  # 已放置方块的基坐标 (x, y)
         self.mapped: dict[str, tuple[float, float]] = {}  # 建图缓存："B_红"/"T_黄" -> 平均基坐标
+        # 建图框角建档（issue #273）：仅 T_ 槽位（刚性整板）记录，纯旋转移动的触发信号；
+        # B_ 块每局随机摆放，角度无建档意义
+        self.mapped_frame_angles: dict[str, float] = {}
 
     def mark_placed(self, block: BlockObject, tray: TrayObject, tray_base: tuple[float, float]) -> None:
         """放置成功后记录。"""
         self.placed[to_zh(block.color)] = to_zh(tray.color)
         self.placed_positions.append(tray_base)
+
+    def mark_occupied(self, block: BlockObject, tray: TrayObject) -> None:
+        """只记占用、不记位置：复检 FAILED 的保护语义——目标位不再被后续步骤触碰，
+        但不写入 placed_positions（放置位置未知，写入即毒化「就近已放置排除」，
+        2026-08-07 连锁失败实锤，issue #273）。"""
+        self.placed[to_zh(block.color)] = to_zh(tray.color)
 
     def is_occupied(self, tray_color: str) -> bool:
         """目标托盘是否已被（自己）放置的方块占用。"""
@@ -74,29 +89,89 @@ class WorldState:
         """某基坐标是否靠近已放置方块（用于排除同色误检）。"""
         return any((base_xy[0] - px) ** 2 + (base_xy[1] - py) ** 2 < threshold**2 for px, py in self.placed_positions)
 
-    def set_mapped(self, key: str, base_xy: tuple[float, float]) -> None:
-        """写入建图平均位置。key: "B_红"（方块）或 "T_黄"（托盘）。"""
+    def set_mapped(self, key: str, base_xy: tuple[float, float], *, frame_angle_deg: float | None = None) -> None:
+        """写入建图平均位置。key: "B_红"（方块）或 "T_黄"（托盘）。框角建档可选。"""
         self.mapped[key] = base_xy
+        if frame_angle_deg is None:
+            self.mapped_frame_angles.pop(key, None)
+        else:
+            self.mapped_frame_angles[key] = frame_angle_deg
 
     def mapped_xy(self, key: str) -> tuple[float, float] | None:
         return self.mapped.get(key)
+
+    def mapped_frame_angle(self, key: str) -> float | None:
+        """建图框角建档值（mod 90 折叠规范角，度）；未建档返回 None。"""
+        return self.mapped_frame_angles.get(key)
+
+    def tray_constellation(self) -> dict:
+        """T_ 槽位建图先验 → constellation（tray_key 英文键 SlotObservation），板位姿跟随用。"""
+        constellation = {}
+        for key, xy in self.mapped.items():
+            if not key.startswith("T_"):
+                continue
+            constellation[f"T_{to_en(key.removeprefix('T_'))}"] = SlotObservation(
+                x_m=xy[0], y_m=xy[1], frame_angle_deg=self.mapped_frame_angles.get(key)
+            )
+        return constellation
+
+    def apply_board_transform(self, transform) -> None:
+        """板位姿跟随：T_ 先验位置随 M 变换、框角按真实 Δθ 叠加后 mod 90 折叠（ADR 0011）。"""
+        for key in [key for key in self.mapped if key.startswith("T_")]:
+            new_xy = transform.apply_point(*self.mapped[key])
+            angle = self.mapped_frame_angles.get(key)
+            self.set_mapped(
+                key,
+                new_xy,
+                frame_angle_deg=None if angle is None else wrap_yaw_deviation_deg(angle + transform.rotation_deg),
+            )
 
     def reset(self) -> None:
         """清空（新一局装配开始前调用）。"""
         self.placed.clear()
         self.placed_positions.clear()
         self.mapped.clear()
+        self.mapped_frame_angles.clear()
 
 
 class VisionService:
     """视觉服务。任务对象只调这里的方法，不关心后端与消歧细节。"""
 
-    def __init__(self, vm: VmClient, backend: DetectBackend, world: WorldState, logger=None):
+    def __init__(
+        self,
+        vm: VmClient,
+        backend: DetectBackend,
+        world: WorldState,
+        logger=None,
+        image_presentation: TaskImagePresentationPort | None = None,
+    ):
         self._vm = vm  # 共享连接层：拍照 / 探活 / 裸检测（两后端都走 VM TCP）
         self._backend = backend  # 检测接缝：VmDetectAdapter / OpenCVDetectBackend
         self._opencv_backend = backend if isinstance(backend, OpenCVDetectBackend) else None
+        self._image_presentation = image_presentation
+        self._image_stage: TaskImageStage | None = None
+        self._image_stage_paths: list[str] = []
         self._world = world
         self._logger = logger  # AgentLogger | None
+
+    @contextmanager
+    def image_stage(self, stage: TaskImageStage):
+        """为一次既有视觉调用附加 GUI 展示阶段，不改变其业务语义。"""
+        previous = self._image_stage
+        previous_paths = self._image_stage_paths
+        self._image_stage = stage
+        self._image_stage_paths = []
+        try:
+            yield
+        finally:
+            self._image_stage = previous
+            self._image_stage_paths = previous_paths
+
+    def on_image_captured(self, image_path: str) -> None:
+        """OpenCV 已取得原图时立即通知展示旁路。"""
+        if self._image_presentation is not None and self._image_stage is not None:
+            self._image_stage_paths.append(image_path)
+            self._present(lambda: self._image_presentation.captured(self._image_stage, image_path, backend="opencv"))
 
     @property
     def is_connected(self) -> bool:
@@ -141,7 +216,12 @@ class VisionService:
     @logged("vision")
     async def capture_task_card(self) -> str:
         """触发任务卡拍照，返回新图片路径。"""
-        return await self._vm.capture_task_card()
+        image_path = await self._vm.capture_task_card()
+        if self._image_presentation is not None and self._image_stage is not None and image_path:
+            self._present(
+                lambda: self._image_presentation.captured(self._image_stage, image_path, backend="vm", raw_only=True)
+            )
+        return image_path
 
     @logged("vision")
     async def capture_preview(self, dest_dir: str) -> str:
@@ -156,6 +236,7 @@ class VisionService:
         import shutil
         from contextlib import suppress
         from pathlib import Path
+        from uuid import uuid4
 
         src = await self.capture_task_card()
         if not src:
@@ -166,13 +247,18 @@ class VisionService:
             suffix = ".jpeg"
         dst_dir = Path(dest_dir)
         dst_path = dst_dir / f"_preview{suffix}"
+        temporary = dst_path.with_name(f".{dst_path.name}.{uuid4().hex}.tmp")
 
         def _replace() -> None:
-            # 清掉旧的另一扩展名预览文件，避免 _preview.jpeg/_preview.jpg 并存留旧图
-            for stale in dst_dir.glob("_preview.*"):
-                if stale != dst_path:
-                    stale.unlink(missing_ok=True)
-            shutil.copyfile(src_path, dst_path)
+            try:
+                shutil.copyfile(src_path, temporary)
+                temporary.replace(dst_path)
+                # 新图发布后再清旧扩展名，避免拍照期间正在显示的预览提前失效。
+                for stale in dst_dir.glob("_preview.*"):
+                    if stale != dst_path:
+                        stale.unlink(missing_ok=True)
+            finally:
+                temporary.unlink(missing_ok=True)
 
         await asyncio.to_thread(_replace)
         if src_path != dst_path:
@@ -192,7 +278,13 @@ class VisionService:
 
     @logged("vision")
     async def detect_trays(
-        self, color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None, purpose: str | None = None
+        self,
+        color: str,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+        layer: str | None = None,
+        purpose: str | None = None,
     ) -> list[TrayObject]:
         """检测目标区指定颜色托盘（绝对坐标，米）。
 
@@ -240,7 +332,9 @@ class VisionService:
         explicit = layer is not None
         purpose = purpose or (None if explicit else PURPOSE_TRAY_FLOOR)
         batch = await backend.detect_with_evidence(color, waypoint, capture_pose, layer=layer, purpose=purpose)
-        batch.objects = [self._wrap_tray(obj, color, capture_pose, waypoint, override_z=not explicit) for obj in batch.objects]
+        batch.objects = [
+            self._wrap_tray(obj, color, capture_pose, waypoint, override_z=not explicit) for obj in batch.objects
+        ]
         return batch
 
     @logged("vision")
@@ -256,7 +350,12 @@ class VisionService:
         backend = self._opencv_backend
         if backend is None:
             return {color: await self.detect_blocks(color, capture_pose, waypoint=waypoint) for color in colors}
-        batches = await backend.detect_colors(colors, waypoint, capture_pose)
+        try:
+            batches = await backend.detect_colors(colors, waypoint, capture_pose)
+        except Exception:
+            self._publish_detection_failure()
+            raise
+        self._publish_batches(batches)
         return {
             color: [self._wrap(obj, BlockObject, color, capture_pose) for obj in batches[color].objects]
             for color in colors
@@ -274,9 +373,16 @@ class VisionService:
         backend = self._opencv_backend
         if backend is None:
             return {color: await self.detect_trays(color, capture_pose, waypoint=waypoint) for color in colors}
-        batches = await backend.detect_colors(colors, waypoint, capture_pose, purpose=PURPOSE_TRAY_FLOOR)
+        try:
+            batches = await backend.detect_colors(colors, waypoint, capture_pose, purpose=PURPOSE_TRAY_FLOOR)
+        except Exception:
+            self._publish_detection_failure()
+            raise
+        self._publish_batches(batches)
         return {
-            color: [self._wrap_tray(obj, color, capture_pose, waypoint, override_z=True) for obj in batches[color].objects]
+            color: [
+                self._wrap_tray(obj, color, capture_pose, waypoint, override_z=True) for obj in batches[color].objects
+            ]
             for color in colors
         }
 
@@ -292,7 +398,13 @@ class VisionService:
 
     @logged("vision")
     async def find_tray(
-        self, color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None, purpose: str | None = None
+        self,
+        color: str,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+        layer: str | None = None,
+        purpose: str | None = None,
     ) -> TrayObject | None:
         """找到真正的托盘色块（已排除已放置同色方块的误检）。找不到返回 None。"""
         result = await self.find_tray_detailed(color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
@@ -314,7 +426,13 @@ class VisionService:
 
     @logged("vision")
     async def find_tray_detailed(
-        self, color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None, purpose: str | None = None
+        self,
+        color: str,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+        layer: str | None = None,
+        purpose: str | None = None,
     ) -> VisionSelectionResult:
         """定位托盘并返回同色排除距离、原因与最终选择。"""
         return await self._find_detailed(
@@ -329,20 +447,54 @@ class VisionService:
 
     @logged("vision")
     async def confirm_placed(
-        self, tray_color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None, purpose: str | None = None
+        self,
+        tray_color: str,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+        layer: str | None = None,
+        purpose: str | None = None,
+        block_color: str | None = None,
+        expected_xy: tuple[float, float] | None = None,
     ) -> bool:
-        """放置后复测：T_ 色块被遮挡/消失 = 放置成功；仍清晰可见 = 疑似未放上。
+        """放置后复测。
 
+        OpenCV 后端且给出块色与预期槽位（issue #273 复检升级）：验证「块落在预期
+        槽位」——在槽位容差内 = 成功；检出但在别处 = 误放失败（位置真相，不重试）；
+        未检出 = 双帧复核皆空才判失败。
+        否则维持旧口径：T_ 色块被遮挡/消失 = 放置成功；仍清晰可见 = 疑似未放上。
         空检出双帧确认（issue #193）：放置确认与托盘检测共用的检测器并不稳健，
         单帧漏检会把"放置失败"误判为成功（带块上移/空中掉落场景的复检盲区）。
-        首帧空检出时重拍一帧复核，两帧皆空才判成功；复核帧检出托盘则维持
-        失败结论。首帧即检出（失败路径）不多拍，零额外耗时。
         """
+        if self._opencv_backend is not None and block_color is not None and expected_xy is not None:
+            return await self._confirm_block_in_slot(
+                block_color, capture_pose, waypoint=waypoint, expected_xy=expected_xy
+            )
         tray = await self.find_tray(tray_color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
         if tray is not None:
             return False
         retry = await self.find_tray(tray_color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
         return retry is None
+
+    async def _confirm_block_in_slot(
+        self, block_color: str, capture_pose: RobotPose, *, waypoint: str, expected_xy: tuple[float, float]
+    ) -> bool:
+        """块落槽验证（块顶层用途，与补偿会话复检同层口径）：同色块一局仅一块，位置即结论。"""
+        for _ in range(2):
+            try:
+                batches = await self._opencv_backend.detect_colors(
+                    [block_color], waypoint, capture_pose, purpose=PURPOSE_TRAY_BLOCK_TOP
+                )
+            except Exception:
+                self._publish_detection_failure()
+                raise
+            self._publish_batches(batches)
+            objects = batches[block_color].objects
+            if not objects:
+                continue  # 空检出：重拍一帧复核（单帧漏检不误判）
+            nearest = min(objects, key=lambda obj: hypot(obj.x - expected_xy[0], obj.y - expected_xy[1]))
+            return hypot(nearest.x - expected_xy[0], nearest.y - expected_xy[1]) <= _CONFIRM_SLOT_TOLERANCE_M
+        return False
 
     # ─── 标定热更新（九点标定完成/删层/切默认后由路由调用） ───
 
@@ -407,10 +559,16 @@ class VisionService:
                 objects = await self.detect_trays(color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
             return self._select(objects, hint_key=hint_key)
 
-        if object_kind == "block":
-            batch = await self.detect_blocks_with_evidence(color, capture_pose, waypoint=waypoint, layer=layer)
-        else:
-            batch = await self.detect_trays_with_evidence(color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
+        try:
+            if object_kind == "block":
+                batch = await self.detect_blocks_with_evidence(color, capture_pose, waypoint=waypoint, layer=layer)
+            else:
+                batch = await self.detect_trays_with_evidence(
+                    color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose
+                )
+        except Exception:
+            self._publish_detection_failure()
+            raise
         result = self._select(batch.objects, hint_key=hint_key, pixels=batch.detections)
         result.image_path = batch.image_path
         result.layer = getattr(batch, "layer", layer)
@@ -419,7 +577,47 @@ class VisionService:
         result.calibration_pose = getattr(batch, "calibration_pose", None)
         result.capture_pose = getattr(batch, "capture_pose", capture_pose)
         result.displacement_xy_m = tuple(getattr(batch, "displacement_xy_m", (0.0, 0.0)))
+        self._publish_selection(result)
         return result
+
+    def _publish_batches(self, batches: dict) -> None:
+        if self._image_presentation is None or self._image_stage is None:
+            return
+        grouped: dict[str, list[dict]] = {}
+        for color, batch in batches.items():
+            grouped.setdefault(batch.image_path, []).extend(
+                [
+                    {**detection, "color": to_zh(color), "selection": "candidate", "reason": ""}
+                    for detection in batch.detections
+                ]
+            )
+        for image_path, detections in grouped.items():
+            self._present(lambda: self._image_presentation.detections(self._image_stage, image_path, detections))
+
+    def _publish_selection(self, result: VisionSelectionResult) -> None:
+        if self._image_presentation is None or self._image_stage is None or not result.image_path:
+            return
+        detections = []
+        for candidate in result.candidates:
+            if candidate.pixel is None:
+                continue
+            selection = "excluded" if candidate.excluded else "selected" if candidate.selected else "candidate"
+            detections.append({**candidate.pixel, "selection": selection, "reason": candidate.reason})
+        self._present(lambda: self._image_presentation.detections(self._image_stage, result.image_path, detections))
+
+    def _present(self, action) -> None:
+        """展示旁路失败只记日志，不能改变视觉业务路径。"""
+        try:
+            action()
+        except Exception as exc:  # noqa: BLE001 - GUI 是观察者，不得反向中断任务
+            if self._logger is not None:
+                self._logger.log("vision", "task_image_presentation_error", str(exc))
+
+    def _publish_detection_failure(self) -> None:
+        if self._image_presentation is None or self._image_stage is None:
+            return
+        for image_path in set(self._image_stage_paths):
+            self._present(lambda: self._image_presentation.detection_failed(self._image_stage, image_path))
 
     def _select(
         self,

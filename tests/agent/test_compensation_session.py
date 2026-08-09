@@ -8,19 +8,34 @@ from types import SimpleNamespace
 
 import pytest
 
-from embodied_agent.calibration.compensation import CompensationDeviation, apply_world_compensation
+from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
+from embodied_agent.calibration.compensation import CompensationDeviation, CompensationEstimator
 from embodied_agent.calibration.compensation_session import (
     CompensationSessionError,
     CompensationStage,
     PlacementCompensationService,
     render_session_report,
 )
-from embodied_agent.calibration.compensation_store import PlacementCompensationStore
+from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
+from embodied_agent.calibration.placement import _rotate_vector
 from embodied_agent.config import AppConfig
+from embodied_agent.robot.placement_composition import (
+    PlacementCorrectionStack,
+    compose_place_pose,
+)
 from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
 from embodied_agent.vision.models import BlockObject, TrayObject
 
-CAPTURE = RobotPose(x=0.5, y=0.0, z=0.25)
+_CAPTURE_QUATERNION = rpy_to_quaternion(0.0, math.pi, math.radians(-90.0))
+CAPTURE = RobotPose(
+    x=0.5,
+    y=0.0,
+    z=0.25,
+    qw=_CAPTURE_QUATERNION[0],
+    qx=_CAPTURE_QUATERNION[1],
+    qy=_CAPTURE_QUATERNION[2],
+    qz=_CAPTURE_QUATERNION[3],
+)
 TRAY_XY = {"RED": (0.40, 0.20), "YELLOW": (0.55, -0.10)}
 TRAY_ANGLE = 0.5  # 放前现测的托盘框角（底板层规范角）
 BIAS = (0.002, 0.0)  # 物理偏置：块落点偏 +x 2mm
@@ -28,24 +43,23 @@ EXEC_ROTATION_DEG = 0.9  # 执行端引入的块旋转
 BLOCK_ANGLE = 1.0
 
 
-def _z_down_place_pose(x, y, z, yaw_deg=-90.0):
-    """真实放置朝向：π pitch（吸盘朝下、法兰 z 与世界 z 反平行）+ yaw。"""
-    qw, qx, qy, qz = rpy_to_quaternion(0.0, math.pi, math.radians(yaw_deg))
-    return RobotPose(x=x, y=y, z=z, qw=qw, qx=qx, qy=qy, qz=qz)
+def _world_heading_deg(pose: RobotPose) -> float:
+    """从最终法兰位姿观测工具 x 轴在世界 XY 平面的朝向。"""
+    axis = _rotate_vector(pose.quaternion, (1.0, 0.0, 0.0))
+    return math.degrees(math.atan2(axis[1], axis[0]))
 
 
 class FakeRobot:
-    """fake 机器人：放置合成带真实朝向（法兰 z 朝下）与补偿施加（provider 接线）。
+    """fake 机器人：I/O 由测试替身承担，放置数学调用生产纯合成。
 
-    闭环语义（issue #272）：provider 由 _wire 在服务构建后注入
-    （与生产 cli.py 的 set_compensation_provider 同构）；applied 记录本次放置
-    累计施加的世界系 (dx, dy, yaw_deg)，供 FakeBackend 做物理一致落点建模——
-    旧 fake 姿态直立且不施加补偿，正是 yaw 符号反转与积分静差两个 bug 的测试盲区。
+    闭环语义（issue #272/#285）：stack_provider 由 _wire 在服务构建后整体注入；
+    applied 只记录测试物理模型需要的世界系补偿，不参与位姿数学。生产合成变更时，
+    收敛测试会直接经过同一 compose_place_pose 实现。
     """
 
     def __init__(self):
         self.released = False
-        self.provider = None
+        self.stack_provider = lambda _tray_key: PlacementCorrectionStack()
         self.applied = (0.0, 0.0, 0.0)
 
     async def get_pose(self):
@@ -65,17 +79,15 @@ class FakeRobot:
         return [{"kind": "waypoint", "name": name, "ok": True, "reason": None} for name in names]
 
     def compute_place_target_for_tray(self, target, tray_key=None):
-        pose = _z_down_place_pose(target.x, target.y, target.z)
-        applied = [0.0, 0.0, 0.0]
-        if self.provider is not None and tray_key is not None:
-            for deviation in self.provider(tray_key):
-                pose = apply_world_compensation(
-                    pose, dx_m=deviation.dx_m, dy_m=deviation.dy_m, yaw_deg=deviation.yaw_deg
-                )
-                applied[0] += deviation.dx_m
-                applied[1] += deviation.dy_m
-                applied[2] += deviation.yaw_deg
-        self.applied = tuple(applied)
+        stack = self.stack_provider(tray_key)
+        baseline = compose_place_pose(target, stack.without_compensation())
+        pose = compose_place_pose(target, stack)
+        yaw_delta = (_world_heading_deg(pose) - _world_heading_deg(baseline) + 180.0) % 360.0 - 180.0
+        self.applied = (
+            pose.x - baseline.x,
+            pose.y - baseline.y,
+            yaw_delta,
+        )
         return pose
 
 
@@ -229,8 +241,16 @@ class FakeBackend:
 
 
 def _wire(service):
-    """闭环接线（与生产 cli.py 同构）：robot 读补偿 provider，backend 读已施加补偿。"""
-    service._robot.provider = service.compensation_provider
+    """闭环接线（与生产 cli.py 同构）：robot 整体读取校正栈，backend 读取已施加补偿。"""
+
+    def _stack(tray_key):
+        global_deviation, tray_deviation = service.compensation_provider(tray_key)
+        return PlacementCorrectionStack(
+            global_compensation=global_deviation,
+            tray_compensation=tray_deviation,
+        )
+
+    service._robot.stack_provider = _stack
     if hasattr(service._backend, "robot"):
         service._backend.robot = service._robot
     return service
@@ -489,6 +509,45 @@ class TestProviderFingerprints:
         assert global_dev.dx_m == pytest.approx(-0.001)
 
 
+class TestBoardFollowProvider:
+    """板位姿跟随的 yaw 偏移经 provider 注入放置合成（issue #273，ADR 0011）。"""
+
+    @staticmethod
+    def _bind(harness, *, yaw_offset_deg: float, **flags):
+        fingerprints = harness.service.layer_fingerprints()
+        state = ExperienceState(
+            fingerprints, True, True, True, True, CompensationEstimator(), board_yaw_offset_deg=yaw_offset_deg
+        ).with_activation(**flags)
+        harness.store.save_state(state)
+        harness.service.refresh_state()
+
+    def test_yaw_offset_applied_to_global_channel(self, harness):
+        self._bind(harness, yaw_offset_deg=10.0)
+        global_dev, tray_dev = harness.service.compensation_provider("T_RED")
+        assert global_dev.yaw_deg == pytest.approx(10.0)
+        assert global_dev.dx_m == pytest.approx(0.0)
+        # 托盘残差层不携带板 yaw 偏移（偏移是整板量，不重复施加）
+        assert tray_dev.yaw_deg == pytest.approx(0.0)
+
+    def test_yaw_offset_masked_by_yaw_channel_valve(self, harness):
+        """yaw 通道安全阀（issue #272）同时关闭板 yaw 跟随。"""
+        self._bind(harness, yaw_offset_deg=10.0, yaw_active=False)
+        global_dev, _ = harness.service.compensation_provider("T_RED")
+        assert global_dev.yaw_deg == pytest.approx(0.0)
+
+    def test_yaw_offset_independent_of_global_layer_toggle(self, harness):
+        """板 yaw 偏移是板位姿事实而非学习经验：关闭全局层不关闭跟随。"""
+        self._bind(harness, yaw_offset_deg=10.0, global_active=False)
+        global_dev, _ = harness.service.compensation_provider("T_RED")
+        assert global_dev.yaw_deg == pytest.approx(10.0)
+
+    def test_yaw_offset_wraps_into_safe_band(self, harness):
+        """板转 80°：放置 yaw 施加 wrap90 折叠后的 -10°，法兰转角恒在 ±45° 内。"""
+        self._bind(harness, yaw_offset_deg=80.0)
+        global_dev, _ = harness.service.compensation_provider("T_RED")
+        assert global_dev.yaw_deg == pytest.approx(-10.0)
+
+
 class TestReportRendering:
     def test_report_lists_failed_and_ok_samples(self):
         samples = [
@@ -584,7 +643,7 @@ class TestGripAngleRegression:
 # ─── issue #272：会话严格守卫 / 完成态 / 通道启停 / 闭环收敛 ───
 
 
-def _make_service(tmp_path, config, *, vision=None, backend=None, motion=None, robot=None):
+def _make_service(tmp_path, config, *, vision=None, backend=None, motion=None, robot=None, logger=None):
     image = tmp_path / "capture.jpg"
     image.write_bytes(b"fake-image")
     motion = motion or FakeMotion()
@@ -599,13 +658,74 @@ def _make_service(tmp_path, config, *, vision=None, backend=None, motion=None, r
             motion=FakeMotionManager(motion),
             is_task_busy=lambda: False,
             vision=vision or FakeVision(),
+            logger=logger,
         )
     )
     return SimpleNamespace(service=service, motion=motion, image=image)
 
 
+class TestBoardFollowAuditLog:
+    """板位姿跟随审计日志（issue #273）：锚点建档与跟随事件全程留痕。"""
+
+    @pytest.mark.asyncio
+    async def test_follow_and_anchor_write_audit_log(self, tmp_path, config):
+        logs = []
+        logger = SimpleNamespace(log=lambda *args: logs.append(args))
+        harness = _make_service(tmp_path, config, logger=logger)
+        anchor = {
+            "T_RED": SlotObservation(x_m=0.40, y_m=-0.10, frame_angle_deg=5.0),
+            "T_GREEN": SlotObservation(x_m=0.485, y_m=-0.10, frame_angle_deg=5.0),
+            "T_BLUE": SlotObservation(x_m=0.57, y_m=-0.10, frame_angle_deg=5.0),
+        }
+
+        await harness.service.set_board_anchor(anchor, reason="开局建图自举（板未动默认假设）")
+        transform = BoardTransform(dx_m=0.01, dy_m=0.0, rotation_deg=10.0, inlier_count=6, rms_residual_m=0.001)
+        await harness.service.apply_board_follow(transform, anchor)
+
+        actions = [entry[1] for entry in logs]
+        assert "compensation_board_anchor" in actions
+        assert "compensation_board_follow" in actions
+        follow_message = next(entry[2] for entry in logs if entry[1] == "compensation_board_follow")
+        assert "+10.00" in follow_message  # 旧 → 新 yaw 偏移
+        assert "RMS" in follow_message  # 估计质量
+        # 持久化：锚点与累计偏移落盘
+        state = harness.service.refresh_state()
+        assert state.board_anchor is not None
+        assert state.board_yaw_offset_deg == pytest.approx(10.0)
+
+
 class TestSessionGuards:
     """会话严格守卫（issue #272）：人工在场场景宁可停绝不猜。"""
+
+    @pytest.mark.asyncio
+    async def test_session_placed_same_color_excluded_from_ambiguity(self, tmp_path, config):
+        """回归（issue #291）：本会话放入槽位的同色块不参与歧义计数。
+
+        双色错排必为 RED→YELLOW、YELLOW→RED：第 1 步红块入黄槽后，第 2 步搜 RED
+        检出「红托盘 + 黄槽内红块」两候选。#285 注入共享 VisionService 后 _world=None，
+        就近已放置排除失效，该步曾以 tray_ambiguous 失败（自动校正不全实锤路径）；
+        恢复后红块按会话内排除集排除，样本照常学习。真异物（远离已放置位）仍歧义即失败，
+        由 test_ambiguous_tray_candidates_fail_sample 守住。
+        """
+        vision = FakeVision(extra_candidates={"RED": [(*TRAY_XY["YELLOW"], TRAY_ANGLE)]})
+        harness = _make_service(tmp_path, config, vision=vision)
+        view = await harness.service.start(**_start_kwargs(rounds=1))
+        assert view["stage"] == CompensationStage.COMPLETE.value
+        failed = [sample for sample in harness.service._samples if sample["status"] == "failed"]
+        assert failed == []
+        red_sample = next(sample for sample in harness.service._samples if sample["tray_color"] == "RED")
+        assert red_sample["status"] == "ok"
+
+    @pytest.mark.asyncio
+    async def test_session_placed_exclusion_resets_between_rounds(self, tmp_path, config):
+        """排除集随轮清空（issue #291）：轮间人工摆回后场上无残留，上轮落点不得带入本轮。"""
+        vision = FakeVision()
+        harness = _make_service(tmp_path, config, vision=vision)
+        await harness.service.start(**_start_kwargs())
+        assert harness.service._session_placed != []
+        vision.not_found = True  # 本轮目标区全盲：轮 2 不会产生任何新放置
+        await harness.service.confirm_reset()
+        assert harness.service._session_placed == []
 
     @pytest.mark.asyncio
     async def test_ambiguous_tray_candidates_fail_sample(self, tmp_path, config):
@@ -662,7 +782,7 @@ class TestSessionGuards:
         assert sample["yaw_status"] == "skipped_frame_guard"
         # 闭环动力学（issue #272）：轮 1 T_RED 顶着全局层收敛、yaw 经验为 0；
         # 守卫挡住伪影（无守卫时 yaw 会被 +1.6° 伪误差拽到 +0.8°），XY 照常积分
-        estimator = harness.service._state["estimator"]
+        estimator = harness.service._state.estimator
         assert estimator.combined("T_RED").yaw_deg == pytest.approx(0.0, abs=1e-9)
         assert estimator.combined("T_RED").dx_m == pytest.approx(-0.001, abs=1e-9)
 
@@ -772,6 +892,44 @@ class TestChannelToggles:
         experience = view["experience"]
         assert experience["xy_active"] is True
         assert experience["yaw_active"] is True
+
+    @pytest.mark.asyncio
+    async def test_reset_experience_keeps_channel_toggles(self, harness):
+        """清空经验不得重置启停开关（issue #281）。
+
+        yaw 通道是安全阀：操作工在 yaw 异常时关掉它只保留 XY 补偿。旧实现
+        reset_experience 未回传 4 个 flag，save_state 默认值 True 把关掉的安全阀
+        静默打开——下一次放置立刻恢复施加已被判定不可信的 yaw 补偿。
+        """
+        await harness.service.start(**_start_kwargs(rounds=1))
+        harness.service.set_layers(global_active=False, tray_active=False, xy_active=False, yaw_active=False)
+
+        state = harness.service.reset_experience()
+
+        # 启停原样保留（旧实现此处 4 项全部变 True）
+        assert state.global_active is False
+        assert state.tray_active is False
+        assert state.xy_active is False
+        assert state.yaw_active is False
+        # 经验确实被清空（本票不改清空语义）
+        assert state.estimator.global_deviation() == CompensationDeviation()
+        assert state.estimator.to_dict()["trays"] == {}
+
+    @pytest.mark.asyncio
+    async def test_reset_experience_keeps_partial_toggles(self, harness):
+        """只关 yaw 的常见现场配置：清空经验后 yaw 仍关、XY 仍开。"""
+        await harness.service.start(**_start_kwargs(rounds=1))
+        harness.service.set_layers(yaw_active=False)
+
+        state = harness.service.reset_experience()
+
+        assert state.yaw_active is False
+        assert state.xy_active is True
+        assert state.global_active is True
+        assert state.tray_active is True
+        global_deviation, tray_deviation = harness.service.compensation_provider("T_RED")
+        assert global_deviation.yaw_deg == pytest.approx(0.0)
+        assert tray_deviation.yaw_deg == pytest.approx(0.0)
 
 
 # ─── 闭环收敛回归（issue #272 核心）：fake 物理一致（z 朝下 + 补偿真实施加） ───

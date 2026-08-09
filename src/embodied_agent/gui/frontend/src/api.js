@@ -41,6 +41,7 @@ export const api = {
   }),
   getMotionProfiles: () => request('GET', '/motion/profiles'),
   getImages: () => request('GET', '/images'),
+  getTaskImagePreview: () => request('GET', '/task-image-preview'),
   cameraSnapshot: () => request('POST', '/camera/snapshot'),
   health: () => request('GET', '/health'),
   eaiBoxTest: (ip, user, password) => request('POST', '/eai_box/test', { ip, user, password }),
@@ -107,6 +108,13 @@ export const api = {
     axis, direction, rotation_step_deg: rotationStepDeg,
   }),
   verticalityConfirm: () => request('POST', '/verticality/session/confirm'),
+  // 工具尖点标定（issue #291）：零自动运动，一切移动都是用户逐次确认的单步点动
+  verticalityTipStart: (sceneConfirmed) => request('POST', '/verticality/session/tip/start', { scene_confirmed: sceneConfirmed }),
+  verticalityTipJog: (axis, direction, translationStepMm, rotationStepDeg) => request('POST', '/verticality/session/tip/jog', {
+    axis, direction, translation_step_mm: translationStepMm, rotation_step_deg: rotationStepDeg,
+  }),
+  verticalityTipPress: () => request('POST', '/verticality/session/tip/press'),
+  verticalityTipConfirm: () => request('POST', '/verticality/session/tip/confirm'),
   verticalityCancel: () => request('POST', '/verticality/session/cancel'),
   verticalityEnd: () => request('POST', '/verticality/session/end'),
   verticalityResolveRecovery: () => request('POST', '/verticality/session/resolve-recovery'),
@@ -143,6 +151,7 @@ export const api = {
   homographyAnchor: () => request('POST', '/calibration/homography/anchor'),
   homographySweep: (index = null) =>
     request('POST', '/calibration/homography/sweep', index === null ? {} : { index }),
+  homographyCancel: () => request('POST', '/calibration/homography/cancel'),
   homographyExclude: (index) => request('POST', '/calibration/homography/exclude', { index }),
   homographyFinish: (anchorZ = null) =>
     request('POST', '/calibration/homography/finish', anchorZ === null ? {} : { anchor_z: anchorZ }),
