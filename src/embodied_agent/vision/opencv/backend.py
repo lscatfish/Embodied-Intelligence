@@ -30,8 +30,8 @@ from embodied_agent.vision.opencv.detector import ColorDetector
 class CalibrationNotReadyError(RuntimeError):
     """标定未就绪。reason 机器可读，路由层据此给引导文案：
 
-    - "uncalibrated"：该观察位（或指定用途文件夹）没有任何标定层 → 引导去九点标定页标定
-    - "layer_not_found"：指定的标定层不存在 → 引导检查层名或标定该层
+    "uncalibrated"：该观察位（或指定用途文件夹）没有任何标定层 → 引导去九点标定页标定
+    "layer_not_found"：指定的标定层不存在 → 引导检查层名或标定该层
 
     purpose（issue #159）：错误发生在哪个用途文件夹作用域，None = 无用途平铺。
     """
