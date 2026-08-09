@@ -37,6 +37,7 @@ from embodied_agent.calibration.compensation import (
     transport_rotation_deg,
     wrap_yaw_deviation_deg,
 )
+from embodied_agent.calibration.compensation_experience import CompensationExperience
 from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
 from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, HomographyCatalog
 from embodied_agent.calibration.placement import resolve_layer_fingerprints
@@ -171,6 +172,9 @@ class PlacementCompensationService:
         self._round_finished.set()
         if marker and self._operation_gate is not None:
             self._operation_gate.acquire("compensation")
+        # 经验状态管家（issue #308）：已发布快照 + 提交锁的唯一拥有者；
+        # 本类不再直接持有/涂改经验状态，变更只能走管家具名窗口
+        self._experience = CompensationExperience(store)
         self.refresh_state()
 
     # ─── 经验读写（provider 热路径只读内存快照） ───
@@ -193,14 +197,13 @@ class PlacementCompensationService:
             ) from exc
 
     def refresh_state(self) -> ExperienceState:
-        """重建经验内存快照（启动/每次学习落盘/启停切换后调用）。"""
+        """标定失效链重载（启动/垂直度标定变更后）：重解析指纹 + 管家从盘重读。"""
         try:
             fingerprints = self.layer_fingerprints()
         except CompensationSessionError:
             fingerprints = {}
-        self._state = self._store.load_state()
         self._fingerprints = fingerprints
-        return self._state
+        return self._experience.reload()
 
     def compensation_provider(self, tray_key: str | None) -> tuple[CompensationDeviation, CompensationDeviation]:
         """robot 热路径读取器：tray_key → 世界系 (ΔC_A, ΔC_B) 偏差。指纹不匹配或层停用给零偏差。
@@ -212,7 +215,7 @@ class PlacementCompensationService:
         安全阀一并关闭。
         """
         zero = CompensationDeviation()
-        state = self._state
+        state = self._experience.current
         if not tray_key or not state.is_bound_to(self._fingerprints):
             return (zero, zero)
         estimator = state.estimator
@@ -226,15 +229,12 @@ class PlacementCompensationService:
     @property
     def board_anchor(self) -> dict[str, SlotObservation] | None:
         """当前板位姿锚点（六槽 constellation）；无锚点返回 None。"""
-        anchor = self._state.board_anchor
+        anchor = self._experience.current.board_anchor
         return None if anchor is None else dict(anchor)
 
     async def set_board_anchor(self, anchor: dict[str, SlotObservation], *, reason: str) -> ExperienceState:
         """锚点建档：学习会话记录 / v3 旧经验首局自举。不动估计值，记审计日志。"""
-        async with self._lock:
-            new_state = self._state.with_board_anchor(anchor)
-            await asyncio.to_thread(self._store.save_state, new_state)
-            self._state = new_state
+        new_state = await self._experience.record_anchor(anchor)
         self._log("compensation_board_anchor", f"板位姿锚点已建档（{reason}，{len(anchor)} 槽）")
         return new_state
 
@@ -242,11 +242,8 @@ class PlacementCompensationService:
         self, transform: BoardTransform, observed_anchor: dict[str, SlotObservation]
     ) -> ExperienceState:
         """板位姿跟随：残差按真实 Δθ 旋转、yaw 偏移累计、锚点更新；持久化 + 审计日志。"""
-        async with self._lock:
-            before = self._state
-            new_state = before.with_board_follow(transform, observed_anchor)
-            await asyncio.to_thread(self._store.save_state, new_state)
-            self._state = new_state
+        before = self._experience.current
+        new_state = await self._experience.apply_board_follow(transform, observed_anchor)
         self._log(
             "compensation_board_follow",
             f"板位姿跟随：平移 ({transform.dx_m * 1000.0:+.1f}, {transform.dy_m * 1000.0:+.1f})mm "
@@ -265,7 +262,7 @@ class PlacementCompensationService:
             yaw_deg=deviation.yaw_deg if state.yaw_active else 0.0,
         )
 
-    def set_layers(
+    async def set_layers(
         self,
         *,
         global_active: bool | None = None,
@@ -273,37 +270,34 @@ class PlacementCompensationService:
         xy_active: bool | None = None,
         yaw_active: bool | None = None,
     ) -> ExperienceState:
-        """启停补偿层与通道（不影响样本数据；指纹沿用经验采集时绑定值）。写审计日志。"""
-        state = self._state
-        before = state.activation_flags()
-        self._store.save_state(
-            state.with_activation(
-                global_active=global_active,
-                tray_active=tray_active,
-                xy_active=xy_active,
-                yaw_active=yaw_active,
-            )
+        """启停补偿层与通道（不影响样本数据；指纹沿用经验采集时绑定值）。写审计日志。
+
+        经管家提交（issue #308）：与学习入账同一把锁序列化，写盘移出事件循环。
+        """
+        before = self._experience.current.activation_flags()
+        new_state = await self._experience.set_activation(
+            global_active=global_active,
+            tray_active=tray_active,
+            xy_active=xy_active,
+            yaw_active=yaw_active,
         )
-        new_state = self.refresh_state()
         after = new_state.activation_flags()
         if after != before:
             self._log("compensation_set_layers", f"补偿层/通道启停变更: {before} → {after}")
         return new_state
 
-    def reset_experience(self) -> ExperienceState:
+    async def reset_experience(self) -> ExperienceState:
         """清空经验（保留会话数据与层/通道启停）；指纹绑定当前标定。写审计日志。
 
         ExperienceState 在重置估计器时保留整套启停标记（issue #281），避免把操作工
         关掉的 yaw 安全阀静默打开；"清空经验"无权代替操作工修改通道决策。
         """
-        state = self._state
-        prior = state.estimator
+        prior = self._experience.current.estimator
         try:
             fingerprints = self.layer_fingerprints()
         except CompensationSessionError:
             fingerprints = {}
-        self._store.save_state(state.reset_for_current_calibration(fingerprints))
-        new_state = self.refresh_state()
+        new_state = await self._experience.reset(fingerprints)
         self._log(
             "compensation_reset_experience",
             f"补偿经验已清空（清前托盘数 {len(prior.to_dict()['trays'])}，全局 {prior.global_deviation().to_dict()}）",
@@ -419,7 +413,7 @@ class PlacementCompensationService:
             raise CompensationSessionError(str(exc), status_code=500, reason="round_failed") from exc
         finally:
             self._round_finished.set()
-        self._advance_or_wait()
+        await self._advance_or_wait()
         return self.session_view()
 
     @logged("placement_compensation")
@@ -444,7 +438,7 @@ class PlacementCompensationService:
             raise CompensationSessionError(str(exc), status_code=500, reason="round_failed") from exc
         finally:
             self._round_finished.set()
-        self._advance_or_wait()
+        await self._advance_or_wait()
         return self.session_view()
 
     @logged("placement_compensation")
@@ -515,11 +509,11 @@ class PlacementCompensationService:
         self._session.error = error
         self._motion = None
 
-    def _advance_or_wait(self) -> None:
+    async def _advance_or_wait(self) -> None:
         session = self._session
         self._record_round_stats()
         if session.round_index >= session.rounds_total:
-            self._finalize()
+            await self._finalize()
         else:
             session.stage = CompensationStage.WAITING_RESET
             self._persist_marker_sync()
@@ -544,7 +538,7 @@ class PlacementCompensationService:
                 level="warning",
             )
 
-    def _finalize(self) -> None:
+    async def _finalize(self) -> None:
         session = self._session
         meta = self._report_meta()
         report = render_session_report(self._samples, meta=meta)
@@ -565,7 +559,7 @@ class PlacementCompensationService:
             "regression": meta["regression"],
         }
         if session.mode == "verify" and meta["verify_verdict"] is not None:
-            state = self._state
+            state = self._experience.current
             self._verdict_history.append(
                 {
                     "finished_at": self._last_report["finished_at"],
@@ -582,11 +576,9 @@ class PlacementCompensationService:
         session.held = False
         self._motion = None
         # 板位姿锚点建档（issue #273）：会话测得的六槽 constellation 随经验落盘，
-        # 作为任务二开局对齐与局中跟随的比对基准
+        # 作为任务二开局对齐与局中跟随的比对基准；经管家提交（issue #308）
         if self._anchor_slots:
-            new_state = self._state.with_board_anchor(self._anchor_slots)
-            self._store.save_state(new_state)
-            self._state = new_state
+            await self._experience.record_anchor(self._anchor_slots)
             self._log("compensation_board_anchor", f"板位姿锚点已建档（学习会话，{len(self._anchor_slots)} 槽）")
         self._log("compensation_complete", f"补偿会话完成（{session.mode}，{len(self._samples)} 样本）")
 
@@ -794,12 +786,14 @@ class PlacementCompensationService:
             )
 
             # 6. 学习：喂"应追加的修正增量"（实测残差的负值，积分进经验，issue #272），
-            # 落盘并刷新 provider 快照；yaw 超上限/框角伪影——XY 照学，yaw 通道保持既有估计
+            # 经管家提交（issue #308）：持久化成功才发布新快照；yaw 超上限/框角伪影——
+            # XY 照学，yaw 通道保持既有估计
             if session.mode == "learn":
-                accepted = self._state.estimator.observe(
+                accepted, _ = await self._experience.record_observation(
                     tray_key,
                     CompensationDeviation(-dx, -dy, -yaw_err if yaw_learnable else 0.0),
                     yaw_measured=yaw_learnable,
+                    fingerprints=self._session_fingerprints,
                 )
                 sample["accepted"] = accepted
                 if yaw_learnable:
@@ -813,11 +807,6 @@ class PlacementCompensationService:
                     )
                 if not accepted:
                     self._log("compensation_reject", f"{block_color}→{tray_color} 偏差超拒收半径，不入经验")
-                await asyncio.to_thread(
-                    self._store.save_state,
-                    self._state.for_session_checkpoint(self._session_fingerprints),
-                )
-                self.refresh_state()
             else:
                 sample["accepted"] = False
             self._samples.append(sample)
@@ -858,7 +847,7 @@ class PlacementCompensationService:
 
     def session_view(self) -> dict[str, Any]:
         session = self._session
-        state = self._state
+        state = self._experience.current
         estimator = state.estimator
         global_dev = estimator.global_deviation()
         delta_t_mean = None

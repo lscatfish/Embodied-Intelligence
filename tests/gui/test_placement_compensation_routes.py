@@ -42,11 +42,11 @@ class StubService:
         self.calls.append(("dismiss",))
         return {"stage": "idle"}
 
-    def set_layers(self, *, global_active=None, tray_active=None, xy_active=None, yaw_active=None):
+    async def set_layers(self, *, global_active=None, tray_active=None, xy_active=None, yaw_active=None):
         self.calls.append(("set_layers", global_active, tray_active, xy_active, yaw_active))
         return ExperienceState.empty()
 
-    def reset_experience(self):
+    async def reset_experience(self):
         self.calls.append(("reset_experience",))
         return ExperienceState.empty()
 

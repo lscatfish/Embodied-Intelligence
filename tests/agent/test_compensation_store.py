@@ -34,7 +34,7 @@ class TestExperience:
 
     def test_save_and_load_round_trip(self, store):
         estimator = CompensationEstimator(tray_alpha=0.4)
-        estimator.observe("T_RED", CompensationDeviation(dx_m=-0.002, dy_m=0.001, yaw_deg=-0.8))
+        estimator, _ = estimator.observed("T_RED", CompensationDeviation(dx_m=-0.002, dy_m=0.001, yaw_deg=-0.8))
         fingerprints = {"source": "aaa", "tray_floor": "bbb", "tray_block_top": "ccc"}
         store.save_state(ExperienceState(fingerprints, True, False, True, False, estimator))
         state = store.load_state()
@@ -49,7 +49,7 @@ class TestExperience:
     def test_state_changes_return_new_snapshot_and_preserve_fingerprint_semantics(self):
         source = {"source": "old"}
         estimator = CompensationEstimator()
-        estimator.observe("T_RED", CompensationDeviation(dx_m=-0.002))
+        estimator, _ = estimator.observed("T_RED", CompensationDeviation(dx_m=-0.002))
         state = ExperienceState(source, True, True, True, True, estimator)
         source["source"] = "mutated"
 
@@ -158,7 +158,7 @@ class TestBoardAnchor:
     def test_v3_experience_loads_with_empty_anchor_and_preserves_estimator(self, store):
         """v3 旧经验（无锚点字段）加载不清零不备份：锚点为空、yaw 偏移为零，经验保留。"""
         estimator = CompensationEstimator()
-        estimator.observe("T_RED", CompensationDeviation(dx_m=-0.002, dy_m=0.001, yaw_deg=-0.8))
+        estimator, _ = estimator.observed("T_RED", CompensationDeviation(dx_m=-0.002, dy_m=0.001, yaw_deg=-0.8))
         payload = ExperienceState({"source": "aaa"}, True, True, True, True, estimator).to_payload()
         payload["schema_version"] = 3
         store.root.mkdir(parents=True)
@@ -172,7 +172,7 @@ class TestBoardAnchor:
 
     def test_anchor_and_yaw_offset_round_trip(self, store):
         estimator = CompensationEstimator()
-        estimator.observe("T_RED", CompensationDeviation(dx_m=0.001))
+        estimator, _ = estimator.observed("T_RED", CompensationDeviation(dx_m=0.001))
         state = ExperienceState({"source": "aaa"}, True, True, True, True, estimator).with_board_anchor(self._anchor())
         store.save_state(state)
         loaded = store.load_state()
@@ -182,7 +182,7 @@ class TestBoardAnchor:
     def test_with_board_follow_rotates_residuals_by_true_angle(self):
         """板绑定跟随：XY 残差按真实 Δθ 旋转，yaw 残差不变，锚点更新，yaw 偏移累计。"""
         estimator = CompensationEstimator()
-        estimator.observe("T_RED", CompensationDeviation(dx_m=0.002, dy_m=0.0, yaw_deg=1.5))
+        estimator, _ = estimator.observed("T_RED", CompensationDeviation(dx_m=0.002, dy_m=0.0, yaw_deg=1.5))
         state = ExperienceState({}, True, True, True, True, estimator).with_board_anchor(self._anchor())
 
         observed = {
@@ -204,7 +204,7 @@ class TestBoardAnchor:
 
     def test_reset_clears_anchor_and_yaw_offset(self):
         estimator = CompensationEstimator()
-        estimator.observe("T_RED", CompensationDeviation(dx_m=0.002))
+        estimator, _ = estimator.observed("T_RED", CompensationDeviation(dx_m=0.002))
         state = ExperienceState({}, True, True, True, True, estimator).with_board_anchor(self._anchor())
         followed = state.with_board_follow(
             BoardTransform(dx_m=0.0, dy_m=0.0, rotation_deg=10.0, inlier_count=6, rms_residual_m=0.0),
