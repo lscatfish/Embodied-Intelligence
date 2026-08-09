@@ -236,6 +236,7 @@ class VisionService:
         import shutil
         from contextlib import suppress
         from pathlib import Path
+        from uuid import uuid4
 
         src = await self.capture_task_card()
         if not src:
@@ -246,13 +247,18 @@ class VisionService:
             suffix = ".jpeg"
         dst_dir = Path(dest_dir)
         dst_path = dst_dir / f"_preview{suffix}"
+        temporary = dst_path.with_name(f".{dst_path.name}.{uuid4().hex}.tmp")
 
         def _replace() -> None:
-            # 清掉旧的另一扩展名预览文件，避免 _preview.jpeg/_preview.jpg 并存留旧图
-            for stale in dst_dir.glob("_preview.*"):
-                if stale != dst_path:
-                    stale.unlink(missing_ok=True)
-            shutil.copyfile(src_path, dst_path)
+            try:
+                shutil.copyfile(src_path, temporary)
+                temporary.replace(dst_path)
+                # 新图发布后再清旧扩展名，避免拍照期间正在显示的预览提前失效。
+                for stale in dst_dir.glob("_preview.*"):
+                    if stale != dst_path:
+                        stale.unlink(missing_ok=True)
+            finally:
+                temporary.unlink(missing_ok=True)
 
         await asyncio.to_thread(_replace)
         if src_path != dst_path:
