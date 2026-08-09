@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import shutil
+import threading
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -55,6 +58,42 @@ class TestCapturePreview:
         await vision.capture_preview(str(tmp_path))
 
         assert (tmp_path / "_preview.jpeg").read_bytes() == b"\xff\xd8\xff-img-v2"
+
+    @pytest.mark.asyncio
+    async def test_copy_does_not_expose_partial_preview(self, tmp_path, monkeypatch):
+        """新图复制期间，公开路径只能读取到完整旧图。"""
+        vm = MagicMock()
+        src = tmp_path / "00_20260731120000003.jpeg"
+        new_image = b"\xff\xd8\xff-new-image\xff\xd9"
+        src.write_bytes(new_image)
+        vm.capture_task_card = AsyncMock(return_value=str(src))
+        vision = VisionService(vm, MagicMock(), WorldState())
+        preview = tmp_path / "_preview.jpeg"
+        old_image = b"\xff\xd8\xff-old-image\xff\xd9"
+        preview.write_bytes(old_image)
+        copy_started = threading.Event()
+        finish_copy = threading.Event()
+
+        def slow_copyfile(source, destination):
+            data = source.read_bytes()
+            with open(destination, "wb") as stream:
+                stream.write(data[:4])
+                stream.flush()
+                copy_started.set()
+                assert finish_copy.wait(timeout=2)
+                stream.write(data[4:])
+            return destination
+
+        monkeypatch.setattr(shutil, "copyfile", slow_copyfile)
+        task = asyncio.create_task(vision.capture_preview(str(tmp_path)))
+        try:
+            assert await asyncio.to_thread(copy_started.wait, 2)
+            assert preview.read_bytes() == old_image
+        finally:
+            finish_copy.set()
+            await task
+
+        assert preview.read_bytes() == new_image
 
     @pytest.mark.asyncio
     async def test_jpg_source_keeps_jpg_suffix_and_cleans_stale_variant(self, tmp_path):
