@@ -66,6 +66,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 ```
 cli.py                       Click 命令入口（embodied-agent：speech pc/eai-bridge、debug vm/robot 等子命令）
 config.py                    统一配置层 AppConfig（.env 加载：IP/端口/阈值/运动参数集中管理）
+config_committer.py          配置事务管家 ConfigCommitter：.env 更新的唯一入口（验证→diff→按分类表热应用→全成才原子落盘+换内存，issue #309）
 runtime_config.py            统一现场配置包初始化、一次性旧数据迁移与完整性校验
 atomic_io.py                 共享原子 JSON 持久化（临时文件写入、fsync、原子替换与可选写后校验）
 motion/configuration.py      36 项运动动作目录、档案分配不可变快照、超档确认与原子持久化；由 MotionManager 与六类 flow 接入全部生产运动边界
