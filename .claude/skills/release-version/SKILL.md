@@ -66,6 +66,8 @@ disable-model-invocation: true
 
 5. **创建方式**：创建 PR **前**先确认 `building` 已推送（`git push origin building`，确保发布 commit 在远端），再创建为 draft（`gh pr create --draft --base main --head building`），审阅 body 后再 mark ready。`gh pr create --head` 读的是远端分支，本地未推送的 commit 不会进 PR。
 
+6. **@ 全体成员**：在 PR body 末尾 @ 所有相关协作者或团队（如 `@username1 @username2` 或 `@org/team-name`），确保发布范围与变更摘要被团队充分知悉。
+
 ## 合并 PR
 
 1. 审阅 PR body 后由 draft 转 ready。
