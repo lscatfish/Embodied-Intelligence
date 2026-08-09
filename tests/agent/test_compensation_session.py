@@ -486,6 +486,28 @@ class TestFailureHandling:
         assert harness.store.load_session_marker() is None
 
 
+class TestPersistFailureKeepsOldExperience:
+    """issue #308 验收：学习落盘失败时已发布快照不变，provider 热路径仍返回旧经验。"""
+
+    @pytest.mark.asyncio
+    async def test_learn_save_failure_keeps_provider_on_old_experience(self, harness, monkeypatch):
+        await harness.service.start(**_start_kwargs(rounds=1))  # 正常学一轮，经验已落盘发布
+        await harness.service.dismiss()
+        before_global, before_tray = harness.service.compensation_provider("T_RED")
+        assert before_global.dx_m != 0.0  # 已有生效经验
+
+        def boom(_state):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(harness.store, "save_state", boom)
+        with pytest.raises(CompensationSessionError):
+            await harness.service.start(**_start_kwargs(rounds=1))  # 下轮首次入账即写盘失败
+
+        after_global, after_tray = harness.service.compensation_provider("T_RED")
+        assert after_global == before_global
+        assert after_tray == before_tray
+
+
 class TestProviderFingerprints:
     @pytest.mark.asyncio
     async def test_fingerprint_change_disables_compensation(self, harness):
@@ -499,12 +521,12 @@ class TestProviderFingerprints:
     @pytest.mark.asyncio
     async def test_layer_toggle(self, harness):
         await harness.service.start(**_start_kwargs(rounds=1))
-        harness.service.set_layers(global_active=False)
+        await harness.service.set_layers(global_active=False)
         global_dev, tray_dev = harness.service.compensation_provider("T_RED")
         assert global_dev == CompensationDeviation()
         # T_RED 自身经验为 0（块2 顶着全局层收敛），托盘残差 = 0 − 全局 = +1mm
         assert tray_dev.dx_m == pytest.approx(0.001)
-        harness.service.set_layers(global_active=True, tray_active=False)
+        await harness.service.set_layers(global_active=True, tray_active=False)
         global_dev, _ = harness.service.compensation_provider("T_RED")
         assert global_dev.dx_m == pytest.approx(-0.001)
 
@@ -782,7 +804,7 @@ class TestSessionGuards:
         assert sample["yaw_status"] == "skipped_frame_guard"
         # 闭环动力学（issue #272）：轮 1 T_RED 顶着全局层收敛、yaw 经验为 0；
         # 守卫挡住伪影（无守卫时 yaw 会被 +1.6° 伪误差拽到 +0.8°），XY 照常积分
-        estimator = harness.service._state.estimator
+        estimator = harness.service.refresh_state().estimator
         assert estimator.combined("T_RED").yaw_deg == pytest.approx(0.0, abs=1e-9)
         assert estimator.combined("T_RED").dx_m == pytest.approx(-0.001, abs=1e-9)
 
@@ -877,11 +899,11 @@ class TestChannelToggles:
     async def test_channel_toggles_mask_provider(self, harness):
         await harness.service.start(**_start_kwargs(rounds=1))
         # 闭环动力学（issue #272）：轮 1 后全局层 = 两托盘均值 (−1mm, −0.7°)
-        harness.service.set_layers(yaw_active=False)
+        await harness.service.set_layers(yaw_active=False)
         global_dev, _ = harness.service.compensation_provider("T_RED")
         assert global_dev.dx_m == pytest.approx(-0.001)
         assert global_dev.yaw_deg == pytest.approx(0.0)
-        harness.service.set_layers(yaw_active=True, xy_active=False)
+        await harness.service.set_layers(yaw_active=True, xy_active=False)
         global_dev, _ = harness.service.compensation_provider("T_RED")
         assert global_dev.dx_m == pytest.approx(0.0)
         assert global_dev.yaw_deg == pytest.approx(-0.7)
@@ -895,41 +917,25 @@ class TestChannelToggles:
 
     @pytest.mark.asyncio
     async def test_reset_experience_keeps_channel_toggles(self, harness):
-        """清空经验不得重置启停开关（issue #281）。
+        """清空经验不得重置启停开关（issue #281 服务层接线回归）。
 
         yaw 通道是安全阀：操作工在 yaw 异常时关掉它只保留 XY 补偿。旧实现
         reset_experience 未回传 4 个 flag，save_state 默认值 True 把关掉的安全阀
-        静默打开——下一次放置立刻恢复施加已被判定不可信的 yaw 补偿。
+        静默打开。状态迁移语义本身由 CompensationExperience interface 测试覆盖，
+        本用例只保留服务层接线的薄断言。
         """
         await harness.service.start(**_start_kwargs(rounds=1))
-        harness.service.set_layers(global_active=False, tray_active=False, xy_active=False, yaw_active=False)
+        await harness.service.set_layers(global_active=False, tray_active=False, xy_active=False, yaw_active=False)
 
-        state = harness.service.reset_experience()
+        state = await harness.service.reset_experience()
 
         # 启停原样保留（旧实现此处 4 项全部变 True）
-        assert state.global_active is False
-        assert state.tray_active is False
-        assert state.xy_active is False
-        assert state.yaw_active is False
-        # 经验确实被清空（本票不改清空语义）
-        assert state.estimator.global_deviation() == CompensationDeviation()
-        assert state.estimator.to_dict()["trays"] == {}
-
-    @pytest.mark.asyncio
-    async def test_reset_experience_keeps_partial_toggles(self, harness):
-        """只关 yaw 的常见现场配置：清空经验后 yaw 仍关、XY 仍开。"""
-        await harness.service.start(**_start_kwargs(rounds=1))
-        harness.service.set_layers(yaw_active=False)
-
-        state = harness.service.reset_experience()
-
-        assert state.yaw_active is False
-        assert state.xy_active is True
-        assert state.global_active is True
-        assert state.tray_active is True
-        global_deviation, tray_deviation = harness.service.compensation_provider("T_RED")
-        assert global_deviation.yaw_deg == pytest.approx(0.0)
-        assert tray_deviation.yaw_deg == pytest.approx(0.0)
+        assert state.activation_flags() == {
+            "global_active": False,
+            "tray_active": False,
+            "xy_active": False,
+            "yaw_active": False,
+        }
 
 
 # ─── 闭环收敛回归（issue #272 核心）：fake 物理一致（z 朝下 + 补偿真实施加） ───

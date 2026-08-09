@@ -169,23 +169,29 @@ class CompensationEstimator:
     reject_radius_m: float = 0.02
     _trays: dict[str, CompensationDeviation] = field(default_factory=dict, repr=False)
 
-    def observe(self, tray_key: str, measured: CompensationDeviation, *, yaw_measured: bool = True) -> bool:
-        """纳入一次复检修正增量（残差负值）；残差模超拒收半径返回 False 且不改变经验。
+    def observed(
+        self, tray_key: str, measured: CompensationDeviation, *, yaw_measured: bool = True
+    ) -> tuple[CompensationEstimator, bool]:
+        """誊写式入账（issue #308）：返回（新估计器, 是否收下），本实例一个字不动。
+
+        残差模超拒收半径时原样返回自身与 False。全系统不存在涂改已生效账的操作——
+        学习只能领新账，由 CompensationExperience 持久化成功后一次性发布。
 
         yaw_measured=False（框角缺失/读数不可信）时只积分 XY，yaw 通道保持既有估计。
         """
         if measured.magnitude_m() > self.reject_radius_m:
-            return False
+            return self, False
         normalized = CompensationDeviation(
             dx_m=measured.dx_m, dy_m=measured.dy_m, yaw_deg=wrap_yaw_deviation_deg(measured.yaw_deg)
         )
-        current = self._trays.get(tray_key)
+        trays = dict(self._trays)
+        current = trays.get(tray_key)
         if current is None:
-            self._trays[tray_key] = (
+            trays[tray_key] = (
                 normalized if yaw_measured else CompensationDeviation(dx_m=normalized.dx_m, dy_m=normalized.dy_m)
             )
         else:
-            self._trays[tray_key] = CompensationDeviation(
+            trays[tray_key] = CompensationDeviation(
                 dx_m=current.dx_m + self.tray_alpha * normalized.dx_m,
                 dy_m=current.dy_m + self.tray_alpha * normalized.dy_m,
                 yaw_deg=(
@@ -194,7 +200,9 @@ class CompensationEstimator:
                     else current.yaw_deg
                 ),
             )
-        return True
+        estimator = CompensationEstimator(tray_alpha=self.tray_alpha, reject_radius_m=self.reject_radius_m)
+        estimator._trays = trays
+        return estimator, True
 
     def global_deviation(self) -> CompensationDeviation:
         if not self._trays:
