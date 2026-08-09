@@ -157,6 +157,16 @@ class TestWaypointCRUD:
         assert resp.json()["ok"] is True
         assert "to_delete" not in gui.waypoints.list_all()
 
+    def test_pin_waypoint(self, client, gui):
+        resp = client.post("/api/waypoints/pin", json={"name": "home", "pinned": True})
+        assert resp.status_code == 200
+        assert resp.json() == {"ok": True, "name": "home", "pinned": True}
+        assert gui.waypoints.list_all()["home"]["pinned"] is True
+
+    def test_pin_missing_waypoint_returns_404(self, client):
+        resp = client.post("/api/waypoints/pin", json={"name": "ghost", "pinned": True})
+        assert resp.status_code == 404
+
 
 class TestTextCommand:
     """POST /api/text_command：后台执行，HTTP 立即返回。"""

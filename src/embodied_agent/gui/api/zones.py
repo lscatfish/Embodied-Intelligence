@@ -27,6 +27,7 @@ def create_zone_router(gui: GuiServer) -> APIRouter:
                     "key": key,
                     "label": (all_waypoints.get(key) or {}).get("note") or key,
                     "pose": all_waypoints.get(key),
+                    "pinned": bool((all_waypoints.get(key) or {}).get("pinned", False)),
                     "needs_calibration": key in CALIB_ZONE_KEYS,
                 }
                 for key in ZONE_KEYS

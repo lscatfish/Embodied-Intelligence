@@ -17,9 +17,20 @@ def _wp(
     qy: float = 0.0,
     qz: float = 0.0,
     note: str = "",
+    pinned: bool = False,
 ) -> dict:
     """构造点位字典，避免每行重复写字段名。"""
-    return {"x": x, "y": y, "z": z, "qw": qw, "qx": qx, "qy": qy, "qz": qz, "note": note}
+    return {
+        "x": x,
+        "y": y,
+        "z": z,
+        "qw": qw,
+        "qx": qx,
+        "qy": qy,
+        "qz": qz,
+        "note": note,
+        "pinned": pinned,
+    }
 
 
 DEFAULT_WAYPOINTS: dict[str, dict] = {
@@ -51,7 +62,10 @@ class WaypointManager:
 
     def _load(self) -> dict:
         if self._path.exists():
-            return json.loads(self._path.read_text(encoding="utf-8"))
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+            for waypoint in data.values():
+                waypoint.setdefault("pinned", False)
+            return data
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._path.write_text(json.dumps(DEFAULT_WAYPOINTS, ensure_ascii=False, indent=2), encoding="utf-8")
         # 深拷贝：dict() 浅拷贝会让内层点位 dict 与 DEFAULT_WAYPOINTS 共享引用，
@@ -68,6 +82,7 @@ class WaypointManager:
         return RobotPose(x=wp["x"], y=wp["y"], z=wp["z"], qw=wp["qw"], qx=wp["qx"], qy=wp["qy"], qz=wp["qz"])
 
     def set(self, name: str, pose: RobotPose, note: str = "") -> None:
+        previous = self._waypoints.get(name, {})
         self._waypoints[name] = {
             "x": pose.x,
             "y": pose.y,
@@ -76,13 +91,24 @@ class WaypointManager:
             "qx": pose.qx,
             "qy": pose.qy,
             "qz": pose.qz,
-            "note": note or self._waypoints.get(name, {}).get("note", ""),
+            "note": note or previous.get("note", ""),
+            "pinned": bool(previous.get("pinned", False)),
         }
         self.save()
 
     def create(self, name: str, note: str = "") -> None:
         if name not in self._waypoints:
-            self._waypoints[name] = {"x": 0, "y": 0, "z": 0, "qw": 0, "qx": 0, "qy": 0, "qz": 0, "note": note}
+            self._waypoints[name] = {
+                "x": 0,
+                "y": 0,
+                "z": 0,
+                "qw": 0,
+                "qx": 0,
+                "qy": 0,
+                "qz": 0,
+                "note": note,
+                "pinned": False,
+            }
             self.save()
 
     def delete(self, name: str) -> None:
@@ -96,6 +122,13 @@ class WaypointManager:
         if name not in self._waypoints:
             raise KeyError(name)
         self._waypoints[name]["note"] = note
+        self.save()
+
+    def set_pinned(self, name: str, pinned: bool) -> None:
+        """设置点位是否在快捷前往列表中置顶。"""
+        if name not in self._waypoints:
+            raise KeyError(name)
+        self._waypoints[name]["pinned"] = bool(pinned)
         self.save()
 
     def list_all(self) -> dict:

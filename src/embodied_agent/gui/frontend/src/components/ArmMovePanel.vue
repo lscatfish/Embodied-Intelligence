@@ -63,28 +63,16 @@
           </div>
         </div>
 
-        <!-- 键盘说明 -->
-        <details class="kbd-help">
-          <summary>{{ $t('debugView.arm.kbdHelp') }}</summary>
-          <p class="kbd-hint">{{ $t('debugView.arm.kbdHint') }}</p>
-          <ul class="kbd-list">
-            <li><kbd>W</kbd>/<kbd>S</kbd> -> X+ / X-</li>
-            <li><kbd>A</kbd>/<kbd>D</kbd> -> Y- / Y+</li>
-            <li><kbd>Q</kbd>/<kbd>E</kbd> -> Z+ / Z-</li>
-            <li><kbd>U</kbd>/<kbd>O</kbd> -> Roll- / Roll+</li>
-            <li><kbd>I</kbd>/<kbd>K</kbd> -> Pitch+ / Pitch-</li>
-            <li><kbd>J</kbd>/<kbd>L</kbd> -> Yaw- / Yaw+</li>
-          </ul>
-        </details>
-
         <!-- 点位快捷 -->
-        <div class="waypoints" v-if="!compact">
+        <div class="waypoints">
           <select v-model="wpName">
-            <option v-for="w in waypoints" :key="w.key" :value="w.key">{{ w.note }}</option>
+            <option v-for="w in waypoints" :key="w.key" :value="w.key">{{ w.pinned ? '★ ' : '' }}{{ w.note }}</option>
           </select>
           <button @click="goto">{{ $t('debugView.arm.goto') }}</button>
-          <input v-model="saveName" :placeholder="$t('debugView.arm.saveName')" />
-          <button @click="save">{{ $t('debugView.arm.save') }}</button>
+          <template v-if="!compact">
+            <input v-model="saveName" :placeholder="$t('debugView.arm.saveName')" />
+            <button @click="save">{{ $t('debugView.arm.save') }}</button>
+          </template>
         </div>
 
         <!-- 拍照预览（全量模式放左栏底部；compact 模式放右栏，见下） -->
@@ -183,8 +171,8 @@ export default {
   name: 'ArmMovePanel',
   components: { ArmSnapshot },
   props: {
-    // 精简模式（标定页嵌入）：只显示 位姿/滑块/jog/键盘说明/拍照预览；
-    // 软限幅、点位、手动位姿、终端、快捷命令留在调试页（全量模式）
+    // 精简模式（标定页嵌入）：保留位姿/滑块/jog/点位前往/拍照预览；
+    // 软限幅、点位保存、手动位姿、终端、快捷命令留在调试页（全量模式）
     compact: { type: Boolean, default: false },
   },
   data() {
@@ -220,8 +208,8 @@ export default {
     window.addEventListener('keyup', this.onKeyup)
     window.addEventListener('blur', this.stopJog)
     document.addEventListener('visibilitychange', this.onVisibility)
+    this.loadWaypoints()
     if (!this.compact) {
-      this.loadWaypoints()
       this.loadLimits()
     }
   },
@@ -247,7 +235,9 @@ export default {
     async loadWaypoints() {
       try {
         const res = await api.getWaypoints()
-        this.waypoints = Object.entries(res).map(([k, v]) => ({ key: k, note: v.note || k }))
+        this.waypoints = Object.entries(res)
+          .map(([k, v]) => ({ key: k, note: v.note || k, pinned: !!v.pinned }))
+          .sort((a, b) => Number(b.pinned) - Number(a.pinned))
         if (this.waypoints.length && !this.wpName) this.wpName = this.waypoints[0].key
       } catch (e) { /* 忽略 */ }
     },
@@ -308,7 +298,7 @@ export default {
     },
     onVisibility() { if (document.hidden) this.stopJog() },
     async goto() {
-      try { await api.debugArmGoto(this.wpName); this.show(true, this.$t('debugView.arm.gotoOk', { name: this.wpName })) }
+      try { await api.gotoWaypoint(this.wpName); this.show(true, this.$t('debugView.arm.gotoOk', { name: this.wpName })) }
       catch (e) { this.show(false, String(e)) }
     },
     async save() {
@@ -401,11 +391,6 @@ h3 { font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; g
 .pad button:hover { background: #2563eb; }
 .pad button:active { background: #1d4ed8; }
 .pad button small { position: absolute; top: 2px; right: 4px; font-size: 10px; opacity: .7; }
-.kbd-help { margin-bottom: 12px; font-size: 13px; }
-.kbd-help summary { cursor: pointer; color: #2563eb; }
-.kbd-hint { color: #6b7280; font-size: 12px; margin: 6px 0; }
-.kbd-list { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
-.kbd-list kbd { background: #f3f4f6; border: 1px solid #d1d5db; border-radius: 3px; padding: 1px 5px; font-size: 11px; font-family: monospace; }
 .waypoints { display: flex; gap: 6px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
 .waypoints select, .waypoints input { padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; }
 .waypoints input { flex: 1; min-width: 120px; }

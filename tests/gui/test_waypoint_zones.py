@@ -77,6 +77,19 @@ class TestWaypointNoteUpdate:
         assert resp.status_code == 404
 
 
+class TestWaypointPinUpdate:
+    """点位置顶状态持久化并返回结构化结果。"""
+
+    def test_pin_and_unpin(self, client):
+        c, gui = client
+        resp = c.post("/api/waypoints/pin", json={"name": "spare_1", "pinned": True})
+        assert resp.status_code == 200
+        assert gui.waypoints.list_all()["spare_1"]["pinned"] is True
+        resp = c.post("/api/waypoints/pin", json={"name": "spare_1", "pinned": False})
+        assert resp.status_code == 200
+        assert gui.waypoints.list_all()["spare_1"]["pinned"] is False
+
+
 class TestCalibDetectParams:
     """识别测试：新入参 waypoint+layer 透传；旧入参 zone 兼容映射；错误三分。"""
 

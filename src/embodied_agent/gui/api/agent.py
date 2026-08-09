@@ -35,6 +35,11 @@ class WaypointNoteRequest(BaseModel):
     note: str
 
 
+class WaypointPinRequest(BaseModel):
+    name: str
+    pinned: bool
+
+
 class TextCommandRequest(BaseModel):
     text: str
 
@@ -107,6 +112,14 @@ def create_agent_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         except KeyError:
             raise HTTPException(status_code=404, detail=f"点位 {req.name} 不存在") from None
         return {"ok": True}
+
+    @router.post("/waypoints/pin")
+    async def pin_waypoint(req: WaypointPinRequest):
+        try:
+            gui.waypoints.set_pinned(req.name, req.pinned)
+        except KeyError:
+            raise HTTPException(status_code=404, detail=f"点位 {req.name} 不存在") from None
+        return {"ok": True, "name": req.name, "pinned": req.pinned}
 
     @router.post("/text_command")
     async def text_command(req: TextCommandRequest):
