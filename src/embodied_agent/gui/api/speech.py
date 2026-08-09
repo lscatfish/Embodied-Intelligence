@@ -14,6 +14,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from embodied_agent.config_committer import ConfigApplyError, ConfigPatchError, ConfigPersistError
 from embodied_agent.gui.ops import speech_box_env, speech_env
 from embodied_agent.gui.server import GuiServer
 
@@ -101,10 +102,11 @@ def create_speech_router(gui: GuiServer) -> APIRouter:
 
     @router.post("/speech/inference-location")
     async def inference_location_update(req: InferenceLocationRequest):
-        """切换推理位置：持久化配置 + 本地服务生命周期自动跟随 + SpeechClient 热更新。
+        """切换推理位置：先确保目标服务可用，再提交配置事务（issue #309）。
 
-        - 切盒子端推理：先探测盒子 /health，未就绪则拒绝并提示先部署；
-        - 切 PC 端推理：启动本地语音服务（用户显式操作触发，主服务启动不自动拉起）。
+        - 切 PC 端：先启动本地语音服务，起不来则配置不动（仍指向盒子）；
+        - 切盒子端：先探测盒子 /health，未就绪拒绝；提交后再停本地服务
+          （停失败无害，本地服务闲置而已）。
         """
         config = gui.config
         if req.location == "box":
@@ -123,23 +125,34 @@ def create_speech_router(gui: GuiServer) -> APIRouter:
             new_url = PC_SPEECH_URL
             box_ip = config.speech_box_ip
 
-        config.update(
-            {
-                "speech_inference_location": req.location,
-                "speech_box_ip": box_ip,
-                "speech_url": new_url,
-            }
-        )
-        config.save()
-
-        if req.location == "box":
-            await asyncio.to_thread(gui.speech_service.stop)
-        else:
-            await asyncio.to_thread(gui.speech_service.start)
-        await gui.apply_config({"speech_url"})
+        patch = {
+            "speech_inference_location": req.location,
+            "speech_box_ip": box_ip,
+            "speech_url": new_url,
+        }
+        try:
+            if req.location == "box":
+                await gui.commit_config(patch)
+                stopped = await asyncio.to_thread(gui.speech_service.stop)
+                if not stopped.get("ok"):
+                    result_msg = f"；本地服务停止失败（{stopped.get('msg')}），可手动停止"
+                else:
+                    result_msg = ""
+            else:
+                started = await asyncio.to_thread(gui.speech_service.start)
+                if not started.get("ok"):
+                    raise HTTPException(status_code=500, detail=f"本地语音服务启动失败，配置未变更: {started.get('msg')}")
+                await gui.commit_config(patch)
+                result_msg = ""
+        except ConfigPatchError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ConfigApplyError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except ConfigPersistError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
 
         label = "盒子端推理" if req.location == "box" else "PC 端推理"
-        return {"ok": True, "location": req.location, "speech_url": new_url, "msg": f"已切换为{label}"}
+        return {"ok": True, "location": req.location, "speech_url": new_url, "msg": f"已切换为{label}{result_msg}"}
 
     @router.get("/speech/env")
     async def speech_env_get():

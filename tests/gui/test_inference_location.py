@@ -37,8 +37,18 @@ def config(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def gui(config):
-    return GuiServer(config)
+def gui(config, tmp_path):
+    from embodied_agent.config_committer import ConfigCommitter
+
+    server = GuiServer(config)
+    server.set_config_committer(
+        ConfigCommitter(
+            config,
+            env_path=tmp_path / ".env",
+            appliers={"ai": AsyncMock(), "speech": AsyncMock(), "vision": AsyncMock(), "robot": AsyncMock()},
+        )
+    )
+    return server
 
 
 @pytest.fixture
@@ -64,12 +74,6 @@ class TestInferenceLocationGet:
 
 
 class TestInferenceLocationSwitch:
-    def _set_orchestrator(self, gui):
-        orchestrator = MagicMock()
-        orchestrator.apply_config = AsyncMock(return_value=[])
-        gui.set_orchestrator(orchestrator)
-        return orchestrator
-
     @patch("embodied_agent.gui.api.speech._box_health", new_callable=AsyncMock)
     def test_switch_to_box_rejected_when_not_ready(self, mock_health, client, gui):
         mock_health.return_value = {"ok": False, "ready": False, "msg": "不可达"}
@@ -85,10 +89,9 @@ class TestInferenceLocationSwitch:
         gui.speech_service.stop.assert_not_called()
 
     @patch("embodied_agent.gui.api.speech._box_health", new_callable=AsyncMock)
-    def test_switch_to_box_stops_local_and_hot_applies(self, mock_health, client, gui):
+    def test_switch_to_box_commits_then_stops_local(self, mock_health, client, gui):
         mock_health.return_value = {"ok": True, "ready": True, "msg": "已就绪"}
         gui.speech_service.stop = MagicMock(return_value={"ok": True})
-        orchestrator = self._set_orchestrator(gui)
 
         resp = client.post("/api/speech/inference-location", json={"location": "box", "box_ip": "10.0.0.5"})
 
@@ -100,12 +103,23 @@ class TestInferenceLocationSwitch:
         assert gui.config.speech_box_ip == "10.0.0.5"
         assert gui.config.speech_url == "http://10.0.0.5:8765"
         gui.speech_service.stop.assert_called_once()
-        orchestrator.apply_config.assert_awaited_once()
-        assert orchestrator.apply_config.call_args[0][0] == {"speech_url"}
+
+    @patch("embodied_agent.gui.api.speech._box_health", new_callable=AsyncMock)
+    def test_switch_to_box_stop_failure_still_ok(self, mock_health, client, gui):
+        """提交成功后停本地服务失败无害：配置已指向盒子，仅提示手动停止。"""
+        mock_health.return_value = {"ok": True, "ready": True, "msg": "已就绪"}
+        gui.speech_service.stop = MagicMock(return_value={"ok": False, "msg": "端口仍被占用"})
+
+        resp = client.post("/api/speech/inference-location", json={"location": "box", "box_ip": "10.0.0.5"})
+
+        data = resp.json()
+        assert resp.status_code == 200
+        assert data["ok"] is True
+        assert "停止失败" in data["msg"]
+        assert gui.config.speech_url == "http://10.0.0.5:8765"
 
     def test_switch_to_pc_starts_local(self, client, gui):
         gui.speech_service.start = MagicMock(return_value={"ok": True})
-        orchestrator = self._set_orchestrator(gui)
         gui.config.speech_inference_location = "box"
         gui.config.speech_box_ip = "10.0.0.5"
         gui.config.speech_url = "http://10.0.0.5:8765"
@@ -118,7 +132,19 @@ class TestInferenceLocationSwitch:
         assert gui.config.speech_inference_location == "pc"
         assert gui.config.speech_url == "http://127.0.0.1:8765"
         gui.speech_service.start.assert_called_once()
-        orchestrator.apply_config.assert_awaited_once()
+
+    def test_switch_to_pc_start_failure_keeps_config(self, client, gui):
+        """场景 4 修复（issue #309）：本地服务起不来 → 配置不动，仍指向盒子。"""
+        gui.speech_service.start = MagicMock(return_value={"ok": False, "msg": "30s 内未绑定端口"})
+        gui.config.speech_inference_location = "box"
+        gui.config.speech_box_ip = "10.0.0.5"
+        gui.config.speech_url = "http://10.0.0.5:8765"
+
+        resp = client.post("/api/speech/inference-location", json={"location": "pc", "box_ip": ""})
+
+        assert resp.status_code == 500
+        assert gui.config.speech_inference_location == "box"
+        assert gui.config.speech_url == "http://10.0.0.5:8765"
 
     def test_switch_to_box_requires_ip(self, client):
         resp = client.post("/api/speech/inference-location", json={"location": "box", "box_ip": "  "})

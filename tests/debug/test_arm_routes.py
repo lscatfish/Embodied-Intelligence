@@ -77,6 +77,15 @@ def _make_client(*, connected=True, pose=None, waypoints=None, gate=None):
     config = AppConfig(_env_file=None)
     # 实例级 save 打桩（绕开 pydantic __setattr__ 限制）：POST /limits 不落盘
     object.__setattr__(config, "save", MagicMock())
+    # 真实配置管家（热应用目标全 mock；z_lower_m 是读 live 字段不会触碰它们）
+    from embodied_agent.config_committer import ConfigCommitter
+
+    committer = ConfigCommitter(
+        config,
+        env_path="unused.env",
+        appliers={"ai": AsyncMock(), "speech": AsyncMock(), "vision": AsyncMock(), "robot": AsyncMock()},
+    )
+    gui.commit_config = committer.commit
     app = FastAPI()
     app.include_router(create_debug_router(gui, config))
     return TestClient(app), gui, config

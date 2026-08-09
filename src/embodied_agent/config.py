@@ -6,6 +6,8 @@ from pathlib import Path
 
 from pydantic_settings import BaseSettings
 
+from embodied_agent.atomic_io import write_text_atomic
+
 # 配置面板分组渲染顺序（issue #227：标定/日志字面交换，标定垫底）。
 # 中文键即配置面板分组名，locale 翻译表 configPanel.groups.* 与设计文档须与之对齐。
 # to_groups() 按此顺序返回；新增分组须同时登记到此元组。
@@ -101,10 +103,11 @@ class AppConfig(BaseSettings):
     waypoint_file: str = "./runtime_config/waypoints.json"
 
     def save(self, path: str | Path = ".env") -> None:
-        """将当前配置写回 .env（持久化）。
+        """将当前配置写回 .env（原子持久化，issue #309）。
 
         只更新本类字段对应的行，原样保留未知行与注释（如 AUBO_SPEECH_* 语音
-        子系统配置），不再全量重写文件。
+        子系统配置），不再全量重写文件。临时文件 + fsync + replace，断电/崩溃
+        不留半截文件。
         """
         path = Path(path)
         known = {key.upper(): str(value) for key, value in self.model_dump().items()}
@@ -125,14 +128,7 @@ class AppConfig(BaseSettings):
                     lines.append(line)
         # 文件里还没有的字段追加到末尾
         lines.extend(f"{key}={value}" for key, value in known.items() if key not in written)
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-    def update(self, data: dict) -> None:
-        """GUI 调用：批量更新字段，立即生效。"""
-        for key, value in data.items():
-            if hasattr(self, key):
-                field_type = type(getattr(self, key))
-                setattr(self, key, field_type(value))
+        write_text_atomic(path, "\n".join(lines) + "\n")
 
     def to_groups(self) -> dict[str, dict]:
         """按分组返回配置（供 GUI 渲染）。

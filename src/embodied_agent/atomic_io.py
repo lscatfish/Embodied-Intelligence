@@ -16,24 +16,39 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 from uuid import uuid4
 
 
-def write_json(path: Path, data: Any) -> None:
-    """原子写 JSON。父目录按需创建；异常时不留半截目标文件。"""
+def _atomic_write(path: Path, write: Callable[[TextIO], None]) -> None:
+    """同目录临时文件 → flush → fsync → replace 原子替换 → finally 清理残留。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
     try:
         with temporary.open("w", encoding="utf-8", newline="\n") as stream:
-            json.dump(data, stream, ensure_ascii=False, indent=2, sort_keys=True)
-            stream.write("\n")
+            write(stream)
             stream.flush()
             os.fsync(stream.fileno())
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def write_json(path: Path, data: Any) -> None:
+    """原子写 JSON。父目录按需创建；异常时不留半截目标文件。"""
+
+    def _write(stream: TextIO) -> None:
+        json.dump(data, stream, ensure_ascii=False, indent=2, sort_keys=True)
+        stream.write("\n")
+
+    _atomic_write(path, _write)
+
+
+def write_text_atomic(path: Path, content: str) -> None:
+    """原子写纯文本（.env 等非 JSON 现场文件，issue #309）；落盘语义同 write_json。"""
+    _atomic_write(path, lambda stream: stream.write(content))
 
 
 def write_json_verified(path: Path, data: Any, *, error_message: str) -> None:
@@ -49,4 +64,4 @@ def write_json_verified(path: Path, data: Any, *, error_message: str) -> None:
         raise OSError(error_message)
 
 
-__all__ = ["write_json", "write_json_verified"]
+__all__ = ["write_json", "write_json_verified", "write_text_atomic"]

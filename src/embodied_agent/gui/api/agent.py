@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.config import AppConfig
+from embodied_agent.config_committer import ConfigApplyError, ConfigPatchError, ConfigPersistError
 from embodied_agent.gui.server import GuiServer
 
 
@@ -53,11 +54,15 @@ def create_agent_router(gui: GuiServer, config: AppConfig) -> APIRouter:
 
     @router.post("/config")
     async def update_config(req: ConfigUpdateRequest):
-        changed = {key for key, value in req.data.items() if str(getattr(config, key, None)) != str(value)}
-        config.update(req.data)
-        config.save()
-        restart_required = await gui.apply_config(changed)
-        return {"ok": True, "restart_required": restart_required}
+        try:
+            result = await gui.commit_config(req.data)
+        except ConfigPatchError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ConfigApplyError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except ConfigPersistError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return {"ok": True, "restart_required": list(result.restart_required)}
 
     @router.get("/waypoints")
     async def get_waypoints():

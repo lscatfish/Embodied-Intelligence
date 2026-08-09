@@ -36,9 +36,19 @@ def config(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def gui(config):
-    """构造 GuiServer（不启动 orchestrator）。"""
-    return GuiServer(config)
+def gui(config, tmp_path):
+    """构造 GuiServer（不启动 orchestrator）；配置管家带 mock 热应用接线。"""
+    from embodied_agent.config_committer import ConfigCommitter
+
+    server = GuiServer(config)
+    server.set_config_committer(
+        ConfigCommitter(
+            config,
+            env_path=tmp_path / ".env",
+            appliers={"ai": AsyncMock(), "speech": AsyncMock(), "vision": AsyncMock(), "robot": AsyncMock()},
+        )
+    )
+    return server
 
 
 @pytest.fixture
@@ -102,33 +112,23 @@ class TestConfigEndpoint:
         assert resp.status_code == 200
         assert "warnings" not in resp.json()
 
-    def test_restart_required_only_for_changed_keys(self, client, gui, config):
-        """只有真正变化的字段才触发 restart_required（vision_backend 变了才提示重启）。"""
-        orchestrator = MagicMock()
-        orchestrator.apply_config = AsyncMock(return_value=["vision_backend"])
-        gui.set_orchestrator(orchestrator)
-
-        # 改 vision_backend → 应触发 restart
+    def test_restart_required_only_for_changed_keys(self, client):
+        """需重启字段（分类表判定）显式返回；变更字段才出现在 restart_required。"""
         resp = client.post("/api/config", json={"data": {"vision_backend": "opencv"}})
         assert resp.status_code == 200
-        data = resp.json()
-        assert data["restart_required"] == ["vision_backend"]
-        # apply_config 收到的 changed_keys 应包含 vision_backend
-        called_keys = orchestrator.apply_config.call_args[0][0]
-        assert "vision_backend" in called_keys
+        assert resp.json()["restart_required"] == ["vision_backend"]
 
-    def test_no_restart_when_value_unchanged(self, client, gui, config):
-        """原样保存（值未变）不应触发 restart_required。"""
-        orchestrator = MagicMock()
-        orchestrator.apply_config = AsyncMock(return_value=[])
-        gui.set_orchestrator(orchestrator)
-
-        # 发送当前值（不变）→ changed 为空集 → apply_config 收到空集
+    def test_no_restart_when_value_unchanged(self, client, config):
+        """原样保存（值未变）不触发热应用也不报重启。"""
         current_backend = config.vision_backend
         resp = client.post("/api/config", json={"data": {"vision_backend": current_backend}})
         assert resp.status_code == 200
-        called_keys = orchestrator.apply_config.call_args[0][0]
-        assert "vision_backend" not in called_keys
+        assert resp.json()["restart_required"] == []
+
+    def test_unknown_field_rejected_400(self, client):
+        """未知字段整批拒绝（issue #309：旧实现静默忽略）。"""
+        resp = client.post("/api/config", json={"data": {"not_a_field": 1}})
+        assert resp.status_code == 400
 
 
 class TestWaypointCRUD:
