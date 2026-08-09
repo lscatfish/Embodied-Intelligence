@@ -13,6 +13,21 @@
 ### Fixed
 *（待下次发布整理）*
 
+## [0.6.3] - 2026-08-09
+
+### Added
+- 新增 Pull Request 模板（PR #319）。
+
+### Changed
+- 任务二工作区 aggregate 收编 WorldState 与板跟随提交顺序（issue #311，PR #317）。
+- 落槽测量收编进 VisionService，补偿会话退出 concrete backend（issue #310，PR #314）。
+- `.env` 更新收编为事务型配置管家 ConfigCommitter（issue #309，PR #313）。
+- 补偿经验状态收编为事务型管家 module CompensationExperience（issue #308，PR #312）。
+- 修正 CONTEXT.md 标定根目录为 `runtime_config/`（对齐 ADR 0004，PR #307）。
+
+### Fixed
+- 修复 issue 298 点位快捷前往与置顶（PR #318）。
+
 ## [0.6.2] - 2026-08-09
 
 ### Added
