@@ -17,6 +17,25 @@
         <input type="checkbox" v-model="forceModels" /> {{ $t('eaiBoxPanel.forceModels') }}
       </label>
     </div>
+    <div class="service-states">
+      <div class="service-state">
+        <span class="runtime-dot" :class="runtimeClass(serviceStates.bridge)"></span>
+        <span>{{ $t('eaiBoxPanel.bridgeService') }}</span>
+        <strong>{{ runtimeText(serviceStates.bridge) }}</strong>
+        <span v-if="serviceStates.bridge.enabled" class="enabled">{{ $t('eaiBoxPanel.enabled') }}</span>
+      </div>
+      <div class="service-state">
+        <span class="runtime-dot" :class="runtimeClass(serviceStates.speech)"></span>
+        <span>{{ $t('eaiBoxPanel.speechService') }}</span>
+        <strong>{{ runtimeText(serviceStates.speech) }}</strong>
+        <span v-if="serviceStates.speech.enabled" class="enabled">{{ $t('eaiBoxPanel.enabled') }}</span>
+      </div>
+      <div class="route-state" :class="{ mismatch: hasRuntimeSnapshot && !routingMatches }">
+        {{ $t('eaiBoxPanel.appliedRoute') }}:
+        <strong>{{ savedInferenceLocation === 'box' ? $t('speechServicePanel.locationBox') : $t('speechServicePanel.locationPc') }}</strong>
+        <span v-if="hasRuntimeSnapshot">{{ routingMatches ? $t('eaiBoxPanel.routeConnected') : $t('eaiBoxPanel.routeMismatch') }}</span>
+      </div>
+    </div>
     <div class="actions">
       <button @click="test" :disabled="loading">{{ $t('eaiBoxPanel.test') }}</button>
       <button @click="deploy" :disabled="loading" class="primary">{{ loading ? $t('eaiBoxPanel.deploying') : $t('eaiBoxPanel.deploy') }}</button>
@@ -47,6 +66,7 @@ export default {
   name: 'EaiBoxPanel',
   props: {
     inferenceLocation: { type: String, required: true },
+    savedInferenceLocation: { type: String, required: true },
   },
   emits: ['select-inference-location'],
   data() {
@@ -58,6 +78,10 @@ export default {
       result: {},
       loading: false,
       forceModels: false,
+      serviceStates: {
+        bridge: { active: null, enabled: null },
+        speech: { active: null, enabled: null },
+      },
       // bridge 是 PC 语音服务的硬外设（无重连循环）：PC 服务不在就崩溃循环。
       // 提示用户依赖并提供手动连带启动入口，不静默代劳（issue #122）
       pcSpeechMissing: false,
@@ -73,6 +97,17 @@ export default {
     deploymentPackage() {
       return this.inferenceLocation === 'box' ? 'speech' : 'bridge'
     },
+    hasRuntimeSnapshot() {
+      return this.serviceStates.bridge.active !== null || this.serviceStates.speech.active !== null
+    },
+    routingMatches() {
+      const expected = this.savedInferenceLocation === 'box' ? 'speech' : 'bridge'
+      const active = ['bridge', 'speech'].filter((name) => this.serviceStates[name].active)
+      return active.length === 1 && active[0] === expected
+    },
+  },
+  async mounted() {
+    if (this.password) await this.status()
   },
   methods: {
     selectPackage(event) {
@@ -100,14 +135,48 @@ export default {
       }
     },
     async start() {
-      this.result = await api.eaiBoxStart(this.ip, this.user, this.password, this.deploymentPackage)
-      if (this.deploymentPackage === 'bridge') await this.checkPcSpeech()
+      this.loading = true
+      try {
+        this.consumeServiceResult(await api.eaiBoxStart(this.ip, this.user, this.password, this.deploymentPackage))
+        if (this.deploymentPackage === 'bridge') await this.checkPcSpeech()
+      } finally {
+        this.loading = false
+      }
     },
-    async stop() { this.result = await api.eaiBoxStop(this.ip, this.user, this.password, this.deploymentPackage) },
+    async stop() {
+      this.loading = true
+      try {
+        this.consumeServiceResult(await api.eaiBoxStop(this.ip, this.user, this.password, this.deploymentPackage))
+      } finally {
+        this.loading = false
+      }
+    },
     async status() {
-      this.result = await api.eaiBoxStatus(this.ip, this.user, this.password, this.deploymentPackage)
-      // 后端在非 active 且 PC 语音服务未运行时带 waiting_pc_speech 标记
-      this.pcSpeechMissing = !!this.result.waiting_pc_speech
+      this.loading = true
+      try {
+        this.consumeServiceResult(await api.eaiBoxStatus(this.ip, this.user, this.password, this.deploymentPackage))
+        // 后端在非 active 且 PC 语音服务未运行时带 waiting_pc_speech 标记
+        this.pcSpeechMissing = !!this.result.waiting_pc_speech
+      } finally {
+        this.loading = false
+      }
+    },
+    consumeServiceResult(result) {
+      this.result = result
+      if (result.services) {
+        this.serviceStates = {
+          bridge: { ...result.services.bridge },
+          speech: { ...result.services.speech },
+        }
+      }
+    },
+    runtimeClass(state) {
+      if (state.active === null) return 'unknown'
+      return state.active ? 'active' : 'inactive'
+    },
+    runtimeText(state) {
+      if (state.active === null) return this.$t('eaiBoxPanel.unknown')
+      return state.active ? this.$t('eaiBoxPanel.running') : this.$t('eaiBoxPanel.stopped')
     },
     async checkPcSpeech() {
       try {
@@ -140,6 +209,15 @@ h3 { font-size: 14px; margin-bottom: 8px; }
 .fields label { font-size: 13px; color: #555; display: flex; align-items: center; gap: 6px; }
 .fields input { padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; width: 160px; }
 .fields select { padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; background: #fff; }
+.service-states { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin: 2px 0 10px; font-size: 12px; color: #4b5563; }
+.service-state, .route-state { display: flex; align-items: center; gap: 6px; min-height: 24px; }
+.runtime-dot { width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }
+.runtime-dot.active { background: #16a34a; }
+.runtime-dot.inactive { background: #dc2626; }
+.enabled { color: #2563eb; }
+.route-state { margin-left: auto; padding-left: 12px; border-left: 1px solid #d1d5db; }
+.route-state > span { color: #15803d; }
+.route-state.mismatch > span { color: #b91c1c; font-weight: 600; }
 .force-models { font-size: 13px; color: #555; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .actions button { padding: 5px 14px; background: #3b82f6; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }

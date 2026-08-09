@@ -208,7 +208,7 @@
     }
   },
   "speechServicePanel": {
-    "title": "PC 语音服务",
+    "title": "语音推理服务",
     "url": "服务地址",
     "start": "启动",
     "stop": "停止",
@@ -230,12 +230,14 @@
     "locationPc": "PC 端推理",
     "locationBox": "盒子端推理",
     "boxIp": "盒子 IP",
-    "applyLocation": "切换",
+    "applyLocation": "应用",
     "applyingLocation": "切换中…",
-    "locationFail": "切换失败: "
+    "locationFail": "切换失败: ",
+    "appliedLocation": "已应用",
+    "pendingLocation": "有未应用更改"
   },
   "eaiBoxPanel": {
-    "title": "AI 盒子音频桥接（EAI_BOX）",
+    "title": "AI 盒子语音服务（EAI_BOX）",
     "ip": "IP",
     "user": "用户名",
     "password": "密码",
@@ -253,7 +255,16 @@
     "package": "部署目标",
     "packageBridge": "音频桥（PC 端推理）",
     "packageSpeech": "盒子端推理包",
-    "forceModels": "强制重传模型"
+    "forceModels": "强制重传模型",
+    "bridgeService": "音频桥",
+    "speechService": "盒端语音",
+    "running": "运行中",
+    "stopped": "已停止",
+    "unknown": "未查询",
+    "enabled": "已启用",
+    "appliedRoute": "已应用推理",
+    "routeConnected": "已接入 Agent",
+    "routeMismatch": "未接入 Agent"
   },
   "eaiBoxEnvPanel": {
     "title": "EAI_BOX 配置",
