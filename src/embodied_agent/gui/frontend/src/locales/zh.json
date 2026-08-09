@@ -56,6 +56,8 @@
       "title": "当前工作",
       "instructionProgress": "第 {step}/{total} 条指令",
       "plannedTotal": "共 {total} 条指令",
+      "currentInstruction": "当前指令：将{block_color}方块放到{tray_color}托盘",
+      "currentSubstep": "当前小动作：{action}",
       "tasks": {
         "task": "任务",
         "task1": "任务一",

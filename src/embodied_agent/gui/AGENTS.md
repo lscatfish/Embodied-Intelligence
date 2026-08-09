@@ -31,7 +31,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 ### 首页当前任务图片流（issue #294 / #299 / #301）
 
 - `HomeView.vue` 在挂载时通过 `api.getTaskImagePreview()` 恢复包含 `activity` 的快照，并监听 `task_image.snapshot` / `task_image.upsert` / `task_image.activity`，按会话与 revision 合并图片和当前工作增量；`ImagePreview.vue` 接收该会话，左侧显示当前原图与 canvas 框，右侧显示本轮图片历史和检测详情。默认跟随最新图片；人工选择历史项后暂停跟随，点击“回到最新”恢复，但顶部始终显示实时工作状态而非历史图片对应阶段。
-- `ImagePreview.vue` 顶部状态栏横跨大图与历史栏，按稳定 `activity.code` / `params` 在前端提供中英文业务动作，任务二显示当前指令 `step/total` 和进度条，并显示最近一次跳过原因。`completed` / `failed` / `stopped` 终态保留在本轮会话快照中，直到下一任务创建新会话；旧的独立 `TaskProgress.vue` 已删除，首页不再同时维护第二套进度状态。
+- `ImagePreview.vue` 顶部状态栏横跨大图与历史栏，按稳定 `activity.code` / `params` 在前端提供中英文业务动作。任务二进入单条装配指令后，在明确的指令内动作集合期间，主行持续显示“当前指令：将{block_color}方块放到{tray_color}托盘”及 `step/total`，下方独立显示随 `activity.code` 变化的“当前小动作”；返回原点、`completed` / `failed` / `stopped` 终态以及建图、复述等非指令内阶段仍使用原来的单行动作，禁止挂住上一条指令。该分层只属于前端展示，不增加后端状态或业务回调。终态保留在本轮会话快照中，直到下一任务创建新会话；最近一次跳过原因仍单独显示。旧的独立 `TaskProgress.vue` 已删除，首页不再同时维护第二套进度状态。
 - 当前工作状态由 `TaskImagePresentationService` 在 GUI 展示层只读投影既有 agent、motion、AI 与 speech 结构化日志、Agent 状态迁移、既有任务二进度及视觉图片阶段；`GuiServer.push_log` / `push_state` / `push_progress` 仅把原有事件交给该服务消费，不修改任务对象、装配步骤或运动流程的业务调用顺序，也不向业务调用前后插入状态回调。
 - 每次 Agent 任务启动都会替换为新会话，旧会话记录不再出现在首页；任务结束后本轮记录保留到下一次任务启动。首页空闲时显示等待状态，不从 `/api/images` 或图片目录混入标定、调试或旧任务图片。
 - 展示旁路复用同一次 OpenCV 已有 CAPTURE 和检测证据，不触发额外检测，也不影响定位、消歧、放置确认或异常语义。`detections` 的像素证据包含原检测的 `corners_px`、中心、面积、角度等字段，并增补 `color`、`selection`（`selected` / `candidate` / `excluded`）和 `reason`；单色定位检测的像素证据缺少 `color` 时，`TaskImagePresentationService` 从对应 `TaskImageStage` 的颜色字段补齐，阶段也没有颜色时使用“目标”，前端仍保留同口径显示兜底，禁止向用户显示 `undefined`。
