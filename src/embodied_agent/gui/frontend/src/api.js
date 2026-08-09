@@ -29,6 +29,7 @@ export const api = {
   gotoWaypoint: (name) => request('POST', '/waypoints/goto', { name }),
   deleteWaypoint: (name) => request('DELETE', `/waypoints/${name}`),
   updateWaypointNote: (name, note) => request('POST', '/waypoints/note', { name, note }),
+  pinWaypoint: (name, pinned) => request('POST', '/waypoints/pin', { name, pinned }),
   textCommand: (text) => request('POST', '/text_command', { text }),
   abortTask: () => request('POST', '/task/abort'),
   precheck: () => request('POST', '/precheck'),

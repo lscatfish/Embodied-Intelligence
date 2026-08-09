@@ -46,6 +46,7 @@
               </a>
             </td>
             <td class="actions">
+              <button :disabled="busy" @click="onTogglePin(z.key, z.pinned)">{{ z.pinned ? $t('calib.unpin') : $t('calib.pin') }}</button>
               <button :disabled="busy" @click="onGotoZone(z.key)">{{ $t('calib.goto') }}</button>
               <button :disabled="busy" @click="onSaveZone(z.key)">{{ $t('calib.save') }}</button>
               <button v-if="editingNote !== z.key" :disabled="busy" @click="startEditNote(z.key, z.label)">{{ $t('calib.rename') }}</button>
@@ -81,6 +82,7 @@
             </template>
             <td v-else colspan="3" class="dim">{{ $t('calib.unset') }}</td>
             <td class="actions">
+              <button :disabled="busy" @click="onTogglePin(wp.name, wp.pinned)">{{ wp.pinned ? $t('calib.unpin') : $t('calib.pin') }}</button>
               <button :disabled="busy" @click="onGotoWp(wp.name)">{{ $t('calib.goto') }}</button>
               <button :disabled="busy" @click="onCaptureWp(wp.name)">{{ $t('calib.save') }}</button>
               <button v-if="editingNote !== wp.name" :disabled="busy" @click="startEditNote(wp.name, wp.note)">{{ $t('calib.rename') }}</button>
@@ -224,6 +226,13 @@ export default {
     async onGotoWp(name) {
       if (!window.confirm(this.$t('calib.confirmGoto'))) return
       await this.run(async () => { await api.gotoWaypoint(name) })
+    },
+    async onTogglePin(name, pinned) {
+      await this.run(async () => {
+        await api.pinWaypoint(name, !pinned)
+        await this.loadWaypoints()
+        await this.loadZones()
+      })
     },
     async onCaptureWp(name) {
       await this.run(async () => {
