@@ -8,12 +8,12 @@
     </div>
     <div class="fields">
       <label>{{ $t('eaiBoxPanel.package') }}
-        <select v-model="package">
+        <select :value="deploymentPackage" @change="selectPackage">
           <option value="bridge">{{ $t('eaiBoxPanel.packageBridge') }}</option>
           <option value="speech">{{ $t('eaiBoxPanel.packageSpeech') }}</option>
         </select>
       </label>
-      <label v-if="package === 'speech'" class="force-models">
+      <label v-if="deploymentPackage === 'speech'" class="force-models">
         <input type="checkbox" v-model="forceModels" /> {{ $t('eaiBoxPanel.forceModels') }}
       </label>
     </div>
@@ -45,6 +45,10 @@ import { api } from '../api.js'
 
 export default {
   name: 'EaiBoxPanel',
+  props: {
+    inferenceLocation: { type: String, required: true },
+  },
+  emits: ['select-inference-location'],
   data() {
     // 凭据持久化到 localStorage：切页面/刷新不丢（仅局域网调试用途）
     return {
@@ -53,8 +57,6 @@ export default {
       password: localStorage.getItem('eaiBox.password') || '',
       result: {},
       loading: false,
-      // 部署目标：bridge（音频桥，PC 端推理）| speech（盒子端推理包）；默认跟随推理位置
-      package: 'bridge',
       forceModels: false,
       // bridge 是 PC 语音服务的硬外设（无重连循环）：PC 服务不在就崩溃循环。
       // 提示用户依赖并提供手动连带启动入口，不静默代劳（issue #122）
@@ -67,22 +69,21 @@ export default {
     user(v) { localStorage.setItem('eaiBox.user', v) },
     password(v) { localStorage.setItem('eaiBox.password', v) },
   },
-  async mounted() {
-    // 部署按钮跟着推理位置走：PC 端推理 → 部署音频桥；盒子端推理 → 部署盒子端推理包
-    try {
-      const loc = await api.getInferenceLocation()
-      this.package = loc.location === 'box' ? 'speech' : 'bridge'
-    } catch (e) {
-      console.warn('load inference location failed:', e)
-    }
+  computed: {
+    deploymentPackage() {
+      return this.inferenceLocation === 'box' ? 'speech' : 'bridge'
+    },
   },
   methods: {
+    selectPackage(event) {
+      this.$emit('select-inference-location', event.target.value === 'speech' ? 'box' : 'pc')
+    },
     async test() { this.result = await api.eaiBoxTest(this.ip, this.user, this.password) },
     async deploy() {
       this.loading = true
       this.result = { msg: this.$t('eaiBoxPanel.deployWait'), steps: [] }
       try {
-        await api.eaiBoxDeploy(this.ip, this.user, this.password, this.package, this.forceModels)
+        await api.eaiBoxDeploy(this.ip, this.user, this.password, this.deploymentPackage, this.forceModels)
         // 部署在后台执行：轮询进度，步骤随部署推进实时渲染
         for (;;) {
           await new Promise((r) => setTimeout(r, 1500))
@@ -99,12 +100,12 @@ export default {
       }
     },
     async start() {
-      this.result = await api.eaiBoxStart(this.ip, this.user, this.password, this.package)
-      if (this.package === 'bridge') await this.checkPcSpeech()
+      this.result = await api.eaiBoxStart(this.ip, this.user, this.password, this.deploymentPackage)
+      if (this.deploymentPackage === 'bridge') await this.checkPcSpeech()
     },
-    async stop() { this.result = await api.eaiBoxStop(this.ip, this.user, this.password, this.package) },
+    async stop() { this.result = await api.eaiBoxStop(this.ip, this.user, this.password, this.deploymentPackage) },
     async status() {
-      this.result = await api.eaiBoxStatus(this.ip, this.user, this.password, this.package)
+      this.result = await api.eaiBoxStatus(this.ip, this.user, this.password, this.deploymentPackage)
       // 后端在非 active 且 PC 语音服务未运行时带 waiting_pc_speech 标记
       this.pcSpeechMissing = !!this.result.waiting_pc_speech
     },

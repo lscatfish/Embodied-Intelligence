@@ -7,11 +7,28 @@
     <ImagePreview :session="imageSession" />
     <ConfigPanel :groups="configGroups" @save="onSaveConfig" />
     <PrecheckPanel :items="precheckItems" @run="onPrecheck" />
-    <SpeechServicePanel />
+    <SpeechServicePanel
+      v-if="inferenceLocationLoaded"
+      :inference-location="inferenceLocation"
+      :saved-inference-location="savedInferenceLocation"
+      :speech-box-ip="speechBoxIp"
+      :saved-speech-box-ip="savedSpeechBoxIp"
+      @select-inference-location="selectInferenceLocation"
+      @update:speech-box-ip="speechBoxIp = $event"
+      @location-applied="applyInferenceLocation"
+      @location-reverted="revertInferenceLocation"
+    />
     <NetworkPanel :interfaces="hostIps" @refresh="refreshHostIps" />
-    <div class="row">
-      <EaiBoxPanel />
-      <EaiBoxEnvPanel :hostIps="hostIps" />
+    <div v-if="inferenceLocationLoaded" class="row">
+      <EaiBoxPanel
+        :inference-location="inferenceLocation"
+        @select-inference-location="selectInferenceLocation"
+      />
+      <EaiBoxEnvPanel
+        :hostIps="hostIps"
+        :inference-location="inferenceLocation"
+        @select-inference-location="selectInferenceLocation"
+      />
     </div>
   </div>
 </template>
@@ -40,6 +57,11 @@ export default {
       configGroups: {},
       precheckItems: [],
       hostIps: [],
+      inferenceLocation: 'pc',
+      savedInferenceLocation: 'pc',
+      speechBoxIp: '',
+      savedSpeechBoxIp: '',
+      inferenceLocationLoaded: false,
     }
   },
   mounted() {
@@ -58,6 +80,7 @@ export default {
       socket.on(event, handler)
     }
     this.loadConfig()
+    this.loadInferenceLocation()
     this.loadTaskImages()
     this.refreshHostIps()
   },
@@ -68,6 +91,29 @@ export default {
   },
   methods: {
     async loadConfig() { this.configGroups = await api.getConfig() },
+    async loadInferenceLocation() {
+      try {
+        const res = await api.getInferenceLocation()
+        this.applyInferenceLocation({ location: res.location, boxIp: res.box_ip || '' })
+      } catch (e) {
+        console.warn('load inference location failed:', e)
+      } finally {
+        this.inferenceLocationLoaded = true
+      }
+    },
+    selectInferenceLocation(location) {
+      this.inferenceLocation = location
+    },
+    applyInferenceLocation({ location, boxIp }) {
+      this.inferenceLocation = location
+      this.savedInferenceLocation = location
+      this.speechBoxIp = boxIp
+      this.savedSpeechBoxIp = boxIp
+    },
+    revertInferenceLocation() {
+      this.inferenceLocation = this.savedInferenceLocation
+      this.speechBoxIp = this.savedSpeechBoxIp
+    },
     async loadTaskImages() {
       try { this.applyImageSnapshot(await api.getTaskImagePreview()) } catch { this.imageSession = null }
     },

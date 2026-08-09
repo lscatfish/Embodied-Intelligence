@@ -6,13 +6,13 @@
     </h3>
     <div class="field">
       <label>{{ $t('speechServicePanel.inferenceLocation') }}</label>
-      <select v-model="location" :disabled="applying" class="location-select">
+      <select v-model="locationDraft" :disabled="applying" class="location-select">
         <option value="pc">{{ $t('speechServicePanel.locationPc') }}</option>
         <option value="box">{{ $t('speechServicePanel.locationBox') }}</option>
       </select>
       <label class="box-ip">{{ $t('speechServicePanel.boxIp') }}</label>
-      <input v-model="boxIp" :disabled="applying || location !== 'box'" placeholder="192.168.0.197" />
-      <button class="save-btn" @click="applyLocation" :disabled="applying || location === savedLocation">
+      <input v-model="boxIpDraft" :disabled="applying || locationDraft !== 'box'" placeholder="192.168.0.197" />
+      <button class="save-btn" @click="applyLocation" :disabled="applying || !locationDirty">
         {{ applying ? $t('speechServicePanel.applyingLocation') : $t('speechServicePanel.applyLocation') }}
       </button>
     </div>
@@ -29,7 +29,7 @@
       <button class="save-btn" @click="saveEngine" :disabled="loading || wakeupEngine === savedEngine">{{ $t('speechServicePanel.save') }}</button>
     </div>
     <div class="actions">
-      <button class="start-btn" @click="start" :disabled="loading || status.running || location === 'box'">{{ $t('speechServicePanel.start') }}</button>
+      <button class="start-btn" @click="start" :disabled="loading || status.running || locationDraft === 'box'">{{ $t('speechServicePanel.start') }}</button>
       <button class="stop-btn" @click="stop" :disabled="loading || !status.running">{{ $t('speechServicePanel.stop') }}</button>
       <button @click="loadStatus" :disabled="loading">{{ $t('speechServicePanel.refresh') }}</button>
     </div>
@@ -42,6 +42,13 @@ import { api } from '../api.js'
 
 export default {
   name: 'SpeechServicePanel',
+  props: {
+    inferenceLocation: { type: String, required: true },
+    savedInferenceLocation: { type: String, required: true },
+    speechBoxIp: { type: String, default: '' },
+    savedSpeechBoxIp: { type: String, default: '' },
+  },
+  emits: ['select-inference-location', 'update:speech-box-ip', 'location-applied', 'location-reverted'],
   data() {
     return {
       speechUrl: '',
@@ -51,19 +58,27 @@ export default {
       wakeupEngine: 'azure',
       savedEngine: 'azure',
       readiness: { azure: true, kws: true },
-      location: 'pc',
-      savedLocation: 'pc',
-      boxIp: '',
       applying: false,
     }
   },
   async mounted() {
     await this.loadConfig()
-    await this.loadLocation()
     await this.loadStatus()
     await this.loadSpeechEnv()
   },
   computed: {
+    locationDraft: {
+      get() { return this.inferenceLocation },
+      set(value) { this.$emit('select-inference-location', value) },
+    },
+    boxIpDraft: {
+      get() { return this.speechBoxIp },
+      set(value) { this.$emit('update:speech-box-ip', value) },
+    },
+    locationDirty() {
+      if (this.locationDraft !== this.savedInferenceLocation) return true
+      return this.locationDraft === 'box' && this.boxIpDraft.trim() !== this.savedSpeechBoxIp.trim()
+    },
     statusText() {
       if (this.status.ready) return this.$t('speechServicePanel.ready')
       if (this.status.running) return this.$t('speechServicePanel.running')
@@ -82,17 +97,6 @@ export default {
         console.warn('load speech config failed:', e)
       }
     },
-    async loadLocation() {
-      try {
-        const res = await api.getInferenceLocation()
-        this.location = res.location
-        this.savedLocation = res.location
-        this.boxIp = res.box_ip || ''
-        if (!this.speechUrl && res.speech_url) this.speechUrl = res.speech_url
-      } catch (e) {
-        console.warn('load inference location failed:', e)
-      }
-    },
     async loadStatus() {
       this.loading = true
       try {
@@ -107,18 +111,18 @@ export default {
     async applyLocation() {
       this.applying = true
       try {
-        const res = await api.updateInferenceLocation(this.location, this.boxIp)
+        const res = await api.updateInferenceLocation(this.locationDraft, this.boxIpDraft)
         this.show(res.ok, res.ok ? res.msg : res.msg || this.$t('speechServicePanel.locationFail'))
         if (res.ok) {
-          this.savedLocation = res.location
+          this.$emit('location-applied', { location: res.location, boxIp: res.box_ip })
           this.speechUrl = res.speech_url
         } else {
-          this.location = this.savedLocation
+          this.$emit('location-reverted')
         }
         await this.loadStatus()
       } catch (e) {
         this.show(false, this.$t('speechServicePanel.locationFail') + e)
-        this.location = this.savedLocation
+        this.$emit('location-reverted')
       } finally {
         this.applying = false
       }
@@ -162,7 +166,7 @@ export default {
       try {
         const envRes = await api.updateSpeechEnv(this.wakeupEngine)
         this.savedEngine = this.wakeupEngine
-        if (this.status.running && this.location === 'pc') {
+        if (this.status.running && this.inferenceLocation === 'pc') {
           let text = this.$t('speechServicePanel.restartConfirm')
           if (!this.readiness[this.wakeupEngine]) {
             text = this.$t('speechServicePanel.restartWarnMissing') + '\n' + text
@@ -176,7 +180,7 @@ export default {
           }
         }
         // 盒子端推理：后端已把引擎同步进 speech_dist/.env，提示需重部署/重启盒子服务生效
-        this.show(true, this.location === 'box' && envRes.msg ? envRes.msg : this.$t('speechServicePanel.saved'))
+        this.show(true, this.inferenceLocation === 'box' && envRes.msg ? envRes.msg : this.$t('speechServicePanel.saved'))
       } catch (e) {
         this.show(false, this.$t('speechServicePanel.saveFailed') + ': ' + e)
       } finally {

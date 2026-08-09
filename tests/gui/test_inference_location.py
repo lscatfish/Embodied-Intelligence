@@ -99,6 +99,7 @@ class TestInferenceLocationSwitch:
         assert resp.status_code == 200
         assert data["ok"] is True
         assert data["location"] == "box"
+        assert data["box_ip"] == "10.0.0.5"
         assert gui.config.speech_inference_location == "box"
         assert gui.config.speech_box_ip == "10.0.0.5"
         assert gui.config.speech_url == "http://10.0.0.5:8765"
@@ -129,6 +130,7 @@ class TestInferenceLocationSwitch:
         data = resp.json()
         assert resp.status_code == 200
         assert data["ok"] is True
+        assert data["box_ip"] == "10.0.0.5"
         assert gui.config.speech_inference_location == "pc"
         assert gui.config.speech_url == "http://127.0.0.1:8765"
         gui.speech_service.start.assert_called_once()
