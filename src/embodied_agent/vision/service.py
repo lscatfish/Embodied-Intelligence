@@ -10,6 +10,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 from math import hypot
+from typing import Literal
 
 from embodied_agent.calibration.board_pose import SlotObservation
 from embodied_agent.calibration.compensation import wrap_yaw_deviation_deg
@@ -57,6 +58,16 @@ class VisionSelectionResult:
     calibration_pose: RobotPose | None = None
     capture_pose: RobotPose | None = None
     displacement_xy_m: tuple[float, float] = (0.0, 0.0)
+
+
+@dataclass(frozen=True)
+class PlacementMeasurement:
+    """落槽测量结构化结果（issue #310）：生产放置确认与补偿学习共用同一测量。"""
+
+    measured: VisionObject | None  # 最近点块观测（基坐标米）；未检出为 None
+    distance_m: float | None  # 最近点距期望槽位
+    image_path: str | None  # 证据帧（含失败帧，供补偿会话落盘）
+    failure: Literal["not_detected", "out_of_tolerance"] | None  # None=在槽
 
 
 class WorldState:
@@ -433,8 +444,14 @@ class VisionService:
         waypoint: str,
         layer: str | None = None,
         purpose: str | None = None,
+        exclude_near: list[tuple[float, float]] | None = None,
     ) -> VisionSelectionResult:
-        """定位托盘并返回同色排除距离、原因与最终选择。"""
+        """定位托盘并返回同色排除距离、原因与最终选择。
+
+        exclude_near（issue #310）：调用方额外排除点（如补偿会话的会话内已放置
+        落点），与世界状态的已放置位置走同一条 20mm 就近排除——排除算法全系统
+        仅此一份，状态各归各。
+        """
         return await self._find_detailed(
             color,
             capture_pose,
@@ -443,6 +460,7 @@ class VisionService:
             purpose=purpose,
             object_kind="tray",
             hint_key=f"T_{to_zh(color)}",
+            exclude_near=exclude_near,
         )
 
     @logged("vision")
@@ -459,42 +477,60 @@ class VisionService:
     ) -> bool:
         """放置后复测。
 
-        OpenCV 后端且给出块色与预期槽位（issue #273 复检升级）：验证「块落在预期
-        槽位」——在槽位容差内 = 成功；检出但在别处 = 误放失败（位置真相，不重试）；
-        未检出 = 双帧复核皆空才判失败。
+        OpenCV 后端且给出块色与预期槽位（issue #273 复检升级）：走落槽测量
+        （issue #310，与补偿学习共用）——在槽位容差内 = 成功；检出但在别处 =
+        误放失败（位置真相，不重试）；未检出 = 双帧复核皆空才判失败。
         否则维持旧口径：T_ 色块被遮挡/消失 = 放置成功；仍清晰可见 = 疑似未放上。
         空检出双帧确认（issue #193）：放置确认与托盘检测共用的检测器并不稳健，
         单帧漏检会把"放置失败"误判为成功（带块上移/空中掉落场景的复检盲区）。
         """
         if self._opencv_backend is not None and block_color is not None and expected_xy is not None:
-            return await self._confirm_block_in_slot(
+            measurement = await self.measure_placement(
                 block_color, capture_pose, waypoint=waypoint, expected_xy=expected_xy
             )
+            return measurement.failure is None
         tray = await self.find_tray(tray_color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
         if tray is not None:
             return False
         retry = await self.find_tray(tray_color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
         return retry is None
 
-    async def _confirm_block_in_slot(
+    @logged("vision")
+    async def measure_placement(
         self, block_color: str, capture_pose: RobotPose, *, waypoint: str, expected_xy: tuple[float, float]
-    ) -> bool:
-        """块落槽验证（块顶层用途，与补偿会话复检同层口径）：同色块一局仅一块，位置即结论。"""
+    ) -> PlacementMeasurement:
+        """落槽测量（块顶层用途；统一双帧复核，issue #193/#310）。
+
+        生产放置确认与补偿学习共用的唯一落槽语义：同色块一局仅一块，
+        最近点 + 槽位容差即结论。OpenCV 专属能力（调用方前置校验后端）。
+        展示发布走既有 stage 机制：生产 stage 内发证据帧；补偿会话无 stage
+        天然不推首页展示（#294 契约不变）。
+        """
+        backend = self._opencv_backend
+        if backend is None:
+            raise RuntimeError("落槽测量需要 OpenCV 后端（VM 后端无块顶层用途层）")
+        last_image_path: str | None = None
         for _ in range(2):
             try:
-                batches = await self._opencv_backend.detect_colors(
+                batches = await backend.detect_colors(
                     [block_color], waypoint, capture_pose, purpose=PURPOSE_TRAY_BLOCK_TOP
                 )
             except Exception:
                 self._publish_detection_failure()
                 raise
             self._publish_batches(batches)
-            objects = batches[block_color].objects
+            batch = batches[block_color]
+            last_image_path = batch.image_path
+            objects = batch.objects
             if not objects:
                 continue  # 空检出：重拍一帧复核（单帧漏检不误判）
             nearest = min(objects, key=lambda obj: hypot(obj.x - expected_xy[0], obj.y - expected_xy[1]))
-            return hypot(nearest.x - expected_xy[0], nearest.y - expected_xy[1]) <= _CONFIRM_SLOT_TOLERANCE_M
-        return False
+            distance = hypot(nearest.x - expected_xy[0], nearest.y - expected_xy[1])
+            failure = None if distance <= _CONFIRM_SLOT_TOLERANCE_M else "out_of_tolerance"
+            return PlacementMeasurement(
+                measured=nearest, distance_m=distance, image_path=batch.image_path, failure=failure
+            )
+        return PlacementMeasurement(measured=None, distance_m=None, image_path=last_image_path, failure="not_detected")
 
     # ─── 标定热更新（九点标定完成/删层/切默认后由路由调用） ───
 
@@ -551,13 +587,14 @@ class VisionService:
         object_kind: str,
         hint_key: str,
         purpose: str | None = None,
+        exclude_near: list[tuple[float, float]] | None = None,
     ) -> VisionSelectionResult:
         if self._opencv_backend is None:
             if object_kind == "block":
                 objects = await self.detect_blocks(color, capture_pose, waypoint=waypoint, layer=layer)
             else:
                 objects = await self.detect_trays(color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
-            return self._select(objects, hint_key=hint_key)
+            return self._select(objects, hint_key=hint_key, exclude_near=exclude_near)
 
         try:
             if object_kind == "block":
@@ -569,7 +606,7 @@ class VisionService:
         except Exception:
             self._publish_detection_failure()
             raise
-        result = self._select(batch.objects, hint_key=hint_key, pixels=batch.detections)
+        result = self._select(batch.objects, hint_key=hint_key, pixels=batch.detections, exclude_near=exclude_near)
         result.image_path = batch.image_path
         result.layer = getattr(batch, "layer", layer)
         result.purpose = getattr(batch, "purpose", purpose)
@@ -625,6 +662,7 @@ class VisionService:
         *,
         hint_key: str | None = None,
         pixels: list[dict] | None = None,
+        exclude_near: list[tuple[float, float]] | None = None,
     ) -> VisionSelectionResult:
         candidates = [
             SelectionCandidate(index=index, obj=obj, pixel=pixels[index] if pixels and index < len(pixels) else None)
@@ -633,9 +671,11 @@ class VisionService:
         if not candidates:
             return VisionSelectionResult(selected=None, candidates=[], selection_reason="not_found")
 
+        # 就近排除：世界状态已放置位置 + 调用方额外排除点（issue #310），同一阈值同一规则
+        exclusion_points = [*self._world.placed_positions, *(exclude_near or ())]
         for candidate in candidates:
             base_xy = self._base_xy(candidate.obj)
-            distances = [hypot(base_xy[0] - x, base_xy[1] - y) for x, y in self._world.placed_positions]
+            distances = [hypot(base_xy[0] - x, base_xy[1] - y) for x, y in exclusion_points]
             if distances:
                 candidate.distance_to_placed_m = min(distances)
                 if candidate.distance_to_placed_m < DISAMBIGUATE_THRESHOLD_M:

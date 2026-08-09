@@ -39,19 +39,17 @@ from embodied_agent.calibration.compensation import (
 )
 from embodied_agent.calibration.compensation_experience import CompensationExperience
 from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
-from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, HomographyCatalog
+from embodied_agent.calibration.homography_catalog import HomographyCatalog
 from embodied_agent.calibration.placement import resolve_layer_fingerprints
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
 from embodied_agent.vision.colors import to_en, to_zh
-from embodied_agent.vision.service import DISAMBIGUATE_THRESHOLD_M, VisionService, WorldState
 
 SOURCE_WAYPOINT = "source_area_obs"
 TARGET_WAYPOINT = "target_area_obs"
 DEFAULT_ROUNDS = 3
 DEFAULT_COLORS = ("RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE")
-RECHECK_TOLERANCE_M = 0.02
 VERIFY_PER_BLOCK_LIMIT_MM = 0.4
 VERIFY_MEAN_LIMIT_MM = 0.3
 MIN_ACCEPTED_SAMPLES = 4
@@ -111,21 +109,18 @@ class PlacementCompensationService:
         self,
         *,
         robot,
-        vm,
-        backend,
         catalog: HomographyCatalog,
         store: PlacementCompensationStore,
         config: AppConfig,
         motion,
         is_task_busy: Callable[[], bool],
+        vision,
         operation_gate: RobotOperationGate | None = None,
-        vision=None,
         mean_correction_reader: Callable[[], Any] | None = None,
         verticality_store=None,
         logger=None,
     ) -> None:
         self._robot = robot
-        self._backend = backend
         self._catalog = catalog
         self._store = store
         self._config = config
@@ -135,21 +130,16 @@ class PlacementCompensationService:
         self._operation_gate = operation_gate
         self._verticality_store = verticality_store
         self._logger = logger
-        # 注入既有 VisionService（共享 WorldState）或内部新建（独立已放置状态）
-        if vision is not None:
-            self._vision = vision
-            self._world = None
-        else:
-            self._world = WorldState()
-            self._vision = VisionService(vm, backend, self._world, logger=None)
+        # 视觉只跨 VisionService 高阶 seam（issue #310）：落槽测量、消歧与排除语义
+        # 全归它拥有；本服务不再认识 concrete backend，也不自建 VisionService
+        self._vision = vision
         self._samples: list[dict[str, Any]] = []
         self._round_mappings: list[dict[str, str]] = []
         # 会话严格守卫的会话级基准（issue #272）：start 时重置
         self._tray_references: dict[str, tuple[float, float]] = {}
         self._tray_frame_angles: dict[str, float] = {}
         # 会话内同色排除集（issue #291）：本会话已放置块的落点（托盘基坐标）。
-        # #285 注入共享 VisionService 后 _world=None，「就近已放置排除」随 mark_placed
-        # 跳过而失效，改由会话自维护；语义同 PR 前内建 world——start/confirm_reset 清空
+        # 状态归会话（开局/轮间清空），排除算法归 VisionService（exclude_near，#310）
         self._session_placed: list[tuple[float, float]] = []
         # 板位姿锚点建档（issue #273）：会话内测得的六槽 constellation，完成时落盘
         self._anchor_slots: dict[str, SlotObservation] = {}
@@ -422,8 +412,6 @@ class PlacementCompensationService:
         async with self._lock:
             if self._session.stage is not CompensationStage.WAITING_RESET:
                 raise CompensationSessionError("当前会话不在等待摆回状态", status_code=409, reason="not_waiting_reset")
-            if self._world is not None:
-                self._world.reset()
             self._session_placed = []  # 轮间人工摆回（issue #291）：场上无残留，排除集随轮清空
             self._session.stage = CompensationStage.RUNNING
             self._session.round_index += 1
@@ -627,22 +615,14 @@ class PlacementCompensationService:
         }
         motion = self._motion
         try:
-            # 1. 目标区现测托盘（生产同款：底板层 XY + WorldState 消歧）+ 严格守卫（issue #272）
+            # 1. 目标区现测托盘（生产同款：底板层 XY + 同色就近排除）+ 严格守卫（issue #272）
             await motion.move_to_target_observation()
             target_pose = await self._robot.get_pose()
-            tray_selection = await self._vision.find_tray_detailed(tray_color, target_pose, waypoint=TARGET_WAYPOINT)
-            # 会话内同色排除（issue #291）：本会话放入槽位的同色块不是异物——错排映射下
-            # 它必然躺在已放槽位里，按「就近已放置」口径排除，不参与歧义计数与选中
-            for candidate in tray_selection.candidates:
-                if candidate.excluded:
-                    continue
-                base_xy = self._vision.base_position(candidate.obj)
-                if any(
-                    math.hypot(base_xy[0] - px, base_xy[1] - py) < DISAMBIGUATE_THRESHOLD_M
-                    for px, py in self._session_placed
-                ):
-                    candidate.excluded = True
-                    candidate.reason = "session_placed_object"
+            # 会话内同色排除（issue #291/#310）：本会话放入槽位的同色块不是异物——错排映射下
+            # 它必然躺在已放槽位里；排除点传给 VisionService 走同一条 20mm 就近排除
+            tray_selection = await self._vision.find_tray_detailed(
+                tray_color, target_pose, waypoint=TARGET_WAYPOINT, exclude_near=self._session_placed
+            )
             # 歧义即失败：同色多候选 = 场上疑似残留块/异物，绝不猜（宁可停，不放错）
             available = [candidate for candidate in tray_selection.candidates if not candidate.excluded]
             if not available:
@@ -692,34 +672,44 @@ class PlacementCompensationService:
             await motion.place_block(place_target, tray_key=tray_key)
             session.held = False
             await self._persist_marker()
-            if self._world is not None:
-                self._world.mark_placed(block, tray, self._vision.base_position(tray))
             # 同色排除集建档（issue #291）：托盘基坐标即本块落点（20mm 排除半径的圆心）
             self._session_placed.append(self._vision.base_position(tray))
 
-            # 4. 复检：块顶层检测块（亮灯拍照，生产口径）。框角不复检——复检开灯场景下
-            # 冷色框像素级检出不稳定（issue #268 诊断），且托盘不动，放前现测框角即真值。
+            # 4. 复检：落槽测量收编进 VisionService 高阶方法（issue #310，生产同一测量）：
+            # 统一双帧复核 + 最近点 + 槽位容差，结构化结果。亮灯拍照（生产口径）。
+            # 框角不复检——复检开灯场景下冷色框像素级检出不稳定（issue #268 诊断），
+            # 且托盘不动，放前现测框角即真值。
             await motion.reobserve_target()
             recheck_pose = await self._robot.get_pose()
             await self._robot.light(True)
             try:
-                batches = await self._backend.detect_colors(
-                    [block_color], TARGET_WAYPOINT, recheck_pose, purpose=PURPOSE_TRAY_BLOCK_TOP
+                measurement = await self._vision.measure_placement(
+                    block_color, recheck_pose, waypoint=TARGET_WAYPOINT, expected_xy=(tray.x, tray.y)
                 )
             finally:
                 await self._robot.light(False)
-            block_batch = batches[block_color]
-            image = await asyncio.to_thread(
-                self._store.copy_image,
-                Path(session.session_dir),
-                block_batch.image_path,
-                f"r{session.round_index:02d}_{block_color}_into_{tray_color}.jpg",
-            )
-            sample["image"] = image
-            actual = self._select_nearest(block_batch.objects, tray.x, tray.y)
-            if actual is None:
-                self._fail_sample(sample, "复检消歧失败（无候选或超容差）", "recheck_missed")
+            if measurement.image_path is not None:
+                image = await asyncio.to_thread(
+                    self._store.copy_image,
+                    Path(session.session_dir),
+                    measurement.image_path,
+                    f"r{session.round_index:02d}_{block_color}_into_{tray_color}.jpg",
+                )
+                sample["image"] = image
+            if measurement.failure is not None:
+                detail = (
+                    "双帧皆空"
+                    if measurement.failure == "not_detected"
+                    else f"落点偏离期望槽位 {measurement.distance_m * 1000.0:.1f}mm"
+                )
+                self._fail_sample(sample, f"复检消歧失败（{detail}）", "recheck_missed")
                 return
+            if measurement.image_path is None:
+                # 证据缺失（issue #310 failure injection）：测量成功但后端没给证据帧——
+                # 人工在场会话不静默放行，显式失败
+                self._fail_sample(sample, "复检证据帧缺失（后端未返回图片路径）", "recheck_evidence_missing")
+                return
+            actual = measurement.measured
 
             # 5. 偏差结算：XY 对指令目标；yaw = 块-框相对角（学习口径）；
             # 搬运旋转（对抓取角）仅诊断，监控块随法兰的跟随性
@@ -832,16 +822,6 @@ class PlacementCompensationService:
             "compensation_sample_failed",
             f"轮{self._session.round_index} {sample['block_color']}→{sample['tray_color']}: {reason}",
         )
-
-    @staticmethod
-    def _select_nearest(objects: list, expected_x: float, expected_y: float):
-        """复检消歧：离指令落点最近 + 容差显式失败（同 place-verify 口径，src 侧实现）。"""
-        if not objects:
-            return None
-        nearest = min(objects, key=lambda obj: math.hypot(obj.x - expected_x, obj.y - expected_y))
-        if math.hypot(nearest.x - expected_x, nearest.y - expected_y) > RECHECK_TOLERANCE_M:
-            return None
-        return nearest
 
     # ─── 状态出口 ───
 
