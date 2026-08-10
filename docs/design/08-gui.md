@@ -240,7 +240,7 @@ async def update_config(req: ConfigUpdateRequest):
 
 App 头部常驻五项服务徽标：**机器人 / 视觉 / 语音 / EAI_BOX / 大模型**。
 
-`SystemHealthMonitor` 是五项状态的单一拥有者。它并发执行各协议 adapter 的探活并以 single-flight 合并同时到达的刷新请求；普通看门狗连续两次失败才确认离线，一次成功立即恢复。快照记录探活耗时、最后健康时间、连续失败数和证据来源，但 GUI 继续投影为既有 `{name, ok, msg}`，避免改变前端和外部 REST 契约。只有确认状态发生变化时写结构化 `health.transition`，稳定探活不刷日志。
+`SystemHealthMonitor` 是五项状态的单一拥有者。它并发执行各协议 adapter 的探活并以 single-flight 合并同时到达的刷新请求；普通看门狗连续两次失败才确认离线，一次成功立即恢复。快照记录探活耗时、最后健康时间、连续失败数和证据来源，并暴露类型化 `state`/`reason`（与迁移日志同口径），但 GUI 继续投影为既有 `{name, ok, msg}`，避免改变前端和外部 REST 契约。只有确认状态发生变化时写结构化 `health.transition`，稳定探活不刷日志。看门狗生命周期归组合根：`cli.py::serve` 启动即拉起、关停统一释放，不再由首个 GUI 请求惰性启动；手动预检（decisive）与看门狗轮防抖语义不同，不共享同一探活轮。
 
 | 服务 | 探活方式 | 说明 |
 |------|----------|------|
@@ -250,11 +250,11 @@ App 头部常驻五项服务徽标：**机器人 / 视觉 / 语音 / EAI_BOX / �
 | EAI_BOX | 被动心跳：`LogIngestServer` 收到每条消息调用 `note_eai_box_activity()`；超过 10s 无推送判失联 | 不做盒子侧主动调用，避免盒子网络不可靠 |
 | 大模型 | `AIClient.probe()` → `GET {base_url}/models`（OpenAI 协议模型列表），超时 2s | 直接探测大模型服务端 |
 
-后端在每轮健康快照发布及客户端连接时推送 `health.snapshot`；前端 `ServiceStatusBar.vue` 同时保留每 5s 调用 `GET /api/service_status` 的 REST 兜底。两条路径消费相同的兼容 items 视图。快照推送不等于写日志，只有确认状态变化才记录 `health.transition`。**状态条是常驻指示，预检是手动深查，两者并存。**
+后端仅在健康状态发生变化（任一服务 ok 翻转）及客户端连接时推送 `health.snapshot`，首轮探活只建立基线不广播；前端 `ServiceStatusBar.vue` 同时保留每 5s 调用 `GET /api/service_status` 的 REST 兜底。两条路径消费相同的兼容 items 视图。快照推送不等于写日志，只有确认状态变化才记录 `health.transition`。**状态条是常驻指示，预检是手动深查，两者并存。**
 
 ### 可取消串行轮询
 
-`frontend/src/serial_poller.js` 的 `SerialPoller` 统一管理前端高频周期请求：每轮请求完成后才用 `setTimeout` 安排下一轮，慢请求绝不重叠；页面隐藏时暂停并 abort 当前请求，恢复可见后立即刷新；组件卸载调用 `stop()` 中止在途请求；代次校验阻止已停止或已切换页面的旧响应覆盖新状态。请求成功后使用正常 `intervalMs`，失败后使用 `retryIntervalMs`；`retryIntervalMs` 默认等于 `intervalMs`，既有调用不传该参数时行为保持兼容。`api.js` 通过可选 `signal` / `timeoutMs` 向 `fetch` 传递取消与超时，原有调用方式保持兼容。
+`frontend/src/serial_poller.js` 的 `SerialPoller` 统一管理前端高频周期请求：每轮请求完成后才用 `setTimeout` 安排下一轮，慢请求绝不重叠；页面隐藏时暂停并 abort 当前请求，恢复可见后立即刷新；组件卸载调用 `stop()` 中止在途请求；代次校验阻止已停止或已切换页面的旧响应覆盖新状态。请求成功后使用正常 `intervalMs`，失败后使用 `retryIntervalMs`；`retryIntervalMs` 未配置时默认为 `intervalMs` 的两倍（失败退避），显式配置则按配置值。`api.js` 通过可选 `signal` / `timeoutMs` 向 `fetch` 传递取消与超时，原有调用方式保持兼容。
 
 当前迁移点如下：
 
@@ -473,7 +473,7 @@ class AgentLogger:
 | `vision.result` | `{command, objects: [...]}` | 视觉检测结果 |
 | `speech.event` | `{type: "wakeup.detected"}` | 语音事件透传 |
 | `precheck.result` | `{items: [{name, ok, msg}]}` | 预检结果 |
-| `health.snapshot` | `{items: [{name, ok, msg}]}` | 每轮健康快照发布及客户端连接时推送的五项兼容视图 |
+| `health.snapshot` | `{items: [{name, ok, msg}]}` | 健康状态变化（任一服务 ok 翻转）及客户端连接时推送的五项兼容视图 |
 | `image.new` | `{path, timestamp}` | 新拍照图片 |
 | `waypoint.update` | `{name, pose}` | 点位更新通知 |
 

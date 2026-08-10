@@ -69,7 +69,7 @@ config.py                    统一配置层 AppConfig（.env 加载：IP/端口
 config_committer.py          配置事务管家 ConfigCommitter：.env 更新的唯一入口（验证→diff→按分类表热应用→全成才原子落盘+换内存，issue #309）
 runtime_config.py            统一现场配置包初始化、一次性旧数据迁移与完整性校验
 atomic_io.py                 共享原子 JSON 持久化（临时文件写入、fsync、原子替换与可选写后校验）
-health.py                    SystemHealthMonitor：统一管理 robot/vision/speech/eai_box/ai 健康快照、single-flight 探活、两次失败防抖与 health.transition 状态变化日志（issue #322）
+health.py                    SystemHealthMonitor：统一管理 robot/vision/speech/eai_box/ai 健康快照、single-flight 探活、两次失败防抖与 health.transition 状态变化日志；SERVICE_ORDER/SERVICE_LABELS 是服务名单唯一来源，看门狗生命周期归组合根（issue #322）
 motion/configuration.py      36 项运动动作目录、档案分配不可变快照、超档确认与原子持久化；由 MotionManager 与六类 flow 接入全部生产运动边界
 agent/orchestrator.py        薄状态机：事件 → judge_intent → 任务对象 → 可取消 Task
 agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）；AssemblyPositionPriorBuilder 建立可选同色候选位置先验（MappingStation 站位配置化）；BoardPoseFollower（板位姿跟随薄协调层：单口 resolve 消费 aggregate 裁决，误识别/不可重建/持久化失败中止该步）
@@ -105,7 +105,7 @@ ai/client.py                 AIClient（AsyncOpenAI）
 speech/client.py             SpeechClient（WS 事件分发，自动重连）
 logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/异常日志
 transform/coordinate.py      坐标解算：VM 相机坐标 → 吸盘机器人基坐标
-net/tcp_line_client.py       TcpLineClient 行分隔 TCP 基类（锁内惰性重连+探活+连接/事务失败冷却+终止型 close；冷却期内快速失败，防离线雪崩；RobotClient/VmClient 共用）
+net/tcp_line_client.py       TcpLineClient 行分隔 TCP 基类（锁内惰性重连+探活+连接/事务失败冷却+终止型 close；deadline 覆盖排队/建连/写/读全链路；显式连接状态机含冷却过期后半开探测 HALF_OPEN；冷却期内快速失败，防离线雪崩；RobotClient/VmClient 共用）
 gui/                         Web GUI：FastAPI + Socket.IO 后端 + frontend/ 前端（routes.py 保持 create_router 公开入口，api/ 按领域注册 REST adapter；日志/标定/放置校正/点位页面）
 debug/                       模块级调试 REST API（/api/debug/*，机械臂 jog 等，独立于业务路由）
 ```

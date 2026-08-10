@@ -248,7 +248,8 @@ class RobotClient:
 - `asyncio.Lock` 串行化一问一答，保证同一连接上的命令与响应不交错。
 - `client` 模式的惰性重连在锁内进行，避免并发命令双重连接。
 - `asyncio.shield` 保护底层收发：调用方协程被取消时，当前事务仍会完成，确保 socket 流不错位，Lua 的响应总能被正确消费。
-- `RobotClient` 与 `VmClient` 共用 `TcpLineClient` 的失败冷却：不仅建连失败，建连成功后的超时、EOF、reset 等事务失败也会打开冷却；排队/新增请求在冷却期内快速失败，避免离线时逐个重连并累积完整通信超时。
+- `RobotClient` 与 `VmClient` 共用 `TcpLineClient` 的失败冷却：不仅建连失败，建连成功后的超时、EOF、reset 等事务失败也会打开冷却；排队/新增请求在冷却期内快速失败，避免离线时逐个重连并累积完整通信超时。冷却过期后的首次真连为半开探测（HALF_OPEN）：单飞保证任意时刻最多一次真连，成功清冷却转 READY，失败重回 COOLDOWN。
+- 每条命令有统一 deadline，覆盖排队等锁、锁内建连、写入、读取完整链路：锁被长事务占用时排队命令按自身超时快速失败（排队超时不计入通信失败、不打开冷却）。连接状态经 `state` 只读暴露（disconnected/connecting/ready/cooldown/half_open/closing）。
 - TCP 层不自动重试 `MOVEJ`、`MOVEL`、`GRIP`、`RELEASE` 等命令。通信失败时命令是否已在 Lua 执行无法确定，自动重放可能导致重复运动或 I/O 操作，必须由掌握业务上下文的上层显式裁决。
 - `disconnect()` 保留允许后续惰性重连的语义；进程退出调用 `RobotService.close()` → `RobotClient.close()`，终止型关闭会主动打断挂起事务并阻止锁外排队请求重新建连。
 - Lua 返回 `ERROR,*` 时，所有命令方法（含 `get_pose`）抛 `RobotCommandError`，禁止带病继续抓放序列。

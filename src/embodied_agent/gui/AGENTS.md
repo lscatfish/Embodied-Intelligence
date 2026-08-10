@@ -30,9 +30,9 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 
 ### 统一健康监控与串行轮询（issue #322）
 
-- `GuiServer.set_orchestrator()` 创建 `SystemHealthMonitor`，统一拥有机器人、视觉、语音、EAI_BOX、大模型五项健康快照；`GuiServer` 只做兼容结构投影、Socket.IO 推送和 REST adapter，不再各自实现探活算法。
-- `GET /api/service_status` 与预检继续返回 `[{name, ok, msg}]`，现有 `/api/*` 路径和响应字段不变。每轮健康快照发布及客户端连接时推送 `health.snapshot`；只有确认状态变化才写 `health.transition`，稳定探活不重复写业务日志。
-- 前端周期请求统一使用 `frontend/src/serial_poller.js` 的 `SerialPoller`：上一轮完成后才安排下一轮，慢请求绝不重叠；页面隐藏时暂停并中止当前请求，恢复可见后立即刷新；组件卸载时 `stop()` 通过 `AbortController` 取消在途请求，并用代次隔离旧响应。请求成功后按正常 `intervalMs` 调度，失败后按 `retryIntervalMs` 调度；`retryIntervalMs` 默认等于 `intervalMs`，未配置重试间隔的既有调用行为保持兼容。
+- `GuiServer.set_orchestrator()` 创建 `SystemHealthMonitor`，统一拥有机器人、视觉、语音、EAI_BOX、大模型五项健康快照；`GuiServer` 只做兼容结构投影、Socket.IO 推送和 REST adapter，不再各自实现探活算法。看门狗生命周期归组合根：`cli.py::serve` 启动即经 `GuiServer.start_health_monitor()` 拉起，关停经 `close_health_monitor()` 释放；首个 `GET /api/service_status` 仅保留幂等兜底，不再惰性启动。服务名单（稳定 ID + 展示名 + 顺序）唯一来源是 `health.py` 的 `SERVICE_ORDER`/`SERVICE_LABELS`，状态条、关停日志与健康探活共用。
+- `GET /api/service_status` 与预检继续返回 `[{name, ok, msg}]`，现有 `/api/*` 路径和响应字段不变。`health.snapshot` 只做变化推送：任一服务 ok 翻转才推送，首轮建基线不推，客户端首帧由连接事件与 REST 兜底；只有确认状态变化才写 `health.transition`，稳定探活不重复写业务日志。手动预检（decisive）与看门狗轮不共享同一探活轮，预检不会拿到防抖结果。
+- 前端周期请求统一使用 `frontend/src/serial_poller.js` 的 `SerialPoller`：上一轮完成后才安排下一轮，慢请求绝不重叠；页面隐藏时暂停并中止当前请求，恢复可见后立即刷新；组件卸载时 `stop()` 通过 `AbortController` 取消在途请求，并用代次隔离旧响应。请求成功后按正常 `intervalMs` 调度，失败后按 `retryIntervalMs` 调度；`retryIntervalMs` 未配置时默认为 `intervalMs` 的两倍（失败退避），显式配置则按配置值。
 - 当前已迁移机械臂位姿/状态 250ms 轮询、服务状态 5s REST 兜底轮询和放置补偿状态/预检 2s 轮询。机械臂实时位姿属于遥测，不作为健康探活证据。
 
 ### 首页当前任务图片流（issue #294 / #299 / #301）
