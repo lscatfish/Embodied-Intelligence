@@ -10,7 +10,7 @@
 | `devlog/` | 开发日志，每次开发会话一篇（见下方纪律） |
 | `agents/` | agent 工作流说明（issue-tracker / triage-labels / domain） |
 | `calibration/` | 标定操作指南（如九点标定） |
-| `specs/` | 进行中的专项设计/重构计划 spec（`YYYY-MM-DD-<主题>.md`），交付后迁入 `archive/specs/` |
+| `specs/` | 专项设计/重构计划 spec 的文件溢出口（默认发布到 GitHub Issues，见 `agents/issue-tracker.md`；仅确需文件形态时落这里，带日期前缀，交付后迁入 `archive/specs/`） |
 | `archive/specs/` | 已交付项目的历史 spec 归档（冻结，不改内容；活决策提炼进 `adr/`） |
 | 根目录 | 面向人的指南（环境准备/启动/调试）与权威协议文档 |
 
@@ -34,7 +34,7 @@
 
 ### 新增文档放哪
 
-- 模块设计 → `design/`（沿用编号系列）；专项方案/重构计划 → `specs/`（带日期前缀，交付后迁入 `archive/specs/`）
+- 模块设计 → `design/`（沿用编号系列）；专项方案/重构计划 → 默认发布 GitHub Issues，确需文件形态才落 `specs/`（交付后迁入 `archive/specs/`）
 - 开发记录 → `devlog/`；标定/操作流程 → `calibration/` 或根目录指南
 - agent 协作流程说明 → `agents/`
 
