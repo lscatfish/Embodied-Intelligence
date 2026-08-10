@@ -208,7 +208,7 @@
     }
   },
   "speechServicePanel": {
-    "title": "PC Speech Service",
+    "title": "Speech Inference Service",
     "url": "Service URL",
     "start": "Start",
     "stop": "Stop",
@@ -232,10 +232,12 @@
     "boxIp": "Box IP",
     "applyLocation": "Apply",
     "applyingLocation": "Applying…",
-    "locationFail": "Switch failed: "
+    "locationFail": "Switch failed: ",
+    "appliedLocation": "Applied",
+    "pendingLocation": "Unapplied changes"
   },
   "eaiBoxPanel": {
-    "title": "EAI_BOX Audio Bridge",
+    "title": "EAI_BOX Speech Services",
     "ip": "IP",
     "user": "Username",
     "password": "Password",
@@ -253,7 +255,16 @@
     "package": "Deploy Target",
     "packageBridge": "Audio Bridge (PC-side Inference)",
     "packageSpeech": "Box-side Inference Package",
-    "forceModels": "Force re-upload models"
+    "forceModels": "Force re-upload models",
+    "bridgeService": "Audio Bridge",
+    "speechService": "Box Speech",
+    "running": "Running",
+    "stopped": "Stopped",
+    "unknown": "Not checked",
+    "enabled": "Enabled",
+    "appliedRoute": "Applied inference",
+    "routeConnected": "Connected to Agent",
+    "routeMismatch": "Not connected to Agent"
   },
   "eaiBoxEnvPanel": {
     "title": "EAI_BOX Configuration",

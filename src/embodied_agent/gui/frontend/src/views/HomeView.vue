@@ -7,11 +7,29 @@
     <ImagePreview :session="imageSession" />
     <ConfigPanel :groups="configGroups" @save="onSaveConfig" />
     <PrecheckPanel :items="precheckItems" @run="onPrecheck" />
-    <SpeechServicePanel />
+    <SpeechServicePanel
+      v-if="inferenceLocationLoaded"
+      :inference-location="inferenceLocation"
+      :saved-inference-location="savedInferenceLocation"
+      :speech-box-ip="speechBoxIp"
+      :saved-speech-box-ip="savedSpeechBoxIp"
+      @select-inference-location="selectInferenceLocation"
+      @update:speech-box-ip="speechBoxIp = $event"
+      @location-applied="applyInferenceLocation"
+      @location-reverted="revertInferenceLocation"
+    />
     <NetworkPanel :interfaces="hostIps" @refresh="refreshHostIps" />
-    <div class="row">
-      <EaiBoxPanel />
-      <EaiBoxEnvPanel :hostIps="hostIps" />
+    <div v-if="inferenceLocationLoaded" class="row">
+      <EaiBoxPanel
+        :inference-location="inferenceLocation"
+        :saved-inference-location="savedInferenceLocation"
+        @select-inference-location="selectInferenceLocation"
+      />
+      <EaiBoxEnvPanel
+        :hostIps="hostIps"
+        :inference-location="inferenceLocation"
+        @select-inference-location="selectInferenceLocation"
+      />
     </div>
   </div>
 </template>
@@ -32,6 +50,7 @@ import EaiBoxEnvPanel from '../components/EaiBoxEnvPanel.vue'
 export default {
   name: 'HomeView',
   components: { NetworkPanel, StatusBar, TextCommand, ImagePreview, ConfigPanel, PrecheckPanel, SpeechServicePanel, EaiBoxPanel, EaiBoxEnvPanel },
+  inject: ['inferenceLocationState'],
   data() {
     return {
       connected: false,
@@ -41,6 +60,19 @@ export default {
       precheckItems: [],
       hostIps: [],
     }
+  },
+  computed: {
+    inferenceLocation: {
+      get() { return this.inferenceLocationState.location },
+      set(value) { this.inferenceLocationState.location = value },
+    },
+    savedInferenceLocation() { return this.inferenceLocationState.savedLocation },
+    speechBoxIp: {
+      get() { return this.inferenceLocationState.boxIp },
+      set(value) { this.inferenceLocationState.boxIp = value },
+    },
+    savedSpeechBoxIp() { return this.inferenceLocationState.savedBoxIp },
+    inferenceLocationLoaded() { return this.inferenceLocationState.loaded },
   },
   mounted() {
     // 具名 handler：beforeUnmount 带引用 off——无参 off(event) 会清掉该事件
@@ -68,6 +100,19 @@ export default {
   },
   methods: {
     async loadConfig() { this.configGroups = await api.getConfig() },
+    selectInferenceLocation(location) {
+      this.inferenceLocation = location
+    },
+    applyInferenceLocation({ location, boxIp }) {
+      this.inferenceLocation = location
+      this.inferenceLocationState.savedLocation = location
+      this.speechBoxIp = boxIp
+      this.inferenceLocationState.savedBoxIp = boxIp
+    },
+    revertInferenceLocation() {
+      this.inferenceLocation = this.savedInferenceLocation
+      this.speechBoxIp = this.savedSpeechBoxIp
+    },
     async loadTaskImages() {
       try { this.applyImageSnapshot(await api.getTaskImagePreview()) } catch { this.imageSession = null }
     },

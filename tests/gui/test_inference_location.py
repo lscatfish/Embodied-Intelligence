@@ -99,6 +99,7 @@ class TestInferenceLocationSwitch:
         assert resp.status_code == 200
         assert data["ok"] is True
         assert data["location"] == "box"
+        assert data["box_ip"] == "10.0.0.5"
         assert gui.config.speech_inference_location == "box"
         assert gui.config.speech_box_ip == "10.0.0.5"
         assert gui.config.speech_url == "http://10.0.0.5:8765"
@@ -129,6 +130,7 @@ class TestInferenceLocationSwitch:
         data = resp.json()
         assert resp.status_code == 200
         assert data["ok"] is True
+        assert data["box_ip"] == "10.0.0.5"
         assert gui.config.speech_inference_location == "pc"
         assert gui.config.speech_url == "http://127.0.0.1:8765"
         gui.speech_service.start.assert_called_once()
@@ -180,26 +182,43 @@ class TestEaiBoxStartMutex:
 
     @patch("embodied_agent.gui.api.eai._ssh", new_callable=AsyncMock)
     def test_start_speech_stops_bridge(self, mock_ssh, client):
-        mock_ssh.return_value = (True, "started")
+        mock_ssh.return_value = (
+            True,
+            "__EAI_BRIDGE_ACTIVE__\ninactive\n__EAI_BRIDGE_ENABLED__\ndisabled\n"
+            "__EAI_SPEECH_ACTIVE__\nactive\n__EAI_SPEECH_ENABLED__\nenabled",
+        )
         resp = client.post(
             "/api/eai_box/start", json={"ip": "1.2.3.4", "user": "u", "password": "p", "package": "speech"}
         )
         assert resp.status_code == 200
         command = mock_ssh.call_args[0][3]
-        assert "stop eai-bridge.service" in command
-        assert "start eai-speech.service" in command
-        assert command.index("stop eai-bridge.service") < command.index("start eai-speech.service")
+        assert "disable --now eai-bridge.service" in command
+        assert "enable --now eai-speech.service" in command
+        assert command.index("disable --now eai-bridge.service") < command.index("enable --now eai-speech.service")
+        data = resp.json()
+        assert data["services"]["bridge"] == {"active": False, "enabled": False}
+        assert data["services"]["speech"] == {"active": True, "enabled": True}
+        assert data["active_package"] == "speech"
+        assert data["routing_matches"] is False
 
     @patch("embodied_agent.gui.api.eai._ssh", new_callable=AsyncMock)
     def test_start_bridge_stops_speech(self, mock_ssh, client):
-        mock_ssh.return_value = (True, "started")
+        mock_ssh.return_value = (
+            True,
+            "__EAI_BRIDGE_ACTIVE__\nactive\n__EAI_BRIDGE_ENABLED__\nenabled\n"
+            "__EAI_SPEECH_ACTIVE__\ninactive\n__EAI_SPEECH_ENABLED__\ndisabled",
+        )
         resp = client.post(
             "/api/eai_box/start", json={"ip": "1.2.3.4", "user": "u", "password": "p", "package": "bridge"}
         )
         assert resp.status_code == 200
         command = mock_ssh.call_args[0][3]
-        assert "stop eai-speech.service" in command
-        assert "start eai-bridge.service" in command
+        assert "disable --now eai-speech.service" in command
+        assert "enable --now eai-bridge.service" in command
+        data = resp.json()
+        assert data["services"]["bridge"]["active"] is True
+        assert data["services"]["speech"]["active"] is False
+        assert data["routing_matches"] is True
 
 
 class TestEaiBoxDeployDispatch:

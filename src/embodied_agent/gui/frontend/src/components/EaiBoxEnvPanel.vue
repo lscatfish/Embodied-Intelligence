@@ -2,7 +2,7 @@
   <div class="panel">
     <h3>
       {{ $t('eaiBoxEnvPanel.title') }}
-      <select v-model="target" class="target-select" @change="load">
+      <select :value="target" class="target-select" @change="selectTarget">
         <option value="bridge">{{ $t('eaiBoxEnvPanel.targetBridge') }}</option>
         <option value="speech">{{ $t('eaiBoxEnvPanel.targetSpeech') }}</option>
       </select>
@@ -54,47 +54,56 @@ export default {
   props: {
     // IP 列表由 HomeView 统一持有并下发；网络刷新后父组件重拉，下拉响应式重渲（issue #158）
     hostIps: { type: Array, default: () => [] },
+    inferenceLocation: { type: String, required: true },
   },
+  emits: ['select-inference-location'],
   data() {
     return {
-      target: 'bridge',
       keys: BRIDGE_KEYS,
       form: {},
       saving: false,
       message: null,
       formLoaded: false,
+      loadRevision: 0,
     }
   },
   watch: {
     hostIps() {
       this.maybeAutofillHost()
     },
+    inferenceLocation() {
+      this.load()
+    },
+  },
+  computed: {
+    target() {
+      return this.inferenceLocation === 'box' ? 'speech' : 'bridge'
+    },
   },
   async mounted() {
-    // 目标包跟随推理位置（issue #237：切到盒子端推理后，回本页不应跳回 bridge）；
-    // 与 EaiBoxPanel 部署目标同一口径
-    try {
-      const loc = await api.getInferenceLocation()
-      this.target = loc.location === 'box' ? 'speech' : 'bridge'
-    } catch (e) {
-      console.warn('load inference location failed:', e)
-    }
     await this.load()
     this.formLoaded = true
     this.maybeAutofillHost()
   },
   methods: {
+    selectTarget(event) {
+      this.$emit('select-inference-location', event.target.value === 'speech' ? 'box' : 'pc')
+    },
     async load() {
+      const revision = ++this.loadRevision
+      const target = this.target
       try {
-        this.keys = this.target === 'speech' ? SPEECH_KEYS : BRIDGE_KEYS
-        const res = this.target === 'speech' ? await api.getSpeechBoxEnv() : await api.getEaiBoxEnv()
-        if (res.ok) {
+        this.keys = target === 'speech' ? SPEECH_KEYS : BRIDGE_KEYS
+        const res = target === 'speech' ? await api.getSpeechBoxEnv() : await api.getEaiBoxEnv()
+        if (revision === this.loadRevision && res.ok) {
           this.form = { ...res.data }
           this.formLoaded = true
           this.maybeAutofillHost()
         }
       } catch (e) {
-        this.show(false, this.$t('eaiBoxEnvPanel.loadFailed') + e)
+        if (revision === this.loadRevision) {
+          this.show(false, this.$t('eaiBoxEnvPanel.loadFailed') + e)
+        }
       }
     },
     // 自动填最优 IP（有线优先）：仅在表单加载完成后执行，避免与 load() 竞争；
