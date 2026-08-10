@@ -9,7 +9,11 @@ from types import SimpleNamespace
 import pytest
 
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
-from embodied_agent.calibration.compensation import CompensationDeviation, CompensationEstimator
+from embodied_agent.calibration.compensation import (
+    CompensationDeviation,
+    CompensationEstimator,
+    ToolPushCorrection,
+)
 from embodied_agent.calibration.compensation_session import (
     CompensationSessionError,
     CompensationStage,
@@ -284,10 +288,11 @@ def _wire(service):
     """闭环接线（与生产 cli.py 同构）：robot 整体读取校正栈，vision 读取已施加补偿。"""
 
     def _stack(tray_key):
-        global_deviation, tray_deviation = service.compensation_provider(tray_key)
+        snapshot = service.correction_snapshot(tray_key)
         return PlacementCorrectionStack(
-            global_compensation=global_deviation,
-            tray_compensation=tray_deviation,
+            global_compensation=snapshot.global_deviation,
+            tray_compensation=snapshot.tray_deviation,
+            tool_push_correction=snapshot.tool_push_correction,
         )
 
     service._robot.stack_provider = _stack
@@ -344,18 +349,18 @@ class TestLearnSession:
         assert sorted(view["mapping"].values()) == ["RED", "YELLOW"]
         # 放置带 tray_key（B 层路由依据）
         assert {tray_key for _target, tray_key in harness.motion.places} == {"T_RED", "T_YELLOW"}
-        # 轮内即学即用（闭环物理一致 fake，issue #272）：块1（RED→YELLOW）零经验，
-        # 残差 = 物理偏置全量，T_YELLOW 学到修正增量 (−2mm, −1.4°)；块2（YELLOW→RED）
-        # 顶着全局层（= 块1 经验）放置，残差收敛到 0，T_RED 学到 0。
-        # 全局层 = 两托盘均值：(−1mm, −0.7°)。
+        # 轮内即学即用：块 1 把世界系 −X 2mm 反旋到朝向系；块 2 即复用同一个
+        # 工具向量。yaw 仍按托盘估计后派生全局均值 −0.7°。
         experience = view["experience"]
         assert experience["fingerprints_match"] is True
-        assert experience["global_mm"][0] == pytest.approx(-1.0, abs=1e-6)
+        assert math.hypot(*experience["tool_push_mm"]) == pytest.approx(2.0, abs=0.1)
+        assert experience["global_mm"][:2] == pytest.approx([0.0, 0.0])
         assert experience["global_mm"][2] == pytest.approx(-0.7, abs=1e-6)
-        # provider 热路径同口径：T_RED 全局 −1mm，托盘残差 = 0 − 全局 = +1mm
-        global_dev, tray_dev = harness.service.compensation_provider("T_RED")
-        assert global_dev.dx_m == pytest.approx(-0.001)
-        assert tray_dev.dx_m == pytest.approx(0.001)
+        # 生产快照的世界层只携带 yaw，XY 唯一来自共享工具朝向系。
+        snapshot = harness.service.correction_snapshot("T_RED")
+        assert snapshot.global_deviation.dx_m == pytest.approx(0.0)
+        assert snapshot.tray_deviation.dx_m == pytest.approx(0.0)
+        assert snapshot.tool_push_correction.magnitude_m() == pytest.approx(0.002, abs=0.0001)
 
     @pytest.mark.asyncio
     async def test_sample_records_tray_angle_and_transport_rotation(self, harness):
@@ -388,8 +393,8 @@ class TestLearnSession:
         )
         view = await service.start(**_start_kwargs(rounds=1))
         experience = view["experience"]
-        # 闭环动力学（issue #272）：块1 学 (−2mm)，块2 顶着全局层残差收敛 → 全局 = 均值 −1mm
-        assert experience["global_mm"][0] == pytest.approx(-1.0, abs=1e-6)  # XY 照学
+        assert math.hypot(*experience["tool_push_mm"]) == pytest.approx(2.0, abs=0.1)  # XY 照学
+        assert experience["global_mm"][:2] == pytest.approx([0.0, 0.0])
         assert experience["global_mm"][2] == pytest.approx(0.0, abs=1e-9)  # yaw 未学
         sample = next(s for s in service._samples if s["status"] == "ok")
         assert sample["yaw_status"] == "skipped_outlier"
@@ -539,14 +544,14 @@ class TestFailureHandling:
 
 
 class TestPersistFailureKeepsOldExperience:
-    """issue #308 验收：学习落盘失败时已发布快照不变，provider 热路径仍返回旧经验。"""
+    """issue #308 验收：学习落盘失败时已发布补偿快照不变。"""
 
     @pytest.mark.asyncio
     async def test_learn_save_failure_keeps_provider_on_old_experience(self, harness, monkeypatch):
         await harness.service.start(**_start_kwargs(rounds=1))  # 正常学一轮，经验已落盘发布
         await harness.service.dismiss()
-        before_global, before_tray = harness.service.compensation_provider("T_RED")
-        assert before_global.dx_m != 0.0  # 已有生效经验
+        before = harness.service.correction_snapshot("T_RED")
+        assert before.tool_push_correction.magnitude_m() > 0.0
 
         def boom(_state):
             raise OSError("disk full")
@@ -555,9 +560,7 @@ class TestPersistFailureKeepsOldExperience:
         with pytest.raises(CompensationSessionError):
             await harness.service.start(**_start_kwargs(rounds=1))  # 下轮首次入账即写盘失败
 
-        after_global, after_tray = harness.service.compensation_provider("T_RED")
-        assert after_global == before_global
-        assert after_tray == before_tray
+        assert harness.service.correction_snapshot("T_RED") == before
 
 
 class TestProviderFingerprints:
@@ -566,21 +569,23 @@ class TestProviderFingerprints:
         await harness.service.start(**_start_kwargs(rounds=1))  # 1 轮直接完成
         harness.catalog.fingerprints[("source_area_obs", None)] = "fp_source_v2"
         harness.service.refresh_state()
-        global_dev, tray_dev = harness.service.compensation_provider("T_RED")
-        assert global_dev == CompensationDeviation()
-        assert tray_dev == CompensationDeviation()
+        snapshot = harness.service.correction_snapshot("T_RED")
+        assert snapshot.global_deviation == CompensationDeviation()
+        assert snapshot.tray_deviation == CompensationDeviation()
+        assert snapshot.tool_push_correction == ToolPushCorrection()
 
     @pytest.mark.asyncio
     async def test_layer_toggle(self, harness):
         await harness.service.start(**_start_kwargs(rounds=1))
         await harness.service.set_layers(global_active=False)
-        global_dev, tray_dev = harness.service.compensation_provider("T_RED")
-        assert global_dev == CompensationDeviation()
-        # T_RED 自身经验为 0（块2 顶着全局层收敛），托盘残差 = 0 − 全局 = +1mm
-        assert tray_dev.dx_m == pytest.approx(0.001)
+        snapshot = harness.service.correction_snapshot("T_RED")
+        assert snapshot.global_deviation == CompensationDeviation()
+        assert snapshot.tool_push_correction == ToolPushCorrection()
         await harness.service.set_layers(global_active=True, tray_active=False)
-        global_dev, _ = harness.service.compensation_provider("T_RED")
-        assert global_dev.dx_m == pytest.approx(-0.001)
+        snapshot = harness.service.correction_snapshot("T_RED")
+        assert snapshot.global_deviation.yaw_deg == pytest.approx(-0.7)
+        assert snapshot.tray_deviation == CompensationDeviation()
+        assert snapshot.tool_push_correction.magnitude_m() == pytest.approx(0.002, abs=0.0001)
 
 
 class TestBoardFollowProvider:
@@ -859,9 +864,10 @@ class TestSessionGuards:
         assert sample["yaw_status"] == "skipped_frame_guard"
         # 闭环动力学（issue #272）：轮 1 T_RED 顶着全局层收敛、yaw 经验为 0；
         # 守卫挡住伪影（无守卫时 yaw 会被 +1.6° 伪误差拽到 +0.8°），XY 照常积分
-        estimator = harness.service.refresh_state().estimator
-        assert estimator.combined("T_RED").yaw_deg == pytest.approx(0.0, abs=1e-9)
-        assert estimator.combined("T_RED").dx_m == pytest.approx(-0.001, abs=1e-9)
+        state = harness.service.refresh_state()
+        assert state.estimator.combined("T_RED").yaw_deg == pytest.approx(0.0, abs=1e-9)
+        assert state.estimator.combined("T_RED").dx_m == pytest.approx(0.0, abs=1e-9)
+        assert state.tool_push_estimator.correction.magnitude_m() == pytest.approx(0.002, abs=0.0001)
 
     @pytest.mark.asyncio
     async def test_guard_bases_reset_between_sessions(self, tmp_path, config):
@@ -924,9 +930,9 @@ class TestCompletionFlow:
         await harness.service.dismiss()
         view = await harness.service.start(**_start_kwargs(rounds=1))
         assert view["stage"] == CompensationStage.COMPLETE.value
-        # 闭环积分动力学（issue #272）：会话1 后 T_YELLOW −2mm / T_RED 0；会话2
-        # T_RED 从 0 积分到 −1mm（顶着修正后残差 +2mm 学一半），全局 = 均值 −1.5mm
-        assert view["experience"]["global_mm"][0] == pytest.approx(-1.5, abs=1e-6)
+        # 共享工具向量不按托盘重复学习；第二个会话继续在同一估计上积分。
+        assert math.hypot(*view["experience"]["tool_push_mm"]) == pytest.approx(2.0, abs=0.1)
+        assert view["experience"]["global_mm"][:2] == pytest.approx([0.0, 0.0])
 
     @pytest.mark.asyncio
     async def test_verify_verdict_history_accumulates(self, harness):
@@ -953,15 +959,14 @@ class TestChannelToggles:
     @pytest.mark.asyncio
     async def test_channel_toggles_mask_provider(self, harness):
         await harness.service.start(**_start_kwargs(rounds=1))
-        # 闭环动力学（issue #272）：轮 1 后全局层 = 两托盘均值 (−1mm, −0.7°)
         await harness.service.set_layers(yaw_active=False)
-        global_dev, _ = harness.service.compensation_provider("T_RED")
-        assert global_dev.dx_m == pytest.approx(-0.001)
-        assert global_dev.yaw_deg == pytest.approx(0.0)
+        snapshot = harness.service.correction_snapshot("T_RED")
+        assert snapshot.global_deviation.yaw_deg == pytest.approx(0.0)
+        assert snapshot.tool_push_correction.magnitude_m() == pytest.approx(0.002, abs=0.0001)
         await harness.service.set_layers(yaw_active=True, xy_active=False)
-        global_dev, _ = harness.service.compensation_provider("T_RED")
-        assert global_dev.dx_m == pytest.approx(0.0)
-        assert global_dev.yaw_deg == pytest.approx(-0.7)
+        snapshot = harness.service.correction_snapshot("T_RED")
+        assert snapshot.global_deviation.yaw_deg == pytest.approx(-0.7)
+        assert snapshot.tool_push_correction == ToolPushCorrection()
 
     @pytest.mark.asyncio
     async def test_channel_flags_exposed_in_view(self, harness):

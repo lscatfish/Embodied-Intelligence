@@ -562,7 +562,7 @@
   },
   "compensation": {
     "title": "Placement Auto-Compensation",
-    "hint": "Independent from 6-DoF correction: one round = all 6 blocks placed (random deranged mapping), each placement rechecked and fed into the two-layer experience (global + per-tray). Production assembly consumes experience read-only.",
+    "hint": "Independent from 6-DoF correction: one round places all 6 blocks (random deranged mapping), then learns yaw and one shared tool-push vector. Production assembly consumes experience read-only.",
     "ready": "Start compensation session",
     "mode": "Mode",
     "learn": "Learn (measure & update experience)",
@@ -619,6 +619,7 @@
     "globalLayer": "Global layer ΔC_A",
     "trayLayer": "Per-tray layer ΔC_B",
     "globalValue": "Global experience",
+    "toolPushValue": "Shared tool push (forward/left)",
     "tray": "Tray",
     "residual": "Residual (after global)",
     "resetExperience": "Reset experience",

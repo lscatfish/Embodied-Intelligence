@@ -32,6 +32,8 @@ from embodied_agent.calibration.compensation import (
     REGRESSION_MIN_SAMPLES,
     REGRESSION_MIN_SPAN_DEG,
     CompensationDeviation,
+    PlaceHeadingFrame,
+    ToolPushCorrection,
     frame_yaw_error_deg,
     grip_angle_regression,
     transport_rotation_deg,
@@ -86,6 +88,15 @@ class CompensationSessionError(RuntimeError):
         self.status_code = status_code
         self.reason = reason
         super().__init__(detail)
+
+
+@dataclass(frozen=True)
+class PlacementCompensationSnapshot:
+    """一次放置读取的补偿快照：世界 yaw 与工具朝向系 XY 分离。"""
+
+    global_deviation: CompensationDeviation = field(default_factory=CompensationDeviation)
+    tray_deviation: CompensationDeviation = field(default_factory=CompensationDeviation)
+    tool_push_correction: ToolPushCorrection = field(default_factory=ToolPushCorrection)
 
 
 @dataclass
@@ -195,8 +206,8 @@ class PlacementCompensationService:
         self._fingerprints = fingerprints
         return self._experience.reload()
 
-    def compensation_provider(self, tray_key: str | None) -> tuple[CompensationDeviation, CompensationDeviation]:
-        """robot 热路径读取器：tray_key → 世界系 (ΔC_A, ΔC_B) 偏差。指纹不匹配或层停用给零偏差。
+    def correction_snapshot(self, tray_key: str | None) -> PlacementCompensationSnapshot:
+        """robot 热路径读取器：世界 yaw 与工具朝向系 XY 的同一不可变快照。
 
         通道级启停（issue #272）：xy_active/yaw_active 对两层统一掩码——某通道异常时
         可单独关闭（如 yaw 通道出问题时只保留 XY 补偿），不放弃另一通道。
@@ -207,12 +218,27 @@ class PlacementCompensationService:
         zero = CompensationDeviation()
         state = self._experience.current
         if not tray_key or not state.is_bound_to(self._fingerprints):
-            return (zero, zero)
+            return PlacementCompensationSnapshot()
         estimator = state.estimator
         global_deviation = estimator.global_deviation() if state.global_active else zero
         global_deviation = global_deviation + state.board_yaw_deviation()
         tray_deviation = estimator.tray_deviation(tray_key) if state.tray_active else zero
-        return (self._mask_channels(global_deviation, state), self._mask_channels(tray_deviation, state))
+        # v5 起 estimator 只拥有 yaw。XY 唯一来自所有托盘共享的工具朝向系估计。
+        global_yaw = CompensationDeviation(yaw_deg=global_deviation.yaw_deg)
+        tray_yaw = CompensationDeviation(yaw_deg=tray_deviation.yaw_deg)
+        tool_push = (
+            state.tool_push_estimator.correction if state.global_active and state.xy_active else ToolPushCorrection()
+        )
+        return PlacementCompensationSnapshot(
+            global_deviation=self._mask_channels(global_yaw, state),
+            tray_deviation=self._mask_channels(tray_yaw, state),
+            tool_push_correction=tool_push,
+        )
+
+    def compensation_provider(self, tray_key: str | None) -> tuple[CompensationDeviation, CompensationDeviation]:
+        """兼容旧调用方的世界 yaw 二元组；新代码应读取 ``correction_snapshot``。"""
+        snapshot = self.correction_snapshot(tray_key)
+        return (snapshot.global_deviation, snapshot.tray_deviation)
 
     # ─── 板位姿跟随（issue #273，ADR 0011） ───
 
@@ -779,13 +805,22 @@ class PlacementCompensationService:
             # 经管家提交（issue #308）：持久化成功才发布新快照；yaw 超上限/框角伪影——
             # XY 照学，yaw 通道保持既有估计
             if session.mode == "learn":
+                heading_frame = PlaceHeadingFrame.from_quaternion(commanded_pose.quaternion)
+                forward_m, left_m = heading_frame.world_to_heading((-dx, -dy))
+                tool_push_increment = ToolPushCorrection(forward_m=forward_m, left_m=left_m)
                 accepted, _ = await self._experience.record_observation(
                     tray_key,
                     CompensationDeviation(-dx, -dy, -yaw_err if yaw_learnable else 0.0),
                     yaw_measured=yaw_learnable,
                     fingerprints=self._session_fingerprints,
+                    tool_push_increment=tool_push_increment,
                 )
                 sample["accepted"] = accepted
+                sample["tool_push_increment"] = {
+                    "heading_deg": math.degrees(heading_frame.heading_rad),
+                    "forward_mm": forward_m * 1000.0,
+                    "left_mm": left_m * 1000.0,
+                }
                 if yaw_learnable:
                     sample["yaw_status"] = "learned"
                 else:
@@ -830,6 +865,7 @@ class PlacementCompensationService:
         state = self._experience.current
         estimator = state.estimator
         global_dev = estimator.global_deviation()
+        tool_push = state.tool_push_estimator.correction
         delta_t_mean = None
         if self._mean_correction_reader is not None:
             correction = self._mean_correction_reader()
@@ -857,11 +893,13 @@ class PlacementCompensationService:
             "experience": {
                 "fingerprints_match": state.is_bound_to(self._fingerprints),
                 **state.activation_flags(),
-                "global_mm": [global_dev.dx_m * 1000.0, global_dev.dy_m * 1000.0, global_dev.yaw_deg],
+                # v5 起 XY 经验只存在共享工具朝向系；旧字段保留为 yaw/兼容形状。
+                "global_mm": [0.0, 0.0, global_dev.yaw_deg],
                 "trays": {
-                    key: [dev.dx_m * 1000.0, dev.dy_m * 1000.0, dev.yaw_deg]
+                    key: [0.0, 0.0, dev.yaw_deg]
                     for key, dev in ((key, estimator.tray_deviation(key)) for key in estimator.to_dict()["trays"])
                 },
+                "tool_push_mm": [tool_push.forward_m * 1000.0, tool_push.left_m * 1000.0],
             },
         }
 
@@ -1056,6 +1094,7 @@ def render_session_report(samples: list[dict[str, Any]], *, meta: dict[str, Any]
 __all__ = [
     "CompensationSessionError",
     "CompensationStage",
+    "PlacementCompensationSnapshot",
     "PlacementCompensationService",
     "grip_angle_regression",
     "render_session_report",

@@ -478,12 +478,13 @@ def serve() -> None:
     from embodied_agent.robot.placement_composition import PlacementCorrectionStack
 
     def _placement_correction_stack(tray_key: str | None) -> PlacementCorrectionStack:
-        global_deviation, tray_deviation = placement_compensation.compensation_provider(tray_key)
+        snapshot = placement_compensation.correction_snapshot(tray_key)
         return PlacementCorrectionStack(
             verticality_correction=verticality.current_correction() or RigidCorrection(),
             placement_correction=placement_correction.current_correction(),
-            global_compensation=global_deviation,
-            tray_compensation=tray_deviation,
+            global_compensation=snapshot.global_deviation,
+            tray_compensation=snapshot.tray_deviation,
+            tool_push_correction=snapshot.tool_push_correction,
             tool_tip=verticality.current_tool_tip(),
         )
 

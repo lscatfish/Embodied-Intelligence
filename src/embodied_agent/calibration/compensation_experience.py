@@ -18,7 +18,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
-from embodied_agent.calibration.compensation import CompensationDeviation
+from embodied_agent.calibration.compensation import CompensationDeviation, ToolPushCorrection
 from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
 
 
@@ -46,6 +46,7 @@ class CompensationExperience:
         *,
         yaw_measured: bool,
         fingerprints: Mapping[str, str],
+        tool_push_increment: ToolPushCorrection | None = None,
     ) -> tuple[bool, ExperienceState]:
         """学习入账：喂「残差负值」修正增量，绑定会话锁定的标定指纹。
 
@@ -56,8 +57,23 @@ class CompensationExperience:
 
         def prepare(state: ExperienceState) -> ExperienceState:
             nonlocal accepted
-            estimator, accepted = state.estimator.observed(tray_key, deviation, yaw_measured=yaw_measured)
-            return replace(state.for_session_checkpoint(fingerprints), estimator=estimator)
+            # 旧调用方未提供朝向系增量时仅作兼容：把 dx/dy 视为已经在朝向系，
+            # 生产会话始终显式传入 tool_push_increment。
+            push_increment = tool_push_increment or ToolPushCorrection(deviation.dx_m, deviation.dy_m)
+            estimator_deviation = (
+                deviation if tool_push_increment is None else CompensationDeviation(yaw_deg=deviation.yaw_deg)
+            )
+            estimator, yaw_accepted = state.estimator.observed(tray_key, estimator_deviation, yaw_measured=yaw_measured)
+            tool_push_estimator, push_accepted = state.tool_push_estimator.observed(push_increment)
+            accepted = yaw_accepted and push_accepted
+            checkpoint = state.for_session_checkpoint(fingerprints)
+            if not accepted:
+                return checkpoint
+            return replace(
+                checkpoint,
+                estimator=estimator,
+                tool_push_estimator=tool_push_estimator,
+            )
 
         new_state = await self._commit(prepare)
         return accepted, new_state
@@ -83,7 +99,7 @@ class CompensationExperience:
     async def apply_board_follow(
         self, transform: BoardTransform, observed_anchor: Mapping[str, SlotObservation]
     ) -> ExperienceState:
-        """板位姿跟随（ADR 0011）：残差按真实 Δθ 旋转、yaw 偏移累计、锚点更新为观测。"""
+        """板位姿跟随：累计安全 yaw 的真实来源角并更新锚点，不改工具经验。"""
         return await self._commit(lambda state: state.with_board_follow(transform, observed_anchor))
 
     async def record_anchor(self, anchor: Mapping[str, SlotObservation]) -> ExperienceState:

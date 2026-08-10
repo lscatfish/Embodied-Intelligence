@@ -13,7 +13,8 @@
         ↓ 抓取                                              ↓ 放置
 ②垂直度 ΔR 右乘                                          ②垂直度 ΔR 右乘
 ③工具尖点 t̄ 回退杯尖 XY                                ④PlacementCorrectionStack：
-   （杯尖对准视觉目标）                                     手动校正 → 全局补偿 → 托盘补偿
+   （杯尖对准视觉目标）                                     手动校正 → 旧世界系补偿/yaw
+                                                            → 工具推压 XY（所有 yaw 之后）
                                                         ⑤板位姿跟随（托盘整体刚体修正）
                                                         ⑥落槽复检测量（measure_placement）
 ```
@@ -26,16 +27,16 @@
 | ② | **吸盘垂直度 ΔR** | 吸盘带载倾斜（法兰系常量校正，ΔR = R_nom(rz_确认)⁻¹·R_jog） | `calibration/verticality.py` | #268、#254、#291 |
 | ③ | **工具尖点 t̄** | 法兰系→杯尖偏移（多姿态压点最小二乘） | `calibration/tool_tip.py` | #291 |
 | ④ | **放置校正（手动 6DOF）** | 末端固定误差（自动抓放→贴近托盘→键盘点动→确认样本） | `calibration/placement.py` + `placement_session.py` | — |
-| ④' | **放置补偿经验（自动学习）** | 抓放残差（全局 + 按托盘双层递推；复检块-框相对角定 yaw） | `calibration/compensation*.py` | #265、#268、#308、#310 |
+| ④' | **放置补偿经验（自动学习）** | 抓放块-框相对角 yaw；共享工具朝向系推压向量 | `calibration/compensation*.py` | #265、#268、#308、#310、#328 |
 | ⑤ | **板位姿跟随** | 托盘整体位移/旋转（六槽 constellation → 刚体变换 M） | `calibration/board_pose.py` + `agent/tasks/board_follow.py` + `agent/workspace.py` | #273（ADR 0011）、#311 |
 | ⑥ | **落槽复检** | 不修正，只裁决（双帧复核 + 最近点 + 槽位容差） | `vision/service.py` 的 `measure_placement` | #310 |
 
 ## 施加顺序（唯一权威：`robot/placement_composition.py`）
 
 - **抓取**：垂直度 ΔR 右乘 → 按 `tool_tip` 回退杯尖 XY，使杯尖精确落在视觉目标上（issue #291）。
-- **放置**：`PlacementCorrectionStack` 集中施加，顺序为 **垂直度 → 人工校正（6DOF 样本）→ 全局补偿 → 托盘补偿**；调用方不得私改顺序。
+- **放置**：`PlacementCorrectionStack` 集中施加，顺序为 **垂直度 → 人工校正（6DOF 样本）→ 世界 yaw（全局/托盘/板安全角）→ 工具推压 XY**；工具推压 XY 读取所有 yaw 完成后的最终四元数，再按工具 X 轴水平投影朝向转到世界系。生产组合根通过 `correction_snapshot()` 注入共享工具向量。
 - **板位姿跟随**在任务二装配步内由 `BoardPoseFollower.resolve` 单口裁决（继续/中止 + 目标托盘），裁决与提交顺序归 `AssemblyWorkspace`（issue #311）。
-- yaw 修正一律**最右乘**（保吸盘轴向），见 `calibration/compensation.py`。角度口径缘由（规范角 [-45°,45°) 消灭正方形 w/h 歧义、学习反馈只用块-框相对角）见 issue #261/#268 与各函数 docstring；实锤实验记录见 `docs/archive/2026-08-05-夹持偏置90度翻转-放置偶发偏差根因猜想.md`。
+- 垂直度 `ΔR` 与人工 `ΔT` 属于法兰局部修正，使用右乘；自动/板跟随 yaw 属于世界系角度，必须绕世界 Z **左乘**。旧法兰局部最右乘在朝下姿态会反号并导致反馈发散。角度口径缘由（规范角 [-45°,45°) 消灭正方形 w/h 歧义、学习反馈只用块-框相对角）见 issue #261/#268/#272 与各函数 docstring。
 
 ## 失效链（指纹绑定）
 
@@ -43,7 +44,7 @@
 |------|----------|------|
 | 工具刚体变化（换杯/重装吸盘） | t̄（`tool_tip.json`）与 ΔR（`correction.json`）同链失效——ΔR 指纹已并入 t̄ 内容 | 需重做垂直度会话（含尖点阶段） |
 | Homography 层变化 | 放置校正样本（标定指纹绑定） | 样本失效需重采 |
-| 补偿经验 | schema v4 承载三种指纹语义 + 板位姿锚点；v3 旧经验不清零、开局自举锚点 | 经 `CompensationExperience` 管家窗口提交，持久化失败旧快照继续生效 |
+| 补偿经验 | schema v5 承载 yaw、共享工具推压向量、三种指纹语义与板位姿锚点；v1-v4 旧经验自动备份清零 | 经 `CompensationExperience` 管家窗口提交，持久化失败旧快照继续生效 |
 
 统一原则：**缺什么就诚实地失败，不回退、不近似**——缺标定层抛 `CalibrationNotReadyError`，板位姿不可重建返回 None 并中止该步，复检失败区分「双帧皆空」与「偏离期望槽位 X mm」。
 

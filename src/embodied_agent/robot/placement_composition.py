@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from embodied_agent.calibration.compensation import CompensationDeviation, apply_world_compensation
+from embodied_agent.calibration.compensation import (
+    CompensationDeviation,
+    ToolPushCorrection,
+    apply_world_compensation,
+)
 from embodied_agent.calibration.placement import RigidCorrection, apply_correction
 from embodied_agent.robot.pose import PickTarget, RobotPose, rpy_to_quaternion
 
@@ -17,6 +21,7 @@ class PlacementCorrectionStack:
     placement_correction: RigidCorrection = field(default_factory=RigidCorrection)
     global_compensation: CompensationDeviation = field(default_factory=CompensationDeviation)
     tray_compensation: CompensationDeviation = field(default_factory=CompensationDeviation)
+    tool_push_correction: ToolPushCorrection = field(default_factory=ToolPushCorrection)
     # 工具尖点 t̄（issue #291）：法兰系杯尖向量，抓取位姿杯尖回退用；None = 未标定不补偿
     tool_tip: tuple[float, float, float] | None = None
 
@@ -46,10 +51,11 @@ def compose_raw_place_pose(target: PickTarget, verticality_correction: RigidCorr
 
 
 def compose_place_pose(target: PickTarget, stack: PlacementCorrectionStack) -> RobotPose:
-    """按垂直度、人工校正、全局补偿、托盘补偿顺序合成最终放置位姿。
+    """按局部校正、世界 yaw/旧 XY、工具推压 XY 顺序合成最终放置位姿。
 
-    前两层是法兰局部系刚体校正，使用右乘；后两层是视觉世界系 XY/yaw
-    补偿，使用世界 z 左乘。该顺序与 issue #265/#272 的既有生产语义一致。
+    前两层是法兰局部系刚体校正，使用右乘；旧双层经验仍按世界系施加以保持
+    兼容。工具推压补偿最后读取已完成所有 yaw 修正的姿态，再从放置朝向系转换
+    为世界 XY，保证 wrap90 等价分支与真实推压方向一致（issue #328）。
     """
     pose = compose_raw_place_pose(target, stack.verticality_correction)
     pose = apply_correction(pose, stack.placement_correction)
@@ -61,4 +67,7 @@ def compose_place_pose(target: PickTarget, stack: PlacementCorrectionStack) -> R
                 dy_m=deviation.dy_m,
                 yaw_deg=deviation.yaw_deg,
             )
+    if stack.tool_push_correction.magnitude_m() > 0.0:
+        dx_m, dy_m = stack.tool_push_correction.to_world_xy(pose.quaternion)
+        pose = apply_world_compensation(pose, dx_m=dx_m, dy_m=dy_m, yaw_deg=0.0)
     return pose
