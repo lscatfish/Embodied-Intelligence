@@ -1,0 +1,20 @@
+# motion/ — 运动模块
+
+一句话定位：运动动作目录与配置快照（configuration）+ 配置快照到流程语义对象的组合（executor）+ 各业务流程的运动语义实现（flows/）。任务对象不读动作 ID，只调用 flow 的业务语义方法。
+
+## 文件地图
+
+- `configuration.py` — 36 项运动动作目录、档案分配不可变快照、超档确认与原子持久化；由 `MotionManager` 与六类 flow 接入全部生产运动边界
+- `executor.py` — 运动配置快照到流程语义对象的组合入口
+- `flows/base.py` — flow 基类（业务语义方法与运动语义、点位缺失恢复的统一骨架）
+- `flows/task1.py` / `flows/task2.py` — 任务一/任务二的流程绑定运动语义对象（`Task1Motion`/`Task2Motion`，任务启动时创建一次，冻结本轮配置快照）
+- `flows/placement.py` — 放置校正/补偿会话的运动语义
+- `flows/homography.py` — 标定扫点的运动语义
+- `flows/manual.py` — 手动/点动路径的运动语义
+- `flows/recovery.py` — 停止、复位与异常恢复的运动语义
+
+## 关键约定
+
+- **任务对象边界**：任务对象不读取动作 ID、档案分配或配置 `revision`，只调用具体 flow 的业务语义方法；停止/复位/异常恢复一律经 `recovery()`（详见 `agent/AGENTS.md` 运动配置快照与严格边界）。
+- **动作目录变更**：新增/改动作只动 `configuration.py` 的目录与档案分配，flow 与页面经快照消费；超档（超过默认挡位）需要确认流程，不得绕过。
+- **运动日志**：motion/flows 的执行日志按 issue #224 最小运动日志规格输出结构化 JSON（流程、业务操作、动作 ID、实际档案、配置 revision、超限状态），复用 `AgentLogger.log`，不套用 `@logged` 装饰器（见根 AGENTS.md 日志分级）。

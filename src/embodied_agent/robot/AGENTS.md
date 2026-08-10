@@ -1,0 +1,20 @@
+# robot/ — 机械臂模块
+
+一句话定位：AUBO 机械臂的异步 TCP 客户端与高阶抓取/放置服务，位姿数据类与放置位姿合成栈。
+
+## 文件地图
+
+- `client.py` — `RobotClient`：async TCP 客户端（继承 TcpLineClient，LF 分隔 ASCII，client 模式锁内惰性重连；ERROR 响应抛 `RobotCommandError`）
+- `service.py` — `RobotService`：`move_to`/`goto_waypoint`/`pick_at`/`place_at`/`reset` 等高阶方法；抓取位姿在垂直度 ΔR 右乘后按 tool_tip 回退杯尖 XY，使杯尖精确落在视觉目标上（issue #291）
+- `placement_composition.py` — `PlacementCorrectionStack` + 纯放置位姿合成：集中垂直度/人工校正/全局补偿/托盘补偿的施加顺序；新增 `tool_tip` 字段供抓取 `compute_pick_target` 做杯尖位置补偿（issue #291）
+- `pose.py` — `RobotPose` / `PickTarget` 数据类；`nearest_square_alignment_rad`（正方形 90° 对称就近对正，行进旋转恒 ≤45°，issue #268）
+- `operation_gate.py` — 机械臂全局操作租约，防止不同业务流程并发下发运动命令
+- `speed.py` — AUBO 运动速度挡位
+- `waypoint.py` — 机器人点位管理（持久化到 data/waypoints.json）
+- `lua/` — AUBO 端 TCP 服务端 Lua 脚本（`robot_tcp_server.aubo` 等，运行在臂侧）
+
+## 关键约定
+
+- **调用方只面向 RobotService 高阶方法**：任务对象/motion flow 不直接拼 wire 命令；位姿合成统一经 `placement_composition.py`，施加顺序不得在调用方私改。
+- **运动命令并发**：跨流程的运动下发互斥由 `operation_gate.py` 租约保证，不要在服务内部加第二把锁。
+- **坐标系与角度**：遵循 `docs/design/coordinate-system.md`；位姿运算使用 `pose.py` 数据类方法，不手搓欧拉角。

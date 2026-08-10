@@ -61,54 +61,21 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | PC ↔ EAI_BOX | 8765 | HTTP/WS 语音服务 | 盒子端推理：盒子=服务端（推理在盒子 CPU）, PC=客户端 |
 | EAI_BOX → PC 日志 | 8081 | WebSocket (JSONL) | 盒子推送，PC 落盘 |
 
-代码分层（调整任务流程只改任务对象，加功能给服务对象加方法）：
+代码分层（调整任务流程只改任务对象，加功能给服务对象加方法）。
 
-```
-cli.py                       Click 命令入口（embodied-agent：speech pc/eai-bridge、debug vm/robot 等子命令）；serve 收到首次退出信号后先关闭健康监控与网络资源，再等待 Uvicorn 活动请求退出
-config.py                    统一配置层 AppConfig（.env 加载：IP/端口/阈值/运动参数集中管理）
-config_committer.py          配置事务管家 ConfigCommitter：.env 更新的唯一入口（验证→diff→按分类表热应用→全成才原子落盘+换内存，issue #309）
-runtime_config.py            统一现场配置包初始化、一次性旧数据迁移与完整性校验
-atomic_io.py                 共享原子 JSON 持久化（临时文件写入、fsync、原子替换与可选写后校验）
-health.py                    SystemHealthMonitor：统一管理 robot/vision/speech/eai_box/ai 健康快照、single-flight 探活、两次失败防抖与 health.transition 状态变化日志；SERVICE_ORDER/SERVICE_LABELS 是服务名单唯一来源，看门狗生命周期归组合根（issue #322）
-motion/configuration.py      36 项运动动作目录、档案分配不可变快照、超档确认与原子持久化；由 MotionManager 与六类 flow 接入全部生产运动边界
-agent/orchestrator.py        薄状态机：事件 → judge_intent → 任务对象 → 可取消 Task
-agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）；AssemblyPositionPriorBuilder 建立可选同色候选位置先验（MappingStation 站位配置化）；BoardPoseFollower（板位姿跟随薄协调层：单口 resolve 消费 aggregate 裁决，误识别/不可重建/持久化失败中止该步）
-agent/context.py             AgentContext（服务对象容器 + 协作式中止检查点）
-agent/evidence.py            证据保存（data/evidence/，任务书硬性要求）
-robot/client.py              RobotClient（async TCP，client 模式锁内惰性重连；ERROR 响应抛 RobotCommandError）
-robot/service.py             RobotService：move_to/goto_waypoint/pick_at/place_at/reset；抓取位姿在垂直度 ΔR 右乘后按 tool_tip 回退杯尖 XY，使杯尖精确落在视觉目标上（issue #291）
-robot/placement_composition.py PlacementCorrectionStack + 纯放置位姿合成：集中垂直度/人工校正/全局补偿/托盘补偿的施加顺序；新增 tool_tip 字段供抓取 compute_pick_target 做杯尖位置补偿（issue #291）
-robot/pose.py                RobotPose / PickTarget 数据类；新增 nearest_square_alignment_rad（正方形 90° 对称就近对正，行进旋转恒 ≤45°，issue #268）
-vision/vm_client.py          VmClient（async TCP 连接层，CRLF 单报文；锁内惰性重连）
-vision/protocol.py           VM 协议策略层（VmProtocolV2：裸颜色/多点解析/ERROR·FAILED 弱匹配；VM_PROTOCOL 配置切换）
-vision/service.py            VisionService：检测路由 + 同色消歧（`find_block`/`find_tray`/`find_block_detailed`/`find_tray_detailed` 新增 `hint_xy`/`exclude_near` 参数，调用方显式传入建图先验与排除点）/`confirm_placed`（OpenCV 分支消费 `measure_placement`）/`measure_placement`（落槽测量，块顶层 `PURPOSE_TRAY_BLOCK_TOP`，统一双帧复核 + 最近点 + `_CONFIRM_SLOT_TOLERANCE_M` 容差，返回结构化 `PlacementMeasurement`）；基坐标消歧；VM 后端维持旧口径；视觉不持有任务状态，台面模型归 `agent/workspace.py` 的 `AssemblyWorkspace` 统一拥有（issue #273 / ADR 0011 / issue #310 / issue #311）
-vision/backend.py            DetectBackend Protocol（vm/opencv 切换接口）
-vision/opencv/detector.py    OpenCV HSV 颜色检测管线（6 色复用，高斯模糊+形态学+轮廓+minAreaRect）
-vision/opencv/detection_service.py DetectionService：色块检测统一入口 + SearchPolicy（PROFILE_THEN_DEFAULT / UNION / DEFAULT_ONLY）
-vision/opencv/homography.py  HomographyModel（纯数学：单应性求解+像素→世界坐标映射）
-vision/opencv/backend.py     OpenCVDetectBackend（CAPTURE+DetectionService+标定目录快照+位移补偿）
-vision/colors.py             中英颜色映射（红 ↔ RED）
-calibration/placement.py     放置专用六自由度刚体校正数学、样本模型与持久化仓库（启用样本平均、标定指纹绑定）
-calibration/placement_session.py PlacementCorrectionService：自动抓放→贴近托盘→键盘六轴点动→确认样本的会话编排
-calibration/board_pose.py    托盘整板位姿估计纯函数（观测六槽 constellation + 锚点 → 刚体变换 M；贪心剔离群 + 多数原则 + 框角交叉验证；不可重建诚实声明 None；issue #273 / ADR 0011）
-calibration/compensation.py  放置自动补偿数学（issue #265/#268）：双层递推经验（全局+按托盘残差）；yaw 误差口径改为块-框相对角 frame_yaw_error_deg（复检块角 − 同托盘框角），旧「复检角−抓取角」改名 transport_rotation_deg 仅作诊断；新增 grip_angle_regression（落点偏差 vs 抓取角最小二乘回归，吸盘带载偏心测量通道）；复检偏差→修正推导（yaw 最右乘保吸盘轴向）、世界系偏差帧映射；rotate_deviation / CompensationEstimator.observed / rotated（纯函数：誊写式入账与板绑定旋转，issue #273 / ADR 0011 / #308）
-calibration/compensation_experience.py  CompensationExperience：补偿经验状态管家（issue #308），已发布快照与事务提交的唯一拥有者；六个具名窗口（record_observation / set_activation / apply_board_follow / record_anchor / reset / reload）共享 prepare → persist → publish 流程与同一把提交锁，持久化失败时旧快照继续生效，杜绝学习写盘与页面启停交错的 lost-update
-calibration/compensation_store.py PlacementCompensationStore + ExperienceState：统一承载补偿经验字段与三种指纹语义，store 以单一状态类型进出并持久化会话样本/恢复标记（runtime_config 标定目录）；schema v3→v4 增板位姿锚点（六槽 constellation）与板 yaw 偏移；v3 旧经验不清零、开局自举锚点（issue #273 / ADR 0011）
-calibration/compensation_session.py PlacementCompensationService：六块双模式会话（学习=每块复检经 `CompensationExperience` 管家入账更新经验；验证=冻结经验出报告），随机错排映射，轮间人工摆回；补偿经验状态由管家持有，本服务只读消费 `current` 快照并经具名窗口提交变更（issue #308）；构造仅注入 `vision`，删除旧 `vm`/`backend` 参数与自建 `WorldState+VisionService` 死分支；本会话已放置落点 `_session_placed` 由会话持有，目标区现测通过 `find_tray_detailed(..., exclude_near=self._session_placed)` 复用 VisionService 20mm 就近排除，复检改为 `vision.measure_placement(...)` 统一双帧复核 + 最近点 + 槽位容差，失败文案区分为「双帧皆空」与「落点偏离期望槽位 X mm」，新增 `recheck_evidence_missing` 显式失败（issue #310 / issue #291）
-calibration/tool_tip.py         工具尖点标定：多姿态压同一固定尖点，GETPOSE 最小二乘解法兰系杯尖向量 t̄（`solve_tool_tip` / `tip_offset_world` / `ToolTipResult` / `ToolTipSolveError`；≥3 压点、姿态多样性奇异值校验、残差 RMS≤3mm，issue #291）；`tip_offset_world` 同时用于抓取位姿合成
-calibration/verticality.py    吸盘垂直度标定：带载倾斜的法兰系常量校正（ΔR = R_nom(rz_确认)⁻¹·R_jog，完整旋转不剥离扭转）+ VerticalityStore 持久化（`correction.json` + `tool_tip.json`，issue #291）；`fingerprint()` 内容并入工具尖点 t̄，失效链同 ΔR（issue #268 / #254 / #291）
-calibration/verticality_session.py VerticalityCalibrationService：工具刚体标定会话（ΔR 阶段后新增可选尖点 t̄ 阶段：`start_tip_calibration` / `tip_jog` / `tip_press` / `tip_confirm`；零自动运动，x/y/z 平移步长 0.5/1/2/5/10mm + roll/pitch/yaw 旋转，45° 会话硬边界；`cancel` 覆盖新阶段，issue #268 / #254 / #291）
-calibration/grid_shapes.py   GridShape 扫点网格形状对象体系（注册表按名解析；grid3x3/ring8/cross5/grid4x4，N 点扩展只动这里）
-calibration/homography_catalog.py HomographyCatalog 标定层目录（作用域/持久化/迁移/热更新生命周期；默认层发布/降级/删除由单一 reconcile 维护）
-calibration/homography_sweep.py HomographySweepService 标定扫点会话服务（会话 dataclass + 网格/合成/检测/求解编排；`__init__` 注入 `tool_tip_reader`，anchor 阶段有 t̄ 时把法兰 XY 补偿为杯尖（物块中心）XY，无 t̄ 维持旧口径；issue #127 / #291）
-ai/client.py                 AIClient（AsyncOpenAI）
-speech/client.py             SpeechClient（WS 事件分发，自动重连）
-logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/异常日志
-transform/coordinate.py      坐标解算：VM 相机坐标 → 吸盘机器人基坐标
-net/tcp_line_client.py       TcpLineClient 行分隔 TCP 基类（锁内惰性重连+探活+连接/事务失败冷却+终止型 close；deadline 覆盖排队/建连/写/读全链路；显式连接状态机含冷却过期后半开探测 HALF_OPEN；冷却期内快速失败，防离线雪崩；RobotClient/VmClient 共用）
-gui/                         Web GUI：FastAPI + Socket.IO 后端 + frontend/ 前端（routes.py 保持 create_router 公开入口，api/ 按领域注册 REST adapter；日志/标定/放置校正/点位页面）
-debug/                       模块级调试 REST API（/api/debug/*，机械臂 jog 等，独立于业务路由）
-```
+> **⚠️【强制】模块文档先行**：进入任何模块目录改动代码前，必须先读该目录的 `AGENTS.md`。
+> 源码总入口与顶层文件地图见 [`src/embodied_agent/AGENTS.md`](src/embodied_agent/AGENTS.md)。
+
+| 模块 | 一句话定位 | 文档 |
+| ------ | ------ | ------ |
+| `src/embodied_agent/` 顶层文件 | cli/config/health/net/transform 等公共骨架 | [AGENTS.md](src/embodied_agent/AGENTS.md) |
+| `agent/` | 薄状态机编排 + 任务对象（事件 → judge_intent → 任务对象 → 可取消 Task） | [agent/AGENTS.md](src/embodied_agent/agent/AGENTS.md) |
+| `robot/` | 机械臂 async TCP 客户端与抓放服务、位姿合成 | [robot/AGENTS.md](src/embodied_agent/robot/AGENTS.md) |
+| `vision/` | VM/OpenCV 双后端检测服务（基坐标绝对坐标输出） | [vision/AGENTS.md](src/embodied_agent/vision/AGENTS.md) |
+| `calibration/` | 标定数学与会话编排（放置校正/补偿/板位姿/尖点/垂直度/单应） | [calibration/AGENTS.md](src/embodied_agent/calibration/AGENTS.md) |
+| `motion/` | 运动动作目录、配置快照与流程语义（flows） | [motion/AGENTS.md](src/embodied_agent/motion/AGENTS.md) |
+| `speech/` | 语音双模式全链路（PC 端/盒子端推理） | [speech/AGENTS.md](src/embodied_agent/speech/AGENTS.md) |
+| `gui/` | Web GUI：FastAPI + Socket.IO + Vue 3 前端 | [gui/AGENTS.md](src/embodied_agent/gui/AGENTS.md) |
 
 - 语音推理位置双模式（ADR 0008）：PC 端推理（现状，EAI_BOX 只做音频采集/播放，所有 AI 推理在 PC 完成）与盒子端推理（新增，唤醒/VAD/ASR/TTS 全部在 AI 盒子 CPU 上运行，PC 仅作为客户端）。
 - 部署到盒子的代码分两个自包含包：`deploy/linux/bridge_dist/`（音频桥，PC 端推理用）与 `deploy/linux/speech_dist/`（盒子端推理用，模型部署到盒子 ~/MyProj/speech_models）；改 `speech/` 相关源码必须同步对应部署包，见 `speech/AGENTS.md`。
@@ -158,7 +125,7 @@ debug/                       模块级调试 REST API（/api/debug/*，机械臂
 - **git 提交分工**：大量变更的提交委派给 `.claude/agents/git-committer.md` 子代理（haiku，按逻辑分组拆分 commit）；少量变更由用户自己提交，agent 不要顺手 commit。
 - **文档修改分工**：文档修改委派给 `.claude/agents/doc-editor.md` 子代理（haiku）——主对话给出修改点，子代理核验事实后落地；禁止虚构、禁止改代码。
 - **前后端通信必须严格对应**：API 路径、字段名、事件名必须前后端一致，改了后端必须同步前端。
-- **代码与文档同步（强制）**：改动涉及以下情况时，必须同 commit 更新对应文档——新增/删除/重命名顶层目录或 `src` 模块（更新根 `AGENTS.md` 根目录速查表/代码分层）；改变某模块的文件结构、接口、端口、配置项（更新该模块的 `AGENTS.md`）；前后端 API/事件名变化（更新 `gui/AGENTS.md` 对应表）。文档找不到对应条目时先补再改。
+- **代码与文档同步（强制）**：改动涉及以下情况时，必须同 commit 更新对应文档——新增/删除/重命名顶层目录或 `src` 模块（更新根 `AGENTS.md` 根目录速查表/模块导航表）；改变某模块的文件结构、接口、端口、配置项（更新该模块的 `AGENTS.md`）；前后端 API/事件名变化（更新 `gui/AGENTS.md` 对应表）。文档找不到对应条目时先补再改。
 
 ## 开发日志
 
@@ -195,50 +162,13 @@ debug/                       模块级调试 REST API（/api/debug/*，机械臂
 
 ### tests/
 
-按功能模块分子目录，每个子目录对应一个业务域：
-
-```
-tests/
-├── agent/      # Agent 编排 + 核心模块（含机械臂/VM 客户端、冒烟服务）
-├── ai/         # 大模型连通
-├── deploy/     # EAI_BOX 环境 + 部署包
-├── gui/        # 前端/日志查看器
-├── infra/      # 日志装饰器等基础设施
-├── vision/     # 视觉链路（OpenCV 检测、标定、VM 适配）
-├── net/        # TCP 行协议客户端
-├── speech/     # 语音全链路
-├── debug/      # 调试路由（机械臂调试接口）
-└── e2e/        # 端到端冒烟
-```
-
-- 新增测试文件放入对应功能目录，不要放在 tests/ 根目录。
-- 目录名不得与 Python 标准库重名（如 logging → infra）。
-- 各目录详细覆盖范围与运行方式见 [tests/AGENTS.md](tests/AGENTS.md)。
+按功能模块分子目录（agent/ai/deploy/gui/infra/vision/net/speech/debug/e2e 等）。子目录地图、约定与运行方式见 [tests/AGENTS.md](tests/AGENTS.md)。
 
 ### tools/
 
-每个工具独立成包（包名即工具名），详见 [tools/README.md](tools/README.md)。
+每个工具独立成包（包名即工具名）。工具清单地图、铁律与冒烟服务角色见 [tools/AGENTS.md](tools/AGENTS.md)，用法细节看各工具自身 README（组织方式见 [tools/README.md](tools/README.md)）。
 
-新增工具 `replay_parser/`：实测数据快照解析器，输入解压后的 `data/` 快照目录，解析 `logs/` 主日志并关联照片、`CAPTURE` 事件、点位、`calibration/` 标定文件，输出结构化时间线（issue #171）；CLI 入口为 `uv run python tools/replay_parser/main.py <data目录> [-o 输出]`。
-
-新增工具 `vision_error/`：视觉误差测量工具（issue #255/#257），自一致性测量 + 离线重算 A/B；落盘 `data/vision_error/`，CLI 入口为 `uv run python tools/vision_error/main.py measure|recompute`。
-
-冒烟服务架构（离线联调用，替代真实硬件）：
-
-| 工具 | 启动方式 | 端口 | 技术栈 |
-|------|----------|------|--------|
-| `vm_smoke_server/` | `debug vm` | TCP :8000 + HTTP :9090 | socketserver + 手写 HTTP |
-| `aubo_smoke_server/` | `debug robot` | TCP :8888 + HTTP :9091 | asyncio + aiohttp |
-
-`aubo_smoke_server` 内部结构：
-
-- `state.py`：ArmState（位姿 + IO + 四元数运算 + IK 越界检查）
-- `server.py`：asyncio TCP 服务端，完整实现 `robot_tcp_server.aubo` 的 13 条命令（运动命令含可选速度挡位字段）
-- `web.py`：aiohttp REST API（位姿/IO/预设/错误注入/延迟/命令终端/连接数）
-- `static/index.html`：单文件 Web 控制台（深色主题，500ms 轮询）
-- `data/presets.json`：预设位姿（git 跟踪，Web 可编辑）
-
-冒烟服务与 `src/` 的关系：CLI（`src/embodied_agent/cli.py`）通过 `importlib` 动态加载 `tools/*/main.py` 并传 argv；该动态加载是新规则下 `src/` 对 `tools/` 的唯一例外（动态插件加载，非静态 import，产品代码不得静态依赖辅助包）。冒烟服务不 import `src/` 的任何模块。测试通过 `sys.path.insert` 直接 import 冒烟服务包。
+冒烟服务（离线联调替身）由 CLI `debug vm` / `debug robot` 经 `importlib` 动态加载 `tools/*/main.py` 启动——该动态加载是 `src/` 对 `tools/` 的唯一例外；冒烟服务不 import `src/` 任何模块，测试经 `sys.path.insert` 直接 import。
 
 ## 补充说明
 
