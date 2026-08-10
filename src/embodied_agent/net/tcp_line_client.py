@@ -10,7 +10,7 @@ VM/AUBO 是单客户端服务端，业务连接占着槽位时独立连接拿不
 离线时锁内惰性建连也被截断，不会等满业务超时堵死业务命令。
 
 连接冷却（防离线雪崩）：
-- connect 失败/被截断后进入 _CONNECT_COOLDOWN_S 冷却期，期内 _open 与 _send_locked
+- connect 失败/被截断或事务通信失败后进入 _CONNECT_COOLDOWN_S 冷却期，期内 _open 与 _send_locked
   直接快速失败、不再真连：Windows 上 TCP connect 到不可达 IP 要等内核 21s 超时
   （wait_for 封顶对 IOCP connect 不生效），若无冷却，每个排队请求各真连一次，
   阻塞时长 = 21s×队长的雪崩（250ms 位姿轮询下曾积压到 9 分钟+，#148）。
@@ -49,6 +49,10 @@ class TcpLineClient:
         # 连接冷却状态：最近一次 connect 失败时刻（monotonic）+ 真连进行中标志
         self._connect_failed_at: float | None = None
         self._connect_in_progress = False
+        self._connect_task: asyncio.Task[tuple[asyncio.StreamReader, asyncio.StreamWriter]] | None = None
+        self._connection_generation = 0
+        # close() 是进程关停用的终止关闭；disconnect() 仍是允许后续重连的瞬时断开。
+        self._closed = False
         # 连续通信失败计数：成功清零；探活据此识破"能重连但命令全失败"的假在线
         self._consecutive_comm_failures = 0
 
@@ -60,16 +64,25 @@ class TcpLineClient:
         冷却/单飞：connect 失败（含探活 2s 截断导致的取消，本次尝试作废等价失败）
         记录时间戳，冷却期内直接快速失败；连接进行中的并发进入者也快速失败。
         """
-        if self._writer is not None:
-            return
         reason = self._connect_blocked_reason()
         if reason is not None:
             raise ConnectionError(f"无法连接 {self._host}:{self._port}: {reason}")
+        if self._writer is not None:
+            return
         self._connect_in_progress = True
+        generation = self._connection_generation
+        connect_task = asyncio.create_task(asyncio.open_connection(self._host, self._port))
+        self._connect_task = connect_task
         try:
-            self._reader, self._writer = await asyncio.wait_for(
-                asyncio.open_connection(self._host, self._port), timeout=self._timeout
-            )
+            reader, writer = await asyncio.wait_for(connect_task, timeout=self._timeout)
+            if self._closed or generation != self._connection_generation:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except (OSError, ConnectionError):
+                    pass
+                raise ConnectionError("连接已取消")
+            self._reader, self._writer = reader, writer
         except (OSError, asyncio.TimeoutError) as exc:
             self._reader = None
             self._writer = None
@@ -83,11 +96,15 @@ class TcpLineClient:
             self._connect_failed_at = time.monotonic()
             raise
         finally:
+            if self._connect_task is connect_task:
+                self._connect_task = None
             self._connect_in_progress = False
         self._connect_failed_at = None  # 连接成功：清冷却
 
     def _connect_blocked_reason(self) -> str | None:
         """快速失败判定（锁外预检/锁内复检共用）：连接中或冷却中返回原因文案，否则 None。"""
+        if self._closed:
+            return "客户端已关闭"
         if self._writer is not None:
             return None
         if self._connect_in_progress:
@@ -107,7 +124,17 @@ class TcpLineClient:
         await self._close()
         self._clear_cooldown()
 
+    async def close(self) -> None:
+        """终止关闭：主动打断挂起事务，且禁止排队或后续命令重新建连。"""
+        self._closed = True
+        await self._close()
+
     async def _close(self) -> None:
+        self._connection_generation += 1
+        connect_task = self._connect_task
+        if connect_task is not None and not connect_task.done():
+            connect_task.cancel()
+            await asyncio.gather(connect_task, return_exceptions=True)
         if self._writer is not None:
             try:
                 self._writer.close()
@@ -214,6 +241,10 @@ class TcpLineClient:
                     await self._close_conn_if_current(task)
                 raise
             except (OSError, ConnectionError, asyncio.TimeoutError, ValueError) as exc:
+                # TCP 握手成功不代表协议服务可用。对端连上即断、半开超时等事务级
+                # 失败同样打开冷却，使已经排队的请求在取得锁后由 _open 快速失败，
+                # 避免每个请求逐个重连并再次等待完整通信超时。
+                self._connect_failed_at = time.monotonic()
                 await self._close_conn_if_current(task)
                 self._consecutive_comm_failures += 1
                 raise ConnectionError(f"{self._host}:{self._port} 通信失败: {exc}") from exc
