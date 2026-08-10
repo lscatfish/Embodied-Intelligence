@@ -35,7 +35,7 @@
 - **抓取**：垂直度 ΔR 右乘 → 按 `tool_tip` 回退杯尖 XY，使杯尖精确落在视觉目标上（issue #291）。
 - **放置**：`PlacementCorrectionStack` 集中施加，顺序为 **垂直度 → 人工校正（6DOF 样本）→ 全局补偿 → 托盘补偿**；调用方不得私改顺序。
 - **板位姿跟随**在任务二装配步内由 `BoardPoseFollower.resolve` 单口裁决（继续/中止 + 目标托盘），裁决与提交顺序归 `AssemblyWorkspace`（issue #311）。
-- yaw 修正一律**最右乘**（保吸盘轴向），见 `calibration/compensation.py`。
+- yaw 修正一律**最右乘**（保吸盘轴向），见 `calibration/compensation.py`。角度口径缘由（规范角 [-45°,45°) 消灭正方形 w/h 歧义、学习反馈只用块-框相对角）见 issue #261/#268 与各函数 docstring；实锤实验记录见 `docs/archive/2026-08-05-夹持偏置90度翻转-放置偶发偏差根因猜想.md`。
 
 ## 失效链（指纹绑定）
 
