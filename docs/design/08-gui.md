@@ -1,5 +1,7 @@
 # Web 前端（GUI）详细设计
 
+> **实现演进说明（2026-08-10，issue #322）**：五项服务状态与手动预检已统一委托 `SystemHealthMonitor`，新增兼容 Socket.IO 事件 `health.snapshot`，`GET /api/service_status` 仍保留旧 `{name, ok, msg}` 结构。机械臂、服务状态和放置补偿的周期请求已迁移到可取消的 `SerialPoller`，慢请求不再重叠；外部设备协议和现有 REST 路径/字段均未改变。
+>
 > **实现演进说明（2026-08-01）**：九点标定层的"用途"机制已从 #132 的 `_meta.json` 指针改为 #159 的**用途文件夹隔离存储**：`target_area_obs` 的层按 `tray_floor` / `tray_block_top` 分子文件夹，`/targets` / `/layers` / `/status` / `/calibration/detect` 等契约同步变更，缺层不再跨用途回退。下文九点标定相关段落已同步。
 >
 > **实现演进说明（2026-07-30）**：原 Debug 页视觉模块及 `/api/debug/vision/*` 已删除；
@@ -232,21 +234,35 @@ async def update_config(req: ConfigUpdateRequest):
 | 视觉 | `VisionService.probe()` → 发送无害非法命令 `PING`（协议 4.3 保证 `ERROR` 回执，复用业务连接） | 核对 `vision_host:vision_port` 与 VisionMaster 服务 |
 | 语音 | 先取 `ctx.speech.is_connected`，失败再用 `/api/speech/status` 兜底 `/health` | 服务未就绪 / 不可达 |
 
-前端预检按钮触发 `precheck_run` Socket.IO 事件或 `POST /api/precheck`，后端 `_run_precheck` 返回 `{items: [{name, ok, msg}]}`。
+前端预检按钮触发 `precheck_run` Socket.IO 事件或 `POST /api/precheck`，后端 `_run_precheck` 委托 `SystemHealthMonitor.refresh(decisive=True)` 执行无防抖的决定性刷新，并返回兼容结构 `{items: [{name, ok, msg}]}`。
 
 ## 服务状态条
 
 App 头部常驻五项服务徽标：**机器人 / 视觉 / 语音 / EAI_BOX / 大模型**。
 
+`SystemHealthMonitor` 是五项状态的单一拥有者。它并发执行各协议 adapter 的探活并以 single-flight 合并同时到达的刷新请求；普通看门狗连续两次失败才确认离线，一次成功立即恢复。快照记录探活耗时、最后健康时间、连续失败数和证据来源，但 GUI 继续投影为既有 `{name, ok, msg}`，避免改变前端和外部 REST 契约。只有确认状态发生变化时写结构化 `health.transition`，稳定探活不刷日志。
+
 | 服务 | 探活方式 | 说明 |
 |------|----------|------|
 | 机器人 | `RobotService.probe()` → `GETPOSE` 真实往返 | 同预检 |
 | 视觉 | `VisionService.probe()` → 非法命令 `ERROR` 回执 | 同预检 |
-| 语音 | 先 `ctx.speech.is_connected`，失败兜底 `/health` | 同预检 |
-| EAI_BOX | 被动心跳：`LogIngestServer` 收到每条消息调用 `note_eai_box_activity()`；>10s 无推送判失联 | 不做盒子侧主动调用，避免盒子网络不可靠 |
+| 语音 | 先使用 `ctx.speech.is_connected` 的 WebSocket 连接证据，断开时在线程请求现有 `/health` | 同预检；同步 HTTP 不阻塞事件循环 |
+| EAI_BOX | 被动心跳：`LogIngestServer` 收到每条消息调用 `note_eai_box_activity()`；超过 10s 无推送判失联 | 不做盒子侧主动调用，避免盒子网络不可靠 |
 | 大模型 | `AIClient.probe()` → `GET {base_url}/models`（OpenAI 协议模型列表），超时 2s | 直接探测大模型服务端 |
 
-前端 `ServiceStatusBar.vue` 每 5s 轮询 `GET /api/service_status`；后端用 4s 短缓存避免多客户端放大真实探活。**状态条是常驻指示，预检是手动深查，两者并存。**
+后端在每轮健康快照发布及客户端连接时推送 `health.snapshot`；前端 `ServiceStatusBar.vue` 同时保留每 5s 调用 `GET /api/service_status` 的 REST 兜底。两条路径消费相同的兼容 items 视图。快照推送不等于写日志，只有确认状态变化才记录 `health.transition`。**状态条是常驻指示，预检是手动深查，两者并存。**
+
+### 可取消串行轮询
+
+`frontend/src/serial_poller.js` 的 `SerialPoller` 统一管理前端高频周期请求：每轮请求完成后才用 `setTimeout` 安排下一轮，慢请求绝不重叠；页面隐藏时暂停并 abort 当前请求，恢复可见后立即刷新；组件卸载调用 `stop()` 中止在途请求；代次校验阻止已停止或已切换页面的旧响应覆盖新状态。请求成功后使用正常 `intervalMs`，失败后使用 `retryIntervalMs`；`retryIntervalMs` 默认等于 `intervalMs`，既有调用不传该参数时行为保持兼容。`api.js` 通过可选 `signal` / `timeoutMs` 向 `fetch` 传递取消与超时，原有调用方式保持兼容。
+
+当前迁移点如下：
+
+| 位置 | 周期 | 内容 | 定位 |
+|------|------|------|------|
+| `ArmMovePanel.vue` | 250ms | 机械臂位姿与连接状态 | 实时遥测，不作为健康探活证据 |
+| `ServiceStatusBar.vue` | 5s | `GET /api/service_status` | `health.snapshot` 之外的 REST 兜底 |
+| `PlacementCompensationView.vue` | 2s | 会话状态；空闲时同时取预检 | 页面状态刷新 |
 
 ## Debug 独立页
 
@@ -457,6 +473,7 @@ class AgentLogger:
 | `vision.result` | `{command, objects: [...]}` | 视觉检测结果 |
 | `speech.event` | `{type: "wakeup.detected"}` | 语音事件透传 |
 | `precheck.result` | `{items: [{name, ok, msg}]}` | 预检结果 |
+| `health.snapshot` | `{items: [{name, ok, msg}]}` | 每轮健康快照发布及客户端连接时推送的五项兼容视图 |
 | `image.new` | `{path, timestamp}` | 新拍照图片 |
 | `waypoint.update` | `{name, pose}` | 点位更新通知 |
 
@@ -483,7 +500,7 @@ class AgentLogger:
 | POST | `/api/text_command` | 文字指令 `{text}` → 走意图判断 |
 | POST | `/api/task/abort` | 中止正式任务 |
 | POST | `/api/precheck` | 触发预检（真实探活） |
-| GET | `/api/service_status` | App 头部状态条：机器人/视觉/语音/EAI_BOX/大模型五项聚合（短缓存，5s 轮询） |
+| GET | `/api/service_status` | App 头部状态条：机器人/视觉/语音/EAI_BOX/大模型五项统一健康快照的兼容视图，响应项保留 `{name, ok, msg}`；前端 5s REST 兜底 |
 | GET | `/api/speech/status` | 本地语音服务状态 |
 | POST | `/api/speech/start` | 启动本地语音服务 |
 | POST | `/api/speech/stop` | 停止本地语音服务 |

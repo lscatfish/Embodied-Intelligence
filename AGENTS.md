@@ -64,11 +64,12 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 代码分层（调整任务流程只改任务对象，加功能给服务对象加方法）：
 
 ```
-cli.py                       Click 命令入口（embodied-agent：speech pc/eai-bridge、debug vm/robot 等子命令）
+cli.py                       Click 命令入口（embodied-agent：speech pc/eai-bridge、debug vm/robot 等子命令）；serve 收到首次退出信号后先关闭健康监控与网络资源，再等待 Uvicorn 活动请求退出
 config.py                    统一配置层 AppConfig（.env 加载：IP/端口/阈值/运动参数集中管理）
 config_committer.py          配置事务管家 ConfigCommitter：.env 更新的唯一入口（验证→diff→按分类表热应用→全成才原子落盘+换内存，issue #309）
 runtime_config.py            统一现场配置包初始化、一次性旧数据迁移与完整性校验
 atomic_io.py                 共享原子 JSON 持久化（临时文件写入、fsync、原子替换与可选写后校验）
+health.py                    SystemHealthMonitor：统一管理 robot/vision/speech/eai_box/ai 健康快照、single-flight 探活、两次失败防抖与 health.transition 状态变化日志（issue #322）
 motion/configuration.py      36 项运动动作目录、档案分配不可变快照、超档确认与原子持久化；由 MotionManager 与六类 flow 接入全部生产运动边界
 agent/orchestrator.py        薄状态机：事件 → judge_intent → 任务对象 → 可取消 Task
 agent/tasks/                 任务对象：SceneRecognitionTask / AssemblyTaskRunner（start() 编排服务调用）；AssemblyPositionPriorBuilder 建立可选同色候选位置先验（MappingStation 站位配置化）；BoardPoseFollower（板位姿跟随薄协调层：单口 resolve 消费 aggregate 裁决，误识别/不可重建/持久化失败中止该步）
@@ -104,7 +105,7 @@ ai/client.py                 AIClient（AsyncOpenAI）
 speech/client.py             SpeechClient（WS 事件分发，自动重连）
 logging_utils.py             @logged 装饰器：方法级调用/结果/耗时/异常日志
 transform/coordinate.py      坐标解算：VM 相机坐标 → 吸盘机器人基坐标
-net/tcp_line_client.py       TcpLineClient 行分隔 TCP 基类（锁内惰性重连+探活+连接冷却：connect 失败后 5s 冷却期内快速失败，防离线雪崩；RobotClient/VmClient 共用）
+net/tcp_line_client.py       TcpLineClient 行分隔 TCP 基类（锁内惰性重连+探活+连接/事务失败冷却+终止型 close；冷却期内快速失败，防离线雪崩；RobotClient/VmClient 共用）
 gui/                         Web GUI：FastAPI + Socket.IO 后端 + frontend/ 前端（routes.py 保持 create_router 公开入口，api/ 按领域注册 REST adapter；日志/标定/放置校正/点位页面）
 debug/                       模块级调试 REST API（/api/debug/*，机械臂 jog 等，独立于业务路由）
 ```
