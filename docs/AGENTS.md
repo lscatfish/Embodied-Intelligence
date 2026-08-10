@@ -11,7 +11,7 @@
 | `agents/` | agent 工作流说明（issue-tracker / triage-labels / domain） |
 | `calibration/` | 标定操作指南（如九点标定） |
 | `specs/` | 专项设计/重构计划 spec 的文件溢出口（默认发布到 GitHub Issues，见 `agents/issue-tracker.md`；仅确需文件形态时落这里，带日期前缀，交付后迁入 `archive/specs/`） |
-| `archive/specs/` | 已交付项目的历史 spec 归档（冻结，不改内容；活决策提炼进 `adr/`） |
+| `archive/` | 已交付/已闭环项目的冻结归档（不改内容；活决策提炼进 `adr/`）：`specs/` 历史 spec、`replay/` 实测数据分析（issue #183/#184）、根下冻结调查记录 |
 | 根目录 | 面向人的指南（环境准备/启动/调试）与权威协议文档 |
 
 ## 关键约定
