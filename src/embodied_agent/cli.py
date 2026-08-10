@@ -9,6 +9,8 @@ from collections.abc import Awaitable, Callable
 
 import click
 
+from embodied_agent.health import SERVICE_LABELS, SERVICE_ORDER
+
 
 async def _serve_with_exit_cleanup(
     server,
@@ -574,6 +576,10 @@ def serve() -> None:
             gui.logger.log("speech", "connect_fail", f"语音服务未连接 {config.speech_url}（文字指令仍可用）")
         gui.logger.log("agent", "start", "Agent 主控启动")
 
+        # 健康监控生命周期归组合根（issue #322）：启动即拉起看门狗，
+        # 不再等首个 GUI 请求惰性启动；首个 GUI 请求处仍保留幂等兜底。
+        await gui.start_health_monitor()
+
         # 启动 Agent 事件循环（后台任务）
         agent_task = asyncio.create_task(orchestrator.run())
 
@@ -604,7 +610,7 @@ def serve() -> None:
         async def _close_runtime() -> None:
             # 先停看门狗，避免设备关闭过程中又发起新探活。
             monitor_result = await asyncio.gather(gui.close_health_monitor(), return_exceptions=True)
-            labels = ("健康监控", "机器人", "视觉", "语音", "大模型")
+            labels = ("健康监控", *(SERVICE_LABELS[service_id] for service_id in SERVICE_ORDER))
             device_results = await asyncio.gather(
                 robot_service.close(),
                 vision_service.close(),

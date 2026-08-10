@@ -16,6 +16,17 @@ from embodied_agent.config import AppConfig
 ServiceId = Literal["robot", "vision", "speech", "eai_box", "ai"]
 EvidenceSource = Literal["active_probe", "connection", "heartbeat"]
 
+# 五项服务的唯一注册表：稳定 ID + 展示名 + 顺序。状态条、关停日志与健康探活共用，
+# 新增服务只改这里（issue #322 服务名单单点）。
+SERVICE_ORDER: tuple[ServiceId, ...] = ("robot", "vision", "speech", "eai_box", "ai")
+SERVICE_LABELS: dict[ServiceId, str] = {
+    "robot": "机器人",
+    "vision": "视觉",
+    "speech": "语音",
+    "eai_box": "EAI_BOX",
+    "ai": "大模型",
+}
+
 
 @dataclass(frozen=True)
 class ServiceHealth:
@@ -30,6 +41,16 @@ class ServiceHealth:
     evidence_source: EvidenceSource
     last_healthy_at: str | None = None
     consecutive_failures: int = 0
+
+    @property
+    def state(self) -> Literal["healthy", "unavailable"]:
+        """类型化状态（issue #322 字段）：与迁移日志的 from/to 同口径。"""
+        return "healthy" if self.ok else "unavailable"
+
+    @property
+    def reason(self) -> str:
+        """类型化原因（issue #322 字段）：当前状态的中文说明。"""
+        return self.message
 
     def legacy_item(self) -> dict:
         """返回现有 `/api/service_status` 与预检使用的兼容结构。"""
@@ -67,6 +88,8 @@ class SystemHealthMonitor:
         self._eai_box_last_seen: float | None = None
         self._fail_threshold = 2
         self._refresh_task: asyncio.Task[HealthSnapshot] | None = None
+        # 在飞刷新轮的防抖语义：decisive（手动预检）与非 decisive（看门狗）不共享同一轮
+        self._refresh_decisive = False
         self._watchdog_task: asyncio.Task | None = None
         self._healthy_interval_s = healthy_interval_s
         self._degraded_interval_s = degraded_interval_s
@@ -160,11 +183,22 @@ class SystemHealthMonitor:
         return await asyncio.to_thread(_sync_check)
 
     async def refresh(self, *, decisive: bool = False) -> HealthSnapshot:
-        """立即执行一轮检查；并发调用共享同一轮真实探活。"""
+        """立即执行一轮检查；并发调用共享同一轮真实探活。
+
+        共享仅限防抖语义相同的轮：手动预检（decisive，不走防抖）撞上在飞的看门狗轮
+        （非 decisive）时，先等在飞轮结束再单独跑一轮——否则预检会拿到防抖结果。
+        """
         task = self._refresh_task
+        if task is not None and not task.done() and self._refresh_decisive != decisive:
+            try:
+                await asyncio.shield(task)
+            except Exception:  # noqa: BLE001 - 在飞轮失败不阻断本轮；CancelledError 照常上浮
+                pass
+            task = None
         if task is None or task.done():
             task = asyncio.create_task(self._refresh_once(decisive=decisive))
             self._refresh_task = task
+            self._refresh_decisive = decisive
         try:
             return await asyncio.shield(task)
         finally:
@@ -179,7 +213,7 @@ class SystemHealthMonitor:
             started = time.monotonic()
             try:
                 result = await probe()
-            except BaseException as exc:  # 每路结果隔离，异常由状态承载
+            except Exception as exc:  # 每路结果隔离，异常由状态承载；CancelledError 照常上浮
                 result = exc
             return result, (time.monotonic() - started) * 1000
 
@@ -223,21 +257,21 @@ class SystemHealthMonitor:
         raw_items = (
             _active(
                 "robot",
-                "机器人",
+                SERVICE_LABELS["robot"],
                 robot_r,
                 "已连接（GETPOSE 探活通过）",
                 "未连接（PC 主动连机械臂，核对 robot_host:robot_port 与臂上 Lua 服务端脚本）",
             ),
             _active(
                 "vision",
-                "视觉",
+                SERVICE_LABELS["vision"],
                 vision_r,
                 "已连接（探活通过）",
                 "未连接（无法与 VisionMaster 通信，核对 vision_host:vision_port 与 VM 服务）",
             ),
             ServiceHealth(
                 "speech",
-                "语音",
+                SERVICE_LABELS["speech"],
                 speech_ok,
                 speech_message,
                 checked_at,
@@ -248,7 +282,7 @@ class SystemHealthMonitor:
             ),
             ServiceHealth(
                 "eai_box",
-                "EAI_BOX",
+                SERVICE_LABELS["eai_box"],
                 heartbeat_age is not None and heartbeat_age <= 10.0,
                 (
                     "尚未收到盒子推送"
@@ -263,7 +297,7 @@ class SystemHealthMonitor:
                 checked_at if heartbeat_age is not None and heartbeat_age <= 10.0 else None,
                 0 if heartbeat_age is not None and heartbeat_age <= 10.0 else 1,
             ),
-            _active("ai", "大模型", ai_r, "已连接", f"不可达（{self._config.ai_base_url}）"),
+            _active("ai", SERVICE_LABELS["ai"], ai_r, "已连接", f"不可达（{self._config.ai_base_url}）"),
         )
         previous = {item.service_id: item for item in self._snapshot.items}
         items: list[ServiceHealth] = []

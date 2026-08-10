@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import socketio
 
 from embodied_agent.agent.state import AgentState
@@ -11,12 +13,12 @@ from embodied_agent.gui.log_visibility import VisibilityPolicy
 from embodied_agent.gui.logger import AgentLogger
 from embodied_agent.gui.ops.speech_service import LocalSpeechServiceManager
 from embodied_agent.gui.task_image_presentation import TaskImagePresentationService
-from embodied_agent.health import HealthSnapshot, SystemHealthMonitor
+from embodied_agent.health import SERVICE_LABELS, SERVICE_ORDER, HealthSnapshot, SystemHealthMonitor
 from embodied_agent.robot.operation_gate import RobotOperationGate
 from embodied_agent.robot.waypoint import WaypointManager
 
-# 状态条服务清单（name 即前端徽标文案，顺序即展示顺序）
-_SERVICE_NAMES = ("机器人", "视觉", "语音", "EAI_BOX", "大模型")
+# 状态条服务清单（name 即前端徽标文案，顺序即展示顺序）：唯一来源是 health 注册表
+_SERVICE_NAMES = tuple(SERVICE_LABELS[service_id] for service_id in SERVICE_ORDER)
 
 
 class GuiServer:
@@ -35,9 +37,9 @@ class GuiServer:
         self._config_committer = None
         self.robot_operation_gate = RobotOperationGate()
         self._emit_tasks: set = set()
-        # 兼容测试/诊断字段；真实状态由 SystemHealthMonitor 单一拥有。
-        self._eai_box_last_seen: float | None = None
+        # 缓存投影与变化推送门控：真实状态由 SystemHealthMonitor 单一拥有。
         self._status_items: list[dict] | None = None
+        self._last_health_oks: dict[str, bool] | None = None
         self._health_monitor: SystemHealthMonitor | None = None
 
     def set_orchestrator(self, orchestrator) -> None:
@@ -51,9 +53,22 @@ class GuiServer:
         )
 
     def _on_health_snapshot(self, snapshot: HealthSnapshot) -> None:
-        """把类型化健康快照投影成现有 REST 结构，并推送增量事件。"""
+        """把类型化健康快照投影成现有 REST 结构；仅在状态变化时推送增量事件。
+
+        缓存每轮刷新（REST/测试读取），Socket.IO 只在任一服务 ok 翻转时推送——
+        首轮建立基线不推送，客户端首帧由连接事件与 REST 兜底（issue #322 变化推送）。
+        """
         self._status_items = snapshot.legacy_items()
-        self._emit("health.snapshot", {"items": self._status_items})
+        oks = {item.service_id: item.ok for item in snapshot.items}
+        changed = self._last_health_oks is not None and oks != self._last_health_oks
+        self._last_health_oks = oks
+        if changed:
+            self._emit("health.snapshot", {"items": self._status_items})
+
+    async def start_health_monitor(self) -> None:
+        """组合根启动健康看门狗：生命周期归启动/关停，不再由首个 GUI 请求惰性启动。"""
+        if self._health_monitor is not None:
+            await self._health_monitor.start()
 
     def set_placement_correction(self, service) -> None:
         """注入后端持有的放置校正会话，用于全局前端连接生命周期。"""
@@ -181,7 +196,6 @@ class GuiServer:
         """手动预检：无防抖刷新统一健康监控，并写回状态条同一份快照。"""
         if self._health_monitor is None:
             return [{"name": name, "ok": False, "msg": "Agent 未启动"} for name in _SERVICE_NAMES]
-        self._sync_eai_box_heartbeat()
         snapshot = await self._health_monitor.refresh(decisive=True)
         self._status_items = snapshot.legacy_items()
         return self._status_items
@@ -189,20 +203,16 @@ class GuiServer:
     # ─── 服务状态条（App 头部常驻，5s 轮询；与预检是"常驻指示"与"手动深查"的关系） ───
 
     def note_eai_box_activity(self) -> None:
-        """记录一次 EAI_BOX 推送（LogIngestServer 每条消息调用）——被动探活数据源。"""
-        import time
+        """记录一次 EAI_BOX 推送（LogIngestServer 每条消息调用）——被动探活数据源。
 
-        self._eai_box_last_seen = time.monotonic()
+        心跳时间戳由 SystemHealthMonitor 单一拥有；监控器未接线（orchestrator 未注入）
+        时推送证据丢弃，与「Agent 未启动」口径一致。
+        """
         if self._health_monitor is not None:
-            self._health_monitor.record_heartbeat("eai_box", seen_at=self._eai_box_last_seen)
-
-    def _sync_eai_box_heartbeat(self) -> None:
-        """把兼容诊断字段同步到健康监控；生产心跳仍只经 note_eai_box_activity。"""
-        if self._health_monitor is not None and self._eai_box_last_seen is not None:
-            self._health_monitor.record_heartbeat("eai_box", seen_at=self._eai_box_last_seen)
+            self._health_monitor.record_heartbeat("eai_box", seen_at=time.monotonic())
 
     async def get_service_status(self) -> list[dict]:
-        """五项服务状态（读统一缓存）；首次调用同步探一次并启动看门狗。"""
+        """五项服务状态（读统一缓存）；看门狗生命周期归组合根，此处幂等兜底。"""
         if self._health_monitor is None:
             return [{"name": name, "ok": False, "msg": "Agent 未启动"} for name in _SERVICE_NAMES]
         await self._health_monitor.start()
@@ -218,7 +228,6 @@ class GuiServer:
         if self._health_monitor is None:
             self._status_items = [{"name": name, "ok": False, "msg": "Agent 未启动"} for name in _SERVICE_NAMES]
             return
-        self._sync_eai_box_heartbeat()
         snapshot = await self._health_monitor.refresh()
         self._status_items = snapshot.legacy_items()
 

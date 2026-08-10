@@ -223,3 +223,49 @@ async def test_observer_failure_does_not_break_health_refresh(tmp_path):
     assert len(snapshot.items) == 5
     assert monitor.snapshot() is snapshot
     assert logger.log.call_args.args[:2] == ("health", "publish_error")
+
+
+@pytest.mark.asyncio
+async def test_decisive_precheck_does_not_share_watchdog_round(tmp_path):
+    """手动预检撞上在飞看门狗轮时单独跑一轮：不继承防抖结果（issue #322 单飞不串味）。"""
+    config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
+    ctx = _context()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _slow_probe():
+        entered.set()
+        await release.wait()
+        return True
+
+    ctx.robot.probe = AsyncMock(side_effect=_slow_probe)
+    monitor = SystemHealthMonitor(ctx, config=config)
+    watchdog_round = asyncio.create_task(monitor.refresh())  # 非 decisive 在飞轮
+    await asyncio.wait_for(entered.wait(), timeout=1.0)
+
+    ctx.robot.probe = AsyncMock(return_value=False)  # 在飞轮期间机器人掉线
+    precheck = asyncio.create_task(monitor.refresh(decisive=True))
+    await asyncio.sleep(0)
+    release.set()
+    watchdog_snapshot, precheck_snapshot = await asyncio.gather(watchdog_round, precheck)
+
+    assert watchdog_snapshot.items[0].ok is True  # 在飞轮按探活实况（True）出结果
+    precheck_robot = precheck_snapshot.items[0]
+    assert precheck_robot.ok is False  # decisive 不走防抖：本轮失败即离线
+    assert precheck_robot.consecutive_failures == 2
+
+
+@pytest.mark.asyncio
+async def test_service_health_exposes_typed_state_and_reason(tmp_path):
+    """快照字段含类型化 state/reason（issue #322），与迁移日志口径一致。"""
+    config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
+    monitor = SystemHealthMonitor(_context(robot_ok=False), config=config)
+
+    snapshot = await monitor.refresh(decisive=True)
+
+    robot = snapshot.items[0]
+    assert robot.state == "unavailable"
+    assert robot.reason == robot.message
+    healthy = snapshot.items[1]
+    assert healthy.state == "healthy"
+    assert healthy.reason == healthy.message
