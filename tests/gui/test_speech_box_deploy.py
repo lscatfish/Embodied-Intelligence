@@ -12,6 +12,7 @@ import pytest
 
 from embodied_agent.gui.ops import speech_box_deploy, speech_box_env
 from embodied_agent.gui.ops.model_sync import (
+    EXPECTED_ASR_DECODER_SHA256,
     ModelSyncError,
     build_manifest,
     diff_manifests,
@@ -92,6 +93,20 @@ class FakeSftp:
 
 
 class TestModelManifest:
+    def test_rejects_known_bad_asr_decoder_before_deploy(self, tmp_path):
+        decoder = tmp_path / "speech_models" / "asr" / "decoder.int8.onnx"
+        decoder.parent.mkdir(parents=True)
+        decoder.write_bytes(b"known-bad-decoder")
+        sftp = FakeSftp()
+
+        with pytest.raises(ModelSyncError, match="decoder.int8.onnx"):
+            sync_models(sftp, [(decoder, "asr/decoder.int8.onnx")], "/home/u/speech_models")
+
+        assert sftp.puts == []
+
+    def test_expected_decoder_hash_matches_verified_upstream_model(self):
+        assert EXPECTED_ASR_DECODER_SHA256 == "4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771"
+
     def test_build_manifest_and_diff(self, tmp_path):
         a = tmp_path / "a.txt"
         b = tmp_path / "b.txt"

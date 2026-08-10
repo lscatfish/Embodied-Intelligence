@@ -432,3 +432,38 @@ class TestEaiBoxStatusRoute:
         data = resp.json()
         assert data["ok"] is True
         assert data["msg"] == "运行中"
+
+    def test_status_returns_both_service_states(self, client, monkeypatch):
+        output = (
+            "__EAI_BRIDGE_ACTIVE__\ninactive\n__EAI_BRIDGE_ENABLED__\ndisabled\n"
+            "__EAI_SPEECH_ACTIVE__\nactive\n__EAI_SPEECH_ENABLED__\nenabled\n"
+        )
+        self._fake_paramiko(monkeypatch, output)
+
+        resp = client.post(
+            "/api/eai_box/status",
+            json={"ip": "1.2.3.4", "user": "u", "password": "p", "package": "speech"},
+        )
+
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["active_package"] == "speech"
+        assert data["services"]["bridge"] == {"active": False, "enabled": False}
+        assert data["services"]["speech"] == {"active": True, "enabled": True}
+
+    def test_status_rejects_dual_active_conflict(self, client, monkeypatch):
+        output = (
+            "__EAI_BRIDGE_ACTIVE__\nactive\n__EAI_BRIDGE_ENABLED__\nenabled\n"
+            "__EAI_SPEECH_ACTIVE__\nactive\n__EAI_SPEECH_ENABLED__\nenabled\n"
+        )
+        self._fake_paramiko(monkeypatch, output)
+
+        resp = client.post(
+            "/api/eai_box/status",
+            json={"ip": "1.2.3.4", "user": "u", "password": "p", "package": "speech"},
+        )
+
+        data = resp.json()
+        assert data["ok"] is False
+        assert data["service_conflict"] is True
+        assert data["active_package"] == "conflict"

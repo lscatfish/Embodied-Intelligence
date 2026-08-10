@@ -136,6 +136,7 @@
 <script>
 import { api } from '../api.js'
 import ArmSnapshot from './ArmSnapshot.vue'
+import { SerialPoller } from '../serial_poller.js'
 
 // 键盘码 -> [axis, dir]
 const KBD_MAP = {
@@ -188,7 +189,7 @@ export default {
       jogTimer: null,
       jogAxis: null,
       jogInFlight: false,  // 上一发 jog 未回 OK 期间为 true：此期间新按下直接丢，不排队（避免松手后机器人继续动）
-      pollTimer: null,
+      poller: null,
       // 手动位姿（XYZ mm / RPY 度）
       manualPose: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 },
       linear: false,  // false=movej（默认），true=movel
@@ -202,8 +203,18 @@ export default {
     }
   },
   mounted() {
-    this.poll()
-    this.pollTimer = setInterval(this.poll, POLL_MS)
+    this.poller = new SerialPoller(
+      (signal) => Promise.all([api.debugArmPose({ signal }), api.debugArmStatus({ signal })]),
+      {
+        intervalMs: POLL_MS,
+        onResult: ([p, s]) => {
+          this.pose = p
+          this.connected = !!s.connected
+        },
+        onError: () => { this.connected = false },
+      },
+    )
+    this.poller.start()
     window.addEventListener('keydown', this.onKeydown)
     window.addEventListener('keyup', this.onKeyup)
     window.addEventListener('blur', this.stopJog)
@@ -214,7 +225,7 @@ export default {
     }
   },
   beforeUnmount() {
-    clearInterval(this.pollTimer)
+    this.poller?.stop()
     this.stopJog()
     window.removeEventListener('keydown', this.onKeydown)
     window.removeEventListener('keyup', this.onKeyup)
@@ -224,13 +235,7 @@ export default {
   methods: {
     show(ok, text) { this.msg = { kind: ok ? 'ok' : 'fail', text } },
     async poll() {
-      try {
-        const [p, s] = await Promise.all([api.debugArmPose(), api.debugArmStatus()])
-        this.pose = p
-        this.connected = !!s.connected
-      } catch (e) {
-        this.connected = false
-      }
+      return this.poller?.refresh()
     },
     async loadWaypoints() {
       try {

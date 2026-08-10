@@ -19,6 +19,9 @@ from embodied_agent.speech.engines.kws_wakeup import KWS_MODEL_DIR_NAME
 _log = logging.getLogger(__name__)
 
 MANIFEST_NAME = "model_manifest.json"
+ASR_DECODER_REL = "asr/decoder.int8.onnx"
+# Qwen3-ASR 0.6B 在 Linux CPU 上必须使用该上游 decoder；旧文件会稳定输出乱码（issue #237）。
+EXPECTED_ASR_DECODER_SHA256 = "4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771"
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -43,6 +46,15 @@ def build_manifest(sources: list[tuple[Path, str]]) -> dict[str, str]:
         if local.is_file():
             manifest[PurePosixPath(rel).as_posix()] = sha256_file(local)
     return manifest
+
+
+def validate_model_manifest(manifest: dict[str, str]) -> None:
+    """拒绝已知不兼容的 ASR decoder，避免坏模型随 manifest 在盒端长期生效。"""
+    decoder_hash = manifest.get(ASR_DECODER_REL)
+    if decoder_hash is not None and decoder_hash != EXPECTED_ASR_DECODER_SHA256:
+        raise ModelSyncError(
+            f"{ASR_DECODER_REL} 版本不兼容（SHA-256={decoder_hash}），必须使用 {EXPECTED_ASR_DECODER_SHA256}"
+        )
 
 
 def build_model_sources(repo_root: Path = REPO_ROOT) -> list[tuple[Path, str]]:
@@ -118,6 +130,7 @@ def sync_models(
     写入远端 manifest，下次同步会重试（不会被误标为已同步而永久跳过）。
     """
     local = build_manifest(sources)
+    validate_model_manifest(local)
     if force:
         targets = sorted(local)
     else:

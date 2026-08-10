@@ -230,7 +230,10 @@ class FakeVision:
         # exclude_near（issue #310）：与生产同一阈值的就近排除（I/O 整形，非状态转换）
         for point in exclude_near or ():
             for candidate in candidates:
-                if not candidate.excluded and math.hypot(candidate.obj.x - point[0], candidate.obj.y - point[1]) < DISAMBIGUATE_THRESHOLD_M:
+                if (
+                    not candidate.excluded
+                    and math.hypot(candidate.obj.x - point[0], candidate.obj.y - point[1]) < DISAMBIGUATE_THRESHOLD_M
+                ):
                     candidate.excluded = True
                     candidate.reason = "near_placed_object"
         return SimpleNamespace(selected=tray, candidates=candidates, selection_reason="first_available")
@@ -378,7 +381,9 @@ class TestLearnSession:
                 config=config,
                 motion=FakeMotionManager(motion),
                 is_task_busy=lambda: False,
-                vision=FakeVision(image_path=image, motion=motion, exec_rotation=12.0),  # 块框 yaw = 12.5-0.5 = 12° > 上限
+                vision=FakeVision(
+                    image_path=image, motion=motion, exec_rotation=12.0
+                ),  # 块框 yaw = 12.5-0.5 = 12° > 上限
             )
         )
         view = await service.start(**_start_kwargs(rounds=1))

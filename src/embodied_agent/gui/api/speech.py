@@ -141,7 +141,9 @@ def create_speech_router(gui: GuiServer) -> APIRouter:
             else:
                 started = await asyncio.to_thread(gui.speech_service.start)
                 if not started.get("ok"):
-                    raise HTTPException(status_code=500, detail=f"本地语音服务启动失败，配置未变更: {started.get('msg')}")
+                    raise HTTPException(
+                        status_code=500, detail=f"本地语音服务启动失败，配置未变更: {started.get('msg')}"
+                    )
                 await gui.commit_config(patch)
                 result_msg = ""
         except ConfigPatchError as exc:
@@ -152,7 +154,13 @@ def create_speech_router(gui: GuiServer) -> APIRouter:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
         label = "盒子端推理" if req.location == "box" else "PC 端推理"
-        return {"ok": True, "location": req.location, "speech_url": new_url, "msg": f"已切换为{label}{result_msg}"}
+        return {
+            "ok": True,
+            "location": req.location,
+            "box_ip": box_ip,
+            "speech_url": new_url,
+            "msg": f"已切换为{label}{result_msg}",
+        }
 
     @router.get("/speech/env")
     async def speech_env_get():

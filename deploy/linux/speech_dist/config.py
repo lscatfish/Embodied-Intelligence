@@ -101,6 +101,10 @@ class SpeechConfig(BaseSettings):
     asr_max_record_seconds: float = Field(default=10.0)
 
     # Wake word acknowledgment
+    assets_dir: Path = Field(
+        default=MODELS_ROOT / "speech",
+        description="Pre-synthesized fixed speech assets directory",
+    )
     wakeup_reply_path: Path | None = Field(
         default=MODELS_ROOT / "speech" / "wakeup_reply.wav",
         description="Pre-synthesized WAV played right after wake word detection; None disables",

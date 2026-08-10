@@ -47,6 +47,60 @@ def _peer_service_name(package: Package) -> str:
     return BRIDGE_SERVICE_NAME if package == "speech" else SPEECH_SERVICE_NAME
 
 
+def _systemctl(action: str, service: str) -> str:
+    return f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user {action} {service}"
+
+
+def _service_state_probe() -> str:
+    probes = (
+        ("__EAI_BRIDGE_ACTIVE__", "is-active", BRIDGE_SERVICE_NAME),
+        ("__EAI_BRIDGE_ENABLED__", "is-enabled", BRIDGE_SERVICE_NAME),
+        ("__EAI_SPEECH_ACTIVE__", "is-active", SPEECH_SERVICE_NAME),
+        ("__EAI_SPEECH_ENABLED__", "is-enabled", SPEECH_SERVICE_NAME),
+    )
+    return "; ".join(
+        f"echo {marker}; {_systemctl(action, service)} 2>/dev/null || true" for marker, action, service in probes
+    )
+
+
+def _parse_service_states(output: str) -> dict[str, dict[str, bool | None]]:
+    """解析带标记的 systemd 快照；None 表示远端未返回该字段。"""
+    markers = {
+        "__EAI_BRIDGE_ACTIVE__": ("bridge", "active", "active"),
+        "__EAI_BRIDGE_ENABLED__": ("bridge", "enabled", "enabled"),
+        "__EAI_SPEECH_ACTIVE__": ("speech", "active", "active"),
+        "__EAI_SPEECH_ENABLED__": ("speech", "enabled", "enabled"),
+    }
+    states: dict[str, dict[str, bool | None]] = {
+        "bridge": {"active": None, "enabled": None},
+        "speech": {"active": None, "enabled": None},
+    }
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    for index, line in enumerate(lines[:-1]):
+        marker = markers.get(line)
+        if marker is None:
+            continue
+        package, field, expected = marker
+        states[package][field] = lines[index + 1] == expected
+    return states
+
+
+def _runtime_service_payload(output: str) -> dict:
+    states = _parse_service_states(output)
+    active = [package for package, state in states.items() if state["active"] is True]
+    if len(active) > 1:
+        active_package = "conflict"
+    elif active:
+        active_package = active[0]
+    else:
+        active_package = None
+    return {
+        "services": states,
+        "active_package": active_package,
+        "service_conflict": len(active) > 1,
+    }
+
+
 def _ssh_run(ip: str, user: str, password: str, command: str, timeout: float = 10.0) -> tuple[bool, str]:
     """通过 paramiko 执行 SSH 命令（密码认证，阻塞，需在线程中调用）。"""
     import paramiko
@@ -160,46 +214,70 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
 
     @router.post("/eai_box/start")
     async def eai_box_start(req: EaiBoxRequest):
-        # 先停对端语音服务（互斥，issue #237）；对端未安装/未运行不阻塞启动
+        # 停用对端并启用目标：运行态和开机态都只允许一个语音服务（issue #237）。
         command = (
-            f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user stop {_peer_service_name(req.package)} 2>/dev/null; "
-            f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user start {_service_name(req.package)} && echo started"
+            f"{_systemctl('disable --now', _peer_service_name(req.package))} 2>/dev/null || true; "
+            f"{_systemctl('enable --now', _service_name(req.package))}; "
+            f"{_service_state_probe()}"
         )
         try:
-            ok, out = await _ssh(req.ip, req.user, req.password, command, timeout=20)
-            return {"ok": ok, "msg": "已启动" if ok else f"启动失败: {out}"}
+            _, out = await _ssh(req.ip, req.user, req.password, command, timeout=20)
+            runtime = _runtime_service_payload(out)
+            selected_active = runtime["services"][req.package]["active"] is True
+            peer_active = runtime["services"]["bridge" if req.package == "speech" else "speech"]["active"] is True
+            ok = selected_active and not peer_active
+            configured_package = "speech" if gui.config.speech_inference_location == "box" else "bridge"
+            return {
+                "ok": ok,
+                "msg": "已启动" if ok else f"启动失败: {out}",
+                **runtime,
+                "inference_location": gui.config.speech_inference_location,
+                "routing_matches": ok and configured_package == req.package,
+            }
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "msg": f"启动失败: {exc}"}
 
     @router.post("/eai_box/stop")
     async def eai_box_stop(req: EaiBoxRequest):
-        command = (
-            f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user stop {_service_name(req.package)} && echo stopped"
-        )
+        command = f"{_systemctl('disable --now', _service_name(req.package))}; {_service_state_probe()}"
         try:
-            ok, out = await _ssh(req.ip, req.user, req.password, command, timeout=20)
-            return {"ok": ok, "msg": "已停止" if ok else f"停止失败: {out}"}
+            _, out = await _ssh(req.ip, req.user, req.password, command, timeout=20)
+            runtime = _runtime_service_payload(out)
+            ok = runtime["services"][req.package]["active"] is False
+            return {"ok": ok, "msg": "已停止" if ok else f"停止失败: {out}", **runtime}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "msg": f"停止失败: {exc}"}
 
     @router.post("/eai_box/status")
     async def eai_box_status(req: EaiBoxRequest):
-        command = f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user is-active {_service_name(req.package)}"
+        command = _service_state_probe()
         try:
             _, out = await _ssh(req.ip, req.user, req.password, command, timeout=10)
-            if out.strip() == "active":
-                return {"ok": True, "msg": "运行中", "detail": out}
+            runtime = _runtime_service_payload(out)
+            selected_active = runtime["services"][req.package]["active"]
+            # 兼容旧测试替身及旧 SSH 输出；真实探针始终带完整标记。
+            legacy_status = None
+            if selected_active is None:
+                legacy_status = out.strip()
+                selected_active = legacy_status == "active"
+            if runtime["service_conflict"]:
+                return {"ok": False, "msg": "bridge 与 speech 服务冲突：两者同时运行", "detail": out, **runtime}
+            if selected_active:
+                return {"ok": True, "msg": "运行中", "detail": out, **runtime}
             if req.package == "speech":
-                return {"ok": False, "msg": f"未运行({out.strip()})", "detail": out}
+                message = f"未运行({legacy_status})" if legacy_status else "未运行"
+                return {"ok": False, "msg": message, "detail": out, **runtime}
             speech_running = await asyncio.to_thread(gui.speech_service.is_running)
             if not speech_running:
                 return {
                     "ok": False,
                     "waiting_pc_speech": True,
-                    "msg": f"桥接等待 PC 语音服务（未启动），systemd: {out.strip()}",
+                    "msg": "桥接等待 PC 语音服务（未启动）",
                     "detail": out,
+                    **runtime,
                 }
-            return {"ok": False, "msg": f"未运行({out.strip()})", "detail": out}
+            message = f"未运行({legacy_status})" if legacy_status else "未运行"
+            return {"ok": False, "msg": message, "detail": out, **runtime}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "msg": f"检查失败: {exc}"}
 

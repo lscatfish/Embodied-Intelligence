@@ -29,11 +29,11 @@ disable-model-invocation: true
    ```
    输出必须为空。`gh pr create --head building` 基于**远端** `origin/building`，未推送的本地 commit（含刚提交的发布 commit）不会进入集成 PR——本次发布即因此漏掉 release commit、引发后续撤销重发。有未推送 commit 时先 `git push origin building` 再继续。
 
-## 确定 bump 级别
+## 确定版本号
 
-- 如果用户在调用时给出了级别（`major`/`minor`/`patch`），直接使用。
-- 如果没有给出，基于上一个 Git tag `vX.Y.Z`，列出自最新 tag 以来 `building` 与 `main` 两边的变更，询问用户按这批变更的最大级别选择。
-- 计算新版本号：基于最新 tag 按 SemVer 规则 bump。
+- 如果用户在调用时给出了具体版本号（如 `v0.6.4`），直接使用。
+- 如果用户给出了 bump 级别（`major`/`minor`/`patch`），基于最新 tag 按 SemVer 规则计算版本号。
+- 如果都没有给出，基于上一个 Git tag `vX.Y.Z`，列出自最新 tag 以来 `building` 与 `main` 两边的变更摘要，**询问用户想要的版本号**（不要建议级别，让用户直接决定）。
 
 ## 在 building 上准备发布内容（合并 PR 之前）
 
@@ -65,6 +65,8 @@ disable-model-invocation: true
 4. **Closes 策略**：列出本发布范围内解决的、仍处于 open 状态的 issue 全部 Closes（含早期在 main 已合入但 issue 未关的）；需保持 open 的（如待现场验证）明确排除。已 closed 的不必重复。
 
 5. **创建方式**：创建 PR **前**先确认 `building` 已推送（`git push origin building`，确保发布 commit 在远端），再创建为 draft（`gh pr create --draft --base main --head building`），审阅 body 后再 mark ready。`gh pr create --head` 读的是远端分支，本地未推送的 commit 不会进 PR。
+
+6. **@ 全体成员**：在 PR body 末尾 @ 所有相关协作者或团队（如 `@username1 @username2` 或 `@org/team-name`），确保发布范围与变更摘要被团队充分知悉。
 
 ## 合并 PR
 

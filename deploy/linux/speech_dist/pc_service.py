@@ -268,11 +268,13 @@ class SpeechPipeline:
         if seq is not None:
             self._vad_suppress_until = max(self._vad_suppress_until, time.monotonic() + 0.4)
 
-    @staticmethod
-    def _load_wav_file(path_str: str) -> tuple[np.ndarray, int]:
-        wav_path = Path(path_str)
+    def _load_wav_file(self, path_str: str) -> tuple[np.ndarray, int]:
+        """读取预合成 WAV；跨设备路径按文件名映射到本服务素材目录。"""
+        requested_path = Path(path_str)
+        asset_name = path_str.replace("\\", "/").rsplit("/", 1)[-1]
+        wav_path = requested_path if requested_path.is_file() else self.config.assets_dir / asset_name
         if not wav_path.exists() or wav_path.suffix.lower() != ".wav":
-            raise FileNotFoundError(f"预合成语音文件不存在或不是 WAV: {path_str}")
+            raise FileNotFoundError(f"预合成语音文件不存在或不是 WAV: {path_str}（服务端解析为 {wav_path}）")
         with wave.open(str(wav_path), "rb") as handle:
             sr = handle.getframerate()
             pcm = np.frombuffer(handle.readframes(handle.getnframes()), dtype=np.int16)

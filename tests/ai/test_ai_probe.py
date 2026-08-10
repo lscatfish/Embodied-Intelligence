@@ -6,7 +6,7 @@ probe 经 asyncio.to_thread 用同步 httpx.Client 探活（避免异步 httpx �
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -52,6 +52,21 @@ class TestAIProbe:
         http = _mock_http(status_code=500)
         with patch("httpx.Client", return_value=http):
             assert await client.probe() is False
+
+    @pytest.mark.asyncio
+    async def test_close_releases_inference_and_probe_clients(self):
+        client = _make_client()
+        inference_client = MagicMock()
+        inference_client.close = AsyncMock()
+        probe_client = MagicMock()
+        client._client = inference_client
+        client._probe_client = probe_client
+
+        await client.close()
+
+        inference_client.close.assert_awaited_once_with()
+        probe_client.close.assert_called_once_with()
+        assert client._probe_client is None
 
     @pytest.mark.asyncio
     async def test_probe_does_not_block_event_loop(self):

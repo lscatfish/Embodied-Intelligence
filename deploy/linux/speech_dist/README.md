@@ -56,12 +56,13 @@ PC 端 `SpeechClient` 只需把地址指向盒子 IP:8765。
 | `AUBO_SPEECH_ASR_PROVIDER` | `cpu` | 推理 provider（只支持 CPU） |
 | `AUBO_SPEECH_ASR_NUM_THREADS` | `4` | ASR 解码线程数 |
 | `AUBO_SPEECH_ASR_IDLE_UNLOAD_S` | `0` | 解码后卸载 ASR 释放内存（>0 启用） |
+| `AUBO_SPEECH_ASSETS_DIR` | `~/MyProj/speech_models/speech` | Agent 固定 WAV 的盒端素材目录；PC 传入路径只用于提取文件名 |
 | `AUBO_SPEECH_DEBUG_DUMP_DIR` | （空） | 默认关闭；设置为目录后，每个喂给 ASR 的 VAD 段会转储为 `asr_dump_<时间戳>.wav`，用于 issue #237 取证 |
 
 模型路径默认指向 `~/MyProj/speech_models`，如需覆盖在 `.env` 显式配置
 （`AUBO_SPEECH_KEYWORD_MODEL_PATH`、`AUBO_SPEECH_VAD_MODEL_PATH`、`AUBO_SPEECH_ASR_MODEL_DIR`、
 `AUBO_SPEECH_TTS_MODEL_PATH`、`AUBO_SPEECH_KWS_MODEL_DIR`、`AUBO_SPEECH_KWS_KEYWORDS_FILE`、`AUBO_SPEECH_KWS_THRESHOLD`、
-`AUBO_SPEECH_WAKEUP_REPLY_PATH`）。
+`AUBO_SPEECH_ASSETS_DIR`、`AUBO_SPEECH_WAKEUP_REPLY_PATH`）。
 
 ## 部署与运维
 

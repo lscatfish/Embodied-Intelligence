@@ -43,7 +43,9 @@ class _ScriptedMeasureBackend(OpenCVDetectBackend):
 
     async def detect_with_evidence(self, color, waypoint, capture_pose, *, layer=None, purpose=None):
         objects = self._frames.pop(0) if self._frames else []
-        return OpenCVDetectionBatch(objects=objects, detections=[], image_path="/fake/evidence.jpg", layer=layer, purpose=purpose)
+        return OpenCVDetectionBatch(
+            objects=objects, detections=[], image_path="/fake/evidence.jpg", layer=layer, purpose=purpose
+        )
 
 
 def _service(backend) -> VisionService:
@@ -57,7 +59,9 @@ class TestMeasurePlacement:
 
         obj = VisionObject(x=0.405, y=0.198, z=0.06, angle=12.5)
         backend = _ScriptedMeasureBackend([[obj]])
-        result = await _service(backend).measure_placement("RED", _POSE, waypoint="target_area_obs", expected_xy=_EXPECTED)
+        result = await _service(backend).measure_placement(
+            "RED", _POSE, waypoint="target_area_obs", expected_xy=_EXPECTED
+        )
         assert result.failure is None
         assert result.measured is obj
         assert result.distance_m == pytest.approx(((0.005) ** 2 + (0.002) ** 2) ** 0.5)
@@ -70,7 +74,9 @@ class TestMeasurePlacement:
         far = VisionObject(x=0.40, y=0.35, z=0.06, angle=0.0)
         near = VisionObject(x=0.401, y=0.20, z=0.06, angle=1.0)
         backend = _ScriptedMeasureBackend([[far, near]])
-        result = await _service(backend).measure_placement("RED", _POSE, waypoint="target_area_obs", expected_xy=_EXPECTED)
+        result = await _service(backend).measure_placement(
+            "RED", _POSE, waypoint="target_area_obs", expected_xy=_EXPECTED
+        )
         assert result.failure is None
         assert result.measured is near
 
@@ -78,7 +84,9 @@ class TestMeasurePlacement:
     async def test_out_of_tolerance(self):
         obj = VisionObject(x=0.45, y=0.20, z=0.06, angle=0.0)  # 距期望 50mm > 20mm
         backend = _ScriptedMeasureBackend([[obj]])
-        result = await _service(backend).measure_placement("RED", _POSE, waypoint="target_area_obs", expected_xy=_EXPECTED)
+        result = await _service(backend).measure_placement(
+            "RED", _POSE, waypoint="target_area_obs", expected_xy=_EXPECTED
+        )
         assert result.failure == "out_of_tolerance"
         assert result.measured is obj
         assert result.distance_m == pytest.approx(0.05)
@@ -88,7 +96,9 @@ class TestMeasurePlacement:
     async def test_double_frame_recovers_single_frame_miss(self):
         obj = VisionObject(x=0.40, y=0.20, z=0.06, angle=0.0)
         backend = _ScriptedMeasureBackend([[], [obj]])
-        result = await _service(backend).measure_placement("RED", _POSE, waypoint="target_area_obs", expected_xy=_EXPECTED)
+        result = await _service(backend).measure_placement(
+            "RED", _POSE, waypoint="target_area_obs", expected_xy=_EXPECTED
+        )
         assert result.failure is None
         assert result.measured is obj
         assert backend.calls == 2
@@ -96,7 +106,9 @@ class TestMeasurePlacement:
     @pytest.mark.asyncio
     async def test_both_frames_empty_is_not_detected(self):
         backend = _ScriptedMeasureBackend([[], []])
-        result = await _service(backend).measure_placement("RED", _POSE, waypoint="target_area_obs", expected_xy=_EXPECTED)
+        result = await _service(backend).measure_placement(
+            "RED", _POSE, waypoint="target_area_obs", expected_xy=_EXPECTED
+        )
         assert result.failure == "not_detected"
         assert result.measured is None
         assert result.image_path == "/fake/frame2.jpg"  # 末帧留作证据
@@ -160,9 +172,7 @@ class TestExcludeNear:
         far = VisionObject(x=0.40, y=0.40, z=0.0, angle=0.0)
         backend = _ScriptedMeasureBackend([[near, far]])
         svc = _service(backend)
-        result = await svc.find_tray_detailed(
-            "RED", _POSE, waypoint="target_area_obs", exclude_near=[(0.10, 0.10)]
-        )
+        result = await svc.find_tray_detailed("RED", _POSE, waypoint="target_area_obs", exclude_near=[(0.10, 0.10)])
         # 证据路径把 VisionObject 包装为 TrayObject，按坐标断言
         excluded = [c for c in result.candidates if c.excluded]
         assert len(excluded) == 1

@@ -29,6 +29,7 @@
 
 <script>
 import socket from './socket.js'
+import { api } from './api.js'
 import { setLocale } from './i18n/index.js'
 import ServiceStatusBar from './components/ServiceStatusBar.vue'
 
@@ -39,7 +40,17 @@ export default {
     return {
       connected: false,
       currentLang: localStorage.getItem('locale') || 'zh',
+      inferenceLocationState: {
+        location: 'pc',
+        savedLocation: 'pc',
+        boxIp: '',
+        savedBoxIp: '',
+        loaded: false,
+      },
     }
+  },
+  provide() {
+    return { inferenceLocationState: this.inferenceLocationState }
   },
   mounted() {
     // 具名 handler：beforeUnmount 必须带引用 off——无参 off(event) 会清掉该事件
@@ -48,12 +59,26 @@ export default {
     this._onDisconnect = () => { this.connected = false }
     socket.on('connect', this._onConnect)
     socket.on('disconnect', this._onDisconnect)
+    this.loadInferenceLocation()
   },
   beforeUnmount() {
     socket.off('connect', this._onConnect)
     socket.off('disconnect', this._onDisconnect)
   },
   methods: {
+    async loadInferenceLocation() {
+      try {
+        const res = await api.getInferenceLocation()
+        this.inferenceLocationState.location = res.location
+        this.inferenceLocationState.savedLocation = res.location
+        this.inferenceLocationState.boxIp = res.box_ip || ''
+        this.inferenceLocationState.savedBoxIp = res.box_ip || ''
+      } catch (e) {
+        console.warn('load inference location failed:', e)
+      } finally {
+        this.inferenceLocationState.loaded = true
+      }
+    },
     toggleLocale() {
       const next = this.currentLang === 'zh' ? 'en' : 'zh'
       this.currentLang = next

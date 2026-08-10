@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 import time
+import wave
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -45,6 +46,13 @@ class FakePlayback:
 
 @pytest.fixture
 def pipeline(tmp_path):
+    speech_assets_dir = tmp_path / "speech_assets"
+    speech_assets_dir.mkdir()
+    with wave.open(str(speech_assets_dir / "not_clear.wav"), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes(np.zeros(1600, dtype=np.int16).tobytes())
     config = box_pc.SpeechConfig(
         _env_file=None,
         keyword_model_path=tmp_path / "dummy.table",
@@ -52,6 +60,7 @@ def pipeline(tmp_path):
         asr_model_dir=tmp_path / "asr",
         tts_model_path=tmp_path / "dummy_tts.onnx",
         wakeup_reply_path=None,
+        assets_dir=speech_assets_dir,
     )
     mock_bus = MagicMock()
     mock_bus.publish = AsyncMock()
@@ -86,6 +95,18 @@ class TestLocalTts:
         events = [c.args[0].event for c in mock_bus.publish.await_args_list]
         assert "tts.started" in events
         assert "tts.finished" in events
+
+    @pytest.mark.asyncio
+    async def test_prebuilt_asset_resolves_pc_windows_path_in_box_assets(self, pipeline, tmp_path, monkeypatch):
+        """PC 传来的 Windows 路径必须映射到盒端自己的固定语音目录。"""
+        pipe, _ = pipeline
+        monkeypatch.chdir(tmp_path)
+
+        req = TtsRequest(request_id="r-box-file", text=r"__file__:assets\speech\not_clear.wav")
+        resp = await pipe._do_agent_tts(req)
+
+        assert resp.ok is True
+        pipe.playback.send_playback.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_tts_playback_done_extends_vad_suppress(self, pipeline):

@@ -42,6 +42,8 @@ Lua 脚本调用 `tcp.server.listen(LISTEN_PORT)` 监听，PC 以 `asyncio.open_
 `RobotClient.establish()` 同步完成首次连接；失败返回 `False` 不抛异常（与 `VmClient.connect`
 一致的软失败语义），后续命令在锁内**惰性重连**。
 
+`establish()` 只表示 TCP 建连原语，不作为 `serve` 的业务就绪判据。启动阶段经 `RobotService.probe()` 发送只读 `GETPOSE` 并收到协议响应后才记录“AUBO 已连接”；纯 TCP 握手成功但 Lua 不处理命令时仍判未连接。首次探活失败不阻塞主服务启动，后续业务命令仍可锁内惰性重连。
+
 > 注：早期曾保留 PC 做服务端的备用 `server` 模式（Lua 以 `tcp.client` 反连），因无现役 Lua 脚本
 > 且单客户端语义下探活复用业务连接更可靠，已于 2026-07-28 视觉单一接缝重构中移除。
 
@@ -189,7 +191,10 @@ class RobotClient:
         """
 
     async def disconnect(self) -> None:
-        """断开连接并关闭服务端。"""
+        """瞬时断开连接，允许后续命令惰性重连。"""
+
+    async def close(self) -> None:
+        """终止关闭连接，打断挂起事务并禁止后续重连。"""
 
     @property
     def is_connected(self) -> bool:
@@ -243,7 +248,13 @@ class RobotClient:
 - `asyncio.Lock` 串行化一问一答，保证同一连接上的命令与响应不交错。
 - `client` 模式的惰性重连在锁内进行，避免并发命令双重连接。
 - `asyncio.shield` 保护底层收发：调用方协程被取消时，当前事务仍会完成，确保 socket 流不错位，Lua 的响应总能被正确消费。
+- `RobotClient` 与 `VmClient` 共用 `TcpLineClient` 的失败冷却：不仅建连失败，建连成功后的超时、EOF、reset 等事务失败也会打开冷却；排队/新增请求在冷却期内快速失败，避免离线时逐个重连并累积完整通信超时。冷却过期后的首次真连为半开探测（HALF_OPEN）：单飞保证任意时刻最多一次真连，成功清冷却转 READY，失败重回 COOLDOWN。
+- 每条命令有统一 deadline，覆盖排队等锁、锁内建连、写入、读取完整链路：锁被长事务占用时排队命令按自身超时快速失败（排队超时不计入通信失败、不打开冷却）。连接状态经 `state` 只读暴露（disconnected/connecting/ready/cooldown/half_open/closing）。
+- TCP 层不自动重试 `MOVEJ`、`MOVEL`、`GRIP`、`RELEASE` 等命令。通信失败时命令是否已在 Lua 执行无法确定，自动重放可能导致重复运动或 I/O 操作，必须由掌握业务上下文的上层显式裁决。
+- `disconnect()` 保留允许后续惰性重连的语义；进程退出调用 `RobotService.close()` → `RobotClient.close()`，终止型关闭会主动打断挂起事务并阻止锁外排队请求重新建连。
 - Lua 返回 `ERROR,*` 时，所有命令方法（含 `get_pose`）抛 `RobotCommandError`，禁止带病继续抓放序列。
+
+这些约束只改变 PC 侧连接生命周期与失败调度，AUBO 的 LF 分帧、8888 端口、命令名、参数和响应字段完全不变。
 
 
 ## RobotService — 高阶动作封装
@@ -467,8 +478,8 @@ uv run embodied-agent debug robot [OPTIONS]
 | AUBO 未连接 | `establish()` 返回 `False` 或 `probe()` 失败 | GUI 告警，检查网线 / Lua 是否启动 |
 | 命令执行失败 | 收到 `ERROR,reason` | 抛 `RobotCommandError`，Agent 决定是否重试/跳过 |
 | IK 失败 | `ERROR,IK_FAIL` | 目标超出工作范围，跳过该任务 |
-| 通信超时 | 30s 无响应 | 关闭连接，下次命令锁内重连 |
-| 连接断开 | recv 返回空 | 锁内惰性重连 |
+| 通信超时 | 30s 无响应 | 关闭连接并进入冷却，命令不自动重试 |
+| 连接断开 | recv 返回空 | 关闭连接并进入冷却；冷却结束后才允许下一条命令锁内惰性重连 |
 | `GETPOSE` 失败 | 收到 `ERROR,*` | 抛 `RobotCommandError`，与命令方法一致 |
 | 操作租约冲突 | `RobotOperationBusyError` | 拒绝新流程/API 返回 409，当前持有者继续完成或安全取消 |
 | 任务停止后恢复 | Agent 判断 | 先停止当前任务，再调用 `reset()`：释放 → 关灯 → 回原点 |
