@@ -20,7 +20,8 @@
 
 ## 关键约定
 
+- **修正链概念总览**：六层修正机制（Homography/垂直度/尖点/放置校正/补偿经验/板位姿）的分工、施加顺序与失效链见 `docs/calibration/correction-chain.md`；本文件只讲代码文件地图。
 - **补偿经验唯一入口**：补偿经验状态的读写一律经 `CompensationExperience` 具名窗口，任何会话/页面不得绕过管家直接拆 `ExperienceState` 字段（issue #308）。
 - **板位姿裁决归属**：本模块只提供整板位姿估计纯函数；任务二的触发/裁决/提交顺序归 `agent/workspace.py` 的 `AssemblyWorkspace` 与 `agent/tasks/board_follow.py`（issue #311 / ADR 0011）。
 - **视觉消费口径**：复检/落槽测量统一走 `VisionService.measure_placement`（双帧复核 + 最近点 + 槽位容差），会话不自行解算（issue #310）。
-- **持久化位置**：样本、经验、校正文件统一落 `runtime_config/calibration/`，旧 `calibration_data/` 仅作首次迁移源，已收口。
+- **持久化位置**：样本、经验、校正文件统一落 `runtime_config/calibration/`。
