@@ -1,7 +1,7 @@
 # ADR 0006：放置微调校正机制共识
 
 - **状态**：已接受（2026-08-02 设计共识，尚未实现）
-- **关联**：`docs/adr/0004-unified-runtime-config-root.md`；`docs/superpowers/specs/2026-08-02-placement-correction-redesign.md`；`CONTEXT.md`「放置校正存储」
+- **关联**：`docs/adr/0004-unified-runtime-config-root.md`；`docs/archive/specs/2026-08-02-placement-correction-redesign.md`；`CONTEXT.md`「放置校正存储」
 
 > 本文记录 2026-08-02 对放置微调校正机制的共同理解，用于后续设计与实现核对。文中“应”“必须”表示已经确认的目标行为，不代表当前代码已经具备。
 
