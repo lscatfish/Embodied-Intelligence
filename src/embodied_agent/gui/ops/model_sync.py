@@ -53,8 +53,7 @@ def validate_model_manifest(manifest: dict[str, str]) -> None:
     decoder_hash = manifest.get(ASR_DECODER_REL)
     if decoder_hash is not None and decoder_hash != EXPECTED_ASR_DECODER_SHA256:
         raise ModelSyncError(
-            f"{ASR_DECODER_REL} 版本不兼容（SHA-256={decoder_hash}），"
-            f"必须使用 {EXPECTED_ASR_DECODER_SHA256}"
+            f"{ASR_DECODER_REL} 版本不兼容（SHA-256={decoder_hash}），必须使用 {EXPECTED_ASR_DECODER_SHA256}"
         )
 
 

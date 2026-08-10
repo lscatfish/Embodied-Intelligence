@@ -291,7 +291,13 @@ class TaskImagePresentationService:
             total=total if total is not None else current.total,
             last_result=last_result if last_result is not None else current.last_result,
         )
-        comparable = (next_activity.code, next_activity.params, next_activity.step, next_activity.total, next_activity.last_result)
+        comparable = (
+            next_activity.code,
+            next_activity.params,
+            next_activity.step,
+            next_activity.total,
+            next_activity.last_result,
+        )
         current_comparable = (current.code, current.params, current.step, current.total, current.last_result)
         if comparable == current_comparable:
             return

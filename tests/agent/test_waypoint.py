@@ -10,7 +10,10 @@ from embodied_agent.robot.waypoint import WaypointManager
 
 def test_legacy_waypoints_default_to_unpinned(tmp_path):
     path = tmp_path / "waypoints.json"
-    path.write_text(json.dumps({"home": {"x": 1, "y": 2, "z": 3, "qw": 1, "qx": 0, "qy": 0, "qz": 0, "note": "原点"}}), encoding="utf-8")
+    path.write_text(
+        json.dumps({"home": {"x": 1, "y": 2, "z": 3, "qw": 1, "qx": 0, "qy": 0, "qz": 0, "note": "原点"}}),
+        encoding="utf-8",
+    )
 
     waypoints = WaypointManager(str(path))
 

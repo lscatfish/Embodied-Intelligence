@@ -12,7 +12,7 @@ def test_move_panel_replaces_keyboard_help_with_pinned_waypoint_goto():
 
     assert "kbd-help" not in panel
     assert "this.loadWaypoints()" in panel
-    assert "v-if=\"!compact\"" in panel
+    assert 'v-if="!compact"' in panel
     assert "w.pinned ? '★ ' : ''" in panel
     assert "await api.gotoWaypoint(this.wpName)" in panel
 

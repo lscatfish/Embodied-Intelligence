@@ -58,7 +58,9 @@ def _service_state_probe() -> str:
         ("__EAI_SPEECH_ACTIVE__", "is-active", SPEECH_SERVICE_NAME),
         ("__EAI_SPEECH_ENABLED__", "is-enabled", SPEECH_SERVICE_NAME),
     )
-    return "; ".join(f"echo {marker}; {_systemctl(action, service)} 2>/dev/null || true" for marker, action, service in probes)
+    return "; ".join(
+        f"echo {marker}; {_systemctl(action, service)} 2>/dev/null || true" for marker, action, service in probes
+    )
 
 
 def _parse_service_states(output: str) -> dict[str, dict[str, bool | None]]:

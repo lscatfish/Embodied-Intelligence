@@ -65,9 +65,7 @@ class BoardPoseFollower:
             return BoardFollowOutcome(
                 action=BoardFollowAction.ABORT, reason=adjudication.reason, transform=adjudication.transform
             )
-        selected = min(
-            pool, key=lambda obj: math.dist(ctx.vision.base_position(obj), adjudication.selected_xy)
-        )
+        selected = min(pool, key=lambda obj: math.dist(ctx.vision.base_position(obj), adjudication.selected_xy))
         return BoardFollowOutcome(action=BoardFollowAction.FOLLOW, tray=selected, transform=adjudication.transform)
 
     # ─── 内部 ───
