@@ -1,11 +1,10 @@
-import assert from 'node:assert/strict'
-import test from 'node:test'
+import { expect, it } from 'vitest'
 
-import { SerialPoller } from './serial_poller.js'
+import { SerialPoller } from '../../src/serial_poller.js'
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-test('慢请求期间绝不启动第二个请求', async () => {
+it('慢请求期间绝不启动第二个请求', async () => {
   let active = 0
   let maxActive = 0
   let calls = 0
@@ -21,11 +20,11 @@ test('慢请求期间绝不启动第二个请求', async () => {
   poller.start()
   await wait(35)
   poller.stop()
-  assert.equal(maxActive, 1)
-  assert.ok(calls >= 2)
+  expect(maxActive).toBe(1)
+  expect(calls).toBeGreaterThanOrEqual(2)
 })
 
-test('stop 时中止在途请求', async () => {
+it('stop 时中止在途请求', async () => {
   let aborted = false
   let resolved = false
   const poller = new SerialPoller((signal) => new Promise((resolve) => {
@@ -37,11 +36,11 @@ test('stop 时中止在途请求', async () => {
   await wait(2)
   poller.stop()
   await wait(2)
-  assert.equal(aborted, true)
-  assert.equal(resolved, false)
+  expect(aborted).toBe(true)
+  expect(resolved).toBe(false)
 })
 
-test('页面隐藏时暂停轮询，恢复可见后立即刷新', async () => {
+it('页面隐藏时暂停轮询，恢复可见后立即刷新', async () => {
   const documentRef = new EventTarget()
   documentRef.hidden = false
   let calls = 0
@@ -57,18 +56,18 @@ test('页面隐藏时暂停轮询，恢复可见后立即刷新', async () => {
     documentRef.dispatchEvent(new Event('visibilitychange'))
     const hiddenCalls = calls
     await wait(10)
-    assert.equal(calls, hiddenCalls)
+    expect(calls).toBe(hiddenCalls)
 
     documentRef.hidden = false
     documentRef.dispatchEvent(new Event('visibilitychange'))
     await wait(3)
-    assert.ok(calls > hiddenCalls)
+    expect(calls).toBeGreaterThan(hiddenCalls)
   } finally {
     poller.stop()
   }
 })
 
-test('计划内任务 rejection 被收敛且轮询继续', async () => {
+it('计划内任务 rejection 被收敛且轮询继续', async () => {
   let calls = 0
   let errors = 0
   const callbacks = []
@@ -95,11 +94,11 @@ test('计划内任务 rejection 被收敛且轮询继续', async () => {
   }
   poller.stop()
 
-  assert.ok(calls >= 3)  // 失败不中断轮询：每轮 rejection 后继续调度下一轮
-  assert.equal(errors, calls)
+  expect(calls).toBeGreaterThanOrEqual(3)
+  expect(errors).toBe(calls)
 })
 
-test('失败后按显式重试间隔调度', async () => {
+it('失败后按显式重试间隔调度', async () => {
   const callbacks = []
   const delays = []
   const timer = {
@@ -120,11 +119,11 @@ test('失败后按显式重试间隔调度', async () => {
   callbacks.shift()()
   await wait(0)
 
-  assert.deepEqual(delays, [0, 17])
+  expect(delays).toEqual([0, 17])
   poller.stop()
 })
 
-test('未配置重试间隔时失败退避默认为两倍正常间隔', async () => {
+it('未配置重试间隔时失败退避默认为两倍正常间隔', async () => {
   const callbacks = []
   const delays = []
   const timer = {
@@ -144,6 +143,6 @@ test('未配置重试间隔时失败退避默认为两倍正常间隔', async ()
   callbacks.shift()()
   await wait(0)
 
-  assert.deepEqual(delays, [0, 6])
+  expect(delays).toEqual([0, 6])
   poller.stop()
 })

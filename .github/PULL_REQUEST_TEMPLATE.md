@@ -35,7 +35,8 @@
 
 - [ ] `uv run pytest tests/ -v`（结果：）
 - [ ] `uv run ruff check src/ tests/`（结果：）
-- [ ] 前端构建/类型检查（如适用，命令与结果：）
+- [ ] 前端测试（如适用）：`cd src/embodied_agent/gui/frontend && npm test`（结果：）
+- [ ] 前端构建（如适用）：`cd src/embodied_agent/gui/frontend && npm run build`（结果：）
 - [ ] 手工验证（如适用，环境、步骤与结果：）
 
 ## 文档同步
