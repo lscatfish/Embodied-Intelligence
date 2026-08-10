@@ -1,11 +1,9 @@
 # AGENTS.md
 
-This file provides guidance to the AI agent when working with code in this repository.
-
 ## 语言与风格
 
 - 所有输出、代码注释、commit message 使用简体中文。
-- Ruff 配置：target py313，lint select E/F/I/N/W；lint ignore 含 `E501`（行长不设限，issue #125 期间确定的仓级偏好，长行交给评审把关）。
+- Ruff 配置：target py313，lint select E/F/I/N/W；lint ignore 含 `E501`（行长不设限，长行交给评审把关）。
 
 ## 开发命令
 
@@ -44,8 +42,7 @@ uv run embodied-agent --help
 > [`docs/design/coordinate-system.md`](docs/design/coordinate-system.md)。
 > 该文档定义了机器人基坐标系、图像坐标系、世界坐标系的轴向/正方向/角度符号/转换链路。
 
-**异步架构（asyncio 原生）+ 服务对象/任务对象 OOP**（2026-07-24 重写，详见
-`docs/superpowers/specs/2026-07-24-async-refactor-fix-plan.md`）：
+**异步架构（asyncio 原生）+ 服务对象/任务对象 OOP**：
 
 PC 主控通过 TCP/WebSocket 连接所有外设模块：
 
@@ -73,15 +70,14 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | `speech/` | 语音双模式全链路（PC 端/盒子端推理） | [speech/AGENTS.md](src/embodied_agent/speech/AGENTS.md) |
 | `gui/` | Web GUI：FastAPI + Socket.IO + Vue 3 前端 | [gui/AGENTS.md](src/embodied_agent/gui/AGENTS.md) |
 
-- 语音推理位置双模式（ADR 0008）：PC 端推理（现状，EAI_BOX 只做音频采集/播放，所有 AI 推理在 PC 完成）与盒子端推理（新增，唤醒/VAD/ASR/TTS 全部在 AI 盒子 CPU 上运行，PC 仅作为客户端）。
-- 部署到盒子的代码分两个自包含包：`deploy/linux/bridge_dist/`（音频桥，PC 端推理用）与 `deploy/linux/speech_dist/`（盒子端推理用，模型部署到盒子 ~/MyProj/speech_models）；改 `speech/` 相关源码必须同步对应部署包，见 `speech/AGENTS.md`。
+- 语音推理位置双模式（ADR 0008）与盒子端部署包：见 [`speech/AGENTS.md`](src/embodied_agent/speech/AGENTS.md) 与 [`deploy/AGENTS.md`](deploy/AGENTS.md)。
 
 ## 重要约束
 
 - **⚠️【强制】`src/` 与 `tools/` 依赖方向已翻转**：
   1. `src/` 禁止静态 import `tools/` 的任何模块——产品代码不得依赖辅助包。唯一例外：CLI 经 `importlib` 动态加载 `tools/*/main.py` 插件（冒烟服务启动机制），以及 tests/ 经 `sys.path.insert` import 工具包。
   2. `tools/` 可以 import `src/`：调试/测量/诊断工具可复用 `src/embodied_agent` 的既有公共能力（检测管线、单应、位姿等）。
-  3. "不得侵入 `src/`"含义保留但重定义：`tools/` 不得在 `src/` 中创建或修改文件；不得要求 `src/` 为工具新增或修改接口——工具确需 `src/` 尚不具备的通用能力时，该能力须作为 `src/` 自身的改进独立评审落地，禁止只服务单一工具的私有钩子。
+  3. `tools/` 不得在 `src/` 中创建或修改文件；不得要求 `src/` 为工具新增或修改接口——工具确需 `src/` 尚不具备的通用能力时，该能力须作为 `src/` 自身的改进独立评审落地，禁止只服务单一工具的私有钩子。
 - **面向对象范式（强制）**：业务封装为服务对象/任务对象的单元组件。服务对象暴露高阶方法
   （如 `robot.pick_at(pose)`、`vision.find_block(color, pose)`），调用方不关心内部实现；
   任务对象内部编排各服务对象的方法。新增功能 = 给服务对象加方法 / 加任务对象，
@@ -114,8 +110,6 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 - **禁止删除系统文件**：不得删除机器人系统文件、VM 配置文件、模型文件、.env 等。删除操作一律先确认。
 - **禁止高危操作**：不得执行 `rm -rf`、`git push --force`、格式化磁盘、覆盖未提交代码等不可逆操作。
 - **已有业务逻辑非必要不重构**：已测试通过的模块（speech、hardware_refs/aubo_pe Lua）不要动，除非明确要求。
-- **git 提交分工**：大量变更的提交委派给 `.claude/agents/git-committer.md` 子代理（haiku，按逻辑分组拆分 commit）；少量变更由用户自己提交，agent 不要顺手 commit。
-- **文档修改分工**：文档修改委派给 `.claude/agents/doc-editor.md` 子代理（haiku）——主对话给出修改点，子代理核验事实后落地；禁止虚构、禁止改代码。
 - **前后端通信必须严格对应**：API 路径、字段名、事件名必须前后端一致，改了后端必须同步前端。
 - **代码与文档同步（强制）**：改动涉及以下情况时，必须同 commit 更新对应文档——新增/删除/重命名顶层目录或 `src` 模块（更新根 `AGENTS.md` 根目录速查表/模块导航表）；改变某模块的文件结构、接口、端口、配置项（更新该模块的 `AGENTS.md`）；前后端 API/事件名变化（更新 `gui/AGENTS.md` 对应表）。文档找不到对应条目时先补再改。
 
@@ -143,8 +137,8 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | `tools/` | 独立辅助工具包（VM/AUBO 冒烟服务等） | 见下文 tools/ 小节；`src/` 禁静态 import `tools/`，`tools/` 可复用 `src/` 公共能力 |
 | `assets/` | 预合成语音素材（`speech/*.wav`：唤醒应答"我在"、任务开始/完成播报等） | — |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案，详见其 README） | 不参与主线构建/引用/CI，仅主线无法运行时考虑 |
-| `runtime_config/` | 统一现场配置包：清单、点位、运动动作分配、颜色档案、Homography 层、放置校正样本与证据 | 运行时生成；启动时完整校验，仅在目录完全不存在时一次性生成/迁移（旧 `calibration_data/` 曾为首次迁移源，已收口清理） |
-| `data/` | 运行时业务数据：证据（evidence）、图池（image_pool）、拍照图片（images/real）、日志（logs） | 已 gitignore，运行时生成；旧 `data/waypoints.json` 仅作首次迁移源，迁移后保留 |
+| `runtime_config/` | 统一现场配置包：清单、点位、运动动作分配、颜色档案、Homography 层、放置校正样本与证据 | 运行时生成；启动时完整校验，仅在目录完全不存在时一次性生成 |
+| `data/` | 运行时业务数据：证据（evidence）、图池（image_pool）、拍照图片（images/real）、日志（logs） | 已 gitignore，运行时生成 |
 | `deploy/` | 部署到 EAI_BOX 的 Linux 包：`linux/bridge_dist/`（自包含音频桥接，PC 端推理）+ `linux/speech_dist/`（盒子端推理语音服务，模型部署到盒子 ~/MyProj/speech_models）+ `remote_deploy.py`（一键 SSH 部署，`--package` 选目标） | 改 `speech/` 相关源码必须同步对应部署包 |
 | `docs/` | 文档：`design/` 设计文档、`devlog/` 开发日志（按月份子目录归档）、`agents/` agent 指南、`adr/` 架构决策记录、协议/环境/调试指南 | — |
 | `hardware_refs/` | 参考资料：`aubo_pe/`（AUBO 主程序 + 中文注释版）；`aubo_dev/` 已 gitignore 且禁止参考/修改 | aubo_dev 禁令见"重要约束" |
@@ -166,8 +160,6 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 
 - 可在子目录放置 `AGENTS.md` 提供模块级指导（自动加载）。
 - 可创建 `AGENTS.local.md` 存放个人本地配置（不提交版本控制）。
-- 在 `./赛事文件` 你可以看到比赛相关的要求，以及aubo机器人相关的接口内容以及视觉嗯VisionMaster相关的内容，但是我们现在主攻的是OpenCV
-- `./hardware_refs` 是无关紧要的东西
 
 ## Agent skills
 
