@@ -5,7 +5,7 @@ import { SerialPoller } from './serial_poller.js'
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-test('SerialPoller never overlaps slow requests', async () => {
+test('慢请求期间绝不启动第二个请求', async () => {
   let active = 0
   let maxActive = 0
   let calls = 0
@@ -25,7 +25,7 @@ test('SerialPoller never overlaps slow requests', async () => {
   assert.ok(calls >= 2)
 })
 
-test('SerialPoller aborts an in-flight request on stop', async () => {
+test('stop 时中止在途请求', async () => {
   let aborted = false
   let resolved = false
   const poller = new SerialPoller((signal) => new Promise((resolve) => {
@@ -41,7 +41,7 @@ test('SerialPoller aborts an in-flight request on stop', async () => {
   assert.equal(resolved, false)
 })
 
-test('SerialPoller pauses while the document is hidden and refreshes on return', async () => {
+test('页面隐藏时暂停轮询，恢复可见后立即刷新', async () => {
   const documentRef = new EventTarget()
   documentRef.hidden = false
   let calls = 0
@@ -68,26 +68,38 @@ test('SerialPoller pauses while the document is hidden and refreshes on return',
   }
 })
 
-test('SerialPoller contains scheduled task rejections and keeps polling', async () => {
+test('计划内任务 rejection 被收敛且轮询继续', async () => {
   let calls = 0
   let errors = 0
+  const callbacks = []
+  const timer = {
+    setTimeout(callback, _delay) {
+      callbacks.push(callback)
+      return callbacks.length
+    },
+    clearTimeout() {},
+  }
   const poller = new SerialPoller(async () => {
     calls += 1
     throw new Error('offline')
   }, {
     intervalMs: 2,
+    timer,
     onError: () => { errors += 1 },
   })
 
   poller.start()
-  await wait(12)
+  for (let i = 0; i < 3; i += 1) {
+    callbacks.shift()()
+    await wait(0)
+  }
   poller.stop()
 
-  assert.ok(calls >= 2)
+  assert.ok(calls >= 3)  // 失败不中断轮询：每轮 rejection 后继续调度下一轮
   assert.equal(errors, calls)
 })
 
-test('SerialPoller schedules the retry interval after a failure', async () => {
+test('失败后按显式重试间隔调度', async () => {
   const callbacks = []
   const delays = []
   const timer = {
@@ -109,5 +121,29 @@ test('SerialPoller schedules the retry interval after a failure', async () => {
   await wait(0)
 
   assert.deepEqual(delays, [0, 17])
+  poller.stop()
+})
+
+test('未配置重试间隔时失败退避默认为两倍正常间隔', async () => {
+  const callbacks = []
+  const delays = []
+  const timer = {
+    setTimeout(callback, delay) {
+      callbacks.push(callback)
+      delays.push(delay)
+      return callbacks.length
+    },
+    clearTimeout() {},
+  }
+  const poller = new SerialPoller(async () => { throw new Error('offline') }, {
+    intervalMs: 3,
+    timer,
+  })
+
+  poller.start()
+  callbacks.shift()()
+  await wait(0)
+
+  assert.deepEqual(delays, [0, 6])
   poller.stop()
 })

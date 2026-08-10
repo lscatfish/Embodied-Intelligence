@@ -6,7 +6,8 @@
 export class SerialPoller {
   constructor(task, {
     intervalMs = 1000,
-    retryIntervalMs = intervalMs,
+    // 失败退避（issue #322）：未显式配置时，失败后按两倍正常间隔调度，降低离线轮询频率
+    retryIntervalMs = intervalMs * 2,
     onResult = () => {},
     onError = () => {},
     timer = globalThis,

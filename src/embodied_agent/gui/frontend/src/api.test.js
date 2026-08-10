@@ -9,7 +9,7 @@ const response = (data) => ({
   text: async () => JSON.stringify(data),
 })
 
-test('request removes the external abort listener after completion', async (t) => {
+test('请求完成后移除外部 abort 监听器', async (t) => {
   const controller = new AbortController()
   const originalAdd = controller.signal.addEventListener.bind(controller.signal)
   const originalRemove = controller.signal.removeEventListener.bind(controller.signal)
@@ -30,7 +30,7 @@ test('request removes the external abort listener after completion', async (t) =
   assert.equal(removed, 1)
 })
 
-test('request timeout aborts the active fetch', async (t) => {
+test('请求超时中止在途 fetch', async (t) => {
   const originalFetch = globalThis.fetch
   t.after(() => { globalThis.fetch = originalFetch })
   globalThis.fetch = (_url, options) => new Promise((_resolve, reject) => {
