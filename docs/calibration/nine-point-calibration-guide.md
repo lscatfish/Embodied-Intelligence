@@ -1,5 +1,7 @@
 # 九点标定完整流程指南
 
+> **本文只覆盖误差修正链的第一环（像素→平面映射）**。垂直度、工具尖点、放置校正/补偿、板位姿跟随等后续修正机制的分工与施加顺序，见 [`correction-chain.md`](correction-chain.md)。
+>
 > **当前实现说明（2026-08-02）**：Web 主线已经扩展为 N 点标定，支持 `grid3x3`、`ring8`、`cross5`、`grid4x4`。本文前半保留 VM 九点原理作为背景；现场 OpenCV 操作以“本项目代码对应”“多层标定（Web）”和“Web 自动扫点流程”的 schema v2 规则为准。
 
 ## 概述
@@ -211,7 +213,7 @@ VM 用这个值补偿相机位移：
 ### 存储结构
 
 ```
-calibration_data/homography/
+runtime_config/calibration/homography/
 ├── source_area_obs/
 │   ├── {layer}.json
 │   └── _meta.json                 # default_layer
@@ -287,7 +289,7 @@ world = F + (P_obs − Pᵢ)
 |------|------|----------|
 | **Z 高度敏感** | 标定平面 ≠ 工作平面时产生视差，高度差越大误差越大 | 标定板垫高到物块顶面同高 |
 | **不支持旋转** | 纯平移标定（旋转次数=0），工作时相机若旋转则结果不准 | 需要旋转时改用「平移旋转标定」（9平移+3旋转） |
-| **单平面限制** | 一份 Homography 只对一个 Z 平面有效 | 使用 `calibration_data/homography/` 下的 schema v2 多作用域层；来源区、`tray_floor`、`tray_block_top` 分别标定并各自选择默认层，旧格式不迁移、不回退 |
+| **单平面限制** | 一份 Homography 只对一个 Z 平面有效 | 使用 `runtime_config/calibration/homography/` 下的 schema v2 多作用域层；来源区、`tray_floor`、`tray_block_top` 分别标定并各自选择默认层，旧格式不迁移、不回退 |
 | **依赖特征识别** | 标定时每个点必须成功识别特征，否则该点无效 | 确保光照稳定、特征明显 |
 | **机械臂精度耦合** | 标定精度受机械臂重复定位精度影响 | 使用高精度模式、避免高速运动 |
 | **标定物固定要求** | 标定时参考目标不能动，否则图像点无意义 | 用夹具固定标定板/色块 |

@@ -9,8 +9,9 @@
 | `design/` | 模块设计文档（`NN-<模块>.md` 编号系列）+ `coordinate-system.md` |
 | `devlog/` | 开发日志，每次开发会话一篇（见下方纪律） |
 | `agents/` | agent 工作流说明（issue-tracker / triage-labels / domain） |
-| `calibration/` | 标定操作指南（如九点标定） |
-| `superpowers/specs/` | 专项设计/重构计划 spec（`YYYY-MM-DD-<主题>.md`） |
+| `calibration/` | 标定操作指南：`correction-chain.md` 误差修正链总览（六层分工/施加顺序/失效链）+ `nine-point-calibration-guide.md` 九点标定流程 |
+| `specs/` | 专项设计/重构计划 spec 的文件溢出口（默认发布到 GitHub Issues，见 `agents/issue-tracker.md`；仅确需文件形态时落这里，带日期前缀，交付后迁入 `archive/specs/`） |
+| `archive/` | 已交付/已闭环项目的冻结归档（不改内容；活决策提炼进 `adr/`）：`specs/` 历史 spec、`replay/` 实测数据分析（issue #183/#184）、根下冻结调查记录 |
 | 根目录 | 面向人的指南（环境准备/启动/调试）与权威协议文档 |
 
 ## 关键约定
@@ -33,7 +34,7 @@
 
 ### 新增文档放哪
 
-- 模块设计 → `design/`（沿用编号系列）；专项方案/重构计划 → `superpowers/specs/`（带日期前缀）
+- 模块设计 → `design/`（沿用编号系列）；专项方案/重构计划 → 默认发布 GitHub Issues，确需文件形态才落 `specs/`（交付后迁入 `archive/specs/`）
 - 开发记录 → `devlog/`；标定/操作流程 → `calibration/` 或根目录指南
 - agent 协作流程说明 → `agents/`
 
