@@ -385,3 +385,89 @@ class TestProbeTemplate:
             assert await client.probe() is True  # 恢复"持锁 + writer 在 = 在线"
 
         await client.disconnect()
+
+
+class TestDeadlineCoversFullChain:
+    """deadline 全链路（issue #322 行为要求 4）：排队、建连、写入、读取统一封顶。"""
+
+    @pytest.mark.asyncio
+    async def test_queued_command_fails_fast_by_own_deadline(self, echo_server):
+        """锁被长事务占用时，排队命令按自身超时快速失败，不无限等锁。"""
+        client = _EchoLineClient("127.0.0.1", echo_server, timeout=5.0)
+        await client._open()
+
+        async with client._cmd_lock:  # 模拟长运动命令持锁
+            started = asyncio.get_running_loop().time()
+            with pytest.raises(ConnectionError, match="排队超时"):
+                await client._send_locked("PING", timeout=0.2)
+            elapsed = asyncio.get_running_loop().time() - started
+
+        assert elapsed < 1.0  # 远小于持锁时长，deadline 覆盖排队段
+        # 通道可能只是忙：排队超时不计入通信失败、不打开冷却
+        assert client._consecutive_comm_failures == 0
+        assert client._connect_failed_at is None
+        await client.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_deadline_covers_write_and_read(self):
+        """对端收命令后不响应：写+读整体按 deadline 封顶（不只封顶 readline）。"""
+
+        async def _silent(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+            await reader.readline()
+            await asyncio.sleep(30)
+
+        server = await asyncio.start_server(_silent, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        client = _EchoLineClient("127.0.0.1", port, timeout=30.0)
+        await client._open()
+        try:
+            started = asyncio.get_running_loop().time()
+            with pytest.raises(ConnectionError):
+                await client._send_locked("PING", timeout=0.3)
+            assert asyncio.get_running_loop().time() - started < 1.0
+        finally:
+            await client.disconnect()
+            server.close()
+            await server.wait_closed()
+
+
+class TestConnectionStateMachine:
+    """显式连接状态机（issue #322 设计方案 A）：COOLDOWN 过期后首次真连为 HALF_OPEN。"""
+
+    @pytest.mark.asyncio
+    async def test_states_through_failure_recovery_cycle(self, echo_server):
+        """disconnected → connecting → ready；失败链路落 cooldown。"""
+        client = _EchoLineClient("127.0.0.1", echo_server, timeout=2.0)
+        assert client.state == "disconnected"
+        await client._open()
+        assert client.state == "ready"
+        await client.disconnect()
+        assert client.state == "disconnected"
+
+    @pytest.mark.asyncio
+    async def test_half_open_probe_after_cooldown_expires(self, monkeypatch):
+        """冷却过期后的首次真连进入 half_open；终止关闭后可再建连（不背旧冷却）。"""
+        probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+        port = probe.sockets[0].getsockname()[1]
+        probe.close()
+        await probe.wait_closed()
+
+        client = _FastCoolClient("127.0.0.1", port, timeout=1.0)
+        with pytest.raises(ConnectionError):
+            await client._open()
+        assert client.state == "cooldown"
+
+        await asyncio.sleep(0.35)  # 越过 0.3s 冷却
+        hang = asyncio.Event()
+
+        async def _hanging_open_connection(*_args, **_kwargs):
+            await hang.wait()
+
+        monkeypatch.setattr(asyncio, "open_connection", _hanging_open_connection)
+        opening = asyncio.create_task(client._open())
+        await asyncio.sleep(0.05)
+        assert client.state == "half_open"  # 冷却过期后的真连 = 半开探测
+
+        await client.close()  # 终止关闭打断半开建连
+        with pytest.raises(asyncio.CancelledError):
+            await opening

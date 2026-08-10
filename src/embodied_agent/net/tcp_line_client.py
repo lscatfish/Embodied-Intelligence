@@ -16,6 +16,19 @@ VM/AUBO 是单客户端服务端，业务连接占着槽位时独立连接拿不
   阻塞时长 = 21s×队长的雪崩（250ms 位姿轮询下曾积压到 9 分钟+，#148）。
 - 锁外预检 + 锁内复检：并发请求共享"离线/连接中"结论，任意时刻最多一次真连（单飞）。
 - 冷却清除：connect 成功 / disconnect() / apply_config 换地址（新地址不背旧冷却）。
+
+显式状态机（issue #322，`state` 属性只读暴露）：
+
+    DISCONNECTED → CONNECTING → READY
+                              ↘ 通信失败
+                                COOLDOWN →(过期后首次真连)→ HALF_OPEN → READY/COOLDOWN
+    任意状态收到终止关闭 → CLOSING → DISCONNECTED
+
+- 冷却过期后的首次真连即半开探测：单飞保证任意时刻只有一次真连，
+  其余请求快速失败（"连接进行中"），成功后清冷却转 READY，失败重回 COOLDOWN。
+- deadline 全链路：_send_locked 以命令超时计算统一截止时间，覆盖
+  排队等锁、锁内建连、写入、读取完整链路——锁长期被占时排队请求按自身超时
+  快速失败，不会无限积压；排队超时不计入通信失败（通道可能只是忙）。
 """
 
 from __future__ import annotations
@@ -55,26 +68,37 @@ class TcpLineClient:
         self._closed = False
         # 连续通信失败计数：成功清零；探活据此识破"能重连但命令全失败"的假在线
         self._consecutive_comm_failures = 0
+        # 显式连接状态（issue #322 状态机）：disconnected/connecting/ready/cooldown/half_open/closing
+        self._state = "disconnected"
+
+    @property
+    def state(self) -> str:
+        """当前连接状态（只读）：disconnected/connecting/ready/cooldown/half_open/closing。"""
+        return self._state
 
     # ─── 连接生命周期（共性） ───
 
-    async def _open(self) -> None:
+    async def _open(self, *, timeout: float | None = None) -> None:
         """主动建立连接。失败抛 ConnectionError（软失败语义由调用方决定）。
 
         冷却/单飞：connect 失败（含探活 2s 截断导致的取消，本次尝试作废等价失败）
         记录时间戳，冷却期内直接快速失败；连接进行中的并发进入者也快速失败。
+        timeout 覆盖本次建连（deadline 链路传入剩余时间；None 用默认 _timeout）。
         """
         reason = self._connect_blocked_reason()
         if reason is not None:
             raise ConnectionError(f"无法连接 {self._host}:{self._port}: {reason}")
         if self._writer is not None:
             return
+        # 冷却过期后的首次真连 = 半开探测；否则普通建连
+        self._state = "half_open" if self._connect_failed_at is not None else "connecting"
         self._connect_in_progress = True
         generation = self._connection_generation
         connect_task = asyncio.create_task(asyncio.open_connection(self._host, self._port))
         self._connect_task = connect_task
         try:
-            reader, writer = await asyncio.wait_for(connect_task, timeout=self._timeout)
+            connect_timeout = self._timeout if timeout is None else timeout
+            reader, writer = await asyncio.wait_for(connect_task, timeout=max(connect_timeout, 0))
             if self._closed or generation != self._connection_generation:
                 writer.close()
                 try:
@@ -87,6 +111,7 @@ class TcpLineClient:
             self._reader = None
             self._writer = None
             self._connect_failed_at = time.monotonic()
+            self._state = "cooldown"
             raise ConnectionError(f"无法连接 {self._host}:{self._port}: {exc}") from exc
         except asyncio.CancelledError:
             # 探活封顶截断建连：尝试作废进冷却——否则看门狗每轮都真连一次，
@@ -94,12 +119,14 @@ class TcpLineClient:
             self._reader = None
             self._writer = None
             self._connect_failed_at = time.monotonic()
+            self._state = "cooldown"
             raise
         finally:
             if self._connect_task is connect_task:
                 self._connect_task = None
             self._connect_in_progress = False
         self._connect_failed_at = None  # 连接成功：清冷却
+        self._state = "ready"
 
     def _connect_blocked_reason(self) -> str | None:
         """快速失败判定（锁外预检/锁内复检共用）：连接中或冷却中返回原因文案，否则 None。"""
@@ -123,11 +150,14 @@ class TcpLineClient:
         """断开连接并清冷却（手动断开不背离线冷却，允许立即重连）。"""
         await self._close()
         self._clear_cooldown()
+        self._state = "disconnected"
 
     async def close(self) -> None:
         """终止关闭：主动打断挂起事务，且禁止排队或后续命令重新建连。"""
         self._closed = True
+        self._state = "closing"
         await self._close()
+        self._state = "disconnected"
 
     async def _close(self) -> None:
         self._connection_generation += 1
@@ -143,6 +173,9 @@ class TcpLineClient:
                 pass
         self._reader = None
         self._writer = None
+        if not self._closed:
+            # 冷却激活时的断开（事务/探活失败）落 cooldown；手动断开落 disconnected
+            self._state = "cooldown" if self._connect_failed_at is not None else "disconnected"
 
     @property
     def is_connected(self) -> bool:
@@ -151,15 +184,24 @@ class TcpLineClient:
 
     # ─── 一问一答（共性） ───
 
-    async def _transact_line(self, command: str, *, timeout: float | None = None) -> str:
+    async def _transact_line(self, command: str, *, timeout: float | None = None, deadline: float | None = None) -> str:
         """写一行（追加 _DELIMITER）+ 带超时读一行。EOF 抛 ConnectionError。
+
+        deadline（monotonic 截止时间，issue #322）优先于 timeout：写入、drain 与
+        读取整体包在同一个 wait_for 里按剩余时间封顶，慢写/半开连接不再只卡在 readline。
 
         不含锁与惰性重连——由 _send_locked 持锁并先确保连接后，经 _do_transact 调用。
         """
         assert self._writer is not None and self._reader is not None
-        self._writer.write(command.encode("ascii") + self._DELIMITER)
-        await self._writer.drain()
-        line = await asyncio.wait_for(self._reader.readline(), timeout=timeout or self._timeout)
+
+        async def _write_and_read() -> bytes:
+            assert self._writer is not None and self._reader is not None
+            self._writer.write(command.encode("ascii") + self._DELIMITER)
+            await self._writer.drain()
+            return await self._reader.readline()
+
+        remaining = (deadline - time.monotonic()) if deadline is not None else (timeout or self._timeout)
+        line = await asyncio.wait_for(_write_and_read(), timeout=max(remaining, 0))
         if not line:
             raise ConnectionError("对端断开连接")
         return line.decode("ascii", errors="replace")
@@ -207,7 +249,7 @@ class TcpLineClient:
     # ─── 一问一答（锁内惰性重连 + shield + 代次校验） ───
 
     async def _send_locked(self, cmd: str, *, timeout: float | None = None) -> str:
-        """发送命令 + 读响应（锁内惰性重连 + shield + 代次校验）。
+        """发送命令 + 读响应（锁内惰性重连 + shield + 代次校验 + deadline 全链路）。
 
         并发模型：
         - asyncio.Lock 串行化一问一答；惰性重连在锁内进行，并发命令不会双重连接。
@@ -216,18 +258,27 @@ class TcpLineClient:
         - 代次校验：取消/异常关连时仅关 task 所用连接，避免误关重连后的新连接。
         - 锁外预检：连接中/冷却中的请求不等锁直接报错——否则一次 21s 真连期间
           高频轮询请求在锁外排队，形成 21s×队长的积压雪崩。
+        - deadline 全链路（issue #322）：以命令超时计算统一截止时间，覆盖排队等锁、
+          锁内建连、写入、读取。排队超时抛「命令排队超时」——通道可能只是忙，
+          不计入连续通信失败、不打开冷却断路器。
         """
         reason = self._connect_blocked_reason()
         if reason is not None:
             # 冷却/连接中 = 最近已有连接失败：同样计入连续失败，探活口径与实况一致
             self._consecutive_comm_failures += 1
             raise ConnectionError(f"无法连接 {self._host}:{self._port}: {reason}")
-        async with self._cmd_lock:
+        deadline = time.monotonic() + (timeout if timeout is not None else self._timeout)
+        try:
+            await asyncio.wait_for(self._cmd_lock.acquire(), timeout=max(deadline - time.monotonic(), 0))
+        except asyncio.TimeoutError:
+            raise ConnectionError(f"{self._host}:{self._port} 命令排队超时（deadline 内未取得命令锁）") from None
+        try:
             if self._writer is None or self._reader is None:
-                await self._open()  # 锁内惰性重连（失败抛 ConnectionError）
+                # 锁内惰性重连（失败抛 ConnectionError）；建连也受 deadline 剩余时间封顶
+                await self._open(timeout=max(deadline - time.monotonic(), 0))
             if self._writer is None or self._reader is None:
                 raise ConnectionError(f"{self._host}:{self._port} 未连接")
-            task = asyncio.create_task(self._do_transact(cmd, timeout))
+            task = asyncio.create_task(self._do_transact(cmd, deadline))
             try:
                 result = await asyncio.shield(task)
             except asyncio.CancelledError:
@@ -250,14 +301,16 @@ class TcpLineClient:
                 raise ConnectionError(f"{self._host}:{self._port} 通信失败: {exc}") from exc
             self._consecutive_comm_failures = 0
             return result
+        finally:
+            self._cmd_lock.release()
 
-    async def _do_transact(self, cmd: str, timeout: float | None) -> str:
+    async def _do_transact(self, cmd: str, deadline: float | None) -> str:
         """实际收发：记录当前 writer 供代次校验，调 _transact_line，再 _parse_response。
 
         连接对象在锁内已确定（重连只发生在 _send_locked 入口），self._writer 即 task 所用连接。
         """
         asyncio.current_task()._conn_writer = self._writer  # type: ignore[attr-defined]
-        line = await self._transact_line(cmd, timeout=timeout)
+        line = await self._transact_line(cmd, deadline=deadline)
         return self._parse_response(line)
 
     def _parse_response(self, line: str) -> str:
