@@ -1,7 +1,6 @@
-import assert from 'node:assert/strict'
-import test from 'node:test'
+import { afterEach, expect, it, vi } from 'vitest'
 
-import { api } from './api.js'
+import { api } from '../../src/api.js'
 
 const response = (data) => ({
   ok: true,
@@ -9,7 +8,11 @@ const response = (data) => ({
   text: async () => JSON.stringify(data),
 })
 
-test('请求完成后移除外部 abort 监听器', async (t) => {
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+it('请求完成后移除外部 abort 监听器', async () => {
   const controller = new AbortController()
   const originalAdd = controller.signal.addEventListener.bind(controller.signal)
   const originalRemove = controller.signal.removeEventListener.bind(controller.signal)
@@ -17,28 +20,21 @@ test('请求完成后移除外部 abort 监听器', async (t) => {
   let removed = 0
   controller.signal.addEventListener = (...args) => { added += 1; return originalAdd(...args) }
   controller.signal.removeEventListener = (...args) => { removed += 1; return originalRemove(...args) }
-  const originalFetch = globalThis.fetch
-  t.after(() => { globalThis.fetch = originalFetch })
-  globalThis.fetch = async (_url, options) => {
-    assert.equal(options.signal.aborted, false)
+  vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
+    expect(options.signal.aborted).toBe(false)
     return response([{ name: '机器人', ok: true, msg: '已连接' }])
-  }
+  }))
 
   await api.getServiceStatus({ signal: controller.signal })
 
-  assert.equal(added, 1)
-  assert.equal(removed, 1)
+  expect(added).toBe(1)
+  expect(removed).toBe(1)
 })
 
-test('请求超时中止在途 fetch', async (t) => {
-  const originalFetch = globalThis.fetch
-  t.after(() => { globalThis.fetch = originalFetch })
-  globalThis.fetch = (_url, options) => new Promise((_resolve, reject) => {
+it('请求超时中止在途 fetch', async () => {
+  vi.stubGlobal('fetch', vi.fn((_url, options) => new Promise((_resolve, reject) => {
     options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true })
-  })
+  })))
 
-  await assert.rejects(
-    api.getServiceStatus({ timeoutMs: 5 }),
-    (error) => error?.name === 'AbortError',
-  )
+  await expect(api.getServiceStatus({ timeoutMs: 5 })).rejects.toMatchObject({ name: 'AbortError' })
 })

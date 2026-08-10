@@ -76,6 +76,9 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 - 后端：仓库根 `embodied-agent serve`（`cli.py::serve`），组装 FastAPI + Socket.IO，挂 `frontend/dist/` 为静态站，监听 `web_port`（默认 8080）。
 - **前端是构建产物生效**：改 `frontend/src/` 后必须 `cd frontend && npm run build` 才会出现在 8080 页面。
 - 前端热开发：`cd frontend && npm run dev`（vite 5173 端口，`vite.config.js` 已配 `/api` 与 `/socket.io` 代理到 8080）。
+- 前端测试：`cd frontend && npm test`（Vitest，运行 `frontend/tests/`）；开发中可用 `npm run test:watch`。
+- 前端变更的合并门槛同时包含 `npm test` 与 `npm run build`；测试不连接真实后端、Socket、机器人、视觉设备或图片目录。
+- 前端测试集中放在 `frontend/tests/`，按 `unit/`、`components/`、`views/`、`fixtures/`、`helpers/` 分层；生产目录 `frontend/src/` 不放测试文件。首期不设覆盖率硬门槛，不引入浏览器 E2E。
 - 运动配置页面：导航入口和路由均为 `/motion`，实现位于 `frontend/src/views/MotionConfigurationView.vue`；中英文文案分别在 `locales/zh.json` / `en.json` 的 `motionConfig` 下。
 
 ## 注意事项

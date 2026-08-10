@@ -1,0 +1,85 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import SpeechServicePanel from '../../src/components/SpeechServicePanel.vue'
+
+const api = vi.hoisted(() => ({
+  getConfig: vi.fn(),
+  speechStatus: vi.fn(),
+  getSpeechEnv: vi.fn(),
+  updateInferenceLocation: vi.fn(),
+}))
+
+vi.mock('../../src/api.js', () => ({ api }))
+
+const mountPanel = (props = {}) => mount(SpeechServicePanel, {
+  props: {
+    inferenceLocation: 'pc',
+    savedInferenceLocation: 'pc',
+    speechBoxIp: '',
+    savedSpeechBoxIp: '',
+    ...props,
+  },
+})
+
+describe('SpeechServicePanel', () => {
+  beforeEach(() => {
+    for (const mock of Object.values(api)) mock.mockReset()
+    api.getConfig.mockResolvedValue({ '语音': { speech_url: 'http://127.0.0.1:8765' } })
+    api.speechStatus.mockResolvedValue({ running: false, reachable: false, ready: false, url: '', msg: '' })
+    api.getSpeechEnv.mockResolvedValue({ wakeup_engine: 'azure', readiness: { azure: true, kws: true } })
+  })
+
+  it('选择推理位置只发出草稿事件，不直接提交配置', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    await wrapper.find('select.location-select').setValue('box')
+
+    expect(wrapper.emitted('select-inference-location')).toEqual([['box']])
+    expect(api.updateInferenceLocation).not.toHaveBeenCalled()
+  })
+
+  it('应用成功时采用服务端返回的实际位置和盒子 IP', async () => {
+    api.updateInferenceLocation.mockResolvedValue({
+      ok: true,
+      location: 'box',
+      box_ip: '192.168.1.20',
+      speech_url: 'http://192.168.1.20:8765',
+      msg: '已应用',
+    })
+    const wrapper = mountPanel({
+      inferenceLocation: 'box',
+      savedInferenceLocation: 'pc',
+      speechBoxIp: ' 192.168.1.20 ',
+    })
+    await flushPromises()
+    vi.spyOn(wrapper.vm, 'show').mockImplementation(() => {})
+
+    await wrapper.vm.applyLocation()
+
+    expect(api.updateInferenceLocation).toHaveBeenCalledWith('box', ' 192.168.1.20 ')
+    expect(wrapper.emitted('location-applied')).toEqual([[
+      { location: 'box', boxIp: '192.168.1.20' },
+    ]])
+    expect(wrapper.emitted('location-reverted')).toBeUndefined()
+    expect(wrapper.vm.speechUrl).toBe('http://192.168.1.20:8765')
+  })
+
+  it('应用失败时请求父组件恢复位置和盒子 IP', async () => {
+    api.updateInferenceLocation.mockRejectedValue(new Error('盒子不可达'))
+    const wrapper = mountPanel({
+      inferenceLocation: 'box',
+      savedInferenceLocation: 'pc',
+      speechBoxIp: '192.168.1.99',
+    })
+    await flushPromises()
+    vi.spyOn(wrapper.vm, 'show').mockImplementation(() => {})
+
+    await wrapper.vm.applyLocation()
+
+    expect(wrapper.emitted('location-reverted')).toEqual([[]])
+    expect(wrapper.emitted('location-applied')).toBeUndefined()
+    expect(wrapper.vm.applying).toBe(false)
+  })
+})
