@@ -139,6 +139,11 @@ class VisionService:
         """探活：透传 VmClient（复用业务连接主动往返）。"""
         return await self._vm.probe()
 
+    async def close(self) -> None:
+        """终止关闭 VisionMaster 连接，并打断挂起的命令。"""
+        if self._vm is not None:
+            await self._vm.close()
+
     async def detect_raw(self, color: str):
         """裸检测（调试用）：不做区域包装与消歧，直接返回 VM 的 DetectResult（相机系 mm）。"""
         return await self._vm.detect_objects(color)

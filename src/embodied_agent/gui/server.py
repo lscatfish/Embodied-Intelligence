@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import time
-
-import httpx
 import socketio
 
 from embodied_agent.agent.state import AgentState
@@ -15,15 +11,9 @@ from embodied_agent.gui.log_visibility import VisibilityPolicy
 from embodied_agent.gui.logger import AgentLogger
 from embodied_agent.gui.ops.speech_service import LocalSpeechServiceManager
 from embodied_agent.gui.task_image_presentation import TaskImagePresentationService
+from embodied_agent.health import HealthSnapshot, SystemHealthMonitor
 from embodied_agent.robot.operation_gate import RobotOperationGate
 from embodied_agent.robot.waypoint import WaypointManager
-
-# EAI_BOX 被动探活：盒子心跳 5s 一拍，>10s 无推送（容忍丢一拍）判失联
-_EAI_BOX_STALE_S = 10.0
-# 状态条看门狗：后台循环探活，HTTP 只读缓存（请求零延迟，探活与业务解耦）
-_PROBE_INTERVAL_HEALTHY_S = 3.0  # 全部在线时的探活间隔
-_PROBE_INTERVAL_DEGRADED_S = 6.0  # 有服务离线时的退避间隔（离线设备不反复探测）
-_PROBE_FAIL_THRESHOLD = 2  # 连续失败 N 次才标离线（单次抖动不翻转显示）
 
 # 状态条服务清单（name 即前端徽标文案，顺序即展示顺序）
 _SERVICE_NAMES = ("机器人", "视觉", "语音", "EAI_BOX", "大模型")
@@ -45,20 +35,25 @@ class GuiServer:
         self._config_committer = None
         self.robot_operation_gate = RobotOperationGate()
         self._emit_tasks: set = set()
-        # EAI_BOX 最近一次推送时间（monotonic）；None = 从未收到
+        # 兼容测试/诊断字段；真实状态由 SystemHealthMonitor 单一拥有。
         self._eai_box_last_seen: float | None = None
-        # 状态条看门狗：缓存的状态 + 各项连续失败计数 + 后台循环任务
         self._status_items: list[dict] | None = None
-        self._status_fail_counts: dict[str, int] = {}
-        self._status_watchdog_task: asyncio.Task | None = None
-        # 语音健康检查专用 httpx.Client（lazy 复用）：每次新建要重跑 create_default_context
-        # 枚举 Windows 证书存储（本机实测 ~700ms，多线程并发劣化至 1s+），看门狗
-        # 高频轮探下会拖垮线程池（#148）；Client 线程安全且 URL/超时逐请求指定，一个够用
-        self._health_client: httpx.Client | None = None
+        self._health_monitor: SystemHealthMonitor | None = None
 
     def set_orchestrator(self, orchestrator) -> None:
         """注入 AgentOrchestrator（避免循环依赖）。"""
         self._orchestrator = orchestrator
+        self._health_monitor = SystemHealthMonitor(
+            orchestrator.ctx,
+            config=self.config,
+            logger=self.logger,
+            on_change=self._on_health_snapshot,
+        )
+
+    def _on_health_snapshot(self, snapshot: HealthSnapshot) -> None:
+        """把类型化健康快照投影成现有 REST 结构，并推送增量事件。"""
+        self._status_items = snapshot.legacy_items()
+        self._emit("health.snapshot", {"items": self._status_items})
 
     def set_placement_correction(self, service) -> None:
         """注入后端持有的放置校正会话，用于全局前端连接生命周期。"""
@@ -160,6 +155,12 @@ class GuiServer:
                 "state.update", {"state": self._orchestrator.state.value if self._orchestrator else "idle"}
             )
             await self.sio.emit("task_image.snapshot", self.task_images.snapshot(), to=sid)
+            if self._health_monitor is not None:
+                await self.sio.emit(
+                    "health.snapshot",
+                    {"items": self._health_monitor.snapshot().legacy_items()},
+                    to=sid,
+                )
 
         @self.sio.event
         async def disconnect(sid):
@@ -177,168 +178,51 @@ class GuiServer:
             await self.sio.emit("precheck.result", {"items": results})
 
     async def _run_precheck(self) -> list[dict]:
-        """手动预检：跑一轮与状态条完全相同的探活，并把结果写回共享缓存。
-
-        预检与状态条同源——同一个 _probe_all_once（同一业务连接/端口、同样的
-        每路隔离），结果写入同一个 _status_items。状态条读的就是这份缓存，
-        因此不可能出现"预检已连接、状态条无响应"的矛盾（旧实现预检跑独立 gather
-        且不更新缓存，两处结论各说各话，是该 bug 的根因）。
-
-        预检是用户主动深查，要的是当下真相，故不走防抖：直接以本轮结果为准，
-        并把防抖计数重置到与结果一致（在线归零、离线置阈值），状态条下一轮起
-        在此基线上继续防抖。
-        """
-        items = await self._probe_all_once()
-        self._status_fail_counts = {i["name"]: (0 if i["ok"] else _PROBE_FAIL_THRESHOLD) for i in items}
-        self._status_items = items
-        return items
-
-    async def _check_speech_health(self) -> tuple[bool, str]:
-        # 同步 httpx 经 to_thread 在工作线程执行：异步 httpx 打到不可达端口会阻塞
-        # 事件循环约 2~3s，与机器人/视觉 TCP 探活并发 gather 时饿死其 readline 造成
-        # 假离线（同 ai.probe）；挪到线程只阻塞线程，事件循环不受影响。
-        def _sync_check() -> tuple[bool, str]:
-            try:
-                if self._health_client is None:
-                    self._health_client = httpx.Client()
-                resp = self._health_client.get(f"{self.config.speech_url}/health", timeout=2.0)
-                if resp.status_code != 200:
-                    return False, f"HTTP {resp.status_code}"
-                data = resp.json()
-                if data.get("ready"):
-                    return True, "已就绪"
-                missing = [k for k, v in data.get("checks", {}).items() if not v]
-                return False, f"未就绪: {', '.join(missing)}" if missing else "未就绪"
-            except httpx.ConnectError:
-                return False, "未连接"
-            except Exception as exc:  # noqa: BLE001
-                return False, f"检查异常: {exc}"
-
-        return await asyncio.to_thread(_sync_check)
+        """手动预检：无防抖刷新统一健康监控，并写回状态条同一份快照。"""
+        if self._health_monitor is None:
+            return [{"name": name, "ok": False, "msg": "Agent 未启动"} for name in _SERVICE_NAMES]
+        self._sync_eai_box_heartbeat()
+        snapshot = await self._health_monitor.refresh(decisive=True)
+        self._status_items = snapshot.legacy_items()
+        return self._status_items
 
     # ─── 服务状态条（App 头部常驻，5s 轮询；与预检是"常驻指示"与"手动深查"的关系） ───
 
     def note_eai_box_activity(self) -> None:
         """记录一次 EAI_BOX 推送（LogIngestServer 每条消息调用）——被动探活数据源。"""
+        import time
+
         self._eai_box_last_seen = time.monotonic()
-        self._status_fail_counts["EAI_BOX"] = 0
-        # 推送即存活证据：显示中的离线状态立即翻绿，不等下一轮探活
-        if self._status_items:
-            for item in self._status_items:
-                if item["name"] == "EAI_BOX" and not item["ok"]:
-                    item["ok"] = True
-                    item["msg"] = "心跳恢复"
+        if self._health_monitor is not None:
+            self._health_monitor.record_heartbeat("eai_box", seen_at=self._eai_box_last_seen)
+
+    def _sync_eai_box_heartbeat(self) -> None:
+        """把兼容诊断字段同步到健康监控；生产心跳仍只经 note_eai_box_activity。"""
+        if self._health_monitor is not None and self._eai_box_last_seen is not None:
+            self._health_monitor.record_heartbeat("eai_box", seen_at=self._eai_box_last_seen)
 
     async def get_service_status(self) -> list[dict]:
-        """五项服务状态（读缓存）。后台看门狗按节奏探活；首次调用同步探一次。"""
-        self._ensure_status_watchdog()
-        if self._status_items is None:
+        """五项服务状态（读统一缓存）；首次调用同步探一次并启动看门狗。"""
+        if self._health_monitor is None:
+            return [{"name": name, "ok": False, "msg": "Agent 未启动"} for name in _SERVICE_NAMES]
+        await self._health_monitor.start()
+        if not self._health_monitor.snapshot().items:
             try:
                 await self._probe_services_once()
-            except Exception as exc:  # noqa: BLE001 - 首次探活失败不抛 500，返回空列表
-                self.logger.log("gui", "status_probe_error", f"首次状态探活异常: {exc}", level="warning")
-        return self._status_items or []
-
-    def _ensure_status_watchdog(self) -> None:
-        """惰性启动后台探活循环（任务必须持引用，防 GC 提前回收）。"""
-        if self._status_watchdog_task is not None and not self._status_watchdog_task.done():
-            return
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return  # 无事件循环（测试直接调用）：只靠首次同步探活
-        self._status_watchdog_task = loop.create_task(self._status_watchdog_loop())
-
-    async def _status_watchdog_loop(self) -> None:
-        while True:
-            healthy = bool(self._status_items) and all(i["ok"] for i in self._status_items)
-            await asyncio.sleep(_PROBE_INTERVAL_HEALTHY_S if healthy else _PROBE_INTERVAL_DEGRADED_S)
-            try:
-                await self._probe_services_once()
-            except Exception as exc:  # noqa: BLE001 - 看门狗单轮失败不影响下轮
-                self.logger.log("gui", "status_probe_error", f"状态探活异常: {exc}", level="warning")
+            except Exception as exc:  # noqa: BLE001 - 首次探活失败不抛 500
+                self.logger.log("health", "probe_error", f"首次状态探活异常: {exc}", level="warning")
+        return self._health_monitor.snapshot().legacy_items()
 
     async def _probe_services_once(self) -> None:
-        """探活一轮并合并防抖：连续失败 ≥2 次才标离线；一次成功立即恢复在线。"""
-        raw = await self._probe_all_once()
-        previous = {i["name"]: i["ok"] for i in (self._status_items or [])}
-        items = []
-        for item in raw:
-            name = item["name"]
-            if item["ok"]:
-                self._status_fail_counts[name] = 0
-            else:
-                self._status_fail_counts[name] = self._status_fail_counts.get(name, 0) + 1
-                # 之前在线且未达阈值：保持在线显示（单次抖动不翻转）
-                if previous.get(name, False) and self._status_fail_counts[name] < _PROBE_FAIL_THRESHOLD:
-                    item = {**item, "ok": True, "msg": f"{item['msg']}（抖动，复核中）"}
-            items.append(item)
-        self._status_items = items
+        """兼容既有测试/内部调用：委托统一健康监控执行一轮防抖探活。"""
+        if self._health_monitor is None:
+            self._status_items = [{"name": name, "ok": False, "msg": "Agent 未启动"} for name in _SERVICE_NAMES]
+            return
+        self._sync_eai_box_heartbeat()
+        snapshot = await self._health_monitor.refresh()
+        self._status_items = snapshot.legacy_items()
 
-    async def _probe_all_once(self) -> list[dict]:
-        """五项服务原始探活（单一来源）：状态条看门狗与手动预检都调用它。
-
-        每路探活隔离：return_exceptions=True，一路抛异常只降级该项，不丢整轮
-        （旧实现裸 gather 一路异常整轮作废 → 缓存定格、徽标永不更新的根因）。
-        文案三态（在线/离线/异常）在此统一生成，两个面板共享同一份结果。
-        """
-        if not self._orchestrator:
-            return [{"name": n, "ok": False, "msg": "Agent 未启动"} for n in _SERVICE_NAMES]
-        ctx = self._orchestrator.ctx
-        robot_r, vision_r, speech_r, ai_r = await asyncio.gather(
-            ctx.robot.probe(),
-            ctx.vision.probe(),
-            self._speech_status(ctx),
-            ctx.ai.probe(),
-            return_exceptions=True,
-        )
-        speech_ok, speech_msg = speech_r if isinstance(speech_r, tuple) else (False, f"探活异常: {speech_r}")
-
-        def _link_msg(result, ok_text: str, offline_text: str) -> str:
-            if result is True:
-                return ok_text
-            if isinstance(result, BaseException):
-                return f"无响应（{result}）"
-            return offline_text
-
-        return [
-            {
-                "name": "机器人",
-                "ok": robot_r is True,
-                "msg": _link_msg(
-                    robot_r,
-                    "已连接（GETPOSE 探活通过）",
-                    "未连接（PC 主动连机械臂，核对 robot_host:robot_port 与臂上 Lua 服务端脚本）",
-                ),
-            },
-            {
-                "name": "视觉",
-                "ok": vision_r is True,
-                "msg": _link_msg(
-                    vision_r,
-                    "已连接（探活通过）",
-                    "未连接（无法与 VisionMaster 通信，核对 vision_host:vision_port 与 VM 服务）",
-                ),
-            },
-            {"name": "语音", "ok": speech_ok, "msg": speech_msg},
-            self._eai_box_status(),
-            {
-                "name": "大模型",
-                "ok": ai_r is True,
-                "msg": "已连接" if ai_r is True else f"不可达（{ctx.config.ai_base_url}）",
-            },
-        ]
-
-    async def _speech_status(self, ctx) -> tuple[bool, str]:
-        if ctx.speech.is_connected:
-            return True, "已连接"
-        return await self._check_speech_health()
-
-    def _eai_box_status(self) -> dict:
-        """盒子被动探活：以最近推送时间判定，不做任何盒子侧主动调用。"""
-        if self._eai_box_last_seen is None:
-            return {"name": "EAI_BOX", "ok": False, "msg": "尚未收到盒子推送"}
-        ago = time.monotonic() - self._eai_box_last_seen
-        if ago <= _EAI_BOX_STALE_S:
-            return {"name": "EAI_BOX", "ok": True, "msg": f"心跳 {ago:.0f}s 前"}
-        return {"name": "EAI_BOX", "ok": False, "msg": f"超过 {_EAI_BOX_STALE_S:.0f}s 未收到盒子推送"}
+    async def close_health_monitor(self) -> None:
+        """关闭统一健康监控及其复用资源。"""
+        if self._health_monitor is not None:
+            await self._health_monitor.close()

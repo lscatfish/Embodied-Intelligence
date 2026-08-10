@@ -5,8 +5,44 @@ from __future__ import annotations
 import asyncio
 import socket
 import webbrowser
+from collections.abc import Awaitable, Callable
 
 import click
+
+
+async def _serve_with_exit_cleanup(
+    server,
+    cleanup: Callable[[], Awaitable[None]],
+    *,
+    poll_interval_s: float = 0.05,
+) -> None:
+    """收到 Uvicorn 退出信号后先关闭外设 I/O，再等待活动请求退出。"""
+    cleanup_lock = asyncio.Lock()
+    cleaned = False
+
+    async def _cleanup_once() -> None:
+        nonlocal cleaned
+        async with cleanup_lock:
+            if cleaned:
+                return
+            await cleanup()
+            cleaned = True
+
+    async def _watch_exit() -> None:
+        while not server.should_exit:
+            await asyncio.sleep(poll_interval_s)
+        await _cleanup_once()
+
+    watcher = asyncio.create_task(_watch_exit())
+    try:
+        await server.serve()
+    finally:
+        if server.should_exit:
+            await watcher
+        else:
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
+        await _cleanup_once()
 
 
 async def _open_browser_when_ready(host: str, port: int, max_wait_s: float = 10.0) -> None:
@@ -515,9 +551,9 @@ def serve() -> None:
     asgi_app = socketio.ASGIApp(gui.sio, other_asgi_app=app)
 
     async def main() -> None:
-        # 机器人连接：PC 主动连机械臂（机器人做服务端）；首连失败不阻塞启动
-        # （与视觉/语音一致的软失败，使用时惰性重连）
-        robot_connected = await robot_client.establish()
+        # 启动日志以协议往返为准：纯 TCP 握手不能冒充设备业务就绪。
+        # 首次探活失败不阻塞启动，后续命令仍可锁内惰性重连。
+        robot_connected = await robot_service.probe()
         if robot_connected:
             gui.logger.log("robot", "connect", f"已连接 AUBO {config.robot_host}:{config.robot_port}")
         else:
@@ -525,8 +561,8 @@ def serve() -> None:
                 "robot", "connect_fail", f"AUBO 未连接 {config.robot_host}:{config.robot_port}（使用时自动重连）"
             )
 
-        # 连接视觉
-        if await vm_client.connect():
+        # 视觉同样以 PING 非空回执确认业务链路，而非只看 TCP 握手。
+        if await vision_service.probe():
             gui.logger.log("vision", "connect", f"VisionMaster 已连接 {config.vision_host}:{config.vision_port}")
         else:
             gui.logger.log("vision", "connect_fail", "VisionMaster 未连接（可稍后重试）")
@@ -561,14 +597,32 @@ def serve() -> None:
         if config.web_open:
             browser_task = asyncio.create_task(_open_browser_when_ready(config.web_host, config.web_port))
 
-        await server.serve()
-
         tasks = [agent_task, ingest_task, tail_task]
         if browser_task is not None:
             tasks.append(browser_task)
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+
+        async def _close_runtime() -> None:
+            # 先停看门狗，避免设备关闭过程中又发起新探活。
+            monitor_result = await asyncio.gather(gui.close_health_monitor(), return_exceptions=True)
+            labels = ("健康监控", "机器人", "视觉", "语音", "大模型")
+            device_results = await asyncio.gather(
+                robot_service.close(),
+                vision_service.close(),
+                speech_client.disconnect(),
+                ai.close(),
+                return_exceptions=True,
+            )
+            results = (*monitor_result, *device_results)
+            for label, result in zip(labels, results, strict=True):
+                if isinstance(result, BaseException):
+                    gui.logger.log("agent", "shutdown_error", f"关闭{label}资源失败: {result}", level="warning")
+
+        try:
+            await _serve_with_exit_cleanup(server, _close_runtime)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     asyncio.run(main())
 

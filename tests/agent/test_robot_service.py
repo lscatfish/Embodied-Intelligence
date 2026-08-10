@@ -117,6 +117,14 @@ def _bind_stack(service, **corrections) -> None:
     service.set_placement_correction_stack_provider(lambda _tray_key: PlacementCorrectionStack(**corrections))
 
 
+@pytest.mark.asyncio
+async def test_close_delegates_to_terminal_client_close(service, mock_client):
+    """运行时关闭必须使用终止型 close，禁止后续惰性重连。"""
+    await service.close()
+
+    mock_client.close.assert_awaited_once_with()
+
+
 class TestPickAt:
     """pick_at 命令序列：movel(悬停) → descend → grip → ascend（issue #125 后接近段走直线）。"""
 

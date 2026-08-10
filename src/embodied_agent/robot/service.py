@@ -61,6 +61,10 @@ class RobotService:
         """探活：GETPOSE 真实收发往返验证机械臂在线（透传 client）。"""
         return await self._client.probe()
 
+    async def close(self) -> None:
+        """终止关闭机械臂连接，并打断挂起的命令。"""
+        await self._client.close()
+
     async def get_motion_profiles(self) -> dict[str, MotionProfileParameters]:
         """实时读取 Lua 五档四参数，不缓存、不参与运动门禁。"""
         return await self._client.get_motion_profiles()
