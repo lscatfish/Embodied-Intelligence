@@ -68,6 +68,14 @@ def _vm_obj(x_mm: float, y_mm: float) -> VisionObject:
     return VisionObject(x=x_mm, y=y_mm, angle=0.0)
 
 
+@pytest.mark.asyncio
+async def test_close_delegates_to_terminal_vm_close(vision_service, mock_vm):
+    """运行时关闭必须打断 VisionMaster 挂起事务。"""
+    await vision_service.close()
+
+    mock_vm.close.assert_awaited_once_with()
+
+
 class TestDisambiguateMultipleCandidatesUsesHint:
     """多候选时，取离建图位置最近的。"""
 

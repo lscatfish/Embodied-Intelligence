@@ -64,6 +64,7 @@ PC 是唯一决策中心，所有外设通过 TCP/WebSocket 接入：
 | **vision** | `src/embodied_agent/vision/` | 已实现 | `VmClient` + `VisionService` + `VmProtocolV2`；视觉只观测，台面模型归 `agent/workspace.py` |
 | **ai** | `src/embodied_agent/ai/` | 已实现 | `AIClient`（`AsyncOpenAI`，意图/场景/装配解析） |
 | **speech** | `src/embodied_agent/speech/` | 已实现 | PC 语音服务 + EAI_BOX bridge + `SpeechClient` |
+| **health** | `src/embodied_agent/health.py` | 已实现 | `SystemHealthMonitor` 统一五项健康快照、防抖、single-flight 探活与状态变化日志 |
 | **calibration** | `src/embodied_agent/calibration/` | 已实现 | N 点 Homography 目录/扫点 + 六自由度放置校正 `PlacementCorrectionService` / `PlacementCorrectionStore` |
 | **gui** | `src/embodied_agent/gui/` | 已实现 | FastAPI + Socket.IO + 点位管理 + 预检 + 日志查看器 |
 | **logging** | `src/embodied_agent/logging_utils.py` | 已实现 | `@logged` 方法级调用/结果/耗时/异常日志 |
@@ -101,13 +102,23 @@ PC 是唯一决策中心，所有外设通过 TCP/WebSocket 接入：
 - 新增功能 = 给服务对象加方法 或 新增任务对象；禁止在路由/CLI 里堆过程式逻辑。
 - 所有网络调用必须 `await`；同步 CPU 密集操作（如 TTS 合成）放 `run_in_executor`。
 
+## 统一健康监控与有界退出（issue #322）
+
+`src/embodied_agent/health.py` 的 `SystemHealthMonitor` 统一的是跨协议的健康检查流程，而不是把 TCP、HTTP、WebSocket 强行包装成同一种传输。机器人和视觉继续经各自的 `RobotService.probe()` / `VisionService.probe()` 复用 TCP 业务连接；语音优先使用 WebSocket 连接证据，断开时在线程中请求现有 `/health`；EAI_BOX 使用日志入口记录的 10 秒被动心跳；大模型仍请求 OpenAI 兼容的 `/models`。各 adapter 保留协议解析、超时和错误语义，外部服务的命令名、端口、字段及现有 `/api/*` 均不改变。
+
+该口径也用于 `serve` 启动日志：机械臂必须经 `RobotService.probe()` 完成 `GETPOSE` 请求/响应，视觉必须经 `VisionService.probe()` 完成 `PING` 请求/响应，成功后才记录“已连接”。纯 TCP 握手只证明端口接受连接，不能冒充协议服务业务就绪；首次探活失败不阻塞主服务启动，后续业务命令仍可按现有规则惰性重连。
+
+健康监控发布 `robot`、`vision`、`speech`、`eai_box`、`ai` 五个稳定 ID 的不可变快照，并保留现有 `{name, ok, msg}` 兼容视图。并发刷新共享同一轮真实探活（single-flight）；普通看门狗连续两次失败才确认离线，一次成功立即恢复，手动预检使用无防抖的决定性刷新。快照还记录探活耗时、连续失败数、最后健康时间与证据来源。只有确认状态变化才写结构化 `health.transition` 日志，稳定探活不刷日志。机械臂实时位姿属于高频遥测，不作为健康探活证据。
+
+`serve` 的退出采用有界关闭职责：监视 Uvicorn 的首次退出信号，一旦 `server.should_exit` 置位，先幂等关闭健康监控，阻止新探活；再并发关闭 `RobotService`、`VisionService`、`SpeechClient` 和 `AIClient` 的网络资源，以终止型 `close()` 打断挂起 I/O；随后等待 Uvicorn 活动请求退出并取消 Agent、日志采集和浏览器辅助任务。该顺序避免 Ctrl+C 后仍由看门狗或排队请求重新连接外设。
+
 ## 入口与 CLI
 
 入口定义在 `src/embodied_agent/cli.py`：
 
 | 命令 | 作用 |
 |------|------|
-| `uv run embodied-agent serve` | 启动 Agent 主控 + Web GUI + 日志采集 |
+| `uv run embodied-agent serve` | 启动 Agent 主控 + Web GUI + 日志采集；首次退出信号触发健康监控与网络资源提前关闭 |
 | `uv run embodied-agent speech pc` | 启动 PC 语音服务（独立进程，GUI 可起停） |
 | `uv run embodied-agent speech eai-bridge` | 启动 EAI_BOX 音频桥接（部署后运行在盒子上） |
 | `uv run embodied-agent debug vm` | 启动 VisionMaster 冒烟服务端（离线联调） |

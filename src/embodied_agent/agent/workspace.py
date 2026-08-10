@@ -148,7 +148,9 @@ class AssemblyWorkspace:
 
     # ─── 场景 1:开局建图 ───
 
-    def record_mapping(self, obj: WorkspaceObject, base_xy: tuple[float, float], *, frame_angle_deg: float | None = None) -> None:
+    def record_mapping(
+        self, obj: WorkspaceObject, base_xy: tuple[float, float], *, frame_angle_deg: float | None = None
+    ) -> None:
         """写入建图平均位置。框角建档可选(仅 T_ 槽位有意义)。"""
         self._mapped[obj._key] = base_xy
         if frame_angle_deg is None:

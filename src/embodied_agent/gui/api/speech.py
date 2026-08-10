@@ -141,7 +141,9 @@ def create_speech_router(gui: GuiServer) -> APIRouter:
             else:
                 started = await asyncio.to_thread(gui.speech_service.start)
                 if not started.get("ok"):
-                    raise HTTPException(status_code=500, detail=f"本地语音服务启动失败，配置未变更: {started.get('msg')}")
+                    raise HTTPException(
+                        status_code=500, detail=f"本地语音服务启动失败，配置未变更: {started.get('msg')}"
+                    )
                 await gui.commit_config(patch)
                 result_msg = ""
         except ConfigPatchError as exc:

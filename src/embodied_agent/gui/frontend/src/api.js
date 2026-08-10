@@ -1,23 +1,41 @@
 const BASE = '/api'
 
-async function request(method, path, body = null) {
+async function request(method, path, body = null, { signal = null, timeoutMs = null } = {}) {
   const opts = { method, headers: { 'Content-Type': 'application/json' } }
   if (body) opts.body = JSON.stringify(body)
-  const res = await fetch(`${BASE}${path}`, opts)
-  const text = await res.text()
-  let data
-  try { data = JSON.parse(text) } catch { data = { detail: text } }
-  if (!res.ok) {
-    // detail 可能是结构化对象（如标定未就绪的 reason/waypoint），保留给调用方判断
-    const msg = typeof data.detail === 'object' && data.detail !== null
-      ? (data.detail.message || JSON.stringify(data.detail))
-      : (data.detail || `HTTP ${res.status}`)
-    const err = new Error(msg)
-    err.status = res.status
-    err.detail = data.detail
-    throw err
+  let timeoutId = null
+  let requestController = null
+  let abortHandler = null
+  if (signal || timeoutMs != null) {
+    requestController = new AbortController()
+    abortHandler = () => requestController.abort()
+    if (signal) {
+      if (signal.aborted) abortHandler()
+      else signal.addEventListener('abort', abortHandler, { once: true })
+    }
+    if (timeoutMs != null) timeoutId = setTimeout(abortHandler, timeoutMs)
+    opts.signal = requestController.signal
   }
-  return data
+  try {
+    const res = await fetch(`${BASE}${path}`, opts)
+    const text = await res.text()
+    let data
+    try { data = JSON.parse(text) } catch { data = { detail: text } }
+    if (!res.ok) {
+      // detail 可能是结构化对象（如标定未就绪的 reason/waypoint），保留给调用方判断
+      const msg = typeof data.detail === 'object' && data.detail !== null
+        ? (data.detail.message || JSON.stringify(data.detail))
+        : (data.detail || `HTTP ${res.status}`)
+      const err = new Error(msg)
+      err.status = res.status
+      err.detail = data.detail
+      throw err
+    }
+    return data
+  } finally {
+    if (timeoutId !== null) clearTimeout(timeoutId)
+    if (signal && abortHandler) signal.removeEventListener('abort', abortHandler)
+  }
 }
 
 export const api = {
@@ -33,7 +51,7 @@ export const api = {
   textCommand: (text) => request('POST', '/text_command', { text }),
   abortTask: () => request('POST', '/task/abort'),
   precheck: () => request('POST', '/precheck'),
-  getServiceStatus: () => request('GET', '/service_status'),
+  getServiceStatus: (options = {}) => request('GET', '/service_status', null, options),
   getMotionConfiguration: () => request('GET', '/motion/configuration'),
   updateMotionConfiguration: (expectedRevision, assignments, confirmations = []) => request('PUT', '/motion/configuration', {
     expected_revision: expectedRevision,
@@ -90,8 +108,8 @@ export const api = {
   placementCorrectionActivate: (id, active) => request('POST', `/placement-correction/samples/${id}/activation`, { active }),
   placementCorrectionDelete: (id) => request('DELETE', `/placement-correction/samples/${id}?confirmed=true`),
   // 放置自动补偿校正（issue #265）
-  placementCompensationStatus: () => request('GET', '/placement-compensation'),
-  placementCompensationPrecheck: () => request('GET', '/placement-compensation/precheck'),
+  placementCompensationStatus: (options = {}) => request('GET', '/placement-compensation', null, options),
+  placementCompensationPrecheck: (options = {}) => request('GET', '/placement-compensation/precheck', null, options),
   placementCompensationStart: (mode, rounds, blockColors = null, trayColors = null) => request('POST', '/placement-compensation/session/start', {
     mode, rounds, block_colors: blockColors, tray_colors: trayColors,
   }),
@@ -120,8 +138,8 @@ export const api = {
   verticalityEnd: () => request('POST', '/verticality/session/end'),
   verticalityResolveRecovery: () => request('POST', '/verticality/session/resolve-recovery'),
   // 机械臂手动调试（issue #67）
-  debugArmPose: () => request('GET', '/debug/arm/pose'),
-  debugArmStatus: () => request('GET', '/debug/arm/status'),
+  debugArmPose: (options = {}) => request('GET', '/debug/arm/pose', null, options),
+  debugArmStatus: (options = {}) => request('GET', '/debug/arm/status', null, options),
   debugArmJog: (axis, dir, step) => request('POST', '/debug/arm/jog', { axis, dir, step }),
   debugArmGoto: (name) => request('POST', '/debug/arm/goto', { name }),
   debugArmSave: (name) => request('POST', '/debug/arm/save', { name }),

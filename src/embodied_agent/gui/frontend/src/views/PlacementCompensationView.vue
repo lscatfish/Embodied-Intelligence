@@ -170,6 +170,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../api.js'
+import { SerialPoller } from '../serial_poller.js'
 
 const { t } = useI18n()
 const view = reactive({
@@ -182,7 +183,7 @@ const mode = ref('learn')
 const rounds = ref(3)
 const busy = ref(false)
 const error = ref('')
-let timer = null
+let poller = null
 
 const stage = computed(() => view.stage)
 const experience = computed(() => view.experience || {})
@@ -250,16 +251,12 @@ function layerSnapshot(layers) {
   return items.map(([name, on]) => `${name}${on ? '✓' : '✗'}`).join(' ')
 }
 
-async function refresh() {
-  try {
-    Object.assign(view, await api.placementCompensationStatus())
-    error.value = view.error && view.stage !== 'idle' ? view.error : ''
-    if (view.stage === 'idle') {
-      precheck.value = await api.placementCompensationPrecheck()
-    }
-  } catch (exc) {
-    error.value = String(exc.message || exc)
-  }
+async function refresh(signal) {
+  const status = await api.placementCompensationStatus({ signal })
+  const nextPrecheck = status.stage === 'idle'
+    ? await api.placementCompensationPrecheck({ signal })
+    : precheck.value
+  return { status, nextPrecheck }
 }
 
 async function run(action) {
@@ -283,10 +280,18 @@ const resetExperience = () => run(() => api.placementCompensationResetExperience
 const toggle = (flag, checked) => run(() => api.placementCompensationLayers({ [flag]: checked }))
 
 onMounted(() => {
-  refresh()
-  timer = setInterval(refresh, 2000)
+  poller = new SerialPoller(refresh, {
+    intervalMs: 2000,
+    onResult: ({ status, nextPrecheck }) => {
+      Object.assign(view, status)
+      error.value = view.error && view.stage !== 'idle' ? view.error : ''
+      precheck.value = nextPrecheck
+    },
+    onError: (exc) => { error.value = String(exc.message || exc) },
+  })
+  poller.start()
 })
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => poller?.stop())
 </script>
 
 <style scoped>

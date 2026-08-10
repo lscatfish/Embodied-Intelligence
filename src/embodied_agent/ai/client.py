@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from pathlib import Path
@@ -84,7 +85,6 @@ class AIClient:
         时饿死其 readline 造成假离线（首页状态条红、预检绿的根因）；挪到线程只阻塞
         线程本身，事件循环与 TCP 探活不受影响。
         """
-        import asyncio
 
         def _sync_probe() -> bool:
             try:
@@ -98,6 +98,13 @@ class AIClient:
                 return False
 
         return await asyncio.to_thread(_sync_probe)
+
+    async def close(self) -> None:
+        """关闭推理与探活客户端，打断退出时仍挂起的连接。"""
+        await self._client.close()
+        if self._probe_client is not None:
+            client, self._probe_client = self._probe_client, None
+            await asyncio.to_thread(client.close)
 
     # ─── 核心方法 ───
 

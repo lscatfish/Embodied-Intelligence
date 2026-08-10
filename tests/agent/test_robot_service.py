@@ -18,59 +18,10 @@ from embodied_agent.robot.speed import PickPlaceSpeeds, SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.transform.coordinate import CoordinateTransform
 
-_ENV_VARS_FROM_DOTENV = [
-    "ROBOT_HOST",
-    "ROBOT_PORT",
-    "VISION_HOST",
-    "VISION_PORT",
-    "SPEECH_URL",
-    "AI_BASE_URL",
-    "WEB_HOST",
-    "WEB_PORT",
-    "WEB_OPEN",
-    "AI_MODEL",
-    "AI_API_KEY",
-    "AI_MAX_TOKENS",
-    "AI_TEMPERATURE",
-    "AI_TIMEOUT_S",
-    "CAMERA_TO_SUCTION_DX",
-    "CAMERA_TO_SUCTION_DY",
-    "WORK_Z",
-    "CAPTURE_POSITIONS",
-    "HOVER_CLEARANCE",
-    "VISION_TIMEOUT",
-    "IMAGE_DIR",
-    "SPEECH_ASSETS_DIR",
-    "TASK_TIMEOUT_S",
-    "LOG_LEVEL",
-    "LOG_DIR",
-    "LOG_INGEST_HOST",
-    "LOG_INGEST_PORT",
-    "WAYPOINT_FILE",
-    "VISION_CAPTURE_CMD",
-    "VM_PROTOCOL",
-    "VISION_BACKEND",
-    "AUBO_SPEECH_WAKEUP_ENGINE",
-    "Z_LOWER_M",
-    "SPEED_GEAR_HOVER",
-    "SPEED_GEAR_DESCEND",
-    "SPEED_GEAR_ASCEND",
-    "SPEED_GEAR_TRAVEL",
-    "SPEED_GEAR_CALIBRATION",
-    "RELEASE_SETTLE_S",
-    "GRIP_SETTLE_S",
-]
-
-
-@pytest.fixture(autouse=True)
-def _isolate_env(monkeypatch):
-    for var in _ENV_VARS_FROM_DOTENV:
-        monkeypatch.delenv(var, raising=False)
-
 
 @pytest.fixture()
 def config():
-    """不加载 .env 的干净配置。"""
+    """不加载 .env 的干净配置（OS 同名环境变量由 tests/conftest.py 全局清除）。"""
     return AppConfig(_env_file=None)
 
 
@@ -115,6 +66,14 @@ def _target(x=0.3, y=-0.1, z=0.05, angle_deg=0.0):
 
 def _bind_stack(service, **corrections) -> None:
     service.set_placement_correction_stack_provider(lambda _tray_key: PlacementCorrectionStack(**corrections))
+
+
+@pytest.mark.asyncio
+async def test_close_delegates_to_terminal_client_close(service, mock_client):
+    """运行时关闭必须使用终止型 close，禁止后续惰性重连。"""
+    await service.close()
+
+    mock_client.close.assert_awaited_once_with()
 
 
 class TestPickAt:

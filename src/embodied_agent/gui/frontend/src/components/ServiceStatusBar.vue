@@ -12,6 +12,8 @@
 
 <script>
 import { api } from '../api.js'
+import socket from '../socket.js'
+import { SerialPoller } from '../serial_poller.js'
 
 const POLL_INTERVAL_MS = 5000
 // 后端服务名 → i18n key（后端 name 即中文名，这里做语言映射）
@@ -28,15 +30,22 @@ export default {
   data() {
     return {
       items: [],
-      _timer: null,
+      _poller: null,
+      _onHealthSnapshot: null,
     }
   },
   mounted() {
-    this.refresh()
-    this._timer = setInterval(this.refresh, POLL_INTERVAL_MS)
+    this._onHealthSnapshot = (data) => { this.items = data.items || [] }
+    socket.on('health.snapshot', this._onHealthSnapshot)
+    this._poller = new SerialPoller(
+      (signal) => api.getServiceStatus({ signal }),
+      { intervalMs: POLL_INTERVAL_MS, onResult: (res) => { this.items = res.items || [] } },
+    )
+    this._poller.start()
   },
   beforeUnmount() {
-    clearInterval(this._timer)
+    this._poller?.stop()
+    socket.off('health.snapshot', this._onHealthSnapshot)
   },
   methods: {
     labelOf(name) {
@@ -44,12 +53,7 @@ export default {
       return key ? this.$t('serviceStatus.services.' + key) : name
     },
     async refresh() {
-      try {
-        const res = await api.getServiceStatus()
-        this.items = res.items || []
-      } catch (e) {
-        // 后端不可达时保留旧状态（头部另有 socket 连接灯指示整体断线）
-      }
+      return this._poller?.refresh()
     },
   },
 }

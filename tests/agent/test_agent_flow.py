@@ -381,9 +381,7 @@ class TestAssemblyTask:
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         no_block_vm = NoBlockVm()
         no_block_vm._image_path = vm._image_path
-        ctx.vision = VisionService(
-            no_block_vm, VmDetectAdapter(no_block_vm, CoordinateTransform(ctx.config))
-        )
+        ctx.vision = VisionService(no_block_vm, VmDetectAdapter(no_block_vm, CoordinateTransform(ctx.config)))
         robot._vm = no_block_vm  # 区域翻转同步到新 VM
         runner = AssemblyTaskRunner(ctx)
         assert await runner.start() is True
@@ -496,7 +494,9 @@ class TestDisambiguation:
 
         placed_tray = TrayObject(x=0.31, y=-0.17, color="yellow", capture_pose=pose)
         block = BlockObject(x=0.34, y=-0.185, color="red", capture_pose=pose)
-        ctx.workspace.record_placement(block.color, placed_tray.color, ctx.vision.base_position(placed_tray), confirmed=True)
+        ctx.workspace.record_placement(
+            block.color, placed_tray.color, ctx.vision.base_position(placed_tray), confirmed=True
+        )
 
         class TwoRedVm(MockVm):
             async def detect_objects(self, color):

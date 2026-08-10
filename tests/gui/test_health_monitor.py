@@ -1,0 +1,271 @@
+"""统一健康监控深模块的公开接口测试。"""
+
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from embodied_agent.config import AppConfig
+from embodied_agent.health import SystemHealthMonitor
+
+
+def _context(*, robot_ok: bool = True, vision_ok: bool = True, speech_connected: bool = True, ai_ok: bool = True):
+    ctx = MagicMock()
+    ctx.robot.probe = AsyncMock(return_value=robot_ok)
+    ctx.vision.probe = AsyncMock(return_value=vision_ok)
+    ctx.speech.is_connected = speech_connected
+    ctx.ai.probe = AsyncMock(return_value=ai_ok)
+    return ctx
+
+
+@pytest.mark.asyncio
+async def test_refresh_returns_typed_snapshot_and_legacy_compatible_items(tmp_path):
+    """统一快照使用稳定 ID，对现有 REST 仍输出 name/ok/msg。"""
+    config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
+    monitor = SystemHealthMonitor(_context(), config=config)
+    monitor.record_heartbeat("eai_box")
+
+    snapshot = await monitor.refresh(decisive=True)
+
+    assert [item.service_id for item in snapshot.items] == ["robot", "vision", "speech", "eai_box", "ai"]
+    assert snapshot.legacy_items() == [
+        {"name": "机器人", "ok": True, "msg": "已连接（GETPOSE 探活通过）"},
+        {"name": "视觉", "ok": True, "msg": "已连接（探活通过）"},
+        {"name": "语音", "ok": True, "msg": "已连接"},
+        {"name": "EAI_BOX", "ok": True, "msg": "心跳 0s 前"},
+        {"name": "大模型", "ok": True, "msg": "已连接"},
+    ]
+    assert all(item.checked_at for item in snapshot.items)
+    assert all(item.latency_ms >= 0 for item in snapshot.items)
+
+
+@pytest.mark.asyncio
+async def test_refresh_debounces_failures_and_recovers_on_first_success(tmp_path):
+    """后台探活连续两次失败才离线，一次成功立即恢复并保留最后健康时间。"""
+    config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
+    ctx = _context()
+    monitor = SystemHealthMonitor(ctx, config=config)
+    initial = await monitor.refresh()
+    initial_robot = initial.items[0]
+
+    ctx.robot.probe = AsyncMock(return_value=False)
+    first_failure = (await monitor.refresh()).items[0]
+    second_failure = (await monitor.refresh()).items[0]
+
+    assert first_failure.ok is True
+    assert "复核中" in first_failure.message
+    assert first_failure.consecutive_failures == 1
+    assert first_failure.last_healthy_at == initial_robot.last_healthy_at
+    assert second_failure.ok is False
+    assert second_failure.consecutive_failures == 2
+    assert second_failure.last_healthy_at == initial_robot.last_healthy_at
+
+    ctx.robot.probe = AsyncMock(return_value=True)
+    recovered = (await monitor.refresh()).items[0]
+    assert recovered.ok is True
+    assert recovered.consecutive_failures == 0
+    assert recovered.last_healthy_at is not None
+
+
+@pytest.mark.asyncio
+async def test_concurrent_refresh_calls_share_one_probe_round(tmp_path):
+    """并发刷新共享同一轮真实探活，不向外设重复发命令。"""
+    config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
+    ctx = _context()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _slow_robot_probe():
+        entered.set()
+        await release.wait()
+        return True
+
+    ctx.robot.probe = AsyncMock(side_effect=_slow_robot_probe)
+    monitor = SystemHealthMonitor(ctx, config=config)
+
+    first = asyncio.create_task(monitor.refresh())
+    await asyncio.wait_for(entered.wait(), timeout=1.0)
+    second = asyncio.create_task(monitor.refresh())
+    await asyncio.sleep(0)
+    release.set()
+    first_snapshot, second_snapshot = await asyncio.gather(first, second)
+
+    assert first_snapshot is second_snapshot
+    assert ctx.robot.probe.await_count == 1
+    assert ctx.vision.probe.await_count == 1
+    assert ctx.ai.probe.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_speech_disconnected_falls_back_to_existing_health_endpoint(tmp_path):
+    """语音 WS 断开时复用既有 `/health`，不要求语音服务增加接口。"""
+    config = AppConfig(
+        _env_file=None,
+        log_dir=str(tmp_path / "logs"),
+        speech_url="http://speech-box:8765",
+    )
+    monitor = SystemHealthMonitor(
+        _context(speech_connected=False),
+        config=config,
+    )
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"ready": True, "checks": {"asr": True, "tts": True}}
+    health_client = MagicMock()
+    health_client.get.return_value = response
+    monitor._health_client = health_client
+
+    snapshot = await monitor.refresh(decisive=True)
+
+    speech = snapshot.items[2]
+    assert speech.ok is True
+    assert speech.message == "已就绪"
+    assert speech.evidence_source == "connection"
+    health_client.get.assert_called_once_with("http://speech-box:8765/health", timeout=2.0)
+    await monitor.close()
+
+
+@pytest.mark.asyncio
+async def test_health_transition_logs_only_confirmed_state_changes(tmp_path):
+    """稳定探活不刷屏；确认离线和恢复各记录一次结构化迁移。"""
+    config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
+    ctx = _context()
+    logger = MagicMock()
+    monitor = SystemHealthMonitor(ctx, config=config, logger=logger)
+    await monitor.refresh()
+
+    ctx.robot.probe = AsyncMock(return_value=False)
+    await monitor.refresh()
+    assert logger.log.call_count == 0  # 第一次失败仅抖动
+    await monitor.refresh()
+    assert logger.log.call_count == 1
+    assert logger.log.call_args.args[:2] == ("health", "transition")
+    assert '"service_id": "robot"' in logger.log.call_args.args[2]
+
+    ctx.robot.probe = AsyncMock(return_value=True)
+    await monitor.refresh()
+    assert logger.log.call_count == 2
+    assert '"to": "healthy"' in logger.log.call_args.args[2]
+
+
+@pytest.mark.asyncio
+async def test_start_is_idempotent_and_close_stops_watchdog(tmp_path):
+    """看门狗只启动一次；关闭后不再产生探活调用。"""
+    config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
+    ctx = _context()
+    monitor = SystemHealthMonitor(
+        ctx,
+        config=config,
+        healthy_interval_s=0.01,
+        degraded_interval_s=0.01,
+    )
+
+    await monitor.start()
+    await monitor.start()
+    await asyncio.sleep(0.04)
+    assert ctx.robot.probe.await_count >= 2
+
+    await monitor.close()
+    count_after_close = ctx.robot.probe.await_count
+    await asyncio.sleep(0.03)
+    assert ctx.robot.probe.await_count == count_after_close
+    await monitor.close()
+
+
+@pytest.mark.asyncio
+async def test_eai_box_heartbeat_immediately_recovers_and_publishes(tmp_path):
+    """被动心跳恢复不等待下一轮看门狗，并复用同一迁移日志与推送出口。"""
+    config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
+    logger = MagicMock()
+    on_change = MagicMock()
+    monitor = SystemHealthMonitor(
+        _context(),
+        config=config,
+        logger=logger,
+        on_change=on_change,
+    )
+    snapshot = await monitor.refresh(decisive=True)
+    assert snapshot.items[3].ok is False
+    logger.reset_mock()
+    on_change.reset_mock()
+
+    monitor.record_heartbeat("eai_box")
+
+    recovered = monitor.snapshot().items[3]
+    assert recovered.ok is True
+    assert recovered.message == "心跳恢复"
+    assert recovered.consecutive_failures == 0
+    assert '"to": "healthy"' in logger.log.call_args.args[2]
+    on_change.assert_called_once_with(monitor.snapshot())
+
+    logger.reset_mock()
+    on_change.reset_mock()
+    monitor.record_heartbeat("eai_box")
+    logger.log.assert_not_called()
+    on_change.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_observer_failure_does_not_break_health_refresh(tmp_path):
+    """Socket 推送等观察者失败不能破坏健康状态的单一发布流程。"""
+    config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
+    logger = MagicMock()
+    monitor = SystemHealthMonitor(
+        _context(),
+        config=config,
+        logger=logger,
+        on_change=MagicMock(side_effect=RuntimeError("socket closed")),
+    )
+
+    snapshot = await monitor.refresh(decisive=True)
+
+    assert len(snapshot.items) == 5
+    assert monitor.snapshot() is snapshot
+    assert logger.log.call_args.args[:2] == ("health", "publish_error")
+
+
+@pytest.mark.asyncio
+async def test_decisive_precheck_does_not_share_watchdog_round(tmp_path):
+    """手动预检撞上在飞看门狗轮时单独跑一轮：不继承防抖结果（issue #322 单飞不串味）。"""
+    config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
+    ctx = _context()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _slow_probe():
+        entered.set()
+        await release.wait()
+        return True
+
+    ctx.robot.probe = AsyncMock(side_effect=_slow_probe)
+    monitor = SystemHealthMonitor(ctx, config=config)
+    watchdog_round = asyncio.create_task(monitor.refresh())  # 非 decisive 在飞轮
+    await asyncio.wait_for(entered.wait(), timeout=1.0)
+
+    ctx.robot.probe = AsyncMock(return_value=False)  # 在飞轮期间机器人掉线
+    precheck = asyncio.create_task(monitor.refresh(decisive=True))
+    await asyncio.sleep(0)
+    release.set()
+    watchdog_snapshot, precheck_snapshot = await asyncio.gather(watchdog_round, precheck)
+
+    assert watchdog_snapshot.items[0].ok is True  # 在飞轮按探活实况（True）出结果
+    precheck_robot = precheck_snapshot.items[0]
+    assert precheck_robot.ok is False  # decisive 不走防抖：本轮失败即离线
+    assert precheck_robot.consecutive_failures == 2
+
+
+@pytest.mark.asyncio
+async def test_service_health_exposes_typed_state_and_reason(tmp_path):
+    """快照字段含类型化 state/reason（issue #322），与迁移日志口径一致。"""
+    config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
+    monitor = SystemHealthMonitor(_context(robot_ok=False), config=config)
+
+    snapshot = await monitor.refresh(decisive=True)
+
+    robot = snapshot.items[0]
+    assert robot.state == "unavailable"
+    assert robot.reason == robot.message
+    healthy = snapshot.items[1]
+    assert healthy.state == "healthy"
+    assert healthy.reason == healthy.message

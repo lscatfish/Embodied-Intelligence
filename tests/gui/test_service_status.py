@@ -97,7 +97,7 @@ class TestEaiBoxPassiveHeartbeat:
     @pytest.mark.asyncio
     async def test_stale_heartbeat_is_offline(self, tmp_path):
         gui = _make_gui(tmp_path)
-        gui._eai_box_last_seen = time.monotonic() - 30  # 30s 前的心跳
+        gui._health_monitor.record_heartbeat("eai_box", seen_at=time.monotonic() - 30)  # 30s 前的心跳
         items = {i["name"]: i for i in await gui.get_service_status()}
         assert items["EAI_BOX"]["ok"] is False
         assert "未收到盒子推送" in items["EAI_BOX"]["msg"]
@@ -209,3 +209,31 @@ class TestServiceStatusRoute:
         assert resp.status_code == 200
         items = resp.json()["items"]
         assert [i["name"] for i in items] == ["机器人", "视觉", "语音", "EAI_BOX", "大模型"]
+
+
+class TestHealthSnapshotPushOnChange:
+    """health.socket 推送只做变化推送（issue #322）：缓存每轮刷新，推送只在 ok 翻转。"""
+
+    @pytest.mark.asyncio
+    async def test_emit_only_when_ok_flips(self, tmp_path):
+        gui = _make_gui(tmp_path)
+        emitted: list[str] = []
+        gui._emit = lambda event, data: emitted.append(event)
+        health_emits = [event for event in emitted if event == "health.snapshot"]
+
+        await gui.get_service_status()  # 首轮建立基线：不推送
+        assert health_emits == []
+
+        gui._orchestrator.ctx.robot.probe = AsyncMock(return_value=False)
+        await gui._probe_services_once()  # 第一次失败：防抖保持在线，ok 未翻转
+        health_emits = [event for event in emitted if event == "health.snapshot"]
+        assert health_emits == []
+        assert gui._status_items is not None  # 缓存仍每轮刷新
+
+        await gui._probe_services_once()  # 第二次失败：ok 翻转离线 → 推送一次
+        health_emits = [event for event in emitted if event == "health.snapshot"]
+        assert health_emits == ["health.snapshot"]
+
+        await gui._probe_services_once()  # 持续离线：无新翻转不再推
+        health_emits = [event for event in emitted if event == "health.snapshot"]
+        assert health_emits == ["health.snapshot"]

@@ -143,6 +143,7 @@ class VmClient:
 
     async def connect(self) -> bool: ...
     async def disconnect(self) -> None: ...
+    async def close(self) -> None: ...
     @property
     def is_connected(self) -> bool: ...
 
@@ -158,9 +159,14 @@ class VmClient:
 
 - 全异步，基于 `asyncio.StreamReader/StreamWriter`。
 - 一问一答串行：通过 `asyncio.Lock` 保证并发调用不会交错；发送后持续 `readline()` 直到收到 `\r\n`。
-- 通信失败（超时、对端断开、`OSError`）会主动关闭 writer 并抛 `ConnectionError`，`is_connected` 随之反映真实状态。
+- `VmClient` 与 `RobotClient` 共用 `TcpLineClient`：建连失败和已建连后的超时、EOF、reset 等事务失败都会进入连接冷却；冷却期内排队/新增请求快速失败，不再逐个重连并重复等待完整超时。
+- 通信失败会主动关闭 writer 并抛 `ConnectionError`，`is_connected` 随之反映真实状态。TCP 层不自动重试 `CAPTURE`、检测等结果可能已经在对端执行的命令，是否重试由明确了解业务语义的上层决定。
+- `disconnect()` 是允许后续惰性重连的瞬时断开；终止型 `close()` 会主动打断挂起事务并禁止排队请求重新建连。运行时退出由 `VisionService.close()` 透传到该终止关闭。
 - `apply_config`：热更新连接参数；`host`/`port` 变化时先断开再尝试重连一次。
 - `probe`：真实探活。先尝试建连，然后发送非法命令 `PING`，利用协议 4.3 的 `ERROR` 回执验证对端进程确实活着。仅靠 socket 对象存在会被 TCP 半开连接欺骗，因此必须真实收发往返。
+- `serve` 启动时直接调用 `VisionService.probe()`；只有 `PING` 完成协议请求/响应后才记录“VisionMaster 已连接”。纯 TCP 握手成功不代表 VM 协议服务业务就绪，探活失败只记录未连接，不阻塞主服务继续启动。
+
+以上变更只收口 PC 侧连接生命周期与失败调度；VM 的 CRLF 分帧、现有命令名、响应字段、端口和 `VmProtocolV2` 解析规则均不改变。
 
 ## VisionService —— 业务层与消歧
 
@@ -367,11 +373,11 @@ VM 后端，或 OpenCV 调用方未提供块色/期望位姿时，维持旧口�
 | 异常 | 检测方式 | 处理 |
 |------|----------|------|
 | VM 连接失败 | `connect()`/`probe()` 失败 | 预检/Web 提示检查 `VISION_HOST`/`VISION_PORT`，可热更新重试 |
-| 命令超时无响应 | `asyncio.wait_for(readline())` 超时 | `send_raw` 关闭连接并抛 `ConnectionError` |
+| 命令超时无响应 | `asyncio.wait_for(readline())` 超时 | 关闭连接、进入冷却并抛 `ConnectionError`；不自动重试命令 |
 | 某颜色返回零结果 | `DetectResult.not_found == True` | 流程层播报"未检测到"并跳过/重试 |
 | 同色多物体无法消歧 | `_disambiguate` 排除后无候选 | 返回 `None`，流程层处理 |
 | 响应格式异常 / `ERROR` / `FAILED` | `VmProtocolV2` 弱匹配抛 `VmProtocolError` | 不执行动作，向上抛错 |
-| TCP 半开连接 | `probe()` 真实收发 `PING` | 失败时关闭 writer，避免误报已连接 |
+| TCP 半开连接 | `probe()` 真实收发 `PING` | 失败时关闭 writer 并进入冷却，避免误报已连接及并发重连雪崩 |
 | 拍照后未等到新图 | `_wait_for_new_image` 超时 | 返回最新图路径或空字符串，Debug 页返回 502 |
 | 图片目录为空 | `_latest_image()` 无 `00_*.jpeg` | 返回空字符串，调用方处理 |
 
