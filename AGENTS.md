@@ -75,27 +75,28 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 
 ## 重要约束
 
-- **⚠️【强制】`src/` 与 `tools/` 依赖方向**：`src/` 禁止静态 import `tools/`；`tools/` 可复用 `src/` 公共能力，但不得在 `src/` 中创建/修改文件或要求为其新增接口。例外与细则见 [tools/AGENTS.md](tools/AGENTS.md) 铁律。
-- **面向对象范式（强制）**：业务封装为服务对象/任务对象。服务对象暴露高阶方法（如 `robot.pick_at(pose)`、`vision.find_block(color, pose)`），任务对象编排各服务对象；新增功能 = 给服务对象加方法 / 加任务对象，不在路由/CLI 里堆过程式逻辑。
-- **同一功能禁止重复实现（强制）**：一个功能全仓库只允许一处实现，调用方一律复用；发现重复时合并到一处，不是再抄一份保持同步。四类典型违规：跨模块工具函数复制（提共享模块）、测试 fake 复刻生产数学（细则见 [tests/AGENTS.md](tests/AGENTS.md)）、同一结果重复计算（一份数据只解算一次）、同一状态多处拆装（给状态一个 dataclass/值对象类型）。
-- **修改不得破坏已有业务逻辑**：改动优先新增方法/新增类；必须改已有方法时对外签名与语义不变，既有测试全部通过。已测试通过的模块非必要不重构。
-- **禁止在事件循环中调用阻塞 I/O**：所有 socket/HTTP/子进程调用必须 `await`；新增耗时操作一律 async。同步 CPU 密集（如 TTS 合成）放 `run_in_executor`。
-- **日志分级**：业务方法日志用 `@logged("模块")`（info，Web 可见）；wire 级收发用 `@logged("模块", level="debug")`（只进 .log 文件，Web 默认隐藏）；异常自动记 `{方法}_error`（error，必上浮）。服务对象构造时接 `logger` 参数（None 则静默）。motion/flows 执行日志例外，见 [motion/AGENTS.md](src/embodied_agent/motion/AGENTS.md)。
-- **`hardware_refs/` 纪律**：该目录是旧版实现参考资料，不要修改；其中 `aubo_dev/` 已 gitignore，禁止参考。
+- **⚠️【强制】`src/` 与 `tools/` 依赖方向**：`src/` 禁止静态 import `tools/`；`tools/` 可复用 `src/` 公共能力，但不得在 `src/` 中创建/修改文件或要求为其新增接口。例外与细则见 [tools/AGENTS.md](tools/AGENTS.md) 铁律
+- **面向对象范式（强制）**：业务封装为服务对象/任务对象。服务对象暴露高阶方法（如 `robot.pick_at(pose)`、`vision.find_block(color, pose)`），任务对象编排各服务对象；新增功能 = 给服务对象加方法 / 加任务对象，不在路由/CLI 里堆过程式逻辑
+- **同一功能禁止重复实现（强制）**：一个功能全仓库只允许一处实现，调用方一律复用；发现重复时合并到一处，不是再抄一份保持同步。四类典型违规：跨模块工具函数复制（提共享模块）、测试 fake 复刻生产数学（细则见 [tests/AGENTS.md](tests/AGENTS.md)）、同一结果重复计算（一份数据只解算一次）、同一状态多处拆装（给状态一个 dataclass/值对象类型）
+- **修改不得破坏已有业务逻辑**：改动优先新增方法/新增类；必须改已有方法时对外签名与语义不变，既有测试全部通过。已测试通过的模块非必要不重构
+- **禁止在事件循环中调用阻塞 I/O**：所有 socket/HTTP/子进程调用必须 `await`；新增耗时操作一律 async。同步 CPU 密集（如 TTS 合成）放 `run_in_executor`
+- **日志分级**：业务方法日志用 `@logged("模块")`（info，Web 可见）；wire 级收发用 `@logged("模块", level="debug")`（只进 .log 文件，Web 默认隐藏）；异常自动记 `{方法}_error`（error，必上浮）。服务对象构造时接 `logger` 参数（None 则静默）。motion/flows 执行日志例外，见 [motion/AGENTS.md](src/embodied_agent/motion/AGENTS.md)
+- **`hardware_refs/` 纪律**：该目录是旧版实现参考资料，不要修改；其中 `aubo_dev/` 已 gitignore，禁止参考
 - **所有的网络服务都要对标交换机**：PC 与 AUBO 机械臂、VisionMaster、EAI_BOX 等硬件通信时，优先使用有线以太网/交换机所在网卡的 IP。自动获取本机 IP 时，必须优先选择有线接口（如 `以太网`、`Ethernet`、`eth*`），其次才是无线（`WLAN`、`Wi-Fi`、`wlan*`），并过滤掉虚拟/VPN/回环地址。最终用户仍可手动覆盖。
-- **无现场网络**：比赛现场不提供网络，大模型可用本地或云端 API 但需自备网络。
+- **无现场网络**：比赛现场不提供网络，大模型可用本地或云端 API 但需自备网络
+- **更改提交**：禁止一次提交所有变更；所有开发基于building开新分支完成，最后提交pr到building分支
 
 ## 安全规则（严格执行）
 
-- **禁止过多兜底机制**：不要写层层 fallback/try-except 嵌套。错误该抛就抛，该停就停。过度兜底会掩盖真实问题。
-- **禁止删除系统文件**：不得删除机器人系统文件、VM 配置文件、模型文件、.env 等。删除操作一律先确认。
-- **禁止高危操作**：不得执行 `rm -rf`、`git push --force`、格式化磁盘、覆盖未提交代码等不可逆操作。
-- **前后端通信必须严格对应**：API 路径、字段名、事件名必须前后端一致，改了后端必须同步前端。
-- **代码与文档同步（强制）**：改动涉及以下情况时，必须同 commit 更新对应文档——新增/删除/重命名顶层目录或 `src` 模块（更新根 `AGENTS.md` 根目录速查表/模块导航表）；改变某模块的文件结构、接口、端口、配置项（更新该模块的 `AGENTS.md`）；前后端 API/事件名变化（更新 `gui/AGENTS.md` 对应表）。文档找不到对应条目时先补再改。
+- **禁止过多兜底机制**：不要写层层 fallback/try-except 嵌套。错误该抛就抛，该停就停。过度兜底会掩盖真实问题
+- **禁止删除系统文件**：不得删除机器人系统文件、VM 配置文件、模型文件、.env 等。删除操作一律先确认
+- **禁止高危操作**：不得执行 `rm -rf`、`git push --force`、格式化磁盘、覆盖未提交代码等不可逆操作
+- **前后端通信必须严格对应**：API 路径、字段名、事件名必须前后端一致，改了后端必须同步前端
+- **代码与文档同步（强制）**：改动涉及以下情况时，必须同 commit 更新对应文档——新增/删除/重命名顶层目录或 `src` 模块（更新根 `AGENTS.md` 根目录速查表/模块导航表）；改变某模块的文件结构、接口、端口、配置项（更新该模块的 `AGENTS.md`）；前后端 API/事件名变化（更新 `gui/AGENTS.md` 对应表）。文档找不到对应条目时先补再改
 
 ## 开发日志
 
-每次开发会话（只有修改了代码才需要写，如果没有代码更改则不用做这个操作）必须在 `docs/devlog/<YYYY-MM>/` 下创建或追加日志文件（按月份归入对应子目录，如 `2026-08/`），命名格式：`YYYY-MM-DD-<主题>.md`。
+每次开发会话（只有修改了代码才需要写，如果没有代码更改则不用做这个操作）必须在 `docs/devlog/<YYYY-MM>/` 下创建或追加日志文件（按月份归入对应子目录，如 `2026-08/`），命名格式：`YYYY-MM-DD-<主题>.md`
 
 日志内容至少包含：
 
@@ -128,29 +129,29 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 
 ### tests/
 
-按功能模块分子目录（agent/ai/deploy/gui/infra/vision/net/speech/debug/e2e 等）。子目录地图、约定与运行方式见 [tests/AGENTS.md](tests/AGENTS.md)。
+按功能模块分子目录（agent/ai/deploy/gui/infra/vision/net/speech/debug/e2e 等）。子目录地图、约定与运行方式见 [tests/AGENTS.md](tests/AGENTS.md)
 
 ### tools/
 
-每个工具独立成包（包名即工具名）。工具清单地图、铁律与冒烟服务角色见 [tools/AGENTS.md](tools/AGENTS.md)，用法细节看各工具自身 README（组织方式见 [tools/README.md](tools/README.md)）。
+每个工具独立成包（包名即工具名）。工具清单地图、铁律与冒烟服务角色见 [tools/AGENTS.md](tools/AGENTS.md)，用法细节看各工具自身 README（组织方式见 [tools/README.md](tools/README.md)）
 
-冒烟服务（离线联调替身）由 CLI `debug vm` / `debug robot` 经 `importlib` 动态加载 `tools/*/main.py` 启动——该动态加载是 `src/` 对 `tools/` 的唯一例外；冒烟服务不 import `src/` 任何模块，测试经 `sys.path.insert` 直接 import。
+冒烟服务（离线联调替身）由 CLI `debug vm` / `debug robot` 经 `importlib` 动态加载 `tools/*/main.py` 启动——该动态加载是 `src/` 对 `tools/` 的唯一例外；冒烟服务不 import `src/` 任何模块，测试经 `sys.path.insert` 直接 import
 
 ## 补充说明
 
-- 可在子目录放置 `AGENTS.md` 提供模块级指导（自动加载）。
-- 可创建 `AGENTS.local.md` 存放个人本地配置（不提交版本控制）。
+- 可在子目录放置 `AGENTS.md` 提供模块级指导（自动加载）
+- 可创建 `AGENTS.local.md` 存放个人本地配置（不提交版本控制）
 
 ## Agent skills
 
 ### Issue tracker
 
-Issues 追踪在 GitHub Issues（lscatfish/Embodied-Intelligence），使用 `gh` CLI 操作。详见 `docs/agents/issue-tracker.md`。
+Issues 追踪在 GitHub Issues（lscatfish/Embodied-Intelligence），使用 `gh` CLI 操作。详见 `docs/agents/issue-tracker.md`
 
 ### Triage labels
 
-使用默认五标签（needs-triage / needs-info / ready-for-agent / ready-for-human / wontfix）。详见 `docs/agents/triage-labels.md`。
+使用默认五标签（needs-triage / needs-info / ready-for-agent / ready-for-human / wontfix）。详见 `docs/agents/triage-labels.md`
 
 ### Domain docs
 
-单上下文布局：领域文档在 `docs/design/`，源码在 `src/embodied_agent/`。详见 `docs/agents/domain.md`。
+单上下文布局：领域文档在 `docs/design/`，源码在 `src/embodied_agent/`。详见 `docs/agents/domain.md`
