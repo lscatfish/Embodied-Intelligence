@@ -298,7 +298,6 @@ def rotate_xy_deg(x: float, y: float, rotation_deg: float) -> tuple[float, float
     return (x * cos_t - y * sin_t, x * sin_t + y * cos_t)
 
 
-
 def _yaw_quaternion(yaw_rad: float) -> tuple[float, float, float, float]:
     half = yaw_rad / 2.0
     return (math.cos(half), 0.0, 0.0, math.sin(half))

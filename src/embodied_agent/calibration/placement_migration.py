@@ -78,7 +78,9 @@ def plan_placement_migration(
         (math.cos(math.radians(twist_deg) / 2.0), 0.0, 0.0, math.sin(math.radians(twist_deg) / 2.0))
     )
     world = normalize_quaternion(
-        _quaternion_multiply(base_quaternion, _quaternion_multiply(twist_quaternion, _quaternion_inverse(base_quaternion)))
+        _quaternion_multiply(
+            base_quaternion, _quaternion_multiply(twist_quaternion, _quaternion_inverse(base_quaternion))
+        )
     )
     world_yaw_deg = wrap_yaw_deviation_deg(math.degrees(2.0 * math.atan2(world[3], world[0])))
     # 局部平移经参考姿态旋到世界系：XY 投影进放置朝向系，Z 提为高度标量
@@ -125,9 +127,7 @@ def run_placement_migration(
     from embodied_agent.robot.pose import rpy_to_quaternion
 
     delta_r = verticality_store.load() or RigidCorrection()
-    base_quaternion = _quaternion_multiply(
-        rpy_to_quaternion(capture.rx, capture.ry, 0.0), delta_r.quaternion
-    )
+    base_quaternion = _quaternion_multiply(rpy_to_quaternion(capture.rx, capture.ry, 0.0), delta_r.quaternion)
     plan = plan_placement_migration(correction=correction, base_quaternion=base_quaternion)
 
     # 1. roll/pitch 并入垂直度存储（指纹随即变化，旧样本/旧经验自动失效——安全方向）

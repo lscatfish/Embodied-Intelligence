@@ -298,7 +298,11 @@ class FakeVision:
         for color in colors:
             position = self.block_positions.get(color)
             result[color] = (
-                [BlockObject(x=position[0], y=position[1], z=0.05, angle=BLOCK_ANGLE, capture_pose=CAPTURE, color=color)]
+                [
+                    BlockObject(
+                        x=position[0], y=position[1], z=0.05, angle=BLOCK_ANGLE, capture_pose=CAPTURE, color=color
+                    )
+                ]
                 if position is not None
                 else []
             )
@@ -519,9 +523,9 @@ class TestLearnSession:
             assert view["stage"] == CompensationStage.COMPLETE.value
             assert {sample["tray_color"] for sample in service._samples} == {"RED", "YELLOW"}
             expected_heading = _world_heading_deg(CAPTURE) + wrap_yaw_deviation_deg(board_rotation_deg)
-            assert {
-                round(sample["tool_push_increment"]["heading_deg"], 9) for sample in service._samples
-            } == {round(expected_heading, 9)}
+            assert {round(sample["tool_push_increment"]["heading_deg"], 9) for sample in service._samples} == {
+                round(expected_heading, 9)
+            }
             if index == 0:
                 assert service._samples[0]["deviation"]["magnitude_mm"] == pytest.approx(
                     physical_tool_bias.magnitude_m() * 1000.0

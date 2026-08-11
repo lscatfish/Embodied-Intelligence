@@ -184,8 +184,13 @@ class TestEndPoseEquivalence:
         push_dx, push_dy = plan.tool_push.to_world_xy(pose.quaternion)
         pose = apply_world_compensation(pose, dx_m=push_dx, dy_m=push_dy, yaw_deg=0.0)
         pose = RobotPose(
-            x=pose.x, y=pose.y, z=pose.z + plan.height_offset_m,
-            qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz,
+            x=pose.x,
+            y=pose.y,
+            z=pose.z + plan.height_offset_m,
+            qw=pose.qw,
+            qx=pose.qx,
+            qy=pose.qy,
+            qz=pose.qz,
         )
 
         assert pose.x == pytest.approx(legacy.x, abs=1e-4)
@@ -220,9 +225,7 @@ class TestRunMigration:
 
         delta_r = _rpy_correction(roll_deg=1.2, pitch_deg=-0.6)
         verticality_store.save(delta_r, reference={"source": "test"})
-        old_fingerprints = resolve_layer_fingerprints(
-            catalog, verticality_fingerprint=verticality_store.fingerprint()
-        )
+        old_fingerprints = resolve_layer_fingerprints(catalog, verticality_fingerprint=verticality_store.fingerprint())
         delta_t = _rpy_correction(roll_deg=0.8, yaw_deg=1.2, translation=(0.002, 0.001, -0.0005))
         _save_sample(placement_store, old_fingerprints, delta_t)
         compensation_store.save_state(
@@ -231,9 +234,7 @@ class TestRunMigration:
                 True,
                 True,
                 SharedYawEstimator().observed(-0.4),
-                tool_push_estimator=ToolPushEstimator(
-                    correction=ToolPushCorrection(forward_m=-0.001), sample_count=2
-                ),
+                tool_push_estimator=ToolPushEstimator(correction=ToolPushCorrection(forward_m=-0.001), sample_count=2),
             )
         )
 
@@ -252,9 +253,7 @@ class TestRunMigration:
             0.0, abs=1e-9
         )
         # 旧样本随指纹变化自动失效
-        new_fingerprints = resolve_layer_fingerprints(
-            catalog, verticality_fingerprint=verticality_store.fingerprint()
-        )
+        new_fingerprints = resolve_layer_fingerprints(catalog, verticality_fingerprint=verticality_store.fingerprint())
         assert placement_store.current_correction(new_fingerprints) == RigidCorrection()
         # 经验以新指纹重绑，迁移增量叠加到既有估计
         state = compensation_store.load_state()
@@ -276,9 +275,7 @@ class TestRunMigration:
         compensation_store = PlacementCompensationStore(calibration_root=tmp_path)
         catalog = FakeCatalog()
         verticality_store.save(_rpy_correction(roll_deg=1.0), reference={"source": "test"})
-        old_fingerprints = resolve_layer_fingerprints(
-            catalog, verticality_fingerprint=verticality_store.fingerprint()
-        )
+        old_fingerprints = resolve_layer_fingerprints(catalog, verticality_fingerprint=verticality_store.fingerprint())
         _save_sample(placement_store, old_fingerprints, _rpy_correction(roll_deg=0.5, translation=(0.001, 0.0, 0.0)))
 
         first = run_placement_migration(
@@ -311,9 +308,7 @@ class TestRunMigration:
         verticality_store = VerticalityStore(calibration_root=tmp_path)
         compensation_store = PlacementCompensationStore(calibration_root=tmp_path)
         catalog = FakeCatalog()
-        old_fingerprints = resolve_layer_fingerprints(
-            catalog, verticality_fingerprint=verticality_store.fingerprint()
-        )
+        old_fingerprints = resolve_layer_fingerprints(catalog, verticality_fingerprint=verticality_store.fingerprint())
         delta_t = _rpy_correction(yaw_deg=1.0, translation=(0.002, 0.0, 0.0))
         _save_sample(placement_store, old_fingerprints, delta_t)
         compensation_store.save_state(
@@ -322,9 +317,7 @@ class TestRunMigration:
                 True,
                 True,
                 SharedYawEstimator().observed(-9.9),
-                tool_push_estimator=ToolPushEstimator(
-                    correction=ToolPushCorrection(forward_m=-0.009), sample_count=7
-                ),
+                tool_push_estimator=ToolPushEstimator(correction=ToolPushCorrection(forward_m=-0.009), sample_count=7),
             )
         )
 
@@ -338,9 +331,7 @@ class TestRunMigration:
         assert audit is not None
         assert audit["experience_migrated_values"] is False
         state = compensation_store.load_state()
-        new_fingerprints = resolve_layer_fingerprints(
-            catalog, verticality_fingerprint=verticality_store.fingerprint()
-        )
+        new_fingerprints = resolve_layer_fingerprints(catalog, verticality_fingerprint=verticality_store.fingerprint())
         assert state.is_bound_to(new_fingerprints)
         base = rpy_to_quaternion(_CAPTURE.rx, _CAPTURE.ry, 0.0)
         plan = plan_placement_migration(correction=delta_t, base_quaternion=base)

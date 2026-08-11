@@ -57,9 +57,7 @@ class CompensationExperience:
 
         def prepare(state: ExperienceState) -> ExperienceState:
             nonlocal accepted
-            estimator = (
-                state.estimator.observed(yaw_sample_deg) if yaw_sample_deg is not None else state.estimator
-            )
+            estimator = state.estimator.observed(yaw_sample_deg) if yaw_sample_deg is not None else state.estimator
             tool_push_estimator, push_accepted = state.tool_push_estimator.observed(tool_push_increment)
             accepted = push_accepted
             checkpoint = state.for_session_checkpoint(fingerprints)

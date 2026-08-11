@@ -410,9 +410,7 @@ class TestCompensationComposition:
         target = PickTarget(x=0.4, y=0.2, z=0.05, angle_deg=0.0, capture_pose=capture)
 
         baseline = service.compute_place_target_for_tray(target, "T_RED")
-        service.set_placement_correction_stack_provider(
-            lambda _tray_key: PlacementCorrectionStack(learned_yaw_deg=2.0)
-        )
+        service.set_placement_correction_stack_provider(lambda _tray_key: PlacementCorrectionStack(learned_yaw_deg=2.0))
         corrected = service.compute_place_target_for_tray(target, "T_RED")
 
         before = _rotate_vector(baseline.quaternion, (1.0, 0.0, 0.0))

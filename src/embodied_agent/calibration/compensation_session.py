@@ -750,7 +750,9 @@ class PlacementCompensationService:
                             available,
                             key=lambda c: math.hypot(c.obj.x - reference[0], c.obj.y - reference[1]),
                         )
-                        distance_mm = math.hypot(candidate.obj.x - reference[0], candidate.obj.y - reference[1]) * 1000.0
+                        distance_mm = (
+                            math.hypot(candidate.obj.x - reference[0], candidate.obj.y - reference[1]) * 1000.0
+                        )
                         if distance_mm <= TRAY_POSITION_TOLERANCE_M * 1000.0:
                             tray = candidate.obj
                     if tray is None:
