@@ -16,7 +16,7 @@
 - `tasks/assembly_task.py` — 任务二 `AssemblyTaskRunner`（name="task2"）：解析指令 → create_task 后台复述（与可选位置先验建立重叠，进循环前收口，issue #189） → 逐条抓放 → 报告
 - `tasks/assembly_position_prior.py` — `AssemblyPositionPriorBuilder` + `MappingStation`：装配位置先验深模块，唯一公开入口 `build(tasks, *, motion, stations=None)`（`motion` 为流程绑定的运动语义对象，采样移动经其 `sample_source_prior`/`sample_target_prior` 执行；`stations` 缺省用 `DEFAULT_MAPPING_STATIONS`，同标定属主站位经观察位 XY 补偿复用标定层）；为同色多候选排序建立可选基坐标提示，不参与颜色检测、Homography、候选过滤或颜色完整性判断
 - `tasks/assembly_step.py` — `AssemblyStepExecutor`：单条装配深模块（定位 → 板位姿跟随单口裁决 → 抓放 → 确认），正式任务二单步业务
-- `tasks/board_follow.py` — `BoardPoseFollower`：板位姿跟随薄协调层，唯一公开入口 `resolve(...)`，无触发信号零观测开销，触发后编排全板观测并交 `AssemblyWorkspace` 裁决
+- `tasks/board_follow.py` — `BoardPoseFollower`：板位姿跟随薄协调层，唯一公开入口 `resolve(...)`，无触发信号零观测开销，触发后编排全板观测（含已放块仅中心观测点）并交 `AssemblyWorkspace` 裁决
 
 ## 关键约定
 
@@ -34,7 +34,7 @@
 
 ### 任务二工作区 aggregate（issue #311）
 
-- 台面模型统一由 `workspace.py` 的 `AssemblyWorkspace` 拥有：`record_placement` / `is_tray_occupied` / `placement_of` / `placed_exclusions` / `record_mapping` / `prior_positions` / `align_at_game_start` / `follow_trigger` / `follow_board` / `commit_board_follow`。
+- 台面模型统一由 `workspace.py` 的 `AssemblyWorkspace` 拥有：`record_placement` / `is_tray_occupied` / `placement_of` / `placed_exclusions` / `placed_blocks` / `record_mapping` / `prior_positions` / `align_at_game_start` / `follow_trigger` / `follow_board` / `commit_board_follow`；板跟随时排除圆心随 M 变换，已确认放置块以仅中心进全板观测（ADR 0013）。
 - `VisionService` 只观测、不持有任务状态；调用方显式传入 `hint_xy`（建图先验）与 `exclude_near`（已放置排除集）。
 - `BoardPoseFollower.resolve(...)` 是板位姿跟随的唯一入口：无触发返回 `None`，触发后返回 `FOLLOW`/`ABORT` + 目标托盘 + 原因；裁决与提交顺序归 `AssemblyWorkspace`。
 

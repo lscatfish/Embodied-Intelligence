@@ -161,10 +161,28 @@ class ExperienceState:
     def with_board_follow(
         self, transform: BoardTransform, observed_anchor: Mapping[str, SlotObservation]
     ) -> ExperienceState:
-        """板位姿跟随：只累计安全 yaw 的真实来源角并更新锚点，不改工具经验。"""
+        """板位姿跟随：只累计安全 yaw 的真实来源角并更新锚点，不改工具经验。
+
+        锚点更新（ADR 0013 仅中心观测配套）：观测到的槽用新鲜观测；被已放块遮挡
+        缺测的槽由 M 从旧锚点传播——刚性板上传播与直接测量同效，锚点始终保持完整。
+        """
+        new_anchor: dict[str, SlotObservation] = {}
+        for key, slot in (self.board_anchor or {}).items():
+            if key in observed_anchor:
+                new_anchor[key] = observed_anchor[key]
+                continue
+            x_m, y_m = transform.apply_point(slot.x_m, slot.y_m)
+            angle = (
+                None
+                if slot.frame_angle_deg is None
+                else wrap_yaw_deviation_deg(slot.frame_angle_deg + transform.rotation_deg)
+            )
+            new_anchor[key] = SlotObservation(x_m=x_m, y_m=y_m, frame_angle_deg=angle)
+        for key, slot in observed_anchor.items():
+            new_anchor.setdefault(key, slot)
         return replace(
             self,
-            board_anchor=dict(observed_anchor),
+            board_anchor=new_anchor,
             board_yaw_offset_deg=self.board_yaw_offset_deg + transform.rotation_deg,
         )
 
