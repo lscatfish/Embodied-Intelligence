@@ -6,7 +6,7 @@
 - 真实 TCP 客户端：VmClient / RobotClient ↔ 两个编程式拉起的冒烟服务；
 - VM 冒烟（backend="opencv"，仅 CAPTURE）：load_replay_pool 装载 tests/data/pack4_task2/
   的 55 张录制照片，按时间线事件序喂图（建图去重剔除 12 张、一图多色再剔除 20 张、
-  按 #188 新序重剪、复测双帧确认各补 1 次，实际消费 29 次 CAPTURE）；颜色查询回 ERROR，
+  单站位建档（#341）再剔除 3 张、按 #188 新序重剪，实际消费 20 次 CAPTURE）；颜色查询回 ERROR，
   视觉检测全走业务自己的 OpenCVDetectBackend（测试集标定：homography 用途文件夹 +
   颜色档案）——视觉算法在回路里；
 - aubo 冒烟：ArmState 初始位姿 = 测试集 waypoints.json 的 home，指令环形日志留证。
@@ -25,6 +25,8 @@
 （right 被 #187 去重），共 4 张——按业务站位序取各站位首张录制照，其余 20 张
 "每色每站位一张"的冗余录制照经 load_replay_pool 的 drop_filenames 剔除
 （录制场景同站位各照内容静态等价，单张喂多色检测即忠实回放）。
+单站位槽侧建档（issue #341，ADR 0014）后建图段只剩目标区主观察位一帧：源区两张 +
+目标 left 共 3 张录制照随之剔除，块侧不建图、槽侧一帧六槽。
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ import importlib.util
 import json
 import sys
 import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import numpy as np
@@ -109,10 +112,11 @@ EXPECTED_PLACED = {"橙": "绿", "绿": "黄", "红": "紫", "紫": "红", "黄"
 # 建图位姿去重（issue #187）后业务不再在被去重的站位拍照：pack4 的 left/right==home，
 # right 与 left 重复被去重 → 建图 36→24，回放池按新 CAPTURE 序列剔除 12 张；
 # 站位外循环 + 一图多色（issue #208）后建图每站位只拍一张：24→4，再剔除 20 张冗余录制照；
-# confirm_placed 空检出双帧确认（issue #193）后每步复测拍两帧 → 6 张复测照各喂两次 +6
+# 单站位槽侧建档（issue #341，ADR 0014）后建图段只剩目标区主观察位一帧：4→1，
+# 源区两张 + 目标 left 共 3 张录制照随之剔除（块侧不建图，槽侧单站位）
 _RECORDED_CAPTURES = 43  # 过滤后录制照片：1 任务卡 + 24 建图 + 18 抓放复测
-_MAPPING_STATION_WAYPOINTS = ["source_area_obs", "source_area_left", "target_area_obs", "target_area_left"]
-EXPECTED_CAPTURES = 23  # 池消费数：1 任务卡 + 4 建图（issue #208）+ 18 抓放复测（#273 复检升级后单帧）
+_MAPPING_STATION_WAYPOINTS = ["target_area_obs"]  # issue #341：建档唯二消费者帧（任务卡之外）
+EXPECTED_CAPTURES = 20  # 池消费数：1 任务卡 + 1 建图（issue #341 单站位）+ 18 抓放复测（#273 复检升级后单帧）
 _STEP_CAPTURES = 18  # 6 步 × [托盘照, 物块照, 复测照]（issue #188 换序后的新序列）
 
 
@@ -143,11 +147,11 @@ def _dedup_skipped_waypoints() -> set[str]:
 def _reordered_capture_order() -> tuple[list[str], set[str]]:
     """按业务新 CAPTURE 事件序重剪回放池：返回 (重排后文件名序, 剔除的冗余建图照)。
 
-    任务卡不变；建图段（issue #208 站位外循环 + 一图多色）每站位只拍一张——按业务站位
-    访问序（source obs/left → target obs/left）取各站位首张录制照，其余 20 张同色冗余照
-    经 drop_filenames 剔除；抓放复测段（末尾 18 张）每步录制序 [物块照, 托盘照, 复测照]
-    重剪为新业务序 [托盘照, 物块照, 复测照]。复检升级为块落槽验证（issue #273）后业务
-    每步实际消费 [托盘照, 物块照, 复测照]——首帧检出块即定结论，不再喂第二帧
+    任务卡不变；建图段（issue #341 单站位槽侧建档）只剩目标区主观察位一帧——取该站位
+    首张录制照，其余 23 张（源区全部 + 目标 left + 同色冗余）经 drop_filenames 剔除；
+    抓放复测段（末尾 18 张）每步录制序 [物块照, 托盘照, 复测照] 重剪为新业务序
+    [托盘照, 物块照, 复测照]。复检升级为块落槽验证（issue #273）后业务每步实际消费
+    [托盘照, 物块照, 复测照]——首帧检出块即定结论，不再喂第二帧
     （旧 #193 双帧确认的 repeat_filenames 随之退役）。
     """
     skip = _dedup_skipped_waypoints()
@@ -160,12 +164,12 @@ def _reordered_capture_order() -> tuple[list[str], set[str]]:
     head, steps = photos[:-_STEP_CAPTURES], photos[-_STEP_CAPTURES:]
     card, mapping = head[0], head[1:]
     assert card["waypoint"] == "task_card_obs", f"录制序假设破坏（任务卡照）: {card}"
-    # 建图段：录制是颜色外循环（每色每站位一张），新业务是站位外循环一图多色（每站位一张）
+    # 建图段（issue #341）：只留目标区主观察位首张录制照（单站位一帧六槽建档）
     kept_mapping = []
     for wp in _MAPPING_STATION_WAYPOINTS:
         kept_mapping.append(next(p for p in mapping if p["waypoint"] == wp))
     drop_filenames = {p["filename"] for p in mapping} - {p["filename"] for p in kept_mapping}
-    assert len(drop_filenames) == 20  # 24 张建图录制照只留 4 张（每站位首张）
+    assert len(drop_filenames) == 23  # 24 张建图录制照只留 1 张（目标区主观察位首张）
     reordered = [card, *kept_mapping]
     for i in range(0, _STEP_CAPTURES, 3):
         block, tray, retest = steps[i : i + 3]
@@ -219,26 +223,19 @@ class ReplaySpeech:
         return True
 
 
-@pytest_asyncio.fixture
-async def replay_stack(tmp_path):
-    """全栈回放：VM 冒烟（回放池）+ aubo 冒烟（测试集 home 位姿）+ 真实业务服务对象。"""
-    # ── VM 冒烟：opencv 模式（颜色查询回 ERROR）+ 录制照片回放池
-    # （29 条：1 任务卡 + 4 建图（issue #208 一图多色）+ 18 抓放复测按 #188 新序重剪
-    # + 6 张复测照双帧各喂两次 issue #193） ──
+@asynccontextmanager
+async def build_replay_stack(tmp_path, pool_loader):
+    """全栈回放栈：VM 冒烟 + aubo 冒烟 + 真实业务服务对象（组装方式对齐 cli.serve 生产路径）。
+
+    pool_loader(vm_server) 注入回放池——各测试按业务 CAPTURE 事件序自定义照片序列
+    （出视野搜索场景见 test_e2e_replay_search.py，issue #341）。
+    """
     image_dir = tmp_path / "images"
     image_dir.mkdir()
     vm_server = smoke.VmSmokeServer(
         ("127.0.0.1", 0), smoke.Scene({}), "block", image_dir=str(image_dir), backend="opencv"
     )
-    capture_order, drop_filenames = _reordered_capture_order()
-    pool_state = load_replay_pool(
-        vm_server,
-        DATASET,
-        skip_waypoints=_dedup_skipped_waypoints(),
-        drop_filenames=drop_filenames,  # 一图多色建图后同站位只拍一张（issue #208）
-        order=capture_order,
-    )
-    assert pool_state["total"] == EXPECTED_CAPTURES
+    pool_loader(vm_server)
     vm_thread = threading.Thread(target=vm_server.serve_forever, daemon=True)
     vm_thread.start()
     vm_port = vm_server.server_address[1]
@@ -326,20 +323,46 @@ async def replay_stack(tmp_path):
         gui=None,
         logger=None,
     )
+    # 与 cli.serve 生产装配对齐：板位姿跟随 + 反应式视觉搜索都接线（issue #341）
+    from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
+    from embodied_agent.agent.tasks.visual_search import VisualSearcher
 
-    yield {
-        "ctx": ctx,
-        "vm_server": vm_server,
-        "arm_state": arm_state,
-        "evidence_dir": tmp_path / "evidence",
-    }
+    ctx.board_follow = BoardPoseFollower(ctx)
+    ctx.visual_search = VisualSearcher(ctx)
 
-    await vm_client.disconnect()
-    await robot_client.disconnect()
-    arm_server.close()
-    vm_server.shutdown()
-    vm_server.server_close()
-    vm_thread.join(timeout=2)
+    try:
+        yield {
+            "ctx": ctx,
+            "vm_server": vm_server,
+            "arm_state": arm_state,
+            "evidence_dir": tmp_path / "evidence",
+        }
+    finally:
+        await vm_client.disconnect()
+        await robot_client.disconnect()
+        arm_server.close()
+        vm_server.shutdown()
+        vm_server.server_close()
+        vm_thread.join(timeout=2)
+
+
+@pytest_asyncio.fixture
+async def replay_stack(tmp_path):
+    """全栈回放：默认池 = 任务卡 + 单站位建图 + 18 抓放复测（按 #188 新序重剪）。"""
+
+    def _load_pool(vm_server):
+        capture_order, drop_filenames = _reordered_capture_order()
+        pool_state = load_replay_pool(
+            vm_server,
+            DATASET,
+            skip_waypoints=_dedup_skipped_waypoints(),
+            drop_filenames=drop_filenames,
+            order=capture_order,
+        )
+        assert pool_state["total"] == EXPECTED_CAPTURES
+
+    async with build_replay_stack(tmp_path, _load_pool) as stack:
+        yield stack
 
 
 class TestE2EReplayPack4Task2:
@@ -374,7 +397,7 @@ class TestE2EReplayPack4Task2:
         assert commands.count("GRIP") == 6
         assert commands.count("RELEASE") == 12
 
-        # ── VM 回放池：29 条按新序（任务卡→建图 4 张一图多色→每步[托盘,物块,复测,复测双帧]）全部消费 ──
+        # ── VM 回放池：20 条按新序（任务卡→建图 1 张一图六槽→每步[托盘,物块,复测]）全部消费 ──
         assert vm_server.pool_index > 10
         assert vm_server.pool_index == EXPECTED_CAPTURES
 
