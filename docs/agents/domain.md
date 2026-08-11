@@ -4,7 +4,7 @@
 
 ## 探索前先读这些
 
-- **`docs/design/`** — 按模块编号的设计文档（00-architecture → 09-transform），涵盖整体架构、视觉、机械臂、语音、AI、Agent 编排、GUI 等。
+- **`docs/design/`** — 按模块编号的设计文档（00-architecture → 10-tool-push-heading-compensation），涵盖整体架构、视觉、机械臂、语音、AI、Agent 编排、GUI 与工具推压参考系等。
 - **`AGENTS.md`** — 项目约束、开发命令、目录结构约定。
 - **`docs/devlog/`** — 开发日志，记录每次变更的上下文。
 

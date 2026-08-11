@@ -13,7 +13,7 @@
         ↓ 抓取                                              ↓ 放置
 ②垂直度 ΔR 右乘                                          ②垂直度 ΔR 右乘
 ③工具尖点 t̄ 回退杯尖 XY                                ④PlacementCorrectionStack：
-   （杯尖对准视觉目标）                                     手动校正 → 旧世界系补偿/yaw
+   （杯尖对准视觉目标）                                     手动校正 → 世界 yaw
                                                             → 工具推压 XY（所有 yaw 之后）
                                                         ⑤板位姿跟随（托盘整体刚体修正）
                                                         ⑥落槽复检测量（measure_placement）
@@ -44,7 +44,7 @@
 |------|----------|------|
 | 工具刚体变化（换杯/重装吸盘） | t̄（`tool_tip.json`）与 ΔR（`correction.json`）同链失效——ΔR 指纹已并入 t̄ 内容 | 需重做垂直度会话（含尖点阶段） |
 | Homography 层变化 | 放置校正样本（标定指纹绑定） | 样本失效需重采 |
-| 补偿经验 | schema v5 承载 yaw、共享工具推压向量、三种指纹语义与板位姿锚点；v1-v4 旧经验自动备份清零 | 经 `CompensationExperience` 管家窗口提交，持久化失败旧快照继续生效 |
+| 补偿经验 | schema v5 承载独立 yaw、共享工具推压向量、三种指纹语义与板位姿锚点；v1-v3 旧反馈清零，v4 旧 XY 不迁移但保留板位姿事实 | 经 `CompensationExperience` 管家窗口提交，持久化失败旧快照继续生效 |
 
 统一原则：**缺什么就诚实地失败，不回退、不近似**——缺标定层抛 `CalibrationNotReadyError`，板位姿不可重建返回 None 并中止该步，复检失败区分「双帧皆空」与「偏离期望槽位 X mm」。
 
@@ -63,3 +63,4 @@
 - 放置位姿合成：`src/embodied_agent/robot/AGENTS.md`
 - 板位姿裁决归属：`src/embodied_agent/agent/AGENTS.md`
 - 坐标系与角度约定（权威）：`docs/design/coordinate-system.md`
+- 工具推压与 yaw 领域模型：[`docs/design/10-tool-push-heading-compensation.md`](../design/10-tool-push-heading-compensation.md)
