@@ -14,7 +14,7 @@ from embodied_agent.gui.api.placement_compensation import create_placement_compe
 class StubService:
     def __init__(self):
         self.calls: list[tuple] = []
-        self.view = {"stage": "idle", "experience": {"global_mm": [0.0, 0.0, 0.0]}}
+        self.view = {"stage": "idle", "experience": {"learned_yaw_deg": 0.0, "yaw_sample_count": 0}}
 
     def session_view(self):
         return self.view
@@ -42,8 +42,8 @@ class StubService:
         self.calls.append(("dismiss",))
         return {"stage": "idle"}
 
-    async def set_layers(self, *, global_active=None, tray_active=None, xy_active=None, yaw_active=None):
-        self.calls.append(("set_layers", global_active, tray_active, xy_active, yaw_active))
+    async def set_layers(self, *, xy_active=None, yaw_active=None):
+        self.calls.append(("set_layers", xy_active, yaw_active))
         return ExperienceState.empty()
 
     async def reset_experience(self):
@@ -97,13 +97,13 @@ def test_dismiss_route(client):
 
 def test_layers_and_experience_reset(client):
     http, service = client
-    response = http.put("/placement-compensation/layers", json={"global_active": False})
+    # 通道级启停（issue #272；v6 起仅 xy/yaw 两通道，ADR 0013）：字段透传
+    response = http.put("/placement-compensation/layers", json={"xy_active": False})
     assert response.status_code == 200
-    assert ("set_layers", False, None, None, None) in service.calls
-    # 通道级启停（issue #272）：xy/yaw 字段透传
+    assert ("set_layers", False, None) in service.calls
     response = http.put("/placement-compensation/layers", json={"yaw_active": False})
     assert response.status_code == 200
-    assert ("set_layers", None, None, None, False) in service.calls
+    assert ("set_layers", None, False) in service.calls
     assert http.post("/placement-compensation/experience/reset").status_code == 200
     assert ("reset_experience",) in service.calls
 

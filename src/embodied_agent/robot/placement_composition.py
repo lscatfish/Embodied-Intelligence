@@ -4,11 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from embodied_agent.calibration.compensation import (
-    CompensationDeviation,
-    ToolPushCorrection,
-    apply_world_compensation,
-)
+from embodied_agent.calibration.compensation import ToolPushCorrection, apply_world_compensation
 from embodied_agent.calibration.placement import RigidCorrection, apply_correction
 from embodied_agent.robot.pose import PickTarget, RobotPose, rpy_to_quaternion
 
@@ -19,14 +15,16 @@ class PlacementCorrectionStack:
 
     verticality_correction: RigidCorrection = field(default_factory=RigidCorrection)
     placement_correction: RigidCorrection = field(default_factory=RigidCorrection)
-    global_compensation: CompensationDeviation = field(default_factory=CompensationDeviation)
-    tray_compensation: CompensationDeviation = field(default_factory=CompensationDeviation)
+    # 共享学习 yaw（v6 单层，ADR 0013）与板安全 yaw（wrap90 折叠后的板位姿事实），
+    # 均为世界系左乘；两者同为绕世界 Z 旋转，可交换可合并
+    learned_yaw_deg: float = 0.0
+    board_yaw_deg: float = 0.0
     tool_push_correction: ToolPushCorrection = field(default_factory=ToolPushCorrection)
     # 工具尖点 t̄（issue #291）：法兰系杯尖向量，抓取位姿杯尖回退用；None = 未标定不补偿
     tool_tip: tuple[float, float, float] | None = None
 
     def without_compensation(self) -> PlacementCorrectionStack:
-        """保留垂直度、人工放置校正与工具几何，显式关闭两层经验补偿。"""
+        """保留垂直度、人工放置校正与工具几何，显式关闭学习 yaw 与工具推压补偿。"""
         return PlacementCorrectionStack(
             verticality_correction=self.verticality_correction,
             placement_correction=self.placement_correction,
@@ -51,22 +49,17 @@ def compose_raw_place_pose(target: PickTarget, verticality_correction: RigidCorr
 
 
 def compose_place_pose(target: PickTarget, stack: PlacementCorrectionStack) -> RobotPose:
-    """按局部校正、世界 yaw/旧 XY、工具推压 XY 顺序合成最终放置位姿。
+    """按局部校正、世界 yaw、工具推压 XY 顺序合成最终放置位姿。
 
-    前两层是法兰局部系刚体校正，使用右乘；旧双层经验仍按世界系施加以保持
-    兼容。工具推压补偿最后读取已完成所有 yaw 修正的姿态，再从放置朝向系转换
-    为世界 XY，保证 wrap90 等价分支与真实推压方向一致（issue #328）。
+    前两层是法兰局部系刚体校正，使用右乘；学习 yaw 与板安全 yaw 同为世界系左乘，
+    合并一次施加。工具推压补偿最后读取已完成所有 yaw 修正的姿态，再从放置朝向系
+    转换为世界 XY，保证 wrap90 等价分支与真实推压方向一致（issue #328）。
     """
     pose = compose_raw_place_pose(target, stack.verticality_correction)
     pose = apply_correction(pose, stack.placement_correction)
-    for deviation in (stack.global_compensation, stack.tray_compensation):
-        if deviation.magnitude_m() > 0.0 or deviation.yaw_deg != 0.0:
-            pose = apply_world_compensation(
-                pose,
-                dx_m=deviation.dx_m,
-                dy_m=deviation.dy_m,
-                yaw_deg=deviation.yaw_deg,
-            )
+    yaw_deg = stack.board_yaw_deg + stack.learned_yaw_deg
+    if yaw_deg != 0.0:
+        pose = apply_world_compensation(pose, dx_m=0.0, dy_m=0.0, yaw_deg=yaw_deg)
     if stack.tool_push_correction.magnitude_m() > 0.0:
         dx_m, dy_m = stack.tool_push_correction.to_world_xy(pose.quaternion)
         pose = apply_world_compensation(pose, dx_m=dx_m, dy_m=dy_m, yaw_deg=0.0)

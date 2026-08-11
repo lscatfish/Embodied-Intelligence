@@ -149,19 +149,11 @@
       <h3>{{ $t('compensation.experience') }}</h3>
       <p v-if="!experience.fingerprints_match" class="notice warn">{{ $t('compensation.fingerprintStale') }}</p>
       <div class="layers">
-        <label><input type="checkbox" :checked="experience.global_active" :disabled="busy" @change="toggle('global_active', $event.target.checked)" /> {{ $t('compensation.globalLayer') }}</label>
-        <label><input type="checkbox" :checked="experience.tray_active" :disabled="busy" @change="toggle('tray_active', $event.target.checked)" /> {{ $t('compensation.trayLayer') }}</label>
         <label><input type="checkbox" :checked="experience.xy_active" :disabled="busy" @change="toggle('xy_active', $event.target.checked)" /> {{ $t('compensation.channelXy') }}</label>
         <label><input type="checkbox" :checked="experience.yaw_active" :disabled="busy" @change="toggle('yaw_active', $event.target.checked)" /> {{ $t('compensation.channelYaw') }}</label>
       </div>
-      <p>{{ $t('compensation.globalValue') }}：<span class="mono">{{ fmt(experience.global_mm) }}</span></p>
+      <p>{{ $t('compensation.learnedYawValue') }}：<span class="mono">{{ fmtYaw(experience.learned_yaw_deg, experience.yaw_sample_count) }}</span></p>
       <p>{{ $t('compensation.toolPushValue') }}：<span class="mono">{{ fmtTool(experience.tool_push_mm) }}</span></p>
-      <table v-if="trayRows.length">
-        <thead><tr><th>{{ $t('compensation.tray') }}</th><th>{{ $t('compensation.residual') }}</th></tr></thead>
-        <tbody>
-          <tr v-for="row in trayRows" :key="row.key"><td>{{ colorName(row.key) }}</td><td class="mono">{{ fmt(row.value) }}</td></tr>
-        </tbody>
-      </table>
       <button class="danger" :disabled="busy" @click="resetExperience">{{ $t('compensation.resetExperience') }}</button>
     </section>
   </div>
@@ -192,7 +184,6 @@ const report = computed(() => view.report)
 const verdictHistory = computed(() => view.verdict_history || [])
 const precheckAllOk = computed(() => precheck.value.length > 0 && precheck.value.every((item) => item.ok))
 const zeroSampleRound = computed(() => view.last_round && view.last_round.accepted === 0 && view.last_round.total > 0)
-const trayRows = computed(() => Object.entries(experience.value.trays || {}).map(([key, value]) => ({ key, value })))
 const mappingText = computed(() => Object.entries(view.mapping || {}).map(([block, tray]) => `${colorName(block)}→${colorName(tray)}`).join('、'))
 
 const regressionText = computed(() => {
@@ -215,6 +206,12 @@ function colorName(key) {
 function fmt(mm) {
   if (!Array.isArray(mm)) return '—'
   return `x ${mm[0].toFixed(2)} / y ${mm[1].toFixed(2)} mm, yaw ${mm[2].toFixed(2)}°`
+}
+
+function fmtYaw(yawDeg, sampleCount) {
+  if (typeof yawDeg !== 'number') return '—'
+  const count = typeof sampleCount === 'number' ? sampleCount : 0
+  return `${yawDeg >= 0 ? '+' : ''}${yawDeg.toFixed(2)}°（${count} 样本）`
 }
 
 function fmtTool(mm) {
@@ -249,8 +246,6 @@ function sampleStatus(row) {
 function layerSnapshot(layers) {
   if (!layers) return '—'
   const items = [
-    [t('compensation.snapGlobal'), layers.global_active],
-    [t('compensation.snapTray'), layers.tray_active],
     ['XY', layers.xy_active],
     ['yaw', layers.yaw_active],
   ]

@@ -14,11 +14,7 @@ from embodied_agent.calibration.board_pose import (
     estimate_board_transform,
     mean_frame_angle_deg,
 )
-from embodied_agent.calibration.compensation import (
-    CompensationDeviation,
-    rotate_deviation,
-    wrap_yaw_deviation_deg,
-)
+from embodied_agent.calibration.compensation import wrap_yaw_deviation_deg
 
 _TRAY_KEYS = ["T_RED", "T_ORANGE", "T_YELLOW", "T_GREEN", "T_BLUE", "T_PURPLE"]
 _SLOT_STEP_M = 0.085
@@ -153,23 +149,6 @@ class TestEstimateBoardTransform:
         assert result is not None
         assert result.dx_m == pytest.approx(-0.02, abs=1e-9)
         assert result.rotation_deg == pytest.approx(-7.0, abs=1e-9)
-
-
-class TestRotateDeviation:
-    def test_xy_rotates_yaw_untouched(self):
-        deviation = CompensationDeviation(dx_m=0.002, dy_m=0.0, yaw_deg=1.5)
-        rotated = rotate_deviation(deviation, 90.0)
-        assert rotated.dx_m == pytest.approx(0.0, abs=1e-12)
-        assert rotated.dy_m == pytest.approx(0.002, abs=1e-12)
-        assert rotated.yaw_deg == pytest.approx(1.5)
-
-    def test_rotation_by_true_angle_not_folded(self):
-        """XY 残差按真实 Δθ 旋转（不折叠）：80° 与 -10° 结果不同（ADR 0011 不对称施加）。"""
-        deviation = CompensationDeviation(dx_m=0.001, dy_m=0.0, yaw_deg=0.0)
-        rotated = rotate_deviation(deviation, 80.0)
-        theta = math.radians(80.0)
-        assert rotated.dx_m == pytest.approx(math.cos(theta) * 0.001, abs=1e-12)
-        assert rotated.dy_m == pytest.approx(math.sin(theta) * 0.001, abs=1e-12)
 
 
 class TestMeanFrameAngle:

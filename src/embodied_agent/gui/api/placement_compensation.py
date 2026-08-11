@@ -21,8 +21,6 @@ class CompensationStartRequest(BaseModel):
 
 
 class CompensationLayersRequest(BaseModel):
-    global_active: bool | None = None
-    tray_active: bool | None = None
     xy_active: bool | None = None
     yaw_active: bool | None = None
 
@@ -91,8 +89,6 @@ def create_placement_compensation_router(service: PlacementCompensationService) 
     async def compensation_layers(req: CompensationLayersRequest):
         try:
             state = await service.set_layers(
-                global_active=req.global_active,
-                tray_active=req.tray_active,
                 xy_active=req.xy_active,
                 yaw_active=req.yaw_active,
             )
