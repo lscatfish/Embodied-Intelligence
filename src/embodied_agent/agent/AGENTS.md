@@ -14,9 +14,10 @@
 - `tasks/base.py` — `BaseTask` 抽象基类（`start() -> bool`）；运动语义和点位缺失恢复由具体 motion flow 提供
 - `tasks/scene_task.py` — 任务一 `SceneRecognitionTask`（name="task1"）：拍照 → 场景识别 → 播报
 - `tasks/assembly_task.py` — 任务二 `AssemblyTaskRunner`（name="task2"）：解析指令 → create_task 后台复述（与可选位置先验建立重叠，进循环前收口，issue #189） → 逐条抓放 → 报告
-- `tasks/assembly_position_prior.py` — `AssemblyPositionPriorBuilder` + `MappingStation`：装配位置先验深模块，唯一公开入口 `build(tasks, *, motion, stations=None)`（`motion` 为流程绑定的运动语义对象，采样移动经其 `sample_source_prior`/`sample_target_prior` 执行；`stations` 缺省用 `DEFAULT_MAPPING_STATIONS`，同标定属主站位经观察位 XY 补偿复用标定层）；为同色多候选排序建立可选基坐标提示，不参与颜色检测、Homography、候选过滤或颜色完整性判断
-- `tasks/assembly_step.py` — `AssemblyStepExecutor`：单条装配深模块（定位 → 板位姿跟随单口裁决 → 抓放 → 确认），正式任务二单步业务
-- `tasks/board_follow.py` — `BoardPoseFollower`：板位姿跟随薄协调层，唯一公开入口 `resolve(...)`，无触发信号零观测开销，触发后编排全板观测（含已放块仅中心观测点）并交 `AssemblyWorkspace` 裁决
+- `tasks/assembly_position_prior.py` — `AssemblyPositionPriorBuilder` + `MappingStation`：槽位 constellation 建档深模块，唯一公开入口 `build(tasks, *, motion, stations=None)`——目标区主观察位一帧六槽同帧全检，位置 + 当帧框角直接写入工作区（issue #341，ADR 0014：单站位建档；块侧不建图——块乱动是常态，每次抓取现拍现找；跨站位平均/50mm 发散剔除/4θ 圆均值已退役）；`eligible_stations()` 是站位过滤公共函数（未示教跳过/重复去重），建档与视觉搜索共用；`DEFAULT_MAPPING_STATIONS` 完整站位清单一配两用——建档只取主观察位，完整清单是视觉搜索资产
+- `tasks/assembly_step.py` — `AssemblyStepExecutor`：单条装配深模块（定位 → 板位姿跟随单口裁决 → 抓放 → 确认），正式任务二单步业务；现拍找不到（块/槽出视野）先走视觉搜索恢复（issue #341）再谈失败；定位/goto 消费首选观察位（缺省回落主观察位）
+- `tasks/board_follow.py` — `BoardPoseFollower`：板位姿跟随薄协调层——观测 I/O 编排 `observe_board_at(station)`（含已放块仅中心观测点）+ 两个裁决入口：`resolve(...)`（三信号触发，无触发零观测开销）、`resolve_recovery(...)`（视觉搜索后裁决，搜索本身就是触发，issue #341）；裁决与提交归 `AssemblyWorkspace`
+- `tasks/visual_search.py` — `VisualSearcher`：反应式视觉搜索（issue #341，ADR 0014），公开入口 `find_missing_block`（遍历源区站位找块，首命即停、找到即用不写模型）/ `reobserve_board`（遍历目标区站位拼 constellation，交 BoardPoseFollower 裁决）；空检出站位原地重拍一次（~1s）；搜索只在失败时触发
 
 ## 关键约定
 
@@ -34,16 +35,16 @@
 
 ### 任务二工作区 aggregate（issue #311）
 
-- 台面模型统一由 `workspace.py` 的 `AssemblyWorkspace` 拥有：`record_placement` / `is_tray_occupied` / `placement_of` / `placed_exclusions` / `placed_blocks` / `record_mapping` / `prior_positions` / `align_at_game_start` / `follow_trigger` / `follow_board` / `commit_board_follow`；板跟随时排除圆心随 M 变换，已确认放置块以仅中心进全板观测（ADR 0013）。
+- 台面模型统一由 `workspace.py` 的 `AssemblyWorkspace` 拥有：`record_placement` / `is_tray_occupied` / `placement_of` / `placed_exclusions` / `placed_blocks` / `record_mapping` / `prior_positions` / `align_at_game_start` / `follow_trigger` / `follow_board` / `commit_board_follow` / `set_preferred_station` / `preferred_station`；板跟随时排除圆心随 M 变换，已确认放置块以仅中心进全板观测（ADR 0013）。`set_preferred_station` / `preferred_station` 为首选观察位（视觉搜索成功后记录、本局内存、新局 reset 清空，issue #341）。
 - `VisionService` 只观测、不持有任务状态；调用方显式传入 `hint_xy`（建图先验）与 `exclude_near`（已放置排除集）。
 - `BoardPoseFollower.resolve(...)` 是板位姿跟随的唯一入口：无触发返回 `None`，触发后返回 `FOLLOW`/`ABORT` + 目标托盘 + 原因；裁决与提交顺序归 `AssemblyWorkspace`。
 
 ### 任务二装配位置先验
 
-- `AssemblyTaskRunner` 仅在 `CAPTURE_POSITIONS=3` 时调用 `AssemblyPositionPriorBuilder.build(tasks, motion=motion, stations=...)`；它与复述并行，进入逐条抓放前仍会等待复述完成。
-- 构建器按 `MappingStation` 站位列表遍历；默认 `DEFAULT_MAPPING_STATIONS` 与现行 3 点采样行为一致（source_area_obs/left/right、target_area_obs/left/right）。同标定属主站位经观察位 XY 补偿复用标定层；无效示教位姿跳过，20 mm 内重复站位去重，距首个有效样本超过 50 mm 的发散样本拒绝。
-- 仅采样本次任务涉及的颜色。OpenCV 每个有效站位同帧多色检测，且只有已有本地颜色档案的颜色可写入先验；VM 保留逐色检测，视 VisionMaster 内部标定经验为有效。
-- 样本不足、先验缺失或颜色未标定均只跳过该颜色先验，不阻断正式装配。正式检测、标定、候选过滤与颜色完整性策略保持不变。
+- `AssemblyTaskRunner` 仅在 `CAPTURE_POSITIONS=3` 时调用 `AssemblyPositionPriorBuilder.build(tasks, motion=motion)`；它与复述并行，进入逐条抓放前仍会等待复述完成。
+- 建档 = 目标区主观察位一帧六槽同帧全检（issue #341，ADR 0014）：各槽位置 + 当帧框角直接写入工作区；块侧不建图（块乱动是常态，每次抓取现拍现找）；跨站位平均、50mm 发散剔除、多站位 4θ 圆均值已退役。
+- `DEFAULT_MAPPING_STATIONS` 站位清单一配两用：建档只取 `DEFAULT_TRAY_MAPPING_STATION`（主观察位）；完整清单是反应式视觉搜索（visual_search）的搜索资产。同标定属主站位经观察位 XY 补偿复用标定层；站位过滤纪律（无效示教位姿跳过、20mm 内重复站位去重）由 `eligible_stations()` 公共函数统一执行。
+- 仅建档本局任务涉及的槽色；只有已有本地颜色档案的颜色可写入建档（OpenCV），VM 保留逐色检测。建档缺失不阻断正式装配。
 
 ### 运动配置快照与严格边界
 
