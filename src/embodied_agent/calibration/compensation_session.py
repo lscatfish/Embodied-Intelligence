@@ -31,7 +31,6 @@ from embodied_agent.calibration.board_pose import BoardTransform, SlotObservatio
 from embodied_agent.calibration.compensation import (
     REGRESSION_MIN_SAMPLES,
     REGRESSION_MIN_SPAN_DEG,
-    CompensationDeviation,
     PlaceHeadingFrame,
     ToolPushCorrection,
     frame_yaw_error_deg,
@@ -92,10 +91,10 @@ class CompensationSessionError(RuntimeError):
 
 @dataclass(frozen=True)
 class PlacementCompensationSnapshot:
-    """一次放置读取的补偿快照：世界 yaw 与工具朝向系 XY 分离。"""
+    """一次放置读取的补偿快照：共享学习 yaw、板安全 yaw 与工具朝向系 XY 分离。"""
 
-    global_deviation: CompensationDeviation = field(default_factory=CompensationDeviation)
-    tray_deviation: CompensationDeviation = field(default_factory=CompensationDeviation)
+    learned_yaw_deg: float = 0.0
+    board_yaw_deg: float = 0.0
     tool_push_correction: ToolPushCorrection = field(default_factory=ToolPushCorrection)
 
 
@@ -207,31 +206,23 @@ class PlacementCompensationService:
         return self._experience.reload()
 
     def correction_snapshot(self, tray_key: str | None) -> PlacementCompensationSnapshot:
-        """robot 热路径读取器：世界 yaw 与工具朝向系 XY 的同一不可变快照。
+        """robot 热路径读取器：共享学习 yaw、板安全 yaw 与工具朝向系 XY 的同一不可变快照。
 
-        通道级启停（issue #272）：xy_active/yaw_active 对两层统一掩码——某通道异常时
-        可单独关闭（如 yaw 通道出问题时只保留 XY 补偿），不放弃另一通道。
+        v6（issue #331，ADR 0013）：yaw 并单层共享——残差定义已减当次现测槽框角，
+        槽固有角偏进不了残差，逐槽层已取消。通道级启停（issue #272）：xy_active /
+        yaw_active 两个独立安全阀——某通道异常时可单独关闭，不放弃另一通道。
         板 yaw 偏移（issue #273，ADR 0011）：板位姿跟随累计的真实旋转按 wrap90 折叠
-        施加到放置 yaw——板位姿事实而非学习经验，独立于全局层开关，但随 yaw 通道
-        安全阀一并关闭。
+        施加到放置 yaw——板位姿事实而非学习经验，随 yaw 通道安全阀一并关闭。
         """
-        zero = CompensationDeviation()
         state = self._experience.current
         if not tray_key or not state.is_bound_to(self._fingerprints):
             return PlacementCompensationSnapshot()
-        estimator = state.estimator
-        global_deviation = estimator.global_deviation() if state.global_active else zero
-        global_deviation = global_deviation + state.board_yaw_deviation()
-        tray_deviation = estimator.tray_deviation(tray_key) if state.tray_active else zero
-        # v5 起 estimator 只拥有 yaw。XY 唯一来自所有托盘共享的工具朝向系估计。
-        global_yaw = CompensationDeviation(yaw_deg=global_deviation.yaw_deg)
-        tray_yaw = CompensationDeviation(yaw_deg=tray_deviation.yaw_deg)
-        tool_push = (
-            state.tool_push_estimator.correction if state.global_active and state.xy_active else ToolPushCorrection()
-        )
+        learned_yaw = state.estimator.yaw_deg if state.yaw_active else 0.0
+        board_yaw = wrap_yaw_deviation_deg(state.board_yaw_offset_deg) if state.yaw_active else 0.0
+        tool_push = state.tool_push_estimator.correction if state.xy_active else ToolPushCorrection()
         return PlacementCompensationSnapshot(
-            global_deviation=self._mask_channels(global_yaw, state),
-            tray_deviation=self._mask_channels(tray_yaw, state),
+            learned_yaw_deg=learned_yaw,
+            board_yaw_deg=board_yaw,
             tool_push_correction=tool_push,
         )
 
@@ -265,40 +256,28 @@ class PlacementCompensationService:
         )
         return new_state
 
-    @staticmethod
-    def _mask_channels(deviation: CompensationDeviation, state: ExperienceState) -> CompensationDeviation:
-        return CompensationDeviation(
-            dx_m=deviation.dx_m if state.xy_active else 0.0,
-            dy_m=deviation.dy_m if state.xy_active else 0.0,
-            yaw_deg=deviation.yaw_deg if state.yaw_active else 0.0,
-        )
-
     async def set_layers(
         self,
         *,
-        global_active: bool | None = None,
-        tray_active: bool | None = None,
         xy_active: bool | None = None,
         yaw_active: bool | None = None,
     ) -> ExperienceState:
-        """启停补偿层与通道（不影响样本数据；指纹沿用经验采集时绑定值）。写审计日志。
+        """启停补偿通道（不影响样本数据；指纹沿用经验采集时绑定值）。写审计日志。
 
         经管家提交（issue #308）：与学习入账同一把锁序列化，写盘移出事件循环。
         """
         before = self._experience.current.activation_flags()
         new_state = await self._experience.set_activation(
-            global_active=global_active,
-            tray_active=tray_active,
             xy_active=xy_active,
             yaw_active=yaw_active,
         )
         after = new_state.activation_flags()
         if after != before:
-            self._log("compensation_set_layers", f"补偿层/通道启停变更: {before} → {after}")
+            self._log("compensation_set_layers", f"补偿通道启停变更: {before} → {after}")
         return new_state
 
     async def reset_experience(self) -> ExperienceState:
-        """清空经验（保留会话数据与层/通道启停）；指纹绑定当前标定。写审计日志。
+        """清空经验（保留会话数据与通道启停）；指纹绑定当前标定。写审计日志。
 
         ExperienceState 在重置估计器时保留整套启停标记（issue #281），避免把操作工
         关掉的 yaw 安全阀静默打开；"清空经验"无权代替操作工修改通道决策。
@@ -311,7 +290,7 @@ class PlacementCompensationService:
         new_state = await self._experience.reset(fingerprints)
         self._log(
             "compensation_reset_experience",
-            f"补偿经验已清空（清前托盘数 {len(prior.to_dict()['trays'])}，全局 {prior.global_deviation().to_dict()}）",
+            f"补偿经验已清空（清前共享 yaw {prior.yaw_deg:+.2f}°，样本数 {prior.sample_count}）",
         )
         return new_state
 
@@ -804,9 +783,7 @@ class PlacementCompensationService:
                 forward_m, left_m = heading_frame.world_to_heading((-dx, -dy))
                 tool_push_increment = ToolPushCorrection(forward_m=forward_m, left_m=left_m)
                 accepted, _ = await self._experience.record_observation(
-                    tray_key,
-                    CompensationDeviation(-dx, -dy, -yaw_err if yaw_learnable else 0.0),
-                    yaw_measured=yaw_learnable,
+                    yaw_sample_deg=-yaw_err if yaw_learnable else None,
                     fingerprints=self._session_fingerprints,
                     tool_push_increment=tool_push_increment,
                 )
@@ -859,7 +836,6 @@ class PlacementCompensationService:
         session = self._session
         state = self._experience.current
         estimator = state.estimator
-        global_dev = estimator.global_deviation()
         tool_push = state.tool_push_estimator.correction
         delta_t_mean = None
         if self._mean_correction_reader is not None:
@@ -888,12 +864,9 @@ class PlacementCompensationService:
             "experience": {
                 "fingerprints_match": state.is_bound_to(self._fingerprints),
                 **state.activation_flags(),
-                # v5 起 XY 经验只存在共享工具朝向系；旧字段保留为 yaw/兼容形状。
-                "global_mm": [0.0, 0.0, global_dev.yaw_deg],
-                "trays": {
-                    key: [0.0, 0.0, dev.yaw_deg]
-                    for key, dev in ((key, estimator.tray_deviation(key)) for key in estimator.to_dict()["trays"])
-                },
+                # v6 起 yaw 为单层共享估计（ADR 0013）；XY 经验只存在共享工具朝向系。
+                "learned_yaw_deg": estimator.yaw_deg,
+                "yaw_sample_count": estimator.sample_count,
                 "tool_push_mm": {
                     "forward_mm": tool_push.forward_m * 1000.0,
                     "left_mm": tool_push.left_m * 1000.0,

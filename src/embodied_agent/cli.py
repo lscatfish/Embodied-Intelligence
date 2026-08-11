@@ -482,8 +482,8 @@ def serve() -> None:
         return PlacementCorrectionStack(
             verticality_correction=verticality.current_correction() or RigidCorrection(),
             placement_correction=placement_correction.current_correction(),
-            global_compensation=snapshot.global_deviation,
-            tray_compensation=snapshot.tray_deviation,
+            learned_yaw_deg=snapshot.learned_yaw_deg,
+            board_yaw_deg=snapshot.board_yaw_deg,
             tool_push_correction=snapshot.tool_push_correction,
             tool_tip=verticality.current_tool_tip(),
         )

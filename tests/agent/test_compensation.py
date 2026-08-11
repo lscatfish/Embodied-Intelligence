@@ -1,4 +1,4 @@
-"""放置自动补偿校正数学层（issue #265）：偏差口径、样本推导、世界系施加、双层递推估计器。"""
+"""放置自动补偿校正数学层（issue #265）：偏差口径、样本推导、世界系施加、单层共享 yaw 估计器。"""
 
 from __future__ import annotations
 
@@ -7,9 +7,8 @@ import math
 import pytest
 
 from embodied_agent.calibration.compensation import (
-    CompensationDeviation,
-    CompensationEstimator,
     PlaceHeadingFrame,
+    SharedYawEstimator,
     ToolPushCorrection,
     ToolPushEstimator,
     apply_world_compensation,
@@ -209,95 +208,37 @@ def _approach_axis(pose: RobotPose) -> tuple[float, float, float]:
     )
 
 
-class TestCompensationEstimator:
-    def test_first_sample_sets_global_exactly_and_tray_residual_zero(self):
-        estimator = CompensationEstimator(tray_alpha=0.5)
-        estimator, _ = estimator.observed("T_RED", CompensationDeviation(dx_m=0.002, dy_m=-0.001, yaw_deg=1.0))
-        assert estimator.global_deviation() == CompensationDeviation(dx_m=0.002, dy_m=-0.001, yaw_deg=1.0)
-        assert estimator.tray_deviation("T_RED") == CompensationDeviation(dx_m=0.0, dy_m=0.0, yaw_deg=0.0)
-        assert estimator.combined("T_RED") == CompensationDeviation(dx_m=0.002, dy_m=-0.001, yaw_deg=1.0)
+class TestSharedYawEstimator:
+    """单层共享 yaw 积分估计器（issue #331，ADR 0013）。"""
+
+    def test_first_sample_sets_value_exactly(self):
+        estimator = SharedYawEstimator().observed(-1.4)
+        assert estimator.yaw_deg == pytest.approx(-1.4)
+        assert estimator.sample_count == 1
 
     def test_repeated_samples_converge_to_constant_bias(self):
-        """闭环收敛（issue #272 积分语义）：喂「残差负值」（应追加的修正增量），
-        无静差收敛到物理偏置的负值。旧 EMA 语义把增量当绝对读数，稳态只剩一半偏置。"""
-        estimator = CompensationEstimator(tray_alpha=0.5)
-        bias = CompensationDeviation(dx_m=0.0025, dy_m=-0.0018, yaw_deg=0.9)
+        """闭环收敛（issue #272 积分语义）：喂「残差负值」增量，无静差收敛到物理偏置负值。"""
+        estimator = SharedYawEstimator()
+        bias_deg = 0.9
         for _ in range(30):
-            total = estimator.combined("T_RED")
-            residual = bias + total  # 闭环：残差 = 物理偏置 + 已施加补偿
-            estimator, _ = estimator.observed("T_RED", CompensationDeviation() - residual)  # 喂残差负值（增量）
-        total = estimator.combined("T_RED")
-        assert total.dx_m == pytest.approx(-0.0025, abs=1e-4)
-        assert total.dy_m == pytest.approx(0.0018, abs=1e-4)
-        assert total.yaw_deg == pytest.approx(-0.9, abs=0.05)
-
-    def test_tray_layer_captures_residual_after_global(self):
-        """交错观测（会话每轮逐托盘各放一块的真实顺序）下双层闭环收敛到真分解。"""
-        estimator = CompensationEstimator(tray_alpha=0.5)
-        biases = {"T_RED": 0.003, "T_BLUE": 0.001}
-        for _ in range(40):
-            for tray, dx in biases.items():
-                total = estimator.combined(tray)
-                residual_dx = dx + total.dx_m
-                estimator, _ = estimator.observed(tray, CompensationDeviation(dx_m=-residual_dx, dy_m=0.0, yaw_deg=0.0))
-        assert estimator.global_deviation().dx_m == pytest.approx(-0.002, abs=2e-4)
-        assert estimator.tray_deviation("T_RED").dx_m == pytest.approx(-0.001, abs=2e-4)
-        assert estimator.tray_deviation("T_BLUE").dx_m == pytest.approx(0.001, abs=2e-4)
-        assert estimator.combined("T_RED").dx_m == pytest.approx(-0.003, abs=2e-4)
-
-    def test_outlier_rejected_and_experience_untouched(self):
-        estimator = CompensationEstimator(tray_alpha=0.5, reject_radius_m=0.01)
-        estimator, _ = estimator.observed("T_RED", CompensationDeviation(dx_m=-0.002, dy_m=0.0, yaw_deg=0.0))
-        estimator, accepted = estimator.observed("T_RED", CompensationDeviation(dx_m=0.05, dy_m=0.0, yaw_deg=0.0))
-        assert accepted is False
-        assert estimator.global_deviation().dx_m == pytest.approx(-0.002, abs=1e-9)
-
-    def test_observed_does_not_mutate_source(self):
-        """誊写式入账（issue #308）：旧实例一个字不动，全系统没有涂改已生效账的工具。"""
-        estimator = CompensationEstimator(tray_alpha=0.5)
-        estimator, _ = estimator.observed("T_RED", CompensationDeviation(dx_m=-0.002))
-        before = estimator
-        estimator, _ = estimator.observed("T_RED", CompensationDeviation(dx_m=-0.002))
-        assert before.combined("T_RED").dx_m == pytest.approx(-0.002)
-        assert estimator.combined("T_RED").dx_m == pytest.approx(-0.003)
+            residual = bias_deg + estimator.yaw_deg  # 闭环：残差 = 物理偏置 + 已施加补偿
+            estimator = estimator.observed(-residual)
+        assert estimator.yaw_deg == pytest.approx(-0.9, abs=0.05)
 
     def test_yaw_wraps_inside_estimator(self):
-        estimator = CompensationEstimator(tray_alpha=0.5)
-        estimator, _ = estimator.observed("T_RED", CompensationDeviation(dx_m=0.0, dy_m=0.0, yaw_deg=89.0))
-        assert estimator.global_deviation().yaw_deg == pytest.approx(-1.0)
+        estimator = SharedYawEstimator().observed(89.0)
+        assert estimator.yaw_deg == pytest.approx(-1.0)
+
+    def test_observed_returns_new_instance(self):
+        estimator = SharedYawEstimator().observed(-0.6)
+        before = estimator
+        estimator = estimator.observed(-0.6)
+        assert before.yaw_deg == pytest.approx(-0.6)
+        assert estimator.yaw_deg == pytest.approx(-0.9)
+        assert before.sample_count == 1
+        assert estimator.sample_count == 2
 
     def test_round_trip_serialization(self):
-        estimator = CompensationEstimator(tray_alpha=0.3)
-        estimator, _ = estimator.observed("T_RED", CompensationDeviation(dx_m=0.001, dy_m=0.002, yaw_deg=1.2))
-        estimator, _ = estimator.observed("T_BLUE", CompensationDeviation(dx_m=-0.001, dy_m=0.0, yaw_deg=-0.5))
-        restored = CompensationEstimator.from_dict(estimator.to_dict())
-        assert restored.global_deviation() == estimator.global_deviation()
-        assert restored.tray_deviation("T_RED") == estimator.tray_deviation("T_RED")
-        assert restored.tray_deviation("T_BLUE") == estimator.tray_deviation("T_BLUE")
-
-    def test_empty_estimator_is_zero(self):
-        estimator = CompensationEstimator()
-        assert estimator.global_deviation() == CompensationDeviation(dx_m=0.0, dy_m=0.0, yaw_deg=0.0)
-        assert estimator.combined("T_YELLOW") == CompensationDeviation(dx_m=0.0, dy_m=0.0, yaw_deg=0.0)
-
-    def test_yaw_unmeasured_keeps_previous_estimate(self):
-        """框角缺失的样本只积分 XY，yaw 通道保持既有估计（issue #268 降级路径）。"""
-        estimator = CompensationEstimator(tray_alpha=0.5)
-        estimator, _ = estimator.observed("T_RED", CompensationDeviation(dx_m=-0.002, dy_m=0.0, yaw_deg=-3.0))
-        estimator, accepted = estimator.observed(
-            "T_RED", CompensationDeviation(dx_m=-0.002, dy_m=0.0, yaw_deg=0.0), yaw_measured=False
-        )
-        assert accepted is True
-        combined = estimator.combined("T_RED")
-        assert combined.dx_m == pytest.approx(-0.003, abs=1e-9)  # 积分：-0.002 + 0.5·(-0.002)
-        assert combined.yaw_deg == pytest.approx(-3.0, abs=1e-9)
-
-    def test_yaw_unmeasured_first_sample_creates_tray_with_zero_yaw(self):
-        estimator = CompensationEstimator(tray_alpha=0.5)
-        estimator, accepted = estimator.observed(
-            "T_BLUE", CompensationDeviation(dx_m=0.001, dy_m=0.0, yaw_deg=0.0), yaw_measured=False
-        )
-        assert accepted is True
-        combined = estimator.combined("T_BLUE")
-        assert combined.dx_m == pytest.approx(0.001, abs=1e-9)
-        assert combined.yaw_deg == pytest.approx(0.0, abs=1e-9)
+        estimator = SharedYawEstimator(alpha=0.3).observed(1.2)
+        restored = SharedYawEstimator.from_dict(estimator.to_dict())
+        assert restored == estimator
