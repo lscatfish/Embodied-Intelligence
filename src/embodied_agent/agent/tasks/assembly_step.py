@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from enum import Enum
+from typing import Literal
 
 from embodied_agent.agent.context import AgentContext
 from embodied_agent.agent.workspace import BoardFollowAction, WorkspaceObject
@@ -25,6 +26,12 @@ from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
 # 观察位跳过阈值（米）：当前位姿与目标点位距离小于它则已在观察位，跳过 goto
 # （与建图站位去重 _STATION_DEDUP_M 同口径）
 _OBS_SKIP_TOLERANCE_M = 0.02
+
+# 各区缺省观察位（示教点位, 标定属主）；首选观察位（issue #341）未设置时的回落
+_DEFAULT_STATIONS: dict[str, tuple[str, str]] = {
+    "source": ("source_area_obs", "source_area_obs"),
+    "target": ("target_area_obs", "target_area_obs"),
+}
 
 
 class PlacementConfirmation(Enum):
@@ -77,10 +84,27 @@ class AssemblyStepExecutor:
             return AssemblyStepResult(task=task, success=False, failure=AssemblyStepFailure.TRAY_OCCUPIED)
 
         # 先托盘后物块（issue #188）：上一步复测后臂在 target 侧，原地拍托盘
-        await self._goto_obs("target_area_obs", motion.move_to_target_observation)
+        await self._goto_area_obs("target", motion)
         tray_selection = await self._locate_tray(target_color)
         ctx.check_cancel()
         tray = tray_selection.selected
+        tray_recovered = False
+        if tray is None:
+            # 板/槽出视野恢复（issue #341，ADR 0014）：先搜索再谈失败；搜索后裁决
+            # 由 resolve_recovery 完成（搜索本身就是触发），不再走三信号 resolve
+            recovery = await self._recover_tray(target_color, motion)
+            ctx.check_cancel()
+            if recovery is not None:
+                if recovery.action is BoardFollowAction.ABORT:
+                    return AssemblyStepResult(
+                        task=task,
+                        success=False,
+                        tray_selection=tray_selection,
+                        failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
+                        abort_reason=recovery.reason,
+                    )
+                tray = recovery.tray
+                tray_recovered = True
         if tray is None:
             return AssemblyStepResult(
                 task=task,
@@ -91,7 +115,7 @@ class AssemblyStepExecutor:
         # 板位姿跟随（issue #273/#311，ADR 0011）：单口裁决——提交定位结果，
         # 消费「继续/中止 + 目标托盘」，不再驱动两阶段 interface
         follower = ctx.board_follow
-        if follower is not None:
+        if follower is not None and not tray_recovered:
             outcome = await follower.resolve(target_color, tray, tray_selection)
             if outcome is not None:
                 if outcome.action is BoardFollowAction.ABORT:
@@ -104,10 +128,14 @@ class AssemblyStepExecutor:
                     )
                 tray = outcome.tray
 
-        await self._goto_obs("source_area_obs", motion.move_to_source_observation)
+        await self._goto_area_obs("source", motion)
         block_selection = await self._locate_block(block_color)
         ctx.check_cancel()
         block = block_selection.selected
+        if block is None and ctx.visual_search is not None:
+            # 块出视野恢复（issue #341，ADR 0014）：遍历源区站位再找，找到即用
+            block = await ctx.visual_search.find_missing_block(block_color, motion=motion)
+            ctx.check_cancel()
         if block is None:
             return AssemblyStepResult(
                 task=task,
@@ -126,7 +154,7 @@ class AssemblyStepExecutor:
         if block_color == target_color:
             confirmation = PlacementConfirmation.INDETERMINATE
         else:
-            await self._goto_obs("target_area_obs", motion.reobserve_target)
+            await self._goto_area_obs("target", motion, reobserve=True)
             pose = await ctx.robot.get_pose()
             # 复检升级（issue #273）：验证块落预期槽位；旧「托盘消失即成功」在残留/
             # 遮挡场景静默误判成功（2026-08-07 实锤）
@@ -136,7 +164,7 @@ class AssemblyStepExecutor:
                 placed_ok = await ctx.vision.confirm_placed(
                     target_color,
                     pose,
-                    waypoint="target_area_obs",
+                    waypoint=self._obs_station("target")[1],
                     block_color=block_color,
                     expected_xy=ctx.vision.base_position(tray),
                     exclude_near=list(ctx.workspace.placed_exclusions()),
@@ -169,7 +197,7 @@ class AssemblyStepExecutor:
                 return await ctx.vision.find_block_detailed(
                     color,
                     pose,
-                    waypoint="source_area_obs",
+                    waypoint=self._obs_station("source")[1],
                     hint_xy=self._prior_hint(WorkspaceObject.block(color)),
                     exclude_near=list(ctx.workspace.placed_exclusions()),
                 )
@@ -185,12 +213,44 @@ class AssemblyStepExecutor:
                 return await ctx.vision.find_tray_detailed(
                     color,
                     pose,
-                    waypoint="target_area_obs",
+                    waypoint=self._obs_station("target")[1],
                     hint_xy=self._prior_hint(WorkspaceObject.tray(color)),
                     exclude_near=list(ctx.workspace.placed_exclusions()),
                 )
         finally:
             await ctx.robot.light(False)
+
+    async def _recover_tray(self, target_color: str, motion):
+        """槽侧搜索恢复（issue #341）：搜索 + resolve_recovery 裁决；未接线/未找到返 None。"""
+        ctx = self._ctx
+        searcher = ctx.visual_search
+        follower = ctx.board_follow
+        if searcher is None or follower is None:
+            return None
+        found = await searcher.reobserve_board(target_color, motion=motion)
+        if found is None:
+            return None
+        return await follower.resolve_recovery(target_color, found.tray, found.observed)
+
+    def _obs_station(self, area: Literal["source", "target"]) -> tuple[str, str]:
+        """本区观察位（示教点位, 标定属主）：首选观察位（issue #341）优先，缺省回落主观察位。"""
+        return self._ctx.workspace.preferred_station(area) or _DEFAULT_STATIONS[area]
+
+    async def _goto_area_obs(self, area: Literal["source", "target"], motion, *, reobserve: bool = False) -> None:
+        """移动到本区观察位（首选位优先）；非主观察位的 goto 走采样动作（为任意站位设计）。"""
+        waypoint, _owner = self._obs_station(area)
+        if waypoint == _DEFAULT_STATIONS[area][0]:
+            if area == "source":
+                move = motion.move_to_source_observation
+            else:
+                move = motion.reobserve_target if reobserve else motion.move_to_target_observation
+        else:
+            move = (
+                (lambda: motion.sample_source_prior(waypoint))
+                if area == "source"
+                else (lambda: motion.sample_target_prior(waypoint))
+            )
+        await self._goto_obs(waypoint, move)
 
     def _prior_hint(self, obj: WorkspaceObject) -> tuple[float, float] | None:
         """建图先验作消歧 hint(清单形状,现行实现恰为 0 或 1 个)。"""

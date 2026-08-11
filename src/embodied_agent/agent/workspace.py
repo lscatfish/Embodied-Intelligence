@@ -115,6 +115,9 @@ class AssemblyWorkspace:
         # 建图框角建档(issue #273):仅 T_ 槽位(刚性整板)记录,纯旋转移动的触发信号;
         # B_ 块每局随机摆放,角度无建档意义
         self._mapped_frame_angles: dict[str, float] = {}
+        # 首选观察位(issue #341,ADR 0014):视觉搜索成功后记录的本局首选站位,
+        # "source"/"target" -> (示教点位, 标定属主);只活本局内存,不落盘
+        self._preferred_stations: dict[str, tuple[str, str]] = {}
 
     # ─── 场景 3:局中单步支撑 ───
 
@@ -125,6 +128,15 @@ class AssemblyWorkspace:
         self._placed_confirmed.clear()
         self._mapped.clear()
         self._mapped_frame_angles.clear()
+        self._preferred_stations.clear()
+
+    def set_preferred_station(self, area: Literal["source", "target"], station: tuple[str, str]) -> None:
+        """记录本区首选观察位(示教点位, 标定属主)——视觉搜索成功后调用(issue #341)。"""
+        self._preferred_stations[area] = station
+
+    def preferred_station(self, area: Literal["source", "target"]) -> tuple[str, str] | None:
+        """本区首选观察位;未设置返回 None(调用方回落主观察位,行为与旧版一致)。"""
+        return self._preferred_stations.get(area)
 
     def record_placement(
         self, block_color: str, tray_color: str, tray_base: tuple[float, float], *, confirmed: bool

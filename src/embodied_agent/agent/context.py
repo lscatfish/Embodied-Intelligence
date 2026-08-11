@@ -16,6 +16,7 @@ from embodied_agent.vision.service import VisionService
 
 if TYPE_CHECKING:
     from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
+    from embodied_agent.agent.tasks.visual_search import VisualSearcher
 
 
 class TaskCancelledError(Exception):
@@ -68,6 +69,8 @@ class AgentContext:
     logger: LoggerProtocol | None = None
     # 板位姿跟随（issue #273）：cli 装配后注入；None = 无触发器（旧行为）
     board_follow: BoardPoseFollower | None = None
+    # 反应式视觉搜索（issue #341，ADR 0014）：cli 装配后注入；None = 不搜索（旧行为）
+    visual_search: VisualSearcher | None = None
     cancel: CancellationGuard = field(default_factory=CancellationGuard)
 
     def check_cancel(self) -> None:

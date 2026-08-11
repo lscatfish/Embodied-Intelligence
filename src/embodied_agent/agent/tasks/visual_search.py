@@ -1,0 +1,161 @@
+"""反应式视觉搜索（issue #341，ADR 0014）。
+
+现拍找不到目标（块/槽出视野）时的恢复机制：遍历本区已配置站位重新观测。
+搜索视点与建图站位同构（同 Z 同姿态纯 XY 平移，经观察位 XY 补偿复用标定属主
+标定层），零新标定；空检出站位原地重拍一次（~1s，覆盖裁判手瞬挡的时序坏运气）。
+
+所有权边界：块侧找到即用当次坐标，不写任何模型（块侧无模型）；槽侧每帧观测入池
+拼 constellation，裁决交 BoardPoseFollower 既有单口（resolve_recovery），本对象
+不碰锚点/先验/补偿状态。搜索只在失败时触发，正常路径零开销。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
+
+from embodied_agent.agent.tasks.assembly_position_prior import (
+    DEFAULT_MAPPING_STATIONS,
+    MappingStation,
+    eligible_stations,
+)
+from embodied_agent.calibration.board_pose import SlotObservation
+from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
+
+if TYPE_CHECKING:
+    from embodied_agent.agent.context import AgentContext
+    from embodied_agent.vision.models import BlockObject, TrayObject
+
+# 空检出站位原地重拍间隔（秒）：给裁判的手一个离开的时间窗，一次性时序重试，非兜底嵌套
+_RETRY_DELAY_S = 1.0
+# 跨帧同名观测合并阈（米）：与就近排除集半径同口径；>20mm 判冲突，最新帧胜、旧观测退役
+_MERGE_TOLERANCE_M = 0.02
+# 槽侧早停条件：目标槽已找到且观测池足以重建板位姿（刚体拟合 ≥3 点）
+_POOL_READY_COUNT = 3
+
+
+@dataclass(frozen=True)
+class BoardSearchResult:
+    """槽侧搜索产物：目标色槽的当次原生观测（带 capture_pose）+ 跨站位拼出的观测池。"""
+
+    tray: TrayObject
+    observed: dict[str, SlotObservation]
+
+
+class VisualSearcher:
+    """反应式视觉搜索。公开入口就两个：find_missing_block / reobserve_board。"""
+
+    def __init__(self, ctx: AgentContext):
+        self._ctx = ctx
+
+    async def find_missing_block(self, color: str, *, motion) -> BlockObject | None:
+        """遍历源区站位找 color 块，首个命中即返（当次坐标，不写模型）；遍历完返 None。
+
+        每站位空检出原地等 ~1s 重拍一次，仍空记未覆盖继续下一站位。
+        命中后把该站位记为本区首选观察位（本局内存，ADR 0014）。
+        """
+        ctx = self._ctx
+        ctx.log("agent", "search_start", f"源区视觉搜索:{color}方块")
+        for station in self._stations("block"):
+            ctx.check_cancel()
+            await motion.sample_source_prior(station.waypoint)
+            block = await self._find_block_at(station, color)
+            if block is None:
+                ctx.log("agent", "search_retry", f"站位 {station.waypoint} 空检出,{_RETRY_DELAY_S:.0f}s 后原地重拍")
+                await asyncio.sleep(_RETRY_DELAY_S)
+                block = await self._find_block_at(station, color)
+            if block is None:
+                ctx.log("agent", "search_station_empty", f"站位 {station.waypoint} 未覆盖 {color}")
+                continue
+            ctx.workspace.set_preferred_station("source", (station.waypoint, station.calibration_owner))
+            ctx.log("agent", "search_found", f"站位 {station.waypoint} 找到{color}方块,记为源区首选观察位")
+            return block
+        ctx.log("agent", "search_exhausted", f"源区站位遍历完仍缺{color}方块")
+        return None
+
+    async def reobserve_board(self, target_color: str, *, motion) -> BoardSearchResult | None:
+        """遍历目标区站位,每帧槽观测入池（同色跨帧最新胜）;目标槽找到且池 ≥3 早停。
+
+        返回目标槽原生观测 + 合并观测池（交 BoardPoseFollower.resolve_recovery 裁决）;
+        遍历完仍缺目标槽返 None。命中后把发现站位记为目标区首选观察位。
+        """
+        ctx = self._ctx
+        follower = ctx.board_follow
+        if follower is None:
+            # 板跟随未接线（旧行为边界）：无观测编排可用,不搜索
+            return None
+        ctx.log("agent", "search_start", f"目标区视觉搜索:{target_color}槽")
+        pool: dict[str, SlotObservation] = {}
+        tray: TrayObject | None = None
+        for station in self._stations("tray"):
+            ctx.check_cancel()
+            await motion.sample_target_prior(station.waypoint)
+            board = await follower.observe_board_at(station)
+            if not board.pool:
+                ctx.log("agent", "search_retry", f"站位 {station.waypoint} 空检出,{_RETRY_DELAY_S:.0f}s 后原地重拍")
+                await asyncio.sleep(_RETRY_DELAY_S)
+                board = await follower.observe_board_at(station)
+            if not board.pool:
+                ctx.log("agent", "search_station_empty", f"站位 {station.waypoint} 无槽观测")
+                continue
+            self._merge_pool(pool, board.pool, station)
+            if tray is None and target_color in board.trays:
+                tray = board.trays[target_color]
+                ctx.workspace.set_preferred_station("target", (station.waypoint, station.calibration_owner))
+                ctx.log("agent", "search_found", f"站位 {station.waypoint} 找到{target_color}槽,记为目标区首选观察位")
+            if tray is not None and len(pool) >= _POOL_READY_COUNT:
+                break
+        if tray is None:
+            ctx.log("agent", "search_exhausted", f"目标区站位遍历完仍缺{target_color}槽")
+            return None
+        return BoardSearchResult(tray=tray, observed=pool)
+
+    # ─── 内部 ───
+
+    def _stations(self, kind: Literal["block", "tray"]) -> list[MappingStation]:
+        """本区有效站位（未示教跳过/重复去重，与建图同一份过滤纪律）。"""
+        ctx = self._ctx
+        eligible, skipped = eligible_stations(
+            [station for station in DEFAULT_MAPPING_STATIONS if station.detects == kind],
+            ctx.robot.waypoint_pose,
+        )
+        for station, reason in skipped:
+            ctx.log("agent", "search_skip_station", f"站位 {station.waypoint} {reason},跳过")
+        return eligible
+
+    async def _find_block_at(self, station: MappingStation, color: str) -> BlockObject | None:
+        """单站位找块:亮灯一帧,候选选择与正式业务同源(hint 恒 None——块侧无模型)。"""
+        ctx = self._ctx
+        await ctx.robot.light(True)
+        try:
+            pose = await ctx.robot.get_pose()
+            with image_stage_scope(ctx.vision, TaskImageStage("block_locate", color=color)):
+                result = await ctx.vision.find_block_detailed(
+                    color,
+                    pose,
+                    waypoint=station.calibration_owner,
+                    exclude_near=list(ctx.workspace.placed_exclusions()),
+                )
+        finally:
+            await ctx.robot.light(False)
+        return result.selected
+
+    def _merge_pool(self, pool: dict[str, SlotObservation], fresh: dict[str, SlotObservation], station) -> None:
+        """同色跨帧最新胜:≤20mm 视为同一槽的重复测量(覆盖为新值);>20mm 判冲突,
+        最新帧胜、旧观测退役,冲突落日志不报警(ADR 0014:任何早期观测都不是最终真相)。"""
+        for key, obs in fresh.items():
+            previous = pool.get(key)
+            if previous is not None:
+                distance = math.hypot(obs.x_m - previous.x_m, obs.y_m - previous.y_m)
+                if distance > _MERGE_TOLERANCE_M:
+                    self._ctx.log(
+                        "agent",
+                        "search_observation_conflict",
+                        f"{key} 跨帧观测冲突(站位 {station.waypoint},偏差 {distance * 1000.0:.1f}mm),取最新帧",
+                    )
+            pool[key] = obs
+
+
+__all__ = ["BoardSearchResult", "VisualSearcher"]
