@@ -156,6 +156,7 @@ class StepCtx:
         self.speech = MockSpeech()
         self.gui = None
         self.board_follow = None  # 板位姿跟随（issue #273/#311）；默认未接线=无触发器
+        self.visual_search = None  # 反应式视觉搜索（issue #341）；默认未接线=不搜索
 
     def check_cancel(self):
         pass
