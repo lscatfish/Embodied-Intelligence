@@ -35,6 +35,7 @@ import importlib.util
 import json
 import sys
 import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import numpy as np
@@ -101,10 +102,6 @@ class _FakeCompensation:
 
 
 DATASET = Path(__file__).resolve().parents[1] / "data" / "pack4_task2"
-
-# AI 连接参数读真实 .env（本机 LM Studio http://127.0.0.1:1234/v1，unsloth/qwen3.5-2b）；
-# 业务 config 用 AppConfig(_env_file=None) 显式构造，保证回放确定性（不受本机 .env 漂移影响）
-_LIVE = AppConfig()
 
 # AI 连接参数读真实 .env（本机 LM Studio http://127.0.0.1:1234/v1，unsloth/qwen3.5-2b）；
 # 业务 config 用 AppConfig(_env_file=None) 显式构造，保证回放确定性（不受本机 .env 漂移影响）
@@ -226,25 +223,19 @@ class ReplaySpeech:
         return True
 
 
-@pytest_asyncio.fixture
-async def replay_stack(tmp_path):
-    """全栈回放：VM 冒烟（回放池）+ aubo 冒烟（测试集 home 位姿）+ 真实业务服务对象。"""
-    # ── VM 冒烟：opencv 模式（颜色查询回 ERROR）+ 录制照片回放池
-    # （20 条：1 任务卡 + 1 建图（issue #341 单站位一图六槽）+ 18 抓放复测按 #188 新序重剪） ──
+@asynccontextmanager
+async def build_replay_stack(tmp_path, pool_loader):
+    """全栈回放栈：VM 冒烟 + aubo 冒烟 + 真实业务服务对象（组装方式对齐 cli.serve 生产路径）。
+
+    pool_loader(vm_server) 注入回放池——各测试按业务 CAPTURE 事件序自定义照片序列
+    （出视野搜索场景见 test_e2e_replay_search.py，issue #341）。
+    """
     image_dir = tmp_path / "images"
     image_dir.mkdir()
     vm_server = smoke.VmSmokeServer(
         ("127.0.0.1", 0), smoke.Scene({}), "block", image_dir=str(image_dir), backend="opencv"
     )
-    capture_order, drop_filenames = _reordered_capture_order()
-    pool_state = load_replay_pool(
-        vm_server,
-        DATASET,
-        skip_waypoints=_dedup_skipped_waypoints(),
-        drop_filenames=drop_filenames,  # 一图多色建图后同站位只拍一张（issue #208）
-        order=capture_order,
-    )
-    assert pool_state["total"] == EXPECTED_CAPTURES
+    pool_loader(vm_server)
     vm_thread = threading.Thread(target=vm_server.serve_forever, daemon=True)
     vm_thread.start()
     vm_port = vm_server.server_address[1]
@@ -332,20 +323,46 @@ async def replay_stack(tmp_path):
         gui=None,
         logger=None,
     )
+    # 与 cli.serve 生产装配对齐：板位姿跟随 + 反应式视觉搜索都接线（issue #341）
+    from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
+    from embodied_agent.agent.tasks.visual_search import VisualSearcher
 
-    yield {
-        "ctx": ctx,
-        "vm_server": vm_server,
-        "arm_state": arm_state,
-        "evidence_dir": tmp_path / "evidence",
-    }
+    ctx.board_follow = BoardPoseFollower(ctx)
+    ctx.visual_search = VisualSearcher(ctx)
 
-    await vm_client.disconnect()
-    await robot_client.disconnect()
-    arm_server.close()
-    vm_server.shutdown()
-    vm_server.server_close()
-    vm_thread.join(timeout=2)
+    try:
+        yield {
+            "ctx": ctx,
+            "vm_server": vm_server,
+            "arm_state": arm_state,
+            "evidence_dir": tmp_path / "evidence",
+        }
+    finally:
+        await vm_client.disconnect()
+        await robot_client.disconnect()
+        arm_server.close()
+        vm_server.shutdown()
+        vm_server.server_close()
+        vm_thread.join(timeout=2)
+
+
+@pytest_asyncio.fixture
+async def replay_stack(tmp_path):
+    """全栈回放：默认池 = 任务卡 + 单站位建图 + 18 抓放复测（按 #188 新序重剪）。"""
+
+    def _load_pool(vm_server):
+        capture_order, drop_filenames = _reordered_capture_order()
+        pool_state = load_replay_pool(
+            vm_server,
+            DATASET,
+            skip_waypoints=_dedup_skipped_waypoints(),
+            drop_filenames=drop_filenames,
+            order=capture_order,
+        )
+        assert pool_state["total"] == EXPECTED_CAPTURES
+
+    async with build_replay_stack(tmp_path, _load_pool) as stack:
+        yield stack
 
 
 class TestE2EReplayPack4Task2:
