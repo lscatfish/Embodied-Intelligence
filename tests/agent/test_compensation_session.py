@@ -43,7 +43,7 @@ CAPTURE = RobotPose(
     qy=_CAPTURE_QUATERNION[2],
     qz=_CAPTURE_QUATERNION[3],
 )
-TRAY_XY = {"RED": (0.40, 0.20), "YELLOW": (0.55, -0.10)}
+TRAY_XY = {"RED": (0.40, 0.20), "YELLOW": (0.55, -0.10), "BLUE": (0.48, 0.05)}
 TRAY_ANGLE = 0.5  # 放前现测的托盘框角（底板层规范角）
 BIAS = (0.002, 0.0)  # 物理偏置：块落点偏 +x 2mm
 EXEC_ROTATION_DEG = 0.9  # 执行端引入的块旋转
@@ -199,6 +199,8 @@ class FakeVision:
         miss_colors=(),
         force_failure=None,
         evidence_missing=False,
+        board_offset=(0.0, 0.0),
+        block_positions=None,
     ):
         self.placed: list[str] = []
         self.extra_candidates = extra_candidates or {}
@@ -213,6 +215,11 @@ class FakeVision:
         self._miss_colors = set(miss_colors)
         self._force_failure = force_failure
         self._evidence_missing = evidence_missing
+        # 会话内板跟随测试旋钮（ADR 0013）：board_offset = 整板平移量（米），
+        # find_tray_detailed 与 detect_trays_multi 一致施加；block_positions = 目标区
+        # 已放块观测（仅中心进 constellation 用）
+        self.board_offset = board_offset
+        self.block_positions = block_positions or {}
         self.robot = None  # _wire 接线：读取已施加补偿
 
     def bind_recheck(self, *, image_path, motion) -> None:
@@ -233,6 +240,7 @@ class FakeVision:
         if self.not_found:
             return SimpleNamespace(selected=None, candidates=[], selection_reason="not_found")
         x, y = self._next(self.position_overrides, color) or TRAY_XY[color]
+        x, y = x + self.board_offset[0], y + self.board_offset[1]
         angle = self._next(self.angle_overrides, color)
         if angle is None:
             angle = TRAY_ANGLE
@@ -242,7 +250,14 @@ class FakeVision:
             candidates.append(
                 SimpleNamespace(
                     excluded=False,
-                    obj=TrayObject(x=extra_x, y=extra_y, z=0.06, angle=extra_angle, capture_pose=CAPTURE, color=color),
+                    obj=TrayObject(
+                        x=extra_x + self.board_offset[0],
+                        y=extra_y + self.board_offset[1],
+                        z=0.06,
+                        angle=extra_angle,
+                        capture_pose=CAPTURE,
+                        color=color,
+                    ),
                 )
             )
         # exclude_near（issue #310）：与生产同一阈值的就近排除（I/O 整形，非状态转换）
@@ -255,6 +270,39 @@ class FakeVision:
                     candidate.excluded = True
                     candidate.reason = "near_placed_object"
         return SimpleNamespace(selected=tray, candidates=candidates, selection_reason="first_available")
+
+    async def detect_trays_multi(self, colors, capture_pose, *, waypoint):
+        """全板观测 fake：返回各槽 先验 + board_offset（整板平移物理一致）。"""
+        if self.not_found:
+            return {color: [] for color in colors}
+        result = {}
+        for color in colors:
+            if color not in TRAY_XY:
+                continue
+            x, y = TRAY_XY[color]
+            result[color] = [
+                TrayObject(
+                    x=x + self.board_offset[0],
+                    y=y + self.board_offset[1],
+                    z=0.06,
+                    angle=TRAY_ANGLE,
+                    capture_pose=CAPTURE,
+                    color=color,
+                )
+            ]
+        return result
+
+    async def detect_blocks_multi(self, colors, capture_pose, *, waypoint, purpose=None):
+        """目标区已放块观测 fake：block_positions 注入（键为块色）。"""
+        result = {}
+        for color in colors:
+            position = self.block_positions.get(color)
+            result[color] = (
+                [BlockObject(x=position[0], y=position[1], z=0.05, angle=BLOCK_ANGLE, capture_pose=CAPTURE, color=color)]
+                if position is not None
+                else []
+            )
+        return result
 
     async def find_tray(self, color, capture_pose, *, waypoint, layer=None, purpose=None):
         return (await self.find_tray_detailed(color, capture_pose, waypoint=waypoint)).selected
@@ -282,6 +330,7 @@ class FakeVision:
             )
         tray_key = self._motion.places[-1][1]  # "T_RED" -> "RED"
         tray_x, tray_y = TRAY_XY[tray_key.removeprefix("T_")]
+        tray_x, tray_y = tray_x + self.board_offset[0], tray_y + self.board_offset[1]
         applied_dx, applied_dy, applied_yaw = self.robot.applied if self.robot is not None else (0.0, 0.0, 0.0)
         bias_dx, bias_dy = self._block_bias
         if self._tool_bias is not None:
@@ -833,6 +882,76 @@ class TestGripAngleRegression:
             samples, meta={"mode": "learn", "rounds": 1, "round_mappings": [], "verify_verdict": None}
         )
         assert "抓取角耦合诊断: 数据不足" in report
+
+
+class TestSessionBoardFollow:
+    """会话内自动板跟随（ADR 0013）：守卫触发 → 全板观测几何裁决 → 可信续学，矛盾才停。"""
+
+    @staticmethod
+    def _three_color_kwargs(**overrides):
+        return _start_kwargs(
+            rounds=2, block_colors=["RED", "YELLOW", "BLUE"], tray_colors=["RED", "YELLOW", "BLUE"], **overrides
+        )
+
+    @pytest.mark.asyncio
+    async def test_position_anomaly_triggers_follow_and_continues(self, tmp_path, config):
+        """轮间整板平移 50mm：位置守卫触发 → 全板观测一致 → 跟随成功，样本照常学习。"""
+        vision = FakeVision()
+        harness = _make_service(tmp_path, config, vision=vision)
+        await harness.service.start(**self._three_color_kwargs())  # 轮 1：三槽锚点建档
+        vision.board_offset = (0.05, 0.03)
+        view = await harness.service.confirm_reset()  # 轮 2：守卫触发 → 自动跟随续学
+
+        assert view["stage"] == CompensationStage.COMPLETE.value
+        assert [s for s in harness.service._samples if s["status"] == "failed"] == []
+        # 补偿经验的板位姿事实已更新：锚点平移到新位置，累计转角不变
+        state = harness.service.refresh_state()
+        assert state.board_anchor is not None
+        assert state.board_anchor["T_RED"].x_m == pytest.approx(TRAY_XY["RED"][0] + 0.05, abs=0.005)
+        assert state.board_anchor["T_RED"].y_m == pytest.approx(TRAY_XY["RED"][1] + 0.03, abs=0.005)
+        assert state.board_yaw_offset_deg == pytest.approx(0.0, abs=1e-9)
+
+    @pytest.mark.asyncio
+    async def test_unreconstructable_board_fails_sample(self, tmp_path, config):
+        """全板观测零特征（目标区全盲）→ 跟随裁决失败 → 样本显式失败（宁可停不猜）。"""
+        vision = FakeVision()
+        harness = _make_service(tmp_path, config, vision=vision)
+        await harness.service.start(**self._three_color_kwargs())
+        vision.board_offset = (0.05, 0.03)
+        vision.not_found = True
+        await harness.service.confirm_reset()
+
+        failed = [s for s in harness.service._samples if s["round"] == 2 and s["status"] == "failed"]
+        assert len(failed) == 3
+        assert all(s["fail_code"] == "tray_not_found" for s in failed)
+
+    @pytest.mark.asyncio
+    async def test_ambiguity_adjudicated_by_board_geometry_after_follow(self, tmp_path, config):
+        """同色多候选（真槽 + 远处游离块）：锚点足够时跟随裁决出落在基准容差内的真槽。"""
+        vision = FakeVision()
+        harness = _make_service(tmp_path, config, vision=vision)
+        await harness.service.start(**self._three_color_kwargs())  # 轮 1 干净建档
+        vision.extra_candidates = {"RED": [(0.90, 0.90, TRAY_ANGLE)]}  # 轮 2 红槽出现游离候选
+        view = await harness.service.confirm_reset()
+
+        assert view["stage"] == CompensationStage.COMPLETE.value
+        assert [s for s in harness.service._samples if s["round"] == 2 and s["status"] == "failed"] == []
+
+    @pytest.mark.asyncio
+    async def test_session_observation_uses_placed_block_centers(self, tmp_path, config):
+        """会话全板观测：本轮已放块以仅中心（frame_angle=None）顶替其缺测槽位。"""
+        vision = FakeVision(block_positions={"RED": (0.60, 0.10)})
+        harness = _make_service(tmp_path, config, vision=vision)
+        service = harness.service
+        service._session.block_colors = ["RED"]
+        service._session.tray_colors = ["GREEN"]
+        service._session_placed_map = {"RED": "T_GREEN"}  # 红块坐绿槽（GREEN 不在 fake 槽位表 → 槽缺测）
+        service._anchor_slots = {"T_GREEN": SlotObservation(x_m=0.60, y_m=0.10, frame_angle_deg=TRAY_ANGLE)}
+
+        observed = await service._observe_board_in_session()
+
+        assert observed["T_GREEN"].frame_angle_deg is None  # 仅中心：块角度不进观测
+        assert (observed["T_GREEN"].x_m, observed["T_GREEN"].y_m) == pytest.approx((0.60, 0.10))
 
 
 # ─── issue #272：会话严格守卫 / 完成态 / 通道启停 / 闭环收敛 ───

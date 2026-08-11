@@ -276,19 +276,21 @@ class VisionService:
 
     @logged("vision")
     async def detect_blocks_multi(
-        self, colors: list[str], capture_pose: RobotPose, *, waypoint: str
+        self, colors: list[str], capture_pose: RobotPose, *, waypoint: str, purpose: str | None = None
     ) -> dict[str, list[BlockObject]]:
         """一次拍照、同帧多色检测源区方块（issue #208 站位外循环建图），返回各色候选。
 
         OpenCV 后端检测输入是已拍照片，同帧多色天然支持（每站位只拍一张）；
         VM 后端协议限制（裸颜色命令即触发一次拍照，协议 V2.0）无同帧多色能力——
         逐色走 detect_blocks 旧路径，拍照/移动次数与重构前一致（VM 后端行为不变）。
+        purpose（issue #331）：目标区槽内块观测传块顶层用途（PURPOSE_TRAY_BLOCK_TOP），
+        缺省为源区平铺作用域。
         """
         backend = self._opencv_backend
         if backend is None:
             return {color: await self.detect_blocks(color, capture_pose, waypoint=waypoint) for color in colors}
         try:
-            batches = await backend.detect_colors(colors, waypoint, capture_pose)
+            batches = await backend.detect_colors(colors, waypoint, capture_pose, purpose=purpose)
         except Exception:
             self._publish_detection_failure()
             raise
