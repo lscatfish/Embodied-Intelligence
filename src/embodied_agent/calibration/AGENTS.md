@@ -4,8 +4,9 @@
 
 ## 文件地图
 
-- `placement.py` — 放置专用六自由度刚体校正数学、样本模型与持久化仓库（启用样本平均、标定指纹绑定）
-- `placement_session.py` — `PlacementCorrectionService`：自动抓放→贴近托盘→键盘六轴点动→确认样本的会话编排
+- `placement.py` — 放置专用六自由度刚体校正数学、样本模型与持久化仓库（启用样本平均、标定指纹绑定）；另承载放置高度偏移标量与迁移审计的持久化（ADR 0013）
+- `placement_session.py` — `PlacementCorrectionService`：自动抓放→贴近托盘→键盘六轴点动→确认样本的会话编排；ADR 0013 后其 ΔT_mean 不再进入生产热路径，页面降级为调试/兜底工具
+- `placement_migration.py` — ΔT_mean 折算迁移（issue #331，ADR 0013）：swing/twist 分解，roll/pitch 并入垂直度 ΔR、局部 XY 投影为工具推压 forward/left 增量、twist 共轭为世界 yaw 并入共享学习 yaw、Z 提为独立放置高度偏移标量；启动时一次性运行，指纹链保证崩溃安全（迁移中断只导致经验失效，不产生错误施加）
 - `board_pose.py` — 托盘整板位姿估计纯函数（观测六槽 constellation + 锚点 → 刚体变换 M；贪心剔离群 + 多数原则 + 框角交叉验证；不可重建诚实声明 None；issue #273 / ADR 0011）
 - `compensation.py` — 放置自动补偿数学（issue #265/#268/#328）：单层共享 yaw 递推（`SharedYawEstimator`，v6/ADR 0013）与共享工具推压经验；`PlaceHeadingFrame` 从最终法兰四元数投影工具 X 水平朝向并提供世界系 XY ↔ 放置朝向系 forward/left 唯一换系；`ToolPushCorrection` 持有工具朝向系 forward/left 补偿并按最终姿态转世界 XY；yaw 误差口径为块-框相对角 `frame_yaw_error_deg`，`transport_rotation_deg` 仅作诊断；`grip_angle_regression` 仍是诊断通道。
 - `compensation_experience.py` — `CompensationExperience`：补偿经验状态管家（issue #308），已发布快照与事务提交的唯一拥有者；六个具名窗口（`record_observation` / `set_activation` / `apply_board_follow` / `record_anchor` / `reset` / `reload`）共享 prepare → persist → publish 流程与同一把提交锁，持久化失败时旧快照继续生效，杜绝学习写盘与页面启停交错的 lost-update
