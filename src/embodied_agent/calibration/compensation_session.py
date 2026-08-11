@@ -488,6 +488,18 @@ class PlacementCompensationService:
             self._session_fingerprints = fingerprints
             self._last_verdict = None
             await self._persist_marker()
+            # 开局全板建档（ADR 0013）：会话开始即一次全板观测，六槽锚点/守卫基准
+            # 全部就位——板跟随从第一轮第一块起可用，消除逐槽累积的前两块窗口
+            await self._motion.move_to_target_observation()
+            self._anchor_slots = await self._observe_board_in_session()
+            for key, slot in self._anchor_slots.items():
+                self._tray_references[key] = (slot.x_m, slot.y_m)
+                if slot.frame_angle_deg is not None:
+                    self._tray_frame_angles[key] = slot.frame_angle_deg
+            self._log(
+                "compensation_board_anchor",
+                f"开局全板观测建档（{len(self._anchor_slots)} 槽）",
+            )
         self._round_finished.clear()
         try:
             await self._run_round()

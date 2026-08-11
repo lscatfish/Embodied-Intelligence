@@ -912,6 +912,29 @@ class TestSessionBoardFollow:
         assert state.board_yaw_offset_deg == pytest.approx(0.0, abs=1e-9)
 
     @pytest.mark.asyncio
+    async def test_bootstrap_enables_follow_from_first_block(self, tmp_path, config):
+        """开局全板建档（ADR 0013）：第一轮第一块前板被移动，锚点已足够，立即跟随续学。"""
+        vision = FakeVision()
+        harness = _make_service(tmp_path, config, vision=vision)
+        service = harness.service
+        original_find = vision.find_tray_detailed
+
+        async def move_board_after_bootstrap(*args, **kwargs):
+            vision.board_offset = (0.05, 0.03)  # 建档完成后、首轮第一块检测时板被移动
+            vision.find_tray_detailed = original_find
+            return await original_find(*args, **kwargs)
+
+        vision.find_tray_detailed = move_board_after_bootstrap
+        view = await service.start(**self._three_color_kwargs())
+
+        # 开局建档：三槽锚点与守卫基准在 start 内就位
+        assert view["stage"] == CompensationStage.WAITING_RESET.value
+        assert [s for s in service._samples if s["status"] == "failed"] == []
+        state = service.refresh_state()
+        assert state.board_anchor is not None
+        assert state.board_anchor["T_RED"].x_m == pytest.approx(TRAY_XY["RED"][0] + 0.05, abs=0.005)
+
+    @pytest.mark.asyncio
     async def test_unreconstructable_board_fails_sample(self, tmp_path, config):
         """全板观测零特征（目标区全盲）→ 跟随裁决失败 → 样本显式失败（宁可停不猜）。"""
         vision = FakeVision()
