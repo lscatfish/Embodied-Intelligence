@@ -672,6 +672,9 @@ class PlacementCompensationService:
             await motion.place_block(place_target, tray_key=tray_key)
             session.held = False
             await self._persist_marker()
+            # 实测放置位姿（ADR 0013 数据纪律）：放置动作完成后的 GETPOSE——学习入账的
+            # 朝向与样本落盘以实测为准，命令与执行的跟踪差不进经验、只进样本证据
+            executed_pose = await self._robot.get_pose()
             # 同色排除集建档（issue #291）：托盘基坐标即本块落点（20mm 排除半径的圆心）
             self._session_placed.append(self._vision.base_position(tray))
 
@@ -746,6 +749,12 @@ class PlacementCompensationService:
                             name: getattr(commanded_pose, name) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")
                         },
                     },
+                    "executed": {
+                        "yaw_deg": math.degrees(executed_pose.rz),
+                        "pose": {
+                            name: getattr(executed_pose, name) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")
+                        },
+                    },
                     "actual": {
                         "x_mm": actual.x * 1000.0,
                         "y_mm": actual.y * 1000.0,
@@ -765,6 +774,7 @@ class PlacementCompensationService:
             sample["yaw_chain"] = {
                 "pick_angle_deg": block.angle,
                 "commanded_place_yaw_deg": math.degrees(commanded_pose.rz),
+                "executed_place_yaw_deg": math.degrees(executed_pose.rz),
                 "recheck_angle_deg": actual.angle,
                 "tray_angle_deg": tray.angle,
             }
@@ -772,14 +782,15 @@ class PlacementCompensationService:
                 "compensation_angles",
                 f"轮{session.round_index} {block_color}→{tray_color}: "
                 f"抓取角 {block.angle:+.2f}° 指令放置yaw {math.degrees(commanded_pose.rz):+.2f}° "
+                f"实测放置yaw {math.degrees(executed_pose.rz):+.2f}° "
                 f"复检块角 {actual.angle:+.2f}° 框角 {tray.angle:+.2f}°",
             )
 
             # 6. 学习：喂"应追加的修正增量"（实测残差的负值，积分进经验，issue #272），
             # 经管家提交（issue #308）：持久化成功才发布新快照；yaw 超上限/框角伪影——
-            # XY 照学，yaw 通道保持既有估计
+            # XY 照学，yaw 通道保持既有估计。入账朝向用实测放置位姿（ADR 0013）
             if session.mode == "learn":
-                heading_frame = PlaceHeadingFrame.from_quaternion(commanded_pose.quaternion)
+                heading_frame = PlaceHeadingFrame.from_quaternion(executed_pose.quaternion)
                 forward_m, left_m = heading_frame.world_to_heading((-dx, -dy))
                 tool_push_increment = ToolPushCorrection(forward_m=forward_m, left_m=left_m)
                 accepted, _ = await self._experience.record_observation(
