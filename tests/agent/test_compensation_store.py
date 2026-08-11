@@ -173,11 +173,20 @@ class TestBoardAnchor:
             "T_BLUE": SlotObservation(x_m=0.57, y_m=-0.10, frame_angle_deg=5.0),
         }
 
-    def test_v4_world_experience_is_backed_up_and_cleared(self, store):
-        """v4 聚合值缺少历史实际工具朝向，不能猜测迁移到工具系。"""
+    def test_v4_world_experience_is_backed_up_and_cleared_but_keeps_board_pose(self, store):
+        """v4 世界系 XY 不迁移，但已确认的板锚点与累计真实转角必须保留。"""
         estimator = CompensationEstimator()
         estimator, _ = estimator.observed("T_RED", CompensationDeviation(dx_m=-0.002, dy_m=0.001, yaw_deg=-0.8))
-        payload = ExperienceState({"source": "aaa"}, True, True, True, True, estimator).to_payload()
+        payload = ExperienceState(
+            {"source": "aaa"},
+            True,
+            False,
+            True,
+            False,
+            estimator,
+            board_anchor=self._anchor(),
+            board_yaw_offset_deg=80.0,
+        ).to_payload()
         payload["schema_version"] = 4
         payload.pop("tool_push_estimator", None)
         store.root.mkdir(parents=True)
@@ -186,9 +195,18 @@ class TestBoardAnchor:
         state = store.load_state()
         assert state.estimator.combined("T_RED") == CompensationDeviation()
         assert state.tool_push_estimator == ToolPushEstimator()
-        assert state.board_anchor is None
-        assert state.board_yaw_offset_deg == 0.0
+        assert state.layer_fingerprints == {"source": "aaa"}
+        assert state.activation_flags() == {
+            "global_active": True,
+            "tray_active": False,
+            "xy_active": True,
+            "yaw_active": False,
+        }
+        assert state.board_anchor == self._anchor()
+        assert state.board_yaw_offset_deg == pytest.approx(80.0)
         assert len(list(store.root.glob("experience.v4.*.bak"))) == 1
+        migrated = json.loads(store.experience_path.read_text(encoding="utf-8"))
+        assert migrated["schema_version"] == COMPENSATION_SCHEMA_VERSION
 
     def test_anchor_and_yaw_offset_round_trip(self, store):
         estimator = CompensationEstimator()

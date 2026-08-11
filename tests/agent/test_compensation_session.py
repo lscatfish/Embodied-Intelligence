@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ from embodied_agent.calibration.compensation import (
     CompensationDeviation,
     CompensationEstimator,
     ToolPushCorrection,
+    wrap_yaw_deviation_deg,
 )
 from embodied_agent.calibration.compensation_session import (
     CompensationSessionError,
@@ -66,6 +68,7 @@ class FakeRobot:
         self.released = False
         self.stack_provider = lambda _tray_key: PlacementCorrectionStack()
         self.applied = (0.0, 0.0, 0.0)
+        self.last_commanded_pose = None
 
     async def get_pose(self):
         return CAPTURE
@@ -93,6 +96,7 @@ class FakeRobot:
             pose.y - baseline.y,
             yaw_delta,
         )
+        self.last_commanded_pose = pose
         return pose
 
 
@@ -165,8 +169,9 @@ class FakeVision:
     - position_overrides: color → [(x, y), ...]，该托盘逐次检出的位置序列（末值保持）；
     - angle_overrides: color → [angle, ...]，该托盘逐次检出的框角序列（末值保持）；
     - not_found: True 时目标区全盲（托盘未就位场景，issue #277）。
-    复检旋钮（原 FakeBackend 物理闭环）：block_bias 物理偏置 / exec_rotation 执行旋转 /
-    miss_colors 复检漏检；块落点 = 托盘中心 + 偏置 + 已施加补偿（块随法兰刚性跟随）。
+    复检旋钮（原 FakeBackend 物理闭环）：block_bias 世界系物理偏置 / tool_bias 工具朝向系
+    物理偏置 / exec_rotation 执行旋转 / miss_colors 复检漏检；块落点 = 托盘中心 +
+    物理偏置 + 已施加补偿（块随法兰刚性跟随）。
     force_failure：直接指定测量失败类别（interface 级注入）；evidence_missing：证据帧缺失。
     容差判定归生产 measure_placement（tests/vision/test_measure_placement.py 覆盖），
     fake 不复制该规则——检出即 failure=None。
@@ -182,6 +187,7 @@ class FakeVision:
         image_path=None,
         motion=None,
         block_bias=BIAS,
+        tool_bias=None,
         exec_rotation=EXEC_ROTATION_DEG,
         miss_colors=(),
         force_failure=None,
@@ -195,6 +201,7 @@ class FakeVision:
         self._image_path = str(image_path) if image_path is not None else None
         self._motion = motion
         self._block_bias = block_bias
+        self._tool_bias = tool_bias
         self._exec_rotation = exec_rotation
         self._miss_colors = set(miss_colors)
         self._force_failure = force_failure
@@ -269,11 +276,16 @@ class FakeVision:
         tray_key = self._motion.places[-1][1]  # "T_RED" -> "RED"
         tray_x, tray_y = TRAY_XY[tray_key.removeprefix("T_")]
         applied_dx, applied_dy, applied_yaw = self.robot.applied if self.robot is not None else (0.0, 0.0, 0.0)
+        bias_dx, bias_dy = self._block_bias
+        if self._tool_bias is not None:
+            if self.robot is None or self.robot.last_commanded_pose is None:
+                raise AssertionError("工具朝向系物理偏置需要最终放置指令位姿")
+            bias_dx, bias_dy = self._tool_bias.to_world_xy(self.robot.last_commanded_pose.quaternion)
         if block_color in self._miss_colors:
             return PlacementMeasurement(measured=None, distance_m=None, image_path=image_path, failure="not_detected")
         measured = SimpleNamespace(
-            x=tray_x + self._block_bias[0] + applied_dx,
-            y=tray_y + self._block_bias[1] + applied_dy,
+            x=tray_x + bias_dx + applied_dx,
+            y=tray_y + bias_dy + applied_dy,
             angle=BLOCK_ANGLE + self._exec_rotation + applied_yaw,
         )
         return PlacementMeasurement(
@@ -353,7 +365,9 @@ class TestLearnSession:
         # 工具向量。yaw 仍按托盘估计后派生全局均值 −0.7°。
         experience = view["experience"]
         assert experience["fingerprints_match"] is True
-        assert math.hypot(*experience["tool_push_mm"]) == pytest.approx(2.0, abs=0.1)
+        assert math.hypot(
+            experience["tool_push_mm"]["forward_mm"], experience["tool_push_mm"]["left_mm"]
+        ) == pytest.approx(2.0, abs=0.1)
         assert experience["global_mm"][:2] == pytest.approx([0.0, 0.0])
         assert experience["global_mm"][2] == pytest.approx(-0.7, abs=1e-6)
         # 生产快照的世界层只携带 yaw，XY 唯一来自共享工具朝向系。
@@ -370,6 +384,63 @@ class TestLearnSession:
         assert sample["tray_angle_deg"] == pytest.approx(TRAY_ANGLE)
         assert sample["deviation"]["yaw_err_deg"] == pytest.approx(BLOCK_ANGLE + EXEC_ROTATION_DEG - TRAY_ANGLE)
         assert sample["deviation"]["transport_rotation_deg"] == pytest.approx(EXEC_ROTATION_DEG)
+
+    @pytest.mark.asyncio
+    async def test_tool_push_generalizes_across_trays_positions_and_wrap90_headings(self, tmp_path, config):
+        """同一工具倾斜偏差只随最终法兰朝向旋转，不随托盘键或世界位置改写。"""
+        image = tmp_path / "capture.jpg"
+        image.write_bytes(b"fake-image")
+        motion = FakeMotion()
+        store = PlacementCompensationStore(calibration_root=tmp_path / "calib")
+        physical_tool_bias = ToolPushCorrection(forward_m=0.002, left_m=0.001)
+        vision = FakeVision(
+            image_path=image,
+            motion=motion,
+            block_bias=(0.0, 0.0),
+            tool_bias=physical_tool_bias,
+            exec_rotation=-0.5,
+        )
+        service = _wire(
+            PlacementCompensationService(
+                robot=FakeRobot(),
+                catalog=FakeCatalog(),
+                store=store,
+                config=config,
+                motion=FakeMotionManager(motion),
+                is_task_busy=lambda: False,
+                vision=vision,
+            )
+        )
+
+        expected_tool_correction = ToolPushCorrection(forward_m=-0.002, left_m=-0.001)
+        for index, board_rotation_deg in enumerate((0.0, 44.0, 46.0, 89.0)):
+            if index > 0:
+                current = service.refresh_state()
+                store.save_state(replace(current, board_yaw_offset_deg=board_rotation_deg))
+                service.refresh_state()
+            tray_angle = wrap_yaw_deviation_deg(TRAY_ANGLE + board_rotation_deg)
+            vision.angle_overrides = {"RED": [tray_angle], "YELLOW": [tray_angle]}
+
+            view = await service.start(**_start_kwargs(rounds=1))
+            assert view["stage"] == CompensationStage.COMPLETE.value
+            assert {sample["tray_color"] for sample in service._samples} == {"RED", "YELLOW"}
+            expected_heading = _world_heading_deg(CAPTURE) + wrap_yaw_deviation_deg(board_rotation_deg)
+            assert {
+                round(sample["tool_push_increment"]["heading_deg"], 9) for sample in service._samples
+            } == {round(expected_heading, 9)}
+            if index == 0:
+                assert service._samples[0]["deviation"]["magnitude_mm"] == pytest.approx(
+                    physical_tool_bias.magnitude_m() * 1000.0
+                )
+                residual_samples = service._samples[1:]
+            else:
+                residual_samples = service._samples
+            assert all(sample["deviation"]["magnitude_mm"] < 1e-9 for sample in residual_samples)
+            learned = service.refresh_state().tool_push_estimator.correction
+            assert (learned.forward_m, learned.left_m) == pytest.approx(
+                (expected_tool_correction.forward_m, expected_tool_correction.left_m), abs=1e-12
+            )
+            await service.dismiss()
 
     @pytest.mark.asyncio
     async def test_yaw_outlier_skips_yaw_channel_but_learns_xy(self, tmp_path, config):
@@ -393,7 +464,9 @@ class TestLearnSession:
         )
         view = await service.start(**_start_kwargs(rounds=1))
         experience = view["experience"]
-        assert math.hypot(*experience["tool_push_mm"]) == pytest.approx(2.0, abs=0.1)  # XY 照学
+        assert math.hypot(
+            experience["tool_push_mm"]["forward_mm"], experience["tool_push_mm"]["left_mm"]
+        ) == pytest.approx(2.0, abs=0.1)  # XY 照学
         assert experience["global_mm"][:2] == pytest.approx([0.0, 0.0])
         assert experience["global_mm"][2] == pytest.approx(0.0, abs=1e-9)  # yaw 未学
         sample = next(s for s in service._samples if s["status"] == "ok")
@@ -589,7 +662,7 @@ class TestProviderFingerprints:
 
 
 class TestBoardFollowProvider:
-    """板位姿跟随的 yaw 偏移经 provider 注入放置合成（issue #273，ADR 0011）。"""
+    """板位姿跟随的安全 yaw 经完整快照注入放置合成（issue #273，ADR 0011）。"""
 
     @staticmethod
     def _bind(harness, *, yaw_offset_deg: float, **flags):
@@ -602,29 +675,29 @@ class TestBoardFollowProvider:
 
     def test_yaw_offset_applied_to_global_channel(self, harness):
         self._bind(harness, yaw_offset_deg=10.0)
-        global_dev, tray_dev = harness.service.compensation_provider("T_RED")
-        assert global_dev.yaw_deg == pytest.approx(10.0)
-        assert global_dev.dx_m == pytest.approx(0.0)
+        snapshot = harness.service.correction_snapshot("T_RED")
+        assert snapshot.global_deviation.yaw_deg == pytest.approx(10.0)
+        assert snapshot.global_deviation.dx_m == pytest.approx(0.0)
         # 托盘残差层不携带板 yaw 偏移（偏移是整板量，不重复施加）
-        assert tray_dev.yaw_deg == pytest.approx(0.0)
+        assert snapshot.tray_deviation.yaw_deg == pytest.approx(0.0)
 
     def test_yaw_offset_masked_by_yaw_channel_valve(self, harness):
         """yaw 通道安全阀（issue #272）同时关闭板 yaw 跟随。"""
         self._bind(harness, yaw_offset_deg=10.0, yaw_active=False)
-        global_dev, _ = harness.service.compensation_provider("T_RED")
-        assert global_dev.yaw_deg == pytest.approx(0.0)
+        snapshot = harness.service.correction_snapshot("T_RED")
+        assert snapshot.global_deviation.yaw_deg == pytest.approx(0.0)
 
     def test_yaw_offset_independent_of_global_layer_toggle(self, harness):
         """板 yaw 偏移是板位姿事实而非学习经验：关闭全局层不关闭跟随。"""
         self._bind(harness, yaw_offset_deg=10.0, global_active=False)
-        global_dev, _ = harness.service.compensation_provider("T_RED")
-        assert global_dev.yaw_deg == pytest.approx(10.0)
+        snapshot = harness.service.correction_snapshot("T_RED")
+        assert snapshot.global_deviation.yaw_deg == pytest.approx(10.0)
 
     def test_yaw_offset_wraps_into_safe_band(self, harness):
         """板转 80°：放置 yaw 施加 wrap90 折叠后的 -10°，法兰转角恒在 ±45° 内。"""
         self._bind(harness, yaw_offset_deg=80.0)
-        global_dev, _ = harness.service.compensation_provider("T_RED")
-        assert global_dev.yaw_deg == pytest.approx(-10.0)
+        snapshot = harness.service.correction_snapshot("T_RED")
+        assert snapshot.global_deviation.yaw_deg == pytest.approx(-10.0)
 
 
 class TestReportRendering:
@@ -931,7 +1004,8 @@ class TestCompletionFlow:
         view = await harness.service.start(**_start_kwargs(rounds=1))
         assert view["stage"] == CompensationStage.COMPLETE.value
         # 共享工具向量不按托盘重复学习；第二个会话继续在同一估计上积分。
-        assert math.hypot(*view["experience"]["tool_push_mm"]) == pytest.approx(2.0, abs=0.1)
+        tool_push = view["experience"]["tool_push_mm"]
+        assert math.hypot(tool_push["forward_mm"], tool_push["left_mm"]) == pytest.approx(2.0, abs=0.1)
         assert view["experience"]["global_mm"][:2] == pytest.approx([0.0, 0.0])
 
     @pytest.mark.asyncio
