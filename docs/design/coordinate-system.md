@@ -239,3 +239,4 @@ T_final = T_raw * ΔT_mean
 | `src/embodied_agent/calibration/placement_session.py` | 放置校正会话、Homography 指纹绑定与内存快照 |
 | `src/embodied_agent/robot/service.py` | 抓取/原始放置位姿合成及正式放置校正出口 |
 | `src/embodied_agent/robot/lua/robot_tcp_server.aubo` | 真机 Lua（quaternion2rpy / rpy2quaternion） |
+| `docs/design/10-tool-push-heading-compensation.md` | 工具推压、实际放置朝向与三类 yaw 的边界 |

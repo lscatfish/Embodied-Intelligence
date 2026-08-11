@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import json
-import math
 from dataclasses import FrozenInstanceError
 
 import pytest
 
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
-from embodied_agent.calibration.compensation import CompensationDeviation, CompensationEstimator
+from embodied_agent.calibration.compensation import (
+    CompensationDeviation,
+    CompensationEstimator,
+    ToolPushCorrection,
+    ToolPushEstimator,
+)
 from embodied_agent.calibration.compensation_store import (
     COMPENSATION_SCHEMA_VERSION,
     ExperienceState,
@@ -31,12 +35,24 @@ class TestExperience:
         assert state.xy_active is True
         assert state.yaw_active is True
         assert state.estimator.global_deviation() == CompensationDeviation()
+        assert state.tool_push_estimator == ToolPushEstimator()
 
     def test_save_and_load_round_trip(self, store):
         estimator = CompensationEstimator(tray_alpha=0.4)
         estimator, _ = estimator.observed("T_RED", CompensationDeviation(dx_m=-0.002, dy_m=0.001, yaw_deg=-0.8))
         fingerprints = {"source": "aaa", "tray_floor": "bbb", "tray_block_top": "ccc"}
-        store.save_state(ExperienceState(fingerprints, True, False, True, False, estimator))
+        tool_push = ToolPushEstimator(correction=ToolPushCorrection(-0.001, 0.0005), sample_count=3)
+        store.save_state(
+            ExperienceState(
+                fingerprints,
+                True,
+                False,
+                True,
+                False,
+                estimator,
+                tool_push_estimator=tool_push,
+            )
+        )
         state = store.load_state()
         assert state.layer_fingerprints == fingerprints
         assert state.global_active is True
@@ -45,6 +61,7 @@ class TestExperience:
         assert state.yaw_active is False
         assert state.estimator.combined("T_RED") == estimator.combined("T_RED")
         assert state.estimator.tray_alpha == pytest.approx(0.4)
+        assert state.tool_push_estimator == tool_push
 
     def test_state_changes_return_new_snapshot_and_preserve_fingerprint_semantics(self):
         source = {"source": "old"}
@@ -66,6 +83,7 @@ class TestExperience:
         assert reset.layer_fingerprints == {"source": "current"}
         assert reset.yaw_active is False
         assert reset.estimator.global_deviation() == CompensationDeviation()
+        assert reset.tool_push_estimator == ToolPushEstimator()
         with pytest.raises(FrozenInstanceError):
             state.yaw_active = False
 
@@ -145,7 +163,7 @@ class TestExperience:
 
 
 class TestBoardAnchor:
-    """板位姿锚点与板绑定跟随（issue #273，ADR 0011）：schema v4 增锚点，v3 旧经验不清零。"""
+    """板位姿锚点与安全 yaw 跟随；工具推压经验不随板真实角旋转（issue #328）。"""
 
     @staticmethod
     def _anchor() -> dict[str, SlotObservation]:
@@ -155,20 +173,40 @@ class TestBoardAnchor:
             "T_BLUE": SlotObservation(x_m=0.57, y_m=-0.10, frame_angle_deg=5.0),
         }
 
-    def test_v3_experience_loads_with_empty_anchor_and_preserves_estimator(self, store):
-        """v3 旧经验（无锚点字段）加载不清零不备份：锚点为空、yaw 偏移为零，经验保留。"""
+    def test_v4_world_experience_is_backed_up_and_cleared_but_keeps_board_pose(self, store):
+        """v4 世界系 XY 不迁移，但已确认的板锚点与累计真实转角必须保留。"""
         estimator = CompensationEstimator()
         estimator, _ = estimator.observed("T_RED", CompensationDeviation(dx_m=-0.002, dy_m=0.001, yaw_deg=-0.8))
-        payload = ExperienceState({"source": "aaa"}, True, True, True, True, estimator).to_payload()
-        payload["schema_version"] = 3
+        payload = ExperienceState(
+            {"source": "aaa"},
+            True,
+            False,
+            True,
+            False,
+            estimator,
+            board_anchor=self._anchor(),
+            board_yaw_offset_deg=80.0,
+        ).to_payload()
+        payload["schema_version"] = 4
+        payload.pop("tool_push_estimator", None)
         store.root.mkdir(parents=True)
         store.experience_path.write_text(json.dumps(payload), encoding="utf-8")
 
         state = store.load_state()
-        assert state.estimator.combined("T_RED") == estimator.combined("T_RED")
-        assert state.board_anchor is None
-        assert state.board_yaw_offset_deg == 0.0
-        assert not list(store.root.glob("experience.v3.*.bak"))
+        assert state.estimator.combined("T_RED") == CompensationDeviation()
+        assert state.tool_push_estimator == ToolPushEstimator()
+        assert state.layer_fingerprints == {"source": "aaa"}
+        assert state.activation_flags() == {
+            "global_active": True,
+            "tray_active": False,
+            "xy_active": True,
+            "yaw_active": False,
+        }
+        assert state.board_anchor == self._anchor()
+        assert state.board_yaw_offset_deg == pytest.approx(80.0)
+        assert len(list(store.root.glob("experience.v4.*.bak"))) == 1
+        migrated = json.loads(store.experience_path.read_text(encoding="utf-8"))
+        assert migrated["schema_version"] == COMPENSATION_SCHEMA_VERSION
 
     def test_anchor_and_yaw_offset_round_trip(self, store):
         estimator = CompensationEstimator()
@@ -179,11 +217,13 @@ class TestBoardAnchor:
         assert loaded.board_anchor == self._anchor()
         assert loaded.board_yaw_offset_deg == pytest.approx(0.0)
 
-    def test_with_board_follow_rotates_residuals_by_true_angle(self):
-        """板绑定跟随：XY 残差按真实 Δθ 旋转，yaw 残差不变，锚点更新，yaw 偏移累计。"""
+    def test_with_board_follow_keeps_tool_push_and_accumulates_safe_yaw_source(self):
         estimator = CompensationEstimator()
-        estimator, _ = estimator.observed("T_RED", CompensationDeviation(dx_m=0.002, dy_m=0.0, yaw_deg=1.5))
-        state = ExperienceState({}, True, True, True, True, estimator).with_board_anchor(self._anchor())
+        estimator, _ = estimator.observed("T_RED", CompensationDeviation(yaw_deg=1.5))
+        tool_push = ToolPushEstimator(correction=ToolPushCorrection(forward_m=-0.002, left_m=0.001), sample_count=4)
+        state = ExperienceState(
+            {}, True, True, True, True, estimator, tool_push_estimator=tool_push
+        ).with_board_anchor(self._anchor())
 
         observed = {
             key: SlotObservation(x_m=slot.x_m, y_m=slot.y_m, frame_angle_deg=slot.frame_angle_deg)
@@ -192,15 +232,12 @@ class TestBoardAnchor:
         transform = BoardTransform(dx_m=0.01, dy_m=0.0, rotation_deg=80.0, inlier_count=6, rms_residual_m=0.001)
         followed = state.with_board_follow(transform, observed)
 
-        deviation = followed.estimator.combined("T_RED")
-        theta = math.radians(80.0)
-        assert deviation.dx_m == pytest.approx(math.cos(theta) * 0.002, abs=1e-12)
-        assert deviation.dy_m == pytest.approx(math.sin(theta) * 0.002, abs=1e-12)
-        assert deviation.yaw_deg == pytest.approx(1.5)
+        assert followed.estimator.combined("T_RED") == CompensationDeviation(yaw_deg=1.5)
+        assert followed.tool_push_estimator is tool_push
         assert followed.board_yaw_offset_deg == pytest.approx(80.0)
         assert followed.board_anchor == observed
         # 原快照不可变
-        assert state.estimator.combined("T_RED").dx_m == pytest.approx(0.002)
+        assert state.board_yaw_offset_deg == pytest.approx(0.0)
 
     def test_reset_clears_anchor_and_yaw_offset(self):
         estimator = CompensationEstimator()

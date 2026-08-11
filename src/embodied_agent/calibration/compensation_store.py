@@ -1,7 +1,7 @@
-"""放置自动补偿校正存储层：双层经验、会话样本与恢复标记的原子持久化（issue #265）。
+"""放置自动补偿存储层：独立 yaw、工具推压、板位姿与会话恢复状态。
 
 目录结构（runtime_config/calibration/placement_compensation/）：
-- experience.json      双层经验 + 启停标记 + 采集时标定指纹（原子写，写后校验）
+- experience.json      yaw + 工具推压 + 板位姿 + 启停标记 + 标定指纹（原子写，写后校验）
 - sessions/<时间戳>/   会话落盘：samples.json（全特征样本）+ 复检照片
 - session.json         崩溃恢复标记（重启后提示人工恢复，不自动续跑）
 """
@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import shutil
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from types import MappingProxyType
@@ -20,18 +20,23 @@ from uuid import uuid4
 
 from embodied_agent.atomic_io import write_json, write_json_verified
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
-from embodied_agent.calibration.compensation import CompensationDeviation, CompensationEstimator, wrap_yaw_deviation_deg
+from embodied_agent.calibration.compensation import (
+    CompensationDeviation,
+    CompensationEstimator,
+    ToolPushEstimator,
+    wrap_yaw_deviation_deg,
+)
 from embodied_agent.calibration.placement import DEFAULT_CALIBRATION_ROOT
 
-COMPENSATION_SCHEMA_VERSION = 4
+COMPENSATION_SCHEMA_VERSION = 5
 # 旧版本经验加载即备份清零，不进反馈回路：
 # - v1：yaw 语义已实锤污染（issue #268，参考系为抓取角的假值）；
 # - v2：yaw 施加方向实锤反转（issue #272，法兰局部最右乘在 z 反平行下符号翻转，
 #   学习闭环正反馈发散），v2 经验值全部不可信。
-# v3 → v4 只增板位姿锚点字段（issue #273），不清零：v3 经验解析后锚点为空，
-# 由下一局开局建图按「板未动」默认假设自举锚点。
-LEGACY_SCHEMA_VERSIONS = (1, 2)
-_SCHEMA_VERSIONS_READABLE = (3, COMPENSATION_SCHEMA_VERSION)
+# v3/v4 的 XY 是按托盘聚合的世界系总量，缺少历史实际工具朝向，不能无损迁移为
+# issue #328 的工具朝向系向量。v3 全量清空；v4 只保留独立的板锚点与累计真实转角。
+LEGACY_SCHEMA_VERSIONS = (1, 2, 3, 4)
+_SCHEMA_VERSIONS_READABLE = (COMPENSATION_SCHEMA_VERSION,)
 
 
 @dataclass(frozen=True)
@@ -51,6 +56,7 @@ class ExperienceState:
     estimator: CompensationEstimator
     board_anchor: Mapping[str, SlotObservation] | None = None
     board_yaw_offset_deg: float = 0.0
+    tool_push_estimator: ToolPushEstimator = field(default_factory=ToolPushEstimator)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "layer_fingerprints", MappingProxyType(dict(self.layer_fingerprints)))
@@ -86,6 +92,7 @@ class ExperienceState:
             estimator=CompensationEstimator.from_dict(data.get("estimator", {})),
             board_anchor=anchor,
             board_yaw_offset_deg=float(data.get("board_yaw_offset_deg", 0.0)),
+            tool_push_estimator=ToolPushEstimator.from_dict(data.get("tool_push_estimator", {})),
         )
 
     def to_payload(self) -> dict[str, Any]:
@@ -106,6 +113,7 @@ class ExperienceState:
                 }
             ),
             "board_yaw_offset_deg": self.board_yaw_offset_deg,
+            "tool_push_estimator": self.tool_push_estimator.to_dict(),
         }
 
     def activation_flags(self) -> dict[str, bool]:
@@ -149,6 +157,7 @@ class ExperienceState:
             estimator=CompensationEstimator(),
             board_anchor=None,
             board_yaw_offset_deg=0.0,
+            tool_push_estimator=ToolPushEstimator(),
         )
 
     def for_session_checkpoint(self, session_fingerprints: Mapping[str, str]) -> ExperienceState:
@@ -162,10 +171,9 @@ class ExperienceState:
     def with_board_follow(
         self, transform: BoardTransform, observed_anchor: Mapping[str, SlotObservation]
     ) -> ExperienceState:
-        """板位姿跟随（ADR 0011）：残差按真实 Δθ 旋转、yaw 偏移累计、锚点更新为观测。"""
+        """板位姿跟随：只累计安全 yaw 的真实来源角并更新锚点，不改工具经验。"""
         return replace(
             self,
-            estimator=self.estimator.rotated(transform.rotation_deg),
             board_anchor=dict(observed_anchor),
             board_yaw_offset_deg=self.board_yaw_offset_deg + transform.rotation_deg,
         )
@@ -185,17 +193,27 @@ class PlacementCompensationStore:
     def load_state(self) -> ExperienceState:
         """读取经验快照；文件缺失返回空态，格式/版本错误显式报错。
 
-        v1/v2 旧经验自动备份到 experience.v<N>.*.bak 并返回空态——污染数据不允许复活
-        （v1：issue #268 yaw 假值；v2：issue #272 yaw 施加方向反转）。
-        v3 经验（无板位姿锚点，issue #273 前）正常解析：锚点为空，由开局建图自举。
+        v1-v3 旧经验备份清空。v4 同样备份并清空旧 yaw/世界系 XY 反馈经验，但把
+        与工具经验独立的板锚点、累计真实转角、指纹和安全开关持久化为 v5。
         """
         if not self.experience_path.exists():
             return ExperienceState.empty()
         data = json.loads(self.experience_path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and data.get("schema_version") in LEGACY_SCHEMA_VERSIONS:
+            schema_version = int(data["schema_version"])
             backup = self.experience_path.with_name(
-                f"experience.v{data['schema_version']}.{datetime.now().strftime('%Y%m%d_%H%M%S')}.bak"
+                f"experience.v{schema_version}.{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.bak"
             )
+            if schema_version == 4:
+                legacy_state = ExperienceState.from_payload(data)
+                migrated = replace(
+                    legacy_state,
+                    estimator=CompensationEstimator(),
+                    tool_push_estimator=ToolPushEstimator(),
+                )
+                shutil.copyfile(self.experience_path, backup)
+                self.save_state(migrated)
+                return migrated
             self.experience_path.replace(backup)
             return ExperienceState.empty()
         if not isinstance(data, dict) or data.get("schema_version") not in _SCHEMA_VERSIONS_READABLE:
@@ -232,9 +250,8 @@ class PlacementCompensationStore:
         if not self.session_marker_path.exists():
             return None
         data = json.loads(self.session_marker_path.read_text(encoding="utf-8"))
-        # v1/v2 标记属于旧 yaw 语义/旧施加方向会话，直接作废（不触发恢复流程）；
-        # v3 标记属于板位姿跟随前的会话（issue #273），同样直接作废
-        if isinstance(data, dict) and data.get("schema_version") in (*LEGACY_SCHEMA_VERSIONS, 3):
+        # 旧 schema 会话不能续写到新经验语义，直接作废（不触发自动续跑）。
+        if isinstance(data, dict) and data.get("schema_version") in LEGACY_SCHEMA_VERSIONS:
             self.session_marker_path.unlink(missing_ok=True)
             return None
         if data.get("schema_version") != COMPENSATION_SCHEMA_VERSION or not isinstance(data.get("session"), dict):

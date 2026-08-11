@@ -9,6 +9,9 @@ import pytest
 from embodied_agent.calibration.compensation import (
     CompensationDeviation,
     CompensationEstimator,
+    PlaceHeadingFrame,
+    ToolPushCorrection,
+    ToolPushEstimator,
     apply_world_compensation,
     frame_yaw_error_deg,
     transport_rotation_deg,
@@ -30,6 +33,90 @@ class TestWrapYawDeviation:
         assert wrap_yaw_deviation_deg(45.0) == pytest.approx(-45.0)
         assert wrap_yaw_deviation_deg(-45.0) == pytest.approx(-45.0)
         assert wrap_yaw_deviation_deg(0.0) == pytest.approx(0.0)
+
+
+class TestPlaceHeadingFrame:
+    @pytest.mark.parametrize("yaw_deg", [0.0, 44.0, -44.0, -1.0, 179.0])
+    def test_heading_comes_from_projected_tool_x(self, yaw_deg):
+        quaternion = rpy_to_quaternion(math.radians(179.0), math.radians(2.0), math.radians(yaw_deg))
+
+        frame = PlaceHeadingFrame.from_quaternion(quaternion)
+
+        assert math.degrees(frame.heading_rad) == pytest.approx(yaw_deg, abs=1e-9)
+
+    def test_world_and_heading_vectors_round_trip(self):
+        frame = PlaceHeadingFrame(math.radians(37.0))
+        world = (0.0023, -0.0017)
+
+        heading = frame.world_to_heading(world)
+        restored = frame.heading_to_world(heading)
+
+        assert restored == pytest.approx(world, abs=1e-12)
+
+    def test_known_quarter_turn_direction(self):
+        frame = PlaceHeadingFrame(math.radians(90.0))
+
+        assert frame.heading_to_world((0.002, 0.0)) == pytest.approx((0.0, 0.002), abs=1e-12)
+        assert frame.world_to_heading((0.0, 0.002)) == pytest.approx((0.002, 0.0), abs=1e-12)
+
+    def test_vertical_tool_x_has_no_horizontal_heading(self):
+        quaternion = rpy_to_quaternion(0.0, math.pi / 2.0, 0.0)
+
+        with pytest.raises(ValueError, match="工具 X 轴没有稳定的水平投影"):
+            PlaceHeadingFrame.from_quaternion(quaternion)
+
+    def test_wrap90_branch_rotates_push_direction_by_actual_minus_88_degrees(self):
+        before = PlaceHeadingFrame(math.radians(wrap_yaw_deviation_deg(44.0))).heading_to_world((1.0, 0.0))
+        after = PlaceHeadingFrame(math.radians(wrap_yaw_deviation_deg(46.0))).heading_to_world((1.0, 0.0))
+        before_angle = math.degrees(math.atan2(before[1], before[0]))
+        after_angle = math.degrees(math.atan2(after[1], after[0]))
+        actual_change = (after_angle - before_angle + 180.0) % 360.0 - 180.0
+
+        assert actual_change == pytest.approx(-88.0, abs=1e-9)
+
+    @pytest.mark.parametrize(
+        ("board_rotation_deg", "safe_yaw_deg"),
+        [(0.0, 0.0), (44.0, 44.0), (46.0, -44.0), (89.0, -1.0)],
+    )
+    def test_board_rotation_uses_safe_actual_yaw(self, board_rotation_deg, safe_yaw_deg):
+        assert wrap_yaw_deviation_deg(board_rotation_deg) == pytest.approx(safe_yaw_deg)
+
+
+class TestToolPushEstimator:
+    def test_first_increment_is_applied_in_full(self):
+        estimator = ToolPushEstimator(alpha=0.5)
+
+        estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=-0.002, left_m=0.001))
+
+        assert accepted is True
+        assert estimator.correction == ToolPushCorrection(forward_m=-0.002, left_m=0.001)
+        assert estimator.sample_count == 1
+
+    def test_later_increments_use_alpha(self):
+        estimator = ToolPushEstimator(alpha=0.5)
+        estimator, _ = estimator.observed(ToolPushCorrection(forward_m=-0.002))
+
+        updated, _ = estimator.observed(ToolPushCorrection(forward_m=-0.002, left_m=0.001))
+
+        assert updated.correction == ToolPushCorrection(forward_m=-0.003, left_m=0.0005)
+        assert updated.sample_count == 2
+        assert estimator.correction == ToolPushCorrection(forward_m=-0.002)
+
+    def test_outlier_is_rejected_without_mutation(self):
+        estimator = ToolPushEstimator(reject_radius_m=0.01)
+
+        updated, accepted = estimator.observed(ToolPushCorrection(forward_m=0.02))
+
+        assert accepted is False
+        assert updated is estimator
+
+    def test_round_trip_serialization(self):
+        estimator = ToolPushEstimator(alpha=0.3, reject_radius_m=0.01)
+        estimator, _ = estimator.observed(ToolPushCorrection(forward_m=-0.002, left_m=0.001))
+
+        restored = ToolPushEstimator.from_dict(estimator.to_dict())
+
+        assert restored == estimator
 
 
 class TestTransportRotation:

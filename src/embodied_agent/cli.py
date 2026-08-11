@@ -430,7 +430,7 @@ def serve() -> None:
         logger=gui.logger,
     )
 
-    # 放置自动补偿校正（issue #265）：独立功能，双层递推经验只读注入放置热路径。
+    # 放置自动补偿校正：独立 yaw 与共享工具推压经验只读注入放置热路径（issue #265/#328）。
     from embodied_agent.calibration.compensation_session import PlacementCompensationService
     from embodied_agent.calibration.compensation_store import PlacementCompensationStore
 
@@ -478,12 +478,13 @@ def serve() -> None:
     from embodied_agent.robot.placement_composition import PlacementCorrectionStack
 
     def _placement_correction_stack(tray_key: str | None) -> PlacementCorrectionStack:
-        global_deviation, tray_deviation = placement_compensation.compensation_provider(tray_key)
+        snapshot = placement_compensation.correction_snapshot(tray_key)
         return PlacementCorrectionStack(
             verticality_correction=verticality.current_correction() or RigidCorrection(),
             placement_correction=placement_correction.current_correction(),
-            global_compensation=global_deviation,
-            tray_compensation=tray_deviation,
+            global_compensation=snapshot.global_deviation,
+            tray_compensation=snapshot.tray_deviation,
+            tool_push_correction=snapshot.tool_push_correction,
             tool_tip=verticality.current_tool_tip(),
         )
 

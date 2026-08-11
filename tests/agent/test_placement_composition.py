@@ -6,7 +6,7 @@ import math
 
 import pytest
 
-from embodied_agent.calibration.compensation import CompensationDeviation
+from embodied_agent.calibration.compensation import CompensationDeviation, ToolPushCorrection
 from embodied_agent.calibration.placement import RigidCorrection, _rotate_vector, quaternion_angle_deg
 from embodied_agent.robot.placement_composition import (
     PlacementCorrectionStack,
@@ -72,6 +72,38 @@ def test_world_yaw_keeps_positive_sign_with_downward_flange() -> None:
     assert delta_deg == pytest.approx(2.0, abs=1e-9)
 
 
+def test_tool_push_xy_uses_heading_after_world_yaw() -> None:
+    capture_quaternion = rpy_to_quaternion(math.pi, 0.0, 0.0)
+    capture = RobotPose(
+        qw=capture_quaternion[0], qx=capture_quaternion[1], qy=capture_quaternion[2], qz=capture_quaternion[3]
+    )
+    stack = PlacementCorrectionStack(
+        global_compensation=CompensationDeviation(yaw_deg=90.0),
+        tool_push_correction=ToolPushCorrection(forward_m=0.002),
+    )
+
+    pose = compose_place_pose(_target(capture_pose=capture), stack)
+
+    assert (pose.x, pose.y, pose.z) == pytest.approx((0.4, 0.202, 0.05), abs=1e-12)
+
+
+def test_tool_push_xy_follows_safe_minus_one_degree_not_unfolded_board_angle() -> None:
+    capture_quaternion = rpy_to_quaternion(math.pi, 0.0, 0.0)
+    capture = RobotPose(
+        qw=capture_quaternion[0], qx=capture_quaternion[1], qy=capture_quaternion[2], qz=capture_quaternion[3]
+    )
+    stack = PlacementCorrectionStack(
+        global_compensation=CompensationDeviation(yaw_deg=-1.0),
+        tool_push_correction=ToolPushCorrection(forward_m=0.002),
+    )
+
+    pose = compose_place_pose(_target(capture_pose=capture), stack)
+
+    expected_x = 0.4 + 0.002 * math.cos(math.radians(-1.0))
+    expected_y = 0.2 + 0.002 * math.sin(math.radians(-1.0))
+    assert (pose.x, pose.y) == pytest.approx((expected_x, expected_y), abs=1e-12)
+
+
 def test_without_compensation_keeps_verticality_and_placement_layers() -> None:
     tilt = RigidCorrection(quaternion=rpy_to_quaternion(math.radians(1.0), 0.0, 0.0))
     placement = RigidCorrection(translation=(0.001, 0.0, 0.0))
@@ -79,6 +111,7 @@ def test_without_compensation_keeps_verticality_and_placement_layers() -> None:
         verticality_correction=tilt,
         placement_correction=placement,
         global_compensation=CompensationDeviation(dx_m=0.02),
+        tool_push_correction=ToolPushCorrection(forward_m=0.003),
     )
 
     reduced = stack.without_compensation()
@@ -87,6 +120,7 @@ def test_without_compensation_keeps_verticality_and_placement_layers() -> None:
     assert reduced.verticality_correction is tilt
     assert reduced.placement_correction is placement
     assert reduced.global_compensation == CompensationDeviation()
+    assert reduced.tool_push_correction == ToolPushCorrection()
     assert pose.x == pytest.approx(0.401)
     assert quaternion_angle_deg(pose.quaternion, tilt.quaternion) == pytest.approx(0.0, abs=1e-9)
 

@@ -155,6 +155,7 @@
         <label><input type="checkbox" :checked="experience.yaw_active" :disabled="busy" @change="toggle('yaw_active', $event.target.checked)" /> {{ $t('compensation.channelYaw') }}</label>
       </div>
       <p>{{ $t('compensation.globalValue') }}：<span class="mono">{{ fmt(experience.global_mm) }}</span></p>
+      <p>{{ $t('compensation.toolPushValue') }}：<span class="mono">{{ fmtTool(experience.tool_push_mm) }}</span></p>
       <table v-if="trayRows.length">
         <thead><tr><th>{{ $t('compensation.tray') }}</th><th>{{ $t('compensation.residual') }}</th></tr></thead>
         <tbody>
@@ -214,6 +215,11 @@ function colorName(key) {
 function fmt(mm) {
   if (!Array.isArray(mm)) return '—'
   return `x ${mm[0].toFixed(2)} / y ${mm[1].toFixed(2)} mm, yaw ${mm[2].toFixed(2)}°`
+}
+
+function fmtTool(mm) {
+  if (!mm || typeof mm.forward_mm !== 'number' || typeof mm.left_mm !== 'number') return '—'
+  return `forward ${mm.forward_mm.toFixed(2)} / left ${mm.left_mm.toFixed(2)} mm`
 }
 
 function signed(value, unit = '') {
