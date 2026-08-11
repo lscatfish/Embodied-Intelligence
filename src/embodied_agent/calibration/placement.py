@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 import numpy as np
 
-from embodied_agent.atomic_io import write_json
+from embodied_agent.atomic_io import write_json, write_json_verified
 from embodied_agent.robot.pose import RobotPose
 
 SCHEMA_VERSION = 1
@@ -263,6 +263,36 @@ class PlacementCorrectionStore:
         self.evidence_dir = self.root / "evidence"
         self.settings_path = self.root / "settings.json"
         self.session_marker_path = self.root / "session.json"
+        self.place_height_path = self.root / "place_height.json"
+        self.migration_audit_path = self.root / "migration.json"
+
+    # ─── 放置高度偏移（ADR 0013：ΔT_mean 退出后唯一保留的独立 Z 通道） ───
+
+    def save_place_height_offset(self, offset_m: float) -> None:
+        """落盘放置高度偏移（米，世界系，正 = 抬高）；写后校验。"""
+        if not math.isfinite(offset_m):
+            raise ValueError("放置高度偏移必须是有限数")
+        write_json_verified(
+            self.place_height_path,
+            {"schema_version": SCHEMA_VERSION, "height_offset_m": float(offset_m)},
+            error_message="放置高度偏移写后校验失败",
+        )
+
+    def load_place_height_offset(self) -> float:
+        """读取放置高度偏移；未设置返回 0.0。"""
+        if not self.place_height_path.exists():
+            return 0.0
+        data = json.loads(self.place_height_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION:
+            raise ValueError("不支持的放置高度偏移格式")
+        return float(data["height_offset_m"])
+
+    def save_migration_audit(self, audit: dict[str, Any]) -> None:
+        """落盘 ΔT_mean 折算迁移审计（issue #331，ADR 0013）。"""
+        write_json(
+            self.migration_audit_path,
+            {"schema_version": SCHEMA_VERSION, "migrated_at": datetime.now().isoformat(), **audit},
+        )
 
     def save_sample(self, sample: PlacementSample) -> None:
         path = self.samples_dir / f"{sample.id}.json"

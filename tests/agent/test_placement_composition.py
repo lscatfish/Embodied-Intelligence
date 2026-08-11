@@ -35,16 +35,16 @@ def test_identity_stack_matches_raw_target() -> None:
     assert (composed.x, composed.y, composed.z) == pytest.approx((0.4, 0.2, 0.05))
 
 
-def test_stack_applies_local_corrections_before_world_yaw() -> None:
+def test_stack_applies_yaw_then_push_then_height() -> None:
     stack = PlacementCorrectionStack(
-        placement_correction=RigidCorrection(translation=(0.001, 0.0, 0.0)),
+        place_height_offset_m=0.001,
         learned_yaw_deg=1.5,
         board_yaw_deg=0.5,
     )
 
     pose = compose_place_pose(_target(), stack)
 
-    assert (pose.x, pose.y, pose.z) == pytest.approx((0.401, 0.2, 0.05))
+    assert (pose.x, pose.y, pose.z) == pytest.approx((0.4, 0.2, 0.051))
     delta_deg = math.degrees(
         2.0 * math.acos(abs(sum(a * b for a, b in zip(pose.quaternion, (1.0, 0.0, 0.0, 0.0), strict=True))))
     )
@@ -108,26 +108,28 @@ def test_tool_push_xy_follows_safe_minus_one_degree_not_unfolded_board_angle() -
     assert (pose.x, pose.y) == pytest.approx((expected_x, expected_y), abs=1e-12)
 
 
-def test_without_compensation_keeps_verticality_and_placement_layers() -> None:
+def test_without_compensation_keeps_verticality_height_and_tool_tip() -> None:
+    """剥离经验层（学习 yaw/板 yaw/工具推压）时保留垂直度、高度偏移与工具几何。"""
     tilt = RigidCorrection(quaternion=rpy_to_quaternion(math.radians(1.0), 0.0, 0.0))
-    placement = RigidCorrection(translation=(0.001, 0.0, 0.0))
     stack = PlacementCorrectionStack(
         verticality_correction=tilt,
-        placement_correction=placement,
+        place_height_offset_m=0.001,
         learned_yaw_deg=1.5,
         board_yaw_deg=0.5,
         tool_push_correction=ToolPushCorrection(forward_m=0.003),
+        tool_tip=(0.008, -0.005, -0.158),
     )
 
     reduced = stack.without_compensation()
     pose = compose_place_pose(_target(), reduced)
 
     assert reduced.verticality_correction is tilt
-    assert reduced.placement_correction is placement
+    assert reduced.place_height_offset_m == pytest.approx(0.001)
+    assert reduced.tool_tip == (0.008, -0.005, -0.158)
     assert reduced.learned_yaw_deg == 0.0
     assert reduced.board_yaw_deg == 0.0
     assert reduced.tool_push_correction == ToolPushCorrection()
-    assert pose.x == pytest.approx(0.401)
+    assert pose.z == pytest.approx(0.051)
     assert quaternion_angle_deg(pose.quaternion, tilt.quaternion) == pytest.approx(0.0, abs=1e-9)
 
 

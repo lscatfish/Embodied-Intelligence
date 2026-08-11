@@ -269,16 +269,16 @@ class RobotService:
         return compose_raw_place_pose(target, stack.verticality_correction)
 
     def compute_place_target(self, target: PickTarget) -> RobotPose:
-        """以 ``T_raw * ΔT_mean`` 合成正式放置位姿。"""
+        """合成无经验补偿的放置位姿（垂直度 + 高度偏移，ADR 0013）。"""
         stack = self._placement_correction_stack_provider(None).without_compensation()
         return compose_place_pose(target, stack)
 
     def compute_place_target_for_tray(self, target: PickTarget, tray_key: str | None = None) -> RobotPose:
-        """三层串联合成：``T_raw ∘ ΔT_mean ∘ ΔC_A ∘ ΔC_B(tray_key)``（issue #265）。
+        """完整校正栈合成：垂直度 ∘ 世界 yaw（学习+板）∘ 工具推压 XY ∘ 高度偏移（ADR 0013）。
 
-        补偿 provider 返回世界系偏差 (ΔC_A, ΔC_B)；在合成点直接世界系施加
-        （apply_world_compensation，issue #272：施加与视觉测量同系，yaw 绕世界 z
-        左乘——旧法兰局部最右乘在放置姿态 z 反平行下符号反转，正反馈发散）。
+        世界 yaw 绕世界 z 左乘（apply_world_compensation，issue #272：施加与视觉
+        测量同系——旧法兰局部最右乘在放置姿态 z 反平行下符号反转，正反馈发散）；
+        工具推压按最终姿态的工具 X 水平朝向换系（issue #328）。
         provider 未注入或 tray_key 缺省时退化为 compute_place_target（零行为差异）。
         """
         stack = self._placement_correction_stack_provider(tray_key)
