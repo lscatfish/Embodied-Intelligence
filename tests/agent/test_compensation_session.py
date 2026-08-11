@@ -13,6 +13,7 @@ from embodied_agent.calibration.board_pose import BoardTransform, SlotObservatio
 from embodied_agent.calibration.compensation import (
     SharedYawEstimator,
     ToolPushCorrection,
+    apply_world_compensation,
     wrap_yaw_deviation_deg,
 )
 from embodied_agent.calibration.compensation_session import (
@@ -22,7 +23,7 @@ from embodied_agent.calibration.compensation_session import (
     render_session_report,
 )
 from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
-from embodied_agent.calibration.placement import _rotate_vector
+from embodied_agent.calibration.placement import _quaternion_multiply, _rotate_vector, quaternion_angle_deg
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.placement_composition import (
     PlacementCorrectionStack,
@@ -63,14 +64,21 @@ class FakeRobot:
     收敛测试会直接经过同一 compose_place_pose 实现。
     """
 
-    def __init__(self):
+    def __init__(self, *, tracking_yaw_offset_deg: float = 0.0):
         self.released = False
         self.stack_provider = lambda _tray_key: PlacementCorrectionStack()
         self.applied = (0.0, 0.0, 0.0)
         self.last_commanded_pose = None
+        # 命令≠执行的跟踪差旋钮（ADR 0013 数据纪律）：>0 时放置后 GETPOSE 返回
+        # 命令位姿叠加世界系 yaw 偏移的执行侧位姿
+        self.tracking_yaw_offset_deg = tracking_yaw_offset_deg
 
     async def get_pose(self):
-        return CAPTURE
+        if self.last_commanded_pose is None:
+            return CAPTURE
+        return apply_world_compensation(
+            self.last_commanded_pose, dx_m=0.0, dy_m=0.0, yaw_deg=self.tracking_yaw_offset_deg
+        )
 
     async def probe(self):
         return True
@@ -384,6 +392,43 @@ class TestLearnSession:
         assert sample["tray_angle_deg"] == pytest.approx(TRAY_ANGLE)
         assert sample["deviation"]["yaw_err_deg"] == pytest.approx(BLOCK_ANGLE + EXEC_ROTATION_DEG - TRAY_ANGLE)
         assert sample["deviation"]["transport_rotation_deg"] == pytest.approx(EXEC_ROTATION_DEG)
+
+    @pytest.mark.asyncio
+    async def test_learning_heading_uses_executed_not_commanded_pose(self, tmp_path, config):
+        """ADR 0013 数据纪律：入账朝向取放置后实测法兰位姿；命令≠执行时可区分且全角度落盘。"""
+        motion = FakeMotion()
+        image = tmp_path / "capture.jpg"
+        image.write_bytes(b"fake-image")
+        robot = FakeRobot(tracking_yaw_offset_deg=1.5)
+        service = _wire(
+            PlacementCompensationService(
+                robot=robot,
+                catalog=FakeCatalog(),
+                store=PlacementCompensationStore(calibration_root=tmp_path / "calib"),
+                config=config,
+                motion=FakeMotionManager(motion),
+                is_task_busy=lambda: False,
+                vision=FakeVision(image_path=image, motion=motion),
+            )
+        )
+
+        await service.start(**_start_kwargs(rounds=1))
+
+        for sample in (s for s in service._samples if s["status"] == "ok"):
+            executed_pose = RobotPose(
+                **{name: sample["executed"]["pose"][name] for name in ("x", "y", "z", "qw", "qx", "qy", "qz")}
+            )
+            # 执行位姿 = 命令位姿叠加注入的跟踪差（世界系左乘 Rz(1.5°)）
+            commanded_q = tuple(sample["commanded"]["pose"][k] for k in ("qw", "qx", "qy", "qz"))
+            expected_q = _quaternion_multiply(rpy_to_quaternion(0.0, 0.0, math.radians(1.5)), commanded_q)
+            assert quaternion_angle_deg(executed_pose.quaternion, expected_q) == pytest.approx(0.0, abs=1e-9)
+            # 入账朝向必须等于实测位姿的朝向，不是命令位姿的
+            assert sample["tool_push_increment"]["heading_deg"] == pytest.approx(
+                _world_heading_deg(executed_pose), abs=1e-9
+            )
+            assert sample["yaw_chain"]["executed_place_yaw_deg"] != pytest.approx(
+                sample["yaw_chain"]["commanded_place_yaw_deg"], abs=1e-3
+            )
 
     @pytest.mark.asyncio
     async def test_tool_push_generalizes_across_trays_positions_and_wrap90_headings(self, tmp_path, config):
