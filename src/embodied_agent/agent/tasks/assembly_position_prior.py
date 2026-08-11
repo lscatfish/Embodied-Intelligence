@@ -111,7 +111,14 @@ class AssemblyPositionPriorBuilder:
         """
         ctx = self._ctx
         tray_colors = {to_zh(task.target_color) for task in tasks} if tasks else set(ZH_TO_EN)
-        station = DEFAULT_TRAY_MAPPING_STATION if stations is None else _first_tray_station(stations)
+        if stations is None:
+            station: MappingStation | None = DEFAULT_TRAY_MAPPING_STATION
+        else:
+            # 注入站位过同一份过滤纪律（#187 零四元数拒往底线，防走 (0,0,0) 撞基座）
+            eligible, skipped = eligible_stations(stations, ctx.robot.waypoint_pose)
+            for skipped_station, reason in skipped:
+                ctx.log("agent", "mapping_skip_station", f"站位 {skipped_station.waypoint} {reason},跳过")
+            station = _first_tray_station(eligible)
         if station is None:
             ctx.log("agent", "mapping_skip_invalid", "站位清单中没有槽侧建档站位,跳过建档")
             return
@@ -128,7 +135,9 @@ class AssemblyPositionPriorBuilder:
             return
         ctx.log("agent", "mapping_start", f"开始槽位建档(站位 {station.waypoint})")
         await self._goto_obs(station.waypoint, motion=motion)
+        ctx.check_cancel()
         pose = await ctx.robot.get_pose()
+        ctx.check_cancel()
         with image_stage_scope(ctx.vision, TaskImageStage("tray_mapping")):
             found = await ctx.vision.detect_trays_multi(colors, pose, waypoint=owner)
         for color in colors:

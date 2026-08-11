@@ -14,7 +14,10 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from embodied_agent.agent.tasks.assembly_position_prior import MappingStation
+from embodied_agent.agent.tasks.assembly_position_prior import (
+    DEFAULT_TRAY_MAPPING_STATION,
+    MappingStation,
+)
 from embodied_agent.agent.workspace import BoardFollowAction, WorkspaceObject
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
 from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP
@@ -26,9 +29,8 @@ if TYPE_CHECKING:
     from embodied_agent.agent.context import AgentContext
     from embodied_agent.vision.service import VisionSelectionResult
 
-_TARGET_WAYPOINT = "target_area_obs"
-# 主观察位站位(resolve 的默认观测站位;与建图主站位同一物理点位)
-_DEFAULT_TARGET_STATION = MappingStation(_TARGET_WAYPOINT, _TARGET_WAYPOINT, "tray")
+# 主观察位站位(resolve 的默认观测站位;与建图主站位同一定义,单一事实来源)
+_DEFAULT_TARGET_STATION = DEFAULT_TRAY_MAPPING_STATION
 
 
 @dataclass(frozen=True)

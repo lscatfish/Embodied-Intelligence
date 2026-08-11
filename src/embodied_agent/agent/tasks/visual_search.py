@@ -61,13 +61,8 @@ class VisualSearcher:
         for station in self._stations("block"):
             ctx.check_cancel()
             await motion.sample_source_prior(station.waypoint)
-            block = await self._find_block_at(station, color)
+            block = await self._shoot_with_retry(station, lambda: self._find_block_at(station, color))
             if block is None:
-                ctx.log("agent", "search_retry", f"站位 {station.waypoint} 空检出,{_RETRY_DELAY_S:.0f}s 后原地重拍")
-                await asyncio.sleep(_RETRY_DELAY_S)
-                block = await self._find_block_at(station, color)
-            if block is None:
-                ctx.log("agent", "search_station_empty", f"站位 {station.waypoint} 未覆盖 {color}")
                 continue
             ctx.workspace.set_preferred_station("source", (station.waypoint, station.calibration_owner))
             ctx.log("agent", "search_found", f"站位 {station.waypoint} 找到{color}方块,记为源区首选观察位")
@@ -92,13 +87,8 @@ class VisualSearcher:
         for station in self._stations("tray"):
             ctx.check_cancel()
             await motion.sample_target_prior(station.waypoint)
-            board = await follower.observe_board_at(station)
-            if not board.pool:
-                ctx.log("agent", "search_retry", f"站位 {station.waypoint} 空检出,{_RETRY_DELAY_S:.0f}s 后原地重拍")
-                await asyncio.sleep(_RETRY_DELAY_S)
-                board = await follower.observe_board_at(station)
-            if not board.pool:
-                ctx.log("agent", "search_station_empty", f"站位 {station.waypoint} 无槽观测")
+            board = await self._shoot_with_retry(station, lambda: self._observe_nonempty(follower, station))
+            if board is None:
                 continue
             self._merge_pool(pool, board.pool, station)
             if tray is None and target_color in board.trays:
@@ -113,6 +103,26 @@ class VisualSearcher:
         return BoardSearchResult(tray=tray, observed=pool)
 
     # ─── 内部 ───
+
+    async def _shoot_with_retry(self, station: MappingStation, shoot):
+        """单站位观测纪律：空检出原地等 ~1s 重拍一次（裁判手瞬挡的一次性时序重试，
+        非兜底嵌套）；仍空记未覆盖返 None。shoot 为返回结果或 None 的观测闭包。"""
+        ctx = self._ctx
+        result = await shoot()
+        if result is not None:
+            return result
+        ctx.log("agent", "search_retry", f"站位 {station.waypoint} 空检出,{_RETRY_DELAY_S:.0f}s 后原地重拍")
+        await asyncio.sleep(_RETRY_DELAY_S)
+        result = await shoot()
+        if result is None:
+            ctx.log("agent", "search_station_empty", f"站位 {station.waypoint} 未覆盖")
+        return result
+
+    @staticmethod
+    async def _observe_nonempty(follower, station: MappingStation):
+        """全板观测收敛为「池空 = None」（与块侧 None 语义同构，共用重拍纪律）。"""
+        board = await follower.observe_board_at(station)
+        return board if board.pool else None
 
     def _stations(self, kind: Literal["block", "tray"]) -> list[MappingStation]:
         """本区有效站位（未示教跳过/重复去重，与建图同一份过滤纪律）。"""
@@ -142,7 +152,9 @@ class VisualSearcher:
             await ctx.robot.light(False)
         return result.selected
 
-    def _merge_pool(self, pool: dict[str, SlotObservation], fresh: dict[str, SlotObservation], station) -> None:
+    def _merge_pool(
+        self, pool: dict[str, SlotObservation], fresh: dict[str, SlotObservation], station: MappingStation
+    ) -> None:
         """同色跨帧最新胜:≤20mm 视为同一槽的重复测量(覆盖为新值);>20mm 判冲突,
         最新帧胜、旧观测退役,冲突落日志不报警(ADR 0014:任何早期观测都不是最终真相)。"""
         for key, obs in fresh.items():

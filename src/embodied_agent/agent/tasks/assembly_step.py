@@ -17,6 +17,7 @@ from enum import Enum
 from typing import Literal
 
 from embodied_agent.agent.context import AgentContext
+from embodied_agent.agent.tasks.assembly_position_prior import DEFAULT_TRAY_MAPPING_STATION
 from embodied_agent.agent.workspace import BoardFollowAction, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.colors import to_en, to_zh
@@ -27,10 +28,11 @@ from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
 # （与建图站位去重 _STATION_DEDUP_M 同口径）
 _OBS_SKIP_TOLERANCE_M = 0.02
 
-# 各区缺省观察位（示教点位, 标定属主）；首选观察位（issue #341）未设置时的回落
+# 各区缺省观察位（示教点位, 标定属主）；首选观察位（issue #341）未设置时的回落；
+# 目标区与建图主站位同一定义（单一事实来源），源区主观察位无其他消费者就地定义
 _DEFAULT_STATIONS: dict[str, tuple[str, str]] = {
     "source": ("source_area_obs", "source_area_obs"),
-    "target": ("target_area_obs", "target_area_obs"),
+    "target": (DEFAULT_TRAY_MAPPING_STATION.waypoint, DEFAULT_TRAY_MAPPING_STATION.calibration_owner),
 }
 
 
@@ -198,7 +200,7 @@ class AssemblyStepExecutor:
                     color,
                     pose,
                     waypoint=self._obs_station("source")[1],
-                    hint_xy=self._prior_hint(WorkspaceObject.block(color)),
+                    # 块侧无模型（ADR 0014）：无 hint 可传，每次现拍现找
                     exclude_near=list(ctx.workspace.placed_exclusions()),
                 )
         finally:
@@ -253,7 +255,7 @@ class AssemblyStepExecutor:
         await self._goto_obs(waypoint, move)
 
     def _prior_hint(self, obj: WorkspaceObject) -> tuple[float, float] | None:
-        """建图先验作消歧 hint(清单形状,现行实现恰为 0 或 1 个)。"""
+        """槽侧建图先验作消歧 hint（清单形状，现行实现恰为 0 或 1 个）。"""
         priors = self._ctx.workspace.prior_positions(obj)
         return priors[0] if priors else None
 
