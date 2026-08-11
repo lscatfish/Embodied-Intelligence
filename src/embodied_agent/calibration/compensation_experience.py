@@ -46,7 +46,7 @@ class CompensationExperience:
         *,
         yaw_measured: bool,
         fingerprints: Mapping[str, str],
-        tool_push_increment: ToolPushCorrection | None = None,
+        tool_push_increment: ToolPushCorrection,
     ) -> tuple[bool, ExperienceState]:
         """学习入账：喂「残差负值」修正增量，绑定会话锁定的标定指纹。
 
@@ -57,14 +57,9 @@ class CompensationExperience:
 
         def prepare(state: ExperienceState) -> ExperienceState:
             nonlocal accepted
-            # 旧调用方未提供朝向系增量时仅作兼容：把 dx/dy 视为已经在朝向系，
-            # 生产会话始终显式传入 tool_push_increment。
-            push_increment = tool_push_increment or ToolPushCorrection(deviation.dx_m, deviation.dy_m)
-            estimator_deviation = (
-                deviation if tool_push_increment is None else CompensationDeviation(yaw_deg=deviation.yaw_deg)
-            )
+            estimator_deviation = CompensationDeviation(yaw_deg=deviation.yaw_deg)
             estimator, yaw_accepted = state.estimator.observed(tray_key, estimator_deviation, yaw_measured=yaw_measured)
-            tool_push_estimator, push_accepted = state.tool_push_estimator.observed(push_increment)
+            tool_push_estimator, push_accepted = state.tool_push_estimator.observed(tool_push_increment)
             accepted = yaw_accepted and push_accepted
             checkpoint = state.for_session_checkpoint(fingerprints)
             if not accepted:

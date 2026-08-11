@@ -1,7 +1,7 @@
-"""放置自动补偿校正存储层：双层经验、会话样本与恢复标记的原子持久化（issue #265）。
+"""放置自动补偿存储层：独立 yaw、工具推压、板位姿与会话恢复状态。
 
 目录结构（runtime_config/calibration/placement_compensation/）：
-- experience.json      双层经验 + 启停标记 + 采集时标定指纹（原子写，写后校验）
+- experience.json      yaw + 工具推压 + 板位姿 + 启停标记 + 标定指纹（原子写，写后校验）
 - sessions/<时间戳>/   会话落盘：samples.json（全特征样本）+ 复检照片
 - session.json         崩溃恢复标记（重启后提示人工恢复，不自动续跑）
 """
@@ -34,7 +34,7 @@ COMPENSATION_SCHEMA_VERSION = 5
 # - v2：yaw 施加方向实锤反转（issue #272，法兰局部最右乘在 z 反平行下符号翻转，
 #   学习闭环正反馈发散），v2 经验值全部不可信。
 # v3/v4 的 XY 是按托盘聚合的世界系总量，缺少历史实际工具朝向，不能无损迁移为
-# issue #328 的工具朝向系向量；与 v1/v2 一样加载即备份清空，不进新反馈回路。
+# issue #328 的工具朝向系向量。v3 全量清空；v4 只保留独立的板锚点与累计真实转角。
 LEGACY_SCHEMA_VERSIONS = (1, 2, 3, 4)
 _SCHEMA_VERSIONS_READABLE = (COMPENSATION_SCHEMA_VERSION,)
 
@@ -193,16 +193,27 @@ class PlacementCompensationStore:
     def load_state(self) -> ExperienceState:
         """读取经验快照；文件缺失返回空态，格式/版本错误显式报错。
 
-        v1-v4 旧经验自动备份到 experience.v<N>.*.bak 并返回空态：v1/v2 的 yaw
-        已实锤污染；v3/v4 的世界系 XY 缺少历史工具朝向，不能猜测迁移到工具系。
+        v1-v3 旧经验备份清空。v4 同样备份并清空旧 yaw/世界系 XY 反馈经验，但把
+        与工具经验独立的板锚点、累计真实转角、指纹和安全开关持久化为 v5。
         """
         if not self.experience_path.exists():
             return ExperienceState.empty()
         data = json.loads(self.experience_path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and data.get("schema_version") in LEGACY_SCHEMA_VERSIONS:
+            schema_version = int(data["schema_version"])
             backup = self.experience_path.with_name(
-                f"experience.v{data['schema_version']}.{datetime.now().strftime('%Y%m%d_%H%M%S')}.bak"
+                f"experience.v{schema_version}.{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.bak"
             )
+            if schema_version == 4:
+                legacy_state = ExperienceState.from_payload(data)
+                migrated = replace(
+                    legacy_state,
+                    estimator=CompensationEstimator(),
+                    tool_push_estimator=ToolPushEstimator(),
+                )
+                shutil.copyfile(self.experience_path, backup)
+                self.save_state(migrated)
+                return migrated
             self.experience_path.replace(backup)
             return ExperienceState.empty()
         if not isinstance(data, dict) or data.get("schema_version") not in _SCHEMA_VERSIONS_READABLE:

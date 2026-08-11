@@ -1,9 +1,9 @@
 """放置自动补偿校正会话：六块双模式（学习/验证）闭环（issue #265）。
 
 一轮 = 6 块全放（随机块→托盘双射），每放一块回目标观察位复检：
-- 学习模式：偏差（取负号 = 应施加的修正量）递推进双层经验，下一块立即生效；
+- 学习模式：世界偏差反旋到最终工具朝向系，递进共享工具推压与独立 yaw，下一块立即生效；
 - 验证模式：经验冻结，只出偏差报告（逐块 <0.4mm 且均值 <0.3mm 为验收线）。
-轮间暂停等人工把块摆回源区。生产装配对本服务经验只读消费（provider 注入）。
+轮间暂停等人工把块摆回源区。生产装配只读消费 `correction_snapshot()` 完整快照。
 
 yaw 误差口径（issue #268）：块-框相对角 = 复检块角 − 放前现测的托盘框角（底板层规范角，
 托盘不动故跨复检有效）。旧口径「复检角 − 抓取角」是搬运旋转（含故意执行的转正动作），
@@ -235,11 +235,6 @@ class PlacementCompensationService:
             tool_push_correction=tool_push,
         )
 
-    def compensation_provider(self, tray_key: str | None) -> tuple[CompensationDeviation, CompensationDeviation]:
-        """兼容旧调用方的世界 yaw 二元组；新代码应读取 ``correction_snapshot``。"""
-        snapshot = self.correction_snapshot(tray_key)
-        return (snapshot.global_deviation, snapshot.tray_deviation)
-
     # ─── 板位姿跟随（issue #273，ADR 0011） ───
 
     @property
@@ -257,7 +252,7 @@ class PlacementCompensationService:
     async def apply_board_follow(
         self, transform: BoardTransform, observed_anchor: dict[str, SlotObservation]
     ) -> ExperienceState:
-        """板位姿跟随：残差按真实 Δθ 旋转、yaw 偏移累计、锚点更新；持久化 + 审计日志。"""
+        """板位姿跟随：累计板真实转角并更新锚点，不旋转工具推压经验。"""
         before = self._experience.current
         new_state = await self._experience.apply_board_follow(transform, observed_anchor)
         self._log(
@@ -899,7 +894,10 @@ class PlacementCompensationService:
                     key: [0.0, 0.0, dev.yaw_deg]
                     for key, dev in ((key, estimator.tray_deviation(key)) for key in estimator.to_dict()["trays"])
                 },
-                "tool_push_mm": [tool_push.forward_m * 1000.0, tool_push.left_m * 1000.0],
+                "tool_push_mm": {
+                    "forward_mm": tool_push.forward_m * 1000.0,
+                    "left_mm": tool_push.left_m * 1000.0,
+                },
             },
         }
 
