@@ -434,10 +434,11 @@ def serve() -> None:
     from embodied_agent.calibration.compensation_session import PlacementCompensationService
     from embodied_agent.calibration.compensation_store import PlacementCompensationStore
 
+    compensation_store = PlacementCompensationStore()
     placement_compensation = PlacementCompensationService(
         robot=robot_service,
         catalog=homography_catalog,
-        store=PlacementCompensationStore(),
+        store=compensation_store,
         config=config,
         motion=motion_manager,
         is_task_busy=lambda: gui.get_state() != "idle",
@@ -447,6 +448,26 @@ def serve() -> None:
         verticality_store=verticality_store,
         logger=gui.logger,
     )
+
+    # ΔT_mean 折算迁移（issue #331 切片 1，ADR 0013）：启动时一次性把存量人工六自由度
+    # 折算进垂直度/共享 yaw/工具推压/高度偏移四个 owner。必须在垂直度服务构建之前
+    # （其构造函数缓存 ΔR），迁移后刷新两个校正服务的快照。
+    from embodied_agent.calibration.placement_migration import run_placement_migration
+
+    migration_audit = run_placement_migration(
+        placement_store=placement_store,
+        verticality_store=verticality_store,
+        compensation_store=compensation_store,
+        catalog=homography_catalog,
+    )
+    if migration_audit is not None:
+        gui.logger.log(
+            "placement_migration",
+            "migration_applied",
+            f"ΔT_mean 已折算迁移（ADR 0013）：{migration_audit['plan']}",
+        )
+        placement_correction.refresh_current_correction()
+        placement_compensation.refresh_state()
 
     # 任务二工作区 aggregate(issue #311):台面模型的唯一 owner——建图先验、占用/已放、
     # 候选排除、板跟随裁决与「补偿持久化成功后才发布新先验」的提交顺序
@@ -481,7 +502,7 @@ def serve() -> None:
         snapshot = placement_compensation.correction_snapshot(tray_key)
         return PlacementCorrectionStack(
             verticality_correction=verticality.current_correction() or RigidCorrection(),
-            placement_correction=placement_correction.current_correction(),
+            place_height_offset_m=placement_correction.place_height_offset(),
             learned_yaw_deg=snapshot.learned_yaw_deg,
             board_yaw_deg=snapshot.board_yaw_deg,
             tool_push_correction=snapshot.tool_push_correction,

@@ -11,11 +11,16 @@ from embodied_agent.robot.pose import PickTarget, RobotPose, rpy_to_quaternion
 
 @dataclass(frozen=True)
 class PlacementCorrectionStack:
-    """一次放置使用的完整校正栈，字段顺序即施加顺序。"""
+    """一次放置使用的完整校正栈，字段顺序即施加顺序。
+
+    ADR 0013：人工六自由度 ΔT_mean 已退出生产热路（存量折算进垂直度/共享 yaw/
+    工具推压/高度偏移四个 owner），本栈不再携带该层。
+    """
 
     verticality_correction: RigidCorrection = field(default_factory=RigidCorrection)
-    placement_correction: RigidCorrection = field(default_factory=RigidCorrection)
-    # 共享学习 yaw（v6 单层，ADR 0013）与板安全 yaw（wrap90 折叠后的板位姿事实），
+    # 放置高度偏移（ADR 0013）：ΔT_mean 唯一保留的独立 Z 通道，世界系直接加到最后
+    place_height_offset_m: float = 0.0
+    # 共享学习 yaw（v6 单层）与板安全 yaw（wrap90 折叠后的板位姿事实），
     # 均为世界系左乘；两者同为绕世界 Z 旋转，可交换可合并
     learned_yaw_deg: float = 0.0
     board_yaw_deg: float = 0.0
@@ -24,10 +29,10 @@ class PlacementCorrectionStack:
     tool_tip: tuple[float, float, float] | None = None
 
     def without_compensation(self) -> PlacementCorrectionStack:
-        """保留垂直度、人工放置校正与工具几何，显式关闭学习 yaw 与工具推压补偿。"""
+        """保留垂直度、高度偏移与工具几何，显式关闭学习 yaw 与工具推压经验。"""
         return PlacementCorrectionStack(
             verticality_correction=self.verticality_correction,
-            placement_correction=self.placement_correction,
+            place_height_offset_m=self.place_height_offset_m,
             tool_tip=self.tool_tip,
         )
 
@@ -49,18 +54,28 @@ def compose_raw_place_pose(target: PickTarget, verticality_correction: RigidCorr
 
 
 def compose_place_pose(target: PickTarget, stack: PlacementCorrectionStack) -> RobotPose:
-    """按局部校正、世界 yaw、工具推压 XY 顺序合成最终放置位姿。
+    """按局部校正、世界 yaw、工具推压 XY、高度偏移顺序合成最终放置位姿。
 
-    前两层是法兰局部系刚体校正，使用右乘；学习 yaw 与板安全 yaw 同为世界系左乘，
+    垂直度是法兰局部系刚体校正，使用右乘；学习 yaw 与板安全 yaw 同为世界系左乘，
     合并一次施加。工具推压补偿最后读取已完成所有 yaw 修正的姿态，再从放置朝向系
     转换为世界 XY，保证 wrap90 等价分支与真实推压方向一致（issue #328）。
+    高度偏移是世界系标量，与姿态解耦，最后直接加（ADR 0013）。
     """
     pose = compose_raw_place_pose(target, stack.verticality_correction)
-    pose = apply_correction(pose, stack.placement_correction)
     yaw_deg = stack.board_yaw_deg + stack.learned_yaw_deg
     if yaw_deg != 0.0:
         pose = apply_world_compensation(pose, dx_m=0.0, dy_m=0.0, yaw_deg=yaw_deg)
     if stack.tool_push_correction.magnitude_m() > 0.0:
         dx_m, dy_m = stack.tool_push_correction.to_world_xy(pose.quaternion)
         pose = apply_world_compensation(pose, dx_m=dx_m, dy_m=dy_m, yaw_deg=0.0)
+    if stack.place_height_offset_m != 0.0:
+        pose = RobotPose(
+            x=pose.x,
+            y=pose.y,
+            z=pose.z + stack.place_height_offset_m,
+            qw=pose.qw,
+            qx=pose.qx,
+            qy=pose.qy,
+            qz=pose.qz,
+        )
     return pose

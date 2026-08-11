@@ -51,20 +51,21 @@ def _build_correction_provider(robot, catalog_root=None):
         raise PlaceVerifySessionError(f"三类默认标定未全部就绪，ΔT_mean 指纹绑定失败: {exc}") from exc
     store = PlacementCorrectionStore()
     placement_correction = store.current_correction(fingerprints)
+    place_height_offset = store.load_place_height_offset()
 
     comp_state = PlacementCompensationStore().load_state()
     comp_bound = comp_state.is_bound_to(fingerprints)
 
     def _correction_stack(tray_key):
         if not comp_bound or not tray_key:
-            return PlacementCorrectionStack(placement_correction=placement_correction)
+            return PlacementCorrectionStack(place_height_offset_m=place_height_offset)
         # 与生产 provider 同口径（v6 单层共享 yaw，ADR 0013）：共享学习 yaw 与板安全
         # yaw 随 yaw 通道安全阀一并关闭；工具推压随 XY 通道关闭
         learned_yaw = comp_state.estimator.yaw_deg if comp_state.yaw_active else 0.0
         board_yaw = comp_state.board_yaw_deviation().yaw_deg if comp_state.yaw_active else 0.0
         tool_push = comp_state.tool_push_estimator.correction if comp_state.xy_active else ToolPushCorrection()
         return PlacementCorrectionStack(
-            placement_correction=placement_correction,
+            place_height_offset_m=place_height_offset,
             learned_yaw_deg=learned_yaw,
             board_yaw_deg=board_yaw,
             tool_push_correction=tool_push,
