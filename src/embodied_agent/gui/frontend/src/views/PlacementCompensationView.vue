@@ -218,8 +218,8 @@ function fmt(mm) {
 }
 
 function fmtTool(mm) {
-  if (!Array.isArray(mm)) return '—'
-  return `forward ${mm[0].toFixed(2)} / left ${mm[1].toFixed(2)} mm`
+  if (!mm || typeof mm.forward_mm !== 'number' || typeof mm.left_mm !== 'number') return '—'
+  return `forward ${mm.forward_mm.toFixed(2)} / left ${mm.left_mm.toFixed(2)} mm`
 }
 
 function signed(value, unit = '') {
