@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 import pytest
@@ -82,7 +82,7 @@ class TestNoSdkRetry:
             def log_message(self, *args):  # 静默，避免污染测试输出
                 pass
 
-        server = HTTPServer(("127.0.0.1", 0), _Always500)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Always500)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         client = None
