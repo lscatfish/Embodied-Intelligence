@@ -121,9 +121,7 @@ def test_opening_recap_sets_total_from_step_count():
     service = TaskImagePresentationService(lambda *_: None)
     service.begin_session("task2")
 
-    service.observe_log(
-        {"module": "agent", "action": "recap", "data": "识别完成，我将执行以下装配指令，共 6 步。"}
-    )
+    service.observe_log({"module": "agent", "action": "recap", "data": "识别完成，我将执行以下装配指令，共 6 步。"})
     assert service.snapshot()["session"]["activity"]["total"] == 6
 
     service.observe_log({"module": "agent", "action": "pick_place", "data": "第1步: 红→黄"})
