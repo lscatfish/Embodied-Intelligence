@@ -25,7 +25,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_e2e_replay import (  # noqa: E402
     DATASET,
     EXPECTED_PLACED,
-    _lm_studio_up,
     build_replay_stack,
     load_replay_pool,
 )
@@ -33,7 +32,7 @@ from test_e2e_replay import (  # noqa: E402
 from embodied_agent.agent.orchestrator import AgentOrchestrator  # noqa: E402
 
 pytestmark = [
-    pytest.mark.skipif(not _lm_studio_up(), reason="LM Studio 不在线"),
+    pytest.mark.usefixtures("lm_studio_online"),  # LM Studio 探测在执行期（共享 fixture，ADR 0016）
     pytest.mark.skipif(not DATASET.is_dir(), reason="管线测试集缺失"),
 ]
 

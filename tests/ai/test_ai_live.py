@@ -8,7 +8,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from openai import OpenAI
 
 from embodied_agent.ai.client import AIClient
 from embodied_agent.ai.models import AssemblyResult
@@ -21,17 +20,8 @@ _SAMPLE_IMAGE = (
 )
 
 
-def _lm_studio_up() -> bool:
-    try:
-        client = OpenAI(base_url=_CONFIG.ai_base_url, api_key="not-needed", timeout=3.0)
-        return len(client.models.list().data) > 0
-    except Exception:
-        return False
-
-
-pytestmark = [
-    pytest.mark.skipif(not _lm_studio_up(), reason="LM Studio 不在线"),
-]
+# LM Studio 探测在执行期（共享 fixture，ADR 0016），import 期不做真实 HTTP
+pytestmark = [pytest.mark.usefixtures("lm_studio_online")]
 # 图片缺失只跳过图片用例，不连坐纯文本意图用例（曾因此掩盖 intent_task1 失败）
 _IMAGE_SKIP = pytest.mark.skipif(not _SAMPLE_IMAGE.exists(), reason="样例图片缺失")
 
