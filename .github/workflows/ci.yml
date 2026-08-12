@@ -1,21 +1,10 @@
 name: 持续集成
 
 on:
-  push:
-    branches:
-      - building
-    paths-ignore:
-      - "**/*.md"
-      - "**/*.lua"
-      - "docs/**"
   pull_request:
     branches:
       - building
       - main
-    paths-ignore:
-      - "**/*.md"
-      - "**/*.lua"
-      - "docs/**"
   workflow_dispatch:
 
 permissions:
@@ -26,8 +15,53 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: 检测变更范围
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      python: ${{ steps.filter.outputs.python }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: 按路径分类变更
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # 路径归属规则：
+          #   前端目录有变更            → frontend
+          #   本工作流文件变更          → python + frontend
+          #   仅 *.md / *.lua / docs/** → 都不跑（job 跳过，required check 视为通过）
+          #   其余任何变更              → python（兜底宁可多跑，不可漏跑）
+          python=false
+          frontend=false
+          if [ -z "$BASE_SHA" ]; then
+            # workflow_dispatch 无 base，全量跑
+            python=true
+            frontend=true
+          else
+            while IFS= read -r f; do
+              case "$f" in
+                src/embodied_agent/gui/frontend/*) frontend=true ;;
+                .github/workflows/ci.yml) python=true; frontend=true ;;
+                *.md|*.lua|docs/*) ;;
+                *) python=true ;;
+              esac
+            done < <(git diff --name-only "$BASE_SHA"...HEAD)
+          fi
+          echo "python=$python" | tee -a "$GITHUB_OUTPUT"
+          echo "frontend=$frontend" | tee -a "$GITHUB_OUTPUT"
+
   python:
     name: Python 检查与测试
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: windows-latest
     timeout-minutes: 20
 
@@ -63,6 +97,8 @@ jobs:
 
   frontend:
     name: 前端测试与构建
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: windows-latest
     timeout-minutes: 20
     defaults:
