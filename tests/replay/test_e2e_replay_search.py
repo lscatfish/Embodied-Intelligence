@@ -121,6 +121,7 @@ class TestE2EReplaySearchRecovery:
 
         # ── 任务成功 + 6 块全放（搜索恢复后无一步缺失） ──
         assert orch.task2_done is True, f"任务未成功完成，语音留痕: {ctx.speech.spoken}"
+        await ctx.announcer.wait_idle()  # 播报经 Announcer 异步串行播出（issue #340）
         assert all(ctx.workspace.placement_of(block) == tray for block, tray in EXPECTED_PLACED.items())
         assert len(ctx.workspace.placed_exclusions()) == 6
 

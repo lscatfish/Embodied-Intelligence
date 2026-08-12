@@ -7,6 +7,11 @@
 > `ColorRecognitionDebugSession/Task`、`EXECUTING_DEBUG` 状态与编排器内相关分支全部移除，
 > 正式任务一/任务二生命周期不受影响。
 
+> **实现演进说明（2026-08-12，issue #340/#343）**：任务一/任务二的所有业务播报已迁移到
+> `ctx.announcer`（`src/embodied_agent/speech/announcer.Announcer`）。任务二不再使用
+> `create_task` 后台长复述，改为"总起句 + 步首分句"；播报与运动解耦，无"进循环前收口"。
+> 详见 ADR 0015。
+
 > **实现演进说明（2026-07-25）**：当前 Agent 实现为 **asyncio 原生 + 服务对象/任务对象** 架构。本文档按
 > `src/embodied_agent/agent/` 下当前代码重写，不再保留早期同步架构的细节。
 
@@ -38,7 +43,8 @@ class AgentOrchestrator:
 @dataclass
 class AgentContext:
     config: AppConfig
-    speech: object              # SpeechClient
+    speech: object              # SpeechClient（输入侧：唤醒/ASR 回调、连接管理）
+    announcer: AnnouncerProtocol  # Agent 层播报唯一入口（issue #340）
     vision: VisionService
     robot: RobotService
     ai: AIClient
@@ -117,6 +123,10 @@ async def _on_wakeup(self) -> None:
             self._log("agent", "round_reset",
                       "ALL_DONE 后唤醒：开新一轮（完成标记与放置状态已复位）")
         elif self.state != AgentState.IDLE:
+            if self.state in _EXECUTING_STATES:
+                # 任务执行中唤醒（issue #340）：服务端 cancel_on_wakeup 掐在途播报的
+                # agent 侧镜像——清未播队列，防止排队的预告句在唤醒后继续发声
+                await self.ctx.announcer.cancel()
             return
         self.state = AgentState.WAITING
         self._push_state()
@@ -125,7 +135,24 @@ async def _on_wakeup(self) -> None:
 async def handle_text_command(self, text: str) -> None:
     """文字指令入口（语音备用）。IDLE 状态也接受（先切 WAITING 再走同一流程）。"""
     async with self._event_lock:
-        # ... 执行中快速通道见下文 ...
+        if self.state in _EXECUTING_STATES:
+            fuzzy = fuzzy_match(text)
+            if fuzzy == "stop":
+                await self._handle_stop_locked()
+            elif fuzzy == "reset":
+                self._log("agent", "reset", "收到复位指令")
+                task = self._active_task
+                await self._cancel_current_task()
+                # 打断播报（issue #340）：与语音复位同语义，清未播队列 + 掐在途
+                await self.ctx.announcer.cancel()
+                await self._reset_after_agent_event(task)
+                self._active_task = None
+                self._reset_round()
+                self.state = AgentState.IDLE
+                self._push_state()
+            else:
+                self._log("agent", "text_ignored", "任务执行中，忽略非停止/复位文字指令")
+            return
         if self.state == AgentState.ALL_DONE:
             self._reset_round()
         if self.state == AgentState.IDLE:
@@ -246,6 +273,9 @@ async def _handle_stop_locked(self) -> None:
     """停止所有工作，机器人复位（需在 _event_lock 内调用）。"""
     self._log("agent", "stop", "收到停止指令")
     await self._cancel_current_task()
+    # 打断播报（issue #340）：清空未播队列 + 掐断在途，否则任务取消后残留播报
+    # 会继续发声、与 stopped.wav 叠播
+    await self.ctx.announcer.cancel()
     await self.ctx.robot.reset()        # 未连接时自动跳过
     await self._speak_asset("stopped.wav")
     self.state = AgentState.IDLE
@@ -259,10 +289,13 @@ async def handle_reset(self) -> None:
     """语音复位入口：停止当前工作 + 机器人复位 + 一轮状态复位 + 回报。"""
     async with self._event_lock:
         self._log("agent", "reset", "收到复位指令")
+        task = self._active_task
         await self._cancel_current_task()
+        # 打断播报（issue #340）：清未播队列 + 掐在途，"已复位"不得排在预告/失败句之后
+        await self.ctx.announcer.cancel()
         await self.ctx.robot.reset()      # 未连接时自动跳过
         self._reset_round()
-        await self.ctx.speech.speak("已复位，可以重新开始")
+        await self.ctx.announcer.announce_and_wait("已复位，可以重新开始")
         self.state = AgentState.IDLE
         self._push_state()
 
@@ -275,8 +308,8 @@ def _reset_round(self) -> None:
 ```
 
 **复位全链路**：语音/文字中的"复位"等关键词 → `fuzzy_match` 命中 `reset`（执行中）或
-`judge_intent` 命中 `reset`（WAITING 状态）→ `handle_reset` →
-取消当前后台任务 → 机器人复位 → 重置任务完成标记与任务二工作区 → 语音播报"已复位，可以重新开始" →
+`judge_intent` 命中 `reset`（WAITING 状态）→ `handle_reset` / 文字复位分支 →
+取消当前后台任务 → `announcer.cancel()` 清未播队列并掐在途 → 机器人复位 → 重置任务完成标记与任务二工作区 → `announcer.announce_and_wait` 播报"已复位，可以重新开始" →
 回到 `IDLE`。
 
 ## 任务生命周期
@@ -299,6 +332,11 @@ async def _run_task(self, task: BaseTask) -> None:
         return
     except Exception as exc:
         self._log("agent", f"{task.name}_error", str(exc))
+        # 异常路径必须有语音反馈（issue #206）：否则用户视角是"灵异卡死"
+        try:
+            await self.ctx.announcer.announce_and_wait("任务执行出错，已复位")
+        except Exception as speak_exc:  # noqa: BLE001 - 播报失败不得阻塞复位
+            self._log("agent", f"{task.name}_error_speak_failed", str(speak_exc))
         await self._recover_to_idle()
         return
 
@@ -360,7 +398,7 @@ class SceneRecognitionTask(BaseTask):
 
         if not image_path:
             ctx.log("agent", "task1_capture_fail", "任务卡拍照失败")
-            await ctx.speech.speak_file(ctx.asset("card_failed.wav"))
+            await ctx.announcer.announce_file_and_wait(ctx.asset("card_failed.wav"))
             return False
         ctx.evidence.save_card_image("taskcard1", image_path)
 
@@ -371,13 +409,12 @@ class SceneRecognitionTask(BaseTask):
 
         if not result.success:
             ctx.log("agent", "task1_ai_fail", "场景识别失败")
-            await ctx.speech.speak_file(ctx.asset("card_failed.wav"))
+            await ctx.announcer.announce_file_and_wait(ctx.asset("card_failed.wav"))
             return False
 
-        # 3. 播报识别结果
+        # 3. 播报识别结果（任务一无后续运动，等播完保持现状语义）
         ctx.log("agent", "scene", result.description)
-        await ctx.speech.speak(result.description)
-        await ctx.speech.wait_for_tts_done()
+        await ctx.announcer.announce_and_wait(result.description)
         ctx.check_cancel()
 
         # 4. 完成：证据报告 + 任务完成提示 + 回原点
@@ -386,7 +423,7 @@ class SceneRecognitionTask(BaseTask):
             "duration_s": round(time.monotonic() - started, 2),
             "description": result.description,
         })
-        await ctx.speech.speak_file(ctx.asset("task_done.wav"))
+        await ctx.announcer.announce_file_and_wait(ctx.asset("task_done.wav"))
         await ctx.robot.go_home()
         return True
 ```
@@ -413,7 +450,7 @@ class AssemblyTaskRunner(BaseTask):
 
         if not image_path:
             ctx.log("agent", "task2_capture_fail", "任务卡拍照失败")
-            await ctx.speech.speak_file(ctx.asset("card_failed.wav"))
+            await ctx.announcer.announce_file_and_wait(ctx.asset("card_failed.wav"))
             return False
         ctx.evidence.save_card_image("taskcard2", image_path)
 
@@ -423,36 +460,26 @@ class AssemblyTaskRunner(BaseTask):
 
         if not result.success:
             ctx.log("agent", "task2_ai_fail", f"指令解析失败: {result.error}")
-            await ctx.speech.speak_file(ctx.asset("card_failed.wav"))
+            await ctx.announcer.announce_file_and_wait(ctx.asset("card_failed.wav"))
             return False
         ctx.evidence.save_assembly(result.tasks, ctx.ai.model_name, result.raw)
 
-        # 2. 语音复述指令（任务书要求）：create_task 后台并行播报（issue #189）
-        # 必须 create_task 而非直接 await：服务端把 speak 的 HTTP 响应押到播报完才返回
-        # （speech/pc_service.py 等 playback_done 回执），顺序 await 会让机械臂在整个
-        # 复述期间空闲（#180 问题 A 实测 22.6s 空等）。后台播报与建图并行。
-        recap = self._build_recap_text(result.tasks)
-        ctx.log("agent", "recap", recap)
-        recap_task = asyncio.create_task(ctx.speech.speak(recap))
+        # 2. 开场总起句（issue #340）：与建图并行，无需收口
+        opening = f"识别完成，我将执行以下装配指令，共 {len(result.tasks)} 步。"
+        ctx.log("agent", "recap", opening)
+        ctx.announcer.announce(opening)
 
-        # 3. 可选：3 点采样建图（CAPTURE_POSITIONS=3），与复述播报并行
+        # 3. 可选：3 点采样建图（CAPTURE_POSITIONS=3），与总起句播报并行
         board_alignment = BoardAlignResult.NOOP
         if ctx.config.capture_positions == 3:
             await self._initial_mapping(result.tasks, motion=motion)
             ctx.check_cancel()
-            # 开局锚点比对：建图后与补偿经验的板位姿锚点比对，裁决归任务二工作区 aggregate
             board_alignment = await ctx.workspace.align_at_game_start()
 
-        # 复述收口：进单步循环前必须等播报任务结束 + TTS 播完。
-        # request_id 单槽不变量（speech/client.py）：收口完成前不得发起下一次 speak，
-        # 否则新 speak 覆盖 _tts_request_id，tts.finished 按 id 精确匹配会错位。
-        # 本函数之后所有播报（_speak_and_wait 失败路径、结尾 task_done.wav）均在收口
-        # 之后触发，天然满足不变量；此处改动时不得把任何 speak 挪到收口之前。
-        await recap_task
-        await ctx.speech.wait_for_tts_done()
         ctx.check_cancel()
         if board_alignment is BoardAlignResult.FAILED:
-            await self._speak_and_wait("托盘位姿对齐失败，请检查目标区或重新学习补偿")
+            # 板对齐失败句：第 6 条失败句，fire-and-forget（issue #340）
+            ctx.announcer.announce("托盘位姿对齐失败，请检查目标区或重新学习补偿")
 
         # 4. 逐条执行装配
         total = len(result.tasks)
@@ -466,7 +493,7 @@ class AssemblyTaskRunner(BaseTask):
             else:
                 skipped += 1
 
-        # 5. 完成：证据报告 + 任务完成提示 + 回原点
+        # 5. 完成：证据报告 + 任务完成提示（与回原点并行） + 回原点
         ctx.evidence.save_report("task2", {
             "success": True,
             "duration_s": round(time.monotonic() - started, 2),
@@ -479,7 +506,7 @@ class AssemblyTaskRunner(BaseTask):
                 for t in result.tasks
             ],
         })
-        await ctx.speech.speak_file(ctx.asset("task_done.wav"))
+        ctx.announcer.announce_file(ctx.asset("task_done.wav"))
         await ctx.robot.go_home()
         return True
 ```
@@ -503,7 +530,8 @@ class AssemblyStepExecutor:
 - **板位姿跟随薄协调层**：`BoardPoseFollower.resolve(target_color, tray, selection)` 是无触发信号零观测开销的单口入口；触发后编排全板观测并交 `AssemblyWorkspace.follow_board` 裁决，调用方只消费「继续/中止 + 目标托盘」。
 - **建图站位配置化**：`AssemblyPositionPriorBuilder.build(tasks, motion=motion, stations=...)` 接受 `MappingStation` 站位列表；默认 `DEFAULT_MAPPING_STATIONS` 保持现行 3 点采样行为，同标定属主站位经观察位 XY 补偿复用同一标定层。
 - **正式任务拥有正式策略**：`AssemblyTaskRunner` 继续负责任务卡拍照、大模型解析、复述、可选三点建图、开局锚点比对、进度播报，以及可预期失败后“跳过并继续”的策略。
-- **复述播报**：解析出装配指令后先语音复诵一遍，让用户确认。
+- **总起句 + 步首预告**：解析成功后先播总起句；每步执行前播分句"第 N 步，把 X 方块放到 Y 托盘上"；6 条分句与任务卡指令逐字对应，合计满足任务书"复述指令内容"要求。
+- **失败句 fire-and-forget（含板对齐失败）**：托盘占用、方块缺失、托盘识别失败、板位姿跟随中止、放置异常、板对齐失败共 6 条失败句均 `announce` 入队即返，运动不等播报；Announcer FIFO 保证它们先于下一步预告句播完，不串台不盖播。
 - **跳过已占用托盘**：通过 `AssemblyWorkspace.is_tray_occupied` 避免重复放置。
 - **缺失方块跳过**：源区找不到对应颜色方块时语音说明并继续下一条。
 - **三态放置确认**：异色通过 `vision.confirm_placed` 得到已确认/异常；同色在当前颜色检测信号下记为“不可判定”，机械臂放置命令正常完成后按完成处理且不播报异常。
@@ -539,6 +567,27 @@ async def _recover_to_idle(self) -> None:
 ```
 
 任何未预期的任务异常都会触发机器人复位并回到 `IDLE`。
+
+# ─── 辅助 ───
+
+```python
+async def _speak_asset(self, filename: str) -> None:
+    """播报预合成语音并等待播完。语音离线时立即返回（不阻塞主流程）。"""
+    await self.ctx.announcer.announce_file_and_wait(self.ctx.asset(filename))
+
+async def _reset_after_agent_event(self, task: BaseTask | None) -> None:
+    recovery = task.recovery_motion if task is not None else None
+    if recovery is None:
+        recovery = await self.ctx.motion.recovery()
+    await recovery.reset_after_agent_event()
+
+def _push_state(self) -> None:
+    if self.ctx.gui:
+        self.ctx.gui.push_state(self.state)
+
+def _log(self, module: str, action: str, data: str) -> None:
+    self.ctx.log(module, action, data)
+```
 
 ## 配置热更新
 

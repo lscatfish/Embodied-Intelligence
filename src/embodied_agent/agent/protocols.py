@@ -26,6 +26,22 @@ class SpeechProtocol(Protocol):
 
 
 @runtime_checkable
+class AnnouncerProtocol(Protocol):
+    """Agent 层播报唯一入口接口（speech.announcer.Announcer 实现，issue #340）。
+
+    announce/announce_file fire-and-forget（入队即返）；announce_and_wait 系用于必须
+    等播完的收口场景；cancel 清空未播队列并掐断在途播报（停止/复位/唤醒打断）。
+    """
+
+    def announce(self, text: str) -> None: ...
+    def announce_file(self, wav_path: str) -> None: ...
+    async def announce_and_wait(self, text: str) -> None: ...
+    async def announce_file_and_wait(self, wav_path: str) -> None: ...
+    async def wait_idle(self) -> None: ...
+    async def cancel(self) -> None: ...
+
+
+@runtime_checkable
 class GuiProtocol(Protocol):
     """Web GUI 推送接口（GuiServer 实现）。"""
 

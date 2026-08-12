@@ -37,6 +37,8 @@ _IMAGE_ACTIVITY = {
 _TERMINAL_CODES = frozenset({"completed", "failed", "stopped"})
 _STEP_RE = re.compile(r"第(?P<step>\d+)步:\s*(?P<block>.+?)→(?P<tray>.+)$")
 _RECAP_STEP_RE = re.compile(r"第(\d+)步")
+# 开场总起句步数（issue #340）："识别完成，我将执行以下装配指令，共 N 步。"
+_RECAP_TOTAL_RE = re.compile(r"共\s*(\d+)\s*步")
 
 
 @dataclass(frozen=True)
@@ -213,8 +215,13 @@ class TaskImagePresentationService:
 
     def _observe_agent(self, action: str, data: str) -> None:
         if action == "recap":
-            steps = [int(value) for value in _RECAP_STEP_RE.findall(data)]
-            total = max(steps, default=None)
+            # 开场总起句（issue #340）："……共 N 步。"；兼容旧长复述"第 N 步"取最大序号
+            total_match = _RECAP_TOTAL_RE.search(data)
+            if total_match is not None:
+                total = int(total_match.group(1))
+            else:
+                steps = [int(value) for value in _RECAP_STEP_RE.findall(data)]
+                total = max(steps, default=None)
             self._set_activity("recapping_assembly", total=total)
             return
         if action == "pick_place":

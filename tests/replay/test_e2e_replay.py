@@ -78,6 +78,7 @@ from embodied_agent.robot.client import RobotClient  # noqa: E402
 from embodied_agent.robot.pose import RobotPose  # noqa: E402
 from embodied_agent.robot.service import RobotService  # noqa: E402
 from embodied_agent.robot.waypoint import WaypointManager  # noqa: E402
+from embodied_agent.speech.announcer import Announcer  # noqa: E402
 from embodied_agent.transform.coordinate import CoordinateTransform  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
@@ -308,9 +309,11 @@ async def build_replay_stack(tmp_path, pool_loader):
     )
 
     robot_service = RobotService(robot_client, waypoints, config, transform)
+    replay_speech = ReplaySpeech()
     ctx = AgentContext(
         config=config,
-        speech=ReplaySpeech(),
+        speech=replay_speech,
+        announcer=Announcer(replay_speech),  # 播报唯一入口（issue #340）
         vision=VisionService(vm_client, backend),
         robot=robot_service,
         motion=MotionManager(
@@ -384,6 +387,7 @@ class TestE2EReplayPack4Task2:
 
         # ── 任务返回成功 ──
         assert orch.task2_done is True, f"任务未成功完成，语音留痕: {ctx.speech.spoken}"
+        await ctx.announcer.wait_idle()  # 播报经 Announcer 异步串行播出（issue #340）
 
         # ── workspace.placement_of：6 个方块→托盘映射，与录制当次 AI 解析一致 ──
         assert all(ctx.workspace.placement_of(block) == tray for block, tray in EXPECTED_PLACED.items())
@@ -408,6 +412,12 @@ class TestE2EReplayPack4Task2:
         assert any(name.startswith("assembly_") for name in evidence_files)  # 解析出的指令 JSON
         assert any(name.startswith("report_task2_") for name in evidence_files)  # 完成报告
 
-        # ── 复述播报覆盖全部 6 步 ──
-        recap = [s for s in ctx.speech.spoken if "装配指令" in s]
-        assert len(recap) == 1 and "第6步" in recap[0]
+        # ── 总起句 + 步首预告（issue #340）：总起恰好一句含"共 6 步"；
+        # 分句每步恰好一次、按任务序完整覆盖 6 条指令（任务书"复述指令内容"）──
+        opening = [s for s in ctx.speech.spoken if "装配指令" in s]
+        assert opening == ["识别完成，我将执行以下装配指令，共 6 步。"]
+        previews = [s for s in ctx.speech.spoken if s.startswith("第") and "放到" in s]
+        assert previews == [
+            f"第{seq}步，把{block}方块放到{tray}托盘上。"
+            for seq, (block, tray) in enumerate(EXPECTED_PLACED.items(), start=1)
+        ]
