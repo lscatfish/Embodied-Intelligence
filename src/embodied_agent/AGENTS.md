@@ -10,7 +10,7 @@
 - `runtime_config.py` — 统一现场配置包（`runtime_config/`）初始化、一次性旧数据迁移与完整性校验
 - `atomic_io.py` — 共享原子 JSON 持久化（临时文件写入、fsync、原子替换与可选写后校验）；跨模块原子写一律复用它，不得各 store 自抄一份
 - `health.py` — `SystemHealthMonitor`：统一管理 robot/vision/speech/eai_box/ai 健康快照、single-flight 探活、两次失败防抖与 `health.transition` 状态变化日志；`SERVICE_ORDER`/`SERVICE_LABELS` 是服务名单唯一来源，看门狗生命周期归组合根（issue #322）
-- `logging_utils.py` — `@logged` 装饰器：方法级调用/结果/耗时/异常日志（分级规则见根 AGENTS.md）
+- `logging_utils.py` — `@logged` 装饰器：方法级调用/结果/耗时/异常日志。分级规则：业务方法默认 `info`（Web 可见），wire 级收发用 `level="debug"`（只进 `.log` 文件，Web 默认隐藏），异常自动 `{method}_error`（error，Web 必上浮）。`self._logger` 为 `None` 时回退默认 sink，不再静默漏日志。motion/flows 执行日志例外，见 [`motion/AGENTS.md`](motion/AGENTS.md)。
 - `net/tcp_line_client.py` — `TcpLineClient` 行分隔 TCP 基类（锁内惰性重连+探活+连接/事务失败冷却+终止型 close；deadline 覆盖排队/建连/写/读全链路；显式连接状态机含冷却过期后半开探测 HALF_OPEN；冷却期内快速失败，防离线雪崩；RobotClient/VmClient 共用）
 - `transform/coordinate.py` — 坐标解算：VM 相机坐标 → 吸盘机器人基坐标
 - `ai/client.py` — `AIClient`（AsyncOpenAI）

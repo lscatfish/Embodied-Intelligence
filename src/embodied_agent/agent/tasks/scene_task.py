@@ -30,7 +30,7 @@ class SceneRecognitionTask(BaseTask):
 
         if not image_path:
             ctx.log("agent", "task1_capture_fail", "任务卡拍照失败")
-            await ctx.speech.speak_file(ctx.asset("card_failed.wav"))
+            await ctx.announcer.announce_file_and_wait(ctx.asset("card_failed.wav"))
             return False
         ctx.evidence.save_card_image("taskcard1", image_path)
 
@@ -41,13 +41,12 @@ class SceneRecognitionTask(BaseTask):
 
         if not result.success:
             ctx.log("agent", "task1_ai_fail", "场景识别失败")
-            await ctx.speech.speak_file(ctx.asset("card_failed.wav"))
+            await ctx.announcer.announce_file_and_wait(ctx.asset("card_failed.wav"))
             return False
 
-        # 3. 播报识别结果
+        # 3. 播报识别结果（任务一无后续运动，等播完保持现状语义）
         ctx.log("agent", "scene", result.description)
-        await ctx.speech.speak(result.description)
-        await ctx.speech.wait_for_tts_done()
+        await ctx.announcer.announce_and_wait(result.description)
         ctx.check_cancel()
 
         # 4. 完成：回报 + 回原点
@@ -59,6 +58,6 @@ class SceneRecognitionTask(BaseTask):
                 "description": result.description,
             },
         )
-        await ctx.speech.speak_file(ctx.asset("task_done.wav"))
+        await ctx.announcer.announce_file_and_wait(ctx.asset("task_done.wav"))
         await motion.return_home()
         return True

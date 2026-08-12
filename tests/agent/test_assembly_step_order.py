@@ -20,6 +20,7 @@ from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
 from embodied_agent.motion.flows.task2 import Task2Motion
 from embodied_agent.robot.pose import RobotPose
+from embodied_agent.speech.announcer import Announcer
 from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import VisionSelectionResult
@@ -154,8 +155,10 @@ class StepCtx:
         self.compensation = FakeCompensation()
         self.workspace = AssemblyWorkspace(self.compensation, log=self.log)
         self.speech = MockSpeech()
+        self.announcer = Announcer(self.speech)  # 播报唯一入口（issue #340）
         self.gui = None
         self.board_follow = None  # 板位姿跟随（issue #273/#311）；默认未接线=无触发器
+        self.visual_search = None  # 反应式视觉搜索（issue #341）；默认未接线=不搜索
 
     def check_cancel(self):
         pass
@@ -330,5 +333,6 @@ class TestFailureOrder:
         )
 
         assert ok is False
+        await ctx.announcer.wait_idle()  # 步首预告与失败句经 Announcer 异步串行播出
         assert any("托盘识别失败" in s for s in ctx.speech.spoken)
         assert not any("方块缺失" in s for s in ctx.speech.spoken)

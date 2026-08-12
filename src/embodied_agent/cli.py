@@ -290,6 +290,7 @@ def serve() -> None:
     from embodied_agent.robot.client import RobotClient
     from embodied_agent.robot.service import RobotService
     from embodied_agent.runtime_config import prepare_runtime_config
+    from embodied_agent.speech.announcer import Announcer
     from embodied_agent.speech.client import SpeechClient
     from embodied_agent.transform.coordinate import CoordinateTransform
     from embodied_agent.vision.protocol import create_protocol
@@ -335,6 +336,8 @@ def serve() -> None:
         logger=gui.logger,
     )
     speech_client = SpeechClient(base_url=config.speech_url, assets_dir=config.speech_assets_dir, logger=gui.logger)
+    # 播报唯一入口（issue #340）：业务播报全部经 Announcer 串行发出；client 只保留输入侧
+    announcer = Announcer(speech_client)
 
     # 服务对象（高阶方法封装）
     transform = CoordinateTransform(config)
@@ -430,14 +433,15 @@ def serve() -> None:
         logger=gui.logger,
     )
 
-    # 放置自动补偿校正（issue #265）：独立功能，双层递推经验只读注入放置热路径。
+    # 放置自动补偿校正：独立 yaw 与共享工具推压经验只读注入放置热路径（issue #265/#328）。
     from embodied_agent.calibration.compensation_session import PlacementCompensationService
     from embodied_agent.calibration.compensation_store import PlacementCompensationStore
 
+    compensation_store = PlacementCompensationStore()
     placement_compensation = PlacementCompensationService(
         robot=robot_service,
         catalog=homography_catalog,
-        store=PlacementCompensationStore(),
+        store=compensation_store,
         config=config,
         motion=motion_manager,
         is_task_busy=lambda: gui.get_state() != "idle",
@@ -447,6 +451,26 @@ def serve() -> None:
         verticality_store=verticality_store,
         logger=gui.logger,
     )
+
+    # ΔT_mean 折算迁移（issue #331 切片 1，ADR 0013）：启动时一次性把存量人工六自由度
+    # 折算进垂直度/共享 yaw/工具推压/高度偏移四个 owner。必须在垂直度服务构建之前
+    # （其构造函数缓存 ΔR），迁移后刷新两个校正服务的快照。
+    from embodied_agent.calibration.placement_migration import run_placement_migration
+
+    migration_audit = run_placement_migration(
+        placement_store=placement_store,
+        verticality_store=verticality_store,
+        compensation_store=compensation_store,
+        catalog=homography_catalog,
+    )
+    if migration_audit is not None:
+        gui.logger.log(
+            "placement_migration",
+            "migration_applied",
+            f"ΔT_mean 已折算迁移（ADR 0013）：{migration_audit['plan']}",
+        )
+        placement_correction.refresh_current_correction()
+        placement_compensation.refresh_state()
 
     # 任务二工作区 aggregate(issue #311):台面模型的唯一 owner——建图先验、占用/已放、
     # 候选排除、板跟随裁决与「补偿持久化成功后才发布新先验」的提交顺序
@@ -478,12 +502,13 @@ def serve() -> None:
     from embodied_agent.robot.placement_composition import PlacementCorrectionStack
 
     def _placement_correction_stack(tray_key: str | None) -> PlacementCorrectionStack:
-        global_deviation, tray_deviation = placement_compensation.compensation_provider(tray_key)
+        snapshot = placement_compensation.correction_snapshot(tray_key)
         return PlacementCorrectionStack(
             verticality_correction=verticality.current_correction() or RigidCorrection(),
-            placement_correction=placement_correction.current_correction(),
-            global_compensation=global_deviation,
-            tray_compensation=tray_deviation,
+            place_height_offset_m=placement_correction.place_height_offset(),
+            learned_yaw_deg=snapshot.learned_yaw_deg,
+            board_yaw_deg=snapshot.board_yaw_deg,
+            tool_push_correction=snapshot.tool_push_correction,
             tool_tip=verticality.current_tool_tip(),
         )
 
@@ -493,6 +518,7 @@ def serve() -> None:
     ctx = AgentContext(
         config=config,
         speech=speech_client,
+        announcer=announcer,
         vision=vision_service,
         robot=robot_service,
         motion=motion_manager,
@@ -506,6 +532,10 @@ def serve() -> None:
     from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
 
     ctx.board_follow = BoardPoseFollower(ctx)
+    # 反应式视觉搜索（issue #341，ADR 0014）：现拍失败时遍历本区站位恢复观测
+    from embodied_agent.agent.tasks.visual_search import VisualSearcher
+
+    ctx.visual_search = VisualSearcher(ctx)
     orchestrator = AgentOrchestrator(ctx)
 
     async def _cancel_external_operation() -> None:
@@ -610,6 +640,8 @@ def serve() -> None:
         async def _close_runtime() -> None:
             # 先停看门狗，避免设备关闭过程中又发起新探活。
             monitor_result = await asyncio.gather(gui.close_health_monitor(), return_exceptions=True)
+            # 先停播报消费协程，再断语音连接（避免在途播报撞上断连）
+            await announcer.close()
             labels = ("健康监控", *(SERVICE_LABELS[service_id] for service_id in SERVICE_ORDER))
             device_results = await asyncio.gather(
                 robot_service.close(),

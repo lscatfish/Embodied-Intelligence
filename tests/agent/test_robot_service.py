@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from embodied_agent.calibration.compensation import CompensationDeviation
+from embodied_agent.calibration.compensation import ToolPushCorrection
 from embodied_agent.calibration.placement import RigidCorrection, quaternion_angle_deg
 from embodied_agent.calibration.tool_tip import tip_offset_world
 from embodied_agent.config import AppConfig
@@ -234,9 +234,9 @@ class TestPoseComposition:
         assert pose.x == pytest.approx(0.35)
         assert pose.y == pytest.approx(-0.15)
 
-    def test_pick_does_not_use_placement_correction(self, service):
-        """放置专用校正不反向作用于抓取。"""
-        _bind_stack(service, placement_correction=RigidCorrection((0.0, 0.0, 0.01)))
+    def test_pick_does_not_use_place_height_offset(self, service):
+        """放置侧的高度偏移不反向作用于抓取（ADR 0013）。"""
+        _bind_stack(service, place_height_offset_m=0.01)
         pose = service.compute_pick_target(_target(z=0.05))
         assert pose.z == pytest.approx(0.05)
 
@@ -318,9 +318,9 @@ class TestVerticalityApplication:
         pose = service.compute_pick_target(_target(angle_deg=10.0))
         assert pose.quaternion == pytest.approx(service.compute_pick_target(_target(angle_deg=10.0)).quaternion)
 
-    def test_place_right_multiplies_local_six_dof_correction(self, service):
+    def test_place_applies_verticality_correction(self, service):
         correction = RigidCorrection((0.01, 0.0, 0.002), (0.999048222, 0.0, 0.0, 0.043619387))
-        _bind_stack(service, placement_correction=correction)
+        _bind_stack(service, verticality_correction=correction)
 
         pose = service.compute_place_target(_target(x=0.4, y=0.2, z=0.05))
 
@@ -365,7 +365,7 @@ class TestToolTipPickCompensation:
 
 
 class TestCompensationComposition:
-    """三层串联放置合成：T_raw ∘ ΔT_mean ∘ ΔC_A ∘ ΔC_B(目标托盘)（issue #265）。"""
+    """放置合成：T_raw ∘ ΔT_mean ∘ 世界系 yaw（学习+板）∘ 工具推压 XY（issue #265/#328，ADR 0013）。"""
 
     def test_no_provider_matches_legacy_composition(self, service):
         target = _target(x=0.4, y=0.2, z=0.05)
@@ -374,19 +374,18 @@ class TestCompensationComposition:
         assert (composed.x, composed.y, composed.z) == pytest.approx((legacy.x, legacy.y, legacy.z), abs=1e-12)
         assert composed.quaternion == pytest.approx(legacy.quaternion, abs=1e-12)
 
-    def test_world_deviations_applied_serially_after_mean(self, service):
+    def test_local_correction_then_world_yaw_then_tool_push(self, service):
         _bind_stack(
             service,
-            placement_correction=RigidCorrection((0.001, 0.0, 0.0)),
-            global_compensation=CompensationDeviation(dx_m=0.0, dy_m=0.002, yaw_deg=0.0),
-            tray_compensation=CompensationDeviation(dx_m=0.0, dy_m=0.0005, yaw_deg=0.0),
+            verticality_correction=RigidCorrection((0.001, 0.0, 0.0)),
+            tool_push_correction=ToolPushCorrection(forward_m=0.002),
         )
 
-        target = _target(x=0.4, y=0.2, z=0.05)  # 单位拍照位姿态：世界系偏差直接叠加
+        target = _target(x=0.4, y=0.2, z=0.05)  # 单位拍照位姿态：局部 X 与工具 forward 均朝世界 +X
         pose = service.compute_place_target_for_tray(target, "T_RED")
 
-        assert pose.x == pytest.approx(0.401)
-        assert pose.y == pytest.approx(0.2025)
+        assert pose.x == pytest.approx(0.401 + 0.002)
+        assert pose.y == pytest.approx(0.2)
         assert pose.z == pytest.approx(0.05)
 
     def test_tray_key_routed_to_provider(self, service):
@@ -411,9 +410,7 @@ class TestCompensationComposition:
         target = PickTarget(x=0.4, y=0.2, z=0.05, angle_deg=0.0, capture_pose=capture)
 
         baseline = service.compute_place_target_for_tray(target, "T_RED")
-        service.set_placement_correction_stack_provider(
-            lambda _tray_key: PlacementCorrectionStack(global_compensation=CompensationDeviation(yaw_deg=2.0))
-        )
+        service.set_placement_correction_stack_provider(lambda _tray_key: PlacementCorrectionStack(learned_yaw_deg=2.0))
         corrected = service.compute_place_target_for_tray(target, "T_RED")
 
         before = _rotate_vector(baseline.quaternion, (1.0, 0.0, 0.0))
@@ -426,11 +423,12 @@ class TestCompensationComposition:
         assert (corrected.x, corrected.y, corrected.z) == pytest.approx((baseline.x, baseline.y, baseline.z), abs=1e-12)
 
     def test_legacy_method_ignores_compensation_layer(self, service):
-        """既有 compute_place_target 语义不变：只吃 ΔT_mean，不碰补偿层。"""
+        """既有 compute_place_target 语义不变：只吃垂直度与高度偏移，不碰经验补偿层。"""
         _bind_stack(
             service,
-            placement_correction=RigidCorrection((0.001, 0.0, 0.0)),
-            global_compensation=CompensationDeviation(dy_m=0.05),
+            verticality_correction=RigidCorrection((0.001, 0.0, 0.0)),
+            learned_yaw_deg=30.0,
+            tool_push_correction=ToolPushCorrection(forward_m=0.05),
         )
         pose = service.compute_place_target(_target(x=0.4, y=0.2, z=0.05))
         assert pose.x == pytest.approx(0.401)
@@ -438,14 +436,14 @@ class TestCompensationComposition:
 
     @pytest.mark.asyncio
     async def test_place_at_with_tray_key_applies_compensation(self, service, mock_client):
-        _bind_stack(service, global_compensation=CompensationDeviation(dy_m=0.003))
+        _bind_stack(service, tool_push_correction=ToolPushCorrection(left_m=0.003))
         await service.place_at(_target(x=0.4, y=0.2, z=0.05), tray_key="T_RED")
         hover_pose = mock_client.movel.call_args.args[0]
         assert hover_pose.y == pytest.approx(0.203)
 
     @pytest.mark.asyncio
     async def test_place_at_without_tray_key_unchanged(self, service, mock_client):
-        _bind_stack(service, global_compensation=CompensationDeviation(dy_m=0.003))
+        _bind_stack(service, tool_push_correction=ToolPushCorrection(left_m=0.003))
         await service.place_at(_target(x=0.4, y=0.2, z=0.05))
         hover_pose = mock_client.movel.call_args.args[0]
         assert hover_pose.y == pytest.approx(0.2)

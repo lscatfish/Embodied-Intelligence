@@ -62,8 +62,17 @@ Web GUI 是比赛时的展示界面 + 调试工具，通过浏览器访问。
 cd src/embodied_agent/gui/frontend
 npm install
 npm run dev      # 开发模式（热更新，代理到后端 8080）
+npm test         # Vitest：运行 frontend/tests/ 下的前端业务测试
 npm run build    # 构建到 dist/，FastAPI 静态 serve
 ```
+
+前端测试使用 `Vitest + Vue Test Utils + jsdom`。测试集中放在 `frontend/tests/`，
+分为 `unit/`（API 封装与 `SerialPoller`）、`components/`（组件状态与交互）、
+`views/`（页面编排）、`fixtures/` 与 `helpers/`；`frontend/src/` 只放生产代码。
+测试只替换 HTTP、Socket、路由和浏览器 API 等 I/O 边界，真实执行被测组件的状态
+合并与校验逻辑，不使用大段页面快照。首期不设覆盖率硬门槛，也不要求浏览器 E2E。
+修改前端源码、测试或构建配置时，合并前必须同时通过 `npm test` 和 `npm run build`；
+后端 pytest 仍单独使用 `uv run pytest tests/ -v`。
 
 ## 机器人点位管理
 
@@ -640,7 +649,7 @@ src/embodied_agent/gui/
 ├── host_info.py          # 本机 IP 探测与排序
 └── frontend/             # Vue 3 + Vite 前端项目
     ├── package.json
-    ├── vite.config.js    # dev 代理到后端 8080
+    ├── vite.config.js    # dev 代理与 Vitest jsdom 配置
     ├── index.html
     ├── src/
     │   ├── main.js       # Vue 入口
@@ -669,6 +678,12 @@ src/embodied_agent/gui/
     │       ├── EaiBoxPanel.vue     # AI 盒子 SSH 部署配置
     │       ├── EaiBoxEnvPanel.vue  # AI 盒子 .env 编辑
     │       └── NetworkPanel.vue    # 本机 IP/网络提示
+    ├── tests/            # Vitest 前端测试（生产代码与测试物理隔离）
+    │   ├── setup.js      # 测试环境初始化
+    │   ├── unit/         # API 封装、SerialPoller
+    │   ├── components/   # Vue 组件业务测试
+    │   ├── views/        # 页面级编排测试
+    │   └── fixtures/     # 测试载荷与数据工厂
     └── dist/             # npm run build 输出（FastAPI 静态 serve）
 
 src/embodied_agent/debug/

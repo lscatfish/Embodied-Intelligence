@@ -17,4 +17,4 @@
 
 - **任务对象边界**：任务对象不读取动作 ID、档案分配或配置 `revision`，只调用具体 flow 的业务语义方法；停止/复位/异常恢复一律经 `recovery()`（详见 `agent/AGENTS.md` 运动配置快照与严格边界）。
 - **动作目录变更**：新增/改动作只动 `configuration.py` 的目录与档案分配，flow 与页面经快照消费；超档（超过默认挡位）需要确认流程，不得绕过。
-- **运动日志**：motion/flows 的执行日志按 issue #224 最小运动日志规格输出结构化 JSON（流程、业务操作、动作 ID、实际档案、配置 revision、超限状态），复用 `AgentLogger.log`，不套用 `@logged` 装饰器（见根 AGENTS.md 日志分级）。
+- **运动日志**：motion/flows 的执行日志按 issue #224 最小运动日志规格输出结构化 JSON（流程、业务操作、动作 ID、实际档案、配置 revision、超限状态），复用 `AgentLogger.log`，不套用 `@logged` 装饰器（见 [`../AGENTS.md`](../AGENTS.md) 中 `logging_utils.py` 说明）。

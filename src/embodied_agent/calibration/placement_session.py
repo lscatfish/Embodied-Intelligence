@@ -127,6 +127,7 @@ class PlacementCorrectionService:
         self._cached_correction = RigidCorrection()
         self._cached_fingerprints: dict[str, str] = {}
         self._cached_effective_corrections: tuple[RigidCorrection, ...] = ()
+        self._cached_place_height_offset = self._store.load_place_height_offset()
         self._zero_sample_warned = False
         marker = self._store.load_session_marker()
         self._session = PlacementSession(
@@ -170,8 +171,13 @@ class PlacementCorrectionService:
         """正式放置热路径仅读取内存快照，不做磁盘或目录 I/O。"""
         return self._cached_correction
 
+    def place_height_offset(self) -> float:
+        """放置高度偏移（ADR 0013）：ΔT_mean 退出后唯一保留的独立 Z 通道。"""
+        return self._cached_place_height_offset
+
     def refresh_current_correction(self) -> RigidCorrection:
         """基础标定或样本变化后重建原子快照。"""
+        self._cached_place_height_offset = self._store.load_place_height_offset()
         try:
             fingerprints = self.layer_fingerprints()
         except PlacementCorrectionError:

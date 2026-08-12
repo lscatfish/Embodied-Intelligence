@@ -18,7 +18,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
-from embodied_agent.calibration.compensation import CompensationDeviation
+from embodied_agent.calibration.compensation import ToolPushCorrection
 from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
 
 
@@ -41,23 +41,33 @@ class CompensationExperience:
 
     async def record_observation(
         self,
-        tray_key: str,
-        deviation: CompensationDeviation,
         *,
-        yaw_measured: bool,
+        yaw_sample_deg: float | None,
         fingerprints: Mapping[str, str],
+        tool_push_increment: ToolPushCorrection,
     ) -> tuple[bool, ExperienceState]:
         """学习入账：喂「残差负值」修正增量，绑定会话锁定的标定指纹。
 
-        回执 (accepted, 新快照)：残差超拒收半径时 accepted=False、估计值不变
-        （指纹重绑仍持久化，与既有会话检查点语义一致）。
+        yaw_sample_deg 为 None（框角守卫拒学/yaw 超上限）时 yaw 通道保持既有估计；
+        v6 起 yaw 入账不再按托盘拆分（单层共享，ADR 0013）。
+        回执 (accepted, 新快照)：工具推压残差模超拒收半径时 accepted=False、
+        估计值不变（指纹重绑仍持久化，与既有会话检查点语义一致）。
         """
         accepted = False
 
         def prepare(state: ExperienceState) -> ExperienceState:
             nonlocal accepted
-            estimator, accepted = state.estimator.observed(tray_key, deviation, yaw_measured=yaw_measured)
-            return replace(state.for_session_checkpoint(fingerprints), estimator=estimator)
+            estimator = state.estimator.observed(yaw_sample_deg) if yaw_sample_deg is not None else state.estimator
+            tool_push_estimator, push_accepted = state.tool_push_estimator.observed(tool_push_increment)
+            accepted = push_accepted
+            checkpoint = state.for_session_checkpoint(fingerprints)
+            if not accepted:
+                return checkpoint
+            return replace(
+                checkpoint,
+                estimator=estimator,
+                tool_push_estimator=tool_push_estimator,
+            )
 
         new_state = await self._commit(prepare)
         return accepted, new_state
@@ -65,16 +75,12 @@ class CompensationExperience:
     async def set_activation(
         self,
         *,
-        global_active: bool | None = None,
-        tray_active: bool | None = None,
         xy_active: bool | None = None,
         yaw_active: bool | None = None,
     ) -> ExperienceState:
-        """启停补偿层与通道（不影响经验数据；指纹沿用经验采集时绑定值）。"""
+        """启停补偿通道（不影响经验数据；指纹沿用经验采集时绑定值）。"""
         return await self._commit(
             lambda state: state.with_activation(
-                global_active=global_active,
-                tray_active=tray_active,
                 xy_active=xy_active,
                 yaw_active=yaw_active,
             )
@@ -83,7 +89,7 @@ class CompensationExperience:
     async def apply_board_follow(
         self, transform: BoardTransform, observed_anchor: Mapping[str, SlotObservation]
     ) -> ExperienceState:
-        """板位姿跟随（ADR 0011）：残差按真实 Δθ 旋转、yaw 偏移累计、锚点更新为观测。"""
+        """板位姿跟随：累计安全 yaw 的真实来源角并更新锚点，不改工具经验。"""
         return await self._commit(lambda state: state.with_board_follow(transform, observed_anchor))
 
     async def record_anchor(self, anchor: Mapping[str, SlotObservation]) -> ExperienceState:

@@ -1,14 +1,15 @@
-"""放置自动补偿校正：双层递推经验、复检偏差 → 修正推导、三层串联合成（issue #265）。
+"""放置自动补偿数学：独立 yaw 递推与工具朝向系推压经验。
 
 与六自由度放置校正（placement.py）的关系：
 - 六自由度校正产出 ΔT_mean（人工点动样本均值），管"示教时刻的系统误差"；
-- 本模块产出 ΔC_A（全局）与 ΔC_B（按托盘残差），管"校正后残余 + 之后的漂移"；
-- 最终放置位姿 = T_raw ∘ ΔT_mean ∘ ΔC_A ∘ ΔC_B(目标托盘)，全部复用 RigidCorrection 串联。
+- 本模块独立估计块-框相对角 yaw，以及跨托盘共享的工具朝向系 forward/left；
+- 最终放置先完成局部校正和全部世界 yaw，再按最终工具朝向施加世界系 XY。
 
 观测边界（2D 视觉复检）：XY 与 yaw 可测，Z/roll/pitch 恒等。
 yaw 误差口径（issue #268）：块-框相对角（复检块角 − 同托盘框角）——产品要的量，
 参考系稳定（框角不随源区块朝向跳变），天然只有几度、远离 ±45° 折叠边界。
 旧口径「复检角 − 抓取角」是搬运旋转，含故意执行的转正动作，仅作诊断量保留。
+工具推压与实际放置朝向的领域模型见 docs/design/10-tool-push-heading-compensation.md。
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import numpy as np
 from embodied_agent.calibration.placement import (
     RigidCorrection,
     _quaternion_multiply,
+    _rotate_vector,
 )
 from embodied_agent.robot.pose import RobotPose
 
@@ -64,6 +66,160 @@ def transport_rotation_deg(*, recheck_angle_deg: float, pick_angle_deg: float) -
     return wrap_yaw_deviation_deg(recheck_angle_deg - pick_angle_deg)
 
 
+@dataclass(frozen=True)
+class PlaceHeadingFrame:
+    """最终放置工具 X 轴的世界系水平朝向，用于工具推压补偿二维换系。"""
+
+    heading_rad: float
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.heading_rad):
+            raise ValueError("放置朝向必须是有限弧度值")
+
+    @classmethod
+    def from_quaternion(cls, quaternion: tuple[float, float, float, float]) -> PlaceHeadingFrame:
+        """从完整法兰姿态的工具 X 轴水平投影计算实际放置朝向。"""
+        tool_x_world = _rotate_vector(quaternion, (1.0, 0.0, 0.0))
+        horizontal_norm = math.hypot(tool_x_world[0], tool_x_world[1])
+        if horizontal_norm <= 1e-9:
+            raise ValueError("工具 X 轴没有稳定的水平投影")
+        return cls(math.atan2(tool_x_world[1], tool_x_world[0]))
+
+    def world_to_heading(self, vector: tuple[float, float]) -> tuple[float, float]:
+        """把世界系 XY 向量反旋到放置朝向系（forward/left）。"""
+        return rotate_xy_deg(vector[0], vector[1], -math.degrees(self.heading_rad))
+
+    def heading_to_world(self, vector: tuple[float, float]) -> tuple[float, float]:
+        """把放置朝向系（forward/left）向量旋到世界系 XY。"""
+        return rotate_xy_deg(vector[0], vector[1], math.degrees(self.heading_rad))
+
+
+@dataclass(frozen=True)
+class ToolPushCorrection:
+    """放置朝向系中的工具推压 XY 补偿，单位为米。"""
+
+    forward_m: float = 0.0
+    left_m: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not all(math.isfinite(value) for value in (self.forward_m, self.left_m)):
+            raise ValueError("工具推压补偿必须是有限数")
+
+    def magnitude_m(self) -> float:
+        return math.hypot(self.forward_m, self.left_m)
+
+    def to_world_xy(self, quaternion: tuple[float, float, float, float]) -> tuple[float, float]:
+        """按最终法兰工具 X 水平朝向转换为世界系 XY。"""
+        frame = PlaceHeadingFrame.from_quaternion(quaternion)
+        return frame.heading_to_world((self.forward_m, self.left_m))
+
+    def plus_scaled(self, increment: ToolPushCorrection, scale: float) -> ToolPushCorrection:
+        """返回当前补偿追加缩放增量后的新值。"""
+        return ToolPushCorrection(
+            forward_m=self.forward_m + scale * increment.forward_m,
+            left_m=self.left_m + scale * increment.left_m,
+        )
+
+    def to_dict(self) -> dict[str, float]:
+        return {"forward_m": self.forward_m, "left_m": self.left_m}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ToolPushCorrection:
+        return cls(forward_m=float(data["forward_m"]), left_m=float(data["left_m"]))
+
+
+@dataclass(frozen=True)
+class ToolPushEstimator:
+    """单一工具推压向量的积分估计器；所有托盘与世界位置共享。"""
+
+    alpha: float = 0.5
+    reject_radius_m: float = 0.02
+    correction: ToolPushCorrection = field(default_factory=ToolPushCorrection)
+    sample_count: int = 0
+
+    def __post_init__(self) -> None:
+        if not 0.0 < self.alpha <= 1.0:
+            raise ValueError("工具推压学习率必须在 (0, 1] 内")
+        if not math.isfinite(self.reject_radius_m) or self.reject_radius_m <= 0.0:
+            raise ValueError("工具推压拒收半径必须是正有限数")
+        if self.sample_count < 0:
+            raise ValueError("工具推压样本数不能为负数")
+
+    def observed(self, increment: ToolPushCorrection) -> tuple[ToolPushEstimator, bool]:
+        """誊写式追加一次残差修正；首样本全量建立基准，后续按 alpha 积分。"""
+        if increment.magnitude_m() > self.reject_radius_m:
+            return self, False
+        scale = 1.0 if self.sample_count == 0 else self.alpha
+        return (
+            ToolPushEstimator(
+                alpha=self.alpha,
+                reject_radius_m=self.reject_radius_m,
+                correction=self.correction.plus_scaled(increment, scale),
+                sample_count=self.sample_count + 1,
+            ),
+            True,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "alpha": self.alpha,
+            "reject_radius_m": self.reject_radius_m,
+            "correction": self.correction.to_dict(),
+            "sample_count": self.sample_count,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ToolPushEstimator:
+        return cls(
+            alpha=float(data.get("alpha", 0.5)),
+            reject_radius_m=float(data.get("reject_radius_m", 0.02)),
+            correction=ToolPushCorrection.from_dict(data.get("correction", {"forward_m": 0.0, "left_m": 0.0})),
+            sample_count=int(data.get("sample_count", 0)),
+        )
+
+
+@dataclass(frozen=True)
+class SharedYawEstimator:
+    """单层共享 yaw 积分估计器（issue #331，ADR 0013）：跨托盘共享的块-框相对角残差。
+
+    yaw 残差定义已减当次现测槽框角，槽固有角偏进不了残差；槽间固有偏差实测低于
+    噪声地板（issue #142），逐槽学习等于拟合噪声，故全系统只保留这一个共享估计量。
+    更新语义与旧双层一致：首样本全量建立基准，后续按 alpha 积分（alpha 同为遗忘率）。
+    """
+
+    alpha: float = 0.5
+    yaw_deg: float = 0.0
+    sample_count: int = 0
+
+    def __post_init__(self) -> None:
+        if not 0.0 < self.alpha <= 1.0:
+            raise ValueError("共享 yaw 学习率必须在 (0, 1] 内")
+        if not math.isfinite(self.yaw_deg):
+            raise ValueError("共享 yaw 必须是有限数")
+        if self.sample_count < 0:
+            raise ValueError("共享 yaw 样本数不能为负数")
+
+    def observed(self, sample_yaw_deg: float) -> SharedYawEstimator:
+        """追加一次 yaw 残差修正增量（喂「残差负值」）；首样本全量，后续按 alpha 积分。"""
+        scale = 1.0 if self.sample_count == 0 else self.alpha
+        return SharedYawEstimator(
+            alpha=self.alpha,
+            yaw_deg=wrap_yaw_deviation_deg(self.yaw_deg + scale * sample_yaw_deg),
+            sample_count=self.sample_count + 1,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"alpha": self.alpha, "yaw_deg": self.yaw_deg, "sample_count": self.sample_count}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> SharedYawEstimator:
+        return cls(
+            alpha=float(data.get("alpha", 0.5)),
+            yaw_deg=float(data.get("yaw_deg", 0.0)),
+            sample_count=int(data.get("sample_count", 0)),
+        )
+
+
 def apply_world_compensation(pose: RobotPose, *, dx_m: float, dy_m: float, yaw_deg: float) -> RobotPose:
     """世界系补偿直接施加到放置位姿（issue #272）：与视觉复检测量同系施加。
 
@@ -92,7 +248,11 @@ def apply_world_compensation(pose: RobotPose, *, dx_m: float, dy_m: float, yaw_d
 
 @dataclass(frozen=True)
 class CompensationDeviation:
-    """双层经验内部的状态量：世界系 XY 平移（米）+ yaw（度，[-45°, 45°)）。"""
+    """补偿状态量：世界系 XY（米）+ yaw（度，[-45°, 45°)）。
+
+    当前生产用途只剩板 yaw 偏移的携带形态（`ExperienceState.board_yaw_deviation`）；
+    学习 yaw 由 `SharedYawEstimator`、工具 XY 由 `ToolPushCorrection` 各自持有（ADR 0013）。
+    """
 
     dx_m: float = 0.0
     dy_m: float = 0.0
@@ -131,125 +291,11 @@ class CompensationDeviation:
         return cls(dx_m=float(data["dx_m"]), dy_m=float(data["dy_m"]), yaw_deg=float(data["yaw_deg"]))
 
 
-_ZERO = CompensationDeviation()
-
-
 def rotate_xy_deg(x: float, y: float, rotation_deg: float) -> tuple[float, float]:
     """世界系二维点绕原点旋转（度，逆时针正）。板位姿跟随的唯一旋转原语（issue #273）。"""
     theta = math.radians(rotation_deg)
     cos_t, sin_t = math.cos(theta), math.sin(theta)
     return (x * cos_t - y * sin_t, x * sin_t + y * cos_t)
-
-
-def rotate_deviation(deviation: CompensationDeviation, rotation_deg: float) -> CompensationDeviation:
-    """板绑定跟随（issue #273，ADR 0011）：XY 残差向量按真实 Δθ 旋转（不折叠）；yaw 不变。
-
-    yaw 分量是块-框相对角，天然板绑定（框随板转，相对关系不变），不随 M 调整。
-    """
-    dx, dy = rotate_xy_deg(deviation.dx_m, deviation.dy_m, rotation_deg)
-    return CompensationDeviation(dx_m=dx, dy_m=dy, yaw_deg=deviation.yaw_deg)
-
-
-@dataclass
-class CompensationEstimator:
-    """双层递推经验：按托盘积分式递推存总偏置，全局层派生为各托盘估计的均值。
-
-    学习喂入的是「残差负值」= 当前补偿施加后**还应追加的修正增量**（不是总补偿的
-    绝对读数——复检残差是补偿已生效后的剩余误差）。更新按增量积分
-    ``est += alpha · delta``（issue #272）：闭环无静差，真收敛到偏置负值；
-    alpha 同时是遗忘率——旧观测影响按 (1-alpha)^n 指数衰减，天然适应漂移。
-    旧实现把增量当绝对读数做 EMA（est += alpha·(delta − est)），闭环稳态只剩
-    一半偏置（est* = −bias/2），验证验收永远过不了线。
-    全局层 = 现有托盘估计的算术均值（消去槽位差异后的共同项），托盘层 = 托盘估计
-    − 全局（扣除全局后的残差）。分解为派生量，交错观测下收敛无偏；两层展示/启停
-    独立，合成时 combined = 全局 + 托盘残差。异常样本（残差模超拒收半径）不入经验。
-    """
-
-    tray_alpha: float = 0.5
-    reject_radius_m: float = 0.02
-    _trays: dict[str, CompensationDeviation] = field(default_factory=dict, repr=False)
-
-    def observed(
-        self, tray_key: str, measured: CompensationDeviation, *, yaw_measured: bool = True
-    ) -> tuple[CompensationEstimator, bool]:
-        """誊写式入账（issue #308）：返回（新估计器, 是否收下），本实例一个字不动。
-
-        残差模超拒收半径时原样返回自身与 False。全系统不存在涂改已生效账的操作——
-        学习只能领新账，由 CompensationExperience 持久化成功后一次性发布。
-
-        yaw_measured=False（框角缺失/读数不可信）时只积分 XY，yaw 通道保持既有估计。
-        """
-        if measured.magnitude_m() > self.reject_radius_m:
-            return self, False
-        normalized = CompensationDeviation(
-            dx_m=measured.dx_m, dy_m=measured.dy_m, yaw_deg=wrap_yaw_deviation_deg(measured.yaw_deg)
-        )
-        trays = dict(self._trays)
-        current = trays.get(tray_key)
-        if current is None:
-            trays[tray_key] = (
-                normalized if yaw_measured else CompensationDeviation(dx_m=normalized.dx_m, dy_m=normalized.dy_m)
-            )
-        else:
-            trays[tray_key] = CompensationDeviation(
-                dx_m=current.dx_m + self.tray_alpha * normalized.dx_m,
-                dy_m=current.dy_m + self.tray_alpha * normalized.dy_m,
-                yaw_deg=(
-                    wrap_yaw_deviation_deg(current.yaw_deg + self.tray_alpha * normalized.yaw_deg)
-                    if yaw_measured
-                    else current.yaw_deg
-                ),
-            )
-        estimator = CompensationEstimator(tray_alpha=self.tray_alpha, reject_radius_m=self.reject_radius_m)
-        estimator._trays = trays
-        return estimator, True
-
-    def global_deviation(self) -> CompensationDeviation:
-        if not self._trays:
-            return _ZERO
-        count = len(self._trays)
-        return CompensationDeviation(
-            dx_m=sum(deviation.dx_m for deviation in self._trays.values()) / count,
-            dy_m=sum(deviation.dy_m for deviation in self._trays.values()) / count,
-            yaw_deg=wrap_yaw_deviation_deg(sum(deviation.yaw_deg for deviation in self._trays.values()) / count),
-        )
-
-    def tray_deviation(self, tray_key: str) -> CompensationDeviation:
-        """托盘残差层：该托盘估计扣除全局后的剩余。无数据返回零。"""
-        total = self._trays.get(tray_key)
-        if total is None:
-            return _ZERO
-        return total - self.global_deviation()
-
-    def combined(self, tray_key: str) -> CompensationDeviation:
-        """全局 + 托盘残差 = 该托盘的最终补偿量（等价于该托盘的总偏置估计）。"""
-        return self._trays.get(tray_key, _ZERO)
-
-    def rotated(self, rotation_deg: float) -> CompensationEstimator:
-        """板位姿跟随（issue #273）：全部托盘估计按真实 Δθ 旋转，返回新实例。
-
-        按托盘存的是总偏置（全局 + 残差的和），逐项旋转后派生的全局层与残差层
-        天然一致跟随；yaw 分量（块-框相对角）天然板绑定，不在此调整。
-        """
-        estimator = CompensationEstimator(tray_alpha=self.tray_alpha, reject_radius_m=self.reject_radius_m)
-        estimator._trays = {key: rotate_deviation(deviation, rotation_deg) for key, deviation in self._trays.items()}
-        return estimator
-
-    def to_dict(self) -> dict:
-        return {
-            "tray_alpha": self.tray_alpha,
-            "reject_radius_m": self.reject_radius_m,
-            "trays": {key: deviation.to_dict() for key, deviation in self._trays.items()},
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict) -> CompensationEstimator:
-        estimator = cls(
-            tray_alpha=float(data.get("tray_alpha", 0.5)),
-            reject_radius_m=float(data.get("reject_radius_m", 0.02)),
-        )
-        estimator._trays = {key: CompensationDeviation.from_dict(entry) for key, entry in data.get("trays", {}).items()}
-        return estimator
 
 
 def _yaw_quaternion(yaw_rad: float) -> tuple[float, float, float, float]:
@@ -302,7 +348,10 @@ __all__ = [
     "REGRESSION_MIN_SPAN_DEG",
     "REGRESSION_SIGNIFICANCE_MM",
     "CompensationDeviation",
-    "CompensationEstimator",
+    "PlaceHeadingFrame",
+    "SharedYawEstimator",
+    "ToolPushCorrection",
+    "ToolPushEstimator",
     "apply_world_compensation",
     "frame_yaw_error_deg",
     "grip_angle_regression",

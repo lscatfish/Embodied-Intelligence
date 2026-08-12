@@ -56,11 +56,13 @@ class BoardFakeVision:
         tray: TrayObject | None,
         candidates: list[TrayObject] | None = None,
         board: dict[str, list[TrayObject]] | None = None,
+        blocks: dict[str, list[BlockObject]] | None = None,
         placed_ok: bool = True,
     ):
         self._tray = tray
         self._candidates = candidates if candidates is not None else ([tray] if tray is not None else [])
         self._board = board or {}
+        self._blocks = blocks or {}
         self._placed_ok = placed_ok
         self.multi_calls = 0
 
@@ -77,6 +79,9 @@ class BoardFakeVision:
     async def detect_trays_multi(self, colors, pose, *, waypoint):
         self.multi_calls += 1
         return {color: self._board.get(color, []) for color in colors}
+
+    async def detect_blocks_multi(self, colors, pose, *, waypoint, purpose=None):
+        return {color: self._blocks.get(color, []) for color in colors}
 
     async def confirm_placed(self, color, pose, *, waypoint, **_kwargs):
         return self._placed_ok
@@ -122,9 +127,9 @@ def _slot_rotated(key: str, rotation_deg: float) -> tuple[float, float]:
     return (cx + rx * math.cos(theta) - ry * math.sin(theta), cy + rx * math.sin(theta) + ry * math.cos(theta))
 
 
-def _make_ctx(*, tray, candidates=None, board=None, placed_ok=True, anchor=None):
+def _make_ctx(*, tray, candidates=None, board=None, blocks=None, placed_ok=True, anchor=None):
     robot = RecordingRobot()
-    vision = BoardFakeVision(tray=tray, candidates=candidates, board=board, placed_ok=placed_ok)
+    vision = BoardFakeVision(tray=tray, candidates=candidates, board=board, blocks=blocks, placed_ok=placed_ok)
     ctx = StepCtx(robot, vision)
     compensation = FakeCompensation(anchor=anchor)
     ctx.compensation = compensation
@@ -257,6 +262,7 @@ class TestAbortSpeech:
         )
 
         assert ok is False
+        await ctx.announcer.wait_idle()  # 中止播报经 Announcer 异步串行播出（issue #340）
         assert any("疑似误识别" in text for text in ctx.speech.spoken)
 
 
@@ -342,3 +348,44 @@ class TestMarkPlacedFix:
         assert result.failure is AssemblyStepFailure.PLACEMENT_FAILED
         assert ctx.workspace.is_tray_occupied("黄")
         assert ctx.workspace.placed_exclusions() == ()
+
+
+class TestPlacedBlockObservation:
+    """已放块仅中心进全板观测（ADR 0013）：遮挡缺测槽由块中心顶替，排除集随 M 变换。"""
+
+    @pytest.mark.asyncio
+    async def test_placed_block_center_substitutes_occluded_slot(self):
+        """绿槽被已放红块遮挡缺测：块中心（frame_angle=None）顶替该槽观测点，M 仍可重建。"""
+        tray = _tray("黄", 0.47 + 0.03, 0.40)
+        board = {color: objects for color, objects in _board_at(dx=0.03).items() if color != "绿"}
+        green_x, green_y = _TRAY_PRIORS["T_绿"]
+        blocks = {
+            "红": [BlockObject(x=green_x + 0.03, y=green_y, z=0.10, angle=44.0, color="红", capture_pose=TARGET_POSE)]
+        }
+        ctx, compensation = _make_ctx(tray=tray, board=board, blocks=blocks)
+        ctx.workspace.record_placement("红", "绿", (green_x + 0.03, green_y), confirmed=True)
+
+        result = await AssemblyStepExecutor(ctx).execute(
+            AssemblyTask(seq=2, block_color="蓝", target_color="黄"), motion=make_motion(ctx)
+        )
+
+        assert result.success is True
+        assert len(compensation.follows) == 1
+        assert compensation.follows[0].dx_m == pytest.approx(0.03, abs=0.005)
+
+    @pytest.mark.asyncio
+    async def test_placed_exclusions_follow_board_transform(self):
+        """排除集随 M 变换（issue #331 bug 修复）：板平移后已放块排除圆心指向新位置。"""
+        tray = _tray("黄", 0.47 + 0.03, 0.40)
+        green_x, green_y = _TRAY_PRIORS["T_绿"]
+        ctx, compensation = _make_ctx(tray=tray, board=_board_at(dx=0.03))
+        ctx.workspace.record_placement("红", "绿", (green_x, green_y), confirmed=True)
+
+        result = await AssemblyStepExecutor(ctx).execute(
+            AssemblyTask(seq=2, block_color="蓝", target_color="黄"), motion=make_motion(ctx)
+        )
+
+        assert result.success is True
+        assert len(compensation.follows) == 1
+        # 首条排除点（红块→绿槽）随 M 平移到新位置；末条是本步新放的块（未随板）
+        assert ctx.workspace.placed_exclusions()[0] == pytest.approx((green_x + 0.03, green_y), abs=0.005)

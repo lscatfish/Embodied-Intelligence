@@ -107,11 +107,17 @@ class AssemblyWorkspace:
         self._placed: dict[str, str] = {}
         # 已放置方块的基坐标 (x, y)(就近排除集的圆心们)
         self._placed_positions: list[tuple[float, float]] = []
+        # 已确认放置的 方块色 -> 托盘色（全板观测的仅中心观测点来源，ADR 0013）；
+        # 复检 FAILED 的不记录（放置位置未知）
+        self._placed_confirmed: dict[str, str] = {}
         # 建图先验:内部键 "B_红"/"T_黄" -> 平均基坐标
         self._mapped: dict[str, tuple[float, float]] = {}
         # 建图框角建档(issue #273):仅 T_ 槽位(刚性整板)记录,纯旋转移动的触发信号;
         # B_ 块每局随机摆放,角度无建档意义
         self._mapped_frame_angles: dict[str, float] = {}
+        # 首选观察位(issue #341,ADR 0014):视觉搜索成功后记录的本局首选站位,
+        # "source"/"target" -> (示教点位, 标定属主);只活本局内存,不落盘
+        self._preferred_stations: dict[str, tuple[str, str]] = {}
 
     # ─── 场景 3:局中单步支撑 ───
 
@@ -119,8 +125,18 @@ class AssemblyWorkspace:
         """清空(新一局装配开始前调用)。"""
         self._placed.clear()
         self._placed_positions.clear()
+        self._placed_confirmed.clear()
         self._mapped.clear()
         self._mapped_frame_angles.clear()
+        self._preferred_stations.clear()
+
+    def set_preferred_station(self, area: Literal["source", "target"], station: tuple[str, str]) -> None:
+        """记录本区首选观察位(示教点位, 标定属主)——视觉搜索成功后调用(issue #341)。"""
+        self._preferred_stations[area] = station
+
+    def preferred_station(self, area: Literal["source", "target"]) -> tuple[str, str] | None:
+        """本区首选观察位;未设置返回 None(调用方回落主观察位,行为与旧版一致)。"""
+        return self._preferred_stations.get(area)
 
     def record_placement(
         self, block_color: str, tray_color: str, tray_base: tuple[float, float], *, confirmed: bool
@@ -133,6 +149,7 @@ class AssemblyWorkspace:
         self._placed[block_color] = tray_color
         if confirmed:
             self._placed_positions.append(tray_base)
+            self._placed_confirmed[block_color] = tray_color
 
     def is_tray_occupied(self, tray_color: str) -> bool:
         """目标托盘是否已被(自己)放置的方块占用。"""
@@ -145,6 +162,10 @@ class AssemblyWorkspace:
     def placed_exclusions(self) -> tuple[tuple[float, float], ...]:
         """就近排除集:已放置方块的基坐标(传给视觉做同色误检排除,issue #310 口径)。"""
         return tuple(self._placed_positions)
+
+    def placed_blocks(self) -> tuple[tuple[str, str], ...]:
+        """已确认放置的 (方块色, 托盘色) 清单(中文)——全板观测的仅中心观测点来源(ADR 0013)。"""
+        return tuple(self._placed_confirmed.items())
 
     # ─── 场景 1:开局建图 ───
 
@@ -323,6 +344,9 @@ class AssemblyWorkspace:
     def _apply_board_transform(self, transform: BoardTransform) -> None:
         """T_ 先验位置随 M 变换、框角按真实 Δθ 叠加后 mod 90 折叠(ADR 0011)。
 
+        已放置块的同色排除圆心同步随 M 变换（issue #331，ADR 0013）：块坐在槽里随板
+        平动粘连，排除集不随 M 会指向旧位置、消歧防线错位。错层滑动（块未随板）由
+        全板观测的离群剔除检出，不走本路径。
         只能经 commit_board_follow 在补偿持久化成功后调用(提交顺序,issue #311)。
         """
         for key in [key for key in self._mapped if key.startswith("T_")]:
@@ -333,6 +357,7 @@ class AssemblyWorkspace:
                 self._mapped_frame_angles.pop(key, None)
             else:
                 self._mapped_frame_angles[key] = wrap_yaw_deviation_deg(angle + transform.rotation_deg)
+        self._placed_positions = [transform.apply_point(x, y) for x, y in self._placed_positions]
 
     @staticmethod
     def _is_significant(transform: BoardTransform) -> bool:

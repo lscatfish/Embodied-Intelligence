@@ -1,9 +1,9 @@
 """放置自动补偿校正会话：六块双模式（学习/验证）闭环（issue #265）。
 
 一轮 = 6 块全放（随机块→托盘双射），每放一块回目标观察位复检：
-- 学习模式：偏差（取负号 = 应施加的修正量）递推进双层经验，下一块立即生效；
+- 学习模式：世界偏差反旋到最终工具朝向系，递进共享工具推压与独立 yaw，下一块立即生效；
 - 验证模式：经验冻结，只出偏差报告（逐块 <0.4mm 且均值 <0.3mm 为验收线）。
-轮间暂停等人工把块摆回源区。生产装配对本服务经验只读消费（provider 注入）。
+轮间暂停等人工把块摆回源区。生产装配只读消费 `correction_snapshot()` 完整快照。
 
 yaw 误差口径（issue #268）：块-框相对角 = 复检块角 − 放前现测的托盘框角（底板层规范角，
 托盘不动故跨复检有效）。旧口径「复检角 − 抓取角」是搬运旋转（含故意执行的转正动作），
@@ -27,11 +27,12 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 
-from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
+from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation, estimate_board_transform
 from embodied_agent.calibration.compensation import (
     REGRESSION_MIN_SAMPLES,
     REGRESSION_MIN_SPAN_DEG,
-    CompensationDeviation,
+    PlaceHeadingFrame,
+    ToolPushCorrection,
     frame_yaw_error_deg,
     grip_angle_regression,
     transport_rotation_deg,
@@ -39,7 +40,7 @@ from embodied_agent.calibration.compensation import (
 )
 from embodied_agent.calibration.compensation_experience import CompensationExperience
 from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
-from embodied_agent.calibration.homography_catalog import HomographyCatalog
+from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, HomographyCatalog
 from embodied_agent.calibration.placement import resolve_layer_fingerprints
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
@@ -86,6 +87,15 @@ class CompensationSessionError(RuntimeError):
         self.status_code = status_code
         self.reason = reason
         super().__init__(detail)
+
+
+@dataclass(frozen=True)
+class PlacementCompensationSnapshot:
+    """一次放置读取的补偿快照：共享学习 yaw、板安全 yaw 与工具朝向系 XY 分离。"""
+
+    learned_yaw_deg: float = 0.0
+    board_yaw_deg: float = 0.0
+    tool_push_correction: ToolPushCorrection = field(default_factory=ToolPushCorrection)
 
 
 @dataclass
@@ -141,6 +151,8 @@ class PlacementCompensationService:
         # 会话内同色排除集（issue #291）：本会话已放置块的落点（托盘基坐标）。
         # 状态归会话（开局/轮间清空），排除算法归 VisionService（exclude_near，#310）
         self._session_placed: list[tuple[float, float]] = []
+        # 本轮已放置的 方块色 -> 托盘键（全板观测的仅中心观测点来源，ADR 0013）
+        self._session_placed_map: dict[str, str] = {}
         # 板位姿锚点建档（issue #273）：会话内测得的六槽 constellation，完成时落盘
         self._anchor_slots: dict[str, SlotObservation] = {}
         # 完成态页内报告与验证 verdict 历史（A/B 对比；仅内存，start 时清报告）
@@ -195,24 +207,26 @@ class PlacementCompensationService:
         self._fingerprints = fingerprints
         return self._experience.reload()
 
-    def compensation_provider(self, tray_key: str | None) -> tuple[CompensationDeviation, CompensationDeviation]:
-        """robot 热路径读取器：tray_key → 世界系 (ΔC_A, ΔC_B) 偏差。指纹不匹配或层停用给零偏差。
+    def correction_snapshot(self, tray_key: str | None) -> PlacementCompensationSnapshot:
+        """robot 热路径读取器：共享学习 yaw、板安全 yaw 与工具朝向系 XY 的同一不可变快照。
 
-        通道级启停（issue #272）：xy_active/yaw_active 对两层统一掩码——某通道异常时
-        可单独关闭（如 yaw 通道出问题时只保留 XY 补偿），不放弃另一通道。
+        v6（issue #331，ADR 0013）：yaw 并单层共享——残差定义已减当次现测槽框角，
+        槽固有角偏进不了残差，逐槽层已取消。通道级启停（issue #272）：xy_active /
+        yaw_active 两个独立安全阀——某通道异常时可单独关闭，不放弃另一通道。
         板 yaw 偏移（issue #273，ADR 0011）：板位姿跟随累计的真实旋转按 wrap90 折叠
-        施加到放置 yaw——板位姿事实而非学习经验，独立于全局层开关，但随 yaw 通道
-        安全阀一并关闭。
+        施加到放置 yaw——板位姿事实而非学习经验，随 yaw 通道安全阀一并关闭。
         """
-        zero = CompensationDeviation()
         state = self._experience.current
         if not tray_key or not state.is_bound_to(self._fingerprints):
-            return (zero, zero)
-        estimator = state.estimator
-        global_deviation = estimator.global_deviation() if state.global_active else zero
-        global_deviation = global_deviation + state.board_yaw_deviation()
-        tray_deviation = estimator.tray_deviation(tray_key) if state.tray_active else zero
-        return (self._mask_channels(global_deviation, state), self._mask_channels(tray_deviation, state))
+            return PlacementCompensationSnapshot()
+        learned_yaw = state.estimator.yaw_deg if state.yaw_active else 0.0
+        board_yaw = wrap_yaw_deviation_deg(state.board_yaw_offset_deg) if state.yaw_active else 0.0
+        tool_push = state.tool_push_estimator.correction if state.xy_active else ToolPushCorrection()
+        return PlacementCompensationSnapshot(
+            learned_yaw_deg=learned_yaw,
+            board_yaw_deg=board_yaw,
+            tool_push_correction=tool_push,
+        )
 
     # ─── 板位姿跟随（issue #273，ADR 0011） ───
 
@@ -231,7 +245,7 @@ class PlacementCompensationService:
     async def apply_board_follow(
         self, transform: BoardTransform, observed_anchor: dict[str, SlotObservation]
     ) -> ExperienceState:
-        """板位姿跟随：残差按真实 Δθ 旋转、yaw 偏移累计、锚点更新；持久化 + 审计日志。"""
+        """板位姿跟随：累计板真实转角并更新锚点，不旋转工具推压经验。"""
         before = self._experience.current
         new_state = await self._experience.apply_board_follow(transform, observed_anchor)
         self._log(
@@ -244,40 +258,120 @@ class PlacementCompensationService:
         )
         return new_state
 
-    @staticmethod
-    def _mask_channels(deviation: CompensationDeviation, state: ExperienceState) -> CompensationDeviation:
-        return CompensationDeviation(
-            dx_m=deviation.dx_m if state.xy_active else 0.0,
-            dy_m=deviation.dy_m if state.xy_active else 0.0,
-            yaw_deg=deviation.yaw_deg if state.yaw_active else 0.0,
+    # ─── 会话内自动板跟随（ADR 0013）：几何可信即跟随后续学，矛盾才停 ───
+
+    async def _try_session_board_follow(self, *, trigger: str) -> bool:
+        """守卫触发后的板跟随裁决：全板观测估计 M → 持久化 → 内存基线随 M 更新。
+
+        返回 False = 锚点不足或几何不可重建（调用方判样本失败，不猜）。
+        提交顺序（issue #311 同口径）：补偿持久化成功后才更新会话内存基线。
+        """
+        if len(self._anchor_slots) < 3:
+            self._log(
+                "compensation_board_follow",
+                f"触发 {trigger}，但会话锚点仅 {len(self._anchor_slots)} 槽（<3），无法几何裁决",
+            )
+            return False
+        observed = await self._observe_board_in_session()
+        transform = estimate_board_transform(observed=observed, anchor=self._anchor_slots)
+        if transform is None:
+            self._log(
+                "compensation_board_follow",
+                f"触发 {trigger}，板位姿不可重建（检出 {len(observed)} 点）——特征不足或几何矛盾，该块停止",
+            )
+            return False
+        # 先把会话锚点同步进经验（传播基准），再跟随——锚点更新语义（观测优先、遮挡
+        # 由 M 传播）归 ExperienceState.with_board_follow 单点拥有
+        await self._experience.record_anchor(self._anchor_slots)
+        new_state = await self._experience.apply_board_follow(transform, observed)
+        self._tray_references = {key: transform.apply_point(x, y) for key, (x, y) in self._tray_references.items()}
+        self._tray_frame_angles = {
+            key: wrap_yaw_deviation_deg(angle + transform.rotation_deg)
+            for key, angle in self._tray_frame_angles.items()
+        }
+        self._session_placed = [transform.apply_point(x, y) for x, y in self._session_placed]
+        if new_state.board_anchor is not None:
+            self._anchor_slots = dict(new_state.board_anchor)
+        self._log(
+            "compensation_board_follow",
+            f"会话内板跟随（触发 {trigger}）：平移 ({transform.dx_m * 1000.0:+.1f}, "
+            f"{transform.dy_m * 1000.0:+.1f})mm 旋转 {transform.rotation_deg:+.2f}°，"
+            f"inlier {transform.inlier_count}，RMS {transform.rms_residual_m * 1000.0:.2f}mm——续学",
         )
+        return True
+
+    async def _observe_board_in_session(self) -> dict[str, SlotObservation]:
+        """会话内全板观测（ADR 0013）：空槽带框角；本轮已放块仅中心进 constellation。
+
+        块随板平动粘连但可能不随板转动，块角度不可用；槽被块遮挡缺测时块中心顶替
+        该槽的观测点（键 = 其所坐槽位）。槽观测优先（带框角）。
+        """
+        await self._robot.light(True)
+        try:
+            pose = await self._robot.get_pose()
+            # 颜色集合取会话在用的块/槽色（与 _anchor_slots 的键口径一致）
+            colors = list(dict.fromkeys([*self._session.tray_colors, *self._session.block_colors]))
+            found = await self._vision.detect_trays_multi(colors, pose, waypoint=TARGET_WAYPOINT)
+            placed = self._session_placed_map
+            blocks = (
+                await self._vision.detect_blocks_multi(
+                    list(placed), pose, waypoint=TARGET_WAYPOINT, purpose=PURPOSE_TRAY_BLOCK_TOP
+                )
+                if placed
+                else {}
+            )
+        finally:
+            await self._robot.light(False)
+        observed: dict[str, SlotObservation] = {}
+        for color in colors:
+            objects = found.get(color) or []
+            if not objects:
+                continue
+            key = f"T_{color}"
+            priors = self._anchor_slots.get(key)
+            chosen = (
+                min(objects, key=lambda obj: math.hypot(obj.x - priors.x_m, obj.y - priors.y_m))
+                if priors is not None
+                else objects[0]
+            )
+            observed[key] = SlotObservation(x_m=chosen.x, y_m=chosen.y, frame_angle_deg=chosen.angle)
+        for block_color, tray_key in placed.items():
+            if tray_key in observed:
+                continue  # 槽观测优先（带框角）
+            objects = blocks.get(block_color) or []
+            if not objects:
+                continue
+            priors = self._anchor_slots.get(tray_key)
+            chosen = (
+                min(objects, key=lambda obj: math.hypot(obj.x - priors.x_m, obj.y - priors.y_m))
+                if priors is not None
+                else objects[0]
+            )
+            observed[tray_key] = SlotObservation(x_m=chosen.x, y_m=chosen.y, frame_angle_deg=None)
+        return observed
 
     async def set_layers(
         self,
         *,
-        global_active: bool | None = None,
-        tray_active: bool | None = None,
         xy_active: bool | None = None,
         yaw_active: bool | None = None,
     ) -> ExperienceState:
-        """启停补偿层与通道（不影响样本数据；指纹沿用经验采集时绑定值）。写审计日志。
+        """启停补偿通道（不影响样本数据；指纹沿用经验采集时绑定值）。写审计日志。
 
         经管家提交（issue #308）：与学习入账同一把锁序列化，写盘移出事件循环。
         """
         before = self._experience.current.activation_flags()
         new_state = await self._experience.set_activation(
-            global_active=global_active,
-            tray_active=tray_active,
             xy_active=xy_active,
             yaw_active=yaw_active,
         )
         after = new_state.activation_flags()
         if after != before:
-            self._log("compensation_set_layers", f"补偿层/通道启停变更: {before} → {after}")
+            self._log("compensation_set_layers", f"补偿通道启停变更: {before} → {after}")
         return new_state
 
     async def reset_experience(self) -> ExperienceState:
-        """清空经验（保留会话数据与层/通道启停）；指纹绑定当前标定。写审计日志。
+        """清空经验（保留会话数据与通道启停）；指纹绑定当前标定。写审计日志。
 
         ExperienceState 在重置估计器时保留整套启停标记（issue #281），避免把操作工
         关掉的 yaw 安全阀静默打开；"清空经验"无权代替操作工修改通道决策。
@@ -290,7 +384,7 @@ class PlacementCompensationService:
         new_state = await self._experience.reset(fingerprints)
         self._log(
             "compensation_reset_experience",
-            f"补偿经验已清空（清前托盘数 {len(prior.to_dict()['trays'])}，全局 {prior.global_deviation().to_dict()}）",
+            f"补偿经验已清空（清前共享 yaw {prior.yaw_deg:+.2f}°，样本数 {prior.sample_count}）",
         )
         return new_state
 
@@ -370,6 +464,7 @@ class PlacementCompensationService:
             self._tray_frame_angles = {}
             self._anchor_slots = {}
             self._session_placed = []
+            self._session_placed_map = {}
             self._last_report = None
             self._motion = await self._motion_manager.start_task2()
             self._cancel_requested.clear()
@@ -393,6 +488,18 @@ class PlacementCompensationService:
             self._session_fingerprints = fingerprints
             self._last_verdict = None
             await self._persist_marker()
+            # 开局全板建档（ADR 0013）：会话开始即一次全板观测，六槽锚点/守卫基准
+            # 全部就位——板跟随从第一轮第一块起可用，消除逐槽累积的前两块窗口
+            await self._motion.move_to_target_observation()
+            self._anchor_slots = await self._observe_board_in_session()
+            for key, slot in self._anchor_slots.items():
+                self._tray_references[key] = (slot.x_m, slot.y_m)
+                if slot.frame_angle_deg is not None:
+                    self._tray_frame_angles[key] = slot.frame_angle_deg
+            self._log(
+                "compensation_board_anchor",
+                f"开局全板观测建档（{len(self._anchor_slots)} 槽）",
+            )
         self._round_finished.clear()
         try:
             await self._run_round()
@@ -413,6 +520,7 @@ class PlacementCompensationService:
             if self._session.stage is not CompensationStage.WAITING_RESET:
                 raise CompensationSessionError("当前会话不在等待摆回状态", status_code=409, reason="not_waiting_reset")
             self._session_placed = []  # 轮间人工摆回（issue #291）：场上无残留，排除集随轮清空
+            self._session_placed_map = {}
             self._session.stage = CompensationStage.RUNNING
             self._session.round_index += 1
             await self._persist_marker()
@@ -615,42 +723,67 @@ class PlacementCompensationService:
         }
         motion = self._motion
         try:
-            # 1. 目标区现测托盘（生产同款：底板层 XY + 同色就近排除）+ 严格守卫（issue #272）
+            # 1. 目标区现测托盘（生产同款：底板层 XY + 同色就近排除）+ 守卫（issue #272）；
+            # 守卫触发先尝试一次会话内自动板跟随（ADR 0013：几何可信即跟随后续学，
+            # 矛盾/不可重建才判失败），跟随成功后重测并按更新后基准重新裁决
             await motion.move_to_target_observation()
             target_pose = await self._robot.get_pose()
-            # 会话内同色排除（issue #291/#310）：本会话放入槽位的同色块不是异物——错排映射下
-            # 它必然躺在已放槽位里；排除点传给 VisionService 走同一条 20mm 就近排除
-            tray_selection = await self._vision.find_tray_detailed(
-                tray_color, target_pose, waypoint=TARGET_WAYPOINT, exclude_near=self._session_placed
-            )
-            # 歧义即失败：同色多候选 = 场上疑似残留块/异物，绝不猜（宁可停，不放错）
-            available = [candidate for candidate in tray_selection.candidates if not candidate.excluded]
-            if not available:
-                self._fail_sample(sample, f"目标区未检出 {tray_color} 托盘", "tray_not_found")
-                return
-            if len(available) > 1:
-                self._fail_sample(
-                    sample,
-                    f"目标区 {tray_color} 色检出 {len(available)} 个候选（疑似残留块未清或异物混入），请人工清场后继续",
-                    "tray_ambiguous",
+            follow_attempted = False
+            while True:
+                # 会话内同色排除（issue #291/#310）：本会话放入槽位的同色块不是异物——
+                # 错排映射下它必然躺在已放槽位里；排除点传给 VisionService 走同一条 20mm 就近排除
+                tray_selection = await self._vision.find_tray_detailed(
+                    tray_color, target_pose, waypoint=TARGET_WAYPOINT, exclude_near=self._session_placed
                 )
-                return
-            tray = available[0].obj
-            # 托盘位置容差守卫：会话内首测建档，后续候选偏差超限显式失败
-            reference = self._tray_references.get(tray_key)
-            if reference is None:
-                self._tray_references[tray_key] = (tray.x, tray.y)
-            else:
-                drift_mm = math.hypot(tray.x - reference[0], tray.y - reference[1]) * 1000.0
-                if drift_mm > TRAY_POSITION_TOLERANCE_M * 1000.0:
-                    self._fail_sample(
-                        sample,
-                        f"{tray_color} 托盘选中位置偏离本会话首测 {drift_mm:.1f}mm"
-                        f"（限 {TRAY_POSITION_TOLERANCE_M * 1000.0:.0f}mm，疑似残留块误识别或托盘被移动），"
-                        "请人工确认现场后继续",
-                        "tray_position_anomaly",
-                    )
+                available = [candidate for candidate in tray_selection.candidates if not candidate.excluded]
+                tray = None
+                fail_reason = None
+                fail_code = None
+                if not available:
+                    fail_reason, fail_code = f"目标区未检出 {tray_color} 托盘", "tray_not_found"
+                elif len(available) > 1:
+                    # 同色多候选：板跟随后可按更新后的会话基准做几何裁决（候选必须落在
+                    # 基准容差内）；未跟随过或裁决不出 = 疑似残留块/异物，绝不猜
+                    reference = self._tray_references.get(tray_key)
+                    if follow_attempted and reference is not None:
+                        candidate = min(
+                            available,
+                            key=lambda c: math.hypot(c.obj.x - reference[0], c.obj.y - reference[1]),
+                        )
+                        distance_mm = (
+                            math.hypot(candidate.obj.x - reference[0], candidate.obj.y - reference[1]) * 1000.0
+                        )
+                        if distance_mm <= TRAY_POSITION_TOLERANCE_M * 1000.0:
+                            tray = candidate.obj
+                    if tray is None:
+                        fail_reason = (
+                            f"目标区 {tray_color} 色检出 {len(available)} 个候选（疑似残留块未清或异物混入），"
+                            "请人工清场后继续"
+                        )
+                        fail_code = "tray_ambiguous"
+                else:
+                    tray = available[0].obj
+                if tray is not None:
+                    # 托盘位置容差守卫：会话内首测建档，后续候选偏差超限先触发板跟随
+                    reference = self._tray_references.get(tray_key)
+                    if reference is None:
+                        self._tray_references[tray_key] = (tray.x, tray.y)
+                    else:
+                        drift_mm = math.hypot(tray.x - reference[0], tray.y - reference[1]) * 1000.0
+                        if drift_mm > TRAY_POSITION_TOLERANCE_M * 1000.0:
+                            fail_reason = (
+                                f"{tray_color} 托盘选中位置偏离本会话首测 {drift_mm:.1f}mm"
+                                f"（限 {TRAY_POSITION_TOLERANCE_M * 1000.0:.0f}mm，板位姿跟随裁决失败或被移动），"
+                                "请人工确认现场后继续"
+                            )
+                            fail_code = "tray_position_anomaly"
+                            tray = None
+                if fail_code is None:
+                    break
+                if follow_attempted or not await self._try_session_board_follow(trigger=fail_code):
+                    self._fail_sample(sample, fail_reason, fail_code)
                     return
+                follow_attempted = True
             # 板位姿锚点建档（issue #273）：守卫通过后的槽位观测累积进 constellation
             self._anchor_slots[tray_key] = SlotObservation(x_m=tray.x, y_m=tray.y, frame_angle_deg=tray.angle)
 
@@ -672,8 +805,12 @@ class PlacementCompensationService:
             await motion.place_block(place_target, tray_key=tray_key)
             session.held = False
             await self._persist_marker()
+            # 实测放置位姿（ADR 0013 数据纪律）：放置动作完成后的 GETPOSE——学习入账的
+            # 朝向与样本落盘以实测为准，命令与执行的跟踪差不进经验、只进样本证据
+            executed_pose = await self._robot.get_pose()
             # 同色排除集建档（issue #291）：托盘基坐标即本块落点（20mm 排除半径的圆心）
             self._session_placed.append(self._vision.base_position(tray))
+            self._session_placed_map[block_color] = tray_key
 
             # 4. 复检：落槽测量收编进 VisionService 高阶方法（issue #310，生产同一测量）：
             # 统一双帧复核 + 最近点 + 槽位容差，结构化结果。亮灯拍照（生产口径）。
@@ -717,13 +854,17 @@ class PlacementCompensationService:
             dy = actual.y - tray.y
             yaw_err = frame_yaw_error_deg(recheck_angle_deg=actual.angle, tray_angle_deg=tray.angle)
             transport = transport_rotation_deg(recheck_angle_deg=actual.angle, pick_angle_deg=block.angle)
-            # 框角一致性守卫（issue #272）：会话内托盘物理不动，框角跳变 = 检测伪影，
-            # 该样本 yaw 拒学（XY 照学）；框角基准保持旧值，不被伪影污染
+            # 框角一致性守卫（issue #272）：会话内托盘物理不动时框角跳变 = 检测伪影，
+            # 该样本 yaw 拒学（XY 照学）；框角基准保持旧值，不被伪影污染。
+            # ADR 0013：跳变也可能是板在放置/复检之间被转动——先尝试一次板跟随重同步
+            # 基准（供后续样本），但本样本 yaw 口径已被污染，仍拒学
             previous_frame_angle = self._tray_frame_angles.get(tray_key)
             frame_jump_deg = (
                 None if previous_frame_angle is None else abs(wrap_yaw_deviation_deg(tray.angle - previous_frame_angle))
             )
             frame_angle_suspect = frame_jump_deg is not None and frame_jump_deg > FRAME_ANGLE_GUARD_DEG
+            if frame_angle_suspect:
+                await self._try_session_board_follow(trigger="frame_angle_jump")
             if previous_frame_angle is None or not frame_angle_suspect:
                 self._tray_frame_angles[tray_key] = tray.angle
             yaw_learnable = abs(yaw_err) <= YAW_LEARN_LIMIT_DEG and not frame_angle_suspect
@@ -732,7 +873,7 @@ class PlacementCompensationService:
                     "compensation_frame_guard",
                     f"轮{session.round_index} {block_color}→{tray_color}: 框角 {tray.angle:+.2f}° "
                     f"相对该托盘基准 {previous_frame_angle:+.2f}° 跳变 {frame_jump_deg:.2f}°"
-                    f"（限 {FRAME_ANGLE_GUARD_DEG}°），判定检测伪影，yaw 拒学",
+                    f"（限 {FRAME_ANGLE_GUARD_DEG}°），判定检测伪影或板动，yaw 拒学",
                 )
             sample.update(
                 {
@@ -744,6 +885,12 @@ class PlacementCompensationService:
                         "yaw_deg": math.degrees(commanded_pose.rz),
                         "pose": {
                             name: getattr(commanded_pose, name) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")
+                        },
+                    },
+                    "executed": {
+                        "yaw_deg": math.degrees(executed_pose.rz),
+                        "pose": {
+                            name: getattr(executed_pose, name) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")
                         },
                     },
                     "actual": {
@@ -765,6 +912,7 @@ class PlacementCompensationService:
             sample["yaw_chain"] = {
                 "pick_angle_deg": block.angle,
                 "commanded_place_yaw_deg": math.degrees(commanded_pose.rz),
+                "executed_place_yaw_deg": math.degrees(executed_pose.rz),
                 "recheck_angle_deg": actual.angle,
                 "tray_angle_deg": tray.angle,
             }
@@ -772,20 +920,28 @@ class PlacementCompensationService:
                 "compensation_angles",
                 f"轮{session.round_index} {block_color}→{tray_color}: "
                 f"抓取角 {block.angle:+.2f}° 指令放置yaw {math.degrees(commanded_pose.rz):+.2f}° "
+                f"实测放置yaw {math.degrees(executed_pose.rz):+.2f}° "
                 f"复检块角 {actual.angle:+.2f}° 框角 {tray.angle:+.2f}°",
             )
 
             # 6. 学习：喂"应追加的修正增量"（实测残差的负值，积分进经验，issue #272），
             # 经管家提交（issue #308）：持久化成功才发布新快照；yaw 超上限/框角伪影——
-            # XY 照学，yaw 通道保持既有估计
+            # XY 照学，yaw 通道保持既有估计。入账朝向用实测放置位姿（ADR 0013）
             if session.mode == "learn":
+                heading_frame = PlaceHeadingFrame.from_quaternion(executed_pose.quaternion)
+                forward_m, left_m = heading_frame.world_to_heading((-dx, -dy))
+                tool_push_increment = ToolPushCorrection(forward_m=forward_m, left_m=left_m)
                 accepted, _ = await self._experience.record_observation(
-                    tray_key,
-                    CompensationDeviation(-dx, -dy, -yaw_err if yaw_learnable else 0.0),
-                    yaw_measured=yaw_learnable,
+                    yaw_sample_deg=-yaw_err if yaw_learnable else None,
                     fingerprints=self._session_fingerprints,
+                    tool_push_increment=tool_push_increment,
                 )
                 sample["accepted"] = accepted
+                sample["tool_push_increment"] = {
+                    "heading_deg": math.degrees(heading_frame.heading_rad),
+                    "forward_mm": forward_m * 1000.0,
+                    "left_mm": left_m * 1000.0,
+                }
                 if yaw_learnable:
                     sample["yaw_status"] = "learned"
                 else:
@@ -829,7 +985,7 @@ class PlacementCompensationService:
         session = self._session
         state = self._experience.current
         estimator = state.estimator
-        global_dev = estimator.global_deviation()
+        tool_push = state.tool_push_estimator.correction
         delta_t_mean = None
         if self._mean_correction_reader is not None:
             correction = self._mean_correction_reader()
@@ -857,10 +1013,12 @@ class PlacementCompensationService:
             "experience": {
                 "fingerprints_match": state.is_bound_to(self._fingerprints),
                 **state.activation_flags(),
-                "global_mm": [global_dev.dx_m * 1000.0, global_dev.dy_m * 1000.0, global_dev.yaw_deg],
-                "trays": {
-                    key: [dev.dx_m * 1000.0, dev.dy_m * 1000.0, dev.yaw_deg]
-                    for key, dev in ((key, estimator.tray_deviation(key)) for key in estimator.to_dict()["trays"])
+                # v6 起 yaw 为单层共享估计（ADR 0013）；XY 经验只存在共享工具朝向系。
+                "learned_yaw_deg": estimator.yaw_deg,
+                "yaw_sample_count": estimator.sample_count,
+                "tool_push_mm": {
+                    "forward_mm": tool_push.forward_m * 1000.0,
+                    "left_mm": tool_push.left_m * 1000.0,
                 },
             },
         }
@@ -1056,6 +1214,7 @@ def render_session_report(samples: list[dict[str, Any]], *, meta: dict[str, Any]
 __all__ = [
     "CompensationSessionError",
     "CompensationStage",
+    "PlacementCompensationSnapshot",
     "PlacementCompensationService",
     "grip_angle_regression",
     "render_session_report",

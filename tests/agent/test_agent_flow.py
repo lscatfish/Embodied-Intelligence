@@ -23,6 +23,7 @@ from embodied_agent.robot.pose import RobotPose
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.speed import SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
+from embodied_agent.speech.announcer import Announcer
 from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.colors import ZH_TO_EN, to_en, to_zh
 from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
@@ -242,9 +243,11 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
 
     backend = VmDetectAdapter(vm, transform)
     robot_service = RobotService(robot_client, waypoints, config, transform)
+    speech = MockSpeech()
     ctx = AgentContext(
         config=config,
-        speech=MockSpeech(),
+        speech=speech,
+        announcer=Announcer(speech),
         vision=VisionService(vm, backend),
         robot=robot_service,
         motion=MotionManager(
@@ -341,8 +344,12 @@ class TestAssemblyTask:
         runner = AssemblyTaskRunner(ctx)
         assert await runner.start() is True
 
-        # 复述播报
-        assert any("装配指令" in s for s in ctx.speech.spoken)
+        # 总起句 + 步首预告（issue #340）：总起恰好一句含步数；每步分句恰好一次、按任务序
+        await ctx.announcer.wait_idle()
+        opening = [s for s in ctx.speech.spoken if "装配指令" in s]
+        assert opening == ["识别完成，我将执行以下装配指令，共 2 步。"]
+        previews = [s for s in ctx.speech.spoken if s.startswith("第") and "放到" in s]
+        assert previews == ["第1步，把红方块放到黄托盘上。", "第2步，把绿方块放到红托盘上。"]
         # 两轮抓放：GRIP/RELEASE 各 2 次
         assert robot.commands.count("GRIP") == 2
         assert robot.commands.count("RELEASE") == 2
@@ -365,6 +372,7 @@ class TestAssemblyTask:
         assert await runner.start() is True
         # 只有第一条执行了抓放
         assert robot.commands.count("GRIP") == 1
+        await ctx.announcer.wait_idle()
         assert any("已占用" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
@@ -386,6 +394,7 @@ class TestAssemblyTask:
         runner = AssemblyTaskRunner(ctx)
         assert await runner.start() is True
         assert "GRIP" not in robot.commands
+        await ctx.announcer.wait_idle()
         assert any("缺失" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
@@ -407,6 +416,7 @@ class TestAssemblyTask:
         runner = AssemblyTaskRunner(ctx)
         assert await runner.start() is True
         assert "GRIP" not in robot.commands
+        await ctx.announcer.wait_idle()
         assert any("托盘识别失败" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
@@ -470,10 +480,20 @@ class TestAssemblyTask:
         # 消歧：placed_exclusions 累计 6 个基坐标（每次放置后递增）
         assert len(ctx.workspace.placed_exclusions()) == 6
 
-        # 复述播报包含全部 6 步
-        recap_msgs = [s for s in ctx.speech.spoken if "装配指令" in s]
-        assert len(recap_msgs) == 1
-        assert "第6步" in recap_msgs[0]
+        # 总起句 + 6 条步首预告（issue #340）：恰好一句总起含"共 6 步"；
+        # 分句每步恰好一次、按任务序完整覆盖 6 条指令（任务书"复述指令内容"）
+        await ctx.announcer.wait_idle()
+        opening = [s for s in ctx.speech.spoken if "装配指令" in s]
+        assert opening == ["识别完成，我将执行以下装配指令，共 6 步。"]
+        previews = [s for s in ctx.speech.spoken if s.startswith("第") and "放到" in s]
+        assert previews == [
+            "第1步，把红方块放到黄托盘上。",
+            "第2步，把绿方块放到红托盘上。",
+            "第3步，把蓝方块放到绿托盘上。",
+            "第4步，把紫方块放到蓝托盘上。",
+            "第5步，把橙方块放到紫托盘上。",
+            "第6步，把黄方块放到橙托盘上。",
+        ]
 
         # 证据落盘：指令 JSON + 报告
         evidence_files = list((tmp_path / "evidence").glob("*"))
@@ -652,6 +672,8 @@ class TestOrchestrator:
 
         await orch._on_asr("重置")
         assert orch.state == AgentState.IDLE
+        # 复位路径打断播报（issue #340）：清未播队列 + 掐在途
+        assert getattr(ctx.speech, "cancelled", 0) >= 1
 
     @pytest.mark.asyncio
     async def test_task_exception_speaks_error_and_recovers(self, tmp_path):
@@ -687,7 +709,7 @@ class TestOrchestrator:
                 raise ConnectionError("语音服务离线")
 
         ctx.ai = BoomAI()
-        ctx.speech = MuteSpeech()
+        ctx.announcer = Announcer(MuteSpeech())  # 播报唯一入口（issue #340）：替换须作用于 announcer 的客户端
         orch = AgentOrchestrator(ctx)
         await orch._on_wakeup()
         await orch._on_asr("启动场景识别")

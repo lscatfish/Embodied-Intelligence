@@ -6,7 +6,7 @@
 
 - `client.py` — `RobotClient`：async TCP 客户端（继承 TcpLineClient，LF 分隔 ASCII，client 模式锁内惰性重连；ERROR 响应抛 `RobotCommandError`）
 - `service.py` — `RobotService`：`move_to`/`goto_waypoint`/`pick_at`/`place_at`/`reset` 等高阶方法；抓取位姿在垂直度 ΔR 右乘后按 tool_tip 回退杯尖 XY，使杯尖精确落在视觉目标上（issue #291）
-- `placement_composition.py` — `PlacementCorrectionStack` + 纯放置位姿合成：集中垂直度/人工校正/全局补偿/托盘补偿的施加顺序；新增 `tool_tip` 字段供抓取 `compute_pick_target` 做杯尖位置补偿（issue #291）
+- `placement_composition.py` — `PlacementCorrectionStack` + 纯放置位姿合成：集中垂直度/世界 yaw（学习+板安全）/工具推压/放置高度偏移的施加顺序（ADR 0013：人工六自由度已退出生产热路，栈不再携带该层）；所有 yaw 完成后再按最终工具朝向把 `ToolPushCorrection` 转为世界 XY（issue #328）；`tool_tip` 字段供抓取 `compute_pick_target` 做杯尖位置补偿（issue #291）
 - `pose.py` — `RobotPose` / `PickTarget` 数据类；`nearest_square_alignment_rad`（正方形 90° 对称就近对正，行进旋转恒 ≤45°，issue #268）
 - `operation_gate.py` — 机械臂全局操作租约，防止不同业务流程并发下发运动命令
 - `speed.py` — AUBO 运动速度挡位

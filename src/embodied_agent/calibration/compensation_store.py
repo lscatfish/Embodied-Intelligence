@@ -1,7 +1,7 @@
-"""放置自动补偿校正存储层：双层经验、会话样本与恢复标记的原子持久化（issue #265）。
+"""放置自动补偿存储层：共享 yaw、工具推压、板位姿与会话恢复状态。
 
 目录结构（runtime_config/calibration/placement_compensation/）：
-- experience.json      双层经验 + 启停标记 + 采集时标定指纹（原子写，写后校验）
+- experience.json      共享 yaw + 工具推压 + 板位姿 + 启停标记 + 标定指纹（原子写，写后校验）
 - sessions/<时间戳>/   会话落盘：samples.json（全特征样本）+ 复检照片
 - session.json         崩溃恢复标记（重启后提示人工恢复，不自动续跑）
 """
@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import shutil
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from types import MappingProxyType
@@ -19,42 +19,48 @@ from typing import Any
 from uuid import uuid4
 
 from embodied_agent.atomic_io import write_json, write_json_verified
-from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
-from embodied_agent.calibration.compensation import CompensationDeviation, CompensationEstimator, wrap_yaw_deviation_deg
+from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation, mean_frame_angle_deg
+from embodied_agent.calibration.compensation import (
+    CompensationDeviation,
+    SharedYawEstimator,
+    ToolPushEstimator,
+    wrap_yaw_deviation_deg,
+)
 from embodied_agent.calibration.placement import DEFAULT_CALIBRATION_ROOT
 
-COMPENSATION_SCHEMA_VERSION = 4
+COMPENSATION_SCHEMA_VERSION = 6
 # 旧版本经验加载即备份清零，不进反馈回路：
 # - v1：yaw 语义已实锤污染（issue #268，参考系为抓取角的假值）；
 # - v2：yaw 施加方向实锤反转（issue #272，法兰局部最右乘在 z 反平行下符号翻转，
 #   学习闭环正反馈发散），v2 经验值全部不可信。
-# v3 → v4 只增板位姿锚点字段（issue #273），不清零：v3 经验解析后锚点为空，
-# 由下一局开局建图按「板未动」默认假设自举锚点。
-LEGACY_SCHEMA_VERSIONS = (1, 2)
-_SCHEMA_VERSIONS_READABLE = (3, COMPENSATION_SCHEMA_VERSION)
+# v3/v4 的 XY 是按托盘聚合的世界系总量，缺少历史实际工具朝向，不能无损迁移为
+# issue #328 的工具朝向系向量。v3 全量清空；v4 只保留独立的板锚点与累计真实转角。
+# v5 双层 yaw 按 ADR 0013 决策 ②A 迁移为单层共享 yaw（见 _migrate_v5）。
+_LEGACY_SCHEMA_VERSIONS_CLEAR = (1, 2, 3)
+_SCHEMA_VERSIONS_READABLE = (COMPENSATION_SCHEMA_VERSION,)
 
 
 @dataclass(frozen=True)
 class ExperienceState:
-    """补偿经验快照；字段与三种指纹绑定语义集中在一个值对象中。
+    """补偿经验快照；字段与通道启停、指纹绑定语义集中在一个值对象中。
 
     板位姿跟随（issue #273，ADR 0011）：board_anchor 记录经验对应的六槽
     constellation（学习/跟随时落盘）；board_yaw_offset_deg 累计板相对锚点的
     真实旋转（不折叠），provider 读取时按 wrap90 折叠施加到放置 yaw。
+    v6（issue #331，ADR 0013）：yaw 并单层共享估计器，全局/托盘层启停标记随之取消。
     """
 
     layer_fingerprints: Mapping[str, str]
-    global_active: bool
-    tray_active: bool
     xy_active: bool
     yaw_active: bool
-    estimator: CompensationEstimator
+    estimator: SharedYawEstimator
     board_anchor: Mapping[str, SlotObservation] | None = None
     board_yaw_offset_deg: float = 0.0
+    tool_push_estimator: ToolPushEstimator = field(default_factory=ToolPushEstimator)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "layer_fingerprints", MappingProxyType(dict(self.layer_fingerprints)))
-        for field_name in ("global_active", "tray_active", "xy_active", "yaw_active"):
+        for field_name in ("xy_active", "yaw_active"):
             object.__setattr__(self, field_name, bool(getattr(self, field_name)))
         if self.board_anchor is not None:
             object.__setattr__(self, "board_anchor", MappingProxyType(dict(self.board_anchor)))
@@ -62,7 +68,7 @@ class ExperienceState:
 
     @classmethod
     def empty(cls) -> ExperienceState:
-        return cls({}, True, True, True, True, CompensationEstimator())
+        return cls({}, True, True, SharedYawEstimator())
 
     @classmethod
     def from_payload(cls, data: Mapping[str, Any]) -> ExperienceState:
@@ -79,21 +85,18 @@ class ExperienceState:
         )
         return cls(
             layer_fingerprints=dict(data.get("layer_fingerprints", {})),
-            global_active=bool(data.get("global_active", True)),
-            tray_active=bool(data.get("tray_active", True)),
             xy_active=bool(data.get("xy_active", True)),
             yaw_active=bool(data.get("yaw_active", True)),
-            estimator=CompensationEstimator.from_dict(data.get("estimator", {})),
+            estimator=SharedYawEstimator.from_dict(data.get("estimator", {})),
             board_anchor=anchor,
             board_yaw_offset_deg=float(data.get("board_yaw_offset_deg", 0.0)),
+            tool_push_estimator=ToolPushEstimator.from_dict(data.get("tool_push_estimator", {})),
         )
 
     def to_payload(self) -> dict[str, Any]:
         return {
             "schema_version": COMPENSATION_SCHEMA_VERSION,
             "layer_fingerprints": dict(self.layer_fingerprints),
-            "global_active": self.global_active,
-            "tray_active": self.tray_active,
             "xy_active": self.xy_active,
             "yaw_active": self.yaw_active,
             "estimator": self.estimator.to_dict(),
@@ -106,12 +109,11 @@ class ExperienceState:
                 }
             ),
             "board_yaw_offset_deg": self.board_yaw_offset_deg,
+            "tool_push_estimator": self.tool_push_estimator.to_dict(),
         }
 
     def activation_flags(self) -> dict[str, bool]:
         return {
-            "global_active": self.global_active,
-            "tray_active": self.tray_active,
             "xy_active": self.xy_active,
             "yaw_active": self.yaw_active,
         }
@@ -127,16 +129,12 @@ class ExperienceState:
     def with_activation(
         self,
         *,
-        global_active: bool | None = None,
-        tray_active: bool | None = None,
         xy_active: bool | None = None,
         yaw_active: bool | None = None,
     ) -> ExperienceState:
         """变更启停标记，保留经验采集时绑定的指纹与估计值。"""
         return replace(
             self,
-            global_active=self.global_active if global_active is None else global_active,
-            tray_active=self.tray_active if tray_active is None else tray_active,
             xy_active=self.xy_active if xy_active is None else xy_active,
             yaw_active=self.yaw_active if yaw_active is None else yaw_active,
         )
@@ -146,9 +144,10 @@ class ExperienceState:
         return replace(
             self,
             layer_fingerprints=fingerprints,
-            estimator=CompensationEstimator(),
+            estimator=SharedYawEstimator(),
             board_anchor=None,
             board_yaw_offset_deg=0.0,
+            tool_push_estimator=ToolPushEstimator(),
         )
 
     def for_session_checkpoint(self, session_fingerprints: Mapping[str, str]) -> ExperienceState:
@@ -156,19 +155,84 @@ class ExperienceState:
         return replace(self, layer_fingerprints=session_fingerprints)
 
     def with_board_anchor(self, anchor: Mapping[str, SlotObservation]) -> ExperienceState:
-        """记录板位姿锚点（学习会话建档 / v3 旧经验首局自举）；不动估计值。"""
+        """记录板位姿锚点（学习会话建档 / 旧经验首局自举）。不动估计值。"""
         return replace(self, board_anchor=dict(anchor))
 
     def with_board_follow(
         self, transform: BoardTransform, observed_anchor: Mapping[str, SlotObservation]
     ) -> ExperienceState:
-        """板位姿跟随（ADR 0011）：残差按真实 Δθ 旋转、yaw 偏移累计、锚点更新为观测。"""
+        """板位姿跟随：只累计安全 yaw 的真实来源角并更新锚点，不改工具经验。
+
+        锚点更新（ADR 0013 仅中心观测配套）：观测到的槽用新鲜观测；被已放块遮挡
+        缺测的槽由 M 从旧锚点传播——刚性板上传播与直接测量同效，锚点始终保持完整。
+        """
+        new_anchor: dict[str, SlotObservation] = {}
+        for key, slot in (self.board_anchor or {}).items():
+            if key in observed_anchor:
+                new_anchor[key] = observed_anchor[key]
+                continue
+            x_m, y_m = transform.apply_point(slot.x_m, slot.y_m)
+            angle = (
+                None
+                if slot.frame_angle_deg is None
+                else wrap_yaw_deviation_deg(slot.frame_angle_deg + transform.rotation_deg)
+            )
+            new_anchor[key] = SlotObservation(x_m=x_m, y_m=y_m, frame_angle_deg=angle)
+        for key, slot in observed_anchor.items():
+            new_anchor.setdefault(key, slot)
         return replace(
             self,
-            estimator=self.estimator.rotated(transform.rotation_deg),
-            board_anchor=dict(observed_anchor),
+            board_anchor=new_anchor,
             board_yaw_offset_deg=self.board_yaw_offset_deg + transform.rotation_deg,
         )
+
+
+def _anchor_from_payload(data: Mapping[str, Any]) -> dict[str, SlotObservation] | None:
+    anchor_data = data.get("board_anchor")
+    if anchor_data is None:
+        return None
+    return {
+        key: SlotObservation(
+            x_m=float(entry["x_m"]), y_m=float(entry["y_m"]), frame_angle_deg=float(entry["frame_angle_deg"])
+        )
+        for key, entry in anchor_data.items()
+    }
+
+
+def _migrate_v4(data: Mapping[str, Any]) -> ExperienceState:
+    """v4 → v6：旧聚合 XY/yaw 反馈不可无损迁移（缺少历史实际工具朝向），清空；
+    与工具经验独立的板锚点、累计真实转角、指纹和通道开关保留。"""
+    return ExperienceState(
+        layer_fingerprints=dict(data.get("layer_fingerprints", {})),
+        xy_active=bool(data.get("xy_active", True)),
+        yaw_active=bool(data.get("yaw_active", True)),
+        estimator=SharedYawEstimator(),
+        board_anchor=_anchor_from_payload(data),
+        board_yaw_offset_deg=float(data.get("board_yaw_offset_deg", 0.0)),
+        tool_push_estimator=ToolPushEstimator(),
+    )
+
+
+def _migrate_v5(data: Mapping[str, Any]) -> ExperienceState:
+    """v5 → v6（ADR 0013 决策 ②A）：各托盘合成 yaw 经 4θ 圆均值合并为单层共享 yaw
+    初始值（槽间差异已裁决为噪声，平均即去噪）；合并样本数记为托盘数，保证下一条
+    样本走 alpha 积分而非全量覆盖。工具推压向量、板锚点、累计转角、指纹、通道开关保留。"""
+    trays = data.get("estimator", {}).get("trays", {})
+    yaws = [wrap_yaw_deviation_deg(float(entry["yaw_deg"])) for entry in trays.values()]
+    merged = mean_frame_angle_deg(yaws) if yaws else None
+    estimator = SharedYawEstimator(
+        yaw_deg=merged if merged is not None else 0.0,
+        sample_count=len(yaws) if merged is not None else 0,
+    )
+    return ExperienceState(
+        layer_fingerprints=dict(data.get("layer_fingerprints", {})),
+        xy_active=bool(data.get("xy_active", True)),
+        yaw_active=bool(data.get("yaw_active", True)),
+        estimator=estimator,
+        board_anchor=_anchor_from_payload(data),
+        board_yaw_offset_deg=float(data.get("board_yaw_offset_deg", 0.0)),
+        tool_push_estimator=ToolPushEstimator.from_dict(data.get("tool_push_estimator", {})),
+    )
 
 
 class PlacementCompensationStore:
@@ -180,24 +244,34 @@ class PlacementCompensationStore:
         self.sessions_dir = self.root / "sessions"
         self.session_marker_path = self.root / "session.json"
 
-    # ─── 双层经验 ───
+    # ─── 经验快照 ───
 
     def load_state(self) -> ExperienceState:
         """读取经验快照；文件缺失返回空态，格式/版本错误显式报错。
 
-        v1/v2 旧经验自动备份到 experience.v<N>.*.bak 并返回空态——污染数据不允许复活
-        （v1：issue #268 yaw 假值；v2：issue #272 yaw 施加方向反转）。
-        v3 经验（无板位姿锚点，issue #273 前）正常解析：锚点为空，由开局建图自举。
+        v1-v3 旧经验备份清空。v4 备份后清空旧 yaw/世界系 XY 反馈经验，但把
+        与工具经验独立的板锚点、累计真实转角、指纹和安全开关迁移为 v6。
+        v5 备份后把双层 yaw 按 4θ 圆均值合并为单层共享 yaw（ADR 0013）。
         """
         if not self.experience_path.exists():
             return ExperienceState.empty()
         data = json.loads(self.experience_path.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and data.get("schema_version") in LEGACY_SCHEMA_VERSIONS:
+        if isinstance(data, dict) and data.get("schema_version") in _LEGACY_SCHEMA_VERSIONS_CLEAR:
+            schema_version = int(data["schema_version"])
             backup = self.experience_path.with_name(
-                f"experience.v{data['schema_version']}.{datetime.now().strftime('%Y%m%d_%H%M%S')}.bak"
+                f"experience.v{schema_version}.{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.bak"
             )
             self.experience_path.replace(backup)
             return ExperienceState.empty()
+        if isinstance(data, dict) and data.get("schema_version") in (4, 5):
+            schema_version = int(data["schema_version"])
+            backup = self.experience_path.with_name(
+                f"experience.v{schema_version}.{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.bak"
+            )
+            migrated = _migrate_v4(data) if schema_version == 4 else _migrate_v5(data)
+            shutil.copyfile(self.experience_path, backup)
+            self.save_state(migrated)
+            return migrated
         if not isinstance(data, dict) or data.get("schema_version") not in _SCHEMA_VERSIONS_READABLE:
             raise ValueError("不支持的放置补偿经验格式")
         return ExperienceState.from_payload(data)
@@ -232,12 +306,11 @@ class PlacementCompensationStore:
         if not self.session_marker_path.exists():
             return None
         data = json.loads(self.session_marker_path.read_text(encoding="utf-8"))
-        # v1/v2 标记属于旧 yaw 语义/旧施加方向会话，直接作废（不触发恢复流程）；
-        # v3 标记属于板位姿跟随前的会话（issue #273），同样直接作废
-        if isinstance(data, dict) and data.get("schema_version") in (*LEGACY_SCHEMA_VERSIONS, 3):
+        # 旧 schema 会话不能续写到新经验语义，直接作废（不触发自动续跑）。
+        if isinstance(data, dict) and data.get("schema_version") != COMPENSATION_SCHEMA_VERSION:
             self.session_marker_path.unlink(missing_ok=True)
             return None
-        if data.get("schema_version") != COMPENSATION_SCHEMA_VERSION or not isinstance(data.get("session"), dict):
+        if not isinstance(data.get("session"), dict):
             raise ValueError("不支持的放置补偿会话标记格式")
         return dict(data["session"])
 

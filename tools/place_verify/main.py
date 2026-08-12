@@ -37,7 +37,7 @@ def _build_correction_provider(robot, catalog_root=None):
     生产经 PlacementCorrectionService / PlacementCompensationService 热路径读取
     内存快照；本工具不设会话，provider 现算（读盘，量级 ms），语义与生产一致。
     """
-    from embodied_agent.calibration.compensation import CompensationDeviation
+    from embodied_agent.calibration.compensation import ToolPushCorrection
     from embodied_agent.calibration.compensation_store import PlacementCompensationStore
     from embodied_agent.calibration.homography_catalog import CALIB_DIR, HomographyCatalog
     from embodied_agent.calibration.placement import PlacementCorrectionStore, resolve_layer_fingerprints
@@ -51,26 +51,24 @@ def _build_correction_provider(robot, catalog_root=None):
         raise PlaceVerifySessionError(f"三类默认标定未全部就绪，ΔT_mean 指纹绑定失败: {exc}") from exc
     store = PlacementCorrectionStore()
     placement_correction = store.current_correction(fingerprints)
+    place_height_offset = store.load_place_height_offset()
 
     comp_state = PlacementCompensationStore().load_state()
     comp_bound = comp_state.is_bound_to(fingerprints)
 
     def _correction_stack(tray_key):
-        zero = CompensationDeviation()
         if not comp_bound or not tray_key:
-            global_deviation, tray_deviation = zero, zero
-        else:
-            estimator = comp_state.estimator
-            global_deviation = estimator.global_deviation() if comp_state.global_active else zero
-            tray_deviation = estimator.tray_deviation(tray_key) if comp_state.tray_active else zero
-            # 板 yaw 偏移（issue #273，ADR 0011）：与生产 provider 同口径——wrap90 折叠
-            # 施加、独立于全局层开关、随 yaw 通道安全阀关闭
-            if comp_state.yaw_active:
-                global_deviation = global_deviation + comp_state.board_yaw_deviation()
+            return PlacementCorrectionStack(place_height_offset_m=place_height_offset)
+        # 与生产 provider 同口径（v6 单层共享 yaw，ADR 0013）：共享学习 yaw 与板安全
+        # yaw 随 yaw 通道安全阀一并关闭；工具推压随 XY 通道关闭
+        learned_yaw = comp_state.estimator.yaw_deg if comp_state.yaw_active else 0.0
+        board_yaw = comp_state.board_yaw_deviation().yaw_deg if comp_state.yaw_active else 0.0
+        tool_push = comp_state.tool_push_estimator.correction if comp_state.xy_active else ToolPushCorrection()
         return PlacementCorrectionStack(
-            placement_correction=placement_correction,
-            global_compensation=global_deviation,
-            tray_compensation=tray_deviation,
+            place_height_offset_m=place_height_offset,
+            learned_yaw_deg=learned_yaw,
+            board_yaw_deg=board_yaw,
+            tool_push_correction=tool_push,
         )
 
     robot.set_placement_correction_stack_provider(_correction_stack)
@@ -125,11 +123,13 @@ def _echo_plan(plan: dict, speeds: dict, correction, comp_state, comp_bound: boo
         f"旋转 {correction.angle_deg:.2f}°"
     )
     if comp_bound:
-        global_dev = comp_state.estimator.global_deviation()
+        estimator = comp_state.estimator
+        push = comp_state.tool_push_estimator.correction
         print(
-            f"自动补偿层（issue #265）: 全局 ΔC_A ({global_dev.dx_m * 1000.0:.2f}, {global_dev.dy_m * 1000.0:.2f}) mm / "
-            f"{global_dev.yaw_deg:.2f}°，全局层{'启用' if comp_state.global_active else '停用'}，"
-            f"托盘层{'启用' if comp_state.tray_active else '停用'}"
+            f"自动补偿层（issue #265）: 共享学习 yaw {estimator.yaw_deg:+.2f}°（{estimator.sample_count} 样本），"
+            f"工具推压 forward {push.forward_m * 1000.0:+.2f} / left {push.left_m * 1000.0:+.2f} mm，"
+            f"XY 通道{'启用' if comp_state.xy_active else '停用'}，"
+            f"yaw 通道{'启用' if comp_state.yaw_active else '停用'}"
         )
     else:
         print("自动补偿层（issue #265）: 未绑定当前标定指纹，本次测量不生效")

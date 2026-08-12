@@ -116,6 +116,22 @@ def test_existing_events_project_current_task_activity_without_task_callbacks():
     assert events[-1][0] == "task_image.activity"
 
 
+def test_opening_recap_sets_total_from_step_count():
+    """总起句（issue #340）："共 N 步"解析为活动总步数，后续 pick_place 继承。"""
+    service = TaskImagePresentationService(lambda *_: None)
+    service.begin_session("task2")
+
+    service.observe_log(
+        {"module": "agent", "action": "recap", "data": "识别完成，我将执行以下装配指令，共 6 步。"}
+    )
+    assert service.snapshot()["session"]["activity"]["total"] == 6
+
+    service.observe_log({"module": "agent", "action": "pick_place", "data": "第1步: 红→黄"})
+    activity = service.snapshot()["session"]["activity"]
+    assert activity["step"] == 1
+    assert activity["total"] == 6
+
+
 def test_skip_result_is_attached_to_next_instruction_instead_of_flashing():
     service = TaskImagePresentationService(lambda *_: None)
     service.begin_session("task2")

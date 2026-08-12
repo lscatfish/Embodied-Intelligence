@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from embodied_agent.agent.evidence import EvidenceStore
-from embodied_agent.agent.protocols import GuiProtocol, LoggerProtocol, SpeechProtocol
+from embodied_agent.agent.protocols import AnnouncerProtocol, GuiProtocol, LoggerProtocol, SpeechProtocol
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.client import AIClient
 from embodied_agent.config import AppConfig
@@ -16,6 +16,7 @@ from embodied_agent.vision.service import VisionService
 
 if TYPE_CHECKING:
     from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
+    from embodied_agent.agent.tasks.visual_search import VisualSearcher
 
 
 class TaskCancelledError(Exception):
@@ -58,6 +59,9 @@ class AgentContext:
 
     config: AppConfig
     speech: SpeechProtocol
+    # 播报唯一入口（issue #340）：业务播报全部经它串行发出；speech 仅保留输入侧
+    # （唤醒/ASR 回调、连接管理），业务代码不再直接调 speak
+    announcer: AnnouncerProtocol
     vision: VisionService
     robot: RobotService
     motion: MotionManager
@@ -68,6 +72,8 @@ class AgentContext:
     logger: LoggerProtocol | None = None
     # 板位姿跟随（issue #273）：cli 装配后注入；None = 无触发器（旧行为）
     board_follow: BoardPoseFollower | None = None
+    # 反应式视觉搜索（issue #341，ADR 0014）：cli 装配后注入；None = 不搜索（旧行为）
+    visual_search: VisualSearcher | None = None
     cancel: CancellationGuard = field(default_factory=CancellationGuard)
 
     def check_cancel(self) -> None:
