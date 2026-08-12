@@ -69,9 +69,15 @@ class TestNoSdkRetry:
         hits = 0
 
         class _Always500(BaseHTTPRequestHandler):
+            # HTTP/1.0（默认）下响应完即关连接；若请求体未读，Windows 上关 socket 会发 RST，
+            # 可能冲掉在途的 500 响应，客户端读到 ReadError 而非 APIStatusError（CI 偶发失败）
+            protocol_version = "HTTP/1.1"
+
             def do_POST(self):
                 nonlocal hits
                 hits += 1
+                length = int(self.headers.get("Content-Length", 0))
+                self.rfile.read(length)
                 body = json.dumps({"error": {"message": "boom", "type": "server_error"}}).encode()
                 self.send_response(500)
                 self.send_header("Content-Type", "application/json")
