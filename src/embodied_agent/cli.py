@@ -290,6 +290,7 @@ def serve() -> None:
     from embodied_agent.robot.client import RobotClient
     from embodied_agent.robot.service import RobotService
     from embodied_agent.runtime_config import prepare_runtime_config
+    from embodied_agent.speech.announcer import Announcer
     from embodied_agent.speech.client import SpeechClient
     from embodied_agent.transform.coordinate import CoordinateTransform
     from embodied_agent.vision.protocol import create_protocol
@@ -335,6 +336,8 @@ def serve() -> None:
         logger=gui.logger,
     )
     speech_client = SpeechClient(base_url=config.speech_url, assets_dir=config.speech_assets_dir, logger=gui.logger)
+    # 播报唯一入口（issue #340）：业务播报全部经 Announcer 串行发出；client 只保留输入侧
+    announcer = Announcer(speech_client)
 
     # 服务对象（高阶方法封装）
     transform = CoordinateTransform(config)
@@ -515,6 +518,7 @@ def serve() -> None:
     ctx = AgentContext(
         config=config,
         speech=speech_client,
+        announcer=announcer,
         vision=vision_service,
         robot=robot_service,
         motion=motion_manager,
@@ -636,6 +640,8 @@ def serve() -> None:
         async def _close_runtime() -> None:
             # 先停看门狗，避免设备关闭过程中又发起新探活。
             monitor_result = await asyncio.gather(gui.close_health_monitor(), return_exceptions=True)
+            # 先停播报消费协程，再断语音连接（避免在途播报撞上断连）
+            await announcer.close()
             labels = ("健康监控", *(SERVICE_LABELS[service_id] for service_id in SERVICE_ORDER))
             device_results = await asyncio.gather(
                 robot_service.close(),
