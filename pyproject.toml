@@ -95,7 +95,7 @@ ignore = ["E501"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = "-n 8"
+addopts = "-n auto"
 # 单测试 220s 硬上限：挂死的测试被杀掉并 dump 栈，不再拖垮整个回归（Windows 无 SIGALRM，用 thread）
 timeout = 220
 timeout_method = "thread"

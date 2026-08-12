@@ -24,7 +24,6 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
-from openai import OpenAI
 
 # 让 tools/ 可 import（与 tests/e2e、tests/replay 既有惯例一致）
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
@@ -85,17 +84,8 @@ _LIVE = AppConfig()
 EXPECTED_CAPTURES = 1
 
 
-def _lm_studio_up() -> bool:
-    """LM Studio 在线探测（同 tests/ai/test_ai_live.py 跳过方式）。"""
-    try:
-        client = OpenAI(base_url=_LIVE.ai_base_url, api_key=_LIVE.ai_api_key, timeout=3.0)
-        return len(client.models.list().data) > 0
-    except Exception:
-        return False
-
-
 pytestmark = [
-    pytest.mark.skipif(not _lm_studio_up(), reason="LM Studio 不在线"),
+    pytest.mark.usefixtures("lm_studio_online"),  # LM Studio 探测在执行期（共享 fixture，ADR 0016）
     pytest.mark.skipif(not DATASET.is_dir(), reason="管线测试集缺失"),
 ]
 

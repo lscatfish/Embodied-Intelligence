@@ -412,7 +412,12 @@ class TestDeadlineCoversFullChain:
     async def test_deadline_covers_write_and_read(self):
         """对端收命令后不响应：写+读整体按 deadline 封顶（不只封顶 readline）。"""
 
+        handler_tasks: list[asyncio.Task] = []
+
         async def _silent(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+            task = asyncio.current_task()
+            assert task is not None  # handler 在任务中运行，current_task 必非 None
+            handler_tasks.append(task)
             await reader.readline()
             await asyncio.sleep(30)
 
@@ -428,6 +433,10 @@ class TestDeadlineCoversFullChain:
         finally:
             await client.disconnect()
             server.close()
+            # Python 3.12+ 的 wait_closed() 会等活跃 handler 结束；
+            # handler 挂在 sleep(30) 模拟对端不响应，deadline 已断言，直接 cancel 避免白等 30s
+            for task in handler_tasks:
+                task.cancel()
             await server.wait_closed()
 
 

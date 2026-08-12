@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import pytest
 
 from embodied_agent.config import AppConfig
@@ -21,3 +23,31 @@ def _isolate_dotenv_env(monkeypatch):
     """
     for var in _DOTENV_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
+
+
+@lru_cache(maxsize=1)
+def _lm_studio_up() -> bool:
+    """LM Studio 在线探测：超时 0.3s，lru_cache 保证每 worker 只真实探测一次。
+
+    ADR 0016：外部服务探测一律惰性化（执行期）+ 亚秒级超时——
+    曾在各测试模块 import 期探测（3s 超时），离线时白吃 ~12s collect 时间。
+    """
+    from openai import OpenAI
+
+    cfg = AppConfig()
+    try:
+        client = OpenAI(base_url=cfg.ai_base_url, api_key=cfg.ai_api_key, timeout=0.3)
+        return len(client.models.list().data) > 0
+    except Exception:
+        return False
+
+
+@pytest.fixture
+def lm_studio_online():
+    """LM Studio 不在线则跳过（执行期探测，不拖慢 collect）。
+
+    用法：模块级 `pytestmark = [pytest.mark.usefixtures("lm_studio_online")]`。
+    替代旧的模块级 `skipif(not _lm_studio_up())`（import 期真实 HTTP 探测）。
+    """
+    if not _lm_studio_up():
+        pytest.skip("LM Studio 不在线")
