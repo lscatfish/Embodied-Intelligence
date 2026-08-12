@@ -160,10 +160,22 @@ async def test_start_is_idempotent_and_close_stops_watchdog(tmp_path):
         healthy_interval_s=0.01,
         degraded_interval_s=0.01,
     )
+    second_probe_started = asyncio.Event()
+    original_probe = ctx.robot.probe
+    probe_count = 0
+
+    async def _record_probe():
+        nonlocal probe_count
+        probe_count += 1
+        if probe_count >= 2:
+            second_probe_started.set()
+        return await original_probe()
+
+    ctx.robot.probe = AsyncMock(side_effect=_record_probe)
 
     await monitor.start()
     await monitor.start()
-    await asyncio.sleep(0.04)
+    await asyncio.wait_for(second_probe_started.wait(), timeout=1.0)
     assert ctx.robot.probe.await_count >= 2
 
     await monitor.close()

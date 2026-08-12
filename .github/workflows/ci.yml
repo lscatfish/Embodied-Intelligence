@@ -47,6 +47,7 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
+          prune-cache: false
 
       - name: 同步 Python 依赖
         run: uv sync --locked --extra speech --extra dev --extra vision

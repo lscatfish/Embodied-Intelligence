@@ -25,6 +25,8 @@
 - 第二次云端运行：前端任务 56 秒通过；Python 格式与 lint 通过，pytest 为 `1344 passed, 24 skipped, 39 failed, 9 errors`，失败均指向 Git LFS 测试图片未被检出。Python job 总耗时 4 分 24 秒，其中依赖同步约 64 秒、pytest 约 3 分钟。
 - 根据第二次运行修正 Python checkout，启用 `lfs: true`；修正后的完整云端结果待下一次推送验证。
 - 根据 GitHub runner 的 Node.js 20 弃用警告，将 `actions/checkout`、`actions/setup-node`、`actions/setup-python` 升级到使用 Node.js 24 的 v7。
+- 为试验完整 uv 下载缓存关闭 `setup-uv` 的 `prune-cache`；缓存会保留约 800 MiB 的 wheel，后续运行以缓存下载时间换取依赖下载时间。
+- 修复两条云端偶发失败：健康监控测试改用第二次探活事件同步，AI 重试测试改用线程 HTTP 服务，避免固定 sleep 与单线程服务连接竞态。
 
 ## 遗留问题或下一步计划
 
