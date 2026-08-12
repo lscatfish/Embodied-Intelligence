@@ -1,13 +1,10 @@
-"""复述播报与建图并行测试（issue #189，#180 问题 A 诊断定案）。
+"""播报与运动并行 + Announcer 串行纪律测试（issue #340，承接并反转 issue #189 的时序不变量）。
 
-时序不变量：
-- 建图移动（mapping MOVEJ）开始时，复述播报未完成（create_task 后台并行，不得顺序阻塞）；
-- 进单步循环（首个 GRIP）前，复述已收口（await recap_task + wait_for_tts_done）；
-- capture_positions=1（无建图）时收口仍先于第 1 步抓放；
-- 停止路径调用 cancel_speak 打断在途播报。
-
-request_id 单槽（speech/client.py）：收口完成前不得出现下一次 speak，
-否则新 speak 覆盖 _tts_request_id，tts.finished 精确匹配错位。
+新时序不变量：
+- 总起句/步首预告 announce 入队即返：播报在途（未播完）时建图移动与首个 GRIP 照常发生
+  ——运动不等播报（#340 核心收益；#189 的"进循环前收口"不变量退役）；
+- 单槽串行收敛为 Announcer 内部机制：上一条未播完时，下一条不得发出（FIFO 零重叠）；
+- 停止路径 cancel：清空未播队列（排队中的预告被丢弃，绝不补播）+ 掐断在途播报。
 """
 
 from __future__ import annotations
@@ -26,47 +23,51 @@ from embodied_agent.agent.orchestrator import AgentOrchestrator  # noqa: E402
 from embodied_agent.agent.state import AgentState  # noqa: E402
 from embodied_agent.agent.tasks import AssemblyTaskRunner  # noqa: E402
 from embodied_agent.ai.models import AssemblyTask  # noqa: E402
+from embodied_agent.speech.announcer import Announcer  # noqa: E402
 
 
-class BlockingRecapSpeech(MockSpeech):
-    """复述播报可阻塞的语音 mock：含"装配指令"的 speak 挂起，直到测试放行。
+class BlockingSpeech(MockSpeech):
+    """总起句播完事件可挂起的语音 mock：speak 立即返回，wait_for_tts_done 挂起直到放行。
 
-    events 为时序日志（recap_start/recap_end/wait_tts/cancel_speak）；
-    grip_count_at_join 记录 wait_for_tts_done 被调用时机器人已发出的 GRIP 数，
-    用于断言"收口先于首次抓放"这一跨域时序（语音事件与机器人指令共序）。
+    对齐真实客户端时序：speak 的 HTTP 响应返回 ≠ 播完，tts.finished 事件才标志播完。
+    只有总起句（含"装配指令"）的播完被挂起，其余播报即发即完——start_task2.wav、
+    stopped.wav 等无关播报不得被误挂。cancel_speak 放行 = 真实 tts.cancelled 置位。
     """
 
-    def __init__(self, events: list[str], robot):
+    def __init__(self, events: list[str]):
         super().__init__()
         self.events = events
-        self._robot = robot
-        self.recap_started = asyncio.Event()
-        self.recap_release = asyncio.Event()
         self.cancelled = 0
-        self.grip_count_at_join: int | None = None
+        self.playback_released = asyncio.Event()
+        self._gated = False
 
     async def speak(self, text):
         self.spoken.append(text)
+        self.events.append(f"speak:{text}")
         if "装配指令" in text:
-            self.events.append("recap_start")
-            self.recap_started.set()
-            await self.recap_release.wait()
-            self.events.append("recap_end")
+            self._gated = True
+            self.playback_released.clear()
 
     async def wait_for_tts_done(self, timeout=30.0):
-        self.events.append("wait_tts")
-        if self.grip_count_at_join is None:
-            self.grip_count_at_join = self._robot.commands.count("GRIP")
+        if self._gated:
+            await self.playback_released.wait()
+            self._gated = False
         return True
 
     async def cancel_speak(self):
         self.cancelled += 1
         self.events.append("cancel_speak")
+        self.playback_released.set()
 
 
 async def _wait_commands(robot, cmd: str, count: int) -> None:
     """轮询等待机器人指令数达标（配合 asyncio.wait_for 限时，失败即断言时序不成立）。"""
     while robot.commands.count(cmd) < count:
+        await asyncio.sleep(0.01)
+
+
+async def _wait_spoken(speech, count: int) -> None:
+    while len(speech.spoken) < count:
         await asyncio.sleep(0.01)
 
 
@@ -76,94 +77,134 @@ _TASKS = [
 ]
 
 
-class TestRecapParallelMapping:
-    """复述 create_task 后台并行 + 进循环前收口（issue #189 验收 1）。"""
+def _wire_blocking_speech(ctx, events: list[str]) -> BlockingSpeech:
+    speech = BlockingSpeech(events)
+    ctx.speech = speech
+    ctx.announcer = Announcer(speech)  # 播报唯一入口：替换必须作用于 announcer 的客户端
+    return speech
+
+
+class TestMotionDoesNotWaitForSpeech:
+    """运动不等播报（issue #340 核心）：总起句在途时建图与首步抓放照常发生。"""
 
     @pytest.mark.asyncio
-    async def test_mapping_runs_while_recap_inflight_and_joined_before_loop(self, tmp_path):
-        """capture_positions=3：建图 MOVEJ 发生时复述未完成；首个 GRIP 前已收口。"""
+    async def test_mapping_and_first_pick_run_while_opening_inflight(self, tmp_path):
+        """capture_positions=3：总起句未播完时建图 MOVEJ 与首个 GRIP 均已发生。"""
         ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=_TASKS)
         ctx.config.capture_positions = 3
         events: list[str] = []
-        speech = BlockingRecapSpeech(events, robot)
-        ctx.speech = speech
+        speech = _wire_blocking_speech(ctx, events)
 
         runner = AssemblyTaskRunner(ctx)
         run_task = asyncio.create_task(runner.start())
         try:
-            # 复述已发起（后台并行）
-            await asyncio.wait_for(speech.recap_started.wait(), timeout=5)
-            # 建图的第一个站位移动已发生（第 1 个 MOVEJ 是 task_card_obs，第 2 个起是建图站位）
+            # 总起句已在途（Announcer 消费中，播完事件未放行）
+            await asyncio.wait_for(_wait_spoken(speech, 1), timeout=5)
+            assert speech.spoken == ["识别完成，我将执行以下装配指令，共 2 步。"]
+            # 建图站位移动与首个抓放在总起句在途期间照常发生（运动不等播报）
             await asyncio.wait_for(_wait_commands(robot, "MOVEJ", 2), timeout=5)
-            # 关键断言：建图开始时复述尚未完成 → 并行成立（顺序阻塞实现到不了这里）
-            assert "recap_end" not in events
+            await asyncio.wait_for(_wait_commands(robot, "GRIP", 1), timeout=5)
 
-            speech.recap_release.set()
+            speech.playback_released.set()
             assert await asyncio.wait_for(run_task, timeout=10) is True
         finally:
-            speech.recap_release.set()
+            speech.playback_released.set()
             if not run_task.done():
                 run_task.cancel()
 
-        # 收口时序：speak 完成后才有 wait_tts；wait_tts 时尚未发出任何 GRIP → 收口先于单步循环
-        assert events.index("recap_end") < events.index("wait_tts")
-        assert speech.grip_count_at_join == 0
-        # 全流程仍完整：两轮抓放 + 复述只播一次
+        # 全流程完整：两轮抓放；播报严格 FIFO：总起句 → 分句按任务序
         assert robot.commands.count("GRIP") == 2
-        assert len([s for s in speech.spoken if "装配指令" in s]) == 1
+        await ctx.announcer.wait_idle()
+        assert speech.spoken[:3] == [
+            "识别完成，我将执行以下装配指令，共 2 步。",
+            "第1步，把红方块放到黄托盘上。",
+            "第2步，把绿方块放到红托盘上。",
+        ]
 
     @pytest.mark.asyncio
-    async def test_capture_positions_1_recap_still_joined_before_first_pick(self, tmp_path):
-        """capture_positions=1：无建图，复述不挡住第 1 步的前提仍是先收口（issue #189 验收 4）。"""
+    async def test_capture_positions_1_first_pick_runs_while_opening_inflight(self, tmp_path):
+        """capture_positions=1（无建图）：总起句未播完时第 1 步抓放照样执行——
+        #189 的"收口先于首次抓放"不变量被 #340 正式反转。"""
         tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
         ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         assert ctx.config.capture_positions == 1  # make_ctx 默认单点路径
         events: list[str] = []
-        speech = BlockingRecapSpeech(events, robot)
-        ctx.speech = speech
+        speech = _wire_blocking_speech(ctx, events)
 
         runner = AssemblyTaskRunner(ctx)
         run_task = asyncio.create_task(runner.start())
         try:
-            await asyncio.wait_for(speech.recap_started.wait(), timeout=5)
-            await asyncio.sleep(0.1)  # 给"漏收口"的错误实现留出抢跑窗口
-            assert robot.commands.count("GRIP") == 0  # 复述未收口，不得进入抓放
+            await asyncio.wait_for(_wait_spoken(speech, 1), timeout=5)
+            # 总起句在途（未放行）：GRIP 仍然发生——运动不再等播报收口
+            await asyncio.wait_for(_wait_commands(robot, "GRIP", 1), timeout=5)
 
-            speech.recap_release.set()
+            speech.playback_released.set()
             assert await asyncio.wait_for(run_task, timeout=10) is True
         finally:
-            speech.recap_release.set()
+            speech.playback_released.set()
             if not run_task.done():
                 run_task.cancel()
 
-        assert speech.grip_count_at_join == 0
         assert robot.commands.count("GRIP") == 1
         assert ctx.workspace.placement_of("红") == "黄"
-        assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == {"黄"}
+
+
+class TestAnnouncerFifo:
+    """单槽串行（Announcer 内部机制）：上一条未播完时下一条不得发出。"""
+
+    @pytest.mark.asyncio
+    async def test_preview_not_sent_until_opening_finished(self, tmp_path):
+        """总起句在途期间，步首预告已在步首触发但不得发出（FIFO 零重叠）。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        events: list[str] = []
+        speech = _wire_blocking_speech(ctx, events)
+
+        runner = AssemblyTaskRunner(ctx)
+        run_task = asyncio.create_task(runner.start())
+        try:
+            await asyncio.wait_for(_wait_spoken(speech, 1), timeout=5)
+            # 第 1 步已开跑（预告已入队），但总起句未播完 → 预告不得发出
+            await asyncio.wait_for(_wait_commands(robot, "GRIP", 1), timeout=5)
+            assert speech.spoken == ["识别完成，我将执行以下装配指令，共 1 步。"]
+
+            speech.playback_released.set()
+            assert await asyncio.wait_for(run_task, timeout=10) is True
+        finally:
+            speech.playback_released.set()
+            if not run_task.done():
+                run_task.cancel()
+
+        await ctx.announcer.wait_idle()
+        assert speech.spoken == [
+            "识别完成，我将执行以下装配指令，共 1 步。",
+            "第1步，把红方块放到黄托盘上。",
+        ]
 
 
 class TestStopCancelsSpeech:
-    """停止路径打断在途播报（issue #189 验收 3）。"""
+    """停止路径打断播报（issue #340）：清未播队列 + 掐在途。"""
 
     @pytest.mark.asyncio
-    async def test_stop_cancels_inflight_recap(self, tmp_path):
-        """并行复述在途时喊停止：任务取消 + cancel_speak + 复位回 IDLE。"""
-        ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=_TASKS)
+    async def test_stop_clears_queue_and_interrupts_inflight(self, tmp_path):
+        """总起句在途 + 预告排队时喊停止：任务取消 + cancel_speak + 未播预告被丢弃 + stopped.wav 照播。"""
+        # move_delay 拖慢运动：新流程无收口阻塞点，零延迟任务会在停止前跑完
+        ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=_TASKS, move_delay=0.3)
         events: list[str] = []
-        speech = BlockingRecapSpeech(events, robot)
-        ctx.speech = speech
+        speech = _wire_blocking_speech(ctx, events)
 
         orch = AgentOrchestrator(ctx)
         await orch._on_wakeup()
         await orch._on_asr("开始装配")
         assert orch.state == AgentState.EXECUTING_TASK2
-        # 复述已在途（并行后台播报中）
-        await asyncio.wait_for(speech.recap_started.wait(), timeout=5)
-        try:
-            await orch.handle_stop()
-        finally:
-            speech.recap_release.set()  # 放行后台复述任务，避免悬挂
+        # 总起句在途，且第 1 步已开跑（其预告已排队待播）
+        await asyncio.wait_for(_wait_spoken(speech, 1), timeout=5)
+        await asyncio.wait_for(_wait_commands(robot, "GRIP", 1), timeout=5)
+
+        await orch.handle_stop()
 
         assert orch.state == AgentState.IDLE
-        assert speech.cancelled == 1  # 停止路径必须打断在途播报
+        assert speech.cancelled == 1  # 停止路径必须掐断在途播报
+        # 排队中的步首预告被清空丢弃：绝不补播
+        assert not any(s.startswith("第") for s in speech.spoken)
         assert any("stopped.wav" in f for f in speech.files)  # 既有停止回报行为不变
