@@ -24,6 +24,7 @@
 - 首次云端运行：前端测试与构建通过；Python 因一处 Ruff 格式问题提前失败。
 - 第二次云端运行：前端任务 56 秒通过；Python 格式与 lint 通过，pytest 为 `1344 passed, 24 skipped, 39 failed, 9 errors`，失败均指向 Git LFS 测试图片未被检出。Python job 总耗时 4 分 24 秒，其中依赖同步约 64 秒、pytest 约 3 分钟。
 - 根据第二次运行修正 Python checkout，启用 `lfs: true`；修正后的完整云端结果待下一次推送验证。
+- 根据 GitHub runner 的 Node.js 20 弃用警告，将 `actions/checkout`、`actions/setup-node`、`actions/setup-python` 升级到使用 Node.js 24 的 v7。
 
 ## 遗留问题或下一步计划
 
