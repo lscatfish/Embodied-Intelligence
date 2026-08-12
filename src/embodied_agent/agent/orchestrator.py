@@ -72,6 +72,10 @@ class AgentOrchestrator:
                 self._reset_round()
                 self._log("agent", "round_reset", "ALL_DONE 后唤醒：开新一轮（完成标记与放置状态已复位）")
             elif self.state != AgentState.IDLE:
+                if self.state in _EXECUTING_STATES:
+                    # 任务执行中唤醒（issue #340）：服务端 cancel_on_wakeup 掐在途播报的
+                    # agent 侧镜像——清未播队列，防止排队的预告句在唤醒后继续发声
+                    await self.ctx.announcer.cancel()
                 return
             self.state = AgentState.WAITING
             self._push_state()
@@ -164,6 +168,8 @@ class AgentOrchestrator:
                     self._log("agent", "reset", "收到复位指令")
                     task = self._active_task
                     await self._cancel_current_task()
+                    # 打断播报（issue #340）：与语音复位同语义，清未播队列 + 掐在途
+                    await self.ctx.announcer.cancel()
                     await self._reset_after_agent_event(task)
                     self._active_task = None
                     self._reset_round()
@@ -202,10 +208,12 @@ class AgentOrchestrator:
             self._log("agent", "reset", "收到复位指令")
             task = self._active_task
             await self._cancel_current_task()
+            # 打断播报（issue #340）：清未播队列 + 掐在途，"已复位"不得排在预告/失败句之后
+            await self.ctx.announcer.cancel()
             await self._reset_after_agent_event(task)  # 未连接时自动跳过
             self._active_task = None
             self._reset_round()
-            await self.ctx.speech.speak("已复位，可以重新开始")
+            await self.ctx.announcer.announce_and_wait("已复位，可以重新开始")
             self.state = AgentState.IDLE
             self._push_state()
 
@@ -244,7 +252,7 @@ class AgentOrchestrator:
             self._log("agent", f"{task.name}_error", str(exc))
             # 异常路径必须有语音反馈（issue #206）：否则用户视角是"灵异卡死"
             try:
-                await self.ctx.speech.speak("任务执行出错，已复位")
+                await self.ctx.announcer.announce_and_wait("任务执行出错，已复位")
             except Exception as speak_exc:  # noqa: BLE001 - 播报失败不得阻塞复位
                 self._log("agent", f"{task.name}_error_speak_failed", str(speak_exc))
             await self._recover_to_idle(task)
@@ -276,10 +284,9 @@ class AgentOrchestrator:
         self._log("agent", "stop", "收到停止指令")
         task = self._active_task
         await self._cancel_current_task()
-        # 打断在途播报（issue #189）：复述改为 create_task 后台并行后，任务取消时
-        # 服务端可能仍在播报（如建图途中喊停止），必须在 stopped.wav 前掐断，
-        # 否则两段音频叠播
-        await self.ctx.speech.cancel_speak()
+        # 打断播报（issue #340）：Announcer 清空未播队列（步首预告/失败句全部丢弃）
+        # 并掐断在途播报，否则任务取消后队列残留播报会继续发声、与 stopped.wav 叠播
+        await self.ctx.announcer.cancel()
         await self._reset_after_agent_event(task)  # 未连接时自动跳过
         self._active_task = None
         await self._speak_asset("stopped.wav")
@@ -310,8 +317,7 @@ class AgentOrchestrator:
 
     async def _speak_asset(self, filename: str) -> None:
         """播报预合成语音并等待播完。语音离线时立即返回（不阻塞主流程）。"""
-        await self.ctx.speech.speak_file(self.ctx.asset(filename))
-        await self.ctx.speech.wait_for_tts_done()
+        await self.ctx.announcer.announce_file_and_wait(self.ctx.asset(filename))
 
     async def _reset_after_agent_event(self, task: BaseTask | None) -> None:
         recovery = task.recovery_motion if task is not None else None

@@ -52,6 +52,7 @@ from embodied_agent.motion.executor import MotionManager  # noqa: E402
 from embodied_agent.robot.client import RobotClient  # noqa: E402
 from embodied_agent.robot.service import RobotService  # noqa: E402
 from embodied_agent.robot.waypoint import WaypointManager  # noqa: E402
+from embodied_agent.speech.announcer import Announcer  # noqa: E402
 from embodied_agent.transform.coordinate import CoordinateTransform  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
@@ -183,9 +184,11 @@ async def replay_stack(tmp_path):
     )
 
     robot_service = RobotService(robot_client, waypoints, config, transform)
+    replay_speech = ReplaySpeech()
     ctx = AgentContext(
         config=config,
-        speech=ReplaySpeech(),
+        speech=replay_speech,
+        announcer=Announcer(replay_speech),  # 播报唯一入口（issue #340）
         vision=VisionService(vm_client, backend),
         robot=robot_service,
         motion=MotionManager(
@@ -233,6 +236,7 @@ class TestE2EReplayPack2Task1:
 
         # ── 任务返回成功 ──
         assert orch.task1_done is True, f"任务未成功完成，语音留痕: {ctx.speech.spoken}"
+        await ctx.announcer.wait_idle()  # 播报经 Announcer 异步串行播出（issue #340）
 
         # ── 场景描述生成并播报：唯一一次 speak 即场景描述（非文件播报） ──
         assert len(ctx.speech.spoken) == 1, f"应只播报一次场景描述，实际: {ctx.speech.spoken}"

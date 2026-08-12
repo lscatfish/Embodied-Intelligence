@@ -166,6 +166,7 @@ class TestExternalOperationGuard:
         ctx = AgentContext(
             config=config,
             speech=AsyncMock(),
+            announcer=AsyncMock(),
             vision=AsyncMock(),
             robot=AsyncMock(),
             motion=MagicMock(),

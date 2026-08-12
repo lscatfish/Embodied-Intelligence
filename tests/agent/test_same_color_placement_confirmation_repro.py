@@ -13,6 +13,7 @@ from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
 from embodied_agent.motion.flows.task2 import Task2Motion
 from embodied_agent.robot.pose import RobotPose
+from embodied_agent.speech.announcer import Announcer
 from embodied_agent.vision.colors import ZH_TO_EN, to_zh
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.service import VisionService
@@ -102,6 +103,7 @@ class _Context:
         self.vision = VisionService(_Vm(), backend)
         self.robot = robot or _Robot()
         self.speech = _Speech()
+        self.announcer = Announcer(self.speech)  # 播报唯一入口（issue #340）
         self.gui = gui
         self.board_follow = None  # 板位姿跟随（issue #273）；未接线=无触发器
         self.logs: list[tuple[str, str, str]] = []
@@ -142,6 +144,7 @@ async def test_same_color_placement_is_completed_without_claiming_visual_confirm
 
     assert ok is True
     assert ctx.workspace.is_tray_occupied(to_zh(target_color))
+    await ctx.announcer.wait_idle()  # 步首预告经 Announcer 异步播出
     assert not any("放置异常" in text for text in ctx.speech.spoken)
     assert any("同色不可视觉判定" in message for _, _, message in ctx.logs)
 
@@ -158,6 +161,7 @@ async def test_different_color_placement_keeps_visual_success_flow():
 
     assert ok is True
     assert ctx.workspace.is_tray_occupied("黄")
+    await ctx.announcer.wait_idle()
     assert not any("放置异常" in text for text in ctx.speech.spoken)
     assert any("复测通过" in message for _, _, message in ctx.logs)
 
@@ -176,6 +180,7 @@ async def test_different_color_visible_tray_is_failed_and_protected():
     assert ok is False
     assert ctx.workspace.is_tray_occupied("黄")
     assert gui.progress == []
+    await ctx.announcer.wait_idle()
     assert any("放置异常" in text for text in ctx.speech.spoken)
     assert any("复测异常" in message for _, _, message in ctx.logs)
     assert not any("完成" in message for _, _, message in ctx.logs)

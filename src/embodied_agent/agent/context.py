@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from embodied_agent.agent.evidence import EvidenceStore
-from embodied_agent.agent.protocols import GuiProtocol, LoggerProtocol, SpeechProtocol
+from embodied_agent.agent.protocols import AnnouncerProtocol, GuiProtocol, LoggerProtocol, SpeechProtocol
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.client import AIClient
 from embodied_agent.config import AppConfig
@@ -59,6 +59,9 @@ class AgentContext:
 
     config: AppConfig
     speech: SpeechProtocol
+    # 播报唯一入口（issue #340）：业务播报全部经它串行发出；speech 仅保留输入侧
+    # （唤醒/ASR 回调、连接管理），业务代码不再直接调 speak
+    announcer: AnnouncerProtocol
     vision: VisionService
     robot: RobotService
     motion: MotionManager

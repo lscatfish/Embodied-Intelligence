@@ -262,6 +262,7 @@ class TestAbortSpeech:
         )
 
         assert ok is False
+        await ctx.announcer.wait_idle()  # 中止播报经 Announcer 异步串行播出（issue #340）
         assert any("疑似误识别" in text for text in ctx.speech.spoken)
 
 
