@@ -297,6 +297,7 @@ kws/train_data
 # parallel-issues 暂不入库（如需入库，删除下一行）
 .claude/skills/parallel-issues/
 .codex/
+.claude/scratch
 
 # sherpa-onnx KWS 模型文件（大文件，从 GitHub Releases 下载，不提交）
 kws/*.tar.bz2
