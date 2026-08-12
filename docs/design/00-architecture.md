@@ -228,7 +228,7 @@ EAI_BOX 麦克风
 4. RobotService 移动到 scene_obs 拍照位，开灯
 5. VisionService.capture_task_card() 触发拍照
 6. AIClient.analyze_scene(image_path) 生成场景描述（Prompt 目标 ≤40 字，不做截断）
-7. SpeechClient.speak(description) 语音播报
+7. Announcer.announce_and_wait(description) 语音播报并等待播完
 8. 保存证据 → 关灯 → 回原点
 ```
 
@@ -238,10 +238,10 @@ EAI_BOX 麦克风
 1. 唤醒 → 用户说装配指令 → ASR 转文字 → Agent 意图 task2
 2. 移动到 task_card_obs 拍照位，拍任务卡 2
 3. AIClient.parse_assembly(image_path) 解析为 [(方块色, 托盘色), ...]
-4. SpeechClient 复述装配指令（create_task 后台并行播报，issue #189）
+4. Announcer 播报总起句"识别完成，我将执行以下装配指令，共 N 步。"（入队即返，与建图并行，issue #340）
 5. 可选：CAPTURE_POSITIONS=3 时建立装配位置先验（source_area_obs/left/right、target_area_obs/left/right，
    经 MappingStation 站位列表配置化，同标定属主站位复用同一标定层）；它不是 Homography 或完整地图，
-   只在多同色候选时参与排序。该步骤与复述并行；进入单步循环前 await recap_task + wait_for_tts_done 收口。
+   只在多同色候选时参与排序。该步骤与总起句播报并行；步首预告"第 N 步，把 X 方块放到 Y 托盘上"由 Announcer 串行发出，运动不等播报，无复述收口。
    建图后调用 AssemblyWorkspace.align_at_game_start() 与补偿经验的板位姿锚点比对。
 6. 循环执行每一步：
    a. 目标区定位托盘（VisionService.find_tray_detailed，传入 hint_xy 与已放置排除集）
@@ -252,7 +252,7 @@ EAI_BOX 麦克风
    e. RobotService.place_at(tray.to_place_pose(transform))
    f. 异色调用 VisionService.confirm_placed() 复测；同色记为“不可视觉判定”并按已完成处理
    g. AssemblyWorkspace.record_placement(...) 更新已放置/占用/排除集
-7. 播报"任务已完成" → 回原点
+7. announcer.announce_file(task_done.wav) 播报"任务已完成"（与回原点并行） → 回原点
 ```
 
 状态机：`IDLE → WAITING → EXECUTING_TASK1/EXECUTING_TASK2 → IDLE/ALL_DONE`。任务执行中为可取消的 `asyncio.Task`，停止/复位指令会取消当前任务并触发机器人复位。
