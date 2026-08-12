@@ -80,11 +80,11 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 - **同一功能禁止重复实现（强制）**：一个功能全仓库只允许一处实现，调用方一律复用；发现重复时合并到一处，不是再抄一份保持同步。四类典型违规：跨模块工具函数复制（提共享模块）、测试 fake 复刻生产数学（细则见 [tests/AGENTS.md](tests/AGENTS.md)）、同一结果重复计算（一份数据只解算一次）、同一状态多处拆装（给状态一个 dataclass/值对象类型）
 - **修改不得破坏已有业务逻辑**：改动优先新增方法/新增类；必须改已有方法时对外签名与语义不变，既有测试全部通过。已测试通过的模块非必要不重构
 - **禁止在事件循环中调用阻塞 I/O**：所有 socket/HTTP/子进程调用必须 `await`；新增耗时操作一律 async。同步 CPU 密集（如 TTS 合成）放 `run_in_executor`
-- **日志分级**：业务方法日志用 `@logged("模块")`（info，Web 可见）；wire 级收发用 `@logged("模块", level="debug")`（只进 .log 文件，Web 默认隐藏）；异常自动记 `{方法}_error`（error，必上浮）。服务对象构造时接 `logger` 参数（None 则静默）。motion/flows 执行日志例外，见 [motion/AGENTS.md](src/embodied_agent/motion/AGENTS.md)
 - **`hardware_refs/` 纪律**：该目录是旧版实现参考资料，不要修改；其中 `aubo_dev/` 已 gitignore，禁止参考
 - **所有的网络服务都要对标交换机**：PC 与 AUBO 机械臂、VisionMaster、EAI_BOX 等硬件通信时，优先使用有线以太网/交换机所在网卡的 IP。自动获取本机 IP 时，必须优先选择有线接口（如 `以太网`、`Ethernet`、`eth*`），其次才是无线（`WLAN`、`Wi-Fi`、`wlan*`），并过滤掉虚拟/VPN/回环地址。最终用户仍可手动覆盖。
 - **无现场网络**：比赛现场不提供网络，大模型可用本地或云端 API 但需自备网络
 - **更改提交**：禁止一次提交所有变更；所有开发基于building开新分支完成，最后提交pr到building分支
+- **测试纪律**：单测试目标 <5s、硬上限 120s；asyncio 服务端模拟避免无界 `reader.read()` + `wait_closed()`。改测试前先写最小复现验证业务代码，不要连续改测试。缺数据不加 `pytest.skip`，优先在环境创建环节补齐；脆性测试可修但不得降低断言敏感度。
 
 ## 安全规则（严格执行）
 
