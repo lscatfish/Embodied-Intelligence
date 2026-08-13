@@ -62,29 +62,82 @@ class ColorDetector:
         返回 [{"center_u", "center_v", "angle_deg", "area", "corners_px"}, ...]
         """
         color_upper = color.upper()
+        hsv, image_shape, close_kernel = self._preprocess(image, allow_boost=profile is None)
+        return self._detect_pipeline(hsv, image_shape, color_upper, profile, close_kernel)
+
+    def detect_all(
+        self,
+        image: np.ndarray,
+        colors: list[str],
+        profiles: dict[str, dict | None] | None = None,
+    ) -> dict[str, list[dict]]:
+        """一次预处理检测多种颜色，返回 {颜色名: 检出列表}（issue #357）。
+
+        与逐色调用 detect() 逐位数学等价：与颜色无关的预处理（洗白增强 +
+        GaussianBlur + BGR2HSV）每种形态只做一次，各色跑与 detect 完全相同
+        的后续管线。预处理按"是否允许洗白增强"分两种形态——默认阈值路径
+        （profile 为 None）允许增强，档案路径始终用原图；同形态的多色共享
+        同一份预处理结果。
+
+        colors: 颜色名列表（大小写不敏感），结果 dict 按传入原名做键。
+        profiles: {颜色名: 编译后 profile}（键大小写不敏感），缺省或某色缺失
+            时该色走默认阈值路径，与 detect(img, color, profile=None) 一致。
+        """
+        profiles_norm = {k.upper(): v for k, v in (profiles or {}).items()}
+        # 每种预处理形态惰性各算一次（allow_boost=True/False 至多两份）
+        prepared: dict[bool, tuple[np.ndarray, tuple[int, ...], int | None]] = {}
+        results: dict[str, list[dict]] = {}
+        for color in colors:
+            color_upper = color.upper()
+            profile = profiles_norm.get(color_upper)
+            allow_boost = profile is None
+            if allow_boost not in prepared:
+                prepared[allow_boost] = self._preprocess(image, allow_boost=allow_boost)
+            hsv, image_shape, close_kernel = prepared[allow_boost]
+            results[color] = self._detect_pipeline(hsv, image_shape, color_upper, profile, close_kernel)
+        return results
+
+    @staticmethod
+    def _preprocess(image: np.ndarray, *, allow_boost: bool) -> tuple[np.ndarray, tuple[int, ...], int | None]:
+        """与颜色无关的预处理：可选洗白增强 + 高斯模糊 + HSV 转换。
+
+        allow_boost: 默认阈值路径（profile=None）允许低饱和自适应增强；
+            档案路径传 False，始终用原图。返回 (hsv, 图像形状, 闭运算核覆盖)。
+        """
         close_kernel: int | None = None
-        if profile is None:
+        if allow_boost:
             image, boosted = boost_saturation_if_washed(image)
             if boosted:
                 close_kernel = BOOSTED_CLOSE_KERNEL
         blurred = cv2.GaussianBlur(image, (5, 5), 0)
         hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
+        return hsv, image.shape, close_kernel
+
+    def _detect_pipeline(
+        self,
+        hsv: np.ndarray,
+        image_shape: tuple[int, ...],
+        color_upper: str,
+        profile: dict | None,
+        close_kernel: int | None,
+    ) -> list[dict]:
+        """单色后续管线：在预处理好的 HSV 上跑与 detect 完全相同的检测逻辑。"""
         if profile is None:
             ranges = self._thresholds.get(color_upper)
             if ranges is None:
                 return []
-            detections = self._detect_with(hsv, image.shape, ranges, area_window=None, close_kernel=close_kernel)
+            detections = self._detect_with(hsv, image_shape, ranges, area_window=None, close_kernel=close_kernel)
             return [det for det in detections if self.is_square_block(det)]
 
         matchers = profile.get("matchers") or [profile]  # 旧形态 {"ranges","area"} → 单匹配器
-        strict = self._detect_matchers(hsv, image.shape, matchers)
+        strict = self._detect_matchers(hsv, image_shape, matchers)
         shape_valid = [det for det in strict if self.is_square_block(det)]
 
         # 先保留面积窗、仅放宽对光照敏感的 S/V，用于补回同一画面中曝光不同的完整色块。
         relaxed_matchers = [{"ranges": self._relax_sv(m["ranges"]), "area": m["area"]} for m in matchers]
         relaxed = self._detect_matchers(
             hsv,
-            image.shape,
+            image_shape,
             relaxed_matchers,
             require_block_shape=True,
         )
@@ -103,7 +156,7 @@ class ColorDetector:
         scale_matchers = [{"ranges": m["ranges"], "area": None} for m in relaxed_matchers]
         scale_fallback = self._detect_matchers(
             hsv,
-            image.shape,
+            image_shape,
             scale_matchers,
             require_block_shape=True,
         )
