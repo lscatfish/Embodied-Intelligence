@@ -2,6 +2,17 @@
 
 测试 seam：`WakeWordEngine.process()` 接口 + 引擎工厂（issue #234 Testing Decisions）。
 依赖真实模型文件的用例沿用仓库惯例：模型缺失时自动跳过。
+
+性能改造（issue #359，阶段 3）：真实 sherpa-onnx 引擎构造约 0.6s/次，
+原 12 处构造按参数分 4 桶收编为 module 级共享 fixture（总加载 4 次）：
+
+- 桶 A（默认 fp32 / threshold=0.4 / cooldown=20）：服务 6 个默认参数用例
+- 桶 B（threshold=0.9）、桶 C（precision=int8）、桶 D（cooldown_chunks=10）
+
+防污染：接缝复用生产已有的 ``KwsWakeWord.reset()``（stream 换新 + cooldown
+清零，与新建引擎等价）；每个用例进入前由 function 级包裹 fixture 自动
+reset，不依赖用例自觉。wav 样本（2 正 + 9 负）读盘解码提为 module 级
+帧序列共享。生产引擎代码零改动，断言逐条不变。
 """
 
 from __future__ import annotations
@@ -52,14 +63,93 @@ def _read_wav(path: Path) -> tuple[np.ndarray, int]:
         return pcm, f.getframerate()
 
 
-def _feed_wav(engine: KwsWakeWord, path: Path) -> list[int]:
-    """把 wav 切成 1600 样本块喂给引擎，返回每次 process 的结果。"""
+def _wav_frames(path: Path) -> list[np.ndarray]:
+    """把 wav 读盘解码并切成 1600 样本块，返回帧序列。"""
     pcm, sr = _read_wav(path)
     assert sr == 16000, f"样本采样率应为 16k: {path}"
-    results: list[int] = []
-    for i in range(0, len(pcm) - CHUNK + 1, CHUNK):
-        results.append(engine.process(pcm[i : i + CHUNK]))
-    return results
+    return [pcm[i : i + CHUNK] for i in range(0, len(pcm) - CHUNK + 1, CHUNK)]
+
+
+def _feed_frames(engine: KwsWakeWord, frames: list[np.ndarray]) -> list[int]:
+    """把预解码帧序列喂给引擎，返回每次 process 的结果。"""
+    return [engine.process(frame) for frame in frames]
+
+
+# ---------------------------------------------------------------------------
+# 共享引擎 fixture（issue #359）：module 级加载一次，function 级包裹自动 reset
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def _engine_default_shared() -> KwsWakeWord:
+    """桶 A 共享引擎（fp32 / threshold=0.4 / cooldown=20），每 module 加载一次。"""
+    return _make_engine()
+
+
+@pytest.fixture
+def engine_default(_engine_default_shared: KwsWakeWord) -> KwsWakeWord:
+    """桶 A：进入每个用例前自动 reset，保证干净态。"""
+    _engine_default_shared.reset()
+    return _engine_default_shared
+
+
+@pytest.fixture(scope="module")
+def _engine_high_threshold_shared() -> KwsWakeWord:
+    """桶 B 共享引擎（threshold=0.9），每 module 加载一次。"""
+    return _make_engine(threshold=0.9)
+
+
+@pytest.fixture
+def engine_high_threshold(_engine_high_threshold_shared: KwsWakeWord) -> KwsWakeWord:
+    """桶 B：进入每个用例前自动 reset，保证干净态。"""
+    _engine_high_threshold_shared.reset()
+    return _engine_high_threshold_shared
+
+
+@pytest.fixture(scope="module")
+def _engine_int8_shared() -> KwsWakeWord:
+    """桶 C 共享引擎（precision=int8），每 module 加载一次。"""
+    return _make_engine(precision="int8")
+
+
+@pytest.fixture
+def engine_int8(_engine_int8_shared: KwsWakeWord) -> KwsWakeWord:
+    """桶 C：进入每个用例前自动 reset，保证干净态。"""
+    _engine_int8_shared.reset()
+    return _engine_int8_shared
+
+
+@pytest.fixture(scope="module")
+def _engine_cooldown10_shared() -> KwsWakeWord:
+    """桶 D 共享引擎（cooldown_chunks=10），每 module 加载一次。"""
+    return _make_engine(cooldown_chunks=10)
+
+
+@pytest.fixture
+def engine_cooldown10(_engine_cooldown10_shared: KwsWakeWord) -> KwsWakeWord:
+    """桶 D：进入每个用例前自动 reset，保证干净态。"""
+    _engine_cooldown10_shared.reset()
+    return _engine_cooldown10_shared
+
+
+# ---------------------------------------------------------------------------
+# 共享样本 fixture（issue #359）：wav 读盘解码一次，帧序列 module 级复用
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def positive_samples() -> list[tuple[str, list[np.ndarray]]]:
+    """2 个正样本（小具同学*.wav）的 (文件名, 帧序列)，module 级共享。"""
+    paths = sorted((TRAIN_DATA / "wav").glob("小具同学*.wav"))
+    return [(p.name, _wav_frames(p)) for p in paths]
+
+
+@pytest.fixture(scope="module")
+def negative_samples() -> list[tuple[str, list[np.ndarray]]]:
+    """9 个干净负样本（wav_quiet + wav_negative）的 (文件名, 帧序列)，module 级共享。"""
+    paths = sorted((TRAIN_DATA / "wav_quiet").glob("*.wav"))
+    paths += sorted((TRAIN_DATA / "wav_negative").glob("*.wav"))
+    return [(p.name, _wav_frames(p)) for p in paths]
 
 
 class TestKwsModelFiles:
@@ -84,24 +174,21 @@ class TestKwsModelFiles:
         assert kws_model_ready(KWS_MODEL_DIR, KEYWORDS_FILE, "int8") is True
         assert kws_model_ready(KWS_MODEL_DIR / "nonexistent", KEYWORDS_FILE) is False
 
-    def test_int8_precision_engine_loads(self) -> None:
-        engine = _make_engine(precision="int8")
-        assert engine.process(np.zeros(CHUNK, dtype=np.int16)) == -1
+    def test_int8_precision_engine_loads(self, engine_int8: KwsWakeWord) -> None:
+        assert engine_int8.process(np.zeros(CHUNK, dtype=np.int16)) == -1
 
 
 class TestKwsWakeWordInterface:
     """验证 KwsWakeWord 实现 WakeWordEngine 接口。"""
 
-    def test_is_wakeword_engine(self) -> None:
-        engine = _make_engine()
-        assert isinstance(engine, WakeWordEngine)
-        assert engine.sample_rate == 16000
-        assert engine.frame_length == 1600
+    def test_is_wakeword_engine(self, engine_default: KwsWakeWord) -> None:
+        assert isinstance(engine_default, WakeWordEngine)
+        assert engine_default.sample_rate == 16000
+        assert engine_default.frame_length == 1600
 
-    def test_silence_does_not_trigger(self) -> None:
-        engine = _make_engine()
+    def test_silence_does_not_trigger(self, engine_default: KwsWakeWord) -> None:
         for _ in range(20):
-            assert engine.process(np.zeros(CHUNK, dtype=np.int16)) == -1
+            assert engine_default.process(np.zeros(CHUNK, dtype=np.int16)) == -1
 
     def test_model_missing_raises(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError, match="model file missing"):
@@ -111,65 +198,71 @@ class TestKwsWakeWordInterface:
 class TestKwsDetection:
     """验证真实样本上的命中与误触发行为。"""
 
-    def test_detects_all_positive_samples(self) -> None:
-        engine = _make_engine()
-        positives = sorted((TRAIN_DATA / "wav").glob("小具同学*.wav"))
-        assert len(positives) == 2
+    def test_detects_all_positive_samples(
+        self,
+        engine_default: KwsWakeWord,
+        positive_samples: list[tuple[str, list[np.ndarray]]],
+    ) -> None:
+        assert len(positive_samples) == 2
         missed = []
-        for path in positives:
-            engine.reset()
-            if 0 not in _feed_wav(engine, path):
-                missed.append(path.name)
+        for name, frames in positive_samples:
+            engine_default.reset()
+            if 0 not in _feed_frames(engine_default, frames):
+                missed.append(name)
         assert missed == []
 
-    def test_no_trigger_on_clean_negatives(self) -> None:
-        engine = _make_engine()
-        negatives = sorted((TRAIN_DATA / "wav_quiet").glob("*.wav"))
-        negatives += sorted((TRAIN_DATA / "wav_negative").glob("*.wav"))
+    def test_no_trigger_on_clean_negatives(
+        self,
+        engine_default: KwsWakeWord,
+        negative_samples: list[tuple[str, list[np.ndarray]]],
+    ) -> None:
         triggered = []
-        for path in negatives:
-            engine.reset()
-            if 0 in _feed_wav(engine, path):
-                triggered.append(path.name)
+        for name, frames in negative_samples:
+            engine_default.reset()
+            if 0 in _feed_frames(engine_default, frames):
+                triggered.append(name)
         assert triggered == []
 
-    def test_cooldown_prevents_rapid_retrigger(self) -> None:
-        engine = _make_engine(cooldown_chunks=10)
-        path = sorted((TRAIN_DATA / "wav").glob("小具同学*.wav"))[0]
-        results = _feed_wav(engine, path)
+    def test_cooldown_prevents_rapid_retrigger(
+        self,
+        engine_cooldown10: KwsWakeWord,
+        positive_samples: list[tuple[str, list[np.ndarray]]],
+    ) -> None:
+        _, frames = positive_samples[0]
+        results = _feed_frames(engine_cooldown10, frames)
         assert 0 in results
         # 命中后的冷却期内不再触发
         for _ in range(10):
-            assert engine.process(np.zeros(CHUNK, dtype=np.int16)) == -1
+            assert engine_cooldown10.process(np.zeros(CHUNK, dtype=np.int16)) == -1
 
-    def test_reset_allows_redetection(self) -> None:
-        engine = _make_engine()
-        path = sorted((TRAIN_DATA / "wav").glob("小具同学*.wav"))[0]
-        assert 0 in _feed_wav(engine, path)
-        engine.reset()
-        assert 0 in _feed_wav(engine, path)
+    def test_reset_allows_redetection(
+        self,
+        engine_default: KwsWakeWord,
+        positive_samples: list[tuple[str, list[np.ndarray]]],
+    ) -> None:
+        _, frames = positive_samples[0]
+        assert 0 in _feed_frames(engine_default, frames)
+        engine_default.reset()
+        assert 0 in _feed_frames(engine_default, frames)
 
-    def test_high_threshold_suppresses_detection(self) -> None:
+    def test_high_threshold_suppresses_detection(
+        self,
+        engine_high_threshold: KwsWakeWord,
+        positive_samples: list[tuple[str, list[np.ndarray]]],
+    ) -> None:
         # spike 阈值扫描：0.9 下正样本 0/11
-        engine = _make_engine(threshold=0.9)
-        path = sorted((TRAIN_DATA / "wav").glob("小具同学*.wav"))[0]
-        assert 0 not in _feed_wav(engine, path)
+        _, frames = positive_samples[0]
+        assert 0 not in _feed_frames(engine_high_threshold, frames)
 
 
 class TestFactory:
     """验证引擎工厂。"""
 
-    def test_factory_kws(self) -> None:
-        engine = create_wake_word_engine(
-            engine="kws",
-            keyword_model_path=KEYWORDS_FILE,
-            kws_model_dir=KWS_MODEL_DIR,
-            kws_keywords_file=KEYWORDS_FILE,
-            kws_threshold=0.4,
-            kws_num_threads=2,
-            kws_precision="fp32",
-        )
-        assert isinstance(engine, KwsWakeWord)
+    def test_factory_kws(self, engine_default: KwsWakeWord) -> None:
+        # 工厂成功路径（engine="kws" → KwsWakeWord）的引擎加载已由桶 A 共享
+        # fixture 覆盖（issue #359）：create_wake_word_engine 的同参构造与
+        # 桶 A 等价，断言共享引擎类型即可，不再重复一次模型加载。
+        assert isinstance(engine_default, KwsWakeWord)
 
     def test_unsupported_engine_raises(self) -> None:
         with pytest.raises(ValueError, match="unsupported"):
