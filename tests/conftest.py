@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from functools import lru_cache
+from pathlib import Path
 
 import pytest
+from filelock import FileLock
 
 from embodied_agent.config import AppConfig
 
@@ -52,15 +54,33 @@ def _lm_studio_up() -> bool:
         return False
 
 
+# LM Studio 跨 worker 互斥锁（issue #365）：xdist 并行把多个真实 LLM 用例同时打到
+# 本地 2B 模型会触发 400 terminated，用文件锁让真实 LLM 用例彼此串行（与离线用例照常并行）。
+# filelock 走 OS 级锁（Windows LockFileEx / POSIX fcntl），锁随进程句柄释放——
+# worker 崩溃不留 stale 锁，无需手工清理；锁文件放 .pytest_cache/（已 gitignore）
+_LM_STUDIO_LOCK_PATH = Path(__file__).parent.parent / ".pytest_cache" / "lm_studio_online.lock"
+
+
+def _lm_studio_lock(lock_path: Path = _LM_STUDIO_LOCK_PATH) -> FileLock:
+    """构造 LM Studio 互斥锁；lock_path 参数仅供单测替换到 tmp 目录。"""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    return FileLock(str(lock_path))
+
+
 @pytest.fixture
 def lm_studio_online():
     """LM Studio 不在线则跳过（执行期探测，不拖慢 collect）。
 
     用法：模块级 `pytestmark = [pytest.mark.usefixtures("lm_studio_online")]`。
     替代旧的模块级 `skipif(not _lm_studio_up())`（import 期真实 HTTP 探测）。
+
+    在线时持有跨进程文件锁直至用例结束：真实 LLM 用例彼此串行，
+    避免并发请求打挂本地 2B 模型（400 terminated）；离线路径零成本（不触锁）。
     """
     if not _lm_studio_up():
         pytest.skip("LM Studio 不在线")
+    with _lm_studio_lock():
+        yield
 
 
 @pytest.fixture
