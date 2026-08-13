@@ -301,40 +301,40 @@ class TestShieldCancelSemantics:
     """验证 _send_command 的 shield/lock 语义。"""
 
     @pytest.mark.asyncio
-    async def test_cancel_inflight_transaction_still_completes(self, smoke):
+    async def test_cancel_inflight_transaction_still_completes(self, smoke, wait_until):
         """外层协程被取消时，shield 保护的事务仍把响应从 socket 读完。"""
         state, port = smoke
-        state.latency = 0.3
+        state.latency = 0.1  # 仅制造在途窗口（取消落在事务中段），非断言对象
         client = RobotClient("127.0.0.1", port, timeout=5.0)
         await client.establish()
 
         task = asyncio.create_task(client.movej(RobotPose(x=0.1, y=0.2, z=0.3)))
-        await asyncio.sleep(0.05)
+        await wait_until(lambda: client._cmd_lock.locked())  # 等事务持锁在途
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
 
-        await asyncio.sleep(0.4)
+        await wait_until(lambda: not client._cmd_lock.locked())  # 等 shield 事务完成、锁释放
 
         state.latency = 0.0
         assert await client.grip() is True
         await client.disconnect()
 
     @pytest.mark.asyncio
-    async def test_stop_after_cancel_works(self, smoke):
+    async def test_stop_after_cancel_works(self, smoke, wait_until):
         """取消后发送 STOP：锁在事务完成后才释放，STOP 不会与残留事务并发 readline。"""
         state, port = smoke
-        state.latency = 0.3
+        state.latency = 0.1  # 仅制造在途窗口（取消落在事务中段），非断言对象
         client = RobotClient("127.0.0.1", port, timeout=5.0)
         await client.establish()
 
         task = asyncio.create_task(client.movej(RobotPose(x=0.1, y=0.2, z=0.3)))
-        await asyncio.sleep(0.05)
+        await wait_until(lambda: client._cmd_lock.locked())  # 等事务持锁在途
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
 
-        await asyncio.sleep(0.4)
+        await wait_until(lambda: not client._cmd_lock.locked())  # 等 shield 事务完成、锁释放
 
         state.latency = 0.0
         assert await client.grip() is True

@@ -576,7 +576,7 @@ class TestOrchestrator:
         assert orch.state == AgentState.IDLE
 
     @pytest.mark.asyncio
-    async def test_stop_cancels_running_task(self, tmp_path):
+    async def test_stop_cancels_running_task(self, tmp_path, wait_until):
         """执行中喊停止 → 任务取消 + 机器人复位 + 回 IDLE。"""
         tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
@@ -584,19 +584,21 @@ class TestOrchestrator:
         await orch._on_wakeup()
         await orch._on_asr("开始装配")
         assert orch.state == AgentState.EXECUTING_TASK2
-        await asyncio.sleep(0.1)  # 任务已开跑（卡在慢速运动里）
+        # 等任务开跑：首个运动命令落 mock 记录 = 任务正卡在 move_delay 慢速运动里
+        await wait_until(lambda: len(robot.commands) >= 1)
 
         await orch.handle_stop()
         assert orch.state == AgentState.IDLE
         assert any("stopped.wav" in f for f in ctx.speech.files)
 
     @pytest.mark.asyncio
-    async def test_stop_recovery_keeps_task_start_revision(self, tmp_path):
+    async def test_stop_recovery_keeps_task_start_revision(self, tmp_path, wait_until):
         ctx, _vm, robot = make_ctx(tmp_path, intent="task1", move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         await orch._on_wakeup()
         await orch._on_asr("启动场景识别")
-        await asyncio.sleep(0.1)
+        # 等任务开跑（首个运动命令落记录），改动配置时任务仍在执行中
+        await wait_until(lambda: len(robot.commands) >= 1)
 
         current = ctx.motion.load_configuration()
         assignments = dict(current.assignments)
@@ -608,14 +610,15 @@ class TestOrchestrator:
         assert robot.movej_speeds[-1] == "SLOW"
 
     @pytest.mark.asyncio
-    async def test_stop_intent_during_execution(self, tmp_path):
+    async def test_stop_intent_during_execution(self, tmp_path, wait_until):
         """执行中 ASR"停止"走 fuzzy 快速匹配触发停止。"""
         tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         await orch._on_wakeup()
         await orch._on_asr("开始装配")
-        await asyncio.sleep(0.1)
+        # 等任务开跑：首个运动命令落记录 = 任务正卡在慢速运动里
+        await wait_until(lambda: len(robot.commands) >= 1)
 
         await orch._on_asr("停止")
         assert orch.state == AgentState.IDLE
@@ -661,14 +664,15 @@ class TestOrchestrator:
         assert any("已复位" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
-    async def test_reset_during_execution(self, tmp_path):
+    async def test_reset_during_execution(self, tmp_path, wait_until):
         """执行中喊"重置"（fuzzy）：取消任务 + 复位回 IDLE。"""
         tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         await orch._on_wakeup()
         await orch._on_asr("开始装配")
-        await asyncio.sleep(0.1)
+        # 等任务开跑：首个运动命令落记录 = 任务正卡在慢速运动里
+        await wait_until(lambda: len(robot.commands) >= 1)
 
         await orch._on_asr("重置")
         assert orch.state == AgentState.IDLE

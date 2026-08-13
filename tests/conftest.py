@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from functools import lru_cache
 
 import pytest
@@ -59,3 +61,29 @@ def lm_studio_online():
     """
     if not _lm_studio_up():
         pytest.skip("LM Studio 不在线")
+
+
+@pytest.fixture
+def wait_until() -> Callable[..., object]:
+    """异步条件同步点（issue #363）：轮询 predicate 直到为真立即返回，超时抛 TimeoutError。
+
+    替代「睡够再等」：等的是什么（服务就绪 / 任务开跑 / 日志已推）必须落成显式条件，
+    条件达成即返回，不再为固定 sleep 白等，也不再因「睡得不够」偶红。
+
+    选 fixture 而非模块函数：tests/ 根无 __init__.py，跨目录（gui/net/agent）共享
+    只有 conftest 一条通路，fixture 注入免 import 接线，与 lm_studio_online 同层同风格。
+
+    predicate 为同步可调用，返回 truthy 即停；timeout 是兜底上限而非预期耗时。
+    """
+
+    async def _wait(predicate: Callable[[], bool], *, timeout: float = 2.0, interval: float = 0.01) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            if predicate():
+                return
+            if loop.time() >= deadline:
+                raise TimeoutError(f"wait_until 超时：{timeout}s 内条件未满足")
+            await asyncio.sleep(interval)
+
+    return _wait
