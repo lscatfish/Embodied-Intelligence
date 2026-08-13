@@ -15,6 +15,7 @@ import httpx
 import websockets
 
 from embodied_agent.logging_utils import logged
+from embodied_agent.net.http import new_async_client
 
 _log = logging.getLogger(__name__)
 
@@ -33,7 +34,8 @@ class SpeechClient:
         self._base_url = base_url.rstrip("/")
         self._logger = logger  # AgentLogger | None
         self._assets_dir = Path(assets_dir)
-        self._http = httpx.AsyncClient(timeout=30.0)  # 复用连接，避免每次播报重建
+        # 复用连接，避免每次播报重建；工厂共享 SSLContext 消除构造暗账（issue #355）
+        self._http = new_async_client(timeout=30.0)
         self._ws = None
         self._listen_task: asyncio.Task | None = None
         self._connected = False

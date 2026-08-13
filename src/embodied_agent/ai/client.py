@@ -17,6 +17,7 @@ from embodied_agent.ai.prompts import (
     SCENE_SYSTEM,
 )
 from embodied_agent.logging_utils import logged
+from embodied_agent.net.http import new_async_client, new_client
 from embodied_agent.vision.colors import VALID_COLORS_ZH, to_zh
 
 
@@ -42,7 +43,14 @@ class AIClient:
             base_url = "http://" + base_url
         # max_retries=0：视觉推理数十秒级，SDK 默认 2 次重试会把一次超时放大成
         # 3 倍计算量（issue #206）；失败一次即抛，重试与否由业务层决定
-        self._client = AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s, max_retries=0)
+        # http_client 走共享 SSLContext 工厂（issue #355）：SDK 注入 client 后 timeout
+        # 由 client 接管，故 timeout 搬到工厂构造上，对外 timeout_s 效果不变
+        self._client = AsyncOpenAI(
+            base_url=base_url,
+            api_key=api_key,
+            max_retries=0,
+            http_client=new_async_client(timeout=timeout_s),
+        )
         self._base_url = base_url
         self._api_key = api_key
         self._timeout_s = timeout_s
@@ -50,9 +58,9 @@ class AIClient:
         self._max_tokens = max_tokens
         self._temperature = temperature
         self._logger = logger  # AgentLogger | None
-        # 探活专用同步 httpx.Client（lazy 复用）：每次新建要重跑 create_default_context
-        # 枚举 Windows 证书存储（本机实测 ~700ms，多线程并发劣化至 1s+），看门狗
-        # 高频轮探下会拖垮线程池（#148）；Client 线程安全且 URL/超时逐请求指定，一个够用
+        # 探活专用同步 httpx.Client（lazy 复用）：Client 线程安全且 URL/超时逐请求
+        # 指定，一个够用；构造经 new_client 工厂共享 SSLContext（issue #355），
+        # 不再每次新建重跑 create_default_context 枚举 Windows 证书存储（#148 根因）
         self._probe_client = None  # httpx.Client | None
 
     def apply_config(
@@ -66,7 +74,13 @@ class AIClient:
         self._temperature = temperature
         if (base_url, api_key, timeout_s) != (self._base_url, self._api_key, self._timeout_s):
             # max_retries=0 同 __init__（issue #206）：不在 SDK 层隐式重试放大计算量
-            self._client = AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s, max_retries=0)
+            # http_client 工厂注入同 __init__（issue #355）：timeout 由 client 承载
+            self._client = AsyncOpenAI(
+                base_url=base_url,
+                api_key=api_key,
+                max_retries=0,
+                http_client=new_async_client(timeout=timeout_s),
+            )
             self._base_url, self._api_key, self._timeout_s = base_url, api_key, timeout_s
 
     @property
@@ -89,9 +103,7 @@ class AIClient:
         def _sync_probe() -> bool:
             try:
                 if self._probe_client is None:
-                    import httpx
-
-                    self._probe_client = httpx.Client()
+                    self._probe_client = new_client()
                 resp = self._probe_client.get(f"{self._base_url}/models", timeout=2.0)
                 return resp.status_code == 200
             except Exception:  # noqa: BLE001 - 探活只关心连通与否，异常即离线

@@ -10,13 +10,13 @@ from __future__ import annotations
 import asyncio
 from typing import Literal
 
-import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.config_committer import ConfigApplyError, ConfigPatchError, ConfigPersistError
 from embodied_agent.gui.ops import speech_box_env, speech_env
 from embodied_agent.gui.server import GuiServer
+from embodied_agent.net.http import new_async_client
 
 PC_SPEECH_URL = "http://127.0.0.1:8765"
 BOX_SPEECH_PORT = 8765
@@ -38,7 +38,8 @@ def _box_service_url(box_ip: str) -> str:
 async def _box_health(url: str) -> dict:
     """探测盒子语音服务 /health（async，不阻塞事件循环）。"""
     try:
-        async with httpx.AsyncClient(timeout=3.0) as client:
+        # 共享 SSLContext 工厂：每次新建 client 不再重复初始化证书（issue #355）
+        async with new_async_client(timeout=3.0) as client:
             resp = await client.get(f"{url}/health")
         if resp.status_code != 200:
             return {"ok": False, "ready": False, "msg": f"HTTP {resp.status_code}"}
