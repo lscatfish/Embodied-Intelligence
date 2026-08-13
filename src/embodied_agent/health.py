@@ -12,6 +12,7 @@ from typing import Callable, Literal
 import httpx
 
 from embodied_agent.config import AppConfig
+from embodied_agent.net.http import new_client
 
 ServiceId = Literal["robot", "vision", "speech", "eai_box", "ai"]
 EvidenceSource = Literal["active_probe", "connection", "heartbeat"]
@@ -166,7 +167,7 @@ class SystemHealthMonitor:
         def _sync_check() -> tuple[bool, str]:
             try:
                 if self._health_client is None:
-                    self._health_client = httpx.Client()
+                    self._health_client = new_client()  # 共享 SSLContext，消除证书初始化暗账（issue #355）
                 response = self._health_client.get(f"{self._config.speech_url}/health", timeout=2.0)
                 if response.status_code != 200:
                     return False, f"HTTP {response.status_code}"

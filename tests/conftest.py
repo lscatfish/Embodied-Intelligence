@@ -34,9 +34,17 @@ def _lm_studio_up() -> bool:
     """
     from openai import OpenAI
 
+    from embodied_agent.net.http import new_client
+
     cfg = AppConfig()
     try:
-        client = OpenAI(base_url=cfg.ai_base_url, api_key=cfg.ai_api_key, timeout=0.3)
+        # http_client 走共享 SSLContext 工厂（issue #355）：SDK 注入 client 后
+        # timeout 由 client 承载，0.3s 探测超时的对外效果不变
+        client = OpenAI(
+            base_url=cfg.ai_base_url,
+            api_key=cfg.ai_api_key,
+            http_client=new_client(timeout=0.3),
+        )
         return len(client.models.list().data) > 0
     except Exception:
         return False
