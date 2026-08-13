@@ -622,7 +622,9 @@ class TestDisconnectGrace:
         await harness.reach_manual()
         harness.service.client_connected("sid-1")
         harness.service.client_disconnected("sid-1", grace_seconds=0.01)
-        await asyncio.sleep(0.1)
+        timer = harness.service._disconnect_task
+        assert timer is not None
+        await timer  # 等宽限到期 + 自动取消执行完（任务完成即同步点，替代固定 sleep）
         # 无人看守的持物会话自动安全取消 → 恢复态
         assert harness.service.session_view()["stage"] == PlacementStage.RECOVERY_REQUIRED.value
 
@@ -631,15 +633,19 @@ class TestDisconnectGrace:
         await harness.reach_manual()
         harness.service.client_connected("sid-1")
         harness.service.client_disconnected("sid-1", grace_seconds=0.2)
-        harness.service.client_connected("sid-2")  # 宽限内回来
-        await asyncio.sleep(0.3)
+        timer = harness.service._disconnect_task
+        harness.service.client_connected("sid-2")  # 宽限内回来：取消宽限定时器
+        with pytest.raises(asyncio.CancelledError):
+            await timer  # 取消已送达（任务未起跑即被取消）：到期也不会再触发取消
+        assert harness.service._disconnect_task is None
         assert harness.service.session_view()["stage"] == PlacementStage.MANUAL.value
 
     @pytest.mark.asyncio
     async def test_disconnect_ignored_when_idle(self, harness):
         harness.service.client_connected("sid-1")
         harness.service.client_disconnected("sid-1", grace_seconds=0.01)
-        await asyncio.sleep(0.05)
+        # IDLE 下断连同步忽略：不排定时器（无定时器即无副作用可等，替代固定 sleep 观察）
+        assert harness.service._disconnect_task is None
         assert harness.service.session_view()["stage"] == PlacementStage.IDLE.value
 
 
