@@ -93,7 +93,9 @@ jobs:
         run: uv run ruff check src/ tests/
 
       - name: 运行 Python 测试
-        run: uv run pytest tests/ -v
+        # -n 4 覆盖 addopts 里的 -n auto：GitHub Windows runner 上 auto 只测出 1 worker，
+        # 1416 测试退化成完全串行；显式 4 worker 对应 4 vCPU，恢复并行度且不再超订
+        run: uv run pytest tests/ -n 4 -v
 
   frontend:
     name: 前端测试与构建
