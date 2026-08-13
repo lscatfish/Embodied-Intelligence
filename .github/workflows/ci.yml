@@ -35,10 +35,11 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           # 路径归属规则：
-          #   前端目录有变更            → frontend
-          #   本工作流文件变更          → python + frontend
-          #   仅 *.md / *.lua / docs/** → 都不跑（job 跳过，required check 视为通过）
-          #   其余任何变更              → python（兜底宁可多跑，不可漏跑）
+          #   前端目录有变更                       → frontend
+          #   src/ 或 tests/ 下的 *.py 变更        → python
+          #   pyproject.toml / uv.lock 变更        → python（依赖/工具链变更）
+          #   本工作流文件变更                     → python + frontend
+          #   仅 *.md / *.lua / docs/**            → 都不跑（job 跳过，required check 视为通过）
           python=false
           frontend=false
           if [ -z "$BASE_SHA" ]; then
@@ -49,9 +50,10 @@ jobs:
             while IFS= read -r f; do
               case "$f" in
                 src/embodied_agent/gui/frontend/*) frontend=true ;;
+                src/*.py|src/**/*.py|tests/*.py|tests/**/*.py) python=true ;;
+                pyproject.toml|uv.lock) python=true ;;
                 .github/workflows/ci.yml) python=true; frontend=true ;;
                 *.md|*.lua|docs/*) ;;
-                *) python=true ;;
               esac
             done < <(git diff --name-only "$BASE_SHA"...HEAD)
           fi
