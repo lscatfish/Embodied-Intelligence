@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import math
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -46,7 +46,7 @@ from embodied_agent.calibration.placement import resolve_layer_fingerprints
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
-from embodied_agent.robot.pose import wrap_yaw_deviation_deg
+from embodied_agent.robot.pose import RobotPose, wrap_yaw_deviation_deg
 from embodied_agent.vision.colors import to_en, to_zh
 
 SOURCE_WAYPOINT = "source_area_obs"
@@ -114,6 +114,255 @@ class CompensationSession:
     error: str | None = None
 
 
+# ─── 补偿会话样本值对象（issue #399）：_place_one 的 30+ 字段 dict 收敛为冻结 dataclass，
+# to_dict/from_dict 是 samples.json 落盘/解析的唯一拆装点。键出现语义即格式的一部分：
+# 可选字段为 None 时该键不写入（各失败分支落盘的键集合不同），改动会让存量会话文件漂移。
+
+
+@dataclass(frozen=True)
+class CommandedTarget:
+    """指令目标：槽位世界坐标（mm）+ 合成命令位姿（ADR 0013 数据纪律落盘）。"""
+
+    x_mm: float
+    y_mm: float
+    z_mm: float
+    yaw_deg: float
+    pose: RobotPose
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "x_mm": self.x_mm,
+            "y_mm": self.y_mm,
+            "z_mm": self.z_mm,
+            "yaw_deg": self.yaw_deg,
+            "pose": self.pose.to_dict(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> CommandedTarget:
+        return cls(
+            x_mm=data["x_mm"],
+            y_mm=data["y_mm"],
+            z_mm=data["z_mm"],
+            yaw_deg=data["yaw_deg"],
+            pose=RobotPose.from_dict(data["pose"]),
+        )
+
+
+@dataclass(frozen=True)
+class ExecutedPlacement:
+    """实测放置位姿（放置动作完成后的 GETPOSE）。"""
+
+    yaw_deg: float
+    pose: RobotPose
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"yaw_deg": self.yaw_deg, "pose": self.pose.to_dict()}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ExecutedPlacement:
+        return cls(yaw_deg=data["yaw_deg"], pose=RobotPose.from_dict(data["pose"]))
+
+
+@dataclass(frozen=True)
+class ActualMeasurement:
+    """复检实测落点（mm/度）；z_mm 后端不测时为 None（键保留、值为 null）。"""
+
+    x_mm: float
+    y_mm: float
+    z_mm: float | None
+    yaw_deg: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"x_mm": self.x_mm, "y_mm": self.y_mm, "z_mm": self.z_mm, "yaw_deg": self.yaw_deg}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ActualMeasurement:
+        return cls(x_mm=data["x_mm"], y_mm=data["y_mm"], z_mm=data["z_mm"], yaw_deg=data["yaw_deg"])
+
+
+@dataclass(frozen=True)
+class PlacementDeviation:
+    """偏差结算：XY 对指令目标（mm）；yaw 误差为块-框相对角；搬运旋转仅诊断。"""
+
+    dx_mm: float
+    dy_mm: float
+    magnitude_mm: float
+    yaw_err_deg: float
+    transport_rotation_deg: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "dx_mm": self.dx_mm,
+            "dy_mm": self.dy_mm,
+            "magnitude_mm": self.magnitude_mm,
+            "yaw_err_deg": self.yaw_err_deg,
+            "transport_rotation_deg": self.transport_rotation_deg,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> PlacementDeviation:
+        return cls(
+            dx_mm=data["dx_mm"],
+            dy_mm=data["dy_mm"],
+            magnitude_mm=data["magnitude_mm"],
+            yaw_err_deg=data["yaw_err_deg"],
+            transport_rotation_deg=data["transport_rotation_deg"],
+        )
+
+
+@dataclass(frozen=True)
+class YawChain:
+    """yaw 链全角度落盘：抓取角 / 指令放置 yaw / 实测放置 yaw / 复检块角 / 框角。"""
+
+    pick_angle_deg: float
+    commanded_place_yaw_deg: float
+    executed_place_yaw_deg: float
+    recheck_angle_deg: float
+    tray_angle_deg: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "pick_angle_deg": self.pick_angle_deg,
+            "commanded_place_yaw_deg": self.commanded_place_yaw_deg,
+            "executed_place_yaw_deg": self.executed_place_yaw_deg,
+            "recheck_angle_deg": self.recheck_angle_deg,
+            "tray_angle_deg": self.tray_angle_deg,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> YawChain:
+        return cls(
+            pick_angle_deg=data["pick_angle_deg"],
+            commanded_place_yaw_deg=data["commanded_place_yaw_deg"],
+            executed_place_yaw_deg=data["executed_place_yaw_deg"],
+            recheck_angle_deg=data["recheck_angle_deg"],
+            tray_angle_deg=data["tray_angle_deg"],
+        )
+
+
+@dataclass(frozen=True)
+class ToolPushIncrement:
+    """学习入账的工具推压增量：入账朝向（实测位姿）+ 朝向系 forward/left（mm）。"""
+
+    heading_deg: float
+    forward_mm: float
+    left_mm: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"heading_deg": self.heading_deg, "forward_mm": self.forward_mm, "left_mm": self.left_mm}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ToolPushIncrement:
+        return cls(heading_deg=data["heading_deg"], forward_mm=data["forward_mm"], left_mm=data["left_mm"])
+
+
+@dataclass(frozen=True)
+class CompensationSample:
+    """一次抓放-复检的全特征样本（samples.json 逐条记录）。
+
+    基础七字段恒在；其余字段按管线进度与分支出现（None = 该键不落盘）：
+    早失败（托盘/块未检出）只有 fail_*；晚失败（复检失败）另含 pick_angle_deg/image；
+    成功样本含 commanded/executed/actual/deviation/yaw_chain；学习模式另含
+    tool_push_increment/yaw_status。
+    """
+
+    round: int
+    block_color: str
+    tray_color: str
+    tray_key: str
+    mode: str
+    status: str
+    timestamp: str
+    pick_angle_deg: float | None = None
+    image: str | None = None
+    tray_angle_deg: float | None = None
+    commanded: CommandedTarget | None = None
+    executed: ExecutedPlacement | None = None
+    actual: ActualMeasurement | None = None
+    deviation: PlacementDeviation | None = None
+    yaw_chain: YawChain | None = None
+    accepted: bool | None = None
+    tool_push_increment: ToolPushIncrement | None = None
+    yaw_status: str | None = None
+    fail_reason: str | None = None
+    fail_code: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """落盘 dict 形态：基础键恒在，可选字段 None 时键不写入（键集合即格式）。"""
+        data: dict[str, Any] = {
+            "round": self.round,
+            "block_color": self.block_color,
+            "tray_color": self.tray_color,
+            "tray_key": self.tray_key,
+            "mode": self.mode,
+            "status": self.status,
+            "timestamp": self.timestamp,
+        }
+        if self.pick_angle_deg is not None:
+            data["pick_angle_deg"] = self.pick_angle_deg
+        if self.image is not None:
+            data["image"] = self.image
+        if self.tray_angle_deg is not None:
+            data["tray_angle_deg"] = self.tray_angle_deg
+        if self.commanded is not None:
+            data["commanded"] = self.commanded.to_dict()
+        if self.executed is not None:
+            data["executed"] = self.executed.to_dict()
+        if self.actual is not None:
+            data["actual"] = self.actual.to_dict()
+        if self.deviation is not None:
+            data["deviation"] = self.deviation.to_dict()
+        if self.yaw_chain is not None:
+            data["yaw_chain"] = self.yaw_chain.to_dict()
+        if self.accepted is not None:
+            data["accepted"] = self.accepted
+        if self.tool_push_increment is not None:
+            data["tool_push_increment"] = self.tool_push_increment.to_dict()
+        if self.yaw_status is not None:
+            data["yaw_status"] = self.yaw_status
+        if self.fail_reason is not None:
+            data["fail_reason"] = self.fail_reason
+        if self.fail_code is not None:
+            data["fail_code"] = self.fail_code
+        return data
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> CompensationSample:
+        """to_dict 的逆操作；缺省键按 None 还原（与落盘键出现语义互逆）。"""
+
+        def _group(key: str, parser: Callable[[dict[str, Any]], Any]) -> Any:
+            value = data.get(key)
+            return None if value is None else parser(value)
+
+        return cls(
+            round=data["round"],
+            block_color=data["block_color"],
+            tray_color=data["tray_color"],
+            tray_key=data["tray_key"],
+            mode=data["mode"],
+            status=data["status"],
+            timestamp=data["timestamp"],
+            pick_angle_deg=data.get("pick_angle_deg"),
+            image=data.get("image"),
+            tray_angle_deg=data.get("tray_angle_deg"),
+            commanded=_group("commanded", CommandedTarget.from_dict),
+            executed=_group("executed", ExecutedPlacement.from_dict),
+            actual=_group("actual", ActualMeasurement.from_dict),
+            deviation=_group("deviation", PlacementDeviation.from_dict),
+            yaw_chain=_group("yaw_chain", YawChain.from_dict),
+            accepted=data.get("accepted"),
+            tool_push_increment=_group("tool_push_increment", ToolPushIncrement.from_dict),
+            yaw_status=data.get("yaw_status"),
+            fail_reason=data.get("fail_reason"),
+            fail_code=data.get("fail_code"),
+        )
+
+    def __getitem__(self, key: str) -> Any:
+        """落盘 dict 形态的只读访问（测试与诊断通道的既有消费形态经此单点取数）。"""
+        return self.to_dict()[key]
+
+
 class PlacementCompensationService:
     """放置自动补偿深模块；REST adapter 只做请求校验和错误转换。"""
 
@@ -145,7 +394,7 @@ class PlacementCompensationService:
         # 视觉只跨 VisionService 高阶 seam（issue #310）：落槽测量、消歧与排除语义
         # 全归它拥有；本服务不再认识 concrete backend，也不自建 VisionService
         self._vision = vision
-        self._samples: list[dict[str, Any]] = []
+        self._samples: list[CompensationSample] = []
         self._round_mappings: list[dict[str, str]] = []
         # 会话严格守卫的会话级基准（issue #272）：start 时重置
         self._tray_references: dict[str, tuple[float, float]] = {}
@@ -595,11 +844,9 @@ class PlacementCompensationService:
         目标区托盘未就位/源区无块时空转一轮不再静默（2026-08-07 实锤：轮 1 六块
         全部"目标区未检出托盘"空转 6.9s 即过，用户观感等同"轮次被跳过"）。"""
         session = self._session
-        samples = [sample for sample in self._samples if sample["round"] == session.round_index]
+        samples = [sample for sample in self._samples if sample.round == session.round_index]
         accepted = sum(
-            1
-            for sample in samples
-            if sample.get("status") == "ok" and (session.mode == "verify" or sample.get("accepted"))
+            1 for sample in samples if sample.status == "ok" and (session.mode == "verify" or sample.accepted)
         )
         self._last_round = {"round": session.round_index, "total": len(samples), "accepted": accepted}
         if samples and accepted == 0:
@@ -688,15 +935,15 @@ class PlacementCompensationService:
     async def _place_one(self, block_color: str, tray_color: str) -> None:
         session = self._session
         tray_key = WorkspaceObject.tray(tray_color).constellation_key
-        sample: dict[str, Any] = {
-            "round": session.round_index,
-            "block_color": block_color,
-            "tray_color": tray_color,
-            "tray_key": tray_key,
-            "mode": session.mode,
-            "status": "ok",
-            "timestamp": datetime.now().isoformat(),
-        }
+        sample = CompensationSample(
+            round=session.round_index,
+            block_color=block_color,
+            tray_color=tray_color,
+            tray_key=tray_key,
+            mode=session.mode,
+            status="ok",
+            timestamp=datetime.now().isoformat(),
+        )
         motion = self._motion
         try:
             # 1. 目标区现测托盘（生产同款：底板层 XY + 同色就近排除）+ 守卫（issue #272）；
@@ -770,7 +1017,7 @@ class PlacementCompensationService:
             if block is None:
                 self._fail_sample(sample, f"源区未检出 {block_color} 方块", "block_not_found")
                 return
-            sample["pick_angle_deg"] = block.angle
+            sample = replace(sample, pick_angle_deg=block.angle)
 
             # 3. 抓取 → 放置（三层串联由 place_at(tray_key=...) 内部生效；指令位姿同口径记录）
             place_target = tray.to_place_target()
@@ -808,7 +1055,7 @@ class PlacementCompensationService:
                     measurement.image_path,
                     f"r{session.round_index:02d}_{block_color}_into_{tray_color}.jpg",
                 )
-                sample["image"] = image
+                sample = replace(sample, image=image)
             if measurement.failure is not None:
                 detail = (
                     "双帧皆空"
@@ -851,47 +1098,47 @@ class PlacementCompensationService:
                     f"相对该托盘基准 {previous_frame_angle:+.2f}° 跳变 {frame_jump_deg:.2f}°"
                     f"（限 {FRAME_ANGLE_GUARD_DEG}°），判定检测伪影或板动，yaw 拒学",
                 )
-            sample.update(
-                {
-                    "tray_angle_deg": tray.angle,
-                    "commanded": {
-                        "x_mm": tray.x * 1000.0,
-                        "y_mm": tray.y * 1000.0,
-                        "z_mm": tray.z * 1000.0,
-                        "yaw_deg": math.degrees(commanded_pose.rz),
-                        "pose": {
-                            name: getattr(commanded_pose, name) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")
-                        },
-                    },
-                    "executed": {
-                        "yaw_deg": math.degrees(executed_pose.rz),
-                        "pose": {
-                            name: getattr(executed_pose, name) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")
-                        },
-                    },
-                    "actual": {
-                        "x_mm": actual.x * 1000.0,
-                        "y_mm": actual.y * 1000.0,
-                        "z_mm": getattr(actual, "z", None),
-                        "yaw_deg": actual.angle,
-                    },
-                    "deviation": {
-                        "dx_mm": dx * 1000.0,
-                        "dy_mm": dy * 1000.0,
-                        "magnitude_mm": math.hypot(dx, dy) * 1000.0,
-                        "yaw_err_deg": yaw_err,
-                        "transport_rotation_deg": transport,
-                    },
-                }
+            sample = replace(
+                sample,
+                tray_angle_deg=tray.angle,
+                # 指令/实测全量位姿只进落盘证据（gui 页面只消费 _report_sample_row 形态）；
+                # pose 序列化统一走 RobotPose.to_dict（float() 包装，issue #399）
+                commanded=CommandedTarget(
+                    x_mm=tray.x * 1000.0,
+                    y_mm=tray.y * 1000.0,
+                    z_mm=tray.z * 1000.0,
+                    yaw_deg=math.degrees(commanded_pose.rz),
+                    pose=commanded_pose,
+                ),
+                executed=ExecutedPlacement(
+                    yaw_deg=math.degrees(executed_pose.rz),
+                    pose=executed_pose,
+                ),
+                actual=ActualMeasurement(
+                    x_mm=actual.x * 1000.0,
+                    y_mm=actual.y * 1000.0,
+                    z_mm=getattr(actual, "z", None),
+                    yaw_deg=actual.angle,
+                ),
+                deviation=PlacementDeviation(
+                    dx_mm=dx * 1000.0,
+                    dy_mm=dy * 1000.0,
+                    magnitude_mm=math.hypot(dx, dy) * 1000.0,
+                    yaw_err_deg=yaw_err,
+                    transport_rotation_deg=transport,
+                ),
             )
 
-            sample["yaw_chain"] = {
-                "pick_angle_deg": block.angle,
-                "commanded_place_yaw_deg": math.degrees(commanded_pose.rz),
-                "executed_place_yaw_deg": math.degrees(executed_pose.rz),
-                "recheck_angle_deg": actual.angle,
-                "tray_angle_deg": tray.angle,
-            }
+            sample = replace(
+                sample,
+                yaw_chain=YawChain(
+                    pick_angle_deg=block.angle,
+                    commanded_place_yaw_deg=math.degrees(commanded_pose.rz),
+                    executed_place_yaw_deg=math.degrees(executed_pose.rz),
+                    recheck_angle_deg=actual.angle,
+                    tray_angle_deg=tray.angle,
+                ),
+            )
             self._log(
                 "compensation_angles",
                 f"轮{session.round_index} {block_color}→{tray_color}: "
@@ -912,16 +1159,22 @@ class PlacementCompensationService:
                     fingerprints=self._session_fingerprints,
                     tool_push_increment=tool_push_increment,
                 )
-                sample["accepted"] = accepted
-                sample["tool_push_increment"] = {
-                    "heading_deg": math.degrees(heading_frame.heading_rad),
-                    "forward_mm": forward_m * 1000.0,
-                    "left_mm": left_m * 1000.0,
-                }
-                if yaw_learnable:
-                    sample["yaw_status"] = "learned"
-                else:
-                    sample["yaw_status"] = "skipped_frame_guard" if frame_angle_suspect else "skipped_outlier"
+                sample = replace(
+                    sample,
+                    accepted=accepted,
+                    tool_push_increment=ToolPushIncrement(
+                        heading_deg=math.degrees(heading_frame.heading_rad),
+                        forward_mm=forward_m * 1000.0,
+                        left_mm=left_m * 1000.0,
+                    ),
+                    yaw_status=(
+                        "learned"
+                        if yaw_learnable
+                        else "skipped_frame_guard"
+                        if frame_angle_suspect
+                        else "skipped_outlier"
+                    ),
+                )
                 if not yaw_learnable and not frame_angle_suspect:
                     self._log(
                         "compensation_yaw_skipped",
@@ -930,14 +1183,15 @@ class PlacementCompensationService:
                 if not accepted:
                     self._log("compensation_reject", f"{block_color}→{tray_color} 偏差超拒收半径，不入经验")
             else:
-                sample["accepted"] = False
+                sample = replace(sample, accepted=False)
             self._samples.append(sample)
+            deviation = sample.deviation
             self._log(
                 "compensation_sample",
                 f"轮{session.round_index} {block_color}→{tray_color}: "
-                f"({sample['deviation']['dx_mm']:+.2f}, {sample['deviation']['dy_mm']:+.2f})mm "
-                f"块框 yaw {sample['deviation']['yaw_err_deg']:+.2f}° "
-                f"搬运旋转 {sample['deviation']['transport_rotation_deg']:+.2f}°",
+                f"({deviation.dx_mm:+.2f}, {deviation.dy_mm:+.2f})mm "
+                f"块框 yaw {deviation.yaw_err_deg:+.2f}° "
+                f"搬运旋转 {deviation.transport_rotation_deg:+.2f}°",
             )
         except CompensationSessionError:
             raise
@@ -947,12 +1201,12 @@ class PlacementCompensationService:
                 f"{block_color}→{tray_color} 抓放失败: {exc}", status_code=500, reason="pick_place_failed"
             ) from exc
 
-    def _fail_sample(self, sample: dict[str, Any], reason: str, code: str) -> None:
-        sample.update({"status": "failed", "fail_reason": reason, "fail_code": code, "accepted": False})
-        self._samples.append(sample)
+    def _fail_sample(self, sample: CompensationSample, reason: str, code: str) -> None:
+        failed = replace(sample, status="failed", fail_reason=reason, fail_code=code, accepted=False)
+        self._samples.append(failed)
         self._log(
             "compensation_sample_failed",
-            f"轮{self._session.round_index} {sample['block_color']}→{sample['tray_color']}: {reason}",
+            f"轮{self._session.round_index} {failed.block_color}→{failed.tray_color}: {reason}",
         )
 
     # ─── 状态出口 ───
@@ -1001,10 +1255,10 @@ class PlacementCompensationService:
 
     def _report_meta(self) -> dict[str, Any]:
         session = self._session
-        accepted = [s for s in self._samples if s.get("status") == "ok" and "deviation" in s]
-        magnitudes = [s["deviation"]["magnitude_mm"] for s in accepted]
-        dx_values = [s["deviation"]["dx_mm"] for s in accepted]
-        dy_values = [s["deviation"]["dy_mm"] for s in accepted]
+        accepted = [s for s in self._samples if s.status == "ok" and s.deviation is not None]
+        magnitudes = [s.deviation.magnitude_mm for s in accepted]
+        dx_values = [s.deviation.dx_mm for s in accepted]
+        dy_values = [s.deviation.dy_mm for s in accepted]
         verify_verdict = None
         if session.mode == "verify" and magnitudes:
             verify_verdict = {
@@ -1018,7 +1272,7 @@ class PlacementCompensationService:
         self._last_verdict = verify_verdict
         warnings: list[str] = []
         if session.mode == "learn":
-            accepted_count = sum(1 for s in accepted if s.get("accepted"))
+            accepted_count = sum(1 for s in accepted if s.accepted)
             if accepted_count < MIN_ACCEPTED_SAMPLES:
                 warnings.append(f"生效样本仅 {accepted_count} 条（< {MIN_ACCEPTED_SAMPLES}），经验不可靠，建议加轮")
             if magnitudes and sum(magnitudes) / len(magnitudes) > LARGE_RESIDUAL_MM:
@@ -1039,8 +1293,9 @@ class PlacementCompensationService:
                 "std_dy_mm": _std(dy_values),
             },
             # 抓取角耦合回归只在此算一次（含 np.linalg.lstsq）：report.txt 文本与
-            # 结构化留存同源共享，避免收尾期对同一批样本重复拟合（issue #282）
-            "regression": grip_angle_regression(self._samples),
+            # 结构化留存同源共享，避免收尾期对同一批样本重复拟合（issue #282）；
+            # 回归通道消费落盘 dict 形态，经 to_dict 单点取数（issue #399）
+            "regression": grip_angle_regression([sample.to_dict() for sample in self._samples]),
             "learn_note": None
             if session.mode == "verify"
             else "学习模式：轮内前期样本带收敛前残差，验收应另跑验证模式",
@@ -1058,7 +1313,7 @@ class PlacementCompensationService:
             "block_colors": list(self._session.block_colors),
             "tray_colors": list(self._session.tray_colors),
             "round_mappings": self._round_mappings,
-            "samples": self._samples,
+            "samples": [sample.to_dict() for sample in self._samples],
         }
         self._store.save_session_payload(Path(self._session.session_dir), payload)
 
@@ -1093,33 +1348,33 @@ def _std(values: list[float]) -> float | None:
     return math.sqrt(sum((value - mean) ** 2 for value in values) / (len(values) - 1))
 
 
-def _report_sample_row(sample: dict[str, Any]) -> dict[str, Any]:
+def _report_sample_row(sample: CompensationSample) -> dict[str, Any]:
     """结构化报告的逐块行（与 report.txt 明细同源，页内表格用，issue #272）。"""
     row = {
-        "round": sample["round"],
-        "block_color": sample["block_color"],
-        "tray_color": sample["tray_color"],
-        "status": sample.get("status"),
-        "fail_reason": sample.get("fail_reason"),
-        "fail_code": sample.get("fail_code"),
-        "accepted": sample.get("accepted"),
-        "yaw_status": sample.get("yaw_status"),
+        "round": sample.round,
+        "block_color": sample.block_color,
+        "tray_color": sample.tray_color,
+        "status": sample.status,
+        "fail_reason": sample.fail_reason,
+        "fail_code": sample.fail_code,
+        "accepted": sample.accepted,
+        "yaw_status": sample.yaw_status,
     }
-    deviation = sample.get("deviation")
+    deviation = sample.deviation
     if deviation is not None:
         row.update(
             {
-                "dx_mm": deviation["dx_mm"],
-                "dy_mm": deviation["dy_mm"],
-                "magnitude_mm": deviation["magnitude_mm"],
-                "yaw_err_deg": deviation["yaw_err_deg"],
-                "transport_rotation_deg": deviation["transport_rotation_deg"],
+                "dx_mm": deviation.dx_mm,
+                "dy_mm": deviation.dy_mm,
+                "magnitude_mm": deviation.magnitude_mm,
+                "yaw_err_deg": deviation.yaw_err_deg,
+                "transport_rotation_deg": deviation.transport_rotation_deg,
             }
         )
     return row
 
 
-def render_session_report(samples: list[dict[str, Any]], *, meta: dict[str, Any]) -> str:
+def render_session_report(samples: list[CompensationSample], *, meta: dict[str, Any]) -> str:
     """会话报告（report.txt）：逐块明细 + 统计 + 验证模式验收判定。"""
     lines = ["放置自动补偿会话报告（issue #265）", "=" * 46]
     lines.append(f"模式: {meta['mode']}（learn=学习/verify=验证） | 轮数: {meta['rounds']}")
@@ -1127,23 +1382,23 @@ def render_session_report(samples: list[dict[str, Any]], *, meta: dict[str, Any]
         lines.append(f"轮 {index} 映射: {_format_mapping(mapping)}")
     lines.append("")
     for sample in samples:
-        header = f"轮{sample['round']} {sample['block_color']}→{sample['tray_color']}"
-        if sample.get("status") != "ok" or "deviation" not in sample:
-            lines.append(f"{header}: 失败（{sample.get('fail_reason', '未知')}）")
+        header = f"轮{sample.round} {sample.block_color}→{sample.tray_color}"
+        deviation = sample.deviation
+        if sample.status != "ok" or deviation is None:
+            lines.append(f"{header}: 失败（{sample.fail_reason or '未知'}）")
             continue
-        deviation = sample["deviation"]
         extras = []
-        if sample.get("mode") == "learn":
-            extras.append(f"accepted={sample['accepted']}")
-        if sample.get("yaw_status") == "skipped_outlier":
+        if sample.mode == "learn":
+            extras.append(f"accepted={sample.accepted}")
+        if sample.yaw_status == "skipped_outlier":
             extras.append("yaw未学(超上限)")
-        if sample.get("yaw_status") == "skipped_frame_guard":
+        if sample.yaw_status == "skipped_frame_guard":
             extras.append("yaw未学(框角伪影)")
         suffix = f" {' '.join(extras)}" if extras else ""
         lines.append(
-            f"{header}: dx {deviation['dx_mm']:+.2f} / dy {deviation['dy_mm']:+.2f} mm"
-            f"（模 {deviation['magnitude_mm']:.2f}） 块框 yaw {deviation['yaw_err_deg']:+.2f}°"
-            f" 搬运旋转 {deviation['transport_rotation_deg']:+.2f}°{suffix}"
+            f"{header}: dx {deviation.dx_mm:+.2f} / dy {deviation.dy_mm:+.2f} mm"
+            f"（模 {deviation.magnitude_mm:.2f}） 块框 yaw {deviation.yaw_err_deg:+.2f}°"
+            f" 搬运旋转 {deviation.transport_rotation_deg:+.2f}°{suffix}"
         )
     verdict = meta.get("verify_verdict")
     if verdict is not None:
@@ -1160,7 +1415,7 @@ def render_session_report(samples: list[dict[str, Any]], *, meta: dict[str, Any]
     # 缺省时就地解算，保持工具/测试直接构造 meta 调用本函数的既有用法
     regression = meta.get("regression", _MISSING)
     if regression is _MISSING:
-        regression = grip_angle_regression(samples)
+        regression = grip_angle_regression([sample.to_dict() for sample in samples])
     if regression is not None:
         if not regression["sufficient"]:
             lines.append(
@@ -1188,10 +1443,13 @@ def render_session_report(samples: list[dict[str, Any]], *, meta: dict[str, Any]
 
 
 __all__ = [
+    "CommandedTarget",
+    "CompensationSample",
     "CompensationSessionError",
     "CompensationStage",
     "PlacementCompensationSnapshot",
     "PlacementCompensationService",
+    "PlacementDeviation",
     "grip_angle_regression",
     "render_session_report",
 ]

@@ -16,9 +16,11 @@ from embodied_agent.calibration.compensation import (
     apply_world_compensation,
 )
 from embodied_agent.calibration.compensation_session import (
+    CompensationSample,
     CompensationSessionError,
     CompensationStage,
     PlacementCompensationService,
+    PlacementDeviation,
     render_session_report,
 )
 from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
@@ -804,28 +806,34 @@ class TestBoardFollowProvider:
 class TestReportRendering:
     def test_report_lists_failed_and_ok_samples(self):
         samples = [
-            {
-                "round": 1,
-                "block_color": "RED",
-                "tray_color": "BLUE",
-                "mode": "verify",
-                "status": "failed",
-                "fail_reason": "复检消歧失败",
-            },
-            {
-                "round": 1,
-                "block_color": "GREEN",
-                "tray_color": "YELLOW",
-                "mode": "verify",
-                "status": "ok",
-                "deviation": {
-                    "dx_mm": 0.2,
-                    "dy_mm": -0.1,
-                    "magnitude_mm": 0.224,
-                    "yaw_err_deg": 0.3,
-                    "transport_rotation_deg": 0.4,
-                },
-            },
+            CompensationSample(
+                round=1,
+                block_color="RED",
+                tray_color="BLUE",
+                tray_key="T_BLUE",
+                mode="verify",
+                status="failed",
+                timestamp="2026-08-01T10:00:01",
+                fail_reason="复检消歧失败",
+                accepted=False,
+            ),
+            CompensationSample(
+                round=1,
+                block_color="GREEN",
+                tray_color="YELLOW",
+                tray_key="T_YELLOW",
+                mode="verify",
+                status="ok",
+                timestamp="2026-08-01T10:00:02",
+                deviation=PlacementDeviation(
+                    dx_mm=0.2,
+                    dy_mm=-0.1,
+                    magnitude_mm=0.224,
+                    yaw_err_deg=0.3,
+                    transport_rotation_deg=0.4,
+                ),
+                accepted=False,
+            ),
         ]
         report = render_session_report(
             samples, meta={"mode": "verify", "rounds": 1, "round_mappings": [], "verify_verdict": None}
@@ -850,22 +858,24 @@ class TestGripAngleRegression:
             dx = 0.5 + v[0] * math.cos(rad) + v[1] * math.sin(rad)
             dy = -0.4 - v[0] * math.sin(rad) + v[1] * math.cos(rad)
             samples.append(
-                {
-                    "round": 1,
-                    "block_color": "RED",
-                    "tray_color": "BLUE",
-                    "mode": "learn",
-                    "status": "ok",
-                    "accepted": True,
-                    "pick_angle_deg": theta,
-                    "deviation": {
-                        "dx_mm": dx,
-                        "dy_mm": dy,
-                        "magnitude_mm": math.hypot(dx, dy),
-                        "yaw_err_deg": 0.0,
-                        "transport_rotation_deg": 0.0,
-                    },
-                }
+                CompensationSample(
+                    round=1,
+                    block_color="RED",
+                    tray_color="BLUE",
+                    tray_key="T_BLUE",
+                    mode="learn",
+                    status="ok",
+                    timestamp="2026-08-01T10:00:00",
+                    accepted=True,
+                    pick_angle_deg=theta,
+                    deviation=PlacementDeviation(
+                        dx_mm=dx,
+                        dy_mm=dy,
+                        magnitude_mm=math.hypot(dx, dy),
+                        yaw_err_deg=0.0,
+                        transport_rotation_deg=0.0,
+                    ),
+                )
             )
         return samples
 
