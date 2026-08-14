@@ -734,5 +734,79 @@ def serve() -> None:
     asyncio.run(main())
 
 
+# ─── sim：全量仿真三件套一键启动（issue #408，sim 长线分支） ───
+
+
+@cli.command()
+@click.option("--host", default="0.0.0.0", show_default=True, help="三件套监听地址")
+@click.option("--robot-port", default=None, type=int, help="仿真机械臂 TCP 端口（默认取 AppConfig.robot_port=8888）")
+@click.option("--vision-port", default=None, type=int, help="仿真视觉 TCP 端口（默认取 AppConfig.vision_port=8000）")
+@click.option("--panel-port", default=None, type=int, help="Web 面板端口（默认取 PANEL_DEFAULT_PORT=8090）")
+@click.option("--seed", default=None, type=int, help="世界布局/渲染噪声种子（不传为真随机；同种子完全复现）")
+@click.option("--image-dir", default=None, metavar="PATH", help="CAPTURE 拍照图保存目录（默认取 AppConfig.image_dir）")
+@click.option("--time-scale", default=1.0, show_default=True, type=float, help="运动时间加速因子（1.0 = 真机速度）")
+@click.option("--capture-fail", is_flag=True, help="故障注入：CAPTURE 一律回 FAILED 不写图")
+def sim(
+    host: str,
+    robot_port: int | None,
+    vision_port: int | None,
+    panel_port: int | None,
+    seed: int | None,
+    image_dir: str | None,
+    time_scale: float,
+    capture_fail: bool,
+) -> None:
+    """一键启动全量仿真三件套：仿真机械臂 TCP + 仿真视觉 TCP + Web 面板。
+
+    三件套共享同一个 SimWorld：机械臂 TCP 全真 AUBO 协议（真运动时长 + 真物理），
+    视觉 TCP 兼容 VmClient（CAPTURE 按当前法兰位姿出真渲染图），Web 面板供观察与
+    裁判操作。端口默认值同真机，.env 只需把 ROBOT_HOST/VISION_HOST 改为 127.0.0.1
+    即完成对接。
+    """
+    import logging
+    import sys
+
+    from loguru import logger as loguru_logger
+
+    from embodied_agent.config import AppConfig
+    from embodied_agent.logging_utils import LoguruSink, set_default_sink
+    from simulator.runner import run_sim
+    from simulator.web import PANEL_DEFAULT_PORT
+
+    config = AppConfig()
+    robot_port = robot_port if robot_port is not None else config.robot_port
+    vision_port = vision_port if vision_port is not None else config.vision_port
+    panel_port = panel_port if panel_port is not None else PANEL_DEFAULT_PORT
+    image_dir = image_dir if image_dir is not None else config.image_dir
+
+    # 日志：TCP 服务走 stdlib logging；runner 结构化记录经 logging_utils 默认 sink
+    # （对齐语音进程组合根的 LoguruSink 接法）
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    loguru_logger.remove()
+    loguru_logger.add(sys.stderr, level=config.log_level, format="{level} {message}")
+    set_default_sink(LoguruSink(loguru_logger))
+
+    probe_host = "127.0.0.1" if host in ("0.0.0.0", "") else host
+    click.echo("仿真三件套启动中（Ctrl+C 退出）：")
+    click.echo(f"  仿真机械臂 TCP : {probe_host}:{robot_port}（time_scale={time_scale}）")
+    click.echo(f"  仿真视觉 TCP   : {probe_host}:{vision_port}（image_dir={image_dir}）")
+    click.echo(f"  Web 面板       : http://{probe_host}:{panel_port}")
+    click.echo("对接指引：.env 把 ROBOT_HOST / VISION_HOST 改为 127.0.0.1 即完成对接（端口同真机默认）。")
+
+    asyncio.run(
+        run_sim(
+            host=host,
+            robot_port=robot_port,
+            vision_port=vision_port,
+            panel_port=panel_port,
+            seed=seed,
+            image_dir=image_dir,
+            time_scale=time_scale,
+            capture_fail=capture_fail,
+        )
+    )
+    click.echo("仿真三件套已退出。")
+
+
 if __name__ == "__main__":
     cli()

@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>仿真 Web 面板</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "Microsoft YaHei", sans-serif; background: #1e1e1e; color: #ddd; }
+    #layout { display: flex; height: 100vh; }
+    #view3d { flex: 1; position: relative; min-width: 0; }
+    #view3d canvas { display: block; }
+    #side { width: 360px; padding: 10px; overflow-y: auto; background: #252526; border-left: 1px solid #333; }
+    #side h2 { font-size: 14px; margin: 12px 0 6px; color: #9cdcfe; }
+    #camera { width: 100%; background: #111; border: 1px solid #333; }
+    #status { font-family: Consolas, monospace; font-size: 12px; white-space: pre-wrap; background: #1b1b1b; padding: 8px; border: 1px solid #333; }
+    .row { display: flex; gap: 6px; align-items: center; margin: 6px 0; flex-wrap: wrap; }
+    button { background: #0e639c; color: #fff; border: none; padding: 5px 10px; cursor: pointer; border-radius: 3px; }
+    button:hover { background: #1177bb; }
+    button:disabled { background: #555; cursor: not-allowed; }
+    input[type="number"] { width: 110px; background: #1b1b1b; color: #ddd; border: 1px solid #444; padding: 4px; }
+    input[type="file"] { font-size: 11px; width: 200px; }
+    label { font-size: 12px; }
+    #hint { font-size: 11px; color: #888; }
+    #fatal { display: none; position: absolute; inset: 0; padding: 40px; background: #1e1e1e; color: #f48771; font-size: 14px; z-index: 10; white-space: pre-wrap; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.min.js",
+        "three/addons/controls/OrbitControls.js": "./vendor/OrbitControls.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="layout">
+    <div id="view3d">
+      <div id="fatal">three.js 未加载：static/vendor/ 下缺少 three.module.min.js / OrbitControls.js。
+请按 src/simulator/web/README.md 的 vendor 获取步骤放置文件后刷新。</div>
+    </div>
+    <div id="side">
+      <h2>腕部相机</h2>
+      <img id="camera" alt="腕部相机画面" />
+      <h2>状态</h2>
+      <div id="status">加载中…</div>
+      <h2>裁判模式</h2>
+      <div class="row">
+        <label><input type="checkbox" id="lockToggle" /> 锁定工作台</label>
+      </div>
+      <div class="row">
+        <input type="number" id="seedInput" placeholder="种子（可空）" />
+        <button id="randomizeBtn">一键随机</button>
+        <button id="resetBtn">场景重置</button>
+      </div>
+      <div class="row">
+        <label>任务卡 1</label>
+        <input type="file" id="card1File" accept="image/*" />
+      </div>
+      <div class="row">
+        <label>任务卡 2</label>
+        <input type="file" id="card2File" accept="image/*" />
+      </div>
+      <p id="hint">拖拽：直接拖方块/托盘/任务卡（工作台解锁后也可拖台面）。拖视角：空白处左键旋转 / 右键平移 / 滚轮缩放。</p>
+    </div>
+  </div>
+  <script>
+    // vendor 缺失兜底提示：app.js 加载成功会置 __panelReady
+    setTimeout(function () {
+      if (!window.__panelReady) document.getElementById("fatal").style.display = "block";
+    }, 1500);
+  </script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

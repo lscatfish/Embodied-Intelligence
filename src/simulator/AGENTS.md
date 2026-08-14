@@ -1,0 +1,57 @@
+# simulator/ — 仿真世界模型、渲染器、仿真 TCP 服务与一键启动
+
+一句话定位：`entities/spring/world/layout` 是纯 Python、无 I/O、无 asyncio 的世界数据模型（issue #403）；`camera/renderer` 是建立在其上的服务端针孔透视渲染器（issue #404，numpy+cv2 出腕部相机图）；`robot_server` 是 asyncio TCP 服务端（issue #405，全真 AUBO 协议、真运动时长 + 真物理）；`vision_server` 是 asyncio TCP 服务端（issue #406，VmClient 兼容、CAPTURE 出真渲染图）；`web/` 是仿真 Web 面板（issue #407）；`runner` 把共享同一 SimWorld 的三件套一键拉起（issue #408，CLI `embodied-agent sim` 的编排层）。以上是全量仿真长线分支（sim）的全部件。
+
+## 文件地图
+
+- `README.md` — 使用说明（快速启动 / CLI 参数 / 面板操作 / 测试 / 保真度特性 / 与冒烟服务区别）
+- `entities.py` — dataclass 实体：Block（六色 30mm 方块）、Tray（2×3 六槽托盘）、TaskCard（任务卡 1/2）、Workbench（工作台刚体 + locked）、ToolHead（法兰 + 弹簧吸盘 + 腕部相机偏移 + light_on 灯光状态）
+- `spring.py` — 吸盘弹簧模型：接触解算（tip_z / compression）、密封判定、物理不可达抛异常
+- `world.py` — SimWorld：坐标换算、move_flange / grip / release、种子化 randomize_layout、JSON 快照
+- `layout.py` — 默认布局工厂 default_world()（参考真实拍照位反推）
+- `errors.py` — 业务异常：SpringOverCompressionError / WorkRadiusExceededError / EmptyGripperError / GripperBusyError
+- `robot_server.py` — 仿真机械臂 TCP 服务端（issue #405）：与 robot/client.py 全协议兼容（LF 一问一答，MOVEJ/MOVEL/MOVE_REL/ROTATE_REL/DESCEND/ASCEND/GRIP/RELEASE/LIGHT_ON/LIGHT_OFF/GETPOSE/GET_MOTION_PROFILES/STOP）；运动按五档速度表解算时长（线距离/末端速度 与 姿态变化/关节速度 取大者），约 20Hz 步进把插值位姿（位置线性 + 四元数 slerp，模块内最小实现）写入 SimWorld，到位才回 OK；`create_robot_server(world, host, port, time_scale=...)` 工厂，time_scale 为时间加速因子（默认 1.0 = 真机速度）；错误映射：越界→IK_FAIL、弹簧超限→SPRING_OVERTRAVEL、参数→BAD_ARGS、挡位→BAD_SPEED_GEAR；GRIP/RELEASE 幂等（未吸到/空吸盘/已持有都回 OK）
+- `camera.py` — 腕部虚拟相机（issue #404）：针孔内参（1280×960、水平视场角 60°、命名常量可配）+ 法兰安装外参（光心=法兰位置+R_flange·安装偏移，相机系=法兰系，朝下姿态光轴指基系 -Z）+ project/to_camera 投影
+- `renderer.py` — 服务端针孔透视渲染器（issue #404）：SceneRenderer 抽象（预留 WebGL 出图替换）+ PinholeRenderer（面片投影 + warpPerspective 任务卡贴图 + 画家算法 + 侧面平面着色 + 种子化 ±2 噪声）；capture_filename() 真机同款 00_*.jpeg 命名；任务卡贴图按路径读盘是模块内唯一 I/O
+- `vision_server.py` — 仿真视觉 TCP 服务端（issue #406）：与 vision/vm_client.py 的 VmClient 全协议兼容（CRLF 一问一答）；CAPTURE 调 SceneRenderer.render_jpeg 按当前法兰位姿出真渲染图，以 capture_filename() 真机命名写 image_dir（保留最新 50 张删最旧，构造参数 max_images 可调），回 `SUCCESS;0;CAPTURE;`；PING 与一切未知/颜色命令回 `ERROR;0;<CMD>;`（非空即探活在线；不实现 VM BRANCH 颜色协议，视觉只走 OpenCV 链路）；capture_fail 故障注入回 `FAILED;0;CAPTURE;` 不写图；`create_vision_server(world, renderer, image_dir, host, port)` 工厂，世界与渲染器由调用方注入；渲染为同步 CPU 操作直接在事件循环调用（一帧 <100ms，docstring 注明理由）
+- `web/` — 仿真 Web 面板（issue #407）：`create_panel_app(world, renderer)` FastAPI 工厂（REST 快照/裁判操作 + 腕部相机 JPEG，V1 轮询不上 Socket.IO）+ 无构建 three.js 静态前端（观察窗/拖拽裁判/随机/重置/锁定/任务卡上传）；three.js vendor gitignore 不入库，获取方式见 `web/README.md`；uvicorn 启动归 `runner.py`（issue #408），默认端口常量 `PANEL_DEFAULT_PORT=8090`
+- `runner.py` — 三件套一键启动编排（issue #408）：`run_sim(...)` 构造同一个 SimWorld（`default_world(seed)`，渲染器噪声同种子确定性）共享注入 robot_server + vision_server + panel_app，同一事件循环拉起；等面板进入服务态后回调 `on_started(SimEndpoints)`（port=0 时透出系统分配真值，供测试/调用方对接）；面板启动失败原样抛出不兜底；Ctrl+C（uvicorn 信号置 should_exit）/面板退出/任务取消走同一条 finally 清理链——先停面板再关两个 TCP 服务端（顺序反于启动）；uvicorn log_level=warning 压低防刷屏
+
+## 一键启动
+
+```bash
+embodied-agent sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-port 8090]
+                   [--seed N] [--image-dir PATH] [--time-scale 1.0] [--capture-fail]
+```
+
+- 端口/image_dir 默认值取自 AppConfig（与真机默认一致）；`.env` 只需把 `ROBOT_HOST` / `VISION_HOST` 改为 `127.0.0.1` 即完成对接，然后正常 `embodied-agent serve`。
+- 面板地址 `http://127.0.0.1:8090`（观察窗 + 裁判操作）；`--seed` 同种子完全复现布局与渲染噪声；`--time-scale` 加速运动墙钟；`--capture-fail` 故障注入。
+- Ctrl+C 优雅退出：三件套全部关闭、端口释放。
+
+## 坐标约定
+
+严格遵守 `docs/design/coordinate-system.md`：
+
+- 基坐标系原点在基座中心底面 (0,0,0)，单位米；法兰位姿复用 `robot/pose.py` 的 RobotPose（四元数 qw,qx,qy,qz），法兰朝下工作姿态 `(0,1,0,0)`。
+- 工作台位姿（x, y, yaw）在基坐标系；方块/托盘/任务卡位姿全部挂**工作台局部系**。
+- 局部系 ↔ 基系为纯 yaw 平面刚体变换（`SimWorld.table_to_base / base_to_table`），yaw 逆时针为正。
+
+## 关键语义
+
+- **弹簧**：静止长度 0.06m（法兰端面到吸嘴尖），最大压缩 0.08m。`tip_z = max(flange_z - L, surface_z)`；压缩量超限 = 物理不可达，抛 SpringOverCompressionError，不兜底。
+- **吸附判定**：吸盘中心 = 法兰中心 XY 投影（camera_to_suction 偏移是相机相对吸盘的机械偏移，仅供视觉取像解算，不参与吸附判定）。阈值半径（默认 0.01m）内最近方块 + 弹簧压缩量 ≥ 最小密封量 0.01m → 绑定；未吸到返回 None（正常业务结果，不报错）。
+- **吸附跟随**：grip 时记录方块相对吸盘中心的基系偏移与法兰 rz；法兰移动/转向时按 rz 差值旋转偏移同步方块位姿。
+- **放下**：就地落在当前 XY，加世界级种子化微扰（±0.0005m / ±0.5°，来自 SimWorld(seed=...) 的独立随机流）；判定是否落入托盘槽并记录槽颜色与颜色匹配——**允许放错颜色**（color_matched=False），用于暴露 agent 逻辑错误。
+- **工作半径**：move_flange 校验目标位姿到基座原点距离 ≤ 0.8865m（AUBO-i5），越界抛 WorkRadiusExceededError；运动时长模拟在 `robot_server.py`（插值步进写 move_flange），world 层保持瞬时设置。
+- **锁定**：Workbench.locked 默认 True，防面板误拖；randomize_layout 属整体重摆，不受锁定限制。
+- **种子**：randomize_layout(seed) 用独立 random.Random(seed)，不污染全局、不消费世界微扰流；同种子完全复现，不传种子真随机。散摆做不重叠拒绝采样，空间不足抛 SimulatorError。
+- **snapshot()**：可 JSON 序列化 dict（供面板状态推送与测试断言）；TaskCard 字节图片不内嵌，只给引用说明。
+- **渲染器语义**：方块/槽色用对准 `vision/opencv/detector.py` DEFAULT_THRESHOLDS 色域中段的纯色（台面/背景为 S=0 灰防误检）；被吸起方块顶面高度复用弹簧模型解算（随法兰走，不吃弹簧压缩的相机与吃弹簧的吸盘高度各自正确）；渲染不改变世界状态；同世界同种子 render_jpeg 逐字节一致。
+
+## 测试
+
+测试在仓库根 `tests_simulator/`（独立于 tests/，pyproject testpaths 不含它，用显式路径跑）：
+
+```bash
+uv run pytest tests_simulator/ -v
+```

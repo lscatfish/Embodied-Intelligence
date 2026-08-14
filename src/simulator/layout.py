@@ -1,0 +1,71 @@
+"""默认布局工厂。
+
+参考真实拍照位（docs/design/coordinate-system.md §1：法兰位于基坐标系
+X=-0.502, Y=-0.018, Z=0.588、法兰朝下）反推的自洽摆位：工作台中心就放在
+拍照位正下方的负 X 区域，方块散摆在相机视野覆盖的台面来源区，托盘在
+工作台局部 +X 侧。randomize_layout 在此基础上做种子化扰动。
+"""
+
+from __future__ import annotations
+
+from embodied_agent.robot.pose import RobotPose
+from simulator.entities import (
+    Block,
+    BlockColor,
+    TaskCard,
+    ToolHead,
+    Tray,
+    Workbench,
+)
+from simulator.spring import FLANGE_DOWN_QUATERNION
+from simulator.world import SimWorld
+
+# 工作台默认中心（基坐标系）：与示教器实测拍照位 XY 对齐
+WORKBENCH_DEFAULT_X = -0.502
+WORKBENCH_DEFAULT_Y = -0.018
+# 法兰初始悬停高度（基坐标系 z，米）：取真实拍照位高度
+FLANGE_HOME_Z = 0.588
+
+# 方块默认散摆（工作台局部系：x/y 米 + yaw 弧度），位于台面来源区
+_DEFAULT_BLOCKS: tuple[tuple[BlockColor, float, float, float], ...] = (
+    (BlockColor.RED, -0.20, -0.10, 0.0),
+    (BlockColor.ORANGE, -0.20, 0.00, 0.1),
+    (BlockColor.YELLOW, -0.20, 0.10, -0.1),
+    (BlockColor.GREEN, -0.10, -0.10, 0.2),
+    (BlockColor.BLUE, -0.10, 0.00, -0.2),
+    (BlockColor.PURPLE, -0.10, 0.10, 0.0),
+)
+
+# 托盘默认位姿（工作台局部 +X 侧）
+TRAY_DEFAULT_X = 0.18
+TRAY_DEFAULT_Y = 0.0
+
+
+def default_world(seed: int | None = None) -> SimWorld:
+    """构造默认布局的仿真世界。seed 为世界级微扰随机源（release 落点抖动）。"""
+    workbench = Workbench(x=WORKBENCH_DEFAULT_X, y=WORKBENCH_DEFAULT_Y, yaw=0.0)
+    toolhead = ToolHead(
+        flange=RobotPose(
+            x=WORKBENCH_DEFAULT_X,
+            y=WORKBENCH_DEFAULT_Y,
+            z=FLANGE_HOME_Z,
+            qw=FLANGE_DOWN_QUATERNION[0],
+            qx=FLANGE_DOWN_QUATERNION[1],
+            qy=FLANGE_DOWN_QUATERNION[2],
+            qz=FLANGE_DOWN_QUATERNION[3],
+        )
+    )
+    blocks = [Block(color=color, x=x, y=y, yaw=yaw) for color, x, y, yaw in _DEFAULT_BLOCKS]
+    tray = Tray(x=TRAY_DEFAULT_X, y=TRAY_DEFAULT_Y, yaw=0.0)
+    task_cards = [
+        TaskCard(slot_index=1, x=0.05, y=0.16, yaw=0.0),
+        TaskCard(slot_index=2, x=0.05, y=-0.16, yaw=0.0),
+    ]
+    return SimWorld(
+        workbench=workbench,
+        toolhead=toolhead,
+        blocks=blocks,
+        tray=tray,
+        task_cards=task_cards,
+        seed=seed,
+    )

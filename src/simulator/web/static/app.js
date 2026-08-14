@@ -1,0 +1,472 @@
+// 仿真 Web 面板前端（issue #407）：three.js 3D 观察窗 + 腕部相机 + 裁判模式。
+// 无构建原生 ES module；three.js 由 importmap 指向本地 vendor（见 web/README.md）。
+//
+// 坐标约定：快照中的位姿全部在机器人基坐标系（Z 向上，米）或工作台局部系；
+// three.js 默认 Y 向上，这里用根组 rotation.x = -π/2 把基系 (x,y,z) 映射为
+// three 世界 (x, z, -y)，组内一切坐标直接用基系数值，不另做换算。
+//
+// 几何/颜色常量与服务端 renderer.py 对齐（台面/托盘板/任务卡尺寸、六色 BGR
+// 转 RGB）；前端只是观察窗，不改服务端渲染语义。
+
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+window.__panelReady = true;
+
+// ---------- 与服务端对齐的常量（renderer.py / world.py / spring.py） ----------
+const BLOCK_EDGE = 0.03;
+const TABLE_HALF_EXTENT = 0.6;
+const TRAY_BOARD_HALF_X = 0.13;
+const TRAY_BOARD_HALF_Y = 0.09;
+const TRAY_BOARD_THICKNESS = 0.006;
+const CARD_HALF_X = 0.06;
+const CARD_HALF_Y = 0.045;
+const CARD_Z = 0.001;
+const SUCTION_REST_LENGTH = 0.06; // 弹簧静止长度：法兰端面到吸嘴尖
+const SLOT_PATCH_HALF = 0.02;
+
+// 六色（renderer.py BLOCK_FACE_BGR 的 BGR → RGB）
+const COLOR_RGB = {
+  red: 0xff2a00,
+  orange: 0xff9000,
+  yellow: 0xffff00,
+  green: 0x00ff00,
+  blue: 0x0055ff,
+  purple: 0xff00ff,
+};
+const TABLE_COLOR = 0x808080;
+const TRAY_BOARD_COLOR = 0x786e64;
+const FLANGE_COLOR = 0xcccccc;
+const SUCTION_COLOR = 0x333333;
+const CAMERA_BOX_COLOR = 0x2266aa;
+
+// 轮询节奏：快照 10Hz，相机图 ~2Hz（V1 轮询即可，理由见 app.py 模块 docstring）
+const SNAPSHOT_INTERVAL_MS = 100;
+const FRAME_INTERVAL_MS = 500;
+
+// ---------- 渲染骨架 ----------
+
+const container = document.getElementById("view3d");
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x464646); // BACKGROUND_BGR (70,70,70)
+
+const camera = new THREE.PerspectiveCamera(55, 1, 0.01, 10);
+camera.position.set(-0.9, 0.9, 0.9); // three 世界系（Y 向上）
+camera.lookAt(-0.4, 0, 0);
+
+const glRenderer = new THREE.WebGLRenderer({ antialias: true });
+container.appendChild(glRenderer.domElement);
+
+const controls = new OrbitControls(camera, glRenderer.domElement);
+controls.target.set(-0.4, 0, 0);
+controls.update();
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.55)); // AMBIENT_LIGHT
+const sun = new THREE.DirectionalLight(0xffffff, 0.9);
+sun.position.set(-0.4, 1.0, 0.6); // LIGHT_DIRECTION (-0.4,-0.6,1) 基系 → three (x, z, -y)
+scene.add(sun);
+
+// 基坐标系根组：组内坐标 = 基系 (x, y, z)，Z 向上
+const baseGroup = new THREE.Group();
+baseGroup.rotation.x = -Math.PI / 2;
+scene.add(baseGroup);
+// 地面参考网格（three 世界 XZ 平面 = 基系 XY 平面）
+const grid = new THREE.GridHelper(2, 20, 0x555555, 0x3a3a3a);
+grid.position.y = -0.001;
+scene.add(grid);
+
+function resize() {
+  const w = container.clientWidth;
+  const h = container.clientHeight;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  glRenderer.setSize(w, h);
+}
+window.addEventListener("resize", resize);
+resize();
+
+// ---------- 场景实体 ----------
+
+const tableMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(TABLE_HALF_EXTENT * 2, TABLE_HALF_EXTENT * 2),
+  new THREE.MeshLambertMaterial({ color: TABLE_COLOR })
+);
+tableMesh.userData.drag = { kind: "workbench" };
+baseGroup.add(tableMesh);
+
+const trayGroup = new THREE.Group();
+trayGroup.userData.drag = { kind: "tray" };
+const trayBoard = new THREE.Mesh(
+  new THREE.BoxGeometry(TRAY_BOARD_HALF_X * 2, TRAY_BOARD_HALF_Y * 2, TRAY_BOARD_THICKNESS),
+  new THREE.MeshLambertMaterial({ color: TRAY_BOARD_COLOR })
+);
+trayBoard.position.z = TRAY_BOARD_THICKNESS / 2;
+trayGroup.add(trayBoard);
+baseGroup.add(trayGroup);
+
+const slotMeshes = {}; // color -> 槽色块（托盘局部系槽心，由快照 slots 换算）
+for (const [color, rgb] of Object.entries(COLOR_RGB)) {
+  const patch = new THREE.Mesh(
+    new THREE.PlaneGeometry(SLOT_PATCH_HALF * 2, SLOT_PATCH_HALF * 2),
+    new THREE.MeshBasicMaterial({ color: rgb })
+  );
+  patch.position.z = TRAY_BOARD_THICKNESS + 0.0005;
+  trayGroup.add(patch);
+  slotMeshes[color] = patch;
+}
+
+const blockMeshes = {}; // color -> 方块 mesh（直接挂 baseGroup，位置用基系）
+for (const [color, rgb] of Object.entries(COLOR_RGB)) {
+  const mesh = new THREE.Mesh(
+    new THREE.BoxGeometry(BLOCK_EDGE, BLOCK_EDGE, BLOCK_EDGE),
+    new THREE.MeshLambertMaterial({ color: rgb })
+  );
+  mesh.userData.drag = { kind: "block", color };
+  baseGroup.add(mesh);
+  blockMeshes[color] = mesh;
+}
+
+const cardMeshes = {}; // slot_index -> { mesh, texture }
+const cardTextureLoader = new THREE.TextureLoader();
+for (const slot of [1, 2]) {
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(CARD_HALF_X * 2, CARD_HALF_Y * 2),
+    new THREE.MeshBasicMaterial({ color: 0xf5f5f5 })
+  );
+  mesh.userData.drag = { kind: "card", slot };
+  baseGroup.add(mesh);
+  cardMeshes[slot] = { mesh, texture: null };
+}
+
+// 占位卡贴图：白底黑框 + TASK n（对齐 renderer.py 的占位卡观感）
+function placeholderCardTexture(slot) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 240;
+  canvas.height = 180;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#f5f5f5";
+  ctx.fillRect(0, 0, 240, 180);
+  ctx.strokeStyle = "#000";
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, 232, 172);
+  ctx.fillStyle = "#000";
+  ctx.font = "bold 44px sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(`TASK ${slot}`, 120, 90);
+  return new THREE.CanvasTexture(canvas);
+}
+
+function refreshCardTexture(slot) {
+  const entry = cardMeshes[slot];
+  cardTextureLoader.load(
+    `/api/cards/${slot}/image?t=${Date.now()}`,
+    (texture) => {
+      entry.texture = texture;
+      entry.mesh.material.map = texture;
+      entry.mesh.material.color.set(0xffffff);
+      entry.mesh.material.needsUpdate = true;
+    },
+    undefined,
+    () => {
+      entry.texture = placeholderCardTexture(slot);
+      entry.mesh.material.map = entry.texture;
+      entry.mesh.material.color.set(0xffffff);
+      entry.mesh.material.needsUpdate = true;
+    }
+  );
+}
+
+// 工具头：法兰盘 + 吸盘柱 + 相机盒（组合体，随快照法兰位姿移动）
+const toolheadGroup = new THREE.Group();
+const flangeDisc = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.025, 0.025, 0.012, 24),
+  new THREE.MeshLambertMaterial({ color: FLANGE_COLOR })
+);
+flangeDisc.rotation.x = Math.PI / 2; // 圆柱轴 Y → 基系 Z
+toolheadGroup.add(flangeDisc);
+const suctionColumn = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.006, 0.006, SUCTION_REST_LENGTH, 12),
+  new THREE.MeshLambertMaterial({ color: SUCTION_COLOR })
+);
+suctionColumn.rotation.x = Math.PI / 2;
+suctionColumn.position.z = -SUCTION_REST_LENGTH / 2; // 吸盘柱朝法兰 -Z（朝下）
+toolheadGroup.add(suctionColumn);
+const suctionTip = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.009, 0.009, 0.006, 12),
+  new THREE.MeshLambertMaterial({ color: SUCTION_COLOR })
+);
+suctionTip.rotation.x = Math.PI / 2;
+suctionTip.position.z = -SUCTION_REST_LENGTH;
+toolheadGroup.add(suctionTip);
+const cameraBox = new THREE.Mesh(
+  new THREE.BoxGeometry(0.03, 0.02, 0.025),
+  new THREE.MeshLambertMaterial({ color: CAMERA_BOX_COLOR })
+);
+toolheadGroup.add(cameraBox);
+baseGroup.add(toolheadGroup);
+
+// ---------- 快照 → 场景 ----------
+
+let latestSnapshot = null;
+
+function quaternionToRpyDeg(qw, qx, qy, qz) {
+  const sinr = 2 * (qw * qx + qy * qz);
+  const cosr = 1 - 2 * (qx * qx + qy * qy);
+  const rx = Math.atan2(sinr, cosr);
+  const sinp = 2 * (qw * qy - qz * qx);
+  const ry = Math.abs(sinp) >= 1 ? Math.sign(sinp) * (Math.PI / 2) : Math.asin(sinp);
+  const siny = 2 * (qw * qz + qx * qy);
+  const cosy = 1 - 2 * (qy * qy + qz * qz);
+  const rz = Math.atan2(siny, cosy);
+  const deg = (r) => ((r * 180) / Math.PI).toFixed(1);
+  return [deg(rx), deg(ry), deg(rz)];
+}
+
+function applySnapshot(snap) {
+  latestSnapshot = snap;
+  const wb = snap.workbench;
+  const c = Math.cos(wb.yaw);
+  const s = Math.sin(wb.yaw);
+  const tableToBase = (x, y) => [wb.x + c * x - s * y, wb.y + s * x + c * y];
+
+  // 台面 / 托盘 / 任务卡 / 方块（局部系 → 基系，基系坐标直接填进 baseGroup）
+  tableMesh.position.set(wb.x, wb.y, 0);
+  tableMesh.rotation.z = wb.yaw;
+
+  const [trayBx, trayBy] = tableToBase(snap.tray.x, snap.tray.y);
+  trayGroup.position.set(trayBx, trayBy, 0);
+  trayGroup.rotation.z = snap.tray.yaw + wb.yaw;
+  for (const slot of snap.tray.slots) {
+    // 槽心回到托盘局部系放 patch（trayGroup 已带托盘位姿）
+    const dx = slot.x - snap.tray.x;
+    const dy = slot.y - snap.tray.y;
+    const tc = Math.cos(snap.tray.yaw);
+    const ts = Math.sin(snap.tray.yaw);
+    slotMeshes[slot.color].position.x = tc * dx + ts * dy;
+    slotMeshes[slot.color].position.y = -ts * dx + tc * dy;
+  }
+
+  for (const card of snap.task_cards) {
+    const [bx, by] = tableToBase(card.x, card.y);
+    const entry = cardMeshes[card.slot_index];
+    entry.mesh.position.set(bx, by, CARD_Z);
+    entry.mesh.rotation.z = card.yaw + wb.yaw;
+  }
+
+  const flange = snap.toolhead.flange;
+  for (const block of snap.blocks) {
+    const [bx, by] = tableToBase(block.x, block.y);
+    const mesh = blockMeshes[block.color];
+    let zCenter = BLOCK_EDGE / 2;
+    if (block.state === "gripped") {
+      // 被吸方块粘吸盘上：顶面 = 吸嘴尖高度（复用弹簧模型解算）
+      const tipZ = Math.max(flange.z - SUCTION_REST_LENGTH, BLOCK_EDGE);
+      zCenter = tipZ - BLOCK_EDGE / 2;
+    }
+    mesh.position.set(bx, by, zCenter);
+    mesh.rotation.z = block.yaw + wb.yaw;
+  }
+
+  // 工具头位姿
+  toolheadGroup.position.set(flange.x, flange.y, flange.z);
+  toolheadGroup.quaternion.set(flange.qx, flange.qy, flange.qz, flange.qw);
+  cameraBox.position.set(snap.toolhead.camera_to_suction_dx, snap.toolhead.camera_to_suction_dy, 0.01);
+
+  // 状态栏
+  const [rx, ry, rz] = quaternionToRpyDeg(flange.qw, flange.qx, flange.qy, flange.qz);
+  document.getElementById("status").textContent =
+    `法兰 x=${flange.x.toFixed(3)} y=${flange.y.toFixed(3)} z=${flange.z.toFixed(3)}\n` +
+    `RPY = ${rx}° / ${ry}° / ${rz}°\n` +
+    `吸盘持有: ${snap.toolhead.holding ?? "无"}\n` +
+    `灯光: ${snap.toolhead.light_on ? "开" : "关"}\n` +
+    `工作台: (${wb.x.toFixed(3)}, ${wb.y.toFixed(3)}) yaw=${((wb.yaw * 180) / Math.PI).toFixed(1)}° ` +
+    `${wb.locked ? "已锁定" : "已解锁"}`;
+
+  const lockToggle = document.getElementById("lockToggle");
+  if (document.activeElement !== lockToggle) lockToggle.checked = wb.locked;
+}
+
+// ---------- 裁判模式：拖拽 ----------
+
+const raycaster = new THREE.Raycaster();
+const pointerNdc = new THREE.Vector2();
+// 拖拽平面 = 基系 z=0（即 three 世界 y=0 平面）
+const dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+let dragging = null; // { kind, color?, slot?, mesh }
+
+function pickDraggable(event) {
+  const rect = glRenderer.domElement.getBoundingClientRect();
+  pointerNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+  pointerNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointerNdc, camera);
+  const candidates = [tableMesh, trayBoard, ...Object.values(blockMeshes), ...Object.values(cardMeshes).map((e) => e.mesh)];
+  const hits = raycaster.intersectObjects(candidates, false);
+  for (const hit of hits) {
+    let obj = hit.object;
+    const drag = obj.userData.drag ?? obj.parent?.userData.drag;
+    if (!drag) continue;
+    if (drag.kind === "workbench" && latestSnapshot?.workbench.locked) return null;
+    if (drag.kind === "block" && latestSnapshot?.toolhead.holding === drag.color) return null;
+    return { ...drag, mesh: obj };
+  }
+  return null;
+}
+
+function dragPointToLocal(event) {
+  const rect = glRenderer.domElement.getBoundingClientRect();
+  pointerNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+  pointerNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointerNdc, camera);
+  const point = new THREE.Vector3();
+  if (!raycaster.ray.intersectPlane(dragPlane, point)) return null;
+  // three 世界 (X,Y,Z) → 基系 (X, -Z, Y) → 工作台局部系
+  const wb = latestSnapshot.workbench;
+  const bx = point.x;
+  const by = -point.z;
+  const c = Math.cos(wb.yaw);
+  const s = Math.sin(wb.yaw);
+  const dx = bx - wb.x;
+  const dy = by - wb.y;
+  return { lx: c * dx + s * dy, ly: -s * dx + c * dy, bx, by };
+}
+
+glRenderer.domElement.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0) return;
+  const picked = pickDraggable(event);
+  if (!picked) return;
+  dragging = picked;
+  controls.enabled = false;
+});
+
+glRenderer.domElement.addEventListener("pointermove", (event) => {
+  if (!dragging) return;
+  const local = dragPointToLocal(event);
+  if (!local) return;
+  // 本地即时预览：直接摆 mesh（基系坐标），正式写世界在 pointerup
+  const wb = latestSnapshot.workbench;
+  if (dragging.kind === "workbench") {
+    const ddx = local.bx - wb.x;
+    const ddy = local.by - wb.y;
+    tableMesh.position.set(local.bx, local.by, 0);
+    trayGroup.position.x += ddx;
+    trayGroup.position.y += ddy;
+    for (const mesh of Object.values(blockMeshes)) {
+      mesh.position.x += ddx;
+      mesh.position.y += ddy;
+    }
+    for (const entry of Object.values(cardMeshes)) {
+      entry.mesh.position.x += ddx;
+      entry.mesh.position.y += ddy;
+    }
+  } else {
+    const c = Math.cos(wb.yaw);
+    const s = Math.sin(wb.yaw);
+    const bx = wb.x + c * local.lx - s * local.ly;
+    const by = wb.y + s * local.lx + c * local.ly;
+    // 托盘板挂 trayGroup（拖组原点）；方块/任务卡直挂 baseGroup（拖自身）
+    const mesh = dragging.mesh.parent === trayGroup ? trayGroup : dragging.mesh;
+    mesh.position.x = bx;
+    mesh.position.y = by;
+  }
+});
+
+async function postJson(url, body) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => null))?.detail ?? response.statusText;
+    throw new Error(`${url} 失败: ${detail}`);
+  }
+  return response.json();
+}
+
+glRenderer.domElement.addEventListener("pointerup", async (event) => {
+  if (!dragging) return;
+  const target = dragging;
+  dragging = null;
+  controls.enabled = true;
+  const local = dragPointToLocal(event);
+  if (!local || !latestSnapshot) return;
+  const wb = latestSnapshot.workbench;
+  try {
+    if (target.kind === "workbench") {
+      await postJson("/api/workbench/move", { x: local.bx, y: local.by, yaw: wb.yaw });
+    } else if (target.kind === "block") {
+      const block = latestSnapshot.blocks.find((b) => b.color === target.color);
+      await postJson(`/api/blocks/${target.color}/move`, { x: local.lx, y: local.ly, yaw: block.yaw });
+    } else if (target.kind === "tray") {
+      await postJson("/api/tray/move", { x: local.lx, y: local.ly, yaw: latestSnapshot.tray.yaw });
+    } else if (target.kind === "card") {
+      const card = latestSnapshot.task_cards.find((k) => k.slot_index === target.slot);
+      await postJson(`/api/cards/${target.slot}/move`, { x: local.lx, y: local.ly, yaw: card.yaw });
+    }
+  } catch (error) {
+    console.error(error);
+  }
+  await pollSnapshot();
+});
+
+// ---------- 裁判模式：按钮与表单 ----------
+
+document.getElementById("lockToggle").addEventListener("change", async (event) => {
+  await postJson("/api/workbench/lock", { locked: event.target.checked });
+  await pollSnapshot();
+});
+
+document.getElementById("randomizeBtn").addEventListener("click", async () => {
+  const raw = document.getElementById("seedInput").value.trim();
+  await postJson("/api/randomize", { seed: raw === "" ? null : Number(raw) });
+  await pollSnapshot();
+});
+
+document.getElementById("resetBtn").addEventListener("click", async () => {
+  await postJson("/api/reset", {});
+  refreshCardTexture(1);
+  refreshCardTexture(2);
+  await pollSnapshot();
+});
+
+for (const slot of [1, 2]) {
+  document.getElementById(`card${slot}File`).addEventListener("change", async (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+    // 裸字节体上传（服务端 python-multipart 不可用，约定见 app.py docstring）
+    const response = await fetch(`/api/cards/${slot}/image`, { method: "POST", body: file });
+    if (!response.ok) console.error(`任务卡 ${slot} 图片上传失败: ${response.statusText}`);
+    refreshCardTexture(slot);
+    await pollSnapshot();
+  });
+}
+
+// ---------- 轮询 ----------
+
+async function pollSnapshot() {
+  try {
+    const response = await fetch("/api/snapshot");
+    if (response.ok) applySnapshot(await response.json());
+  } catch (error) {
+    console.error("快照轮询失败", error);
+  }
+}
+
+function refreshCameraFrame() {
+  document.getElementById("camera").src = `/api/frame.jpeg?t=${Date.now()}`;
+}
+
+setInterval(pollSnapshot, SNAPSHOT_INTERVAL_MS);
+setInterval(refreshCameraFrame, FRAME_INTERVAL_MS);
+refreshCardTexture(1);
+refreshCardTexture(2);
+pollSnapshot();
+refreshCameraFrame();
+
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  glRenderer.render(scene, camera);
+}
+animate();
