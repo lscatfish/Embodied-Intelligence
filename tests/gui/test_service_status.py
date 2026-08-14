@@ -13,6 +13,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from embodied_agent.calibration.homography_catalog import HomographyCatalog
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.routes import create_router
 from embodied_agent.gui.server import GuiServer
@@ -204,7 +205,9 @@ class TestServiceStatusRoute:
     def test_route_returns_five_items(self, tmp_path):
         gui = _make_gui(tmp_path)
         app = FastAPI()
-        app.include_router(create_router(gui, gui.config, calibration=MagicMock()))
+        app.include_router(
+            create_router(gui, gui.config, calibration=MagicMock(), catalog=HomographyCatalog(tmp_path / "homography"))
+        )
         resp = TestClient(app).get("/api/service_status")
         assert resp.status_code == 200
         items = resp.json()["items"]

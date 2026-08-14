@@ -138,6 +138,7 @@ def _echo_plan(plan: dict, speeds: dict, correction, comp_state, comp_bound: boo
 
 
 async def _run(args: argparse.Namespace) -> int:
+    from embodied_agent.calibration.homography_catalog import HomographyCatalog
     from embodied_agent.config import AppConfig
     from embodied_agent.motion.configuration import LegacyMotionProfiles, MotionConfigurationRepository
     from embodied_agent.motion.executor import MotionManager
@@ -183,7 +184,7 @@ async def _run(args: argparse.Namespace) -> int:
     config.waypoint_file = str(runtime_paths.waypoints)
     robot = RobotService(robot_client, WaypointManager(config.waypoint_file), config, CoordinateTransform(config))
     backend = OpenCVDetectBackend.load_all(
-        image_dir=config.image_dir, vm_client=vm_client, detection=DetectionService()
+        HomographyCatalog(), image_dir=config.image_dir, vm_client=vm_client, detection=DetectionService()
     )
     # 全部运动跨 task2 运动边界（生产同款三段挡位 + 最小运动日志）
     motion = await MotionManager(MotionConfigurationRepository(runtime_paths.motion_assignments), robot).start_task2()

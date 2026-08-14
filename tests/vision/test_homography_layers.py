@@ -159,7 +159,6 @@ def calib_client(tmp_path):
     """带标定路由的 TestClient（mock gui/ctx/robot；含红色块图像供 sweep 检测）。"""
     from types import SimpleNamespace
 
-    from embodied_agent.calibration.homography_catalog import CatalogChange, ChangeKind
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.routes import create_router
     from embodied_agent.motion.configuration import MotionConfigurationRepository
@@ -189,20 +188,18 @@ def calib_client(tmp_path):
     robot.get_pose = AsyncMock(return_value=RobotPose(x=0.3, y=0.1, z=0.09))
     robot.move_to = AsyncMock()
 
-    # 与生产 cli 组合根同构接线（issue #401）：路由层不挂变更回调，「写入即通知」
-    # 由目录订阅者列表承担——vision 热更新 + placement_correction/compensation 刷新。
+    # 生产组合根本身（cli.register_homography_catalog_subscribers，issue #401）：
+    # 夹具复用生产注册函数而非复刻接线——生产漏注册 compensation 订阅时本夹具同步变红。
+    from embodied_agent.cli import register_homography_catalog_subscribers
+
     mocks = SimpleNamespace(placement_correction=MagicMock(), placement_compensation=MagicMock())
     catalog = HomographyCatalog(tmp_path / "calib")
-
-    def _reload_vision(change: CatalogChange) -> None:
-        if change.kind is ChangeKind.REMOVE:
-            ctx.vision.remove_calibration(change.waypoint)
-        else:
-            ctx.vision.reload_calibration(change.waypoint)
-
-    catalog.add_subscriber(_reload_vision)
-    catalog.add_subscriber(lambda _change: mocks.placement_correction.refresh_current_correction())
-    catalog.add_subscriber(lambda _change: mocks.placement_compensation.refresh_state())
+    register_homography_catalog_subscribers(
+        catalog,
+        vision=ctx.vision,
+        placement_correction=mocks.placement_correction,
+        placement_compensation=mocks.placement_compensation,
+    )
 
     router = create_router(
         gui,

@@ -32,3 +32,13 @@ issue #401（母 #375）。核心：「写入即通知」从布线约定升级�
 
 - PR base 为 `feat/issue-373-env-atomic-write`；#399 合并后若 compensation_session refresh_state 接线段有冲突，按本票语义（订阅注册在组合根，session 文件零改动）应无冲突
 - 评审由主会话派双轴评审代理执行
+
+## 评审处置（双轴评审后追加提交）
+
+- H1（已修）：tools/place_verify/main.py 与 tools/vision_error/main.py 的 `load_all` 调用补注入 `HomographyCatalog()`（本 PR 签名变更的漏网调用点）
+- H2/发现1（已修）：gui/AGENTS.md:88 `create_router` 签名条目同步为 `catalog` 必填注入
+- 发现3/J1（已修）：`create_router` 删除「未注入退化默认实例」兜底，`catalog` 改必填；9 个不碰 homography 的测试调用点显式传临时目录实例
+- 发现2/J6（已修）：三条订阅注册提取为 cli 模块级 `register_homography_catalog_subscribers`，serve 与三处测试夹具（layers/calibration_api/sweep harness）复用同一生产函数——生产漏注册 compensation 订阅时夹具同步变红
+- J5（已修）：移除无效 `# noqa: BLE001`（BLE 不在本仓库 ruff select）
+- J2/J3/J4（不处置）：评审均判可接受；J4(a) 无防重复注册守卫——列表语义直白、组合根只注册一次，刻意保持简单
+- 回归：tests/gui+vision+deploy+runtime_config+compensation_session 622 通过；ruff check/format 全绿；tools/vision_error 33 通过；tools/place_verify 22 红为基线既有损坏（PlacementCorrectionStack 于 #331 移除 placement_correction 参数，该工具测试文件停在 #265 口径，非本 PR 引入）

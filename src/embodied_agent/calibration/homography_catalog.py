@@ -463,7 +463,7 @@ class HomographyCatalog:
         for callback in tuple(self._subscribers):
             try:
                 callback(change)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 _log.exception("homography catalog subscriber failed")
 
     @staticmethod

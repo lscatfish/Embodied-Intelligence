@@ -17,7 +17,7 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 
 from embodied_agent.calibration.grid_shapes import resolve_shape  # noqa: E402
-from embodied_agent.calibration.homography_catalog import ChangeKind, HomographyCatalog  # noqa: E402
+from embodied_agent.calibration.homography_catalog import HomographyCatalog  # noqa: E402
 from embodied_agent.calibration.homography_sweep import (  # noqa: E402
     HomographySessionError,
     HomographySweepService,
@@ -172,16 +172,20 @@ def harness(tmp_path):
     detection = FakeDetection()
     vision = FakeVision(image_path)
 
-    # 与生产同构接线（cli 组合根订阅注册，issue #401）：热更新由 catalog 的订阅者列表承担，
-    # 不在 HomographySweepService 内部——后者只消费注入的 catalog，生产始终注入组合根
-    # 唯一实例。harness 若不照此接线，finish 后视觉侧不会收到热更新。
-    def _apply_catalog_change(change) -> None:
-        if change.kind is ChangeKind.REMOVE:
-            vision.remove_calibration(change.waypoint)
-        else:
-            vision.reload_calibration(change.waypoint)
+    # 生产组合根本身（cli.register_homography_catalog_subscribers，issue #401）：
+    # 热更新由 catalog 订阅者列表承担，不在 HomographySweepService 内部——后者只消费
+    # 注入的 catalog。harness 复用生产注册函数而非复刻接线，finish 后视觉侧才收得到热更新。
+    from unittest.mock import MagicMock
 
-    catalog = HomographyCatalog(tmp_path / "homography", on_change=_apply_catalog_change)
+    from embodied_agent.cli import register_homography_catalog_subscribers
+
+    catalog = HomographyCatalog(tmp_path / "homography")
+    register_homography_catalog_subscribers(
+        catalog,
+        vision=vision,
+        placement_correction=MagicMock(),
+        placement_compensation=MagicMock(),
+    )
 
     service = HomographySweepService(
         robot=robot,

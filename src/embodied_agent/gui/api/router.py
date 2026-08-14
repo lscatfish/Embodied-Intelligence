@@ -26,7 +26,7 @@ def create_router(
     config: AppConfig,
     calibration=None,
     *,
-    catalog: HomographyCatalog | None = None,
+    catalog: HomographyCatalog,
     robot=None,
     image_dir: str | None = None,
     detection=None,
@@ -37,15 +37,13 @@ def create_router(
 ) -> APIRouter:
     """创建完整 REST 路由；公开 interface 与拆分前保持一致。
 
-    catalog（issue #401 实例归一）：生产 cli 必注入组合根唯一实例；未注入时退化为
-    无订阅者的默认实例（测试与独立用法），不承担任何「写入即通知」布线。
+    catalog（issue #401 实例归一）：必填注入——生产 cli 传组合根唯一实例，测试传
+    临时目录实例；路由层一律不自建目录（兜底自建曾导致写入静默无通知/误落真实标定目录）。
     """
     if detection is None:
         from embodied_agent.vision.opencv.detection_service import DetectionService
 
         detection = DetectionService()
-    if catalog is None:
-        catalog = HomographyCatalog()
 
     router = APIRouter(prefix="/api")
     router.include_router(create_agent_router(gui, config))
