@@ -6,7 +6,7 @@
 
 - `orchestrator.py` — `AgentOrchestrator`：状态机核心（IDLE/WAITING/EXECUTING_*/ERROR/ALL_DONE），语音/文字事件分发，任务启动/停止/复位，配置热更新 `apply_config()`
 - `context.py` — `AgentContext`（服务对象+运行时状态容器，包含 `MotionManager` 并注入任务对象）、`CancellationGuard`（协作式中止）、`TaskCancelledError`
-- `workspace.py` — `AssemblyWorkspace`：任务二台面模型 aggregate，统一拥有已放置/占用/建图先验/框角建档/板位姿跟随裁决与提交顺序；`VisionService` 只观测，不持有本状态（issue #311）
+- `workspace.py` — `AssemblyWorkspace`：任务二台面模型 aggregate，统一拥有已放置/占用/建图先验/框角建档/板位姿跟随裁决与提交顺序；`VisionService` 只观测，不持有本状态（issue #311）；`WorkspaceObject.constellation_key` 是英文缝键（"T_RED" 式）唯一生产者，`BoardFollowTrigger`/`BoardAbortReason` 是触发/中止原因词枚举（字面量即日志文本，issue #390）
 - `state.py` — `AgentState` 枚举
 - `intent.py` — 意图判断：大模型 `judge_intent` → `fuzzy_match` 关键词兜底（FUZZY_RULES 顺序有讲究：stop > reset > task1/task2）
 - `evidence.py` — `EvidenceStore`：证据落盘 `data/evidence/`（任务卡原图、AI 原始响应、装配 JSON、任务报告）
@@ -16,7 +16,7 @@
 - `tasks/assembly_task.py` — 任务二 `AssemblyTaskRunner`（name="task2"）：解析指令 → announce 总起句（与建图并行，issue #340） → 逐条抓放（步首预告） → 报告
 - `tasks/assembly_position_prior.py` — `AssemblyPositionPriorBuilder` + `MappingStation`：槽位 constellation 建档深模块，唯一公开入口 `build(tasks, *, motion, stations=None)`——目标区主观察位一帧六槽同帧全检，位置 + 当帧框角直接写入工作区（issue #341，ADR 0014：单站位建档；块侧不建图——块乱动是常态，每次抓取现拍现找；跨站位平均/50mm 发散剔除/4θ 圆均值已退役）；`eligible_stations()` 是站位过滤公共函数（未示教跳过/重复去重），建档与视觉搜索共用；`DEFAULT_MAPPING_STATIONS` 完整站位清单一配两用——建档只取主观察位，完整清单是视觉搜索资产
 - `tasks/assembly_step.py` — `AssemblyStepExecutor`：单条装配深模块（定位 → 板位姿跟随单口裁决 → 抓放 → 确认），正式任务二单步业务；现拍找不到（块/槽出视野）先走视觉搜索恢复（issue #341）再谈失败；定位/goto 消费首选观察位（缺省回落主观察位）
-- `tasks/board_follow.py` — `BoardPoseFollower`：板位姿跟随薄协调层——观测编排本体已单点化到 `calibration/board_observation.py`（issue #388），本文件只剩 `observe_board_at(station)` 的差异面注入薄调用（全六色/标定属主 waypoint/建图先验/已确认放置块/证据 stage）+ 两个裁决入口：`resolve(...)`（三信号触发，无触发零观测开销）、`resolve_recovery(...)`（视觉搜索后裁决，搜索本身就是触发，issue #341）；裁决与提交归 `AssemblyWorkspace`
+- `tasks/board_follow.py` — `BoardPoseFollower`：板位姿跟随薄协调层——观测编排本体已单点化到 `calibration/board_observation.py`（issue #388），本文件只剩 `observe_board_at(station)` 的差异面注入薄调用（全六色/标定属主 waypoint/建图先验/已确认放置块/证据 stage）+ 两个裁决入口：`resolve(...)`（三信号触发，无触发零观测开销）、`resolve_recovery(...)`（视觉搜索后裁决，搜索本身就是触发，issue #341）；裁决与提交归 `AssemblyWorkspace`，两个入口直接透传 `BoardAdjudication`（结果类型唯一，`BoardFollowOutcome` 已删除，issue #390）
 - `tasks/visual_search.py` — `VisualSearcher`：反应式视觉搜索（issue #341，ADR 0014），公开入口 `find_missing_block`（遍历源区站位找块，首命即停、找到即用不写模型）/ `reobserve_board`（遍历目标区站位拼 constellation，交 BoardPoseFollower 裁决）；空检出站位原地重拍一次（~1s）；搜索只在失败时触发
 
 ## 关键约定
@@ -37,7 +37,7 @@
 
 - 台面模型统一由 `workspace.py` 的 `AssemblyWorkspace` 拥有：`record_placement` / `is_tray_occupied` / `placement_of` / `placed_exclusions` / `placed_blocks` / `record_mapping` / `prior_positions` / `align_at_game_start` / `follow_trigger` / `follow_board` / `commit_board_follow` / `set_preferred_station` / `preferred_station`；板跟随时排除圆心随 M 变换，已确认放置块以仅中心进全板观测（ADR 0013）。`set_preferred_station` / `preferred_station` 为首选观察位（视觉搜索成功后记录、本局内存、新局 reset 清空，issue #341）。
 - `VisionService` 只观测、不持有任务状态；调用方显式传入 `hint_xy`（建图先验）与 `exclude_near`（已放置排除集）。
-- `BoardPoseFollower.resolve(...)` 是板位姿跟随的唯一入口：无触发返回 `None`，触发后返回 `FOLLOW`/`ABORT` + 目标托盘 + 原因；裁决与提交顺序归 `AssemblyWorkspace`。
+- `BoardPoseFollower.resolve(...)` 是板位姿跟随的唯一入口：无触发返回 `None`，触发后返回 `BoardAdjudication`（`FOLLOW`/`ABORT` + 目标托盘对象 + `BoardAbortReason` 原因词）；裁决与提交顺序归 `AssemblyWorkspace`。
 
 ### 任务二装配位置先验
 

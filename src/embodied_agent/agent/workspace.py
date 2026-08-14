@@ -17,9 +17,9 @@ VisionService 只观测、不持有本状态;calibration/board_pose.py 保持内
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.calibration.board_pose import (
@@ -29,6 +29,7 @@ from embodied_agent.calibration.board_pose import (
 )
 from embodied_agent.robot.pose import wrap_yaw_deviation_deg
 from embodied_agent.vision.colors import to_en
+from embodied_agent.vision.models import TrayObject
 
 if TYPE_CHECKING:
     from embodied_agent.calibration.compensation_session import PlacementCompensationService
@@ -66,6 +67,14 @@ class WorkspaceObject:
     def _key(self) -> str:
         return f"{_KIND_PREFIX[self.kind]}_{self.color}"
 
+    @property
+    def constellation_key(self) -> str:
+        """英文缝键("T_RED" 式):constellation/补偿路由/样本落盘跨层契约的唯一生产者(issue #390)。
+
+        与私有 _key(中文内部键)同形不同语;颜色经 to_en 归一(中/英输入均可,输出逐位稳定)。
+        """
+        return f"{_KIND_PREFIX[self.kind]}_{to_en(self.color)}"
+
 
 class BoardFollowAction(str, Enum):
     """局中跟随裁决动作。"""
@@ -83,14 +92,32 @@ class BoardAlignResult(str, Enum):
     FAILED = "failed"
 
 
+class BoardFollowTrigger(StrEnum):
+    """局中跟随触发信号词(三信号 + 搜索恢复)。字面量即日志文本,逐位不动。"""
+
+    AMBIGUITY = "ambiguity"
+    POSITION_DEVIATION = "position_deviation"
+    FRAME_ANGLE_JUMP = "frame_angle_jump"
+    SEARCH_RECOVERY = "search_recovery"
+
+
+class BoardAbortReason(StrEnum):
+    """跟随裁决中止原因词(播报映射 _ABORT_REASON_TEXT 的键)。字面量即日志/断言文本,逐位不动。"""
+
+    MISIDENTIFICATION = "misidentification"
+    UNRECONSTRUCTABLE = "unreconstructable"
+    NO_PRIOR = "no_prior"
+    PERSIST_FAILED = "persist_failed"
+
+
 @dataclass(frozen=True)
 class BoardAdjudication:
-    """一次局中跟随裁决的结果。selected_xy 为裁决后目标槽位基坐标(FOLLOW 时必有)。"""
+    """一次局中跟随裁决的结果。tray 为裁决后目标托盘对象(FOLLOW 时必有)。"""
 
     action: BoardFollowAction
-    selected_xy: tuple[float, float] | None = None
+    tray: TrayObject | None = None
     transform: BoardTransform | None = None
-    reason: str = ""
+    reason: BoardAbortReason | None = None
 
 
 class AssemblyWorkspace:
@@ -198,7 +225,7 @@ class AssemblyWorkspace:
         for key, xy in self._mapped.items():
             if not key.startswith("T_"):
                 continue
-            constellation[f"T_{to_en(key.removeprefix('T_'))}"] = SlotObservation(
+            constellation[WorkspaceObject.tray(key.removeprefix("T_")).constellation_key] = SlotObservation(
                 x_m=xy[0], y_m=xy[1], frame_angle_deg=self._mapped_frame_angles.get(key)
             )
         return constellation
@@ -207,30 +234,30 @@ class AssemblyWorkspace:
 
     def follow_trigger(
         self, target_color: str, tray_xy: tuple[float, float], tray_angle: float, *, available_count: int
-    ) -> str | None:
+    ) -> BoardFollowTrigger | None:
         """三信号判定:同色多候选歧义 / 位置偏离先验 / 框角跳变。无信号返回 None。"""
         target = WorkspaceObject.tray(target_color)
         if available_count > 1:
-            return "ambiguity"
+            return BoardFollowTrigger.AMBIGUITY
         priors = self.prior_positions(target)
         if priors:
             hint = priors[0]
             if math.hypot(tray_xy[0] - hint[0], tray_xy[1] - hint[1]) > _POSITION_TRIGGER_M:
-                return "position_deviation"
+                return BoardFollowTrigger.POSITION_DEVIATION
         prior_angle = self.prior_frame_angle(target)
         if prior_angle is not None:
             jump = abs(wrap_yaw_deviation_deg(tray_angle - prior_angle))
             if jump > _FRAME_ANGLE_TRIGGER_DEG:
-                return "frame_angle_jump"
+                return BoardFollowTrigger.FRAME_ANGLE_JUMP
         return None
 
     async def follow_board(
         self,
         *,
         target_color: str,
-        candidates: list[tuple[float, float]],
+        candidates: Sequence[TrayObject],
         observed: dict[str, SlotObservation],
-        trigger: str,
+        trigger: BoardFollowTrigger,
     ) -> BoardAdjudication:
         """触发后裁决:全板观测估计 M → 选中槽身份交叉验证 → 跟随或中止。
 
@@ -245,24 +272,28 @@ class AssemblyWorkspace:
                 "board_follow_abort",
                 f"板位姿不可重建(触发 {trigger},检出 {len(observed)} 槽)——特征不足或几何矛盾,中止该步",
             )
-            return BoardAdjudication(action=BoardFollowAction.ABORT, reason="unreconstructable")
+            return BoardAdjudication(action=BoardFollowAction.ABORT, reason=BoardAbortReason.UNRECONSTRUCTABLE)
 
-        anchor_slot = expected.get(f"T_{to_en(target_color)}")
+        anchor_slot = expected.get(WorkspaceObject.tray(target_color).constellation_key)
         if anchor_slot is None:
             self._log("agent", "board_follow_abort", f"{target_color} 无建图先验,无法裁决候选身份,中止该步")
-            return BoardAdjudication(action=BoardFollowAction.ABORT, reason="no_prior", transform=transform)
+            return BoardAdjudication(
+                action=BoardFollowAction.ABORT, reason=BoardAbortReason.NO_PRIOR, transform=transform
+            )
 
         predicted = transform.apply_point(anchor_slot.x_m, anchor_slot.y_m)
-        distances = [(math.hypot(xy[0] - predicted[0], xy[1] - predicted[1]), xy) for xy in candidates]
-        matches = [(distance, xy) for distance, xy in distances if distance <= _FOLLOW_SELECT_TOLERANCE_M]
+        distances = [(math.hypot(obj.x - predicted[0], obj.y - predicted[1]), obj) for obj in candidates]
+        matches = [(distance, obj) for distance, obj in distances if distance <= _FOLLOW_SELECT_TOLERANCE_M]
         if not matches:
             self._log(
                 "agent",
                 "board_follow_abort",
                 f"{target_color} 选中候选不在板几何上(触发 {trigger})——疑似残留块误识别,中止该步",
             )
-            return BoardAdjudication(action=BoardFollowAction.ABORT, reason="misidentification", transform=transform)
-        selected_xy = min(matches, key=lambda entry: entry[0])[1]
+            return BoardAdjudication(
+                action=BoardFollowAction.ABORT, reason=BoardAbortReason.MISIDENTIFICATION, transform=transform
+            )
+        selected = min(matches, key=lambda entry: entry[0])[1]
 
         if self._is_significant(transform):
             if not await self.commit_board_follow(transform, observed):
@@ -271,7 +302,9 @@ class AssemblyWorkspace:
                     "board_follow_abort",
                     f"板位姿跟随持久化失败(触发 {trigger})——先验与补偿经验一致停在旧世界,中止该步",
                 )
-                return BoardAdjudication(action=BoardFollowAction.ABORT, reason="persist_failed", transform=transform)
+                return BoardAdjudication(
+                    action=BoardFollowAction.ABORT, reason=BoardAbortReason.PERSIST_FAILED, transform=transform
+                )
             self._log(
                 "agent",
                 "board_follow_applied",
@@ -288,7 +321,7 @@ class AssemblyWorkspace:
                 f"{math.hypot(transform.dx_m, transform.dy_m) * 1000.0:.1f}mm,"
                 f"旋转 {transform.rotation_deg:+.2f}°),仅裁决候选、不写补偿",
             )
-        return BoardAdjudication(action=BoardFollowAction.FOLLOW, selected_xy=selected_xy, transform=transform)
+        return BoardAdjudication(action=BoardFollowAction.FOLLOW, tray=selected, transform=transform)
 
     # ─── 场景 5:提交顺序 ───
 
@@ -370,8 +403,10 @@ class AssemblyWorkspace:
 
 __all__ = [
     "AssemblyWorkspace",
+    "BoardAbortReason",
     "BoardAdjudication",
     "BoardAlignResult",
     "BoardFollowAction",
+    "BoardFollowTrigger",
     "WorkspaceObject",
 ]
