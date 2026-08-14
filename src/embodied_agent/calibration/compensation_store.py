@@ -18,7 +18,13 @@ from types import MappingProxyType
 from typing import Any
 from uuid import uuid4
 
-from embodied_agent.atomic_io import write_json, write_json_verified
+from embodied_agent.atomic_io import (
+    clear_session_marker,
+    read_session_marker,
+    write_json,
+    write_json_verified,
+    write_session_marker,
+)
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
 from embodied_agent.calibration.compensation import (
     CompensationDeviation,
@@ -296,22 +302,20 @@ class PlacementCompensationStore:
     # ─── 崩溃恢复标记 ───
 
     def save_session_marker(self, session: dict[str, Any]) -> None:
-        write_json(self.session_marker_path, {"schema_version": COMPENSATION_SCHEMA_VERSION, "session": dict(session)})
+        write_session_marker(self.session_marker_path, session, schema_version=COMPENSATION_SCHEMA_VERSION)
 
     def load_session_marker(self) -> dict[str, Any] | None:
-        if not self.session_marker_path.exists():
-            return None
-        data = json.loads(self.session_marker_path.read_text(encoding="utf-8"))
-        # 旧 schema 会话不能续写到新经验语义，直接作废（不触发自动续跑）。
-        if isinstance(data, dict) and data.get("schema_version") != COMPENSATION_SCHEMA_VERSION:
-            self.session_marker_path.unlink(missing_ok=True)
-            return None
-        if not isinstance(data.get("session"), dict):
-            raise ValueError("不支持的放置补偿会话标记格式")
-        return dict(data["session"])
+        # 旧 schema 会话不能续写到新经验语义，直接作废删文件（不触发自动续跑）——
+        # 与放置校正/垂直度的抛错语义有意不一致，discard_stale 参数化保留（issue #399）
+        return read_session_marker(
+            self.session_marker_path,
+            schema_version=COMPENSATION_SCHEMA_VERSION,
+            error_message="不支持的放置补偿会话标记格式",
+            discard_stale=True,
+        )
 
     def clear_session_marker(self) -> None:
-        self.session_marker_path.unlink(missing_ok=True)
+        clear_session_marker(self.session_marker_path)
 
 
 __all__ = ["COMPENSATION_SCHEMA_VERSION", "ExperienceState", "PlacementCompensationStore"]

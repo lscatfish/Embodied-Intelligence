@@ -697,6 +697,24 @@ class TestCorrectionSnapshot:
         # 停用后回到单位校正（生效样本集为空）
         assert harness.service.current_correction() == RigidCorrection()
 
+    @pytest.mark.asyncio
+    async def test_status_view_reads_cached_correction_until_refresh(self, harness):
+        """issue #399 语义锁定：status_view 读内存快照不再现算——磁盘被绕过服务
+        直写时页面保持快照，等 refresh_current_correction（confirm/启停/删除/层发布等
+        既有时机）后才看到新值。"""
+        await harness.reach_manual()
+        await harness.service.jog(axis="x", direction=1, translation_step_mm=1.0, rotation_step_deg=0.5)
+        view = await harness.service.confirm()
+        sample_id = view["sample"]["id"]
+        await harness.service.continue_session()
+        assert harness.service.status_view()["current_correction"]["distance_mm"] > 0.0
+        # 绕过服务直写 store 删除样本（模拟磁盘被外部改动）：缓存不失效，页面保持快照
+        assert harness.store.delete_sample(sample_id)
+        assert harness.service.status_view()["current_correction"]["distance_mm"] > 0.0
+        # refresh 后才看到新值
+        harness.service.refresh_current_correction()
+        assert harness.service.status_view()["current_correction"]["distance_mm"] == 0.0
+
 
 class TestMotionConfigurationSnapshot:
     @pytest.mark.asyncio
