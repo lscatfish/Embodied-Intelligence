@@ -1,0 +1,135 @@
+"""仿真三件套一键启动编排（issue #408）。
+
+`run_sim` 构造同一个 SimWorld 实例（`default_world(seed)`），共享注入到三件套，
+在同一事件循环里拉起：
+
+1. 仿真机械臂 TCP 服务端（issue #405，全真 AUBO 协议，真时长 + 真物理）
+2. 仿真视觉 TCP 服务端（issue #406，VmClient 兼容，CAPTURE 出真渲染图）
+3. uvicorn Web 面板（issue #407，REST 快照/裁判操作 + 腕部相机图）
+
+端口默认值与 AppConfig 真机默认一致（robot 8888 / vision 8000），对接真机代码
+只需把 `.env` 的 ROBOT_HOST / VISION_HOST 改成 127.0.0.1；面板默认端口 8090
+（`web/app.py` PANEL_DEFAULT_PORT）。
+
+退出语义：Ctrl+C（uvicorn 信号处理置 `should_exit`）、面板自身退出或任务取消
+都走同一条 finally 清理链——先停面板（不再接受写世界状态的 HTTP 请求），再关
+两个 TCP 服务端（断开全部客户端连接），清理顺序反于启动顺序。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import uvicorn
+
+from embodied_agent.logging_utils import get_logger
+from simulator.layout import default_world
+from simulator.renderer import PinholeRenderer
+from simulator.robot_server import create_robot_server
+from simulator.vision_server import create_vision_server
+from simulator.web import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT, create_panel_app
+
+_log = get_logger("sim")
+
+# uvicorn should_exit 轮询间隔（与 cli.py _serve_with_exit_cleanup 同款节奏）
+_POLL_INTERVAL_S = 0.05
+
+
+@dataclass(frozen=True)
+class SimEndpoints:
+    """三件套实际监听地址（port=0 启动时为系统分配后的真值，供测试/调用方对接）。"""
+
+    host: str
+    robot_port: int
+    vision_port: int
+    panel_port: int
+
+    @property
+    def probe_host(self) -> str:
+        """本机访问用地址：监听 0.0.0.0 时浏览器/客户端走 127.0.0.1。"""
+        return "127.0.0.1" if self.host in ("0.0.0.0", "") else self.host
+
+    @property
+    def panel_url(self) -> str:
+        return f"http://{self.probe_host}:{self.panel_port}"
+
+
+async def run_sim(
+    *,
+    host: str = PANEL_DEFAULT_HOST,
+    robot_port: int = 8888,
+    vision_port: int = 8000,
+    panel_port: int = PANEL_DEFAULT_PORT,
+    seed: int | None = None,
+    image_dir: str | Path = "./data/images",
+    time_scale: float = 1.0,
+    capture_fail: bool = False,
+    on_started: Callable[[SimEndpoints], None] | None = None,
+) -> None:
+    """拉起仿真三件套并运行到退出（Ctrl+C / 面板退出 / 任务取消）。
+
+    全部件就绪（面板进入服务态）后回调 `on_started`（同步函数，常用于打印实际
+    端口或打通测试等待点）；port=0 由系统分配端口，实际端口经 SimEndpoints 透出。
+
+    面板启动失败（如端口被占）原样抛出不兜底，且已拉起的部件照常清理。
+    """
+    world = default_world(seed=seed)
+    # 渲染器噪声同种子确定性推进：同种子整套仿真逐字节可复现
+    renderer = PinholeRenderer(seed=seed)
+    robot_server = create_robot_server(world, host, robot_port, time_scale)
+    vision_server = create_vision_server(world, renderer, image_dir, host, vision_port, capture_fail)
+    panel = uvicorn.Server(
+        uvicorn.Config(
+            create_panel_app(world, renderer),
+            host=host,
+            port=panel_port,
+            log_level="warning",  # 压低防刷屏：面板轮询高频，access 日志无调试价值
+        )
+    )
+
+    await robot_server.start()
+    await vision_server.start()
+    serve_task = asyncio.create_task(panel.serve())
+    try:
+        # 等面板进入服务态；serve 先完成 = 启动失败（端口被占等），原样抛出
+        while not panel.started:
+            if serve_task.done():
+                serve_task.result()
+                raise RuntimeError(f"仿真面板未进入服务态即退出（{host}:{panel_port}）")
+            await asyncio.sleep(_POLL_INTERVAL_S)
+
+        actual_panel_port = panel_port
+        if panel_port == 0 and panel.servers:
+            actual_panel_port = panel.servers[0].sockets[0].getsockname()[1]
+        endpoints = SimEndpoints(
+            host=host,
+            robot_port=robot_server.port,
+            vision_port=vision_server.port,
+            panel_port=actual_panel_port,
+        )
+        _log.log(
+            "start",
+            f"仿真三件套就绪：机械臂 {endpoints.probe_host}:{endpoints.robot_port}，"
+            f"视觉 {endpoints.probe_host}:{endpoints.vision_port}，面板 {endpoints.panel_url}",
+        )
+        if on_started is not None:
+            on_started(endpoints)
+
+        # 主等待：Ctrl+C 经 uvicorn 信号处理置 should_exit；面板异常退出原样抛出
+        while not panel.should_exit:
+            if serve_task.done():
+                serve_task.result()
+                raise RuntimeError("仿真面板服务异常退出")
+            await asyncio.sleep(_POLL_INTERVAL_S)
+    finally:
+        # 清理顺序反于启动：先停面板（uvicorn 优雅关闭，等活动请求退出），
+        # 再关两个 TCP 服务端（断全部客户端连接）。取消路径同样走到这里。
+        # serve_task 的异常已在上方 result() 处原样抛出过，清理阶段不再重复传播
+        panel.should_exit = True
+        await asyncio.gather(serve_task, return_exceptions=True)
+        await robot_server.close()
+        await vision_server.close()
+        _log.log("stop", "仿真三件套已全部关闭")

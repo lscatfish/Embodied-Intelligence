@@ -61,6 +61,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 
 | 模块 | 一句话定位 | 文档 |
 | ------ | ------ | ------ |
+| `src/simulator/` | 仿真世界模型与坐标骨架（纯 Python 无 I/O，sim 分支基石；与 `embodied_agent` 并列的顶层包，复用其 robot/vision/logging 等公共能力） | [AGENTS.md](src/simulator/AGENTS.md) |
 | `src/embodied_agent/` 顶层文件 | cli/config/health/net/transform 等公共骨架 | [AGENTS.md](src/embodied_agent/AGENTS.md) |
 | `agent/` | 薄状态机编排 + 任务对象（事件 → judge_intent → 任务对象 → 可取消 Task） | [agent/AGENTS.md](src/embodied_agent/agent/AGENTS.md) |
 | `robot/` | 机械臂 async TCP 客户端与抓放服务、位姿合成 | [robot/AGENTS.md](src/embodied_agent/robot/AGENTS.md) |
@@ -115,6 +116,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | ------ | ------ | ------ |
 | `src/` | 源码在 `src/embodied_agent/`，见"架构概览" | — |
 | `tests/` | 测试，按功能模块分子目录 | 见下文 tests/ 小节 |
+| `tests_simulator/` | 仿真世界模型测试（sim 分支；pyproject testpaths 不含它，用显式路径 `uv run pytest tests_simulator/` 跑） | 见 [AGENTS.md](src/simulator/AGENTS.md) |
 | `tools/` | 独立辅助工具包（VM/AUBO 冒烟服务等） | 见下文 tools/ 小节；`src/` 禁静态 import `tools/`，`tools/` 可复用 `src/` 公共能力 |
 | `assets/` | 预合成语音素材（`speech/*.wav`：唤醒应答"我在"、任务开始/完成播报等） | — |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案，详见其 README） | 不参与主线构建/引用/CI，仅主线无法运行时考虑 |

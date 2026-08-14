@@ -1,0 +1,137 @@
+# simulator — 全量仿真：虚拟机器人 + 视觉世界
+
+一句话定位：`simulator` 是与 `embodied_agent` 并列的顶层包，在纯 Python 里造出一个
+**虚拟的机器人 + 视觉世界**——工作台、6 色方块、六槽托盘、任务卡，以及带弹簧吸盘与
+腕部相机的工具头。它用三条协议服务全真复刻真机对外接口（机械臂 TCP 8888 / 视觉 TCP
+8000），让真实 agent 只需把 `.env` 里的地址指到本机就能在虚拟世界里跑完整装配流程；
+另带一个 three.js Web 面板做观察窗与裁判操作。与 `tools/` 下的冒烟服务不同，这里出的是
+**当前世界状态的真渲染图**、**真运动时长**、**真吸盘物理**，不是固定假数据。
+
+## 目录结构
+
+```
+src/simulator/
+├── entities.py / spring.py / world.py / layout.py   # 世界数据模型（无 I/O）
+├── camera.py / renderer.py                          # 针孔透视渲染器（出腕部相机图）
+├── robot_server.py                                  # 仿真机械臂 TCP 服务端（全真 AUBO 协议）
+├── vision_server.py                                 # 仿真视觉 TCP 服务端（CAPTURE 出真图）
+├── web/                                             # FastAPI 面板 + three.js 前端
+├── runner.py                                        # 三件套一键启动编排
+├── AGENTS.md                                        # 模块文档（文件地图/关键语义）
+└── README.md                                        # 本文件（使用说明）
+```
+
+## 快速启动
+
+### 0. 准备环境（每个 worktree 一次）
+
+```bash
+uv sync --extra speech --extra dev --extra vision
+```
+
+### 1. 放 three.js vendor（只需一次，有网环境执行）
+
+前端无构建、无 npm，three.js 以 ES module 直接 vendor 到本地且 **gitignore 不入库**
+（现场无网可跑）。缺失时页面会提示本 README：
+
+```bash
+mkdir -p src/simulator/web/static/vendor
+curl -L -o src/simulator/web/static/vendor/three.module.min.js \
+  https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js
+curl -L -o src/simulator/web/static/vendor/OrbitControls.js \
+  https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/controls/OrbitControls.js
+```
+
+### 2. 一键启动三件套
+
+```bash
+uv run embodied-agent sim
+```
+
+一条命令在同一个虚拟世界上拉起三个服务：
+
+| 服务 | 默认地址 | 说明 |
+|------|----------|------|
+| 仿真机械臂 TCP | `127.0.0.1:8888` | 全真 AUBO 协议，真运动时长 + 真吸盘物理 |
+| 仿真视觉 TCP | `127.0.0.1:8000` | 兼容 `VmClient`，`CAPTURE` 按当前法兰位姿出真渲染图 |
+| Web 面板 | `http://127.0.0.1:8090` | three.js 观察窗 + 裁判模式 |
+
+浏览器打开 `http://127.0.0.1:8090` 即可观察与操作。`Ctrl+C` 优雅退出，三件套全部关闭、端口释放。
+
+### 3. 让真实 agent 对接（可选）
+
+仿真端口默认与真机一致，`.env` 只需把地址指到本机：
+
+```ini
+ROBOT_HOST=127.0.0.1
+VISION_HOST=127.0.0.1
+```
+
+然后另开终端 `uv run embodied-agent serve`，即可连到仿真机械臂/视觉跑完整流程。
+
+## CLI 参数
+
+```bash
+embodied-agent sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-port 8090]
+                   [--seed N] [--image-dir PATH] [--time-scale 1.0] [--capture-fail]
+```
+
+| 参数 | 默认 | 说明 |
+|------|------|------|
+| `--host` | `0.0.0.0` | 三件套监听地址 |
+| `--robot-port` | `8888`（AppConfig） | 仿真机械臂 TCP 端口 |
+| `--vision-port` | `8000`（AppConfig） | 仿真视觉 TCP 端口 |
+| `--panel-port` | `8090` | Web 面板端口 |
+| `--seed` | 无（真随机） | 布局 + 渲染噪声种子；同种子完全复现 |
+| `--image-dir` | AppConfig.image_dir | `CAPTURE` 拍照图保存目录（保留最新 50 张） |
+| `--time-scale` | `1.0` | 运动墙钟加速因子（5 = 5 倍速） |
+| `--capture-fail` | 关 | 故障注入：`CAPTURE` 一律回 `FAILED` 不写图 |
+
+## Web 面板操作
+
+- **观察窗**：鼠标拖拽旋转视角、滚轮缩放、右键平移（three.js OrbitControls）。
+- **裁判模式**：`pointerdown` 命中可拖对象（方块/托盘板/任务卡/台面）后拖到桌面任意位置；
+  拖方块入槽会实时判 `IN_SLOT`（与 release 同一语义源 `Tray.slot_at`）。
+- **一键随机**：随机摆放工作台与方块，可填种子复现。
+- **任务卡**：上传任务卡 1/2 图片（裸字节体，PNG/JPEG 均可），贴到虚拟桌面被腕部相机真实拍到。
+- **工作台锁定**：默认锁定，防止误拖；解锁后 `POST /api/workbench/move` 才放行（锁定时 409）。
+- **重置**：就地恢复默认布局（不替换世界对象，与机械臂 TCP 共享的引用不断裂）。
+- **状态栏**：法兰位姿（x/y/z + RPY 度）、吸盘持有状态、灯光状态、工作台锁定状态。
+- **腕部相机画面**：`<img>` 轮询 `/api/frame.jpeg`（约 2Hz），即 `CAPTURE` 同款渲染流。
+
+面板通信为 REST 轮询（V1 不上 Socket.IO，理由见 `web/app.py` 模块 docstring）；REST 端点契约
+见 `web/app.py` 顶部 docstring 的「裁判 REST 一览」。
+
+## 测试
+
+测试在仓库根 `tests_simulator/`（与 `tests/` 并列、互不干扰；pyproject 的 testpaths 不含它，
+用显式路径跑）：
+
+```bash
+uv run pytest tests_simulator/ -v
+```
+
+覆盖：世界模型、渲染器、机械臂 TCP、视觉 TCP、面板、三件套启动，以及端到端装配联调
+（真实 `RobotService`/`VisionService` 对仿真世界跑通「6 方块按色入槽」闭环，零 src 改动）。
+
+## 保真度特性（对接时注意）
+
+- **偏离光轴方块侧面色带**：相机朝下拍摄时，画面边缘的方块侧面色带会并入掩码，可能通不过
+  检测器「实心正方形」约束——这与真机透视行为一致。拍照时把法兰移到目标正上方再拍即可避开。
+- **弹簧密封语义**：仿真 `grip` 需弹簧压缩 ≥ 0.01m 才吸附；标定层 `anchor_z` 需含这段压缩
+  （如方块顶面 0.03 + 弹簧静止长 0.06 − 压缩 0.02 = 0.07）。若在仿真上跑完整九点标定 sweep
+  再装配，此语义与真机 vacuum 吸附略有差异。
+- **`step_hz`/`time_scale`**：运动插值步进频率（默认 20Hz）与时间加速因子仅影响墙钟与中间
+  轨迹，不影响到位位姿与抓放语义。
+
+## 与 tools/ 冒烟服务的区别
+
+| | `tools/aubo_smoke_server` / `vm_smoke_server` | `src/simulator/` |
+|---|---|---|
+| 定位 | 离线联调替身，纯接口 | 全真物理/渲染仿真 |
+| 运动 | 瞬时落位 | 按五档速度表真时长 + 插值动画 |
+| 视觉 | 固定假坐标 / 图池轮换旧图 | 按当前法兰位姿真渲染图 |
+| 物理 | 无 | 弹簧吸盘吸附/放下、落槽判定 |
+| 依赖 | 不 import src/ | 复用 `embodied_agent` 公共能力（RobotPose 等） |
+
+两者并存、互不替代。冒烟服务仍是 `debug vm` / `debug robot` 的轻量替身；本包是全量仿真。
