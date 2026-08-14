@@ -8,7 +8,7 @@
 - `config.py` — 统一配置层 `AppConfig`（.env 加载：IP/端口/阈值/运动参数集中管理）
 - `config_committer.py` — 配置事务管家 `ConfigCommitter`：.env 更新的唯一入口（验证→diff→按分类表热应用→全成才提交：先换内存再落盘，issue #309）
 - `runtime_config.py` — 统一现场配置包（`runtime_config/`）初始化、一次性旧数据迁移与完整性校验
-- `atomic_io.py` — 共享原子 JSON 持久化（临时文件写入、fsync、原子替换与可选写后校验）；跨模块原子写一律复用它，不得各 store 自抄一份
+- `atomic_io.py` — 共享原子 JSON 持久化（临时文件写入、fsync、原子替换与可选写后校验）；会话恢复标记三件套（`write_session_marker`/`read_session_marker`/`clear_session_marker`，issue #399 收编：带 schema_version 的原子 JSON marker，版本不匹配语义参数化保留——放置校正/垂直度抛错、补偿作废删文件）；跨模块原子写与 marker 一律复用它，不得各 store 自抄一份
 - `env_edit.py` — `.env` 保留式编辑共享函数 `update_env`（issue #373）：大小写不敏感匹配、替换保留原行写法、缺失键追加（空行分隔）、尾换行保证，落盘走 `write_text_atomic`；`config.py::AppConfig.save` 与 `gui/ops` 三个 .env 模块一律调用它，不得各抄一份编辑算法
 - `health.py` — `SystemHealthMonitor`：统一管理 robot/vision/speech/eai_box/ai 健康快照、single-flight 探活、两次失败防抖与 `health.transition` 状态变化日志；探活入口显式注入（robot/vision/ai 探活 callable + speech 连接判断 callable，无 AgentContext 依赖，issue #398）；`SERVICE_ORDER`/`SERVICE_LABELS` 是服务名单唯一来源，看门狗生命周期归组合根（issue #322）
 - `logging_utils.py` — `@logged` 装饰器：方法级调用/结果/耗时/异常日志。分级规则：业务方法默认 `info`（Web 可见），wire 级收发用 `level="debug"`（只进 `.log` 文件，Web 默认隐藏），异常自动 `{method}_error`（error，Web 必上浮）。`self._logger` 为 `None` 时回退默认 sink，不再静默漏日志。motion/flows 执行日志例外，见 [`motion/AGENTS.md`](motion/AGENTS.md)。

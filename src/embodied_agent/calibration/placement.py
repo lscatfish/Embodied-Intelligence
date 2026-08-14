@@ -12,7 +12,13 @@ from uuid import UUID, uuid4
 
 import numpy as np
 
-from embodied_agent.atomic_io import write_json, write_json_verified
+from embodied_agent.atomic_io import (
+    clear_session_marker,
+    read_session_marker,
+    write_json,
+    write_json_verified,
+    write_session_marker,
+)
 from embodied_agent.robot.pose import (
     RobotPose,
     normalize_quaternion,
@@ -92,14 +98,6 @@ def mean_correction(corrections: list[RigidCorrection]) -> RigidCorrection:
     return RigidCorrection(translation, quaternion)
 
 
-def _pose_to_dict(pose: RobotPose) -> dict[str, float]:
-    return {name: float(getattr(pose, name)) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")}
-
-
-def _pose_from_dict(data: dict[str, Any]) -> RobotPose:
-    return RobotPose(**{name: float(data[name]) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")})
-
-
 @dataclass(frozen=True)
 class PlacementSample:
     """一次已确认的端到端放置校正样本。"""
@@ -158,9 +156,9 @@ class PlacementSample:
             "block_color": self.block_color,
             "tray_color": self.tray_color,
             "layer_fingerprints": self.layer_fingerprints,
-            "raw_pose": _pose_to_dict(self.raw_pose),
-            "approach_pose": _pose_to_dict(self.approach_pose),
-            "actual_pose": _pose_to_dict(self.actual_pose),
+            "raw_pose": self.raw_pose.to_dict(),
+            "approach_pose": self.approach_pose.to_dict(),
+            "actual_pose": self.actual_pose.to_dict(),
             "correction": {
                 "translation_m": list(self.correction.translation),
                 "quaternion": list(self.correction.quaternion),
@@ -181,9 +179,9 @@ class PlacementSample:
             block_color=str(data["block_color"]),
             tray_color=str(data["tray_color"]),
             layer_fingerprints={str(key): str(value) for key, value in data["layer_fingerprints"].items()},
-            raw_pose=_pose_from_dict(data["raw_pose"]),
-            approach_pose=_pose_from_dict(data["approach_pose"]),
-            actual_pose=_pose_from_dict(data["actual_pose"]),
+            raw_pose=RobotPose.from_dict(data["raw_pose"]),
+            approach_pose=RobotPose.from_dict(data["approach_pose"]),
+            actual_pose=RobotPose.from_dict(data["actual_pose"]),
             correction=RigidCorrection(tuple(correction["translation_m"]), tuple(correction["quaternion"])),
             abnormal=bool(status["abnormal"]),
             active=bool(status["active"]),
@@ -318,21 +316,17 @@ class PlacementCorrectionStore:
 
     def save_session_marker(self, session: dict[str, Any]) -> None:
         """记录尚未安全结束的运动会话；仅用于重启后提示人工恢复，不自动续跑。"""
-        write_json(
-            self.session_marker_path,
-            {"schema_version": SCHEMA_VERSION, "session": dict(session)},
-        )
+        write_session_marker(self.session_marker_path, session, schema_version=SCHEMA_VERSION)
 
     def load_session_marker(self) -> dict[str, Any] | None:
-        if not self.session_marker_path.exists():
-            return None
-        data = json.loads(self.session_marker_path.read_text(encoding="utf-8"))
-        if data.get("schema_version") != SCHEMA_VERSION or not isinstance(data.get("session"), dict):
-            raise ValueError("不支持的放置校正会话标记格式")
-        return dict(data["session"])
+        return read_session_marker(
+            self.session_marker_path,
+            schema_version=SCHEMA_VERSION,
+            error_message="不支持的放置校正会话标记格式",
+        )
 
     def clear_session_marker(self) -> None:
-        self.session_marker_path.unlink(missing_ok=True)
+        clear_session_marker(self.session_marker_path)
 
 
 def resolve_layer_fingerprints(
