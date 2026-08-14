@@ -55,6 +55,7 @@ def _echo_station_outcome(outcome) -> None:
 
 async def _measure_main(args: argparse.Namespace) -> int:
     """视觉误差自一致性测量：网格走位拍照 + 手调补点，六色同帧采样。"""
+    from embodied_agent.calibration.homography_catalog import HomographyCatalog
     from embodied_agent.config import AppConfig
     from embodied_agent.motion.configuration import LegacyMotionProfiles, MotionConfigurationRepository
     from embodied_agent.motion.executor import MotionManager
@@ -100,7 +101,7 @@ async def _measure_main(args: argparse.Namespace) -> int:
     config.waypoint_file = str(runtime_paths.waypoints)
     robot = RobotService(robot_client, WaypointManager(config.waypoint_file), config, CoordinateTransform(config))
     backend = OpenCVDetectBackend.load_all(
-        image_dir=config.image_dir, vm_client=vm_client, detection=DetectionService()
+        HomographyCatalog(), image_dir=config.image_dir, vm_client=vm_client, detection=DetectionService()
     )
     # 走位必须跨运动边界（MotionManager → HomographyMotion），与九点标定扫点同语义
     motion = await MotionManager(

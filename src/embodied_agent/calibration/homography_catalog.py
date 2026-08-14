@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -32,6 +33,8 @@ PURPOSE_LABELS = {
     PURPOSE_TRAY_BLOCK_TOP: "槽内物块层（物块上表面）",
 }
 PURPOSE_WAYPOINTS = {"target_area_obs"}
+
+_log = logging.getLogger(__name__)
 
 
 class InvalidLayerScopeError(ValueError):
@@ -175,7 +178,23 @@ class HomographyCatalog:
         on_change: Callable[[CatalogChange], None] | None = None,
     ) -> None:
         self._root = Path(root)
-        self._on_change = on_change
+        # 订阅者列表（issue #401）：「写入即通知」是机制而非布线约定——任何写入路径
+        # 持久化完成后都经 _notify 广播给全部订阅者。构造参数 on_change 保留为
+        # 「注册首订阅者」的便捷写法（向后兼容），多订阅者用 add_subscriber。
+        self._subscribers: list[Callable[[CatalogChange], None]] = []
+        if on_change is not None:
+            self.add_subscriber(on_change)
+
+    def add_subscriber(self, callback: Callable[[CatalogChange], None]) -> None:
+        """注册标定变更订阅者（组合根集中注册：vision 热更新/校正刷新/补偿刷新）。"""
+        self._subscribers.append(callback)
+
+    def remove_subscriber(self, callback: Callable[[CatalogChange], None]) -> None:
+        """注销订阅者；未注册的回调静默忽略。"""
+        try:
+            self._subscribers.remove(callback)
+        except ValueError:
+            pass
 
     @property
     def root(self) -> Path:
@@ -439,8 +458,13 @@ class HomographyCatalog:
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
     def _notify(self, waypoint: str, kind: ChangeKind) -> None:
-        if self._on_change is not None:
-            self._on_change(CatalogChange(waypoint, kind))
+        """逐个通知订阅者；单个订阅者异常不阻断其余订阅者与写入方（speech client 先例）。"""
+        change = CatalogChange(waypoint, kind)
+        for callback in tuple(self._subscribers):
+            try:
+                callback(change)
+            except Exception:
+                _log.exception("homography catalog subscriber failed")
 
     @staticmethod
     def _scope_text(scope: LayerScope) -> str:

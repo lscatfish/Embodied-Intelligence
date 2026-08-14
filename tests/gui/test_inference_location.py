@@ -15,6 +15,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from embodied_agent.calibration.homography_catalog import HomographyCatalog
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.routes import create_router
 from embodied_agent.gui.server import GuiServer
@@ -52,9 +53,11 @@ def gui(config, tmp_path):
 
 
 @pytest.fixture
-def app(gui, config):
+def app(gui, config, tmp_path):
     application = FastAPI()
-    application.include_router(create_router(gui, config, calibration=MagicMock()))
+    application.include_router(
+        create_router(gui, config, calibration=MagicMock(), catalog=HomographyCatalog(tmp_path / "homography"))
+    )
     return application
 
 
