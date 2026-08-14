@@ -59,22 +59,35 @@ _STATION_DEDUP_M = 0.02
 def eligible_stations(
     stations: Iterable[MappingStation],
     waypoint_pose: Callable[[str], RobotPose | None],
+    *,
+    detects: Literal["block", "tray"] | None = None,
+    on_skip: Callable[[MappingStation, str], None] | None = None,
 ) -> tuple[list[MappingStation], list[tuple[MappingStation, str]]]:
-    """过滤无效/重复站位,返回 (有效站位, [(跳过站位, 原因)])。
+    """过滤站位,返回 (有效站位, [(跳过站位, 原因)])。
 
-    未示教占位(位姿缺失或四元数范数无效)跳过;20mm 内与已保留站位重复去重。
-    建图与视觉搜索共用同一份过滤纪律(issue #341)。
+    ``detects`` 限定检测类别(None 不过滤);未示教占位(位姿缺失或四元数范数无效)
+    跳过;20mm 内与已保留站位重复去重。``on_skip`` 注入跳过日志回调(纯函数保持
+    可纯测,不直接依赖 ctx;跳过项同时经返回值暴露)。建图与视觉搜索共用同一份
+    过滤纪律(issue #341,收编 detects 过滤与跳过日志见 issue #394)。
     """
     eligible: list[MappingStation] = []
     skipped: list[tuple[MappingStation, str]] = []
     visited: list[RobotPose] = []
     for station in stations:
+        if detects is not None and station.detects != detects:
+            continue
         target = waypoint_pose(station.waypoint)
         if target is None or _quat_norm(target) < 0.5:
-            skipped.append((station, "位姿无效(未示教占位)"))
+            reason = "位姿无效(未示教占位)"
+            skipped.append((station, reason))
+            if on_skip is not None:
+                on_skip(station, reason)
             continue
         if any(_pose_distance(target, previous) < _STATION_DEDUP_M for previous in visited):
-            skipped.append((station, "与已保留站位重复,去重"))
+            reason = "与已保留站位重复,去重"
+            skipped.append((station, reason))
+            if on_skip is not None:
+                on_skip(station, reason)
             continue
         eligible.append(station)
         visited.append(target)
@@ -114,11 +127,17 @@ class AssemblyPositionPriorBuilder:
         if stations is None:
             station: MappingStation | None = DEFAULT_TRAY_MAPPING_STATION
         else:
-            # 注入站位过同一份过滤纪律（#187 零四元数拒往底线，防走 (0,0,0) 撞基座）
-            eligible, skipped = eligible_stations(stations, ctx.robot.waypoint_pose)
-            for skipped_station, reason in skipped:
-                ctx.log("agent", "mapping_skip_station", f"站位 {skipped_station.waypoint} {reason},跳过")
-            station = _first_tray_station(eligible)
+            # 注入站位过同一份过滤纪律（#187 零四元数拒往底线，防走 (0,0,0) 撞基座）；
+            # 只取槽侧站位,首个有效者即建档站位
+            eligible, _skipped = eligible_stations(
+                stations,
+                ctx.robot.waypoint_pose,
+                detects="tray",
+                on_skip=lambda skipped_station, reason: ctx.log(
+                    "agent", "mapping_skip_station", f"站位 {skipped_station.waypoint} {reason},跳过"
+                ),
+            )
+            station = eligible[0] if eligible else None
         if station is None:
             ctx.log("agent", "mapping_skip_invalid", "站位清单中没有槽侧建档站位,跳过建档")
             return
@@ -154,7 +173,3 @@ class AssemblyPositionPriorBuilder:
     @staticmethod
     async def _goto_obs(waypoint: str, *, motion) -> None:
         await motion.sample_target_prior(waypoint)
-
-
-def _first_tray_station(stations: Iterable[MappingStation]) -> MappingStation | None:
-    return next((station for station in stations if station.detects == "tray"), None)
