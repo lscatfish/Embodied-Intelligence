@@ -1,10 +1,18 @@
-"""仿真世界模型与坐标骨架（issue #403）+ 仿真机械臂 TCP 服务（issue #405）。
+"""仿真世界模型与坐标骨架（issue #403）+ 渲染器（#404）+ 仿真机械臂 TCP 服务（#405）。
 
 world/entities/spring/layout 为纯 Python、无 I/O、无 asyncio 的世界数据模型；
-robot_server 是建立在其上的 asyncio TCP 服务端（全真 AUBO 协议，真时长 + 真物理）。
+camera/renderer 用 numpy+cv2 出腕部相机图（针孔投影 + 平面着色 + 种子化噪声）；
+robot_server 是 asyncio TCP 服务端（全真 AUBO 协议，真时长 + 真物理）。
 坐标约定严格遵守 docs/design/coordinate-system.md。
 """
 
+from embodied_agent.simulator.camera import (
+    CAMERA_HEIGHT,
+    CAMERA_HORIZONTAL_FOV_DEG,
+    CAMERA_WIDTH,
+    CameraView,
+    VirtualCamera,
+)
 from embodied_agent.simulator.entities import (
     BLOCK_EDGE,
     SLOT_COLORS,
@@ -26,6 +34,12 @@ from embodied_agent.simulator.errors import (
     WorkRadiusExceededError,
 )
 from embodied_agent.simulator.layout import default_world
+from embodied_agent.simulator.renderer import (
+    BLOCK_FACE_BGR,
+    PinholeRenderer,
+    SceneRenderer,
+    capture_filename,
+)
 from embodied_agent.simulator.robot_server import SimRobotTcpServer, create_robot_server
 from embodied_agent.simulator.spring import (
     FLANGE_DOWN_QUATERNION,
@@ -47,6 +61,10 @@ from embodied_agent.simulator.world import (
 
 __all__ = [
     "BLOCK_EDGE",
+    "BLOCK_FACE_BGR",
+    "CAMERA_HEIGHT",
+    "CAMERA_HORIZONTAL_FOV_DEG",
+    "CAMERA_WIDTH",
     "FLANGE_DOWN_QUATERNION",
     "GRIP_RADIUS",
     "RELEASE_POS_JITTER",
@@ -62,9 +80,12 @@ __all__ = [
     "Block",
     "BlockColor",
     "BlockState",
+    "CameraView",
     "EmptyGripperError",
     "GripperBusyError",
+    "PinholeRenderer",
     "ReleaseResult",
+    "SceneRenderer",
     "SimRobotTcpServer",
     "SimWorld",
     "SimulatorError",
@@ -74,8 +95,10 @@ __all__ = [
     "TaskCard",
     "ToolHead",
     "Tray",
+    "VirtualCamera",
     "Workbench",
     "WorkRadiusExceededError",
+    "capture_filename",
     "create_robot_server",
     "default_world",
 ]

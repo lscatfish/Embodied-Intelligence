@@ -1,0 +1,95 @@
+"""腕部虚拟相机：针孔内参 + 法兰安装外参（issue #404）。
+
+- 内参：分辨率 1280×960、水平视场角约 60°，换算焦距 fx=fy≈1108.5px（正方形像素），
+  主点取图像中心；全部为命名常量可配。
+- 外参：相机刚性绑定法兰肩部（不吃弹簧压缩）。光心 = 法兰位置 + R_flange·(dx, dy, 0)，
+  (dx, dy) 即 ToolHead.camera_to_suction_dx/dy（相机光心相对吸盘中心的法兰局部 XY
+  机械偏移，吸盘中心 = 法兰中心 XY 投影）。
+- 相机系取法兰系（X_cam=法兰 X，Y_cam=法兰 Y，Z_cam=法兰 Z）：法兰朝下工作姿态
+  (0,1,0,0) 时 Z_cam（光轴）指向基系 -Z（朝桌面），图像 u 轴对应基系 +X、v 轴对应
+  基系 -Y。图像坐标系约定见 docs/design/coordinate-system.md §2：原点左上，u 右 v 下。
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+from embodied_agent.simulator.entities import ToolHead
+
+# 分辨率（px）
+CAMERA_WIDTH = 1280
+CAMERA_HEIGHT = 960
+# 水平视场角（度）：fx = fy = (W/2) / tan(fov/2) ≈ 1108.5px
+CAMERA_HORIZONTAL_FOV_DEG = 60.0
+# 近裁剪面（米）：任一角点进入该距离内的面片整面剔除（吸起方块贴近镜头时防投影发散）
+NEAR_PLANE_M = 0.01
+
+
+def quaternion_to_rotation_matrix(qw: float, qx: float, qy: float, qz: float) -> np.ndarray:
+    """单位四元数 (qw, qx, qy, qz) → 3×3 旋转矩阵（基系向量 = R @ 局部系向量）。
+
+    注：仓库已有的四元数旋转实现（calibration/placement._rotate_vector、
+    calibration/tool_tip._rotation_matrix）均为 calibration 模块私有符号；
+    simulator 定位为只依赖 robot/pose.py 的基底层，不跨模块 import 私有符号，
+    故在此写最小实现（标准公式，输入须为单位四元数——RobotPose 的协议真值）。
+    """
+    return np.array(
+        [
+            [1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy - qw * qz), 2.0 * (qx * qz + qw * qy)],
+            [2.0 * (qx * qy + qw * qz), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qw * qx)],
+            [2.0 * (qx * qz - qw * qy), 2.0 * (qy * qz + qw * qx), 1.0 - 2.0 * (qx * qx + qy * qy)],
+        ],
+        dtype=np.float64,
+    )
+
+
+@dataclass(frozen=True)
+class CameraView:
+    """一帧的相机外参快照（基坐标系）。"""
+
+    center: tuple[float, float, float]  # 光心（基坐标系，米）
+    rotation: np.ndarray  # 3×3，基系向量 = rotation @ 相机系向量
+
+
+class VirtualCamera:
+    """腕部针孔相机。内参构造时确定；外参随法兰位姿逐帧解算（view_from_toolhead）。"""
+
+    def __init__(
+        self,
+        width: int = CAMERA_WIDTH,
+        height: int = CAMERA_HEIGHT,
+        horizontal_fov_deg: float = CAMERA_HORIZONTAL_FOV_DEG,
+        near_plane: float = NEAR_PLANE_M,
+    ) -> None:
+        self.width = width
+        self.height = height
+        self.fx = (width / 2.0) / math.tan(math.radians(horizontal_fov_deg) / 2.0)
+        self.fy = self.fx
+        self.cx = width / 2.0
+        self.cy = height / 2.0
+        self.near_plane = near_plane
+
+    def view_from_toolhead(self, toolhead: ToolHead) -> CameraView:
+        """由法兰位姿 + 相机安装偏移解算当前帧外参（相机刚性绑定法兰，不吃弹簧压缩）。"""
+        flange = toolhead.flange
+        rotation = quaternion_to_rotation_matrix(flange.qw, flange.qx, flange.qy, flange.qz)
+        offset = rotation @ np.array(
+            [toolhead.camera_to_suction_dx, toolhead.camera_to_suction_dy, 0.0], dtype=np.float64
+        )
+        center = (flange.x + float(offset[0]), flange.y + float(offset[1]), flange.z + float(offset[2]))
+        return CameraView(center=center, rotation=rotation)
+
+    def to_camera(self, view: CameraView, point: tuple[float, float, float]) -> tuple[float, float, float]:
+        """基坐标系点 → 相机系坐标（米）。"""
+        p = view.rotation.T @ (np.asarray(point, dtype=np.float64) - np.asarray(view.center, dtype=np.float64))
+        return (float(p[0]), float(p[1]), float(p[2]))
+
+    def project(self, view: CameraView, point: tuple[float, float, float]) -> tuple[float, float] | None:
+        """基坐标系点 → 像素 (u, v)；点在近裁剪面之后（不可见）返回 None。"""
+        x, y, z = self.to_camera(view, point)
+        if z < self.near_plane:
+            return None
+        return (self.fx * x / z + self.cx, self.fy * y / z + self.cy)

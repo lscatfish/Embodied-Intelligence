@@ -1,6 +1,6 @@
-# simulator/ — 仿真世界模型、坐标骨架与仿真机械臂 TCP 服务
+# simulator/ — 仿真世界模型、渲染器与仿真机械臂 TCP 服务
 
-一句话定位：`entities/spring/world/layout` 是纯 Python、无 I/O、无 asyncio 的世界数据模型（issue #403）；`robot_server` 是建立在其上的 asyncio TCP 服务端（issue #405，全真 AUBO 协议、真运动时长 + 真物理），二者是全量仿真长线分支（sim）的基石，后续渲染器 / Web 面板都建立在它们之上。
+一句话定位：`entities/spring/world/layout` 是纯 Python、无 I/O、无 asyncio 的世界数据模型（issue #403）；`camera/renderer` 是建立在其上的服务端针孔透视渲染器（issue #404，numpy+cv2 出腕部相机图）；`robot_server` 是 asyncio TCP 服务端（issue #405，全真 AUBO 协议、真运动时长 + 真物理）。三者是全量仿真长线分支（sim）的基石，后续视觉 TCP 服务 / Web 面板都建立在它们之上。
 
 ## 文件地图
 
@@ -10,6 +10,8 @@
 - `layout.py` — 默认布局工厂 default_world()（参考真实拍照位反推）
 - `errors.py` — 业务异常：SpringOverCompressionError / WorkRadiusExceededError / EmptyGripperError / GripperBusyError
 - `robot_server.py` — 仿真机械臂 TCP 服务端（issue #405）：与 robot/client.py 全协议兼容（LF 一问一答，MOVEJ/MOVEL/MOVE_REL/ROTATE_REL/DESCEND/ASCEND/GRIP/RELEASE/LIGHT_ON/LIGHT_OFF/GETPOSE/GET_MOTION_PROFILES/STOP）；运动按五档速度表解算时长（线距离/末端速度 与 姿态变化/关节速度 取大者），约 20Hz 步进把插值位姿（位置线性 + 四元数 slerp，模块内最小实现）写入 SimWorld，到位才回 OK；`create_robot_server(world, host, port, time_scale=...)` 工厂，time_scale 为时间加速因子（默认 1.0 = 真机速度）；错误映射：越界→IK_FAIL、弹簧超限→SPRING_OVERTRAVEL、参数→BAD_ARGS、挡位→BAD_SPEED_GEAR；GRIP/RELEASE 幂等（未吸到/空吸盘/已持有都回 OK）
+- `camera.py` — 腕部虚拟相机（issue #404）：针孔内参（1280×960、水平视场角 60°、命名常量可配）+ 法兰安装外参（光心=法兰位置+R_flange·安装偏移，相机系=法兰系，朝下姿态光轴指基系 -Z）+ project/to_camera 投影
+- `renderer.py` — 服务端针孔透视渲染器（issue #404）：SceneRenderer 抽象（预留 WebGL 出图替换）+ PinholeRenderer（面片投影 + warpPerspective 任务卡贴图 + 画家算法 + 侧面平面着色 + 种子化 ±2 噪声）；capture_filename() 真机同款 00_*.jpeg 命名；任务卡贴图按路径读盘是模块内唯一 I/O
 
 ## 坐标约定
 
@@ -29,6 +31,7 @@
 - **锁定**：Workbench.locked 默认 True，防面板误拖；randomize_layout 属整体重摆，不受锁定限制。
 - **种子**：randomize_layout(seed) 用独立 random.Random(seed)，不污染全局、不消费世界微扰流；同种子完全复现，不传种子真随机。散摆做不重叠拒绝采样，空间不足抛 SimulatorError。
 - **snapshot()**：可 JSON 序列化 dict（供面板状态推送与测试断言）；TaskCard 字节图片不内嵌，只给引用说明。
+- **渲染器语义**：方块/槽色用对准 `vision/opencv/detector.py` DEFAULT_THRESHOLDS 色域中段的纯色（台面/背景为 S=0 灰防误检）；被吸起方块顶面高度复用弹簧模型解算（随法兰走，不吃弹簧压缩的相机与吃弹簧的吸盘高度各自正确）；渲染不改变世界状态；同世界同种子 render_jpeg 逐字节一致。
 
 ## 测试
 
