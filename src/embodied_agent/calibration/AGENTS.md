@@ -7,7 +7,8 @@
 - `placement.py` — 放置专用六自由度刚体校正数学（`RigidCorrection`/`apply_correction`/`relative_correction`/`mean_correction`）、样本模型与持久化仓库（启用样本平均、标定指纹绑定）；另承载放置高度偏移标量与迁移审计的持久化（ADR 0013）；四元数/向量旋转原语在 `robot/pose.py`（issue #385 后唯一实现地），本模块只 import 复用
 - `placement_session.py` — `PlacementCorrectionService`：自动抓放→贴近托盘→键盘六轴点动→确认样本的会话编排；ADR 0013 后其 ΔT_mean 不再进入生产热路径，页面降级为调试/兜底工具
 - `placement_migration.py` — ΔT_mean 折算迁移（issue #331，ADR 0013）：swing/twist 分解，roll/pitch 并入垂直度 ΔR、局部 XY 投影为工具推压 forward/left 增量、twist 共轭为世界 yaw 并入共享学习 yaw、Z 提为独立放置高度偏移标量；启动时一次性运行，指纹链保证崩溃安全（迁移中断只导致经验失效，不产生错误施加）
-- `board_pose.py` — 托盘整板位姿估计纯函数（观测六槽 constellation + 锚点 → 刚体变换 M；贪心剔离群 + 多数原则 + 框角交叉验证；不可重建诚实声明 None；issue #273 / ADR 0011）；mod-90 折叠与 4θ 圆均值复用 `robot/pose.py` 共享原语（issue #386）
+- `board_pose.py` — 托盘整板位姿估计纯函数（观测六槽 constellation + 锚点 → 刚体变换 M；贪心剔离群 + 多数原则 + 框角交叉验证；不可重建诚实声明 None；issue #273 / ADR 0011）；`BoardTransform` 施加器单点（issue #388）：`apply_points`/`apply_point_list`/`apply_frame_angles`/`apply_slot` 是 M 施加语义（点集变换、框角 mod-90 折叠、单槽传播 None 保持）的唯一实现地；mod-90 折叠与 4θ 圆均值复用 `robot/pose.py` 共享原语（issue #386）
+- `board_observation.py` — 全板观测编排单点（issue #388）：`observe_board()` 统一「亮灯 → GETPOSE → detect_trays_multi → 已放块 detect_blocks_multi(PURPOSE_TRAY_BLOCK_TOP) → 按先验选槽（槽优先带框角、块中心顶替缺测槽 frame_angle=None）→ 灭灯 try/finally」；`BoardObservation`（pool + trays）类型住在这里；两侧业务差异（颜色集/waypoint/先验查询/placed 清单/证据 scope）全部参数注入，不 import MappingStation
 - `compensation.py` — 放置自动补偿数学（issue #265/#268/#328）：单层共享 yaw 递推（`SharedYawEstimator`，v6/ADR 0013）与共享工具推压经验；`PlaceHeadingFrame` 从最终法兰四元数投影工具 X 水平朝向并提供世界系 XY ↔ 放置朝向系 forward/left 唯一换系；`ToolPushCorrection` 持有工具朝向系 forward/left 补偿并按最终姿态转世界 XY；yaw 误差口径为块-框相对角 `frame_yaw_error_deg`，`transport_rotation_deg` 仅作诊断；`grip_angle_regression` 仍是诊断通道；`wrap_yaw_deviation_deg` 已迁入 `robot/pose.py`（issue #386 后全库唯一实现地），本模块只 import 复用。
 - `compensation_experience.py` — `CompensationExperience`：补偿经验状态管家（issue #308），已发布快照与事务提交的唯一拥有者；六个具名窗口（`record_observation` / `set_activation` / `apply_board_follow` / `record_anchor` / `reset` / `reload`）共享 prepare → persist → publish 流程与同一把提交锁，持久化失败时旧快照继续生效，杜绝学习写盘与页面启停交错的 lost-update
 - `compensation_store.py` — `PlacementCompensationStore` + `ExperienceState`：统一承载单层共享 yaw、共享 `ToolPushEstimator`、板位姿锚点和三种指纹语义；schema v6，v1-v3 旧反馈自动备份清空，v4 旧 XY 禁止猜测迁移但保留板位姿事实，v5 双层 yaw 经 4θ 圆均值合并迁移为单层共享初始值（ADR 0013），工具推压与板跟随状态分离（issue #328）
@@ -23,6 +24,6 @@
 
 - **修正链概念总览**：六层修正机制（Homography/垂直度/尖点/放置校正/补偿经验/板位姿）的分工、施加顺序与失效链见 `docs/calibration/correction-chain.md`；本文件只讲代码文件地图。
 - **补偿经验唯一入口**：补偿经验状态的读写一律经 `CompensationExperience` 具名窗口，任何会话/页面不得绕过管家直接拆 `ExperienceState` 字段（issue #308）。
-- **板位姿裁决归属**：本模块只提供整板位姿估计纯函数；任务二的触发/裁决/提交顺序归 `agent/workspace.py` 的 `AssemblyWorkspace` 与 `agent/tasks/board_follow.py`（issue #311 / ADR 0011）。
+- **板位姿裁决归属**：本模块提供整板位姿估计纯函数（board_pose.py）、M 施加器与全板观测编排（board_observation.py）单点；任务二的触发/裁决/提交顺序归 `agent/workspace.py` 的 `AssemblyWorkspace` 与 `agent/tasks/board_follow.py`（issue #311 / ADR 0011）；锚点更新语义（观测优先、缺测传播决策、累计真实转角不折叠）归 `compensation_store.py` 的 `ExperienceState.with_board_follow`。
 - **视觉消费口径**：复检/落槽测量统一走 `VisionService.measure_placement`（双帧复核 + 最近点 + 槽位容差），会话不自行解算（issue #310）。
 - **持久化位置**：样本、经验、校正文件统一落 `runtime_config/calibration/`。
