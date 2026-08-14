@@ -79,7 +79,7 @@ class TestDisambiguateMultipleCandidatesUsesHint:
         obj_near = _vm_obj(100.0, 0.0)
         obj_far = _vm_obj(300.0, 0.0)
         mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="RED", objects=[obj_far, obj_near]))
-        # 建图提示：B_红 在 (0.1, 0.0) 附近
+        # 建图提示：B_RED 在 (0.1, 0.0) 附近
         world.record_mapping(WorkspaceObject.block("红"), (0.1, 0.0))
 
         result = await vision_service.find_block_detailed(

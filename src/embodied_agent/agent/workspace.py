@@ -50,7 +50,7 @@ _KIND_PREFIX = {"block": "B", "tray": "T"}
 
 @dataclass(frozen=True)
 class WorkspaceObject:
-    """台面对象身份:种类 + 颜色(中文)。取代 "B_红"/"T_黄" 魔法字符串的外部流通。"""
+    """台面对象身份:种类 + 颜色(中文领域语言)。取代 "B_红"/"T_黄" 魔法字符串的外部流通。"""
 
     kind: Literal["block", "tray"]
     color: str  # 中文色(领域语言)
@@ -64,14 +64,10 @@ class WorkspaceObject:
         return cls(kind="tray", color=color)
 
     @property
-    def _key(self) -> str:
-        return f"{_KIND_PREFIX[self.kind]}_{self.color}"
-
-    @property
     def constellation_key(self) -> str:
-        """英文缝键("T_RED" 式):constellation/补偿路由/样本落盘跨层契约的唯一生产者(issue #390)。
+        """英文缝键("T_RED" 式):建图内存键与 constellation/补偿路由/样本落盘跨层契约的唯一生产者(issue #390)。
 
-        与私有 _key(中文内部键)同形不同语;颜色经 to_en 归一(中/英输入均可,输出逐位稳定)。
+        颜色经 to_en 归一(中/英输入均可,输出逐位稳定);中文只留在展示/语音层。
         """
         return f"{_KIND_PREFIX[self.kind]}_{to_en(self.color)}"
 
@@ -137,7 +133,7 @@ class AssemblyWorkspace:
         # 已确认放置的 方块色 -> 托盘色（全板观测的仅中心观测点来源，ADR 0013）；
         # 复检 FAILED 的不记录（放置位置未知）
         self._placed_confirmed: dict[str, str] = {}
-        # 建图先验:内部键 "B_红"/"T_黄" -> 平均基坐标
+        # 建图先验:英文缝键 "T_RED" 式(WorkspaceObject.constellation_key) -> 平均基坐标
         self._mapped: dict[str, tuple[float, float]] = {}
         # 建图框角建档(issue #273):仅 T_ 槽位(刚性整板)记录,纯旋转移动的触发信号;
         # B_ 块每局随机摆放,角度无建档意义
@@ -200,11 +196,11 @@ class AssemblyWorkspace:
         self, obj: WorkspaceObject, base_xy: tuple[float, float], *, frame_angle_deg: float | None = None
     ) -> None:
         """写入建图平均位置。框角建档可选(仅 T_ 槽位有意义)。"""
-        self._mapped[obj._key] = base_xy
+        self._mapped[obj.constellation_key] = base_xy
         if frame_angle_deg is None:
-            self._mapped_frame_angles.pop(obj._key, None)
+            self._mapped_frame_angles.pop(obj.constellation_key, None)
         else:
-            self._mapped_frame_angles[obj._key] = frame_angle_deg
+            self._mapped_frame_angles[obj.constellation_key] = frame_angle_deg
 
     def mapped_count(self) -> int:
         """建图先验条数(建图完成日志口径)。"""
@@ -212,23 +208,20 @@ class AssemblyWorkspace:
 
     def prior_positions(self, obj: WorkspaceObject) -> tuple[tuple[float, float], ...]:
         """先验位置清单(清单语义里程碑预留形状;现行实现恰为 0 或 1 个)。"""
-        xy = self._mapped.get(obj._key)
+        xy = self._mapped.get(obj.constellation_key)
         return (xy,) if xy is not None else ()
 
     def prior_frame_angle(self, obj: WorkspaceObject) -> float | None:
         """建图框角建档值(mod 90 折叠规范角,度);未建档返回 None。"""
-        return self._mapped_frame_angles.get(obj._key)
+        return self._mapped_frame_angles.get(obj.constellation_key)
 
     def tray_constellation(self) -> dict[str, SlotObservation]:
         """T_ 槽位建图先验 → constellation(英文键 SlotObservation,board_pose seam 口径)。"""
-        constellation = {}
-        for key, xy in self._mapped.items():
-            if not key.startswith("T_"):
-                continue
-            constellation[WorkspaceObject.tray(key.removeprefix("T_")).constellation_key] = SlotObservation(
-                x_m=xy[0], y_m=xy[1], frame_angle_deg=self._mapped_frame_angles.get(key)
-            )
-        return constellation
+        return {
+            key: SlotObservation(x_m=xy[0], y_m=xy[1], frame_angle_deg=self._mapped_frame_angles.get(key))
+            for key, xy in self._mapped.items()
+            if key.startswith("T_")
+        }
 
     # ─── 场景 4:板跟随裁决 ───
 

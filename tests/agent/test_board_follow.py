@@ -20,6 +20,7 @@ from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
 from embodied_agent.agent.workspace import AssemblyWorkspace, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import SelectionCandidate, VisionSelectionResult
 
@@ -34,14 +35,14 @@ from test_assembly_step_order import (  # noqa: E402
     make_motion,
 )
 
-# 六槽整板建图先验：2 行 × 3 列，槽距 85mm，框角建档 5°
+# 六槽整板建图先验：2 行 × 3 列，槽距 85mm，框角建档 5°（英文缝键，workspace 内部口径）
 _TRAY_PRIORS = {
-    "T_红": (0.30, 0.40),
-    "T_橙": (0.385, 0.40),
-    "T_黄": (0.47, 0.40),
-    "T_绿": (0.30, 0.485),
-    "T_蓝": (0.385, 0.485),
-    "T_紫": (0.47, 0.485),
+    "T_RED": (0.30, 0.40),
+    "T_ORANGE": (0.385, 0.40),
+    "T_YELLOW": (0.47, 0.40),
+    "T_GREEN": (0.30, 0.485),
+    "T_BLUE": (0.385, 0.485),
+    "T_PURPLE": (0.47, 0.485),
 }
 _FRAME_ANGLE = 5.0
 
@@ -96,7 +97,7 @@ def _tray(color: str, x: float, y: float, angle: float = _FRAME_ANGLE) -> TrayOb
 def _board_at(*, dx: float = 0.0, dy: float = 0.0, angle: float = _FRAME_ANGLE) -> dict[str, list[TrayObject]]:
     """全板观测：六槽位于 先验 + (dx, dy) 处（平移场景）。键为中文色（检测口径）。"""
     return {
-        key.removeprefix("T_"): [_tray(key.removeprefix("T_"), xy[0] + dx, xy[1] + dy, angle)]
+        to_zh(key.removeprefix("T_")): [_tray(to_zh(key.removeprefix("T_")), xy[0] + dx, xy[1] + dy, angle)]
         for key, xy in _TRAY_PRIORS.items()
     }
 
@@ -109,7 +110,7 @@ def _board_rotated(rotation_deg: float) -> dict[str, list[TrayObject]]:
     cos_t, sin_t = math.cos(theta), math.sin(theta)
     board = {}
     for key, (x, y) in _TRAY_PRIORS.items():
-        color = key.removeprefix("T_")
+        color = to_zh(key.removeprefix("T_"))
         rx, ry = x - cx, y - cy
         board[color] = [
             _tray(color, cx + rx * cos_t - ry * sin_t, cy + rx * sin_t + ry * cos_t, _FRAME_ANGLE + rotation_deg)
@@ -134,7 +135,9 @@ def _make_ctx(*, tray, candidates=None, board=None, blocks=None, placed_ok=True,
     ctx.compensation = compensation
     ctx.workspace = AssemblyWorkspace(compensation, log=ctx.log)
     for key, xy in _TRAY_PRIORS.items():
-        ctx.workspace.record_mapping(WorkspaceObject.tray(key.removeprefix("T_")), xy, frame_angle_deg=_FRAME_ANGLE)
+        ctx.workspace.record_mapping(
+            WorkspaceObject.tray(to_zh(key.removeprefix("T_"))), xy, frame_angle_deg=_FRAME_ANGLE
+        )
     ctx.board_follow = BoardPoseFollower(ctx)
     return ctx, compensation
 
@@ -233,7 +236,7 @@ class TestFrameAngleTrigger:
     @pytest.mark.asyncio
     async def test_frame_angle_jump_triggers_follow(self):
         """纯旋转（板绕心转 4°，槽位偏移 ~7mm < 25mm 位置触发器失明）：框角跳变触发跟随。"""
-        x, y = _slot_rotated("T_黄", 4.0)
+        x, y = _slot_rotated("T_YELLOW", 4.0)
         tray = _tray("黄", x, y, angle=_FRAME_ANGLE + 4.0)
         ctx, compensation = _make_ctx(tray=tray, board=_board_rotated(4.0))
 
@@ -273,9 +276,7 @@ class TestGameStartAlignment:
         from embodied_agent.calibration.board_pose import SlotObservation
 
         return {
-            WorkspaceObject.tray(key.removeprefix("T_")).constellation_key: SlotObservation(
-                x_m=xy[0] + dx, y_m=xy[1], frame_angle_deg=_FRAME_ANGLE
-            )
+            key: SlotObservation(x_m=xy[0] + dx, y_m=xy[1], frame_angle_deg=_FRAME_ANGLE)
             for key, xy in _TRAY_PRIORS.items()
         }
 
@@ -357,7 +358,7 @@ class TestPlacedBlockObservation:
         """绿槽被已放红块遮挡缺测：块中心（frame_angle=None）顶替该槽观测点，M 仍可重建。"""
         tray = _tray("黄", 0.47 + 0.03, 0.40)
         board = {color: objects for color, objects in _board_at(dx=0.03).items() if color != "绿"}
-        green_x, green_y = _TRAY_PRIORS["T_绿"]
+        green_x, green_y = _TRAY_PRIORS["T_GREEN"]
         blocks = {
             "红": [BlockObject(x=green_x + 0.03, y=green_y, z=0.10, angle=44.0, color="红", capture_pose=TARGET_POSE)]
         }
@@ -376,7 +377,7 @@ class TestPlacedBlockObservation:
     async def test_placed_exclusions_follow_board_transform(self):
         """排除集随 M 变换（issue #331 bug 修复）：板平移后已放块排除圆心指向新位置。"""
         tray = _tray("黄", 0.47 + 0.03, 0.40)
-        green_x, green_y = _TRAY_PRIORS["T_绿"]
+        green_x, green_y = _TRAY_PRIORS["T_GREEN"]
         ctx, compensation = _make_ctx(tray=tray, board=_board_at(dx=0.03))
         ctx.workspace.record_placement("红", "绿", (green_x, green_y), confirmed=True)
 

@@ -189,10 +189,10 @@ class TestBoardTransformApply:
         assert self._M.apply_points({}) == {}
 
     def test_apply_points_key_agnostic(self):
-        """键语义无关：中文内部键原样保留，值与 apply_point 逐点一致。"""
-        points = {"T_红": (0.30, 0.40), "T_YELLOW": (0.47, 0.40)}
+        """键语义无关：英文缝键原样保留，值与 apply_point 逐点一致。"""
+        points = {"T_RED": (0.30, 0.40), "T_YELLOW": (0.47, 0.40)}
         applied = self._M.apply_points(points)
-        assert set(applied) == {"T_红", "T_YELLOW"}
+        assert set(applied) == {"T_RED", "T_YELLOW"}
         for key, (x_m, y_m) in points.items():
             assert applied[key] == pytest.approx(self._M.apply_point(x_m, y_m), abs=1e-12)
 
