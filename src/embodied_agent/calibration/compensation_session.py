@@ -27,6 +27,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 
+from embodied_agent.calibration.board_observation import observe_board
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation, estimate_board_transform
 from embodied_agent.calibration.compensation import (
     REGRESSION_MIN_SAMPLES,
@@ -39,7 +40,7 @@ from embodied_agent.calibration.compensation import (
 )
 from embodied_agent.calibration.compensation_experience import CompensationExperience
 from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
-from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, HomographyCatalog
+from embodied_agent.calibration.homography_catalog import HomographyCatalog
 from embodied_agent.calibration.placement import resolve_layer_fingerprints
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
@@ -284,12 +285,10 @@ class PlacementCompensationService:
         # 由 M 传播）归 ExperienceState.with_board_follow 单点拥有
         await self._experience.record_anchor(self._anchor_slots)
         new_state = await self._experience.apply_board_follow(transform, observed)
-        self._tray_references = {key: transform.apply_point(x, y) for key, (x, y) in self._tray_references.items()}
-        self._tray_frame_angles = {
-            key: wrap_yaw_deviation_deg(angle + transform.rotation_deg)
-            for key, angle in self._tray_frame_angles.items()
-        }
-        self._session_placed = [transform.apply_point(x, y) for x, y in self._session_placed]
+        # 会话内存基线随 M 更新（施加数学归 BoardTransform 施加器单点，issue #388）
+        self._tray_references = transform.apply_points(self._tray_references)
+        self._tray_frame_angles = transform.apply_frame_angles(self._tray_frame_angles)
+        self._session_placed = transform.apply_point_list(self._session_placed)
         if new_state.board_anchor is not None:
             self._anchor_slots = dict(new_state.board_anchor)
         self._log(
@@ -303,52 +302,28 @@ class PlacementCompensationService:
     async def _observe_board_in_session(self) -> dict[str, SlotObservation]:
         """会话内全板观测（ADR 0013）：空槽带框角；本轮已放块仅中心进 constellation。
 
-        块随板平动粘连但可能不随板转动，块角度不可用；槽被块遮挡缺测时块中心顶替
-        该槽的观测点（键 = 其所坐槽位）。槽观测优先（带框角）。
+        编排本体在 calibration/board_observation.py（issue #388 单点化）；会话差异面
+        在此注入：颜色集取会话在用的槽/块英文色去重（与 _anchor_slots 键口径一致）、
+        waypoint 固定 TARGET_WAYPOINT、先验查询走会话锚点、已放块清单取
+        _session_placed_map（复检失败也计入）、无证据 stage 包装。
         """
-        await self._robot.light(True)
-        try:
-            pose = await self._robot.get_pose()
-            # 颜色集合取会话在用的块/槽色（与 _anchor_slots 的键口径一致）
-            colors = list(dict.fromkeys([*self._session.tray_colors, *self._session.block_colors]))
-            found = await self._vision.detect_trays_multi(colors, pose, waypoint=TARGET_WAYPOINT)
-            placed = self._session_placed_map
-            blocks = (
-                await self._vision.detect_blocks_multi(
-                    list(placed), pose, waypoint=TARGET_WAYPOINT, purpose=PURPOSE_TRAY_BLOCK_TOP
-                )
-                if placed
-                else {}
-            )
-        finally:
-            await self._robot.light(False)
-        observed: dict[str, SlotObservation] = {}
-        for color in colors:
-            objects = found.get(color) or []
-            if not objects:
-                continue
-            key = f"T_{color}"
-            priors = self._anchor_slots.get(key)
-            chosen = (
-                min(objects, key=lambda obj: math.hypot(obj.x - priors.x_m, obj.y - priors.y_m))
-                if priors is not None
-                else objects[0]
-            )
-            observed[key] = SlotObservation(x_m=chosen.x, y_m=chosen.y, frame_angle_deg=chosen.angle)
-        for block_color, tray_key in placed.items():
-            if tray_key in observed:
-                continue  # 槽观测优先（带框角）
-            objects = blocks.get(block_color) or []
-            if not objects:
-                continue
-            priors = self._anchor_slots.get(tray_key)
-            chosen = (
-                min(objects, key=lambda obj: math.hypot(obj.x - priors.x_m, obj.y - priors.y_m))
-                if priors is not None
-                else objects[0]
-            )
-            observed[tray_key] = SlotObservation(x_m=chosen.x, y_m=chosen.y, frame_angle_deg=None)
-        return observed
+        colors = list(dict.fromkeys([*self._session.tray_colors, *self._session.block_colors]))
+        observation = await observe_board(
+            robot=self._robot,
+            vision=self._vision,
+            colors=colors,
+            waypoint=TARGET_WAYPOINT,
+            slot_prior=self._anchor_prior,
+            placed=[
+                (block_color, tray_key.removeprefix("T_")) for block_color, tray_key in self._session_placed_map.items()
+            ],
+        )
+        return observation.pool
+
+    def _anchor_prior(self, slot_key: str) -> tuple[float, float] | None:
+        """槽键（"T_<EN>"）→ 会话锚点先验 (x, y)；无锚点返回 None（观测方取首个候选）。"""
+        slot = self._anchor_slots.get(slot_key)
+        return None if slot is None else (slot.x_m, slot.y_m)
 
     async def set_layers(
         self,
