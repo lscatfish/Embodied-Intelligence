@@ -165,19 +165,15 @@ class ExperienceState:
 
         锚点更新（ADR 0013 仅中心观测配套）：观测到的槽用新鲜观测；被已放块遮挡
         缺测的槽由 M 从旧锚点传播——刚性板上传播与直接测量同效，锚点始终保持完整。
+        传播/折叠数学归 BoardTransform 施加器单点（issue #388）；观测优先合并、
+        缺测传播决策与 board_yaw_offset_deg 累计（真实转角不折叠）留在本方法。
         """
         new_anchor: dict[str, SlotObservation] = {}
         for key, slot in (self.board_anchor or {}).items():
             if key in observed_anchor:
                 new_anchor[key] = observed_anchor[key]
                 continue
-            x_m, y_m = transform.apply_point(slot.x_m, slot.y_m)
-            angle = (
-                None
-                if slot.frame_angle_deg is None
-                else wrap_yaw_deviation_deg(slot.frame_angle_deg + transform.rotation_deg)
-            )
-            new_anchor[key] = SlotObservation(x_m=x_m, y_m=y_m, frame_angle_deg=angle)
+            new_anchor[key] = transform.apply_slot(slot)
         for key, slot in observed_anchor.items():
             new_anchor.setdefault(key, slot)
         return replace(

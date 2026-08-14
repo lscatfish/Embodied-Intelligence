@@ -348,16 +348,17 @@ class AssemblyWorkspace:
         平动粘连，排除集不随 M 会指向旧位置、消歧防线错位。错层滑动（块未随板）由
         全板观测的离群剔除检出，不走本路径。
         只能经 commit_board_follow 在补偿持久化成功后调用(提交顺序,issue #311)。
+        施加数学归 BoardTransform 施加器单点（issue #388）。
         """
-        for key in [key for key in self._mapped if key.startswith("T_")]:
-            new_xy = transform.apply_point(*self._mapped[key])
-            angle = self._mapped_frame_angles.get(key)
-            self._mapped[key] = new_xy
-            if angle is None:
-                self._mapped_frame_angles.pop(key, None)
-            else:
-                self._mapped_frame_angles[key] = wrap_yaw_deviation_deg(angle + transform.rotation_deg)
-        self._placed_positions = [transform.apply_point(x, y) for x, y in self._placed_positions]
+        tray_keys = [key for key in self._mapped if key.startswith("T_")]
+        self._mapped.update(transform.apply_points({key: self._mapped[key] for key in tray_keys}))
+        # 框角仅 T_ 槽位有建档：已建档槽随真实 Δθ 折叠更新,未建档槽不补写
+        self._mapped_frame_angles.update(
+            transform.apply_frame_angles(
+                {key: self._mapped_frame_angles[key] for key in tray_keys if key in self._mapped_frame_angles}
+            )
+        )
+        self._placed_positions = transform.apply_point_list(self._placed_positions)
 
     @staticmethod
     def _is_significant(transform: BoardTransform) -> bool:
