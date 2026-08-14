@@ -146,7 +146,6 @@ async def _run(args: argparse.Namespace) -> int:
     from embodied_agent.robot.service import RobotService
     from embodied_agent.robot.waypoint import WaypointManager
     from embodied_agent.runtime_config import prepare_runtime_config
-    from embodied_agent.transform.coordinate import CoordinateTransform
     from embodied_agent.vision.colors import to_en
     from embodied_agent.vision.opencv.backend import CalibrationNotReadyError, OpenCVDetectBackend
     from embodied_agent.vision.opencv.detection_service import DetectionService
@@ -182,7 +181,7 @@ async def _run(args: argparse.Namespace) -> int:
         )
     )
     config.waypoint_file = str(runtime_paths.waypoints)
-    robot = RobotService(robot_client, WaypointManager(config.waypoint_file), config, CoordinateTransform(config))
+    robot = RobotService(robot_client, WaypointManager(config.waypoint_file), config)
     backend = OpenCVDetectBackend.load_all(
         HomographyCatalog(), image_dir=config.image_dir, vm_client=vm_client, detection=DetectionService()
     )

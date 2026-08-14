@@ -371,7 +371,6 @@ def serve() -> None:
     from embodied_agent.runtime_config import prepare_runtime_config
     from embodied_agent.speech.announcer import Announcer
     from embodied_agent.speech.client import SpeechClient
-    from embodied_agent.transform.coordinate import CoordinateTransform
     from embodied_agent.vision.protocol import create_protocol
     from embodied_agent.vision.service import VisionService
     from embodied_agent.vision.vm_client import VmClient
@@ -418,9 +417,6 @@ def serve() -> None:
     # 播报唯一入口（issue #340）：业务播报全部经 Announcer 串行发出；client 只保留输入侧
     announcer = Announcer(speech_client)
 
-    # 服务对象（高阶方法封装）
-    transform = CoordinateTransform(config)
-
     # 色块检测服务：全局单例（不依赖 Agent 生命周期），OpenCV 后端与 GUI 路由
     # 共用同一实例 → 颜色档案存储随之单例，标定写盘与检测读取缓存天然一致（issue #94）
     from embodied_agent.vision.opencv.detection_service import DetectionService
@@ -448,13 +444,13 @@ def serve() -> None:
     else:
         from embodied_agent.vision.vm_adapter import VmDetectAdapter
 
-        # VM 适配器与 RobotService 共享同一 transform：前者解算绝对坐标，后者合成位姿
-        backend = VmDetectAdapter(vm_client, transform)
+        # VM 适配器按拍照位姿 + 偏移 + 相机→吸盘平移直接解算绝对坐标（issue #424 内联）
+        backend = VmDetectAdapter(vm_client, config)
 
     vision_service = VisionService(vm_client, backend, logger=gui.logger, image_presentation=gui.task_images)
     if config.vision_backend == "opencv":
         backend.set_capture_observer(vision_service.on_image_captured)
-    robot_service = RobotService(robot_client, gui.waypoints, config, transform, logger=gui.logger)
+    robot_service = RobotService(robot_client, gui.waypoints, config, logger=gui.logger)
 
     # 配置事务管家（issue #309）：设置页/语音切换/debug 软限位共享同一提交语义
     from embodied_agent.config_committer import ConfigCommitter

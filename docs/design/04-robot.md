@@ -264,7 +264,7 @@ class RobotService:
     """机械臂服务。任务对象只调这里的方法，不关心原子命令细节。"""
 
     def __init__(self, client: RobotClient, waypoints: WaypointManager,
-                 config: AppConfig, transform: CoordinateTransform, logger=None):
+                 config: AppConfig, logger=None):
         ...
 
     @property

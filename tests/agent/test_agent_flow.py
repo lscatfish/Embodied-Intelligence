@@ -24,7 +24,6 @@ from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.speed import SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.speech.announcer import Announcer
-from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.colors import ZH_TO_EN, to_en, to_zh
 from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
 from embodied_agent.vision.service import VisionService
@@ -232,7 +231,6 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
     vm._image_path = str(image)
     robot_client = MockRobotClient(vm=vm, move_delay=move_delay)
     workspace = AssemblyWorkspace(FakeCompensation())
-    transform = CoordinateTransform(config)
 
     waypoints = WaypointManager(str(tmp_path / "waypoints.json"))
     # 物块区/托盘区拍照位分开（区域由拍照位决定）：源区 y<0，目标区 y>0
@@ -241,8 +239,8 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
     waypoints.set("source_area_obs", RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
     waypoints.set("target_area_obs", RobotPose(x=0.3, y=0.4, z=0.15, qw=1.0))
 
-    backend = VmDetectAdapter(vm, transform)
-    robot_service = RobotService(robot_client, waypoints, config, transform)
+    backend = VmDetectAdapter(vm, config)
+    robot_service = RobotService(robot_client, waypoints, config)
     speech = MockSpeech()
     ctx = AgentContext(
         config=config,
@@ -389,7 +387,7 @@ class TestAssemblyTask:
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         no_block_vm = NoBlockVm()
         no_block_vm._image_path = vm._image_path
-        ctx.vision = VisionService(no_block_vm, VmDetectAdapter(no_block_vm, CoordinateTransform(ctx.config)))
+        ctx.vision = VisionService(no_block_vm, VmDetectAdapter(no_block_vm, ctx.config))
         robot._vm = no_block_vm  # 区域翻转同步到新 VM
         runner = AssemblyTaskRunner(ctx)
         assert await runner.start() is True
@@ -411,7 +409,7 @@ class TestAssemblyTask:
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         no_tray_vm = NoTrayVm()
         no_tray_vm._image_path = vm._image_path
-        ctx.vision = VisionService(no_tray_vm, VmDetectAdapter(no_tray_vm, CoordinateTransform(ctx.config)))
+        ctx.vision = VisionService(no_tray_vm, VmDetectAdapter(no_tray_vm, ctx.config))
         robot._vm = no_tray_vm
         runner = AssemblyTaskRunner(ctx)
         assert await runner.start() is True
@@ -458,7 +456,7 @@ class TestAssemblyTask:
         # 替换为宽间距 VM，避免消歧阈值边界问题
         six_vm = SixBlockVm()
         six_vm._image_path = vm._image_path
-        ctx.vision = VisionService(six_vm, VmDetectAdapter(six_vm, CoordinateTransform(ctx.config)))
+        ctx.vision = VisionService(six_vm, VmDetectAdapter(six_vm, ctx.config))
         robot._vm = six_vm  # release() 时同步 tray_covered 状态
 
         runner = AssemblyTaskRunner(ctx)
@@ -529,7 +527,7 @@ class TestDisambiguation:
                 )
 
         two_red_vm = TwoRedVm()
-        ctx.vision = VisionService(two_red_vm, VmDetectAdapter(two_red_vm, CoordinateTransform(ctx.config)))
+        ctx.vision = VisionService(two_red_vm, VmDetectAdapter(two_red_vm, ctx.config))
         result = await ctx.vision.find_tray_detailed(
             "红", pose, waypoint="target_area_obs", exclude_near=list(ctx.workspace.placed_exclusions())
         )

@@ -40,10 +40,10 @@
 
 - VM 输出：`(x_mm, y_mm)` 相对于相机自身原点（光轴中心）。
 - 物体对象 `VisionObject` 携带 `capture_pose`：检测瞬间的机器人位姿，后续坐标解算依赖它。
-- 坐标转换由 `embodied_agent.transform.coordinate.CoordinateTransform` 完成：
-  - `camera_to_robot(x, y, pose) -> (x_m, y_m, z_m)`：相机坐标 → 机器人基坐标。
-  - `compute_pick_target(block, pose) -> RobotPose`：方块 → 吸取位姿（基坐标 + Rz 匹配角度）。
-  - `compute_place_target(tray, pose) -> RobotPose`：托盘 → 放置位姿（基坐标 + 保持拍照位姿态）。
+- 相机系 mm → 基坐标米的转换由 `VmDetectAdapter.detect` 内联完成（issue #424：原
+  `transform/coordinate.py` 三行算术内联，包退役）：
+  - `target = capture_pose.xy + (x_mm, y_mm)/1000 + camera_to_suction_dx/dy`，Z = `work_z`。
+  - 吸取/放置位姿合成（`compute_pick_target` / `compute_place_target`）在 `RobotService`。
 - **消歧/占用比较全部在机器人基坐标系进行**：不同拍照位姿下的相机坐标不能直接比较。
 
 ## 数据模型
@@ -436,7 +436,7 @@ src/embodied_agent/vision/
 ├── protocol.py             # VmProtocolV2（协议 V2.0 请求构造与响应解析）
 ├── models.py               # VisionObject / BlockObject / TrayObject / DetectResult
 ├── colors.py               # ZH_TO_EN 映射与 to_en / to_zh
-├── transformer.py          # CoordinateTransformer（旧预留文件，现役用 transform/coordinate.py）
+├── vm_adapter.py           # VmDetectAdapter（VM 检测 + 相机→基坐标内联解算，issue #424）
 └── opencv/
     ├── backend.py          # OpenCVDetectBackend（CAPTURE+DetectionService+标定目录快照+位移补偿）
     ├── detection_service.py # DetectionService：色块检测统一入口 + SearchPolicy
