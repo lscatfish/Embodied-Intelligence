@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from embodied_agent.calibration.homography_catalog import HomographyCatalog
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.api.agent import create_agent_router
 from embodied_agent.gui.api.calibration import create_calibration_router
@@ -25,7 +26,7 @@ def create_router(
     config: AppConfig,
     calibration=None,
     *,
-    homography_dir: str | None = None,
+    catalog: HomographyCatalog | None = None,
     robot=None,
     image_dir: str | None = None,
     detection=None,
@@ -34,11 +35,17 @@ def create_router(
     placement_compensation=None,
     verticality=None,
 ) -> APIRouter:
-    """创建完整 REST 路由；公开 interface 与拆分前保持一致。"""
+    """创建完整 REST 路由；公开 interface 与拆分前保持一致。
+
+    catalog（issue #401 实例归一）：生产 cli 必注入组合根唯一实例；未注入时退化为
+    无订阅者的默认实例（测试与独立用法），不承担任何「写入即通知」布线。
+    """
     if detection is None:
         from embodied_agent.vision.opencv.detection_service import DetectionService
 
         detection = DetectionService()
+    if catalog is None:
+        catalog = HomographyCatalog()
 
     router = APIRouter(prefix="/api")
     router.include_router(create_agent_router(gui, config))
@@ -53,11 +60,10 @@ def create_router(
         create_homography_router(
             gui,
             config,
-            homography_dir=homography_dir,
+            catalog=catalog,
             robot=robot,
             detection=detection,
             motion=motion,
-            placement_correction=placement_correction,
             tool_tip_reader=verticality.current_tool_tip if verticality is not None else None,
         )
     )
