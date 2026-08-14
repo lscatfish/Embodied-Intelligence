@@ -108,15 +108,12 @@ class RobotService:
         return await self._client.rotate_rel(droll, dpitch, dyaw, speed_gear)
 
     @logged("robot")
-    async def get_pose(self) -> RobotPose:
-        """当前末端位姿。"""
-        return await self._client.get_pose()
+    async def get_pose(self, *, logged: bool = True) -> RobotPose:
+        """当前末端位姿。
 
-    async def read_pose(self) -> RobotPose:
-        """当前末端位姿（静默：供调试页高频轮询，不打业务日志）。
-
-        与 get_pose 同一 wire 调用，但不经 @logged--业务流程用 get_pose（Web 可见），
-        调试轮询用 read_pose（静默），避免 250ms 轮询把 info 当心跳刷屏 Web。
+        logged=False 静默执行（不打业务日志）：供调试页 250ms 高频轮询，
+        避免把 info 当心跳刷屏 Web；业务流程缺省打日志（Web 可见，issue #424 合并
+        原 read_pose，同一 wire 调用、刷屏防护语义保留）。
         """
         return await self._client.get_pose()
 
