@@ -6,11 +6,21 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 import pytest_asyncio
 
 from embodied_agent.net.tcp_line_client import TcpLineClient
+
+
+def _expire_cooldown(client: TcpLineClient) -> None:
+    """拨回失败时刻越过冷却期（可拨时钟），替代真实 sleep 等冷却过期。
+
+    只改测试侧已记录的失败时刻，不触碰超时/冷却语义本身（ADR 0016）。
+    """
+    assert client._connect_failed_at is not None  # 前置：已有一次真实失败进冷却
+    client._connect_failed_at = time.monotonic() - client._CONNECT_COOLDOWN_S - 0.01
 
 
 class _EchoLineClient(TcpLineClient):
@@ -172,7 +182,7 @@ class TestConnectCooldown:
         with pytest.raises(ConnectionError):
             await client._open()
 
-        await asyncio.sleep(0.35)  # 越过 0.3s 冷却
+        _expire_cooldown(client)  # 越过冷却
         with pytest.raises(ConnectionError) as exc_info:
             await client._open()
         assert "冷却中" not in str(exc_info.value)  # 真连被拒，非冷却拦截
@@ -228,7 +238,7 @@ class TestConnectCooldown:
 
         server, _ = await _start_echo(lambda line: "PONG", port)
         try:
-            await asyncio.sleep(0.35)  # 越过冷却
+            _expire_cooldown(client)  # 越过冷却
             await client._open()
             assert client.is_connected
             assert client._connect_failed_at is None  # 冷却已清
@@ -454,7 +464,7 @@ class TestConnectionStateMachine:
         assert client.state == "disconnected"
 
     @pytest.mark.asyncio
-    async def test_half_open_probe_after_cooldown_expires(self, monkeypatch):
+    async def test_half_open_probe_after_cooldown_expires(self, monkeypatch, wait_until):
         """冷却过期后的首次真连进入 half_open；终止关闭后可再建连（不背旧冷却）。"""
         probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
         port = probe.sockets[0].getsockname()[1]
@@ -466,7 +476,7 @@ class TestConnectionStateMachine:
             await client._open()
         assert client.state == "cooldown"
 
-        await asyncio.sleep(0.35)  # 越过 0.3s 冷却
+        _expire_cooldown(client)  # 越过冷却
         hang = asyncio.Event()
 
         async def _hanging_open_connection(*_args, **_kwargs):
@@ -474,8 +484,7 @@ class TestConnectionStateMachine:
 
         monkeypatch.setattr(asyncio, "open_connection", _hanging_open_connection)
         opening = asyncio.create_task(client._open())
-        await asyncio.sleep(0.05)
-        assert client.state == "half_open"  # 冷却过期后的真连 = 半开探测
+        await wait_until(lambda: client.state == "half_open")  # 等真连任务进入半开探测
 
         await client.close()  # 终止关闭打断半开建连
         with pytest.raises(asyncio.CancelledError):
