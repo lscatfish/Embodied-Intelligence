@@ -18,14 +18,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from embodied_agent.calibration.placement import PlacementCorrectionStore, RigidCorrection
+from embodied_agent.calibration.placement import PlacementCorrectionStore, PlacementSample, RigidCorrection
 from embodied_agent.calibration.placement_session import (
     ABNORMAL_TRANSLATION_M,
     MOTION_ROTATION_LIMIT_DEG,
     MOTION_TRANSLATION_LIMIT_M,
     PlacementCorrectionError,
     PlacementCorrectionService,
+    PlacementSession,
     PlacementStage,
+    build_session_view,
+    build_status_view,
 )
 from embodied_agent.config import AppConfig
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
@@ -714,6 +717,101 @@ class TestCorrectionSnapshot:
         # refresh 后才看到新值
         harness.service.refresh_current_correction()
         assert harness.service.status_view()["current_correction"]["distance_mm"] == 0.0
+
+
+class TestViewPureFunctions:
+    """build_session_view/build_status_view 纯函数独立单测（issue #423）：不建服务即可组装。"""
+
+    def test_session_view_computes_live_correction_and_boundary(self):
+        approach = RobotPose(x=0.50, y=-0.05, z=0.06)
+        session = PlacementSession(
+            stage=PlacementStage.MANUAL,
+            step="manual",
+            block_color="红",
+            tray_color="黄",
+            held=True,
+            raw_pose=approach,
+            approach_pose=approach,
+            current_pose=replace(approach, x=approach.x + 0.002),
+        )
+        view = build_session_view(
+            session,
+            current_pose=None,
+            cached_correction=RigidCorrection(),
+            cached_effective_corrections=(),
+        )
+        assert view["stage"] == "manual"
+        assert view["held"] is True
+        # 实时校正/手动位移 = 当前位姿对基准的相对校正（2mm 平移，模长与参考系无关）
+        assert view["live_correction"]["distance_mm"] == pytest.approx(2.0)
+        assert view["manual_motion"]["distance_mm"] == pytest.approx(2.0)
+        # 边界余量 = 30mm 会话硬边界 − 已用 2mm
+        assert view["boundary_remaining"]["translation_mm"] == pytest.approx(28.0)
+        assert view["abnormal_now"] is False  # 2mm < 10mm 异常线
+
+    def test_session_view_flags_abnormal_beyond_threshold(self):
+        approach = RobotPose(x=0.50, y=-0.05, z=0.06)
+        session = PlacementSession(
+            raw_pose=approach,
+            approach_pose=approach,
+            current_pose=replace(approach, x=approach.x + 0.02),
+        )
+        view = build_session_view(
+            session, current_pose=None, cached_correction=RigidCorrection(), cached_effective_corrections=()
+        )
+        assert view["abnormal_now"] is True  # 20mm > ABNORMAL_TRANSLATION_M
+
+    def test_idle_session_view_is_identity(self):
+        view = build_session_view(
+            PlacementSession(), current_pose=None, cached_correction=RigidCorrection(), cached_effective_corrections=()
+        )
+        assert view["live_correction"]["distance_mm"] == 0.0
+        assert view["predicted_correction"]["distance_mm"] == 0.0
+        assert view["sample"] is None
+        assert view["boundary_remaining"]["translation_mm"] == pytest.approx(MOTION_TRANSLATION_LIMIT_M * 1000.0)
+
+    def test_status_view_marks_effective_by_fingerprint_match(self):
+        fingerprints = {"source_area_obs": "fp1"}
+        pose = RobotPose(x=0.5, y=0.0, z=0.06)
+        matched = PlacementSample.create(
+            block_color="红",
+            tray_color="黄",
+            layer_fingerprints=fingerprints,
+            raw_pose=pose,
+            approach_pose=pose,
+            actual_pose=pose,
+            correction=RigidCorrection(),
+            abnormal=False,
+            active=True,
+            evidence={},
+        )
+        stale = PlacementSample.create(
+            block_color="红",
+            tray_color="蓝",
+            layer_fingerprints={"source_area_obs": "fp_old"},
+            raw_pose=pose,
+            approach_pose=pose,
+            actual_pose=pose,
+            correction=RigidCorrection(),
+            abnormal=False,
+            active=True,
+            evidence={},
+        )
+        view = build_status_view(
+            PlacementSession(),
+            cached_correction=RigidCorrection(),
+            cached_effective_corrections=(),
+            fingerprints=fingerprints,
+            samples=[matched, stale],
+            settings={"approach_margin_mm": 3.0},
+        )
+        assert view["samples"][0]["calibration_valid"] is True
+        assert view["samples"][0]["effective"] is True
+        assert view["samples"][1]["calibration_valid"] is False
+        assert view["samples"][1]["effective"] is False
+        assert view["uncalibrated_warning"] is False
+        assert view["settings"] == {"approach_margin_mm": 3.0}
+        assert view["session"]["stage"] == PlacementStage.IDLE.value
 
 
 class TestMotionConfigurationSnapshot:
