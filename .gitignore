@@ -305,3 +305,6 @@ kws/sherpa-onnx-*/
 
 # 本地 agent 个人配置（不提交）
 AGENTS.local.md
+
+# 仿真 Web 面板 three.js vendor（大二进制，现场无网运行时按 web/README.md 放置，不提交）
+src/embodied_agent/simulator/web/static/vendor/
