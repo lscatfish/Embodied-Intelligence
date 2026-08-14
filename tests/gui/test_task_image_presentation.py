@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityKind
 from embodied_agent.gui.task_image_presentation import TaskImagePresentationService
 from embodied_agent.vision.task_image import TaskImageStage
 
@@ -88,18 +89,21 @@ def test_single_color_detection_inherits_color_from_stage():
 
 
 def test_existing_events_project_current_task_activity_without_task_callbacks():
+    """TaskActivity 事件驱动（issue #393）：recap/step_started + motion 日志投影当前活动。"""
     events = []
     service = TaskImagePresentationService(lambda event, payload: events.append((event, payload)))
     service.begin_session("task2")
 
-    service.observe_log(
-        {
-            "module": "agent",
-            "action": "recap",
-            "data": "我将执行以下装配指令：第1步，把红方块放到黄托盘上，第2步，把蓝方块放到绿托盘上。",
-        }
+    service.observe_task_activity(TaskActivity(kind=TaskActivityKind.RECAP, total=2).payload())
+    service.observe_task_activity(
+        TaskActivity(
+            kind=TaskActivityKind.STEP_STARTED,
+            step=1,
+            total=2,
+            block_color="红",
+            tray_color="黄",
+        ).payload()
     )
-    service.observe_log({"module": "agent", "action": "pick_place", "data": "第1步: 红→黄"})
     service.observe_log(
         {
             "module": "motion",
@@ -117,14 +121,22 @@ def test_existing_events_project_current_task_activity_without_task_callbacks():
 
 
 def test_opening_recap_sets_total_from_step_count():
-    """总起句（issue #340）："共 N 步"解析为活动总步数，后续 pick_place 继承。"""
+    """总起句（issue #340）：recap 事件携带总步数，后续 step_started 继承/一致。"""
     service = TaskImagePresentationService(lambda *_: None)
     service.begin_session("task2")
 
-    service.observe_log({"module": "agent", "action": "recap", "data": "识别完成，我将执行以下装配指令，共 6 步。"})
+    service.observe_task_activity(TaskActivity(kind=TaskActivityKind.RECAP, total=6).payload())
     assert service.snapshot()["session"]["activity"]["total"] == 6
 
-    service.observe_log({"module": "agent", "action": "pick_place", "data": "第1步: 红→黄"})
+    service.observe_task_activity(
+        TaskActivity(
+            kind=TaskActivityKind.STEP_STARTED,
+            step=1,
+            total=6,
+            block_color="红",
+            tray_color="黄",
+        ).payload()
+    )
     activity = service.snapshot()["session"]["activity"]
     assert activity["step"] == 1
     assert activity["total"] == 6
@@ -133,16 +145,79 @@ def test_opening_recap_sets_total_from_step_count():
 def test_skip_result_is_attached_to_next_instruction_instead_of_flashing():
     service = TaskImagePresentationService(lambda *_: None)
     service.begin_session("task2")
-    service.observe_log({"module": "agent", "action": "pick_place", "data": "第1步: 红→黄"})
-    service.observe_log({"module": "speech", "action": "speak", "data": "调用 '红方块缺失，跳过'"})
+    service.observe_task_activity(
+        TaskActivity(kind=TaskActivityKind.STEP_STARTED, step=1, block_color="红", tray_color="黄").payload()
+    )
+    service.observe_task_activity(
+        TaskActivity(
+            kind=TaskActivityKind.STEP_SKIPPED,
+            step=1,
+            block_color="红",
+            tray_color="黄",
+            reason="block_not_found",
+        ).payload()
+    )
 
     assert service.snapshot()["session"]["activity"]["last_result"] is None
 
-    service.observe_log({"module": "agent", "action": "pick_place", "data": "第2步: 蓝→绿"})
+    service.observe_task_activity(
+        TaskActivity(kind=TaskActivityKind.STEP_STARTED, step=2, block_color="蓝", tray_color="绿").payload()
+    )
     activity = service.snapshot()["session"]["activity"]
     assert activity["step"] == 2
     assert activity["last_result"] == {
         "code": "block_not_found",
+        "params": {"block_color": "红", "tray_color": "黄"},
+    }
+
+
+def test_step_completed_updates_step_numbers_without_changing_code():
+    """step_completed 收编旧 push_progress 语义（issue #393）：只补充编号。"""
+    service = TaskImagePresentationService(lambda *_: None)
+    service.begin_session("task2")
+    service.observe_task_activity(
+        TaskActivity(
+            kind=TaskActivityKind.STEP_STARTED,
+            step=1,
+            total=2,
+            block_color="红",
+            tray_color="黄",
+        ).payload()
+    )
+    service.observe_task_activity(TaskActivity(kind=TaskActivityKind.STEP_COMPLETED, step=1, total=2).payload())
+
+    activity = service.snapshot()["session"]["activity"]
+    assert activity["code"] == "starting_assembly_step"
+    assert activity["step"] == 1
+    assert activity["total"] == 2
+    assert activity["params"] == {"block_color": "红", "tray_color": "黄"}
+
+
+def test_step_failed_attaches_placement_failed_to_next_instruction():
+    """step_failed（placement_failed）与跳过同口径：挂到下一条指令，不闪现。"""
+    service = TaskImagePresentationService(lambda *_: None)
+    service.begin_session("task2")
+    service.observe_task_activity(
+        TaskActivity(kind=TaskActivityKind.STEP_STARTED, step=1, block_color="红", tray_color="黄").payload()
+    )
+    service.observe_task_activity(
+        TaskActivity(
+            kind=TaskActivityKind.STEP_FAILED,
+            step=1,
+            block_color="红",
+            tray_color="黄",
+            reason="placement_failed",
+        ).payload()
+    )
+
+    assert service.snapshot()["session"]["activity"]["last_result"] is None
+
+    service.observe_task_activity(
+        TaskActivity(kind=TaskActivityKind.STEP_STARTED, step=2, block_color="蓝", tray_color="绿").payload()
+    )
+    activity = service.snapshot()["session"]["activity"]
+    assert activity["last_result"] == {
+        "code": "placement_failed",
         "params": {"block_color": "红", "tray_color": "黄"},
     }
 
