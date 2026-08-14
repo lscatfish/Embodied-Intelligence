@@ -22,6 +22,7 @@ from embodied_agent.gui.ops.speech_location import (
     peer_service_name_for_package,
     service_name_for_package,
 )
+from embodied_agent.speech.endpoints import SpeechEndpoints
 from embodied_agent.speech.health_probe import SpeechHealth
 
 
@@ -218,6 +219,33 @@ async def test_box_commit_error_propagates_and_skips_stop(tmp_path):
 
     assert calls == ["probe", "commit"]
     assert config.speech_inference_location == "pc"
+
+
+@pytest.mark.asyncio
+async def test_url_derived_from_injected_endpoints_single_point(tmp_path):
+    """location↔URL 单点锁：切换写入的 URL 完全由注入的 SpeechEndpoints 派生。"""
+    calls: list[str] = []
+
+    async def _probe(url: str) -> SpeechHealth:
+        calls.append(f"probe:{url}")
+        return SpeechHealth(reachable=True, ready=True, msg="已就绪", status_code=200)
+
+    async def _commit(patch) -> None:
+        calls.append("commit")
+        assert patch["speech_url"] == "http://10.0.0.5:18765"
+
+    switcher = InferenceLocationSwitcher(
+        _config(tmp_path),
+        commit=_commit,
+        local_service=_FakeLocalService(calls),
+        probe=_probe,
+        endpoints=SpeechEndpoints(port=18765),
+    )
+
+    result = await switcher.switch("box", "10.0.0.5")
+
+    assert result.speech_url == "http://10.0.0.5:18765"
+    assert calls == ["probe:http://10.0.0.5:18765", "commit", "stop"]
 
 
 class TestMappingTables:

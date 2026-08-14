@@ -105,7 +105,7 @@ class InferenceLocationSwitcher:
         return await self._switch_to_pc()
 
     async def _switch_to_box(self, box_ip: str) -> LocationSwitchResult:
-        target_url = self._endpoints.box_url(box_ip)
+        target_url = self._endpoints.url_for_location("box", box_ip)
         health = await self._probe(target_url)
         if not health.ready:
             return LocationSwitchResult(
@@ -131,7 +131,7 @@ class InferenceLocationSwitcher:
         if not started.get("ok"):
             raise LocalSpeechStartError(started.get("msg"))
         box_ip = self._config.speech_box_ip
-        target_url = self._endpoints.pc_url
+        target_url = self._endpoints.url_for_location("pc")
         await self._commit(self._patch("pc", box_ip, target_url))
         return LocationSwitchResult(
             ok=True,

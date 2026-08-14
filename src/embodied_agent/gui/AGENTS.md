@@ -60,6 +60,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 - `GET/POST /api/speech/env`：读写 PC 根 `.env` 的 `AUBO_SPEECH_WAKEUP_ENGINE`（选项 `azure` / `kws`；`kws` = sherpa-onnx 中文关键词检测），就绪口径与语音服务 `/health` 一致（见 `gui/ops/speech_env.py`）。`POST` 现在同时把 `AUBO_SPEECH_WAKEUP_ENGINE` 写进 `deploy/linux/speech_dist/.env`，PC 与盒子端推理包配置同源；响应含 `box_env_synced=true` 与提示 `msg`（盒子端推理需重新部署或重启盒子语音服务后生效）。`GET/POST /api/eai_box/speech_env`：直接读写 `deploy/linux/speech_dist/.env`（白名单键见 `gui/ops/speech_box_env.py`）。
 - 前端 `frontend/src/api.js` 与 `SpeechServicePanel.vue`（推理位置选择器）、`EaiBoxPanel.vue`（部署目标/强制重传模型）严格对应上述端点；i18n 键在 `locales/*.json` 的 `speechServicePanel` / `eaiBoxPanel` 下。
 - 实现登记处（issue #410，契约不变）：HTTP 语音服务端点唯一权威定义在 `speech/endpoints.py::SpeechEndpoints`；`/health` 就绪探针唯一实现在 `speech/health_probe.py`（health.py 的 WS 优先捷径保留）；推理位置切换事务编排在 `gui/ops/speech_location.py::InferenceLocationSwitcher`（探测→patch→commit→启停→结构化结果），`api/speech.py::inference_location_update` 只做参数校验与错误码翻译。
+
 ### 运动配置 REST 契约
 
 - `GET /api/motion/configuration`：返回 `revision`、五档 ID 列表 `profiles`、完整 `assignments`，以及 36 项 `actions`。动作项字段为 `id`、`flow`、`label`、`default_profile`、`recommended_max`、`risk_level`、`over_recommended`、`override_confirmed`。

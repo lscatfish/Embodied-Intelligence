@@ -122,7 +122,7 @@ class LocalSpeechServiceManager:
 
     def _health_ready(self) -> bool:
         # 就绪判定唯一实现：speech/health_probe.py（issue #410）
-        return probe_speech_health_sync(self._url, timeout=2.0).ready
+        return probe_speech_health_sync(self._url, timeout=2.0, wording=WORDING_LOCAL_SERVICE).ready
 
     def _health_status(self) -> tuple[bool, bool, str]:
         # 本方法只在端口已开（is_running=True）时调用：HTTP 层任何结果都记 reachable=True

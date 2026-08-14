@@ -115,7 +115,7 @@ def probe_speech_health_sync(
     timeout: float = 2.0,
     retries: int = 1,
     retry_interval_s: float = 0.0,
-    wording: SpeechProbeWording = WORDING_LOCAL_SERVICE,
+    wording: SpeechProbeWording,
     client: httpx.Client | None = None,
 ) -> SpeechHealth:
     """同步探测 `{url}/health`。
@@ -123,7 +123,8 @@ def probe_speech_health_sync(
     `retries` 为总尝试次数（≥1），未 ready 时按 `retry_interval_s` 间隔重试，
     ready 提前返回。`client` 复用调用方持有的常驻 client（健康监控共享
     SSLContext，issue #355）；缺省每次新建短连接。阻塞 I/O，事件循环内须
-    经 `asyncio.to_thread` 调用。
+    经 `asyncio.to_thread` 调用。`wording` 必填：msg 文案是场景契约
+    （前端直接展示），调用方必须显式选择措辞预设，不继承他场景默认值。
     """
     attempts = max(1, retries)
     for attempt in range(attempts):
@@ -148,9 +149,13 @@ async def probe_speech_health(
     timeout: float = 3.0,
     retries: int = 1,
     retry_interval_s: float = 0.0,
-    wording: SpeechProbeWording = WORDING_BOX_SERVICE,
+    wording: SpeechProbeWording,
 ) -> SpeechHealth:
-    """async 版探测 `{url}/health`（不阻塞事件循环），语义同 sync 版。"""
+    """async 版探测 `{url}/health`（不阻塞事件循环），语义同 sync 版。
+
+    `wording` 必填：msg 文案是场景契约（前端直接展示），调用方必须显式
+    选择措辞预设，不继承他场景默认值。
+    """
     attempts = max(1, retries)
     for attempt in range(attempts):
         try:

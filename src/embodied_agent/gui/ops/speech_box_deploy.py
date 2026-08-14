@@ -20,7 +20,7 @@ from embodied_agent.gui.ops.eai_deploy import _ensure_pc_proxy
 from embodied_agent.gui.ops.model_sync import build_model_sources, sync_models
 from embodied_agent.gui.ops.speech_box_env import LOCAL_SPEECH_DIST
 from embodied_agent.speech.endpoints import DEFAULT_SPEECH_ENDPOINTS
-from embodied_agent.speech.health_probe import probe_speech_health_sync
+from embodied_agent.speech.health_probe import WORDING_LOCAL_SERVICE, probe_speech_health_sync
 
 _log = logging.getLogger(__name__)
 
@@ -284,6 +284,9 @@ class SpeechBoxDeployer:
             timeout=2.5,
             retries=12,
             retry_interval_s=2.5,
+            # 本步骤只用 ready/error/status_code 明细自渲染输出，msg 不进步骤文案；
+            # wording 必填（issue #416 评审），传本地服务预设占位
+            wording=WORDING_LOCAL_SERVICE,
         )
         if result.ready:
             output = "盒子端推理服务已就绪"

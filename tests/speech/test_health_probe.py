@@ -39,7 +39,7 @@ class TestSyncProbe:
     def test_ready_200(self):
         client = _client(get_return_value=_response(200, {"ready": True, "checks": {"asr": True}}))
 
-        result = probe_speech_health_sync("http://x:8765", timeout=2.0, client=client)
+        result = probe_speech_health_sync("http://x:8765", timeout=2.0, wording=WORDING_LOCAL_SERVICE, client=client)
 
         assert result.ready is True
         assert result.reachable is True
@@ -76,7 +76,7 @@ class TestSyncProbe:
     def test_non_200_reports_status(self):
         client = _client(get_return_value=_response(503, {}))
 
-        result = probe_speech_health_sync("http://x:8765", client=client)
+        result = probe_speech_health_sync("http://x:8765", client=client, wording=WORDING_LOCAL_SERVICE)
 
         assert result.reachable is True
         assert result.ready is False
@@ -87,7 +87,9 @@ class TestSyncProbe:
         client = _client(get_side_effect=httpx.ConnectError("refused"))
 
         monitor = probe_speech_health_sync("http://x:8765", client=client, wording=WORDING_HEALTH_MONITOR)
-        local = probe_speech_health_sync("http://x:8765", client=_client(get_side_effect=httpx.ConnectError("x")))
+        local = probe_speech_health_sync(
+            "http://x:8765", client=_client(get_side_effect=httpx.ConnectError("x")), wording=WORDING_LOCAL_SERVICE
+        )
 
         assert monitor.reachable is False
         assert monitor.msg == "未连接"
@@ -111,7 +113,7 @@ class TestSyncProbe:
             ]
         )
 
-        result = probe_speech_health_sync("http://x:8765", client=client, retries=5)
+        result = probe_speech_health_sync("http://x:8765", client=client, retries=5, wording=WORDING_LOCAL_SERVICE)
 
         assert result.ready is True
         assert client.get.call_count == 3
@@ -119,7 +121,7 @@ class TestSyncProbe:
     def test_retries_exhausted_returns_last_result(self):
         client = _client(get_side_effect=httpx.ConnectError("down"))
 
-        result = probe_speech_health_sync("http://x:8765", client=client, retries=3)
+        result = probe_speech_health_sync("http://x:8765", client=client, retries=3, wording=WORDING_LOCAL_SERVICE)
 
         assert result.ready is False
         assert client.get.call_count == 3
@@ -149,7 +151,7 @@ class TestAsyncProbe:
     async def test_async_ready(self):
         cm = self._async_client_cm(_response(200, {"ready": True, "checks": {"asr": True}}))
         with patch("embodied_agent.speech.health_probe.new_async_client", return_value=cm):
-            result = await probe_speech_health("http://box:8765")
+            result = await probe_speech_health("http://box:8765", wording=WORDING_BOX_SERVICE)
 
         assert result.ready is True
         assert result.msg == "已就绪"
@@ -159,7 +161,7 @@ class TestAsyncProbe:
         """盒子切换探测措辞：所有异常统一为「盒子语音服务不可达」。"""
         cm = self._async_client_cm(httpx.ConnectError("no route"))
         with patch("embodied_agent.speech.health_probe.new_async_client", return_value=cm):
-            result = await probe_speech_health("http://box:8765")
+            result = await probe_speech_health("http://box:8765", wording=WORDING_BOX_SERVICE)
 
         assert result.reachable is False
         assert result.msg.startswith("盒子语音服务不可达: ")

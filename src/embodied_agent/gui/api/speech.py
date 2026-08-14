@@ -18,7 +18,7 @@ from embodied_agent.gui.ops import speech_box_env, speech_env
 from embodied_agent.gui.ops.speech_location import InferenceLocationSwitcher, LocalSpeechStartError
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.speech.endpoints import DEFAULT_SPEECH_ENDPOINTS
-from embodied_agent.speech.health_probe import SpeechHealth, probe_speech_health
+from embodied_agent.speech.health_probe import WORDING_BOX_SERVICE, SpeechHealth, probe_speech_health
 
 
 class SpeechEnvUpdateRequest(BaseModel):
@@ -36,7 +36,7 @@ async def _box_health(url: str) -> SpeechHealth:
     判定逻辑唯一实现在 speech/health_probe.py（issue #410）；本包装保留为
     该路由模块的可补丁 seam（测试经 patch 本函数隔离网络）。
     """
-    return await probe_speech_health(url, timeout=3.0)
+    return await probe_speech_health(url, timeout=3.0, wording=WORDING_BOX_SERVICE)
 
 
 def create_speech_router(gui: GuiServer) -> APIRouter:
@@ -62,6 +62,8 @@ def create_speech_router(gui: GuiServer) -> APIRouter:
             return {
                 "ok": True,
                 "running": health.ready,
+                # 契约字段 reachable 沿用旧码 ok 口径（仅 200 为 True），与
+                # SpeechHealth.reachable（拿到任意状态码响应即 True）刻意不同
                 "reachable": health.status_code == 200,
                 "ready": health.ready,
                 "url": url,
