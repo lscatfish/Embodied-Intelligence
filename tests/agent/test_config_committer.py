@@ -1,7 +1,7 @@
 """配置事务管家（issue #309）：验证 → diff → 热应用 → 全成才提交 的 interface 测试。
 
-铁律：热应用全部成功才落盘+换内存；任何一步失败都不留下「磁盘新、运行时半旧」；
-需重启字段显式返回，不伪装成已热生效。
+铁律：热应用全部成功才提交（先换内存再落盘）；任何一步失败都不留下
+「磁盘新、运行时半旧」；需重启字段显式返回，不伪装成已热生效。
 """
 
 from __future__ import annotations
@@ -164,3 +164,15 @@ class TestClassification:
         from embodied_agent.config_committer import FIELD_CLASSES
 
         assert set(AppConfig.model_fields) == set(FIELD_CLASSES)
+
+    def test_cli_appliers_wiring_covers_apply_order(self):
+        """接线锁定（issue #398）：组合根热应用表键集合 == _APPLY_ORDER，少接/多接即红。"""
+        from unittest.mock import MagicMock
+
+        from embodied_agent.cli import _build_config_appliers
+        from embodied_agent.config_committer import _APPLY_ORDER
+
+        appliers = _build_config_appliers(
+            ai=MagicMock(), speech_client=MagicMock(), vision_service=MagicMock(), robot_service=MagicMock()
+        )
+        assert set(appliers) == set(_APPLY_ORDER)

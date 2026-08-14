@@ -1,11 +1,13 @@
 """配置事务管家（issue #309）：.env 更新的唯一入口。
 
 铁律链：收 patch → pydantic 整候选验证（未知字段/非法值整批拒绝）→ 类型安全 diff →
-按字段分类表热应用 → **全部成功才**原子写 .env + 换内存 → 结构化结果。
+按字段分类表热应用 → **热应用全成才提交**（先换内存再落盘 .env）→ 结构化结果。
 
-为什么是这个顺序：先落盘的反序在热应用中途失败时留下「磁盘新、运行时半旧」，
-重启后配置悄悄变化（母票 #297 明令禁止）；先应用则任何失败都让磁盘与配置对象
-保持旧值，仅落盘失败时「已生效但未落盘」——显式报错，不静默。
+为什么是这个顺序：热应用先于提交——先落盘的反序在热应用中途失败时留下
+「磁盘新、运行时半旧」，重启后配置悄悄变化（母票 #297 明令禁止）；先应用则任何失败
+都让磁盘与配置对象保持旧值。提交内部先换内存再落盘——「磁盘新、运行时旧」
+结构性不可能；仅落盘失败时「内存新、磁盘旧」（重启回退旧值），显式抛
+ConfigPersistError，不静默。
 
 字段分类表（FIELD_CLASSES）是显式穷举：每个字段归属 推 AI/语音/视觉/机器人、
 读 live（消费方每次用时现读，换内存即生效）、需重启（构造期捕获，不伪装成热生效）
@@ -130,7 +132,7 @@ class ConfigCommitter:
         return self._config
 
     async def commit(self, patch: Mapping[str, Any]) -> ConfigCommitResult:
-        """验证 → diff → 热应用 → 全成才提交（落盘 + 换内存）。同一把锁序列化并发提交。"""
+        """验证 → diff → 热应用 → 全成才提交（先换内存再落盘）。同一把锁序列化并发提交。"""
         async with self._lock:
             candidate = self._validate(patch)
             changed = tuple(key for key in patch if getattr(candidate, key) != getattr(self._config, key))
