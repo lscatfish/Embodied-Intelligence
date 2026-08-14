@@ -15,11 +15,10 @@ from pydantic import BaseModel
 
 from embodied_agent.config_committer import ConfigApplyError, ConfigPatchError, ConfigPersistError
 from embodied_agent.gui.ops import speech_box_env, speech_env
+from embodied_agent.gui.ops.speech_location import InferenceLocationSwitcher, LocalSpeechStartError
 from embodied_agent.gui.server import GuiServer
-from embodied_agent.net.http import new_async_client
-
-PC_SPEECH_URL = "http://127.0.0.1:8765"
-BOX_SPEECH_PORT = 8765
+from embodied_agent.speech.endpoints import DEFAULT_SPEECH_ENDPOINTS
+from embodied_agent.speech.health_probe import WORDING_BOX_SERVICE, SpeechHealth, probe_speech_health
 
 
 class SpeechEnvUpdateRequest(BaseModel):
@@ -31,23 +30,13 @@ class InferenceLocationRequest(BaseModel):
     box_ip: str = ""
 
 
-def _box_service_url(box_ip: str) -> str:
-    return f"http://{box_ip}:{BOX_SPEECH_PORT}"
+async def _box_health(url: str) -> SpeechHealth:
+    """探测盒子语音服务 /health（切换前置探测，3s 超时；async，不阻塞事件循环）。
 
-
-async def _box_health(url: str) -> dict:
-    """探测盒子语音服务 /health（async，不阻塞事件循环）。"""
-    try:
-        # 共享 SSLContext 工厂：每次新建 client 不再重复初始化证书（issue #355）
-        async with new_async_client(timeout=3.0) as client:
-            resp = await client.get(f"{url}/health")
-        if resp.status_code != 200:
-            return {"ok": False, "ready": False, "msg": f"HTTP {resp.status_code}"}
-        data = resp.json()
-        ready = bool(data.get("ready"))
-        return {"ok": True, "ready": ready, "msg": "已就绪" if ready else "服务未就绪（模型检查失败）"}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "ready": False, "msg": f"盒子语音服务不可达: {exc}"}
+    判定逻辑唯一实现在 speech/health_probe.py（issue #410）；本包装保留为
+    该路由模块的可补丁 seam（测试经 patch 本函数隔离网络）。
+    """
+    return await probe_speech_health(url, timeout=3.0, wording=WORDING_BOX_SERVICE)
 
 
 def create_speech_router(gui: GuiServer) -> APIRouter:
@@ -68,16 +57,18 @@ def create_speech_router(gui: GuiServer) -> APIRouter:
                     "location": "box",
                     "msg": "盒子 IP 未配置，请先切换盒子端推理时填写",
                 }
-            url = _box_service_url(config.speech_box_ip)
+            url = DEFAULT_SPEECH_ENDPOINTS.box_url(config.speech_box_ip)
             health = await _box_health(url)
             return {
                 "ok": True,
-                "running": health["ready"],
-                "reachable": health["ok"],
-                "ready": health["ready"],
+                "running": health.ready,
+                # 契约字段 reachable 沿用旧码 ok 口径（仅 200 为 True），与
+                # SpeechHealth.reachable（拿到任意状态码响应即 True）刻意不同
+                "reachable": health.status_code == 200,
+                "ready": health.ready,
                 "url": url,
                 "location": "box",
-                "msg": health["msg"],
+                "msg": health.msg,
             }
         status = await asyncio.to_thread(gui.speech_service.status)
         status["location"] = "pc"
@@ -103,64 +94,40 @@ def create_speech_router(gui: GuiServer) -> APIRouter:
 
     @router.post("/speech/inference-location")
     async def inference_location_update(req: InferenceLocationRequest):
-        """切换推理位置：先确保目标服务可用，再提交配置事务（issue #309）。
+        """切换推理位置（issue #309/#410）：事务编排在 InferenceLocationSwitcher，此处只做参数校验与错误码翻译。
 
         - 切 PC 端：先启动本地语音服务，起不来则配置不动（仍指向盒子）；
         - 切盒子端：先探测盒子 /health，未就绪拒绝；提交后再停本地服务
           （停失败无害，本地服务闲置而已）。
         """
-        config = gui.config
-        if req.location == "box":
-            box_ip = req.box_ip.strip()
-            if not box_ip:
-                raise HTTPException(status_code=400, detail="盒子端推理需要盒子 IP")
-            health = await _box_health(_box_service_url(box_ip))
-            if not health["ready"]:
-                return {
-                    "ok": False,
-                    "code": "BOX_NOT_READY",
-                    "msg": f"盒子语音服务未就绪（{health['msg']}），请先在前端部署盒子端推理包",
-                }
-            new_url = _box_service_url(box_ip)
-        else:
-            new_url = PC_SPEECH_URL
-            box_ip = config.speech_box_ip
-
-        patch = {
-            "speech_inference_location": req.location,
-            "speech_box_ip": box_ip,
-            "speech_url": new_url,
-        }
+        box_ip = req.box_ip.strip()
+        if req.location == "box" and not box_ip:
+            raise HTTPException(status_code=400, detail="盒子端推理需要盒子 IP")
+        # probe 传模块级 _box_health 引用（调用时查找全局名），保留测试 patch seam
+        switcher = InferenceLocationSwitcher(
+            gui.config,
+            commit=gui.commit_config,
+            local_service=gui.speech_service,
+            probe=_box_health,
+        )
         try:
-            if req.location == "box":
-                await gui.commit_config(patch)
-                stopped = await asyncio.to_thread(gui.speech_service.stop)
-                if not stopped.get("ok"):
-                    result_msg = f"；本地服务停止失败（{stopped.get('msg')}），可手动停止"
-                else:
-                    result_msg = ""
-            else:
-                started = await asyncio.to_thread(gui.speech_service.start)
-                if not started.get("ok"):
-                    raise HTTPException(
-                        status_code=500, detail=f"本地语音服务启动失败，配置未变更: {started.get('msg')}"
-                    )
-                await gui.commit_config(patch)
-                result_msg = ""
+            result = await switcher.switch(req.location, box_ip)
+        except LocalSpeechStartError as exc:
+            raise HTTPException(status_code=500, detail=f"本地语音服务启动失败，配置未变更: {exc}") from exc
         except ConfigPatchError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except ConfigApplyError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         except ConfigPersistError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-        label = "盒子端推理" if req.location == "box" else "PC 端推理"
+        if not result.ok:
+            return {"ok": False, "code": result.code, "msg": result.msg}
         return {
             "ok": True,
-            "location": req.location,
-            "box_ip": box_ip,
-            "speech_url": new_url,
-            "msg": f"已切换为{label}{result_msg}",
+            "location": result.location,
+            "box_ip": result.box_ip,
+            "speech_url": result.speech_url,
+            "msg": result.msg,
         }
 
     @router.get("/speech/env")

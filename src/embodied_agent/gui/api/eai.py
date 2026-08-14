@@ -21,6 +21,11 @@ from embodied_agent.gui.ops.eai_deploy import SERVICE_NAME as BRIDGE_SERVICE_NAM
 from embodied_agent.gui.ops.eai_deploy import EaiBoxDeployer
 from embodied_agent.gui.ops.speech_box_deploy import SERVICE_NAME as SPEECH_SERVICE_NAME
 from embodied_agent.gui.ops.speech_box_deploy import SpeechBoxDeployer
+from embodied_agent.gui.ops.speech_location import (
+    package_for_location,
+    peer_service_name_for_package,
+    service_name_for_package,
+)
 from embodied_agent.gui.server import GuiServer
 
 Package = Literal["bridge", "speech"]
@@ -38,13 +43,7 @@ class EaiBoxEnvUpdateRequest(BaseModel):
     data: dict[str, str]
 
 
-def _service_name(package: Package) -> str:
-    return SPEECH_SERVICE_NAME if package == "speech" else BRIDGE_SERVICE_NAME
-
-
-def _peer_service_name(package: Package) -> str:
-    """对端互斥语音服务：两服务抢同一麦克风/喇叭，启动前先停对端（issue #237）。"""
-    return BRIDGE_SERVICE_NAME if package == "speech" else SPEECH_SERVICE_NAME
+# package ↔ 服务名、location ↔ package 的唯一登记处：gui/ops/speech_location.py（issue #410）
 
 
 def _systemctl(action: str, service: str) -> str:
@@ -216,8 +215,8 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
     async def eai_box_start(req: EaiBoxRequest):
         # 停用对端并启用目标：运行态和开机态都只允许一个语音服务（issue #237）。
         command = (
-            f"{_systemctl('disable --now', _peer_service_name(req.package))} 2>/dev/null || true; "
-            f"{_systemctl('enable --now', _service_name(req.package))}; "
+            f"{_systemctl('disable --now', peer_service_name_for_package(req.package))} 2>/dev/null || true; "
+            f"{_systemctl('enable --now', service_name_for_package(req.package))}; "
             f"{_service_state_probe()}"
         )
         try:
@@ -226,7 +225,7 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
             selected_active = runtime["services"][req.package]["active"] is True
             peer_active = runtime["services"]["bridge" if req.package == "speech" else "speech"]["active"] is True
             ok = selected_active and not peer_active
-            configured_package = "speech" if gui.config.speech_inference_location == "box" else "bridge"
+            configured_package = package_for_location(gui.config.speech_inference_location)
             return {
                 "ok": ok,
                 "msg": "已启动" if ok else f"启动失败: {out}",
@@ -239,7 +238,7 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
 
     @router.post("/eai_box/stop")
     async def eai_box_stop(req: EaiBoxRequest):
-        command = f"{_systemctl('disable --now', _service_name(req.package))}; {_service_state_probe()}"
+        command = f"{_systemctl('disable --now', service_name_for_package(req.package))}; {_service_state_probe()}"
         try:
             _, out = await _ssh(req.ip, req.user, req.password, command, timeout=20)
             runtime = _runtime_service_payload(out)

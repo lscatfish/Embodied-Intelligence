@@ -33,7 +33,6 @@ def _make_client(*, connected=True, pose=None, waypoints=None, gate=None):
     robot.is_connected = connected
     robot.probe = AsyncMock(return_value=connected)
     robot.get_pose = AsyncMock(return_value=pose or RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
-    robot.read_pose = AsyncMock(return_value=pose or RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
     robot.move_rel = AsyncMock(return_value=True)
     robot.rotate_rel = AsyncMock(return_value=True)
     robot.move_to = AsyncMock(return_value=True)
@@ -110,7 +109,8 @@ class TestArmPose:
         assert data["rx_deg"] == pytest.approx(0.0)
         assert data["ry_deg"] == pytest.approx(0.0)
         assert data["rz_deg"] == pytest.approx(0.0)
-        gui._orchestrator.ctx.robot.read_pose.assert_awaited_once()
+        # 高频轮询静默语义（issue #424 合并 read_pose）：get_pose(logged=False)
+        gui._orchestrator.ctx.robot.get_pose.assert_awaited_once_with(logged=False)
 
     def test_pose_agent_not_started_503(self):
         gui = MagicMock()
@@ -285,7 +285,7 @@ class TestArmErrors:
 
     def test_pose_connection_error_502(self):
         client, gui, _ = _make_client()
-        gui._orchestrator.ctx.robot.read_pose = AsyncMock(side_effect=ConnectionError("机械臂掉线"))
+        gui._orchestrator.ctx.robot.get_pose = AsyncMock(side_effect=ConnectionError("机械臂掉线"))
         resp = client.get("/api/debug/arm/pose")
         assert resp.status_code == 502
 

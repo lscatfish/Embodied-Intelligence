@@ -61,8 +61,8 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 
 | 模块 | 一句话定位 | 文档 |
 | ------ | ------ | ------ |
+| `src/embodied_agent/` 顶层文件 | cli/config/health/net 等公共骨架 | [AGENTS.md](src/embodied_agent/AGENTS.md) |
 | `src/simulator/` | 仿真世界模型与坐标骨架（纯 Python 无 I/O，sim 分支基石；与 `embodied_agent` 并列的顶层包，复用其 robot/vision/logging 等公共能力） | [AGENTS.md](src/simulator/AGENTS.md) |
-| `src/embodied_agent/` 顶层文件 | cli/config/health/net/transform 等公共骨架 | [AGENTS.md](src/embodied_agent/AGENTS.md) |
 | `agent/` | 薄状态机编排 + 任务对象（事件 → judge_intent → 任务对象 → 可取消 Task） | [agent/AGENTS.md](src/embodied_agent/agent/AGENTS.md) |
 | `robot/` | 机械臂 async TCP 客户端与抓放服务、位姿合成 | [robot/AGENTS.md](src/embodied_agent/robot/AGENTS.md) |
 | `vision/` | VM/OpenCV 双后端检测服务（基坐标绝对坐标输出） | [vision/AGENTS.md](src/embodied_agent/vision/AGENTS.md) |

@@ -10,11 +10,11 @@ import math
 import pytest
 
 from embodied_agent.calibration.board_pose import (
+    BoardTransform,
     SlotObservation,
     estimate_board_transform,
-    mean_frame_angle_deg,
 )
-from embodied_agent.calibration.compensation import wrap_yaw_deviation_deg
+from embodied_agent.robot.pose import mean_frame_angle_deg, wrap_yaw_deviation_deg
 
 _TRAY_KEYS = ["T_RED", "T_ORANGE", "T_YELLOW", "T_GREEN", "T_BLUE", "T_PURPLE"]
 _SLOT_STEP_M = 0.085
@@ -165,3 +165,53 @@ class TestMeanFrameAngle:
     def test_dispersed_samples_unreliable(self):
         """样本离散到 90° 对称各分支（0°/45°/-45° 均有）→ 结果不可信，返回 None。"""
         assert mean_frame_angle_deg([0.0, 44.0, -44.0]) is None
+
+    def test_guard_off_always_returns_float(self):
+        """守卫关闭（min_resultant=None）时恒返回 float，即使样本离散到对称各分支（issue #386）。
+
+        homography 仅 2 个方向估计、无冗余度，且下游无可信度通道，故显式关闭守卫。
+        """
+        merged = mean_frame_angle_deg([0.0, 44.0, -44.0], min_resultant=None)
+        assert merged is not None
+        assert isinstance(merged, float)
+        # 守卫关闭不改变合成语义：跨 ±45° 边界的合并结果与守卫开启时一致
+        assert mean_frame_angle_deg([44.0, -44.0], min_resultant=None) == pytest.approx(
+            mean_frame_angle_deg([44.0, -44.0])
+        )
+
+
+class TestBoardTransformApply:
+    """施加器边界（issue #388 单点化）：空集 / 无框角 / 含 None 框角的行为锁定。"""
+
+    _M = BoardTransform(dx_m=0.01, dy_m=-0.02, rotation_deg=10.0, inlier_count=6, rms_residual_m=0.001)
+
+    def test_apply_points_empty(self):
+        assert self._M.apply_points({}) == {}
+
+    def test_apply_points_key_agnostic(self):
+        """键语义无关：英文缝键原样保留，值与 apply_point 逐点一致。"""
+        points = {"T_RED": (0.30, 0.40), "T_YELLOW": (0.47, 0.40)}
+        applied = self._M.apply_points(points)
+        assert set(applied) == {"T_RED", "T_YELLOW"}
+        for key, (x_m, y_m) in points.items():
+            assert applied[key] == pytest.approx(self._M.apply_point(x_m, y_m), abs=1e-12)
+
+    def test_apply_point_list_empty(self):
+        assert self._M.apply_point_list([]) == []
+
+    def test_apply_frame_angles_empty(self):
+        assert self._M.apply_frame_angles({}) == {}
+
+    def test_apply_frame_angles_mod90_fold(self):
+        """框角按真实 Δθ 叠加后 mod 90 折叠：40° + 10° = 50° → -40°。"""
+        assert self._M.apply_frame_angles({"T_RED": 40.0})["T_RED"] == pytest.approx(-40.0, abs=1e-9)
+
+    def test_apply_slot_none_frame_angle_stays_none(self):
+        """未建档框角（None）传播后仍为 None（块中心顶替口径不进框角交叉验证）。"""
+        slot = self._M.apply_slot(SlotObservation(x_m=0.30, y_m=0.40, frame_angle_deg=None))
+        assert slot.frame_angle_deg is None
+        assert (slot.x_m, slot.y_m) == pytest.approx(self._M.apply_point(0.30, 0.40), abs=1e-12)
+
+    def test_apply_slot_frame_angle_folded(self):
+        slot = self._M.apply_slot(SlotObservation(x_m=0.30, y_m=0.40, frame_angle_deg=40.0))
+        assert slot.frame_angle_deg == pytest.approx(-40.0, abs=1e-9)

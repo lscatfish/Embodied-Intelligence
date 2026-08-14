@@ -3,22 +3,30 @@
 纯函数域：观测六槽 constellation + 锚点 constellation → 整板刚体变换 M（平移 + 旋转，无缩放）。
 六槽颜色互异，观测与锚点的对应关系天然无歧义；特征不足或几何矛盾时诚实声明
 不可重建（返回 None），不勉强估计（#268「数据不足诚实声明」原则）。
+
+施加器（issue #388，母 issue #368 收编）：BoardTransform 施加语义的唯一实现地——
+点集/点列表随 M 变换（apply_points/apply_point_list）、框角集按真实 Δθ 叠加后
+mod 90 折叠（apply_frame_angles）、单槽观测传播（apply_slot，未建档框角保持 None）。
+全部纯函数方法、无 I/O、键语义无关；观测优先合并与累计转角不折叠等决策归调用方。
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Mapping
+from typing import Mapping, TypeVar
 
-from embodied_agent.calibration.compensation import rotate_xy_deg, wrap_yaw_deviation_deg
+from embodied_agent.calibration.compensation import rotate_xy_deg
+from embodied_agent.robot.pose import mean_frame_angle_deg, wrap_yaw_deviation_deg
 
 # 离群槽剔除阈值（米）：槽位检测噪声 ~1mm 量级，残留块误识别偏差 89mm 实锤；取两者之间
 _INLIER_THRESHOLD_M = 0.02
 # 框角交叉验证容差（度）：constellation 旋转（mod 90 后）与框角集体跳变超过它 = 刚体不可能
 _FRAME_CROSSCHECK_DEG = 8.0
-# 框角圆均值可信下限：4θ 映射 resultant 长度低于它 = 样本离散到 90° 对称各分支
-_MEAN_ANGLE_MIN_RESULTANT = 0.5
+
+# 施加器键类型：键语义无关（中文内部键/英文槽键都是调用方的事），原样保留
+_KeyT = TypeVar("_KeyT")
 
 
 @dataclass(frozen=True)
@@ -44,6 +52,28 @@ class BoardTransform:
         """把锚点系点变换到观测系。"""
         rx, ry = rotate_xy_deg(x_m, y_m, self.rotation_deg)
         return (rx + self.dx_m, ry + self.dy_m)
+
+    # ─── 施加器（issue #388 单点化）：M 的施加语义只在这里实现 ───
+
+    def apply_points(self, points: Mapping[_KeyT, tuple[float, float]]) -> dict[_KeyT, tuple[float, float]]:
+        """点集随 M 变换：键原样保留（键语义无关），值逐点施加；空集返回空 dict。"""
+        return {key: self.apply_point(x_m, y_m) for key, (x_m, y_m) in points.items()}
+
+    def apply_point_list(self, points: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:
+        """点列表随 M 变换（如已放置块的同色排除圆心，ADR 0013「排除集随 M 变换」）。"""
+        return [self.apply_point(x_m, y_m) for x_m, y_m in points]
+
+    def apply_frame_angles(self, angles: Mapping[_KeyT, float]) -> dict[_KeyT, float]:
+        """框角集按真实 Δθ 叠加后 mod 90 折叠（§2 角度约定；无框角集时返回空 dict）。"""
+        return {key: wrap_yaw_deviation_deg(angle + self.rotation_deg) for key, angle in angles.items()}
+
+    def apply_slot(self, slot: SlotObservation) -> SlotObservation:
+        """单槽观测随 M 传播：位置施加 + 框角折叠；未建档框角（None）保持 None。"""
+        x_m, y_m = self.apply_point(slot.x_m, slot.y_m)
+        angle = (
+            None if slot.frame_angle_deg is None else wrap_yaw_deviation_deg(slot.frame_angle_deg + self.rotation_deg)
+        )
+        return SlotObservation(x_m=x_m, y_m=y_m, frame_angle_deg=angle)
 
 
 def _fit_similarity(pairs: list[tuple[SlotObservation, SlotObservation]]) -> tuple[float, float, float]:
@@ -138,16 +168,4 @@ def estimate_board_transform(
     )
 
 
-def mean_frame_angle_deg(angles: list[float]) -> float | None:
-    """mod 90 折叠框角的圆均值（4θ 映射，90° 周期）；样本离散到对称各分支时返回 None。"""
-    if not angles:
-        return None
-    sin_sum = sum(math.sin(math.radians(4.0 * angle)) for angle in angles)
-    cos_sum = sum(math.cos(math.radians(4.0 * angle)) for angle in angles)
-    resultant = math.hypot(sin_sum, cos_sum) / len(angles)
-    if resultant < _MEAN_ANGLE_MIN_RESULTANT:
-        return None
-    return wrap_yaw_deviation_deg(math.degrees(math.atan2(sin_sum, cos_sum)) / 4.0)
-
-
-__all__ = ["BoardTransform", "SlotObservation", "estimate_board_transform", "mean_frame_angle_deg"]
+__all__ = ["BoardTransform", "SlotObservation", "estimate_board_transform"]

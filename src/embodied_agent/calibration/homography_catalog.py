@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -15,8 +16,7 @@ from uuid import uuid4
 import numpy as np
 
 from embodied_agent.atomic_io import write_json
-from embodied_agent.calibration.placement import normalize_quaternion
-from embodied_agent.robot.pose import RobotPose
+from embodied_agent.robot.pose import RobotPose, normalize_quaternion
 from embodied_agent.vision.opencv.homography import HomographyModel
 
 CALIB_DIR = Path("runtime_config/calibration/homography")
@@ -33,6 +33,8 @@ PURPOSE_LABELS = {
     PURPOSE_TRAY_BLOCK_TOP: "槽内物块层（物块上表面）",
 }
 PURPOSE_WAYPOINTS = {"target_area_obs"}
+
+_log = logging.getLogger(__name__)
 
 
 class InvalidLayerScopeError(ValueError):
@@ -176,7 +178,23 @@ class HomographyCatalog:
         on_change: Callable[[CatalogChange], None] | None = None,
     ) -> None:
         self._root = Path(root)
-        self._on_change = on_change
+        # 订阅者列表（issue #401）：「写入即通知」是机制而非布线约定——任何写入路径
+        # 持久化完成后都经 _notify 广播给全部订阅者。构造参数 on_change 保留为
+        # 「注册首订阅者」的便捷写法（向后兼容），多订阅者用 add_subscriber。
+        self._subscribers: list[Callable[[CatalogChange], None]] = []
+        if on_change is not None:
+            self.add_subscriber(on_change)
+
+    def add_subscriber(self, callback: Callable[[CatalogChange], None]) -> None:
+        """注册标定变更订阅者（组合根集中注册：vision 热更新/校正刷新/补偿刷新）。"""
+        self._subscribers.append(callback)
+
+    def remove_subscriber(self, callback: Callable[[CatalogChange], None]) -> None:
+        """注销订阅者；未注册的回调静默忽略。"""
+        try:
+            self._subscribers.remove(callback)
+        except ValueError:
+            pass
 
     @property
     def root(self) -> Path:
@@ -223,7 +241,7 @@ class HomographyCatalog:
             "calibrated_at": calibrated_at,
             "point_count": draft.model.point_count,
             "reprojection_error_px": round(draft.model.reprojection_error, 3),
-            "calibration_pose": self._pose_dict(pose),
+            "calibration_pose": pose.to_dict(),
             "revision_id": revision_id,
             "content_sha256": content_sha256,
             "fingerprint": fingerprint,
@@ -412,22 +430,17 @@ class HomographyCatalog:
             raise ValueError("标定观察法兰位姿必须全部为有限数")
         return RobotPose(pose.x, pose.y, pose.z, *quaternion)
 
-    @staticmethod
-    def _pose_dict(pose: RobotPose) -> dict[str, float]:
-        return {name: float(getattr(pose, name)) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")}
-
     @classmethod
     def _pose_from_dict(cls, data: dict) -> RobotPose:
-        return cls._normalized_pose(
-            RobotPose(**{name: float(data[name]) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")})
-        )
+        # 读侧归一化语义保留（issue #399）：存量层文件的位姿统一归一化 + qw≥0 后再用
+        return cls._normalized_pose(RobotPose.from_dict(data))
 
     @classmethod
     def _content_sha256(cls, draft: LayerDraft, pose: RobotPose) -> str:
         content = {
             "matrix": np.asarray(draft.model.matrix, dtype=np.float64).tolist(),
             "anchor_z": float(draft.anchor_z),
-            "calibration_pose": cls._pose_dict(pose),
+            "calibration_pose": pose.to_dict(),
         }
         encoded = json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
@@ -445,8 +458,13 @@ class HomographyCatalog:
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
     def _notify(self, waypoint: str, kind: ChangeKind) -> None:
-        if self._on_change is not None:
-            self._on_change(CatalogChange(waypoint, kind))
+        """逐个通知订阅者；单个订阅者异常不阻断其余订阅者与写入方（speech client 先例）。"""
+        change = CatalogChange(waypoint, kind)
+        for callback in tuple(self._subscribers):
+            try:
+                callback(change)
+            except Exception:
+                _log.exception("homography catalog subscriber failed")
 
     @staticmethod
     def _scope_text(scope: LayerScope) -> str:

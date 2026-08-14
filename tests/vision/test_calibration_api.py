@@ -95,13 +95,24 @@ def calibration_app(tmp_path):
     robot.goto_waypoint = AsyncMock(side_effect=fake_goto)
     gui._robot_state = robot_state  # 测试经此改当前位姿（anchor 校验场景，issue #190）
 
+    from embodied_agent.calibration.homography_catalog import HomographyCatalog
+    from embodied_agent.cli import register_homography_catalog_subscribers
     from embodied_agent.gui.routes import create_router
+
+    # 生产组合根本身（issue #401）：复用生产注册函数，vision 热更新/双刷新接线不被复刻漂移
+    catalog = HomographyCatalog(tmp_path)
+    register_homography_catalog_subscribers(
+        catalog,
+        vision=ctx.vision,
+        placement_correction=MagicMock(),
+        placement_compensation=MagicMock(),
+    )
 
     router = create_router(
         gui,
         cfg,
         calibration=None,
-        homography_dir=str(tmp_path),
+        catalog=catalog,
         robot=robot,
         motion=MotionManager(
             MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),

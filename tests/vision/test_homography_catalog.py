@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
+import embodied_agent.calibration.homography_catalog as catalog_module
 from embodied_agent.calibration.homography_catalog import (
     DEFAULT_LAYER,
     PURPOSE_TRAY_BLOCK_TOP,
@@ -231,6 +233,76 @@ def test_discard_waypoint_is_idempotent_and_notifies_runtime(tmp_path):
     assert catalog.inspect("source_area_obs").scope().layers == ()
 
 
+def test_write_paths_notify_all_subscribers_without_gui_route(tmp_path):
+    """「写入即通知」是机制（issue #401）：不经 gui 路由的直接写入也触发全部订阅者。"""
+    observed_a: list[CatalogChange] = []
+    observed_b: list[CatalogChange] = []
+    catalog = HomographyCatalog(tmp_path)
+    catalog.add_subscriber(observed_a.append)
+    catalog.add_subscriber(observed_b.append)
+
+    catalog.publish(_draft(name="fine"))
+    catalog.choose_default(LayerRef(LayerScope("source_area_obs"), "fine"))
+    catalog.discard_layer(LayerRef(LayerScope("source_area_obs"), "fine"))
+    catalog.discard_waypoint("source_area_obs")
+
+    expected = [
+        CatalogChange("source_area_obs", ChangeKind.RELOAD),
+        CatalogChange("source_area_obs", ChangeKind.RELOAD),
+        CatalogChange("source_area_obs", ChangeKind.RELOAD),
+        CatalogChange("source_area_obs", ChangeKind.REMOVE),
+    ]
+    assert observed_a == expected
+    assert observed_b == expected
+
+
+def test_on_change_kwarg_registers_first_subscriber(tmp_path):
+    """构造参数 on_change 保留为「注册首订阅者」的便捷写法，与 add_subscriber 并存。"""
+    via_kwarg: list[CatalogChange] = []
+    via_add: list[CatalogChange] = []
+    catalog = HomographyCatalog(tmp_path, on_change=via_kwarg.append)
+    catalog.add_subscriber(via_add.append)
+
+    catalog.publish(_draft(name="fine"))
+
+    expected = [CatalogChange("source_area_obs", ChangeKind.RELOAD)]
+    assert via_kwarg == expected
+    assert via_add == expected
+
+
+def test_subscriber_exception_does_not_block_others(tmp_path):
+    """单个订阅者异常不阻断其余订阅者与写入方（异常保护照 speech client 先例）。"""
+    observed: list[CatalogChange] = []
+    catalog = HomographyCatalog(tmp_path)
+
+    def broken(change: CatalogChange) -> None:
+        raise RuntimeError(f"订阅者处理失败: {change.waypoint}")
+
+    catalog.add_subscriber(broken)
+    catalog.add_subscriber(observed.append)
+
+    layer = catalog.publish(_draft(name="fine"))
+
+    assert layer.ref.name == "fine"
+    assert observed == [CatalogChange("source_area_obs", ChangeKind.RELOAD)]
+
+
+def test_remove_subscriber_stops_notifications(tmp_path):
+    observed: list[CatalogChange] = []
+
+    def subscriber(change: CatalogChange) -> None:
+        observed.append(change)
+
+    catalog = HomographyCatalog(tmp_path)
+    catalog.add_subscriber(subscriber)
+    catalog.remove_subscriber(subscriber)
+    catalog.remove_subscriber(subscriber)  # 未注册的回调静默忽略
+
+    catalog.publish(_draft(name="fine"))
+
+    assert observed == []
+
+
 def test_inventory_returns_all_persisted_observation_points(tmp_path):
     catalog = HomographyCatalog(tmp_path)
     catalog.publish(_draft("source_area_obs", "source"))
@@ -240,3 +312,68 @@ def test_inventory_returns_all_persisted_observation_points(tmp_path):
 
     assert [view.waypoint for view in inventory.waypoints] == ["scene_obs", "source_area_obs"]
     assert inventory.waypoint("source_area_obs").scope().default.ref.name == "source"
+
+
+class TestGoldenByteContract:
+    """golden 字节级锁定（issue #399 最高风险点）：层内容指纹对 pose dict 浮点 repr
+    取 SHA-256，持久化拆装收编后层文件/指纹必须逐位不变，否则存量标定层与绑定样本全失效。
+
+    fixture（tests/vision/fixtures/homography_layer_golden.json 等）由收编前代码生成；
+    本类用相同输入经公开 publish 重放，断言字节与指纹常量双锁定。
+    """
+
+    _FIXED_REVISION = "00000000-0000-4000-8000-000000000000"
+    _GOLDEN_CONTENT_SHA256 = "9934eeb1e5e3bc33771dadbf06ea2cc2be789f6dbdc0c3c0d4bc5723f2b04d80"
+    _GOLDEN_FINGERPRINT = "bc13b26289b5d6b6e8e1d03ad89742f073b2e4f01795db4fc0b7506705689ecb"
+    _FIXTURES = Path(__file__).parent / "fixtures"
+
+    @staticmethod
+    def _golden_draft() -> LayerDraft:
+        model = HomographyModel()
+        model.calibrate(
+            [
+                ((0.0, 0.0), (0.0, 0.0)),
+                ((100.0, 0.0), (10.0, 0.0)),
+                ((0.0, 100.0), (0.0, 10.0)),
+                ((100.0, 100.0), (10.0, 10.0)),
+                ((50.0, 50.0), (5.0, 5.0)),
+            ]
+        )
+        return LayerDraft(
+            ref=LayerRef(LayerScope("source_area_obs"), DEFAULT_LAYER),
+            model=model,
+            anchor_z=0.2,
+            calibration_pose=RobotPose(x=0.1, y=-0.25, z=0.3, qw=0.999, qx=0.01, qy=-0.02, qz=0.03),
+            calibrated_at="2026-08-01T10:00:00",
+        )
+
+    def test_republish_reproduces_golden_bytes_and_fingerprints(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(catalog_module, "uuid4", lambda: self._FIXED_REVISION)
+        catalog = HomographyCatalog(tmp_path)
+
+        stored = catalog.publish(self._golden_draft())
+
+        layer_bytes = (tmp_path / "source_area_obs" / f"{DEFAULT_LAYER}.json").read_bytes()
+        meta_bytes = (tmp_path / "source_area_obs" / "_meta.json").read_bytes()
+        assert layer_bytes == (self._FIXTURES / "homography_layer_golden.json").read_bytes()
+        assert meta_bytes == (self._FIXTURES / "homography_meta_golden.json").read_bytes()
+        assert stored.revision_id == self._FIXED_REVISION
+        assert stored.content_sha256 == self._GOLDEN_CONTENT_SHA256
+        assert stored.fingerprint == self._GOLDEN_FINGERPRINT
+
+    def test_golden_layer_loads_with_fingerprint_and_pose_intact(self, tmp_path):
+        """存量层文件（收编前字节）照常通过指纹校验加载，读侧归一化语义保留。"""
+        layer_dir = tmp_path / "source_area_obs"
+        layer_dir.mkdir(parents=True)
+        golden = (self._FIXTURES / "homography_layer_golden.json").read_bytes()
+        (layer_dir / f"{DEFAULT_LAYER}.json").write_bytes(golden)
+        (layer_dir / "_meta.json").write_bytes((self._FIXTURES / "homography_meta_golden.json").read_bytes())
+
+        catalog = HomographyCatalog(tmp_path)
+        scope = catalog.inspect("source_area_obs").scope()
+
+        assert scope.default is not None
+        assert scope.default.fingerprint == self._GOLDEN_FINGERPRINT
+        assert scope.default.content_sha256 == self._GOLDEN_CONTENT_SHA256
+        golden_pose = json.loads(golden.decode("utf-8"))["calibration_pose"]
+        assert scope.default.calibration_pose.to_dict() == golden_pose

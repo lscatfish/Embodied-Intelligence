@@ -132,13 +132,20 @@ def _fmt_result(result) -> str:
 
 
 def logged(module: str, level: str = "info", action: str | None = None):
-    """async 方法日志装饰器。self._logger 为 None 时回退默认 sink（不再静默）。"""
+    """async 方法日志装饰器。self._logger 为 None 时回退默认 sink（不再静默）。
+
+    保留参数约定：调用方传 ``logged=False`` 时本条调用完全静默（不打调用/结果/异常
+    日志）——供被装饰方法暴露同名开关（如 ``RobotService.get_pose(*, logged=True)``，
+    issue #424：调试页 250ms 高频轮询防刷屏走此开关，业务缺省保持打日志）。
+    """
 
     def deco(fn):
         name = action or fn.__name__
 
         @functools.wraps(fn)
         async def wrapper(self, *args, **kwargs):
+            if kwargs.get("logged") is False:
+                return await fn(self, *args, **kwargs)
             logger = _resolve_logger(self, module)
             logger.log(name, f"调用 {_fmt_args(args, kwargs)}", level=level)
             t0 = time.monotonic()

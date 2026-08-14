@@ -7,13 +7,13 @@ import math
 import pytest
 
 from embodied_agent.calibration.compensation import ToolPushCorrection
-from embodied_agent.calibration.placement import RigidCorrection, _rotate_vector, quaternion_angle_deg
+from embodied_agent.calibration.placement import RigidCorrection
 from embodied_agent.robot.placement_composition import (
     PlacementCorrectionStack,
     compose_place_pose,
     compose_raw_place_pose,
 )
-from embodied_agent.robot.pose import PickTarget, RobotPose, rpy_to_quaternion
+from embodied_agent.robot.pose import PickTarget, RobotPose, quaternion_angle_deg, rotate_vector, rpy_to_quaternion
 
 
 def _target(*, capture_pose: RobotPose | None = None) -> PickTarget:
@@ -68,8 +68,8 @@ def test_world_yaw_keeps_positive_sign_with_downward_flange() -> None:
         PlacementCorrectionStack(learned_yaw_deg=2.0),
     )
 
-    before = _rotate_vector(baseline.quaternion, (1.0, 0.0, 0.0))
-    after = _rotate_vector(corrected.quaternion, (1.0, 0.0, 0.0))
+    before = rotate_vector(baseline.quaternion, (1.0, 0.0, 0.0))
+    after = rotate_vector(corrected.quaternion, (1.0, 0.0, 0.0))
     before_deg = math.degrees(math.atan2(before[1], before[0]))
     after_deg = math.degrees(math.atan2(after[1], after[0]))
     delta_deg = (after_deg - before_deg + 180.0) % 360.0 - 180.0

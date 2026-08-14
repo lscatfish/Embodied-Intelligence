@@ -6,17 +6,19 @@
 
 - `orchestrator.py` — `AgentOrchestrator`：状态机核心（IDLE/WAITING/EXECUTING_*/ERROR/ALL_DONE），语音/文字事件分发，任务启动/停止/复位，配置热更新 `apply_config()`
 - `context.py` — `AgentContext`（服务对象+运行时状态容器，包含 `MotionManager` 并注入任务对象）、`CancellationGuard`（协作式中止）、`TaskCancelledError`
-- `workspace.py` — `AssemblyWorkspace`：任务二台面模型 aggregate，统一拥有已放置/占用/建图先验/框角建档/板位姿跟随裁决与提交顺序；`VisionService` 只观测，不持有本状态（issue #311）
+- `workspace.py` — `AssemblyWorkspace`：任务二台面模型 aggregate，统一拥有已放置/占用/建图先验/框角建档/板位姿跟随裁决与提交顺序；`VisionService` 只观测，不持有本状态（issue #311）；`WorkspaceObject.constellation_key` 是英文缝键（"T_RED" 式）唯一生产者，`BoardFollowTrigger`/`BoardAbortReason` 是触发/中止原因词枚举（字面量即日志文本，issue #390）
 - `state.py` — `AgentState` 枚举
-- `intent.py` — 意图判断：大模型 `judge_intent` → `fuzzy_match` 关键词兜底（FUZZY_RULES 顺序有讲究：stop > reset > task1/task2）
+- `registry.py` — 任务注册表（issue #398）：`TaskSpec`（name/executing_state/fuzzy_keywords/start_asset/factory）+ `TASK_SPECS`（顺序即 fuzzy 匹配顺序）；orchestrator 的执行状态集/意图分支/ALL_DONE 判定与 intent 的任务关键词全部从本表派生，加新任务 = 任务类 + 本表一行；防循环 import：本模块可 import tasks，tasks 不得 import 本模块
+- `intent.py` — 意图判断：大模型 `judge_intent` → `fuzzy_match` 关键词兜底（FUZZY_RULES 顺序有讲究：stop > reset > 任务关键词——任务关键词由 registry 提供）
 - `evidence.py` — `EvidenceStore`：证据落盘 `data/evidence/`（任务卡原图、AI 原始响应、装配 JSON、任务报告）
-- `protocols.py` — `SpeechProtocol`/`AnnouncerProtocol`/`GuiProtocol`/`LoggerProtocol`（structural typing，避免导入环）
+- `protocols.py` — `SpeechProtocol`/`AnnouncerProtocol`/`GuiProtocol`/`LoggerProtocol`（structural typing，避免导入环）；`GuiProtocol.push_activity(TaskActivity)` 是任务二结构化事件的唯一推送缝（issue #393，`push_progress` 已退役并入 `step_completed`）
 - `tasks/base.py` — `BaseTask` 抽象基类（`start() -> bool`）；运动语义和点位缺失恢复由具体 motion flow 提供
+- `tasks/task_activity.py` — `TaskActivity`/`TaskActivityKind`（issue #393）：任务二对外可见活动的结构化事件（kind/step/total/中文颜色/reason/abort_reason），单一事实源——`announcement_text()` 渲染播报文案（逐字锁定，回放 e2e spoken 断言为行为锁），`payload()` 供 GUI 投影；叶模块零 src 依赖（protocols 仅 TYPE_CHECKING 引用，防导入环）
 - `tasks/scene_task.py` — 任务一 `SceneRecognitionTask`（name="task1"）：拍照 → 场景识别 → 播报
-- `tasks/assembly_task.py` — 任务二 `AssemblyTaskRunner`（name="task2"）：解析指令 → announce 总起句（与建图并行，issue #340） → 逐条抓放（步首预告） → 报告
-- `tasks/assembly_position_prior.py` — `AssemblyPositionPriorBuilder` + `MappingStation`：槽位 constellation 建档深模块，唯一公开入口 `build(tasks, *, motion, stations=None)`——目标区主观察位一帧六槽同帧全检，位置 + 当帧框角直接写入工作区（issue #341，ADR 0014：单站位建档；块侧不建图——块乱动是常态，每次抓取现拍现找；跨站位平均/50mm 发散剔除/4θ 圆均值已退役）；`eligible_stations()` 是站位过滤公共函数（未示教跳过/重复去重），建档与视觉搜索共用；`DEFAULT_MAPPING_STATIONS` 完整站位清单一配两用——建档只取主观察位，完整清单是视觉搜索资产
+- `tasks/assembly_task.py` — 任务二 `AssemblyTaskRunner`（name="task2"）：解析指令 → announce 总起句（与建图并行，issue #340） → 逐条抓放（步首预告） → 报告；全部对外可见状态经 `_emit_activity` 发 TaskActivity 事件（issue #393），播报文案由事件渲染、GUI 投影消费同一事件
+- `tasks/assembly_position_prior.py` — `AssemblyPositionPriorBuilder` + `MappingStation`：槽位 constellation 建档深模块，唯一公开入口 `build(tasks, *, motion, stations=None)`——目标区主观察位一帧六槽同帧全检，位置 + 当帧框角直接写入工作区（issue #341，ADR 0014：单站位建档；块侧不建图——块乱动是常态，每次抓取现拍现找；跨站位平均/50mm 发散剔除/4θ 圆均值已退役）；`eligible_stations()` 是站位过滤公共函数（detects 类别过滤/未示教跳过/重复去重，跳过日志经 `on_skip` 回调注入，issue #394），建档与视觉搜索共用；`DEFAULT_MAPPING_STATIONS` 完整站位清单一配两用——建档只取主观察位，完整清单是视觉搜索资产
 - `tasks/assembly_step.py` — `AssemblyStepExecutor`：单条装配深模块（定位 → 板位姿跟随单口裁决 → 抓放 → 确认），正式任务二单步业务；现拍找不到（块/槽出视野）先走视觉搜索恢复（issue #341）再谈失败；定位/goto 消费首选观察位（缺省回落主观察位）
-- `tasks/board_follow.py` — `BoardPoseFollower`：板位姿跟随薄协调层——观测 I/O 编排 `observe_board_at(station)`（含已放块仅中心观测点）+ 两个裁决入口：`resolve(...)`（三信号触发，无触发零观测开销）、`resolve_recovery(...)`（视觉搜索后裁决，搜索本身就是触发，issue #341）；裁决与提交归 `AssemblyWorkspace`
+- `tasks/board_follow.py` — `BoardPoseFollower`：板位姿跟随薄协调层——观测编排本体已单点化到 `calibration/board_observation.py`（issue #388），本文件只剩 `observe_board_at(station)` 的差异面注入薄调用（全六色/标定属主 waypoint/建图先验/已确认放置块/证据 stage）+ 两个裁决入口：`resolve(...)`（三信号触发，无触发零观测开销）、`resolve_recovery(...)`（视觉搜索后裁决，搜索本身就是触发，issue #341）；裁决与提交归 `AssemblyWorkspace`，两个入口直接透传 `BoardAdjudication`（结果类型唯一，`BoardFollowOutcome` 已删除，issue #390）
 - `tasks/visual_search.py` — `VisualSearcher`：反应式视觉搜索（issue #341，ADR 0014），公开入口 `find_missing_block`（遍历源区站位找块，首命即停、找到即用不写模型）/ `reobserve_board`（遍历目标区站位拼 constellation，交 BoardPoseFollower 裁决）；空检出站位原地重拍一次（~1s）；搜索只在失败时触发
 
 ## 关键约定
@@ -24,7 +26,7 @@
 ### 调整任务流程 vs 加功能（任务书分工原则）
 
 - **调整任务流程** = 改任务对象子类 `start()` 里的服务调用顺序（BaseTask 文档字符串原文：「调整任务逻辑 = 改子类 start() 的调用顺序；加功能 = 给服务对象加方法 + 在 start() 里插一行调用」）
-- **新任务对象**：在 `tasks/` 下新建文件，继承 `BaseTask`，设 `name`；在 `tasks/__init__.py` 导出；在 orchestrator 注册：`_EXECUTING_STATES` 加状态、`AgentState` 加枚举值、`_on_asr` 意图分支里 `_start_task(新任务, 新状态)`，并在 `intent.py` FUZZY_RULES 加关键词；`_run_task` 按 `task.name` 标完成（task1/task2 写完成标记，其余走 `_finish_task`）
+- **新任务对象**（issue #398 收敛后）：在 `tasks/` 下新建文件，继承 `BaseTask`，设 `name`；在 `tasks/__init__.py` 导出；`AgentState` 加执行中枚举值；在 `registry.py` 的 `TASK_SPECS` 加一行（executing_state/fuzzy_keywords/start_asset/factory）——orchestrator 的执行状态集、意图分支启动、完成标记与 ALL_DONE 判定、intent 的 fuzzy 关键词全部由注册表派生，不再各自特判
 - **加功能**：给对应服务对象（robot/vision/ai/speech）加方法，任务对象只插一行调用
 
 ### 协作式中止/取消（双机制）
@@ -37,13 +39,13 @@
 
 - 台面模型统一由 `workspace.py` 的 `AssemblyWorkspace` 拥有：`record_placement` / `is_tray_occupied` / `placement_of` / `placed_exclusions` / `placed_blocks` / `record_mapping` / `prior_positions` / `align_at_game_start` / `follow_trigger` / `follow_board` / `commit_board_follow` / `set_preferred_station` / `preferred_station`；板跟随时排除圆心随 M 变换，已确认放置块以仅中心进全板观测（ADR 0013）。`set_preferred_station` / `preferred_station` 为首选观察位（视觉搜索成功后记录、本局内存、新局 reset 清空，issue #341）。
 - `VisionService` 只观测、不持有任务状态；调用方显式传入 `hint_xy`（建图先验）与 `exclude_near`（已放置排除集）。
-- `BoardPoseFollower.resolve(...)` 是板位姿跟随的唯一入口：无触发返回 `None`，触发后返回 `FOLLOW`/`ABORT` + 目标托盘 + 原因；裁决与提交顺序归 `AssemblyWorkspace`。
+- `BoardPoseFollower.resolve(...)` 是板位姿跟随的唯一入口：无触发返回 `None`，触发后返回 `BoardAdjudication`（`FOLLOW`/`ABORT` + 目标托盘对象 + `BoardAbortReason` 原因词）；裁决与提交顺序归 `AssemblyWorkspace`。
 
 ### 任务二装配位置先验
 
 - `AssemblyTaskRunner` 仅在 `CAPTURE_POSITIONS=3` 时调用 `AssemblyPositionPriorBuilder.build(tasks, motion=motion)`；它与总起句播报并行，播报由 Announcer 内部串行，业务代码不再等待复述完成（issue #340）。
 - 建档 = 目标区主观察位一帧六槽同帧全检（issue #341，ADR 0014）：各槽位置 + 当帧框角直接写入工作区；块侧不建图（块乱动是常态，每次抓取现拍现找）；跨站位平均、50mm 发散剔除、多站位 4θ 圆均值已退役。
-- `DEFAULT_MAPPING_STATIONS` 站位清单一配两用：建档只取 `DEFAULT_TRAY_MAPPING_STATION`（主观察位）；完整清单是反应式视觉搜索（visual_search）的搜索资产。同标定属主站位经观察位 XY 补偿复用标定层；站位过滤纪律（无效示教位姿跳过、20mm 内重复站位去重）由 `eligible_stations()` 公共函数统一执行。
+- `DEFAULT_MAPPING_STATIONS` 站位清单一配两用：建档只取 `DEFAULT_TRAY_MAPPING_STATION`（主观察位）；完整清单是反应式视觉搜索（visual_search）的搜索资产。同标定属主站位经观察位 XY 补偿复用标定层；站位过滤纪律（detects 类别过滤、无效示教位姿跳过、20mm 内重复站位去重、跳过日志回调）由 `eligible_stations()` 公共函数统一执行（issue #394 收编，全仓库唯一实现）。
 - 仅建档本局任务涉及的槽色；只有已有本地颜色档案的颜色可写入建档（OpenCV），VM 保留逐色检测。建档缺失不阻断正式装配。
 
 ### 运动配置快照与严格边界
@@ -61,5 +63,5 @@
 
 - `orchestrator.py` 是状态机核心：`_event_lock` 只做状态校验/迁移的短锁，**不得跨大模型调用/播报持有**（用 `_intent_busy` 标志防重入，保证停止路径始终可达）；改事件处理先想清楚持锁边界
 - `context.py` 动 `AgentContext` 字段影响所有任务对象；动取消机制影响全部任务
-- `intent.py` FUZZY_RULES 顺序敏感（"停止装配"须先命中 stop，"重新开始"须先命中 reset），加关键词注意截胡
+- `intent.py` FUZZY_RULES 顺序敏感（"停止装配"须先命中 stop，"重新开始"须先命中 reset）：stop/reset 固定在前，任务关键词按 `registry.py` TASK_SPECS 顺序随后；给任务加关键词注意截胡
 - `assembly_step.py` 是正式任务二单步业务，改动直接影响任务二装配链路

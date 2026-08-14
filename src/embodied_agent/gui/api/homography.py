@@ -8,12 +8,9 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.calibration.homography_catalog import (
-    CALIB_DIR,
     PURPOSE_LABELS,
     PURPOSE_WAYPOINTS,
     PURPOSES,
-    CatalogChange,
-    ChangeKind,
     HomographyCatalog,
     InvalidLayerScopeError,
     LayerNotFoundError,
@@ -60,32 +57,19 @@ def create_homography_router(
     gui: GuiServer,
     config: AppConfig,
     *,
-    homography_dir: str | None,
+    catalog: HomographyCatalog,
     robot,
     detection,
     motion=None,
-    placement_correction=None,
     tool_tip_reader=None,
 ) -> APIRouter:
-    """创建 Homography 目录管理与扫点会话路由。"""
+    """创建 Homography 目录管理与扫点会话路由。
+
+    catalog 一律注入（issue #401 实例归一）：路由层不再自建目录、不挂变更回调；
+    「写入即通知」的订阅（vision 热更新/校正刷新/补偿刷新）全部在 cli 组合根注册。
+    """
     router = APIRouter()
 
-    def _reload_vision_calibration(waypoint: str) -> None:
-        ctx = gui.get_context()
-        if ctx is not None:
-            ctx.vision.reload_calibration(waypoint)
-
-    def _apply_catalog_change(change: CatalogChange) -> None:
-        ctx = gui.get_context()
-        if ctx is not None:
-            if change.kind is ChangeKind.REMOVE:
-                ctx.vision.remove_calibration(change.waypoint)
-            else:
-                _reload_vision_calibration(change.waypoint)
-        if placement_correction is not None:
-            placement_correction.refresh_current_correction()
-
-    catalog = HomographyCatalog(homography_dir or str(CALIB_DIR), on_change=_apply_catalog_change)
     sweep_service = HomographySweepService(
         robot=robot,
         waypoints=gui.waypoints,
