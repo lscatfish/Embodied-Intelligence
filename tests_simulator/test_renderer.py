@@ -1,0 +1,191 @@
+"""服务端针孔透视渲染器测试：确定性、针孔数学解析验证、HSV 色相、任务卡贴图、空场景。
+
+直接测真渲染器（PinholeRenderer），不复刻生产数学；像素断言对 JPEG+噪声留容忍度。
+真实 OpenCV 检测管线集成验证归 #406，这里只做轻量色相 sanity。
+"""
+
+import math
+import random
+from datetime import datetime
+
+import cv2
+import numpy as np
+import pytest
+
+from embodied_agent.simulator import (
+    BLOCK_FACE_BGR,
+    CAMERA_HEIGHT,
+    CAMERA_WIDTH,
+    BlockColor,
+    PinholeRenderer,
+    VirtualCamera,
+    capture_filename,
+    default_world,
+)
+from embodied_agent.vision.opencv.detector import DEFAULT_THRESHOLDS
+
+# 手算焦距：fx = (W/2) / tan(fov/2)
+EXPECTED_FX = (CAMERA_WIDTH / 2.0) / math.tan(math.radians(60.0) / 2.0)
+
+
+def _decode(jpeg_bytes: bytes) -> np.ndarray:
+    image = cv2.imdecode(np.frombuffer(jpeg_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert image is not None
+    return image
+
+
+def _bgr_to_hsv(bgr: tuple[int, int, int]) -> tuple[int, int, int]:
+    pixel = np.array([[bgr]], dtype=np.uint8)
+    hsv = cv2.cvtColor(pixel, cv2.COLOR_BGR2HSV)[0, 0]
+    return (int(hsv[0]), int(hsv[1]), int(hsv[2]))
+
+
+# ---------- 确定性 ----------
+
+
+def test_render_jpeg_deterministic_same_world_same_seed() -> None:
+    world = default_world()
+    renderer_a = PinholeRenderer(seed=7)
+    renderer_b = PinholeRenderer(seed=7)
+    first_a = renderer_a.render_jpeg(world)
+    assert first_a == renderer_b.render_jpeg(world)
+    # 同种子两实例噪声流同步推进：第二帧也逐字节一致
+    second_a = renderer_a.render_jpeg(world)
+    assert second_a == renderer_b.render_jpeg(world)
+    # 同一实例连续渲染噪声逐帧推进（确定性序列），第二帧与第一帧不同
+    assert second_a != first_a
+
+
+def test_render_jpeg_rejects_seed_and_rng_together() -> None:
+    with pytest.raises(ValueError, match="二选一"):
+        PinholeRenderer(seed=1, rng=random.Random(1))
+
+
+# ---------- 针孔投影解析验证 ----------
+
+
+def test_pinhole_projection_matches_hand_calculation() -> None:
+    """俯视正对：法兰朝下 (0,1,0,0)、相机系=法兰系 → 基系 (dx,dy,dz) 映射相机系 (dx,-dy,-dz)。
+
+    红块在工作台局部 (-0.20, -0.10)，工作台 (-0.502, -0.018) yaw=0 → 基系 (-0.702, -0.118)；
+    相机光心 = 法兰位置 (-0.502, -0.018, 0.588)（默认安装偏移为 0）。
+    红块顶面中心 (-0.702, -0.118, 0.03) → 相机系 (-0.2, 0.1, 0.558)
+    → u = 640 - fx·0.2/0.558，v = 480 + fx·0.1/0.558。
+    """
+    world = default_world()
+    camera = VirtualCamera()
+    view = camera.view_from_toolhead(world.toolhead)
+    u, v = camera.project(view, (-0.702, -0.118, 0.03))
+    assert u == pytest.approx(CAMERA_WIDTH / 2 - EXPECTED_FX * 0.2 / 0.558, abs=1e-9)
+    assert v == pytest.approx(CAMERA_HEIGHT / 2 + EXPECTED_FX * 0.1 / 0.558, abs=1e-9)
+    # 渲染图上该像素应为红块顶面色（JPEG+噪声容忍度）
+    image = _decode(PinholeRenderer(seed=3).render_jpeg(world))
+    b, g, r = (int(c) for c in image[round(v), round(u)])
+    expected = BLOCK_FACE_BGR[BlockColor.RED]
+    assert abs(b - expected[0]) <= 10
+    assert abs(g - expected[1]) <= 10
+    assert abs(r - expected[2]) <= 10
+
+
+def test_camera_mount_offset_shifts_optical_center() -> None:
+    """相机安装偏移（法兰局部 XY）参与光心解算：法兰朝下 yaw=0 时偏移量即基系偏移。"""
+    world = default_world()
+    world.toolhead.camera_to_suction_dx = 0.05
+    world.toolhead.camera_to_suction_dy = -0.02
+    camera = VirtualCamera()
+    view = camera.view_from_toolhead(world.toolhead)
+    flange = world.toolhead.flange
+    assert view.center == pytest.approx((flange.x + 0.05, flange.y + 0.02, flange.z), abs=1e-12)
+    # 光轴正下方一点投影在图像中心
+    u, v = camera.project(view, (view.center[0], view.center[1], 0.0))
+    assert (u, v) == pytest.approx((CAMERA_WIDTH / 2, CAMERA_HEIGHT / 2), abs=1e-9)
+
+
+# ---------- HSV 色相 sanity ----------
+
+
+def test_each_block_hue_matches_detector_color_range() -> None:
+    """每个方块顶面中心投影像素的 HSV 落在检测管线对应色域（容忍度：S/V 下限放宽 5）。"""
+    world = default_world()
+    camera = VirtualCamera()
+    view = camera.view_from_toolhead(world.toolhead)
+    image = _decode(PinholeRenderer(seed=11).render_jpeg(world))
+    for block in world.blocks:
+        bx, by = world.table_to_base(block.x, block.y)
+        uv = camera.project(view, (bx, by, 0.03))
+        assert uv is not None, f"{block.color} 投影在近裁剪面后"
+        u, v = round(uv[0]), round(uv[1])
+        assert 0 <= u < CAMERA_WIDTH and 0 <= v < CAMERA_HEIGHT, f"{block.color} 投影出画面"
+        h, s, val = _bgr_to_hsv(tuple(int(c) for c in image[v, u]))
+        ranges = DEFAULT_THRESHOLDS[block.color.value.upper()]
+        assert any(r["H"][0] <= h <= r["H"][1] for r in ranges), f"{block.color} H={h} 不在色域"
+        assert s >= min(r["S"][0] for r in ranges) - 5, f"{block.color} S={s} 过低"
+        assert val >= min(r["V"][0] for r in ranges) - 5, f"{block.color} V={val} 过低"
+
+
+def test_table_gray_not_in_any_color_range() -> None:
+    """台面灰 S=0：任何色域都不检出（防 HSV 误检）。"""
+    h, s, _v = _bgr_to_hsv((128, 128, 128))
+    assert s == 0
+    for ranges in DEFAULT_THRESHOLDS.values():
+        assert not any(r["H"][0] <= h <= r["H"][1] and r["S"][0] <= s and r["V"][0] <= _v for r in ranges)
+
+
+# ---------- 任务卡贴图 ----------
+
+
+def _blue_texture_png() -> bytes:
+    texture = np.full((40, 60, 3), (255, 0, 0), dtype=np.uint8)  # 纯蓝
+    ok, encoded = cv2.imencode(".png", texture)
+    assert ok
+    return encoded.tobytes()
+
+
+def test_task_card_texture_warped_into_render() -> None:
+    """卡 1 贴纯蓝图（cv2 生成 fixture，不依赖 data/）：渲染后卡片区域出现贴图内容；
+    卡 2 为空引用 → 占位卡（白底），不含贴图蓝。"""
+    world = default_world()
+    world.task_cards[0].image = _blue_texture_png()
+    camera = VirtualCamera()
+    view = camera.view_from_toolhead(world.toolhead)
+    image = _decode(PinholeRenderer(seed=5).render_jpeg(world))
+
+    def sample(table_x: float, table_y: float) -> tuple[int, int, int]:
+        bx, by = world.table_to_base(table_x, table_y)
+        u, v = camera.project(view, (bx, by, 0.001))
+        return tuple(int(c) for c in image[round(v), round(u)])
+
+    # 卡 1（工作台局部 (0.05, 0.16)）中心偏一点（避开边界）：贴图蓝
+    b, g, r = sample(0.07, 0.18)
+    assert b >= 200 and g <= 60 and r <= 60
+    # 卡 2（(0.05, -0.16)）：占位白卡
+    b2, g2, r2 = sample(0.07, -0.18)
+    assert b2 >= 200 and g2 >= 200 and r2 >= 200
+
+
+def test_task_card_undecodable_bytes_raise() -> None:
+    world = default_world()
+    world.task_cards[0].image = b"\x00\x01\x02not-an-image"
+    with pytest.raises(ValueError, match="无法解码"):
+        PinholeRenderer(seed=5).render(world)
+
+
+# ---------- 空场景 ----------
+
+
+def test_empty_scene_renders_without_crash() -> None:
+    """方块全被移出视野（工作台局部 x=-10）：正常渲染出完整尺寸 JPEG。"""
+    world = default_world()
+    for block in world.blocks:
+        block.x, block.y = -10.0, 0.0
+    jpeg = PinholeRenderer(seed=13).render_jpeg(world)
+    image = _decode(jpeg)
+    assert image.shape == (CAMERA_HEIGHT, CAMERA_WIDTH, 3)
+
+
+# ---------- 真机命名 ----------
+
+
+def test_capture_filename_follows_real_machine_format() -> None:
+    name = capture_filename(datetime(2026, 8, 14, 9, 30, 5, 123456))
+    assert name == "00_202608140930051234.jpeg"
