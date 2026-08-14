@@ -2,10 +2,11 @@
 
 裁决与提交已收编进任务二工作区 aggregate(agent/workspace.py):三信号触发判定、
 全板观测估计 M、选中槽身份交叉验证、「补偿持久化成功后才发布先验」的提交顺序,
-全部归 aggregate 统一拥有。本对象只剩观测 I/O 编排(亮灯/取位姿/一帧六色全检)
-与裁决结果的托盘对象映射;AssemblyStepExecutor 经 resolve 消费「继续/中止 + 目标
-托盘」裁决,不再驱动两阶段 interface。视觉搜索(issue #341)经 observe_board_at
-按站位复用同一观测编排、经 resolve_recovery 在搜索后直接裁决(搜索本身就是触发)。
+全部归 aggregate 统一拥有;观测 I/O 编排已单点化到 calibration/board_observation.py
+(issue #388),本对象只剩观测调用的差异面注入与裁决结果的托盘对象映射;
+AssemblyStepExecutor 经 resolve 消费「继续/中止 + 目标托盘」裁决,不再驱动两阶段
+interface。视觉搜索(issue #341)经 observe_board_at 按站位复用同一观测编排、经
+resolve_recovery 在搜索后直接裁决(搜索本身就是触发)。
 """
 
 from __future__ import annotations
@@ -19,26 +20,19 @@ from embodied_agent.agent.tasks.assembly_position_prior import (
     MappingStation,
 )
 from embodied_agent.agent.workspace import BoardFollowAction, WorkspaceObject
+from embodied_agent.calibration.board_observation import BoardObservation, observe_board
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
-from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP
-from embodied_agent.vision.colors import ZH_TO_EN, to_en
+from embodied_agent.vision.colors import ZH_TO_EN, to_zh
 from embodied_agent.vision.models import TrayObject
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
 
 if TYPE_CHECKING:
     from embodied_agent.agent.context import AgentContext
+    from embodied_agent.agent.workspace import AssemblyWorkspace
     from embodied_agent.vision.service import VisionSelectionResult
 
 # 主观察位站位(resolve 的默认观测站位;与建图主站位同一定义,单一事实来源)
 _DEFAULT_TARGET_STATION = DEFAULT_TRAY_MAPPING_STATION
-
-
-@dataclass(frozen=True)
-class BoardObservation:
-    """一次全板观测的产物:constellation 观测池 + 各槽选中原生托盘对象(带 capture_pose)。"""
-
-    pool: dict[str, SlotObservation]
-    trays: dict[str, TrayObject]  # 中文色 -> 选中托盘对象(仅槽观测,块顶替的不在内)
 
 
 @dataclass(frozen=True)
@@ -107,59 +101,27 @@ class BoardPoseFollower:
     async def observe_board_at(self, station: MappingStation) -> BoardObservation:
         """指定站位一帧六色全检,每色取离既有先验最近的候选(先验缺失取首个)。
 
-        已确认放置的块以**仅中心**进观测(ADR 0013):块随板平动粘连但可能不随板转动,
-        块角度不可用;槽被块遮挡缺测时块中心顶替该槽的观测点,放到第 5 块仍有 6 点可用。
-        槽观测优先(带框角),块观测的 frame_angle 恒为 None(不进框角交叉验证)。
-        检测类别由站位写死(块/槽两套判据分离);vision waypoint 取标定属主。
+        编排本体在 calibration/board_observation.py(issue #388 单点化);任务侧差异面
+        在此注入:固定全六色检测、waypoint 取站位标定属主、先验查询走工作区建图先验、
+        已确认放置块仅中心进观测(ADR 0013)、证据 stage 包装(board_observation)。
+        检测类别由站位写死(块/槽两套判据分离)。
         """
         ctx = self._ctx
-        owner = station.calibration_owner
-        await ctx.robot.light(True)
-        try:
-            pose = await ctx.robot.get_pose()
-            with image_stage_scope(ctx.vision, TaskImageStage("board_observation")):
-                found = await ctx.vision.detect_trays_multi(list(ZH_TO_EN), pose, waypoint=owner)
-                placed = ctx.workspace.placed_blocks()
-                blocks = (
-                    await ctx.vision.detect_blocks_multi(
-                        [block_color for block_color, _tray_color in placed],
-                        pose,
-                        waypoint=owner,
-                        purpose=PURPOSE_TRAY_BLOCK_TOP,
-                    )
-                    if placed
-                    else {}
-                )
-        finally:
-            await ctx.robot.light(False)
-        pool: dict[str, SlotObservation] = {}
-        trays: dict[str, TrayObject] = {}
-        for color in ZH_TO_EN:
-            objects = found.get(color) or []
-            if not objects:
-                continue
-            chosen = _nearest_to_prior(ctx, WorkspaceObject.tray(color), objects)
-            pool[f"T_{to_en(color)}"] = SlotObservation(x_m=chosen.x, y_m=chosen.y, frame_angle_deg=chosen.angle)
-            trays[color] = chosen
-        for block_color, tray_color in placed:
-            key = f"T_{to_en(tray_color)}"
-            if key in pool:
-                continue  # 槽观测优先(带框角)
-            objects = blocks.get(block_color) or []
-            if not objects:
-                continue
-            chosen = _nearest_to_prior(ctx, WorkspaceObject.tray(tray_color), objects)
-            pool[key] = SlotObservation(x_m=chosen.x, y_m=chosen.y, frame_angle_deg=None)
-        return BoardObservation(pool=pool, trays=trays)
+        return await observe_board(
+            robot=ctx.robot,
+            vision=ctx.vision,
+            colors=list(ZH_TO_EN),
+            waypoint=station.calibration_owner,
+            slot_prior=lambda slot_key: _mapped_prior(ctx.workspace, slot_key),
+            placed=list(ctx.workspace.placed_blocks()),
+            evidence_scope=image_stage_scope(ctx.vision, TaskImageStage("board_observation")),
+        )
 
 
-def _nearest_to_prior(ctx: AgentContext, obj: WorkspaceObject, objects):
-    """离既有先验最近的候选;先验缺失取首个。"""
-    priors = ctx.workspace.prior_positions(obj)
-    if priors:
-        hint = priors[0]
-        return min(objects, key=lambda candidate: math.hypot(candidate.x - hint[0], candidate.y - hint[1]))
-    return objects[0]
+def _mapped_prior(workspace: AssemblyWorkspace, slot_key: str) -> tuple[float, float] | None:
+    """槽键("T_<EN>")→ 建图先验 (x, y);先验缺失返回 None(观测方取首个候选)。"""
+    priors = workspace.prior_positions(WorkspaceObject.tray(to_zh(slot_key.removeprefix("T_"))))
+    return priors[0] if priors else None
 
 
 __all__ = ["BoardFollowOutcome", "BoardObservation", "BoardPoseFollower"]
