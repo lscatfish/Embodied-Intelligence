@@ -14,7 +14,7 @@
 - `tasks/base.py` — `BaseTask` 抽象基类（`start() -> bool`）；运动语义和点位缺失恢复由具体 motion flow 提供
 - `tasks/scene_task.py` — 任务一 `SceneRecognitionTask`（name="task1"）：拍照 → 场景识别 → 播报
 - `tasks/assembly_task.py` — 任务二 `AssemblyTaskRunner`（name="task2"）：解析指令 → announce 总起句（与建图并行，issue #340） → 逐条抓放（步首预告） → 报告
-- `tasks/assembly_position_prior.py` — `AssemblyPositionPriorBuilder` + `MappingStation`：槽位 constellation 建档深模块，唯一公开入口 `build(tasks, *, motion, stations=None)`——目标区主观察位一帧六槽同帧全检，位置 + 当帧框角直接写入工作区（issue #341，ADR 0014：单站位建档；块侧不建图——块乱动是常态，每次抓取现拍现找；跨站位平均/50mm 发散剔除/4θ 圆均值已退役）；`eligible_stations()` 是站位过滤公共函数（未示教跳过/重复去重），建档与视觉搜索共用；`DEFAULT_MAPPING_STATIONS` 完整站位清单一配两用——建档只取主观察位，完整清单是视觉搜索资产
+- `tasks/assembly_position_prior.py` — `AssemblyPositionPriorBuilder` + `MappingStation`：槽位 constellation 建档深模块，唯一公开入口 `build(tasks, *, motion, stations=None)`——目标区主观察位一帧六槽同帧全检，位置 + 当帧框角直接写入工作区（issue #341，ADR 0014：单站位建档；块侧不建图——块乱动是常态，每次抓取现拍现找；跨站位平均/50mm 发散剔除/4θ 圆均值已退役）；`eligible_stations()` 是站位过滤公共函数（detects 类别过滤/未示教跳过/重复去重，跳过日志经 `on_skip` 回调注入，issue #394），建档与视觉搜索共用；`DEFAULT_MAPPING_STATIONS` 完整站位清单一配两用——建档只取主观察位，完整清单是视觉搜索资产
 - `tasks/assembly_step.py` — `AssemblyStepExecutor`：单条装配深模块（定位 → 板位姿跟随单口裁决 → 抓放 → 确认），正式任务二单步业务；现拍找不到（块/槽出视野）先走视觉搜索恢复（issue #341）再谈失败；定位/goto 消费首选观察位（缺省回落主观察位）
 - `tasks/board_follow.py` — `BoardPoseFollower`：板位姿跟随薄协调层——观测编排本体已单点化到 `calibration/board_observation.py`（issue #388），本文件只剩 `observe_board_at(station)` 的差异面注入薄调用（全六色/标定属主 waypoint/建图先验/已确认放置块/证据 stage）+ 两个裁决入口：`resolve(...)`（三信号触发，无触发零观测开销）、`resolve_recovery(...)`（视觉搜索后裁决，搜索本身就是触发，issue #341）；裁决与提交归 `AssemblyWorkspace`
 - `tasks/visual_search.py` — `VisualSearcher`：反应式视觉搜索（issue #341，ADR 0014），公开入口 `find_missing_block`（遍历源区站位找块，首命即停、找到即用不写模型）/ `reobserve_board`（遍历目标区站位拼 constellation，交 BoardPoseFollower 裁决）；空检出站位原地重拍一次（~1s）；搜索只在失败时触发
@@ -43,7 +43,7 @@
 
 - `AssemblyTaskRunner` 仅在 `CAPTURE_POSITIONS=3` 时调用 `AssemblyPositionPriorBuilder.build(tasks, motion=motion)`；它与总起句播报并行，播报由 Announcer 内部串行，业务代码不再等待复述完成（issue #340）。
 - 建档 = 目标区主观察位一帧六槽同帧全检（issue #341，ADR 0014）：各槽位置 + 当帧框角直接写入工作区；块侧不建图（块乱动是常态，每次抓取现拍现找）；跨站位平均、50mm 发散剔除、多站位 4θ 圆均值已退役。
-- `DEFAULT_MAPPING_STATIONS` 站位清单一配两用：建档只取 `DEFAULT_TRAY_MAPPING_STATION`（主观察位）；完整清单是反应式视觉搜索（visual_search）的搜索资产。同标定属主站位经观察位 XY 补偿复用标定层；站位过滤纪律（无效示教位姿跳过、20mm 内重复站位去重）由 `eligible_stations()` 公共函数统一执行。
+- `DEFAULT_MAPPING_STATIONS` 站位清单一配两用：建档只取 `DEFAULT_TRAY_MAPPING_STATION`（主观察位）；完整清单是反应式视觉搜索（visual_search）的搜索资产。同标定属主站位经观察位 XY 补偿复用标定层；站位过滤纪律（detects 类别过滤、无效示教位姿跳过、20mm 内重复站位去重、跳过日志回调）由 `eligible_stations()` 公共函数统一执行（issue #394 收编，全仓库唯一实现）。
 - 仅建档本局任务涉及的槽色；只有已有本地颜色档案的颜色可写入建档（OpenCV），VM 保留逐色检测。建档缺失不阻断正式装配。
 
 ### 运动配置快照与严格边界
