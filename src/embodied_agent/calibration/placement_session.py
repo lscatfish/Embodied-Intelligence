@@ -24,7 +24,7 @@ from embodied_agent.calibration.placement import (
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
-from embodied_agent.robot.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
+from embodied_agent.robot.pose import RobotPose, quaternion_angle_deg, quaternion_to_rpy, rpy_to_quaternion
 
 SOURCE_WAYPOINT = "source_area_obs"
 TARGET_WAYPOINT = "target_area_obs"
@@ -76,16 +76,12 @@ class PlacementSession:
 
 
 def _pose_dict(pose: RobotPose | None) -> dict[str, float] | None:
-    if pose is None:
-        return None
-    return {name: float(getattr(pose, name)) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")}
+    """视图层可空包装：None 直通；序列化唯一实现在 ``RobotPose.to_dict``（issue #399）。"""
+    return None if pose is None else pose.to_dict()
 
 
 def _correction_dict(correction: RigidCorrection) -> dict[str, Any]:
-    qw, qx, qy, qz = correction.quaternion
-    roll = math.atan2(2 * (qw * qx + qy * qz), 1 - 2 * (qx * qx + qy * qy))
-    pitch = math.asin(max(-1.0, min(1.0, 2 * (qw * qy - qz * qx))))
-    yaw = math.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
+    roll, pitch, yaw = quaternion_to_rpy(correction.quaternion)
     return {
         "translation_m": list(correction.translation),
         "quaternion": list(correction.quaternion),
@@ -738,10 +734,12 @@ class PlacementCorrectionService:
     def status_view(self) -> dict[str, Any]:
         try:
             fingerprints = self.layer_fingerprints()
-            correction = self._store.current_correction(fingerprints)
         except PlacementCorrectionError:
             fingerprints = {}
-            correction = RigidCorrection()
+        # 生效校正读内存快照（issue #399 收口，语义变化已确认）：不再绕过缓存现算，
+        # 磁盘被外部手改时页面要等 refresh（confirm/启停样本/删除/层发布/迁移/垂直度变更）
+        # 才看到新值；refresh 时机由 refresh_current_correction 的既有调用点保证。
+        correction = self._cached_correction
         samples = []
         for sample in self._store.load_samples():
             data = sample.to_dict()

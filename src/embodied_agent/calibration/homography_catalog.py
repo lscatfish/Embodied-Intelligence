@@ -241,7 +241,7 @@ class HomographyCatalog:
             "calibrated_at": calibrated_at,
             "point_count": draft.model.point_count,
             "reprojection_error_px": round(draft.model.reprojection_error, 3),
-            "calibration_pose": self._pose_dict(pose),
+            "calibration_pose": pose.to_dict(),
             "revision_id": revision_id,
             "content_sha256": content_sha256,
             "fingerprint": fingerprint,
@@ -430,22 +430,17 @@ class HomographyCatalog:
             raise ValueError("标定观察法兰位姿必须全部为有限数")
         return RobotPose(pose.x, pose.y, pose.z, *quaternion)
 
-    @staticmethod
-    def _pose_dict(pose: RobotPose) -> dict[str, float]:
-        return {name: float(getattr(pose, name)) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")}
-
     @classmethod
     def _pose_from_dict(cls, data: dict) -> RobotPose:
-        return cls._normalized_pose(
-            RobotPose(**{name: float(data[name]) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")})
-        )
+        # 读侧归一化语义保留（issue #399）：存量层文件的位姿统一归一化 + qw≥0 后再用
+        return cls._normalized_pose(RobotPose.from_dict(data))
 
     @classmethod
     def _content_sha256(cls, draft: LayerDraft, pose: RobotPose) -> str:
         content = {
             "matrix": np.asarray(draft.model.matrix, dtype=np.float64).tolist(),
             "anchor_z": float(draft.anchor_z),
-            "calibration_pose": cls._pose_dict(pose),
+            "calibration_pose": pose.to_dict(),
         }
         encoded = json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()

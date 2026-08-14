@@ -4,8 +4,14 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
+
+# 位姿持久化字段顺序（dict 形态）：x,y,z,qw,qx,qy,qz 全 float() 包装。
+# float() 包装是格式的一部分：JSON/repr 输出恒带小数点（1 → 1.0），
+# homography 标定层内容指纹对该序列化结果取 SHA-256，逐位漂移即全量层失效（issue #399）。
+POSE_DICT_FIELDS = ("x", "y", "z", "qw", "qx", "qy", "qz")
 
 
 @dataclass
@@ -32,24 +38,30 @@ class RobotPose:
     @property
     def rx(self) -> float:
         """从四元数提取 Roll (rad)。"""
-        sinr = 2.0 * (self.qw * self.qx + self.qy * self.qz)
-        cosr = 1.0 - 2.0 * (self.qx * self.qx + self.qy * self.qy)
-        return math.atan2(sinr, cosr)
+        return quaternion_to_rpy(self.quaternion)[0]
 
     @property
     def ry(self) -> float:
         """从四元数提取 Pitch (rad)。"""
-        sinp = 2.0 * (self.qw * self.qy - self.qz * self.qx)
-        if abs(sinp) >= 1.0:
-            return math.copysign(math.pi / 2, sinp)
-        return math.asin(sinp)
+        return quaternion_to_rpy(self.quaternion)[1]
 
     @property
     def rz(self) -> float:
         """从四元数提取 Yaw (rad)。"""
-        siny = 2.0 * (self.qw * self.qz + self.qx * self.qy)
-        cosy = 1.0 - 2.0 * (self.qy * self.qy + self.qz * self.qz)
-        return math.atan2(siny, cosy)
+        return quaternion_to_rpy(self.quaternion)[2]
+
+    def to_dict(self) -> dict[str, float]:
+        """持久化 dict 形态（``x,y,z,qw,qx,qy,qz`` 全 ``float()`` 包装）——全库唯一实现地。
+
+        含 ``float()`` 包装是格式的一部分：标定层内容指纹、校正样本与补偿样本落盘
+        共用本形态，任何逐位变化都会让存量文件的指纹/字节漂移（issue #399）。
+        """
+        return {name: float(getattr(self, name)) for name in POSE_DICT_FIELDS}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RobotPose:
+        """``to_dict`` 的逆操作：逐字段 ``float()`` 解析，缺键抛 KeyError。"""
+        return cls(**{name: float(data[name]) for name in POSE_DICT_FIELDS})
 
     @classmethod
     def from_command_string(cls, s: str) -> RobotPose:
@@ -81,6 +93,24 @@ class PickTarget:
     z: float
     angle_deg: float  # 世界系逆时针正（度）
     capture_pose: RobotPose  # 拍照位姿：提供 Rx/Ry 姿态基准（放置时 Rz 亦取其 rz）
+
+
+def quaternion_to_rpy(quaternion: tuple[float, float, float, float]) -> tuple[float, float, float]:
+    """四元数 ``(qw, qx, qy, qz)`` → ``(roll, pitch, yaw)`` (rad)，旋转顺序 Z-Y-X。
+
+    ``RobotPose.rx/ry/rz`` 属性的同源实现；元组四元数（如 ``RigidCorrection.quaternion``）
+    免构 ``RobotPose`` 直接换算的唯一入口（issue #399）。
+    """
+    qw, qx, qy, qz = quaternion
+    sinr = 2.0 * (qw * qx + qy * qz)
+    cosr = 1.0 - 2.0 * (qx * qx + qy * qy)
+    roll = math.atan2(sinr, cosr)
+    sinp = 2.0 * (qw * qy - qz * qx)
+    pitch = math.copysign(math.pi / 2, sinp) if abs(sinp) >= 1.0 else math.asin(sinp)
+    siny = 2.0 * (qw * qz + qx * qy)
+    cosy = 1.0 - 2.0 * (qy * qy + qz * qz)
+    yaw = math.atan2(siny, cosy)
+    return (roll, pitch, yaw)
 
 
 def rpy_to_quaternion(roll: float, pitch: float, yaw: float) -> tuple[float, float, float, float]:
