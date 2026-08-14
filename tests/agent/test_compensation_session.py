@@ -14,7 +14,6 @@ from embodied_agent.calibration.compensation import (
     SharedYawEstimator,
     ToolPushCorrection,
     apply_world_compensation,
-    wrap_yaw_deviation_deg,
 )
 from embodied_agent.calibration.compensation_session import (
     CompensationSessionError,
@@ -34,6 +33,7 @@ from embodied_agent.robot.pose import (
     quaternion_multiply,
     rotate_vector,
     rpy_to_quaternion,
+    wrap_yaw_deviation_deg,
 )
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import DISAMBIGUATE_THRESHOLD_M, PlacementMeasurement

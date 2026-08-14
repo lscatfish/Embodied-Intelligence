@@ -12,9 +12,8 @@ import pytest
 from embodied_agent.calibration.board_pose import (
     SlotObservation,
     estimate_board_transform,
-    mean_frame_angle_deg,
 )
-from embodied_agent.calibration.compensation import wrap_yaw_deviation_deg
+from embodied_agent.robot.pose import mean_frame_angle_deg, wrap_yaw_deviation_deg
 
 _TRAY_KEYS = ["T_RED", "T_ORANGE", "T_YELLOW", "T_GREEN", "T_BLUE", "T_PURPLE"]
 _SLOT_STEP_M = 0.085
@@ -165,3 +164,16 @@ class TestMeanFrameAngle:
     def test_dispersed_samples_unreliable(self):
         """样本离散到 90° 对称各分支（0°/45°/-45° 均有）→ 结果不可信，返回 None。"""
         assert mean_frame_angle_deg([0.0, 44.0, -44.0]) is None
+
+    def test_guard_off_always_returns_float(self):
+        """守卫关闭（min_resultant=None）时恒返回 float，即使样本离散到对称各分支（issue #386）。
+
+        homography 仅 2 个方向估计、无冗余度，且下游无可信度通道，故显式关闭守卫。
+        """
+        merged = mean_frame_angle_deg([0.0, 44.0, -44.0], min_resultant=None)
+        assert merged is not None
+        assert isinstance(merged, float)
+        # 守卫关闭不改变合成语义：跨 ±45° 边界的合并结果与守卫开启时一致
+        assert mean_frame_angle_deg([44.0, -44.0], min_resultant=None) == pytest.approx(
+            mean_frame_angle_deg([44.0, -44.0])
+        )
