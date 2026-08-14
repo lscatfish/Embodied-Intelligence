@@ -38,6 +38,7 @@ from pathlib import Path
 
 from analysis import PlaceSample, render_report, select_nearest_object
 
+from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, PURPOSE_TRAY_FLOOR
 from embodied_agent.robot.pose import PickTarget, RobotPose
 
@@ -216,7 +217,7 @@ class PlaceVerifySessionService:
             place_target = PickTarget(
                 x=tray.x, y=tray.y, z=self._place_z_m, angle_deg=tray.angle, capture_pose=tray.capture_pose
             )
-            tray_key = f"T_{self._tray_color}"
+            tray_key = WorkspaceObject.tray(self._tray_color).constellation_key
             place_pose = self._robot.compute_place_target_for_tray(place_target, tray_key)
             commanded_pose = _pose_dict(place_pose)
             commanded = (tray.x, tray.y, self._place_z_m, math.degrees(place_pose.rz))

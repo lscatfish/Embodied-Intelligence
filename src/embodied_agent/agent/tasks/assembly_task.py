@@ -12,7 +12,7 @@ from embodied_agent.agent.tasks.assembly_step import (
     PlacementConfirmation,
 )
 from embodied_agent.agent.tasks.base import BaseTask
-from embodied_agent.agent.workspace import BoardAlignResult
+from embodied_agent.agent.workspace import BoardAbortReason, BoardAlignResult
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
@@ -23,12 +23,12 @@ _CONFIRMATION_LOG_TEXT = {
     PlacementConfirmation.INDETERMINATE: "同色不可视觉判定",
 }
 
-# 板位姿跟随中止原因 → 播报文案（issue #273/#311）
+# 板位姿跟随中止原因 → 播报文案（issue #273/#311；键为 BoardAbortReason 枚举，issue #390）
 _ABORT_REASON_TEXT = {
-    "misidentification": "托盘候选疑似误识别",
-    "unreconstructable": "托盘位姿不可重建",
-    "no_prior": "托盘缺少建图先验",
-    "persist_failed": "托盘位姿同步失败",
+    BoardAbortReason.MISIDENTIFICATION: "托盘候选疑似误识别",
+    BoardAbortReason.UNRECONSTRUCTABLE: "托盘位姿不可重建",
+    BoardAbortReason.NO_PRIOR: "托盘缺少建图先验",
+    BoardAbortReason.PERSIST_FAILED: "托盘位姿同步失败",
 }
 
 
@@ -149,7 +149,8 @@ class AssemblyTaskRunner(BaseTask):
             return False
         if result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN:
             # 板位姿跟随裁决中止（issue #273）：不放置不毒化；语音带明确原因，提示人工检查
-            reason_text = _ABORT_REASON_TEXT.get(result.abort_reason or "", "托盘位姿不确定")
+            # 映射无兜底（issue #390）：未配文案的原因词当场 KeyError，宁停不猜
+            reason_text = _ABORT_REASON_TEXT[result.abort_reason]
             self._announce(f"{target_color}{reason_text}，已跳过，请检查目标区")
             return False
         if result.failure is AssemblyStepFailure.PLACEMENT_FAILED:

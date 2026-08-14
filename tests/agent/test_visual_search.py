@@ -16,7 +16,7 @@ import embodied_agent.agent.tasks.visual_search as visual_search_module
 from embodied_agent.agent.tasks.assembly_step import AssemblyStepExecutor, AssemblyStepFailure
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
 from embodied_agent.agent.tasks.visual_search import VisualSearcher
-from embodied_agent.agent.workspace import WorkspaceObject
+from embodied_agent.agent.workspace import BoardAbortReason, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import VisionSelectionResult
@@ -288,7 +288,7 @@ class TestExecutorRecovery:
 
         assert result.success is False
         assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
-        assert result.abort_reason == "misidentification"
+        assert result.abort_reason is BoardAbortReason.MISIDENTIFICATION
         assert "place" not in robot.calls
 
     @pytest.mark.asyncio
