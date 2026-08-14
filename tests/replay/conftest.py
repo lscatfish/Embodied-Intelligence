@@ -319,7 +319,7 @@ async def build_replay_stack(tmp_path, dataset, pool_loader):
     # OpenCV 检测后端：测试集新 schema Homography + 颜色档案，生产同款 load_all
     detection = DetectionService(color_profiles=ColorProfileStore(base_dir=dataset / "calibration" / "colors"))
     backend = OpenCVDetectBackend.load_all(
-        base_dir=homography_dir,
+        catalog,
         image_dir=str(image_dir),
         vm_client=vm_client,
         detection=detection,

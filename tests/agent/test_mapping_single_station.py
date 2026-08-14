@@ -30,7 +30,9 @@ class FakeMultiColorBackend(OpenCVDetectBackend):
     """OpenCV 测试 adapter：记录 detect_colors 调用并按色返回预设绝对坐标。"""
 
     def __init__(self, color_profiles: ColorProfileStore, base_dir: Path):
-        super().__init__(color_profiles=color_profiles, base_dir=base_dir)
+        from embodied_agent.calibration.homography_catalog import HomographyCatalog
+
+        super().__init__(HomographyCatalog(base_dir), color_profiles=color_profiles)
         self.multi_calls: list[tuple[str, tuple[str, ...], str | None]] = []  # (waypoint, colors, purpose)
 
     def place_anchor_z(self, waypoint):

@@ -172,9 +172,9 @@ def harness(tmp_path):
     detection = FakeDetection()
     vision = FakeVision(image_path)
 
-    # 与生产同构接线（gui/api/homography.py:87）：热更新由 catalog 的 on_change 承担，
-    # 不是 HomographySweepService._reload_backend——后者仅在服务自建 catalog 时才挂上，
-    # 而生产始终注入外部 catalog。harness 若不照此接线，finish 后视觉侧不会收到热更新。
+    # 与生产同构接线（cli 组合根订阅注册，issue #401）：热更新由 catalog 的订阅者列表承担，
+    # 不在 HomographySweepService 内部——后者只消费注入的 catalog，生产始终注入组合根
+    # 唯一实例。harness 若不照此接线，finish 后视觉侧不会收到热更新。
     def _apply_catalog_change(change) -> None:
         if change.kind is ChangeKind.REMOVE:
             vision.remove_calibration(change.waypoint)

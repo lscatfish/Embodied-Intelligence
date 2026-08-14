@@ -231,6 +231,76 @@ def test_discard_waypoint_is_idempotent_and_notifies_runtime(tmp_path):
     assert catalog.inspect("source_area_obs").scope().layers == ()
 
 
+def test_write_paths_notify_all_subscribers_without_gui_route(tmp_path):
+    """「写入即通知」是机制（issue #401）：不经 gui 路由的直接写入也触发全部订阅者。"""
+    observed_a: list[CatalogChange] = []
+    observed_b: list[CatalogChange] = []
+    catalog = HomographyCatalog(tmp_path)
+    catalog.add_subscriber(observed_a.append)
+    catalog.add_subscriber(observed_b.append)
+
+    catalog.publish(_draft(name="fine"))
+    catalog.choose_default(LayerRef(LayerScope("source_area_obs"), "fine"))
+    catalog.discard_layer(LayerRef(LayerScope("source_area_obs"), "fine"))
+    catalog.discard_waypoint("source_area_obs")
+
+    expected = [
+        CatalogChange("source_area_obs", ChangeKind.RELOAD),
+        CatalogChange("source_area_obs", ChangeKind.RELOAD),
+        CatalogChange("source_area_obs", ChangeKind.RELOAD),
+        CatalogChange("source_area_obs", ChangeKind.REMOVE),
+    ]
+    assert observed_a == expected
+    assert observed_b == expected
+
+
+def test_on_change_kwarg_registers_first_subscriber(tmp_path):
+    """构造参数 on_change 保留为「注册首订阅者」的便捷写法，与 add_subscriber 并存。"""
+    via_kwarg: list[CatalogChange] = []
+    via_add: list[CatalogChange] = []
+    catalog = HomographyCatalog(tmp_path, on_change=via_kwarg.append)
+    catalog.add_subscriber(via_add.append)
+
+    catalog.publish(_draft(name="fine"))
+
+    expected = [CatalogChange("source_area_obs", ChangeKind.RELOAD)]
+    assert via_kwarg == expected
+    assert via_add == expected
+
+
+def test_subscriber_exception_does_not_block_others(tmp_path):
+    """单个订阅者异常不阻断其余订阅者与写入方（异常保护照 speech client 先例）。"""
+    observed: list[CatalogChange] = []
+    catalog = HomographyCatalog(tmp_path)
+
+    def broken(change: CatalogChange) -> None:
+        raise RuntimeError(f"订阅者处理失败: {change.waypoint}")
+
+    catalog.add_subscriber(broken)
+    catalog.add_subscriber(observed.append)
+
+    layer = catalog.publish(_draft(name="fine"))
+
+    assert layer.ref.name == "fine"
+    assert observed == [CatalogChange("source_area_obs", ChangeKind.RELOAD)]
+
+
+def test_remove_subscriber_stops_notifications(tmp_path):
+    observed: list[CatalogChange] = []
+
+    def subscriber(change: CatalogChange) -> None:
+        observed.append(change)
+
+    catalog = HomographyCatalog(tmp_path)
+    catalog.add_subscriber(subscriber)
+    catalog.remove_subscriber(subscriber)
+    catalog.remove_subscriber(subscriber)  # 未注册的回调静默忽略
+
+    catalog.publish(_draft(name="fine"))
+
+    assert observed == []
+
+
 def test_inventory_returns_all_persisted_observation_points(tmp_path):
     catalog = HomographyCatalog(tmp_path)
     catalog.publish(_draft("source_area_obs", "source"))

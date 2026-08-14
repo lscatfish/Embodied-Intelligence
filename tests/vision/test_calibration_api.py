@@ -95,13 +95,25 @@ def calibration_app(tmp_path):
     robot.goto_waypoint = AsyncMock(side_effect=fake_goto)
     gui._robot_state = robot_state  # 测试经此改当前位姿（anchor 校验场景，issue #190）
 
+    from embodied_agent.calibration.homography_catalog import ChangeKind, HomographyCatalog
     from embodied_agent.gui.routes import create_router
+
+    # 与生产 cli 组合根同构接线（issue #401）：vision 热更新经目录订阅者列表承担
+    catalog = HomographyCatalog(tmp_path)
+
+    def _reload_vision(change) -> None:
+        if change.kind is ChangeKind.REMOVE:
+            ctx.vision.remove_calibration(change.waypoint)
+        else:
+            ctx.vision.reload_calibration(change.waypoint)
+
+    catalog.add_subscriber(_reload_vision)
 
     router = create_router(
         gui,
         cfg,
         calibration=None,
-        homography_dir=str(tmp_path),
+        catalog=catalog,
         robot=robot,
         motion=MotionManager(
             MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),

@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from embodied_agent.calibration.homography_catalog import HomographyCatalog
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.routes import create_router
 from embodied_agent.gui.server import GuiServer
@@ -104,7 +105,7 @@ def test_create_router_preserves_http_interface(tmp_path):
             gui,
             config,
             calibration=MagicMock(),
-            homography_dir=str(tmp_path / "homography"),
+            catalog=HomographyCatalog(tmp_path / "homography"),
             image_dir=str(tmp_path / "images"),
             motion=MagicMock(),
             robot=MagicMock(),
@@ -136,7 +137,7 @@ def test_color_recognition_routes_removed(tmp_path):
             gui,
             config,
             calibration=MagicMock(),
-            homography_dir=str(tmp_path / "homography"),
+            catalog=HomographyCatalog(tmp_path / "homography"),
             image_dir=str(tmp_path / "images"),
             motion=MagicMock(),
             robot=MagicMock(),

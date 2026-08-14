@@ -7,6 +7,7 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from embodied_agent.calibration.homography_catalog import HomographyCatalog  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample  # noqa: E402
 
@@ -33,7 +34,9 @@ class TestBackendColorProfile:
         _write_image(img_path)
         store = ColorProfileStore(base_dir=tmp_path / "colors")
         store.add_sample("wp1", "BLUE", _blue_sample())
-        backend = OpenCVDetectBackend(image_dir=str(tmp_path), color_profiles=store)
+        backend = OpenCVDetectBackend(
+            HomographyCatalog(tmp_path / "homography"), image_dir=str(tmp_path), color_profiles=store
+        )
 
         dets = backend._detect_sync(str(img_path), "BLUE", "wp1")
         assert len(dets) == 1  # 碎片被面积窗口杀掉
@@ -49,7 +52,9 @@ class TestBackendColorProfile:
         colors_dir = tmp_path / "colors"
         store = ColorProfileStore(base_dir=colors_dir)
         store.add_sample("wp1", "BLUE", _blue_sample())
-        backend = OpenCVDetectBackend(image_dir=str(tmp_path), color_profiles=store, base_dir=tmp_path / "homography")
+        backend = OpenCVDetectBackend(
+            HomographyCatalog(tmp_path / "homography"), image_dir=str(tmp_path), color_profiles=store
+        )
         assert len(backend._detect_sync(str(img_path), "BLUE", "wp1")) == 1
 
         # 直接改磁盘：删掉样本（模拟标定页删样本/重做标定）
@@ -64,7 +69,9 @@ class TestBackendColorProfile:
         colors_dir = tmp_path / "colors"
         store = ColorProfileStore(base_dir=colors_dir)
         store.add_sample("wp1", "BLUE", _blue_sample())
-        backend = OpenCVDetectBackend(image_dir=str(tmp_path), color_profiles=store, base_dir=tmp_path / "homography")
+        backend = OpenCVDetectBackend(
+            HomographyCatalog(tmp_path / "homography"), image_dir=str(tmp_path), color_profiles=store
+        )
         assert len(backend._detect_sync(str(img_path), "BLUE", "wp1")) == 1  # 档案已缓存
 
         # 磁盘档案被外部清空后 remove：缓存必须同步失效（不能继续用残留档案）
@@ -83,9 +90,9 @@ class TestFindCandidates:
 
     def _backend(self, tmp_path, store=None) -> OpenCVDetectBackend:
         return OpenCVDetectBackend(
+            HomographyCatalog(tmp_path / "homography"),
             image_dir=str(tmp_path),
             color_profiles=store or ColorProfileStore(base_dir=tmp_path / "colors"),
-            base_dir=tmp_path / "homography",
         )
 
     def test_union_covers_profile_only_color(self, tmp_path):
