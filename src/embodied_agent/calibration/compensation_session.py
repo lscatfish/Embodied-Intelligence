@@ -358,10 +358,6 @@ class CompensationSample:
             fail_code=data.get("fail_code"),
         )
 
-    def __getitem__(self, key: str) -> Any:
-        """落盘 dict 形态的只读访问（测试与诊断通道的既有消费形态经此单点取数）。"""
-        return self.to_dict()[key]
-
 
 class PlacementCompensationService:
     """放置自动补偿深模块；REST adapter 只做请求校验和错误转换。"""
@@ -1385,7 +1381,7 @@ def render_session_report(samples: list[CompensationSample], *, meta: dict[str, 
         header = f"轮{sample.round} {sample.block_color}→{sample.tray_color}"
         deviation = sample.deviation
         if sample.status != "ok" or deviation is None:
-            lines.append(f"{header}: 失败（{sample.fail_reason or '未知'}）")
+            lines.append(f"{header}: 失败（{sample.fail_reason if sample.fail_reason is not None else '未知'}）")
             continue
         extras = []
         if sample.mode == "learn":
@@ -1443,13 +1439,17 @@ def render_session_report(samples: list[CompensationSample], *, meta: dict[str, 
 
 
 __all__ = [
+    "ActualMeasurement",
     "CommandedTarget",
     "CompensationSample",
     "CompensationSessionError",
     "CompensationStage",
+    "ExecutedPlacement",
     "PlacementCompensationSnapshot",
     "PlacementCompensationService",
     "PlacementDeviation",
+    "ToolPushIncrement",
+    "YawChain",
     "grip_angle_regression",
     "render_session_report",
 ]
