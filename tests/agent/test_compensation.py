@@ -16,8 +16,7 @@ from embodied_agent.calibration.compensation import (
     transport_rotation_deg,
     wrap_yaw_deviation_deg,
 )
-from embodied_agent.calibration.placement import _quaternion_multiply, _rotate_vector
-from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
+from embodied_agent.robot.pose import RobotPose, quaternion_multiply, rotate_vector, rpy_to_quaternion
 
 
 def _downward_pose(yaw_deg: float = -89.0) -> RobotPose:
@@ -168,8 +167,8 @@ class TestApplyWorldCompensation:
         raw = _downward_pose(yaw_deg=-89.0)
         gamma = 2.0
         corrected = apply_world_compensation(raw, dx_m=0.0, dy_m=0.0, yaw_deg=gamma)
-        before = _rotate_vector(raw.quaternion, (1.0, 0.0, 0.0))
-        after = _rotate_vector(corrected.quaternion, (1.0, 0.0, 0.0))
+        before = rotate_vector(raw.quaternion, (1.0, 0.0, 0.0))
+        after = rotate_vector(corrected.quaternion, (1.0, 0.0, 0.0))
         angle_before = math.degrees(math.atan2(before[1], before[0]))
         angle_after = math.degrees(math.atan2(after[1], after[0]))
         delta = (angle_after - angle_before + 180.0) % 360.0 - 180.0
@@ -180,7 +179,7 @@ class TestApplyWorldCompensation:
         corrected = apply_world_compensation(raw, dx_m=0.0, dy_m=0.0, yaw_deg=1.5)
         half = math.radians(1.5) / 2.0
         rz_quat = (math.cos(half), 0.0, 0.0, math.sin(half))
-        expected = _quaternion_multiply(rz_quat, raw.quaternion)
+        expected = quaternion_multiply(rz_quat, raw.quaternion)
         assert corrected.quaternion == pytest.approx(expected, abs=1e-9)
 
     def test_verticality_axis_preserved(self):
