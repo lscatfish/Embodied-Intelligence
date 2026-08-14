@@ -6,7 +6,7 @@
 
 - `vm_client.py` — VmClient：VM TCP 连接层（继承 TcpLineClient，CRLF 一问一答串行），只管收发，不解析协议
 - `protocol.py` — VM 协议策略层：VmProtocol 抽象 + VmProtocolV2（请求构造/响应解析）；`create_protocol(name)` 按配置名实例化
-- `vm_adapter.py` — VmDetectAdapter：VM 检测结果（相机系 mm）经 CoordinateTransform 解算为基坐标（米）；忽略 waypoint/layer
+- `vm_adapter.py` — VmDetectAdapter：VM 检测结果（相机系 mm）内联解算为基坐标（米）——拍照位姿 + 偏移(mm→m) + 相机→吸盘平移，Z 取 `work_z`（issue #424：transform 包退役内联）；忽略 waypoint/layer
 - `backend.py` — 检测后端接缝：只保留 `DetectBackend` Protocol，由 `VmDetectAdapter` 与 `OpenCVDetectBackend` 两个真实 adapter 实现
 - `service.py` — VisionService（检测路由 + 同色消歧，消歧阈值 20mm 基坐标）；`find_block_detailed`/`find_tray_detailed` 新增 `hint_xy`/`exclude_near` 参数，由调用方显式传入建图先验与排除点；OpenCV 特有的证据、多色、就绪检查与放置高度能力封装在 VisionService 实现内部；`confirm_placed` 已引入空检出双帧确认（首帧空则重拍复核，两帧皆空才判成功，issue #193）；`detect_blocks_multi` 新增 `purpose` 可选透传（目标区槽内块观测传块顶层用途，issue #331）；台面模型（已放置/占用/建图先验/板位姿裁决）归 `agent/workspace.py` 的 `AssemblyWorkspace` 统一拥有，VisionService 不持有任务状态（issue #311）
 - `models.py` — VisionObject/BlockObject/TrayObject 数据类（携带绝对坐标、capture_pose，可产出 PickTarget）
@@ -21,7 +21,7 @@
 
 ## 关键约定
 
-- **后端注入**：`config.vision_backend`（"vm" | "opencv"，定义于 `src/embodied_agent/config.py`，.env 用 `VISION_BACKEND`）在 `src/embodied_agent/cli.py` 组合根处切换——opencv 走 `OpenCVDetectBackend.load_all(catalog, ...)`（与组合根共享同一 HomographyCatalog 实例，issue #401），vm 走 `VmDetectAdapter(vm_client, transform)`（与 RobotService 共享同一 transform 实例）。
+- **后端注入**：`config.vision_backend`（"vm" | "opencv"，定义于 `src/embodied_agent/config.py`，.env 用 `VISION_BACKEND`）在 `src/embodied_agent/cli.py` 组合根处切换——opencv 走 `OpenCVDetectBackend.load_all(catalog, ...)`（与组合根共享同一 HomographyCatalog 实例，issue #401），vm 走 `VmDetectAdapter(vm_client, config)`（解算算术内联于适配器，issue #424）。
 - **后端能力封装**：`DetectBackend` 是两个真实 adapter 共用的唯一检测接缝。原单 adapter 的 `EvidenceBackend` 与 `VisionService.evidence_backend` 已删除；VisionService 在实现内部使用 concrete OpenCV adapter 完成带证据检测、同帧多色检测、标定就绪检查与放置高度解析，调用方只使用 VisionService 的高阶接口。`VisionService.color_calibration_available()` 按当前实际接线判断本地颜色标定能力。
 - **装配位置先验颜色门**：`VisionService.position_prior_colors(required_colors)` 返回可建立装配位置先验的颜色。OpenCV 仅返回已有本地颜色档案的颜色；VM 无法由 PC 检查其内部颜色经验，视 VisionMaster 内部标定有效并保留全部请求颜色。该接口只约束先验采样，正式检测策略不变。
 - **OpenCV 检测策略（显式化）**：`DetectionService.SearchPolicy` 定义三条策略，调用方必须显式选择，禁止静默退化。

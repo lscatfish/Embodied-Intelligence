@@ -16,18 +16,12 @@ from embodied_agent.robot.pose import PickTarget, RobotPose, quaternion_angle_de
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.speed import PickPlaceSpeeds, SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
-from embodied_agent.transform.coordinate import CoordinateTransform
 
 
 @pytest.fixture()
 def config():
     """不加载 .env 的干净配置（OS 同名环境变量由 tests/conftest.py 全局清除）。"""
     return AppConfig(_env_file=None)
-
-
-@pytest.fixture()
-def transform(config):
-    return CoordinateTransform(config)
 
 
 @pytest.fixture()
@@ -55,8 +49,8 @@ def mock_client():
 
 
 @pytest.fixture()
-def service(mock_client, waypoints, config, transform):
-    return RobotService(client=mock_client, waypoints=waypoints, config=config, transform=transform)
+def service(mock_client, waypoints, config):
+    return RobotService(client=mock_client, waypoints=waypoints, config=config)
 
 
 def _target(x=0.3, y=-0.1, z=0.05, angle_deg=0.0):

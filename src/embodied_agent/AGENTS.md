@@ -14,7 +14,6 @@
 - `logging_utils.py` — `@logged` 装饰器：方法级调用/结果/耗时/异常日志。分级规则：业务方法默认 `info`（Web 可见），wire 级收发用 `level="debug"`（只进 `.log` 文件，Web 默认隐藏），异常自动 `{method}_error`（error，Web 必上浮）。`self._logger` 为 `None` 时回退默认 sink，不再静默漏日志。motion/flows 执行日志例外，见 [`motion/AGENTS.md`](motion/AGENTS.md)。
 - `net/tcp_line_client.py` — `TcpLineClient` 行分隔 TCP 基类（锁内惰性重连+探活+连接/事务失败冷却+终止型 close；deadline 覆盖排队/建连/写/读全链路；显式连接状态机含冷却过期后半开探测 HALF_OPEN；冷却期内快速失败，防离线雪崩；RobotClient/VmClient 共用）
 - `net/http.py` — HTTP 客户端工厂：`shared_ssl_context()`（lru_cache 共享一份与 httpx 默认等价的 certifi 验证 SSLContext）+ `new_async_client()/new_client()`（注入共享 ctx，其余参数透传）；所有 httpx/openai SDK client 构造点一律走工厂，消除 2.15s/次证书初始化暗账（issue #355）
-- `transform/coordinate.py` — 坐标解算：VM 相机坐标 → 吸盘机器人基坐标
 - `ai/client.py` — `AIClient`（AsyncOpenAI）
 - `debug/` — 模块级调试 REST API（`/api/debug/*`，机械臂 jog 等，独立于业务路由）
 

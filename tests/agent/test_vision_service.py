@@ -17,7 +17,6 @@ import pytest
 from embodied_agent.agent.workspace import AssemblyWorkspace, WorkspaceObject
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.pose import RobotPose
-from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.models import DetectResult, VisionObject
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.service import VisionService
@@ -36,11 +35,6 @@ def config():
 
 
 @pytest.fixture
-def transform(config):
-    return CoordinateTransform(config)
-
-
-@pytest.fixture
 def world():
     return AssemblyWorkspace(FakeCompensation())
 
@@ -54,12 +48,12 @@ def mock_vm():
 
 
 @pytest.fixture
-def vision_service(mock_vm, transform):
-    backend = VmDetectAdapter(mock_vm, transform)
+def vision_service(mock_vm, config):
+    backend = VmDetectAdapter(mock_vm, config)
     return VisionService(vm=mock_vm, backend=backend)
 
 
-# 拍照位姿：原点（默认配置下 camera_to_robot = x_mm/1000 + pose.x）
+# 拍照位姿：原点（默认配置下解算 = pose.xy + x_mm/1000）
 POSE_ORIGIN = RobotPose(x=0.0, y=0.0, z=0.1, qw=1.0)
 
 

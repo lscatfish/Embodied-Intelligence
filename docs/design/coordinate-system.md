@@ -154,9 +154,9 @@ angle_deg = mean_frame_angle_deg([a1, a2], min_resultant=None)
   → VisionObject(x_m, y_m, anchor_z, angle_ccw_deg, capture_pose)
 ```
 
-OpenCV 的 Homography 已直接输出机器人基坐标系世界位置，不再经过 `CoordinateTransform`。固定相机倾斜由标定矩阵吸收；相机/法兰姿态改变超过 1°或 Z 改变超过 5 mm 时拒绝复用该层。
+OpenCV 的 Homography 已直接输出机器人基坐标系世界位置。固定相机倾斜由标定矩阵吸收；相机/法兰姿态改变超过 1°或 Z 改变超过 5 mm 时拒绝复用该层。
 
-### VM 后端（camera_to_robot）
+### VM 后端（相机→基坐标解算）
 
 ```
 target_x = capture_pose.x + x_mm/1000 + camera_to_suction_dx
@@ -164,7 +164,7 @@ target_y = capture_pose.y + y_mm/1000 + camera_to_suction_dy
 target_z = work_z
 ```
 
-- VM 给出相机系毫米偏移，`CoordinateTransform` 只负责上述平移和单位换算。
+- VM 给出相机系毫米偏移，`VmDetectAdapter.detect` 内联完成上述平移和单位换算（issue #424：原 `transform/coordinate.py` 三行算术内联，`CoordinateTransform` 类与 `transform` 包退役）。
 - `camera_to_suction_dx/dy` 是相机光心到吸盘中心的固定机械偏移。
 - 旧 `COMPENSATION_DX/DY/DZ/DR`、`CalibrationService` 与 `offset.json` 已删除。
 - VM 协议层已用 `angle=-float(angle)` 把顺时针图像角统一为世界系逆时针角。
@@ -232,7 +232,7 @@ T_final = T_raw * ΔT_mean
 | 文件 | 职责 |
 |------|------|
 | `src/embodied_agent/robot/pose.py` | RobotPose + rpy_to_quaternion |
-| `src/embodied_agent/transform/coordinate.py` | CoordinateTransform（位置+角度解算） |
+| `src/embodied_agent/vision/vm_adapter.py` | VmDetectAdapter（VM 相机系 mm → 基坐标米内联解算，issue #424） |
 | `src/embodied_agent/vision/models.py` | VisionObject（基坐标米；angle 为世界系逆时针正） |
 | `src/embodied_agent/vision/opencv/homography.py` | HomographyModel（像素→世界 + transform_angle） |
 | `src/embodied_agent/calibration/homography_catalog.py` | schema v2 标定层、用途作用域、完整标定位姿、指纹、默认选择与热更新 |

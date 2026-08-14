@@ -12,27 +12,25 @@ import pytest
 
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.pose import RobotPose
-from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.models import DetectResult, VisionObject
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
 from embodied_agent.vision.vm_client import VmClient
 
-# 拍照位姿（原点）：默认配置下 camera_to_robot = pose.xy + mm/1000
+# 拍照位姿（原点）：默认配置下解算 = pose.xy + mm/1000
 POSE_ORIGIN = RobotPose(x=0.0, y=0.0, z=0.1, qw=1.0)
 
 
 def _adapter(*, camera_dx=0.0, camera_dy=0.0):
-    """mock VmClient + 真 CoordinateTransform 的适配器。"""
+    """mock VmClient + 真实配置的适配器（解算逻辑内联于适配器，issue #424）。"""
     config = AppConfig(_env_file=None, camera_to_suction_dx=camera_dx, camera_to_suction_dy=camera_dy)
-    transform = CoordinateTransform(config)
     vm = AsyncMock(spec=VmClient)
-    return VmDetectAdapter(vm, transform), vm, transform
+    return VmDetectAdapter(vm, config), vm
 
 
 class TestVmDetectAdapter:
     @pytest.mark.asyncio
     async def test_solves_camera_mm_to_absolute_meters(self):
-        adapter, vm, _ = _adapter()
+        adapter, vm = _adapter()
         vm.detect_objects = AsyncMock(
             return_value=DetectResult(command="RED", objects=[VisionObject(x=100.0, y=-50.0, angle=0.0)])
         )
@@ -45,7 +43,7 @@ class TestVmDetectAdapter:
     @pytest.mark.asyncio
     async def test_angle_passthrough_world_frame(self):
         """VM 角度已在协议层取反为世界系逆时针正，适配器原样透传。"""
-        adapter, vm, _ = _adapter()
+        adapter, vm = _adapter()
         vm.detect_objects = AsyncMock(
             return_value=DetectResult(command="RED", objects=[VisionObject(x=0.0, y=0.0, angle=9.174)])
         )
@@ -54,7 +52,7 @@ class TestVmDetectAdapter:
 
     @pytest.mark.asyncio
     async def test_multiple_objects_batch_solve(self):
-        adapter, vm, _ = _adapter()
+        adapter, vm = _adapter()
         vm.detect_objects = AsyncMock(
             return_value=DetectResult(
                 command="RED",
@@ -69,22 +67,38 @@ class TestVmDetectAdapter:
 
     @pytest.mark.asyncio
     async def test_capture_pose_propagated(self):
-        adapter, vm, _ = _adapter()
+        adapter, vm = _adapter()
         vm.detect_objects = AsyncMock(return_value=DetectResult(command="RED", objects=[VisionObject(x=0.0, y=0.0)]))
         result = await adapter.detect("RED", "source_area_obs", POSE_ORIGIN)
         assert result[0].capture_pose is POSE_ORIGIN
 
     @pytest.mark.asyncio
     async def test_n_point_camera_to_suction_translation_takes_effect(self):
-        adapter, vm, _ = _adapter(camera_dx=0.01, camera_dy=-0.02)
+        adapter, vm = _adapter(camera_dx=0.01, camera_dy=-0.02)
         vm.detect_objects = AsyncMock(return_value=DetectResult(command="RED", objects=[VisionObject(x=0.0, y=0.0)]))
         result = await adapter.detect("RED", "source_area_obs", POSE_ORIGIN)
         assert result[0].x == pytest.approx(0.01)
         assert result[0].y == pytest.approx(-0.02)
 
     @pytest.mark.asyncio
+    async def test_solve_uses_capture_pose_origin(self):
+        """解算以拍照位姿为原点（相机系相对量 → 基坐标绝对量）。
+
+        承接原 TestCoordinateTransform.test_camera_to_robot 行为锁：
+        pose(0.3,-0.2) + (100,-50)mm → (0.4,-0.25)m。
+        """
+        adapter, vm = _adapter()
+        vm.detect_objects = AsyncMock(
+            return_value=DetectResult(command="RED", objects=[VisionObject(x=100.0, y=-50.0)])
+        )
+        pose = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
+        result = await adapter.detect("RED", "source_area_obs", pose)
+        assert result[0].x == pytest.approx(0.4)
+        assert result[0].y == pytest.approx(-0.25)
+
+    @pytest.mark.asyncio
     async def test_reload_remove_are_noop(self):
         """VM 无标定层概念，reload/remove 为空实现（不抛异常）。"""
-        adapter, _, _ = _adapter()
+        adapter, _ = _adapter()
         adapter.reload("source_area_obs")
         adapter.remove("source_area_obs")

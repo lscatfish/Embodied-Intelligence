@@ -50,7 +50,6 @@ class AgentContext:
     ai: AIClient
     workspace: AssemblyWorkspace  # 任务二台面模型 aggregate（已放置/占用/建图先验/板位姿裁决）
     evidence: EvidenceStore     # 证据落盘
-    transform: CoordinateTransform
     board_follow: BoardPoseFollower | None = None  # 板位姿跟随薄协调层（None=旧行为无触发器）
     gui: object = None
     logger: object = None

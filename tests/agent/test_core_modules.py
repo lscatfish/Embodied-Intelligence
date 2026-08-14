@@ -13,7 +13,6 @@ from embodied_agent.ai.client import AIClient
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.config import CONFIG_GROUP_KEYS, AppConfig
 from embodied_agent.robot.pose import RobotPose, quaternion_to_rpy, rpy_to_quaternion
-from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.models import VisionObject, average_detections
 
 # ─── Config ───
@@ -155,13 +154,15 @@ class TestRobotPose:
         assert quaternion_to_rpy(quaternion) == pytest.approx((0.1, -0.05, 0.7))
 
 
-# ─── Transform ───
+# ─── 目标合成 ───
 
 
-class TestCoordinateTransform:
+class TestTargetComposition:
+    """抓放目标合成与检测均值（transform 包已内联退役，issue #424；相机→基坐标
+    解算行为锁在 tests/vision/test_vm_adapter.py）。"""
+
     def setup_method(self):
         self.config = AppConfig()
-        self.ct = CoordinateTransform(self.config)
         self.pose = RobotPose(x=0.3, y=-0.2, z=0.15)
 
     def _robot_service(self):
@@ -175,7 +176,6 @@ class TestCoordinateTransform:
             client=AsyncMock(),
             waypoints=WaypointManager(file_path=str(Path(tempfile.mkdtemp()) / "waypoints.json")),
             config=self.config,
-            transform=self.ct,
         )
 
     def test_pick_target(self):
@@ -197,11 +197,6 @@ class TestCoordinateTransform:
         result = robot.compute_place_target(target)
         assert result.qw == self.pose.qw
         assert result.qx == self.pose.qx
-
-    def test_camera_to_robot(self):
-        rx, ry, rz = self.ct.camera_to_robot(100.0, -50.0, self.pose)
-        assert rx == pytest.approx(0.4)
-        assert ry == pytest.approx(-0.25)
 
     def test_average_detections(self):
         objs = [

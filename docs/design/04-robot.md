@@ -264,7 +264,7 @@ class RobotService:
     """机械臂服务。任务对象只调这里的方法，不关心原子命令细节。"""
 
     def __init__(self, client: RobotClient, waypoints: WaypointManager,
-                 config: AppConfig, transform: CoordinateTransform, logger=None):
+                 config: AppConfig, logger=None):
         ...
 
     @property
@@ -280,7 +280,7 @@ class RobotService:
                        speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
     async def rotate_rel(self, droll: float, dpitch: float, dyaw: float,
                          speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
-    async def get_pose(self) -> RobotPose: ...
+    async def get_pose(self, *, logged: bool = True) -> RobotPose: ...
 
     # 点位运动
     @property

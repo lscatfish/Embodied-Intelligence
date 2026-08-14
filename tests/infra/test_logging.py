@@ -29,6 +29,11 @@ class _DummyService:
     async def sync_value(self) -> int:
         return 42
 
+    @logged("robot")
+    async def get_pose(self, *, logged: bool = True) -> int:
+        """带同名静默开关的方法（RobotService.get_pose 模式，issue #424）。"""
+        return 7
+
 
 @pytest.fixture
 def logger(tmp_path):
@@ -76,6 +81,21 @@ class TestLoggedDecorator:
     async def test_no_logger_is_silent(self):
         svc = _DummyService(None)
         assert await svc.sync_value() == 42  # 无 logger 不报错、零开销
+
+    @pytest.mark.asyncio
+    async def test_logged_false_skips_logging(self, logger):
+        """调用方传 logged=False 时本条调用完全静默（issue #424 调试轮询防刷屏）。"""
+        lg, entries = logger
+        svc = _DummyService(lg)
+        assert await svc.get_pose(logged=False) == 7
+        assert entries == []
+
+    @pytest.mark.asyncio
+    async def test_logged_true_by_default(self, logger):
+        lg, entries = logger
+        svc = _DummyService(lg)
+        assert await svc.get_pose() == 7
+        assert any(e["action"] == "get_pose" for e in entries)
 
 
 class TestLevelNormalization:
