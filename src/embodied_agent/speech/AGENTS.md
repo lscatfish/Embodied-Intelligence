@@ -26,7 +26,7 @@
 
 - **改代码必须同步部署包**：盒子实际跑的是自包含包，不是本目录。改动以下任一文件必须同步对应部署包同名文件（铺平拷贝，import 从 `embodied_agent.speech.xxx` 改为裸 `xxx`），并在 `docs/devlog/` 记一笔：
   - `deploy/linux/bridge_dist/`（PC 端推理的音频桥）：同步 `eai_bridge.py` / `audio_io.py` / `config.py` / `protocol.py`；
-  - `deploy/linux/speech_dist/`（盒子端推理的完整语音服务）：同步 `pc_service.py` / `config.py` / `protocol.py` / `session.py` / `vad.py` / `audio_io.py` / `engines/*.py`（其 `box_service.py`、`playback.py`、`log_push.py` 为盒子端专有，无 src 对应文件）。
+  - `deploy/linux/speech_dist/`（盒子端推理的完整语音服务）：同步 `pc_service.py` / `config.py` / `protocol.py` / `session.py` / `vad.py` / `audio_io.py` / `engines/*.py`（`box_service.py`、`playback.py` 为盒子端专有，无 src 对应文件；`log_push.py` 是 `eai_bridge.py::_WsLogPushSink` 的同源铺平拷贝——仅 source 字段不同，退避参数须与 `backoff.py::Backoff` 默认值人工对齐，issue #420）。
 - **KWS 配置与模型文件单一来源**：`AUBO_SPEECH_KWS_PRECISION`（`fp32` / `int8`，默认 `fp32`）控制 sherpa-onnx KWS 使用 fp32 还是 `.int8.onnx` 量化模型。KWS 模型目录名、模型文件名、就绪检查口径以 `src/embodied_agent/speech/engines/kws_wakeup.py` 中的 `KWS_MODEL_DIR_NAME`、`kws_model_files(precision)`、`kws_required_files(precision)`、`kws_model_ready(...)` 为唯一来源；`deploy/linux/speech_dist/engines/kws_wakeup.py` 是其铺平拷贝，须随上述同步纪律同步更新。
 - **固定播报素材路径**：`SpeechPipeline` 收到 `__file__:` 请求时，先兼容服务端可直接访问的原路径；原路径不存在时，把 Windows/Unix 路径统一取文件名并映射到本服务的 `SpeechConfig.assets_dir`。PC 默认 `assets/speech/`，盒端默认 `~/MyProj/speech_models/speech/`（由既有模型 manifest 增量同步），禁止把 PC 路径直接当盒端文件系统路径。
 - **同步后部署**：用 `python deploy/linux/remote_deploy.py <user>@<box-ip> deploy` 一键重推（或手动 `scp -r deploy/linux/bridge_dist`），详见 `deploy/linux/README.md`；盒子无外网，`setup.sh` 自动走 PC 18080 代理装依赖。
