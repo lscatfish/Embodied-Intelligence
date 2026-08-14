@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -35,10 +34,6 @@ _IMAGE_ACTIVITY = {
 }
 
 _TERMINAL_CODES = frozenset({"completed", "failed", "stopped"})
-_STEP_RE = re.compile(r"第(?P<step>\d+)步:\s*(?P<block>.+?)→(?P<tray>.+)$")
-_RECAP_STEP_RE = re.compile(r"第(\d+)步")
-# 开场总起句步数（issue #340）："识别完成，我将执行以下装配指令，共 N 步。"
-_RECAP_TOTAL_RE = re.compile(r"共\s*(\d+)\s*步")
 
 
 @dataclass(frozen=True)
@@ -155,7 +150,12 @@ class TaskImagePresentationService:
         self._upsert(record)
 
     def observe_log(self, entry: dict) -> None:
-        """把既有结构化日志投影为展示状态，不参与业务裁决。"""
+        """把既有结构化日志投影为展示状态，不参与业务裁决。
+
+        任务二步骤级状态（总起句/步首/跳过/失败/完成）已改由 TaskActivity 结构化
+        事件驱动（issue #393），此处不再解析 agent recap/pick_place 与 speech 播报
+        文案；speech speak 的 wire 日志保留在 log.entry 通道，不再被本服务消费。
+        """
         if self._session is None:
             return
         module = entry.get("module")
@@ -170,8 +170,51 @@ class TaskImagePresentationService:
                 self._set_activity("parsing_assembly")
         elif module == "agent":
             self._observe_agent(action, data)
-        elif module == "speech" and action == "speak" and data.startswith("调用 "):
-            self._observe_skip_announcement(data)
+
+    def observe_task_activity(self, activity: dict) -> None:
+        """消费任务层 TaskActivity 事件（issue #393）：任务二 activity 投影的唯一事实源。
+
+        投影只产出既有 activity code（recapping_assembly / starting_assembly_step /
+        last_result reason），task_image.* 三事件载荷形状不变，前端零改动；
+        align_failed / task_completed 无对应前端 code，不投影（终态仍由
+        observe_state 收口）。
+        """
+        if self._session is None:
+            return
+        kind = activity.get("kind")
+        if kind == "recap":
+            # 开场总起句（issue #340）：总步数由事件直接携带
+            self._set_activity("recapping_assembly", total=activity.get("total"))
+            return
+        if kind == "step_started":
+            self._set_activity(
+                "starting_assembly_step",
+                params=self._event_params(activity),
+                step=activity.get("step"),
+                total=activity.get("total"),
+                last_result=self._consume_pending_result(),
+            )
+            return
+        if kind in ("step_skipped", "step_failed"):
+            # 跳过/失败原因挂到下一条指令上显示（不闪现）：reason 与前端 i18n
+            # last_result code 同名同义
+            reason = activity.get("reason")
+            if reason is not None:
+                self._pending_last_result = TaskActivityResult(reason, self._event_params(activity))
+            return
+        if kind == "step_completed":
+            # 旧 push_progress 语义收编（issue #393）：只补充编号，不改变业务语义
+            current = self._activity_state
+            if current is None:
+                return
+            self._set_activity(
+                current.code,
+                params=current.params,
+                step=activity.get("step"),
+                total=activity.get("total"),
+                last_result=current.last_result,
+            )
+            return
 
     def observe_state(self, state: str) -> None:
         """根据既有 Agent 状态迁移收口任务终态。"""
@@ -187,21 +230,6 @@ class TaskImagePresentationService:
             return
         self._set_activity("completed", last_result=self._pending_last_result)
 
-    def observe_progress(self, step: int, total: int) -> None:
-        """兼容既有任务二进度事件，只补充编号，不改变其业务语义。"""
-        if self._session is None or self._session["task_kind"] != "task2":
-            return
-        current = self._activity_state
-        if current is None:
-            return
-        self._set_activity(
-            current.code,
-            params=current.params,
-            step=step,
-            total=total,
-            last_result=current.last_result,
-        )
-
     def _observe_motion(self, data: str) -> None:
         try:
             payload = json.loads(data)
@@ -214,35 +242,9 @@ class TaskImagePresentationService:
             self._set_activity(code, params=self._current_params())
 
     def _observe_agent(self, action: str, data: str) -> None:
-        if action == "recap":
-            # 开场总起句（issue #340）："……共 N 步。"；兼容旧长复述"第 N 步"取最大序号
-            total_match = _RECAP_TOTAL_RE.search(data)
-            if total_match is not None:
-                total = int(total_match.group(1))
-            else:
-                steps = [int(value) for value in _RECAP_STEP_RE.findall(data)]
-                total = max(steps, default=None)
-            self._set_activity("recapping_assembly", total=total)
-            return
-        if action == "pick_place":
-            match = _STEP_RE.fullmatch(data)
-            if match is None:
-                return
-            params = {"block_color": match["block"], "tray_color": match["tray"]}
-            self._set_activity(
-                "starting_assembly_step",
-                params=params,
-                step=int(match["step"]),
-                total=self._activity_state.total if self._activity_state is not None else None,
-                last_result=self._consume_pending_result(),
-            )
-            return
         if action == "scene":
             result = TaskActivityResult("scene_recognized", {"description": data})
             self._set_activity("announcing_scene", last_result=result)
-            return
-        if action == "place_failed":
-            self._pending_last_result = TaskActivityResult("placement_failed", self._current_params())
             return
         if action == "stop" or action.endswith("_cancelled"):
             self._set_activity("stopped", last_result=self._pending_last_result)
@@ -250,20 +252,10 @@ class TaskImagePresentationService:
         if action.endswith("_error") or action.endswith("_fail"):
             self._set_activity("failed", last_result=self._pending_last_result)
 
-    def _observe_skip_announcement(self, data: str) -> None:
-        reason = None
-        if "位置已占用，跳过" in data:
-            reason = "tray_occupied"
-        elif "方块缺失，跳过" in data:
-            reason = "block_not_found"
-        elif "托盘识别失败，跳过" in data:
-            reason = "tray_not_found"
-        elif "已跳过，请检查目标区" in data:
-            reason = "tray_pose_uncertain"
-        elif "方块放置异常" in data:
-            reason = "placement_failed"
-        if reason is not None:
-            self._pending_last_result = TaskActivityResult(reason, self._current_params())
+    @staticmethod
+    def _event_params(activity: dict) -> dict:
+        """TaskActivity 事件颜色字段 → activity params（缺省字段不进 params）。"""
+        return {key: activity[key] for key in ("block_color", "tray_color") if activity.get(key) is not None}
 
     def _set_stage_activity(self, stage: TaskImageStage) -> None:
         code = _IMAGE_ACTIVITY.get(stage.kind)

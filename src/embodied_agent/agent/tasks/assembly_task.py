@@ -12,7 +12,8 @@ from embodied_agent.agent.tasks.assembly_step import (
     PlacementConfirmation,
 )
 from embodied_agent.agent.tasks.base import BaseTask
-from embodied_agent.agent.workspace import BoardAbortReason, BoardAlignResult
+from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityKind
+from embodied_agent.agent.workspace import BoardAlignResult
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
@@ -21,14 +22,6 @@ _CONFIRMATION_LOG_TEXT = {
     PlacementConfirmation.CONFIRMED: "复测通过",
     PlacementConfirmation.FAILED: "复测异常",
     PlacementConfirmation.INDETERMINATE: "同色不可视觉判定",
-}
-
-# 板位姿跟随中止原因 → 播报文案（issue #273/#311；键为 BoardAbortReason 枚举，issue #390）
-_ABORT_REASON_TEXT = {
-    BoardAbortReason.MISIDENTIFICATION: "托盘候选疑似误识别",
-    BoardAbortReason.UNRECONSTRUCTABLE: "托盘位姿不可重建",
-    BoardAbortReason.NO_PRIOR: "托盘缺少建图先验",
-    BoardAbortReason.PERSIST_FAILED: "托盘位姿同步失败",
 }
 
 
@@ -76,9 +69,9 @@ class AssemblyTaskRunner(BaseTask):
         # 2. 开场总起句（issue #340）：任务书"复述指令内容"由总起句 + 各步步首分句
         # 合计满足。announce 入队即返，播报与建图/装配运动并行——复述收口已退役，
         # 播报串行（单槽不变量）收敛为 Announcer 内部机制，业务侧无需任何等待
-        opening = f"识别完成，我将执行以下装配指令，共 {len(result.tasks)} 步。"
-        ctx.log("agent", "recap", opening)
-        ctx.announcer.announce(opening)
+        recap = TaskActivity(kind=TaskActivityKind.RECAP, total=len(result.tasks))
+        ctx.log("agent", "recap", recap.announcement_text())
+        self._emit_activity(recap)
 
         # 3. 可选：3 点采样建图（CAPTURE_POSITIONS=3），与总起句播报并行
         board_alignment = BoardAlignResult.NOOP
@@ -94,7 +87,7 @@ class AssemblyTaskRunner(BaseTask):
         ctx.check_cancel()
         if board_alignment is BoardAlignResult.FAILED:
             # 锚点比对不可重建：补偿经验与当前板位姿关系不明
-            self._announce("托盘位姿对齐失败，请检查目标区或重新学习补偿")
+            self._emit_activity(TaskActivity(kind=TaskActivityKind.ALIGN_FAILED))
 
         # 4. 逐条执行装配
         total = len(result.tasks)
@@ -123,6 +116,7 @@ class AssemblyTaskRunner(BaseTask):
             },
         )
         ctx.announcer.announce_file(ctx.asset("task_done.wav"))
+        self._emit_activity(TaskActivity(kind=TaskActivityKind.TASK_COMPLETED, total=total))
         await motion.return_home()
         return True
 
@@ -136,36 +130,52 @@ class AssemblyTaskRunner(BaseTask):
         # 步首预告（issue #340）：触发点唯一、每步恰好一次；重拍/双帧复核/视觉搜索
         # 等内部机制不产生播报。入队即返，整步运动与播报并行；Announcer FIFO 保证
         # 上一条（含上一步失败句）播完才播本条，零重叠零重复
-        ctx.announcer.announce(f"第{task.seq}步，把{block_color}方块放到{target_color}托盘上。")
-        result = await self._step_executor.execute(task, motion=motion)
-        if result.failure is AssemblyStepFailure.TRAY_OCCUPIED:
-            self._announce(f"{target_color}位置已占用，跳过")
-            return False
-        if result.failure is AssemblyStepFailure.BLOCK_NOT_FOUND:
-            self._announce(f"{block_color}方块缺失，跳过")
-            return False
-        if result.failure is AssemblyStepFailure.TRAY_NOT_FOUND:
-            self._announce(f"{target_color}托盘识别失败，跳过")
-            return False
-        if result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN:
-            # 板位姿跟随裁决中止（issue #273）：不放置不毒化；语音带明确原因，提示人工检查
-            # 映射无兜底（issue #390）：未配文案的原因词当场 KeyError，宁停不猜
-            reason_text = _ABORT_REASON_TEXT[result.abort_reason]
-            self._announce(f"{target_color}{reason_text}，已跳过，请检查目标区")
-            return False
-        if result.failure is AssemblyStepFailure.PLACEMENT_FAILED:
-            ctx.log(
-                "agent",
-                "place_failed",
-                f"{block_color}→{target_color} 异常（{_CONFIRMATION_LOG_TEXT[result.confirmation]}）",
+        self._emit_activity(
+            TaskActivity(
+                kind=TaskActivityKind.STEP_STARTED,
+                step=task.seq,
+                total=total,
+                block_color=block_color,
+                tray_color=target_color,
             )
-            # 文案点明吸盘（issue #207）：复测异常的最常见物理原因是吸盘未释放
-            # （方块被带走、拍到空托盘），原"放置异常，跳过"不区分原因，现场无从排查
-            self._announce(f"{block_color}方块放置异常，吸盘可能未释放，请检查")
+        )
+        result = await self._step_executor.execute(task, motion=motion)
+        if result.failure is not None:
+            # 可预期失败（issue #273 中止不放置不毒化）：事件带 reason/abort_reason
+            # 细分，播报文案由事件渲染（逐字锁定）
+            if result.failure is AssemblyStepFailure.PLACEMENT_FAILED:
+                ctx.log(
+                    "agent",
+                    "place_failed",
+                    f"{block_color}→{target_color} 异常（{_CONFIRMATION_LOG_TEXT[result.confirmation]}）",
+                )
+            self._emit_activity(
+                TaskActivity(
+                    kind=(
+                        TaskActivityKind.STEP_FAILED
+                        if result.failure is AssemblyStepFailure.PLACEMENT_FAILED
+                        else TaskActivityKind.STEP_SKIPPED
+                    ),
+                    step=task.seq,
+                    total=total,
+                    block_color=block_color,
+                    tray_color=target_color,
+                    reason=result.failure.value,
+                    abort_reason=result.abort_reason.value if result.abort_reason is not None else None,
+                )
+            )
             return False
 
-        if ctx.gui:
-            ctx.gui.push_progress(task.seq, total, f"{block_color}→{target_color}")
+        # 成功：step_completed 事件收编旧 push_progress（robot.progress 已退役，issue #393）
+        self._emit_activity(
+            TaskActivity(
+                kind=TaskActivityKind.STEP_COMPLETED,
+                step=task.seq,
+                total=total,
+                block_color=block_color,
+                tray_color=target_color,
+            )
+        )
         ctx.log(
             "agent",
             "placed",
@@ -175,10 +185,16 @@ class AssemblyTaskRunner(BaseTask):
 
     # ─── 辅助 ───
 
-    def _announce(self, text: str) -> None:
-        """失败句 fire-and-forget（issue #340）：运动不等播报；Announcer FIFO
-        保证它先于下一步预告句播完，不串台不盖播。"""
-        self.ctx.announcer.announce(text)
+    def _emit_activity(self, activity: TaskActivity) -> None:
+        """TaskActivity 单一发射口（issue #393）：播报文案由事件渲染（逐字锁定），
+        同一事件推送 GUI 投影。播报 fire-and-forget（issue #340）：运动不等播报；
+        Announcer FIFO 保证失败句先于下一步预告句播完，不串台不盖播。无播报文案
+        的事件（step_completed / task_completed）只推送。"""
+        text = activity.announcement_text()
+        if text is not None:
+            self.ctx.announcer.announce(text)
+        if self.ctx.gui is not None:
+            self.ctx.gui.push_activity(activity)
 
 
 __all__ = ["AssemblyTaskRunner", "TaskCancelledError"]

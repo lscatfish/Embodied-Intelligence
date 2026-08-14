@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
+from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityKind
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
@@ -90,11 +91,13 @@ class _Speech:
 
 
 class _Gui:
-    def __init__(self):
-        self.progress: list[tuple[int, int, str]] = []
+    """GuiProtocol fake（issue #393）：TaskActivity 事件留痕。"""
 
-    def push_progress(self, step, total, info):
-        self.progress.append((step, total, info))
+    def __init__(self):
+        self.activities: list[TaskActivity] = []
+
+    def push_activity(self, activity):
+        self.activities.append(activity)
 
 
 class _Context:
@@ -179,7 +182,8 @@ async def test_different_color_visible_tray_is_failed_and_protected():
 
     assert ok is False
     assert ctx.workspace.is_tray_occupied("黄")
-    assert gui.progress == []
+    # 失败步只发 step_failed，不发 step_completed（旧 push_progress 语义收编，issue #393）
+    assert [a.kind for a in gui.activities] == [TaskActivityKind.STEP_STARTED, TaskActivityKind.STEP_FAILED]
     await ctx.announcer.wait_idle()
     assert any("放置异常" in text for text in ctx.speech.spoken)
     assert any("复测异常" in message for _, _, message in ctx.logs)
