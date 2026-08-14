@@ -17,8 +17,8 @@
 - `verticality.py` — 吸盘垂直度标定：带载倾斜的法兰系常量校正（ΔR = R_nom(rz_确认)⁻¹·R_jog，完整旋转不剥离扭转）+ VerticalityStore 持久化（`correction.json` + `tool_tip.json`，issue #291）；`fingerprint()` 内容并入工具尖点 t̄，失效链同 ΔR（issue #268 / #254 / #291）
 - `verticality_session.py` — `VerticalityCalibrationService`：工具刚体标定会话（ΔR 阶段后新增可选尖点 t̄ 阶段：`start_tip_calibration` / `tip_jog` / `tip_press` / `tip_confirm`；零自动运动，x/y/z 平移步长 0.5/1/2/5/10mm + roll/pitch/yaw 旋转，45° 会话硬边界；`cancel` 覆盖新阶段，issue #268 / #254 / #291）
 - `grid_shapes.py` — GridShape 扫点网格形状对象体系（注册表按名解析；grid3x3/ring8/cross5/grid4x4，N 点扩展只动这里）
-- `homography_catalog.py` — HomographyCatalog 标定层目录（作用域/持久化/迁移/热更新生命周期；默认层发布/降级/删除由单一 reconcile 维护）
-- `homography_sweep.py` — HomographySweepService 标定扫点会话服务（会话 dataclass + 网格/合成/检测/求解编排；`__init__` 注入 `tool_tip_reader`，anchor 阶段有 t̄ 时把法兰 XY 补偿为杯尖（物块中心）XY，无 t̄ 维持旧口径；issue #127 / #291）
+- `homography_catalog.py` — HomographyCatalog 标定层目录（作用域/持久化/迁移/热更新生命周期；默认层发布/降级/删除由单一 reconcile 维护；「写入即通知」为内置订阅机制（issue #401）：`add_subscriber`/`remove_subscriber` 多订阅者列表，写入路径持久化完成后逐个广播、单订阅者异常不阻断其余（speech client 先例），构造参数 `on_change` 保留为注册首订阅者的便捷写法；进程内唯一生产实例在 cli 组合根创建，订阅（vision 热更新/placement_correction 刷新/placement_compensation 刷新）全部在组合根注册）
+- `homography_sweep.py` — HomographySweepService 标定扫点会话服务（会话 dataclass + 网格/合成/检测/求解编排；`catalog` 必填注入——生产始终为组合根唯一实例，兜底自建已删除（issue #401）；`__init__` 注入 `tool_tip_reader`，anchor 阶段有 t̄ 时把法兰 XY 补偿为杯尖（物块中心）XY，无 t̄ 维持旧口径；issue #127 / #291）
 
 ## 关键约定
 
