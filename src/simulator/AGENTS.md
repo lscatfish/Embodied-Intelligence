@@ -4,6 +4,7 @@
 
 ## 文件地图
 
+- `README.md` — 使用说明（快速启动 / CLI 参数 / 面板操作 / 测试 / 保真度特性 / 与冒烟服务区别）
 - `entities.py` — dataclass 实体：Block（六色 30mm 方块）、Tray（2×3 六槽托盘）、TaskCard（任务卡 1/2）、Workbench（工作台刚体 + locked）、ToolHead（法兰 + 弹簧吸盘 + 腕部相机偏移 + light_on 灯光状态）
 - `spring.py` — 吸盘弹簧模型：接触解算（tip_z / compression）、密封判定、物理不可达抛异常
 - `world.py` — SimWorld：坐标换算、move_flange / grip / release、种子化 randomize_layout、JSON 快照
