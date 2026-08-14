@@ -69,6 +69,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | `motion/` | 运动动作目录、配置快照与流程语义（flows） | [motion/AGENTS.md](src/embodied_agent/motion/AGENTS.md) |
 | `speech/` | 语音双模式全链路（PC 端/盒子端推理） | [speech/AGENTS.md](src/embodied_agent/speech/AGENTS.md) |
 | `gui/` | Web GUI：FastAPI + Socket.IO + Vue 3 前端 | [gui/AGENTS.md](src/embodied_agent/gui/AGENTS.md) |
+| `simulator/` | 仿真世界模型与坐标骨架（纯 Python 无 I/O，sim 分支基石） | [simulator/AGENTS.md](src/embodied_agent/simulator/AGENTS.md) |
 
 - 语音推理位置双模式（ADR 0008）与盒子端部署包：见 [`speech/AGENTS.md`](src/embodied_agent/speech/AGENTS.md) 与 [`deploy/AGENTS.md`](deploy/AGENTS.md)。
 - 源码在 `src/embodied_agent/`，hatchling 构建，入口 `embodied_agent:cli`（Click）。
@@ -115,6 +116,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | ------ | ------ | ------ |
 | `src/` | 源码在 `src/embodied_agent/`，见"架构概览" | — |
 | `tests/` | 测试，按功能模块分子目录 | 见下文 tests/ 小节 |
+| `tests_simulator/` | 仿真世界模型测试（sim 分支；pyproject testpaths 不含它，用显式路径 `uv run pytest tests_simulator/` 跑） | 见 [simulator/AGENTS.md](src/embodied_agent/simulator/AGENTS.md) |
 | `tools/` | 独立辅助工具包（VM/AUBO 冒烟服务等） | 见下文 tools/ 小节；`src/` 禁静态 import `tools/`，`tools/` 可复用 `src/` 公共能力 |
 | `assets/` | 预合成语音素材（`speech/*.wav`：唤醒应答"我在"、任务开始/完成播报等） | — |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案，详见其 README） | 不参与主线构建/引用/CI，仅主线无法运行时考虑 |
