@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from embodied_agent.agent.state import AgentState
+
+if TYPE_CHECKING:
+    # 仅类型标注引用（TaskActivity 定义在 tasks/task_activity.py，叶模块）；
+    # 运行时 import 会经 tasks/__init__ → assembly_task → context → protocols 成环
+    from embodied_agent.agent.tasks.task_activity import TaskActivity
 
 
 @runtime_checkable
@@ -46,7 +51,11 @@ class GuiProtocol(Protocol):
     """Web GUI 推送接口（GuiServer 实现）。"""
 
     def push_state(self, state: AgentState) -> None: ...
-    def push_progress(self, step: int, total: int, info: str = "") -> None: ...
+    def push_activity(self, activity: TaskActivity) -> None:
+        """推送任务二 TaskActivity 结构化事件（issue #393）：GUI activity 投影的
+        唯一事实源；push_progress / robot.progress 已退役并入 step_completed。"""
+        ...
+
     def push_log(self, entry: dict) -> None: ...
     def push_image(self, path: str) -> None: ...
 
