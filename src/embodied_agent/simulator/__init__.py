@@ -1,9 +1,10 @@
-"""仿真世界模型与坐标骨架（issue #403）+ 渲染器（#404）+ 仿真机械臂 TCP 服务（#405）+ 仿真视觉 TCP 服务（#406）。
+"""仿真世界模型与坐标骨架（issue #403）+ 渲染器（#404）+ 仿真机械臂 TCP 服务（#405）+ 仿真视觉 TCP 服务（#406）+ 一键启动编排（#408）。
 
 world/entities/spring/layout 为纯 Python、无 I/O、无 asyncio 的世界数据模型；
 camera/renderer 用 numpy+cv2 出腕部相机图（针孔投影 + 平面着色 + 种子化噪声）；
 robot_server 是 asyncio TCP 服务端（全真 AUBO 协议，真时长 + 真物理）；
-vision_server 是 asyncio TCP 服务端（VmClient 兼容，CAPTURE 出真渲染图）。
+vision_server 是 asyncio TCP 服务端（VmClient 兼容，CAPTURE 出真渲染图）；
+runner 把共享同一 SimWorld 的三件套（机械臂/视觉 TCP + uvicorn Web 面板）一键拉起。
 坐标约定严格遵守 docs/design/coordinate-system.md。
 """
 
@@ -42,6 +43,7 @@ from embodied_agent.simulator.renderer import (
     capture_filename,
 )
 from embodied_agent.simulator.robot_server import SimRobotTcpServer, create_robot_server
+from embodied_agent.simulator.runner import SimEndpoints, run_sim
 from embodied_agent.simulator.spring import (
     FLANGE_DOWN_QUATERNION,
     SUCTION_MAX_COMPRESSION,
@@ -93,6 +95,7 @@ __all__ = [
     "PinholeRenderer",
     "ReleaseResult",
     "SceneRenderer",
+    "SimEndpoints",
     "SimRobotTcpServer",
     "SimVisionTcpServer",
     "SimWorld",
@@ -110,4 +113,5 @@ __all__ = [
     "create_robot_server",
     "create_vision_server",
     "default_world",
+    "run_sim",
 ]
