@@ -9,6 +9,8 @@
 - `world.py` — SimWorld：坐标换算、move_flange / grip / release、种子化 randomize_layout、JSON 快照
 - `layout.py` — 默认布局工厂 default_world()（参考真实拍照位反推）
 - `errors.py` — 业务异常：SpringOverCompressionError / WorkRadiusExceededError / EmptyGripperError / GripperBusyError
+- `camera.py` — 腕部虚拟相机（issue #404）：针孔内参（1280×960、水平视场角 60°、命名常量可配）+ 法兰安装外参（光心=法兰位置+R_flange·安装偏移，相机系=法兰系，朝下姿态光轴指基系 -Z）+ project/to_camera 投影
+- `renderer.py` — 服务端针孔透视渲染器（issue #404）：SceneRenderer 抽象（预留 WebGL 出图替换）+ PinholeRenderer（面片投影 + warpPerspective 任务卡贴图 + 画家算法 + 侧面平面着色 + 种子化 ±2 噪声）；capture_filename() 真机同款 00_*.jpeg 命名；任务卡贴图按路径读盘是模块内唯一 I/O
 
 ## 坐标约定
 
@@ -28,6 +30,7 @@
 - **锁定**：Workbench.locked 默认 True，防面板误拖；randomize_layout 属整体重摆，不受锁定限制。
 - **种子**：randomize_layout(seed) 用独立 random.Random(seed)，不污染全局、不消费世界微扰流；同种子完全复现，不传种子真随机。散摆做不重叠拒绝采样，空间不足抛 SimulatorError。
 - **snapshot()**：可 JSON 序列化 dict（供面板状态推送与测试断言）；TaskCard 字节图片不内嵌，只给引用说明。
+- **渲染器语义**：方块/槽色用对准 `vision/opencv/detector.py` DEFAULT_THRESHOLDS 色域中段的纯色（台面/背景为 S=0 灰防误检）；被吸起方块顶面高度复用弹簧模型解算（随法兰走，不吃弹簧压缩的相机与吃弹簧的吸盘高度各自正确）；渲染不改变世界状态；同世界同种子 render_jpeg 逐字节一致。
 
 ## 测试
 
