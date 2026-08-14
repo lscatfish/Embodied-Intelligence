@@ -33,8 +33,7 @@ from error_analysis import (
 )
 
 from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, resolve_shape
-from embodied_agent.calibration.placement import quaternion_angle_deg
-from embodied_agent.robot.pose import RobotPose
+from embodied_agent.robot.pose import RobotPose, quaternion_angle_deg
 
 SIX_COLORS: tuple[str, ...] = ("RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE")
 
