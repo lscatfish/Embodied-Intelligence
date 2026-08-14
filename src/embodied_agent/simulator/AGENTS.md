@@ -1,0 +1,38 @@
+# simulator/ — 仿真世界模型与坐标骨架
+
+一句话定位：纯 Python、无 I/O、无 asyncio 的世界数据模型（issue #403），是全量仿真长线分支（sim）的基石，后续渲染器 / TCP 服务 / Web 面板都建立在它之上。
+
+## 文件地图
+
+- `entities.py` — dataclass 实体：Block（六色 30mm 方块）、Tray（2×3 六槽托盘）、TaskCard（任务卡 1/2）、Workbench（工作台刚体 + locked）、ToolHead（法兰 + 弹簧吸盘 + 腕部相机偏移）
+- `spring.py` — 吸盘弹簧模型：接触解算（tip_z / compression）、密封判定、物理不可达抛异常
+- `world.py` — SimWorld：坐标换算、move_flange / grip / release、种子化 randomize_layout、JSON 快照
+- `layout.py` — 默认布局工厂 default_world()（参考真实拍照位反推）
+- `errors.py` — 业务异常：SpringOverCompressionError / WorkRadiusExceededError / EmptyGripperError / GripperBusyError
+
+## 坐标约定
+
+严格遵守 `docs/design/coordinate-system.md`：
+
+- 基坐标系原点在基座中心底面 (0,0,0)，单位米；法兰位姿复用 `robot/pose.py` 的 RobotPose（四元数 qw,qx,qy,qz），法兰朝下工作姿态 `(0,1,0,0)`。
+- 工作台位姿（x, y, yaw）在基坐标系；方块/托盘/任务卡位姿全部挂**工作台局部系**。
+- 局部系 ↔ 基系为纯 yaw 平面刚体变换（`SimWorld.table_to_base / base_to_table`），yaw 逆时针为正。
+
+## 关键语义
+
+- **弹簧**：静止长度 0.06m（法兰端面到吸嘴尖），最大压缩 0.08m。`tip_z = max(flange_z - L, surface_z)`；压缩量超限 = 物理不可达，抛 SpringOverCompressionError，不兜底。
+- **吸附判定**：吸盘中心 = 法兰中心 XY 投影（camera_to_suction 偏移是相机相对吸盘的机械偏移，仅供视觉取像解算，不参与吸附判定）。阈值半径（默认 0.01m）内最近方块 + 弹簧压缩量 ≥ 最小密封量 0.01m → 绑定；未吸到返回 None（正常业务结果，不报错）。
+- **吸附跟随**：grip 时记录方块相对吸盘中心的基系偏移与法兰 rz；法兰移动/转向时按 rz 差值旋转偏移同步方块位姿。
+- **放下**：就地落在当前 XY，加世界级种子化微扰（±0.0005m / ±0.5°，来自 SimWorld(seed=...) 的独立随机流）；判定是否落入托盘槽并记录槽颜色与颜色匹配——**允许放错颜色**（color_matched=False），用于暴露 agent 逻辑错误。
+- **工作半径**：move_flange 校验目标位姿到基座原点距离 ≤ 0.8865m（AUBO-i5），越界抛 WorkRadiusExceededError；运动时长模拟归后续 TCP ticket，这里瞬时设置。
+- **锁定**：Workbench.locked 默认 True，防面板误拖；randomize_layout 属整体重摆，不受锁定限制。
+- **种子**：randomize_layout(seed) 用独立 random.Random(seed)，不污染全局、不消费世界微扰流；同种子完全复现，不传种子真随机。散摆做不重叠拒绝采样，空间不足抛 SimulatorError。
+- **snapshot()**：可 JSON 序列化 dict（供面板状态推送与测试断言）；TaskCard 字节图片不内嵌，只给引用说明。
+
+## 测试
+
+测试在仓库根 `tests_simulator/`（独立于 tests/，pyproject testpaths 不含它，用显式路径跑）：
+
+```bash
+uv run pytest tests_simulator/ -v
+```
