@@ -14,10 +14,10 @@ three.js 前端。uvicorn 启动归 CLI ticket（issue #408），默认地址常
 
 ```bash
 # 在仓库根目录
-mkdir -p src/embodied_agent/simulator/web/static/vendor
-curl -L -o src/embodied_agent/simulator/web/static/vendor/three.module.min.js \
+mkdir -p src/simulator/web/static/vendor
+curl -L -o src/simulator/web/static/vendor/three.module.min.js \
   https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js
-curl -L -o src/embodied_agent/simulator/web/static/vendor/OrbitControls.js \
+curl -L -o src/simulator/web/static/vendor/OrbitControls.js \
   https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/controls/OrbitControls.js
 ```
 

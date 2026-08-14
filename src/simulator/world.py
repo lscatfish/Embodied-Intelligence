@@ -13,7 +13,7 @@ import random
 from dataclasses import dataclass
 
 from embodied_agent.robot.pose import RobotPose
-from embodied_agent.simulator.entities import (
+from simulator.entities import (
     Block,
     BlockColor,
     BlockState,
@@ -22,7 +22,7 @@ from embodied_agent.simulator.entities import (
     Tray,
     Workbench,
 )
-from embodied_agent.simulator.errors import (
+from simulator.errors import (
     EmptyGripperError,
     GripperBusyError,
     SimulatorError,

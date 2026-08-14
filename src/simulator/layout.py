@@ -9,7 +9,7 @@ X=-0.502, Y=-0.018, Z=0.588、法兰朝下）反推的自洽摆位：工作台�
 from __future__ import annotations
 
 from embodied_agent.robot.pose import RobotPose
-from embodied_agent.simulator.entities import (
+from simulator.entities import (
     Block,
     BlockColor,
     TaskCard,
@@ -17,8 +17,8 @@ from embodied_agent.simulator.entities import (
     Tray,
     Workbench,
 )
-from embodied_agent.simulator.spring import FLANGE_DOWN_QUATERNION
-from embodied_agent.simulator.world import SimWorld
+from simulator.spring import FLANGE_DOWN_QUATERNION
+from simulator.world import SimWorld
 
 # 工作台默认中心（基坐标系）：与示教器实测拍照位 XY 对齐
 WORKBENCH_DEFAULT_X = -0.502

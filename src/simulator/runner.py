@@ -26,11 +26,11 @@ from pathlib import Path
 import uvicorn
 
 from embodied_agent.logging_utils import get_logger
-from embodied_agent.simulator.layout import default_world
-from embodied_agent.simulator.renderer import PinholeRenderer
-from embodied_agent.simulator.robot_server import create_robot_server
-from embodied_agent.simulator.vision_server import create_vision_server
-from embodied_agent.simulator.web import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT, create_panel_app
+from simulator.layout import default_world
+from simulator.renderer import PinholeRenderer
+from simulator.robot_server import create_robot_server
+from simulator.vision_server import create_vision_server
+from simulator.web import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT, create_panel_app
 
 _log = get_logger("sim")
 

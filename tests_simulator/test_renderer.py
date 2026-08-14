@@ -12,7 +12,8 @@ import cv2
 import numpy as np
 import pytest
 
-from embodied_agent.simulator import (
+from embodied_agent.vision.opencv.detector import DEFAULT_THRESHOLDS
+from simulator import (
     BLOCK_FACE_BGR,
     CAMERA_HEIGHT,
     CAMERA_WIDTH,
@@ -22,7 +23,6 @@ from embodied_agent.simulator import (
     capture_filename,
     default_world,
 )
-from embodied_agent.vision.opencv.detector import DEFAULT_THRESHOLDS
 
 # 手算焦距：fx = (W/2) / tan(fov/2)
 EXPECTED_FX = (CAMERA_WIDTH / 2.0) / math.tan(math.radians(60.0) / 2.0)

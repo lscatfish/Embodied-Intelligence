@@ -18,14 +18,14 @@ import httpx
 import pytest
 from click.testing import CliRunner
 
-import embodied_agent.simulator.runner as runner_module
+import simulator.runner as runner_module
 from embodied_agent.cli import cli
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.client import RobotClient
-from embodied_agent.simulator.layout import FLANGE_HOME_Z
-from embodied_agent.simulator.runner import SimEndpoints, run_sim
-from embodied_agent.simulator.web import PANEL_DEFAULT_PORT
 from embodied_agent.vision.vm_client import VmClient
+from simulator.layout import FLANGE_HOME_Z
+from simulator.runner import SimEndpoints, run_sim
+from simulator.web import PANEL_DEFAULT_PORT
 
 # ---------- runner 集成 ----------
 

@@ -13,10 +13,10 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from embodied_agent.simulator import BlockColor, BlockState, PinholeRenderer, default_world
-from embodied_agent.simulator.layout import TRAY_DEFAULT_X, TRAY_DEFAULT_Y
-from embodied_agent.simulator.web import create_panel_app
-from embodied_agent.simulator.web.app import STATIC_DIR
+from simulator import BlockColor, BlockState, PinholeRenderer, default_world
+from simulator.layout import TRAY_DEFAULT_X, TRAY_DEFAULT_Y
+from simulator.web import create_panel_app
+from simulator.web.app import STATIC_DIR
 
 
 @pytest.fixture

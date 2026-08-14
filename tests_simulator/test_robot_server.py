@@ -18,8 +18,8 @@ import pytest_asyncio
 from embodied_agent.robot.client import RobotClient, RobotCommandError
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.robot.speed import SpeedGear
-from embodied_agent.simulator import BlockColor, BlockState, default_world
-from embodied_agent.simulator.robot_server import create_robot_server
+from simulator import BlockColor, BlockState, default_world
+from simulator.robot_server import create_robot_server
 
 # 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
 _DOWN_QUATERNION = (0.0, 1.0, 0.0, 0.0)

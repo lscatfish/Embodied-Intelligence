@@ -23,10 +23,10 @@ from datetime import datetime
 import cv2
 import numpy as np
 
-from embodied_agent.simulator.camera import VirtualCamera
-from embodied_agent.simulator.entities import BlockColor, BlockState
-from embodied_agent.simulator.errors import SimulatorError
-from embodied_agent.simulator.world import TABLE_SURFACE_Z, SimWorld
+from simulator.camera import VirtualCamera
+from simulator.entities import BlockColor, BlockState
+from simulator.errors import SimulatorError
+from simulator.world import TABLE_SURFACE_Z, SimWorld
 
 # 六色方块/槽色块的 BGR 纯色（对准检测管线各色域中段，HSV 必检出）
 BLOCK_FACE_BGR: dict[BlockColor, tuple[int, int, int]] = {
