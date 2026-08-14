@@ -7,7 +7,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 | 路径 | 说明 |
 | --- | --- |
 | `server.py` | `GuiServer`：Socket.IO 事件注册、`push_*` 推送；五项服务状态、预检与 EAI_BOX 活动委托 `SystemHealthMonitor` |
-| `task_image_presentation.py` | `TaskImagePresentationService`：首页当前任务图片与当前工作状态的内存缓存、只读事件投影、revision 与 Socket 推送单一拥有者；只保存公开展示状态，不参与视觉或任务决策 |
+| `task_image_presentation.py` | `TaskImagePresentationService`：首页当前任务图片与当前工作状态的内存缓存、只读事件投影（TaskActivity 事件 + 结构化日志 + 状态迁移 + 图片阶段）、revision 与 Socket 推送单一拥有者；只保存公开展示状态，不参与视觉或任务决策 |
 | `routes.py` | REST API 兼容入口，仅重导出 `api.router.create_router` |
 | `api/` | REST 路由 adapter：`router.py` 组合根（`prefix="/api"`）；按 agent、speech、media、eai、zones、motion、calibration、homography、color_calibration、verticality、placement_correction 分领域注册，请求体 Pydantic 模型与路由闭包随领域模块放置 |
 | `api/motion.py` | 运动配置完整草稿读写、revision/超档冲突响应，以及 Lua 五档四参数实时只读查询 |
@@ -22,7 +22,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 ## 前后端通信（根 AGENTS.md「前后端必须严格对应」在此的具体化）
 
 - REST：公开入口仍是 `routes.py::create_router`，实际由 `api/router.py` 组合各领域 adapter（`/api/*`）；前端封装在 `frontend/src/api.js`（`BASE='/api'`，逐方法对应）。**改任一 adapter 的路径/请求体模型/响应字段，必须同步改 `api.js` 及调用它的组件。**
-- Socket.IO 推送（后端 → 前端）：事件名定义在 `server.py`——`state.update`、`log.entry`、`robot.progress`、`image.new`、`waypoint.update`、`health.snapshot`；前端在组件中 `socket.on(...)` 监听（连接封装 `frontend/src/socket.js`）。`health.snapshot` 载荷为 `{"items":[{"name","ok","msg"}]}`，与 `GET /api/service_status` 保留的旧兼容结构一致，不暴露传输层差异。
+- Socket.IO 推送（后端 → 前端）：事件名定义在 `server.py`——`state.update`、`log.entry`、`image.new`、`waypoint.update`、`health.snapshot`；前端在组件中 `socket.on(...)` 监听（连接封装 `frontend/src/socket.js`）。`health.snapshot` 载荷为 `{"items":[{"name","ok","msg"}]}`，与 `GET /api/service_status` 保留的旧兼容结构一致，不暴露传输层差异。（`robot.progress` 已退役，issue #393：前端零消费，进度并入 TaskActivity `step_completed` 事件经 `task_image.activity` 投影。）
 - 当前任务图片展示：`GET /api/task-image-preview` 返回当前内存会话快照，形状为 `{"session": null}` 或 `{"session": {"session_id", "task_kind", "revision", "started_at", "activity", "records"}}`，**不扫描图片目录**。`activity` 含 `code`、`params`、`step`、`total`、`last_result`、`updated_at`；`last_result` 为 `null` 或含稳定 `code` / `params` 的最近可继续单步结果。Socket.IO `task_image.snapshot` 载荷与该 REST 响应相同；每次任务会话创建及客户端连接时推送。`task_image.upsert` 载荷为 `{"session_id", "revision", "activity", "record"}`，其中 `record` 含 `record_id`、`sequence`、`revision`、`captured_at`、`image_url`、`stage`、`status`、`backend`、`overlay_available`、`detection_count`、`detections`、`notice`；`activity` 是该 upsert 同一 revision 下的完整当前工作状态，前端将其与 `record` 原子合并，避免 `task_image.activity` / `task_image.upsert` 异步乱序导致状态丢失。新增 `task_image.activity` 增量事件，载荷为 `{"session_id", "revision", "activity"}`；图片与当前工作状态统一以 `session_id` 和递增 `revision` 合并更新，内部原始图片路径不得出现在对外载荷中。
 - Socket.IO 上行（前端 → 后端）：`task_abort`、`precheck_run`，见 `server.py::_register_events`。
 - 字段名以后端 Pydantic 模型与 `push_*` 的 payload 为单一事实来源，前端照抄。
@@ -39,7 +39,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 
 - `HomeView.vue` 在挂载时通过 `api.getTaskImagePreview()` 恢复包含 `activity` 的快照，并监听 `task_image.snapshot` / `task_image.upsert` / `task_image.activity`，按会话与 revision 合并图片和当前工作增量；`ImagePreview.vue` 接收该会话，左侧显示当前原图与 canvas 框，右侧显示本轮图片历史和检测详情。默认跟随最新图片；人工选择历史项后暂停跟随，点击“回到最新”恢复，但顶部始终显示实时工作状态而非历史图片对应阶段。
 - `ImagePreview.vue` 顶部状态栏横跨大图与历史栏，按稳定 `activity.code` / `params` 在前端提供中英文业务动作。任务二进入单条装配指令后，在明确的指令内动作集合期间，主行持续显示“当前指令：将{block_color}方块放到{tray_color}托盘”及 `step/total`，下方独立显示随 `activity.code` 变化的“当前小动作”；返回原点、`completed` / `failed` / `stopped` 终态以及建图、复述等非指令内阶段仍使用原来的单行动作，禁止挂住上一条指令。该分层只属于前端展示，不增加后端状态或业务回调。终态保留在本轮会话快照中，直到下一任务创建新会话；最近一次跳过原因仍单独显示。旧的独立 `TaskProgress.vue` 已删除，首页不再同时维护第二套进度状态。
-- 当前工作状态由 `TaskImagePresentationService` 在 GUI 展示层只读投影既有 agent、motion、AI 与 speech 结构化日志、Agent 状态迁移、既有任务二进度及视觉图片阶段；`GuiServer.push_log` / `push_state` / `push_progress` 仅把原有事件交给该服务消费，不修改任务对象、装配步骤或运动流程的业务调用顺序，也不向业务调用前后插入状态回调。
+- 当前工作状态由 `TaskImagePresentationService` 在 GUI 展示层只读投影：任务二步骤级状态（总起句/步首/跳过/失败/单步完成）消费任务层 TaskActivity 结构化事件（issue #393，经 `GuiServer.push_activity` → `observe_task_activity`，单一事实源，不再解析播报文案）；motion/ai/agent 结构化日志、Agent 状态迁移与视觉图片阶段仍走 `push_log` / `push_state` 既有通道。三事件（`task_image.snapshot/upsert/activity`）载荷形状不变，前端零改动；`align_failed`/`task_completed` 无对应前端 code 不投影，终态仍由 `observe_state` 收口。
 - 每次 Agent 任务启动都会替换为新会话，旧会话记录不再出现在首页；任务结束后本轮记录保留到下一次任务启动。首页空闲时显示等待状态，不从 `/api/images` 或图片目录混入标定、调试或旧任务图片。
 - 展示旁路复用同一次 OpenCV 已有 CAPTURE 和检测证据，不触发额外检测，也不影响定位、消歧、放置确认或异常语义。`detections` 的像素证据包含原检测的 `corners_px`、中心、面积、角度等字段，并增补 `color`、`selection`（`selected` / `candidate` / `excluded`）和 `reason`；单色定位检测的像素证据缺少 `color` 时，`TaskImagePresentationService` 从对应 `TaskImageStage` 的颜色字段补齐，阶段也没有颜色时使用“目标”，前端仍保留同口径显示兜底，禁止向用户显示 `undefined`。
 - `ImagePreview.vue` 的“图片已不可用”仅表示当前图源加载失败：图片成功触发 `load` 时必须清除旧错误，所选记录或其 `revision` 使图源变化时也要先复位旧错误，避免保持最新模式把前一次短暂失败遗留到后续图片。此修复不增加定时重试或额外请求，也不修改图片发布、视觉检测及任务业务调用。
