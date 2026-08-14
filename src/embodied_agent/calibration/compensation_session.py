@@ -27,6 +27,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 
+from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.calibration.board_observation import observe_board
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation, estimate_board_transform
 from embodied_agent.calibration.compensation import (
@@ -686,7 +687,7 @@ class PlacementCompensationService:
 
     async def _place_one(self, block_color: str, tray_color: str) -> None:
         session = self._session
-        tray_key = f"T_{tray_color}"
+        tray_key = WorkspaceObject.tray(tray_color).constellation_key
         sample: dict[str, Any] = {
             "round": session.round_index,
             "block_color": block_color,

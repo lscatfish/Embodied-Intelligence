@@ -18,9 +18,9 @@ from typing import Literal
 
 from embodied_agent.agent.context import AgentContext
 from embodied_agent.agent.tasks.assembly_position_prior import DEFAULT_TRAY_MAPPING_STATION
-from embodied_agent.agent.workspace import BoardFollowAction, WorkspaceObject
+from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
-from embodied_agent.vision.colors import to_en, to_zh
+from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.service import VisionSelectionResult
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
 
@@ -65,8 +65,8 @@ class AssemblyStepResult:
     tray_selection: VisionSelectionResult | None = None
     confirmation: PlacementConfirmation | None = None
     failure: AssemblyStepFailure | None = None
-    # 板位姿跟随中止原因（issue #273/#311）：misidentification / unreconstructable / no_prior / persist_failed
-    abort_reason: str | None = None
+    # 板位姿跟随中止原因（issue #273/#311）：BoardAbortReason 枚举成员（issue #390 枚举化）
+    abort_reason: BoardAbortReason | None = None
 
 
 class AssemblyStepExecutor:
@@ -150,7 +150,7 @@ class AssemblyStepExecutor:
         await motion.pick_block(block.to_pick_target())
         ctx.check_cancel()
         # tray_key 路由自动补偿层 B（issue #265）；缺省行为与无补偿时完全一致
-        await motion.place_block(tray.to_place_target(), tray_key=f"T_{to_en(target_color)}")
+        await motion.place_block(tray.to_place_target(), tray_key=WorkspaceObject.tray(target_color).constellation_key)
         ctx.check_cancel()
 
         if block_color == target_color:

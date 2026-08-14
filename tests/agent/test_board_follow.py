@@ -20,7 +20,6 @@ from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
 from embodied_agent.agent.workspace import AssemblyWorkspace, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
-from embodied_agent.vision.colors import to_en
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import SelectionCandidate, VisionSelectionResult
 
@@ -274,7 +273,7 @@ class TestGameStartAlignment:
         from embodied_agent.calibration.board_pose import SlotObservation
 
         return {
-            f"T_{to_en(key.removeprefix('T_'))}": SlotObservation(
+            WorkspaceObject.tray(key.removeprefix("T_")).constellation_key: SlotObservation(
                 x_m=xy[0] + dx, y_m=xy[1], frame_angle_deg=_FRAME_ANGLE
             )
             for key, xy in _TRAY_PRIORS.items()
