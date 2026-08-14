@@ -60,7 +60,7 @@ class TestE2EReplayPack4Task2:
         await orch._current_task
 
         # ── 任务返回成功 ──
-        assert orch.task2_done is True, f"任务未成功完成，语音留痕: {ctx.speech.spoken}"
+        assert "task2" in orch._done, f"任务未成功完成，语音留痕: {ctx.speech.spoken}"
         await ctx.announcer.wait_idle()  # 播报经 Announcer 异步串行播出（issue #340）
 
         # ── workspace.placement_of：6 个方块→托盘映射，与录制当次 AI 解析一致 ──

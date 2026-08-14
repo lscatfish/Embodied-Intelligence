@@ -8,7 +8,8 @@
 - `context.py` — `AgentContext`（服务对象+运行时状态容器，包含 `MotionManager` 并注入任务对象）、`CancellationGuard`（协作式中止）、`TaskCancelledError`
 - `workspace.py` — `AssemblyWorkspace`：任务二台面模型 aggregate，统一拥有已放置/占用/建图先验/框角建档/板位姿跟随裁决与提交顺序；`VisionService` 只观测，不持有本状态（issue #311）；`WorkspaceObject.constellation_key` 是英文缝键（"T_RED" 式）唯一生产者，`BoardFollowTrigger`/`BoardAbortReason` 是触发/中止原因词枚举（字面量即日志文本，issue #390）
 - `state.py` — `AgentState` 枚举
-- `intent.py` — 意图判断：大模型 `judge_intent` → `fuzzy_match` 关键词兜底（FUZZY_RULES 顺序有讲究：stop > reset > task1/task2）
+- `registry.py` — 任务注册表（issue #398）：`TaskSpec`（name/executing_state/fuzzy_keywords/start_asset/factory）+ `TASK_SPECS`（顺序即 fuzzy 匹配顺序）；orchestrator 的执行状态集/意图分支/ALL_DONE 判定与 intent 的任务关键词全部从本表派生，加新任务 = 任务类 + 本表一行；防循环 import：本模块可 import tasks，tasks 不得 import 本模块
+- `intent.py` — 意图判断：大模型 `judge_intent` → `fuzzy_match` 关键词兜底（FUZZY_RULES 顺序有讲究：stop > reset > 任务关键词——任务关键词由 registry 提供）
 - `evidence.py` — `EvidenceStore`：证据落盘 `data/evidence/`（任务卡原图、AI 原始响应、装配 JSON、任务报告）
 - `protocols.py` — `SpeechProtocol`/`AnnouncerProtocol`/`GuiProtocol`/`LoggerProtocol`（structural typing，避免导入环）；`GuiProtocol.push_activity(TaskActivity)` 是任务二结构化事件的唯一推送缝（issue #393，`push_progress` 已退役并入 `step_completed`）
 - `tasks/base.py` — `BaseTask` 抽象基类（`start() -> bool`）；运动语义和点位缺失恢复由具体 motion flow 提供
@@ -25,7 +26,7 @@
 ### 调整任务流程 vs 加功能（任务书分工原则）
 
 - **调整任务流程** = 改任务对象子类 `start()` 里的服务调用顺序（BaseTask 文档字符串原文：「调整任务逻辑 = 改子类 start() 的调用顺序；加功能 = 给服务对象加方法 + 在 start() 里插一行调用」）
-- **新任务对象**：在 `tasks/` 下新建文件，继承 `BaseTask`，设 `name`；在 `tasks/__init__.py` 导出；在 orchestrator 注册：`_EXECUTING_STATES` 加状态、`AgentState` 加枚举值、`_on_asr` 意图分支里 `_start_task(新任务, 新状态)`，并在 `intent.py` FUZZY_RULES 加关键词；`_run_task` 按 `task.name` 标完成（task1/task2 写完成标记，其余走 `_finish_task`）
+- **新任务对象**（issue #398 收敛后）：在 `tasks/` 下新建文件，继承 `BaseTask`，设 `name`；在 `tasks/__init__.py` 导出；`AgentState` 加执行中枚举值；在 `registry.py` 的 `TASK_SPECS` 加一行（executing_state/fuzzy_keywords/start_asset/factory）——orchestrator 的执行状态集、意图分支启动、完成标记与 ALL_DONE 判定、intent 的 fuzzy 关键词全部由注册表派生，不再各自特判
 - **加功能**：给对应服务对象（robot/vision/ai/speech）加方法，任务对象只插一行调用
 
 ### 协作式中止/取消（双机制）
@@ -62,5 +63,5 @@
 
 - `orchestrator.py` 是状态机核心：`_event_lock` 只做状态校验/迁移的短锁，**不得跨大模型调用/播报持有**（用 `_intent_busy` 标志防重入，保证停止路径始终可达）；改事件处理先想清楚持锁边界
 - `context.py` 动 `AgentContext` 字段影响所有任务对象；动取消机制影响全部任务
-- `intent.py` FUZZY_RULES 顺序敏感（"停止装配"须先命中 stop，"重新开始"须先命中 reset），加关键词注意截胡
+- `intent.py` FUZZY_RULES 顺序敏感（"停止装配"须先命中 stop，"重新开始"须先命中 reset）：stop/reset 固定在前，任务关键词按 `registry.py` TASK_SPECS 顺序随后；给任务加关键词注意截胡
 - `assembly_step.py` 是正式任务二单步业务，改动直接影响任务二装配链路

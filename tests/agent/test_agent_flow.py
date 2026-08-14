@@ -563,7 +563,7 @@ class TestOrchestrator:
         await orch._on_asr("启动场景识别")
         assert orch._current_task is not None
         await orch._current_task
-        assert orch.task1_done
+        assert "task1" in orch._done
         assert orch.state == AgentState.IDLE
 
     @pytest.mark.asyncio
@@ -638,15 +638,13 @@ class TestOrchestrator:
         ctx, vm, robot = make_ctx(tmp_path, intent="task1")
         orch = AgentOrchestrator(ctx)
         orch.state = AgentState.ALL_DONE
-        orch.task1_done = True
-        orch.task2_done = True
+        orch._done.update(("task1", "task2"))
         ctx.workspace.record_placement("red", "yellow", (0.0, 0.0), confirmed=True)
 
         await orch._on_wakeup()
 
         assert orch.state == AgentState.WAITING
-        assert orch.task1_done is False
-        assert orch.task2_done is False
+        assert not orch._done
         assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == set()
 
     @pytest.mark.asyncio
@@ -654,12 +652,12 @@ class TestOrchestrator:
         """WAITING 下语音"复位"：机器人复位 + 状态复位 + 播报 + 回 IDLE。"""
         ctx, vm, robot = make_ctx(tmp_path, intent="reset")
         orch = AgentOrchestrator(ctx)
-        orch.task1_done = True
+        orch._done.add("task1")
         await orch._on_wakeup()
         await orch._on_asr("复位")
 
         assert "MOVEJ" in robot.commands
-        assert orch.task1_done is False
+        assert not orch._done
         assert orch.state == AgentState.IDLE
         assert any("已复位" in s for s in ctx.speech.spoken)
 

@@ -47,7 +47,7 @@ class TestE2EReplayPack2Task1:
         await orch._current_task
 
         # ── 任务返回成功 ──
-        assert orch.task1_done is True, f"任务未成功完成，语音留痕: {ctx.speech.spoken}"
+        assert "task1" in orch._done, f"任务未成功完成，语音留痕: {ctx.speech.spoken}"
         await ctx.announcer.wait_idle()  # 播报经 Announcer 异步串行播出（issue #340）
 
         # ── 场景描述生成并播报：唯一一次 speak 即场景描述（非文件播报） ──

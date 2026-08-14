@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Awaitable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Callable, Literal
@@ -69,19 +70,30 @@ class HealthSnapshot:
 
 
 class SystemHealthMonitor:
-    """集中执行五项健康检查并发布类型化快照。"""
+    """集中执行五项健康检查并发布类型化快照。
+
+    探活入口显式注入（issue #398）：robot/vision/ai 各收一个无参 async 探活
+    callable（返回 True = 健康），speech 收一个同步连接判断 callable；
+    本类不依赖 AgentContext，组合根（gui/server.py）负责从 ctx 适配。
+    """
 
     def __init__(
         self,
-        context,
         *,
+        robot_probe: Callable[[], Awaitable[bool]],
+        vision_probe: Callable[[], Awaitable[bool]],
+        ai_probe: Callable[[], Awaitable[bool]],
+        speech_connected: Callable[[], bool],
         config: AppConfig,
         logger=None,
         on_change: Callable[[HealthSnapshot], None] | None = None,
         healthy_interval_s: float = 3.0,
         degraded_interval_s: float = 6.0,
     ) -> None:
-        self._context = context
+        self._robot_probe = robot_probe
+        self._vision_probe = vision_probe
+        self._ai_probe = ai_probe
+        self._speech_connected = speech_connected
         self._config = config
         self._logger = logger
         self._on_change = on_change
@@ -161,7 +173,7 @@ class SystemHealthMonitor:
         self._publish(HealthSnapshot(items))
 
     async def _speech_status(self) -> tuple[bool, str]:
-        if self._context.speech.is_connected:
+        if self._speech_connected():
             return True, "已连接"
 
         def _sync_check() -> tuple[bool, str]:
@@ -219,10 +231,10 @@ class SystemHealthMonitor:
             return result, (time.monotonic() - started) * 1000
 
         robot_r, vision_r, speech_r, ai_r = await asyncio.gather(
-            _timed(self._context.robot.probe),
-            _timed(self._context.vision.probe),
+            _timed(self._robot_probe),
+            _timed(self._vision_probe),
             _timed(self._speech_status),
-            _timed(self._context.ai.probe),
+            _timed(self._ai_probe),
         )
         speech_result, speech_latency = speech_r
         if isinstance(speech_result, tuple):

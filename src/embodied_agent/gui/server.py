@@ -49,8 +49,15 @@ class GuiServer:
     def set_orchestrator(self, orchestrator) -> None:
         """注入 AgentOrchestrator（避免循环依赖）。"""
         self._orchestrator = orchestrator
+        # 健康探活显式注入（issue #398）：SystemHealthMonitor 不依赖 AgentContext，
+        # 此处从 ctx 适配出探活 callable；lambda 迟绑定保持与原 `ctx.robot.probe`
+        # 调用点求值一致的语义（服务对象热替换对后续探活生效）
+        ctx = orchestrator.ctx
         self._health_monitor = SystemHealthMonitor(
-            orchestrator.ctx,
+            robot_probe=lambda: ctx.robot.probe(),
+            vision_probe=lambda: ctx.vision.probe(),
+            ai_probe=lambda: ctx.ai.probe(),
+            speech_connected=lambda: ctx.speech.is_connected,
             config=self.config,
             logger=self.logger,
             on_change=self._on_health_snapshot,
