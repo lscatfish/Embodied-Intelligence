@@ -1,6 +1,6 @@
-# simulator/ — 仿真世界模型与坐标骨架
+# simulator/ — 仿真世界模型、坐标骨架与仿真机械臂 TCP 服务
 
-一句话定位：纯 Python、无 I/O、无 asyncio 的世界数据模型（issue #403），是全量仿真长线分支（sim）的基石，后续渲染器 / TCP 服务 / Web 面板都建立在它之上。
+一句话定位：`entities/spring/world/layout` 是纯 Python、无 I/O、无 asyncio 的世界数据模型（issue #403）；`robot_server` 是建立在其上的 asyncio TCP 服务端（issue #405，全真 AUBO 协议、真运动时长 + 真物理），二者是全量仿真长线分支（sim）的基石，后续渲染器 / Web 面板都建立在它们之上。
 
 ## 文件地图
 
@@ -9,6 +9,7 @@
 - `world.py` — SimWorld：坐标换算、move_flange / grip / release、种子化 randomize_layout、JSON 快照
 - `layout.py` — 默认布局工厂 default_world()（参考真实拍照位反推）
 - `errors.py` — 业务异常：SpringOverCompressionError / WorkRadiusExceededError / EmptyGripperError / GripperBusyError
+- `robot_server.py` — 仿真机械臂 TCP 服务端（issue #405）：与 robot/client.py 全协议兼容（LF 一问一答，MOVEJ/MOVEL/MOVE_REL/ROTATE_REL/DESCEND/ASCEND/GRIP/RELEASE/LIGHT_ON/LIGHT_OFF/GETPOSE/GET_MOTION_PROFILES/STOP）；运动按五档速度表解算时长（线距离/末端速度 与 姿态变化/关节速度 取大者），约 20Hz 步进把插值位姿（位置线性 + 四元数 slerp，模块内最小实现）写入 SimWorld，到位才回 OK；`create_robot_server(world, host, port, time_scale=...)` 工厂，time_scale 为时间加速因子（默认 1.0 = 真机速度）；错误映射：越界→IK_FAIL、弹簧超限→SPRING_OVERTRAVEL、参数→BAD_ARGS、挡位→BAD_SPEED_GEAR；GRIP/RELEASE 幂等（未吸到/空吸盘/已持有都回 OK）
 
 ## 坐标约定
 
@@ -24,7 +25,7 @@
 - **吸附判定**：吸盘中心 = 法兰中心 XY 投影（camera_to_suction 偏移是相机相对吸盘的机械偏移，仅供视觉取像解算，不参与吸附判定）。阈值半径（默认 0.01m）内最近方块 + 弹簧压缩量 ≥ 最小密封量 0.01m → 绑定；未吸到返回 None（正常业务结果，不报错）。
 - **吸附跟随**：grip 时记录方块相对吸盘中心的基系偏移与法兰 rz；法兰移动/转向时按 rz 差值旋转偏移同步方块位姿。
 - **放下**：就地落在当前 XY，加世界级种子化微扰（±0.0005m / ±0.5°，来自 SimWorld(seed=...) 的独立随机流）；判定是否落入托盘槽并记录槽颜色与颜色匹配——**允许放错颜色**（color_matched=False），用于暴露 agent 逻辑错误。
-- **工作半径**：move_flange 校验目标位姿到基座原点距离 ≤ 0.8865m（AUBO-i5），越界抛 WorkRadiusExceededError；运动时长模拟归后续 TCP ticket，这里瞬时设置。
+- **工作半径**：move_flange 校验目标位姿到基座原点距离 ≤ 0.8865m（AUBO-i5），越界抛 WorkRadiusExceededError；运动时长模拟在 `robot_server.py`（插值步进写 move_flange），world 层保持瞬时设置。
 - **锁定**：Workbench.locked 默认 True，防面板误拖；randomize_layout 属整体重摆，不受锁定限制。
 - **种子**：randomize_layout(seed) 用独立 random.Random(seed)，不污染全局、不消费世界微扰流；同种子完全复现，不传种子真随机。散摆做不重叠拒绝采样，空间不足抛 SimulatorError。
 - **snapshot()**：可 JSON 序列化 dict（供面板状态推送与测试断言）；TaskCard 字节图片不内嵌，只给引用说明。
