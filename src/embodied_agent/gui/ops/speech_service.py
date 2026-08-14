@@ -12,11 +12,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-import httpx
-
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.ops.eai_deploy import _find_uv, _port_open, _spawn_with_file_log, _tail_file
 from embodied_agent.speech.config import SpeechConfig
+from embodied_agent.speech.health_probe import WORDING_LOCAL_SERVICE, probe_speech_health_sync
 
 _log = logging.getLogger(__name__)
 
@@ -122,26 +121,13 @@ class LocalSpeechServiceManager:
         }
 
     def _health_ready(self) -> bool:
-        try:
-            resp = httpx.get(f"{self._url}/health", timeout=2.0)
-            if resp.status_code == 200:
-                return resp.json().get("ready", False)
-        except Exception:  # noqa: BLE001
-            pass
-        return False
+        # 就绪判定唯一实现：speech/health_probe.py（issue #410）
+        return probe_speech_health_sync(self._url, timeout=2.0).ready
 
     def _health_status(self) -> tuple[bool, bool, str]:
-        try:
-            resp = httpx.get(f"{self._url}/health", timeout=2.0)
-            if resp.status_code != 200:
-                return True, False, f"HTTP {resp.status_code}"
-            data = resp.json()
-            ready = data.get("ready", False)
-            return True, ready, "已就绪" if ready else "服务未就绪（模型检查失败）"
-        except httpx.ConnectError:
-            return True, False, "端口占用但 /health 不可达"
-        except Exception as exc:  # noqa: BLE001
-            return True, False, f"健康检查异常: {exc}"
+        # 本方法只在端口已开（is_running=True）时调用：HTTP 层任何结果都记 reachable=True
+        result = probe_speech_health_sync(self._url, timeout=2.0, wording=WORDING_LOCAL_SERVICE)
+        return True, result.ready, result.msg
 
     def _stop_proc(self) -> None:
         """终止启动器进程（uv 包装进程）。python 子进程由 _kill_by_port 补杀。"""

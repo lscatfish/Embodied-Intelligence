@@ -13,15 +13,14 @@ linger 持久化、逐步进度；差异点：
 from __future__ import annotations
 
 import logging
-import time
 from io import BytesIO
 from pathlib import Path
-
-import httpx
 
 from embodied_agent.gui.ops.eai_deploy import _ensure_pc_proxy
 from embodied_agent.gui.ops.model_sync import build_model_sources, sync_models
 from embodied_agent.gui.ops.speech_box_env import LOCAL_SPEECH_DIST
+from embodied_agent.speech.endpoints import DEFAULT_SPEECH_ENDPOINTS
+from embodied_agent.speech.health_probe import probe_speech_health_sync
 
 _log = logging.getLogger(__name__)
 
@@ -277,27 +276,27 @@ class SpeechBoxDeployer:
             _log.warning("linger 未生效，服务可能在 SSH 断开后停止：%s", verify)
 
     def _verify_health(self) -> None:
-        """从 PC 请求盒子 /health 验证服务就绪（最多 ~30s）。"""
-        ready = False
-        detail = ""
-        for _ in range(12):
-            try:
-                resp = httpx.get(f"http://{self.ip}:8765/health", timeout=2.5)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    ready = bool(data.get("ready"))
-                    detail = f"ready={ready} checks={data.get('checks')}"
-                    if ready:
-                        break
-                else:
-                    detail = f"HTTP {resp.status_code}"
-            except Exception as exc:  # noqa: BLE001 - 服务尚未就绪，继续轮询
-                detail = str(exc)[:200]
-            time.sleep(2.5)
+        """从 PC 请求盒子 /health 验证服务就绪（2.5s 超时 × 12 轮）。"""
+        # 就绪判定唯一实现：speech/health_probe.py（issue #410）；
+        # 盒子 URL 由端点值对象派生（端口单源化）
+        result = probe_speech_health_sync(
+            DEFAULT_SPEECH_ENDPOINTS.box_url(self.ip),
+            timeout=2.5,
+            retries=12,
+            retry_interval_s=2.5,
+        )
+        if result.ready:
+            output = "盒子端推理服务已就绪"
+        elif result.error is not None:
+            output = f"未就绪: {result.error[:200]}"
+        elif result.status_code == 200:
+            output = f"未就绪: ready={result.ready} checks={result.checks}"
+        else:
+            output = f"未就绪: HTTP {result.status_code}"
         self._steps.append(
             {
                 "name": "健康验证(/health)",
-                "ok": ready,
-                "output": "盒子端推理服务已就绪" if ready else f"未就绪: {detail}",
+                "ok": result.ready,
+                "output": output,
             }
         )
