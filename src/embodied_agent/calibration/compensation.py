@@ -21,25 +21,12 @@ from typing import Any
 import numpy as np
 
 from embodied_agent.calibration.placement import RigidCorrection
-from embodied_agent.robot.pose import RobotPose, quaternion_multiply, rotate_vector
+from embodied_agent.robot.pose import RobotPose, quaternion_multiply, rotate_vector, wrap_yaw_deviation_deg
 
 # 抓取角耦合回归（issue #268）：样本量/角度跨度门槛与显著性判据
 REGRESSION_MIN_SAMPLES = 6
 REGRESSION_MIN_SPAN_DEG = 30.0
 REGRESSION_SIGNIFICANCE_MM = 0.3
-
-
-def wrap_yaw_deviation_deg(angle_deg: float) -> float:
-    """yaw 偏差折叠到 [-45°, 45°)：正方形 90° 对称下的唯一可观测窗口。"""
-    folded = math.fmod(angle_deg + 45.0, 90.0) - 45.0
-    if folded < -45.0:
-        folded += 90.0
-    # 浮点边界保护：贴近 ±45°/0° 的读数直接吸附，避免毛刺在两态间跳
-    if abs(folded + 45.0) < 1e-9 or abs(folded - 45.0) < 1e-9:
-        return -45.0
-    if abs(folded) < 1e-12:
-        return 0.0
-    return folded
 
 
 def frame_yaw_error_deg(*, recheck_angle_deg: float, tray_angle_deg: float) -> float:
@@ -352,5 +339,4 @@ __all__ = [
     "frame_yaw_error_deg",
     "grip_angle_regression",
     "transport_rotation_deg",
-    "wrap_yaw_deviation_deg",
 ]

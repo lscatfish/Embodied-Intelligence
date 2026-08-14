@@ -6,15 +6,12 @@ import math
 
 import numpy as np
 
+from embodied_agent.robot.pose import mean_frame_angle_deg, wrap_yaw_deviation_deg
+
 try:
     import cv2
 except ImportError:
     cv2 = None  # type: ignore[assignment]
-
-
-def _fold_square_angle(angle_deg: float) -> float:
-    """角度折叠到正方形对称的规范区间 [-45, 45)。"""
-    return (angle_deg + 45.0) % 90.0 - 45.0
 
 
 class HomographyModel:
@@ -96,12 +93,14 @@ class HomographyModel:
             (world_pts[2][0] - world_pts[1][0]) - (world_pts[0][0] - world_pts[3][0]),
             (world_pts[2][1] - world_pts[1][1]) - (world_pts[0][1] - world_pts[3][1]),
         )
-        a1 = _fold_square_angle(math.degrees(math.atan2(edge1[1], edge1[0])))
-        a2 = _fold_square_angle(math.degrees(math.atan2(edge2[1], edge2[0])))
-        # 4θ 圆平均：折叠边界（±45°）附近直接算术平均会被回绕污染
-        s = math.sin(math.radians(4 * a1)) + math.sin(math.radians(4 * a2))
-        c = math.cos(math.radians(4 * a1)) + math.cos(math.radians(4 * a2))
-        return _fold_square_angle(math.degrees(math.atan2(s, c)) / 4.0)
+        a1 = wrap_yaw_deviation_deg(math.degrees(math.atan2(edge1[1], edge1[0])))
+        a2 = wrap_yaw_deviation_deg(math.degrees(math.atan2(edge2[1], edge2[0])))
+        # 4θ 圆平均：折叠边界（±45°）附近直接算术平均会被回绕污染；
+        # 仅 2 个方向估计、无冗余度，且下游无可信度通道，故显式关闭守卫
+        # （min_resultant=None，issue #386），返回值恒非 None
+        merged = mean_frame_angle_deg([a1, a2], min_resultant=None)
+        assert merged is not None
+        return merged
 
     def calibrate(self, point_pairs: list[tuple[tuple[float, float], tuple[float, float]]]) -> float:
         """从点对计算 Homography，返回平均重投影误差 (px)。"""
