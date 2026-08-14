@@ -28,3 +28,4 @@
 | `motion/` | 运动动作目录与流程语义 | [`motion/AGENTS.md`](motion/AGENTS.md) |
 | `speech/` | 语音双模式全链路 | [`speech/AGENTS.md`](speech/AGENTS.md) |
 | `gui/` | Web GUI（FastAPI + Vue 3） | [`gui/AGENTS.md`](gui/AGENTS.md) |
+| `simulator/` | 仿真世界模型与坐标骨架（纯 Python 无 I/O） | [`simulator/AGENTS.md`](simulator/AGENTS.md) |
