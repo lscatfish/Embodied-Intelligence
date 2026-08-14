@@ -7,13 +7,12 @@
 ## 工具清单地图
 
 | 包 | 一句话用途 |
-|----|-----------|
+| ---- | ----------- |
 | `aubo_smoke_server/` | AUBO 机械臂状态化 TCP 冒烟服务端（asyncio + aiohttp Web 控制台） |
 | `vm_smoke_server/` | VisionMaster TCP 冒烟模拟服务端（V2.0 协议，含 CAPTURE 拍照） |
 | `speech_mock/` | Speech WebSocket mock 服务端（:8765），模拟 EAI_BOX 语音事件 |
 | `vm_tcp_test/` | VisionMaster TCP 协议全面测试（六色/边界/连续/恢复） |
 | `speech_assets/` | 批量生成预合成 TTS 语音文件 |
-| `eai_diag/` | EAI_BOX 卡死瞬间取证（SSH 采集进程/日志/网络/内存证据） |
 | `benchmarks/` | 一次性基准脚本（如 tts_cpu_vs_gpu.py），非独立包 |
 | `vision_error/` | 视觉误差自一致性测量 + 离线重算 A/B（issue #255/#257，复用 src 检测/单应/运动边界公共能力） |
 
@@ -31,7 +30,7 @@
 冒烟服务是**离线联调替身**：在没有真实机械臂/VisionMaster 的开发机上，模拟硬件协议行为，供 `src/` 客户端与 E2E 测试对接。
 
 | 工具 | 模拟对象 | 端口 | 启动 |
-|------|----------|------|------|
+| ------ | ---------- | ------ | ------ |
 | `vm_smoke_server/` | VisionMaster | TCP :8000 + HTTP 控制页 :9090 | `debug vm` |
 | `aubo_smoke_server/` | AUBO 机械臂 | TCP :8888 + HTTP 控制台 :9091 | `debug robot` |
 | `speech_mock/` | EAI_BOX 语音 | WebSocket :8765 | 见其 README |
