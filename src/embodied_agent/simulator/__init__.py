@@ -1,9 +1,17 @@
-"""仿真世界模型与坐标骨架（issue #403）。
+"""仿真世界模型与坐标骨架（issue #403）+ 服务端针孔透视渲染器（issue #404）。
 
-纯 Python、无 I/O、无 asyncio 的世界数据模型，供渲染器 / TCP 服务 / Web 面板复用。
+世界模型纯 Python、无 I/O、无 asyncio，供渲染器 / TCP 服务 / Web 面板复用；
+渲染器（camera.py / renderer.py）用 numpy+cv2 出腕部相机图（任务卡贴图按路径读盘）。
 坐标约定严格遵守 docs/design/coordinate-system.md。
 """
 
+from embodied_agent.simulator.camera import (
+    CAMERA_HEIGHT,
+    CAMERA_HORIZONTAL_FOV_DEG,
+    CAMERA_WIDTH,
+    CameraView,
+    VirtualCamera,
+)
 from embodied_agent.simulator.entities import (
     BLOCK_EDGE,
     SLOT_COLORS,
@@ -25,6 +33,12 @@ from embodied_agent.simulator.errors import (
     WorkRadiusExceededError,
 )
 from embodied_agent.simulator.layout import default_world
+from embodied_agent.simulator.renderer import (
+    BLOCK_FACE_BGR,
+    PinholeRenderer,
+    SceneRenderer,
+    capture_filename,
+)
 from embodied_agent.simulator.spring import (
     FLANGE_DOWN_QUATERNION,
     SUCTION_MAX_COMPRESSION,
@@ -45,6 +59,10 @@ from embodied_agent.simulator.world import (
 
 __all__ = [
     "BLOCK_EDGE",
+    "BLOCK_FACE_BGR",
+    "CAMERA_HEIGHT",
+    "CAMERA_HORIZONTAL_FOV_DEG",
+    "CAMERA_WIDTH",
     "FLANGE_DOWN_QUATERNION",
     "GRIP_RADIUS",
     "RELEASE_POS_JITTER",
@@ -60,9 +78,12 @@ __all__ = [
     "Block",
     "BlockColor",
     "BlockState",
+    "CameraView",
     "EmptyGripperError",
     "GripperBusyError",
+    "PinholeRenderer",
     "ReleaseResult",
+    "SceneRenderer",
     "SimWorld",
     "SimulatorError",
     "SpringContact",
@@ -71,7 +92,9 @@ __all__ = [
     "TaskCard",
     "ToolHead",
     "Tray",
+    "VirtualCamera",
     "Workbench",
     "WorkRadiusExceededError",
+    "capture_filename",
     "default_world",
 ]
