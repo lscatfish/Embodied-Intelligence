@@ -14,6 +14,7 @@ import httpx
 
 from embodied_agent.config import AppConfig
 from embodied_agent.net.http import new_client
+from embodied_agent.speech.health_probe import WORDING_HEALTH_MONITOR, probe_speech_health_sync
 
 ServiceId = Literal["robot", "vision", "speech", "eai_box", "ai"]
 EvidenceSource = Literal["active_probe", "connection", "heartbeat"]
@@ -173,6 +174,7 @@ class SystemHealthMonitor:
         self._publish(HealthSnapshot(items))
 
     async def _speech_status(self) -> tuple[bool, str]:
+        # WS 优先捷径（保留）：已连接就不发 HTTP，是优化不是分叉
         if self._speech_connected():
             return True, "已连接"
 
@@ -180,18 +182,16 @@ class SystemHealthMonitor:
             try:
                 if self._health_client is None:
                     self._health_client = new_client()  # 共享 SSLContext，消除证书初始化暗账（issue #355）
-                response = self._health_client.get(f"{self._config.speech_url}/health", timeout=2.0)
-                if response.status_code != 200:
-                    return False, f"HTTP {response.status_code}"
-                data = response.json()
-                if data.get("ready"):
-                    return True, "已就绪"
-                missing = [key for key, value in data.get("checks", {}).items() if not value]
-                return False, f"未就绪: {', '.join(missing)}" if missing else "未就绪"
-            except httpx.ConnectError:
-                return False, "未连接"
+                # 就绪判定唯一实现：speech/health_probe.py（issue #410）
+                result = probe_speech_health_sync(
+                    self._config.speech_url,
+                    timeout=2.0,
+                    wording=WORDING_HEALTH_MONITOR,
+                    client=self._health_client,
+                )
             except Exception as exc:  # noqa: BLE001 - 异常作为健康结果返回
                 return False, f"检查异常: {exc}"
+            return result.ready, result.msg
 
         return await asyncio.to_thread(_sync_check)
 

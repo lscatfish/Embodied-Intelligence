@@ -19,6 +19,7 @@ from embodied_agent.calibration.homography_catalog import HomographyCatalog
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.routes import create_router
 from embodied_agent.gui.server import GuiServer
+from embodied_agent.speech.health_probe import SpeechHealth
 
 
 @pytest.fixture
@@ -79,7 +80,7 @@ class TestInferenceLocationGet:
 class TestInferenceLocationSwitch:
     @patch("embodied_agent.gui.api.speech._box_health", new_callable=AsyncMock)
     def test_switch_to_box_rejected_when_not_ready(self, mock_health, client, gui):
-        mock_health.return_value = {"ok": False, "ready": False, "msg": "不可达"}
+        mock_health.return_value = SpeechHealth(reachable=False, ready=False, msg="不可达")
         gui.speech_service.stop = MagicMock()
 
         resp = client.post("/api/speech/inference-location", json={"location": "box", "box_ip": "10.0.0.5"})
@@ -93,7 +94,7 @@ class TestInferenceLocationSwitch:
 
     @patch("embodied_agent.gui.api.speech._box_health", new_callable=AsyncMock)
     def test_switch_to_box_commits_then_stops_local(self, mock_health, client, gui):
-        mock_health.return_value = {"ok": True, "ready": True, "msg": "已就绪"}
+        mock_health.return_value = SpeechHealth(reachable=True, ready=True, msg="已就绪", status_code=200)
         gui.speech_service.stop = MagicMock(return_value={"ok": True})
 
         resp = client.post("/api/speech/inference-location", json={"location": "box", "box_ip": "10.0.0.5"})
@@ -111,7 +112,7 @@ class TestInferenceLocationSwitch:
     @patch("embodied_agent.gui.api.speech._box_health", new_callable=AsyncMock)
     def test_switch_to_box_stop_failure_still_ok(self, mock_health, client, gui):
         """提交成功后停本地服务失败无害：配置已指向盒子，仅提示手动停止。"""
-        mock_health.return_value = {"ok": True, "ready": True, "msg": "已就绪"}
+        mock_health.return_value = SpeechHealth(reachable=True, ready=True, msg="已就绪", status_code=200)
         gui.speech_service.stop = MagicMock(return_value={"ok": False, "msg": "端口仍被占用"})
 
         resp = client.post("/api/speech/inference-location", json={"location": "box", "box_ip": "10.0.0.5"})
@@ -163,7 +164,7 @@ class TestInferenceLocationSwitch:
 class TestSpeechStatusBoxMode:
     @patch("embodied_agent.gui.api.speech._box_health", new_callable=AsyncMock)
     def test_status_reports_box_health(self, mock_health, client, gui):
-        mock_health.return_value = {"ok": True, "ready": True, "msg": "已就绪"}
+        mock_health.return_value = SpeechHealth(reachable=True, ready=True, msg="已就绪", status_code=200)
         gui.config.speech_inference_location = "box"
         gui.config.speech_box_ip = "10.0.0.5"
 

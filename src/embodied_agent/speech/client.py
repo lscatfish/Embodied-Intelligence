@@ -16,6 +16,7 @@ import websockets
 
 from embodied_agent.logging_utils import logged
 from embodied_agent.net.http import new_async_client
+from embodied_agent.speech.endpoints import DEFAULT_SPEECH_ENDPOINTS
 
 _log = logging.getLogger(__name__)
 
@@ -27,7 +28,12 @@ class SpeechClient:
     断线后会自动重连，语音服务为可选模块。
     """
 
-    def __init__(self, base_url: str = "http://127.0.0.1:8765", assets_dir: str = "./assets/speech", logger=None):
+    def __init__(
+        self,
+        base_url: str = DEFAULT_SPEECH_ENDPOINTS.pc_url,
+        assets_dir: str = "./assets/speech",
+        logger=None,
+    ):
         # 兼容裸主机写法："localhost:8765" → 自动补 http://
         if "://" not in base_url:
             base_url = "http://" + base_url
