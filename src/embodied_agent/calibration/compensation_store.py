@@ -19,14 +19,14 @@ from typing import Any
 from uuid import uuid4
 
 from embodied_agent.atomic_io import write_json, write_json_verified
-from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation, mean_frame_angle_deg
+from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
 from embodied_agent.calibration.compensation import (
     CompensationDeviation,
     SharedYawEstimator,
     ToolPushEstimator,
-    wrap_yaw_deviation_deg,
 )
 from embodied_agent.calibration.placement import DEFAULT_CALIBRATION_ROOT
+from embodied_agent.robot.pose import mean_frame_angle_deg, wrap_yaw_deviation_deg
 
 COMPENSATION_SCHEMA_VERSION = 6
 # 旧版本经验加载即备份清零，不进反馈回路：

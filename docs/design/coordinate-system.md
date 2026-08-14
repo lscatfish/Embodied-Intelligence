@@ -124,17 +124,19 @@ OpenCV 后端通过单应性标定（Homography），将像素坐标映射到机
 world_pts = [H.transform(u, v) for u, v in corners_px]
 edge1 = (world_pts[1] - world_pts[0]) - (world_pts[3] - world_pts[2])
 edge2 = (world_pts[2] - world_pts[1]) - (world_pts[0] - world_pts[3])
-a1 = _fold_square_angle(degrees(atan2(edge1.y, edge1.x)))
-a2 = _fold_square_angle(degrees(atan2(edge2.y, edge2.x)))
-# 4θ 圆平均：在 4 倍角上向量求和，避免 [-45,45) 边界回绕
-angle_deg = _fold_square_angle(degrees(atan2(sin(4a1)+sin(4a2), cos(4a1)+cos(4a2))) / 4)
+# mod 90 折叠与 4θ 圆平均均为 robot/pose.py 的共享实现（issue #386 后全库唯一实现地）
+a1 = wrap_yaw_deviation_deg(degrees(atan2(edge1.y, edge1.x)))
+a2 = wrap_yaw_deviation_deg(degrees(atan2(edge2.y, edge2.x)))
+# 4θ 圆平均：在 4 倍角上向量求和，避免 [-45,45) 边界回绕；
+# 仅 2 个方向估计、无冗余度，故显式关闭守卫（min_resultant=None）
+angle_deg = mean_frame_angle_deg([a1, a2], min_resultant=None)
 ```
 
 - 角点先经 homography 投到**世界系**（mm）。
 - 正方形具有 90° 旋转对称，因此取**两对平行边向量相消平均**：
   - `v01 − v23`（第 0-1 边与对边 2-3 的差值，抵消角点噪声）；
   - `v12 − v30`（第 1-2 边与对边 3-0 的差值）。
-- 每对边给出正方形主轴方向的一个估计，先**mod 90 折叠**到 `[-45, 45)`，再用**4θ 圆平均**合成最终方向。
+- 每对边给出正方形主轴方向的一个估计，先**mod 90 折叠**到 `[-45, 45)`，再用**4θ 圆平均**合成最终方向。折叠（`robot/pose.py::wrap_yaw_deviation_deg`）含 ±45°/0° 浮点吸附：贴近边界的读数直接吸附到 −45°/0°，避免毛刺在两态间跳。
 - **输出区间恒为 `[-45°, 45°)`**，可直接作为 Rz：世界系 XY 平面内从 X 轴**逆时针**为正（标准数学约定）。
 - **设计动机（issue #261）**：OpenCV `minAreaRect` 返回的 `angle` 依赖 w/h 哪条边更长，正方形接近时长边与短边会交换，导致"第一条边"在 θ 与 θ+90° 之间跳变；旧实现（取第一条边 `atan2`）把这一跳变直接传给抓取 yaw，使吸盘每次抓取独立"掷 90° 硬币"，不对称贴合把落点偏置随机旋转 90°。新估计器从四角点几何内部消去 w/h 交换歧义，输出不再跳变。
 
@@ -206,7 +208,7 @@ T_final = T_raw * ΔT_mean
 - VM 原始角和 OpenCV 世界角对同一物理旋转报**相反符号**。
 - 正确 Rz = OpenCV 的符号（世界系逆时针为正）。
 - VM 协议解析已经取反，因此两个后端输出的 `VisionObject.angle` 均可直接作为正确 Rz：`Rz = radians(angle)`。
-- OpenCV `transform_angle` 输出为**mod 90 规范角**，恒在 `[-45°, 45°)`；例如俯视逆时针 100° 的方块与 10° 等价，输出 +10°。
+- OpenCV `transform_angle` 输出为**mod 90 规范角**，恒在 `[-45°, 45°)`；例如俯视逆时针 100° 的方块与 10° 等价，输出 +10°。折叠与 4θ 圆平均的全库唯一实现为 `robot/pose.py` 的 `wrap_yaw_deviation_deg` / `mean_frame_angle_deg`（issue #386），折叠含 ±45°/0° 浮点吸附。
 
 > "俯视逆时针" = 右手定则正方向 = Rz 正值。
 > VM 的"顺时针正"是图像视角约定；相机朝下时图像顺时针 = 俯视顺时针 = 负 Rz。

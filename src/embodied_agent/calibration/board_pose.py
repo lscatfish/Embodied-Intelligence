@@ -11,14 +11,13 @@ import math
 from dataclasses import dataclass
 from typing import Mapping
 
-from embodied_agent.calibration.compensation import rotate_xy_deg, wrap_yaw_deviation_deg
+from embodied_agent.calibration.compensation import rotate_xy_deg
+from embodied_agent.robot.pose import mean_frame_angle_deg, wrap_yaw_deviation_deg
 
 # 离群槽剔除阈值（米）：槽位检测噪声 ~1mm 量级，残留块误识别偏差 89mm 实锤；取两者之间
 _INLIER_THRESHOLD_M = 0.02
 # 框角交叉验证容差（度）：constellation 旋转（mod 90 后）与框角集体跳变超过它 = 刚体不可能
 _FRAME_CROSSCHECK_DEG = 8.0
-# 框角圆均值可信下限：4θ 映射 resultant 长度低于它 = 样本离散到 90° 对称各分支
-_MEAN_ANGLE_MIN_RESULTANT = 0.5
 
 
 @dataclass(frozen=True)
@@ -138,16 +137,4 @@ def estimate_board_transform(
     )
 
 
-def mean_frame_angle_deg(angles: list[float]) -> float | None:
-    """mod 90 折叠框角的圆均值（4θ 映射，90° 周期）；样本离散到对称各分支时返回 None。"""
-    if not angles:
-        return None
-    sin_sum = sum(math.sin(math.radians(4.0 * angle)) for angle in angles)
-    cos_sum = sum(math.cos(math.radians(4.0 * angle)) for angle in angles)
-    resultant = math.hypot(sin_sum, cos_sum) / len(angles)
-    if resultant < _MEAN_ANGLE_MIN_RESULTANT:
-        return None
-    return wrap_yaw_deviation_deg(math.degrees(math.atan2(sin_sum, cos_sum)) / 4.0)
-
-
-__all__ = ["BoardTransform", "SlotObservation", "estimate_board_transform", "mean_frame_angle_deg"]
+__all__ = ["BoardTransform", "SlotObservation", "estimate_board_transform"]

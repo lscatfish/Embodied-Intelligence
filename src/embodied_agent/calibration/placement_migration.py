@@ -27,7 +27,6 @@ from embodied_agent.calibration.compensation import (
     SharedYawEstimator,
     ToolPushCorrection,
     ToolPushEstimator,
-    wrap_yaw_deviation_deg,
 )
 from embodied_agent.calibration.placement import (
     RigidCorrection,
@@ -38,6 +37,7 @@ from embodied_agent.robot.pose import (
     quaternion_inverse,
     quaternion_multiply,
     rotate_vector,
+    wrap_yaw_deviation_deg,
 )
 
 # 视为「无需迁移」的 ΔT_mean 量级下限（平移 1μm / 旋转 0.001°）

@@ -27,7 +27,7 @@ from embodied_agent.calibration.board_pose import (
     SlotObservation,
     estimate_board_transform,
 )
-from embodied_agent.calibration.compensation import wrap_yaw_deviation_deg
+from embodied_agent.robot.pose import wrap_yaw_deviation_deg
 from embodied_agent.vision.colors import to_en
 
 if TYPE_CHECKING:

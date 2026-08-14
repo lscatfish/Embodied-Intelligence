@@ -36,7 +36,6 @@ from embodied_agent.calibration.compensation import (
     frame_yaw_error_deg,
     grip_angle_regression,
     transport_rotation_deg,
-    wrap_yaw_deviation_deg,
 )
 from embodied_agent.calibration.compensation_experience import CompensationExperience
 from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
@@ -45,6 +44,7 @@ from embodied_agent.calibration.placement import resolve_layer_fingerprints
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
+from embodied_agent.robot.pose import wrap_yaw_deviation_deg
 from embodied_agent.vision.colors import to_en, to_zh
 
 SOURCE_WAYPOINT = "source_area_obs"
