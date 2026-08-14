@@ -2,7 +2,7 @@
 
 本目录是全量仿真长线分支（sim）的独立测试套件，与 `tests/` 主线**互不干扰**：
 `pyproject.toml` 的 `testpaths` 不含本目录，需用显式路径运行。测试只依赖
-`src/embodied_agent/simulator/`（仿真世界/渲染器/机械臂 TCP 服务/视觉 TCP 服务）
+`src/simulator/`（仿真世界/渲染器/机械臂 TCP 服务/视觉 TCP 服务）
 与 `src/` 侧**真实**硬件客户端与服务对象（RobotClient / VmClient / RobotService /
 VisionService），不在测试里复刻生产算法。
 

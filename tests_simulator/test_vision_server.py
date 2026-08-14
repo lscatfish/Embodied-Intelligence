@@ -26,9 +26,6 @@ from embodied_agent.calibration.homography_catalog import (
     LayerScope,
 )
 from embodied_agent.robot.pose import RobotPose
-from embodied_agent.simulator import BlockColor, PinholeRenderer, VirtualCamera, default_world
-from embodied_agent.simulator.vision_server import create_vision_server
-from embodied_agent.simulator.world import TABLE_SURFACE_Z
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
@@ -36,6 +33,9 @@ from embodied_agent.vision.opencv.homography import HomographyModel
 from embodied_agent.vision.protocol import VmProtocolError
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_client import VmClient
+from simulator import BlockColor, PinholeRenderer, VirtualCamera, default_world
+from simulator.vision_server import create_vision_server
+from simulator.world import TABLE_SURFACE_Z
 
 # 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
 _DOWN = (0.0, 1.0, 0.0, 0.0)

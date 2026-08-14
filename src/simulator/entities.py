@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from embodied_agent.robot.pose import RobotPose
-from embodied_agent.simulator.spring import SuctionSpring
+from simulator.spring import SuctionSpring
 
 # 方块边长（米）：30mm 彩色方块
 BLOCK_EDGE = 0.03

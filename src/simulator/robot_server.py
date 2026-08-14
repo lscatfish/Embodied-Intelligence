@@ -38,13 +38,13 @@ import math
 
 from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
 from embodied_agent.robot.speed import normalize_speed_gear
-from embodied_agent.simulator.errors import (
+from simulator.errors import (
     EmptyGripperError,
     GripperBusyError,
     SpringOverCompressionError,
     WorkRadiusExceededError,
 )
-from embodied_agent.simulator.world import WORK_RADIUS, SimWorld
+from simulator.world import WORK_RADIUS, SimWorld
 
 logger = logging.getLogger(__name__)
 

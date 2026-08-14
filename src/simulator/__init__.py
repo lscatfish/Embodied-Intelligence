@@ -8,14 +8,14 @@ runner 把共享同一 SimWorld 的三件套（机械臂/视觉 TCP + uvicorn We
 坐标约定严格遵守 docs/design/coordinate-system.md。
 """
 
-from embodied_agent.simulator.camera import (
+from simulator.camera import (
     CAMERA_HEIGHT,
     CAMERA_HORIZONTAL_FOV_DEG,
     CAMERA_WIDTH,
     CameraView,
     VirtualCamera,
 )
-from embodied_agent.simulator.entities import (
+from simulator.entities import (
     BLOCK_EDGE,
     SLOT_COLORS,
     TRAY_SLOT_HALF,
@@ -28,23 +28,23 @@ from embodied_agent.simulator.entities import (
     Tray,
     Workbench,
 )
-from embodied_agent.simulator.errors import (
+from simulator.errors import (
     EmptyGripperError,
     GripperBusyError,
     SimulatorError,
     SpringOverCompressionError,
     WorkRadiusExceededError,
 )
-from embodied_agent.simulator.layout import default_world
-from embodied_agent.simulator.renderer import (
+from simulator.layout import default_world
+from simulator.renderer import (
     BLOCK_FACE_BGR,
     PinholeRenderer,
     SceneRenderer,
     capture_filename,
 )
-from embodied_agent.simulator.robot_server import SimRobotTcpServer, create_robot_server
-from embodied_agent.simulator.runner import SimEndpoints, run_sim
-from embodied_agent.simulator.spring import (
+from simulator.robot_server import SimRobotTcpServer, create_robot_server
+from simulator.runner import SimEndpoints, run_sim
+from simulator.spring import (
     FLANGE_DOWN_QUATERNION,
     SUCTION_MAX_COMPRESSION,
     SUCTION_MIN_SEAL_COMPRESSION,
@@ -52,12 +52,12 @@ from embodied_agent.simulator.spring import (
     SpringContact,
     SuctionSpring,
 )
-from embodied_agent.simulator.vision_server import (
+from simulator.vision_server import (
     MAX_CAPTURE_IMAGES,
     SimVisionTcpServer,
     create_vision_server,
 )
-from embodied_agent.simulator.world import (
+from simulator.world import (
     GRIP_RADIUS,
     RELEASE_POS_JITTER,
     RELEASE_YAW_JITTER,

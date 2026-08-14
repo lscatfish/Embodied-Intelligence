@@ -701,8 +701,8 @@ def sim(
 
     from embodied_agent.config import AppConfig
     from embodied_agent.logging_utils import LoguruSink, set_default_sink
-    from embodied_agent.simulator.runner import run_sim
-    from embodied_agent.simulator.web import PANEL_DEFAULT_PORT
+    from simulator.runner import run_sim
+    from simulator.web import PANEL_DEFAULT_PORT
 
     config = AppConfig()
     robot_port = robot_port if robot_port is not None else config.robot_port

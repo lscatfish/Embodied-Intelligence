@@ -35,11 +35,11 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from embodied_agent.simulator.entities import BlockColor, BlockState, TaskCard
-from embodied_agent.simulator.errors import SimulatorError
-from embodied_agent.simulator.layout import default_world
-from embodied_agent.simulator.renderer import SceneRenderer
-from embodied_agent.simulator.world import SimWorld
+from simulator.entities import BlockColor, BlockState, TaskCard
+from simulator.errors import SimulatorError
+from simulator.layout import default_world
+from simulator.renderer import SceneRenderer
+from simulator.world import SimWorld
 
 # 面板默认监听地址/端口（uvicorn 启动归 CLI ticket #408，这里先立常量供其复用）
 PANEL_DEFAULT_HOST = "0.0.0.0"

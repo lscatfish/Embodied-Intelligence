@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from embodied_agent.simulator.entities import ToolHead
+from simulator.entities import ToolHead
 
 # 分辨率（px）
 CAMERA_WIDTH = 1280

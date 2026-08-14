@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from embodied_agent.simulator.errors import SpringOverCompressionError
+from simulator.errors import SpringOverCompressionError
 
 # 法兰端面到吸嘴尖的静止长度（米）
 SUCTION_REST_LENGTH = 0.06

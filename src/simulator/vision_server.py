@@ -32,8 +32,8 @@ import logging
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from embodied_agent.simulator.renderer import SceneRenderer, capture_filename
-from embodied_agent.simulator.world import SimWorld
+from simulator.renderer import SceneRenderer, capture_filename
+from simulator.world import SimWorld
 
 logger = logging.getLogger(__name__)
 

@@ -4,7 +4,7 @@
 腕部相机 JPEG + 无构建纯静态 three.js 前端（static/）。uvicorn 启动归 CLI（issue #408）。
 """
 
-from embodied_agent.simulator.web.app import (
+from simulator.web.app import (
     PANEL_DEFAULT_HOST,
     PANEL_DEFAULT_PORT,
     create_panel_app,

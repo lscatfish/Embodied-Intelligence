@@ -6,7 +6,7 @@ import math
 import pytest
 
 from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
-from embodied_agent.simulator import (
+from simulator import (
     RELEASE_POS_JITTER,
     RELEASE_YAW_JITTER,
     SUCTION_MAX_COMPRESSION,

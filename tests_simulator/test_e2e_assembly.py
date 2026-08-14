@@ -46,7 +46,14 @@ from embodied_agent.robot.client import RobotClient
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
-from embodied_agent.simulator import (
+from embodied_agent.transform.coordinate import CoordinateTransform
+from embodied_agent.vision.colors import to_zh
+from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+from embodied_agent.vision.opencv.color_profile import ColorProfileStore
+from embodied_agent.vision.opencv.homography import HomographyModel
+from embodied_agent.vision.service import VisionService
+from embodied_agent.vision.vm_client import VmClient
+from simulator import (
     BLOCK_EDGE,
     SLOT_COLORS,
     SUCTION_REST_LENGTH,
@@ -57,16 +64,9 @@ from embodied_agent.simulator import (
     VirtualCamera,
     default_world,
 )
-from embodied_agent.simulator.renderer import TRAY_BOARD_THICKNESS
-from embodied_agent.simulator.robot_server import create_robot_server
-from embodied_agent.simulator.vision_server import create_vision_server
-from embodied_agent.transform.coordinate import CoordinateTransform
-from embodied_agent.vision.colors import to_zh
-from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
-from embodied_agent.vision.opencv.color_profile import ColorProfileStore
-from embodied_agent.vision.opencv.homography import HomographyModel
-from embodied_agent.vision.service import VisionService
-from embodied_agent.vision.vm_client import VmClient
+from simulator.renderer import TRAY_BOARD_THICKNESS
+from simulator.robot_server import create_robot_server
+from simulator.vision_server import create_vision_server
 
 # 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
 _DOWN = (0.0, 1.0, 0.0, 0.0)
