@@ -1,6 +1,7 @@
-"""仿真世界模型与坐标骨架（issue #403）。
+"""仿真世界模型与坐标骨架（issue #403）+ 仿真机械臂 TCP 服务（issue #405）。
 
-纯 Python、无 I/O、无 asyncio 的世界数据模型，供渲染器 / TCP 服务 / Web 面板复用。
+world/entities/spring/layout 为纯 Python、无 I/O、无 asyncio 的世界数据模型；
+robot_server 是建立在其上的 asyncio TCP 服务端（全真 AUBO 协议，真时长 + 真物理）。
 坐标约定严格遵守 docs/design/coordinate-system.md。
 """
 
@@ -25,6 +26,7 @@ from embodied_agent.simulator.errors import (
     WorkRadiusExceededError,
 )
 from embodied_agent.simulator.layout import default_world
+from embodied_agent.simulator.robot_server import SimRobotTcpServer, create_robot_server
 from embodied_agent.simulator.spring import (
     FLANGE_DOWN_QUATERNION,
     SUCTION_MAX_COMPRESSION,
@@ -63,6 +65,7 @@ __all__ = [
     "EmptyGripperError",
     "GripperBusyError",
     "ReleaseResult",
+    "SimRobotTcpServer",
     "SimWorld",
     "SimulatorError",
     "SpringContact",
@@ -73,5 +76,6 @@ __all__ = [
     "Tray",
     "Workbench",
     "WorkRadiusExceededError",
+    "create_robot_server",
     "default_world",
 ]
