@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from embodied_agent.env_edit import update_env
+
 # speech_dist 在 PC 上的位置
 LOCAL_SPEECH_DIST = Path(__file__).resolve().parents[4] / "deploy" / "linux" / "speech_dist"
 ENV_PATH = LOCAL_SPEECH_DIST / ".env"
@@ -111,29 +113,10 @@ def validate_speech_box_env(data: dict[str, str]) -> dict[str, str]:
 
 
 def update_speech_box_env(updates: dict[str, str]) -> None:
-    """更新 speech_dist/.env：保留注释和未知 key，已知 key 替换，缺失 key 追加。"""
+    """更新 speech_dist/.env：保留注释和未知 key，已知 key 替换，缺失 key 追加。
+
+    编辑与原子落盘委托共享函数 `env_edit.update_env`（issue #373）。
+    """
     validated = validate_speech_box_env(updates)
     _ensure_env_exists()
-    text = ENV_PATH.read_text(encoding="utf-8")
-    lines = text.splitlines(keepends=True)
-
-    seen: set[str] = set()
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in stripped:
-            continue
-        key = stripped.split("=", 1)[0].strip()
-        if key in validated:
-            prefix = line[: line.index("=") + 1]
-            lines[i] = f"{prefix}{validated[key]}\n"
-            seen.add(key)
-
-    append_lines = [f"{k}={v}\n" for k, v in validated.items() if k not in seen]
-    if append_lines:
-        if lines and not lines[-1].endswith("\n"):
-            lines[-1] += "\n"
-        if lines and lines[-1].strip():
-            append_lines.insert(0, "\n")
-        lines.extend(append_lines)
-
-    ENV_PATH.write_text("".join(lines), encoding="utf-8")
+    update_env(ENV_PATH, validated)

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from pydantic_settings import BaseSettings
 
-from embodied_agent.atomic_io import write_text_atomic
+from embodied_agent.env_edit import update_env
 
 # 配置面板分组渲染顺序（issue #227：标定/日志字面交换，标定垫底）。
 # 中文键即配置面板分组名，locale 翻译表 configPanel.groups.* 与设计文档须与之对齐。
@@ -106,29 +106,12 @@ class AppConfig(BaseSettings):
         """将当前配置写回 .env（原子持久化，issue #309）。
 
         只更新本类字段对应的行，原样保留未知行与注释（如 AUBO_SPEECH_* 语音
-        子系统配置），不再全量重写文件。临时文件 + fsync + replace，断电/崩溃
-        不留半截文件。
+        子系统配置），不再全量重写文件。编辑与原子落盘委托共享函数
+        `env_edit.update_env`（issue #373），断电/崩溃不留半截文件。
         """
-        path = Path(path)
+        # 值格式化（str(模型值)）是调用方职责，键统一大写以保持追加段的历史写法
         known = {key.upper(): str(value) for key, value in self.model_dump().items()}
-        lines: list[str] = []
-        written: set[str] = set()
-        if path.exists():
-            for line in path.read_text(encoding="utf-8").splitlines():
-                stripped = line.strip()
-                key = None
-                if "=" in line and not stripped.startswith("#"):
-                    candidate = line.split("=", 1)[0].strip().upper()
-                    if candidate in known:
-                        key = candidate
-                if key is not None:
-                    lines.append(f"{key}={known[key]}")
-                    written.add(key)
-                else:
-                    lines.append(line)
-        # 文件里还没有的字段追加到末尾
-        lines.extend(f"{key}={value}" for key, value in known.items() if key not in written)
-        write_text_atomic(path, "\n".join(lines) + "\n")
+        update_env(Path(path), known)
 
     def to_groups(self) -> dict[str, dict]:
         """按分组返回配置（供 GUI 渲染）。
