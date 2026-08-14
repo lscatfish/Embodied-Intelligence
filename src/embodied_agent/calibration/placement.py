@@ -13,69 +13,18 @@ from uuid import UUID, uuid4
 import numpy as np
 
 from embodied_agent.atomic_io import write_json, write_json_verified
-from embodied_agent.robot.pose import RobotPose
+from embodied_agent.robot.pose import (
+    RobotPose,
+    normalize_quaternion,
+    quaternion_angle_deg,
+    quaternion_inverse,
+    quaternion_multiply,
+    rotate_vector,
+)
 
 SCHEMA_VERSION = 1
 DEFAULT_CALIBRATION_ROOT = Path("runtime_config/calibration")
 IDENTITY_QUATERNION = (1.0, 0.0, 0.0, 0.0)
-
-
-def normalize_quaternion(quaternion: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
-    """归一化并规范四元数符号，使持久化结果稳定为 ``qw >= 0``。"""
-    values = np.asarray(quaternion, dtype=np.float64)
-    if values.shape != (4,) or not np.isfinite(values).all():
-        raise ValueError("四元数必须是四个有限数")
-    norm = float(np.linalg.norm(values))
-    if norm <= 1e-12:
-        raise ValueError("四元数范数必须大于零")
-    values /= norm
-    if values[0] < 0.0:
-        values = -values
-    return tuple(float(value) for value in values)
-
-
-def quaternion_angle_deg(first: tuple[float, float, float, float], second: tuple[float, float, float, float]) -> float:
-    """返回两个旋转的整体夹角（度），对 ``q/-q`` 不敏感。"""
-    q1 = np.asarray(normalize_quaternion(first))
-    q2 = np.asarray(normalize_quaternion(second))
-    dot = float(np.clip(abs(np.dot(q1, q2)), -1.0, 1.0))
-    return math.degrees(2.0 * math.acos(dot))
-
-
-def _quaternion_multiply(
-    first: tuple[float, float, float, float], second: tuple[float, float, float, float]
-) -> tuple[float, float, float, float]:
-    aw, ax, ay, az = first
-    bw, bx, by, bz = second
-    return normalize_quaternion(
-        (
-            aw * bw - ax * bx - ay * by - az * bz,
-            aw * bx + ax * bw + ay * bz - az * by,
-            aw * by - ax * bz + ay * bw + az * bx,
-            aw * bz + ax * by - ay * bx + az * bw,
-        )
-    )
-
-
-def _quaternion_inverse(quaternion: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
-    qw, qx, qy, qz = normalize_quaternion(quaternion)
-    return normalize_quaternion((qw, -qx, -qy, -qz))
-
-
-def _rotate_vector(
-    quaternion: tuple[float, float, float, float], vector: tuple[float, float, float]
-) -> tuple[float, float, float]:
-    qw, qx, qy, qz = normalize_quaternion(quaternion)
-    matrix = np.array(
-        [
-            [1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qz * qw), 2 * (qx * qz + qy * qw)],
-            [2 * (qx * qy + qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qx * qw)],
-            [2 * (qx * qz - qy * qw), 2 * (qy * qz + qx * qw), 1 - 2 * (qx * qx + qy * qy)],
-        ],
-        dtype=np.float64,
-    )
-    result = matrix @ np.asarray(vector, dtype=np.float64)
-    return tuple(float(value) for value in result)
 
 
 @dataclass(frozen=True)
@@ -103,8 +52,8 @@ class RigidCorrection:
 
 def apply_correction(raw: RobotPose, correction: RigidCorrection) -> RobotPose:
     """计算 ``T_final = T_raw * ΔT``。"""
-    rotated = _rotate_vector(raw.quaternion, correction.translation)
-    quaternion = _quaternion_multiply(raw.quaternion, correction.quaternion)
+    rotated = rotate_vector(raw.quaternion, correction.translation)
+    quaternion = quaternion_multiply(raw.quaternion, correction.quaternion)
     return RobotPose(
         x=raw.x + rotated[0],
         y=raw.y + rotated[1],
@@ -118,10 +67,10 @@ def apply_correction(raw: RobotPose, correction: RigidCorrection) -> RobotPose:
 
 def relative_correction(raw: RobotPose, actual: RobotPose) -> RigidCorrection:
     """计算 ``ΔT = inverse(T_raw) * T_actual``。"""
-    inverse = _quaternion_inverse(raw.quaternion)
+    inverse = quaternion_inverse(raw.quaternion)
     delta_base = (actual.x - raw.x, actual.y - raw.y, actual.z - raw.z)
-    translation = _rotate_vector(inverse, delta_base)
-    quaternion = _quaternion_multiply(inverse, actual.quaternion)
+    translation = rotate_vector(inverse, delta_base)
+    quaternion = quaternion_multiply(inverse, actual.quaternion)
     return RigidCorrection(translation, quaternion)
 
 
@@ -386,18 +335,6 @@ class PlacementCorrectionStore:
         self.session_marker_path.unlink(missing_ok=True)
 
 
-def quaternion_inverse(quaternion: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
-    """四元数逆（共轭，输入已归一化语义）。公开 API，供同包模块复用。"""
-    return _quaternion_inverse(quaternion)
-
-
-def rotate_vector(
-    quaternion: tuple[float, float, float, float], vector: tuple[float, float, float]
-) -> tuple[float, float, float]:
-    """四元数旋转向量。公开 API，供同包模块复用。"""
-    return _rotate_vector(quaternion, vector)
-
-
 def resolve_layer_fingerprints(
     catalog,
     source_waypoint: str = "source_area_obs",
@@ -432,10 +369,6 @@ __all__ = [
     "RigidCorrection",
     "apply_correction",
     "mean_correction",
-    "normalize_quaternion",
-    "quaternion_angle_deg",
-    "quaternion_inverse",
     "relative_correction",
     "resolve_layer_fingerprints",
-    "rotate_vector",
 ]
