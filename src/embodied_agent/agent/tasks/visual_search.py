@@ -127,12 +127,14 @@ class VisualSearcher:
     def _stations(self, kind: Literal["block", "tray"]) -> list[MappingStation]:
         """本区有效站位（未示教跳过/重复去重，与建图同一份过滤纪律）。"""
         ctx = self._ctx
-        eligible, skipped = eligible_stations(
-            [station for station in DEFAULT_MAPPING_STATIONS if station.detects == kind],
+        eligible, _skipped = eligible_stations(
+            DEFAULT_MAPPING_STATIONS,
             ctx.robot.waypoint_pose,
+            detects=kind,
+            on_skip=lambda station, reason: ctx.log(
+                "agent", "search_skip_station", f"站位 {station.waypoint} {reason},跳过"
+            ),
         )
-        for station, reason in skipped:
-            ctx.log("agent", "search_skip_station", f"站位 {station.waypoint} {reason},跳过")
         return eligible
 
     async def _find_block_at(self, station: MappingStation, color: str) -> BlockObject | None:
