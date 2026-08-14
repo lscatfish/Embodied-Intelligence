@@ -144,7 +144,6 @@ class SimRobotTcpServer:
         self._port = port
         self._time_scale = time_scale
         self._step_hz = step_hz
-        self._light_on = False
         self._server: asyncio.Server | None = None
         self._writers: set[asyncio.StreamWriter] = set()
         # 运动串行化锁与 STOP 事件：运动命令排队执行，STOP 打断在途那一个
@@ -160,8 +159,8 @@ class SimRobotTcpServer:
 
     @property
     def light_on(self) -> bool:
-        """光源状态（LIGHT_ON/LIGHT_OFF 记录）。"""
-        return self._light_on
+        """光源状态（LIGHT_ON/LIGHT_OFF 记录；真值存 ToolHead.light_on，供快照/面板读取）。"""
+        return self._world.toolhead.light_on
 
     async def start(self) -> None:
         """启动监听。"""
@@ -231,10 +230,10 @@ class SimRobotTcpServer:
             if cmd == "RELEASE":
                 return self._release()
             if cmd == "LIGHT_ON":
-                self._light_on = True
+                self._world.toolhead.light_on = True
                 return "OK"
             if cmd == "LIGHT_OFF":
-                self._light_on = False
+                self._world.toolhead.light_on = False
                 return "OK"
             if cmd == "STOP":
                 self._stop_event.set()

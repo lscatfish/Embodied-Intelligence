@@ -137,6 +137,8 @@ class ToolHead:
       吸盘中心即法兰中心的 XY 投影；偏移仅供视觉取像解算使用，吸附判定不看它。
     - spring：吸盘弹簧模型（接触/密封解算）。
     - holding：当前吸附的方块引用，未持有为 None。
+    - light_on：腕部光源状态（robot_server 的 LIGHT_ON/LIGHT_OFF 写这里，
+      供快照/面板读取）。
     """
 
     flange: RobotPose = field(default_factory=RobotPose)
@@ -144,3 +146,4 @@ class ToolHead:
     camera_to_suction_dy: float = 0.0
     spring: SuctionSpring = field(default_factory=SuctionSpring)
     holding: Block | None = None
+    light_on: bool = False

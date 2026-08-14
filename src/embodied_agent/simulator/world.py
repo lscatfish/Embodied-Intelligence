@@ -255,6 +255,7 @@ class SimWorld:
                 "camera_to_suction_dx": self.toolhead.camera_to_suction_dx,
                 "camera_to_suction_dy": self.toolhead.camera_to_suction_dy,
                 "holding": (self.toolhead.holding.color.value if self.toolhead.holding is not None else None),
+                "light_on": self.toolhead.light_on,
             },
             "blocks": [
                 {
