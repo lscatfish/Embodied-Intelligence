@@ -14,7 +14,9 @@ from embodied_agent.health import SystemHealthMonitor
 class _Probes:
     """健康探活的显式注入替身（issue #398）：probe 属性可中途换绑，模拟设备掉线/恢复。"""
 
-    def __init__(self, *, robot_ok: bool = True, vision_ok: bool = True, speech_connected: bool = True, ai_ok: bool = True):
+    def __init__(
+        self, *, robot_ok: bool = True, vision_ok: bool = True, speech_connected: bool = True, ai_ok: bool = True
+    ):
         self.robot_probe = AsyncMock(return_value=robot_ok)
         self.vision_probe = AsyncMock(return_value=vision_ok)
         self.ai_probe = AsyncMock(return_value=ai_ok)
