@@ -23,13 +23,18 @@ from embodied_agent.calibration.compensation_session import (
     render_session_report,
 )
 from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
-from embodied_agent.calibration.placement import _quaternion_multiply, _rotate_vector, quaternion_angle_deg
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.placement_composition import (
     PlacementCorrectionStack,
     compose_place_pose,
 )
-from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
+from embodied_agent.robot.pose import (
+    RobotPose,
+    quaternion_angle_deg,
+    quaternion_multiply,
+    rotate_vector,
+    rpy_to_quaternion,
+)
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import DISAMBIGUATE_THRESHOLD_M, PlacementMeasurement
 
@@ -52,7 +57,7 @@ BLOCK_ANGLE = 1.0
 
 def _world_heading_deg(pose: RobotPose) -> float:
     """从最终法兰位姿观测工具 x 轴在世界 XY 平面的朝向。"""
-    axis = _rotate_vector(pose.quaternion, (1.0, 0.0, 0.0))
+    axis = rotate_vector(pose.quaternion, (1.0, 0.0, 0.0))
     return math.degrees(math.atan2(axis[1], axis[0]))
 
 
@@ -473,7 +478,7 @@ class TestLearnSession:
             )
             # 执行位姿 = 命令位姿叠加注入的跟踪差（世界系左乘 Rz(1.5°)）
             commanded_q = tuple(sample["commanded"]["pose"][k] for k in ("qw", "qx", "qy", "qz"))
-            expected_q = _quaternion_multiply(rpy_to_quaternion(0.0, 0.0, math.radians(1.5)), commanded_q)
+            expected_q = quaternion_multiply(rpy_to_quaternion(0.0, 0.0, math.radians(1.5)), commanded_q)
             assert quaternion_angle_deg(executed_pose.quaternion, expected_q) == pytest.approx(0.0, abs=1e-9)
             # 入账朝向必须等于实测位姿的朝向，不是命令位姿的
             assert sample["tool_push_increment"]["heading_deg"] == pytest.approx(

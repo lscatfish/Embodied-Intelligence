@@ -4,7 +4,7 @@
 
 ## 文件地图
 
-- `placement.py` — 放置专用六自由度刚体校正数学、样本模型与持久化仓库（启用样本平均、标定指纹绑定）；另承载放置高度偏移标量与迁移审计的持久化（ADR 0013）
+- `placement.py` — 放置专用六自由度刚体校正数学（`RigidCorrection`/`apply_correction`/`relative_correction`/`mean_correction`）、样本模型与持久化仓库（启用样本平均、标定指纹绑定）；另承载放置高度偏移标量与迁移审计的持久化（ADR 0013）；四元数/向量旋转原语在 `robot/pose.py`（issue #385 后唯一实现地），本模块只 import 复用
 - `placement_session.py` — `PlacementCorrectionService`：自动抓放→贴近托盘→键盘六轴点动→确认样本的会话编排；ADR 0013 后其 ΔT_mean 不再进入生产热路径，页面降级为调试/兜底工具
 - `placement_migration.py` — ΔT_mean 折算迁移（issue #331，ADR 0013）：swing/twist 分解，roll/pitch 并入垂直度 ΔR、局部 XY 投影为工具推压 forward/left 增量、twist 共轭为世界 yaw 并入共享学习 yaw、Z 提为独立放置高度偏移标量；启动时一次性运行，指纹链保证崩溃安全（迁移中断只导致经验失效，不产生错误施加）
 - `board_pose.py` — 托盘整板位姿估计纯函数（观测六槽 constellation + 锚点 → 刚体变换 M；贪心剔离群 + 多数原则 + 框角交叉验证；不可重建诚实声明 None；issue #273 / ADR 0011）

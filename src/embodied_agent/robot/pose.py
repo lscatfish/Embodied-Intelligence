@@ -1,9 +1,11 @@
-"""机器人末端位姿数据类。"""
+"""机器人末端位姿数据类与位姿数学原语（四元数/向量旋转）。"""
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+
+import numpy as np
 
 
 @dataclass
@@ -112,3 +114,61 @@ def nearest_square_alignment_rad(angle_rad: float, reference_rad: float) -> floa
         if distance < best_distance - 1e-12:
             best, best_distance = candidate, distance
     return best
+
+
+def normalize_quaternion(quaternion: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+    """归一化并规范四元数符号，使持久化结果稳定为 ``qw >= 0``。"""
+    values = np.asarray(quaternion, dtype=np.float64)
+    if values.shape != (4,) or not np.isfinite(values).all():
+        raise ValueError("四元数必须是四个有限数")
+    norm = float(np.linalg.norm(values))
+    if norm <= 1e-12:
+        raise ValueError("四元数范数必须大于零")
+    values /= norm
+    if values[0] < 0.0:
+        values = -values
+    return tuple(float(value) for value in values)
+
+
+def quaternion_angle_deg(first: tuple[float, float, float, float], second: tuple[float, float, float, float]) -> float:
+    """返回两个旋转的整体夹角（度），对 ``q/-q`` 不敏感。"""
+    q1 = np.asarray(normalize_quaternion(first))
+    q2 = np.asarray(normalize_quaternion(second))
+    dot = float(np.clip(abs(np.dot(q1, q2)), -1.0, 1.0))
+    return math.degrees(2.0 * math.acos(dot))
+
+
+def quaternion_multiply(
+    first: tuple[float, float, float, float], second: tuple[float, float, float, float]
+) -> tuple[float, float, float, float]:
+    aw, ax, ay, az = first
+    bw, bx, by, bz = second
+    return normalize_quaternion(
+        (
+            aw * bw - ax * bx - ay * by - az * bz,
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+        )
+    )
+
+
+def quaternion_inverse(quaternion: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+    qw, qx, qy, qz = normalize_quaternion(quaternion)
+    return normalize_quaternion((qw, -qx, -qy, -qz))
+
+
+def rotate_vector(
+    quaternion: tuple[float, float, float, float], vector: tuple[float, float, float]
+) -> tuple[float, float, float]:
+    qw, qx, qy, qz = normalize_quaternion(quaternion)
+    matrix = np.array(
+        [
+            [1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qz * qw), 2 * (qx * qz + qy * qw)],
+            [2 * (qx * qy + qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qx * qw)],
+            [2 * (qx * qz - qy * qw), 2 * (qy * qz + qx * qw), 1 - 2 * (qx * qx + qy * qy)],
+        ],
+        dtype=np.float64,
+    )
+    result = matrix @ np.asarray(vector, dtype=np.float64)
+    return tuple(float(value) for value in result)

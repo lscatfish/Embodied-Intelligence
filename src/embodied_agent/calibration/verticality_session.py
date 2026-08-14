@@ -19,13 +19,12 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable
 
-from embodied_agent.calibration.placement import quaternion_angle_deg
 from embodied_agent.calibration.tool_tip import ToolTipSolveError, solve_tool_tip
 from embodied_agent.calibration.verticality import VerticalityStore, measure_tilt_correction
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
-from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
+from embodied_agent.robot.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
 
 SOURCE_WAYPOINT = "source_area_obs"
 ROTATION_STEPS_DEG = (0.1, 0.5, 1.0, 2.0, 5.0)

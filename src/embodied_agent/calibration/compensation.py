@@ -20,12 +20,8 @@ from typing import Any
 
 import numpy as np
 
-from embodied_agent.calibration.placement import (
-    RigidCorrection,
-    _quaternion_multiply,
-    _rotate_vector,
-)
-from embodied_agent.robot.pose import RobotPose
+from embodied_agent.calibration.placement import RigidCorrection
+from embodied_agent.robot.pose import RobotPose, quaternion_multiply, rotate_vector
 
 # 抓取角耦合回归（issue #268）：样本量/角度跨度门槛与显著性判据
 REGRESSION_MIN_SAMPLES = 6
@@ -79,7 +75,7 @@ class PlaceHeadingFrame:
     @classmethod
     def from_quaternion(cls, quaternion: tuple[float, float, float, float]) -> PlaceHeadingFrame:
         """从完整法兰姿态的工具 X 轴水平投影计算实际放置朝向。"""
-        tool_x_world = _rotate_vector(quaternion, (1.0, 0.0, 0.0))
+        tool_x_world = rotate_vector(quaternion, (1.0, 0.0, 0.0))
         horizontal_norm = math.hypot(tool_x_world[0], tool_x_world[1])
         if horizontal_norm <= 1e-9:
             raise ValueError("工具 X 轴没有稳定的水平投影")
@@ -234,7 +230,7 @@ def apply_world_compensation(pose: RobotPose, *, dx_m: float, dy_m: float, yaw_d
     （残差被放大而非抵消，yaw 补偿每轮约 −1° 单调发散）。平移未受影响是因为
     旧实现经逆四元数做了正确的帧映射。
     """
-    quaternion = _quaternion_multiply(_yaw_quaternion(math.radians(yaw_deg)), pose.quaternion)
+    quaternion = quaternion_multiply(_yaw_quaternion(math.radians(yaw_deg)), pose.quaternion)
     return RobotPose(
         x=pose.x + dx_m,
         y=pose.y + dy_m,
