@@ -1,8 +1,9 @@
-"""仿真世界模型与坐标骨架（issue #403）+ 渲染器（#404）+ 仿真机械臂 TCP 服务（#405）。
+"""仿真世界模型与坐标骨架（issue #403）+ 渲染器（#404）+ 仿真机械臂 TCP 服务（#405）+ 仿真视觉 TCP 服务（#406）。
 
 world/entities/spring/layout 为纯 Python、无 I/O、无 asyncio 的世界数据模型；
 camera/renderer 用 numpy+cv2 出腕部相机图（针孔投影 + 平面着色 + 种子化噪声）；
-robot_server 是 asyncio TCP 服务端（全真 AUBO 协议，真时长 + 真物理）。
+robot_server 是 asyncio TCP 服务端（全真 AUBO 协议，真时长 + 真物理）；
+vision_server 是 asyncio TCP 服务端（VmClient 兼容，CAPTURE 出真渲染图）。
 坐标约定严格遵守 docs/design/coordinate-system.md。
 """
 
@@ -49,6 +50,11 @@ from embodied_agent.simulator.spring import (
     SpringContact,
     SuctionSpring,
 )
+from embodied_agent.simulator.vision_server import (
+    MAX_CAPTURE_IMAGES,
+    SimVisionTcpServer,
+    create_vision_server,
+)
 from embodied_agent.simulator.world import (
     GRIP_RADIUS,
     RELEASE_POS_JITTER,
@@ -67,6 +73,7 @@ __all__ = [
     "CAMERA_WIDTH",
     "FLANGE_DOWN_QUATERNION",
     "GRIP_RADIUS",
+    "MAX_CAPTURE_IMAGES",
     "RELEASE_POS_JITTER",
     "RELEASE_YAW_JITTER",
     "SLOT_COLORS",
@@ -87,6 +94,7 @@ __all__ = [
     "ReleaseResult",
     "SceneRenderer",
     "SimRobotTcpServer",
+    "SimVisionTcpServer",
     "SimWorld",
     "SimulatorError",
     "SpringContact",
@@ -100,5 +108,6 @@ __all__ = [
     "WorkRadiusExceededError",
     "capture_filename",
     "create_robot_server",
+    "create_vision_server",
     "default_world",
 ]
