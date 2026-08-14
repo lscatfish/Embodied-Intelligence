@@ -4,7 +4,7 @@
 
 ## 文件地图
 
-- `entities.py` — dataclass 实体：Block（六色 30mm 方块）、Tray（2×3 六槽托盘）、TaskCard（任务卡 1/2）、Workbench（工作台刚体 + locked）、ToolHead（法兰 + 弹簧吸盘 + 腕部相机偏移）
+- `entities.py` — dataclass 实体：Block（六色 30mm 方块）、Tray（2×3 六槽托盘）、TaskCard（任务卡 1/2）、Workbench（工作台刚体 + locked）、ToolHead（法兰 + 弹簧吸盘 + 腕部相机偏移 + light_on 灯光状态）
 - `spring.py` — 吸盘弹簧模型：接触解算（tip_z / compression）、密封判定、物理不可达抛异常
 - `world.py` — SimWorld：坐标换算、move_flange / grip / release、种子化 randomize_layout、JSON 快照
 - `layout.py` — 默认布局工厂 default_world()（参考真实拍照位反推）
@@ -12,6 +12,7 @@
 - `robot_server.py` — 仿真机械臂 TCP 服务端（issue #405）：与 robot/client.py 全协议兼容（LF 一问一答，MOVEJ/MOVEL/MOVE_REL/ROTATE_REL/DESCEND/ASCEND/GRIP/RELEASE/LIGHT_ON/LIGHT_OFF/GETPOSE/GET_MOTION_PROFILES/STOP）；运动按五档速度表解算时长（线距离/末端速度 与 姿态变化/关节速度 取大者），约 20Hz 步进把插值位姿（位置线性 + 四元数 slerp，模块内最小实现）写入 SimWorld，到位才回 OK；`create_robot_server(world, host, port, time_scale=...)` 工厂，time_scale 为时间加速因子（默认 1.0 = 真机速度）；错误映射：越界→IK_FAIL、弹簧超限→SPRING_OVERTRAVEL、参数→BAD_ARGS、挡位→BAD_SPEED_GEAR；GRIP/RELEASE 幂等（未吸到/空吸盘/已持有都回 OK）
 - `camera.py` — 腕部虚拟相机（issue #404）：针孔内参（1280×960、水平视场角 60°、命名常量可配）+ 法兰安装外参（光心=法兰位置+R_flange·安装偏移，相机系=法兰系，朝下姿态光轴指基系 -Z）+ project/to_camera 投影
 - `renderer.py` — 服务端针孔透视渲染器（issue #404）：SceneRenderer 抽象（预留 WebGL 出图替换）+ PinholeRenderer（面片投影 + warpPerspective 任务卡贴图 + 画家算法 + 侧面平面着色 + 种子化 ±2 噪声）；capture_filename() 真机同款 00_*.jpeg 命名；任务卡贴图按路径读盘是模块内唯一 I/O
+- `web/` — 仿真 Web 面板（issue #407）：`create_panel_app(world, renderer)` FastAPI 工厂（REST 快照/裁判操作 + 腕部相机 JPEG，V1 轮询不上 Socket.IO）+ 无构建 three.js 静态前端（观察窗/拖拽裁判/随机/重置/锁定/任务卡上传）；three.js vendor gitignore 不入库，获取方式见 `web/README.md`；uvicorn 启动归 CLI（issue #408），默认端口常量 `PANEL_DEFAULT_PORT=8090`
 
 ## 坐标约定
 
