@@ -153,7 +153,7 @@ class TestPositionDeviationTrigger:
             AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.success is True
+        assert result.failure is None
         assert len(compensation.follows) == 1
         assert compensation.follows[0].dx_m == pytest.approx(0.03, abs=0.005)
         # 建图先验随 M 更新
@@ -170,7 +170,7 @@ class TestPositionDeviationTrigger:
             AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.success is True
+        assert result.failure is None
         assert ctx.vision.multi_calls == 0
         assert compensation.follows == []
 
@@ -188,7 +188,7 @@ class TestAbortOutcomes:
         )
 
         assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
-        assert result.success is False
+        assert result.failure is not None
         assert "pick" not in ctx.robot.calls
         assert "place" not in ctx.robot.calls
         assert not any(ctx.workspace.is_tray_occupied(c) for c in ("红", "橙", "黄", "绿", "蓝", "紫"))
@@ -227,7 +227,7 @@ class TestAmbiguityTrigger:
             AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.success is True
+        assert result.failure is None
         # 裁决后放置目标 = 真槽位置（排除集记录的是裁决后的托盘位置）
         assert ctx.workspace.placed_exclusions()[-1] == pytest.approx((0.47, 0.40), abs=1e-9)
 
@@ -244,7 +244,7 @@ class TestFrameAngleTrigger:
             AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.success is True
+        assert result.failure is None
         assert len(compensation.follows) == 1
         assert compensation.follows[0].rotation_deg == pytest.approx(4.0, abs=1.0)
         # 先验框角随 M 折叠更新
@@ -369,7 +369,7 @@ class TestPlacedBlockObservation:
             AssemblyTask(seq=2, block_color="蓝", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.success is True
+        assert result.failure is None
         assert len(compensation.follows) == 1
         assert compensation.follows[0].dx_m == pytest.approx(0.03, abs=0.005)
 
@@ -385,7 +385,7 @@ class TestPlacedBlockObservation:
             AssemblyTask(seq=2, block_color="蓝", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.success is True
+        assert result.failure is None
         assert len(compensation.follows) == 1
         # 首条排除点（红块→绿槽）随 M 平移到新位置；末条是本步新放的块（未随板）
         assert ctx.workspace.placed_exclusions()[0] == pytest.approx((green_x + 0.03, green_y), abs=0.005)

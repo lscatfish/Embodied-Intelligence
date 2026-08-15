@@ -12,7 +12,6 @@ from pathlib import Path
 
 import pytest
 
-import embodied_agent.agent.tasks.visual_search as visual_search_module
 from embodied_agent.agent.tasks.assembly_step import AssemblyStepExecutor, AssemblyStepFailure
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
 from embodied_agent.agent.tasks.visual_search import VisualSearcher
@@ -99,12 +98,12 @@ def _board(colors=()) -> dict[str, list[TrayObject]]:
     return {color: [_tray(color, _TRAY_PRIORS[color])] for color in colors}
 
 
-def _make_ctx(*, with_search=True, with_follow=True):
+def _make_ctx(*, with_search=True, with_follow=True, retry_delay_s: float = 0.0):
     robot = RecordingRobot(waypoints=dict(_WAYPOINTS))
     vision = SearchVision()
     ctx = StepCtx(robot, vision)
     if with_search:
-        ctx.visual_search = VisualSearcher(ctx)
+        ctx.visual_search = VisualSearcher(ctx, retry_delay_s=retry_delay_s)
     if with_follow:
         ctx.board_follow = BoardPoseFollower(ctx)
     return ctx, vision, robot
@@ -113,12 +112,6 @@ def _make_ctx(*, with_search=True, with_follow=True):
 def _seed_tray_priors(ctx) -> None:
     for color, xy in _TRAY_PRIORS.items():
         ctx.workspace.record_mapping(WorkspaceObject.tray(color), xy, frame_angle_deg=5.0)
-
-
-@pytest.fixture(autouse=True)
-def _no_retry_delay(monkeypatch):
-    """重拍间隔归零（时序旋钮，不碰业务逻辑；单测试 <5s 纪律）。"""
-    monkeypatch.setattr(visual_search_module, "_RETRY_DELAY_S", 0.0)
 
 
 class TestBlockSearch:
@@ -246,7 +239,7 @@ class TestExecutorRecovery:
             AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.success is True
+        assert result.failure is None
         assert "pick" in robot.calls and "place" in robot.calls
         assert ctx.workspace.preferred_station("source") == ("source_area_obs", "source_area_obs")
 
@@ -266,7 +259,7 @@ class TestExecutorRecovery:
             AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.success is True
+        assert result.failure is None
         assert "pick" in robot.calls and "place" in robot.calls
         assert ctx.workspace.preferred_station("target") == ("target_area_left", "target_area_obs")
 
@@ -286,7 +279,7 @@ class TestExecutorRecovery:
             AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.success is False
+        assert result.failure is not None
         assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
         assert result.abort_reason is BoardAbortReason.MISIDENTIFICATION
         assert "place" not in robot.calls
@@ -321,7 +314,7 @@ class TestPreferredStation:
             AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.success is True
+        assert result.failure is None
         assert "goto:source_area_left" in robot.calls
         assert "goto:source_area_obs" not in robot.calls
 

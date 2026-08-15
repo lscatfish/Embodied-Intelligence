@@ -17,7 +17,7 @@ import pytest
 
 # 复用 test_agent_flow 的 Mock 群（tests/agent 目录入 sys.path，同 test_mapping_guard 惯例）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_agent_flow import MockSpeech, make_ctx  # noqa: E402
+from test_agent_flow import MockSpeech, drive_orchestrator, make_ctx  # noqa: E402
 
 from embodied_agent.agent.orchestrator import AgentOrchestrator  # noqa: E402
 from embodied_agent.agent.state import AgentState  # noqa: E402
@@ -194,17 +194,18 @@ class TestStopCancelsSpeech:
         speech = _wire_blocking_speech(ctx, events)
 
         orch = AgentOrchestrator(ctx)
-        await orch._on_wakeup()
-        await orch._on_asr("开始装配")
-        assert orch.state == AgentState.EXECUTING_TASK2
-        # 总起句在途，且第 1 步已开跑（其预告已排队待播）
-        await asyncio.wait_for(_wait_spoken(speech, 1), timeout=5)
-        await asyncio.wait_for(_wait_commands(robot, "GRIP", 1), timeout=5)
+        async with drive_orchestrator(orch):
+            await ctx.speech.emit_wakeup()
+            await ctx.speech.emit_asr("开始装配")
+            assert orch.state == AgentState.EXECUTING_TASK2
+            # 总起句在途，且第 1 步已开跑（其预告已排队待播）
+            await asyncio.wait_for(_wait_spoken(speech, 1), timeout=5)
+            await asyncio.wait_for(_wait_commands(robot, "GRIP", 1), timeout=5)
 
-        await orch.handle_stop()
+            await orch.handle_stop()
 
-        assert orch.state == AgentState.IDLE
-        assert speech.cancelled == 1  # 停止路径必须掐断在途播报
-        # 排队中的步首预告被清空丢弃：绝不补播
-        assert not any(s.startswith("第") for s in speech.spoken)
+            assert orch.state == AgentState.IDLE
+            assert speech.cancelled == 1  # 停止路径必须掐断在途播报
+            # 排队中的步首预告被清空丢弃：绝不补播
+            assert not any(s.startswith("第") for s in speech.spoken)
         assert any("stopped.wav" in f for f in speech.files)  # 既有停止回报行为不变

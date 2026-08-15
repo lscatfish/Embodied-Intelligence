@@ -28,8 +28,6 @@ if TYPE_CHECKING:
     from embodied_agent.agent.context import AgentContext
     from embodied_agent.vision.models import BlockObject, TrayObject
 
-# 空检出站位原地重拍间隔（秒）：给裁判的手一个离开的时间窗，一次性时序重试，非兜底嵌套
-_RETRY_DELAY_S = 1.0
 # 跨帧同名观测合并阈（米）：与就近排除集半径同口径；>20mm 判冲突，最新帧胜、旧观测退役
 _MERGE_TOLERANCE_M = 0.02
 # 槽侧早停条件：目标槽已找到且观测池足以重建板位姿（刚体拟合 ≥3 点）
@@ -47,8 +45,10 @@ class BoardSearchResult:
 class VisualSearcher:
     """反应式视觉搜索。公开入口就两个：find_missing_block / reobserve_board。"""
 
-    def __init__(self, ctx: AgentContext):
+    def __init__(self, ctx: AgentContext, *, retry_delay_s: float = 1.0):
         self._ctx = ctx
+        # 空检出站位原地重拍间隔（秒）：给裁判的手一个离开的时间窗，一次性时序重试，非兜底嵌套
+        self._retry_delay_s = retry_delay_s
 
     async def find_missing_block(self, color: str, *, motion) -> BlockObject | None:
         """遍历源区站位找 color 块，首个命中即返（当次坐标，不写模型）；遍历完返 None。
@@ -111,8 +111,8 @@ class VisualSearcher:
         result = await shoot()
         if result is not None:
             return result
-        ctx.log("agent", "search_retry", f"站位 {station.waypoint} 空检出,{_RETRY_DELAY_S:.0f}s 后原地重拍")
-        await asyncio.sleep(_RETRY_DELAY_S)
+        ctx.log("agent", "search_retry", f"站位 {station.waypoint} 空检出,{self._retry_delay_s:.0f}s 后原地重拍")
+        await asyncio.sleep(self._retry_delay_s)
         result = await shoot()
         if result is None:
             ctx.log("agent", "search_station_empty", f"站位 {station.waypoint} 未覆盖")

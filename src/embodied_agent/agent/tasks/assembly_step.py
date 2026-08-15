@@ -57,10 +57,9 @@ class AssemblyStepFailure(Enum):
 
 @dataclass
 class AssemblyStepResult:
-    """一次真实装配步骤的完整业务结果。"""
+    """一次真实装配步骤的完整业务结果（失败判定 = failure is not None）。"""
 
     task: AssemblyTask
-    success: bool
     block_selection: VisionSelectionResult | None = None
     tray_selection: VisionSelectionResult | None = None
     confirmation: PlacementConfirmation | None = None
@@ -83,7 +82,7 @@ class AssemblyStepExecutor:
         ctx.log("agent", "pick_place", f"第{task.seq}步: {block_color}→{target_color}")
 
         if ctx.workspace.is_tray_occupied(target_color):
-            return AssemblyStepResult(task=task, success=False, failure=AssemblyStepFailure.TRAY_OCCUPIED)
+            return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TRAY_OCCUPIED)
 
         # 先托盘后物块（issue #188）：上一步复测后臂在 target 侧，原地拍托盘
         await self._goto_area_obs("target", motion)
@@ -100,7 +99,6 @@ class AssemblyStepExecutor:
                 if recovery.action is BoardFollowAction.ABORT:
                     return AssemblyStepResult(
                         task=task,
-                        success=False,
                         tray_selection=tray_selection,
                         failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
                         abort_reason=recovery.reason,
@@ -110,7 +108,6 @@ class AssemblyStepExecutor:
         if tray is None:
             return AssemblyStepResult(
                 task=task,
-                success=False,
                 tray_selection=tray_selection,
                 failure=AssemblyStepFailure.TRAY_NOT_FOUND,
             )
@@ -123,7 +120,6 @@ class AssemblyStepExecutor:
                 if outcome.action is BoardFollowAction.ABORT:
                     return AssemblyStepResult(
                         task=task,
-                        success=False,
                         tray_selection=tray_selection,
                         failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
                         abort_reason=outcome.reason,
@@ -141,7 +137,6 @@ class AssemblyStepExecutor:
         if block is None:
             return AssemblyStepResult(
                 task=task,
-                success=False,
                 block_selection=block_selection,
                 tray_selection=tray_selection,
                 failure=AssemblyStepFailure.BLOCK_NOT_FOUND,
@@ -183,7 +178,6 @@ class AssemblyStepExecutor:
         )
         return AssemblyStepResult(
             task=task,
-            success=confirmation is not PlacementConfirmation.FAILED,
             block_selection=block_selection,
             tray_selection=tray_selection,
             confirmation=confirmation,

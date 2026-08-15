@@ -198,7 +198,7 @@ class TestStepOrder:
             AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.success is True
+        assert result.failure is None
         assert ctx.robot.calls == [
             "goto:target_area_obs",
             "goto:source_area_obs",
@@ -219,7 +219,7 @@ class TestStepOrder:
             AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.success is True
+        assert result.failure is None
         assert ctx.robot.calls == ["goto:source_area_obs", "pick", "place", "goto:target_area_obs"]
         assert len(ctx.skip_logs()) == 1
 
@@ -231,12 +231,12 @@ class TestStepOrder:
         motion = make_motion(ctx)
 
         first = await executor.execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=motion)
-        assert first.success is True
+        assert first.failure is None
         ctx.robot.calls.clear()
 
         second = await executor.execute(AssemblyTask(seq=2, block_color="绿", target_color="紫"), motion=motion)
 
-        assert second.success is True
+        assert second.failure is None
         assert ctx.robot.calls == ["goto:source_area_obs", "pick", "place", "goto:target_area_obs"]
         assert len(ctx.skip_logs()) == 1
         assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == {"黄", "紫"}
