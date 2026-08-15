@@ -353,13 +353,8 @@ async def build_replay_stack(tmp_path, dataset, pool_loader):
         gui=None,
         logger=None,
     )
-    # 与 cli.serve 生产装配对齐：板位姿跟随 + 反应式视觉搜索都接线（issue #341）；
-    # 两者构造仅持有 ctx 无副作用，任务 1 流程不触碰，统一接线对 task1 零语义变化
-    from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
-    from embodied_agent.agent.tasks.visual_search import VisualSearcher
-
-    ctx.board_follow = BoardPoseFollower(ctx)
-    ctx.visual_search = VisualSearcher(ctx)
+    # 生产装配对齐（issue #429）：板位姿跟随 + 反应式视觉搜索由 registry 任务工厂
+    # 经 ctx 核心服务构造期显式接线，不再后注入 ctx 字段
 
     try:
         yield {

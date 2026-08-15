@@ -14,14 +14,19 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from embodied_agent.agent.context import AgentContext
 from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.colors import ZH_TO_EN, to_zh
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
+
+if TYPE_CHECKING:
+    from embodied_agent.agent.context import CancellationGuard
+    from embodied_agent.agent.workspace import AssemblyWorkspace
+    from embodied_agent.robot.service import RobotService
+    from embodied_agent.vision.service import VisionService
 
 
 @dataclass(frozen=True)
@@ -103,10 +108,24 @@ def _quat_norm(pose: RobotPose) -> float:
 
 
 class AssemblyPositionPriorBuilder:
-    """建立槽位 constellation 建档;唯一公开入口是 ``build``。"""
+    """建立槽位 constellation 建档;唯一公开入口是 ``build``。
 
-    def __init__(self, ctx: AgentContext):
-        self._ctx = ctx
+    依赖经构造期显式注入（issue #429）：robot/vision/workspace/log/cancel。
+    """
+
+    def __init__(
+        self,
+        robot: RobotService,
+        vision: VisionService,
+        workspace: AssemblyWorkspace,
+        log: Callable[[str, str, str], None],
+        cancel: CancellationGuard,
+    ):
+        self._robot = robot
+        self._vision = vision
+        self._workspace = workspace
+        self._log = log
+        self._cancel = cancel
 
     async def build(
         self,
@@ -122,7 +141,6 @@ class AssemblyPositionPriorBuilder:
         DEFAULT_TRAY_MAPPING_STATION(测试可注入其他示教站位)。没有可靠观测的
         颜色不写入,不阻断后续正式检测。
         """
-        ctx = self._ctx
         tray_colors = {to_zh(task.target_color) for task in tasks} if tasks else set(ZH_TO_EN)
         if stations is None:
             station: MappingStation | None = DEFAULT_TRAY_MAPPING_STATION
@@ -131,20 +149,20 @@ class AssemblyPositionPriorBuilder:
             # 只取槽侧站位,首个有效者即建档站位
             eligible, _skipped = eligible_stations(
                 stations,
-                ctx.robot.waypoint_pose,
+                self._robot.waypoint_pose,
                 detects="tray",
-                on_skip=lambda skipped_station, reason: ctx.log(
+                on_skip=lambda skipped_station, reason: self._log(
                     "agent", "mapping_skip_station", f"站位 {skipped_station.waypoint} {reason},跳过"
                 ),
             )
             station = eligible[0] if eligible else None
         if station is None:
-            ctx.log("agent", "mapping_skip_invalid", "站位清单中没有槽侧建档站位,跳过建档")
+            self._log("agent", "mapping_skip_invalid", "站位清单中没有槽侧建档站位,跳过建档")
             return
         owner = station.calibration_owner
-        eligible_colors = ctx.vision.position_prior_colors({owner: tray_colors})[owner]
+        eligible_colors = self._vision.position_prior_colors({owner: tray_colors})[owner]
         for color in [candidate for candidate in ZH_TO_EN if candidate in tray_colors - eligible_colors]:
-            ctx.log(
+            self._log(
                 "agent",
                 "mapping_skip_uncalibrated_color",
                 f"观察位 {owner} 的 {color} 缺少颜色标定经验,跳过位置建档",
@@ -152,23 +170,23 @@ class AssemblyPositionPriorBuilder:
         colors = [color for color in ZH_TO_EN if color in eligible_colors]
         if not colors:
             return
-        ctx.log("agent", "mapping_start", f"开始槽位建档(站位 {station.waypoint})")
+        self._log("agent", "mapping_start", f"开始槽位建档(站位 {station.waypoint})")
         await self._goto_obs(station.waypoint, motion=motion)
-        ctx.check_cancel()
-        pose = await ctx.robot.get_pose()
-        ctx.check_cancel()
-        with image_stage_scope(ctx.vision, TaskImageStage("tray_mapping")):
-            found = await ctx.vision.detect_trays_multi(colors, pose, waypoint=owner)
+        self._cancel.checkpoint()
+        pose = await self._robot.get_pose()
+        self._cancel.checkpoint()
+        with image_stage_scope(self._vision, TaskImageStage("tray_mapping")):
+            found = await self._vision.detect_trays_multi(colors, pose, waypoint=owner)
         for color in colors:
             objects = found.get(color) or []
             if not objects:
                 continue
-            ctx.workspace.record_mapping(
+            self._workspace.record_mapping(
                 WorkspaceObject.tray(color),
-                ctx.vision.base_position(objects[0]),
+                self._vision.base_position(objects[0]),
                 frame_angle_deg=objects[0].angle,
             )
-        ctx.log("agent", "mapping_done", f"建档完成,{ctx.workspace.mapped_count()} 个基准位置")
+        self._log("agent", "mapping_done", f"建档完成,{self._workspace.mapped_count()} 个基准位置")
 
     @staticmethod
     async def _goto_obs(waypoint: str, *, motion) -> None:

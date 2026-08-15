@@ -5,7 +5,7 @@
 ## 文件地图
 
 - `orchestrator.py` — `AgentOrchestrator`：状态机核心（IDLE/WAITING/EXECUTING_*/ERROR/ALL_DONE），语音/文字事件分发，任务启动/停止/复位，配置热更新 `apply_config()`
-- `context.py` — `AgentContext`（服务对象+运行时状态容器，包含 `MotionManager` 并注入任务对象）、`CancellationGuard`（协作式中止）、`TaskCancelledError`
+- `context.py` — `AgentContext`（组合根装配的核心服务束，传给 orchestrator 与任务协调者；不再承载 board_follow/visual_search 字段与 check_cancel 代理，issue #429）、`CancellationGuard`（协作式中止，任务对象构造期注入同一实例）、`TaskCancelledError`
 - `workspace.py` — `AssemblyWorkspace`：任务二台面模型 aggregate，统一拥有已放置/占用/建图先验/框角建档/板位姿跟随裁决与提交顺序；`VisionService` 只观测，不持有本状态（issue #311）；`WorkspaceObject.constellation_key` 是英文缝键（"T_RED" 式）唯一生产者，`BoardFollowTrigger`/`BoardAbortReason` 是触发/中止原因词枚举（字面量即日志文本，issue #390）
 - `state.py` — `AgentState` 枚举
 - `registry.py` — 任务注册表（issue #398）：`TaskSpec`（name/executing_state/fuzzy_keywords/start_asset/factory）+ `TASK_SPECS`（顺序即 fuzzy 匹配顺序）；orchestrator 的执行状态集/意图分支/ALL_DONE 判定与 intent 的任务关键词全部从本表派生，加新任务 = 任务类 + 本表一行；防循环 import：本模块可 import tasks，tasks 不得 import 本模块
@@ -14,12 +14,12 @@
 - `protocols.py` — `SpeechProtocol`/`AnnouncerProtocol`/`GuiProtocol`/`LoggerProtocol`（structural typing，避免导入环）；`GuiProtocol.push_activity(TaskActivity)` 是任务二结构化事件的唯一推送缝（issue #393，`push_progress` 已退役并入 `step_completed`）
 - `tasks/base.py` — `BaseTask` 抽象基类（`start() -> bool`）；运动语义和点位缺失恢复由具体 motion flow 提供
 - `tasks/task_activity.py` — `TaskActivity`/`TaskActivityKind`（issue #393）：任务二对外可见活动的结构化事件（kind/step/total/中文颜色/reason/abort_reason），单一事实源——`announcement_text()` 渲染播报文案（逐字锁定，回放 e2e spoken 断言为行为锁），`payload()` 供 GUI 投影；叶模块零 src 依赖（protocols 仅 TYPE_CHECKING 引用，防导入环）
-- `tasks/scene_task.py` — 任务一 `SceneRecognitionTask`（name="task1"）：拍照 → 场景识别 → 播报
-- `tasks/assembly_task.py` — 任务二 `AssemblyTaskRunner`（name="task2"）：解析指令 → announce 总起句（与建图并行，issue #340） → 逐条抓放（步首预告） → 报告；全部对外可见状态经 `_emit_activity` 发 TaskActivity 事件（issue #393），播报文案由事件渲染、GUI 投影消费同一事件
-- `tasks/assembly_position_prior.py` — `AssemblyPositionPriorBuilder` + `MappingStation`：槽位 constellation 建档深模块，唯一公开入口 `build(tasks, *, motion, stations=None)`——目标区主观察位一帧六槽同帧全检，位置 + 当帧框角直接写入工作区（issue #341，ADR 0014：单站位建档；块侧不建图——块乱动是常态，每次抓取现拍现找；跨站位平均/50mm 发散剔除/4θ 圆均值已退役）；`eligible_stations()` 是站位过滤公共函数（detects 类别过滤/未示教跳过/重复去重，跳过日志经 `on_skip` 回调注入，issue #394），建档与视觉搜索共用；`DEFAULT_MAPPING_STATIONS` 完整站位清单一配两用——建档只取主观察位，完整清单是视觉搜索资产
-- `tasks/assembly_step.py` — `AssemblyStepExecutor`：单条装配深模块（定位 → 板位姿跟随单口裁决 → 抓放 → 确认），正式任务二单步业务；现拍找不到（块/槽出视野）先走视觉搜索恢复（issue #341）再谈失败；定位/goto 消费首选观察位（缺省回落主观察位）；`AssemblyStepResult` 失败判定 = `failure is not None`（`success` 字段已删，issue #429）
-- `tasks/board_follow.py` — `BoardPoseFollower`：板位姿跟随薄协调层——观测编排本体已单点化到 `calibration/board_observation.py`（issue #388），本文件只剩 `observe_board_at(station)` 的差异面注入薄调用（全六色/标定属主 waypoint/建图先验/已确认放置块/证据 stage）+ 两个裁决入口：`resolve(...)`（三信号触发，无触发零观测开销）、`resolve_recovery(...)`（视觉搜索后裁决，搜索本身就是触发，issue #341）；裁决与提交归 `AssemblyWorkspace`，两个入口直接透传 `BoardAdjudication`（结果类型唯一，`BoardFollowOutcome` 已删除，issue #390）
-- `tasks/visual_search.py` — `VisualSearcher`：反应式视觉搜索（issue #341，ADR 0014），公开入口 `find_missing_block`（遍历源区站位找块，首命即停、找到即用不写模型）/ `reobserve_board`（遍历目标区站位拼 constellation，交 BoardPoseFollower 裁决）；空检出站位原地重拍一次（重拍间隔 `retry_delay_s` 构造参数，默认 1.0s）；搜索只在失败时触发
+- `tasks/scene_task.py` — 任务一 `SceneRecognitionTask`（name="task1"）：拍照 → 场景识别 → 播报；构造签名 `(ctx, cancel)`，取消检查点走注入守卫（issue #429）
+- `tasks/assembly_task.py` — 任务二 `AssemblyTaskRunner`（name="task2"）：解析指令 → announce 总起句（与建图并行，issue #340） → 逐条抓放（步首预告） → 报告；全部对外可见状态经 `_emit_activity` 发 TaskActivity 事件（issue #393），播报文案由事件渲染、GUI 投影消费同一事件；构造签名 `(ctx, cancel, *, board_follow=None, visual_search=None)`——registry 工厂生产恒接线，None = 未接线旧行为边界（issue #429）
+- `tasks/assembly_position_prior.py` — `AssemblyPositionPriorBuilder` + `MappingStation`：槽位 constellation 建档深模块，唯一公开入口 `build(tasks, *, motion, stations=None)`——目标区主观察位一帧六槽同帧全检，位置 + 当帧框角直接写入工作区（issue #341，ADR 0014：单站位建档；块侧不建图——块乱动是常态，每次抓取现拍现找；跨站位平均/50mm 发散剔除/4θ 圆均值已退役）；构造窄依赖 `(robot, vision, workspace, log, cancel)`（issue #429）；`eligible_stations()` 是站位过滤公共函数（detects 类别过滤/未示教跳过/重复去重，跳过日志经 `on_skip` 回调注入，issue #394），建档与视觉搜索共用；`DEFAULT_MAPPING_STATIONS` 完整站位清单一配两用——建档只取主观察位，完整清单是视觉搜索资产
+- `tasks/assembly_step.py` — `AssemblyStepExecutor`：单条装配深模块（定位 → 板位姿跟随单口裁决 → 抓放 → 确认），正式任务二单步业务；现拍找不到（块/槽出视野）先走视觉搜索恢复（issue #341）再谈失败；定位/goto 消费首选观察位（缺省回落主观察位）；`AssemblyStepResult` 失败判定 = `failure is not None`（`success` 字段已删，issue #429）；构造窄依赖 `(robot, vision, workspace, log, cancel, *, follower=None, searcher=None)`——未接线边界由显式参数守卫（issue #429）
+- `tasks/board_follow.py` — `BoardPoseFollower`：板位姿跟随薄协调层——观测编排本体已单点化到 `calibration/board_observation.py`（issue #388），本文件只剩 `observe_board_at(station)` 的差异面注入薄调用（全六色/标定属主 waypoint/建图先验/已确认放置块/证据 stage）+ 两个裁决入口：`resolve(...)`（三信号触发，无触发零观测开销）、`resolve_recovery(...)`（视觉搜索后裁决，搜索本身就是触发，issue #341）；裁决与提交归 `AssemblyWorkspace`，两个入口直接透传 `BoardAdjudication`（结果类型唯一，`BoardFollowOutcome` 已删除，issue #390）；构造窄依赖 `(robot, vision, workspace)`（issue #429）
+- `tasks/visual_search.py` — `VisualSearcher`：反应式视觉搜索（issue #341，ADR 0014），公开入口 `find_missing_block`（遍历源区站位找块，首命即停、找到即用不写模型）/ `reobserve_board(..., follower)`（遍历目标区站位拼 constellation，follower 由调用方显式传入，交 BoardPoseFollower 裁决）；空检出站位原地重拍一次（重拍间隔 `retry_delay_s` 构造参数，默认 1.0s）；搜索只在失败时触发；构造窄依赖 `(robot, vision, workspace, log, cancel)`，不持有 follower（issue #429）
 
 ## 关键约定
 
@@ -32,7 +32,7 @@
 ### 协作式中止/取消（双机制）
 
 - `context.py` 的 `CancellationGuard` 独占 cancel flag：`checkpoint()` 被请求取消时抛 `TaskCancelledError`
-- 任务对象必须在**每个服务调用之间**调 `ctx.check_cancel()`（AgentContext 委托 guard；现有任务均已逐点插入）
+- 任务对象必须在**每个服务调用之间**调 `guard.checkpoint()`——守卫经构造期注入（issue #429 删除 `ctx.check_cancel()` 代理，21 处调用点全部改直调守卫；task1/task2 构造签名 `(ctx, cancel)` 共享 `ctx.cancel` 同一实例）
 - 抢占侧由 orchestrator `_cancel_current_task()` 发 `request_cancel()` + `asyncio.Task.cancel()`；`_run_task` 统一 catch 两种异常。生命周期 `begin_task/end_task` 由 orchestrator 在启停/取消/恢复时调，任务对象不得自调
 
 ### 任务二工作区 aggregate（issue #311）

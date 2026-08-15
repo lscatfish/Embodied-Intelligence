@@ -95,7 +95,7 @@ class TestMotionDoesNotWaitForSpeech:
         events: list[str] = []
         speech = _wire_blocking_speech(ctx, events)
 
-        runner = AssemblyTaskRunner(ctx)
+        runner = AssemblyTaskRunner(ctx, ctx.cancel)
         run_task = asyncio.create_task(runner.start())
         try:
             # 总起句已在途（Announcer 消费中，播完事件未放行）
@@ -131,7 +131,7 @@ class TestMotionDoesNotWaitForSpeech:
         events: list[str] = []
         speech = _wire_blocking_speech(ctx, events)
 
-        runner = AssemblyTaskRunner(ctx)
+        runner = AssemblyTaskRunner(ctx, ctx.cancel)
         run_task = asyncio.create_task(runner.start())
         try:
             await asyncio.wait_for(_wait_spoken(speech, 1), timeout=5)
@@ -160,7 +160,7 @@ class TestAnnouncerFifo:
         events: list[str] = []
         speech = _wire_blocking_speech(ctx, events)
 
-        runner = AssemblyTaskRunner(ctx)
+        runner = AssemblyTaskRunner(ctx, ctx.cancel)
         run_task = asyncio.create_task(runner.start())
         try:
             await asyncio.wait_for(_wait_spoken(speech, 1), timeout=5)

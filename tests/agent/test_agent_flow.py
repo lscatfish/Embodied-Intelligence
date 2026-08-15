@@ -30,9 +30,9 @@ from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, 
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
 
-# 复用 test_assembly_step_order 的共享 FakeCompensation（tests/agent 目录入 sys.path）
+# 复用 step_testkit 的共享 FakeCompensation（tests/agent 目录入 sys.path）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_assembly_step_order import FakeCompensation  # noqa: E402
+from step_testkit import FakeCompensation  # noqa: E402
 
 # ─── Mock 语音 ───
 
@@ -299,7 +299,7 @@ class TestSceneTask:
     @pytest.mark.asyncio
     async def test_success_flow(self, tmp_path):
         ctx, vm, robot = make_ctx(tmp_path)
-        task = SceneRecognitionTask(ctx)
+        task = SceneRecognitionTask(ctx, ctx.cancel)
         assert await task.start() is True
         # 播报了场景描述 + 预合成完成音
         assert "桌面上有一个红色苹果" in ctx.speech.spoken
@@ -314,7 +314,7 @@ class TestSceneTask:
     async def test_cancel_checkpoint(self, tmp_path):
         ctx, vm, robot = make_ctx(tmp_path)
         ctx.cancel.request_cancel()
-        task = SceneRecognitionTask(ctx)
+        task = SceneRecognitionTask(ctx, ctx.cancel)
         from embodied_agent.agent.context import TaskCancelledError
 
         with pytest.raises(TaskCancelledError):
@@ -328,7 +328,13 @@ class TestSceneTask:
 async def test_shared_step_executor_returns_the_exact_visual_selections(tmp_path):
     """共享单步业务服务正式任务，并携带原始视觉选择结果。"""
     ctx, _, robot = make_ctx(tmp_path)
-    executor = AssemblyStepExecutor(ctx)
+    executor = AssemblyStepExecutor(
+        robot=ctx.robot,
+        vision=ctx.vision,
+        workspace=ctx.workspace,
+        log=ctx.log,
+        cancel=ctx.cancel,
+    )
 
     result = await executor.execute(
         AssemblyTask(seq=1, block_color="红", target_color="黄"),
@@ -353,7 +359,7 @@ class TestAssemblyTask:
             AssemblyTask(seq=2, block_color="绿", target_color="红"),
         ]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
-        runner = AssemblyTaskRunner(ctx)
+        runner = AssemblyTaskRunner(ctx, ctx.cancel)
         assert await runner.start() is True
 
         # 总起句 + 步首预告（issue #340）：总起恰好一句含步数；每步分句恰好一次、按任务序
@@ -380,7 +386,7 @@ class TestAssemblyTask:
             AssemblyTask(seq=2, block_color="绿", target_color="黄"),  # 黄托盘已被第一条占用
         ]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
-        runner = AssemblyTaskRunner(ctx)
+        runner = AssemblyTaskRunner(ctx, ctx.cancel)
         assert await runner.start() is True
         # 只有第一条执行了抓放
         assert robot.commands.count("GRIP") == 1
@@ -403,7 +409,7 @@ class TestAssemblyTask:
         no_block_vm._image_path = vm._image_path
         ctx.vision = VisionService(no_block_vm, VmDetectAdapter(no_block_vm, ctx.config))
         robot._vm = no_block_vm  # 区域翻转同步到新 VM
-        runner = AssemblyTaskRunner(ctx)
+        runner = AssemblyTaskRunner(ctx, ctx.cancel)
         assert await runner.start() is True
         assert "GRIP" not in robot.commands
         await ctx.announcer.wait_idle()
@@ -425,7 +431,7 @@ class TestAssemblyTask:
         no_tray_vm._image_path = vm._image_path
         ctx.vision = VisionService(no_tray_vm, VmDetectAdapter(no_tray_vm, ctx.config))
         robot._vm = no_tray_vm
-        runner = AssemblyTaskRunner(ctx)
+        runner = AssemblyTaskRunner(ctx, ctx.cancel)
         assert await runner.start() is True
         assert "GRIP" not in robot.commands
         await ctx.announcer.wait_idle()
@@ -473,7 +479,7 @@ class TestAssemblyTask:
         ctx.vision = VisionService(six_vm, VmDetectAdapter(six_vm, ctx.config))
         robot._vm = six_vm  # release() 时同步 tray_covered 状态
 
-        runner = AssemblyTaskRunner(ctx)
+        runner = AssemblyTaskRunner(ctx, ctx.cancel)
         assert await runner.start() is True
 
         # 6 轮抓放

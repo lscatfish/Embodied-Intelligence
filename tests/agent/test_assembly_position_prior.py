@@ -41,7 +41,9 @@ class TestSingleStationMapping:
     async def test_default_builds_trays_only_in_one_goto(self, tmp_path):
         """缺省 build：只去目标区主观察位一次，建档 6 槽；块侧零建档、零移动。"""
         ctx, _, robot = make_ctx(tmp_path)
-        await AssemblyPositionPriorBuilder(ctx).build(motion=await ctx.motion.start_task2())
+        await AssemblyPositionPriorBuilder(
+            robot=ctx.robot, vision=ctx.vision, workspace=ctx.workspace, log=ctx.log, cancel=ctx.cancel
+        ).build(motion=await ctx.motion.start_task2())
 
         assert _mapping_gotos(robot) == 1
         assert ctx.workspace.mapped_count() == 6
@@ -53,7 +55,9 @@ class TestSingleStationMapping:
     async def test_tray_frame_angles_recorded_from_single_frame(self, tmp_path):
         """槽框角取当帧读数直接建档（多站位 4θ 圆均值已退役）。"""
         ctx, _, _ = make_ctx(tmp_path)
-        await AssemblyPositionPriorBuilder(ctx).build(motion=await ctx.motion.start_task2())
+        await AssemblyPositionPriorBuilder(
+            robot=ctx.robot, vision=ctx.vision, workspace=ctx.workspace, log=ctx.log, cancel=ctx.cancel
+        ).build(motion=await ctx.motion.start_task2())
 
         for color in ("红", "橙", "黄", "绿", "蓝", "紫"):
             assert ctx.workspace.prior_frame_angle(WorkspaceObject.tray(color)) is not None
@@ -64,7 +68,9 @@ class TestSingleStationMapping:
         ctx, _, robot = make_ctx(tmp_path)
         from embodied_agent.ai.models import AssemblyTask
 
-        await AssemblyPositionPriorBuilder(ctx).build(
+        await AssemblyPositionPriorBuilder(
+            robot=ctx.robot, vision=ctx.vision, workspace=ctx.workspace, log=ctx.log, cancel=ctx.cancel
+        ).build(
             [AssemblyTask(seq=1, block_color="红", target_color="绿")],
             motion=await ctx.motion.start_task2(),
         )
@@ -82,7 +88,9 @@ class TestSingleStationMapping:
         obs = ctx.robot._waypoints.get("target_area_obs")
         ctx.robot._waypoints.set("target_area_left", RobotPose(x=obs.x + 0.1, y=obs.y, z=obs.z, qw=1.0))
 
-        await AssemblyPositionPriorBuilder(ctx).build(motion=await ctx.motion.start_task2(), stations=(custom,))
+        await AssemblyPositionPriorBuilder(
+            robot=ctx.robot, vision=ctx.vision, workspace=ctx.workspace, log=ctx.log, cancel=ctx.cancel
+        ).build(motion=await ctx.motion.start_task2(), stations=(custom,))
 
         assert _mapping_gotos(robot) == 1
         assert ctx.workspace.mapped_count() == 6
@@ -93,7 +101,9 @@ class TestSingleStationMapping:
         ctx, _, robot = make_ctx(tmp_path)
         block_only = (MappingStation("source_area_obs", "source_area_obs", "block"),)
 
-        await AssemblyPositionPriorBuilder(ctx).build(motion=await ctx.motion.start_task2(), stations=block_only)
+        await AssemblyPositionPriorBuilder(
+            robot=ctx.robot, vision=ctx.vision, workspace=ctx.workspace, log=ctx.log, cancel=ctx.cancel
+        ).build(motion=await ctx.motion.start_task2(), stations=block_only)
 
         assert _mapping_gotos(robot) == 0
         assert ctx.workspace.mapped_count() == 0
