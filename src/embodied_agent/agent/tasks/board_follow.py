@@ -25,35 +25,39 @@ from embodied_agent.vision.models import TrayObject
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
 
 if TYPE_CHECKING:
-    from embodied_agent.agent.context import AgentContext
     from embodied_agent.agent.workspace import AssemblyWorkspace
     from embodied_agent.calibration.board_pose import SlotObservation
-    from embodied_agent.vision.service import VisionSelectionResult
+    from embodied_agent.robot.service import RobotService
+    from embodied_agent.vision.service import VisionSelectionResult, VisionService
 
 # 主观察位站位(resolve 的默认观测站位;与建图主站位同一定义,单一事实来源)
 _DEFAULT_TARGET_STATION = DEFAULT_TRAY_MAPPING_STATION
 
 
 class BoardPoseFollower:
-    """全板观测 I/O 编排(observe_board_at)+ 裁决入口(resolve / resolve_recovery)。"""
+    """全板观测 I/O 编排(observe_board_at)+ 裁决入口(resolve / resolve_recovery)。
 
-    def __init__(self, ctx: AgentContext):
-        self._ctx = ctx
+    依赖经构造期显式注入（issue #429）：robot/vision/workspace 三个窄依赖。
+    """
+
+    def __init__(self, robot: RobotService, vision: VisionService, workspace: AssemblyWorkspace):
+        self._robot = robot
+        self._vision = vision
+        self._workspace = workspace
 
     async def resolve(
         self, target_color: str, tray: TrayObject, selection: VisionSelectionResult
     ) -> BoardAdjudication | None:
         """单口裁决:无触发信号返回 None(零观测开销);触发则全板观测后交 aggregate 裁决。"""
-        ctx = self._ctx
         available = [candidate for candidate in selection.candidates if not candidate.excluded]
-        trigger = ctx.workspace.follow_trigger(
-            target_color, ctx.vision.base_position(tray), tray.angle, available_count=len(available)
+        trigger = self._workspace.follow_trigger(
+            target_color, self._vision.base_position(tray), tray.angle, available_count=len(available)
         )
         if trigger is None:
             return None
         observed = await self.observe_board_at(_DEFAULT_TARGET_STATION)
         pool = [candidate.obj for candidate in available] or [tray]
-        return await ctx.workspace.follow_board(
+        return await self._workspace.follow_board(
             target_color=target_color,
             candidates=pool,
             observed=observed.pool,
@@ -66,7 +70,7 @@ class BoardPoseFollower:
         """视觉搜索后的裁决(issue #341,ADR 0014):搜索本身就是触发,跳过三信号判定,
         搜索拼出的 constellation 直接交单口裁决;选中槽身份交叉验证照常(候选必须落在
         板几何上,防搜索帧混入的假槽)。FOLLOW 即返回搜索找到的托盘对象本身。"""
-        return await self._ctx.workspace.follow_board(
+        return await self._workspace.follow_board(
             target_color=target_color,
             candidates=[tray],
             observed=observed,
@@ -83,15 +87,14 @@ class BoardPoseFollower:
         已确认放置块仅中心进观测(ADR 0013)、证据 stage 包装(board_observation)。
         检测类别由站位写死(块/槽两套判据分离)。
         """
-        ctx = self._ctx
         return await observe_board(
-            robot=ctx.robot,
-            vision=ctx.vision,
+            robot=self._robot,
+            vision=self._vision,
             colors=list(ZH_TO_EN),
             waypoint=station.calibration_owner,
-            slot_prior=lambda slot_key: _mapped_prior(ctx.workspace, slot_key),
-            placed=list(ctx.workspace.placed_blocks()),
-            evidence_scope=image_stage_scope(ctx.vision, TaskImageStage("board_observation")),
+            slot_prior=lambda slot_key: _mapped_prior(self._workspace, slot_key),
+            placed=list(self._workspace.placed_blocks()),
+            evidence_scope=image_stage_scope(self._vision, TaskImageStage("board_observation")),
         )
 
 

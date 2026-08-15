@@ -1,9 +1,13 @@
-"""Agent 上下文：所有服务对象 + 运行时状态的容器，传给任务对象。"""
+"""Agent 上下文：组合根装配的核心服务容器，传给 orchestrator 与任务协调者。
+
+任务二深模块（单步执行/板跟随/视觉搜索/建档）不再接收本容器，改为构造期
+显式窄依赖（issue #429）；取消检查点统一由任务对象持有的 CancellationGuard
+提供，本容器不再代理 check_cancel。
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
 
 from embodied_agent.agent.evidence import EvidenceStore
 from embodied_agent.agent.protocols import AnnouncerProtocol, GuiProtocol, LoggerProtocol, SpeechProtocol
@@ -13,10 +17,6 @@ from embodied_agent.config import AppConfig
 from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.service import RobotService
 from embodied_agent.vision.service import VisionService
-
-if TYPE_CHECKING:
-    from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
-    from embodied_agent.agent.tasks.visual_search import VisualSearcher
 
 
 class TaskCancelledError(Exception):
@@ -55,7 +55,7 @@ class CancellationGuard:
 
 @dataclass
 class AgentContext:
-    """任务对象的运行上下文。check_cancel 是协作式中止检查点。"""
+    """orchestrator 与任务协调者的运行上下文（核心服务束）。"""
 
     config: AppConfig
     speech: SpeechProtocol
@@ -69,16 +69,10 @@ class AgentContext:
     workspace: AssemblyWorkspace
     evidence: EvidenceStore
     gui: GuiProtocol | None = None
+    # 日志入口唯一消费者是下方 log() 代理：深模块经构造期注入 ctx.log 绑定，
+    # 不再经本容器读 logger（issue #429）；None = 静默丢弃（语义不变）
     logger: LoggerProtocol | None = None
-    # 板位姿跟随（issue #273）：cli 装配后注入；None = 无触发器（旧行为）
-    board_follow: BoardPoseFollower | None = None
-    # 反应式视觉搜索（issue #341，ADR 0014）：cli 装配后注入；None = 不搜索（旧行为）
-    visual_search: VisualSearcher | None = None
     cancel: CancellationGuard = field(default_factory=CancellationGuard)
-
-    def check_cancel(self) -> None:
-        """协作式中止检查点：任务对象在每个服务调用之间调用（委托 CancellationGuard）。"""
-        self.cancel.checkpoint()
 
     def log(self, module: str, action: str, data: str) -> None:
         if self.logger:

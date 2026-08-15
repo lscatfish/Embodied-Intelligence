@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import time
+from typing import TYPE_CHECKING
 
-from embodied_agent.agent.context import TaskCancelledError
+from embodied_agent.agent.context import CancellationGuard, TaskCancelledError
 from embodied_agent.agent.tasks.assembly_position_prior import AssemblyPositionPriorBuilder
 from embodied_agent.agent.tasks.assembly_step import (
     AssemblyStepExecutor,
@@ -18,6 +19,11 @@ from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
 
+if TYPE_CHECKING:
+    from embodied_agent.agent.context import AgentContext
+    from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
+    from embodied_agent.agent.tasks.visual_search import VisualSearcher
+
 _CONFIRMATION_LOG_TEXT = {
     PlacementConfirmation.CONFIRMED: "复测通过",
     PlacementConfirmation.FAILED: "复测异常",
@@ -26,20 +32,49 @@ _CONFIRMATION_LOG_TEXT = {
 
 
 class AssemblyTaskRunner(BaseTask):
-    """任务卡2：拍照解析指令 → 复述 → 逐条抓取放置。"""
+    """任务卡2：拍照解析指令 → 复述 → 逐条抓取放置。
+
+    协调者保留核心 AgentContext；单步执行/建档深模块经构造期窄依赖装配
+    （issue #429）。board_follow/visual_search 为显式可选接线：registry 工厂
+    生产恒接线；None = 未接线旧行为边界（测试锁定）。
+    """
 
     name = "task2"
 
-    def __init__(self, ctx):
+    def __init__(
+        self,
+        ctx: AgentContext,
+        cancel: CancellationGuard,
+        *,
+        board_follow: BoardPoseFollower | None = None,
+        visual_search: VisualSearcher | None = None,
+    ):
         super().__init__(ctx)
-        self._position_prior = AssemblyPositionPriorBuilder(ctx)
-        self._step_executor = AssemblyStepExecutor(ctx)
+        self._cancel = cancel
+        self._board_follow = board_follow
+        self._visual_search = visual_search
+        self._position_prior = AssemblyPositionPriorBuilder(
+            robot=ctx.robot,
+            vision=ctx.vision,
+            workspace=ctx.workspace,
+            log=ctx.log,
+            cancel=cancel,
+        )
+        self._step_executor = AssemblyStepExecutor(
+            robot=ctx.robot,
+            vision=ctx.vision,
+            workspace=ctx.workspace,
+            log=ctx.log,
+            cancel=cancel,
+            follower=board_follow,
+            searcher=visual_search,
+        )
 
     async def start(self) -> bool:
         ctx = self.ctx
         motion = self._bind_motion(await ctx.motion.start_task2())
         started = time.monotonic()
-        ctx.check_cancel()
+        self._cancel.checkpoint()
         ctx.workspace.reset_game()  # 新一局：清空工作区（已放置/占用/建图先验）
 
         # 1. 拍任务卡2 + 大模型解析装配指令
@@ -48,7 +83,7 @@ class AssemblyTaskRunner(BaseTask):
         with image_stage_scope(ctx.vision, TaskImageStage("task_card")):
             image_path = await ctx.vision.capture_task_card()
         await ctx.robot.light(False)
-        ctx.check_cancel()
+        self._cancel.checkpoint()
 
         if not image_path:
             ctx.log("agent", "task2_capture_fail", "任务卡拍照失败")
@@ -58,7 +93,7 @@ class AssemblyTaskRunner(BaseTask):
 
         result = await ctx.ai.parse_assembly(image_path)
         ctx.evidence.save_ai_raw("assembly", ctx.ai.model_name, result.raw)
-        ctx.check_cancel()
+        self._cancel.checkpoint()
 
         if not result.success:
             ctx.log("agent", "task2_ai_fail", f"指令解析失败: {result.error}")
@@ -77,14 +112,14 @@ class AssemblyTaskRunner(BaseTask):
         board_alignment = BoardAlignResult.NOOP
         if ctx.config.capture_positions == 3:
             await self._position_prior.build(result.tasks, motion=motion)
-            ctx.check_cancel()
+            self._cancel.checkpoint()
             # 板位姿锚点对齐（issue #273/#311）：板在开局前被重摆时，补偿经验先对齐再生产；
             # 纯比对计算（无运动无拍照），可与总起句播报并行；裁决归任务二工作区 aggregate。
             # 跟随未接线（board_follow=None）维持旧行为边界：跳过对齐
-            if ctx.board_follow is not None:
+            if self._board_follow is not None:
                 board_alignment = await ctx.workspace.align_at_game_start()
 
-        ctx.check_cancel()
+        self._cancel.checkpoint()
         if board_alignment is BoardAlignResult.FAILED:
             # 锚点比对不可重建：补偿经验与当前板位姿关系不明
             self._emit_activity(TaskActivity(kind=TaskActivityKind.ALIGN_FAILED))
@@ -94,7 +129,7 @@ class AssemblyTaskRunner(BaseTask):
         done = 0
         skipped = 0
         for task in result.tasks:
-            ctx.check_cancel()
+            self._cancel.checkpoint()
             ok = await self._execute_one(task, total, motion=motion)
             if ok:
                 done += 1

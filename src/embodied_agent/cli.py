@@ -582,7 +582,8 @@ def serve() -> None:
 
     robot_service.set_placement_correction_stack_provider(_placement_correction_stack)
 
-    # 上下文 + 主控
+    # 上下文 + 主控（issue #429：板位姿跟随/反应式视觉搜索不再后注入 ctx，
+    # 由 registry 任务工厂经 ctx 核心服务显式装配后传入 Runner）
     ctx = AgentContext(
         config=config,
         speech=speech_client,
@@ -596,14 +597,6 @@ def serve() -> None:
         gui=gui,
         logger=gui.logger,
     )
-    # 板位姿跟随（issue #273/#311，ADR 0011）：全板观测 I/O 编排;裁决与提交归 workspace
-    from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
-
-    ctx.board_follow = BoardPoseFollower(ctx)
-    # 反应式视觉搜索（issue #341，ADR 0014）：现拍失败时遍历本区站位恢复观测
-    from embodied_agent.agent.tasks.visual_search import VisualSearcher
-
-    ctx.visual_search = VisualSearcher(ctx)
     orchestrator = AgentOrchestrator(ctx)
 
     async def _cancel_external_operation() -> None:

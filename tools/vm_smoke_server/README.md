@@ -210,7 +210,7 @@ finally {
 
 ## 8. 回放池装载（issue #174）
 
-从管线测试集目录（`replay_parser` 输出的 `timeline.json` + `photos/`）直接装载一次性回放队列：
+从管线测试集目录（`timeline.json` + `photos/`）直接装载一次性回放队列：
 
 ```powershell
 POST http://localhost:9090/pool/replay

@@ -11,27 +11,21 @@ import sys
 from pathlib import Path
 
 import pytest
+from step_testkit import FakeCompensation, RecordingRobot, StepEnv, make_cancel, make_executor, make_follower
 
-from embodied_agent.agent.tasks.assembly_step import (
-    AssemblyStepExecutor,
-    AssemblyStepFailure,
-)
+from embodied_agent.agent.tasks.assembly_step import AssemblyStepFailure
 from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
-from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
 from embodied_agent.agent.workspace import AssemblyWorkspace, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import SelectionCandidate, VisionSelectionResult
 
-# 复用 test_assembly_step_order 的 Mock 群（tests/agent 目录入 sys.path）
+# 复用 test_assembly_step_order 的点位与运动工厂（tests/agent 目录入 sys.path）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_assembly_step_order import (  # noqa: E402
     SOURCE_POSE,
     TARGET_POSE,
-    FakeCompensation,
-    RecordingRobot,
-    StepCtx,
     make_motion,
 )
 
@@ -130,7 +124,7 @@ def _slot_rotated(key: str, rotation_deg: float) -> tuple[float, float]:
 def _make_ctx(*, tray, candidates=None, board=None, blocks=None, placed_ok=True, anchor=None):
     robot = RecordingRobot()
     vision = BoardFakeVision(tray=tray, candidates=candidates, board=board, blocks=blocks, placed_ok=placed_ok)
-    ctx = StepCtx(robot, vision)
+    ctx = StepEnv(robot, vision)
     compensation = FakeCompensation(anchor=anchor)
     ctx.compensation = compensation
     ctx.workspace = AssemblyWorkspace(compensation, log=ctx.log)
@@ -138,7 +132,7 @@ def _make_ctx(*, tray, candidates=None, board=None, blocks=None, placed_ok=True,
         ctx.workspace.record_mapping(
             WorkspaceObject.tray(to_zh(key.removeprefix("T_"))), xy, frame_angle_deg=_FRAME_ANGLE
         )
-    ctx.board_follow = BoardPoseFollower(ctx)
+    ctx.follower = make_follower(robot, vision, ctx.workspace)
     return ctx, compensation
 
 
@@ -149,11 +143,11 @@ class TestPositionDeviationTrigger:
         tray = _tray("黄", 0.47 + 0.03, 0.40)
         ctx, compensation = _make_ctx(tray=tray, board=_board_at(dx=0.03))
 
-        result = await AssemblyStepExecutor(ctx).execute(
+        result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
             AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.success is True
+        assert result.failure is None
         assert len(compensation.follows) == 1
         assert compensation.follows[0].dx_m == pytest.approx(0.03, abs=0.005)
         # 建图先验随 M 更新
@@ -166,11 +160,11 @@ class TestPositionDeviationTrigger:
         tray = _tray("黄", 0.47, 0.40)
         ctx, compensation = _make_ctx(tray=tray, board=_board_at())
 
-        result = await AssemblyStepExecutor(ctx).execute(
+        result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
             AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.success is True
+        assert result.failure is None
         assert ctx.vision.multi_calls == 0
         assert compensation.follows == []
 
@@ -183,12 +177,12 @@ class TestAbortOutcomes:
         residual = _tray("黄", 0.47 + 0.089, 0.40)  # 残留在邻槽的块被当成黄托盘
         ctx, compensation = _make_ctx(tray=residual, board=_board_at())  # 全板观测：板未动
 
-        result = await AssemblyStepExecutor(ctx).execute(
+        result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
             AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
-        assert result.success is False
+        assert result.failure is not None
         assert "pick" not in ctx.robot.calls
         assert "place" not in ctx.robot.calls
         assert not any(ctx.workspace.is_tray_occupied(c) for c in ("红", "橙", "黄", "绿", "蓝", "紫"))
@@ -202,7 +196,7 @@ class TestAbortOutcomes:
         partial = {color: objects for color, objects in _board_at(dx=0.03).items() if color in ("红", "橙")}
         ctx, compensation = _make_ctx(tray=tray, board=partial)
 
-        result = await AssemblyStepExecutor(ctx).execute(
+        result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
             AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
         )
 
@@ -223,11 +217,11 @@ class TestAmbiguityTrigger:
             board=_board_at(),
         )
 
-        result = await AssemblyStepExecutor(ctx).execute(
+        result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
             AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.success is True
+        assert result.failure is None
         # 裁决后放置目标 = 真槽位置（排除集记录的是裁决后的托盘位置）
         assert ctx.workspace.placed_exclusions()[-1] == pytest.approx((0.47, 0.40), abs=1e-9)
 
@@ -240,11 +234,11 @@ class TestFrameAngleTrigger:
         tray = _tray("黄", x, y, angle=_FRAME_ANGLE + 4.0)
         ctx, compensation = _make_ctx(tray=tray, board=_board_rotated(4.0))
 
-        result = await AssemblyStepExecutor(ctx).execute(
+        result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
             AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.success is True
+        assert result.failure is None
         assert len(compensation.follows) == 1
         assert compensation.follows[0].rotation_deg == pytest.approx(4.0, abs=1.0)
         # 先验框角随 M 折叠更新
@@ -257,7 +251,7 @@ class TestAbortSpeech:
         """中止播报带明确原因（误识别现形），不只笼统「位姿不确定」。"""
         residual = _tray("黄", 0.47 + 0.089, 0.40)
         ctx, _ = _make_ctx(tray=residual, board=_board_at())
-        runner = AssemblyTaskRunner(ctx)
+        runner = AssemblyTaskRunner(ctx, make_cancel(), board_follow=ctx.follower)
 
         ok = await runner._execute_one(
             AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=make_motion(ctx)
@@ -341,7 +335,7 @@ class TestMarkPlacedFix:
         tray = _tray("黄", 0.47, 0.40)
         ctx, _ = _make_ctx(tray=tray, board=_board_at(), placed_ok=False)
 
-        result = await AssemblyStepExecutor(ctx).execute(
+        result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
             AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
         )
 
@@ -365,11 +359,11 @@ class TestPlacedBlockObservation:
         ctx, compensation = _make_ctx(tray=tray, board=board, blocks=blocks)
         ctx.workspace.record_placement("红", "绿", (green_x + 0.03, green_y), confirmed=True)
 
-        result = await AssemblyStepExecutor(ctx).execute(
+        result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
             AssemblyTask(seq=2, block_color="蓝", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.success is True
+        assert result.failure is None
         assert len(compensation.follows) == 1
         assert compensation.follows[0].dx_m == pytest.approx(0.03, abs=0.005)
 
@@ -381,11 +375,11 @@ class TestPlacedBlockObservation:
         ctx, compensation = _make_ctx(tray=tray, board=_board_at(dx=0.03))
         ctx.workspace.record_placement("红", "绿", (green_x, green_y), confirmed=True)
 
-        result = await AssemblyStepExecutor(ctx).execute(
+        result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
             AssemblyTask(seq=2, block_color="蓝", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.success is True
+        assert result.failure is None
         assert len(compensation.follows) == 1
         # 首条排除点（红块→绿槽）随 M 平移到新位置；末条是本步新放的块（未随板）
         assert ctx.workspace.placed_exclusions()[0] == pytest.approx((green_x + 0.03, green_y), abs=0.005)

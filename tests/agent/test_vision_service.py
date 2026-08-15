@@ -23,9 +23,9 @@ from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
 from embodied_agent.vision.vm_client import VmClient
 
-# 复用 test_assembly_step_order 的共享 FakeCompensation（tests/agent 目录入 sys.path）
+# 复用 step_testkit 的共享 FakeCompensation（tests/agent 目录入 sys.path）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_assembly_step_order import FakeCompensation  # noqa: E402
+from step_testkit import FakeCompensation  # noqa: E402
 
 
 @pytest.fixture
