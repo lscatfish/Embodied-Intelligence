@@ -15,6 +15,12 @@
 > **实现演进说明（2026-07-25）**：当前 Agent 实现为 **asyncio 原生 + 服务对象/任务对象** 架构。本文档按
 > `src/embodied_agent/agent/` 下当前代码重写，不再保留早期同步架构的细节。
 
+> **实现演进说明（2026-08-15，issue #429）**：`AgentContext` 已瘦身——不再承载
+> `board_follow`/`visual_search` 构造后注入字段与 `check_cancel()` 代理；任务对象构造期收窄依赖
+> （`SceneRecognitionTask(ctx, cancel)`、`AssemblyTaskRunner(ctx, cancel, *, board_follow=None, visual_search=None)`），
+> 深模块（单步执行/板跟随/视觉搜索/建档）构造签名见 `src/embodied_agent/agent/AGENTS.md`。
+> 下文示例中的 `AgentContext` 字段与任务构造调用为演进前形态，仅示意。
+
 ## 概述
 
 Agent 是整个系统的指挥中心，但刻意做薄：只负责状态机、事件分发、停止/复位；

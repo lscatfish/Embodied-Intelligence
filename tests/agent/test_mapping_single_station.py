@@ -12,8 +12,8 @@ import sys
 from pathlib import Path
 
 import pytest
+from step_testkit import make_prior_builder
 
-from embodied_agent.agent.tasks.assembly_position_prior import AssemblyPositionPriorBuilder
 from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.vision.colors import ZH_TO_EN
 from embodied_agent.vision.models import VisionObject
@@ -73,9 +73,9 @@ class TestSingleStationMappingOpenCV:
         """建档一次 goto + 一次 detect_colors（六色同帧），用途 = 托盘底板层。"""
         ctx, robot, backend = _make_opencv_ctx(tmp_path)
 
-        await AssemblyPositionPriorBuilder(
-            robot=ctx.robot, vision=ctx.vision, workspace=ctx.workspace, log=ctx.log, cancel=ctx.cancel
-        ).build(motion=await ctx.motion.start_task2())
+        await make_prior_builder(ctx.robot, ctx.vision, ctx.workspace, ctx.log, cancel=ctx.cancel).build(
+            motion=await ctx.motion.start_task2()
+        )
 
         assert robot.commands.count("MOVEJ") == 1
         assert backend.multi_calls == [("target_area_obs", tuple(ZH_TO_EN), "tray_floor")]
@@ -86,9 +86,9 @@ class TestSingleStationMappingOpenCV:
         """本地颜色经验全缺：不建档、不移动、不拍照，不抛错阻断任务。"""
         ctx, robot, backend = _make_opencv_ctx(tmp_path, profile_colors=set())
 
-        await AssemblyPositionPriorBuilder(
-            robot=ctx.robot, vision=ctx.vision, workspace=ctx.workspace, log=ctx.log, cancel=ctx.cancel
-        ).build(motion=await ctx.motion.start_task2())
+        await make_prior_builder(ctx.robot, ctx.vision, ctx.workspace, ctx.log, cancel=ctx.cancel).build(
+            motion=await ctx.motion.start_task2()
+        )
 
         assert ctx.workspace.mapped_count() == 0
         assert robot.commands.count("MOVEJ") == 0
@@ -100,9 +100,7 @@ class TestSingleStationMappingOpenCV:
         ctx, robot, _ = _make_opencv_ctx(tmp_path, profile_colors={"RED", "GREEN"})
         from embodied_agent.ai.models import AssemblyTask
 
-        await AssemblyPositionPriorBuilder(
-            robot=ctx.robot, vision=ctx.vision, workspace=ctx.workspace, log=ctx.log, cancel=ctx.cancel
-        ).build(
+        await make_prior_builder(ctx.robot, ctx.vision, ctx.workspace, ctx.log, cancel=ctx.cancel).build(
             [
                 AssemblyTask(seq=1, block_color="橙", target_color="红"),
                 AssemblyTask(seq=2, block_color="蓝", target_color="绿"),

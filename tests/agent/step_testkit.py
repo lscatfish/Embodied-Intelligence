@@ -11,6 +11,7 @@ StepEnv 只承载测试数据与装配，不复刻 AgentContext。
 from __future__ import annotations
 
 from embodied_agent.agent.context import CancellationGuard
+from embodied_agent.agent.tasks.assembly_position_prior import AssemblyPositionPriorBuilder
 from embodied_agent.agent.tasks.assembly_step import AssemblyStepExecutor
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
 from embodied_agent.agent.tasks.visual_search import VisualSearcher
@@ -168,4 +169,15 @@ def make_executor(robot, vision, workspace, log, *, cancel=None, follower=None, 
         cancel=cancel or make_cancel(),
         follower=follower,
         searcher=searcher,
+    )
+
+
+def make_prior_builder(robot, vision, workspace, log, *, cancel=None) -> AssemblyPositionPriorBuilder:
+    """真实 AssemblyPositionPriorBuilder 窄构造装配。"""
+    return AssemblyPositionPriorBuilder(
+        robot=robot,
+        vision=vision,
+        workspace=workspace,
+        log=log,
+        cancel=cancel or make_cancel(),
     )
