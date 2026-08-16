@@ -294,6 +294,10 @@ const pointerNdc = new THREE.Vector2();
 // 拖拽平面 = 基系 z=0（即 three 世界 y=0 平面）
 const dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 let dragging = null; // { kind, color?, slot?, mesh }
+// 拖拽与提交回写期间冻结快照应用（issue #437）：10Hz 轮询照常应用会把被拖对象
+// 反复拉回服务端旧位置，与 pointermove 的本地预览互相覆盖形成闪动。
+let snapshotFrozen = false;
+let snapshotEpoch = 0; // 开始/结束拖拽时递增，作废拖拽期间发出的在途轮询
 
 function pickDraggable(event) {
   const rect = glRenderer.domElement.getBoundingClientRect();
@@ -336,7 +340,11 @@ glRenderer.domElement.addEventListener("pointerdown", (event) => {
   const picked = pickDraggable(event);
   if (!picked) return;
   dragging = picked;
+  snapshotFrozen = true;
+  snapshotEpoch += 1;
   controls.enabled = false;
+  // 指针捕获：拖出画布也能收到 pointermove/pointerup，避免松手事件丢失卡住冻结态
+  glRenderer.domElement.setPointerCapture(event.pointerId);
 });
 
 glRenderer.domElement.addEventListener("pointermove", (event) => {
@@ -389,8 +397,14 @@ glRenderer.domElement.addEventListener("pointerup", async (event) => {
   const target = dragging;
   dragging = null;
   controls.enabled = true;
+  snapshotEpoch += 1; // 作废拖拽期间发出的在途轮询，防止旧快照在解冻后覆盖新状态
   const local = dragPointToLocal(event);
-  if (!local || !latestSnapshot) return;
+  if (!local || !latestSnapshot) {
+    snapshotEpoch += 1;
+    snapshotFrozen = false;
+    await pollSnapshot();
+    return;
+  }
   const wb = latestSnapshot.workbench;
   try {
     if (target.kind === "workbench") {
@@ -407,7 +421,20 @@ glRenderer.domElement.addEventListener("pointerup", async (event) => {
   } catch (error) {
     console.error(error);
   }
-  await pollSnapshot();
+  // 写回后强制应用一次最新快照，再解除冻结（issue #437）；
+  // 解冻前再递增 epoch，作废冻结期间发出的在途轮询，防旧快照延后到达覆盖新状态
+  await pollSnapshot({ force: true });
+  snapshotEpoch += 1;
+  snapshotFrozen = false;
+});
+
+glRenderer.domElement.addEventListener("pointercancel", () => {
+  if (!dragging) return;
+  dragging = null;
+  controls.enabled = true;
+  snapshotEpoch += 1;
+  snapshotFrozen = false;
+  pollSnapshot();
 });
 
 // ---------- 裁判模式：按钮与表单 ----------
@@ -444,10 +471,14 @@ for (const slot of [1, 2]) {
 
 // ---------- 轮询 ----------
 
-async function pollSnapshot() {
+async function pollSnapshot({ force = false } = {}) {
+  const epoch = snapshotEpoch;
   try {
     const response = await fetch("/api/snapshot");
-    if (response.ok) applySnapshot(await response.json());
+    // 冻结期间不应用；epoch 不一致说明请求在拖拽期间发出，解冻后也不得覆盖新状态（issue #437）
+    if (response.ok && (force || (!snapshotFrozen && epoch === snapshotEpoch))) {
+      applySnapshot(await response.json());
+    }
   } catch (error) {
     console.error("快照轮询失败", error);
   }
