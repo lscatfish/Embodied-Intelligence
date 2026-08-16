@@ -16,14 +16,15 @@ window.__panelReady = true;
 // ---------- 与服务端对齐的常量（renderer.py / world.py / spring.py） ----------
 const BLOCK_EDGE = 0.03;
 const TABLE_HALF_EXTENT = 0.6;
-const TRAY_BOARD_HALF_X = 0.13;
-const TRAY_BOARD_HALF_Y = 0.09;
+// 托盘板近似 A4（210×297mm，长边沿 x），槽色块 30mm 与方块同尺寸（issue #441）
+const TRAY_BOARD_HALF_X = 0.1485;
+const TRAY_BOARD_HALF_Y = 0.105;
 const TRAY_BOARD_THICKNESS = 0.006;
 const CARD_HALF_X = 0.06;
 const CARD_HALF_Y = 0.045;
 const CARD_Z = 0.001;
 const SUCTION_REST_LENGTH = 0.06; // 弹簧静止长度：法兰端面到吸嘴尖
-const SLOT_PATCH_HALF = 0.02;
+const SLOT_PATCH_HALF = 0.015;
 
 // 六色（renderer.py BLOCK_FACE_BGR 的 BGR → RGB）
 const COLOR_RGB = {
@@ -210,6 +211,23 @@ baseGroup.add(toolheadGroup);
 
 let latestSnapshot = null;
 
+// 工作台局部系 ↔ 基坐标系换算（基于最新快照的工作台位姿，纯 yaw 平面刚体变换）
+function tableToBase(x, y) {
+  const wb = latestSnapshot.workbench;
+  const c = Math.cos(wb.yaw);
+  const s = Math.sin(wb.yaw);
+  return [wb.x + c * x - s * y, wb.y + s * x + c * y];
+}
+
+function baseToTable(bx, by) {
+  const wb = latestSnapshot.workbench;
+  const c = Math.cos(wb.yaw);
+  const s = Math.sin(wb.yaw);
+  const dx = bx - wb.x;
+  const dy = by - wb.y;
+  return [c * dx + s * dy, -s * dx + c * dy];
+}
+
 function quaternionToRpyDeg(qw, qx, qy, qz) {
   const sinr = 2 * (qw * qx + qy * qz);
   const cosr = 1 - 2 * (qx * qx + qy * qy);
@@ -226,9 +244,6 @@ function quaternionToRpyDeg(qw, qx, qy, qz) {
 function applySnapshot(snap) {
   latestSnapshot = snap;
   const wb = snap.workbench;
-  const c = Math.cos(wb.yaw);
-  const s = Math.sin(wb.yaw);
-  const tableToBase = (x, y) => [wb.x + c * x - s * y, wb.y + s * x + c * y];
 
   // 台面 / 托盘 / 任务卡 / 方块（局部系 → 基系，基系坐标直接填进 baseGroup）
   tableMesh.position.set(wb.x, wb.y, 0);
@@ -325,20 +340,52 @@ function dragPointToLocal(event) {
   const point = new THREE.Vector3();
   if (!raycaster.ray.intersectPlane(dragPlane, point)) return null;
   // three 世界 (X,Y,Z) → 基系 (X, -Z, Y) → 工作台局部系
-  const wb = latestSnapshot.workbench;
   const bx = point.x;
   const by = -point.z;
-  const c = Math.cos(wb.yaw);
-  const s = Math.sin(wb.yaw);
-  const dx = bx - wb.x;
-  const dy = by - wb.y;
-  return { lx: c * dx + s * dy, ly: -s * dx + c * dy, bx, by };
+  const [lx, ly] = baseToTable(bx, by);
+  return { lx, ly, bx, by };
 }
 
 glRenderer.domElement.addEventListener("pointerdown", (event) => {
   if (event.button !== 0) return;
   const picked = pickDraggable(event);
   if (!picked) return;
+  const anchor = dragPointToLocal(event);
+  if (!anchor) return;
+  // 记录抓取偏移：对象中心（基系）− 按下点（基系）。拖动全程保持该偏移，
+  // 让对象跟随鼠标移动而中心不吸附到鼠标上（issue #441）
+  if (picked.kind === "workbench") {
+    const wb = latestSnapshot.workbench;
+    picked.offset = { x: wb.x - anchor.bx, y: wb.y - anchor.by };
+    // 记录跟随对象（托盘/方块/任务卡）相对工作台中心的基系偏移：拖拽期间按偏移
+    // 直接摆绝对位置，不累计增量——增量累加会随每次 pointermove 漂移（issue #441）
+    picked.rel = {
+      tray: { x: trayGroup.position.x - wb.x, y: trayGroup.position.y - wb.y },
+      blocks: Object.fromEntries(
+        Object.entries(blockMeshes).map(([color, mesh]) => [
+          color,
+          { x: mesh.position.x - wb.x, y: mesh.position.y - wb.y },
+        ])
+      ),
+      cards: Object.fromEntries(
+        Object.entries(cardMeshes).map(([slot, entry]) => [
+          slot,
+          { x: entry.mesh.position.x - wb.x, y: entry.mesh.position.y - wb.y },
+        ])
+      ),
+    };
+  } else if (picked.kind === "tray") {
+    const [cx, cy] = tableToBase(latestSnapshot.tray.x, latestSnapshot.tray.y);
+    picked.offset = { x: cx - anchor.bx, y: cy - anchor.by };
+  } else if (picked.kind === "block") {
+    const block = latestSnapshot.blocks.find((b) => b.color === picked.color);
+    const [cx, cy] = tableToBase(block.x, block.y);
+    picked.offset = { x: cx - anchor.bx, y: cy - anchor.by };
+  } else if (picked.kind === "card") {
+    const card = latestSnapshot.task_cards.find((k) => k.slot_index === picked.slot);
+    const [cx, cy] = tableToBase(card.x, card.y);
+    picked.offset = { x: cx - anchor.bx, y: cy - anchor.by };
+  }
   dragging = picked;
   snapshotFrozen = true;
   snapshotEpoch += 1;
@@ -351,31 +398,28 @@ glRenderer.domElement.addEventListener("pointermove", (event) => {
   if (!dragging) return;
   const local = dragPointToLocal(event);
   if (!local) return;
-  // 本地即时预览：直接摆 mesh（基系坐标），正式写世界在 pointerup
-  const wb = latestSnapshot.workbench;
+  // 本地即时预览：对象中心（基系）= 鼠标点 + 按下时的抓取偏移，直接摆 mesh
+  //（正式写世界在 pointerup）
+  const centerX = local.bx + dragging.offset.x;
+  const centerY = local.by + dragging.offset.y;
   if (dragging.kind === "workbench") {
-    const ddx = local.bx - wb.x;
-    const ddy = local.by - wb.y;
-    tableMesh.position.set(local.bx, local.by, 0);
-    trayGroup.position.x += ddx;
-    trayGroup.position.y += ddy;
-    for (const mesh of Object.values(blockMeshes)) {
-      mesh.position.x += ddx;
-      mesh.position.y += ddy;
+    // 工作台刚体平移：台面跟到新中心，托盘/方块/任务卡按按下时记录的相对偏移
+    // 直接摆绝对位置（不累计增量，避免多次 pointermove 漂移，issue #441）
+    const rel = dragging.rel;
+    tableMesh.position.set(centerX, centerY, 0);
+    trayGroup.position.set(centerX + rel.tray.x, centerY + rel.tray.y, 0);
+    for (const [color, mesh] of Object.entries(blockMeshes)) {
+      const r = rel.blocks[color];
+      mesh.position.set(centerX + r.x, centerY + r.y, mesh.position.z);
     }
-    for (const entry of Object.values(cardMeshes)) {
-      entry.mesh.position.x += ddx;
-      entry.mesh.position.y += ddy;
+    for (const [slot, entry] of Object.entries(cardMeshes)) {
+      const r = rel.cards[slot];
+      entry.mesh.position.set(centerX + r.x, centerY + r.y, entry.mesh.position.z);
     }
   } else {
-    const c = Math.cos(wb.yaw);
-    const s = Math.sin(wb.yaw);
-    const bx = wb.x + c * local.lx - s * local.ly;
-    const by = wb.y + s * local.lx + c * local.ly;
     // 托盘板挂 trayGroup（拖组原点）；方块/任务卡直挂 baseGroup（拖自身）
     const mesh = dragging.mesh.parent === trayGroup ? trayGroup : dragging.mesh;
-    mesh.position.x = bx;
-    mesh.position.y = by;
+    mesh.position.set(centerX, centerY, 0);
   }
 });
 
@@ -406,17 +450,23 @@ glRenderer.domElement.addEventListener("pointerup", async (event) => {
     return;
   }
   const wb = latestSnapshot.workbench;
+  // 落点与预览一致：对象中心（基系）= 松手点 + 按下时的抓取偏移（issue #441）
+  const centerX = local.bx + target.offset.x;
+  const centerY = local.by + target.offset.y;
   try {
     if (target.kind === "workbench") {
-      await postJson("/api/workbench/move", { x: local.bx, y: local.by, yaw: wb.yaw });
+      await postJson("/api/workbench/move", { x: centerX, y: centerY, yaw: wb.yaw });
     } else if (target.kind === "block") {
       const block = latestSnapshot.blocks.find((b) => b.color === target.color);
-      await postJson(`/api/blocks/${target.color}/move`, { x: local.lx, y: local.ly, yaw: block.yaw });
+      const [lx, ly] = baseToTable(centerX, centerY);
+      await postJson(`/api/blocks/${target.color}/move`, { x: lx, y: ly, yaw: block.yaw });
     } else if (target.kind === "tray") {
-      await postJson("/api/tray/move", { x: local.lx, y: local.ly, yaw: latestSnapshot.tray.yaw });
+      const [lx, ly] = baseToTable(centerX, centerY);
+      await postJson("/api/tray/move", { x: lx, y: ly, yaw: latestSnapshot.tray.yaw });
     } else if (target.kind === "card") {
       const card = latestSnapshot.task_cards.find((k) => k.slot_index === target.slot);
-      await postJson(`/api/cards/${target.slot}/move`, { x: local.lx, y: local.ly, yaw: card.yaw });
+      const [lx, ly] = baseToTable(centerX, centerY);
+      await postJson(`/api/cards/${target.slot}/move`, { x: lx, y: ly, yaw: card.yaw });
     }
   } catch (error) {
     console.error(error);

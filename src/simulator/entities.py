@@ -19,8 +19,8 @@ from simulator.spring import SuctionSpring
 BLOCK_EDGE = 0.03
 # 托盘槽间距（米）
 TRAY_SLOT_PITCH = 0.085
-# 托盘槽口半宽（米）：略大于方块半边长 0.015m
-TRAY_SLOT_HALF = 0.02
+# 托盘槽（色块）半宽（米）：槽 = 板上 30mm 色块，与方块同尺寸（issue #441）
+TRAY_SLOT_HALF = 0.015
 
 
 class BlockColor(Enum):
