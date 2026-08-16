@@ -163,6 +163,35 @@ def test_task_card_texture_warped_into_render() -> None:
     assert b2 >= 200 and g2 >= 200 and r2 >= 200
 
 
+def test_task_card_texture_orientation_in_camera() -> None:
+    """任务卡贴图方向：法兰朝下相机图中，图片顶部应落在卡片 +Y 侧（issue #441 回归）。
+
+    方向性图案（上红下蓝）贴到卡 1，渲染后卡 +Y 侧采样为红、-Y 侧为蓝；
+    颠倒即回归（曾把图片上下翻转 180°，根因见 renderer._warp_texture）。
+    """
+    world = default_world()
+    texture = np.zeros((80, 120, 3), dtype=np.uint8)
+    texture[:40, :] = (0, 0, 255)  # 图片上半：红（BGR）
+    texture[40:, :] = (255, 0, 0)  # 图片下半：蓝
+    ok, encoded = cv2.imencode(".png", texture)
+    assert ok
+    world.task_cards[0].image = encoded.tobytes()
+    camera = VirtualCamera()
+    view = camera.view_from_toolhead(world.toolhead)
+    image = _decode(PinholeRenderer(seed=5).render_jpeg(world))
+
+    def sample(table_x: float, table_y: float) -> tuple[int, int, int]:
+        bx, by = world.table_to_base(table_x, table_y)
+        u, v = camera.project(view, (bx, by, 0.001))
+        return tuple(int(c) for c in image[round(v), round(u)])
+
+    # 卡 1 中心 (0.05, 0.16)，半宽 0.06/0.045：+Y 侧应见图片顶部（红）、-Y 侧见底部（蓝）
+    b, g, r = sample(0.05, 0.18)
+    assert r >= 200 and b <= 60
+    b2, g2, r2 = sample(0.05, 0.14)
+    assert b2 >= 200 and r2 <= 60
+
+
 def test_task_card_undecodable_bytes_raise() -> None:
     world = default_world()
     world.task_cards[0].image = b"\x00\x01\x02not-an-image"
