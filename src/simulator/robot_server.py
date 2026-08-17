@@ -14,7 +14,7 @@ SimWorld 的几何判定与弹簧语义；工作半径校验复用 SimWorld（�
 
 - time_scale（构造参数，默认 1.0 = 真机速度）：时间加速因子，运动时长除以它，
   供测试/调试加速；不影响距离/速度表语义，只压缩墙钟时长。
-- 插值：位置线性；姿态 slerp（最短路径）。transform/ 与 robot/pose.py 均无
+- 插值：位置线性；姿态 slerp（最短路径）。transform/ 与 robot_protocol.pose 均无
   现成四元数球面插值，本模块写最小实现（见 _slerp 注释）。
 - STOP：取消在途运动——在途 move 回 ERROR,STOPPED，STOP 自身回 OK；运动外
   STOP 幂等回 OK。
@@ -92,7 +92,7 @@ def _slerp(
 ) -> tuple[float, float, float, float]:
     """四元数球面线性插值（最短路径）。
 
-    transform/ 与 robot/pose.py 均无现成 slerp，此处为最小实现：点积为负时翻转
+    transform/ 与 robot_protocol.pose 均无现成 slerp，此处为最小实现：点积为负时翻转
     q1 取最短弧；近乎同向（sinθ→0）退化为线性插值后归一化，避免数值爆炸。
     输入必须已归一化；t∈[0,1]，端点直接返回原值保证到位精确。
     """

@@ -19,7 +19,7 @@ from embodied_agent.robot.placement_composition import (
     compose_place_pose,
     compose_raw_place_pose,
 )
-from embodied_agent.robot.pose import PickTarget, nearest_square_alignment_rad
+from embodied_agent.robot.placement_math import PickTarget, nearest_square_alignment_rad
 from embodied_agent.robot.waypoint import WaypointManager
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from robot_protocol.speed import PickPlaceSpeeds, SpeedGear

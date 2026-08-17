@@ -15,7 +15,7 @@ from embodied_agent.calibration.compensation import (
     frame_yaw_error_deg,
     transport_rotation_deg,
 )
-from embodied_agent.robot.pose import wrap_yaw_deviation_deg
+from embodied_agent.robot.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.pose import RobotPose, quaternion_multiply, rotate_vector, rpy_to_quaternion
 
 
