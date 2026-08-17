@@ -180,9 +180,7 @@ def _box_faces_3d(
         return half_by_axis[0] * abs(axis[0]) + half_by_axis[1] * abs(axis[1]) + half_by_axis[2] * abs(axis[2])
 
     # 顶面 = 外法线基系 z 分量最大的那个面（唯一）：顶面原色，其余侧面平面着色
-    ups = [
-        rot[2, 0] * normal[0] + rot[2, 1] * normal[1] + rot[2, 2] * normal[2] for normal, _, _ in faces_local
-    ]
+    ups = [rot[2, 0] * normal[0] + rot[2, 1] * normal[1] + rot[2, 2] * normal[2] for normal, _, _ in faces_local]
     top_index = max(range(len(faces_local)), key=ups.__getitem__)
 
     faces: list[tuple[list[tuple[float, float, float]], bool]] = []

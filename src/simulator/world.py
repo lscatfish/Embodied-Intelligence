@@ -198,9 +198,7 @@ class SimWorld:
         )
         # 圆柱几何：柱轴 +Z 转到 −axis_local；几何中心 = 体原点 − axis_local·half
         geom_pos = (-axis[0] * half, -axis[1] * half, -axis[2] * half)
-        geom_quat = quaternion_multiply(
-            rpy_to_quaternion(spring.tilt_sx, spring.tilt_sy, 0.0), (0.0, 1.0, 0.0, 0.0)
-        )
+        geom_quat = quaternion_multiply(rpy_to_quaternion(spring.tilt_sx, spring.tilt_sy, 0.0), (0.0, 1.0, 0.0, 0.0))
         self.physics.add_mocap(FLANGE_BODY, pose=self.toolhead.flange)
         self.physics.add_spring_slider(
             SUCTION_BODY,
@@ -451,9 +449,7 @@ class SimWorld:
             yaw_base = self.table_yaw_to_base(block.yaw)
             c, s = math.cos(yaw_base), math.sin(yaw_base)
             # 吸嘴尖投影圆完全落入方块顶面（块局部系，含 yaw）
-            if not _xy_within_square(
-                c, s, tip[0] - bx, tip[1] - by, block.edge / 2.0 - SUCTION_TIP_RADIUS
-            ):
+            if not _xy_within_square(c, s, tip[0] - bx, tip[1] - by, block.edge / 2.0 - SUCTION_TIP_RADIUS):
                 continue
             distance = math.hypot(tip[0] - bx, tip[1] - by)
             if distance < best_distance:

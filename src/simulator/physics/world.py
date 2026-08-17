@@ -441,17 +441,22 @@ class PhysicsWorld:
             p1 = self._read_pose(model, data, key[0])
             p2 = self._read_pose(model, data, key[1])
             offset = (p1.x - p2.x, p1.y - p2.y, p1.z - p2.z)
-            anchor2 = rotate_vector(
-                quaternion_inverse((p2.qw, p2.qx, p2.qy, p2.qz)), offset
-            )
+            anchor2 = rotate_vector(quaternion_inverse((p2.qw, p2.qx, p2.qy, p2.qz)), offset)
             relpose = quaternion_multiply(
                 quaternion_inverse((p1.qw, p1.qx, p1.qy, p1.qz)),
                 (p2.qw, p2.qx, p2.qy, p2.qz),
             )
             eq_data = [
-                anchor2[0], anchor2[1], anchor2[2],  # anchor in name2 帧
-                0.0, 0.0, 0.0,  # anchor in name1 帧 = name1 中心
-                relpose[0], relpose[1], relpose[2], relpose[3],
+                anchor2[0],
+                anchor2[1],
+                anchor2[2],  # anchor in name2 帧
+                0.0,
+                0.0,
+                0.0,  # anchor in name1 帧 = name1 中心
+                relpose[0],
+                relpose[1],
+                relpose[2],
+                relpose[3],
                 1.0,  # torquescale
             ]
             if key not in self._weld_eqs:
