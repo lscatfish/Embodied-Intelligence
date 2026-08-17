@@ -1,13 +1,20 @@
-"""仿真器安装参数文件（simulator.yaml）加载测试（ADR 0018）。
+"""仿真器安装参数文件（simulator.yaml）加载测试（ADR 0018 / issue #444 票 06）。
 
 外部行为：文件缺失 → 内置默认（相机 dx=0.10 占位）；部分字段 → 缺省字段回落默认；
-完整文件 → 全量生效；未知键/非法 YAML → 报错不兜底。
+完整文件 → 全量生效；未知键/非法 YAML → 报错不兜底。`collision` 节（运动碰撞钳制
+超限阈值，票 06）与工具头安装参数同文件加载、同白名单校验。
 """
 
 import pytest
 
 from simulator.errors import SimulatorError
-from simulator.mount import CAMERA_DX_DEFAULT, ToolheadMount, load_toolhead_mount
+from simulator.mount import (
+    CAMERA_DX_DEFAULT,
+    CollisionLimits,
+    ToolheadMount,
+    load_collision_limits,
+    load_toolhead_mount,
+)
 from simulator.spring import SUCTION_REST_LENGTH
 
 
@@ -118,3 +125,53 @@ def test_default_world_default_mount_uses_placeholder_camera_dx() -> None:
 
     world = default_world()
     assert world.toolhead.camera_dx == pytest.approx(CAMERA_DX_DEFAULT)
+
+
+# ---------- 运动碰撞钳制超限阈值（collision 节，issue #444 票 06） ----------
+
+
+def test_collision_limits_missing_file_returns_defaults(tmp_path) -> None:
+    limits = load_collision_limits(tmp_path / "simulator.yaml")
+    assert limits == CollisionLimits()
+    assert limits.max_penetration == pytest.approx(CollisionLimits().max_penetration)
+    assert limits.max_contact_force == pytest.approx(CollisionLimits().max_contact_force)
+
+
+def test_collision_limits_partial_file_falls_back(tmp_path) -> None:
+    path = tmp_path / "simulator.yaml"
+    path.write_text("collision:\n  max_penetration: 0.003\n", encoding="utf-8")
+    limits = load_collision_limits(path)
+    assert limits.max_penetration == pytest.approx(0.003)
+    assert limits.max_contact_force == pytest.approx(CollisionLimits().max_contact_force)
+
+
+def test_collision_limits_unknown_key_raises(tmp_path) -> None:
+    path = tmp_path / "simulator.yaml"
+    path.write_text("collision:\n  bogus: 1.0\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="bogus"):
+        load_collision_limits(path)
+
+
+def test_collision_limits_negative_rejected(tmp_path) -> None:
+    path = tmp_path / "simulator.yaml"
+    path.write_text("collision:\n  max_penetration: -1.0\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="非负"):
+        load_collision_limits(path)
+
+
+def test_collision_limits_bool_rejected(tmp_path) -> None:
+    path = tmp_path / "simulator.yaml"
+    path.write_text("collision:\n  max_penetration: true\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="max_penetration"):
+        load_collision_limits(path)
+
+
+def test_toolhead_mount_tolerates_collision_section(tmp_path) -> None:
+    """工具头安装加载容忍 collision 节存在（同一文件、同一顶层白名单）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text(
+        "collision:\n  max_penetration: 0.003\n  max_contact_force: 30.0\ncamera:\n  dx: 0.08\n",
+        encoding="utf-8",
+    )
+    assert load_toolhead_mount(path) == ToolheadMount(camera_dx=0.08)
+    assert load_collision_limits(path).max_contact_force == pytest.approx(30.0)

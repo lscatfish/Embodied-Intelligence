@@ -4,12 +4,17 @@
 127.0.0.1 临时端口跑通：连接 → GETPOSE → 各运动命令 → 抓放全流程 → 错误路径
 → STOP 中断。STOP/非法命令无对应 client 方法，用裸 socket 发原始命令行。
 
+运动碰撞钳制（issue #444 票 06）用同一模板验证：下探被方块顶面顶住是正常路径
+（弹簧行程内豁免，GRIP 成功）；侧向撞方块/搬运撞板钳制截停（move 仍回 OK、无
+错误码）；超限只写 sim 内部日志。
+
 time_scale=100 加速（STOP 用例外用真机速度），保证单测试 <5s。
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 
 import pytest
@@ -18,8 +23,16 @@ import pytest_asyncio
 from embodied_agent.robot.client import RobotClient, RobotCommandError
 from robot_protocol.pose import RobotPose
 from robot_protocol.speed import SpeedGear
-from simulator import BlockColor, BlockState, default_world
+from simulator import (
+    SUCTION_MAX_COMPRESSION,
+    SUCTION_MIN_SEAL_COMPRESSION,
+    BlockColor,
+    BlockState,
+    default_world,
+)
+from simulator.mount import CollisionLimits
 from simulator.robot_server import create_robot_server
+from simulator.world import SUCTION_BODY
 
 # 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
 _DOWN_QUATERNION = (0.0, 1.0, 0.0, 0.0)
@@ -203,6 +216,126 @@ async def test_bad_args_and_bad_gear(rig):
     assert await _raw_command(server.port, "DESCEND,0.1,TURBO") == "ERROR,BAD_SPEED_GEAR"
     assert await _raw_command(server.port, "FOO") == "ERROR,UNKNOWN_CMD,FOO"
     assert await _raw_command(server.port, "") == "ERROR,EMPTY"
+
+
+# ---------- 运动碰撞钳制（issue #444 票 06） ----------
+
+
+@pytest.mark.asyncio
+async def test_descend_onto_block_top_is_exempt_and_grip_ok(rig):
+    """下探被方块顶面顶住是正常路径：弹簧行程内不触发钳制，GRIP 成功（不被误伤）。
+
+    垂直下降吸嘴尖压方块顶面，压缩量 ≈0.02（< 行程限位 0.08）由弹簧物理吸收，
+    check_motion_collision 豁免——法兰精确到位（move 回 OK 未被提前截停）、
+    吸嘴尖停在方块顶面，随后 GRIP 密封成功。
+    """
+    world, _, client = rig
+    red = next(b for b in world.blocks if b.color is BlockColor.RED)
+    bx, by = world.table_to_base(red.x, red.y)
+    assert await client.movel(_down_pose(bx, by, _HOVER_Z))
+    assert await client.descend(_HOVER_Z - _GRIP_Z)  # 0.12 → 0.07
+    # 未提前截停：法兰精确到位（钳制若误伤会回退到 hover 高度）
+    pose = await client.get_pose()
+    assert pose.z == pytest.approx(_GRIP_Z, abs=1e-9)
+    # 吸嘴尖被方块顶面顶住：引擎弹簧压缩量 ≈0.02（行程内，密封量之上）
+    compression = world.physics.get_spring_compression(SUCTION_BODY)
+    assert compression == pytest.approx(0.02, abs=3e-3)
+    assert SUCTION_MIN_SEAL_COMPRESSION <= compression < SUCTION_MAX_COMPRESSION
+    assert await client.grip()
+    assert world.toolhead.holding is red
+
+
+@pytest.mark.asyncio
+async def test_lateral_push_clamps_and_moves_block(rig):
+    """吸盘侧向平移撞方块：运动钳制截停（move 回 OK 按到位语义），法兰停在途中，方块被推动。
+
+    吸盘圆柱（法兰下方 z≈0.02-0.08）与方块（z≈0-0.03）高度重叠，水平 movej 穿过
+    方块位置 → 侧向撞击（接触法向不沿吸盘轴）→ 碰撞钳制回退到碰撞前最后无穿透
+    位姿；应答语义与现状一致（OK、无错误码）。
+    """
+    world, _, client = rig
+    red = next(b for b in world.blocks if b.color is BlockColor.RED)
+    bx, by = world.table_to_base(red.x, red.y)
+    assert await client.movel(_down_pose(bx - 0.06, by, 0.08))
+    x0 = world.block_pose(red).x
+    target_x = bx + 0.06
+    assert await client.movej(_down_pose(target_x, by, 0.08), SpeedGear.MEDIUM)
+    pose = await client.get_pose()
+    # 钳制截停：法兰未到位（停在途中，未穿到目标另一侧）
+    assert abs(pose.x - target_x) > 0.02
+    assert pose.x > x0 - 0.06  # 确实离开了起点
+    # 方块被推动（碰撞力传导，物理真实）
+    assert abs(world.block_pose(red).x - x0) > 1e-3
+
+
+@pytest.mark.asyncio
+async def test_carry_into_plate_clamps_then_release_rests_on_plate(rig):
+    """搬运被吸方块撞板：运动钳制截停（move 回 OK），方块被板左缘挡住；RELEASE 后停在板面。
+
+    低高度水平撞板（块底略高于台面、低于板面）被板左缘物理阻挡 → 钳制截停；
+    随后抬升、垂直下降到板面上方（块底触板为正常放置路径，弹簧吸收豁免）→
+    RELEASE 落板面（底 ≈ Plate.thickness=0.006）。
+    """
+    world, _, client = rig
+    red = next(b for b in world.blocks if b.color is BlockColor.RED)
+    bx, by = world.table_to_base(red.x, red.y)
+    plate_left = world.table_to_base(world.tray.x - world.tray.plate.half_x, 0.0)[0]
+    hover_x = plate_left - 0.05
+    target_x = plate_left + 0.08  # 板区深处（无碰撞时方块会悬在板区中央）
+    # 抓取 + 抬升
+    assert await client.movel(_down_pose(bx, by, _HOVER_Z))
+    assert await client.descend(_HOVER_Z - _GRIP_Z)
+    assert await client.grip()
+    assert world.toolhead.holding is red
+    assert await client.ascend(_HOVER_Z - _GRIP_Z)
+    # 高空绕开源区方块到板外台面上方，再降到低高度（块底略高于台面、低于板面）
+    assert await client.movel(_down_pose(hover_x, by, 0.3))
+    assert await client.movel(_down_pose(hover_x, by, 0.091))
+    # 水平撞板 → 钳制截停（move 回 OK、无错误码）
+    assert await client.movej(_down_pose(target_x, by, 0.091), SpeedGear.MEDIUM)
+    pose = await client.get_pose()
+    world.refresh_block(red)
+    # 法兰被截停（未到位）且方块被板左缘挡住（未深入板区）
+    assert abs(pose.x - target_x) > 0.02
+    assert world.block_pose(red).x <= plate_left + 0.03
+    # 抬升 → 垂直放置到板面上方（块底触板豁免）→ RELEASE 停在板面
+    assert await client.movel(_down_pose(target_x, by, 0.3))
+    assert await client.movel(_down_pose(target_x, by, _GRIP_Z))
+    assert await client.release()
+    assert world.toolhead.holding is None
+    world.refresh_block(red)
+    assert world.block_pose(red).z - red.edge / 2 == pytest.approx(world.tray.plate.thickness, abs=1e-3)
+
+
+@pytest.mark.asyncio
+async def test_collision_over_limit_logged(caplog):
+    """超限碰撞只写 sim 内部日志（双方实体+量值），协议侧无错误码（move 回 OK）。
+
+    注入极小阈值（max_penetration=1e-6）使任何碰撞都超限；侧向撞方块截停后断言
+    robot_server 日志含双方实体（toolhead_suction/block_red）与量值字段，move 仍
+    按到位语义回 OK（ADR 0019 决策 5：超限不进任何协议响应）。
+    """
+    world = default_world(
+        seed=42,
+        collision_limits=CollisionLimits(max_penetration=1e-6, max_contact_force=1e-6),
+    )
+    async with create_robot_server(world, "127.0.0.1", 0, time_scale=100.0) as server:
+        client = RobotClient("127.0.0.1", server.port, timeout=10.0)
+        await client.establish()
+        try:
+            red = next(b for b in world.blocks if b.color is BlockColor.RED)
+            bx, by = world.table_to_base(red.x, red.y)
+            assert await client.movel(_down_pose(bx - 0.06, by, 0.08))
+            with caplog.at_level(logging.WARNING, logger="simulator.robot_server"):
+                assert await client.movej(_down_pose(bx + 0.06, by, 0.08), SpeedGear.MEDIUM)
+            messages = [rec.message for rec in caplog.records]
+            assert any("toolhead_suction" in m and "block_red" in m for m in messages), messages
+            assert any("穿透" in m and "法向力" in m and "仿真时间" in m for m in messages), messages
+            # 协议侧：法兰被截停且 move 回 OK（无错误码）
+            pose = await client.get_pose()
+            assert abs(pose.x - (bx + 0.06)) > 0.02
+        finally:
+            await client.close()
 
 
 # ---------- STOP ----------
