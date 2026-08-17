@@ -12,10 +12,11 @@ from embodied_agent.calibration.placement import RigidCorrection
 from embodied_agent.calibration.tool_tip import tip_offset_world
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.placement_composition import PlacementCorrectionStack
-from embodied_agent.robot.pose import PickTarget, RobotPose, quaternion_angle_deg, rpy_to_quaternion
+from embodied_agent.robot.pose import PickTarget
 from embodied_agent.robot.service import RobotService
-from embodied_agent.robot.speed import PickPlaceSpeeds, SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
+from robot_protocol.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
+from robot_protocol.speed import PickPlaceSpeeds, SpeedGear
 
 
 @pytest.fixture()
@@ -397,7 +398,7 @@ class TestCompensationComposition:
         """符号回归（issue #272）：拍照位/放置姿态法兰 z 朝下（π pitch，与世界 z 反平行）时，
         补偿 yaw 必须绕世界 z 逆时针施加（与视觉角度约定一致）。旧实现（法兰局部最右乘）
         在此姿态下给出 −γ——正是 fake 姿态直立时抓不到的发散根因。"""
-        from embodied_agent.robot.pose import rotate_vector
+        from robot_protocol.pose import rotate_vector
 
         qw, qx, qy, qz = rpy_to_quaternion(0.0, math.pi, math.radians(-90.0))
         capture = RobotPose(x=0.5, y=0.0, z=0.25, qw=qw, qx=qx, qy=qy, qz=qz)

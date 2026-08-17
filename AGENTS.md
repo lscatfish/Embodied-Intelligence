@@ -62,7 +62,8 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | 模块 | 一句话定位 | 文档 |
 | ------ | ------ | ------ |
 | `src/embodied_agent/` 顶层文件 | cli/config/health/net 等公共骨架 | [AGENTS.md](src/embodied_agent/AGENTS.md) |
-| `src/simulator/` | 仿真世界模型与坐标骨架（纯 Python 无 I/O，sim 分支基石；与 `embodied_agent` 并列的顶层包。仿真端按同一 TCP 协议自实现 robot/vision 服务端，与 `robot/client.py`/`vision/vm_client.py` 为**协议兼容而非代码复用**；仅共享少量纯值/工具符号（`RobotPose`、`rpy_to_quaternion`、`normalize_speed_gear`、`get_logger`）；对 `embodied_agent` 的功能性复用仅发生在 `tests_simulator/` 的 e2e/集成测试） | [AGENTS.md](src/simulator/AGENTS.md) |
+| `src/robot_protocol/` | 中立协议底座包：Agent 与 Simulator 共同依赖的线路协议原语（`RobotPose`、四元数/RPY 姿态数学、`SpeedGear` 五挡速度表），纯值/纯数学/常量、无 I/O（ADR 0017） | — |
+| `src/simulator/` | 仿真世界模型与坐标骨架（纯 Python 无 I/O，sim 分支基石；与 `embodied_agent` 并列的顶层包。仿真端按同一 TCP 协议自实现 robot/vision 服务端，与 `robot/client.py`/`vision/vm_client.py` 为**协议兼容而非代码复用**；协议原语经 `robot_protocol` 中立底座共享，生产代码不再 import `embodied_agent` 实现；独立启动入口 `embodied-sim`，对 `embodied_agent` 的功能性复用仅发生在 `tests_simulator/` 的 e2e/集成测试） | [AGENTS.md](src/simulator/AGENTS.md) |
 | `agent/` | 薄状态机编排 + 任务对象（事件 → judge_intent → 任务对象 → 可取消 Task） | [agent/AGENTS.md](src/embodied_agent/agent/AGENTS.md) |
 | `robot/` | 机械臂 async TCP 客户端与抓放服务、位姿合成 | [robot/AGENTS.md](src/embodied_agent/robot/AGENTS.md) |
 | `vision/` | VM/OpenCV 双后端检测服务（基坐标绝对坐标输出） | [vision/AGENTS.md](src/embodied_agent/vision/AGENTS.md) |
@@ -114,7 +115,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 
 | 目录 | 作用 | 备注 |
 | ------ | ------ | ------ |
-| `src/` | 源码在 `src/embodied_agent/`，见"架构概览" | — |
+| `src/` | 源码：`src/embodied_agent/`（Agent 主控）、`src/simulator/`（仿真世界）、`src/robot_protocol/`（中立协议底座），见"架构概览" | — |
 | `tests/` | 测试，按功能模块分子目录 | 见下文 tests/ 小节 |
 | `tests_simulator/` | 仿真世界模型测试（sim 分支；pyproject testpaths 不含它，用显式路径 `uv run pytest tests_simulator/` 跑） | 见 [AGENTS.md](src/simulator/AGENTS.md) |
 | `tools/` | 独立辅助工具包（VM/AUBO 冒烟服务等） | 见下文 tools/ 小节；`src/` 禁静态 import `tools/`，`tools/` 可复用 `src/` 公共能力 |

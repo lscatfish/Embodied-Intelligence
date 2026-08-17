@@ -19,7 +19,7 @@ from embodied_agent.atomic_io import (
     write_json_verified,
     write_session_marker,
 )
-from embodied_agent.robot.pose import (
+from robot_protocol.pose import (
     RobotPose,
     normalize_quaternion,
     quaternion_angle_deg,

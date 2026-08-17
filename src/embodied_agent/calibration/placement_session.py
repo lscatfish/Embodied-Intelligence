@@ -24,7 +24,7 @@ from embodied_agent.calibration.placement import (
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
-from embodied_agent.robot.pose import RobotPose, quaternion_angle_deg, quaternion_to_rpy, rpy_to_quaternion
+from robot_protocol.pose import RobotPose, quaternion_angle_deg, quaternion_to_rpy, rpy_to_quaternion
 
 SOURCE_WAYPOINT = "source_area_obs"
 TARGET_WAYPOINT = "target_area_obs"

@@ -76,7 +76,7 @@ def shape_app(tmp_path):
     from embodied_agent.gui.routes import create_router
     from embodied_agent.motion.configuration import MotionConfigurationRepository
     from embodied_agent.motion.executor import MotionManager
-    from embodied_agent.robot.pose import RobotPose
+    from robot_protocol.pose import RobotPose
 
     cfg = AppConfig(_env_file=None)
     cfg.vision_backend = "opencv"

@@ -31,16 +31,10 @@ from embodied_agent.robot.placement_composition import (
     PlacementCorrectionStack,
     compose_place_pose,
 )
-from embodied_agent.robot.pose import (
-    RobotPose,
-    quaternion_angle_deg,
-    quaternion_multiply,
-    rotate_vector,
-    rpy_to_quaternion,
-    wrap_yaw_deviation_deg,
-)
+from embodied_agent.robot.pose import wrap_yaw_deviation_deg
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import DISAMBIGUATE_THRESHOLD_M, PlacementMeasurement
+from robot_protocol.pose import RobotPose, quaternion_angle_deg, quaternion_multiply, rotate_vector, rpy_to_quaternion
 
 _CAPTURE_QUATERNION = rpy_to_quaternion(0.0, math.pi, math.radians(-90.0))
 CAPTURE = RobotPose(

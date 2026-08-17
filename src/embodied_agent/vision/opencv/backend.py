@@ -17,12 +17,12 @@ from embodied_agent.calibration.homography_catalog import (
     LayerNotFoundError,
     StoredLayer,
 )
-from embodied_agent.robot.pose import RobotPose, quaternion_angle_deg
 from embodied_agent.vision.colors import to_en
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 from embodied_agent.vision.opencv.detector import ColorDetector
+from robot_protocol.pose import RobotPose, quaternion_angle_deg
 
 
 class CalibrationNotReadyError(RuntimeError):

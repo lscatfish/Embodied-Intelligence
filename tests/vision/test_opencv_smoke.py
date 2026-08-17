@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from embodied_agent.robot.pose import RobotPose
+from robot_protocol.pose import RobotPose
 
 cv2 = pytest.importorskip("cv2")
 
@@ -66,7 +66,7 @@ class TestOpenCVSmokeEndToEnd:
     @pytest.mark.asyncio
     async def test_smoke_detect_after_calibration(self, calibrated_backend, tmp_path):
         """标定后检测：合成图像 → 绝对坐标输出（米）。"""
-        from embodied_agent.robot.pose import RobotPose
+        from robot_protocol.pose import RobotPose
 
         img = make_calibration_image(center=(320, 240))
         cv2.imwrite(str(tmp_path / "00_smoke.jpeg"), img)
@@ -82,8 +82,8 @@ class TestOpenCVSmokeEndToEnd:
     @pytest.mark.asyncio
     async def test_smoke_vision_service_integration(self, calibrated_backend, tmp_path):
         """VisionService + OpenCV 后端完整链路。"""
-        from embodied_agent.robot.pose import RobotPose
         from embodied_agent.vision.service import VisionService
+        from robot_protocol.pose import RobotPose
 
         svc = VisionService(vm=None, backend=calibrated_backend)
 
@@ -102,8 +102,8 @@ class TestOpenCVSmokeEndToEnd:
     @pytest.mark.asyncio
     async def test_smoke_no_target_returns_none(self, calibrated_backend, tmp_path):
         """无目标时 find_block 返回 None。"""
-        from embodied_agent.robot.pose import RobotPose
         from embodied_agent.vision.service import VisionService
+        from robot_protocol.pose import RobotPose
 
         svc = VisionService(vm=None, backend=calibrated_backend)
 

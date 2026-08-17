@@ -19,9 +19,10 @@ from embodied_agent.robot.placement_composition import (
     compose_place_pose,
     compose_raw_place_pose,
 )
-from embodied_agent.robot.pose import PickTarget, RobotPose, nearest_square_alignment_rad, rpy_to_quaternion
-from embodied_agent.robot.speed import PickPlaceSpeeds, SpeedGear
+from embodied_agent.robot.pose import PickTarget, nearest_square_alignment_rad
 from embodied_agent.robot.waypoint import WaypointManager
+from robot_protocol.pose import RobotPose, rpy_to_quaternion
+from robot_protocol.speed import PickPlaceSpeeds, SpeedGear
 
 # 复位原点对应的命名点位（点位管理固定项，可现场示教覆盖坐标）
 HOME_WAYPOINT = "home"

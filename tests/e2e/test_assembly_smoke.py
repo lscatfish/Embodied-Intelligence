@@ -26,11 +26,11 @@ from aubo_smoke_server.state import ArmState
 
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.client import RobotClient
-from embodied_agent.robot.pose import RobotPose
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
 from embodied_agent.vision.vm_client import VmClient
+from robot_protocol.pose import RobotPose
 
 # vm_smoke_server 经 importlib 加载（同 test_vm_client 模式）
 _spec = importlib.util.spec_from_file_location(

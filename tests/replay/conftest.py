@@ -61,7 +61,6 @@ from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
 from embodied_agent.robot.client import RobotClient  # noqa: E402
-from embodied_agent.robot.pose import RobotPose  # noqa: E402
 from embodied_agent.robot.service import RobotService  # noqa: E402
 from embodied_agent.robot.waypoint import WaypointManager  # noqa: E402
 from embodied_agent.speech.announcer import Announcer  # noqa: E402
@@ -71,6 +70,7 @@ from embodied_agent.vision.opencv.detection_service import DetectionService  # n
 from embodied_agent.vision.opencv.homography import HomographyModel  # noqa: E402
 from embodied_agent.vision.service import VisionService  # noqa: E402
 from embodied_agent.vision.vm_client import VmClient  # noqa: E402
+from robot_protocol.pose import RobotPose  # noqa: E402
 
 
 class _FakeCompensation:

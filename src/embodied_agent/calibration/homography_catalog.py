@@ -16,8 +16,8 @@ from uuid import uuid4
 import numpy as np
 
 from embodied_agent.atomic_io import write_json
-from embodied_agent.robot.pose import RobotPose, normalize_quaternion
 from embodied_agent.vision.opencv.homography import HomographyModel
+from robot_protocol.pose import RobotPose, normalize_quaternion
 
 CALIB_DIR = Path("runtime_config/calibration/homography")
 DEFAULT_LAYER = "default"

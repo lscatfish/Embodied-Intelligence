@@ -34,7 +34,7 @@ from embodied_agent.calibration.placement import (
     RigidCorrection,
     relative_correction,
 )
-from embodied_agent.robot.pose import RobotPose
+from robot_protocol.pose import RobotPose
 
 VERTICALITY_SCHEMA_VERSION = 1
 TOOL_TIP_SCHEMA_VERSION = 1

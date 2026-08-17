@@ -11,10 +11,10 @@ import pytest
 from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
 from embodied_agent.calibration.placement import PlacementCorrectionStore, PlacementSample, RigidCorrection
 from embodied_agent.motion.configuration import LegacyMotionProfiles, MotionActionId, MotionConfigurationRepository
-from embodied_agent.robot.pose import RobotPose
 from embodied_agent.runtime_config import RuntimeConfigError, prepare_runtime_config
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample
 from embodied_agent.vision.opencv.homography import HomographyModel
+from robot_protocol.pose import RobotPose
 
 
 def _legacy_profiles() -> LegacyMotionProfiles:

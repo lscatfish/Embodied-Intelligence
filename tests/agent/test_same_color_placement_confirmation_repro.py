@@ -10,10 +10,10 @@ from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityK
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
 from embodied_agent.motion.flows.task2 import Task2Motion
-from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.colors import ZH_TO_EN, to_zh
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.service import VisionService
+from robot_protocol.pose import RobotPose
 
 
 class _PlacementBackend:

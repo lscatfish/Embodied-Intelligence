@@ -7,7 +7,7 @@ import math
 import numpy as np
 import pytest
 
-from embodied_agent.robot.pose import RobotPose
+from robot_protocol.pose import RobotPose
 
 cv2 = pytest.importorskip("cv2")
 
@@ -225,7 +225,7 @@ class TestOpenCVDetectBackend:
 
     @pytest.mark.asyncio
     async def test_detect_with_evidence_uses_same_image(self, backend_with_identity_homography, tmp_path):
-        from embodied_agent.robot.pose import RobotPose
+        from robot_protocol.pose import RobotPose
 
         image_path = tmp_path / "00_evidence.jpeg"
         cv2.imwrite(str(image_path), make_red_block_image(center=(320, 240), size_px=60))
@@ -244,7 +244,7 @@ class TestOpenCVDetectBackend:
 
     @pytest.mark.asyncio
     async def test_detect_no_target_returns_empty(self, backend_with_identity_homography, tmp_path):
-        from embodied_agent.robot.pose import RobotPose
+        from robot_protocol.pose import RobotPose
 
         img = np.zeros((480, 640, 3), dtype=np.uint8)
         cv2.imwrite(str(tmp_path / "00_empty.jpeg"), img)

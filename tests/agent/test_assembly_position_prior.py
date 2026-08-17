@@ -23,7 +23,7 @@ from embodied_agent.agent.tasks.assembly_position_prior import (
     eligible_stations,
 )
 from embodied_agent.agent.workspace import WorkspaceObject
-from embodied_agent.robot.pose import RobotPose
+from robot_protocol.pose import RobotPose
 
 # 复用 test_agent_flow 的 Mock 群（tests/agent 目录入 sys.path）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
