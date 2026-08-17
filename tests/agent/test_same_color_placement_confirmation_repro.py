@@ -2,25 +2,18 @@
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import pytest
+from step_testkit import StepEnv, make_cancel
 
 from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
-from embodied_agent.agent.workspace import AssemblyWorkspace
+from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityKind
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
 from embodied_agent.motion.flows.task2 import Task2Motion
 from embodied_agent.robot.pose import RobotPose
-from embodied_agent.speech.announcer import Announcer
 from embodied_agent.vision.colors import ZH_TO_EN, to_zh
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.service import VisionService
-
-# 复用 test_assembly_step_order 的 FakeCompensation（tests/agent 目录入 sys.path）
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_assembly_step_order import FakeCompensation  # noqa: E402
 
 
 class _PlacementBackend:
@@ -78,41 +71,18 @@ class _Robot:
         pass
 
 
-class _Speech:
-    def __init__(self):
-        self.spoken: list[str] = []
-
-    async def speak(self, text):
-        self.spoken.append(text)
-
-    async def wait_for_tts_done(self):
-        pass
-
-
 class _Gui:
+    """GuiProtocol fake（issue #393）：TaskActivity 事件留痕。"""
+
     def __init__(self):
-        self.progress: list[tuple[int, int, str]] = []
+        self.activities: list[TaskActivity] = []
 
-    def push_progress(self, step, total, info):
-        self.progress.append((step, total, info))
+    def push_activity(self, activity):
+        self.activities.append(activity)
 
 
-class _Context:
-    def __init__(self, backend, *, robot=None, gui=None):
-        self.workspace = AssemblyWorkspace(FakeCompensation())
-        self.vision = VisionService(_Vm(), backend)
-        self.robot = robot or _Robot()
-        self.speech = _Speech()
-        self.announcer = Announcer(self.speech)  # 播报唯一入口（issue #340）
-        self.gui = gui
-        self.board_follow = None  # 板位姿跟随（issue #273）；未接线=无触发器
-        self.logs: list[tuple[str, str, str]] = []
-
-    def check_cancel(self):
-        pass
-
-    def log(self, module, action, message):
-        self.logs.append((module, action, message))
+def _env(backend, *, robot=None, gui=None) -> StepEnv:
+    return StepEnv(robot or _Robot(), VisionService(_Vm(), backend), gui=gui)
 
 
 def _motion(ctx) -> Task2Motion:
@@ -133,8 +103,8 @@ async def test_same_color_placement_is_completed_without_claiming_visual_confirm
     block_color, target_color, target_visible_after_placement
 ):
     """六色及英文输入均不依赖同色候选显隐，步骤完成但不伪称复测通过。"""
-    ctx = _Context(_PlacementBackend(target_visible_after_placement=target_visible_after_placement))
-    runner = AssemblyTaskRunner(ctx)
+    ctx = _env(_PlacementBackend(target_visible_after_placement=target_visible_after_placement))
+    runner = AssemblyTaskRunner(ctx, make_cancel())
 
     ok = await runner._execute_one(
         AssemblyTask(seq=1, block_color=block_color, target_color=target_color),
@@ -146,14 +116,14 @@ async def test_same_color_placement_is_completed_without_claiming_visual_confirm
     assert ctx.workspace.is_tray_occupied(to_zh(target_color))
     await ctx.announcer.wait_idle()  # 步首预告经 Announcer 异步播出
     assert not any("放置异常" in text for text in ctx.speech.spoken)
-    assert any("同色不可视觉判定" in message for _, _, message in ctx.logs)
+    assert any("同色不可视觉判定" in message for _, _, message in ctx.log_recorder.logs)
 
 
 @pytest.mark.asyncio
 async def test_different_color_placement_keeps_visual_success_flow():
     """异色托盘色消失时，维持既有复测成功语义。"""
-    ctx = _Context(_PlacementBackend(target_visible_after_placement=False))
-    runner = AssemblyTaskRunner(ctx)
+    ctx = _env(_PlacementBackend(target_visible_after_placement=False))
+    runner = AssemblyTaskRunner(ctx, make_cancel())
 
     ok = await runner._execute_one(
         AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx)
@@ -163,15 +133,15 @@ async def test_different_color_placement_keeps_visual_success_flow():
     assert ctx.workspace.is_tray_occupied("黄")
     await ctx.announcer.wait_idle()
     assert not any("放置异常" in text for text in ctx.speech.spoken)
-    assert any("复测通过" in message for _, _, message in ctx.logs)
+    assert any("复测通过" in message for _, _, message in ctx.log_recorder.logs)
 
 
 @pytest.mark.asyncio
 async def test_different_color_visible_tray_is_failed_and_protected():
     """异色托盘色仍可见时维持异常结论，同时保护目标位置不再触碰。"""
     gui = _Gui()
-    ctx = _Context(_PlacementBackend(target_visible_after_placement=True), gui=gui)
-    runner = AssemblyTaskRunner(ctx)
+    ctx = _env(_PlacementBackend(target_visible_after_placement=True), gui=gui)
+    runner = AssemblyTaskRunner(ctx, make_cancel())
 
     ok = await runner._execute_one(
         AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx)
@@ -179,21 +149,22 @@ async def test_different_color_visible_tray_is_failed_and_protected():
 
     assert ok is False
     assert ctx.workspace.is_tray_occupied("黄")
-    assert gui.progress == []
+    # 失败步只发 step_failed，不发 step_completed（旧 push_progress 语义收编，issue #393）
+    assert [a.kind for a in gui.activities] == [TaskActivityKind.STEP_STARTED, TaskActivityKind.STEP_FAILED]
     await ctx.announcer.wait_idle()
     assert any("放置异常" in text for text in ctx.speech.spoken)
-    assert any("复测异常" in message for _, _, message in ctx.logs)
-    assert not any("完成" in message for _, _, message in ctx.logs)
+    assert any("复测异常" in message for _, _, message in ctx.log_recorder.logs)
+    assert not any("完成" in message for _, _, message in ctx.log_recorder.logs)
 
 
 @pytest.mark.asyncio
 async def test_place_command_failure_does_not_mark_target_occupied():
     """机械臂放置命令失败时异常上浮，且不提前污染占用状态。"""
-    ctx = _Context(
+    ctx = _env(
         _PlacementBackend(target_visible_after_placement=False),
         robot=_Robot(fail_place=True),
     )
-    runner = AssemblyTaskRunner(ctx)
+    runner = AssemblyTaskRunner(ctx, make_cancel())
 
     with pytest.raises(RuntimeError, match="模拟放置失败"):
         await runner._execute_one(

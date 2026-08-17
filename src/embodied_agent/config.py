@@ -6,7 +6,8 @@ from pathlib import Path
 
 from pydantic_settings import BaseSettings
 
-from embodied_agent.atomic_io import write_text_atomic
+from embodied_agent.env_edit import update_env
+from embodied_agent.speech.endpoints import DEFAULT_SPEECH_ENDPOINTS
 
 # 配置面板分组渲染顺序（issue #227：标定/日志字面交换，标定垫底）。
 # 中文键即配置面板分组名，locale 翻译表 configPanel.groups.* 与设计文档须与之对齐。
@@ -34,7 +35,10 @@ class AppConfig(BaseSettings):
     robot_port: int = 8888
     vision_host: str = "192.168.1.151"
     vision_port: int = 8000
-    speech_url: str = "http://192.168.1.153:8765"
+    # issue #410 drift 修复：PC 端推理 = 本机服务，默认统一为 127.0.0.1
+    # （原默认 192.168.1.153 是历史残留，与 gui 旧硬编码 PC_SPEECH_URL 不一致）；
+    # 端点唯一权威定义见 speech/endpoints.py::SpeechEndpoints
+    speech_url: str = DEFAULT_SPEECH_ENDPOINTS.pc_url
     ai_base_url: str = "http://198.18.0.1:1234/v1"
     web_host: str = "0.0.0.0"
     web_port: int = 8080
@@ -106,29 +110,12 @@ class AppConfig(BaseSettings):
         """将当前配置写回 .env（原子持久化，issue #309）。
 
         只更新本类字段对应的行，原样保留未知行与注释（如 AUBO_SPEECH_* 语音
-        子系统配置），不再全量重写文件。临时文件 + fsync + replace，断电/崩溃
-        不留半截文件。
+        子系统配置），不再全量重写文件。编辑与原子落盘委托共享函数
+        `env_edit.update_env`（issue #373），断电/崩溃不留半截文件。
         """
-        path = Path(path)
+        # 值格式化（str(模型值)）是调用方职责，键统一大写以保持追加段的历史写法
         known = {key.upper(): str(value) for key, value in self.model_dump().items()}
-        lines: list[str] = []
-        written: set[str] = set()
-        if path.exists():
-            for line in path.read_text(encoding="utf-8").splitlines():
-                stripped = line.strip()
-                key = None
-                if "=" in line and not stripped.startswith("#"):
-                    candidate = line.split("=", 1)[0].strip().upper()
-                    if candidate in known:
-                        key = candidate
-                if key is not None:
-                    lines.append(f"{key}={known[key]}")
-                    written.add(key)
-                else:
-                    lines.append(line)
-        # 文件里还没有的字段追加到末尾
-        lines.extend(f"{key}={value}" for key, value in known.items() if key not in written)
-        write_text_atomic(path, "\n".join(lines) + "\n")
+        update_env(Path(path), known)
 
     def to_groups(self) -> dict[str, dict]:
         """按分组返回配置（供 GUI 渲染）。

@@ -14,14 +14,19 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from embodied_agent.agent.context import AgentContext
 from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.colors import ZH_TO_EN, to_zh
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
+
+if TYPE_CHECKING:
+    from embodied_agent.agent.context import CancellationGuard
+    from embodied_agent.agent.workspace import AssemblyWorkspace
+    from embodied_agent.robot.service import RobotService
+    from embodied_agent.vision.service import VisionService
 
 
 @dataclass(frozen=True)
@@ -59,22 +64,35 @@ _STATION_DEDUP_M = 0.02
 def eligible_stations(
     stations: Iterable[MappingStation],
     waypoint_pose: Callable[[str], RobotPose | None],
+    *,
+    detects: Literal["block", "tray"] | None = None,
+    on_skip: Callable[[MappingStation, str], None] | None = None,
 ) -> tuple[list[MappingStation], list[tuple[MappingStation, str]]]:
-    """过滤无效/重复站位,返回 (有效站位, [(跳过站位, 原因)])。
+    """过滤站位,返回 (有效站位, [(跳过站位, 原因)])。
 
-    未示教占位(位姿缺失或四元数范数无效)跳过;20mm 内与已保留站位重复去重。
-    建图与视觉搜索共用同一份过滤纪律(issue #341)。
+    ``detects`` 限定检测类别(None 不过滤);未示教占位(位姿缺失或四元数范数无效)
+    跳过;20mm 内与已保留站位重复去重。``on_skip`` 注入跳过日志回调(纯函数保持
+    可纯测,不直接依赖 ctx;跳过项同时经返回值暴露)。建图与视觉搜索共用同一份
+    过滤纪律(issue #341,收编 detects 过滤与跳过日志见 issue #394)。
     """
     eligible: list[MappingStation] = []
     skipped: list[tuple[MappingStation, str]] = []
     visited: list[RobotPose] = []
     for station in stations:
+        if detects is not None and station.detects != detects:
+            continue
         target = waypoint_pose(station.waypoint)
         if target is None or _quat_norm(target) < 0.5:
-            skipped.append((station, "位姿无效(未示教占位)"))
+            reason = "位姿无效(未示教占位)"
+            skipped.append((station, reason))
+            if on_skip is not None:
+                on_skip(station, reason)
             continue
         if any(_pose_distance(target, previous) < _STATION_DEDUP_M for previous in visited):
-            skipped.append((station, "与已保留站位重复,去重"))
+            reason = "与已保留站位重复,去重"
+            skipped.append((station, reason))
+            if on_skip is not None:
+                on_skip(station, reason)
             continue
         eligible.append(station)
         visited.append(target)
@@ -90,10 +108,24 @@ def _quat_norm(pose: RobotPose) -> float:
 
 
 class AssemblyPositionPriorBuilder:
-    """建立槽位 constellation 建档;唯一公开入口是 ``build``。"""
+    """建立槽位 constellation 建档;唯一公开入口是 ``build``。
 
-    def __init__(self, ctx: AgentContext):
-        self._ctx = ctx
+    依赖经构造期显式注入（issue #429）：robot/vision/workspace/log/cancel。
+    """
+
+    def __init__(
+        self,
+        robot: RobotService,
+        vision: VisionService,
+        workspace: AssemblyWorkspace,
+        log: Callable[[str, str, str], None],
+        cancel: CancellationGuard,
+    ):
+        self._robot = robot
+        self._vision = vision
+        self._workspace = workspace
+        self._log = log
+        self._cancel = cancel
 
     async def build(
         self,
@@ -109,23 +141,28 @@ class AssemblyPositionPriorBuilder:
         DEFAULT_TRAY_MAPPING_STATION(测试可注入其他示教站位)。没有可靠观测的
         颜色不写入,不阻断后续正式检测。
         """
-        ctx = self._ctx
         tray_colors = {to_zh(task.target_color) for task in tasks} if tasks else set(ZH_TO_EN)
         if stations is None:
             station: MappingStation | None = DEFAULT_TRAY_MAPPING_STATION
         else:
-            # 注入站位过同一份过滤纪律（#187 零四元数拒往底线，防走 (0,0,0) 撞基座）
-            eligible, skipped = eligible_stations(stations, ctx.robot.waypoint_pose)
-            for skipped_station, reason in skipped:
-                ctx.log("agent", "mapping_skip_station", f"站位 {skipped_station.waypoint} {reason},跳过")
-            station = _first_tray_station(eligible)
+            # 注入站位过同一份过滤纪律（#187 零四元数拒往底线，防走 (0,0,0) 撞基座）；
+            # 只取槽侧站位,首个有效者即建档站位
+            eligible, _skipped = eligible_stations(
+                stations,
+                self._robot.waypoint_pose,
+                detects="tray",
+                on_skip=lambda skipped_station, reason: self._log(
+                    "agent", "mapping_skip_station", f"站位 {skipped_station.waypoint} {reason},跳过"
+                ),
+            )
+            station = eligible[0] if eligible else None
         if station is None:
-            ctx.log("agent", "mapping_skip_invalid", "站位清单中没有槽侧建档站位,跳过建档")
+            self._log("agent", "mapping_skip_invalid", "站位清单中没有槽侧建档站位,跳过建档")
             return
         owner = station.calibration_owner
-        eligible_colors = ctx.vision.position_prior_colors({owner: tray_colors})[owner]
+        eligible_colors = self._vision.position_prior_colors({owner: tray_colors})[owner]
         for color in [candidate for candidate in ZH_TO_EN if candidate in tray_colors - eligible_colors]:
-            ctx.log(
+            self._log(
                 "agent",
                 "mapping_skip_uncalibrated_color",
                 f"观察位 {owner} 的 {color} 缺少颜色标定经验,跳过位置建档",
@@ -133,28 +170,24 @@ class AssemblyPositionPriorBuilder:
         colors = [color for color in ZH_TO_EN if color in eligible_colors]
         if not colors:
             return
-        ctx.log("agent", "mapping_start", f"开始槽位建档(站位 {station.waypoint})")
+        self._log("agent", "mapping_start", f"开始槽位建档(站位 {station.waypoint})")
         await self._goto_obs(station.waypoint, motion=motion)
-        ctx.check_cancel()
-        pose = await ctx.robot.get_pose()
-        ctx.check_cancel()
-        with image_stage_scope(ctx.vision, TaskImageStage("tray_mapping")):
-            found = await ctx.vision.detect_trays_multi(colors, pose, waypoint=owner)
+        self._cancel.checkpoint()
+        pose = await self._robot.get_pose()
+        self._cancel.checkpoint()
+        with image_stage_scope(self._vision, TaskImageStage("tray_mapping")):
+            found = await self._vision.detect_trays_multi(colors, pose, waypoint=owner)
         for color in colors:
             objects = found.get(color) or []
             if not objects:
                 continue
-            ctx.workspace.record_mapping(
+            self._workspace.record_mapping(
                 WorkspaceObject.tray(color),
-                ctx.vision.base_position(objects[0]),
+                self._vision.base_position(objects[0]),
                 frame_angle_deg=objects[0].angle,
             )
-        ctx.log("agent", "mapping_done", f"建档完成,{ctx.workspace.mapped_count()} 个基准位置")
+        self._log("agent", "mapping_done", f"建档完成,{self._workspace.mapped_count()} 个基准位置")
 
     @staticmethod
     async def _goto_obs(waypoint: str, *, motion) -> None:
         await motion.sample_target_prior(waypoint)
-
-
-def _first_tray_station(stations: Iterable[MappingStation]) -> MappingStation | None:
-    return next((station for station in stations if station.detects == "tray"), None)

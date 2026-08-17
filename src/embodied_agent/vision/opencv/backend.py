@@ -9,7 +9,6 @@ from pathlib import Path
 import cv2
 
 from embodied_agent.calibration.homography_catalog import (
-    CALIB_DIR,
     PURPOSE_LABELS,
     PURPOSE_TRAY_BLOCK_TOP,
     CatalogView,
@@ -18,8 +17,7 @@ from embodied_agent.calibration.homography_catalog import (
     LayerNotFoundError,
     StoredLayer,
 )
-from embodied_agent.calibration.placement import quaternion_angle_deg
-from embodied_agent.robot.pose import RobotPose
+from embodied_agent.robot.pose import RobotPose, quaternion_angle_deg
 from embodied_agent.vision.colors import to_en
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
@@ -80,20 +78,21 @@ class OpenCVDetectBackend:
 
     def __init__(
         self,
+        catalog: HomographyCatalog,
         calibrations: CatalogView | None = None,
         image_dir: str = "./data/images",
         detector: ColorDetector | None = None,
         vm_client=None,
-        base_dir: Path | str = CALIB_DIR,
         color_profiles: ColorProfileStore | None = None,
         detection: DetectionService | None = None,
-        catalog: HomographyCatalog | None = None,
         capture_observer=None,
     ):
+        # 标定层目录一律注入（issue #401 实例归一）：生产为 cli 组合根唯一实例，
+        # 本后端不再自建 catalog，热更新由目录订阅机制在组合根驱动。
+        self._catalog = catalog
         self._calibrations = {view.waypoint: view for view in calibrations.waypoints} if calibrations else {}
         self._image_dir = image_dir
         self._vm_client = vm_client  # VmClient | None（用于 CAPTURE 拍照）
-        self._catalog = catalog or HomographyCatalog(base_dir)
         # 像素级检测统一委托 DetectionService（issue #94：策略显式化）。
         # 未注入时按 detector/color_profiles 参数现场组合（测试与独立用法保持兼容）。
         self._detection = detection or DetectionService(detector=detector, color_profiles=color_profiles)
@@ -116,24 +115,25 @@ class OpenCVDetectBackend:
     @classmethod
     def load_all(
         cls,
-        base_dir: Path | str = CALIB_DIR,
+        catalog: HomographyCatalog,
         image_dir: str = "./data/images",
         detector: ColorDetector | None = None,
         vm_client=None,
         color_profiles: ColorProfileStore | None = None,
         detection: DetectionService | None = None,
     ) -> OpenCVDetectBackend:
-        """扫描标定目录，加载全部观察位的全部层（cli 启动与热更新共用同一套加载逻辑）。"""
-        catalog = HomographyCatalog(base_dir)
+        """扫描标定目录，加载全部观察位的全部层（cli 启动与热更新共用同一套加载逻辑）。
+
+        catalog 一律注入（issue #401）：与组合根唯一实例共享，启动快照来自同一目录视图。
+        """
         return cls(
+            catalog,
             calibrations=catalog.inventory(),
             image_dir=image_dir,
             detector=detector,
             vm_client=vm_client,
-            base_dir=base_dir,
             color_profiles=color_profiles,
             detection=detection,
-            catalog=catalog,
         )
 
     def reload(self, waypoint: str) -> None:

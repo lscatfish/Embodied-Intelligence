@@ -18,11 +18,12 @@
 | `data/` | 测试数据集（issue141 照片、pack2_task1/pack4_task2 管线测试集、kws_samples 唤醒词样本） |
 | `debug/` | 调试路由（机械臂调试接口） |
 | `e2e/` | 端到端冒烟（装配流程） |
-| `replay/` | 回放式测试管线：实测数据解析器（tools/replay_parser）的快照→时间线接缝测试 |
+| `replay/` | 回放式测试管线：实测数据集（pack4）完整性装载与全栈回放冒烟测试（timeline.json 为入库事实源，解析器工具已删除） |
 
 ## 约定
 
 - 新增测试文件放入对应功能目录，不要放在 tests/ 根目录。
+- `tests/agent/step_testkit.py` 是 agent step 级共享测试工具：生产深模块窄构造工厂（`make_follower`/`make_searcher`/`make_executor`/`make_prior_builder`）+ 记录型 I/O 替身。命名用 `step_testkit` 而非 `conftest`，避免被根 `tests/conftest.py` 同名遮蔽；agent 测试装配深模块一律复用这些工厂，不再各自复刻。
 - 目录名不得与 Python 标准库重名（如 logging → infra）。
 - 需要真实模型文件的集成测试会自动跳过，无需 GPU 即可跑单元测试。
 - 真实 LLM 用例（`lm_studio_online` fixture）跨 xdist worker 互斥串行（issue #365，filelock 文件锁，锁文件在 `.pytest_cache/`）：本地 2B 模型被并发打会 400 terminated；OS 级锁随进程释放，worker 崩溃不留 stale 锁；离线 skip 路径不触锁，零成本。

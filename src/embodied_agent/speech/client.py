@@ -16,6 +16,8 @@ import websockets
 
 from embodied_agent.logging_utils import logged
 from embodied_agent.net.http import new_async_client
+from embodied_agent.speech.backoff import Backoff
+from embodied_agent.speech.endpoints import DEFAULT_SPEECH_ENDPOINTS
 
 _log = logging.getLogger(__name__)
 
@@ -27,7 +29,12 @@ class SpeechClient:
     断线后会自动重连，语音服务为可选模块。
     """
 
-    def __init__(self, base_url: str = "http://127.0.0.1:8765", assets_dir: str = "./assets/speech", logger=None):
+    def __init__(
+        self,
+        base_url: str = DEFAULT_SPEECH_ENDPOINTS.pc_url,
+        assets_dir: str = "./assets/speech",
+        logger=None,
+    ):
         # 兼容裸主机写法："localhost:8765" → 自动补 http://
         if "://" not in base_url:
             base_url = "http://" + base_url
@@ -245,18 +252,18 @@ class SpeechClient:
             self._ws = None
 
     async def _reconnect_loop(self) -> None:
-        """断线后自动重连，指数退避，无限重试。"""
-        backoff = 1.0
+        """断线后自动重连，指数退避（Backoff），无限重试。"""
+        backoff = Backoff()
         while not self._stop_event.is_set():
             if not self._connected:
                 if await self._connect_once():
-                    backoff = 1.0
+                    backoff.reset()
                 else:
                     try:
-                        await asyncio.wait_for(self._stop_event.wait(), timeout=backoff)
+                        await asyncio.wait_for(self._stop_event.wait(), timeout=backoff.current)
                     except asyncio.TimeoutError:
                         pass
-                    backoff = min(backoff * 2, 10.0)
+                    backoff.bump()
                     continue
             # 已连接时等待停止事件，避免空转；断线时 _listen 会设置 _connected=False
             try:

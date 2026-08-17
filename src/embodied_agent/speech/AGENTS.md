@@ -11,6 +11,8 @@
 - `bridge.py` — BridgeConnection（PC 侧）：WS 生命周期 + PCM 16KB 分片发送（5s 超时 × 3 次重发）+ 播放 seq 追踪
 - `protocol.py` — WS/HTTP 消息模型（pydantic）：BridgeHello / PlaybackControl / AgentEvent / Asr·Tts 请求响应
 - `config.py` — SpeechConfig：环境变量配置，前缀 `AUBO_SPEECH_`；模型根目录 `speech_models/`
+- `endpoints.py` — `SpeechEndpoints` 值对象（issue #410）：HTTP 语音服务端点（`port` / `pc_url` / `box_url(ip)` / `url_for_location`）的唯一权威定义；端口数字单源自 `SpeechConfig.pc_http_port` 默认值，PC 主机地址单源自本模块。9000 WS / 8081 日志 ingest / 部署模板占位值是不同概念，不在此
+- `health_probe.py` — `/health` 就绪探针唯一实现（issue #410）：`probe_speech_health`（async）/ `probe_speech_health_sync`，统一解析 `{ready, checks}` 并产出结构化 `SpeechHealth`（reachable/ready/msg/明细）；msg 措辞按场景预设（`WORDING_*`，前端直接展示，措辞不变）；health.py、speech_service、切换探测、部署验证四处调用点各传各的超时/重试
 - `audio_io.py` — sounddevice 采集/播放封装（AudioIO / CaptureAudioIO）
 - `session.py` — RealtimeSession：PCM 流经 VAD 切分为语音段
 - `vad.py` — SileroVAD 封装（ONNX Runtime）
@@ -24,11 +26,11 @@
 
 - **改代码必须同步部署包**：盒子实际跑的是自包含包，不是本目录。改动以下任一文件必须同步对应部署包同名文件（铺平拷贝，import 从 `embodied_agent.speech.xxx` 改为裸 `xxx`），并在 `docs/devlog/` 记一笔：
   - `deploy/linux/bridge_dist/`（PC 端推理的音频桥）：同步 `eai_bridge.py` / `audio_io.py` / `config.py` / `protocol.py`；
-  - `deploy/linux/speech_dist/`（盒子端推理的完整语音服务）：同步 `pc_service.py` / `config.py` / `protocol.py` / `session.py` / `vad.py` / `audio_io.py` / `engines/*.py`（其 `box_service.py`、`playback.py`、`log_push.py` 为盒子端专有，无 src 对应文件）。
+  - `deploy/linux/speech_dist/`（盒子端推理的完整语音服务）：同步 `pc_service.py` / `config.py` / `protocol.py` / `session.py` / `vad.py` / `audio_io.py` / `engines/*.py`（`box_service.py`、`playback.py` 为盒子端专有，无 src 对应文件；`log_push.py` 是 `eai_bridge.py::_WsLogPushSink` 的同源铺平拷贝——仅 source 字段不同，退避参数须与 `backoff.py::Backoff` 默认值人工对齐，issue #420）。
 - **KWS 配置与模型文件单一来源**：`AUBO_SPEECH_KWS_PRECISION`（`fp32` / `int8`，默认 `fp32`）控制 sherpa-onnx KWS 使用 fp32 还是 `.int8.onnx` 量化模型。KWS 模型目录名、模型文件名、就绪检查口径以 `src/embodied_agent/speech/engines/kws_wakeup.py` 中的 `KWS_MODEL_DIR_NAME`、`kws_model_files(precision)`、`kws_required_files(precision)`、`kws_model_ready(...)` 为唯一来源；`deploy/linux/speech_dist/engines/kws_wakeup.py` 是其铺平拷贝，须随上述同步纪律同步更新。
 - **固定播报素材路径**：`SpeechPipeline` 收到 `__file__:` 请求时，先兼容服务端可直接访问的原路径；原路径不存在时，把 Windows/Unix 路径统一取文件名并映射到本服务的 `SpeechConfig.assets_dir`。PC 默认 `assets/speech/`，盒端默认 `~/MyProj/speech_models/speech/`（由既有模型 manifest 增量同步），禁止把 PC 路径直接当盒端文件系统路径。
 - **同步后部署**：用 `python deploy/linux/remote_deploy.py <user>@<box-ip> deploy` 一键重推（或手动 `scp -r deploy/linux/bridge_dist`），详见 `deploy/linux/README.md`；盒子无外网，`setup.sh` 自动走 PC 18080 代理装依赖。
-- **端口约定**（`AUBO_SPEECH_` 前缀，bridge_dist/.env 由 PC 编辑后随部署下发）：PC WS 9000 / HTTP 8765 / 日志 ingest 8081；`BRIDGE_TARGET_HOST` 为 PC IP，部署时自动 patch。
+- **端口约定**（`AUBO_SPEECH_` 前缀，bridge_dist/.env 由 PC 编辑后随部署下发）：PC WS 9000 / HTTP 8765 / 日志 ingest 8081；`BRIDGE_TARGET_HOST` 为 PC IP，部署时自动 patch。HTTP 8765 的唯一字面来源是 `SpeechConfig.pc_http_port` 默认值，客户端侧 URL 一律经 `endpoints.py::SpeechEndpoints` 派生（issue #410），不再各自硬编码。
 
 ## 注意事项
 

@@ -14,22 +14,31 @@ from embodied_agent.calibration.compensation import (
     SharedYawEstimator,
     ToolPushCorrection,
     apply_world_compensation,
-    wrap_yaw_deviation_deg,
 )
 from embodied_agent.calibration.compensation_session import (
+    CompensationSample,
+    CompensationSession,
     CompensationSessionError,
     CompensationStage,
     PlacementCompensationService,
+    PlacementDeviation,
+    build_session_view,
     render_session_report,
 )
 from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
-from embodied_agent.calibration.placement import _quaternion_multiply, _rotate_vector, quaternion_angle_deg
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.placement_composition import (
     PlacementCorrectionStack,
     compose_place_pose,
 )
-from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
+from embodied_agent.robot.pose import (
+    RobotPose,
+    quaternion_angle_deg,
+    quaternion_multiply,
+    rotate_vector,
+    rpy_to_quaternion,
+    wrap_yaw_deviation_deg,
+)
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import DISAMBIGUATE_THRESHOLD_M, PlacementMeasurement
 
@@ -52,7 +61,7 @@ BLOCK_ANGLE = 1.0
 
 def _world_heading_deg(pose: RobotPose) -> float:
     """从最终法兰位姿观测工具 x 轴在世界 XY 平面的朝向。"""
-    axis = _rotate_vector(pose.quaternion, (1.0, 0.0, 0.0))
+    axis = rotate_vector(pose.quaternion, (1.0, 0.0, 0.0))
     return math.degrees(math.atan2(axis[1], axis[0]))
 
 
@@ -441,10 +450,10 @@ class TestLearnSession:
     async def test_sample_records_tray_angle_and_transport_rotation(self, harness):
         """样本落盘：框角（学习参考）+ 搬运旋转（诊断）双通道（issue #268）。"""
         await harness.service.start(**_start_kwargs(rounds=1))
-        sample = next(s for s in harness.service._samples if s["status"] == "ok")
-        assert sample["tray_angle_deg"] == pytest.approx(TRAY_ANGLE)
-        assert sample["deviation"]["yaw_err_deg"] == pytest.approx(BLOCK_ANGLE + EXEC_ROTATION_DEG - TRAY_ANGLE)
-        assert sample["deviation"]["transport_rotation_deg"] == pytest.approx(EXEC_ROTATION_DEG)
+        sample = next(s for s in harness.service._session.samples if s.status == "ok")
+        assert sample.tray_angle_deg == pytest.approx(TRAY_ANGLE)
+        assert sample.deviation.yaw_err_deg == pytest.approx(BLOCK_ANGLE + EXEC_ROTATION_DEG - TRAY_ANGLE)
+        assert sample.deviation.transport_rotation_deg == pytest.approx(EXEC_ROTATION_DEG)
 
     @pytest.mark.asyncio
     async def test_learning_heading_uses_executed_not_commanded_pose(self, tmp_path, config):
@@ -467,20 +476,18 @@ class TestLearnSession:
 
         await service.start(**_start_kwargs(rounds=1))
 
-        for sample in (s for s in service._samples if s["status"] == "ok"):
+        for sample in (s for s in service._session.samples if s.status == "ok"):
             executed_pose = RobotPose(
-                **{name: sample["executed"]["pose"][name] for name in ("x", "y", "z", "qw", "qx", "qy", "qz")}
+                **{name: getattr(sample.executed.pose, name) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")}
             )
             # 执行位姿 = 命令位姿叠加注入的跟踪差（世界系左乘 Rz(1.5°)）
-            commanded_q = tuple(sample["commanded"]["pose"][k] for k in ("qw", "qx", "qy", "qz"))
-            expected_q = _quaternion_multiply(rpy_to_quaternion(0.0, 0.0, math.radians(1.5)), commanded_q)
+            commanded_q = sample.commanded.pose.quaternion
+            expected_q = quaternion_multiply(rpy_to_quaternion(0.0, 0.0, math.radians(1.5)), commanded_q)
             assert quaternion_angle_deg(executed_pose.quaternion, expected_q) == pytest.approx(0.0, abs=1e-9)
             # 入账朝向必须等于实测位姿的朝向，不是命令位姿的
-            assert sample["tool_push_increment"]["heading_deg"] == pytest.approx(
-                _world_heading_deg(executed_pose), abs=1e-9
-            )
-            assert sample["yaw_chain"]["executed_place_yaw_deg"] != pytest.approx(
-                sample["yaw_chain"]["commanded_place_yaw_deg"], abs=1e-3
+            assert sample.tool_push_increment.heading_deg == pytest.approx(_world_heading_deg(executed_pose), abs=1e-9)
+            assert sample.yaw_chain.executed_place_yaw_deg != pytest.approx(
+                sample.yaw_chain.commanded_place_yaw_deg, abs=1e-3
             )
 
     @pytest.mark.asyncio
@@ -521,19 +528,19 @@ class TestLearnSession:
 
             view = await service.start(**_start_kwargs(rounds=1))
             assert view["stage"] == CompensationStage.COMPLETE.value
-            assert {sample["tray_color"] for sample in service._samples} == {"RED", "YELLOW"}
+            assert {sample.tray_color for sample in service._session.samples} == {"RED", "YELLOW"}
             expected_heading = _world_heading_deg(CAPTURE) + wrap_yaw_deviation_deg(board_rotation_deg)
-            assert {round(sample["tool_push_increment"]["heading_deg"], 9) for sample in service._samples} == {
+            assert {round(sample.tool_push_increment.heading_deg, 9) for sample in service._session.samples} == {
                 round(expected_heading, 9)
             }
             if index == 0:
-                assert service._samples[0]["deviation"]["magnitude_mm"] == pytest.approx(
+                assert service._session.samples[0].deviation.magnitude_mm == pytest.approx(
                     physical_tool_bias.magnitude_m() * 1000.0
                 )
-                residual_samples = service._samples[1:]
+                residual_samples = service._session.samples[1:]
             else:
-                residual_samples = service._samples
-            assert all(sample["deviation"]["magnitude_mm"] < 1e-9 for sample in residual_samples)
+                residual_samples = service._session.samples
+            assert all(sample.deviation.magnitude_mm < 1e-9 for sample in residual_samples)
             learned = service.refresh_state().tool_push_estimator.correction
             assert (learned.forward_m, learned.left_m) == pytest.approx(
                 (expected_tool_correction.forward_m, expected_tool_correction.left_m), abs=1e-12
@@ -566,8 +573,8 @@ class TestLearnSession:
             experience["tool_push_mm"]["forward_mm"], experience["tool_push_mm"]["left_mm"]
         ) == pytest.approx(2.0, abs=0.1)  # XY 照学
         assert experience["learned_yaw_deg"] == pytest.approx(0.0, abs=1e-9)  # yaw 未学
-        sample = next(s for s in service._samples if s["status"] == "ok")
-        assert sample["yaw_status"] == "skipped_outlier"
+        sample = next(s for s in service._session.samples if s.status == "ok")
+        assert sample.yaw_status == "skipped_outlier"
 
     @pytest.mark.asyncio
     async def test_confirm_reset_completes_and_writes_report(self, harness):
@@ -659,10 +666,10 @@ class TestFailureHandling:
         view = await service.start(**_start_kwargs(rounds=1))
         assert view["stage"] == CompensationStage.COMPLETE.value
         assert view["sample_count"] == 2  # RED 复检失败也计入样本（failed），YELLOW 正常
-        samples = service._samples
-        failed = next(sample for sample in samples if sample["block_color"] == "RED")
-        assert failed["status"] == "failed"
-        assert failed["fail_code"] == "recheck_missed"
+        samples = service._session.samples
+        failed = next(sample for sample in samples if sample.block_color == "RED")
+        assert failed.status == "failed"
+        assert failed.fail_code == "recheck_missed"
 
     @pytest.mark.asyncio
     async def test_recheck_out_of_tolerance_records_failed_sample(self, tmp_path, config):
@@ -671,10 +678,10 @@ class TestFailureHandling:
         harness = _make_service(tmp_path, config, vision=vision)
         view = await harness.service.start(**_start_kwargs(rounds=1))
         assert view["stage"] == CompensationStage.COMPLETE.value
-        failed = [sample for sample in harness.service._samples if sample["status"] == "failed"]
+        failed = [sample for sample in harness.service._session.samples if sample.status == "failed"]
         assert len(failed) == 2
-        assert all(sample["fail_code"] == "recheck_missed" for sample in failed)
-        assert "落点偏离" in failed[0]["fail_reason"]
+        assert all(sample.fail_code == "recheck_missed" for sample in failed)
+        assert "落点偏离" in failed[0].fail_reason
 
     @pytest.mark.asyncio
     async def test_recheck_evidence_missing_fails_sample(self, tmp_path, config):
@@ -683,9 +690,9 @@ class TestFailureHandling:
         harness = _make_service(tmp_path, config, vision=vision)
         view = await harness.service.start(**_start_kwargs(rounds=1))
         assert view["stage"] == CompensationStage.COMPLETE.value
-        failed = [sample for sample in harness.service._samples if sample["status"] == "failed"]
+        failed = [sample for sample in harness.service._session.samples if sample.status == "failed"]
         assert len(failed) == 2
-        assert all(sample["fail_code"] == "recheck_evidence_missing" for sample in failed)
+        assert all(sample.fail_code == "recheck_evidence_missing" for sample in failed)
 
     @pytest.mark.asyncio
     async def test_precheck_rejects_vm_backend(self, tmp_path, monkeypatch):
@@ -799,28 +806,34 @@ class TestBoardFollowProvider:
 class TestReportRendering:
     def test_report_lists_failed_and_ok_samples(self):
         samples = [
-            {
-                "round": 1,
-                "block_color": "RED",
-                "tray_color": "BLUE",
-                "mode": "verify",
-                "status": "failed",
-                "fail_reason": "复检消歧失败",
-            },
-            {
-                "round": 1,
-                "block_color": "GREEN",
-                "tray_color": "YELLOW",
-                "mode": "verify",
-                "status": "ok",
-                "deviation": {
-                    "dx_mm": 0.2,
-                    "dy_mm": -0.1,
-                    "magnitude_mm": 0.224,
-                    "yaw_err_deg": 0.3,
-                    "transport_rotation_deg": 0.4,
-                },
-            },
+            CompensationSample(
+                round=1,
+                block_color="RED",
+                tray_color="BLUE",
+                tray_key="T_BLUE",
+                mode="verify",
+                status="failed",
+                timestamp="2026-08-01T10:00:01",
+                fail_reason="复检消歧失败",
+                accepted=False,
+            ),
+            CompensationSample(
+                round=1,
+                block_color="GREEN",
+                tray_color="YELLOW",
+                tray_key="T_YELLOW",
+                mode="verify",
+                status="ok",
+                timestamp="2026-08-01T10:00:02",
+                deviation=PlacementDeviation(
+                    dx_mm=0.2,
+                    dy_mm=-0.1,
+                    magnitude_mm=0.224,
+                    yaw_err_deg=0.3,
+                    transport_rotation_deg=0.4,
+                ),
+                accepted=False,
+            ),
         ]
         report = render_session_report(
             samples, meta={"mode": "verify", "rounds": 1, "round_mappings": [], "verify_verdict": None}
@@ -845,22 +858,24 @@ class TestGripAngleRegression:
             dx = 0.5 + v[0] * math.cos(rad) + v[1] * math.sin(rad)
             dy = -0.4 - v[0] * math.sin(rad) + v[1] * math.cos(rad)
             samples.append(
-                {
-                    "round": 1,
-                    "block_color": "RED",
-                    "tray_color": "BLUE",
-                    "mode": "learn",
-                    "status": "ok",
-                    "accepted": True,
-                    "pick_angle_deg": theta,
-                    "deviation": {
-                        "dx_mm": dx,
-                        "dy_mm": dy,
-                        "magnitude_mm": math.hypot(dx, dy),
-                        "yaw_err_deg": 0.0,
-                        "transport_rotation_deg": 0.0,
-                    },
-                }
+                CompensationSample(
+                    round=1,
+                    block_color="RED",
+                    tray_color="BLUE",
+                    tray_key="T_BLUE",
+                    mode="learn",
+                    status="ok",
+                    timestamp="2026-08-01T10:00:00",
+                    accepted=True,
+                    pick_angle_deg=theta,
+                    deviation=PlacementDeviation(
+                        dx_mm=dx,
+                        dy_mm=dy,
+                        magnitude_mm=math.hypot(dx, dy),
+                        yaw_err_deg=0.0,
+                        transport_rotation_deg=0.0,
+                    ),
+                )
             )
         return samples
 
@@ -907,7 +922,7 @@ class TestSessionBoardFollow:
         view = await harness.service.confirm_reset()  # 轮 2：守卫触发 → 自动跟随续学
 
         assert view["stage"] == CompensationStage.COMPLETE.value
-        assert [s for s in harness.service._samples if s["status"] == "failed"] == []
+        assert [s for s in harness.service._session.samples if s.status == "failed"] == []
         # 补偿经验的板位姿事实已更新：锚点平移到新位置，累计转角不变
         state = harness.service.refresh_state()
         assert state.board_anchor is not None
@@ -933,7 +948,7 @@ class TestSessionBoardFollow:
 
         # 开局建档：三槽锚点与守卫基准在 start 内就位
         assert view["stage"] == CompensationStage.WAITING_RESET.value
-        assert [s for s in service._samples if s["status"] == "failed"] == []
+        assert [s for s in service._session.samples if s.status == "failed"] == []
         state = service.refresh_state()
         assert state.board_anchor is not None
         assert state.board_anchor["T_RED"].x_m == pytest.approx(TRAY_XY["RED"][0] + 0.05, abs=0.005)
@@ -948,9 +963,9 @@ class TestSessionBoardFollow:
         vision.not_found = True
         await harness.service.confirm_reset()
 
-        failed = [s for s in harness.service._samples if s["round"] == 2 and s["status"] == "failed"]
+        failed = [s for s in harness.service._session.samples if s.round == 2 and s.status == "failed"]
         assert len(failed) == 3
-        assert all(s["fail_code"] == "tray_not_found" for s in failed)
+        assert all(s.fail_code == "tray_not_found" for s in failed)
 
     @pytest.mark.asyncio
     async def test_ambiguity_adjudicated_by_board_geometry_after_follow(self, tmp_path, config):
@@ -962,7 +977,7 @@ class TestSessionBoardFollow:
         view = await harness.service.confirm_reset()
 
         assert view["stage"] == CompensationStage.COMPLETE.value
-        assert [s for s in harness.service._samples if s["round"] == 2 and s["status"] == "failed"] == []
+        assert [s for s in harness.service._session.samples if s.round == 2 and s.status == "failed"] == []
 
     @pytest.mark.asyncio
     async def test_session_observation_uses_placed_block_centers(self, tmp_path, config):
@@ -972,8 +987,8 @@ class TestSessionBoardFollow:
         service = harness.service
         service._session.block_colors = ["RED"]
         service._session.tray_colors = ["GREEN"]
-        service._session_placed_map = {"RED": "T_GREEN"}  # 红块坐绿槽（GREEN 不在 fake 槽位表 → 槽缺测）
-        service._anchor_slots = {"T_GREEN": SlotObservation(x_m=0.60, y_m=0.10, frame_angle_deg=TRAY_ANGLE)}
+        service._session.session_placed_map = {"RED": "T_GREEN"}  # 红块坐绿槽（GREEN 不在 fake 槽位表 → 槽缺测）
+        service._session.anchor_slots = {"T_GREEN": SlotObservation(x_m=0.60, y_m=0.10, frame_angle_deg=TRAY_ANGLE)}
 
         observed = await service._observe_board_in_session()
 
@@ -1055,10 +1070,10 @@ class TestSessionGuards:
         harness = _make_service(tmp_path, config, vision=vision)
         view = await harness.service.start(**_start_kwargs(rounds=1))
         assert view["stage"] == CompensationStage.COMPLETE.value
-        failed = [sample for sample in harness.service._samples if sample["status"] == "failed"]
+        failed = [sample for sample in harness.service._session.samples if sample.status == "failed"]
         assert failed == []
-        red_sample = next(sample for sample in harness.service._samples if sample["tray_color"] == "RED")
-        assert red_sample["status"] == "ok"
+        red_sample = next(sample for sample in harness.service._session.samples if sample.tray_color == "RED")
+        assert red_sample.status == "ok"
 
     @pytest.mark.asyncio
     async def test_session_placed_exclusion_resets_between_rounds(self, tmp_path, config):
@@ -1066,10 +1081,10 @@ class TestSessionGuards:
         vision = FakeVision()
         harness = _make_service(tmp_path, config, vision=vision)
         await harness.service.start(**_start_kwargs())
-        assert harness.service._session_placed != []
+        assert harness.service._session.session_placed != []
         vision.not_found = True  # 本轮目标区全盲：轮 2 不会产生任何新放置
         await harness.service.confirm_reset()
-        assert harness.service._session_placed == []
+        assert harness.service._session.session_placed == []
 
     @pytest.mark.asyncio
     async def test_ambiguous_tray_candidates_fail_sample(self, tmp_path, config):
@@ -1078,12 +1093,12 @@ class TestSessionGuards:
         harness = _make_service(tmp_path, config, vision=vision)
         view = await harness.service.start(**_start_kwargs(rounds=1))
         assert view["stage"] == CompensationStage.COMPLETE.value
-        failed = next(sample for sample in harness.service._samples if sample["tray_color"] == "RED")
-        assert failed["status"] == "failed"
-        assert failed["fail_code"] == "tray_ambiguous"
+        failed = next(sample for sample in harness.service._session.samples if sample.tray_color == "RED")
+        assert failed.status == "failed"
+        assert failed.fail_code == "tray_ambiguous"
         # 另一托盘不受影响，照常学习
-        ok = next(sample for sample in harness.service._samples if sample["tray_color"] == "YELLOW")
-        assert ok["status"] == "ok"
+        ok = next(sample for sample in harness.service._session.samples if sample.tray_color == "YELLOW")
+        assert ok.status == "ok"
 
     @pytest.mark.asyncio
     async def test_tray_position_anomaly_fails_sample(self, tmp_path, config):
@@ -1094,11 +1109,11 @@ class TestSessionGuards:
         view = await harness.service.confirm_reset()  # 轮 2：位置跳到 (0.90, 0.90)
         assert view["stage"] == CompensationStage.COMPLETE.value
         failed = next(
-            sample for sample in harness.service._samples if sample["round"] == 2 and sample["tray_color"] == "RED"
+            sample for sample in harness.service._session.samples if sample.round == 2 and sample.tray_color == "RED"
         )
-        assert failed["status"] == "failed"
-        assert failed["fail_code"] == "tray_position_anomaly"
-        assert "偏离本会话首测" in failed["fail_reason"]
+        assert failed.status == "failed"
+        assert failed.fail_code == "tray_position_anomaly"
+        assert "偏离本会话首测" in failed.fail_reason
 
     @pytest.mark.asyncio
     async def test_tray_position_within_tolerance_passes(self, tmp_path, config):
@@ -1108,9 +1123,9 @@ class TestSessionGuards:
         await harness.service.start(**_start_kwargs())
         await harness.service.confirm_reset()
         sample = next(
-            sample for sample in harness.service._samples if sample["round"] == 2 and sample["tray_color"] == "RED"
+            sample for sample in harness.service._session.samples if sample.round == 2 and sample.tray_color == "RED"
         )
-        assert sample["status"] == "ok"
+        assert sample.status == "ok"
 
     @pytest.mark.asyncio
     async def test_frame_angle_guard_skips_yaw_but_learns_xy(self, tmp_path, config):
@@ -1120,10 +1135,10 @@ class TestSessionGuards:
         await harness.service.start(**_start_kwargs())  # 轮 1：框角基准 0.5°，yaw 正常学
         await harness.service.confirm_reset()  # 轮 2：RED 框角跳到 3.5°（伪影）
         sample = next(
-            sample for sample in harness.service._samples if sample["round"] == 2 and sample["tray_color"] == "RED"
+            sample for sample in harness.service._session.samples if sample.round == 2 and sample.tray_color == "RED"
         )
-        assert sample["status"] == "ok"
-        assert sample["yaw_status"] == "skipped_frame_guard"
+        assert sample.status == "ok"
+        assert sample.yaw_status == "skipped_frame_guard"
         # 闭环动力学（issue #272 + v6 单层）：轮 1 共享 yaw 收敛到 −1.4°；
         # 守卫挡住伪影（无守卫时 yaw 会被伪误差继续拽偏），XY 照常积分
         state = harness.service.refresh_state()
@@ -1141,8 +1156,8 @@ class TestSessionGuards:
         # 新会话（托盘回正常位置）：首测重新建档，不再报上个会话的位置差异
         harness2 = _make_service(tmp_path, config)
         await harness2.service.start(**_start_kwargs(rounds=1))
-        sample = next(sample for sample in harness2.service._samples if sample["tray_color"] == "RED")
-        assert sample["status"] == "ok"
+        sample = next(sample for sample in harness2.service._session.samples if sample.tray_color == "RED")
+        assert sample.status == "ok"
 
 
 class TestCompletionFlow:
@@ -1259,6 +1274,79 @@ class TestChannelToggles:
 # ─── 闭环收敛回归（issue #272 核心）：fake 物理一致（z 朝下 + 补偿真实施加） ───
 
 
+class TestSessionViewPureFunction:
+    """build_session_view 纯函数独立单测（issue #423）：不建服务/硬件即可组装页面视图。"""
+
+    def test_assembles_contract_fields_from_plain_inputs(self):
+        session = CompensationSession(
+            stage=CompensationStage.WAITING_RESET,
+            mode="learn",
+            round_index=2,
+            rounds_total=3,
+            mapping={"RED": "YELLOW"},
+            block_colors=("RED",),
+            tray_colors=("YELLOW",),
+            held=True,
+            session_dir="runtime_config/calibration/sessions/2026",
+            samples=[
+                CompensationSample(
+                    round=1,
+                    block_color="RED",
+                    tray_color="YELLOW",
+                    tray_key="T_YELLOW",
+                    mode="learn",
+                    status="ok",
+                    timestamp="2026-08-14T10:00:00",
+                )
+            ],
+            last_round={"round": 1, "total": 1, "accepted": 1},
+            last_verdict={"passed": True},
+        )
+        view = build_session_view(
+            session,
+            state=ExperienceState({"fp": "a"}, True, True, SharedYawEstimator()),
+            fingerprints={"fp": "a"},
+            report={"mode": "learn"},
+            verdict_history=[{"verdict": {"passed": False}}],
+            mean_correction=SimpleNamespace(translation=(0.001, -0.002, 0.0), angle_deg=0.5),
+        )
+        assert view["stage"] == "waiting_reset"
+        assert view["mode"] == "learn"
+        assert view["round_index"] == 2
+        assert view["rounds_total"] == 3
+        assert view["mapping"] == {"RED": "YELLOW"}
+        assert view["held"] is True
+        assert view["session_dir"] == "runtime_config/calibration/sessions/2026"
+        assert view["sample_count"] == 1
+        assert view["last_round"] == {"round": 1, "total": 1, "accepted": 1}
+        assert view["verify_verdict"] == {"passed": True}
+        assert view["report"] == {"mode": "learn"}
+        assert view["verdict_history"] == [{"verdict": {"passed": False}}]
+        # ΔT_mean 换算：米 → 毫米逐位保持
+        assert view["delta_t_mean"] == {"translation_mm": [1.0, -2.0, 0.0], "angle_deg": 0.5}
+        assert view["experience"] == {
+            "fingerprints_match": True,
+            "xy_active": True,
+            "yaw_active": True,
+            "learned_yaw_deg": 0.0,
+            "yaw_sample_count": 0,
+            "tool_push_mm": {"forward_mm": 0.0, "left_mm": 0.0},
+        }
+
+    def test_mean_correction_absent_leaves_delta_null(self):
+        view = build_session_view(
+            CompensationSession(),
+            state=ExperienceState.empty(),
+            fingerprints={},
+            report=None,
+            verdict_history=[],
+        )
+        assert view["delta_t_mean"] is None
+        assert view["sample_count"] == 0
+        # 空指纹不绑定：失效链判定保持 False
+        assert view["experience"]["fingerprints_match"] is False
+
+
 class TestLearnClosedLoopConvergence:
     @pytest.mark.asyncio
     async def test_learn_converges_with_downward_place_pose(self, tmp_path, config):
@@ -1294,19 +1382,19 @@ class TestLearnClosedLoopConvergence:
         assert view["stage"] == CompensationStage.COMPLETE.value
 
         # 轮 1 首块（零经验）：残差 = 物理偏置本身
-        first = next(s for s in service._samples if s["status"] == "ok")
-        assert first["deviation"]["yaw_err_deg"] == pytest.approx(-2.0, abs=1e-6)
-        assert first["deviation"]["magnitude_mm"] == pytest.approx(math.hypot(1.2, -0.8), abs=1e-6)
+        first = next(s for s in service._session.samples if s.status == "ok")
+        assert first.deviation.yaw_err_deg == pytest.approx(-2.0, abs=1e-6)
+        assert first.deviation.magnitude_mm == pytest.approx(math.hypot(1.2, -0.8), abs=1e-6)
 
         # 逐轮最大残差有界（方向反转 bug 此处逐轮翻倍：2→4→8）
         for round_index in range(1, 7):
-            samples = [s for s in service._samples if s["round"] == round_index and s["status"] == "ok"]
-            assert max(abs(s["deviation"]["yaw_err_deg"]) for s in samples) <= 2.0 + 1e-6
+            samples = [s for s in service._session.samples if s.round == round_index and s.status == "ok"]
+            assert max(abs(s.deviation.yaw_err_deg) for s in samples) <= 2.0 + 1e-6
         # 末轮收敛（静差 bug 此处停在 1°）
-        final = [s for s in service._samples if s["round"] == 6 and s["status"] == "ok"]
+        final = [s for s in service._session.samples if s.round == 6 and s.status == "ok"]
         assert len(final) == 2
         for sample in final:
-            assert abs(sample["deviation"]["yaw_err_deg"]) < 0.5
-            assert sample["deviation"]["magnitude_mm"] < 0.5
+            assert abs(sample.deviation.yaw_err_deg) < 0.5
+            assert sample.deviation.magnitude_mm < 0.5
         # 经验收敛到物理偏置的负值（应施加的修正量）
         assert view["experience"]["learned_yaw_deg"] == pytest.approx(2.0, abs=0.3)

@@ -11,23 +11,19 @@ import sys
 from pathlib import Path
 
 import pytest
+from step_testkit import RecordingRobot, StepEnv, make_executor, make_follower, make_searcher
 
-import embodied_agent.agent.tasks.visual_search as visual_search_module
-from embodied_agent.agent.tasks.assembly_step import AssemblyStepExecutor, AssemblyStepFailure
-from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
-from embodied_agent.agent.tasks.visual_search import VisualSearcher
-from embodied_agent.agent.workspace import WorkspaceObject
+from embodied_agent.agent.tasks.assembly_step import AssemblyStepFailure
+from embodied_agent.agent.workspace import BoardAbortReason, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import VisionSelectionResult
 
-# 复用 test_assembly_step_order 的 Mock 群（tests/agent 目录入 sys.path）
+# 复用 test_assembly_step_order 的点位与运动工厂（tests/agent 目录入 sys.path）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_assembly_step_order import (  # noqa: E402
     SOURCE_POSE,
     TARGET_POSE,
-    RecordingRobot,
-    StepCtx,
     make_motion,
 )
 
@@ -99,26 +95,22 @@ def _board(colors=()) -> dict[str, list[TrayObject]]:
     return {color: [_tray(color, _TRAY_PRIORS[color])] for color in colors}
 
 
-def _make_ctx(*, with_search=True, with_follow=True):
+def _make_ctx(*, with_search=True, with_follow=True, retry_delay_s: float = 0.0):
     robot = RecordingRobot(waypoints=dict(_WAYPOINTS))
     vision = SearchVision()
-    ctx = StepCtx(robot, vision)
-    if with_search:
-        ctx.visual_search = VisualSearcher(ctx)
-    if with_follow:
-        ctx.board_follow = BoardPoseFollower(ctx)
+    ctx = StepEnv(robot, vision)
+    follower = make_follower(robot, vision, ctx.workspace) if with_follow else None
+    searcher = (
+        make_searcher(robot, vision, ctx.workspace, ctx.log, retry_delay_s=retry_delay_s) if with_search else None
+    )
+    ctx.follower = follower
+    ctx.searcher = searcher
     return ctx, vision, robot
 
 
 def _seed_tray_priors(ctx) -> None:
     for color, xy in _TRAY_PRIORS.items():
         ctx.workspace.record_mapping(WorkspaceObject.tray(color), xy, frame_angle_deg=5.0)
-
-
-@pytest.fixture(autouse=True)
-def _no_retry_delay(monkeypatch):
-    """重拍间隔归零（时序旋钮，不碰业务逻辑；单测试 <5s 纪律）。"""
-    monkeypatch.setattr(visual_search_module, "_RETRY_DELAY_S", 0.0)
 
 
 class TestBlockSearch:
@@ -131,7 +123,7 @@ class TestBlockSearch:
         block = BlockObject(x=0.34, y=-0.21, z=0.10, angle=0.0, color="红", capture_pose=_SOURCE_LEFT_POSE)
         vision.block_script = [None, None, block]  # obs 空 + obs 重拍空 + left 命中
 
-        found = await ctx.visual_search.find_missing_block("红", motion=make_motion(ctx))
+        found = await ctx.searcher.find_missing_block("红", motion=make_motion(ctx))
 
         assert found is block
         assert robot.calls == ["goto:source_area_obs", "goto:source_area_left"]
@@ -145,7 +137,7 @@ class TestBlockSearch:
         block = BlockObject(x=0.34, y=-0.21, z=0.10, angle=0.0, color="红", capture_pose=SOURCE_POSE)
         vision.block_script = [None, block]
 
-        found = await ctx.visual_search.find_missing_block("红", motion=make_motion(ctx))
+        found = await ctx.searcher.find_missing_block("红", motion=make_motion(ctx))
 
         assert found is block
         assert robot.calls == ["goto:source_area_obs"]  # 重拍不移动
@@ -157,13 +149,13 @@ class TestBlockSearch:
         ctx, vision, robot = _make_ctx()
         vision.block_script = [None] * 6
 
-        found = await ctx.visual_search.find_missing_block("红", motion=make_motion(ctx))
+        found = await ctx.searcher.find_missing_block("红", motion=make_motion(ctx))
 
         assert found is None
         assert len(robot.calls) == 3  # 三个源区站位各一次
         assert len(vision.block_calls) == 6
         assert ctx.workspace.preferred_station("source") is None
-        assert any(action == "search_exhausted" for _module, action, _msg in ctx.logs)
+        assert any(action == "search_exhausted" for _module, action, _msg in ctx.log_recorder.logs)
 
 
 class TestBoardSearch:
@@ -178,7 +170,7 @@ class TestBoardSearch:
             round(_TARGET_LEFT_POSE.x, 3): _board(("黄", "绿", "蓝", "紫")),
         }
 
-        result = await ctx.visual_search.reobserve_board("黄", motion=make_motion(ctx))
+        result = await ctx.searcher.reobserve_board("黄", motion=make_motion(ctx), follower=ctx.follower)
 
         assert result is not None
         assert result.tray.color == "黄"
@@ -196,11 +188,11 @@ class TestBoardSearch:
             round(_TARGET_LEFT_POSE.x, 3): {**_board(("黄",)), **moved},
         }
 
-        result = await ctx.visual_search.reobserve_board("黄", motion=make_motion(ctx))
+        result = await ctx.searcher.reobserve_board("黄", motion=make_motion(ctx), follower=ctx.follower)
 
         assert result is not None
         assert result.observed["T_RED"].x_m == pytest.approx(_TRAY_PRIORS["红"][0] + 0.030)
-        conflicts = [msg for _module, action, msg in ctx.logs if action == "search_observation_conflict"]
+        conflicts = [msg for _module, action, msg in ctx.log_recorder.logs if action == "search_observation_conflict"]
         assert len(conflicts) == 1 and "30.0mm" in conflicts[0]
 
     @pytest.mark.asyncio
@@ -213,7 +205,7 @@ class TestBoardSearch:
             round(_TARGET_RIGHT_POSE.x, 3): _board(("紫",)),
         }
 
-        result = await ctx.visual_search.reobserve_board("黄", motion=make_motion(ctx))
+        result = await ctx.searcher.reobserve_board("黄", motion=make_motion(ctx), follower=ctx.follower)
 
         assert result is None
         assert len(robot.calls) == 3
@@ -225,7 +217,7 @@ class TestBoardSearch:
         ctx, vision, robot = _make_ctx(with_follow=False)
         vision.board_by_pose_x = {round(TARGET_POSE.x, 3): _board(tuple(_TRAY_PRIORS))}
 
-        result = await ctx.visual_search.reobserve_board("黄", motion=make_motion(ctx))
+        result = await ctx.searcher.reobserve_board("黄", motion=make_motion(ctx), follower=ctx.follower)
 
         assert result is None
         assert robot.calls == []
@@ -242,11 +234,11 @@ class TestExecutorRecovery:
         vision.block_script = [None, block]  # 主位现拍空 → 搜索第一站位（重拍前）命中
         vision.board_by_pose_x = {round(TARGET_POSE.x, 3): _board(("黄",))}
 
-        result = await AssemblyStepExecutor(ctx).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
-        )
+        result = await make_executor(
+            ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, searcher=ctx.searcher
+        ).execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx))
 
-        assert result.success is True
+        assert result.failure is None
         assert "pick" in robot.calls and "place" in robot.calls
         assert ctx.workspace.preferred_station("source") == ("source_area_obs", "source_area_obs")
 
@@ -262,11 +254,11 @@ class TestExecutorRecovery:
             round(_TARGET_LEFT_POSE.x, 3): _board(tuple(_TRAY_PRIORS)),
         }
 
-        result = await AssemblyStepExecutor(ctx).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
-        )
+        result = await make_executor(
+            ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, searcher=ctx.searcher
+        ).execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx))
 
-        assert result.success is True
+        assert result.failure is None
         assert "pick" in robot.calls and "place" in robot.calls
         assert ctx.workspace.preferred_station("target") == ("target_area_left", "target_area_obs")
 
@@ -282,13 +274,13 @@ class TestExecutorRecovery:
             round(_TARGET_LEFT_POSE.x, 3): off_geometry,
         }
 
-        result = await AssemblyStepExecutor(ctx).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
-        )
+        result = await make_executor(
+            ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, searcher=ctx.searcher
+        ).execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx))
 
-        assert result.success is False
+        assert result.failure is not None
         assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
-        assert result.abort_reason == "misidentification"
+        assert result.abort_reason is BoardAbortReason.MISIDENTIFICATION
         assert "place" not in robot.calls
 
     @pytest.mark.asyncio
@@ -297,9 +289,9 @@ class TestExecutorRecovery:
         ctx, vision, robot = _make_ctx(with_search=False)
         vision.board_by_pose_x = {round(TARGET_POSE.x, 3): {}}
 
-        result = await AssemblyStepExecutor(ctx).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
-        )
+        result = await make_executor(
+            ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, searcher=ctx.searcher
+        ).execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx))
 
         assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
         assert robot.calls == ["goto:target_area_obs"]
@@ -317,11 +309,11 @@ class TestPreferredStation:
         vision.board_by_pose_x = {round(TARGET_POSE.x, 3): _board(("黄",))}
         ctx.workspace.set_preferred_station("source", ("source_area_left", "source_area_obs"))
 
-        result = await AssemblyStepExecutor(ctx).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
-        )
+        result = await make_executor(
+            ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, searcher=ctx.searcher
+        ).execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx))
 
-        assert result.success is True
+        assert result.failure is None
         assert "goto:source_area_left" in robot.calls
         assert "goto:source_area_obs" not in robot.calls
 

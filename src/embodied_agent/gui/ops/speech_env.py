@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from embodied_agent.env_edit import update_env
+
 REPO_ROOT = Path(__file__).resolve().parents[4]
 ENV_PATH = REPO_ROOT / ".env"
 
@@ -49,27 +51,11 @@ def update_wakeup_engine(engine: str) -> None:
     - 非法值抛 ValueError；
     - 保留注释和其他 key 原样；
     - 键不存在时追加到文件末尾。
+
+    编辑与原子落盘委托共享函数 `env_edit.update_env`（issue #373）。
     """
     engine = str(engine).strip()
     if engine not in ALLOWED_ENGINES:
         raise ValueError(f"{WAKEUP_ENGINE_KEY} 必须是 {' / '.join(ALLOWED_ENGINES)} 之一")
 
-    text = ENV_PATH.read_text(encoding="utf-8") if ENV_PATH.exists() else ""
-    lines = text.splitlines(keepends=True)
-
-    replaced = False
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in stripped:
-            continue
-        if stripped.split("=", 1)[0].strip() == WAKEUP_ENGINE_KEY:
-            prefix = line[: line.index("=") + 1]
-            lines[i] = f"{prefix}{engine}\n"
-            replaced = True
-
-    if not replaced:
-        if lines and not lines[-1].endswith("\n"):
-            lines[-1] += "\n"
-        lines.append(f"{WAKEUP_ENGINE_KEY}={engine}\n")
-
-    ENV_PATH.write_text("".join(lines), encoding="utf-8")
+    update_env(ENV_PATH, {WAKEUP_ENGINE_KEY: engine})

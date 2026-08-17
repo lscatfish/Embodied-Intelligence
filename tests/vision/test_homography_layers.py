@@ -75,7 +75,7 @@ class TestBackendLayerResolution:
         catalog = HomographyCatalog(tmp_path)
         self._publish(catalog, "target_area_obs", "floor", 0.20, "tray_floor")
         self._publish(catalog, "target_area_obs", "top", 0.24, "tray_block_top")
-        backend = OpenCVDetectBackend.load_all(base_dir=tmp_path, image_dir=str(tmp_path))
+        backend = OpenCVDetectBackend.load_all(catalog, image_dir=str(tmp_path))
 
         assert backend.loaded_layer_count == 2
         assert backend.purpose_layer("target_area_obs", "tray_floor") == "floor"
@@ -87,16 +87,16 @@ class TestBackendLayerResolution:
 
         catalog = HomographyCatalog(tmp_path)
         self._publish(catalog, "target_area_obs", "floor", 0.20, "tray_floor")
-        backend = OpenCVDetectBackend.load_all(base_dir=tmp_path, image_dir=str(tmp_path))
+        backend = OpenCVDetectBackend.load_all(catalog, image_dir=str(tmp_path))
 
         assert backend.purpose_layer("target_area_obs", "tray_floor") == "floor"
         assert backend.place_anchor_z("target_area_obs") is None
 
     @pytest.mark.asyncio
-    async def test_uncalibrated_error_is_observable_through_detection(self):
+    async def test_uncalibrated_error_is_observable_through_detection(self, tmp_path):
         from embodied_agent.robot.pose import RobotPose
 
-        backend = OpenCVDetectBackend()
+        backend = OpenCVDetectBackend(HomographyCatalog(tmp_path))
         with pytest.raises(CalibrationNotReadyError) as exc_info:
             await backend.detect("RED", "obs", RobotPose(), layer=None)
         assert exc_info.value.reason == "uncalibrated"
@@ -108,7 +108,7 @@ class TestBackendLayerResolution:
 
         catalog = HomographyCatalog(tmp_path)
         self._publish(catalog, "obs", "default", 0.20)
-        backend = OpenCVDetectBackend.load_all(base_dir=tmp_path, image_dir=str(tmp_path))
+        backend = OpenCVDetectBackend.load_all(catalog, image_dir=str(tmp_path))
         with pytest.raises(CalibrationNotReadyError) as exc_info:
             await backend.detect("RED", "obs", RobotPose(), layer="ghost")
         assert exc_info.value.reason == "layer_not_found"
@@ -120,7 +120,7 @@ class TestBackendLayerResolution:
 
         catalog = HomographyCatalog(tmp_path)
         self._publish(catalog, "target_area_obs", "floor", 0.20, purpose="tray_floor")
-        backend = OpenCVDetectBackend.load_all(base_dir=tmp_path, image_dir=str(tmp_path))
+        backend = OpenCVDetectBackend.load_all(catalog, image_dir=str(tmp_path))
 
         with pytest.raises(CalibrationNotReadyError) as exc_info:
             await backend.detect("RED", "target_area_obs", RobotPose())
@@ -132,7 +132,7 @@ class TestBackendLayerResolution:
 
         catalog = HomographyCatalog(tmp_path)
         self._publish(catalog, "obs", "default", 0.20)
-        backend = OpenCVDetectBackend.load_all(base_dir=tmp_path, image_dir=str(tmp_path))
+        backend = OpenCVDetectBackend.load_all(catalog, image_dir=str(tmp_path))
         self._publish(catalog, "obs", "fine", 0.20)
 
         backend.reload("obs")
@@ -144,7 +144,7 @@ class TestBackendLayerResolution:
 
         catalog = HomographyCatalog(tmp_path)
         self._publish(catalog, "obs", "default", 0.20)
-        backend = OpenCVDetectBackend.load_all(base_dir=tmp_path, image_dir=str(tmp_path))
+        backend = OpenCVDetectBackend.load_all(catalog, image_dir=str(tmp_path))
 
         backend.remove("obs")
 
@@ -157,6 +157,8 @@ class TestBackendLayerResolution:
 @pytest.fixture
 def calib_client(tmp_path):
     """带标定路由的 TestClient（mock gui/ctx/robot；含红色块图像供 sweep 检测）。"""
+    from types import SimpleNamespace
+
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.routes import create_router
     from embodied_agent.motion.configuration import MotionConfigurationRepository
@@ -186,11 +188,24 @@ def calib_client(tmp_path):
     robot.get_pose = AsyncMock(return_value=RobotPose(x=0.3, y=0.1, z=0.09))
     robot.move_to = AsyncMock()
 
+    # 生产组合根本身（cli.register_homography_catalog_subscribers，issue #401）：
+    # 夹具复用生产注册函数而非复刻接线——生产漏注册 compensation 订阅时本夹具同步变红。
+    from embodied_agent.cli import register_homography_catalog_subscribers
+
+    mocks = SimpleNamespace(placement_correction=MagicMock(), placement_compensation=MagicMock())
+    catalog = HomographyCatalog(tmp_path / "calib")
+    register_homography_catalog_subscribers(
+        catalog,
+        vision=ctx.vision,
+        placement_correction=mocks.placement_correction,
+        placement_compensation=mocks.placement_compensation,
+    )
+
     router = create_router(
         gui,
         cfg,
         calibration=None,
-        homography_dir=str(tmp_path / "calib"),
+        catalog=catalog,
         robot=robot,
         motion=MotionManager(
             MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
@@ -200,7 +215,7 @@ def calib_client(tmp_path):
     )
     app = FastAPI()
     app.include_router(router)
-    return TestClient(app), ctx, robot, tmp_path / "calib"
+    return TestClient(app), ctx, robot, tmp_path / "calib", mocks
 
 
 class TestSessionRoutes:
@@ -226,7 +241,7 @@ class TestSessionRoutes:
 
     def test_start_does_not_move_robot(self, calib_client):
         """start 不移动机器人——用户已用示教器预对准（anchor 预备位）。"""
-        client, _, robot, _ = calib_client
+        client, _, robot, *_ = calib_client
         client.post("/api/calibration/homography/start", json={"waypoint": "obs"})
         robot.goto_waypoint.assert_not_awaited()
         robot.move_to.assert_not_awaited()
@@ -244,7 +259,7 @@ class TestSessionRoutes:
 
     def test_anchor_records_pose_and_enters_sweep(self, calib_client):
         """anchor：GETPOSE 记 F（含 anchor_z），臂自动回观察位，阶段切到 sweep。"""
-        client, _, robot, _ = calib_client
+        client, _, robot, *_ = calib_client
         client.post("/api/calibration/homography/start", json={"waypoint": "obs"})
 
         resp = client.post("/api/calibration/homography/anchor")
@@ -271,7 +286,7 @@ class TestSessionRoutes:
 
     def test_sweep_moves_to_grid_and_synthesizes_world(self, calib_client):
         """sweep 点 0：臂移到观察位+网格偏移(-40mm,-40mm)；world = F + (P_obs − Pᵢ) 合成。"""
-        client, _, robot, _ = calib_client
+        client, _, robot, *_ = calib_client
         client.post("/api/calibration/homography/start", json={"waypoint": "obs"})
         client.post("/api/calibration/homography/anchor")
 
@@ -353,7 +368,7 @@ class TestLayerRoutes:
         }
 
     def test_layers_list_and_default_flag(self, calib_client):
-        client, _, _, calib_dir = calib_client
+        client, _, _, calib_dir, *_ = calib_client
         _publish_model(calib_dir, "obs", "coarse", 0.45)
         _publish_model(calib_dir, "obs", "fine", 0.30)
         HomographyCatalog(calib_dir).choose_default(LayerRef(LayerScope("obs"), "fine"))
@@ -368,7 +383,7 @@ class TestLayerRoutes:
 
     def test_layers_grouped_by_purpose_folder(self, calib_client):
         """有用途观察位（issue #159）：按用途文件夹分组返回，平铺旧文件不出现。"""
-        client, _, _, calib_dir = calib_client
+        client, _, _, calib_dir, *_ = calib_client
         flat_dir = calib_dir / "target_area_obs"
         flat_dir.mkdir(parents=True)
         (flat_dir / "legacy.json").write_text(
@@ -397,7 +412,7 @@ class TestLayerRoutes:
         assert data["groups"][1]["default_layer"] == "t1"
 
     def test_set_default_layer_with_purpose_scope(self, calib_client):
-        client, ctx, _, calib_dir = calib_client
+        client, ctx, _, calib_dir, *_ = calib_client
         for layer in ("a", "b"):
             _publish_model(calib_dir, "target_area_obs", layer, 0.2, purpose="tray_floor")
 
@@ -411,7 +426,7 @@ class TestLayerRoutes:
         ctx.vision.reload_calibration.assert_called_with("target_area_obs")
 
     def test_delete_layer_with_purpose_scope(self, calib_client):
-        client, ctx, _, calib_dir = calib_client
+        client, ctx, _, calib_dir, *_ = calib_client
         _publish_model(calib_dir, "target_area_obs", "a", 0.2, purpose="tray_floor")
 
         resp = client.delete("/api/calibration/homography/layers/target_area_obs/a?purpose=tray_floor")
@@ -421,7 +436,7 @@ class TestLayerRoutes:
         ctx.vision.reload_calibration.assert_called_with("target_area_obs")
 
     def test_set_default_layer_reloads_backend(self, calib_client):
-        client, ctx, _, calib_dir = calib_client
+        client, ctx, _, calib_dir, *_ = calib_client
         _publish_model(calib_dir, "obs", "a")
         _publish_model(calib_dir, "obs", "b")
 
@@ -432,7 +447,7 @@ class TestLayerRoutes:
         ctx.vision.reload_calibration.assert_called_with("obs")
 
     def test_delete_layer_reloads_backend(self, calib_client):
-        client, ctx, _, calib_dir = calib_client
+        client, ctx, _, calib_dir, *_ = calib_client
         _publish_model(calib_dir, "obs", "a")
 
         resp = client.delete("/api/calibration/homography/layers/obs/a")
@@ -445,8 +460,31 @@ class TestLayerRoutes:
         client, *_ = calib_client
         assert client.delete("/api/calibration/homography/layers/obs/ghost").status_code == 404
 
+    def test_layer_changes_refresh_placement_compensation(self, calib_client):
+        """漏刷修复（issue #401）：标定层变更经目录订阅同时刷新 correction 与 compensation。
+
+        此前 homography 变更只刷 placement_correction，compensation 侧靠指纹门控静默失效；
+        本用例锁定 ADR 0013 指纹失效链的补偿刷新一环。
+        """
+        client, _, _, calib_dir, mocks = calib_client
+        _publish_model(calib_dir, "obs", "a")
+        _publish_model(calib_dir, "obs", "b")
+
+        resp = client.post("/api/calibration/homography/layers/default", json={"waypoint": "obs", "layer": "b"})
+        assert resp.status_code == 200
+        mocks.placement_correction.refresh_current_correction.assert_called()
+        mocks.placement_compensation.refresh_state.assert_called()
+
+        mocks.placement_correction.refresh_current_correction.reset_mock()
+        mocks.placement_compensation.refresh_state.reset_mock()
+
+        resp = client.delete("/api/calibration/homography/layers/obs/a")
+        assert resp.status_code == 200
+        mocks.placement_correction.refresh_current_correction.assert_called()
+        mocks.placement_compensation.refresh_state.assert_called()
+
     def test_status_reports_layer_overview(self, calib_client):
-        client, _, _, calib_dir = calib_client
+        client, _, _, calib_dir, *_ = calib_client
         model = _make_model()
         model._reproj_error = 5.0  # 超警示阈值
         HomographyCatalog(calib_dir).publish(
@@ -467,7 +505,7 @@ class TestLayerRoutes:
 
     def test_status_reports_purpose_scopes(self, calib_client):
         """有用途观察位（issue #159）：按用途文件夹分别汇报；全部用途有层才算 calibrated。"""
-        client, _, _, calib_dir = calib_client
+        client, _, _, calib_dir, *_ = calib_client
         _publish_model(calib_dir, "target_area_obs", "t1", 0.24, purpose="tray_block_top")
 
         data = client.get("/api/calibration/homography/status").json()

@@ -22,7 +22,6 @@ from embodied_agent.robot.placement_composition import (
 from embodied_agent.robot.pose import PickTarget, RobotPose, nearest_square_alignment_rad, rpy_to_quaternion
 from embodied_agent.robot.speed import PickPlaceSpeeds, SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
-from embodied_agent.transform.coordinate import CoordinateTransform
 
 # 复位原点对应的命名点位（点位管理固定项，可现场示教覆盖坐标）
 HOME_WAYPOINT = "home"
@@ -36,13 +35,11 @@ class RobotService:
         client: RobotClient,
         waypoints: WaypointManager,
         config: AppConfig,
-        transform: CoordinateTransform,
         logger=None,
     ):
         self._client = client
         self._waypoints = waypoints
         self._config = config
-        self._transform = transform  # 唯一 transform 实例（与 VM 适配器共享）：相机→吸盘坐标解算
         self._logger = logger  # AgentLogger | None
         # 组合根完成校正服务构建后整体替换；构建期间的显式单位栈是合法业务状态。
         self._placement_correction_stack_provider: Callable[[str | None], PlacementCorrectionStack] = lambda _tray_key: (
@@ -111,15 +108,12 @@ class RobotService:
         return await self._client.rotate_rel(droll, dpitch, dyaw, speed_gear)
 
     @logged("robot")
-    async def get_pose(self) -> RobotPose:
-        """当前末端位姿。"""
-        return await self._client.get_pose()
+    async def get_pose(self, *, logged: bool = True) -> RobotPose:
+        """当前末端位姿。
 
-    async def read_pose(self) -> RobotPose:
-        """当前末端位姿（静默：供调试页高频轮询，不打业务日志）。
-
-        与 get_pose 同一 wire 调用，但不经 @logged--业务流程用 get_pose（Web 可见），
-        调试轮询用 read_pose（静默），避免 250ms 轮询把 info 当心跳刷屏 Web。
+        logged=False 静默执行（不打业务日志）：供调试页 250ms 高频轮询，
+        避免把 info 当心跳刷屏 Web；业务流程缺省打日志（Web 可见，issue #424 合并
+        原 read_pose，同一 wire 调用、刷屏防护语义保留）。
         """
         return await self._client.get_pose()
 

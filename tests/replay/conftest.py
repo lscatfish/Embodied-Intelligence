@@ -65,7 +65,6 @@ from embodied_agent.robot.pose import RobotPose  # noqa: E402
 from embodied_agent.robot.service import RobotService  # noqa: E402
 from embodied_agent.robot.waypoint import WaypointManager  # noqa: E402
 from embodied_agent.speech.announcer import Announcer  # noqa: E402
-from embodied_agent.transform.coordinate import CoordinateTransform  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
 from embodied_agent.vision.opencv.detection_service import DetectionService  # noqa: E402
@@ -289,7 +288,6 @@ async def build_replay_stack(tmp_path, dataset, pool_loader):
     # ── 真实客户端与服务对象（组装方式对齐 cli.serve 的生产路径） ──
     vm_client = VmClient("127.0.0.1", vm_port, timeout=config.vision_timeout, image_dir=str(image_dir))
     robot_client = RobotClient("127.0.0.1", robot_port, timeout=5.0)
-    transform = CoordinateTransform(config)
     workspace = AssemblyWorkspace(_FakeCompensation())
 
     # 录制矩阵通过生产 HomographyCatalog 发布为 schema v2 测试层；生产运行时不兼容旧层。
@@ -319,7 +317,7 @@ async def build_replay_stack(tmp_path, dataset, pool_loader):
     # OpenCV 检测后端：测试集新 schema Homography + 颜色档案，生产同款 load_all
     detection = DetectionService(color_profiles=ColorProfileStore(base_dir=dataset / "calibration" / "colors"))
     backend = OpenCVDetectBackend.load_all(
-        base_dir=homography_dir,
+        catalog,
         image_dir=str(image_dir),
         vm_client=vm_client,
         detection=detection,
@@ -337,7 +335,7 @@ async def build_replay_stack(tmp_path, dataset, pool_loader):
         api_key=_LIVE.ai_api_key,
     )
 
-    robot_service = RobotService(robot_client, waypoints, config, transform)
+    robot_service = RobotService(robot_client, waypoints, config)
     replay_speech = ReplaySpeech()
     ctx = AgentContext(
         config=config,
@@ -355,13 +353,8 @@ async def build_replay_stack(tmp_path, dataset, pool_loader):
         gui=None,
         logger=None,
     )
-    # 与 cli.serve 生产装配对齐：板位姿跟随 + 反应式视觉搜索都接线（issue #341）；
-    # 两者构造仅持有 ctx 无副作用，任务 1 流程不触碰，统一接线对 task1 零语义变化
-    from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
-    from embodied_agent.agent.tasks.visual_search import VisualSearcher
-
-    ctx.board_follow = BoardPoseFollower(ctx)
-    ctx.visual_search = VisualSearcher(ctx)
+    # 生产装配对齐（issue #429）：板位姿跟随 + 反应式视觉搜索由 registry 任务工厂
+    # 经 ctx 核心服务构造期显式接线，不再后注入 ctx 字段
 
     try:
         yield {

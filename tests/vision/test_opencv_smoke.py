@@ -56,7 +56,7 @@ class TestOpenCVSmokeEndToEnd:
         assert catalog.inspect("source_area_obs").scope().default.model.is_calibrated
 
         backend = OpenCVDetectBackend.load_all(
-            base_dir=str(catalog.root),
+            catalog,
             image_dir=str(tmp_path),
             detector=ColorDetector(),
             color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"),  # 隔离真实标定数据

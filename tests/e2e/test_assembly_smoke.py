@@ -29,7 +29,6 @@ from embodied_agent.robot.client import RobotClient
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
-from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
 from embodied_agent.vision.vm_client import VmClient
 
@@ -75,16 +74,14 @@ async def stack(tmp_path):
     config = AppConfig(_env_file=None)
     vm_client = VmClient("127.0.0.1", vm_handle.port, timeout=3.0, image_dir=str(image_dir))
     robot_client = RobotClient("127.0.0.1", robot_port, timeout=5.0)
-    transform = CoordinateTransform(config)
     waypoints = WaypointManager(file_path=str(tmp_path / "waypoints.json"))
 
     yield {
         "config": config,
         "vm_client": vm_client,
         "robot_client": robot_client,
-        "transform": transform,
-        "vision": VmDetectAdapter(vm_client, transform),
-        "robot_service": RobotService(robot_client, waypoints, config, transform),
+        "vision": VmDetectAdapter(vm_client, config),
+        "robot_service": RobotService(robot_client, waypoints, config),
         "arm_state": arm_state,
         "image_dir": image_dir,
     }

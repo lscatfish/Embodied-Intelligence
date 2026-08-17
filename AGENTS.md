@@ -61,8 +61,8 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 
 | 模块 | 一句话定位 | 文档 |
 | ------ | ------ | ------ |
+| `src/embodied_agent/` 顶层文件 | cli/config/health/net 等公共骨架 | [AGENTS.md](src/embodied_agent/AGENTS.md) |
 | `src/simulator/` | 仿真世界模型与坐标骨架（纯 Python 无 I/O，sim 分支基石；与 `embodied_agent` 并列的顶层包，复用其 robot/vision/logging 等公共能力） | [AGENTS.md](src/simulator/AGENTS.md) |
-| `src/embodied_agent/` 顶层文件 | cli/config/health/net/transform 等公共骨架 | [AGENTS.md](src/embodied_agent/AGENTS.md) |
 | `agent/` | 薄状态机编排 + 任务对象（事件 → judge_intent → 任务对象 → 可取消 Task） | [agent/AGENTS.md](src/embodied_agent/agent/AGENTS.md) |
 | `robot/` | 机械臂 async TCP 客户端与抓放服务、位姿合成 | [robot/AGENTS.md](src/embodied_agent/robot/AGENTS.md) |
 | `vision/` | VM/OpenCV 双后端检测服务（基坐标绝对坐标输出） | [vision/AGENTS.md](src/embodied_agent/vision/AGENTS.md) |
@@ -82,10 +82,10 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 - **修改不得破坏已有业务逻辑**：改动优先新增方法/新增类；必须改已有方法时对外签名与语义不变，既有测试全部通过。已测试通过的模块非必要不重构
 - **禁止在事件循环中调用阻塞 I/O**：所有 socket/HTTP/子进程调用必须 `await`；新增耗时操作一律 async。同步 CPU 密集（如 TTS 合成）放 `run_in_executor`
 - **`hardware_refs/` 纪律**：该目录是旧版实现参考资料，不要修改；其中 `aubo_dev/` 已 gitignore，禁止参考
-- **所有的网络服务都要对标交换机**：PC 与 AUBO 机械臂、VisionMaster、EAI_BOX 等硬件通信时，优先使用有线以太网/交换机所在网卡的 IP。自动获取本机 IP 时，必须优先选择有线接口（如 `以太网`、`Ethernet`、`eth*`），其次才是无线（`WLAN`、`Wi-Fi`、`wlan*`），并过滤掉虚拟/VPN/回环地址。最终用户仍可手动覆盖。
+- **所有的网络服务都要对标交换机**：PC 与 AUBO 机械臂、VisionMaster、EAI_BOX 等硬件通信时，优先使用有线以太网/交换机所在网卡的 IP。自动获取本机 IP 时，必须优先选择有线接口（如 `以太网`、`Ethernet`、`eth*`），其次才是无线（`WLAN`、`Wi-Fi`、`wlan*`），并过滤掉虚拟/VPN/回环地址。最终用户仍可手动覆盖
 - **无现场网络**：比赛现场不提供网络，大模型可用本地或云端 API 但需自备网络
-- **更改提交**：禁止一次提交所有变更；所有开发基于building开新分支完成，最后提交pr到building分支
-- **测试纪律**：单测试目标 <5s；asyncio 服务端模拟避免无界 `reader.read()` + `wait_closed()`。改测试前先写最小复现验证业务代码，不要连续改测试。缺数据不加 `pytest.skip`，优先在环境创建环节补齐；脆性测试可修但不得降低断言敏感度。
+- **更改提交**：禁止一次提交所有变更；agent功能的开发基于building开新分支完成，最后提交pr到building分支；simulator功能的开发基于sim开新分支完成，最后提交pr到sim分支；开启pr，如果通过有相关issue，请链接到pr
+- **测试纪律**：单测试目标 <5s；asyncio 服务端模拟避免无界 `reader.read()` + `wait_closed()`。改测试前先写最小复现验证业务代码，不要连续改测试。缺数据不加 `pytest.skip`，优先在环境创建环节补齐；脆性测试可修但不得降低断言敏感度
 
 ## 安全规则（严格执行）
 
