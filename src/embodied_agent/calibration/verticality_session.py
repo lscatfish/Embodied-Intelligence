@@ -24,7 +24,7 @@ from embodied_agent.calibration.verticality import VerticalityStore, measure_til
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
-from embodied_agent.robot.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
+from robot_protocol.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
 
 SOURCE_WAYPOINT = "source_area_obs"
 ROTATION_STEPS_DEG = (0.1, 0.5, 1.0, 2.0, 5.0)

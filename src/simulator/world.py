@@ -12,7 +12,7 @@ import math
 import random
 from dataclasses import dataclass
 
-from embodied_agent.robot.pose import RobotPose
+from robot_protocol.pose import RobotPose
 from simulator.entities import (
     Block,
     BlockColor,

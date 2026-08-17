@@ -17,9 +17,9 @@ from embodied_agent.calibration.homography_catalog import (
     LayerRef,
     LayerScope,
 )
-from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.opencv.backend import CalibrationNotReadyError, OpenCVDetectBackend
 from embodied_agent.vision.opencv.homography import HomographyModel
+from robot_protocol.pose import RobotPose
 
 cv2 = pytest.importorskip("cv2")
 
@@ -94,7 +94,7 @@ class TestBackendLayerResolution:
 
     @pytest.mark.asyncio
     async def test_uncalibrated_error_is_observable_through_detection(self, tmp_path):
-        from embodied_agent.robot.pose import RobotPose
+        from robot_protocol.pose import RobotPose
 
         backend = OpenCVDetectBackend(HomographyCatalog(tmp_path))
         with pytest.raises(CalibrationNotReadyError) as exc_info:
@@ -104,7 +104,7 @@ class TestBackendLayerResolution:
     @pytest.mark.asyncio
     async def test_explicit_missing_layer_error_is_observable_through_detection(self, tmp_path):
         from embodied_agent.calibration.homography_catalog import HomographyCatalog
-        from embodied_agent.robot.pose import RobotPose
+        from robot_protocol.pose import RobotPose
 
         catalog = HomographyCatalog(tmp_path)
         self._publish(catalog, "obs", "default", 0.20)
@@ -116,7 +116,7 @@ class TestBackendLayerResolution:
     @pytest.mark.asyncio
     async def test_purpose_waypoint_without_scope_remains_uncalibrated_error(self, tmp_path):
         """调试调用漏传用途时仍走既有未标定错误，不泄漏目录内部校验异常。"""
-        from embodied_agent.robot.pose import RobotPose
+        from robot_protocol.pose import RobotPose
 
         catalog = HomographyCatalog(tmp_path)
         self._publish(catalog, "target_area_obs", "floor", 0.20, purpose="tray_floor")
@@ -163,7 +163,7 @@ def calib_client(tmp_path):
     from embodied_agent.gui.routes import create_router
     from embodied_agent.motion.configuration import MotionConfigurationRepository
     from embodied_agent.motion.executor import MotionManager
-    from embodied_agent.robot.pose import RobotPose
+    from robot_protocol.pose import RobotPose
 
     cfg = AppConfig(_env_file=None)
     img_dir = tmp_path / "images"

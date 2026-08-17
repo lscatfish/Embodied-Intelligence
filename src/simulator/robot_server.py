@@ -36,8 +36,8 @@ import asyncio
 import logging
 import math
 
-from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
-from embodied_agent.robot.speed import normalize_speed_gear
+from robot_protocol.pose import RobotPose, rpy_to_quaternion
+from robot_protocol.speed import normalize_speed_gear
 from simulator.errors import (
     EmptyGripperError,
     GripperBusyError,

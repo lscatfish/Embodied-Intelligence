@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
-from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.models import VisionObject
+from robot_protocol.pose import RobotPose
 
 
 @runtime_checkable

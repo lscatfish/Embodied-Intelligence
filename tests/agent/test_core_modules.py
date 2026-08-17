@@ -12,8 +12,8 @@ from embodied_agent.agent.state import AgentState
 from embodied_agent.ai.client import AIClient
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.config import CONFIG_GROUP_KEYS, AppConfig
-from embodied_agent.robot.pose import RobotPose, quaternion_to_rpy, rpy_to_quaternion
 from embodied_agent.vision.models import VisionObject, average_detections
+from robot_protocol.pose import RobotPose, quaternion_to_rpy, rpy_to_quaternion
 
 # ─── Config ───
 # OS 同名环境变量隔离统一由 tests/conftest.py 全局夹具按 AppConfig 字段派生

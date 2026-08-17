@@ -7,9 +7,9 @@
 2. 仿真视觉 TCP 服务端（issue #406，VmClient 兼容，CAPTURE 出真渲染图）
 3. uvicorn Web 面板（issue #407，REST 快照/裁判操作 + 腕部相机图）
 
-端口默认值与 AppConfig 真机默认一致（robot 8888 / vision 8000），对接真机代码
-只需把 `.env` 的 ROBOT_HOST / VISION_HOST 改成 127.0.0.1；面板默认端口 8090
-（`web/app.py` PANEL_DEFAULT_PORT）。
+端口默认值与真机一致（robot 8888 / vision 8000，单点定义见 simulator.settings），
+对接真机代码只需把 `.env` 的 ROBOT_HOST / VISION_HOST 改成 127.0.0.1；面板默认端口
+8090（`web/app.py` PANEL_DEFAULT_PORT）。
 
 退出语义：Ctrl+C（uvicorn 信号处理置 `should_exit`）、面板自身退出或任务取消
 都走同一条 finally 清理链——先停面板（不再接受写世界状态的 HTTP 请求），再关
@@ -19,20 +19,21 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import uvicorn
 
-from embodied_agent.logging_utils import get_logger
 from simulator.layout import default_world
 from simulator.renderer import PinholeRenderer
 from simulator.robot_server import create_robot_server
+from simulator.settings import IMAGE_DIR_DEFAULT, ROBOT_PORT_DEFAULT, VISION_PORT_DEFAULT
 from simulator.vision_server import create_vision_server
 from simulator.web import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT, create_panel_app
 
-_log = get_logger("sim")
+_log = logging.getLogger("simulator")
 
 # uvicorn should_exit 轮询间隔（与 cli.py _serve_with_exit_cleanup 同款节奏）
 _POLL_INTERVAL_S = 0.05
@@ -60,11 +61,11 @@ class SimEndpoints:
 async def run_sim(
     *,
     host: str = PANEL_DEFAULT_HOST,
-    robot_port: int = 8888,
-    vision_port: int = 8000,
+    robot_port: int = ROBOT_PORT_DEFAULT,
+    vision_port: int = VISION_PORT_DEFAULT,
     panel_port: int = PANEL_DEFAULT_PORT,
     seed: int | None = None,
-    image_dir: str | Path = "./data/images",
+    image_dir: str | Path = IMAGE_DIR_DEFAULT,
     time_scale: float = 1.0,
     capture_fail: bool = False,
     on_started: Callable[[SimEndpoints], None] | None = None,
@@ -110,10 +111,13 @@ async def run_sim(
             vision_port=vision_server.port,
             panel_port=actual_panel_port,
         )
-        _log.log(
-            "start",
-            f"仿真三件套就绪：机械臂 {endpoints.probe_host}:{endpoints.robot_port}，"
-            f"视觉 {endpoints.probe_host}:{endpoints.vision_port}，面板 {endpoints.panel_url}",
+        _log.info(
+            "仿真三件套就绪：机械臂 %s:%s，视觉 %s:%s，面板 %s",
+            endpoints.probe_host,
+            endpoints.robot_port,
+            endpoints.probe_host,
+            endpoints.vision_port,
+            endpoints.panel_url,
         )
         if on_started is not None:
             on_started(endpoints)
@@ -132,4 +136,4 @@ async def run_sim(
         await asyncio.gather(serve_task, return_exceptions=True)
         await robot_server.close()
         await vision_server.close()
-        _log.log("stop", "仿真三件套已全部关闭")
+        _log.info("仿真三件套已全部关闭")

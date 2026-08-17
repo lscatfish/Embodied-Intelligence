@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import pytest
 
-from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.service import VisionService
+from robot_protocol.pose import RobotPose
 
 
 class _Vm:

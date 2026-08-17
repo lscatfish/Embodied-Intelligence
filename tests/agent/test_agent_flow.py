@@ -20,15 +20,15 @@ from embodied_agent.ai.models import AssemblyResult, AssemblyTask, IntentResult,
 from embodied_agent.config import AppConfig
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
-from embodied_agent.robot.pose import RobotPose
 from embodied_agent.robot.service import RobotService
-from embodied_agent.robot.speed import SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.speech.announcer import Announcer
 from embodied_agent.vision.colors import ZH_TO_EN, to_en, to_zh
 from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
+from robot_protocol.pose import RobotPose
+from robot_protocol.speed import SpeedGear
 
 # 复用 step_testkit 的共享 FakeCompensation（tests/agent 目录入 sys.path）
 sys.path.insert(0, str(Path(__file__).resolve().parent))

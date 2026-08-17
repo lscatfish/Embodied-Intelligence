@@ -13,7 +13,8 @@ from embodied_agent.robot.placement_composition import (
     compose_place_pose,
     compose_raw_place_pose,
 )
-from embodied_agent.robot.pose import PickTarget, RobotPose, quaternion_angle_deg, rotate_vector, rpy_to_quaternion
+from embodied_agent.robot.pose import PickTarget
+from robot_protocol.pose import RobotPose, quaternion_angle_deg, rotate_vector, rpy_to_quaternion
 
 
 def _target(*, capture_pose: RobotPose | None = None) -> PickTarget:

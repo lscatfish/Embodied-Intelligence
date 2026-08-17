@@ -43,7 +43,6 @@ from embodied_agent.calibration.homography_catalog import (
 )
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.client import RobotClient
-from embodied_agent.robot.pose import RobotPose
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.vision.colors import to_zh
@@ -52,6 +51,7 @@ from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.homography import HomographyModel
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_client import VmClient
+from robot_protocol.pose import RobotPose
 from simulator import (
     BLOCK_EDGE,
     SLOT_COLORS,

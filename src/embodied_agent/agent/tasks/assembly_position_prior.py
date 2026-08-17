@@ -18,9 +18,9 @@ from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
-from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.colors import ZH_TO_EN, to_zh
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
+from robot_protocol.pose import RobotPose
 
 if TYPE_CHECKING:
     from embodied_agent.agent.context import CancellationGuard

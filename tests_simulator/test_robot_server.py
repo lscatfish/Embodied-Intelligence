@@ -16,8 +16,8 @@ import pytest
 import pytest_asyncio
 
 from embodied_agent.robot.client import RobotClient, RobotCommandError
-from embodied_agent.robot.pose import RobotPose
-from embodied_agent.robot.speed import SpeedGear
+from robot_protocol.pose import RobotPose
+from robot_protocol.speed import SpeedGear
 from simulator import BlockColor, BlockState, default_world
 from simulator.robot_server import create_robot_server
 

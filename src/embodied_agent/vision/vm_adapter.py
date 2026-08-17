@@ -9,9 +9,9 @@ transform 包退役）；放置六自由度校正在 RobotService 的放置目�
 from __future__ import annotations
 
 from embodied_agent.config import AppConfig
-from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.vm_client import VmClient
+from robot_protocol.pose import RobotPose
 
 
 class VmDetectAdapter:

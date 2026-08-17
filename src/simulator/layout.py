@@ -8,7 +8,7 @@ X=-0.502, Y=-0.018, Z=0.588、法兰朝下）反推的自洽摆位：工作台�
 
 from __future__ import annotations
 
-from embodied_agent.robot.pose import RobotPose
+from robot_protocol.pose import RobotPose
 from simulator.entities import (
     Block,
     BlockColor,

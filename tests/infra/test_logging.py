@@ -184,7 +184,7 @@ class TestLogFormatting:
     async def test_robot_pose_includes_quaternion(self, default_sink):
         import math
 
-        from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
+        from robot_protocol.pose import RobotPose, rpy_to_quaternion
 
         class _Svc:
             _logger = None
@@ -202,7 +202,8 @@ class TestLogFormatting:
 
     @pytest.mark.asyncio
     async def test_pick_target_includes_angle(self, default_sink):
-        from embodied_agent.robot.pose import PickTarget, RobotPose
+        from embodied_agent.robot.pose import PickTarget
+        from robot_protocol.pose import RobotPose
 
         class _Svc:
             _logger = None

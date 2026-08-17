@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from embodied_agent.config import AppConfig
 from embodied_agent.debug.router import create_debug_router
 from embodied_agent.robot.operation_gate import RobotOperationGate
-from embodied_agent.robot.pose import RobotPose
+from robot_protocol.pose import RobotPose
 
 
 def _make_client(*, connected=True, pose=None, waypoints=None, gate=None):

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from embodied_agent.robot.pose import PickTarget, RobotPose
+from embodied_agent.robot.pose import PickTarget
+from robot_protocol.pose import RobotPose
 
 
 @dataclass

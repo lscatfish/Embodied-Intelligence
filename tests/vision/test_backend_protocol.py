@@ -38,8 +38,8 @@ class TestDetectBackendProtocol:
         assert runtime_checkable(DetectBackend) is DetectBackend
 
     def test_protocol_requires_detect_method(self):
-        from embodied_agent.robot.pose import RobotPose
         from embodied_agent.vision.backend import DetectBackend
+        from robot_protocol.pose import RobotPose
 
         class FakeBackend:
             async def detect(

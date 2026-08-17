@@ -15,7 +15,7 @@ from embodied_agent.calibration.placement import (
     mean_correction,
     relative_correction,
 )
-from embodied_agent.robot.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
+from robot_protocol.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
 
 
 def _pose(*, x=0.0, y=0.0, z=0.0, yaw_deg=0.0) -> RobotPose:

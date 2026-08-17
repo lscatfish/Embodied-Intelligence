@@ -5,11 +5,11 @@ from __future__ import annotations
 import pytest
 
 from embodied_agent.calibration.homography_catalog import HomographyCatalog
-from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
+from robot_protocol.pose import RobotPose
 
 
 class _CandidateBackend:

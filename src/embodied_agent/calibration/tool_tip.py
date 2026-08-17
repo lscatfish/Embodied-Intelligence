@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from embodied_agent.robot.pose import RobotPose, rotate_vector
+from robot_protocol.pose import RobotPose, rotate_vector
 
 # 最少压点数：6 未知量（t̄ + p）每点 3 方程，2 点理论可解但条件数差，3 点起收
 MIN_TIP_PRESSES = 3

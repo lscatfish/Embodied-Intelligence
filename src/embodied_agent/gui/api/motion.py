@@ -15,7 +15,7 @@ from embodied_agent.motion.configuration import (
     RevisionConflictError,
 )
 from embodied_agent.robot.client import RobotCommandError
-from embodied_agent.robot.speed import SpeedGear
+from robot_protocol.speed import SpeedGear
 
 
 class OverrideConfirmationRequest(BaseModel):

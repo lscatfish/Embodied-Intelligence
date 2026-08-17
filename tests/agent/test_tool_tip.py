@@ -13,7 +13,7 @@ from embodied_agent.calibration.tool_tip import (
     solve_tool_tip,
     tip_offset_world,
 )
-from embodied_agent.robot.pose import RobotPose, rotate_vector, rpy_to_quaternion
+from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
 
 TIP_TRUE = (0.008, -0.005, -0.15)  # 法兰系杯尖向量真值（米）
 POINT_TRUE = (0.5, 0.3, 0.02)  # 尖点世界坐标真值（米）

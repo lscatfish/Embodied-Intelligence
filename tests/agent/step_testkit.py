@@ -16,8 +16,8 @@ from embodied_agent.agent.tasks.assembly_step import AssemblyStepExecutor
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
 from embodied_agent.agent.tasks.visual_search import VisualSearcher
 from embodied_agent.agent.workspace import AssemblyWorkspace
-from embodied_agent.robot.pose import RobotPose
 from embodied_agent.speech.announcer import Announcer
+from robot_protocol.pose import RobotPose
 
 SOURCE_POSE = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
 TARGET_POSE = RobotPose(x=0.3, y=0.4, z=0.15, qw=1.0)
