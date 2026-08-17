@@ -24,10 +24,17 @@ qw,qx,qy,qz，与 mujoco 的 (w,x,y,z) 顺序一致）。
 默认不启动——世界连续演进由 SimWorld 的 runner（run_sim）在启动时 start，测试用
 SimWorld.step() 同步驱动（03 票定稿：并发策略见类 docstring）。
 
-weld 实现与取舍：首次焊接某对刚体时在 MjSpec 里补建 weld 等式并带状态重编译，之后同对的
-weld/unweld 仅切换运行时 eq_active 标志。weld 是等式（软）约束：整体平移时相对位姿锁定到
-~1e-6；需要跨体传力拉扯时有有限 compliance（约束越硬 compliance 越小）——下游吸取
-（05 票）按此取舍设定 solref（本模块 WELD_SOLREF 默认已取较硬值）。
+weld 实现与取舍：mjEQ_WELD 的参考位姿由编译时 spec 等式里的 eq_data 编码
+（anchor 锚点 + relpose 相对四元数，实测验证；缺省时按 spec 初始刚体位姿推算，对动态
+吸附场景是垃圾值）。**每次 weld 都用当前运行时位姿显式计算参考**（anchor 取 name1 刚体
+中心、relpose 取两刚体相对四元数）写入 spec 等式并带状态重编译，使参考对准当前相对
+位姿——这是吸附场景（每次抓取相对位姿不同）所必需；**不改动任何 spec 刚体位姿**
+（改滑块 spec 位姿会连带改 slide 关节 qpos0，导致滑块实际位置漂移，实测排除）。
+首次焊接某对刚体时在 MjSpec 里补建 weld 等式，之后同对的 weld/unweld 切换运行时
+eq_active 标志；重编译只增不改，qpos/qvel/eq_active/mocap 位姿由 _structural_change
+全部保留。weld 是等式（软）约束：整体平移时相对位姿锁定到 ~1e-6；需要跨体传力拉扯时
+有有限 compliance（约束越硬 compliance 越小）——下游吸取（05 票）按此取舍设定 solref
+（本模块 WELD_SOLREF 默认已取较硬值，拖拽跟随实测 ~1e-6 满足测试 1e-4 容差）。
 
 contacts 取舍（对外契约）：报告正在接触/穿透的接触（过滤 mujoco 的接近接触 dist>0），
 每条含接触点（基坐标系）、法向（从 geom_a 指向 geom_b）、穿透深度（>0 为穿透）与
@@ -42,7 +49,7 @@ from dataclasses import dataclass
 import mujoco
 import numpy as np
 
-from robot_protocol.pose import RobotPose
+from robot_protocol.pose import RobotPose, quaternion_inverse, quaternion_multiply, rotate_vector
 
 # 默认内部固定步长（秒）：500Hz
 DEFAULT_TIMESTEP = 0.002
@@ -117,6 +124,8 @@ class PhysicsWorld:
         self._names: set[str] = set()
         # 已注册的 weld：归一化 (a, b) → 模型中的等式 id
         self._welds: dict[tuple[str, str], int] = {}
+        # 已注册的 weld spec 等式对象：归一化 (a, b) → MjsEquality（重抓取时更新 eq_data 参考）
+        self._weld_eqs: dict[tuple[str, str], mujoco.MjsEquality] = {}
         # 运动学（mocap）刚体名（add_mocap 创建，无几何、由 set_mocap 驱动）
         self._mocaps: set[str] = set()
         # 弹簧滑块子体名（add_spring_slider 创建）→ 其 slide 关节的弹簧参考位（qpos=0）
@@ -412,9 +421,13 @@ class PhysicsWorld:
     def weld(self, a: str, b: str) -> None:
         """把两个动态刚体焊成刚体对：相对位姿锁定（移除全部相对自由度）。
 
-        首次焊接某对刚体时在 MjSpec 里补建 weld 等式并带状态重编译；之后同对的
-        weld/unweld 仅切换运行时 eq_active 标志。任一体为静态几何/未知名抛 KeyError，
-        同一刚体自焊抛 ValueError。
+        mjEQ_WELD 的参考位姿由编译时 spec 等式的 eq_data 编码（anchor + relpose），
+        故每次调用都先用当前运行时位姿显式计算参考（anchor 取 name1 刚体中心、
+        relpose = 两刚体相对四元数）写入 spec 等式并带状态重编译，使参考对准当前
+        相对位姿——吸附场景每次抓取相对位姿不同，必须重定向；不改动任何 spec 刚体
+        位姿（避免连带改 slide 关节 qpos0 等副作用）。首次焊接某对刚体时在 MjSpec
+        里补建 weld 等式，之后同对的 weld/unweld 仅切换运行时 eq_active 标志。
+        任一体为静态几何/未知名抛 KeyError，同一刚体自焊抛 ValueError。
         """
         if a == b:
             raise ValueError(f"不能把刚体焊到自己: {a}")
@@ -423,19 +436,40 @@ class PhysicsWorld:
             self._body_id(model, a)
             self._body_id(model, b)
             key = self._weld_key(a, b)
-            if key not in self._welds:
-                self._spec.add_equality(
-                    name=f"weld_{key[0]}_{key[1]}",
+            name = f"weld_{key[0]}_{key[1]}"
+            # 参考对准当前相对位姿：anchor 取 name1 刚体中心，relpose = q1⁻¹·q2
+            p1 = self._read_pose(model, data, key[0])
+            p2 = self._read_pose(model, data, key[1])
+            offset = (p1.x - p2.x, p1.y - p2.y, p1.z - p2.z)
+            anchor2 = rotate_vector(
+                quaternion_inverse((p2.qw, p2.qx, p2.qy, p2.qz)), offset
+            )
+            relpose = quaternion_multiply(
+                quaternion_inverse((p1.qw, p1.qx, p1.qy, p1.qz)),
+                (p2.qw, p2.qx, p2.qy, p2.qz),
+            )
+            eq_data = [
+                anchor2[0], anchor2[1], anchor2[2],  # anchor in name2 帧
+                0.0, 0.0, 0.0,  # anchor in name1 帧 = name1 中心
+                relpose[0], relpose[1], relpose[2], relpose[3],
+                1.0,  # torquescale
+            ]
+            if key not in self._weld_eqs:
+                self._weld_eqs[key] = self._spec.add_equality(
+                    name=name,
                     type=int(mujoco.mjtEq.mjEQ_WELD),
                     name1=key[0],
                     name2=key[1],
                     objtype=int(mujoco.mjtObj.mjOBJ_BODY),
                     active=0,
                     solref=list(WELD_SOLREF),
+                    data=eq_data,
                 )
-                self._structural_change()
-                model, data = self._compiled()
-                self._welds[key] = model.neq - 1  # 新等式 id（等式的追加不改变既有 id）
+            else:
+                self._weld_eqs[key].data = eq_data
+            self._structural_change()
+            model, data = self._compiled()
+            self._welds[key] = self._eq_id(model, name)
             data.eq_active[self._welds[key]] = 1
             mujoco.mj_forward(model, data)
 
@@ -488,6 +522,41 @@ class PhysicsWorld:
 
     # ---------- 内部工具 ----------
 
+    def _read_pose(self, model: mujoco.MjModel, data: mujoco.MjData, name: str) -> RobotPose:
+        """读取刚体当前世界位姿（不重新加锁，供持锁上下文内部调用）。
+
+        mocap 刚体读 mocap_pos/quat；其余（动态刚体/弹簧滑块）读 xpos/xquat（全局位姿，
+        与关节类型无关）。调用方须已持有 _lock。
+        """
+        body_id = self._body_id(model, name)
+        if name in self._mocaps:
+            mocap_id = model.body_mocapid[body_id]
+            return RobotPose(
+                x=float(data.mocap_pos[mocap_id, 0]),
+                y=float(data.mocap_pos[mocap_id, 1]),
+                z=float(data.mocap_pos[mocap_id, 2]),
+                qw=float(data.mocap_quat[mocap_id, 0]),
+                qx=float(data.mocap_quat[mocap_id, 1]),
+                qy=float(data.mocap_quat[mocap_id, 2]),
+                qz=float(data.mocap_quat[mocap_id, 3]),
+            )
+        return RobotPose(
+            x=float(data.xpos[body_id, 0]),
+            y=float(data.xpos[body_id, 1]),
+            z=float(data.xpos[body_id, 2]),
+            qw=float(data.xquat[body_id, 0]),
+            qx=float(data.xquat[body_id, 1]),
+            qy=float(data.xquat[body_id, 2]),
+            qz=float(data.xquat[body_id, 3]),
+        )
+
+    @staticmethod
+    def _eq_id(model: mujoco.MjModel, name: str) -> int:
+        eq_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_EQUALITY, name)
+        if eq_id < 0:
+            raise KeyError(f"引擎中不存在等式约束: {name}")
+        return eq_id
+
     def _check_new_name(self, name: str) -> None:
         if not name:
             raise ValueError("几何名不能为空")
@@ -507,6 +576,8 @@ class PhysicsWorld:
 
         重编译只增体/几何/等式，不改变既有体与等式的 id，也不改变既有 qpos 布局；
         新自由体（add_box）的 qpos/qvel 落在数组尾部，保持 spec 初始位姿。
+        状态保留：qpos/qvel/time/eq_active/mocap_pos/mocap_quat 全部复制回新 data——
+        mocap 位姿若不保留会回退到 spec 初始位姿（结构性变更导致工具头跳回原位）。
         """
         if self._model is None:
             return
@@ -514,12 +585,16 @@ class PhysicsWorld:
         qvel = self._data.qvel.copy()
         time = self._data.time
         eq_active = self._data.eq_active.copy()
+        mocap_pos = self._data.mocap_pos.copy()
+        mocap_quat = self._data.mocap_quat.copy()
         self._model = self._spec.compile()
         self._data = mujoco.MjData(self._model)
         self._data.qpos[: qpos.size] = qpos
         self._data.qvel[: qvel.size] = qvel
         self._data.time = time
         self._data.eq_active[: eq_active.size] = eq_active
+        self._data.mocap_pos[:] = mocap_pos
+        self._data.mocap_quat[:] = mocap_quat
         mujoco.mj_forward(self._model, self._data)
 
     @staticmethod
