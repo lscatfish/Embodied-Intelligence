@@ -333,3 +333,95 @@ issue #444 要求方块/吸盘/板子之间补充碰撞体积。grilling 结论�
   运动插值钳制（碰撞后截停法兰）是 06 票。
 - 横向撞板时块与板侧存在动态穿透瞬间（接触求解与 kinematic 驱动竞争的瞬态），不影响放置主流程。
 - 下一步为票 06：运动碰撞钳制 + 超限事件日志。
+
+---
+
+## 票 06：运动碰撞钳制 + 超限事件日志
+
+### 修改文件
+
+- `src/simulator/mount.py`：顶层节白名单重构——抽出共享 `load_sim_config`（文件读 + YAML 解析 +
+  顶层节校验，全仓库唯一一份）；新增 `CollisionLimits` 值对象（max_penetration/max_contact_force）
+  与 `load_collision_limits`（`collision` 节加载，负阈值拒绝）；顶层白名单加 `collision`。
+- `simulator.yaml`：增补 `collision` 节（max_penetration=0.005 / max_contact_force=50.0，工程选值注释）。
+- `src/simulator/world.py`：新增 `MotionCollision` 值对象（bodies/max_penetration/max_force/over_limit）
+  与 `SimWorld.check_motion_collision()`（主动体参与的非预期接触 = 碰撞，含豁免判定与超限判定）；
+  构造参数新增 `collision_limits`；常量 `MOTION_COLLISION_AXIAL_COS=0.7`。
+- `src/simulator/layout.py`：`default_world` 透传 `collision_limits`（测试可注入小阈值触发超限）。
+- `src/simulator/robot_server.py`：`_run_motion` 每步 move_flange 后调 check_motion_collision——
+  碰撞则回退到碰撞前最后无穿透位姿并按到位语义回 OK；超限写 logger.warning（双方实体/量值/
+  仿真时间）；模块 docstring 增补钳制语义与 SPRING_OVERTRAVEL 定性。
+- `src/simulator/errors.py`：`SpringOverCompressionError` docstring 定性「协议保留字段，引擎时代不再触发」。
+- `src/simulator/__init__.py`：导出 `CollisionLimits`/`load_collision_limits`/`MotionCollision`。
+- `tests_simulator/test_robot_server.py`：新增 4 个碰撞钳制端到端测试（下探豁免 + GRIP、侧向撞方块、
+  撞板截停 + 落板面、超限日志断言）。
+- `tests_simulator/test_mount_config.py`：新增 6 个 collision 节加载测试（缺失/部分/未知键/负值/
+  bool/与工具头同文件兼容）。
+- `src/simulator/AGENTS.md`：文件地图 mount/world/robot_server 条目 + 关键语义新增「运动碰撞钳制」与
+  「SPRING_OVERTRAVEL 定性」两小节。
+
+### 功能点 / 设计取舍
+
+- **钳制触发判定（预期内接触 vs 碰撞）**：`check_motion_collision` 只考察**主动体**（吸盘
+  `toolhead_suction` + 当前持有/被吸方块刚体）参与的接触——方块静置台面等被动接触与运动钳制无关。
+  **预期内豁免** = 主动体参与 + 接触法向沿吸盘轴向（点积绝对值 > 0.7）+ 弹簧压缩量 < max_compression
+  （行程未压满）——下探被方块顶面顶住、空抓压台面/板面、放置块底触板均由弹簧物理吸收，不触发截停
+  （测试 `test_descend_onto_block_top_is_exempt_and_grip_ok` 钉死：压缩 0.02 不截停、法兰精确到位、
+  GRIP 成功）。**碰撞** = 其余主动体接触：侧向撞击（法向不沿轴向）、弹簧压满仍穿透、被吸方块撞板/
+  撞方块（测试 `test_lateral_push_clamps_and_moves_block`/`test_carry_into_plate_clamps_*`）。
+- **截停点选取**：碰撞后回退到**碰撞前最后无穿透位姿** = 上一步已提交且通过判定的插值位姿（写进
+  `_run_motion` docstring）。20Hz 插值单步位移 ≤ 5mm（= MOVE_MAX_POS_STEP，运动时长模型保证），
+  故一步内即钳制、穿透 ≤ 一步推进量；回退不引入新穿透（prev 已通过判定）。被推开的方块不会随回退
+  复位（物理真实，测试断言「方块被推动」依赖此）。
+- **超限事件**：`CollisionLimits(max_penetration=0.005, max_contact_force=50.0)` 进 `simulator.yaml`
+  `collision` 节（mount.py 加载链路）。超限 = 碰撞接触穿透 > 阈值 或 法向力 > 阈值；只写 robot_server
+  logger.warning（双方实体名/穿透/法向力/仿真时间），协议侧仍按到位语义回 OK（ADR 0019 决策 5）。
+- **正常吸取路径不误伤**：下探被方块顶面顶住（压缩 0.02 < 行程 0.08）豁免不截停；只有弹簧压满仍穿透
+  或侧向撞击才钳制——边界由 `test_descend_onto_block_top_is_exempt_and_grip_ok` 与
+  `test_lateral_push_clamps_and_moves_block` 双侧钉死。
+- **机械臂连杆不建碰撞体**（ADR 0019 决策 10）：主动体/被动体都不含连杆，本票无臂体几何改动。
+- **SPRING_OVERTRAVEL 定性（二选一，选 B）**：标为「协议保留字段，引擎时代不再触发」。理由：①本票把
+  「弹簧压满」纳入碰撞钳制（轴向压满 = 碰撞截停回 OK），若同时回 SPRING_OVERTRAVEL 会使同一物理事件
+  有两套应答语义，且与测试「下探被顶住 → 截停 → GRIP 成功」的**正常路径不误伤**要求冲突（正常下探
+  深度不足压满不受影响，但放置/下探过深压满会误回错误码打断 agent 流程）；②零协议行为变化（死代码
+  保持死，只加注释），符合本票最高红线；③异常类与映射保留供防御捕获（不删既有协议字段）。注释写进
+  robot_server 模块 docstring + errors.py + AGENTS.md。
+- **loguru 表述更正**：票面「只写 sim 内部日志（loguru）」为过时表述——sim 模块自 issue #449 起统一
+  stdlib logging（cli.py 注释「sim 无 JSONL/GUI 消费者，不需要 loguru sink」），本票跟随现状用
+  `logging.getLogger`，不引 loguru。
+
+### 测试结果
+
+- `uv run pytest tests_simulator/test_robot_server.py tests_simulator/test_mount_config.py -v`：
+  **29 passed**（5.00s）。含新增 4 个钳制测试 + 6 个 collision 加载测试：
+  - `test_descend_onto_block_top_is_exempt_and_grip_ok`：下探压缩 0.02 豁免，法兰精确到位，GRIP 成功
+  - `test_lateral_push_clamps_and_moves_block`：侧向撞方块截停（法兰未到位、方块被推 10mm），move 回 OK
+  - `test_carry_into_plate_clamps_then_release_rests_on_plate`：撞板截停（法兰未到位、块被板左缘挡住），
+    垂直放置后 RELEASE 落板面（底 ≈0.006）
+  - `test_collision_over_limit_logged`：小阈值注入触发超限，日志含双方实体/量值，move 仍回 OK
+- `uv run pytest tests_simulator/test_world_model.py -q`：**32 passed**（既有抓放/碰撞/快照全绿，
+  钳制未误伤）。
+- `uv run pytest tests_simulator/ -v`：全量见下（本票完成时汇总）。
+- `uv run ruff check src/simulator/ tests_simulator/`：**All checks passed!**
+
+### 协议零改动自查（grep 核对记录）
+
+- robot_server 响应字符串集合（grep `return "..."`）与改动前一致：`OK`/`ERROR,EMPTY`/`ERROR,IK_FAIL`/
+  `ERROR,SPRING_OVERTRAVEL`/`ERROR,BAD_ARGS`/`ERROR,BAD_SPEED_GEAR`/`ERROR,UNKNOWN_CMD`/
+  `ERROR,STOPPED`/`POSE,`/`MOTION_PROFILES`——**无新增错误码**。
+- 钳制截停路径只回 `OK`（按到位语义），超限只写日志——**无新协议字段/事件**。
+- `snapshot()` 对外 JSON 字段未改（本票未触碰 renderer/vision_server/web）；`CollisionLimits`/
+  `MotionCollision`/`simulator.yaml collision` 节全部为 sim 内部配置/类型，不涉及任何 TCP/WS/HTTP。
+- `SPRING_OVERTRAVEL` 只在既有防御映射处（robot_server line 255）出现，无新增触发路径。
+
+### 遗留问题 / 下一步
+
+- **低高度横向撞板必然落台面侧**：块底 < 板面（0.006）时撞板，方块被板左缘挡住后倾倒落台面（z≈0，
+  物理真实——碰撞点靠近块底、力矩使方块翻倒）；「RELEASE 后停在板面」在同一测试中由垂直放置路径
+  （块底触板豁免 → 落板面 z≈0.006）验证。若未来需要「横向撞板后仍保持直立并落板面」，需提高搬运
+  高度并接受块底 ≥ 板面（此时为擦板顶豁免而非撞板截停），非本票范围。
+- weld 软约束（WELD_SOLREF）在方块触板/撞板时存在毫米级 compliance（方块相对吸盘被顶开 ~2mm），
+  属引擎物理真实，测试断言已按此取容差。
+- 碰撞钳制只在 robot_server 运动插值路径生效；面板拖拽（set_block_pose）与 randomize_layout 不走
+  插值，不参与钳制（引擎接触物理仍阻挡，无显式截停）——若需面板拖拽也钳制，属后续票。
+- 下一步为票 07：vision_server 3D 适配 + 全量测试回归收尾。
