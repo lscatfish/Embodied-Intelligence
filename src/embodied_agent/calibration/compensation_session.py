@@ -46,7 +46,7 @@ from embodied_agent.calibration.placement import resolve_layer_fingerprints
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
-from embodied_agent.robot.pose import wrap_yaw_deviation_deg
+from embodied_agent.robot.placement_math import wrap_yaw_deviation_deg
 from embodied_agent.vision.colors import to_en, to_zh
 from robot_protocol.pose import RobotPose
 

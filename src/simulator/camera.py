@@ -33,7 +33,7 @@ def quaternion_to_rotation_matrix(qw: float, qx: float, qy: float, qz: float) ->
 
     注：仓库已有的四元数旋转实现（calibration/placement._rotate_vector、
     calibration/tool_tip._rotation_matrix）均为 calibration 模块私有符号；
-    simulator 定位为只依赖 robot/pose.py 的基底层，不跨模块 import 私有符号，
+    simulator 定位为只依赖 robot_protocol.pose 的基底层，不跨模块 import 私有符号，
     故在此写最小实现（标准公式，输入须为单位四元数——RobotPose 的协议真值）。
     """
     return np.array(

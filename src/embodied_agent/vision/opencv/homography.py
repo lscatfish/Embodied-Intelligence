@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from embodied_agent.robot.pose import mean_frame_angle_deg, wrap_yaw_deviation_deg
+from embodied_agent.robot.placement_math import mean_frame_angle_deg, wrap_yaw_deviation_deg
 
 try:
     import cv2

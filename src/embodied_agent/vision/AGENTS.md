@@ -14,7 +14,7 @@
 - `opencv/backend.py` — OpenCVDetectBackend：组合 detector + 标定层目录不可变快照，像素级检测委托 `DetectionService`；按观测点/用途/层解析，支持标定热更新；标定层目录一律构造注入（实例归一，组合根唯一生产实例，issue #401）
 - `opencv/detection_service.py` — `DetectionService`：色块检测统一入口（构造注入 detector + color_profiles），显式 `SearchPolicy` 策略；`find_candidates` 供颜色标定页用
 - `opencv/detector.py` — HSV 颜色块检测管线（6 色同逻辑，仅阈值不同）；`detect_all(img, colors, profiles)` 一次预处理多色共享（issue #357），与逐色 `detect` 逐位等价，`detect` 原签名原语义保留
-- `opencv/homography.py` — HomographyModel：纯数学模型，只负责单应性求解、像素 → 世界坐标与角度变换；不持有层身份、工作高度、文件存储或热更新生命周期；mod-90 折叠与 4θ 圆平均复用 `robot/pose.py` 共享原语（仅 2 个方向估计、无冗余度，显式关闭守卫 `min_resultant=None`，issue #386）
+- `opencv/homography.py` — HomographyModel：纯数学模型，只负责单应性求解、像素 → 世界坐标与角度变换；不持有层身份、工作高度、文件存储或热更新生命周期；mod-90 折叠与 4θ 圆平均复用 `robot/placement_math.py` 共享原语（仅 2 个方向估计、无冗余度，显式关闭守卫 `min_resultant=None`，issue #386）
 - `../calibration/homography_catalog.py` — HomographyCatalog：管理 `runtime_config/calibration/homography/` 下的标定层，统一拥有层作用域、默认选择、JSON 持久化与写后热更新通知（订阅者列表广播，订阅注册集中在 cli 组合根，issue #401）；对消费者提供不可变聚合视图
 - `../calibration/placement.py` — 放置校正持久化：默认根为 `runtime_config/calibration/`，样本、会话标记和证据位于 `placement_correction/`
 - `opencv/color_profile.py` — 颜色档案：标定时采样 HSV 分布，检测时编译为过滤档案；存 `runtime_config/calibration/colors/{waypoint}.json`
