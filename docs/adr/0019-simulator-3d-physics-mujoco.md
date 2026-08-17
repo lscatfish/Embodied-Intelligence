@@ -35,3 +35,28 @@
 - 施工拆成 7 张本地票串行进行（`.scratch/issue-444-collision/`，GitHub 恢复后可发布为 #444 的 sub-issue），分支 `feat/issue-444-collision-physics`，最终 PR 到 `sim`。
 - ADR 0018 的吸附判定口径与安装几何参数语义保留、实现引擎化；其「`spring.py` 解析模型」相关描述由本 ADR 取代。
 - `src/simulator/AGENTS.md`（文件地图、弹簧/吸附/放下/碰撞语义）与根 `AGENTS.md`（依赖与模块描述如涉变化）随施工票同步更新。
+
+## 增补（票 04，2026-08-17）：工具头引擎化与弹簧参数映射
+
+决策 7（弹簧引擎化）落地的具体建模与参数映射：
+
+- **工具头 = mocap 运动学体 + 弹簧滑块**：法兰 = `PhysicsWorld.add_mocap` 运动学体
+  （无几何、无质量，由 `set_mocap` 外部位姿驱动，不受动力学影响但其子体几何可推动/
+  压迫其他刚体）；吸盘 = `add_spring_slider` 弹簧滑块子体（挂在法兰下，沿吸盘轴
+  slide 关节滑动，携带 9mm 唇边圆柱碰撞体，关节带线性弹簧刚度/阻尼与行程限位）。
+  机械臂连杆不建碰撞体（决策 10 不变）。
+- **`move_flange` 驱动工具头**：对外签名语义不变、工作半径校验保留；把法兰位姿写入
+  引擎 mocap 并逐步沉降弹簧（位移超 5mm 细分子步、每子步 25 引擎步 = 一个 20Hz
+  插值间隔），保证吸嘴尖位姿/压缩量由引擎给出、与方块/台面物理一致。
+- **弹簧参数映射**（旧 ADR 0018 解析模型 → 引擎，完整表见 `src/simulator/spring.py`
+  docstring）：`rest_length=0.06` → 滑块 qpos=0 参考位姿（吸嘴尖 = 安装点 + 轴·L）；
+  `max_compression=0.08` → 滑块行程限位 range_=[−0.08, 0]（超限为带轻微软性过冲的硬
+  限位，不再抛 SpringOverCompressionError）；`min_seal=0.01` → 密封判定阈值（grip 读
+  引擎压缩量 ≥ 0.01）；新增 `stiffness=100 N/m`（下压力 = 刚度×压缩量）与
+  `damping=1.5 N·s/m`（近临界阻尼防振铃）。安装倾角（tilt_sx/tilt_sy）与安装下探
+  （mount_drop）为引擎模型构建参数，`simulator.yaml` 加载链路不变（ADR 0018 决策 3）。
+- **接触默认刚度 DEFAULT_SOLREF=(0.005, 1)**：比 mujoco 默认更硬的刚体接触，方块静置
+  台面/板面沉陷 ~0.1mm、被吸盘下压时不明显穿透接触面。
+- **遗留**：运动插值钳制（碰撞后截停）是 06 票；被吸方块 weld 是 05 票；单步大位移
+  斜向深穿透方块会把轻量方块弹开（引擎深穿透接触求解约束），抓放下压一律垂直进行
+  （robot_server 的 movel(hover) → DESCEND 口径）。

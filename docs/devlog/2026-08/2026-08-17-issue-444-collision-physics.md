@@ -201,3 +201,53 @@ issue #444 要求方块/吸盘/板子之间补充碰撞体积。grilling 结论�
 - 裁判拖拽方块落点底高只按「板面范围 / 台面」二分（`_rest_z_for_xy`），未落槽但落在板上的
   情况与真实物理存在细微差异，属旧语义范围，05+ 票引擎化放置后自然收敛。
 - 下一步为票 04：工具头与弹簧引擎化（move_flange 驱动）。
+
+---
+
+## 票 04：工具头与弹簧引擎化（move_flange 驱动）
+
+### 改动文件
+
+- `src/simulator/physics/world.py`：新增 `add_mocap`/`set_mocap`/`add_spring_slider`/`get_spring_compression`；
+  `get_pose` 泛化到 mocap 运动学体与弹簧滑块子体；默认接触刚度 `DEFAULT_SOLREF=(0.005, 1)`
+- `src/simulator/spring.py`：退役解析接触数学（`SuctionSpring.contact`/`SpringContact`），收缩为常量 +
+  安装几何值类型（轴/安装点/无压缩尖/is_sealed）+ 引擎参数映射 docstring；新增引擎刚度/阻尼/碰撞柱半高常量
+- `src/simulator/world.py`：`_build_toolhead` 建模工具头（法兰 mocap + 吸盘弹簧滑块 + 圆柱碰撞体）；
+  `move_flange` 驱动 mocap + 斜坡沉降（`_drive_toolhead`）；`grip` 密封判定数据源换引擎（吸嘴尖/压缩量）；
+  `_sync_holding` 参考点改引擎吸嘴尖；`snapshot.tip_base` 改引擎读（1e-6 舍入保证同种子逐位一致）
+- `src/simulator/__init__.py`：摘除 `SpringContact` 导出（`SpringOverCompressionError` 保留供 robot_server 防御捕获）
+- `tests_simulator/test_world_model.py`：spring/grip 测试逐条移植到引擎语义（`_descend_to` 悬停+垂直下压助手、
+  `_engine_tip`/`_engine_compression` 读引擎）；倾角经 `default_world(mount=...)` 生效
+- `tests_simulator/test_robot_server.py`：搬运断言容差 1e-9 → 1e-4（引擎吸嘴尖亚毫米噪声）
+- `src/simulator/AGENTS.md`、`docs/adr/0019-simulator-3d-physics-mujoco.md`（增补票 04 节）
+
+### 功能点
+
+- 工具头 = 引擎 mocap 运动学体（法兰，无几何、由 move_flange 外部位姿驱动）+ 弹簧滑块子体（吸盘，
+  沿吸盘轴滑动，携带 9mm 唇边圆柱碰撞体，关节带线性弹簧刚度 100 N/m/阻尼 1.5/行程限位 [−0.08, 0]）
+- 弹簧引擎化：下压力 = 刚度×压缩量（单调递增）、长度沿弹簧方向压缩、安装倾角/下探保留为引擎模型构建参数
+- 吸盘碰撞体：垂直圆柱（唇边直径 9mm），参与与方块/板子/台面碰撞
+- `spring.py` 解析接触数学退役，仓库不留第二份弹簧数学（参数映射写进 docstring）
+- `grip` 密封判定沿用「投影圆包含」几何规则，判定数据源换引擎（吸嘴尖位姿 + 压缩量）
+- `move_flange` 对外签名语义不变，工作半径校验保留；位移超 5mm 细分子步 + 每子步 25 引擎步沉降弹簧
+
+### 测试结果
+
+- `uv run pytest tests_simulator/ -v`：**106 passed**（7.40s；16 条弃用警告无关）。新增/移植断言：
+  - `test_spring_no_contact_when_flange_high`：悬高压缩量 0、尖在无压缩位（引擎读）
+  - `test_spring_min_seal_boundary`：压缩量过 0.01 密封 / 跌破不密封（软接触 ~0.1mm 余量）
+  - `test_spring_max_compression_boundary`：压块至 0.08 行程限位、继续下压有界（不再抛 SpringOverCompressionError）
+  - `test_spring_tilt_shifts_tip_xy_and_compression`：倾角尖 XY 偏移与压缩语义对照解析模型（~0.2mm）
+  - `test_grip_with_tilted_suction_uses_tip_position`：倾角用尖（mount 构造生效，不再事后改 toolhead.spring）
+  - `test_grip_containment_boundary`（10.4/10.6mm）、`test_grip_containment_uses_block_yaw`、`test_grip_success_and_block_follows_flange`
+- `uv run ruff check src/ tests/ tests_simulator/`：**All checks passed!**
+
+### 遗留问题 / 下一步
+
+- **运动插值钳制是 06 票**：吸盘下压方块接触是正常路径，钳制/超限事件日志留 06。
+- **weld 吸取是 05 票**：grip 后 `_sync_holding` 手工跟随仍在（被吸方块在引擎内无 weld，live ticker 下两次镜像间会微下落）。
+- **斜向深穿透方块会弹开轻量方块**：单步大位移斜穿方块时 mujoco 深穿透接触求解会弹飞方块；抓放下压一律垂直进行
+  （robot_server 的 movel(hover) → DESCEND 口径），`_descend_to` 测试助手同口径。
+- **弹簧参数（刚度 100 N/m/阻尼 1.5）为工程选值**：近临界阻尼防振铃，密封压缩 0.01 → 1N、抓取 0.02 → 2N，
+  量级合理但非实物标定，真机实测可调（`simulator.yaml` 未暴露刚度/阻尼，如需走文件后续加键）。
+- 下一步为票 05：吸取/放置引擎化（密封判定 + weld 约束）。
