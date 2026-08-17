@@ -425,3 +425,101 @@ issue #444 要求方块/吸盘/板子之间补充碰撞体积。grilling 结论�
 - 碰撞钳制只在 robot_server 运动插值路径生效；面板拖拽（set_block_pose）与 randomize_layout 不走
   插值，不参与钳制（引擎接触物理仍阻挡，无显式截停）——若需面板拖拽也钳制，属后续票。
 - 下一步为票 07：vision_server 3D 适配 + 全量测试回归收尾。
+
+---
+
+## 票 07：vision_server 3D 适配核对 + 全量测试回归收尾
+
+**施工日期**：2026-08-17
+
+### 修改文件
+
+- `src/simulator/physics/world.py`、`src/simulator/renderer.py`、`src/simulator/world.py`：
+  **仅 ruff format 一次性清理**（票 06 review 交办的 4 处不合规：weld eq_data 列表逐元素展开、
+  `_box_faces_3d` ups 推导式单行、`_build_toolhead` geom_quat 与 grip `_xy_within_square` 调用单行），
+  纯格式、无语义变化，独立成提交（a334597）。
+- `src/simulator/AGENTS.md`：vision_server.py 文件地图条目补「出图内容由 renderer 从引擎 3D 位姿渲染」；
+  关键语义新增「视觉链路（票 07 核对定稿）」小节。
+- `AGENTS.md`（仓库根）：simulator 一句话定位提及 mujoco 3D 刚体物理引擎封装 `physics/`。
+- `docs/devlog/2026-08/2026-08-17-issue-444-collision-physics.md`（本文件，追加本小节与批次总结）
+
+### vision 链路输入源核对结论（本票核心，逐项对照票面）
+
+对 `vision_server → renderer → camera → world/physics` 全链路做了只读核对（不重设计），结论：**票 03 已把
+渲染输入源切到引擎 3D 位姿，本票无功能性改码，核对项全部通过**：
+
+- **CAPTURE 出图输入源**：`vision_server._capture` → `renderer.render_jpeg(world)` →
+  `PinholeRenderer.render` → `_collect_faces`。方块经 `world.block_pose(block)`（= `physics.get_pose`，
+  引擎 3D 位姿，含真实 z 与翻倒姿态）画全 3D 面片 `_box_faces_3d`；托盘板经实体 `Plate` 尺寸画在
+  z=0..0.006（与引擎板刚体中心 z=0.003 一致）；槽色块画在 `plate.thickness + 0.0005`。
+- **板面 6mm 高度差**：方块落槽由引擎物理停在块底 z=0.006（板面），渲染/检测随之正确；
+  `test_renderer.py::test_block_in_slot_renders_on_plate_surface` 断言 `pose.z ≈ 0.021`（板厚+半边长）钉死。
+- **检测输入源**：OpenCV 检测的输入是 CAPTURE 落盘的合成图，图由引擎位姿驱动 → 检测输入即引擎 3D 位姿；
+  `test_e2e_assembly.py` 最终验收以 `confirm_placed`（放置后复测，块在槽内 6mm 高度）跑通。
+- **针孔投影数学单一来源**：`camera.py` 的 `VirtualCamera.project/to_camera` 是投影单一实现；
+  renderer/标定/测试均经它，本票未抄第二份投影公式（renderer 内联 uvs 是 issue #404 遗留且与
+  project 契约不同——按面片近裁剪后投影，非本重构引入，未在收官票扩大改动面）。
+- **相机五参数语义不变**：`mount.py`/`simulator.yaml` 的 camera_dx/dy/dz/rx/ry 未动；引擎化后工具头
+  位姿含倾角，相机位姿随之正确（camera.py `view_from_toolhead` 用 `world.toolhead.flange` + 五参数）。
+- **视觉对外检测输出协议不变 / 不新增翻倒检测**：`vision_server` 响应集（SUCCESS/FAILED/ERROR）与
+  snapshot 字段均未改；方块翻倒后检测不到属合理行为（真实相机同样拍不到），无翻倒检测逻辑。
+- **`_TRAY_FLOOR_Z`/`_PLACE_ANCHOR_Z`**（e2e 标定层高度约定）与引擎几何一致（板厚 0.006 + 槽色块
+  0.0005 画层；块顶 0.036 + 弹簧静止长 0.06 的 anchor_z 元数据），标定层 ground truth 语义不变。
+
+### 测试结果（全量回归）
+
+- `uv run pytest tests_simulator/ -v`：**119 passed**（7.59s），16 条 fastapi/starlette testclient
+  弃用警告（与本次无关）。重点验收全绿：
+  - `test_e2e_assembly.py`：**6 方块按色入槽闭环**（真实 RobotService+VisionService 对仿真三件套
+    跑 find_tray → find_block → pick_at → place_at → confirm_placed 全链；最终断言 6 块全部
+    IN_SLOT 且 slot_at 颜色匹配）——本重构最终验收通过。
+  - `test_vision_server.py`（CAPTURE/检测链路）、`test_renderer.py`（确定性/针孔数学/HSV/落槽板面）、
+    `test_panel_app.py`、`test_sim_cli.py`、`test_robot_server.py`、`test_world_model.py`、
+    `test_physics_world.py`、`test_mount_config.py` 全绿。
+- `uv run ruff check src/ tests/ tests_simulator/`：**All checks passed!**
+- `uv run ruff format --check src/ tests/ tests_simulator/`：**329 files already formatted**（含清理后）。
+- 无任何 `pytest.skip` 式绕过（grep 核对 tests_simulator 无 skip）；无降低断言敏感度。
+
+### 遗留问题 / 下一步
+
+- 见下「批次遗留问题汇总」；本票自身无新增遗留。下一步为批次收尾：主会话统一 PR 到 `sim` 分支并
+  关联 #444（GitHub 恢复后开启，届时给 #444 加 `completed` 标签、不关闭 issue）。
+
+---
+
+## 批次总结（7 票施工结果汇总）
+
+> 分支 `feat/issue-444-collision-physics`（基于 sim @ 554773c），7 张票全部串行施工完成，本地提交、
+> 未 push、未开 PR。全量测试与 lint 在每票完成时保持绿，收官票做最终回归（119 passed）。
+
+| 票 | 标题 | 结果 |
+| --- | --- | --- |
+| 01 | ADR 0019 落笔 + mujoco 依赖引入 | ADR 已落 `docs/adr/0019`；pyproject 主依赖 `mujoco>=3.11`（cp313 轮子），`uv.lock` 更新 |
+| 02 | physics 引擎封装 + 最小场景 tick | `src/simulator/physics/`（PhysicsWorld + PhysicsTicker + ContactReport），mujoco API 不出包，13 测试 |
+| 03 | 实体 3D 化 + Plate 升格 + snapshot/renderer 适配 | 实体 = 引擎刚体视图；Plate 尺寸单一数据源；snapshot 对外字段一字不改（schema 测试守护）；renderer 从引擎读 3D 位姿 |
+| 04 | 工具头与弹簧引擎化 | move_flange 驱动 mocap + 弹簧滑块；spring.py 解析接触数学退役为常量+安装几何值类型 |
+| 05 | 吸取/放置引擎化 | 密封判定数据源换引擎 + weld 约束随动（`_sync_holding` 退役）；release 删 weld 自由落体 |
+| 06 | 运动碰撞钳制 + 超限事件 | `check_motion_collision` + 截停回 OK（协议零改动）；`CollisionLimits` 进 simulator.yaml；超限只落日志 |
+| 07 | vision 3D 适配核对 + 全量回归 + 文档收尾 | 视觉链路输入源核对通过（无需改码）；ruff format 一次性清理；119 全绿；AGENTS.md/devlog 收尾 |
+
+### 批次遗留问题清单（按票汇总）
+
+- **板体可被推动（票 03/05）**：托盘板为 0.374kg 动态刚体，方块砸板/被吸方块撞板可推动板（物理真实）。
+  如需板固定属后续票。
+- **斜向深穿透弹开轻量方块（票 04）**：单步大位移斜穿方块时 mujoco 深穿透接触求解会弹飞方块；抓放下压
+  一律垂直进行（movel(hover)→DESCEND 口径 + 测试助手同口径）规避。若需斜向深穿稳，需更小子步（2mm）或
+  提高接触刚度，非本批范围。
+- **弹簧刚度/阻尼为工程选值（票 04）**：stiffness=100 N/m、damping=1.5 N·s/m 为近临界阻尼防振铃的工程
+  选值，密封 0.01→1N、抓取 0.02→2N 量级合理但非实物标定；`simulator.yaml` 未暴露这两个键，真机实测如需
+  调参走文件后续加键。
+- **weld 软约束毫米级 compliance（票 05/06）**：方块触板/撞板时被顶开 ~2mm，属引擎物理真实，测试按此取容差。
+- **低高度横向撞板必然落台面侧（票 06）**：块底 < 板面时横向撞板，方块倾倒落台面（z≈0，物理真实）；
+  若需「撞板后仍直立落板面」需提高搬运高度（擦板顶豁免），非本批范围。
+- **钳制只在 robot_server 运动插值路径生效（票 06）**：面板拖拽（set_block_pose）与 randomize_layout 不走
+  插值、不参与截停（引擎接触物理仍阻挡）；若需面板拖拽也钳制属后续票。
+- **renderer 内联 uvs 与 camera.project 属同一针孔公式（票 07 观察，非本批引入）**：issue #404 遗留的面片级
+  投影内联与 `camera.project` 契约不同（面片近裁剪后整体投影、需要 cam_points 供深度排序），本批未在收官票
+  扩大改动面；若需收口为单一公式调用可作后续小票。
+- **mujoco 固定步长无随机源（票 02）**：`PhysicsWorld(seed=...)` 的 seed 为保留参数、当前不影响动力学
+  （确定性由固定 dt 保证），供未来随机化特性预留。
+
