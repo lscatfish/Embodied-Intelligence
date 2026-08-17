@@ -251,3 +251,85 @@ issue #444 要求方块/吸盘/板子之间补充碰撞体积。grilling 结论�
 - **弹簧参数（刚度 100 N/m/阻尼 1.5）为工程选值**：近临界阻尼防振铃，密封压缩 0.01 → 1N、抓取 0.02 → 2N，
   量级合理但非实物标定，真机实测可调（`simulator.yaml` 未暴露刚度/阻尼，如需走文件后续加键）。
 - 下一步为票 05：吸取/放置引擎化（密封判定 + weld 约束）。
+
+---
+
+## 票 05：吸取/放置引擎化（密封判定 + weld 约束）
+
+### 改动文件
+
+- `src/simulator/physics/world.py`：weld 语义修正——mjEQ_WELD 参考位姿 = 编译时 spec 等式
+  eq_data 编码（anchor + relpose，实测确认；缺省按 spec 初始位姿推算，对动态吸附是垃圾值）。
+  改为**每次 weld 用当前运行时位姿显式计算参考**（anchor 取 name1 刚体中心、relpose 取两刚体
+  相对四元数）写入 spec 等式并带状态重编译；`_structural_change` 新增 mocap_pos/quat 保留
+  （否则任何结构性变更会把法兰弹回 spec 初始位姿）；新增 `_read_pose`/`_eq_id` 内部工具。
+  明确不采用「改 spec 刚体位姿重定向」方案：改滑块 spec 位姿会连带改 slide 关节 qpos0，
+  导致滑块实际位置漂移（实测排除）。
+- `src/simulator/world.py`：`grip` 密封满足后 `physics.weld(吸盘滑块体 ↔ 方块刚体)`；
+  `release` 删 weld + 给足沉降步数（`RELEASE_SETTLE_STEPS=500`=1s）自由落体落定后从引擎
+  投影回读判定落点；删除 `_sync_holding`/`_grip_offset`/`_grip_flange_rz`/`_grip_block_yaw_base`
+  全部手工跟随簿记与 `RELEASE_POS_JITTER`/`RELEASE_YAW_JITTER`/`_rng`；`move_flange`/`snapshot`
+  不再调 `_sync_holding`；`randomize_layout` 持有时先 unweld。
+- `src/simulator/__init__.py`：摘除 `RELEASE_POS_JITTER`/`RELEASE_YAW_JITTER` 导出。
+- `tests_simulator/test_world_model.py`：release 断言去 jitter 改引擎精度（落槽心 1e-4）；
+  新增 3 个碰撞/落体测试（板上放置支撑 z≈0.006、自由落体不穿透、横向撞板物理阻挡）。
+- `tests_simulator/test_robot_server.py`：搬运断言去掉 `world._sync_holding()` 调用。
+- `src/simulator/AGENTS.md`：吸附（weld 约束）/放下（自由落体无微扰）小节重写；实体视图小节
+  写入路径去掉 `_sync_holding`。
+
+### weld 接线方式与 solref 实测结论
+
+- **接线**：`grip()` 密封判定（投影圆包含 + 引擎压缩量 ≥0.01）不变，满足后调
+  `self.physics.weld(SUCTION_BODY, self.block_body(best))` 建约束；被吸方块的随动 / rz 旋转跟随 /
+  参与碰撞全部由引擎约束与动力学承担，仓库不留第二份「被吸方块跟随」逻辑（`_sync_holding` 全删，
+  验收标准达成）。`release()` 先 `unweld` 再沉降落定。
+- **参考位姿重定向**：mjEQ_WELD 参考 = 编译时 eq_data（anchor + relpose）。每次 weld 用当前
+  运行时位姿算 `anchor2 = R_sliderᵀ·(块中心 − 滑块中心)`、`relpose = q_block⁻¹·q_slider`，
+  写入 spec 等式后带状态重编译（重编译只增不改，qpos/qvel/eq_active/mocap 全保留）。重抓取
+  （同对再焊）更新既有 MjsEquality.data 再重编译。
+- **solref 实测**：`WELD_SOLREF=(0.0001, 1)` 拖拽跟随实测块-滑块相对位姿保持 ~1e-6，
+  满足既有 `test_grip_success_and_block_follows_flange` 的 1e-4 容差（该测试含 5mm 偏心 + rz 0.3
+  旋转，即最严工况）。无需调参。
+- **票 03 遗留矛盾消解**：weld 后引擎全权负责随动，live ticker 下被吸方块不再有两次镜像间微下落。
+
+### 微扰取舍
+
+- **去掉种子化落点微扰（±0.0005m/±0.5°）**。理由：①引擎是位姿唯一权威，释放落点由物理沉降
+  决定，人工注位姿会与引擎打架；②引擎沉降已引入真实差异（释放高度、接触、摩擦导致的自然落点），
+  且对干净垂直下落落点由 welf 姿态保持 + 重力精确决定（确定性）；③既有断言是上界，引擎精度
+  远高于旧 jitter 界，断言不变不降敏感度。测试 `test_release_into_matching_slot` 断言收紧到
+  落槽心 1e-4（比旧 jitter 界更严）。
+
+### 密封判定几何规则与 ADR 0018 口径对照
+
+| ADR 0018 口径（sim 分支既有） | 本票实现 | 一致 |
+| --- | --- | --- |
+| 吸嘴尖投影圆（唇边直径 9mm，半径 4.5mm）完全落入方块顶面 | `grip` 用 `_xy_within_square`（方块局部系，含 yaw），半宽 = edge/2 − SUCTION_TIP_RADIUS | ✓ |
+| 判定参考点 = 吸嘴尖（倾角时 ≠ 法兰 XY 投影） | 参考点 = `physics.get_pose(SUCTION_BODY)` 引擎读吸嘴尖 | ✓ |
+| 压缩量 ≥ 最小密封量 0.01 才可吸 | `physics.get_spring_compression(SUCTION_BODY) ≥ SUCTION_MIN_SEAL_COMPRESSION` | ✓ |
+| 边界：10.4mm 可吸 / 10.6mm 拒吸 | `test_grip_containment_boundary` 逐条移植绿 | ✓ |
+| 方块 yaw 参与包含判定 | `test_grip_containment_uses_block_yaw`（45° 偏 14/15mm）移植绿 | ✓ |
+| 未吸到返回 None（正常业务结果，不报错） | `grip` 返回 None；压缩不足/投影未含均 None | ✓ |
+| 重复吸取报错 / 空手释放报错 | GripperBusyError / EmptyGripperError 不变（`test_grip_twice_raises`/`test_release_without_holding_raises`） | ✓ |
+| 落槽判定：`Tray.slot_at` 槽矩形、IN_SLOT/ON_TABLE 流转、允许放错颜色 | `release` 落定后 `slot_at` 判定不变（含放错色 `test_release_into_wrong_color_slot_allowed`） | ✓ |
+| 跟随 rz 旋转语义（weld 后法兰转 rz，方块 yaw 跟上） | 引擎 weld 验证：`test_grip_success_and_block_follows_flange` 搬运后 yaw=0.3 断言 | ✓（改由引擎验证） |
+
+### 测试结果
+
+- `uv run pytest tests_simulator/test_world_model.py -v`：**32 passed**（3.18s）。含既有
+  `test_grip_*`/`test_release_*` 全移植绿与新增：
+  - `test_carry_contacts_plate_then_release_rests_on_plate`：板上非槽位放置，块底触板被挡，释放后 z≈0.006 不陷入
+  - `test_release_free_fall_lands_without_penetration`：块底悬 ~2cm 松手，落台面 z≈0 不穿透
+  - `test_carrying_block_into_plate_is_physically_blocked`：横向搬运撞板，块被板阻挡/推动板，不穿越到板另一侧
+- `uv run pytest tests_simulator/test_robot_server.py -v`：**11 passed**（4.38s），抓放全流程适配绿
+  （GRIP/RELEASE 幂等、错误路径不变）。
+- `uv run pytest tests_simulator/ -v`：**109 passed**（7.55s；16 条 fastapi/starlette 弃用警告无关）。
+- `uv run ruff check src/simulator/ tests_simulator/`：**All checks passed!**
+- 单测试均 <5s。
+
+### 遗留问题 / 下一步
+
+- 被吸方块撞板会把板推动（0.374kg 动态刚体，碰撞力经 weld 传导；引擎物理真实，属「推动对方」），
+  运动插值钳制（碰撞后截停法兰）是 06 票。
+- 横向撞板时块与板侧存在动态穿透瞬间（接触求解与 kinematic 驱动竞争的瞬态），不影响放置主流程。
+- 下一步为票 06：运动碰撞钳制 + 超限事件日志。
