@@ -40,6 +40,7 @@ from simulator.errors import (
     WorkRadiusExceededError,
 )
 from simulator.layout import default_world
+from simulator.motion_executor import MotionExecutor, MotionOutcome
 from simulator.mount import (
     MOUNT_CONFIG_PATH,
     CollisionLimits,
@@ -88,6 +89,8 @@ __all__ = [
     "MAX_CAPTURE_IMAGES",
     "MOUNT_CONFIG_PATH",
     "MotionCollision",
+    "MotionExecutor",
+    "MotionOutcome",
     "PLATE_HALF_X",
     "PLATE_HALF_Y",
     "PLATE_THICKNESS",

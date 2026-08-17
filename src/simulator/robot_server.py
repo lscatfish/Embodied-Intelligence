@@ -4,45 +4,37 @@
 一问一答、支持全部命令（MOVEJ/MOVEL/MOVE_REL/ROTATE_REL/DESCEND/ASCEND/GRIP/
 RELEASE/LIGHT_ON/LIGHT_OFF/GETPOSE/GET_MOTION_PROFILES/STOP）。
 
-与 tools/aubo_smoke_server 的差异：那是离线联调替身（瞬时跳变）；本服务是
-真时长 + 真物理的仿真——运动时长按五档速度表解算（线距离/末端速度 与
-姿态变化/关节速度 取大者），运动期间以约 20Hz 步进把插值位姿（位置线性 +
-四元数 slerp）写入 SimWorld.move_flange，**到位才回 OK**；GRIP/RELEASE 走
-SimWorld 的几何判定与弹簧语义；工作半径校验复用 SimWorld（越界回 ERROR,IK_FAIL）。
+本服务是**薄 adapter**（issue #481）：运动语义（五档时长模型、slerp 插值、
+碰撞钳制、STOP、运动串行锁）全部住在 `motion_executor.MotionExecutor`——命令
+解析后调 `executor.move_to`，把 `MotionOutcome` 映射回协议串；GRIP/RELEASE/
+LIGHT/GETPOSE 等非运动命令仍在本层处理（走 SimWorld 的几何判定与弹簧语义）。
 
-关键语义：
+关键语义（协议行为与迁移前完全一致）：
 
-- time_scale（构造参数，默认 1.0 = 真机速度）：时间加速因子，运动时长除以它，
-  供测试/调试加速；不影响距离/速度表语义，只压缩墙钟时长。
-- 插值：位置线性；姿态 slerp（最短路径）。transform/ 与 robot_protocol.pose 均无
-  现成四元数球面插值，本模块写最小实现（见 _slerp 注释）。
-- **碰撞钳制（issue #444 票 06）**：运动插值每步写入 move_flange 后调
-  SimWorld.check_motion_collision 判定引擎接触——发生碰撞（吸盘/被吸方块 vs
-  方块/板/台面的非预期穿透；正常轴向下探被方块顶住/放置块底触板由弹簧吸收豁免）
-  则回退到碰撞前最后无穿透位姿并**按到位语义回 OK**（协议零改动、永不回错误码，
-  ADR 0019 决策 5）；超限（穿透/力超 simulator.yaml `collision` 节阈值）只写 sim
-  内部日志（双方实体/量值/仿真时间），不进任何协议响应。
+- 错误映射：out_of_radius → ERROR,IK_FAIL；clamped（碰撞钳制截停）→ 按到位
+  语义回 OK（ADR 0019 决策 5，永不回错误码）；stopped → ERROR,STOPPED；
+  WorkRadiusExceededError → ERROR,IK_FAIL；SpringOverCompressionError →
+  ERROR,SPRING_OVERTRAVEL（**协议保留字段，引擎时代不再触发**：旧解析弹簧的
+  过压缩异常已由引擎弹簧滑块行程限位承担，弹簧压满纳入碰撞钳制截停回 OK，见
+  devlog 票 06 定性；异常类保留仅供防御捕获）；参数解析失败 → ERROR,BAD_ARGS；
+  非法挡位 → ERROR,BAD_SPEED_GEAR；未知命令 → ERROR,UNKNOWN_CMD,<cmd>。
+- 超限碰撞（穿透/力超 simulator.yaml `collision` 节阈值）只写 sim 内部日志
+  （双方实体/量值/仿真时间），不进任何协议响应。
 - STOP：取消在途运动——在途 move 回 ERROR,STOPPED，STOP 自身回 OK；运动外
   STOP 幂等回 OK。
 - 幂等（真机盲发语义）：GRIP 已持有回 OK；GRIP 未吸到回 OK（吸没吸到由视觉
   复测暴露）；RELEASE 空吸盘回 OK（RobotClient.release() 双发兜底，第二次必须 OK）。
-- 错误映射：WorkRadiusExceededError → ERROR,IK_FAIL；SpringOverCompressionError
-  → ERROR,SPRING_OVERTRAVEL（**协议保留字段，引擎时代不再触发**：旧解析弹簧的
-  过压缩异常已由引擎弹簧滑块行程限位承担，弹簧压满纳入碰撞钳制截停回 OK，见
-  devlog 票 06 定性；异常类保留仅供防御捕获）；参数解析失败 → ERROR,BAD_ARGS；
-  非法挡位 → ERROR,BAD_SPEED_GEAR；未知命令 → ERROR,UNKNOWN_CMD,<cmd>。
 - MOVEJ/MOVEL 在仿真中不区分关节/直线轨迹（轨迹本身是仿真量），统一走同一
   插值通道；差异只在真机轨迹形状，对协议与时长语义无影响。
 
-并发模型：多客户端各自一问一答；运动命令由锁串行化（后到者排队），STOP 经
-共享事件打断在途运动，不需要任务取消。
+并发模型：多客户端各自一问一答；运动命令由执行器锁串行化（后到者排队），
+STOP 经共享事件打断在途运动，不需要任务取消。
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import math
 
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from robot_protocol.speed import normalize_speed_gear
@@ -52,20 +44,18 @@ from simulator.errors import (
     SpringOverCompressionError,
     WorkRadiusExceededError,
 )
-from simulator.world import WORK_RADIUS, SimWorld
+from simulator.motion_executor import (
+    DEFAULT_STEP_HZ,
+    MOTION_PROFILES,
+    MotionExecutor,
+    MotionOutcome,
+    normalize_quaternion,
+)
+from simulator.world import SimWorld
 
 logger = logging.getLogger(__name__)
 
-# 五档运动档案：(挡位, 关节速度, 关节加速度, 末端速度, 末端加速度)，数值沿用冒烟服务
-_MOTION_PROFILES: tuple[tuple[str, float, float, float, float], ...] = (
-    ("VERY_SLOW", 0.05, 0.075, 0.025, 0.05),
-    ("SLOW", 0.10, 0.15, 0.05, 0.10),
-    ("MEDIUM", 0.20, 0.30, 0.10, 0.20),
-    ("FAST", 0.40, 0.60, 0.20, 0.40),
-    ("VERY_FAST", 0.80, 1.20, 0.40, 0.80),
-)
-_PROFILE_BY_GEAR = {name: (joint_v, joint_a, end_v, end_a) for name, joint_v, joint_a, end_v, end_a in _MOTION_PROFILES}
-
+# 运动命令的参数个数（解析元数据，命令行解析属于 adapter 层职责）
 _MOTION_ARG_COUNTS = {
     "MOVEJ": 7,
     "MOVEL": 7,
@@ -75,56 +65,9 @@ _MOTION_ARG_COUNTS = {
     "ASCEND": 1,
 }
 
-# 插值步进频率（仿真时间轴，Hz）：步进数 = ceil(仿真时长 × step_hz)
-_DEFAULT_STEP_HZ = 20.0
-
 
 class _CommandError(Exception):
     """命令解析/参数错误，消息即 ERROR 响应的原因字段（如 BAD_ARGS）。"""
-
-
-class _MotionStoppedError(Exception):
-    """在途运动被 STOP 取消。"""
-
-
-def _normalize_quaternion(q: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
-    """归一化四元数；零四元数非法（BAD_ARGS）。"""
-    norm = math.sqrt(sum(c * c for c in q))
-    if norm < 1e-12:
-        raise _CommandError("BAD_ARGS")
-    return (q[0] / norm, q[1] / norm, q[2] / norm, q[3] / norm)
-
-
-def _slerp(
-    q0: tuple[float, float, float, float], q1: tuple[float, float, float, float], t: float
-) -> tuple[float, float, float, float]:
-    """四元数球面线性插值（最短路径）。
-
-    transform/ 与 robot_protocol.pose 均无现成 slerp，此处为最小实现：点积为负时翻转
-    q1 取最短弧；近乎同向（sinθ→0）退化为线性插值后归一化，避免数值爆炸。
-    输入必须已归一化；t∈[0,1]，端点直接返回原值保证到位精确。
-    """
-    if t <= 0.0:
-        return q0
-    if t >= 1.0:
-        return q1
-    dot = sum(a * b for a, b in zip(q0, q1, strict=True))
-    if dot < 0.0:
-        q1 = (-q1[0], -q1[1], -q1[2], -q1[3])
-        dot = -dot
-    if dot > 0.9995:
-        return _normalize_quaternion(tuple(a + t * (b - a) for a, b in zip(q0, q1, strict=True)))
-    theta = math.acos(min(dot, 1.0))
-    sin_theta = math.sin(theta)
-    wa = math.sin((1.0 - t) * theta) / sin_theta
-    wb = math.sin(t * theta) / sin_theta
-    return (wa * q0[0] + wb * q1[0], wa * q0[1] + wb * q1[1], wa * q0[2] + wb * q1[2], wa * q0[3] + wb * q1[3])
-
-
-def _quaternion_angle(q0: tuple[float, float, float, float], q1: tuple[float, float, float, float]) -> float:
-    """两单位四元数间的旋转夹角（弧度，最短路径）。"""
-    dot = abs(sum(a * b for a, b in zip(q0, q1, strict=True)))
-    return 2.0 * math.acos(min(dot, 1.0))
 
 
 class SimRobotTcpServer:
@@ -141,22 +84,20 @@ class SimRobotTcpServer:
         port: int = 8888,
         time_scale: float = 1.0,
         *,
-        step_hz: float = _DEFAULT_STEP_HZ,
+        step_hz: float = DEFAULT_STEP_HZ,
+        motion_executor: MotionExecutor | None = None,
     ) -> None:
-        if time_scale <= 0:
-            raise ValueError(f"time_scale 必须为正: {time_scale}")
-        if step_hz <= 0:
-            raise ValueError(f"step_hz 必须为正: {step_hz}")
         self._world = world
         self._host = host
         self._port = port
-        self._time_scale = time_scale
-        self._step_hz = step_hz
+        # 运动执行器容纳全部运动语义（五档时长/slerp/碰撞钳制/STOP/串行锁），
+        # 本类只是薄 adapter。默认自建（create_robot_server 兼容路径，time_scale/
+        # step_hz 由执行器构造校验）；runner 为 #457 面板复用同一实例而显式注入。
+        self._motion_executor = (
+            motion_executor if motion_executor is not None else MotionExecutor(world, time_scale, step_hz=step_hz)
+        )
         self._server: asyncio.Server | None = None
         self._writers: set[asyncio.StreamWriter] = set()
-        # 运动串行化锁与 STOP 事件：运动命令排队执行，STOP 打断在途那一个
-        self._motion_lock = asyncio.Lock()
-        self._stop_event = asyncio.Event()
 
     @property
     def port(self) -> int:
@@ -173,7 +114,12 @@ class SimRobotTcpServer:
     async def start(self) -> None:
         """启动监听。"""
         self._server = await asyncio.start_server(self._handle_client, self._host, self._port)
-        logger.info("仿真机械臂 TCP 服务监听 %s:%d（time_scale=%g）", self._host, self.port, self._time_scale)
+        logger.info(
+            "仿真机械臂 TCP 服务监听 %s:%d（time_scale=%g）",
+            self._host,
+            self.port,
+            self._motion_executor.time_scale,
+        )
 
     async def close(self) -> None:
         """停止监听并断开所有客户端连接。"""
@@ -214,7 +160,7 @@ class SimRobotTcpServer:
             self._writers.discard(writer)
             writer.close()
 
-    # ---------- 命令分发 ----------
+    # ---------- 命令分发（薄 adapter） ----------
 
     async def _handle_command(self, line: str) -> str:
         parts = line.strip().split(",")
@@ -224,13 +170,14 @@ class SimRobotTcpServer:
         try:
             if cmd in _MOTION_ARG_COUNTS:
                 target, gear = self._parse_motion(cmd, parts[1:])
-                return await self._run_motion(target, gear)
+                outcome = await self._motion_executor.move_to(target, gear)
+                return self._motion_outcome_to_response(outcome)
             if cmd == "GETPOSE":
                 # 运动中返回当前插值位姿（世界里的法兰即真值）
                 return "POSE," + self._world.toolhead.flange.to_command_args()
             if cmd == "GET_MOTION_PROFILES":
                 fields = ["MOTION_PROFILES"]
-                for profile in _MOTION_PROFILES:
+                for profile in MOTION_PROFILES:
                     fields.extend(str(value) for value in profile)
                 return ",".join(fields)
             if cmd == "GRIP":
@@ -244,7 +191,7 @@ class SimRobotTcpServer:
                 self._world.toolhead.light_on = False
                 return "OK"
             if cmd == "STOP":
-                self._stop_event.set()
+                self._motion_executor.stop()
                 return "OK"
             return f"ERROR,UNKNOWN_CMD,{cmd}"
         except _CommandError as exc:
@@ -253,6 +200,27 @@ class SimRobotTcpServer:
             return "ERROR,IK_FAIL"
         except SpringOverCompressionError:
             return "ERROR,SPRING_OVERTRAVEL"
+
+    def _motion_outcome_to_response(self, outcome: MotionOutcome) -> str:
+        """把执行器结果映射回协议串（ADR 0019 决策 5：clamped 仍回 OK，永不回错误码）。
+
+        completed/clamped → OK；stopped → ERROR,STOPPED；out_of_radius → ERROR,IK_FAIL。
+        超限（穿透/力超 CollisionLimits）只写 sim 内部日志（双方实体/量值/仿真时间），
+        不进任何协议响应（措辞与迁移前 robot_server 一致）。
+        """
+        if outcome.status in ("completed", "clamped"):
+            if outcome.status == "clamped" and outcome.collision is not None and outcome.collision.over_limit:
+                logger.warning(
+                    "运动碰撞超限钳制: 双方实体=%s 穿透=%.4fm 法向力=%.1fN 仿真时间=%.3fs",
+                    "+".join(outcome.collision.bodies),
+                    outcome.collision.max_penetration,
+                    outcome.collision.max_force,
+                    self._world.physics.sim_time,
+                )
+            return "OK"
+        if outcome.status == "stopped":
+            return "ERROR,STOPPED"
+        return "ERROR,IK_FAIL"  # out_of_radius
 
     def _parse_motion(self, cmd: str, raw_args: list[str]) -> tuple[RobotPose, str]:
         """解析运动命令为目标位姿 + 挡位；旧格式（无挡位字段）默认 MEDIUM。"""
@@ -275,7 +243,10 @@ class SimRobotTcpServer:
 
         current = self._world.toolhead.flange
         if cmd in ("MOVEJ", "MOVEL"):
-            qw, qx, qy, qz = _normalize_quaternion((values[3], values[4], values[5], values[6]))
+            try:
+                qw, qx, qy, qz = normalize_quaternion((values[3], values[4], values[5], values[6]))
+            except ValueError as exc:
+                raise _CommandError("BAD_ARGS") from exc
             target = RobotPose(x=values[0], y=values[1], z=values[2], qw=qw, qx=qx, qy=qy, qz=qz)
         elif cmd == "MOVE_REL":
             target = RobotPose(
@@ -313,79 +284,6 @@ class SimRobotTcpServer:
             )
         return target, gear
 
-    # ---------- 运动执行 ----------
-
-    async def _run_motion(self, target: RobotPose, gear: str) -> str:
-        """插值运动到目标位姿，到位回 OK；STOP 打断回 ERROR,STOPPED。
-
-        碰撞钳制（issue #444 票 06）：每步插值写入 move_flange 后调
-        SimWorld.check_motion_collision 判定非预期接触。发生碰撞则回退到**碰撞前
-        最后无穿透位姿**（上一步已提交且通过判定的插值位姿 = 截停点）并按到位
-        语义回 OK——协议零改动、永不回错误码（ADR 0019 决策 5）；超限（穿透/力
-        超阈值）只写 sim 内部日志。正常轴向下探（弹簧行程内）由豁免不触发钳制。
-        """
-        # 工作半径预检：越界应在启动运动前失败（真机 IK_FAIL 不动机械臂）；
-        # 直线插值路径在半径球内是凸的，端点合法即全程合法，最终校验仍以
-        # SimWorld.move_flange 为准（每步都过它的校验）
-        if math.sqrt(target.x**2 + target.y**2 + target.z**2) > WORK_RADIUS:
-            return "ERROR,IK_FAIL"
-        async with self._motion_lock:
-            self._stop_event.clear()
-            start = self._world.toolhead.flange
-            joint_velocity, _, end_velocity, _ = _PROFILE_BY_GEAR[gear]
-            distance = math.dist((start.x, start.y, start.z), (target.x, target.y, target.z))
-            angle = _quaternion_angle(_normalize_quaternion(start.quaternion), target.quaternion)
-            # 时长模型：线距离/末端速度 与 姿态变化/关节速度 取大者；time_scale 只压缩墙钟
-            sim_duration = max(distance / end_velocity, angle / joint_velocity)
-            wall_duration = sim_duration / self._time_scale
-            steps = max(1, math.ceil(sim_duration * self._step_hz))
-            step_wall = wall_duration / steps
-            q0 = _normalize_quaternion(start.quaternion)
-            q1 = target.quaternion
-            # 碰撞前最后无穿透位姿（截停回退目标）：每步通过钳制判定后更新
-            prev_pose = start
-            try:
-                for i in range(1, steps + 1):
-                    if self._stop_event.is_set():
-                        raise _MotionStoppedError
-                    if i < steps and step_wall > 0:
-                        # 用事件等待代替 sleep：STOP 立即唤醒，不用等满一个步进
-                        try:
-                            await asyncio.wait_for(self._stop_event.wait(), timeout=step_wall)
-                        except TimeoutError:
-                            pass
-                        else:
-                            raise _MotionStoppedError
-                    t = i / steps
-                    qw, qx, qy, qz = _slerp(q0, q1, t)
-                    pose = RobotPose(
-                        x=start.x + (target.x - start.x) * t,
-                        y=start.y + (target.y - start.y) * t,
-                        z=start.z + (target.z - start.z) * t,
-                        qw=qw,
-                        qx=qx,
-                        qy=qy,
-                        qz=qz,
-                    )
-                    self._world.move_flange(pose)
-                    collision = self._world.check_motion_collision()
-                    if collision is not None:
-                        # 钳制截停：回退到碰撞前最后无穿透位姿，按到位语义回 OK
-                        self._world.move_flange(prev_pose)
-                        if collision.over_limit:
-                            logger.warning(
-                                "运动碰撞超限钳制: 双方实体=%s 穿透=%.4fm 法向力=%.1fN 仿真时间=%.3fs",
-                                "+".join(collision.bodies),
-                                collision.max_penetration,
-                                collision.max_force,
-                                self._world.physics.sim_time,
-                            )
-                        return "OK"
-                    prev_pose = pose
-            except _MotionStoppedError:
-                return "ERROR,STOPPED"
-            return "OK"
-
     # ---------- I/O ----------
 
     def _grip(self) -> str:
@@ -411,11 +309,13 @@ def create_robot_server(
     port: int,
     time_scale: float = 1.0,
     *,
-    step_hz: float = _DEFAULT_STEP_HZ,
+    step_hz: float = DEFAULT_STEP_HZ,
 ) -> SimRobotTcpServer:
     """构造仿真机械臂 TCP 服务端。世界由调用方构造注入（本服务不建默认世界）。
 
     time_scale：时间加速因子（默认 1.0 = 真机速度），运动墙钟时长除以它，
-    供测试/调试加速；step_hz 为插值步进频率（仿真时间轴）。
+    供测试/调试加速；step_hz 为插值步进频率（仿真时间轴）。内部自建运动执行器
+    （issue #481）；需要与其他消费者（如 #457 面板）共用同一执行器实例时，
+    直接构造 `SimRobotTcpServer(..., motion_executor=executor)`。
     """
     return SimRobotTcpServer(world, host, port, time_scale, step_hz=step_hz)
