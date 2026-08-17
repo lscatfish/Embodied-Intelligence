@@ -200,12 +200,14 @@ def test_grip_success_and_block_follows_flange() -> None:
     assert world.grip() is block
     assert block.state is BlockState.GRIPPED
     assert world.toolhead.holding is block
-    # 平移 +0.1 并绕 Z 转 0.3rad：方块按 rz 差值旋转偏移跟随
+    # 平移 +0.1 并绕 Z 转 0.3rad：方块按 rz 差值旋转偏移跟随（weld 引擎约束承担）
     world.move_flange(_down_pose(bx + 0.005 + 0.1, by + 0.02, 0.3, yaw=0.3))
     nbx, nby = _block_base_xy(world, block)
     # 引擎吸嘴尖有亚毫米级沉降噪声：1e-4 容差（旧解析模型 1e-9 已不适用）
     assert nbx == pytest.approx(bx + 0.1 + 0.005 - 0.005 * math.cos(0.3), abs=1e-4)
     assert nby == pytest.approx(by + 0.02 - 0.005 * math.sin(0.3), abs=1e-4)
+    # rz 旋转语义由引擎验证：weld 后法兰转 rz，方块 yaw 跟上（工作台 yaw=0，表系=基系）
+    assert block.yaw == pytest.approx(0.3, abs=1e-3)
 
 
 def test_grip_containment_boundary() -> None:
