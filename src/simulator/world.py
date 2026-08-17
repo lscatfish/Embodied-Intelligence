@@ -4,6 +4,13 @@
 - 基坐标系原点在基座中心底面 (0, 0, 0)，米；
 - 工作台局部系与基坐标系之间为纯 yaw 平面刚体变换；
 - 方块/托盘/任务卡位姿挂工作台局部系，法兰位姿在基坐标系。
+
+物理引擎（ADR 0019，issue #444）：SimWorld 持有 PhysicsWorld，引擎是位姿与碰撞的
+唯一权威——方块/托盘板（Plate）在引擎内建刚体，实体对象是引擎刚体的视图：对外
+x/y/yaw 由引擎 3D 位姿投影得出（snapshot 协议字段一字不改），Block.z = 底高。
+写入（裁判拖动/release/randomize）镜像到引擎（set_pose）；读取（snapshot/renderer）
+从引擎投影。grip/release/spring 本票保持旧解析语义（04/05 票引擎化接管），旧语义
+写方块位姿时同步镜像引擎，保证引擎与实体缓存一致。
 """
 
 from __future__ import annotations
@@ -12,7 +19,8 @@ import math
 import random
 from dataclasses import dataclass
 
-from robot_protocol.pose import RobotPose
+from robot_protocol.pose import RobotPose, rpy_to_quaternion
+from simulator.camera import quaternion_to_rotation_matrix
 from simulator.entities import (
     Block,
     BlockColor,
@@ -28,6 +36,7 @@ from simulator.errors import (
     SimulatorError,
     WorkRadiusExceededError,
 )
+from simulator.physics import PhysicsTicker, PhysicsWorld
 from simulator.spring import SUCTION_TIP_RADIUS
 
 # AUBO-i5 工作半径（米）：法兰目标位姿到基座原点的距离上限
@@ -45,6 +54,11 @@ SCATTER_X_MIN, SCATTER_X_MAX = -0.25, 0.0
 SCATTER_Y_MIN, SCATTER_Y_MAX = -0.15, 0.15
 SCATTER_MIN_DISTANCE = 0.04
 SCATTER_MAX_TRIES = 50
+# randomize_layout 引擎沉降步数：散摆（XY 拒绝采样不重叠）后交给引擎沉降到 3D 静止
+# （500 步 = 1s 仿真，足够稳定；方块已静止摆放，沉降主要消解任何初始穿透）
+RANDOMIZE_SETTLE_STEPS = 500
+# 引擎刚体名：托盘板 / 方块（方块按颜色唯一命名）
+PLATE_BODY = "plate"
 
 
 @dataclass(frozen=True)
@@ -79,6 +93,7 @@ class SimWorld:
         tray: Tray,
         task_cards: list[TaskCard],
         seed: int | None = None,
+        physics: PhysicsWorld | None = None,
     ) -> None:
         self.base_origin = (0.0, 0.0, 0.0)
         self.workbench = workbench
@@ -87,11 +102,129 @@ class SimWorld:
         self.tray = tray
         self.task_cards = task_cards
         self._rng = random.Random(seed)
+        # 物理引擎（ADR 0019）：位姿/碰撞的唯一权威；由调用方可注入（测试/定制场景），
+        # 缺省自建。常驻后台演进由 PhysicsTicker 承担（默认不启动，runner 启动时 start）。
+        self.physics = physics if physics is not None else PhysicsWorld(seed=seed)
+        self._ticker = PhysicsTicker(self.physics)
+        self._build_physics_scene()
+        self._place_initial_poses()
         # 吸附绑定时的相对关系（基坐标系）：方块中心相对吸嘴尖（无压缩）的偏移、
         # 吸附瞬间的法兰 rz 与方块基系 yaw，用于"方块随吸嘴尖走"的位姿推算
         self._grip_offset: tuple[float, float] = (0.0, 0.0)
         self._grip_flange_rz: float = 0.0
         self._grip_block_yaw_base: float = 0.0
+
+    # ---------- 物理引擎场景（ADR 0019：实体 = 引擎刚体的视图） ----------
+
+    def _build_physics_scene(self) -> None:
+        """在引擎内建场景：z=0 台面 ground plane + 托盘板刚体 + 每方块一刚体。
+
+        工作台台面 = 引擎 z=0 平面（与 TABLE_SURFACE_Z 口径一致）；板尺寸读
+        Plate 实体（单一数据源）；方块半边长 = edge/2（单一数据源 BLOCK_EDGE）。
+        """
+        self.physics.add_plane("table", size=(0.5, 0.5, 0.01))
+        plate = self.tray.plate
+        self.physics.add_box(PLATE_BODY, size=(plate.half_x, plate.half_y, plate.thickness / 2.0))
+        for block in self.blocks:
+            half = block.edge / 2.0
+            self.physics.add_box(self.block_body(block), size=(half, half, half))
+
+    @staticmethod
+    def block_body(block: Block) -> str:
+        """方块在引擎内的刚体名（按颜色唯一）。"""
+        return f"block_{block.color.value}"
+
+    def block_pose(self, block: Block) -> RobotPose:
+        """方块引擎位姿（基坐标系，权威；含真实 z 与翻倒姿态）。"""
+        return self.physics.get_pose(self.block_body(block))
+
+    def _place_initial_poses(self) -> None:
+        """把实体初始缓存位姿镜像到引擎（构造后调用一次；之后由各写路径镜像）。"""
+        self._sync_plate_to_engine()
+        for block in self.blocks:
+            self._sync_block_to_engine(block)
+
+    def _sync_plate_to_engine(self) -> None:
+        """托盘板刚体镜像到引擎：位姿取 Tray（板与托盘同位姿），底高 0 静置台面。"""
+        bx, by = self.table_to_base(self.tray.x, self.tray.y)
+        yaw = self.table_yaw_to_base(self.tray.yaw)
+        qw, qx, qy, qz = rpy_to_quaternion(0.0, 0.0, yaw)
+        self.physics.set_pose(
+            PLATE_BODY,
+            RobotPose(x=bx, y=by, z=self.tray.plate.thickness / 2.0, qw=qw, qx=qx, qy=qy, qz=qz),
+        )
+
+    def _sync_block_to_engine(self, block: Block) -> None:
+        """方块刚体镜像到引擎：由缓存 x/y/yaw/z（工作台局部系）转基系直立位姿。"""
+        bx, by = self.table_to_base(block.x, block.y)
+        yaw = self.table_yaw_to_base(block.yaw)
+        qw, qx, qy, qz = rpy_to_quaternion(0.0, 0.0, yaw)
+        self.physics.set_pose(
+            self.block_body(block),
+            RobotPose(x=bx, y=by, z=block.z + block.edge / 2.0, qw=qw, qx=qx, qy=qy, qz=qz),
+        )
+
+    def refresh_block(self, block: Block) -> None:
+        """从引擎读方块 3D 位姿投影回缓存（x/y/yaw 工作台局部系，z = 底面最低点）。"""
+        pose = self.block_pose(block)
+        lx, ly = self.base_to_table(pose.x, pose.y)
+        block.x, block.y = lx, ly
+        block.yaw = self.base_yaw_to_table(pose.rz)
+        block.z = self._box_min_corner_z(pose, block.edge / 2.0)
+
+    @staticmethod
+    def _box_min_corner_z(pose: RobotPose, half: float) -> float:
+        """直立/翻倒盒体的最低角点 z（底面接触面高度）：c_z − half·Σ|R 第三行|。
+
+        R 第三行经 quaternion_to_rotation_matrix（camera.py 全库唯一实现）取。
+        直立（R=I）时退化为 c_z − half，即静置台面/板面的底面高度。
+        """
+        rot = quaternion_to_rotation_matrix(pose.qw, pose.qx, pose.qy, pose.qz)
+        return float(pose.z - half * (abs(rot[2, 0]) + abs(rot[2, 1]) + abs(rot[2, 2])))
+
+    def _rest_z_for_xy(self, x: float, y: float) -> float:
+        """工作台局部系点 (x, y) 应停靠的底面高度：板面 Plate.thickness，否则台面 0。
+
+        以托盘局部系判定是否落在板面范围（含托盘 yaw）。
+        """
+        plate = self.tray.plate
+        c, s = math.cos(self.tray.yaw), math.sin(self.tray.yaw)
+        dx, dy = x - self.tray.x, y - self.tray.y
+        tx = c * dx + s * dy
+        ty = -s * dx + c * dy
+        return plate.thickness if abs(tx) <= plate.half_x and abs(ty) <= plate.half_y else 0.0
+
+    def step(self, n: int = 1) -> None:
+        """推进引擎 n 个内部步长（同步，测试直接驱动），并把方块位姿投影回实体缓存。"""
+        self.physics.step(n)
+        for block in self.blocks:
+            self.refresh_block(block)
+
+    @property
+    def ticker(self) -> PhysicsTicker:
+        """常驻后台步进驱动（默认不启动；runner 启动时 start，测试用 step() 同步驱动）。"""
+        return self._ticker
+
+    def set_block_pose(self, block: Block, x: float, y: float, yaw: float) -> None:
+        """裁判/引擎共用的方块位姿写入（工作台局部系）：镜像到引擎并重判落槽状态。
+
+        底高由落点决定（板面/台面），与 web 面板拖拽同一语义（set_block_pose 后
+        snapshot/renderer 从引擎读到同一位置）。
+        """
+        block.x, block.y, block.yaw = x, y, yaw
+        block.z = self._rest_z_for_xy(x, y)
+        self._sync_block_to_engine(block)
+        slot_color = self.tray.slot_at(x, y)
+        block.state = BlockState.IN_SLOT if slot_color is not None else BlockState.ON_TABLE
+
+    def sync_entities_to_engine(self) -> None:
+        """把当前实体缓存位姿全部镜像到引擎（工作台/托盘/方块位姿变更后调用）。
+
+        工作台 x/y/yaw 变化会改变「工作台局部系 ↔ 基系」变换，故须整体重镜像。
+        """
+        self._sync_plate_to_engine()
+        for block in self.blocks:
+            self._sync_block_to_engine(block)
 
     # ---------- 坐标换算（工作台局部系 ↔ 基坐标系，纯 yaw 平面刚体变换） ----------
 
@@ -153,6 +286,8 @@ class SimWorld:
         for block in self.blocks:
             if block.state is not BlockState.ON_TABLE:
                 continue
+            # 位姿从引擎读（可能被后台 tick 移动过）：旧语义判定保持，但数据源以引擎为准
+            self.refresh_block(block)
             bx, by = self.table_to_base(block.x, block.y)
             yaw_base = self.table_yaw_to_base(block.yaw)
             c, s = math.cos(yaw_base), math.sin(yaw_base)
@@ -198,6 +333,9 @@ class SimWorld:
         block.yaw += self._rng.uniform(-RELEASE_YAW_JITTER, RELEASE_YAW_JITTER)
         slot_color = self.tray.slot_at(block.x, block.y)
         block.state = BlockState.IN_SLOT if slot_color is not None else BlockState.ON_TABLE
+        # 旧语义落点镜像到引擎：底高 = 槽内板面（0.006）或台面（0），此后物理接管
+        block.z = self.tray.plate.thickness if slot_color is not None else 0.0
+        self._sync_block_to_engine(block)
         self.toolhead.holding = None
         return ReleaseResult(
             block_color=block.color,
@@ -209,7 +347,11 @@ class SimWorld:
         )
 
     def _sync_holding(self) -> None:
-        """按吸附时记录的相对关系，把持有方块位姿同步到当前吸嘴尖（随法兰位姿推算）。"""
+        """按吸附时记录的相对关系，把持有方块位姿同步到当前吸嘴尖（随法兰位姿推算）。
+
+        旧语义（04/05 票引擎化接管）：方块直立随吸嘴尖走；同步结果镜像到引擎刚体，
+        保证 snapshot/renderer 从引擎读到的位姿与解析跟随一致。
+        """
         block = self.toolhead.holding
         if block is None:
             return
@@ -222,6 +364,9 @@ class SimWorld:
         by = tip[1] + s * ox + c * oy
         block.x, block.y = self.base_to_table(bx, by)
         block.yaw = self.base_yaw_to_table(self._grip_block_yaw_base + delta_rz)
+        # 被吸方块底高 = 吸嘴尖 z − 边长（顶面贴吸嘴），镜像到引擎
+        block.z = tip[2] - block.edge
+        self._sync_block_to_engine(block)
 
     # ---------- 布局 ----------
 
@@ -230,6 +375,10 @@ class SimWorld:
 
         传种子可完全复现；不传为真随机。使用独立的 random.Random(seed)，
         不污染全局随机源，也不消费世界级微扰流。
+
+        3D 不重叠（ADR 0019）：方块先在台面区域做 XY 拒绝采样（中心距 ≥
+        SCATTER_MIN_DISTANCE，即不重叠），底高 0 静置，再整体镜像到引擎并沉降
+        RANDOMIZE_SETTLE_STEPS 步到 3D 静止态——任何初始穿透由引擎消解。
         """
         rng = random.Random(seed)
         if self.toolhead.holding is not None:
@@ -252,15 +401,27 @@ class SimWorld:
             block.x, block.y = x, y
             block.yaw = rng.uniform(-math.pi, math.pi)
             block.state = BlockState.ON_TABLE
+            block.z = 0.0
             placed.append((x, y))
+        # 引擎内 3D 不重叠：整体镜像 + 沉降
+        self.sync_entities_to_engine()
+        self.step(RANDOMIZE_SETTLE_STEPS)
 
     # ---------- 快照 ----------
 
     def snapshot(self) -> dict:
-        """可 JSON 序列化的世界状态快照（供面板状态推送与测试断言）。"""
+        """可 JSON 序列化的世界状态快照（供面板状态推送与测试断言）。
+
+        对外 JSON 字段一字不改（web 面板协议，ADR 0019 红线）：方块对外 x/y/yaw
+        由引擎 3D 位姿投影得出（本方法先 refresh_block 从引擎投影回缓存），
+        不新增 z/翻倒等字段——内部信息如需展示走 sim 自有面板内部通道。
+        """
         self._sync_holding()
         flange = self.toolhead.flange
         spring = self.toolhead.spring
+        # 方块位姿从引擎投影（引擎是权威）：refresh 保证对外 x/y/yaw 与引擎一致
+        for block in self.blocks:
+            self.refresh_block(block)
         # 当前吸嘴尖（基坐标系）：持有时按被吸方块顶面接触解算（与渲染器同口径），
         # 空手时取无压缩尖
         if self.toolhead.holding is not None:

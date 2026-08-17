@@ -22,6 +22,12 @@ BLOCK_EDGE = 0.03
 TRAY_SLOT_PITCH = 0.085
 # 托盘槽（色块）半宽（米）：槽 = 板上 30mm 色块，与方块同尺寸（issue #441）
 TRAY_SLOT_HALF = 0.015
+# 托盘板尺寸（米）：近似 A4 纸（210×297mm），长边沿 x、短边沿 y、厚 6mm。
+# 原渲染层常量 TRAY_BOARD_HALF_X/HALF_Y/THICKNESS 退役——尺寸单一数据源下沉到
+# 一等实体 Plate（ADR 0019 决策 9），renderer 改读实体、不复制常量。
+PLATE_HALF_X = 0.1485
+PLATE_HALF_Y = 0.105
+PLATE_THICKNESS = 0.006
 
 
 class BlockColor(Enum):
@@ -56,25 +62,49 @@ SLOT_COLORS: tuple[BlockColor, ...] = (
 
 @dataclass
 class Block:
-    """30mm 彩色方块。位姿在工作台局部系（x/y 米，yaw 弧度，逆时针为正）。"""
+    """30mm 彩色方块。位姿在工作台局部系（x/y 米，yaw 弧度，逆时针为正）。
+
+    实体是引擎刚体的视图（ADR 0019）：x/y/yaw/z 由引擎 3D 位姿投影得出，
+    由 SimWorld 从引擎读回刷新（refresh_block），引擎是位姿的唯一权威。
+    z = 底高（方块底面所在水平面高度）：台面 0、板面 Plate.thickness，米。
+    """
 
     color: BlockColor
     x: float
     y: float
-    yaw: float
+    z: float = 0.0
+    yaw: float = 0.0
     state: BlockState = BlockState.ON_TABLE
     edge: float = BLOCK_EDGE
 
 
 @dataclass
+class Plate:
+    """托盘板（一等实体，ADR 0019 决策 9）：尺寸为全仓库唯一数据源。
+
+    长边沿 x（半宽 0.1485m）、短边沿 y（半宽 0.105m）、厚 0.006m。板与所属 Tray
+    同位姿（工作台局部系 x/y/yaw），位姿本身由 Tray 决定，本实体只承载几何尺寸。
+    渲染器与引擎建模均从本实体读尺寸，不再复制常量。
+    """
+
+    half_x: float = PLATE_HALF_X
+    half_y: float = PLATE_HALF_Y
+    thickness: float = PLATE_THICKNESS
+
+
+@dataclass
 class Tray:
-    """六槽托盘（刚性整板，2 行 × 3 列，每槽一色）。位姿在工作台局部系。"""
+    """六槽托盘（刚性整板，2 行 × 3 列，每槽一色）。位姿在工作台局部系。
+
+    持有 Plate（板与托盘同位姿）：板的几何尺寸单一来源在 Plate 实体。
+    """
 
     x: float
     y: float
     yaw: float
     pitch: float = TRAY_SLOT_PITCH
     slot_half: float = TRAY_SLOT_HALF
+    plate: Plate = field(default_factory=Plate)
 
     def _slot_center_tray_local(self, color: BlockColor) -> tuple[float, float]:
         """槽心在托盘局部系的坐标。"""
