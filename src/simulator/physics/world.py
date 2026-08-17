@@ -1,0 +1,384 @@
+"""物理引擎服务对象 PhysicsWorld（mujoco 封装，issue #444 票 02 / ADR 0019）。
+
+定位：仿真物理引擎的独立服务对象包。mujoco 原生对象（MjSpec/MjModel/MjData/...）
+一律不进入包外可见的签名与返回值，对外只有高阶服务对象方法（add_box / add_plane /
+step / get_pose / set_pose / set_velocity / weld / unweld / contacts），返回仓库自有
+类型（RobotPose / ContactReport）——引擎可替换，符合「服务对象暴露高阶方法」的仓库范式。
+
+纪律：纯 Python、无 I/O、无 asyncio，与 entities/world 同级（src/simulator/AGENTS.md）。
+
+坐标约定：引擎世界系 = 机器人基坐标系（docs/design/coordinate-system.md），右手系、
+Z 轴向上、单位米；位姿复用 robot_protocol 的 RobotPose（x/y/z 米 + 四元数
+qw,qx,qy,qz，与 mujoco 的 (w,x,y,z) 顺序一致）。
+
+确定性与步进：mujoco 固定步长求解器无随机源，同初始状态 + 同步数 → 位姿逐位一致
+（测试断言）。固定内部 timestep 由构造参数给定（默认 0.002s = 500Hz）；step() 为纯同步
+步进原语（测试直接驱动），常驻后台步进由薄驱动类 PhysicsTicker（ticker.py）提供，
+默认不启动（03 票接管世界连续演进时再 start）。
+
+weld 实现与取舍：首次焊接某对刚体时在 MjSpec 里补建 weld 等式并带状态重编译，之后同对的
+weld/unweld 仅切换运行时 eq_active 标志。weld 是等式（软）约束：整体平移时相对位姿锁定到
+~1e-6；需要跨体传力拉扯时有有限 compliance（约束越硬 compliance 越小）——下游吸取
+（05 票）按此取舍设定 solref（本模块 WELD_SOLREF 默认已取较硬值）。
+
+contacts 取舍（对外契约）：报告正在接触/穿透的接触（过滤 mujoco 的接近接触 dist>0），
+每条含接触点（基坐标系）、法向（从 geom_a 指向 geom_b）、穿透深度（>0 为穿透）与
+法向接触力（牛顿，取自当前解算周期；静止无穿透时趋近 0，仅供参考不做力学精度承诺）。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import mujoco
+import numpy as np
+
+from robot_protocol.pose import RobotPose
+
+# 默认内部固定步长（秒）：500Hz
+DEFAULT_TIMESTEP = 0.002
+# 默认摩擦系数（滑动, 扭转, 滚动）
+DEFAULT_FRICTION = (0.8, 0.2, 0.001)
+# 默认刚体密度（kg/m³）：近似水的密度，30mm 方块质量 0.027kg
+DEFAULT_DENSITY = 1000.0
+# weld 等式刚度（solref 时间常数越小约束越硬，越接近刚体锁定）
+WELD_SOLREF = (0.0001, 1.0)
+# 方块半边长 0.015m（实体口径 BLOCK_EDGE=0.03，见 entities.py）
+BLOCK_HALF_EDGE = 0.015
+
+
+@dataclass(frozen=True)
+class ContactReport:
+    """一次接触报告（对外值对象，不含 mujoco 原生对象）。
+
+    - geom_a/geom_b：参与接触的两个几何名（add_box / add_plane 传入的用户名）。
+    - position：接触点（引擎世界系 = 机器人基坐标系，米）。
+    - normal：接触法向，从 geom_a 指向 geom_b 的单位向量（基坐标系）。
+    - penetration：穿透深度（米），>0 表示两几何当前互相穿透。
+    - normal_force：法向接触力（牛顿，>0 为受压），取自当前解算周期；
+      静止无穿透时为 0，仅供参考。
+    """
+
+    geom_a: str
+    geom_b: str
+    position: tuple[float, float, float]
+    normal: tuple[float, float, float]
+    penetration: float
+    normal_force: float
+
+
+class PhysicsWorld:
+    """物理引擎服务对象：程序化建模 + 固定 dt 步进 + 位姿读写 + weld 约束管理 + 接触查询。
+
+    - 程序化建模：add_plane / add_box 往内部 MjSpec 里建几何，不引 MJCF XML 文件进仓库。
+    - 惰性编译：首次需要编译（step / get_pose / ...）时才编译；此后再 add_box /
+      add_plane / weld 新对引发的结构变更会带状态（qpos / qvel / time / eq_active）
+      重编译，对外无感。
+    - 线程安全：本类不保证并发调用；PhysicsTicker 后台步进与 weld/unweld/set_pose
+      同时调用属未定义行为（tick 默认关闭，03 票接管时再定并发策略）。
+    """
+
+    def __init__(self, timestep: float = DEFAULT_TIMESTEP, seed: int | None = None) -> None:
+        """构造空场景的物理世界。
+
+        timestep：固定内部步长（秒），mujoco 建议 0.002（500Hz）。
+        seed：保留参数以对齐全局共识「固定 dt + seed 可复现」；mujoco 固定步长求解器
+        无随机源，当前 seed 不影响动力学（确定性由固定 dt 保证），供未来随机化特性预留。
+        """
+        if timestep <= 0:
+            raise ValueError(f"timestep 必须为正数: {timestep}")
+        self._timestep = float(timestep)
+        self._seed = seed
+        self._spec = mujoco.MjSpec()
+        self._spec.modelname = "simulator-physics"
+        self._spec.option.timestep = self._timestep
+        self._model: mujoco.MjModel | None = None
+        self._data: mujoco.MjData | None = None
+        # 动态刚体名（add_box 创建）→ 该体唯一 geom 名（当前同名，保留映射供解耦）
+        self._geom_of_body: dict[str, str] = {}
+        # 全部几何名（add_box / add_plane 的用户名），用于查重
+        self._names: set[str] = set()
+        # 已注册的 weld：归一化 (a, b) → 模型中的等式 id
+        self._welds: dict[tuple[str, str], int] = {}
+
+    # ---------- 场景构建 ----------
+
+    def add_plane(
+        self,
+        name: str,
+        size: tuple[float, float, float] = (0.5, 0.5, 0.01),
+        pose: RobotPose | None = None,
+        friction: tuple[float, float, float] = DEFAULT_FRICTION,
+    ) -> None:
+        """添加静态台面地面。
+
+        无限大平面，size 仅作渲染半宽/厚度；默认 pose 为 z=0 水平平面（法向 +Z），
+        即世界系台面（台面 z=0 口径与 world.py 的 TABLE_SURFACE_Z 一致）。
+        静态几何不可被移动/焊接，get_pose 对它抛 KeyError。
+        """
+        self._check_new_name(name)
+        pose = pose if pose is not None else RobotPose()
+        self._spec.worldbody.add_geom(
+            name=name,
+            type=mujoco.mjtGeom.mjGEOM_PLANE,
+            size=list(size),
+            pos=[pose.x, pose.y, pose.z],
+            quat=[pose.qw, pose.qx, pose.qy, pose.qz],
+            friction=list(friction),
+        )
+        self._names.add(name)
+        self._structural_change()
+
+    def add_box(
+        self,
+        name: str,
+        size: tuple[float, float, float],
+        pose: RobotPose | None = None,
+        density: float = DEFAULT_DENSITY,
+        friction: tuple[float, float, float] = DEFAULT_FRICTION,
+    ) -> None:
+        """添加自由刚体方块（自带 free joint，参与碰撞与动力学）。
+
+        size = 半边长 (half_x, half_y, half_z)，米；默认密度 1000 kg/m³
+        （30mm 方块质量 0.027kg）。方块落台面静止后中心 z ≈ half_z，顶面 z ≈ 边长。
+        """
+        self._check_new_name(name)
+        pose = pose if pose is not None else RobotPose()
+        body = self._spec.worldbody.add_body(
+            name=name,
+            pos=[pose.x, pose.y, pose.z],
+            quat=[pose.qw, pose.qx, pose.qy, pose.qz],
+        )
+        body.add_freejoint(name=f"{name}_joint")
+        body.add_geom(
+            name=name,
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            size=list(size),
+            density=density,
+            friction=list(friction),
+        )
+        self._geom_of_body[name] = name
+        self._names.add(name)
+        self._structural_change()
+
+    def bodies(self) -> list[str]:
+        """当前全部动态刚体名（add_box 创建，按添加顺序）。"""
+        return list(self._geom_of_body)
+
+    # ---------- 步进 ----------
+
+    def step(self, n: int = 1) -> None:
+        """推进 n 个固定内部步长（同步，测试直接驱动；后台 tick 走 PhysicsTicker）。
+
+        n 必须为正整数；每个步长 = 构造时固定 timestep。
+        """
+        if n < 1:
+            raise ValueError(f"步数必须为正整数: {n}")
+        model, data = self._compiled()
+        for _ in range(n):
+            mujoco.mj_step(model, data)
+
+    @property
+    def timestep(self) -> float:
+        """固定内部步长（秒）。"""
+        return self._timestep
+
+    @property
+    def sim_time(self) -> float:
+        """累计仿真时间（秒）。"""
+        _, data = self._compiled()
+        return float(data.time)
+
+    # ---------- 位姿 / 速度 ----------
+
+    def get_pose(self, name: str) -> RobotPose:
+        """读取动态刚体位姿（基坐标系 RobotPose，与 set_pose 互逆）。
+
+        静态几何（add_plane 的台面）不可读位姿，抛 KeyError。
+        """
+        if name not in self._geom_of_body:
+            raise KeyError(f"不是动态刚体，无法读取位姿: {name}")
+        model, data = self._compiled()
+        qadr = self._qpos_adr(model, name)
+        qpos = data.qpos
+        return RobotPose(
+            x=float(qpos[qadr]),
+            y=float(qpos[qadr + 1]),
+            z=float(qpos[qadr + 2]),
+            qw=float(qpos[qadr + 3]),
+            qx=float(qpos[qadr + 4]),
+            qy=float(qpos[qadr + 5]),
+            qz=float(qpos[qadr + 6]),
+        )
+
+    def set_pose(self, name: str, pose: RobotPose) -> None:
+        """瞬移动态刚体到指定姿态并清零其速度（动力学状态归零，避免残余速度）。
+
+        静态几何不可移动，抛 KeyError。
+        """
+        if name not in self._geom_of_body:
+            raise KeyError(f"不是动态刚体，无法设置位姿: {name}")
+        model, data = self._compiled()
+        body_id = self._body_id(model, name)
+        qadr = model.jnt_qposadr[model.body_jntadr[body_id]]
+        dadr = model.jnt_dofadr[model.body_jntadr[body_id]]
+        data.qpos[qadr : qadr + 3] = [pose.x, pose.y, pose.z]
+        data.qpos[qadr + 3 : qadr + 7] = [pose.qw, pose.qx, pose.qy, pose.qz]
+        data.qvel[dadr : dadr + 6] = 0.0
+        mujoco.mj_forward(model, data)
+
+    def set_velocity(
+        self,
+        name: str,
+        linear: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        angular: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    ) -> None:
+        """设置动态刚体的广义速度（线性 m/s + 角速度 rad/s，基坐标系）。
+
+        供测试注入水平速度等初始条件（如摩擦滑动测试）；速度由求解器积分。
+        静态几何不可设速，抛 KeyError。
+        """
+        if name not in self._geom_of_body:
+            raise KeyError(f"不是动态刚体，无法设置速度: {name}")
+        model, data = self._compiled()
+        body_id = self._body_id(model, name)
+        dadr = model.jnt_dofadr[model.body_jntadr[body_id]]
+        data.qvel[dadr : dadr + 3] = linear
+        data.qvel[dadr + 3 : dadr + 6] = angular
+        mujoco.mj_forward(model, data)
+
+    # ---------- weld 约束 ----------
+
+    def weld(self, a: str, b: str) -> None:
+        """把两个动态刚体焊成刚体对：相对位姿锁定（移除全部相对自由度）。
+
+        首次焊接某对刚体时在 MjSpec 里补建 weld 等式并带状态重编译；之后同对的
+        weld/unweld 仅切换运行时 eq_active 标志。任一体为静态几何/未知名抛 KeyError，
+        同一刚体自焊抛 ValueError。
+        """
+        if a == b:
+            raise ValueError(f"不能把刚体焊到自己: {a}")
+        model, data = self._compiled()
+        self._body_id(model, a)
+        self._body_id(model, b)
+        key = self._weld_key(a, b)
+        if key not in self._welds:
+            self._spec.add_equality(
+                name=f"weld_{key[0]}_{key[1]}",
+                type=int(mujoco.mjtEq.mjEQ_WELD),
+                name1=key[0],
+                name2=key[1],
+                objtype=int(mujoco.mjtObj.mjOBJ_BODY),
+                active=0,
+                solref=list(WELD_SOLREF),
+            )
+            self._structural_change()
+            model, data = self._compiled()
+            self._welds[key] = model.neq - 1  # 新等式 id（等式的追加不改变既有 id）
+        data.eq_active[self._welds[key]] = 1
+        mujoco.mj_forward(model, data)
+
+    def unweld(self, a: str, b: str) -> None:
+        """解除两刚体间的焊死约束，恢复相对自由（删约束后自由落体）。
+
+        该对从未焊接过时抛 ValueError。
+        """
+        if a == b:
+            raise ValueError(f"不存在自焊约束可解除: {a}")
+        model, data = self._compiled()
+        self._body_id(model, a)
+        self._body_id(model, b)
+        key = self._weld_key(a, b)
+        if key not in self._welds:
+            raise ValueError(f"未焊接的刚体对，无法解除: {a} ↔ {b}")
+        data.eq_active[self._welds[key]] = 0
+        mujoco.mj_forward(model, data)
+
+    # ---------- 接触查询 ----------
+
+    def contacts(self) -> list[ContactReport]:
+        """当前解算周期的接触列表（方块-台面、方块-方块等），按 solver 顺序。
+
+        取舍（docstring 契约）：报告正在接触/穿透的接触（过滤 mujoco 的接近接触
+        dist>0），每条含接触点、法向（geom_a→geom_b）、穿透深度与法向接触力
+        （上一步求解结果，静止无穿透时趋近 0，仅供参考）。
+        """
+        model, data = self._compiled()
+        reports: list[ContactReport] = []
+        for i in range(data.ncon):
+            contact = data.contact[i]
+            if contact.dist > 0:
+                continue  # 尚未接触（接近中）
+            force = np.zeros(6)
+            mujoco.mj_contactForce(model, data, i, force)
+            reports.append(
+                ContactReport(
+                    geom_a=self._name_of_geom(model, contact.geom1),
+                    geom_b=self._name_of_geom(model, contact.geom2),
+                    position=tuple(float(v) for v in contact.pos),
+                    normal=tuple(float(v) for v in contact.frame[0:3]),
+                    penetration=float(-contact.dist),
+                    normal_force=float(force[0]),
+                )
+            )
+        return reports
+
+    # ---------- 内部工具 ----------
+
+    def _check_new_name(self, name: str) -> None:
+        if not name:
+            raise ValueError("几何名不能为空")
+        if name in self._names:
+            raise ValueError(f"几何名重复: {name}")
+
+    def _compiled(self) -> tuple[mujoco.MjModel, mujoco.MjData]:
+        if self._model is None or self._data is None:
+            self._model = self._spec.compile()
+            self._data = mujoco.MjData(self._model)
+            mujoco.mj_forward(self._model, self._data)
+        assert self._model is not None and self._data is not None
+        return self._model, self._data
+
+    def _structural_change(self) -> None:
+        """场景结构变更后处理：未编译则无需动作（惰性编译时生效）；已编译则带状态重编译。
+
+        重编译只增体/几何/等式，不改变既有体与等式的 id，也不改变既有 qpos 布局；
+        新自由体（add_box）的 qpos/qvel 落在数组尾部，保持 spec 初始位姿。
+        """
+        if self._model is None:
+            return
+        qpos = self._data.qpos.copy()
+        qvel = self._data.qvel.copy()
+        time = self._data.time
+        eq_active = self._data.eq_active.copy()
+        self._model = self._spec.compile()
+        self._data = mujoco.MjData(self._model)
+        self._data.qpos[: qpos.size] = qpos
+        self._data.qvel[: qvel.size] = qvel
+        self._data.time = time
+        self._data.eq_active[: eq_active.size] = eq_active
+        mujoco.mj_forward(self._model, self._data)
+
+    @staticmethod
+    def _weld_key(a: str, b: str) -> tuple[str, str]:
+        return (a, b) if a <= b else (b, a)
+
+    @staticmethod
+    def _body_id(model: mujoco.MjModel, name: str) -> int:
+        body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
+        if body_id < 0:
+            raise KeyError(f"引擎中不存在刚体: {name}")
+        return body_id
+
+    @staticmethod
+    def _qpos_adr(model: mujoco.MjModel, name: str) -> int:
+        body_id = PhysicsWorld._body_id(model, name)
+        return model.jnt_qposadr[model.body_jntadr[body_id]]
+
+    @staticmethod
+    def _name_of_geom(model: mujoco.MjModel, geom_id: int) -> str:
+        body_id = model.geom_bodyid[geom_id]
+        if body_id == 0:
+            # worldbody 上的几何（如 add_plane 的台面）：用几何名
+            return mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, geom_id)
+        return mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, body_id)
