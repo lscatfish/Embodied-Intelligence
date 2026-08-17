@@ -581,6 +581,7 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "pyinstaller" },
     { name = "python-socketio" },
+    { name = "types-psutil" },
     { name = "uvicorn" },
     { name = "watchdog" },
     { name = "websockets" },
@@ -678,6 +679,7 @@ requires-dist = [
     { name = "sounddevice", marker = "extra == 'speech'", specifier = ">=0.4.6" },
     { name = "sounddevice", marker = "extra == 'speech-bridge'", specifier = ">=0.4.6" },
     { name = "sounddevice", marker = "extra == 'speech-pc'", specifier = ">=0.4.6" },
+    { name = "types-psutil", specifier = ">=7.2.2.20260518" },
     { name = "uvicorn", specifier = ">=0.51.0" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'speech'", specifier = ">=0.20.0" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'speech-pc'", specifier = ">=0.20.0" },
@@ -2052,6 +2054,15 @@ dependencies = [
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/8c/69/40407dfc835517f058b603dbf37a6df094d8582b015a51eddc988febbcb7/tqdm-4.69.0.tar.gz", hash = "sha256:700c5e85dcd5f009dd6222588a29180a193a748247a5d855b4d67db93d79a53b", size = 792569, upload-time = "2026-07-17T18:09:06.2Z" }
 wheels = [
     { url = "https://pypi.tuna.tsinghua.edu.cn/packages/fe/21/99a0cdaf54eb35e77623c41b5a2c9472ee4404bba687052791fe2aba6773/tqdm-4.69.0-py3-none-any.whl", hash = "sha256:9979978912be667a6ef21fd5d8abf54e324e63d82f7f43c360792ebc2bc4e622", size = 676680, upload-time = "2026-07-17T18:09:04.172Z" },
+]
+
+[[package]]
+name = "types-psutil"
+version = "7.2.2.20260518"
+source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }
+sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/cb/f1/6901857281d4e8d792492e1495eef6f4f01318a3b6a066486d81000a4511/types_psutil-7.2.2.20260518.tar.gz", hash = "sha256:9f825f631463a5b4d26f19f63aebc9ec25f01140d655026f3ad8a67841f9b331", size = 26660, upload-time = "2026-05-18T06:05:09.389Z" }
+wheels = [
+    { url = "https://pypi.tuna.tsinghua.edu.cn/packages/cd/eb/f726339668879819599c74c2e1f0cab760912a4159046942bdae2ad37bd6/types_psutil-7.2.2.20260518-py3-none-any.whl", hash = "sha256:6a3d697665754a60d7b5a41d5a2cff12b53f5e0676d77810cd28ba5e14cb4049", size = 32820, upload-time = "2026-05-18T06:05:08.321Z" },
 ]
 
 [[package]]
