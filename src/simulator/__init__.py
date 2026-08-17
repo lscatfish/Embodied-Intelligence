@@ -56,7 +56,6 @@ from simulator.spring import (
     SUCTION_REST_LENGTH,
     SUCTION_TIP_DIAMETER,
     SUCTION_TIP_RADIUS,
-    SpringContact,
     SuctionSpring,
 )
 from simulator.vision_server import (
@@ -112,7 +111,6 @@ __all__ = [
     "SimVisionTcpServer",
     "SimWorld",
     "SimulatorError",
-    "SpringContact",
     "SpringOverCompressionError",
     "SuctionSpring",
     "TaskCard",
