@@ -46,9 +46,10 @@ TRAY_BOARD_BGR = (100, 110, 120)
 
 # 台面半边长（米）：覆盖工作半径内任意拍照高度的视野
 TABLE_HALF_EXTENT = 0.6
-# 托盘板几何（托盘局部系半宽/厚度，米）：槽区外缘留白一圈
-TRAY_BOARD_HALF_X = 0.13
-TRAY_BOARD_HALF_Y = 0.09
+# 托盘板几何（托盘局部系半宽/厚度，米）：近似 A4 纸（210×297mm），长边沿 x
+# 容纳 3 列槽（槽区 x ∈ ±0.085、y ∈ ±0.0425 居中，四周留白一圈）（issue #441）
+TRAY_BOARD_HALF_X = 0.1485
+TRAY_BOARD_HALF_Y = 0.105
 TRAY_BOARD_THICKNESS = 0.006
 # 任务卡几何（卡局部系半宽，米）与贴面高度（略高于台面赢深度平局）
 CARD_HALF_X = 0.06
@@ -290,9 +291,14 @@ class PinholeRenderer(SceneRenderer):
     # ---------- 绘制 ----------
 
     def _warp_texture(self, image: np.ndarray, texture: np.ndarray, uvs: list[tuple[float, float]]) -> None:
-        """贴图四角 → 投影四角单应 warp；四边形外区域不动（BORDER_TRANSPARENT）。"""
+        """贴图四角 → 投影四角单应 warp；四边形外区域不动（BORDER_TRANSPARENT）。
+
+        法兰朝下时相机图 v 增 = 基系 -Y（camera.py 图像坐标约定），而 _yaw_quad 角点
+        0/1 在基系 -Y 侧（图像下方）；src 顶点顺序须垂直翻转，让纹理顶部（数组第 0 行）
+        映射到基系 +Y 侧角点（图像上方），否则贴图上下颠倒（issue #441）。
+        """
         tex_h, tex_w = texture.shape[:2]
-        src = np.array([(0, 0), (tex_w, 0), (tex_w, tex_h), (0, tex_h)], dtype=np.float32)
+        src = np.array([(0, tex_h), (tex_w, tex_h), (tex_w, 0), (0, 0)], dtype=np.float32)
         dst = np.array(uvs, dtype=np.float32)
         matrix = cv2.getPerspectiveTransform(src, dst)
         cv2.warpPerspective(

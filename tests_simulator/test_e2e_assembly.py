@@ -242,7 +242,7 @@ async def assembly_rig(tmp_path):
 
     _publish_calibration(world, calib_dir)
     backend = OpenCVDetectBackend.load_all(
-        HomographyCatalog(calib_dir),
+        catalog=HomographyCatalog(calib_dir),
         image_dir=str(image_dir),
         vm_client=vm,
         color_profiles=ColorProfileStore(base_dir=colors_dir),

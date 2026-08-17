@@ -727,28 +727,5 @@ def serve() -> None:
     asyncio.run(main())
 
 
-# ─── sim：仿真三件套一键启动（issue #408）——已迁移到独立入口 embodied-sim（#449） ───
-# 本子命令保留为薄转发（delegate 到 simulator.cli）并打印 deprecation 提示；
-# 最终移除追踪见 issue #453。
-
-
-@cli.command()
-@click.option("--host", default="0.0.0.0", show_default=True, help="三件套监听地址")
-@click.option("--robot-port", default=None, type=int, help="仿真机械臂 TCP 端口（默认取 .env 的 ROBOT_PORT=8888）")
-@click.option("--vision-port", default=None, type=int, help="仿真视觉 TCP 端口（默认取 .env 的 VISION_PORT=8000）")
-@click.option("--panel-port", default=None, type=int, help="Web 面板端口（默认取 PANEL_DEFAULT_PORT=8090）")
-@click.option("--seed", default=None, type=int, help="世界布局/渲染噪声种子（不传为真随机；同种子完全复现）")
-@click.option("--image-dir", default=None, metavar="PATH", help="CAPTURE 拍照图保存目录（默认取 .env 的 IMAGE_DIR）")
-@click.option("--time-scale", default=1.0, show_default=True, type=float, help="运动时间加速因子（1.0 = 真机速度）")
-@click.option("--capture-fail", is_flag=True, help="故障注入：CAPTURE 一律回 FAILED 不写图")
-@click.pass_context
-def sim(ctx, host, robot_port, vision_port, panel_port, seed, image_dir, time_scale, capture_fail) -> None:
-    """（已弃用）全量仿真三件套一键启动——请改用独立命令 `embodied-sim`（参数一致）。"""
-    from simulator.cli import main as sim_main
-
-    click.echo("提示：`embodied-agent sim` 已弃用，请改用 `embodied-sim`（参数一致）。", err=True)
-    ctx.forward(sim_main)
-
-
 if __name__ == "__main__":
     cli()

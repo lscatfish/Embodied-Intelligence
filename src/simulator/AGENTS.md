@@ -17,7 +17,7 @@
 - `web/` — 仿真 Web 面板（issue #407）：`create_panel_app(world, renderer)` FastAPI 工厂（REST 快照/裁判操作 + 腕部相机 JPEG，V1 轮询不上 Socket.IO）+ 无构建 three.js 静态前端（观察窗/拖拽裁判/随机/重置/锁定/任务卡上传）；three.js vendor gitignore 不入库，获取方式见 `web/README.md`；uvicorn 启动归 `runner.py`（issue #408），默认端口常量 `PANEL_DEFAULT_PORT=8090`
 - `runner.py` — 三件套一键启动编排（issue #408）：`run_sim(...)` 构造同一个 SimWorld（`default_world(seed)`，渲染器噪声同种子确定性）共享注入 robot_server + vision_server + panel_app，同一事件循环拉起；等面板进入服务态后回调 `on_started(SimEndpoints)`（port=0 时透出系统分配真值，供测试/调用方对接）；面板启动失败原样抛出不兜底；Ctrl+C（uvicorn 信号置 should_exit）/面板退出/任务取消走同一条 finally 清理链——先停面板再关两个 TCP 服务端（顺序反于启动）；uvicorn log_level=warning 压低防刷屏；日志用 stdlib logging（issue #449 摘除 embodied_agent.get_logger）
 - `settings.py` — 端口/image_dir 默认值单点（issue #449）：`ROBOT_PORT_DEFAULT=8888` / `VISION_PORT_DEFAULT=8000` / `IMAGE_DIR_DEFAULT="./data/images"`，`SimSettings(BaseSettings)` 从 `.env` 实时加载 `ROBOT_PORT`/`VISION_PORT`/`IMAGE_DIR`（CLI 显式参数 > .env > 内置默认）
-- `cli.py` — 独立启动入口 `embodied-sim`（issue #449）：`simulator.cli:main` 注册于 pyproject `[project.scripts]`；参数与原 `embodied-agent sim` 子命令一致；日志初始化（stdlib）在本入口完成，不依赖 `embodied_agent.logging_utils`
+- `cli.py` — 独立启动入口 `embodied-sim`（issue #449）：`simulator.cli:main` 注册于 pyproject `[project.scripts]`；参数见下方「一键启动」；日志初始化（stdlib）在本入口完成，不依赖 `embodied_agent.logging_utils`
 
 ## 一键启动
 
@@ -27,7 +27,6 @@ embodied-sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-
 ```
 
 - 端口/image_dir 默认值取自 SimSettings（`.env` 实时加载，与真机默认一致）；`.env` 只需把 `ROBOT_HOST` / `VISION_HOST` 改为 `127.0.0.1` 即完成对接，然后正常 `embodied-agent serve`。
-- 旧入口 `embodied-agent sim` 保留为薄转发并打印弃用提示（移除追踪 issue #453）。
 - 面板地址 `http://127.0.0.1:8090`（观察窗 + 裁判操作）；`--seed` 同种子完全复现布局与渲染噪声；`--time-scale` 加速运动墙钟；`--capture-fail` 故障注入。
 - Ctrl+C 优雅退出：三件套全部关闭、端口释放。
 

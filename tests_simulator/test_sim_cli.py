@@ -6,9 +6,8 @@ Ctrl+C 路径用任务取消模拟，验证资源清理后三个端口全部释�
 单测试 <5s（time_scale 加速 + uvicorn 优雅关闭）。
 
 CLI 解析测试：CliRunner 验证独立入口 `embodied-sim`（simulator.cli）的参数解析/帮助
-文本/默认值取自 SimSettings（.env 实时加载、CLI 显式参数优先）；旧入口
-`embodied-agent sim` 为薄转发并打印弃用提示。不真启动长跑服务——把 runner 入口
-mock 成立即返回的协程（只伪造进程边界，不改业务逻辑）。
+文本/默认值取自 SimSettings（.env 实时加载、CLI 显式参数优先）。不真启动长跑服务——
+把 runner 入口 mock 成立即返回的协程（只伪造进程边界，不改业务逻辑）。
 """
 
 from __future__ import annotations
@@ -21,7 +20,6 @@ import pytest
 from click.testing import CliRunner
 
 import simulator.cli as cli_module
-from embodied_agent.cli import cli as agent_cli
 from embodied_agent.robot.client import RobotClient
 from embodied_agent.vision.vm_client import VmClient
 from simulator.cli import main as sim_cli_main
@@ -181,17 +179,3 @@ def test_sim_explicit_overrides_env(monkeypatch):
     result, captured = _invoke_sim(monkeypatch, ["--robot-port", "19999"])
     assert result.exit_code == 0
     assert captured["robot_port"] == 19999
-
-
-def test_old_entry_forwards_with_deprecation(monkeypatch):
-    """旧入口 embodied-agent sim 薄转发到独立入口并打印弃用提示。"""
-    captured: dict = {}
-
-    async def fake(**kwargs):
-        captured.update(kwargs)
-
-    monkeypatch.setattr(cli_module, "run_sim", fake)
-    result = CliRunner().invoke(agent_cli, ["sim", "--seed", "3"])
-    assert result.exit_code == 0
-    assert "embodied-sim" in result.output
-    assert captured["seed"] == 3

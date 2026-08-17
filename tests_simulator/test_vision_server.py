@@ -208,7 +208,7 @@ async def test_vision_service_detect_blocks_full_chain(rig, tmp_path):
         )
     )
     backend = OpenCVDetectBackend.load_all(
-        HomographyCatalog(calib_dir),
+        catalog=HomographyCatalog(calib_dir),
         image_dir=str(image_dir),
         vm_client=client,
         color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"),
