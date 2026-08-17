@@ -153,7 +153,8 @@ async def test_grip_carry_release_into_slot(rig):
     # 搬运：方块随法兰走
     assert await client.movel(_down_pose(sx_base, sy_base, _HOVER_Z))
     world._sync_holding()
-    assert (red.x, red.y) == pytest.approx((sx, sy), abs=1e-9)
+    # 引擎吸嘴尖有亚毫米级沉降噪声：1e-4 容差（旧解析模型 1e-9 已不适用）
+    assert (red.x, red.y) == pytest.approx((sx, sy), abs=1e-4)
 
     # 放置：下降 → 释放 → 抬升；落槽判定正确（含 ±0.0005m 微扰仍在槽口半宽 0.02 内）
     assert await client.descend(_HOVER_Z - _GRIP_Z)

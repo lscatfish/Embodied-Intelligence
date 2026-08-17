@@ -9,8 +9,9 @@
 唯一权威——方块/托盘板（Plate）在引擎内建刚体，实体对象是引擎刚体的视图：对外
 x/y/yaw 由引擎 3D 位姿投影得出（snapshot 协议字段一字不改），Block.z = 底高。
 写入（裁判拖动/release/randomize）镜像到引擎（set_pose）；读取（snapshot/renderer）
-从引擎投影。grip/release/spring 本票保持旧解析语义（04/05 票引擎化接管），旧语义
-写方块位姿时同步镜像引擎，保证引擎与实体缓存一致。
+从引擎投影。工具头（法兰 mocap 运动学体 + 吸盘弹簧滑块，票 04）由 move_flange
+驱动，吸嘴尖位姿与弹簧压缩量由引擎给出；grip 密封判定数据源换引擎（投影圆包含
+几何规则沿用）。被吸方块的吸附跟随（_sync_holding）仍为旧手工簿记（weld 是 05 票）。
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import math
 import random
 from dataclasses import dataclass
 
-from robot_protocol.pose import RobotPose, rpy_to_quaternion
+from robot_protocol.pose import RobotPose, quaternion_multiply, rpy_to_quaternion
 from simulator.camera import quaternion_to_rotation_matrix
 from simulator.entities import (
     Block,
@@ -37,7 +38,13 @@ from simulator.errors import (
     WorkRadiusExceededError,
 )
 from simulator.physics import PhysicsTicker, PhysicsWorld
-from simulator.spring import SUCTION_TIP_RADIUS
+from simulator.spring import (
+    SUCTION_CUP_HALF_HEIGHT,
+    SUCTION_MIN_SEAL_COMPRESSION,
+    SUCTION_SPRING_DAMPING,
+    SUCTION_SPRING_STIFFNESS,
+    SUCTION_TIP_RADIUS,
+)
 
 # AUBO-i5 工作半径（米）：法兰目标位姿到基座原点的距离上限
 WORK_RADIUS = 0.8865
@@ -57,8 +64,20 @@ SCATTER_MAX_TRIES = 50
 # randomize_layout 引擎沉降步数：散摆（XY 拒绝采样不重叠）后交给引擎沉降到 3D 静止
 # （500 步 = 1s 仿真，足够稳定；方块已静止摆放，沉降主要消解任何初始穿透）
 RANDOMIZE_SETTLE_STEPS = 500
-# 引擎刚体名：托盘板 / 方块（方块按颜色唯一命名）
+# 引擎刚体名：托盘板 / 方块（方块按颜色唯一命名）/ 工具头（法兰 mocap + 吸盘弹簧滑块）
 PLATE_BODY = "plate"
+FLANGE_BODY = "toolhead_flange"
+SUCTION_BODY = "toolhead_suction"
+# move_flange 驱动工具头运动学体的沉降参数（票 04）：
+# - MOVE_SETTLE_STEPS：每个 mocap 子步后的引擎沉降步数 = 一个 20Hz 插值间隔
+#   （50ms 仿真），弹簧随法兰位姿到平衡；
+# - MOVE_MAX_POS_STEP：mocap 单子步最大位移（米）。位移超过它时 move_flange 把
+#   法兰位姿细分多个子步逐步下沉，每子步给弹簧 25 步沉降时间——避免一次性深穿透
+#   把轻量刚体（方块）弹飞。5mm 对直上直下（机器人 movel(hover)→DESCEND 口径）稳定；
+#   斜向深穿透方块时需更小子步（2mm），但抓放下压一律垂直进行（test 助手 _descend_to
+#   与 robot_server 同口径），故 5mm 足够。
+MOVE_SETTLE_STEPS = 25
+MOVE_MAX_POS_STEP = 0.005
 
 
 @dataclass(frozen=True)
@@ -117,10 +136,15 @@ class SimWorld:
     # ---------- 物理引擎场景（ADR 0019：实体 = 引擎刚体的视图） ----------
 
     def _build_physics_scene(self) -> None:
-        """在引擎内建场景：z=0 台面 ground plane + 托盘板刚体 + 每方块一刚体。
+        """在引擎内建场景：z=0 台面 ground plane + 托盘板刚体 + 每方块一刚体 + 工具头。
 
         工作台台面 = 引擎 z=0 平面（与 TABLE_SURFACE_Z 口径一致）；板尺寸读
         Plate 实体（单一数据源）；方块半边长 = edge/2（单一数据源 BLOCK_EDGE）。
+        工具头（票 04，ADR 0019 决策 7）：法兰 = mocap 运动学体（由 move_flange
+        外部位姿驱动，不受动力学影响），吸盘 = 其下弹簧滑块子体（沿吸盘轴滑动，
+        携带 9mm 唇边圆柱碰撞体，关节带线性弹簧刚度/阻尼与行程限位）。弹簧
+        参数映射（rest_length/max_compression/min_seal/stiffness/damping）见
+        `simulator/spring.py` docstring。
         """
         self.physics.add_plane("table", size=(0.5, 0.5, 0.01))
         plate = self.tray.plate
@@ -128,6 +152,45 @@ class SimWorld:
         for block in self.blocks:
             half = block.edge / 2.0
             self.physics.add_box(self.block_body(block), size=(half, half, half))
+        self._build_toolhead()
+
+    def _build_toolhead(self) -> None:
+        """在引擎内建模工具头：法兰 mocap + 吸盘弹簧滑块（参数来自 ToolHead.spring）。
+
+        安装几何（ADR 0018）：安装点 = 法兰局部 (0,0,mount_drop)，吸盘轴 = 局部 +Z
+        经倾角 (tilt_sx, tilt_sy) 旋转后的 axis_local；qpos=0 时吸嘴尖（体原点）=
+        安装点 + 轴·rest_length。圆柱碰撞体柱轴 = −axis_local（自吸嘴尖指向安装点），
+        柱底（唇边）= 吸嘴尖，柱高 = 2·SUCTION_CUP_HALF_HEIGHT（= rest_length 量级，
+        与面板画的吸盘柱一致）。
+        """
+        spring = self.toolhead.spring
+        axis = spring.axis_local()
+        mount = spring.mount_point_local()
+        half = SUCTION_CUP_HALF_HEIGHT
+        ref_pos = (
+            mount[0] + axis[0] * spring.rest_length,
+            mount[1] + axis[1] * spring.rest_length,
+            mount[2] + axis[2] * spring.rest_length,
+        )
+        # 圆柱几何：柱轴 +Z 转到 −axis_local；几何中心 = 体原点 − axis_local·half
+        geom_pos = (-axis[0] * half, -axis[1] * half, -axis[2] * half)
+        geom_quat = quaternion_multiply(
+            rpy_to_quaternion(spring.tilt_sx, spring.tilt_sy, 0.0), (0.0, 1.0, 0.0, 0.0)
+        )
+        self.physics.add_mocap(FLANGE_BODY, pose=self.toolhead.flange)
+        self.physics.add_spring_slider(
+            SUCTION_BODY,
+            FLANGE_BODY,
+            axis,
+            ref_pos=ref_pos,
+            ref_quat=(1.0, 0.0, 0.0, 0.0),
+            geom_size=(SUCTION_TIP_RADIUS, half, 0.0),
+            geom_pos=geom_pos,
+            geom_quat=geom_quat,
+            range_=(-spring.max_compression, 0.0),
+            stiffness=SUCTION_SPRING_STIFFNESS,
+            damping=SUCTION_SPRING_DAMPING,
+        )
 
     @staticmethod
     def block_body(block: Block) -> str:
@@ -250,70 +313,90 @@ class SimWorld:
     # ---------- 运动与抓放 ----------
 
     def move_flange(self, pose: RobotPose) -> None:
-        """设置法兰目标位姿（瞬时设置；运动时长模拟归后续 TCP ticket）。
+        """设置法兰目标位姿并驱动工具头运动学体（引擎 mocap，票 04）。
 
         目标位姿到基座原点的距离超过工作半径时抛 WorkRadiusExceededError。
+        设置后把工具头从当前位姿驱动到目标（位移/转角过大时细分 mocap 子步并
+        逐步沉降，弹簧随位姿到平衡——吸嘴尖位姿/压缩量此后由引擎给出）；
+        持有方块时同样驱动，吸附跟随由 _sync_holding 在沉降后重新摆正。
         """
         distance = math.sqrt(pose.x**2 + pose.y**2 + pose.z**2)
         if distance > WORK_RADIUS:
             raise WorkRadiusExceededError(f"目标位姿距基座原点 {distance:.4f}m，超出工作半径 {WORK_RADIUS}m")
         self.toolhead.flange = pose
+        self._drive_toolhead(pose)
         self._sync_holding()
 
-    def grip(self) -> Block | None:
-        """吸取：吸嘴投影圆（半径 SUCTION_TIP_RADIUS）完全落入某台面上方块顶面
-        （方块局部系判定，含方块 yaw），且弹簧压缩量达到最小密封量时吸附绑定
-        （方块随吸嘴尖走，ADR 0018）。
+    def _drive_toolhead(self, target: RobotPose) -> None:
+        """把工具头运动学体（法兰 mocap）从当前位姿驱动到 target（票 04）。
 
-        判定参考点是接触解算后的吸嘴尖（吸盘带安装倾角时 ≠ 法兰 XY 投影）。
-        未吸到（投影圆未完全落入任何方块 / 密封不足）返回 None——正常业务结果，
-        不报错。法兰压得过低导致弹簧压缩超限时，由弹簧模型抛
-        SpringOverCompressionError（仅对粗筛通过的近旁候选解算，同旧语义）。
+        位置位移超过 MOVE_MAX_POS_STEP 时把运动细分为多个 mocap 子步，每子步推进
+        MOVE_SETTLE_STEPS（一个 20Hz 插值间隔）让弹簧沉降——避免一次性深穿透把
+        轻量刚体（方块）弹飞（mujoco 深穿透接触求解会爆炸）。姿态不细分：法兰
+        旋转（yaw 等）发生在抬升高度，不触及方块，直接一步到位（见测试既有语义）。
+        """
+        current = self.physics.get_pose(FLANGE_BODY)
+        dist = math.dist((current.x, current.y, current.z), (target.x, target.y, target.z))
+        steps = max(1, math.ceil(dist / MOVE_MAX_POS_STEP))
+        for i in range(1, steps + 1):
+            t = i / steps
+            mid = RobotPose(
+                x=current.x + (target.x - current.x) * t,
+                y=current.y + (target.y - current.y) * t,
+                z=current.z + (target.z - current.z) * t,
+                qw=target.qw,
+                qx=target.qx,
+                qy=target.qy,
+                qz=target.qz,
+            )
+            self.physics.set_mocap(FLANGE_BODY, mid)
+            self.step(MOVE_SETTLE_STEPS)
+
+    def grip(self) -> Block | None:
+        """吸取：吸嘴尖（引擎读）投影圆（半径 SUCTION_TIP_RADIUS）完全落入某台面上
+        方块顶面（方块局部系判定，含方块 yaw），且引擎弹簧压缩量达到最小密封量时
+        吸附绑定（方块随吸嘴尖走，ADR 0018，票 04 判定数据源换引擎）。
+
+        判定参考点是引擎解算后的吸嘴尖（吸盘带安装倾角时 ≠ 法兰 XY 投影）；压缩量
+        为引擎弹簧滑块当前压缩量（≥ 最小密封量 0.01 才密封）。未吸到（投影圆未完全
+        落入任何方块 / 密封不足）返回 None——正常业务结果，不报错。压缩超限不再是
+        解析异常（旧 SpringOverCompressionError 退役），由引擎关节行程限位承担。
         已持有方块时重复吸取抛 GripperBusyError。
         """
         if self.toolhead.holding is not None:
             raise GripperBusyError("吸盘已持有方块，不能重复吸取")
-        flange = self.toolhead.flange
-        spring = self.toolhead.spring
-        tip_rest = spring.tip_rest(flange)
-        axis = spring.axis_base(flange)
-        # 压缩回缩的 XY 漂移上限（粗筛余量）：max_compression 沿倾斜轴的水平分量
-        max_drift = spring.max_compression * math.hypot(axis[0], axis[1])
+        tip_pose = self.physics.get_pose(SUCTION_BODY)
+        tip = (tip_pose.x, tip_pose.y, tip_pose.z)
+        compression = self.physics.get_spring_compression(SUCTION_BODY)
+        if compression < SUCTION_MIN_SEAL_COMPRESSION:
+            return None
         best: Block | None = None
-        best_contact = None
-        best_distance = math.inf
         best_base: tuple[float, float] = (0.0, 0.0)
+        best_distance = math.inf
         for block in self.blocks:
             if block.state is not BlockState.ON_TABLE:
                 continue
-            # 位姿从引擎读（可能被后台 tick 移动过）：旧语义判定保持，但数据源以引擎为准
+            # 位姿从引擎读（可能被后台 tick 移动过）：判定数据源以引擎为准
             self.refresh_block(block)
             bx, by = self.table_to_base(block.x, block.y)
             yaw_base = self.table_yaw_to_base(block.yaw)
             c, s = math.cos(yaw_base), math.sin(yaw_base)
-            # 粗筛：无压缩尖在块系下超出"半宽 + 漂移 + 圆半径"则接触尖也不可能落入
-            coarse_half = block.edge / 2.0 + max_drift + SUCTION_TIP_RADIUS
-            if not _xy_within_square(c, s, tip_rest[0] - bx, tip_rest[1] - by, coarse_half):
-                continue
-            # 接触面 = 方块顶面（台面 z=0 + 方块边长）；压缩超限在此抛 SpringOverCompressionError
-            contact = spring.contact(flange, TABLE_SURFACE_Z + block.edge)
-            # 精判：接触尖投影圆完全落入方块顶面（块局部系）
+            # 吸嘴尖投影圆完全落入方块顶面（块局部系，含 yaw）
             if not _xy_within_square(
-                c, s, contact.tip[0] - bx, contact.tip[1] - by, block.edge / 2.0 - SUCTION_TIP_RADIUS
+                c, s, tip[0] - bx, tip[1] - by, block.edge / 2.0 - SUCTION_TIP_RADIUS
             ):
                 continue
-            distance = math.hypot(contact.tip[0] - bx, contact.tip[1] - by)
+            distance = math.hypot(tip[0] - bx, tip[1] - by)
             if distance < best_distance:
-                best, best_contact, best_distance, best_base = block, contact, distance, (bx, by)
-        if best is None or best_contact is None:
-            return None
-        if not spring.is_sealed(best_contact.compression):
+                best, best_base, best_distance = block, (bx, by), distance
+        if best is None:
             return None
         self.toolhead.holding = best
         best.state = BlockState.GRIPPED
         # 跟随偏移相对无压缩吸嘴尖记录（吸盘抬起后弹簧回弹，尖移到该处，方块随之）
+        tip_rest = self.toolhead.spring.tip_rest(self.toolhead.flange)
         self._grip_offset = (best_base[0] - tip_rest[0], best_base[1] - tip_rest[1])
-        self._grip_flange_rz = flange.rz
+        self._grip_flange_rz = self.toolhead.flange.rz
         self._grip_block_yaw_base = self.table_yaw_to_base(best.yaw)
         self._sync_holding()
         return best
@@ -349,14 +432,16 @@ class SimWorld:
     def _sync_holding(self) -> None:
         """按吸附时记录的相对关系，把持有方块位姿同步到当前吸嘴尖（随法兰位姿推算）。
 
-        旧语义（04/05 票引擎化接管）：方块直立随吸嘴尖走；同步结果镜像到引擎刚体，
-        保证 snapshot/renderer 从引擎读到的位姿与解析跟随一致。
+        旧语义（weld 是 05 票）：方块直立随吸嘴尖走；参考点改为引擎解算的吸嘴尖
+        （get_pose 读弹簧滑块，含压缩/抬升后的实际位置，ADR 0018 判定数据源口径）。
+        同步结果镜像到引擎刚体，保证 snapshot/renderer 从引擎读到的位姿一致。
         """
         block = self.toolhead.holding
         if block is None:
             return
         flange = self.toolhead.flange
-        tip = self.toolhead.spring.tip_rest(flange)
+        tip_pose = self.physics.get_pose(SUCTION_BODY)
+        tip = (tip_pose.x, tip_pose.y, tip_pose.z)
         delta_rz = flange.rz - self._grip_flange_rz
         c, s = math.cos(delta_rz), math.sin(delta_rz)
         ox, oy = self._grip_offset
@@ -422,12 +507,11 @@ class SimWorld:
         # 方块位姿从引擎投影（引擎是权威）：refresh 保证对外 x/y/yaw 与引擎一致
         for block in self.blocks:
             self.refresh_block(block)
-        # 当前吸嘴尖（基坐标系）：持有时按被吸方块顶面接触解算（与渲染器同口径），
-        # 空手时取无压缩尖
-        if self.toolhead.holding is not None:
-            tip_base = spring.contact(flange, TABLE_SURFACE_Z + self.toolhead.holding.edge).tip
-        else:
-            tip_base = spring.tip_rest(flange)
+        # 当前吸嘴尖（基坐标系，引擎读）：持有时即实际吸嘴尖（含压缩/抬升），
+        # 空手时为无压缩尖（弹簧静止位）——与渲染器/面板同口径。值取 1e-6 精度
+        # （微米级）：引擎解算有浮点噪声，舍入保证同种子快照逐位一致（面板协议）。
+        tip_pose = self.physics.get_pose(SUCTION_BODY)
+        tip_base = (round(tip_pose.x, 6), round(tip_pose.y, 6), round(tip_pose.z, 6))
         return {
             "base_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
             "workbench": {

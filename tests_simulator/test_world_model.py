@@ -1,4 +1,4 @@
-"""仿真世界模型测试：坐标换算、弹簧语义、抓放、随机布局、快照、工作半径。"""
+"""仿真世界模型测试：坐标换算、弹簧引擎化语义、抓放、随机布局、快照、工作半径。"""
 
 import json
 import math
@@ -19,11 +19,11 @@ from simulator import (
     BlockState,
     EmptyGripperError,
     GripperBusyError,
-    SpringOverCompressionError,
-    SuctionSpring,
     WorkRadiusExceededError,
     default_world,
 )
+from simulator.mount import ToolheadMount
+from simulator.world import SUCTION_BODY
 
 # 抓取时法兰高度：台面 z=0 + 方块边长 0.03 = 方块顶面；flange_z=0.07 时压缩量 = 0.03-(0.07-0.06) = 0.02 ≥ 密封量
 GRIP_Z = 0.07
@@ -38,10 +38,31 @@ def _block_base_xy(world, block) -> tuple[float, float]:
     return world.table_to_base(block.x, block.y)
 
 
+def _engine_tip(world) -> tuple[float, float, float]:
+    """引擎读吸嘴尖位置（基坐标系，票 04 判定数据源）。"""
+    tip = world.physics.get_pose(SUCTION_BODY)
+    return (tip.x, tip.y, tip.z)
+
+
+def _engine_compression(world) -> float:
+    """引擎读弹簧压缩量（票 04 判定数据源）。"""
+    return world.physics.get_spring_compression(SUCTION_BODY)
+
+
+def _descend_to(world, x: float, y: float, z: float) -> None:
+    """真实机器人抓放下压流程：先平移到 (x,y) 悬停再垂直下降到 z。
+
+    斜向深穿透会把轻量方块弹开（引擎深穿透接触求解的既有约束），直上直下
+    与 robot_server 的 movel(hover) → DESCEND 同口径。
+    """
+    world.move_flange(_down_pose(x, y, 0.2))
+    world.move_flange(_down_pose(x, y, z))
+
+
 def _grip_block(world, block) -> None:
-    """把法兰移到方块正上方并吸取（前置成功断言）。"""
+    """把法兰移到方块正上方（悬停后垂直下降）并吸取（前置成功断言）。"""
     bx, by = _block_base_xy(world, block)
-    world.move_flange(_down_pose(bx, by, GRIP_Z))
+    _descend_to(world, bx, by, GRIP_Z)
     assert world.grip() is block
 
 
@@ -67,74 +88,106 @@ def test_yaw_transform_roundtrip() -> None:
     assert world.table_to_base(0.1, 0.2) == pytest.approx((world.workbench.x + 0.1, world.workbench.y + 0.2))
 
 
-# ---------- 弹簧语义（位姿感知 + 安装几何，ADR 0018） ----------
+# ---------- 弹簧语义（引擎化，issue #444 票 04：压缩量/吸嘴尖由引擎读） ----------
 
 
 def test_spring_no_contact_when_flange_high() -> None:
-    spring = SuctionSpring()
-    contact = spring.contact(_down_pose(0.1, -0.2, 0.5), surface_z=0.03)
-    assert contact.compression == 0.0
-    assert contact.tip == pytest.approx((0.1, -0.2, 0.5 - SUCTION_REST_LENGTH), abs=1e-12)
-    assert not spring.is_sealed(contact.compression)
+    """法兰悬高：吸嘴尖停在无压缩位（静止长 0.06 下方），压缩量 0（引擎读）。"""
+    world = default_world(seed=1)
+    world.move_flange(_down_pose(0.3, 0.0, 0.5))
+    tip = _engine_tip(world)
+    assert tip[0] == pytest.approx(0.3, abs=1e-3)
+    assert tip[1] == pytest.approx(0.0, abs=1e-3)
+    assert tip[2] == pytest.approx(0.5 - SUCTION_REST_LENGTH, abs=1e-3)
+    compression = _engine_compression(world)
+    assert compression == pytest.approx(0.0, abs=1e-3)
+    assert not world.toolhead.spring.is_sealed(compression)
 
 
 def test_spring_min_seal_boundary() -> None:
-    spring = SuctionSpring()
-    # 压缩量恰好 = 最小密封量：0.0 - (flange_z - 0.06) = 0.01 → flange_z = 0.05
-    surface_z = 0.0
-    flange_z = surface_z + SUCTION_REST_LENGTH - SUCTION_MIN_SEAL_COMPRESSION
-    contact = spring.contact(_down_pose(0.0, 0.0, flange_z), surface_z=surface_z)
-    assert contact.compression == pytest.approx(SUCTION_MIN_SEAL_COMPRESSION)
-    assert contact.tip[2] == pytest.approx(surface_z)
-    assert spring.is_sealed(contact.compression)
-    # 法兰再高 1mm：压缩量跌破最小密封量 → 不密封
-    contact_above = spring.contact(_down_pose(0.0, 0.0, flange_z + 0.001), surface_z=surface_z)
-    assert not spring.is_sealed(contact_above.compression)
+    """压缩量达到最小密封量 0.01 → 密封；法兰抬高跌破阈值 → 不密封（引擎读）。
+
+    台面 z=0，压缩量 ≈ (0.05 − flange_z) + 软接触 ~0.1mm 沉陷（solref 妥协）；
+    阈值两侧取 1.5mm 余量避开接触软性，验证密封判定的过渡行为。
+    """
+    world = default_world(seed=1)
+    _descend_to(world, 0.0, 0.0, SUCTION_REST_LENGTH - SUCTION_MIN_SEAL_COMPRESSION - 0.0015)
+    compression = _engine_compression(world)
+    assert compression > SUCTION_MIN_SEAL_COMPRESSION
+    assert world.toolhead.spring.is_sealed(compression)
+    # 法兰抬高 3mm：压缩量跌破最小密封量 → 不密封
+    _descend_to(world, 0.0, 0.0, SUCTION_REST_LENGTH - SUCTION_MIN_SEAL_COMPRESSION + 0.0015)
+    compression_above = _engine_compression(world)
+    assert compression_above < SUCTION_MIN_SEAL_COMPRESSION
+    assert not world.toolhead.spring.is_sealed(compression_above)
 
 
 def test_spring_max_compression_boundary() -> None:
-    spring = SuctionSpring()
-    # 压缩量恰好 = 最大压缩量：0.03 - (flange_z - 0.06) = 0.08 → flange_z = 0.01
-    flange_z = 0.03 + SUCTION_REST_LENGTH - SUCTION_MAX_COMPRESSION
-    contact = spring.contact(_down_pose(0.0, 0.0, flange_z), surface_z=0.03)
-    assert contact.compression == pytest.approx(SUCTION_MAX_COMPRESSION)
-    # 再低一点即超限 → 物理不可达抛异常
-    with pytest.raises(SpringOverCompressionError):
-        spring.contact(_down_pose(0.0, 0.0, flange_z - 1e-6), surface_z=0.03)
-
-
-def test_spring_mount_drop_lowers_tip() -> None:
-    """安装点下垂距离：吸嘴尖 = 法兰下方 mount_drop + rest_length（无倾角时）。"""
-    spring = SuctionSpring(mount_drop=0.02)
-    flange = _down_pose(0.3, 0.4, 0.5)
-    assert spring.tip_rest(flange) == pytest.approx((0.3, 0.4, 0.5 - 0.02 - SUCTION_REST_LENGTH), abs=1e-12)
+    """压缩超限（>0.08 语义）：压缩量达到最大压缩量 0.08（引擎关节行程限位）后有
+    定义良好行为——不再抛旧解析 SpringOverCompressionError；继续下压压缩量被限位
+    钳住（轻微软性过冲），吸嘴尖停在方块顶面、方块不穿透台面。"""
+    world = default_world(seed=1)
+    block = world.blocks[0]
+    bx, by = _block_base_xy(world, block)
+    # 压缩量 0.08 对应法兰 z = 块顶 0.03 + rest_length 0.06 − 0.08 = 0.01
+    _descend_to(world, bx, by, 0.03 + SUCTION_REST_LENGTH - SUCTION_MAX_COMPRESSION)
+    compression = _engine_compression(world)
+    assert compression == pytest.approx(SUCTION_MAX_COMPRESSION, abs=2e-3)
+    tip = _engine_tip(world)
+    assert tip[2] == pytest.approx(0.03, abs=2e-3)  # 停在方块顶面
+    world.refresh_block(block)
+    assert block.z == pytest.approx(TABLE_SURFACE_Z, abs=2e-3)  # 方块未穿透台面
+    # 继续下压 5mm：压缩量被行程限位钳住（不再显著增大，轻微软性过冲）
+    world.move_flange(_down_pose(bx, by, 0.03 + SUCTION_REST_LENGTH - SUCTION_MAX_COMPRESSION - 0.005))
+    compression2 = _engine_compression(world)
+    assert compression2 >= compression
+    assert compression2 <= SUCTION_MAX_COMPRESSION + 0.01
 
 
 def test_spring_tilt_shifts_tip_xy_and_compression() -> None:
-    """轴向小倾角（绕法兰局部 X 转 sx）：法兰朝下姿态下轴偏向基系 +Y。
+    """轴向小倾角（绕法兰局部 X 转 sx）：吸嘴尖 XY 偏移与压缩语义与解析模型一致（引擎读）。
 
-    axis_local = Rz0·Ry0·Rx(sx)·(0,0,1) = (0, −sin sx, cos sx)；法兰朝下 R=diag(1,−1,−1)
-    → 基系轴 = (0, sin sx, −cos sx)。无接触尖 = 法兰 + 轴·L；接触时压缩沿轴解算：
-    δ = 穿透深度 / cos sx，吸嘴尖停在接触面上且 XY 随压缩回缩。
+    法兰朝下姿态下轴偏向基系 +Y：axis_local = Rz0·Ry0·Rx(sx)·(0,0,1) = (0, −sin sx, cos sx)；
+    法兰朝下 R=diag(1,−1,−1) → 基系轴 = (0, sin sx, −cos sx)。无接触尖 = 法兰 + 轴·L；
+    接触时压缩沿轴解算：δ = 穿透深度 / cos sx，吸嘴尖停在接触面上且 XY 随压缩回缩。
+    压缩量与尖位置由引擎弹簧滑块给出（vs 旧解析 SuctionSpring.contact()）。
     """
     sx = 0.1
-    spring = SuctionSpring(tilt_sx=sx)
     length = SUCTION_REST_LENGTH
-    flange = _down_pose(1.0, 2.0, length * math.cos(sx))
+    mount = ToolheadMount(suction_tilt_sx=sx)
+    world = default_world(seed=1, mount=mount)
+    flange_z = length * math.cos(sx)
     # 无穿透临界：尖正好落在台面 z=0，基系 +Y 偏 L·sin(sx)
-    tip = spring.tip_rest(flange)
-    assert tip == pytest.approx((1.0, 2.0 + length * math.sin(sx), 0.0), abs=1e-12)
+    world.move_flange(_down_pose(0.2, 0.0, flange_z))
+    tip = _engine_tip(world)
+    assert tip[0] == pytest.approx(0.2, abs=1e-3)
+    assert tip[1] == pytest.approx(length * math.sin(sx), abs=1e-3)
+    assert tip[2] == pytest.approx(0.0, abs=1e-3)
     # 法兰压低 0.01：δ = 0.01/cos(sx)，尖停在 z=0，XY = 法兰 + 轴_xy·(L−δ)
-    contact = spring.contact(_down_pose(1.0, 2.0, length * math.cos(sx) - 0.01), surface_z=0.0)
+    world.move_flange(_down_pose(0.2, 0.0, flange_z - 0.01))
     delta = 0.01 / math.cos(sx)
-    assert contact.compression == pytest.approx(delta, abs=1e-12)
-    assert contact.tip == pytest.approx((1.0, 2.0 + (length - delta) * math.sin(sx), 0.0), abs=1e-12)
+    compression = _engine_compression(world)
+    assert compression == pytest.approx(delta, abs=5e-4)
+    tip2 = _engine_tip(world)
+    assert tip2[1] == pytest.approx((length - delta) * math.sin(sx), abs=1e-3)
+    assert tip2[2] == pytest.approx(0.0, abs=1e-3)
 
 
 def test_spring_tilt_beyond_horizontal_rejected() -> None:
     """倾角大到轴不再指向法兰工作方向（局部 +Z 分量 ≤ 0）：非法安装，构造即抛错。"""
+    from simulator.spring import SuctionSpring
+
     with pytest.raises(ValueError, match="倾角"):
         SuctionSpring(tilt_sx=math.pi / 2)
+
+
+def test_spring_mount_drop_lowers_tip() -> None:
+    """安装点下垂距离：无压缩吸嘴尖 = 法兰下方 mount_drop + rest_length（安装几何，无倾角）。"""
+    from simulator.spring import SuctionSpring
+
+    spring = SuctionSpring(mount_drop=0.02)
+    flange = _down_pose(0.3, 0.4, 0.5)
+    assert spring.tip_rest(flange) == pytest.approx((0.3, 0.4, 0.5 - 0.02 - SUCTION_REST_LENGTH), abs=1e-12)
 
 
 # ---------- 吸取（吸附判定 = 吸嘴投影圆完全落入方块顶面，ADR 0018） ----------
@@ -145,15 +198,16 @@ def test_grip_success_and_block_follows_flange() -> None:
     block = world.blocks[0]
     bx, by = _block_base_xy(world, block)
     # 故意带 5mm 偏移（投影圆半径 4.5mm：5+4.5=9.5 ≤ 块半宽 15，完全落入），验证跟随旋转语义
-    world.move_flange(_down_pose(bx + 0.005, by, GRIP_Z))
+    _descend_to(world, bx + 0.005, by, GRIP_Z)
     assert world.grip() is block
     assert block.state is BlockState.GRIPPED
     assert world.toolhead.holding is block
     # 平移 +0.1 并绕 Z 转 0.3rad：方块按 rz 差值旋转偏移跟随
     world.move_flange(_down_pose(bx + 0.005 + 0.1, by + 0.02, 0.3, yaw=0.3))
     nbx, nby = _block_base_xy(world, block)
-    assert nbx == pytest.approx(bx + 0.1 + 0.005 - 0.005 * math.cos(0.3), abs=1e-9)
-    assert nby == pytest.approx(by + 0.02 - 0.005 * math.sin(0.3), abs=1e-9)
+    # 引擎吸嘴尖有亚毫米级沉降噪声：1e-4 容差（旧解析模型 1e-9 已不适用）
+    assert nbx == pytest.approx(bx + 0.1 + 0.005 - 0.005 * math.cos(0.3), abs=1e-4)
+    assert nby == pytest.approx(by + 0.02 - 0.005 * math.sin(0.3), abs=1e-4)
 
 
 def test_grip_containment_boundary() -> None:
@@ -162,14 +216,14 @@ def test_grip_containment_boundary() -> None:
     world = default_world(seed=1)
     block = world.blocks[0]
     bx, by = _block_base_xy(world, block)
-    world.move_flange(_down_pose(bx + 0.0104, by, GRIP_Z))
+    _descend_to(world, bx + 0.0104, by, GRIP_Z)
     assert world.grip() is block
     world.release()
 
     world2 = default_world(seed=1)
     block2 = world2.blocks[0]
     bx2, by2 = _block_base_xy(world2, block2)
-    world2.move_flange(_down_pose(bx2 + 0.0106, by2, GRIP_Z))
+    _descend_to(world2, bx2 + 0.0106, by2, GRIP_Z)
     assert world2.grip() is None
     assert block2.state is BlockState.ON_TABLE
 
@@ -185,14 +239,14 @@ def test_grip_containment_uses_block_yaw() -> None:
     block = world.blocks[0]
     world.set_block_pose(block, block.x, block.y, math.pi / 4)
     bx, by = _block_base_xy(world, block)
-    world.move_flange(_down_pose(bx + 0.014, by, GRIP_Z))
+    _descend_to(world, bx + 0.014, by, GRIP_Z)
     assert world.grip() is block
 
     world2 = default_world(seed=1)
     block2 = world2.blocks[0]
     world2.set_block_pose(block2, block2.x, block2.y, math.pi / 4)
     bx2, by2 = _block_base_xy(world2, block2)
-    world2.move_flange(_down_pose(bx2 + 0.015, by2, GRIP_Z))
+    _descend_to(world2, bx2 + 0.015, by2, GRIP_Z)
     assert world2.grip() is None
 
 
@@ -203,21 +257,23 @@ def test_grip_with_tilted_suction_uses_tip_position() -> None:
     δ=0.02/cos0.3≈0.0209，接触解算后的吸嘴尖相对法兰 +Y 偏 (L−δ)·sin0.3≈11.6mm。
     法兰正对方块 → 接触尖偏出 11.6mm，投影圆探出块边（11.6+4.5>15）→ 拒吸；
     法兰 −Y 预偏无压缩尖偏移量 L·sin0.3≈17.7mm（接触尖落在块心附近）→ 吸附成功。
+
+    倾角经引擎模型构建参数生效：default_world(mount=...) 在构造时把倾角写进引擎
+    弹簧滑块（事后改 toolhead.spring 不重建引擎模型，旧解析语义已退役）。
     """
     sx = 0.3
     tip_shift = SUCTION_REST_LENGTH * math.sin(sx)
-    world = default_world(seed=1)
-    world.toolhead.spring = SuctionSpring(tilt_sx=sx)
+    mount = ToolheadMount(suction_tilt_sx=sx)
+    world = default_world(seed=1, mount=mount)
     block = world.blocks[0]
     bx, by = _block_base_xy(world, block)
-    world.move_flange(_down_pose(bx, by, GRIP_Z))
+    _descend_to(world, bx, by, GRIP_Z)
     assert world.grip() is None, "法兰正对时倾斜吸嘴尖已偏出方块顶面"
 
-    world2 = default_world(seed=1)
-    world2.toolhead.spring = SuctionSpring(tilt_sx=sx)
+    world2 = default_world(seed=1, mount=mount)
     block2 = world2.blocks[0]
     bx2, by2 = _block_base_xy(world2, block2)
-    world2.move_flange(_down_pose(bx2, by2 - tip_shift, GRIP_Z))
+    _descend_to(world2, bx2, by2 - tip_shift, GRIP_Z)
     assert world2.grip() is block2
 
 
@@ -225,7 +281,7 @@ def test_grip_miss_out_of_radius() -> None:
     world = default_world(seed=1)
     block = world.blocks[0]
     bx, by = _block_base_xy(world, block)
-    world.move_flange(_down_pose(bx + 0.05, by, GRIP_Z))
+    _descend_to(world, bx + 0.05, by, GRIP_Z)
     assert world.grip() is None
     assert block.state is BlockState.ON_TABLE
     assert world.toolhead.holding is None
