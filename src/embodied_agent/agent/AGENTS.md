@@ -4,7 +4,7 @@
 
 ## 文件地图
 
-- `orchestrator.py` — `AgentOrchestrator`：状态机核心（IDLE/WAITING/EXECUTING_*/ERROR/ALL_DONE），语音/文字事件分发，任务启动/停止/复位，配置热更新 `apply_config()`
+- `orchestrator.py` — `AgentOrchestrator`：状态机核心（IDLE/WAITING/EXECUTING_*/ERROR/ALL_DONE），语音/文字事件分发，任务启动/停止/复位；配置热应用统一由顶层 `ConfigCommitter` 负责（见 [`../config_committer.py`](../config_committer.py)，本模块不再有 `apply_config`）
 - `context.py` — `AgentContext`（组合根装配的核心服务束，传给 orchestrator 与任务协调者；不再承载 board_follow/visual_search 字段与 check_cancel 代理，issue #429）、`CancellationGuard`（协作式中止，任务对象构造期注入同一实例）、`TaskCancelledError`
 - `workspace.py` — `AssemblyWorkspace`：任务二台面模型 aggregate，统一拥有已放置/占用/建图先验/框角建档/板位姿跟随裁决与提交顺序；`VisionService` 只观测，不持有本状态（issue #311）；`WorkspaceObject.constellation_key` 是英文缝键（"T_RED" 式）唯一生产者，`BoardFollowTrigger`/`BoardAbortReason` 是触发/中止原因词枚举（字面量即日志文本，issue #390）
 - `state.py` — `AgentState` 枚举
