@@ -17,7 +17,7 @@ from simulator.entities import (
     Tray,
     Workbench,
 )
-from simulator.mount import ToolheadMount
+from simulator.mount import CollisionLimits, ToolheadMount
 from simulator.spring import FLANGE_DOWN_QUATERNION, SuctionSpring
 from simulator.world import SimWorld
 
@@ -42,11 +42,17 @@ TRAY_DEFAULT_X = 0.18
 TRAY_DEFAULT_Y = 0.0
 
 
-def default_world(seed: int | None = None, mount: ToolheadMount | None = None) -> SimWorld:
+def default_world(
+    seed: int | None = None,
+    mount: ToolheadMount | None = None,
+    collision_limits: CollisionLimits | None = None,
+) -> SimWorld:
     """构造默认布局的仿真世界。seed 为世界级微扰随机源（release 落点抖动）。
 
     mount 为工具头安装参数（ADR 0018，默认取内置值：相机 dx=0.10 占位）；
     相机五参数进 ToolHead，吸盘下垂距离/倾角/静止长度进弹簧模型。
+    collision_limits 为运动碰撞钳制超限阈值（issue #444 票 06，缺省取内置默认；
+    测试可注入小阈值触发超限事件）。
     """
     mount = mount or ToolheadMount()
     workbench = Workbench(x=WORKBENCH_DEFAULT_X, y=WORKBENCH_DEFAULT_Y, yaw=0.0)
@@ -85,4 +91,5 @@ def default_world(seed: int | None = None, mount: ToolheadMount | None = None) -
         tray=tray,
         task_cards=task_cards,
         seed=seed,
+        collision_limits=collision_limits,
     )

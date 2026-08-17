@@ -38,6 +38,9 @@ _log = logging.getLogger("simulator")
 
 # uvicorn should_exit 轮询间隔（与 cli.py _serve_with_exit_cleanup 同款节奏）
 _POLL_INTERVAL_S = 0.05
+# 常驻物理 tick 频率（Hz）：世界连续演进（ADR 0019）；固定 dt=0.002s 下 accumulator
+# 对齐墙钟（见 physics/ticker.py），测试用 SimWorld.step() 同步驱动不受此影响
+_TICK_HZ = 200.0
 
 
 @dataclass(frozen=True)
@@ -96,6 +99,8 @@ async def run_sim(
 
     await robot_server.start()
     await vision_server.start()
+    # 世界连续演进：常驻物理 tick 接管（04/05 票在此之上叠加抓放引擎化）
+    world.ticker.start(_TICK_HZ)
     serve_task = asyncio.create_task(panel.serve())
     try:
         # 等面板进入服务态；serve 先完成 = 启动失败（端口被占等），原样抛出
@@ -133,10 +138,12 @@ async def run_sim(
             await asyncio.sleep(_POLL_INTERVAL_S)
     finally:
         # 清理顺序反于启动：先停面板（uvicorn 优雅关闭，等活动请求退出），
-        # 再关两个 TCP 服务端（断全部客户端连接）。取消路径同样走到这里。
-        # serve_task 的异常已在上方 result() 处原样抛出过，清理阶段不再重复传播
+        # 再关两个 TCP 服务端（断全部客户端连接），最后停常驻物理 tick。
+        # 取消路径同样走到这里。serve_task 的异常已在上方 result() 处原样抛出过，
+        # 清理阶段不再重复传播
         panel.should_exit = True
         await asyncio.gather(serve_task, return_exceptions=True)
         await robot_server.close()
         await vision_server.close()
+        world.ticker.stop()
         _log.info("仿真三件套已全部关闭")

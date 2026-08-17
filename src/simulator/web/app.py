@@ -89,7 +89,8 @@ def _find_card(world: SimWorld, slot: int) -> TaskCard:
 def _reset_world_in_place(world: SimWorld) -> None:
     """就地重置为默认布局：逐字段拷贝进现有实体，不替换世界/实体对象（引用注入语义）。
 
-    任务卡图片一并清空（回到占位贴图）；工具头复位到默认悬停位并解除吸附。
+    任务卡图片一并清空（回到占位贴图）；工具头复位到默认悬停位并解除吸附；
+    实体位姿变更后整体镜像到引擎（ADR 0019：引擎是位姿权威）。
     """
     fresh = default_world()
     world.workbench.x = fresh.workbench.x
@@ -103,12 +104,14 @@ def _reset_world_in_place(world: SimWorld) -> None:
     for block in world.blocks:
         source = fresh_blocks[block.color]
         block.x, block.y, block.yaw, block.state = source.x, source.y, source.yaw, source.state
+        block.z = 0.0
     world.tray.x = fresh.tray.x
     world.tray.y = fresh.tray.y
     world.tray.yaw = fresh.tray.yaw
     for card in world.task_cards:
         source = next(c for c in fresh.task_cards if c.slot_index == card.slot_index)
         card.x, card.y, card.yaw, card.image = source.x, source.y, source.yaw, source.image
+    world.sync_entities_to_engine()
 
 
 def create_panel_app(world: SimWorld, renderer: SceneRenderer) -> FastAPI:
@@ -147,15 +150,15 @@ def create_panel_app(world: SimWorld, renderer: SceneRenderer) -> FastAPI:
         block = next(b for b in world.blocks if b.color is block_color)
         if block.state is BlockState.GRIPPED:
             raise HTTPException(status_code=409, detail=f"方块 {color} 被吸盘持有中，拒动")
-        block.x, block.y, block.yaw = body.x, body.y, body.yaw
-        # 拖动后重判落槽状态（与 release 同一语义源：Tray.slot_at）
-        slot_color = world.tray.slot_at(body.x, body.y)
-        block.state = BlockState.IN_SLOT if slot_color is not None else BlockState.ON_TABLE
+        # 裁判拖拽：工作台局部系位姿写入引擎（实体 = 引擎刚体视图，ADR 0019）；
+        # 落槽状态重判与 release 同一语义源（Tray.slot_at）
+        world.set_block_pose(block, body.x, body.y, body.yaw)
         return world.snapshot()
 
     @app.post("/api/tray/move")
     async def move_tray(body: _MoveRequest) -> dict:
         world.tray.x, world.tray.y, world.tray.yaw = body.x, body.y, body.yaw
+        world.sync_entities_to_engine()
         return world.snapshot()
 
     @app.post("/api/cards/{slot}/move")
@@ -169,6 +172,8 @@ def create_panel_app(world: SimWorld, renderer: SceneRenderer) -> FastAPI:
         if world.workbench.locked:
             raise HTTPException(status_code=409, detail="工作台已锁定，先 POST /api/workbench/lock 解锁")
         world.workbench.x, world.workbench.y, world.workbench.yaw = body.x, body.y, body.yaw
+        # 工作台变换变化 → 全实体（方块/托盘板）基系位姿须重镜像到引擎
+        world.sync_entities_to_engine()
         return world.snapshot()
 
     @app.post("/api/workbench/lock")
