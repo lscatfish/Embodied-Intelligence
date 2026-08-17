@@ -39,7 +39,8 @@ from simulator.errors import (
     SimulatorError,
     WorkRadiusExceededError,
 )
-from simulator.physics import PhysicsTicker, PhysicsWorld
+from simulator.mount import CollisionLimits
+from simulator.physics import ContactReport, PhysicsTicker, PhysicsWorld
 from simulator.spring import (
     SUCTION_CUP_HALF_HEIGHT,
     SUCTION_MIN_SEAL_COMPRESSION,
@@ -80,6 +81,11 @@ SUCTION_BODY = "toolhead_suction"
 #   与 robot_server 同口径），故 5mm 足够。
 MOVE_SETTLE_STEPS = 25
 MOVE_MAX_POS_STEP = 0.005
+# 运动碰撞钳制（issue #444 票 06）：主动体（吸盘/被吸方块）参与的接触中，接触法向
+# 与吸盘轴向点积绝对值超过本值视为「轴向接触」（由弹簧压缩吸收的预期内接触）；
+# 低于视为侧向撞击（碰撞）。0.7 ≈ 法向与轴夹角 < 45°——方块顶面/台面/板面的
+# 垂直接触法向竖直（|dot|≈1）必豁免，侧壁撞击法向水平（|dot|≈0）必判定碰撞。
+MOTION_COLLISION_AXIAL_COS = 0.7
 
 
 @dataclass(frozen=True)
@@ -92,6 +98,24 @@ class ReleaseResult:
     yaw: float
     slot_color: BlockColor | None  # 落入槽的颜色；未落槽为 None
     color_matched: bool | None  # 方块色与槽色是否一致；未落槽为 None。允许放错颜色。
+
+
+@dataclass(frozen=True)
+class MotionCollision:
+    """运动插值钳制判定结果（issue #444 票 06）。
+
+    - bodies：参与碰撞的实体名（引擎几何名：toolhead_suction / block_<color> /
+      plate / table，去重排序）；
+    - max_penetration：碰撞接触中的最大穿透深度（米）；
+    - max_force：碰撞接触中的最大法向接触力（牛）；
+    - over_limit：是否超限（穿透或力超过 CollisionLimits 阈值）。超限只落 sim
+      内部日志（含双方实体/量值/仿真时间），不回任何协议错误码（ADR 0019 决策 5）。
+    """
+
+    bodies: tuple[str, ...]
+    max_penetration: float
+    max_force: float
+    over_limit: bool
 
 
 def _xy_within_square(c: float, s: float, dx: float, dy: float, half: float) -> bool:
@@ -115,6 +139,7 @@ class SimWorld:
         task_cards: list[TaskCard],
         seed: int | None = None,
         physics: PhysicsWorld | None = None,
+        collision_limits: CollisionLimits | None = None,
     ) -> None:
         self.base_origin = (0.0, 0.0, 0.0)
         self.workbench = workbench
@@ -126,6 +151,9 @@ class SimWorld:
         # 缺省自建。常驻后台演进由 PhysicsTicker 承担（默认不启动，runner 启动时 start）。
         self.physics = physics if physics is not None else PhysicsWorld(seed=seed)
         self._ticker = PhysicsTicker(self.physics)
+        # 运动碰撞钳制超限阈值（issue #444 票 06）：缺省取内置默认，可注入小阈值
+        # 供测试触发超限事件（见 check_motion_collision）
+        self.collision_limits = collision_limits if collision_limits is not None else CollisionLimits()
         self._build_physics_scene()
         self._place_initial_poses()
 
@@ -346,6 +374,51 @@ class SimWorld:
             )
             self.physics.set_mocap(FLANGE_BODY, mid)
             self.step(MOVE_SETTLE_STEPS)
+
+    def check_motion_collision(self) -> MotionCollision | None:
+        """运动插值钳制判定（issue #444 票 06）：主动体参与的非预期接触 = 碰撞。
+
+        **预期内接触（豁免，正常路径不误伤）**：主动体参与的接触中，接触法向沿
+        吸盘轴向（与轴向点积绝对值 > MOTION_COLLISION_AXIAL_COS，即轴向压缩）且
+        弹簧压缩量未达行程限位（< max_compression）——下探被方块顶面顶住、空抓
+        压台面/板面、放置时块底触板均由弹簧物理吸收（04 票弹簧滑块），不触发截停。
+
+        **碰撞**：其余主动体参与的接触——侧向撞击（法向不沿轴向）、弹簧压满仍
+        穿透、被吸方块横向撞板/撞方块等。返回 MotionCollision（含参与实体名与
+        穿透/力量值、是否超限）。
+
+        **只判定不动作**：钳制截停（回退到碰撞前最后无穿透位姿）与超限日志由
+        robot_server 运动插值循环执行（每步调用本方法，见 robot_server docstring）。
+        机械臂连杆不建碰撞体（ADR 0019 决策 10），既不进主动体也不进被动体。
+        """
+        compression = self.physics.get_spring_compression(SUCTION_BODY)
+        axis = self.toolhead.spring.axis_base(self.toolhead.flange)
+        active = {SUCTION_BODY}
+        if self.toolhead.holding is not None:
+            active.add(self.block_body(self.toolhead.holding))
+        hits: list[ContactReport] = []
+        for contact in self.physics.contacts():
+            if not ({contact.geom_a, contact.geom_b} & active):
+                continue  # 非主动体参与的接触（方块静置台面等）与运动钳制无关
+            axial = abs(contact.normal[0] * axis[0] + contact.normal[1] * axis[1] + contact.normal[2] * axis[2])
+            if axial > MOTION_COLLISION_AXIAL_COS and compression < self.toolhead.spring.max_compression:
+                continue  # 预期内：轴向压缩 + 弹簧行程内（弹簧吸收）
+            hits.append(contact)
+        if not hits:
+            return None
+        max_penetration = max(c.penetration for c in hits)
+        max_force = max(c.normal_force for c in hits)
+        bodies = tuple(sorted({c.geom_a for c in hits} | {c.geom_b for c in hits}))
+        over_limit = (
+            max_penetration > self.collision_limits.max_penetration
+            or max_force > self.collision_limits.max_contact_force
+        )
+        return MotionCollision(
+            bodies=bodies,
+            max_penetration=max_penetration,
+            max_force=max_force,
+            over_limit=over_limit,
+        )
 
     def grip(self) -> Block | None:
         """吸取：吸嘴尖（引擎读）投影圆（半径 SUCTION_TIP_RADIUS）完全落入某台面上

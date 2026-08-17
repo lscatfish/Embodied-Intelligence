@@ -40,7 +40,13 @@ from simulator.errors import (
     WorkRadiusExceededError,
 )
 from simulator.layout import default_world
-from simulator.mount import MOUNT_CONFIG_PATH, ToolheadMount, load_toolhead_mount
+from simulator.mount import (
+    MOUNT_CONFIG_PATH,
+    CollisionLimits,
+    ToolheadMount,
+    load_collision_limits,
+    load_toolhead_mount,
+)
 from simulator.renderer import (
     BLOCK_FACE_BGR,
     PinholeRenderer,
@@ -66,6 +72,7 @@ from simulator.vision_server import (
 from simulator.world import (
     TABLE_SURFACE_Z,
     WORK_RADIUS,
+    MotionCollision,
     ReleaseResult,
     SimWorld,
 )
@@ -76,9 +83,11 @@ __all__ = [
     "CAMERA_HEIGHT",
     "CAMERA_HORIZONTAL_FOV_DEG",
     "CAMERA_WIDTH",
+    "CollisionLimits",
     "FLANGE_DOWN_QUATERNION",
     "MAX_CAPTURE_IMAGES",
     "MOUNT_CONFIG_PATH",
+    "MotionCollision",
     "PLATE_HALF_X",
     "PLATE_HALF_Y",
     "PLATE_THICKNESS",
@@ -120,6 +129,7 @@ __all__ = [
     "create_robot_server",
     "create_vision_server",
     "default_world",
+    "load_collision_limits",
     "load_toolhead_mount",
     "run_sim",
 ]
