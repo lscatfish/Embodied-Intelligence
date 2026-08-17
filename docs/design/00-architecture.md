@@ -65,7 +65,9 @@ PC 是唯一决策中心，所有外设通过 TCP/WebSocket 接入：
 | **ai** | `src/embodied_agent/ai/` | 已实现 | `AIClient`（`AsyncOpenAI`，意图/场景/装配解析） |
 | **speech** | `src/embodied_agent/speech/` | 已实现 | PC 语音服务 + EAI_BOX bridge + `SpeechClient` |
 | **health** | `src/embodied_agent/health.py` | 已实现 | `SystemHealthMonitor` 统一五项健康快照、防抖、single-flight 探活与状态变化日志 |
+| **net** | `src/embodied_agent/net/` | 已实现 | `TcpLineClient` 行分隔 TCP 基类（锁内惰性重连/探活/冷却/半开探测，RobotClient/VmClient 共用）+ `http.py` HTTP 客户端工厂（共享 certifi SSLContext） |
 | **calibration** | `src/embodied_agent/calibration/` | 已实现 | N 点 Homography 目录/扫点 + 六自由度放置校正 `PlacementCorrectionService` / `PlacementCorrectionStore` |
+| **motion** | `src/embodied_agent/motion/` | 已实现 | 运动动作目录/档案快照（`configuration.py`，36 项）+ `MotionManager` 六类业务 flow（`flows/`）；任务/标定/调试/恢复运动统一经此边界（ADR 0005） |
 | **gui** | `src/embodied_agent/gui/` | 已实现 | FastAPI + Socket.IO + 点位管理 + 预检 + 日志查看器 |
 | **logging** | `src/embodied_agent/logging_utils.py` | 已实现 | `@logged` 方法级调用/结果/耗时/异常日志 |
 

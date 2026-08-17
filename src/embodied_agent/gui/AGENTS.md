@@ -9,7 +9,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 | `server.py` | `GuiServer`：Socket.IO 事件注册、`push_*` 推送；五项服务状态、预检与 EAI_BOX 活动委托 `SystemHealthMonitor` |
 | `task_image_presentation.py` | `TaskImagePresentationService`：首页当前任务图片与当前工作状态的内存缓存、只读事件投影（TaskActivity 事件 + 结构化日志 + 状态迁移 + 图片阶段）、revision 与 Socket 推送单一拥有者；只保存公开展示状态，不参与视觉或任务决策 |
 | `routes.py` | REST API 兼容入口，仅重导出 `api.router.create_router` |
-| `api/` | REST 路由 adapter：`router.py` 组合根（`prefix="/api"`）；按 agent、speech、media、eai、zones、motion、calibration、homography、color_calibration、verticality、placement_correction 分领域注册，请求体 Pydantic 模型与路由闭包随领域模块放置 |
+| `api/` | REST 路由 adapter：`router.py` 组合根（`prefix="/api"`）；按 agent、speech、media、eai、zones、motion、calibration、homography、color_calibration、verticality、placement_correction、placement_compensation 分领域注册，请求体 Pydantic 模型与路由闭包随领域模块放置 |
 | `api/motion.py` | 运动配置完整草稿读写、revision/超档冲突响应，以及 Lua 五档四参数实时只读查询 |
 | `logger.py` | `AgentLogger`：JSONL 落盘 `data/logs/` + `gui.push_log()` |
 | `log_reader.py` | 日志历史读取/归一化；`SOURCE_PREFIXES` = agent/speech/eai_box 三源 |
@@ -22,7 +22,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 ## 前后端通信（根 AGENTS.md「前后端必须严格对应」在此的具体化）
 
 - REST：公开入口仍是 `routes.py::create_router`，实际由 `api/router.py` 组合各领域 adapter（`/api/*`）；前端封装在 `frontend/src/api.js`（`BASE='/api'`，逐方法对应）。**改任一 adapter 的路径/请求体模型/响应字段，必须同步改 `api.js` 及调用它的组件。**
-- Socket.IO 推送（后端 → 前端）：事件名定义在 `server.py`——`state.update`、`log.entry`、`image.new`、`waypoint.update`、`health.snapshot`；前端在组件中 `socket.on(...)` 监听（连接封装 `frontend/src/socket.js`）。`health.snapshot` 载荷为 `{"items":[{"name","ok","msg"}]}`，与 `GET /api/service_status` 保留的旧兼容结构一致，不暴露传输层差异。（`robot.progress` 已退役，issue #393：前端零消费，进度并入 TaskActivity `step_completed` 事件经 `task_image.activity` 投影。）
+- Socket.IO 推送（后端 → 前端）：事件名定义在 `server.py`——`state.update`、`log.entry`、`image.new`、`waypoint.update`、`health.snapshot`、`precheck.result`；`task_image.snapshot`/`upsert`/`activity` 三事件由 `task_image_presentation.py` 发出（载荷见下段「首页当前任务图片流」）。前端在组件中 `socket.on(...)` 监听（连接封装 `frontend/src/socket.js`）。`health.snapshot` 载荷为 `{"items":[{"name","ok","msg"}]}`，与 `GET /api/service_status` 保留的旧兼容结构一致，不暴露传输层差异。（`robot.progress` 已退役，issue #393：前端零消费，进度并入 TaskActivity `step_completed` 事件经 `task_image.activity` 投影。）
 - 当前任务图片展示：`GET /api/task-image-preview` 返回当前内存会话快照，形状为 `{"session": null}` 或 `{"session": {"session_id", "task_kind", "revision", "started_at", "activity", "records"}}`，**不扫描图片目录**。`activity` 含 `code`、`params`、`step`、`total`、`last_result`、`updated_at`；`last_result` 为 `null` 或含稳定 `code` / `params` 的最近可继续单步结果。Socket.IO `task_image.snapshot` 载荷与该 REST 响应相同；每次任务会话创建及客户端连接时推送。`task_image.upsert` 载荷为 `{"session_id", "revision", "activity", "record"}`，其中 `record` 含 `record_id`、`sequence`、`revision`、`captured_at`、`image_url`、`stage`、`status`、`backend`、`overlay_available`、`detection_count`、`detections`、`notice`；`activity` 是该 upsert 同一 revision 下的完整当前工作状态，前端将其与 `record` 原子合并，避免 `task_image.activity` / `task_image.upsert` 异步乱序导致状态丢失。新增 `task_image.activity` 增量事件，载荷为 `{"session_id", "revision", "activity"}`；图片与当前工作状态统一以 `session_id` 和递增 `revision` 合并更新，内部原始图片路径不得出现在对外载荷中。
 - Socket.IO 上行（前端 → 后端）：`task_abort`、`precheck_run`，见 `server.py::_register_events`。
 - 字段名以后端 Pydantic 模型与 `push_*` 的 payload 为单一事实来源，前端照抄。
