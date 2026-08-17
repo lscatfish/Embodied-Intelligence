@@ -89,7 +89,7 @@ PR 回来后，主会话派评审专员，按改动大小分级：
 - 合并子 PR → 主线；有并行 worktree 时，合并顺序自己定，冲突自己解。
 - 每合并一个 PR，主线跑一次全量 `pytest` 确认无回归。
 - **收尾合并时机**：全批完成才把主线 PR 回 `building` 并合并，不逐个合——中途每个 issue 都只在主线内累积。
-- 关闭 sub-issue 与母 issue（PR 正文 `Closes #` 或手动 `gh issue close`）。
+- 关闭 sub-issue 与母 issue（PR 正文 `Closes #<issue-number>`）。
 - 清理：删本地与远端已合并分支 + worktree（`git worktree remove` + `prune`），`git fetch --prune` 复核。
 
 **完成 criterion:** `building` 已含全批变更、母子 issue 全关、无已合并分支/worktree 残留。
