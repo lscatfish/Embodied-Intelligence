@@ -59,6 +59,11 @@ class ReleaseResult:
     color_matched: bool | None  # 方块色与槽色是否一致；未落槽为 None。允许放错颜色。
 
 
+def _xy_within_square(c: float, s: float, dx: float, dy: float, half: float) -> bool:
+    """偏移 (dx, dy) 经 yaw（cos=c, sin=s）转入局部系后，是否落入半边长 half 的正方形。"""
+    return abs(c * dx + s * dy) <= half and abs(-s * dx + c * dy) <= half
+
+
 class SimWorld:
     """仿真世界：基座原点 + 工作台 + 工具头 + 方块×6 + 托盘 + 任务卡×2。
 
@@ -142,6 +147,7 @@ class SimWorld:
         # 压缩回缩的 XY 漂移上限（粗筛余量）：max_compression 沿倾斜轴的水平分量
         max_drift = spring.max_compression * math.hypot(axis[0], axis[1])
         best: Block | None = None
+        best_contact = None
         best_distance = math.inf
         best_base: tuple[float, float] = (0.0, 0.0)
         for block in self.blocks:
@@ -151,24 +157,22 @@ class SimWorld:
             yaw_base = self.table_yaw_to_base(block.yaw)
             c, s = math.cos(yaw_base), math.sin(yaw_base)
             # 粗筛：无压缩尖在块系下超出"半宽 + 漂移 + 圆半径"则接触尖也不可能落入
-            rx, ry = tip_rest[0] - bx, tip_rest[1] - by
-            coarse = block.edge / 2.0 + max_drift + SUCTION_TIP_RADIUS
-            if abs(c * rx + s * ry) > coarse or abs(-s * rx + c * ry) > coarse:
+            coarse_half = block.edge / 2.0 + max_drift + SUCTION_TIP_RADIUS
+            if not _xy_within_square(c, s, tip_rest[0] - bx, tip_rest[1] - by, coarse_half):
                 continue
             # 接触面 = 方块顶面（台面 z=0 + 方块边长）；压缩超限在此抛 SpringOverCompressionError
             contact = spring.contact(flange, TABLE_SURFACE_Z + block.edge)
             # 精判：接触尖投影圆完全落入方块顶面（块局部系）
-            dx, dy = contact.tip[0] - bx, contact.tip[1] - by
-            half = block.edge / 2.0 - SUCTION_TIP_RADIUS
-            if abs(c * dx + s * dy) > half or abs(-s * dx + c * dy) > half:
+            if not _xy_within_square(
+                c, s, contact.tip[0] - bx, contact.tip[1] - by, block.edge / 2.0 - SUCTION_TIP_RADIUS
+            ):
                 continue
-            distance = math.hypot(dx, dy)
+            distance = math.hypot(contact.tip[0] - bx, contact.tip[1] - by)
             if distance < best_distance:
-                best, best_distance, best_base = block, distance, (bx, by)
-        if best is None:
+                best, best_contact, best_distance, best_base = block, contact, distance, (bx, by)
+        if best is None or best_contact is None:
             return None
-        contact = spring.contact(flange, TABLE_SURFACE_Z + best.edge)
-        if not spring.is_sealed(contact.compression):
+        if not spring.is_sealed(best_contact.compression):
             return None
         self.toolhead.holding = best
         best.state = BlockState.GRIPPED
@@ -256,6 +260,13 @@ class SimWorld:
         """可 JSON 序列化的世界状态快照（供面板状态推送与测试断言）。"""
         self._sync_holding()
         flange = self.toolhead.flange
+        spring = self.toolhead.spring
+        # 当前吸嘴尖（基坐标系）：持有时按被吸方块顶面接触解算（与渲染器同口径），
+        # 空手时取无压缩尖
+        if self.toolhead.holding is not None:
+            tip_base = spring.contact(flange, TABLE_SURFACE_Z + self.toolhead.holding.edge).tip
+        else:
+            tip_base = spring.tip_rest(flange)
         return {
             "base_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
             "workbench": {
@@ -282,14 +293,14 @@ class SimWorld:
                     "rx": self.toolhead.camera_rx,
                     "ry": self.toolhead.camera_ry,
                 },
-                # 吸盘安装几何（法兰局部系）：安装点、单位轴向量、静止长度、唇边半径、
-                # 竖直行程（法兰朝下时无压缩尖低于法兰的距离，供面板画被吸方块高度）
+                # 吸盘安装几何（法兰局部系）：安装点、单位轴向量、静止长度、唇边半径；
+                # tip_base = 当前解算吸嘴尖（基坐标系，供面板画被吸方块高度）
                 "suction": {
-                    "mount": list(self.toolhead.spring.mount_point_local()),
-                    "axis": list(self.toolhead.spring.axis_local()),
-                    "rest_length": self.toolhead.spring.rest_length,
+                    "mount": list(spring.mount_point_local()),
+                    "axis": list(spring.axis_local()),
+                    "rest_length": spring.rest_length,
                     "tip_radius": SUCTION_TIP_RADIUS,
-                    "reach": self.toolhead.spring.mount_drop + self.toolhead.spring.rest_length,
+                    "tip_base": list(tip_base),
                 },
                 "holding": (self.toolhead.holding.color.value if self.toolhead.holding is not None else None),
                 "light_on": self.toolhead.light_on,

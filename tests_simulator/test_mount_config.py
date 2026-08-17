@@ -7,12 +7,8 @@
 import pytest
 
 from simulator.errors import SimulatorError
-from simulator.mount import (
-    CAMERA_DX_DEFAULT,
-    SUCTION_REST_LENGTH,
-    ToolheadMount,
-    load_toolhead_mount,
-)
+from simulator.mount import CAMERA_DX_DEFAULT, ToolheadMount, load_toolhead_mount
+from simulator.spring import SUCTION_REST_LENGTH
 
 
 def test_missing_file_returns_builtin_defaults(tmp_path) -> None:
@@ -67,6 +63,14 @@ def test_unknown_key_raises(tmp_path) -> None:
     path = tmp_path / "simulator.yaml"
     path.write_text("camera:\n  dx: 0.1\n  bogus: 1.0\n", encoding="utf-8")
     with pytest.raises(SimulatorError, match="bogus"):
+        load_toolhead_mount(path)
+
+
+def test_bool_value_rejected(tmp_path) -> None:
+    """YAML 布尔值（`dx: true`）不是数值——bool 是 int 子类，必须显式拒绝。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("camera:\n  dx: true\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="dx"):
         load_toolhead_mount(path)
 
 

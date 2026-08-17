@@ -103,7 +103,7 @@ class SuctionSpring:
         """
         mount = self.mount_point(flange)
         axis = self.axis_base(flange)
-        tip_rest = tuple(mount[i] + axis[i] * self.rest_length for i in range(3))
+        tip_rest = self.tip_rest(flange)
         if tip_rest[2] > surface_z:
             return SpringContact(tip=tip_rest, compression=0.0)
         compression = (surface_z - tip_rest[2]) / (-axis[2])

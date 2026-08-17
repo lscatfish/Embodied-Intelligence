@@ -57,3 +57,15 @@ Python 世界模型方向自洽，问题在 three.js 面板——法兰朝下姿
   CAMERA_TO_SUCTION_DX/DY 是否对齐另议，ADR 0018 明确本票不动真机配置）。
 - 面板内滑块实时调参未做（本轮 YAML 优先，可作后续增强）。
 - 相机 rz、椭圆投影近似、波纹唇边造型不做（范围外）。
+
+## code-review 回合（两轴子代理审查后修复）
+
+- Standards：spring.contact 复用 tip_rest（去重复）；world.grip 提取 `_xy_within_square`
+  包含判定并复用候选 contact（不再重复解算）；测试改从 simulator.spring 直接 import
+  SUCTION_REST_LENGTH。
+- Spec：快照 `suction.reach` 标量改为 `suction.tip_base`（服务端解算的当前吸嘴尖，
+  持有时按被吸方块顶面接触解算，与渲染器/判定同口径），面板被吸方块高度改用它——
+  倾斜安装下面板/判定/跟随三处口径统一；mount 显式拒绝 YAML 布尔值；MOUNT_CONFIG_PATH
+  从 CWD 相对改为锚定仓库根（`Path(__file__).parents[2]`）。
+- 记录未改动项：pyyaml 新依赖（simulator.yaml 解析所需，spec 范围外但必要）；CLI 启动
+  回显安装参数摘要（无害的未请求输出，保留便于现场确认配置生效）。

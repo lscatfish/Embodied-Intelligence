@@ -21,8 +21,9 @@ import yaml
 from simulator.errors import SimulatorError
 from simulator.spring import SUCTION_REST_LENGTH
 
-# 默认配置文件路径（相对启动工作目录，与 SimSettings 的 .env 同款约定）
-MOUNT_CONFIG_PATH = Path("simulator.yaml")
+# 默认配置文件路径：锚定仓库根（本文件位于 <root>/src/simulator/mount.py），
+# 不随启动工作目录漂移（ADR 0018：手工编辑、长期保存、重启生效）
+MOUNT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "simulator.yaml"
 
 # 相机安装偏移内置默认（米/弧度）：dx=0.10 是占位值，待真机实测替换（ADR 0018）
 CAMERA_DX_DEFAULT = 0.10
@@ -55,7 +56,8 @@ def _read_section(data: dict, section: str, keys: tuple[str, ...], path: Path) -
         raise SimulatorError(f"{path}: `{section}` 节存在未知键 {unknown}（合法键：{list(keys)}）")
     values: dict[str, float] = {}
     for key, value in raw.items():
-        if not isinstance(value, int | float):
+        # bool 是 int 子类但语义非法（YAML `dx: true` 不是数值），显式拒绝
+        if isinstance(value, bool) or not isinstance(value, int | float):
             raise SimulatorError(f"{path}: `{section}.{key}` 必须是数值，得到 {value!r}")
         values[key] = float(value)
     return values

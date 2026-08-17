@@ -232,6 +232,8 @@ def test_toolhead_drawing_follows_mount_convention() -> None:
     # 吸盘几何由服务端快照解算驱动（前端不重复倾斜数学）
     assert "snap.toolhead.suction" in source
     assert "addScaledVector(axis, suction.rest_length" in source
+    # 被吸方块高度用服务端解算的当前吸嘴尖（含倾斜/压缩，与吸附判定同口径）
+    assert "suction.tip_base" in source
     # 相机盒位置/姿态来自快照安装参数
     assert "snap.toolhead.camera" in source
     assert "cameraBox.position.set(cam.dx, cam.dy, cam.dz)" in source

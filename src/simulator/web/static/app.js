@@ -281,8 +281,8 @@ function applySnapshot(snap) {
     const mesh = blockMeshes[block.color];
     let zCenter = BLOCK_EDGE / 2;
     if (block.state === "gripped") {
-      // 被吸方块粘吸盘上：顶面 ≈ 无压缩吸嘴尖高度（竖直行程 reach 来自快照）
-      const tipZ = Math.max(flange.z - snap.toolhead.suction.reach, BLOCK_EDGE);
+      // 被吸方块粘吸盘上：顶面 = 服务端解算的当前吸嘴尖高度（含倾斜/压缩，与判定同口径）
+      const tipZ = Math.max(snap.toolhead.suction.tip_base[2], BLOCK_EDGE);
       zCenter = tipZ - BLOCK_EDGE / 2;
     }
     mesh.position.set(bx, by, zCenter);
