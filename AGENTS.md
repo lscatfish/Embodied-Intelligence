@@ -85,7 +85,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 - **`hardware_refs/` 纪律**：该目录是旧版实现参考资料，不要修改；其中 `aubo_dev/` 已 gitignore，禁止参考
 - **所有的网络服务都要对标交换机**：PC 与 AUBO 机械臂、VisionMaster、EAI_BOX 等硬件通信时，优先使用有线以太网/交换机所在网卡的 IP。自动获取本机 IP 时，必须优先选择有线接口（如 `以太网`、`Ethernet`、`eth*`），其次才是无线（`WLAN`、`Wi-Fi`、`wlan*`），并过滤掉虚拟/VPN/回环地址。最终用户仍可手动覆盖
 - **无现场网络**：比赛现场不提供网络，大模型可用本地或云端 API 但需自备网络
-- **更改提交**：禁止一次提交所有变更；agent功能的开发基于building开新分支完成，最后提交pr到building分支；simulator功能的开发基于sim开新分支完成，最后提交pr到sim分支；开启pr，如果通过有相关issue，请链接到pr；如果测试通过，开启pr时给关联issue加completed标签，issue不关闭，合入main时关闭
+- **更改提交**：禁止一次提交所有变更；agent功能的开发基于building开新分支完成，最后提交pr到building分支；simulator功能的开发基于sim开新分支完成，最后提交pr到sim分支；开启pr，如果通过有相关issue，请全部链接到pr；如果测试通过，开启pr时给关联issue加completed标签，issue不关闭，合入main时关闭
 - **测试纪律**：单测试目标 <5s；asyncio 服务端模拟避免无界 `reader.read()` + `wait_closed()`。改测试前先写最小复现验证业务代码，不要连续改测试。缺数据不加 `pytest.skip`，优先在环境创建环节补齐；脆性测试可修但不得降低断言敏感度
 
 ## 安全规则（严格执行）
