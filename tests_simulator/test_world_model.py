@@ -5,13 +5,15 @@ import math
 
 import pytest
 
-from robot_protocol.pose import RobotPose, rpy_to_quaternion
+from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
 from simulator import (
+    BLOCK_EDGE,
     RELEASE_POS_JITTER,
     RELEASE_YAW_JITTER,
     SUCTION_MAX_COMPRESSION,
     SUCTION_MIN_SEAL_COMPRESSION,
     SUCTION_REST_LENGTH,
+    TABLE_SURFACE_Z,
     WORK_RADIUS,
     BlockColor,
     BlockState,
@@ -175,17 +177,20 @@ def test_grip_containment_boundary() -> None:
 def test_grip_containment_uses_block_yaw() -> None:
     """投影圆包含判定在方块局部系（含 yaw）：方块转 45° 后，沿基系 X 偏 14mm
     （局部两轴各 14·cos45°≈9.9mm，9.9+4.5≤15 完全落入）可吸；偏 15mm
-    （局部各 ≈10.6mm，10.6+4.5>15 探出）拒吸。"""
+    （局部各 ≈10.6mm，10.6+4.5>15 探出）拒吸。
+
+    方块 yaw 经引擎位姿写入（set_block_pose，实体 = 引擎刚体视图，ADR 0019）。
+    """
     world = default_world(seed=1)
     block = world.blocks[0]
-    block.yaw = math.pi / 4
+    world.set_block_pose(block, block.x, block.y, math.pi / 4)
     bx, by = _block_base_xy(world, block)
     world.move_flange(_down_pose(bx + 0.014, by, GRIP_Z))
     assert world.grip() is block
 
     world2 = default_world(seed=1)
     block2 = world2.blocks[0]
-    block2.yaw = math.pi / 4
+    world2.set_block_pose(block2, block2.x, block2.y, math.pi / 4)
     bx2, by2 = _block_base_xy(world2, block2)
     world2.move_flange(_down_pose(bx2 + 0.015, by2, GRIP_Z))
     assert world2.grip() is None
@@ -324,6 +329,99 @@ def test_randomize_layout_keeps_blocks_on_table() -> None:
     world.randomize_layout(7)
     assert world.toolhead.holding is None
     assert all(b.state is BlockState.ON_TABLE for b in world.blocks)
+
+
+def test_randomize_layout_blocks_rest_non_overlapping() -> None:
+    """randomize_layout 引擎内 3D 不重叠（ADR 0019）：全部静置台面（z≈0）、两两中心距 ≥ 边长。"""
+    world = default_world(seed=1)
+    world.randomize_layout(42)
+    positions = [(b["x"], b["y"]) for b in world.snapshot()["blocks"]]
+    for i, (x, y) in enumerate(positions):
+        for px, py in positions[i + 1 :]:
+            assert math.hypot(x - px, y - py) >= BLOCK_EDGE - 1e-9
+    assert all(abs(b.z) <= 1e-3 for b in world.blocks)
+
+
+# ---------- 引擎 3D 位姿与快照协议（issue #444 票 03） ----------
+
+
+def test_block_z_rests_on_table_and_plate() -> None:
+    """方块底高（z）由引擎动力学得出（ADR 0019）：台面 z≈0、板面（槽内）z≈Plate.thickness=0.006。
+
+    快照协议不含 z 字段（一字不改），z 从实体 Block.z（引擎位姿投影）读取。
+    """
+    world = default_world(seed=1)
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    world.set_block_pose(block, -0.2, -0.1, 0.0)
+    world.step(500)
+    assert block.z == pytest.approx(TABLE_SURFACE_Z, abs=1e-3)
+    sx, sy = world.tray.slot_center(BlockColor.RED)
+    world.set_block_pose(block, sx, sy, 0.0)
+    world.step(500)
+    assert block.state is BlockState.IN_SLOT
+    assert block.z == pytest.approx(world.tray.plate.thickness, abs=1e-3)
+
+
+def test_tilted_block_falls_over_and_snapshot_reflects() -> None:
+    """方块初始放歪（绕基系 X 转 ~52°）→ 引擎步进后翻倒躺平，快照反映翻倒姿态。
+
+    全 3D 直接证据：翻倒后方块局部 +Z（上方向）不再朝上（up[2]≈0）；
+    快照（对外 x/y/yaw 由引擎 3D 位姿投影）随之改变（翻倒方向的位置偏移）。
+    """
+    world = default_world(seed=1)
+    block = world.blocks[0]
+    pose = world.block_pose(block)
+    theta = 0.9
+    half = block.edge / 2.0
+    q = rpy_to_quaternion(theta, 0.0, 0.0)
+    # 最低角点贴台面（cz = half·(cosθ+sinθ)），方块处失稳姿态，必倒
+    tilted = RobotPose(
+        x=pose.x,
+        y=pose.y,
+        z=half * (math.cos(theta) + math.sin(theta)),
+        qw=q[0],
+        qx=q[1],
+        qy=q[2],
+        qz=q[3],
+    )
+    world.physics.set_pose(world.block_body(block), tilted)
+    before = world.snapshot()["blocks"][0]
+    world.step(3000)
+    after = world.snapshot()["blocks"][0]
+    p = world.block_pose(block)
+    up = rotate_vector((p.qw, p.qx, p.qy, p.qz), (0.0, 0.0, 1.0))
+    assert abs(up[2]) < 0.1  # 躺平在台面（局部 +Z 不再朝上）
+    assert (after["x"], after["y"], after["yaw"]) != (before["x"], before["y"], before["yaw"])
+
+
+def test_snapshot_external_schema_unchanged() -> None:
+    """快照对外 JSON 结构一字不改（web 面板协议，ADR 0019 最高红线）：结构对比测试。
+
+    与票 03 前的快照字段逐层核对：顶层键、各节键、方块/槽/任务卡条目键与值类型。
+    任何对外字段增删改都会使本测试红——新增内部信息（z、翻倒姿态等）只能走 sim
+    自有面板内部通道，不得改既有对外字段。
+    """
+    snap = default_world(seed=1).snapshot()
+    assert set(snap) == {"base_origin", "workbench", "toolhead", "blocks", "tray", "task_cards"}
+    assert snap["base_origin"] == {"x": 0.0, "y": 0.0, "z": 0.0}
+    assert set(snap["workbench"]) == {"x", "y", "yaw", "locked"}
+    th = snap["toolhead"]
+    assert set(th) == {"flange", "camera", "suction", "holding", "light_on"}
+    assert set(th["flange"]) == {"x", "y", "z", "qw", "qx", "qy", "qz"}
+    assert set(th["camera"]) == {"dx", "dy", "dz", "rx", "ry"}
+    assert set(th["suction"]) == {"mount", "axis", "rest_length", "tip_radius", "tip_base"}
+    for block in snap["blocks"]:
+        assert set(block) == {"color", "x", "y", "yaw", "state"}
+    assert set(snap["tray"]) == {"x", "y", "yaw", "slot_pitch", "slots"}
+    for slot in snap["tray"]["slots"]:
+        assert set(slot) == {"color", "x", "y"}
+    for card in snap["task_cards"]:
+        assert set(card) == {"slot_index", "x", "y", "yaw", "image"}
+    # 值类型不漂移
+    assert isinstance(snap["blocks"][0]["x"], float)
+    assert isinstance(snap["blocks"][0]["state"], str)
+    assert isinstance(snap["tray"]["slots"][0]["color"], str)
+    assert isinstance(snap["toolhead"]["holding"], (str, type(None)))
 
 
 # ---------- 快照 ----------

@@ -55,6 +55,7 @@ from embodied_agent.vision.vm_client import VmClient
 from robot_protocol.pose import RobotPose
 from simulator import (
     BLOCK_EDGE,
+    PLATE_THICKNESS,
     SLOT_COLORS,
     SUCTION_REST_LENGTH,
     TABLE_SURFACE_Z,
@@ -65,7 +66,6 @@ from simulator import (
     default_world,
 )
 from simulator.mount import CAMERA_DX_DEFAULT
-from simulator.renderer import TRAY_BOARD_THICKNESS
 from simulator.robot_server import create_robot_server
 from simulator.vision_server import create_vision_server
 
@@ -88,16 +88,16 @@ _CAPTURE_Z = 0.28
 # 方块顶面平面（基坐标系 z，米）：台面 0 + 方块边长 0.03（源区与槽内物块共用）
 _BLOCK_TOP_Z = TABLE_SURFACE_Z + BLOCK_EDGE
 # 托盘槽色块平面（基坐标系 z，米）：槽色块画在托盘板上方 0.0005 处
-_TRAY_FLOOR_Z = TRAY_BOARD_THICKNESS + 0.0005
+_TRAY_FLOOR_Z = PLATE_THICKNESS + 0.0005
 
 # 抓取工作高度（anchor_z，米）：方块顶面 0.03 + 弹簧静止长 0.06 − 压缩量 0.02。
 # 仿真 grip 需弹簧压缩 ≥ 密封量 0.01（issue #405 grip 用例同款 0.07 高度），
 # 压缩 0.02 即密封——这是标定层的合法输入（杯尖压贴物块顶面时的法兰 Z）。
 _SOURCE_ANCHOR_Z = 0.07
 # 放置工作高度（anchor_z，米）：槽内物块顶面 0.036 + 弹簧静止长 0.06（release 不需密封）
-_PLACE_ANCHOR_Z = TRAY_BOARD_THICKNESS + BLOCK_EDGE + SUCTION_REST_LENGTH
+_PLACE_ANCHOR_Z = PLATE_THICKNESS + BLOCK_EDGE + SUCTION_REST_LENGTH
 # 托盘底板层 anchor_z：槽底 0.006 + 弹簧静止长 0.06（业务路径被槽内物块顶层覆写，仅作元数据）
-_TRAY_FLOOR_ANCHOR_Z = TRAY_BOARD_THICKNESS + SUCTION_REST_LENGTH
+_TRAY_FLOOR_ANCHOR_Z = PLATE_THICKNESS + SUCTION_REST_LENGTH
 
 _SOURCE_WAYPOINT = "source_area_obs"
 _TARGET_WAYPOINT = "target_area_obs"

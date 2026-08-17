@@ -14,9 +14,11 @@ import pytest
 
 from embodied_agent.vision.opencv.detector import DEFAULT_THRESHOLDS
 from simulator import (
+    BLOCK_EDGE,
     BLOCK_FACE_BGR,
     CAMERA_HEIGHT,
     CAMERA_WIDTH,
+    PLATE_THICKNESS,
     BlockColor,
     PinholeRenderer,
     VirtualCamera,
@@ -146,6 +148,31 @@ def test_each_block_hue_matches_detector_color_range() -> None:
         assert val >= min(r["V"][0] for r in ranges) - 5, f"{block.color} V={val} 过低"
 
 
+def test_block_in_slot_renders_on_plate_surface() -> None:
+    """方块落槽渲染在板面（引擎位姿驱动）：顶面 z = 板厚 + 边长 = 0.036（非旧 z=0 粗糙点）。
+
+    这是 ADR 0019「落槽方块画在 z=0 的粗糙点由引擎位姿自然消解」的直接验证：
+    方块引擎位姿（底高 0.006）决定渲染高度，板面与方块顶面 z 均正确。
+    """
+    world = default_world(seed=1)
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    sx, sy = world.tray.slot_center(BlockColor.RED)
+    world.set_block_pose(block, sx, sy, 0.0)
+    world.step(500)
+    pose = world.block_pose(block)
+    assert pose.z == pytest.approx(PLATE_THICKNESS + BLOCK_EDGE / 2.0, abs=1e-3)
+    camera = VirtualCamera()
+    view = camera.view_from_toolhead(world.toolhead)
+    bx, by = world.table_to_base(sx, sy)
+    uv = camera.project(view, (bx, by, PLATE_THICKNESS + BLOCK_EDGE))
+    assert uv is not None
+    image = _decode(PinholeRenderer(seed=5).render_jpeg(world))
+    u, v = round(uv[0]), round(uv[1])
+    b, g, r = (int(c) for c in image[v, u])
+    expected = BLOCK_FACE_BGR[BlockColor.RED]
+    assert abs(b - expected[0]) <= 10 and abs(g - expected[1]) <= 10 and abs(r - expected[2]) <= 10
+
+
 def test_table_gray_not_in_any_color_range() -> None:
     """台面灰 S=0：任何色域都不检出（防 HSV 误检）。"""
     h, s, _v = _bgr_to_hsv((128, 128, 128))
@@ -226,10 +253,14 @@ def test_task_card_undecodable_bytes_raise() -> None:
 
 
 def test_empty_scene_renders_without_crash() -> None:
-    """方块全被移出视野（工作台局部 x=-10）：正常渲染出完整尺寸 JPEG。"""
+    """方块全被移出视野（工作台局部 x=-10）：正常渲染出完整尺寸 JPEG。
+
+    位姿经引擎写入（set_block_pose，实体 = 引擎刚体视图，ADR 0019）后渲染器
+    从引擎读位姿，方块真正移出画面。
+    """
     world = default_world()
     for block in world.blocks:
-        block.x, block.y = -10.0, 0.0
+        world.set_block_pose(block, -10.0, 0.0, block.yaw)
     jpeg = PinholeRenderer(seed=13).render_jpeg(world)
     image = _decode(jpeg)
     assert image.shape == (CAMERA_HEIGHT, CAMERA_WIDTH, 3)
