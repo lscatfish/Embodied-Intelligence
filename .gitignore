@@ -274,7 +274,7 @@ runtime_config/
 hardware_refs/aubo_dev/
 .qoder/
 .claude/worktree/
-!.claude/agents/**
+.claude/agents
 .opencode/
 .scratch/
 
