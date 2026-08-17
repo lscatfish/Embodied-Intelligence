@@ -45,7 +45,7 @@ curl -L -o src/simulator/web/static/vendor/OrbitControls.js \
 ### 2. 一键启动三件套
 
 ```bash
-uv run embodied-agent sim
+uv run embodied-sim
 ```
 
 一条命令在同一个虚拟世界上拉起三个服务：
@@ -72,20 +72,22 @@ VISION_HOST=127.0.0.1
 ## CLI 参数
 
 ```bash
-embodied-agent sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-port 8090]
-                   [--seed N] [--image-dir PATH] [--time-scale 1.0] [--capture-fail]
+embodied-sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-port 8090]
+             [--seed N] [--image-dir PATH] [--time-scale 1.0] [--capture-fail]
 ```
 
 | 参数 | 默认 | 说明 |
 |------|------|------|
 | `--host` | `0.0.0.0` | 三件套监听地址 |
-| `--robot-port` | `8888`（AppConfig） | 仿真机械臂 TCP 端口 |
-| `--vision-port` | `8000`（AppConfig） | 仿真视觉 TCP 端口 |
+| `--robot-port` | `8888`（.env `ROBOT_PORT`） | 仿真机械臂 TCP 端口 |
+| `--vision-port` | `8000`（.env `VISION_PORT`） | 仿真视觉 TCP 端口 |
 | `--panel-port` | `8090` | Web 面板端口 |
 | `--seed` | 无（真随机） | 布局 + 渲染噪声种子；同种子完全复现 |
-| `--image-dir` | AppConfig.image_dir | `CAPTURE` 拍照图保存目录（保留最新 50 张） |
+| `--image-dir` | .env `IMAGE_DIR` | `CAPTURE` 拍照图保存目录（保留最新 50 张） |
 | `--time-scale` | `1.0` | 运动墙钟加速因子（5 = 5 倍速） |
 | `--capture-fail` | 关 | 故障注入：`CAPTURE` 一律回 `FAILED` 不写图 |
+
+> 旧入口 `embodied-agent sim` 保留为薄转发并打印弃用提示（移除追踪 issue #453）。
 
 ## Web 面板操作
 
@@ -132,6 +134,6 @@ uv run pytest tests_simulator/ -v
 | 运动 | 瞬时落位 | 按五档速度表真时长 + 插值动画 |
 | 视觉 | 固定假坐标 / 图池轮换旧图 | 按当前法兰位姿真渲染图 |
 | 物理 | 无 | 弹簧吸盘吸附/放下、落槽判定 |
-| 依赖 | 不 import src/ | 复用 `embodied_agent` 公共能力（RobotPose 等） |
+| 依赖 | 不 import src/ | 协议原语走 `robot_protocol` 中立底座，不 import `embodied_agent` |
 
 两者并存、互不替代。冒烟服务仍是 `debug vm` / `debug robot` 的轻量替身；本包是全量仿真。

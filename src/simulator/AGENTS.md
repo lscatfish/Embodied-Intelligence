@@ -1,6 +1,6 @@
 # simulator/ — 仿真世界模型、渲染器、仿真 TCP 服务与一键启动
 
-一句话定位：`entities/spring/world/layout` 是纯 Python、无 I/O、无 asyncio 的世界数据模型（issue #403）；`camera/renderer` 是建立在其上的服务端针孔透视渲染器（issue #404，numpy+cv2 出腕部相机图）；`robot_server` 是 asyncio TCP 服务端（issue #405，全真 AUBO 协议、真运动时长 + 真物理）；`vision_server` 是 asyncio TCP 服务端（issue #406，VmClient 兼容、CAPTURE 出真渲染图）；`web/` 是仿真 Web 面板（issue #407）；`runner` 把共享同一 SimWorld 的三件套一键拉起（issue #408，CLI `embodied-agent sim` 的编排层）。以上是全量仿真长线分支（sim）的全部件。
+一句话定位：`entities/spring/world/layout` 是纯 Python、无 I/O、无 asyncio 的世界数据模型（issue #403）；`camera/renderer` 是建立在其上的服务端针孔透视渲染器（issue #404，numpy+cv2 出腕部相机图）；`robot_server` 是 asyncio TCP 服务端（issue #405，全真 AUBO 协议、真运动时长 + 真物理）；`vision_server` 是 asyncio TCP 服务端（issue #406，VmClient 兼容、CAPTURE 出真渲染图）；`web/` 是仿真 Web 面板（issue #407）；`runner` 把共享同一 SimWorld 的三件套一键拉起（issue #408）；`settings` 是端口/image_dir 默认值（SimSettings 从 .env 实时加载）；`cli` 是独立启动入口 `embodied-sim`（issue #449，不再寄生 Agent CLI）。以上是全量仿真长线分支（sim）的全部件。
 
 ## 文件地图
 
@@ -15,16 +15,19 @@
 - `renderer.py` — 服务端针孔透视渲染器（issue #404）：SceneRenderer 抽象（预留 WebGL 出图替换）+ PinholeRenderer（面片投影 + warpPerspective 任务卡贴图 + 画家算法 + 侧面平面着色 + 种子化 ±2 噪声）；capture_filename() 真机同款 00_*.jpeg 命名；任务卡贴图按路径读盘是模块内唯一 I/O
 - `vision_server.py` — 仿真视觉 TCP 服务端（issue #406）：与 vision/vm_client.py 的 VmClient 全协议兼容（CRLF 一问一答）；CAPTURE 调 SceneRenderer.render_jpeg 按当前法兰位姿出真渲染图，以 capture_filename() 真机命名写 image_dir（保留最新 50 张删最旧，构造参数 max_images 可调），回 `SUCCESS;0;CAPTURE;`；PING 与一切未知/颜色命令回 `ERROR;0;<CMD>;`（非空即探活在线；不实现 VM BRANCH 颜色协议，视觉只走 OpenCV 链路）；capture_fail 故障注入回 `FAILED;0;CAPTURE;` 不写图；`create_vision_server(world, renderer, image_dir, host, port)` 工厂，世界与渲染器由调用方注入；渲染为同步 CPU 操作直接在事件循环调用（一帧 <100ms，docstring 注明理由）
 - `web/` — 仿真 Web 面板（issue #407）：`create_panel_app(world, renderer)` FastAPI 工厂（REST 快照/裁判操作 + 腕部相机 JPEG，V1 轮询不上 Socket.IO）+ 无构建 three.js 静态前端（观察窗/拖拽裁判/随机/重置/锁定/任务卡上传）；three.js vendor gitignore 不入库，获取方式见 `web/README.md`；uvicorn 启动归 `runner.py`（issue #408），默认端口常量 `PANEL_DEFAULT_PORT=8090`
-- `runner.py` — 三件套一键启动编排（issue #408）：`run_sim(...)` 构造同一个 SimWorld（`default_world(seed)`，渲染器噪声同种子确定性）共享注入 robot_server + vision_server + panel_app，同一事件循环拉起；等面板进入服务态后回调 `on_started(SimEndpoints)`（port=0 时透出系统分配真值，供测试/调用方对接）；面板启动失败原样抛出不兜底；Ctrl+C（uvicorn 信号置 should_exit）/面板退出/任务取消走同一条 finally 清理链——先停面板再关两个 TCP 服务端（顺序反于启动）；uvicorn log_level=warning 压低防刷屏
+- `runner.py` — 三件套一键启动编排（issue #408）：`run_sim(...)` 构造同一个 SimWorld（`default_world(seed)`，渲染器噪声同种子确定性）共享注入 robot_server + vision_server + panel_app，同一事件循环拉起；等面板进入服务态后回调 `on_started(SimEndpoints)`（port=0 时透出系统分配真值，供测试/调用方对接）；面板启动失败原样抛出不兜底；Ctrl+C（uvicorn 信号置 should_exit）/面板退出/任务取消走同一条 finally 清理链——先停面板再关两个 TCP 服务端（顺序反于启动）；uvicorn log_level=warning 压低防刷屏；日志用 stdlib logging（issue #449 摘除 embodied_agent.get_logger）
+- `settings.py` — 端口/image_dir 默认值单点（issue #449）：`ROBOT_PORT_DEFAULT=8888` / `VISION_PORT_DEFAULT=8000` / `IMAGE_DIR_DEFAULT="./data/images"`，`SimSettings(BaseSettings)` 从 `.env` 实时加载 `ROBOT_PORT`/`VISION_PORT`/`IMAGE_DIR`（CLI 显式参数 > .env > 内置默认）
+- `cli.py` — 独立启动入口 `embodied-sim`（issue #449）：`simulator.cli:main` 注册于 pyproject `[project.scripts]`；参数与原 `embodied-agent sim` 子命令一致；日志初始化（stdlib）在本入口完成，不依赖 `embodied_agent.logging_utils`
 
 ## 一键启动
 
 ```bash
-embodied-agent sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-port 8090]
-                   [--seed N] [--image-dir PATH] [--time-scale 1.0] [--capture-fail]
+embodied-sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-port 8090]
+             [--seed N] [--image-dir PATH] [--time-scale 1.0] [--capture-fail]
 ```
 
-- 端口/image_dir 默认值取自 AppConfig（与真机默认一致）；`.env` 只需把 `ROBOT_HOST` / `VISION_HOST` 改为 `127.0.0.1` 即完成对接，然后正常 `embodied-agent serve`。
+- 端口/image_dir 默认值取自 SimSettings（`.env` 实时加载，与真机默认一致）；`.env` 只需把 `ROBOT_HOST` / `VISION_HOST` 改为 `127.0.0.1` 即完成对接，然后正常 `embodied-agent serve`。
+- 旧入口 `embodied-agent sim` 保留为薄转发并打印弃用提示（移除追踪 issue #453）。
 - 面板地址 `http://127.0.0.1:8090`（观察窗 + 裁判操作）；`--seed` 同种子完全复现布局与渲染噪声；`--time-scale` 加速运动墙钟；`--capture-fail` 故障注入。
 - Ctrl+C 优雅退出：三件套全部关闭、端口释放。
 
@@ -32,7 +35,7 @@ embodied-agent sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--
 
 严格遵守 `docs/design/coordinate-system.md`：
 
-- 基坐标系原点在基座中心底面 (0,0,0)，单位米；法兰位姿复用 `robot/pose.py` 的 RobotPose（四元数 qw,qx,qy,qz），法兰朝下工作姿态 `(0,1,0,0)`。
+- 基坐标系原点在基座中心底面 (0,0,0)，单位米；法兰位姿复用中立底座 `robot_protocol.pose` 的 RobotPose（四元数 qw,qx,qy,qz），法兰朝下工作姿态 `(0,1,0,0)`。
 - 工作台位姿（x, y, yaw）在基坐标系；方块/托盘/任务卡位姿全部挂**工作台局部系**。
 - 局部系 ↔ 基系为纯 yaw 平面刚体变换（`SimWorld.table_to_base / base_to_table`），yaw 逆时针为正。
 
