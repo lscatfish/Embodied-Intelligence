@@ -60,6 +60,7 @@ cover/
 
 # Django stuff:
 *.log
+MUJOCO_LOG.TXT
 local_settings.py
 db.sqlite3
 db.sqlite3-journal

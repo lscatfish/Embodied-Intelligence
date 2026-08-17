@@ -34,13 +34,16 @@ from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_client import VmClient
 from robot_protocol.pose import RobotPose
 from simulator import BlockColor, PinholeRenderer, VirtualCamera, default_world
+from simulator.mount import CAMERA_DX_DEFAULT
 from simulator.vision_server import create_vision_server
 from simulator.world import TABLE_SURFACE_Z
 
 # 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
 _DOWN = (0.0, 1.0, 0.0, 0.0)
-# 拍照悬停高度：红块正上方 0.4m（工作半径内，视野半宽 ≈ 0.23m 只罩住来源区局部）
-_CAPTURE_Z = 0.4
+# 拍照悬停高度：相机正对红块上方 0.35m。红块在远侧 x=-0.702，相机带默认偏移
+# （法兰预偏 −0.10 后法兰到基座距离 0.883，逼近工作半径上限 0.8865——z 不能再高）；
+# 视野半宽 ≈0.20m 只罩住来源区局部（同色槽心距 0.295m 不进画面）。
+_CAPTURE_Z = 0.35
 # 标定层 anchor_z = 物块顶面法兰 Z（台面 0 + 方块边长 0.03 + 弹簧静止长 0.06）
 _ANCHOR_Z = 0.09
 _WAYPOINT = "source_area_obs"
@@ -51,10 +54,15 @@ def _down_pose(x: float, y: float, z: float) -> RobotPose:
 
 
 def _hover_over_red(world) -> RobotPose:
-    """把法兰移到红块正上方的拍照位（直接写世界，等价机械臂已运动到位），返回该位姿。"""
+    """把法兰移到"相机光心正对红块"的拍照位（直接写世界，等价机械臂已运动到位）。
+
+    相机带默认安装偏移（dx=CAMERA_DX_DEFAULT，dy=0；ADR 0018）：法兰朝下 yaw=0 时
+    光心 = 法兰 + (dx, 0, 0)，故法兰 X 需预偏 −dx 才让相机正对目标——与真实系统
+    带偏移相机时的观察位选择一致。
+    """
     red = next(block for block in world.blocks if block.color is BlockColor.RED)
     bx, by = world.table_to_base(red.x, red.y)
-    pose = _down_pose(bx, by, _CAPTURE_Z)
+    pose = _down_pose(bx - CAMERA_DX_DEFAULT, by, _CAPTURE_Z)
     world.move_flange(pose)
     return pose
 

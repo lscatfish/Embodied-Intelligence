@@ -216,3 +216,24 @@ def test_static_files_served(rig) -> None:
     assert (STATIC_DIR / "app.js").is_file()
     assert client.get("/").status_code == 200
     assert client.get("/app.js").status_code == 200
+
+
+def test_toolhead_drawing_follows_mount_convention() -> None:
+    """工具头绘制方向约定（issue #456 回归防护，ADR 0018）。
+
+    法兰朝下姿态 (0,1,0,0) 的旋转矩阵为 diag(1,-1,-1)：法兰局部 +Z = 基系下方。
+    吸盘必须由快照 suction 几何（安装点 + 轴向量 × 长度）驱动画在局部 +Z 侧，
+    相机盒按快照 camera 偏移摆放——曾把吸盘画到局部 -Z（基系上方）、相机盒落到
+    法兰下方且默认零偏移与法兰重合不可见。
+    """
+    source = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    # 方向约定注释必须在（防再次画反无说明）
+    assert "局部 +Z = 基系下方" in source
+    # 吸盘几何由服务端快照解算驱动（前端不重复倾斜数学）
+    assert "snap.toolhead.suction" in source
+    assert "addScaledVector(axis, suction.rest_length" in source
+    # 被吸方块高度用服务端解算的当前吸嘴尖（含倾斜/压缩，与吸附判定同口径）
+    assert "suction.tip_base" in source
+    # 相机盒位置/姿态来自快照安装参数
+    assert "snap.toolhead.camera" in source
+    assert "cameraBox.position.set(cam.dx, cam.dy, cam.dz)" in source

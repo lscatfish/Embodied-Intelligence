@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from robot_protocol.pose import RobotPose
+from simulator.mount import CAMERA_DX_DEFAULT
 from simulator.spring import SuctionSpring
 
 # 方块边长（米）：30mm 彩色方块
@@ -21,6 +22,12 @@ BLOCK_EDGE = 0.03
 TRAY_SLOT_PITCH = 0.085
 # 托盘槽（色块）半宽（米）：槽 = 板上 30mm 色块，与方块同尺寸（issue #441）
 TRAY_SLOT_HALF = 0.015
+# 托盘板尺寸（米）：近似 A4 纸（210×297mm），长边沿 x、短边沿 y、厚 6mm。
+# 原渲染层常量 TRAY_BOARD_HALF_X/HALF_Y/THICKNESS 退役——尺寸单一数据源下沉到
+# 一等实体 Plate（ADR 0019 决策 9），renderer 改读实体、不复制常量。
+PLATE_HALF_X = 0.1485
+PLATE_HALF_Y = 0.105
+PLATE_THICKNESS = 0.006
 
 
 class BlockColor(Enum):
@@ -55,25 +62,49 @@ SLOT_COLORS: tuple[BlockColor, ...] = (
 
 @dataclass
 class Block:
-    """30mm 彩色方块。位姿在工作台局部系（x/y 米，yaw 弧度，逆时针为正）。"""
+    """30mm 彩色方块。位姿在工作台局部系（x/y 米，yaw 弧度，逆时针为正）。
+
+    实体是引擎刚体的视图（ADR 0019）：x/y/yaw/z 由引擎 3D 位姿投影得出，
+    由 SimWorld 从引擎读回刷新（refresh_block），引擎是位姿的唯一权威。
+    z = 底高（方块底面所在水平面高度）：台面 0、板面 Plate.thickness，米。
+    """
 
     color: BlockColor
     x: float
     y: float
-    yaw: float
+    z: float = 0.0
+    yaw: float = 0.0
     state: BlockState = BlockState.ON_TABLE
     edge: float = BLOCK_EDGE
 
 
 @dataclass
+class Plate:
+    """托盘板（一等实体，ADR 0019 决策 9）：尺寸为全仓库唯一数据源。
+
+    长边沿 x（半宽 0.1485m）、短边沿 y（半宽 0.105m）、厚 0.006m。板与所属 Tray
+    同位姿（工作台局部系 x/y/yaw），位姿本身由 Tray 决定，本实体只承载几何尺寸。
+    渲染器与引擎建模均从本实体读尺寸，不再复制常量。
+    """
+
+    half_x: float = PLATE_HALF_X
+    half_y: float = PLATE_HALF_Y
+    thickness: float = PLATE_THICKNESS
+
+
+@dataclass
 class Tray:
-    """六槽托盘（刚性整板，2 行 × 3 列，每槽一色）。位姿在工作台局部系。"""
+    """六槽托盘（刚性整板，2 行 × 3 列，每槽一色）。位姿在工作台局部系。
+
+    持有 Plate（板与托盘同位姿）：板的几何尺寸单一来源在 Plate 实体。
+    """
 
     x: float
     y: float
     yaw: float
     pitch: float = TRAY_SLOT_PITCH
     slot_half: float = TRAY_SLOT_HALF
+    plate: Plate = field(default_factory=Plate)
 
     def _slot_center_tray_local(self, color: BlockColor) -> tuple[float, float]:
         """槽心在托盘局部系的坐标。"""
@@ -130,20 +161,24 @@ class Workbench:
 
 @dataclass
 class ToolHead:
-    """工具头 = 法兰 + 弹簧吸盘 + 腕部相机（相机刚性绑定法兰）。
+    """工具头 = 法兰 + 弹簧吸盘 + 腕部相机（相机/吸盘均刚性固连法兰，ADR 0018）。
 
     - flange：法兰位姿（基坐标系），复用 RobotPose。
-    - camera_to_suction_dx/dy：相机光心相对吸盘中心的固定机械偏移（米），
-      吸盘中心即法兰中心的 XY 投影；偏移仅供视觉取像解算使用，吸附判定不看它。
-    - spring：吸盘弹簧模型（接触/密封解算）。
+    - camera_dx/dy/dz：相机光心相对法兰中心的位置偏移（法兰局部系，米）；
+      camera_rx/ry：光轴相对法兰局部 +Z 的小倾角（弧度）。偏移仅供视觉取像
+      解算使用，吸附判定不看它。dx 默认 0.10m 为占位值，待真机实测替换。
+    - spring：吸盘弹簧模型（接触/密封解算；安装下垂距离/倾角/静止长度在其中）。
     - holding：当前吸附的方块引用，未持有为 None。
     - light_on：腕部光源状态（robot_server 的 LIGHT_ON/LIGHT_OFF 写这里，
       供快照/面板读取）。
     """
 
     flange: RobotPose = field(default_factory=RobotPose)
-    camera_to_suction_dx: float = 0.0
-    camera_to_suction_dy: float = 0.0
+    camera_dx: float = CAMERA_DX_DEFAULT
+    camera_dy: float = 0.0
+    camera_dz: float = 0.0
+    camera_rx: float = 0.0
+    camera_ry: float = 0.0
     spring: SuctionSpring = field(default_factory=SuctionSpring)
     holding: Block | None = None
     light_on: bool = False

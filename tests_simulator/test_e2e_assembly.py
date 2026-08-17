@@ -21,7 +21,8 @@ RobotService + VisionService(OpenCV 后端) + HomographyCatalog，对仿真机�
   （槽内物块顶面平面 z=0.03）双层，补上 #406 遗留的 detect_trays 双用途层全链路。
 
 保真度约束（#406 实测）：偏离光轴的方块侧面色带会破坏「实心正方形」约束，故拍照位
-一律移到目标正上方——源区逐块正上方、目标区托盘正上方（法兰 z 取工作半径内 0.4m）。
+一律让相机正对目标——源区逐块、目标区托盘（相机带默认安装偏移 dx=CAMERA_DX_DEFAULT，
+法兰 X 预偏 −dx，ADR 0018；法兰 z 取工作半径内 0.4m）。
 """
 
 from __future__ import annotations
@@ -54,6 +55,7 @@ from embodied_agent.vision.vm_client import VmClient
 from robot_protocol.pose import RobotPose
 from simulator import (
     BLOCK_EDGE,
+    PLATE_THICKNESS,
     SLOT_COLORS,
     SUCTION_REST_LENGTH,
     TABLE_SURFACE_Z,
@@ -63,7 +65,7 @@ from simulator import (
     VirtualCamera,
     default_world,
 )
-from simulator.renderer import TRAY_BOARD_THICKNESS
+from simulator.mount import CAMERA_DX_DEFAULT
 from simulator.robot_server import create_robot_server
 from simulator.vision_server import create_vision_server
 
@@ -79,23 +81,23 @@ _TIME_SCALE = 100.0
 _STEP_HZ = 2.0
 # 拍照悬停高度（基坐标系 z，米）：工作半径内。
 # 0.28m 使视野半宽 ≈0.16m——足够覆盖托盘板（±0.13m），又把源区与目标区隔开：
-# 源区逐块正上方拍照时，最近方块到其同色槽心 0.195m > 视野半宽，槽色块不进画面
-# （否则同色槽被误当方块）；同时逐块正上方/逐槽正上方拍照避偏离光轴侧面色带。
+# 相机逐块正对拍照时，最近方块到其同色槽心 0.195m > 视野半宽，槽色块不进画面
+# （否则同色槽被误当方块）；同时逐块/逐槽相机正对拍照避偏离光轴侧面色带。
 _CAPTURE_Z = 0.28
 
 # 方块顶面平面（基坐标系 z，米）：台面 0 + 方块边长 0.03（源区与槽内物块共用）
 _BLOCK_TOP_Z = TABLE_SURFACE_Z + BLOCK_EDGE
 # 托盘槽色块平面（基坐标系 z，米）：槽色块画在托盘板上方 0.0005 处
-_TRAY_FLOOR_Z = TRAY_BOARD_THICKNESS + 0.0005
+_TRAY_FLOOR_Z = PLATE_THICKNESS + 0.0005
 
 # 抓取工作高度（anchor_z，米）：方块顶面 0.03 + 弹簧静止长 0.06 − 压缩量 0.02。
 # 仿真 grip 需弹簧压缩 ≥ 密封量 0.01（issue #405 grip 用例同款 0.07 高度），
 # 压缩 0.02 即密封——这是标定层的合法输入（杯尖压贴物块顶面时的法兰 Z）。
 _SOURCE_ANCHOR_Z = 0.07
 # 放置工作高度（anchor_z，米）：槽内物块顶面 0.036 + 弹簧静止长 0.06（release 不需密封）
-_PLACE_ANCHOR_Z = TRAY_BOARD_THICKNESS + BLOCK_EDGE + SUCTION_REST_LENGTH
+_PLACE_ANCHOR_Z = PLATE_THICKNESS + BLOCK_EDGE + SUCTION_REST_LENGTH
 # 托盘底板层 anchor_z：槽底 0.006 + 弹簧静止长 0.06（业务路径被槽内物块顶层覆写，仅作元数据）
-_TRAY_FLOOR_ANCHOR_Z = TRAY_BOARD_THICKNESS + SUCTION_REST_LENGTH
+_TRAY_FLOOR_ANCHOR_Z = PLATE_THICKNESS + SUCTION_REST_LENGTH
 
 _SOURCE_WAYPOINT = "source_area_obs"
 _TARGET_WAYPOINT = "target_area_obs"
@@ -146,7 +148,8 @@ def _publish_ground_truth_layer(
     world.move_flange(calibration_pose)
     camera = VirtualCamera()
     view = camera.view_from_toolhead(world.toolhead)
-    cx, cy = calibration_pose.x, calibration_pose.y
+    # 网格以相机光心为中心（带默认安装偏移 dx=CAMERA_DX_DEFAULT，光心 ≠ 法兰 XY，ADR 0018）
+    cx, cy = view.center[0], view.center[1]
     pairs = [
         (camera.project(view, (cx + dx, cy + dy, plane_z)), ((cx + dx) * 1000.0, (cy + dy) * 1000.0))
         for dx in (-0.1, 0.0, 0.1)
@@ -167,9 +170,11 @@ def _publish_ground_truth_layer(
 def _publish_calibration(world, calib_dir) -> None:
     """生成源区 default 层 + 目标区 tray_floor/tray_block_top 双层标定。"""
     catalog = HomographyCatalog(calib_dir)
-    # 源区：方块顶面平面，标定位取红块正上方（观察位参照）
+    # 相机带默认安装偏移（dx=CAMERA_DX_DEFAULT，dy=0）：法兰朝下 yaw=0 时光心 =
+    # 法兰 + (dx, 0, 0)，标定位/观察位的法兰 X 一律预偏 −dx 让相机正对目标（ADR 0018）
+    # 源区：方块顶面平面，标定位取"相机正对红块"（观察位参照）
     src_x, src_y = _block_base_xy(world, BlockColor.RED)
-    src_calib = _down_pose(src_x, src_y, _CAPTURE_Z)
+    src_calib = _down_pose(src_x - CAMERA_DX_DEFAULT, src_y, _CAPTURE_Z)
     _publish_ground_truth_layer(
         world,
         catalog,
@@ -180,9 +185,9 @@ def _publish_calibration(world, calib_dir) -> None:
         anchor_z=_SOURCE_ANCHOR_Z,
         calibration_pose=src_calib,
     )
-    # 目标区：托盘底板层（XY）+ 槽内物块顶层（放置工作高度），标定位取托盘正上方
+    # 目标区：托盘底板层（XY）+ 槽内物块顶层（放置工作高度），标定位取"相机正对托盘"
     tray_x, tray_y = _tray_base_xy(world)
-    tray_calib = _down_pose(tray_x, tray_y, _CAPTURE_Z)
+    tray_calib = _down_pose(tray_x - CAMERA_DX_DEFAULT, tray_y, _CAPTURE_Z)
     _publish_ground_truth_layer(
         world,
         catalog,
@@ -258,8 +263,12 @@ async def assembly_rig(tmp_path):
 
 
 async def _move_and_observe(robot: RobotService, x: float, y: float) -> RobotPose:
-    """直线移动到观察位（正上方 z=0.4），返回实测法兰位姿（供视觉解算与位姿校验）。"""
-    await robot.move_line_to(_down_pose(x, y, _CAPTURE_Z))
+    """直线移动到观察位（相机正对目标，z=0.4），返回实测法兰位姿（供视觉解算与位姿校验）。
+
+    相机带默认安装偏移：法兰 X 预偏 −CAMERA_DX_DEFAULT 使光心正对目标，
+    避免偏轴侧面色带破坏「实心正方形」约束（与标定位同一口径）。
+    """
+    await robot.move_line_to(_down_pose(x - CAMERA_DX_DEFAULT, y, _CAPTURE_Z))
     return await robot.get_pose()
 
 

@@ -14,9 +14,11 @@ import pytest
 
 from embodied_agent.vision.opencv.detector import DEFAULT_THRESHOLDS
 from simulator import (
+    BLOCK_EDGE,
     BLOCK_FACE_BGR,
     CAMERA_HEIGHT,
     CAMERA_WIDTH,
+    PLATE_THICKNESS,
     BlockColor,
     PinholeRenderer,
     VirtualCamera,
@@ -65,18 +67,18 @@ def test_render_jpeg_rejects_seed_and_rng_together() -> None:
 
 
 def test_pinhole_projection_matches_hand_calculation() -> None:
-    """俯视正对：法兰朝下 (0,1,0,0)、相机系=法兰系 → 基系 (dx,dy,dz) 映射相机系 (dx,-dy,-dz)。
+    """俯视正对：法兰朝下 (0,1,0,0)、默认安装偏移 dx=0.10（占位值，ADR 0018）。
 
-    红块在工作台局部 (-0.20, -0.10)，工作台 (-0.502, -0.018) yaw=0 → 基系 (-0.702, -0.118)；
-    相机光心 = 法兰位置 (-0.502, -0.018, 0.588)（默认安装偏移为 0）。
-    红块顶面中心 (-0.702, -0.118, 0.03) → 相机系 (-0.2, 0.1, 0.558)
-    → u = 640 - fx·0.2/0.558，v = 480 + fx·0.1/0.558。
+    相机光心 = 法兰位置 + R_flange·(0.10, 0, 0) = (-0.402, -0.018, 0.588)；
+    红块顶面中心 (-0.702, -0.118, 0.03) 相对光心 (-0.3, -0.1, -0.558)，
+    相机系 (dx, -dy, -dz) = (-0.3, 0.1, 0.558)
+    → u = 640 - fx·0.3/0.558，v = 480 + fx·0.1/0.558。
     """
     world = default_world()
     camera = VirtualCamera()
     view = camera.view_from_toolhead(world.toolhead)
     u, v = camera.project(view, (-0.702, -0.118, 0.03))
-    assert u == pytest.approx(CAMERA_WIDTH / 2 - EXPECTED_FX * 0.2 / 0.558, abs=1e-9)
+    assert u == pytest.approx(CAMERA_WIDTH / 2 - EXPECTED_FX * 0.3 / 0.558, abs=1e-9)
     assert v == pytest.approx(CAMERA_HEIGHT / 2 + EXPECTED_FX * 0.1 / 0.558, abs=1e-9)
     # 渲染图上该像素应为红块顶面色（JPEG+噪声容忍度）
     image = _decode(PinholeRenderer(seed=3).render_jpeg(world))
@@ -88,17 +90,40 @@ def test_pinhole_projection_matches_hand_calculation() -> None:
 
 
 def test_camera_mount_offset_shifts_optical_center() -> None:
-    """相机安装偏移（法兰局部 XY）参与光心解算：法兰朝下 yaw=0 时偏移量即基系偏移。"""
+    """相机安装偏移（法兰局部系 dx/dy/dz）参与光心解算：位置偏移不含倾角。
+
+    法兰朝下 yaw=0 时 R_flange=diag(1,-1,-1)：局部 (0.05, -0.02, 0.04) →
+    基系 (0.05, 0.02, -0.04)（dz 为正 = 相机朝台面方向低 4cm）。
+    """
     world = default_world()
-    world.toolhead.camera_to_suction_dx = 0.05
-    world.toolhead.camera_to_suction_dy = -0.02
+    world.toolhead.camera_dx = 0.05
+    world.toolhead.camera_dy = -0.02
+    world.toolhead.camera_dz = 0.04
     camera = VirtualCamera()
     view = camera.view_from_toolhead(world.toolhead)
     flange = world.toolhead.flange
-    assert view.center == pytest.approx((flange.x + 0.05, flange.y + 0.02, flange.z), abs=1e-12)
+    assert view.center == pytest.approx((flange.x + 0.05, flange.y + 0.02, flange.z - 0.04), abs=1e-12)
     # 光轴正下方一点投影在图像中心
     u, v = camera.project(view, (view.center[0], view.center[1], 0.0))
     assert (u, v) == pytest.approx((CAMERA_WIDTH / 2, CAMERA_HEIGHT / 2), abs=1e-9)
+
+
+def test_camera_tilt_rotates_optical_axis() -> None:
+    """光轴倾角 ry=θ：相机系 = 法兰系 ∘ R_y(θ)，法兰朝下时轴向基系 +X 倾。
+
+    手算：R_y(θ)·(0,0,1) = (sinθ, 0, cosθ)，再经 R_flange=diag(1,-1,-1)
+    → 基系轴 = (sinθ, 0, -cosθ)。轴线上任意点应投影到图像中心。
+    """
+    theta = 0.1
+    world = default_world()
+    world.toolhead.camera_ry = theta
+    camera = VirtualCamera()
+    view = camera.view_from_toolhead(world.toolhead)
+    axis = (math.sin(theta), 0.0, -math.cos(theta))
+    for t in (0.1, 0.3):
+        point = tuple(view.center[i] + axis[i] * t for i in range(3))
+        u, v = camera.project(view, point)
+        assert (u, v) == pytest.approx((CAMERA_WIDTH / 2, CAMERA_HEIGHT / 2), abs=1e-9)
 
 
 # ---------- HSV 色相 sanity ----------
@@ -121,6 +146,31 @@ def test_each_block_hue_matches_detector_color_range() -> None:
         assert any(r["H"][0] <= h <= r["H"][1] for r in ranges), f"{block.color} H={h} 不在色域"
         assert s >= min(r["S"][0] for r in ranges) - 5, f"{block.color} S={s} 过低"
         assert val >= min(r["V"][0] for r in ranges) - 5, f"{block.color} V={val} 过低"
+
+
+def test_block_in_slot_renders_on_plate_surface() -> None:
+    """方块落槽渲染在板面（引擎位姿驱动）：顶面 z = 板厚 + 边长 = 0.036（非旧 z=0 粗糙点）。
+
+    这是 ADR 0019「落槽方块画在 z=0 的粗糙点由引擎位姿自然消解」的直接验证：
+    方块引擎位姿（底高 0.006）决定渲染高度，板面与方块顶面 z 均正确。
+    """
+    world = default_world(seed=1)
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    sx, sy = world.tray.slot_center(BlockColor.RED)
+    world.set_block_pose(block, sx, sy, 0.0)
+    world.step(500)
+    pose = world.block_pose(block)
+    assert pose.z == pytest.approx(PLATE_THICKNESS + BLOCK_EDGE / 2.0, abs=1e-3)
+    camera = VirtualCamera()
+    view = camera.view_from_toolhead(world.toolhead)
+    bx, by = world.table_to_base(sx, sy)
+    uv = camera.project(view, (bx, by, PLATE_THICKNESS + BLOCK_EDGE))
+    assert uv is not None
+    image = _decode(PinholeRenderer(seed=5).render_jpeg(world))
+    u, v = round(uv[0]), round(uv[1])
+    b, g, r = (int(c) for c in image[v, u])
+    expected = BLOCK_FACE_BGR[BlockColor.RED]
+    assert abs(b - expected[0]) <= 10 and abs(g - expected[1]) <= 10 and abs(r - expected[2]) <= 10
 
 
 def test_table_gray_not_in_any_color_range() -> None:
@@ -203,10 +253,14 @@ def test_task_card_undecodable_bytes_raise() -> None:
 
 
 def test_empty_scene_renders_without_crash() -> None:
-    """方块全被移出视野（工作台局部 x=-10）：正常渲染出完整尺寸 JPEG。"""
+    """方块全被移出视野（工作台局部 x=-10）：正常渲染出完整尺寸 JPEG。
+
+    位姿经引擎写入（set_block_pose，实体 = 引擎刚体视图，ADR 0019）后渲染器
+    从引擎读位姿，方块真正移出画面。
+    """
     world = default_world()
     for block in world.blocks:
-        block.x, block.y = -10.0, 0.0
+        world.set_block_pose(block, -10.0, 0.0, block.yaw)
     jpeg = PinholeRenderer(seed=13).render_jpeg(world)
     image = _decode(jpeg)
     assert image.shape == (CAMERA_HEIGHT, CAMERA_WIDTH, 3)

@@ -23,8 +23,8 @@ from datetime import datetime
 import cv2
 import numpy as np
 
-from simulator.camera import VirtualCamera
-from simulator.entities import BlockColor, BlockState
+from simulator.camera import VirtualCamera, quaternion_to_rotation_matrix
+from simulator.entities import BlockColor
 from simulator.errors import SimulatorError
 from simulator.world import TABLE_SURFACE_Z, SimWorld
 
@@ -46,11 +46,8 @@ TRAY_BOARD_BGR = (100, 110, 120)
 
 # 台面半边长（米）：覆盖工作半径内任意拍照高度的视野
 TABLE_HALF_EXTENT = 0.6
-# 托盘板几何（托盘局部系半宽/厚度，米）：近似 A4 纸（210×297mm），长边沿 x
-# 容纳 3 列槽（槽区 x ∈ ±0.085、y ∈ ±0.0425 居中，四周留白一圈）（issue #441）
-TRAY_BOARD_HALF_X = 0.1485
-TRAY_BOARD_HALF_Y = 0.105
-TRAY_BOARD_THICKNESS = 0.006
+# 托盘板几何（半宽/厚度）单一数据源在实体定义 Plate（entities.py）；本模块不再
+# 复制 TRAY_BOARD_HALF_X/HALF_Y/THICKNESS 常量（ADR 0019 决策 9，渲染层常量退役）。
 # 任务卡几何（卡局部系半宽，米）与贴面高度（略高于台面赢深度平局）
 CARD_HALF_X = 0.06
 CARD_HALF_Y = 0.045
@@ -152,6 +149,63 @@ def _box_faces(
     return faces
 
 
+def _box_faces_3d(
+    center: tuple[float, float, float],
+    halfs: tuple[float, float, float],
+    rot: np.ndarray,
+) -> list[tuple[list[tuple[float, float, float]], bool]]:
+    """任意姿态长方体面片：[(角点, 是否顶面)]，角点基坐标系、外法线右手定则序。
+
+    rot 为 3×3 旋转矩阵（基系向量 = rot @ 局部系向量，quaternion_to_rotation_matrix）。
+    六面角点序满足 (切向1 × 切向2) = 外法向，保证 _Face.normal 得到朝外法线；
+    "顶面" = 外法线与 +Z 点积最大的面（原色不平面着色），其余侧面平面着色。
+    方块等引擎刚体的真实 3D 位姿（含翻倒）由此绘制（ADR 0019）。
+    """
+    hx, hy, hz = halfs
+    half_by_axis = (hx, hy, hz)
+    cx, cy, cz = center
+    # 六面 (局部法向, 切向1, 切向2)：t1×t2 = n 使角点序为外法线右手定则序；
+    # 角点沿 t1/t2 方向的偏移各乘该轴半边长
+    faces_local = [
+        ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+        ((-1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, 1.0, 0.0)),
+        ((0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)),
+        ((0.0, -1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
+        ((0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+        ((0.0, 0.0, -1.0), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0)),
+    ]
+
+    def axis_half(axis: tuple[float, float, float]) -> float:
+        """单位轴向量的对应半边长（t1/t2 均为坐标轴单位向量）。"""
+        return half_by_axis[0] * abs(axis[0]) + half_by_axis[1] * abs(axis[1]) + half_by_axis[2] * abs(axis[2])
+
+    # 顶面 = 外法线基系 z 分量最大的那个面（唯一）：顶面原色，其余侧面平面着色
+    ups = [rot[2, 0] * normal[0] + rot[2, 1] * normal[1] + rot[2, 2] * normal[2] for normal, _, _ in faces_local]
+    top_index = max(range(len(faces_local)), key=ups.__getitem__)
+
+    faces: list[tuple[list[tuple[float, float, float]], bool]] = []
+    for index, (normal, t1, t2) in enumerate(faces_local):
+        nh = axis_half(normal)
+        h1 = axis_half(t1)
+        h2 = axis_half(t2)
+        corners = []
+        for s1, s2 in ((-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)):
+            local = (
+                normal[0] * nh + t1[0] * s1 * h1 + t2[0] * s2 * h2,
+                normal[1] * nh + t1[1] * s1 * h1 + t2[1] * s2 * h2,
+                normal[2] * nh + t1[2] * s1 * h1 + t2[2] * s2 * h2,
+            )
+            corners.append(
+                (
+                    cx + rot[0, 0] * local[0] + rot[0, 1] * local[1] + rot[0, 2] * local[2],
+                    cy + rot[1, 0] * local[0] + rot[1, 1] * local[1] + rot[1, 2] * local[2],
+                    cz + rot[2, 0] * local[0] + rot[2, 1] * local[1] + rot[2, 2] * local[2],
+                )
+            )
+        faces.append((corners, index == top_index))
+    return faces
+
+
 def _placeholder_card_image(slot_index: int) -> np.ndarray:
     """空任务卡的占位贴图：白底黑框 + "TASK {slot_index}" 文字。"""
     image = np.full((CARD_TEXTURE_H, CARD_TEXTURE_W, 3), 245, dtype=np.uint8)
@@ -225,12 +279,13 @@ class PinholeRenderer(SceneRenderer):
                 flat_shading=False,
             )
         )
-        # 托盘板（盒体）+ 六槽色块
+        # 托盘板（盒体）+ 六槽色块：板几何单一数据源在实体定义 Plate
         tray = world.tray
+        plate = tray.plate
         tray_cx, tray_cy = world.table_to_base(tray.x, tray.y)
         tray_yaw = world.table_yaw_to_base(tray.yaw)
         for corners, is_top in _box_faces(
-            tray_cx, tray_cy, TRAY_BOARD_HALF_X, TRAY_BOARD_HALF_Y, tray_yaw, TABLE_SURFACE_Z, TRAY_BOARD_THICKNESS
+            tray_cx, tray_cy, plate.half_x, plate.half_y, tray_yaw, TABLE_SURFACE_Z, plate.thickness
         ):
             faces.append(_Face(corners=corners, color_bgr=TRAY_BOARD_BGR, flat_shading=not is_top))
         for color, (sx, sy) in tray.slot_centers().items():
@@ -238,7 +293,7 @@ class PinholeRenderer(SceneRenderer):
             faces.append(
                 _Face(
                     corners=_yaw_quad(
-                        slot_cx, slot_cy, tray.slot_half, tray.slot_half, tray_yaw, TRAY_BOARD_THICKNESS + 0.0005
+                        slot_cx, slot_cy, tray.slot_half, tray.slot_half, tray_yaw, plate.thickness + 0.0005
                     ),
                     color_bgr=BLOCK_FACE_BGR[color],
                     flat_shading=False,
@@ -257,19 +312,12 @@ class PinholeRenderer(SceneRenderer):
                     texture=self._card_texture(card.image, card.slot_index),
                 )
             )
-        # 方块（盒体：顶面原色 + 侧面平面着色）
+        # 方块（引擎刚体真实 3D 位姿：直立/落槽/翻倒/被吸起一律从引擎读，ADR 0019）
         for block in world.blocks:
-            block_cx, block_cy = world.table_to_base(block.x, block.y)
-            block_yaw = world.table_yaw_to_base(block.yaw)
+            pose = world.block_pose(block)
             half = block.edge / 2.0
-            if block.state is BlockState.GRIPPED:
-                # 被吸起的方块随法兰走：顶面 = 弹簧吸嘴尖高度（复用弹簧模型解算）
-                contact = world.toolhead.spring.contact(world.toolhead.flange.z, TABLE_SURFACE_Z + block.edge)
-                z1 = contact.tip_z
-                z0 = z1 - block.edge
-            else:
-                z0, z1 = TABLE_SURFACE_Z, TABLE_SURFACE_Z + block.edge
-            for corners, is_top in _box_faces(block_cx, block_cy, half, half, block_yaw, z0, z1):
+            rot = quaternion_to_rotation_matrix(pose.qw, pose.qx, pose.qy, pose.qz)
+            for corners, is_top in _box_faces_3d((pose.x, pose.y, pose.z), (half, half, half), rot):
                 faces.append(_Face(corners=corners, color_bgr=BLOCK_FACE_BGR[block.color], flat_shading=not is_top))
         return faces
 

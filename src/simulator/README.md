@@ -12,6 +12,7 @@
 ```
 src/simulator/
 ├── entities.py / spring.py / world.py / layout.py   # 世界数据模型（无 I/O）
+├── mount.py                                         # 工具头安装参数（simulator.yaml 加载）
 ├── camera.py / renderer.py                          # 针孔透视渲染器（出腕部相机图）
 ├── robot_server.py                                  # 仿真机械臂 TCP 服务端（全真 AUBO 协议）
 ├── vision_server.py                                 # 仿真视觉 TCP 服务端（CAPTURE 出真图）
@@ -86,6 +87,22 @@ embodied-sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-
 | `--image-dir` | .env `IMAGE_DIR` | `CAPTURE` 拍照图保存目录（保留最新 50 张） |
 | `--time-scale` | `1.0` | 运动墙钟加速因子（5 = 5 倍速） |
 | `--capture-fail` | 关 | 故障注入：`CAPTURE` 一律回 `FAILED` 不写图 |
+
+## 工具头安装参数（simulator.yaml）
+
+相机与吸盘的安装几何（ADR 0018）在仓库根 `simulator.yaml` 配置，手工编辑、长期保存、
+重启仿真器生效；文件缺失时全部取内置默认值。该文件**仅仿真器消费**，与真机 `.env`
+零关系（真机的 `CAMERA_TO_SUCTION_DX/DY` 是 VM 链路的真实补偿，两边各自维护）。
+
+- `camera.dx/dy/dz`：相机光心相对法兰中心的位置偏移（法兰局部系，米；法兰朝下姿态时
+  局部 +Z = 基系下方）。内置默认 `dx=0.10` 是**占位值**，待真机实测替换。
+- `camera.rx/ry`：光轴相对法兰局部 +Z 的小倾角（弧度）。
+- `suction.mount_drop`：吸盘安装点相对法兰中心的下垂距离（米）。
+- `suction.tilt_sx/tilt_sy`：吸盘轴相对法兰局部 +Z 的小倾角（弧度）——倾斜后吸附判定
+  与跟随以倾斜解算后的吸嘴尖为准，不再等于法兰 XY 投影。
+- `suction.rest_length`：弹簧静止长度（安装点到吸嘴尖，默认 0.06m）。
+
+吸附判定口径：吸嘴投影圆（唇边直径 9mm）完全落入方块顶面才吸附——压边拒吸。
 
 ## Web 面板操作
 

@@ -16,13 +16,21 @@ SimWorld 的几何判定与弹簧语义；工作半径校验复用 SimWorld（�
   供测试/调试加速；不影响距离/速度表语义，只压缩墙钟时长。
 - 插值：位置线性；姿态 slerp（最短路径）。transform/ 与 robot_protocol.pose 均无
   现成四元数球面插值，本模块写最小实现（见 _slerp 注释）。
+- **碰撞钳制（issue #444 票 06）**：运动插值每步写入 move_flange 后调
+  SimWorld.check_motion_collision 判定引擎接触——发生碰撞（吸盘/被吸方块 vs
+  方块/板/台面的非预期穿透；正常轴向下探被方块顶住/放置块底触板由弹簧吸收豁免）
+  则回退到碰撞前最后无穿透位姿并**按到位语义回 OK**（协议零改动、永不回错误码，
+  ADR 0019 决策 5）；超限（穿透/力超 simulator.yaml `collision` 节阈值）只写 sim
+  内部日志（双方实体/量值/仿真时间），不进任何协议响应。
 - STOP：取消在途运动——在途 move 回 ERROR,STOPPED，STOP 自身回 OK；运动外
   STOP 幂等回 OK。
 - 幂等（真机盲发语义）：GRIP 已持有回 OK；GRIP 未吸到回 OK（吸没吸到由视觉
   复测暴露）；RELEASE 空吸盘回 OK（RobotClient.release() 双发兜底，第二次必须 OK）。
 - 错误映射：WorkRadiusExceededError → ERROR,IK_FAIL；SpringOverCompressionError
-  → ERROR,SPRING_OVERTRAVEL；参数解析失败 → ERROR,BAD_ARGS；非法挡位 →
-  ERROR,BAD_SPEED_GEAR；未知命令 → ERROR,UNKNOWN_CMD,<cmd>。
+  → ERROR,SPRING_OVERTRAVEL（**协议保留字段，引擎时代不再触发**：旧解析弹簧的
+  过压缩异常已由引擎弹簧滑块行程限位承担，弹簧压满纳入碰撞钳制截停回 OK，见
+  devlog 票 06 定性；异常类保留仅供防御捕获）；参数解析失败 → ERROR,BAD_ARGS；
+  非法挡位 → ERROR,BAD_SPEED_GEAR；未知命令 → ERROR,UNKNOWN_CMD,<cmd>。
 - MOVEJ/MOVEL 在仿真中不区分关节/直线轨迹（轨迹本身是仿真量），统一走同一
   插值通道；差异只在真机轨迹形状，对协议与时长语义无影响。
 
@@ -308,7 +316,14 @@ class SimRobotTcpServer:
     # ---------- 运动执行 ----------
 
     async def _run_motion(self, target: RobotPose, gear: str) -> str:
-        """插值运动到目标位姿，到位回 OK；STOP 打断回 ERROR,STOPPED。"""
+        """插值运动到目标位姿，到位回 OK；STOP 打断回 ERROR,STOPPED。
+
+        碰撞钳制（issue #444 票 06）：每步插值写入 move_flange 后调
+        SimWorld.check_motion_collision 判定非预期接触。发生碰撞则回退到**碰撞前
+        最后无穿透位姿**（上一步已提交且通过判定的插值位姿 = 截停点）并按到位
+        语义回 OK——协议零改动、永不回错误码（ADR 0019 决策 5）；超限（穿透/力
+        超阈值）只写 sim 内部日志。正常轴向下探（弹簧行程内）由豁免不触发钳制。
+        """
         # 工作半径预检：越界应在启动运动前失败（真机 IK_FAIL 不动机械臂）；
         # 直线插值路径在半径球内是凸的，端点合法即全程合法，最终校验仍以
         # SimWorld.move_flange 为准（每步都过它的校验）
@@ -327,6 +342,8 @@ class SimRobotTcpServer:
             step_wall = wall_duration / steps
             q0 = _normalize_quaternion(start.quaternion)
             q1 = target.quaternion
+            # 碰撞前最后无穿透位姿（截停回退目标）：每步通过钳制判定后更新
+            prev_pose = start
             try:
                 for i in range(1, steps + 1):
                     if self._stop_event.is_set():
@@ -341,17 +358,30 @@ class SimRobotTcpServer:
                             raise _MotionStoppedError
                     t = i / steps
                     qw, qx, qy, qz = _slerp(q0, q1, t)
-                    self._world.move_flange(
-                        RobotPose(
-                            x=start.x + (target.x - start.x) * t,
-                            y=start.y + (target.y - start.y) * t,
-                            z=start.z + (target.z - start.z) * t,
-                            qw=qw,
-                            qx=qx,
-                            qy=qy,
-                            qz=qz,
-                        )
+                    pose = RobotPose(
+                        x=start.x + (target.x - start.x) * t,
+                        y=start.y + (target.y - start.y) * t,
+                        z=start.z + (target.z - start.z) * t,
+                        qw=qw,
+                        qx=qx,
+                        qy=qy,
+                        qz=qz,
                     )
+                    self._world.move_flange(pose)
+                    collision = self._world.check_motion_collision()
+                    if collision is not None:
+                        # 钳制截停：回退到碰撞前最后无穿透位姿，按到位语义回 OK
+                        self._world.move_flange(prev_pose)
+                        if collision.over_limit:
+                            logger.warning(
+                                "运动碰撞超限钳制: 双方实体=%s 穿透=%.4fm 法向力=%.1fN 仿真时间=%.3fs",
+                                "+".join(collision.bodies),
+                                collision.max_penetration,
+                                collision.max_force,
+                                self._world.physics.sim_time,
+                            )
+                        return "OK"
+                    prev_pose = pose
             except _MotionStoppedError:
                 return "ERROR,STOPPED"
             return "OK"

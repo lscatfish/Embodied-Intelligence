@@ -1,13 +1,13 @@
-"""腕部虚拟相机：针孔内参 + 法兰安装外参（issue #404）。
+"""腕部虚拟相机：针孔内参 + 法兰安装外参（issue #404；五参数安装几何见 ADR 0018）。
 
 - 内参：分辨率 1280×960、水平视场角约 60°，换算焦距 fx=fy≈1108.5px（正方形像素），
   主点取图像中心；全部为命名常量可配。
-- 外参：相机刚性绑定法兰肩部（不吃弹簧压缩）。光心 = 法兰位置 + R_flange·(dx, dy, 0)，
-  (dx, dy) 即 ToolHead.camera_to_suction_dx/dy（相机光心相对吸盘中心的法兰局部 XY
-  机械偏移，吸盘中心 = 法兰中心 XY 投影）。
-- 相机系取法兰系（X_cam=法兰 X，Y_cam=法兰 Y，Z_cam=法兰 Z）：法兰朝下工作姿态
-  (0,1,0,0) 时 Z_cam（光轴）指向基系 -Z（朝桌面），图像 u 轴对应基系 +X、v 轴对应
-  基系 -Y。图像坐标系约定见 docs/design/coordinate-system.md §2：原点左上，u 右 v 下。
+- 外参：相机刚性绑定法兰肩部（不吃弹簧压缩）。光心 = 法兰位置 +
+  R_flange·(dx, dy, dz)——位置偏移不含倾角（安装点是法兰上的刚体点）；
+  相机姿态 = 法兰姿态 ∘ 光轴倾角 R(rx, ry)（RPY Z-Y-X 序、yaw=0，小角度）。
+- 无倾角时相机系即法兰系：法兰朝下工作姿态 (0,1,0,0) 时 Z_cam（光轴）指向基系
+  -Z（朝桌面），图像 u 轴对应基系 +X、v 轴对应基系 -Y。图像坐标系约定见
+  docs/design/coordinate-system.md §2：原点左上，u 右 v 下。
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from robot_protocol.pose import quaternion_multiply, rotate_vector, rpy_to_quaternion
 from simulator.entities import ToolHead
 
 # 分辨率（px）
@@ -73,13 +74,17 @@ class VirtualCamera:
         self.near_plane = near_plane
 
     def view_from_toolhead(self, toolhead: ToolHead) -> CameraView:
-        """由法兰位姿 + 相机安装偏移解算当前帧外参（相机刚性绑定法兰，不吃弹簧压缩）。"""
+        """由法兰位姿 + 相机安装参数解算当前帧外参（相机刚性绑定法兰，不吃弹簧压缩）。
+
+        光心位置偏移经 R_flange 旋转（安装点是法兰刚体上的点，不含光轴倾角）；
+        相机姿态 = 法兰姿态 ∘ 倾角（四元数合成经 robot_protocol 协议原语）。
+        """
         flange = toolhead.flange
-        rotation = quaternion_to_rotation_matrix(flange.qw, flange.qx, flange.qy, flange.qz)
-        offset = rotation @ np.array(
-            [toolhead.camera_to_suction_dx, toolhead.camera_to_suction_dy, 0.0], dtype=np.float64
-        )
-        center = (flange.x + float(offset[0]), flange.y + float(offset[1]), flange.z + float(offset[2]))
+        flange_q = (flange.qw, flange.qx, flange.qy, flange.qz)
+        tilt_q = rpy_to_quaternion(toolhead.camera_rx, toolhead.camera_ry, 0.0)
+        rotation = quaternion_to_rotation_matrix(*quaternion_multiply(flange_q, tilt_q))
+        offset = rotate_vector(flange_q, (toolhead.camera_dx, toolhead.camera_dy, toolhead.camera_dz))
+        center = (flange.x + offset[0], flange.y + offset[1], flange.z + offset[2])
         return CameraView(center=center, rotation=rotation)
 
     def to_camera(self, view: CameraView, point: tuple[float, float, float]) -> tuple[float, float, float]:
