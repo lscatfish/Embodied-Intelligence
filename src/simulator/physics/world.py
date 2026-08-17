@@ -2,8 +2,15 @@
 
 定位：仿真物理引擎的独立服务对象包。mujoco 原生对象（MjSpec/MjModel/MjData/...）
 一律不进入包外可见的签名与返回值，对外只有高阶服务对象方法（add_box / add_plane /
-step / get_pose / set_pose / set_velocity / weld / unweld / contacts），返回仓库自有
-类型（RobotPose / ContactReport）——引擎可替换，符合「服务对象暴露高阶方法」的仓库范式。
+add_mocap / set_mocap / add_spring_slider / get_spring_compression / step / get_pose /
+set_pose / set_velocity / weld / unweld / contacts），返回仓库自有类型
+（RobotPose / ContactReport）——引擎可替换，符合「服务对象暴露高阶方法」的仓库范式。
+
+工具头建模（票 04，ADR 0019 决策 7）：法兰 = add_mocap 运动学体（无几何，由
+set_mocap 外部位姿驱动，不受动力学影响但其子体几何可推动/压迫其他刚体）；吸盘 =
+add_spring_slider 弹簧滑块子体（挂在法兰下，沿吸盘轴滑动，携带圆柱碰撞体，关节带
+线性弹簧刚度/阻尼与行程限位）。吸盘弹簧语义与旧解析模型（ADR 0018）的参数映射见
+`simulator/spring.py` 模块 docstring。
 
 纪律：纯 Python、无 I/O、无 asyncio，与 entities/world 同级（src/simulator/AGENTS.md）。
 
@@ -45,6 +52,10 @@ DEFAULT_FRICTION = (0.8, 0.2, 0.001)
 DEFAULT_DENSITY = 1000.0
 # weld 等式刚度（solref 时间常数越小约束越硬，越接近刚体锁定）
 WELD_SOLREF = (0.0001, 1.0)
+# 默认接触刚度（solref 时间常数/阻尼比）：比 mujoco 默认 (0.02, 1) 更硬的刚体接触——
+# 方块静置台面/板面沉陷 ~0.1mm，被吸盘下压时也不会明显穿透接触面（票 04 验收
+# 「方块被压但不穿透台面/板面」）。过软（默认 0.02）在 ~2N 压力下方块可沉 4mm。
+DEFAULT_SOLREF = (0.005, 1.0)
 
 
 @dataclass(frozen=True)
@@ -102,10 +113,14 @@ class PhysicsWorld:
         self._lock = threading.Lock()
         # 动态刚体名（add_box 创建）→ 该体唯一 geom 名（当前同名，保留映射供解耦）
         self._geom_of_body: dict[str, str] = {}
-        # 全部几何名（add_box / add_plane 的用户名），用于查重
+        # 全部几何名（add_box / add_plane / add_mocap / add_spring_slider 的用户名），用于查重
         self._names: set[str] = set()
         # 已注册的 weld：归一化 (a, b) → 模型中的等式 id
         self._welds: dict[tuple[str, str], int] = {}
+        # 运动学（mocap）刚体名（add_mocap 创建，无几何、由 set_mocap 驱动）
+        self._mocaps: set[str] = set()
+        # 弹簧滑块子体名（add_spring_slider 创建）→ 其 slide 关节的弹簧参考位（qpos=0）
+        self._sliders: dict[str, float] = {}
 
     # ---------- 场景构建 ----------
 
@@ -132,6 +147,7 @@ class PhysicsWorld:
                 pos=[pose.x, pose.y, pose.z],
                 quat=[pose.qw, pose.qx, pose.qy, pose.qz],
                 friction=list(friction),
+                solref=list(DEFAULT_SOLREF),
             )
             self._names.add(name)
             self._structural_change()
@@ -164,6 +180,7 @@ class PhysicsWorld:
                 size=list(size),
                 density=density,
                 friction=list(friction),
+                solref=list(DEFAULT_SOLREF),
             )
             self._geom_of_body[name] = name
             self._names.add(name)
@@ -172,6 +189,111 @@ class PhysicsWorld:
     def bodies(self) -> list[str]:
         """当前全部动态刚体名（add_box 创建，按添加顺序）。"""
         return list(self._geom_of_body)
+
+    def add_mocap(self, name: str, pose: RobotPose | None = None) -> None:
+        """添加运动学（mocap）刚体：无几何、无质量，不受动力学影响，位姿由
+        set_mocap 外部位姿驱动（move_flange 的挂点）；其子体（弹簧滑块等）随它移动，
+        挂在其上的几何可推动/压迫其他刚体。可作为父体承载带关节的子体。
+        """
+        with self._lock:
+            self._check_new_name(name)
+            pose = pose if pose is not None else RobotPose()
+            body = self._spec.worldbody.add_body(
+                name=name,
+                pos=[pose.x, pose.y, pose.z],
+                quat=[pose.qw, pose.qx, pose.qy, pose.qz],
+            )
+            body.mocap = True
+            self._mocaps.add(name)
+            self._names.add(name)
+            self._structural_change()
+
+    def set_mocap(self, name: str, pose: RobotPose) -> None:
+        """驱动运动学（mocap）刚体位姿（基坐标系 RobotPose），瞬时写入并 mj_forward。
+
+        非 mocap 刚体抛 KeyError。本方法只写运动学体位姿，不推进仿真（弹簧随
+        step 沉降由调用方 SimWorld.move_flange 负责）。
+        """
+        if name not in self._mocaps:
+            raise KeyError(f"不是运动学（mocap）刚体，无法驱动位姿: {name}")
+        with self._lock:
+            model, data = self._compiled()
+            body_id = self._body_id(model, name)
+            mocap_id = model.body_mocapid[body_id]
+            data.mocap_pos[mocap_id] = [pose.x, pose.y, pose.z]
+            data.mocap_quat[mocap_id] = [pose.qw, pose.qx, pose.qy, pose.qz]
+            mujoco.mj_forward(model, data)
+
+    def add_spring_slider(
+        self,
+        name: str,
+        parent: str,
+        axis: tuple[float, float, float],
+        *,
+        ref_pos: tuple[float, float, float],
+        ref_quat: tuple[float, float, float, float],
+        geom_size: tuple[float, float, float],
+        geom_pos: tuple[float, float, float],
+        geom_quat: tuple[float, float, float, float],
+        range_: tuple[float, float],
+        stiffness: float,
+        damping: float,
+        springref: float = 0.0,
+        density: float = DEFAULT_DENSITY,
+    ) -> None:
+        """添加弹簧滑块子体：name 挂在 parent（mocap/动态刚体）下，经 slide 关节沿
+        axis（父体局部系单位向量）滑动，携带一个圆柱几何参与碰撞（如吸盘碰撞体）。
+
+        - ref_pos/ref_quat：qpos=0 时子体相对父体的参考位姿（父体局部系）。
+        - geom_*：几何相对子体的位置/姿态；圆柱柱轴 = 几何局部 +Z。
+        - range_：slide 行程限位（qpos 最小值/最大值，硬限位带轻微软性过冲）。
+        - stiffness/damping/springref：关节线性弹簧 F = −stiffness·(qpos − springref)
+          − damping·qvel（吸盘弹簧语义，见 spring.py 参数映射 docstring）。
+        - 压缩量（get_spring_compression）= max(0, springref − qpos)。
+
+        parent 必须是已存在刚体（add_box / add_mocap），否则抛 KeyError。
+        """
+        if not axis:
+            raise ValueError(f"弹簧滑块轴不能为零向量: {name}")
+        with self._lock:
+            self._check_new_name(name)
+            if parent not in self._geom_of_body and parent not in self._mocaps:
+                raise KeyError(f"父刚体不存在: {parent}")
+            parent_body = self._spec.body(parent)
+            body = parent_body.add_body(name=name, pos=list(ref_pos), quat=list(ref_quat))
+            joint = body.add_joint(
+                type=mujoco.mjtJoint.mjJNT_SLIDE,
+                axis=list(axis),
+                name=f"{name}_slide",
+            )
+            joint.stiffness = np.array([float(stiffness), 0.0, 0.0])
+            joint.damping = np.array([float(damping), 0.0, 0.0])
+            joint.springref = float(springref)
+            joint.range = [float(range_[0]), float(range_[1])]
+            joint.ref = 0.0
+            body.add_geom(
+                name=name,
+                type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                size=list(geom_size),
+                pos=list(geom_pos),
+                quat=list(geom_quat),
+                density=density,
+                solref=list(DEFAULT_SOLREF),
+            )
+            self._sliders[name] = float(springref)
+            self._names.add(name)
+            self._structural_change()
+
+    def get_spring_compression(self, name: str) -> float:
+        """读取弹簧滑块压缩量（米，≥0）：qpos 在 springref 之下（压缩）为
+        springref − qpos，之上（未压缩/伸展）为 0。非滑块刚体抛 KeyError。
+        """
+        if name not in self._sliders:
+            raise KeyError(f"不是弹簧滑块刚体: {name}")
+        with self._lock:
+            model, data = self._compiled()
+            qadr = self._qpos_adr(model, name)
+            return max(0.0, self._sliders[name] - float(data.qpos[qadr]))
 
     # ---------- 步进 ----------
 
@@ -202,14 +324,39 @@ class PhysicsWorld:
     # ---------- 位姿 / 速度 ----------
 
     def get_pose(self, name: str) -> RobotPose:
-        """读取动态刚体位姿（基坐标系 RobotPose，与 set_pose 互逆）。
+        """读取刚体位姿（基坐标系 RobotPose，与 set_pose 互逆）。
 
-        静态几何（add_plane 的台面）不可读位姿，抛 KeyError。
+        支持三类刚体：动态刚体（add_box，读 qpos）；运动学 mocap 刚体
+        （add_mocap，读 mocap_pos/quat）；弹簧滑块子体（add_spring_slider，
+        读全局位姿 xpos/xquat）。静态几何（add_plane 的台面）不可读，抛 KeyError。
         """
-        if name not in self._geom_of_body:
-            raise KeyError(f"不是动态刚体，无法读取位姿: {name}")
         with self._lock:
             model, data = self._compiled()
+            if name in self._mocaps:
+                body_id = self._body_id(model, name)
+                mocap_id = model.body_mocapid[body_id]
+                return RobotPose(
+                    x=float(data.mocap_pos[mocap_id, 0]),
+                    y=float(data.mocap_pos[mocap_id, 1]),
+                    z=float(data.mocap_pos[mocap_id, 2]),
+                    qw=float(data.mocap_quat[mocap_id, 0]),
+                    qx=float(data.mocap_quat[mocap_id, 1]),
+                    qy=float(data.mocap_quat[mocap_id, 2]),
+                    qz=float(data.mocap_quat[mocap_id, 3]),
+                )
+            if name in self._sliders:
+                body_id = self._body_id(model, name)
+                return RobotPose(
+                    x=float(data.xpos[body_id, 0]),
+                    y=float(data.xpos[body_id, 1]),
+                    z=float(data.xpos[body_id, 2]),
+                    qw=float(data.xquat[body_id, 0]),
+                    qx=float(data.xquat[body_id, 1]),
+                    qy=float(data.xquat[body_id, 2]),
+                    qz=float(data.xquat[body_id, 3]),
+                )
+            if name not in self._geom_of_body:
+                raise KeyError(f"不是可读位姿的刚体: {name}")
             qadr = self._qpos_adr(model, name)
             qpos = data.qpos
             return RobotPose(
