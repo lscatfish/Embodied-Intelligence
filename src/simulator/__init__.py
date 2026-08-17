@@ -64,8 +64,6 @@ from simulator.vision_server import (
     create_vision_server,
 )
 from simulator.world import (
-    RELEASE_POS_JITTER,
-    RELEASE_YAW_JITTER,
     TABLE_SURFACE_Z,
     WORK_RADIUS,
     ReleaseResult,
@@ -84,8 +82,6 @@ __all__ = [
     "PLATE_HALF_X",
     "PLATE_HALF_Y",
     "PLATE_THICKNESS",
-    "RELEASE_POS_JITTER",
-    "RELEASE_YAW_JITTER",
     "SLOT_COLORS",
     "SUCTION_MAX_COMPRESSION",
     "SUCTION_MIN_SEAL_COMPRESSION",

@@ -10,8 +10,10 @@
 x/y/yaw 由引擎 3D 位姿投影得出（snapshot 协议字段一字不改），Block.z = 底高。
 写入（裁判拖动/release/randomize）镜像到引擎（set_pose）；读取（snapshot/renderer）
 从引擎投影。工具头（法兰 mocap 运动学体 + 吸盘弹簧滑块，票 04）由 move_flange
-驱动，吸嘴尖位姿与弹簧压缩量由引擎给出；grip 密封判定数据源换引擎（投影圆包含
-几何规则沿用）。被吸方块的吸附跟随（_sync_holding）仍为旧手工簿记（weld 是 05 票）。
+驱动，吸嘴尖位姿与弹簧压缩量由引擎给出；grip 密封判定数据源 = 引擎（投影圆包含
+几何规则沿用），密封满足后在吸盘弹簧滑块体与方块刚体间建 weld 约束（票 05）——
+被吸方块随动/参与碰撞由引擎承担，旧手工簿记 _sync_holding 已退役（仓库无第二份
+「被吸方块跟随」逻辑）。release 删 weld 自由落体沉降后判定落点。
 """
 
 from __future__ import annotations
@@ -50,9 +52,9 @@ from simulator.spring import (
 WORK_RADIUS = 0.8865
 # 工作台面高度（基坐标系 z，米）：工作台位姿只有平面分量，台面即 z=0 平面
 TABLE_SURFACE_Z = 0.0
-# 放下落点微扰幅度：位置 ±0.0005m，朝向 ±0.5°
-RELEASE_POS_JITTER = 0.0005
-RELEASE_YAW_JITTER = math.radians(0.5)
+# release 删 weld 后给方块自由落体/沉降的引擎步数（500 步 = 1s 仿真）：
+# 从 hover 高度（~0.2m）松手落地 + 静止足够（自由落体 0.17s ≈ 85 步，余量给弹跳/滑动）
+RELEASE_SETTLE_STEPS = 500
 
 # randomize_layout 参数：工作台中心在基座周围该半径圆盘内均匀取样（覆盖四象限）
 WORKBENCH_RANDOM_RADIUS = 0.45
@@ -120,18 +122,12 @@ class SimWorld:
         self.blocks = blocks
         self.tray = tray
         self.task_cards = task_cards
-        self._rng = random.Random(seed)
         # 物理引擎（ADR 0019）：位姿/碰撞的唯一权威；由调用方可注入（测试/定制场景），
         # 缺省自建。常驻后台演进由 PhysicsTicker 承担（默认不启动，runner 启动时 start）。
         self.physics = physics if physics is not None else PhysicsWorld(seed=seed)
         self._ticker = PhysicsTicker(self.physics)
         self._build_physics_scene()
         self._place_initial_poses()
-        # 吸附绑定时的相对关系（基坐标系）：方块中心相对吸嘴尖（无压缩）的偏移、
-        # 吸附瞬间的法兰 rz 与方块基系 yaw，用于"方块随吸嘴尖走"的位姿推算
-        self._grip_offset: tuple[float, float] = (0.0, 0.0)
-        self._grip_flange_rz: float = 0.0
-        self._grip_block_yaw_base: float = 0.0
 
     # ---------- 物理引擎场景（ADR 0019：实体 = 引擎刚体的视图） ----------
 
@@ -318,14 +314,13 @@ class SimWorld:
         目标位姿到基座原点的距离超过工作半径时抛 WorkRadiusExceededError。
         设置后把工具头从当前位姿驱动到目标（位移/转角过大时细分 mocap 子步并
         逐步沉降，弹簧随位姿到平衡——吸嘴尖位姿/压缩量此后由引擎给出）；
-        持有方块时同样驱动，吸附跟随由 _sync_holding 在沉降后重新摆正。
+        持有方块时同样驱动，吸附跟随由引擎 weld 约束承担（05 票，无手工簿记）。
         """
         distance = math.sqrt(pose.x**2 + pose.y**2 + pose.z**2)
         if distance > WORK_RADIUS:
             raise WorkRadiusExceededError(f"目标位姿距基座原点 {distance:.4f}m，超出工作半径 {WORK_RADIUS}m")
         self.toolhead.flange = pose
         self._drive_toolhead(pose)
-        self._sync_holding()
 
     def _drive_toolhead(self, target: RobotPose) -> None:
         """把工具头运动学体（法兰 mocap）从当前位姿驱动到 target（票 04）。
@@ -355,12 +350,14 @@ class SimWorld:
     def grip(self) -> Block | None:
         """吸取：吸嘴尖（引擎读）投影圆（半径 SUCTION_TIP_RADIUS）完全落入某台面上
         方块顶面（方块局部系判定，含方块 yaw），且引擎弹簧压缩量达到最小密封量时
-        吸附绑定（方块随吸嘴尖走，ADR 0018，票 04 判定数据源换引擎）。
+        吸附绑定（ADR 0018，票 04 判定数据源换引擎；05 票绑定 = 引擎 weld 约束）。
 
         判定参考点是引擎解算后的吸嘴尖（吸盘带安装倾角时 ≠ 法兰 XY 投影）；压缩量
         为引擎弹簧滑块当前压缩量（≥ 最小密封量 0.01 才密封）。未吸到（投影圆未完全
         落入任何方块 / 密封不足）返回 None——正常业务结果，不报错。压缩超限不再是
         解析异常（旧 SpringOverCompressionError 退役），由引擎关节行程限位承担。
+        密封满足后在吸盘弹簧滑块体 ↔ 方块刚体间建 weld 约束（`physics.weld`），
+        被吸方块的随动/旋转跟随/参与碰撞全部由引擎约束与动力学承担。
         已持有方块时重复吸取抛 GripperBusyError。
         """
         if self.toolhead.holding is not None:
@@ -371,7 +368,6 @@ class SimWorld:
         if compression < SUCTION_MIN_SEAL_COMPRESSION:
             return None
         best: Block | None = None
-        best_base: tuple[float, float] = (0.0, 0.0)
         best_distance = math.inf
         for block in self.blocks:
             if block.state is not BlockState.ON_TABLE:
@@ -388,38 +384,34 @@ class SimWorld:
                 continue
             distance = math.hypot(tip[0] - bx, tip[1] - by)
             if distance < best_distance:
-                best, best_base, best_distance = block, (bx, by), distance
+                best, best_distance = block, distance
         if best is None:
             return None
+        # 密封满足 → 建 weld 约束（吸盘弹簧滑块体 ↔ 方块刚体），随动由引擎承担
+        self.physics.weld(SUCTION_BODY, self.block_body(best))
         self.toolhead.holding = best
         best.state = BlockState.GRIPPED
-        # 跟随偏移相对无压缩吸嘴尖记录（吸盘抬起后弹簧回弹，尖移到该处，方块随之）
-        tip_rest = self.toolhead.spring.tip_rest(self.toolhead.flange)
-        self._grip_offset = (best_base[0] - tip_rest[0], best_base[1] - tip_rest[1])
-        self._grip_flange_rz = self.toolhead.flange.rz
-        self._grip_block_yaw_base = self.table_yaw_to_base(best.yaw)
-        self._sync_holding()
         return best
 
     def release(self) -> ReleaseResult:
-        """放下持有方块：就地落在当前 XY（工作台局部系加种子化微扰），判定是否落入托盘槽。
+        """放下持有方块：删 weld 约束，方块自由落体/沉降（引擎），落定后判定落点。
 
-        允许放错颜色（color_matched=False），用于暴露 agent 逻辑错误。
-        未持有方块时抛 EmptyGripperError。
+        引擎是位姿权威：释放后给足沉降步数（RELEASE_SETTLE_STEPS），方块落在当前
+        XY 下方台面/板面上（自然物理，无人工落点微扰——引擎沉降已引入真实差异，
+        见 devlog 票 05）；随后从引擎读位姿判定是否落入托盘槽。允许放错颜色
+        （color_matched=False），用于暴露 agent 逻辑错误。未持有方块时抛
+        EmptyGripperError。
         """
         block = self.toolhead.holding
         if block is None:
             raise EmptyGripperError("吸盘未持有方块，无法放下")
-        self._sync_holding()
-        block.x += self._rng.uniform(-RELEASE_POS_JITTER, RELEASE_POS_JITTER)
-        block.y += self._rng.uniform(-RELEASE_POS_JITTER, RELEASE_POS_JITTER)
-        block.yaw += self._rng.uniform(-RELEASE_YAW_JITTER, RELEASE_YAW_JITTER)
+        self.physics.unweld(SUCTION_BODY, self.block_body(block))
+        self.toolhead.holding = None
+        block.state = BlockState.ON_TABLE
+        # 自由落体沉降：落定后方块 x/y/yaw/z 由引擎位姿投影（step 内部 refresh）
+        self.step(RELEASE_SETTLE_STEPS)
         slot_color = self.tray.slot_at(block.x, block.y)
         block.state = BlockState.IN_SLOT if slot_color is not None else BlockState.ON_TABLE
-        # 旧语义落点镜像到引擎：底高 = 槽内板面（0.006）或台面（0），此后物理接管
-        block.z = self.tray.plate.thickness if slot_color is not None else 0.0
-        self._sync_block_to_engine(block)
-        self.toolhead.holding = None
         return ReleaseResult(
             block_color=block.color,
             x=block.x,
@@ -428,30 +420,6 @@ class SimWorld:
             slot_color=slot_color,
             color_matched=None if slot_color is None else slot_color is block.color,
         )
-
-    def _sync_holding(self) -> None:
-        """按吸附时记录的相对关系，把持有方块位姿同步到当前吸嘴尖（随法兰位姿推算）。
-
-        旧语义（weld 是 05 票）：方块直立随吸嘴尖走；参考点改为引擎解算的吸嘴尖
-        （get_pose 读弹簧滑块，含压缩/抬升后的实际位置，ADR 0018 判定数据源口径）。
-        同步结果镜像到引擎刚体，保证 snapshot/renderer 从引擎读到的位姿一致。
-        """
-        block = self.toolhead.holding
-        if block is None:
-            return
-        flange = self.toolhead.flange
-        tip_pose = self.physics.get_pose(SUCTION_BODY)
-        tip = (tip_pose.x, tip_pose.y, tip_pose.z)
-        delta_rz = flange.rz - self._grip_flange_rz
-        c, s = math.cos(delta_rz), math.sin(delta_rz)
-        ox, oy = self._grip_offset
-        bx = tip[0] + c * ox - s * oy
-        by = tip[1] + s * ox + c * oy
-        block.x, block.y = self.base_to_table(bx, by)
-        block.yaw = self.base_yaw_to_table(self._grip_block_yaw_base + delta_rz)
-        # 被吸方块底高 = 吸嘴尖 z − 边长（顶面贴吸嘴），镜像到引擎
-        block.z = tip[2] - block.edge
-        self._sync_block_to_engine(block)
 
     # ---------- 布局 ----------
 
@@ -467,7 +435,9 @@ class SimWorld:
         """
         rng = random.Random(seed)
         if self.toolhead.holding is not None:
-            # 随机化属于整体重摆：解除绑定后统一散摆
+            # 随机化属于整体重摆：先解除 weld 绑定，再统一散摆（被吸方块随动由引擎
+            # weld 承担，须先删约束否则重镜像会与 weld 对抗）
+            self.physics.unweld(SUCTION_BODY, self.block_body(self.toolhead.holding))
             self.toolhead.holding = None
         r = WORKBENCH_RANDOM_RADIUS * math.sqrt(rng.uniform(0.0, 1.0))
         theta = rng.uniform(-math.pi, math.pi)
@@ -501,7 +471,6 @@ class SimWorld:
         由引擎 3D 位姿投影得出（本方法先 refresh_block 从引擎投影回缓存），
         不新增 z/翻倒等字段——内部信息如需展示走 sim 自有面板内部通道。
         """
-        self._sync_holding()
         flange = self.toolhead.flange
         spring = self.toolhead.spring
         # 方块位姿从引擎投影（引擎是权威）：refresh 保证对外 x/y/yaw 与引擎一致
