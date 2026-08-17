@@ -13,10 +13,9 @@ weld 约束 + 接触查询）与常驻后台 tick 薄驱动 PhysicsTicker。
 """
 
 from simulator.physics.ticker import PhysicsTicker
-from simulator.physics.world import BLOCK_HALF_EDGE, ContactReport, PhysicsWorld
+from simulator.physics.world import ContactReport, PhysicsWorld
 
 __all__ = [
-    "BLOCK_HALF_EDGE",
     "ContactReport",
     "PhysicsTicker",
     "PhysicsWorld",
