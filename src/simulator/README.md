@@ -87,8 +87,6 @@ embodied-sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-
 | `--time-scale` | `1.0` | 运动墙钟加速因子（5 = 5 倍速） |
 | `--capture-fail` | 关 | 故障注入：`CAPTURE` 一律回 `FAILED` 不写图 |
 
-> 旧入口 `embodied-agent sim` 保留为薄转发并打印弃用提示（移除追踪 issue #453）。
-
 ## Web 面板操作
 
 - **观察窗**：鼠标拖拽旋转视角、滚轮缩放、右键平移（three.js OrbitControls）。
