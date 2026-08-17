@@ -8,8 +8,6 @@ import pytest
 from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
 from simulator import (
     BLOCK_EDGE,
-    RELEASE_POS_JITTER,
-    RELEASE_YAW_JITTER,
     SUCTION_MAX_COMPRESSION,
     SUCTION_MIN_SEAL_COMPRESSION,
     SUCTION_REST_LENGTH,
@@ -23,7 +21,7 @@ from simulator import (
     default_world,
 )
 from simulator.mount import ToolheadMount
-from simulator.world import SUCTION_BODY
+from simulator.world import PLATE_BODY, SUCTION_BODY
 
 # 抓取时法兰高度：台面 z=0 + 方块边长 0.03 = 方块顶面；flange_z=0.07 时压缩量 = 0.03-(0.07-0.06) = 0.02 ≥ 密封量
 GRIP_Z = 0.07
@@ -320,10 +318,12 @@ def test_release_into_matching_slot() -> None:
     assert result.color_matched is True
     assert block.state is BlockState.IN_SLOT
     assert world.toolhead.holding is None
-    # 落点微扰有界
-    assert abs(result.x - cx) <= RELEASE_POS_JITTER + 1e-12
-    assert abs(result.y - cy) <= RELEASE_POS_JITTER + 1e-12
-    assert abs(result.yaw) <= RELEASE_YAW_JITTER + 1e-12
+    # 释放 = 引擎自由落体：方块落定在槽心（1e-4 容差，weld 姿态保持 + 垂直下落），
+    # 不再有旧人工落点微扰（引擎沉降是唯一差异源，见 devlog 票 05）
+    assert result.x == pytest.approx(cx, abs=1e-4)
+    assert result.y == pytest.approx(cy, abs=1e-4)
+    assert result.yaw == pytest.approx(0.0, abs=1e-3)
+    assert block.z == pytest.approx(world.tray.plate.thickness, abs=1e-3)
 
 
 def test_release_into_wrong_color_slot_allowed() -> None:
@@ -357,6 +357,72 @@ def test_release_without_holding_raises() -> None:
     world = default_world(seed=1)
     with pytest.raises(EmptyGripperError):
         world.release()
+
+
+# ---------- 被吸方块参与碰撞（issue #444 票 05：weld 约束 + 引擎碰撞物理） ----------
+
+
+def test_carry_contacts_plate_then_release_rests_on_plate() -> None:
+    """搬运到板上空 → 下降使块底触板面（板面提供支撑，被挡不陷入）→ 释放后停在板面。
+
+    块底 z≈Plate.thickness=0.006（引擎接触支撑，不穿透板内）；落点为板上非槽位，
+    state=ON_TABLE、slot_color=None。直接验证「放置时块底触板即停、RELEASE 后落板面」。
+    """
+    world = default_world(seed=1)
+    block = world.blocks[0]
+    _grip_block(world, block)
+    # 板上非槽位（工作台局部系，落在板面范围内且不在任一槽口）
+    tx, ty = 0.2, 0.08
+    assert world.tray.slot_at(tx, ty) is None
+    bx, by = world.table_to_base(tx, ty)
+    world.move_flange(_down_pose(bx, by, 0.2))  # 悬停板上
+    world.move_flange(_down_pose(bx, by, GRIP_Z))  # 垂直下降：块底触板面被挡
+    result = world.release()
+    assert result.slot_color is None
+    assert block.state is BlockState.ON_TABLE
+    assert block.z == pytest.approx(world.tray.plate.thickness, abs=1e-3)  # 不陷入板内
+
+
+def test_release_free_fall_lands_without_penetration() -> None:
+    """释放 = 删 weld 自由落体：块底悬在 ~2cm 高处松手，落台面静止且不穿透（z≈0，非负）。"""
+    world = default_world(seed=1)
+    block = world.blocks[0]
+    _grip_block(world, block)
+    bx, by = world.table_to_base(block.x, block.y)
+    # 抬升到块底离台面 ~2cm（弹簧平衡压缩使 offset≈0.09：法兰 z=0.02+0.09=0.11）
+    world.move_flange(_down_pose(bx, by, 0.11))
+    assert 0.015 <= block.z <= 0.025, f"块底应悬在 ~2cm，实测 {block.z:.4f}"
+    result = world.release()
+    assert result.slot_color is None
+    assert block.z == pytest.approx(TABLE_SURFACE_Z, abs=1e-3)
+    assert block.z >= -1e-4  # 不穿透台面
+    assert block.state is BlockState.ON_TABLE
+
+
+def test_carrying_block_into_plate_is_physically_blocked() -> None:
+    """被吸方块搬运途中撞板：碰撞物理存在——块被板挡住/推动板，但绝不会穿过板到另一侧。
+
+    低高度横向搬运（块底与板面高度重叠）到板区深处：若引擎无碰撞，块会自由穿过板
+    悬在板区上方；实际块被板物理阻挡（块右缘不越过板右缘，且板被推移 = 碰撞力传导）。
+    """
+    world = default_world(seed=1)
+    block = world.blocks[0]
+    _grip_block(world, block)
+    bx, by = world.table_to_base(block.x, block.y)
+    world.move_flange(_down_pose(bx, by, 0.091))  # 低搬运高度：块底 ≈0.004，与板侧重叠
+    plate0 = world.physics.get_pose(PLATE_BODY)
+    plate_left = world.table_to_base(world.tray.x - world.tray.plate.half_x, 0.0)[0]
+    # 目标 = 板左缘 + 0.10：位于板区深处（无碰撞时块会悬在板区中央）
+    world.move_flange(_down_pose(plate_left + 0.10, by, 0.091))
+    world.step(300)
+    pb = world.block_pose(block)
+    pp = world.physics.get_pose(PLATE_BODY)
+    # 碰撞发生了：板被推动（碰撞力经块传导到板）
+    assert abs(pp.x - plate0.x) > 1e-3, "被吸方块撞板应推动板（碰撞物理），实测板未动"
+    # 块未穿越板到另一侧（块右缘不越过板右缘）
+    assert pb.x + block.edge / 2.0 <= pp.x + world.tray.plate.half_x + 1e-3
+    # 块未掉进台面之下
+    assert block.z >= -1e-3
 
 
 # ---------- 随机布局 ----------
