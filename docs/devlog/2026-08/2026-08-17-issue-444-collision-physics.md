@@ -107,3 +107,97 @@ issue #444 要求方块/吸盘/板子之间补充碰撞体积。grilling 结论�
   行为（已写进 docstring）；tick 默认关闭，03 票接管连续演进时再定并发策略。
 - weld 软约束在跨体传力（如吸取拖拽）时的 compliance 精度，需在 05 票按吸取场景实测取舍。
 - 下一步为票 03：实体 3D 化 + Plate 实体升格 + snapshot/renderer 适配。
+
+---
+
+## 票 03：实体 3D 化 + Plate 实体升格 + snapshot/renderer 适配
+
+**施工日期**：2026-08-17
+
+### 修改文件
+
+- `src/simulator/physics/world.py`：并发策略定稿（内部一把 threading.Lock 串行化 step 与
+  set_pose/set_velocity/weld/unweld 及 get_pose/contacts/sim_time 读操作）；删除过渡常量
+  `BLOCK_HALF_EDGE`（实体尺寸单一来源在 entities.py，主会话 code-review 票 02 发现必办）
+- `src/simulator/physics/ticker.py`：墙钟对齐改 accumulator 累积余数方案（主会话 code-review
+  发现必办：`round(1/(hz*dt))` 在 hz=200/dt=0.002 时退化为 80% 速率）；单次累积上限防卡顿追赶
+- `src/simulator/physics/__init__.py`：去掉 `BLOCK_HALF_EDGE` 导出
+- `src/simulator/entities.py`：新增一等实体 `Plate`（297×210×6mm，`PLATE_HALF_X/Y/THICKNESS`
+  常量单一数据源，原渲染层 TRAY_BOARD_* 退役）；`Tray` 持有 `plate`；`Block` 新增 `z`（底高）
+  字段
+- `src/simulator/world.py`：SimWorld 持有 PhysicsWorld（构造时建引擎场景：z=0 台面 +
+  plate 刚体 + 每方块一刚体）；新增引擎视图读写路径（`block_pose`/`refresh_block`/
+  `_sync_block_to_engine`/`_sync_plate_to_engine`/`set_block_pose`/`sync_entities_to_engine`/
+  `step(n)`/`ticker`）；grip/release/`_sync_holding` 旧解析语义保持并把位姿镜像到引擎；
+  `randomize_layout` 改引擎内 3D 不重叠（XY 拒绝采样 + 沉降 RANDOMIZE_SETTLE_STEPS）；
+  `snapshot` 从引擎投影方块对外 x/y/yaw（字段一字不改）
+- `src/simulator/renderer.py`：托盘板尺寸改读实体 Plate（渲染层常量退役）；方块从引擎读
+  3D 位姿（新增 `_box_faces_3d` 任意旋转面片），去掉 GRIPPED 弹簧特判与 z=0 硬编码——
+  「落槽方块画在 z=0」粗糙点由引擎位姿自然消解
+- `src/simulator/web/app.py`：move_block 改走 `world.set_block_pose`；move_tray/move_workbench/
+  reset 后 `sync_entities_to_engine()`
+- `src/simulator/runner.py`：启动时 start 常驻物理 tick（`_TICK_HZ=200`），finally 里 stop
+- `src/simulator/__init__.py`：导出 Plate 与 PLATE_* 常量
+- `tests_simulator/test_world_model.py`：新增 4 个测试（落台面/板面 z、放歪翻倒、快照 schema
+  对比、散摆 3D 不重叠）；`test_grip_containment_uses_block_yaw` 改用 `set_block_pose` 写引擎
+- `tests_simulator/test_renderer.py`：新增落槽方块渲染板面高度测试；`test_empty_scene` 改用
+  `set_block_pose`（引擎写路径）
+- `tests_simulator/test_e2e_assembly.py`：`TRAY_BOARD_THICKNESS`（已退役）改引 `PLATE_THICKNESS`
+- `src/simulator/AGENTS.md`：实体/Plate/snapshot/renderer/physics 并发小节同步
+
+### 实体-引擎视图设计取舍
+
+- **引擎 = 位姿唯一权威**：SimWorld 持有 PhysicsWorld；实体缓存的 x/y/yaw/z（工作台局部系 +
+  底高）由引擎 3D 位姿投影得出。写入路径（裁判拖拽/release/randomize/吸附跟随）统一镜像到
+  引擎 `set_pose`；读取路径（snapshot/renderer/grip 判定）从引擎投影回读（`refresh_block`）。
+  `Block.z` = 底高（方块底面所在水平面）：台面 0、板面 0.006，翻倒时取最低角点 z。
+- **grip/release 旧语义保持**（04/05 票接管）：吸附判定仍用解析弹簧，`_sync_holding`/release
+  算出的方块位姿同步镜像到引擎——引擎与实体缓存一致，snapshot/renderer 从引擎读到同一位置。
+  旧解析弹簧与引擎位姿的矛盾（如 live ticker 下被吸方块无 weld 会微下落）写入遗留问题。
+- **工作台变换联动**：工作台 x/y/yaw 变化会改「工作台局部系 ↔ 基系」变换，方块/板的基系位姿
+  须重镜像——web 的 move_workbench/move_tray/reset 均调 `sync_entities_to_engine()`。
+- **ticker 不随 default_world 自动启动**：仅 runner（run_sim）启动，保证同种子布局可复现的
+  `==` 快照断言不受后台线程时序干扰；测试用 `world.step(n)` 同步驱动。
+
+### 快照对外字段 diff 核对
+
+- `snapshot()` 顶层键 `base_origin/workbench/toolhead/blocks/tray/task_cards`、各节键、
+  方块/槽/任务卡条目键与值类型**一字未改**（web 面板协议红线）。新增内部信息（z、翻倒姿态）
+  只走实体/引擎读，不进对外字段。`test_snapshot_external_schema_unchanged` 结构对比测试守护，
+  任何对外字段增删改都会红。
+
+### 常量双源收口方式
+
+- `physics/world.py` 的 `BLOCK_HALF_EDGE=0.015`（从 BLOCK_EDGE 复制）删除；方块半边长由
+  SimWorld 建模时从 `block.edge`（BLOCK_EDGE 单一来源）传入引擎。
+- 托盘板尺寸从 `renderer.py` 的 `TRAY_BOARD_HALF_X/HALF_Y/THICKNESS` 下沉为 `entities.Plate`
+  常量，renderer 读实体、常量退役；`test_e2e_assembly` 改引 `PLATE_THICKNESS`。
+
+### 并发策略
+
+- PhysicsWorld 一把 threading.Lock 包住 tick 步进（step）与 set_pose/set_velocity/weld/unweld
+  及 get_pose/contacts/sim_time 读操作（避免撕裂读），不过度设计；后台 PhysicsTicker 与 asyncio
+  调用方线程并发安全。Ticker 改 accumulator：按实际墙钟累积仿真时长，每周期推进
+  floor(累积/dt) 步并保留余数，平均仿真速率恒等于请求 Hz。
+
+### 测试结果
+
+- `uv run pytest tests_simulator/ -v`：**106 passed**（6.31s；16 条 fastapi/starlette
+  testclient 弃用警告，与本次改动无关）。含票 02 的 13 个物理测试与新增 5 个票 03 测试：
+  - `test_block_z_rests_on_table_and_plate`：落台面 block.z≈0、落板面 z≈0.006
+  - `test_tilted_block_falls_over_and_snapshot_reflects`：放歪 → 翻倒躺平（up[2]≈0）+ 快照反映
+  - `test_snapshot_external_schema_unchanged`：对外 JSON 结构 diff 为空
+  - `test_randomize_layout_blocks_rest_non_overlapping`：散摆 3D 不重叠、z≈0
+  - `test_block_in_slot_renders_on_plate_surface`：落槽方块渲染在板面（顶面 z=0.036）
+- `uv run ruff check src/ tests/ tests_simulator/`：**All checks passed!**
+- `uv run ruff format --check src/ tests/ tests_simulator/`：329 files already formatted
+
+### 遗留问题 / 下一步
+
+- **旧语义 grip + live ticker 的矛盾**：grip 保持解析跟随（`_sync_holding` 镜像到引擎），但被吸
+  方块在引擎内无 weld，live ticker 运行时两次镜像之间方块会微下落（测试均为无 ticker 同步驱动，
+  不受影响）。04/05 票吸取 = weld 约束接管后消解。
+- 托盘板为动态刚体（0.374kg）：方块砸板可推动板（物理真实），后续票如需板固定再权衡。
+- 裁判拖拽方块落点底高只按「板面范围 / 台面」二分（`_rest_z_for_xy`），未落槽但落在板上的
+  情况与真实物理存在细微差异，属旧语义范围，05+ 票引擎化放置后自然收敛。
+- 下一步为票 04：工具头与弹簧引擎化（move_flange 驱动）。
