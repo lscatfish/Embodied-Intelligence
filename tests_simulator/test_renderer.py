@@ -65,18 +65,18 @@ def test_render_jpeg_rejects_seed_and_rng_together() -> None:
 
 
 def test_pinhole_projection_matches_hand_calculation() -> None:
-    """俯视正对：法兰朝下 (0,1,0,0)、相机系=法兰系 → 基系 (dx,dy,dz) 映射相机系 (dx,-dy,-dz)。
+    """俯视正对：法兰朝下 (0,1,0,0)、默认安装偏移 dx=0.10（占位值，ADR 0018）。
 
-    红块在工作台局部 (-0.20, -0.10)，工作台 (-0.502, -0.018) yaw=0 → 基系 (-0.702, -0.118)；
-    相机光心 = 法兰位置 (-0.502, -0.018, 0.588)（默认安装偏移为 0）。
-    红块顶面中心 (-0.702, -0.118, 0.03) → 相机系 (-0.2, 0.1, 0.558)
-    → u = 640 - fx·0.2/0.558，v = 480 + fx·0.1/0.558。
+    相机光心 = 法兰位置 + R_flange·(0.10, 0, 0) = (-0.402, -0.018, 0.588)；
+    红块顶面中心 (-0.702, -0.118, 0.03) 相对光心 (-0.3, -0.1, -0.558)，
+    相机系 (dx, -dy, -dz) = (-0.3, 0.1, 0.558)
+    → u = 640 - fx·0.3/0.558，v = 480 + fx·0.1/0.558。
     """
     world = default_world()
     camera = VirtualCamera()
     view = camera.view_from_toolhead(world.toolhead)
     u, v = camera.project(view, (-0.702, -0.118, 0.03))
-    assert u == pytest.approx(CAMERA_WIDTH / 2 - EXPECTED_FX * 0.2 / 0.558, abs=1e-9)
+    assert u == pytest.approx(CAMERA_WIDTH / 2 - EXPECTED_FX * 0.3 / 0.558, abs=1e-9)
     assert v == pytest.approx(CAMERA_HEIGHT / 2 + EXPECTED_FX * 0.1 / 0.558, abs=1e-9)
     # 渲染图上该像素应为红块顶面色（JPEG+噪声容忍度）
     image = _decode(PinholeRenderer(seed=3).render_jpeg(world))
@@ -88,17 +88,40 @@ def test_pinhole_projection_matches_hand_calculation() -> None:
 
 
 def test_camera_mount_offset_shifts_optical_center() -> None:
-    """相机安装偏移（法兰局部 XY）参与光心解算：法兰朝下 yaw=0 时偏移量即基系偏移。"""
+    """相机安装偏移（法兰局部系 dx/dy/dz）参与光心解算：位置偏移不含倾角。
+
+    法兰朝下 yaw=0 时 R_flange=diag(1,-1,-1)：局部 (0.05, -0.02, 0.04) →
+    基系 (0.05, 0.02, -0.04)（dz 为正 = 相机朝台面方向低 4cm）。
+    """
     world = default_world()
-    world.toolhead.camera_to_suction_dx = 0.05
-    world.toolhead.camera_to_suction_dy = -0.02
+    world.toolhead.camera_dx = 0.05
+    world.toolhead.camera_dy = -0.02
+    world.toolhead.camera_dz = 0.04
     camera = VirtualCamera()
     view = camera.view_from_toolhead(world.toolhead)
     flange = world.toolhead.flange
-    assert view.center == pytest.approx((flange.x + 0.05, flange.y + 0.02, flange.z), abs=1e-12)
+    assert view.center == pytest.approx((flange.x + 0.05, flange.y + 0.02, flange.z - 0.04), abs=1e-12)
     # 光轴正下方一点投影在图像中心
     u, v = camera.project(view, (view.center[0], view.center[1], 0.0))
     assert (u, v) == pytest.approx((CAMERA_WIDTH / 2, CAMERA_HEIGHT / 2), abs=1e-9)
+
+
+def test_camera_tilt_rotates_optical_axis() -> None:
+    """光轴倾角 ry=θ：相机系 = 法兰系 ∘ R_y(θ)，法兰朝下时轴向基系 +X 倾。
+
+    手算：R_y(θ)·(0,0,1) = (sinθ, 0, cosθ)，再经 R_flange=diag(1,-1,-1)
+    → 基系轴 = (sinθ, 0, -cosθ)。轴线上任意点应投影到图像中心。
+    """
+    theta = 0.1
+    world = default_world()
+    world.toolhead.camera_ry = theta
+    camera = VirtualCamera()
+    view = camera.view_from_toolhead(world.toolhead)
+    axis = (math.sin(theta), 0.0, -math.cos(theta))
+    for t in (0.1, 0.3):
+        point = tuple(view.center[i] + axis[i] * t for i in range(3))
+        u, v = camera.project(view, point)
+        assert (u, v) == pytest.approx((CAMERA_WIDTH / 2, CAMERA_HEIGHT / 2), abs=1e-9)
 
 
 # ---------- HSV 色相 sanity ----------

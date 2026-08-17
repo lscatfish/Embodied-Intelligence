@@ -28,11 +28,10 @@ from simulator.errors import (
     SimulatorError,
     WorkRadiusExceededError,
 )
+from simulator.spring import SUCTION_TIP_RADIUS
 
 # AUBO-i5 工作半径（米）：法兰目标位姿到基座原点的距离上限
 WORK_RADIUS = 0.8865
-# 吸附判定半径（米）：方块中心到吸盘中心（法兰 XY 投影）的距离阈值
-GRIP_RADIUS = 0.01
 # 工作台面高度（基坐标系 z，米）：工作台位姿只有平面分量，台面即 z=0 平面
 TABLE_SURFACE_Z = 0.0
 # 放下落点微扰幅度：位置 ±0.0005m，朝向 ±0.5°
@@ -83,8 +82,8 @@ class SimWorld:
         self.tray = tray
         self.task_cards = task_cards
         self._rng = random.Random(seed)
-        # 吸附绑定时的相对关系（基坐标系）：方块中心相对吸盘中心的偏移、
-        # 吸附瞬间的法兰 rz 与方块基系 yaw，用于"方块随法兰走"的位姿推算
+        # 吸附绑定时的相对关系（基坐标系）：方块中心相对吸嘴尖（无压缩）的偏移、
+        # 吸附瞬间的法兰 rz 与方块基系 yaw，用于"方块随吸嘴尖走"的位姿推算
         self._grip_offset: tuple[float, float] = (0.0, 0.0)
         self._grip_flange_rz: float = 0.0
         self._grip_block_yaw_base: float = 0.0
@@ -123,36 +122,58 @@ class SimWorld:
         self.toolhead.flange = pose
         self._sync_holding()
 
-    def grip(self, radius: float = GRIP_RADIUS) -> Block | None:
-        """吸取：吸盘中心（法兰 XY 投影）radius 内最近的台面上方块，且弹簧压缩量
-        达到最小密封量时吸附绑定（方块随法兰走）。
+    def grip(self) -> Block | None:
+        """吸取：吸嘴投影圆（半径 SUCTION_TIP_RADIUS）完全落入某台面上方块顶面
+        （方块局部系判定，含方块 yaw），且弹簧压缩量达到最小密封量时吸附绑定
+        （方块随吸嘴尖走，ADR 0018）。
 
-        未吸到（无方块在阈值内 / 密封不足）返回 None——这是正常业务结果，不报错。
-        法兰压得过低导致弹簧压缩超限时，由弹簧模型抛 SpringOverCompressionError。
+        判定参考点是接触解算后的吸嘴尖（吸盘带安装倾角时 ≠ 法兰 XY 投影）。
+        未吸到（投影圆未完全落入任何方块 / 密封不足）返回 None——正常业务结果，
+        不报错。法兰压得过低导致弹簧压缩超限时，由弹簧模型抛
+        SpringOverCompressionError（仅对粗筛通过的近旁候选解算，同旧语义）。
         已持有方块时重复吸取抛 GripperBusyError。
         """
         if self.toolhead.holding is not None:
             raise GripperBusyError("吸盘已持有方块，不能重复吸取")
         flange = self.toolhead.flange
+        spring = self.toolhead.spring
+        tip_rest = spring.tip_rest(flange)
+        axis = spring.axis_base(flange)
+        # 压缩回缩的 XY 漂移上限（粗筛余量）：max_compression 沿倾斜轴的水平分量
+        max_drift = spring.max_compression * math.hypot(axis[0], axis[1])
         best: Block | None = None
-        best_distance = radius
+        best_distance = math.inf
         best_base: tuple[float, float] = (0.0, 0.0)
         for block in self.blocks:
             if block.state is not BlockState.ON_TABLE:
                 continue
             bx, by = self.table_to_base(block.x, block.y)
-            distance = math.hypot(bx - flange.x, by - flange.y)
-            if distance <= best_distance:
+            yaw_base = self.table_yaw_to_base(block.yaw)
+            c, s = math.cos(yaw_base), math.sin(yaw_base)
+            # 粗筛：无压缩尖在块系下超出"半宽 + 漂移 + 圆半径"则接触尖也不可能落入
+            rx, ry = tip_rest[0] - bx, tip_rest[1] - by
+            coarse = block.edge / 2.0 + max_drift + SUCTION_TIP_RADIUS
+            if abs(c * rx + s * ry) > coarse or abs(-s * rx + c * ry) > coarse:
+                continue
+            # 接触面 = 方块顶面（台面 z=0 + 方块边长）；压缩超限在此抛 SpringOverCompressionError
+            contact = spring.contact(flange, TABLE_SURFACE_Z + block.edge)
+            # 精判：接触尖投影圆完全落入方块顶面（块局部系）
+            dx, dy = contact.tip[0] - bx, contact.tip[1] - by
+            half = block.edge / 2.0 - SUCTION_TIP_RADIUS
+            if abs(c * dx + s * dy) > half or abs(-s * dx + c * dy) > half:
+                continue
+            distance = math.hypot(dx, dy)
+            if distance < best_distance:
                 best, best_distance, best_base = block, distance, (bx, by)
         if best is None:
             return None
-        # 接触面 = 方块顶面（台面 z=0 + 方块边长）
-        contact = self.toolhead.spring.contact(flange.z, TABLE_SURFACE_Z + best.edge)
-        if not self.toolhead.spring.is_sealed(contact.compression):
+        contact = spring.contact(flange, TABLE_SURFACE_Z + best.edge)
+        if not spring.is_sealed(contact.compression):
             return None
         self.toolhead.holding = best
         best.state = BlockState.GRIPPED
-        self._grip_offset = (best_base[0] - flange.x, best_base[1] - flange.y)
+        # 跟随偏移相对无压缩吸嘴尖记录（吸盘抬起后弹簧回弹，尖移到该处，方块随之）
+        self._grip_offset = (best_base[0] - tip_rest[0], best_base[1] - tip_rest[1])
         self._grip_flange_rz = flange.rz
         self._grip_block_yaw_base = self.table_yaw_to_base(best.yaw)
         self._sync_holding()
@@ -184,16 +205,17 @@ class SimWorld:
         )
 
     def _sync_holding(self) -> None:
-        """按吸附时记录的相对关系，把持有方块位姿同步到当前法兰位姿。"""
+        """按吸附时记录的相对关系，把持有方块位姿同步到当前吸嘴尖（随法兰位姿推算）。"""
         block = self.toolhead.holding
         if block is None:
             return
         flange = self.toolhead.flange
+        tip = self.toolhead.spring.tip_rest(flange)
         delta_rz = flange.rz - self._grip_flange_rz
         c, s = math.cos(delta_rz), math.sin(delta_rz)
         ox, oy = self._grip_offset
-        bx = flange.x + c * ox - s * oy
-        by = flange.y + s * ox + c * oy
+        bx = tip[0] + c * ox - s * oy
+        by = tip[1] + s * ox + c * oy
         block.x, block.y = self.base_to_table(bx, by)
         block.yaw = self.base_yaw_to_table(self._grip_block_yaw_base + delta_rz)
 
@@ -252,8 +274,23 @@ class SimWorld:
                     "qy": flange.qy,
                     "qz": flange.qz,
                 },
-                "camera_to_suction_dx": self.toolhead.camera_to_suction_dx,
-                "camera_to_suction_dy": self.toolhead.camera_to_suction_dy,
+                # 相机安装参数（法兰局部系：位置偏移米 + 光轴倾角弧度，ADR 0018）
+                "camera": {
+                    "dx": self.toolhead.camera_dx,
+                    "dy": self.toolhead.camera_dy,
+                    "dz": self.toolhead.camera_dz,
+                    "rx": self.toolhead.camera_rx,
+                    "ry": self.toolhead.camera_ry,
+                },
+                # 吸盘安装几何（法兰局部系）：安装点、单位轴向量、静止长度、唇边半径、
+                # 竖直行程（法兰朝下时无压缩尖低于法兰的距离，供面板画被吸方块高度）
+                "suction": {
+                    "mount": list(self.toolhead.spring.mount_point_local()),
+                    "axis": list(self.toolhead.spring.axis_local()),
+                    "rest_length": self.toolhead.spring.rest_length,
+                    "tip_radius": SUCTION_TIP_RADIUS,
+                    "reach": self.toolhead.spring.mount_drop + self.toolhead.spring.rest_length,
+                },
                 "holding": (self.toolhead.holding.color.value if self.toolhead.holding is not None else None),
                 "light_on": self.toolhead.light_on,
             },

@@ -23,7 +23,6 @@ const TRAY_BOARD_THICKNESS = 0.006;
 const CARD_HALF_X = 0.06;
 const CARD_HALF_Y = 0.045;
 const CARD_Z = 0.001;
-const SUCTION_REST_LENGTH = 0.06; // 弹簧静止长度：法兰端面到吸嘴尖
 const SLOT_PATCH_HALF = 0.015;
 
 // 六色（renderer.py BLOCK_FACE_BGR 的 BGR → RGB）
@@ -178,27 +177,34 @@ function refreshCardTexture(slot) {
   );
 }
 
-// 工具头：法兰盘 + 吸盘柱 + 相机盒（组合体，随快照法兰位姿移动）
+// 工具头：法兰盘 + 吸盘柱 + 吸嘴 + 相机盒（组合体，随快照法兰位姿移动）
+// 方向约定（issue #456 / ADR 0018）：法兰朝下工作姿态 (0,1,0,0) 的旋转矩阵为
+// diag(1,-1,-1)，即法兰局部 +Z = 基系下方（工作方向）。吸盘柱/吸嘴画在局部 +Z 侧
+// （朝下）；相机盒按快照安装偏移 (dx,dy,dz) 摆放。吸盘安装几何（安装点/轴向量/
+// 静止长度/唇边半径）由服务端快照逐帧给出（snap.toolhead.suction），前端不重复解算。
 const toolheadGroup = new THREE.Group();
+const flangeDiscGeom = new THREE.CylinderGeometry(0.025, 0.025, 0.012, 24);
+flangeDiscGeom.rotateX(Math.PI / 2); // 圆柱轴 Y → 局部 Z
 const flangeDisc = new THREE.Mesh(
-  new THREE.CylinderGeometry(0.025, 0.025, 0.012, 24),
+  flangeDiscGeom,
   new THREE.MeshLambertMaterial({ color: FLANGE_COLOR })
 );
-flangeDisc.rotation.x = Math.PI / 2; // 圆柱轴 Y → 基系 Z
 toolheadGroup.add(flangeDisc);
+// 吸盘柱：单位长度几何（轴已烘焙到局部 +Z），每帧按快照轴向/长度缩放重摆
+const suctionColumnGeom = new THREE.CylinderGeometry(0.006, 0.006, 1, 12);
+suctionColumnGeom.rotateX(Math.PI / 2);
 const suctionColumn = new THREE.Mesh(
-  new THREE.CylinderGeometry(0.006, 0.006, SUCTION_REST_LENGTH, 12),
+  suctionColumnGeom,
   new THREE.MeshLambertMaterial({ color: SUCTION_COLOR })
 );
-suctionColumn.rotation.x = Math.PI / 2;
-suctionColumn.position.z = -SUCTION_REST_LENGTH / 2; // 吸盘柱朝法兰 -Z（朝下）
 toolheadGroup.add(suctionColumn);
+// 吸嘴：单位半径圆盘（轴烘焙到局部 +Z），半径按快照 tip_radius 缩放
+const suctionTipGeom = new THREE.CylinderGeometry(1, 1, 0.006, 16);
+suctionTipGeom.rotateX(Math.PI / 2);
 const suctionTip = new THREE.Mesh(
-  new THREE.CylinderGeometry(0.009, 0.009, 0.006, 12),
+  suctionTipGeom,
   new THREE.MeshLambertMaterial({ color: SUCTION_COLOR })
 );
-suctionTip.rotation.x = Math.PI / 2;
-suctionTip.position.z = -SUCTION_REST_LENGTH;
 toolheadGroup.add(suctionTip);
 const cameraBox = new THREE.Mesh(
   new THREE.BoxGeometry(0.03, 0.02, 0.025),
@@ -275,8 +281,8 @@ function applySnapshot(snap) {
     const mesh = blockMeshes[block.color];
     let zCenter = BLOCK_EDGE / 2;
     if (block.state === "gripped") {
-      // 被吸方块粘吸盘上：顶面 = 吸嘴尖高度（复用弹簧模型解算）
-      const tipZ = Math.max(flange.z - SUCTION_REST_LENGTH, BLOCK_EDGE);
+      // 被吸方块粘吸盘上：顶面 ≈ 无压缩吸嘴尖高度（竖直行程 reach 来自快照）
+      const tipZ = Math.max(flange.z - snap.toolhead.suction.reach, BLOCK_EDGE);
       zCenter = tipZ - BLOCK_EDGE / 2;
     }
     mesh.position.set(bx, by, zCenter);
@@ -286,7 +292,25 @@ function applySnapshot(snap) {
   // 工具头位姿
   toolheadGroup.position.set(flange.x, flange.y, flange.z);
   toolheadGroup.quaternion.set(flange.qx, flange.qy, flange.qz, flange.qw);
-  cameraBox.position.set(snap.toolhead.camera_to_suction_dx, snap.toolhead.camera_to_suction_dy, 0.01);
+
+  // 吸盘：按快照安装几何（法兰局部系）摆放——安装点 + 单位轴 × 长度
+  const suction = snap.toolhead.suction;
+  const axis = new THREE.Vector3(suction.axis[0], suction.axis[1], suction.axis[2]);
+  const mount = new THREE.Vector3(suction.mount[0], suction.mount[1], suction.mount[2]);
+  const axisQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), axis);
+  suctionColumn.quaternion.copy(axisQuat);
+  suctionColumn.scale.set(1, 1, suction.rest_length);
+  suctionColumn.position.copy(mount).addScaledVector(axis, suction.rest_length / 2);
+  suctionTip.quaternion.copy(axisQuat);
+  suctionTip.scale.set(suction.tip_radius, suction.tip_radius, 1);
+  suctionTip.position.copy(mount).addScaledVector(axis, suction.rest_length);
+
+  // 相机盒：安装偏移位置 + 光轴倾角（RPY Z-Y-X 序 yaw=0 → q = qy⊗qx）
+  const cam = snap.toolhead.camera;
+  cameraBox.position.set(cam.dx, cam.dy, cam.dz);
+  cameraBox.quaternion
+    .setFromAxisAngle(new THREE.Vector3(0, 1, 0), cam.ry)
+    .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), cam.rx));
 
   // 状态栏
   const [rx, ry, rz] = quaternionToRpyDeg(flange.qw, flange.qx, flange.qy, flange.qz);

@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from robot_protocol.pose import RobotPose
+from simulator.mount import CAMERA_DX_DEFAULT
 from simulator.spring import SuctionSpring
 
 # 方块边长（米）：30mm 彩色方块
@@ -130,20 +131,24 @@ class Workbench:
 
 @dataclass
 class ToolHead:
-    """工具头 = 法兰 + 弹簧吸盘 + 腕部相机（相机刚性绑定法兰）。
+    """工具头 = 法兰 + 弹簧吸盘 + 腕部相机（相机/吸盘均刚性固连法兰，ADR 0018）。
 
     - flange：法兰位姿（基坐标系），复用 RobotPose。
-    - camera_to_suction_dx/dy：相机光心相对吸盘中心的固定机械偏移（米），
-      吸盘中心即法兰中心的 XY 投影；偏移仅供视觉取像解算使用，吸附判定不看它。
-    - spring：吸盘弹簧模型（接触/密封解算）。
+    - camera_dx/dy/dz：相机光心相对法兰中心的位置偏移（法兰局部系，米）；
+      camera_rx/ry：光轴相对法兰局部 +Z 的小倾角（弧度）。偏移仅供视觉取像
+      解算使用，吸附判定不看它。dx 默认 0.10m 为占位值，待真机实测替换。
+    - spring：吸盘弹簧模型（接触/密封解算；安装下垂距离/倾角/静止长度在其中）。
     - holding：当前吸附的方块引用，未持有为 None。
     - light_on：腕部光源状态（robot_server 的 LIGHT_ON/LIGHT_OFF 写这里，
       供快照/面板读取）。
     """
 
     flange: RobotPose = field(default_factory=RobotPose)
-    camera_to_suction_dx: float = 0.0
-    camera_to_suction_dy: float = 0.0
+    camera_dx: float = CAMERA_DX_DEFAULT
+    camera_dy: float = 0.0
+    camera_dz: float = 0.0
+    camera_rx: float = 0.0
+    camera_ry: float = 0.0
     spring: SuctionSpring = field(default_factory=SuctionSpring)
     holding: Block | None = None
     light_on: bool = False

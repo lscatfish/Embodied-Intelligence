@@ -65,14 +65,14 @@ def test_yaw_transform_roundtrip() -> None:
     assert world.table_to_base(0.1, 0.2) == pytest.approx((world.workbench.x + 0.1, world.workbench.y + 0.2))
 
 
-# ---------- 弹簧语义 ----------
+# ---------- 弹簧语义（位姿感知 + 安装几何，ADR 0018） ----------
 
 
 def test_spring_no_contact_when_flange_high() -> None:
     spring = SuctionSpring()
-    contact = spring.contact(flange_z=0.5, surface_z=0.03)
+    contact = spring.contact(_down_pose(0.1, -0.2, 0.5), surface_z=0.03)
     assert contact.compression == 0.0
-    assert contact.tip_z == pytest.approx(0.5 - SUCTION_REST_LENGTH)
+    assert contact.tip == pytest.approx((0.1, -0.2, 0.5 - SUCTION_REST_LENGTH), abs=1e-12)
     assert not spring.is_sealed(contact.compression)
 
 
@@ -81,12 +81,12 @@ def test_spring_min_seal_boundary() -> None:
     # 压缩量恰好 = 最小密封量：0.0 - (flange_z - 0.06) = 0.01 → flange_z = 0.05
     surface_z = 0.0
     flange_z = surface_z + SUCTION_REST_LENGTH - SUCTION_MIN_SEAL_COMPRESSION
-    contact = spring.contact(flange_z=flange_z, surface_z=surface_z)
+    contact = spring.contact(_down_pose(0.0, 0.0, flange_z), surface_z=surface_z)
     assert contact.compression == pytest.approx(SUCTION_MIN_SEAL_COMPRESSION)
-    assert contact.tip_z == pytest.approx(surface_z)
+    assert contact.tip[2] == pytest.approx(surface_z)
     assert spring.is_sealed(contact.compression)
     # 法兰再高 1mm：压缩量跌破最小密封量 → 不密封
-    contact_above = spring.contact(flange_z=flange_z + 0.001, surface_z=surface_z)
+    contact_above = spring.contact(_down_pose(0.0, 0.0, flange_z + 0.001), surface_z=surface_z)
     assert not spring.is_sealed(contact_above.compression)
 
 
@@ -94,21 +94,55 @@ def test_spring_max_compression_boundary() -> None:
     spring = SuctionSpring()
     # 压缩量恰好 = 最大压缩量：0.03 - (flange_z - 0.06) = 0.08 → flange_z = 0.01
     flange_z = 0.03 + SUCTION_REST_LENGTH - SUCTION_MAX_COMPRESSION
-    contact = spring.contact(flange_z=flange_z, surface_z=0.03)
+    contact = spring.contact(_down_pose(0.0, 0.0, flange_z), surface_z=0.03)
     assert contact.compression == pytest.approx(SUCTION_MAX_COMPRESSION)
     # 再低一点即超限 → 物理不可达抛异常
     with pytest.raises(SpringOverCompressionError):
-        spring.contact(flange_z=flange_z - 1e-6, surface_z=0.03)
+        spring.contact(_down_pose(0.0, 0.0, flange_z - 1e-6), surface_z=0.03)
 
 
-# ---------- 吸取 ----------
+def test_spring_mount_drop_lowers_tip() -> None:
+    """安装点下垂距离：吸嘴尖 = 法兰下方 mount_drop + rest_length（无倾角时）。"""
+    spring = SuctionSpring(mount_drop=0.02)
+    flange = _down_pose(0.3, 0.4, 0.5)
+    assert spring.tip_rest(flange) == pytest.approx((0.3, 0.4, 0.5 - 0.02 - SUCTION_REST_LENGTH), abs=1e-12)
+
+
+def test_spring_tilt_shifts_tip_xy_and_compression() -> None:
+    """轴向小倾角（绕法兰局部 X 转 sx）：法兰朝下姿态下轴偏向基系 +Y。
+
+    axis_local = Rz0·Ry0·Rx(sx)·(0,0,1) = (0, −sin sx, cos sx)；法兰朝下 R=diag(1,−1,−1)
+    → 基系轴 = (0, sin sx, −cos sx)。无接触尖 = 法兰 + 轴·L；接触时压缩沿轴解算：
+    δ = 穿透深度 / cos sx，吸嘴尖停在接触面上且 XY 随压缩回缩。
+    """
+    sx = 0.1
+    spring = SuctionSpring(tilt_sx=sx)
+    length = SUCTION_REST_LENGTH
+    flange = _down_pose(1.0, 2.0, length * math.cos(sx))
+    # 无穿透临界：尖正好落在台面 z=0，基系 +Y 偏 L·sin(sx)
+    tip = spring.tip_rest(flange)
+    assert tip == pytest.approx((1.0, 2.0 + length * math.sin(sx), 0.0), abs=1e-12)
+    # 法兰压低 0.01：δ = 0.01/cos(sx)，尖停在 z=0，XY = 法兰 + 轴_xy·(L−δ)
+    contact = spring.contact(_down_pose(1.0, 2.0, length * math.cos(sx) - 0.01), surface_z=0.0)
+    delta = 0.01 / math.cos(sx)
+    assert contact.compression == pytest.approx(delta, abs=1e-12)
+    assert contact.tip == pytest.approx((1.0, 2.0 + (length - delta) * math.sin(sx), 0.0), abs=1e-12)
+
+
+def test_spring_tilt_beyond_horizontal_rejected() -> None:
+    """倾角大到轴不再指向法兰工作方向（局部 +Z 分量 ≤ 0）：非法安装，构造即抛错。"""
+    with pytest.raises(ValueError, match="倾角"):
+        SuctionSpring(tilt_sx=math.pi / 2)
+
+
+# ---------- 吸取（吸附判定 = 吸嘴投影圆完全落入方块顶面，ADR 0018） ----------
 
 
 def test_grip_success_and_block_follows_flange() -> None:
     world = default_world(seed=1)
     block = world.blocks[0]
     bx, by = _block_base_xy(world, block)
-    # 故意带 5mm 偏移（在阈值半径 10mm 内），验证跟随旋转语义
+    # 故意带 5mm 偏移（投影圆半径 4.5mm：5+4.5=9.5 ≤ 块半宽 15，完全落入），验证跟随旋转语义
     world.move_flange(_down_pose(bx + 0.005, by, GRIP_Z))
     assert world.grip() is block
     assert block.state is BlockState.GRIPPED
@@ -118,6 +152,68 @@ def test_grip_success_and_block_follows_flange() -> None:
     nbx, nby = _block_base_xy(world, block)
     assert nbx == pytest.approx(bx + 0.1 + 0.005 - 0.005 * math.cos(0.3), abs=1e-9)
     assert nby == pytest.approx(by + 0.02 - 0.005 * math.sin(0.3), abs=1e-9)
+
+
+def test_grip_containment_boundary() -> None:
+    """投影圆口径的边界带：偏移 10.4mm 时圆仍在块内（10.4+4.5=14.9 ≤ 块半宽 15）可吸；
+    偏移 10.6mm 时圆探出块边（15.1>15）→ 拒吸。旧半径口径（10mm）下两者都是 miss。"""
+    world = default_world(seed=1)
+    block = world.blocks[0]
+    bx, by = _block_base_xy(world, block)
+    world.move_flange(_down_pose(bx + 0.0104, by, GRIP_Z))
+    assert world.grip() is block
+    world.release()
+
+    world2 = default_world(seed=1)
+    block2 = world2.blocks[0]
+    bx2, by2 = _block_base_xy(world2, block2)
+    world2.move_flange(_down_pose(bx2 + 0.0106, by2, GRIP_Z))
+    assert world2.grip() is None
+    assert block2.state is BlockState.ON_TABLE
+
+
+def test_grip_containment_uses_block_yaw() -> None:
+    """投影圆包含判定在方块局部系（含 yaw）：方块转 45° 后，沿基系 X 偏 14mm
+    （局部两轴各 14·cos45°≈9.9mm，9.9+4.5≤15 完全落入）可吸；偏 15mm
+    （局部各 ≈10.6mm，10.6+4.5>15 探出）拒吸。"""
+    world = default_world(seed=1)
+    block = world.blocks[0]
+    block.yaw = math.pi / 4
+    bx, by = _block_base_xy(world, block)
+    world.move_flange(_down_pose(bx + 0.014, by, GRIP_Z))
+    assert world.grip() is block
+
+    world2 = default_world(seed=1)
+    block2 = world2.blocks[0]
+    block2.yaw = math.pi / 4
+    bx2, by2 = _block_base_xy(world2, block2)
+    world2.move_flange(_down_pose(bx2 + 0.015, by2, GRIP_Z))
+    assert world2.grip() is None
+
+
+def test_grip_with_tilted_suction_uses_tip_position() -> None:
+    """吸盘带安装倾角时判定参考点是倾斜后的吸嘴尖（不再是法兰 XY 投影）。
+
+    tilt_sx=0.3、法兰朝下：基系轴 = (0, sin0.3, −cos0.3)；GRIP_Z 压缩
+    δ=0.02/cos0.3≈0.0209，接触解算后的吸嘴尖相对法兰 +Y 偏 (L−δ)·sin0.3≈11.6mm。
+    法兰正对方块 → 接触尖偏出 11.6mm，投影圆探出块边（11.6+4.5>15）→ 拒吸；
+    法兰 −Y 预偏无压缩尖偏移量 L·sin0.3≈17.7mm（接触尖落在块心附近）→ 吸附成功。
+    """
+    sx = 0.3
+    tip_shift = SUCTION_REST_LENGTH * math.sin(sx)
+    world = default_world(seed=1)
+    world.toolhead.spring = SuctionSpring(tilt_sx=sx)
+    block = world.blocks[0]
+    bx, by = _block_base_xy(world, block)
+    world.move_flange(_down_pose(bx, by, GRIP_Z))
+    assert world.grip() is None, "法兰正对时倾斜吸嘴尖已偏出方块顶面"
+
+    world2 = default_world(seed=1)
+    world2.toolhead.spring = SuctionSpring(tilt_sx=sx)
+    block2 = world2.blocks[0]
+    bx2, by2 = _block_base_xy(world2, block2)
+    world2.move_flange(_down_pose(bx2, by2 - tip_shift, GRIP_Z))
+    assert world2.grip() is block2
 
 
 def test_grip_miss_out_of_radius() -> None:
