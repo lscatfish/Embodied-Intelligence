@@ -24,6 +24,7 @@ from embodied_agent.robot.client import RobotClient
 from embodied_agent.vision.vm_client import VmClient
 from simulator.cli import main as sim_cli_main
 from simulator.layout import FLANGE_HOME_Z
+from simulator.mount import load_toolhead_mount
 from simulator.runner import SimEndpoints, run_sim
 from simulator.web import PANEL_DEFAULT_PORT
 
@@ -152,6 +153,8 @@ def test_sim_forwards_options(monkeypatch, tmp_path):
         "image_dir": str(tmp_path / "imgs"),
         "time_scale": 5.0,
         "capture_fail": True,
+        # 工具头安装参数（ADR 0018）：CLI 启动时从 simulator.yaml 加载（同 CWD 口径）
+        "mount": load_toolhead_mount(),
     }
     assert "127.0.0.1:18888" in result.output
     assert "ROBOT_HOST" in result.output and "VISION_HOST" in result.output

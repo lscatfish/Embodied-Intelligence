@@ -14,6 +14,7 @@ import logging
 
 import click
 
+from simulator.mount import load_toolhead_mount
 from simulator.runner import run_sim
 from simulator.settings import SimSettings
 from simulator.web import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT
@@ -50,6 +51,8 @@ def main(
     vision_port = vision_port if vision_port is not None else settings.vision_port
     panel_port = panel_port if panel_port is not None else PANEL_DEFAULT_PORT
     image_dir = image_dir if image_dir is not None else settings.image_dir
+    # 工具头安装参数（ADR 0018）：仓库根 simulator.yaml，缺失时取内置默认
+    mount = load_toolhead_mount()
 
     # 日志：TCP 服务走 stdlib logging（sim 无 JSONL/GUI 消费者，不引入 loguru）
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -60,6 +63,12 @@ def main(
     click.echo(f"  仿真视觉 TCP   : {probe_host}:{vision_port}（image_dir={image_dir}）")
     click.echo(f"  Web 面板       : http://{probe_host}:{panel_port}")
     click.echo("对接指引：.env 把 ROBOT_HOST / VISION_HOST 改为 127.0.0.1 即完成对接（端口同真机默认）。")
+    click.echo(
+        f"工具头安装参数：相机偏移 ({mount.camera_dx}, {mount.camera_dy}, {mount.camera_dz})m "
+        f"+ 倾角 ({mount.camera_rx}, {mount.camera_ry})rad；吸盘下垂 {mount.suction_mount_drop}m "
+        f"+ 倾角 ({mount.suction_tilt_sx}, {mount.suction_tilt_sy})rad + 静止长 {mount.suction_rest_length}m"
+        "（simulator.yaml，缺失为内置默认）"
+    )
 
     asyncio.run(
         run_sim(
@@ -71,6 +80,7 @@ def main(
             image_dir=image_dir,
             time_scale=time_scale,
             capture_fail=capture_fail,
+            mount=mount,
         )
     )
     click.echo("仿真三件套已退出。")

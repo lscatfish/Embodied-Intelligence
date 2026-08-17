@@ -27,6 +27,7 @@ from pathlib import Path
 import uvicorn
 
 from simulator.layout import default_world
+from simulator.mount import ToolheadMount
 from simulator.renderer import PinholeRenderer
 from simulator.robot_server import create_robot_server
 from simulator.settings import IMAGE_DIR_DEFAULT, ROBOT_PORT_DEFAULT, VISION_PORT_DEFAULT
@@ -68,16 +69,18 @@ async def run_sim(
     image_dir: str | Path = IMAGE_DIR_DEFAULT,
     time_scale: float = 1.0,
     capture_fail: bool = False,
+    mount: ToolheadMount | None = None,
     on_started: Callable[[SimEndpoints], None] | None = None,
 ) -> None:
     """拉起仿真三件套并运行到退出（Ctrl+C / 面板退出 / 任务取消）。
 
     全部件就绪（面板进入服务态）后回调 `on_started`（同步函数，常用于打印实际
     端口或打通测试等待点）；port=0 由系统分配端口，实际端口经 SimEndpoints 透出。
+    mount 为工具头安装参数（ADR 0018），默认取内置值。
 
     面板启动失败（如端口被占）原样抛出不兜底，且已拉起的部件照常清理。
     """
-    world = default_world(seed=seed)
+    world = default_world(seed=seed, mount=mount)
     # 渲染器噪声同种子确定性推进：同种子整套仿真逐字节可复现
     renderer = PinholeRenderer(seed=seed)
     robot_server = create_robot_server(world, host, robot_port, time_scale)

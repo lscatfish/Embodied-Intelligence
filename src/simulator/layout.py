@@ -17,7 +17,8 @@ from simulator.entities import (
     Tray,
     Workbench,
 )
-from simulator.spring import FLANGE_DOWN_QUATERNION
+from simulator.mount import ToolheadMount
+from simulator.spring import FLANGE_DOWN_QUATERNION, SuctionSpring
 from simulator.world import SimWorld
 
 # 工作台默认中心（基坐标系）：与示教器实测拍照位 XY 对齐
@@ -41,8 +42,13 @@ TRAY_DEFAULT_X = 0.18
 TRAY_DEFAULT_Y = 0.0
 
 
-def default_world(seed: int | None = None) -> SimWorld:
-    """构造默认布局的仿真世界。seed 为世界级微扰随机源（release 落点抖动）。"""
+def default_world(seed: int | None = None, mount: ToolheadMount | None = None) -> SimWorld:
+    """构造默认布局的仿真世界。seed 为世界级微扰随机源（release 落点抖动）。
+
+    mount 为工具头安装参数（ADR 0018，默认取内置值：相机 dx=0.10 占位）；
+    相机五参数进 ToolHead，吸盘下垂距离/倾角/静止长度进弹簧模型。
+    """
+    mount = mount or ToolheadMount()
     workbench = Workbench(x=WORKBENCH_DEFAULT_X, y=WORKBENCH_DEFAULT_Y, yaw=0.0)
     toolhead = ToolHead(
         flange=RobotPose(
@@ -53,7 +59,18 @@ def default_world(seed: int | None = None) -> SimWorld:
             qx=FLANGE_DOWN_QUATERNION[1],
             qy=FLANGE_DOWN_QUATERNION[2],
             qz=FLANGE_DOWN_QUATERNION[3],
-        )
+        ),
+        camera_dx=mount.camera_dx,
+        camera_dy=mount.camera_dy,
+        camera_dz=mount.camera_dz,
+        camera_rx=mount.camera_rx,
+        camera_ry=mount.camera_ry,
+        spring=SuctionSpring(
+            rest_length=mount.suction_rest_length,
+            mount_drop=mount.suction_mount_drop,
+            tilt_sx=mount.suction_tilt_sx,
+            tilt_sy=mount.suction_tilt_sy,
+        ),
     )
     blocks = [Block(color=color, x=x, y=y, yaw=yaw) for color, x, y, yaw in _DEFAULT_BLOCKS]
     tray = Tray(x=TRAY_DEFAULT_X, y=TRAY_DEFAULT_Y, yaw=0.0)

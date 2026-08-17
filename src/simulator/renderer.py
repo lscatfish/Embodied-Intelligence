@@ -264,8 +264,8 @@ class PinholeRenderer(SceneRenderer):
             half = block.edge / 2.0
             if block.state is BlockState.GRIPPED:
                 # 被吸起的方块随法兰走：顶面 = 弹簧吸嘴尖高度（复用弹簧模型解算）
-                contact = world.toolhead.spring.contact(world.toolhead.flange.z, TABLE_SURFACE_Z + block.edge)
-                z1 = contact.tip_z
+                contact = world.toolhead.spring.contact(world.toolhead.flange, TABLE_SURFACE_Z + block.edge)
+                z1 = contact.tip[2]
                 z0 = z1 - block.edge
             else:
                 z0, z1 = TABLE_SURFACE_Z, TABLE_SURFACE_Z + block.edge
