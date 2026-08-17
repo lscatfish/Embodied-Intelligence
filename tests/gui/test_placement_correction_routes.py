@@ -23,7 +23,7 @@ from embodied_agent.config import AppConfig
 from embodied_agent.gui.api.placement_correction import create_placement_correction_router
 from embodied_agent.motion.configuration import MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
-from embodied_agent.robot.pose import PickTarget
+from embodied_agent.robot.placement_math import PickTarget
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.opencv.homography import HomographyModel
 from embodied_agent.vision.service import VisionSelectionResult

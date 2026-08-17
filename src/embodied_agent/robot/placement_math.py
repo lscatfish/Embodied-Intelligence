@@ -1,10 +1,10 @@
 """任务域位姿概念：视觉→机器人数据契约 PickTarget 与方块/框角域数学。
 
 协议原语（`RobotPose`、四元数/RPY 数学原语）已迁入中立底座包
-`robot_protocol.pose`（ADR 0017），本模块只保留非协议原语的任务域内容：
+`robot_protocol.pose`（ADR 0017），本模块承载非协议原语的任务域内容：
 `PickTarget`（视觉→机器人的数据契约）与任务二方块/框角数学
 （`nearest_square_alignment_rad` / `wrap_yaw_deviation_deg` / `mean_frame_angle_deg`）。
-归置到独立模块见 issue #452。
+自 `robot/pose.py` 改名而来（issue #452），`pose.py` 此文件名已退场。
 """
 
 from __future__ import annotations

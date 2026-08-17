@@ -31,7 +31,7 @@ from embodied_agent.robot.placement_composition import (
     PlacementCorrectionStack,
     compose_place_pose,
 )
-from embodied_agent.robot.pose import wrap_yaw_deviation_deg
+from embodied_agent.robot.placement_math import wrap_yaw_deviation_deg
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import DISAMBIGUATE_THRESHOLD_M, PlacementMeasurement
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, quaternion_multiply, rotate_vector, rpy_to_quaternion

@@ -32,7 +32,7 @@ from embodied_agent.calibration.compensation import (
     ToolPushEstimator,
 )
 from embodied_agent.calibration.placement import DEFAULT_CALIBRATION_ROOT
-from embodied_agent.robot.pose import mean_frame_angle_deg, wrap_yaw_deviation_deg
+from embodied_agent.robot.placement_math import mean_frame_angle_deg, wrap_yaw_deviation_deg
 
 COMPENSATION_SCHEMA_VERSION = 6
 # 旧版本经验加载即备份清零，不进反馈回路：

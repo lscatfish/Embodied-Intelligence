@@ -12,7 +12,7 @@ from embodied_agent.calibration.placement import RigidCorrection
 from embodied_agent.calibration.tool_tip import tip_offset_world
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.placement_composition import PlacementCorrectionStack
-from embodied_agent.robot.pose import PickTarget
+from embodied_agent.robot.placement_math import PickTarget
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
