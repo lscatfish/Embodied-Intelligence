@@ -21,8 +21,8 @@ from embodied_agent.calibration.homography_catalog import (
     LayerRef,
     LayerScope,
 )
-from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.opencv.homography import HomographyModel
+from robot_protocol.pose import RobotPose
 
 pytest.importorskip("cv2")
 

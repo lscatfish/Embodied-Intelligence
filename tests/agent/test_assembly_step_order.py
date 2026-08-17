@@ -18,10 +18,10 @@ from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
 from embodied_agent.motion.flows.task2 import Task2Motion
-from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import VisionSelectionResult
+from robot_protocol.pose import RobotPose
 
 
 class RecordingVision:

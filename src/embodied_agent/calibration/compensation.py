@@ -21,7 +21,8 @@ from typing import Any
 import numpy as np
 
 from embodied_agent.calibration.placement import RigidCorrection
-from embodied_agent.robot.pose import RobotPose, quaternion_multiply, rotate_vector, wrap_yaw_deviation_deg
+from embodied_agent.robot.pose import wrap_yaw_deviation_deg
+from robot_protocol.pose import RobotPose, quaternion_multiply, rotate_vector
 
 # 抓取角耦合回归（issue #268）：样本量/角度跨度门槛与显著性判据
 REGRESSION_MIN_SAMPLES = 6

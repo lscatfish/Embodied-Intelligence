@@ -32,13 +32,8 @@ from embodied_agent.calibration.placement import (
     RigidCorrection,
     resolve_layer_fingerprints,
 )
-from embodied_agent.robot.pose import (
-    normalize_quaternion,
-    quaternion_inverse,
-    quaternion_multiply,
-    rotate_vector,
-    wrap_yaw_deviation_deg,
-)
+from embodied_agent.robot.pose import wrap_yaw_deviation_deg
+from robot_protocol.pose import normalize_quaternion, quaternion_inverse, quaternion_multiply, rotate_vector
 
 # 视为「无需迁移」的 ΔT_mean 量级下限（平移 1μm / 旋转 0.001°）
 _IDENTITY_TRANSLATION_M = 1e-6
@@ -124,7 +119,7 @@ def run_placement_migration(
     # 参考姿态：槽内物块顶层默认层的标定拍照姿态（rz 归 0 规范形）右乘旧 ΔR
     layer = catalog.inspect(target_waypoint).scope(PURPOSE_TRAY_BLOCK_TOP).resolve()
     capture = layer.calibration_pose
-    from embodied_agent.robot.pose import rpy_to_quaternion
+    from robot_protocol.pose import rpy_to_quaternion
 
     delta_r = verticality_store.load() or RigidCorrection()
     base_quaternion = quaternion_multiply(rpy_to_quaternion(capture.rx, capture.ry, 0.0), delta_r.quaternion)

@@ -31,9 +31,9 @@ from embodied_agent.calibration.homography_catalog import (  # noqa: E402
     LayerRef,
     LayerScope,
 )
-from embodied_agent.robot.pose import RobotPose  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 from embodied_agent.vision.opencv.homography import HomographyModel  # noqa: E402
+from robot_protocol.pose import RobotPose  # noqa: E402
 
 OBS_POSE = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
 
@@ -223,7 +223,7 @@ class TestPoseGate:
     @pytest.mark.asyncio
     async def test_rotation_deviation_rejects_station(self, tmp_path):
         """拍照位姿旋转差 >±0.2°：拒绝。"""
-        from embodied_agent.robot.pose import rpy_to_quaternion
+        from robot_protocol.pose import rpy_to_quaternion
 
         robot = _FakeRobot()
         qw, qx, qy, qz = rpy_to_quaternion(0.0, 0.0, 0.005)  # yaw +0.29°

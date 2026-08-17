@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 
-from embodied_agent.robot.pose import RobotPose
 from embodied_agent.robot.waypoint import WaypointManager
+from robot_protocol.pose import RobotPose
 
 
 def test_legacy_waypoints_default_to_unpinned(tmp_path):

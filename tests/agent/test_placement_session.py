@@ -34,8 +34,8 @@ from embodied_agent.config import AppConfig
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.operation_gate import RobotOperationGate
-from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
 from embodied_agent.vision.models import BlockObject, TrayObject
+from robot_protocol.pose import RobotPose, rpy_to_quaternion
 
 SOURCE_POSE = RobotPose(x=0.30, y=0.10, z=0.25)
 TARGET_POSE = RobotPose(x=0.50, y=-0.05, z=0.25)

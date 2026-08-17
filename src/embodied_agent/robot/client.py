@@ -22,8 +22,8 @@ from math import isfinite
 
 from embodied_agent.logging_utils import logged
 from embodied_agent.net.tcp_line_client import TcpLineClient
-from embodied_agent.robot.pose import RobotPose
-from embodied_agent.robot.speed import SpeedGear, normalize_speed_gear
+from robot_protocol.pose import RobotPose
+from robot_protocol.speed import SpeedGear, normalize_speed_gear
 
 # RELEASE 双发间隔（秒）：指令层与物理层之间偶发丢失/未生效的兜底间隔（issue #207）
 _RELEASE_DOUBLE_SEND_INTERVAL_S = 0.3

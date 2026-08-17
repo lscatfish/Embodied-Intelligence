@@ -11,7 +11,7 @@ from types import MappingProxyType
 from typing import Mapping
 from uuid import uuid4
 
-from embodied_agent.robot.speed import SpeedGear, normalize_speed_gear
+from robot_protocol.speed import SpeedGear, normalize_speed_gear
 
 SCHEMA_VERSION = 1
 _PROFILE_ORDER = {gear.value: index for index, gear in enumerate(SpeedGear)}

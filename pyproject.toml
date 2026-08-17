@@ -80,7 +80,7 @@ dev = [
 embodied-agent = "embodied_agent:cli"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/embodied_agent", "src/simulator"]
+packages = ["src/embodied_agent", "src/simulator", "src/robot_protocol"]
 
 [tool.ruff]
 line-length = 120

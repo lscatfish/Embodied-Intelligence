@@ -7,7 +7,7 @@ import asyncio
 import numpy as np
 import pytest
 
-from embodied_agent.robot.pose import RobotPose
+from robot_protocol.pose import RobotPose
 
 cv2 = pytest.importorskip("cv2")
 
@@ -24,9 +24,9 @@ def make_red_block_image(center=(320, 240), size_px=60):
 def make_backend(tmp_path, *, calibration_pose=None, anchor_z=0.0):
     """通过标定层目录公开接口装配一个真实 OpenCV 后端。"""
     from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
-    from embodied_agent.robot.pose import RobotPose
     from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
     from embodied_agent.vision.opencv.homography import HomographyModel
+    from robot_protocol.pose import RobotPose
 
     model = HomographyModel.from_matrix(
         np.array([[0.5, 0, 0], [0, 0.5, 0], [0, 0, 1]], dtype=np.float64),
@@ -55,7 +55,7 @@ class TestDetectUsesToThread:
     @pytest.mark.asyncio
     async def test_detect_does_not_block_loop(self, tmp_path):
         """detect 执行期间事件循环仍能处理其他协程。"""
-        from embodied_agent.robot.pose import RobotPose
+        from robot_protocol.pose import RobotPose
 
         img = make_red_block_image()
         cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
@@ -84,7 +84,7 @@ class TestDetectWithDisplacement:
 
     @pytest.mark.asyncio
     async def test_detect_applies_displacement(self, tmp_path):
-        from embodied_agent.robot.pose import RobotPose
+        from robot_protocol.pose import RobotPose
 
         img = make_red_block_image(center=(320, 240))
         cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
@@ -105,7 +105,7 @@ class TestDetectWithDisplacement:
 
     @pytest.mark.asyncio
     async def test_evidence_records_both_poses_and_xy_displacement(self, tmp_path):
-        from embodied_agent.robot.pose import RobotPose
+        from robot_protocol.pose import RobotPose
 
         img = make_red_block_image(center=(320, 240))
         cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
@@ -146,7 +146,7 @@ class TestDetectReturnsAnchorZ:
 
     @pytest.mark.asyncio
     async def test_z_is_layer_anchor_z(self, tmp_path):
-        from embodied_agent.robot.pose import RobotPose
+        from robot_protocol.pose import RobotPose
 
         img = make_red_block_image(center=(320, 240))
         cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
@@ -174,9 +174,9 @@ class TestCalibrationRealDetection:
         from embodied_agent.gui.routes import create_router
         from embodied_agent.motion.configuration import MotionConfigurationRepository
         from embodied_agent.motion.executor import MotionManager
-        from embodied_agent.robot.pose import RobotPose
         from embodied_agent.vision.opencv.color_profile import ColorProfileStore
         from embodied_agent.vision.opencv.detection_service import DetectionService
+        from robot_protocol.pose import RobotPose
 
         cfg = AppConfig(_env_file=None)
         gui = MagicMock()

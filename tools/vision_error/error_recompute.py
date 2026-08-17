@@ -28,8 +28,8 @@ from error_analysis import (
 from error_session import SIX_COLORS
 
 from embodied_agent.calibration.homography_catalog import CALIB_DIR, HomographyCatalog, StoredLayer
-from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
+from robot_protocol.pose import RobotPose
 
 
 class RecomputeError(RuntimeError):

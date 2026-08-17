@@ -23,7 +23,7 @@ from embodied_agent.config_committer import ConfigPatchError, ConfigPersistError
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.robot.client import RobotCommandError
 from embodied_agent.robot.operation_gate import RobotOperationBusyError
-from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
+from robot_protocol.pose import RobotPose, rpy_to_quaternion
 
 _TRANS_AXES = ("x", "y", "z")
 _ROT_AXES = ("roll", "pitch", "yaw")

@@ -26,7 +26,7 @@ from embodied_agent.calibration.tool_tip import tip_offset_world  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
-from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion  # noqa: E402
+from robot_protocol.pose import RobotPose, rpy_to_quaternion  # noqa: E402
 
 OBS = RobotPose(x=0.3, y=0.1, z=0.15)
 # anchor 预备位：吸盘贴块顶，比观察位低 60mm（> 默认 anchor_min_drop_m=50mm）

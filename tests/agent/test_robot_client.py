@@ -20,8 +20,8 @@ from aubo_smoke_server.server import start_tcp_server
 from aubo_smoke_server.state import ArmState
 
 from embodied_agent.robot.client import RobotClient, RobotCommandError
-from embodied_agent.robot.pose import RobotPose
-from embodied_agent.robot.speed import SpeedGear, normalize_speed_gear
+from robot_protocol.pose import RobotPose
+from robot_protocol.speed import SpeedGear, normalize_speed_gear
 
 
 @pytest_asyncio.fixture()

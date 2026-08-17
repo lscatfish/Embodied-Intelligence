@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationSnapshot
-from embodied_agent.robot.speed import PickPlaceSpeeds
+from robot_protocol.speed import PickPlaceSpeeds
 
 
 class MotionFlowBase:

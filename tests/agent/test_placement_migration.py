@@ -34,7 +34,7 @@ from embodied_agent.calibration.placement_migration import (
     split_swing_twist,
 )
 from embodied_agent.calibration.verticality import VerticalityStore
-from embodied_agent.robot.pose import (
+from robot_protocol.pose import (
     RobotPose,
     quaternion_angle_deg,
     quaternion_inverse,

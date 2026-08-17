@@ -11,10 +11,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 from embodied_agent.config import AppConfig
-from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.models import DetectResult, VisionObject
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
 from embodied_agent.vision.vm_client import VmClient
+from robot_protocol.pose import RobotPose
 
 # 拍照位姿（原点）：默认配置下解算 = pose.xy + mm/1000
 POSE_ORIGIN = RobotPose(x=0.0, y=0.0, z=0.1, qw=1.0)

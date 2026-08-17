@@ -25,7 +25,6 @@ from embodied_agent.calibration.homography_catalog import (
     LayerRef,
     LayerScope,
 )
-from embodied_agent.robot.pose import RobotPose
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
@@ -33,6 +32,7 @@ from embodied_agent.vision.opencv.homography import HomographyModel
 from embodied_agent.vision.protocol import VmProtocolError
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_client import VmClient
+from robot_protocol.pose import RobotPose
 from simulator import BlockColor, PinholeRenderer, VirtualCamera, default_world
 from simulator.vision_server import create_vision_server
 from simulator.world import TABLE_SURFACE_Z
@@ -208,7 +208,7 @@ async def test_vision_service_detect_blocks_full_chain(rig, tmp_path):
         )
     )
     backend = OpenCVDetectBackend.load_all(
-        base_dir=calib_dir,
+        HomographyCatalog(calib_dir),
         image_dir=str(image_dir),
         vm_client=client,
         color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"),
