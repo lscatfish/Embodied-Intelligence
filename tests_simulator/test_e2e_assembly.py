@@ -46,7 +46,6 @@ from embodied_agent.robot.client import RobotClient
 from embodied_agent.robot.pose import RobotPose
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
-from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
@@ -239,11 +238,11 @@ async def assembly_rig(tmp_path):
         speed_gear_travel="FAST",
     )
     waypoints = WaypointManager(str(tmp_path / "waypoints.json"))
-    robot = RobotService(robot_client, waypoints, config, CoordinateTransform(config))
+    robot = RobotService(robot_client, waypoints, config)
 
     _publish_calibration(world, calib_dir)
     backend = OpenCVDetectBackend.load_all(
-        base_dir=calib_dir,
+        catalog=HomographyCatalog(calib_dir),
         image_dir=str(image_dir),
         vm_client=vm,
         color_profiles=ColorProfileStore(base_dir=colors_dir),
