@@ -49,3 +49,61 @@ issue #444 要求方块/吸盘/板子之间补充碰撞体积。grilling 结论�
   （`.scratch/issue-444-collision/issues/02-physics-engine-wrapper.md`）。
 - 本批后续票若变更 `src/simulator/AGENTS.md` 文件地图/弹簧/吸附/放下/碰撞语义，需同步
   更新该模块文档（ADR 0019 Consequences 已声明）。
+
+---
+
+## 票 02：physics 引擎封装模块 + 最小场景 tick
+
+**施工日期**：2026-08-17
+
+### 修改文件
+
+- `src/simulator/physics/__init__.py`（新增）：包导出与包 docstring（封装纪律 / 纯 Python 无 I/O 无 asyncio / 坐标约定）
+- `src/simulator/physics/world.py`（新增）：核心服务对象 `PhysicsWorld` + 值对象 `ContactReport`
+- `src/simulator/physics/ticker.py`（新增）：后台常驻步进薄驱动 `PhysicsTicker`
+- `tests_simulator/test_physics_world.py`（新增）：票面 6 条 checklist + ticker 契约，共 13 个测试
+- `src/simulator/AGENTS.md`：头部一句话定位与文件地图增补 `physics/` 条目（含引擎封装纪律）
+- `docs/devlog/2026-08/2026-08-17-issue-444-collision-physics.md`（本文件，追加本小节）
+
+### 功能点 / 设计取舍
+
+- **对外 API**：`PhysicsWorld(timestep=0.002, seed=None)` 提供 `add_plane(name, size, pose, friction)` /
+  `add_box(name, size, pose, density, friction)` / `bodies()` / `step(n=1)` / `timestep` / `sim_time` /
+  `get_pose(name)` / `set_pose(name, pose)` / `set_velocity(name, linear, angular)` / `weld(a, b)` /
+  `unweld(a, b)` / `contacts()`；`PhysicsTicker(world)` 提供 `start(hz)` / `stop()` / `running`。
+- **封装纪律**：mujoco 原生对象（MjSpec/MjModel/MjData）不出包外签名与返回值，位姿复用
+  `robot_protocol` 的 `RobotPose`（x/y/z 米 + qw,qx,qy,qz，与 mujoco w,x,y,z 顺序一致），
+  接触用新值对象 `ContactReport`——`uv run python -c` 验收通过（公共 API 全程不碰 mujoco）。
+- **步进**：固定内部 timestep（默认 0.002s=500Hz），`step()` 为纯同步原语（测试直接驱动）；
+  后台演进走 `PhysicsTicker`（daemon 线程按 hz 周期 step，每次 tick 推进
+  `round(1/(hz*dt))` 步近似对齐墙钟；默认不启动，03 票接管时再 start）。
+- **建模**：mjSpec 程序化建模（add_plane/add_box 往内部 MjSpec 建几何，不引 MJCF XML）；
+  惰性编译 + 结构变更（add_*/weld 新对）带状态（qpos/qvel/time/eq_active）重编译，对外无感。
+- **weld 取舍**：首次焊某对刚体补建 weld 等式并带状态重编译，之后同对仅切换运行时
+  `data.eq_active`；weld 是软（等式）约束——整体平移时相对位姿锁定到 ~1e-6，跨体传力拉扯
+  有有限 compliance（`WELD_SOLREF=(0.0001,1)` 已取较硬值）——下游吸取（05 票）按此取舍。
+- **contacts 取舍**（写进 docstring 契约）：报告正在接触/穿透的接触（过滤 mujoco 接近接触
+  dist>0），每条含接触点（基坐标系）/法向（geom_a→geom_b）/穿透深度（>0）/法向接触力
+  （上一步求解结果，静止无穿透趋近 0，仅供参考不做力学精度承诺）。
+- **set_velocity 说明**：票面示例方法清单之外的引擎原语（list 为"如"非穷举），由本票
+  checklist 2「水平速度滑动」自身需要引入，供测试注入初始速度，03+ 票也会用到。
+
+### 测试结果
+
+- `uv run pytest tests_simulator/test_physics_world.py -v`：**13 passed**（3.37s），
+  覆盖：自由落体静止台面（顶面 z≈0.03）、水平推动滑动摩擦停下、确定性逐位一致、
+  各方法契约（重名/空名/未知刚体/静态台面/自焊/unweld 未焊）、weld 相对位姿锁定 /
+  unweld 恢复自由、contacts 报告方块-台面接触（法向 +Z、总法向力≈方块重力 0.027kg·g）、
+  ticker start/stop 推进与幂等。
+- `uv run pytest tests_simulator/ -v`：**101 passed**（88 既有 + 13 新增；6.57s；
+  16 条 fastapi/starlette testclient 弃用警告，与本次改动无关）。本票与 `world.py`/`entities.py`
+  完全隔离，未改其任何行为。
+- `uv run ruff check src/ tests/ tests_simulator/`：**All checks passed!**
+- 包外验收：`uv run python -c` 走公共 API（PhysicsWorld/PhysicsTicker/ContactReport）无需 mujoco。
+
+### 遗留问题 / 下一步
+
+- `PhysicsWorld` 与 `PhysicsTicker` 并发调用（tick 步进 vs weld/set_pose）未加锁，属未定义
+  行为（已写进 docstring）；tick 默认关闭，03 票接管连续演进时再定并发策略。
+- weld 软约束在跨体传力（如吸取拖拽）时的 compliance 精度，需在 05 票按吸取场景实测取舍。
+- 下一步为票 03：实体 3D 化 + Plate 实体升格 + snapshot/renderer 适配。

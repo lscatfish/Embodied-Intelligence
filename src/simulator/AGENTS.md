@@ -1,10 +1,11 @@
 # simulator/ — 仿真世界模型、渲染器、仿真 TCP 服务与一键启动
 
-一句话定位：`entities/spring/world/layout` 是纯 Python、无 I/O、无 asyncio 的世界数据模型（issue #403）；`camera/renderer` 是建立在其上的服务端针孔透视渲染器（issue #404，numpy+cv2 出腕部相机图）；`robot_server` 是 asyncio TCP 服务端（issue #405，全真 AUBO 协议、真运动时长 + 真物理）；`vision_server` 是 asyncio TCP 服务端（issue #406，VmClient 兼容、CAPTURE 出真渲染图）；`web/` 是仿真 Web 面板（issue #407）；`runner` 把共享同一 SimWorld 的三件套一键拉起（issue #408）；`settings` 是端口/image_dir 默认值（SimSettings 从 .env 实时加载）；`cli` 是独立启动入口 `embodied-sim`（issue #449，不再寄生 Agent CLI）。以上是全量仿真长线分支（sim）的全部件。
+一句话定位：`physics/` 是 mujoco 3D 物理引擎封装服务对象包（issue #444，ADR 0019：程序化建模 + 固定 dt 步进 + weld 约束 + 接触查询，mujoco API 不泄漏到包外）；`entities/spring/world/layout` 是纯 Python、无 I/O、无 asyncio 的世界数据模型（issue #403）；`camera/renderer` 是建立在其上的服务端针孔透视渲染器（issue #404，numpy+cv2 出腕部相机图）；`robot_server` 是 asyncio TCP 服务端（issue #405，全真 AUBO 协议、真运动时长 + 真物理）；`vision_server` 是 asyncio TCP 服务端（issue #406，VmClient 兼容、CAPTURE 出真渲染图）；`web/` 是仿真 Web 面板（issue #407）；`runner` 把共享同一 SimWorld 的三件套一键拉起（issue #408）；`settings` 是端口/image_dir 默认值（SimSettings 从 .env 实时加载）；`cli` 是独立启动入口 `embodied-sim`（issue #449，不再寄生 Agent CLI）。以上是全量仿真长线分支（sim）的全部件。
 
 ## 文件地图
 
 - `README.md` — 使用说明（快速启动 / CLI 参数 / 面板操作 / 测试 / 保真度特性 / 与冒烟服务区别）
+- `physics/` — mujoco 3D 物理引擎封装服务对象包（issue #444，ADR 0019）：`PhysicsWorld`（程序化建模 `add_plane`/`add_box`、固定 dt 纯同步 `step()` 原语、位姿/速度读写、`weld`/`unweld` 约束、`contacts` 接触查询）+ `PhysicsTicker`（常驻后台固定 Hz 步进薄驱动，默认不启动）。**引擎封装纪律**：mujoco 原生对象（MjSpec/MjModel/MjData）一律不进入包外签名与返回值，对外只暴露仓库自有类型（RobotPose / ContactReport），保证引擎可替换。`weld` 为软约束（整体平移相对位姿锁定到 ~1e-6，跨体传力拉扯有 compliance，solref 越硬越小）；`contacts` 报告接触点/法向/穿透深度/法向接触力（取舍与契约见 `physics/world.py` 模块 docstring）。纯 Python、无 I/O、无 asyncio
 - `entities.py` — dataclass 实体：Block（六色 30mm 方块）、Tray（2×3 六槽托盘）、TaskCard（任务卡 1/2）、Workbench（工作台刚体 + locked）、ToolHead（法兰 + 相机五参数安装偏移 + 弹簧吸盘 + light_on 灯光状态）
 - `spring.py` — 吸盘弹簧模型（位姿感知，ADR 0018）：安装几何（下垂距离/小倾角/静止长度）+ 沿倾斜轴的接触解算（tip / compression）、密封判定、物理不可达抛异常、吸嘴唇边直径 9mm 常量
 - `mount.py` — 工具头安装参数（ADR 0018）：`ToolheadMount` 值类型 + `load_toolhead_mount()` 从仓库根 `simulator.yaml` 加载（缺失取内置默认，未知键/非法 YAML 抛 SimulatorError 不兜底；相机 dx 内置默认 0.10m 为占位值待实测）
