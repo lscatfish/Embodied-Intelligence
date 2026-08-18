@@ -1,8 +1,8 @@
 """仿真机械臂运动执行器（issue #481，deep module）。
 
-容纳从 `robot_server` 迁出的全部运动语义：五档运动档案与时长模型、插值步进
+容纳从 `net/robot_server` 迁出的全部运动语义：五档运动档案与时长模型、插值步进
 （位置线性 + 四元数 slerp）、碰撞钳制回退、STOP 与运动串行锁、`time_scale`/
-`step_hz` 构造参数。TCP 服务端（`robot_server`）变薄为 adapter：解析命令后调
+`step_hz` 构造参数。TCP 服务端（`net/robot_server`）变薄为 adapter：解析命令后调
 `MotionExecutor.move_to`，把 `MotionOutcome` 映射回协议串；GRIP/RELEASE/LIGHT/
 GETPOSE 等非运动语义不进本模块。后续 issue #457（Web 面板机械臂按钮）复用本
 执行器，与 TCP 通道共用同一运动语义。
@@ -18,7 +18,7 @@ GETPOSE 等非运动语义不进本模块。后续 issue #457（Web 面板机械
   方块/板/台面的非预期穿透；正常轴向下探被方块顶住/放置块底触板由弹簧吸收豁免）
   则回退到**碰撞前最后无穿透位姿**（截停点）并以 `status="clamped"` 返回；TCP
   层按到位语义回 OK（协议零改动、永不回错误码，ADR 0019 决策 5）。超限（穿透/
-  力超 simulator.yaml `collision` 节阈值）由调用方决定落日志位置（robot_server
+  力超 simulator.yaml `collision` 节阈值）由调用方决定落日志位置（net/robot_server
   保留现有 sim 内部日志，不进任何协议响应）。
 - STOP：`stop()` 取消在途运动——在途 `move_to` 回 `status="stopped"`；运动外调用
   幂等，且不影响后续运动（下一次 move_to 开始时清除 STOP 事件）。
@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from robot_protocol.pose import RobotPose
-from simulator.world import WORK_RADIUS, MotionCollision, SimWorld
+from simulator.world.world import WORK_RADIUS, MotionCollision, SimWorld
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +120,7 @@ class MotionExecutor:
     """仿真机械臂运动执行器：插值运动到目标位姿的单一实现（deep module）。
 
     `time_scale`（默认 1.0 = 真机速度）：时间加速因子，运动墙钟时长除以它；
-    `step_hz` 为插值步进频率（仿真时间轴）。世界由调用方注入（与 robot_server /
+    `step_hz` 为插值步进频率（仿真时间轴）。世界由调用方注入（与 net/robot_server /
     未来面板共用同一 SimWorld 实例）。
     """
 

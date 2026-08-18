@@ -7,15 +7,15 @@
 
 import pytest
 
-from simulator.errors import SimulatorError
-from simulator.mount import (
-    CAMERA_DX_DEFAULT,
+from simulator.config.mount import (
     CollisionLimits,
     ToolheadMount,
     load_collision_limits,
     load_toolhead_mount,
 )
-from simulator.spring import SUCTION_REST_LENGTH
+from simulator.world.entities import CAMERA_DX_DEFAULT
+from simulator.world.errors import SimulatorError
+from simulator.world.spring import SUCTION_REST_LENGTH
 
 
 def test_missing_file_returns_builtin_defaults(tmp_path) -> None:

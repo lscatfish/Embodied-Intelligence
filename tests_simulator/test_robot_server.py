@@ -29,9 +29,9 @@ from simulator import (
     BlockState,
     default_world,
 )
-from simulator.mount import CollisionLimits
-from simulator.robot_server import create_robot_server
-from simulator.world import SUCTION_BODY
+from simulator.config.mount import CollisionLimits
+from simulator.net.robot_server import create_robot_server
+from simulator.world.world import SUCTION_BODY
 
 # 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
 _DOWN_QUATERNION = (0.0, 1.0, 0.0, 0.0)
@@ -326,7 +326,7 @@ async def test_collision_over_limit_logged(caplog):
             red = next(b for b in world.blocks if b.color is BlockColor.RED)
             bx, by = world.table_to_base(red.x, red.y)
             assert await client.movel(_down_pose(bx - 0.06, by, 0.08))
-            with caplog.at_level(logging.WARNING, logger="simulator.robot_server"):
+            with caplog.at_level(logging.WARNING, logger="simulator.net.robot_server"):
                 assert await client.movej(_down_pose(bx + 0.06, by, 0.08), SpeedGear.MEDIUM)
             messages = [rec.message for rec in caplog.records]
             assert any("toolhead_suction" in m and "block_red" in m for m in messages), messages

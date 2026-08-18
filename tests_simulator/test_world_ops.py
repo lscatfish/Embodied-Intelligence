@@ -18,8 +18,7 @@ from simulator import (
     SimulatorError,
     default_world,
 )
-from simulator.renderer import TABLE_HALF_EXTENT
-from simulator.world import PLATE_BODY, clamp_point_to_fence
+from simulator.world.world import PLATE_BODY, TABLE_HALF_EXTENT, clamp_point_to_fence
 
 # 抓取时法兰高度：台面 z=0 + 方块边长 0.03 = 方块顶面；flange_z=0.07 时压缩量 0.02 ≥ 密封量
 GRIP_Z = 0.07

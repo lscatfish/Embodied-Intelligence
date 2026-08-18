@@ -28,10 +28,10 @@ panel_view() 提供——引擎 3D 位姿（z/四元数，含翻倒）与几何�
 一并还原）。
 
 布局存档应用（issue #507）：`apply_layout` 把 LayoutData（静止世界快照，由
-layout_store 序列化层产出）纯数据应用到实体并镜像引擎——翻倒方块基系 3D 位姿
+store/layout_store 序列化层产出）纯数据应用到实体并镜像引擎——翻倒方块基系 3D 位姿
 set_pose 直写（不调 sync_entities_to_engine，避免缓存重镜像毁掉翻倒姿态），
 落槽 state 由落点几何再推导（不持久化）。世界层保持无 I/O：文件读写只住在
-layout_store，本模块只吃 LayoutData 纯数据。
+store/layout_store，本模块只吃 LayoutData 纯数据。
 """
 
 from __future__ import annotations
@@ -40,9 +40,11 @@ import math
 import random
 import threading
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from robot_protocol.pose import RobotPose, quaternion_multiply, quaternion_to_rotation_matrix, rpy_to_quaternion
-from simulator.entities import (
+from simulator.physics import ContactReport, PhysicsTicker, PhysicsWorld
+from simulator.world.entities import (
     BLOCK_EDGE,
     CARD_HALF_X,
     CARD_HALF_Y,
@@ -57,10 +59,8 @@ from simulator.entities import (
     Tray,
     Workbench,
 )
-from simulator.errors import SimulatorError, WorkRadiusExceededError
-from simulator.mount import CollisionLimits, ToolheadMount
-from simulator.physics import ContactReport, PhysicsTicker, PhysicsWorld
-from simulator.spring import (
+from simulator.world.errors import SimulatorError, WorkRadiusExceededError
+from simulator.world.spring import (
     SUCTION_CUP_HALF_HEIGHT,
     SUCTION_SPRING_DAMPING,
     SUCTION_SPRING_STIFFNESS,
@@ -68,13 +68,16 @@ from simulator.spring import (
     SuctionSpring,
 )
 
+if TYPE_CHECKING:
+    from simulator.config.mount import CollisionLimits, ToolheadMount
+
 # AUBO-i5 工作半径（米）：法兰目标位姿到基座原点的距离上限
 WORK_RADIUS = 0.8865
 # 工作台面高度（基坐标系 z，米）：工作台位姿只有平面分量，台面即 z=0 平面
 TABLE_SURFACE_Z = 0.0
 # 工作台半边长（米，issue #503）：工作台渲染范围与隐形围栏边界的单一来源——
 # 台面渲染四边形与物理围栏（隐形墙）共用此常量；渲染器从本模块读（renderer 依赖
-# world 而非反向，panel_view 的 geometry 表经延迟导入 renderer 重导出保持一致）。
+# world 而非反向），panel_view 的 geometry 表直接读本模块常量（#526 断环后不再涉及 renderer）。
 TABLE_HALF_EXTENT = 0.6
 # 隐形围栏（issue #503）：工作台边缘恒启用的不可见物理墙——以工作台 (x,y) 为中心、
 # 随 yaw 旋转、半边长 TABLE_HALF_EXTENT 的正方形四堵墙，对方块与托盘板生效，工具头
@@ -121,7 +124,7 @@ SUCTION_BODY = "toolhead_suction"
 #   法兰位姿细分多个子步逐步下沉，每子步给弹簧 25 步沉降时间——避免一次性深穿透
 #   把轻量刚体（方块）弹飞。5mm 对直上直下（机器人 movel(hover)→DESCEND 口径）稳定；
 #   斜向深穿透方块时需更小子步（2mm），但抓放下压一律垂直进行（test 助手 _descend_to
-#   与 robot_server 同口径），故 5mm 足够。
+#   与 net/robot_server 同口径），故 5mm 足够。
 MOVE_SETTLE_STEPS = 25
 MOVE_MAX_POS_STEP = 0.005
 # 运动碰撞钳制（issue #444 票 06）：主动体（吸盘/被吸方块）参与的接触中，接触法向
@@ -222,8 +225,16 @@ class SimWorld:
         # 后台 tick 每周期步进后回调世界层持续语义（泵开期间持续吸附判定，issue #508）
         self._ticker = PhysicsTicker(self.physics, on_step=self._evaluate_suction)
         # 运动碰撞钳制超限阈值（issue #444 票 06）：缺省取内置默认，可注入小阈值
-        # 供测试触发超限事件（见 check_motion_collision）
-        self.collision_limits = collision_limits if collision_limits is not None else CollisionLimits()
+        # 供测试触发超限事件（见 check_motion_collision）。
+        # CollisionLimits 延迟导入：解 config.mount ⟲ world 包环（issue #527）——
+        # config.mount 在 import 区引用 world.entities.CAMERA_DX_DEFAULT，world 包
+        # 初始化不得反向模块级依赖 config.mount 符号，类型在运行时取。
+        if collision_limits is not None:
+            self.collision_limits = collision_limits
+        else:
+            from simulator.config.mount import CollisionLimits
+
+            self.collision_limits = CollisionLimits()
         self._build_physics_scene()
         self._place_initial_poses()
 
@@ -238,7 +249,7 @@ class SimWorld:
         外部位姿驱动，不受动力学影响），吸盘 = 其下弹簧滑块子体（沿吸盘轴滑动，
         携带 9mm 唇边圆柱碰撞体，关节带线性弹簧刚度/阻尼与行程限位）。弹簧
         参数映射（rest_length/max_compression/stiffness/damping）见
-        `simulator/spring.py` docstring（min_seal 密封门槛已退役，issue #508）。
+        `simulator/world/spring.py` docstring（min_seal 密封门槛已退役，issue #508）。
         隐形围栏（issue #503）：方块与托盘板 conaffinity=3（位 0 + 位 1）——位 1
         与围栏墙体（WALL_COLLISION=2）接触；工具头/台面保持默认 (1,1) 不与墙接触。
         """
@@ -503,9 +514,9 @@ class SimWorld:
         mount 缺省取内置默认（ToolheadMount()，与 `default_world()` 同源，保持 reset
         后确定性语义不变）；传给 `default_world(mount)` 生成默认态。
         """
-        # 延迟导入：layout.py 依赖本模块（default_world 构造 SimWorld），模块级导入
-        # 会成循环依赖（与 panel_view 延迟导入 renderer 同一先例）
-        from simulator.layout import default_world
+        # 延迟导入：layout 模块级依赖本模块（default_world 构造 SimWorld），故本模块
+        # 反向引用 layout 须在方法内延迟导入，避免模块级双向环（issue #527）。
+        from simulator.world.layout import default_world
 
         fresh = default_world(mount=mount)
         # 泵态/持有的读-改-写收进 _suction_lock（与后台 ticker 并发；锁序

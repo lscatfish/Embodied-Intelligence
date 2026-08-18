@@ -1,9 +1,9 @@
 """仿真布局存档存取服务对象（issue #507：多份命名布局存档）。
 
-分层（对齐 mount.py 之于 simulator.yaml）：本模块是**唯一的文件 I/O 层**——
+分层（对齐 config/mount.py 之于 simulator.yaml）：本模块是**唯一的文件 I/O 层**——
 LayoutStore 把 SimWorld 的静止世界快照序列化为 `data/sim_layouts/<布局名>/` 下的
 layout.yaml + 卡片图片文件（save/load/list/delete + last 指针）；SimWorld.apply_layout
-是**纯数据应用**（世界层，无 I/O），只消费 LayoutData DTO（entities.py）。世界层
+是**纯数据应用**（世界层，无 I/O），只消费 LayoutData DTO（world/entities.py）。世界层
 保持无 I/O 纯度：文件读写一律住在本模块，SimWorld 不 import 本模块。
 
 存档字段口径（坐标约定见 docs/design/coordinate-system.md）：workbench 的 x/y/yaw
@@ -22,7 +22,7 @@ last 指针：`<root>/last.txt` 记录最后一次保存或载入的布局名；
 
 **序列化取舍（为何不用 ruamel round-trip）**：layout.yaml 用 `yaml.safe_dump` 整写
 整读——存档是机器整体重写（save 每次 rmtree 重建目录）、无用户注释/未知节需保留，
-与 mount.py 的 `save_toolhead_mount`（ruamel round-trip 保留 simulator.yaml 人工注释
+与 config/mount.py 的 `save_toolhead_mount`（ruamel round-trip 保留 simulator.yaml 人工注释
 /未知节）是两种正当风格，此处取整写整读更简单直接。
 """
 
@@ -35,14 +35,14 @@ from pathlib import Path
 import yaml
 
 from robot_protocol.pose import RobotPose
-from simulator.entities import BlockColor, LayoutBlock, LayoutCard, LayoutData
-from simulator.errors import SimulatorError
-from simulator.world import SimWorld
+from simulator.world.entities import BlockColor, LayoutBlock, LayoutCard, LayoutData
+from simulator.world.errors import SimulatorError
+from simulator.world.world import SimWorld
 
-# 布局存档根目录：锚定仓库根（本文件位于 <root>/src/simulator/layout_store.py），
+# 布局存档根目录：锚定仓库根（本文件位于 <root>/src/simulator/store/layout_store.py），
 # 不随启动工作目录漂移（同 MOUNT_CONFIG_PATH 手法）。data/ 已整体 gitignore，
 # 存档不进 git 版本管理。
-LAYOUT_DIR_DEFAULT = Path(__file__).resolve().parents[2] / "data" / "sim_layouts"
+LAYOUT_DIR_DEFAULT = Path(__file__).resolve().parents[3] / "data" / "sim_layouts"
 # 每份存档 = <布局名>/ 下的布局文件 + last 指针文件名
 LAYOUT_FILE = "layout.yaml"
 LAST_FILE = "last.txt"

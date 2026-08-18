@@ -16,8 +16,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from simulator import PinholeRenderer, default_world
-from simulator.motion_executor import MotionExecutor
-from simulator.mount import ToolheadMount, load_toolhead_mount, save_toolhead_mount
+from simulator.config.mount import ToolheadMount, load_toolhead_mount, save_toolhead_mount
+from simulator.motion.motion_executor import MotionExecutor
 from simulator.web import create_panel_app
 
 # 采样 yaml：带注释 + 全部合法键（与仓库根 simulator.yaml 同构，save 须保留注释）

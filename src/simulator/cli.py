@@ -14,9 +14,9 @@ import logging
 
 import click
 
-from simulator.mount import load_toolhead_mount
+from simulator.config.mount import load_toolhead_mount
+from simulator.config.settings import SimSettings
 from simulator.runner import run_sim
-from simulator.settings import SimSettings
 from simulator.web import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT
 
 

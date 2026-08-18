@@ -13,8 +13,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from robot_protocol.pose import RobotPose
-from simulator.mount import CAMERA_DX_DEFAULT
-from simulator.spring import SuctionSpring
+from simulator.world.spring import SuctionSpring
 
 # 方块边长（米）：30mm 彩色方块
 BLOCK_EDGE = 0.03
@@ -34,6 +33,10 @@ PLATE_THICKNESS = 0.006
 CARD_HALF_X = 0.06
 CARD_HALF_Y = 0.045
 CARD_Z = 0.001
+
+# 相机 dx 内置默认（米）：ADR 0018 占位值待实测；归位实体层（issue #527）——
+# 数据模型不依赖配置加载器，mount 从此处取默认参与校验。
+CAMERA_DX_DEFAULT = 0.10
 
 
 class BlockColor(Enum):
@@ -175,7 +178,7 @@ class ToolHead:
       解算使用，吸附判定不看它。dx 默认 0.10m 为占位值，待真机实测替换。
     - spring：吸盘弹簧模型（接触/密封解算；安装下垂距离/倾角/静止长度在其中）。
     - holding：当前吸附的方块引用，未持有为 None。
-    - light_on：腕部光源状态（robot_server 的 LIGHT_ON/LIGHT_OFF 写这里，
+    - light_on：腕部光源状态（net/robot_server 的 LIGHT_ON/LIGHT_OFF 写这里，
       供快照/面板读取）。
     - pump_on：泵开关状态（GRIP/RELEASE 写，issue #508）。吸取成功只由判定
       （引擎接触 + 投影圆包含）决定，与开关时机无关。
@@ -224,7 +227,7 @@ class LayoutCard:
 
 @dataclass(frozen=True)
 class LayoutData:
-    """一份布局存档的完整快照（纯数据 DTO，issue #507；由 layout_store 产出、SimWorld 消费）。
+    """一份布局存档的完整快照（纯数据 DTO，issue #507；由 store/layout_store 产出、SimWorld 消费）。
 
     坐标口径：workbench 的 x/y/yaw 在**基坐标系**（工作台是唯一挂基系的实体）；
     tray 与 cards 的 x/y/yaw 在**工作台局部系**；blocks 的 pose3d 在**基坐标系**

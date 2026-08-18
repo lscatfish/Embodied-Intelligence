@@ -24,11 +24,11 @@ from embodied_agent.robot.client import RobotClient
 from embodied_agent.vision.vm_client import VmClient
 from simulator import default_world
 from simulator.cli import main as sim_cli_main
-from simulator.layout import FLANGE_HOME_Z
-from simulator.layout_store import LayoutStore
-from simulator.mount import load_toolhead_mount
+from simulator.config.mount import load_toolhead_mount
 from simulator.runner import SimEndpoints, run_sim
+from simulator.store.layout_store import LayoutStore
 from simulator.web import PANEL_DEFAULT_PORT
+from simulator.world.layout import FLANGE_HOME_Z
 
 # ---------- runner 集成 ----------
 

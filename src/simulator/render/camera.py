@@ -18,7 +18,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from robot_protocol.pose import quaternion_multiply, quaternion_to_rotation_matrix, rotate_vector, rpy_to_quaternion
-from simulator.entities import ToolHead
+from simulator.world.entities import ToolHead
 
 # 分辨率（px）
 CAMERA_WIDTH = 1280

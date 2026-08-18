@@ -7,7 +7,7 @@
 2. 仿真视觉 TCP 服务端（issue #406，VmClient 兼容，CAPTURE 出真渲染图）
 3. uvicorn Web 面板（issue #407，REST 快照/裁判操作 + 腕部相机图）
 
-端口默认值与真机一致（robot 8888 / vision 8000，单点定义见 simulator.settings），
+端口默认值与真机一致（robot 8888 / vision 8000，单点定义见 simulator.config.settings），
 对接真机代码只需把 `.env` 的 ROBOT_HOST / VISION_HOST 改成 127.0.0.1；面板默认端口
 8090（`web/app.py` PANEL_DEFAULT_PORT）。
 
@@ -26,16 +26,16 @@ from pathlib import Path
 
 import uvicorn
 
-from simulator.errors import SimulatorError
-from simulator.layout import default_world
-from simulator.layout_store import LAYOUT_DIR_DEFAULT, LayoutStore
-from simulator.motion_executor import MotionExecutor
-from simulator.mount import ToolheadMount
-from simulator.renderer import PinholeRenderer
-from simulator.robot_server import SimRobotTcpServer
-from simulator.settings import IMAGE_DIR_DEFAULT, ROBOT_PORT_DEFAULT, VISION_PORT_DEFAULT
-from simulator.vision_server import create_vision_server
+from simulator.config.mount import ToolheadMount
+from simulator.config.settings import IMAGE_DIR_DEFAULT, ROBOT_PORT_DEFAULT, VISION_PORT_DEFAULT
+from simulator.motion.motion_executor import MotionExecutor
+from simulator.net.robot_server import SimRobotTcpServer
+from simulator.net.vision_server import create_vision_server
+from simulator.render.renderer import PinholeRenderer
+from simulator.store.layout_store import LAYOUT_DIR_DEFAULT, LayoutStore
 from simulator.web import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT, create_panel_app
+from simulator.world.errors import SimulatorError
+from simulator.world.layout import default_world
 
 _log = logging.getLogger("simulator")
 
@@ -103,7 +103,7 @@ async def run_sim(
             _log.warning("布局存档恢复失败（%s），回默认布局", exc)
     # 渲染器噪声同种子确定性推进：同种子整套仿真逐字节可复现
     renderer = PinholeRenderer(seed=seed)
-    # 运动执行器显式构造并注入 robot_server（issue #481：#457 面板机械臂按钮复用
+    # 运动执行器显式构造并注入 net/robot_server（issue #481：#457 面板机械臂按钮复用
     # 同一实例，保证 TCP 与面板共享同一运动语义/串行锁/STOP）；create_robot_server
     # 仍保留内部自建执行器的兼容路径（既有测试零改动）
     executor = MotionExecutor(world, time_scale)
