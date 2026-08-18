@@ -13,6 +13,13 @@
     #side h2 { font-size: 14px; margin: 12px 0 6px; color: #9cdcfe; }
     #camera { width: 100%; background: #111; border: 1px solid #333; }
     #status { font-family: Consolas, monospace; font-size: 12px; white-space: pre-wrap; background: #1b1b1b; padding: 8px; border: 1px solid #333; }
+    /* 相机画面 + 状态栏钉顶（issue #503）：随侧栏滚动钉在顶部，下方控制区从底下滑过；
+       sticky 容器带不透明底色（沿用侧栏底色 #252526）与 z-index，避免下方内容透出 */
+    #stickyTop { position: sticky; top: 0; z-index: 3; background: #252526; padding-bottom: 6px; }
+    /* 选中对象面板（issue #503）：点选 3D 对象后显示名称与扶正/yaw 操作 */
+    #selectionName { font-size: 12px; color: #9cdcfe; margin: 2px 0; min-height: 16px; }
+    .yaw-btn { width: 52px; padding: 4px 0; }
+    #panelMsg { font-size: 11px; color: #f48771; min-height: 14px; margin: 4px 0; white-space: pre-wrap; }
     .row { display: flex; gap: 6px; align-items: center; margin: 6px 0; flex-wrap: wrap; }
     button { background: #0e639c; color: #fff; border: none; padding: 5px 10px; cursor: pointer; border-radius: 3px; }
     button:hover { background: #1177bb; }
@@ -63,10 +70,12 @@
 请按 src/simulator/web/README.md 的 vendor 获取步骤放置文件后刷新。</div>
     </div>
     <div id="side">
-      <h2>腕部相机</h2>
-      <img id="camera" alt="腕部相机画面" />
-      <h2>状态</h2>
-      <div id="status">加载中…</div>
+      <div id="stickyTop">
+        <h2>腕部相机</h2>
+        <img id="camera" alt="腕部相机画面" />
+        <h2>状态</h2>
+        <div id="status">加载中…</div>
+      </div>
       <h2>机械臂控制</h2>
       <div class="row">
         <label>挡位
@@ -101,6 +110,10 @@
         </label>
       </div>
       <div id="jogPad"></div>
+      <div class="row">
+        <button id="gripBtn">吸取</button>
+        <button id="releaseBtn">释放</button>
+      </div>
       <div class="section-note">目标位姿直达（固定 FAST 挡）：</div>
       <div class="pose-inputs">
         <label>X (mm)<input type="number" id="gotoX" step="0.1" value="0" /></label>
@@ -113,6 +126,21 @@
       <div class="row">
         <button id="readPoseBtn">读取当前</button>
         <button id="gotoBtn">直达执行</button>
+      </div>
+      <h2>选中对象</h2>
+      <div id="selectionPanel">
+        <div id="selectionName">未选中</div>
+        <div class="row">
+          <button id="rightBlockBtn" disabled>扶正</button>
+          <button id="rightAllBlocksBtn">全部扶正</button>
+        </div>
+        <div class="row">
+          <button class="yaw-btn" data-delta="-45">-45°</button>
+          <button class="yaw-btn" data-delta="-5">-5°</button>
+          <button class="yaw-btn" data-delta="5">+5°</button>
+          <button class="yaw-btn" data-delta="45">+45°</button>
+        </div>
+        <div id="panelMsg"></div>
       </div>
       <h2>工具头安装参数</h2>
       <div class="section-note">滑块实时调参（相机直写 + 吸盘重建引擎场景，即时生效不落盘）；运动中拒调。非法值由服务端校验透出。</div>
@@ -140,7 +168,7 @@
         <label>任务卡 2</label>
         <input type="file" id="card2File" accept="image/*" />
       </div>
-      <p id="hint">拖拽：直接拖方块/托盘/任务卡（工作台解锁后也可拖台面）。拖视角：空白处左键旋转 / 右键平移 / 滚轮缩放。场景锁定后拖拽被禁用，机械臂控制不受限。</p>
+      <p id="hint">拖拽：直接拖方块/托盘/任务卡（工作台解锁后也可拖台面）。单击方块/托盘/任务卡：点选对象，可扶正/±yaw 步进旋转。拖视角：空白处左键旋转 / 右键平移 / 滚轮缩放。场景锁定后拖拽与扶正/旋转被禁用，吸盘与机械臂控制不受限。</p>
     </div>
   </div>
   <script>

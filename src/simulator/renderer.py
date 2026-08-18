@@ -29,7 +29,7 @@ import numpy as np
 from simulator.camera import VirtualCamera, quaternion_to_rotation_matrix
 from simulator.entities import BlockColor
 from simulator.errors import SimulatorError
-from simulator.world import TABLE_SURFACE_Z, SimWorld
+from simulator.world import TABLE_HALF_EXTENT, TABLE_SURFACE_Z, SimWorld
 
 # 六色方块/槽色块的 BGR 纯色（对准检测管线各色域中段，HSV 必检出）
 BLOCK_FACE_BGR: dict[BlockColor, tuple[int, int, int]] = {
@@ -40,6 +40,10 @@ BLOCK_FACE_BGR: dict[BlockColor, tuple[int, int, int]] = {
     BlockColor.BLUE: (255, 85, 0),  # H=110
     BlockColor.PURPLE: (255, 0, 255),  # H=150
 }
+# 方块侧面色（其余五面，issue #503）：中灰（RGB≈128 档低饱和灰，S=0 不入六色色域，
+# 防 HSV 误检）；取稍深于台面灰 (128,128,128) 以区分方块与台面，保留平面着光明暗给
+# 侧面立体感（_shade 对纯灰各通道等比缩放，S 恒为 0）。
+BLOCK_SIDE_BGR = (100, 100, 100)
 # 台面：中性低饱和灰（S=0，任何色域都不检出）
 TABLE_BGR = (128, 128, 128)
 # 台面以外的背景（画面边缘）：更深的灰
@@ -47,8 +51,8 @@ BACKGROUND_BGR = (70, 70, 70)
 # 托盘板：暖灰（S≈42，低于全部色域 S 下限）
 TRAY_BOARD_BGR = (100, 110, 120)
 
-# 台面半边长（米）：覆盖工作半径内任意拍照高度的视野
-TABLE_HALF_EXTENT = 0.6
+# 台面半边长（米）：工作台渲染范围与隐形围栏边界的单一来源，定义在 world.py
+# （renderer 依赖 world 而非反向，见 world.TABLE_HALF_EXTENT docstring）
 # 托盘板几何（半宽/厚度）单一数据源在实体定义 Plate（entities.py）；本模块不再
 # 复制 TRAY_BOARD_HALF_X/HALF_Y/THICKNESS 常量（ADR 0019 决策 9，渲染层常量退役）。
 # 任务卡几何（卡局部系半宽，米）与贴面高度（略高于台面赢深度平局）
@@ -208,12 +212,14 @@ def _box_faces_3d(
     halfs: tuple[float, float, float],
     rot: np.ndarray,
 ) -> list[tuple[list[tuple[float, float, float]], bool]]:
-    """任意姿态长方体面片：[(角点, 是否顶面)]，角点基坐标系、外法线右手定则序。
+    """任意姿态长方体面片：[(角点, 是否彩色面)]，角点基坐标系、外法线右手定则序。
 
     rot 为 3×3 旋转矩阵（基系向量 = rot @ 局部系向量，quaternion_to_rotation_matrix）。
-    六面角点序满足 (切向1 × 切向2) = 外法向，保证 _Face.normal 得到朝外法线；
-    "顶面" = 外法线与 +Z 点积最大的面（原色不平面着色），其余侧面平面着色。
-    方块等引擎刚体的真实 3D 位姿（含翻倒）由此绘制（ADR 0019）。
+    六面角点序满足 (切向1 × 切向2) = 外法向，保证 _Face.normal 得到朝外法线。
+    彩色面（issue #503）绑定**方块局部 +Z 物理面**（出厂顶面，faces_local 中局部
+    法向 (0,0,1) 的那一面），不再跟随世界朝向——方块被碰翻后彩色面随体转向、朝上的
+    面呈灰（由调用方以 BLOCK_SIDE_BGR 着色）；彩色面原色不平面着色，其余五面中灰 +
+    平面着色。方块等引擎刚体的真实 3D 位姿（含翻倒）由此绘制（ADR 0019）。
     """
     hx, hy, hz = halfs
     half_by_axis = (hx, hy, hz)
@@ -233,9 +239,8 @@ def _box_faces_3d(
         """单位轴向量的对应半边长（t1/t2 均为坐标轴单位向量）。"""
         return half_by_axis[0] * abs(axis[0]) + half_by_axis[1] * abs(axis[1]) + half_by_axis[2] * abs(axis[2])
 
-    # 顶面 = 外法线基系 z 分量最大的那个面（唯一）：顶面原色，其余侧面平面着色
-    ups = [rot[2, 0] * normal[0] + rot[2, 1] * normal[1] + rot[2, 2] * normal[2] for normal, _, _ in faces_local]
-    top_index = max(range(len(faces_local)), key=ups.__getitem__)
+    # 彩色面 = 局部法向 (0,0,1) 的物理面（出厂顶面），唯一确定，与姿态无关
+    top_index = next(i for i, (normal, _, _) in enumerate(faces_local) if normal == (0.0, 0.0, 1.0))
 
     faces: list[tuple[list[tuple[float, float, float]], bool]] = []
     for index, (normal, t1, t2) in enumerate(faces_local):
@@ -460,12 +465,15 @@ class PinholeRenderer(SceneRenderer):
                 )
             )
         # 方块（引擎刚体真实 3D 位姿：直立/落槽/翻倒/被吸起一律从引擎读，ADR 0019）
+        # 彩色面（issue #503）：颜色绑定方块局部 +Z 物理面（出厂顶面），随体转向；
+        # 其余五面统一中灰（BLOCK_SIDE_BGR，S=0 不入检测色域），保留平面着光明暗。
         for block in world.blocks:
             pose = world.block_pose(block)
             half = block.edge / 2.0
             rot = quaternion_to_rotation_matrix(pose.qw, pose.qx, pose.qy, pose.qz)
-            for corners, is_top in _box_faces_3d((pose.x, pose.y, pose.z), (half, half, half), rot):
-                faces.append(_Face(corners=corners, color_bgr=BLOCK_FACE_BGR[block.color], flat_shading=not is_top))
+            for corners, is_colored in _box_faces_3d((pose.x, pose.y, pose.z), (half, half, half), rot):
+                color_bgr = BLOCK_FACE_BGR[block.color] if is_colored else BLOCK_SIDE_BGR
+                faces.append(_Face(corners=corners, color_bgr=color_bgr, flat_shading=not is_colored))
         return faces
 
     @staticmethod

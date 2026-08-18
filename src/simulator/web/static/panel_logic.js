@@ -166,3 +166,92 @@ export function flattenMountResponse(data) {
   }
   return values;
 }
+
+// ---------- 拖拽钳制前端镜像（issue #503，服务端 clamp_point_to_fence 为权威） ----------
+
+// 工作台局部系点 → 基坐标系点（submitLocal 的逆变换，与 SimWorld.table_to_base 一致）。
+// 钳制后的局部落点换回基系摆对象预览用；z 不在平面变换内（由调用方/视图保持）。
+export function tableToBase(workbench, localPoint) {
+  const c = Math.cos(workbench.yaw);
+  const s = Math.sin(workbench.yaw);
+  return {
+    x: workbench.x + c * localPoint.x - s * localPoint.y,
+    y: workbench.y + s * localPoint.x + c * localPoint.y,
+  };
+}
+
+// 拖拽钳制纯函数（与服务端 SimWorld.clamp_point_to_fence 同语义）：工作台局部系点
+// 每轴钳到 [−extent+half, extent−half]。围栏 = 以工作台为中心、随 yaw 旋转、半边长
+// extent 的正方形；落点在局部系里正是轴对齐正方形（纯 yaw 刚体变换下「局部系轴对齐
+// 正方形 ⇔ 基系正方形」严格成立），故每轴独立钳制即可。extent 由调用方从视图
+// geometry.table_half_extent 传入（不写死数字）。
+export function clampToFence(x, y, halfX, halfY, extent) {
+  return {
+    x: Math.min(Math.max(x, halfX - extent), extent - halfX),
+    y: Math.min(Math.max(y, halfY - extent), extent - halfY),
+  };
+}
+
+// 对象半尺寸（工作台局部系，米，按拖拽/点选 kind 读视图 geometry）：方块 = 半边长
+// block_edge/2、托盘 = 板半宽/半高 plate_half_x/y、任务卡 = 卡半宽/半高 card_half_x/y；
+// 工作台自身无半尺寸（不钳制）返回 null。
+export function dragHalfSize(kind, geometry) {
+  if (kind === "block") {
+    const half = geometry.block_edge / 2;
+    return { x: half, y: half };
+  }
+  if (kind === "tray") return { x: geometry.plate_half_x, y: geometry.plate_half_y };
+  if (kind === "card") return { x: geometry.card_half_x, y: geometry.card_half_y };
+  return null;
+}
+
+// 拖拽预览钳制（issue #503 前端镜像）：基系预览中心 → 工作台局部系钳到围栏内 →
+// 换回基系。服务端为权威（POST 落点由服务端再钳一次，语义幂等），本函数保证拖拽
+// 过程中/松手前所见即最终落点，消除"拖出去了又弹回来"的跳变。half = dragHalfSize
+// 的结果（工作台为 null → 原值返回）；z 若在 basePoint 上则原样透传（#443 z 保持）。
+export function clampDragPreview(workbench, basePoint, half, extent) {
+  if (!half) return { x: basePoint.x, y: basePoint.y, ...(basePoint.z !== undefined ? { z: basePoint.z } : {}) };
+  const local = submitLocal(workbench, basePoint);
+  const clamped = clampToFence(local.x, local.y, half.x, half.y, extent);
+  const base = tableToBase(workbench, clamped);
+  return { x: base.x, y: base.y, ...(basePoint.z !== undefined ? { z: basePoint.z } : {}) };
+}
+
+// ---------- 点选对象操作纯逻辑（issue #503） ----------
+
+// 点选对象 → 按钮可用性矩阵：方块选中 = 单块扶正 + 全部扶正 + yaw；托盘/任务卡选中
+// = 仅 yaw（单块扶正禁用）；**无选中 = 仅全部扶正可用**（"一键把所有方块立正"是全局
+// 操作，不依赖选中态，issue #503 US 18）；场景锁定时扶正/yaw 全部禁用（与拖拽禁用
+// 同一锁定态来源：锁定场景不锁臂，但锁姿态人工干预）。持有中方块由后端拒绝并返回
+// reason（前端 postPanelAction 提示，与吸盘按钮失败提示同款风格）。
+export function selectionActions(selection, { sceneLocked }) {
+  if (sceneLocked) {
+    return { rightBlock: false, rightAllBlocks: false, rotateYaw: false };
+  }
+  if (!selection) {
+    return { rightBlock: false, rightAllBlocks: true, rotateYaw: false };
+  }
+  return {
+    rightBlock: selection.kind === "block",
+    rightAllBlocks: true,
+    rotateYaw: selection.kind === "block" || selection.kind === "tray" || selection.kind === "card",
+  };
+}
+
+// rotate_yaw 请求载荷（POST /api/panel/rotate_yaw 契约）：target = block:<color> /
+// tray / card:<slot> + delta_deg（度，±5/±45 档位由 UI 按钮决定）。未知类型抛错
+// （错误该抛就抛，不静默产出非法 target）。
+export function rotateYawRequest(selection, deltaDeg) {
+  const kind = selection.kind;
+  const target =
+    kind === "block" ? `block:${selection.color}` : kind === "tray" ? "tray" : kind === "card" ? `card:${selection.slot}` : null;
+  if (target === null) throw new Error(`未知点选对象类型: ${kind}`);
+  return { target, delta_deg: deltaDeg };
+}
+
+// 吸盘工作音播停判定（issue #503）：以面板视图 toolhead.holding 为唯一真源——
+// holding 非空（持有方块）→ 开播，为空 → 立即停止。TCP 协议侧造成的抓放经视图
+// 轮询同样进入本判定，无需依赖 grip/release 响应。
+export function shouldRunSuctionPump(holding) {
+  return holding != null;
+}

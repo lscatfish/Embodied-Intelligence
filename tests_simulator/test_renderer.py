@@ -27,7 +27,7 @@ from simulator import (
     default_world,
 )
 from simulator.layout import FLANGE_HOME_Z, WORKBENCH_DEFAULT_X, WORKBENCH_DEFAULT_Y
-from simulator.renderer import TABLE_BGR, _clip_to_near_plane
+from simulator.renderer import BLOCK_SIDE_BGR, TABLE_BGR, _clip_to_near_plane
 
 # 手算焦距：fx = (W/2) / tan(fov/2)
 EXPECTED_FX = (CAMERA_WIDTH / 2.0) / math.tan(math.radians(60.0) / 2.0)
@@ -174,6 +174,62 @@ def test_block_in_slot_renders_on_plate_surface() -> None:
     b, g, r = (int(c) for c in image[v, u])
     expected = BLOCK_FACE_BGR[BlockColor.RED]
     assert abs(b - expected[0]) <= 10 and abs(g - expected[1]) <= 10 and abs(r - expected[2]) <= 10
+
+
+# ---------- 彩色面（issue #503：颜色绑定方块局部 +Z 物理面） ----------
+
+
+def _block_top_pixel(world, block) -> tuple[int, int]:
+    """方块顶面中心（基系 z = 块心 z + 半边长）投影像素。"""
+    camera = VirtualCamera()
+    view = camera.view_from_toolhead(world.toolhead)
+    pose = world.block_pose(block)
+    uv = camera.project(view, (pose.x, pose.y, pose.z + block.edge / 2.0))
+    assert uv is not None
+    return round(uv[0]), round(uv[1])
+
+
+def test_upright_block_top_face_is_colored() -> None:
+    """直立方块：朝上的面 = 局部 +Z 物理面 = 彩色（原世界朝上面语义的特例）。"""
+    world = default_world(seed=1)
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    u, v = _block_top_pixel(world, block)
+    image = PinholeRenderer(seed=3).render(world)
+    b, g, r = (int(c) for c in image[v, u])
+    expected = BLOCK_FACE_BGR[BlockColor.RED]
+    assert abs(b - expected[0]) <= 10 and abs(g - expected[1]) <= 10 and abs(r - expected[2]) <= 10
+
+
+def test_flipped_block_top_face_is_gray() -> None:
+    """绕 X 转 180°（彩色面朝下）：朝上的面 = 局部 −Z = 中灰，不再是彩色。
+
+    颜色绑定物理面：方块被碰翻后彩色面随体转向、朝上的面呈灰——视觉检测不到
+    翻倒方块（"翻了 = 失误"在仿真里成立）。
+    """
+    world = default_world(seed=1)
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    pose = world.block_pose(block)
+    q = rpy_to_quaternion(math.pi, 0.0, 0.0)
+    world.physics.set_pose(
+        world.block_body(block),
+        RobotPose(x=pose.x, y=pose.y, z=pose.z, qw=q[0], qx=q[1], qy=q[2], qz=q[3]),
+    )
+    u, v = _block_top_pixel(world, block)
+    image = PinholeRenderer(seed=3).render(world)
+    b, g, r = (int(c) for c in image[v, u])
+    assert abs(b - BLOCK_SIDE_BGR[0]) <= 10 and abs(g - BLOCK_SIDE_BGR[1]) <= 10 and abs(r - BLOCK_SIDE_BGR[2]) <= 10
+    colored = BLOCK_FACE_BGR[BlockColor.RED]
+    assert not (abs(b - colored[0]) <= 10 and abs(g - colored[1]) <= 10 and abs(r - colored[2]) <= 10), (
+        "翻倒方块朝上面仍为彩色"
+    )
+
+
+def test_block_side_gray_not_in_any_color_range() -> None:
+    """方块侧面色（中灰）：S=0，任何色域都不检出（防 HSV 误检，与台面灰同约束）。"""
+    h, s, _v = _bgr_to_hsv(BLOCK_SIDE_BGR)
+    assert s == 0
+    for ranges in DEFAULT_THRESHOLDS.values():
+        assert not any(r["H"][0] <= h <= r["H"][1] and r["S"][0] <= s and r["V"][0] <= _v for r in ranges)
 
 
 def test_table_gray_not_in_any_color_range() -> None:

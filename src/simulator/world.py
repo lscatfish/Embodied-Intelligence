@@ -66,6 +66,24 @@ from simulator.spring import (
 WORK_RADIUS = 0.8865
 # 工作台面高度（基坐标系 z，米）：工作台位姿只有平面分量，台面即 z=0 平面
 TABLE_SURFACE_Z = 0.0
+# 工作台半边长（米，issue #503）：工作台渲染范围与隐形围栏边界的单一来源——
+# 台面渲染四边形与物理围栏（隐形墙）共用此常量；渲染器从本模块读（renderer 依赖
+# world 而非反向，panel_view 的 geometry 表经延迟导入 renderer 重导出保持一致）。
+TABLE_HALF_EXTENT = 0.6
+# 隐形围栏（issue #503）：工作台边缘恒启用的不可见物理墙——以工作台 (x,y) 为中心、
+# 随 yaw 旋转、半边长 TABLE_HALF_EXTENT 的正方形四堵墙，对方块与托盘板生效，工具头
+# 不受影响（contype/conaffinity 隔离，见 physics.add_wall）。墙高/厚为引擎建模常量。
+FENCE_WALL_HEIGHT = 0.4
+FENCE_WALL_THICKNESS = 0.01
+# 墙体引擎名 → 墙体中心的工作台局部系坐标（±X/±Y 四条边）。墙体名的唯一数据源：
+# 建墙（_build_fence）与位姿同步（_sync_fence_to_engine）都从这里取墙体名与位置，
+# 全仓库无第二处墙体名簿记；墙尺寸由墙所在轴推导（见 _build_fence）。
+FENCE_WALL_BODIES: dict[str, tuple[float, float]] = {
+    "fence_wall_px": (TABLE_HALF_EXTENT, 0.0),
+    "fence_wall_nx": (-TABLE_HALF_EXTENT, 0.0),
+    "fence_wall_py": (0.0, TABLE_HALF_EXTENT),
+    "fence_wall_ny": (0.0, -TABLE_HALF_EXTENT),
+}
 # release 删 weld 后给方块自由落体/沉降的引擎步数（500 步 = 1s 仿真）：
 # 从 hover 高度（~0.2m）松手落地 + 静止足够（自由落体 0.17s ≈ 85 步，余量给弹跳/滑动）
 RELEASE_SETTLE_STEPS = 500
@@ -73,6 +91,8 @@ RELEASE_SETTLE_STEPS = 500
 # 沉降同量级）：重建前若世界处于静止态，写回即稳定，沉降是消解微小初始不一致的余量；
 # reset 复用重物化路径时传 0（恢复精确默认布局，与 default_world() 构造态逐位一致）
 REMATERIALIZE_SETTLE_STEPS = 500
+# yaw 步进档位（度，issue #503）：±5 / ±45 两档，前端按钮档位、服务端单一校验源
+YAW_STEP_STOPS = frozenset({5.0, -5.0, 45.0, -45.0})
 
 # randomize_layout 参数：工作台中心在基座周围该半径圆盘内均匀取样（覆盖四象限）
 WORKBENCH_RANDOM_RADIUS = 0.45
@@ -140,6 +160,28 @@ def _xy_within_square(c: float, s: float, dx: float, dy: float, half: float) -> 
     return abs(c * dx + s * dy) <= half and abs(-s * dx + c * dy) <= half
 
 
+def clamp_point_to_fence(
+    x: float,
+    y: float,
+    half_x: float,
+    half_y: float,
+    extent: float = TABLE_HALF_EXTENT,
+) -> tuple[float, float]:
+    """拖拽钳制纯函数（issue #503）：把工作台局部系落点钳到围栏内（对象整体留在围栏内）。
+
+    围栏 = 以工作台为中心、随 yaw 旋转、半边长 extent 的正方形；落点本身已是工作台
+    局部系坐标（拖拽端点 POST 载荷约定），而围栏在局部系里正是轴对齐正方形
+    [−extent, extent]²，故钳制 = 每轴独立钳到 [−extent + half, extent − half]
+    （对象半尺寸内缩），无需工作台位姿——纯 yaw 刚体变换下「局部系轴对齐正方形 ⇔
+    基系正方形」严格成立。方块用半边长 BLOCK_EDGE/2、托盘板用 Plate.half_x/half_y、
+    任务卡用 CARD_HALF_X/Y（尺寸单一数据源在实体/既有常量，不复制数字）。
+    前端随后复用同一语义做即时反馈（以前端子代理镜像实现为准、服务端为权威）。
+    """
+    lo_x, hi_x = half_x - extent, extent - half_x
+    lo_y, hi_y = half_y - extent, extent - half_y
+    return (min(max(x, lo_x), hi_x), min(max(y, lo_y), hi_y))
+
+
 class SimWorld:
     """仿真世界：基座原点 + 工作台 + 工具头 + 方块×6 + 托盘 + 任务卡×2。
 
@@ -186,14 +228,53 @@ class SimWorld:
         携带 9mm 唇边圆柱碰撞体，关节带线性弹簧刚度/阻尼与行程限位）。弹簧
         参数映射（rest_length/max_compression/min_seal/stiffness/damping）见
         `simulator/spring.py` docstring。
+        隐形围栏（issue #503）：方块与托盘板 conaffinity=3（位 0 + 位 1）——位 1
+        与围栏墙体（WALL_COLLISION=2）接触；工具头/台面保持默认 (1,1) 不与墙接触。
         """
         self.physics.add_plane("table", size=(0.5, 0.5, 0.01))
         plate = self.tray.plate
-        self.physics.add_box(PLATE_BODY, size=(plate.half_x, plate.half_y, plate.thickness / 2.0))
+        self.physics.add_box(PLATE_BODY, size=(plate.half_x, plate.half_y, plate.thickness / 2.0), conaffinity=3)
         for block in self.blocks:
             half = block.edge / 2.0
-            self.physics.add_box(self.block_body(block), size=(half, half, half))
+            self.physics.add_box(self.block_body(block), size=(half, half, half), conaffinity=3)
         self._build_toolhead()
+        self._build_fence()
+
+    def _build_fence(self) -> None:
+        """在引擎内建隐形围栏：工作台边缘四堵墙（mocap 运动学体 + 盒几何）。
+
+        边界 = 工作台局部系 (±TABLE_HALF_EXTENT, ±TABLE_HALF_EXTENT) 的正方形四边：
+        ±X 两堵沿 Y 向伸展（厚度沿 X）、±Y 两堵沿 X 向伸展（厚度沿 Y）。墙体名与
+        局部坐标单一数据源在 FENCE_WALL_BODIES，尺寸由墙所在轴推导。位姿随工作台
+        x/y/yaw 同步（_sync_fence_to_engine，墙由 set_mocap 驱动）。墙体不可见是天然
+        的（软渲染器与 three.js 都不渲染物理 geom，无需隐藏逻辑），panel_view 不新增
+        墙的表达。
+        """
+        extent = TABLE_HALF_EXTENT
+        half_t = FENCE_WALL_THICKNESS / 2.0
+        half_h = FENCE_WALL_HEIGHT / 2.0
+        for body, (lx, ly) in FENCE_WALL_BODIES.items():
+            # 墙沿伸展轴 = 中心所在轴：±X 墙（ly=0）沿 Y 伸展、±Y 墙（lx=0）沿 X 伸展
+            if ly == 0.0:
+                size = (half_t, extent, half_h)
+            else:
+                size = (extent, half_t, half_h)
+            self.physics.add_wall(body, size=size)
+        self._sync_fence_to_engine()
+
+    def _sync_fence_to_engine(self) -> None:
+        """隐形围栏随工作台位姿同步：四堵墙贴在工作台局部系 (±extent, 0)/(0, ±extent) 边。
+
+        工作台 x/y/yaw 的写入统一走 sync_entities_to_engine（拖拽/裁判随机/重物化），
+        本方法在其内被调，围栏位姿与工作台变换永远一致——无第二处手工簿记。
+        墙体局部坐标 → 基系复用 table_to_base（纯 yaw 刚体变换的唯一实现）；
+        墙体朝向 = 工作台系直立四元数（_table_upright_quaternion，与扶正同源）。
+        """
+        half_h = FENCE_WALL_HEIGHT / 2.0
+        qw, qx, qy, qz = self._table_upright_quaternion()
+        for body, (lx, ly) in FENCE_WALL_BODIES.items():
+            bx, by = self.table_to_base(lx, ly)
+            self.physics.set_mocap(body, RobotPose(x=bx, y=by, z=half_h, qw=qw, qx=qx, qy=qy, qz=qz))
 
     def _build_toolhead(self) -> None:
         """在引擎内建模工具头：法兰 mocap + 吸盘弹簧滑块（参数来自 ToolHead.spring）。
@@ -322,11 +403,14 @@ class SimWorld:
     def sync_entities_to_engine(self) -> None:
         """把当前实体缓存位姿全部镜像到引擎（工作台/托盘/方块位姿变更后调用）。
 
-        工作台 x/y/yaw 变化会改变「工作台局部系 ↔ 基系」变换，故须整体重镜像。
+        工作台 x/y/yaw 变化会改变「工作台局部系 ↔ 基系」变换，故须整体重镜像；
+        隐形围栏随工作台位姿同步（_sync_fence_to_engine）——工作台拖拽/裁判随机/
+        重物化等全部写入点都经本方法收敛，围栏位姿无第二处簿记。
         """
         self._sync_plate_to_engine()
         for block in self.blocks:
             self._sync_block_to_engine(block)
+        self._sync_fence_to_engine()
 
     # ---------- 重物化（issue #485：工具头安装参数运行时重建引擎场景） ----------
 
@@ -468,6 +552,14 @@ class SimWorld:
     def base_yaw_to_table(self, yaw: float) -> float:
         """基坐标系朝向 → 工作台局部系朝向。"""
         return yaw - self.workbench.yaw
+
+    def _table_upright_quaternion(self) -> tuple[float, float, float, float]:
+        """工作台系直立四元数：局部 yaw=0、+Z 朝上 在基系对应的四元数 = Rz(工作台 yaw)。
+
+        扶正（_upright_block）与围栏墙体朝向（_sync_fence_to_engine）共用同一个
+        「局部 yaw 归零 ⇔ 基系 Rz(工作台 yaw)」换算，单一实现（不各算一遍）。
+        """
+        return rpy_to_quaternion(0.0, 0.0, self.workbench.yaw)
 
     # ---------- 运动与抓放 ----------
 
@@ -626,6 +718,98 @@ class SimWorld:
             slot_color=slot_color,
             color_matched=None if slot_color is None else slot_color is block.color,
         )
+
+    # ---------- 姿态人工干预（issue #503：扶正 + 对象 yaw 步进） ----------
+
+    def _upright_block(self, block: Block) -> None:
+        """写方块姿态为直立（保持基系 XY 与中心 z，彩色面朝上、局部 yaw=0）。
+
+        直立四元数 = 工作台系直立四元数（`_table_upright_quaternion`，与围栏墙体
+        朝向同源）；30mm 立方体翻倒静止时中心高与直立相同（半边长），保持中心 z
+        不变即可。只写位姿不沉降——沉降由调用方（right_block/right_all_blocks）
+        统一驱动，避免逐块沉降重复步进。
+        """
+        pose = self.block_pose(block)
+        qw, qx, qy, qz = self._table_upright_quaternion()
+        self.physics.set_pose(
+            self.block_body(block),
+            RobotPose(x=pose.x, y=pose.y, z=pose.z, qw=qw, qx=qx, qy=qy, qz=qz),
+        )
+
+    def right_block(self, color: BlockColor) -> None:
+        """扶正单块（issue #503）：保持方块 XY 与中心 z 不变，姿态四元数写回直立
+        （彩色面朝上、yaw 归零），随后像 release() 一样沉降落定。
+
+        被吸盘持有的方块拒绝（GripperBusyError 语义统一为 SimulatorError 明确报错）；
+        与拖拽同受「锁定场景」约束（web 端点拦截，本方法只声明前置）。单块扶正只
+        修正目标块，不打扰其他布局。
+        """
+        block = self._find_block(color)
+        if self.toolhead.holding is block:
+            raise SimulatorError(f"方块 {color.value} 被吸盘持有中，不能扶正")
+        self._upright_block(block)
+        self.step(RELEASE_SETTLE_STEPS)
+
+    def right_all_blocks(self) -> None:
+        """全部扶正（issue #503）：所有方块原地直立（保持各自 XY 与中心 z），沉降落定。
+
+        若吸盘持有任一方块则整体拒绝（明确错误，世界状态不变）——不允许「隔空拧动
+        吸着的东西」。
+        """
+        if self.toolhead.holding is not None:
+            raise SimulatorError("吸盘持有方块中，不能全部扶正")
+        for block in self.blocks:
+            self._upright_block(block)
+        self.step(RELEASE_SETTLE_STEPS)
+
+    def rotate_yaw(self, target: str, delta_deg: float) -> None:
+        """绕世界 Z 轴对点选对象做步进旋转（issue #503，对象 yaw 步进）。
+
+        target 标识点选对象："block:<color>"（方块）/ "tray"（托盘整板）/
+        "card:<slot>"（任务卡）。delta_deg 为角度增量（度），仅 ±5 / ±45 两档
+        （YAW_STEP_STOPS，前端按钮档位、服务端单一校验源），其余值抛 ValueError。
+        - 方块：绕当前中心把姿态左乘 Rz(delta)（世界 Z 方向旋转，保持 XY 与中心 z，
+          翻倒方块同样在躺倒姿态绕竖直轴旋转），随后沉降；
+        - 托盘整板：刚性旋转板体（板上已放置的方块不随动——各自独立刚体，仅板体
+          yaw 步进），随后沉降；板体仍保持直立（无俯仰/翻滚）；
+        - 任务卡：非物理实体，直接改 yaw 字段（渲染/panel_view 已接卡片 yaw）。
+        持有中的方块拒绝旋转；与拖拽同受「锁定场景」约束（web 端点拦截）。
+        """
+        if delta_deg not in YAW_STEP_STOPS:
+            raise ValueError(f"yaw 步进仅支持 ±5°/±45° 档位: {delta_deg}")
+        delta = math.radians(delta_deg)
+        if target.startswith("block:"):
+            color = BlockColor(target[len("block:") :])
+            block = self._find_block(color)
+            if self.toolhead.holding is block:
+                raise SimulatorError(f"方块 {color.value} 被吸盘持有中，不能旋转")
+            pose = self.block_pose(block)
+            rz_q = rpy_to_quaternion(0.0, 0.0, delta)
+            q = quaternion_multiply(rz_q, (pose.qw, pose.qx, pose.qy, pose.qz))
+            self.physics.set_pose(
+                self.block_body(block),
+                RobotPose(x=pose.x, y=pose.y, z=pose.z, qw=q[0], qx=q[1], qy=q[2], qz=q[3]),
+            )
+            self.step(RELEASE_SETTLE_STEPS)
+        elif target == "tray":
+            self.tray.yaw += delta
+            self._sync_plate_to_engine()
+            self.step(RELEASE_SETTLE_STEPS)
+        elif target.startswith("card:"):
+            slot = int(target[len("card:") :])
+            card = next((c for c in self.task_cards if c.slot_index == slot), None)
+            if card is None:
+                raise SimulatorError(f"任务卡卡位不存在: {slot}")
+            card.yaw += delta
+        else:
+            raise ValueError(f"未知旋转目标: {target}")
+
+    def _find_block(self, color: BlockColor) -> Block:
+        """按颜色查方块；不存在抛 SimulatorError（六色恒六块，防御校验）。"""
+        for block in self.blocks:
+            if block.color is color:
+                return block
+        raise SimulatorError(f"未知方块颜色: {color.value}")
 
     # ---------- 布局 ----------
 
