@@ -304,6 +304,48 @@ class PhysicsWorld:
             qadr = self._qpos_adr(model, name)
             return max(0.0, self._sliders[name] - float(data.qpos[qadr]))
 
+    def set_spring_compression(self, name: str, compression: float) -> None:
+        """设置弹簧滑块压缩量（米，≥0）并清零滑块速度（重物化恢复吸盘状态，issue #485）。
+
+        与 get_spring_compression 对称：qpos = springref − compression，压缩量超过
+        行程限位时钳到限位内（超限不带软性过冲，直接钳位）。非滑块刚体抛 KeyError。
+        """
+        if name not in self._sliders:
+            raise KeyError(f"不是弹簧滑块刚体: {name}")
+        with self._lock:
+            model, data = self._compiled()
+            body_id = self._body_id(model, name)
+            joint_id = model.body_jntadr[body_id]
+            lo, hi = model.jnt_range[joint_id]
+            qpos = self._sliders[name] - max(0.0, compression)
+            qpos = min(max(qpos, lo), hi)
+            data.qpos[self._qpos_adr(model, name)] = qpos
+            data.qvel[model.jnt_dofadr[joint_id]] = 0.0
+            mujoco.mj_forward(model, data)
+
+    def clear_scene(self) -> None:
+        """清空场景（重物化支撑，issue #485）：把引擎场景重置为空的空 MjSpec。
+
+        保持本对象身份与锁/时间步长/种子——PhysicsTicker 与外部注入的 PhysicsWorld
+        引用不失效；_model/_data 置空（下次访问惰性重编译），全部注册表（刚体/几何/
+        滑块/弹簧/weld 约束/mocap）清空——调用方重新 add_plane / add_box / add_mocap /
+        add_spring_slider 建模即可完整重建场景（SimWorld.rematerialize 复用
+        _build_physics_scene 的重入性）。重建期间调用方应保证无在途运动（见
+        SimWorld.rematerialize docstring 前提）。
+        """
+        with self._lock:
+            self._spec = mujoco.MjSpec()
+            self._spec.modelname = "simulator-physics"
+            self._spec.option.timestep = self._timestep
+            self._model = None
+            self._data = None
+            self._geom_of_body = {}
+            self._names = set()
+            self._welds = {}
+            self._weld_eqs = {}
+            self._mocaps = set()
+            self._sliders = {}
+
     # ---------- 步进 ----------
 
     def step(self, n: int = 1) -> None:
