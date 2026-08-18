@@ -15,6 +15,8 @@ from fastapi.testclient import TestClient
 
 from simulator import BlockColor, BlockState, PinholeRenderer, default_world
 from simulator.layout import TRAY_DEFAULT_X, TRAY_DEFAULT_Y
+from simulator.mount import ToolheadMount
+from simulator.spring import SUCTION_REST_LENGTH
 from simulator.web import create_panel_app
 from simulator.web.app import STATIC_DIR
 
@@ -208,6 +210,25 @@ def test_reset_restores_default_layout_in_place(rig) -> None:
     assert client.get("/api/snapshot").json() == fresh.snapshot()
     assert world.tray.x == pytest.approx(TRAY_DEFAULT_X)
     assert world.tray.y == pytest.approx(TRAY_DEFAULT_Y)
+
+
+def test_reset_restores_default_mount_params(rig) -> None:
+    """reset 走重物化：安装参数一并还原（issue #485 吞并 D，消解「reset 不还原参数」bug）。
+
+    先经重物化改吸盘安装参数（引擎场景随新参数重建），reset 后布局回默认 + 安装
+    参数还原为内置默认——与 fresh default_world() 逐位一致。
+    """
+    world, client = rig
+    world.rematerialize(mount=ToolheadMount(suction_rest_length=0.05, suction_mount_drop=0.01))
+    assert world.toolhead.spring.rest_length == 0.05
+
+    response = client.post("/api/reset")
+    assert response.status_code == 200
+
+    fresh = default_world()
+    assert world.snapshot() == fresh.snapshot()
+    assert world.toolhead.spring.rest_length == fresh.toolhead.spring.rest_length == SUCTION_REST_LENGTH
+    assert world.toolhead.spring.mount_drop == fresh.toolhead.spring.mount_drop == 0.0
 
 
 # ---------- 静态文件 ----------
