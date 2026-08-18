@@ -41,8 +41,7 @@ import random
 import threading
 from dataclasses import dataclass
 
-from robot_protocol.pose import RobotPose, quaternion_multiply, rpy_to_quaternion
-from simulator.camera import quaternion_to_rotation_matrix
+from robot_protocol.pose import RobotPose, quaternion_multiply, quaternion_to_rotation_matrix, rpy_to_quaternion
 from simulator.entities import (
     BLOCK_EDGE,
     TRAY_SLOT_HALF,
@@ -368,7 +367,7 @@ class SimWorld:
     def _box_min_corner_z(pose: RobotPose, half: float) -> float:
         """直立/翻倒盒体的最低角点 z（底面接触面高度）：c_z − half·Σ|R 第三行|。
 
-        R 第三行经 quaternion_to_rotation_matrix（camera.py 全库唯一实现）取。
+        R 第三行经 quaternion_to_rotation_matrix（robot_protocol/pose.py 公共实现）取。
         直立（R=I）时退化为 c_z − half，即静置台面/板面的底面高度。
         """
         rot = quaternion_to_rotation_matrix(pose.qw, pose.qx, pose.qy, pose.qz)

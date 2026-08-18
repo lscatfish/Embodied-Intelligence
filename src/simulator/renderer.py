@@ -26,7 +26,8 @@ from datetime import datetime
 import cv2
 import numpy as np
 
-from simulator.camera import VirtualCamera, quaternion_to_rotation_matrix
+from robot_protocol.pose import quaternion_to_rotation_matrix
+from simulator.camera import VirtualCamera
 from simulator.entities import BlockColor
 from simulator.errors import SimulatorError
 from simulator.world import TABLE_HALF_EXTENT, TABLE_SURFACE_Z, SimWorld
