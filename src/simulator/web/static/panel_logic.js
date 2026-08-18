@@ -110,3 +110,59 @@ export function canDrag(kind, { sceneLocked, workbenchLocked }) {
   if (kind === "workbench" && workbenchLocked) return false;
   return true;
 }
+
+// ---------- 工具头安装参数调参纯逻辑（issue #469） ----------
+
+// 参数分组（camera 五参 / suction 四参，与 simulator.yaml / ADR 0018 同构）：
+// 每参数含键、展示标签与滑块宽松范围（min/max/step）。**不预设硬边界**——滑块只给
+// 宽松刻度，数值输入可超出滑块范围，非法值由服务端 SuctionSpring 构造校验经
+// 409/422 透出显示（相机参数无校验，直写即生效）。
+export const MOUNT_GROUPS = [
+  {
+    key: "camera",
+    title: "相机（法兰局部系：位置偏移 米 / 光轴倾角 弧度）",
+    params: [
+      { key: "dx", label: "dx", min: -0.3, max: 0.3, step: 0.001 },
+      { key: "dy", label: "dy", min: -0.3, max: 0.3, step: 0.001 },
+      { key: "dz", label: "dz", min: -0.3, max: 0.3, step: 0.001 },
+      { key: "rx", label: "rx", min: -0.5, max: 0.5, step: 0.001 },
+      { key: "ry", label: "ry", min: -0.5, max: 0.5, step: 0.001 },
+    ],
+  },
+  {
+    key: "suction",
+    title: "吸盘（法兰局部系：安装点下垂 米 / 倾角 弧度 / 静止长度 米）",
+    params: [
+      { key: "mount_drop", label: "mount_drop", min: 0.0, max: 0.2, step: 0.001 },
+      { key: "tilt_sx", label: "tilt_sx", min: -0.5, max: 0.5, step: 0.001 },
+      { key: "tilt_sy", label: "tilt_sy", min: -0.5, max: 0.5, step: 0.001 },
+      { key: "rest_length", label: "rest_length", min: 0.01, max: 0.2, step: 0.001 },
+    ],
+  },
+];
+
+// 载荷组装：当前各参数值（键 = `camera.dx` 平铺形式）→ REST POST /api/toolhead/mount
+// 请求体（camera/suction 两节，全量九参——服务端支持部分字段，全量发送更直观）。
+export function mountRequest(values) {
+  const body = {};
+  for (const group of MOUNT_GROUPS) {
+    const section = {};
+    for (const p of group.params) {
+      section[p.key] = Number(values[`${group.key}.${p.key}`]);
+    }
+    body[group.key] = section;
+  }
+  return body;
+}
+
+// 回显铺平：GET /api/toolhead/mount 响应（camera/suction 两节）→ 平铺 values
+// （键 = `camera.dx` 形式），供滑块/数值输入初始化。调用方只消费一个平铺 map。
+export function flattenMountResponse(data) {
+  const values = {};
+  for (const group of MOUNT_GROUPS) {
+    for (const p of group.params) {
+      values[`${group.key}.${p.key}`] = data[group.key][p.key];
+    }
+  }
+  return values;
+}
