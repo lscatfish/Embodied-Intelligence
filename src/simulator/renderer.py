@@ -26,8 +26,9 @@ from datetime import datetime
 import cv2
 import numpy as np
 
-from simulator.camera import VirtualCamera, quaternion_to_rotation_matrix
-from simulator.entities import BlockColor
+from robot_protocol.pose import quaternion_to_rotation_matrix
+from simulator.camera import VirtualCamera
+from simulator.entities import CARD_HALF_X, CARD_HALF_Y, CARD_Z, BlockColor
 from simulator.errors import SimulatorError
 from simulator.world import TABLE_HALF_EXTENT, TABLE_SURFACE_Z, SimWorld
 
@@ -55,10 +56,7 @@ TRAY_BOARD_BGR = (100, 110, 120)
 # （renderer 依赖 world 而非反向，见 world.TABLE_HALF_EXTENT docstring）
 # 托盘板几何（半宽/厚度）单一数据源在实体定义 Plate（entities.py）；本模块不再
 # 复制 TRAY_BOARD_HALF_X/HALF_Y/THICKNESS 常量（ADR 0019 决策 9，渲染层常量退役）。
-# 任务卡几何（卡局部系半宽，米）与贴面高度（略高于台面赢深度平局）
-CARD_HALF_X = 0.06
-CARD_HALF_Y = 0.045
-CARD_Z = 0.001
+# 任务卡几何常量 CARD_HALF_X/Y、CARD_Z 已随实体下沉 entities.py（同一模式）。
 # 任务卡贴图分辨率（px），4:3 与卡几何一致
 CARD_TEXTURE_W = 240
 CARD_TEXTURE_H = 180

@@ -41,10 +41,12 @@ import random
 import threading
 from dataclasses import dataclass
 
-from robot_protocol.pose import RobotPose, quaternion_multiply, rpy_to_quaternion
-from simulator.camera import quaternion_to_rotation_matrix
+from robot_protocol.pose import RobotPose, quaternion_multiply, quaternion_to_rotation_matrix, rpy_to_quaternion
 from simulator.entities import (
     BLOCK_EDGE,
+    CARD_HALF_X,
+    CARD_HALF_Y,
+    CARD_Z,
     TRAY_SLOT_HALF,
     Block,
     BlockColor,
@@ -368,7 +370,7 @@ class SimWorld:
     def _box_min_corner_z(pose: RobotPose, half: float) -> float:
         """直立/翻倒盒体的最低角点 z（底面接触面高度）：c_z − half·Σ|R 第三行|。
 
-        R 第三行经 quaternion_to_rotation_matrix（camera.py 全库唯一实现）取。
+        R 第三行经 quaternion_to_rotation_matrix（robot_protocol/pose.py 公共实现）取。
         直立（R=I）时退化为 c_z − half，即静置台面/板面的底面高度。
         """
         rot = quaternion_to_rotation_matrix(pose.qw, pose.qx, pose.qy, pose.qz)
@@ -1066,10 +1068,6 @@ class SimWorld:
         - toolhead：与对外 snapshot 的 toolhead 段同构（_toolhead_dict），另加
           pump_on 泵状态（internal=True，issue #508）——对外 snapshot 字段冻结。
         """
-        # 任务卡/台面几何常量在 renderer（单一数据源）；world 顶层不能静态 import
-        # renderer（renderer 依赖 world，模块加载循环依赖），故方法内延迟导入。
-        from simulator.renderer import CARD_HALF_X, CARD_HALF_Y, CARD_Z, TABLE_HALF_EXTENT
-
         # 方块位姿从引擎投影（引擎是权威）：局部系 x/y/yaw 与 pose3d 同源
         block_entries: list[tuple[Block, RobotPose]] = []
         for block in self.blocks:

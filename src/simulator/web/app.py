@@ -76,12 +76,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
-from simulator.entities import BlockColor, BlockState, TaskCard
+from simulator.entities import CARD_HALF_X, CARD_HALF_Y, BlockColor, BlockState, TaskCard
 from simulator.errors import SimulatorError
 from simulator.layout_store import LayoutStore, sniff_image_ext
 from simulator.motion_executor import MOTION_PROFILES, MotionExecutor
 from simulator.mount import ToolheadMount, load_toolhead_mount, save_toolhead_mount
-from simulator.renderer import CARD_HALF_X, CARD_HALF_Y, SceneRenderer
+from simulator.renderer import SceneRenderer
 from simulator.world import SimWorld, clamp_point_to_fence
 
 # 面板默认监听地址/端口（uvicorn 启动归 CLI ticket #408，这里先立常量供其复用）
@@ -371,7 +371,7 @@ def create_panel_app(
         if scene_lock.locked:
             raise HTTPException(status_code=409, detail="场景已锁定，拖拽操作被禁用")
         card = _find_card(world, slot)
-        # 任务卡落点钳制（卡几何单一数据源在 renderer 常量）
+        # 任务卡落点钳制（卡几何单一数据源在 entities 常量）
         x, y = clamp_point_to_fence(body.x, body.y, CARD_HALF_X, CARD_HALF_Y)
         card.x, card.y, card.yaw = x, y, body.yaw
         return _view()
