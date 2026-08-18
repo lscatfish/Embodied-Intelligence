@@ -15,6 +15,8 @@ from fastapi.testclient import TestClient
 
 from simulator import BlockColor, BlockState, PinholeRenderer, default_world
 from simulator.layout import TRAY_DEFAULT_X, TRAY_DEFAULT_Y
+from simulator.mount import ToolheadMount
+from simulator.spring import SUCTION_REST_LENGTH
 from simulator.web import create_panel_app
 from simulator.web.app import STATIC_DIR
 
@@ -139,9 +141,12 @@ def test_card_image_upload_and_fetch(rig) -> None:
     assert response.status_code == 200
     card = next(c for c in world.task_cards if c.slot_index == 1)
     assert card.image == payload
-    # 快照引用变化：字节图片不内嵌，给 <bytes:N> 引用
-    snap_card = next(c for c in response.json()["task_cards"] if c["slot_index"] == 1)
-    assert snap_card["image"] == f"<bytes:{len(payload)}>"
+    # 裁判 POST 返回体 = 面板视图载荷（sim 内部通道，issue #482）：任务卡条目不含
+    # 内嵌图片（图片经 GET /api/cards/{slot}/image 取回），改断言视图结构
+    view_card = next(c for c in response.json()["task_cards"] if c["slot_index"] == 1)
+    assert view_card["slot_index"] == 1
+    assert "base_x" in view_card
+    assert "z" in view_card
 
     fetched = client.get("/api/cards/1/image")
     assert fetched.status_code == 200
@@ -207,6 +212,25 @@ def test_reset_restores_default_layout_in_place(rig) -> None:
     assert world.tray.y == pytest.approx(TRAY_DEFAULT_Y)
 
 
+def test_reset_restores_default_mount_params(rig) -> None:
+    """reset 走重物化：安装参数一并还原（issue #485 吞并 D，消解「reset 不还原参数」bug）。
+
+    先经重物化改吸盘安装参数（引擎场景随新参数重建），reset 后布局回默认 + 安装
+    参数还原为内置默认——与 fresh default_world() 逐位一致。
+    """
+    world, client = rig
+    world.rematerialize(mount=ToolheadMount(suction_rest_length=0.05, suction_mount_drop=0.01))
+    assert world.toolhead.spring.rest_length == 0.05
+
+    response = client.post("/api/reset")
+    assert response.status_code == 200
+
+    fresh = default_world()
+    assert world.snapshot() == fresh.snapshot()
+    assert world.toolhead.spring.rest_length == fresh.toolhead.spring.rest_length == SUCTION_REST_LENGTH
+    assert world.toolhead.spring.mount_drop == fresh.toolhead.spring.mount_drop == 0.0
+
+
 # ---------- 静态文件 ----------
 
 
@@ -218,22 +242,48 @@ def test_static_files_served(rig) -> None:
     assert client.get("/app.js").status_code == 200
 
 
-def test_toolhead_drawing_follows_mount_convention() -> None:
-    """工具头绘制方向约定（issue #456 回归防护，ADR 0018）。
+def test_panel_view_endpoint_and_frontend_consumes_view(rig) -> None:
+    """面板内部视图端点 + 前端消费方式（issue #482 / #487）。
 
-    法兰朝下姿态 (0,1,0,0) 的旋转矩阵为 diag(1,-1,-1)：法兰局部 +Z = 基系下方。
-    吸盘必须由快照 suction 几何（安装点 + 轴向量 × 长度）驱动画在局部 +Z 侧，
-    相机盒按快照 camera 偏移摆放——曾把吸盘画到局部 -Z（基系上方）、相机盒落到
-    法兰下方且默认零偏移与法兰重合不可见。
+    GET /api/panel/view 原样透出 SimWorld.panel_view()；前端 app.js 是纯渲染 + 事件
+    回传——渲染用视图 pose3d/geometry（引擎真值），不再自建平行世界模型：坐标换算
+    （tableToBase/baseToTable）、z 启发式（吸嘴尖 tip_base 推导）、几何常量表已删除。
+    工具头绘制方向约定（issue #456 回归防护，ADR 0018）在重写后保留。
+
+    issue #487 抽层后：拖拽纯逻辑（抓取偏移/#443 z 保持/submitLocal/冻结 epoch）在
+    独立模块 panel_logic.js，行为防护移交 node 单测（tests_simulator/panel_js/，
+    `node --test "tests_simulator/panel_js/*.test.mjs"`）；本测试只断言模块存在且被
+    app.js 消费，不断言纯逻辑内部文本（那会复刻脆性）。
     """
+    world, client = rig
+    response = client.get("/api/panel/view")
+    assert response.status_code == 200
+    # issue #457：会话态场景锁由 app 层附加到视图载荷（不放 world 层 panel_view），
+    # 其余载荷与 SimWorld.panel_view() 逐字一致
+    assert response.json()["scene_locked"] is False
+    view = dict(response.json())
+    view.pop("scene_locked")
+    assert view == world.panel_view()
+
     source = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
-    # 方向约定注释必须在（防再次画反无说明）
+    # 数据源 = sim 内部视图端点（轮询），渲染消费视图载荷（geometry 取自首帧视图）
+    assert '"/api/panel/view"' in source
+    assert "buildScene(initial.geometry)" in source
+    # 方块/托盘用基系 3D 位姿（pose3d 含真实 z 与翻倒四元数，three.js 直接可用）
+    assert "block.pose3d" in source
+    assert "view.tray.pose3d" in source
+    # 工具头绘制方向约定保留（issue #456 回归防护，ADR 0018）：吸盘几何由视图
+    # suction 段（安装点 + 轴向量 × 长度）驱动，相机盒按视图 camera 偏移摆放
     assert "局部 +Z = 基系下方" in source
-    # 吸盘几何由服务端快照解算驱动（前端不重复倾斜数学）
-    assert "snap.toolhead.suction" in source
+    assert "view.toolhead.suction" in source
     assert "addScaledVector(axis, suction.rest_length" in source
-    # 被吸方块高度用服务端解算的当前吸嘴尖（含倾斜/压缩，与吸附判定同口径）
-    assert "suction.tip_base" in source
-    # 相机盒位置/姿态来自快照安装参数
-    assert "snap.toolhead.camera" in source
     assert "cameraBox.position.set(cam.dx, cam.dy, cam.dz)" in source
+    # 纯逻辑分层（issue #487）：纯逻辑模块存在且被 app.js 相对路径 import 消费
+    assert (STATIC_DIR / "panel_logic.js").is_file()
+    assert 'from "./panel_logic.js"' in source
+    # 平行世界模型已删除：无坐标换算函数/几何常量表/z 启发式/手写四元数转欧拉
+    assert "tableToBase" not in source
+    assert "baseToTable" not in source
+    assert "TRAY_BOARD_HALF_X" not in source
+    assert "tip_base" not in source
+    assert "quaternionToRpyDeg" not in source

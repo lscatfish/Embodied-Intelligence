@@ -27,9 +27,10 @@ from pathlib import Path
 import uvicorn
 
 from simulator.layout import default_world
+from simulator.motion_executor import MotionExecutor
 from simulator.mount import ToolheadMount
 from simulator.renderer import PinholeRenderer
-from simulator.robot_server import create_robot_server
+from simulator.robot_server import SimRobotTcpServer
 from simulator.settings import IMAGE_DIR_DEFAULT, ROBOT_PORT_DEFAULT, VISION_PORT_DEFAULT
 from simulator.vision_server import create_vision_server
 from simulator.web import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT, create_panel_app
@@ -86,11 +87,17 @@ async def run_sim(
     world = default_world(seed=seed, mount=mount)
     # 渲染器噪声同种子确定性推进：同种子整套仿真逐字节可复现
     renderer = PinholeRenderer(seed=seed)
-    robot_server = create_robot_server(world, host, robot_port, time_scale)
+    # 运动执行器显式构造并注入 robot_server（issue #481：#457 面板机械臂按钮复用
+    # 同一实例，保证 TCP 与面板共享同一运动语义/串行锁/STOP）；create_robot_server
+    # 仍保留内部自建执行器的兼容路径（既有测试零改动）
+    executor = MotionExecutor(world, time_scale)
+    robot_server = SimRobotTcpServer(world, host, robot_port, time_scale, motion_executor=executor)
     vision_server = create_vision_server(world, renderer, image_dir, host, vision_port, capture_fail)
     panel = uvicorn.Server(
         uvicorn.Config(
-            create_panel_app(world, renderer),
+            # 同一执行器实例注入面板（issue #457）：机械臂按钮端点与 TCP 通道共用
+            # 同一运动语义/串行锁/STOP
+            create_panel_app(world, renderer, executor=executor),
             host=host,
             port=panel_port,
             log_level="warning",  # 压低防刷屏：面板轮询高频，access 日志无调试价值

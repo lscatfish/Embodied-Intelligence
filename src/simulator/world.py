@@ -14,6 +14,16 @@ x/y/yaw 由引擎 3D 位姿投影得出（snapshot 协议字段一字不改）�
 几何规则沿用），密封满足后在吸盘弹簧滑块体与方块刚体间建 weld 约束（票 05）——
 被吸方块随动/参与碰撞由引擎承担，旧手工簿记 _sync_holding 已退役（仓库无第二份
 「被吸方块跟随」逻辑）。release 删 weld 自由落体沉降后判定落点。
+
+对外快照 snapshot() 字段一字不改（web 面板协议红线）；Web 面板的内部通道由
+panel_view() 提供——引擎 3D 位姿（z/四元数，含翻倒）与几何尺寸表直喂前端，
+前端纯渲染 + 事件回传，不自建平行世界模型。
+
+重物化（rematerialize，issue #485）：工具头安装参数（编译期烘焙进引擎 slide 关节）
+运行时调节的唯一通道——带着现有世界状态整体重建引擎场景（读全 3D 位姿 → 新参数
+重建 → 写回 → 持有中方块重焊 → 沉降），调参不得改变除工具头几何外的世界状态；
+裁判 reset 复用此路径（reset_to_default，从 default_world() 状态重物化，安装参数
+一并还原）。
 """
 
 from __future__ import annotations
@@ -25,6 +35,8 @@ from dataclasses import dataclass
 from robot_protocol.pose import RobotPose, quaternion_multiply, rpy_to_quaternion
 from simulator.camera import quaternion_to_rotation_matrix
 from simulator.entities import (
+    BLOCK_EDGE,
+    TRAY_SLOT_HALF,
     Block,
     BlockColor,
     BlockState,
@@ -39,7 +51,7 @@ from simulator.errors import (
     SimulatorError,
     WorkRadiusExceededError,
 )
-from simulator.mount import CollisionLimits
+from simulator.mount import CollisionLimits, ToolheadMount
 from simulator.physics import ContactReport, PhysicsTicker, PhysicsWorld
 from simulator.spring import (
     SUCTION_CUP_HALF_HEIGHT,
@@ -47,6 +59,7 @@ from simulator.spring import (
     SUCTION_SPRING_DAMPING,
     SUCTION_SPRING_STIFFNESS,
     SUCTION_TIP_RADIUS,
+    SuctionSpring,
 )
 
 # AUBO-i5 工作半径（米）：法兰目标位姿到基座原点的距离上限
@@ -56,6 +69,10 @@ TABLE_SURFACE_Z = 0.0
 # release 删 weld 后给方块自由落体/沉降的引擎步数（500 步 = 1s 仿真）：
 # 从 hover 高度（~0.2m）松手落地 + 静止足够（自由落体 0.17s ≈ 85 步，余量给弹跳/滑动）
 RELEASE_SETTLE_STEPS = 500
+# rematerialize 重建后写回位姿再沉降的引擎步数（500 步 = 1s 仿真，与 release/randomize
+# 沉降同量级）：重建前若世界处于静止态，写回即稳定，沉降是消解微小初始不一致的余量；
+# reset 复用重物化路径时传 0（恢复精确默认布局，与 default_world() 构造态逐位一致）
+REMATERIALIZE_SETTLE_STEPS = 500
 
 # randomize_layout 参数：工作台中心在基座周围该半径圆盘内均匀取样（覆盖四象限）
 WORKBENCH_RANDOM_RADIUS = 0.45
@@ -311,6 +328,126 @@ class SimWorld:
         for block in self.blocks:
             self._sync_block_to_engine(block)
 
+    # ---------- 重物化（issue #485：工具头安装参数运行时重建引擎场景） ----------
+
+    def rematerialize(
+        self, mount: ToolheadMount | None = None, *, settle_steps: int = REMATERIALIZE_SETTLE_STEPS
+    ) -> None:
+        """带着现有世界状态整体重建引擎场景（重物化，issue #485）。
+
+        流程：重建前从引擎逐刚体读全 3D 位姿（方块含翻倒姿态——`block_pose` 公开读数、
+        托盘板、法兰 mocap、吸盘弹簧压缩量）→ 持有中方块先解焊 → 应用新安装参数
+        （mount=None 保留当前参数，即同参重建）→ 清空引擎场景并以新参数重建（复用
+        `_build_physics_scene`/`_build_toolhead` 的可重入性）→ 写回全部刚体 3D 位姿
+        （**不是从实体缓存重镜像**——缓存只有 x/y/yaw/z 投影，翻倒姿态会丢）与弹簧
+        压缩量 → 持有中方块按当前相对位姿重焊（`physics.weld` 本就逐次重算参考位姿）
+        → 沉降 settle_steps 步到稳定（重焊先于沉降，持有中方块沉降期不自由落体）。
+
+        语义保证：调参不得改变除工具头几何外的世界状态——方块/托盘板/工作台位姿、
+        持有关系、吸盘压缩状态全部保留，翻倒方块重建后不「站起来」。
+
+        **前提：无在途运动**——运动执行器插值循环正在写引擎，重建会抽掉其脚下状态；
+        运动中拒调是 #469 面板端点的 409 职责，本方法只声明该前提。引擎重建在
+        PhysicsWorld 内部锁保护下同步完成，最终位姿写回是权威（并发后台 tick 的
+        中间步进不影响重建结果）。
+
+        mount 参数（ADR 0018）：吸盘安装参数（mount_drop/tilt_sx/tilt_sy/rest_length）
+        经新 SuctionSpring 应用（参数校验沿用 SuctionSpring 构造期校验——非法倾角
+        构造即抛 ValueError，校验在重建前完成，失败不改变世界状态）；相机五参数
+        （camera_*，不参与引擎建模）直接写 ToolHead 字段。
+        """
+        # 1) 重建前从引擎逐刚体读全 3D 位姿（引擎是位姿唯一权威）
+        plate_pose = self.physics.get_pose(PLATE_BODY)
+        block_poses = [(block, self.block_pose(block)) for block in self.blocks]
+        flange_pose = self.physics.get_pose(FLANGE_BODY)
+        compression = self.physics.get_spring_compression(SUCTION_BODY)
+        holding = self.toolhead.holding
+        # 2) 应用新安装参数（先构造 SuctionSpring 完成校验，失败不改变任何状态）
+        if mount is not None:
+            self.toolhead.spring = SuctionSpring(
+                rest_length=mount.suction_rest_length,
+                mount_drop=mount.suction_mount_drop,
+                tilt_sx=mount.suction_tilt_sx,
+                tilt_sy=mount.suction_tilt_sy,
+            )
+            self.toolhead.camera_dx = mount.camera_dx
+            self.toolhead.camera_dy = mount.camera_dy
+            self.toolhead.camera_dz = mount.camera_dz
+            self.toolhead.camera_rx = mount.camera_rx
+            self.toolhead.camera_ry = mount.camera_ry
+        # 3) 持有中方块先解焊（重建后按当前相对位姿重焊）
+        if holding is not None:
+            self.physics.unweld(SUCTION_BODY, self.block_body(holding))
+        # 4) 清空引擎场景并以新安装参数重建（_build_physics_scene 可重入）
+        self.physics.clear_scene()
+        self._build_physics_scene()
+        # 5) 写回全部刚体 3D 位姿（法兰 mocap 经 set_mocap；托盘板/方块经 set_pose；
+        #    吸盘经恢复压缩量 qpos）
+        self.physics.set_pose(PLATE_BODY, plate_pose)
+        for block, pose in block_poses:
+            self.physics.set_pose(self.block_body(block), pose)
+        self.physics.set_mocap(FLANGE_BODY, flange_pose)
+        self.physics.set_spring_compression(SUCTION_BODY, compression)
+        # 6) 持有中方块按当前相对位姿重焊（physics.weld 每次重算参考位姿）
+        if holding is not None:
+            self.physics.weld(SUCTION_BODY, self.block_body(holding))
+        # 7) 沉降到稳定（重焊后沉降，持有方块随 weld 走不自由落体）；
+        #    settle_steps=0 表示不沉降（reset 恢复精确默认布局用）
+        if settle_steps > 0:
+            self.step(settle_steps)
+
+    def reset_to_default(self, mount: ToolheadMount | None = None) -> None:
+        """就地重置为默认布局（裁判 reset，issue #485 吞并 D）：从 fresh default_world()
+        状态重物化——把默认布局与默认安装参数应用到现有实体，再整体重建引擎场景。
+
+        世界对象身份不变（web app 引用注入语义不变，不替换任何实体对象）：实体仍由
+        调用方持有引用，仅字段回到默认；引擎场景经 `rematerialize` 重建（复用重物化
+        路径），安装参数一并还原（消解 #469 后「reset 不还原参数」的预备 bug）。
+        mount 缺省取内置默认（ToolheadMount()，与 `default_world()` 同源，保持 reset
+        后确定性语义不变）；传给 `default_world(mount)` 生成默认态。
+        """
+        # 延迟导入：layout.py 依赖本模块（default_world 构造 SimWorld），模块级导入
+        # 会成循环依赖（与 panel_view 延迟导入 renderer 同一先例）
+        from simulator.layout import default_world
+
+        fresh = default_world(mount=mount)
+        # 先解除引擎遗留的 weld 绑定（若持有），再清空持有——重物化前引擎不得残留约束
+        if self.toolhead.holding is not None:
+            self.physics.unweld(SUCTION_BODY, self.block_body(self.toolhead.holding))
+        # 应用默认布局/默认安装参数到现有实体（不替换对象：引用注入语义）
+        self.workbench.x = fresh.workbench.x
+        self.workbench.y = fresh.workbench.y
+        self.workbench.yaw = fresh.workbench.yaw
+        self.workbench.locked = fresh.workbench.locked
+        self.toolhead.flange = fresh.toolhead.flange
+        self.toolhead.holding = None
+        self.toolhead.light_on = False
+        self.toolhead.camera_dx = fresh.toolhead.camera_dx
+        self.toolhead.camera_dy = fresh.toolhead.camera_dy
+        self.toolhead.camera_dz = fresh.toolhead.camera_dz
+        self.toolhead.camera_rx = fresh.toolhead.camera_rx
+        self.toolhead.camera_ry = fresh.toolhead.camera_ry
+        self.toolhead.spring = fresh.toolhead.spring
+        fresh_blocks = {block.color: block for block in fresh.blocks}
+        for block in self.blocks:
+            source = fresh_blocks[block.color]
+            block.x, block.y, block.yaw, block.state = source.x, source.y, source.yaw, source.state
+            block.z = 0.0
+        self.tray.x = fresh.tray.x
+        self.tray.y = fresh.tray.y
+        self.tray.yaw = fresh.tray.yaw
+        for card in self.task_cards:
+            source = next(c for c in fresh.task_cards if c.slot_index == card.slot_index)
+            card.x, card.y, card.yaw, card.image = source.x, source.y, source.yaw, source.image
+        # 把默认布局整体镜像到旧引擎（引擎 = 位姿权威），再重物化：rematerialize 从
+        # 引擎读回默认布局 3D 位姿并重建场景。法兰回默认悬停位、吸盘压缩量归零（fresh
+        # 初始态）；settle_steps=0 使重建后与 default_world() 构造态逐位一致（既有
+        # reset 精确等值测试依赖此语义）。
+        self.sync_entities_to_engine()
+        self.physics.set_mocap(FLANGE_BODY, self.toolhead.flange)
+        self.physics.set_spring_compression(SUCTION_BODY, 0.0)
+        self.rematerialize(mount=mount, settle_steps=0)
+
     # ---------- 坐标换算（工作台局部系 ↔ 基坐标系，纯 yaw 平面刚体变换） ----------
 
     def table_to_base(self, x: float, y: float) -> tuple[float, float]:
@@ -533,23 +670,60 @@ class SimWorld:
 
     # ---------- 快照 ----------
 
-    def snapshot(self) -> dict:
-        """可 JSON 序列化的世界状态快照（供面板状态推送与测试断言）。
+    def _toolhead_dict(self) -> dict:
+        """工具头 JSON 段（flange/camera/suction/holding/light_on）。
 
-        对外 JSON 字段一字不改（web 面板协议，ADR 0019 红线）：方块对外 x/y/yaw
-        由引擎 3D 位姿投影得出（本方法先 refresh_block 从引擎投影回缓存），
-        不新增 z/翻倒等字段——内部信息如需展示走 sim 自有面板内部通道。
+        snapshot 与 panel_view 共用同一构造（同一功能禁止重复实现）：面板视图内部
+        通道的 toolhead 段与对外快照原样一致，前端工具头渲染逻辑不变。
         """
         flange = self.toolhead.flange
         spring = self.toolhead.spring
-        # 方块位姿从引擎投影（引擎是权威）：refresh 保证对外 x/y/yaw 与引擎一致
-        for block in self.blocks:
-            self.refresh_block(block)
         # 当前吸嘴尖（基坐标系，引擎读）：持有时即实际吸嘴尖（含压缩/抬升），
         # 空手时为无压缩尖（弹簧静止位）——与渲染器/面板同口径。值取 1e-6 精度
         # （微米级）：引擎解算有浮点噪声，舍入保证同种子快照逐位一致（面板协议）。
         tip_pose = self.physics.get_pose(SUCTION_BODY)
         tip_base = (round(tip_pose.x, 6), round(tip_pose.y, 6), round(tip_pose.z, 6))
+        return {
+            "flange": {
+                "x": flange.x,
+                "y": flange.y,
+                "z": flange.z,
+                "qw": flange.qw,
+                "qx": flange.qx,
+                "qy": flange.qy,
+                "qz": flange.qz,
+            },
+            # 相机安装参数（法兰局部系：位置偏移米 + 光轴倾角弧度，ADR 0018）
+            "camera": {
+                "dx": self.toolhead.camera_dx,
+                "dy": self.toolhead.camera_dy,
+                "dz": self.toolhead.camera_dz,
+                "rx": self.toolhead.camera_rx,
+                "ry": self.toolhead.camera_ry,
+            },
+            # 吸盘安装几何（法兰局部系）：安装点、单位轴向量、静止长度、唇边半径；
+            # tip_base = 当前解算吸嘴尖（基坐标系，供面板画被吸方块高度）
+            "suction": {
+                "mount": list(spring.mount_point_local()),
+                "axis": list(spring.axis_local()),
+                "rest_length": spring.rest_length,
+                "tip_radius": SUCTION_TIP_RADIUS,
+                "tip_base": list(tip_base),
+            },
+            "holding": (self.toolhead.holding.color.value if self.toolhead.holding is not None else None),
+            "light_on": self.toolhead.light_on,
+        }
+
+    def snapshot(self) -> dict:
+        """可 JSON 序列化的世界状态快照（供面板状态推送与测试断言）。
+
+        对外 JSON 字段一字不改（web 面板协议，ADR 0019 红线）：方块对外 x/y/yaw
+        由引擎 3D 位姿投影得出（本方法先 refresh_block 从引擎投影回缓存），
+        不新增 z/翻倒等字段——内部信息如需展示走 sim 自有面板内部通道（panel_view）。
+        """
+        # 方块位姿从引擎投影（引擎是权威）：refresh 保证对外 x/y/yaw 与引擎一致
+        for block in self.blocks:
+            self.refresh_block(block)
         return {
             "base_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
             "workbench": {
@@ -558,36 +732,7 @@ class SimWorld:
                 "yaw": self.workbench.yaw,
                 "locked": self.workbench.locked,
             },
-            "toolhead": {
-                "flange": {
-                    "x": flange.x,
-                    "y": flange.y,
-                    "z": flange.z,
-                    "qw": flange.qw,
-                    "qx": flange.qx,
-                    "qy": flange.qy,
-                    "qz": flange.qz,
-                },
-                # 相机安装参数（法兰局部系：位置偏移米 + 光轴倾角弧度，ADR 0018）
-                "camera": {
-                    "dx": self.toolhead.camera_dx,
-                    "dy": self.toolhead.camera_dy,
-                    "dz": self.toolhead.camera_dz,
-                    "rx": self.toolhead.camera_rx,
-                    "ry": self.toolhead.camera_ry,
-                },
-                # 吸盘安装几何（法兰局部系）：安装点、单位轴向量、静止长度、唇边半径；
-                # tip_base = 当前解算吸嘴尖（基坐标系，供面板画被吸方块高度）
-                "suction": {
-                    "mount": list(spring.mount_point_local()),
-                    "axis": list(spring.axis_local()),
-                    "rest_length": spring.rest_length,
-                    "tip_radius": SUCTION_TIP_RADIUS,
-                    "tip_base": list(tip_base),
-                },
-                "holding": (self.toolhead.holding.color.value if self.toolhead.holding is not None else None),
-                "light_on": self.toolhead.light_on,
-            },
+            "toolhead": self._toolhead_dict(),
             "blocks": [
                 {
                     "color": block.color.value,
@@ -618,4 +763,108 @@ class SimWorld:
                 }
                 for card in self.task_cards
             ],
+        }
+
+    def panel_view(self) -> dict:
+        """面板视图（sim 内部通道，ADR 0019 预留）：引擎真值直喂 Web 面板前端。
+
+        与对外 snapshot() 并行（对外字段一字不改是最高红线，test_world_model 结构
+        守护）：本视图只供 sim 自有 Web 面板消费，前端据此纯渲染 + 事件回传，不再
+        自建平行世界模型（z 启发式/几何常量表/坐标换算）。载荷要点：
+
+        - blocks[]：局部系 x/y/yaw + state + pose3d（基系 x/y/z + 四元数
+          qw/qx/qy/qz，从引擎读 3D 位姿，与 renderer 同一路径；翻倒姿态真实）；
+        - tray：局部系位姿 + 槽位信息（slot_pitch/slots 沿用）+ pose3d（基系 3D
+          位姿：板心 = 台面上 thickness/2，姿态 = 基系 yaw 四元数，与 renderer
+          托盘路径一致）；
+        - task_cards：局部系 x/y/yaw（拖拽提交用）+ 基系坐标 base_x/base_y/base_yaw
+          + z（卡面高度 CARD_Z）；
+        - geometry：几何尺寸单一事实源（实体/模块常量，前端不再复制几何常量表）；
+        - toolhead：与对外 snapshot 的 toolhead 段原样一致（_toolhead_dict）。
+        """
+        # 任务卡/台面几何常量在 renderer（单一数据源）；world 顶层不能静态 import
+        # renderer（renderer 依赖 world，模块加载循环依赖），故方法内延迟导入。
+        from simulator.renderer import CARD_HALF_X, CARD_HALF_Y, CARD_Z, TABLE_HALF_EXTENT
+
+        # 方块位姿从引擎投影（引擎是权威）：局部系 x/y/yaw 与 pose3d 同源
+        block_entries: list[tuple[Block, RobotPose]] = []
+        for block in self.blocks:
+            self.refresh_block(block)
+            block_entries.append((block, self.block_pose(block)))
+        plate = self.tray.plate
+        tray_bx, tray_by = self.table_to_base(self.tray.x, self.tray.y)
+        tray_qw, tray_qx, tray_qy, tray_qz = rpy_to_quaternion(0.0, 0.0, self.table_yaw_to_base(self.tray.yaw))
+        cards: list[dict] = []
+        for card in self.task_cards:
+            bx, by = self.table_to_base(card.x, card.y)
+            cards.append(
+                {
+                    "slot_index": card.slot_index,
+                    "x": card.x,
+                    "y": card.y,
+                    "yaw": card.yaw,
+                    "base_x": bx,
+                    "base_y": by,
+                    "base_yaw": self.table_yaw_to_base(card.yaw),
+                    "z": CARD_Z,
+                }
+            )
+        return {
+            "base_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "workbench": {
+                "x": self.workbench.x,
+                "y": self.workbench.y,
+                "yaw": self.workbench.yaw,
+                "locked": self.workbench.locked,
+            },
+            "toolhead": self._toolhead_dict(),
+            "blocks": [
+                {
+                    "color": block.color.value,
+                    "x": block.x,
+                    "y": block.y,
+                    "yaw": block.yaw,
+                    "state": block.state.value,
+                    "pose3d": {
+                        "x": pose.x,
+                        "y": pose.y,
+                        "z": pose.z,
+                        "qw": pose.qw,
+                        "qx": pose.qx,
+                        "qy": pose.qy,
+                        "qz": pose.qz,
+                    },
+                }
+                for block, pose in block_entries
+            ],
+            "tray": {
+                "x": self.tray.x,
+                "y": self.tray.y,
+                "yaw": self.tray.yaw,
+                "slot_pitch": self.tray.pitch,
+                "slots": [
+                    {"color": color.value, "x": xy[0], "y": xy[1]} for color, xy in self.tray.slot_centers().items()
+                ],
+                "pose3d": {
+                    "x": tray_bx,
+                    "y": tray_by,
+                    "z": plate.thickness / 2.0,
+                    "qw": tray_qw,
+                    "qx": tray_qx,
+                    "qy": tray_qy,
+                    "qz": tray_qz,
+                },
+            },
+            "task_cards": cards,
+            "geometry": {
+                "block_edge": BLOCK_EDGE,
+                "table_half_extent": TABLE_HALF_EXTENT,
+                "plate_half_x": plate.half_x,
+                "plate_half_y": plate.half_y,
+                "plate_thickness": plate.thickness,
+                "card_half_x": CARD_HALF_X,
+                "card_half_y": CARD_HALF_Y,
+                "card_z": CARD_Z,
+                "slot_patch_half": TRAY_SLOT_HALF,
+            },
         }
