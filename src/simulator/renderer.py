@@ -1,10 +1,11 @@
 """服务端针孔透视渲染器（issue #404）。
 
-numpy+cv2 自写软渲染：逐面片四角针孔投影 + 逐像素深度缓冲遮挡判定
-（面片平面 1/z 在图像坐标仿射，bbox mask 填充 + 深度测试，与绘制顺序无关，
-issue #494）+ fillConvexPoly / warpPerspective 贴图，背面剔除，侧面平面着色
-（法线·固定光方向），种子化 ±2 像素强度噪声（随机源来自传入的 random.Random
-或 seed 参数，不碰全局）。
+numpy+cv2 自写软渲染：面片角点针孔投影 + 近裁剪面逐角裁剪
+（Sutherland–Hodgman，凸面片裁剪后仍为凸多边形，issue #499）+
+逐像素深度缓冲遮挡判定（面片平面 1/z 在图像坐标仿射，bbox mask 填充 +
+深度测试，与绘制顺序无关，issue #494）+ fillConvexPoly / warpPerspective 贴图，
+背面剔除，侧面平面着色（法线·固定光方向），种子化 ±2 像素强度噪声
+（随机源来自传入的 random.Random 或 seed 参数，不碰全局）。
 输出 BGR np.ndarray / JPEG 字节流；照片命名遵循真机 00_YYYYMMDDhhmmssXXXX.jpeg。
 
 渲染入口 SceneRenderer 为抽象基类：后续 WebGL 出图（与软渲染结果混合的模式）
@@ -118,6 +119,57 @@ class _Face:
         nx, ny, nz = ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx
         norm = math.sqrt(nx * nx + ny * ny + nz * nz)
         return (nx / norm, ny / norm, nz / norm)
+
+
+def _clip_to_near_plane(
+    cam_points: list[tuple[float, float, float]],
+    near: float,
+    attrs: list[tuple[float, float]] | None = None,
+) -> tuple[list[tuple[float, float, float]], list[tuple[float, float]] | None]:
+    """Sutherland–Hodgman 逐角裁剪：相机系凸多边形对近裁剪面 z ≥ near 求交。
+
+    「任一角点过近整面剔除」会把横跨近裁剪面的大面片（台面 ±0.6m）整张抹掉——
+    大角度姿态下台面近端角点落到近裁剪面之后，工作台渲染整张丢失（issue #499）；
+    逐角裁剪只裁去近裁剪面之后的部分，凸面片裁剪后仍为凸多边形（3~5 角）。
+    attrs（贴图纹理坐标）随角点同分割比插值——多边形边在相机系与贴图源上
+    同为直线（局部系→相机系为仿射映射），交点分割比一致。
+    """
+    clipped: list[tuple[float, float, float]] = []
+    clipped_attrs: list[tuple[float, float]] | None = [] if attrs is not None else None
+    for i, current in enumerate(cam_points):
+        previous = cam_points[i - 1]
+        inside_current = current[2] >= near
+        inside_previous = previous[2] >= near
+        if inside_current != inside_previous:
+            t = (near - previous[2]) / (current[2] - previous[2])
+            clipped.append(
+                (
+                    previous[0] + t * (current[0] - previous[0]),
+                    previous[1] + t * (current[1] - previous[1]),
+                    near,
+                )
+            )
+            if attrs is not None and clipped_attrs is not None:
+                prev_a, curr_a = attrs[i - 1], attrs[i]
+                clipped_attrs.append((prev_a[0] + t * (curr_a[0] - prev_a[0]), prev_a[1] + t * (curr_a[1] - prev_a[1])))
+        if inside_current:
+            clipped.append(current)
+            if attrs is not None and clipped_attrs is not None:
+                clipped_attrs.append(attrs[i])
+    return clipped, clipped_attrs
+
+
+def _homography_from_points(src: list[tuple[float, float]], dst: list[tuple[float, float]]) -> np.ndarray:
+    """超定点对应（>4 点，近裁剪裁掉一角后的五角）解单应：DLT + SVD 零空间。
+
+    面片共面约束下方程组相容，解与四角精确单应一致。
+    """
+    rows = []
+    for (x, y), (u, v) in zip(src, dst, strict=True):
+        rows.append([x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y, -u])
+        rows.append([0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y, -v])
+    _, _, vt = np.linalg.svd(np.asarray(rows, dtype=np.float64))
+    return vt[-1].reshape(3, 3)
 
 
 def _yaw_quad(
@@ -247,8 +299,15 @@ class PinholeRenderer(SceneRenderer):
         depth_buffer = np.full((self.camera.height, self.camera.width), np.inf, dtype=np.float64)
         for face in self._collect_faces(world):
             cam_points = [self.camera.to_camera(view, corner) for corner in face.corners]
-            if any(z < self.camera.near_plane for _, _, z in cam_points):
-                continue  # 近裁剪：任一角点过近整面剔除
+            texture_src = None
+            if face.texture is not None:
+                tex_h, tex_w = face.texture.shape[:2]
+                # src 顶点顺序垂直翻转：纹理顶部（数组第 0 行）映射到基系 +Y 侧角点
+                # （图像上方），否则贴图上下颠倒（issue #441，详见 _warp_texture_bbox）
+                texture_src = [(0.0, tex_h), (tex_w, tex_h), (tex_w, 0.0), (0.0, 0.0)]
+            cam_points, texture_src = _clip_to_near_plane(cam_points, self.camera.near_plane, texture_src)
+            if len(cam_points) < 3:
+                continue  # 整面位于近裁剪面之后
             centroid = tuple(sum(p[i] for p in face.corners) / len(face.corners) for i in range(3))
             to_camera = tuple(view.center[i] - centroid[i] for i in range(3))
             normal = face.normal
@@ -258,7 +317,7 @@ class PinholeRenderer(SceneRenderer):
                 (self.camera.fx * x / z + self.camera.cx, self.camera.fy * y / z + self.camera.cy)
                 for x, y, z in cam_points
             ]
-            self._draw_face(image, depth_buffer, uvs, cam_points, face)
+            self._draw_face(image, depth_buffer, uvs, cam_points, face, texture_src)
         return self._apply_noise(image)
 
     def _draw_face(
@@ -268,6 +327,7 @@ class PinholeRenderer(SceneRenderer):
         uvs: list[tuple[float, float]],
         cam_points: list[tuple[float, float, float]],
         face: _Face,
+        texture_src: list[tuple[float, float]] | None,
     ) -> None:
         """单面片光栅化：bbox 内 mask 填充 + 透视校正深度测试，更近者写入图像与深度缓冲。"""
         us = [u for u, _ in uvs]
@@ -287,7 +347,7 @@ class PinholeRenderer(SceneRenderer):
         region = depth_buffer[v0 : v1 + 1, u0 : u1 + 1]
         write = mask.astype(bool) & (z_map < region)
         if face.texture is not None:
-            texture_pixels, warped_mask = self._warp_texture_bbox(face.texture, uvs, u0, u1, v0, v1)
+            texture_pixels, warped_mask = self._warp_texture_bbox(face.texture, texture_src, uvs, u0, u1, v0, v1)
             write &= warped_mask
         if not write.any():
             return
@@ -305,7 +365,7 @@ class PinholeRenderer(SceneRenderer):
         v1: int,
     ) -> np.ndarray:
         """面片逐像素深度（相机系 z）：平面点 1/z 在图像坐标 (u, v) 上严格仿射，
-        由四角点最小二乘解出系数（平面约束下为精确解）后按像素求值。"""
+        由（近裁剪裁剪后的）角点最小二乘解出系数（平面约束下为精确解）后按像素求值。"""
         design = np.array([[u, v, 1.0] for u, v in uvs], dtype=np.float64)
         inv_z = np.array([1.0 / z for _, _, z in cam_points], dtype=np.float64)
         coef, _, _, _ = np.linalg.lstsq(design, inv_z, rcond=None)
@@ -313,26 +373,43 @@ class PinholeRenderer(SceneRenderer):
         return 1.0 / (coef[0] * uu + coef[1] * vv + coef[2])
 
     def _warp_texture_bbox(
-        self, texture: np.ndarray, uvs: list[tuple[float, float]], u0: int, u1: int, v0: int, v1: int
+        self,
+        texture: np.ndarray,
+        src: list[tuple[float, float]] | None,
+        uvs: list[tuple[float, float]],
+        u0: int,
+        u1: int,
+        v0: int,
+        v1: int,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """贴图四角 → 投影四角单应 warp，返回 bbox 区域的 BGR 像素与覆盖 mask。
+        """贴图源点 → 投影角点 warp，返回 bbox 区域的 BGR 像素与覆盖 mask。
 
         法兰朝下时相机图 v 增 = 基系 -Y（camera.py 图像坐标约定），而 _yaw_quad 角点
         0/1 在基系 -Y 侧（图像下方）；src 顶点顺序须垂直翻转，让纹理顶部（数组第 0 行）
         映射到基系 +Y 侧角点（图像上方），否则贴图上下颠倒（issue #441）。
-        覆盖 mask 由同单应 warp 全 1 图得出（BORDER_CONSTANT 0），标出实际写入像素。
+        src/uvs 为近裁剪裁剪后的角点（issue #499）：四角走精确单应；五角（裁掉
+        一角）SVD 解超定单应（面片共面，方程组相容）；三角（裁剪后仅剩一隅的
+        细条）仿射近似（细条区域内透视与仿射差异亚像素级）。
+        覆盖 mask 由同变换 warp 全 1 图得出（BORDER_CONSTANT 0），标出实际写入像素。
         """
+        assert src is not None and len(src) == len(uvs)
+        src_arr = np.array(src, dtype=np.float32)
+        dst_arr = np.array(uvs, dtype=np.float32)
+        if len(src) == 3:
+            warp = cv2.warpAffine
+            matrix = cv2.getAffineTransform(src_arr, dst_arr)
+        elif len(src) == 4:
+            warp = cv2.warpPerspective
+            matrix = cv2.getPerspectiveTransform(src_arr, dst_arr)
+        else:
+            warp = cv2.warpPerspective
+            matrix = _homography_from_points(src, uvs)
         tex_h, tex_w = texture.shape[:2]
-        src = np.array([(0, tex_h), (tex_w, tex_h), (tex_w, 0), (0, 0)], dtype=np.float32)
-        dst = np.array(uvs, dtype=np.float32)
-        matrix = cv2.getPerspectiveTransform(src, dst)
         size = (self.camera.width, self.camera.height)
         canvas = np.zeros((self.camera.height, self.camera.width, 3), dtype=np.uint8)
-        cv2.warpPerspective(texture, matrix, size, dst=canvas, borderMode=cv2.BORDER_TRANSPARENT)
+        warp(texture, matrix, size, dst=canvas, borderMode=cv2.BORDER_TRANSPARENT)
         coverage = np.zeros((self.camera.height, self.camera.width), dtype=np.float32)
-        cv2.warpPerspective(
-            np.ones((tex_h, tex_w), dtype=np.float32), matrix, size, dst=coverage, borderMode=cv2.BORDER_CONSTANT
-        )
+        warp(np.ones((tex_h, tex_w), dtype=np.float32), matrix, size, dst=coverage, borderMode=cv2.BORDER_CONSTANT)
         box = (slice(v0, v1 + 1), slice(u0, u1 + 1))
         return canvas[box], coverage[box] > 0.5
 
