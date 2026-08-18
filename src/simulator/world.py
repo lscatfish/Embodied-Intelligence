@@ -75,8 +75,15 @@ TABLE_HALF_EXTENT = 0.6
 # 不受影响（contype/conaffinity 隔离，见 physics.add_wall）。墙高/厚为引擎建模常量。
 FENCE_WALL_HEIGHT = 0.4
 FENCE_WALL_THICKNESS = 0.01
-# 墙体引擎名（工作台局部系 ±X/±Y 四条边）
-FENCE_WALL_BODIES = ("fence_wall_px", "fence_wall_nx", "fence_wall_py", "fence_wall_ny")
+# 墙体引擎名 → 墙体中心的工作台局部系坐标（±X/±Y 四条边）。墙体名的唯一数据源：
+# 建墙（_build_fence）与位姿同步（_sync_fence_to_engine）都从这里取墙体名与位置，
+# 全仓库无第二处墙体名簿记；墙尺寸由墙所在轴推导（见 _build_fence）。
+FENCE_WALL_BODIES: dict[str, tuple[float, float]] = {
+    "fence_wall_px": (TABLE_HALF_EXTENT, 0.0),
+    "fence_wall_nx": (-TABLE_HALF_EXTENT, 0.0),
+    "fence_wall_py": (0.0, TABLE_HALF_EXTENT),
+    "fence_wall_ny": (0.0, -TABLE_HALF_EXTENT),
+}
 # release 删 weld 后给方块自由落体/沉降的引擎步数（500 步 = 1s 仿真）：
 # 从 hover 高度（~0.2m）松手落地 + 静止足够（自由落体 0.17s ≈ 85 步，余量给弹跳/滑动）
 RELEASE_SETTLE_STEPS = 500
@@ -237,7 +244,8 @@ class SimWorld:
         """在引擎内建隐形围栏：工作台边缘四堵墙（mocap 运动学体 + 盒几何）。
 
         边界 = 工作台局部系 (±TABLE_HALF_EXTENT, ±TABLE_HALF_EXTENT) 的正方形四边：
-        ±X 两堵沿 Y 向伸展（厚度沿 X）、±Y 两堵沿 X 向伸展（厚度沿 Y）；位姿随工作台
+        ±X 两堵沿 Y 向伸展（厚度沿 X）、±Y 两堵沿 X 向伸展（厚度沿 Y）。墙体名与
+        局部坐标单一数据源在 FENCE_WALL_BODIES，尺寸由墙所在轴推导。位姿随工作台
         x/y/yaw 同步（_sync_fence_to_engine，墙由 set_mocap 驱动）。墙体不可见是天然
         的（软渲染器与 three.js 都不渲染物理 geom，无需隐藏逻辑），panel_view 不新增
         墙的表达。
@@ -245,10 +253,13 @@ class SimWorld:
         extent = TABLE_HALF_EXTENT
         half_t = FENCE_WALL_THICKNESS / 2.0
         half_h = FENCE_WALL_HEIGHT / 2.0
-        self.physics.add_wall("fence_wall_px", size=(half_t, extent, half_h))
-        self.physics.add_wall("fence_wall_nx", size=(half_t, extent, half_h))
-        self.physics.add_wall("fence_wall_py", size=(extent, half_t, half_h))
-        self.physics.add_wall("fence_wall_ny", size=(extent, half_t, half_h))
+        for body, (lx, ly) in FENCE_WALL_BODIES.items():
+            # 墙沿伸展轴 = 中心所在轴：±X 墙（ly=0）沿 Y 伸展、±Y 墙（lx=0）沿 X 伸展
+            if ly == 0.0:
+                size = (half_t, extent, half_h)
+            else:
+                size = (extent, half_t, half_h)
+            self.physics.add_wall(body, size=size)
         self._sync_fence_to_engine()
 
     def _sync_fence_to_engine(self) -> None:
@@ -256,20 +267,13 @@ class SimWorld:
 
         工作台 x/y/yaw 的写入统一走 sync_entities_to_engine（拖拽/裁判随机/重物化），
         本方法在其内被调，围栏位姿与工作台变换永远一致——无第二处手工簿记。
+        墙体局部坐标 → 基系复用 table_to_base（纯 yaw 刚体变换的唯一实现）；
+        墙体朝向 = 工作台系直立四元数（_table_upright_quaternion，与扶正同源）。
         """
-        extent = TABLE_HALF_EXTENT
-        qw, qx, qy, qz = rpy_to_quaternion(0.0, 0.0, self.workbench.yaw)
-        c, s = math.cos(self.workbench.yaw), math.sin(self.workbench.yaw)
         half_h = FENCE_WALL_HEIGHT / 2.0
-        wall_local_xy = {
-            "fence_wall_px": (extent, 0.0),
-            "fence_wall_nx": (-extent, 0.0),
-            "fence_wall_py": (0.0, extent),
-            "fence_wall_ny": (0.0, -extent),
-        }
-        for body, (lx, ly) in wall_local_xy.items():
-            bx = self.workbench.x + c * lx - s * ly
-            by = self.workbench.y + s * lx + c * ly
+        qw, qx, qy, qz = self._table_upright_quaternion()
+        for body, (lx, ly) in FENCE_WALL_BODIES.items():
+            bx, by = self.table_to_base(lx, ly)
             self.physics.set_mocap(body, RobotPose(x=bx, y=by, z=half_h, qw=qw, qx=qx, qy=qy, qz=qz))
 
     def _build_toolhead(self) -> None:
@@ -549,6 +553,14 @@ class SimWorld:
         """基坐标系朝向 → 工作台局部系朝向。"""
         return yaw - self.workbench.yaw
 
+    def _table_upright_quaternion(self) -> tuple[float, float, float, float]:
+        """工作台系直立四元数：局部 yaw=0、+Z 朝上 在基系对应的四元数 = Rz(工作台 yaw)。
+
+        扶正（_upright_block）与围栏墙体朝向（_sync_fence_to_engine）共用同一个
+        「局部 yaw 归零 ⇔ 基系 Rz(工作台 yaw)」换算，单一实现（不各算一遍）。
+        """
+        return rpy_to_quaternion(0.0, 0.0, self.workbench.yaw)
+
     # ---------- 运动与抓放 ----------
 
     def move_flange(self, pose: RobotPose) -> None:
@@ -712,12 +724,13 @@ class SimWorld:
     def _upright_block(self, block: Block) -> None:
         """写方块姿态为直立（保持基系 XY 与中心 z，彩色面朝上、局部 yaw=0）。
 
-        直立四元数 = 基系 Rz(工作台 yaw)（局部 yaw=0）；30mm 立方体翻倒静止时中心高
-        与直立相同（半边长），保持中心 z 不变即可。只写位姿不沉降——沉降由调用方
-        （right_block/right_all_blocks）统一驱动，避免逐块沉降重复步进。
+        直立四元数 = 工作台系直立四元数（`_table_upright_quaternion`，与围栏墙体
+        朝向同源）；30mm 立方体翻倒静止时中心高与直立相同（半边长），保持中心 z
+        不变即可。只写位姿不沉降——沉降由调用方（right_block/right_all_blocks）
+        统一驱动，避免逐块沉降重复步进。
         """
         pose = self.block_pose(block)
-        qw, qx, qy, qz = rpy_to_quaternion(0.0, 0.0, self.workbench.yaw)
+        qw, qx, qy, qz = self._table_upright_quaternion()
         self.physics.set_pose(
             self.block_body(block),
             RobotPose(x=pose.x, y=pose.y, z=pose.z, qw=qw, qx=qx, qy=qy, qz=qz),
