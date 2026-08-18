@@ -8,7 +8,7 @@
 - `cli.py` — 独立启动入口 `embodied-sim`（issue #449）：`simulator.cli:main` 注册于 pyproject `[project.scripts]`；参数见下方「一键启动」；日志初始化（stdlib）在本入口完成，不依赖 `embodied_agent.logging_utils`
 - `runner.py` — 三件套一键启动编排（issue #408）：`run_sim(...)` 构造同一个 SimWorld（`default_world(seed)`，渲染器噪声同种子确定性）共享注入 robot_server + vision_server + panel_app，同一事件循环拉起；**同一个 MotionExecutor 显式构造后同时注入 robot_server 与 panel_app**（`create_panel_app(world, renderer, executor=executor, layout_store=layout_store)`，#457 面板机械臂按钮与 TCP 通道共用同一运动语义/串行锁/STOP）；**启动恢复 last 布局（issue #507）**：`layout_root` 参数（缺省 `data/sim_layouts/`，测试注入 tmp 目录）——世界构造后、服务拉起前经 `LayoutStore.read_last` 读指针，有效则 `store.apply(world, last)`（成功才刷新指针），指针缺失/失效/存档损坏 → `_log.warning` + 回默认布局（#507 定案语义，非兜底）；等面板进入服务态后回调 `on_started(SimEndpoints)`（port=0 时透出系统分配真值，供测试/调用方对接）；面板启动失败原样抛出不兜底；Ctrl+C（uvicorn 信号置 should_exit）/面板退出/任务取消走同一条 finally 清理链——先停面板再关两个 TCP 服务端（顺序反于启动）；uvicorn log_level=warning 压低防刷屏；日志用 stdlib logging（issue #449 摘除 embodied_agent.get_logger）
 - `config/` — 配置子包（issue #527）：simulator.yaml 安装参数加载（mount）+ 端口/image_dir 默认值（settings）
-- `config/mount.py` — 仿真器配置加载（`simulator.yaml` 唯一入口，顶层节白名单 camera/suction/collision）：`ToolheadMount` 工具头安装参数（ADR 0018）+ `CollisionLimits` 运动碰撞钳制超限阈值（票 06）+ `load_sim_config` 共享文件读/顶层校验 + `load_toolhead_mount`/`load_collision_limits` 分节加载（缺失取内置默认，未知键/非法 YAML/负阈值抛 SimulatorError 不兜底；相机 dx 内置默认 0.10m 为占位值待实测）+ `save_toolhead_mount`（issue #469「保存」写回：ruamel.yaml round-trip 保留注释/格式/未知节，只写 camera/suction 两节合法键，文件缺失新建）
+- `config/mount.py` — 仿真器配置加载（`simulator.yaml` 唯一入口，顶层节白名单 camera/suction/collision）：`ToolheadMount` 工具头安装参数（ADR 0018；camera 节白名单 = 安装五键 + 畸变五键 k1/k2/p1/p2/k3，issue #504）+ `CollisionLimits` 运动碰撞钳制超限阈值（票 06）+ `load_sim_config` 共享文件读/顶层校验 + `load_toolhead_mount`/`load_camera_distortion`/`load_collision_limits` 分节加载（load_camera_distortion 读 camera 节畸变五键，缺省全 0；缺失取内置默认，未知键/非法 YAML/负阈值抛 SimulatorError 不兜底；相机 dx 内置默认 0.10m 为占位值待实测）+ `save_toolhead_mount`（issue #469「保存」写回：ruamel.yaml round-trip 保留注释/格式/未知节，只写 camera/suction 两节合法键——写回仍只写安装九键、畸变键经 round-trip 保留，文件缺失新建）
 - `config/settings.py` — 端口/image_dir 默认值单点（issue #449）：`ROBOT_PORT_DEFAULT=8888` / `VISION_PORT_DEFAULT=8000` / `IMAGE_DIR_DEFAULT="./data/images"`，`SimSettings(BaseSettings)` 从 `.env` 实时加载 `ROBOT_PORT`/`VISION_PORT`/`IMAGE_DIR`（CLI 显式参数 > .env > 内置默认）
 - `world/` — 世界数据模型子包（issue #527，纯 Python、无 I/O、无 asyncio）：entities/spring/errors 值类型 + world 聚合根 SimWorld + layout 默认布局工厂
 - `world/entities.py` — dataclass 实体（ADR 0019 实体 = 引擎刚体的视图）：Block（六色 30mm 方块，含 z=底高与 3D 姿态，位姿由 SimWorld 从引擎投影回读）、Plate（托盘板一等实体：297×210×6mm 尺寸单一数据源，原渲染层 TRAY_BOARD_* 常量退役）、Tray（2×3 六槽托盘，持有 Plate）、TaskCard（任务卡 1/2）、Workbench（工作台刚体 + locked）、ToolHead（法兰 + 相机五参数安装偏移 + 弹簧参数/安装几何 SuctionSpring（引擎模型构建参数，非解析接触模型）+ light_on 灯光状态 + pump_on 泵开关状态（issue #508，GRIP/RELEASE 写，吸取成功只由判定决定））。任务卡几何常量 CARD_HALF_X/Y、CARD_Z 随实体下沉（原渲染层常量，与 PLATE_* 同模式）
@@ -18,7 +18,7 @@
 - `world/layout.py` — 默认布局工厂 default_world()（参考真实拍照位反推）
 - `physics/` — mujoco 3D 物理引擎封装服务对象包（issue #444，ADR 0019）：`PhysicsWorld`（程序化建模 `add_plane`/`add_box`、固定 dt 纯同步 `step()` 原语、位姿/速度读写、`weld`/`unweld` 约束、`contacts` 接触查询、工具头建模 `add_mocap`/`set_mocap`/`add_spring_slider`/`get_spring_compression`、清空场景重建 `clear_scene`（重物化支撑，保持对象身份）/`set_spring_compression`（恢复吸盘压缩量，与 get 对称）；**隐形围栏（issue #503）**：`add_wall`（mocap 运动学体 + 盒几何，撞不动）+ `add_box` 可选 `contype/conaffinity` 碰撞组——方块/托盘板传 conaffinity=3（位 0 台面/工具头 + 位 1 围栏墙），墙 `WALL_COLLISION=2` 只与位 1 互通，工具头/台面默认 (1,1) 不与墙接触，`WALL_SOLREF` 软接触撞墙不反弹飞出感）+ `PhysicsTicker`（常驻后台固定 Hz 步进薄驱动，默认不启动，由 runner 启动时 start；accumulator 累积余数对齐墙钟）。**引擎封装纪律**：mujoco 原生对象（MjSpec/MjModel/MjData）一律不进入包外签名与返回值，对外只暴露仓库自有类型（RobotPose / ContactReport），保证引擎可替换。**并发策略（03 票定稿，一把锁）**：PhysicsWorld 内部一把 threading.Lock 串行化 tick 步进与 set_pose/weld/set_velocity 及位姿/接触读操作，后台 tick 与调用方线程并发安全。`weld` 为软约束（整体平移相对位姿锁定到 ~1e-6，跨体传力拉扯有 compliance，solref 越硬越小；**参考位姿每次焊接显式计算** anchor+relpose 并重编译对准当前相对位姿，票 05 实测定稿）；`contacts` 报告接触点/法向/穿透深度/法向接触力（取舍与契约见 `physics/world.py` 模块 docstring）。**工具头建模（票 04，ADR 0019 决策 7）**：法兰 = `add_mocap` 运动学体（无几何、由 `set_mocap` 外部位姿驱动、不受动力学影响但其子体几何可推动/压迫其他刚体），吸盘 = `add_spring_slider` 弹簧滑块子体（沿吸盘轴滑动、携带圆柱碰撞体、关节带线性弹簧刚度/阻尼与行程限位）；接触默认刚度 DEFAULT_SOLREF=(0.005,1)（方块受压不沉陷）。纯 Python、无 I/O、无 asyncio
 - `render/` — 渲染子包（issue #527）：camera 腕部虚拟相机 + renderer 服务端针孔软渲染器（issue #404）
-- `render/camera.py` — 腕部虚拟相机（issue #404）：针孔内参（1280×960、水平视场角 60°、命名常量可配）+ 法兰安装外参（光心=法兰位置+R_flange·(dx,dy,dz)，相机姿态=法兰姿态∘光轴倾角 (rx,ry)，ADR 0018 五参数；朝下姿态无光轴倾角时光轴指基系 -Z）+ project/to_camera 投影
+- `render/camera.py` — 腕部虚拟相机（issue #404）：针孔内参（1280×960、水平视场角 60°、命名常量可配）+ 镜头畸变五系数（k1/k2/p1/p2/k3，OpenCV 惯例，默认全 0 无畸变，issue #504，对齐真机链路不纠畸变现状 vision #142）+ 法兰安装外参（光心=法兰位置+R_flange·(dx,dy,dz)，相机姿态=法兰姿态∘光轴倾角 (rx,ry)，ADR 0018 五参数；朝下姿态无光轴倾角时光轴指基系 -Z）+ project_camera（相机系点→像素，畸变数学单一来源——渲染 uvs 与标定投影同源，renderer 不手抄公式）/project/to_camera 投影
 - `render/renderer.py` — 服务端针孔透视渲染器（issue #404）：SceneRenderer 抽象（预留 WebGL 出图替换）+ PinholeRenderer（面片投影 + 近裁剪面逐角裁剪（Sutherland–Hodgman，issue #499：大角度下台面大四边形横跨近裁剪面，旧「任一角点过近整面剔除」会把工作台整张抹掉；贴图源坐标随角点同分割比插值，四角精确单应/五角 SVD 超定单应/三角仿射近似）+ warpPerspective 任务卡贴图 + 逐像素深度缓冲（issue #494，遮挡按像素深度判定与绘制顺序无关） + 侧面平面着色 + 种子化 ±2 噪声）。**方块/托盘板从引擎读 3D 位姿（含真实 z 与翻倒姿态，ADR 0019）**：方块用全 3D 面片（`_box_faces_3d`，任意旋转矩阵），托盘板尺寸读实体 Plate（渲染层 TRAY_BOARD_* 常量已退役）；落槽方块画在板面 z=0.006 由引擎位姿自然消解。**彩色面（issue #503）**：方块颜色绑定**局部 +Z 物理面**（出厂顶面，`_box_faces_3d` 按局部法向 (0,0,1) 标记而非世界 +Z 点积），其余五面统一中灰 `BLOCK_SIDE_BGR`（≈128 档低饱和灰，S=0 不入视觉检测六色色域）并保留平面着光明暗——方块被碰翻后彩色面随体转向、朝上面呈灰，视觉检测不到翻倒方块（"翻了 = 失误"）；托盘色槽/任务卡/工作台渲染不受影响。capture_filename() 真机同款 00_*.jpeg 命名；任务卡贴图按路径读盘是模块内唯一 I/O；`TABLE_HALF_EXTENT` 定义在 `world/world.py`（工作台渲染范围与围栏边界单一来源），本模块重导出
 - `motion/` — 运动执行器子包（issue #527）：五档时长/插值/碰撞钳制/STOP/串行锁，deep module（issue #481）
 - `motion/motion_executor.py` — **运动执行器（issue #481，deep module）**：容纳全部运动语义——五档运动档案 `MOTION_PROFILES` 与时长模型（线距离/末端速度 与 姿态变化/关节速度 取大者，`time_scale` 只压缩墙钟）、约 20Hz 插值步进把插值位姿（位置线性 + 四元数 slerp，模块内最小实现）写入 SimWorld、**碰撞钳制（票 06）**（每步 move_flange 后调 `SimWorld.check_motion_collision`，碰撞回退到碰撞前最后无穿透位姿并回 `MotionOutcome(status="clamped")`，超限信息随 `collision.over_limit` 透出）、STOP 与运动串行锁。接口：`async move_to(target, gear) -> MotionOutcome{completed|stopped|clamped|out_of_radius, final_pose, collision?}` + `stop()`（运动外幂等，不影响后续运动）；工作半径预检在 move_to 内（越界 → out_of_radius）；`time_scale`/`step_hz` 为构造参数。TCP 与未来面板（#457）复用同一执行器实例
@@ -37,7 +37,7 @@ embodied-sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-
 
 - 端口/image_dir 默认值取自 SimSettings（`.env` 实时加载，与真机默认一致）；`.env` 只需把 `ROBOT_HOST` / `VISION_HOST` 改为 `127.0.0.1` 即完成对接，然后正常 `embodied-agent serve`。
 - 面板地址 `http://127.0.0.1:8090`（观察窗 + 裁判操作）；`--seed` 同种子完全复现布局与渲染噪声；`--time-scale` 加速运动墙钟；`--capture-fail` 故障注入。
-- 工具头安装参数（相机五参数偏移/倾角、吸盘下垂/倾角/静止长度）从仓库根 `simulator.yaml` 加载（ADR 0018；缺失取内置默认）；**面板实时调节 + 显式保存写回（issue #469）**——面板滑块/数值输入调运行态即时生效不自动落盘，「保存」按钮写回 YAML（ruamel 保留注释）、「重置为文件值」重读；不进 `.env`（与真机共读防污染）、不走 CLI。
+- 工具头安装参数（相机五参数偏移/倾角 + 镜头畸变五系数 k1/k2/p1/p2/k3（默认全 0，issue #504）、吸盘下垂/倾角/静止长度）从仓库根 `simulator.yaml` 加载（ADR 0018；缺失取内置默认）；**面板实时调节 + 显式保存写回（issue #469）**——面板滑块/数值输入调运行态即时生效不自动落盘，「保存」按钮写回 YAML（ruamel 保留注释）、「重置为文件值」重读；不进 `.env`（与真机共读防污染）、不走 CLI。
 - **布局存档自动恢复（issue #507）**：启动自动恢复最后保存/载入的布局（`data/sim_layouts/<布局名>/`，含卡片图片；面板可多份命名保存/载入/删除）；无存档或存档损坏 → 警告日志 + 回默认布局。存档目录 `data/` 已 gitignore，不进 git。
 - Ctrl+C 优雅退出：三件套全部关闭、端口释放。
 
@@ -72,7 +72,7 @@ embodied-sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-
 - **隐形围栏（issue #503）**：工作台边缘恒启用的不可见物理墙（四堵 mocap 运动学体，半边长 `TABLE_HALF_EXTENT` 随工作台 yaw 旋转），对方块与托盘板生效（`add_box` conaffinity=3 与墙 `WALL_COLLISION` 位 1 互通）、工具头经 contype 隔离不受影响；墙体无开关、尺寸不可调；撞墙软接触（`WALL_SOLREF`）不反弹飞出感；不可见是天然的（软渲染器与 three.js 都不渲染物理 geom），`panel_view` 不新增墙的表达。
 - **拖拽钳制（issue #503）**：方块/托盘/任务卡的拖拽落点（工作台局部系）一律钳到围栏内缩对象半尺寸的矩形（`clamp_point_to_fence` 纯函数，尺寸单一数据源 = 实体/既有常量）；工作台自身拖拽不钳制；前端复用同一语义做即时反馈（服务端为权威）。
 - **姿态人工干预（issue #503）**：扶正（`right_block`/`right_all_blocks`）保持方块 XY 与中心 z、姿态写回直立（彩色面朝上、yaw 归零），30mm 立方体翻倒/直立中心同高故 z 不变；yaw 步进（`rotate_yaw`）绕世界 Z 轴 ±5°/±45° 两档，对象 = 方块（free 刚体旋转后沉降）/ 托盘整板（刚性旋转板体，板上方块不随动）/ 任务卡（非物理实体，直接改 yaw 字段）；两者均受「锁定场景」约束（web 端点拦截），持有中拒绝（明确报错，不隔空拧动吸着的东西）。
-- **视觉链路（票 07 核对定稿）**：CAPTURE 出图与检测输入源 = 引擎 3D 位姿——方块在板面上高 6mm（块底 = Plate.thickness）、翻倒姿态真实，均由引擎位姿投影满足，`_TRAY_FLOOR_Z`/`_PLACE_ANCHOR_Z` 等标定层高度约定与引擎几何一致（标定层 ground truth 语义不变，e2e 装配闭环以此验收）；相机五参数（`camera_dx/dy/dz/rx/ry`，mount.py/simulator.yaml）语义不变——引擎化后工具头位姿含倾角，相机位姿随之正确；针孔投影数学单一来源在 `camera.py`（渲染/标定均经 VirtualCamera，只换位姿输入不抄第二份公式）；视觉对外检测输出协议不变（协议零改动红线）；方块翻倒后视觉检测不到属合理行为（真实相机同样拍不到），不为翻倒方块新增检测逻辑。
+- **视觉链路（票 07 核对定稿）**：CAPTURE 出图与检测输入源 = 引擎 3D 位姿——方块在板面上高 6mm（块底 = Plate.thickness）、翻倒姿态真实，均由引擎位姿投影满足，`_TRAY_FLOOR_Z`/`_PLACE_ANCHOR_Z` 等标定层高度约定与引擎几何一致（标定层 ground truth 语义不变，e2e 装配闭环以此验收）；相机五参数（`camera_dx/dy/dz/rx/ry`，mount.py/simulator.yaml）语义不变——引擎化后工具头位姿含倾角，相机位姿随之正确；针孔投影数学单一来源在 `camera.py`（渲染/标定均经 VirtualCamera，只换位姿输入不抄第二份公式），已含镜头畸变（issue #504：渲染 uvs 与标定投影经同一 project_camera 同源畸变，renderer 不再手抄公式；非零畸变下平面单应拟合有固有残差，默认 0 无影响）；视觉对外检测输出协议不变（协议零改动红线）；方块翻倒后视觉检测不到属合理行为（真实相机同样拍不到），不为翻倒方块新增检测逻辑。
 
 ## 测试
 
@@ -110,6 +110,12 @@ snapshot 不含 pump_on）、right/rotate_yaw 端点（场景锁与持有中 ok:
 拖拽端点落点钳制；
 **渲染彩色面（pytest）**：`tests_simulator/test_renderer.py` 增补——直立方块顶面
 彩色/翻倒方块（绕 X 180°）朝上面中灰、侧面色 S=0 不入检测色域。
+**镜头畸变（pytest，issue #504）**：`tests_simulator/test_renderer.py` 增补畸变投影
+数学——cv2.projectPoints 独立 oracle 对拍（含边缘大角度点）/畸变方向手算（桶形畸变
+边缘点向主点收拢 + 主点不变量）/渲染-投影同源测试；`tests_simulator/
+test_mount_config.py` 增补畸变键加载/缺省全 0/非法拒绝/round-trip 保留 + runner 接线
+集成测试（monkeypatch load_camera_distortion + run_sim 起三件套 + 面板 /api/frame.jpeg
+断言带畸变投影位置）。
 **布局存档（pytest，issue #507）**：`tests_simulator/test_layout_store.py` 直测
 LayoutStore（tmp_path 注入 root）——save → 全新世界 apply 逐字段一致（工作台/托盘/
 卡片位姿、方块基系 3D 位姿含翻倒四元数、图片字节无损 round-trip、last 指针）、同名
