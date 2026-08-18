@@ -23,10 +23,11 @@ fetch，服务端是普通路由，无连接生命周期/断线重连语义要�
 - POST /api/workbench/lock           {locked: bool}
 - POST /api/scene/lock               {locked: bool} 场景锁（会话态内存，重启回默认不锁）
 - GET  /api/scene/lock               场景锁状态 {"locked": bool}
-- POST /api/panel/grip               吸取：直接调 SimWorld.grip()（与 TCP GRIP 同一实现）
-                                     返回 {ok, holding, ...}；ok 表达密封判定是否成功
-- POST /api/panel/release            释放：直接调 SimWorld.release()（与 TCP 同一实现）
-                                     返回 {ok, holding, ...}
+- POST /api/panel/grip               开泵：直接调 SimWorld.grip()（与 TCP GRIP 同一实现）；
+                                     泵开期间持续判定自动吸附；返回 {ok, holding, pump_on}
+                                     （ok 恒 True——开关动作不会失败；holding 可为 null）
+- POST /api/panel/release            关泵：直接调 SimWorld.release()（与 TCP 同一实现）；
+                                     持有则解焊沉降落定；返回 {ok, holding, pump_on}
 - POST /api/panel/right_block        {color} 扶正单块（保持 XY、彩色面朝上）
 - POST /api/panel/right_all_blocks   全部扶正（持有任一方法块整体拒绝）
 - POST /api/panel/rotate_yaw         {target, delta_deg} 对象 yaw 步进（绕世界 Z 轴，
@@ -45,9 +46,10 @@ fetch，服务端是普通路由，无连接生命周期/断线重连语义要�
 
 **拖拽钳制（issue #503）**：方块/托盘/任务卡的拖拽落点一律钳到隐形围栏内（对象整体
 留在围栏内，工作台局部系轴对齐正方形钳制，见 SimWorld.clamp_point_to_fence）；工作台
-自身拖拽不钳制（围栏随之移动）。**姿态人工干预错误语义**：grip/release/right_*/rotate_yaw
-被拒绝（持有中/场景锁定/未知目标/非法档位）返回 ok:false + 原因字符串（HTTP 200，
-前端按 ok 分流），不抛 500。
+自身拖拽不钳制（围栏随之移动）。**姿态人工干预错误语义**：right_*/rotate_yaw 被拒绝
+（持有中/场景锁定/未知目标/非法档位）返回 ok:false + 原因字符串（HTTP 200，前端按
+ok 分流），不抛 500。grip/release 是泵开关（issue #508，全幂等恒 ok），无 ok:false
+分支。
 
 **裁判 POST 返回体统一切为面板视图载荷（SimWorld.panel_view() + app 层附加场景锁）**：
 这些端点的唯一消费者就是本 Web 前端，属 sim 内部通道（ADR 0019 预留「内部信息走
@@ -71,7 +73,7 @@ from pydantic import BaseModel, Field
 
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from simulator.entities import BlockColor, BlockState, TaskCard
-from simulator.errors import EmptyGripperError, GripperBusyError, SimulatorError
+from simulator.errors import SimulatorError
 from simulator.motion_executor import MOTION_PROFILES, MotionExecutor
 from simulator.mount import ToolheadMount, load_toolhead_mount, save_toolhead_mount
 from simulator.renderer import CARD_HALF_X, CARD_HALF_Y, SceneRenderer
@@ -417,34 +419,39 @@ def create_panel_app(
         scene_lock.locked = body.locked
         return _view()
 
-    # ---------- 吸盘按钮 + 姿态人工干预（issue #503） ----------
+    # ---------- 吸盘按钮 + 姿态人工干预（issue #503/#508） ----------
     #
     # 错误语义：被拒绝（持有中/场景锁定/未知目标/非法档位）返回 ok:false + 原因字符串
     # （HTTP 200，前端按 ok 字段分流），不抛 500——与既有拖拽端点 409 风格区分：这些
     # 端点的唯一消费者是本 Web 前端，结构化 ok 载荷让前端统一处理反馈。
+    # grip/release 是泵开关（issue #508）：GRIP=开泵、RELEASE=关泵，全幂等恒 ok，
+    # 返回 {ok, holding, pump_on}，不做 ok:false 分支。
 
     @app.post("/api/panel/grip")
     async def panel_grip() -> dict:
-        """吸取：直接调 SimWorld.grip()（与 TCP GRIP 同一底层实现，禁止复制抓放语义）。
+        """开泵（GRIP）：直接调 SimWorld.grip()（与 TCP GRIP 同一底层实现，禁止复制抓放语义）。
 
-        返回 {ok, holding, ...}——ok 表达密封判定是否成功（未吸到 = 正常业务结果，
-        ok:false）；已持有再吸（GripperBusyError）同样 ok:false + 原因。**锁场景不锁臂**：
-        吸盘按钮是机械臂操作，不受场景锁约束（与 arm/jog 同语义）。
+        GRIP = 开泵，泵开期间持续判定自动吸附（引擎接触 + 投影圆包含）。返回
+        {ok, holding, pump_on}——ok 恒 True（开关动作不会失败）；holding 为当前持有色
+        （可为 null，吸没吸到由视觉复测/快照暴露）。**锁场景不锁臂**：吸盘按钮是机械臂
+        操作，不受场景锁约束（与 arm/jog 同语义）。
         """
-        try:
-            block = world.grip()
-        except GripperBusyError as exc:
-            return {"ok": False, "holding": None, "reason": str(exc)}
-        return {"ok": block is not None, "holding": block.color.value if block is not None else None}
+        block = world.grip()
+        return {
+            "ok": True,
+            "holding": block.color.value if block else None,
+            "pump_on": True,
+        }
 
     @app.post("/api/panel/release")
     async def panel_release() -> dict:
-        """释放：直接调 SimWorld.release()（与 TCP RELEASE 同一底层实现）。"""
-        try:
-            world.release()
-        except EmptyGripperError as exc:
-            return {"ok": False, "holding": None, "reason": str(exc)}
-        return {"ok": True, "holding": None}
+        """关泵（RELEASE）：直接调 SimWorld.release()（与 TCP RELEASE 同一底层实现）。
+
+        持有则解焊沉降落定、未持有只关泵。返回 {ok, holding, pump_on}——ok 恒 True，
+        holding 恒 None（放下的语义）、pump_on 恒 False（泵已关）。
+        """
+        world.release()
+        return {"ok": True, "holding": None, "pump_on": False}
 
     @app.post("/api/panel/right_block")
     async def right_block(body: _RightBlockRequest) -> dict:

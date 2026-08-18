@@ -24,6 +24,9 @@
     button { background: #0e639c; color: #fff; border: none; padding: 5px 10px; cursor: pointer; border-radius: 3px; }
     button:hover { background: #1177bb; }
     button:disabled { background: #555; cursor: not-allowed; }
+    /* 吸取按钮泵态（issue #508）：泵开 = 绿，表示吸盘在抽气 */
+    button.pump-on { background: #2ea043; }
+    button.pump-on:hover { background: #3fb950; }
     select { background: #1b1b1b; color: #ddd; border: 1px solid #444; padding: 3px 4px; }
     input[type="number"] { width: 70px; background: #1b1b1b; color: #ddd; border: 1px solid #444; padding: 4px; }
     input[type="file"] { font-size: 11px; width: 200px; }

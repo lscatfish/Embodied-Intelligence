@@ -10,10 +10,12 @@
 x/y/yaw 由引擎 3D 位姿投影得出（snapshot 协议字段一字不改），Block.z = 底高。
 写入（裁判拖动/release/randomize）镜像到引擎（set_pose）；读取（snapshot/renderer）
 从引擎投影。工具头（法兰 mocap 运动学体 + 吸盘弹簧滑块，票 04）由 move_flange
-驱动，吸嘴尖位姿与弹簧压缩量由引擎给出；grip 密封判定数据源 = 引擎（投影圆包含
-几何规则沿用），密封满足后在吸盘弹簧滑块体与方块刚体间建 weld 约束（票 05）——
-被吸方块随动/参与碰撞由引擎承担，旧手工簿记 _sync_holding 已退役（仓库无第二份
-「被吸方块跟随」逻辑）。release 删 weld 自由落体沉降后判定落点。
+驱动，吸嘴尖位姿与弹簧压缩量由引擎给出；grip/release 为**泵开关模型（issue #508）**：
+grip = 开泵 + 立即评估一次吸附判定，release = 关泵（持有则解焊沉降落定）。吸附判定
+数据源 = 引擎（接触 + 投影圆包含几何规则，判定+吸附收敛在 `_evaluate_suction` 一处），
+判定通过后在吸盘弹簧滑块体与方块刚体间建 weld 约束（票 05）——被吸方块随动/参与
+碰撞由引擎承担，旧手工簿记 _sync_holding 已退役（仓库无第二份「被吸方块跟随」逻辑）。
+release 删 weld 自由落体沉降后判定落点。
 
 对外快照 snapshot() 字段一字不改（web 面板协议红线）；Web 面板的内部通道由
 panel_view() 提供——引擎 3D 位姿（z/四元数，含翻倒）与几何尺寸表直喂前端，
@@ -30,6 +32,7 @@ from __future__ import annotations
 
 import math
 import random
+import threading
 from dataclasses import dataclass
 
 from robot_protocol.pose import RobotPose, quaternion_multiply, rpy_to_quaternion
@@ -45,17 +48,11 @@ from simulator.entities import (
     Tray,
     Workbench,
 )
-from simulator.errors import (
-    EmptyGripperError,
-    GripperBusyError,
-    SimulatorError,
-    WorkRadiusExceededError,
-)
+from simulator.errors import SimulatorError, WorkRadiusExceededError
 from simulator.mount import CollisionLimits, ToolheadMount
 from simulator.physics import ContactReport, PhysicsTicker, PhysicsWorld
 from simulator.spring import (
     SUCTION_CUP_HALF_HEIGHT,
-    SUCTION_MIN_SEAL_COMPRESSION,
     SUCTION_SPRING_DAMPING,
     SUCTION_SPRING_STIFFNESS,
     SUCTION_TIP_RADIUS,
@@ -209,7 +206,12 @@ class SimWorld:
         # 物理引擎（ADR 0019）：位姿/碰撞的唯一权威；由调用方可注入（测试/定制场景），
         # 缺省自建。常驻后台演进由 PhysicsTicker 承担（默认不启动，runner 启动时 start）。
         self.physics = physics if physics is not None else PhysicsWorld(seed=seed)
-        self._ticker = PhysicsTicker(self.physics)
+        # 泵开关簿记互斥（issue #508）：后台 ticker 线程与 asyncio 线程并发判定/开关的
+        # 簿记锁；引擎操作本身由 PhysicsWorld 内部锁保护（本锁只串行化 pump_on/holding
+        # 的读-改-写与 _evaluate_suction 的判定+吸附临界区）。
+        self._suction_lock = threading.Lock()
+        # 后台 tick 每周期步进后回调世界层持续语义（泵开期间持续吸附判定，issue #508）
+        self._ticker = PhysicsTicker(self.physics, on_step=self._evaluate_suction)
         # 运动碰撞钳制超限阈值（issue #444 票 06）：缺省取内置默认，可注入小阈值
         # 供测试触发超限事件（见 check_motion_collision）
         self.collision_limits = collision_limits if collision_limits is not None else CollisionLimits()
@@ -226,8 +228,8 @@ class SimWorld:
         工具头（票 04，ADR 0019 决策 7）：法兰 = mocap 运动学体（由 move_flange
         外部位姿驱动，不受动力学影响），吸盘 = 其下弹簧滑块子体（沿吸盘轴滑动，
         携带 9mm 唇边圆柱碰撞体，关节带线性弹簧刚度/阻尼与行程限位）。弹簧
-        参数映射（rest_length/max_compression/min_seal/stiffness/damping）见
-        `simulator/spring.py` docstring。
+        参数映射（rest_length/max_compression/stiffness/damping）见
+        `simulator/spring.py` docstring（min_seal 密封门槛已退役，issue #508）。
         隐形围栏（issue #503）：方块与托盘板 conaffinity=3（位 0 + 位 1）——位 1
         与围栏墙体（WALL_COLLISION=2）接触；工具头/台面保持默认 (1,1) 不与墙接触。
         """
@@ -378,10 +380,12 @@ class SimWorld:
         return plate.thickness if abs(tx) <= plate.half_x and abs(ty) <= plate.half_y else 0.0
 
     def step(self, n: int = 1) -> None:
-        """推进引擎 n 个内部步长（同步，测试直接驱动），并把方块位姿投影回实体缓存。"""
+        """推进引擎 n 个内部步长（同步，测试直接驱动），把方块位姿投影回实体缓存，
+        并在泵开未持有时执行持续吸附判定（issue #508，判定+吸附在 `_evaluate_suction`）。"""
         self.physics.step(n)
         for block in self.blocks:
             self.refresh_block(block)
+        self._evaluate_suction()
 
     @property
     def ticker(self) -> PhysicsTicker:
@@ -495,16 +499,21 @@ class SimWorld:
         from simulator.layout import default_world
 
         fresh = default_world(mount=mount)
-        # 先解除引擎遗留的 weld 绑定（若持有），再清空持有——重物化前引擎不得残留约束
-        if self.toolhead.holding is not None:
-            self.physics.unweld(SUCTION_BODY, self.block_body(self.toolhead.holding))
+        # 泵态/持有的读-改-写收进 _suction_lock（与后台 ticker 并发；锁序
+        # _suction_lock → PhysicsWorld 内部锁不变，unweld 为引擎短操作留锁内）：
+        # 先解除引擎遗留的 weld 绑定（若持有）并清空持有、泵回关闭——重物化前引擎
+        # 不得残留约束；reset = 干净状态（issue #508 US 13）
+        with self._suction_lock:
+            if self.toolhead.holding is not None:
+                self.physics.unweld(SUCTION_BODY, self.block_body(self.toolhead.holding))
+            self.toolhead.holding = None
+            self.toolhead.pump_on = False
         # 应用默认布局/默认安装参数到现有实体（不替换对象：引用注入语义）
         self.workbench.x = fresh.workbench.x
         self.workbench.y = fresh.workbench.y
         self.workbench.yaw = fresh.workbench.yaw
         self.workbench.locked = fresh.workbench.locked
         self.toolhead.flange = fresh.toolhead.flange
-        self.toolhead.holding = None
         self.toolhead.light_on = False
         self.toolhead.camera_dx = fresh.toolhead.camera_dx
         self.toolhead.camera_dy = fresh.toolhead.camera_dy
@@ -647,66 +656,98 @@ class SimWorld:
             over_limit=over_limit,
         )
 
+    def _evaluate_suction(self) -> Block | None:
+        """泵开期间的持续吸附判定（issue #508）：判定+吸附的唯一实现（开泵瞬间与
+        持续判定共用，同一功能禁止重复实现）。两条件同时满足才吸附：
+
+        ① 引擎接触：`physics.contacts()` 中存在吸盘刚体（SUCTION_BODY）与某台面
+        方块刚体的接触对；
+        ② 几何包含：吸嘴尖（引擎解算位姿）投影圆（半径 SUCTION_TIP_RADIUS）完全
+        落入该方块顶面（方块局部系、含方块 yaw，`_xy_within_square`）。
+
+        候选方块仍限 ON_TABLE 状态；多块命中取距吸嘴尖最近者（沿用既有语义）。
+        命中 → 在吸盘弹簧滑块体 ↔ 方块刚体间建 weld 约束（随动由引擎承担）并置
+        `holding`/GRIPPED；无命中返回 None（正常业务结果，不报错）。泵关或已持有
+        直接返回（零开销）。簿记在 `_suction_lock` 内读-改-写（后台 ticker 与
+        asyncio 线程并发安全）；引擎操作由 PhysicsWorld 内部锁保护。
+        """
+        if not self.toolhead.pump_on or self.toolhead.holding is not None:
+            return None
+        with self._suction_lock:
+            # 加锁后复查：并发下另一线程可能已吸附/已关泵（锁外早退只做廉价快路径）
+            if not self.toolhead.pump_on or self.toolhead.holding is not None:
+                return None
+            tip_pose = self.physics.get_pose(SUCTION_BODY)
+            tip = (tip_pose.x, tip_pose.y, tip_pose.z)
+            # ① 引擎接触：收集与吸盘刚体接触中的 ON_TABLE 方块（按颜色去重，
+            #    同一接触对可能产生多个接触点报告）
+            contact_blocks: list[Block] = []
+            for contact in self.physics.contacts():
+                if contact.geom_a == SUCTION_BODY:
+                    other = contact.geom_b
+                elif contact.geom_b == SUCTION_BODY:
+                    other = contact.geom_a
+                else:
+                    continue
+                block = next(
+                    (b for b in self.blocks if self.block_body(b) == other and b.state is BlockState.ON_TABLE),
+                    None,
+                )
+                if block is not None and block not in contact_blocks:
+                    contact_blocks.append(block)
+            # ② 几何包含：投影圆完全落入方块顶面（位姿从引擎读，判定数据源以引擎为准）
+            best: Block | None = None
+            best_distance = math.inf
+            for block in contact_blocks:
+                self.refresh_block(block)
+                bx, by = self.table_to_base(block.x, block.y)
+                yaw_base = self.table_yaw_to_base(block.yaw)
+                c, s = math.cos(yaw_base), math.sin(yaw_base)
+                if not _xy_within_square(c, s, tip[0] - bx, tip[1] - by, block.edge / 2.0 - SUCTION_TIP_RADIUS):
+                    continue
+                distance = math.hypot(tip[0] - bx, tip[1] - by)
+                if distance < best_distance:
+                    best, best_distance = block, distance
+            if best is None:
+                return None
+            # 命中 → 建 weld 约束（吸盘弹簧滑块体 ↔ 方块刚体），随动由引擎承担
+            self.physics.weld(SUCTION_BODY, self.block_body(best))
+            self.toolhead.holding = best
+            best.state = BlockState.GRIPPED
+            return best
+
     def grip(self) -> Block | None:
-        """吸取：吸嘴尖（引擎读）投影圆（半径 SUCTION_TIP_RADIUS）完全落入某台面上
-        方块顶面（方块局部系判定，含方块 yaw），且引擎弹簧压缩量达到最小密封量时
-        吸附绑定（ADR 0018，票 04 判定数据源换引擎；05 票绑定 = 引擎 weld 约束）。
+        """开泵（issue #508 泵开关模型）：GRIP = 开泵 + 立即评估一次吸附判定。
 
-        判定参考点是引擎解算后的吸嘴尖（吸盘带安装倾角时 ≠ 法兰 XY 投影）；压缩量
-        为引擎弹簧滑块当前压缩量（≥ 最小密封量 0.01 才密封）。未吸到（投影圆未完全
-        落入任何方块 / 密封不足）返回 None——正常业务结果，不报错。压缩超限不再是
-        解析异常（旧 SpringOverCompressionError 退役），由引擎关节行程限位承担。
-        密封满足后在吸盘弹簧滑块体 ↔ 方块刚体间建 weld 约束（`physics.weld`），
-        被吸方块的随动/旋转跟随/参与碰撞全部由引擎约束与动力学承担。
-        已持有方块时重复吸取抛 GripperBusyError。
+        吸附成功只由判定（引擎接触 + 投影圆包含）决定，与按按钮时机无关：已贴上的
+        方块开泵即吸；没贴上的开泵不吸（返回 None，泵保持开启，下探到接触后由持续
+        判定自动吸附）。返回 `self.toolhead.holding`（当前持有色契约：已持有时第二次
+        开泵返回同一方块，幂等无副作用）。未吸到返回 None 是正常业务结果，不报错
+        （不再抛 GripperBusyError）。
         """
-        if self.toolhead.holding is not None:
-            raise GripperBusyError("吸盘已持有方块，不能重复吸取")
-        tip_pose = self.physics.get_pose(SUCTION_BODY)
-        tip = (tip_pose.x, tip_pose.y, tip_pose.z)
-        compression = self.physics.get_spring_compression(SUCTION_BODY)
-        if compression < SUCTION_MIN_SEAL_COMPRESSION:
-            return None
-        best: Block | None = None
-        best_distance = math.inf
-        for block in self.blocks:
-            if block.state is not BlockState.ON_TABLE:
-                continue
-            # 位姿从引擎读（可能被后台 tick 移动过）：判定数据源以引擎为准
-            self.refresh_block(block)
-            bx, by = self.table_to_base(block.x, block.y)
-            yaw_base = self.table_yaw_to_base(block.yaw)
-            c, s = math.cos(yaw_base), math.sin(yaw_base)
-            # 吸嘴尖投影圆完全落入方块顶面（块局部系，含 yaw）
-            if not _xy_within_square(c, s, tip[0] - bx, tip[1] - by, block.edge / 2.0 - SUCTION_TIP_RADIUS):
-                continue
-            distance = math.hypot(tip[0] - bx, tip[1] - by)
-            if distance < best_distance:
-                best, best_distance = block, distance
-        if best is None:
-            return None
-        # 密封满足 → 建 weld 约束（吸盘弹簧滑块体 ↔ 方块刚体），随动由引擎承担
-        self.physics.weld(SUCTION_BODY, self.block_body(best))
-        self.toolhead.holding = best
-        best.state = BlockState.GRIPPED
-        return best
+        with self._suction_lock:
+            self.toolhead.pump_on = True
+        self._evaluate_suction()
+        return self.toolhead.holding
 
-    def release(self) -> ReleaseResult:
-        """放下持有方块：删 weld 约束，方块自由落体/沉降（引擎），落定后判定落点。
+    def release(self) -> ReleaseResult | None:
+        """关泵（issue #508 泵开关模型）：RELEASE = 关泵；持有则先解焊再沉降落定。
 
-        引擎是位姿权威：释放后给足沉降步数（RELEASE_SETTLE_STEPS），方块落在当前
-        XY 下方台面/板面上（自然物理，无人工落点微扰——引擎沉降已引入真实差异，
-        见 devlog 票 05）；随后从引擎读位姿判定是否落入托盘槽。允许放错颜色
-        （color_matched=False），用于暴露 agent 逻辑错误。未持有方块时抛
-        EmptyGripperError。
+        关泵后吸盘与方块之间只剩普通刚体接触（弹簧压缩力与摩擦由引擎结算）。持有时：
+        删 weld 约束 → 方块自由落体/沉降（引擎，位姿权威）→ 落定后判定是否落入托盘槽
+        （允许放错颜色，color_matched=False 暴露 agent 逻辑错误）。未持有时只关泵返回
+        None——幂等、无异常（不再抛 EmptyGripperError）。
         """
-        block = self.toolhead.holding
-        if block is None:
-            raise EmptyGripperError("吸盘未持有方块，无法放下")
-        self.physics.unweld(SUCTION_BODY, self.block_body(block))
-        self.toolhead.holding = None
-        block.state = BlockState.ON_TABLE
-        # 自由落体沉降：落定后方块 x/y/yaw/z 由引擎位姿投影（step 内部 refresh）
+        with self._suction_lock:
+            self.toolhead.pump_on = False
+            block = self.toolhead.holding
+            if block is None:
+                return None
+            self.physics.unweld(SUCTION_BODY, self.block_body(block))
+            self.toolhead.holding = None
+            block.state = BlockState.ON_TABLE
+        # 自由落体沉降：落定后方块 x/y/yaw/z 由引擎位姿投影（step 内部 refresh；
+        # 泵已关、持有已清，step 内的 _evaluate_suction 直接返回零开销）
         self.step(RELEASE_SETTLE_STEPS)
         slot_color = self.tray.slot_at(block.x, block.y)
         block.state = BlockState.IN_SLOT if slot_color is not None else BlockState.ON_TABLE
@@ -740,9 +781,9 @@ class SimWorld:
         """扶正单块（issue #503）：保持方块 XY 与中心 z 不变，姿态四元数写回直立
         （彩色面朝上、yaw 归零），随后像 release() 一样沉降落定。
 
-        被吸盘持有的方块拒绝（GripperBusyError 语义统一为 SimulatorError 明确报错）；
-        与拖拽同受「锁定场景」约束（web 端点拦截，本方法只声明前置）。单块扶正只
-        修正目标块，不打扰其他布局。
+        被吸盘持有的方块拒绝（SimulatorError 明确报错）；与拖拽同受「锁定场景」
+        约束（web 端点拦截，本方法只声明前置）。单块扶正只修正目标块，不打扰
+        其他布局。
         """
         block = self._find_block(color)
         if self.toolhead.holding is block:
@@ -824,11 +865,17 @@ class SimWorld:
         RANDOMIZE_SETTLE_STEPS 步到 3D 静止态——任何初始穿透由引擎消解。
         """
         rng = random.Random(seed)
-        if self.toolhead.holding is not None:
-            # 随机化属于整体重摆：先解除 weld 绑定，再统一散摆（被吸方块随动由引擎
-            # weld 承担，须先删约束否则重镜像会与 weld 对抗）
-            self.physics.unweld(SUCTION_BODY, self.block_body(self.toolhead.holding))
-            self.toolhead.holding = None
+        # 泵态/持有的读-改-写收进 _suction_lock（与后台 ticker 并发；锁序
+        # _suction_lock → PhysicsWorld 内部锁不变，unweld 为引擎短操作留锁内）：
+        # 随机化属于整体重摆——先解除 weld 绑定再统一散摆（被吸方块随动由引擎 weld
+        # 承担，须先删约束否则重镜像会与 weld 对抗），散摆完不会因泵仍开又立刻吸上
+        # （整体重摆 = 泵关，issue #508 US 14）
+        with self._suction_lock:
+            holding = self.toolhead.holding
+            if holding is not None:
+                self.physics.unweld(SUCTION_BODY, self.block_body(holding))
+                self.toolhead.holding = None
+            self.toolhead.pump_on = False
         r = WORKBENCH_RANDOM_RADIUS * math.sqrt(rng.uniform(0.0, 1.0))
         theta = rng.uniform(-math.pi, math.pi)
         self.workbench.x = r * math.cos(theta)
@@ -854,11 +901,13 @@ class SimWorld:
 
     # ---------- 快照 ----------
 
-    def _toolhead_dict(self) -> dict:
+    def _toolhead_dict(self, *, internal: bool = False) -> dict:
         """工具头 JSON 段（flange/camera/suction/holding/light_on）。
 
         snapshot 与 panel_view 共用同一构造（同一功能禁止重复实现）：面板视图内部
-        通道的 toolhead 段与对外快照原样一致，前端工具头渲染逻辑不变。
+        通道的 toolhead 段与对外快照原样一致，前端工具头渲染逻辑不变。`internal=True`
+        时加 `pump_on` 泵状态字段（issue #508）——只进 panel_view 内部通道，对外
+        snapshot 字段集冻结（协议红线）。
         """
         flange = self.toolhead.flange
         spring = self.toolhead.spring
@@ -867,7 +916,7 @@ class SimWorld:
         # （微米级）：引擎解算有浮点噪声，舍入保证同种子快照逐位一致（面板协议）。
         tip_pose = self.physics.get_pose(SUCTION_BODY)
         tip_base = (round(tip_pose.x, 6), round(tip_pose.y, 6), round(tip_pose.z, 6))
-        return {
+        d = {
             "flange": {
                 "x": flange.x,
                 "y": flange.y,
@@ -897,6 +946,9 @@ class SimWorld:
             "holding": (self.toolhead.holding.color.value if self.toolhead.holding is not None else None),
             "light_on": self.toolhead.light_on,
         }
+        if internal:
+            d["pump_on"] = self.toolhead.pump_on
+        return d
 
     def snapshot(self) -> dict:
         """可 JSON 序列化的世界状态快照（供面板状态推送与测试断言）。
@@ -964,7 +1016,8 @@ class SimWorld:
         - task_cards：局部系 x/y/yaw（拖拽提交用）+ 基系坐标 base_x/base_y/base_yaw
           + z（卡面高度 CARD_Z）；
         - geometry：几何尺寸单一事实源（实体/模块常量，前端不再复制几何常量表）；
-        - toolhead：与对外 snapshot 的 toolhead 段原样一致（_toolhead_dict）。
+        - toolhead：与对外 snapshot 的 toolhead 段同构（_toolhead_dict），另加
+          pump_on 泵状态（internal=True，issue #508）——对外 snapshot 字段冻结。
         """
         # 任务卡/台面几何常量在 renderer（单一数据源）；world 顶层不能静态 import
         # renderer（renderer 依赖 world，模块加载循环依赖），故方法内延迟导入。
@@ -1001,7 +1054,7 @@ class SimWorld:
                 "yaw": self.workbench.yaw,
                 "locked": self.workbench.locked,
             },
-            "toolhead": self._toolhead_dict(),
+            "toolhead": self._toolhead_dict(internal=True),
             "blocks": [
                 {
                     "color": block.color.value,

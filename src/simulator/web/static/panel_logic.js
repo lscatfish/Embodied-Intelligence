@@ -249,9 +249,9 @@ export function rotateYawRequest(selection, deltaDeg) {
   return { target, delta_deg: deltaDeg };
 }
 
-// 吸盘工作音播停判定（issue #503）：以面板视图 toolhead.holding 为唯一真源——
-// holding 非空（持有方块）→ 开播，为空 → 立即停止。TCP 协议侧造成的抓放经视图
-// 轮询同样进入本判定，无需依赖 grip/release 响应。
-export function shouldRunSuctionPump(holding) {
-  return holding != null;
+// 吸盘工作音播停判定（issue #508）：以面板视图 toolhead.pump_on（泵态真源）为唯一
+// 判定——真泵开着就抽气、关了就停，与是否已持有无关（泵开未吸到同样响）。TCP 协议
+// 侧造成的开关经视图轮询同样进入本判定，无需依赖 grip/release 响应。
+export function shouldRunSuctionPump(pumpOn) {
+  return pumpOn === true;
 }
