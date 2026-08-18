@@ -38,9 +38,14 @@ static/
 ## 目录说明
 
 - `app.py` — FastAPI 工厂与全部 REST 端点；通信为 REST 轮询（V1 不上
-  Socket.IO，理由见 `app.py` 模块 docstring）；任务卡图片上传为**裸字节体**
-  （python-multipart 不在依赖里）。
+  Socket.IO，理由见 `app.py` 模块 docstring）；**面板内部视图通道**
+  （issue #482）：`GET /api/panel/view` 直出 `SimWorld.panel_view()`（引擎真值
+  含 z/四元数，与对外 snapshot 并行），裁判 POST 返回体统一切为视图载荷；
+  任务卡图片上传为**裸字节体**（python-multipart 不在依赖里）。
 - `static/index.html` / `static/app.js` — 观察窗（轨道视角）、腕部相机画面
   （img 轮询 `/api/frame.jpeg`）、裁判拖拽（raycast 到桌面平面，pointerup
   时 POST 写世界）、随机/重置/锁定/任务卡上传控件、状态栏（法兰位姿 RPY、
-  吸盘持有、灯光、工作台锁定）。
+  吸盘持有、灯光、工作台锁定）。前端是**纯渲染 + 事件回传**：渲染直接消费
+  视图 pose3d/geometry（基系 3D 位姿含真实 z 与翻倒四元数），不再自建平行
+  世界模型（z 启发式/几何常量表/坐标换算已删除），拖拽提交仍用局部系
+  x/y/yaw（POST 载荷不变）。
