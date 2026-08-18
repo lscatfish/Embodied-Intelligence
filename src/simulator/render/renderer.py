@@ -316,10 +316,9 @@ class PinholeRenderer(SceneRenderer):
             normal = face.normal
             if sum(normal[i] * to_camera[i] for i in range(3)) <= 0.0:
                 continue  # 背面剔除
-            uvs = [
-                (self.camera.fx * x / z + self.camera.cx, self.camera.fy * y / z + self.camera.cy)
-                for x, y, z in cam_points
-            ]
+            # uvs 与 VirtualCamera.project_camera 同源（投影数学单一来源，issue #504）：
+            # 渲染随相机畸变参数走；默认零畸变与旧线性公式数学等价
+            uvs = [self.camera.project_camera(x, y, z) for x, y, z in cam_points]
             self._draw_face(image, depth_buffer, uvs, cam_points, face, texture_src)
         return self._apply_noise(image)
 
@@ -368,7 +367,9 @@ class PinholeRenderer(SceneRenderer):
         v1: int,
     ) -> np.ndarray:
         """面片逐像素深度（相机系 z）：平面点 1/z 在图像坐标 (u, v) 上严格仿射，
-        由（近裁剪裁剪后的）角点最小二乘解出系数（平面约束下为精确解）后按像素求值。"""
+        由（近裁剪裁剪后的）角点最小二乘解出系数（平面约束下为精确解）后按像素求值。
+        畸变非零时 1/z 在畸变像素坐标上不再严格仿射，最小二乘解为近似（畸变量级
+        像素级，遮挡判定误差可忽略）。"""
         design = np.array([[u, v, 1.0] for u, v in uvs], dtype=np.float64)
         inv_z = np.array([1.0 / z for _, _, z in cam_points], dtype=np.float64)
         coef, _, _, _ = np.linalg.lstsq(design, inv_z, rcond=None)

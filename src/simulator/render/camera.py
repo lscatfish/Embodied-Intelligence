@@ -8,6 +8,10 @@
 - 无倾角时相机系即法兰系：法兰朝下工作姿态 (0,1,0,0) 时 Z_cam（光轴）指向基系
   -Z（朝桌面），图像 u 轴对应基系 +X、v 轴对应基系 -Y。图像坐标系约定见
   docs/design/coordinate-system.md §2：原点左上，u 右 v 下。
+- 镜头畸变（issue #504）：OpenCV 惯例五系数（k1/k2/k3 径向 + p1/p2 切向，次序
+  (k1,k2,p1,p2,k3)），默认全 0 = 无畸变（对齐真机链路不纠畸变的现状，vision
+  issue #142）。畸变数学只在归一化坐标域应用（project_camera），渲染 uvs 与
+  project() 同源（单一数学来源，renderer 不再手抄投影公式）。
 """
 
 from __future__ import annotations
@@ -28,6 +32,9 @@ CAMERA_HORIZONTAL_FOV_DEG = 60.0
 # 近裁剪面（米）：面片角点进入该距离内时逐角裁剪多边形（Sutherland–Hodgman，
 # issue #499），只裁去过近部分防投影发散；整面过近才整面丢弃
 NEAR_PLANE_M = 0.01
+# 镜头畸变系数（OpenCV 惯例次序 k1,k2,p1,p2,k3；默认无畸变，对齐真机链路不纠
+# 畸变的现状，vision issue #142）
+NO_DISTORTION: tuple[float, float, float, float, float] = (0.0, 0.0, 0.0, 0.0, 0.0)
 
 
 @dataclass(frozen=True)
@@ -47,6 +54,7 @@ class VirtualCamera:
         height: int = CAMERA_HEIGHT,
         horizontal_fov_deg: float = CAMERA_HORIZONTAL_FOV_DEG,
         near_plane: float = NEAR_PLANE_M,
+        distortion: tuple[float, float, float, float, float] | None = None,
     ) -> None:
         self.width = width
         self.height = height
@@ -55,6 +63,12 @@ class VirtualCamera:
         self.cx = width / 2.0
         self.cy = height / 2.0
         self.near_plane = near_plane
+        if distortion is None:
+            self.distortion = NO_DISTORTION
+        elif len(distortion) != 5:
+            raise ValueError(f"畸变系数必须为 5 个（k1,k2,p1,p2,k3），得到 {len(distortion)} 个")
+        else:
+            self.distortion = distortion
 
     def view_from_toolhead(self, toolhead: ToolHead) -> CameraView:
         """由法兰位姿 + 相机安装参数解算当前帧外参（相机刚性绑定法兰，不吃弹簧压缩）。
@@ -75,9 +89,24 @@ class VirtualCamera:
         p = view.rotation.T @ (np.asarray(point, dtype=np.float64) - np.asarray(view.center, dtype=np.float64))
         return (float(p[0]), float(p[1]), float(p[2]))
 
+    def project_camera(self, x: float, y: float, z: float) -> tuple[float, float]:
+        """相机系点 → 像素 (u, v)，含镜头畸变（归一化坐标域，OpenCV 惯例）。
+
+        前置条件：z ≥ near_plane 由调用方保证（renderer 近裁剪后调用、project
+        判定后调用，不重复判定——禁止过度兜底）。默认零畸变时退化为线性
+        fx·x/z+cx, fy·y/z+cy。
+        """
+        k1, k2, p1, p2, k3 = self.distortion
+        xn, yn = x / z, y / z
+        r2 = xn * xn + yn * yn
+        radial = 1.0 + k1 * r2 + k2 * r2 * r2 + k3 * r2 * r2 * r2
+        xd = xn * radial + 2.0 * p1 * xn * yn + p2 * (r2 + 2.0 * xn * xn)
+        yd = yn * radial + p1 * (r2 + 2.0 * yn * yn) + 2.0 * p2 * xn * yn
+        return (self.fx * xd + self.cx, self.fy * yd + self.cy)
+
     def project(self, view: CameraView, point: tuple[float, float, float]) -> tuple[float, float] | None:
         """基坐标系点 → 像素 (u, v)；点在近裁剪面之后（不可见）返回 None。"""
         x, y, z = self.to_camera(view, point)
         if z < self.near_plane:
             return None
-        return (self.fx * x / z + self.cx, self.fy * y / z + self.cy)
+        return self.project_camera(x, y, z)
