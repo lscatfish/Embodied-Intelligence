@@ -10,9 +10,11 @@ import pytest
 from simulator.config.mount import (
     CollisionLimits,
     ToolheadMount,
+    load_camera_distortion,
     load_collision_limits,
     load_toolhead_mount,
 )
+from simulator.render.camera import NO_DISTORTION
 from simulator.world.entities import CAMERA_DX_DEFAULT
 from simulator.world.errors import SimulatorError
 from simulator.world.spring import SUCTION_REST_LENGTH
@@ -175,3 +177,34 @@ def test_toolhead_mount_tolerates_collision_section(tmp_path) -> None:
     )
     assert load_toolhead_mount(path) == ToolheadMount(camera_dx=0.08)
     assert load_collision_limits(path).max_contact_force == pytest.approx(30.0)
+
+
+# ---------- 镜头畸变系数（camera 节 k1/k2/p1/p2/k3，issue #504） ----------
+
+
+def test_camera_distortion_loaded(tmp_path) -> None:
+    """camera 节含安装键 + 部分畸变键：畸变缺省回落 0，安装五键照常加载（不报未知键）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("camera:\n  dx: 0.08\n  k1: -0.1\n  k3: 0.05\n", encoding="utf-8")
+    assert load_camera_distortion(path) == (-0.1, 0.0, 0.0, 0.0, 0.05)
+    assert load_toolhead_mount(path) == ToolheadMount(camera_dx=0.08)
+
+
+def test_camera_distortion_defaults(tmp_path) -> None:
+    """无 camera 节 / 文件缺失：返回 NO_DISTORTION 全 0。"""
+    assert load_camera_distortion(tmp_path / "simulator.yaml") == NO_DISTORTION
+    no_camera = tmp_path / "no_camera.yaml"
+    no_camera.write_text("collision:\n  max_penetration: 0.005\n", encoding="utf-8")
+    assert load_camera_distortion(no_camera) == NO_DISTORTION
+
+
+def test_camera_distortion_rejects_invalid(tmp_path) -> None:
+    """非法畸变键：bool 非数值 → SimulatorError；未知键（k4）→ SimulatorError（含未知键信息）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("camera:\n  k1: true\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="k1"):
+        load_camera_distortion(path)
+    path2 = tmp_path / "simulator.yaml"
+    path2.write_text("camera:\n  k1: -0.1\n  k4: 0.0\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="k4"):
+        load_camera_distortion(path2)

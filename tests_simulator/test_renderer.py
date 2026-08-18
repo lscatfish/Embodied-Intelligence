@@ -420,3 +420,80 @@ def test_empty_scene_renders_without_crash() -> None:
 def test_capture_filename_follows_real_machine_format() -> None:
     name = capture_filename(datetime(2026, 8, 14, 9, 30, 5, 123456))
     assert name == "00_202608140930051234.jpeg"
+
+
+# ---------- 镜头畸变（issue #504：投影数学单一来源，渲染与 project 同源） ----------
+
+
+def test_project_camera_matches_opencv() -> None:
+    """project_camera 与 cv2.projectPoints 对拍（独立 oracle，含边缘大角度点）。
+
+    畸变取非零组合 (-0.1, 0.02, 0.001, -0.0005, 0.0)（OpenCV 惯例次序 k1,k2,p1,p2,k3），
+    手写归一化坐标域公式 vs OpenCV 同一模型逐点差 < 1e-6；零畸变退化线性公式。
+    """
+    distortion = (-0.1, 0.02, 0.001, -0.0005, 0.0)
+    camera = VirtualCamera(distortion=distortion)
+    # 相机系点（z>0 视区前）：含边缘大角度（xn≈0.5~0.8）与主点方向点
+    points = [
+        (0.0, 0.0, 0.5),
+        (0.3, 0.0, 0.5),
+        (-0.4, 0.3, 0.5),
+        (0.25, 0.4, 0.5),
+        (-0.3, -0.35, 0.5),
+        (0.1, 0.2, 0.5),
+        (0.05, -0.05, 0.5),
+    ]
+    k = np.array(
+        [[camera.fx, 0.0, camera.cx], [0.0, camera.fy, camera.cy], [0.0, 0.0, 1.0]], dtype=np.float64
+    )
+    proj, _ = cv2.projectPoints(
+        np.asarray(points, dtype=np.float64), np.zeros(3), np.zeros(3), k, np.asarray(distortion, dtype=np.float64)
+    )
+    for (x, y, z), (u, v) in zip(points, proj[:, 0], strict=True):
+        pu, pv = camera.project_camera(x, y, z)
+        assert pu == pytest.approx(float(u), abs=1e-6)
+        assert pv == pytest.approx(float(v), abs=1e-6)
+    # 零畸变退化：project_camera 与线性公式 fx·x/z+cx, fy·y/z+cy 一致
+    plain = VirtualCamera()
+    for x, y, z in points:
+        pu, pv = plain.project_camera(x, y, z)
+        assert pu == pytest.approx(plain.fx * x / z + plain.cx, abs=1e-9)
+        assert pv == pytest.approx(plain.fy * y / z + plain.cy, abs=1e-9)
+
+
+def test_distortion_shifts_edge_pixel_inward() -> None:
+    """k1=-0.1（桶形畸变）：边缘点向主点收拢，主点方向不变量（光轴点不动）。"""
+    camera = VirtualCamera(distortion=(-0.1, 0.0, 0.0, 0.0, 0.0))
+    z = 0.5
+    x = 0.3 * z  # xn = 0.3
+    u, _ = camera.project_camera(x, 0.0, z)
+    # 手算：r2 = 0.09，radial = 1 - 0.1·0.09 = 0.991，xd = 0.3·0.991 = 0.2973
+    assert u == pytest.approx(camera.fx * 0.2973 + camera.cx, abs=1e-9)
+    # 桶形畸变（k1<0）把边缘点拉向主点：带畸变 |u-cx| < 无畸变 |u-cx|
+    assert abs(u - camera.cx) < abs(camera.fx * x / z)
+    # 畸变不动光轴点：主点方向 (0,0,z) 投影仍为图像中心
+    uc, vc = camera.project_camera(0.0, 0.0, z)
+    assert (uc, vc) == pytest.approx((camera.cx, camera.cy), abs=1e-12)
+
+
+def test_distorted_render_matches_projection() -> None:
+    """畸变渲染与投影同源（最重要）：RED 方块顶面中心经 project 的像素在渲染图为红块顶面色。
+
+    k1=-0.15 桶形畸变把边缘像素向内偏移数十像素（明显不同于无畸变位置）；渲染 uvs 与
+    project 出自同一 VirtualCamera/project_camera（单一数学来源），两侧一致才保闭环
+    （e2e 标定同相机同源）。
+    """
+    camera = VirtualCamera(distortion=(-0.15, 0.0, 0.0, 0.0, 0.0))
+    renderer = PinholeRenderer(camera=camera, seed=3)
+    world = default_world()
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    pose = world.block_pose(block)
+    view = camera.view_from_toolhead(world.toolhead)
+    uv = camera.project(view, (pose.x, pose.y, pose.z + block.edge / 2.0))
+    assert uv is not None
+    u, v = round(uv[0]), round(uv[1])
+    assert 0 <= u < CAMERA_WIDTH and 0 <= v < CAMERA_HEIGHT, f"畸变投影出画面 {(u, v)}"
+    image = _decode(renderer.render_jpeg(world))
+    b, g, r = (int(c) for c in image[v, u])
+    expected = BLOCK_FACE_BGR[BlockColor.RED]
+    assert abs(b - expected[0]) <= 10 and abs(g - expected[1]) <= 10 and abs(r - expected[2]) <= 10
