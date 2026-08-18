@@ -149,6 +149,10 @@ uv run pytest tests_simulator/ -v
   vacuum 吸附略有差异。
 - **`step_hz`/`time_scale`**：运动插值步进频率（默认 20Hz）与时间加速因子仅影响墙钟与中间
   轨迹，不影响到位位姿与抓放语义。
+- **镜头畸变可配（issue #504）**：simulator.yaml `camera` 节 k1/k2/p1/p2/k3（OpenCV
+  惯例，默认全 0 无畸变，对齐真机链路不纠畸变现状 vision #142）；真机镜头标定出系数
+  后填入，渲染与投影同源应用；非零畸变下平面单应拟合有固有残差（径向非线性），默认
+  0 无影响。
 
 ## 与 tools/ 冒烟服务的区别
 

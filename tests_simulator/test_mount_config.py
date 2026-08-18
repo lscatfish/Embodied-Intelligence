@@ -6,13 +6,17 @@
 """
 
 import pytest
+import yaml
 
 from simulator.config.mount import (
     CollisionLimits,
     ToolheadMount,
+    load_camera_distortion,
     load_collision_limits,
     load_toolhead_mount,
+    save_toolhead_mount,
 )
+from simulator.render.camera import NO_DISTORTION
 from simulator.world.entities import CAMERA_DX_DEFAULT
 from simulator.world.errors import SimulatorError
 from simulator.world.spring import SUCTION_REST_LENGTH
@@ -175,3 +179,134 @@ def test_toolhead_mount_tolerates_collision_section(tmp_path) -> None:
     )
     assert load_toolhead_mount(path) == ToolheadMount(camera_dx=0.08)
     assert load_collision_limits(path).max_contact_force == pytest.approx(30.0)
+
+
+# ---------- 镜头畸变系数（camera 节 k1/k2/p1/p2/k3，issue #504） ----------
+
+
+def test_camera_distortion_loaded(tmp_path) -> None:
+    """camera 节含安装键 + 部分畸变键：畸变缺省回落 0，安装五键照常加载（不报未知键）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("camera:\n  dx: 0.08\n  k1: -0.1\n  k3: 0.05\n", encoding="utf-8")
+    assert load_camera_distortion(path) == (-0.1, 0.0, 0.0, 0.0, 0.05)
+    assert load_toolhead_mount(path) == ToolheadMount(camera_dx=0.08)
+
+
+def test_camera_distortion_defaults(tmp_path) -> None:
+    """无 camera 节 / 文件缺失：返回 NO_DISTORTION 全 0。"""
+    assert load_camera_distortion(tmp_path / "simulator.yaml") == NO_DISTORTION
+    no_camera = tmp_path / "no_camera.yaml"
+    no_camera.write_text("collision:\n  max_penetration: 0.005\n", encoding="utf-8")
+    assert load_camera_distortion(no_camera) == NO_DISTORTION
+
+
+def test_camera_distortion_rejects_invalid(tmp_path) -> None:
+    """非法畸变键：bool 非数值 → SimulatorError；未知键（k4）→ SimulatorError（含未知键信息）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("camera:\n  k1: true\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="k1"):
+        load_camera_distortion(path)
+    path2 = tmp_path / "simulator.yaml"
+    path2.write_text("camera:\n  k1: -0.1\n  k4: 0.0\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="k4"):
+        load_camera_distortion(path2)
+
+
+def test_save_toolhead_mount_roundtrip_preserves_distortion_keys(tmp_path) -> None:
+    """save_toolhead_mount 写回保留 camera 节畸变键（round-trip，mount.py 承诺）。
+
+    yaml 含安装五键 + 畸变 k1/k3：load_toolhead_mount 正常加载（不报未知键）→
+    save_toolhead_mount 写回后重新读文件，k1/k3 原值保留且未被改写——面板调参不含
+    畸变，写回只动安装五键，round-trip 天然保留畸变键。
+    """
+    path = tmp_path / "simulator.yaml"
+    path.write_text(
+        "camera:\n"
+        "  dx: 0.08\n"
+        "  dy: -0.02\n"
+        "  dz: 0.05\n"
+        "  rx: 0.01\n"
+        "  ry: -0.03\n"
+        "  k1: -0.1\n"
+        "  k3: 0.05\n",
+        encoding="utf-8",
+    )
+    mount = load_toolhead_mount(path)
+    assert mount == ToolheadMount(
+        camera_dx=0.08, camera_dy=-0.02, camera_dz=0.05, camera_rx=0.01, camera_ry=-0.03
+    )
+    save_toolhead_mount(mount, path)
+    saved = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert saved["camera"]["k1"] == pytest.approx(-0.1)
+    assert saved["camera"]["k3"] == pytest.approx(0.05)
+
+
+# ---------- 接线：camera 节畸变键接入 runner 渲染器（issue #504） ----------
+
+
+@pytest.mark.asyncio
+async def test_run_sim_renderer_applies_camera_distortion(monkeypatch, tmp_path) -> None:
+    """run_sim 渲染器接入畸变：非零畸变下腕部相机图与同畸变投影一致（唯一接线测试）。
+
+    monkeypatch `simulator.runner.load_camera_distortion` 返回固定非零畸变
+    ((-0.15,0,0,0,0))——yaml 是畸变唯一配置入口，不引入运行时调参参数（主代理裁决）；
+    照 test_sim_cli.py 既有 run_sim 集成模式起三件套（tmp image_dir/layout_root、
+    port=0、探活、关闭清理），GET 面板腕部相机 /api/frame.jpeg 解码后断言：RED 方块
+    顶面中心（同畸变 VirtualCamera + default_world(seed=42) 投影）像素为红块顶面色
+    （噪声容忍同 test_distorted_render_matches_projection）。默认布局方块静止、法兰
+    不动，投影位置稳定。
+    """
+    import asyncio
+
+    import cv2
+    import httpx
+    import numpy as np
+
+    from simulator import BLOCK_FACE_BGR, BlockColor, VirtualCamera, default_world
+    from simulator.runner import SimEndpoints, run_sim
+
+    distortion = (-0.15, 0.0, 0.0, 0.0, 0.0)
+    monkeypatch.setattr("simulator.runner.load_camera_distortion", lambda: distortion)
+    image_dir = tmp_path / "images"
+    started: list[SimEndpoints] = []
+
+    task = asyncio.create_task(
+        run_sim(
+            host="127.0.0.1",
+            robot_port=0,
+            vision_port=0,
+            panel_port=0,
+            seed=42,
+            image_dir=image_dir,
+            time_scale=100.0,
+            layout_root=tmp_path / "layouts",
+            on_started=started.append,
+        )
+    )
+    try:
+        for _ in range(250):  # 最多等 5s 面板进入服务态
+            if started:
+                break
+            await asyncio.sleep(0.02)
+        assert started, "仿真三件套未在超时内就绪"
+        endpoints = started[0]
+        async with httpx.AsyncClient(trust_env=False) as http:
+            frame = (await http.get(f"{endpoints.panel_url}/api/frame.jpeg")).content
+        image = cv2.imdecode(np.frombuffer(frame, dtype=np.uint8), cv2.IMREAD_COLOR)
+        assert image is not None
+
+        camera = VirtualCamera(distortion=distortion)
+        world = default_world(seed=42)
+        block = next(b for b in world.blocks if b.color is BlockColor.RED)
+        pose = world.block_pose(block)
+        view = camera.view_from_toolhead(world.toolhead)
+        uv = camera.project(view, (pose.x, pose.y, pose.z + block.edge / 2.0))
+        assert uv is not None
+        u, v = round(uv[0]), round(uv[1])
+        assert 0 <= u < camera.width and 0 <= v < camera.height, f"畸变投影出画面 {(u, v)}"
+        b, g, r = (int(c) for c in image[v, u])
+        expected = BLOCK_FACE_BGR[BlockColor.RED]
+        assert abs(b - expected[0]) <= 10 and abs(g - expected[1]) <= 10 and abs(r - expected[2]) <= 10
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
