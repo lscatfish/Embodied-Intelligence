@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>src/simulator 架构评审报告</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  .card { border: 1px solid #e2e8f0; border-radius: 0.75rem; }
+  pre.tree { background:#0f172a; color:#e2e8f0; border-radius:0.5rem; padding:0.75rem 1rem; font-size:0.72rem; line-height:1.45; overflow-x:auto; }
+  .badge { display:inline-block; font-size:0.68rem; font-weight:700; padding:0.15rem 0.55rem; border-radius:9999px; vertical-align:middle; }
+  .mermaid { background:#f8fafc; border-radius:0.5rem; padding:0.5rem; }
+  .flow { display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap; }
+  .flow .node { border:1.5px solid #94a3b8; border-radius:0.4rem; padding:0.2rem 0.5rem; font-size:0.72rem; background:#fff; }
+  .flow .node.bad { border-color:#f87171; background:#fef2f2; }
+  .flow .node.good { border-color:#4ade80; background:#f0fdf4; }
+  .flow .arrow { color:#64748b; font-size:0.8rem; }
+  .flow .lazy { color:#ea580c; font-size:0.62rem; font-weight:700; }
+</style>
+</head>
+<body class="bg-slate-50 text-slate-800">
+<div class="max-w-5xl mx-auto py-8 px-4">
+
+  <!-- Header -->
+  <div class="mb-8">
+    <p class="text-xs text-slate-500 mb-1">架构评审 · improve-codebase-architecture · 2026-08-18</p>
+    <h1 class="text-2xl font-bold text-slate-900">src/simulator — 结构深化机会</h1>
+    <p class="mt-2 text-sm text-slate-600">
+      范围：<code class="bg-slate-200 rounded px-1">src/simulator/</code>（全量仿真：虚拟机器人 + 视觉世界）。
+      目标：降低 AI/人类导航成本，消掉真摩擦点。词汇按 <code class="bg-slate-200 rounded px-1">codebase-design</code>
+      （模块 / 接口 / 深度 / seam / adapter / leverage / locality / 删除测试）与领域术语表
+      <code class="bg-slate-200 rounded px-1">CONTEXT.md</code>（运动执行器 / 面板视图 / 重物化 / 中立底座包 / 协议原语）统一。
+    </p>
+    <div class="p-3 rounded bg-indigo-50 border border-indigo-200 text-sm">
+      <b>⚠ 闭环验证增补（2026-08-18）</b>：本报告已逐条闭环核实行号/依赖方向/先例，并按"每个问题单独 issue"落地
+      <b>#514–#523</b>。候选 5（中立底座）经核实修正：<code>transform/</code> 源码确实已删除
+      （commit <code>59e0b7e</code>，#424），<code>motion_executor.py:14/76</code> 注释为失效引用；
+      且 <code>robot_protocol.pose</code> 已有 <code>normalize_quaternion</code>/<code>quaternion_angle_deg</code>，
+      只有 <code>slerp</code> 与旋转矩阵原语缺失。详细证据与修复落点见
+      <code class="bg-indigo-100 rounded px-1">architecture-review-simulator.md</code>（本文件为可视化版，MD 为权威详细版）。
+    </div>
+  </div>
+
+  <!-- 现状速写 -->
+  <div class="card bg-white p-5 mb-6">
+    <h2 class="font-bold text-lg mb-2">现状速写：文档分组 vs 文件系统错位</h2>
+    <p class="text-sm text-slate-600 mb-3">
+      包根平铺 16 个 .py 文件，只有 <code class="bg-slate-200 rounded px-1">physics/</code>、<code class="bg-slate-200 rounded px-1">web/</code>
+      两个子包。<code class="bg-slate-200 rounded px-1">AGENTS.md</code> 文件地图已经给出了清晰分组
+      （世界数据模型 / 渲染 / TCP 服务 / 编排），但文件系统没有兑现它——想找"世界数据模型"要看文档才知道
+      是 entities+spring+world+layout 四散在包根的四个文件。这就是你感知到的"乱"。
+    </p>
+    <div class="grid md:grid-cols-2 gap-4">
+      <div>
+        <p class="text-xs font-semibold text-slate-500 mb-1">AGENTS.md 宣称的分组</p>
+        <pre class="tree">世界数据模型（无 I/O）  entities / spring / world / layout
+安装参数（simulator.yaml） mount
+针孔渲染               camera / renderer
+TCP 服务端（adapter）   robot_server / vision_server
+运动执行器（deep）     motion_executor
+一键启动               runner / cli / settings
+子包                  physics/（引擎）  web/（面板）</pre>
+      </div>
+      <div>
+        <p class="text-xs font-semibold text-slate-500 mb-1">实际文件系统（平铺）</p>
+        <pre class="tree">src/simulator/
+├── entities.py  spring.py  world.py  layout.py
+├── mount.py     errors.py
+├── camera.py    renderer.py
+├── robot_server.py  vision_server.py
+├── motion_executor.py
+├── runner.py   cli.py   settings.py
+├── physics/   web/    __init__.py</pre>
+      </div>
+    </div>
+    <p class="text-sm text-slate-600 mt-3">
+      更深一层：包根 <code class="bg-slate-200 rounded px-1">__init__.py</code> 是 130+ 行的全量再导出（50+ 符号），
+      把七个模块的符号全塞进 <code class="bg-slate-200 rounded px-1">simulator.*</code> 命名空间——接口面被摊平，
+      没有"deep module 门面"该有的薄与少。
+    </p>
+  </div>
+
+  <!-- ============ 候选 1 ============ -->
+  <div class="card bg-white p-5 mb-6">
+    <div class="flex items-center justify-between mb-2">
+      <h2 class="font-bold text-lg">候选 1 · 顶层平铺 → 按文档分组下沉子包</h2>
+      <span class="badge bg-amber-100 text-amber-800">Worth exploring</span>
+    </div>
+    <p class="text-xs text-slate-500 mb-3">涉及：全部顶层模块 + <code>__init__.py</code> + <code>tests_simulator/</code> 导入路径</p>
+
+    <div class="mb-3">
+      <p class="font-semibold text-sm mb-1">问题</p>
+      <p class="text-sm text-slate-600">
+        接口 = 一堆平铺文件名，理解一个概念要反复跳 5~7 个模块（例：要改吸盘弹簧，得同时开
+        <code class="bg-slate-200 rounded px-1">spring.py</code>（参数）、<code class="bg-slate-200 rounded px-1">physics/world.py</code>（引擎滑块）、
+        <code class="bg-slate-200 rounded px-1">world.py</code>（grip/吸附）、<code class="bg-slate-200 rounded px-1">mount.py</code>（simulator.yaml）——
+        四者都在包根或 physics/ 里，没有任何目录层级提示它们属于"吸盘"这组概念）。文档分组与文件系统错位，
+        是纯导航摩擦。
+      </p>
+    </div>
+    <div class="mb-3">
+      <p class="font-semibold text-sm mb-1">方案</p>
+      <p class="text-sm text-slate-600">
+        按 <code>AGENTS.md</code> 既有的分组把模块沉到子包（示意，非最终定案）：
+      </p>
+    </div>
+    <div class="grid md:grid-cols-2 gap-4 mb-3">
+      <div>
+        <p class="text-xs font-semibold text-slate-500 mb-1">Before（平铺）</p>
+        <pre class="tree">src/simulator/
+├── entities.py  spring.py
+├── world.py  layout.py  errors.py
+├── mount.py  settings.py
+├── camera.py  renderer.py
+├── robot_server.py  vision_server.py
+├── motion_executor.py
+├── runner.py  cli.py
+├── physics/  web/
+└── __init__.py（全量导出）</pre>
+      </div>
+      <div>
+        <p class="text-xs font-semibold text-slate-500 mb-1">After（示例分组）</p>
+        <pre class="tree">src/simulator/
+├── world/       # 世界数据模型（无 I/O）
+│   ├── entities.py  spring.py
+│   ├── layout.py  errors.py
+│   └── world.py     # SimWorld
+├── render/      # 出图
+│   ├── camera.py  renderer.py
+├── net/         # TCP adapter
+│   ├── robot_server.py  vision_server.py
+├── config/      # 安装参数 + 端口
+│   ├── mount.py  settings.py
+├── motion/      # 运动执行器（deep module）
+│   └── executor.py
+├── run/         # 编排与入口
+│   ├── runner.py  cli.py
+├── physics/  web/
+└── __init__.py（瘦身门面）</pre>
+      </div>
+    </div>
+    <div class="mb-3">
+      <p class="font-semibold text-sm mb-1">收益 · 删除测试 · 测试影响</p>
+      <ul class="text-sm text-slate-600 list-disc pl-5 space-y-1">
+        <li><b>locality</b>：目录即概念，AI/人不用先读文档猜文件，找到"吸盘"就是 <code>world/</code>+<code>physics/</code> 一组。</li>
+        <li><b>诚实标注</b>：这更多是<b>重组（relocation）而非深化</b>——接口复杂度没变，变的只是导航距离。删除测试：删掉分组只是让 16 个文件回到包根，复杂度不集中，所以这不是"必须"项，而是"值得"项。</li>
+        <li>代价：全部 import 路径重写（含 <code>tests_simulator/</code> 十几个文件、<code>__init__.py</code>、可能的 <code>web/static</code> 引用）；<code>__init__.py</code> 门面可保持 <code>simulator.SimWorld</code> 等旧名，对外兼容。</li>
+      </ul>
+    </div>
+    <p class="text-xs text-slate-500">建议先想清楚分组语义（按领域 vs 按层），这是 grilling 的第一个决策点。</p>
+  </div>
+
+  <!-- ============ 候选 2 ============ -->
+  <div class="card bg-white p-5 mb-6">
+    <div class="flex items-center justify-between mb-2">
+      <h2 class="font-bold text-lg">候选 2 · 任务卡/台面几何常量回数据模型，消掉隐藏延迟 import</h2>
+      <span class="badge bg-green-100 text-green-800">Strong</span>
+    </div>
+    <p class="text-xs text-slate-500 mb-3">涉及：<code>renderer.py</code> / <code>world.py</code> / <code>entities.py</code>；先例 = ADR 0019 决策 9</p>
+
+    <div class="mb-3">
+      <p class="font-semibold text-sm mb-1">问题</p>
+      <p class="text-sm text-slate-600">
+        <code>world.panel_view()</code>（world 层）需要任务卡/台面几何常量 <code>CARD_HALF_X/Y/Z</code>、<code>TABLE_HALF_EXTENT</code>，
+        但它们的"单一数据源"在渲染层 <code>renderer.py</code>。因 <code>renderer → world</code> 是正向依赖，反向就成了循环，
+        于是 <code>world.py:787</code> 用了<b>方法内延迟 import</b>（docstring 自述"模块加载循环依赖"）。另一处
+        <code>world.py:411</code> 的 <code>reset_to_default</code> 同样延迟 import <code>layout</code>。
+        延迟 import 是隐藏依赖 + 可读性税的典型——理解 panel_view 需要哪三个常量，要钻到 renderer 里。
+      </p>
+    </div>
+    <div class="mb-3">
+      <p class="font-semibold text-sm mb-1">方案</p>
+      <p class="text-sm text-slate-600">
+        沿用 ADR 0019 决策 9 的成熟先例（渲染层 <code>TRAY_BOARD_*</code> 常量退役、尺寸下沉为 <code>Plate</code> 一等实体）：
+        把任务卡几何（<code>CARD_HALF_X/Y/Z</code>、贴图分辨率）与台面半边长（<code>TABLE_HALF_EXTENT</code>）下沉到
+        <code>entities.py</code>（世界数据模型，无 I/O）；<code>renderer.py</code> 与 <code>world.panel_view()</code> 都从数据模型读，
+        反向延迟 import 消失。`layout` 那处延迟 import 是 <code>layout → world</code> 固有构造环，保留属合理。
+      </p>
+    </div>
+    <div class="grid md:grid-cols-2 gap-4 mb-3">
+      <div>
+        <p class="text-xs font-semibold text-slate-500 mb-1">Before（隐藏环 + 延迟 import）</p>
+        <div class="flow p-2 bg-slate-50 rounded">
+          <span class="node bad">world.py<br>panel_view()</span>
+          <span class="arrow">…延迟 import…</span>
+          <span class="node">renderer.py<br>CARD_* / TABLE_*</span>
+          <span class="arrow">⬆ 正向依赖（渲染要读 world）</span>
+          <span class="node">world.py<br>SimWorld</span>
+        </div>
+        <p class="text-[0.65rem] text-orange-700 mt-1">↻ 循环：world 静态 import renderer 会炸，只能方法内 import</p>
+      </div>
+      <div>
+        <p class="text-xs font-semibold text-slate-500 mb-1">After（常量归数据模型）</p>
+        <div class="flow p-2 bg-slate-50 rounded">
+          <span class="node good">entities.py<br>CARD_* / TABLE_* / Plate</span>
+          <span class="arrow">↑</span>
+          <span class="node">world.py<br>panel_view()</span>
+          <span class="arrow">↑</span>
+          <span class="node">renderer.py</span>
+        </div>
+        <p class="text-[0.65rem] text-green-700 mt-1">单向、无环、无延迟 import；常量单一数据源在数据模型</p>
+      </div>
+    </div>
+    <div class="mb-3">
+      <p class="font-semibold text-sm mb-1">收益 · 删除测试 · 测试影响</p>
+      <ul class="text-sm text-slate-600 list-disc pl-5 space-y-1">
+        <li><b>删除测试</b>：删掉这个下沉，复杂度只会挪回 renderer 并重新长出延迟 import——证明它是真 seam。</li>
+        <li><b>locality</b>：panel_view 序列化什么、renderer 画什么，读同一处数据源；不再有"常量住在消费者对面"的错位。</li>
+        <li>改动面小、测试面稳定（<code>test_world_model</code> / <code>test_renderer</code> 结构守护仍有效），是与"乱"直接相关、风险最低的一处真深化。</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- ============ 候选 3 ============ -->
+  <div class="card bg-white p-5 mb-6">
+    <div class="flex items-center justify-between mb-2">
+      <h2 class="font-bold text-lg">候选 3 · 两个 TCP 服务端重复的线路生命周期 → 抽公共薄基类</h2>
+      <span class="badge bg-amber-100 text-amber-800">Worth exploring</span>
+    </div>
+    <p class="text-xs text-slate-500 mb-3">涉及：<code>robot_server.py</code> / <code>vision_server.py</code>；触发仓库铁律「同一功能禁止重复实现」</p>
+
+    <div class="mb-3">
+      <p class="font-semibold text-sm mb-1">问题</p>
+      <p class="text-sm text-slate-600">
+        两个 asyncio TCP adapter 是<b>同一模式的第二个实例</b>（codebase-design：一个 adapter = 假设 seam，两个 = 真 seam）：
+        <code>_handle_client</code> 连接循环、<code>start/close</code>、<code>__aenter__/__aexit__</code>、<code>port</code> 属性、<code>_writers</code> 集合
+        在 <code>robot_server.py</code> 与 <code>vision_server.py</code> 里几乎逐行相同（各 ~40 行）。差异只在：行分隔符（LF vs CRLF）、
+        命令分发是 async（robot 调 move_to）还是同步（vision 渲染）、协议回执格式。
+      </p>
+    </div>
+    <div class="mb-3">
+      <p class="font-semibold text-sm mb-1">方案</p>
+      <p class="text-sm text-slate-600">
+        抽一个极薄基类 <code>_TcpLineServer</code>（承载连接循环 / 生命周期 / 写回退避），子类只实现
+        <code>_handle_line(line) -> str</code>；或退一步，抽一个 <code>serve_line_tcp(handler)</code> 辅助。关键纪律：
+        <b>不把协议语义带上基类</b>——每个 adapter 仍只懂自己的协议串，基类只做 I/O 骨架。
+      </p>
+    </div>
+    <div class="grid md:grid-cols-2 gap-4 mb-3">
+      <div>
+        <p class="text-xs font-semibold text-slate-500 mb-1">Before（两份 I/O 骨架）</p>
+        <pre class="tree">robot_server.py           vision_server.py
+  _handle_client  ✗           _handle_client  ✗   ← 几乎相同
+  start/close/port ✗         start/close/port ✗
+  _writers 管理    ✗         _writers 管理    ✗
+  _handle_command(✓ 独有)     _handle_command(✓ 独有)</pre>
+      </div>
+      <div>
+        <p class="text-xs font-semibold text-slate-500 mb-1">After（I/O 骨架唯一）</p>
+        <pre class="tree">_tcp_line.py（薄 I/O 基类/helper）
+  _handle_client / start / close / port / _writers
+        ↑ extends              ↑ extends
+robot_server.py           vision_server.py
+  只写协议解析/回执          只写 CAPTURE/回执</pre>
+      </div>
+    </div>
+    <div class="mb-3">
+      <p class="font-semibold text-sm mb-1">收益 · 删除测试 · 测试影响</p>
+      <ul class="text-sm text-slate-600 list-disc pl-5 space-y-1">
+        <li><b>删除测试</b>：删掉公共骨架，两份重复会各自重新长出来——是重复，不是巧合。</li>
+        <li>符合仓库「同一功能禁止重复实现」铁律；连接处理细节（断连清理、writer 集合）只改一处。</li>
+        <li>风险点：两服务连接语义已各自被 <code>test_robot_server</code> / <code>test_vision_server</code> 锁住，重构由测试兜底，是低风险中收益。</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- ============ 候选 4 ============ -->
+  <div class="card bg-white p-5 mb-6">
+    <div class="flex items-center justify-between mb-2">
+      <h2 class="font-bold text-lg">候选 4 · 工具头安装参数"反向映射"错住在 web 层，应归 mount.py</h2>
+      <span class="badge bg-amber-100 text-amber-800">Worth exploring</span>
+    </div>
+    <p class="text-xs text-slate-500 mb-3">涉及：<code>web/app.py</code> / <code>mount.py</code></p>
+
+    <div class="mb-3">
+      <p class="font-semibold text-sm mb-1">问题</p>
+      <p class="text-sm text-slate-600">
+        <code>mount.py</code> 是 <code>simulator.yaml</code> 的唯一加载入口与 <code>ToolheadMount</code> 值对象的家，
+        但把"运行态 <code>ToolHead + SuctionSpring → ToolheadMount</code>"的反向映射 <code>_current_mount()</code> 和载荷
+        <code>_mount_dict()</code> 放在 <code>web/app.py</code>（docstring 自称"全仓库唯一一处"）。配置值对象的正向/反向映射
+        分居两模块，web 层在替 config 层打工——下次有第二个消费者要回显安装参数，就得再抄一份映射。
+      </p>
+    </div>
+    <div class="mb-3">
+      <p class="font-semibold text-sm mb-1">方案</p>
+      <p class="text-sm text-slate-600">
+        把 <code>_current_mount</code>（<code>ToolHead+SuctionSpring → ToolheadMount</code>，或下沉为 <code>ToolHead.to_mount()</code>）
+        与 <code>_mount_dict</code>（<code>ToolheadMount → REST 载荷</code>）移入 <code>mount.py</code>，web 层只 import。
+        字段映射 <code>_CAMERA_FIELD_ATTRS/_SUCTION_FIELD_ATTRS</code> 同归 mount（与 <code>save_toolhead_mount</code> 的写回键同源）。
+      </p>
+    </div>
+    <div class="mb-3">
+      <p class="font-semibold text-sm mb-1">收益 · 删除测试 · 测试影响</p>
+      <ul class="text-sm text-slate-600 list-disc pl-5 space-y-1">
+        <li><b>locality</b>：安装参数的全部知识（加载/保存/正反向映射/载荷）收敛到 <code>mount.py</code> 一个 deep module；web 退回纯 adapter。</li>
+        <li><b>leverage</b>：未来面板保存/reload/回显之外的第二个消费者直接复用，不用重写映射。</li>
+        <li>删除测试：删掉它，web 里会重新长出一份——配置知识没道理住在路由层。</li>
+        <li>测试影响小：<code>test_panel_mount</code> 断言的是端点行为，移动实现不破坏契约。</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- ============ 候选 5 ============ -->
+  <div class="card bg-white p-5 mb-6">
+    <div class="flex items-center justify-between mb-2">
+      <h2 class="font-bold text-lg">候选 5 · 四元数 slerp 手写在消费方，中立底座 robot_protocol 缺它</h2>
+      <span class="badge bg-purple-100 text-purple-800">Speculative</span>
+    </div>
+    <p class="text-xs text-slate-500 mb-3">涉及：<code>motion_executor.py</code> / <code>robot_protocol/pose.py</code>；<b>⚠ 与 ADR 0017「中立底座只读复用、不修改」张力</b></p>
+
+    <div class="mb-3">
+      <p class="font-semibold text-sm mb-1">问题（闭环核实后修正）</p>
+      <p class="text-sm text-slate-600">
+        CONTEXT.md 定义<b>协议原语</b> = "位姿值类型 <code>RobotPose</code>、<b>四元数/RPY 姿态数学</b>、五挡速度表"，
+        住中立底座 <code>robot_protocol</code>（ADR 0017）。实测 <code>robot_protocol/pose.py</code> 已有
+        <code>normalize_quaternion</code>(:121) 与 <code>quaternion_angle_deg</code>(:135)，<b>唯独缺
+        <code>slerp</code> 与旋转矩阵原语</b>——于是 <code>motion_executor.py:71-94</code> 手写 <code>_slerp</code>、
+        <code>camera.py:32</code> 手写 <code>quaternion_to_rotation_matrix</code>、<code>calibration/tool_tip.py:46</code>
+        另有私有 <code>_rotation_matrix</code>（全仓 ≥3 处同类旋转数学）。
+        另：<code>motion_executor.py:14/76</code> 注释引用的 <code>transform/</code> 源码<b>已删除</b>
+        （commit <code>59e0b7e</code>，#424）——失效引用，且"底座均无"的说法不准确（底座已有 normalize/angle）。
+      </p>
+    </div>
+    <div class="mb-3">
+      <p class="font-semibold text-sm mb-1">方案</p>
+      <p class="text-sm text-slate-600">
+        把 slerp / 四元数夹角加入 <code>robot_protocol.pose</code>（协议原语正名该有的成员），<code>motion_executor</code> 删手写实现改复用。
+      </p>
+    </div>
+    <div class="mb-3 p-3 rounded bg-amber-50 border border-amber-200 text-sm">
+      <b>⚠ ADR 张力</b>：ADR 0019 明写"ADR 0017 中立底座维持<b>只读复用、不修改</b>"。为 slerp 修改底座会触及
+      双方（agent + sim）共同依赖的包，属于契约级动作——只有当你认为"姿态数学本来就在协议原语定义内、
+      只读指不拆不走样"时，才值得在 grilling 里把这条 ADR 摊开重审。强度定 <b>Speculative</b> 即此原因。
+    </div>
+    <div class="mb-3">
+      <p class="font-semibold text-sm mb-1">收益 · 测试影响</p>
+      <ul class="text-sm text-slate-600 list-disc pl-5 space-y-1">
+        <li>把协议原语补齐，消除"底座没有 → 消费者手写 → 下一份消费者再手写"的扩散路径。</li>
+        <li>代价：改中立底座 + 全仓回归；若 ADR 0017 的"只读"是硬墙，本候选直接放弃，记录即可。</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- ============ 候选 6 ============ -->
+  <div class="card bg-white p-5 mb-6">
+    <div class="flex items-center justify-between mb-2">
+      <h2 class="font-bold text-lg">候选 6 · SimWorld 是 870 行的聚合根 —— 现在拆吗？</h2>
+      <span class="badge bg-purple-100 text-purple-800">Speculative · 不建议现在拆</span>
+    </div>
+    <p class="text-xs text-slate-500 mb-3">涉及：<code>world.py</code></p>
+    <div class="mb-3">
+      <p class="font-semibold text-sm mb-1">分析</p>
+      <p class="text-sm text-slate-600">
+        SimWorld 混了坐标换算 / 引擎镜像 / 抓放 / 布局 / 快照序列化 / 重物化六类职责，是仓库最大的类。
+        但 <b>这不是 shallow module</b>：ADR 0019 明确它就是"持有 PhysicsWorld、实体=引擎刚体视图"的聚合，
+        抓放语义（grip/release/move_flange）本就是它的领域核心。删除测试：把坐标换算抽成独立模块只是搬家；
+        把抓放拆出去会破坏"引擎是唯一权威"的聚合不变量——复杂度不但不集中，反而会散。
+      </p>
+      <p class="text-sm text-slate-600 mt-2">
+        真正的症状在候选 2 已经点破：SimWorld 之所以要摸 renderer 的常量，正是因为序列化职责（panel_view）
+        和渲染职责共享了几何事实，却没有一处共同的"几何单一数据源"。修好候选 2，SimWorld 的"乱"就消掉一大半；
+        单独为拆而拆 SimWorld，不做。
+      </p>
+    </div>
+  </div>
+
+  <!-- Top recommendation -->
+  <div class="card bg-white p-5 mb-6 border-l-4 border-l-indigo-500">
+    <h2 class="font-bold text-lg mb-2">Top recommendation —— 先做哪个？</h2>
+    <p class="text-sm text-slate-600 mb-3">
+      <b>候选 2（渲染几何常量回数据模型）先行。</b>理由：
+    </p>
+    <ol class="text-sm text-slate-600 list-decimal pl-5 space-y-1">
+      <li>它是唯一<b>既消掉真摩擦（隐藏循环依赖、延迟 import）又不推翻任何 ADR</b> 的改动——还是 ADR 0019 决策 9 的延续，有先例背书；</li>
+      <li>改动面最小、测试面最稳，风险最低；</li>
+      <li>它顺手缓解 SimWorld 上帝对象的最大症状（候选 6 之所以可以"现在不拆"）。</li>
+    </ol>
+    <p class="text-sm text-slate-600 mt-3">
+      之后按你的口味接 <b>候选 4</b>（把安装参数映射收进 mount.py，web 瘦身）与 <b>候选 3</b>（抽 TCP 线路基类）。
+      候选 1（下沉子包）直接回答你"结构乱、想按文件整理"的原话，但它本质是重组不是深化，churn 最大——
+      值得做，但应在 2/4/3 落地、边界稳定后，作为一次性的目录整理单独进行。
+    </p>
+  </div>
+
+  <!-- 纪律 -->
+  <div class="card bg-white p-5">
+    <h2 class="font-bold text-lg mb-2">施工纪律提醒（来自 AGENTS.local.md / AGENTS.md）</h2>
+    <ul class="text-sm text-slate-600 list-disc pl-5 space-y-1">
+      <li>sim 分支开发在 worktree <code>D:\code\Embodied-Intelligence-sim</code> 基于 <code>sim</code> 分支开新分支，PR 到 <code>sim</code>；当前会话在 <code>building</code>，不在此提交 simulator 改动。</li>
+      <li>改文件结构/接口/端口 → 同 commit 更新 <code>src/simulator/AGENTS.md</code> 文件地图与根 <code>AGENTS.md</code>；新增依赖 → <code>uv sync --extra speech --extra dev --extra vision</code>。</li>
+      <li>候选落定后记开发日志 <code>docs/devlog/&lt;YYYY-MM&gt;/</code>。</li>
+    </ul>
+  </div>
+
+</div>
+</body>
+</html>
