@@ -14,8 +14,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from simulator import BlockColor, PinholeRenderer, default_world
-from simulator.layout_store import LayoutStore
-from simulator.motion_executor import MotionExecutor
+from simulator.motion.motion_executor import MotionExecutor
+from simulator.store.layout_store import LayoutStore
 from simulator.web import create_panel_app
 
 

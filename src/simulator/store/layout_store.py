@@ -39,10 +39,10 @@ from simulator.world.entities import BlockColor, LayoutBlock, LayoutCard, Layout
 from simulator.world.errors import SimulatorError
 from simulator.world.world import SimWorld
 
-# 布局存档根目录：锚定仓库根（本文件位于 <root>/src/simulator/layout_store.py），
+# 布局存档根目录：锚定仓库根（本文件位于 <root>/src/simulator/store/layout_store.py），
 # 不随启动工作目录漂移（同 MOUNT_CONFIG_PATH 手法）。data/ 已整体 gitignore，
 # 存档不进 git 版本管理。
-LAYOUT_DIR_DEFAULT = Path(__file__).resolve().parents[2] / "data" / "sim_layouts"
+LAYOUT_DIR_DEFAULT = Path(__file__).resolve().parents[3] / "data" / "sim_layouts"
 # 每份存档 = <布局名>/ 下的布局文件 + last 指针文件名
 LAYOUT_FILE = "layout.yaml"
 LAST_FILE = "last.txt"

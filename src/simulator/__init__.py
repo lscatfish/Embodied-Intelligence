@@ -52,7 +52,14 @@ from simulator.config import (
     load_collision_limits,
     load_toolhead_mount,
 )
-from simulator.motion_executor import MotionExecutor, MotionOutcome
+from simulator.motion import MotionExecutor, MotionOutcome
+from simulator.net import (
+    MAX_CAPTURE_IMAGES,
+    SimRobotTcpServer,
+    SimVisionTcpServer,
+    create_robot_server,
+    create_vision_server,
+)
 from simulator.render import (
     BLOCK_FACE_BGR,
     BLOCK_SIDE_BGR,
@@ -65,13 +72,7 @@ from simulator.render import (
     VirtualCamera,
     capture_filename,
 )
-from simulator.robot_server import SimRobotTcpServer, create_robot_server
 from simulator.runner import SimEndpoints, run_sim
-from simulator.vision_server import (
-    MAX_CAPTURE_IMAGES,
-    SimVisionTcpServer,
-    create_vision_server,
-)
 
 __all__ = [
     "BLOCK_EDGE",

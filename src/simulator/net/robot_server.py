@@ -40,7 +40,7 @@ import logging
 
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from robot_protocol.speed import normalize_speed_gear
-from simulator.motion_executor import (
+from simulator.motion.motion_executor import (
     DEFAULT_STEP_HZ,
     MOTION_PROFILES,
     MotionExecutor,
