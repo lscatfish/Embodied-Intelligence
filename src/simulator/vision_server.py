@@ -32,7 +32,7 @@ import logging
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from simulator.renderer import SceneRenderer, capture_filename
+from simulator.render.renderer import SceneRenderer, capture_filename
 from simulator.world.world import SimWorld
 
 logger = logging.getLogger(__name__)

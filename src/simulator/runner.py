@@ -7,7 +7,7 @@
 2. 仿真视觉 TCP 服务端（issue #406，VmClient 兼容，CAPTURE 出真渲染图）
 3. uvicorn Web 面板（issue #407，REST 快照/裁判操作 + 腕部相机图）
 
-端口默认值与真机一致（robot 8888 / vision 8000，单点定义见 simulator.settings），
+端口默认值与真机一致（robot 8888 / vision 8000，单点定义见 simulator.config.settings），
 对接真机代码只需把 `.env` 的 ROBOT_HOST / VISION_HOST 改成 127.0.0.1；面板默认端口
 8090（`web/app.py` PANEL_DEFAULT_PORT）。
 
@@ -30,7 +30,7 @@ from simulator.config.mount import ToolheadMount
 from simulator.config.settings import IMAGE_DIR_DEFAULT, ROBOT_PORT_DEFAULT, VISION_PORT_DEFAULT
 from simulator.layout_store import LAYOUT_DIR_DEFAULT, LayoutStore
 from simulator.motion_executor import MotionExecutor
-from simulator.renderer import PinholeRenderer
+from simulator.render.renderer import PinholeRenderer
 from simulator.robot_server import SimRobotTcpServer
 from simulator.vision_server import create_vision_server
 from simulator.web import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT, create_panel_app

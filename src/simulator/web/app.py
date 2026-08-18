@@ -79,7 +79,7 @@ from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from simulator.config.mount import ToolheadMount, load_toolhead_mount, save_toolhead_mount
 from simulator.layout_store import LayoutStore, sniff_image_ext
 from simulator.motion_executor import MOTION_PROFILES, MotionExecutor
-from simulator.renderer import SceneRenderer
+from simulator.render.renderer import SceneRenderer
 from simulator.world.entities import CARD_HALF_X, CARD_HALF_Y, BlockColor, BlockState, TaskCard
 from simulator.world.errors import SimulatorError
 from simulator.world.world import SimWorld, clamp_point_to_fence

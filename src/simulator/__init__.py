@@ -8,36 +8,11 @@ runner 把共享同一 SimWorld 的三件套（机械臂/视觉 TCP + uvicorn We
 坐标约定严格遵守 docs/design/coordinate-system.md。
 """
 
-from simulator.camera import (
-    CAMERA_HEIGHT,
-    CAMERA_HORIZONTAL_FOV_DEG,
-    CAMERA_WIDTH,
-    CameraView,
-    VirtualCamera,
-)
-from simulator.config import (
-    MOUNT_CONFIG_PATH,
-    CollisionLimits,
-    ToolheadMount,
-    load_collision_limits,
-    load_toolhead_mount,
-)
-from simulator.motion_executor import MotionExecutor, MotionOutcome
-from simulator.renderer import (
-    BLOCK_FACE_BGR,
-    BLOCK_SIDE_BGR,
-    PinholeRenderer,
-    SceneRenderer,
-    capture_filename,
-)
-from simulator.robot_server import SimRobotTcpServer, create_robot_server
-from simulator.runner import SimEndpoints, run_sim
-from simulator.vision_server import (
-    MAX_CAPTURE_IMAGES,
-    SimVisionTcpServer,
-    create_vision_server,
-)
-from simulator.world import (
+# 环安全序：world 必须先于 config 导入——config.mount 模块级引用
+# world.errors/world.spring（触发 world 包初始化），而 world.entities 引用
+# config.mount.CAMERA_DX_DEFAULT；config 在前会在其 mount 半初始化时回灌
+# 世界包，造成循环导入（issue #527 子包化新增环，故保留此处非字母序）。
+from simulator.world import (  # isort: skip
     BLOCK_EDGE,
     FLANGE_DOWN_QUATERNION,
     PLATE_HALF_X,
@@ -68,6 +43,34 @@ from simulator.world import (
     Workbench,
     WorkRadiusExceededError,
     default_world,
+)
+
+from simulator.config import (
+    MOUNT_CONFIG_PATH,
+    CollisionLimits,
+    ToolheadMount,
+    load_collision_limits,
+    load_toolhead_mount,
+)
+from simulator.motion_executor import MotionExecutor, MotionOutcome
+from simulator.render import (
+    BLOCK_FACE_BGR,
+    BLOCK_SIDE_BGR,
+    CAMERA_HEIGHT,
+    CAMERA_HORIZONTAL_FOV_DEG,
+    CAMERA_WIDTH,
+    CameraView,
+    PinholeRenderer,
+    SceneRenderer,
+    VirtualCamera,
+    capture_filename,
+)
+from simulator.robot_server import SimRobotTcpServer, create_robot_server
+from simulator.runner import SimEndpoints, run_sim
+from simulator.vision_server import (
+    MAX_CAPTURE_IMAGES,
+    SimVisionTcpServer,
+    create_vision_server,
 )
 
 __all__ = [

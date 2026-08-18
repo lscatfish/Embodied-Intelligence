@@ -27,7 +27,7 @@ import cv2
 import numpy as np
 
 from robot_protocol.pose import quaternion_to_rotation_matrix
-from simulator.camera import VirtualCamera
+from simulator.render.camera import VirtualCamera
 from simulator.world.entities import CARD_HALF_X, CARD_HALF_Y, CARD_Z, BlockColor
 from simulator.world.errors import SimulatorError
 from simulator.world.world import TABLE_HALF_EXTENT, TABLE_SURFACE_Z, SimWorld
