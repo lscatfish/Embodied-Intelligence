@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from robot_protocol.pose import RobotPose
-from simulator.mount import CAMERA_DX_DEFAULT
+from simulator.config.mount import CAMERA_DX_DEFAULT
 from simulator.spring import SuctionSpring
 
 # 方块边长（米）：30mm 彩色方块

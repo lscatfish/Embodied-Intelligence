@@ -18,8 +18,8 @@ from simulator import (
     WorkRadiusExceededError,
     default_world,
 )
+from simulator.config.mount import ToolheadMount
 from simulator.entities import CARD_HALF_X, CARD_HALF_Y, CARD_Z
-from simulator.mount import ToolheadMount
 from simulator.renderer import TABLE_HALF_EXTENT
 from simulator.world import PLATE_BODY, REMATERIALIZE_SETTLE_STEPS, SUCTION_BODY
 

@@ -42,6 +42,7 @@ import threading
 from dataclasses import dataclass
 
 from robot_protocol.pose import RobotPose, quaternion_multiply, quaternion_to_rotation_matrix, rpy_to_quaternion
+from simulator.config.mount import CollisionLimits, ToolheadMount
 from simulator.entities import (
     BLOCK_EDGE,
     CARD_HALF_X,
@@ -58,7 +59,6 @@ from simulator.entities import (
     Workbench,
 )
 from simulator.errors import SimulatorError, WorkRadiusExceededError
-from simulator.mount import CollisionLimits, ToolheadMount
 from simulator.physics import ContactReport, PhysicsTicker, PhysicsWorld
 from simulator.spring import (
     SUCTION_CUP_HALF_HEIGHT,

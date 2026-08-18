@@ -76,11 +76,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
+from simulator.config.mount import ToolheadMount, load_toolhead_mount, save_toolhead_mount
 from simulator.entities import CARD_HALF_X, CARD_HALF_Y, BlockColor, BlockState, TaskCard
 from simulator.errors import SimulatorError
 from simulator.layout_store import LayoutStore, sniff_image_ext
 from simulator.motion_executor import MOTION_PROFILES, MotionExecutor
-from simulator.mount import ToolheadMount, load_toolhead_mount, save_toolhead_mount
 from simulator.renderer import SceneRenderer
 from simulator.world import SimWorld, clamp_point_to_fence
 

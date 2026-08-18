@@ -15,6 +15,13 @@ from simulator.camera import (
     CameraView,
     VirtualCamera,
 )
+from simulator.config import (
+    MOUNT_CONFIG_PATH,
+    CollisionLimits,
+    ToolheadMount,
+    load_collision_limits,
+    load_toolhead_mount,
+)
 from simulator.entities import (
     BLOCK_EDGE,
     PLATE_HALF_X,
@@ -39,13 +46,6 @@ from simulator.errors import (
 )
 from simulator.layout import default_world
 from simulator.motion_executor import MotionExecutor, MotionOutcome
-from simulator.mount import (
-    MOUNT_CONFIG_PATH,
-    CollisionLimits,
-    ToolheadMount,
-    load_collision_limits,
-    load_toolhead_mount,
-)
 from simulator.renderer import (
     BLOCK_FACE_BGR,
     BLOCK_SIDE_BGR,

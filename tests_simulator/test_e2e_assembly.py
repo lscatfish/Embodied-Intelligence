@@ -65,7 +65,7 @@ from simulator import (
     VirtualCamera,
     default_world,
 )
-from simulator.mount import CAMERA_DX_DEFAULT
+from simulator.config.mount import CAMERA_DX_DEFAULT
 from simulator.robot_server import create_robot_server
 from simulator.vision_server import create_vision_server
 

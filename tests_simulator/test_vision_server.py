@@ -34,7 +34,7 @@ from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_client import VmClient
 from robot_protocol.pose import RobotPose
 from simulator import BlockColor, PinholeRenderer, VirtualCamera, default_world
-from simulator.mount import CAMERA_DX_DEFAULT
+from simulator.config.mount import CAMERA_DX_DEFAULT
 from simulator.vision_server import create_vision_server
 from simulator.world import TABLE_SURFACE_Z
 

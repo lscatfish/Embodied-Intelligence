@@ -26,14 +26,14 @@ from pathlib import Path
 
 import uvicorn
 
+from simulator.config.mount import ToolheadMount
+from simulator.config.settings import IMAGE_DIR_DEFAULT, ROBOT_PORT_DEFAULT, VISION_PORT_DEFAULT
 from simulator.errors import SimulatorError
 from simulator.layout import default_world
 from simulator.layout_store import LAYOUT_DIR_DEFAULT, LayoutStore
 from simulator.motion_executor import MotionExecutor
-from simulator.mount import ToolheadMount
 from simulator.renderer import PinholeRenderer
 from simulator.robot_server import SimRobotTcpServer
-from simulator.settings import IMAGE_DIR_DEFAULT, ROBOT_PORT_DEFAULT, VISION_PORT_DEFAULT
 from simulator.vision_server import create_vision_server
 from simulator.web import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT, create_panel_app
 

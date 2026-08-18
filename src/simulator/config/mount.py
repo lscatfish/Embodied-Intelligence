@@ -30,9 +30,9 @@ from ruamel.yaml import YAML, YAMLError
 from simulator.errors import SimulatorError
 from simulator.spring import SUCTION_REST_LENGTH
 
-# 默认配置文件路径：锚定仓库根（本文件位于 <root>/src/simulator/mount.py），
+# 默认配置文件路径：锚定仓库根（本文件位于 <root>/src/simulator/config/mount.py），
 # 不随启动工作目录漂移（ADR 0018：面板实时调节 + 显式保存写回）
-MOUNT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "simulator.yaml"
+MOUNT_CONFIG_PATH = Path(__file__).resolve().parents[3] / "simulator.yaml"
 
 # 相机安装偏移内置默认（米/弧度）：dx=0.10 是占位值，待真机实测替换（ADR 0018）
 CAMERA_DX_DEFAULT = 0.10

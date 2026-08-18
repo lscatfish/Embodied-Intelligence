@@ -7,14 +7,14 @@
 
 import pytest
 
-from simulator.errors import SimulatorError
-from simulator.mount import (
+from simulator.config.mount import (
     CAMERA_DX_DEFAULT,
     CollisionLimits,
     ToolheadMount,
     load_collision_limits,
     load_toolhead_mount,
 )
+from simulator.errors import SimulatorError
 from simulator.spring import SUCTION_REST_LENGTH
 
 

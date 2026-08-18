@@ -9,6 +9,7 @@ X=-0.502, Y=-0.018, Z=0.588、法兰朝下）反推的自洽摆位：工作台�
 from __future__ import annotations
 
 from robot_protocol.pose import RobotPose
+from simulator.config.mount import CollisionLimits, ToolheadMount
 from simulator.entities import (
     Block,
     BlockColor,
@@ -17,7 +18,6 @@ from simulator.entities import (
     Tray,
     Workbench,
 )
-from simulator.mount import CollisionLimits, ToolheadMount
 from simulator.spring import FLANGE_DOWN_QUATERNION, SuctionSpring
 from simulator.world import SimWorld
 

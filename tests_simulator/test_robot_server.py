@@ -29,7 +29,7 @@ from simulator import (
     BlockState,
     default_world,
 )
-from simulator.mount import CollisionLimits
+from simulator.config.mount import CollisionLimits
 from simulator.robot_server import create_robot_server
 from simulator.world import SUCTION_BODY
 
