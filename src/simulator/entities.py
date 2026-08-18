@@ -29,6 +29,12 @@ PLATE_HALF_X = 0.1485
 PLATE_HALF_Y = 0.105
 PLATE_THICKNESS = 0.006
 
+# 任务卡几何（米）：卡局部系半宽与贴面高度（略高于台面赢深度平局）。
+# 原渲染层常量随实体下沉（与 PLATE_* 同一模式，ADR 0019 决策 9），renderer/世界层改读实体常量。
+CARD_HALF_X = 0.06
+CARD_HALF_Y = 0.045
+CARD_Z = 0.001
+
 
 class BlockColor(Enum):
     """六色方块。"""

@@ -44,6 +44,9 @@ from dataclasses import dataclass
 from robot_protocol.pose import RobotPose, quaternion_multiply, quaternion_to_rotation_matrix, rpy_to_quaternion
 from simulator.entities import (
     BLOCK_EDGE,
+    CARD_HALF_X,
+    CARD_HALF_Y,
+    CARD_Z,
     TRAY_SLOT_HALF,
     Block,
     BlockColor,
@@ -1065,10 +1068,6 @@ class SimWorld:
         - toolhead：与对外 snapshot 的 toolhead 段同构（_toolhead_dict），另加
           pump_on 泵状态（internal=True，issue #508）——对外 snapshot 字段冻结。
         """
-        # 任务卡/台面几何常量在 renderer（单一数据源）；world 顶层不能静态 import
-        # renderer（renderer 依赖 world，模块加载循环依赖），故方法内延迟导入。
-        from simulator.renderer import CARD_HALF_X, CARD_HALF_Y, CARD_Z, TABLE_HALF_EXTENT
-
         # 方块位姿从引擎投影（引擎是权威）：局部系 x/y/yaw 与 pose3d 同源
         block_entries: list[tuple[Block, RobotPose]] = []
         for block in self.blocks:
