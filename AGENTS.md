@@ -126,7 +126,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | `data/` | 运行时业务数据：证据（evidence）、图池（image_pool）、拍照图片（images/real）、日志（logs） | 已 gitignore，运行时生成 |
 | `deploy/` | 部署到 EAI_BOX 的 Linux 包：`linux/bridge_dist/`（自包含音频桥接，PC 端推理）+ `linux/speech_dist/`（盒子端推理语音服务，模型部署到盒子 ~/MyProj/speech_models）+ `remote_deploy.py`（一键 SSH 部署，`--package` 选目标） | 改 `speech/` 相关源码必须同步对应部署包 |
 | `docs/` | 文档：`design/` 设计文档、`devlog/` 开发日志（按月份子目录归档）、`agents/` agent 指南、`adr/` 架构决策记录、协议/环境/调试指南 | — |
-| `hardware_refs/` | 参考资料：`aubo_pe/`（AUBO 主程序 + 中文注释版）；`aubo_dev/` 已 gitignore 且禁止参考/修改 | 纪律见"重要约束" |
+| `hardware_refs/` | 参考资料：`aubo_dev/` 已 gitignore 且禁止参考/修改 | 纪律见"重要约束" |
 | `speech_models/` | 语音模型文件：`asr/`（sherpa-onnx）、`tts/`（piper 中/英文）、`speech_resources/`（silero VAD + Azure 唤醒表） | 已 gitignore |
 | `kws/` | sherpa-onnx KWS 唤醒模型、评估与实时录音演示脚本（产品唤醒引擎 kws 的模型目录）；模型文件与评估样本 `train_data/` 均 gitignore，脚本入库 | 模型来源：k2-fsa/sherpa-onnx kws-models（WenetSpeech 中文），见 speech/AGENTS.md |
 | `赛事文件/` | 比赛任务书、AUBO 用户手册/脚本接口、VisionMaster 帮助文档 | 已 gitignore |
