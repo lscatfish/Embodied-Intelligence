@@ -52,6 +52,17 @@ static/
   **场景锁定键（issue #457）**：`POST/GET /api/scene/lock` 会话态内存锁（重启回
   默认不锁），锁定后拖拽类端点（blocks/tray/cards/workbench move）返 409，机械臂
   端点不受限（锁场景不锁臂）。
+  **吸盘按钮 + 姿态人工干预（issue #503）**：`POST /api/panel/grip`（吸取）/
+  `POST /api/panel/release`（释放）直接调 `SimWorld.grip()/release()`——与 TCP
+  `GRIP`/`RELEASE` 同一底层实现，面板 adapter 零抓放语义；返回 `{ok, holding,
+  ...}`（ok 表达密封判定是否成功，未吸到/空吸盘/已持有 = ok:false + reason）。
+  `POST /api/panel/right_block`（{color}）/ `POST /api/panel/right_all_blocks`
+  扶正（保持 XY、彩色面朝上、物理沉降）；`POST /api/panel/rotate_yaw`
+  （{target, delta_deg}）对象 yaw 步进（绕世界 Z 轴，±5/±45°），target =
+  `block:<color>` / `tray` / `card:<slot>`。**拖拽钳制（issue #503）**：
+  blocks/tray/cards move 落点一律钳到隐形围栏内（对象整体留在围栏内，工作台
+  自身拖拽不钳制）；扶正/yaw 步进与拖拽同受场景锁约束，被拒返回 `ok:false +
+  reason`（HTTP 200 结构化载荷，不抛 500），吸盘按钮是机械臂操作不受场景锁限制。
   **工具头安装参数调参（issue #469）**：`GET /api/toolhead/mount` 回显当前九参数
   （camera/suction 两节，滑块回显源）+ `POST /api/toolhead/mount`（全量或部分；
   吸盘参数 → `world.rematerialize` 重建引擎场景，相机参数 → 字段直写；
@@ -70,7 +81,25 @@ static/
   四参，按 simulator.yaml 分组）；滑块给宽松范围（不预设硬边界），数值输入可超出
   滑块范围，非法值由服务端 SuctionSpring 校验经 409/422 透出显示；滑块松手/数值
   回车即调参生效（相机直写 + 吸盘 rematerialize，即时生效不落盘），「保存到
-  simulator.yaml」/「重置为文件值」按钮显式持久化与回读。前端是**纯渲染 + 事件
+  simulator.yaml」/「重置为文件值」按钮显式持久化与回读。**点选 + 姿态人工干预
+  （issue #503）**：3D 观察窗单击方块/托盘板/任务卡（拖拽阈值内视为点选，位移 >
+  阈值才走拖拽）选中对象，侧栏"选中对象"面板显示对象名，方块可【扶正】/【全部
+  扶正】，方块/托盘/任务卡可 ±5/±45° yaw 步进（POST `/api/panel/right_block` /
+  `/api/panel/right_all_blocks` / `/api/panel/rotate_yaw`，ok:false 时面板提示
+  原因）；场景锁定时扶正/yaw 按钮禁用（与拖拽同一锁定态）。**吸盘按钮 + 工作音
+  （issue #503）**：机械臂控制区新增【吸取】【释放】按钮（POST
+  `/api/panel/grip` / `/api/panel/release`，机械臂操作不受场景锁约束），失败时
+  面板提示；吸盘工作音用 WebAudio 程序合成（白噪声→带通 + 低频振荡调制，零素材
+  文件，音量克制），以面板视图 `toolhead.holding` 为唯一真源决定播/停（TCP 协议
+  侧抓放经视图轮询同样触发），AudioContext 在首次任意 pointerdown 时经一次性监听
+  resume 满足自动播放策略。**拖拽钳制前端镜像（issue #503）**：拖拽过程/松手前把
+  预览中心钳到隐形围栏内（工作台局部系每轴钳制，尺寸读视图 geometry），服务端为
+  权威、前端做即时镜像避免"拖出去又弹回来"的跳变。**方块按面着色（issue #503）**：
+  BoxGeometry 材质数组——局部 +Z 面用方块颜色（彩色面绑定物理面，翻转随体转向），
+  其余五面中灰（`BLOCK_SIDE_BGR` (100,100,100) 转 hex），与服务端软渲染器同语义。
+  **相机画面 + 状态栏钉顶（issue #503）**：右侧栏顶部 sticky 容器（沿用侧栏底色
+  不透明背景 + z-index）钉住腕部相机与状态栏，下方控制区滚动时从底下滑过。
+  前端是**纯渲染 + 事件
   回传**：渲染直接消费视图 pose3d/geometry（基系 3D
   位姿含真实 z 与翻倒四元数），不再自建平行世界模型（z 启发式/几何常量表/坐标
   换算已删除），拖拽提交仍用局部系 x/y/yaw（POST 载荷不变）。
@@ -83,7 +112,14 @@ static/
   拖拽允许判定（`canDrag`：场景锁 = 总闸，workbench.locked 只锁工作台）。
   工具头安装参数调参部分（issue #469）——参数分组（`MOUNT_GROUPS`：camera 五参 /
   suction 四参 + 滑块宽松范围，不预设硬边界）、载荷组装（`mountRequest`：平铺值 →
-  POST 请求体）、回显铺平（`flattenMountResponse`：GET 响应 → 平铺值）。app.js
+  POST 请求体）、回显铺平（`flattenMountResponse`：GET 响应 → 平铺值）。
+  点选 + 钳制 + 吸盘音部分（issue #503）——拖拽钳制前端镜像（`clampToFence` 与服务端
+  `SimWorld.clamp_point_to_fence` 同语义的每轴钳制、`dragHalfSize` 按 kind 读视图
+  geometry 取半尺寸、`clampDragPreview` 基系→局部系钳制→换回基系 + `tableToBase`
+  逆变换，工作台不钳制）、点选按钮可用性矩阵（`selectionActions`：方块→扶正+yaw、
+  托盘/任务卡→仅 yaw、无选中/场景锁→全禁）、rotate_yaw 载荷组装（`rotateYawRequest`
+  target = block:&lt;color&gt; / tray / card:&lt;slot&gt;）、吸盘工作音播停判定
+  （`shouldRunSuctionPump`：holding 非空开播、为空停播，唯一真源）。app.js
   只做事件监听 → 调纯逻辑 → 摆 three 对象。行为防护由 node 单测承担（见下）。
 
 ## 机械臂控制与场景锁（issue #457）
@@ -121,6 +157,10 @@ node --test "tests_simulator/panel_js/*.test.mjs"
   issue #469 新增 `panel_mount.test.mjs`：参数分组（camera/suction 两节共九参 + 滑块
   宽松范围）、载荷组装（平铺值 → POST 请求体，字符串数值化）、回显铺平（GET 响应
   → 平铺值，与 mountRequest 互逆）。
+  issue #503 新增 `panel_ux.test.mjs`：拖拽钳制（界内不动/界外钳边/四类对象半尺寸、
+  工作台不钳制、yaw≠0 旋转后仍钳到围栏边、z 保持）、点选按钮可用性矩阵（方块→扶正
+  +yaw、托盘/任务卡→仅 yaw、无选中/场景锁→全禁）、rotate_yaw 载荷组装（block/tray/
+  card target 契约 + 未知类型抛错）、吸盘工作音播停判定（holding 非空开播/为空停播）。
 - **真浏览器验证不交仓库自动化**（three.js/raycast/DOM 不在此纯逻辑内）：由用户
   按 issue #487 的浏览器手动验证清单执行（当前可验：拖拽方块全程贴台不沉 #443、
   拖拽托盘/任务卡/工作台、锁定开关、随机/重置、任务卡上传）。issue #457 后追加：
