@@ -23,7 +23,7 @@ from simulator import (
 )
 from simulator.mount import ToolheadMount
 from simulator.renderer import CARD_HALF_X, CARD_HALF_Y, CARD_Z, TABLE_HALF_EXTENT
-from simulator.world import PLATE_BODY, SUCTION_BODY
+from simulator.world import PLATE_BODY, REMATERIALIZE_SETTLE_STEPS, SUCTION_BODY
 
 # 抓取时法兰高度：台面 z=0 + 方块边长 0.03 = 方块顶面；flange_z=0.07 时压缩量 = 0.03-(0.07-0.06) = 0.02 ≥ 密封量
 GRIP_Z = 0.07
@@ -651,6 +651,134 @@ def test_panel_view_pose3d_carries_engine_z() -> None:
     # 落槽块：块心 z = 板面厚度 + 半边长（引擎沉降 ~0.1mm 软接触容差）
     assert item["pose3d"]["z"] == pytest.approx(world.tray.plate.thickness + BLOCK_EDGE / 2.0, abs=1e-3)
     assert item["state"] == "in_slot"
+
+
+# ---------- 重物化（issue #485：工具头安装参数运行时重建引擎场景） ----------
+
+
+def test_rematerialize_same_mount_bitwise_preserves_state() -> None:
+    """同参重建：世界状态零漂移（snapshot/panel_view 逐位一致）。
+
+    双子对照：重建侧 `rematerialize()`（内部清空重建 + 写回 + 沉降 N 步），对照侧
+    不重建、同步数 `step(N)`——两端从同一构造状态出发，位姿逐位一致。重建必须从
+    引擎读全 3D 位姿写回（非实体缓存重镜像），任何状态漂移都会使本测试红。
+    """
+    w1 = default_world(seed=1)
+    w2 = default_world(seed=1)
+    w1.rematerialize()  # 同参重建：内部重建 + 写回 + 沉降 REMATERIALIZE_SETTLE_STEPS
+    w2.step(REMATERIALIZE_SETTLE_STEPS)  # 不重建：同步数沉降对照
+    assert w1.snapshot() == w2.snapshot()
+    assert w1.panel_view() == w2.panel_view()
+
+
+def test_rematerialize_new_mount_applies_suction_params() -> None:
+    """新安装参数重建：吸嘴尖静止位/压缩量随新参数生效（引擎场景真重建，非仅实体字段）。
+
+    重建后弹簧滑块几何随 rest_length/mount_drop 变化（吸嘴尖 = 安装点 + 轴·rest_length，
+    引擎读），下压台面压缩量随新几何解算——证明参数在引擎里生效。
+    """
+    world = default_world(seed=1)
+    mount = ToolheadMount(suction_rest_length=0.05, suction_mount_drop=0.01)
+    world.rematerialize(mount=mount)
+    assert world.toolhead.spring.rest_length == 0.05
+    assert world.toolhead.spring.mount_drop == 0.01
+    # 吸嘴尖静止位（法兰默认悬停位，无接触）：尖 = 法兰下方 mount_drop + rest_length
+    flange = world.toolhead.flange
+    tip = _engine_tip(world)
+    assert tip[0] == pytest.approx(flange.x, abs=1e-3)
+    assert tip[2] == pytest.approx(flange.z - 0.01 - 0.05, abs=1e-3)
+    # 压缩量语义随新几何（台面 z=0，rest_effective = 0.01+0.05 = 0.06；
+    # 压缩 0.02 → 法兰 z = 0.06 − 0.02 = 0.04）
+    _descend_to(world, 0.0, 0.0, 0.04)
+    assert _engine_compression(world) == pytest.approx(0.02, abs=5e-4)
+
+
+def test_rematerialize_preserves_tipped_block_pose() -> None:
+    """翻倒方块重建后姿态保留（不「站起来」）：位姿来源 = 引擎全 3D 位姿写回。
+
+    实体缓存只有 x/y/yaw/z 投影（yaw = rz），翻倒姿态（绕 X/Y 的倾斜）若从缓存
+    重镜像会丢；重建从引擎读全 3D 位姿（含四元数），写回后仍躺平、方向一致。
+    """
+    world = default_world(seed=1)
+    block = world.blocks[0]
+    pose = world.block_pose(block)
+    theta = 0.9
+    half = block.edge / 2.0
+    q = rpy_to_quaternion(theta, 0.0, 0.0)
+    tilted = RobotPose(
+        x=pose.x,
+        y=pose.y,
+        z=half * (math.cos(theta) + math.sin(theta)),
+        qw=q[0],
+        qx=q[1],
+        qy=q[2],
+        qz=q[3],
+    )
+    world.physics.set_pose(world.block_body(block), tilted)
+    world.step(3000)  # 翻倒躺平
+    before = world.block_pose(block)
+    up = rotate_vector((before.qw, before.qx, before.qy, before.qz), (0.0, 0.0, 1.0))
+    assert abs(up[2]) < 0.1  # 已躺平（局部 +Z 不再朝上）
+    world.rematerialize()  # 同参重建
+    after = world.block_pose(block)
+    for attr in ("x", "y", "z", "qw", "qx", "qy", "qz"):
+        assert getattr(after, attr) == pytest.approx(getattr(before, attr), abs=1e-3)
+    up_after = rotate_vector((after.qw, after.qx, after.qy, after.qz), (0.0, 0.0, 1.0))
+    assert abs(up_after[2]) < 0.1  # 重建后仍躺平
+
+
+def test_rematerialize_while_holding_rewelds_and_follows() -> None:
+    """持有中重建：先解焊 → 重建 → 按当前相对位姿重焊，weld 重焊后随动仍正确。
+
+    抓取（块心正对法兰，偏移 0）后同参重物化：持有关系保留，重焊后平移/旋转法兰
+    方块随动（引擎 weld 承担），偏移保持为零。
+    """
+    world = default_world(seed=1)
+    block = world.blocks[0]
+    _grip_block(world, block)
+    assert world.toolhead.holding is block
+    world.rematerialize()  # 同参重物化（持有中）
+    assert world.toolhead.holding is block
+    assert block.state is BlockState.GRIPPED
+    bx, by = _block_base_xy(world, block)
+    world.move_flange(_down_pose(bx + 0.1, by + 0.02, 0.3, yaw=0.3))
+    nbx, nby = _block_base_xy(world, block)
+    assert nbx == pytest.approx(bx + 0.1, abs=1e-4)
+    assert nby == pytest.approx(by + 0.02, abs=1e-4)
+    assert block.yaw == pytest.approx(0.3, abs=1e-3)
+
+
+def test_rematerialize_rejects_invalid_tilt_without_state_change() -> None:
+    """非法安装参数沿用 SuctionSpring 构造期校验：倾角过大构造即抛错，世界状态不变。"""
+    world = default_world(seed=1)
+    before = world.snapshot()
+    with pytest.raises(ValueError, match="倾角"):
+        world.rematerialize(mount=ToolheadMount(suction_tilt_sx=math.pi / 2))
+    # 校验发生在任何引擎/实体变更之前：重建失败不改动世界状态
+    assert world.snapshot() == before
+
+
+def test_reset_to_default_restores_layout_and_mount() -> None:
+    """reset 走重物化（世界方法）：布局回默认 + 安装参数一并还原（issue #485 吞并 D）。
+
+    先调参（rematerialize 改 rest_length）+ 拖动方块/工作台，reset 后与
+    default_world() 构造态逐位一致（snapshot 精确等值），安装参数还原为默认。
+    """
+    world = default_world(seed=1)
+    world.rematerialize(mount=ToolheadMount(suction_rest_length=0.05))
+    world.set_block_pose(world.blocks[0], -0.22, 0.12, 0.9)
+    world.workbench.x, world.workbench.y, world.workbench.yaw = 0.3, 0.3, 1.0
+    world.sync_entities_to_engine()
+    world.reset_to_default()
+    fresh = default_world()
+    assert world.snapshot() == fresh.snapshot()
+    assert world.toolhead.spring.rest_length == fresh.toolhead.spring.rest_length == SUCTION_REST_LENGTH
+    assert world.toolhead.spring.mount_drop == fresh.toolhead.spring.mount_drop == 0.0
+    assert (world.workbench.x, world.workbench.y, world.workbench.yaw) == (
+        fresh.workbench.x,
+        fresh.workbench.y,
+        fresh.workbench.yaw,
+    )
 
 
 # ---------- 快照 ----------
