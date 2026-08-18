@@ -11,15 +11,17 @@
 
 ```
 src/simulator/
-├── entities.py / spring.py / world.py / layout.py   # 世界数据模型（无 I/O）
-├── mount.py                                         # 工具头安装参数（simulator.yaml 加载）
-├── camera.py / renderer.py                          # 针孔透视渲染器（出腕部相机图）
-├── robot_server.py                                  # 仿真机械臂 TCP 服务端（全真 AUBO 协议）
-├── vision_server.py                                 # 仿真视觉 TCP 服务端（CAPTURE 出真图）
-├── web/                                             # FastAPI 面板 + three.js 前端
-├── runner.py                                        # 三件套一键启动编排
-├── AGENTS.md                                        # 模块文档（文件地图/关键语义）
-└── README.md                                        # 本文件（使用说明）
+├── __init__.py / cli.py / runner.py   # 门面 re-export、独立启动入口 embodied-sim、三件套一键启动编排
+├── config/                            # 配置（mount=simulator.yaml 安装参数加载、settings=端口/image_dir 默认）
+├── world/                             # 世界数据模型（entities/spring/errors/world/layout，纯 Python 无 I/O）
+├── physics/                           # mujoco 3D 物理引擎封装（PhysicsWorld / PhysicsTicker）
+├── render/                            # 渲染（camera=腕部虚拟相机、renderer=服务端针孔软渲染器）
+├── motion/                            # 运动执行器（五档时长/插值/碰撞钳制/STOP，deep module）
+├── net/                               # 仿真 TCP 服务端（robot_server=机械臂、vision_server=视觉）
+├── store/                             # 布局存档（layout_store，世界层唯一文件 I/O 层）
+├── web/                               # FastAPI 面板 + three.js 前端
+├── AGENTS.md                          # 模块文档（文件地图/关键语义）
+└── README.md                          # 本文件（使用说明）
 ```
 
 ## 快速启动

@@ -6,6 +6,7 @@ robot_server 是 asyncio TCP 服务端（全真 AUBO 协议，真时长 + 真物
 vision_server 是 asyncio TCP 服务端（VmClient 兼容，CAPTURE 出真渲染图）；
 runner 把共享同一 SimWorld 的三件套（机械臂/视觉 TCP + uvicorn Web 面板）一键拉起。
 坐标约定严格遵守 docs/design/coordinate-system.md。
+顶层按领域子包组织（issue #527）；本门面为兼容层，re-export 逐步消除（issue #530）。
 """
 
 # 环安全序：world 必须先于 config 导入——config.mount 模块级引用
