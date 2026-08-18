@@ -14,26 +14,29 @@
 ## 功能点（已拍板设计，grilling 定稿）
 
 1. **触发分支加 `sim`**：仿真票 PR 直接 base sim（不经 building），本批起 sim PR 有 CI 门禁。
-2. **变更检测加 panel_node 输出 + 路径规则扩充**：
-   - `tests_simulator/**/*.py` → python（此前不属于任何类别）；
+2. **变更检测加 sim / panel_node 输出 + 路径规则扩充**：
+   - `src/simulator/**`、`src/robot_protocol/**`、`tests_simulator/**/*.py` → sim（新类别）；
    - `src/simulator/web/static/*`、`tests_simulator/panel_js/*` → panel_node（新类别）；
-   - `simulator.yaml` → python（影响仿真行为）；
-   - 工作流自身变更 → python + frontend + panel_node 全跑。
-3. **python job 纳入仿真**：ruff check/format 范围加 `tests_simulator/`（本地已验证现状干净）；
-   新增「运行仿真测试」步骤 `uv run pytest tests_simulator/ -v`（不带 `-n`——仿真测试对
-   时序敏感，串行可控；mujoco 已在主依赖，windows runner 一批 ~8s）。
+   - `simulator.yaml` → sim（影响仿真行为）；
+   - `pyproject.toml`/`uv.lock` → python + sim（依赖变更两路都跑）；
+   - 工作流自身变更 → python + frontend + sim + panel_node 全跑。
+3. **仿真测试独立 sim job**（二轮定稿，用户拍板）：仅 sim 相关 py 变更才跑（Agent 侧
+   tests/ 变更不触发）；ruff check/format 范围 = `src/simulator/ src/robot_protocol/
+   tests_simulator/`；`uv run pytest tests_simulator/ -n 4 -v`（并行 4 worker，本地已
+   验证 164 测试 -n 4 全绿 ~10s）。python job 缩回 Agent 侧（src/ tests/）。
 4. **新建 panel_node job**：`tests_simulator/panel_js/` / sim 面板静态前端变更触发；
    setup-node 22 + `node --test "tests_simulator/panel_js/*.test.mjs"`（无 npm 依赖，
    无需 npm ci；static/package.json 声明 type:module 使 .js 按 ESM 解析）。
 
 ## 验证
 
-- YAML 语法经 PyYAML 解析通过；
-- 变更检测 shell 分类逻辑本地模拟 9 种场景（sim python / sim src / 面板 js / panel 单测 /
-  agent py / gui 前端 / 纯 docs / simulator.yaml / 混合）全部归类正确；
-- `ruff check/format tests_simulator/` 现状干净（CI 步骤不会引入新红）；
-- GitHub 端实际触发行为（sim PR 触发、job 跳过语义）随本票的施工 PR 自然验证
-  （本 PR 改了 ci.yml → 全量跑）。
+- YAML 语法经 PyYAML 解析通过（jobs: changes/python/sim/frontend/panel_node）；
+- 变更检测 shell 分类逻辑本地模拟 10 种场景（sim src / sim 面板 / robot_protocol /
+  tests_simulator / agent src / agent tests / gui 前端 / pyproject / simulator.yaml /
+  纯 docs）全部归类正确；
+- `ruff check src/simulator/ src/robot_protocol/ tests_simulator/` 现状干净；
+- `uv run pytest tests_simulator/ -n 4` 本地 164 passed（10.46s）——并行安全；
+- GitHub 端实际触发行为随本票的施工 PR 自然验证（本 PR 改了 ci.yml → 全量跑）。
 
 ## 测试结果
 
