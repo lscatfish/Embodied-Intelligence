@@ -27,6 +27,7 @@ from pathlib import Path
 import yaml
 from ruamel.yaml import YAML, YAMLError
 
+from simulator.world.entities import CAMERA_DX_DEFAULT
 from simulator.world.errors import SimulatorError
 from simulator.world.spring import SUCTION_REST_LENGTH
 
@@ -34,12 +35,9 @@ from simulator.world.spring import SUCTION_REST_LENGTH
 # 不随启动工作目录漂移（ADR 0018：面板实时调节 + 显式保存写回）
 MOUNT_CONFIG_PATH = Path(__file__).resolve().parents[3] / "simulator.yaml"
 
-# 相机安装偏移内置默认（米/弧度）：dx=0.10 是占位值，待真机实测替换（ADR 0018）
-CAMERA_DX_DEFAULT = 0.10
-
 # 运动碰撞钳制超限阈值内置默认（issue #444 票 06）：
 # - max_penetration：穿透深度上限（米）。取 MOVE_MAX_POS_STEP（5mm，插值单步推进
-#   上限，见 world.py）——超过它说明单步内即深穿透（猛撞），正常钳制在一步内截停
+#   上限，见 world/world.py）——超过它说明单步内即深穿透（猛撞），正常钳制在一步内截停
 #   穿透应 ≤ 一步推进量；
 # - max_contact_force：法向接触力上限（牛）。正常抓取下压（弹簧压缩 0.02 → 2N）与
 #   放置（块底触板）量级为个位数 N，侧向撞击/压满穿透的冲击力远超。

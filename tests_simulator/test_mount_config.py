@@ -8,12 +8,12 @@
 import pytest
 
 from simulator.config.mount import (
-    CAMERA_DX_DEFAULT,
     CollisionLimits,
     ToolheadMount,
     load_collision_limits,
     load_toolhead_mount,
 )
+from simulator.world.entities import CAMERA_DX_DEFAULT
 from simulator.world.errors import SimulatorError
 from simulator.world.spring import SUCTION_REST_LENGTH
 

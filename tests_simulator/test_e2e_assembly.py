@@ -65,9 +65,9 @@ from simulator import (
     VirtualCamera,
     default_world,
 )
-from simulator.config.mount import CAMERA_DX_DEFAULT
 from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
+from simulator.world.entities import CAMERA_DX_DEFAULT
 
 # 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
 _DOWN = (0.0, 1.0, 0.0, 0.0)

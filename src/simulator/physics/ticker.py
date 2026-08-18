@@ -17,7 +17,7 @@ on_step 钩子（issue #508）：世界层可在每个步进周期后挂持续�
 线程存活，不做多层兜底（若需彻底停摆，调用方可改传不抛异常的 on_step 自行把控）。
 
 线程安全：PhysicsTicker 与 PhysicsWorld 并发调用的串行化由 PhysicsWorld 内部一把锁
-承担（step 与 set_pose/weld 互斥，见 world.py 类 docstring）；本类 start/stop 线程安全
+承担（step 与 set_pose/weld 互斥，见 world/world.py 类 docstring）；本类 start/stop 线程安全
 （stop 幂等）。
 """
 

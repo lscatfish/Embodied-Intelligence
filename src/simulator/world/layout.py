@@ -8,8 +8,9 @@ X=-0.502, Y=-0.018, Z=0.588、法兰朝下）反推的自洽摆位：工作台�
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from robot_protocol.pose import RobotPose
-from simulator.config.mount import CollisionLimits, ToolheadMount
 from simulator.world.entities import (
     Block,
     BlockColor,
@@ -20,6 +21,9 @@ from simulator.world.entities import (
 )
 from simulator.world.spring import FLANGE_DOWN_QUATERNION, SuctionSpring
 from simulator.world.world import SimWorld
+
+if TYPE_CHECKING:
+    from simulator.config.mount import CollisionLimits, ToolheadMount
 
 # 工作台默认中心（基坐标系）：与示教器实测拍照位 XY 对齐
 WORKBENCH_DEFAULT_X = -0.502
@@ -54,7 +58,13 @@ def default_world(
     collision_limits 为运动碰撞钳制超限阈值（issue #444 票 06，缺省取内置默认；
     测试可注入小阈值触发超限事件）。
     """
-    mount = mount or ToolheadMount()
+    if mount is None:
+        # ToolheadMount 延迟导入：解 config.mount ⟲ world 包环（issue #527）——
+        # config.mount 在 import 区引用 world.entities.CAMERA_DX_DEFAULT，本模块
+        # （world 包内）不得模块级反向依赖 config.mount 符号，类型在运行时取。
+        from simulator.config.mount import ToolheadMount
+
+        mount = ToolheadMount()
     workbench = Workbench(x=WORKBENCH_DEFAULT_X, y=WORKBENCH_DEFAULT_Y, yaw=0.0)
     toolhead = ToolHead(
         flange=RobotPose(

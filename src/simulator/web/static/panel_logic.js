@@ -66,7 +66,7 @@ export function shouldApplyPoll({ epoch, currentEpoch, frozen, force = false }) 
 
 // ---------- 机械臂控制纯逻辑（issue #457） ----------
 
-// 速度挡位（与 simulator.motion_executor.MOTION_PROFILES 对齐，默认 MEDIUM）。
+// 速度挡位（与 simulator.motion.motion_executor.MOTION_PROFILES 对齐，默认 MEDIUM）。
 // 步长预设与 CONTEXT.md「人工六自由度点动」对齐：平移 0.1/0.5/1/2/5/10 mm、
 // 旋转 0.1/0.5/1/2/5°，默认 0.5。
 export const GEARS = ["VERY_SLOW", "SLOW", "MEDIUM", "FAST", "VERY_FAST"];

@@ -10,7 +10,7 @@ set_pose / set_velocity / weld / unweld / contacts），返回仓库自有类型
 set_mocap 外部位姿驱动，不受动力学影响但其子体几何可推动/压迫其他刚体）；吸盘 =
 add_spring_slider 弹簧滑块子体（挂在法兰下，沿吸盘轴滑动，携带圆柱碰撞体，关节带
 线性弹簧刚度/阻尼与行程限位）。吸盘弹簧语义与旧解析模型（ADR 0018）的参数映射见
-`simulator/spring.py` 模块 docstring。
+`simulator/world/spring.py` 模块 docstring。
 
 纪律：纯 Python、无 I/O、无 asyncio，与 entities/world 同级（src/simulator/AGENTS.md）。
 
@@ -151,7 +151,7 @@ class PhysicsWorld:
         """添加静态台面地面。
 
         无限大平面，size 仅作渲染半宽/厚度；默认 pose 为 z=0 水平平面（法向 +Z），
-        即世界系台面（台面 z=0 口径与 world.py 的 TABLE_SURFACE_Z 一致）。
+        即世界系台面（台面 z=0 口径与 world/world.py 的 TABLE_SURFACE_Z 一致）。
         静态几何不可被移动/焊接，get_pose 对它抛 KeyError。
         """
         with self._lock:
@@ -311,7 +311,7 @@ class PhysicsWorld:
         - geom_*：几何相对子体的位置/姿态；圆柱柱轴 = 几何局部 +Z。
         - range_：slide 行程限位（qpos 最小值/最大值，硬限位带轻微软性过冲）。
         - stiffness/damping/springref：关节线性弹簧 F = −stiffness·(qpos − springref)
-          − damping·qvel（吸盘弹簧语义，见 spring.py 参数映射 docstring）。
+          − damping·qvel（吸盘弹簧语义，见 world/spring.py 参数映射 docstring）。
         - 压缩量（get_spring_compression）= max(0, springref − qpos)。
 
         parent 必须是已存在刚体（add_box / add_mocap），否则抛 KeyError。

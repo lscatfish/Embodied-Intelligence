@@ -52,11 +52,11 @@ BACKGROUND_BGR = (70, 70, 70)
 # 托盘板：暖灰（S≈42，低于全部色域 S 下限）
 TRAY_BOARD_BGR = (100, 110, 120)
 
-# 台面半边长（米）：工作台渲染范围与隐形围栏边界的单一来源，定义在 world.py
-# （renderer 依赖 world 而非反向，见 world.TABLE_HALF_EXTENT docstring）
-# 托盘板几何（半宽/厚度）单一数据源在实体定义 Plate（entities.py）；本模块不再
+# 台面半边长（米）：工作台渲染范围与隐形围栏边界的单一来源，定义在 world/world.py
+# （renderer 依赖 world 而非反向，见 world/world.py 的 TABLE_HALF_EXTENT docstring）
+# 托盘板几何（半宽/厚度）单一数据源在实体定义 Plate（world/entities.py）；本模块不再
 # 复制 TRAY_BOARD_HALF_X/HALF_Y/THICKNESS 常量（ADR 0019 决策 9，渲染层常量退役）。
-# 任务卡几何常量 CARD_HALF_X/Y、CARD_Z 已随实体下沉 entities.py（同一模式）。
+# 任务卡几何常量 CARD_HALF_X/Y、CARD_Z 已随实体下沉 world/entities.py（同一模式）。
 # 任务卡贴图分辨率（px），4:3 与卡几何一致
 CARD_TEXTURE_W = 240
 CARD_TEXTURE_H = 180
@@ -387,7 +387,7 @@ class PinholeRenderer(SceneRenderer):
     ) -> tuple[np.ndarray, np.ndarray]:
         """贴图源点 → 投影角点 warp，返回 bbox 区域的 BGR 像素与覆盖 mask。
 
-        法兰朝下时相机图 v 增 = 基系 -Y（camera.py 图像坐标约定），而 _yaw_quad 角点
+        法兰朝下时相机图 v 增 = 基系 -Y（render/camera.py 图像坐标约定），而 _yaw_quad 角点
         0/1 在基系 -Y 侧（图像下方）；src 顶点顺序须垂直翻转，让纹理顶部（数组第 0 行）
         映射到基系 +Y 侧角点（图像上方），否则贴图上下颠倒（issue #441）。
         src/uvs 为近裁剪裁剪后的角点（issue #499）：四角走精确单应；五角（裁掉

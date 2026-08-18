@@ -94,7 +94,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 # 任务卡图片媒体类型映射：扩展名（sniff_image_ext 唯一魔数源）→ MIME；未识别 → octet-stream
 _IMAGE_MEDIA_TYPES = {"png": "image/png", "jpeg": "image/jpeg"}
 
-# 机械臂点动轴/挡位常量（issue #457，端点校验用；与 robot_server ROTATE_REL 同口径）
+# 机械臂点动轴/挡位常量（issue #457，端点校验用；与 net/robot_server ROTATE_REL 同口径）
 JOG_TRANS_AXES = frozenset({"x", "y", "z"})
 JOG_ROT_AXES = frozenset({"rx", "ry", "rz"})
 GEAR_NAMES = frozenset(name for name, *_ in MOTION_PROFILES)
@@ -221,7 +221,7 @@ class _SceneLock:
 
 
 def _sniff_image_media_type(data: bytes) -> str:
-    """按魔数嗅探图片字节的媒体类型：魔数嗅探唯一实现在 layout_store.sniff_image_ext，
+    """按魔数嗅探图片字节的媒体类型：魔数嗅探唯一实现在 store/layout_store.sniff_image_ext，
     本函数只做扩展名 → MIME 映射（禁止第二份魔数表）。"""
     return _IMAGE_MEDIA_TYPES.get(sniff_image_ext(data), "application/octet-stream")
 
@@ -285,7 +285,7 @@ def create_panel_app(
     renderer.render_jpeg(world) 按当前法兰位姿出图。
 
     executor（issue #457）为运动执行器引用注入：机械臂控制端点（点动/直达）调
-    `executor.move_to`，与 TCP 通道（robot_server）共用同一运动语义/串行锁；
+    `executor.move_to`，与 TCP 通道（net/robot_server）共用同一运动语义/串行锁；
     缺省 None 时机械臂端点返 503（既有测试 `create_panel_app(world, renderer)`
     零改动；runner 显式注入同一实例，见 runner.py）。
 

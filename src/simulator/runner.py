@@ -103,7 +103,7 @@ async def run_sim(
             _log.warning("布局存档恢复失败（%s），回默认布局", exc)
     # 渲染器噪声同种子确定性推进：同种子整套仿真逐字节可复现
     renderer = PinholeRenderer(seed=seed)
-    # 运动执行器显式构造并注入 robot_server（issue #481：#457 面板机械臂按钮复用
+    # 运动执行器显式构造并注入 net/robot_server（issue #481：#457 面板机械臂按钮复用
     # 同一实例，保证 TCP 与面板共享同一运动语义/串行锁/STOP）；create_robot_server
     # 仍保留内部自建执行器的兼容路径（既有测试零改动）
     executor = MotionExecutor(world, time_scale)

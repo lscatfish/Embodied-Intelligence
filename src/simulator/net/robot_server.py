@@ -5,7 +5,7 @@
 RELEASE/LIGHT_ON/LIGHT_OFF/GETPOSE/GET_MOTION_PROFILES/STOP）。
 
 本服务是**薄 adapter**（issue #481）：运动语义（五档时长模型、slerp 插值、
-碰撞钳制、STOP、运动串行锁）全部住在 `motion_executor.MotionExecutor`——命令
+碰撞钳制、STOP、运动串行锁）全部住在 `motion/motion_executor.MotionExecutor`——命令
 解析后调 `executor.move_to`，把 `MotionOutcome` 映射回协议串；GRIP/RELEASE/
 LIGHT/GETPOSE 等非运动命令仍在本层处理（GRIP=开泵、RELEASE=关泵，走 SimWorld
 泵开关与持续判定语义，issue #508）。
@@ -203,7 +203,7 @@ class SimRobotTcpServer:
 
         completed/clamped → OK；stopped → ERROR,STOPPED；out_of_radius → ERROR,IK_FAIL。
         超限（穿透/力超 CollisionLimits）只写 sim 内部日志（双方实体/量值/仿真时间），
-        不进任何协议响应（措辞与迁移前 robot_server 一致）。
+        不进任何协议响应（措辞与迁移前 net/robot_server 一致）。
         """
         if outcome.status in ("completed", "clamped"):
             if outcome.status == "clamped" and outcome.collision is not None and outcome.collision.over_limit:
