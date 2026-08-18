@@ -63,7 +63,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | ------ | ------ | ------ |
 | `src/embodied_agent/` 顶层文件 | cli/config/health/net 等公共骨架 | [AGENTS.md](src/embodied_agent/AGENTS.md) |
 | `src/robot_protocol/` | 中立协议底座包：Agent 与 Simulator 共同依赖的线路协议原语（`RobotPose`、四元数/RPY/旋转矩阵姿态数学、`SpeedGear` 五挡速度表），纯值/纯数学/常量、无 I/O（ADR 0017） | — |
-| `src/simulator/` | 仿真世界模型与坐标骨架（顶层按领域子包组织：config/world/render/motion/net/store，issue #527；mujoco 3D 刚体物理引擎封装 `physics/` + 纯 Python 实体/渲染/服务端视图，ADR 0019，sim 分支基石；与 `embodied_agent` 并列的顶层包。仿真端按同一 TCP 协议自实现 robot/vision 服务端，与 `robot/client.py`/`vision/vm_client.py` 为**协议兼容而非代码复用**；协议原语经 `robot_protocol` 中立底座共享，生产代码不再 import `embodied_agent` 实现；独立启动入口 `embodied-sim`，对 `embodied_agent` 的功能性复用仅发生在 `tests_simulator/` 的 e2e/集成测试） | [AGENTS.md](src/simulator/AGENTS.md) |
+| `src/simulator/` | 仿真世界模型与坐标骨架（顶层按领域子包组织：config/world/render/motion/net/store，sim 分支；详见其 AGENTS.md） | [AGENTS.md](src/simulator/AGENTS.md) |
 | `agent/` | 薄状态机编排 + 任务对象（事件 → judge_intent → 任务对象 → 可取消 Task） | [agent/AGENTS.md](src/embodied_agent/agent/AGENTS.md) |
 | `robot/` | 机械臂 async TCP 客户端与抓放服务、位姿合成 | [robot/AGENTS.md](src/embodied_agent/robot/AGENTS.md) |
 | `vision/` | VM/OpenCV 双后端检测服务（基坐标绝对坐标输出） | [vision/AGENTS.md](src/embodied_agent/vision/AGENTS.md) |
@@ -87,6 +87,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 - **无现场网络**：比赛现场不提供网络，大模型可用本地或云端 API 但需自备网络
 - **更改提交**：禁止一次提交所有变更；agent功能的开发基于building开新分支完成，最后提交pr到building分支；simulator功能的开发基于sim开新分支完成，最后提交pr到sim分支；开启pr，如果通过有相关issue，请全部链接到pr；如果测试通过，开启pr时给关联issue加completed标签，issue不关闭，合入main时关闭
 - **测试纪律**：单测试目标 <5s；asyncio 服务端模拟避免无界 `reader.read()` + `wait_closed()`。改测试前先写最小复现验证业务代码，不要连续改测试。缺数据不加 `pytest.skip`，优先在环境创建环节补齐；脆性测试可修但不得降低断言敏感度
+- **开发**：agent的最新稳定代码在building分支中，simulator的最新稳定代码在sim分支中，开发请进入对应分支开启新分支
 
 ## 安全规则（严格执行）
 
