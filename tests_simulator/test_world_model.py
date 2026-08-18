@@ -9,15 +9,12 @@ from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
 from simulator import (
     BLOCK_EDGE,
     SUCTION_MAX_COMPRESSION,
-    SUCTION_MIN_SEAL_COMPRESSION,
     SUCTION_REST_LENGTH,
     TABLE_SURFACE_Z,
     TRAY_SLOT_HALF,
     WORK_RADIUS,
     BlockColor,
     BlockState,
-    EmptyGripperError,
-    GripperBusyError,
     WorkRadiusExceededError,
     default_world,
 )
@@ -101,25 +98,6 @@ def test_spring_no_contact_when_flange_high() -> None:
     assert tip[2] == pytest.approx(0.5 - SUCTION_REST_LENGTH, abs=1e-3)
     compression = _engine_compression(world)
     assert compression == pytest.approx(0.0, abs=1e-3)
-    assert not world.toolhead.spring.is_sealed(compression)
-
-
-def test_spring_min_seal_boundary() -> None:
-    """压缩量达到最小密封量 0.01 → 密封；法兰抬高跌破阈值 → 不密封（引擎读）。
-
-    台面 z=0，压缩量 ≈ (0.05 − flange_z) + 软接触 ~0.1mm 沉陷（solref 妥协）；
-    阈值两侧取 1.5mm 余量避开接触软性，验证密封判定的过渡行为。
-    """
-    world = default_world(seed=1)
-    _descend_to(world, 0.0, 0.0, SUCTION_REST_LENGTH - SUCTION_MIN_SEAL_COMPRESSION - 0.0015)
-    compression = _engine_compression(world)
-    assert compression > SUCTION_MIN_SEAL_COMPRESSION
-    assert world.toolhead.spring.is_sealed(compression)
-    # 法兰抬高 3mm：压缩量跌破最小密封量 → 不密封
-    _descend_to(world, 0.0, 0.0, SUCTION_REST_LENGTH - SUCTION_MIN_SEAL_COMPRESSION + 0.0015)
-    compression_above = _engine_compression(world)
-    assert compression_above < SUCTION_MIN_SEAL_COMPRESSION
-    assert not world.toolhead.spring.is_sealed(compression_above)
 
 
 def test_spring_max_compression_boundary() -> None:
@@ -289,21 +267,56 @@ def test_grip_miss_out_of_radius() -> None:
     assert world.toolhead.holding is None
 
 
-def test_grip_miss_insufficient_compression() -> None:
+def test_grip_light_contact_attaches() -> None:
+    """轻接触吸附（issue #508 新语义判别用例）：接触即吸，不再要求压缩量 ≥ 0.01（密封门槛退役）。
+
+    悬高 0.5m 开泵：投影圆不在任何方块内 → grip 返回 None 但 pump_on 为 True（泵开着
+    未吸到不报错）；垂直下探到法兰 z=0.085（压缩量 ≈0.005 < 旧阈值 0.01，但吸嘴尖已
+    与方块顶面接触），step 后持续判定自动吸附——判定只由「引擎接触 + 投影圆包含」决定。
+    """
     world = default_world(seed=1)
     block = world.blocks[0]
     bx, by = _block_base_xy(world, block)
-    # 法兰悬在 0.5m：弹簧无压缩，密封不足 → 未吸到（正常业务结果，不报错）
+    # 悬高 0.5m：泵开但无接触 → 未吸到（正常业务结果，不报错）
     world.move_flange(_down_pose(bx, by, 0.5))
     assert world.grip() is None
-    assert block.state is BlockState.ON_TABLE
+    assert world.toolhead.pump_on is True
+    assert world.toolhead.holding is None
+    # 下探到压缩量 ≈0.005（< 0.01，旧密封门槛不再需要）但吸嘴尖与方块顶面接触中
+    world.move_flange(_down_pose(bx, by, 0.085))
+    world.step(50)
+    assert world.toolhead.holding is block
+    assert block.state is BlockState.GRIPPED
 
 
-def test_grip_twice_raises() -> None:
+def test_pump_on_auto_attach_on_descend() -> None:
+    """先开泵再下探：悬停开泵（grip 返回 None）→ 垂直下探到 GRIP_Z → 持续判定自动吸附。
+
+    泵开期间在物理步进收敛点持续判定（issue #508 US 2）：吸嘴尖接触方块顶面且投影圆
+    完全落入顶面即吸附，不需要掐按按钮的时机。
+    """
     world = default_world(seed=1)
-    _grip_block(world, world.blocks[0])
-    with pytest.raises(GripperBusyError):
-        world.grip()
+    block = world.blocks[0]
+    bx, by = _block_base_xy(world, block)
+    world.move_flange(_down_pose(bx, by, 0.2))  # 悬停
+    assert world.grip() is None  # 泵开但未接触
+    assert world.toolhead.pump_on is True
+    world.move_flange(_down_pose(bx, by, GRIP_Z))  # 垂直下探（运动沉降子步中持续判定）
+    assert world.toolhead.holding is block
+    assert block.state is BlockState.GRIPPED
+
+
+def test_grip_twice_idempotent() -> None:
+    """已持有再开泵：幂等无异常、holding 不变（泵开关模型，不再抛 GripperBusyError）。
+
+    grip() 返回 `self.toolhead.holding`（当前持有契约）——已持有时第二次开泵返回同一方块。
+    """
+    world = default_world(seed=1)
+    block = world.blocks[0]
+    _grip_block(world, block)
+    assert world.grip() is block
+    assert world.toolhead.holding is block
+    assert world.toolhead.pump_on is True
 
 
 # ---------- 放下与落槽判定 ----------
@@ -357,10 +370,66 @@ def test_release_outside_tray() -> None:
     assert block.state is BlockState.ON_TABLE
 
 
-def test_release_without_holding_raises() -> None:
+def test_release_empty_idempotent() -> None:
+    """空泵关泵（RELEASE）：返回 None、无异常、pump_on 为 False（不再抛 EmptyGripperError）。"""
     world = default_world(seed=1)
-    with pytest.raises(EmptyGripperError):
-        world.release()
+    assert world.release() is None
+    assert world.toolhead.pump_on is False
+
+
+def test_release_turns_pump_off() -> None:
+    """持有中关泵：解焊沉降落定，holding=None、pump_on=False（issue #508 US 4）。"""
+    world = default_world(seed=1)
+    block = world.blocks[0]
+    _grip_block(world, block)
+    assert world.toolhead.pump_on is True
+    result = world.release()
+    assert result is not None
+    assert world.toolhead.holding is None
+    assert world.toolhead.pump_on is False
+    assert block.state is BlockState.ON_TABLE
+
+
+def test_release_under_pressure_does_not_slide() -> None:
+    """关泵受压不滑走（spec 测试决策 5 防回归）：关泵后吸盘仍下压（弹簧有压缩）时，
+    方块只脱附不横移——XY 位移在摩擦容差内（摩擦由引擎结算，本 issue 该点零改动，
+    用例固化语义防回归；issue #508 US5）。"""
+    world = default_world(seed=1)
+    block = world.blocks[0]
+    lx, ly = block.x, block.y  # 抓取前方块中心（工作台局部系）
+    _grip_block(world, block)  # 法兰停在 GRIP_Z=0.07，弹簧压缩 ≈0.02
+    assert world.toolhead.holding is block
+    # 不抬升法兰直接关泵：方块脱附落回，但吸嘴尖仍压在方块顶面（弹簧压缩保持，
+    # 方块被夹在吸盘与台面之间）——摩擦由引擎结算，方块不应被侧向推滑
+    result = world.release()
+    assert result is not None
+    assert world.toolhead.holding is None
+    assert result.x == pytest.approx(lx, abs=5e-3)
+    assert result.y == pytest.approx(ly, abs=5e-3)
+    assert block.state is BlockState.ON_TABLE
+
+
+def test_reset_turns_pump_off() -> None:
+    """reset：泵回关闭、无持有的干净状态（issue #508 US 13）。"""
+    world = default_world(seed=1)
+    block = world.blocks[0]
+    bx, by = _block_base_xy(world, block)
+    world.move_flange(_down_pose(bx, by, 0.2))
+    world.grip()  # 泵开（悬高未吸到）
+    assert world.toolhead.pump_on is True
+    world.reset_to_default()
+    assert world.toolhead.pump_on is False
+    assert world.toolhead.holding is None
+
+
+def test_randomize_turns_pump_off() -> None:
+    """randomize：整体重摆 = 泵关（不会摆完立刻又吸上，issue #508 US 14）。"""
+    world = default_world(seed=1)
+    world.grip()  # 泵开（默认悬停位，未接触）
+    assert world.toolhead.pump_on is True
+    world.randomize_layout(7)
+    assert world.toolhead.pump_on is False
+    assert world.toolhead.holding is None
 
 
 # ---------- 被吸方块参与碰撞（issue #444 票 05：weld 约束 + 引擎碰撞物理） ----------
@@ -558,14 +627,18 @@ def test_panel_view_structure_and_engine_truth() -> None:
 
     视图是 sim 内部通道（与对外 snapshot 并行，对外字段一字不改）：载荷字段齐全；
     方块 pose3d 与引擎位姿（world.block_pose）逐字段一致——预期值经 SimWorld 公开
-    行为/引擎读数获得，禁止复刻生产数学；toolhead 段与对外 snapshot 原样一致。
+    行为/引擎读数获得，禁止复刻生产数学；toolhead 段 = 对外 snapshot 段 + pump_on
+    （issue #508：pump_on 只进内部通道，对外字段冻结）。
     """
     world = default_world(seed=1)
     view = world.panel_view()
     snap = world.snapshot()
     assert set(view) == {"base_origin", "workbench", "toolhead", "blocks", "tray", "task_cards", "geometry"}
     assert view["workbench"] == snap["workbench"]
-    assert view["toolhead"] == snap["toolhead"]
+    # toolhead：对外 snapshot 段 + pump_on（仅内部通道，issue #508）
+    assert view["toolhead"]["pump_on"] is False
+    assert {k: v for k, v in view["toolhead"].items() if k != "pump_on"} == snap["toolhead"]
+    assert set(view["toolhead"]) == set(snap["toolhead"]) | {"pump_on"}
     assert len(view["blocks"]) == len(world.blocks) == 6
     for block, item in zip(world.blocks, view["blocks"]):
         assert set(item) == {"color", "x", "y", "yaw", "state", "pose3d"}

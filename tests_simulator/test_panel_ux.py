@@ -64,19 +64,22 @@ def test_grip_endpoint_success_and_holding(rig) -> None:
     data = response.json()
     assert data["ok"] is True
     assert data["holding"] == "red"
+    assert data["pump_on"] is True
     assert world.toolhead.holding is block
     assert block.state is BlockState.GRIPPED
 
 
 def test_grip_endpoint_miss_not_ok(rig) -> None:
-    """法兰悬高（无压缩）：未吸到——ok:false 表达密封判定失败（正常业务结果）。"""
+    """法兰悬高（泵开未接触）：开泵 ok 恒 True（开关动作不会失败）、holding 为 None、
+    pump_on 为 True——泵开着未吸到不报错（issue #508 US 3）。"""
     world, client = rig
     world.move_flange(_down_pose(0.0, 0.0, 0.5))
     response = client.post("/api/panel/grip")
     assert response.status_code == 200
     data = response.json()
-    assert data["ok"] is False
+    assert data["ok"] is True
     assert data["holding"] is None
+    assert data["pump_on"] is True
     assert world.toolhead.holding is None
 
 
@@ -91,31 +94,56 @@ def test_release_endpoint_after_grip(rig) -> None:
     data = response.json()
     assert data["ok"] is True
     assert data["holding"] is None
+    assert data["pump_on"] is False
     assert world.toolhead.holding is None
     assert block.state is BlockState.ON_TABLE
 
 
-def test_grip_endpoint_twice_rejected(rig) -> None:
-    """重复吸取（已持有）：ok:false + 原因（GripperBusyError 透出）。"""
+def test_grip_endpoint_twice_idempotent(rig) -> None:
+    """已持有再开泵：幂等两次 ok 恒 True、holding 不变（泵开关模型无 GripperBusyError 报错）。
+
+    grip() 返回当前持有（spec 决策 8「holding 为当前持有色」）——第二次响应 holding
+    仍为持有色，不会误判为「未持有」。
+    """
     world, client = rig
     block = next(b for b in world.blocks if b.color is BlockColor.RED)
     bx, by = world.table_to_base(block.x, block.y)
     _descend_to(world, bx, by, GRIP_Z)
-    assert client.post("/api/panel/grip").json()["ok"] is True
-    response = client.post("/api/panel/grip")
-    data = response.json()
-    assert data["ok"] is False
-    assert "持有" in data["reason"]
+    first = client.post("/api/panel/grip").json()
+    assert first["ok"] is True and first["holding"] == "red"
+    second = client.post("/api/panel/grip").json()
+    assert second["ok"] is True
+    assert second["holding"] == "red"
+    assert world.toolhead.holding is block
+    assert block.state is BlockState.GRIPPED
 
 
-def test_release_endpoint_empty_gripper_rejected(rig) -> None:
-    """空吸盘释放：ok:false + 原因（面板交互需要明确反馈，与 TCP 幂等语义不冲突）。"""
+def test_release_endpoint_empty_gripper_idempotent(rig) -> None:
+    """空泵释放：幂等 ok 恒 True、pump_on 为 False（泵开关模型无 EmptyGripperError 报错）。"""
     _world, client = rig
     response = client.post("/api/panel/release")
     assert response.status_code == 200
     data = response.json()
-    assert data["ok"] is False
-    assert "reason" in data
+    assert data["ok"] is True
+    assert data["holding"] is None
+    assert data["pump_on"] is False
+
+
+def test_panel_view_toolhead_pump_on_toggles(rig) -> None:
+    """panel_view 的 toolhead 段含 pump_on 且随开关翻转；对外 snapshot 不含 pump_on（协议冻结）。"""
+    world, client = rig
+    view = client.get("/api/panel/view").json()
+    assert "pump_on" in view["toolhead"]
+    assert view["toolhead"]["pump_on"] is False
+    snap = client.get("/api/snapshot").json()
+    assert "pump_on" not in snap["toolhead"]
+    # 开泵后：panel_view 翻转，snapshot 字段集不变
+    world.move_flange(_down_pose(0.0, 0.0, 0.5))
+    client.post("/api/panel/grip")
+    view2 = client.get("/api/panel/view").json()
+    assert view2["toolhead"]["pump_on"] is True
+    snap2 = client.get("/api/snapshot").json()
+    assert "pump_on" not in snap2["toolhead"]
 
 
 def test_scene_lock_does_not_block_grip(rig) -> None:

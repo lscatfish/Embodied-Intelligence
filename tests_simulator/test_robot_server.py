@@ -25,7 +25,6 @@ from robot_protocol.pose import RobotPose
 from robot_protocol.speed import SpeedGear
 from simulator import (
     SUCTION_MAX_COMPRESSION,
-    SUCTION_MIN_SEAL_COMPRESSION,
     BlockColor,
     BlockState,
     default_world,
@@ -237,10 +236,11 @@ async def test_descend_onto_block_top_is_exempt_and_grip_ok(rig):
     # 未提前截停：法兰精确到位（钳制若误伤会回退到 hover 高度）
     pose = await client.get_pose()
     assert pose.z == pytest.approx(_GRIP_Z, abs=1e-9)
-    # 吸嘴尖被方块顶面顶住：引擎弹簧压缩量 ≈0.02（行程内，密封量之上）
+    # 吸嘴尖被方块顶面顶住：引擎弹簧压缩量 ≈0.02（行程内由弹簧吸收；压缩量不再是
+    # 吸附门槛，判据改接触口径——issue #508）
     compression = world.physics.get_spring_compression(SUCTION_BODY)
     assert compression == pytest.approx(0.02, abs=3e-3)
-    assert SUCTION_MIN_SEAL_COMPRESSION <= compression < SUCTION_MAX_COMPRESSION
+    assert compression < SUCTION_MAX_COMPRESSION
     assert await client.grip()
     assert world.toolhead.holding is red
 

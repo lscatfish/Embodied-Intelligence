@@ -171,6 +171,8 @@ class ToolHead:
     - holding：当前吸附的方块引用，未持有为 None。
     - light_on：腕部光源状态（robot_server 的 LIGHT_ON/LIGHT_OFF 写这里，
       供快照/面板读取）。
+    - pump_on：泵开关状态（GRIP/RELEASE 写，issue #508）。吸取成功只由判定
+      （引擎接触 + 投影圆包含）决定，与开关时机无关。
     """
 
     flange: RobotPose = field(default_factory=RobotPose)
@@ -182,6 +184,7 @@ class ToolHead:
     spring: SuctionSpring = field(default_factory=SuctionSpring)
     holding: Block | None = None
     light_on: bool = False
+    pump_on: bool = False
 
 
 @dataclass(frozen=True)

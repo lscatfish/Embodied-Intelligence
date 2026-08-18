@@ -255,9 +255,9 @@ const cameraBox = new THREE.Mesh(
 toolheadGroup.add(cameraBox);
 baseGroup.add(toolheadGroup);
 
-// ---------- 吸盘工作音（issue #503）：WebAudio 程序合成真空泵抽气声 ----------
+// ---------- 吸盘工作音（issue #503/#508）：WebAudio 程序合成真空泵抽气声 ----------
 // 零素材文件：白噪声 → 带通滤波（泵腔气流"嘶"声）→ 低频振荡调制增益（"噜噜"抽气
-// 节奏），听感像小型真空泵连续运转；音量克制（主增益 0.05）。以面板视图 holding 为
+// 节奏），听感像小型真空泵连续运转；音量克制（主增益 0.05）。以面板视图 pump_on 为
 // 唯一真源（panel_logic.shouldRunSuctionPump 纯判定）：TCP 协议侧抓放经视图轮询
 // 同样触发/停止声音。
 const PumpAudio = {
@@ -320,9 +320,9 @@ const PumpAudio = {
   },
 };
 
-// holding → 播停接线（判定纯逻辑在 panel_logic.shouldRunSuctionPump，本函数只调启停）
+// pump_on → 播停接线（判定纯逻辑在 panel_logic.shouldRunSuctionPump，本函数只调启停）
 function applyPumpSound(view) {
-  if (shouldRunSuctionPump(view?.toolhead?.holding)) PumpAudio.start();
+  if (shouldRunSuctionPump(view?.toolhead?.pump_on)) PumpAudio.start();
   else PumpAudio.stop();
 }
 
@@ -409,6 +409,7 @@ function applyView(view) {
     `法兰 x=${flange.x.toFixed(3)} y=${flange.y.toFixed(3)} z=${flange.z.toFixed(3)}\n` +
     `RPY = ${rx}° / ${ry}° / ${rz}°\n` +
     `吸盘持有: ${view.toolhead.holding ?? "无"}\n` +
+    `泵: ${view.toolhead.pump_on ? "开" : "关"}\n` +
     `灯光: ${view.toolhead.light_on ? "开" : "关"}\n` +
     `工作台: (${wb.x.toFixed(3)}, ${wb.y.toFixed(3)}) yaw=${((wb.yaw * 180) / Math.PI).toFixed(1)}° ` +
     `${wb.locked ? "已锁定" : "已解锁"}\n` +
@@ -422,8 +423,10 @@ function applyView(view) {
   if (document.activeElement !== sceneLockToggle) sceneLockToggle.checked = !!view.scene_locked;
   container.classList.toggle("scene-locked", !!view.scene_locked);
 
-  // 吸盘工作音播停（issue #503）：以视图 holding 为唯一真源（TCP 抓放同样触发）
+  // 吸盘工作音播停（issue #508）：以视图 pump_on 泵态为唯一真源（TCP 开关同样触发）
   applyPumpSound(view);
+  // 吸取按钮随泵态变色（issue #508）：开=绿（.pump-on）、关=默认蓝
+  document.getElementById("gripBtn").classList.toggle("pump-on", !!view.toolhead.pump_on);
   // 场景锁变化会改变选中操作按钮可用性（selectionActions，纯逻辑）
   updateSelectionPanel();
 }
@@ -746,11 +749,11 @@ document.getElementById("sceneLockToggle").addEventListener("change", async (eve
   await postView("/api/scene/lock", { locked: event.target.checked });
 });
 
-// ---------- 吸盘按钮 + 姿态人工干预（issue #503） ----------
+// ---------- 吸盘按钮 + 姿态人工干预（issue #503/#508） ----------
 // 返回体为 {ok, reason?, ...} 结构化载荷（非视图载荷）：成功 → 拉最新视图（状态栏
-// 吸盘持有文本 / 工作音由视图 holding 驱动）；失败 → 面板提示原因。吸盘按钮是机械臂
-// 操作，不受场景锁约束（锁场景不锁臂，与后端语义一致）；扶正/yaw 与拖拽同受场景锁
-// 约束（按钮禁用由 selectionActions 管，服务端另有 ok:false 兜底）。
+// 吸盘持有文本 / 泵工作音与按钮变色由视图 pump_on 泵态驱动）；失败 → 面板提示原因。
+// 吸盘按钮是机械臂操作，不受场景锁约束（锁场景不锁臂，与后端语义一致）；扶正/yaw
+// 与拖拽同受场景锁约束（按钮禁用由 selectionActions 管，服务端另有 ok:false 兜底）。
 
 function panelMsg(text) {
   document.getElementById("panelMsg").textContent = text ?? "";
@@ -760,8 +763,9 @@ async function postPanelAction(url, body = {}) {
   try {
     const resp = await postJson(url, body);
     if (!resp.ok) {
-      // 服务端未吸到/被拒等业务结果可能不带 reason（如 grip 未吸到 = 正常业务结果），
-      // 带 reason 的（持有中/场景锁定/未知目标）原样展示
+      // 服务端业务拒绝返回 ok:false + reason。issue #508 后 grip/release 是泵开关
+      // （全幂等恒 ok），本分支只对 right_*/rotate_yaw 的持有中/场景锁定/未知目标
+      // 等拒绝生效；reason 原样展示
       panelMsg(resp.reason ?? "操作未成功");
       return;
     }

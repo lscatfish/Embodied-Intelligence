@@ -33,8 +33,6 @@ from simulator.entities import (
     Workbench,
 )
 from simulator.errors import (
-    EmptyGripperError,
-    GripperBusyError,
     SimulatorError,
     SpringOverCompressionError,
     WorkRadiusExceededError,
@@ -60,7 +58,6 @@ from simulator.runner import SimEndpoints, run_sim
 from simulator.spring import (
     FLANGE_DOWN_QUATERNION,
     SUCTION_MAX_COMPRESSION,
-    SUCTION_MIN_SEAL_COMPRESSION,
     SUCTION_REST_LENGTH,
     SUCTION_TIP_DIAMETER,
     SUCTION_TIP_RADIUS,
@@ -98,7 +95,6 @@ __all__ = [
     "PLATE_THICKNESS",
     "SLOT_COLORS",
     "SUCTION_MAX_COMPRESSION",
-    "SUCTION_MIN_SEAL_COMPRESSION",
     "SUCTION_REST_LENGTH",
     "SUCTION_TIP_DIAMETER",
     "SUCTION_TIP_RADIUS",
@@ -110,8 +106,6 @@ __all__ = [
     "BlockColor",
     "BlockState",
     "CameraView",
-    "EmptyGripperError",
-    "GripperBusyError",
     "PinholeRenderer",
     "Plate",
     "ReleaseResult",

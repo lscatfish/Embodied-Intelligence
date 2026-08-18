@@ -2,7 +2,7 @@
 
 issue #444 票 04（ADR 0019 决策 7）：吸盘弹簧引擎化——旧的位姿感知解析接触数学
 （SuctionSpring.contact 沿轴解算压缩量）已退役，仓库不留第二份弹簧数学。本模块只
-保留：弹簧/吸盘的命名常量、吸盘安装几何派生（供引擎建模与快照展示）、密封阈值判定。
+保留：弹簧/吸盘的命名常量与吸盘安装几何派生（供引擎建模与快照展示）。
 
 **参数映射（旧解析模型 → 引擎 physics.add_spring_slider）**：
 
@@ -10,9 +10,12 @@ issue #444 票 04（ADR 0019 决策 7）：吸盘弹簧引擎化——旧的位�
 | --- | --- |
 | rest_length = 0.06 | 弹簧滑块 qpos=0 参考位姿：吸嘴尖 = 安装点 + 轴·rest_length（`simulator/physics/world.py`） |
 | max_compression = 0.08 | slide 关节行程限位 range_=[−0.08, 0]（qpos 负向 = 压缩；超限为带轻微软性过冲的硬限位，不再抛 SpringOverCompressionError） |
-| min_seal = 0.01 | 密封判定阈值：grip 读取引擎压缩量（`PhysicsWorld.get_spring_compression`）≥ 0.01 |
 | （新增）stiffness = 100 N/m | 关节线性弹簧刚度：下压力 = stiffness·压缩量（单调递增） |
 | （新增）damping = 1.5 N·s/m | 关节阻尼（近临界阻尼防振铃） |
+
+> 注（issue #508）：旧解析模型的 min_seal 密封门槛（压缩量 ≥ 0.01m 才吸附）已退役——
+> 吸附判定改为「引擎接触 + 投影圆包含」（见 world.py 泵开关模型），压缩量不再是门槛；
+> get_spring_compression 读数保留，供展示/渲染口径使用。
 
 **安装几何（ADR 0018，仍由本模块派生）**：安装点 = 法兰中心沿法兰局部 +Z 下垂
 mount_drop；吸盘轴 = 局部 +Z 经小倾角 (tilt_sx, tilt_sy)（RPY Z-Y-X 序、yaw=0 的旋转
@@ -30,8 +33,6 @@ from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
 SUCTION_REST_LENGTH = 0.06
 # 弹簧最大压缩量（米）：引擎 slide 关节行程限位 range_=[−0.08, 0]
 SUCTION_MAX_COMPRESSION = 0.08
-# 吸取密封所需的最小压缩量（米）：grip 读引擎压缩量 ≥ 本值才绑定
-SUCTION_MIN_SEAL_COMPRESSION = 0.01
 # 法兰朝下工作姿态四元数 (qw, qx, qy, qz)，见 docs/design/coordinate-system.md §1
 FLANGE_DOWN_QUATERNION = (0.0, 1.0, 0.0, 0.0)
 # 吸嘴唇边直径（米）：9mm 实物口径（ADR 0018）；吸附判定用投影圆半径
@@ -52,13 +53,12 @@ class SuctionSpring:
     """吸盘弹簧参数 + 安装几何（ADR 0018，值类型）。
 
     接触解算（压缩量随表面高度解算）已由引擎弹簧滑块接管（issue #444 票 04），
-    本类型只承载参数与安装几何派生：轴/安装点/无压缩尖（供引擎建模与快照展示），
-    以及密封阈值判定。
+    本类型只承载参数与安装几何派生：轴/安装点/无压缩尖（供引擎建模与快照展示）。
+    密封判定已退役（issue #508）：吸附只看「引擎接触 + 投影圆包含」，无压缩量门槛。
     """
 
     rest_length: float = SUCTION_REST_LENGTH
     max_compression: float = SUCTION_MAX_COMPRESSION
-    min_seal_compression: float = SUCTION_MIN_SEAL_COMPRESSION
     mount_drop: float = 0.0
     tilt_sx: float = 0.0
     tilt_sy: float = 0.0
@@ -97,7 +97,3 @@ class SuctionSpring:
     def axis_base(self, flange: RobotPose) -> tuple[float, float, float]:
         """吸盘轴单位向量（基坐标系）。"""
         return rotate_vector((flange.qw, flange.qx, flange.qy, flange.qz), self._axis_local)
-
-    def is_sealed(self, compression: float) -> bool:
-        """压缩量是否达到吸取密封所需的最小值（min_seal=0.01，引擎压缩量口径）。"""
-        return compression >= self.min_seal_compression

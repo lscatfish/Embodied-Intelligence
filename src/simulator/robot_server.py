@@ -7,7 +7,8 @@ RELEASE/LIGHT_ON/LIGHT_OFF/GETPOSE/GET_MOTION_PROFILES/STOP）。
 本服务是**薄 adapter**（issue #481）：运动语义（五档时长模型、slerp 插值、
 碰撞钳制、STOP、运动串行锁）全部住在 `motion_executor.MotionExecutor`——命令
 解析后调 `executor.move_to`，把 `MotionOutcome` 映射回协议串；GRIP/RELEASE/
-LIGHT/GETPOSE 等非运动命令仍在本层处理（走 SimWorld 的几何判定与弹簧语义）。
+LIGHT/GETPOSE 等非运动命令仍在本层处理（GRIP=开泵、RELEASE=关泵，走 SimWorld
+泵开关与持续判定语义，issue #508）。
 
 关键语义（协议行为与迁移前完全一致）：
 
@@ -22,8 +23,9 @@ LIGHT/GETPOSE 等非运动命令仍在本层处理（走 SimWorld 的几何判�
   （双方实体/量值/仿真时间），不进任何协议响应。
 - STOP：取消在途运动——在途 move 回 ERROR,STOPPED，STOP 自身回 OK；运动外
   STOP 幂等回 OK。
-- 幂等（真机盲发语义）：GRIP 已持有回 OK；GRIP 未吸到回 OK（吸没吸到由视觉
-  复测暴露）；RELEASE 空吸盘回 OK（RobotClient.release() 双发兜底，第二次必须 OK）。
+- 幂等（真机盲发语义，issue #508 泵开关模型）：GRIP = 开泵（泵开期间持续判定
+  自动吸附）、RELEASE = 关泵（持有则放下）——两者均幂等恒回 OK；吸没吸到由
+  视觉复测/快照 holding 暴露（RobotClient.release() 双发兜底，第二次必须 OK）。
 - MOVEJ/MOVEL 在仿真中不区分关节/直线轨迹（轨迹本身是仿真量），统一走同一
   插值通道；差异只在真机轨迹形状，对协议与时长语义无影响。
 
@@ -38,12 +40,7 @@ import logging
 
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from robot_protocol.speed import normalize_speed_gear
-from simulator.errors import (
-    EmptyGripperError,
-    GripperBusyError,
-    SpringOverCompressionError,
-    WorkRadiusExceededError,
-)
+from simulator.errors import SpringOverCompressionError, WorkRadiusExceededError
 from simulator.motion_executor import (
     DEFAULT_STEP_HZ,
     MOTION_PROFILES,
@@ -287,19 +284,15 @@ class SimRobotTcpServer:
     # ---------- I/O ----------
 
     def _grip(self) -> str:
-        """吸取：幂等回 OK。未吸到（None）也是 OK——真机盲发语义，吸没吸到由视觉复测暴露。"""
-        try:
-            self._world.grip()
-        except GripperBusyError:
-            pass  # 已持有再吸：幂等 OK
+        """GRIP = 开泵（issue #508）：幂等恒回 OK——泵开期间持续判定自动吸附，
+        吸没吸到由视觉复测/快照 holding 暴露，不再抛 GripperBusyError。"""
+        self._world.grip()
         return "OK"
 
     def _release(self) -> str:
-        """释放：幂等回 OK（RobotClient.release() 双发兜底，空吸盘的第二次必须 OK）。"""
-        try:
-            self._world.release()
-        except EmptyGripperError:
-            pass  # 空吸盘释放：幂等 OK
+        """RELEASE = 关泵（issue #508）：持有则解焊沉降落定，未持有只关泵——幂等
+        恒回 OK（RobotClient.release() 双发兜底，空吸盘第二次必须 OK）。"""
+        self._world.release()
         return "OK"
 
 

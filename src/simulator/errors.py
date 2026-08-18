@@ -23,9 +23,5 @@ class WorkRadiusExceededError(SimulatorError):
     """法兰目标位姿超出机械臂工作半径。"""
 
 
-class EmptyGripperError(SimulatorError):
-    """吸盘未持有方块时执行放下。"""
-
-
-class GripperBusyError(SimulatorError):
-    """吸盘已持有方块时重复吸取。"""
+# GripperBusyError / EmptyGripperError 已随泵开关模型退役（issue #508）：GRIP=开泵、
+# RELEASE=关泵全部幂等、无异常，吸取成功只由判定（引擎接触 + 投影圆包含）决定。

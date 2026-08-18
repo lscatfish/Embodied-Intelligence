@@ -3,8 +3,8 @@
 // 覆盖 panel_logic.js 的 issue #503 新增纯逻辑：拖拽钳制前端镜像（clampToFence /
 // dragHalfSize / clampDragPreview，与服务端 SimWorld.clamp_point_to_fence 同语义）、
 // 点选对象按钮可用性矩阵（selectionActions）、rotate_yaw 载荷组装（rotateYawRequest）、
-// 吸盘工作音播停判定（shouldRunSuctionPump，以持有状态为唯一真源）。后端端点行为由
-// tests_simulator/test_panel_ux.py（pytest）覆盖。
+// 吸盘工作音播停判定（shouldRunSuctionPump，issue #508 起以泵态为唯一真源）。后端端点
+// 行为由 tests_simulator/test_panel_ux.py（pytest）覆盖。
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -130,10 +130,11 @@ test("rotateYawRequest：未知点选对象类型抛错（不静默产出非法 
   assert.throws(() => rotateYawRequest({ kind: "workbench" }, 5));
 });
 
-// ---------- 吸盘工作音播停判定（issue #503） ----------
+// ---------- 吸盘工作音播停判定（issue #503/#508） ----------
 
-test("shouldRunSuctionPump：持有状态为唯一真源——holding 非空开播、为空停播", () => {
-  assert.equal(shouldRunSuctionPump("red"), true);
-  assert.equal(shouldRunSuctionPump(null), false);
+test("shouldRunSuctionPump：泵态为唯一真源——泵开即响、泵关即停，与是否已持有无关", () => {
+  // 判定只看泵态（pumpOn），与 holding 无关：泵开着即使未持有也抽气
+  assert.equal(shouldRunSuctionPump(true), true);
+  assert.equal(shouldRunSuctionPump(false), false);
   assert.equal(shouldRunSuctionPump(undefined), false);
 });
