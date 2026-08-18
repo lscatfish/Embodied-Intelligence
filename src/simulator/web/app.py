@@ -23,6 +23,14 @@ fetch，服务端是普通路由，无连接生命周期/断线重连语义要�
 - POST /api/workbench/lock           {locked: bool}
 - POST /api/scene/lock               {locked: bool} 场景锁（会话态内存，重启回默认不锁）
 - GET  /api/scene/lock               场景锁状态 {"locked": bool}
+- POST /api/panel/grip               吸取：直接调 SimWorld.grip()（与 TCP GRIP 同一实现）
+                                     返回 {ok, holding, ...}；ok 表达密封判定是否成功
+- POST /api/panel/release            释放：直接调 SimWorld.release()（与 TCP 同一实现）
+                                     返回 {ok, holding, ...}
+- POST /api/panel/right_block        {color} 扶正单块（保持 XY、彩色面朝上）
+- POST /api/panel/right_all_blocks   全部扶正（持有任一方法块整体拒绝）
+- POST /api/panel/rotate_yaw         {target, delta_deg} 对象 yaw 步进（绕世界 Z 轴，
+                                     ±5/±45°）：block:<color> / tray / card:<slot>
 - POST /api/arm/jog                  {axis, dir, step, gear} 点动（机械臂控制，场景锁不受限）
 - POST /api/arm/goto                 {x, y, z, rx, ry, rz} 目标位姿直达（固定 FAST 挡）
 - GET  /api/toolhead/mount           当前工具头安装参数（camera/suction 两节，滑块回显源）
@@ -34,6 +42,12 @@ fetch，服务端是普通路由，无连接生命周期/断线重连语义要�
 - GET  /api/cards/{slot}/image       返回任务卡图片字节（无图 404，前端画占位卡）
 - POST /api/randomize                {seed?: int} 调 world.randomize_layout
 - POST /api/reset                    就地重置为默认布局（SimWorld.reset_to_default 走重物化），不替换世界对象
+
+**拖拽钳制（issue #503）**：方块/托盘/任务卡的拖拽落点一律钳到隐形围栏内（对象整体
+留在围栏内，工作台局部系轴对齐正方形钳制，见 SimWorld.clamp_point_to_fence）；工作台
+自身拖拽不钳制（围栏随之移动）。**姿态人工干预错误语义**：grip/release/right_*/rotate_yaw
+被拒绝（持有中/场景锁定/未知目标/非法档位）返回 ok:false + 原因字符串（HTTP 200，
+前端按 ok 分流），不抛 500。
 
 **裁判 POST 返回体统一切为面板视图载荷（SimWorld.panel_view() + app 层附加场景锁）**：
 这些端点的唯一消费者就是本 Web 前端，属 sim 内部通道（ADR 0019 预留「内部信息走
@@ -57,11 +71,11 @@ from pydantic import BaseModel, Field
 
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from simulator.entities import BlockColor, BlockState, TaskCard
-from simulator.errors import SimulatorError
+from simulator.errors import EmptyGripperError, GripperBusyError, SimulatorError
 from simulator.motion_executor import MOTION_PROFILES, MotionExecutor
 from simulator.mount import ToolheadMount, load_toolhead_mount, save_toolhead_mount
-from simulator.renderer import SceneRenderer
-from simulator.world import SimWorld
+from simulator.renderer import CARD_HALF_X, CARD_HALF_Y, SceneRenderer
+from simulator.world import SimWorld, clamp_point_to_fence
 
 # 面板默认监听地址/端口（uvicorn 启动归 CLI ticket #408，这里先立常量供其复用）
 PANEL_DEFAULT_HOST = "0.0.0.0"
@@ -112,6 +126,22 @@ class _RandomizeRequest(BaseModel):
     """一键随机：可带种子复现，不传为真随机。"""
 
     seed: int | None = Field(default=None)
+
+
+class _RightBlockRequest(BaseModel):
+    """扶正单块：body 带颜色标识（BlockColor.value）。"""
+
+    color: str
+
+
+class _RotateYawRequest(BaseModel):
+    """对象 yaw 步进：target 标识点选对象 + delta_deg 角度增量（度，±5/±45 档位）。
+
+    target 格式："block:<color>"（方块）/ "tray"（托盘整板）/ "card:<slot>"（任务卡）。
+    """
+
+    target: str
+    delta_deg: float
 
 
 class _JogRequest(BaseModel):
@@ -304,15 +334,19 @@ def create_panel_app(
         if block.state is BlockState.GRIPPED:
             raise HTTPException(status_code=409, detail=f"方块 {color} 被吸盘持有中，拒动")
         # 裁判拖拽：工作台局部系位姿写入引擎（实体 = 引擎刚体视图，ADR 0019）；
-        # 落槽状态重判与 release 同一语义源（Tray.slot_at）
-        world.set_block_pose(block, body.x, body.y, body.yaw)
+        # 落点钳制在隐形围栏内（对象整体留在围栏内，issue #503；方块半边长 = edge/2）
+        half = block.edge / 2.0
+        x, y = clamp_point_to_fence(body.x, body.y, half, half)
+        world.set_block_pose(block, x, y, body.yaw)
         return _view()
 
     @app.post("/api/tray/move")
     async def move_tray(body: _MoveRequest) -> dict:
         if scene_lock.locked:
             raise HTTPException(status_code=409, detail="场景已锁定，拖拽操作被禁用")
-        world.tray.x, world.tray.y, world.tray.yaw = body.x, body.y, body.yaw
+        # 托盘板落点钳制（半宽读 Plate 实体，单一数据源；尺寸常量不复制数字）
+        x, y = clamp_point_to_fence(body.x, body.y, world.tray.plate.half_x, world.tray.plate.half_y)
+        world.tray.x, world.tray.y, world.tray.yaw = x, y, body.yaw
         world.sync_entities_to_engine()
         return _view()
 
@@ -321,7 +355,9 @@ def create_panel_app(
         if scene_lock.locked:
             raise HTTPException(status_code=409, detail="场景已锁定，拖拽操作被禁用")
         card = _find_card(world, slot)
-        card.x, card.y, card.yaw = body.x, body.y, body.yaw
+        # 任务卡落点钳制（卡几何单一数据源在 renderer 常量）
+        x, y = clamp_point_to_fence(body.x, body.y, CARD_HALF_X, CARD_HALF_Y)
+        card.x, card.y, card.yaw = x, y, body.yaw
         return _view()
 
     @app.post("/api/workbench/move")
@@ -380,6 +416,68 @@ def create_panel_app(
     async def set_scene_lock(body: _LockRequest) -> dict:
         scene_lock.locked = body.locked
         return _view()
+
+    # ---------- 吸盘按钮 + 姿态人工干预（issue #503） ----------
+    #
+    # 错误语义：被拒绝（持有中/场景锁定/未知目标/非法档位）返回 ok:false + 原因字符串
+    # （HTTP 200，前端按 ok 字段分流），不抛 500——与既有拖拽端点 409 风格区分：这些
+    # 端点的唯一消费者是本 Web 前端，结构化 ok 载荷让前端统一处理反馈。
+
+    @app.post("/api/panel/grip")
+    async def panel_grip() -> dict:
+        """吸取：直接调 SimWorld.grip()（与 TCP GRIP 同一底层实现，禁止复制抓放语义）。
+
+        返回 {ok, holding, ...}——ok 表达密封判定是否成功（未吸到 = 正常业务结果，
+        ok:false）；已持有再吸（GripperBusyError）同样 ok:false + 原因。**锁场景不锁臂**：
+        吸盘按钮是机械臂操作，不受场景锁约束（与 arm/jog 同语义）。
+        """
+        try:
+            block = world.grip()
+        except GripperBusyError as exc:
+            return {"ok": False, "holding": None, "reason": str(exc)}
+        return {"ok": block is not None, "holding": block.color.value if block is not None else None}
+
+    @app.post("/api/panel/release")
+    async def panel_release() -> dict:
+        """释放：直接调 SimWorld.release()（与 TCP RELEASE 同一底层实现）。"""
+        try:
+            world.release()
+        except EmptyGripperError as exc:
+            return {"ok": False, "holding": None, "reason": str(exc)}
+        return {"ok": True, "holding": None}
+
+    @app.post("/api/panel/right_block")
+    async def right_block(body: _RightBlockRequest) -> dict:
+        """扶正单块：保持方块 XY，姿态写回直立（彩色面朝上）。场景锁与持有中拒绝。"""
+        if scene_lock.locked:
+            return {"ok": False, "reason": "场景已锁定，扶正操作被禁用"}
+        try:
+            world.right_block(BlockColor(body.color))
+        except (ValueError, SimulatorError) as exc:
+            return {"ok": False, "reason": str(exc)}
+        return {"ok": True}
+
+    @app.post("/api/panel/right_all_blocks")
+    async def right_all_blocks() -> dict:
+        """全部扶正：所有方块原地直立。场景锁与持有中拒绝。"""
+        if scene_lock.locked:
+            return {"ok": False, "reason": "场景已锁定，扶正操作被禁用"}
+        try:
+            world.right_all_blocks()
+        except SimulatorError as exc:
+            return {"ok": False, "reason": str(exc)}
+        return {"ok": True}
+
+    @app.post("/api/panel/rotate_yaw")
+    async def rotate_yaw(body: _RotateYawRequest) -> dict:
+        """对象 yaw 步进（绕世界 Z 轴，±5°/±45°）：方块/托盘整板/任务卡。场景锁拒绝。"""
+        if scene_lock.locked:
+            return {"ok": False, "reason": "场景已锁定，yaw 步进操作被禁用"}
+        try:
+            world.rotate_yaw(body.target, body.delta_deg)
+        except (ValueError, SimulatorError) as exc:
+            return {"ok": False, "reason": str(exc)}
+        return {"ok": True}
 
     # ---------- 机械臂控制（issue #457，复用 MotionExecutor；TCP 协议零改动） ----------
 

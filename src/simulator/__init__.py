@@ -50,6 +50,7 @@ from simulator.mount import (
 )
 from simulator.renderer import (
     BLOCK_FACE_BGR,
+    BLOCK_SIDE_BGR,
     PinholeRenderer,
     SceneRenderer,
     capture_filename,
@@ -81,6 +82,7 @@ from simulator.world import (
 __all__ = [
     "BLOCK_EDGE",
     "BLOCK_FACE_BGR",
+    "BLOCK_SIDE_BGR",
     "CAMERA_HEIGHT",
     "CAMERA_HORIZONTAL_FOV_DEG",
     "CAMERA_WIDTH",
