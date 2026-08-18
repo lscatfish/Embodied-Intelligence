@@ -243,12 +243,17 @@ def test_static_files_served(rig) -> None:
 
 
 def test_panel_view_endpoint_and_frontend_consumes_view(rig) -> None:
-    """面板内部视图端点 + 前端消费方式（issue #482）。
+    """面板内部视图端点 + 前端消费方式（issue #482 / #487）。
 
     GET /api/panel/view 原样透出 SimWorld.panel_view()；前端 app.js 是纯渲染 + 事件
     回传——渲染用视图 pose3d/geometry（引擎真值），不再自建平行世界模型：坐标换算
     （tableToBase/baseToTable）、z 启发式（吸嘴尖 tip_base 推导）、几何常量表已删除。
     工具头绘制方向约定（issue #456 回归防护，ADR 0018）在重写后保留。
+
+    issue #487 抽层后：拖拽纯逻辑（抓取偏移/#443 z 保持/submitLocal/冻结 epoch）在
+    独立模块 panel_logic.js，行为防护移交 node 单测（tests_simulator/panel_js/，
+    `node --test "tests_simulator/panel_js/*.test.mjs"`）；本测试只断言模块存在且被
+    app.js 消费，不断言纯逻辑内部文本（那会复刻脆性）。
     """
     world, client = rig
     response = client.get("/api/panel/view")
@@ -268,6 +273,9 @@ def test_panel_view_endpoint_and_frontend_consumes_view(rig) -> None:
     assert "view.toolhead.suction" in source
     assert "addScaledVector(axis, suction.rest_length" in source
     assert "cameraBox.position.set(cam.dx, cam.dy, cam.dz)" in source
+    # 纯逻辑分层（issue #487）：纯逻辑模块存在且被 app.js 相对路径 import 消费
+    assert (STATIC_DIR / "panel_logic.js").is_file()
+    assert 'from "./panel_logic.js"' in source
     # 平行世界模型已删除：无坐标换算函数/几何常量表/z 启发式/手写四元数转欧拉
     assert "tableToBase" not in source
     assert "baseToTable" not in source

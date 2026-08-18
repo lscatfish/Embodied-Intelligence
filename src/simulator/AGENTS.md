@@ -17,7 +17,7 @@
 - `camera.py` — 腕部虚拟相机（issue #404）：针孔内参（1280×960、水平视场角 60°、命名常量可配）+ 法兰安装外参（光心=法兰位置+R_flange·(dx,dy,dz)，相机姿态=法兰姿态∘光轴倾角 (rx,ry)，ADR 0018 五参数；朝下姿态无光轴倾角时光轴指基系 -Z）+ project/to_camera 投影
 - `renderer.py` — 服务端针孔透视渲染器（issue #404）：SceneRenderer 抽象（预留 WebGL 出图替换）+ PinholeRenderer（面片投影 + warpPerspective 任务卡贴图 + 画家算法 + 侧面平面着色 + 种子化 ±2 噪声）。**方块/托盘板从引擎读 3D 位姿（含真实 z 与翻倒姿态，ADR 0019）**：方块用全 3D 面片（`_box_faces_3d`，任意旋转矩阵），托盘板尺寸读实体 Plate（渲染层 TRAY_BOARD_* 常量已退役）；落槽方块画在板面 z=0.006 由引擎位姿自然消解。capture_filename() 真机同款 00_*.jpeg 命名；任务卡贴图按路径读盘是模块内唯一 I/O
 - `vision_server.py` — 仿真视觉 TCP 服务端（issue #406）：与 vision/vm_client.py 的 VmClient 全协议兼容（CRLF 一问一答）；CAPTURE 调 SceneRenderer.render_jpeg 按当前法兰位姿出真渲染图（出图内容由 renderer 从引擎 3D 位姿渲染——方块在板面上高 6mm/翻倒姿态真实，票 07 核对定稿），以 capture_filename() 真机命名写 image_dir（保留最新 50 张删最旧，构造参数 max_images 可调），回 `SUCCESS;0;CAPTURE;`；PING 与一切未知/颜色命令回 `ERROR;0;<CMD>;`（非空即探活在线；不实现 VM BRANCH 颜色协议，视觉只走 OpenCV 链路）；capture_fail 故障注入回 `FAILED;0;CAPTURE;` 不写图；`create_vision_server(world, renderer, image_dir, host, port)` 工厂，世界与渲染器由调用方注入；渲染为同步 CPU 操作直接在事件循环调用（一帧 <100ms，docstring 注明理由）
-- `web/` — 仿真 Web 面板（issue #407）：`create_panel_app(world, renderer)` FastAPI 工厂（REST 快照/裁判操作 + 腕部相机 JPEG，V1 轮询不上 Socket.IO）+ 无构建 three.js 静态前端（观察窗/拖拽裁判/随机/重置/锁定/任务卡上传）；**重置走重物化（issue #485）**：`POST /api/reset` 调 `SimWorld.reset_to_default()`（从 default_world() 状态重物化，布局回默认 + 安装参数一并还原，世界对象身份不变）；**面板内部视图通道（issue #482）**：`GET /api/panel/view` 直出 `SimWorld.panel_view()`（引擎真值含 z/四元数，与对外 snapshot 并行），裁判 POST 返回体统一切为视图载荷，前端纯渲染 + 事件回传（不自建平行世界模型）；three.js vendor gitignore 不入库，获取方式见 `web/README.md`；uvicorn 启动归 `runner.py`（issue #408），默认端口常量 `PANEL_DEFAULT_PORT=8090`
+- `web/` — 仿真 Web 面板（issue #407）：`create_panel_app(world, renderer)` FastAPI 工厂（REST 快照/裁判操作 + 腕部相机 JPEG，V1 轮询不上 Socket.IO）+ 无构建 three.js 静态前端（观察窗/拖拽裁判/随机/重置/锁定/任务卡上传）；**重置走重物化（issue #485）**：`POST /api/reset` 调 `SimWorld.reset_to_default()`（从 default_world() 状态重物化，布局回默认 + 安装参数一并还原，世界对象身份不变）；**面板内部视图通道（issue #482）**：`GET /api/panel/view` 直出 `SimWorld.panel_view()`（引擎真值含 z/四元数，与对外 snapshot 并行），裁判 POST 返回体统一切为视图载荷，前端纯渲染 + 事件回传（不自建平行世界模型）；**前端纯逻辑抽层（issue #487）**：拖拽交互中不依赖 three.js 的部分（抓取偏移/#443 z 保持/submitLocal/冻结 epoch 判定）抽至 `static/panel_logic.js`，node 内置 test runner 单测覆盖（见下「测试」段），app.js 只做事件监听 → 调纯逻辑 → 摆 three 对象；three.js vendor gitignore 不入库，获取方式见 `web/README.md`；uvicorn 启动归 `runner.py`（issue #408），默认端口常量 `PANEL_DEFAULT_PORT=8090`
 - `runner.py` — 三件套一键启动编排（issue #408）：`run_sim(...)` 构造同一个 SimWorld（`default_world(seed)`，渲染器噪声同种子确定性）共享注入 robot_server + vision_server + panel_app，同一事件循环拉起；等面板进入服务态后回调 `on_started(SimEndpoints)`（port=0 时透出系统分配真值，供测试/调用方对接）；面板启动失败原样抛出不兜底；Ctrl+C（uvicorn 信号置 should_exit）/面板退出/任务取消走同一条 finally 清理链——先停面板再关两个 TCP 服务端（顺序反于启动）；uvicorn log_level=warning 压低防刷屏；日志用 stdlib logging（issue #449 摘除 embodied_agent.get_logger）
 - `settings.py` — 端口/image_dir 默认值单点（issue #449）：`ROBOT_PORT_DEFAULT=8888` / `VISION_PORT_DEFAULT=8000` / `IMAGE_DIR_DEFAULT="./data/images"`，`SimSettings(BaseSettings)` 从 `.env` 实时加载 `ROBOT_PORT`/`VISION_PORT`/`IMAGE_DIR`（CLI 显式参数 > .env > 内置默认）
 - `cli.py` — 独立启动入口 `embodied-sim`（issue #449）：`simulator.cli:main` 注册于 pyproject `[project.scripts]`；参数见下方「一键启动」；日志初始化（stdlib）在本入口完成，不依赖 `embodied_agent.logging_utils`
@@ -68,4 +68,13 @@ embodied-sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-
 
 ```bash
 uv run pytest tests_simulator/ -v
+```
+
+**Web 面板前端纯逻辑（node）**：`tests_simulator/panel_js/` 用 node 内置 test runner
+覆盖 `web/static/panel_logic.js` 的拖拽纯逻辑（issue #487：抓取偏移/#443 z 保持/
+submitLocal/冻结 epoch；pytest 不收集 .mjs，与上方命令互不干扰）。运行方式见
+`web/README.md`「前端纯逻辑测试」；真浏览器验证由用户手动执行（清单见 issue #487）。
+
+```bash
+node --test "tests_simulator/panel_js/*.test.mjs"
 ```

@@ -1,5 +1,6 @@
-// 仿真 Web 面板前端（issue #407 / #482）：three.js 3D 观察窗 + 腕部相机 + 裁判模式。
-// 无构建原生 ES module；three.js 由 importmap 指向本地 vendor（见 web/README.md）。
+// 仿真 Web 面板前端（issue #407 / #482 / #487）：three.js 3D 观察窗 + 腕部相机 +
+// 裁判模式。无构建原生 ES module；three.js 由 importmap 指向本地 vendor
+// （见 web/README.md）。
 //
 // 数据源：sim 内部通道 GET /api/panel/view（ADR 0019 预留「内部信息走 sim 自有面板
 // 内部通道」）。本前端是纯渲染 + 事件回传，不再自建平行世界模型：
@@ -8,12 +9,24 @@
 //   （单一事实源在服务端实体/常量，前端不再复制几何常量表）；
 // - 事件回传：拖拽提交仍用工作台局部系 x/y/yaw（POST 载荷不变），由服务端写引擎。
 //
+// 纯逻辑分层（issue #487）：拖拽交互中不依赖 three.js 的部分（抓取偏移/#443 z
+// 保持/submitLocal/冻结 epoch 判定）抽到 ./panel_logic.js，由 node 单测覆盖行为；
+// 本文件只做事件监听 → 调纯逻辑 → 摆 three 对象。three.js 对象操作留在本壳层。
+//
 // 坐标约定：视图位姿全部在机器人基坐标系（Z 向上，米）或工作台局部系；
 // three.js 默认 Y 向上，这里用根组 rotation.x = -π/2 把基系 (x,y,z) 映射为
 // three 世界 (x, z, -y)，组内一切坐标直接用基系数值，不另做换算。
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import {
+  computeGrabOffset,
+  createDragSession,
+  dragMove,
+  dragPreviewCenter,
+  shouldApplyPoll,
+  submitLocal,
+} from "./panel_logic.js";
 
 window.__panelReady = true;
 
@@ -355,16 +368,9 @@ function dragPointToBase(event) {
 }
 
 // 拖拽提交专用换算：基系点 → 工作台局部系（仅松手回传用，POST 载荷不变 = 局部系
-// x/y/yaw）。渲染路径已无任何换算（纯消费视图 pose3d/基系坐标）；这里是唯一保留的
-// 基系↔局部系变换，用于把拖拽落点转成 POST 载荷。
-function submitLocal(x, y) {
-  const wb = latestView.workbench;
-  const c = Math.cos(wb.yaw);
-  const s = Math.sin(wb.yaw);
-  const dx = x - wb.x;
-  const dy = y - wb.y;
-  return [c * dx + s * dy, -s * dx + c * dy];
-}
+// x/y/yaw）。换算本体在 panel_logic.submitLocal（node 单测覆盖）；渲染路径已无任何
+// 换算（纯消费视图 pose3d/基系坐标），这是唯一保留的基系↔局部系变换，用于把
+// 拖拽落点转成 POST 载荷。
 
 glRenderer.domElement.addEventListener("pointerdown", (event) => {
   if (event.button !== 0) return;
@@ -373,10 +379,12 @@ glRenderer.domElement.addEventListener("pointerdown", (event) => {
   const base = dragPointToBase(event);
   if (!base) return;
   const wb = latestView.workbench;
-  // 记录抓取偏移：对象中心（基系）− 按下点（基系）。拖动全程保持该偏移，
-  // 让对象跟随鼠标移动而中心不吸附到鼠标上（issue #441）
+  // 对象中心（基系）→ 建立拖拽会话（纯逻辑）：记录抓取偏移（中心跟随鼠标不吸附，
+  // #441）+ 当前渲染 z。z 拖拽全程保持（#443：pointermove 不得把 z 置 0，方块立台
+  // 不沉；托盘/任务卡/工作台 z 语义不变）
+  let center;
   if (picked.kind === "workbench") {
-    picked.offset = { x: wb.x - base.bx, y: wb.y - base.by };
+    center = { x: wb.x, y: wb.y };
     // 记录跟随对象（托盘/方块/任务卡）相对工作台中心的基系偏移：拖拽期间按偏移
     // 直接摆绝对位置，不累计增量——增量累加会随每次 pointermove 漂移（issue #441）
     picked.rel = {
@@ -395,18 +403,16 @@ glRenderer.domElement.addEventListener("pointerdown", (event) => {
       ),
     };
   } else if (picked.kind === "tray") {
-    picked.offset = { x: latestView.tray.pose3d.x - base.bx, y: latestView.tray.pose3d.y - base.by };
+    center = { x: latestView.tray.pose3d.x, y: latestView.tray.pose3d.y };
   } else if (picked.kind === "block") {
     const block = latestView.blocks.find((b) => b.color === picked.color);
-    picked.offset = { x: block.pose3d.x - base.bx, y: block.pose3d.y - base.by };
+    center = { x: block.pose3d.x, y: block.pose3d.y };
   } else if (picked.kind === "card") {
     const card = latestView.task_cards.find((k) => k.slot_index === picked.slot);
-    picked.offset = { x: card.base_x - base.bx, y: card.base_y - base.by };
+    center = { x: card.base_x, y: card.base_y };
   }
-  // 拖拽保持当前渲染 z（方块 = pose3d.z / 托盘 = 板心 / 卡 = CARD_Z），
-  // 不再自管 z（issue #443：前端自算 z 导致的拖拽下沉随平行世界模型删除消解）
-  picked.z = picked.mesh.position.z;
-  dragging = picked;
+  const session = createDragSession(picked.kind, center.x, center.y, base.bx, base.by, picked.mesh.position.z);
+  dragging = { ...picked, ...session };
   viewFrozen = true;
   viewEpoch += 1;
   controls.enabled = false;
@@ -418,28 +424,27 @@ glRenderer.domElement.addEventListener("pointermove", (event) => {
   if (!dragging) return;
   const base = dragPointToBase(event);
   if (!base) return;
-  // 本地即时预览：对象中心（基系）= 鼠标点 + 按下时的抓取偏移，直接摆 mesh
-  //（正式写世界在 pointerup）；z/姿态保持不变（z 由视图 pose3d 决定）
-  const centerX = base.bx + dragging.offset.x;
-  const centerY = base.by + dragging.offset.y;
+  // 本地即时预览（纯逻辑 dragMove）：对象中心（基系）= 鼠标点 + 按下时的抓取偏移，
+  // z 全程保持按下值（#443 回归：不得把 z 置 0）；正式写世界在 pointerup。工作台
+  // 刚体平移时托盘/方块/任务卡按按下时记录的相对偏移直接摆绝对位置（不累计增量，
+  // 避免漂移，issue #441）
+  const center = dragMove(dragging, base.bx, base.by);
   if (dragging.kind === "workbench") {
-    // 工作台刚体平移：台面跟到新中心，托盘/方块/任务卡按按下时记录的相对偏移
-    // 直接摆绝对位置（不累计增量，避免多次 pointermove 漂移，issue #441）
     const rel = dragging.rel;
-    tableMesh.position.set(centerX, centerY, 0);
-    trayGroup.position.set(centerX + rel.tray.x, centerY + rel.tray.y, trayGroup.position.z);
+    tableMesh.position.set(center.x, center.y, 0);
+    trayGroup.position.set(center.x + rel.tray.x, center.y + rel.tray.y, trayGroup.position.z);
     for (const [color, mesh] of Object.entries(blockMeshes)) {
       const r = rel.blocks[color];
-      mesh.position.set(centerX + r.x, centerY + r.y, mesh.position.z);
+      mesh.position.set(center.x + r.x, center.y + r.y, mesh.position.z);
     }
     for (const [slot, entry] of Object.entries(cardMeshes)) {
       const r = rel.cards[slot];
-      entry.mesh.position.set(centerX + r.x, centerY + r.y, entry.mesh.position.z);
+      entry.mesh.position.set(center.x + r.x, center.y + r.y, entry.mesh.position.z);
     }
   } else {
     // 托盘板挂 trayGroup（拖组原点）；方块/任务卡直挂 baseGroup（拖自身）
     const mesh = dragging.mesh.parent === trayGroup ? trayGroup : dragging.mesh;
-    mesh.position.set(centerX, centerY, dragging.z);
+    mesh.position.set(center.x, center.y, center.z);
   }
 });
 
@@ -478,23 +483,23 @@ glRenderer.domElement.addEventListener("pointerup", async (event) => {
     return;
   }
   const wb = latestView.workbench;
-  // 落点与预览一致：对象中心（基系）= 松手点 + 按下时的抓取偏移（issue #441）
-  const centerX = base.bx + target.offset.x;
-  const centerY = base.by + target.offset.y;
+  // 落点与预览一致：对象中心（基系）= 松手点 + 按下时的抓取偏移（#441，
+  // 纯逻辑 dragPreviewCenter）
+  const center = dragPreviewCenter(base.bx, base.by, target.offset);
   try {
     if (target.kind === "workbench") {
-      await postView("/api/workbench/move", { x: centerX, y: centerY, yaw: wb.yaw });
+      await postView("/api/workbench/move", { x: center.x, y: center.y, yaw: wb.yaw });
     } else if (target.kind === "block") {
       const block = latestView.blocks.find((b) => b.color === target.color);
-      const [lx, ly] = submitLocal(centerX, centerY);
-      await postView(`/api/blocks/${target.color}/move`, { x: lx, y: ly, yaw: block.yaw });
+      const local = submitLocal(wb, center);
+      await postView(`/api/blocks/${target.color}/move`, { x: local.x, y: local.y, yaw: block.yaw });
     } else if (target.kind === "tray") {
-      const [lx, ly] = submitLocal(centerX, centerY);
-      await postView("/api/tray/move", { x: lx, y: ly, yaw: latestView.tray.yaw });
+      const local = submitLocal(wb, center);
+      await postView("/api/tray/move", { x: local.x, y: local.y, yaw: latestView.tray.yaw });
     } else if (target.kind === "card") {
       const card = latestView.task_cards.find((k) => k.slot_index === target.slot);
-      const [lx, ly] = submitLocal(centerX, centerY);
-      await postView(`/api/cards/${target.slot}/move`, { x: lx, y: ly, yaw: card.yaw });
+      const local = submitLocal(wb, center);
+      await postView(`/api/cards/${target.slot}/move`, { x: local.x, y: local.y, yaw: card.yaw });
     }
   } catch (error) {
     console.error(error);
@@ -553,8 +558,9 @@ async function pollView({ force = false } = {}) {
   const epoch = viewEpoch;
   try {
     const response = await fetch("/api/panel/view");
-    // 冻结期间不应用；epoch 不一致说明请求在拖拽期间发出，解冻后也不得覆盖新状态（issue #437）
-    if (response.ok && (force || (!viewFrozen && epoch === viewEpoch))) {
+    // 冻结期间不应用；epoch 不一致说明请求在拖拽期间发出，解冻后也不得覆盖新状态
+    // （issue #437，判定本体在 panel_logic.shouldApplyPoll，node 单测覆盖）
+    if (response.ok && shouldApplyPoll({ epoch, currentEpoch: viewEpoch, frozen: viewFrozen, force })) {
       applyView(await response.json());
     }
   } catch (error) {
