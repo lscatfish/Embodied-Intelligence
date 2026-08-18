@@ -14,6 +14,7 @@
 | `speech/` | 语音全链路（ASR/TTS/VAD/唤醒/会话/协议/eai_bridge/服务管理） |
 | `vision/` | 视觉链路（OpenCV 检测、Homography schema v2 目录/用途层/无回退、VM 适配、后端协议、多采样） |
 | `net/` | TCP 行协议客户端 |
+| `protocol/` | robot_protocol 中立协议底座直测（pose 姿态数学：四元数/RPY/旋转矩阵） |
 | `cli/` | CLI 服务入口冒烟（`test_serve_browser`） |
 | `data/` | 测试数据集（issue141 照片、pack2_task1/pack4_task2 管线测试集、kws_samples 唤醒词样本） |
 | `debug/` | 调试路由（机械臂调试接口） |
