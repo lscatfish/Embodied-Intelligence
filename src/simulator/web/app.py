@@ -21,7 +21,7 @@ fetch，服务端是普通路由，无连接生命周期/断线重连语义要�
 - POST /api/cards/{slot}/image       请求体即图片字节（image/*），存为 TaskCard.image
 - GET  /api/cards/{slot}/image       返回任务卡图片字节（无图 404，前端画占位卡）
 - POST /api/randomize                {seed?: int} 调 world.randomize_layout
-- POST /api/reset                    就地重置为默认布局（default_world），不替换世界对象
+- POST /api/reset                    就地重置为默认布局（SimWorld.reset_to_default 走重物化），不替换世界对象
 
 **裁判 POST 返回体统一切为面板视图载荷（SimWorld.panel_view()）**：这些端点的唯一
 消费者就是本 Web 前端，属 sim 内部通道（ADR 0019 预留「内部信息走 sim 自有面板
@@ -42,7 +42,6 @@ from pydantic import BaseModel, Field
 
 from simulator.entities import BlockColor, BlockState, TaskCard
 from simulator.errors import SimulatorError
-from simulator.layout import default_world
 from simulator.renderer import SceneRenderer
 from simulator.world import SimWorld
 
@@ -89,34 +88,6 @@ def _find_card(world: SimWorld, slot: int) -> TaskCard:
         if card.slot_index == slot:
             return card
     raise HTTPException(status_code=404, detail=f"任务卡卡位不存在: {slot}")
-
-
-def _reset_world_in_place(world: SimWorld) -> None:
-    """就地重置为默认布局：逐字段拷贝进现有实体，不替换世界/实体对象（引用注入语义）。
-
-    任务卡图片一并清空（回到占位贴图）；工具头复位到默认悬停位并解除吸附；
-    实体位姿变更后整体镜像到引擎（ADR 0019：引擎是位姿权威）。
-    """
-    fresh = default_world()
-    world.workbench.x = fresh.workbench.x
-    world.workbench.y = fresh.workbench.y
-    world.workbench.yaw = fresh.workbench.yaw
-    world.workbench.locked = fresh.workbench.locked
-    world.toolhead.flange = fresh.toolhead.flange
-    world.toolhead.holding = None
-    world.toolhead.light_on = False
-    fresh_blocks = {block.color: block for block in fresh.blocks}
-    for block in world.blocks:
-        source = fresh_blocks[block.color]
-        block.x, block.y, block.yaw, block.state = source.x, source.y, source.yaw, source.state
-        block.z = 0.0
-    world.tray.x = fresh.tray.x
-    world.tray.y = fresh.tray.y
-    world.tray.yaw = fresh.tray.yaw
-    for card in world.task_cards:
-        source = next(c for c in fresh.task_cards if c.slot_index == card.slot_index)
-        card.x, card.y, card.yaw, card.image = source.x, source.y, source.yaw, source.image
-    world.sync_entities_to_engine()
 
 
 def create_panel_app(world: SimWorld, renderer: SceneRenderer) -> FastAPI:
@@ -221,7 +192,7 @@ def create_panel_app(world: SimWorld, renderer: SceneRenderer) -> FastAPI:
 
     @app.post("/api/reset")
     async def reset() -> dict:
-        _reset_world_in_place(world)
+        world.reset_to_default()
         return world.panel_view()
 
     # ---------- 静态前端（无构建，index.html 直挂根路径） ----------
