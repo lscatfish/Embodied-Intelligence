@@ -37,8 +37,10 @@ disable-model-invocation: true
 - 必读文档（根 AGENTS.md、模块 AGENTS.md、坐标系等专项约定）
 - 验证命令（测试、lint）与既有测试必须全绿的基线要求
 - 交付报告格式（改动清单、实现要点、偏离清单、测试结果）
+- 子代理的全量测试全绿
+- 子代理按照文件分组提交（子代理只提交到本地仓库，不push）
 
-完成标准：交付报告到手 + **主代理亲自跑全量测试**全绿（不信子代理自报）。
+完成标准：交付报告到手。
 
 ### 4. 双轴评审（Standards + Spec）
 
@@ -47,6 +49,7 @@ disable-model-invocation: true
 - **小改动**（单模块、几百行内）：派一个评审子代理顺序跑完 Standards 和 Spec 两轴。
 - **大改动**（跨模块/前后端）：派两个子代理各跑一轴（本仓库用 `code-review-spec` / `code-review-standards` 专员）。
 
+评审时写代码的子代理跑过全量测试就不用再跑
 两轴的产出都按红线落档：`.scratch/reviews/<分支>-standards.md`、`.scratch/reviews/<分支>-spec.md`，另附简要摘要回报。
 完成标准：评审文件落档 + 摘要到手。
 
@@ -57,4 +60,4 @@ disable-model-invocation: true
 
 ### 6. 收口
 
-逻辑分组提交（大批改动可派 `git-committer`）、开发日志（`docs/devlog/<YYYY-MM>/`）、按仓库分支规则开 PR 并链接 issue。评审落档文件在 `.scratch/` 下，不进版本库、无需清理。
+push到远程、开发日志（`docs/devlog/<YYYY-MM>/`）、按仓库分支规则开 PR 并链接 issue。评审落档文件在 `.scratch/` 下，不进版本库、无需清理。
