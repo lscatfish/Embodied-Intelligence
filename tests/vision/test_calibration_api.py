@@ -18,9 +18,9 @@ def calibration_app(tmp_path):
     from embodied_agent.config import AppConfig
     from embodied_agent.motion.configuration import MotionConfigurationRepository
     from embodied_agent.motion.executor import MotionManager
-    from embodied_agent.robot.pose import RobotPose
     from embodied_agent.vision.opencv.color_profile import ColorProfileStore
     from embodied_agent.vision.opencv.detection_service import DetectionService
+    from robot_protocol.pose import RobotPose
 
     cfg = AppConfig(_env_file=None)
     cfg.vision_backend = "opencv"  # 颜色档案仅 OpenCV 模式参与采集（VM 模式保持纯默认阈值）
@@ -95,13 +95,24 @@ def calibration_app(tmp_path):
     robot.goto_waypoint = AsyncMock(side_effect=fake_goto)
     gui._robot_state = robot_state  # 测试经此改当前位姿（anchor 校验场景，issue #190）
 
+    from embodied_agent.calibration.homography_catalog import HomographyCatalog
+    from embodied_agent.cli import register_homography_catalog_subscribers
     from embodied_agent.gui.routes import create_router
+
+    # 生产组合根本身（issue #401）：复用生产注册函数，vision 热更新/双刷新接线不被复刻漂移
+    catalog = HomographyCatalog(tmp_path)
+    register_homography_catalog_subscribers(
+        catalog,
+        vision=ctx.vision,
+        placement_correction=MagicMock(),
+        placement_compensation=MagicMock(),
+    )
 
     router = create_router(
         gui,
         cfg,
         calibration=None,
-        homography_dir=str(tmp_path),
+        catalog=catalog,
         robot=robot,
         motion=MotionManager(
             MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
@@ -468,7 +479,7 @@ class TestAnchorValidation:
     def test_anchor_at_observation_pose_rejected_then_retry_ok(self, calibration_app):
         """臂停在观察位直接 anchor → 400 拒绝（明确提示移到物块正上方）；
         会话停在 anchor 阶段，移臂降下后重试通过。"""
-        from embodied_agent.robot.pose import RobotPose
+        from robot_protocol.pose import RobotPose
 
         client, _, gui = calibration_app
         gui._robot_state["pose"] = RobotPose(x=0.3, y=0.1, z=0.15)  # 观察位高度

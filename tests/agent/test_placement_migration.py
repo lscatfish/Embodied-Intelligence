@@ -25,10 +25,7 @@ from embodied_agent.calibration.placement import (
     PlacementCorrectionStore,
     PlacementSample,
     RigidCorrection,
-    _quaternion_inverse,
-    _quaternion_multiply,
     apply_correction,
-    quaternion_angle_deg,
     resolve_layer_fingerprints,
 )
 from embodied_agent.calibration.placement_migration import (
@@ -37,7 +34,13 @@ from embodied_agent.calibration.placement_migration import (
     split_swing_twist,
 )
 from embodied_agent.calibration.verticality import VerticalityStore
-from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
+from robot_protocol.pose import (
+    RobotPose,
+    quaternion_angle_deg,
+    quaternion_inverse,
+    quaternion_multiply,
+    rpy_to_quaternion,
+)
 
 _CAPTURE = RobotPose(
     x=0.5,
@@ -97,7 +100,7 @@ class TestSwingTwist:
         q = rpy_to_quaternion(math.radians(0.8), math.radians(-0.5), math.radians(1.2))
         swing, twist_deg = split_swing_twist(q)
         twist = rpy_to_quaternion(0.0, 0.0, math.radians(twist_deg))
-        recombined = _quaternion_multiply(swing, twist)
+        recombined = quaternion_multiply(swing, twist)
         assert quaternion_angle_deg(recombined, q) == pytest.approx(0.0, abs=1e-9)
 
 
@@ -144,10 +147,10 @@ class TestCrossRzParallelism:
         rx, ry = math.pi, 0.02
         rz_values = [-44.0, -10.0, 0.0, 30.0, 44.0, 89.0]
         quaternions = [
-            _quaternion_multiply(rpy_to_quaternion(rx, ry, math.radians(rz)), delta_r.quaternion) for rz in rz_values
+            quaternion_multiply(rpy_to_quaternion(rx, ry, math.radians(rz)), delta_r.quaternion) for rz in rz_values
         ]
         for index, rz in enumerate(rz_values):
-            relative = _quaternion_multiply(quaternions[index], _quaternion_inverse(quaternions[0]))
+            relative = quaternion_multiply(quaternions[index], quaternion_inverse(quaternions[0]))
             # 相对旋转必须是纯世界 z：x/y 分量恒零
             assert relative[1] == pytest.approx(0.0, abs=1e-12)
             assert relative[2] == pytest.approx(0.0, abs=1e-12)
@@ -174,10 +177,10 @@ class TestEndPoseEquivalence:
         legacy = apply_correction(apply_correction(target_pose, delta_r), delta_t)
 
         # 新链：T0·(ΔR⊗swing) → 世界 yaw → 工具推压 XY → 高度偏移
-        base = _quaternion_multiply(rpy_to_quaternion(rx, ry, 0.0), delta_r.quaternion)
+        base = quaternion_multiply(rpy_to_quaternion(rx, ry, 0.0), delta_r.quaternion)
         plan = plan_placement_migration(correction=delta_t, base_quaternion=base)
         new_delta_r = RigidCorrection(
-            quaternion=_quaternion_multiply(delta_r.quaternion, plan.verticality_swing.quaternion)
+            quaternion=quaternion_multiply(delta_r.quaternion, plan.verticality_swing.quaternion)
         )
         pose = apply_correction(target_pose, new_delta_r)
         pose = apply_world_compensation(pose, dx_m=0.0, dy_m=0.0, yaw_deg=plan.world_yaw_deg)
@@ -248,7 +251,7 @@ class TestRunMigration:
         assert audit is not None
         # ΔR 并入 swing（swing 由分解取得：含 yaw 的 ΔT 其 swing 不是纯 roll）
         swing, _twist = split_swing_twist(delta_t.quaternion)
-        expected_delta_r = _quaternion_multiply(delta_r.quaternion, swing)
+        expected_delta_r = quaternion_multiply(delta_r.quaternion, swing)
         assert quaternion_angle_deg(verticality_store.load().quaternion, expected_delta_r) == pytest.approx(
             0.0, abs=1e-9
         )
@@ -258,7 +261,7 @@ class TestRunMigration:
         # 经验以新指纹重绑，迁移增量叠加到既有估计
         state = compensation_store.load_state()
         assert state.is_bound_to(new_fingerprints)
-        base = _quaternion_multiply(rpy_to_quaternion(_CAPTURE.rx, _CAPTURE.ry, 0.0), delta_r.quaternion)
+        base = quaternion_multiply(rpy_to_quaternion(_CAPTURE.rx, _CAPTURE.ry, 0.0), delta_r.quaternion)
         plan = plan_placement_migration(correction=delta_t, base_quaternion=base)
         assert state.estimator.yaw_deg == pytest.approx(-0.4 + plan.world_yaw_deg, abs=1e-9)
         assert state.tool_push_estimator.correction.forward_m == pytest.approx(

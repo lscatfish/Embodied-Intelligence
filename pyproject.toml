@@ -12,6 +12,7 @@ dependencies = [
     "click>=8.0.0",
     "fastapi>=0.139.2",
     "loguru>=0.7.0",
+    "mujoco>=3.11",
     "numpy>=1.26.0",
     "openai>=1.0.0",
     "opencv-python>=5.0.0.93",
@@ -21,6 +22,9 @@ dependencies = [
     "pydantic-settings>=2.0.0",
     "pyinstaller>=5.0.0",
     "python-socketio>=5.0.0",
+    "pyyaml>=6.0.3",
+    "ruamel.yaml>=0.18.0",
+    "types-psutil>=7.2.2.20260518",
     "uvicorn>=0.51.0",
     "watchdog>=3.0.0",
     "websockets>=16.1.1",
@@ -67,6 +71,7 @@ speech = [
 ]
 dev = [
     "aiohttp>=3.9.0",
+    "filelock>=3.12",
     "mypy>=1.0.0",
     "pytest>=8.0.0",
     "pytest-asyncio>=0.21.0",
@@ -77,9 +82,10 @@ dev = [
 
 [project.scripts]
 embodied-agent = "embodied_agent:cli"
+embodied-sim = "simulator.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/embodied_agent"]
+packages = ["src/embodied_agent", "src/simulator", "src/robot_protocol"]
 
 [tool.ruff]
 line-length = 120
@@ -95,7 +101,7 @@ ignore = ["E501"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = "-n 8"
+addopts = "-n auto"
 # 单测试 220s 硬上限：挂死的测试被杀掉并 dump 栈，不再拖垮整个回归（Windows 无 SIGALRM，用 thread）
 timeout = 220
 timeout_method = "thread"

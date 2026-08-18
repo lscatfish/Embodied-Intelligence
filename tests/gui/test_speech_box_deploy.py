@@ -324,6 +324,13 @@ class TestSpeechBoxDeployer:
             return True
 
         monkeypatch.setattr(SpeechBoxDeployer, "_prepare_pc_proxy", fake_prepare)
+        # 健康验证不在本测试覆盖面内：真实轮询会向不可达 IP 发 12 次 httpx（本机 TUN 代理下每次 ~4.5s，
+        # 单测实测 105s），同 test_deploy_runs_full_flow 打桩（此时盒子本就不可达，ok=False 忠实场景）
+        monkeypatch.setattr(
+            SpeechBoxDeployer,
+            "_verify_health",
+            lambda self: self._steps.append({"name": "健康验证(/health)", "ok": False, "output": "未就绪（打桩）"}),
+        )
 
         deployer = SpeechBoxDeployer("1.2.3.4", "u", "p")
         result = deployer.deploy()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Awaitable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Callable, Literal
@@ -12,6 +13,8 @@ from typing import Callable, Literal
 import httpx
 
 from embodied_agent.config import AppConfig
+from embodied_agent.net.http import new_client
+from embodied_agent.speech.health_probe import WORDING_HEALTH_MONITOR, probe_speech_health_sync
 
 ServiceId = Literal["robot", "vision", "speech", "eai_box", "ai"]
 EvidenceSource = Literal["active_probe", "connection", "heartbeat"]
@@ -68,19 +71,30 @@ class HealthSnapshot:
 
 
 class SystemHealthMonitor:
-    """集中执行五项健康检查并发布类型化快照。"""
+    """集中执行五项健康检查并发布类型化快照。
+
+    探活入口显式注入（issue #398）：robot/vision/ai 各收一个无参 async 探活
+    callable（返回 True = 健康），speech 收一个同步连接判断 callable；
+    本类不依赖 AgentContext，组合根（gui/server.py）负责从 ctx 适配。
+    """
 
     def __init__(
         self,
-        context,
         *,
+        robot_probe: Callable[[], Awaitable[bool]],
+        vision_probe: Callable[[], Awaitable[bool]],
+        ai_probe: Callable[[], Awaitable[bool]],
+        speech_connected: Callable[[], bool],
         config: AppConfig,
         logger=None,
         on_change: Callable[[HealthSnapshot], None] | None = None,
         healthy_interval_s: float = 3.0,
         degraded_interval_s: float = 6.0,
     ) -> None:
-        self._context = context
+        self._robot_probe = robot_probe
+        self._vision_probe = vision_probe
+        self._ai_probe = ai_probe
+        self._speech_connected = speech_connected
         self._config = config
         self._logger = logger
         self._on_change = on_change
@@ -160,25 +174,24 @@ class SystemHealthMonitor:
         self._publish(HealthSnapshot(items))
 
     async def _speech_status(self) -> tuple[bool, str]:
-        if self._context.speech.is_connected:
+        # WS 优先捷径（保留）：已连接就不发 HTTP，是优化不是分叉
+        if self._speech_connected():
             return True, "已连接"
 
         def _sync_check() -> tuple[bool, str]:
             try:
                 if self._health_client is None:
-                    self._health_client = httpx.Client()
-                response = self._health_client.get(f"{self._config.speech_url}/health", timeout=2.0)
-                if response.status_code != 200:
-                    return False, f"HTTP {response.status_code}"
-                data = response.json()
-                if data.get("ready"):
-                    return True, "已就绪"
-                missing = [key for key, value in data.get("checks", {}).items() if not value]
-                return False, f"未就绪: {', '.join(missing)}" if missing else "未就绪"
-            except httpx.ConnectError:
-                return False, "未连接"
+                    self._health_client = new_client()  # 共享 SSLContext，消除证书初始化暗账（issue #355）
+                # 就绪判定唯一实现：speech/health_probe.py（issue #410）
+                result = probe_speech_health_sync(
+                    self._config.speech_url,
+                    timeout=2.0,
+                    wording=WORDING_HEALTH_MONITOR,
+                    client=self._health_client,
+                )
             except Exception as exc:  # noqa: BLE001 - 异常作为健康结果返回
                 return False, f"检查异常: {exc}"
+            return result.ready, result.msg
 
         return await asyncio.to_thread(_sync_check)
 
@@ -218,10 +231,10 @@ class SystemHealthMonitor:
             return result, (time.monotonic() - started) * 1000
 
         robot_r, vision_r, speech_r, ai_r = await asyncio.gather(
-            _timed(self._context.robot.probe),
-            _timed(self._context.vision.probe),
+            _timed(self._robot_probe),
+            _timed(self._vision_probe),
             _timed(self._speech_status),
-            _timed(self._context.ai.probe),
+            _timed(self._ai_probe),
         )
         speech_result, speech_latency = speech_r
         if isinstance(speech_result, tuple):

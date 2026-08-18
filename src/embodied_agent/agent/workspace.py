@@ -17,9 +17,9 @@ VisionService 只观测、不持有本状态;calibration/board_pose.py 保持内
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.calibration.board_pose import (
@@ -27,8 +27,9 @@ from embodied_agent.calibration.board_pose import (
     SlotObservation,
     estimate_board_transform,
 )
-from embodied_agent.calibration.compensation import wrap_yaw_deviation_deg
+from embodied_agent.robot.placement_math import wrap_yaw_deviation_deg
 from embodied_agent.vision.colors import to_en
+from embodied_agent.vision.models import TrayObject
 
 if TYPE_CHECKING:
     from embodied_agent.calibration.compensation_session import PlacementCompensationService
@@ -49,7 +50,7 @@ _KIND_PREFIX = {"block": "B", "tray": "T"}
 
 @dataclass(frozen=True)
 class WorkspaceObject:
-    """台面对象身份:种类 + 颜色(中文)。取代 "B_红"/"T_黄" 魔法字符串的外部流通。"""
+    """台面对象身份:种类 + 颜色(中文领域语言)。取代 "B_红"/"T_黄" 魔法字符串的外部流通。"""
 
     kind: Literal["block", "tray"]
     color: str  # 中文色(领域语言)
@@ -63,8 +64,12 @@ class WorkspaceObject:
         return cls(kind="tray", color=color)
 
     @property
-    def _key(self) -> str:
-        return f"{_KIND_PREFIX[self.kind]}_{self.color}"
+    def constellation_key(self) -> str:
+        """英文缝键("T_RED" 式):建图内存键与 constellation/补偿路由/样本落盘跨层契约的唯一生产者(issue #390)。
+
+        颜色经 to_en 归一(中/英输入均可,输出逐位稳定);中文只留在展示/语音层。
+        """
+        return f"{_KIND_PREFIX[self.kind]}_{to_en(self.color)}"
 
 
 class BoardFollowAction(str, Enum):
@@ -83,14 +88,32 @@ class BoardAlignResult(str, Enum):
     FAILED = "failed"
 
 
+class BoardFollowTrigger(StrEnum):
+    """局中跟随触发信号词(三信号 + 搜索恢复)。字面量即日志文本,逐位不动。"""
+
+    AMBIGUITY = "ambiguity"
+    POSITION_DEVIATION = "position_deviation"
+    FRAME_ANGLE_JUMP = "frame_angle_jump"
+    SEARCH_RECOVERY = "search_recovery"
+
+
+class BoardAbortReason(StrEnum):
+    """跟随裁决中止原因词(播报映射 _ABORT_REASON_TEXT 的键)。字面量即日志/断言文本,逐位不动。"""
+
+    MISIDENTIFICATION = "misidentification"
+    UNRECONSTRUCTABLE = "unreconstructable"
+    NO_PRIOR = "no_prior"
+    PERSIST_FAILED = "persist_failed"
+
+
 @dataclass(frozen=True)
 class BoardAdjudication:
-    """一次局中跟随裁决的结果。selected_xy 为裁决后目标槽位基坐标(FOLLOW 时必有)。"""
+    """一次局中跟随裁决的结果。tray 为裁决后目标托盘对象(FOLLOW 时必有)。"""
 
     action: BoardFollowAction
-    selected_xy: tuple[float, float] | None = None
+    tray: TrayObject | None = None
     transform: BoardTransform | None = None
-    reason: str = ""
+    reason: BoardAbortReason | None = None
 
 
 class AssemblyWorkspace:
@@ -110,7 +133,7 @@ class AssemblyWorkspace:
         # 已确认放置的 方块色 -> 托盘色（全板观测的仅中心观测点来源，ADR 0013）；
         # 复检 FAILED 的不记录（放置位置未知）
         self._placed_confirmed: dict[str, str] = {}
-        # 建图先验:内部键 "B_红"/"T_黄" -> 平均基坐标
+        # 建图先验:英文缝键 "T_RED" 式(WorkspaceObject.constellation_key) -> 平均基坐标
         self._mapped: dict[str, tuple[float, float]] = {}
         # 建图框角建档(issue #273):仅 T_ 槽位(刚性整板)记录,纯旋转移动的触发信号;
         # B_ 块每局随机摆放,角度无建档意义
@@ -173,11 +196,11 @@ class AssemblyWorkspace:
         self, obj: WorkspaceObject, base_xy: tuple[float, float], *, frame_angle_deg: float | None = None
     ) -> None:
         """写入建图平均位置。框角建档可选(仅 T_ 槽位有意义)。"""
-        self._mapped[obj._key] = base_xy
+        self._mapped[obj.constellation_key] = base_xy
         if frame_angle_deg is None:
-            self._mapped_frame_angles.pop(obj._key, None)
+            self._mapped_frame_angles.pop(obj.constellation_key, None)
         else:
-            self._mapped_frame_angles[obj._key] = frame_angle_deg
+            self._mapped_frame_angles[obj.constellation_key] = frame_angle_deg
 
     def mapped_count(self) -> int:
         """建图先验条数(建图完成日志口径)。"""
@@ -185,52 +208,49 @@ class AssemblyWorkspace:
 
     def prior_positions(self, obj: WorkspaceObject) -> tuple[tuple[float, float], ...]:
         """先验位置清单(清单语义里程碑预留形状;现行实现恰为 0 或 1 个)。"""
-        xy = self._mapped.get(obj._key)
+        xy = self._mapped.get(obj.constellation_key)
         return (xy,) if xy is not None else ()
 
     def prior_frame_angle(self, obj: WorkspaceObject) -> float | None:
         """建图框角建档值(mod 90 折叠规范角,度);未建档返回 None。"""
-        return self._mapped_frame_angles.get(obj._key)
+        return self._mapped_frame_angles.get(obj.constellation_key)
 
     def tray_constellation(self) -> dict[str, SlotObservation]:
         """T_ 槽位建图先验 → constellation(英文键 SlotObservation,board_pose seam 口径)。"""
-        constellation = {}
-        for key, xy in self._mapped.items():
-            if not key.startswith("T_"):
-                continue
-            constellation[f"T_{to_en(key.removeprefix('T_'))}"] = SlotObservation(
-                x_m=xy[0], y_m=xy[1], frame_angle_deg=self._mapped_frame_angles.get(key)
-            )
-        return constellation
+        return {
+            key: SlotObservation(x_m=xy[0], y_m=xy[1], frame_angle_deg=self._mapped_frame_angles.get(key))
+            for key, xy in self._mapped.items()
+            if key.startswith("T_")
+        }
 
     # ─── 场景 4:板跟随裁决 ───
 
     def follow_trigger(
         self, target_color: str, tray_xy: tuple[float, float], tray_angle: float, *, available_count: int
-    ) -> str | None:
+    ) -> BoardFollowTrigger | None:
         """三信号判定:同色多候选歧义 / 位置偏离先验 / 框角跳变。无信号返回 None。"""
         target = WorkspaceObject.tray(target_color)
         if available_count > 1:
-            return "ambiguity"
+            return BoardFollowTrigger.AMBIGUITY
         priors = self.prior_positions(target)
         if priors:
             hint = priors[0]
             if math.hypot(tray_xy[0] - hint[0], tray_xy[1] - hint[1]) > _POSITION_TRIGGER_M:
-                return "position_deviation"
+                return BoardFollowTrigger.POSITION_DEVIATION
         prior_angle = self.prior_frame_angle(target)
         if prior_angle is not None:
             jump = abs(wrap_yaw_deviation_deg(tray_angle - prior_angle))
             if jump > _FRAME_ANGLE_TRIGGER_DEG:
-                return "frame_angle_jump"
+                return BoardFollowTrigger.FRAME_ANGLE_JUMP
         return None
 
     async def follow_board(
         self,
         *,
         target_color: str,
-        candidates: list[tuple[float, float]],
+        candidates: Sequence[TrayObject],
         observed: dict[str, SlotObservation],
-        trigger: str,
+        trigger: BoardFollowTrigger,
     ) -> BoardAdjudication:
         """触发后裁决:全板观测估计 M → 选中槽身份交叉验证 → 跟随或中止。
 
@@ -245,24 +265,28 @@ class AssemblyWorkspace:
                 "board_follow_abort",
                 f"板位姿不可重建(触发 {trigger},检出 {len(observed)} 槽)——特征不足或几何矛盾,中止该步",
             )
-            return BoardAdjudication(action=BoardFollowAction.ABORT, reason="unreconstructable")
+            return BoardAdjudication(action=BoardFollowAction.ABORT, reason=BoardAbortReason.UNRECONSTRUCTABLE)
 
-        anchor_slot = expected.get(f"T_{to_en(target_color)}")
+        anchor_slot = expected.get(WorkspaceObject.tray(target_color).constellation_key)
         if anchor_slot is None:
             self._log("agent", "board_follow_abort", f"{target_color} 无建图先验,无法裁决候选身份,中止该步")
-            return BoardAdjudication(action=BoardFollowAction.ABORT, reason="no_prior", transform=transform)
+            return BoardAdjudication(
+                action=BoardFollowAction.ABORT, reason=BoardAbortReason.NO_PRIOR, transform=transform
+            )
 
         predicted = transform.apply_point(anchor_slot.x_m, anchor_slot.y_m)
-        distances = [(math.hypot(xy[0] - predicted[0], xy[1] - predicted[1]), xy) for xy in candidates]
-        matches = [(distance, xy) for distance, xy in distances if distance <= _FOLLOW_SELECT_TOLERANCE_M]
+        distances = [(math.hypot(obj.x - predicted[0], obj.y - predicted[1]), obj) for obj in candidates]
+        matches = [(distance, obj) for distance, obj in distances if distance <= _FOLLOW_SELECT_TOLERANCE_M]
         if not matches:
             self._log(
                 "agent",
                 "board_follow_abort",
                 f"{target_color} 选中候选不在板几何上(触发 {trigger})——疑似残留块误识别,中止该步",
             )
-            return BoardAdjudication(action=BoardFollowAction.ABORT, reason="misidentification", transform=transform)
-        selected_xy = min(matches, key=lambda entry: entry[0])[1]
+            return BoardAdjudication(
+                action=BoardFollowAction.ABORT, reason=BoardAbortReason.MISIDENTIFICATION, transform=transform
+            )
+        selected = min(matches, key=lambda entry: entry[0])[1]
 
         if self._is_significant(transform):
             if not await self.commit_board_follow(transform, observed):
@@ -271,7 +295,9 @@ class AssemblyWorkspace:
                     "board_follow_abort",
                     f"板位姿跟随持久化失败(触发 {trigger})——先验与补偿经验一致停在旧世界,中止该步",
                 )
-                return BoardAdjudication(action=BoardFollowAction.ABORT, reason="persist_failed", transform=transform)
+                return BoardAdjudication(
+                    action=BoardFollowAction.ABORT, reason=BoardAbortReason.PERSIST_FAILED, transform=transform
+                )
             self._log(
                 "agent",
                 "board_follow_applied",
@@ -288,7 +314,7 @@ class AssemblyWorkspace:
                 f"{math.hypot(transform.dx_m, transform.dy_m) * 1000.0:.1f}mm,"
                 f"旋转 {transform.rotation_deg:+.2f}°),仅裁决候选、不写补偿",
             )
-        return BoardAdjudication(action=BoardFollowAction.FOLLOW, selected_xy=selected_xy, transform=transform)
+        return BoardAdjudication(action=BoardFollowAction.FOLLOW, tray=selected, transform=transform)
 
     # ─── 场景 5:提交顺序 ───
 
@@ -348,16 +374,17 @@ class AssemblyWorkspace:
         平动粘连，排除集不随 M 会指向旧位置、消歧防线错位。错层滑动（块未随板）由
         全板观测的离群剔除检出，不走本路径。
         只能经 commit_board_follow 在补偿持久化成功后调用(提交顺序,issue #311)。
+        施加数学归 BoardTransform 施加器单点（issue #388）。
         """
-        for key in [key for key in self._mapped if key.startswith("T_")]:
-            new_xy = transform.apply_point(*self._mapped[key])
-            angle = self._mapped_frame_angles.get(key)
-            self._mapped[key] = new_xy
-            if angle is None:
-                self._mapped_frame_angles.pop(key, None)
-            else:
-                self._mapped_frame_angles[key] = wrap_yaw_deviation_deg(angle + transform.rotation_deg)
-        self._placed_positions = [transform.apply_point(x, y) for x, y in self._placed_positions]
+        tray_keys = [key for key in self._mapped if key.startswith("T_")]
+        self._mapped.update(transform.apply_points({key: self._mapped[key] for key in tray_keys}))
+        # 框角仅 T_ 槽位有建档：已建档槽随真实 Δθ 折叠更新,未建档槽不补写
+        self._mapped_frame_angles.update(
+            transform.apply_frame_angles(
+                {key: self._mapped_frame_angles[key] for key in tray_keys if key in self._mapped_frame_angles}
+            )
+        )
+        self._placed_positions = transform.apply_point_list(self._placed_positions)
 
     @staticmethod
     def _is_significant(transform: BoardTransform) -> bool:
@@ -369,8 +396,10 @@ class AssemblyWorkspace:
 
 __all__ = [
     "AssemblyWorkspace",
+    "BoardAbortReason",
     "BoardAdjudication",
     "BoardAlignResult",
     "BoardFollowAction",
+    "BoardFollowTrigger",
     "WorkspaceObject",
 ]

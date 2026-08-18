@@ -13,6 +13,15 @@
 
 仓库由 `git remote -v` 自动推断——在克隆目录内运行 `gh` 时自动识别。
 
+## 完成状态标签（`completed`）
+
+开发在 `building`/`sim` 分支完成，issue 的关闭滞后于代码合入，因此用 `completed` 标签标记「代码已完成、待合入 main 后关闭」：
+
+- **PR 合入 `building`/`sim`** → 为关联 issue 添加 `completed` 标签；issue **不关闭**。
+- **合入 `main`** → 关闭 issue 作为最终态；`completed` 标签保留作为完成记录。
+
+`completed` 是状态标签，不属于分诊角色（分诊五标签见 `triage-labels.md`）。
+
 ## PR 作为分诊入口
 
 **PR 作为请求入口：否。**（若本仓库将外部 PR 视为功能请求，设为 `yes`；`/triage` 会读取此标志。）

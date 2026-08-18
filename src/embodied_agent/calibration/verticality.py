@@ -23,13 +23,18 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from embodied_agent.atomic_io import write_json, write_json_verified
+from embodied_agent.atomic_io import (
+    clear_session_marker,
+    read_session_marker,
+    write_json_verified,
+    write_session_marker,
+)
 from embodied_agent.calibration.placement import (
     DEFAULT_CALIBRATION_ROOT,
     RigidCorrection,
     relative_correction,
 )
-from embodied_agent.robot.pose import RobotPose
+from robot_protocol.pose import RobotPose
 
 VERTICALITY_SCHEMA_VERSION = 1
 TOOL_TIP_SCHEMA_VERSION = 1
@@ -157,18 +162,17 @@ class VerticalityStore:
     # ─── 会话恢复标记 ───
 
     def save_session_marker(self, session: dict[str, Any]) -> None:
-        write_json(self.session_marker_path, {"schema_version": VERTICALITY_SCHEMA_VERSION, "session": dict(session)})
+        write_session_marker(self.session_marker_path, session, schema_version=VERTICALITY_SCHEMA_VERSION)
 
     def load_session_marker(self) -> dict[str, Any] | None:
-        if not self.session_marker_path.exists():
-            return None
-        data = json.loads(self.session_marker_path.read_text(encoding="utf-8"))
-        if data.get("schema_version") != VERTICALITY_SCHEMA_VERSION or not isinstance(data.get("session"), dict):
-            raise ValueError("不支持的垂直度会话标记格式")
-        return dict(data["session"])
+        return read_session_marker(
+            self.session_marker_path,
+            schema_version=VERTICALITY_SCHEMA_VERSION,
+            error_message="不支持的垂直度会话标记格式",
+        )
 
     def clear_session_marker(self) -> None:
-        self.session_marker_path.unlink(missing_ok=True)
+        clear_session_marker(self.session_marker_path)
 
 
 __all__ = [

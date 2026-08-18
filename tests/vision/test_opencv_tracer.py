@@ -7,7 +7,7 @@ import math
 import numpy as np
 import pytest
 
-from embodied_agent.robot.pose import RobotPose
+from robot_protocol.pose import RobotPose
 
 cv2 = pytest.importorskip("cv2")
 
@@ -145,6 +145,46 @@ class TestHomographyModel:
                 diffs.append(abs(a1 - a0))
             assert max(diffs) < 1.0, f"actual={actual}: 翻转差 {max(diffs)}°"
 
+    def test_transform_angle_matches_legacy_inline(self):
+        """非边界输入上与旧内联实现（_fold_square_angle + 内联 4θ）逐位等价（issue #386）。
+
+        唯一允许的偏差是吸附带：旧实现无吸附，新实现在 ±45°/0° 边界 ±1e-9° 内
+        落到吸附值；吸附带外两者必须逐位相等（==）。
+        """
+
+        def legacy_fold(angle_deg: float) -> float:
+            return (angle_deg + 45.0) % 90.0 - 45.0
+
+        def legacy_transform_angle(model, corners_px):
+            world_pts = [model.transform(u, v) for u, v in corners_px]
+            edge1 = (
+                (world_pts[1][0] - world_pts[0][0]) - (world_pts[3][0] - world_pts[2][0]),
+                (world_pts[1][1] - world_pts[0][1]) - (world_pts[3][1] - world_pts[2][1]),
+            )
+            edge2 = (
+                (world_pts[2][0] - world_pts[1][0]) - (world_pts[0][0] - world_pts[3][0]),
+                (world_pts[2][1] - world_pts[1][1]) - (world_pts[0][1] - world_pts[3][1]),
+            )
+            a1 = legacy_fold(math.degrees(math.atan2(edge1[1], edge1[0])))
+            a2 = legacy_fold(math.degrees(math.atan2(edge2[1], edge2[0])))
+            s = math.sin(math.radians(4 * a1)) + math.sin(math.radians(4 * a2))
+            c = math.cos(math.radians(4 * a1)) + math.cos(math.radians(4 * a2))
+            return legacy_fold(math.degrees(math.atan2(s, c)) / 4.0)
+
+        model = self._make_simple_model()
+        for actual in range(0, 360):
+            for start in range(4):
+                corners = self._square_corners((320, 240), 60, float(actual), start_corner=start)
+                new = model.transform_angle(corners)
+                legacy = legacy_transform_angle(model, corners)
+                in_snap_band = abs(legacy) < 1e-6 or abs(abs(legacy) - 45.0) < 1e-6
+                if in_snap_band:
+                    continue  # 吸附带是 #386 显式声明的唯一语义变化点，不参与逐位比较
+                # 统一折叠的 fmod+修正 与旧 % 在负被除数路径的结合律舍入可产生
+                # ulp 级差异（全量扫描实测 ≤1.5e-14°），远在所有下游阈值（≥1.5°）
+                # 之下且不等于任何吸附行为；除此之外两者必须逐位相等
+                assert new == legacy or abs(new - legacy) < 1e-12, f"actual={actual} start={start}: {new} != {legacy}"
+
     def test_not_calibrated_raises(self):
         from embodied_agent.vision.opencv.homography import HomographyModel
 
@@ -185,7 +225,7 @@ class TestOpenCVDetectBackend:
 
     @pytest.mark.asyncio
     async def test_detect_with_evidence_uses_same_image(self, backend_with_identity_homography, tmp_path):
-        from embodied_agent.robot.pose import RobotPose
+        from robot_protocol.pose import RobotPose
 
         image_path = tmp_path / "00_evidence.jpeg"
         cv2.imwrite(str(image_path), make_red_block_image(center=(320, 240), size_px=60))
@@ -204,7 +244,7 @@ class TestOpenCVDetectBackend:
 
     @pytest.mark.asyncio
     async def test_detect_no_target_returns_empty(self, backend_with_identity_homography, tmp_path):
-        from embodied_agent.robot.pose import RobotPose
+        from robot_protocol.pose import RobotPose
 
         img = np.zeros((480, 640, 3), dtype=np.uint8)
         cv2.imwrite(str(tmp_path / "00_empty.jpeg"), img)

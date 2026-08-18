@@ -18,14 +18,13 @@ from embodied_agent.calibration.placement import (
     RigidCorrection,
     apply_correction,
     mean_correction,
-    quaternion_angle_deg,
     relative_correction,
     resolve_layer_fingerprints,
 )
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
-from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
+from robot_protocol.pose import RobotPose, quaternion_angle_deg, quaternion_to_rpy, rpy_to_quaternion
 
 SOURCE_WAYPOINT = "source_area_obs"
 TARGET_WAYPOINT = "target_area_obs"
@@ -77,16 +76,12 @@ class PlacementSession:
 
 
 def _pose_dict(pose: RobotPose | None) -> dict[str, float] | None:
-    if pose is None:
-        return None
-    return {name: float(getattr(pose, name)) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")}
+    """视图层可空包装：None 直通；序列化唯一实现在 ``RobotPose.to_dict``（issue #399）。"""
+    return None if pose is None else pose.to_dict()
 
 
 def _correction_dict(correction: RigidCorrection) -> dict[str, Any]:
-    qw, qx, qy, qz = correction.quaternion
-    roll = math.atan2(2 * (qw * qx + qy * qz), 1 - 2 * (qx * qx + qy * qy))
-    pitch = math.asin(max(-1.0, min(1.0, 2 * (qw * qy - qz * qx))))
-    yaw = math.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
+    roll, pitch, yaw = quaternion_to_rpy(correction.quaternion)
     return {
         "translation_m": list(correction.translation),
         "quaternion": list(correction.quaternion),
@@ -698,71 +693,117 @@ class PlacementCorrectionService:
         return self._motion
 
     def session_view(self, current_pose: RobotPose | None = None) -> dict[str, Any]:
-        session = self._session
-        live = RigidCorrection()
-        if session.raw_pose is not None:
-            pose = current_pose or session.current_pose or session.approach_pose
-            if pose is not None:
-                live = relative_correction(session.raw_pose, pose)
-        manual_motion = RigidCorrection()
-        pose = current_pose or session.current_pose
-        if session.approach_pose is not None and pose is not None:
-            manual_motion = relative_correction(session.approach_pose, pose)
-        translation_difference = math.dist(live.translation, self._cached_correction.translation)
-        rotation_difference = quaternion_angle_deg(live.quaternion, self._cached_correction.quaternion)
-        abnormal_now = translation_difference > ABNORMAL_TRANSLATION_M or rotation_difference > ABNORMAL_ROTATION_DEG
-        predicted = (
-            mean_correction([*self._cached_effective_corrections, live])
-            if session.raw_pose is not None
-            else self._cached_correction
+        return build_session_view(
+            self._session,
+            current_pose=current_pose,
+            cached_correction=self._cached_correction,
+            cached_effective_corrections=self._cached_effective_corrections,
         )
-        return {
-            "stage": session.stage.value,
-            "step": session.step,
-            "block_color": session.block_color,
-            "tray_color": session.tray_color,
-            "held": session.held or session.hold_uncertain,
-            "raw_pose": _pose_dict(session.raw_pose),
-            "approach_pose": _pose_dict(session.approach_pose),
-            "live_correction": _correction_dict(live),
-            "manual_motion": _correction_dict(manual_motion),
-            "boundary_remaining": {
-                "translation_mm": max(0.0, MOTION_TRANSLATION_LIMIT_M * 1000.0 - manual_motion.distance_m * 1000.0),
-                "rotation_deg": max(0.0, MOTION_ROTATION_LIMIT_DEG - manual_motion.angle_deg),
-            },
-            "abnormal_now": abnormal_now,
-            "predicted_correction": _correction_dict(predicted),
-            "sample": session.sample.to_dict() if session.sample else None,
-            "error": session.error,
-        }
 
     def status_view(self) -> dict[str, Any]:
         try:
             fingerprints = self.layer_fingerprints()
-            correction = self._store.current_correction(fingerprints)
         except PlacementCorrectionError:
             fingerprints = {}
-            correction = RigidCorrection()
-        samples = []
-        for sample in self._store.load_samples():
-            data = sample.to_dict()
-            data["calibration_valid"] = sample.layer_fingerprints == fingerprints
-            data["effective"] = bool(sample.active and data["calibration_valid"])
-            samples.append(data)
-        return {
-            "session": self.session_view(),
-            "settings": self._store.load_settings(),
-            "layer_fingerprints": fingerprints,
-            "samples": samples,
-            "current_correction": _correction_dict(correction),
-            "uncalibrated_warning": not any(item["effective"] for item in samples),
-            "translation_steps_mm": TRANSLATION_STEPS_MM,
-            "rotation_steps_deg": ROTATION_STEPS_DEG,
-        }
+        return build_status_view(
+            self._session,
+            cached_correction=self._cached_correction,
+            cached_effective_corrections=self._cached_effective_corrections,
+            fingerprints=fingerprints,
+            samples=self._store.load_samples(),
+            settings=self._store.load_settings(),
+        )
+
+
+def build_session_view(
+    session: PlacementSession,
+    *,
+    current_pose: RobotPose | None,
+    cached_correction: RigidCorrection,
+    cached_effective_corrections: tuple[RigidCorrection, ...],
+) -> dict[str, Any]:
+    """放置校正会话视图组装纯函数（issue #423）：输入会话状态 + 校正缓存快照，
+    输出展示 dict；字段契约与领域计算（相对校正/边界余量/异常阈值/预测均值）
+    逐位不变（PlacementCorrectionView.vue 消费清单与 gui 契约测试锁定）。"""
+    live = RigidCorrection()
+    if session.raw_pose is not None:
+        pose = current_pose or session.current_pose or session.approach_pose
+        if pose is not None:
+            live = relative_correction(session.raw_pose, pose)
+    manual_motion = RigidCorrection()
+    pose = current_pose or session.current_pose
+    if session.approach_pose is not None and pose is not None:
+        manual_motion = relative_correction(session.approach_pose, pose)
+    translation_difference = math.dist(live.translation, cached_correction.translation)
+    rotation_difference = quaternion_angle_deg(live.quaternion, cached_correction.quaternion)
+    abnormal_now = translation_difference > ABNORMAL_TRANSLATION_M or rotation_difference > ABNORMAL_ROTATION_DEG
+    predicted = (
+        mean_correction([*cached_effective_corrections, live]) if session.raw_pose is not None else cached_correction
+    )
+    return {
+        "stage": session.stage.value,
+        "step": session.step,
+        "block_color": session.block_color,
+        "tray_color": session.tray_color,
+        "held": session.held or session.hold_uncertain,
+        "raw_pose": _pose_dict(session.raw_pose),
+        "approach_pose": _pose_dict(session.approach_pose),
+        "live_correction": _correction_dict(live),
+        "manual_motion": _correction_dict(manual_motion),
+        "boundary_remaining": {
+            "translation_mm": max(0.0, MOTION_TRANSLATION_LIMIT_M * 1000.0 - manual_motion.distance_m * 1000.0),
+            "rotation_deg": max(0.0, MOTION_ROTATION_LIMIT_DEG - manual_motion.angle_deg),
+        },
+        "abnormal_now": abnormal_now,
+        "predicted_correction": _correction_dict(predicted),
+        "sample": session.sample.to_dict() if session.sample else None,
+        "error": session.error,
+    }
+
+
+def build_status_view(
+    session: PlacementSession,
+    *,
+    cached_correction: RigidCorrection,
+    cached_effective_corrections: tuple[RigidCorrection, ...],
+    fingerprints: dict[str, str],
+    samples: list[PlacementSample],
+    settings: dict[str, Any],
+) -> dict[str, Any]:
+    """放置校正状态页视图组装纯函数（issue #423）：输入会话状态 + 校正缓存快照 +
+    样本/设置快照（I/O 由服务方法完成后注入），输出展示 dict。
+
+    生效校正读内存快照（issue #399 收口，语义变化已确认）：不绕过缓存现算，
+    磁盘被外部手改时页面要等 refresh（confirm/启停样本/删除/层发布/迁移/垂直度变更）
+    才看到新值；refresh 时机由 refresh_current_correction 的既有调用点保证。"""
+    assembled = []
+    for sample in samples:
+        data = sample.to_dict()
+        data["calibration_valid"] = sample.layer_fingerprints == fingerprints
+        data["effective"] = bool(sample.active and data["calibration_valid"])
+        assembled.append(data)
+    return {
+        "session": build_session_view(
+            session,
+            current_pose=None,
+            cached_correction=cached_correction,
+            cached_effective_corrections=cached_effective_corrections,
+        ),
+        "settings": settings,
+        "layer_fingerprints": fingerprints,
+        "samples": assembled,
+        "current_correction": _correction_dict(cached_correction),
+        "uncalibrated_warning": not any(item["effective"] for item in assembled),
+        "translation_steps_mm": TRANSLATION_STEPS_MM,
+        "rotation_steps_deg": ROTATION_STEPS_DEG,
+    }
 
 
 __all__ = [
     "PlacementCorrectionError",
     "PlacementCorrectionService",
+    "PlacementSession",
     "PlacementStage",
+    "build_session_view",
+    "build_status_view",
 ]

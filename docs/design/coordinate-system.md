@@ -40,7 +40,7 @@ AUBO-i5 基坐标系遵循**右手定则**，原点位于基座中心底面：
 
 ### 代码对应
 
-- `RobotPose`（`robot/pose.py`）：x/y/z 米 + qw/qx/qy/qz 四元数。
+- `RobotPose`（`robot_protocol.pose`）：x/y/z 米 + qw/qx/qy/qz 四元数。
 - `rpy_to_quaternion(roll, pitch, yaw)`：输入弧度，Z-Y-X 顺序。
 - `RobotPose.rx / .ry / .rz`：从四元数提取 RPY（弧度）。
 - Lua 脚本 `rpy2quaternion({r, p, y})` / `quaternion2rpy({w, x, y, z})`：同为弧度。
@@ -124,17 +124,19 @@ OpenCV 后端通过单应性标定（Homography），将像素坐标映射到机
 world_pts = [H.transform(u, v) for u, v in corners_px]
 edge1 = (world_pts[1] - world_pts[0]) - (world_pts[3] - world_pts[2])
 edge2 = (world_pts[2] - world_pts[1]) - (world_pts[0] - world_pts[3])
-a1 = _fold_square_angle(degrees(atan2(edge1.y, edge1.x)))
-a2 = _fold_square_angle(degrees(atan2(edge2.y, edge2.x)))
-# 4θ 圆平均：在 4 倍角上向量求和，避免 [-45,45) 边界回绕
-angle_deg = _fold_square_angle(degrees(atan2(sin(4a1)+sin(4a2), cos(4a1)+cos(4a2))) / 4)
+# mod 90 折叠与 4θ 圆平均均为 robot/placement_math.py 的共享实现（issue #386 后全库唯一实现地）
+a1 = wrap_yaw_deviation_deg(degrees(atan2(edge1.y, edge1.x)))
+a2 = wrap_yaw_deviation_deg(degrees(atan2(edge2.y, edge2.x)))
+# 4θ 圆平均：在 4 倍角上向量求和，避免 [-45,45) 边界回绕；
+# 仅 2 个方向估计、无冗余度，故显式关闭守卫（min_resultant=None）
+angle_deg = mean_frame_angle_deg([a1, a2], min_resultant=None)
 ```
 
 - 角点先经 homography 投到**世界系**（mm）。
 - 正方形具有 90° 旋转对称，因此取**两对平行边向量相消平均**：
   - `v01 − v23`（第 0-1 边与对边 2-3 的差值，抵消角点噪声）；
   - `v12 − v30`（第 1-2 边与对边 3-0 的差值）。
-- 每对边给出正方形主轴方向的一个估计，先**mod 90 折叠**到 `[-45, 45)`，再用**4θ 圆平均**合成最终方向。
+- 每对边给出正方形主轴方向的一个估计，先**mod 90 折叠**到 `[-45, 45)`，再用**4θ 圆平均**合成最终方向。折叠（`robot/placement_math.py::wrap_yaw_deviation_deg`）含 ±45°/0° 浮点吸附：贴近边界的读数直接吸附到 −45°/0°，避免毛刺在两态间跳。
 - **输出区间恒为 `[-45°, 45°)`**，可直接作为 Rz：世界系 XY 平面内从 X 轴**逆时针**为正（标准数学约定）。
 - **设计动机（issue #261）**：OpenCV `minAreaRect` 返回的 `angle` 依赖 w/h 哪条边更长，正方形接近时长边与短边会交换，导致"第一条边"在 θ 与 θ+90° 之间跳变；旧实现（取第一条边 `atan2`）把这一跳变直接传给抓取 yaw，使吸盘每次抓取独立"掷 90° 硬币"，不对称贴合把落点偏置随机旋转 90°。新估计器从四角点几何内部消去 w/h 交换歧义，输出不再跳变。
 
@@ -152,9 +154,9 @@ angle_deg = _fold_square_angle(degrees(atan2(sin(4a1)+sin(4a2), cos(4a1)+cos(4a2
   → VisionObject(x_m, y_m, anchor_z, angle_ccw_deg, capture_pose)
 ```
 
-OpenCV 的 Homography 已直接输出机器人基坐标系世界位置，不再经过 `CoordinateTransform`。固定相机倾斜由标定矩阵吸收；相机/法兰姿态改变超过 1°或 Z 改变超过 5 mm 时拒绝复用该层。
+OpenCV 的 Homography 已直接输出机器人基坐标系世界位置。固定相机倾斜由标定矩阵吸收；相机/法兰姿态改变超过 1°或 Z 改变超过 5 mm 时拒绝复用该层。
 
-### VM 后端（camera_to_robot）
+### VM 后端（相机→基坐标解算）
 
 ```
 target_x = capture_pose.x + x_mm/1000 + camera_to_suction_dx
@@ -162,7 +164,7 @@ target_y = capture_pose.y + y_mm/1000 + camera_to_suction_dy
 target_z = work_z
 ```
 
-- VM 给出相机系毫米偏移，`CoordinateTransform` 只负责上述平移和单位换算。
+- VM 给出相机系毫米偏移，`VmDetectAdapter.detect` 内联完成上述平移和单位换算（issue #424：原 `transform/coordinate.py` 三行算术内联，`CoordinateTransform` 类与 `transform` 包退役）。
 - `camera_to_suction_dx/dy` 是相机光心到吸盘中心的固定机械偏移。
 - 旧 `COMPENSATION_DX/DY/DZ/DR`、`CalibrationService` 与 `offset.json` 已删除。
 - VM 协议层已用 `angle=-float(angle)` 把顺时针图像角统一为世界系逆时针角。
@@ -206,7 +208,7 @@ T_final = T_raw * ΔT_mean
 - VM 原始角和 OpenCV 世界角对同一物理旋转报**相反符号**。
 - 正确 Rz = OpenCV 的符号（世界系逆时针为正）。
 - VM 协议解析已经取反，因此两个后端输出的 `VisionObject.angle` 均可直接作为正确 Rz：`Rz = radians(angle)`。
-- OpenCV `transform_angle` 输出为**mod 90 规范角**，恒在 `[-45°, 45°)`；例如俯视逆时针 100° 的方块与 10° 等价，输出 +10°。
+- OpenCV `transform_angle` 输出为**mod 90 规范角**，恒在 `[-45°, 45°)`；例如俯视逆时针 100° 的方块与 10° 等价，输出 +10°。折叠与 4θ 圆平均的全库唯一实现为 `robot/placement_math.py` 的 `wrap_yaw_deviation_deg` / `mean_frame_angle_deg`（issue #386），折叠含 ±45°/0° 浮点吸附。
 
 > "俯视逆时针" = 右手定则正方向 = Rz 正值。
 > VM 的"顺时针正"是图像视角约定；相机朝下时图像顺时针 = 俯视顺时针 = 负 Rz。
@@ -229,8 +231,9 @@ T_final = T_raw * ΔT_mean
 
 | 文件 | 职责 |
 |------|------|
-| `src/embodied_agent/robot/pose.py` | RobotPose + rpy_to_quaternion |
-| `src/embodied_agent/transform/coordinate.py` | CoordinateTransform（位置+角度解算） |
+| `src/robot_protocol/pose.py` | RobotPose + 四元数/RPY 数学原语（ADR 0017） |
+| `src/embodied_agent/robot/placement_math.py` | PickTarget + 方块/框角任务域数学（issue #452，自 pose.py 改名） |
+| `src/embodied_agent/vision/vm_adapter.py` | VmDetectAdapter（VM 相机系 mm → 基坐标米内联解算，issue #424） |
 | `src/embodied_agent/vision/models.py` | VisionObject（基坐标米；angle 为世界系逆时针正） |
 | `src/embodied_agent/vision/opencv/homography.py` | HomographyModel（像素→世界 + transform_angle） |
 | `src/embodied_agent/calibration/homography_catalog.py` | schema v2 标定层、用途作用域、完整标定位姿、指纹、默认选择与热更新 |

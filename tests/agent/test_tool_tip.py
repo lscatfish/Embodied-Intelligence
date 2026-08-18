@@ -7,14 +7,13 @@ import math
 import numpy as np
 import pytest
 
-from embodied_agent.calibration.placement import _rotate_vector
 from embodied_agent.calibration.tool_tip import (
     MIN_TIP_PRESSES,
     ToolTipSolveError,
     solve_tool_tip,
     tip_offset_world,
 )
-from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
+from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
 
 TIP_TRUE = (0.008, -0.005, -0.15)  # 法兰系杯尖向量真值（米）
 POINT_TRUE = (0.5, 0.3, 0.02)  # 尖点世界坐标真值（米）
@@ -23,7 +22,7 @@ POINT_TRUE = (0.5, 0.3, 0.02)  # 尖点世界坐标真值（米）
 def _press_pose(rx_deg: float, ry_deg: float, rz_deg: float, *, noise_m: float = 0.0, seed: int = 0) -> RobotPose:
     """以指定姿态压尖点：法兰位置 = p − R·t̄（+可选噪声）。"""
     quaternion = rpy_to_quaternion(math.radians(rx_deg), math.radians(ry_deg), math.radians(rz_deg))
-    offset = _rotate_vector(quaternion, TIP_TRUE)
+    offset = rotate_vector(quaternion, TIP_TRUE)
     rng = np.random.default_rng(seed)
     noise = rng.normal(0.0, noise_m, 3) if noise_m > 0.0 else (0.0, 0.0, 0.0)
     return RobotPose(

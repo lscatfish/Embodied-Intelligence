@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from embodied_agent.robot.pose import RobotPose
+from robot_protocol.pose import RobotPose
 
 cv2 = pytest.importorskip("cv2")
 

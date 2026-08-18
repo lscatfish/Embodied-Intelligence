@@ -16,28 +16,22 @@ import pytest
 
 from embodied_agent.agent.workspace import AssemblyWorkspace, WorkspaceObject
 from embodied_agent.config import AppConfig
-from embodied_agent.robot.pose import RobotPose
-from embodied_agent.transform.coordinate import CoordinateTransform
 from embodied_agent.vision.models import DetectResult, VisionObject
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
 from embodied_agent.vision.vm_client import VmClient
+from robot_protocol.pose import RobotPose
 
-# 复用 test_assembly_step_order 的共享 FakeCompensation（tests/agent 目录入 sys.path）
+# 复用 step_testkit 的共享 FakeCompensation（tests/agent 目录入 sys.path）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_assembly_step_order import FakeCompensation  # noqa: E402
+from step_testkit import FakeCompensation  # noqa: E402
 
 
 @pytest.fixture
 def config():
     """默认配置（所有偏移为零），_env_file=None 避免读 .env。"""
     return AppConfig(_env_file=None)
-
-
-@pytest.fixture
-def transform(config):
-    return CoordinateTransform(config)
 
 
 @pytest.fixture
@@ -54,12 +48,12 @@ def mock_vm():
 
 
 @pytest.fixture
-def vision_service(mock_vm, transform):
-    backend = VmDetectAdapter(mock_vm, transform)
+def vision_service(mock_vm, config):
+    backend = VmDetectAdapter(mock_vm, config)
     return VisionService(vm=mock_vm, backend=backend)
 
 
-# 拍照位姿：原点（默认配置下 camera_to_robot = x_mm/1000 + pose.x）
+# 拍照位姿：原点（默认配置下解算 = pose.xy + x_mm/1000）
 POSE_ORIGIN = RobotPose(x=0.0, y=0.0, z=0.1, qw=1.0)
 
 
@@ -85,7 +79,7 @@ class TestDisambiguateMultipleCandidatesUsesHint:
         obj_near = _vm_obj(100.0, 0.0)
         obj_far = _vm_obj(300.0, 0.0)
         mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="RED", objects=[obj_far, obj_near]))
-        # 建图提示：B_红 在 (0.1, 0.0) 附近
+        # 建图提示：B_RED 在 (0.1, 0.0) 附近
         world.record_mapping(WorkspaceObject.block("红"), (0.1, 0.0))
 
         result = await vision_service.find_block_detailed(

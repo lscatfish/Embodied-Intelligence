@@ -17,7 +17,14 @@ async def test_heartbeat_logs_when_healthy(tmp_path):
     sink_id = logger.add(lambda m: messages.append(str(m)), level="DEBUG")
     task = asyncio.create_task(_loop_watchdog(tmp_path, interval_s=0.05, dump_threshold_s=10.0))
     try:
-        await asyncio.sleep(0.2)
+        # 轮询等心跳而非固定睡 0.2s：CI -n 4 高负载下事件循环可能被挤占，
+        # 看门狗首轮心跳还没调度到，测试就取消任务而误报。
+        # 心跳一旦出现即通过，正常路径 ~0.05s 返回；5s 内没有则按真失败断言。
+        deadline = time.monotonic() + 5.0
+        while not any("pc hb alive" in m for m in messages):
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.01)
     finally:
         task.cancel()
         try:

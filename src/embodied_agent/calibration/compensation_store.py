@@ -18,15 +18,21 @@ from types import MappingProxyType
 from typing import Any
 from uuid import uuid4
 
-from embodied_agent.atomic_io import write_json, write_json_verified
-from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation, mean_frame_angle_deg
+from embodied_agent.atomic_io import (
+    clear_session_marker,
+    read_session_marker,
+    write_json,
+    write_json_verified,
+    write_session_marker,
+)
+from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
 from embodied_agent.calibration.compensation import (
     CompensationDeviation,
     SharedYawEstimator,
     ToolPushEstimator,
-    wrap_yaw_deviation_deg,
 )
 from embodied_agent.calibration.placement import DEFAULT_CALIBRATION_ROOT
+from embodied_agent.robot.placement_math import mean_frame_angle_deg, wrap_yaw_deviation_deg
 
 COMPENSATION_SCHEMA_VERSION = 6
 # 旧版本经验加载即备份清零，不进反馈回路：
@@ -165,19 +171,15 @@ class ExperienceState:
 
         锚点更新（ADR 0013 仅中心观测配套）：观测到的槽用新鲜观测；被已放块遮挡
         缺测的槽由 M 从旧锚点传播——刚性板上传播与直接测量同效，锚点始终保持完整。
+        传播/折叠数学归 BoardTransform 施加器单点（issue #388）；观测优先合并、
+        缺测传播决策与 board_yaw_offset_deg 累计（真实转角不折叠）留在本方法。
         """
         new_anchor: dict[str, SlotObservation] = {}
         for key, slot in (self.board_anchor or {}).items():
             if key in observed_anchor:
                 new_anchor[key] = observed_anchor[key]
                 continue
-            x_m, y_m = transform.apply_point(slot.x_m, slot.y_m)
-            angle = (
-                None
-                if slot.frame_angle_deg is None
-                else wrap_yaw_deviation_deg(slot.frame_angle_deg + transform.rotation_deg)
-            )
-            new_anchor[key] = SlotObservation(x_m=x_m, y_m=y_m, frame_angle_deg=angle)
+            new_anchor[key] = transform.apply_slot(slot)
         for key, slot in observed_anchor.items():
             new_anchor.setdefault(key, slot)
         return replace(
@@ -300,22 +302,20 @@ class PlacementCompensationStore:
     # ─── 崩溃恢复标记 ───
 
     def save_session_marker(self, session: dict[str, Any]) -> None:
-        write_json(self.session_marker_path, {"schema_version": COMPENSATION_SCHEMA_VERSION, "session": dict(session)})
+        write_session_marker(self.session_marker_path, session, schema_version=COMPENSATION_SCHEMA_VERSION)
 
     def load_session_marker(self) -> dict[str, Any] | None:
-        if not self.session_marker_path.exists():
-            return None
-        data = json.loads(self.session_marker_path.read_text(encoding="utf-8"))
-        # 旧 schema 会话不能续写到新经验语义，直接作废（不触发自动续跑）。
-        if isinstance(data, dict) and data.get("schema_version") != COMPENSATION_SCHEMA_VERSION:
-            self.session_marker_path.unlink(missing_ok=True)
-            return None
-        if not isinstance(data.get("session"), dict):
-            raise ValueError("不支持的放置补偿会话标记格式")
-        return dict(data["session"])
+        # 旧 schema 会话不能续写到新经验语义，直接作废删文件（不触发自动续跑）——
+        # 与放置校正/垂直度的抛错语义有意不一致，discard_stale 参数化保留（issue #399）
+        return read_session_marker(
+            self.session_marker_path,
+            schema_version=COMPENSATION_SCHEMA_VERSION,
+            error_message="不支持的放置补偿会话标记格式",
+            discard_stale=True,
+        )
 
     def clear_session_marker(self) -> None:
-        self.session_marker_path.unlink(missing_ok=True)
+        clear_session_marker(self.session_marker_path)
 
 
 __all__ = ["COMPENSATION_SCHEMA_VERSION", "ExperienceState", "PlacementCompensationStore"]

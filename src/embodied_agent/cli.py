@@ -6,10 +6,19 @@ import asyncio
 import socket
 import webbrowser
 from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING
 
 import click
 
 from embodied_agent.health import SERVICE_LABELS, SERVICE_ORDER
+
+if TYPE_CHECKING:
+    from embodied_agent.ai.client import AIClient
+    from embodied_agent.config import AppConfig
+    from embodied_agent.config_committer import ConfigApplier
+    from embodied_agent.robot.service import RobotService
+    from embodied_agent.speech.client import SpeechClient
+    from embodied_agent.vision.service import VisionService
 
 
 async def _serve_with_exit_cleanup(
@@ -47,6 +56,36 @@ async def _serve_with_exit_cleanup(
         await _cleanup_once()
 
 
+def register_homography_catalog_subscribers(
+    catalog,
+    *,
+    vision,
+    placement_correction,
+    placement_compensation,
+) -> None:
+    """标定层目录「写入即通知」的生产订阅注册（issue #401）：组合根唯一注册点。
+
+    - vision 热更新：REMOVE → remove_calibration、其余 → reload_calibration（含颜色档案
+      reload；VM 后端为空实现）
+    - placement_correction 刷新（生效样本重派生）
+    - placement_compensation 刷新（refresh_state 重解析指纹链 + 经验重读——漏刷修复：
+      此前 homography 变更不刷新补偿，重标后补偿经验静默失效，ADR 0013 失效链补齐）
+
+    测试夹具复用本函数即锁定生产接线本身，而非复刻一份。
+    """
+    from embodied_agent.calibration.homography_catalog import ChangeKind
+
+    def _reload_vision_on_catalog_change(change) -> None:
+        if change.kind is ChangeKind.REMOVE:
+            vision.remove_calibration(change.waypoint)
+        else:
+            vision.reload_calibration(change.waypoint)
+
+    catalog.add_subscriber(_reload_vision_on_catalog_change)
+    catalog.add_subscriber(lambda _change: placement_correction.refresh_current_correction())
+    catalog.add_subscriber(lambda _change: placement_compensation.refresh_state())
+
+
 async def _open_browser_when_ready(host: str, port: int, max_wait_s: float = 10.0) -> None:
     """服务就绪后自动打开系统默认浏览器。
 
@@ -68,6 +107,46 @@ async def _open_browser_when_ready(host: str, port: int, max_wait_s: float = 10.
 
     webbrowser.open(url)
     click.echo(f"已自动打开浏览器：{url}")
+
+
+def _build_config_appliers(
+    *,
+    ai: AIClient,
+    speech_client: SpeechClient,
+    vision_service: VisionService,
+    robot_service: RobotService,
+) -> dict[str, ConfigApplier]:
+    """装配配置事务的热应用表（issue #398 接线锁定提为模块级）。
+
+    键集合即热应用目标全集；tests/agent/test_config_committer.py 锁定其与
+    config_committer._APPLY_ORDER 一致——少接/多接一个目标测试即红。
+    """
+
+    async def _apply_ai(candidate: AppConfig) -> None:
+        ai.apply_config(
+            base_url=candidate.ai_base_url,
+            model=candidate.ai_model,
+            max_tokens=candidate.ai_max_tokens,
+            temperature=candidate.ai_temperature,
+            timeout_s=candidate.ai_timeout_s,
+            api_key=candidate.ai_api_key,
+        )
+
+    async def _apply_speech(candidate: AppConfig) -> None:
+        await speech_client.apply_config(candidate.speech_url)
+
+    async def _apply_vision(candidate: AppConfig) -> None:
+        await vision_service.apply_config(
+            host=candidate.vision_host,
+            port=candidate.vision_port,
+            timeout=candidate.vision_timeout,
+            image_dir=candidate.image_dir,
+        )
+
+    async def _apply_robot(candidate: AppConfig) -> None:
+        await robot_service.apply_config(host=candidate.robot_host, port=candidate.robot_port)
+
+    return {"ai": _apply_ai, "speech": _apply_speech, "vision": _apply_vision, "robot": _apply_robot}
 
 
 @click.group()
@@ -292,7 +371,6 @@ def serve() -> None:
     from embodied_agent.runtime_config import prepare_runtime_config
     from embodied_agent.speech.announcer import Announcer
     from embodied_agent.speech.client import SpeechClient
-    from embodied_agent.transform.coordinate import CoordinateTransform
     from embodied_agent.vision.protocol import create_protocol
     from embodied_agent.vision.service import VisionService
     from embodied_agent.vision.vm_client import VmClient
@@ -339,14 +417,17 @@ def serve() -> None:
     # 播报唯一入口（issue #340）：业务播报全部经 Announcer 串行发出；client 只保留输入侧
     announcer = Announcer(speech_client)
 
-    # 服务对象（高阶方法封装）
-    transform = CoordinateTransform(config)
-
     # 色块检测服务：全局单例（不依赖 Agent 生命周期），OpenCV 后端与 GUI 路由
     # 共用同一实例 → 颜色档案存储随之单例，标定写盘与检测读取缓存天然一致（issue #94）
     from embodied_agent.vision.opencv.detection_service import DetectionService
 
     detection = DetectionService()
+
+    # 标定层目录：进程内唯一生产实例（issue #401 实例归一）。vision 后端启动快照、
+    # 放置校正/补偿服务与 GUI 路由全部共享此实例；「写入即通知」的订阅注册见下文组合根。
+    from embodied_agent.calibration.homography_catalog import HomographyCatalog
+
+    homography_catalog = HomographyCatalog()
 
     # 检测后端（vision_backend 切换；两适配器都输出绝对坐标米）
     if config.vision_backend == "opencv":
@@ -354,52 +435,32 @@ def serve() -> None:
 
         # 扫描新标定目录加载全部观察位的全部标定层（旧格式拒绝读取）；
         # 标定完成后的热更新走 VisionService.reload_calibration，免重启
-        backend = OpenCVDetectBackend.load_all(image_dir=config.image_dir, vm_client=vm_client, detection=detection)
+        backend = OpenCVDetectBackend.load_all(
+            homography_catalog, image_dir=config.image_dir, vm_client=vm_client, detection=detection
+        )
         loaded = backend.loaded_layer_count
         if loaded:
             gui.logger.log("vision", "opencv_init", f"OpenCV 后端已加载 {loaded} 个标定层")
     else:
         from embodied_agent.vision.vm_adapter import VmDetectAdapter
 
-        # VM 适配器与 RobotService 共享同一 transform：前者解算绝对坐标，后者合成位姿
-        backend = VmDetectAdapter(vm_client, transform)
+        # VM 适配器按拍照位姿 + 偏移 + 相机→吸盘平移直接解算绝对坐标（issue #424 内联）
+        backend = VmDetectAdapter(vm_client, config)
 
     vision_service = VisionService(vm_client, backend, logger=gui.logger, image_presentation=gui.task_images)
     if config.vision_backend == "opencv":
         backend.set_capture_observer(vision_service.on_image_captured)
-    robot_service = RobotService(robot_client, gui.waypoints, config, transform, logger=gui.logger)
+    robot_service = RobotService(robot_client, gui.waypoints, config, logger=gui.logger)
 
     # 配置事务管家（issue #309）：设置页/语音切换/debug 软限位共享同一提交语义
     from embodied_agent.config_committer import ConfigCommitter
 
-    async def _apply_ai(candidate: AppConfig) -> None:
-        ai.apply_config(
-            base_url=candidate.ai_base_url,
-            model=candidate.ai_model,
-            max_tokens=candidate.ai_max_tokens,
-            temperature=candidate.ai_temperature,
-            timeout_s=candidate.ai_timeout_s,
-            api_key=candidate.ai_api_key,
-        )
-
-    async def _apply_speech(candidate: AppConfig) -> None:
-        await speech_client.apply_config(candidate.speech_url)
-
-    async def _apply_vision(candidate: AppConfig) -> None:
-        await vision_service.apply_config(
-            host=candidate.vision_host,
-            port=candidate.vision_port,
-            timeout=candidate.vision_timeout,
-            image_dir=candidate.image_dir,
-        )
-
-    async def _apply_robot(candidate: AppConfig) -> None:
-        await robot_service.apply_config(host=candidate.robot_host, port=candidate.robot_port)
-
     gui.set_config_committer(
         ConfigCommitter(
             config,
-            appliers={"ai": _apply_ai, "speech": _apply_speech, "vision": _apply_vision, "robot": _apply_robot},
+            appliers=_build_config_appliers(
+                ai=ai, speech_client=speech_client, vision_service=vision_service, robot_service=robot_service
+            ),
             logger=gui.logger,
         )
     )
@@ -410,7 +471,6 @@ def serve() -> None:
     )
 
     # 放置专用六自由度校正：全局结果始终由当前基础标定下的生效样本派生。
-    from embodied_agent.calibration.homography_catalog import HomographyCatalog
     from embodied_agent.calibration.placement import PlacementCorrectionStore
     from embodied_agent.calibration.placement_session import PlacementCorrectionService
     from embodied_agent.calibration.verticality import VerticalityStore
@@ -418,7 +478,6 @@ def serve() -> None:
     # 垂直度校正存储先于各服务创建：指纹并入两层指纹链（issue #268 失效链）
     verticality_store = VerticalityStore()
 
-    homography_catalog = HomographyCatalog()
     placement_store = PlacementCorrectionStore()
     placement_correction = PlacementCorrectionService(
         robot=robot_service,
@@ -450,6 +509,15 @@ def serve() -> None:
         mean_correction_reader=placement_correction.current_correction,
         verticality_store=verticality_store,
         logger=gui.logger,
+    )
+
+    # 写入即通知（issue #401）：标定层目录变更的订阅注册全部在组合根，
+    # 实现集中在模块级 register_homography_catalog_subscribers（测试夹具复用同函数锁定接线）
+    register_homography_catalog_subscribers(
+        homography_catalog,
+        vision=vision_service,
+        placement_correction=placement_correction,
+        placement_compensation=placement_compensation,
     )
 
     # ΔT_mean 折算迁移（issue #331 切片 1，ADR 0013）：启动时一次性把存量人工六自由度
@@ -514,7 +582,8 @@ def serve() -> None:
 
     robot_service.set_placement_correction_stack_provider(_placement_correction_stack)
 
-    # 上下文 + 主控
+    # 上下文 + 主控（issue #429：板位姿跟随/反应式视觉搜索不再后注入 ctx，
+    # 由 registry 任务工厂经 ctx 核心服务显式装配后传入 Runner）
     ctx = AgentContext(
         config=config,
         speech=speech_client,
@@ -528,14 +597,6 @@ def serve() -> None:
         gui=gui,
         logger=gui.logger,
     )
-    # 板位姿跟随（issue #273/#311，ADR 0011）：全板观测 I/O 编排;裁决与提交归 workspace
-    from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
-
-    ctx.board_follow = BoardPoseFollower(ctx)
-    # 反应式视觉搜索（issue #341，ADR 0014）：现拍失败时遍历本区站位恢复观测
-    from embodied_agent.agent.tasks.visual_search import VisualSearcher
-
-    ctx.visual_search = VisualSearcher(ctx)
     orchestrator = AgentOrchestrator(ctx)
 
     async def _cancel_external_operation() -> None:
@@ -561,6 +622,7 @@ def serve() -> None:
         create_router(
             gui,
             config,
+            catalog=homography_catalog,
             robot=robot_service,
             motion=motion_manager,
             image_dir=config.image_dir,

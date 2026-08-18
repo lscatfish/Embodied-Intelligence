@@ -10,8 +10,6 @@ import pytest
 from embodied_agent.calibration.placement import (
     RigidCorrection,
     apply_correction,
-    quaternion_angle_deg,
-    rotate_vector,
 )
 from embodied_agent.calibration.verticality import (
     VerticalityStore,
@@ -22,7 +20,7 @@ from embodied_agent.calibration.verticality_session import (
     VerticalityCalibrationService,
     VerticalityStage,
 )
-from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
+from robot_protocol.pose import RobotPose, quaternion_angle_deg, rotate_vector, rpy_to_quaternion
 
 # 真机下视姿态约定：翻转由 rx 承载（rx≈π，ry≈0）
 NOMINAL_RX = math.pi - 0.03

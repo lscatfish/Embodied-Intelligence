@@ -6,22 +6,24 @@
 
 - `vm_client.py` — VmClient：VM TCP 连接层（继承 TcpLineClient，CRLF 一问一答串行），只管收发，不解析协议
 - `protocol.py` — VM 协议策略层：VmProtocol 抽象 + VmProtocolV2（请求构造/响应解析）；`create_protocol(name)` 按配置名实例化
-- `vm_adapter.py` — VmDetectAdapter：VM 检测结果（相机系 mm）经 CoordinateTransform 解算为基坐标（米）；忽略 waypoint/layer
+- `vm_adapter.py` — VmDetectAdapter：VM 检测结果（相机系 mm）内联解算为基坐标（米）——拍照位姿 + 偏移(mm→m) + 相机→吸盘平移，Z 取 `work_z`（issue #424：transform 包退役内联）；忽略 waypoint/layer
 - `backend.py` — 检测后端接缝：只保留 `DetectBackend` Protocol，由 `VmDetectAdapter` 与 `OpenCVDetectBackend` 两个真实 adapter 实现
 - `service.py` — VisionService（检测路由 + 同色消歧，消歧阈值 20mm 基坐标）；`find_block_detailed`/`find_tray_detailed` 新增 `hint_xy`/`exclude_near` 参数，由调用方显式传入建图先验与排除点；OpenCV 特有的证据、多色、就绪检查与放置高度能力封装在 VisionService 实现内部；`confirm_placed` 已引入空检出双帧确认（首帧空则重拍复核，两帧皆空才判成功，issue #193）；`detect_blocks_multi` 新增 `purpose` 可选透传（目标区槽内块观测传块顶层用途，issue #331）；台面模型（已放置/占用/建图先验/板位姿裁决）归 `agent/workspace.py` 的 `AssemblyWorkspace` 统一拥有，VisionService 不持有任务状态（issue #311）
 - `models.py` — VisionObject/BlockObject/TrayObject 数据类（携带绝对坐标、capture_pose，可产出 PickTarget）
+- `task_image.py` — 任务拍照阶段展示的类型与窄观察端口：`TaskImageStage`（业务拍照阶段 kind + label/payload，供 GUI 展示）、`TaskImagePresentationPort`（VisionService 图片阶段上报的窄观察缝）、`image_stage_scope`（阶段上下文）；任务 name 兼作 task_image 会话 kind
 - `colors.py` — 颜色映射：中文（AI 输出/播报，兼容“红”/“红色”等六色别名）↔ 英文大写（VM 命令）
-- `opencv/backend.py` — OpenCVDetectBackend：组合 detector + 标定层目录不可变快照，像素级检测委托 `DetectionService`；按观测点/用途/层解析，支持标定热更新
+- `opencv/backend.py` — OpenCVDetectBackend：组合 detector + 标定层目录不可变快照，像素级检测委托 `DetectionService`；按观测点/用途/层解析，支持标定热更新；标定层目录一律构造注入（实例归一，组合根唯一生产实例，issue #401）
 - `opencv/detection_service.py` — `DetectionService`：色块检测统一入口（构造注入 detector + color_profiles），显式 `SearchPolicy` 策略；`find_candidates` 供颜色标定页用
-- `opencv/detector.py` — HSV 颜色块检测管线（6 色同逻辑，仅阈值不同）
-- `opencv/homography.py` — HomographyModel：纯数学模型，只负责单应性求解、像素 → 世界坐标与角度变换；不持有层身份、工作高度、文件存储或热更新生命周期
-- `../calibration/homography_catalog.py` — HomographyCatalog：管理 `runtime_config/calibration/homography/` 下的标定层，统一拥有层作用域、默认选择、JSON 持久化与写后热更新通知；对消费者提供不可变聚合视图
+- `opencv/detector.py` — HSV 颜色块检测管线（6 色同逻辑，仅阈值不同）；`detect_all(img, colors, profiles)` 一次预处理多色共享（issue #357），与逐色 `detect` 逐位等价，`detect` 原签名原语义保留
+- `opencv/lighting.py` — 光照自适应预处理：`boost_saturation_if_washed`（洗白场景 S 通道 ×5 增强，issue #141）与 `BOOSTED_CLOSE_KERNEL`（增强时换大闭运算核）；只作用于默认阈值路径，颜色档案采样/检测仍在原图域
+- `opencv/homography.py` — HomographyModel：纯数学模型，只负责单应性求解、像素 → 世界坐标与角度变换；不持有层身份、工作高度、文件存储或热更新生命周期；mod-90 折叠与 4θ 圆平均复用 `robot/placement_math.py` 共享原语（仅 2 个方向估计、无冗余度，显式关闭守卫 `min_resultant=None`，issue #386）
+- `../calibration/homography_catalog.py` — HomographyCatalog：管理 `runtime_config/calibration/homography/` 下的标定层，统一拥有层作用域、默认选择、JSON 持久化与写后热更新通知（订阅者列表广播，订阅注册集中在 cli 组合根，issue #401）；对消费者提供不可变聚合视图
 - `../calibration/placement.py` — 放置校正持久化：默认根为 `runtime_config/calibration/`，样本、会话标记和证据位于 `placement_correction/`
 - `opencv/color_profile.py` — 颜色档案：标定时采样 HSV 分布，检测时编译为过滤档案；存 `runtime_config/calibration/colors/{waypoint}.json`
 
 ## 关键约定
 
-- **后端注入**：`config.vision_backend`（"vm" | "opencv"，定义于 `src/embodied_agent/config.py`，.env 用 `VISION_BACKEND`）在 `src/embodied_agent/cli.py` 组合根处切换——opencv 走 `OpenCVDetectBackend.load_all()`，vm 走 `VmDetectAdapter(vm_client, transform)`（与 RobotService 共享同一 transform 实例）。
+- **后端注入**：`config.vision_backend`（"vm" | "opencv"，定义于 `src/embodied_agent/config.py`，.env 用 `VISION_BACKEND`）在 `src/embodied_agent/cli.py` 组合根处切换——opencv 走 `OpenCVDetectBackend.load_all(catalog, ...)`（与组合根共享同一 HomographyCatalog 实例，issue #401），vm 走 `VmDetectAdapter(vm_client, config)`（解算算术内联于适配器，issue #424）。
 - **后端能力封装**：`DetectBackend` 是两个真实 adapter 共用的唯一检测接缝。原单 adapter 的 `EvidenceBackend` 与 `VisionService.evidence_backend` 已删除；VisionService 在实现内部使用 concrete OpenCV adapter 完成带证据检测、同帧多色检测、标定就绪检查与放置高度解析，调用方只使用 VisionService 的高阶接口。`VisionService.color_calibration_available()` 按当前实际接线判断本地颜色标定能力。
 - **装配位置先验颜色门**：`VisionService.position_prior_colors(required_colors)` 返回可建立装配位置先验的颜色。OpenCV 仅返回已有本地颜色档案的颜色；VM 无法由 PC 检查其内部颜色经验，视 VisionMaster 内部标定有效并保留全部请求颜色。该接口只约束先验采样，正式检测策略不变。
 - **OpenCV 检测策略（显式化）**：`DetectionService.SearchPolicy` 定义三条策略，调用方必须显式选择，禁止静默退化。

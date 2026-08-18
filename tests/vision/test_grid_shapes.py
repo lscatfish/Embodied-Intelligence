@@ -71,11 +71,12 @@ def shape_app(tmp_path):
     """带标定路由的 TestClient（mock gui/ctx + 状态驱动 robot；结构同 test_calibration_api）。"""
     from unittest.mock import AsyncMock, MagicMock
 
+    from embodied_agent.calibration.homography_catalog import HomographyCatalog
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.routes import create_router
     from embodied_agent.motion.configuration import MotionConfigurationRepository
     from embodied_agent.motion.executor import MotionManager
-    from embodied_agent.robot.pose import RobotPose
+    from robot_protocol.pose import RobotPose
 
     cfg = AppConfig(_env_file=None)
     cfg.vision_backend = "opencv"
@@ -120,7 +121,7 @@ def shape_app(tmp_path):
         gui,
         cfg,
         calibration=None,
-        homography_dir=str(tmp_path),
+        catalog=HomographyCatalog(tmp_path),
         robot=robot,
         motion=MotionManager(
             MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),

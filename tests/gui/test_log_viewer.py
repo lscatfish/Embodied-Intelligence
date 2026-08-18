@@ -174,17 +174,18 @@ def _run_for(coro):
     asyncio.run(coro)
 
 
-def test_file_log_tail_reads_increment(tmp_path):
+def test_file_log_tail_reads_increment(tmp_path, wait_until):
     gui = _FakeGui()
     path = tmp_path / "speech_20260724_100000.log"
     path.write_text(_speech_line("first", "2026-07-24T10:00:00.000") + "\n", encoding="utf-8")
 
     async def go():
         t = asyncio.create_task(FileLogTail(gui, tmp_path, "speech_", "speech", interval=0.05).run())
-        await asyncio.sleep(0.2)
+        # 等初始行已推（首个 tick 完成），追加新行才轮到「增量」语义
+        await wait_until(lambda: "first" in [e["message"] for e in gui.pushed])
         with open(path, "a", encoding="utf-8") as f:
             f.write(_speech_line("second", "2026-07-24T10:00:01.000") + "\n")
-        await asyncio.sleep(0.3)
+        await wait_until(lambda: "second" in [e["message"] for e in gui.pushed])
         t.cancel()
         try:
             await t
@@ -198,17 +199,18 @@ def test_file_log_tail_reads_increment(tmp_path):
     assert all(e["source"] == "speech" for e in gui.pushed)
 
 
-def test_file_log_tail_handles_truncate(tmp_path):
+def test_file_log_tail_handles_truncate(tmp_path, wait_until):
     gui = _FakeGui()
     path = tmp_path / "speech_20260724_100000.log"
     path.write_text(_speech_line("oldoldold", "2026-07-24T10:00:00.000") + "\n", encoding="utf-8")
 
     async def go():
         t = asyncio.create_task(FileLogTail(gui, tmp_path, "speech_", "speech", interval=0.05).run())
-        await asyncio.sleep(0.2)
+        # 等旧行已推（offset 已越过旧内容），truncate 才会触发 size < offset 的重置路径
+        await wait_until(lambda: "oldoldold" in [e["message"] for e in gui.pushed])
         # truncate 为更短内容 -> size 缩小 -> offset 重置
         path.write_text(_speech_line("new", "2026-07-24T10:00:02.000") + "\n", encoding="utf-8")
-        await asyncio.sleep(0.3)
+        await wait_until(lambda: "new" in [e["message"] for e in gui.pushed])
         t.cancel()
         try:
             await t
@@ -219,18 +221,19 @@ def test_file_log_tail_handles_truncate(tmp_path):
     assert "new" in [e["message"] for e in gui.pushed]
 
 
-def test_file_log_tail_switches_to_new_file(tmp_path):
+def test_file_log_tail_switches_to_new_file(tmp_path, wait_until):
     gui = _FakeGui()
     old = tmp_path / "speech_20260724_100000.log"
     old.write_text(_speech_line("oldfile", "2026-07-24T10:00:00.000") + "\n", encoding="utf-8")
 
     async def go():
         t = asyncio.create_task(FileLogTail(gui, tmp_path, "speech_", "speech", interval=0.05).run())
-        await asyncio.sleep(0.2)
+        # 等旧文件行已推（tail 已锁定旧文件），新文件出现才轮到「轮转切换」语义
+        await wait_until(lambda: "oldfile" in [e["message"] for e in gui.pushed])
         (tmp_path / "speech_20260724_110000.log").write_text(
             _speech_line("newfile", "2026-07-24T11:00:00.000") + "\n", encoding="utf-8"
         )
-        await asyncio.sleep(0.3)
+        await wait_until(lambda: "newfile" in [e["message"] for e in gui.pushed])
         t.cancel()
         try:
             await t
@@ -284,7 +287,7 @@ def test_ingest_parse_and_persist(tmp_path):
     assert parsed["message"] == "hello"
 
 
-def test_ingest_ws_end_to_end(tmp_path):
+def test_ingest_ws_end_to_end(tmp_path, wait_until):
     """端到端：起 WS 服务 -> 客户端推送 -> push_log 被调用 + 落盘。"""
     import socket
 
@@ -298,16 +301,26 @@ def test_ingest_ws_end_to_end(tmp_path):
     gui = _FakeGui()
     srv = LogIngestServer(gui=gui, port=port, log_dir=str(tmp_path))
 
+    async def _connect_when_listening():
+        """等服务监听的就绪信号：WS 握手成功即在听；拒连（OSError）则短间隔重试。"""
+        deadline = asyncio.get_running_loop().time() + 2.0
+        while True:
+            try:
+                return await ws_connect(f"ws://127.0.0.1:{port}/")
+            except OSError:
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise
+                await asyncio.sleep(0.01)
+
     async def go():
         t = asyncio.create_task(srv.start())
-        await asyncio.sleep(0.4)  # 等服务监听
-        async with ws_connect(f"ws://127.0.0.1:{port}/") as ws:
+        async with await _connect_when_listening() as ws:
             await ws.send(
                 json.dumps(
                     {"time": "2026-07-24T10:00:00.000", "level": "info", "message": "via ws", "source": "eai_box"}
                 )
             )
-            await asyncio.sleep(0.4)  # 等处理
+            await wait_until(lambda: any(e["message"] == "via ws" for e in gui.pushed))  # 等处理
         t.cancel()
         try:
             await t

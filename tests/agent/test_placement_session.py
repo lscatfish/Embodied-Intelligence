@@ -18,21 +18,24 @@ from types import SimpleNamespace
 
 import pytest
 
-from embodied_agent.calibration.placement import PlacementCorrectionStore, RigidCorrection
+from embodied_agent.calibration.placement import PlacementCorrectionStore, PlacementSample, RigidCorrection
 from embodied_agent.calibration.placement_session import (
     ABNORMAL_TRANSLATION_M,
     MOTION_ROTATION_LIMIT_DEG,
     MOTION_TRANSLATION_LIMIT_M,
     PlacementCorrectionError,
     PlacementCorrectionService,
+    PlacementSession,
     PlacementStage,
+    build_session_view,
+    build_status_view,
 )
 from embodied_agent.config import AppConfig
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.operation_gate import RobotOperationGate
-from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion
 from embodied_agent.vision.models import BlockObject, TrayObject
+from robot_protocol.pose import RobotPose, rpy_to_quaternion
 
 SOURCE_POSE = RobotPose(x=0.30, y=0.10, z=0.25)
 TARGET_POSE = RobotPose(x=0.50, y=-0.05, z=0.25)
@@ -622,7 +625,9 @@ class TestDisconnectGrace:
         await harness.reach_manual()
         harness.service.client_connected("sid-1")
         harness.service.client_disconnected("sid-1", grace_seconds=0.01)
-        await asyncio.sleep(0.1)
+        timer = harness.service._disconnect_task
+        assert timer is not None
+        await timer  # 等宽限到期 + 自动取消执行完（任务完成即同步点，替代固定 sleep）
         # 无人看守的持物会话自动安全取消 → 恢复态
         assert harness.service.session_view()["stage"] == PlacementStage.RECOVERY_REQUIRED.value
 
@@ -631,15 +636,19 @@ class TestDisconnectGrace:
         await harness.reach_manual()
         harness.service.client_connected("sid-1")
         harness.service.client_disconnected("sid-1", grace_seconds=0.2)
-        harness.service.client_connected("sid-2")  # 宽限内回来
-        await asyncio.sleep(0.3)
+        timer = harness.service._disconnect_task
+        harness.service.client_connected("sid-2")  # 宽限内回来：取消宽限定时器
+        with pytest.raises(asyncio.CancelledError):
+            await timer  # 取消已送达（任务未起跑即被取消）：到期也不会再触发取消
+        assert harness.service._disconnect_task is None
         assert harness.service.session_view()["stage"] == PlacementStage.MANUAL.value
 
     @pytest.mark.asyncio
     async def test_disconnect_ignored_when_idle(self, harness):
         harness.service.client_connected("sid-1")
         harness.service.client_disconnected("sid-1", grace_seconds=0.01)
-        await asyncio.sleep(0.05)
+        # IDLE 下断连同步忽略：不排定时器（无定时器即无副作用可等，替代固定 sleep 观察）
+        assert harness.service._disconnect_task is None
         assert harness.service.session_view()["stage"] == PlacementStage.IDLE.value
 
 
@@ -690,6 +699,119 @@ class TestCorrectionSnapshot:
         await harness.service.set_sample_activation(sample_id, active=False)
         # 停用后回到单位校正（生效样本集为空）
         assert harness.service.current_correction() == RigidCorrection()
+
+    @pytest.mark.asyncio
+    async def test_status_view_reads_cached_correction_until_refresh(self, harness):
+        """issue #399 语义锁定：status_view 读内存快照不再现算——磁盘被绕过服务
+        直写时页面保持快照，等 refresh_current_correction（confirm/启停/删除/层发布等
+        既有时机）后才看到新值。"""
+        await harness.reach_manual()
+        await harness.service.jog(axis="x", direction=1, translation_step_mm=1.0, rotation_step_deg=0.5)
+        view = await harness.service.confirm()
+        sample_id = view["sample"]["id"]
+        await harness.service.continue_session()
+        assert harness.service.status_view()["current_correction"]["distance_mm"] > 0.0
+        # 绕过服务直写 store 删除样本（模拟磁盘被外部改动）：缓存不失效，页面保持快照
+        assert harness.store.delete_sample(sample_id)
+        assert harness.service.status_view()["current_correction"]["distance_mm"] > 0.0
+        # refresh 后才看到新值
+        harness.service.refresh_current_correction()
+        assert harness.service.status_view()["current_correction"]["distance_mm"] == 0.0
+
+
+class TestViewPureFunctions:
+    """build_session_view/build_status_view 纯函数独立单测（issue #423）：不建服务即可组装。"""
+
+    def test_session_view_computes_live_correction_and_boundary(self):
+        approach = RobotPose(x=0.50, y=-0.05, z=0.06)
+        session = PlacementSession(
+            stage=PlacementStage.MANUAL,
+            step="manual",
+            block_color="红",
+            tray_color="黄",
+            held=True,
+            raw_pose=approach,
+            approach_pose=approach,
+            current_pose=replace(approach, x=approach.x + 0.002),
+        )
+        view = build_session_view(
+            session,
+            current_pose=None,
+            cached_correction=RigidCorrection(),
+            cached_effective_corrections=(),
+        )
+        assert view["stage"] == "manual"
+        assert view["held"] is True
+        # 实时校正/手动位移 = 当前位姿对基准的相对校正（2mm 平移，模长与参考系无关）
+        assert view["live_correction"]["distance_mm"] == pytest.approx(2.0)
+        assert view["manual_motion"]["distance_mm"] == pytest.approx(2.0)
+        # 边界余量 = 30mm 会话硬边界 − 已用 2mm
+        assert view["boundary_remaining"]["translation_mm"] == pytest.approx(28.0)
+        assert view["abnormal_now"] is False  # 2mm < 10mm 异常线
+
+    def test_session_view_flags_abnormal_beyond_threshold(self):
+        approach = RobotPose(x=0.50, y=-0.05, z=0.06)
+        session = PlacementSession(
+            raw_pose=approach,
+            approach_pose=approach,
+            current_pose=replace(approach, x=approach.x + 0.02),
+        )
+        view = build_session_view(
+            session, current_pose=None, cached_correction=RigidCorrection(), cached_effective_corrections=()
+        )
+        assert view["abnormal_now"] is True  # 20mm > ABNORMAL_TRANSLATION_M
+
+    def test_idle_session_view_is_identity(self):
+        view = build_session_view(
+            PlacementSession(), current_pose=None, cached_correction=RigidCorrection(), cached_effective_corrections=()
+        )
+        assert view["live_correction"]["distance_mm"] == 0.0
+        assert view["predicted_correction"]["distance_mm"] == 0.0
+        assert view["sample"] is None
+        assert view["boundary_remaining"]["translation_mm"] == pytest.approx(MOTION_TRANSLATION_LIMIT_M * 1000.0)
+
+    def test_status_view_marks_effective_by_fingerprint_match(self):
+        fingerprints = {"source_area_obs": "fp1"}
+        pose = RobotPose(x=0.5, y=0.0, z=0.06)
+        matched = PlacementSample.create(
+            block_color="红",
+            tray_color="黄",
+            layer_fingerprints=fingerprints,
+            raw_pose=pose,
+            approach_pose=pose,
+            actual_pose=pose,
+            correction=RigidCorrection(),
+            abnormal=False,
+            active=True,
+            evidence={},
+        )
+        stale = PlacementSample.create(
+            block_color="红",
+            tray_color="蓝",
+            layer_fingerprints={"source_area_obs": "fp_old"},
+            raw_pose=pose,
+            approach_pose=pose,
+            actual_pose=pose,
+            correction=RigidCorrection(),
+            abnormal=False,
+            active=True,
+            evidence={},
+        )
+        view = build_status_view(
+            PlacementSession(),
+            cached_correction=RigidCorrection(),
+            cached_effective_corrections=(),
+            fingerprints=fingerprints,
+            samples=[matched, stale],
+            settings={"approach_margin_mm": 3.0},
+        )
+        assert view["samples"][0]["calibration_valid"] is True
+        assert view["samples"][0]["effective"] is True
+        assert view["samples"][1]["calibration_valid"] is False
+        assert view["samples"][1]["effective"] is False
+        assert view["uncalibrated_warning"] is False
+        assert view["settings"] == {"approach_margin_mm": 3.0}
+        assert view["session"]["stage"] == PlacementStage.IDLE.value
 
 
 class TestMotionConfigurationSnapshot:

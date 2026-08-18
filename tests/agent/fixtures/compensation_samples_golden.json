@@ -1,0 +1,176 @@
+{
+  "block_colors": [
+    "RED",
+    "GREEN",
+    "ORANGE"
+  ],
+  "mode": "learn",
+  "round_mappings": [
+    {
+      "GREEN": "YELLOW",
+      "ORANGE": "PURPLE",
+      "RED": "BLUE"
+    }
+  ],
+  "rounds": 2,
+  "samples": [
+    {
+      "accepted": true,
+      "actual": {
+        "x_mm": 400.24,
+        "y_mm": -99.88,
+        "yaw_deg": 12.9,
+        "z_mm": null
+      },
+      "block_color": "RED",
+      "commanded": {
+        "pose": {
+          "qw": 0.7071,
+          "qx": 0.0,
+          "qy": 0.0,
+          "qz": 0.7071,
+          "x": 0.4,
+          "y": -0.1,
+          "z": 0.2
+        },
+        "x_mm": 400.0,
+        "y_mm": -100.0,
+        "yaw_deg": 45.0,
+        "z_mm": 200.0
+      },
+      "deviation": {
+        "dx_mm": 0.24,
+        "dy_mm": 0.12,
+        "magnitude_mm": 0.2683,
+        "transport_rotation_deg": 0.4,
+        "yaw_err_deg": -1.4
+      },
+      "executed": {
+        "pose": {
+          "qw": 0.6979,
+          "qx": 0.0,
+          "qy": 0.0,
+          "qz": 0.7162,
+          "x": 0.4,
+          "y": -0.1,
+          "z": 0.2
+        },
+        "yaw_deg": 46.5
+      },
+      "image": "r01_RED_into_BLUE.jpg",
+      "mode": "learn",
+      "pick_angle_deg": 12.5,
+      "round": 1,
+      "status": "ok",
+      "timestamp": "2026-08-01T10:00:01",
+      "tool_push_increment": {
+        "forward_mm": -0.12,
+        "heading_deg": 46.5,
+        "left_mm": 0.24
+      },
+      "tray_angle_deg": 0.5,
+      "tray_color": "BLUE",
+      "tray_key": "T_BLUE",
+      "yaw_chain": {
+        "commanded_place_yaw_deg": 45.0,
+        "executed_place_yaw_deg": 46.5,
+        "pick_angle_deg": 12.5,
+        "recheck_angle_deg": 12.9,
+        "tray_angle_deg": 0.5
+      },
+      "yaw_status": "learned"
+    },
+    {
+      "accepted": false,
+      "block_color": "GREEN",
+      "fail_code": "tray_not_found",
+      "fail_reason": "目标区未检出 YELLOW 托盘",
+      "mode": "learn",
+      "round": 1,
+      "status": "failed",
+      "timestamp": "2026-08-01T10:00:02",
+      "tray_color": "YELLOW",
+      "tray_key": "T_YELLOW"
+    },
+    {
+      "accepted": false,
+      "block_color": "ORANGE",
+      "fail_code": "recheck_missed",
+      "fail_reason": "复检消歧失败（双帧皆空）",
+      "image": "r01_ORANGE_into_PURPLE.jpg",
+      "mode": "learn",
+      "pick_angle_deg": -30.0,
+      "round": 1,
+      "status": "failed",
+      "timestamp": "2026-08-01T10:00:03",
+      "tray_color": "PURPLE",
+      "tray_key": "T_PURPLE"
+    },
+    {
+      "accepted": false,
+      "actual": {
+        "x_mm": 320.1,
+        "y_mm": 99.9,
+        "yaw_deg": 87.2,
+        "z_mm": 5.0
+      },
+      "block_color": "BLUE",
+      "commanded": {
+        "pose": {
+          "qw": 0.7071,
+          "qx": 0.0,
+          "qy": 0.0,
+          "qz": 0.7071,
+          "x": 0.4,
+          "y": -0.1,
+          "z": 0.2
+        },
+        "x_mm": 320.0,
+        "y_mm": 100.0,
+        "yaw_deg": -44.0,
+        "z_mm": 200.0
+      },
+      "deviation": {
+        "dx_mm": 0.1,
+        "dy_mm": -0.1,
+        "magnitude_mm": 0.1414,
+        "transport_rotation_deg": -0.8,
+        "yaw_err_deg": 0.2
+      },
+      "executed": {
+        "pose": {
+          "qw": 0.7071,
+          "qx": 0.0,
+          "qy": 0.0,
+          "qz": 0.7071,
+          "x": 0.4,
+          "y": -0.1,
+          "z": 0.2
+        },
+        "yaw_deg": -43.9
+      },
+      "image": "r02_BLUE_into_GREEN.jpg",
+      "mode": "verify",
+      "pick_angle_deg": 88.0,
+      "round": 2,
+      "status": "ok",
+      "timestamp": "2026-08-01T10:00:04",
+      "tray_angle_deg": -1.0,
+      "tray_color": "GREEN",
+      "tray_key": "T_GREEN",
+      "yaw_chain": {
+        "commanded_place_yaw_deg": -44.0,
+        "executed_place_yaw_deg": -43.9,
+        "pick_angle_deg": 88.0,
+        "recheck_angle_deg": 87.2,
+        "tray_angle_deg": -1.0
+      }
+    }
+  ],
+  "tray_colors": [
+    "BLUE",
+    "YELLOW",
+    "PURPLE"
+  ],
+  "version": 1
+}

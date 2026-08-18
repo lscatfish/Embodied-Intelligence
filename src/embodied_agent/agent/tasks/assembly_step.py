@@ -12,17 +12,25 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from embodied_agent.agent.context import AgentContext
 from embodied_agent.agent.tasks.assembly_position_prior import DEFAULT_TRAY_MAPPING_STATION
-from embodied_agent.agent.workspace import BoardFollowAction, WorkspaceObject
+from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
-from embodied_agent.vision.colors import to_en, to_zh
+from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.service import VisionSelectionResult
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
+
+if TYPE_CHECKING:
+    from embodied_agent.agent.context import CancellationGuard
+    from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
+    from embodied_agent.agent.tasks.visual_search import VisualSearcher
+    from embodied_agent.agent.workspace import AssemblyWorkspace
+    from embodied_agent.robot.service import RobotService
+    from embodied_agent.vision.service import VisionService
 
 # 观察位跳过阈值（米）：当前位姿与目标点位距离小于它则已在观察位，跳过 goto
 # （与建图站位去重 _STATION_DEDUP_M 同口径）
@@ -57,50 +65,68 @@ class AssemblyStepFailure(Enum):
 
 @dataclass
 class AssemblyStepResult:
-    """一次真实装配步骤的完整业务结果。"""
+    """一次真实装配步骤的完整业务结果（失败判定 = failure is not None）。"""
 
     task: AssemblyTask
-    success: bool
     block_selection: VisionSelectionResult | None = None
     tray_selection: VisionSelectionResult | None = None
     confirmation: PlacementConfirmation | None = None
     failure: AssemblyStepFailure | None = None
-    # 板位姿跟随中止原因（issue #273/#311）：misidentification / unreconstructable / no_prior / persist_failed
-    abort_reason: str | None = None
+    # 板位姿跟随中止原因（issue #273/#311）：BoardAbortReason 枚举成员（issue #390 枚举化）
+    abort_reason: BoardAbortReason | None = None
 
 
 class AssemblyStepExecutor:
-    """复用正式服务对象完成一条装配指令。"""
+    """复用正式服务对象完成一条装配指令。
 
-    def __init__(self, ctx: AgentContext):
-        self._ctx = ctx
+    依赖经构造期显式注入（issue #429）：robot/vision/workspace/log/cancel 五个
+    窄依赖；follower/searcher 为显式可选接线（None = 旧行为边界，检查原地守卫
+    显式参数）。
+    """
+
+    def __init__(
+        self,
+        robot: RobotService,
+        vision: VisionService,
+        workspace: AssemblyWorkspace,
+        log: Callable[[str, str, str], None],
+        cancel: CancellationGuard,
+        *,
+        follower: BoardPoseFollower | None = None,
+        searcher: VisualSearcher | None = None,
+    ):
+        self._robot = robot
+        self._vision = vision
+        self._workspace = workspace
+        self._log = log
+        self._cancel = cancel
+        self._follower = follower
+        self._searcher = searcher
 
     async def execute(self, task: AssemblyTask, *, motion) -> AssemblyStepResult:
         """执行一条装配指令；不决定播报、继续还是终止。"""
-        ctx = self._ctx
         block_color = to_zh(task.block_color)
         target_color = to_zh(task.target_color)
-        ctx.log("agent", "pick_place", f"第{task.seq}步: {block_color}→{target_color}")
+        self._log("agent", "pick_place", f"第{task.seq}步: {block_color}→{target_color}")
 
-        if ctx.workspace.is_tray_occupied(target_color):
-            return AssemblyStepResult(task=task, success=False, failure=AssemblyStepFailure.TRAY_OCCUPIED)
+        if self._workspace.is_tray_occupied(target_color):
+            return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TRAY_OCCUPIED)
 
         # 先托盘后物块（issue #188）：上一步复测后臂在 target 侧，原地拍托盘
         await self._goto_area_obs("target", motion)
         tray_selection = await self._locate_tray(target_color)
-        ctx.check_cancel()
+        self._cancel.checkpoint()
         tray = tray_selection.selected
         tray_recovered = False
         if tray is None:
             # 板/槽出视野恢复（issue #341，ADR 0014）：先搜索再谈失败；搜索后裁决
             # 由 resolve_recovery 完成（搜索本身就是触发），不再走三信号 resolve
             recovery = await self._recover_tray(target_color, motion)
-            ctx.check_cancel()
+            self._cancel.checkpoint()
             if recovery is not None:
                 if recovery.action is BoardFollowAction.ABORT:
                     return AssemblyStepResult(
                         task=task,
-                        success=False,
                         tray_selection=tray_selection,
                         failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
                         abort_reason=recovery.reason,
@@ -110,20 +136,18 @@ class AssemblyStepExecutor:
         if tray is None:
             return AssemblyStepResult(
                 task=task,
-                success=False,
                 tray_selection=tray_selection,
                 failure=AssemblyStepFailure.TRAY_NOT_FOUND,
             )
         # 板位姿跟随（issue #273/#311，ADR 0011）：单口裁决——提交定位结果，
         # 消费「继续/中止 + 目标托盘」，不再驱动两阶段 interface
-        follower = ctx.board_follow
+        follower = self._follower
         if follower is not None and not tray_recovered:
             outcome = await follower.resolve(target_color, tray, tray_selection)
             if outcome is not None:
                 if outcome.action is BoardFollowAction.ABORT:
                     return AssemblyStepResult(
                         task=task,
-                        success=False,
                         tray_selection=tray_selection,
                         failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
                         abort_reason=outcome.reason,
@@ -132,58 +156,56 @@ class AssemblyStepExecutor:
 
         await self._goto_area_obs("source", motion)
         block_selection = await self._locate_block(block_color)
-        ctx.check_cancel()
+        self._cancel.checkpoint()
         block = block_selection.selected
-        if block is None and ctx.visual_search is not None:
+        if block is None and self._searcher is not None:
             # 块出视野恢复（issue #341，ADR 0014）：遍历源区站位再找，找到即用
-            block = await ctx.visual_search.find_missing_block(block_color, motion=motion)
-            ctx.check_cancel()
+            block = await self._searcher.find_missing_block(block_color, motion=motion)
+            self._cancel.checkpoint()
         if block is None:
             return AssemblyStepResult(
                 task=task,
-                success=False,
                 block_selection=block_selection,
                 tray_selection=tray_selection,
                 failure=AssemblyStepFailure.BLOCK_NOT_FOUND,
             )
 
         await motion.pick_block(block.to_pick_target())
-        ctx.check_cancel()
+        self._cancel.checkpoint()
         # tray_key 路由自动补偿层 B（issue #265）；缺省行为与无补偿时完全一致
-        await motion.place_block(tray.to_place_target(), tray_key=f"T_{to_en(target_color)}")
-        ctx.check_cancel()
+        await motion.place_block(tray.to_place_target(), tray_key=WorkspaceObject.tray(target_color).constellation_key)
+        self._cancel.checkpoint()
 
         if block_color == target_color:
             confirmation = PlacementConfirmation.INDETERMINATE
         else:
             await self._goto_area_obs("target", motion, reobserve=True)
-            pose = await ctx.robot.get_pose()
+            pose = await self._robot.get_pose()
             # 复检升级（issue #273）：验证块落预期槽位；旧「托盘消失即成功」在残留/
             # 遮挡场景静默误判成功（2026-08-07 实锤）
             with image_stage_scope(
-                ctx.vision, TaskImageStage("placement_check", block_color=block_color, tray_color=target_color)
+                self._vision, TaskImageStage("placement_check", block_color=block_color, tray_color=target_color)
             ):
-                placed_ok = await ctx.vision.confirm_placed(
+                placed_ok = await self._vision.confirm_placed(
                     target_color,
                     pose,
                     waypoint=self._obs_station("target")[1],
                     block_color=block_color,
-                    expected_xy=ctx.vision.base_position(tray),
-                    exclude_near=list(ctx.workspace.placed_exclusions()),
+                    expected_xy=self._vision.base_position(tray),
+                    exclude_near=list(self._workspace.placed_exclusions()),
                 )
             confirmation = PlacementConfirmation.CONFIRMED if placed_ok else PlacementConfirmation.FAILED
 
         # 复检 FAILED：只记占用保护（不重复触碰目标位），不记位置——放置位置未知，
         # 写入排除集即毒化「就近已放置排除」（issue #273 修复失败也毒化）
-        ctx.workspace.record_placement(
+        self._workspace.record_placement(
             block_color,
             target_color,
-            ctx.vision.base_position(tray),
+            self._vision.base_position(tray),
             confirmed=confirmation is not PlacementConfirmation.FAILED,
         )
         return AssemblyStepResult(
             task=task,
-            success=confirmation is not PlacementConfirmation.FAILED,
             block_selection=block_selection,
             tray_selection=tray_selection,
             confirmation=confirmation,
@@ -191,52 +213,49 @@ class AssemblyStepExecutor:
         )
 
     async def _locate_block(self, color: str) -> VisionSelectionResult:
-        ctx = self._ctx
-        await ctx.robot.light(True)
+        await self._robot.light(True)
         try:
-            pose = await ctx.robot.get_pose()
-            with image_stage_scope(ctx.vision, TaskImageStage("block_locate", color=color)):
-                return await ctx.vision.find_block_detailed(
+            pose = await self._robot.get_pose()
+            with image_stage_scope(self._vision, TaskImageStage("block_locate", color=color)):
+                return await self._vision.find_block_detailed(
                     color,
                     pose,
                     waypoint=self._obs_station("source")[1],
                     # 块侧无模型（ADR 0014）：无 hint 可传，每次现拍现找
-                    exclude_near=list(ctx.workspace.placed_exclusions()),
+                    exclude_near=list(self._workspace.placed_exclusions()),
                 )
         finally:
-            await ctx.robot.light(False)
+            await self._robot.light(False)
 
     async def _locate_tray(self, color: str) -> VisionSelectionResult:
-        ctx = self._ctx
-        await ctx.robot.light(True)
+        await self._robot.light(True)
         try:
-            pose = await ctx.robot.get_pose()
-            with image_stage_scope(ctx.vision, TaskImageStage("tray_locate", color=color)):
-                return await ctx.vision.find_tray_detailed(
+            pose = await self._robot.get_pose()
+            with image_stage_scope(self._vision, TaskImageStage("tray_locate", color=color)):
+                return await self._vision.find_tray_detailed(
                     color,
                     pose,
                     waypoint=self._obs_station("target")[1],
                     hint_xy=self._prior_hint(WorkspaceObject.tray(color)),
-                    exclude_near=list(ctx.workspace.placed_exclusions()),
+                    exclude_near=list(self._workspace.placed_exclusions()),
                 )
         finally:
-            await ctx.robot.light(False)
+            await self._robot.light(False)
 
     async def _recover_tray(self, target_color: str, motion):
         """槽侧搜索恢复（issue #341）：搜索 + resolve_recovery 裁决；未接线/未找到返 None。"""
-        ctx = self._ctx
-        searcher = ctx.visual_search
-        follower = ctx.board_follow
+        searcher = self._searcher
+        follower = self._follower
         if searcher is None or follower is None:
             return None
-        found = await searcher.reobserve_board(target_color, motion=motion)
+        found = await searcher.reobserve_board(target_color, motion=motion, follower=follower)
         if found is None:
             return None
         return await follower.resolve_recovery(target_color, found.tray, found.observed)
 
     def _obs_station(self, area: Literal["source", "target"]) -> tuple[str, str]:
         """本区观察位（示教点位, 标定属主）：首选观察位（issue #341）优先，缺省回落主观察位。"""
-        return self._ctx.workspace.preferred_station(area) or _DEFAULT_STATIONS[area]
+        return self._workspace.preferred_station(area) or _DEFAULT_STATIONS[area]
 
     async def _goto_area_obs(self, area: Literal["source", "target"], motion, *, reobserve: bool = False) -> None:
         """移动到本区观察位（首选位优先）；非主观察位的 goto 走采样动作（为任意站位设计）。"""
@@ -256,7 +275,7 @@ class AssemblyStepExecutor:
 
     def _prior_hint(self, obj: WorkspaceObject) -> tuple[float, float] | None:
         """槽侧建图先验作消歧 hint（清单形状，现行实现恰为 0 或 1 个）。"""
-        priors = self._ctx.workspace.prior_positions(obj)
+        priors = self._workspace.prior_positions(obj)
         return priors[0] if priors else None
 
     async def _goto_obs(self, waypoint: str, move) -> None:
@@ -264,10 +283,10 @@ class AssemblyStepExecutor:
 
         保持正式任务既有兼容语义；严格调试流程会在运动前预检点位。
         """
-        target = self._ctx.robot.waypoint_pose(waypoint)
+        target = self._robot.waypoint_pose(waypoint)
         if target is not None:
-            pose = await self._ctx.robot.get_pose()
+            pose = await self._robot.get_pose()
             if math.dist((pose.x, pose.y, pose.z), (target.x, target.y, target.z)) < _OBS_SKIP_TOLERANCE_M:
-                self._ctx.log("robot", "obs_skip", f"已在观察位 {waypoint}，跳过 goto")
+                self._log("robot", "obs_skip", f"已在观察位 {waypoint}，跳过 goto")
                 return
         await move()

@@ -15,14 +15,13 @@ from collections.abc import Awaitable, Callable
 
 from embodied_agent.agent.context import AgentContext, TaskCancelledError
 from embodied_agent.agent.intent import fuzzy_match, judge_intent
+from embodied_agent.agent.registry import TASK_SPECS, TASK_SPECS_BY_NAME
 from embodied_agent.agent.state import AgentState
-from embodied_agent.agent.tasks import AssemblyTaskRunner, BaseTask, SceneRecognitionTask
+from embodied_agent.agent.tasks import BaseTask
 from embodied_agent.robot.operation_gate import RobotOperationBusyError
 
-_EXECUTING_STATES = {
-    AgentState.EXECUTING_TASK1,
-    AgentState.EXECUTING_TASK2,
-}
+# 执行中状态集由任务注册表派生（issue #398）：加任务不再动这里
+_EXECUTING_STATES = frozenset(spec.executing_state for spec in TASK_SPECS)
 
 
 class AgentOrchestrator:
@@ -31,8 +30,7 @@ class AgentOrchestrator:
     def __init__(self, ctx: AgentContext):
         self.ctx = ctx
         self.state = AgentState.IDLE
-        self.task1_done = False
-        self.task2_done = False
+        self._done: set[str] = set()  # 本轮已完成任务的注册表 name（issue #398）
         self._current_task: asyncio.Task | None = None
         self._active_task: BaseTask | None = None
         self._event_lock = asyncio.Lock()  # 状态校验/迁移的短锁（不得跨大模型/播报持有）
@@ -83,8 +81,7 @@ class AgentOrchestrator:
 
     def _reset_round(self) -> None:
         """复位一轮状态：完成标记 + 已放置记录（机器人动作由各流程自行负责）。"""
-        self.task1_done = False
-        self.task2_done = False
+        self._done.clear()
         self.ctx.workspace.reset_game()
 
     async def _on_asr(self, text: str) -> None:
@@ -134,14 +131,11 @@ class AgentOrchestrator:
                 self._log("agent", "intent_aborted", f"状态已变为 {self.state.value}，放弃启动任务")
                 return
 
-            if intent == "task1":
-                await self._speak_asset("start_task1.wav")
+            spec = TASK_SPECS_BY_NAME.get(intent)
+            if spec is not None:
+                await self._speak_asset(spec.start_asset)
                 if self.state == AgentState.WAITING:
-                    self._start_task(SceneRecognitionTask(self.ctx), AgentState.EXECUTING_TASK1)
-            elif intent == "task2":
-                await self._speak_asset("start_task2.wav")
-                if self.state == AgentState.WAITING:
-                    self._start_task(AssemblyTaskRunner(self.ctx), AgentState.EXECUTING_TASK2)
+                    self._start_task(spec.factory(self.ctx), spec.executing_state)
             else:
                 await self._speak_asset("not_clear.wav")
                 if self.state == AgentState.WAITING:
@@ -259,10 +253,7 @@ class AgentOrchestrator:
             return
 
         if success:
-            if task.name == "task1":
-                self.task1_done = True
-            elif task.name == "task2":
-                self.task2_done = True
+            self._done.add(task.name)
             await self._finish_task()
         else:
             await self._recover_to_idle(task)
@@ -306,7 +297,8 @@ class AgentOrchestrator:
         """单任务完成后的判断。"""
         self._current_task = None
         self._active_task = None
-        if self.task1_done and self.task2_done:
+        # ALL_DONE = 本轮完成标记覆盖注册表全部任务（issue #398）
+        if {spec.name for spec in TASK_SPECS} <= self._done:
             await self._speak_asset("all_done.wav")
             self.state = AgentState.ALL_DONE
         else:

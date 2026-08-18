@@ -17,9 +17,9 @@ from embodied_agent.calibration.homography_catalog import (  # noqa: E402
     LayerRef,
     LayerScope,
 )
-from embodied_agent.robot.pose import RobotPose  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 from embodied_agent.vision.opencv.homography import HomographyModel  # noqa: E402
+from robot_protocol.pose import RobotPose  # noqa: E402
 
 
 class _CountingVm:

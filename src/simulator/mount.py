@@ -1,0 +1,200 @@
+"""仿真器安装与碰撞阈值参数（`simulator.yaml` 加载，ADR 0018 / issue #444 票 06）。
+
+工具头安装几何全真模拟真实安装（issue #456）：
+- 相机：法兰局部系位置偏移 (dx, dy, dz) + 光轴小倾角 (rx, ry) 五参数；
+- 吸盘：安装点下垂距离 mount_drop（法兰局部 +Z，即工作方向）+ 轴向小倾角
+  (tilt_sx, tilt_sy) + 静止长度 rest_length。
+
+运动碰撞钳制超限阈值（issue #444 票 06）：`collision` 节，穿透深度/法向接触力
+上限（超限只落 sim 内部日志，不回任何协议错误码）。
+
+持久化在仓库根 `simulator.yaml`（仿真器专属）——刻意不进根 `.env`（其与真机共读，
+仿真专属参数会污染真机配置面），不走 CLI 选项。**调参 = 面板实时调节 + 显式保存
+写回（issue #469）**：面板滑块调运行态（相机字段直写 + 吸盘 rematerialize，不自动
+落盘），「保存」按钮经 `save_toolhead_mount` 把当前参数写回 YAML（ruamel round-trip
+保留注释/格式）；「重置为文件值」重读。文件缺失时全部取内置默认值；未知键/非法
+YAML 抛 SimulatorError，不兜底。本模块是 `simulator.yaml` 的唯一加载入口：顶层节
+白名单（camera/suction/collision）在此维护，`load_sim_config` 统一做文件读 + YAML
+解析 + 顶层校验，各节 loader（load_toolhead_mount / load_collision_limits）只解析
+自己关心的节；写回只写 camera/suction 两节的合法键。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+from ruamel.yaml import YAML, YAMLError
+
+from simulator.errors import SimulatorError
+from simulator.spring import SUCTION_REST_LENGTH
+
+# 默认配置文件路径：锚定仓库根（本文件位于 <root>/src/simulator/mount.py），
+# 不随启动工作目录漂移（ADR 0018：面板实时调节 + 显式保存写回）
+MOUNT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "simulator.yaml"
+
+# 相机安装偏移内置默认（米/弧度）：dx=0.10 是占位值，待真机实测替换（ADR 0018）
+CAMERA_DX_DEFAULT = 0.10
+
+# 运动碰撞钳制超限阈值内置默认（issue #444 票 06）：
+# - max_penetration：穿透深度上限（米）。取 MOVE_MAX_POS_STEP（5mm，插值单步推进
+#   上限，见 world.py）——超过它说明单步内即深穿透（猛撞），正常钳制在一步内截停
+#   穿透应 ≤ 一步推进量；
+# - max_contact_force：法向接触力上限（牛）。正常抓取下压（弹簧压缩 0.02 → 2N）与
+#   放置（块底触板）量级为个位数 N，侧向撞击/压满穿透的冲击力远超。
+#   两者均为工程选值（无实物标定），真机实测可调（simulator.yaml 改键，重启生效）。
+DEFAULT_MAX_PENETRATION = 0.005
+DEFAULT_MAX_CONTACT_FORCE = 50.0
+
+_CAMERA_KEYS = ("dx", "dy", "dz", "rx", "ry")
+_SUCTION_KEYS = ("mount_drop", "tilt_sx", "tilt_sy", "rest_length")
+_COLLISION_KEYS = ("max_penetration", "max_contact_force")
+# 顶层节白名单（simulator.yaml 唯一加载入口）：camera/suction 归工具头（ADR 0018），
+# collision 归运动碰撞钳制超限阈值（issue #444 票 06）；其余节未知即拒绝
+_KNOWN_SECTIONS = ("camera", "suction", "collision")
+
+
+@dataclass(frozen=True)
+class CollisionLimits:
+    """运动碰撞钳制超限阈值（simulator.yaml `collision` 节；米/牛）。
+
+    超限 = 碰撞接触中穿透深度 > max_penetration 或法向接触力 > max_contact_force；
+    只落 sim 内部日志（含双方实体/量值/仿真时间），不回任何协议错误码（ADR 0019
+    决策 5：协议零改动，issue #444 票 06）。
+    """
+
+    max_penetration: float = DEFAULT_MAX_PENETRATION
+    max_contact_force: float = DEFAULT_MAX_CONTACT_FORCE
+
+
+@dataclass(frozen=True)
+class ToolheadMount:
+    """工具头安装参数（法兰局部系；长度米、角度弧度）。"""
+
+    camera_dx: float = CAMERA_DX_DEFAULT
+    camera_dy: float = 0.0
+    camera_dz: float = 0.0
+    camera_rx: float = 0.0
+    camera_ry: float = 0.0
+    suction_mount_drop: float = 0.0
+    suction_tilt_sx: float = 0.0
+    suction_tilt_sy: float = 0.0
+    suction_rest_length: float = SUCTION_REST_LENGTH
+
+
+def _read_section(data: dict, section: str, keys: tuple[str, ...], path: Path) -> dict[str, float]:
+    raw = data.get(section, {})
+    if not isinstance(raw, dict):
+        raise SimulatorError(f"{path}: `{section}` 节必须是键值映射")
+    unknown = sorted(set(raw) - set(keys))
+    if unknown:
+        raise SimulatorError(f"{path}: `{section}` 节存在未知键 {unknown}（合法键：{list(keys)}）")
+    values: dict[str, float] = {}
+    for key, value in raw.items():
+        # bool 是 int 子类但语义非法（YAML `dx: true` 不是数值），显式拒绝
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise SimulatorError(f"{path}: `{section}.{key}` 必须是数值，得到 {value!r}")
+        values[key] = float(value)
+    return values
+
+
+def load_sim_config(path: Path = MOUNT_CONFIG_PATH) -> dict:
+    """读 `simulator.yaml` 顶层配置（共享配置加载基础）：YAML 解析 + 顶层节白名单校验。
+
+    文件缺失/空返回 {}（各节回落内置默认）；非法 YAML / 顶层非映射 / 存在未知节
+    抛 SimulatorError，不兜底。各节 loader（load_toolhead_mount / load_collision_limits）
+    从返回值取自己关心的节并用 `_read_section` 校验该节未知键——文件读与顶层校验
+    全仓库只有此处一份实现。
+    """
+    if not path.exists():
+        return {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise SimulatorError(f"{path}: YAML 解析失败：{exc}") from exc
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise SimulatorError(f"{path}: 顶层必须是键值映射（{_KNOWN_SECTIONS} 各节）")
+    unknown_sections = sorted(set(data) - set(_KNOWN_SECTIONS))
+    if unknown_sections:
+        raise SimulatorError(f"{path}: 存在未知节 {unknown_sections}（合法节：{'/'.join(_KNOWN_SECTIONS)}）")
+    return data
+
+
+def load_toolhead_mount(path: Path = MOUNT_CONFIG_PATH) -> ToolheadMount:
+    """加载工具头安装参数；文件缺失返回内置默认，非法内容抛 SimulatorError。"""
+    data = load_sim_config(path)
+    camera = _read_section(data, "camera", _CAMERA_KEYS, path)
+    suction = _read_section(data, "suction", _SUCTION_KEYS, path)
+    return ToolheadMount(
+        camera_dx=camera.get("dx", CAMERA_DX_DEFAULT),
+        camera_dy=camera.get("dy", 0.0),
+        camera_dz=camera.get("dz", 0.0),
+        camera_rx=camera.get("rx", 0.0),
+        camera_ry=camera.get("ry", 0.0),
+        suction_mount_drop=suction.get("mount_drop", 0.0),
+        suction_tilt_sx=suction.get("tilt_sx", 0.0),
+        suction_tilt_sy=suction.get("tilt_sy", 0.0),
+        suction_rest_length=suction.get("rest_length", SUCTION_REST_LENGTH),
+    )
+
+
+def load_collision_limits(path: Path = MOUNT_CONFIG_PATH) -> CollisionLimits:
+    """加载运动碰撞钳制超限阈值；文件缺失返回内置默认，非法内容抛 SimulatorError。
+
+    校验：阈值必须非负（穿透深度/接触力为负无物理意义）。
+    """
+    data = load_sim_config(path)
+    values = _read_section(data, "collision", _COLLISION_KEYS, path)
+    limits = CollisionLimits(
+        max_penetration=values.get("max_penetration", DEFAULT_MAX_PENETRATION),
+        max_contact_force=values.get("max_contact_force", DEFAULT_MAX_CONTACT_FORCE),
+    )
+    if limits.max_penetration < 0 or limits.max_contact_force < 0:
+        raise SimulatorError(f"{path}: `collision` 节阈值必须非负（穿透深度/接触力为负无物理意义）")
+    return limits
+
+
+def save_toolhead_mount(mount: ToolheadMount, path: Path = MOUNT_CONFIG_PATH) -> None:
+    """把工具头安装参数写回 `simulator.yaml`（issue #469「保存到 simulator.yaml」）。
+
+    - ruamel.yaml round-trip：保留既有注释/格式/未知节（含 collision 等非调参节）；
+    - 只写 camera/suction 两节的九个合法键（顶层节白名单不变），**不校验文件内容**
+      的未知键——那是 load 侧（load_toolhead_mount）的职责；保存前文件要么已被
+      load 验证过、要么不存在（新建，只写 camera/suction 两节，collision 取默认）；
+    - 文件不存在则新建（含父目录缺失），非法 YAML / 顶层非映射抛 SimulatorError。
+    """
+    yaml_rt = YAML()
+    if path.exists():
+        try:
+            data = yaml_rt.load(path.read_text(encoding="utf-8"))
+        except YAMLError as exc:
+            raise SimulatorError(f"{path}: YAML 解析失败：{exc}") from exc
+        if data is None:
+            data = {}
+        if not isinstance(data, dict):
+            raise SimulatorError(f"{path}: 顶层必须是键值映射（{_KNOWN_SECTIONS} 各节）")
+    else:
+        data = {}
+    camera = data.get("camera")
+    if not isinstance(camera, dict):
+        camera = {}
+        data["camera"] = camera
+    camera["dx"] = mount.camera_dx
+    camera["dy"] = mount.camera_dy
+    camera["dz"] = mount.camera_dz
+    camera["rx"] = mount.camera_rx
+    camera["ry"] = mount.camera_ry
+    suction = data.get("suction")
+    if not isinstance(suction, dict):
+        suction = {}
+        data["suction"] = suction
+    suction["mount_drop"] = mount.suction_mount_drop
+    suction["tilt_sx"] = mount.suction_tilt_sx
+    suction["tilt_sy"] = mount.suction_tilt_sy
+    suction["rest_length"] = mount.suction_rest_length
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as f:
+        yaml_rt.dump(data, f)

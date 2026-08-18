@@ -1,0 +1,88 @@
+"""任务域位姿概念：视觉→机器人数据契约 PickTarget 与方块/框角域数学。
+
+协议原语（`RobotPose`、四元数/RPY 数学原语）已迁入中立底座包
+`robot_protocol.pose`（ADR 0017），本模块承载非协议原语的任务域内容：
+`PickTarget`（视觉→机器人的数据契约）与任务二方块/框角数学
+（`nearest_square_alignment_rad` / `wrap_yaw_deviation_deg` / `mean_frame_angle_deg`）。
+自 `robot/pose.py` 改名而来（issue #452），`pose.py` 此文件名已退场。
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+from robot_protocol.pose import RobotPose
+
+
+@dataclass
+class PickTarget:
+    """抓取/放置的绝对坐标目标（视觉 → 机器人的数据契约，按值传递）。
+
+    视觉只输出"物体在绝对空间的哪里"，机器人服务负责合成完整运动位姿。
+    本数据类避免 robot 服务对象反向依赖 vision 模型。
+    """
+
+    x: float  # 绝对坐标（机器人基坐标系，米）
+    y: float
+    z: float
+    angle_deg: float  # 世界系逆时针正（度）
+    capture_pose: RobotPose  # 拍照位姿：提供 Rx/Ry 姿态基准（放置时 Rz 亦取其 rz）
+
+
+def nearest_square_alignment_rad(angle_rad: float, reference_rad: float) -> float:
+    """正方形 90° 旋转对称下，在 {θ, θ±90°, θ+180°} 中选离 reference 最近的角度（issue #268）。
+
+    四个候选间隔 90° 覆盖整圆，行进旋转恒 ≤45°，消除 >90° 大角度行进的撞击风险；
+    等距时保持 θ 不变。物理等价依据：正方形块 90° 对称 + 放置 rz 固定 →
+    落点与偏置世界方向与选择无关。
+    """
+
+    def _wrapped_distance(candidate: float) -> float:
+        return abs((candidate - reference_rad + math.pi) % (2.0 * math.pi) - math.pi)
+
+    best = angle_rad
+    best_distance = _wrapped_distance(angle_rad)
+    for k in (-1, 1, 2):
+        candidate = angle_rad + k * (math.pi / 2.0)
+        distance = _wrapped_distance(candidate)
+        if distance < best_distance - 1e-12:
+            best, best_distance = candidate, distance
+    return best
+
+
+# 框角圆均值可信下限：4θ 映射 resultant 长度低于它 = 样本离散到 90° 对称各分支
+_MEAN_ANGLE_MIN_RESULTANT = 0.5
+
+
+def wrap_yaw_deviation_deg(angle_deg: float) -> float:
+    """yaw 偏差折叠到 [-45°, 45°)：正方形 90° 对称下的唯一可观测窗口。"""
+    folded = math.fmod(angle_deg + 45.0, 90.0) - 45.0
+    if folded < -45.0:
+        folded += 90.0
+    # 浮点边界保护：贴近 ±45°/0° 的读数直接吸附，避免毛刺在两态间跳
+    if abs(folded + 45.0) < 1e-9 or abs(folded - 45.0) < 1e-9:
+        return -45.0
+    if abs(folded) < 1e-12:
+        return 0.0
+    return folded
+
+
+def mean_frame_angle_deg(
+    angles: list[float], *, min_resultant: float | None = _MEAN_ANGLE_MIN_RESULTANT
+) -> float | None:
+    """mod 90 折叠框角的圆均值（4θ 映射，90° 周期）。
+
+    ``min_resultant`` 为可信下限：4θ 向量合成的 resultant 长度低于它 = 样本
+    离散到 90° 对称各分支，返回 None（诚实声明不可合成，board_pose 既有行为）；
+    传 None 关闭守卫、恒返回 float——适用于无冗余度、无可信度通道的场景
+    （如 homography 的两个方向估计合成，见 issue #386）。
+    """
+    if not angles:
+        return None
+    sin_sum = sum(math.sin(math.radians(4.0 * angle)) for angle in angles)
+    cos_sum = sum(math.cos(math.radians(4.0 * angle)) for angle in angles)
+    resultant = math.hypot(sin_sum, cos_sum) / len(angles)
+    if min_resultant is not None and resultant < min_resultant:
+        return None
+    return wrap_yaw_deviation_deg(math.degrees(math.atan2(sin_sum, cos_sum)) / 4.0)

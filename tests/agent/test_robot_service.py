@@ -8,26 +8,21 @@ from unittest.mock import AsyncMock
 import pytest
 
 from embodied_agent.calibration.compensation import ToolPushCorrection
-from embodied_agent.calibration.placement import RigidCorrection, quaternion_angle_deg
+from embodied_agent.calibration.placement import RigidCorrection
 from embodied_agent.calibration.tool_tip import tip_offset_world
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.placement_composition import PlacementCorrectionStack
-from embodied_agent.robot.pose import PickTarget, RobotPose, rpy_to_quaternion
+from embodied_agent.robot.placement_math import PickTarget
 from embodied_agent.robot.service import RobotService
-from embodied_agent.robot.speed import PickPlaceSpeeds, SpeedGear
 from embodied_agent.robot.waypoint import WaypointManager
-from embodied_agent.transform.coordinate import CoordinateTransform
+from robot_protocol.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
+from robot_protocol.speed import PickPlaceSpeeds, SpeedGear
 
 
 @pytest.fixture()
 def config():
     """不加载 .env 的干净配置（OS 同名环境变量由 tests/conftest.py 全局清除）。"""
     return AppConfig(_env_file=None)
-
-
-@pytest.fixture()
-def transform(config):
-    return CoordinateTransform(config)
 
 
 @pytest.fixture()
@@ -55,8 +50,8 @@ def mock_client():
 
 
 @pytest.fixture()
-def service(mock_client, waypoints, config, transform):
-    return RobotService(client=mock_client, waypoints=waypoints, config=config, transform=transform)
+def service(mock_client, waypoints, config):
+    return RobotService(client=mock_client, waypoints=waypoints, config=config)
 
 
 def _target(x=0.3, y=-0.1, z=0.05, angle_deg=0.0):
@@ -403,7 +398,7 @@ class TestCompensationComposition:
         """符号回归（issue #272）：拍照位/放置姿态法兰 z 朝下（π pitch，与世界 z 反平行）时，
         补偿 yaw 必须绕世界 z 逆时针施加（与视觉角度约定一致）。旧实现（法兰局部最右乘）
         在此姿态下给出 −γ——正是 fake 姿态直立时抓不到的发散根因。"""
-        from embodied_agent.calibration.placement import _rotate_vector
+        from robot_protocol.pose import rotate_vector
 
         qw, qx, qy, qz = rpy_to_quaternion(0.0, math.pi, math.radians(-90.0))
         capture = RobotPose(x=0.5, y=0.0, z=0.25, qw=qw, qx=qx, qy=qy, qz=qz)
@@ -413,8 +408,8 @@ class TestCompensationComposition:
         service.set_placement_correction_stack_provider(lambda _tray_key: PlacementCorrectionStack(learned_yaw_deg=2.0))
         corrected = service.compute_place_target_for_tray(target, "T_RED")
 
-        before = _rotate_vector(baseline.quaternion, (1.0, 0.0, 0.0))
-        after = _rotate_vector(corrected.quaternion, (1.0, 0.0, 0.0))
+        before = rotate_vector(baseline.quaternion, (1.0, 0.0, 0.0))
+        after = rotate_vector(corrected.quaternion, (1.0, 0.0, 0.0))
         angle_before = math.degrees(math.atan2(before[1], before[0]))
         angle_after = math.degrees(math.atan2(after[1], after[0]))
         delta = (angle_after - angle_before + 180.0) % 360.0 - 180.0

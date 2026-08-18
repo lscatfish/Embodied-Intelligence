@@ -27,16 +27,13 @@ from embodied_agent.calibration.compensation import (
     SharedYawEstimator,
     ToolPushCorrection,
     ToolPushEstimator,
-    wrap_yaw_deviation_deg,
 )
 from embodied_agent.calibration.placement import (
     RigidCorrection,
-    _quaternion_inverse,
-    _quaternion_multiply,
-    _rotate_vector,
-    normalize_quaternion,
     resolve_layer_fingerprints,
 )
+from embodied_agent.robot.placement_math import wrap_yaw_deviation_deg
+from robot_protocol.pose import normalize_quaternion, quaternion_inverse, quaternion_multiply, rotate_vector
 
 # 视为「无需迁移」的 ΔT_mean 量级下限（平移 1μm / 旋转 0.001°）
 _IDENTITY_TRANSLATION_M = 1e-6
@@ -62,7 +59,7 @@ def split_swing_twist(
     """
     qw, qx, qy, qz = normalize_quaternion(quaternion)
     twist = normalize_quaternion((qw, 0.0, 0.0, qz))
-    swing = _quaternion_multiply(quaternion, _quaternion_inverse(twist))
+    swing = quaternion_multiply(quaternion, quaternion_inverse(twist))
     return swing, math.degrees(2.0 * math.atan2(twist[3], twist[0]))
 
 
@@ -78,13 +75,11 @@ def plan_placement_migration(
         (math.cos(math.radians(twist_deg) / 2.0), 0.0, 0.0, math.sin(math.radians(twist_deg) / 2.0))
     )
     world = normalize_quaternion(
-        _quaternion_multiply(
-            base_quaternion, _quaternion_multiply(twist_quaternion, _quaternion_inverse(base_quaternion))
-        )
+        quaternion_multiply(base_quaternion, quaternion_multiply(twist_quaternion, quaternion_inverse(base_quaternion)))
     )
     world_yaw_deg = wrap_yaw_deviation_deg(math.degrees(2.0 * math.atan2(world[3], world[0])))
     # 局部平移经参考姿态旋到世界系：XY 投影进放置朝向系，Z 提为高度标量
-    t_world = _rotate_vector(base_quaternion, correction.translation)
+    t_world = rotate_vector(base_quaternion, correction.translation)
     frame = PlaceHeadingFrame.from_quaternion(base_quaternion)
     forward_m, left_m = frame.world_to_heading((t_world[0], t_world[1]))
     return PlacementMigrationPlan(
@@ -124,16 +119,14 @@ def run_placement_migration(
     # 参考姿态：槽内物块顶层默认层的标定拍照姿态（rz 归 0 规范形）右乘旧 ΔR
     layer = catalog.inspect(target_waypoint).scope(PURPOSE_TRAY_BLOCK_TOP).resolve()
     capture = layer.calibration_pose
-    from embodied_agent.robot.pose import rpy_to_quaternion
+    from robot_protocol.pose import rpy_to_quaternion
 
     delta_r = verticality_store.load() or RigidCorrection()
-    base_quaternion = _quaternion_multiply(rpy_to_quaternion(capture.rx, capture.ry, 0.0), delta_r.quaternion)
+    base_quaternion = quaternion_multiply(rpy_to_quaternion(capture.rx, capture.ry, 0.0), delta_r.quaternion)
     plan = plan_placement_migration(correction=correction, base_quaternion=base_quaternion)
 
     # 1. roll/pitch 并入垂直度存储（指纹随即变化，旧样本/旧经验自动失效——安全方向）
-    new_delta_r = RigidCorrection(
-        quaternion=_quaternion_multiply(delta_r.quaternion, plan.verticality_swing.quaternion)
-    )
+    new_delta_r = RigidCorrection(quaternion=quaternion_multiply(delta_r.quaternion, plan.verticality_swing.quaternion))
     reference = verticality_store.reference() or {}
     verticality_store.save(
         new_delta_r,

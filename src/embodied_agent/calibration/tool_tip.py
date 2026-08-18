@@ -19,8 +19,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from embodied_agent.calibration.placement import _rotate_vector
-from embodied_agent.robot.pose import RobotPose
+from robot_protocol.pose import RobotPose, rotate_vector
 
 # 最少压点数：6 未知量（t̄ + p）每点 3 方程，2 点理论可解但条件数差，3 点起收
 MIN_TIP_PRESSES = 3
@@ -45,8 +44,8 @@ class ToolTipResult:
 
 
 def _rotation_matrix(quaternion: tuple[float, float, float, float]) -> np.ndarray:
-    """四元数 → 旋转矩阵（复用 _rotate_vector 旋三个基矢，与全库旋转口径单点一致）。"""
-    columns = [_rotate_vector(quaternion, basis) for basis in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))]
+    """四元数 → 旋转矩阵（复用 rotate_vector 旋三个基矢，与全库旋转口径单点一致）。"""
+    columns = [rotate_vector(quaternion, basis) for basis in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))]
     return np.asarray(columns, dtype=np.float64).T
 
 
@@ -86,7 +85,7 @@ def solve_tool_tip(poses: list[RobotPose]) -> ToolTipResult:
 
 def tip_offset_world(quaternion: tuple[float, float, float, float], tool_tip: tuple[float, float, float]) -> tuple:
     """指定姿态下杯尖相对法兰中心的世界系偏移 ``R(A)·t̄``（anchor 补偿用）。"""
-    return _rotate_vector(quaternion, tool_tip)
+    return rotate_vector(quaternion, tool_tip)
 
 
 __all__ = [

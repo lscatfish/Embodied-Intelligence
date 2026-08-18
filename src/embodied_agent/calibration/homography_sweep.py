@@ -29,13 +29,10 @@ except ImportError:
 
 from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
 from embodied_agent.calibration.homography_catalog import (
-    CALIB_DIR,
     PURPOSE_LABELS,
     PURPOSE_WAYPOINTS,
     PURPOSES,
     REPROJ_WARN_PX,
-    CatalogChange,
-    ChangeKind,
     HomographyCatalog,
     LayerDraft,
     LayerRef,
@@ -156,8 +153,9 @@ class HomographySweepService:
     """标定扫点会话服务：编排网格扫点/点对合成/检测/求解保存（单会话语义）。
 
     依赖经构造注入：robot（None 时 anchor/sweep 报 503）、waypoints（点位示教查询 +
-    观察位取值）、get_context（取 vision 的拍照/热更新能力）、detection（色块检测）、
-    config（vision_backend 决定检测策略）、logger（None 则静默）、homography_dir（标定落盘根）。
+    观察位取值）、get_context（取 vision 的拍照能力）、detection（色块检测）、
+    config（vision_backend 决定检测策略）、logger（None 则静默）、catalog（标定层目录，
+    必填——issue #401 实例归一：生产始终注入组合根唯一实例，热更新经目录订阅机制驱动）。
     """
 
     def __init__(
@@ -170,8 +168,7 @@ class HomographySweepService:
         config: AppConfig | None = None,
         motion=None,
         logger=None,
-        homography_dir: str | None = None,
-        catalog: HomographyCatalog | None = None,
+        catalog: HomographyCatalog,
         tool_tip_reader: Callable | None = None,
     ):
         self._robot = robot
@@ -183,10 +180,7 @@ class HomographySweepService:
         self._motion = None
         self._logger = logger
         self._tool_tip_reader = tool_tip_reader
-        self._catalog = catalog or HomographyCatalog(
-            homography_dir or CALIB_DIR,
-            on_change=self._reload_backend,
-        )
+        self._catalog = catalog
         self._session: HomographySession | None = None
         self._operation_lock = asyncio.Lock()
 
@@ -205,15 +199,6 @@ class HomographySweepService:
         if self._robot is None:
             raise HomographySessionError("机器人服务未注入", status_code=503)
         return self._robot
-
-    def _reload_backend(self, change: CatalogChange) -> None:
-        """标定写盘后热更新识别后端（免重启）。VM 模式下 VisionService 静默跳过。"""
-        ctx = self._get_context()
-        if ctx is not None:
-            if change.kind is ChangeKind.REMOVE:
-                ctx.vision.remove_calibration(change.waypoint)
-            else:
-                ctx.vision.reload_calibration(change.waypoint)
 
     # ─── 会话 ───
 

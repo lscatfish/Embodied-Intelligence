@@ -15,10 +15,13 @@ import pytest
 
 from embodied_agent.agent.workspace import (
     AssemblyWorkspace,
+    BoardAbortReason,
     BoardFollowAction,
+    BoardFollowTrigger,
     WorkspaceObject,
 )
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
+from embodied_agent.vision.models import TrayObject
 
 # 复用 tests/agent 的共享 Mock 群(tests/agent 目录入 sys.path)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -66,10 +69,10 @@ def _translation(dx: float) -> BoardTransform:
 
 def _observed_at(*, dx: float = 0.0) -> dict[str, SlotObservation]:
     """全板观测:六槽位于 先验 + (dx, 0) 处(整板一致平移)。英文键(board_pose seam 口径)。"""
-    from embodied_agent.vision.colors import to_en
-
     return {
-        f"T_{to_en(color)}": SlotObservation(x_m=xy[0] + dx, y_m=xy[1], frame_angle_deg=_FRAME_ANGLE)
+        WorkspaceObject.tray(color).constellation_key: SlotObservation(
+            x_m=xy[0] + dx, y_m=xy[1], frame_angle_deg=_FRAME_ANGLE
+        )
         for color, xy in _TRAY_PRIORS.items()
     }
 
@@ -175,17 +178,17 @@ class TestAbortNeverCommits:
         """选中候选不在板几何上(残留块 89mm 实锤场景)→ ABORT,零副作用。"""
         compensation = RecordingCompensation()
         ws = _workspace(compensation)
-        residual = (0.47 + 0.089, 0.40)  # 残留在邻槽的块被当成黄托盘
+        residual = TrayObject(x=0.47 + 0.089, y=0.40, color="黄")  # 残留在邻槽的块被当成黄托盘
 
         outcome = await ws.follow_board(
             target_color="黄",
             candidates=[residual],
             observed=_observed_at(),  # 全板观测:板未动
-            trigger="position_deviation",
+            trigger=BoardFollowTrigger.POSITION_DEVIATION,
         )
 
         assert outcome.action is BoardFollowAction.ABORT
-        assert outcome.reason == "misidentification"
+        assert outcome.reason is BoardAbortReason.MISIDENTIFICATION
         assert compensation.follows == []
         assert ws.prior_positions(WorkspaceObject.tray("黄")) == (_TRAY_PRIORS["黄"],)
 
@@ -198,11 +201,11 @@ class TestAbortNeverCommits:
 
         outcome = await ws.follow_board(
             target_color="黄",
-            candidates=[(0.50, 0.40)],
+            candidates=[TrayObject(x=0.50, y=0.40, color="黄")],
             observed=partial,
-            trigger="position_deviation",
+            trigger=BoardFollowTrigger.POSITION_DEVIATION,
         )
 
         assert outcome.action is BoardFollowAction.ABORT
-        assert outcome.reason == "unreconstructable"
+        assert outcome.reason is BoardAbortReason.UNRECONSTRUCTABLE
         assert compensation.follows == []

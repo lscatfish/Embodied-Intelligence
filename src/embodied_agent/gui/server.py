@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from typing import TYPE_CHECKING
 
 import socketio
 
@@ -16,6 +17,9 @@ from embodied_agent.gui.task_image_presentation import TaskImagePresentationServ
 from embodied_agent.health import SERVICE_LABELS, SERVICE_ORDER, HealthSnapshot, SystemHealthMonitor
 from embodied_agent.robot.operation_gate import RobotOperationGate
 from embodied_agent.robot.waypoint import WaypointManager
+
+if TYPE_CHECKING:
+    from embodied_agent.agent.tasks.task_activity import TaskActivity
 
 # 状态条服务清单（name 即前端徽标文案，顺序即展示顺序）：唯一来源是 health 注册表
 _SERVICE_NAMES = tuple(SERVICE_LABELS[service_id] for service_id in SERVICE_ORDER)
@@ -45,8 +49,15 @@ class GuiServer:
     def set_orchestrator(self, orchestrator) -> None:
         """注入 AgentOrchestrator（避免循环依赖）。"""
         self._orchestrator = orchestrator
+        # 健康探活显式注入（issue #398）：SystemHealthMonitor 不依赖 AgentContext，
+        # 此处从 ctx 适配出探活 callable；lambda 迟绑定保持与原 `ctx.robot.probe`
+        # 调用点求值一致的语义（服务对象热替换对后续探活生效）
+        ctx = orchestrator.ctx
         self._health_monitor = SystemHealthMonitor(
-            orchestrator.ctx,
+            robot_probe=lambda: ctx.robot.probe(),
+            vision_probe=lambda: ctx.vision.probe(),
+            ai_probe=lambda: ctx.ai.probe(),
+            speech_connected=lambda: ctx.speech.is_connected,
             config=self.config,
             logger=self.logger,
             on_change=self._on_health_snapshot,
@@ -146,9 +157,10 @@ class GuiServer:
         if self._visibility.visible(entry):
             self._emit("log.entry", entry)
 
-    def push_progress(self, step: int, total: int, info: str = "") -> None:
-        self.task_images.observe_progress(step, total)
-        self._emit("robot.progress", {"step": step, "total": total, "info": info})
+    def push_activity(self, activity: TaskActivity) -> None:
+        """TaskActivity 结构化事件（issue #393）：只交展示层投影，不新增 Socket 事件——
+        task_image.snapshot/upsert/activity 三事件载荷形状不变，前端零改动。"""
+        self.task_images.observe_task_activity(activity.payload())
 
     def push_image(self, path: str) -> None:
         self._emit("image.new", {"path": path})

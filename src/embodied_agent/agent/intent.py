@@ -2,20 +2,25 @@
 
 from __future__ import annotations
 
+from embodied_agent.agent.registry import TASK_SPECS
 from embodied_agent.ai.client import AIClient
 
-FUZZY_RULES: dict[str, list[str]] = {
+# stop/reset 是非任务意图，保留在本模块；任务关键词已迁入任务注册表（issue #398）
+_STOP_KEYWORDS = ("停止", "停下", "取消", "不做", "暂停", "终止", "别动", "算了")
+_RESET_KEYWORDS = ("复位", "重置", "重新开始", "重新来", "再来一轮", "清空")
+
+FUZZY_RULES: dict[str, tuple[str, ...]] = {
     # stop 优先匹配："停止装配"必须先命中停止，不能被"装配"截胡
-    "stop": ["停止", "停下", "取消", "不做", "暂停", "终止", "别动", "算了"],
-    # reset 必须排在 task1/task2 前："重新开始"含"开始"，会被 task2 截胡
-    "reset": ["复位", "重置", "重新开始", "重新来", "再来一轮", "清空"],
-    "task1": ["场景", "识别", "任务一", "任务1", "拍照", "看看", "观察", "描述"],
-    "task2": ["装配", "组装", "任务二", "任务2", "放置", "抓取", "方块", "开始"],
+    "stop": _STOP_KEYWORDS,
+    # reset 必须排在任务关键词前："重新开始"含"开始"，会被任务关键词截胡
+    "reset": _RESET_KEYWORDS,
+    # 任务关键词来自注册表，顺序即 TASK_SPECS 顺序
+    **{spec.name: spec.fuzzy_keywords for spec in TASK_SPECS},
 }
 
 
 def fuzzy_match(text: str) -> str:
-    """关键词模糊匹配。返回 task1|task2|stop|reset|unknown。"""
+    """关键词模糊匹配。返回注册表任务 name | stop | reset | unknown。"""
     for intent, keywords in FUZZY_RULES.items():
         for kw in keywords:
             if kw in text:

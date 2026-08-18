@@ -19,6 +19,8 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from pool_cache import PoolResultCache  # noqa: E402  # tests/vision 同目录测试设施（prepend import 模式）
+
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
 from embodied_agent.vision.opencv.detector import ColorDetector  # noqa: E402
 
@@ -209,12 +211,29 @@ def store():
     return ColorProfileStore(base_dir=_PROFILE_DIR)
 
 
+_CACHE = PoolResultCache()
+
+
+def _detect_photo(store, name: str) -> dict[str, list[dict]]:
+    """单张照片 6 色检测：先查文件缓存，缺失才 detect_all 真实计算并回填。
+
+    缓存 key 含照片字节 + 档案 JSON + 检测源码 + cv2/numpy 版本（issue #357），
+    任一输入变化自动失效重算；EXPECTED 不进 key，断言每次照跑。
+    """
+    photo_path = _PHOTOS_DIR / name
+    profiles = {c: store.profile_for("target_area_obs", c) for c in _COLORS}
+    key = _CACHE.key_for(photo_path, _PROFILE_DIR / "target_area_obs.json")
+    return _CACHE.load_or_compute(
+        key,
+        lambda: ColorDetector().detect_all(cv2.imread(str(photo_path)), _COLORS, profiles),
+    )
+
+
 @pytest.mark.parametrize("name", sorted(EXPECTED.keys()))
 def test_pool_detection(store, name):
     img = cv2.imread(str(_PHOTOS_DIR / name))
     assert img is not None
-    det = ColorDetector()
-    results = {c: det.detect(img, c, profile=store.profile_for("target_area_obs", c)) for c in _COLORS}
+    results = _detect_photo(store, name)
     _export_annotated(f"{Path(name).stem}_annotated.jpg", img, results)
     for color in _COLORS:
         lo, hi = EXPECTED[name][color]
@@ -227,10 +246,9 @@ def test_pool_detection(store, name):
 
 def test_pool_summary_table(store):
     """汇总表（-p -s 可看）：每图每色检出数一览，便于标定后人工扫一眼。"""
-    det = ColorDetector()
     lines = [f"{'image':<30}" + "".join(f"{c[:3]:>6}" for c in _COLORS)]
     for name in sorted(EXPECTED.keys()):
-        img = cv2.imread(str(_PHOTOS_DIR / name))
-        row = [str(len(det.detect(img, c, profile=store.profile_for("target_area_obs", c)))) for c in _COLORS]
+        results = _detect_photo(store, name)
+        row = [str(len(results[c])) for c in _COLORS]
         lines.append(f"{name:<30}" + "".join(f"{v:>6}" for v in row))
     print("\n" + "\n".join(lines))

@@ -11,20 +11,34 @@ from embodied_agent.config import AppConfig
 from embodied_agent.health import SystemHealthMonitor
 
 
-def _context(*, robot_ok: bool = True, vision_ok: bool = True, speech_connected: bool = True, ai_ok: bool = True):
-    ctx = MagicMock()
-    ctx.robot.probe = AsyncMock(return_value=robot_ok)
-    ctx.vision.probe = AsyncMock(return_value=vision_ok)
-    ctx.speech.is_connected = speech_connected
-    ctx.ai.probe = AsyncMock(return_value=ai_ok)
-    return ctx
+class _Probes:
+    """健康探活的显式注入替身（issue #398）：probe 属性可中途换绑，模拟设备掉线/恢复。"""
+
+    def __init__(
+        self, *, robot_ok: bool = True, vision_ok: bool = True, speech_connected: bool = True, ai_ok: bool = True
+    ):
+        self.robot_probe = AsyncMock(return_value=robot_ok)
+        self.vision_probe = AsyncMock(return_value=vision_ok)
+        self.ai_probe = AsyncMock(return_value=ai_ok)
+        self.speech_connected = speech_connected
+
+
+def _monitor(probes: _Probes, **kwargs) -> SystemHealthMonitor:
+    """经 lambda 迟绑定注入显式探活 callable：测试中换绑 probes.* 即对监控器生效。"""
+    return SystemHealthMonitor(
+        robot_probe=lambda: probes.robot_probe(),
+        vision_probe=lambda: probes.vision_probe(),
+        ai_probe=lambda: probes.ai_probe(),
+        speech_connected=lambda: probes.speech_connected,
+        **kwargs,
+    )
 
 
 @pytest.mark.asyncio
 async def test_refresh_returns_typed_snapshot_and_legacy_compatible_items(tmp_path):
     """统一快照使用稳定 ID，对现有 REST 仍输出 name/ok/msg。"""
     config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
-    monitor = SystemHealthMonitor(_context(), config=config)
+    monitor = _monitor(_Probes(), config=config)
     monitor.record_heartbeat("eai_box")
 
     snapshot = await monitor.refresh(decisive=True)
@@ -45,12 +59,12 @@ async def test_refresh_returns_typed_snapshot_and_legacy_compatible_items(tmp_pa
 async def test_refresh_debounces_failures_and_recovers_on_first_success(tmp_path):
     """后台探活连续两次失败才离线，一次成功立即恢复并保留最后健康时间。"""
     config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
-    ctx = _context()
-    monitor = SystemHealthMonitor(ctx, config=config)
+    probes = _Probes()
+    monitor = _monitor(probes, config=config)
     initial = await monitor.refresh()
     initial_robot = initial.items[0]
 
-    ctx.robot.probe = AsyncMock(return_value=False)
+    probes.robot_probe = AsyncMock(return_value=False)
     first_failure = (await monitor.refresh()).items[0]
     second_failure = (await monitor.refresh()).items[0]
 
@@ -62,7 +76,7 @@ async def test_refresh_debounces_failures_and_recovers_on_first_success(tmp_path
     assert second_failure.consecutive_failures == 2
     assert second_failure.last_healthy_at == initial_robot.last_healthy_at
 
-    ctx.robot.probe = AsyncMock(return_value=True)
+    probes.robot_probe = AsyncMock(return_value=True)
     recovered = (await monitor.refresh()).items[0]
     assert recovered.ok is True
     assert recovered.consecutive_failures == 0
@@ -73,7 +87,7 @@ async def test_refresh_debounces_failures_and_recovers_on_first_success(tmp_path
 async def test_concurrent_refresh_calls_share_one_probe_round(tmp_path):
     """并发刷新共享同一轮真实探活，不向外设重复发命令。"""
     config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
-    ctx = _context()
+    probes = _Probes()
     entered = asyncio.Event()
     release = asyncio.Event()
 
@@ -82,8 +96,8 @@ async def test_concurrent_refresh_calls_share_one_probe_round(tmp_path):
         await release.wait()
         return True
 
-    ctx.robot.probe = AsyncMock(side_effect=_slow_robot_probe)
-    monitor = SystemHealthMonitor(ctx, config=config)
+    probes.robot_probe = AsyncMock(side_effect=_slow_robot_probe)
+    monitor = _monitor(probes, config=config)
 
     first = asyncio.create_task(monitor.refresh())
     await asyncio.wait_for(entered.wait(), timeout=1.0)
@@ -93,9 +107,9 @@ async def test_concurrent_refresh_calls_share_one_probe_round(tmp_path):
     first_snapshot, second_snapshot = await asyncio.gather(first, second)
 
     assert first_snapshot is second_snapshot
-    assert ctx.robot.probe.await_count == 1
-    assert ctx.vision.probe.await_count == 1
-    assert ctx.ai.probe.await_count == 1
+    assert probes.robot_probe.await_count == 1
+    assert probes.vision_probe.await_count == 1
+    assert probes.ai_probe.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -106,8 +120,8 @@ async def test_speech_disconnected_falls_back_to_existing_health_endpoint(tmp_pa
         log_dir=str(tmp_path / "logs"),
         speech_url="http://speech-box:8765",
     )
-    monitor = SystemHealthMonitor(
-        _context(speech_connected=False),
+    monitor = _monitor(
+        _Probes(speech_connected=False),
         config=config,
     )
     response = MagicMock(status_code=200)
@@ -130,12 +144,12 @@ async def test_speech_disconnected_falls_back_to_existing_health_endpoint(tmp_pa
 async def test_health_transition_logs_only_confirmed_state_changes(tmp_path):
     """稳定探活不刷屏；确认离线和恢复各记录一次结构化迁移。"""
     config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
-    ctx = _context()
+    probes = _Probes()
     logger = MagicMock()
-    monitor = SystemHealthMonitor(ctx, config=config, logger=logger)
+    monitor = _monitor(probes, config=config, logger=logger)
     await monitor.refresh()
 
-    ctx.robot.probe = AsyncMock(return_value=False)
+    probes.robot_probe = AsyncMock(return_value=False)
     await monitor.refresh()
     assert logger.log.call_count == 0  # 第一次失败仅抖动
     await monitor.refresh()
@@ -143,7 +157,7 @@ async def test_health_transition_logs_only_confirmed_state_changes(tmp_path):
     assert logger.log.call_args.args[:2] == ("health", "transition")
     assert '"service_id": "robot"' in logger.log.call_args.args[2]
 
-    ctx.robot.probe = AsyncMock(return_value=True)
+    probes.robot_probe = AsyncMock(return_value=True)
     await monitor.refresh()
     assert logger.log.call_count == 2
     assert '"to": "healthy"' in logger.log.call_args.args[2]
@@ -153,23 +167,35 @@ async def test_health_transition_logs_only_confirmed_state_changes(tmp_path):
 async def test_start_is_idempotent_and_close_stops_watchdog(tmp_path):
     """看门狗只启动一次；关闭后不再产生探活调用。"""
     config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
-    ctx = _context()
-    monitor = SystemHealthMonitor(
-        ctx,
+    probes = _Probes()
+    monitor = _monitor(
+        probes,
         config=config,
         healthy_interval_s=0.01,
         degraded_interval_s=0.01,
     )
+    second_probe_started = asyncio.Event()
+    original_probe = probes.robot_probe
+    probe_count = 0
+
+    async def _record_probe():
+        nonlocal probe_count
+        probe_count += 1
+        if probe_count >= 2:
+            second_probe_started.set()
+        return await original_probe()
+
+    probes.robot_probe = AsyncMock(side_effect=_record_probe)
 
     await monitor.start()
     await monitor.start()
-    await asyncio.sleep(0.04)
-    assert ctx.robot.probe.await_count >= 2
+    await asyncio.wait_for(second_probe_started.wait(), timeout=1.0)
+    assert probes.robot_probe.await_count >= 2
 
     await monitor.close()
-    count_after_close = ctx.robot.probe.await_count
+    count_after_close = probes.robot_probe.await_count
     await asyncio.sleep(0.03)
-    assert ctx.robot.probe.await_count == count_after_close
+    assert probes.robot_probe.await_count == count_after_close
     await monitor.close()
 
 
@@ -179,8 +205,8 @@ async def test_eai_box_heartbeat_immediately_recovers_and_publishes(tmp_path):
     config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
     logger = MagicMock()
     on_change = MagicMock()
-    monitor = SystemHealthMonitor(
-        _context(),
+    monitor = _monitor(
+        _Probes(),
         config=config,
         logger=logger,
         on_change=on_change,
@@ -211,8 +237,8 @@ async def test_observer_failure_does_not_break_health_refresh(tmp_path):
     """Socket 推送等观察者失败不能破坏健康状态的单一发布流程。"""
     config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
     logger = MagicMock()
-    monitor = SystemHealthMonitor(
-        _context(),
+    monitor = _monitor(
+        _Probes(),
         config=config,
         logger=logger,
         on_change=MagicMock(side_effect=RuntimeError("socket closed")),
@@ -229,7 +255,7 @@ async def test_observer_failure_does_not_break_health_refresh(tmp_path):
 async def test_decisive_precheck_does_not_share_watchdog_round(tmp_path):
     """手动预检撞上在飞看门狗轮时单独跑一轮：不继承防抖结果（issue #322 单飞不串味）。"""
     config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
-    ctx = _context()
+    probes = _Probes()
     entered = asyncio.Event()
     release = asyncio.Event()
 
@@ -238,12 +264,12 @@ async def test_decisive_precheck_does_not_share_watchdog_round(tmp_path):
         await release.wait()
         return True
 
-    ctx.robot.probe = AsyncMock(side_effect=_slow_probe)
-    monitor = SystemHealthMonitor(ctx, config=config)
+    probes.robot_probe = AsyncMock(side_effect=_slow_probe)
+    monitor = _monitor(probes, config=config)
     watchdog_round = asyncio.create_task(monitor.refresh())  # 非 decisive 在飞轮
     await asyncio.wait_for(entered.wait(), timeout=1.0)
 
-    ctx.robot.probe = AsyncMock(return_value=False)  # 在飞轮期间机器人掉线
+    probes.robot_probe = AsyncMock(return_value=False)  # 在飞轮期间机器人掉线
     precheck = asyncio.create_task(monitor.refresh(decisive=True))
     await asyncio.sleep(0)
     release.set()
@@ -259,7 +285,7 @@ async def test_decisive_precheck_does_not_share_watchdog_round(tmp_path):
 async def test_service_health_exposes_typed_state_and_reason(tmp_path):
     """快照字段含类型化 state/reason（issue #322），与迁移日志口径一致。"""
     config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
-    monitor = SystemHealthMonitor(_context(robot_ok=False), config=config)
+    monitor = _monitor(_Probes(robot_ok=False), config=config)
 
     snapshot = await monitor.refresh(decisive=True)
 

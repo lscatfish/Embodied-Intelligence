@@ -17,7 +17,7 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 
 from embodied_agent.calibration.grid_shapes import resolve_shape  # noqa: E402
-from embodied_agent.calibration.homography_catalog import ChangeKind, HomographyCatalog  # noqa: E402
+from embodied_agent.calibration.homography_catalog import HomographyCatalog  # noqa: E402
 from embodied_agent.calibration.homography_sweep import (  # noqa: E402
     HomographySessionError,
     HomographySweepService,
@@ -26,7 +26,7 @@ from embodied_agent.calibration.tool_tip import tip_offset_world  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
-from embodied_agent.robot.pose import RobotPose, rpy_to_quaternion  # noqa: E402
+from robot_protocol.pose import RobotPose, rpy_to_quaternion  # noqa: E402
 
 OBS = RobotPose(x=0.3, y=0.1, z=0.15)
 # anchor 预备位：吸盘贴块顶，比观察位低 60mm（> 默认 anchor_min_drop_m=50mm）
@@ -172,16 +172,20 @@ def harness(tmp_path):
     detection = FakeDetection()
     vision = FakeVision(image_path)
 
-    # 与生产同构接线（gui/api/homography.py:87）：热更新由 catalog 的 on_change 承担，
-    # 不是 HomographySweepService._reload_backend——后者仅在服务自建 catalog 时才挂上，
-    # 而生产始终注入外部 catalog。harness 若不照此接线，finish 后视觉侧不会收到热更新。
-    def _apply_catalog_change(change) -> None:
-        if change.kind is ChangeKind.REMOVE:
-            vision.remove_calibration(change.waypoint)
-        else:
-            vision.reload_calibration(change.waypoint)
+    # 生产组合根本身（cli.register_homography_catalog_subscribers，issue #401）：
+    # 热更新由 catalog 订阅者列表承担，不在 HomographySweepService 内部——后者只消费
+    # 注入的 catalog。harness 复用生产注册函数而非复刻接线，finish 后视觉侧才收得到热更新。
+    from unittest.mock import MagicMock
 
-    catalog = HomographyCatalog(tmp_path / "homography", on_change=_apply_catalog_change)
+    from embodied_agent.cli import register_homography_catalog_subscribers
+
+    catalog = HomographyCatalog(tmp_path / "homography")
+    register_homography_catalog_subscribers(
+        catalog,
+        vision=vision,
+        placement_correction=MagicMock(),
+        placement_compensation=MagicMock(),
+    )
 
     service = HomographySweepService(
         robot=robot,

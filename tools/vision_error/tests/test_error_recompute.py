@@ -28,8 +28,8 @@ from embodied_agent.calibration.homography_catalog import (  # noqa: E402
     LayerRef,
     LayerScope,
 )
-from embodied_agent.robot.pose import RobotPose  # noqa: E402
 from embodied_agent.vision.opencv.homography import HomographyModel  # noqa: E402
+from robot_protocol.pose import RobotPose  # noqa: E402
 
 OBS_POSE = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
 

@@ -1,0 +1,207 @@
+name: 持续集成
+
+on:
+  pull_request:
+    branches:
+      - building
+      - main
+      - sim
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: 检测变更范围
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      python: ${{ steps.filter.outputs.python }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      sim: ${{ steps.filter.outputs.sim }}
+      panel_node: ${{ steps.filter.outputs.panel_node }}
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: 按路径分类变更
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # 路径归属规则：
+          #   前端目录有变更                       → frontend
+          #   src/ 或 tests/ 下的 *.py 变更        → python（Agent 侧）
+          #   src/simulator|robot_protocol 的 *.py 与 tests_simulator 的 *.py
+          #                                      → sim（仿真侧独立 job，issue #492）
+          #   sim 面板静态前端/panel_js 单测变更    → panel_node（node --test，无 npm 依赖）
+          #   simulator.yaml（仿真行为配置）        → sim
+          #   pyproject.toml / uv.lock 变更        → python + sim（依赖/工具链变更）
+          #   本工作流文件变更                     → python + frontend + sim + panel_node
+          #   仅 *.md / *.lua / docs/**            → 都不跑（job 跳过，required check 视为通过）
+          python=false
+          frontend=false
+          sim=false
+          panel_node=false
+          if [ -z "$BASE_SHA" ]; then
+            # workflow_dispatch 无 base，全量跑
+            python=true
+            frontend=true
+            sim=true
+            panel_node=true
+          else
+            while IFS= read -r f; do
+              case "$f" in
+                src/embodied_agent/gui/frontend/*) frontend=true ;;
+                src/simulator/web/static/*|tests_simulator/panel_js/*) panel_node=true ;;
+                src/simulator/*.py|src/simulator/**/*.py|src/robot_protocol/*.py|src/robot_protocol/**/*.py|tests_simulator/*.py|tests_simulator/**/*.py) sim=true ;;
+                src/*.py|src/**/*.py|tests/*.py|tests/**/*.py) python=true ;;
+                pyproject.toml|uv.lock) python=true; sim=true ;;
+                simulator.yaml) sim=true ;;
+                .github/workflows/ci.yml) python=true; frontend=true; sim=true; panel_node=true ;;
+                *.md|*.lua|docs/*) ;;
+              esac
+            done < <(git diff --name-only "$BASE_SHA"...HEAD)
+          fi
+          echo "python=$python" | tee -a "$GITHUB_OUTPUT"
+          echo "frontend=$frontend" | tee -a "$GITHUB_OUTPUT"
+          echo "sim=$sim" | tee -a "$GITHUB_OUTPUT"
+          echo "panel_node=$panel_node" | tee -a "$GITHUB_OUTPUT"
+
+  python:
+    name: Python 检查与测试
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+        with:
+          lfs: true
+
+      - name: 配置 Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: 配置 uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          prune-cache: false
+
+      - name: 同步 Python 依赖
+        run: uv sync --locked --extra speech --extra dev --extra vision
+
+      - name: 检查 Python 格式
+        run: uv run ruff format --check src/ tests/
+
+      - name: 检查 Python 代码
+        run: uv run ruff check src/ tests/
+
+      - name: 运行 Python 测试
+        # -n 4 覆盖 addopts 里的 -n auto：GitHub Windows runner 上 auto 只测出 1 worker，
+        # 1416 测试退化成完全串行；显式 4 worker 对应 4 vCPU，恢复并行度且不再超订
+        run: uv run pytest tests/ -n 4 -v
+
+  sim:
+    name: 仿真检查与测试
+    needs: changes
+    if: needs.changes.outputs.sim == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+        with:
+          lfs: true
+
+      - name: 配置 Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: 配置 uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          prune-cache: false
+
+      - name: 同步 Python 依赖
+        run: uv sync --locked --extra speech --extra dev --extra vision
+
+      - name: 检查仿真代码与测试
+        run: uv run ruff check src/simulator/ src/robot_protocol/ tests_simulator/
+
+      - name: 检查仿真格式
+        run: uv run ruff format --check src/simulator/ src/robot_protocol/ tests_simulator/
+
+      - name: 运行仿真测试
+        # tests_simulator 不在 pyproject testpaths 里（独立树，显式路径跑）；
+        # -n 4 并行（issue #492）：本地已验证 164 测试 -n 4 全绿（~10s）
+        run: uv run pytest tests_simulator/ -n 4 -v
+
+  frontend:
+    name: 前端测试与构建
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: src/embodied_agent/gui/frontend
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+
+      - name: 配置 Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: src/embodied_agent/gui/frontend/package-lock.json
+
+      - name: 安装前端依赖
+        run: npm ci
+
+      - name: 运行前端测试
+        run: npm test
+
+      - name: 构建前端
+        run: npm run build
+
+  panel_node:
+    name: 仿真面板纯逻辑单测（node）
+    needs: changes
+    if: needs.changes.outputs.panel_node == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+
+      - name: 配置 Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: 运行 panel_js 单测
+        # 仿真面板纯逻辑（src/simulator/web/static/panel_logic.js）的 node 内置 runner
+        # 单测（issue #487/#492）：无 npm 依赖，无需 npm ci；node 直接 import .js
+        # （static/package.json 声明 type:module）
+        run: node --test "tests_simulator/panel_js/*.test.mjs"

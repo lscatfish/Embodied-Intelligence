@@ -32,8 +32,8 @@ class TestVisionServiceOpenCVIntegration:
 
     @pytest.mark.asyncio
     async def test_find_block_opencv_returns_world_coords(self):
-        from embodied_agent.robot.pose import RobotPose
         from embodied_agent.vision.models import VisionObject
+        from robot_protocol.pose import RobotPose
 
         # 后端返回绝对坐标（米）
         obj = VisionObject(x=0.35, y=0.12, z=0.0, angle=15.0)
@@ -49,8 +49,8 @@ class TestVisionServiceOpenCVIntegration:
 
     @pytest.mark.asyncio
     async def test_find_tray_opencv(self):
-        from embodied_agent.robot.pose import RobotPose
         from embodied_agent.vision.models import VisionObject
+        from robot_protocol.pose import RobotPose
 
         obj = VisionObject(x=0.2, y=0.3, z=0.0, angle=0.0)
         backend = FakeOpenCVBackend({"YELLOW:target_area_obs": [obj]})
@@ -65,7 +65,7 @@ class TestVisionServiceOpenCVIntegration:
 
     @pytest.mark.asyncio
     async def test_confirm_placed_opencv_disappeared(self):
-        from embodied_agent.robot.pose import RobotPose
+        from robot_protocol.pose import RobotPose
 
         # 后端返回空 = 色块消失 = 放置成功
         backend = FakeOpenCVBackend({})
@@ -77,8 +77,8 @@ class TestVisionServiceOpenCVIntegration:
 
     @pytest.mark.asyncio
     async def test_confirm_placed_opencv_still_visible(self):
-        from embodied_agent.robot.pose import RobotPose
         from embodied_agent.vision.models import VisionObject
+        from robot_protocol.pose import RobotPose
 
         obj = VisionObject(x=0.2, y=0.3, z=0.0, angle=0.0)
         backend = FakeOpenCVBackend({"YELLOW:target_area_obs": [obj]})
@@ -90,8 +90,8 @@ class TestVisionServiceOpenCVIntegration:
 
     @pytest.mark.asyncio
     async def test_disambiguation_excludes_placed(self):
-        from embodied_agent.robot.pose import RobotPose
         from embodied_agent.vision.models import VisionObject
+        from robot_protocol.pose import RobotPose
 
         # 两个同色候选（绝对坐标米），一个在已放置位置附近
         obj_near = VisionObject(x=0.1, y=0.1, z=0.0, angle=0.0)  # 靠近已放置
@@ -152,7 +152,7 @@ class TestTrayPurposeLayers:
         return VisionService(vm=None, backend=backend)
 
     def _pose(self):
-        from embodied_agent.robot.pose import RobotPose
+        from robot_protocol.pose import RobotPose
 
         return RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
 

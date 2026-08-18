@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from embodied_agent.robot.pose import PickTarget, RobotPose
+from embodied_agent.robot.placement_math import PickTarget
+from robot_protocol.pose import RobotPose
 
 
 @dataclass
@@ -13,7 +14,7 @@ class VisionObject:
 
     两检测后端（VM / OpenCV）在适配器内完成"拍照 → 检测 → 绝对坐标解算"，
     输出同构的绝对坐标 VisionObject：
-    - VM 后端：协议解析得相机系 mm，适配器经 CoordinateTransform.camera_to_robot 解算为基坐标米；
+    - VM 后端：协议解析得相机系 mm，适配器按拍照位姿 + 偏移(mm→m) + 相机→吸盘平移解算为基坐标米；
       角度在协议层已取反为世界系逆时针正。
     - OpenCV 后端：homography 得世界系 mm，适配器转米；transform_angle 输出世界系逆时针
       规范角（正方形 mod 90° 折叠到 [-45°,45°)，issue #261：消灭 w/h 交换跳变）。
