@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from embodied_agent.vision.opencv.detector import DEFAULT_THRESHOLDS
+from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from simulator import (
     BLOCK_EDGE,
     BLOCK_FACE_BGR,
@@ -25,6 +26,7 @@ from simulator import (
     capture_filename,
     default_world,
 )
+from simulator.layout import FLANGE_HOME_Z, WORKBENCH_DEFAULT_X, WORKBENCH_DEFAULT_Y
 
 # 手算焦距：fx = (W/2) / tan(fov/2)
 EXPECTED_FX = (CAMERA_WIDTH / 2.0) / math.tan(math.radians(60.0) / 2.0)
@@ -247,6 +249,51 @@ def test_task_card_undecodable_bytes_raise() -> None:
     world.task_cards[0].image = b"\x00\x01\x02not-an-image"
     with pytest.raises(ValueError, match="无法解码"):
         PinholeRenderer(seed=5).render(world)
+
+
+# ---------- 偏转姿态遮挡关系（issue #494） ----------
+
+
+def _tilt_flange(world, pitch_deg: float) -> None:
+    """法兰从朝下姿态叠加 pitch（点动同口径 RPY Z-Y-X），保持在默认拍照位。"""
+    q = rpy_to_quaternion(math.pi, math.radians(pitch_deg), 0.0)
+    world.move_flange(
+        RobotPose(x=WORKBENCH_DEFAULT_X, y=WORKBENCH_DEFAULT_Y, z=FLANGE_HOME_Z, qw=q[0], qx=q[1], qy=q[2], qz=q[3])
+    )
+
+
+def _count_near_bgr(image: np.ndarray, bgr: tuple[int, int, int], tol: int = 8) -> int:
+    diff = np.abs(image.astype(np.int16) - np.array(bgr, dtype=np.int16)).max(axis=2)
+    return int((diff <= tol).sum())
+
+
+def test_tilted_flange_keeps_all_block_colors_visible() -> None:
+    """法兰偏转 20° 后台面上六色块必须全部可见（issue #494 回归）。
+
+    旧画家算法按面片平均深度排序：偏转后台面大面片深度范围与小面片交织，
+    台面/托盘板被错序后画，涂盖物理上在其前方的方块面片（未被任何剔除）。
+    逐像素深度缓冲修复后遮挡关系与姿态无关。
+    """
+    world = default_world(seed=42)
+    _tilt_flange(world, 20.0)
+    image = PinholeRenderer(seed=42).render(world)
+    for color, bgr in BLOCK_FACE_BGR.items():
+        assert _count_near_bgr(image, bgr) > 200, f"偏转姿态下 {color} 面片丢失"
+
+
+def test_tilted_flange_keeps_task_card_visible() -> None:
+    """法兰偏转 + 光轴倾角下任务卡不得被台面涂盖（issue #494 回归）。
+
+    复现位姿（相机 rx=5°、pitch=10°）下旧排序中卡片平均深度大于台面均值，
+    台面后画把 TASK 1 卡片整张涂盖；深度缓冲后贴图像素保留。
+    """
+    world = default_world(seed=42)
+    world.toolhead.camera_rx = math.radians(5.0)
+    world.task_cards[0].image = _blue_texture_png()
+    _tilt_flange(world, 10.0)
+    image = PinholeRenderer(seed=42).render(world)
+    blue_px = int(((image[..., 0] >= 200) & (image[..., 1] <= 60) & (image[..., 2] <= 60)).sum())
+    assert blue_px > 500, "偏转姿态下任务卡贴图被涂盖"
 
 
 # ---------- 空场景 ----------
