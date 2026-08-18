@@ -62,7 +62,15 @@ disable-model-invocation: true
 
 3. **对齐 merge 要单独标注，不冒充功能**：如果 building 历史里包含 `Merge branch 'main' into building` 这类仅把 main 的变更（常见是紧急删除）同步进 building 的 merge commit，必须在 PR 描述里单独标注为「对齐 main 的 X，非 building 侧新功能」，绝不能混进功能分组。
 
-4. **Closes 策略**：发布版本关闭 issue 一律通过 PR 正文里的 `Closes #<编号>` 完成；**只关闭带 `completed` 标签的 issue**。即：本发布范围内代码已合入 building/sim、且已打 `completed` 标签的 issue（含早期在 main 已合入但 issue 未关的），在其 open 状态下全部列进 PR 正文 Closes。需保持 open 的（如待现场验证）明确排除；**未打 `completed` 标签的 issue 一律不关**。已 closed 的不必重复。此外，相关的pr，issue，commit，tag 等链接都要在 PR 描述里列出。
+4. **Closes 策略**：发布版本关闭 issue 一律通过 PR 正文里的 `Closes #<编号>` 完成（每个issue单行使用 `Closes #<编号>`，一个Close Issue之后不能追加任何东西，只能够换行）；**只关闭带 `completed` 标签的 issue**。即：本发布范围内代码已合入 building/sim、且已打 `completed` 标签的 issue（含早期在 main 已合入但 issue 未关的），在其 open 状态下全部列进 PR 正文 Closes。需保持 open 的（如待现场验证）明确排除；**未打 `completed` 标签的 issue 一律不关**。已 closed 的不必重复。此外，相关的pr，issue，commit，tag 等链接都要在 PR 描述里列出。
+
+eg. 关闭issue
+```
+Closes #123
+Closes #456
+Closes #789
+...
+```
 
 5. **创建方式**：创建 PR **前**先确认 `building` 已推送（`git push origin building`，确保发布 commit 在远端），再创建为 draft（`gh pr create --draft --base main --head building`），审阅 body 后再 mark ready。`gh pr create --head` 读的是远端分支，本地未推送的 commit 不会进 PR。
 
