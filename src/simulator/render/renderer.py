@@ -394,6 +394,9 @@ class PinholeRenderer(SceneRenderer):
         src/uvs 为近裁剪裁剪后的角点（issue #499）：四角走精确单应；五角（裁掉
         一角）SVD 解超定单应（面片共面，方程组相容）；三角（裁剪后仅剩一隅的
         细条）仿射近似（细条区域内透视与仿射差异亚像素级）。
+        畸变非零时纹理→图像的真实映射非单应（径向畸变为非线性 warp），此处为
+        与深度缓冲同级的角点级单应近似，畸变量级像素级、默认 0 无影响（对齐
+        _face_depth_map 畸变注释的先例）。
         覆盖 mask 由同变换 warp 全 1 图得出（BORDER_CONSTANT 0），标出实际写入像素。
         """
         assert src is not None and len(src) == len(uvs)

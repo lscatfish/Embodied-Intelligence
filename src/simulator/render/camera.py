@@ -12,6 +12,9 @@
   (k1,k2,p1,p2,k3)），默认全 0 = 无畸变（对齐真机链路不纠畸变的现状，vision
   issue #142）。畸变数学只在归一化坐标域应用（project_camera），渲染 uvs 与
   project() 同源（单一数学来源，renderer 不再手抄投影公式）。
+  边界说明：畸变非零时平面单应拟合（HomographyModel）存在固有残差——径向畸变为
+  非线性 warp，单应无法完全吸收，默认全 0 不受影响；与真机链路「不纠畸变」现状
+  （vision issue #142）同一边界。
 """
 
 from __future__ import annotations
