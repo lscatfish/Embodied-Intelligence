@@ -1,8 +1,10 @@
 """服务端针孔透视渲染器（issue #404）。
 
-numpy+cv2 自写软渲染：逐面片四角针孔投影 + fillConvexPoly / warpPerspective 贴图，
-画家算法按深度排序（先远后近），背面剔除，侧面平面着色（法线·固定光方向），
-种子化 ±2 像素强度噪声（随机源来自传入的 random.Random 或 seed 参数，不碰全局）。
+numpy+cv2 自写软渲染：逐面片四角针孔投影 + 逐像素深度缓冲遮挡判定
+（面片平面 1/z 在图像坐标仿射，bbox mask 填充 + 深度测试，与绘制顺序无关，
+issue #494）+ fillConvexPoly / warpPerspective 贴图，背面剔除，侧面平面着色
+（法线·固定光方向），种子化 ±2 像素强度噪声（随机源来自传入的 random.Random
+或 seed 参数，不碰全局）。
 输出 BGR np.ndarray / JPEG 字节流；照片命名遵循真机 00_YYYYMMDDhhmmssXXXX.jpeg。
 
 渲染入口 SceneRenderer 为抽象基类：后续 WebGL 出图（与软渲染结果混合的模式）
@@ -218,7 +220,7 @@ def _placeholder_card_image(slot_index: int) -> np.ndarray:
 
 
 class PinholeRenderer(SceneRenderer):
-    """针孔软渲染器（画家算法 + 平面着色 + 种子化噪声）。
+    """针孔软渲染器（逐像素深度缓冲 + 平面着色 + 种子化噪声）。
 
     seed / rng 二选一，都不传为真随机；随机源只用于像素强度噪声，不碰全局。
     同世界同种子的两个实例逐字节一致；同一实例连续渲染噪声逐帧推进（确定性序列）。
@@ -238,7 +240,11 @@ class PinholeRenderer(SceneRenderer):
 
     def render(self, world: SimWorld) -> np.ndarray:
         view = self.camera.view_from_toolhead(world.toolhead)
-        items = []
+        image = np.full((self.camera.height, self.camera.width, 3), BACKGROUND_BGR, dtype=np.uint8)
+        # 逐像素深度缓冲：遮挡关系按像素深度判定，与面片绘制顺序无关。
+        # 旧画家算法按面片平均深度排序，相机偏转后大面片（台面/板）深度范围与
+        # 小面片交织导致错序涂盖（issue #494）；深度缓冲彻底消除该类缺陷。
+        depth_buffer = np.full((self.camera.height, self.camera.width), np.inf, dtype=np.float64)
         for face in self._collect_faces(world):
             cam_points = [self.camera.to_camera(view, corner) for corner in face.corners]
             if any(z < self.camera.near_plane for _, _, z in cam_points):
@@ -248,23 +254,87 @@ class PinholeRenderer(SceneRenderer):
             normal = face.normal
             if sum(normal[i] * to_camera[i] for i in range(3)) <= 0.0:
                 continue  # 背面剔除
-            depth = sum(z for _, _, z in cam_points) / len(cam_points)
             uvs = [
                 (self.camera.fx * x / z + self.camera.cx, self.camera.fy * y / z + self.camera.cy)
                 for x, y, z in cam_points
             ]
-            items.append((depth, uvs, face))
-        # 画家算法：先远后近
-        items.sort(key=lambda item: item[0], reverse=True)
-
-        image = np.full((self.camera.height, self.camera.width, 3), BACKGROUND_BGR, dtype=np.uint8)
-        for _depth, uvs, face in items:
-            if face.texture is not None:
-                self._warp_texture(image, face.texture, uvs)
-            else:
-                points = np.round(np.asarray(uvs, dtype=np.float64)).astype(np.int32).reshape(-1, 1, 2)
-                cv2.fillConvexPoly(image, points, self._shade(face))
+            self._draw_face(image, depth_buffer, uvs, cam_points, face)
         return self._apply_noise(image)
+
+    def _draw_face(
+        self,
+        image: np.ndarray,
+        depth_buffer: np.ndarray,
+        uvs: list[tuple[float, float]],
+        cam_points: list[tuple[float, float, float]],
+        face: _Face,
+    ) -> None:
+        """单面片光栅化：bbox 内 mask 填充 + 透视校正深度测试，更近者写入图像与深度缓冲。"""
+        us = [u for u, _ in uvs]
+        vs = [v for _, v in uvs]
+        u0 = max(int(math.floor(min(us))), 0)
+        u1 = min(int(math.ceil(max(us))), self.camera.width - 1)
+        v0 = max(int(math.floor(min(vs))), 0)
+        v1 = min(int(math.ceil(max(vs))), self.camera.height - 1)
+        if u0 > u1 or v0 > v1:
+            return
+        mask = np.zeros((v1 - v0 + 1, u1 - u0 + 1), dtype=np.uint8)
+        points = np.round(np.asarray([(u - u0, v - v0) for u, v in uvs], dtype=np.float64)).astype(np.int32)
+        cv2.fillConvexPoly(mask, points.reshape(-1, 1, 2), 1)
+        if not mask.any():
+            return
+        z_map = self._face_depth_map(uvs, cam_points, u0, u1, v0, v1)
+        region = depth_buffer[v0 : v1 + 1, u0 : u1 + 1]
+        write = mask.astype(bool) & (z_map < region)
+        if face.texture is not None:
+            texture_pixels, warped_mask = self._warp_texture_bbox(face.texture, uvs, u0, u1, v0, v1)
+            write &= warped_mask
+        if not write.any():
+            return
+        color_region = texture_pixels if face.texture is not None else self._shade(face)
+        image[v0 : v1 + 1, u0 : u1 + 1][write] = color_region[write] if face.texture is not None else color_region
+        region[write] = z_map[write]
+
+    @staticmethod
+    def _face_depth_map(
+        uvs: list[tuple[float, float]],
+        cam_points: list[tuple[float, float, float]],
+        u0: int,
+        u1: int,
+        v0: int,
+        v1: int,
+    ) -> np.ndarray:
+        """面片逐像素深度（相机系 z）：平面点 1/z 在图像坐标 (u, v) 上严格仿射，
+        由四角点最小二乘解出系数（平面约束下为精确解）后按像素求值。"""
+        design = np.array([[u, v, 1.0] for u, v in uvs], dtype=np.float64)
+        inv_z = np.array([1.0 / z for _, _, z in cam_points], dtype=np.float64)
+        coef, _, _, _ = np.linalg.lstsq(design, inv_z, rcond=None)
+        vv, uu = np.mgrid[v0 : v1 + 1, u0 : u1 + 1]
+        return 1.0 / (coef[0] * uu + coef[1] * vv + coef[2])
+
+    def _warp_texture_bbox(
+        self, texture: np.ndarray, uvs: list[tuple[float, float]], u0: int, u1: int, v0: int, v1: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """贴图四角 → 投影四角单应 warp，返回 bbox 区域的 BGR 像素与覆盖 mask。
+
+        法兰朝下时相机图 v 增 = 基系 -Y（camera.py 图像坐标约定），而 _yaw_quad 角点
+        0/1 在基系 -Y 侧（图像下方）；src 顶点顺序须垂直翻转，让纹理顶部（数组第 0 行）
+        映射到基系 +Y 侧角点（图像上方），否则贴图上下颠倒（issue #441）。
+        覆盖 mask 由同单应 warp 全 1 图得出（BORDER_CONSTANT 0），标出实际写入像素。
+        """
+        tex_h, tex_w = texture.shape[:2]
+        src = np.array([(0, tex_h), (tex_w, tex_h), (tex_w, 0), (0, 0)], dtype=np.float32)
+        dst = np.array(uvs, dtype=np.float32)
+        matrix = cv2.getPerspectiveTransform(src, dst)
+        size = (self.camera.width, self.camera.height)
+        canvas = np.zeros((self.camera.height, self.camera.width, 3), dtype=np.uint8)
+        cv2.warpPerspective(texture, matrix, size, dst=canvas, borderMode=cv2.BORDER_TRANSPARENT)
+        coverage = np.zeros((self.camera.height, self.camera.width), dtype=np.float32)
+        cv2.warpPerspective(
+            np.ones((tex_h, tex_w), dtype=np.float32), matrix, size, dst=coverage, borderMode=cv2.BORDER_CONSTANT
+        )
+        box = (slice(v0, v1 + 1), slice(u0, u1 + 1))
+        return canvas[box], coverage[box] > 0.5
 
     # ---------- 场景面片 ----------
 
@@ -337,21 +407,6 @@ class PinholeRenderer(SceneRenderer):
         return _placeholder_card_image(slot_index)
 
     # ---------- 绘制 ----------
-
-    def _warp_texture(self, image: np.ndarray, texture: np.ndarray, uvs: list[tuple[float, float]]) -> None:
-        """贴图四角 → 投影四角单应 warp；四边形外区域不动（BORDER_TRANSPARENT）。
-
-        法兰朝下时相机图 v 增 = 基系 -Y（camera.py 图像坐标约定），而 _yaw_quad 角点
-        0/1 在基系 -Y 侧（图像下方）；src 顶点顺序须垂直翻转，让纹理顶部（数组第 0 行）
-        映射到基系 +Y 侧角点（图像上方），否则贴图上下颠倒（issue #441）。
-        """
-        tex_h, tex_w = texture.shape[:2]
-        src = np.array([(0, tex_h), (tex_w, tex_h), (tex_w, 0), (0, 0)], dtype=np.float32)
-        dst = np.array(uvs, dtype=np.float32)
-        matrix = cv2.getPerspectiveTransform(src, dst)
-        cv2.warpPerspective(
-            texture, matrix, (self.camera.width, self.camera.height), dst=image, borderMode=cv2.BORDER_TRANSPARENT
-        )
 
     @staticmethod
     def _shade(face: _Face) -> tuple[int, int, int]:
