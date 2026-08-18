@@ -22,8 +22,10 @@ from click.testing import CliRunner
 import simulator.cli as cli_module
 from embodied_agent.robot.client import RobotClient
 from embodied_agent.vision.vm_client import VmClient
+from simulator import default_world
 from simulator.cli import main as sim_cli_main
 from simulator.layout import FLANGE_HOME_Z
+from simulator.layout_store import LayoutStore
 from simulator.mount import load_toolhead_mount
 from simulator.runner import SimEndpoints, run_sim
 from simulator.web import PANEL_DEFAULT_PORT
@@ -88,6 +90,129 @@ async def test_run_sim_full_stack_and_graceful_shutdown(tmp_path):
         probe_server = await asyncio.start_server(lambda r, w: None, "127.0.0.1", port)
         probe_server.close()
         await probe_server.wait_closed()
+
+
+# ---------- 启动恢复 last 布局（issue #507） ----------
+
+
+def _make_archive(root: Path, name: str, block_pos: tuple[float, float]) -> None:
+    """用 LayoutStore 对 default_world 存档一份布局：把红块挪到独特位置后保存。"""
+    world = default_world(seed=42)
+    red = next(b for b in world.blocks if b.color.value == "red")
+    world.set_block_pose(red, block_pos[0], block_pos[1], 0.7)
+    LayoutStore(root).save(world, name)
+
+
+@pytest.mark.asyncio
+async def test_run_sim_restores_last_layout(tmp_path):
+    """run_sim 启动恢复 last 布局：面板 snapshot 为存档布局（红块在存档独特位置）。"""
+    root = tmp_path / "layouts"
+    _make_archive(root, "存档A", (-0.25, 0.12))
+    started: list[SimEndpoints] = []
+
+    task = asyncio.create_task(
+        run_sim(
+            host="127.0.0.1",
+            robot_port=0,
+            vision_port=0,
+            panel_port=0,
+            seed=7,
+            image_dir=tmp_path / "images",
+            time_scale=100.0,
+            layout_root=root,
+            on_started=started.append,
+        )
+    )
+    for _ in range(250):  # 最多等 5s 面板进入服务态
+        if started:
+            break
+        await asyncio.sleep(0.02)
+    assert started, "仿真三件套未在超时内就绪"
+    endpoints = started[0]
+    async with httpx.AsyncClient(trust_env=False) as http:
+        response = await http.get(f"{endpoints.panel_url}/api/snapshot")
+    assert response.status_code == 200
+    red = next(b for b in response.json()["blocks"] if b["color"] == "red")
+    assert red["x"] == pytest.approx(-0.25, abs=1e-3)
+    assert red["y"] == pytest.approx(0.12, abs=1e-3)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_run_sim_empty_layout_root_default_layout(tmp_path):
+    """layout_root 无 last 指针（空目录）→ 起来后为默认布局（不随机）。"""
+    root = tmp_path / "layouts"
+    root.mkdir()
+    started: list[SimEndpoints] = []
+
+    task = asyncio.create_task(
+        run_sim(
+            host="127.0.0.1",
+            robot_port=0,
+            vision_port=0,
+            panel_port=0,
+            seed=7,
+            image_dir=tmp_path / "images",
+            time_scale=100.0,
+            layout_root=root,
+            on_started=started.append,
+        )
+    )
+    for _ in range(250):
+        if started:
+            break
+        await asyncio.sleep(0.02)
+    assert started, "仿真三件套未在超时内就绪"
+    endpoints = started[0]
+    async with httpx.AsyncClient(trust_env=False) as http:
+        response = await http.get(f"{endpoints.panel_url}/api/snapshot")
+    assert response.status_code == 200
+    red = next(b for b in response.json()["blocks"] if b["color"] == "red")
+    # 默认布局红块位（layout.py _DEFAULT_BLOCKS 首项）；不随机 → 与 default_world 一致
+    assert red["x"] == pytest.approx(-0.20, abs=1e-3)
+    assert red["y"] == pytest.approx(-0.10, abs=1e-3)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_run_sim_corrupt_last_layout_falls_back_to_default(tmp_path):
+    """last 指针指向损坏存档（截断 yaml）→ 启动不阻塞，警告 + 回默认布局（用户故事 11）。"""
+    root = tmp_path / "layouts"
+    _make_archive(root, "存档A", (-0.25, 0.12))
+    # 截断 layout.yaml 使存档损坏（last 指针仍指向「存档A」）
+    (root / "存档A" / "layout.yaml").write_text("version: 1\nworkbench: {x: 0.1", encoding="utf-8")
+    started: list[SimEndpoints] = []
+
+    task = asyncio.create_task(
+        run_sim(
+            host="127.0.0.1",
+            robot_port=0,
+            vision_port=0,
+            panel_port=0,
+            seed=7,
+            image_dir=tmp_path / "images",
+            time_scale=100.0,
+            layout_root=root,
+            on_started=started.append,
+        )
+    )
+    for _ in range(250):
+        if started:
+            break
+        await asyncio.sleep(0.02)
+    assert started, "仿真三件套未在超时内就绪"
+    endpoints = started[0]
+    async with httpx.AsyncClient(trust_env=False) as http:
+        response = await http.get(f"{endpoints.panel_url}/api/snapshot")
+    assert response.status_code == 200
+    red = next(b for b in response.json()["blocks"] if b["color"] == "red")
+    # 损坏档未恢复：回默认布局（红块默认位）
+    assert red["x"] == pytest.approx(-0.20, abs=1e-3)
+    assert red["y"] == pytest.approx(-0.10, abs=1e-3)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
 
 
 # ---------- CLI 解析（独立入口 embodied-sim） ----------
