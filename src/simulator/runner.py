@@ -26,7 +26,9 @@ from pathlib import Path
 
 import uvicorn
 
+from simulator.errors import SimulatorError
 from simulator.layout import default_world
+from simulator.layout_store import LAYOUT_DIR_DEFAULT, LayoutStore
 from simulator.motion_executor import MotionExecutor
 from simulator.mount import ToolheadMount
 from simulator.renderer import PinholeRenderer
@@ -74,6 +76,7 @@ async def run_sim(
     time_scale: float = 1.0,
     capture_fail: bool = False,
     mount: ToolheadMount | None = None,
+    layout_root: str | Path = LAYOUT_DIR_DEFAULT,
     on_started: Callable[[SimEndpoints], None] | None = None,
 ) -> None:
     """拉起仿真三件套并运行到退出（Ctrl+C / 面板退出 / 任务取消）。
@@ -82,9 +85,22 @@ async def run_sim(
     端口或打通测试等待点）；port=0 由系统分配端口，实际端口经 SimEndpoints 透出。
     mount 为工具头安装参数（ADR 0018），默认取内置值。
 
-    面板启动失败（如端口被占）原样抛出不兜底，且已拉起的部件照常清理。
+    layout_root 为布局存档根目录（issue #507）：启动时自动恢复 last 指针指向的布局
+    （指针缺失/存档损坏 → 警告日志 + 回默认布局；成功才刷新指针）。缺省取仓库
+    `data/sim_layouts/`，测试可注入 tmp 目录。
     """
     world = default_world(seed=seed, mount=mount)
+    # 启动恢复 last 布局（issue #507）：世界构造后、服务拉起前应用——指针有效且存档
+    # 完好 → 世界为存档布局；指针缺失/失效/存档损坏 → 警告 + 回默认布局（#507 定案
+    # 语义，非兜底）。apply 内部成功才 write_last，损坏不污染指针。
+    layout_store = LayoutStore(Path(layout_root))
+    last = layout_store.read_last()
+    if last is not None:
+        try:
+            layout_store.apply(world, last)
+            _log.info("已恢复布局存档: %s", last)
+        except SimulatorError as exc:
+            _log.warning("布局存档恢复失败（%s），回默认布局", exc)
     # 渲染器噪声同种子确定性推进：同种子整套仿真逐字节可复现
     renderer = PinholeRenderer(seed=seed)
     # 运动执行器显式构造并注入 robot_server（issue #481：#457 面板机械臂按钮复用
@@ -96,8 +112,9 @@ async def run_sim(
     panel = uvicorn.Server(
         uvicorn.Config(
             # 同一执行器实例注入面板（issue #457）：机械臂按钮端点与 TCP 通道共用
-            # 同一运动语义/串行锁/STOP
-            create_panel_app(world, renderer, executor=executor),
+            # 同一运动语义/串行锁/STOP；同一 LayoutStore 实例注入（issue #507）：
+            # 面板布局端点与启动恢复读写同一个 root，自定义 layout_root 时布局互通
+            create_panel_app(world, renderer, executor=executor, layout_store=layout_store),
             host=host,
             port=panel_port,
             log_level="warning",  # 压低防刷屏：面板轮询高频，access 日志无调试价值

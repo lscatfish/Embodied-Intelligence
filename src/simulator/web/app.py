@@ -42,6 +42,10 @@ fetch，服务端是普通路由，无连接生命周期/断线重连语义要�
 - GET  /api/cards/{slot}/image       返回任务卡图片字节（无图 404，前端画占位卡）
 - POST /api/randomize                {seed?: int} 调 world.randomize_layout
 - POST /api/reset                    就地重置为默认布局（SimWorld.reset_to_default 走重物化），不替换世界对象
+- GET  /api/layouts                  布局存档列表 {"names": [...], "last": 名|None}（issue #507）
+- POST /api/layouts/save             {name} 保存当前布局快照（持有中 ok:false + 原因；运动中 409）
+- POST /api/layouts/load             {name} 载入布局（场景锁/运动中 409；未知名 404；持有中/损坏 ok:false + 原因）
+- POST /api/layouts/delete           {name} 删除布局（未知名 404）
 
 **拖拽钳制（issue #503）**：方块/托盘/任务卡的拖拽落点一律钳到隐形围栏内（对象整体
 留在围栏内，工作台局部系轴对齐正方形钳制，见 SimWorld.clamp_point_to_fence）；工作台
@@ -72,6 +76,7 @@ from pydantic import BaseModel, Field
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from simulator.entities import BlockColor, BlockState, TaskCard
 from simulator.errors import EmptyGripperError, GripperBusyError, SimulatorError
+from simulator.layout_store import LayoutStore, sniff_image_ext
 from simulator.motion_executor import MOTION_PROFILES, MotionExecutor
 from simulator.mount import ToolheadMount, load_toolhead_mount, save_toolhead_mount
 from simulator.renderer import CARD_HALF_X, CARD_HALF_Y, SceneRenderer
@@ -84,9 +89,8 @@ PANEL_DEFAULT_PORT = 8090
 # 静态资源目录（无构建纯静态前端；vendor/three.js 现场按 README 放置，gitignore 不入库）
 STATIC_DIR = Path(__file__).parent / "static"
 
-# 任务卡图片媒体类型嗅探（上传字节原样存储，GET 时按魔数回正确的 Content-Type）
-_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-_JPEG_MAGIC = b"\xff\xd8\xff"
+# 任务卡图片媒体类型映射：扩展名（sniff_image_ext 唯一魔数源）→ MIME；未识别 → octet-stream
+_IMAGE_MEDIA_TYPES = {"png": "image/png", "jpeg": "image/jpeg"}
 
 # 机械臂点动轴/挡位常量（issue #457，端点校验用；与 robot_server ROTATE_REL 同口径）
 JOG_TRANS_AXES = frozenset({"x", "y", "z"})
@@ -142,6 +146,12 @@ class _RotateYawRequest(BaseModel):
 
     target: str
     delta_deg: float
+
+
+class _LayoutActionRequest(BaseModel):
+    """布局存档操作请求（issue #507）：name = 布局名（save/load/delete 共用）。"""
+
+    name: str
 
 
 class _JogRequest(BaseModel):
@@ -209,11 +219,9 @@ class _SceneLock:
 
 
 def _sniff_image_media_type(data: bytes) -> str:
-    if data.startswith(_PNG_MAGIC):
-        return "image/png"
-    if data.startswith(_JPEG_MAGIC):
-        return "image/jpeg"
-    return "application/octet-stream"
+    """按魔数嗅探图片字节的媒体类型：魔数嗅探唯一实现在 layout_store.sniff_image_ext，
+    本函数只做扩展名 → MIME 映射（禁止第二份魔数表）。"""
+    return _IMAGE_MEDIA_TYPES.get(sniff_image_ext(data), "application/octet-stream")
 
 
 def _find_card(world: SimWorld, slot: int) -> TaskCard:
@@ -267,6 +275,7 @@ def create_panel_app(
     world: SimWorld,
     renderer: SceneRenderer,
     executor: MotionExecutor | None = None,
+    layout_store: LayoutStore | None = None,
 ) -> FastAPI:
     """创建仿真 Web 面板 FastAPI 应用。
 
@@ -277,9 +286,14 @@ def create_panel_app(
     `executor.move_to`，与 TCP 通道（robot_server）共用同一运动语义/串行锁；
     缺省 None 时机械臂端点返 503（既有测试 `create_panel_app(world, renderer)`
     零改动；runner 显式注入同一实例，见 runner.py）。
+
+    layout_store（issue #507）为布局存档存取服务对象引用注入（缺省自建指向仓库
+    `data/sim_layouts/`）；runner 显式传入与启动恢复同一个实例。save/load 端点
+    的「运动中拒保存/载入」经注入的 executor.busy 判定（缺省 None 时跳过）。
     """
     app = FastAPI(title="仿真 Web 面板", docs_url=None, redoc_url=None, openapi_url=None)
     scene_lock = _SceneLock()
+    store = layout_store if layout_store is not None else LayoutStore()
 
     def _view() -> dict:
         """面板视图载荷 + 会话态场景锁（app 层附加，world.panel_view() 保持纯 world 层）。
@@ -404,6 +418,53 @@ def create_panel_app(
     async def reset() -> dict:
         world.reset_to_default()
         return _view()
+
+    # ---------- 布局存档（issue #507：多份命名布局存档） ----------
+    #
+    # 错误语义：保存/载入被拒（持有中/损坏/非法名）返回 ok:false + 原因（HTTP 200，
+    # 结构化载荷让前端统一处理反馈）；未知名 404（客户端错误）；运动中/场景锁 409。
+    # 保存与删除不改世界状态，不受场景锁约束；载入是场景级重摆，与拖拽同受锁约束。
+
+    @app.get("/api/layouts")
+    async def get_layouts() -> dict:
+        """布局存档列表：names（含 layout.yaml 的存档名，排序）+ last（last 指针）。"""
+        return {"names": store.list_layouts(), "last": store.read_last()}
+
+    @app.post("/api/layouts/save")
+    async def save_layout(body: _LayoutActionRequest) -> dict:
+        """保存当前布局快照（同名覆盖，不弹确认）。持有中/非法名 → ok:false + 原因；
+        运动中（executor.busy）→ 409。保存不改世界状态，不受场景锁约束。"""
+        if executor is not None and executor.busy:
+            raise HTTPException(status_code=409, detail="运动中拒保存：请等待当前运动结束后再保存布局")
+        try:
+            store.save(world, body.name)
+        except SimulatorError as exc:
+            return {"ok": False, "reason": str(exc)}
+        return {"ok": True, "name": body.name}
+
+    @app.post("/api/layouts/load")
+    async def load_layout(body: _LayoutActionRequest) -> dict:
+        """载入布局（场景级重摆）：场景锁/运动中 → 409；未知名 → 404；持有中/存档损坏
+        → ok:false + 原因。成功返回后刷新 last 指针（store.apply 内部）。"""
+        if scene_lock.locked:
+            raise HTTPException(status_code=409, detail="场景已锁定，载入布局被禁用")
+        if executor is not None and executor.busy:
+            raise HTTPException(status_code=409, detail="运动中拒载入：请等待当前运动结束后再载入布局")
+        if body.name not in store.list_layouts():
+            raise HTTPException(status_code=404, detail=f"布局存档不存在: {body.name}")
+        try:
+            store.apply(world, body.name)
+        except SimulatorError as exc:
+            return {"ok": False, "reason": str(exc)}
+        return {"ok": True, "name": body.name}
+
+    @app.post("/api/layouts/delete")
+    async def delete_layout(body: _LayoutActionRequest) -> dict:
+        """删除布局存档；未知名 → 404。删除不改世界状态，不受场景锁约束。"""
+        if body.name not in store.list_layouts():
+            raise HTTPException(status_code=404, detail=f"布局存档不存在: {body.name}")
+        store.delete(body.name)
+        return {"ok": True}
 
     # ---------- 场景锁定键（issue #457，会话态内存，重启回默认不锁） ----------
 

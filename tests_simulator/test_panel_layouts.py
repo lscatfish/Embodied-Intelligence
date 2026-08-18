@@ -1,0 +1,173 @@
+"""仿真 Web 面板布局存档端点测试（issue #507）。
+
+FastAPI TestClient + tmp_path 注入 LayoutStore（绝不碰仓库根 data/sim_layouts）：
+GET 列表（names + last）、save（含同名覆盖）、load 端到端（改世界 → 载入回存档值）、
+持有中 save/load ok:false + 原因、未知名 404、场景锁载入 409、运动中 save/load 409
+（MotionExecutor.busy，与 test_panel_mount 同手法）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from fastapi.testclient import TestClient
+
+from simulator import BlockColor, PinholeRenderer, default_world
+from simulator.layout_store import LayoutStore
+from simulator.motion_executor import MotionExecutor
+from simulator.web import create_panel_app
+
+
+@pytest.fixture
+def rig(tmp_path):
+    """面板 + 同一 MotionExecutor（time_scale 加速）+ tmp_path 注入的 LayoutStore。"""
+    world = default_world(seed=42)
+    executor = MotionExecutor(world, time_scale=100.0)
+    store = LayoutStore(tmp_path)
+    app = create_panel_app(world, PinholeRenderer(seed=1), executor=executor, layout_store=store)
+    return world, store, executor, TestClient(app)
+
+
+# ---------- 列表 / 保存 ----------
+
+
+def test_save_lists_and_updates_last(rig) -> None:
+    """保存后 GET /api/layouts 含该名且 last 更新；重复保存（同名覆盖）ok。"""
+    world, _store, _executor, client = rig
+    response = client.post("/api/layouts/save", json={"name": "比赛位"})
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "name": "比赛位"}
+    data = client.get("/api/layouts").json()
+    assert data["names"] == ["比赛位"]
+    assert data["last"] == "比赛位"
+    # 同名覆盖：仍 ok，列表不重复
+    world.workbench.x = 0.1
+    world.sync_entities_to_engine()
+    response = client.post("/api/layouts/save", json={"name": "比赛位"})
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    assert client.get("/api/layouts").json()["names"] == ["比赛位"]
+
+
+def test_save_multiple_layouts_listed_sorted(rig) -> None:
+    _world, _store, _executor, client = rig
+    client.post("/api/layouts/save", json={"name": "调试位"})
+    client.post("/api/layouts/save", json={"name": "比赛位"})
+    data = client.get("/api/layouts").json()
+    assert data["names"] == ["比赛位", "调试位"]  # 排序
+    assert data["last"] == "比赛位"  # 最后一次保存
+
+
+# ---------- 载入端到端 ----------
+
+
+def test_load_restores_saved_snapshot(rig) -> None:
+    """改世界（拖走红块）→ 载入存档 → GET /api/snapshot 方块回到存档值。"""
+    world, _store, _executor, client = rig
+    red = next(b for b in world.blocks if b.color is BlockColor.RED)
+    saved_x = red.x
+    client.post("/api/layouts/save", json={"name": "A"})
+    response = client.post("/api/blocks/red/move", json={"x": 0.3, "y": 0.1, "yaw": 0.0})
+    assert response.status_code == 200
+    assert next(b for b in world.blocks if b.color is BlockColor.RED).x != saved_x
+    response = client.post("/api/layouts/load", json={"name": "A"})
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    snap = client.get("/api/snapshot").json()
+    red_snap = next(b for b in snap["blocks"] if b["color"] == "red")
+    assert red_snap["x"] == pytest.approx(saved_x, abs=1e-3)
+    # last 指针随载入刷新
+    assert client.get("/api/layouts").json()["last"] == "A"
+
+
+def test_load_card_image_bytes_roundtrip(rig) -> None:
+    """卡片图片字节经 save/load 无损往返（GET /api/cards/1/image 字节一致）。"""
+    world, _store, _executor, client = rig
+    fake_png = b"\x89PNG\r\n\x1a\n" + bytes(range(16))
+    world.task_cards[0].image = fake_png
+    client.post("/api/layouts/save", json={"name": "A"})
+    world.task_cards[0].image = b""  # 改掉运行态
+    response = client.post("/api/layouts/load", json={"name": "A"})
+    assert response.status_code == 200
+    image_response = client.get("/api/cards/1/image")
+    assert image_response.status_code == 200
+    assert image_response.content == fake_png
+
+
+# ---------- 持有中 / 未知名 / 场景锁 / 运动中 ----------
+
+
+def test_save_load_rejected_while_holding(rig) -> None:
+    """持有中保存/载入：ok:false + 原因含「先放下」。"""
+    world, _store, _executor, client = rig
+    client.post("/api/layouts/save", json={"name": "A"})  # 先存一份供载入用例用
+    world.toolhead.holding = world.blocks[0]
+    response = client.post("/api/layouts/save", json={"name": "B"})
+    assert response.status_code == 200
+    assert response.json()["ok"] is False
+    assert "先放下" in response.json()["reason"]
+    response = client.post("/api/layouts/load", json={"name": "A"})
+    assert response.status_code == 200
+    assert response.json()["ok"] is False
+    assert "先放下" in response.json()["reason"]
+
+
+def test_load_delete_unknown_name_404(rig) -> None:
+    _world, _store, _executor, client = rig
+    assert client.post("/api/layouts/load", json={"name": "nope"}).status_code == 404
+    assert client.post("/api/layouts/delete", json={"name": "nope"}).status_code == 404
+
+
+def test_load_corrupt_archive_ok_false_with_reason(rig) -> None:
+    """损坏存档 load → ok:false + reason 含文件路径（spec 决策 7 的关键错误语义）。"""
+    _world, store, _executor, client = rig
+    client.post("/api/layouts/save", json={"name": "A"})
+    # 截断 layout.yaml 使存档损坏（列表按文件存在仍列出，载入才失败）
+    (store.root / "A" / "layout.yaml").write_text("version: 1\nworkbench: {x: 0.1", encoding="utf-8")
+    response = client.post("/api/layouts/load", json={"name": "A"})
+    assert response.status_code == 200
+    assert response.json()["ok"] is False
+    assert "layout.yaml" in response.json()["reason"]
+
+
+def test_load_rejected_when_scene_locked_save_delete_unaffected(rig) -> None:
+    """场景锁只锁载入（场景级重摆）；保存/删除不改世界状态不受锁影响。"""
+    _world, _store, _executor, client = rig
+    client.post("/api/layouts/save", json={"name": "A"})
+    client.post("/api/scene/lock", json={"locked": True})
+    assert client.post("/api/layouts/load", json={"name": "A"}).status_code == 409
+    assert client.post("/api/layouts/save", json={"name": "B"}).status_code == 200
+    assert client.post("/api/layouts/delete", json={"name": "A"}).status_code == 200
+    assert client.get("/api/layouts").json()["names"] == ["B"]
+
+
+def test_save_load_rejected_while_motion_busy(rig) -> None:
+    """运动中拒保存/拒载入：MotionExecutor.busy → 409（与工具头调参同纪律）。"""
+    _world, _store, executor, client = rig
+
+    async def _run() -> None:
+        # 白盒：直接占用运动串行锁模拟在途运动（busy = _motion_lock.locked()）
+        await executor._motion_lock.acquire()
+        try:
+            assert executor.busy is True
+            assert client.post("/api/layouts/save", json={"name": "A"}).status_code == 409
+            assert client.post("/api/layouts/load", json={"name": "A"}).status_code == 409
+        finally:
+            executor._motion_lock.release()
+        assert executor.busy is False
+        # 运动结束后恢复可保存/载入
+        assert client.post("/api/layouts/save", json={"name": "A"}).status_code == 200
+        assert client.post("/api/layouts/load", json={"name": "A"}).status_code == 200
+
+    asyncio.run(_run())
+
+
+def test_layouts_endpoints_work_without_executor(tmp_path) -> None:
+    """未注入 MotionExecutor 时布局端点照常可用（busy 检查跳过：无运动通道）。"""
+    world = default_world(seed=42)
+    store = LayoutStore(tmp_path)
+    client = TestClient(create_panel_app(world, PinholeRenderer(seed=1), layout_store=store))
+    assert client.post("/api/layouts/save", json={"name": "A"}).status_code == 200
+    assert client.post("/api/layouts/load", json={"name": "A"}).status_code == 200
+    assert client.get("/api/layouts").json()["last"] == "A"

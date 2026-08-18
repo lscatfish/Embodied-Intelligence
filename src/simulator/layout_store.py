@@ -1,0 +1,371 @@
+"""仿真布局存档存取服务对象（issue #507：多份命名布局存档）。
+
+分层（对齐 mount.py 之于 simulator.yaml）：本模块是**唯一的文件 I/O 层**——
+LayoutStore 把 SimWorld 的静止世界快照序列化为 `data/sim_layouts/<布局名>/` 下的
+layout.yaml + 卡片图片文件（save/load/list/delete + last 指针）；SimWorld.apply_layout
+是**纯数据应用**（世界层，无 I/O），只消费 LayoutData DTO（entities.py）。世界层
+保持无 I/O 纯度：文件读写一律住在本模块，SimWorld 不 import 本模块。
+
+存档字段口径（坐标约定见 docs/design/coordinate-system.md）：workbench 的 x/y/yaw
+在**基坐标系**；tray/cards 的 x/y/yaw 在**工作台局部系**；blocks 存**基坐标系完整
+3D 位姿**（x/y/z + 四元数，引擎权威口径，翻倒姿态不丢）。不存会话态：法兰位姿、
+持有状态、光源、场景锁、workbench.locked。载入后 IN_SLOT/ON_TABLE 由落点几何再
+推导（tray.slot_at），不持久化 state 字段（单一事实源）。
+
+last 指针：`<root>/last.txt` 记录最后一次保存或载入的布局名；run_sim 启动时读取并
+恢复（指针缺失/失效/存档损坏 → 警告 + 回默认布局）。保存与载入刷新指针；删除所
+指向的布局时指针一并清除。
+
+魔数嗅探 `sniff_image_ext` 是本仓库唯一实现（web/app.py 的图片媒体类型映射基于它，
+禁止第二份魔数表）。命名安全过滤 `_NAME_RE`：布局名做文件系统安全白名单（中英文
+字母/数字/`-`/`_`，长度 1-32），save/load/delete 统一在此校验。
+
+**序列化取舍（为何不用 ruamel round-trip）**：layout.yaml 用 `yaml.safe_dump` 整写
+整读——存档是机器整体重写（save 每次 rmtree 重建目录）、无用户注释/未知节需保留，
+与 mount.py 的 `save_toolhead_mount`（ruamel round-trip 保留 simulator.yaml 人工注释
+/未知节）是两种正当风格，此处取整写整读更简单直接。
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+from pathlib import Path
+
+import yaml
+
+from robot_protocol.pose import RobotPose
+from simulator.entities import BlockColor, LayoutBlock, LayoutCard, LayoutData
+from simulator.errors import SimulatorError
+from simulator.world import SimWorld
+
+# 布局存档根目录：锚定仓库根（本文件位于 <root>/src/simulator/layout_store.py），
+# 不随启动工作目录漂移（同 MOUNT_CONFIG_PATH 手法）。data/ 已整体 gitignore，
+# 存档不进 git 版本管理。
+LAYOUT_DIR_DEFAULT = Path(__file__).resolve().parents[2] / "data" / "sim_layouts"
+# 每份存档 = <布局名>/ 下的布局文件 + last 指针文件名
+LAYOUT_FILE = "layout.yaml"
+LAST_FILE = "last.txt"
+# 布局名白名单：中英文字母/数字/下划线/连字符，长度 1-32（文件系统安全过滤）
+_NAME_RE = re.compile(r"^[0-9A-Za-z_\-\u4e00-\u9fff]{1,32}$")
+
+# 图片魔数 → 扩展名（全仓库唯一魔数表）：PNG / JPEG，其余归 bin
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_JPEG_MAGIC = b"\xff\xd8\xff"
+
+
+def sniff_image_ext(data: bytes) -> str:
+    """按魔数嗅探图片字节的扩展名（全仓库唯一实现）：PNG → "png"、JPEG → "jpeg"、其余 → "bin"。
+
+    web/app.py 的 `_sniff_image_media_type` 基于本函数做扩展名 → MIME 映射，
+    魔数嗅探不在别处再实现一份。
+    """
+    if data.startswith(_PNG_MAGIC):
+        return "png"
+    if data.startswith(_JPEG_MAGIC):
+        return "jpeg"
+    return "bin"
+
+
+def _is_number(value: object) -> bool:
+    """数值类型判定：bool 是 int 子类但语义非法（YAML `x: true` 不是数值），显式拒绝。"""
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _num(value: object, path: Path, key: str) -> float:
+    if not _is_number(value):
+        raise SimulatorError(f"{path}: `{key}` 必须是数值，得到 {value!r}")
+    return float(value)
+
+
+def _mapping(value: object, path: Path, where: str, allowed: tuple[str, ...]) -> dict:
+    if not isinstance(value, dict):
+        raise SimulatorError(f"{path}: `{where}` 必须是键值映射")
+    unknown = sorted(set(value) - set(allowed))
+    if unknown:
+        raise SimulatorError(f"{path}: `{where}` 存在未知键 {unknown}（合法键：{list(allowed)}）")
+    return value
+
+
+def _require(raw: dict, path: Path, key: str) -> object:
+    """顶层必填键取值；缺失（None）→ SimulatorError（缺键即损坏，带路径定位）。"""
+    value = raw.get(key)
+    if value is None:
+        raise SimulatorError(f"{path}: 顶层缺少 `{key}` 键")
+    return value
+
+
+class LayoutStore:
+    """布局存档存取服务对象（唯一文件 I/O 层，issue #507）。
+
+    root 为存档根目录（默认 `data/sim_layouts/`，测试可注入 tmp_path）。每份存档 =
+    `<root>/<布局名>/` 下的 layout.yaml（+ 可选卡片图片文件）；last 指针在
+    `<root>/last.txt`。save/load/delete 均做命名白名单校验（`_check_name`），
+    非法名抛 SimulatorError。
+    """
+
+    def __init__(self, root: Path = LAYOUT_DIR_DEFAULT) -> None:
+        self.root = Path(root)
+
+    # ---------- 命名安全过滤（文件系统白名单） ----------
+
+    def _check_name(self, name: str) -> None:
+        if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
+            raise SimulatorError(f"非法布局名 {name!r}：布局名仅允许中英文字母/数字/下划线/连字符，长度 1-32")
+
+    # ---------- 快照与保存 ----------
+
+    def snapshot(self, world: SimWorld) -> LayoutData:
+        """从世界读静止世界快照（引擎真值）：workbench/tray/卡片字段直读；方块经
+        `world.block_pose`（基坐标系完整 3D 位姿，翻倒姿态不丢）；卡片图片仅当字节
+        非空时收集（空串/路径引用视为无图）。
+
+        持有中方块时抛 SimulatorError（存档 = 静止世界快照，先放下再保存）。
+        """
+        if world.toolhead.holding is not None:
+            raise SimulatorError("吸盘持有方块中，先放下再保存布局")
+        cards = [
+            LayoutCard(
+                slot_index=card.slot_index,
+                x=card.x,
+                y=card.y,
+                yaw=card.yaw,
+                image=card.image if isinstance(card.image, bytes) and card.image else None,
+            )
+            for card in world.task_cards
+        ]
+        return LayoutData(
+            workbench=(world.workbench.x, world.workbench.y, world.workbench.yaw),
+            tray=(world.tray.x, world.tray.y, world.tray.yaw),
+            blocks=tuple(LayoutBlock(color=block.color, pose3d=world.block_pose(block)) for block in world.blocks),
+            cards=tuple(cards),
+        )
+
+    def save(self, world: SimWorld, name: str) -> None:
+        """保存布局存档：同名覆盖（文件夹已存在先整体删除重建）。
+
+        流程：命名校验 → 快照（持有中拒绝，快照失败不触发任何写盘）→ 写 layout.yaml
+        + 卡片图片文件 → 刷新 last 指针。
+        """
+        self._check_name(name)
+        data = self.snapshot(world)
+        target = self.root / name
+        if target.exists():
+            shutil.rmtree(target)
+        target.mkdir(parents=True, exist_ok=True)
+        (target / LAYOUT_FILE).write_text(
+            yaml.safe_dump(self._to_yaml(data), sort_keys=False, allow_unicode=True, default_flow_style=False),
+            encoding="utf-8",
+        )
+        for card in data.cards:
+            if card.image is None:
+                continue
+            ext = sniff_image_ext(card.image)
+            (target / f"card{card.slot_index}.{ext}").write_bytes(card.image)
+        self.write_last(name)
+
+    @staticmethod
+    def _to_yaml(data: LayoutData) -> dict:
+        """LayoutData → 纯 dict（yaml.safe_dump 可直接序列化）。
+
+        cards 的 image 键：有图 → 图片文件名（card<slot>.<ext>，由 save 侧已算好），
+        无图 → None（不写图片文件）。
+        """
+        return {
+            "version": 1,
+            "workbench": {"x": data.workbench[0], "y": data.workbench[1], "yaw": data.workbench[2]},
+            "tray": {"x": data.tray[0], "y": data.tray[1], "yaw": data.tray[2]},
+            "blocks": [
+                {
+                    "color": block.color.value,
+                    "pose3d": {
+                        "x": block.pose3d.x,
+                        "y": block.pose3d.y,
+                        "z": block.pose3d.z,
+                        "qw": block.pose3d.qw,
+                        "qx": block.pose3d.qx,
+                        "qy": block.pose3d.qy,
+                        "qz": block.pose3d.qz,
+                    },
+                }
+                for block in data.blocks
+            ],
+            "cards": [
+                {
+                    "slot": card.slot_index,
+                    "x": card.x,
+                    "y": card.y,
+                    "yaw": card.yaw,
+                    "image": (
+                        f"card{card.slot_index}.{sniff_image_ext(card.image)}" if card.image is not None else None
+                    ),
+                }
+                for card in data.cards
+            ],
+        }
+
+    # ---------- 读取与校验 ----------
+
+    def load_data(self, name: str) -> LayoutData:
+        """读取并严格校验一份布局存档 → LayoutData（纯数据，不碰世界）。
+
+        命名校验（防路径穿越）→ 文件缺失/非法 YAML/顶层非映射/未知键/数值类型非法
+        （bool 不是数）/颜色名非法/卡片缺 slot 或重复/方块缺色或越界/slot 越界或
+        缺卡/图片引用非纯文件名 → 一律 SimulatorError 带文件路径。
+        """
+        self._check_name(name)
+        path = self.root / name / LAYOUT_FILE
+        if not path.exists():
+            raise SimulatorError(f"{path}: 布局存档不存在")
+        try:
+            raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except yaml.YAMLError as exc:
+            raise SimulatorError(f"{path}: YAML 解析失败：{exc}") from exc
+        if not isinstance(raw, dict):
+            raise SimulatorError(f"{path}: 顶层必须是键值映射（version/workbench/tray/blocks/cards）")
+        _mapping(raw, path, "顶层", ("version", "workbench", "tray", "blocks", "cards"))
+        if raw.get("version") != 1:
+            raise SimulatorError(f"{path}: 不支持的布局存档版本: {raw.get('version')!r}（当前仅支持 version 1）")
+        workbench = _mapping(_require(raw, path, "workbench"), path, "workbench", ("x", "y", "yaw"))
+        tray = _mapping(_require(raw, path, "tray"), path, "tray", ("x", "y", "yaw"))
+        blocks = self._parse_blocks(_require(raw, path, "blocks"), path)
+        cards = self._parse_cards(_require(raw, path, "cards"), path)
+        # schema 完整性（评审 F2 前移到校验层）：方块恰为六色各一、任务卡恰为 slot 1/2
+        # 各一——缺一/多一/越界 slot 在载入时拒绝（带路径），杜绝 apply_layout 中途抛错
+        # 留下半应用世界（workbench/tray/blocks 已写、cards 才抛）
+        block_colors = sorted(b.color.value for b in blocks)
+        if block_colors != sorted(c.value for c in BlockColor):
+            raise SimulatorError(f"{path}: 方块颜色集合不完整（应恰为六色各一，得到 {block_colors}）")
+        card_slots = sorted(c.slot_index for c in cards)
+        if card_slots != [1, 2]:
+            raise SimulatorError(f"{path}: 任务卡卡位不完整（应恰为 slot 1/2 各一，得到 {card_slots}）")
+        return LayoutData(
+            workbench=(
+                _num(workbench.get("x"), path, "workbench.x"),
+                _num(workbench.get("y"), path, "workbench.y"),
+                _num(workbench.get("yaw"), path, "workbench.yaw"),
+            ),
+            tray=(
+                _num(tray.get("x"), path, "tray.x"),
+                _num(tray.get("y"), path, "tray.y"),
+                _num(tray.get("yaw"), path, "tray.yaw"),
+            ),
+            blocks=blocks,
+            cards=cards,
+        )
+
+    @staticmethod
+    def _parse_blocks(value: object, path: Path) -> tuple[LayoutBlock, ...]:
+        if not isinstance(value, list):
+            raise SimulatorError(f"{path}: `blocks` 必须是列表")
+        blocks: list[LayoutBlock] = []
+        seen: set[str] = set()
+        for entry in value:
+            block_map = _mapping(entry, path, "blocks 条目", ("color", "pose3d"))
+            color_name = block_map.get("color")
+            try:
+                color = BlockColor(color_name)
+            except ValueError:
+                raise SimulatorError(f"{path}: 未知方块颜色 {color_name!r}") from None
+            if color.value in seen:
+                raise SimulatorError(f"{path}: 方块颜色重复: {color.value}")
+            seen.add(color.value)
+            pose = _mapping(block_map.get("pose3d"), path, "pose3d", ("x", "y", "z", "qw", "qx", "qy", "qz"))
+            blocks.append(
+                LayoutBlock(
+                    color=color,
+                    pose3d=RobotPose(
+                        x=_num(pose.get("x"), path, "pose3d.x"),
+                        y=_num(pose.get("y"), path, "pose3d.y"),
+                        z=_num(pose.get("z"), path, "pose3d.z"),
+                        qw=_num(pose.get("qw"), path, "pose3d.qw"),
+                        qx=_num(pose.get("qx"), path, "pose3d.qx"),
+                        qy=_num(pose.get("qy"), path, "pose3d.qy"),
+                        qz=_num(pose.get("qz"), path, "pose3d.qz"),
+                    ),
+                )
+            )
+        return tuple(blocks)
+
+    def _parse_cards(self, value: object, path: Path) -> tuple[LayoutCard, ...]:
+        if not isinstance(value, list):
+            raise SimulatorError(f"{path}: `cards` 必须是列表")
+        cards: list[LayoutCard] = []
+        seen: set[int] = set()
+        for entry in value:
+            card_map = _mapping(entry, path, "cards 条目", ("slot", "x", "y", "yaw", "image"))
+            slot_raw = card_map.get("slot")
+            if not _is_number(slot_raw) or not float(slot_raw).is_integer():
+                raise SimulatorError(f"{path}: `cards 条目` 缺少整数 slot 字段，得到 {slot_raw!r}")
+            slot = int(slot_raw)
+            if slot in seen:
+                raise SimulatorError(f"{path}: 任务卡 slot 重复: {slot}")
+            seen.add(slot)
+            image_raw = card_map.get("image")
+            image: bytes | None
+            if image_raw is None:
+                image = None
+            elif isinstance(image_raw, str):
+                # 图片引用必须是同目录纯文件名（防 `..`/绝对路径逃逸出存档目录，评审 S1）
+                if Path(image_raw).name != image_raw:
+                    raise SimulatorError(f"{path}: 卡片图片引用必须是同目录文件名，得到 {image_raw!r}")
+                image_path = path.parent / image_raw
+                if not image_path.is_file():
+                    raise SimulatorError(f"{path}: 卡片图片文件缺失: {image_path}")
+                image = image_path.read_bytes()
+            else:
+                raise SimulatorError(f"{path}: `cards 条目` 的 image 必须是文件名或 null，得到 {image_raw!r}")
+            cards.append(
+                LayoutCard(
+                    slot_index=slot,
+                    x=_num(card_map.get("x"), path, "cards.x"),
+                    y=_num(card_map.get("y"), path, "cards.y"),
+                    yaw=_num(card_map.get("yaw"), path, "cards.yaw"),
+                    image=image,
+                )
+            )
+        return tuple(cards)
+
+    # ---------- 应用与指针 ----------
+
+    def apply(self, world: SimWorld, name: str) -> None:
+        """载入布局：`world.apply_layout` 纯数据应用（持有中拒绝在 world 方法内）→ 刷新 last 指针。
+
+        成功返回后才 write_last（损坏存档的 load_data 异常原样透出，不污染指针）。
+        """
+        world.apply_layout(self.load_data(name))
+        self.write_last(name)
+
+    def list_layouts(self) -> list[str]:
+        """列出 root 下含 layout.yaml 的存档名（排序）。无 layout.yaml 的残档不列出（列表容错）。"""
+        if not self.root.exists():
+            return []
+        return sorted(child.name for child in self.root.iterdir() if child.is_dir() and (child / LAYOUT_FILE).is_file())
+
+    def delete(self, name: str) -> None:
+        """删除布局存档（含图片文件）；若删除的是 last 指向的布局则一并清除指针。"""
+        self._check_name(name)
+        target = self.root / name
+        if not target.exists():
+            raise SimulatorError(f"布局存档不存在: {name}")
+        shutil.rmtree(target)
+        if self.read_last() == name:
+            self.clear_last()
+
+    def read_last(self) -> str | None:
+        """读取 last 指针（<root>/last.txt 单行）；缺失/空/目录不存在 → None。"""
+        path = self.root / LAST_FILE
+        if not path.exists():
+            return None
+        return path.read_text(encoding="utf-8").strip() or None
+
+    def write_last(self, name: str) -> None:
+        """写 last 指针（调用方已做命名校验）。"""
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / LAST_FILE).write_text(name, encoding="utf-8")
+
+    def clear_last(self) -> None:
+        """清除 last 指针（存在则删）。"""
+        path = self.root / LAST_FILE
+        if path.exists():
+            path.unlink()

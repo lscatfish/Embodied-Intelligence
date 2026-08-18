@@ -24,6 +24,12 @@ panel_view() 提供——引擎 3D 位姿（z/四元数，含翻倒）与几何�
 重建 → 写回 → 持有中方块重焊 → 沉降），调参不得改变除工具头几何外的世界状态；
 裁判 reset 复用此路径（reset_to_default，从 default_world() 状态重物化，安装参数
 一并还原）。
+
+布局存档应用（issue #507）：`apply_layout` 把 LayoutData（静止世界快照，由
+layout_store 序列化层产出）纯数据应用到实体并镜像引擎——翻倒方块基系 3D 位姿
+set_pose 直写（不调 sync_entities_to_engine，避免缓存重镜像毁掉翻倒姿态），
+落槽 state 由落点几何再推导（不持久化）。世界层保持无 I/O：文件读写只住在
+layout_store，本模块只吃 LayoutData 纯数据。
 """
 
 from __future__ import annotations
@@ -40,6 +46,7 @@ from simulator.entities import (
     Block,
     BlockColor,
     BlockState,
+    LayoutData,
     TaskCard,
     ToolHead,
     Tray,
@@ -851,6 +858,46 @@ class SimWorld:
         # 引擎内 3D 不重叠：整体镜像 + 沉降
         self.sync_entities_to_engine()
         self.step(RANDOMIZE_SETTLE_STEPS)
+
+    def apply_layout(self, data: LayoutData) -> None:
+        """应用布局存档（issue #507）：把 LayoutData（静止世界快照，layout_store 序列化
+        层产出）纯数据应用到实体并镜像引擎。世界层无 I/O——本方法只吃纯数据。
+
+        流程：
+        1. 持有中拒绝（先放下再载入，避免撕裂 weld 约束；web/runner 层另有 409/警告处理）；
+        2. 写工作台 / 托盘 x/y/yaw 字段（workbench 基系、tray 工作台局部系）；
+        3. `_sync_fence_to_engine` + `_sync_plate_to_engine` 重镜像围栏与托盘板——**不得调
+           `sync_entities_to_engine`**：它会从实体缓存把方块重镜像成直立位姿（缓存只有
+           x/y/yaw/z 投影），毁掉翻倒姿态；翻倒姿态只存在于引擎，须经下方 set_pose 直写；
+        4. 逐方块 `physics.set_pose` 按存档基系 3D 位姿直写引擎（翻倒忠实还原）；
+        5. 卡片字段与图片直写（None → ""，无图即空串）；
+        6. `step(RANDOMIZE_SETTLE_STEPS)` 沉降落定（step 内部已逐块 refresh 从引擎投影）；
+        7. 逐块重判落槽：`tray.slot_at` → IN_SLOT/ON_TABLE（state 不持久化，几何再推导）。
+
+        不碰会话态：法兰位姿、持有关系、光源、场景锁、workbench.locked 均不写入。
+        """
+        if self.toolhead.holding is not None:
+            raise SimulatorError("吸盘持有方块中，先放下再载入布局")
+        self.workbench.x, self.workbench.y, self.workbench.yaw = data.workbench
+        self.tray.x, self.tray.y, self.tray.yaw = data.tray
+        # 围栏与托盘板随新工作台/托盘位姿重镜像（专用同步路径；方块 3D 位姿由
+        # set_pose 直写，不走 sync_entities_to_engine 的缓存重镜像）
+        self._sync_fence_to_engine()
+        self._sync_plate_to_engine()
+        for lb in data.blocks:
+            block = self._find_block(lb.color)
+            self.physics.set_pose(self.block_body(block), lb.pose3d)
+        for lc in data.cards:
+            card = next((c for c in self.task_cards if c.slot_index == lc.slot_index), None)
+            if card is None:
+                raise SimulatorError(f"任务卡卡位不存在: {lc.slot_index}")
+            card.x, card.y, card.yaw = lc.x, lc.y, lc.yaw
+            card.image = lc.image if lc.image is not None else ""
+        # 沉降落定（step 内部已逐块 refresh 从引擎投影回缓存）
+        self.step(RANDOMIZE_SETTLE_STEPS)
+        # 落槽状态几何再推导（state 不持久化，单一事实源 = 落点）
+        for block in self.blocks:
+            block.state = BlockState.IN_SLOT if self.tray.slot_at(block.x, block.y) is not None else BlockState.ON_TABLE
 
     # ---------- 快照 ----------
 
