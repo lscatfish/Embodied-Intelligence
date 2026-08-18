@@ -220,11 +220,16 @@ export function clampDragPreview(workbench, basePoint, half, extent) {
 // ---------- 点选对象操作纯逻辑（issue #503） ----------
 
 // 点选对象 → 按钮可用性矩阵：方块选中 = 单块扶正 + 全部扶正 + yaw；托盘/任务卡选中
-// = 仅 yaw（单块扶正禁用）；无选中 = 全禁。场景锁定时扶正/yaw 全部禁用（与拖拽禁用
-// 同一锁定态来源：锁定场景不锁臂，但锁姿态人工干预）。
+// = 仅 yaw（单块扶正禁用）；**无选中 = 仅全部扶正可用**（"一键把所有方块立正"是全局
+// 操作，不依赖选中态，issue #503 US 18）；场景锁定时扶正/yaw 全部禁用（与拖拽禁用
+// 同一锁定态来源：锁定场景不锁臂，但锁姿态人工干预）。持有中方块由后端拒绝并返回
+// reason（前端 postPanelAction 提示，与吸盘按钮失败提示同款风格）。
 export function selectionActions(selection, { sceneLocked }) {
-  if (!selection || sceneLocked) {
+  if (sceneLocked) {
     return { rightBlock: false, rightAllBlocks: false, rotateYaw: false };
+  }
+  if (!selection) {
+    return { rightBlock: false, rightAllBlocks: true, rotateYaw: false };
   }
   return {
     rightBlock: selection.kind === "block",

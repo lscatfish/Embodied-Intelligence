@@ -585,6 +585,10 @@ async function postView(url, body) {
 }
 
 glRenderer.domElement.addEventListener("pointerup", async (event) => {
+  // 只处理左键：右键/中键平移视角结束的 pointerup 不得进入点选判定（pointerdown 已
+  // 只记左键，这里同样过滤，否则 pointerDownPos===null 且 moved=false 会误点选/取消
+  // 选中指针下的对象，issue #503 评审打回修复）
+  if (event.button !== 0) return;
   const wasDragging = !!dragging;
   const target = dragging;
   // 点选判定（issue #503）：pointerdown→up 位移 ≤ CLICK_SLOP_PX 视为点选而非拖拽

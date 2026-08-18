@@ -99,14 +99,19 @@ test("selectionActions：托盘/任务卡选中 → 仅 yaw（单块扶正禁用
   assert.deepEqual(card, { rightBlock: false, rightAllBlocks: true, rotateYaw: true });
 });
 
-test("selectionActions：无选中 → 全禁；场景锁定 → 全禁（扶正/yaw 同拖拽禁用条件）", () => {
+test("selectionActions：无选中 → 仅全部扶正可用（一键立正不依赖选中态，issue #503 US 18）；场景锁定 → 全禁", () => {
   assert.deepEqual(selectionActions(null, { sceneLocked: false }), {
+    rightBlock: false,
+    rightAllBlocks: true,
+    rotateYaw: false,
+  });
+  // 场景锁定时无论是否选中，扶正与 yaw 全部禁用（与拖拽禁用同一锁定态）
+  assert.deepEqual(selectionActions({ kind: "block", color: "red" }, { sceneLocked: true }), {
     rightBlock: false,
     rightAllBlocks: false,
     rotateYaw: false,
   });
-  // 场景锁定时即使选中方块，扶正与 yaw 也全部禁用
-  assert.deepEqual(selectionActions({ kind: "block", color: "red" }, { sceneLocked: true }), {
+  assert.deepEqual(selectionActions(null, { sceneLocked: true }), {
     rightBlock: false,
     rightAllBlocks: false,
     rotateYaw: false,

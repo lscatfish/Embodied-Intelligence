@@ -84,7 +84,9 @@ static/
   simulator.yaml」/「重置为文件值」按钮显式持久化与回读。**点选 + 姿态人工干预
   （issue #503）**：3D 观察窗单击方块/托盘板/任务卡（拖拽阈值内视为点选，位移 >
   阈值才走拖拽）选中对象，侧栏"选中对象"面板显示对象名，方块可【扶正】/【全部
-  扶正】，方块/托盘/任务卡可 ±5/±45° yaw 步进（POST `/api/panel/right_block` /
+  扶正】（【全部扶正】为一键把所有方块原地立正的全局操作，不依赖选中态；持有中
+  由后端拒绝并提示 reason），方块/托盘/任务卡可 ±5/±45° yaw 步进（POST
+  `/api/panel/right_block` /
   `/api/panel/right_all_blocks` / `/api/panel/rotate_yaw`，ok:false 时面板提示
   原因）；场景锁定时扶正/yaw 按钮禁用（与拖拽同一锁定态）。**吸盘按钮 + 工作音
   （issue #503）**：机械臂控制区新增【吸取】【释放】按钮（POST
@@ -117,7 +119,7 @@ static/
   `SimWorld.clamp_point_to_fence` 同语义的每轴钳制、`dragHalfSize` 按 kind 读视图
   geometry 取半尺寸、`clampDragPreview` 基系→局部系钳制→换回基系 + `tableToBase`
   逆变换，工作台不钳制）、点选按钮可用性矩阵（`selectionActions`：方块→扶正+yaw、
-  托盘/任务卡→仅 yaw、无选中/场景锁→全禁）、rotate_yaw 载荷组装（`rotateYawRequest`
+  托盘/任务卡→仅 yaw、无选中→仅全部扶正可用、场景锁→全禁）、rotate_yaw 载荷组装（`rotateYawRequest`
   target = block:&lt;color&gt; / tray / card:&lt;slot&gt;）、吸盘工作音播停判定
   （`shouldRunSuctionPump`：holding 非空开播、为空停播，唯一真源）。app.js
   只做事件监听 → 调纯逻辑 → 摆 three 对象。行为防护由 node 单测承担（见下）。
@@ -159,7 +161,7 @@ node --test "tests_simulator/panel_js/*.test.mjs"
   → 平铺值，与 mountRequest 互逆）。
   issue #503 新增 `panel_ux.test.mjs`：拖拽钳制（界内不动/界外钳边/四类对象半尺寸、
   工作台不钳制、yaw≠0 旋转后仍钳到围栏边、z 保持）、点选按钮可用性矩阵（方块→扶正
-  +yaw、托盘/任务卡→仅 yaw、无选中/场景锁→全禁）、rotate_yaw 载荷组装（block/tray/
+  +yaw、托盘/任务卡→仅 yaw、无选中→仅全部扶正可用、场景锁→全禁）、rotate_yaw 载荷组装（block/tray/
   card target 契约 + 未知类型抛错）、吸盘工作音播停判定（holding 非空开播/为空停播）。
 - **真浏览器验证不交仓库自动化**（three.js/raycast/DOM 不在此纯逻辑内）：由用户
   按 issue #487 的浏览器手动验证清单执行（当前可验：拖拽方块全程贴台不沉 #443、
