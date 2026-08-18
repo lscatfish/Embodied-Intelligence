@@ -13,6 +13,34 @@
 ### Fixed
 *（待下次发布整理）*
 
+## [0.8.0] - 2026-08-18
+
+### Added
+- 全量仿真（simulator 长线，PR #434）：仿真世界模型与坐标骨架（issue #403）、仿真机械臂/视觉 TCP 服务（issue #405/#406）、服务端针孔透视渲染器（issue #404）、仿真 Web 面板（issue #407）、CLI 一键启动与端到端装配联调测试骨架（issue #408/#409）；simulator 提升为与 Agent 并列的顶层包（PR #433）。
+- mujoco 全 3D 刚体动力学重构、添加碰撞体积（issue #444，PR #470）：PhysicsWorld/PhysicsTicker 引擎封装、实体 3D 化与 Plate 一等实体、工具头与弹簧引擎化、吸取/放置引擎化（weld 约束 + 自由落体）、运动碰撞钳制与超限阈值配置、ADR 0019。
+- 仿真面板能力批次（PR #495/#489）：面板内部视图 GET /api/panel/view 引擎真值直喂前端、删除 app.js 平行世界模型（issue #482，PR #484）；运动执行器 motion_executor.py 抽取、TCP 服务端切薄 adapter（issue #481，PR #483）；SimWorld 重物化能力与 reset 复用（issue #485，PR #486）；面板交互纯逻辑抽层 panel_logic.js + node 单测基建（issue #487，PR #488，修复 #443 拖拽 z 回归）；机械臂控制按钮与场景锁定键（issue #457，PR #490）；工具头安装参数（相机/吸盘）实时调节机制（issue #469，PR #491）。
+- 中立协议底座 robot_protocol（issue #448/#449，PR #454）：Agent 与 Simulator 共享的线路协议原语（RobotPose、四元数/RPY 姿态数学、SpeedGear 五挡速度表），sim 独立启动入口 embodied-sim。
+- 架构深化批次（PR #435/#438，13 个 issue + 2 衍生小票）：位姿数学单点化（issue #369/#385/#386）、板变换施加器与全板观测编排单点化（issue #368/#388）、持久化拆装单点化（issue #374/#399）、语音域收编（issue #370/#410）、任务状态结构化事件 TaskActivity 取代 GUI 中文文案正则解析（issue #371/#393）、board-follow 接缝擦净（issue #378/#390）、workspace 建图键统一英文（issue #391）、HomographyCatalog 进程内单点 + 订阅机制（issue #375/#401）、异步连接生命周期共用基件与指数退避 Backoff（issue #376/#420）、compensation 会话状态收编与 view 纯函数化（issue #379/#423）、浅模块处置 transform 内联消灭（issue #380/#424）、env_edit 共享函数（issue #373/#383）、eligible_stations 收编（issue #372/#394）、任务注册表 + health 探活注入化（issue #377/#398）。
+- 测试套件提速全 6 阶段（issue #354，PR #367）：共享 SSLContext HTTP 客户端工厂、ColorDetector.detect_all 回归提速与结果文件缓存、KWS 引擎 4 桶共享、replay fake 收编、残留 sleep 事件同步化、LM Studio 在线用例文件锁串行；全量 61.5s → 离线 ~35-40s。
+- 工具头安装几何参数化与投影圆吸附判定（issue #456，PR #468）。
+- CI 覆盖仿真测试（issue #492，PR #493）：触发分支加 sim、python job 纳入 tests_simulator、新建 panel node 单测 job。
+- serial-issues 串行 issue 流水线技能（PR #382/#430）与架构深化批次传承 handoff 文档（PR #431）。
+
+### Changed
+- CI 治理（issue #346/#347/#349）：根治偶发 HTTP 测试失败、PR-only 触发、前后端路径过滤、收窄 Python 触发条件、显式 4 worker、关闭 uv 下载缓存 prune-cache。
+- 移除旧入口 embodied-agent sim 薄转发（issue #453，PR #464），仿真器改用独立入口 embodied-sim。
+- robot/pose.py 任务域内容归置到 placement_math.py（issue #452，PR #459）。
+- 文档与纪律：AGENTS.md 提交纪律更新（PR #442/#447/#460/#478）、新增 completed 标签与 Closes 策略（PR #458/#463）、修正 simulator 复用表述（PR #450）、CLAUDE.md 引用 AGENTS.md（PR #461）、添加 types-psutil 依赖（PR #455）、.gitignore 补充 .dsh（PR #446/#462）。
+
+### Fixed
+- 仿真拖拽期间冻结快照应用消除闪动（issue #437，PR #440）。
+- 托盘尺寸修正与面板拖拽、任务卡方向修复（issue #441，PR #445）。
+- tests_simulator 适配 building 接口变更（PR #451）。
+
+### Removed
+- 删除 tools/place_verify 损坏工具及清单条目（issue #419，PR #428）。
+- 删除 eai_diag 和 replay_parser 工具及其文档（PR #436）。
+
 ## [0.7.0] - 2026-08-12
 
 ### Added
