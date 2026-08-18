@@ -39,6 +39,13 @@
     }
     #view3d.scene-locked canvas { cursor: not-allowed; }
     .section-note { font-size: 11px; color: #888; margin: 2px 0 4px; }
+    /* 工具头安装参数区（issue #469）：滑块 + 数值输入双控，行内布局 */
+    #mountPanel .mount-group-title { font-size: 11px; color: #9cdcfe; margin: 6px 0 2px; }
+    #mountPanel .mount-row { display: flex; gap: 6px; align-items: center; margin: 3px 0; font-size: 12px; }
+    #mountPanel .mount-label { width: 88px; flex: none; color: #ccc; }
+    #mountPanel input[type="range"] { flex: 1; min-width: 0; }
+    #mountPanel input[type="number"] { width: 78px; }
+    #mountStatus { font-size: 11px; color: #f48771; min-height: 14px; margin: 4px 0; white-space: pre-wrap; }
   </style>
   <script type="importmap">
     {
@@ -107,6 +114,14 @@
         <button id="readPoseBtn">读取当前</button>
         <button id="gotoBtn">直达执行</button>
       </div>
+      <h2>工具头安装参数</h2>
+      <div class="section-note">滑块实时调参（相机直写 + 吸盘重建引擎场景，即时生效不落盘）；运动中拒调。非法值由服务端校验透出。</div>
+      <div id="mountPanel"></div>
+      <div class="row">
+        <button id="mountSaveBtn">保存到 simulator.yaml</button>
+        <button id="mountReloadBtn">重置为文件值</button>
+      </div>
+      <div id="mountStatus"></div>
       <h2>裁判模式</h2>
       <div class="row">
         <label><input type="checkbox" id="lockToggle" /> 锁定工作台</label>

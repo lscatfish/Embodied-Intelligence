@@ -52,6 +52,13 @@ static/
   **场景锁定键（issue #457）**：`POST/GET /api/scene/lock` 会话态内存锁（重启回
   默认不锁），锁定后拖拽类端点（blocks/tray/cards/workbench move）返 409，机械臂
   端点不受限（锁场景不锁臂）。
+  **工具头安装参数调参（issue #469）**：`GET /api/toolhead/mount` 回显当前九参数
+  （camera/suction 两节，滑块回显源）+ `POST /api/toolhead/mount`（全量或部分；
+  吸盘参数 → `world.rematerialize` 重建引擎场景，相机参数 → 字段直写；
+  `MotionExecutor.busy` 时 409 运动中拒调，非法吸盘倾角 422）+ `POST
+  /api/toolhead/mount/save`（`save_toolhead_mount` 写回 simulator.yaml，ruamel
+  round-trip 保留注释）+ `POST /api/toolhead/mount/reload`（重读文件重置运行态，
+  吸盘同样走 rematerialize）。
 - `static/index.html` / `static/app.js` — 观察窗（轨道视角）、腕部相机画面
   （img 轮询 `/api/frame.jpeg`）、裁判拖拽（raycast 到桌面平面，pointerup
   时 POST 写世界）、随机/重置/锁定/任务卡上传控件、状态栏（法兰位姿 RPY、
@@ -59,7 +66,12 @@ static/
   12 个点动按钮（X±/Y±/Z±/RX±/RY±/RZ±，一次点击走一步）+ 速度挡位（五挡默认
   MEDIUM）+ 平移/旋转步长选择（平移 0.1/0.5/1/2/5/10 mm、旋转 0.1/0.5/1/2/5°，
   默认 0.5）+ 目标位姿直达表单（mm/°，读取当前/执行，固定 FAST 挡）+ 场景锁定
-  键。前端是**纯渲染 + 事件回传**：渲染直接消费视图 pose3d/geometry（基系 3D
+  键。**工具头安装参数区（issue #469）**：九参数滑块 + 数值输入（相机五参 + 吸盘
+  四参，按 simulator.yaml 分组）；滑块给宽松范围（不预设硬边界），数值输入可超出
+  滑块范围，非法值由服务端 SuctionSpring 校验经 409/422 透出显示；滑块松手/数值
+  回车即调参生效（相机直写 + 吸盘 rematerialize，即时生效不落盘），「保存到
+  simulator.yaml」/「重置为文件值」按钮显式持久化与回读。前端是**纯渲染 + 事件
+  回传**：渲染直接消费视图 pose3d/geometry（基系 3D
   位姿含真实 z 与翻倒四元数），不再自建平行世界模型（z 启发式/几何常量表/坐标
   换算已删除），拖拽提交仍用局部系 x/y/yaw（POST 载荷不变）。
 - `static/panel_logic.js` — **面板纯逻辑模块（issue #487 + #457）**：不依赖
@@ -68,7 +80,10 @@ static/
   submitLocal（基系点 + 工作台位姿 → 局部系 x/y）、冻结/epoch 作废判定（#437）。
   机械臂控制/场景锁部分——步长选择（`jogStepFor`：平移轴用平移步长、旋转轴用
   旋转步长）、请求载荷组装（`jogRequest`/`gotoRequest`：mm/° → 服务端 REST 载荷）、
-  拖拽允许判定（`canDrag`：场景锁 = 总闸，workbench.locked 只锁工作台）。app.js
+  拖拽允许判定（`canDrag`：场景锁 = 总闸，workbench.locked 只锁工作台）。
+  工具头安装参数调参部分（issue #469）——参数分组（`MOUNT_GROUPS`：camera 五参 /
+  suction 四参 + 滑块宽松范围，不预设硬边界）、载荷组装（`mountRequest`：平铺值 →
+  POST 请求体）、回显铺平（`flattenMountResponse`：GET 响应 → 平铺值）。app.js
   只做事件监听 → 调纯逻辑 → 摆 three 对象。行为防护由 node 单测承担（见下）。
 
 ## 机械臂控制与场景锁（issue #457）
@@ -103,9 +118,15 @@ node --test "tests_simulator/panel_js/*.test.mjs"
   换算（含工作台 yaw ≠ 0，与 SimWorld.base_to_table 一致）、冻结/epoch 作废语义。
   issue #457 新增 `panel_arm.test.mjs`：步长选择（平移/旋转）、点动/直达请求载荷
   组装（mm/° → REST 契约）、场景锁拖拽允许判定（canDrag 三级态）。
+  issue #469 新增 `panel_mount.test.mjs`：参数分组（camera/suction 两节共九参 + 滑块
+  宽松范围）、载荷组装（平铺值 → POST 请求体，字符串数值化）、回显铺平（GET 响应
+  → 平铺值，与 mountRequest 互逆）。
 - **真浏览器验证不交仓库自动化**（three.js/raycast/DOM 不在此纯逻辑内）：由用户
   按 issue #487 的浏览器手动验证清单执行（当前可验：拖拽方块全程贴台不沉 #443、
   拖拽托盘/任务卡/工作台、锁定开关、随机/重置、任务卡上传）。issue #457 后追加：
   12 个点动按钮走一步、挡位/步长切换、直达表单读取当前/执行（固定 FAST）、
-  场景锁定键（拖拽置灰禁拖、机械臂仍可控制）。
+  场景锁定键（拖拽置灰禁拖、机械臂仍可控制）。issue #469 后追加：工具头安装参数
+  滑块拖动/数值输入即调参生效（3D 工具头几何与腕部相机图随新参数出图）、保存到
+  simulator.yaml（文件注释保留）、重置为文件值（滑块回读）、运动中调参被拒提示
+  （409）与非法值提示（422）。
 

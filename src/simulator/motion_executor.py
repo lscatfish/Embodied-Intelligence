@@ -141,6 +141,16 @@ class MotionExecutor:
         """时间加速因子（供启动日志等读取，单一数据源）。"""
         return self._time_scale
 
+    @property
+    def busy(self) -> bool:
+        """运动锁占用中（在途运动正在写引擎）为 True（issue #469）。
+
+        供工具头安装参数调参端点做「运动中拒调」判定：重建引擎场景（rematerialize）
+        会抽掉插值循环脚下状态（#485 前提），故吸盘调参须在无在途运动时进行。
+        只读属性、只增不改——运动串行化/STOP 语义不受影响，TCP 协议零改动。
+        """
+        return self._motion_lock.locked()
+
     async def move_to(self, target: RobotPose, gear: str) -> MotionOutcome:
         """插值运动到目标位姿，返回最终结果（值对象）。
 
