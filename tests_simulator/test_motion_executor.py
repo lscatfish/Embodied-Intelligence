@@ -15,8 +15,8 @@ import pytest
 
 from robot_protocol.pose import RobotPose
 from simulator import BlockColor, default_world
-from simulator.motion_executor import MotionExecutor
-from simulator.mount import CollisionLimits
+from simulator.config.mount import CollisionLimits
+from simulator.motion.motion_executor import MotionExecutor
 
 # 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
 _DOWN_QUATERNION = (0.0, 1.0, 0.0, 0.0)

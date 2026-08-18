@@ -10,7 +10,7 @@ set_pose / set_velocity / weld / unweld / contacts），返回仓库自有类型
 set_mocap 外部位姿驱动，不受动力学影响但其子体几何可推动/压迫其他刚体）；吸盘 =
 add_spring_slider 弹簧滑块子体（挂在法兰下，沿吸盘轴滑动，携带圆柱碰撞体，关节带
 线性弹簧刚度/阻尼与行程限位）。吸盘弹簧语义与旧解析模型（ADR 0018）的参数映射见
-`simulator/spring.py` 模块 docstring。
+`simulator/world/spring.py` 模块 docstring。
 
 纪律：纯 Python、无 I/O、无 asyncio，与 entities/world 同级（src/simulator/AGENTS.md）。
 
@@ -63,6 +63,14 @@ WELD_SOLREF = (0.0001, 1.0)
 # 方块静置台面/板面沉陷 ~0.1mm，被吸盘下压时也不会明显穿透接触面（票 04 验收
 # 「方块被压但不穿透台面/板面」）。过软（默认 0.02）在 ~2N 压力下方块可沉 4mm。
 DEFAULT_SOLREF = (0.005, 1.0)
+# 隐形围栏（issue #503）：墙体碰撞组位 1（contype=conaffinity=WALL_COLLISION=2）。
+# 只与 conaffinity 含位 1 的动态刚体（方块/托盘板，add_box 传 conaffinity=3）接触；
+# 工具头（吸盘滑块 contype/conaffinity=1）与台面（contype=1）不含位 1 → 不与墙接触，
+# 工具头在围栏内活动不受墙影响、台面与墙之间也无接触力问题。
+WALL_COLLISION = 2
+# 墙体接触刚度（solref 时间常数/阻尼比）：比方块/台面接触（0.005）更软——撞墙
+# 软接触吸收冲量，碰撞不反弹飞出感；墙体运动学体不受动力学影响（撞不动）。
+WALL_SOLREF = (0.05, 1.0)
 
 
 @dataclass(frozen=True)
@@ -143,7 +151,7 @@ class PhysicsWorld:
         """添加静态台面地面。
 
         无限大平面，size 仅作渲染半宽/厚度；默认 pose 为 z=0 水平平面（法向 +Z），
-        即世界系台面（台面 z=0 口径与 world.py 的 TABLE_SURFACE_Z 一致）。
+        即世界系台面（台面 z=0 口径与 world/world.py 的 TABLE_SURFACE_Z 一致）。
         静态几何不可被移动/焊接，get_pose 对它抛 KeyError。
         """
         with self._lock:
@@ -168,11 +176,17 @@ class PhysicsWorld:
         pose: RobotPose | None = None,
         density: float = DEFAULT_DENSITY,
         friction: tuple[float, float, float] = DEFAULT_FRICTION,
+        contype: int = 1,
+        conaffinity: int = 1,
     ) -> None:
         """添加自由刚体方块（自带 free joint，参与碰撞与动力学）。
 
         size = 半边长 (half_x, half_y, half_z)，米；默认密度 1000 kg/m³
         （30mm 方块质量 0.027kg）。方块落台面静止后中心 z ≈ half_z，顶面 z ≈ 边长。
+
+        contype/conaffinity（issue #503）：碰撞组位掩码，默认 (1,1) 与既有全部
+        几何（台面/工具头）互通；方块与托盘板传 conaffinity=3（位 0 + 位 1）——
+        位 0 与台面/工具头接触（默认），位 1 与隐形围栏墙体（WALL_COLLISION=2）接触。
         """
         with self._lock:
             self._check_new_name(name)
@@ -190,6 +204,8 @@ class PhysicsWorld:
                 density=density,
                 friction=list(friction),
                 solref=list(DEFAULT_SOLREF),
+                contype=contype,
+                conaffinity=conaffinity,
             )
             self._geom_of_body[name] = name
             self._names.add(name)
@@ -213,6 +229,44 @@ class PhysicsWorld:
                 quat=[pose.qw, pose.qx, pose.qy, pose.qz],
             )
             body.mocap = True
+            self._mocaps.add(name)
+            self._names.add(name)
+            self._structural_change()
+
+    def add_wall(
+        self,
+        name: str,
+        size: tuple[float, float, float],
+        pose: RobotPose | None = None,
+    ) -> None:
+        """添加隐形围栏墙体：mocap 运动学体 + 盒碰撞几何，位姿由 set_mocap 驱动。
+
+        墙体不受动力学影响（运动学体，撞不动、不穿透视觉上也不可见），其盒几何可
+        挡住/推挤动态刚体（方块/托盘板）。size = 半边长 (half_x, half_y, half_z)，
+        米。碰撞组隔离（contype=conaffinity=WALL_COLLISION，issue #503）：只与
+        conaffinity 含位 1 的动态刚体（add_box 传 conaffinity=3 的方块/托盘板）接触，
+        不与工具头（吸盘滑块 contype/conaffinity=1）与台面（contype=1）接触——工具头
+        在围栏内活动不受墙影响，台面与墙之间也无接触力问题。墙体接触刚度取 WALL_SOLREF
+        （比刚体接触软），撞墙不反弹飞出感。
+        """
+        with self._lock:
+            self._check_new_name(name)
+            pose = pose if pose is not None else RobotPose()
+            body = self._spec.worldbody.add_body(
+                name=name,
+                pos=[pose.x, pose.y, pose.z],
+                quat=[pose.qw, pose.qx, pose.qy, pose.qz],
+            )
+            body.mocap = True
+            body.add_geom(
+                name=name,
+                type=mujoco.mjtGeom.mjGEOM_BOX,
+                size=list(size),
+                friction=list(DEFAULT_FRICTION),
+                solref=list(WALL_SOLREF),
+                contype=WALL_COLLISION,
+                conaffinity=WALL_COLLISION,
+            )
             self._mocaps.add(name)
             self._names.add(name)
             self._structural_change()
@@ -257,7 +311,7 @@ class PhysicsWorld:
         - geom_*：几何相对子体的位置/姿态；圆柱柱轴 = 几何局部 +Z。
         - range_：slide 行程限位（qpos 最小值/最大值，硬限位带轻微软性过冲）。
         - stiffness/damping/springref：关节线性弹簧 F = −stiffness·(qpos − springref)
-          − damping·qvel（吸盘弹簧语义，见 spring.py 参数映射 docstring）。
+          − damping·qvel（吸盘弹簧语义，见 world/spring.py 参数映射 docstring）。
         - 压缩量（get_spring_compression）= max(0, springref − qpos)。
 
         parent 必须是已存在刚体（add_box / add_mocap），否则抛 KeyError。

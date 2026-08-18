@@ -14,11 +14,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from simulator import BlockColor, BlockState, PinholeRenderer, default_world
-from simulator.layout import TRAY_DEFAULT_X, TRAY_DEFAULT_Y
-from simulator.mount import ToolheadMount
-from simulator.spring import SUCTION_REST_LENGTH
+from simulator.config.mount import ToolheadMount
 from simulator.web import create_panel_app
 from simulator.web.app import STATIC_DIR
+from simulator.world.layout import TRAY_DEFAULT_X, TRAY_DEFAULT_Y
+from simulator.world.spring import SUCTION_REST_LENGTH
 
 
 @pytest.fixture

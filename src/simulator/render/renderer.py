@@ -1,8 +1,11 @@
 """服务端针孔透视渲染器（issue #404）。
 
-numpy+cv2 自写软渲染：逐面片四角针孔投影 + fillConvexPoly / warpPerspective 贴图，
-画家算法按深度排序（先远后近），背面剔除，侧面平面着色（法线·固定光方向），
-种子化 ±2 像素强度噪声（随机源来自传入的 random.Random 或 seed 参数，不碰全局）。
+numpy+cv2 自写软渲染：面片角点针孔投影 + 近裁剪面逐角裁剪
+（Sutherland–Hodgman，凸面片裁剪后仍为凸多边形，issue #499）+
+逐像素深度缓冲遮挡判定（面片平面 1/z 在图像坐标仿射，bbox mask 填充 +
+深度测试，与绘制顺序无关，issue #494）+ fillConvexPoly / warpPerspective 贴图，
+背面剔除，侧面平面着色（法线·固定光方向），种子化 ±2 像素强度噪声
+（随机源来自传入的 random.Random 或 seed 参数，不碰全局）。
 输出 BGR np.ndarray / JPEG 字节流；照片命名遵循真机 00_YYYYMMDDhhmmssXXXX.jpeg。
 
 渲染入口 SceneRenderer 为抽象基类：后续 WebGL 出图（与软渲染结果混合的模式）
@@ -23,10 +26,11 @@ from datetime import datetime
 import cv2
 import numpy as np
 
-from simulator.camera import VirtualCamera, quaternion_to_rotation_matrix
-from simulator.entities import BlockColor
-from simulator.errors import SimulatorError
-from simulator.world import TABLE_SURFACE_Z, SimWorld
+from robot_protocol.pose import quaternion_to_rotation_matrix
+from simulator.render.camera import VirtualCamera
+from simulator.world.entities import CARD_HALF_X, CARD_HALF_Y, CARD_Z, BlockColor
+from simulator.world.errors import SimulatorError
+from simulator.world.world import TABLE_HALF_EXTENT, TABLE_SURFACE_Z, SimWorld
 
 # 六色方块/槽色块的 BGR 纯色（对准检测管线各色域中段，HSV 必检出）
 BLOCK_FACE_BGR: dict[BlockColor, tuple[int, int, int]] = {
@@ -37,6 +41,10 @@ BLOCK_FACE_BGR: dict[BlockColor, tuple[int, int, int]] = {
     BlockColor.BLUE: (255, 85, 0),  # H=110
     BlockColor.PURPLE: (255, 0, 255),  # H=150
 }
+# 方块侧面色（其余五面，issue #503）：中灰（RGB≈128 档低饱和灰，S=0 不入六色色域，
+# 防 HSV 误检）；取稍深于台面灰 (128,128,128) 以区分方块与台面，保留平面着光明暗给
+# 侧面立体感（_shade 对纯灰各通道等比缩放，S 恒为 0）。
+BLOCK_SIDE_BGR = (100, 100, 100)
 # 台面：中性低饱和灰（S=0，任何色域都不检出）
 TABLE_BGR = (128, 128, 128)
 # 台面以外的背景（画面边缘）：更深的灰
@@ -44,14 +52,11 @@ BACKGROUND_BGR = (70, 70, 70)
 # 托盘板：暖灰（S≈42，低于全部色域 S 下限）
 TRAY_BOARD_BGR = (100, 110, 120)
 
-# 台面半边长（米）：覆盖工作半径内任意拍照高度的视野
-TABLE_HALF_EXTENT = 0.6
-# 托盘板几何（半宽/厚度）单一数据源在实体定义 Plate（entities.py）；本模块不再
+# 台面半边长（米）：工作台渲染范围与隐形围栏边界的单一来源，定义在 world/world.py
+# （renderer 依赖 world 而非反向，见 world/world.py 的 TABLE_HALF_EXTENT docstring）
+# 托盘板几何（半宽/厚度）单一数据源在实体定义 Plate（world/entities.py）；本模块不再
 # 复制 TRAY_BOARD_HALF_X/HALF_Y/THICKNESS 常量（ADR 0019 决策 9，渲染层常量退役）。
-# 任务卡几何（卡局部系半宽，米）与贴面高度（略高于台面赢深度平局）
-CARD_HALF_X = 0.06
-CARD_HALF_Y = 0.045
-CARD_Z = 0.001
+# 任务卡几何常量 CARD_HALF_X/Y、CARD_Z 已随实体下沉 world/entities.py（同一模式）。
 # 任务卡贴图分辨率（px），4:3 与卡几何一致
 CARD_TEXTURE_W = 240
 CARD_TEXTURE_H = 180
@@ -118,6 +123,57 @@ class _Face:
         return (nx / norm, ny / norm, nz / norm)
 
 
+def _clip_to_near_plane(
+    cam_points: list[tuple[float, float, float]],
+    near: float,
+    attrs: list[tuple[float, float]] | None = None,
+) -> tuple[list[tuple[float, float, float]], list[tuple[float, float]] | None]:
+    """Sutherland–Hodgman 逐角裁剪：相机系凸多边形对近裁剪面 z ≥ near 求交。
+
+    「任一角点过近整面剔除」会把横跨近裁剪面的大面片（台面 ±0.6m）整张抹掉——
+    大角度姿态下台面近端角点落到近裁剪面之后，工作台渲染整张丢失（issue #499）；
+    逐角裁剪只裁去近裁剪面之后的部分，凸面片裁剪后仍为凸多边形（3~5 角）。
+    attrs（贴图纹理坐标）随角点同分割比插值——多边形边在相机系与贴图源上
+    同为直线（局部系→相机系为仿射映射），交点分割比一致。
+    """
+    clipped: list[tuple[float, float, float]] = []
+    clipped_attrs: list[tuple[float, float]] | None = [] if attrs is not None else None
+    for i, current in enumerate(cam_points):
+        previous = cam_points[i - 1]
+        inside_current = current[2] >= near
+        inside_previous = previous[2] >= near
+        if inside_current != inside_previous:
+            t = (near - previous[2]) / (current[2] - previous[2])
+            clipped.append(
+                (
+                    previous[0] + t * (current[0] - previous[0]),
+                    previous[1] + t * (current[1] - previous[1]),
+                    near,
+                )
+            )
+            if attrs is not None and clipped_attrs is not None:
+                prev_a, curr_a = attrs[i - 1], attrs[i]
+                clipped_attrs.append((prev_a[0] + t * (curr_a[0] - prev_a[0]), prev_a[1] + t * (curr_a[1] - prev_a[1])))
+        if inside_current:
+            clipped.append(current)
+            if attrs is not None and clipped_attrs is not None:
+                clipped_attrs.append(attrs[i])
+    return clipped, clipped_attrs
+
+
+def _homography_from_points(src: list[tuple[float, float]], dst: list[tuple[float, float]]) -> np.ndarray:
+    """超定点对应（>4 点，近裁剪裁掉一角后的五角）解单应：DLT + SVD 零空间。
+
+    面片共面约束下方程组相容，解与四角精确单应一致。
+    """
+    rows = []
+    for (x, y), (u, v) in zip(src, dst, strict=True):
+        rows.append([x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y, -u])
+        rows.append([0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y, -v])
+    _, _, vt = np.linalg.svd(np.asarray(rows, dtype=np.float64))
+    return vt[-1].reshape(3, 3)
+
+
 def _yaw_quad(
     cx: float, cy: float, half_x: float, half_y: float, yaw: float, z: float
 ) -> list[tuple[float, float, float]]:
@@ -154,12 +210,14 @@ def _box_faces_3d(
     halfs: tuple[float, float, float],
     rot: np.ndarray,
 ) -> list[tuple[list[tuple[float, float, float]], bool]]:
-    """任意姿态长方体面片：[(角点, 是否顶面)]，角点基坐标系、外法线右手定则序。
+    """任意姿态长方体面片：[(角点, 是否彩色面)]，角点基坐标系、外法线右手定则序。
 
     rot 为 3×3 旋转矩阵（基系向量 = rot @ 局部系向量，quaternion_to_rotation_matrix）。
-    六面角点序满足 (切向1 × 切向2) = 外法向，保证 _Face.normal 得到朝外法线；
-    "顶面" = 外法线与 +Z 点积最大的面（原色不平面着色），其余侧面平面着色。
-    方块等引擎刚体的真实 3D 位姿（含翻倒）由此绘制（ADR 0019）。
+    六面角点序满足 (切向1 × 切向2) = 外法向，保证 _Face.normal 得到朝外法线。
+    彩色面（issue #503）绑定**方块局部 +Z 物理面**（出厂顶面，faces_local 中局部
+    法向 (0,0,1) 的那一面），不再跟随世界朝向——方块被碰翻后彩色面随体转向、朝上的
+    面呈灰（由调用方以 BLOCK_SIDE_BGR 着色）；彩色面原色不平面着色，其余五面中灰 +
+    平面着色。方块等引擎刚体的真实 3D 位姿（含翻倒）由此绘制（ADR 0019）。
     """
     hx, hy, hz = halfs
     half_by_axis = (hx, hy, hz)
@@ -179,9 +237,8 @@ def _box_faces_3d(
         """单位轴向量的对应半边长（t1/t2 均为坐标轴单位向量）。"""
         return half_by_axis[0] * abs(axis[0]) + half_by_axis[1] * abs(axis[1]) + half_by_axis[2] * abs(axis[2])
 
-    # 顶面 = 外法线基系 z 分量最大的那个面（唯一）：顶面原色，其余侧面平面着色
-    ups = [rot[2, 0] * normal[0] + rot[2, 1] * normal[1] + rot[2, 2] * normal[2] for normal, _, _ in faces_local]
-    top_index = max(range(len(faces_local)), key=ups.__getitem__)
+    # 彩色面 = 局部法向 (0,0,1) 的物理面（出厂顶面），唯一确定，与姿态无关
+    top_index = next(i for i, (normal, _, _) in enumerate(faces_local) if normal == (0.0, 0.0, 1.0))
 
     faces: list[tuple[list[tuple[float, float, float]], bool]] = []
     for index, (normal, t1, t2) in enumerate(faces_local):
@@ -218,7 +275,7 @@ def _placeholder_card_image(slot_index: int) -> np.ndarray:
 
 
 class PinholeRenderer(SceneRenderer):
-    """针孔软渲染器（画家算法 + 平面着色 + 种子化噪声）。
+    """针孔软渲染器（逐像素深度缓冲 + 平面着色 + 种子化噪声）。
 
     seed / rng 二选一，都不传为真随机；随机源只用于像素强度噪声，不碰全局。
     同世界同种子的两个实例逐字节一致；同一实例连续渲染噪声逐帧推进（确定性序列）。
@@ -238,33 +295,126 @@ class PinholeRenderer(SceneRenderer):
 
     def render(self, world: SimWorld) -> np.ndarray:
         view = self.camera.view_from_toolhead(world.toolhead)
-        items = []
+        image = np.full((self.camera.height, self.camera.width, 3), BACKGROUND_BGR, dtype=np.uint8)
+        # 逐像素深度缓冲：遮挡关系按像素深度判定，与面片绘制顺序无关。
+        # 旧画家算法按面片平均深度排序，相机偏转后大面片（台面/板）深度范围与
+        # 小面片交织导致错序涂盖（issue #494）；深度缓冲彻底消除该类缺陷。
+        depth_buffer = np.full((self.camera.height, self.camera.width), np.inf, dtype=np.float64)
         for face in self._collect_faces(world):
             cam_points = [self.camera.to_camera(view, corner) for corner in face.corners]
-            if any(z < self.camera.near_plane for _, _, z in cam_points):
-                continue  # 近裁剪：任一角点过近整面剔除
+            texture_src = None
+            if face.texture is not None:
+                tex_h, tex_w = face.texture.shape[:2]
+                # src 顶点顺序垂直翻转：纹理顶部（数组第 0 行）映射到基系 +Y 侧角点
+                # （图像上方），否则贴图上下颠倒（issue #441，详见 _warp_texture_bbox）
+                texture_src = [(0.0, tex_h), (tex_w, tex_h), (tex_w, 0.0), (0.0, 0.0)]
+            cam_points, texture_src = _clip_to_near_plane(cam_points, self.camera.near_plane, texture_src)
+            if len(cam_points) < 3:
+                continue  # 整面位于近裁剪面之后
             centroid = tuple(sum(p[i] for p in face.corners) / len(face.corners) for i in range(3))
             to_camera = tuple(view.center[i] - centroid[i] for i in range(3))
             normal = face.normal
             if sum(normal[i] * to_camera[i] for i in range(3)) <= 0.0:
                 continue  # 背面剔除
-            depth = sum(z for _, _, z in cam_points) / len(cam_points)
             uvs = [
                 (self.camera.fx * x / z + self.camera.cx, self.camera.fy * y / z + self.camera.cy)
                 for x, y, z in cam_points
             ]
-            items.append((depth, uvs, face))
-        # 画家算法：先远后近
-        items.sort(key=lambda item: item[0], reverse=True)
-
-        image = np.full((self.camera.height, self.camera.width, 3), BACKGROUND_BGR, dtype=np.uint8)
-        for _depth, uvs, face in items:
-            if face.texture is not None:
-                self._warp_texture(image, face.texture, uvs)
-            else:
-                points = np.round(np.asarray(uvs, dtype=np.float64)).astype(np.int32).reshape(-1, 1, 2)
-                cv2.fillConvexPoly(image, points, self._shade(face))
+            self._draw_face(image, depth_buffer, uvs, cam_points, face, texture_src)
         return self._apply_noise(image)
+
+    def _draw_face(
+        self,
+        image: np.ndarray,
+        depth_buffer: np.ndarray,
+        uvs: list[tuple[float, float]],
+        cam_points: list[tuple[float, float, float]],
+        face: _Face,
+        texture_src: list[tuple[float, float]] | None,
+    ) -> None:
+        """单面片光栅化：bbox 内 mask 填充 + 透视校正深度测试，更近者写入图像与深度缓冲。"""
+        us = [u for u, _ in uvs]
+        vs = [v for _, v in uvs]
+        u0 = max(int(math.floor(min(us))), 0)
+        u1 = min(int(math.ceil(max(us))), self.camera.width - 1)
+        v0 = max(int(math.floor(min(vs))), 0)
+        v1 = min(int(math.ceil(max(vs))), self.camera.height - 1)
+        if u0 > u1 or v0 > v1:
+            return
+        mask = np.zeros((v1 - v0 + 1, u1 - u0 + 1), dtype=np.uint8)
+        points = np.round(np.asarray([(u - u0, v - v0) for u, v in uvs], dtype=np.float64)).astype(np.int32)
+        cv2.fillConvexPoly(mask, points.reshape(-1, 1, 2), 1)
+        if not mask.any():
+            return
+        z_map = self._face_depth_map(uvs, cam_points, u0, u1, v0, v1)
+        region = depth_buffer[v0 : v1 + 1, u0 : u1 + 1]
+        write = mask.astype(bool) & (z_map < region)
+        if face.texture is not None:
+            texture_pixels, warped_mask = self._warp_texture_bbox(face.texture, texture_src, uvs, u0, u1, v0, v1)
+            write &= warped_mask
+        if not write.any():
+            return
+        color_region = texture_pixels if face.texture is not None else self._shade(face)
+        image[v0 : v1 + 1, u0 : u1 + 1][write] = color_region[write] if face.texture is not None else color_region
+        region[write] = z_map[write]
+
+    @staticmethod
+    def _face_depth_map(
+        uvs: list[tuple[float, float]],
+        cam_points: list[tuple[float, float, float]],
+        u0: int,
+        u1: int,
+        v0: int,
+        v1: int,
+    ) -> np.ndarray:
+        """面片逐像素深度（相机系 z）：平面点 1/z 在图像坐标 (u, v) 上严格仿射，
+        由（近裁剪裁剪后的）角点最小二乘解出系数（平面约束下为精确解）后按像素求值。"""
+        design = np.array([[u, v, 1.0] for u, v in uvs], dtype=np.float64)
+        inv_z = np.array([1.0 / z for _, _, z in cam_points], dtype=np.float64)
+        coef, _, _, _ = np.linalg.lstsq(design, inv_z, rcond=None)
+        vv, uu = np.mgrid[v0 : v1 + 1, u0 : u1 + 1]
+        return 1.0 / (coef[0] * uu + coef[1] * vv + coef[2])
+
+    def _warp_texture_bbox(
+        self,
+        texture: np.ndarray,
+        src: list[tuple[float, float]] | None,
+        uvs: list[tuple[float, float]],
+        u0: int,
+        u1: int,
+        v0: int,
+        v1: int,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """贴图源点 → 投影角点 warp，返回 bbox 区域的 BGR 像素与覆盖 mask。
+
+        法兰朝下时相机图 v 增 = 基系 -Y（render/camera.py 图像坐标约定），而 _yaw_quad 角点
+        0/1 在基系 -Y 侧（图像下方）；src 顶点顺序须垂直翻转，让纹理顶部（数组第 0 行）
+        映射到基系 +Y 侧角点（图像上方），否则贴图上下颠倒（issue #441）。
+        src/uvs 为近裁剪裁剪后的角点（issue #499）：四角走精确单应；五角（裁掉
+        一角）SVD 解超定单应（面片共面，方程组相容）；三角（裁剪后仅剩一隅的
+        细条）仿射近似（细条区域内透视与仿射差异亚像素级）。
+        覆盖 mask 由同变换 warp 全 1 图得出（BORDER_CONSTANT 0），标出实际写入像素。
+        """
+        assert src is not None and len(src) == len(uvs)
+        src_arr = np.array(src, dtype=np.float32)
+        dst_arr = np.array(uvs, dtype=np.float32)
+        if len(src) == 3:
+            warp = cv2.warpAffine
+            matrix = cv2.getAffineTransform(src_arr, dst_arr)
+        elif len(src) == 4:
+            warp = cv2.warpPerspective
+            matrix = cv2.getPerspectiveTransform(src_arr, dst_arr)
+        else:
+            warp = cv2.warpPerspective
+            matrix = _homography_from_points(src, uvs)
+        tex_h, tex_w = texture.shape[:2]
+        size = (self.camera.width, self.camera.height)
+        canvas = np.zeros((self.camera.height, self.camera.width, 3), dtype=np.uint8)
+        warp(texture, matrix, size, dst=canvas, borderMode=cv2.BORDER_TRANSPARENT)
+        coverage = np.zeros((self.camera.height, self.camera.width), dtype=np.float32)
+        warp(np.ones((tex_h, tex_w), dtype=np.float32), matrix, size, dst=coverage, borderMode=cv2.BORDER_CONSTANT)
+        box = (slice(v0, v1 + 1), slice(u0, u1 + 1))
+        return canvas[box], coverage[box] > 0.5
 
     # ---------- 场景面片 ----------
 
@@ -313,12 +463,15 @@ class PinholeRenderer(SceneRenderer):
                 )
             )
         # 方块（引擎刚体真实 3D 位姿：直立/落槽/翻倒/被吸起一律从引擎读，ADR 0019）
+        # 彩色面（issue #503）：颜色绑定方块局部 +Z 物理面（出厂顶面），随体转向；
+        # 其余五面统一中灰（BLOCK_SIDE_BGR，S=0 不入检测色域），保留平面着光明暗。
         for block in world.blocks:
             pose = world.block_pose(block)
             half = block.edge / 2.0
             rot = quaternion_to_rotation_matrix(pose.qw, pose.qx, pose.qy, pose.qz)
-            for corners, is_top in _box_faces_3d((pose.x, pose.y, pose.z), (half, half, half), rot):
-                faces.append(_Face(corners=corners, color_bgr=BLOCK_FACE_BGR[block.color], flat_shading=not is_top))
+            for corners, is_colored in _box_faces_3d((pose.x, pose.y, pose.z), (half, half, half), rot):
+                color_bgr = BLOCK_FACE_BGR[block.color] if is_colored else BLOCK_SIDE_BGR
+                faces.append(_Face(corners=corners, color_bgr=color_bgr, flat_shading=not is_colored))
         return faces
 
     @staticmethod
@@ -337,21 +490,6 @@ class PinholeRenderer(SceneRenderer):
         return _placeholder_card_image(slot_index)
 
     # ---------- 绘制 ----------
-
-    def _warp_texture(self, image: np.ndarray, texture: np.ndarray, uvs: list[tuple[float, float]]) -> None:
-        """贴图四角 → 投影四角单应 warp；四边形外区域不动（BORDER_TRANSPARENT）。
-
-        法兰朝下时相机图 v 增 = 基系 -Y（camera.py 图像坐标约定），而 _yaw_quad 角点
-        0/1 在基系 -Y 侧（图像下方）；src 顶点顺序须垂直翻转，让纹理顶部（数组第 0 行）
-        映射到基系 +Y 侧角点（图像上方），否则贴图上下颠倒（issue #441）。
-        """
-        tex_h, tex_w = texture.shape[:2]
-        src = np.array([(0, tex_h), (tex_w, tex_h), (tex_w, 0), (0, 0)], dtype=np.float32)
-        dst = np.array(uvs, dtype=np.float32)
-        matrix = cv2.getPerspectiveTransform(src, dst)
-        cv2.warpPerspective(
-            texture, matrix, (self.camera.width, self.camera.height), dst=image, borderMode=cv2.BORDER_TRANSPARENT
-        )
 
     @staticmethod
     def _shade(face: _Face) -> tuple[int, int, int]:

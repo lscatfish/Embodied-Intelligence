@@ -25,14 +25,13 @@ from robot_protocol.pose import RobotPose
 from robot_protocol.speed import SpeedGear
 from simulator import (
     SUCTION_MAX_COMPRESSION,
-    SUCTION_MIN_SEAL_COMPRESSION,
     BlockColor,
     BlockState,
     default_world,
 )
-from simulator.mount import CollisionLimits
-from simulator.robot_server import create_robot_server
-from simulator.world import SUCTION_BODY
+from simulator.config.mount import CollisionLimits
+from simulator.net.robot_server import create_robot_server
+from simulator.world.world import SUCTION_BODY
 
 # 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
 _DOWN_QUATERNION = (0.0, 1.0, 0.0, 0.0)
@@ -237,10 +236,11 @@ async def test_descend_onto_block_top_is_exempt_and_grip_ok(rig):
     # 未提前截停：法兰精确到位（钳制若误伤会回退到 hover 高度）
     pose = await client.get_pose()
     assert pose.z == pytest.approx(_GRIP_Z, abs=1e-9)
-    # 吸嘴尖被方块顶面顶住：引擎弹簧压缩量 ≈0.02（行程内，密封量之上）
+    # 吸嘴尖被方块顶面顶住：引擎弹簧压缩量 ≈0.02（行程内由弹簧吸收；压缩量不再是
+    # 吸附门槛，判据改接触口径——issue #508）
     compression = world.physics.get_spring_compression(SUCTION_BODY)
     assert compression == pytest.approx(0.02, abs=3e-3)
-    assert SUCTION_MIN_SEAL_COMPRESSION <= compression < SUCTION_MAX_COMPRESSION
+    assert compression < SUCTION_MAX_COMPRESSION
     assert await client.grip()
     assert world.toolhead.holding is red
 
@@ -326,7 +326,7 @@ async def test_collision_over_limit_logged(caplog):
             red = next(b for b in world.blocks if b.color is BlockColor.RED)
             bx, by = world.table_to_base(red.x, red.y)
             assert await client.movel(_down_pose(bx - 0.06, by, 0.08))
-            with caplog.at_level(logging.WARNING, logger="simulator.robot_server"):
+            with caplog.at_level(logging.WARNING, logger="simulator.net.robot_server"):
                 assert await client.movej(_down_pose(bx + 0.06, by, 0.08), SpeedGear.MEDIUM)
             messages = [rec.message for rec in caplog.records]
             assert any("toolhead_suction" in m and "block_red" in m for m in messages), messages

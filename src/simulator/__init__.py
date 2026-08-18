@@ -6,81 +6,74 @@ robot_server 是 asyncio TCP 服务端（全真 AUBO 协议，真时长 + 真物
 vision_server 是 asyncio TCP 服务端（VmClient 兼容，CAPTURE 出真渲染图）；
 runner 把共享同一 SimWorld 的三件套（机械臂/视觉 TCP + uvicorn Web 面板）一键拉起。
 坐标约定严格遵守 docs/design/coordinate-system.md。
+顶层按领域子包组织（issue #527）；本门面为兼容层，re-export 逐步消除（issue #530）。
 """
 
-from simulator.camera import (
-    CAMERA_HEIGHT,
-    CAMERA_HORIZONTAL_FOV_DEG,
-    CAMERA_WIDTH,
-    CameraView,
-    VirtualCamera,
-)
-from simulator.entities import (
-    BLOCK_EDGE,
-    PLATE_HALF_X,
-    PLATE_HALF_Y,
-    PLATE_THICKNESS,
-    SLOT_COLORS,
-    TRAY_SLOT_HALF,
-    TRAY_SLOT_PITCH,
-    Block,
-    BlockColor,
-    BlockState,
-    Plate,
-    TaskCard,
-    ToolHead,
-    Tray,
-    Workbench,
-)
-from simulator.errors import (
-    EmptyGripperError,
-    GripperBusyError,
-    SimulatorError,
-    SpringOverCompressionError,
-    WorkRadiusExceededError,
-)
-from simulator.layout import default_world
-from simulator.motion_executor import MotionExecutor, MotionOutcome
-from simulator.mount import (
+from simulator.config import (
     MOUNT_CONFIG_PATH,
     CollisionLimits,
     ToolheadMount,
     load_collision_limits,
     load_toolhead_mount,
 )
-from simulator.renderer import (
+from simulator.motion import MotionExecutor, MotionOutcome
+from simulator.net import (
+    MAX_CAPTURE_IMAGES,
+    SimRobotTcpServer,
+    SimVisionTcpServer,
+    create_robot_server,
+    create_vision_server,
+)
+from simulator.render import (
     BLOCK_FACE_BGR,
+    BLOCK_SIDE_BGR,
+    CAMERA_HEIGHT,
+    CAMERA_HORIZONTAL_FOV_DEG,
+    CAMERA_WIDTH,
+    CameraView,
     PinholeRenderer,
     SceneRenderer,
+    VirtualCamera,
     capture_filename,
 )
-from simulator.robot_server import SimRobotTcpServer, create_robot_server
 from simulator.runner import SimEndpoints, run_sim
-from simulator.spring import (
+from simulator.world import (
+    BLOCK_EDGE,
     FLANGE_DOWN_QUATERNION,
+    PLATE_HALF_X,
+    PLATE_HALF_Y,
+    PLATE_THICKNESS,
+    SLOT_COLORS,
     SUCTION_MAX_COMPRESSION,
-    SUCTION_MIN_SEAL_COMPRESSION,
     SUCTION_REST_LENGTH,
     SUCTION_TIP_DIAMETER,
     SUCTION_TIP_RADIUS,
-    SuctionSpring,
-)
-from simulator.vision_server import (
-    MAX_CAPTURE_IMAGES,
-    SimVisionTcpServer,
-    create_vision_server,
-)
-from simulator.world import (
     TABLE_SURFACE_Z,
+    TRAY_SLOT_HALF,
+    TRAY_SLOT_PITCH,
     WORK_RADIUS,
+    Block,
+    BlockColor,
+    BlockState,
     MotionCollision,
+    Plate,
     ReleaseResult,
+    SimulatorError,
     SimWorld,
+    SpringOverCompressionError,
+    SuctionSpring,
+    TaskCard,
+    ToolHead,
+    Tray,
+    Workbench,
+    WorkRadiusExceededError,
+    default_world,
 )
 
 __all__ = [
     "BLOCK_EDGE",
     "BLOCK_FACE_BGR",
+    "BLOCK_SIDE_BGR",
     "CAMERA_HEIGHT",
     "CAMERA_HORIZONTAL_FOV_DEG",
     "CAMERA_WIDTH",
@@ -96,7 +89,6 @@ __all__ = [
     "PLATE_THICKNESS",
     "SLOT_COLORS",
     "SUCTION_MAX_COMPRESSION",
-    "SUCTION_MIN_SEAL_COMPRESSION",
     "SUCTION_REST_LENGTH",
     "SUCTION_TIP_DIAMETER",
     "SUCTION_TIP_RADIUS",
@@ -108,8 +100,6 @@ __all__ = [
     "BlockColor",
     "BlockState",
     "CameraView",
-    "EmptyGripperError",
-    "GripperBusyError",
     "PinholeRenderer",
     "Plate",
     "ReleaseResult",

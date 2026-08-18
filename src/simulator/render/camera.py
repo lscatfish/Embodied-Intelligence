@@ -17,34 +17,17 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from robot_protocol.pose import quaternion_multiply, rotate_vector, rpy_to_quaternion
-from simulator.entities import ToolHead
+from robot_protocol.pose import quaternion_multiply, quaternion_to_rotation_matrix, rotate_vector, rpy_to_quaternion
+from simulator.world.entities import ToolHead
 
 # 分辨率（px）
 CAMERA_WIDTH = 1280
 CAMERA_HEIGHT = 960
 # 水平视场角（度）：fx = fy = (W/2) / tan(fov/2) ≈ 1108.5px
 CAMERA_HORIZONTAL_FOV_DEG = 60.0
-# 近裁剪面（米）：任一角点进入该距离内的面片整面剔除（吸起方块贴近镜头时防投影发散）
+# 近裁剪面（米）：面片角点进入该距离内时逐角裁剪多边形（Sutherland–Hodgman，
+# issue #499），只裁去过近部分防投影发散；整面过近才整面丢弃
 NEAR_PLANE_M = 0.01
-
-
-def quaternion_to_rotation_matrix(qw: float, qx: float, qy: float, qz: float) -> np.ndarray:
-    """单位四元数 (qw, qx, qy, qz) → 3×3 旋转矩阵（基系向量 = R @ 局部系向量）。
-
-    注：仓库已有的四元数旋转实现（calibration/placement._rotate_vector、
-    calibration/tool_tip._rotation_matrix）均为 calibration 模块私有符号；
-    simulator 定位为只依赖 robot_protocol.pose 的基底层，不跨模块 import 私有符号，
-    故在此写最小实现（标准公式，输入须为单位四元数——RobotPose 的协议真值）。
-    """
-    return np.array(
-        [
-            [1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy - qw * qz), 2.0 * (qx * qz + qw * qy)],
-            [2.0 * (qx * qy + qw * qz), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qw * qx)],
-            [2.0 * (qx * qz - qw * qy), 2.0 * (qy * qz + qw * qx), 1.0 - 2.0 * (qx * qx + qy * qy)],
-        ],
-        dtype=np.float64,
-    )
 
 
 @dataclass(frozen=True)

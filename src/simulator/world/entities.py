@@ -13,8 +13,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from robot_protocol.pose import RobotPose
-from simulator.mount import CAMERA_DX_DEFAULT
-from simulator.spring import SuctionSpring
+from simulator.world.spring import SuctionSpring
 
 # 方块边长（米）：30mm 彩色方块
 BLOCK_EDGE = 0.03
@@ -28,6 +27,16 @@ TRAY_SLOT_HALF = 0.015
 PLATE_HALF_X = 0.1485
 PLATE_HALF_Y = 0.105
 PLATE_THICKNESS = 0.006
+
+# 任务卡几何（米）：卡局部系半宽与贴面高度（略高于台面赢深度平局）。
+# 原渲染层常量随实体下沉（与 PLATE_* 同一模式，ADR 0019 决策 9），renderer/世界层改读实体常量。
+CARD_HALF_X = 0.06
+CARD_HALF_Y = 0.045
+CARD_Z = 0.001
+
+# 相机 dx 内置默认（米）：ADR 0018 占位值待实测；归位实体层（issue #527）——
+# 数据模型不依赖配置加载器，mount 从此处取默认参与校验。
+CAMERA_DX_DEFAULT = 0.10
 
 
 class BlockColor(Enum):
@@ -169,8 +178,10 @@ class ToolHead:
       解算使用，吸附判定不看它。dx 默认 0.10m 为占位值，待真机实测替换。
     - spring：吸盘弹簧模型（接触/密封解算；安装下垂距离/倾角/静止长度在其中）。
     - holding：当前吸附的方块引用，未持有为 None。
-    - light_on：腕部光源状态（robot_server 的 LIGHT_ON/LIGHT_OFF 写这里，
+    - light_on：腕部光源状态（net/robot_server 的 LIGHT_ON/LIGHT_OFF 写这里，
       供快照/面板读取）。
+    - pump_on：泵开关状态（GRIP/RELEASE 写，issue #508）。吸取成功只由判定
+      （引擎接触 + 投影圆包含）决定，与开关时机无关。
     """
 
     flange: RobotPose = field(default_factory=RobotPose)
@@ -182,3 +193,48 @@ class ToolHead:
     spring: SuctionSpring = field(default_factory=SuctionSpring)
     holding: Block | None = None
     light_on: bool = False
+    pump_on: bool = False
+
+
+@dataclass(frozen=True)
+class LayoutBlock:
+    """布局存档中的方块条目（纯数据 DTO，issue #507）。
+
+    - color：方块颜色（六色恒六块，按颜色标识）；
+    - pose3d：基坐标系完整 3D 位姿（引擎权威口径，含真实 z 与翻倒四元数）——
+      翻倒姿态忠实保留，不得经 upright 重镜像。
+    """
+
+    color: BlockColor
+    pose3d: RobotPose
+
+
+@dataclass(frozen=True)
+class LayoutCard:
+    """布局存档中的任务卡条目（纯数据 DTO，issue #507）。
+
+    - slot_index：卡位 1/2；
+    - x/y/yaw：工作台局部系位姿（米/弧度，逆时针为正）；
+    - image：卡片图片字节，无图为 None（载入时写入卡片即无图）。
+    """
+
+    slot_index: int
+    x: float
+    y: float
+    yaw: float
+    image: bytes | None = None
+
+
+@dataclass(frozen=True)
+class LayoutData:
+    """一份布局存档的完整快照（纯数据 DTO，issue #507；由 store/layout_store 产出、SimWorld 消费）。
+
+    坐标口径：workbench 的 x/y/yaw 在**基坐标系**（工作台是唯一挂基系的实体）；
+    tray 与 cards 的 x/y/yaw 在**工作台局部系**；blocks 的 pose3d 在**基坐标系**
+    （引擎权威 3D 位姿）。不存会话态：法兰位姿、持有状态、光源、场景锁、locked。
+    """
+
+    workbench: tuple[float, float, float]  # x, y, yaw（基坐标系）
+    tray: tuple[float, float, float]  # x, y, yaw（工作台局部系）
+    blocks: tuple[LayoutBlock, ...]
+    cards: tuple[LayoutCard, ...]

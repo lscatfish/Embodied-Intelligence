@@ -62,8 +62,8 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | 模块 | 一句话定位 | 文档 |
 | ------ | ------ | ------ |
 | `src/embodied_agent/` 顶层文件 | cli/config/health/net 等公共骨架 | [AGENTS.md](src/embodied_agent/AGENTS.md) |
-| `src/robot_protocol/` | 中立协议底座包：Agent 与 Simulator 共同依赖的线路协议原语（`RobotPose`、四元数/RPY 姿态数学、`SpeedGear` 五挡速度表），纯值/纯数学/常量、无 I/O（ADR 0017） | — |
-| `src/simulator/` | 仿真世界模型与坐标骨架 | [AGENTS.md](src/simulator/AGENTS.md) |
+| `src/robot_protocol/` | 中立协议底座包：Agent 与 Simulator 共同依赖的线路协议原语（`RobotPose`、四元数/RPY/旋转矩阵姿态数学、`SpeedGear` 五挡速度表），纯值/纯数学/常量、无 I/O（ADR 0017） | — |
+| `src/simulator/` | 仿真世界模型与坐标骨架（顶层按领域子包组织：config/world/render/motion/net/store，sim 分支；详见其 AGENTS.md） | [AGENTS.md](src/simulator/AGENTS.md) |
 | `agent/` | 薄状态机编排 + 任务对象（事件 → judge_intent → 任务对象 → 可取消 Task） | [agent/AGENTS.md](src/embodied_agent/agent/AGENTS.md) |
 | `robot/` | 机械臂 async TCP 客户端与抓放服务、位姿合成 | [robot/AGENTS.md](src/embodied_agent/robot/AGENTS.md) |
 | `vision/` | VM/OpenCV 双后端检测服务（基坐标绝对坐标输出） | [vision/AGENTS.md](src/embodied_agent/vision/AGENTS.md) |
@@ -124,7 +124,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案，详见其 README） | 不参与主线构建/引用/CI，仅主线无法运行时考虑 |
 | `runtime_config/` | 统一现场配置包：清单、点位、运动动作分配、颜色档案、Homography 层、放置校正样本与证据 | 运行时生成；启动时完整校验，仅在目录完全不存在时一次性生成 |
 | `simulator.yaml` | 仿真器工具头安装参数（相机偏移/倾角、吸盘下垂/倾角/静止长度，ADR 0018） | 仅仿真器消费，与真机 `.env` 零关系；缺失时取内置默认 |
-| `data/` | 运行时业务数据：证据（evidence）、图池（image_pool）、拍照图片（images/real）、日志（logs） | 已 gitignore，运行时生成 |
+| `data/` | 运行时业务数据：证据（evidence）、图池（image_pool）、拍照图片（images/real）、日志（logs） | 已 gitignore，运行时生成；仿真布局存档（sim_layouts/，issue #507） |
 | `deploy/` | 部署到 EAI_BOX 的 Linux 包：`linux/bridge_dist/`（自包含音频桥接，PC 端推理）+ `linux/speech_dist/`（盒子端推理语音服务，模型部署到盒子 ~/MyProj/speech_models）+ `remote_deploy.py`（一键 SSH 部署，`--package` 选目标） | 改 `speech/` 相关源码必须同步对应部署包 |
 | `docs/` | 文档：`design/` 设计文档、`devlog/` 开发日志（按月份子目录归档）、`agents/` agent 指南、`adr/` 架构决策记录、协议/环境/调试指南 | — |
 | `hardware_refs/` | 参考资料：`aubo_dev/` 已 gitignore 且禁止参考/修改 | 纪律见"重要约束" |

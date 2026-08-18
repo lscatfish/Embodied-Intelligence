@@ -21,8 +21,10 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import {
   canDrag,
+  clampDragPreview,
   computeGrabOffset,
   createDragSession,
+  dragHalfSize,
   dragMove,
   dragPreviewCenter,
   flattenMountResponse,
@@ -31,7 +33,10 @@ import {
   JOG_AXES,
   MOUNT_GROUPS,
   mountRequest,
+  rotateYawRequest,
+  selectionActions,
   shouldApplyPoll,
+  shouldRunSuctionPump,
   submitLocal,
 } from "./panel_logic.js";
 
@@ -51,6 +56,8 @@ const TRAY_BOARD_COLOR = 0x786e64;
 const FLANGE_COLOR = 0xcccccc;
 const SUCTION_COLOR = 0x333333;
 const CAMERA_BOX_COLOR = 0x2266aa;
+const BLOCK_SIDE_COLOR = 0x646464; // 服务端 BLOCK_SIDE_BGR=(100,100,100) 转 hex：彩色面以外五面
+const CLICK_SLOP_PX = 5; // 点选阈值：pointerdown→up 位移 ≤ 该值视为点选而非拖拽（issue #503）
 
 // 轮询节奏：视图 10Hz，相机图 ~2Hz（V1 轮询即可，理由见 app.py 模块 docstring）
 const VIEW_INTERVAL_MS = 100;
@@ -148,10 +155,13 @@ function buildScene(geometry) {
 
   blockMeshes = {};
   for (const [color, rgb] of Object.entries(COLOR_RGB)) {
-    const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(block_edge, block_edge, block_edge),
-      new THREE.MeshLambertMaterial({ color: rgb })
-    );
+    // 按面着色（issue #503）：BoxGeometry 材质数组顺序 +x,-x,+y,-y,+z,-z——局部 +Z 面
+    // （index 4）用方块颜色（彩色面绑定物理面，服务端软渲染器 BLOCK_FACE_BGR 同语义），
+    // 其余五面中灰（BLOCK_SIDE_BGR）。材质在局部系、网格四元数来自视图 pose3d 真值，
+    // 方块翻转后彩色面自然随体转向。
+    const blockMaterials = Array.from({ length: 6 }, () => new THREE.MeshLambertMaterial({ color: BLOCK_SIDE_COLOR }));
+    blockMaterials[4] = new THREE.MeshLambertMaterial({ color: rgb });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(block_edge, block_edge, block_edge), blockMaterials);
     mesh.userData.drag = { kind: "block", color };
     baseGroup.add(mesh);
     blockMeshes[color] = mesh;
@@ -245,6 +255,80 @@ const cameraBox = new THREE.Mesh(
 toolheadGroup.add(cameraBox);
 baseGroup.add(toolheadGroup);
 
+// ---------- 吸盘工作音（issue #503/#508）：WebAudio 程序合成真空泵抽气声 ----------
+// 零素材文件：白噪声 → 带通滤波（泵腔气流"嘶"声）→ 低频振荡调制增益（"噜噜"抽气
+// 节奏），听感像小型真空泵连续运转；音量克制（主增益 0.05）。以面板视图 pump_on 为
+// 唯一真源（panel_logic.shouldRunSuctionPump 纯判定）：TCP 协议侧抓放经视图轮询
+// 同样触发/停止声音。
+const PumpAudio = {
+  ctx: null,
+  nodes: null, // { source, pulse, lfo }：运行中的音源节点；null = 未开播
+  ensure() {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return false;
+      this.ctx = new AC();
+    }
+    if (this.ctx.state === "suspended") this.ctx.resume();
+    return this.ctx.state === "running";
+  },
+  start() {
+    if (this.nodes || !this.ensure()) return;
+    const ctx = this.ctx;
+    const master = ctx.createGain();
+    master.gain.value = 0.05; // 音量克制
+    master.connect(ctx.destination);
+    // 抽气噪声：白噪声 → 带通滤波
+    const bufferSize = Math.floor(ctx.sampleRate * 2);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i += 1) data[i] = Math.random() * 2 - 1;
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.value = 700;
+    filter.Q.value = 0.8;
+    source.connect(filter);
+    filter.connect(master);
+    // 泵体低频脉动：55Hz 正弦 + 12Hz 振荡经深度增益调制幅度（"噜噜"节奏，幅度恒 ≥ 0）
+    const pulse = ctx.createOscillator();
+    pulse.type = "sine";
+    pulse.frequency.value = 55;
+    const pulseGain = ctx.createGain();
+    pulseGain.gain.value = 0.5;
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 12;
+    const lfoDepth = ctx.createGain();
+    lfoDepth.gain.value = 0.5;
+    lfo.connect(lfoDepth);
+    lfoDepth.connect(pulseGain.gain);
+    pulse.connect(pulseGain);
+    pulseGain.connect(master);
+    source.start();
+    pulse.start();
+    lfo.start();
+    this.nodes = { source, pulse, lfo };
+  },
+  stop() {
+    if (!this.nodes) return;
+    this.nodes.source.stop();
+    this.nodes.pulse.stop();
+    this.nodes.lfo.stop();
+    this.nodes = null;
+  },
+};
+
+// pump_on → 播停接线（判定纯逻辑在 panel_logic.shouldRunSuctionPump，本函数只调启停）
+function applyPumpSound(view) {
+  if (shouldRunSuctionPump(view?.toolhead?.pump_on)) PumpAudio.start();
+  else PumpAudio.stop();
+}
+
+// 自动播放策略：AudioContext 需用户手势激活——首次任意 pointerdown 时 resume（一次性）
+window.addEventListener("pointerdown", () => PumpAudio.ensure(), { once: true });
+
 // ---------- 视图 → 场景（纯渲染：直接消费视图 pose3d / 基系坐标） ----------
 
 let latestView = null;
@@ -325,6 +409,7 @@ function applyView(view) {
     `法兰 x=${flange.x.toFixed(3)} y=${flange.y.toFixed(3)} z=${flange.z.toFixed(3)}\n` +
     `RPY = ${rx}° / ${ry}° / ${rz}°\n` +
     `吸盘持有: ${view.toolhead.holding ?? "无"}\n` +
+    `泵: ${view.toolhead.pump_on ? "开" : "关"}\n` +
     `灯光: ${view.toolhead.light_on ? "开" : "关"}\n` +
     `工作台: (${wb.x.toFixed(3)}, ${wb.y.toFixed(3)}) yaw=${((wb.yaw * 180) / Math.PI).toFixed(1)}° ` +
     `${wb.locked ? "已锁定" : "已解锁"}\n` +
@@ -337,6 +422,13 @@ function applyView(view) {
   const sceneLockToggle = document.getElementById("sceneLockToggle");
   if (document.activeElement !== sceneLockToggle) sceneLockToggle.checked = !!view.scene_locked;
   container.classList.toggle("scene-locked", !!view.scene_locked);
+
+  // 吸盘工作音播停（issue #508）：以视图 pump_on 泵态为唯一真源（TCP 开关同样触发）
+  applyPumpSound(view);
+  // 吸取按钮随泵态变色（issue #508）：开=绿（.pump-on）、关=默认蓝
+  document.getElementById("gripBtn").classList.toggle("pump-on", !!view.toolhead.pump_on);
+  // 场景锁变化会改变选中操作按钮可用性（selectionActions，纯逻辑）
+  updateSelectionPanel();
 }
 
 // ---------- 裁判模式：拖拽 ----------
@@ -391,6 +483,7 @@ function dragPointToBase(event) {
 
 glRenderer.domElement.addEventListener("pointerdown", (event) => {
   if (event.button !== 0) return;
+  pointerDownPos = { x: event.clientX, y: event.clientY }; // 点选判定（issue #503）
   const picked = pickDraggable(event);
   if (!picked) return;
   const base = dragPointToBase(event);
@@ -445,7 +538,15 @@ glRenderer.domElement.addEventListener("pointermove", (event) => {
   // z 全程保持按下值（#443 回归：不得把 z 置 0）；正式写世界在 pointerup。工作台
   // 刚体平移时托盘/方块/任务卡按按下时记录的相对偏移直接摆绝对位置（不累计增量，
   // 避免漂移，issue #441）
-  const center = dragMove(dragging, base.bx, base.by);
+  // 拖拽钳制前端镜像（issue #503）：预览中心钳到隐形围栏内（工作台局部系轴对齐
+  // 钳制，clampDragPreview 纯逻辑）；服务端为权威、这里做即时镜像消除"拖出去了又
+  // 弹回来"的跳变；工作台自身不钳制（dragHalfSize 返回 null）
+  const center = clampDragPreview(
+    latestView.workbench,
+    dragMove(dragging, base.bx, base.by),
+    dragHalfSize(dragging.kind, latestView.geometry),
+    latestView.geometry.table_half_extent
+  );
   if (dragging.kind === "workbench") {
     const rel = dragging.rel;
     tableMesh.position.set(center.x, center.y, 0);
@@ -487,8 +588,30 @@ async function postView(url, body) {
 }
 
 glRenderer.domElement.addEventListener("pointerup", async (event) => {
-  if (!dragging) return;
+  // 只处理左键：右键/中键平移视角结束的 pointerup 不得进入点选判定（pointerdown 已
+  // 只记左键，这里同样过滤，否则 pointerDownPos===null 且 moved=false 会误点选/取消
+  // 选中指针下的对象，issue #503 评审打回修复）
+  if (event.button !== 0) return;
+  const wasDragging = !!dragging;
   const target = dragging;
+  // 点选判定（issue #503）：pointerdown→up 位移 ≤ CLICK_SLOP_PX 视为点选而非拖拽
+  const moved = pointerDownPos
+    ? Math.hypot(event.clientX - pointerDownPos.x, event.clientY - pointerDownPos.y) > CLICK_SLOP_PX
+    : false;
+  pointerDownPos = null;
+  if (!moved) {
+    // 点选：若按下在可拖对象上已建拖拽会话则取消并解冻；随后 raycast 点选对象
+    if (wasDragging) {
+      dragging = null;
+      controls.enabled = true;
+      viewEpoch += 1;
+      viewFrozen = false;
+      await pollView({ force: true });
+    }
+    selectObjectAt(event);
+    return;
+  }
+  if (!wasDragging) return; // 有位移但无拖拽会话 = 视角操作，交给 OrbitControls
   dragging = null;
   controls.enabled = true;
   viewEpoch += 1; // 作废拖拽期间发出的在途轮询，防止旧视图在解冻后覆盖新状态
@@ -501,8 +624,14 @@ glRenderer.domElement.addEventListener("pointerup", async (event) => {
   }
   const wb = latestView.workbench;
   // 落点与预览一致：对象中心（基系）= 松手点 + 按下时的抓取偏移（#441，
-  // 纯逻辑 dragPreviewCenter）
-  const center = dragPreviewCenter(base.bx, base.by, target.offset);
+  // 纯逻辑 dragPreviewCenter）；松手前同样钳到围栏内（与拖拽过程同语义，避免
+  // 拖出围栏外松手时的跳变，issue #503）
+  const center = clampDragPreview(
+    wb,
+    dragPreviewCenter(base.bx, base.by, target.offset),
+    dragHalfSize(target.kind, latestView.geometry),
+    latestView.geometry.table_half_extent
+  );
   try {
     if (target.kind === "workbench") {
       await postView("/api/workbench/move", { x: center.x, y: center.y, yaw: wb.yaw });
@@ -537,6 +666,78 @@ glRenderer.domElement.addEventListener("pointercancel", () => {
   pollView();
 });
 
+// ---------- 点选对象（issue #503）：单击选中方块/托盘/任务卡 + 扶正/yaw 操作 ----------
+
+let selected = null; // { kind, color?, slot? }：当前点选对象（block/tray/card），null = 未选中
+let pointerDownPos = null; // 点选判定：记录 pointerdown 位置，位移 ≤ 阈值视为点选
+
+function pickSelectable(event) {
+  // 点选 raycast：只选方块/托盘/任务卡（工作台不可点选）；不设 canDrag 约束——
+  // 场景锁定时仍可点选，操作按钮按 selectionActions 禁用
+  const rect = glRenderer.domElement.getBoundingClientRect();
+  pointerNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+  pointerNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointerNdc, camera);
+  const candidates = [trayBoard, ...Object.values(blockMeshes), ...Object.values(cardMeshes).map((e) => e.mesh)];
+  const hits = raycaster.intersectObjects(candidates, false);
+  for (const hit of hits) {
+    const drag = hit.object.userData.drag ?? hit.object.parent?.userData.drag;
+    if (!drag) continue;
+    return { ...drag };
+  }
+  return null;
+}
+
+function selectObjectAt(event) {
+  selected = pickSelectable(event);
+  renderSelection();
+}
+
+function meshForSelection(sel) {
+  if (!sel) return null;
+  if (sel.kind === "block") return blockMeshes[sel.color];
+  if (sel.kind === "tray") return trayBoard;
+  if (sel.kind === "card") return cardMeshes[sel.slot].mesh;
+  return null;
+}
+
+function selectedName(sel) {
+  if (!sel) return "未选中";
+  if (sel.kind === "block") return `方块 ${sel.color}`;
+  if (sel.kind === "tray") return "托盘板";
+  if (sel.kind === "card") return `任务卡 ${sel.slot}`;
+  return "未选中";
+}
+
+// 3D 高亮：Lambert 材质（方块/托盘）用 emissive；MeshBasicMaterial（任务卡）提亮 tint
+const HIGHLIGHT_COLOR = 0xffaa00;
+function setHighlight(mesh, on) {
+  if (!mesh) return;
+  const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  for (const m of materials) {
+    if (m.isMeshLambertMaterial) m.emissive.set(on ? HIGHLIGHT_COLOR : 0x000000);
+    else if (m.isMeshBasicMaterial) m.color.set(on ? HIGHLIGHT_COLOR : 0xffffff);
+  }
+}
+
+// 侧栏选中面板：对象名 + 按钮可用性矩阵（selectionActions 纯逻辑，node 单测覆盖）
+function updateSelectionPanel() {
+  document.getElementById("selectionName").textContent = selectedName(selected);
+  const actions = selectionActions(selected, { sceneLocked: !!latestView?.scene_locked });
+  document.getElementById("rightBlockBtn").disabled = !actions.rightBlock;
+  document.getElementById("rightAllBlocksBtn").disabled = !actions.rightAllBlocks;
+  for (const btn of document.querySelectorAll(".yaw-btn")) btn.disabled = !actions.rotateYaw;
+}
+
+// 选中态渲染：清全部高亮 → 高亮当前选中 → 更新面板（点选/场景锁变化时调用）
+function renderSelection() {
+  for (const mesh of Object.values(blockMeshes)) setHighlight(mesh, false);
+  setHighlight(trayBoard, false);
+  for (const entry of Object.values(cardMeshes)) setHighlight(entry.mesh, false);
+  setHighlight(meshForSelection(selected), true);
+  updateSelectionPanel();
+}
+
 // ---------- 裁判模式：按钮与表单 ----------
 
 document.getElementById("lockToggle").addEventListener("change", async (event) => {
@@ -546,6 +747,49 @@ document.getElementById("lockToggle").addEventListener("change", async (event) =
 // 场景锁定键（issue #457）：会话态场景锁 = 拖拽总闸（机械臂控制不受限）
 document.getElementById("sceneLockToggle").addEventListener("change", async (event) => {
   await postView("/api/scene/lock", { locked: event.target.checked });
+});
+
+// ---------- 吸盘按钮 + 姿态人工干预（issue #503/#508） ----------
+// 返回体为 {ok, reason?, ...} 结构化载荷（非视图载荷）：成功 → 拉最新视图（状态栏
+// 吸盘持有文本 / 泵工作音与按钮变色由视图 pump_on 泵态驱动）；失败 → 面板提示原因。
+// 吸盘按钮是机械臂操作，不受场景锁约束（锁场景不锁臂，与后端语义一致）；扶正/yaw
+// 与拖拽同受场景锁约束（按钮禁用由 selectionActions 管，服务端另有 ok:false 兜底）。
+
+function panelMsg(text) {
+  document.getElementById("panelMsg").textContent = text ?? "";
+}
+
+async function postPanelAction(url, body = {}) {
+  try {
+    const resp = await postJson(url, body);
+    if (!resp.ok) {
+      // 服务端业务拒绝返回 ok:false + reason。issue #508 后 grip/release 是泵开关
+      // （全幂等恒 ok），本分支只对 right_*/rotate_yaw 的持有中/场景锁定/未知目标
+      // 等拒绝生效；reason 原样展示
+      panelMsg(resp.reason ?? "操作未成功");
+      return;
+    }
+    panelMsg("");
+    await pollView();
+  } catch (error) {
+    panelMsg(error.message);
+  }
+}
+
+document.getElementById("gripBtn").addEventListener("click", () => postPanelAction("/api/panel/grip"));
+document.getElementById("releaseBtn").addEventListener("click", () => postPanelAction("/api/panel/release"));
+
+document.getElementById("rightBlockBtn").addEventListener("click", () => {
+  if (!selected || selected.kind !== "block") return;
+  postPanelAction("/api/panel/right_block", { color: selected.color });
+});
+document.getElementById("rightAllBlocksBtn").addEventListener("click", () => postPanelAction("/api/panel/right_all_blocks"));
+
+document.querySelectorAll(".yaw-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    if (!selected) return;
+    postPanelAction("/api/panel/rotate_yaw", rotateYawRequest(selected, Number(btn.dataset.delta)));
+  });
 });
 
 // ---------- 机械臂控制（issue #457） ----------
@@ -752,6 +996,83 @@ for (const slot of [1, 2]) {
   });
 }
 
+// ---------- 布局存档（issue #507） ----------
+// 保存/载入/删除三操作 + 列表（last 指针指向的存档标注「当前」）。本区无专用状态条，
+// 失败只 console.error（与 randomize/reset 按钮一致的安静风格）；操作后统一刷新列表
+// （同名覆盖/删除后下拉选中项可能失效，刷新列表让前端自洽）。
+
+async function fetchLayouts() {
+  try {
+    const data = await fetch("/api/layouts").then((r) => r.json());
+    const select = document.getElementById("layoutSelect");
+    select.innerHTML = "";
+    for (const name of data.names ?? []) {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name === data.last ? `${name}（当前）` : name;
+      select.appendChild(option);
+    }
+  } catch (error) {
+    console.error("布局列表获取失败", error);
+  }
+}
+
+async function saveLayout() {
+  const name = document.getElementById("layoutNameInput").value.trim();
+  if (!name) {
+    console.error("布局名为空，未发送保存");
+    return;
+  }
+  try {
+    const resp = await postJson("/api/layouts/save", { name });
+    if (resp.ok) {
+      document.getElementById("layoutNameInput").value = "";
+    } else {
+      console.error(`布局保存失败: ${resp.reason}`);
+    }
+  } catch (error) {
+    console.error(error.message);
+  } finally {
+    await fetchLayouts();
+  }
+}
+
+async function loadLayout() {
+  const name = document.getElementById("layoutSelect").value;
+  if (!name) return;
+  try {
+    const resp = await postJson("/api/layouts/load", { name });
+    if (!resp.ok) {
+      console.error(`布局载入失败: ${resp.reason}`);
+    } else {
+      // 载入 = 场景级重摆：强制拉最新视图 + 卡片贴图随布局刷新（与 resetBtn 同款）
+      await pollView({ force: true });
+      refreshCardTexture(1);
+      refreshCardTexture(2);
+    }
+  } catch (error) {
+    console.error(error.message);
+  } finally {
+    await fetchLayouts();
+  }
+}
+
+async function deleteLayout() {
+  const name = document.getElementById("layoutSelect").value;
+  if (!name) return;
+  try {
+    await postJson("/api/layouts/delete", { name });
+  } catch (error) {
+    console.error(error.message);
+  } finally {
+    await fetchLayouts();
+  }
+}
+
+document.getElementById("layoutSaveBtn").addEventListener("click", saveLayout);
+document.getElementById("layoutLoadBtn").addEventListener("click", loadLayout);
+document.getElementById("layoutDeleteBtn").addEventListener("click", deleteLayout);
+
 // ---------- 轮询 ----------
 
 async function pollView({ force = false } = {}) {
@@ -783,6 +1104,7 @@ async function initPanel() {
   }
   buildMountPanel();
   fetchMount().catch((error) => console.error("工具头安装参数回读失败", error));
+  fetchLayouts(); // 布局存档列表（issue #507）：随首帧初始化
   setInterval(pollView, VIEW_INTERVAL_MS);
   setInterval(refreshCameraFrame, FRAME_INTERVAL_MS);
   refreshCardTexture(1);

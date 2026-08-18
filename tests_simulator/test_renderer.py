@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from embodied_agent.vision.opencv.detector import DEFAULT_THRESHOLDS
+from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from simulator import (
     BLOCK_EDGE,
     BLOCK_FACE_BGR,
@@ -25,6 +26,8 @@ from simulator import (
     capture_filename,
     default_world,
 )
+from simulator.render.renderer import BLOCK_SIDE_BGR, TABLE_BGR, _clip_to_near_plane
+from simulator.world.layout import FLANGE_HOME_Z, WORKBENCH_DEFAULT_X, WORKBENCH_DEFAULT_Y
 
 # 手算焦距：fx = (W/2) / tan(fov/2)
 EXPECTED_FX = (CAMERA_WIDTH / 2.0) / math.tan(math.radians(60.0) / 2.0)
@@ -173,6 +176,62 @@ def test_block_in_slot_renders_on_plate_surface() -> None:
     assert abs(b - expected[0]) <= 10 and abs(g - expected[1]) <= 10 and abs(r - expected[2]) <= 10
 
 
+# ---------- 彩色面（issue #503：颜色绑定方块局部 +Z 物理面） ----------
+
+
+def _block_top_pixel(world, block) -> tuple[int, int]:
+    """方块顶面中心（基系 z = 块心 z + 半边长）投影像素。"""
+    camera = VirtualCamera()
+    view = camera.view_from_toolhead(world.toolhead)
+    pose = world.block_pose(block)
+    uv = camera.project(view, (pose.x, pose.y, pose.z + block.edge / 2.0))
+    assert uv is not None
+    return round(uv[0]), round(uv[1])
+
+
+def test_upright_block_top_face_is_colored() -> None:
+    """直立方块：朝上的面 = 局部 +Z 物理面 = 彩色（原世界朝上面语义的特例）。"""
+    world = default_world(seed=1)
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    u, v = _block_top_pixel(world, block)
+    image = PinholeRenderer(seed=3).render(world)
+    b, g, r = (int(c) for c in image[v, u])
+    expected = BLOCK_FACE_BGR[BlockColor.RED]
+    assert abs(b - expected[0]) <= 10 and abs(g - expected[1]) <= 10 and abs(r - expected[2]) <= 10
+
+
+def test_flipped_block_top_face_is_gray() -> None:
+    """绕 X 转 180°（彩色面朝下）：朝上的面 = 局部 −Z = 中灰，不再是彩色。
+
+    颜色绑定物理面：方块被碰翻后彩色面随体转向、朝上的面呈灰——视觉检测不到
+    翻倒方块（"翻了 = 失误"在仿真里成立）。
+    """
+    world = default_world(seed=1)
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    pose = world.block_pose(block)
+    q = rpy_to_quaternion(math.pi, 0.0, 0.0)
+    world.physics.set_pose(
+        world.block_body(block),
+        RobotPose(x=pose.x, y=pose.y, z=pose.z, qw=q[0], qx=q[1], qy=q[2], qz=q[3]),
+    )
+    u, v = _block_top_pixel(world, block)
+    image = PinholeRenderer(seed=3).render(world)
+    b, g, r = (int(c) for c in image[v, u])
+    assert abs(b - BLOCK_SIDE_BGR[0]) <= 10 and abs(g - BLOCK_SIDE_BGR[1]) <= 10 and abs(r - BLOCK_SIDE_BGR[2]) <= 10
+    colored = BLOCK_FACE_BGR[BlockColor.RED]
+    assert not (abs(b - colored[0]) <= 10 and abs(g - colored[1]) <= 10 and abs(r - colored[2]) <= 10), (
+        "翻倒方块朝上面仍为彩色"
+    )
+
+
+def test_block_side_gray_not_in_any_color_range() -> None:
+    """方块侧面色（中灰）：S=0，任何色域都不检出（防 HSV 误检，与台面灰同约束）。"""
+    h, s, _v = _bgr_to_hsv(BLOCK_SIDE_BGR)
+    assert s == 0
+    for ranges in DEFAULT_THRESHOLDS.values():
+        assert not any(r["H"][0] <= h <= r["H"][1] and r["S"][0] <= s and r["V"][0] <= _v for r in ranges)
+
+
 def test_table_gray_not_in_any_color_range() -> None:
     """台面灰 S=0：任何色域都不检出（防 HSV 误检）。"""
     h, s, _v = _bgr_to_hsv((128, 128, 128))
@@ -247,6 +306,95 @@ def test_task_card_undecodable_bytes_raise() -> None:
     world.task_cards[0].image = b"\x00\x01\x02not-an-image"
     with pytest.raises(ValueError, match="无法解码"):
         PinholeRenderer(seed=5).render(world)
+
+
+# ---------- 偏转姿态遮挡关系（issue #494） ----------
+
+
+def _tilt_flange(world, pitch_deg: float) -> None:
+    """法兰从朝下姿态叠加 pitch（点动同口径 RPY Z-Y-X），保持在默认拍照位。"""
+    q = rpy_to_quaternion(math.pi, math.radians(pitch_deg), 0.0)
+    world.move_flange(
+        RobotPose(x=WORKBENCH_DEFAULT_X, y=WORKBENCH_DEFAULT_Y, z=FLANGE_HOME_Z, qw=q[0], qx=q[1], qy=q[2], qz=q[3])
+    )
+
+
+def _count_near_bgr(image: np.ndarray, bgr: tuple[int, int, int], tol: int = 8) -> int:
+    diff = np.abs(image.astype(np.int16) - np.array(bgr, dtype=np.int16)).max(axis=2)
+    return int((diff <= tol).sum())
+
+
+def test_tilted_flange_keeps_all_block_colors_visible() -> None:
+    """法兰偏转 20° 后台面上六色块必须全部可见（issue #494 回归）。
+
+    旧画家算法按面片平均深度排序：偏转后台面大面片深度范围与小面片交织，
+    台面/托盘板被错序后画，涂盖物理上在其前方的方块面片（未被任何剔除）。
+    逐像素深度缓冲修复后遮挡关系与姿态无关。
+    """
+    world = default_world(seed=42)
+    _tilt_flange(world, 20.0)
+    image = PinholeRenderer(seed=42).render(world)
+    for color, bgr in BLOCK_FACE_BGR.items():
+        assert _count_near_bgr(image, bgr) > 200, f"偏转姿态下 {color} 面片丢失"
+
+
+def test_tilted_flange_keeps_task_card_visible() -> None:
+    """法兰偏转 + 光轴倾角下任务卡不得被台面涂盖（issue #494 回归）。
+
+    复现位姿（相机 rx=5°、pitch=10°）下旧排序中卡片平均深度大于台面均值，
+    台面后画把 TASK 1 卡片整张涂盖；深度缓冲后贴图像素保留。
+    """
+    world = default_world(seed=42)
+    world.toolhead.camera_rx = math.radians(5.0)
+    world.task_cards[0].image = _blue_texture_png()
+    _tilt_flange(world, 10.0)
+    image = PinholeRenderer(seed=42).render(world)
+    blue_px = int(((image[..., 0] >= 200) & (image[..., 1] <= 60) & (image[..., 2] <= 60)).sum())
+    assert blue_px > 500, "偏转姿态下任务卡贴图被涂盖"
+
+
+# ---------- 近裁剪（issue #499） ----------
+
+
+def test_clip_to_near_plane_keeps_front_part() -> None:
+    """横跨近裁剪面的凸多边形逐角裁剪：只裁去过近部分，角点数与交点正确。"""
+    # 正方形四角：近端两角 z=0.005（过近），远端两角 z=0.03
+    corners = [(-1.0, 0.0, 0.005), (1.0, 0.0, 0.005), (1.0, 0.0, 0.03), (-1.0, 0.0, 0.03)]
+    attrs = [(0.0, 10.0), (24.0, 10.0), (24.0, 0.0), (0.0, 0.0)]
+    clipped, clipped_attrs = _clip_to_near_plane(corners, 0.01, attrs)
+    assert len(clipped) == 4  # 裁掉近端两角 → 新四边形（2 原角 + 2 交点）
+    assert all(z == pytest.approx(0.01) or z > 0.01 for _, _, z in clipped)
+    # 交点落在近端两角所在的竖直边上（x=±1），z 恰为近裁剪面
+    xs = sorted(x for x, _, z in clipped if z == pytest.approx(0.01))
+    assert xs == pytest.approx([-1.0, 1.0])
+    # 纹理坐标随角点同分割比插值（边两端 v 从 10 → 0，交点 v=8）
+    edge_points = sorted(a for a, (_, _, z) in zip(clipped_attrs, clipped, strict=True) if z == pytest.approx(0.01))
+    assert [v for pair in edge_points for v in pair] == pytest.approx([0.0, 8.0, 24.0, 8.0])
+
+
+def test_clip_to_near_plane_drops_fully_behind_face() -> None:
+    """整面位于近裁剪面之后 → 裁空（调用方据此丢弃）。"""
+    corners = [(0.0, 0.0, 0.001), (1.0, 0.0, 0.001), (1.0, 1.0, 0.002), (0.0, 1.0, 0.002)]
+    clipped, _ = _clip_to_near_plane(corners, 0.01)
+    assert clipped == []
+
+
+def test_large_tilt_keeps_table_visible() -> None:
+    """法兰大角度倾斜时工作台（台面）不得整面丢失（issue #499 回归）。
+
+    旧近裁剪「任一角点过近整面剔除」：台面 ±0.6m 大四边形在 45°+ 倾斜时近端
+    角点落到近裁剪面之后（相机系 z 转负），整张台面被抹掉；逐角裁剪后视野内
+    部分保留。（90° 平视时台面凹陷角 ≈34.7° 超出垂直半视场 ≈23.4°，物理上
+    不可见，不在断言范围。）
+    """
+    world = default_world(seed=42)
+    renderer = PinholeRenderer(seed=42)
+    _tilt_flange(world, 45.0)
+    image = renderer.render(world)
+    assert _count_near_bgr(image, TABLE_BGR, tol=6) > 100_000, "45° 倾斜下台面整面丢失"
+    _tilt_flange(world, 60.0)
+    image = renderer.render(world)
+    assert _count_near_bgr(image, TABLE_BGR, tol=6) > 50_000, "60° 倾斜下台面整面丢失"
 
 
 # ---------- 空场景 ----------

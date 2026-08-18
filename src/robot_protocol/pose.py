@@ -174,3 +174,20 @@ def rotate_vector(
     )
     result = matrix @ np.asarray(vector, dtype=np.float64)
     return tuple(float(value) for value in result)
+
+
+def quaternion_to_rotation_matrix(qw: float, qx: float, qy: float, qz: float) -> np.ndarray:
+    """单位四元数 (qw, qx, qy, qz) → 3×3 旋转矩阵（基系向量 = R @ 局部系向量）。
+
+    姿态数学原语（ADR 0017 中立底座）：simulator 世界层/渲染层与后续消费方共用的
+    公共实现；输入须为单位四元数——RobotPose 的协议真值（非单位输入先 normalize_quaternion）。
+    calibration 模块私有的 _rotation_matrix 副本暂不合并（agent 侧代码，后续统一）。
+    """
+    return np.array(
+        [
+            [1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy - qw * qz), 2.0 * (qx * qz + qw * qy)],
+            [2.0 * (qx * qy + qw * qz), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qw * qx)],
+            [2.0 * (qx * qz - qw * qy), 2.0 * (qy * qz + qw * qx), 1.0 - 2.0 * (qx * qx + qy * qy)],
+        ],
+        dtype=np.float64,
+    )
