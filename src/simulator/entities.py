@@ -185,3 +185,47 @@ class ToolHead:
     holding: Block | None = None
     light_on: bool = False
     pump_on: bool = False
+
+
+@dataclass(frozen=True)
+class LayoutBlock:
+    """布局存档中的方块条目（纯数据 DTO，issue #507）。
+
+    - color：方块颜色（六色恒六块，按颜色标识）；
+    - pose3d：基坐标系完整 3D 位姿（引擎权威口径，含真实 z 与翻倒四元数）——
+      翻倒姿态忠实保留，不得经 upright 重镜像。
+    """
+
+    color: BlockColor
+    pose3d: RobotPose
+
+
+@dataclass(frozen=True)
+class LayoutCard:
+    """布局存档中的任务卡条目（纯数据 DTO，issue #507）。
+
+    - slot_index：卡位 1/2；
+    - x/y/yaw：工作台局部系位姿（米/弧度，逆时针为正）；
+    - image：卡片图片字节，无图为 None（载入时写入卡片即无图）。
+    """
+
+    slot_index: int
+    x: float
+    y: float
+    yaw: float
+    image: bytes | None = None
+
+
+@dataclass(frozen=True)
+class LayoutData:
+    """一份布局存档的完整快照（纯数据 DTO，issue #507；由 layout_store 产出、SimWorld 消费）。
+
+    坐标口径：workbench 的 x/y/yaw 在**基坐标系**（工作台是唯一挂基系的实体）；
+    tray 与 cards 的 x/y/yaw 在**工作台局部系**；blocks 的 pose3d 在**基坐标系**
+    （引擎权威 3D 位姿）。不存会话态：法兰位姿、持有状态、光源、场景锁、locked。
+    """
+
+    workbench: tuple[float, float, float]  # x, y, yaw（基坐标系）
+    tray: tuple[float, float, float]  # x, y, yaw（工作台局部系）
+    blocks: tuple[LayoutBlock, ...]
+    cards: tuple[LayoutCard, ...]

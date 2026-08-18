@@ -29,6 +29,7 @@
     button.pump-on:hover { background: #3fb950; }
     select { background: #1b1b1b; color: #ddd; border: 1px solid #444; padding: 3px 4px; }
     input[type="number"] { width: 70px; background: #1b1b1b; color: #ddd; border: 1px solid #444; padding: 4px; }
+    input[type="text"] { flex: 1; min-width: 0; background: #1b1b1b; color: #ddd; border: 1px solid #444; padding: 4px; }
     input[type="file"] { font-size: 11px; width: 200px; }
     label { font-size: 12px; }
     #hint { font-size: 11px; color: #888; }
@@ -171,6 +172,17 @@
         <label>任务卡 2</label>
         <input type="file" id="card2File" accept="image/*" />
       </div>
+      <h2>布局存档</h2>
+      <div class="row">
+        <input type="text" id="layoutNameInput" placeholder="布局名" />
+        <button id="layoutSaveBtn">保存</button>
+      </div>
+      <div class="row">
+        <select id="layoutSelect"></select>
+        <button id="layoutLoadBtn">载入</button>
+        <button id="layoutDeleteBtn">删除</button>
+      </div>
+      <p class="section-note">保存当前布局快照（含卡片图片）；同名覆盖；下次启动自动恢复最后保存/载入的布局。</p>
       <p id="hint">拖拽：直接拖方块/托盘/任务卡（工作台解锁后也可拖台面）。单击方块/托盘/任务卡：点选对象，可扶正/±yaw 步进旋转。拖视角：空白处左键旋转 / 右键平移 / 滚轮缩放。场景锁定后拖拽与扶正/旋转被禁用，吸盘与机械臂控制不受限。</p>
     </div>
   </div>
