@@ -1,8 +1,8 @@
-"""仿真 Web 面板 FastAPI 应用工厂（issue #407）。
+"""仿真 Web 面板 FastAPI 应用工厂（issue #407 / #457）。
 
-`create_panel_app(world, renderer)` 注入仿真世界与渲染器（引用注入，面板操作直接
-写世界状态，渲染器按当前法兰位姿出图——与仿真机械臂 TCP 服务（issue #405）
-共享同一个 SimWorld 实例时，面板所见即 TCP 指令所改）。
+`create_panel_app(world, renderer, executor=None)` 注入仿真世界与渲染器（引用注入，
+面板操作直接写世界状态，渲染器按当前法兰位姿出图——与仿真机械臂 TCP 服务
+（issue #405）共享同一个 SimWorld 实例时，面板所见即 TCP 指令所改）。
 
 通信方案（V1 从简）：**REST 轮询，不上 Socket.IO**。面板是低频人机界面——快照
 10Hz、腕部相机图 ~2Hz、裁判操作均为离散事件；轮询在浏览器端是 setInterval +
@@ -12,20 +12,28 @@ fetch，服务端是普通路由，无连接生命周期/断线重连语义要�
 
 裁判 REST 一览（全部操作写世界状态，操作后 GET /api/panel/view 立即可见）：
 
-- GET  /api/panel/view              sim 内部通道：引擎真值直喂前端（SimWorld.panel_view）
-- POST /api/blocks/{color}/move      {x, y, yaw} 工作台局部系；被吸住的方块拒动（409）
-- POST /api/tray/move                {x, y, yaw} 工作台局部系
-- POST /api/cards/{slot}/move        {x, y, yaw} 工作台局部系；slot ∈ {1, 2}
-- POST /api/workbench/move           {x, y, yaw} 基坐标系；locked 时拒绝（409）
+- GET  /api/panel/view              sim 内部通道：引擎真值直喂前端（SimWorld.panel_view
+                                    + app 层附加会话态场景锁 scene_locked）
+- POST /api/blocks/{color}/move      {x, y, yaw} 工作台局部系；被吸住的方块拒动（409）；
+                                    场景锁定时拒动（409）
+- POST /api/tray/move                {x, y, yaw} 工作台局部系；场景锁定时拒动（409）
+- POST /api/cards/{slot}/move        {x, y, yaw} 工作台局部系；slot ∈ {1, 2}；
+                                    场景锁定时拒动（409）
+- POST /api/workbench/move           {x, y, yaw} 基坐标系；场景锁或 workbench.locked 时拒绝（409）
 - POST /api/workbench/lock           {locked: bool}
+- POST /api/scene/lock               {locked: bool} 场景锁（会话态内存，重启回默认不锁）
+- GET  /api/scene/lock               场景锁状态 {"locked": bool}
+- POST /api/arm/jog                  {axis, dir, step, gear} 点动（机械臂控制，场景锁不受限）
+- POST /api/arm/goto                 {x, y, z, rx, ry, rz} 目标位姿直达（固定 FAST 挡）
 - POST /api/cards/{slot}/image       请求体即图片字节（image/*），存为 TaskCard.image
 - GET  /api/cards/{slot}/image       返回任务卡图片字节（无图 404，前端画占位卡）
 - POST /api/randomize                {seed?: int} 调 world.randomize_layout
 - POST /api/reset                    就地重置为默认布局（SimWorld.reset_to_default 走重物化），不替换世界对象
 
-**裁判 POST 返回体统一切为面板视图载荷（SimWorld.panel_view()）**：这些端点的唯一
-消费者就是本 Web 前端，属 sim 内部通道（ADR 0019 预留「内部信息走 sim 自有面板
-内部通道」）；对外 GET /api/snapshot 一字不改（协议红线），保留供测试与 curl 调试。
+**裁判 POST 返回体统一切为面板视图载荷（SimWorld.panel_view() + app 层附加场景锁）**：
+这些端点的唯一消费者就是本 Web 前端，属 sim 内部通道（ADR 0019 预留「内部信息走
+sim 自有面板内部通道」）；对外 GET /api/snapshot 一字不改（协议红线），保留供测试
+与 curl 调试。
 
 图片上传用裸字节体而非 multipart 表单：python-multipart 不在依赖里（本 ticket
 不加新依赖），裸字节对裁判场景够用，前端 fetch body=File 即可。
@@ -33,6 +41,8 @@ fetch，服务端是普通路由，无连接生命周期/断线重连语义要�
 
 from __future__ import annotations
 
+import math
+from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -40,8 +50,10 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from simulator.entities import BlockColor, BlockState, TaskCard
 from simulator.errors import SimulatorError
+from simulator.motion_executor import MOTION_PROFILES, MotionExecutor
 from simulator.renderer import SceneRenderer
 from simulator.world import SimWorld
 
@@ -55,6 +67,11 @@ STATIC_DIR = Path(__file__).parent / "static"
 # 任务卡图片媒体类型嗅探（上传字节原样存储，GET 时按魔数回正确的 Content-Type）
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _JPEG_MAGIC = b"\xff\xd8\xff"
+
+# 机械臂点动轴/挡位常量（issue #457，端点校验用；与 robot_server ROTATE_REL 同口径）
+JOG_TRANS_AXES = frozenset({"x", "y", "z"})
+JOG_ROT_AXES = frozenset({"rx", "ry", "rz"})
+GEAR_NAMES = frozenset(name for name, *_ in MOTION_PROFILES)
 
 
 class _MoveRequest(BaseModel):
@@ -75,6 +92,40 @@ class _RandomizeRequest(BaseModel):
     seed: int | None = Field(default=None)
 
 
+class _JogRequest(BaseModel):
+    """点动请求：axis + 方向 + 步长（平移 mm / 旋转 °）+ 速度挡位。"""
+
+    axis: str
+    dir: int
+    step: float = 0.5
+    gear: str = "MEDIUM"
+
+
+class _GotoRequest(BaseModel):
+    """目标位姿直达：x/y/z 米 + rx/ry/rz 度（Z-Y-X 序 RPY），固定 FAST 挡。"""
+
+    x: float
+    y: float
+    z: float
+    rx: float = 0.0
+    ry: float = 0.0
+    rz: float = 0.0
+
+
+@dataclass
+class _SceneLock:
+    """面板会话态场景锁（web 层内存，重启回默认不锁）。
+
+    锁定后拖拽类端点（blocks/tray/cards/workbench move）返 409；机械臂端点**不受限**
+    （锁场景不锁臂）。与 `world.workbench.locked` 两级叠加：场景锁 = 总闸，
+    workbench.locked 语义不变（默认 True 只锁工作台）。锁是 web 层会话态，**不放
+    world**——面板视图（SimWorld.panel_view）是 world 层方法，锁由 app 层附加到
+    视图载荷（见 `_view`）。
+    """
+
+    locked: bool = False
+
+
 def _sniff_image_media_type(data: bytes) -> str:
     if data.startswith(_PNG_MAGIC):
         return "image/png"
@@ -90,13 +141,34 @@ def _find_card(world: SimWorld, slot: int) -> TaskCard:
     raise HTTPException(status_code=404, detail=f"任务卡卡位不存在: {slot}")
 
 
-def create_panel_app(world: SimWorld, renderer: SceneRenderer) -> FastAPI:
+def create_panel_app(
+    world: SimWorld,
+    renderer: SceneRenderer,
+    executor: MotionExecutor | None = None,
+) -> FastAPI:
     """创建仿真 Web 面板 FastAPI 应用。
 
     world / renderer 均为引用注入：面板操作直接写 world；frame 端点调
     renderer.render_jpeg(world) 按当前法兰位姿出图。
+
+    executor（issue #457）为运动执行器引用注入：机械臂控制端点（点动/直达）调
+    `executor.move_to`，与 TCP 通道（robot_server）共用同一运动语义/串行锁；
+    缺省 None 时机械臂端点返 503（既有测试 `create_panel_app(world, renderer)`
+    零改动；runner 显式注入同一实例，见 runner.py）。
     """
     app = FastAPI(title="仿真 Web 面板", docs_url=None, redoc_url=None, openapi_url=None)
+    scene_lock = _SceneLock()
+
+    def _view() -> dict:
+        """面板视图载荷 + 会话态场景锁（app 层附加，world.panel_view() 保持纯 world 层）。
+
+        全部裁判/机械臂 POST 与 GET /api/panel/view 统一返回本函数结果——前端单轮询源
+        （10Hz）即可读到场景锁态，无需第二个轮询端点；锁是 web 层会话态，塞进 world
+        层方法会污染世界模型，故在 app 层附加 `scene_locked` 字段。
+        """
+        view = world.panel_view()
+        view["scene_locked"] = scene_lock.locked
+        return view
 
     @app.exception_handler(SimulatorError)
     async def _simulator_error_handler(_request: Request, exc: SimulatorError) -> JSONResponse:
@@ -112,13 +184,14 @@ def create_panel_app(world: SimWorld, renderer: SceneRenderer) -> FastAPI:
 
     @app.get("/api/panel/view")
     async def get_panel_view() -> dict:
-        """面板内部视图（SimWorld.panel_view() 原样透出）：引擎真值直喂前端。
+        """面板内部视图（SimWorld.panel_view() + app 层附加场景锁）：引擎真值直喂前端。
 
         sim 自有面板内部通道（ADR 0019 预留），与对外 GET /api/snapshot 并行——
         方块/托盘板基系 3D 位姿（含 z 与四元数姿态）、几何尺寸表供前端纯渲染；
-        对外 snapshot 字段一字不改。裁判 POST 返回体统一切为视图载荷。
+        对外 snapshot 字段一字不改。`scene_locked` 由 app 层附加（会话态场景锁，
+        issue #457），不放 world。裁判 POST 返回体统一切为视图载荷。
         """
-        return world.panel_view()
+        return _view()
 
     @app.get("/api/frame.jpeg")
     async def get_frame() -> Response:
@@ -129,6 +202,8 @@ def create_panel_app(world: SimWorld, renderer: SceneRenderer) -> FastAPI:
 
     @app.post("/api/blocks/{color}/move")
     async def move_block(color: str, body: _MoveRequest) -> dict:
+        if scene_lock.locked:
+            raise HTTPException(status_code=409, detail="场景已锁定，拖拽操作被禁用")
         try:
             block_color = BlockColor(color)
         except ValueError:
@@ -139,33 +214,40 @@ def create_panel_app(world: SimWorld, renderer: SceneRenderer) -> FastAPI:
         # 裁判拖拽：工作台局部系位姿写入引擎（实体 = 引擎刚体视图，ADR 0019）；
         # 落槽状态重判与 release 同一语义源（Tray.slot_at）
         world.set_block_pose(block, body.x, body.y, body.yaw)
-        return world.panel_view()
+        return _view()
 
     @app.post("/api/tray/move")
     async def move_tray(body: _MoveRequest) -> dict:
+        if scene_lock.locked:
+            raise HTTPException(status_code=409, detail="场景已锁定，拖拽操作被禁用")
         world.tray.x, world.tray.y, world.tray.yaw = body.x, body.y, body.yaw
         world.sync_entities_to_engine()
-        return world.panel_view()
+        return _view()
 
     @app.post("/api/cards/{slot}/move")
     async def move_card(slot: int, body: _MoveRequest) -> dict:
+        if scene_lock.locked:
+            raise HTTPException(status_code=409, detail="场景已锁定，拖拽操作被禁用")
         card = _find_card(world, slot)
         card.x, card.y, card.yaw = body.x, body.y, body.yaw
-        return world.panel_view()
+        return _view()
 
     @app.post("/api/workbench/move")
     async def move_workbench(body: _MoveRequest) -> dict:
+        # 两级叠加：场景锁 = 总闸（先查）；workbench.locked 语义不变（默认 True 只锁工作台）
+        if scene_lock.locked:
+            raise HTTPException(status_code=409, detail="场景已锁定，拖拽操作被禁用")
         if world.workbench.locked:
             raise HTTPException(status_code=409, detail="工作台已锁定，先 POST /api/workbench/lock 解锁")
         world.workbench.x, world.workbench.y, world.workbench.yaw = body.x, body.y, body.yaw
         # 工作台变换变化 → 全实体（方块/托盘板）基系位姿须重镜像到引擎
         world.sync_entities_to_engine()
-        return world.panel_view()
+        return _view()
 
     @app.post("/api/workbench/lock")
     async def lock_workbench(body: _LockRequest) -> dict:
         world.workbench.locked = body.locked
-        return world.panel_view()
+        return _view()
 
     @app.post("/api/cards/{slot}/image")
     async def upload_card_image(slot: int, request: Request) -> dict:
@@ -175,7 +257,7 @@ def create_panel_app(world: SimWorld, renderer: SceneRenderer) -> FastAPI:
         if not data:
             raise HTTPException(status_code=400, detail="请求体为空：需要图片字节")
         card.image = data
-        return world.panel_view()
+        return _view()
 
     @app.get("/api/cards/{slot}/image")
     async def get_card_image(slot: int) -> Response:
@@ -188,12 +270,86 @@ def create_panel_app(world: SimWorld, renderer: SceneRenderer) -> FastAPI:
     @app.post("/api/randomize")
     async def randomize(body: _RandomizeRequest) -> dict:
         world.randomize_layout(seed=body.seed)
-        return world.panel_view()
+        return _view()
 
     @app.post("/api/reset")
     async def reset() -> dict:
         world.reset_to_default()
-        return world.panel_view()
+        return _view()
+
+    # ---------- 场景锁定键（issue #457，会话态内存，重启回默认不锁） ----------
+
+    @app.get("/api/scene/lock")
+    async def get_scene_lock() -> dict:
+        """场景锁状态（面板会话态，独立端点供 curl/测试读取）。"""
+        return {"locked": scene_lock.locked}
+
+    @app.post("/api/scene/lock")
+    async def set_scene_lock(body: _LockRequest) -> dict:
+        scene_lock.locked = body.locked
+        return _view()
+
+    # ---------- 机械臂控制（issue #457，复用 MotionExecutor；TCP 协议零改动） ----------
+
+    @app.post("/api/arm/jog")
+    async def arm_jog(body: _JogRequest) -> dict:
+        """点动：相对当前法兰走一步。
+
+        axis ∈ {x, y, z, rx, ry, rz}；dir ∈ {+1, -1}；step 平移为毫米、旋转为度
+        （默认 0.5）；gear 五挡（默认 MEDIUM）。平移 = 当前位姿 + dir·step（米）；
+        旋转 = ROTATE_REL 同口径——RPY 增量 Z-Y-X 序叠加当前姿态（rpy_to_quaternion）。
+        运动中再发命令经执行器串行锁排队（与 TCP 同语义）。**锁场景不锁臂**：场景锁
+        不影响本端点。未注入 executor 时 503。
+        """
+        if executor is None:
+            raise HTTPException(status_code=503, detail="未注入 MotionExecutor，机械臂控制不可用")
+        if body.axis not in JOG_TRANS_AXES and body.axis not in JOG_ROT_AXES:
+            raise HTTPException(status_code=400, detail=f"未知点动轴: {body.axis}")
+        if body.dir not in (-1, 1):
+            raise HTTPException(status_code=400, detail=f"点动方向 dir 必须为 +1 或 -1: {body.dir}")
+        if body.gear not in GEAR_NAMES:
+            raise HTTPException(status_code=400, detail=f"未知运动挡位: {body.gear}")
+        if body.step <= 0:
+            raise HTTPException(status_code=400, detail=f"点动步长必须为正: {body.step}")
+        current = world.toolhead.flange
+        if body.axis in JOG_TRANS_AXES:
+            offset = {"x": current.x, "y": current.y, "z": current.z}
+            offset[body.axis] += body.dir * body.step / 1000.0  # mm → 米
+            target = RobotPose(
+                x=offset["x"],
+                y=offset["y"],
+                z=offset["z"],
+                qw=current.qw,
+                qx=current.qx,
+                qy=current.qy,
+                qz=current.qz,
+            )
+        else:
+            # ROTATE_REL 同口径：RPY 增量 Z-Y-X 序叠加当前姿态（docs/design/coordinate-system.md §1）
+            rpy = [current.rx, current.ry, current.rz]
+            rpy[{"rx": 0, "ry": 1, "rz": 2}[body.axis]] += math.radians(body.dir * body.step)
+            qw, qx, qy, qz = rpy_to_quaternion(rpy[0], rpy[1], rpy[2])
+            target = RobotPose(x=current.x, y=current.y, z=current.z, qw=qw, qx=qx, qy=qy, qz=qz)
+        outcome = await executor.move_to(target, body.gear)
+        if outcome.status == "out_of_radius":
+            raise HTTPException(status_code=409, detail="目标位姿超出工作半径，运动未启动")
+        return _view()
+
+    @app.post("/api/arm/goto")
+    async def arm_goto(body: _GotoRequest) -> dict:
+        """目标位姿直达：XYZ 米 + RX/RY/RZ 度（Z-Y-X 序 RPY，rpy_to_quaternion），**固定 FAST 挡**。
+
+        与真机 GUI ArmMovePanel 的 manualPose 输入口径一致（前端 UI 用 mm/° 展示，
+        米制换算在前端 panel_logic.gotoRequest）。场景锁不影响本端点。
+        """
+        if executor is None:
+            raise HTTPException(status_code=503, detail="未注入 MotionExecutor，机械臂控制不可用")
+        qw, qx, qy, qz = rpy_to_quaternion(math.radians(body.rx), math.radians(body.ry), math.radians(body.rz))
+        target = RobotPose(x=body.x, y=body.y, z=body.z, qw=qw, qx=qx, qy=qy, qz=qz)
+        outcome = await executor.move_to(target, "FAST")
+        if outcome.status == "out_of_radius":
+            raise HTTPException(status_code=409, detail="目标位姿超出工作半径，运动未启动")
+        return _view()
 
     # ---------- 静态前端（无构建，index.html 直挂根路径） ----------
 

@@ -20,10 +20,14 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import {
+  canDrag,
   computeGrabOffset,
   createDragSession,
   dragMove,
   dragPreviewCenter,
+  gotoRequest,
+  jogRequest,
+  JOG_AXES,
   shouldApplyPoll,
   submitLocal,
 } from "./panel_logic.js";
@@ -320,10 +324,16 @@ function applyView(view) {
     `吸盘持有: ${view.toolhead.holding ?? "无"}\n` +
     `灯光: ${view.toolhead.light_on ? "开" : "关"}\n` +
     `工作台: (${wb.x.toFixed(3)}, ${wb.y.toFixed(3)}) yaw=${((wb.yaw * 180) / Math.PI).toFixed(1)}° ` +
-    `${wb.locked ? "已锁定" : "已解锁"}`;
+    `${wb.locked ? "已锁定" : "已解锁"}\n` +
+    `场景: ${view.scene_locked ? "已锁定（拖拽禁用）" : "未锁定"}`;
 
   const lockToggle = document.getElementById("lockToggle");
   if (document.activeElement !== lockToggle) lockToggle.checked = wb.locked;
+
+  // 场景锁（issue #457，视图载荷由 app 层附加）：回写开关 + 观察窗禁拖视觉
+  const sceneLockToggle = document.getElementById("sceneLockToggle");
+  if (document.activeElement !== sceneLockToggle) sceneLockToggle.checked = !!view.scene_locked;
+  container.classList.toggle("scene-locked", !!view.scene_locked);
 }
 
 // ---------- 裁判模式：拖拽 ----------
@@ -349,7 +359,11 @@ function pickDraggable(event) {
     let obj = hit.object;
     const drag = obj.userData.drag ?? obj.parent?.userData.drag;
     if (!drag) continue;
-    if (drag.kind === "workbench" && latestView?.workbench.locked) return null;
+    // 拖拽允许判定（issue #457，纯逻辑 canDrag）：场景锁 = 总闸（锁全部拖拽）；
+    // workbench.locked 只锁工作台；服务端对拖拽端点另有 409 兜底
+    if (!canDrag(drag.kind, { sceneLocked: !!latestView?.scene_locked, workbenchLocked: !!latestView?.workbench.locked })) {
+      return null;
+    }
     if (drag.kind === "block" && latestView?.toolhead.holding === drag.color) return null;
     return { ...drag, mesh: obj };
   }
@@ -524,6 +538,82 @@ glRenderer.domElement.addEventListener("pointercancel", () => {
 
 document.getElementById("lockToggle").addEventListener("change", async (event) => {
   await postView("/api/workbench/lock", { locked: event.target.checked });
+});
+
+// 场景锁定键（issue #457）：会话态场景锁 = 拖拽总闸（机械臂控制不受限）
+document.getElementById("sceneLockToggle").addEventListener("change", async (event) => {
+  await postView("/api/scene/lock", { locked: event.target.checked });
+});
+
+// ---------- 机械臂控制（issue #457） ----------
+
+function readNum(id) {
+  return Number(document.getElementById(id).value);
+}
+
+// 点动按钮盘（12 个）：每行 = 减 / 轴名 / 加；一次点击走一步（POST /api/arm/jog，
+// 运动中再发命令经服务端执行器锁排队，与 TCP 同语义）。步长/挡位由 panel_logic
+// 纯逻辑 jogRequest 组装（平移 mm / 旋转 °，node 单测覆盖）。
+function makeJogButton(axis, dir, glyph) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "jog-btn";
+  btn.textContent = glyph;
+  btn.title = `${axis.toUpperCase()}${dir > 0 ? "+" : "-"}`;
+  btn.addEventListener("click", () => jogAxis(axis, dir));
+  return btn;
+}
+
+const jogPad = document.getElementById("jogPad");
+for (const axis of JOG_AXES) {
+  const row = document.createElement("div");
+  row.className = "jog-row";
+  const minus = makeJogButton(axis, -1, "−");
+  const label = document.createElement("span");
+  label.className = "jog-axis";
+  label.textContent = axis.toUpperCase();
+  const plus = makeJogButton(axis, 1, "+");
+  row.append(minus, label, plus);
+  jogPad.appendChild(row);
+}
+
+async function jogAxis(axis, dir) {
+  try {
+    await postView(
+      "/api/arm/jog",
+      jogRequest(axis, dir, readNum("transStepSelect"), readNum("rotStepSelect"), document.getElementById("gearSelect").value)
+    );
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+// 直达：读取当前法兰位姿填入输入框（mm / °，与真机 GUI ArmMovePanel readCurrent 同口径）
+document.getElementById("readPoseBtn").addEventListener("click", () => {
+  const flange = latestView?.toolhead.flange;
+  if (!flange) return;
+  document.getElementById("gotoX").value = (flange.x * 1000).toFixed(1);
+  document.getElementById("gotoY").value = (flange.y * 1000).toFixed(1);
+  document.getElementById("gotoZ").value = (flange.z * 1000).toFixed(1);
+  const [rx, ry, rz] = flangeRpyDeg(flange.qw, flange.qx, flange.qy, flange.qz);
+  document.getElementById("gotoRX").value = rx;
+  document.getElementById("gotoRY").value = ry;
+  document.getElementById("gotoRZ").value = rz;
+});
+
+// 直达执行（固定 FAST 挡，服务端决定）：前端 UI 用 mm/°，换算交给 panel_logic.gotoRequest
+document.getElementById("gotoBtn").addEventListener("click", async () => {
+  try {
+    await postView(
+      "/api/arm/goto",
+      gotoRequest({
+        x: readNum("gotoX"), y: readNum("gotoY"), z: readNum("gotoZ"),
+        rx: readNum("gotoRX"), ry: readNum("gotoRY"), rz: readNum("gotoRZ"),
+      })
+    );
+  } catch (error) {
+    console.error(error);
+  }
 });
 
 document.getElementById("randomizeBtn").addEventListener("click", async () => {

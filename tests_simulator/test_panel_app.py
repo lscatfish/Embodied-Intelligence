@@ -258,7 +258,12 @@ def test_panel_view_endpoint_and_frontend_consumes_view(rig) -> None:
     world, client = rig
     response = client.get("/api/panel/view")
     assert response.status_code == 200
-    assert response.json() == world.panel_view()
+    # issue #457：会话态场景锁由 app 层附加到视图载荷（不放 world 层 panel_view），
+    # 其余载荷与 SimWorld.panel_view() 逐字一致
+    assert response.json()["scene_locked"] is False
+    view = dict(response.json())
+    view.pop("scene_locked")
+    assert view == world.panel_view()
 
     source = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     # 数据源 = sim 内部视图端点（轮询），渲染消费视图载荷（geometry 取自首帧视图）

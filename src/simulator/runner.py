@@ -95,7 +95,9 @@ async def run_sim(
     vision_server = create_vision_server(world, renderer, image_dir, host, vision_port, capture_fail)
     panel = uvicorn.Server(
         uvicorn.Config(
-            create_panel_app(world, renderer),
+            # 同一执行器实例注入面板（issue #457）：机械臂按钮端点与 TCP 通道共用
+            # 同一运动语义/串行锁/STOP
+            create_panel_app(world, renderer, executor=executor),
             host=host,
             port=panel_port,
             log_level="warning",  # 压低防刷屏：面板轮询高频，access 日志无调试价值
