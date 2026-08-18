@@ -77,7 +77,7 @@ WORK_RADIUS = 0.8865
 TABLE_SURFACE_Z = 0.0
 # 工作台半边长（米，issue #503）：工作台渲染范围与隐形围栏边界的单一来源——
 # 台面渲染四边形与物理围栏（隐形墙）共用此常量；渲染器从本模块读（renderer 依赖
-# world 而非反向，panel_view 的 geometry 表经延迟导入 renderer 重导出保持一致）。
+# world 而非反向），panel_view 的 geometry 表直接读本模块常量（#526 断环后不再涉及 renderer）。
 TABLE_HALF_EXTENT = 0.6
 # 隐形围栏（issue #503）：工作台边缘恒启用的不可见物理墙——以工作台 (x,y) 为中心、
 # 随 yaw 旋转、半边长 TABLE_HALF_EXTENT 的正方形四堵墙，对方块与托盘板生效，工具头
@@ -514,8 +514,8 @@ class SimWorld:
         mount 缺省取内置默认（ToolheadMount()，与 `default_world()` 同源，保持 reset
         后确定性语义不变）；传给 `default_world(mount)` 生成默认态。
         """
-        # 延迟导入：layout 模块级依赖本模块（default_world 构造 SimWorld），模块级互相
-        # 导入成环；两模块同在 world/ 子包内，环被圈在包内（issue #527）。
+        # 延迟导入：layout 模块级依赖本模块（default_world 构造 SimWorld），故本模块
+        # 反向引用 layout 须在方法内延迟导入，避免模块级双向环（issue #527）。
         from simulator.world.layout import default_world
 
         fresh = default_world(mount=mount)
