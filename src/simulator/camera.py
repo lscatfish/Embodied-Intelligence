@@ -25,7 +25,8 @@ CAMERA_WIDTH = 1280
 CAMERA_HEIGHT = 960
 # 水平视场角（度）：fx = fy = (W/2) / tan(fov/2) ≈ 1108.5px
 CAMERA_HORIZONTAL_FOV_DEG = 60.0
-# 近裁剪面（米）：任一角点进入该距离内的面片整面剔除（吸起方块贴近镜头时防投影发散）
+# 近裁剪面（米）：面片角点进入该距离内时逐角裁剪多边形（Sutherland–Hodgman，
+# issue #499），只裁去过近部分防投影发散；整面过近才整面丢弃
 NEAR_PLANE_M = 0.01
 
 

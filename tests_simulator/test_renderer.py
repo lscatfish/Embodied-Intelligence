@@ -27,6 +27,7 @@ from simulator import (
     default_world,
 )
 from simulator.layout import FLANGE_HOME_Z, WORKBENCH_DEFAULT_X, WORKBENCH_DEFAULT_Y
+from simulator.renderer import TABLE_BGR, _clip_to_near_plane
 
 # 手算焦距：fx = (W/2) / tan(fov/2)
 EXPECTED_FX = (CAMERA_WIDTH / 2.0) / math.tan(math.radians(60.0) / 2.0)
@@ -294,6 +295,50 @@ def test_tilted_flange_keeps_task_card_visible() -> None:
     image = PinholeRenderer(seed=42).render(world)
     blue_px = int(((image[..., 0] >= 200) & (image[..., 1] <= 60) & (image[..., 2] <= 60)).sum())
     assert blue_px > 500, "偏转姿态下任务卡贴图被涂盖"
+
+
+# ---------- 近裁剪（issue #499） ----------
+
+
+def test_clip_to_near_plane_keeps_front_part() -> None:
+    """横跨近裁剪面的凸多边形逐角裁剪：只裁去过近部分，角点数与交点正确。"""
+    # 正方形四角：近端两角 z=0.005（过近），远端两角 z=0.03
+    corners = [(-1.0, 0.0, 0.005), (1.0, 0.0, 0.005), (1.0, 0.0, 0.03), (-1.0, 0.0, 0.03)]
+    attrs = [(0.0, 10.0), (24.0, 10.0), (24.0, 0.0), (0.0, 0.0)]
+    clipped, clipped_attrs = _clip_to_near_plane(corners, 0.01, attrs)
+    assert len(clipped) == 4  # 裁掉近端两角 → 新四边形（2 原角 + 2 交点）
+    assert all(z == pytest.approx(0.01) or z > 0.01 for _, _, z in clipped)
+    # 交点落在近端两角所在的竖直边上（x=±1），z 恰为近裁剪面
+    xs = sorted(x for x, _, z in clipped if z == pytest.approx(0.01))
+    assert xs == pytest.approx([-1.0, 1.0])
+    # 纹理坐标随角点同分割比插值（边两端 v 从 10 → 0，交点 v=8）
+    edge_points = sorted(a for a, (_, _, z) in zip(clipped_attrs, clipped, strict=True) if z == pytest.approx(0.01))
+    assert [v for pair in edge_points for v in pair] == pytest.approx([0.0, 8.0, 24.0, 8.0])
+
+
+def test_clip_to_near_plane_drops_fully_behind_face() -> None:
+    """整面位于近裁剪面之后 → 裁空（调用方据此丢弃）。"""
+    corners = [(0.0, 0.0, 0.001), (1.0, 0.0, 0.001), (1.0, 1.0, 0.002), (0.0, 1.0, 0.002)]
+    clipped, _ = _clip_to_near_plane(corners, 0.01)
+    assert clipped == []
+
+
+def test_large_tilt_keeps_table_visible() -> None:
+    """法兰大角度倾斜时工作台（台面）不得整面丢失（issue #499 回归）。
+
+    旧近裁剪「任一角点过近整面剔除」：台面 ±0.6m 大四边形在 45°+ 倾斜时近端
+    角点落到近裁剪面之后（相机系 z 转负），整张台面被抹掉；逐角裁剪后视野内
+    部分保留。（90° 平视时台面凹陷角 ≈34.7° 超出垂直半视场 ≈23.4°，物理上
+    不可见，不在断言范围。）
+    """
+    world = default_world(seed=42)
+    renderer = PinholeRenderer(seed=42)
+    _tilt_flange(world, 45.0)
+    image = renderer.render(world)
+    assert _count_near_bgr(image, TABLE_BGR, tol=6) > 100_000, "45° 倾斜下台面整面丢失"
+    _tilt_flange(world, 60.0)
+    image = renderer.render(world)
+    assert _count_near_bgr(image, TABLE_BGR, tol=6) > 50_000, "60° 倾斜下台面整面丢失"
 
 
 # ---------- 空场景 ----------
