@@ -26,8 +26,8 @@ from simulator import (
     capture_filename,
     default_world,
 )
-from simulator.layout import FLANGE_HOME_Z, WORKBENCH_DEFAULT_X, WORKBENCH_DEFAULT_Y
 from simulator.renderer import BLOCK_SIDE_BGR, TABLE_BGR, _clip_to_near_plane
+from simulator.world.layout import FLANGE_HOME_Z, WORKBENCH_DEFAULT_X, WORKBENCH_DEFAULT_Y
 
 # 手算焦距：fx = (W/2) / tan(fov/2)
 EXPECTED_FX = (CAMERA_WIDTH / 2.0) / math.tan(math.radians(60.0) / 2.0)

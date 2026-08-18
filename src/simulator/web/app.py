@@ -77,12 +77,12 @@ from pydantic import BaseModel, Field
 
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from simulator.config.mount import ToolheadMount, load_toolhead_mount, save_toolhead_mount
-from simulator.entities import CARD_HALF_X, CARD_HALF_Y, BlockColor, BlockState, TaskCard
-from simulator.errors import SimulatorError
 from simulator.layout_store import LayoutStore, sniff_image_ext
 from simulator.motion_executor import MOTION_PROFILES, MotionExecutor
 from simulator.renderer import SceneRenderer
-from simulator.world import SimWorld, clamp_point_to_fence
+from simulator.world.entities import CARD_HALF_X, CARD_HALF_Y, BlockColor, BlockState, TaskCard
+from simulator.world.errors import SimulatorError
+from simulator.world.world import SimWorld, clamp_point_to_fence
 
 # 面板默认监听地址/端口（uvicorn 启动归 CLI ticket #408，这里先立常量供其复用）
 PANEL_DEFAULT_HOST = "0.0.0.0"

@@ -19,9 +19,8 @@ from simulator import (
     default_world,
 )
 from simulator.config.mount import ToolheadMount
-from simulator.entities import CARD_HALF_X, CARD_HALF_Y, CARD_Z
-from simulator.renderer import TABLE_HALF_EXTENT
-from simulator.world import PLATE_BODY, REMATERIALIZE_SETTLE_STEPS, SUCTION_BODY
+from simulator.world.entities import CARD_HALF_X, CARD_HALF_Y, CARD_Z
+from simulator.world.world import PLATE_BODY, REMATERIALIZE_SETTLE_STEPS, SUCTION_BODY, TABLE_HALF_EXTENT
 
 # 抓取时法兰高度：台面 z=0 + 方块边长 0.03 = 方块顶面；flange_z=0.07 时压缩量 = 0.03-(0.07-0.06) = 0.02 ≥ 密封量
 GRIP_Z = 0.07
@@ -154,7 +153,7 @@ def test_spring_tilt_shifts_tip_xy_and_compression() -> None:
 
 def test_spring_tilt_beyond_horizontal_rejected() -> None:
     """倾角大到轴不再指向法兰工作方向（局部 +Z 分量 ≤ 0）：非法安装，构造即抛错。"""
-    from simulator.spring import SuctionSpring
+    from simulator.world.spring import SuctionSpring
 
     with pytest.raises(ValueError, match="倾角"):
         SuctionSpring(tilt_sx=math.pi / 2)
@@ -162,7 +161,7 @@ def test_spring_tilt_beyond_horizontal_rejected() -> None:
 
 def test_spring_mount_drop_lowers_tip() -> None:
     """安装点下垂距离：无压缩吸嘴尖 = 法兰下方 mount_drop + rest_length（安装几何，无倾角）。"""
-    from simulator.spring import SuctionSpring
+    from simulator.world.spring import SuctionSpring
 
     spring = SuctionSpring(mount_drop=0.02)
     flange = _down_pose(0.3, 0.4, 0.5)

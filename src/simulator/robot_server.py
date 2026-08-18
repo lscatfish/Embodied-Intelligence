@@ -40,7 +40,6 @@ import logging
 
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from robot_protocol.speed import normalize_speed_gear
-from simulator.errors import SpringOverCompressionError, WorkRadiusExceededError
 from simulator.motion_executor import (
     DEFAULT_STEP_HZ,
     MOTION_PROFILES,
@@ -48,7 +47,8 @@ from simulator.motion_executor import (
     MotionOutcome,
     normalize_quaternion,
 )
-from simulator.world import SimWorld
+from simulator.world.errors import SpringOverCompressionError, WorkRadiusExceededError
+from simulator.world.world import SimWorld
 
 logger = logging.getLogger(__name__)
 

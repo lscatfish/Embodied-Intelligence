@@ -35,9 +35,9 @@ from pathlib import Path
 import yaml
 
 from robot_protocol.pose import RobotPose
-from simulator.entities import BlockColor, LayoutBlock, LayoutCard, LayoutData
-from simulator.errors import SimulatorError
-from simulator.world import SimWorld
+from simulator.world.entities import BlockColor, LayoutBlock, LayoutCard, LayoutData
+from simulator.world.errors import SimulatorError
+from simulator.world.world import SimWorld
 
 # 布局存档根目录：锚定仓库根（本文件位于 <root>/src/simulator/layout_store.py），
 # 不随启动工作目录漂移（同 MOUNT_CONFIG_PATH 手法）。data/ 已整体 gitignore，

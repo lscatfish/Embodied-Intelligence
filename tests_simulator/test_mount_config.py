@@ -14,8 +14,8 @@ from simulator.config.mount import (
     load_collision_limits,
     load_toolhead_mount,
 )
-from simulator.errors import SimulatorError
-from simulator.spring import SUCTION_REST_LENGTH
+from simulator.world.errors import SimulatorError
+from simulator.world.spring import SUCTION_REST_LENGTH
 
 
 def test_missing_file_returns_builtin_defaults(tmp_path) -> None:

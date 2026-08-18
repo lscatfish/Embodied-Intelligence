@@ -28,9 +28,9 @@ import numpy as np
 
 from robot_protocol.pose import quaternion_to_rotation_matrix
 from simulator.camera import VirtualCamera
-from simulator.entities import CARD_HALF_X, CARD_HALF_Y, CARD_Z, BlockColor
-from simulator.errors import SimulatorError
-from simulator.world import TABLE_HALF_EXTENT, TABLE_SURFACE_Z, SimWorld
+from simulator.world.entities import CARD_HALF_X, CARD_HALF_Y, CARD_Z, BlockColor
+from simulator.world.errors import SimulatorError
+from simulator.world.world import TABLE_HALF_EXTENT, TABLE_SURFACE_Z, SimWorld
 
 # 六色方块/槽色块的 BGR 纯色（对准检测管线各色域中段，HSV 必检出）
 BLOCK_FACE_BGR: dict[BlockColor, tuple[int, int, int]] = {

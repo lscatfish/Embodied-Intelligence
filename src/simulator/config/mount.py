@@ -27,8 +27,8 @@ from pathlib import Path
 import yaml
 from ruamel.yaml import YAML, YAMLError
 
-from simulator.errors import SimulatorError
-from simulator.spring import SUCTION_REST_LENGTH
+from simulator.world.errors import SimulatorError
+from simulator.world.spring import SUCTION_REST_LENGTH
 
 # 默认配置文件路径：锚定仓库根（本文件位于 <root>/src/simulator/config/mount.py），
 # 不随启动工作目录漂移（ADR 0018：面板实时调节 + 显式保存写回）

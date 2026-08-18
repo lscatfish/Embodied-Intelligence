@@ -43,7 +43,8 @@ from dataclasses import dataclass
 
 from robot_protocol.pose import RobotPose, quaternion_multiply, quaternion_to_rotation_matrix, rpy_to_quaternion
 from simulator.config.mount import CollisionLimits, ToolheadMount
-from simulator.entities import (
+from simulator.physics import ContactReport, PhysicsTicker, PhysicsWorld
+from simulator.world.entities import (
     BLOCK_EDGE,
     CARD_HALF_X,
     CARD_HALF_Y,
@@ -58,9 +59,8 @@ from simulator.entities import (
     Tray,
     Workbench,
 )
-from simulator.errors import SimulatorError, WorkRadiusExceededError
-from simulator.physics import ContactReport, PhysicsTicker, PhysicsWorld
-from simulator.spring import (
+from simulator.world.errors import SimulatorError, WorkRadiusExceededError
+from simulator.world.spring import (
     SUCTION_CUP_HALF_HEIGHT,
     SUCTION_SPRING_DAMPING,
     SUCTION_SPRING_STIFFNESS,
@@ -503,9 +503,9 @@ class SimWorld:
         mount 缺省取内置默认（ToolheadMount()，与 `default_world()` 同源，保持 reset
         后确定性语义不变）；传给 `default_world(mount)` 生成默认态。
         """
-        # 延迟导入：layout.py 依赖本模块（default_world 构造 SimWorld），模块级导入
-        # 会成循环依赖（与 panel_view 延迟导入 renderer 同一先例）
-        from simulator.layout import default_world
+        # 延迟导入：layout 模块级依赖本模块（default_world 构造 SimWorld），模块级互相
+        # 导入成环；两模块同在 world/ 子包内，环被圈在包内（issue #527）。
+        from simulator.world.layout import default_world
 
         fresh = default_world(mount=mount)
         # 泵态/持有的读-改-写收进 _suction_lock（与后台 ticker 并发；锁序

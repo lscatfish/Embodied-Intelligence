@@ -22,29 +22,6 @@ from simulator.config import (
     load_collision_limits,
     load_toolhead_mount,
 )
-from simulator.entities import (
-    BLOCK_EDGE,
-    PLATE_HALF_X,
-    PLATE_HALF_Y,
-    PLATE_THICKNESS,
-    SLOT_COLORS,
-    TRAY_SLOT_HALF,
-    TRAY_SLOT_PITCH,
-    Block,
-    BlockColor,
-    BlockState,
-    Plate,
-    TaskCard,
-    ToolHead,
-    Tray,
-    Workbench,
-)
-from simulator.errors import (
-    SimulatorError,
-    SpringOverCompressionError,
-    WorkRadiusExceededError,
-)
-from simulator.layout import default_world
 from simulator.motion_executor import MotionExecutor, MotionOutcome
 from simulator.renderer import (
     BLOCK_FACE_BGR,
@@ -55,25 +32,42 @@ from simulator.renderer import (
 )
 from simulator.robot_server import SimRobotTcpServer, create_robot_server
 from simulator.runner import SimEndpoints, run_sim
-from simulator.spring import (
-    FLANGE_DOWN_QUATERNION,
-    SUCTION_MAX_COMPRESSION,
-    SUCTION_REST_LENGTH,
-    SUCTION_TIP_DIAMETER,
-    SUCTION_TIP_RADIUS,
-    SuctionSpring,
-)
 from simulator.vision_server import (
     MAX_CAPTURE_IMAGES,
     SimVisionTcpServer,
     create_vision_server,
 )
 from simulator.world import (
+    BLOCK_EDGE,
+    FLANGE_DOWN_QUATERNION,
+    PLATE_HALF_X,
+    PLATE_HALF_Y,
+    PLATE_THICKNESS,
+    SLOT_COLORS,
+    SUCTION_MAX_COMPRESSION,
+    SUCTION_REST_LENGTH,
+    SUCTION_TIP_DIAMETER,
+    SUCTION_TIP_RADIUS,
     TABLE_SURFACE_Z,
+    TRAY_SLOT_HALF,
+    TRAY_SLOT_PITCH,
     WORK_RADIUS,
+    Block,
+    BlockColor,
+    BlockState,
     MotionCollision,
+    Plate,
     ReleaseResult,
+    SimulatorError,
     SimWorld,
+    SpringOverCompressionError,
+    SuctionSpring,
+    TaskCard,
+    ToolHead,
+    Tray,
+    Workbench,
+    WorkRadiusExceededError,
+    default_world,
 )
 
 __all__ = [

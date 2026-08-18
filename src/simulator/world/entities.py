@@ -14,7 +14,7 @@ from enum import Enum
 
 from robot_protocol.pose import RobotPose
 from simulator.config.mount import CAMERA_DX_DEFAULT
-from simulator.spring import SuctionSpring
+from simulator.world.spring import SuctionSpring
 
 # 方块边长（米）：30mm 彩色方块
 BLOCK_EDGE = 0.03

@@ -15,9 +15,9 @@ from fastapi.testclient import TestClient
 
 from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
 from simulator import BlockColor, BlockState, PinholeRenderer, default_world
-from simulator.entities import CARD_HALF_X, CARD_HALF_Y
 from simulator.renderer import TABLE_HALF_EXTENT
 from simulator.web import create_panel_app
+from simulator.world.entities import CARD_HALF_X, CARD_HALF_Y
 
 # 抓取时法兰高度（与 test_world_model 同口径）
 GRIP_Z = 0.07

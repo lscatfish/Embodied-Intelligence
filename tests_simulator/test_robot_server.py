@@ -31,7 +31,7 @@ from simulator import (
 )
 from simulator.config.mount import CollisionLimits
 from simulator.robot_server import create_robot_server
-from simulator.world import SUCTION_BODY
+from simulator.world.world import SUCTION_BODY
 
 # 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
 _DOWN_QUATERNION = (0.0, 1.0, 0.0, 0.0)

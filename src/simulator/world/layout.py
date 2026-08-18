@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from robot_protocol.pose import RobotPose
 from simulator.config.mount import CollisionLimits, ToolheadMount
-from simulator.entities import (
+from simulator.world.entities import (
     Block,
     BlockColor,
     TaskCard,
@@ -18,8 +18,8 @@ from simulator.entities import (
     Tray,
     Workbench,
 )
-from simulator.spring import FLANGE_DOWN_QUATERNION, SuctionSpring
-from simulator.world import SimWorld
+from simulator.world.spring import FLANGE_DOWN_QUATERNION, SuctionSpring
+from simulator.world.world import SimWorld
 
 # 工作台默认中心（基坐标系）：与示教器实测拍照位 XY 对齐
 WORKBENCH_DEFAULT_X = -0.502

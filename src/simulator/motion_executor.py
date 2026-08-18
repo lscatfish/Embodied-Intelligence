@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from robot_protocol.pose import RobotPose
-from simulator.world import WORK_RADIUS, MotionCollision, SimWorld
+from simulator.world.world import WORK_RADIUS, MotionCollision, SimWorld
 
 logger = logging.getLogger(__name__)
 
