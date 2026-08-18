@@ -12,6 +12,7 @@ from simulator import (
     SUCTION_MIN_SEAL_COMPRESSION,
     SUCTION_REST_LENGTH,
     TABLE_SURFACE_Z,
+    TRAY_SLOT_HALF,
     WORK_RADIUS,
     BlockColor,
     BlockState,
@@ -21,6 +22,7 @@ from simulator import (
     default_world,
 )
 from simulator.mount import ToolheadMount
+from simulator.renderer import CARD_HALF_X, CARD_HALF_Y, CARD_Z, TABLE_HALF_EXTENT
 from simulator.world import PLATE_BODY, SUCTION_BODY
 
 # 抓取时法兰高度：台面 z=0 + 方块边长 0.03 = 方块顶面；flange_z=0.07 时压缩量 = 0.03-(0.07-0.06) = 0.02 ≥ 密封量
@@ -546,6 +548,109 @@ def test_snapshot_external_schema_unchanged() -> None:
     assert isinstance(snap["blocks"][0]["state"], str)
     assert isinstance(snap["tray"]["slots"][0]["color"], str)
     assert isinstance(snap["toolhead"]["holding"], (str, type(None)))
+
+
+# ---------- 面板视图（sim 内部通道，issue #482） ----------
+
+
+def test_panel_view_structure_and_engine_truth() -> None:
+    """面板视图结构断言 + 与引擎真值一致（issue #482）。
+
+    视图是 sim 内部通道（与对外 snapshot 并行，对外字段一字不改）：载荷字段齐全；
+    方块 pose3d 与引擎位姿（world.block_pose）逐字段一致——预期值经 SimWorld 公开
+    行为/引擎读数获得，禁止复刻生产数学；toolhead 段与对外 snapshot 原样一致。
+    """
+    world = default_world(seed=1)
+    view = world.panel_view()
+    snap = world.snapshot()
+    assert set(view) == {"base_origin", "workbench", "toolhead", "blocks", "tray", "task_cards", "geometry"}
+    assert view["workbench"] == snap["workbench"]
+    assert view["toolhead"] == snap["toolhead"]
+    assert len(view["blocks"]) == len(world.blocks) == 6
+    for block, item in zip(world.blocks, view["blocks"]):
+        assert set(item) == {"color", "x", "y", "yaw", "state", "pose3d"}
+        assert item["color"] == block.color.value
+        assert set(item["pose3d"]) == {"x", "y", "z", "qw", "qx", "qy", "qz"}
+        # 局部系 x/y/yaw 由引擎投影回缓存（panel_view 内部 refresh_block），与引擎一致
+        assert item["x"] == pytest.approx(block.x)
+        assert item["y"] == pytest.approx(block.y)
+        assert item["yaw"] == pytest.approx(block.yaw)
+        assert item["state"] == block.state.value
+        # pose3d 与引擎 3D 位姿一致（引擎是位姿唯一权威）
+        pose = world.block_pose(block)
+        assert item["pose3d"]["x"] == pytest.approx(pose.x)
+        assert item["pose3d"]["y"] == pytest.approx(pose.y)
+        assert item["pose3d"]["z"] == pytest.approx(pose.z)
+        assert item["pose3d"]["qw"] == pytest.approx(pose.qw)
+        assert item["pose3d"]["qx"] == pytest.approx(pose.qx)
+        assert item["pose3d"]["qy"] == pytest.approx(pose.qy)
+        assert item["pose3d"]["qz"] == pytest.approx(pose.qz)
+
+
+def test_panel_view_tray_taskcard_geometry() -> None:
+    """视图 tray/task_cards/geometry 与实体/常量一致（issue #482）。
+
+    预期值全部经 SimWorld 公开行为（table_to_base/table_yaw_to_base）与实体/模块
+    常量获得，不复制生产数学。
+    """
+    world = default_world(seed=1)
+    view = world.panel_view()
+    # tray：局部系位姿 + 槽位 + 基系 3D 位姿（板心 = 台面上 thickness/2）
+    tray = view["tray"]
+    assert set(tray) == {"x", "y", "yaw", "slot_pitch", "slots", "pose3d"}
+    assert (tray["x"], tray["y"], tray["yaw"]) == (world.tray.x, world.tray.y, world.tray.yaw)
+    assert tray["slot_pitch"] == world.tray.pitch
+    assert len(tray["slots"]) == 6
+    bx, by = world.table_to_base(world.tray.x, world.tray.y)
+    qw, qx, qy, qz = rpy_to_quaternion(0.0, 0.0, world.table_yaw_to_base(world.tray.yaw))
+    assert tray["pose3d"] == {
+        "x": bx,
+        "y": by,
+        "z": world.tray.plate.thickness / 2.0,
+        "qw": qw,
+        "qx": qx,
+        "qy": qy,
+        "qz": qz,
+    }
+    # task_cards：局部系（拖拽提交用）+ 基系坐标（含卡 z 高度 CARD_Z）
+    assert len(view["task_cards"]) == 2
+    for card, item in zip(world.task_cards, view["task_cards"]):
+        assert set(item) == {"slot_index", "x", "y", "yaw", "base_x", "base_y", "base_yaw", "z"}
+        assert item["slot_index"] == card.slot_index
+        assert (item["x"], item["y"], item["yaw"]) == (card.x, card.y, card.yaw)
+        cbx, cby = world.table_to_base(card.x, card.y)
+        assert item["base_x"] == pytest.approx(cbx)
+        assert item["base_y"] == pytest.approx(cby)
+        assert item["base_yaw"] == pytest.approx(world.table_yaw_to_base(card.yaw))
+        assert item["z"] == CARD_Z
+    # geometry：单一事实源 = 实体/模块常量（前端不再复制几何常量表）
+    geometry = view["geometry"]
+    assert geometry["block_edge"] == BLOCK_EDGE
+    assert geometry["plate_half_x"] == world.tray.plate.half_x
+    assert geometry["plate_half_y"] == world.tray.plate.half_y
+    assert geometry["plate_thickness"] == world.tray.plate.thickness
+    assert geometry["slot_patch_half"] == TRAY_SLOT_HALF
+    assert geometry["card_half_x"] == CARD_HALF_X
+    assert geometry["card_half_y"] == CARD_HALF_Y
+    assert geometry["card_z"] == CARD_Z
+    assert geometry["table_half_extent"] == TABLE_HALF_EXTENT
+
+
+def test_panel_view_pose3d_carries_engine_z() -> None:
+    """视图 pose3d 携带引擎真实 z（落槽块 = 板面厚度 + 半边长）。
+
+    issue #482 根因证据：z 单一事实源 = 引擎，前端不再自算 z（#443 拖拽 z 下沉
+    随平行世界模型删除消解）。
+    """
+    world = default_world(seed=1)
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    sx, sy = world.tray.slot_center(BlockColor.RED)
+    world.set_block_pose(block, sx, sy, 0.0)
+    world.step(500)
+    item = next(i for i in world.panel_view()["blocks"] if i["color"] == "red")
+    # 落槽块：块心 z = 板面厚度 + 半边长（引擎沉降 ~0.1mm 软接触容差）
+    assert item["pose3d"]["z"] == pytest.approx(world.tray.plate.thickness + BLOCK_EDGE / 2.0, abs=1e-3)
+    assert item["state"] == "in_slot"
 
 
 # ---------- 快照 ----------

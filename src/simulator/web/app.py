@@ -10,8 +10,9 @@ fetch，服务端是普通路由，无连接生命周期/断线重连语义要�
 已是依赖，若后续需要"运动中位姿平滑动画"等高帧率推送，再在此加 Socket.IO 通道
 （快照契约不变，REST 保留给调试 curl）。
 
-裁判 REST 一览（全部操作写世界状态，操作后 GET /api/snapshot 立即可见）：
+裁判 REST 一览（全部操作写世界状态，操作后 GET /api/panel/view 立即可见）：
 
+- GET  /api/panel/view              sim 内部通道：引擎真值直喂前端（SimWorld.panel_view）
 - POST /api/blocks/{color}/move      {x, y, yaw} 工作台局部系；被吸住的方块拒动（409）
 - POST /api/tray/move                {x, y, yaw} 工作台局部系
 - POST /api/cards/{slot}/move        {x, y, yaw} 工作台局部系；slot ∈ {1, 2}
@@ -21,6 +22,10 @@ fetch，服务端是普通路由，无连接生命周期/断线重连语义要�
 - GET  /api/cards/{slot}/image       返回任务卡图片字节（无图 404，前端画占位卡）
 - POST /api/randomize                {seed?: int} 调 world.randomize_layout
 - POST /api/reset                    就地重置为默认布局（default_world），不替换世界对象
+
+**裁判 POST 返回体统一切为面板视图载荷（SimWorld.panel_view()）**：这些端点的唯一
+消费者就是本 Web 前端，属 sim 内部通道（ADR 0019 预留「内部信息走 sim 自有面板
+内部通道」）；对外 GET /api/snapshot 一字不改（协议红线），保留供测试与 curl 调试。
 
 图片上传用裸字节体而非 multipart 表单：python-multipart 不在依赖里（本 ticket
 不加新依赖），裸字节对裁判场景够用，前端 fetch body=File 即可。
@@ -131,8 +136,18 @@ def create_panel_app(world: SimWorld, renderer: SceneRenderer) -> FastAPI:
 
     @app.get("/api/snapshot")
     async def get_snapshot() -> dict:
-        """世界快照（SimWorld.snapshot() 原样透出）。"""
+        """世界快照（SimWorld.snapshot() 原样透出，对外协议，字段一字不改）。"""
         return world.snapshot()
+
+    @app.get("/api/panel/view")
+    async def get_panel_view() -> dict:
+        """面板内部视图（SimWorld.panel_view() 原样透出）：引擎真值直喂前端。
+
+        sim 自有面板内部通道（ADR 0019 预留），与对外 GET /api/snapshot 并行——
+        方块/托盘板基系 3D 位姿（含 z 与四元数姿态）、几何尺寸表供前端纯渲染；
+        对外 snapshot 字段一字不改。裁判 POST 返回体统一切为视图载荷。
+        """
+        return world.panel_view()
 
     @app.get("/api/frame.jpeg")
     async def get_frame() -> Response:
@@ -153,19 +168,19 @@ def create_panel_app(world: SimWorld, renderer: SceneRenderer) -> FastAPI:
         # 裁判拖拽：工作台局部系位姿写入引擎（实体 = 引擎刚体视图，ADR 0019）；
         # 落槽状态重判与 release 同一语义源（Tray.slot_at）
         world.set_block_pose(block, body.x, body.y, body.yaw)
-        return world.snapshot()
+        return world.panel_view()
 
     @app.post("/api/tray/move")
     async def move_tray(body: _MoveRequest) -> dict:
         world.tray.x, world.tray.y, world.tray.yaw = body.x, body.y, body.yaw
         world.sync_entities_to_engine()
-        return world.snapshot()
+        return world.panel_view()
 
     @app.post("/api/cards/{slot}/move")
     async def move_card(slot: int, body: _MoveRequest) -> dict:
         card = _find_card(world, slot)
         card.x, card.y, card.yaw = body.x, body.y, body.yaw
-        return world.snapshot()
+        return world.panel_view()
 
     @app.post("/api/workbench/move")
     async def move_workbench(body: _MoveRequest) -> dict:
@@ -174,12 +189,12 @@ def create_panel_app(world: SimWorld, renderer: SceneRenderer) -> FastAPI:
         world.workbench.x, world.workbench.y, world.workbench.yaw = body.x, body.y, body.yaw
         # 工作台变换变化 → 全实体（方块/托盘板）基系位姿须重镜像到引擎
         world.sync_entities_to_engine()
-        return world.snapshot()
+        return world.panel_view()
 
     @app.post("/api/workbench/lock")
     async def lock_workbench(body: _LockRequest) -> dict:
         world.workbench.locked = body.locked
-        return world.snapshot()
+        return world.panel_view()
 
     @app.post("/api/cards/{slot}/image")
     async def upload_card_image(slot: int, request: Request) -> dict:
@@ -189,7 +204,7 @@ def create_panel_app(world: SimWorld, renderer: SceneRenderer) -> FastAPI:
         if not data:
             raise HTTPException(status_code=400, detail="请求体为空：需要图片字节")
         card.image = data
-        return world.snapshot()
+        return world.panel_view()
 
     @app.get("/api/cards/{slot}/image")
     async def get_card_image(slot: int) -> Response:
@@ -202,12 +217,12 @@ def create_panel_app(world: SimWorld, renderer: SceneRenderer) -> FastAPI:
     @app.post("/api/randomize")
     async def randomize(body: _RandomizeRequest) -> dict:
         world.randomize_layout(seed=body.seed)
-        return world.snapshot()
+        return world.panel_view()
 
     @app.post("/api/reset")
     async def reset() -> dict:
         _reset_world_in_place(world)
-        return world.snapshot()
+        return world.panel_view()
 
     # ---------- 静态前端（无构建，index.html 直挂根路径） ----------
 
