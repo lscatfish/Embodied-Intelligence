@@ -63,3 +63,50 @@ export function shouldApplyPoll({ epoch, currentEpoch, frozen, force = false }) 
   if (frozen) return false;
   return epoch === currentEpoch;
 }
+
+// ---------- 机械臂控制纯逻辑（issue #457） ----------
+
+// 速度挡位（与 simulator.motion_executor.MOTION_PROFILES 对齐，默认 MEDIUM）。
+// 步长预设与 CONTEXT.md「人工六自由度点动」对齐：平移 0.1/0.5/1/2/5/10 mm、
+// 旋转 0.1/0.5/1/2/5°，默认 0.5。
+export const GEARS = ["VERY_SLOW", "SLOW", "MEDIUM", "FAST", "VERY_FAST"];
+export const DEFAULT_GEAR = "MEDIUM";
+export const JOG_AXES = ["x", "y", "z", "rx", "ry", "rz"];
+export const TRANS_AXES = ["x", "y", "z"];
+export const TRANS_STEP_PRESETS = [0.1, 0.5, 1, 2, 5, 10];
+export const ROT_STEP_PRESETS = [0.1, 0.5, 1, 2, 5];
+export const DEFAULT_TRANS_STEP = 0.5;
+export const DEFAULT_ROT_STEP = 0.5;
+
+// 点动步长：平移轴用平移步长（mm），旋转轴用旋转步长（°）。
+export function jogStepFor(axis, transStep, rotStep) {
+  return TRANS_AXES.includes(axis) ? transStep : rotStep;
+}
+
+// 点动请求载荷（REST POST /api/arm/jog）：step 平移 mm / 旋转 °，dir ∈ {+1, -1}。
+export function jogRequest(axis, dir, transStep, rotStep, gear = DEFAULT_GEAR) {
+  return { axis, dir, step: jogStepFor(axis, transStep, rotStep), gear };
+}
+
+// 直达请求载荷（REST POST /api/arm/goto）：manualPose.x/y/z 为 mm、rx/ry/rz 为 °，
+// 服务端载荷 x/y/z 为米（与其余 sim REST 端点米制一致）、rx/ry/rz 为度。
+export function gotoRequest(manualPose) {
+  return {
+    x: manualPose.x / 1000,
+    y: manualPose.y / 1000,
+    z: manualPose.z / 1000,
+    rx: manualPose.rx,
+    ry: manualPose.ry,
+    rz: manualPose.rz,
+  };
+}
+
+// ---------- 拖拽允许判定（issue #457 场景锁） ----------
+
+// 场景锁 = 总闸（锁全部拖拽）；workbench.locked 只锁工作台。返回 false 时拖拽
+// 不建立会话（前端禁拖 + 服务端 409 兜底）。
+export function canDrag(kind, { sceneLocked, workbenchLocked }) {
+  if (sceneLocked) return false;
+  if (kind === "workbench" && workbenchLocked) return false;
+  return true;
+}
