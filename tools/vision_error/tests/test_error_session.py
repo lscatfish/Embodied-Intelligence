@@ -1,6 +1,6 @@
 """视觉误差测量会话编排测试（issue #255，issue #257 迁 tools/vision_error/）：fake 机械臂 + 打桩检测后端。
 
-复用 tests/vision/test_detect_colors.py 的 backend 注入先例（HomographyCatalog
+复用 tests/embodied_agent/vision/test_detect_colors.py 的 backend 注入先例（HomographyCatalog
 真目录 + 打桩 _detect_sync），机械臂用假对象。断言走位序列、门槛拒绝、
 掉色记录与落盘文件结构。
 """

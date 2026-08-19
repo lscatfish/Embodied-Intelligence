@@ -40,6 +40,6 @@ deploy/
 
 ## 注意事项
 
-- 部署产物勿随手改：bridge_dist 的改动应与 src 侧同源同因，改完跑 `uv run pytest tests/deploy tests/speech -v`。
+- 部署产物勿随手改：bridge_dist 的改动应与 src 侧同源同因，改完跑 `uv run pytest tests/embodied_agent/deploy tests/embodied_agent/speech -v`。
 - `bridge_dist/.env` 由 PC 端（Web GUI `/api/eai_box/env`）编辑并随部署同步；`venv/`、`logs/`、`*.pid` 为本地生成，不提交 Git。
 - 部署细节（一键命令、代理、systemd、故障排查）一律以 [linux/README.md](linux/README.md) 为准。

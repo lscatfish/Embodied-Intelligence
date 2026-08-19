@@ -118,7 +118,7 @@ def _build_config_appliers(
 ) -> dict[str, ConfigApplier]:
     """装配配置事务的热应用表（issue #398 接线锁定提为模块级）。
 
-    键集合即热应用目标全集；tests/agent/test_config_committer.py 锁定其与
+    键集合即热应用目标全集；tests/embodied_agent/agent/test_config_committer.py 锁定其与
     config_committer._APPLY_ORDER 一致——少接/多接一个目标测试即红。
     """
 

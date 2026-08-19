@@ -145,11 +145,11 @@ test runner 单测覆盖（仓库无 npm 依赖，node v24 可用即可）：
 
 ```bash
 # 仓库根目录运行
-node --test "tests_simulator/panel_js/*.test.mjs"
+node --test "tests/simulator/panel_js/*.test.mjs"
 ```
 
-- 测试目录 `tests_simulator/panel_js/`（pytest 不收集 .mjs，与 `uv run pytest
-  tests_simulator/` 互不干扰）。测试文件直接 import `panel_logic.js`；`static/
+- 测试目录 `tests/simulator/panel_js/`（pytest 不收集 .mjs，与 `uv run pytest
+  tests/simulator/` 互不干扰）。测试文件直接 import `panel_logic.js`；`static/
   package.json` 声明 `"type": "module"`，使 node 按 ES module 解析该 .js 文件。
 - 用例覆盖（issue #487）：#443 回归（pointerdown→move×N→up 序列断言被拖对象 z
   全程 = 初始 z）、抓取偏移语义（中心不吸附鼠标、多次 move 不漂移）、submitLocal

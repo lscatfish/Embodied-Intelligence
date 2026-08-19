@@ -10,7 +10,7 @@
 - 部署包 ↔ 盒子 systemd 服务名：`PACKAGE_SERVICE_NAMES`
   （服务名叶子常量仍归两个部署器模块，此处收编映射关系）。
 
-切换顺序语义（正确性设计，tests/gui/test_inference_location.py 锁定）：
+切换顺序语义（正确性设计，tests/embodied_agent/gui/test_inference_location.py 锁定）：
 - 切盒子端：先 commit 后 stop 本地服务（停失败无害，本地服务闲置而已）；
 - 切 PC 端：先 start 本地服务后 commit（起不来则配置不动，仍指向盒子）。
 """

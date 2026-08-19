@@ -117,8 +117,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | 目录 | 作用 | 备注 |
 | ------ | ------ | ------ |
 | `src/` | 源码：`src/embodied_agent/`（Agent 主控）、`src/simulator/`（仿真世界）、`src/robot_protocol/`（中立协议底座），见"架构概览" | — |
-| `tests/` | 测试，按功能模块分子目录 | 见下文 tests/ 小节 |
-| `tests_simulator/` | 仿真世界模型测试（sim 分支；pyproject testpaths 不含它，用显式路径 `uv run pytest tests_simulator/` 跑） | 见 [AGENTS.md](src/simulator/AGENTS.md) |
+| `tests/` | 测试单树，按 src 三大顶层包分块（embodied_agent / simulator / robot_protocol） | 见下文 tests/ 小节 |
 | `tools/` | 独立辅助工具包（VM/AUBO 冒烟服务等） | 见下文 tools/ 小节；`src/` 禁静态 import `tools/`，`tools/` 可复用 `src/` 公共能力 |
 | `assets/` | 预合成语音素材（`speech/*.wav`：唤醒应答"我在"、任务开始/完成播报等） | — |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案，详见其 README） | 不参与主线构建/引用/CI，仅主线无法运行时考虑 |
@@ -134,7 +133,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 
 ### tests/
 
-按功能模块分子目录（agent/ai/deploy/gui/infra/vision/net/speech/debug/e2e 等）。子目录地图、约定与运行方式见 [tests/AGENTS.md](tests/AGENTS.md)
+按 src 三大顶层包分块：`embodied_agent/`（内部按功能模块分子目录）、`simulator/`、`robot_protocol/`；运行 `uv run pytest tests/ -v`。子目录地图、约定与运行方式见 [tests/AGENTS.md](tests/AGENTS.md)
 
 ### tools/
 

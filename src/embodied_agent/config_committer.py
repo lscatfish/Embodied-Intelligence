@@ -11,7 +11,7 @@ ConfigPersistError，不静默。
 
 字段分类表（FIELD_CLASSES）是显式穷举：每个字段归属 推 AI/语音/视觉/机器人、
 读 live（消费方每次用时现读，换内存即生效）、需重启（构造期捕获，不伪装成热生效）
-之一；tests/agent/test_config_committer.py::test_every_field_classified 强制全覆盖，
+之一；tests/embodied_agent/agent/test_config_committer.py::test_every_field_classified 强制全覆盖，
 新增字段不登记就红。
 """
 
