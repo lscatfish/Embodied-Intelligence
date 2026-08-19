@@ -27,7 +27,7 @@
 | ② | **吸盘垂直度 ΔR** | 吸盘带载倾斜（法兰系常量校正，ΔR = R_nom(rz_确认)⁻¹·R_jog） | `calibration/verticality.py` | #268、#254、#291 |
 | ③ | **工具尖点 t̄** | 法兰系→杯尖偏移（多姿态压点最小二乘） | `calibration/tool_tip.py` | #291 |
 | ④ | **放置校正（手动 6DOF）** | 末端固定误差（自动抓放→贴近托盘→键盘点动→确认样本） | `calibration/placement.py` + `placement_session.py` | — |
-| ④' | **放置补偿经验（自动学习）** | 抓放块-框相对角 yaw；共享工具朝向系推压向量 | `calibration/compensation*.py` | #265、#268、#308、#310、#328 |
+| ④' | **放置补偿经验（自动学习）** | 抓放块-框相对角 yaw；共享工具朝向系推压向量；学习入账经三道几何污染闸门（几何疑似整体拒学/守卫基准观测优先重建/自适应幅值门，ADR 0020） | `calibration/compensation*.py` | #265、#268、#308、#310、#328、#547 |
 | ⑤ | **板位姿跟随** | 托盘整体位移/旋转（六槽 constellation → 刚体变换 M） | `calibration/board_pose.py` + `agent/tasks/board_follow.py` + `agent/workspace.py` | #273（ADR 0011）、#311 |
 | ⑥ | **落槽复检** | 不修正，只裁决（双帧复核 + 最近点 + 槽位容差） | `vision/service.py` 的 `measure_placement` | #310 |
 
@@ -44,7 +44,7 @@
 |------|----------|------|
 | 工具刚体变化（换杯/重装吸盘） | t̄（`tool_tip.json`）与 ΔR（`correction.json`）同链失效——ΔR 指纹已并入 t̄ 内容 | 需重做垂直度会话（含尖点阶段） |
 | Homography 层变化 | 放置校正样本（标定指纹绑定） | 样本失效需重采 |
-| 补偿经验 | schema v5 承载独立 yaw、共享工具推压向量、三种指纹语义与板位姿锚点；v1-v3 旧反馈清零，v4 旧 XY 不迁移但保留板位姿事实 | 经 `CompensationExperience` 管家窗口提交，持久化失败旧快照继续生效 |
+| 补偿经验 | schema v7（v6 缺省补全幅值门字段无损平移，ADR 0020）承载独立 yaw、共享工具推压向量、三种指纹语义与板位姿锚点；v1-v3 旧反馈清零，v4 旧 XY 不迁移但保留板位姿事实 | 经 `CompensationExperience` 管家窗口提交，持久化失败旧快照继续生效 |
 
 统一原则：**缺什么就诚实地失败，不回退、不近似**——缺标定层抛 `CalibrationNotReadyError`，板位姿不可重建返回 None 并中止该步，复检失败区分「双帧皆空」与「偏离期望槽位 X mm」。
 
@@ -64,3 +64,4 @@
 - 板位姿裁决归属：`src/embodied_agent/agent/AGENTS.md`
 - 坐标系与角度约定（权威）：`docs/design/coordinate-system.md`
 - 工具推压与 yaw 领域模型：[`docs/design/10-tool-push-heading-compensation.md`](../design/10-tool-push-heading-compensation.md)
+- 补偿学习几何污染三道闸决策：[`docs/adr/0020-compensation-outlier-gates.md`](../adr/0020-compensation-outlier-gates.md)
