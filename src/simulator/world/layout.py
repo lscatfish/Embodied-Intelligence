@@ -54,7 +54,7 @@ def default_world(
     """构造默认布局的仿真世界。seed 为世界级微扰随机源（release 落点抖动）。
 
     mount 为工具头安装参数（ADR 0018，默认取内置值：相机 dx=0.10 占位）；
-    相机五参数进 ToolHead，吸盘下垂距离/倾角/静止长度进弹簧模型。
+    相机六参数进 ToolHead，吸盘下垂距离/倾角/静止长度进弹簧模型。
     collision_limits 为运动碰撞钳制超限阈值（issue #444 票 06，缺省取内置默认；
     测试可注入小阈值触发超限事件）。
     """
@@ -81,6 +81,7 @@ def default_world(
         camera_dz=mount.camera_dz,
         camera_rx=mount.camera_rx,
         camera_ry=mount.camera_ry,
+        camera_rz=mount.camera_rz,
         spring=SuctionSpring(
             rest_length=mount.suction_rest_length,
             mount_drop=mount.suction_mount_drop,

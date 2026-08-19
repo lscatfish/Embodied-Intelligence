@@ -174,7 +174,8 @@ class ToolHead:
 
     - flange：法兰位姿（基坐标系），复用 RobotPose。
     - camera_dx/dy/dz：相机光心相对法兰中心的位置偏移（法兰局部系，米）；
-      camera_rx/ry：光轴相对法兰局部 +Z 的小倾角（弧度）。偏移仅供视觉取像
+      camera_rx/ry：光轴相对法兰局部 +Z 的小倾角（弧度）；camera_rz：绕法兰
+      安装轴的物理安装转角（弧度，全角度合法，issue #533）。偏移仅供视觉取像
       解算使用，吸附判定不看它。dx 默认 0.10m 为占位值，待真机实测替换。
     - spring：吸盘弹簧模型（接触/密封解算；安装下垂距离/倾角/静止长度在其中）。
     - holding：当前吸附的方块引用，未持有为 None。
@@ -190,6 +191,7 @@ class ToolHead:
     camera_dz: float = 0.0
     camera_rx: float = 0.0
     camera_ry: float = 0.0
+    camera_rz: float = 0.0
     spring: SuctionSpring = field(default_factory=SuctionSpring)
     holding: Block | None = None
     light_on: bool = False

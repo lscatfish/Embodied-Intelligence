@@ -1,9 +1,10 @@
 """仿真器安装与碰撞阈值参数（`simulator.yaml` 加载，ADR 0018 / issue #444 票 06）。
 
 工具头安装几何全真模拟真实安装（issue #456）：
-- 相机：法兰局部系位置偏移 (dx, dy, dz) + 光轴小倾角 (rx, ry) 五参数；
-  + 镜头畸变系数 (k1, k2, p1, p2, k3)（OpenCV 惯例次序，缺省全 0 = 无畸变，
-  issue #504）；
+- 相机：法兰局部系位置偏移 (dx, dy, dz) + 安装姿态角 (rx, ry, rz) 六参数
+  （rx/ry 为光轴小倾角；rz 为绕法兰安装轴的物理安装转角，全角度合法，
+  issue #533）+ 镜头畸变系数 (k1, k2, p1, p2, k3)（OpenCV 惯例次序，缺省
+  全 0 = 无畸变，issue #504）；
 - 吸盘：安装点下垂距离 mount_drop（法兰局部 +Z，即工作方向）+ 轴向小倾角
   (tilt_sx, tilt_sy) + 静止长度 rest_length。
 
@@ -47,7 +48,7 @@ MOUNT_CONFIG_PATH = Path(__file__).resolve().parents[3] / "simulator.yaml"
 DEFAULT_MAX_PENETRATION = 0.005
 DEFAULT_MAX_CONTACT_FORCE = 50.0
 
-_CAMERA_MOUNT_KEYS = ("dx", "dy", "dz", "rx", "ry")  # 安装外参（ToolheadMount 消费）
+_CAMERA_MOUNT_KEYS = ("dx", "dy", "dz", "rx", "ry", "rz")  # 安装外参（ToolheadMount 消费）
 _CAMERA_LENS_KEYS = ("k1", "k2", "p1", "p2", "k3")  # 镜头畸变（load_camera_distortion 消费）
 _CAMERA_KEYS = _CAMERA_MOUNT_KEYS + _CAMERA_LENS_KEYS  # camera 节白名单全集
 _SUCTION_KEYS = ("mount_drop", "tilt_sx", "tilt_sy", "rest_length")
@@ -79,6 +80,7 @@ class ToolheadMount:
     camera_dz: float = 0.0
     camera_rx: float = 0.0
     camera_ry: float = 0.0
+    camera_rz: float = 0.0
     suction_mount_drop: float = 0.0
     suction_tilt_sx: float = 0.0
     suction_tilt_sy: float = 0.0
@@ -136,6 +138,7 @@ def load_toolhead_mount(path: Path = MOUNT_CONFIG_PATH) -> ToolheadMount:
         camera_dz=camera.get("dz", 0.0),
         camera_rx=camera.get("rx", 0.0),
         camera_ry=camera.get("ry", 0.0),
+        camera_rz=camera.get("rz", 0.0),
         suction_mount_drop=suction.get("mount_drop", 0.0),
         suction_tilt_sx=suction.get("tilt_sx", 0.0),
         suction_tilt_sy=suction.get("tilt_sy", 0.0),
@@ -180,7 +183,7 @@ def save_toolhead_mount(mount: ToolheadMount, path: Path = MOUNT_CONFIG_PATH) ->
     """把工具头安装参数写回 `simulator.yaml`（issue #469「保存到 simulator.yaml」）。
 
     - ruamel.yaml round-trip：保留既有注释/格式/未知节（含 collision 等非调参节）；
-    - 只写 camera/suction 两节的九个合法键（顶层节白名单不变），**不校验文件内容**
+    - 只写 camera/suction 两节的十个合法键（顶层节白名单不变），**不校验文件内容**
       的未知键——那是 load 侧（load_toolhead_mount）的职责；保存前文件要么已被
       load 验证过、要么不存在（新建，只写 camera/suction 两节，collision 取默认）；
     - 畸变键（k1/k2/p1/p2/k3）不参与写回：面板调参不含畸变；round-trip 天然保留
@@ -208,6 +211,7 @@ def save_toolhead_mount(mount: ToolheadMount, path: Path = MOUNT_CONFIG_PATH) ->
     camera["dz"] = mount.camera_dz
     camera["rx"] = mount.camera_rx
     camera["ry"] = mount.camera_ry
+    camera["rz"] = mount.camera_rz
     suction = data.get("suction")
     if not isinstance(suction, dict):
         suction = {}
