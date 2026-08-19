@@ -7,7 +7,7 @@
   加载经 ESTIMATOR_REGISTRY「名字 → 估计器类」分派（ADR 0021 决策 ③）。
 
 换算法/换策略 = 新增一个估计器实现文件 + 注册表登记一行；不再动
-ExperienceState 字段定义与迁移链（state blob 由算法自定义）。
+ExperienceState 字段定义（state blob 由算法自定义）。
 
 依赖方向（单向语义，见 ADR 0021）：
 - compensation.py 只 import 本文件的 IngestionReceipt（放在其模块底部，
