@@ -46,6 +46,8 @@ export const api = {
   createWaypoint: (name, note) => request('POST', '/waypoints/create', { name, note }),
   gotoWaypoint: (name) => request('POST', '/waypoints/goto', { name }),
   deleteWaypoint: (name) => request('DELETE', `/waypoints/${name}`),
+  // 内设点位清除示教坐标（issue #550）：不可删但可清后重示教
+  clearWaypoint: (name) => request('POST', '/waypoints/clear', { name }),
   updateWaypointNote: (name, note) => request('POST', '/waypoints/note', { name, note }),
   pinWaypoint: (name, pinned) => request('POST', '/waypoints/pin', { name, pinned }),
   textCommand: (text) => request('POST', '/text_command', { text }),
@@ -87,6 +89,10 @@ export const api = {
   getZones: () => request('GET', '/zones'),
   saveZone: (key) => request('POST', '/zones/save', { key }),
   gotoZone: (key) => request('POST', '/zones/goto', { key }),
+  // 任务二观测站位（issue #550）：主观察位 + 补充观察点子点位
+  getObservationStations: () => request('GET', '/observation-stations'),
+  addSubStation: (area) => request('POST', '/observation-stations/sub', { area }),
+  removeSubStation: (name) => request('DELETE', `/observation-stations/sub/${name}`),
   calibDetect: (waypoint, color, layer = null, purpose = null) => request('POST', '/calibration/detect', { waypoint, color, layer, purpose }),
   placementCorrectionStatus: () => request('GET', '/placement-correction'),
   placementCorrectionSettings: (approachMarginMm) => request('PUT', '/placement-correction/settings', { approach_margin_mm: approachMarginMm }),
