@@ -34,7 +34,7 @@ from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera
 from simulator.render.renderer import PinholeRenderer
 from simulator.store.layout_store import LAYOUT_DIR_DEFAULT, LayoutStore
-from simulator.web import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT, create_panel_app
+from simulator.web.app import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT, create_panel_app
 from simulator.world.errors import SimulatorError
 from simulator.world.layout import default_world
 

@@ -43,7 +43,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from robot_protocol.pose import RobotPose, quaternion_multiply, quaternion_to_rotation_matrix, rpy_to_quaternion
-from simulator.physics import ContactReport, PhysicsTicker, PhysicsWorld
+from simulator.physics.ticker import PhysicsTicker
+from simulator.physics.world import ContactReport, PhysicsWorld
 from simulator.world.entities import (
     BLOCK_EDGE,
     CARD_HALF_X,

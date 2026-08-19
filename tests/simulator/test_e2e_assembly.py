@@ -53,21 +53,21 @@ from embodied_agent.vision.opencv.homography import HomographyModel
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_client import VmClient
 from robot_protocol.pose import RobotPose
-from simulator import (
-    BLOCK_EDGE,
-    PLATE_THICKNESS,
-    SLOT_COLORS,
-    SUCTION_REST_LENGTH,
-    TABLE_SURFACE_Z,
-    BlockColor,
-    BlockState,
-    PinholeRenderer,
-    VirtualCamera,
-    default_world,
-)
 from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
-from simulator.world.entities import CAMERA_DX_DEFAULT
+from simulator.render.camera import VirtualCamera
+from simulator.render.renderer import PinholeRenderer
+from simulator.world.entities import (
+    BLOCK_EDGE,
+    CAMERA_DX_DEFAULT,
+    PLATE_THICKNESS,
+    SLOT_COLORS,
+    BlockColor,
+    BlockState,
+)
+from simulator.world.layout import default_world
+from simulator.world.spring import SUCTION_REST_LENGTH
+from simulator.world.world import TABLE_SURFACE_Z
 
 # 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
 _DOWN = (0.0, 1.0, 0.0, 0.0)

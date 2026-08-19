@@ -16,7 +16,8 @@ import time
 import pytest
 
 from robot_protocol.pose import RobotPose, quaternion_inverse, quaternion_multiply
-from simulator.physics import ContactReport, PhysicsTicker, PhysicsWorld
+from simulator.physics.ticker import PhysicsTicker
+from simulator.physics.world import ContactReport, PhysicsWorld
 
 # 方块半边长 / 边长（与实体口径 entities.py BLOCK_EDGE=0.03 一致）
 HALF = 0.015

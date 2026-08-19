@@ -14,20 +14,17 @@ import pytest
 
 from embodied_agent.vision.opencv.detector import DEFAULT_THRESHOLDS
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
-from simulator import (
-    BLOCK_EDGE,
+from simulator.render.camera import CAMERA_HEIGHT, CAMERA_WIDTH, VirtualCamera
+from simulator.render.renderer import (
     BLOCK_FACE_BGR,
-    CAMERA_HEIGHT,
-    CAMERA_WIDTH,
-    PLATE_THICKNESS,
-    BlockColor,
+    BLOCK_SIDE_BGR,
+    TABLE_BGR,
     PinholeRenderer,
-    VirtualCamera,
+    _clip_to_near_plane,
     capture_filename,
-    default_world,
 )
-from simulator.render.renderer import BLOCK_SIDE_BGR, TABLE_BGR, _clip_to_near_plane
-from simulator.world.layout import FLANGE_HOME_Z, WORKBENCH_DEFAULT_X, WORKBENCH_DEFAULT_Y
+from simulator.world.entities import BLOCK_EDGE, PLATE_THICKNESS, BlockColor
+from simulator.world.layout import FLANGE_HOME_Z, WORKBENCH_DEFAULT_X, WORKBENCH_DEFAULT_Y, default_world
 
 # 手算焦距：fx = (W/2) / tan(fov/2)
 EXPECTED_FX = (CAMERA_WIDTH / 2.0) / math.tan(math.radians(60.0) / 2.0)
