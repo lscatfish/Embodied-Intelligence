@@ -1,0 +1,72 @@
+"""agent 测试数据单一事实来源（issue #575 首批）。
+
+本模块是 agent 测试数据的单一事实来源：点位名、位姿、fake 子点位只在此定义一次，
+装配（step_testkit）与断言（各测试文件）共用同一份符号。数据符号与替身/装配
+（step_testkit）分离：替身只负责装配，不各自手写默认数据。
+
+生产拥有的名字（区主观察位）从生产常量 import 派生，不重写；生产模板键但无常量
+可导的（DEFAULT_WAYPOINTS 是 dict）才在此单点定义。fake 子点位/位姿只在此处定义
+一次，装配与断言共用。
+"""
+
+from __future__ import annotations
+
+from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS
+from robot_protocol.pose import RobotPose
+
+# 生产事实派生：区主观察位点位名（"source_area_obs" / "target_area_obs"）
+SOURCE_OBS: str = AREA_MAIN_STATIONS["source"].waypoint
+TARGET_OBS: str = AREA_MAIN_STATIONS["target"].waypoint
+
+# 生产模板键但无常量可导（DEFAULT_WAYPOINTS 是 dict）：单点定义
+SCENE_OBS: str = "scene_obs"
+
+# 机器人航点表主观察位键（DEFAULT_WAYPOINTS 模板键，Task2Motion 运动流 goto 名硬编码，
+# 无常量可导）：与 AREA_MAIN_STATIONS 独立定义，单点锁定（同 SCENE_OBS 模式，issue #575）
+WAYPOINT_SOURCE_OBS: str = "source_area_obs"
+WAYPOINT_TARGET_OBS: str = "target_area_obs"
+
+# fake 子点位（与生产自动命名 `{area}_sub_{n}` 同构，#555 口径）：装配缺省与断言共用这一份
+SOURCE_SUBS: tuple[str, ...] = ("source_sub_1", "source_sub_2")
+TARGET_SUBS: tuple[str, ...] = ("target_sub_1", "target_sub_2")
+
+# 位姿常量（自 step_testkit 迁入，全测试树单一定义；值必须一字不改）
+SOURCE_POSE = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
+TARGET_POSE = RobotPose(x=0.3, y=0.4, z=0.15, qw=1.0)
+AWAY_POSE = RobotPose(x=0.0, y=0.0, z=0.5, qw=1.0)  # 远离两个观察位（默认初始位姿）
+
+# 子位姿 = 所属区主位 x 偏移（1 号 +0.1、2 号 -0.1），y/z/qw 不变；与 test_visual_search
+# 原手动展开的 _SOURCE_SUB_1_POSE 等四个值完全一致
+SOURCE_SUB_POSES: tuple[RobotPose, ...] = (
+    RobotPose(x=SOURCE_POSE.x + 0.1, y=SOURCE_POSE.y, z=SOURCE_POSE.z, qw=1.0),
+    RobotPose(x=SOURCE_POSE.x - 0.1, y=SOURCE_POSE.y, z=SOURCE_POSE.z, qw=1.0),
+)
+TARGET_SUB_POSES: tuple[RobotPose, ...] = (
+    RobotPose(x=TARGET_POSE.x + 0.1, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0),
+    RobotPose(x=TARGET_POSE.x - 0.1, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0),
+)
+
+
+def fake_waypoint_world(*, with_subs: bool = False) -> dict[str, RobotPose]:
+    """fake 世界点位表：两区主观察位（观测站名 + 机器人航点表名并集）。
+
+    正常态两来源同名（source_area_obs/target_area_obs），dict 去重后行为等同
+    step_testkit 旧缺省；生产只改区定义（AREA_MAIN_STATIONS）而航点表/运动流未改时，
+    观测站驱动（visual_search）与运动流驱动（assembly_step_order）两侧的 goto
+    都仍能命中，改名实验零红。with_subs=True 时并入 SOURCE_SUBS/TARGET_SUBS 子点位。
+    """
+    world = {
+        SOURCE_OBS: SOURCE_POSE,
+        TARGET_OBS: TARGET_POSE,
+        WAYPOINT_SOURCE_OBS: SOURCE_POSE,
+        WAYPOINT_TARGET_OBS: TARGET_POSE,
+    }
+    if with_subs:
+        world.update(zip(SOURCE_SUBS, SOURCE_SUB_POSES))
+        world.update(zip(TARGET_SUBS, TARGET_SUB_POSES))
+    return world
+
+
+def goto(name: str) -> str:
+    """RecordingRobot.calls 的 goto 留痕格式，单一拼接实现。"""
+    return f"goto:{name}"

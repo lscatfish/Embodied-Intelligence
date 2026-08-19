@@ -6,9 +6,14 @@ StepEnv 只承载测试数据与装配，不复刻 AgentContext。
 
 注意：本模块命名为 step_testkit 而非 conftest，避免被根目录 tests/conftest.py
 遮蔽（pytest 会把 tests/ 与 tests/agent/ 同时插进 sys.path）。
+
+数据符号（点位名/位姿/fake 子点位）见 testkit_data（issue #575 首批），
+本模块只做替身与装配，不各自手写默认数据。
 """
 
 from __future__ import annotations
+
+from testkit_data import AWAY_POSE, SOURCE_SUBS, TARGET_SUBS, fake_waypoint_world
 
 from embodied_agent.agent.context import CancellationGuard
 from embodied_agent.agent.tasks.assembly_position_prior import AssemblyPositionPriorBuilder, MappingStation
@@ -20,10 +25,6 @@ from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.speech.announcer import Announcer
 from robot_protocol.pose import RobotPose
 
-SOURCE_POSE = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
-TARGET_POSE = RobotPose(x=0.3, y=0.4, z=0.15, qw=1.0)
-AWAY_POSE = RobotPose(x=0.0, y=0.0, z=0.5, qw=1.0)  # 远离两个观察位（默认初始位姿）
-
 
 class RecordingRobot:
     """记录运动序列的机械臂 mock：goto 跟踪位姿，pick/place 只留痕（不改位姿）。
@@ -34,9 +35,7 @@ class RecordingRobot:
 
     def __init__(self, pose: RobotPose = AWAY_POSE, waypoints: dict | None = None):
         self._pose = pose
-        self._waypoints = (
-            waypoints if waypoints is not None else {"source_area_obs": SOURCE_POSE, "target_area_obs": TARGET_POSE}
-        )
+        self._waypoints = waypoints if waypoints is not None else fake_waypoint_world()
         self.calls: list[str] = []
 
     def waypoint_pose(self, name):
@@ -160,16 +159,13 @@ class _MemoryStationProvider:
 
 
 def make_station_provider(subs: dict[str, list[str]] | None = None) -> StationProvider:
-    """内存 StationProvider fake；缺省子点位与生产自动命名 `{area}_sub_{n}` 同构。
+    """内存 StationProvider fake；缺省子点位引自 testkit_data 常量（单一事实来源）。
 
     只伪造 I/O（不落盘），主站位与子点位派生复用生产区定义常量（AREA_MAIN_STATIONS），
     不重写业务算法。
     """
     if subs is None:
-        subs = {
-            "source": ["source_sub_1", "source_sub_2"],
-            "target": ["target_sub_1", "target_sub_2"],
-        }
+        subs = {"source": list(SOURCE_SUBS), "target": list(TARGET_SUBS)}
     return _MemoryStationProvider(subs)
 
 
