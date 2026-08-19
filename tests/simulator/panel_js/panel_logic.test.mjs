@@ -215,9 +215,23 @@ test("骑板判定：台面上方块（中心 z 贴台面非贴板面）不算�
   const view = mockTrayView({ x: 0.2, y: 0.1 });
   view.blocks = [
     // XY 在板矩形内，但中心 z = 0.015 = 半边长（贴台面，比板面低板厚 0.006），③ 不满足
+    // （0.006 离 5e-3 容差上缘仅 1mm，此处即"别误收台面方块"的边界约束）
     { color: "red", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.015 } },
   ];
   assert.deepEqual(trayRiderOffsets(view), {});
+});
+
+test("骑板判定：z 容差 5e-3 内仍算骑板（镜像后端 TRAY_RIDE_Z_TOL=5e-3）", () => {
+  const view = mockTrayView({ x: 0.2, y: 0.1 });
+  view.blocks = [
+    // restZ = 0.006 + 0.015 = 0.021；yellow 中心 z = 0.025（离板 4mm ∈ (3e-3, 5e-3]：
+    // 前后端统一 5e-3 后判骑板，旧 3e-3 会漏判导致松手跳变）；
+    // orange 中心 z = 0.027（离板 6mm > 5e-3，不判骑板）
+    { color: "yellow", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.021 + 0.004 } },
+    { color: "orange", state: "on_table", pose3d: { x: 0.2, y: 0.13, z: 0.021 + 0.006 } },
+  ];
+  const riders = trayRiderOffsets(view);
+  assert.deepEqual(Object.keys(riders).sort(), ["yellow"]);
 });
 
 test("骑板判定：gripped 方块不算骑板（即使位置与高度都满足）", () => {
@@ -242,7 +256,7 @@ test("骑板判定：托盘带 yaw 时偏移 = 托盘局部差经 yaw 旋转换�
   const wbYaw = 0.3;
   const trayYaw = 0.4;
   const view = mockTrayView({ x: 0.2, y: 0.1 }, { wbYaw, trayYaw });
-  const yawBase = wbYaw + trayYaw; // 托盘基系朝向（四元数提取应得此值）
+  const yawBase = wbYaw + trayYaw; // 托盘基系朝向（tray.yaw + workbench.yaw）
   const c = Math.cos(yawBase);
   const s = Math.sin(yawBase);
   // 骑板方块放托盘局部 (0.05, 0.03)：基系位置 = 托盘基系 + R(yawBase)·(0.05, 0.03)
