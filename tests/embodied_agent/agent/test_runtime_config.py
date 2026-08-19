@@ -184,3 +184,99 @@ def test_invalid_placement_sample_fails(tmp_path: Path) -> None:
 
     with pytest.raises(RuntimeConfigError, match="放置校正数据"):
         prepare_runtime_config(root=paths.root, legacy_motion=_legacy_profiles())
+
+
+_LEGACY_SAMPLE_WAYPOINTS = ("source_area_left", "source_area_right", "target_area_left", "target_area_right")
+
+
+class TestObservationStationsConfig:
+    """观测站位配置（issue #550）：新根生成 / 旧根迁移 / 结构校验。"""
+
+    def test_new_root_generates_observation_stations_default(self, tmp_path: Path) -> None:
+        paths = prepare_runtime_config(root=tmp_path / "runtime_config", legacy_motion=_legacy_profiles())
+
+        data = json.loads(paths.observation_stations.read_text(encoding="utf-8"))
+        assert data["schema_version"] == 1
+        assert data["areas"]["source"] == {"main": "source_area_obs", "sub_stations": []}
+        assert data["areas"]["target"] == {"main": "target_area_obs", "sub_stations": []}
+
+    def test_existing_root_without_stations_migrates_and_strips_legacy(self, tmp_path: Path) -> None:
+        root = tmp_path / "runtime_config"
+        paths = prepare_runtime_config(root=root, legacy_motion=_legacy_profiles())
+        # 模拟旧根：stations 文件缺失 + waypoints.json 残留 4 个遗留斜采样位
+        paths.observation_stations.unlink()
+        waypoints = json.loads(paths.waypoints.read_text(encoding="utf-8"))
+        for name in _LEGACY_SAMPLE_WAYPOINTS:
+            waypoints[name] = {
+                "x": 0.1,
+                "y": 0.2,
+                "z": 0.3,
+                "qw": 1.0,
+                "qx": 0.0,
+                "qy": 0.0,
+                "qz": 0.0,
+                "note": "遗留斜采样位",
+                "pinned": False,
+            }
+        paths.waypoints.write_text(json.dumps(waypoints, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        loaded = prepare_runtime_config(root=root, legacy_motion=_legacy_profiles())
+
+        migrated = json.loads(loaded.observation_stations.read_text(encoding="utf-8"))
+        assert migrated["areas"]["source"]["sub_stations"] == []
+        remaining = json.loads(loaded.waypoints.read_text(encoding="utf-8"))
+        for name in _LEGACY_SAMPLE_WAYPOINTS:
+            assert name not in remaining
+
+    def test_existing_root_with_stations_keeps_user_waypoints(self, tmp_path: Path) -> None:
+        """stations 文件已存在：迁移不碰 waypoints.json（4 个名字若再出现即用户自建）。"""
+        root = tmp_path / "runtime_config"
+        paths = prepare_runtime_config(root=root, legacy_motion=_legacy_profiles())
+        waypoints = json.loads(paths.waypoints.read_text(encoding="utf-8"))
+        waypoints["source_area_left"] = {"x": 0.1, "note": "用户自建", "pinned": False}
+        paths.waypoints.write_text(json.dumps(waypoints, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        loaded = prepare_runtime_config(root=root, legacy_motion=_legacy_profiles())
+
+        remaining = json.loads(loaded.waypoints.read_text(encoding="utf-8"))
+        assert "source_area_left" in remaining
+
+    def test_invalid_observation_stations_schema_fails(self, tmp_path: Path) -> None:
+        paths = prepare_runtime_config(root=tmp_path / "runtime_config", legacy_motion=_legacy_profiles())
+        paths.observation_stations.write_text('{"schema_version": 99}', encoding="utf-8")
+
+        with pytest.raises(RuntimeConfigError, match="观测站位配置"):
+            prepare_runtime_config(root=paths.root, legacy_motion=_legacy_profiles())
+
+    def test_invalid_observation_stations_area_fails(self, tmp_path: Path) -> None:
+        paths = prepare_runtime_config(root=tmp_path / "runtime_config", legacy_motion=_legacy_profiles())
+        paths.observation_stations.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "areas": {"source": {"main": "source_area_obs", "sub_stations": []}},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(RuntimeConfigError, match="观测站位配置"):
+            prepare_runtime_config(root=paths.root, legacy_motion=_legacy_profiles())
+
+    def test_invalid_observation_stations_sub_format_fails(self, tmp_path: Path) -> None:
+        paths = prepare_runtime_config(root=tmp_path / "runtime_config", legacy_motion=_legacy_profiles())
+        paths.observation_stations.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "areas": {
+                        "source": {"main": "source_area_obs", "sub_stations": "bad"},
+                        "target": {"main": "target_area_obs", "sub_stations": []},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(RuntimeConfigError, match="观测站位配置"):
+            prepare_runtime_config(root=paths.root, legacy_motion=_legacy_profiles())

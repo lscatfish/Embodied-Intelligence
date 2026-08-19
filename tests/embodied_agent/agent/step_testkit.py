@@ -11,9 +11,10 @@ StepEnv 只承载测试数据与装配，不复刻 AgentContext。
 from __future__ import annotations
 
 from embodied_agent.agent.context import CancellationGuard
-from embodied_agent.agent.tasks.assembly_position_prior import AssemblyPositionPriorBuilder
+from embodied_agent.agent.tasks.assembly_position_prior import AssemblyPositionPriorBuilder, MappingStation
 from embodied_agent.agent.tasks.assembly_step import AssemblyStepExecutor
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
+from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS, StationProvider
 from embodied_agent.agent.tasks.visual_search import VisualSearcher
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.speech.announcer import Announcer
@@ -147,14 +148,45 @@ def make_follower(robot, vision, workspace) -> BoardPoseFollower:
     return BoardPoseFollower(robot=robot, vision=vision, workspace=workspace)
 
 
-def make_searcher(robot, vision, workspace, log, *, retry_delay_s: float = 0.0) -> VisualSearcher:
-    """真实 VisualSearcher 窄构造装配（测试默认重拍延时归零，单测试 <5s 纪律）。"""
+class _MemoryStationProvider:
+    """内存 StationProvider fake：只承载子点位配置，主站位/派生逻辑与生产同源。"""
+
+    def __init__(self, subs: dict[str, list[str]]):
+        self._subs = subs
+
+    def stations(self, area: str) -> list[MappingStation]:
+        main = AREA_MAIN_STATIONS[area]
+        return [main] + [MappingStation(name, main.waypoint, main.detects) for name in self._subs.get(area, [])]
+
+
+def make_station_provider(subs: dict[str, list[str]] | None = None) -> StationProvider:
+    """内存 StationProvider fake；缺省 = 旧 6 站位布局（source/target 各 2 个斜采样位）。
+
+    只伪造 I/O（不落盘），主站位与子点位派生复用生产区定义常量（AREA_MAIN_STATIONS），
+    不重写业务算法。
+    """
+    if subs is None:
+        subs = {
+            "source": ["source_area_left", "source_area_right"],
+            "target": ["target_area_left", "target_area_right"],
+        }
+    return _MemoryStationProvider(subs)
+
+
+def make_searcher(
+    robot, vision, workspace, log, *, retry_delay_s: float = 0.0, stations: StationProvider | None = None
+) -> VisualSearcher:
+    """真实 VisualSearcher 窄构造装配（测试默认重拍延时归零，单测试 <5s 纪律）。
+
+    stations 缺省 = make_station_provider()（旧 6 站位布局，保持既有用例语义）。
+    """
     return VisualSearcher(
         robot=robot,
         vision=vision,
         workspace=workspace,
         log=log,
         cancel=make_cancel(),
+        stations=stations if stations is not None else make_station_provider(),
         retry_delay_s=retry_delay_s,
     )
 

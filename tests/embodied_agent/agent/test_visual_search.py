@@ -11,7 +11,14 @@ import sys
 from pathlib import Path
 
 import pytest
-from step_testkit import RecordingRobot, StepEnv, make_executor, make_follower, make_searcher
+from step_testkit import (
+    RecordingRobot,
+    StepEnv,
+    make_executor,
+    make_follower,
+    make_searcher,
+    make_station_provider,
+)
 
 from embodied_agent.agent.tasks.assembly_step import AssemblyStepFailure
 from embodied_agent.agent.workspace import BoardAbortReason, WorkspaceObject
@@ -95,13 +102,15 @@ def _board(colors=()) -> dict[str, list[TrayObject]]:
     return {color: [_tray(color, _TRAY_PRIORS[color])] for color in colors}
 
 
-def _make_ctx(*, with_search=True, with_follow=True, retry_delay_s: float = 0.0):
+def _make_ctx(*, with_search=True, with_follow=True, retry_delay_s: float = 0.0, stations=None):
     robot = RecordingRobot(waypoints=dict(_WAYPOINTS))
     vision = SearchVision()
     ctx = StepEnv(robot, vision)
     follower = make_follower(robot, vision, ctx.workspace) if with_follow else None
     searcher = (
-        make_searcher(robot, vision, ctx.workspace, ctx.log, retry_delay_s=retry_delay_s) if with_search else None
+        make_searcher(robot, vision, ctx.workspace, ctx.log, retry_delay_s=retry_delay_s, stations=stations)
+        if with_search
+        else None
     )
     ctx.follower = follower
     ctx.searcher = searcher
@@ -156,6 +165,37 @@ class TestBlockSearch:
         assert len(vision.block_calls) == 6
         assert ctx.workspace.preferred_station("source") is None
         assert any(action == "search_exhausted" for _module, action, _msg in ctx.log_recorder.logs)
+
+    @pytest.mark.asyncio
+    async def test_no_sub_stations_retries_main_once_then_exhausts(self):
+        """未配置子点位（user story 12）：块搜索 = 主观察位原地重拍一次后耗尽，不猜坐标。"""
+        ctx, vision, robot = _make_ctx(stations=make_station_provider({"source": [], "target": []}))
+        vision.block_script = [None] * 2
+
+        found = await ctx.searcher.find_missing_block("红", motion=make_motion(ctx))
+
+        assert found is None
+        assert robot.calls == ["goto:source_area_obs"]
+        assert vision.block_calls == ["source_area_obs", "source_area_obs"]  # 现拍 + 原地重拍各一次
+        assert ctx.workspace.preferred_station("source") is None
+        assert any(action == "search_exhausted" for _module, action, _msg in ctx.log_recorder.logs)
+
+    @pytest.mark.asyncio
+    async def test_custom_sub_station_order_traversed(self):
+        """自定义子点位配置：按配置顺序遍历（块侧首命即停，不重复过滤）。"""
+        ctx, vision, robot = _make_ctx(
+            stations=make_station_provider({"source": ["source_area_right", "source_area_left"], "target": []})
+        )
+        block = BlockObject(x=0.34, y=-0.21, z=0.10, angle=0.0, color="红", capture_pose=_SOURCE_RIGHT_POSE)
+        vision.block_script = [None, None, block]  # 主位空（现拍+重拍）→ 首个子点位 right 命中
+
+        found = await ctx.searcher.find_missing_block("红", motion=make_motion(ctx))
+
+        assert found is block
+        assert robot.calls == ["goto:source_area_obs", "goto:source_area_right"]
+        # 子点位标定属主从所属区主观察位派生：三拍检测都挂 source_area_obs（与生产派生一致）
+        assert vision.block_calls == ["source_area_obs", "source_area_obs", "source_area_obs"]
+        assert ctx.workspace.preferred_station("source") == ("source_area_right", "source_area_obs")
 
 
 class TestBoardSearch:
