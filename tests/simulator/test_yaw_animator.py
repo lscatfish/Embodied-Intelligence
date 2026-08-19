@@ -179,7 +179,7 @@ async def test_stop_then_continue_from_current_yaw() -> None:
     animator = YawAnimator(world)
     task = asyncio.create_task(animator.rotate("tray", 45))
     await asyncio.sleep(0.2)  # ~40% 进度
-    animator.stop()
+    await animator.stop_and_wait()
     assert await task is False
     yaw_interrupted = world.tray.yaw  # 此刻无在途动画，读数稳定
     assert math.radians(1) < yaw_interrupted < math.radians(44), "应停在半程"
@@ -206,16 +206,25 @@ async def test_concurrent_rotate_interrupts_in_flight() -> None:
 
 
 @pytest.mark.asyncio
-async def test_busy_flag_tracks_animation() -> None:
+async def test_queued_rotate_yields_to_stop_and_wait() -> None:
+    """让位竞态回归（评审发现）：已排队未开播的旋转不得清掉停止事件开播、把后到的
+    场景写入（stop_and_wait，如拖拽提交）挡在锁外等满整段动画——排队旋转进锁即放弃。"""
     world = default_world(seed=42)
     animator = YawAnimator(world)
-    assert animator.busy is False
-    task = asyncio.create_task(animator.rotate("tray", 45))
-    await asyncio.sleep(0.05)
-    assert animator.busy is True
-    animator.stop()
-    assert await task is False
-    assert animator.busy is False
+    yaw0 = world.tray.yaw
+    task1 = asyncio.create_task(animator.rotate("tray", 45))
+    await asyncio.sleep(0.1)
+    task2 = asyncio.create_task(animator.rotate("tray", 45))  # 排队（打断 task1）
+    await asyncio.sleep(0)  # 让 task2 完成登记（代际自增 + 排队等锁）
+    await animator.stop_and_wait()  # 后到的场景写入：不应被 task2 挡住 0.5s
+
+    assert await task1 is False
+    assert await task2 is False, "排队旋转应让位给后到的场景写入，不开播"
+    # 让位后世界静止在 task1 的半程，不再有动画推进
+    yaw_after = world.tray.yaw
+    await asyncio.sleep(0.1)
+    assert world.tray.yaw == pytest.approx(yaw_after, abs=1e-12)
+    assert math.radians(1) < yaw_after - yaw0 < math.radians(44)
 
 
 @pytest.mark.asyncio
@@ -230,7 +239,6 @@ async def test_stop_and_wait_yields_world_for_scene_write() -> None:
     elapsed = time.perf_counter() - t0
     assert await task is False
     assert elapsed < 0.4, "应在下一个小步等待点立即让位，而非等满 0.5s"
-    assert animator.busy is False
     # 空闲时再调一次（幂等，不挂死）
     await asyncio.wait_for(animator.stop_and_wait(), timeout=1.0)
 

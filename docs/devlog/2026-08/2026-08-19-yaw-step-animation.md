@@ -43,3 +43,20 @@ grilling 达成共识（spec #561）：**后端分步真实推进**（中间帧�
 - 拖拽平滑（松手补间轨迹）spec #561 明确 out of scope。
 - 动画中途吸走正被旋转的目标方块：下一小步按既有「持有中拒绝」约束抛错（端点回 ok:false），
   属明确报错语义，不静默吞掉。
+
+## 评审修订（code-review 双轴后）
+
+- 修复让位竞态（Spec 轴发现）：`rotate()` 原「set 停止事件 → 排队等锁 → 进锁 clear」
+  序列下，已排队的旋转会清掉停止事件开播，把后到的 `stop_and_wait`（拖拽提交等场景
+  写入）挡在锁外等满整段动画——改为打断代际标记：每个打断请求自增代际，已排队未
+  开播的旋转被超越代际时进锁即放弃；补回归用例 `test_queued_rotate_yields_to_stop_and_wait`。
+- 沉降语义收敛（Standards 轴 Duplicated Code）：「任务卡非物理实体不沉降」规则与
+  `RELEASE_SETTLE_STEPS` 收敛到 `SimWorld.settle_yaw_rotation` 单一处，rotate_yaw 原子
+  路径与动画结束路径共用，web 层不再携带 world 内幕。
+- 移除 speculative 接口（Standards 轴 Speculative Generality）：`busy` 属性与 `stop()`
+  零生产调用，删除（测试改用 `stop_and_wait` 打断）。
+- spec 偏差透明记录在 #561 评论：HTTP 层「动画中读视图」断言以世界 seam 等价验证
+  （TestClient 同步无法并发请求）；`interrupted` 响应字段为 `{ok,...}` 家族加法；
+  `stop_and_wait` 覆盖面宽于 spec 枚举（同类场景级/对象级写入，意图一致）。
+
+复跑：`uv run pytest tests/simulator/` 全量 271 passed；ruff check/format 通过。

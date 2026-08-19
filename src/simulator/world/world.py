@@ -902,6 +902,12 @@ class SimWorld:
         """
         self.validate_yaw_rotation(target, delta_deg)
         self.apply_yaw_delta(target, delta_deg)
+        self.settle_yaw_rotation(target)
+
+    def settle_yaw_rotation(self, target: str) -> None:
+        """yaw 旋转后的统一沉降（issue #561）：物理对象（方块/托盘板）沉降落定，
+        任务卡非物理实体跳过。rotate_yaw 原子路径与步进动画结束路径共用——沉降
+        语义单一源，不逐小步沉降。"""
         if not target.startswith("card:"):
             self.step(RELEASE_SETTLE_STEPS)
 
