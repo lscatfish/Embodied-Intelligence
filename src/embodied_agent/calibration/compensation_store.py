@@ -34,7 +34,7 @@ from embodied_agent.calibration.compensation import (
 from embodied_agent.calibration.placement import DEFAULT_CALIBRATION_ROOT
 from embodied_agent.robot.placement_math import mean_frame_angle_deg, wrap_yaw_deviation_deg
 
-COMPENSATION_SCHEMA_VERSION = 6
+COMPENSATION_SCHEMA_VERSION = 7
 # 旧版本经验加载即备份清零，不进反馈回路：
 # - v1：yaw 语义已实锤污染（issue #268，参考系为抓取角的假值）；
 # - v2：yaw 施加方向实锤反转（issue #272，法兰局部最右乘在 z 反平行下符号翻转，
@@ -42,6 +42,8 @@ COMPENSATION_SCHEMA_VERSION = 6
 # v3/v4 的 XY 是按托盘聚合的世界系总量，缺少历史实际工具朝向，不能无损迁移为
 # issue #328 的工具朝向系向量。v3 全量清空；v4 只保留独立的板锚点与累计真实转角。
 # v5 双层 yaw 按 ADR 0013 决策 ②A 迁移为单层共享 yaw（见 _migrate_v5）。
+# v6 → v7（issue #547 闸③）：工具推压估计器新增自适应幅值门字段（噪声尺度/待定链），
+# 缺省补全即无损平移（见 _migrate_v6）。
 _LEGACY_SCHEMA_VERSIONS_CLEAR = (1, 2, 3)
 _SCHEMA_VERSIONS_READABLE = (COMPENSATION_SCHEMA_VERSION,)
 
@@ -237,6 +239,12 @@ def _migrate_v5(data: Mapping[str, Any]) -> ExperienceState:
     )
 
 
+def _migrate_v6(data: Mapping[str, Any]) -> ExperienceState:
+    """v6 → v7（issue #547 闸③）：幅值门新字段（noise_ema_m/待定链）由 from_dict 缺省
+    补全（None/0 = 开局按地板值裁决），既有估计值与其他状态无损平移。"""
+    return ExperienceState.from_payload(data)
+
+
 class PlacementCompensationStore:
     """补偿经验与会话数据的持久化仓库；全局经验始终可整体重写（递推量快照）。"""
 
@@ -251,9 +259,10 @@ class PlacementCompensationStore:
     def load_state(self) -> ExperienceState:
         """读取经验快照；文件缺失返回空态，格式/版本错误显式报错。
 
-        v1-v3 旧经验备份清空。v4 备份后清空旧 yaw/世界系 XY 反馈经验，但把
-        与工具经验独立的板锚点、累计真实转角、指纹和安全开关迁移为 v6。
+        v1-v3 旧经验备份清零。v4 备份后清空旧 yaw/世界系 XY 反馈经验，但把
+        与工具经验独立的板锚点、累计真实转角、指纹和安全开关迁移为新版本。
         v5 备份后把双层 yaw 按 4θ 圆均值合并为单层共享 yaw（ADR 0013）。
+        v6 备份后缺省补全幅值门字段平移为 v7（issue #547）。
         """
         if not self.experience_path.exists():
             return ExperienceState.empty()
@@ -265,12 +274,18 @@ class PlacementCompensationStore:
             )
             self.experience_path.replace(backup)
             return ExperienceState.empty()
-        if isinstance(data, dict) and data.get("schema_version") in (4, 5):
+        if isinstance(data, dict) and data.get("schema_version") in (4, 5, 6):
             schema_version = int(data["schema_version"])
             backup = self.experience_path.with_name(
                 f"experience.v{schema_version}.{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.bak"
             )
-            migrated = _migrate_v4(data) if schema_version == 4 else _migrate_v5(data)
+            migrated = (
+                _migrate_v4(data)
+                if schema_version == 4
+                else _migrate_v5(data)
+                if schema_version == 5
+                else _migrate_v6(data)
+            )
             shutil.copyfile(self.experience_path, backup)
             self.save_state(migrated)
             return migrated

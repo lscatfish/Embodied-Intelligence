@@ -29,6 +29,18 @@ REGRESSION_MIN_SAMPLES = 6
 REGRESSION_MIN_SPAN_DEG = 30.0
 REGRESSION_SIGNIFICANCE_MM = 0.3
 
+# 工具推压自适应幅值门（issue #547 闸③）：硬拒收（reject_radius_m）之下再设一道软门。
+# 现场实锤（2026-08-19 会话回放）：板动后几何污染残差逐条仅 1~5mm，单样本硬拒收全部
+# 放行，alpha 积分无上限累积到 6.3mm。软门阈值 = max(地板值, k×噪声 EMA)：
+# - 地板值 3mm：检测噪声（~1mm，issue #142）之上、用户拍板的 cm 级"超大偏差"之下；
+# - 首样本同样受闸（用户拍板）：无噪声尺度时按地板值裁决；
+# - 范式迁移逃逸（保"学得快"）：连续 REGIME_SHIFT_STREAK 条同向（夹角 ≤45°）超门增量
+#   判定为真实误差台阶而非污染，均值全量追加入账；方向反转或硬拒收即清零待定链。
+GATE_FLOOR_M = 0.003
+GATE_K = 3.0
+REGIME_SHIFT_STREAK = 3
+_REGIME_DIRECTION_COS_MIN = math.cos(math.radians(45.0))
+
 
 def frame_yaw_error_deg(*, recheck_angle_deg: float, tray_angle_deg: float) -> float:
     """yaw 误差 = 复检块角 − 同托盘框角（块-框相对角，mod 90 折叠）。
@@ -114,12 +126,21 @@ class ToolPushCorrection:
 
 @dataclass(frozen=True)
 class ToolPushEstimator:
-    """单一工具推压向量的积分估计器；所有托盘与世界位置共享。"""
+    """单一工具推压向量的积分估计器；所有托盘与世界位置共享。
+
+    自适应幅值门（issue #547 闸③）：noise_ema_m 是已入账增量模长的运行尺度；
+    outlier_streak/outlier_sum_* 是软门拒收的待定链（范式迁移判据），仅在内存与
+    落盘快照中作计数证据，不参与修正量计算直到迁移触发。
+    """
 
     alpha: float = 0.5
     reject_radius_m: float = 0.02
     correction: ToolPushCorrection = field(default_factory=ToolPushCorrection)
     sample_count: int = 0
+    noise_ema_m: float | None = None
+    outlier_streak: int = 0
+    outlier_sum_forward_m: float = 0.0
+    outlier_sum_left_m: float = 0.0
 
     def __post_init__(self) -> None:
         if not 0.0 < self.alpha <= 1.0:
@@ -128,20 +149,88 @@ class ToolPushEstimator:
             raise ValueError("工具推压拒收半径必须是正有限数")
         if self.sample_count < 0:
             raise ValueError("工具推压样本数不能为负数")
+        if self.noise_ema_m is not None and not math.isfinite(self.noise_ema_m):
+            raise ValueError("噪声尺度必须是有限数或 None")
+        if self.outlier_streak < 0:
+            raise ValueError("范式迁移待定链长度不能为负数")
+
+    def _gate_threshold_m(self) -> float:
+        """软门阈值：max(地板值, k×噪声尺度)；无尺度（开局）按地板值。"""
+        if self.noise_ema_m is None:
+            return GATE_FLOOR_M
+        return max(GATE_FLOOR_M, GATE_K * self.noise_ema_m)
+
+    def _clear_streak(self) -> ToolPushEstimator:
+        if self.outlier_streak == 0:
+            return self
+        return ToolPushEstimator(
+            alpha=self.alpha,
+            reject_radius_m=self.reject_radius_m,
+            correction=self.correction,
+            sample_count=self.sample_count,
+            noise_ema_m=self.noise_ema_m,
+        )
 
     def observed(self, increment: ToolPushCorrection) -> tuple[ToolPushEstimator, bool]:
-        """誊写式追加一次残差修正；首样本全量建立基准，后续按 alpha 积分。"""
-        if increment.magnitude_m() > self.reject_radius_m:
-            return self, False
-        scale = 1.0 if self.sample_count == 0 else self.alpha
+        """誊写式追加一次残差修正；首样本全量建立基准，后续按 alpha 积分。
+
+        入账前先过自适应幅值门（issue #547）：超硬拒收半径 = 事故残差，拒收并作废
+        待定链；超软门 = 孤立尖峰拒收，连续同向超门累计满 REGIME_SHIFT_STREAK 条判
+        范式迁移（真实误差台阶），均值全量追加——污染进不来、真台阶学得动。
+        """
+        magnitude = increment.magnitude_m()
+        if magnitude > self.reject_radius_m:
+            return self._clear_streak(), False
+        if magnitude <= self._gate_threshold_m():
+            scale = 1.0 if self.sample_count == 0 else self.alpha
+            noise = (
+                magnitude
+                if self.noise_ema_m is None
+                else self.noise_ema_m + self.alpha * (magnitude - self.noise_ema_m)
+            )
+            return (
+                ToolPushEstimator(
+                    alpha=self.alpha,
+                    reject_radius_m=self.reject_radius_m,
+                    correction=self.correction.plus_scaled(increment, scale),
+                    sample_count=self.sample_count + 1,
+                    noise_ema_m=noise,
+                ),
+                True,
+            )
+        # 软门拒收：方向一致才累计待定链（与链均值的夹角 ≤45°）
+        consistent = False
+        if self.outlier_streak > 0:
+            dot = self.outlier_sum_forward_m * increment.forward_m + self.outlier_sum_left_m * increment.left_m
+            norm = math.hypot(self.outlier_sum_forward_m, self.outlier_sum_left_m) * magnitude
+            consistent = norm > 0.0 and dot / norm >= _REGIME_DIRECTION_COS_MIN
+        streak = self.outlier_streak + 1 if consistent else 1
+        sum_forward = self.outlier_sum_forward_m + increment.forward_m if consistent else increment.forward_m
+        sum_left = self.outlier_sum_left_m + increment.left_m if consistent else increment.left_m
+        if streak >= REGIME_SHIFT_STREAK:
+            mean = ToolPushCorrection(forward_m=sum_forward / streak, left_m=sum_left / streak)
+            return (
+                ToolPushEstimator(
+                    alpha=self.alpha,
+                    reject_radius_m=self.reject_radius_m,
+                    correction=self.correction.plus_scaled(mean, 1.0),
+                    sample_count=self.sample_count + streak,
+                    noise_ema_m=mean.magnitude_m() if self.noise_ema_m is None else self.noise_ema_m,
+                ),
+                True,
+            )
         return (
             ToolPushEstimator(
                 alpha=self.alpha,
                 reject_radius_m=self.reject_radius_m,
-                correction=self.correction.plus_scaled(increment, scale),
-                sample_count=self.sample_count + 1,
+                correction=self.correction,
+                sample_count=self.sample_count,
+                noise_ema_m=self.noise_ema_m,
+                outlier_streak=streak,
+                outlier_sum_forward_m=sum_forward,
+                outlier_sum_left_m=sum_left,
             ),
-            True,
+            False,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -150,15 +239,24 @@ class ToolPushEstimator:
             "reject_radius_m": self.reject_radius_m,
             "correction": self.correction.to_dict(),
             "sample_count": self.sample_count,
+            "noise_ema_m": self.noise_ema_m,
+            "outlier_streak": self.outlier_streak,
+            "outlier_sum_forward_m": self.outlier_sum_forward_m,
+            "outlier_sum_left_m": self.outlier_sum_left_m,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ToolPushEstimator:
+        noise = data.get("noise_ema_m")
         return cls(
             alpha=float(data.get("alpha", 0.5)),
             reject_radius_m=float(data.get("reject_radius_m", 0.02)),
             correction=ToolPushCorrection.from_dict(data.get("correction", {"forward_m": 0.0, "left_m": 0.0})),
             sample_count=int(data.get("sample_count", 0)),
+            noise_ema_m=None if noise is None else float(noise),
+            outlier_streak=int(data.get("outlier_streak", 0)),
+            outlier_sum_forward_m=float(data.get("outlier_sum_forward_m", 0.0)),
+            outlier_sum_left_m=float(data.get("outlier_sum_left_m", 0.0)),
         )
 
 

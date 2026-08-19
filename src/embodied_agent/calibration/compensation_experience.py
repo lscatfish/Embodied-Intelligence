@@ -50,8 +50,10 @@ class CompensationExperience:
 
         yaw_sample_deg 为 None（框角守卫拒学/yaw 超上限）时 yaw 通道保持既有估计；
         v6 起 yaw 入账不再按托盘拆分（单层共享，ADR 0013）。
-        回执 (accepted, 新快照)：工具推压残差模超拒收半径时 accepted=False、
-        估计值不变（指纹重绑仍持久化，与既有会话检查点语义一致）。
+        回执 (accepted, 新快照)：增量被闸门（拒收半径/自适应幅值门）拦截时
+        accepted=False、修正量不变（指纹重绑仍持久化，与既有会话检查点语义一致）；
+        幅值门待定链（issue #547 范式迁移判据）是计数证据而非修正量，拒收也随快照
+        持久化——否则连续同向超门样本永远无法累计到迁移阈值。
         """
         accepted = False
 
@@ -62,7 +64,8 @@ class CompensationExperience:
             accepted = push_accepted
             checkpoint = state.for_session_checkpoint(fingerprints)
             if not accepted:
-                return checkpoint
+                # 修正量不变（拒收路径不动 correction），但待定链必须入账
+                return replace(checkpoint, tool_push_estimator=tool_push_estimator)
             return replace(
                 checkpoint,
                 estimator=estimator,

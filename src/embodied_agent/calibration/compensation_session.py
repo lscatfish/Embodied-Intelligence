@@ -13,7 +13,9 @@ yaw 误差口径（issue #268）：块-框相对角 = 复检块角 − 放前现
 - 同色多候选 → 歧义即失败（场上疑似残留块/异物，提示清场）；
 - 本会话已放入槽位的同色块 → 会话内排除集排除，不计歧义（issue #291，恢复 #285 回归丢掉的语义）；
 - 托盘位置容差：会话内首测建档，后续候选偏差超限显式失败（残留块误识别防线）；
-- 框角一致性：框角相对该托盘上轮跳变超阈值 → 检测伪影，yaw 拒学、XY 照学。
+- 框角一致性：框角相对该托盘上轮跳变超阈值 → 检测伪影或板动，先裁决板跟随；
+几何疑似防线（issue #547 闸①②）：框角疑似或本块发生过板跟随的样本 yaw/XY 整体拒学
+（残差含几何污染而非工具误差）；跟随成功后守卫基准观测优先重建，下一块即恢复学习。
 """
 
 from __future__ import annotations
@@ -152,15 +154,36 @@ class CompensationSession:
             if slot.frame_angle_deg is not None:
                 self.tray_frame_angles[key] = slot.frame_angle_deg
 
-    def apply_board_transform(self, transform: BoardTransform, anchor: dict[str, SlotObservation] | None) -> None:
+    def apply_board_transform(
+        self,
+        transform: BoardTransform,
+        anchor: dict[str, SlotObservation] | None,
+        *,
+        observed: dict[str, SlotObservation] | None = None,
+    ) -> None:
         """板跟随后：守卫基准、排除集与锚点被同一 M 变换整体更新（四件套约束）。
 
         施加数学归 BoardTransform 施加器单点（issue #388）；anchor 为 None 时
         经验侧无锚点可回填，会话锚点保持旧值（与旧实现一致）。
+        observed 给出时守卫基准（位置/框角）观测优先（issue #547 闸②）：跟随成功
+        意味着该次全板观测已通过几何裁决，基准采用新鲜观测——否则框角测量在板
+        旋转后的系统性偏移会让守卫基准永久卡住（旧基准永不被更新、块块误报），
+        yaw 学习事实停摆。缺测槽（被已放块遮挡）仍由 M 传播；仅中心观测
+        （frame_angle_deg=None）只接管位置、框角保持传播值。
         """
-        self.tray_references = transform.apply_points(self.tray_references)
-        self.tray_frame_angles = transform.apply_frame_angles(self.tray_frame_angles)
         self.session_placed = transform.apply_point_list(self.session_placed)
+        if observed is None:
+            self.tray_references = transform.apply_points(self.tray_references)
+            self.tray_frame_angles = transform.apply_frame_angles(self.tray_frame_angles)
+        else:
+            references = transform.apply_points(self.tray_references)
+            frame_angles = transform.apply_frame_angles(self.tray_frame_angles)
+            for key, slot in observed.items():
+                references[key] = (slot.x_m, slot.y_m)
+                if slot.frame_angle_deg is not None:
+                    frame_angles[key] = slot.frame_angle_deg
+            self.tray_references = references
+            self.tray_frame_angles = frame_angles
         if anchor is not None:
             self.anchor_slots = dict(anchor)
 
@@ -584,8 +607,9 @@ class PlacementCompensationService:
         await self._experience.record_anchor(self._session.anchor_slots)
         new_state = await self._experience.apply_board_follow(transform, observed)
         # 会话内存基线随 M 更新：四件套同变换约束由状态对象方法内聚（issue #423），
-        # 施加数学归 BoardTransform 施加器单点（issue #388）
-        self._session.apply_board_transform(transform, new_state.board_anchor)
+        # 施加数学归 BoardTransform 施加器单点（issue #388）；守卫基准观测优先
+        # （issue #547 闸②）——跟随成功即几何自证，新鲜观测接管基准
+        self._session.apply_board_transform(transform, new_state.board_anchor, observed=observed)
         self._log(
             "compensation_board_follow",
             f"会话内板跟随（触发 {trigger}）：平移 ({transform.dx_m * 1000.0:+.1f}, "
@@ -985,6 +1009,7 @@ class PlacementCompensationService:
             await motion.move_to_target_observation()
             target_pose = await self._robot.get_pose()
             follow_attempted = False
+            followed = False  # 本块周期内发生过板跟随（issue #547 闸①：该块残差含几何污染，整体拒学）
             while True:
                 # 会话内同色排除（issue #291/#310）：本会话放入槽位的同色块不是异物——
                 # 错排映射下它必然躺在已放槽位里；排除点传给 VisionService 走同一条 20mm 就近排除
@@ -1040,6 +1065,7 @@ class PlacementCompensationService:
                     self._fail_sample(sample, fail_reason, fail_code)
                     return
                 follow_attempted = True
+                followed = True
             # 板位姿锚点建档（issue #273）：守卫通过后的槽位观测累积进 constellation
             session.anchor_slots[tray_key] = SlotObservation(x_m=tray.x, y_m=tray.y, frame_angle_deg=tray.angle)
 
@@ -1119,16 +1145,20 @@ class PlacementCompensationService:
             )
             frame_angle_suspect = frame_jump_deg is not None and frame_jump_deg > FRAME_ANGLE_GUARD_DEG
             if frame_angle_suspect:
-                await self._try_session_board_follow(trigger="frame_angle_jump")
+                followed = await self._try_session_board_follow(trigger="frame_angle_jump") or followed
             if previous_frame_angle is None or not frame_angle_suspect:
                 session.tray_frame_angles[tray_key] = tray.angle
-            yaw_learnable = abs(yaw_err) <= YAW_LEARN_LIMIT_DEG and not frame_angle_suspect
+            # 几何疑似（issue #547 闸①）：框角跳变或本块发生过板跟随——残差含锚点
+            # 传播/拟合误差（现场实锤 RMS 至 4.27mm），不是工具误差，yaw 与 XY 整体拒学；
+            # 基准已经闸②重建，下一块即恢复学习
+            geometry_suspect = frame_angle_suspect or followed
+            yaw_learnable = abs(yaw_err) <= YAW_LEARN_LIMIT_DEG and not geometry_suspect
             if frame_angle_suspect:
                 self._log(
                     "compensation_frame_guard",
                     f"轮{session.round_index} {block_color}→{tray_color}: 框角 {tray.angle:+.2f}° "
                     f"相对该托盘基准 {previous_frame_angle:+.2f}° 跳变 {frame_jump_deg:.2f}°"
-                    f"（限 {FRAME_ANGLE_GUARD_DEG}°），判定检测伪影或板动，yaw 拒学",
+                    f"（限 {FRAME_ANGLE_GUARD_DEG}°），判定检测伪影或板动，本块整体拒学",
                 )
             sample = replace(
                 sample,
@@ -1180,17 +1210,27 @@ class PlacementCompensationService:
             )
 
             # 6. 学习：喂"应追加的修正增量"（实测残差的负值，积分进经验，issue #272），
-            # 经管家提交（issue #308）：持久化成功才发布新快照；yaw 超上限/框角伪影——
-            # XY 照学，yaw 通道保持既有估计。入账朝向用实测放置位姿（ADR 0013）
+            # 经管家提交（issue #308）：持久化成功才发布新快照。几何疑似样本（闸①）整体
+            # 拒学——增量照常落盘作证据但不入账；yaw 超上限仅拒 yaw 通道；XY 增量另过
+            # 估计器的自适应幅值门（闸③）。入账朝向用实测放置位姿（ADR 0013）
             if session.mode == "learn":
                 heading_frame = PlaceHeadingFrame.from_quaternion(executed_pose.quaternion)
                 forward_m, left_m = heading_frame.world_to_heading((-dx, -dy))
                 tool_push_increment = ToolPushCorrection(forward_m=forward_m, left_m=left_m)
-                accepted, _ = await self._experience.record_observation(
-                    yaw_sample_deg=-yaw_err if yaw_learnable else None,
-                    fingerprints=session.session_fingerprints,
-                    tool_push_increment=tool_push_increment,
-                )
+                if geometry_suspect:
+                    accepted = False
+                    self._log(
+                        "compensation_geometry_suspect",
+                        f"轮{session.round_index} {block_color}→{tray_color}: "
+                        f"{'框角疑似' if frame_angle_suspect else '本块发生过板跟随'}，"
+                        f"残差含几何污染（{math.hypot(dx, dy) * 1000.0:.2f}mm 仅落盘），yaw/XY 整体拒学",
+                    )
+                else:
+                    accepted, _ = await self._experience.record_observation(
+                        yaw_sample_deg=-yaw_err if yaw_learnable else None,
+                        fingerprints=session.session_fingerprints,
+                        tool_push_increment=tool_push_increment,
+                    )
                 sample = replace(
                     sample,
                     accepted=accepted,
@@ -1200,20 +1240,22 @@ class PlacementCompensationService:
                         left_mm=left_m * 1000.0,
                     ),
                     yaw_status=(
-                        "learned"
-                        if yaw_learnable
-                        else "skipped_frame_guard"
+                        "skipped_frame_guard"
                         if frame_angle_suspect
+                        else "skipped_board_follow"
+                        if followed
+                        else "learned"
+                        if yaw_learnable
                         else "skipped_outlier"
                     ),
                 )
-                if not yaw_learnable and not frame_angle_suspect:
+                if not yaw_learnable and not geometry_suspect:
                     self._log(
                         "compensation_yaw_skipped",
                         f"{block_color}→{tray_color} 块-框 yaw {yaw_err:+.2f}° 超学习上限，仅学 XY",
                     )
-                if not accepted:
-                    self._log("compensation_reject", f"{block_color}→{tray_color} 偏差超拒收半径，不入经验")
+                if not accepted and not geometry_suspect:
+                    self._log("compensation_reject", f"{block_color}→{tray_color} 偏差超闸门阈值，不入经验")
             else:
                 sample = replace(sample, accepted=False)
             session.samples.append(sample)
