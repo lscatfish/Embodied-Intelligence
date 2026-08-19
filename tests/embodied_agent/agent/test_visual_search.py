@@ -34,18 +34,18 @@ from test_assembly_step_order import (  # noqa: E402
     make_motion,
 )
 
-_SOURCE_LEFT_POSE = SOURCE_POSE.__class__(x=SOURCE_POSE.x + 0.1, y=SOURCE_POSE.y, z=SOURCE_POSE.z, qw=1.0)
-_SOURCE_RIGHT_POSE = SOURCE_POSE.__class__(x=SOURCE_POSE.x - 0.1, y=SOURCE_POSE.y, z=SOURCE_POSE.z, qw=1.0)
-_TARGET_LEFT_POSE = TARGET_POSE.__class__(x=TARGET_POSE.x + 0.1, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
-_TARGET_RIGHT_POSE = TARGET_POSE.__class__(x=TARGET_POSE.x - 0.1, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
+_SOURCE_SUB_1_POSE = SOURCE_POSE.__class__(x=SOURCE_POSE.x + 0.1, y=SOURCE_POSE.y, z=SOURCE_POSE.z, qw=1.0)
+_SOURCE_SUB_2_POSE = SOURCE_POSE.__class__(x=SOURCE_POSE.x - 0.1, y=SOURCE_POSE.y, z=SOURCE_POSE.z, qw=1.0)
+_TARGET_SUB_1_POSE = TARGET_POSE.__class__(x=TARGET_POSE.x + 0.1, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
+_TARGET_SUB_2_POSE = TARGET_POSE.__class__(x=TARGET_POSE.x - 0.1, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
 
 _WAYPOINTS = {
     "source_area_obs": SOURCE_POSE,
-    "source_area_left": _SOURCE_LEFT_POSE,
-    "source_area_right": _SOURCE_RIGHT_POSE,
+    "source_sub_1": _SOURCE_SUB_1_POSE,
+    "source_sub_2": _SOURCE_SUB_2_POSE,
     "target_area_obs": TARGET_POSE,
-    "target_area_left": _TARGET_LEFT_POSE,
-    "target_area_right": _TARGET_RIGHT_POSE,
+    "target_sub_1": _TARGET_SUB_1_POSE,
+    "target_sub_2": _TARGET_SUB_2_POSE,
 }
 
 # 六槽整板先验（2 行 × 3 列，槽距 85mm），与 test_board_follow 同形态
@@ -129,15 +129,15 @@ class TestBlockSearch:
     async def test_found_at_second_station_after_empty_first(self):
         """第一站位空（含一次原地重拍），第二站位命中：记首选位、不再走第三站位。"""
         ctx, vision, robot = _make_ctx()
-        block = BlockObject(x=0.34, y=-0.21, z=0.10, angle=0.0, color="红", capture_pose=_SOURCE_LEFT_POSE)
-        vision.block_script = [None, None, block]  # obs 空 + obs 重拍空 + left 命中
+        block = BlockObject(x=0.34, y=-0.21, z=0.10, angle=0.0, color="红", capture_pose=_SOURCE_SUB_1_POSE)
+        vision.block_script = [None, None, block]  # obs 空 + obs 重拍空 + sub_1 命中
 
         found = await ctx.searcher.find_missing_block("红", motion=make_motion(ctx))
 
         assert found is block
-        assert robot.calls == ["goto:source_area_obs", "goto:source_area_left"]
+        assert robot.calls == ["goto:source_area_obs", "goto:source_sub_1"]
         assert vision.block_calls == ["source_area_obs", "source_area_obs", "source_area_obs"]
-        assert ctx.workspace.preferred_station("source") == ("source_area_left", "source_area_obs")
+        assert ctx.workspace.preferred_station("source") == ("source_sub_1", "source_area_obs")
 
     @pytest.mark.asyncio
     async def test_retry_recovers_transient_blockage(self):
@@ -184,18 +184,18 @@ class TestBlockSearch:
     async def test_custom_sub_station_order_traversed(self):
         """自定义子点位配置：按配置顺序遍历（块侧首命即停，不重复过滤）。"""
         ctx, vision, robot = _make_ctx(
-            stations=make_station_provider({"source": ["source_area_right", "source_area_left"], "target": []})
+            stations=make_station_provider({"source": ["source_sub_2", "source_sub_1"], "target": []})
         )
-        block = BlockObject(x=0.34, y=-0.21, z=0.10, angle=0.0, color="红", capture_pose=_SOURCE_RIGHT_POSE)
-        vision.block_script = [None, None, block]  # 主位空（现拍+重拍）→ 首个子点位 right 命中
+        block = BlockObject(x=0.34, y=-0.21, z=0.10, angle=0.0, color="红", capture_pose=_SOURCE_SUB_2_POSE)
+        vision.block_script = [None, None, block]  # 主位空（现拍+重拍）→ 首个子点位命中
 
         found = await ctx.searcher.find_missing_block("红", motion=make_motion(ctx))
 
         assert found is block
-        assert robot.calls == ["goto:source_area_obs", "goto:source_area_right"]
+        assert robot.calls == ["goto:source_area_obs", "goto:source_sub_2"]
         # 子点位标定属主从所属区主观察位派生：三拍检测都挂 source_area_obs（与生产派生一致）
         assert vision.block_calls == ["source_area_obs", "source_area_obs", "source_area_obs"]
-        assert ctx.workspace.preferred_station("source") == ("source_area_right", "source_area_obs")
+        assert ctx.workspace.preferred_station("source") == ("source_sub_2", "source_area_obs")
 
 
 class TestBoardSearch:
@@ -207,7 +207,7 @@ class TestBoardSearch:
         ctx, vision, robot = _make_ctx()
         vision.board_by_pose_x = {
             round(TARGET_POSE.x, 3): _board(("红", "橙")),
-            round(_TARGET_LEFT_POSE.x, 3): _board(("黄", "绿", "蓝", "紫")),
+            round(_TARGET_SUB_1_POSE.x, 3): _board(("黄", "绿", "蓝", "紫")),
         }
 
         result = await ctx.searcher.reobserve_board("黄", motion=make_motion(ctx), follower=ctx.follower)
@@ -215,8 +215,8 @@ class TestBoardSearch:
         assert result is not None
         assert result.tray.color == "黄"
         assert len(result.observed) == 6
-        assert robot.calls == ["goto:target_area_obs", "goto:target_area_left"]  # 早停
-        assert ctx.workspace.preferred_station("target") == ("target_area_left", "target_area_obs")
+        assert robot.calls == ["goto:target_area_obs", "goto:target_sub_1"]  # 早停
+        assert ctx.workspace.preferred_station("target") == ("target_sub_1", "target_area_obs")
 
     @pytest.mark.asyncio
     async def test_cross_frame_conflict_latest_wins_with_log(self):
@@ -225,7 +225,7 @@ class TestBoardSearch:
         moved = {"红": [_tray("红", (_TRAY_PRIORS["红"][0] + 0.030, _TRAY_PRIORS["红"][1]))]}
         vision.board_by_pose_x = {
             round(TARGET_POSE.x, 3): _board(("红", "橙")),  # 池不足 3 且无目标,继续走
-            round(_TARGET_LEFT_POSE.x, 3): {**_board(("黄",)), **moved},
+            round(_TARGET_SUB_1_POSE.x, 3): {**_board(("黄",)), **moved},
         }
 
         result = await ctx.searcher.reobserve_board("黄", motion=make_motion(ctx), follower=ctx.follower)
@@ -241,8 +241,8 @@ class TestBoardSearch:
         ctx, vision, robot = _make_ctx()
         vision.board_by_pose_x = {
             round(TARGET_POSE.x, 3): _board(("红", "橙")),
-            round(_TARGET_LEFT_POSE.x, 3): _board(("绿", "蓝")),
-            round(_TARGET_RIGHT_POSE.x, 3): _board(("紫",)),
+            round(_TARGET_SUB_1_POSE.x, 3): _board(("绿", "蓝")),
+            round(_TARGET_SUB_2_POSE.x, 3): _board(("紫",)),
         }
 
         result = await ctx.searcher.reobserve_board("黄", motion=make_motion(ctx), follower=ctx.follower)
@@ -291,7 +291,7 @@ class TestExecutorRecovery:
         vision.block_script = [block]  # 槽恢复后源区现拍一次命中
         vision.board_by_pose_x = {
             round(TARGET_POSE.x, 3): {},  # 主位全空（板被拖走）
-            round(_TARGET_LEFT_POSE.x, 3): _board(tuple(_TRAY_PRIORS)),
+            round(_TARGET_SUB_1_POSE.x, 3): _board(tuple(_TRAY_PRIORS)),
         }
 
         result = await make_executor(
@@ -300,7 +300,7 @@ class TestExecutorRecovery:
 
         assert result.failure is None
         assert "pick" in robot.calls and "place" in robot.calls
-        assert ctx.workspace.preferred_station("target") == ("target_area_left", "target_area_obs")
+        assert ctx.workspace.preferred_station("target") == ("target_sub_1", "target_area_obs")
 
     @pytest.mark.asyncio
     async def test_tray_recovery_aborts_when_candidate_off_geometry(self):
@@ -311,7 +311,7 @@ class TestExecutorRecovery:
         off_geometry["黄"] = [_tray("黄", (_TRAY_PRIORS["黄"][0] + 0.050, _TRAY_PRIORS["黄"][1]))]
         vision.board_by_pose_x = {
             round(TARGET_POSE.x, 3): {},
-            round(_TARGET_LEFT_POSE.x, 3): off_geometry,
+            round(_TARGET_SUB_1_POSE.x, 3): off_geometry,
         }
 
         result = await make_executor(
@@ -344,24 +344,24 @@ class TestPreferredStation:
     async def test_preferred_station_drives_goto_and_owner(self):
         """首选位设置后：定位/goto 都走首选站位（非主位 goto 走采样动作）。"""
         ctx, vision, robot = _make_ctx(with_follow=False)
-        block = BlockObject(x=0.34, y=-0.21, z=0.10, angle=0.0, color="红", capture_pose=_SOURCE_LEFT_POSE)
+        block = BlockObject(x=0.34, y=-0.21, z=0.10, angle=0.0, color="红", capture_pose=_SOURCE_SUB_1_POSE)
         vision.block_script = [block]
         vision.board_by_pose_x = {round(TARGET_POSE.x, 3): _board(("黄",))}
-        ctx.workspace.set_preferred_station("source", ("source_area_left", "source_area_obs"))
+        ctx.workspace.set_preferred_station("source", ("source_sub_1", "source_area_obs"))
 
         result = await make_executor(
             ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, searcher=ctx.searcher
         ).execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx))
 
         assert result.failure is None
-        assert "goto:source_area_left" in robot.calls
+        assert "goto:source_sub_1" in robot.calls
         assert "goto:source_area_obs" not in robot.calls
 
     def test_reset_game_clears_preferred(self):
         """新局 reset 清空首选位（跨局无先验价值，ADR 0014）。"""
         ctx, _vision, _robot = _make_ctx()
-        ctx.workspace.set_preferred_station("source", ("source_area_left", "source_area_obs"))
-        ctx.workspace.set_preferred_station("target", ("target_area_left", "target_area_obs"))
+        ctx.workspace.set_preferred_station("source", ("source_sub_1", "source_area_obs"))
+        ctx.workspace.set_preferred_station("target", ("target_sub_1", "target_area_obs"))
 
         ctx.workspace.reset_game()
 

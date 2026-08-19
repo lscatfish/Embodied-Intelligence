@@ -160,15 +160,15 @@ class _MemoryStationProvider:
 
 
 def make_station_provider(subs: dict[str, list[str]] | None = None) -> StationProvider:
-    """内存 StationProvider fake；缺省 = 旧 6 站位布局（source/target 各 2 个斜采样位）。
+    """内存 StationProvider fake；缺省子点位与生产自动命名 `{area}_sub_{n}` 同构。
 
     只伪造 I/O（不落盘），主站位与子点位派生复用生产区定义常量（AREA_MAIN_STATIONS），
     不重写业务算法。
     """
     if subs is None:
         subs = {
-            "source": ["source_area_left", "source_area_right"],
-            "target": ["target_area_left", "target_area_right"],
+            "source": ["source_sub_1", "source_sub_2"],
+            "target": ["target_sub_1", "target_sub_2"],
         }
     return _MemoryStationProvider(subs)
 
@@ -178,7 +178,7 @@ def make_searcher(
 ) -> VisualSearcher:
     """真实 VisualSearcher 窄构造装配（测试默认重拍延时归零，单测试 <5s 纪律）。
 
-    stations 缺省 = make_station_provider()（旧 6 站位布局，保持既有用例语义）。
+    stations 缺省 = make_station_provider()（子点位与生产 `{area}_sub_{n}` 命名同构）。
     """
     return VisualSearcher(
         robot=robot,
