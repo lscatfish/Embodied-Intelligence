@@ -104,8 +104,11 @@ REMATERIALIZE_SETTLE_STEPS = 500
 # yaw 步进档位（度，issue #503）：±5 / ±45 两档，前端按钮档位、服务端单一校验源
 YAW_STEP_STOPS = frozenset({5.0, -5.0, 45.0, -45.0})
 # 骑板方块判定容差（米，issue #549）：「方块底面贴板面」判定的 z 容差——方块静置板面时
-# z 精确等于 Plate.thickness（引擎位姿投影），容差只吸收引擎微小浮点/沉降噪声，不放大
-# 到误判台面方块（台面 z=0 与 thickness 差 6mm >> 5mm）。
+# z 精确等于 Plate.thickness（引擎位姿投影），容差只吸收引擎微小浮点/沉降噪声（实测
+# ~1e-5 级）。注意该容差紧贴板面/台面判别边界：台面方块底面 z=0 与板面差仅
+# plate.thickness = 6mm，5e-3 距台面只留 1mm 裕度（不是 6mm>>5mm）；取 5e-3 是
+# 「噪声充分吸收（≫1e-5）且不越 1mm 边界」的折中——改 plate.thickness 或调大容差
+# 时须防误收台面方块。
 TRAY_RIDE_Z_TOL = 5e-3
 
 # randomize_layout 参数：工作台中心在基座周围该半径圆盘内均匀取样（覆盖四象限）
