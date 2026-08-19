@@ -236,9 +236,11 @@ function rowClass(row) {
 }
 
 function sampleStatus(row) {
-  if (row.accepted === false) return t('compensation.statusRejected')
-  if (row.yaw_status === 'skipped_outlier') return t('compensation.yawSkippedOutlier')
+  // 守卫类状态优先于通用「拒收」（issue #547：几何疑似样本 accepted=false 但语义不是闸门拦截）
   if (row.yaw_status === 'skipped_frame_guard') return t('compensation.yawSkippedGuard')
+  if (row.yaw_status === 'skipped_board_follow') return t('compensation.yawSkippedFollow')
+  if (row.yaw_status === 'skipped_outlier') return t('compensation.yawSkippedOutlier')
+  if (row.accepted === false) return t('compensation.statusRejected')
   if (row.accepted === true) return t('compensation.statusLearned')
   return t('compensation.statusOk')
 }

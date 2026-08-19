@@ -133,6 +133,84 @@ class TestToolPushEstimator:
         assert restored == estimator
 
 
+class TestToolPushAdaptiveGate:
+    """自适应幅值门（issue #547 闸③）：孤立尖峰拒收入账，同向连续超门判范式迁移快速重学。
+
+    现场实锤（2026-08-19 会话回放）：板动后几何污染残差逐条仅 1~5mm（单样本 2cm 硬拒收
+    全部放行），alpha 积分器无上限累积到 6.3mm。闸门在硬拒收之下再设一道：
+    max(地板值 3mm, k×噪声 EMA)；首样本同样受闸（用户拍板）。
+    """
+
+    def test_first_sample_over_floor_is_gated(self):
+        """首样本受闸门约束：4.5mm > 地板值 → 拒收并计入范式迁移待定链，不直接当基准。"""
+        estimator = ToolPushEstimator()
+
+        estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=0.0045))
+
+        assert accepted is False
+        assert estimator.correction.magnitude_m() == 0.0
+        assert estimator.sample_count == 0
+
+    def test_isolated_spike_gated_baseline_untouched(self):
+        """干净基线下孤立 4mm 尖峰被拒；修正量与噪声尺度不变。"""
+        estimator = ToolPushEstimator()
+        estimator, _ = estimator.observed(ToolPushCorrection(forward_m=0.001))
+        estimator, _ = estimator.observed(ToolPushCorrection(forward_m=-0.0005))
+        before = estimator.correction
+
+        estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=0.004))
+
+        assert accepted is False
+        assert estimator.correction == before
+
+    def test_consistent_outliers_trigger_regime_shift(self):
+        """连续 3 条同向超门增量 = 真实误差台阶：第三条触发范式迁移，均值全量追加入账（学得快）。"""
+        estimator = ToolPushEstimator()
+        for _ in range(2):
+            estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=0.0045, left_m=-0.003))
+            assert accepted is False
+
+        estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=0.0045, left_m=-0.003))
+
+        assert accepted is True
+        assert estimator.correction.forward_m == pytest.approx(0.0045)
+        assert estimator.correction.left_m == pytest.approx(-0.003)
+        assert estimator.sample_count == 3
+
+    def test_regime_shift_stacks_on_existing_correction(self):
+        """增量语义保持：既有修正 2mm（ema 2mm、软门 6mm）上发生 +8mm 范式迁移 → 合成 10mm。"""
+        estimator = ToolPushEstimator()
+        estimator, _ = estimator.observed(ToolPushCorrection(forward_m=0.002))
+        for _ in range(3):
+            estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=0.008))
+        assert accepted is True
+
+        assert estimator.correction.forward_m == pytest.approx(0.010)
+
+    def test_direction_flip_resets_streak(self):
+        """超门增量方向反转（夹角 >45°）→ 待定链清零重计，不触发迁移。"""
+        estimator = ToolPushEstimator()
+        estimator, _ = estimator.observed(ToolPushCorrection(forward_m=0.005))
+        estimator, _ = estimator.observed(ToolPushCorrection(forward_m=0.005))
+        estimator, _ = estimator.observed(ToolPushCorrection(forward_m=-0.005))  # 反转：链清零重计为 1
+
+        estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=-0.005))
+        assert accepted is False  # 新链仅 2 条
+        estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=-0.005))
+        assert accepted is True  # 第三条同向 → 迁移
+
+    def test_hard_reject_clears_streak(self):
+        """cm 级硬拒收（几何/检测事故）作废待定链——事故残差不参与范式迁移判据。"""
+        estimator = ToolPushEstimator()
+        estimator, _ = estimator.observed(ToolPushCorrection(forward_m=0.005))
+        estimator, _ = estimator.observed(ToolPushCorrection(forward_m=0.005))
+
+        estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=0.05))
+        assert accepted is False
+        estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=0.005))
+        assert accepted is False  # 链已清零，这是新链第 1 条
+
+
 class TestTransportRotation:
     """搬运旋转（复检角 − 抓取角）：纯诊断量，不进反馈回路（issue #268）。"""
 

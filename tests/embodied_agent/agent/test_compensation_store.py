@@ -213,6 +213,39 @@ class TestExperience:
         state = store.load_state()
         assert state.estimator == SharedYawEstimator()
 
+    def test_v6_migrates_to_v7_with_gate_fields_defaulted(self, store):
+        """v6 → v7（issue #547 闸③）：自适应幅值门字段（噪声尺度/待定链）缺省补全，
+        既有修正向量、样本数、板锚点、指纹、通道开关无损平移；旧文件备份。"""
+        store.root.mkdir(parents=True)
+        payload = {
+            "schema_version": 6,
+            "layer_fingerprints": {"source": "aaa"},
+            "xy_active": True,
+            "yaw_active": True,
+            "estimator": {"alpha": 0.5, "yaw_deg": 1.2, "sample_count": 17},
+            "board_anchor": {"T_RED": {"x_m": 0.4, "y_m": -0.1, "frame_angle_deg": 5.0}},
+            "board_yaw_offset_deg": -3.0,
+            "tool_push_estimator": {
+                "alpha": 0.5,
+                "reject_radius_m": 0.02,
+                "correction": {"forward_m": -0.001, "left_m": 0.0005},
+                "sample_count": 29,
+            },
+        }
+        store.experience_path.write_text(json.dumps(payload), encoding="utf-8")
+
+        state = store.load_state()
+
+        assert state.tool_push_estimator.correction == ToolPushCorrection(-0.001, 0.0005)
+        assert state.tool_push_estimator.sample_count == 29
+        assert state.tool_push_estimator.noise_ema_m is None
+        assert state.tool_push_estimator.outlier_streak == 0
+        assert state.board_yaw_offset_deg == pytest.approx(-3.0)
+        assert set(state.board_anchor) == {"T_RED"}
+        assert len(list(store.root.glob("experience.v6.*.bak"))) == 1
+        migrated = json.loads(store.experience_path.read_text(encoding="utf-8"))
+        assert migrated["schema_version"] == COMPENSATION_SCHEMA_VERSION
+
 
 class TestBoardAnchor:
     """板位姿锚点与安全 yaw 跟随；工具推压经验不随板真实角旋转（issue #328）。"""
