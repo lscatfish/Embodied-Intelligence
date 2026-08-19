@@ -1,0 +1,150 @@
+"""任务二观测站位配置（issue #550）：站位清单产品化为 runtime_config 配置数据。
+
+站位集合从代码常量（旧 DEFAULT_MAPPING_STATIONS）迁移为运行时配置
+observation_stations.json——2 个固定主观察位（source/target 两区）各挂 0~N 个子
+观察点（子点位 = waypoints.json 里的点位名），兑现 ADR 0014「现场加站位不动代码」。
+子点位只示教坐标，标定属主（calibration_owner）与检测类别（detects）从所属区
+主观察位派生，配置文件不存这两个字段，用户零额外配置。
+
+本模块是区定义常量与子点位派生逻辑的单一事实来源：
+- ``AREA_MAIN_STATIONS``：两区主观察位（source 自属主物块位，target 复用建档主站位）
+- ``LEGACY_SAMPLE_WAYPOINTS``：已废弃的 4 个模板斜采样位（runtime_config 迁移剥离）
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Literal, Protocol
+
+from embodied_agent.agent.tasks.assembly_position_prior import (
+    DEFAULT_TRAY_MAPPING_STATION,
+    MappingStation,
+)
+
+Area = Literal["source", "target"]
+
+OBSERVATION_STATIONS_SCHEMA_VERSION = 1
+
+# 区定义常量（单一事实来源）：source → 自属主物块主观察位；target → 复用建档主站位。
+# 子点位的 calibration_owner/detects 从所属区主观察位派生。
+AREA_MAIN_STATIONS: dict[str, MappingStation] = {
+    "source": MappingStation("source_area_obs", "source_area_obs", "block"),
+    "target": DEFAULT_TRAY_MAPPING_STATION,
+}
+
+# 已废弃的模板斜采样位（一刀切迁移：runtime_config 从 waypoints.json 剥离，含已示教坐标）
+LEGACY_SAMPLE_WAYPOINTS: tuple[str, ...] = (
+    "source_area_left",
+    "source_area_right",
+    "target_area_left",
+    "target_area_right",
+)
+
+_AREA_LABELS = {"source": "物块区", "target": "托盘区"}
+_SUB_NOTES = {"source": "源区补充位{n}", "target": "托盘区补充位{n}"}
+
+
+class StationProvider(Protocol):
+    """站位提供接缝：visual_search 与测试 fake 共同实现。
+
+    返回某区的完整搜索站位序 = 主观察位 + 按配置顺序的子观察点（已按区过滤
+    检测类别，调用方无需再按 detects 过滤）。
+    """
+
+    def stations(self, area: Area) -> list[MappingStation]: ...
+
+
+class ObservationStationStore:
+    """文件 backed 观测站位仓库（仿 WaypointManager：init 加载，变更即存）。
+
+    配置落 ``observation_stations.json``；文件缺失时自动写默认文档（两区各一个
+    主观察位、零子观察点），与 WaypointManager 的默认模板语义一致。
+    """
+
+    def __init__(self, path: str | Path):
+        self._path = Path(path)
+        self._data = self._load()
+
+    @classmethod
+    def create(cls, path: str | Path) -> ObservationStationStore:
+        """在 path 写默认文档并返回仓库；文件已存在抛 FileExistsError。"""
+        target = Path(path)
+        if target.exists():
+            raise FileExistsError(f"观测站位配置已存在: {target}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(_default_document(), ensure_ascii=False, indent=2), encoding="utf-8")
+        return cls(path)
+
+    def _load(self) -> dict:
+        if self._path.exists():
+            return json.loads(self._path.read_text(encoding="utf-8"))
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._path.write_text(json.dumps(_default_document(), ensure_ascii=False, indent=2), encoding="utf-8")
+        return _default_document()
+
+    def save(self) -> None:
+        self._path.write_text(json.dumps(self._data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def stations(self, area: Area) -> list[MappingStation]:
+        """某区搜索站位序：主观察位 + 子观察点（按配置顺序，detects 从主位派生）。"""
+        main = AREA_MAIN_STATIONS[area]
+        return [main] + [
+            MappingStation(name, main.waypoint, main.detects) for name in self._data["areas"][area]["sub_stations"]
+        ]
+
+    def sub_station_names(self) -> list[str]:
+        """两区全部子观察点点位名（按配置顺序）。"""
+        return [name for area in ("source", "target") for name in self._data["areas"][area]["sub_stations"]]
+
+    def area_of_sub(self, name: str) -> str | None:
+        """子观察点所属区（source/target）；不在任何区时返 None。"""
+        for area in ("source", "target"):
+            if name in self._data["areas"][area]["sub_stations"]:
+                return area
+        return None
+
+    def add_sub_station(self, area: Area) -> tuple[str, str]:
+        """在主观察位上追加一个子观察点：自动命名 ``{area}_sub_{n}``（n 取两区子
+        点位中最小未占用正整数），返回 (点位名, 默认中文名)。"""
+        if area not in AREA_MAIN_STATIONS:
+            raise KeyError(f"未知区: {area}")
+        occupied = set(self.sub_station_names())
+        n = 1
+        while f"{area}_sub_{n}" in occupied:
+            n += 1
+        name = f"{area}_sub_{n}"
+        note = _SUB_NOTES[area].format(n=n)
+        self._data["areas"][area]["sub_stations"].append(name)
+        self.save()
+        return name, note
+
+    def remove_sub_station(self, name: str) -> str:
+        """移除子观察点，返回所属区；不存在抛 KeyError。"""
+        area = self.area_of_sub(name)
+        if area is None:
+            raise KeyError(name)
+        self._data["areas"][area]["sub_stations"].remove(name)
+        self.save()
+        return area
+
+    def area_label(self, area: Area) -> str:
+        """区展示名（供 API 层/前端展示）：source→物块区，target→托盘区。"""
+        return _AREA_LABELS[area]
+
+
+def _default_document() -> dict:
+    return {
+        "schema_version": OBSERVATION_STATIONS_SCHEMA_VERSION,
+        "areas": {area: {"main": main.waypoint, "sub_stations": []} for area, main in AREA_MAIN_STATIONS.items()},
+    }
+
+
+__all__ = [
+    "AREA_MAIN_STATIONS",
+    "Area",
+    "LEGACY_SAMPLE_WAYPOINTS",
+    "OBSERVATION_STATIONS_SCHEMA_VERSION",
+    "ObservationStationStore",
+    "StationProvider",
+]
