@@ -13,7 +13,7 @@ StepEnv 只承载测试数据与装配，不复刻 AgentContext。
 
 from __future__ import annotations
 
-from testkit_data import AWAY_POSE, SOURCE_SUBS, TARGET_SUBS, fake_waypoint_world
+from testkit_data import AWAY_POSE, SOURCE_SUBS, TARGET_SUBS, fake_waypoint_world, goto
 
 from embodied_agent.agent.context import CancellationGuard
 from embodied_agent.agent.tasks.assembly_position_prior import AssemblyPositionPriorBuilder, MappingStation
@@ -45,7 +45,7 @@ class RecordingRobot:
         return self._pose
 
     async def goto_waypoint(self, name, speed_gear=None):
-        self.calls.append(f"goto:{name}")
+        self.calls.append(goto(name))  # 记录侧复用 testkit_data.goto 单一拼接实现
         pose = self._waypoints.get(name)
         if pose is None:
             raise KeyError(name)
