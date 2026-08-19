@@ -13,6 +13,7 @@ from embodied_agent.gui.api.eai import create_eai_router
 from embodied_agent.gui.api.homography import create_homography_router
 from embodied_agent.gui.api.media import create_media_router
 from embodied_agent.gui.api.motion import create_motion_router
+from embodied_agent.gui.api.observation_stations import create_observation_stations_router
 from embodied_agent.gui.api.placement_compensation import create_placement_compensation_router
 from embodied_agent.gui.api.placement_correction import create_placement_correction_router
 from embodied_agent.gui.api.speech import create_speech_router
@@ -51,6 +52,7 @@ def create_router(
     router.include_router(create_media_router(gui, config))
     router.include_router(create_eai_router(gui))
     router.include_router(create_zone_router(gui))
+    router.include_router(create_observation_stations_router(gui))
     if motion is not None and robot is not None:
         router.include_router(create_motion_router(motion, robot))
     router.include_router(create_calibration_router(gui, calibration))
