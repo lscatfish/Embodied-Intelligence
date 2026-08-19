@@ -33,22 +33,10 @@ from embodied_agent.calibration.compensation_estimator import (
     estimator_from_payload,
 )
 from embodied_agent.calibration.placement import DEFAULT_CALIBRATION_ROOT
-from embodied_agent.robot.placement_math import mean_frame_angle_deg, wrap_yaw_deviation_deg
+from embodied_agent.robot.placement_math import wrap_yaw_deviation_deg
 
 COMPENSATION_SCHEMA_VERSION = 8
-# 旧版本经验加载即备份清零，不进反馈回路：
-# - v1：yaw 语义已实锤污染（issue #268，参考系为抓取角的假值）；
-# - v2：yaw 施加方向实锤反转（issue #272，法兰局部最右乘在 z 反平行下符号翻转，
-#   学习闭环正反馈发散），v2 经验值全部不可信。
-# v3/v4 的 XY 是按托盘聚合的世界系总量，缺少历史实际工具朝向，不能无损迁移为
-# issue #328 的工具朝向系向量。v3 全量清空；v4 只保留独立的板锚点与累计真实转角。
-# v5 双层 yaw 按 ADR 0013 决策 ②A 迁移为单层共享 yaw（见 _migrate_v5）。
-# v6 → v7（issue #547 闸③）：工具推压估计器新增自适应幅值门字段（噪声尺度/待定链），
-# 缺省补全即无损平移（见 _migrate_v6）。
-# v7 → v8（issue #566，ADR 0021）：估计器槽位从扁平 dict 包为 {algorithm, state}，
-# 补算法名（yaw=ema_plain、工具推压=ema_gated）无损平移（见 _migrate_v7）。
-_LEGACY_SCHEMA_VERSIONS_CLEAR = (1, 2, 3)
-_SCHEMA_VERSIONS_READABLE = (COMPENSATION_SCHEMA_VERSION,)
+# 仅支持 v8；旧版本（v1-v7）兼容已删除（issue #569），非 v8 文件加载即报错。
 
 
 @dataclass(frozen=True)
@@ -201,77 +189,11 @@ class ExperienceState:
         )
 
 
-def _anchor_from_payload(data: Mapping[str, Any]) -> dict[str, SlotObservation] | None:
-    anchor_data = data.get("board_anchor")
-    if anchor_data is None:
-        return None
-    return {
-        key: SlotObservation(
-            x_m=float(entry["x_m"]), y_m=float(entry["y_m"]), frame_angle_deg=float(entry["frame_angle_deg"])
-        )
-        for key, entry in anchor_data.items()
-    }
-
-
 def _estimator_slot(slot: Mapping[str, Any], *, default_algorithm: str) -> tuple[str, dict[str, Any]]:
     """拆 v8 估计器槽位 {algorithm, state}；槽位缺失时按缺省算法给空 state（重建空估计器）。"""
     if not slot:
         return default_algorithm, {}
     return str(slot["algorithm"]), dict(slot.get("state", {}))
-
-
-def _migrate_v4(data: Mapping[str, Any]) -> ExperienceState:
-    """v4 → v6：旧聚合 XY/yaw 反馈不可无损迁移（缺少历史实际工具朝向），清空；
-    与工具经验独立的板锚点、累计真实转角、指纹和通道开关保留。"""
-    return ExperienceState(
-        layer_fingerprints=dict(data.get("layer_fingerprints", {})),
-        xy_active=bool(data.get("xy_active", True)),
-        yaw_active=bool(data.get("yaw_active", True)),
-        estimator=estimator_class("ema_plain")(),
-        board_anchor=_anchor_from_payload(data),
-        board_yaw_offset_deg=float(data.get("board_yaw_offset_deg", 0.0)),
-        tool_push_estimator=estimator_class("ema_gated")(),
-    )
-
-
-def _migrate_v5(data: Mapping[str, Any]) -> ExperienceState:
-    """v5 → v6（ADR 0013 决策 ②A）：各托盘合成 yaw 经 4θ 圆均值合并为单层共享 yaw
-    初始值（槽间差异已裁决为噪声，平均即去噪）；合并样本数记为托盘数，保证下一条
-    样本走 alpha 积分而非全量覆盖。工具推压向量、板锚点、累计转角、指纹、通道开关保留。"""
-    trays = data.get("estimator", {}).get("trays", {})
-    yaws = [wrap_yaw_deviation_deg(float(entry["yaw_deg"])) for entry in trays.values()]
-    merged = mean_frame_angle_deg(yaws) if yaws else None
-    estimator = estimator_class("ema_plain")(
-        yaw_deg=merged if merged is not None else 0.0,
-        sample_count=len(yaws) if merged is not None else 0,
-    )
-    return ExperienceState(
-        layer_fingerprints=dict(data.get("layer_fingerprints", {})),
-        xy_active=bool(data.get("xy_active", True)),
-        yaw_active=bool(data.get("yaw_active", True)),
-        estimator=estimator,
-        board_anchor=_anchor_from_payload(data),
-        board_yaw_offset_deg=float(data.get("board_yaw_offset_deg", 0.0)),
-        tool_push_estimator=estimator_from_payload("ema_gated", dict(data.get("tool_push_estimator", {}))),
-    )
-
-
-def _migrate_v6(data: Mapping[str, Any]) -> ExperienceState:
-    """v6 → v7 → v8（issue #547 闸③ + issue #566）：幅值门新字段由 from_dict 缺省补全
-    （v7 形状），再补算法名包为 v8 形状；既有估计值与其他状态无损平移。"""
-    return _migrate_v7(data)
-
-
-def _migrate_v7(data: Mapping[str, Any]) -> ExperienceState:
-    """v7 → v8（issue #566，ADR 0021）：估计器两槽位从扁平 dict 包为 {algorithm, state}，
-    补算法名（yaw=ema_plain、工具推压=ema_gated）无损平移。"""
-    return ExperienceState.from_payload(
-        {
-            **data,
-            "estimator": {"algorithm": "ema_plain", "state": dict(data.get("estimator", {}))},
-            "tool_push_estimator": {"algorithm": "ema_gated", "state": dict(data.get("tool_push_estimator", {}))},
-        }
-    )
 
 
 class PlacementCompensationStore:
@@ -288,41 +210,18 @@ class PlacementCompensationStore:
     def load_state(self) -> ExperienceState:
         """读取经验快照；文件缺失返回空态，格式/版本错误显式报错。
 
-        v1-v3 旧经验备份清零。v4 备份后清空旧 yaw/世界系 XY 反馈经验，但把
-        与工具经验独立的板锚点、累计真实转角、指纹和安全开关迁移为新版本。
-        v5 备份后把双层 yaw 按 4θ 圆均值合并为单层共享 yaw（ADR 0013）。
-        v6 备份后缺省补全幅值门字段平移为 v7（issue #547）。
-        v7 备份后把估计器两槽位包为 {algorithm, state} 平移为 v8（issue #566，ADR 0021）。
+        仅支持 v8：文件存在则解析，非 dict 或 schema_version 不是 v8 即抛错
+        （旧版本 v1-v7 兼容已删除，issue #569）。
         """
         if not self.experience_path.exists():
             return ExperienceState.empty()
         data = json.loads(self.experience_path.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and data.get("schema_version") in _LEGACY_SCHEMA_VERSIONS_CLEAR:
-            schema_version = int(data["schema_version"])
-            backup = self.experience_path.with_name(
-                f"experience.v{schema_version}.{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.bak"
+        schema_version = data.get("schema_version") if isinstance(data, dict) else None
+        if not isinstance(data, dict) or schema_version != COMPENSATION_SCHEMA_VERSION:
+            raise ValueError(
+                f"不支持的放置补偿经验格式（schema_version={schema_version}，文件 {self.experience_path}）："
+                "旧版本兼容已删除（issue #569），请删除该文件后重新学习补偿"
             )
-            self.experience_path.replace(backup)
-            return ExperienceState.empty()
-        if isinstance(data, dict) and data.get("schema_version") in (4, 5, 6, 7):
-            schema_version = int(data["schema_version"])
-            backup = self.experience_path.with_name(
-                f"experience.v{schema_version}.{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.bak"
-            )
-            migrated = (
-                _migrate_v4(data)
-                if schema_version == 4
-                else _migrate_v5(data)
-                if schema_version == 5
-                else _migrate_v6(data)
-                if schema_version == 6
-                else _migrate_v7(data)
-            )
-            shutil.copyfile(self.experience_path, backup)
-            self.save_state(migrated)
-            return migrated
-        if not isinstance(data, dict) or data.get("schema_version") not in _SCHEMA_VERSIONS_READABLE:
-            raise ValueError("不支持的放置补偿经验格式")
         return ExperienceState.from_payload(data)
 
     def save_state(self, state: ExperienceState) -> None:
