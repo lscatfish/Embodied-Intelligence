@@ -885,7 +885,7 @@ class SimWorld:
         self.step(RELEASE_SETTLE_STEPS)
 
     def rotate_yaw(self, target: str, delta_deg: float) -> None:
-        """绕世界 Z 轴对点选对象做步进旋转（issue #503，对象 yaw 步进）。
+        """绕世界 Z 轴对点选对象做步进旋转（issue #503，对象 yaw 步进；原子一步到位）。
 
         target 标识点选对象："block:<color>"（方块）/ "tray"（托盘整板）/
         "card:<slot>"（任务卡）。delta_deg 为角度增量（度），仅 ±5 / ±45 两档
@@ -897,34 +897,65 @@ class SimWorld:
           板体仍保持直立（无俯仰/翻滚）；
         - 任务卡：非物理实体，直接改 yaw 字段（渲染/panel_view 已接卡片 yaw）。
         持有中的方块拒绝旋转；与拖拽同受「锁定场景」约束（web 端点拦截）。
+        过程动画（issue #553/#561）不改本方法：web 层 YawAnimator 经 `apply_yaw_delta`
+        把一次步进拆成若干小步逐施加，每小步语义与本方法一步到位等价，终态一致。
+        """
+        self.validate_yaw_rotation(target, delta_deg)
+        self.apply_yaw_delta(target, delta_deg)
+        if not target.startswith("card:"):
+            self.step(RELEASE_SETTLE_STEPS)
+
+    def validate_yaw_rotation(self, target: str, delta_deg: float) -> None:
+        """yaw 步进前置校验（档位 + 目标可解析）：失败时零触碰世界状态。
+
+        rotate_yaw 与步进动画执行器（web 层 YawAnimator，issue #561）共用——动画在
+        施加任何小步前完成校验，非法档位/未知目标在任何小步之前抛出。持有中方块的
+        拒绝在 `apply_yaw_delta` 每次施加时生效（动画首步即抛，世界同样零触碰）。
         """
         if delta_deg not in YAW_STEP_STOPS:
             raise ValueError(f"yaw 步进仅支持 ±5°/±45° 档位: {delta_deg}")
-        delta = math.radians(delta_deg)
+        self._resolve_yaw_rotation(target)
+
+    def _resolve_yaw_rotation(self, target: str):
+        """解析 yaw 步进目标 → 实体（方块 / 托盘 / 任务卡）；不可解析抛错（单一解析源）。"""
         if target.startswith("block:"):
-            color = BlockColor(target[len("block:") :])
-            block = self._find_block(color)
-            if self.toolhead.holding is block:
-                raise SimulatorError(f"方块 {color.value} 被吸盘持有中，不能旋转")
-            pose = self.block_pose(block)
-            rz_q = rpy_to_quaternion(0.0, 0.0, delta)
-            q = quaternion_multiply(rz_q, (pose.qw, pose.qx, pose.qy, pose.qz))
-            self.physics.set_pose(
-                self.block_body(block),
-                RobotPose(x=pose.x, y=pose.y, z=pose.z, qw=q[0], qx=q[1], qy=q[2], qz=q[3]),
-            )
-            self.step(RELEASE_SETTLE_STEPS)
-        elif target == "tray":
-            self.set_tray_pose(self.tray.x, self.tray.y, self.tray.yaw + delta)
-            self.step(RELEASE_SETTLE_STEPS)
-        elif target.startswith("card:"):
+            return self._find_block(BlockColor(target[len("block:") :]))
+        if target == "tray":
+            return self.tray
+        if target.startswith("card:"):
             slot = int(target[len("card:") :])
             card = next((c for c in self.task_cards if c.slot_index == slot), None)
             if card is None:
                 raise SimulatorError(f"任务卡卡位不存在: {slot}")
-            card.yaw += delta
+            return card
+        raise ValueError(f"未知旋转目标: {target}")
+
+    def apply_yaw_delta(self, target: str, delta_deg: float) -> None:
+        """对点选对象施加任意小步 Δyaw（度，issue #561 步进动画原语）。
+
+        与 rotate_yaw 的差异：不做档位校验（吃任意小增量，动画逐小步调用）、不沉降
+        （沉降由调用方在动画结束后统一驱动一次，不逐小步 1s 沉降）。既有约束每次
+        施加都保持：持有中方块拒绝（明确报错，不隔空拧动吸着的东西）、骑板方块钢体
+        随动走 `set_tray_pose` 唯一实现（每小步重收集骑板，GRIPPED 方块排除）、
+        翻倒方块保持翻倒姿态、任务卡直接改 yaw 字段。
+        """
+        delta = math.radians(delta_deg)
+        resolved = self._resolve_yaw_rotation(target)
+        if target.startswith("block:"):
+            if self.toolhead.holding is resolved:
+                raise SimulatorError(f"方块 {resolved.color.value} 被吸盘持有中，不能旋转")
+            pose = self.block_pose(resolved)
+            rz_q = rpy_to_quaternion(0.0, 0.0, delta)
+            q = quaternion_multiply(rz_q, (pose.qw, pose.qx, pose.qy, pose.qz))
+            self.physics.set_pose(
+                self.block_body(resolved),
+                RobotPose(x=pose.x, y=pose.y, z=pose.z, qw=q[0], qx=q[1], qy=q[2], qz=q[3]),
+            )
+        elif target == "tray":
+            self.set_tray_pose(self.tray.x, self.tray.y, self.tray.yaw + delta)
         else:
-            raise ValueError(f"未知旋转目标: {target}")
+            # card:<slot>（_resolve_yaw_rotation 已排除未知目标）
+            resolved.yaw += delta
 
     def _find_block(self, color: BlockColor) -> Block:
         """按颜色查方块；不存在抛 SimulatorError（六色恒六块，防御校验）。"""

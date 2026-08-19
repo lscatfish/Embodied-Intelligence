@@ -7,8 +7,9 @@
 通信方案（V1 从简）：**REST 轮询，不上 Socket.IO**。面板是低频人机界面——快照
 10Hz、腕部相机图 ~2Hz、裁判操作均为离散事件；轮询在浏览器端是 setInterval +
 fetch，服务端是普通路由，无连接生命周期/断线重连语义要维护。python-socketio
-已是依赖，若后续需要"运动中位姿平滑动画"等高帧率推送，再在此加 Socket.IO 通道
-（快照契约不变，REST 保留给调试 curl）。
+已是依赖；旋转步进动画（issue #553/#561）定案走「后端分步真实推进 + 现有 10Hz
+轮询呈现」（10fps 定格感是已知取舍），Socket.IO 通道仍保留给未来更高帧率推送
+需求（快照契约不变，REST 保留给调试 curl）。
 
 裁判 REST 一览（全部操作写世界状态，操作后 GET /api/panel/view 立即可见）：
 
@@ -31,7 +32,8 @@ fetch，服务端是普通路由，无连接生命周期/断线重连语义要�
 - POST /api/panel/right_block        {color} 扶正单块（保持 XY、彩色面朝上）
 - POST /api/panel/right_all_blocks   全部扶正（持有任一方法块整体拒绝）
 - POST /api/panel/rotate_yaw         {target, delta_deg} 对象 yaw 步进（绕世界 Z 轴，
-                                     ±5/±45°）：block:<color> / tray / card:<slot>
+                                     ±5/±45°）：block:<color> / tray / card:<slot>；
+                                     分步过程动画（issue #553/#561，恒角速度真实推进）
 - POST /api/arm/jog                  {axis, dir, step, gear} 点动（机械臂控制，场景锁不受限）
 - POST /api/arm/goto                 {x, y, z, rx, ry, rz} 目标位姿直达（固定 FAST 挡）
 - GET  /api/toolhead/mount           当前工具头安装参数（camera/suction 两节，滑块回显源）
@@ -54,6 +56,15 @@ fetch，服务端是普通路由，无连接生命周期/断线重连语义要�
 （持有中/场景锁定/未知目标/非法档位）返回 ok:false + 原因字符串（HTTP 200，前端按
 ok 分流），不抛 500。grip/release 是泵开关（issue #508，全幂等恒 ok），无 ok:false
 分支。
+
+**旋转步进过程动画（issue #553/#561）**：rotate_yaw 端点经 web 层 YawAnimator 把
+一次步进拆成若干小步、按恒角速度（90°/s + 0.15s 下限）逐小步**真实推进**世界——
+中间帧即真实状态（agent 中途拍照可见自洽半程位姿），骑板随动经
+SimWorld.apply_yaw_delta → set_tray_pose 唯一实现每小步维持；前端零改动，10Hz 轮询
+逐帧呈现；请求内推进完整动画后返回（返回即到位契约不变）。动画中再点打断续转
+（旧请求 interrupted:true 提前返回，新动画从当前真实 yaw 续转）。场景级/对象级写入
+端点（拖拽提交、随机、重置、载入布局、扶正、重物化调参）写世界前先令在途动画让位
+（yaw_animator.stop_and_wait）；吸取/释放与动画共存（持有中方块每小步被随动排除）。
 
 **裁判 POST 返回体统一切为面板视图载荷（SimWorld.panel_view() + app 层附加场景锁）**：
 这些端点的唯一消费者就是本 Web 前端，属 sim 内部通道（ADR 0019 预留「内部信息走
@@ -80,6 +91,7 @@ from simulator.config.mount import ToolheadMount, load_toolhead_mount, save_tool
 from simulator.motion.motion_executor import MOTION_PROFILES, MotionExecutor
 from simulator.render.renderer import SceneRenderer
 from simulator.store.layout_store import LayoutStore, sniff_image_ext
+from simulator.web.yaw_animator import YawAnimator
 from simulator.world.entities import CARD_HALF_X, CARD_HALF_Y, BlockColor, BlockState, TaskCard
 from simulator.world.errors import SimulatorError
 from simulator.world.world import SimWorld, clamp_point_to_fence
@@ -301,6 +313,8 @@ def create_panel_app(
     app = FastAPI(title="仿真 Web 面板", docs_url=None, redoc_url=None, openapi_url=None)
     scene_lock = _SceneLock()
     store = layout_store if layout_store is not None else LayoutStore()
+    # 旋转步进动画执行器（issue #553/#561）：面板自有观感服务，与 world 共享同一实例
+    yaw_animator = YawAnimator(world)
 
     def _view() -> dict:
         """面板视图载荷 + 会话态场景锁（app 层附加，world.panel_view() 保持纯 world 层）。
@@ -355,9 +369,11 @@ def create_panel_app(
         if block.state is BlockState.GRIPPED:
             raise HTTPException(status_code=409, detail=f"方块 {color} 被吸盘持有中，拒动")
         # 裁判拖拽：工作台局部系位姿写入引擎（实体 = 引擎刚体视图，ADR 0019）；
-        # 落点钳制在隐形围栏内（对象整体留在围栏内，issue #503；方块半边长 = edge/2）
+        # 落点钳制在隐形围栏内（对象整体留在围栏内，issue #503；方块半边长 = edge/2）；
+        # 在途旋转动画先让位（issue #561，同对象写入打断续转）
         half = block.edge / 2.0
         x, y = clamp_point_to_fence(body.x, body.y, half, half)
+        await yaw_animator.stop_and_wait()
         world.set_block_pose(block, x, y, body.yaw)
         return _view()
 
@@ -368,7 +384,9 @@ def create_panel_app(
         # 托盘板落点钳制（半宽读 Plate 实体，单一数据源；尺寸常量不复制数字）
         x, y = clamp_point_to_fence(body.x, body.y, world.tray.plate.half_x, world.tray.plate.half_y)
         # 托盘位姿写入：板上接触方块钢体随动（摩擦力简化等效，issue #549，
-        # 骑板方块判定/变换/状态重判都在 set_tray_pose 内部）
+        # 骑板方块判定/变换/状态重判都在 set_tray_pose 内部）；在途旋转动画先让位
+        # （issue #561：拖拽提交与动画同写托盘位姿，打断续转防交错）
+        await yaw_animator.stop_and_wait()
         world.set_tray_pose(x, y, body.yaw)
         return _view()
 
@@ -377,8 +395,9 @@ def create_panel_app(
         if scene_lock.locked:
             raise HTTPException(status_code=409, detail="场景已锁定，拖拽操作被禁用")
         card = _find_card(world, slot)
-        # 任务卡落点钳制（卡几何单一数据源在 entities 常量）
+        # 任务卡落点钳制（卡几何单一数据源在 entities 常量）；在途旋转动画先让位（issue #561）
         x, y = clamp_point_to_fence(body.x, body.y, CARD_HALF_X, CARD_HALF_Y)
+        await yaw_animator.stop_and_wait()
         card.x, card.y, card.yaw = x, y, body.yaw
         return _view()
 
@@ -389,8 +408,10 @@ def create_panel_app(
             raise HTTPException(status_code=409, detail="场景已锁定，拖拽操作被禁用")
         if world.workbench.locked:
             raise HTTPException(status_code=409, detail="工作台已锁定，先 POST /api/workbench/lock 解锁")
+        # 工作台变换变化 → 全实体（方块/托盘板）基系位姿须重镜像到引擎；
+        # 重镜像改写全部引擎位姿，在途旋转动画先让位（issue #561）
+        await yaw_animator.stop_and_wait()
         world.workbench.x, world.workbench.y, world.workbench.yaw = body.x, body.y, body.yaw
-        # 工作台变换变化 → 全实体（方块/托盘板）基系位姿须重镜像到引擎
         world.sync_entities_to_engine()
         return _view()
 
@@ -419,11 +440,14 @@ def create_panel_app(
 
     @app.post("/api/randomize")
     async def randomize(body: _RandomizeRequest) -> dict:
+        # 整体重摆：在途旋转动画先让位（issue #561）
+        await yaw_animator.stop_and_wait()
         world.randomize_layout(seed=body.seed)
         return _view()
 
     @app.post("/api/reset")
     async def reset() -> dict:
+        await yaw_animator.stop_and_wait()
         world.reset_to_default()
         return _view()
 
@@ -460,6 +484,8 @@ def create_panel_app(
             raise HTTPException(status_code=409, detail="运动中拒载入：请等待当前运动结束后再载入布局")
         if body.name not in store.list_layouts():
             raise HTTPException(status_code=404, detail=f"布局存档不存在: {body.name}")
+        # 载入是场景级重摆（改写全部位姿），在途旋转动画先让位（issue #561）
+        await yaw_animator.stop_and_wait()
         try:
             store.apply(world, body.name)
         except SimulatorError as exc:
@@ -525,6 +551,8 @@ def create_panel_app(
         """扶正单块：保持方块 XY，姿态写回直立（彩色面朝上）。场景锁与持有中拒绝。"""
         if scene_lock.locked:
             return {"ok": False, "reason": "场景已锁定，扶正操作被禁用"}
+        # 扶正写方块位姿，在途旋转动画先让位（issue #561）
+        await yaw_animator.stop_and_wait()
         try:
             world.right_block(BlockColor(body.color))
         except (ValueError, SimulatorError) as exc:
@@ -536,6 +564,7 @@ def create_panel_app(
         """全部扶正：所有方块原地直立。场景锁与持有中拒绝。"""
         if scene_lock.locked:
             return {"ok": False, "reason": "场景已锁定，扶正操作被禁用"}
+        await yaw_animator.stop_and_wait()
         try:
             world.right_all_blocks()
         except SimulatorError as exc:
@@ -544,14 +573,17 @@ def create_panel_app(
 
     @app.post("/api/panel/rotate_yaw")
     async def rotate_yaw(body: _RotateYawRequest) -> dict:
-        """对象 yaw 步进（绕世界 Z 轴，±5°/±45°）：方块/托盘整板/任务卡。场景锁拒绝。"""
+        """对象 yaw 步进（绕世界 Z 轴，±5°/±45°）：方块/托盘整板/任务卡——分步过程动画
+        （issue #553/#561）：YawAnimator 按恒角速度逐小步真实推进（中间帧即真实状态，
+        10Hz 轮询逐帧呈现），返回即到位；动画中再点打断续转，被打断的请求回
+        interrupted:true。场景锁拒绝；档位/目标错误 ok:false。"""
         if scene_lock.locked:
             return {"ok": False, "reason": "场景已锁定，yaw 步进操作被禁用"}
         try:
-            world.rotate_yaw(body.target, body.delta_deg)
+            completed = await yaw_animator.rotate(body.target, body.delta_deg)
         except (ValueError, SimulatorError) as exc:
             return {"ok": False, "reason": str(exc)}
-        return {"ok": True}
+        return {"ok": True, "interrupted": not completed}
 
     # ---------- 机械臂控制（issue #457，复用 MotionExecutor；TCP 协议零改动） ----------
 
@@ -654,7 +686,9 @@ def create_panel_app(
                 if value is not None:
                     merged = replace(merged, **{attr: value})
         if body.suction is not None:
-            # 吸盘参数 → rematerialize 重建引擎场景（合并后的相机参数随 mount 一并应用）
+            # 吸盘参数 → rematerialize 重建引擎场景（合并后的相机参数随 mount 一并应用）；
+            # 重建会抽掉在途旋转动画脚下的引擎状态，先令其让位（issue #561，#485 同前提）
+            await yaw_animator.stop_and_wait()
             try:
                 world.rematerialize(merged)
             except ValueError as exc:
@@ -687,6 +721,8 @@ def create_panel_app(
         if executor is not None and executor.busy:
             raise HTTPException(status_code=409, detail="运动中拒调：请等待当前运动结束后再重置工具头安装参数")
         mount = load_toolhead_mount()
+        # 吸盘参数重置走 rematerialize 重建引擎场景，在途旋转动画先让位（issue #561）
+        await yaw_animator.stop_and_wait()
         try:
             world.rematerialize(mount)
         except ValueError as exc:
