@@ -113,12 +113,16 @@ class ObservationStationStore:
                 return area
         return None
 
-    def add_sub_station(self, area: Area) -> tuple[str, str]:
+    def add_sub_station(self, area: Area, *, occupied_names: Iterable[str] = ()) -> tuple[str, str]:
         """在主观察位上追加一个子观察点：自动命名 ``{area}_sub_{n}``（n 取两区子
-        点位中最小未占用正整数），返回 (点位名, 默认中文名)。"""
+        点位与调用方占用名中最小未占用正整数），返回 (点位名, 默认中文名)。
+
+        ``occupied_names`` 供 API 层并入 waypoints.json 存量点位名——避免自动命名
+        撞上用户自建点位（撞名会让 waypoints.create 成为 no-op，静默复用其既有
+        note/坐标，而非预期的默认中文名）。"""
         if area not in AREA_MAIN_STATIONS:
             raise KeyError(f"未知区: {area}")
-        occupied = set(self.sub_station_names())
+        occupied = set(self.sub_station_names()) | set(occupied_names)
         n = 1
         while f"{area}_sub_{n}" in occupied:
             n += 1

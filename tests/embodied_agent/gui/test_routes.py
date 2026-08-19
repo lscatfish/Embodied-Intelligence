@@ -267,6 +267,36 @@ class TestObservationStations:
         resp = client.delete("/api/observation-stations/sub/ghost")
         assert resp.status_code == 404
 
+    def test_add_sub_station_skips_user_waypoint_collision(self, client, gui):
+        """自动命名并入 waypoints 存量：已有用户自建 source_sub_1 时顺延为 source_sub_2，
+        不静默复用其既有 note/坐标（issue #550 评审发现 3）。"""
+        gui.waypoints.create("source_sub_1", "用户自建位")
+        resp = client.post("/api/observation-stations/sub", json={"area": "source"})
+        assert resp.status_code == 200
+        assert resp.json() == {"ok": True, "name": "source_sub_2", "note": "源区补充位2"}
+        # 用户自建点位未被引用/覆盖，note 保持不变
+        assert gui.waypoints.list_all()["source_sub_1"]["note"] == "用户自建位"
+        assert gui.stations.sub_station_names() == ["source_sub_2"]
+
+    def test_stations_derivation_from_real_store(self, client, gui):
+        """真实 ObservationStationStore.stations() 的非空派生（user story 13）：主位在前、
+        子点位按配置序，calibration_owner/detects 从所属区主观察位派生（评审发现 4）。"""
+        from embodied_agent.agent.tasks.assembly_position_prior import MappingStation
+
+        client.post("/api/observation-stations/sub", json={"area": "source"})
+        client.post("/api/observation-stations/sub", json={"area": "source"})
+        client.post("/api/observation-stations/sub", json={"area": "target"})
+
+        assert gui.stations.stations("source") == [
+            MappingStation("source_area_obs", "source_area_obs", "block"),
+            MappingStation("source_sub_1", "source_area_obs", "block"),
+            MappingStation("source_sub_2", "source_area_obs", "block"),
+        ]
+        assert gui.stations.stations("target") == [
+            MappingStation("target_area_obs", "target_area_obs", "tray"),
+            MappingStation("target_sub_1", "target_area_obs", "tray"),
+        ]
+
 
 class TestTextCommand:
     """POST /api/text_command：后台执行，HTTP 立即返回。"""
