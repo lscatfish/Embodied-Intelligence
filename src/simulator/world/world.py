@@ -103,6 +103,10 @@ RELEASE_SETTLE_STEPS = 500
 REMATERIALIZE_SETTLE_STEPS = 500
 # yaw 步进档位（度，issue #503）：±5 / ±45 两档，前端按钮档位、服务端单一校验源
 YAW_STEP_STOPS = frozenset({5.0, -5.0, 45.0, -45.0})
+# 骑板方块判定容差（米，issue #549）：「方块底面贴板面」判定的 z 容差——方块静置板面时
+# z 精确等于 Plate.thickness（引擎位姿投影），容差只吸收引擎微小浮点/沉降噪声，不放大
+# 到误判台面方块（台面 z=0 与 thickness 差 6mm >> 5mm）。
+TRAY_RIDE_Z_TOL = 5e-3
 
 # randomize_layout 参数：工作台中心在基座周围该半径圆盘内均匀取样（覆盖四象限）
 WORKBENCH_RANDOM_RADIUS = 0.45
@@ -424,6 +428,57 @@ class SimWorld:
         self._sync_block_to_engine(block)
         slot_color = self.tray.slot_at(x, y)
         block.state = BlockState.IN_SLOT if slot_color is not None else BlockState.ON_TABLE
+
+    def set_tray_pose(self, x: float, y: float, yaw: float) -> None:
+        """托盘位姿写入（工作台局部系）：板上接触方块钢体随动（摩擦力简化等效，issue #549）。
+
+        与 set_block_pose 同属「位姿写入」语义区。判定为「骑板方块」的板上方块随托盘
+        做刚体固连随动：先按**旧位姿**收集骑板方块（① 非 GRIPPED；② 中心在托盘板
+        矩形内——复用 `_rest_z_for_xy` 判定（返回 thickness 即矩形内），禁止复制几何
+        判定代码；③ 底面贴板面 `abs(z − thickness) ≤ TRAY_RIDE_Z_TOL`），并把引擎 3D
+        位姿（含翻倒姿态）缓存；随后写托盘位姿并镜像板体到引擎，逐骑板方块把相对托盘
+        旧中心的向量绕 Δyaw 旋转、叠到新托盘中心（工作台局部系 → 基系写回），姿态
+        四元数左乘 Rz(Δyaw)（Δyaw 基系=局部系，`table_yaw_to_base` 纯加法），**z 保持
+        引擎原值**——翻倒方块保持翻倒姿态（禁止扶正）；最后 `refresh_block` 刷新缓存并
+        按 `tray.slot_at` 重判 IN_SLOT/ON_TABLE。持有中方块（GRIPPED）不随动。
+
+        托盘位姿变化只发生在工作台局部系内、不改变「工作台局部系 ↔ 基系」变换（工作台
+        不动），故只需 `_sync_plate_to_engine` 镜像板体，**不需要** `sync_entities_to_engine()`
+        整体重镜像与围栏同步（围栏只随工作台）。
+        """
+        plate = self.tray.plate
+        old_x, old_y, old_yaw = self.tray.x, self.tray.y, self.tray.yaw
+        # 1) 按旧位姿收集骑板方块并缓存引擎 3D 位姿（含翻倒姿态）
+        riders: list[tuple[Block, RobotPose]] = []
+        for block in self.blocks:
+            if block.state is BlockState.GRIPPED:
+                continue  # 持有中不随动（即使悬在板上方）
+            if abs(block.z - plate.thickness) > TRAY_RIDE_Z_TOL:
+                continue  # 底面未贴板面（台面上或悬空）不随动
+            if self._rest_z_for_xy(block.x, block.y) != plate.thickness:
+                continue  # 中心不在托盘板矩形内（复用既有判定，不复制几何代码）
+            riders.append((block, self.block_pose(block)))
+        # 2) 写托盘位姿并镜像板体到引擎
+        self.tray.x, self.tray.y, self.tray.yaw = x, y, yaw
+        self._sync_plate_to_engine()
+        # 3) 逐骑板方块刚体随动变换写回
+        delta = yaw - old_yaw
+        rz_q = rpy_to_quaternion(0.0, 0.0, delta)
+        c, s = math.cos(delta), math.sin(delta)
+        for block, pose in riders:
+            # 局部系 ↔ 基系为纯 yaw 平面刚体变换；相对托盘旧中心向量旋转 Δyaw 后叠到新中心
+            bx, by = self.base_to_table(pose.x, pose.y)
+            dx, dy = bx - old_x, by - old_y
+            new_bx, new_by = self.table_to_base(x + c * dx - s * dy, y + s * dx + c * dy)
+            q = quaternion_multiply(rz_q, (pose.qw, pose.qx, pose.qy, pose.qz))
+            self.physics.set_pose(
+                self.block_body(block),
+                RobotPose(x=new_bx, y=new_by, z=pose.z, qw=q[0], qx=q[1], qy=q[2], qz=q[3]),
+            )
+            # 刷新缓存（局部系 x/y/yaw + 底高）并按新托盘位姿重判落槽状态
+            self.refresh_block(block)
+            slot_color = self.tray.slot_at(block.x, block.y)
+            block.state = BlockState.IN_SLOT if slot_color is not None else BlockState.ON_TABLE
 
     def sync_entities_to_engine(self) -> None:
         """把当前实体缓存位姿全部镜像到引擎（工作台/托盘/方块位姿变更后调用）。
@@ -834,8 +889,9 @@ class SimWorld:
         （YAW_STEP_STOPS，前端按钮档位、服务端单一校验源），其余值抛 ValueError。
         - 方块：绕当前中心把姿态左乘 Rz(delta)（世界 Z 方向旋转，保持 XY 与中心 z，
           翻倒方块同样在躺倒姿态绕竖直轴旋转），随后沉降；
-        - 托盘整板：刚性旋转板体（板上已放置的方块不随动——各自独立刚体，仅板体
-          yaw 步进），随后沉降；板体仍保持直立（无俯仰/翻滚）；
+        - 托盘整板：刚性旋转板体，板上接触方块钢体随动（摩擦力简化等效，issue #549——
+          骑板方块绕托盘中心随板转动，翻倒方块保持翻倒姿态，持有中不随动），随后沉降；
+          板体仍保持直立（无俯仰/翻滚）；
         - 任务卡：非物理实体，直接改 yaw 字段（渲染/panel_view 已接卡片 yaw）。
         持有中的方块拒绝旋转；与拖拽同受「锁定场景」约束（web 端点拦截）。
         """
@@ -856,8 +912,7 @@ class SimWorld:
             )
             self.step(RELEASE_SETTLE_STEPS)
         elif target == "tray":
-            self.tray.yaw += delta
-            self._sync_plate_to_engine()
+            self.set_tray_pose(self.tray.x, self.tray.y, self.tray.yaw + delta)
             self.step(RELEASE_SETTLE_STEPS)
         elif target.startswith("card:"):
             slot = int(target[len("card:") :])

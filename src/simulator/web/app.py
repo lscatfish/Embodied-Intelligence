@@ -367,8 +367,9 @@ def create_panel_app(
             raise HTTPException(status_code=409, detail="场景已锁定，拖拽操作被禁用")
         # 托盘板落点钳制（半宽读 Plate 实体，单一数据源；尺寸常量不复制数字）
         x, y = clamp_point_to_fence(body.x, body.y, world.tray.plate.half_x, world.tray.plate.half_y)
-        world.tray.x, world.tray.y, world.tray.yaw = x, y, body.yaw
-        world.sync_entities_to_engine()
+        # 托盘位姿写入：板上接触方块钢体随动（摩擦力简化等效，issue #549，
+        # 骑板方块判定/变换/状态重判都在 set_tray_pose 内部）
+        world.set_tray_pose(x, y, body.yaw)
         return _view()
 
     @app.post("/api/cards/{slot}/move")
