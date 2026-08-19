@@ -44,6 +44,7 @@ jobs:
           #                                      → sim（仿真 Python，issue #492）
           #   robot_protocol 是 Agent 与 Simulator 共用底座（ADR 0017），其
           #   src/tests 变更双跑 python+sim        → python=true; sim=true
+          #   （python job 直接 lint/测试 robot_protocol；sim job 经 src/simulator 消费方复跑）
           #   其余 src/ 或 tests/ 下的 *.py 变更    → python（Agent Python）
           #   pyproject.toml / uv.lock 变更        → python + sim（依赖/工具链变更）
           #   本工作流文件变更                     → python + frontend + sim + panel_node（四 job 全跑）

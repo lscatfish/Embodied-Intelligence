@@ -30,7 +30,7 @@ import cv2
 import numpy as np
 import pytest_asyncio
 
-# 让 tools/ 可 import（与 tests/e2e、tests/embodied_agent/replay 既有惯例一致）
+# 让 tools/ 可 import（与 tests/embodied_agent/e2e、tests/embodied_agent/replay 既有惯例一致）
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
 
 # vm_smoke_server 经 main.py 加载（dataclass 需要 sys.modules 可查找，同 test_smoke_replay 惯例）

@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
-# 让 tools/ 可 import（与 tests/agent 冒烟测试同一惯例）
+# 让 tools/ 可 import（与 tests/embodied_agent/agent 冒烟测试同一惯例）
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
 
 # vm_smoke_server 经 main.py 加载（dataclass 需要 sys.modules 可查找，同 test_vm_client.py 惯例）

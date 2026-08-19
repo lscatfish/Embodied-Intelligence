@@ -14,7 +14,8 @@ import pytest
 
 pytest.importorskip("cv2")
 
-from pool_cache import PoolResultCache  # noqa: E402  # tests/vision 同目录测试设施（prepend import 模式）
+# tests/embodied_agent/vision 同目录测试设施（prepend import 模式）
+from pool_cache import PoolResultCache  # noqa: E402
 
 
 @pytest.fixture()
