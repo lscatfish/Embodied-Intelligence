@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from embodied_agent.agent.evidence import EvidenceStore
 from embodied_agent.agent.protocols import AnnouncerProtocol, GuiProtocol, LoggerProtocol, SpeechProtocol
@@ -17,6 +18,9 @@ from embodied_agent.config import AppConfig
 from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.service import RobotService
 from embodied_agent.vision.service import VisionService
+
+if TYPE_CHECKING:
+    from embodied_agent.agent.tasks.observation_stations import ObservationStationStore
 
 
 class TaskCancelledError(Exception):
@@ -68,6 +72,8 @@ class AgentContext:
     ai: AIClient
     workspace: AssemblyWorkspace
     evidence: EvidenceStore
+    # 任务二观测站位配置（issue #550）：registry 任务工厂经本字段装配 VisualSearcher 的站位
+    stations: ObservationStationStore
     gui: GuiProtocol | None = None
     # 日志入口唯一消费者是下方 log() 代理：深模块经构造期注入 ctx.log 绑定，
     # 不再经本容器读 logger（issue #429）；None = 静默丢弃（语义不变）

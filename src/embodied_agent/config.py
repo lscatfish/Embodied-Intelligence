@@ -105,6 +105,7 @@ class AppConfig(BaseSettings):
 
     # ─── 点位文件 ───
     waypoint_file: str = "./runtime_config/waypoints.json"
+    observation_stations_file: str = "./runtime_config/observation_stations.json"
 
     def save(self, path: str | Path = ".env") -> None:
         """将当前配置写回 .env（原子持久化，issue #309）。
