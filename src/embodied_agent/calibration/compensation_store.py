@@ -26,12 +26,12 @@ from embodied_agent.atomic_io import (
     write_session_marker,
 )
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
-from embodied_agent.calibration.compensation import (
-    CompensationDeviation,
-    SharedYawEstimator,
-    ToolPushEstimator,
+from embodied_agent.calibration.compensation import CompensationDeviation
+from embodied_agent.calibration.compensation_estimator import (
+    CompensationEstimator,
+    estimator_class,
+    estimator_from_payload,
 )
-from embodied_agent.calibration.compensation_estimator import estimator_from_payload
 from embodied_agent.calibration.placement import DEFAULT_CALIBRATION_ROOT
 from embodied_agent.robot.placement_math import mean_frame_angle_deg, wrap_yaw_deviation_deg
 
@@ -64,10 +64,10 @@ class ExperienceState:
     layer_fingerprints: Mapping[str, str]
     xy_active: bool
     yaw_active: bool
-    estimator: SharedYawEstimator
+    estimator: CompensationEstimator
     board_anchor: Mapping[str, SlotObservation] | None = None
     board_yaw_offset_deg: float = 0.0
-    tool_push_estimator: ToolPushEstimator = field(default_factory=ToolPushEstimator)
+    tool_push_estimator: CompensationEstimator = field(default_factory=lambda: estimator_class("ema_gated")())
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "layer_fingerprints", MappingProxyType(dict(self.layer_fingerprints)))
@@ -79,7 +79,7 @@ class ExperienceState:
 
     @classmethod
     def empty(cls) -> ExperienceState:
-        return cls({}, True, True, SharedYawEstimator())
+        return cls({}, True, True, estimator_class("ema_plain")())
 
     @classmethod
     def from_payload(cls, data: Mapping[str, Any]) -> ExperienceState:
@@ -162,10 +162,10 @@ class ExperienceState:
         return replace(
             self,
             layer_fingerprints=fingerprints,
-            estimator=SharedYawEstimator(),
+            estimator=estimator_class("ema_plain")(),
             board_anchor=None,
             board_yaw_offset_deg=0.0,
-            tool_push_estimator=ToolPushEstimator(),
+            tool_push_estimator=estimator_class("ema_gated")(),
         )
 
     def for_session_checkpoint(self, session_fingerprints: Mapping[str, str]) -> ExperienceState:
@@ -227,10 +227,10 @@ def _migrate_v4(data: Mapping[str, Any]) -> ExperienceState:
         layer_fingerprints=dict(data.get("layer_fingerprints", {})),
         xy_active=bool(data.get("xy_active", True)),
         yaw_active=bool(data.get("yaw_active", True)),
-        estimator=SharedYawEstimator(),
+        estimator=estimator_class("ema_plain")(),
         board_anchor=_anchor_from_payload(data),
         board_yaw_offset_deg=float(data.get("board_yaw_offset_deg", 0.0)),
-        tool_push_estimator=ToolPushEstimator(),
+        tool_push_estimator=estimator_class("ema_gated")(),
     )
 
 
@@ -241,7 +241,7 @@ def _migrate_v5(data: Mapping[str, Any]) -> ExperienceState:
     trays = data.get("estimator", {}).get("trays", {})
     yaws = [wrap_yaw_deviation_deg(float(entry["yaw_deg"])) for entry in trays.values()]
     merged = mean_frame_angle_deg(yaws) if yaws else None
-    estimator = SharedYawEstimator(
+    estimator = estimator_class("ema_plain")(
         yaw_deg=merged if merged is not None else 0.0,
         sample_count=len(yaws) if merged is not None else 0,
     )
@@ -252,7 +252,7 @@ def _migrate_v5(data: Mapping[str, Any]) -> ExperienceState:
         estimator=estimator,
         board_anchor=_anchor_from_payload(data),
         board_yaw_offset_deg=float(data.get("board_yaw_offset_deg", 0.0)),
-        tool_push_estimator=ToolPushEstimator.from_dict(data.get("tool_push_estimator", {})),
+        tool_push_estimator=estimator_from_payload("ema_gated", dict(data.get("tool_push_estimator", {}))),
     )
 
 

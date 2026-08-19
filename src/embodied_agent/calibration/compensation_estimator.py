@@ -70,13 +70,20 @@ def register_estimator(estimator_cls: type[CompensationEstimator]) -> None:
     ESTIMATOR_REGISTRY[estimator_cls.algorithm_name] = estimator_cls
 
 
-def estimator_from_payload(algorithm: str, state: dict[str, Any]) -> CompensationEstimator:
-    """按算法名分派重建估计器；未知名字显式抛错（不静默兜底）。"""
+def estimator_class(algorithm: str) -> type[CompensationEstimator]:
+    """按算法名取估计器类；未知名字显式抛错（不静默兜底）。
+
+    默认/空态/旧版迁移重建均经此取注册表默认实现（ADR 0021：换默认算法不动 store）。
+    """
     try:
-        estimator_cls = ESTIMATOR_REGISTRY[algorithm]
+        return ESTIMATOR_REGISTRY[algorithm]
     except KeyError:
         raise ValueError(f"未知补偿估计算法: {algorithm!r}") from None
-    return estimator_cls.from_dict(state)
+
+
+def estimator_from_payload(algorithm: str, state: dict[str, Any]) -> CompensationEstimator:
+    """按算法名分派重建估计器；未知名字显式抛错（不静默兜底）。"""
+    return estimator_class(algorithm).from_dict(state)
 
 
 # 底部登记：导入 compensation.py 的两个内置估计器类做登记。注意 import 顺序——
@@ -94,6 +101,7 @@ __all__ = [
     "CompensationEstimator",
     "ESTIMATOR_REGISTRY",
     "IngestionReceipt",
+    "estimator_class",
     "estimator_from_payload",
     "register_estimator",
 ]

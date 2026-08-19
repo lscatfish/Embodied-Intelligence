@@ -189,6 +189,17 @@ class TestToolPushAdaptiveGate:
         assert estimator.correction.left_m == pytest.approx(-0.003)
         assert estimator.sample_count == 3
 
+    def test_regime_shift_applies_chain_mean_not_last_increment(self):
+        """非等幅连续同向超门（0.005/0.007/0.009）：范式迁移入账的是待定链均值 0.007，
+        不是最后一条增量 0.009——「均值全量追加」语义的唯一真正断言（ADR 0020 闸③）。
+        """
+        estimator = ToolPushEstimator()
+        for inc in (0.005, 0.007, 0.009):
+            estimator, receipt = estimator.observed(ToolPushCorrection(forward_m=inc))
+        assert receipt.accepted is True
+        assert estimator.correction.forward_m == pytest.approx(0.007)  # (0.005+0.007+0.009)/3
+        assert estimator.sample_count == 3
+
     def test_regime_shift_stacks_on_existing_correction(self):
         """增量语义保持：既有修正 2mm（ema 2mm、软门 6mm）上发生 +8mm 范式迁移 → 合成 10mm。"""
         estimator = ToolPushEstimator()

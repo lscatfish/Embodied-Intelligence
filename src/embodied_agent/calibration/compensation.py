@@ -155,9 +155,11 @@ class EmaIntegrator:
 
 @dataclass(frozen=True)
 class IngestionVerdict:
-    """入账策略的裁决结果（策略内部 → 估计器）：接不接、以多强接、消耗多少样本。
+    """入账策略的裁决结果（策略内部 → 估计器）：接不接、以多强接、入账什么、消耗多少样本。
 
-    - ``scale``：本次观测的入账比例（首样本全量 1.0，后续 alpha）；
+    - ``scale``：本次观测的入账比例（首样本全量 1.0，后续 alpha，由 integrator 统一给出）；
+    - ``increment``：本次应入账的增量——范式迁移时为待定链**均值**（ADR 0020 闸③「均值全量
+      追加」），普通入账时为原增量；拒收路径为 None 不积分；
     - ``sample_delta``：计入样本数的条数（普通接受 1、范式迁移 streak、拒收 0）——
       范式迁移的一次裁决消化多条待定链样本（ADR 0020 闸③ 语义；行为零变化所需）。
     """
@@ -166,6 +168,7 @@ class IngestionVerdict:
     scale: float
     reason: str | None = None
     sample_delta: int = 0
+    increment: ToolPushCorrection | None = None
 
 
 @dataclass(frozen=True)
@@ -200,14 +203,14 @@ class GatedIngestionPolicy:
         self,
         increment: ToolPushCorrection,
         *,
-        sample_count: int,
+        scale: float,
         alpha: float,
     ) -> tuple[GatedIngestionPolicy, IngestionVerdict]:
         """逐行平移自旧 ToolPushEstimator.observed 的判定逻辑（issue #547 闸③）：
         超硬拒收半径 = 事故残差，拒收并作废待定链；软门 = max(地板 3mm, 3×噪声 EMA)；
         超软门孤立增量拒收，连续同向（与链均值夹角 ≤45°）累计满 REGIME_SHIFT_STREAK 条
-        判范式迁移（真实误差台阶）、均值全量追加入账；方向反转或硬拒收即清零待定链；
-        噪声 EMA 随入账样本更新。
+        判范式迁移（真实误差台阶）、待定链**均值全量**追加入账；方向反转或硬拒收即清零
+        待定链；噪声 EMA 随入账样本更新。scale 由估计器经 integrator.scale_for 统一给出。
         """
         magnitude = increment.magnitude_m()
         if magnitude > self.reject_radius_m:
@@ -217,10 +220,11 @@ class GatedIngestionPolicy:
             cleared = GatedIngestionPolicy(reject_radius_m=self.reject_radius_m, noise_ema_m=self.noise_ema_m)
             return cleared, IngestionVerdict(accepted=False, scale=0.0, reason=REASON_HARD_REJECT, sample_delta=0)
         if magnitude <= self._gate_threshold_m():
-            scale = 1.0 if sample_count == 0 else alpha
             noise = magnitude if self.noise_ema_m is None else self.noise_ema_m + alpha * (magnitude - self.noise_ema_m)
             accepted_policy = GatedIngestionPolicy(reject_radius_m=self.reject_radius_m, noise_ema_m=noise)
-            return accepted_policy, IngestionVerdict(accepted=True, scale=scale, reason=None, sample_delta=1)
+            return accepted_policy, IngestionVerdict(
+                accepted=True, scale=scale, reason=None, sample_delta=1, increment=increment
+            )
         # 软门拒收：方向一致才累计待定链（与链均值的夹角 ≤45°）
         consistent = False
         if self.outlier_streak > 0:
@@ -236,7 +240,9 @@ class GatedIngestionPolicy:
                 reject_radius_m=self.reject_radius_m,
                 noise_ema_m=mean.magnitude_m() if self.noise_ema_m is None else self.noise_ema_m,
             )
-            return regime_policy, IngestionVerdict(accepted=True, scale=1.0, reason=None, sample_delta=streak)
+            return regime_policy, IngestionVerdict(
+                accepted=True, scale=1.0, reason=None, sample_delta=streak, increment=mean
+            )
         pending_policy = GatedIngestionPolicy(
             reject_radius_m=self.reject_radius_m,
             noise_ema_m=self.noise_ema_m,
@@ -249,10 +255,10 @@ class GatedIngestionPolicy:
 
 @dataclass(frozen=True)
 class PassthroughPolicy:
-    """恒 accepted 的入账策略（yaw 通道用，ADR 0021）：无幅值门，首样本全量、后续 alpha 积分。"""
+    """恒 accepted 的入账策略（yaw 通道用，ADR 0021）：无幅值门，入账比例由 integrator 给定。"""
 
-    def adjudicate(self, *, sample_count: int, alpha: float) -> tuple[PassthroughPolicy, IngestionVerdict]:
-        return self, IngestionVerdict(accepted=True, scale=1.0 if sample_count == 0 else alpha, sample_delta=1)
+    def adjudicate(self, *, scale: float) -> tuple[PassthroughPolicy, IngestionVerdict]:
+        return self, IngestionVerdict(accepted=True, scale=scale, reason=None, sample_delta=1)
 
 
 @dataclass(frozen=True, init=False)
@@ -323,18 +329,22 @@ class ToolPushEstimator:
 
         入账裁决交给策略（GatedIngestionPolicy.adjudicate，issue #547 闸③ 逻辑原样）：
         超硬拒收半径 = 事故残差，拒收并作废待定链；超软门 = 孤立尖峰拒收，连续同向超门
-        累计满 REGIME_SHIFT_STREAK 条判范式迁移（真实误差台阶），均值全量追加入账——
-        污染进不来、真台阶学得动。accepted 且 scale>0 才积分；无状态变化的拒收
-        （硬拒收且待定链为空）保持实例恒等。
+        累计满 REGIME_SHIFT_STREAK 条判范式迁移（真实误差台阶），待定链均值全量追加入账——
+        污染进不来、真台阶学得动。scale 与入账增量都由裁决给出：accepted 且 scale>0 时积分
+        verdict.increment（范式迁移为链均值、普通入账为原增量）；无状态变化的拒收
+        （硬拒收且待定链为空）保持实例恒等——依赖策略实现约定：无状态变化的拒收必须
+        原样返回同一策略实例（不新建对象），本短路才成立。
         """
         new_policy, verdict = self.policy.adjudicate(
-            increment, sample_count=self.sample_count, alpha=self.integrator.alpha
+            increment,
+            scale=self.integrator.scale_for(self.sample_count),
+            alpha=self.integrator.alpha,
         )
         if not verdict.accepted and new_policy is self.policy:
             return self, IngestionReceipt(accepted=False, reason=verdict.reason)
         correction = self.correction
-        if verdict.accepted and verdict.scale > 0.0:
-            correction = self.integrator.integrate_tool_push(self.correction, increment, verdict.scale)
+        if verdict.accepted and verdict.scale > 0.0 and verdict.increment is not None:
+            correction = self.integrator.integrate_tool_push(self.correction, verdict.increment, verdict.scale)
         return (
             ToolPushEstimator(
                 correction=correction,
@@ -420,7 +430,7 @@ class SharedYawEstimator:
     def observed(self, sample_yaw_deg: float) -> tuple[SharedYawEstimator, IngestionReceipt]:
         """追加一次 yaw 残差修正增量（喂「残差负值」）；首样本全量，后续按 alpha 积分。
         无闸门通道：回执恒 accepted=True。"""
-        _policy, verdict = self.policy.adjudicate(sample_count=self.sample_count, alpha=self.integrator.alpha)
+        _policy, verdict = self.policy.adjudicate(scale=self.integrator.scale_for(self.sample_count))
         return (
             SharedYawEstimator(
                 yaw_deg=self.integrator.integrate_yaw(self.yaw_deg, sample_yaw_deg, verdict.scale),
