@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from testkit_data import SCENE_OBS
 
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
@@ -109,7 +110,7 @@ async def test_flow_semantics_select_profiles_for_each_business_group(tmp_path: 
     await (await manager.manual()).move_linear("manual-pose")
     await (await manager.recovery()).reset_after_agent_event()
 
-    assert robot.calls[0] == ("goto_waypoint", "scene_obs", "MEDIUM")
+    assert robot.calls[0] == ("goto_waypoint", SCENE_OBS, "MEDIUM")
     place_speeds = robot.calls[1][2]
     assert (place_speeds.hover, place_speeds.descend, place_speeds.ascend) == ("MEDIUM", "SLOW", "SLOW")
     assert robot.calls[2] == ("move_to", "grid-pose", "SLOW")
