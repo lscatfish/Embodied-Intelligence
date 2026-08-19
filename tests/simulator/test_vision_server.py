@@ -33,9 +33,11 @@ from embodied_agent.vision.protocol import VmProtocolError
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_client import VmClient
 from robot_protocol.pose import RobotPose
-from simulator import BlockColor, PinholeRenderer, VirtualCamera, default_world
 from simulator.net.vision_server import create_vision_server
-from simulator.world.entities import CAMERA_DX_DEFAULT
+from simulator.render.camera import VirtualCamera
+from simulator.render.renderer import PinholeRenderer
+from simulator.world.entities import CAMERA_DX_DEFAULT, BlockColor
+from simulator.world.layout import default_world
 from simulator.world.world import TABLE_SURFACE_Z
 
 # 法兰朝下工作姿态（docs/design/coordinate-system.md §1）

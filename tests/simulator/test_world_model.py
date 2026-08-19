@@ -6,21 +6,27 @@ import math
 import pytest
 
 from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
-from simulator import (
+from simulator.config.mount import ToolheadMount
+from simulator.world.entities import (
     BLOCK_EDGE,
-    SUCTION_MAX_COMPRESSION,
-    SUCTION_REST_LENGTH,
-    TABLE_SURFACE_Z,
+    CARD_HALF_X,
+    CARD_HALF_Y,
+    CARD_Z,
     TRAY_SLOT_HALF,
-    WORK_RADIUS,
     BlockColor,
     BlockState,
-    WorkRadiusExceededError,
-    default_world,
 )
-from simulator.config.mount import ToolheadMount
-from simulator.world.entities import CARD_HALF_X, CARD_HALF_Y, CARD_Z
-from simulator.world.world import PLATE_BODY, REMATERIALIZE_SETTLE_STEPS, SUCTION_BODY, TABLE_HALF_EXTENT
+from simulator.world.errors import WorkRadiusExceededError
+from simulator.world.layout import default_world
+from simulator.world.spring import SUCTION_MAX_COMPRESSION, SUCTION_REST_LENGTH
+from simulator.world.world import (
+    PLATE_BODY,
+    REMATERIALIZE_SETTLE_STEPS,
+    SUCTION_BODY,
+    TABLE_HALF_EXTENT,
+    TABLE_SURFACE_Z,
+    WORK_RADIUS,
+)
 
 # 抓取时法兰高度：台面 z=0 + 方块边长 0.03 = 方块顶面；flange_z=0.07 时压缩量 = 0.03-(0.07-0.06) = 0.02 ≥ 密封量
 GRIP_Z = 0.07

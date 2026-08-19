@@ -17,7 +17,7 @@ import click
 from simulator.config.mount import load_toolhead_mount
 from simulator.config.settings import SimSettings
 from simulator.runner import run_sim
-from simulator.web import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT
+from simulator.web.app import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT
 
 
 @click.command()

@@ -15,9 +15,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from robot_protocol.pose import quaternion_to_rpy
-from simulator import PinholeRenderer, default_world
 from simulator.motion.motion_executor import MotionExecutor
-from simulator.web import create_panel_app
+from simulator.render.renderer import PinholeRenderer
+from simulator.web.app import create_panel_app
+from simulator.world.layout import default_world
 
 
 @pytest.fixture

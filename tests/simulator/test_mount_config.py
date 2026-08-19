@@ -99,7 +99,7 @@ def test_default_world_applies_mount() -> None:
     """default_world(mount=...)：相机五参数进 ToolHead，吸盘三参数进弹簧模型。"""
     import math
 
-    from simulator import default_world
+    from simulator.world.layout import default_world
 
     mount = ToolheadMount(
         camera_dx=0.08,
@@ -125,7 +125,7 @@ def test_default_world_applies_mount() -> None:
 
 
 def test_default_world_default_mount_uses_placeholder_camera_dx() -> None:
-    from simulator import default_world
+    from simulator.world.layout import default_world
 
     world = default_world()
     assert world.toolhead.camera_dx == pytest.approx(CAMERA_DX_DEFAULT)
@@ -253,8 +253,11 @@ async def test_run_sim_renderer_applies_camera_distortion(monkeypatch, tmp_path)
     import httpx
     import numpy as np
 
-    from simulator import BLOCK_FACE_BGR, BlockColor, VirtualCamera, default_world
+    from simulator.render.camera import VirtualCamera
+    from simulator.render.renderer import BLOCK_FACE_BGR
     from simulator.runner import SimEndpoints, run_sim
+    from simulator.world.entities import BlockColor
+    from simulator.world.layout import default_world
 
     distortion = (-0.15, 0.0, 0.0, 0.0, 0.0)
     monkeypatch.setattr("simulator.runner.load_camera_distortion", lambda: distortion)
