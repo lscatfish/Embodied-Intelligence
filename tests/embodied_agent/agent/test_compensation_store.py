@@ -129,7 +129,9 @@ class TestExperience:
             },
         }
         store.experience_path.write_text(json.dumps(payload), encoding="utf-8")
-        with pytest.raises(ValueError, match="不支持的放置补偿经验格式.*schema_version=7.*旧版本兼容已删除"):
+        with pytest.raises(
+            ValueError, match="不支持的放置补偿经验格式.*schema_version=7.*旧版本兼容已删除.*请删除该文件后重新学习补偿"
+        ):
             store.load_state()
 
     def test_legacy_v1_session_marker_discarded(self, store):

@@ -50,7 +50,7 @@
 
 ## 测试结果
 
-- `uv run pytest tests/ -v`：通过 N 条，失败 0，跳过 0（N 以实际运行为准）。
+- `uv run pytest tests/ -v`：1822 passed / 24 skipped / 0 failed（24 个 skip 均为既有环境依赖：LM Studio 离线、KWS/TTS/ASR 模型缺失，与本次改动无关）。
 - `uv run ruff check src/ tests/`：All checks passed。
 
 ## 遗留问题 / 下一步
