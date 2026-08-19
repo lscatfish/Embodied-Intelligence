@@ -82,9 +82,9 @@ class TestSingleStationMapping:
     async def test_custom_station_injected_for_tests(self, tmp_path):
         """stations 参数：注入的第一个槽侧站位取代缺省主站位（测试/诊断用）。"""
         ctx, _, robot = make_ctx(tmp_path)
-        custom = MappingStation("target_area_left", "target_area_obs", "tray")
+        custom = MappingStation("target_sub_1", "target_area_obs", "tray")
         obs = ctx.robot._waypoints.get("target_area_obs")
-        ctx.robot._waypoints.set("target_area_left", RobotPose(x=obs.x + 0.1, y=obs.y, z=obs.z, qw=1.0))
+        ctx.robot._waypoints.set("target_sub_1", RobotPose(x=obs.x + 0.1, y=obs.y, z=obs.z, qw=1.0))
 
         await make_prior_builder(ctx.robot, ctx.vision, ctx.workspace, ctx.log, cancel=ctx.cancel).build(
             motion=await ctx.motion.start_task2(), stations=(custom,)
