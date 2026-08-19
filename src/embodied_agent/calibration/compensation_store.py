@@ -26,15 +26,16 @@ from embodied_agent.atomic_io import (
     write_session_marker,
 )
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
-from embodied_agent.calibration.compensation import (
-    CompensationDeviation,
-    SharedYawEstimator,
-    ToolPushEstimator,
+from embodied_agent.calibration.compensation import CompensationDeviation
+from embodied_agent.calibration.compensation_estimator import (
+    CompensationEstimator,
+    estimator_class,
+    estimator_from_payload,
 )
 from embodied_agent.calibration.placement import DEFAULT_CALIBRATION_ROOT
 from embodied_agent.robot.placement_math import mean_frame_angle_deg, wrap_yaw_deviation_deg
 
-COMPENSATION_SCHEMA_VERSION = 7
+COMPENSATION_SCHEMA_VERSION = 8
 # 旧版本经验加载即备份清零，不进反馈回路：
 # - v1：yaw 语义已实锤污染（issue #268，参考系为抓取角的假值）；
 # - v2：yaw 施加方向实锤反转（issue #272，法兰局部最右乘在 z 反平行下符号翻转，
@@ -44,6 +45,8 @@ COMPENSATION_SCHEMA_VERSION = 7
 # v5 双层 yaw 按 ADR 0013 决策 ②A 迁移为单层共享 yaw（见 _migrate_v5）。
 # v6 → v7（issue #547 闸③）：工具推压估计器新增自适应幅值门字段（噪声尺度/待定链），
 # 缺省补全即无损平移（见 _migrate_v6）。
+# v7 → v8（issue #566，ADR 0021）：估计器槽位从扁平 dict 包为 {algorithm, state}，
+# 补算法名（yaw=ema_plain、工具推压=ema_gated）无损平移（见 _migrate_v7）。
 _LEGACY_SCHEMA_VERSIONS_CLEAR = (1, 2, 3)
 _SCHEMA_VERSIONS_READABLE = (COMPENSATION_SCHEMA_VERSION,)
 
@@ -61,10 +64,10 @@ class ExperienceState:
     layer_fingerprints: Mapping[str, str]
     xy_active: bool
     yaw_active: bool
-    estimator: SharedYawEstimator
+    estimator: CompensationEstimator
     board_anchor: Mapping[str, SlotObservation] | None = None
     board_yaw_offset_deg: float = 0.0
-    tool_push_estimator: ToolPushEstimator = field(default_factory=ToolPushEstimator)
+    tool_push_estimator: CompensationEstimator = field(default_factory=lambda: estimator_class("ema_gated")())
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "layer_fingerprints", MappingProxyType(dict(self.layer_fingerprints)))
@@ -76,7 +79,7 @@ class ExperienceState:
 
     @classmethod
     def empty(cls) -> ExperienceState:
-        return cls({}, True, True, SharedYawEstimator())
+        return cls({}, True, True, estimator_class("ema_plain")())
 
     @classmethod
     def from_payload(cls, data: Mapping[str, Any]) -> ExperienceState:
@@ -95,10 +98,14 @@ class ExperienceState:
             layer_fingerprints=dict(data.get("layer_fingerprints", {})),
             xy_active=bool(data.get("xy_active", True)),
             yaw_active=bool(data.get("yaw_active", True)),
-            estimator=SharedYawEstimator.from_dict(data.get("estimator", {})),
+            estimator=estimator_from_payload(
+                *_estimator_slot(data.get("estimator", {}), default_algorithm="ema_plain")
+            ),
             board_anchor=anchor,
             board_yaw_offset_deg=float(data.get("board_yaw_offset_deg", 0.0)),
-            tool_push_estimator=ToolPushEstimator.from_dict(data.get("tool_push_estimator", {})),
+            tool_push_estimator=estimator_from_payload(
+                *_estimator_slot(data.get("tool_push_estimator", {}), default_algorithm="ema_gated")
+            ),
         )
 
     def to_payload(self) -> dict[str, Any]:
@@ -107,7 +114,7 @@ class ExperienceState:
             "layer_fingerprints": dict(self.layer_fingerprints),
             "xy_active": self.xy_active,
             "yaw_active": self.yaw_active,
-            "estimator": self.estimator.to_dict(),
+            "estimator": {"algorithm": self.estimator.algorithm_name, "state": self.estimator.to_dict()},
             "board_anchor": (
                 None
                 if self.board_anchor is None
@@ -117,7 +124,10 @@ class ExperienceState:
                 }
             ),
             "board_yaw_offset_deg": self.board_yaw_offset_deg,
-            "tool_push_estimator": self.tool_push_estimator.to_dict(),
+            "tool_push_estimator": {
+                "algorithm": self.tool_push_estimator.algorithm_name,
+                "state": self.tool_push_estimator.to_dict(),
+            },
         }
 
     def activation_flags(self) -> dict[str, bool]:
@@ -152,10 +162,10 @@ class ExperienceState:
         return replace(
             self,
             layer_fingerprints=fingerprints,
-            estimator=SharedYawEstimator(),
+            estimator=estimator_class("ema_plain")(),
             board_anchor=None,
             board_yaw_offset_deg=0.0,
-            tool_push_estimator=ToolPushEstimator(),
+            tool_push_estimator=estimator_class("ema_gated")(),
         )
 
     def for_session_checkpoint(self, session_fingerprints: Mapping[str, str]) -> ExperienceState:
@@ -203,6 +213,13 @@ def _anchor_from_payload(data: Mapping[str, Any]) -> dict[str, SlotObservation] 
     }
 
 
+def _estimator_slot(slot: Mapping[str, Any], *, default_algorithm: str) -> tuple[str, dict[str, Any]]:
+    """拆 v8 估计器槽位 {algorithm, state}；槽位缺失时按缺省算法给空 state（重建空估计器）。"""
+    if not slot:
+        return default_algorithm, {}
+    return str(slot["algorithm"]), dict(slot.get("state", {}))
+
+
 def _migrate_v4(data: Mapping[str, Any]) -> ExperienceState:
     """v4 → v6：旧聚合 XY/yaw 反馈不可无损迁移（缺少历史实际工具朝向），清空；
     与工具经验独立的板锚点、累计真实转角、指纹和通道开关保留。"""
@@ -210,10 +227,10 @@ def _migrate_v4(data: Mapping[str, Any]) -> ExperienceState:
         layer_fingerprints=dict(data.get("layer_fingerprints", {})),
         xy_active=bool(data.get("xy_active", True)),
         yaw_active=bool(data.get("yaw_active", True)),
-        estimator=SharedYawEstimator(),
+        estimator=estimator_class("ema_plain")(),
         board_anchor=_anchor_from_payload(data),
         board_yaw_offset_deg=float(data.get("board_yaw_offset_deg", 0.0)),
-        tool_push_estimator=ToolPushEstimator(),
+        tool_push_estimator=estimator_class("ema_gated")(),
     )
 
 
@@ -224,7 +241,7 @@ def _migrate_v5(data: Mapping[str, Any]) -> ExperienceState:
     trays = data.get("estimator", {}).get("trays", {})
     yaws = [wrap_yaw_deviation_deg(float(entry["yaw_deg"])) for entry in trays.values()]
     merged = mean_frame_angle_deg(yaws) if yaws else None
-    estimator = SharedYawEstimator(
+    estimator = estimator_class("ema_plain")(
         yaw_deg=merged if merged is not None else 0.0,
         sample_count=len(yaws) if merged is not None else 0,
     )
@@ -235,14 +252,26 @@ def _migrate_v5(data: Mapping[str, Any]) -> ExperienceState:
         estimator=estimator,
         board_anchor=_anchor_from_payload(data),
         board_yaw_offset_deg=float(data.get("board_yaw_offset_deg", 0.0)),
-        tool_push_estimator=ToolPushEstimator.from_dict(data.get("tool_push_estimator", {})),
+        tool_push_estimator=estimator_from_payload("ema_gated", dict(data.get("tool_push_estimator", {}))),
     )
 
 
 def _migrate_v6(data: Mapping[str, Any]) -> ExperienceState:
-    """v6 → v7（issue #547 闸③）：幅值门新字段（noise_ema_m/待定链）由 from_dict 缺省
-    补全（None/0 = 开局按地板值裁决），既有估计值与其他状态无损平移。"""
-    return ExperienceState.from_payload(data)
+    """v6 → v7 → v8（issue #547 闸③ + issue #566）：幅值门新字段由 from_dict 缺省补全
+    （v7 形状），再补算法名包为 v8 形状；既有估计值与其他状态无损平移。"""
+    return _migrate_v7(data)
+
+
+def _migrate_v7(data: Mapping[str, Any]) -> ExperienceState:
+    """v7 → v8（issue #566，ADR 0021）：估计器两槽位从扁平 dict 包为 {algorithm, state}，
+    补算法名（yaw=ema_plain、工具推压=ema_gated）无损平移。"""
+    return ExperienceState.from_payload(
+        {
+            **data,
+            "estimator": {"algorithm": "ema_plain", "state": dict(data.get("estimator", {}))},
+            "tool_push_estimator": {"algorithm": "ema_gated", "state": dict(data.get("tool_push_estimator", {}))},
+        }
+    )
 
 
 class PlacementCompensationStore:
@@ -263,6 +292,7 @@ class PlacementCompensationStore:
         与工具经验独立的板锚点、累计真实转角、指纹和安全开关迁移为新版本。
         v5 备份后把双层 yaw 按 4θ 圆均值合并为单层共享 yaw（ADR 0013）。
         v6 备份后缺省补全幅值门字段平移为 v7（issue #547）。
+        v7 备份后把估计器两槽位包为 {algorithm, state} 平移为 v8（issue #566，ADR 0021）。
         """
         if not self.experience_path.exists():
             return ExperienceState.empty()
@@ -274,7 +304,7 @@ class PlacementCompensationStore:
             )
             self.experience_path.replace(backup)
             return ExperienceState.empty()
-        if isinstance(data, dict) and data.get("schema_version") in (4, 5, 6):
+        if isinstance(data, dict) and data.get("schema_version") in (4, 5, 6, 7):
             schema_version = int(data["schema_version"])
             backup = self.experience_path.with_name(
                 f"experience.v{schema_version}.{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.bak"
@@ -285,6 +315,8 @@ class PlacementCompensationStore:
                 else _migrate_v5(data)
                 if schema_version == 5
                 else _migrate_v6(data)
+                if schema_version == 6
+                else _migrate_v7(data)
             )
             shutil.copyfile(self.experience_path, backup)
             self.save_state(migrated)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import FrozenInstanceError
 
 import pytest
 
@@ -14,6 +15,11 @@ from embodied_agent.calibration.compensation import (
     apply_world_compensation,
     frame_yaw_error_deg,
     transport_rotation_deg,
+)
+from embodied_agent.calibration.compensation_estimator import (
+    REASON_GATE_SOFT,
+    REASON_HARD_REJECT,
+    IngestionReceipt,
 )
 from embodied_agent.robot.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.pose import RobotPose, quaternion_multiply, rotate_vector, rpy_to_quaternion
@@ -100,9 +106,10 @@ class TestToolPushEstimator:
     def test_first_increment_is_applied_in_full(self):
         estimator = ToolPushEstimator(alpha=0.5)
 
-        estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=-0.002, left_m=0.001))
+        estimator, receipt = estimator.observed(ToolPushCorrection(forward_m=-0.002, left_m=0.001))
 
-        assert accepted is True
+        assert receipt.accepted is True
+        assert receipt.reason is None
         assert estimator.correction == ToolPushCorrection(forward_m=-0.002, left_m=0.001)
         assert estimator.sample_count == 1
 
@@ -119,9 +126,10 @@ class TestToolPushEstimator:
     def test_outlier_is_rejected_without_mutation(self):
         estimator = ToolPushEstimator(reject_radius_m=0.01)
 
-        updated, accepted = estimator.observed(ToolPushCorrection(forward_m=0.02))
+        updated, receipt = estimator.observed(ToolPushCorrection(forward_m=0.02))
 
-        assert accepted is False
+        assert receipt.accepted is False
+        assert receipt.reason == REASON_HARD_REJECT
         assert updated is estimator
 
     def test_round_trip_serialization(self):
@@ -145,9 +153,10 @@ class TestToolPushAdaptiveGate:
         """首样本受闸门约束：4.5mm > 地板值 → 拒收并计入范式迁移待定链，不直接当基准。"""
         estimator = ToolPushEstimator()
 
-        estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=0.0045))
+        estimator, receipt = estimator.observed(ToolPushCorrection(forward_m=0.0045))
 
-        assert accepted is False
+        assert receipt.accepted is False
+        assert receipt.reason == REASON_GATE_SOFT
         assert estimator.correction.magnitude_m() == 0.0
         assert estimator.sample_count == 0
 
@@ -158,23 +167,37 @@ class TestToolPushAdaptiveGate:
         estimator, _ = estimator.observed(ToolPushCorrection(forward_m=-0.0005))
         before = estimator.correction
 
-        estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=0.004))
+        estimator, receipt = estimator.observed(ToolPushCorrection(forward_m=0.004))
 
-        assert accepted is False
+        assert receipt.accepted is False
+        assert receipt.reason == REASON_GATE_SOFT
         assert estimator.correction == before
 
     def test_consistent_outliers_trigger_regime_shift(self):
         """连续 3 条同向超门增量 = 真实误差台阶：第三条触发范式迁移，均值全量追加入账（学得快）。"""
         estimator = ToolPushEstimator()
         for _ in range(2):
-            estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=0.0045, left_m=-0.003))
-            assert accepted is False
+            estimator, receipt = estimator.observed(ToolPushCorrection(forward_m=0.0045, left_m=-0.003))
+            assert receipt.accepted is False
+            assert receipt.reason == REASON_GATE_SOFT
 
-        estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=0.0045, left_m=-0.003))
+        estimator, receipt = estimator.observed(ToolPushCorrection(forward_m=0.0045, left_m=-0.003))
 
-        assert accepted is True
+        assert receipt.accepted is True
+        assert receipt.reason is None
         assert estimator.correction.forward_m == pytest.approx(0.0045)
         assert estimator.correction.left_m == pytest.approx(-0.003)
+        assert estimator.sample_count == 3
+
+    def test_regime_shift_applies_chain_mean_not_last_increment(self):
+        """非等幅连续同向超门（0.005/0.007/0.009）：范式迁移入账的是待定链均值 0.007，
+        不是最后一条增量 0.009——「均值全量追加」语义的唯一真正断言（ADR 0020 闸③）。
+        """
+        estimator = ToolPushEstimator()
+        for inc in (0.005, 0.007, 0.009):
+            estimator, receipt = estimator.observed(ToolPushCorrection(forward_m=inc))
+        assert receipt.accepted is True
+        assert estimator.correction.forward_m == pytest.approx(0.007)  # (0.005+0.007+0.009)/3
         assert estimator.sample_count == 3
 
     def test_regime_shift_stacks_on_existing_correction(self):
@@ -182,8 +205,8 @@ class TestToolPushAdaptiveGate:
         estimator = ToolPushEstimator()
         estimator, _ = estimator.observed(ToolPushCorrection(forward_m=0.002))
         for _ in range(3):
-            estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=0.008))
-        assert accepted is True
+            estimator, receipt = estimator.observed(ToolPushCorrection(forward_m=0.008))
+        assert receipt.accepted is True
 
         assert estimator.correction.forward_m == pytest.approx(0.010)
 
@@ -194,10 +217,10 @@ class TestToolPushAdaptiveGate:
         estimator, _ = estimator.observed(ToolPushCorrection(forward_m=0.005))
         estimator, _ = estimator.observed(ToolPushCorrection(forward_m=-0.005))  # 反转：链清零重计为 1
 
-        estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=-0.005))
-        assert accepted is False  # 新链仅 2 条
-        estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=-0.005))
-        assert accepted is True  # 第三条同向 → 迁移
+        estimator, receipt = estimator.observed(ToolPushCorrection(forward_m=-0.005))
+        assert receipt.accepted is False  # 新链仅 2 条
+        estimator, receipt = estimator.observed(ToolPushCorrection(forward_m=-0.005))
+        assert receipt.accepted is True  # 第三条同向 → 迁移
 
     def test_hard_reject_clears_streak(self):
         """cm 级硬拒收（几何/检测事故）作废待定链——事故残差不参与范式迁移判据。"""
@@ -205,10 +228,32 @@ class TestToolPushAdaptiveGate:
         estimator, _ = estimator.observed(ToolPushCorrection(forward_m=0.005))
         estimator, _ = estimator.observed(ToolPushCorrection(forward_m=0.005))
 
-        estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=0.05))
-        assert accepted is False
-        estimator, accepted = estimator.observed(ToolPushCorrection(forward_m=0.005))
-        assert accepted is False  # 链已清零，这是新链第 1 条
+        estimator, receipt = estimator.observed(ToolPushCorrection(forward_m=0.05))
+        assert receipt.accepted is False
+        assert receipt.reason == REASON_HARD_REJECT
+        estimator, receipt = estimator.observed(ToolPushCorrection(forward_m=0.005))
+        assert receipt.accepted is False  # 链已清零，这是新链第 1 条
+        assert receipt.reason == REASON_GATE_SOFT
+
+
+class TestIngestionReceipt:
+    """入账回执（ADR 0021）：两通道统一返回「新实例 + 回执」，回执表达是否入账及拒收原因。"""
+
+    def test_receipt_is_frozen_value(self):
+        receipt = IngestionReceipt(accepted=False, reason="gate_soft")
+        with pytest.raises(FrozenInstanceError):
+            receipt.accepted = True
+
+    def test_yaw_channel_always_accepted(self):
+        _, receipt = SharedYawEstimator().observed(-1.0)
+        assert receipt.accepted is True
+        assert receipt.reason is None
+
+    def test_reason_vocabulary_stable_for_tool_push(self):
+        _, gate_receipt = ToolPushEstimator().observed(ToolPushCorrection(forward_m=0.0045))
+        assert gate_receipt.reason == REASON_GATE_SOFT
+        _, hard_receipt = ToolPushEstimator().observed(ToolPushCorrection(forward_m=0.05))
+        assert hard_receipt.reason == REASON_HARD_REJECT
 
 
 class TestTransportRotation:
@@ -305,7 +350,9 @@ class TestSharedYawEstimator:
     """单层共享 yaw 积分估计器（issue #331，ADR 0013）。"""
 
     def test_first_sample_sets_value_exactly(self):
-        estimator = SharedYawEstimator().observed(-1.4)
+        estimator, receipt = SharedYawEstimator().observed(-1.4)
+        assert receipt.accepted is True
+        assert receipt.reason is None
         assert estimator.yaw_deg == pytest.approx(-1.4)
         assert estimator.sample_count == 1
 
@@ -315,23 +362,23 @@ class TestSharedYawEstimator:
         bias_deg = 0.9
         for _ in range(30):
             residual = bias_deg + estimator.yaw_deg  # 闭环：残差 = 物理偏置 + 已施加补偿
-            estimator = estimator.observed(-residual)
+            estimator, _ = estimator.observed(-residual)
         assert estimator.yaw_deg == pytest.approx(-0.9, abs=0.05)
 
     def test_yaw_wraps_inside_estimator(self):
-        estimator = SharedYawEstimator().observed(89.0)
+        estimator, _ = SharedYawEstimator().observed(89.0)
         assert estimator.yaw_deg == pytest.approx(-1.0)
 
     def test_observed_returns_new_instance(self):
-        estimator = SharedYawEstimator().observed(-0.6)
+        estimator, _ = SharedYawEstimator().observed(-0.6)
         before = estimator
-        estimator = estimator.observed(-0.6)
+        estimator, _ = estimator.observed(-0.6)
         assert before.yaw_deg == pytest.approx(-0.6)
         assert estimator.yaw_deg == pytest.approx(-0.9)
         assert before.sample_count == 1
         assert estimator.sample_count == 2
 
     def test_round_trip_serialization(self):
-        estimator = SharedYawEstimator(alpha=0.3).observed(1.2)
+        estimator, _ = SharedYawEstimator(alpha=0.3).observed(1.2)
         restored = SharedYawEstimator.from_dict(estimator.to_dict())
         assert restored == estimator

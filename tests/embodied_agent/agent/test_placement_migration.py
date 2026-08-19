@@ -236,7 +236,7 @@ class TestRunMigration:
                 old_fingerprints,
                 True,
                 True,
-                SharedYawEstimator().observed(-0.4),
+                SharedYawEstimator().observed(-0.4)[0],
                 tool_push_estimator=ToolPushEstimator(correction=ToolPushCorrection(forward_m=-0.001), sample_count=2),
             )
         )
@@ -319,7 +319,7 @@ class TestRunMigration:
                 {"source": "stale_fp"},  # 绑着别的指纹 = 失效经验
                 True,
                 True,
-                SharedYawEstimator().observed(-9.9),
+                SharedYawEstimator().observed(-9.9)[0],
                 tool_push_estimator=ToolPushEstimator(correction=ToolPushCorrection(forward_m=-0.009), sample_count=7),
             )
         )

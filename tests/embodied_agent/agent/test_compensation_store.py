@@ -20,6 +20,7 @@ from embodied_agent.calibration.compensation_store import (
     COMPENSATION_SCHEMA_VERSION,
     ExperienceState,
     PlacementCompensationStore,
+    _migrate_v7,
 )
 
 
@@ -38,7 +39,7 @@ class TestExperience:
         assert state.tool_push_estimator == ToolPushEstimator()
 
     def test_save_and_load_round_trip(self, store):
-        estimator = SharedYawEstimator(alpha=0.4).observed(-0.8)
+        estimator, _ = SharedYawEstimator(alpha=0.4).observed(-0.8)
         fingerprints = {"source": "aaa", "tray_floor": "bbb", "tray_block_top": "ccc"}
         tool_push = ToolPushEstimator(correction=ToolPushCorrection(-0.001, 0.0005), sample_count=3)
         store.save_state(
@@ -59,9 +60,22 @@ class TestExperience:
         assert state.estimator.alpha == pytest.approx(0.4)
         assert state.tool_push_estimator == tool_push
 
+    def test_v8_payload_slots_wrap_algorithm_and_state(self, store):
+        """v8（issue #566，ADR 0021）：估计器两槽位为 {algorithm, state}，算法名作判别字段。"""
+        estimator, _ = SharedYawEstimator(alpha=0.4).observed(-0.8)
+        tool_push, _ = ToolPushEstimator().observed(ToolPushCorrection(forward_m=-0.001))
+        store.save_state(ExperienceState({}, True, True, estimator, tool_push_estimator=tool_push))
+        payload = json.loads(store.experience_path.read_text(encoding="utf-8"))
+        assert payload["schema_version"] == COMPENSATION_SCHEMA_VERSION
+        assert payload["estimator"] == {"algorithm": "ema_plain", "state": estimator.to_dict()}
+        assert payload["tool_push_estimator"] == {
+            "algorithm": "ema_gated",
+            "state": tool_push.to_dict(),
+        }
+
     def test_state_changes_return_new_snapshot_and_preserve_fingerprint_semantics(self):
         source = {"source": "old"}
-        estimator = SharedYawEstimator().observed(-0.6)
+        estimator, _ = SharedYawEstimator().observed(-0.6)
         state = ExperienceState(source, True, True, estimator)
         source["source"] = "mutated"
 
@@ -213,9 +227,9 @@ class TestExperience:
         state = store.load_state()
         assert state.estimator == SharedYawEstimator()
 
-    def test_v6_migrates_to_v7_with_gate_fields_defaulted(self, store):
-        """v6 → v7（issue #547 闸③）：自适应幅值门字段（噪声尺度/待定链）缺省补全，
-        既有修正向量、样本数、板锚点、指纹、通道开关无损平移；旧文件备份。"""
+    def test_v6_migrates_to_v8_with_gate_fields_defaulted(self, store):
+        """v6 → v8（issue #547 闸③ + issue #566）：幅值门字段缺省补全（v7 形状），再补算法名
+        包为 v8 形状；既有修正向量、样本数、板锚点、指纹、通道开关无损平移；旧文件备份。"""
         store.root.mkdir(parents=True)
         payload = {
             "schema_version": 6,
@@ -245,6 +259,104 @@ class TestExperience:
         assert len(list(store.root.glob("experience.v6.*.bak"))) == 1
         migrated = json.loads(store.experience_path.read_text(encoding="utf-8"))
         assert migrated["schema_version"] == COMPENSATION_SCHEMA_VERSION
+        assert migrated["estimator"] == {"algorithm": "ema_plain", "state": payload["estimator"]}
+        assert migrated["tool_push_estimator"] == {
+            "algorithm": "ema_gated",
+            "state": {
+                **payload["tool_push_estimator"],
+                "noise_ema_m": None,
+                "outlier_streak": 0,
+                "outlier_sum_forward_m": 0.0,
+                "outlier_sum_left_m": 0.0,
+            },
+        }
+
+    def test_v7_migrates_to_v8_with_algorithm_names(self, store):
+        """v7 → v8（issue #566，ADR 0021）：两槽位扁平 dict 包为 {algorithm, state}，
+        补算法名（yaw=ema_plain、工具推压=ema_gated）无损平移；旧文件备份。"""
+        store.root.mkdir(parents=True)
+        payload = {
+            "schema_version": 7,
+            "layer_fingerprints": {"source": "aaa"},
+            "xy_active": True,
+            "yaw_active": True,
+            "estimator": {"alpha": 0.4, "yaw_deg": -0.8, "sample_count": 5},
+            "board_anchor": {"T_RED": {"x_m": 0.4, "y_m": -0.1, "frame_angle_deg": 5.0}},
+            "board_yaw_offset_deg": 2.0,
+            "tool_push_estimator": {
+                "alpha": 0.4,
+                "reject_radius_m": 0.02,
+                "correction": {"forward_m": -0.001, "left_m": 0.0005},
+                "sample_count": 7,
+                "noise_ema_m": 0.004,
+                "outlier_streak": 1,
+                "outlier_sum_forward_m": 0.004,
+                "outlier_sum_left_m": 0.0,
+            },
+        }
+        store.experience_path.write_text(json.dumps(payload), encoding="utf-8")
+
+        state = store.load_state()
+
+        assert state.estimator.yaw_deg == pytest.approx(-0.8)
+        assert state.estimator.sample_count == 5
+        assert state.tool_push_estimator.correction == ToolPushCorrection(-0.001, 0.0005)
+        assert state.tool_push_estimator.noise_ema_m == pytest.approx(0.004)
+        assert state.tool_push_estimator.outlier_streak == 1
+        assert len(list(store.root.glob("experience.v7.*.bak"))) == 1
+        migrated = json.loads(store.experience_path.read_text(encoding="utf-8"))
+        assert migrated["schema_version"] == COMPENSATION_SCHEMA_VERSION
+        assert migrated["estimator"] == {"algorithm": "ema_plain", "state": payload["estimator"]}
+        assert migrated["tool_push_estimator"] == {
+            "algorithm": "ema_gated",
+            "state": payload["tool_push_estimator"],
+        }
+
+    def test_unknown_algorithm_raises(self, store):
+        """未知算法名（payload 判别字段）加载时显式抛错，不静默兜底（ADR 0021）。"""
+        store.root.mkdir(parents=True)
+        payload = {
+            "schema_version": COMPENSATION_SCHEMA_VERSION,
+            "layer_fingerprints": {},
+            "xy_active": True,
+            "yaw_active": True,
+            "estimator": {"algorithm": "no_such_algo", "state": {}},
+            "tool_push_estimator": {"algorithm": "ema_gated", "state": {}},
+        }
+        store.experience_path.write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(ValueError, match="未知补偿估计算法"):
+            store.load_state()
+
+
+class TestMigrateV7:
+    def test_wraps_flat_slots_with_algorithm_names(self):
+        """_migrate_v7 单测（issue #566，ADR 0021）：v7 扁平两槽位包为 {algorithm, state}，
+        补算法名（yaw=ema_plain、工具推压=ema_gated）无损平移。"""
+        v7 = {
+            "layer_fingerprints": {"source": "aaa"},
+            "xy_active": True,
+            "yaw_active": True,
+            "estimator": {"alpha": 0.5, "yaw_deg": 1.2, "sample_count": 17},
+            "tool_push_estimator": {
+                "alpha": 0.5,
+                "reject_radius_m": 0.02,
+                "correction": {"forward_m": -0.001, "left_m": 0.0005},
+                "sample_count": 29,
+                "noise_ema_m": None,
+                "outlier_streak": 0,
+                "outlier_sum_forward_m": 0.0,
+                "outlier_sum_left_m": 0.0,
+            },
+        }
+        state = _migrate_v7(v7)
+        payload = state.to_payload()
+        assert payload["estimator"] == {"algorithm": "ema_plain", "state": v7["estimator"]}
+        assert payload["tool_push_estimator"] == {"algorithm": "ema_gated", "state": v7["tool_push_estimator"]}
+        assert state.estimator.yaw_deg == pytest.approx(1.2)
+        assert state.estimator.sample_count == 17
+        assert state.tool_push_estimator.correction == ToolPushCorrection(-0.001, 0.0005)
+        assert state.tool_push_estimator.sample_count == 29
+        assert state.tool_push_estimator.noise_ema_m is None
 
 
 class TestBoardAnchor:
@@ -293,7 +405,7 @@ class TestBoardAnchor:
         assert migrated["schema_version"] == COMPENSATION_SCHEMA_VERSION
 
     def test_anchor_and_yaw_offset_round_trip(self, store):
-        estimator = SharedYawEstimator().observed(0.6)
+        estimator, _ = SharedYawEstimator().observed(0.6)
         state = ExperienceState({"source": "aaa"}, True, True, estimator).with_board_anchor(self._anchor())
         store.save_state(state)
         loaded = store.load_state()
@@ -302,7 +414,7 @@ class TestBoardAnchor:
         assert loaded.estimator.yaw_deg == pytest.approx(0.6)
 
     def test_with_board_follow_keeps_tool_push_and_accumulates_safe_yaw_source(self):
-        estimator = SharedYawEstimator().observed(1.5)
+        estimator, _ = SharedYawEstimator().observed(1.5)
         tool_push = ToolPushEstimator(correction=ToolPushCorrection(forward_m=-0.002, left_m=0.001), sample_count=4)
         state = ExperienceState({}, True, True, estimator, tool_push_estimator=tool_push).with_board_anchor(
             self._anchor()
@@ -323,7 +435,7 @@ class TestBoardAnchor:
         assert state.board_yaw_offset_deg == pytest.approx(0.0)
 
     def test_reset_clears_anchor_and_yaw_offset(self):
-        estimator = SharedYawEstimator().observed(0.6)
+        estimator, _ = SharedYawEstimator().observed(0.6)
         state = ExperienceState({}, True, True, estimator).with_board_anchor(self._anchor())
         followed = state.with_board_follow(
             BoardTransform(dx_m=0.0, dy_m=0.0, rotation_deg=10.0, inlier_count=6, rms_residual_m=0.0),
