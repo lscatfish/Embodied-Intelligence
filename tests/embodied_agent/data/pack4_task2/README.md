@@ -20,9 +20,9 @@
 ## 使用
 
 - 冒烟服务（#174 起）按 `timeline.json` 的事件序喂照片：CAPTURE 事件 → `photos/<filename>`；
-- 完整性由 `tests/replay/test_pack4_dataset.py` 守护（索引引用的照片必须全部存在）。
+- 完整性由 `tests/embodied_agent/replay/test_pack4_dataset.py` 守护（索引引用的照片必须全部存在）。
 
 ## 重新生成
 
 原始实测快照（`实测数据/extracted/pack4-recolor-success/`）已于 2026-08-04 废弃删除，本仓库不再具备重新生成条件；
-`timeline.json` 以本目录入库版本为准（完整性由 `tests/replay/test_pack4_dataset.py` 守护）。
+`timeline.json` 以本目录入库版本为准（完整性由 `tests/embodied_agent/replay/test_pack4_dataset.py` 守护）。

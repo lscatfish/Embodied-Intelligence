@@ -1,7 +1,8 @@
-# tests_simulator — 仿真测试骨架
+# tests/simulator — 仿真测试骨架
 
-本目录是全量仿真长线分支（sim）的独立测试套件，与 `tests/` 主线**互不干扰**：
-`pyproject.toml` 的 `testpaths` 不含本目录，需用显式路径运行。测试只依赖
+本目录是 `tests/` 单树三块中的 simulator 块（原 `tests_simulator/` 并入，issue #528）：
+`pyproject.toml` 的 `testpaths` 已含本目录，`uv run pytest tests/` 即全量；单块快跑用显式路径
+`uv run pytest tests/simulator/`。测试只依赖
 `src/simulator/`（仿真世界/渲染器/机械臂 TCP 服务/视觉 TCP 服务）
 与 `src/` 侧**真实**硬件客户端与服务对象（RobotClient / VmClient / RobotService /
 VisionService），不在测试里复刻生产算法。
@@ -9,11 +10,11 @@ VisionService），不在测试里复刻生产算法。
 ## 运行命令
 
 ```bash
-# 全量仿真测试
-uv run pytest tests_simulator/ -v
+# 单块快跑（全量仿真测试）
+uv run pytest tests/simulator/ -v
 
 # 单文件（端到端装配联调，issue #409 验收核心）
-uv run pytest tests_simulator/test_e2e_assembly.py -v
+uv run pytest tests/simulator/test_e2e_assembly.py -v
 ```
 
 ## 测试基建
@@ -53,9 +54,8 @@ vision_server = create_vision_server(world, renderer, image_dir, "127.0.0.1", 0)
 `VisionService(OpenCV 后端) + HomographyCatalog`**，测试侧只做
 `find_tray → find_block → pick_at → place_at → confirm_placed` 编排。
 
-## 与 tests/ 主线隔离原则
+## 测试纪律
 
-- 不写 `tests/`，不在 `pyproject.toml` 改 `testpaths`。
 - 图片 fixture 全部由渲染器/cv2 现场生成，不依赖 `data/`（已 gitignore）。
 - 测试替身只伪造 I/O（连接、拍照、运动下发），检测/位姿合成/homography 数学一律
   走生产实现；fake 里复刻生产公式是红线（见根 `tests/AGENTS.md`）。

@@ -61,7 +61,7 @@ graph TD
 ### 1.3 导入面（谁在消费 simulator）
 
 - **包外生产消费方：零**。`src/embodied_agent/`、`tools/`、`tests/` 均不 import simulator（实测 grep）。
-- 消费方只有：`tests_simulator/`（17 个测试文件）+ pyproject 入口 `embodied-sim = "simulator.cli:main"`。
+- 消费方只有：`tests/simulator/`（17 个测试文件）+ pyproject 入口 `embodied-sim = "simulator.cli:main"`。
 - 测试是**双轨导入**：既有 `from simulator import (...)`（门面，5 个文件），也有 `from simulator.world import ...` 等深路径约 30 处（world 5、renderer 5、mount 6、layout 4、motion_executor 4、layout_store 3、robot_server 2、vision_server 2、spring 2、cli 2、web 2、physics 1）。
 
 ---
@@ -137,19 +137,19 @@ src/simulator/
 
 ### 3.4 兼容与命名策略
 
-- **`world/` 包内 `world.py` 的口吃问题**：`simulator/world/world.py` 难看，但**不建议改模块名**——子包 `world/__init__.py` re-export 全部公共符号后，`from simulator.world import SimWorld, TABLE_SURFACE_Z` **路径不变、语义从模块变包**，tests_simulator 里 5 处 world 深导入零改动。其余子包同理：`from simulator.render.renderer import ...`、`from simulator.config.mount import ...`。
+- **`world/` 包内 `world.py` 的口吃问题**：`simulator/world/world.py` 难看，但**不建议改模块名**——子包 `world/__init__.py` re-export 全部公共符号后，`from simulator.world import SimWorld, TABLE_SURFACE_Z` **路径不变、语义从模块变包**，tests/simulator 里 5 处 world 深导入零改动。其余子包同理：`from simulator.render.renderer import ...`、`from simulator.config.mount import ...`。
 - **根门面**：`__init__.py` 的 50+ 旧导出**全部保留**（改为从子包聚合 re-export），5 个用门面的测试文件与任何既有习惯零影响。是否进一步收敛门面（只导出 `SimWorld/run_sim/工厂` 等高频符号）是独立决策点 **D2**，本票不做、只保证兼容。
 - **测试同步**：renderer 5 处、mount 6 处、layout 4 处、layout_store 3 处、motion_executor 4 处、robot_server/vision_server/spring/cli 各 2 处、web 2 处深导入按新前缀机械替换（world 5 处免改，见上）。tests 是唯一外部消费面（1.3 已验证），无第三方兼容负担。
-- **入口与构建**：`pyproject.toml` 的 `embodied-sim = "simulator.cli:main"` 与 hatch `packages = ["src/simulator", ...]` 均不变；CI（tests_simulator job）不变。
+- **入口与构建**：`pyproject.toml` 的 `embodied-sim = "simulator.cli:main"` 与 hatch `packages = ["src/simulator", ...]` 均不变；CI（tests/simulator job）不变。
 
 ### 3.5 迁移步骤（一个 PR 内完成，全部机械操作）
 
 1. `git mv` 按映射表移动（保历史），新建 6 个子包 `__init__.py`（re-export 公共符号）。
 2. 包内 import 前缀替换（`from simulator.world import` → `from simulator.world.world import` 或经子包门面；机械 sed 可完成，逐文件核对）。
 3. 根 `__init__.py` 改为从子包聚合 re-export（导出集合不变）。
-4. tests_simulator 深导入前缀替换（~25 处，world 免改）。
-5. 文档同步：`src/simulator/AGENTS.md` 文件地图按新目录重写、`README.md`/`web/README.md`/`tests_simulator/README.md` 中路径引用、根 `AGENTS.md` 的 simulator 行描述（若提及文件名）。
-6. 验收：`uv run pytest tests_simulator/ -v`、`uv run ruff check src/ tests_simulator/`（如配置覆盖）、`node --test "tests_simulator/panel_js/*.test.mjs"`、`uv run embodied-sim --help`。
+4. tests/simulator 深导入前缀替换（~25 处，world 免改）。
+5. 文档同步：`src/simulator/AGENTS.md` 文件地图按新目录重写、`README.md`/`web/README.md`/`tests/simulator/README.md` 中路径引用、根 `AGENTS.md` 的 simulator 行描述（若提及文件名）。
+6. 验收：`uv run pytest tests/simulator/ -v`、`uv run ruff check src/ tests/simulator/`（如配置覆盖）、`node --test "tests/simulator/panel_js/*.test.mjs"`、`uv run embodied-sim --help`。
 
 ---
 

@@ -76,13 +76,14 @@ embodied-sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-
 
 ## 测试
 
-测试在仓库根 `tests_simulator/`（独立于 tests/，pyproject testpaths 不含它，用显式路径跑）：
+测试在 `tests/simulator/`（tests/ 单树三块之一，issue #528 并入；pyproject testpaths
+已含，全量 `uv run pytest tests/`，单块快跑用显式路径）：
 
 ```bash
-uv run pytest tests_simulator/ -v
+uv run pytest tests/simulator/ -v
 ```
 
-**Web 面板前端纯逻辑（node）**：`tests_simulator/panel_js/` 用 node 内置 test runner
+**Web 面板前端纯逻辑（node）**：`tests/simulator/panel_js/` 用 node 内置 test runner
 覆盖 `web/static/panel_logic.js` 的拖拽纯逻辑（issue #487：抓取偏移/#443 z 保持/
 submitLocal/冻结 epoch；pytest 不收集 .mjs，与上方命令互不干扰）。issue #457 后
 机械臂控制与场景锁纯逻辑（步长选择/点动直达载荷/拖拽允许判定 canDrag）同归
@@ -91,41 +92,41 @@ panel_logic.js，由 `panel_arm.test.mjs` 单测覆盖；issue #469 后工具头
 运行方式见 `web/README.md`「前端纯逻辑测试」；真浏览器验证由用户手动执行
 （清单见 issue #487）。
 
-**面板机械臂控制/场景锁端点（pytest）**：`tests_simulator/test_panel_arm.py` 直测
+**面板机械臂控制/场景锁端点（pytest）**：`tests/simulator/test_panel_arm.py` 直测
 `create_panel_app(world, renderer, executor=executor)`——点动走一步位姿变化（平移
 mm/旋转 °）、直达 FAST 挡到位、参数校验 400、未注入执行器 503、场景锁 409（拖拽
 类端点）与锁中臂可动、锁状态可读（视图载荷 + 独立端点）、锁是会话态内存。
-**面板工具头安装参数调参端点（pytest）**：`tests_simulator/test_panel_mount.py`
+**面板工具头安装参数调参端点（pytest）**：`tests/simulator/test_panel_mount.py`
 直测调参（相机直写 / 吸盘 rematerialize 后吸嘴尖位移）、save 写回保留注释与未知节
 （文件路径 monkeypatch 到 tmp_path，绝不碰仓库根 simulator.yaml）、reload 重置、
 MotionExecutor.busy 运动中 409、非法吸盘倾角 422。
-**姿态人工干预/隐形围栏（pytest，issue #503）**：`tests_simulator/test_world_ops.py`
+**姿态人工干预/隐形围栏（pytest，issue #503）**：`tests/simulator/test_world_ops.py`
 直测 SimWorld——方块/托盘板被推向工作台边缘被隐形围栏拦下不出界（含工作台旋转后
 围栏跟随）、扶正（`right_block`/`right_all_blocks`：侧躺方块直立且 XY 不变、持有中
 拒绝）、yaw 步进（方块 ±5/±45、托盘整板、任务卡 yaw 字段）、拖拽钳制纯函数
-（界内不动/界外钳到边）；**面板吸盘/扶正/步进端点（pytest）**：`tests_simulator/
+（界内不动/界外钳到边）；**面板吸盘/扶正/步进端点（pytest）**：`tests/simulator/
 test_panel_ux.py` 直测——grip/release 端点与 TCP 同一底层实现（泵开关模型：返回
 {ok, holding, pump_on}，ok 恒 True；panel_view 含 pump_on 且随开关翻转、对外
 snapshot 不含 pump_on）、right/rotate_yaw 端点（场景锁与持有中 ok:false + reason）、
 拖拽端点落点钳制；
-**渲染彩色面（pytest）**：`tests_simulator/test_renderer.py` 增补——直立方块顶面
+**渲染彩色面（pytest）**：`tests/simulator/test_renderer.py` 增补——直立方块顶面
 彩色/翻倒方块（绕 X 180°）朝上面中灰、侧面色 S=0 不入检测色域。
-**镜头畸变（pytest，issue #504）**：`tests_simulator/test_renderer.py` 增补畸变投影
+**镜头畸变（pytest，issue #504）**：`tests/simulator/test_renderer.py` 增补畸变投影
 数学——cv2.projectPoints 独立 oracle 对拍（含边缘大角度点）/畸变方向手算（桶形畸变
-边缘点向主点收拢 + 主点不变量）/渲染-投影同源测试；`tests_simulator/
+边缘点向主点收拢 + 主点不变量）/渲染-投影同源测试；`tests/simulator/
 test_mount_config.py` 增补畸变键加载/缺省全 0/非法拒绝/round-trip 保留 + runner 接线
 集成测试（monkeypatch load_camera_distortion + run_sim 起三件套 + 面板 /api/frame.jpeg
 断言带畸变投影位置）。
-**布局存档（pytest，issue #507）**：`tests_simulator/test_layout_store.py` 直测
+**布局存档（pytest，issue #507）**：`tests/simulator/test_layout_store.py` 直测
 LayoutStore（tmp_path 注入 root）——save → 全新世界 apply 逐字段一致（工作台/托盘/
 卡片位姿、方块基系 3D 位姿含翻倒四元数、图片字节无损 round-trip、last 指针）、同名
 覆盖、命名过滤、持有中拒绝、损坏存档（截断 YAML/缺图片/未知键/颜色非法/bool 数值）
-报错带路径 + 列表容错、delete 清指针；`tests_simulator/test_panel_layouts.py` 直测
+报错带路径 + 列表容错、delete 清指针；`tests/simulator/test_panel_layouts.py` 直测
 面板四端点（TestClient + tmp_path store 注入）——列表/save/load 端到端、持有中
-ok:false、未知名 404、场景锁/运动中 409；`tests_simulator/test_sim_cli.py` 增补
+ok:false、未知名 404、场景锁/运动中 409；`tests/simulator/test_sim_cli.py` 增补
 启动恢复——预置 last 指针 + 存档 → run_sim 起来后 snapshot 为存档布局；空目录无
 指针 → 默认布局（不随机）。
 
 ```bash
-node --test "tests_simulator/panel_js/*.test.mjs"
+node --test "tests/simulator/panel_js/*.test.mjs"
 ```
