@@ -20,7 +20,7 @@ from embodied_agent.robot.placement_composition import (
     compose_raw_place_pose,
 )
 from embodied_agent.robot.placement_math import PickTarget, nearest_square_alignment_rad
-from embodied_agent.robot.waypoint import WaypointManager
+from embodied_agent.robot.waypoint import WaypointManager, pose_is_taught
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from robot_protocol.speed import PickPlaceSpeeds, SpeedGear
 
@@ -142,8 +142,7 @@ class RobotService:
         items = []
         for name in names:
             pose = self._waypoints.get(name)
-            quaternion_norm = (pose.qw**2 + pose.qx**2 + pose.qy**2 + pose.qz**2) ** 0.5 if pose is not None else 0.0
-            ok = pose is not None and quaternion_norm > 0.5
+            ok = pose_is_taught(pose)
             items.append(
                 {
                     "kind": "waypoint",

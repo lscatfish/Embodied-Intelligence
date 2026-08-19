@@ -1,4 +1,4 @@
-"""机器人点位管理。持久化到 data/waypoints.json。"""
+"""机器人点位管理。持久化到 runtime_config/waypoints.json（路径由 AppConfig.waypoint_file 决定）。"""
 
 from __future__ import annotations
 
@@ -39,16 +39,28 @@ DEFAULT_WAYPOINTS: dict[str, dict] = {
     "task_card_obs": _wp(note="任务二卡拍照区"),
     "source_area_obs": _wp(note="物块源拍照区"),
     "target_area_obs": _wp(note="托盘拍照区"),
-    "source_area_left": _wp(note="源区左斜采样位（待示教）"),
-    "source_area_right": _wp(note="源区右斜采样位（待示教）"),
-    "target_area_left": _wp(note="目标区左斜采样位（待示教）"),
-    "target_area_right": _wp(note="目标区右斜采样位（待示教）"),
     "safe_position": _wp(note="安全避让位（待示教）"),
     "spare_1": _wp(note="扩展位1"),
     "spare_2": _wp(note="扩展位2"),
     "spare_3": _wp(note="扩展位3"),
     "spare_4": _wp(note="扩展位4"),
 }
+
+# 未示教占位判定阈值：示教坐标清零占位时四元数为 (0,0,0,0)（范数 0），有效示教位姿为
+# 单位四元数（范数 1）。0.5 是既有口径的统一操作符下限（>= 视为已示教），全仓库单一事实来源。
+TAUGHT_QUAT_NORM_MIN = 0.5
+
+
+def pose_is_taught(pose: RobotPose | None) -> bool:
+    """点位是否已示教（未示教占位判定，全仓库单一实现）。
+
+    ``None``（点位缺失）或四元数范数 < TAUGHT_QUAT_NORM_MIN 视为未示教占位。
+    调用方：assembly_position_prior.eligible_stations、robot.service.waypoint_readiness、
+    观测站位 REST（gui.api.observation_stations）——同源调用，避免阈值漂移。
+    """
+    if pose is None:
+        return False
+    return (pose.qw**2 + pose.qx**2 + pose.qy**2 + pose.qz**2) ** 0.5 >= TAUGHT_QUAT_NORM_MIN
 
 
 class WaypointManager:
@@ -115,6 +127,23 @@ class WaypointManager:
         if name in DEFAULT_WAYPOINTS:
             raise KeyError(f"固定点位 {name} 不可删除")
         self._waypoints.pop(name, None)
+        self.save()
+
+    def is_builtin(self, name: str) -> bool:
+        """内设点位判定（模板定义的行永远在、不可删）。"""
+        return name in DEFAULT_WAYPOINTS
+
+    def clear(self, name: str) -> None:
+        """清除内设点位示教坐标（回到未示教占位），note/pinned 保留。
+
+        内设点位「不能删 ≠ 不能清除」：坐标清零后可重新示教；用户自建点位请直接
+        删除。不存在抛 KeyError。
+        """
+        if name not in self._waypoints:
+            raise KeyError(name)
+        if not self.is_builtin(name):
+            raise KeyError(f"{name} 不是内设点位,用户自建点位请直接删除")
+        self._waypoints[name].update(x=0.0, y=0.0, z=0.0, qw=0.0, qx=0.0, qy=0.0, qz=0.0)
         self.save()
 
     def update_note(self, name: str, note: str) -> None:

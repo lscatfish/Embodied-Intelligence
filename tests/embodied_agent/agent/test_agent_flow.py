@@ -15,6 +15,7 @@ from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import AssemblyTaskRunner, SceneRecognitionTask
 from embodied_agent.agent.tasks.assembly_step import AssemblyStepExecutor
+from embodied_agent.agent.tasks.observation_stations import ObservationStationStore
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyResult, AssemblyTask, IntentResult, SceneResult
 from embodied_agent.config import AppConfig
@@ -269,6 +270,7 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
         ai=MockAI(intent=intent, assembly_tasks=assembly_tasks),
         workspace=workspace,
         evidence=EvidenceStore(str(tmp_path / "evidence")),
+        stations=ObservationStationStore(str(tmp_path / "observation_stations.json")),
         gui=None,
         logger=None,
     )

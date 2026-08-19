@@ -54,10 +54,62 @@
                 <button class="primary" :disabled="busy" @click="onSaveNote(z.key)">✓</button>
                 <button :disabled="busy" @click="editingNote = null">✕</button>
               </template>
+              <button :disabled="busy" @click="onClearWp(z.key)">{{ $t('calib.clear') }}</button>
             </td>
           </tr>
         </tbody>
       </table>
+
+      <!-- 任务二观测站位组（issue #550）：主观察位 + 补充观察点，展开/收起为页面级简单实现 -->
+      <h4 class="group-title">{{ $t('calib.stationGroup') }}</h4>
+      <div v-for="area in stationsView" :key="area.key" class="station-area">
+        <div class="station-header">
+          <button class="expand-btn" :disabled="busy" @click="toggleArea(area.key)">
+            {{ isAreaExpanded(area.key) ? '▼' : '▶' }}
+          </button>
+          <span class="station-title">
+            {{ area.label }}（{{ $t('calib.mainStation') }} {{ area.main.waypoint }} ·
+            {{ area.main.taught ? $t('calib.taught') : $t('calib.unset') }}）
+          </span>
+          <button :disabled="busy" @click="onAddSub(area.key)">{{ $t('calib.addSub') }}</button>
+        </div>
+        <table v-if="isAreaExpanded(area.key)">
+          <thead>
+            <tr>
+              <th>{{ $t('calib.colName') }}</th><th>{{ $t('calib.colKey') }}</th>
+              <th>X</th><th>Y</th><th>Z</th><th></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="s in area.subs" :key="s.name">
+              <td>
+                <span v-if="editingNote !== s.name">{{ s.note || '—' }}</span>
+                <input v-else v-model="editingNoteValue" class="note-input" @keyup.enter="onSaveNote(s.name)" />
+              </td>
+              <td class="mono dim">{{ s.name }}</td>
+              <template v-if="s.taught">
+                <td class="mono">{{ fmt(s.x) }}</td>
+                <td class="mono">{{ fmt(s.y) }}</td>
+                <td class="mono">{{ fmt(s.z) }}</td>
+              </template>
+              <td v-else colspan="3" class="dim">{{ $t('calib.unset') }}</td>
+              <td class="actions">
+                <button :disabled="busy" @click="onGotoWp(s.name)">{{ $t('calib.goto') }}</button>
+                <button :disabled="busy" @click="onCaptureWp(s.name)">{{ $t('calib.save') }}</button>
+                <button v-if="editingNote !== s.name" :disabled="busy" @click="startEditNote(s.name, s.note)">{{ $t('calib.rename') }}</button>
+                <template v-else>
+                  <button class="primary" :disabled="busy" @click="onSaveNote(s.name)">✓</button>
+                  <button :disabled="busy" @click="editingNote = null">✕</button>
+                </template>
+                <button class="danger" :disabled="busy" @click="onRemoveSub(s.name)">{{ $t('calib.delete') }}</button>
+              </td>
+            </tr>
+            <tr v-if="!area.subs.length">
+              <td colspan="6" class="warn-row">{{ $t('calib.noSubWarning') }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
 
       <!-- 其他点位组 -->
       <h4 class="group-title">{{ $t('calib.otherGroup') }}</h4>
@@ -90,7 +142,8 @@
                 <button class="primary" :disabled="busy" @click="onSaveNote(wp.name)">✓</button>
                 <button :disabled="busy" @click="editingNote = null">✕</button>
               </template>
-              <button class="danger" :disabled="busy" @click="onDeleteWp(wp.name)">{{ $t('calib.delete') }}</button>
+              <button v-if="wp.builtin" :disabled="busy" @click="onClearWp(wp.name)">{{ $t('calib.clear') }}</button>
+              <button v-else class="danger" :disabled="busy" @click="onDeleteWp(wp.name)">{{ $t('calib.delete') }}</button>
             </td>
           </tr>
         </tbody>
@@ -133,6 +186,9 @@ export default {
       // 点位管理
       zones: [],
       waypoints: {},
+      // 任务二观测站位（issue #550）
+      stations: { areas: [] },
+      expandedAreas: {},
       homoStatus: {},
       placementStatus: null,
       editingNote: null,
@@ -147,9 +203,21 @@ export default {
   computed: {
     otherWaypoints() {
       const zoneKeys = new Set(this.zones.map((z) => z.key))
+      // 子点位已在「任务二观测站位」分组展示，本组排除，避免重复
+      const subNames = new Set((this.stations.areas || []).flatMap((a) => a.sub_stations.map((s) => s.name)))
       return Object.entries(this.waypoints)
-        .filter(([name]) => !zoneKeys.has(name))
+        .filter(([name]) => !zoneKeys.has(name) && !subNames.has(name))
         .map(([name, wp]) => ({ name, ...wp }))
+    },
+    stationsView() {
+      // 站位分组视图：子点位坐标从 waypoints 数据带出（stations 接口只给 taught/note/pinned）
+      return (this.stations.areas || []).map((area) => ({
+        ...area,
+        subs: area.sub_stations.map((s) => {
+          const wp = this.waypoints[s.name] || {}
+          return { ...s, x: wp.x, y: wp.y, z: wp.z }
+        }),
+      }))
     },
     effectivePlacementSamples() {
       return (this.placementStatus?.samples || []).filter((sample) => sample.effective).length
@@ -157,7 +225,7 @@ export default {
   },
   async mounted() {
     await Promise.all([
-      this.loadZones(), this.loadWaypoints(), this.loadHomoStatus(), this.loadPlacementStatus(),
+      this.loadZones(), this.loadWaypoints(), this.loadStations(), this.loadHomoStatus(), this.loadPlacementStatus(),
     ])
   },
   methods: {
@@ -206,6 +274,39 @@ export default {
     async loadWaypoints() {
       this.waypoints = await api.getWaypoints()
     },
+    async loadStations() {
+      try { this.stations = await api.getObservationStations() } catch { this.stations = { areas: [] } }
+    },
+    isAreaExpanded(key) {
+      return this.expandedAreas[key] !== false
+    },
+    toggleArea(key) {
+      this.expandedAreas[key] = !this.isAreaExpanded(key)
+    },
+    async onAddSub(area) {
+      await this.run(async () => {
+        await api.addSubStation(area)
+        await this.loadWaypoints()
+        await this.loadStations()
+      })
+    },
+    async onRemoveSub(name) {
+      if (!window.confirm(this.$t('calib.confirmDelete', { name }))) return
+      await this.run(async () => {
+        await api.removeSubStation(name)
+        await this.loadWaypoints()
+        await this.loadStations()
+      })
+    },
+    async onClearWp(name) {
+      if (!window.confirm(this.$t('calib.confirmClear', { name }))) return
+      await this.run(async () => {
+        await api.clearWaypoint(name)
+        await this.loadWaypoints()
+        await this.loadZones()
+        await this.loadStations()
+      })
+    },
     async loadHomoStatus() {
       try { this.homoStatus = await api.homographyStatus() } catch { this.homoStatus = {} }
     },
@@ -226,6 +327,7 @@ export default {
     async onGotoWp(name) {
       if (!window.confirm(this.$t('calib.confirmGoto'))) return
       await this.run(async () => { await api.gotoWaypoint(name) })
+      await this.loadStations()
     },
     async onTogglePin(name, pinned) {
       await this.run(async () => {
@@ -239,6 +341,7 @@ export default {
         await api.captureWaypoint(name, '')
         await this.loadWaypoints()
         await this.loadZones()
+        await this.loadStations()
       })
     },
     startEditNote(name, current) {
@@ -251,6 +354,7 @@ export default {
         this.editingNote = null
         await this.loadWaypoints()
         await this.loadZones()
+        await this.loadStations()
       })
     },
     async onCreateWp() {
@@ -284,6 +388,11 @@ th, td { padding: 4px 8px; border-bottom: 1px solid #eee; text-align: left; }
 .dim { color: #9ca3af; font-size: 13px; }
 .hint { margin-bottom: 8px; }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.station-area { margin-top: 6px; }
+.station-header { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+.station-title { font-size: 13px; }
+.expand-btn { padding: 2px 8px; font-size: 12px; }
+.warn-row { color: #92400e; font-size: 13px; }
 .actions button { margin-right: 6px; }
 button { padding: 4px 12px; font-size: 13px; border: none; border-radius: 4px; background: #e5e7eb; cursor: pointer; }
 button:hover { background: #d1d5db; }

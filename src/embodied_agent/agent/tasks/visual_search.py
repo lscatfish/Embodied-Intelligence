@@ -3,6 +3,8 @@
 现拍找不到目标（块/槽出视野）时的恢复机制：遍历本区已配置站位重新观测。
 搜索视点与建图站位同构（同 Z 同姿态纯 XY 平移，经观察位 XY 补偿复用标定属主
 标定层），零新标定；空检出站位原地重拍一次（~1s，覆盖裁判手瞬挡的时序坏运气）。
+搜索站位来自 runtime_config 配置（issue #550，经注入的 StationProvider 读取，
+现场加站位不动代码）。
 
 所有权边界：块侧找到即用当次坐标，不写任何模型（块侧无模型）；槽侧每帧观测入池
 拼 constellation，裁决交 BoardPoseFollower 既有单口（resolve_recovery），本对象
@@ -18,7 +20,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.agent.tasks.assembly_position_prior import (
-    DEFAULT_MAPPING_STATIONS,
     MappingStation,
     eligible_stations,
 )
@@ -28,6 +29,7 @@ from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
 if TYPE_CHECKING:
     from embodied_agent.agent.context import CancellationGuard
     from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
+    from embodied_agent.agent.tasks.observation_stations import StationProvider
     from embodied_agent.agent.workspace import AssemblyWorkspace
     from embodied_agent.robot.service import RobotService
     from embodied_agent.vision.models import BlockObject, TrayObject
@@ -50,7 +52,8 @@ class BoardSearchResult:
 class VisualSearcher:
     """反应式视觉搜索。公开入口就两个：find_missing_block / reobserve_board。
 
-    依赖经构造期显式注入（issue #429）：robot/vision/workspace/log/cancel；
+    依赖经构造期显式注入（issue #429）：robot/vision/workspace/log/cancel +
+    stations（站位提供者，读取 runtime_config 配置，issue #550）；
     板跟随裁决方不持有，由 reobserve_board 调用时经 follower 参数传入。
     """
 
@@ -62,6 +65,7 @@ class VisualSearcher:
         log: Callable[[str, str, str], None],
         cancel: CancellationGuard,
         *,
+        stations: StationProvider,
         retry_delay_s: float = 1.0,
     ):
         self._robot = robot
@@ -69,6 +73,7 @@ class VisualSearcher:
         self._workspace = workspace
         self._log = log
         self._cancel = cancel
+        self._stations_provider = stations
         # 空检出站位原地重拍间隔（秒）：给裁判的手一个离开的时间窗，一次性时序重试，非兜底嵌套
         self._retry_delay_s = retry_delay_s
 
@@ -147,11 +152,14 @@ class VisualSearcher:
         return board if board.pool else None
 
     def _stations(self, kind: Literal["block", "tray"]) -> list[MappingStation]:
-        """本区有效站位（未示教跳过/重复去重，与建图同一份过滤纪律）。"""
+        """本区有效站位（未示教跳过/重复去重，与建图同一份过滤纪律）。
+
+        站位序来自配置（StationProvider 已按区过滤检测类别，这里不再重复过滤）。
+        """
+        area = {"block": "source", "tray": "target"}[kind]
         eligible, _skipped = eligible_stations(
-            DEFAULT_MAPPING_STATIONS,
+            self._stations_provider.stations(area),
             self._robot.waypoint_pose,
-            detects=kind,
             on_skip=lambda station, reason: self._log(
                 "agent", "search_skip_station", f"站位 {station.waypoint} {reason},跳过"
             ),
