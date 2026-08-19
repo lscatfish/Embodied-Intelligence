@@ -1,8 +1,10 @@
-"""仿真世界高阶操作测试（issue #503）：隐形围栏物理、扶正、对象 yaw 步进、拖拽钳制纯函数。
+"""仿真世界高阶操作测试（issue #503 + #549）：隐形围栏物理、扶正、对象 yaw 步进、拖拽钳制纯函数。
 
 直接驱动 SimWorld / 物理引擎（无网络）：方块/托盘板被推向工作台边缘被隐形围栏拦下
 不出界；翻转方块扶正后直立（彩色面朝上）且 XY 不变、持有中扶正被拒；方块/托盘整板/
-任务卡绕世界 Z 步进旋转（±5°/±45°）后姿态正确；拖拽钳制纯函数界内不动/界外钳到边。
+任务卡绕世界 Z 步进旋转（±5°/±45°）后姿态正确——托盘整板旋转/移动时板上接触方块
+钢体随动（issue #549：含翻倒方块保持翻倒姿态、纯平移用例）；拖拽钳制纯函数界内
+不动/界外钳到边。
 """
 
 from __future__ import annotations
@@ -11,8 +13,13 @@ import math
 
 import pytest
 
-from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
-from simulator.world.entities import BlockColor
+from robot_protocol.pose import (
+    RobotPose,
+    quaternion_multiply,
+    rotate_vector,
+    rpy_to_quaternion,
+)
+from simulator.world.entities import BlockColor, BlockState
 from simulator.world.errors import SimulatorError
 from simulator.world.layout import default_world
 from simulator.world.world import PLATE_BODY, TABLE_HALF_EXTENT, TABLE_SURFACE_Z, clamp_point_to_fence
@@ -172,23 +179,142 @@ def test_rotate_yaw_block_steps_5_and_45() -> None:
     assert block.yaw == pytest.approx(before + math.radians(45), abs=1e-3)
 
 
-def test_rotate_yaw_tray_rotates_plate_blocks_not_flung() -> None:
-    """托盘整板刚性旋转：板 yaw 步进正确；板上已放置的方块不随动（摩擦拖拽下仍
-    留在台面/板面，未被抛飞、不出界）。"""
+def test_rotate_yaw_tray_blocks_follow_rigidly() -> None:
+    """托盘整板刚性旋转：板上接触方块钢体随动（摩擦力简化等效，issue #549）。
+
+    骑板方块（落槽 + 板面非槽位）相对托盘中心的向量随 Δyaw 同量转动、方块 yaw
+    同步增加、底面仍贴板面、落槽状态随板保持；台面上的方块位姿不受影响。
+    """
     world = default_world(seed=1)
-    block = next(b for b in world.blocks if b.color is BlockColor.BLUE)
-    sx, sy = world.tray.slot_center(BlockColor.BLUE)
-    world.set_block_pose(block, sx, sy, 0.0)
+    # 落槽方块（BLUE 槽）+ 板面非槽位置方块（GREEN）
+    blue = next(b for b in world.blocks if b.color is BlockColor.BLUE)
+    green = next(b for b in world.blocks if b.color is BlockColor.GREEN)
+    bx, by = world.tray.slot_center(BlockColor.BLUE)
+    world.set_block_pose(blue, bx, by, 0.0)
+    world.set_block_pose(green, 0.22, 0.04, 0.1)
     world.step(500)
+    # 台面方块（RED 保持默认位置）
+    red = next(b for b in world.blocks if b.color is BlockColor.RED)
+    red_before = world.block_pose(red)
+    # 前置：骑板方块底面贴板面（引擎沉降有 ~1e-5 级接触噪声，容差取 1e-3，仍 ≪ 台面 6mm）
+    assert blue.z == pytest.approx(world.tray.plate.thickness, abs=1e-3)
+    assert green.z == pytest.approx(world.tray.plate.thickness, abs=1e-3)
+
     before = world.tray.yaw
     world.rotate_yaw("tray", 45)
     assert world.tray.yaw == pytest.approx(before + math.radians(45), abs=1e-6)
-    world.rotate_yaw("tray", -5)
-    assert world.tray.yaw == pytest.approx(before + math.radians(40), abs=1e-6)
-    # 板上方块未被抛飞：z 停在板面或台面（未被顶起/穿透）
-    assert block.z >= -1e-3
-    assert block.z <= world.tray.plate.thickness + block.edge / 2.0 + 1e-3
-    assert abs(block.x) <= TABLE_HALF_EXTENT and abs(block.y) <= TABLE_HALF_EXTENT
+
+    delta = math.radians(45)
+    c, s = math.cos(delta), math.sin(delta)
+    for block, old_local, old_yaw in ((blue, (bx, by), 0.0), (green, (0.22, 0.04), 0.1)):
+        # 相对托盘旧中心的向量绕 Δyaw 旋转后叠加到新托盘中心（旋转不改托盘 x/y）
+        dx, dy = old_local[0] - world.tray.x, old_local[1] - world.tray.y
+        expected_x = world.tray.x + c * dx - s * dy
+        expected_y = world.tray.y + s * dx + c * dy
+        assert block.x == pytest.approx(expected_x, abs=1e-3)
+        assert block.y == pytest.approx(expected_y, abs=1e-3)
+        assert block.yaw == pytest.approx(old_yaw + delta, abs=1e-3)  # yaw 同步增加
+        assert block.z == pytest.approx(world.tray.plate.thickness, abs=1e-3)  # 仍贴板面
+    # 落槽方块随板旋转后仍在对应槽内、板面非槽位方块仍 ON_TABLE（刚体随动 state 保持）
+    assert blue.state is BlockState.IN_SLOT
+    assert green.state is BlockState.ON_TABLE
+    # 台面方块位姿不受影响
+    red_after = world.block_pose(red)
+    assert red_after.x == pytest.approx(red_before.x, abs=1e-3)
+    assert red_after.y == pytest.approx(red_before.y, abs=1e-3)
+    assert red_after.rz == pytest.approx(red_before.rz, abs=1e-3)
+
+
+def test_rotate_yaw_tray_tipped_block_stays_tipped() -> None:
+    """托盘整板旋转：翻倒方块保持翻倒姿态（禁止扶正），中心绕托盘中心转动、底面贴板面。
+
+    姿态四元数 = Rz(45°)⊗原四元数（quaternion_multiply 验算，robot_protocol 公共实现）。
+    """
+    world = default_world(seed=1)
+    block = next(b for b in world.blocks if b.color is BlockColor.GREEN)
+    old_local = (0.22, 0.04)
+    world.set_block_pose(block, old_local[0], old_local[1], 0.0)
+    world.step(200)
+    # 直接经引擎把方块在板面摆成躺倒姿态（绕 X 90°，底面贴板面，中心高 = thickness + 半边长）
+    q_tip = rpy_to_quaternion(math.pi / 2, 0.0, 0.0)
+    pose = world.block_pose(block)
+    world.physics.set_pose(
+        world.block_body(block),
+        RobotPose(
+            x=pose.x,
+            y=pose.y,
+            z=world.tray.plate.thickness + block.edge / 2.0,
+            qw=q_tip[0],
+            qx=q_tip[1],
+            qy=q_tip[2],
+            qz=q_tip[3],
+        ),
+    )
+    world.refresh_block(block)
+    assert block.z == pytest.approx(world.tray.plate.thickness, abs=1e-6)  # 底面贴板面
+    before = world.block_pose(block)
+
+    world.rotate_yaw("tray", 45)
+
+    delta = math.radians(45)
+    c, s = math.cos(delta), math.sin(delta)
+    dx, dy = old_local[0] - world.tray.x, old_local[1] - world.tray.y
+    expected_x, expected_y = world.table_to_base(world.tray.x + c * dx - s * dy, world.tray.y + s * dx + c * dy)
+    after = world.block_pose(block)
+    # 中心绕托盘中心转动
+    assert after.x == pytest.approx(expected_x, abs=1e-3)
+    assert after.y == pytest.approx(expected_y, abs=1e-3)
+    # 姿态 = Rz(45°)⊗原四元数（quaternion_multiply 验算）
+    rz_q = rpy_to_quaternion(0.0, 0.0, delta)
+    expected_q = quaternion_multiply(rz_q, before.quaternion)
+    assert (after.qw, after.qx, after.qy, after.qz) == pytest.approx(expected_q, abs=1e-3)
+    # 底面仍贴板面、仍为躺倒姿态（禁止扶正）
+    assert block.z == pytest.approx(world.tray.plate.thickness, abs=1e-3)
+    up = rotate_vector(after.quaternion, (0.0, 0.0, 1.0))
+    assert abs(up[2]) < 0.5, "翻倒方块不应被扶正"
+
+
+def test_set_tray_pose_translates_riders_rigidly() -> None:
+    """set_tray_pose 平移：骑板方块随托盘同向量平移、yaw 不变、z 仍贴板面、落槽状态重判正确。
+
+    刚体随动下骑板方块相对托盘中心的向量不变，落槽状态保持（槽块仍 IN_SLOT、板面
+    非槽位方块仍 ON_TABLE），台面方块不动。
+    """
+    world = default_world(seed=1)
+    blue = next(b for b in world.blocks if b.color is BlockColor.BLUE)
+    green = next(b for b in world.blocks if b.color is BlockColor.GREEN)
+    red = next(b for b in world.blocks if b.color is BlockColor.RED)
+    bx, by = world.tray.slot_center(BlockColor.BLUE)
+    world.set_block_pose(blue, bx, by, 0.0)
+    world.set_block_pose(green, 0.22, 0.04, 0.1)
+    world.step(500)
+    blue_before = (blue.x, blue.y, blue.yaw)
+    green_before = (green.x, green.y, green.yaw)
+    red_before = (red.x, red.y, red.yaw)
+    old_tray = (world.tray.x, world.tray.y, world.tray.yaw)
+    assert blue.state is BlockState.IN_SLOT
+    assert green.state is BlockState.ON_TABLE
+
+    # 平移托盘（纯平移，Δyaw=0）：骑板方块同向量平移
+    new_x, new_y, new_yaw = 0.30, 0.10, 0.0
+    world.set_tray_pose(new_x, new_y, new_yaw)
+
+    assert (world.tray.x, world.tray.y, world.tray.yaw) == pytest.approx((new_x, new_y, new_yaw))
+    dx, dy = new_x - old_tray[0], new_y - old_tray[1]
+    # 骑板方块同向量平移、yaw 不变、z 仍贴板面
+    assert blue.x == pytest.approx(blue_before[0] + dx, abs=1e-3)
+    assert blue.y == pytest.approx(blue_before[1] + dy, abs=1e-3)
+    assert blue.yaw == pytest.approx(blue_before[2], abs=1e-6)
+    assert blue.z == pytest.approx(world.tray.plate.thickness, abs=1e-3)
+    assert green.x == pytest.approx(green_before[0] + dx, abs=1e-3)
+    assert green.y == pytest.approx(green_before[1] + dy, abs=1e-3)
+    assert green.yaw == pytest.approx(green_before[2], abs=1e-6)
+    assert green.z == pytest.approx(world.tray.plate.thickness, abs=1e-3)
+    # state 重判正确：槽块随板平移仍落槽、板面非槽位方块仍 ON_TABLE
+    assert blue.state is BlockState.IN_SLOT
+    assert green.state is BlockState.ON_TABLE
+    # 台面方块不动
+    assert (red.x, red.y, red.yaw) == pytest.approx(red_before)
 
 
 def test_rotate_yaw_card_updates_yaw() -> None:

@@ -219,6 +219,48 @@ export function clampDragPreview(workbench, basePoint, half, extent) {
   return { x: base.x, y: base.y, ...(basePoint.z !== undefined ? { z: basePoint.z } : {}) };
 }
 
+// ---------- 托盘拖拽"骑板方块"随动预览（issue #549，服务端为权威） ----------
+
+// 托盘拖拽期间"骑在托盘板上"的方块：返回 { [color]: { dx, dy } }——每个骑板方块
+// 中心（基系）相对托盘中心（基系）的偏移，pointermove 时按偏移把方块 mesh 随托盘
+// 实时平移预览。判定口径 = 服务端权威语义的前端镜像（服务端在松手提交时做权威
+// 随动）：① state !== "gripped"（不被吸着，避免跟拖被吸方块）；② 方块中心在托盘板
+// 矩形内——托盘基系朝向 = tray.yaw + workbench.yaw（与后端 table_yaw_to_base 同语义，
+// 视图已给局部 yaw 与工作台 yaw，直接相加不重算旋转数学），换算到托盘局部系后
+// |tx| ≤ plate_half_x、|ty| ≤ plate_half_y；③ 方块中心 z 贴板面：
+// |pose3d.z − (plate_thickness + block_edge/2)| ≤ 5e-3（镜像后端 world.py
+// TRAY_RIDE_Z_TOL=5e-3，服务端权威；立方体贴面静置时中心高 = 板厚 + 半边长，
+// 直立/躺倒同高）。几何尺寸一律读 view.geometry（单一事实源），不写死常量。
+export function trayRiderOffsets(view) {
+  const tray = view.tray;
+  const wb = view.workbench;
+  const geometry = view.geometry;
+  // 托盘基系朝向 yaw = 局部 yaw + 工作台基系 yaw（SimWorld.table_yaw_to_base 同语义）；
+  // 视图已给两者，直接相加，不重复实现四元数旋转数学
+  const yaw = tray.yaw + wb.yaw;
+  const c = Math.cos(yaw);
+  const s = Math.sin(yaw);
+  const halfX = geometry.plate_half_x;
+  const halfY = geometry.plate_half_y;
+  // 骑板静置中心高 = 板厚 + 半边长（直立/躺倒同高）；容差 5e-3 贴面判定
+  // （镜像后端 world.py TRAY_RIDE_Z_TOL=5e-3，服务端权威）
+  const restZ = geometry.plate_thickness + geometry.block_edge / 2;
+  const riders = {};
+  for (const block of view.blocks) {
+    if (block.state === "gripped") continue; // ① 不被吸着
+    // ③ 中心 z 贴板面（不在板面上/被抬起都排除）
+    if (Math.abs(block.pose3d.z - restZ) > 5e-3) continue;
+    const dx = block.pose3d.x - tray.pose3d.x;
+    const dy = block.pose3d.y - tray.pose3d.y;
+    // 基系差 → 托盘局部系（绕托盘 yaw 逆旋转，与 base_to_table 同型）：② 板内判定
+    const tx = c * dx + s * dy;
+    const ty = -s * dx + c * dy;
+    if (Math.abs(tx) > halfX || Math.abs(ty) > halfY) continue;
+    riders[block.color] = { dx, dy };
+  }
+  return riders;
+}
+
 // ---------- 点选对象操作纯逻辑（issue #503） ----------
 
 // 点选对象 → 按钮可用性矩阵：方块选中 = 单块扶正 + 全部扶正 + yaw；托盘/任务卡选中
