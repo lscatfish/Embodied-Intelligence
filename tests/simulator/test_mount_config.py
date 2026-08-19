@@ -49,6 +49,7 @@ def test_full_file_applies_all_fields(tmp_path) -> None:
         "  dz: 0.05\n"
         "  rx: 0.01\n"
         "  ry: -0.03\n"
+        "  rz: 1.5708\n"
         "suction:\n"
         "  mount_drop: 0.02\n"
         "  tilt_sx: 0.005\n"
@@ -63,6 +64,7 @@ def test_full_file_applies_all_fields(tmp_path) -> None:
         camera_dz=0.05,
         camera_rx=0.01,
         camera_ry=-0.03,
+        camera_rz=1.5708,
         suction_mount_drop=0.02,
         suction_tilt_sx=0.005,
         suction_tilt_sy=-0.004,
@@ -96,7 +98,7 @@ def test_malformed_yaml_raises(tmp_path) -> None:
 
 
 def test_default_world_applies_mount() -> None:
-    """default_world(mount=...)：相机五参数进 ToolHead，吸盘三参数进弹簧模型。"""
+    """default_world(mount=...)：相机六参数进 ToolHead，吸盘三参数进弹簧模型。"""
     import math
 
     from simulator.world.layout import default_world
@@ -107,6 +109,7 @@ def test_default_world_applies_mount() -> None:
         camera_dz=0.05,
         camera_rx=0.01,
         camera_ry=-0.03,
+        camera_rz=1.5708,
         suction_mount_drop=0.02,
         suction_tilt_sx=0.005,
         suction_tilt_sy=-0.004,
@@ -115,7 +118,7 @@ def test_default_world_applies_mount() -> None:
     world = default_world(mount=mount)
     toolhead = world.toolhead
     assert (toolhead.camera_dx, toolhead.camera_dy, toolhead.camera_dz) == (0.08, -0.02, 0.05)
-    assert (toolhead.camera_rx, toolhead.camera_ry) == (0.01, -0.03)
+    assert (toolhead.camera_rx, toolhead.camera_ry, toolhead.camera_rz) == (0.01, -0.03, 1.5708)
     assert toolhead.spring.mount_drop == pytest.approx(0.02)
     assert toolhead.spring.rest_length == pytest.approx(0.07)
     # 轴向量按倾角解算（Z-Y-X 序 yaw=0 作用于 (0,0,1)）：x = sin(sy)·cos(sx)
@@ -215,19 +218,20 @@ def test_camera_distortion_rejects_invalid(tmp_path) -> None:
 def test_save_toolhead_mount_roundtrip_preserves_distortion_keys(tmp_path) -> None:
     """save_toolhead_mount 写回保留 camera 节畸变键（round-trip，mount.py 承诺）。
 
-    yaml 含安装五键 + 畸变 k1/k3：load_toolhead_mount 正常加载（不报未知键）→
-    save_toolhead_mount 写回后重新读文件，k1/k3 原值保留且未被改写——面板调参不含
-    畸变，写回只动安装五键，round-trip 天然保留畸变键。
+    yaml 含安装六键（含 rz，issue #533）+ 畸变 k1/k3：load_toolhead_mount 正常加载
+    （不报未知键）→ save_toolhead_mount 写回后重新读文件，k1/k3 原值保留且未被改写，
+    rz 随安装键写回——面板调参不含畸变，写回只动安装六键，round-trip 天然保留畸变键。
     """
     path = tmp_path / "simulator.yaml"
     path.write_text(
-        "camera:\n  dx: 0.08\n  dy: -0.02\n  dz: 0.05\n  rx: 0.01\n  ry: -0.03\n  k1: -0.1\n  k3: 0.05\n",
+        "camera:\n  dx: 0.08\n  dy: -0.02\n  dz: 0.05\n  rx: 0.01\n  ry: -0.03\n  rz: 1.5708\n  k1: -0.1\n  k3: 0.05\n",
         encoding="utf-8",
     )
     mount = load_toolhead_mount(path)
-    assert mount == ToolheadMount(camera_dx=0.08, camera_dy=-0.02, camera_dz=0.05, camera_rx=0.01, camera_ry=-0.03)
+    assert mount == ToolheadMount(camera_dx=0.08, camera_dy=-0.02, camera_dz=0.05, camera_rx=0.01, camera_ry=-0.03, camera_rz=1.5708)
     save_toolhead_mount(mount, path)
     saved = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert saved["camera"]["rz"] == pytest.approx(1.5708)
     assert saved["camera"]["k1"] == pytest.approx(-0.1)
     assert saved["camera"]["k3"] == pytest.approx(0.05)
 

@@ -609,7 +609,7 @@ def test_snapshot_external_schema_unchanged() -> None:
     th = snap["toolhead"]
     assert set(th) == {"flange", "camera", "suction", "holding", "light_on"}
     assert set(th["flange"]) == {"x", "y", "z", "qw", "qx", "qy", "qz"}
-    assert set(th["camera"]) == {"dx", "dy", "dz", "rx", "ry"}
+    assert set(th["camera"]) == {"dx", "dy", "dz", "rx", "ry", "rz"}
     assert set(th["suction"]) == {"mount", "axis", "rest_length", "tip_radius", "tip_base"}
     for block in snap["blocks"]:
         assert set(block) == {"color", "x", "y", "yaw", "state"}
