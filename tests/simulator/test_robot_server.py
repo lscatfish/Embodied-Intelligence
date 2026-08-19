@@ -23,14 +23,11 @@ import pytest_asyncio
 from embodied_agent.robot.client import RobotClient, RobotCommandError
 from robot_protocol.pose import RobotPose
 from robot_protocol.speed import SpeedGear
-from simulator import (
-    SUCTION_MAX_COMPRESSION,
-    BlockColor,
-    BlockState,
-    default_world,
-)
 from simulator.config.mount import CollisionLimits
 from simulator.net.robot_server import create_robot_server
+from simulator.world.entities import BlockColor, BlockState
+from simulator.world.layout import default_world
+from simulator.world.spring import SUCTION_MAX_COMPRESSION
 from simulator.world.world import SUCTION_BODY
 
 # 法兰朝下工作姿态（docs/design/coordinate-system.md §1）

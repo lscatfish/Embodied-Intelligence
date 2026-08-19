@@ -15,8 +15,10 @@ import pytest
 import yaml
 
 from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
-from simulator import BlockColor, BlockState, SimulatorError, default_world
 from simulator.store.layout_store import LAST_FILE, LayoutStore
+from simulator.world.entities import BlockColor, BlockState
+from simulator.world.errors import SimulatorError
+from simulator.world.layout import default_world
 
 # 假 PNG 图片字节（魔数 + 载荷）：save 应原样落盘、load 原样读回（无损 round-trip）
 _FAKE_PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(32))

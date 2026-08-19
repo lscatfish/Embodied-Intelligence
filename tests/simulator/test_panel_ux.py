@@ -14,9 +14,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
-from simulator import BlockColor, BlockState, PinholeRenderer, default_world
-from simulator.web import create_panel_app
-from simulator.world.entities import CARD_HALF_X, CARD_HALF_Y
+from simulator.render.renderer import PinholeRenderer
+from simulator.web.app import create_panel_app
+from simulator.world.entities import CARD_HALF_X, CARD_HALF_Y, BlockColor, BlockState
+from simulator.world.layout import default_world
 from simulator.world.world import TABLE_HALF_EXTENT
 
 # 抓取时法兰高度（与 test_world_model 同口径）

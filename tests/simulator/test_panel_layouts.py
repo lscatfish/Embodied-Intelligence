@@ -13,10 +13,12 @@ import asyncio
 import pytest
 from fastapi.testclient import TestClient
 
-from simulator import BlockColor, PinholeRenderer, default_world
 from simulator.motion.motion_executor import MotionExecutor
+from simulator.render.renderer import PinholeRenderer
 from simulator.store.layout_store import LayoutStore
-from simulator.web import create_panel_app
+from simulator.web.app import create_panel_app
+from simulator.world.entities import BlockColor
+from simulator.world.layout import default_world
 
 
 @pytest.fixture
