@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.robot.waypoint import pose_is_taught
 from embodied_agent.vision.colors import ZH_TO_EN, to_zh
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
 from robot_protocol.pose import RobotPose
@@ -71,7 +72,7 @@ def eligible_stations(
         if detects is not None and station.detects != detects:
             continue
         target = waypoint_pose(station.waypoint)
-        if target is None or _quat_norm(target) < 0.5:
+        if not pose_is_taught(target):
             reason = "位姿无效(未示教占位)"
             skipped.append((station, reason))
             if on_skip is not None:
@@ -90,10 +91,6 @@ def eligible_stations(
 
 def _pose_distance(a: RobotPose, b: RobotPose) -> float:
     return math.dist((a.x, a.y, a.z), (b.x, b.y, b.z))
-
-
-def _quat_norm(pose: RobotPose) -> float:
-    return (pose.qw**2 + pose.qx**2 + pose.qy**2 + pose.qz**2) ** 0.5
 
 
 class AssemblyPositionPriorBuilder:

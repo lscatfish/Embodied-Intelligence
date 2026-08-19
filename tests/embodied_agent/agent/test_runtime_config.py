@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from embodied_agent.agent.tasks.observation_stations import LEGACY_SAMPLE_WAYPOINTS
 from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
 from embodied_agent.calibration.placement import PlacementCorrectionStore, PlacementSample, RigidCorrection
 from embodied_agent.motion.configuration import LegacyMotionProfiles, MotionActionId, MotionConfigurationRepository
@@ -186,9 +187,6 @@ def test_invalid_placement_sample_fails(tmp_path: Path) -> None:
         prepare_runtime_config(root=paths.root, legacy_motion=_legacy_profiles())
 
 
-_LEGACY_SAMPLE_WAYPOINTS = ("source_area_left", "source_area_right", "target_area_left", "target_area_right")
-
-
 class TestObservationStationsConfig:
     """观测站位配置（issue #550）：新根生成 / 旧根迁移 / 结构校验。"""
 
@@ -206,7 +204,7 @@ class TestObservationStationsConfig:
         # 模拟旧根：stations 文件缺失 + waypoints.json 残留 4 个遗留斜采样位
         paths.observation_stations.unlink()
         waypoints = json.loads(paths.waypoints.read_text(encoding="utf-8"))
-        for name in _LEGACY_SAMPLE_WAYPOINTS:
+        for name in LEGACY_SAMPLE_WAYPOINTS:
             waypoints[name] = {
                 "x": 0.1,
                 "y": 0.2,
@@ -225,7 +223,7 @@ class TestObservationStationsConfig:
         migrated = json.loads(loaded.observation_stations.read_text(encoding="utf-8"))
         assert migrated["areas"]["source"]["sub_stations"] == []
         remaining = json.loads(loaded.waypoints.read_text(encoding="utf-8"))
-        for name in _LEGACY_SAMPLE_WAYPOINTS:
+        for name in LEGACY_SAMPLE_WAYPOINTS:
             assert name not in remaining
 
     def test_existing_root_with_stations_keeps_user_waypoints(self, tmp_path: Path) -> None:

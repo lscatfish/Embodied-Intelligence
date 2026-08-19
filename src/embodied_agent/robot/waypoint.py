@@ -46,6 +46,22 @@ DEFAULT_WAYPOINTS: dict[str, dict] = {
     "spare_4": _wp(note="扩展位4"),
 }
 
+# 未示教占位判定阈值：示教坐标清零占位时四元数为 (0,0,0,0)（范数 0），有效示教位姿为
+# 单位四元数（范数 1）。0.5 是既有口径的统一操作符下限（>= 视为已示教），全仓库单一事实来源。
+TAUGHT_QUAT_NORM_MIN = 0.5
+
+
+def pose_is_taught(pose: RobotPose | None) -> bool:
+    """点位是否已示教（未示教占位判定，全仓库单一实现）。
+
+    ``None``（点位缺失）或四元数范数 < TAUGHT_QUAT_NORM_MIN 视为未示教占位。
+    调用方：assembly_position_prior.eligible_stations、robot.service.waypoint_readiness、
+    观测站位 REST（gui.api.observation_stations）——同源调用，避免阈值漂移。
+    """
+    if pose is None:
+        return False
+    return (pose.qw**2 + pose.qx**2 + pose.qy**2 + pose.qz**2) ** 0.5 >= TAUGHT_QUAT_NORM_MIN
+
 
 class WaypointManager:
     """机器人点位管理。持久化到 JSON 文件。"""

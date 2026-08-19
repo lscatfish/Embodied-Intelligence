@@ -14,6 +14,7 @@ observation_stations.json——2 个固定主观察位（source/target 两区）
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -55,6 +56,16 @@ class StationProvider(Protocol):
     def stations(self, area: Area) -> list[MappingStation]: ...
 
 
+def build_stations(main: MappingStation, subs: Iterable[str]) -> list[MappingStation]:
+    """子观察点派生为搜索站位序（主观察位 + 子观察点按配置顺序）。
+
+    子点位只示教坐标，calibration_owner/detects 从所属区主观察位派生——纯函数，
+    生产 ``ObservationStationStore.stations`` 与测试 fake（step_testkit 的
+    ``_MemoryStationProvider``）共用，不重写第二份派生公式。
+    """
+    return [main] + [MappingStation(name, main.waypoint, main.detects) for name in subs]
+
+
 class ObservationStationStore:
     """文件 backed 观测站位仓库（仿 WaypointManager：init 加载，变更即存）。
 
@@ -89,9 +100,7 @@ class ObservationStationStore:
     def stations(self, area: Area) -> list[MappingStation]:
         """某区搜索站位序：主观察位 + 子观察点（按配置顺序，detects 从主位派生）。"""
         main = AREA_MAIN_STATIONS[area]
-        return [main] + [
-            MappingStation(name, main.waypoint, main.detects) for name in self._data["areas"][area]["sub_stations"]
-        ]
+        return build_stations(main, self._data["areas"][area]["sub_stations"])
 
     def sub_station_names(self) -> list[str]:
         """两区全部子观察点点位名（按配置顺序）。"""
@@ -147,4 +156,5 @@ __all__ = [
     "OBSERVATION_STATIONS_SCHEMA_VERSION",
     "ObservationStationStore",
     "StationProvider",
+    "build_stations",
 ]

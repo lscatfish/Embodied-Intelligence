@@ -14,7 +14,7 @@ from embodied_agent.agent.context import CancellationGuard
 from embodied_agent.agent.tasks.assembly_position_prior import AssemblyPositionPriorBuilder, MappingStation
 from embodied_agent.agent.tasks.assembly_step import AssemblyStepExecutor
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
-from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS, StationProvider
+from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS, StationProvider, build_stations
 from embodied_agent.agent.tasks.visual_search import VisualSearcher
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.speech.announcer import Announcer
@@ -149,14 +149,14 @@ def make_follower(robot, vision, workspace) -> BoardPoseFollower:
 
 
 class _MemoryStationProvider:
-    """内存 StationProvider fake：只承载子点位配置，主站位/派生逻辑与生产同源。"""
+    """内存 StationProvider fake：只承载子点位配置数据，主站位/派生逻辑与生产同源。"""
 
     def __init__(self, subs: dict[str, list[str]]):
         self._subs = subs
 
     def stations(self, area: str) -> list[MappingStation]:
         main = AREA_MAIN_STATIONS[area]
-        return [main] + [MappingStation(name, main.waypoint, main.detects) for name in self._subs.get(area, [])]
+        return build_stations(main, self._subs.get(area, []))
 
 
 def make_station_provider(subs: dict[str, list[str]] | None = None) -> StationProvider:

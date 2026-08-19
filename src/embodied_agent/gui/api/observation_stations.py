@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS
+from embodied_agent.robot.waypoint import pose_is_taught
 
 if TYPE_CHECKING:
     from embodied_agent.gui.server import GuiServer
@@ -20,13 +21,6 @@ if TYPE_CHECKING:
 
 class AddSubStationRequest(BaseModel):
     area: str
-
-
-def _is_taught(pose) -> bool:
-    """点位已示教判定（与 eligible_stations 同口径：位姿存在且四元数范数 ≥0.5）。"""
-    if pose is None:
-        return False
-    return (pose.qw**2 + pose.qx**2 + pose.qy**2 + pose.qz**2) ** 0.5 >= 0.5
 
 
 def create_observation_stations_router(gui: GuiServer) -> APIRouter:
@@ -46,7 +40,7 @@ def create_observation_stations_router(gui: GuiServer) -> APIRouter:
                     {
                         "name": station.waypoint,
                         "note": wp.get("note", ""),
-                        "taught": _is_taught(gui.waypoints.get(station.waypoint)),
+                        "taught": pose_is_taught(gui.waypoints.get(station.waypoint)),
                         "pinned": bool(wp.get("pinned", False)),
                     }
                 )
@@ -57,7 +51,7 @@ def create_observation_stations_router(gui: GuiServer) -> APIRouter:
                     "main": {
                         "waypoint": main.waypoint,
                         "note": (main_wp or {}).get("note", ""),
-                        "taught": _is_taught(gui.waypoints.get(main.waypoint)),
+                        "taught": pose_is_taught(gui.waypoints.get(main.waypoint)),
                     },
                     "sub_stations": sub_stations,
                 }
@@ -79,7 +73,11 @@ def create_observation_stations_router(gui: GuiServer) -> APIRouter:
             gui.stations.remove_sub_station(name)
         except KeyError:
             raise HTTPException(status_code=404, detail=f"补充观察点 {name} 不存在") from None
-        gui.waypoints.delete(name)
+        try:
+            gui.waypoints.delete(name)
+        except KeyError as exc:
+            # 配置校验已排除内设点位名进入 sub_stations；此分支仅为手改配置绕过的纵深防护
+            raise HTTPException(status_code=400, detail=str(exc)) from None
         return {"ok": True}
 
     return router
