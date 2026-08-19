@@ -306,3 +306,4 @@ AGENTS.local.md
 # 仿真 Web 面板 three.js vendor（大二进制，现场无网运行时按 web/README.md 放置，不提交）
 src/simulator/web/static/vendor/
 .dsh/
+.agents/worktree
