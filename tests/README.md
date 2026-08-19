@@ -1,6 +1,6 @@
 # 测试目录
 
-按 src 三大顶层包分块：`embodied_agent/`（内部按功能模块分子目录）、`simulator/`、`robot_protocol/`：
+按 src 三大顶层包分块：`embodied_agent/`（内部按功能模块分子目录）、`simulator/`、`robot_protocol/`
 
 | 目录 | 覆盖范围 |
 |------|----------|
