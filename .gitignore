@@ -274,7 +274,6 @@ runtime_config/
 !tests/embodied_agent/data/
 hardware_refs/aubo_dev/
 .qoder/
-.claude/worktree/
 .claude/agents
 .opencode/
 .scratch/

@@ -61,7 +61,7 @@ disable-model-invocation: true
 
 **并行规则**（文件面零重叠才可并行）：
 
-- 每个实施代理开独立 `git worktree`（如 `D:\code\ei-<编号>`），只在自己目录内工作，**禁碰主目录与其它 worktree**（连读文件都不行——参考内容自己 worktree 里都有）。
+- 每个实施代理开独立 `git worktree`（统一建在 `.agents\worktree\` 下，如 `.agents\worktree\ei-<编号>`），只在自己目录内工作，**禁碰主目录与其它 worktree**（连读文件都不行——参考内容自己 worktree 里都有）。
 - 派工前核对文件面：有擦碰就串行排队，不做「基本不碰」的乐观并行。
 - 主目录永远留给主会话做合并与验证。
 - worktree 缺 `.venv`（gitignore 不随 worktree），代理先 `uv sync --extra speech --extra dev --extra vision` 自建环境；环境或测试因缺失文件跑不起来时**如实降级并标注「全量未验证」**，不许绕道主目录。
