@@ -462,7 +462,7 @@ class SimWorld:
 
         mount 参数（ADR 0018）：吸盘安装参数（mount_drop/tilt_sx/tilt_sy/rest_length）
         经新 SuctionSpring 应用（参数校验沿用 SuctionSpring 构造期校验——非法倾角
-        构造即抛 ValueError，校验在重建前完成，失败不改变世界状态）；相机五参数
+        构造即抛 ValueError，校验在重建前完成，失败不改变世界状态）；相机六参数
         （camera_*，不参与引擎建模）直接写 ToolHead 字段。
         """
         # 1) 重建前从引擎逐刚体读全 3D 位姿（引擎是位姿唯一权威）
@@ -484,6 +484,7 @@ class SimWorld:
             self.toolhead.camera_dz = mount.camera_dz
             self.toolhead.camera_rx = mount.camera_rx
             self.toolhead.camera_ry = mount.camera_ry
+            self.toolhead.camera_rz = mount.camera_rz
         # 3) 持有中方块先解焊（重建后按当前相对位姿重焊）
         if holding is not None:
             self.physics.unweld(SUCTION_BODY, self.block_body(holding))
@@ -541,6 +542,7 @@ class SimWorld:
         self.toolhead.camera_dz = fresh.toolhead.camera_dz
         self.toolhead.camera_rx = fresh.toolhead.camera_rx
         self.toolhead.camera_ry = fresh.toolhead.camera_ry
+        self.toolhead.camera_rz = fresh.toolhead.camera_rz
         self.toolhead.spring = fresh.toolhead.spring
         fresh_blocks = {block.color: block for block in fresh.blocks}
         for block in self.blocks:
@@ -987,13 +989,14 @@ class SimWorld:
                 "qy": flange.qy,
                 "qz": flange.qz,
             },
-            # 相机安装参数（法兰局部系：位置偏移米 + 光轴倾角弧度，ADR 0018）
+            # 相机安装参数（法兰局部系：位置偏移米 + 安装姿态角弧度，ADR 0018；rz 全角度合法，issue #533）
             "camera": {
                 "dx": self.toolhead.camera_dx,
                 "dy": self.toolhead.camera_dy,
                 "dz": self.toolhead.camera_dz,
                 "rx": self.toolhead.camera_rx,
                 "ry": self.toolhead.camera_ry,
+                "rz": self.toolhead.camera_rz,
             },
             # 吸盘安装几何（法兰局部系）：安装点、单位轴向量、静止长度、唇边半径；
             # tip_base = 当前解算吸嘴尖（基坐标系，供面板画被吸方块高度）

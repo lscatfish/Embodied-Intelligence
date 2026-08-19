@@ -107,6 +107,7 @@ _CAMERA_FIELD_ATTRS = (
     ("dz", "camera_dz"),
     ("rx", "camera_rx"),
     ("ry", "camera_ry"),
+    ("rz", "camera_rz"),
 )
 _SUCTION_FIELD_ATTRS = (
     ("mount_drop", "suction_mount_drop"),
@@ -177,13 +178,15 @@ class _GotoRequest(BaseModel):
 
 
 class _CameraParams(BaseModel):
-    """相机安装参数（法兰局部系：位置偏移米 + 光轴倾角弧度，ADR 0018）。全量或部分。"""
+    """相机安装参数（法兰局部系：位置偏移米 + 安装姿态角弧度，ADR 0018；rz 全角度
+    合法，issue #533）。全量或部分。"""
 
     dx: float | None = None
     dy: float | None = None
     dz: float | None = None
     rx: float | None = None
     ry: float | None = None
+    rz: float | None = None
 
 
 class _SuctionParams(BaseModel):
@@ -247,6 +250,7 @@ def _current_mount(world: SimWorld) -> ToolheadMount:
         camera_dz=toolhead.camera_dz,
         camera_rx=toolhead.camera_rx,
         camera_ry=toolhead.camera_ry,
+        camera_rz=toolhead.camera_rz,
         suction_mount_drop=spring.mount_drop,
         suction_tilt_sx=spring.tilt_sx,
         suction_tilt_sy=spring.tilt_sy,
@@ -263,6 +267,7 @@ def _mount_dict(mount: ToolheadMount) -> dict:
             "dz": mount.camera_dz,
             "rx": mount.camera_rx,
             "ry": mount.camera_ry,
+            "rz": mount.camera_rz,
         },
         "suction": {
             "mount_drop": mount.suction_mount_drop,
@@ -617,13 +622,13 @@ def create_panel_app(
 
         与面板视图载荷（toolhead.camera/suction 段）并行：视图段的 suction 只有安装
         几何派生（mount/axis/rest_length），原始倾角 tilt_sx/tilt_sy 不在此列，滑块
-        初始化与调参后回读经本端点取原始九参数（唯一源 = 当前运行态）。
+        初始化与调参后回读经本端点取原始十参数（唯一源 = 当前运行态）。
         """
         return _mount_dict(_current_mount(world))
 
     @app.post("/api/toolhead/mount")
     async def adjust_mount(body: _MountRequest) -> dict:
-        """实时调参（九参数全量或部分）：吸盘参数 → `world.rematerialize(mount)` 重建
+        """实时调参（十参数全量或部分）：吸盘参数 → `world.rematerialize(mount)` 重建
         引擎场景；相机参数 → 字段直写（活参数，不重建引擎）。
 
         **运动中拒调**：`MotionExecutor.busy`（运动锁占用中 = 插值循环正在写引擎）时
@@ -660,6 +665,7 @@ def create_panel_app(
             world.toolhead.camera_dz = merged.camera_dz
             world.toolhead.camera_rx = merged.camera_rx
             world.toolhead.camera_ry = merged.camera_ry
+            world.toolhead.camera_rz = merged.camera_rz
         return _view()
 
     @app.post("/api/toolhead/mount/save")

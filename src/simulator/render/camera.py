@@ -1,11 +1,12 @@
-"""腕部虚拟相机：针孔内参 + 法兰安装外参（issue #404；五参数安装几何见 ADR 0018）。
+"""腕部虚拟相机：针孔内参 + 法兰安装外参（issue #404；六参数安装几何见 ADR 0018）。
 
 - 内参：分辨率 1280×960、水平视场角约 60°，换算焦距 fx=fy≈1108.5px（正方形像素），
   主点取图像中心；全部为命名常量可配。
 - 外参：相机刚性绑定法兰肩部（不吃弹簧压缩）。光心 = 法兰位置 +
-  R_flange·(dx, dy, dz)——位置偏移不含倾角（安装点是法兰上的刚体点）；
-  相机姿态 = 法兰姿态 ∘ 光轴倾角 R(rx, ry)（RPY Z-Y-X 序、yaw=0，小角度）。
-- 无倾角时相机系即法兰系：法兰朝下工作姿态 (0,1,0,0) 时 Z_cam（光轴）指向基系
+  R_flange·(dx, dy, dz)——位置偏移不含安装姿态角（安装点是法兰上的刚体点）；
+  相机姿态 = 法兰姿态 ∘ 安装姿态角 R(rx, ry, rz)（RPY Z-Y-X 序；rx/ry 为光轴
+  小倾角，rz 为绕法兰安装轴的物理安装转角、全角度合法，issue #533）。
+- 无姿态角时相机系即法兰系：法兰朝下工作姿态 (0,1,0,0) 时 Z_cam（光轴）指向基系
   -Z（朝桌面），图像 u 轴对应基系 +X、v 轴对应基系 -Y。图像坐标系约定见
   docs/design/coordinate-system.md §2：原点左上，u 右 v 下。
 - 镜头畸变（issue #504）：OpenCV 惯例五系数（k1/k2/k3 径向 + p1/p2 切向，次序
@@ -76,12 +77,13 @@ class VirtualCamera:
     def view_from_toolhead(self, toolhead: ToolHead) -> CameraView:
         """由法兰位姿 + 相机安装参数解算当前帧外参（相机刚性绑定法兰，不吃弹簧压缩）。
 
-        光心位置偏移经 R_flange 旋转（安装点是法兰刚体上的点，不含光轴倾角）；
-        相机姿态 = 法兰姿态 ∘ 倾角（四元数合成经 robot_protocol 协议原语）。
+        光心位置偏移经 R_flange 旋转（安装点是法兰刚体上的点，不含安装姿态角）；
+        相机姿态 = 法兰姿态 ∘ 安装姿态角 (rx, ry, rz)（四元数合成经 robot_protocol
+        协议原语；rz 为绕法兰安装轴的物理安装转角，全角度合法，issue #533）。
         """
         flange = toolhead.flange
         flange_q = (flange.qw, flange.qx, flange.qy, flange.qz)
-        tilt_q = rpy_to_quaternion(toolhead.camera_rx, toolhead.camera_ry, 0.0)
+        tilt_q = rpy_to_quaternion(toolhead.camera_rx, toolhead.camera_ry, toolhead.camera_rz)
         rotation = quaternion_to_rotation_matrix(*quaternion_multiply(flange_q, tilt_q))
         offset = rotate_vector(flange_q, (toolhead.camera_dx, toolhead.camera_dy, toolhead.camera_dz))
         center = (flange.x + offset[0], flange.y + offset[1], flange.z + offset[2])

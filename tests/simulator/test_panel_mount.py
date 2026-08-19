@@ -30,6 +30,7 @@ _YAML_WITH_COMMENTS = (
     "  dz: 0.0\n"
     "  rx: 0.0\n"
     "  ry: 0.0\n"
+    "  rz: 0.0\n"
     "suction:\n"
     "  mount_drop: 0.0\n"
     "  tilt_sx: 0.0\n"
@@ -57,7 +58,7 @@ def _redirect_mount_path(monkeypatch, path):
 
 
 def test_get_mount_returns_current_params(rig) -> None:
-    """GET /api/toolhead/mount 回显当前运行态九参数（camera/suction 两节，与 POST 同构）。"""
+    """GET /api/toolhead/mount 回显当前运行态十参数（camera/suction 两节，与 POST 同构）。"""
     world, _executor, client = rig
     response = client.get("/api/toolhead/mount")
     assert response.status_code == 200
@@ -68,6 +69,7 @@ def test_get_mount_returns_current_params(rig) -> None:
             "dz": world.toolhead.camera_dz,
             "rx": world.toolhead.camera_rx,
             "ry": world.toolhead.camera_ry,
+            "rz": world.toolhead.camera_rz,
         },
         "suction": {
             "mount_drop": world.toolhead.spring.mount_drop,
@@ -85,15 +87,17 @@ def test_camera_param_direct_write_no_rebuild(rig) -> None:
     """相机参数 → 字段直写（活参数，不重建引擎）：吸盘弹簧对象身份不变、视图回显新值。"""
     world, _executor, client = rig
     spring = world.toolhead.spring
-    response = client.post("/api/toolhead/mount", json={"camera": {"dx": 0.12, "ry": 0.02}})
+    response = client.post("/api/toolhead/mount", json={"camera": {"dx": 0.12, "ry": 0.02, "rz": 1.5708}})
     assert response.status_code == 200
     assert world.toolhead.camera_dx == pytest.approx(0.12)
     assert world.toolhead.camera_ry == pytest.approx(0.02)
+    assert world.toolhead.camera_rz == pytest.approx(1.5708)  # 安装转角直写全角度生效（issue #533）
     assert world.toolhead.spring is spring  # 未 rematerialize：吸盘对象身份不变
     # 视图回显（面板渲染/滑块回读共用同一运行态）
     view_toolhead = response.json()["toolhead"]
     assert view_toolhead["camera"]["dx"] == pytest.approx(0.12)
     assert view_toolhead["camera"]["ry"] == pytest.approx(0.02)
+    assert view_toolhead["camera"]["rz"] == pytest.approx(1.5708)
 
 
 def test_suction_param_rematerializes_and_changes_engine(rig) -> None:
@@ -230,11 +234,13 @@ def test_reload_resets_runtime_from_file(tmp_path, monkeypatch, rig) -> None:
     """重置为文件值：从 simulator.yaml 重读重置运行态（吸盘走 rematerialize）。"""
     world, _executor, client = rig
     path = tmp_path / "simulator.yaml"
-    path.write_text("camera:\n  dx: 0.13\n  ry: -0.01\nsuction:\n  rest_length: 0.055\n", encoding="utf-8")
+    path.write_text(
+        "camera:\n  dx: 0.13\n  ry: -0.01\n  rz: 3.1416\nsuction:\n  rest_length: 0.055\n", encoding="utf-8"
+    )
     _redirect_mount_path(monkeypatch, path)
 
     # 先调参改掉运行态
-    client.post("/api/toolhead/mount", json={"suction": {"rest_length": 0.05}, "camera": {"dx": 0.1}})
+    client.post("/api/toolhead/mount", json={"suction": {"rest_length": 0.05}, "camera": {"dx": 0.1, "rz": 0.0}})
     assert world.toolhead.spring.rest_length == pytest.approx(0.05)
 
     response = client.post("/api/toolhead/mount/reload", json={})
@@ -242,6 +248,7 @@ def test_reload_resets_runtime_from_file(tmp_path, monkeypatch, rig) -> None:
     assert world.toolhead.spring.rest_length == pytest.approx(0.055)
     assert world.toolhead.camera_dx == pytest.approx(0.13)
     assert world.toolhead.camera_ry == pytest.approx(-0.01)
+    assert world.toolhead.camera_rz == pytest.approx(3.1416)
 
 
 def test_reload_missing_file_resets_to_defaults(tmp_path, monkeypatch, rig) -> None:

@@ -113,20 +113,22 @@ export function canDrag(kind, { sceneLocked, workbenchLocked }) {
 
 // ---------- 工具头安装参数调参纯逻辑（issue #469） ----------
 
-// 参数分组（camera 五参 / suction 四参，与 simulator.yaml / ADR 0018 同构）：
+// 参数分组（camera 六参 / suction 四参，与 simulator.yaml / ADR 0018 同构）：
 // 每参数含键、展示标签与滑块宽松范围（min/max/step）。**不预设硬边界**——滑块只给
 // 宽松刻度，数值输入可超出滑块范围，非法值由服务端 SuctionSpring 构造校验经
-// 409/422 透出显示（相机参数无校验，直写即生效）。
+// 409/422 透出显示（相机参数无校验，直写即生效）。camera.rz 为绕法兰安装轴的
+// 物理安装转角（全角度合法，issue #533），滑块给 ±π 宽松刻度。
 export const MOUNT_GROUPS = [
   {
     key: "camera",
-    title: "相机（法兰局部系：位置偏移 米 / 光轴倾角 弧度）",
+    title: "相机（法兰局部系：位置偏移 米 / 安装姿态角 弧度）",
     params: [
       { key: "dx", label: "dx", min: -0.3, max: 0.3, step: 0.001 },
       { key: "dy", label: "dy", min: -0.3, max: 0.3, step: 0.001 },
       { key: "dz", label: "dz", min: -0.3, max: 0.3, step: 0.001 },
       { key: "rx", label: "rx", min: -0.5, max: 0.5, step: 0.001 },
       { key: "ry", label: "ry", min: -0.5, max: 0.5, step: 0.001 },
+      { key: "rz", label: "rz", min: -3.1416, max: 3.1416, step: 0.001 },
     ],
   },
   {
@@ -142,7 +144,7 @@ export const MOUNT_GROUPS = [
 ];
 
 // 载荷组装：当前各参数值（键 = `camera.dx` 平铺形式）→ REST POST /api/toolhead/mount
-// 请求体（camera/suction 两节，全量九参——服务端支持部分字段，全量发送更直观）。
+// 请求体（camera/suction 两节，全量十参——服务端支持部分字段，全量发送更直观）。
 export function mountRequest(values) {
   const body = {};
   for (const group of MOUNT_GROUPS) {

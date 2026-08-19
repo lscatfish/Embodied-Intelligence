@@ -5,7 +5,6 @@ on:
     branches:
       - building
       - main
-      - sim
   workflow_dispatch:
 
 permissions:
