@@ -2,6 +2,8 @@
 
 工具头安装几何全真模拟真实安装（issue #456）：
 - 相机：法兰局部系位置偏移 (dx, dy, dz) + 光轴小倾角 (rx, ry) 五参数；
+  + 镜头畸变系数 (k1, k2, p1, p2, k3)（OpenCV 惯例次序，缺省全 0 = 无畸变，
+  issue #504）；
 - 吸盘：安装点下垂距离 mount_drop（法兰局部 +Z，即工作方向）+ 轴向小倾角
   (tilt_sx, tilt_sy) + 静止长度 rest_length。
 
@@ -45,7 +47,9 @@ MOUNT_CONFIG_PATH = Path(__file__).resolve().parents[3] / "simulator.yaml"
 DEFAULT_MAX_PENETRATION = 0.005
 DEFAULT_MAX_CONTACT_FORCE = 50.0
 
-_CAMERA_KEYS = ("dx", "dy", "dz", "rx", "ry")
+_CAMERA_MOUNT_KEYS = ("dx", "dy", "dz", "rx", "ry")  # 安装外参（ToolheadMount 消费）
+_CAMERA_LENS_KEYS = ("k1", "k2", "p1", "p2", "k3")  # 镜头畸变（load_camera_distortion 消费）
+_CAMERA_KEYS = _CAMERA_MOUNT_KEYS + _CAMERA_LENS_KEYS  # camera 节白名单全集
 _SUCTION_KEYS = ("mount_drop", "tilt_sx", "tilt_sy", "rest_length")
 _COLLISION_KEYS = ("max_penetration", "max_contact_force")
 # 顶层节白名单（simulator.yaml 唯一加载入口）：camera/suction 归工具头（ADR 0018），
@@ -139,6 +143,23 @@ def load_toolhead_mount(path: Path = MOUNT_CONFIG_PATH) -> ToolheadMount:
     )
 
 
+def load_camera_distortion(path: Path = MOUNT_CONFIG_PATH) -> tuple[float, float, float, float, float]:
+    """读 camera 节镜头畸变五键 → 五元组 (k1,k2,p1,p2,k3)。
+
+    镜头畸变系数（OpenCV 惯例）；真机镜头标定后填入 simulator.yaml，默认无畸变。
+    与安装参数同节、同白名单校验；文件缺失/键缺省返回全 0（NO_DISTORTION）。
+    """
+    data = load_sim_config(path)
+    camera = _read_section(data, "camera", _CAMERA_KEYS, path)
+    return (
+        camera.get("k1", 0.0),
+        camera.get("k2", 0.0),
+        camera.get("p1", 0.0),
+        camera.get("p2", 0.0),
+        camera.get("k3", 0.0),
+    )
+
+
 def load_collision_limits(path: Path = MOUNT_CONFIG_PATH) -> CollisionLimits:
     """加载运动碰撞钳制超限阈值；文件缺失返回内置默认，非法内容抛 SimulatorError。
 
@@ -162,6 +183,8 @@ def save_toolhead_mount(mount: ToolheadMount, path: Path = MOUNT_CONFIG_PATH) ->
     - 只写 camera/suction 两节的九个合法键（顶层节白名单不变），**不校验文件内容**
       的未知键——那是 load 侧（load_toolhead_mount）的职责；保存前文件要么已被
       load 验证过、要么不存在（新建，只写 camera/suction 两节，collision 取默认）；
+    - 畸变键（k1/k2/p1/p2/k3）不参与写回：面板调参不含畸变；round-trip 天然保留
+      yaml 里已有的畸变键（issue #504）；
     - 文件不存在则新建（含父目录缺失），非法 YAML / 顶层非映射抛 SimulatorError。
     """
     yaml_rt = YAML()

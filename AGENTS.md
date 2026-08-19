@@ -117,13 +117,12 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | 目录 | 作用 | 备注 |
 | ------ | ------ | ------ |
 | `src/` | 源码：`src/embodied_agent/`（Agent 主控）、`src/simulator/`（仿真世界）、`src/robot_protocol/`（中立协议底座），见"架构概览" | — |
-| `tests/` | 测试，按功能模块分子目录 | 见下文 tests/ 小节 |
-| `tests_simulator/` | 仿真世界模型测试（sim 分支；pyproject testpaths 不含它，用显式路径 `uv run pytest tests_simulator/` 跑） | 见 [AGENTS.md](src/simulator/AGENTS.md) |
+| `tests/` | 测试单树，按 src 三大顶层包分块（embodied_agent / simulator / robot_protocol） | 见下文 tests/ 小节 |
 | `tools/` | 独立辅助工具包（VM/AUBO 冒烟服务等） | 见下文 tools/ 小节；`src/` 禁静态 import `tools/`，`tools/` 可复用 `src/` 公共能力 |
 | `assets/` | 预合成语音素材（`speech/*.wav`：唤醒应答"我在"、任务开始/完成播报等） | — |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案，详见其 README） | 不参与主线构建/引用/CI，仅主线无法运行时考虑 |
 | `runtime_config/` | 统一现场配置包：清单、点位、运动动作分配、颜色档案、Homography 层、放置校正样本与证据 | 运行时生成；启动时完整校验，仅在目录完全不存在时一次性生成 |
-| `simulator.yaml` | 仿真器工具头安装参数（相机偏移/倾角、吸盘下垂/倾角/静止长度，ADR 0018） | 仅仿真器消费，与真机 `.env` 零关系；缺失时取内置默认 |
+| `simulator.yaml` | 仿真器工具头安装参数（相机偏移/倾角/镜头畸变系数、吸盘下垂/倾角/静止长度，ADR 0018 + issue #504） | 仅仿真器消费，与真机 `.env` 零关系；缺失时取内置默认 |
 | `data/` | 运行时业务数据：证据（evidence）、图池（image_pool）、拍照图片（images/real）、日志（logs） | 已 gitignore，运行时生成；仿真布局存档（sim_layouts/，issue #507） |
 | `deploy/` | 部署到 EAI_BOX 的 Linux 包：`linux/bridge_dist/`（自包含音频桥接，PC 端推理）+ `linux/speech_dist/`（盒子端推理语音服务，模型部署到盒子 ~/MyProj/speech_models）+ `remote_deploy.py`（一键 SSH 部署，`--package` 选目标） | 改 `speech/` 相关源码必须同步对应部署包 |
 | `docs/` | 文档：`design/` 设计文档、`devlog/` 开发日志（按月份子目录归档）、`agents/` agent 指南、`adr/` 架构决策记录、协议/环境/调试指南 | — |
@@ -134,7 +133,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 
 ### tests/
 
-按功能模块分子目录（agent/ai/deploy/gui/infra/vision/net/speech/debug/e2e 等）。子目录地图、约定与运行方式见 [tests/AGENTS.md](tests/AGENTS.md)
+按 src 三大顶层包分块：`embodied_agent/`（内部按功能模块分子目录）、`simulator/`、`robot_protocol/`；运行 `uv run pytest tests/ -v`。子目录地图、约定与运行方式见 [tests/AGENTS.md](tests/AGENTS.md)
 
 ### tools/
 

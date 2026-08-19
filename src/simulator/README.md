@@ -128,11 +128,11 @@ embodied-sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-
 
 ## 测试
 
-测试在仓库根 `tests_simulator/`（与 `tests/` 并列、互不干扰；pyproject 的 testpaths 不含它，
-用显式路径跑）：
+测试在 `tests/simulator/`（tests/ 单树三块之一，issue #528 并入；pyproject testpaths 已含，
+全量 `uv run pytest tests/`，单块快跑用显式路径）：
 
 ```bash
-uv run pytest tests_simulator/ -v
+uv run pytest tests/simulator/ -v
 ```
 
 覆盖：世界模型、渲染器、机械臂 TCP、视觉 TCP、面板、三件套启动，以及端到端装配联调
@@ -149,6 +149,10 @@ uv run pytest tests_simulator/ -v
   vacuum 吸附略有差异。
 - **`step_hz`/`time_scale`**：运动插值步进频率（默认 20Hz）与时间加速因子仅影响墙钟与中间
   轨迹，不影响到位位姿与抓放语义。
+- **镜头畸变可配（issue #504）**：simulator.yaml `camera` 节 k1/k2/p1/p2/k3（OpenCV
+  惯例，默认全 0 无畸变，对齐真机链路不纠畸变现状 vision #142）；真机镜头标定出系数
+  后填入，渲染与投影同源应用；非零畸变下平面单应拟合有固有残差（径向非线性），默认
+  0 无影响。
 
 ## 与 tools/ 冒烟服务的区别
 

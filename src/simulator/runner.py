@@ -26,11 +26,12 @@ from pathlib import Path
 
 import uvicorn
 
-from simulator.config.mount import ToolheadMount
+from simulator.config.mount import ToolheadMount, load_camera_distortion
 from simulator.config.settings import IMAGE_DIR_DEFAULT, ROBOT_PORT_DEFAULT, VISION_PORT_DEFAULT
 from simulator.motion.motion_executor import MotionExecutor
 from simulator.net.robot_server import SimRobotTcpServer
 from simulator.net.vision_server import create_vision_server
+from simulator.render.camera import VirtualCamera
 from simulator.render.renderer import PinholeRenderer
 from simulator.store.layout_store import LAYOUT_DIR_DEFAULT, LayoutStore
 from simulator.web import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT, create_panel_app
@@ -101,8 +102,9 @@ async def run_sim(
             _log.info("已恢复布局存档: %s", last)
         except SimulatorError as exc:
             _log.warning("布局存档恢复失败（%s），回默认布局", exc)
-    # 渲染器噪声同种子确定性推进：同种子整套仿真逐字节可复现
-    renderer = PinholeRenderer(seed=seed)
+    # 渲染器噪声同种子确定性推进：同种子整套仿真逐字节可复现；
+    # 相机带 simulator.yaml 镜头畸变系数（issue #504，默认全 0 无畸变）
+    renderer = PinholeRenderer(camera=VirtualCamera(distortion=load_camera_distortion()), seed=seed)
     # 运动执行器显式构造并注入 net/robot_server（issue #481：#457 面板机械臂按钮复用
     # 同一实例，保证 TCP 与面板共享同一运动语义/串行锁/STOP）；create_robot_server
     # 仍保留内部自建执行器的兼容路径（既有测试零改动）
