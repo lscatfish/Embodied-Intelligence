@@ -228,7 +228,9 @@ def test_save_toolhead_mount_roundtrip_preserves_distortion_keys(tmp_path) -> No
         encoding="utf-8",
     )
     mount = load_toolhead_mount(path)
-    assert mount == ToolheadMount(camera_dx=0.08, camera_dy=-0.02, camera_dz=0.05, camera_rx=0.01, camera_ry=-0.03, camera_rz=1.5708)
+    assert mount == ToolheadMount(
+        camera_dx=0.08, camera_dy=-0.02, camera_dz=0.05, camera_rx=0.01, camera_ry=-0.03, camera_rz=1.5708
+    )
     save_toolhead_mount(mount, path)
     saved = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert saved["camera"]["rz"] == pytest.approx(1.5708)

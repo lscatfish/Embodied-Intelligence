@@ -234,7 +234,9 @@ def test_reload_resets_runtime_from_file(tmp_path, monkeypatch, rig) -> None:
     """重置为文件值：从 simulator.yaml 重读重置运行态（吸盘走 rematerialize）。"""
     world, _executor, client = rig
     path = tmp_path / "simulator.yaml"
-    path.write_text("camera:\n  dx: 0.13\n  ry: -0.01\n  rz: 3.1416\nsuction:\n  rest_length: 0.055\n", encoding="utf-8")
+    path.write_text(
+        "camera:\n  dx: 0.13\n  ry: -0.01\n  rz: 3.1416\nsuction:\n  rest_length: 0.055\n", encoding="utf-8"
+    )
     _redirect_mount_path(monkeypatch, path)
 
     # 先调参改掉运行态
