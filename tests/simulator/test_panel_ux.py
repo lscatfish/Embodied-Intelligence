@@ -227,6 +227,19 @@ def test_rotate_yaw_endpoint_tray(rig) -> None:
     assert world.tray.yaw == pytest.approx(before + math.radians(-5), abs=1e-6)
 
 
+def test_rotate_yaw_endpoint_returns_after_animation(rig) -> None:
+    """返回即到位契约（issue #561）：45° 分步动画（默认 90°/s → 0.5s）在请求内推进
+    完整后才返回——响应到达时世界已在终态，未被中断 interrupted 为 False。"""
+    world, client = rig
+    before = world.tray.yaw
+    response = client.post("/api/panel/rotate_yaw", json={"target": "tray", "delta_deg": 45})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["ok"] is True
+    assert data["interrupted"] is False
+    assert world.tray.yaw == pytest.approx(before + math.radians(45), abs=1e-6)
+
+
 def test_rotate_yaw_endpoint_card(rig) -> None:
     world, client = rig
     card = next(c for c in world.task_cards if c.slot_index == 2)
