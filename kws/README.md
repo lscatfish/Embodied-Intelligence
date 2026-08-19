@@ -11,11 +11,11 @@ git lfs install
 git clone https://www.modelscope.cn/pkufool/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01.git kws/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01
 ```
 
-模型目录按 `kws/sherpa-onnx-*/` 规则被 gitignore。就绪后 `tests/speech/test_kws_wakeup.py` 自动执行真实样本回归。
+模型目录按 `kws/sherpa-onnx-*/` 规则被 gitignore。就绪后 `tests/embodied_agent/speech/test_kws_wakeup.py` 自动执行真实样本回归。
 
 ## 测试样本（已入库）
 
-- `tests/data/kws_samples/` 为精剪后的评测样本：2 个正样本（"小具同学"）+ 1 个静音 + 2 个负样本，共 5 个。
+- `tests/embodied_agent/data/kws_samples/` 为精剪后的评测样本：2 个正样本（"小具同学"）+ 1 个静音 + 2 个负样本，共 5 个。
 - 原始 `kws/train_data/`（含误标注的 `录音 (34)/(60).wav` 等）被 gitignore，不入库。
 
 ## 配套工具

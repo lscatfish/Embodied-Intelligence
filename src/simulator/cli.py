@@ -14,10 +14,10 @@ import logging
 
 import click
 
-from simulator.mount import load_toolhead_mount
+from simulator.config.mount import load_toolhead_mount
+from simulator.config.settings import SimSettings
 from simulator.runner import run_sim
-from simulator.settings import SimSettings
-from simulator.web import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT
+from simulator.web.app import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT
 
 
 @click.command()
@@ -65,7 +65,8 @@ def main(
     click.echo("对接指引：.env 把 ROBOT_HOST / VISION_HOST 改为 127.0.0.1 即完成对接（端口同真机默认）。")
     click.echo(
         f"工具头安装参数：相机偏移 ({mount.camera_dx}, {mount.camera_dy}, {mount.camera_dz})m "
-        f"+ 倾角 ({mount.camera_rx}, {mount.camera_ry})rad；吸盘下垂 {mount.suction_mount_drop}m "
+        f"+ 姿态角 ({mount.camera_rx}, {mount.camera_ry}, {mount.camera_rz})rad；"
+        f"吸盘下垂 {mount.suction_mount_drop}m "
         f"+ 倾角 ({mount.suction_tilt_sx}, {mount.suction_tilt_sy})rad + 静止长 {mount.suction_rest_length}m"
         "（simulator.yaml，缺失为内置默认）"
     )

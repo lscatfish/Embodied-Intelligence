@@ -78,8 +78,8 @@ AI 盒子只跑 `deploy/linux/bridge_dist` 做音频采集/播放。目标：支
    放语音面板；EAI_BOX 部署区扩展目标选择。
 4. speech 侧接线：`SpeechClient` 地址来源接 `SPEECH_INFERENCE_LOCATION` + 盒子 IP 配置；主服务启动不自动拉起语音。
 5. `deploy/linux/remote_deploy.py`：扩展 speech 目标（CLI 对等）。
-6. 测试：`tests/speech/test_box_speech_pipeline.py`、`tests/gui/test_inference_location.py`、
-   `tests/gui/test_speech_box_deploy.py`、`tests/speech/test_box_log_push.py`；现有测试保持全绿；
+6. 测试：`tests/embodied_agent/speech/test_box_speech_pipeline.py`、`tests/embodied_agent/gui/test_inference_location.py`、
+   `tests/embodied_agent/gui/test_speech_box_deploy.py`、`tests/embodied_agent/speech/test_box_log_push.py`；现有测试保持全绿；
    真实模型集成测试沿用 skipif。
 7. 文档同步 + devlog 更新 + 开新 PR（链接并取代 #166）。
 
@@ -91,5 +91,5 @@ AI 盒子只跑 `deploy/linux/bridge_dist` 做音频采集/播放。目标：支
 - 盒子硬件：黑芝麻智能开发板，Ubuntu aarch64（A78 集群 + NPU），Python 3.10，root/bst2025。
 - 模型体积（`speech_models/`）：ASR 约 938MB（encoder 174MB + decoder 722MB + frontend 42MB + tokenizer）、
   TTS 中文 60MB、VAD 1.7MB、Azure 唤醒表 4.6MB、KWS 模型约 3MB、唤醒应答 WAV 若干。
-- 现有测试骨架：`tests/speech/`（SpeechPipeline mock 引擎、SpeechClient、service manager、wakeup/session/vad、qwen3_asr/piper 真实模型 skipif）、
-  `tests/gui/`（fake paramiko 部署路由、speech_env、service_status、log_ingest/heartbeat）。
+- 现有测试骨架：`tests/embodied_agent/speech/`（SpeechPipeline mock 引擎、SpeechClient、service manager、wakeup/session/vad、qwen3_asr/piper 真实模型 skipif）、
+  `tests/embodied_agent/gui/`（fake paramiko 部署路由、speech_env、service_status、log_ingest/heartbeat）。

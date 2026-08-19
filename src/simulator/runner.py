@@ -7,7 +7,7 @@
 2. 仿真视觉 TCP 服务端（issue #406，VmClient 兼容，CAPTURE 出真渲染图）
 3. uvicorn Web 面板（issue #407，REST 快照/裁判操作 + 腕部相机图）
 
-端口默认值与真机一致（robot 8888 / vision 8000，单点定义见 simulator.settings），
+端口默认值与真机一致（robot 8888 / vision 8000，单点定义见 simulator.config.settings），
 对接真机代码只需把 `.env` 的 ROBOT_HOST / VISION_HOST 改成 127.0.0.1；面板默认端口
 8090（`web/app.py` PANEL_DEFAULT_PORT）。
 
@@ -26,14 +26,17 @@ from pathlib import Path
 
 import uvicorn
 
-from simulator.layout import default_world
-from simulator.motion_executor import MotionExecutor
-from simulator.mount import ToolheadMount
-from simulator.renderer import PinholeRenderer
-from simulator.robot_server import SimRobotTcpServer
-from simulator.settings import IMAGE_DIR_DEFAULT, ROBOT_PORT_DEFAULT, VISION_PORT_DEFAULT
-from simulator.vision_server import create_vision_server
-from simulator.web import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT, create_panel_app
+from simulator.config.mount import ToolheadMount, load_camera_distortion
+from simulator.config.settings import IMAGE_DIR_DEFAULT, ROBOT_PORT_DEFAULT, VISION_PORT_DEFAULT
+from simulator.motion.motion_executor import MotionExecutor
+from simulator.net.robot_server import SimRobotTcpServer
+from simulator.net.vision_server import create_vision_server
+from simulator.render.camera import VirtualCamera
+from simulator.render.renderer import PinholeRenderer
+from simulator.store.layout_store import LAYOUT_DIR_DEFAULT, LayoutStore
+from simulator.web.app import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT, create_panel_app
+from simulator.world.errors import SimulatorError
+from simulator.world.layout import default_world
 
 _log = logging.getLogger("simulator")
 
@@ -74,6 +77,7 @@ async def run_sim(
     time_scale: float = 1.0,
     capture_fail: bool = False,
     mount: ToolheadMount | None = None,
+    layout_root: str | Path = LAYOUT_DIR_DEFAULT,
     on_started: Callable[[SimEndpoints], None] | None = None,
 ) -> None:
     """拉起仿真三件套并运行到退出（Ctrl+C / 面板退出 / 任务取消）。
@@ -82,12 +86,26 @@ async def run_sim(
     端口或打通测试等待点）；port=0 由系统分配端口，实际端口经 SimEndpoints 透出。
     mount 为工具头安装参数（ADR 0018），默认取内置值。
 
-    面板启动失败（如端口被占）原样抛出不兜底，且已拉起的部件照常清理。
+    layout_root 为布局存档根目录（issue #507）：启动时自动恢复 last 指针指向的布局
+    （指针缺失/存档损坏 → 警告日志 + 回默认布局；成功才刷新指针）。缺省取仓库
+    `data/sim_layouts/`，测试可注入 tmp 目录。
     """
     world = default_world(seed=seed, mount=mount)
-    # 渲染器噪声同种子确定性推进：同种子整套仿真逐字节可复现
-    renderer = PinholeRenderer(seed=seed)
-    # 运动执行器显式构造并注入 robot_server（issue #481：#457 面板机械臂按钮复用
+    # 启动恢复 last 布局（issue #507）：世界构造后、服务拉起前应用——指针有效且存档
+    # 完好 → 世界为存档布局；指针缺失/失效/存档损坏 → 警告 + 回默认布局（#507 定案
+    # 语义，非兜底）。apply 内部成功才 write_last，损坏不污染指针。
+    layout_store = LayoutStore(Path(layout_root))
+    last = layout_store.read_last()
+    if last is not None:
+        try:
+            layout_store.apply(world, last)
+            _log.info("已恢复布局存档: %s", last)
+        except SimulatorError as exc:
+            _log.warning("布局存档恢复失败（%s），回默认布局", exc)
+    # 渲染器噪声同种子确定性推进：同种子整套仿真逐字节可复现；
+    # 相机带 simulator.yaml 镜头畸变系数（issue #504，默认全 0 无畸变）
+    renderer = PinholeRenderer(camera=VirtualCamera(distortion=load_camera_distortion()), seed=seed)
+    # 运动执行器显式构造并注入 net/robot_server（issue #481：#457 面板机械臂按钮复用
     # 同一实例，保证 TCP 与面板共享同一运动语义/串行锁/STOP）；create_robot_server
     # 仍保留内部自建执行器的兼容路径（既有测试零改动）
     executor = MotionExecutor(world, time_scale)
@@ -96,8 +114,9 @@ async def run_sim(
     panel = uvicorn.Server(
         uvicorn.Config(
             # 同一执行器实例注入面板（issue #457）：机械臂按钮端点与 TCP 通道共用
-            # 同一运动语义/串行锁/STOP
-            create_panel_app(world, renderer, executor=executor),
+            # 同一运动语义/串行锁/STOP；同一 LayoutStore 实例注入（issue #507）：
+            # 面板布局端点与启动恢复读写同一个 root，自定义 layout_root 时布局互通
+            create_panel_app(world, renderer, executor=executor, layout_store=layout_store),
             host=host,
             port=panel_port,
             log_level="warning",  # 压低防刷屏：面板轮询高频，access 日志无调试价值

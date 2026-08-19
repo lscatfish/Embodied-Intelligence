@@ -11,15 +11,17 @@
 
 ```
 src/simulator/
-├── entities.py / spring.py / world.py / layout.py   # 世界数据模型（无 I/O）
-├── mount.py                                         # 工具头安装参数（simulator.yaml 加载）
-├── camera.py / renderer.py                          # 针孔透视渲染器（出腕部相机图）
-├── robot_server.py                                  # 仿真机械臂 TCP 服务端（全真 AUBO 协议）
-├── vision_server.py                                 # 仿真视觉 TCP 服务端（CAPTURE 出真图）
-├── web/                                             # FastAPI 面板 + three.js 前端
-├── runner.py                                        # 三件套一键启动编排
-├── AGENTS.md                                        # 模块文档（文件地图/关键语义）
-└── README.md                                        # 本文件（使用说明）
+├── __init__.py / cli.py / runner.py   # 门面 re-export、独立启动入口 embodied-sim、三件套一键启动编排
+├── config/                            # 配置（mount=simulator.yaml 安装参数加载、settings=端口/image_dir 默认）
+├── world/                             # 世界数据模型（entities/spring/errors/world/layout，纯 Python 无 I/O）
+├── physics/                           # mujoco 3D 物理引擎封装（PhysicsWorld / PhysicsTicker）
+├── render/                            # 渲染（camera=腕部虚拟相机、renderer=服务端针孔软渲染器）
+├── motion/                            # 运动执行器（五档时长/插值/碰撞钳制/STOP，deep module）
+├── net/                               # 仿真 TCP 服务端（robot_server=机械臂、vision_server=视觉）
+├── store/                             # 布局存档（layout_store，世界层唯一文件 I/O 层）
+├── web/                               # FastAPI 面板 + three.js 前端
+├── AGENTS.md                          # 模块文档（文件地图/关键语义）
+└── README.md                          # 本文件（使用说明）
 ```
 
 ## 快速启动
@@ -102,7 +104,9 @@ embodied-sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-
   与跟随以倾斜解算后的吸嘴尖为准，不再等于法兰 XY 投影。
 - `suction.rest_length`：弹簧静止长度（安装点到吸嘴尖，默认 0.06m）。
 
-吸附判定口径：吸嘴投影圆（唇边直径 9mm）完全落入方块顶面才吸附——压边拒吸。
+吸附判定口径（issue #508 泵开关模型）：GRIP = 开泵、RELEASE = 关泵；泵开期间吸嘴与
+方块**引擎接触中** 且吸嘴投影圆（唇边直径 9mm）完全落入方块顶面才吸附——压边拒吸，
+压缩量不再是密封门槛（min_seal 已退役）。
 
 ## Web 面板操作
 
@@ -113,7 +117,10 @@ embodied-sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-
 - **任务卡**：上传任务卡 1/2 图片（裸字节体，PNG/JPEG 均可），贴到虚拟桌面被腕部相机真实拍到。
 - **工作台锁定**：默认锁定，防止误拖；解锁后 `POST /api/workbench/move` 才放行（锁定时 409）。
 - **重置**：就地恢复默认布局（不替换世界对象，与机械臂 TCP 共享的引用不断裂）。
-- **状态栏**：法兰位姿（x/y/z + RPY 度）、吸盘持有状态、灯光状态、工作台锁定状态。
+- **布局存档**：侧栏「布局存档」区输入名字保存当前布局快照（含任务卡图片，同名覆盖）；
+  下拉列表载入/删除任意命名存档。启动时自动恢复最后保存/载入的布局（`data/sim_layouts/<名>/`，
+  损坏存档警告 + 回默认布局）；吸盘持有中禁止保存/载入，机械臂运动中禁止保存/载入。
+- **状态栏**：法兰位姿（x/y/z + RPY 度）、吸盘持有状态、泵开关状态（开/关）、灯光状态、工作台锁定状态。
 - **腕部相机画面**：`<img>` 轮询 `/api/frame.jpeg`（约 2Hz），即 `CAPTURE` 同款渲染流。
 
 面板通信为 REST 轮询（V1 不上 Socket.IO，理由见 `web/app.py` 模块 docstring）；REST 端点契约
@@ -121,11 +128,11 @@ embodied-sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-
 
 ## 测试
 
-测试在仓库根 `tests_simulator/`（与 `tests/` 并列、互不干扰；pyproject 的 testpaths 不含它，
-用显式路径跑）：
+测试在 `tests/simulator/`（tests/ 单树三块之一，issue #528 并入；pyproject testpaths 已含，
+全量 `uv run pytest tests/`，单块快跑用显式路径）：
 
 ```bash
-uv run pytest tests_simulator/ -v
+uv run pytest tests/simulator/ -v
 ```
 
 覆盖：世界模型、渲染器、机械臂 TCP、视觉 TCP、面板、三件套启动，以及端到端装配联调
@@ -135,11 +142,17 @@ uv run pytest tests_simulator/ -v
 
 - **偏离光轴方块侧面色带**：相机朝下拍摄时，画面边缘的方块侧面色带会并入掩码，可能通不过
   检测器「实心正方形」约束——这与真机透视行为一致。拍照时把法兰移到目标正上方再拍即可避开。
-- **弹簧密封语义**：仿真 `grip` 需弹簧压缩 ≥ 0.01m 才吸附；标定层 `anchor_z` 需含这段压缩
-  （如方块顶面 0.03 + 弹簧静止长 0.06 − 压缩 0.02 = 0.07）。若在仿真上跑完整九点标定 sweep
-  再装配，此语义与真机 vacuum 吸附略有差异。
+- **泵开关吸附语义（issue #508）**：仿真 GRIP = 开泵、RELEASE = 关泵；吸附成功只由判定
+  （吸嘴与方块引擎接触 + 投影圆包含）决定，不再要求弹簧压缩 ≥ 0.01m（密封门槛已退役）。
+  标定层 `anchor_z` 的取值口径不变（如方块顶面 0.03 + 弹簧静止长 0.06 − 压缩 0.02 = 0.07，
+  保证吸嘴压贴物块顶面后判定通过）；若在仿真上跑完整九点标定 sweep 再装配，此语义与真机
+  vacuum 吸附略有差异。
 - **`step_hz`/`time_scale`**：运动插值步进频率（默认 20Hz）与时间加速因子仅影响墙钟与中间
   轨迹，不影响到位位姿与抓放语义。
+- **镜头畸变可配（issue #504）**：simulator.yaml `camera` 节 k1/k2/p1/p2/k3（OpenCV
+  惯例，默认全 0 无畸变，对齐真机链路不纠畸变现状 vision #142）；真机镜头标定出系数
+  后填入，渲染与投影同源应用；非零畸变下平面单应拟合有固有残差（径向非线性），默认
+  0 无影响。
 
 ## 与 tools/ 冒烟服务的区别
 

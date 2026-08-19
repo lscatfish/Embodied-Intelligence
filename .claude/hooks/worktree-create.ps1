@@ -34,8 +34,8 @@ try {
     # Main repo root = current cwd when the hook is invoked (Claude Code invokes it from the repo root).
     $main = $cwd
 
-    # Standard Claude Code worktree location.
-    $worktreePath = Join-Path $main ".claude\worktrees\$name"
+    # worktree 统一建在 .agents\worktree 下（已 gitignore）
+    $worktreePath = Join-Path $main ".agents\worktree\$name"
     $branchName = "worktree-$name"
 
     Write-Log "worktreePath=$worktreePath branchName=$branchName"

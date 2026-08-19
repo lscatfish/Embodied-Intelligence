@@ -66,7 +66,7 @@ export function shouldApplyPoll({ epoch, currentEpoch, frozen, force = false }) 
 
 // ---------- 机械臂控制纯逻辑（issue #457） ----------
 
-// 速度挡位（与 simulator.motion_executor.MOTION_PROFILES 对齐，默认 MEDIUM）。
+// 速度挡位（与 simulator.motion.motion_executor.MOTION_PROFILES 对齐，默认 MEDIUM）。
 // 步长预设与 CONTEXT.md「人工六自由度点动」对齐：平移 0.1/0.5/1/2/5/10 mm、
 // 旋转 0.1/0.5/1/2/5°，默认 0.5。
 export const GEARS = ["VERY_SLOW", "SLOW", "MEDIUM", "FAST", "VERY_FAST"];
@@ -113,20 +113,22 @@ export function canDrag(kind, { sceneLocked, workbenchLocked }) {
 
 // ---------- 工具头安装参数调参纯逻辑（issue #469） ----------
 
-// 参数分组（camera 五参 / suction 四参，与 simulator.yaml / ADR 0018 同构）：
+// 参数分组（camera 六参 / suction 四参，与 simulator.yaml / ADR 0018 同构）：
 // 每参数含键、展示标签与滑块宽松范围（min/max/step）。**不预设硬边界**——滑块只给
 // 宽松刻度，数值输入可超出滑块范围，非法值由服务端 SuctionSpring 构造校验经
-// 409/422 透出显示（相机参数无校验，直写即生效）。
+// 409/422 透出显示（相机参数无校验，直写即生效）。camera.rz 为绕法兰安装轴的
+// 物理安装转角（全角度合法，issue #533），滑块给 ±π 宽松刻度。
 export const MOUNT_GROUPS = [
   {
     key: "camera",
-    title: "相机（法兰局部系：位置偏移 米 / 光轴倾角 弧度）",
+    title: "相机（法兰局部系：位置偏移 米 / 安装姿态角 弧度）",
     params: [
       { key: "dx", label: "dx", min: -0.3, max: 0.3, step: 0.001 },
       { key: "dy", label: "dy", min: -0.3, max: 0.3, step: 0.001 },
       { key: "dz", label: "dz", min: -0.3, max: 0.3, step: 0.001 },
       { key: "rx", label: "rx", min: -0.5, max: 0.5, step: 0.001 },
       { key: "ry", label: "ry", min: -0.5, max: 0.5, step: 0.001 },
+      { key: "rz", label: "rz", min: -3.1416, max: 3.1416, step: 0.001 },
     ],
   },
   {
@@ -142,7 +144,7 @@ export const MOUNT_GROUPS = [
 ];
 
 // 载荷组装：当前各参数值（键 = `camera.dx` 平铺形式）→ REST POST /api/toolhead/mount
-// 请求体（camera/suction 两节，全量九参——服务端支持部分字段，全量发送更直观）。
+// 请求体（camera/suction 两节，全量十参——服务端支持部分字段，全量发送更直观）。
 export function mountRequest(values) {
   const body = {};
   for (const group of MOUNT_GROUPS) {
@@ -165,4 +167,93 @@ export function flattenMountResponse(data) {
     }
   }
   return values;
+}
+
+// ---------- 拖拽钳制前端镜像（issue #503，服务端 clamp_point_to_fence 为权威） ----------
+
+// 工作台局部系点 → 基坐标系点（submitLocal 的逆变换，与 SimWorld.table_to_base 一致）。
+// 钳制后的局部落点换回基系摆对象预览用；z 不在平面变换内（由调用方/视图保持）。
+export function tableToBase(workbench, localPoint) {
+  const c = Math.cos(workbench.yaw);
+  const s = Math.sin(workbench.yaw);
+  return {
+    x: workbench.x + c * localPoint.x - s * localPoint.y,
+    y: workbench.y + s * localPoint.x + c * localPoint.y,
+  };
+}
+
+// 拖拽钳制纯函数（与服务端 SimWorld.clamp_point_to_fence 同语义）：工作台局部系点
+// 每轴钳到 [−extent+half, extent−half]。围栏 = 以工作台为中心、随 yaw 旋转、半边长
+// extent 的正方形；落点在局部系里正是轴对齐正方形（纯 yaw 刚体变换下「局部系轴对齐
+// 正方形 ⇔ 基系正方形」严格成立），故每轴独立钳制即可。extent 由调用方从视图
+// geometry.table_half_extent 传入（不写死数字）。
+export function clampToFence(x, y, halfX, halfY, extent) {
+  return {
+    x: Math.min(Math.max(x, halfX - extent), extent - halfX),
+    y: Math.min(Math.max(y, halfY - extent), extent - halfY),
+  };
+}
+
+// 对象半尺寸（工作台局部系，米，按拖拽/点选 kind 读视图 geometry）：方块 = 半边长
+// block_edge/2、托盘 = 板半宽/半高 plate_half_x/y、任务卡 = 卡半宽/半高 card_half_x/y；
+// 工作台自身无半尺寸（不钳制）返回 null。
+export function dragHalfSize(kind, geometry) {
+  if (kind === "block") {
+    const half = geometry.block_edge / 2;
+    return { x: half, y: half };
+  }
+  if (kind === "tray") return { x: geometry.plate_half_x, y: geometry.plate_half_y };
+  if (kind === "card") return { x: geometry.card_half_x, y: geometry.card_half_y };
+  return null;
+}
+
+// 拖拽预览钳制（issue #503 前端镜像）：基系预览中心 → 工作台局部系钳到围栏内 →
+// 换回基系。服务端为权威（POST 落点由服务端再钳一次，语义幂等），本函数保证拖拽
+// 过程中/松手前所见即最终落点，消除"拖出去了又弹回来"的跳变。half = dragHalfSize
+// 的结果（工作台为 null → 原值返回）；z 若在 basePoint 上则原样透传（#443 z 保持）。
+export function clampDragPreview(workbench, basePoint, half, extent) {
+  if (!half) return { x: basePoint.x, y: basePoint.y, ...(basePoint.z !== undefined ? { z: basePoint.z } : {}) };
+  const local = submitLocal(workbench, basePoint);
+  const clamped = clampToFence(local.x, local.y, half.x, half.y, extent);
+  const base = tableToBase(workbench, clamped);
+  return { x: base.x, y: base.y, ...(basePoint.z !== undefined ? { z: basePoint.z } : {}) };
+}
+
+// ---------- 点选对象操作纯逻辑（issue #503） ----------
+
+// 点选对象 → 按钮可用性矩阵：方块选中 = 单块扶正 + 全部扶正 + yaw；托盘/任务卡选中
+// = 仅 yaw（单块扶正禁用）；**无选中 = 仅全部扶正可用**（"一键把所有方块立正"是全局
+// 操作，不依赖选中态，issue #503 US 18）；场景锁定时扶正/yaw 全部禁用（与拖拽禁用
+// 同一锁定态来源：锁定场景不锁臂，但锁姿态人工干预）。持有中方块由后端拒绝并返回
+// reason（前端 postPanelAction 提示，与吸盘按钮失败提示同款风格）。
+export function selectionActions(selection, { sceneLocked }) {
+  if (sceneLocked) {
+    return { rightBlock: false, rightAllBlocks: false, rotateYaw: false };
+  }
+  if (!selection) {
+    return { rightBlock: false, rightAllBlocks: true, rotateYaw: false };
+  }
+  return {
+    rightBlock: selection.kind === "block",
+    rightAllBlocks: true,
+    rotateYaw: selection.kind === "block" || selection.kind === "tray" || selection.kind === "card",
+  };
+}
+
+// rotate_yaw 请求载荷（POST /api/panel/rotate_yaw 契约）：target = block:<color> /
+// tray / card:<slot> + delta_deg（度，±5/±45 档位由 UI 按钮决定）。未知类型抛错
+// （错误该抛就抛，不静默产出非法 target）。
+export function rotateYawRequest(selection, deltaDeg) {
+  const kind = selection.kind;
+  const target =
+    kind === "block" ? `block:${selection.color}` : kind === "tray" ? "tray" : kind === "card" ? `card:${selection.slot}` : null;
+  if (target === null) throw new Error(`未知点选对象类型: ${kind}`);
+  return { target, delta_deg: deltaDeg };
+}
+
+// 吸盘工作音播停判定（issue #508）：以面板视图 toolhead.pump_on（泵态真源）为唯一
+// 判定——真泵开着就抽气、关了就停，与是否已持有无关（泵开未吸到同样响）。TCP 协议
+// 侧造成的开关经视图轮询同样进入本判定，无需依赖 grip/release 响应。
+export function shouldRunSuctionPump(pumpOn) {
+  return pumpOn === true;
 }

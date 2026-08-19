@@ -271,10 +271,9 @@ calibration_data/
 runtime_config/
 !tools/vm_smoke_server/data/
 !tools/aubo_smoke_server/data/
-!tests/data/
+!tests/embodied_agent/data/
 hardware_refs/aubo_dev/
 .qoder/
-.claude/worktree/
 .claude/agents
 .opencode/
 .scratch/
@@ -292,11 +291,7 @@ src/embodied_agent/gui/frontend/dist/
 kws/train_data
 .claude/tmp/
 实测数据/
-.claude/skills/*
-!.claude/skills/*/
-!.claude/skills/*/SKILL.md
-# parallel-issues 暂不入库（如需入库，删除下一行）
-.claude/skills/parallel-issues/
+.claude/skills
 .codex/
 .claude/scratch
 
@@ -310,3 +305,4 @@ AGENTS.local.md
 # 仿真 Web 面板 three.js vendor（大二进制，现场无网运行时按 web/README.md 放置，不提交）
 src/simulator/web/static/vendor/
 .dsh/
+.agents/worktree

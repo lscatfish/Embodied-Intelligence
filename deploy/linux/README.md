@@ -236,7 +236,7 @@ deploy/linux/stop.sh          # 停止
 | 禁止开机自启 | `systemctl --user disable eai-bridge.service` |
 | 看 bridge 日志 | `journalctl --user -u eai-bridge.service -n 50 --no-pager` |
 | PC 健康检查 | `curl http://<PC-IP>:8765/health` |
-| 跑语音测试 | `uv run pytest tests/speech -v` |
+| 跑语音测试 | `uv run pytest tests/embodied_agent/speech -v` |
 
 ## 完全卸载
 
