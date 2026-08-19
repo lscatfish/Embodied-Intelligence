@@ -11,12 +11,3 @@ weld 约束 + 接触查询）与常驻后台 tick 薄驱动 PhysicsTicker。
 坐标约定：引擎世界系 = 机器人基坐标系（docs/design/coordinate-system.md），
 右手系、Z 轴向上、单位米。
 """
-
-from simulator.physics.ticker import PhysicsTicker
-from simulator.physics.world import ContactReport, PhysicsWorld
-
-__all__ = [
-    "ContactReport",
-    "PhysicsTicker",
-    "PhysicsWorld",
-]
