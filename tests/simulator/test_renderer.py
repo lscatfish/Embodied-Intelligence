@@ -126,6 +126,50 @@ def test_camera_tilt_rotates_optical_axis() -> None:
         assert (u, v) == pytest.approx((CAMERA_WIDTH / 2, CAMERA_HEIGHT / 2), abs=1e-9)
 
 
+def test_camera_mount_rz_rotates_image_plane_axes() -> None:
+    """安装转角 rz = 绕法兰安装轴的物理转角（issue #533）：只旋转像面轴，光轴不变。
+
+    法兰朝下、rx/ry=0 时光轴恒指基系 -Z；rz=0 图像 u 轴对应基系 +X、v 轴对应
+    基系 -Y（camera.py 约定）。取光轴正下方台面点（基系 +X/+Y 偏移 0.1m）：
+    - rz=π/2：+X 偏移点从 (cx+δ, cy) 移到 (cx, cy−δ)——u/v 轴对调；
+    - rz=π：+X 偏移点 (cx−δ, cy)、+Y 偏移点 (cx, cy+δ)——u/v 双双反向；
+    - 光轴正下方点任意 rz 下恒在图像中心（转角不动光心与光轴）。
+    """
+    world = default_world()
+    camera = VirtualCamera()
+    cx, cy, fx = camera.cx, camera.cy, camera.fx
+    center = camera.view_from_toolhead(world.toolhead).center
+    delta = fx * 0.1 / center[2]  # 台面偏移 0.1m 的像素位移
+    p_x = (center[0] + 0.1, center[1], 0.0)
+    p_y = (center[0], center[1] + 0.1, 0.0)
+
+    for rz in (0.0, math.pi / 2, math.pi):
+        world.toolhead.camera_rz = rz
+        view = camera.view_from_toolhead(world.toolhead)
+        # 光轴不动：光心与正下方投影恒定
+        assert view.center == pytest.approx(center, abs=1e-12)
+        u, v = camera.project(view, (center[0], center[1], 0.0))
+        assert (u, v) == pytest.approx((cx, cy), abs=1e-9)
+
+    world.toolhead.camera_rz = 0.0
+    view0 = camera.view_from_toolhead(world.toolhead)
+    u0, v0 = camera.project(view0, p_x)
+    w0, _ = camera.project(view0, p_y)
+    assert (u0, v0) == pytest.approx((cx + delta, cy), abs=1e-6)
+    assert (w0, _) == pytest.approx((cx, cy - delta), abs=1e-6)
+
+    world.toolhead.camera_rz = math.pi / 2
+    u90, v90 = camera.project(camera.view_from_toolhead(world.toolhead), p_x)
+    assert (u90, v90) == pytest.approx((cx, cy - delta), abs=1e-6)
+
+    world.toolhead.camera_rz = math.pi
+    view180 = camera.view_from_toolhead(world.toolhead)
+    u180, v180 = camera.project(view180, p_x)
+    w180, t180 = camera.project(view180, p_y)
+    assert (u180, v180) == pytest.approx((cx - delta, cy), abs=1e-6)
+    assert (w180, t180) == pytest.approx((cx, cy + delta), abs=1e-6)
+
+
 # ---------- HSV 色相 sanity ----------
 
 
