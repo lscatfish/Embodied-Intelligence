@@ -94,9 +94,29 @@ def test_move_block_into_slot_marks_in_slot(rig) -> None:
 
 def test_move_tray(rig) -> None:
     world, client = rig
+    # 前置：放一方块到板面（落槽），台面留一块对照
+    blue = next(b for b in world.blocks if b.color is BlockColor.BLUE)
+    red = next(b for b in world.blocks if b.color is BlockColor.RED)
+    sx, sy = world.tray.slot_center(BlockColor.BLUE)
+    client.post("/api/blocks/blue/move", json={"x": sx, "y": sy, "yaw": 0.0})
+    red_before = (red.x, red.y, red.yaw)
+    # 先设 yaw（骑板方块随转，刷新基线），再做纯平移：骑板方块随托盘 x/y 同增量平移、
+    # yaw 不变、台面方块不动
+    client.post("/api/tray/move", json={"x": world.tray.x, "y": world.tray.y, "yaw": 0.5})
+    blue_before = (blue.x, blue.y, blue.yaw)
+    dx, dy = 0.1 - world.tray.x, -0.1 - world.tray.y
     response = client.post("/api/tray/move", json={"x": 0.1, "y": -0.1, "yaw": 0.5})
     assert response.status_code == 200
     assert (world.tray.x, world.tray.y, world.tray.yaw) == pytest.approx((0.1, -0.1, 0.5))
+    # 骑板方块跟随平移（x/y 同增量、yaw 不变），响应视图同步反映
+    assert blue.x == pytest.approx(blue_before[0] + dx, abs=1e-3)
+    assert blue.y == pytest.approx(blue_before[1] + dy, abs=1e-3)
+    assert blue.yaw == pytest.approx(blue_before[2], abs=1e-3)
+    view_block = next(b for b in response.json()["blocks"] if b["color"] == "blue")
+    assert view_block["x"] == pytest.approx(blue.x, abs=1e-6)
+    assert view_block["y"] == pytest.approx(blue.y, abs=1e-6)
+    # 台面方块不动
+    assert (red.x, red.y, red.yaw) == pytest.approx(red_before)
 
 
 def test_move_card(rig) -> None:
