@@ -1,0 +1,289 @@
+"""仿真 Web 面板 REST 契约测试（issue #407）。
+
+FastAPI TestClient（httpx）直测 create_panel_app：快照 schema 与 SimWorld.snapshot
+一致；裁判操作写世界状态且快照立即可见；工作台锁定语义；任务卡图片上传/取回；
+randomize 带种子可复现；reset 就地重置为默认布局（不替换世界对象）。
+不测 JS；静态文件仅做存在性轻量断言。
+"""
+
+from __future__ import annotations
+
+import cv2
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from simulator import BlockColor, BlockState, PinholeRenderer, default_world
+from simulator.config.mount import ToolheadMount
+from simulator.web import create_panel_app
+from simulator.web.app import STATIC_DIR
+from simulator.world.layout import TRAY_DEFAULT_X, TRAY_DEFAULT_Y
+from simulator.world.spring import SUCTION_REST_LENGTH
+
+
+@pytest.fixture
+def rig():
+    world = default_world(seed=42)
+    app = create_panel_app(world, PinholeRenderer(seed=1))
+    return world, TestClient(app)
+
+
+def _jpeg_bytes() -> bytes:
+    """造一张合法 JPEG 字节（任务卡上传用）。"""
+    image = np.full((24, 32, 3), 200, dtype=np.uint8)
+    ok, buffer = cv2.imencode(".jpg", image)
+    assert ok
+    return bytes(buffer)
+
+
+# ---------- 快照与画面 ----------
+
+
+def test_snapshot_matches_world_schema(rig) -> None:
+    world, client = rig
+    response = client.get("/api/snapshot")
+    assert response.status_code == 200
+    assert response.json() == world.snapshot()
+
+
+def test_frame_jpeg_returns_rendered_image(rig) -> None:
+    _world, client = rig
+    response = client.get("/api/frame.jpeg")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/jpeg"
+    assert response.content[:2] == b"\xff\xd8"  # JPEG magic
+    decoded = cv2.imdecode(np.frombuffer(response.content, dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert decoded is not None
+    assert decoded.shape[:2] == (960, 1280)
+
+
+# ---------- 裁判模式：移动 ----------
+
+
+def test_move_block_updates_world_and_snapshot(rig) -> None:
+    world, client = rig
+    response = client.post("/api/blocks/red/move", json={"x": -0.15, "y": 0.05, "yaw": 0.3})
+    assert response.status_code == 200
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    assert (block.x, block.y, block.yaw) == pytest.approx((-0.15, 0.05, 0.3))
+    snap_block = next(b for b in response.json()["blocks"] if b["color"] == "red")
+    assert snap_block["x"] == pytest.approx(-0.15)
+
+
+def test_move_block_unknown_color_404(rig) -> None:
+    _world, client = rig
+    assert client.post("/api/blocks/cyan/move", json={"x": 0.0, "y": 0.0, "yaw": 0.0}).status_code == 404
+
+
+def test_move_gripped_block_rejected(rig) -> None:
+    world, client = rig
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    block.state = BlockState.GRIPPED
+    world.toolhead.holding = block
+    assert client.post("/api/blocks/red/move", json={"x": 0.0, "y": 0.0, "yaw": 0.0}).status_code == 409
+
+
+def test_move_block_into_slot_marks_in_slot(rig) -> None:
+    world, client = rig
+    slot_x, slot_y = world.tray.slot_center(BlockColor.RED)
+    response = client.post("/api/blocks/red/move", json={"x": slot_x, "y": slot_y, "yaw": 0.0})
+    assert response.status_code == 200
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    assert block.state is BlockState.IN_SLOT
+
+
+def test_move_tray(rig) -> None:
+    world, client = rig
+    response = client.post("/api/tray/move", json={"x": 0.1, "y": -0.1, "yaw": 0.5})
+    assert response.status_code == 200
+    assert (world.tray.x, world.tray.y, world.tray.yaw) == pytest.approx((0.1, -0.1, 0.5))
+
+
+def test_move_card(rig) -> None:
+    world, client = rig
+    response = client.post("/api/cards/1/move", json={"x": 0.02, "y": 0.2, "yaw": -0.2})
+    assert response.status_code == 200
+    card = next(c for c in world.task_cards if c.slot_index == 1)
+    assert (card.x, card.y, card.yaw) == pytest.approx((0.02, 0.2, -0.2))
+    assert client.post("/api/cards/9/move", json={"x": 0.0, "y": 0.0, "yaw": 0.0}).status_code == 404
+
+
+# ---------- 裁判模式：工作台锁定 ----------
+
+
+def test_workbench_locked_rejects_move_then_unlock_allows(rig) -> None:
+    world, client = rig
+    assert world.workbench.locked is True  # 默认锁定
+    assert client.post("/api/workbench/move", json={"x": -0.4, "y": 0.1, "yaw": 0.0}).status_code == 409
+
+    response = client.post("/api/workbench/lock", json={"locked": False})
+    assert response.status_code == 200
+    assert world.workbench.locked is False
+
+    response = client.post("/api/workbench/move", json={"x": -0.4, "y": 0.1, "yaw": 0.2})
+    assert response.status_code == 200
+    assert (world.workbench.x, world.workbench.y, world.workbench.yaw) == pytest.approx((-0.4, 0.1, 0.2))
+
+    client.post("/api/workbench/lock", json={"locked": True})
+    assert client.post("/api/workbench/move", json={"x": 0.0, "y": 0.0, "yaw": 0.0}).status_code == 409
+
+
+# ---------- 裁判模式：任务卡图片 ----------
+
+
+def test_card_image_upload_and_fetch(rig) -> None:
+    world, client = rig
+    # 未上传时取图 404
+    assert client.get("/api/cards/1/image").status_code == 404
+
+    payload = _jpeg_bytes()
+    response = client.post("/api/cards/1/image", content=payload, headers={"Content-Type": "application/octet-stream"})
+    assert response.status_code == 200
+    card = next(c for c in world.task_cards if c.slot_index == 1)
+    assert card.image == payload
+    # 裁判 POST 返回体 = 面板视图载荷（sim 内部通道，issue #482）：任务卡条目不含
+    # 内嵌图片（图片经 GET /api/cards/{slot}/image 取回），改断言视图结构
+    view_card = next(c for c in response.json()["task_cards"] if c["slot_index"] == 1)
+    assert view_card["slot_index"] == 1
+    assert "base_x" in view_card
+    assert "z" in view_card
+
+    fetched = client.get("/api/cards/1/image")
+    assert fetched.status_code == 200
+    assert fetched.headers["content-type"] == "image/jpeg"
+    assert fetched.content == payload
+
+
+def test_frame_renders_uploaded_card_texture(rig) -> None:
+    """上传任务卡图片后 /api/frame.jpeg 仍正常出图（渲染管线吃下上传贴图）。"""
+    _world, client = rig
+    client.post("/api/cards/2/image", content=_jpeg_bytes(), headers={"Content-Type": "image/jpeg"})
+    response = client.get("/api/frame.jpeg")
+    assert response.status_code == 200
+    assert response.content[:2] == b"\xff\xd8"
+    decoded = cv2.imdecode(np.frombuffer(response.content, dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert decoded is not None
+    assert decoded.shape[:2] == (960, 1280)
+
+
+def test_card_image_empty_body_rejected(rig) -> None:
+    _world, client = rig
+    assert client.post("/api/cards/1/image", content=b"").status_code == 400
+
+
+# ---------- 裁判模式：随机与重置 ----------
+
+
+def test_randomize_with_seed_reproducible(rig) -> None:
+    world, client = rig
+    first = client.post("/api/randomize", json={"seed": 7}).json()
+    client.post("/api/randomize", json={"seed": 999})
+    second = client.post("/api/randomize", json={"seed": 7}).json()
+    assert first == second
+    assert first["workbench"]["x"] == world.workbench.x
+
+
+def test_randomize_without_seed_changes_layout(rig) -> None:
+    world, client = rig
+    before = (world.workbench.x, world.workbench.y, world.workbench.yaw)
+    client.post("/api/randomize", json={})
+    after = (world.workbench.x, world.workbench.y, world.workbench.yaw)
+    assert before != after
+
+
+def test_reset_restores_default_layout_in_place(rig) -> None:
+    world, client = rig
+    # 先搅乱：解锁拖工作台 + 移方块/托盘 + 上传任务卡图 + 借用灯光状态
+    client.post("/api/workbench/lock", json={"locked": False})
+    client.post("/api/workbench/move", json={"x": 0.3, "y": 0.3, "yaw": 1.0})
+    client.post("/api/blocks/blue/move", json={"x": -0.22, "y": 0.12, "yaw": 0.9})
+    client.post("/api/tray/move", json={"x": 0.0, "y": 0.1, "yaw": 0.4})
+    client.post("/api/cards/1/image", content=_jpeg_bytes(), headers={"Content-Type": "image/jpeg"})
+    world.toolhead.light_on = True
+
+    response = client.post("/api/reset")
+    assert response.status_code == 200
+
+    fresh = default_world()
+    assert world.snapshot() == fresh.snapshot()
+    # 就地重置：世界与实体对象身份不变（引用注入不被打断）
+    assert client.get("/api/snapshot").json() == fresh.snapshot()
+    assert world.tray.x == pytest.approx(TRAY_DEFAULT_X)
+    assert world.tray.y == pytest.approx(TRAY_DEFAULT_Y)
+
+
+def test_reset_restores_default_mount_params(rig) -> None:
+    """reset 走重物化：安装参数一并还原（issue #485 吞并 D，消解「reset 不还原参数」bug）。
+
+    先经重物化改吸盘安装参数（引擎场景随新参数重建），reset 后布局回默认 + 安装
+    参数还原为内置默认——与 fresh default_world() 逐位一致。
+    """
+    world, client = rig
+    world.rematerialize(mount=ToolheadMount(suction_rest_length=0.05, suction_mount_drop=0.01))
+    assert world.toolhead.spring.rest_length == 0.05
+
+    response = client.post("/api/reset")
+    assert response.status_code == 200
+
+    fresh = default_world()
+    assert world.snapshot() == fresh.snapshot()
+    assert world.toolhead.spring.rest_length == fresh.toolhead.spring.rest_length == SUCTION_REST_LENGTH
+    assert world.toolhead.spring.mount_drop == fresh.toolhead.spring.mount_drop == 0.0
+
+
+# ---------- 静态文件 ----------
+
+
+def test_static_files_served(rig) -> None:
+    _world, client = rig
+    assert (STATIC_DIR / "index.html").is_file()
+    assert (STATIC_DIR / "app.js").is_file()
+    assert client.get("/").status_code == 200
+    assert client.get("/app.js").status_code == 200
+
+
+def test_panel_view_endpoint_and_frontend_consumes_view(rig) -> None:
+    """面板内部视图端点 + 前端消费方式（issue #482 / #487）。
+
+    GET /api/panel/view 原样透出 SimWorld.panel_view()；前端 app.js 是纯渲染 + 事件
+    回传——渲染用视图 pose3d/geometry（引擎真值），不再自建平行世界模型：坐标换算
+    （tableToBase/baseToTable）、z 启发式（吸嘴尖 tip_base 推导）、几何常量表已删除。
+    工具头绘制方向约定（issue #456 回归防护，ADR 0018）在重写后保留。
+
+    issue #487 抽层后：拖拽纯逻辑（抓取偏移/#443 z 保持/submitLocal/冻结 epoch）在
+    独立模块 panel_logic.js，行为防护移交 node 单测（tests/simulator/panel_js/，
+    `node --test "tests/simulator/panel_js/*.test.mjs"`）；本测试只断言模块存在且被
+    app.js 消费，不断言纯逻辑内部文本（那会复刻脆性）。
+    """
+    world, client = rig
+    response = client.get("/api/panel/view")
+    assert response.status_code == 200
+    # issue #457：会话态场景锁由 app 层附加到视图载荷（不放 world 层 panel_view），
+    # 其余载荷与 SimWorld.panel_view() 逐字一致
+    assert response.json()["scene_locked"] is False
+    view = dict(response.json())
+    view.pop("scene_locked")
+    assert view == world.panel_view()
+
+    source = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    # 数据源 = sim 内部视图端点（轮询），渲染消费视图载荷（geometry 取自首帧视图）
+    assert '"/api/panel/view"' in source
+    assert "buildScene(initial.geometry)" in source
+    # 方块/托盘用基系 3D 位姿（pose3d 含真实 z 与翻倒四元数，three.js 直接可用）
+    assert "block.pose3d" in source
+    assert "view.tray.pose3d" in source
+    # 工具头绘制方向约定保留（issue #456 回归防护，ADR 0018）：吸盘几何由视图
+    # suction 段（安装点 + 轴向量 × 长度）驱动，相机盒按视图 camera 偏移摆放
+    assert "局部 +Z = 基系下方" in source
+    assert "view.toolhead.suction" in source
+    assert "addScaledVector(axis, suction.rest_length" in source
+    assert "cameraBox.position.set(cam.dx, cam.dy, cam.dz)" in source
+    # 纯逻辑分层（issue #487）：纯逻辑模块存在且被 app.js 相对路径 import 消费
+    assert (STATIC_DIR / "panel_logic.js").is_file()
+    assert 'from "./panel_logic.js"' in source
+    # 平行世界模型已删除：无坐标换算函数/几何常量表/z 启发式/手写四元数转欧拉
+    assert "tableToBase" not in source
+    assert "baseToTable" not in source
+    assert "TRAY_BOARD_HALF_X" not in source
+    assert "tip_base" not in source
+    assert "quaternionToRpyDeg" not in source
