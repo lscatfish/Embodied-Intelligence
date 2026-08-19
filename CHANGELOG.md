@@ -13,6 +13,27 @@
 ### Fixed
 *（待下次发布整理）*
 
+## [0.8.1] - 2026-08-19
+
+### Added
+- 仿真相机安装参数补第六自由度 rz——绕法兰安装轴的物理安装转角（issue #533，PR #544）：外参解算启用 RPY 第三角，simulator.yaml/配置/面板滑块/快照与 rx/ry 全链同构；吸盘为回转体不加 rz（ADR 0018 修订裁决）。
+- 仿真相机支持镜头畸变参数（issue #504，PR #534）。
+- 布局持久化：多份任意命名布局存档，启动自动恢复 last 布局（issue #507，PR #510）。
+- 仿真器面板体验批次（issue #503，PR #505）：相机钉顶、方块按面着色、吸盘按钮与工作音、隐形围栏、点选扶正/yaw 步进、拖拽钳制镜像。
+- robot_protocol.pose 新增四元数→旋转矩阵原语（issue #526，PR #529，随 sim→building 同步 PR #532 入 building）。
+
+### Changed
+- 吸盘改泵开关模型：GRIP=开泵/RELEASE=关泵，持续判定自动吸附（issue #508，PR #509）。
+- simulator 结构重构批次（issue #526/#527/#530，PR #529/#531/#542）：断开 world↔renderer 循环依赖与 world→camera 数学错位、CARD_* 常量下沉 entities；顶层 16 文件按领域下沉 config/world/render/motion/net/store 六子包；删除全部门面 re-export。
+- 测试目录三块重组：tests_simulator 并入 tests/，按 src 三大顶层包分块（issue #528，PR #536）；CI 重构为 Agent Python/前端、仿真 Python/前端四 job。
+- CI 移除 sim 分支的持续集成触发器（PR #545）。
+- 清理 hardware_refs 过时颜色检测结果与脚本（PR #501）。
+- 工程技能与文档：delegated-implement 技能简化（PR #511/#539）、git worktree 统一到 .agents/worktree（PR #540/#541）、release-version Closes 策略明确（PR #502）、README/AGENTS.md 更新（PR #512/#513）。
+
+### Fixed
+- 逐像素深度缓冲遮挡判定，修复法兰偏转下渲染丢面问题（issue #494，PR #498）。
+- 近裁剪面逐角裁剪替代整面剔除，修复大角度下工作台渲染丢失（issue #499，PR #500）。
+
 ## [0.8.0] - 2026-08-18
 
 ### Added
