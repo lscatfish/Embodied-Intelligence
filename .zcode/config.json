@@ -8,6 +8,8 @@
             {
               "type": "process",
               "command": "powershell",
+              "enabled": true,
+              "statusMessage": "注入 AGENTS.local.md 本地配置",
               "args": [
                 "-NoProfile",
                 "-ExecutionPolicy",
@@ -15,8 +17,7 @@
                 "-File",
                 "${ZCODE_PROJECT_DIR}/.zcode/hooks/inject-agents-local.ps1"
               ],
-              "timeoutMs": 10000,
-              "statusMessage": "注入 AGENTS.local.md 本地配置"
+              "timeoutMs": 10000
             }
           ]
         }
