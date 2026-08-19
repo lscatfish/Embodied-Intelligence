@@ -19,6 +19,7 @@ from dataclasses import replace
 
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
 from embodied_agent.calibration.compensation import ToolPushCorrection
+from embodied_agent.calibration.compensation_estimator import IngestionReceipt
 from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
 
 
@@ -59,9 +60,15 @@ class CompensationExperience:
 
         def prepare(state: ExperienceState) -> ExperienceState:
             nonlocal accepted
-            estimator = state.estimator.observed(yaw_sample_deg) if yaw_sample_deg is not None else state.estimator
-            tool_push_estimator, push_accepted = state.tool_push_estimator.observed(tool_push_increment)
-            accepted = push_accepted
+            # 两通道统一入账回执（ADR 0021）：yaw 通道无闸门恒 accepted，
+            # 工具推压通道裁决经 GatedIngestionPolicy（拒收/范式迁移语义已内聚进策略）。
+            estimator, _yaw_receipt = (
+                state.estimator.observed(yaw_sample_deg)
+                if yaw_sample_deg is not None
+                else (state.estimator, IngestionReceipt(accepted=True))
+            )
+            tool_push_estimator, push_receipt = state.tool_push_estimator.observed(tool_push_increment)
+            accepted = push_receipt.accepted
             checkpoint = state.for_session_checkpoint(fingerprints)
             if not accepted:
                 # 修正量不变（拒收路径不动 correction），但待定链必须入账

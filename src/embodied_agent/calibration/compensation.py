@@ -15,8 +15,8 @@ yaw 误差口径（issue #268）：块-框相对角（复检块角 − 同托盘
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, ClassVar
 
 import numpy as np
 
@@ -125,30 +125,66 @@ class ToolPushCorrection:
 
 
 @dataclass(frozen=True)
-class ToolPushEstimator:
-    """单一工具推压向量的积分估计器；所有托盘与世界位置共享。
+class EmaIntegrator:
+    """首样本全量 + alpha 缩放的积分算法（ADR 0021 决策 ①）。
 
-    自适应幅值门（issue #547 闸③）：noise_ema_m 是已入账增量模长的运行尺度；
-    outlier_streak/outlier_sum_* 是软门拒收的待定链（范式迁移判据），仅在内存与
-    落盘快照中作计数证据，不参与修正量计算直到迁移触发。
+    对工具推压向量走 ``plus_scaled``（按比例缩放增量），对 yaw 标量走加法后
+    ``wrap_yaw_deviation_deg`` 折叠回 [-45°, 45°)——两个估计器共用同一积分语义。
     """
 
     alpha: float = 0.5
+
+    def __post_init__(self) -> None:
+        if not 0.0 < self.alpha <= 1.0:
+            raise ValueError("积分学习率必须在 (0, 1] 内")
+
+    def scale_for(self, sample_count: int) -> float:
+        """首样本全量建立基准（scale=1），后续按 alpha 缩放。"""
+        return 1.0 if sample_count == 0 else self.alpha
+
+    def integrate_tool_push(
+        self, current: ToolPushCorrection, increment: ToolPushCorrection, scale: float
+    ) -> ToolPushCorrection:
+        """把缩放后的增量积分进工具推压向量。"""
+        return current.plus_scaled(increment, scale)
+
+    def integrate_yaw(self, current_deg: float, sample_yaw_deg: float, scale: float) -> float:
+        """把缩放后的 yaw 增量积分进共享 yaw，并折叠回 [-45°, 45°)。"""
+        return wrap_yaw_deviation_deg(current_deg + scale * sample_yaw_deg)
+
+
+@dataclass(frozen=True)
+class IngestionVerdict:
+    """入账策略的裁决结果（策略内部 → 估计器）：接不接、以多强接、消耗多少样本。
+
+    - ``scale``：本次观测的入账比例（首样本全量 1.0，后续 alpha）；
+    - ``sample_delta``：计入样本数的条数（普通接受 1、范式迁移 streak、拒收 0）——
+      范式迁移的一次裁决消化多条待定链样本（ADR 0020 闸③ 语义；行为零变化所需）。
+    """
+
+    accepted: bool
+    scale: float
+    reason: str | None = None
+    sample_delta: int = 0
+
+
+@dataclass(frozen=True)
+class GatedIngestionPolicy:
+    """工具推压自适应幅值门入账策略（issue #547 闸③，ADR 0020；ADR 0021 首个策略实例）。
+
+    持有闸门状态（拒收半径 / 噪声 EMA / 待定链），裁决一次观测是否入账、以多强入账；
+    积分算法（EmaIntegrator）不在这里，由估计器经 integrator 施加。
+    """
+
     reject_radius_m: float = 0.02
-    correction: ToolPushCorrection = field(default_factory=ToolPushCorrection)
-    sample_count: int = 0
     noise_ema_m: float | None = None
     outlier_streak: int = 0
     outlier_sum_forward_m: float = 0.0
     outlier_sum_left_m: float = 0.0
 
     def __post_init__(self) -> None:
-        if not 0.0 < self.alpha <= 1.0:
-            raise ValueError("工具推压学习率必须在 (0, 1] 内")
         if not math.isfinite(self.reject_radius_m) or self.reject_radius_m <= 0.0:
             raise ValueError("工具推压拒收半径必须是正有限数")
-        if self.sample_count < 0:
-            raise ValueError("工具推压样本数不能为负数")
         if self.noise_ema_m is not None and not math.isfinite(self.noise_ema_m):
             raise ValueError("噪声尺度必须是有限数或 None")
         if self.outlier_streak < 0:
@@ -160,44 +196,31 @@ class ToolPushEstimator:
             return GATE_FLOOR_M
         return max(GATE_FLOOR_M, GATE_K * self.noise_ema_m)
 
-    def _clear_streak(self) -> ToolPushEstimator:
-        if self.outlier_streak == 0:
-            return self
-        return ToolPushEstimator(
-            alpha=self.alpha,
-            reject_radius_m=self.reject_radius_m,
-            correction=self.correction,
-            sample_count=self.sample_count,
-            noise_ema_m=self.noise_ema_m,
-        )
-
-    def observed(self, increment: ToolPushCorrection) -> tuple[ToolPushEstimator, bool]:
-        """誊写式追加一次残差修正；首样本全量建立基准，后续按 alpha 积分。
-
-        入账前先过自适应幅值门（issue #547）：超硬拒收半径 = 事故残差，拒收并作废
-        待定链；超软门 = 孤立尖峰拒收，连续同向超门累计满 REGIME_SHIFT_STREAK 条判
-        范式迁移（真实误差台阶），均值全量追加——污染进不来、真台阶学得动。
+    def adjudicate(
+        self,
+        increment: ToolPushCorrection,
+        *,
+        sample_count: int,
+        alpha: float,
+    ) -> tuple[GatedIngestionPolicy, IngestionVerdict]:
+        """逐行平移自旧 ToolPushEstimator.observed 的判定逻辑（issue #547 闸③）：
+        超硬拒收半径 = 事故残差，拒收并作废待定链；软门 = max(地板 3mm, 3×噪声 EMA)；
+        超软门孤立增量拒收，连续同向（与链均值夹角 ≤45°）累计满 REGIME_SHIFT_STREAK 条
+        判范式迁移（真实误差台阶）、均值全量追加入账；方向反转或硬拒收即清零待定链；
+        噪声 EMA 随入账样本更新。
         """
         magnitude = increment.magnitude_m()
         if magnitude > self.reject_radius_m:
-            return self._clear_streak(), False
+            # 硬拒收：待定链已为空则保持实例恒等（无状态变化的拒收，纯函数语义）
+            if self.outlier_streak == 0:
+                return self, IngestionVerdict(accepted=False, scale=0.0, reason=REASON_HARD_REJECT, sample_delta=0)
+            cleared = GatedIngestionPolicy(reject_radius_m=self.reject_radius_m, noise_ema_m=self.noise_ema_m)
+            return cleared, IngestionVerdict(accepted=False, scale=0.0, reason=REASON_HARD_REJECT, sample_delta=0)
         if magnitude <= self._gate_threshold_m():
-            scale = 1.0 if self.sample_count == 0 else self.alpha
-            noise = (
-                magnitude
-                if self.noise_ema_m is None
-                else self.noise_ema_m + self.alpha * (magnitude - self.noise_ema_m)
-            )
-            return (
-                ToolPushEstimator(
-                    alpha=self.alpha,
-                    reject_radius_m=self.reject_radius_m,
-                    correction=self.correction.plus_scaled(increment, scale),
-                    sample_count=self.sample_count + 1,
-                    noise_ema_m=noise,
-                ),
-                True,
-            )
+            scale = 1.0 if sample_count == 0 else alpha
+            noise = magnitude if self.noise_ema_m is None else self.noise_ema_m + alpha * (magnitude - self.noise_ema_m)
+            accepted_policy = GatedIngestionPolicy(reject_radius_m=self.reject_radius_m, noise_ema_m=noise)
+            return accepted_policy, IngestionVerdict(accepted=True, scale=scale, reason=None, sample_delta=1)
         # 软门拒收：方向一致才累计待定链（与链均值的夹角 ≤45°）
         consistent = False
         if self.outlier_streak > 0:
@@ -209,89 +232,207 @@ class ToolPushEstimator:
         sum_left = self.outlier_sum_left_m + increment.left_m if consistent else increment.left_m
         if streak >= REGIME_SHIFT_STREAK:
             mean = ToolPushCorrection(forward_m=sum_forward / streak, left_m=sum_left / streak)
-            return (
-                ToolPushEstimator(
-                    alpha=self.alpha,
-                    reject_radius_m=self.reject_radius_m,
-                    correction=self.correction.plus_scaled(mean, 1.0),
-                    sample_count=self.sample_count + streak,
-                    noise_ema_m=mean.magnitude_m() if self.noise_ema_m is None else self.noise_ema_m,
-                ),
-                True,
+            regime_policy = GatedIngestionPolicy(
+                reject_radius_m=self.reject_radius_m,
+                noise_ema_m=mean.magnitude_m() if self.noise_ema_m is None else self.noise_ema_m,
             )
+            return regime_policy, IngestionVerdict(accepted=True, scale=1.0, reason=None, sample_delta=streak)
+        pending_policy = GatedIngestionPolicy(
+            reject_radius_m=self.reject_radius_m,
+            noise_ema_m=self.noise_ema_m,
+            outlier_streak=streak,
+            outlier_sum_forward_m=sum_forward,
+            outlier_sum_left_m=sum_left,
+        )
+        return pending_policy, IngestionVerdict(accepted=False, scale=0.0, reason=REASON_GATE_SOFT, sample_delta=0)
+
+
+@dataclass(frozen=True)
+class PassthroughPolicy:
+    """恒 accepted 的入账策略（yaw 通道用，ADR 0021）：无幅值门，首样本全量、后续 alpha 积分。"""
+
+    def adjudicate(self, *, sample_count: int, alpha: float) -> tuple[PassthroughPolicy, IngestionVerdict]:
+        return self, IngestionVerdict(accepted=True, scale=1.0 if sample_count == 0 else alpha, sample_delta=1)
+
+
+@dataclass(frozen=True, init=False)
+class ToolPushEstimator:
+    """单一工具推压向量的积分估计器；所有托盘与世界位置共享。
+
+    组合式估计器（ADR 0021）：修正量 correction + 样本数 sample_count + 入账策略
+    policy（GatedIngestionPolicy，自适应幅值门，issue #547 闸③）+ 积分算法 integrator
+    （EmaIntegrator，首样本全量 + alpha 缩放）。序列化保持扁平（v7 同形）：
+    alpha/reject_radius_m/correction/sample_count/noise_ema_m/outlier_* 由组合字段展开。
+    """
+
+    algorithm_name: ClassVar[str] = "ema_gated"
+
+    correction: ToolPushCorrection
+    sample_count: int
+    policy: GatedIngestionPolicy
+    integrator: EmaIntegrator
+
+    def __init__(
+        self,
+        *,
+        alpha: float = 0.5,
+        reject_radius_m: float = 0.02,
+        correction: ToolPushCorrection | None = None,
+        sample_count: int = 0,
+        policy: GatedIngestionPolicy | None = None,
+        integrator: EmaIntegrator | None = None,
+    ) -> None:
+        """组合式构造；alpha/reject_radius_m 便捷参数分别路由到 integrator/policy
+        （保留既有调用面，如 placement_migration 迁移装配），直接传 policy/integrator 可完全定制。"""
+        correction = correction if correction is not None else ToolPushCorrection()
+        policy = policy if policy is not None else GatedIngestionPolicy(reject_radius_m=reject_radius_m)
+        integrator = integrator if integrator is not None else EmaIntegrator(alpha=alpha)
+        object.__setattr__(self, "correction", correction)
+        object.__setattr__(self, "sample_count", sample_count)
+        object.__setattr__(self, "policy", policy)
+        object.__setattr__(self, "integrator", integrator)
+        if sample_count < 0:
+            raise ValueError("工具推压样本数不能为负数")
+
+    @property
+    def alpha(self) -> float:
+        return self.integrator.alpha
+
+    @property
+    def reject_radius_m(self) -> float:
+        return self.policy.reject_radius_m
+
+    @property
+    def noise_ema_m(self) -> float | None:
+        return self.policy.noise_ema_m
+
+    @property
+    def outlier_streak(self) -> int:
+        return self.policy.outlier_streak
+
+    @property
+    def outlier_sum_forward_m(self) -> float:
+        return self.policy.outlier_sum_forward_m
+
+    @property
+    def outlier_sum_left_m(self) -> float:
+        return self.policy.outlier_sum_left_m
+
+    def observed(self, increment: ToolPushCorrection) -> tuple[ToolPushEstimator, IngestionReceipt]:
+        """誊写式追加一次残差修正，返回（新实例，入账回执）。
+
+        入账裁决交给策略（GatedIngestionPolicy.adjudicate，issue #547 闸③ 逻辑原样）：
+        超硬拒收半径 = 事故残差，拒收并作废待定链；超软门 = 孤立尖峰拒收，连续同向超门
+        累计满 REGIME_SHIFT_STREAK 条判范式迁移（真实误差台阶），均值全量追加入账——
+        污染进不来、真台阶学得动。accepted 且 scale>0 才积分；无状态变化的拒收
+        （硬拒收且待定链为空）保持实例恒等。
+        """
+        new_policy, verdict = self.policy.adjudicate(
+            increment, sample_count=self.sample_count, alpha=self.integrator.alpha
+        )
+        if not verdict.accepted and new_policy is self.policy:
+            return self, IngestionReceipt(accepted=False, reason=verdict.reason)
+        correction = self.correction
+        if verdict.accepted and verdict.scale > 0.0:
+            correction = self.integrator.integrate_tool_push(self.correction, increment, verdict.scale)
         return (
             ToolPushEstimator(
-                alpha=self.alpha,
-                reject_radius_m=self.reject_radius_m,
-                correction=self.correction,
-                sample_count=self.sample_count,
-                noise_ema_m=self.noise_ema_m,
-                outlier_streak=streak,
-                outlier_sum_forward_m=sum_forward,
-                outlier_sum_left_m=sum_left,
+                correction=correction,
+                sample_count=self.sample_count + verdict.sample_delta,
+                policy=new_policy,
+                integrator=self.integrator,
             ),
-            False,
+            IngestionReceipt(accepted=verdict.accepted, reason=verdict.reason),
         )
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "alpha": self.alpha,
-            "reject_radius_m": self.reject_radius_m,
+            "alpha": self.integrator.alpha,
+            "reject_radius_m": self.policy.reject_radius_m,
             "correction": self.correction.to_dict(),
             "sample_count": self.sample_count,
-            "noise_ema_m": self.noise_ema_m,
-            "outlier_streak": self.outlier_streak,
-            "outlier_sum_forward_m": self.outlier_sum_forward_m,
-            "outlier_sum_left_m": self.outlier_sum_left_m,
+            "noise_ema_m": self.policy.noise_ema_m,
+            "outlier_streak": self.policy.outlier_streak,
+            "outlier_sum_forward_m": self.policy.outlier_sum_forward_m,
+            "outlier_sum_left_m": self.policy.outlier_sum_left_m,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ToolPushEstimator:
         noise = data.get("noise_ema_m")
         return cls(
-            alpha=float(data.get("alpha", 0.5)),
-            reject_radius_m=float(data.get("reject_radius_m", 0.02)),
             correction=ToolPushCorrection.from_dict(data.get("correction", {"forward_m": 0.0, "left_m": 0.0})),
             sample_count=int(data.get("sample_count", 0)),
-            noise_ema_m=None if noise is None else float(noise),
-            outlier_streak=int(data.get("outlier_streak", 0)),
-            outlier_sum_forward_m=float(data.get("outlier_sum_forward_m", 0.0)),
-            outlier_sum_left_m=float(data.get("outlier_sum_left_m", 0.0)),
+            policy=GatedIngestionPolicy(
+                reject_radius_m=float(data.get("reject_radius_m", 0.02)),
+                noise_ema_m=None if noise is None else float(noise),
+                outlier_streak=int(data.get("outlier_streak", 0)),
+                outlier_sum_forward_m=float(data.get("outlier_sum_forward_m", 0.0)),
+                outlier_sum_left_m=float(data.get("outlier_sum_left_m", 0.0)),
+            ),
+            integrator=EmaIntegrator(alpha=float(data.get("alpha", 0.5))),
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class SharedYawEstimator:
     """单层共享 yaw 积分估计器（issue #331，ADR 0013）：跨托盘共享的块-框相对角残差。
 
     yaw 残差定义已减当次现测槽框角，槽固有角偏进不了残差；槽间固有偏差实测低于
     噪声地板（issue #142），逐槽学习等于拟合噪声，故全系统只保留这一个共享估计量。
     更新语义与旧双层一致：首样本全量建立基准，后续按 alpha 积分（alpha 同为遗忘率）。
+    组合式估计器（ADR 0021）：yaw_deg + sample_count + policy（PassthroughPolicy，
+    恒 accepted）+ integrator（EmaIntegrator）；序列化保持扁平（v7 同形）。
     """
 
-    alpha: float = 0.5
-    yaw_deg: float = 0.0
-    sample_count: int = 0
+    algorithm_name: ClassVar[str] = "ema_plain"
 
-    def __post_init__(self) -> None:
-        if not 0.0 < self.alpha <= 1.0:
-            raise ValueError("共享 yaw 学习率必须在 (0, 1] 内")
-        if not math.isfinite(self.yaw_deg):
+    yaw_deg: float
+    sample_count: int
+    policy: PassthroughPolicy
+    integrator: EmaIntegrator
+
+    def __init__(
+        self,
+        *,
+        alpha: float = 0.5,
+        yaw_deg: float = 0.0,
+        sample_count: int = 0,
+        policy: PassthroughPolicy | None = None,
+        integrator: EmaIntegrator | None = None,
+    ) -> None:
+        """组合式构造；alpha 便捷参数路由到 integrator（保留既有调用面）。"""
+        policy = policy if policy is not None else PassthroughPolicy()
+        integrator = integrator if integrator is not None else EmaIntegrator(alpha=alpha)
+        object.__setattr__(self, "yaw_deg", yaw_deg)
+        object.__setattr__(self, "sample_count", sample_count)
+        object.__setattr__(self, "policy", policy)
+        object.__setattr__(self, "integrator", integrator)
+        if not math.isfinite(yaw_deg):
             raise ValueError("共享 yaw 必须是有限数")
-        if self.sample_count < 0:
+        if sample_count < 0:
             raise ValueError("共享 yaw 样本数不能为负数")
 
-    def observed(self, sample_yaw_deg: float) -> SharedYawEstimator:
-        """追加一次 yaw 残差修正增量（喂「残差负值」）；首样本全量，后续按 alpha 积分。"""
-        scale = 1.0 if self.sample_count == 0 else self.alpha
-        return SharedYawEstimator(
-            alpha=self.alpha,
-            yaw_deg=wrap_yaw_deviation_deg(self.yaw_deg + scale * sample_yaw_deg),
-            sample_count=self.sample_count + 1,
+    @property
+    def alpha(self) -> float:
+        return self.integrator.alpha
+
+    def observed(self, sample_yaw_deg: float) -> tuple[SharedYawEstimator, IngestionReceipt]:
+        """追加一次 yaw 残差修正增量（喂「残差负值」）；首样本全量，后续按 alpha 积分。
+        无闸门通道：回执恒 accepted=True。"""
+        _policy, verdict = self.policy.adjudicate(sample_count=self.sample_count, alpha=self.integrator.alpha)
+        return (
+            SharedYawEstimator(
+                yaw_deg=self.integrator.integrate_yaw(self.yaw_deg, sample_yaw_deg, verdict.scale),
+                sample_count=self.sample_count + verdict.sample_delta,
+                policy=self.policy,
+                integrator=self.integrator,
+            ),
+            IngestionReceipt(accepted=True),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {"alpha": self.alpha, "yaw_deg": self.yaw_deg, "sample_count": self.sample_count}
+        return {"alpha": self.integrator.alpha, "yaw_deg": self.yaw_deg, "sample_count": self.sample_count}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SharedYawEstimator:
@@ -425,11 +566,25 @@ def grip_angle_regression(samples: list[dict[str, Any]]) -> dict[str, Any] | Non
     }
 
 
+# 底部导入（依赖方向：compensation.py → compensation_estimator.py 的入账回执与拒收原因词表）。
+# 放在所有类定义之后：compensation_estimator.py 底部也会 import 本文件的两个估计器类做登记，
+# 只要本文件的类已定义完成，双向底部导入在任一模块先被导入时都安全。
+from embodied_agent.calibration.compensation_estimator import (  # noqa: E402, I001
+    REASON_GATE_SOFT,
+    REASON_HARD_REJECT,
+    IngestionReceipt,
+)
+
+
 __all__ = [
     "REGRESSION_MIN_SAMPLES",
     "REGRESSION_MIN_SPAN_DEG",
     "REGRESSION_SIGNIFICANCE_MM",
     "CompensationDeviation",
+    "EmaIntegrator",
+    "GatedIngestionPolicy",
+    "IngestionVerdict",
+    "PassthroughPolicy",
     "PlaceHeadingFrame",
     "SharedYawEstimator",
     "ToolPushCorrection",
