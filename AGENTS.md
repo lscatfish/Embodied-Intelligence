@@ -21,9 +21,6 @@
 # 安装依赖（唯一方式）
 uv sync --extra speech --extra dev --extra vision
 
-# 运行测试（只有修改代码才运行测试）
-uv run pytest tests/ -v
-
 # Lint
 uv run ruff check src/ tests/
 
@@ -32,6 +29,9 @@ uv run ruff format src/ tests/
 
 # 运行 CLI
 uv run embodied-agent --help
+
+# 运行测试（只有修改代码才运行测试）
+uv run pytest tests/ -v
 
 # 工具命令（如 vision_error 视觉误差测量/重算）见各工具 README，地图见 tools/AGENTS.md
 ```
