@@ -15,8 +15,9 @@ import {
   createDragSession,
   dragMove,
   dragPreviewCenter,
-  submitLocal,
   shouldApplyPoll,
+  submitLocal,
+  trayRiderOffsets,
 } from "../../../src/simulator/web/static/panel_logic.js";
 
 // 浮点容差断言（JS 浮点加法/偏移存在 1e-16 量级误差，语义断言用容差）
@@ -147,4 +148,120 @@ test("shouldApplyPoll：解冻后 epoch 不一致的在途轮询作废（防旧�
 
 test("shouldApplyPoll：解冻后 epoch 一致才应用（正常轮询）", () => {
   assert.equal(shouldApplyPoll({ epoch: 2, currentEpoch: 2, frozen: false }), true);
+});
+
+// ---------- 托盘拖拽"骑板方块"随动预览（issue #549） ----------
+
+// 构造面板视图 mock：托盘局部位姿（工作台局部系）+ 工作台/托盘 yaw 已知，托盘 pose3d
+// 由局部位姿经 yaw 平面刚体变换换算到基系（与 SimWorld.table_to_base 同型）。几何尺寸
+// 与实体常量一致（Plate 297×210×6mm → 半宽 0.1485/半高 0.105/厚 0.006，方块 30mm）。
+function mockTrayView(trayLocal, { wbYaw = 0, trayYaw = 0, wb = { x: 0, y: 0 } } = {}) {
+  const c = Math.cos(wbYaw);
+  const s = Math.sin(wbYaw);
+  const yawBase = trayYaw + wbYaw; // table_yaw_to_base：基系朝向 = 局部 yaw + 工作台 yaw
+  return {
+    workbench: { x: wb.x, y: wb.y, yaw: wbYaw, locked: true },
+    tray: {
+      x: trayLocal.x,
+      y: trayLocal.y,
+      yaw: trayYaw,
+      pose3d: {
+        x: wb.x + c * trayLocal.x - s * trayLocal.y,
+        y: wb.y + s * trayLocal.x + c * trayLocal.y,
+        z: 0.003,
+        qw: Math.cos(yawBase / 2),
+        qx: 0,
+        qy: 0,
+        qz: Math.sin(yawBase / 2),
+      },
+    },
+    blocks: [],
+    geometry: {
+      block_edge: 0.03,
+      plate_half_x: 0.1485,
+      plate_half_y: 0.105,
+      plate_thickness: 0.006,
+    },
+  };
+}
+
+test("骑板判定：板上直立方块算骑板，偏移 = 中心相对托盘中心的基系偏移", () => {
+  const view = mockTrayView({ x: 0.2, y: 0.1 });
+  view.blocks = [
+    // 板上直立方块：中心 z = 板厚 0.006 + 半边长 0.015 = 0.021（③ 满足），
+    // 托盘局部 (0.05, 0.03)（② 满足），state on_table（① 满足）
+    { color: "red", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.021 } },
+  ];
+  const riders = trayRiderOffsets(view);
+  assert.deepEqual(Object.keys(riders), ["red"]);
+  assertApprox(riders.red.dx, 0.05);
+  assertApprox(riders.red.dy, 0.03);
+});
+
+test("骑板判定：板面躺倒方块（中心 z 与直立同高）同样算骑板", () => {
+  const view = mockTrayView({ x: 0.2, y: 0.1 });
+  view.blocks = [
+    // 躺倒立方体中心高与直立相同（各向同边长），中心 z 仍 = 0.021 即贴板面；
+    // 托盘局部 (-0.06, 0.04)（② 满足）
+    { color: "blue", state: "on_table", pose3d: { x: 0.14, y: 0.14, z: 0.021 } },
+  ];
+  const riders = trayRiderOffsets(view);
+  assert.deepEqual(Object.keys(riders), ["blue"]);
+  assertApprox(riders.blue.dx, -0.06);
+  assertApprox(riders.blue.dy, 0.04);
+});
+
+test("骑板判定：台面上方块（中心 z 贴台面非贴板面）不算骑板", () => {
+  const view = mockTrayView({ x: 0.2, y: 0.1 });
+  view.blocks = [
+    // XY 在板矩形内，但中心 z = 0.015 = 半边长（贴台面，比板面低板厚 0.006），③ 不满足
+    { color: "red", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.015 } },
+  ];
+  assert.deepEqual(trayRiderOffsets(view), {});
+});
+
+test("骑板判定：gripped 方块不算骑板（即使位置与高度都满足）", () => {
+  const view = mockTrayView({ x: 0.2, y: 0.1 });
+  view.blocks = [
+    // 位置/高度满足 ②③，但 state = gripped（① 不满足：被吸着不应跟拖）
+    { color: "red", state: "gripped", pose3d: { x: 0.25, y: 0.13, z: 0.021 } },
+  ];
+  assert.deepEqual(trayRiderOffsets(view), {});
+});
+
+test("骑板判定：中心在板矩形外的方块不算骑板（|tx| 超半宽）", () => {
+  const view = mockTrayView({ x: 0.2, y: 0.1 });
+  view.blocks = [
+    // 托盘局部 (0.16, 0)：0.16 > plate_half_x 0.1485，② 不满足
+    { color: "green", state: "on_table", pose3d: { x: 0.36, y: 0.1, z: 0.021 } },
+  ];
+  assert.deepEqual(trayRiderOffsets(view), {});
+});
+
+test("骑板判定：托盘带 yaw 时偏移 = 托盘局部差经 yaw 旋转换算到基系", () => {
+  const wbYaw = 0.3;
+  const trayYaw = 0.4;
+  const view = mockTrayView({ x: 0.2, y: 0.1 }, { wbYaw, trayYaw });
+  const yawBase = wbYaw + trayYaw; // 托盘基系朝向（四元数提取应得此值）
+  const c = Math.cos(yawBase);
+  const s = Math.sin(yawBase);
+  // 骑板方块放托盘局部 (0.05, 0.03)：基系位置 = 托盘基系 + R(yawBase)·(0.05, 0.03)
+  const lx = 0.05;
+  const ly = 0.03;
+  view.blocks = [
+    {
+      color: "purple",
+      state: "on_table",
+      pose3d: {
+        x: view.tray.pose3d.x + c * lx - s * ly,
+        y: view.tray.pose3d.y + s * lx + c * ly,
+        z: 0.021,
+      },
+    },
+  ];
+  const riders = trayRiderOffsets(view);
+  assert.deepEqual(Object.keys(riders), ["purple"]);
+  // 期望偏移 = R(yawBase)·(lx, ly)（由托盘局部差经 yaw 旋转得到基系偏移）
+  assertApprox(riders.purple.dx, c * lx - s * ly, 1e-9);
+  assertApprox(riders.purple.dy, s * lx + c * ly, 1e-9);
 });
