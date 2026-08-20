@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -11,6 +12,11 @@ from embodied_agent.gui.api.motion import create_motion_router
 from embodied_agent.motion.configuration import MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.client import MotionProfileParameters, RobotCommandError
+
+# payloads.py 同目录导入（issue #595，同 tools 测试纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from payloads import motion_configuration  # noqa: E402
 
 _FRONTEND_API = Path(__file__).resolve().parents[3] / "src" / "embodied_agent" / "gui" / "frontend" / "src" / "api.js"
 
@@ -72,7 +78,7 @@ def test_configuration_save_uses_expected_revision_and_full_draft(tmp_path):
 
     saved = client.put(
         "/api/motion/configuration",
-        json={"expected_revision": current["revision"], "assignments": assignments, "confirmations": []},
+        json=motion_configuration(current["revision"], assignments),
     )
 
     assert saved.status_code == 200
@@ -86,7 +92,7 @@ def test_revision_conflict_returns_409_without_overwriting(tmp_path):
 
     response = client.put(
         "/api/motion/configuration",
-        json={"expected_revision": 99, "assignments": current["assignments"], "confirmations": []},
+        json=motion_configuration(99, current["assignments"]),
     )
 
     assert response.status_code == 409
@@ -103,7 +109,7 @@ def test_over_recommended_requires_and_accepts_explicit_confirmation(tmp_path):
 
     rejected = client.put(
         "/api/motion/configuration",
-        json={"expected_revision": 1, "assignments": assignments, "confirmations": []},
+        json=motion_configuration(1, assignments),
     )
 
     assert rejected.status_code == 409
@@ -121,11 +127,11 @@ def test_over_recommended_requires_and_accepts_explicit_confirmation(tmp_path):
 
     saved = client.put(
         "/api/motion/configuration",
-        json={
-            "expected_revision": 1,
-            "assignments": assignments,
-            "confirmations": [{"action_id": action_id, "selected_profile": "FAST", "recommended_max": "SLOW"}],
-        },
+        json=motion_configuration(
+            1,
+            assignments,
+            confirmations=[{"action_id": action_id, "selected_profile": "FAST", "recommended_max": "SLOW"}],
+        ),
     )
     assert saved.status_code == 200
     snapshot = repository.load()
@@ -140,7 +146,7 @@ def test_incomplete_draft_is_rejected_without_partial_save(tmp_path):
 
     response = client.put(
         "/api/motion/configuration",
-        json={"expected_revision": 1, "assignments": assignments, "confirmations": []},
+        json=motion_configuration(1, assignments),
     )
 
     assert response.status_code == 400
