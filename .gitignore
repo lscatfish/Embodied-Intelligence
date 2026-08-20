@@ -306,3 +306,5 @@ AGENTS.local.md
 src/simulator/web/static/vendor/
 .dsh/
 .agents/worktree
+.agents/tmp
+.agents/temp
