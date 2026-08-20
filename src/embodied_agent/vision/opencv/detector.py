@@ -51,11 +51,10 @@ class ColorDetector:
     def detect(self, image: np.ndarray, color: str, profile: dict | None = None) -> list[dict]:
         """检测指定颜色的目标。
 
-        profile: 颜色标定档案，两种形态：
-            - {"matchers": [{"ranges", "area": (下限,上限)}, ...]}（ColorProfileStore 编译产物）：
-              逐匹配器建掩码，检出必须命中该匹配器的范围与自己的面积窗口；
-            - {"ranges", "area": (下限,上限)}：旧形态，视为单个匹配器。
-            None 时用默认阈值与默认面积规则。
+        profile: 颜色标定档案（ColorProfileStore 编译产物），形态为
+            {"matchers": [{"ranges", "area": (下限,上限)}, ...]}：
+            逐匹配器建掩码，检出必须命中该匹配器的范围与自己的面积窗口。
+            缺 matchers 键或类型不符时抛 ValueError。None 时用默认阈值与默认面积规则。
         所有模式最终都必须通过实心正方形约束。
         默认阈值路径（profile=None）先做低饱和自适应增强（gamma 洗白场景，issue #141）；
         档案路径始终用原图——档案的 S 值域与采样时一致，不可增强。
@@ -129,7 +128,9 @@ class ColorDetector:
             detections = self._detect_with(hsv, image_shape, ranges, area_window=None, close_kernel=close_kernel)
             return [det for det in detections if self.is_square_block(det)]
 
-        matchers = profile.get("matchers") or [profile]  # 旧形态 {"ranges","area"} → 单匹配器
+        matchers = profile.get("matchers")
+        if not isinstance(matchers, list):
+            raise ValueError(f'颜色档案必须为 {{"matchers": [{{"ranges", "area"}}, ...]}} 形态，收到: {profile!r}')
         strict = self._detect_matchers(hsv, image_shape, matchers)
         shape_valid = [det for det in strict if self.is_square_block(det)]
 
