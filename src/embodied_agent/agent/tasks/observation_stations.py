@@ -58,6 +58,16 @@ def build_stations(main: MappingStation, subs: Iterable[str]) -> list[MappingSta
     return [main] + [MappingStation(name, main.waypoint, main.detects) for name in subs]
 
 
+def sub_station_name(area: Area, n: int) -> str:
+    """子观察点自动命名公式（单一事实来源，issue #618）：{area}_sub_{n}。"""
+    return f"{area}_sub_{n}"
+
+
+def sub_station_note(area: Area, n: int) -> str:
+    """子观察点默认中文名公式：{区中文}补充位{n}（源区/托盘区）。"""
+    return _SUB_NOTES[area].format(n=n)
+
+
 class ObservationStationStore:
     """文件 backed 观测站位仓库（仿 WaypointManager：init 加载，变更即存）。
 
@@ -116,10 +126,10 @@ class ObservationStationStore:
             raise KeyError(f"未知区: {area}")
         occupied = set(self.sub_station_names()) | set(occupied_names)
         n = 1
-        while f"{area}_sub_{n}" in occupied:
+        while sub_station_name(area, n) in occupied:
             n += 1
-        name = f"{area}_sub_{n}"
-        note = _SUB_NOTES[area].format(n=n)
+        name = sub_station_name(area, n)
+        note = sub_station_note(area, n)
         self._data["areas"][area]["sub_stations"].append(name)
         self.save()
         return name, note
@@ -152,4 +162,6 @@ __all__ = [
     "ObservationStationStore",
     "StationProvider",
     "build_stations",
+    "sub_station_name",
+    "sub_station_note",
 ]

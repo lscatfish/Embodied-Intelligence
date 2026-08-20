@@ -11,11 +11,12 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from embodied_agent.agent.tasks.observation_stations import sub_station_name, sub_station_note
 from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.routes import create_router
 from embodied_agent.gui.server import GuiServer
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
+from embodied_agent.robot.waypoint import HOME, SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 # payloads.py 同目录导入（issue #595，同 tools 测试纪律）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -168,7 +169,7 @@ class TestWaypointCRUD:
         data = resp.json()
         # WaypointManager 初始化时写入默认点位
         assert isinstance(data, dict)
-        assert "home" in data
+        assert HOME in data
 
     def test_create_waypoint(self, client, gui):
         resp = client.post("/api/waypoints/create", json=waypoint_create("test_wp", note="测试点"))
@@ -186,12 +187,12 @@ class TestWaypointCRUD:
         assert "to_delete" not in gui.waypoints.list_all()
 
     def test_pin_waypoint(self, client, gui):
-        resp = client.post("/api/waypoints/pin", json=waypoint_pin("home", True))
+        resp = client.post("/api/waypoints/pin", json=waypoint_pin(HOME, True))
         assert resp.status_code == 200
         pin_data = resp.json()
         assert pin_data["ok"] is True
         assert pin_data["pinned"] is True
-        assert gui.waypoints.list_all()["home"]["pinned"] is True
+        assert gui.waypoints.list_all()[HOME]["pinned"] is True
 
     def test_pin_missing_waypoint_returns_404(self, client):
         resp = client.post("/api/waypoints/pin", json=waypoint_pin("ghost", True))
@@ -202,13 +203,13 @@ class TestWaypointCRUD:
         resp = client.get("/api/waypoints")
         assert resp.status_code == 200
         data = resp.json()
-        assert data["home"]["builtin"] is True
+        assert data[HOME]["builtin"] is True
         assert data["user_wp"]["builtin"] is False
 
     def test_delete_builtin_waypoint_returns_400(self, client, gui):
-        resp = client.delete("/api/waypoints/home")
+        resp = client.delete(f"/api/waypoints/{HOME}")
         assert resp.status_code == 400
-        assert "home" in gui.waypoints.list_all()
+        assert HOME in gui.waypoints.list_all()
 
     def test_delete_sub_station_referenced_waypoint_returns_400(self, client, gui):
         """被观测站位配置引用的子点位：禁止经通用 DELETE 删除（子点位引用保护）。"""
@@ -225,11 +226,11 @@ class TestWaypointCRUD:
     def test_clear_builtin_waypoint(self, client, gui):
         from embodied_agent.robot.waypoint import RobotPose
 
-        gui.waypoints.set("home", RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
-        resp = client.post("/api/waypoints/clear", json=waypoint_clear("home"))
+        gui.waypoints.set(HOME, RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
+        resp = client.post("/api/waypoints/clear", json=waypoint_clear(HOME))
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
-        pose = gui.waypoints.get("home")
+        pose = gui.waypoints.get(HOME)
         assert pose is not None
         assert pose.x == 0.0 and pose.y == 0.0 and pose.z == 0.0
 
@@ -264,15 +265,15 @@ class TestObservationStations:
         resp = client.post("/api/observation-stations/sub", json=sub_station("source"))
         assert resp.status_code == 200
         data = resp.json()
-        assert data == {"ok": True, "name": "source_sub_1", "note": "源区补充位1"}
-        assert "source_sub_1" in gui.waypoints.list_all()
-        assert gui.stations.sub_station_names() == ["source_sub_1"]
+        assert data == {"ok": True, "name": sub_station_name("source", 1), "note": sub_station_note("source", 1)}
+        assert sub_station_name("source", 1) in gui.waypoints.list_all()
+        assert gui.stations.sub_station_names() == [sub_station_name("source", 1)]
 
     def test_add_second_sub_station_increments_counter(self, client, gui):
         client.post("/api/observation-stations/sub", json=sub_station("source"))
         resp = client.post("/api/observation-stations/sub", json=sub_station("source"))
         assert resp.status_code == 200
-        assert resp.json()["name"] == "source_sub_2"
+        assert resp.json()["name"] == sub_station_name("source", 2)
 
     def test_add_sub_station_invalid_area_400(self, client):
         resp = client.post("/api/observation-stations/sub", json=sub_station("bogus"))
@@ -280,10 +281,10 @@ class TestObservationStations:
 
     def test_remove_sub_station_removes_config_and_waypoint(self, client, gui):
         client.post("/api/observation-stations/sub", json=sub_station("target"))
-        resp = client.delete("/api/observation-stations/sub/target_sub_1")
+        resp = client.delete(f"/api/observation-stations/sub/{sub_station_name('target', 1)}")
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
-        assert "target_sub_1" not in gui.waypoints.list_all()
+        assert sub_station_name("target", 1) not in gui.waypoints.list_all()
         assert gui.stations.sub_station_names() == []
 
     def test_remove_sub_station_missing_404(self, client):
@@ -293,13 +294,13 @@ class TestObservationStations:
     def test_add_sub_station_skips_user_waypoint_collision(self, client, gui):
         """自动命名并入 waypoints 存量：已有用户自建 source_sub_1 时顺延为 source_sub_2，
         不静默复用其既有 note/坐标（issue #550 评审发现 3）。"""
-        gui.waypoints.create("source_sub_1", "用户自建位")
+        gui.waypoints.create(sub_station_name("source", 1), "用户自建位")
         resp = client.post("/api/observation-stations/sub", json=sub_station("source"))
         assert resp.status_code == 200
-        assert resp.json() == {"ok": True, "name": "source_sub_2", "note": "源区补充位2"}
+        assert resp.json() == {"ok": True, "name": sub_station_name("source", 2), "note": sub_station_note("source", 2)}
         # 用户自建点位未被引用/覆盖，note 保持不变
-        assert gui.waypoints.list_all()["source_sub_1"]["note"] == "用户自建位"
-        assert gui.stations.sub_station_names() == ["source_sub_2"]
+        assert gui.waypoints.list_all()[sub_station_name("source", 1)]["note"] == "用户自建位"
+        assert gui.stations.sub_station_names() == [sub_station_name("source", 2)]
 
     def test_stations_derivation_from_real_store(self, client, gui):
         """真实 ObservationStationStore.stations() 的非空派生（user story 13）：主位在前、
@@ -312,12 +313,12 @@ class TestObservationStations:
 
         assert gui.stations.stations("source") == [
             MappingStation(SOURCE_AREA_OBS, SOURCE_AREA_OBS, "block"),
-            MappingStation("source_sub_1", SOURCE_AREA_OBS, "block"),
-            MappingStation("source_sub_2", SOURCE_AREA_OBS, "block"),
+            MappingStation(sub_station_name("source", 1), SOURCE_AREA_OBS, "block"),
+            MappingStation(sub_station_name("source", 2), SOURCE_AREA_OBS, "block"),
         ]
         assert gui.stations.stations("target") == [
             MappingStation(TARGET_AREA_OBS, TARGET_AREA_OBS, "tray"),
-            MappingStation("target_sub_1", TARGET_AREA_OBS, "tray"),
+            MappingStation(sub_station_name("target", 1), TARGET_AREA_OBS, "tray"),
         ]
 
 

@@ -13,7 +13,7 @@ fake 子点位/位姿只在此处定义一次，装配与断言共用。
 
 from __future__ import annotations
 
-from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS
+from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS, sub_station_name
 from embodied_agent.robot.waypoint import (
     HOME as HOME_KEY,
 )
@@ -40,9 +40,10 @@ HOME: str = HOME_KEY
 WAYPOINT_SOURCE_OBS: str = SOURCE_AREA_OBS
 WAYPOINT_TARGET_OBS: str = TARGET_AREA_OBS
 
-# fake 子点位（与生产自动命名 `{area}_sub_{n}` 同构，#555 口径）：装配缺省与断言共用这一份
-SOURCE_SUBS: tuple[str, ...] = ("source_sub_1", "source_sub_2")
-TARGET_SUBS: tuple[str, ...] = ("target_sub_1", "target_sub_2")
+# fake 子点位（经生产公式 sub_station_name 派生，#618：#555 口径的自动命名唯一事实来源）
+# 装配缺省与断言共用这一份，改公式自动跟随
+SOURCE_SUBS: tuple[str, ...] = tuple(sub_station_name("source", n) for n in (1, 2))
+TARGET_SUBS: tuple[str, ...] = tuple(sub_station_name("target", n) for n in (1, 2))
 
 # 位姿常量（自 step_testkit 迁入，全测试树单一定义；值必须一字不改）
 SOURCE_POSE = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
