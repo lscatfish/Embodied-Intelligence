@@ -39,12 +39,25 @@
 | 文件 | 说明 |
 | --- | --- |
 | `src/embodied_agent/vision/opencv/detector.py` | 删除扁平兼容分支，缺 matchers 键显式抛 ValueError，清理 docstring |
+| `src/embodied_agent/vision/opencv/color_profile.py` | 评审修复：`profile_for` docstring 残留旧扁平形态，改为 matchers 形态描述 |
 | `tests/embodied_agent/vision/test_opencv_detector_profile.py` | 辅助函数改 matchers 形态，新增缺 matchers 键报错用例 |
 | `docs/devlog/2026-08/2026-08-20-flat-color-profile-removal.md` | 本日志 |
+
+## 评审修复（2026-08-20 双轴评审后）
+
+- `color_profile.py` `profile_for` docstring 原写旧扁平形态 `{"ranges", "area"}`，与
+  `merge_samples` 恒产出 matchers 形态矛盾，属同主题「该删没删」残留，改为 matchers 形态描述。
+- `detector.py` docstring 与报错信息中 `{"ranges", "area"}` 的非法 dict 写法（形似 set），
+  改为规范 dict 描述 `{"ranges": [...], "area": (下限,上限)}`。
+- 测试 `test_profile_without_matchers_raises` 补一例「matchers 存在但非 list」的类型不符分支
+  （`{"matchers": {...}}`），断言同样抛 `ValueError`。
+- `_detect_pipeline` 增加一行注释声明「空 matchers 列表属合法（逐匹配器自然无结果），
+  仅缺失键或类型不符显式报错」。
 
 ## 测试结果
 
 - 目标测试 `uv run pytest tests/embodied_agent/vision/test_opencv_detector_profile.py -v`：14 passed。
+- vision 域 `uv run pytest tests/embodied_agent/vision/ -q`：252 passed。
 - 全量 `uv run pytest tests/ -v`：1742 passed, 19 skipped, 0 failed（19 个 skipped 为既有缺数据守卫，
   与本次改动无关）。
 - `uv run ruff check src/ tests/` 与 `uv run ruff format --check src/ tests/`：全部通过。
@@ -52,3 +65,4 @@
 ## 遗留 / 下一步
 
 - 无。扁平形态兼容点已从生产与测试两侧同时清除。
+- 双轴评审（standards/spec）发现的 minor/nit 已全部修复收敛，无 blocker/major。
