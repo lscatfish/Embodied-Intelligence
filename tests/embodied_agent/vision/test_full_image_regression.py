@@ -17,6 +17,8 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from color_testkit import EN_BLUE, EN_GREEN, EN_ORANGE, EN_PURPLE, EN_RED, EN_YELLOW  # noqa: E402
+
 from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import (  # noqa: E402
     ColorProfileStore,
@@ -36,21 +38,21 @@ pytestmark = pytest.mark.skipif(not _SOURCE_IMG.exists(), reason="pack4 测试�
 
 # 基准：颜色 → 物块中心（像素，source_area_obs 首张）
 GT_SOURCE = {
-    "RED": (1166, 1659),
-    "ORANGE": (777, 1294),
-    "YELLOW": (1359, 1213),
-    "GREEN": (1573, 796),
-    "BLUE": (1866, 1143),
-    "PURPLE": (1004, 874),
+    EN_RED: (1166, 1659),
+    EN_ORANGE: (777, 1294),
+    EN_YELLOW: (1359, 1213),
+    EN_GREEN: (1573, 796),
+    EN_BLUE: (1866, 1143),
+    EN_PURPLE: (1004, 874),
 }
 # 基准：颜色 → 托盘中心（像素，target_area_obs 首张）
 GT_TARGET = {
-    "RED": (2115, 728),
-    "ORANGE": (2129, 1422),
-    "YELLOW": (1317, 757),
-    "GREEN": (1349, 1442),
-    "BLUE": (545, 787),
-    "PURPLE": (594, 1459),
+    EN_RED: (2115, 728),
+    EN_ORANGE: (2129, 1422),
+    EN_YELLOW: (1317, 757),
+    EN_GREEN: (1349, 1442),
+    EN_BLUE: (545, 787),
+    EN_PURPLE: (594, 1459),
 }
 _CENTER_TOL_PX = 40
 _SAMPLE_HALF = 110
