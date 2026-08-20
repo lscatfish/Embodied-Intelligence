@@ -1078,11 +1078,19 @@ class PlacementCompensationService:
             sample = replace(sample, pick_angle_deg=block.angle)
 
             # 3. 抓取 → 放置（三层串联由 place_at(tray_key=...) 内部生效；指令位姿同口径记录）
+            # 高度语义与生产装配步同口径（issue #636 最小修复，公共收口见 #637）：吸取下压
+            # grip_press_m 吃掉估高偏早停；放置下压 = 槽底接触高度 + 本块高度（本块顶
+            # 检测 Z − 台面存档）。VM 后端无台面存档（返回 None）沿用其 z 语义不动。
+            table_touch = self._vision.table_plane_touch_z()
+            pick_target = block.to_pick_target()
             place_target = tray.to_place_target()
+            if table_touch is not None:
+                pick_target = replace(pick_target, z=pick_target.z - self._config.grip_press_m)
+                place_target = replace(place_target, z=tray.z + (block.z - table_touch))
             commanded_pose = self._robot.compute_place_target_for_tray(place_target, tray_key)
             session.held = True
             await self._persist_marker()
-            await motion.pick_block(block.to_pick_target())
+            await motion.pick_block(pick_target)
             await motion.place_block(place_target, tray_key=tray_key)
             session.held = False
             await self._persist_marker()

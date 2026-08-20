@@ -140,6 +140,7 @@ class FakeMotion:
     def __init__(self):
         self.moves: list[str] = []
         self.places: list[tuple] = []
+        self.picks: list = []
 
     async def move_to_target_observation(self):
         self.moves.append("target_obs")
@@ -158,6 +159,7 @@ class FakeMotion:
         return True
 
     async def pick_block(self, target):
+        self.picks.append(target)
         return True
 
     async def place_block(self, target, *, tray_key=None):
@@ -207,6 +209,7 @@ class FakeVision:
         board_offset=(0.0, 0.0),
         board_rotation_deg=0.0,
         block_positions=None,
+        table_touch_z=None,
     ):
         self.placed: list[str] = []
         self.extra_candidates = extra_candidates or {}
@@ -228,6 +231,8 @@ class FakeVision:
         self.board_offset = board_offset
         self.board_rotation_deg = board_rotation_deg
         self.block_positions = block_positions or {}
+        # #590 台面存档 seam：None = VM 后端无存档（抓放 z 语义保持原样）
+        self._table_touch_z = table_touch_z
         self.robot = None  # _wire 接线：读取已施加补偿
 
     def _board_point(self, x: float, y: float) -> tuple[float, float]:
@@ -339,6 +344,9 @@ class FakeVision:
 
     def base_position(self, tray):
         return (tray.x, tray.y)
+
+    def table_plane_touch_z(self):
+        return self._table_touch_z
 
     async def measure_placement(self, block_color, capture_pose, *, waypoint, expected_xy):
         """落槽测量 fake（issue #310）：闭环物理一致——块落点 = 托盘中心 + 物理偏置 + 已施加补偿。"""
@@ -467,6 +475,26 @@ class TestLearnSession:
         assert sample.tray_angle_deg == pytest.approx(TRAY_ANGLE)
         assert sample.deviation.yaw_err_deg == pytest.approx(BLOCK_ANGLE + EXEC_ROTATION_DEG - TRAY_ANGLE)
         assert sample.deviation.transport_rotation_deg == pytest.approx(EXEC_ROTATION_DEG)
+
+    @pytest.mark.asyncio
+    async def test_pick_place_height_semantics_with_table_archive(self, tmp_path, config):
+        """抓放高度与生产装配步同口径（issue #636）：有台面存档时吸取下压 grip_press_m、
+        放置 Z = 槽底 + 本块高度（本块顶检测 Z − 台面存档）；无存档（VM）沿用原 z 不动。"""
+        vision = FakeVision(table_touch_z=0.041)
+        harness = _make_service(tmp_path, config, vision=vision)
+        await harness.service.start(**_start_kwargs(rounds=1))
+
+        # 块检测 Z=0.05、槽底存档 Z=0.06、台面存档 0.041 → 块高 9mm、下压默认 4mm
+        assert [t.z for t in harness.motion.picks] == [pytest.approx(0.046)] * 2
+        assert [t.z for t, _key in harness.motion.places] == [pytest.approx(0.069)] * 2
+
+    @pytest.mark.asyncio
+    async def test_pick_place_height_kept_without_table_archive(self, harness):
+        """VM 后端无台面存档：抓放 Z 直传检测值，旧语义不变（issue #636）。"""
+        await harness.service.start(**_start_kwargs(rounds=1))
+
+        assert [t.z for t in harness.motion.picks] == [pytest.approx(0.05)] * 2
+        assert [t.z for t, _key in harness.motion.places] == [pytest.approx(0.06)] * 2
 
     @pytest.mark.asyncio
     async def test_learning_heading_uses_executed_not_commanded_pose(self, tmp_path, config):
