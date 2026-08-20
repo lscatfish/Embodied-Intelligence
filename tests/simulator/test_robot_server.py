@@ -205,11 +205,16 @@ async def test_out_of_radius_move_rejected_before_moving(rig):
 
 @pytest.mark.asyncio
 async def test_bad_args_and_bad_gear(rig):
-    """参数个数错/非数值 → BAD_ARGS；非法挡位 → BAD_SPEED_GEAR；未知命令 → UNKNOWN_CMD。"""
+    """参数个数错（含无挡位字段）/非数值 → BAD_ARGS；非法挡位 → BAD_SPEED_GEAR；未知命令 → UNKNOWN_CMD。"""
     _, server, _ = rig
     assert await _raw_command(server.port, "MOVEJ,1,2,3") == "ERROR,BAD_ARGS"
     assert await _raw_command(server.port, "DESCEND,abc") == "ERROR,BAD_ARGS"
     assert await _raw_command(server.port, "DESCEND,0.1,TURBO") == "ERROR,BAD_SPEED_GEAR"
+    # 参数个数恰为 expected（无挡位字段）也报 BAD_ARGS——运动命令必须携带挡位（末位）
+    assert await _raw_command(server.port, "MOVEJ,0.1,0.2,0.3,0,1,0,0") == "ERROR,BAD_ARGS"
+    assert await _raw_command(server.port, "DESCEND,0.1") == "ERROR,BAD_ARGS"
+    # 个数对 + 挡位合法但数值非法 → BAD_ARGS（覆盖 float 解析错误分支）
+    assert await _raw_command(server.port, "DESCEND,abc,FAST") == "ERROR,BAD_ARGS"
     assert await _raw_command(server.port, "FOO") == "ERROR,UNKNOWN_CMD,FOO"
     assert await _raw_command(server.port, "") == "ERROR,EMPTY"
 
