@@ -50,8 +50,11 @@ _MIN_POINTS_PER_TIER = 6
 # 槽底联合估计最少检出槽数（刚性板共面，多槽平均压噪声）
 _MIN_SLOT_OBSERVATIONS = 2
 # finish 质量闸阈值（px）：在参考宽度下标定，按实际图宽等比换算（issue #644——
-# #641 分辨率 1280→3072 后同一物理误差像素数 ×2.4，旧绝对阈值误拦合格数据）
-QUALITY_GATE_PX = 1.0
+# #641 分辨率 1280→3072 后同一物理误差像素数 ×2.4，旧绝对阈值误拦合格数据）。
+# #639 复审裁决：阈值大幅放宽到名义保留——跨档一致性指标对量化噪声敏感
+# （实测上限 7px），1.0px 定标于 1280 时代、无物理依据，闸只拦灾难性数据；
+# 保留闸结构而非删除，方便日后定标回收（10.0px@1280 ≈ 3072 下 24px）。
+QUALITY_GATE_PX = 10.0
 GATE_REFERENCE_WIDTH_PX = 1280
 
 
@@ -571,9 +574,8 @@ class HomographySweepService:
             raise HomographySessionError(f"标定求解失败（点对可能退化/重复）: {exc}") from exc
         # 数据自检闸（US7「不带病入库」）：重投影/跨档一致性超阈值 → 阻断发布，
         # 当场发现方块被碰/朝向漂移；confirmed 占比低仍走 warning（可救场复核）。
-        # 阈值按图宽换算（issue #644）：1.0px 是 1280 宽时代的标定常数，同一物理
-        # 误差在高分辨率图上按图宽等比占更多像素（3072 宽 ≈ ×2.4），绝对阈值会
-        # 误拦合格数据——按图宽缩放，物理严格程度与定标时一致。
+        # 阈值按图宽换算（issue #644），基准值 #639 复审起大幅放宽为名义保留
+        # （只拦灾难性数据），依据见 QUALITY_GATE_PX 常量注释。
         gate_px = QUALITY_GATE_PX * image_size[0] / GATE_REFERENCE_WIDTH_PX
         if model.quality.reprojection_error_px > gate_px:
             raise HomographySessionError(
@@ -730,7 +732,7 @@ class HomographySweepService:
         waypoint: str,
         pose,
     ) -> list[float]:
-        """一帧多色检测，对每个 30mm 方形估其所在平面接触高度。"""
+        """一帧多色检测，按掩码像素面积对每个 30mm 方形估其所在平面接触高度（#639 面积口径）。"""
         block_edge = float(getattr(self._config, "block_edge_mm", 30.0))
         image = await asyncio.to_thread(cv2.imread, image_path)
         if image is None:
@@ -739,12 +741,12 @@ class HomographySweepService:
         for color in colors:
             detections, _ = await self._detect_frame(image, color, waypoint)
             for det in detections:
-                corners = [(float(px[0]), float(px[1])) for px in det["corners_px"]]
                 try:
                     estimates.append(
                         await asyncio.to_thread(
                             model.estimate_plane_touch_z,
-                            corners,
+                            float(det["area"]),
+                            (float(det["center_u"]), float(det["center_v"])),
                             capture_pose=pose,
                             size_mm=block_edge,
                         )

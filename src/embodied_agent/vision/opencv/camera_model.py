@@ -18,7 +18,6 @@ H = [h1, h2, h3] 满足——前两列不随相机平移与目标面高度变化
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -239,22 +238,36 @@ class GlobalCameraModel:
 
     def estimate_plane_touch_z(
         self,
-        corners_px: list[tuple[float, float]],
+        area_px: float,
+        center_px: tuple[float, float],
         *,
         capture_pose: RobotPose,
         size_mm: float,
     ) -> float:
-        """由已知边长方块的 4 角像素估计其所在平面的接触高度（单目估高）。
+        """由掩码像素面积估计方形所在平面的接触高度（单目估高，面积口径 #639）。
 
-        世界边长随假定平面高度单调递减（平面越高 → 同一像素方形对应的世界
-        方形越小），对「平均边长 − size」二分求根；无需迭代初值，帧帧独立。
+        尺寸先验用面积（size_mm²）而非边长：边界检测偏差对面积近似二阶小量，
+        对边长是一阶污染（旧边长口径因掩码含侧面色带系统性偏高 ~8.5mm）。
+        掩码面积在**畸变图像**上量得，先按质心处畸变映射的局部 Jacobian 折算
+        到去畸变像素域，再按「世界 mm → 去畸变像素」单应的 Jacobian 行列式
+        换算为世界面积（透视非均匀性为 (s/D)² 阶小量）；世界面积随假定平面
+        高度单调递减，对「世界面积 − size²」二分求根；无需迭代初值，帧帧独立。
         """
         # 二分边界（相对锚定接触高度）：下界 −0.60m 覆盖台面/槽底（锚定在块顶、
         # 块高厘米级 + 台面落差），上界 +0.35m 覆盖拍照高度附近的悬空异常（叠块）；
-        # 越界即像素尺寸与 30mm 先验矛盾，显式报错（不静默夹取）。
+        # 越界即像素面积与尺寸先验矛盾，显式报错（不静默夹取）。
         lo = self.anchor_touch_z - 0.60
         hi = self.anchor_touch_z + 0.35
-        rectified = self.rectify_pixels(corners_px)
+        area_prior_mm2 = size_mm * size_mm
+        cu, cv = center_px
+        eps = 1.0  # px：差分步长，求畸变映射在质心处的局部线性缩放
+        rectified = self.rectify_pixels([(cu, cv), (cu + eps, cv), (cu - eps, cv), (cu, cv + eps), (cu, cv - eps)])
+        center_rect = rectified[:1]
+        # 畸变映射 raw→rectified 的数值 Jacobian：面积随域变换按行列式缩放
+        dr_du = (rectified[1] - rectified[2]) / (2.0 * eps)
+        dr_dv = (rectified[3] - rectified[4]) / (2.0 * eps)
+        det_undistort = abs(float(dr_du[0] * dr_dv[1] - dr_du[1] * dr_dv[0]))
+        area_rect_px = area_px * det_undistort
         # 二分循环外预组装：前两列与 XY 平移项不随假定平面高度变化，循环内只
         # 线性更新第三列（h3 = h3_base + t·w，与 columns_for 的
         # h3 = h3_ref + t·w − Δx·h1 − Δy·h2 恒等，Δx/Δy/Δz 固定后并入 h3_base）
@@ -266,24 +279,27 @@ class GlobalCameraModel:
         dz = capture_pose.z - self.reference_pose.z
         h3_base = np.array(self.h3_ref, dtype=np.float64) - dx_mm * h1 - dy_mm * h2
 
-        def mean_side(plane: float) -> float:
+        def world_area(plane: float) -> float:
+            """假定平面高度下，该掩码面积对应的世界面积（mm²）。"""
             h3 = h3_base + (dz - (plane - self.anchor_touch_z)) * w
-            pts = self._intersect_with_matrix(np.column_stack([h1, h2, h3]), rectified)
-            sides = [
-                math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]),
-                math.hypot(pts[2][0] - pts[1][0], pts[2][1] - pts[1][1]),
-                math.hypot(pts[3][0] - pts[2][0], pts[3][1] - pts[2][1]),
-                math.hypot(pts[0][0] - pts[3][0], pts[0][1] - pts[3][1]),
-            ]
-            return sum(sides) / 4.0
+            matrix = np.column_stack([h1, h2, h3])
+            cx, cy = self._intersect_with_matrix(matrix, center_rect)[0]
+            # 质心世界点处世界→像素单应的 Jacobian（u = r0·p/r2·p 型透视除法）：
+            # ∂(u,v)/∂(X,Y) 的行列式即局部面积缩放，世界面积 = 像素面积 / |detJ|
+            r0, r1, r2 = matrix
+            d = r2[0] * cx + r2[1] * cy + r2[2]
+            u = (r0[0] * cx + r0[1] * cy + r0[2]) / d
+            v = (r1[0] * cx + r1[1] * cy + r1[2]) / d
+            det_j = ((r0[0] - u * r2[0]) * (r1[1] - v * r2[1]) - (r0[1] - u * r2[1]) * (r1[0] - v * r2[0])) / (d * d)
+            return area_rect_px / abs(det_j)
 
-        if mean_side(lo) <= size_mm or mean_side(hi) >= size_mm:
-            raise ValueError("方块像素边长超出模型可解释范围（尺寸先验与画面不符）")
+        if world_area(lo) <= area_prior_mm2 or world_area(hi) >= area_prior_mm2:
+            raise ValueError("方块像素面积超出模型可解释范围（尺寸先验与画面不符）")
         # 40 次：0.95m 区间 / 2^40 ≈ 8.6e-13m，float64 米级坐标再往下即空转，
         # 已留约 3 个数量级余量（issue #593）
         for _ in range(40):
             mid = 0.5 * (lo + hi)
-            if mean_side(mid) > size_mm:
+            if world_area(mid) > area_prior_mm2:
                 lo = mid
             else:
                 hi = mid

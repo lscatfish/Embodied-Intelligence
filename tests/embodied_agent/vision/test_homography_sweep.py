@@ -153,8 +153,9 @@ class FakeDetection:
 class _ScaledDetection:
     """把投影 oracle 的 1280 基准像素等比缩放到目标分辨率，可叠加逐点交替抖动。
 
-    归一化几何不变（同 HFOV），缩放后与目标分辨率内参自洽；交替 ± 抖动制造
-    无法被主点平移吸收的残差，用于把重投影顶进（1.0, 2.4）px 区间（issue #644）。
+    归一化几何不变（同 HFOV），缩放后与目标分辨率内参自洽；面积按 sx·sy
+    平方律缩放（#639 面积口径下估高消费 det["area"]，不随缩放会静默失真）；
+    交替 ± 抖动制造无法被主点平移吸收的残差，用于把重投影顶进闸区间（issue #644）。
     """
 
     def __init__(self, base, *, sx: float, sy: float, jitter_px: float = 0.0):
@@ -174,6 +175,7 @@ class _ScaledDetection:
             scaled["center_u"] = det["center_u"] * self._sx + sign * self._jitter
             scaled["center_v"] = det["center_v"] * self._sy
             scaled["corners_px"] = [(u * self._sx + sign * self._jitter, v * self._sy) for u, v in det["corners_px"]]
+            scaled["area"] = det["area"] * self._sx * self._sy
             out.append(scaled)
         return (out, status)
 
@@ -308,13 +310,14 @@ async def test_full_session_publishes_model_and_archives(tmp_path):
 
 @pytest.mark.asyncio
 async def test_quality_gate_scales_with_image_width(tmp_path):
-    """质量闸阈值按图宽换算（issue #644）：同一 ±1.5px 交替抖动数据，等比 2×
-    宽度（2560，闸 2.0px）finish 通过且误差落在（1.0, 2.0]；基准 1280（闸 1.0px）
-    被拦。用 4:3 等比分辨率验证换算机制——3:2 非等比缩放破坏方形象素假设，不在此测。"""
+    """质量闸阈值按图宽换算（issue #644）且基准大幅放宽（#639 复审：10.0px@1280
+    名义保留只拦灾难性数据）：同一 ±12px 交替抖动数据，等比 2× 宽度（2560，
+    闸 20.0px）finish 通过且误差落在（10.0, 20.0]；基准 1280（闸 10.0px）被拦。
+    用 4:3 等比分辨率验证换算机制——3:2 非等比缩放破坏方形象素假设，不在此测。"""
 
     def build(width, height, focal):
         robot = FakeRobot()
-        detection = _ScaledDetection(FakeDetection(robot), sx=width / WIDTH, sy=height / HEIGHT, jitter_px=1.5)
+        detection = _ScaledDetection(FakeDetection(robot), sx=width / WIDTH, sy=height / HEIGHT, jitter_px=12.0)
         service, _ = _make_service(
             tmp_path,
             robot=robot,
@@ -328,12 +331,37 @@ async def test_quality_gate_scales_with_image_width(tmp_path):
     await _run_to_review(service)
     finish = await service.finish()
     assert finish["phase"] == "table_wait"
-    assert 1.0 < finish["reprojection_error_px"] <= 2.0  # 抖动未被主点吸收、未超换算闸
+    assert 10.0 < finish["reprojection_error_px"] <= 20.0  # 抖动未被主点吸收、未超换算闸
 
     service = build(1280, 960, FOCAL)
     await _run_to_review(service)
-    with pytest.raises(HomographySessionError, match="超阈值（1.0px）"):
+    with pytest.raises(HomographySessionError, match="超阈值（10.0px）"):
         await service.finish()
+
+
+@pytest.mark.asyncio
+async def test_quality_gate_relaxed_admits_normal_data(tmp_path):
+    """#639 复审裁决：闸放宽到名义保留——±1.5px 抖动的合格数据（重投影落在
+    (1.0, 10.0]，旧 1.0px 闸必拦）在新阈值下 finish 通过；指标仍照常计算与返回。"""
+
+    def build(width, height, focal):
+        robot = FakeRobot()
+        detection = _ScaledDetection(FakeDetection(robot), sx=width / WIDTH, sy=height / HEIGHT, jitter_px=1.5)
+        service, _ = _make_service(
+            tmp_path,
+            robot=robot,
+            detection=detection,
+            config=_config(image_dir=str(tmp_path), camera_focal_px=focal),
+            image_size=(width, height),
+        )
+        return service
+
+    service = build(1280, 960, FOCAL)
+    await _run_to_review(service)
+    finish = await service.finish()
+    assert finish["phase"] == "table_wait"
+    # 误差超过旧 1.0px 闸（旧口径必拦）但在新 10.0px 闸内放行；指标保留可读
+    assert 1.0 < finish["reprojection_error_px"] <= 10.0
 
 
 @pytest.mark.asyncio

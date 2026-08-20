@@ -178,8 +178,8 @@ class AssemblyStepExecutor:
         table_touch = self._vision.table_plane_touch_z()
         pick_target = block.to_pick_target()
         if table_touch is not None and self._config is not None:
-            # 吸取下压（#590）：估高含方块侧面色带 → 系统性偏早停（不接触不密封），
-            # 下降终点压过检测 Z 由弹簧吸收，量进配置（真机验收实测后调）
+            # 吸取下压：下降终点压过检测 Z 由弹簧吸收（安全余量，量进配置；
+            # 估高已为面积口径，#639）
             pick_target = replace(pick_target, z=pick_target.z - self._config.grip_press_m)
         await motion.pick_block(pick_target)
         self._cancel.checkpoint()

@@ -1079,8 +1079,8 @@ class PlacementCompensationService:
 
             # 3. 抓取 → 放置（三层串联由 place_at(tray_key=...) 内部生效；指令位姿同口径记录）
             # 高度语义与生产装配步同口径（issue #636 最小修复，公共收口见 #637）：吸取下压
-            # grip_press_m 吃掉估高偏早停；放置下压 = 槽底接触高度 + 本块高度（本块顶
-            # 检测 Z − 台面存档）。VM 后端无台面存档（返回 None）沿用其 z 语义不动。
+            # grip_press_m 为弹簧安全余量（估高已为面积口径，#639）；放置下压 = 槽底接触
+            # 高度 + 本块高度（本块顶检测 Z − 台面存档）。VM 后端无台面存档（返回 None）沿用其 z 语义不动。
             table_touch = self._vision.table_plane_touch_z()
             pick_target = block.to_pick_target()
             place_target = tray.to_place_target()

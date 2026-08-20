@@ -12,6 +12,7 @@ import math
 import cv2
 import numpy as np
 import pytest
+from camera_model_testkit import mask_area_px
 
 from embodied_agent.vision.opencv.camera_model import GlobalCameraModel, SweepTier
 from robot_protocol.pose import RobotPose
@@ -188,15 +189,22 @@ def test_transform_angle_at_arbitrary_plane(clean_model: GlobalCameraModel) -> N
 
 
 def test_estimate_plane_touch_z(clean_model: GlobalCameraModel) -> None:
-    """单目估高：30mm 方块四角像素 → 所在平面接触高度（噪声前先验无噪上限）。"""
+    """单目估高（#639 面积口径）：掩码像素面积 + 900mm² 先验 → 所在平面接触高度。
+
+    面积缩放按质心处单应 Jacobian 换算，透视非均匀性是 (s/D)² 阶小量——
+    该近似是此口径的精度上限来源，合成干净场景容差取 2mm。
+    """
     pose = _flange_pose(OBS_XY[0], OBS_XY[1], OBS_Z)
     for plane_offset in (-0.05, 0.0, 0.03):
         plane_touch = ANCHOR_TOUCH + plane_offset
         plane_phys = plane_touch - CUP_OFFSET
         center = np.array([BLOCK_XY[0], BLOCK_XY[1], plane_phys])
         corners = _square_corners_px(center, 0.030, 15.0, np.array([pose.x, pose.y, pose.z]))
-        estimated = clean_model.estimate_plane_touch_z(corners, capture_pose=pose, size_mm=30.0)
-        assert abs(estimated - plane_touch) < 0.0005
+        center_px = _project(center.reshape(1, 3), np.array([pose.x, pose.y, pose.z]))[0]
+        estimated = clean_model.estimate_plane_touch_z(
+            mask_area_px(corners), (float(center_px[0]), float(center_px[1])), capture_pose=pose, size_mm=30.0
+        )
+        assert abs(estimated - plane_touch) < 0.002
 
 
 def test_noisy_calibration_stays_submillimeter(noisy_model: GlobalCameraModel) -> None:
@@ -215,7 +223,13 @@ def test_noisy_calibration_stays_submillimeter(noisy_model: GlobalCameraModel) -
     plane_touch = ANCHOR_TOUCH - 0.05
     center = np.array([BLOCK_XY[0], BLOCK_XY[1], plane_touch - CUP_OFFSET])
     corners = _square_corners_px(center, 0.030, 20.0, np.array([OBS_XY[0], OBS_XY[1], OBS_Z]))
-    estimated = noisy_model.estimate_plane_touch_z(corners, capture_pose=_flange_pose(*OBS_XY, OBS_Z), size_mm=30.0)
+    center_px = _project(center.reshape(1, 3), np.array([OBS_XY[0], OBS_XY[1], OBS_Z]))[0]
+    estimated = noisy_model.estimate_plane_touch_z(
+        mask_area_px(corners),
+        (float(center_px[0]), float(center_px[1])),
+        capture_pose=_flange_pose(*OBS_XY, OBS_Z),
+        size_mm=30.0,
+    )
     assert abs(estimated - plane_touch) < 0.003
 
 

@@ -17,7 +17,7 @@
 - `opencv/detector.py` — HSV 颜色块检测管线（6 色同逻辑，仅阈值不同）；`detect_all(img, colors, profiles)` 一次预处理多色共享（issue #357），与逐色 `detect` 逐位等价，`detect` 原签名原语义保留
 - `opencv/lighting.py` — 光照自适应预处理：`boost_saturation_if_washed`（洗白场景 S 通道 ×5 增强，issue #141）与 `BOOSTED_CLOSE_KERNEL`（增强时换大闭运算核）；只作用于默认阈值路径，颜色档案采样/检测仍在原图域
 - `opencv/homography.py` — HomographyModel：纯数学模型，只负责单应性求解、像素 → 世界坐标与角度变换；不持有层身份、工作高度、文件存储或热更新生命周期；mod-90 折叠与 4θ 圆平均复用 `robot/placement_math.py` 共享原语（仅 2 个方向估计、无冗余度，显式关闭守卫 `min_resultant=None`，issue #386）
-- `opencv/camera_model.py` — GlobalCameraModel 全局相机模型（#590）：固定朝向下单应结构列（h1/h2 不变，h3 = h3_ref + t·w − Δx·h1 − Δy·h2 对相机平移与目标面高度严格线性，针孔+去畸变下精确）；多档扫点结构化 DLT（12 未知量跨档共享）+ Nelder-Mead 畸变自标定（k1,k2,p1,p2；焦距标称、主点画面中心）；`transform/transform_points/world_to_pixel/transform_angle` 与单目估高 `estimate_plane_touch_z`（30mm 顶面先验二分）；`calibrate` 是唯一求解入口
+- `opencv/camera_model.py` — GlobalCameraModel 全局相机模型（#590）：固定朝向下单应结构列（h1/h2 不变，h3 = h3_ref + t·w − Δx·h1 − Δy·h2 对相机平移与目标面高度严格线性，针孔+去畸变下精确）；多档扫点结构化 DLT（12 未知量跨档共享）+ Nelder-Mead 畸变自标定（k1,k2,p1,p2；焦距标称、主点画面中心）；`transform/transform_points/world_to_pixel/transform_angle` 与单目估高 `estimate_plane_touch_z(area_px, center_px, *, capture_pose, size_mm)`（面积口径 #639：消费掩码像素面积（contourArea）+ 检测质心 + 900mm²（size_mm²）面积先验二分反解平面接触高度；掩码面积在畸变图像域量得，先按质心处畸变映射局部 Jacobian 折算到去畸变域，再按质心世界点处单应 Jacobian 行列式换算世界面积）；`calibrate` 是唯一求解入口
 - `../calibration/camera_model_store.py` — CameraModelStore：全局相机模型单文件持久化（`runtime_config/calibration/camera_model.json` = 模型 + 平面存档 PlaneArchives(槽底/台面接触高度) + revision 指纹），「写入即通知」订阅机制（issue #401 同款：多订阅者广播，单订阅者异常不阻断），订阅（vision 热更新/placement_correction 刷新/placement_compensation 刷新/migration）全部在 cli 组合根注册
 - `../calibration/placement.py` — 放置校正持久化：默认根为 `runtime_config/calibration/`，样本、会话标记和证据位于 `placement_correction/`
 - `opencv/color_profile.py` — 颜色档案：标定时采样 HSV 分布，检测时编译为过滤档案；存 `runtime_config/calibration/colors/{waypoint}.json`
@@ -38,7 +38,7 @@
 
 - **全局相机模型与平面语义（#590）**：
   - 解算内核：固定朝向下 h1/h2 列不变、h3 列对「相机平移 + 目标面接触高度」严格线性（针孔+去畸变下精确非近似）——任意高度/任意站位（同姿态纯 XY 平移）拍照都按「拍照位姿 − 标定基准位姿」精确修正，旧观察位 XY 补偿机制被统一吸收。
-  - 逐检测 Z：方块/已放块的检测输出 (XY, Z, 角度) 三元组，Z 由 30mm 顶面尺寸先验当帧单目估出（掩码含方块侧面色带 → 系统性偏早停 4~7mm，抓取下压量 `grip_press_m` 吃回弹簧）；槽色块检测用存档槽底平面（`PLANE_SLOT_FLOOR`），XY 精度稳定不随帧抖。
+  - 逐检测 Z：方块/已放块的检测输出 (XY, Z, 角度) 三元组，Z 由 30mm 顶面面积先验当帧单目估出（面积口径 #639）；槽色块检测用存档槽底平面（`PLANE_SLOT_FLOOR`），XY 精度稳定不随帧抖；抓取下降以 `grip_press_m` 下压量过检测 Z，该量语义为吸盘弹簧安全余量（GUI 设置页可调）。
   - 链路签名：`DetectBackend.detect(..., plane=None)` 携带平面语义，`VmDetectAdapter` 忽略该参数（VM 无模型概念，Z 取 work_z 不变），`OpenCVDetectBackend` 的 concrete `detect_with_evidence(..., plane=None)` 在 VisionService 内部使用同一语义。`detect_trays` / `find_tray` / `find_tray_detailed` / `confirm_placed` 走 `PLANE_SLOT_FLOOR`；块检测走逐检测估高。`CalibrationNotReadyError(reason)` 单参。
   - `TrayObject.z` 语义：槽底接触高度（存档平面）；放置下压深度 = z + 本块高度（本块顶检测 Z − 台面存档），由装配步（assembly_step）拿到抓取块后计算。`VisionService.table_plane_touch_z()` 提供台面存档读取。
   - 守卫：拍照朝向与标定基准差 >1° 拒绝解算（`ObservationPoseMismatchError`，ADR 0014 延续）；旧「拍照高度差 5mm 拒绝」闸已删除；不设拍照高度上限闸。
@@ -48,7 +48,7 @@
 
 - `calibration_data/` 仅是统一现场配置根首次创建时的旧标定迁移源；迁移已收口至 `runtime_config/calibration/`，旧目录已清理。新根存在后只使用 `runtime_config/calibration/`，不回退读取旧目录。
 - VM 无全局模型/图像证据概念：VmDetectAdapter 的 reload/remove 是无参空实现；VisionService 在 VM 模式保持基础检测与逐色多次检测旧路径，调用 OpenCV 专属的带证据接口时明确报错。
-- **畸变与精度（#590 自标定）**：多档扫点含畸变自标定（Nelder-Mead 只解 k1,k2,p1,p2，焦距取标称、主点取画面中心），解算先去畸变再进模型；#142 时代的「不纠畸变」结论已被取代，但「工作包络内畸变低于噪声底」的实测仍支持自标定的初值质量。仿真实测：OpenCV 检测掩码含方块侧面色带 → 逐检测估高系统性偏早停 4~7mm（放置链路被台面存档同源抵消，抓取链路由 `grip_press_m` 下压量吃回弹簧，真机验收实测后调（原 vision_error 工具已随 #590 删除））。
+- **畸变与精度（#590 自标定）**：多档扫点含畸变自标定（Nelder-Mead 只解 k1,k2,p1,p2，焦距取标称、主点取画面中心），解算先去畸变再进模型；#142 时代的「不纠畸变」结论已被取代，但「工作包络内畸变低于噪声底」的实测仍支持自标定的初值质量。仿真实测：面积口径（#639）以掩码像素面积替代边长口径，把方块侧面色带导致的边界偏差从对边长的一阶污染降为对面积的二阶小量（旧边长口径系统性偏高 ~8.5mm）；抓取链路 `grip_press_m` 下压量转为吸盘弹簧安全余量（GUI 设置页可调），真机验收实测后调。
 - 组合根通过 `DetectBackend` Protocol 注入后端；业务调用方面向 VisionService 高阶接口，不下转到具体后端类。concrete OpenCV adapter 的能力判断只留在 VisionService 实现内部。
 - 消歧与占用比较只在基坐标系进行（不同拍照位姿下相机坐标不可比）。
 - capture_pose 由 VisionService 在检测时记录，缺失时 to_pick_target/to_place_target 会抛错。
