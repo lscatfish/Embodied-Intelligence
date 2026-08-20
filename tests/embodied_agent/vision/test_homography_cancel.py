@@ -6,6 +6,7 @@ import asyncio
 from unittest.mock import MagicMock
 
 import pytest
+from color_testkit import EN_RED
 
 from embodied_agent.calibration.grid_shapes import resolve_shape
 from embodied_agent.calibration.homography_sweep import CameraCalibrationSession, HomographySweepService
@@ -31,7 +32,7 @@ async def test_cancel_waits_for_inflight_atomic_sweep_before_discarding_session(
     service._session = CameraCalibrationSession(
         waypoint=TARGET_AREA_OBS,
         table_waypoint=SOURCE_AREA_OBS,
-        color="RED",
+        color=EN_RED,
         grid_step_mm=40,
         raises_m=(0.0, 0.05, 0.10),
         shape=resolve_shape("grid3x3"),
