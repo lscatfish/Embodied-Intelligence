@@ -17,6 +17,7 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import (  # noqa: E402
     ColorProfileStore,
     sample_color_region,
@@ -88,7 +89,7 @@ def source_store(tmp_path_factory):
     img = _read(_SOURCE_IMG)
     for color, (cx, cy) in GT_SOURCE.items():
         store.add_sample(
-            "source_area_obs",
+            SOURCE_AREA_OBS,
             color,
             sample_color_region(img, rect=(cx - _SAMPLE_HALF, cy - _SAMPLE_HALF, _SAMPLE_HALF * 2, _SAMPLE_HALF * 2)),
         )
@@ -102,7 +103,7 @@ def target_store(tmp_path_factory):
     img = _read(_TARGET_IMG)
     for color, (cx, cy) in GT_TARGET.items():
         store.add_sample(
-            "target_area_obs",
+            TARGET_AREA_OBS,
             color,
             sample_color_region(img, rect=(cx - _SAMPLE_HALF, cy - _SAMPLE_HALF, _SAMPLE_HALF * 2, _SAMPLE_HALF * 2)),
         )
@@ -116,7 +117,7 @@ class TestSourceAreaRegression:
         det = ColorDetector()
         results = {}
         for color, (gt_u, gt_v) in GT_SOURCE.items():
-            profile = source_store.profile_for("source_area_obs", color)
+            profile = source_store.profile_for(SOURCE_AREA_OBS, color)
             dets = det.detect(img, color, profile=profile)
             results[color] = dets
             assert len(dets) >= 1, f"{color}: 未检出"
@@ -130,7 +131,7 @@ class TestSourceAreaRegression:
         img = _read(_SOURCE_IMG)
         det = ColorDetector()
         for color in GT_SOURCE:
-            profile = source_store.profile_for("source_area_obs", color)
+            profile = source_store.profile_for(SOURCE_AREA_OBS, color)
             dets = det.detect(img, color, profile=profile)
             assert len(dets) <= 1, f"{color}: 误检 {len(dets)} 个"
 
@@ -142,7 +143,7 @@ class TestTargetAreaRegression:
         det = ColorDetector()
         results = {}
         for color, (gt_u, gt_v) in GT_TARGET.items():
-            profile = target_store.profile_for("target_area_obs", color)
+            profile = target_store.profile_for(TARGET_AREA_OBS, color)
             dets = det.detect(img, color, profile=profile)
             results[color] = dets
             assert len(dets) >= 1, f"{color}: 未检出"
@@ -156,6 +157,6 @@ class TestTargetAreaRegression:
         img = _read(_TARGET_IMG)
         det = ColorDetector()
         for color in GT_TARGET:
-            profile = target_store.profile_for("target_area_obs", color)
+            profile = target_store.profile_for(TARGET_AREA_OBS, color)
             dets = det.detect(img, color, profile=profile)
             assert len(dets) <= 1, f"{color}: 误检 {len(dets)} 个"
