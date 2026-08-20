@@ -4,9 +4,12 @@
 装配（step_testkit）与断言（各测试文件）共用同一份符号。数据符号与替身/装配
 （step_testkit）分离：替身只负责装配，不各自手写默认数据。
 
-生产拥有的名字（区主观察位）从生产常量 import 派生，不重写；生产模板键但无常量
-可导的（DEFAULT_WAYPOINTS 是 dict）才在此单点定义。fake 子点位/位姿只在此处定义
-一次，装配与断言共用。
+生产拥有的名字从生产常量 import 派生，不重写（三类事实来源）：
+- 区主观察位经 `observation_stations.AREA_MAIN_STATIONS` 派生；
+- 生产航点名（SCENE_OBS/SOURCE_AREA_OBS/TARGET_AREA_OBS）经 `robot.waypoint`
+  派生（issue #578）；
+- `DEFAULT_WAYPOINTS` 其余模板键但无常量可导的（home/spare_* 等）在此单点定义。
+fake 子点位/位姿只在此处定义一次，装配与断言共用。
 """
 
 from __future__ import annotations
