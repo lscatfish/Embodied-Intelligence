@@ -1,6 +1,6 @@
 """VmDetectAdapter 隔离单测：VM 相机系 mm → 绝对坐标米解算。
 
-接缝契约：detect(color, waypoint, capture_pose, *, layer) 输出绝对坐标 VisionObject
+接缝契约：detect(color, waypoint, capture_pose, *, plane) 输出绝对坐标 VisionObject
 （x/y/z 米，angle 度世界系逆时针正）。相机→吸盘平移来自 N 点标定配置。
 """
 
@@ -98,7 +98,7 @@ class TestVmDetectAdapter:
 
     @pytest.mark.asyncio
     async def test_reload_remove_are_noop(self):
-        """VM 无标定层概念，reload/remove 为空实现（不抛异常）。"""
+        """VM 无全局相机模型概念，reload/remove 为空实现（不抛异常）。"""
         adapter, _ = _adapter()
-        adapter.reload("source_area_obs")
-        adapter.remove("source_area_obs")
+        adapter.reload()
+        adapter.remove()

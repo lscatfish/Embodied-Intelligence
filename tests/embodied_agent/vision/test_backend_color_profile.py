@@ -7,7 +7,8 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
-from embodied_agent.calibration.homography_catalog import HomographyCatalog  # noqa: E402
+from camera_model_testkit import build_backend  # noqa: E402
+
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample  # noqa: E402
 
@@ -34,9 +35,8 @@ class TestBackendColorProfile:
         _write_image(img_path)
         store = ColorProfileStore(base_dir=tmp_path / "colors")
         store.add_sample("wp1", "BLUE", _blue_sample())
-        backend = OpenCVDetectBackend(
-            HomographyCatalog(tmp_path / "homography"), image_dir=str(tmp_path), color_profiles=store
-        )
+        _model_store, backend, _archives = build_backend(tmp_path, image_dir=str(tmp_path))
+        backend._detection = type(backend._detection)(color_profiles=store)
 
         dets = backend._detect_sync(str(img_path), "BLUE", "wp1")
         assert len(dets) == 1  # 碎片被面积窗口杀掉
@@ -46,20 +46,19 @@ class TestBackendColorProfile:
         assert len(dets_default) == 2  # 默认规则下碎片（144px² ≥ 100）照样检出
 
     def test_reload_refreshes_color_profile(self, tmp_path):
-        """档案文件变更后 reload(waypoint) 使新档案生效（免重启）。"""
+        """档案文件变更后 ColorProfileStore.reload(waypoint) 使新档案生效（免重启）。"""
         img_path = tmp_path / "00_test.jpeg"
         _write_image(img_path)
         colors_dir = tmp_path / "colors"
         store = ColorProfileStore(base_dir=colors_dir)
         store.add_sample("wp1", "BLUE", _blue_sample())
-        backend = OpenCVDetectBackend(
-            HomographyCatalog(tmp_path / "homography"), image_dir=str(tmp_path), color_profiles=store
-        )
+        _model_store, backend, _archives = build_backend(tmp_path, image_dir=str(tmp_path))
+        backend._detection = type(backend._detection)(color_profiles=store)
         assert len(backend._detect_sync(str(img_path), "BLUE", "wp1")) == 1
 
         # 直接改磁盘：删掉样本（模拟标定页删样本/重做标定）
         (colors_dir / "wp1.json").write_text('{"waypoint": "wp1", "colors": {}}', encoding="utf-8")
-        backend.reload("wp1")
+        store.reload("wp1")
         assert len(backend._detect_sync(str(img_path), "BLUE", "wp1")) == 2  # 回退默认
 
     def test_remove_invalidates_color_profile_cache(self, tmp_path):
@@ -69,14 +68,14 @@ class TestBackendColorProfile:
         colors_dir = tmp_path / "colors"
         store = ColorProfileStore(base_dir=colors_dir)
         store.add_sample("wp1", "BLUE", _blue_sample())
-        backend = OpenCVDetectBackend(
-            HomographyCatalog(tmp_path / "homography"), image_dir=str(tmp_path), color_profiles=store
-        )
+        _model_store, backend, _archives = build_backend(tmp_path, image_dir=str(tmp_path))
+        backend._detection = type(backend._detection)(color_profiles=store)
         assert len(backend._detect_sync(str(img_path), "BLUE", "wp1")) == 1  # 档案已缓存
 
-        # 磁盘档案被外部清空后 remove：缓存必须同步失效（不能继续用残留档案）
+        # 磁盘档案被外部清空后 ColorProfileStore.reload：缓存必须同步失效（#590 后
+        # 模型 remove 不再连带颜色档案——颜色档案有自己的失效路径）
         (colors_dir / "wp1.json").write_text('{"waypoint": "wp1", "colors": {}}', encoding="utf-8")
-        backend.remove("wp1")
+        store.reload("wp1")
         assert len(backend._detect_sync(str(img_path), "BLUE", "wp1")) == 2  # 回退默认
 
 
@@ -90,7 +89,7 @@ class TestFindCandidates:
 
     def _backend(self, tmp_path, store=None) -> OpenCVDetectBackend:
         return OpenCVDetectBackend(
-            HomographyCatalog(tmp_path / "homography"),
+            build_backend(tmp_path)[0],
             image_dir=str(tmp_path),
             color_profiles=store or ColorProfileStore(base_dir=tmp_path / "colors"),
         )

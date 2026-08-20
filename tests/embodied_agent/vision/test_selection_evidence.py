@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import pytest
+from camera_model_testkit import build_backend
 
-from embodied_agent.calibration.homography_catalog import HomographyCatalog
 from embodied_agent.vision.models import VisionObject
-from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: F401
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
 from robot_protocol.pose import RobotPose
@@ -15,16 +15,16 @@ from robot_protocol.pose import RobotPose
 class _CandidateBackend:
     """检测后端边界替身：返回真实业务坐标候选，不替代 VisionService 决策。"""
 
-    async def detect(self, color, waypoint, capture_pose, *, layer=None, purpose=None):
+    async def detect(self, color, waypoint, capture_pose, *, plane=None):
         return [
             VisionObject(x=0.40, y=0.20, z=0.0, angle=1.0, capture_pose=capture_pose),
             VisionObject(x=0.52, y=0.21, z=0.0, angle=2.0, capture_pose=capture_pose),
         ]
 
-    def reload(self, waypoint):
+    def reload(self):
         pass
 
-    def remove(self, waypoint):
+    def remove(self):
         pass
 
 
@@ -55,10 +55,8 @@ async def test_find_tray_detailed_exposes_same_color_exclusion_and_selected_cand
 
 def test_color_calibration_available_follows_backend_type(tmp_path):
     """颜色标定可用性判断：OpenCV 后端为 True，VM 后端为 False（issue #240 保留接口）。"""
-    opencv_vision = VisionService(
-        object(),
-        OpenCVDetectBackend(catalog=HomographyCatalog(tmp_path / "homography")),
-    )
+    _model_store, backend, _archives = build_backend(tmp_path)
+    opencv_vision = VisionService(object(), backend)
 
     assert opencv_vision.color_calibration_available() is True
 

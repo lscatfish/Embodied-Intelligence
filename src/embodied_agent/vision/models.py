@@ -26,7 +26,7 @@ class VisionObject:
 
     x: float  # 绝对坐标 x（米）
     y: float  # 绝对坐标 y（米）
-    z: float = 0.0  # 工作高度（米）：OpenCV=标定层 anchor_z（≈物块顶面），VM=config.work_z
+    z: float = 0.0  # 目标面接触高度（米）：OpenCV=逐检测估高/存档平面（杯尖触到该面时的法兰 Z），VM=work_z
     angle: float = 0.0  # 世界系逆时针正（度）
     capture_pose: RobotPose | None = None
 
@@ -51,9 +51,9 @@ class BlockObject(VisionObject):
 class TrayObject(VisionObject):
     """目标托盘色块。
 
-    z 语义（issue #132）：放置工作高度 = 槽内物块顶层 anchor_z（VisionService 包装时覆写）；
-    用途未指派时维持检测层 anchor_z（旧行为）。XY 在托盘底板层解算，与 z 来自不同层是正常的——
-    托盘定位用槽底平面，放置 press 基准用槽内物块顶面。
+    z 语义（#590）：槽底接触高度（存档平面）。放置下压深度 = z + 本块高度
+    （本块顶检测 Z − 台面存档），由装配步在拿到抓取块后计算——块高厘米级
+    不固定，不再存在「槽内物块层 anchor_z」式的单一放置工作高度。
     """
 
     color: str = ""

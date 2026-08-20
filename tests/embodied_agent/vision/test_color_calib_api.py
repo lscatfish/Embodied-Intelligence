@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 @pytest.fixture
 def color_app(tmp_path):
     """构建带颜色标定路由的测试应用：真实 backend + 真实档案存储（tmp_path），拍照 mock。"""
-    from embodied_agent.calibration.homography_catalog import HomographyCatalog
+    from embodied_agent.calibration.camera_model_store import CameraModelStore
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.routes import create_router
     from embodied_agent.vision.opencv.color_profile import ColorProfileStore
@@ -55,7 +55,7 @@ def color_app(tmp_path):
         gui,
         cfg,
         calibration=None,
-        catalog=HomographyCatalog(tmp_path / "homography"),
+        camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
         image_dir=str(img_dir),
         detection=detection,
     )

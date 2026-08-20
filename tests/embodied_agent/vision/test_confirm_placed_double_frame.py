@@ -27,15 +27,15 @@ class _ScriptedBackend:
         self._frames = list(frames)
         self.calls = 0
 
-    async def detect(self, color, waypoint, capture_pose, *, layer=None, purpose=None):
+    async def detect(self, color, waypoint, capture_pose, *, plane=None):
         self.calls += 1
         count = self._frames.pop(0) if self._frames else 0
         return [VisionObject(x=0.3, y=0.4, z=0.0, angle=0.0) for _ in range(count)]
 
-    def reload(self, waypoint):
+    def reload(self):
         pass
 
-    def remove(self, waypoint):
+    def remove(self):
         pass
 
 

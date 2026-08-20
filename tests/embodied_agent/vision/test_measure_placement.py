@@ -25,15 +25,15 @@ class _ScriptedMeasureBackend(OpenCVDetectBackend):
     def __init__(self, frames: list[list[VisionObject]]):
         self._frames = list(frames)
         self.calls = 0
-        self.purposes: list[str | None] = []
+        self.planes: list[str | None] = []
 
-    async def detect_colors(self, colors, waypoint, capture_pose, *, purpose=None):
+    async def detect_colors(self, colors, waypoint, capture_pose, *, plane=None):
         self.calls += 1
-        self.purposes.append(purpose)
+        self.planes.append(plane)
         objects = self._frames.pop(0) if self._frames else []
         return {
             color: OpenCVDetectionBatch(
-                objects=objects, detections=[], image_path=f"/fake/frame{self.calls}.jpg", layer=None, purpose=purpose
+                objects=objects, detections=[], image_path=f"/fake/frame{self.calls}.jpg", plane=plane
             )
             for color in colors
         }
@@ -41,11 +41,9 @@ class _ScriptedMeasureBackend(OpenCVDetectBackend):
     def place_anchor_z(self, waypoint: str):
         return 0.244
 
-    async def detect_with_evidence(self, color, waypoint, capture_pose, *, layer=None, purpose=None):
+    async def detect_with_evidence(self, color, waypoint, capture_pose, *, plane=None):
         objects = self._frames.pop(0) if self._frames else []
-        return OpenCVDetectionBatch(
-            objects=objects, detections=[], image_path="/fake/evidence.jpg", layer=layer, purpose=purpose
-        )
+        return OpenCVDetectionBatch(objects=objects, detections=[], image_path="/fake/evidence.jpg", plane=plane)
 
 
 def _service(backend) -> VisionService:
@@ -55,8 +53,6 @@ def _service(backend) -> VisionService:
 class TestMeasurePlacement:
     @pytest.mark.asyncio
     async def test_within_tolerance_returns_measurement(self):
-        from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP
-
         obj = VisionObject(x=0.405, y=0.198, z=0.06, angle=12.5)
         backend = _ScriptedMeasureBackend([[obj]])
         result = await _service(backend).measure_placement(
@@ -67,7 +63,7 @@ class TestMeasurePlacement:
         assert result.distance_m == pytest.approx(((0.005) ** 2 + (0.002) ** 2) ** 0.5)
         assert result.image_path == "/fake/frame1.jpg"
         assert backend.calls == 1  # 首帧即检出，不多拍
-        assert backend.purposes == [PURPOSE_TRAY_BLOCK_TOP]  # 块顶层用途（ADR 0006 零跨用途回退）
+        assert backend.planes == [None]  # 方块落槽测量逐检测估高（#590，无存档平面）
 
     @pytest.mark.asyncio
     async def test_nearest_of_multiple_candidates(self):
@@ -120,10 +116,10 @@ class TestMeasurePlacement:
             async def detect(self, *args, **kwargs):
                 return []
 
-            def reload(self, waypoint):
+            def reload(self):
                 pass
 
-            def remove(self, waypoint):
+            def remove(self):
                 pass
 
         with pytest.raises(RuntimeError, match="OpenCV"):

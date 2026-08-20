@@ -6,20 +6,13 @@
 
 from __future__ import annotations
 
-import numpy as np
 import pytest
 
 cv2 = pytest.importorskip("cv2")
 
-from embodied_agent.calibration.homography_catalog import (  # noqa: E402
-    HomographyCatalog,
-    LayerDraft,
-    LayerRef,
-    LayerScope,
-)
+from camera_model_testkit import build_backend, consistent_detection, flange_pose  # noqa: E402
+
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
-from embodied_agent.vision.opencv.homography import HomographyModel  # noqa: E402
-from robot_protocol.pose import RobotPose  # noqa: E402
 
 
 class _CountingVm:
@@ -34,28 +27,17 @@ class _CountingVm:
 
 
 class _StubDetectBackend(OpenCVDetectBackend):
-    """本地像素检测打桩（不读真图）：记录每次检测用的图像路径，按色返回固定候选。"""
+    """本地像素检测打桩（不读真图）：记录每次检测用的图像路径，按色返回固定候选。
+
+    候选像素经 camera_model_testkit.consistent_detection 从合成模型自洽生成
+    （30mm 方块投影），后端逐检测估高/解算全链路可跑真实数学。
+    """
 
     def __init__(self, image_dir, vm):
-        model = HomographyModel()
-        model._matrix = np.array([[0.5, 0, 0], [0, 0.5, 0], [0, 0, 1]], dtype=np.float64)  # pixel * 0.5 = mm
-        model._reproj_error = 0.5
-        catalog = HomographyCatalog(image_dir / "homography")
-        catalog.publish(
-            LayerDraft(
-                LayerRef(LayerScope("source_area_obs"), "default"),
-                model,
-                anchor_z=0.0,
-                calibration_pose=RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0),
-            )
-        )
-        super().__init__(
-            calibrations=catalog.inventory(),
-            image_dir=str(image_dir),
-            vm_client=vm,
-            catalog=catalog,
-        )
+        store, _backend, _archives = build_backend(image_dir)
+        super().__init__(store, stored=store.load(), image_dir=str(image_dir), vm_client=vm)
         self.detect_calls: list[tuple[str, str]] = []  # (image_path, color)
+        self._det = consistent_detection((0.366, -0.244))
 
     def _detect_sync(self, path, color, waypoint=None):
         from embodied_agent.vision.colors import to_en
@@ -63,13 +45,7 @@ class _StubDetectBackend(OpenCVDetectBackend):
         self.detect_calls.append((path, color))
         if to_en(color) != "RED":
             return []
-        return [
-            {
-                "center_u": 200.0,
-                "center_v": 100.0,
-                "corners_px": [(190.0, 90.0), (210.0, 90.0), (210.0, 110.0), (190.0, 110.0)],
-            }
-        ]
+        return [self._det]
 
 
 class TestDetectColorsOneShotMultiColor:
@@ -79,7 +55,7 @@ class TestDetectColorsOneShotMultiColor:
         (tmp_path / "00_20260802120000000.jpeg").write_bytes(b"\xff\xd8\xff")  # 伪 jpeg（检测已打桩不读内容）
         vm = _CountingVm()
         backend = _StubDetectBackend(tmp_path, vm)
-        pose = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
+        pose = flange_pose()
 
         batches = await backend.detect_colors(["红", "绿", "蓝"], "source_area_obs", pose)
 
@@ -95,7 +71,7 @@ class TestDetectColorsOneShotMultiColor:
         (tmp_path / "00_20260802120000000.jpeg").write_bytes(b"\xff\xd8\xff")
         vm = _CountingVm()
         backend = _StubDetectBackend(tmp_path, vm)
-        pose = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
+        pose = flange_pose()
 
         multi = await backend.detect_colors(["红"], "source_area_obs", pose)
         single = await backend.detect_with_evidence("红", "source_area_obs", pose)
@@ -105,6 +81,8 @@ class TestDetectColorsOneShotMultiColor:
         assert multi_obj.x == pytest.approx(single_obj.x)
         assert multi_obj.y == pytest.approx(single_obj.y)
         assert multi_obj.z == pytest.approx(single_obj.z)
-        # 像素 (200,100) → H → (100mm, 50mm) → (0.1m, 0.05m)
-        assert multi_obj.x == pytest.approx(0.1)
-        assert multi_obj.y == pytest.approx(0.05)
+        # 与合成模型自洽：解算结果 = 方块真实世界位置（0.366, -0.244)m
+        assert multi_obj.x == pytest.approx(0.366, abs=1e-4)
+        assert multi_obj.y == pytest.approx(-0.244, abs=1e-4)
+        # 逐检测估高：z = 方块所在平面接触高度（±1mm 级）
+        assert multi_obj.z == pytest.approx(0.33, abs=2e-3)

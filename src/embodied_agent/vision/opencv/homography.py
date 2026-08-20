@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import math
-
 import numpy as np
 
-from embodied_agent.robot.placement_math import mean_frame_angle_deg, wrap_yaw_deviation_deg
+from embodied_agent.robot.placement_math import canonical_angle_from_corners
 
 try:
     import cv2
@@ -76,31 +74,14 @@ class HomographyModel:
         return (float(result[0, 0, 0]), float(result[0, 0, 1]))
 
     def transform_angle(self, corners_px: list[tuple[float, float]]) -> float:
-        """4 角点像素 → 世界系规范角度（度，恒在 [-45, 45)）。
+        """4 角点像素 → 世界系规范角度（度，恒在 [-45°, 45°)）。
 
-        正方形 90° 旋转对称：两对平行边各自向量平均得两个方向估计
-        （v01−v23、v12−v30，对边相消即角点噪声对消），mod 90 折叠后用
-        4θ 圆平均合成。minAreaRect 的 w/h 交换歧义（"第一条边"是哪条）
-        在数学上消去，输出不再在 θ/θ+90° 间跳变——该跳变曾使抓取对正
-        yaw 逐次掷硬币、吸盘不对称贴合把落点偏置旋转 90°（issue #261）。
+        正方形 90° 旋转对称的规范角数学（对边相消 + mod 90 折叠 + 4θ 圆平均）
+        是任务域共享原语，单一实现见 robot/placement_math.canonical_angle_from_corners
+        （消灭 minAreaRect w/h 交换跳变，issue #261；抽共享 issue #590）。
         """
         world_pts = [self.transform(u, v) for u, v in corners_px]
-        edge1 = (
-            (world_pts[1][0] - world_pts[0][0]) - (world_pts[3][0] - world_pts[2][0]),
-            (world_pts[1][1] - world_pts[0][1]) - (world_pts[3][1] - world_pts[2][1]),
-        )
-        edge2 = (
-            (world_pts[2][0] - world_pts[1][0]) - (world_pts[0][0] - world_pts[3][0]),
-            (world_pts[2][1] - world_pts[1][1]) - (world_pts[0][1] - world_pts[3][1]),
-        )
-        a1 = wrap_yaw_deviation_deg(math.degrees(math.atan2(edge1[1], edge1[0])))
-        a2 = wrap_yaw_deviation_deg(math.degrees(math.atan2(edge2[1], edge2[0])))
-        # 4θ 圆平均：折叠边界（±45°）附近直接算术平均会被回绕污染；
-        # 仅 2 个方向估计、无冗余度，且下游无可信度通道，故显式关闭守卫
-        # （min_resultant=None，issue #386），返回值恒非 None
-        merged = mean_frame_angle_deg([a1, a2], min_resultant=None)
-        assert merged is not None
-        return merged
+        return canonical_angle_from_corners(world_pts)
 
     def calibrate(self, point_pairs: list[tuple[tuple[float, float], tuple[float, float]]]) -> float:
         """从点对计算 Homography，返回平均重投影误差 (px)。"""
