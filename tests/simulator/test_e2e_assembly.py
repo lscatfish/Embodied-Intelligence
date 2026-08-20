@@ -36,6 +36,7 @@ import cv2
 import numpy as np
 import pytest
 import pytest_asyncio
+from sim_testkit_data import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 from embodied_agent.calibration.camera_model_store import CameraModelStore, PlaneArchives
 from embodied_agent.config import AppConfig
@@ -95,9 +96,6 @@ _TABLE_TOUCH_Z = TABLE_SURFACE_Z + SUCTION_REST_LENGTH
 # 标定档位生成位（基座近处）：全局相机模型只取向与高度关系（XY 平移不变），
 # 且各档抬升须留在工作半径内（远侧托盘上方 +10cm 会超程）
 _CALIB_XY = (0.30, 0.0)
-
-_SOURCE_WAYPOINT = "source_area_obs"
-_TARGET_WAYPOINT = "target_area_obs"
 
 # 装配中间解算与 ground truth 的容差（米）：参考 #406 的 <5mm 量级
 _POS_TOLERANCE_M = 0.005
@@ -255,7 +253,7 @@ async def test_assembly_six_blocks_into_matching_slots(assembly_rig):
 
         # 1) 目标区：定位托盘槽（移到托盘正上方再拍，槽底存档平面解算）
         tray_pose = await _move_and_observe(robot, tray_obs_x, tray_obs_y)
-        tray = await vision.find_tray(color_zh, tray_pose, waypoint=_TARGET_WAYPOINT)
+        tray = await vision.find_tray(color_zh, tray_pose, waypoint=TARGET_AREA_OBS)
         assert tray is not None, f"{color_zh} 托盘槽未检出"
         assert tray.color == color_zh
         slot_x, slot_y = _slot_base_xy(world, block_color)
@@ -265,7 +263,7 @@ async def test_assembly_six_blocks_into_matching_slots(assembly_rig):
         # 2) 源区：定位方块（移到该方块正上方再拍，避侧面色带破坏正方形约束）
         block_x, block_y = _block_base_xy(world, block_color)
         block_pose = await _move_and_observe(robot, block_x, block_y)
-        block = await vision.find_block(color_zh, block_pose, waypoint=_SOURCE_WAYPOINT)
+        block = await vision.find_block(color_zh, block_pose, waypoint=SOURCE_AREA_OBS)
         assert block is not None, f"{color_zh} 方块未检出"
         assert block.color == color_zh
         assert block.x == pytest.approx(block_x, abs=_POS_TOLERANCE_M)
@@ -283,7 +281,7 @@ async def test_assembly_six_blocks_into_matching_slots(assembly_rig):
         placed = await vision.confirm_placed(
             color_zh,
             confirm_pose,
-            waypoint=_TARGET_WAYPOINT,
+            waypoint=TARGET_AREA_OBS,
             block_color=color_zh,
             expected_xy=vision.base_position(tray),
         )
