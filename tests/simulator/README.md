@@ -19,6 +19,16 @@ uv run pytest tests/simulator/test_e2e_assembly.py -v
 
 ## 测试基建
 
+### 测试数据单一事实来源（`sim_testkit_data.py`，issue #607）
+
+`tests/simulator/sim_testkit_data.py` 是 simulator 测试数据的单一事实来源（仿
+agent 侧 `tests/embodied_agent/agent/testkit_data.py` 口径，issue #576）。当前只
+收编仿真视觉服务的航点透传标签：`SOURCE_AREA_OBS` / `TARGET_AREA_OBS`（值
+`source_area_obs` / `target_area_obs`，building 侧生产航点常量的仿真镜像，受依赖
+方向约束不做 import）。测试引用航点名一律经此模块符号，不再手打字面量。命名加
+`sim_` 前缀唯一化，避免与 agent 侧 `testkit_data.py` 在扁平 sys.path 上被全量收集
+遮蔽（tests/AGENTS.md 的 step_testkit 先例）。
+
 ### 起三件套的 fixture
 
 装配联调 fixture（`test_e2e_assembly.py::assembly_rig`）只起装配闭环需要的两个

@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 import pytest
 import pytest_asyncio
+from sim_testkit_data import SOURCE_AREA_OBS
 
 from embodied_agent.calibration.camera_model_store import CameraModelStore, PlaneArchives
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
@@ -47,7 +48,6 @@ _CAPTURE_Z = 0.35
 _ANCHOR_Z = TABLE_SURFACE_Z + 0.03 + SUCTION_REST_LENGTH
 # 台面接触高度（本场景无托盘存档需求，占位值取台面）
 _TABLE_TOUCH_Z = TABLE_SURFACE_Z + SUCTION_REST_LENGTH
-_WAYPOINT = "source_area_obs"
 
 
 def _down_pose(x: float, y: float, z: float) -> RobotPose:
@@ -240,7 +240,7 @@ async def test_vision_service_detect_blocks_full_chain(rig, tmp_path):
     )
     service = VisionService(client, backend)
 
-    blocks = await service.detect_blocks("红", capture_pose, waypoint=_WAYPOINT)
+    blocks = await service.detect_blocks("红", capture_pose, waypoint=SOURCE_AREA_OBS)
     assert len(blocks) == 1
     block = blocks[0]
     assert block.color == "红"
