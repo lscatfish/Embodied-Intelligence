@@ -30,6 +30,7 @@
 - 新增测试文件放入对应功能目录，不要放在 tests/ 根目录。
 - `tests/embodied_agent/agent/step_testkit.py` 是 agent step 级共享测试工具：生产深模块窄构造工厂（`make_follower`/`make_searcher`/`make_executor`/`make_prior_builder`）+ 记录型 I/O 替身。命名用 `step_testkit` 而非 `conftest`，避免被根 `tests/conftest.py` 同名遮蔽；agent 测试装配深模块一律复用这些工厂，不再各自复刻。
 - `tests/embodied_agent/agent/testkit_data.py` 是 agent 测试数据单一事实来源（issue #575 首批）：点位名/位姿/fake 子点位只在此定义一次，step_testkit 装配与测试断言共用同一份符号。生产拥有的名字从生产常量 import 派生不重写——区主观察位经 `AREA_MAIN_STATIONS`，生产航点名（`SCENE_OBS`/`SOURCE_AREA_OBS`/`TARGET_AREA_OBS` 等）经 `robot.waypoint`（issue #578）；`DEFAULT_WAYPOINTS` 其余模板键（home/spare_* 等）无常量可导的在此单点定义。测试引用点位名/位姿一律经此模块符号，不再手打字面量。
+- `tests/embodied_agent/gui/payloads.py` 是 gui 测试请求体单一事实来源（issue #595 试点）：每个端点族一个工厂函数（`f(...核心语义参数..., **overrides)` 返回 dict），工厂实例化生产 Pydantic 请求模型并 `model_dump()`——字段名与字段默认值由生产模型单点拥有（改字段名/默认值只动模型，测试自动跟随），`overrides` 覆盖/追加个别字段（`{**Model(...).model_dump(), **overrides}`）。gui 路由测试的 HTTP 请求体一律经 payloads 工厂产出，不再手写 dict。
 - 目录名不得与 Python 标准库重名（如 logging → infra）。
 - 需要真实模型文件的集成测试会自动跳过，无需 GPU 即可跑单元测试。
 - 真实 LLM 用例（`lm_studio_online` fixture）跨 xdist worker 互斥串行（issue #365，filelock 文件锁，锁文件在 `.pytest_cache/`）：本地 2B 模型被并发打会 400 terminated；OS 级锁随进程释放，worker 崩溃不留 stale 锁；离线 skip 路径不触锁，零成本。
