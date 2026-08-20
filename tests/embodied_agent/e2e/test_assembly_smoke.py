@@ -27,7 +27,7 @@ from aubo_smoke_server.state import ArmState
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.client import RobotClient
 from embodied_agent.robot.service import RobotService
-from embodied_agent.robot.waypoint import WaypointManager
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, WaypointManager
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
 from embodied_agent.vision.vm_client import VmClient
 from robot_protocol.pose import RobotPose
@@ -115,7 +115,7 @@ class TestVisionChainAbsoluteCoords:
     @pytest.mark.asyncio
     async def test_detect_returns_absolute_meters(self, stack):
         pose = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
-        objects = await stack["vision"].detect("RED", "source_area_obs", pose)
+        objects = await stack["vision"].detect("RED", SOURCE_AREA_OBS, pose)
         assert len(objects) >= 1
         obj = objects[0]
         # 绝对坐标 = 拍照位 + 相机偏移（米），落在合理工作区
