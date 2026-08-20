@@ -177,6 +177,10 @@ class TestColorProfileStore:
 
     def test_colors_are_uppercased(self, tmp_path):
         store = ColorProfileStore(base_dir=tmp_path)
+        # 刻意保留 "red"/"RED" 字面量（#611 偏离 1，主代理裁决保留）：本测试验证
+        # ColorProfileStore 的大写归一化（存储键 = 输入 .upper() 的结果），输出由
+        # Python upper() 决定而非 ZH_TO_EN；符号化会与生产映射造假耦合（英文名改名后
+        # 本测试应保持绿，符号化反而误红）。
         store.add_sample("wp", "red", ColorSample(ranges=[{"H": (0, 5), "S": (1, 2), "V": (3, 4)}], area=1))
         raw = json.loads((tmp_path / "wp.json").read_text(encoding="utf-8"))
         assert "RED" in raw["colors"]

@@ -21,5 +21,5 @@ EN_GREEN = ZH_TO_EN[ZH_GREEN]
 EN_BLUE = ZH_TO_EN[ZH_BLUE]
 EN_PURPLE = ZH_TO_EN[ZH_PURPLE]
 
-COLORS_ZH = tuple(ZH_TO_EN)
+# 英文六色全集（ZH_TO_EN 插入序）。中文全集 COLORS_ZH 因测试树零引用已删（#611 评审 H1）。
 COLORS_EN = tuple(ZH_TO_EN.values())
