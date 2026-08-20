@@ -23,6 +23,9 @@ Agent 侧所有运动命令统一走 `robot/client.py::_send_motion`，恒定追
 3. **残留清理确认**：全文件仅 `_parse_motion` 一处引用"无挡位默认 MEDIUM"语义，
    已随 docstring 一并清理；`web/app.py`、`panel_logic.js` 的"默认 MEDIUM"是面板
    点动默认挡位参数（前端语义），与"无挡位运动命令"无关，未改动。
+4. **评审收敛（minor）**：模块 docstring 错误映射处补注记——无挡位运动命令一律
+   BAD_ARGS，严格于真机宽容行为（AUBO Lua 侧 DEFAULT_SPEED_GEAR=MEDIUM 兜底），
+   属 issue #587 定案的有意偏离，避免"全真协议"措辞误导调试者。
 
 ## 测试
 
