@@ -29,7 +29,8 @@ def hsv_block_image(
 
 
 def profile(ranges: list[dict], area: tuple[float, float]) -> dict:
-    return {"ranges": ranges, "area": area}
+    """单匹配器颜色档案（ColorProfileStore 编译产物形态）。"""
+    return {"matchers": [{"ranges": ranges, "area": area}]}
 
 
 class TestProfileMode:
@@ -91,6 +92,14 @@ class TestProfileMode:
         assert det.detect(img, "RED") == []
         img2 = hsv_block_image((60, 200, 200))  # 绿
         assert len(det.detect(img2, "GREEN")) == 1
+
+    def test_profile_without_matchers_raises(self):
+        """旧扁平形态或缺失 matchers 键必须显式报错，不做静默降级。"""
+        img = hsv_block_image((60, 200, 200))
+        det = ColorDetector()
+        for bad in ({"ranges": [{"H": (55, 65), "S": (150, 255), "V": (150, 255)}], "area": (1000, 12000)}, {}):
+            with pytest.raises(ValueError, match="matchers"):
+                det.detect(img, "GREEN", profile=bad)
 
     def test_default_mode_rejects_rectangle(self):
         """不传 profile：颜色命中但边长比不足 0.90 的长方形必须被剔除。"""
