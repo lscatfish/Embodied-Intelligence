@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from step_testkit import make_prior_builder  # noqa: E402
 from test_agent_flow import make_ctx  # noqa: E402
+from testkit_data import WAYPOINT_TARGET_OBS  # noqa: E402
 
 from embodied_agent.agent.workspace import WorkspaceObject  # noqa: E402
 from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
@@ -63,7 +64,7 @@ def _make_opencv_ctx(tmp_path, *, profile_colors=None):
     color_profiles = ColorProfileStore(base_dir=tmp_path / "colors")
     sample = ColorSample(ranges=[{"H": (0, 10), "S": (80, 255), "V": (80, 255)}], area=1000)
     for color in profile_colors if profile_colors is not None else set(ZH_TO_EN.values()):
-        color_profiles.add_sample("target_area_obs", color, sample)
+        color_profiles.add_sample(WAYPOINT_TARGET_OBS, color, sample)
     backend = FakeMultiColorBackend(color_profiles, tmp_path)
     ctx.vision = VisionService(vm, backend)
     return ctx, robot, backend
@@ -82,7 +83,7 @@ class TestSingleStationMappingOpenCV:
         )
 
         assert robot.commands.count("MOVEJ") == 1
-        assert backend.multi_calls == [("target_area_obs", tuple(ZH_TO_EN), PLANE_SLOT_FLOOR)]
+        assert backend.multi_calls == [(WAYPOINT_TARGET_OBS, tuple(ZH_TO_EN), PLANE_SLOT_FLOOR)]
         assert ctx.workspace.mapped_count() == 6
 
     @pytest.mark.asyncio
