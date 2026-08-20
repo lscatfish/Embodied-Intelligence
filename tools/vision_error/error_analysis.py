@@ -39,6 +39,7 @@ class ErrorSample:
     pixel_v: float
     world_x_mm: float
     world_y_mm: float
+    world_z_m: float = 0.0  # 目标面接触高度（#590 逐检测估高；0 兼容旧会话）
 
 
 @dataclass(frozen=True)

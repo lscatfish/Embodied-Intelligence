@@ -5,7 +5,7 @@
 网格完成后由 CLI 进入手调补点循环（用户 jog，回车触发 capture_manual）。
 
 测量口径与生产完全一致：检测走 OpenCVDetectBackend.detect_colors（内部
-DetectionService PROFILE_THEN_DEFAULT），解算走 HomographyCatalog 默认层 +
+DetectionService PROFILE_THEN_DEFAULT），解算走全局相机模型（#590）+
 现有位移补偿——本服务不另写任何检测/解算逻辑，只编排与记录。
 
 位姿门槛（测量模式，比生产 Z±5mm/旋转±1° 严）：拍照位姿相对标定位
@@ -115,7 +115,7 @@ class VisionErrorSessionService:
         self._logger = logger
 
         self._obs_pose: RobotPose | None = None
-        self._calibration = None  # StoredLayer（start 时解析，与检测同一目录快照）
+        self._stored = None  # StoredCameraModel（start 时解析，与检测同一快照）
         self._image_size: tuple[int, int] | None = None  # (width, height)，首个有效站位读取
         self._layer_name: str | None = None
         self._stations: list[StationRecord] = []
@@ -154,8 +154,12 @@ class VisionErrorSessionService:
         obs = self._robot.waypoint_pose(self._waypoint)
         if obs is None:
             raise VisionErrorSessionError(f"点位 {self._waypoint} 未示教，请先在点位管理中示教观察位")
-        # 标定层缺失时 CalibrationNotReadyError 直接上浮（与生产同一解析路径）
-        self._calibration = self._backend.calibration_for(self._waypoint)
+        # 模型未标定时 CalibrationNotReadyError 直接上浮（与生产同一解析路径）
+        from embodied_agent.vision.opencv.backend import CalibrationNotReadyError
+
+        self._stored = self._backend.stored_model()
+        if self._stored is None:
+            raise CalibrationNotReadyError("uncalibrated")
         self._obs_pose = obs
         if self._output_dir is None:
             self._output_dir = self._output_root / datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -200,15 +204,19 @@ class VisionErrorSessionService:
         return await self._capture_station("manual", f"manual-{manual_count}", None)
 
     def _require_started(self) -> None:
-        if self._obs_pose is None or self._calibration is None:
+        if self._obs_pose is None or self._stored is None:
             raise VisionErrorSessionError("会话未开始（先 await start()）")
 
     # ─── 单站位采样 ───
 
     def _check_pose_gate(self, pose: RobotPose) -> str | None:
-        """测量位姿门槛：超过返回拒绝原因文案，未超过返回 None。"""
-        delta_z_m = pose.z - self._calibration.calibration_pose.z
-        rotation_deg = quaternion_angle_deg(pose.quaternion, self._calibration.calibration_pose.quaternion)
+        """测量位姿门槛：超过返回拒绝原因文案，未超过返回 None。
+
+        Z 门槛对观察位示教高度（测量站位纪律：同高度 XY 采样才可比）；
+        旋转门槛对标定基准朝向（模型唯一硬前提，#590）。
+        """
+        delta_z_m = pose.z - self._obs_pose.z
+        rotation_deg = quaternion_angle_deg(pose.quaternion, self._stored.model.reference_pose.quaternion)
         if abs(delta_z_m) > self._dz_tol:
             return f"拍照位姿 Z 差 {delta_z_m * 1000:+.2f}mm 超过 ±{self._dz_tol * 1000:.0f}mm，请调整臂高后重试该站位"
         if rotation_deg > self._rot_tol:
@@ -216,7 +224,7 @@ class VisionErrorSessionService:
         return None
 
     def _expected_pixel(self, color: str, pose: RobotPose) -> tuple[float, float] | None:
-        """掉色色的预期像素位置：该色已有样本世界均值 → 减站位位移 → 单应逆映射回像素。
+        """掉色色的预期像素位置：该色样本世界均值 → 按当站位位姿反投影回像素（#590）。
 
         该色此前无任何样本时不可得（无均值可算），返回 None。
         """
@@ -225,10 +233,8 @@ class VisionErrorSessionService:
             return None
         mean_x = sum(s.world_x_mm for s in own) / len(own)
         mean_y = sum(s.world_y_mm for s in own) / len(own)
-        calib = self._calibration.calibration_pose
-        plane_x = mean_x - (pose.x - calib.x) * 1000.0
-        plane_y = mean_y - (pose.y - calib.y) * 1000.0
-        return self._calibration.model.inverse_transform(plane_x, plane_y)
+        mean_z = sum(s.world_z_m for s in own) / len(own)
+        return self._stored.model.world_to_pixel(mean_x, mean_y, capture_pose=pose, plane_touch_z=mean_z)
 
     async def _capture_station(self, kind: str, label: str, offset_mm: tuple[float, float] | None) -> StationOutcome:
         """单站位：位姿门槛 → 六色同帧检测 → 样本/缺失记录 → 原图与位姿落盘。"""
@@ -255,7 +261,6 @@ class VisionErrorSessionService:
         # 六色同帧检测（生产口径：一次 CAPTURE，逐色检测共用同一张图）
         batches = await self._backend.detect_colors(list(self._colors), self._waypoint, pose)
         image_path = batches[self._colors[0]].image_path
-        self._layer_name = batches[self._colors[0]].layer
 
         image_filename = f"station_{index:03d}{Path(image_path).suffix}"
         await asyncio.to_thread(shutil.copyfile, image_path, self.output_dir / image_filename)
@@ -293,6 +298,7 @@ class VisionErrorSessionService:
                     pixel_v=det["center_v"],
                     world_x_mm=obj.x * 1000.0,
                     world_y_mm=obj.y * 1000.0,
+                    world_z_m=obj.z,
                 )
             )
             self._sample_poses.append(pose)
@@ -326,9 +332,8 @@ class VisionErrorSessionService:
 
     def _samples_payload(self) -> dict:
         return {
-            "version": 1,
+            "version": 2,
             "waypoint": self._waypoint,
-            "layer": self._layer_name,
             "shape": self._shape.name,
             "step_mm": self._step_mm,
             "started_at": datetime.now().isoformat(),
@@ -336,7 +341,8 @@ class VisionErrorSessionService:
             "image_height": self._image_size[1] if self._image_size else None,
             "dz_tolerance_mm": self._dz_tol * 1000.0,
             "rotation_tolerance_deg": self._rot_tol,
-            "calibration_pose": _pose_dict(self._calibration.calibration_pose),
+            "model_reference_pose": _pose_dict(self._stored.model.reference_pose),
+            "plane_archives": self._stored.plane_archives.to_dict(),
             "stations": [
                 {
                     "index": s.index,
@@ -359,6 +365,7 @@ class VisionErrorSessionService:
                     "pixel_v": s.pixel_v,
                     "world_x_mm": s.world_x_mm,
                     "world_y_mm": s.world_y_mm,
+                    "world_z_m": s.world_z_m,
                     "image": self._stations[s.station_index].image,
                     "pose": _pose_dict(self._sample_poses[i]),
                 }

@@ -4,7 +4,7 @@
 检测/解算，出每算法报告与多算法对比报告。算法改进（如 L1 正方形约束
 拟合）用完全相同的输入做 A/B，无需二次现场测量。
 
-解算口径：HomographyCatalog 默认层 transform + 站位位姿位移补偿，
+解算口径：全局相机模型 transform（按当站位位姿，#590），
 与生产 _detect_from_image 的数学完全一致；差异只在像素检出算法本身。
 """
 
@@ -27,7 +27,7 @@ from error_analysis import (
 )
 from error_session import SIX_COLORS
 
-from embodied_agent.calibration.homography_catalog import CALIB_DIR, HomographyCatalog, StoredLayer
+from embodied_agent.calibration.camera_model_store import CAMERA_MODEL_FILE, CameraModelStore, StoredCameraModel
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 from robot_protocol.pose import RobotPose
 
@@ -85,8 +85,8 @@ class RecomputeResult:
 class ErrorRecomputeService:
     """离线重算编排：读存盘会话 → 逐算法重检重算 → 报告落盘。"""
 
-    def __init__(self, *, catalog: HomographyCatalog | None = None):
-        self._catalog = catalog or HomographyCatalog(CALIB_DIR)
+    def __init__(self, *, camera_model_store: CameraModelStore | None = None):
+        self._store = camera_model_store or CameraModelStore(CAMERA_MODEL_FILE)
 
     @staticmethod
     def _pose_from_dict(data: dict) -> RobotPose:
@@ -99,15 +99,11 @@ class ErrorRecomputeService:
         payload = json.loads(path.read_text(encoding="utf-8"))
         return payload
 
-    def _resolve_layer(self, payload: dict) -> StoredLayer:
-        waypoint = payload["waypoint"]
-        try:
-            scope = self._catalog.inspect(waypoint).scope(None)
-            return scope.resolve(payload.get("layer"))
-        except (ValueError, LookupError) as exc:
-            # 目录层领域错误（InvalidLayerScopeError/LayerNotFoundError/无标定目录/层格式无效）
-            # 均为 ValueError/LookupError 子类；编程错误（TypeError/AttributeError 等）不上包，直接上浮
-            raise RecomputeError(f"观察位 {waypoint} 的标定层解析失败: {exc}") from exc
+    def _resolve_model(self) -> StoredCameraModel:
+        stored = self._store.load()
+        if stored is None:
+            raise RecomputeError("全局相机模型未标定或文件无效，无法离线重算")
+        return stored
 
     async def recompute(
         self,
@@ -120,7 +116,7 @@ class ErrorRecomputeService:
         """对存盘会话逐算法重新解算并出对比报告。"""
         session_dir = Path(session_dir)
         payload = await asyncio.to_thread(self._load_session, session_dir)
-        layer = self._resolve_layer(payload)
+        stored_model = self._resolve_model()
         waypoint = payload["waypoint"]
         width, height = payload["image_width"], payload["image_height"]
         if not width or not height:
@@ -145,6 +141,7 @@ class ErrorRecomputeService:
                 pixel_v=s["pixel_v"],
                 world_x_mm=s["world_x_mm"],
                 world_y_mm=s["world_y_mm"],
+                world_z_m=float(s.get("world_z_m", 0.0)),
             )
             for s in payload["samples"]
         ]
@@ -163,7 +160,7 @@ class ErrorRecomputeService:
         algorithm_reports: dict[str, ErrorAnalysisReport] = {}
         for algorithm in algorithms:
             samples, missing = await self._resolve_with_algorithm(
-                algorithm, stations, colors, waypoint, layer, session_dir
+                algorithm, stations, colors, waypoint, stored_model, payload, session_dir
             )
             report = analyzer.analyze(samples, missing)
             algorithm_reports[algorithm.name] = report
@@ -171,7 +168,7 @@ class ErrorRecomputeService:
             await asyncio.to_thread(text_path.write_text, report.render_text(), "utf-8")
 
         compare_path = session_dir / "report_compare.txt"
-        compare_text = self._render_compare(payload, layer, stored_report, algorithm_reports)
+        compare_text = self._render_compare(payload, stored_model, stored_report, algorithm_reports)
         await asyncio.to_thread(compare_path.write_text, compare_text, "utf-8")
         return RecomputeResult(
             session_dir=session_dir,
@@ -186,25 +183,36 @@ class ErrorRecomputeService:
         stations: list[dict],
         colors: list[str],
         waypoint: str,
-        layer: StoredLayer,
+        stored_model: StoredCameraModel,
+        payload: dict,
         session_dir: Path,
     ) -> tuple[list[ErrorSample], list[MissingEvent]]:
-        """逐站位逐色：注入算法重检 → homography 解算 + 站位位姿位移补偿（生产口径）。"""
+        """逐站位逐色：注入算法重检 → 全局模型按当站位位姿解算（生产口径，#590）。
+
+        平面高度取该色存盘样本的接触高度均值（无样本回落槽底存档）；模型对
+        位姿的修正在 transform 内部完成，位移补偿不再单独存在。
+        """
+        model = stored_model.model
+        samples_of = payload["samples"]
+        plane_by_color: dict[str, float] = {}
+        for color in colors:
+            own = [s for s in samples_of if s["color"] == color]
+            if own:
+                plane_by_color[color] = sum(float(s.get("world_z_m", 0.0)) for s in own) / len(own)
+            else:
+                plane_by_color[color] = stored_model.plane_archives.slot_floor_touch_z
         samples: list[ErrorSample] = []
         missing: list[MissingEvent] = []
-        calib = layer.calibration_pose
         for station in stations:
             image_path = session_dir / station["image"]
             image = await asyncio.to_thread(cv2.imread, str(image_path))
             if image is None:
                 raise RecomputeError(f"无法读取图像: {image_path}")
             pose = self._pose_from_dict(station["pose"])
-            dx_mm = (pose.x - calib.x) * 1000.0
-            dy_mm = (pose.y - calib.y) * 1000.0
             for color in colors:
                 detections = await asyncio.to_thread(algorithm.detect, image, color, waypoint)
                 if not detections:
-                    expected = self._expected_pixel(samples, color, layer, dx_mm, dy_mm)
+                    expected = self._expected_pixel(samples, color, model, pose, plane_by_color[color])
                     missing.append(
                         MissingEvent(
                             color=color,
@@ -216,7 +224,9 @@ class ErrorRecomputeService:
                     )
                     continue
                 det = max(detections, key=lambda d: d.get("area", 0.0))  # 取最大面积候选（同生产 detections[0] 语义）
-                x_mm, y_mm = layer.model.transform(det["center_u"], det["center_v"])
+                x_mm, y_mm = model.transform(
+                    det["center_u"], det["center_v"], capture_pose=pose, plane_touch_z=plane_by_color[color]
+                )
                 samples.append(
                     ErrorSample(
                         color=color,
@@ -224,28 +234,29 @@ class ErrorRecomputeService:
                         station_label=station["label"],
                         pixel_u=det["center_u"],
                         pixel_v=det["center_v"],
-                        world_x_mm=x_mm + dx_mm,
-                        world_y_mm=y_mm + dy_mm,
+                        world_x_mm=x_mm,
+                        world_y_mm=y_mm,
+                        world_z_m=plane_by_color[color],
                     )
                 )
         return samples, missing
 
     @staticmethod
     def _expected_pixel(
-        samples: list[ErrorSample], color: str, layer: StoredLayer, dx_mm: float, dy_mm: float
+        samples: list[ErrorSample], color: str, model, pose: RobotPose, plane_touch_z: float
     ) -> tuple[float, float] | None:
-        """掉色色的预期像素位置：该算法本轮该色世界均值 → 减站位位移 → 单应逆映射。"""
+        """掉色色的预期像素位置：该算法本轮该色世界均值 → 按当站位位姿反投影。"""
         own = [s for s in samples if s.color == color]
         if not own:
             return None
-        mean_x = sum(s.world_x_mm for s in own) / len(own) - dx_mm
-        mean_y = sum(s.world_y_mm for s in own) / len(own) - dy_mm
-        return layer.model.inverse_transform(mean_x, mean_y)
+        mean_x = sum(s.world_x_mm for s in own) / len(own)
+        mean_y = sum(s.world_y_mm for s in own) / len(own)
+        return model.world_to_pixel(mean_x, mean_y, capture_pose=pose, plane_touch_z=plane_touch_z)
 
     @staticmethod
     def _render_compare(
         payload: dict,
-        layer: StoredLayer,
+        stored_model: StoredCameraModel,
         stored_report: ErrorAnalysisReport,
         algorithm_reports: dict[str, ErrorAnalysisReport],
     ) -> str:
@@ -253,7 +264,7 @@ class ErrorRecomputeService:
         lines = [
             "视觉误差离线重算对比报告",
             "=" * 40,
-            f"观察位: {payload['waypoint']} | 标定层: {layer.ref.name} | "
+            f"观察位: {payload['waypoint']} | 模型指纹: {stored_model.fingerprint[:8]}… | "
             f"图像尺寸: {payload['image_width']}x{payload['image_height']}",
             f"算法序列: stored（存盘样本）, {', '.join(algorithm_reports)}",
             "",
