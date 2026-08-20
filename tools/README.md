@@ -22,7 +22,7 @@ tools/<工具名>/
 | `aubo_smoke_server/` | AUBO 机械臂状态化 TCP 冒烟服务端（asyncio，全协议 + Web 控制页） | lscatfish |
 | `speech_mock/` | Speech WebSocket mock 服务端（:8765），模拟 EAI_BOX 语音事件 | lscatfish |
 | `speech_assets/` | 批量生成预合成 TTS 语音文件 | lscatfish |
-| `vm_smoke_server/` | VisionMaster TCP 冒烟模拟服务端（V2.0 协议，--region 定区域；支持从 `tests/embodied_agent/data/pack4_task2/` 测试集装载回放池，按时间线事件序喂图并携带点位归属） | lscatfish |
+| `vm_smoke_server/` | VisionMaster TCP 冒烟模拟服务端（V2.0 协议，--region 定区域；支持从管线测试集目录装载回放池，按时间线事件序喂图并携带点位归属（回放数据集待新采，#573）） | lscatfish |
 | `vm_tcp_test/` | VisionMaster TCP 协议全面测试（六色/边界/连续/恢复） | lscatfish |
 | `benchmarks/` | 一次性基准脚本（如 tts_cpu_vs_gpu.py），非独立包、无 README | lscatfish |
 
