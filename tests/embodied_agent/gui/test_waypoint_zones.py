@@ -16,6 +16,7 @@ from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.routes import create_router
 from embodied_agent.gui.server import GuiServer
+from embodied_agent.robot.waypoint import SCENE_OBS, SOURCE_AREA_OBS, TARGET_AREA_OBS, TASK_CARD_OBS
 
 
 @pytest.fixture
@@ -50,27 +51,27 @@ class TestZonesLabelFromNote:
 
     def test_zones_label_comes_from_note(self, client):
         c, gui = client
-        gui.waypoints.update_note("source_area_obs", "自定义源区名")
+        gui.waypoints.update_note(SOURCE_AREA_OBS, "自定义源区名")
         zones = {z["key"]: z for z in c.get("/api/zones").json()["zones"]}
-        assert zones["source_area_obs"]["label"] == "自定义源区名"
+        assert zones[SOURCE_AREA_OBS]["label"] == "自定义源区名"
 
     def test_zones_default_labels_are_zone_names(self, client):
         """默认模板下四个拍照区 note 即拍照区中文名（与旧硬编码 label 对齐）。"""
         c, _ = client
         zones = {z["key"]: z["label"] for z in c.get("/api/zones").json()["zones"]}
-        assert zones["scene_obs"] == "任务一拍照区"
-        assert zones["task_card_obs"] == "任务二卡拍照区"
-        assert zones["source_area_obs"] == "物块源拍照区"
-        assert zones["target_area_obs"] == "托盘拍照区"
+        assert zones[SCENE_OBS] == "任务一拍照区"
+        assert zones[TASK_CARD_OBS] == "任务二卡拍照区"
+        assert zones[SOURCE_AREA_OBS] == "物块源拍照区"
+        assert zones[TARGET_AREA_OBS] == "托盘拍照区"
 
     def test_zones_needs_calibration_flag(self, client):
         """场景/任务卡拍照位交大模型识图，无需九点标定；物块源/托盘区需标定。"""
         c, _ = client
         zones = {z["key"]: z["needs_calibration"] for z in c.get("/api/zones").json()["zones"]}
-        assert zones["scene_obs"] is False
-        assert zones["task_card_obs"] is False
-        assert zones["source_area_obs"] is True
-        assert zones["target_area_obs"] is True
+        assert zones[SCENE_OBS] is False
+        assert zones[TASK_CARD_OBS] is False
+        assert zones[SOURCE_AREA_OBS] is True
+        assert zones[TARGET_AREA_OBS] is True
 
 
 class TestWaypointNoteUpdate:
@@ -131,14 +132,14 @@ class TestCalibDetectParams:
 
     def test_waypoint_param_passes_through(self, config, tmp_path):
         c, ctx = self._client_with_vision(config, tmp_path)
-        resp = c.post("/api/calibration/detect", json={"waypoint": "scene_obs", "color": "RED"})
+        resp = c.post("/api/calibration/detect", json={"waypoint": SCENE_OBS, "color": "RED"})
         assert resp.status_code == 200
         _, kwargs = ctx.vision.detect_blocks.await_args
-        assert kwargs["waypoint"] == "scene_obs"
+        assert kwargs["waypoint"] == SCENE_OBS
 
     def test_target_zone_uses_detect_trays(self, config, tmp_path):
         c, ctx = self._client_with_vision(config, tmp_path)
-        resp = c.post("/api/calibration/detect", json={"waypoint": "target_area_obs", "color": "RED"})
+        resp = c.post("/api/calibration/detect", json={"waypoint": TARGET_AREA_OBS, "color": "RED"})
         assert resp.status_code == 200
         ctx.vision.detect_trays.assert_awaited_once()
 
@@ -148,7 +149,7 @@ class TestCalibDetectParams:
         resp = c.post("/api/calibration/detect", json={"zone": "source", "color": "RED"})
         assert resp.status_code == 200
         _, kwargs = ctx.vision.detect_blocks.await_args
-        assert kwargs["waypoint"] == "source_area_obs"
+        assert kwargs["waypoint"] == SOURCE_AREA_OBS
 
     def test_missing_waypoint_and_zone_400(self, config, tmp_path):
         c, _ = self._client_with_vision(config, tmp_path)
@@ -164,7 +165,7 @@ class TestCalibDetectParams:
             tmp_path,
             detect_side_effect=CalibrationNotReadyError("uncalibrated"),
         )
-        resp = c.post("/api/calibration/detect", json={"waypoint": "source_area_obs", "color": "RED"})
+        resp = c.post("/api/calibration/detect", json={"waypoint": SOURCE_AREA_OBS, "color": "RED"})
         assert resp.status_code == 400
         detail = resp.json()["detail"]
         assert detail["reason"] == "uncalibrated"
@@ -173,7 +174,7 @@ class TestCalibDetectParams:
         c, ctx = self._client_with_vision(config, tmp_path)
         ctx.robot.get_pose.side_effect = ConnectionError("AUBO 未连接")
 
-        resp = c.post("/api/calibration/detect", json={"waypoint": "source_area_obs", "color": "RED"})
+        resp = c.post("/api/calibration/detect", json={"waypoint": SOURCE_AREA_OBS, "color": "RED"})
 
         assert resp.status_code == 503
         assert resp.json()["detail"]["reason"] == "robot_unavailable"
@@ -203,7 +204,7 @@ class TestCalibDetectParams:
 
         resp = c.post(
             "/api/calibration/detect",
-            json={"waypoint": "source_area_obs", "color": "RED"},
+            json={"waypoint": SOURCE_AREA_OBS, "color": "RED"},
         )
 
         assert resp.status_code == 200
