@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import click
 
 from embodied_agent.health import SERVICE_LABELS, SERVICE_ORDER
+from embodied_agent.robot.waypoint import SCENE_OBS, TASK_CARD_OBS
 
 if TYPE_CHECKING:
     from embodied_agent.ai.client import AIClient
@@ -179,8 +180,8 @@ def run_bridge() -> None:
 
 
 _CAPTURE_SCENE_MAP = {
-    "taskcard1": "scene_obs",
-    "taskcard2": "task_card_obs",
+    "taskcard1": SCENE_OBS,
+    "taskcard2": TASK_CARD_OBS,
 }
 
 
