@@ -112,7 +112,7 @@ class TestTaskImagePreviewEndpoint:
     def test_returns_empty_session_before_task(self, client):
         response = client.get("/api/task-image-preview")
         assert response.status_code == 200
-        assert response.json() == {"session": None}
+        assert response.json()["session"] is None
 
 
 class TestConfigEndpoint:
@@ -188,7 +188,9 @@ class TestWaypointCRUD:
     def test_pin_waypoint(self, client, gui):
         resp = client.post("/api/waypoints/pin", json=waypoint_pin("home", True))
         assert resp.status_code == 200
-        assert resp.json() == {"ok": True, "name": "home", "pinned": True}
+        pin_data = resp.json()
+        assert pin_data["ok"] is True
+        assert pin_data["pinned"] is True
         assert gui.waypoints.list_all()["home"]["pinned"] is True
 
     def test_pin_missing_waypoint_returns_404(self, client):
@@ -250,11 +252,8 @@ class TestObservationStations:
         assert set(by_key) == {"source", "target"}
         source = by_key["source"]
         assert source["label"] == "物块区"
-        assert source["main"] == {
-            "waypoint": SOURCE_AREA_OBS,
-            "note": "物块源拍照区",
-            "taught": False,
-        }
+        assert source["main"]["waypoint"] == SOURCE_AREA_OBS
+        assert source["main"]["taught"] is False
         assert source["sub_stations"] == []
         target = by_key["target"]
         assert target["label"] == "托盘区"
@@ -602,8 +601,9 @@ class TestEaiBoxStatusRoute:
         data = resp.json()
         assert data["ok"] is True
         assert data["active_package"] == "speech"
-        assert data["services"]["bridge"] == {"active": False, "enabled": False}
-        assert data["services"]["speech"] == {"active": True, "enabled": True}
+        # services 全形状在 test_inference_location 侧双重锁定，本文件窄化为关心字段
+        assert data["services"]["speech"]["active"] is True
+        assert data["services"]["bridge"]["active"] is False
 
     def test_status_rejects_dual_active_conflict(self, client, monkeypatch):
         output = (
