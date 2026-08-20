@@ -20,8 +20,10 @@ from camera_model_testkit import (  # noqa: E402
     ANCHOR_TOUCH,
     CUP_OFFSET,
     FOCAL,
+    HEIGHT,
     OBS_XY,
     OBS_Z,
+    WIDTH,
     consistent_detection,
     flange_pose,
     project,
@@ -148,6 +150,34 @@ class FakeDetection:
         return ([det], "calibrated")
 
 
+class _ScaledDetection:
+    """把投影 oracle 的 1280 基准像素等比缩放到目标分辨率，可叠加逐点交替抖动。
+
+    归一化几何不变（同 HFOV），缩放后与目标分辨率内参自洽；交替 ± 抖动制造
+    无法被主点平移吸收的残差，用于把重投影顶进（1.0, 2.4）px 区间（issue #644）。
+    """
+
+    def __init__(self, base, *, sx: float, sy: float, jitter_px: float = 0.0):
+        self._base = base
+        self._sx = sx
+        self._sy = sy
+        self._jitter = jitter_px
+        self._i = 0
+
+    def detect(self, image, color, waypoint, *, policy=None):
+        detections, status = self._base.detect(image, color, waypoint, policy=policy)
+        out = []
+        for det in detections:
+            sign = 1.0 if self._i % 2 == 0 else -1.0
+            self._i += 1
+            scaled = dict(det)
+            scaled["center_u"] = det["center_u"] * self._sx + sign * self._jitter
+            scaled["center_v"] = det["center_v"] * self._sy
+            scaled["corners_px"] = [(u * self._sx + sign * self._jitter, v * self._sy) for u, v in det["corners_px"]]
+            out.append(scaled)
+        return (out, status)
+
+
 class FakeVision:
     def __init__(self, image_path: str):
         self.image_path = image_path
@@ -175,16 +205,16 @@ def _config(**overrides) -> AppConfig:
     return AppConfig(**values)
 
 
-def _image_file(tmp_path) -> str:
-    """真实 1280×960 灰度 jpeg：finish 探相机分辨率读它。"""
+def _image_file(tmp_path, width: int = 1280, height: int = 960) -> str:
+    """真实灰度 jpeg：finish 探相机分辨率读它（默认 1280×960）。"""
     path = tmp_path / "00_sweep.jpeg"
-    cv2.imwrite(str(path), np.zeros((960, 1280), dtype=np.uint8))
+    cv2.imwrite(str(path), np.zeros((height, width), dtype=np.uint8))
     return str(path)
 
 
-def _make_service(tmp_path, *, robot=None, detection=None, config=None):
+def _make_service(tmp_path, *, robot=None, detection=None, config=None, image_size=(1280, 960)):
     robot = robot or FakeRobot()
-    image_path = _image_file(tmp_path)
+    image_path = _image_file(tmp_path, *image_size)
     service = HomographySweepService(
         robot=robot,
         waypoints=FakeWaypoints(),
@@ -274,6 +304,36 @@ async def test_full_session_publishes_model_and_archives(tmp_path):
     assert stored is not None
     assert stored.plane_archives.slot_floor_touch_z == pytest.approx(SLOT_FLOOR_TOUCH, abs=1e-3)
     assert stored.model.quality.tier_count == 3
+
+
+@pytest.mark.asyncio
+async def test_quality_gate_scales_with_image_width(tmp_path):
+    """质量闸阈值按图宽换算（issue #644）：同一 ±1.5px 交替抖动数据，等比 2×
+    宽度（2560，闸 2.0px）finish 通过且误差落在（1.0, 2.0]；基准 1280（闸 1.0px）
+    被拦。用 4:3 等比分辨率验证换算机制——3:2 非等比缩放破坏方形象素假设，不在此测。"""
+
+    def build(width, height, focal):
+        robot = FakeRobot()
+        detection = _ScaledDetection(FakeDetection(robot), sx=width / WIDTH, sy=height / HEIGHT, jitter_px=1.5)
+        service, _ = _make_service(
+            tmp_path,
+            robot=robot,
+            detection=detection,
+            config=_config(image_dir=str(tmp_path), camera_focal_px=focal),
+            image_size=(width, height),
+        )
+        return service
+
+    service = build(2560, 1920, FOCAL * 2.0)
+    await _run_to_review(service)
+    finish = await service.finish()
+    assert finish["phase"] == "table_wait"
+    assert 1.0 < finish["reprojection_error_px"] <= 2.0  # 抖动未被主点吸收、未超换算闸
+
+    service = build(1280, 960, FOCAL)
+    await _run_to_review(service)
+    with pytest.raises(HomographySessionError, match="超阈值（1.0px）"):
+        await service.finish()
 
 
 @pytest.mark.asyncio

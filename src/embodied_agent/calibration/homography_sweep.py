@@ -49,6 +49,10 @@ from embodied_agent.vision.opencv.detection_service import DetectionService, Sea
 _MIN_POINTS_PER_TIER = 6
 # 槽底联合估计最少检出槽数（刚性板共面，多槽平均压噪声）
 _MIN_SLOT_OBSERVATIONS = 2
+# finish 质量闸阈值（px）：在参考宽度下标定，按实际图宽等比换算（issue #644——
+# #641 分辨率 1280→3072 后同一物理误差像素数 ×2.4，旧绝对阈值误拦合格数据）
+QUALITY_GATE_PX = 1.0
+GATE_REFERENCE_WIDTH_PX = 1280
 
 
 class HomographySessionError(Exception):
@@ -567,14 +571,18 @@ class HomographySweepService:
             raise HomographySessionError(f"标定求解失败（点对可能退化/重复）: {exc}") from exc
         # 数据自检闸（US7「不带病入库」）：重投影/跨档一致性超阈值 → 阻断发布，
         # 当场发现方块被碰/朝向漂移；confirmed 占比低仍走 warning（可救场复核）。
-        if model.quality.reprojection_error_px > 1.0:
+        # 阈值按图宽换算（issue #644）：1.0px 是 1280 宽时代的标定常数，同一物理
+        # 误差在高分辨率图上按图宽等比占更多像素（3072 宽 ≈ ×2.4），绝对阈值会
+        # 误拦合格数据——按图宽缩放，物理严格程度与定标时一致。
+        gate_px = QUALITY_GATE_PX * image_size[0] / GATE_REFERENCE_WIDTH_PX
+        if model.quality.reprojection_error_px > gate_px:
             raise HomographySessionError(
-                f"结构模型重投影误差 {model.quality.reprojection_error_px:.2f}px 超阈值（1.0px），"
+                f"结构模型重投影误差 {model.quality.reprojection_error_px:.2f}px 超阈值（{gate_px:.1f}px），"
                 "扫点数据带病不入库——请复核误识别点/重扫"
             )
-        if model.quality.tier_consistency_px > 1.0:
+        if model.quality.tier_consistency_px > gate_px:
             raise HomographySessionError(
-                f"跨档一致性 {model.quality.tier_consistency_px:.2f}px 超阈值（1.0px）"
+                f"跨档一致性 {model.quality.tier_consistency_px:.2f}px 超阈值（{gate_px:.1f}px）"
                 "（第三列不共线/前两列不重合），疑似扫点期间方块被碰或朝向漂移，不带病入库——请重扫"
             )
         session.model = model
