@@ -176,10 +176,7 @@ class GlobalCameraModel:
         plane_touch_z: float,
     ) -> tuple[float, float]:
         """像素 → 世界坐标 (mm)。先去畸变，再按拍照位姿/目标面高度求交。"""
-        rectified = self.rectify_pixels([(u, v)])[0]
-        matrix = self.columns_for(capture_pose, plane_touch_z)
-        homog = np.linalg.solve(matrix, np.array([rectified[0], rectified[1], 1.0]))
-        return (float(homog[0] / homog[2]), float(homog[1] / homog[2]))
+        return self._intersect_rectified(self.rectify_pixels([(u, v)]), capture_pose, plane_touch_z)[0]
 
     def transform_points(
         self,
@@ -199,8 +196,12 @@ class GlobalCameraModel:
         capture_pose: RobotPose,
         plane_touch_z: float,
     ) -> list[tuple[float, float]]:
-        """已去畸变像素 → 世界 mm（估高二分复用，避免重复去畸变）。"""
-        matrix = self.columns_for(capture_pose, plane_touch_z)
+        """已去畸变像素 → 世界 mm（单点/批量/估高共用，避免重复去畸变）。"""
+        return self._intersect_with_matrix(self.columns_for(capture_pose, plane_touch_z), rectified)
+
+    @staticmethod
+    def _intersect_with_matrix(matrix: np.ndarray, rectified: np.ndarray) -> list[tuple[float, float]]:
+        """已组装单应矩阵 + 已去畸变像素 → 世界 mm（一切像素→世界求交的唯一实现）。"""
         inv = np.linalg.inv(matrix)
         points = np.column_stack([rectified, np.ones(len(rectified))])
         world = (inv @ points.T).T
@@ -254,9 +255,20 @@ class GlobalCameraModel:
         lo = self.anchor_touch_z - 0.60
         hi = self.anchor_touch_z + 0.35
         rectified = self.rectify_pixels(corners_px)
+        # 二分循环外预组装：前两列与 XY 平移项不随假定平面高度变化，循环内只
+        # 线性更新第三列（h3 = h3_base + t·w，与 columns_for 的
+        # h3 = h3_ref + t·w − Δx·h1 − Δy·h2 恒等，Δx/Δy/Δz 固定后并入 h3_base）
+        h1 = np.array(self.h1, dtype=np.float64)
+        h2 = np.array(self.h2, dtype=np.float64)
+        w = np.array(self.w, dtype=np.float64)
+        dx_mm = (capture_pose.x - self.reference_pose.x) * 1000.0
+        dy_mm = (capture_pose.y - self.reference_pose.y) * 1000.0
+        dz = capture_pose.z - self.reference_pose.z
+        h3_base = np.array(self.h3_ref, dtype=np.float64) - dx_mm * h1 - dy_mm * h2
 
         def mean_side(plane: float) -> float:
-            pts = self._intersect_rectified(rectified, capture_pose, plane)
+            h3 = h3_base + (dz - (plane - self.anchor_touch_z)) * w
+            pts = self._intersect_with_matrix(np.column_stack([h1, h2, h3]), rectified)
             sides = [
                 math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]),
                 math.hypot(pts[2][0] - pts[1][0], pts[2][1] - pts[1][1]),
@@ -267,7 +279,9 @@ class GlobalCameraModel:
 
         if mean_side(lo) <= size_mm or mean_side(hi) >= size_mm:
             raise ValueError("方块像素边长超出模型可解释范围（尺寸先验与画面不符）")
-        for _ in range(48):
+        # 40 次：0.95m 区间 / 2^40 ≈ 8.6e-13m，float64 米级坐标再往下即空转，
+        # 已留约 3 个数量级余量（issue #593）
+        for _ in range(40):
             mid = 0.5 * (lo + hi)
             if mean_side(mid) > size_mm:
                 lo = mid
@@ -371,7 +385,11 @@ class GlobalCameraModel:
             )
 
         def solve_structure(distortion: np.ndarray):
-            """给定畸变系数：去畸变 + 结构化 DLT，解即真值约定（w 存储前换每米）。"""
+            """给定畸变系数：去畸变 + 结构化 DLT，解即真值约定（w 存储前换每米）。
+
+            一并返回各档去畸变结果，供最终一次求解后的质量指标复用
+            （残差计算本就需要它，返回零额外成本）。
+            """
             rows = []
             rectified_blocks = []
             for block in blocks:
@@ -409,20 +427,16 @@ class GlobalCameraModel:
             h2 = solution[3:6]
             h3_ref = solution[6:9]
             w = solution[9:12] * 1000.0  # 方程内 t 用 mm（w 为每毫米增量），存储换算为每米
-            return (h1, h2, h3_ref, w), sse
+            return (h1, h2, h3_ref, w), sse, rectified_blocks
 
         distortion0 = np.zeros(DIST_COUNT)
         # 畸变系数物理范围钳位（k1/k2 径向、p1/p2 切向）：标定信号弱时防 runaway
         distortion_bounds = np.array([(-0.6, 0.6), (-0.6, 0.6), (-0.05, 0.05), (-0.05, 0.05)])
         distortion = _nelder_mead(lambda d: solve_structure(d)[1], distortion0, step=0.03, bounds=distortion_bounds)
-        structure, _ = solve_structure(distortion)
+        structure, _, rectified_blocks = solve_structure(distortion)
         h1, h2, h3_ref, w = structure
 
-        # 质量指标：结构模型重投影误差（px）
-        rectified_blocks = []
-        for block in blocks:
-            rectified = cv2.undistortPoints(block["pixels"], camera_matrix, distortion, None, camera_matrix)
-            rectified_blocks.append(rectified.reshape(-1, 2))
+        # 质量指标：结构模型重投影误差（px）——去畸变结果复用最终一次结构求解产出
         total_err = []
         for block, rectified in zip(blocks, rectified_blocks):
             h3 = h3_ref + (block["t_mm"] / 1000.0) * w
