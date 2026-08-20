@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from embodied_agent.calibration.homography_catalog import HomographyCatalog
+from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.routes import create_router
 
@@ -28,7 +28,11 @@ def client(tmp_path_factory):
     )
     app = FastAPI()
     app.include_router(
-        create_router(MagicMock(), config, catalog=HomographyCatalog(tmp_path_factory.mktemp("homography")))
+        create_router(
+            MagicMock(),
+            config,
+            camera_model_store=CameraModelStore(tmp_path_factory.mktemp("camera_model") / "camera_model.json"),
+        )
     )
     return TestClient(app), image_dir
 

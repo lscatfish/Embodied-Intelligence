@@ -6,7 +6,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from embodied_agent.calibration.homography_catalog import HomographyCatalog
+from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.ops import env_file, host_info
 from embodied_agent.gui.routes import create_router
@@ -21,7 +21,9 @@ def _client(tmp_path):
     )
     gui = GuiServer(config)
     app = FastAPI()
-    app.include_router(create_router(gui, config, catalog=HomographyCatalog(tmp_path / "homography")))
+    app.include_router(
+        create_router(gui, config, camera_model_store=CameraModelStore(tmp_path / "camera_model.json"))
+    )
     return TestClient(app)
 
 

@@ -15,7 +15,7 @@ from embodied_agent.agent.tasks.observation_stations import (
     OBSERVATION_STATIONS_SCHEMA_VERSION,
     ObservationStationStore,
 )
-from embodied_agent.calibration.homography_catalog import HomographyCatalog
+from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.calibration.placement import PlacementCorrectionStore
 from embodied_agent.motion.configuration import (
     LegacyMotionProfiles,
@@ -41,7 +41,7 @@ class RuntimeConfigPaths:
     motion_assignments: Path
     calibration: Path
     colors: Path
-    homography: Path
+    camera_model: Path
     placement_correction: Path
 
     @classmethod
@@ -56,7 +56,7 @@ class RuntimeConfigPaths:
             motion_assignments=root_path / "motion" / "assignments.json",
             calibration=calibration,
             colors=calibration / "colors",
-            homography=calibration / "homography",
+            camera_model=calibration / "camera_model.json",
             placement_correction=calibration / "placement_correction",
         )
 
@@ -88,7 +88,7 @@ def prepare_runtime_config(
         # 旧点位文件可能残留 4 个遗留斜采样键，与旧根迁移同口径剥离（issue #550）
         _strip_legacy_waypoints_file(temporary.waypoints)
         _copy_calibration(Path(legacy_calibration), temporary.calibration)
-        for directory in (temporary.colors, temporary.homography, temporary.placement_correction):
+        for directory in (temporary.colors, temporary.placement_correction):
             directory.mkdir(parents=True, exist_ok=True)
         MotionConfigurationRepository.create(temporary.motion_assignments, legacy=legacy_motion)
         ObservationStationStore.create(temporary.observation_stations)
@@ -170,7 +170,7 @@ def _strip_legacy_waypoints_file(path: Path) -> None:
 
 def _validate_runtime_config(paths: RuntimeConfigPaths) -> None:
     required_files = (paths.manifest, paths.waypoints, paths.observation_stations, paths.motion_assignments)
-    required_dirs = (paths.colors, paths.homography, paths.placement_correction)
+    required_dirs = (paths.colors, paths.placement_correction)
     if (
         not paths.root.is_dir()
         or any(not path.is_file() for path in required_files)
@@ -192,7 +192,7 @@ def _validate_runtime_config(paths: RuntimeConfigPaths) -> None:
     except MotionConfigurationError as exc:
         raise RuntimeConfigError(str(exc)) from exc
     _validate_colors(paths.colors)
-    _validate_homography(paths.homography)
+    _validate_camera_model(paths.camera_model)
     _validate_placement(paths.calibration)
 
 
@@ -247,37 +247,12 @@ def _validate_colors(root: Path) -> None:
             raise RuntimeConfigError(f"颜色档案格式无效: {path}") from exc
 
 
-def _validate_homography(root: Path) -> None:
-    catalog = HomographyCatalog(root)
-    loaded = {
-        (Path(layer.ref.scope.waypoint) / (layer.ref.scope.purpose or "") / f"{layer.ref.name}.json").as_posix()
-        for waypoint in catalog.inventory().waypoints
-        for scope in waypoint.scopes
-        for layer in scope.layers
-    }
-    actual = {path.relative_to(root).as_posix() for path in root.rglob("*.json") if path.name != "_meta.json"}
-    if actual != loaded:
-        invalid = sorted(actual - loaded)
-        raise RuntimeConfigError(f"Homography 标定层格式或指纹无效: {invalid}")
-
-    for path in root.rglob("_meta.json"):
-        try:
-            meta = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise RuntimeConfigError(f"Homography 默认层目录无效: {path}") from exc
-        if not isinstance(meta, dict):
-            raise RuntimeConfigError(f"Homography 默认层目录无效: {path}")
-        if len(path.relative_to(root).parts) != 2:
-            raise RuntimeConfigError(f"Homography 默认层目录位置无效: {path}")
-        waypoint = path.parent.relative_to(root).as_posix()
-        default = meta.get("default_layer")
-        if default is not None and f"{waypoint}/{default}.json" not in loaded:
-            raise RuntimeConfigError(f"Homography 默认层引用无效: {path}")
-        purpose_defaults = meta.get("purpose_defaults", {})
-        if not isinstance(purpose_defaults, dict) or any(
-            f"{waypoint}/{purpose}/{layer}.json" not in loaded for purpose, layer in purpose_defaults.items()
-        ):
-            raise RuntimeConfigError(f"Homography 用途默认层引用无效: {path}")
+def _validate_camera_model(path: Path) -> None:
+    """全局相机模型文件（#590）：不存在 = 未标定（合法），存在则必须可通过指纹校验。"""
+    if not path.exists():
+        return
+    if CameraModelStore(path).load() is None:
+        raise RuntimeConfigError(f"全局相机模型文件无效（指纹不符或格式损坏）: {path}")
 
 
 def _validate_placement(calibration_root: Path) -> None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from embodied_agent.calibration.homography_catalog import HomographyCatalog
+from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.api.agent import create_agent_router
 from embodied_agent.gui.api.calibration import create_calibration_router
@@ -27,7 +27,7 @@ def create_router(
     config: AppConfig,
     calibration=None,
     *,
-    catalog: HomographyCatalog,
+    camera_model_store: CameraModelStore,
     robot=None,
     image_dir: str | None = None,
     detection=None,
@@ -38,8 +38,8 @@ def create_router(
 ) -> APIRouter:
     """创建完整 REST 路由；公开 interface 与拆分前保持一致。
 
-    catalog（issue #401 实例归一）：必填注入——生产 cli 传组合根唯一实例，测试传
-    临时目录实例；路由层一律不自建目录（兜底自建曾导致写入静默无通知/误落真实标定目录）。
+    camera_model_store（issue #401/#590 实例归一）：必填注入——生产 cli 传组合根
+    唯一实例，测试传临时路径实例；路由层一律不自建 store。
     """
     if detection is None:
         from embodied_agent.vision.opencv.detection_service import DetectionService
@@ -60,7 +60,7 @@ def create_router(
         create_homography_router(
             gui,
             config,
-            catalog=catalog,
+            camera_model_store=camera_model_store,
             robot=robot,
             detection=detection,
             motion=motion,

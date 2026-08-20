@@ -1,4 +1,7 @@
-"""批次③：点位统一路由测试——zones label 从 note、点位改名、detect 新入参与兼容、错误三分。"""
+"""批次③：点位统一路由测试——zones label 从 note、点位改名、detect 新入参与兼容、错误三分。
+
+（#590 用途层退役：layer 参数已从 detect 路由移除，相关用例删除。）
+"""
 
 from __future__ import annotations
 
@@ -9,7 +12,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from embodied_agent.calibration.homography_catalog import HomographyCatalog
+from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.routes import create_router
 from embodied_agent.gui.server import GuiServer
@@ -32,7 +35,12 @@ def client(config, tmp_path):
     gui = GuiServer(config)
     app = FastAPI()
     app.include_router(
-        create_router(gui, config, calibration=MagicMock(), catalog=HomographyCatalog(tmp_path / "homography"))
+        create_router(
+            gui,
+            config,
+            calibration=MagicMock(),
+            camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
+        )
     )
     return TestClient(app), gui
 
@@ -94,7 +102,7 @@ class TestWaypointPinUpdate:
 
 
 class TestCalibDetectParams:
-    """识别测试：新入参 waypoint+layer 透传；旧入参 zone 兼容映射；错误三分。"""
+    """识别测试：waypoint 透传；旧入参 zone 兼容映射；错误三分（#590 用途层退役，layer 已移除）。"""
 
     def _client_with_vision(self, config, tmp_path, detect_side_effect=None):
         gui = GuiServer(config)
@@ -112,18 +120,21 @@ class TestCalibDetectParams:
         gui.set_orchestrator(orchestrator)
         app = FastAPI()
         app.include_router(
-            create_router(gui, config, calibration=MagicMock(), catalog=HomographyCatalog(tmp_path / "homography"))
+            create_router(
+                gui,
+                config,
+                calibration=MagicMock(),
+                camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
+            )
         )
         return TestClient(app), ctx
 
-    def test_new_params_waypoint_and_layer(self, config, tmp_path):
+    def test_waypoint_param_passes_through(self, config, tmp_path):
         c, ctx = self._client_with_vision(config, tmp_path)
-        resp = c.post("/api/calibration/detect", json={"waypoint": "scene_obs", "layer": "精层", "color": "RED"})
+        resp = c.post("/api/calibration/detect", json={"waypoint": "scene_obs", "color": "RED"})
         assert resp.status_code == 200
-        # layer 透传到服务对象
         _, kwargs = ctx.vision.detect_blocks.await_args
         assert kwargs["waypoint"] == "scene_obs"
-        assert kwargs["layer"] == "精层"
 
     def test_target_zone_uses_detect_trays(self, config, tmp_path):
         c, ctx = self._client_with_vision(config, tmp_path)
@@ -145,33 +156,18 @@ class TestCalibDetectParams:
         assert resp.status_code == 400
 
     def test_uncalibrated_error_structured_detail(self, config, tmp_path):
-        """标定未就绪 → 400 + {reason, waypoint, layer, message}（前端引导依据）。"""
+        """标定未就绪 → 400 + {reason, message}（前端引导依据，#590 全局模型单指纹）。"""
         from embodied_agent.vision.opencv.backend import CalibrationNotReadyError
 
         c, _ = self._client_with_vision(
             config,
             tmp_path,
-            detect_side_effect=CalibrationNotReadyError("uncalibrated", "source_area_obs"),
+            detect_side_effect=CalibrationNotReadyError("uncalibrated"),
         )
         resp = c.post("/api/calibration/detect", json={"waypoint": "source_area_obs", "color": "RED"})
         assert resp.status_code == 400
         detail = resp.json()["detail"]
         assert detail["reason"] == "uncalibrated"
-        assert detail["waypoint"] == "source_area_obs"
-
-    def test_layer_not_found_error_structured_detail(self, config, tmp_path):
-        from embodied_agent.vision.opencv.backend import CalibrationNotReadyError
-
-        c, _ = self._client_with_vision(
-            config,
-            tmp_path,
-            detect_side_effect=CalibrationNotReadyError("layer_not_found", "source_area_obs", "ghost"),
-        )
-        resp = c.post("/api/calibration/detect", json={"waypoint": "source_area_obs", "layer": "ghost", "color": "RED"})
-        assert resp.status_code == 400
-        detail = resp.json()["detail"]
-        assert detail["reason"] == "layer_not_found"
-        assert detail["layer"] == "ghost"
 
     def test_robot_unavailable_has_structured_error_before_capture(self, config, tmp_path):
         c, ctx = self._client_with_vision(config, tmp_path)
@@ -207,7 +203,7 @@ class TestCalibDetectParams:
 
         resp = c.post(
             "/api/calibration/detect",
-            json={"waypoint": "source_area_obs", "layer": "default", "color": "RED"},
+            json={"waypoint": "source_area_obs", "color": "RED"},
         )
 
         assert resp.status_code == 200
