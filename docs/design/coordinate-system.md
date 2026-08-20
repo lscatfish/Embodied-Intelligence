@@ -105,23 +105,23 @@ BRANCH;COUNT;COLOR;(X;Y;ANGLE);(X;Y;ANGLE);...
 
 ## 3. 世界坐标系（World Frame / 标定后）
 
-OpenCV 后端通过单应性标定（Homography），将像素坐标映射到机器人基坐标系的指定 XY 平面：
+OpenCV 后端通过**全局相机模型**（`vision/opencv/camera_model.py`，issue #590）将像素坐标解算为机器人基坐标系的世界坐标：像素先做显式畸变校正（k1/k2/p1/p2），再由结构列单应模型按「拍照位姿 − 标定基准位姿」与目标平面接触高度组装矩阵求交：
 
 ```
-像素 (u, v) ——H矩阵——→ 世界 (x_mm, y_mm)
+像素 (u, v) —去畸变—→ 去畸变像素 —结构列模型(拍照位姿, 平面接触高度)—→ 世界 (x_mm, y_mm)
 ```
 
 - 标定后世界系单位：毫米 (mm)。
 - 世界系 X/Y 方向与机器人基坐标系 X/Y 一致（标定过程确定对应关系）。
-- Z 轴不参与 homography；OpenCV 后端的抓放工作高度取自标定层 `anchor_z`（由检测输出携带），VM 后端由配置 `work_z` 决定。
-- 固定的相机倾斜和透视关系由各工作平面的 Homography 吸收；目标区的 `tray_floor` 与 `tray_block_top` 必须分层标定。
-- schema v2 标定层同时保存完整 `calibration_pose`。运行检测允许法兰在 XY 平移，并按 `capture_pose - calibration_pose` 补偿；Z 偏差超过 5 mm 或整体旋转超过 1°时拒绝解算。
-- Homography 作用域没有默认层、层格式无效或用途不匹配时直接报错，不跨用途、不跨层回退。
+- 结构列模型 `H = [h1, h2, h3]`：前两列不随相机平移与目标面高度变化；第三列对「法兰抬升 − 平面抬高」的相对距离与相机世界系 XY 平移严格线性（`h3 = h3_ref + t·w − Δx·h1 − Δy·h2`，针孔模型下精确成立）。多档高度扫点共享 `(h1, h2, h3_ref, w)` 十二个结构参数，跨档结构约束正是畸变自标定的信号源；焦距取镜头标称、主点取画面中心，只解畸变四系数（#568）。
+- **平面高度统一用「接触高度」表达**（杯尖触到该平面时的法兰 Z，语义沿用旧 `anchor_z`；换吸盘或工具长度变了要重标）。高度来源二选一：方块类检测**逐检测单目估高**（30mm 边长先验，`estimate_plane_touch_z` 对平均边长二分求根），槽检测用**存档平面**（槽底/台面接触高度，多槽联合估计）。VM 后端仍由配置 `work_z` 决定（不变）。
+- **位姿闸只保留旋转 1°**：XY 平移与高度平移都由模型按「拍照位姿 − 标定基准位姿」精确吸收，无需每个站位重新标定；只有整体旋转超过 1°（`_validate_observation_pose` 三维旋转守卫）才判位姿不一致、拒绝解算。旧 ΔZ>5mm 高度闸已删除。
+- 模型未标定、平面语义无效时直接报错，不跨用途、不跨层回退——高度不再有按用途分层的单一工作高度，旧「按用途分层 Homography」体系随之退役。
 
-### 角度变换（homography.transform_angle）
+### 角度变换（camera_model.transform_angle）
 
 ```python
-world_pts = [H.transform(u, v) for u, v in corners_px]
+world_pts = model.transform_points(corners_px, capture_pose=..., plane_touch_z=...)
 edge1 = (world_pts[1] - world_pts[0]) - (world_pts[3] - world_pts[2])
 edge2 = (world_pts[2] - world_pts[1]) - (world_pts[0] - world_pts[3])
 # mod 90 折叠与 4θ 圆平均均为 robot/placement_math.py 的共享实现（issue #386 后全库唯一实现地）
@@ -132,7 +132,7 @@ a2 = wrap_yaw_deviation_deg(degrees(atan2(edge2.y, edge2.x)))
 angle_deg = mean_frame_angle_deg([a1, a2], min_resultant=None)
 ```
 
-- 角点先经 homography 投到**世界系**（mm）。
+- 角点先经全局相机模型投到**世界系**（mm）。
 - 正方形具有 90° 旋转对称，因此取**两对平行边向量相消平均**：
   - `v01 − v23`（第 0-1 边与对边 2-3 的差值，抵消角点噪声）；
   - `v12 − v30`（第 1-2 边与对边 3-0 的差值）。
@@ -148,13 +148,13 @@ angle_deg = mean_frame_angle_deg([a1, a2], min_resultant=None)
 
 ```
 像素 (u, v)
-  → 当前用途默认 Homography
-  → 标定平面世界坐标 (x_mm, y_mm)
-  → capture_pose 与 calibration_pose 的 XY 平移补偿
-  → VisionObject(x_m, y_m, anchor_z, angle_ccw_deg, capture_pose)
+  → 去畸变（k1/k2/p1/p2）
+  → 结构列模型：按「拍照位姿 − 标定基准位姿」+ 目标平面接触高度组装矩阵求交
+  → 世界坐标 (x_mm, y_mm) + 该平面接触高度 z
+  → VisionObject(x_m, y_m, z, angle_ccw_deg, capture_pose)
 ```
 
-OpenCV 的 Homography 已直接输出机器人基坐标系世界位置。固定相机倾斜由标定矩阵吸收；相机/法兰姿态改变超过 1°或 Z 改变超过 5 mm 时拒绝复用该层。
+OpenCV 后端经全局相机模型直接输出机器人基坐标系世界位置。固定相机倾斜与透视已由结构列模型吸收；解算平面高度二选一——方块类检测**逐检测单目估高**（30mm 边长先验），槽检测用**存档槽底平面**（`PLANE_SLOT_FLOOR`）。位姿闸只保留**旋转 1°**（`_validate_observation_pose` 三维旋转守卫）；XY/高度平移由模型按「拍照位姿 − 标定基准位姿」精确吸收，旧 ΔZ>5mm 高度闸已删除。
 
 ### VM 后端（相机→基坐标解算）
 
@@ -176,7 +176,7 @@ Rz = radians(block.angle)
 T_pick = (block.x, block.y, block.z, capture_pose.Rx, capture_pose.Ry, Rz)
 ```
 
-抓取只服从来源区 N 点标定结果和方块世界角，不使用放置校正。
+抓取只服从全局相机模型解算结果和方块世界角，不使用放置校正。
 
 ### 放置位姿
 
@@ -185,9 +185,9 @@ T_raw   = (tray.x, tray.y, tray.z, capture_pose.Rx, capture_pose.Ry, capture_pos
 T_final = T_raw * ΔT_mean
 ```
 
-- `tray.x/y` 由 `tray_floor` 默认层解算，`tray.z` 由 `tray_block_top` 默认层的 `anchor_z` 提供。
+- `tray.x/y` 由存档槽底平面（`PLANE_SLOT_FLOOR`）解算，`tray.z` 为槽底接触高度（`plane_archives.slot_floor_touch_z`）。
 - `ΔT_mean` 是法兰局部坐标系中的六自由度放置校正：三轴平移算术平均，旋转用 Markley 四元数等权平均。
-- 只有与当前三类 Homography 指纹完全匹配且已启用的样本参与平均。
+- 只有与当前模型版本指纹匹配且已启用的样本参与平均；指纹 = 全局相机模型 revision 指纹（重标或平面存档变化即产生新 revision_id 与新指纹，#590）＋ 垂直度标定内容指纹（issue #268，仅已标定时并入）。模型重标后放置校正样本与补偿经验经指纹比对自动失效（诚实清零，不折算迁移）。
 - 没有有效样本时使用单位校正并记录 warning；这不是 Homography 回退。任一必需 Homography 默认层缺失时仍直接阻断。
 
 ---
@@ -235,7 +235,7 @@ T_final = T_raw * ΔT_mean
 | `src/embodied_agent/robot/placement_math.py` | PickTarget + 方块/框角任务域数学（issue #452，自 pose.py 改名） |
 | `src/embodied_agent/vision/vm_adapter.py` | VmDetectAdapter（VM 相机系 mm → 基坐标米内联解算，issue #424） |
 | `src/embodied_agent/vision/models.py` | VisionObject（基坐标米；angle 为世界系逆时针正） |
-| `src/embodied_agent/vision/opencv/homography.py` | HomographyModel（像素→世界 + transform_angle） |
+| `src/embodied_agent/vision/opencv/homography.py` | HomographyModel（像素→世界 + transform_angle；旧实现，OpenCV 热路径已由全局相机模型取代，仅测试引用） |
 | `src/embodied_agent/calibration/homography_catalog.py` | schema v2 标定层、用途作用域、完整标定位姿、指纹、默认选择与热更新 |
 | `src/embodied_agent/vision/opencv/detector.py` | ColorDetector（minAreaRect + corners） |
 | `src/embodied_agent/calibration/placement.py` | 法兰局部六自由度刚体校正、样本与平均数学 |
