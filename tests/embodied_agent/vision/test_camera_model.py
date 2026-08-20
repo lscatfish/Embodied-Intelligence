@@ -166,6 +166,16 @@ def test_transform_exactly_at_arbitrary_pose_and_plane(clean_model: GlobalCamera
     assert worst < 0.10, f"最坏解算误差 {worst:.3f}mm"
 
 
+def test_transform_single_matches_batch(clean_model: GlobalCameraModel) -> None:
+    """单点入口与批量入口同源：同一像素两条路径解算一致（防双实现分叉，#593）。"""
+    rng = np.random.default_rng(23)
+    for pose, plane_touch in _random_scenarios(rng, 5):
+        pixel = _project(np.array([[*BLOCK_XY, plane_touch - CUP_OFFSET]]), np.array([pose.x, pose.y, pose.z]))[0]
+        single = clean_model.transform(pixel[0], pixel[1], capture_pose=pose, plane_touch_z=plane_touch)
+        batch = clean_model.transform_points([(pixel[0], pixel[1])], capture_pose=pose, plane_touch_z=plane_touch)[0]
+        assert single == pytest.approx(batch)
+
+
 def test_transform_angle_at_arbitrary_plane(clean_model: GlobalCameraModel) -> None:
     """方块旋转 30°：任意平面/位姿下规范角解算正确（mod-90 折叠口径）。"""
     pose = _flange_pose(OBS_XY[0] + 0.06, OBS_XY[1] - 0.04, OBS_Z + 0.03)
