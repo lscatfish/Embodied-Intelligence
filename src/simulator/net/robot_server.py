@@ -19,6 +19,10 @@ LIGHT/GETPOSE 等非运动命令仍在本层处理（GRIP=开泵、RELEASE=关�
   过压缩异常已由引擎弹簧滑块行程限位承担，弹簧压满纳入碰撞钳制截停回 OK，见
   devlog 票 06 定性；异常类保留仅供防御捕获）；参数解析失败 → ERROR,BAD_ARGS；
   非法挡位 → ERROR,BAD_SPEED_GEAR；未知命令 → ERROR,UNKNOWN_CMD,<cmd>。
+  无挡位运动命令一律 ERROR,BAD_ARGS——严格于真机宽容行为（AUBO Lua 侧
+  DEFAULT_SPEED_GEAR=MEDIUM 兜底执行）：Agent 侧 RobotClient 经 _send_motion
+  恒定携带挡位字段，无业务消费者，故为对真机的有意偏离（issue #587 定案，
+  删除死兼容），便于未来调试判断"仿真器拒收/真机接收"的同一命令并非 bug。
 - 超限碰撞（穿透/力超 simulator.yaml `collision` 节阈值）只写 sim 内部日志
   （双方实体/量值/仿真时间），不进任何协议响应。
 - STOP：取消在途运动——在途 move 回 ERROR,STOPPED，STOP 自身回 OK；运动外
