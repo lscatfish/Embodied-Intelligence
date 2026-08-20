@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -25,9 +27,11 @@ from embodied_agent.vision.opencv.color_profile import ColorSample
 
 RUNTIME_CONFIG_SCHEMA_VERSION = 1
 
+_LOGGER = logging.getLogger(__name__)
+
 
 class RuntimeConfigError(ValueError):
-    """现场配置包不完整、版本不支持或迁移校验失败。"""
+    """现场配置包损坏、版本不支持或校验失败。"""
 
 
 @dataclass(frozen=True)
@@ -63,37 +67,73 @@ def prepare_runtime_config(
     *,
     root: Path | str = "runtime_config",
 ) -> RuntimeConfigPaths:
-    """返回唯一现场配置包；仅在新根完全不存在时生成默认配置。"""
+    """返回唯一现场配置包；缺失项自动补默认并警告，损坏项校验失败抛错（#629）。"""
     paths = RuntimeConfigPaths.from_root(root)
-    if paths.root.exists():
+    if paths.root.is_dir():
+        restored = _restore_missing_defaults(paths)
+        if restored:
+            _LOGGER.warning(
+                "现场配置缺失项已补默认内容: %s；缺失项原数据已不存在，若其中含示教点位/标定数据请重新执行",
+                ", ".join(restored),
+            )
         _validate_runtime_config(paths)
         return paths
+    if paths.root.exists():
+        raise RuntimeConfigError(f"现场配置根不是目录: {paths.root}")
 
     paths.root.parent.mkdir(parents=True, exist_ok=True)
     temporary_root = paths.root.with_name(f".{paths.root.name}.{uuid4().hex}.tmp")
     temporary = RuntimeConfigPaths.from_root(temporary_root)
     try:
         temporary.root.mkdir()
-        temporary.manifest.write_text(
-            json.dumps({"schema_version": RUNTIME_CONFIG_SCHEMA_VERSION}, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        temporary.waypoints.write_text(
-            json.dumps(DEFAULT_WAYPOINTS, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        for directory in (temporary.colors, temporary.placement_correction):
-            directory.mkdir(parents=True, exist_ok=True)
-        MotionConfigurationRepository.create(temporary.motion_assignments)
-        ObservationStationStore.create(temporary.observation_stations)
+        _restore_missing_defaults(temporary)
         _validate_runtime_config(temporary)
         temporary.root.replace(paths.root)
     except Exception:
         if temporary.root.exists():
-            shutil.rmtree(temporary.root)
+            shutil.rmtree(temporary_root)
         raise
     _validate_runtime_config(paths)
     return paths
+
+
+def _restore_missing_defaults(paths: RuntimeConfigPaths) -> list[str]:
+    """逐项补齐缺失的现场配置项，已有数据不动；返回补建项相对根的路径清单。
+
+    全新根（整包生成走临时目录）与本根已存在两个场景共用：前者全部命中，后者缺哪补哪。
+    """
+    restored: list[str] = []
+    for directory in (paths.colors, paths.placement_correction):
+        if not directory.exists():
+            directory.mkdir(parents=True)
+            restored.append(directory.relative_to(paths.root).as_posix())
+    entries: tuple[tuple[Path, Callable[[Path], object]], ...] = (
+        (paths.manifest, _write_default_manifest),
+        (paths.waypoints, _write_default_waypoints),
+        (paths.observation_stations, ObservationStationStore.create),
+        (paths.motion_assignments, MotionConfigurationRepository.create),
+    )
+    for path, writer in entries:
+        if not path.exists():
+            writer(path)
+            restored.append(path.relative_to(paths.root).as_posix())
+    return restored
+
+
+def _write_default_manifest(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"schema_version": RUNTIME_CONFIG_SCHEMA_VERSION}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _write_default_waypoints(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(DEFAULT_WAYPOINTS, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
 
 def _validate_runtime_config(paths: RuntimeConfigPaths) -> None:
