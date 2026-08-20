@@ -4,17 +4,19 @@
 装配（step_testkit）与断言（各测试文件）共用同一份符号。数据符号与替身/装配
 （step_testkit）分离：替身只负责装配，不各自手写默认数据。
 
-生产拥有的名字从生产常量 import 派生，不重写（三类事实来源）：
+生产拥有的名字从生产常量 import 派生，不重写（两类事实来源）：
 - 区主观察位经 `observation_stations.AREA_MAIN_STATIONS` 派生；
-- 生产航点名（SCENE_OBS/TASK_CARD_OBS/SOURCE_AREA_OBS/TARGET_AREA_OBS）经
-  `robot.waypoint` 派生（issue #578）；
-- `DEFAULT_WAYPOINTS` 其余模板键但无常量可导的（home/spare_* 等）在此单点定义。
+- 生产航点名常量全部经 `robot.waypoint` 派生（issue #578 收 SCENE_OBS 等 4 个、
+  issue #618 补 home/spare_*）。
 fake 子点位/位姿只在此处定义一次，装配与断言共用。
 """
 
 from __future__ import annotations
 
 from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS
+from embodied_agent.robot.waypoint import (
+    HOME as HOME_KEY,
+)
 from embodied_agent.robot.waypoint import (
     SCENE_OBS as SCENE_OBS_KEY,
 )
@@ -31,9 +33,10 @@ from robot_protocol.pose import RobotPose
 SOURCE_OBS: str = AREA_MAIN_STATIONS["source"].waypoint
 TARGET_OBS: str = AREA_MAIN_STATIONS["target"].waypoint
 
-# 生产航点名常量派生（issue #578 后 robot.waypoint 为唯一事实来源；测试侧符号名不变）
+# 生产航点名常量派生（issue #578/#618 后 robot.waypoint 为唯一事实来源；测试侧符号名不变）
 SCENE_OBS: str = SCENE_OBS_KEY
 TASK_CARD_OBS: str = TASK_CARD_OBS_KEY
+HOME: str = HOME_KEY
 WAYPOINT_SOURCE_OBS: str = SOURCE_AREA_OBS
 WAYPOINT_TARGET_OBS: str = TARGET_AREA_OBS
 

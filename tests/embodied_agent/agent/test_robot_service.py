@@ -6,6 +6,7 @@ import math
 from unittest.mock import AsyncMock
 
 import pytest
+from testkit_data import HOME
 
 from embodied_agent.calibration.compensation import ToolPushCorrection
 from embodied_agent.calibration.placement import RigidCorrection
@@ -699,7 +700,7 @@ class TestConfigSpeedGears:
         # movej 收到的挡位 = travel
         assert mock_client.movej.call_args.args[1] == "SLOW"
         # movej 收到的 pose = home 点位
-        home_pose = waypoints.get("home")
+        home_pose = waypoints.get(HOME)
         actual_pose = mock_client.movej.call_args.args[0]
         assert actual_pose.x == pytest.approx(home_pose.x)
         assert actual_pose.y == pytest.approx(home_pose.y)
@@ -709,7 +710,7 @@ class TestConfigSpeedGears:
     async def test_go_home_target_pose_from_home_waypoint(self, service, mock_client, waypoints):
         """go_home 目标 pose 来自 home 命名点位（改点位坐标后 move_to 收到对应值）。"""
         custom_pose = RobotPose(x=0.5, y=0.1, z=0.2, qw=1.0)
-        waypoints.set("home", custom_pose)
+        waypoints.set(HOME, custom_pose)
 
         await service.go_home()
 

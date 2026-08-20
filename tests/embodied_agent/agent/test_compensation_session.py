@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from testkit_data import HOME
 
 # 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
@@ -153,7 +154,7 @@ class FakeMotion:
         return True
 
     async def return_home(self):
-        self.moves.append("home")
+        self.moves.append(HOME)
         return True
 
     async def pick_block(self, target):

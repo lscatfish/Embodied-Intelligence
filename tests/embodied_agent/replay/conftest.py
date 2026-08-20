@@ -59,6 +59,7 @@ from embodied_agent.motion.executor import MotionManager  # noqa: E402
 from embodied_agent.robot.client import RobotClient  # noqa: E402
 from embodied_agent.robot.service import RobotService  # noqa: E402
 from embodied_agent.robot.waypoint import (  # noqa: E402
+    HOME,
     SOURCE_AREA_OBS,
     TARGET_AREA_OBS,
     TASK_CARD_OBS,
@@ -144,9 +145,8 @@ _MAPPING_STATION_WAYPOINTS = [TARGET_AREA_OBS]  # issue #341：建档唯二消�
 _STEP_CAPTURES = 18  # 6 步 × [托盘照, 物块照, 复测照]（issue #188 换序后的新序列）
 _DROPPED_CAPTURES = 23  # 建图段剔除的冗余录制照数：24 张建图录制照只留主观察位首张（见 _reordered_capture_order）
 
-# DEFAULT_WAYPOINTS 模板键「home」无常量可导（生产只此字面量，见 robot.waypoint 模块），
-# 本地单点定义、全文件引用（同 testkit_data 对 home/spare_* 的处理口径）
-HOME_WAYPOINT = "home"
+# home 航点名经 robot.waypoint 生产常量派生（issue #618 常量化后本地单点字面量退役）
+HOME_WAYPOINT = HOME
 
 
 def _dedup_skipped_waypoints() -> set[str]:

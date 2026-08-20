@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from embodied_agent.config import AppConfig
 from embodied_agent.debug.router import create_debug_router
 from embodied_agent.robot.operation_gate import RobotOperationGate
+from embodied_agent.robot.waypoint import HOME
 from robot_protocol.pose import RobotPose
 
 
@@ -182,9 +183,9 @@ class TestArmControl:
 
     def test_goto_calls_goto_waypoint(self):
         client, gui, _ = _make_client()
-        resp = client.post("/api/debug/arm/goto", json={"name": "home"})
+        resp = client.post("/api/debug/arm/goto", json={"name": HOME})
         assert resp.status_code == 200
-        gui._orchestrator.ctx.robot.goto_waypoint.assert_awaited_once_with("home")
+        gui._orchestrator.ctx.robot.goto_waypoint.assert_awaited_once_with(HOME)
 
     def test_goto_unknown_waypoint_400(self):
         client, gui, _ = _make_client()
@@ -559,7 +560,7 @@ class TestArmLockScope:
     @pytest.mark.parametrize(
         ("path", "payload"),
         [
-            ("/api/debug/arm/goto", {"name": "home"}),
+            ("/api/debug/arm/goto", {"name": HOME}),
             ("/api/debug/arm/save", {"name": "test_wp"}),
             ("/api/debug/arm/home", {}),
             ("/api/debug/arm/grip", {}),
