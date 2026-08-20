@@ -24,10 +24,11 @@ from embodied_agent.calibration.placement import (
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, quaternion_to_rpy, rpy_to_quaternion
 
-SOURCE_WAYPOINT = "source_area_obs"
-TARGET_WAYPOINT = "target_area_obs"
+SOURCE_WAYPOINT = SOURCE_AREA_OBS
+TARGET_WAYPOINT = TARGET_AREA_OBS
 TRANSLATION_STEPS_MM = (0.1, 0.5, 1.0, 2.0, 5.0, 10.0)
 ROTATION_STEPS_DEG = (0.1, 0.5, 1.0, 2.0, 5.0)
 MOTION_TRANSLATION_LIMIT_M = 0.03

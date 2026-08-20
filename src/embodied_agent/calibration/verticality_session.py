@@ -24,9 +24,10 @@ from embodied_agent.calibration.verticality import VerticalityStore, measure_til
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
 
-SOURCE_WAYPOINT = "source_area_obs"
+SOURCE_WAYPOINT = SOURCE_AREA_OBS
 ROTATION_STEPS_DEG = (0.1, 0.5, 1.0, 2.0, 5.0)
 JOG_ROTATION_LIMIT_DEG = 45.0
 # 尖点标定平移点动步长（issue #291）：z 高度用户逐档控制，细步防撞
