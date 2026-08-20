@@ -16,6 +16,7 @@ from robot_protocol.pose import RobotPose
 cv2 = pytest.importorskip("cv2")
 
 from camera_model_testkit import ANCHOR_TOUCH, consistent_detection, flange_pose  # noqa: E402
+from color_testkit import EN_RED  # noqa: E402
 
 from embodied_agent.robot.waypoint import SOURCE_AREA_OBS  # noqa: E402
 
@@ -64,7 +65,7 @@ class TestDetectUsesToThread:
             loop_responsive = True
 
         results, _ = await asyncio.gather(
-            backend.detect("RED", "obs", flange_pose()),
+            backend.detect(EN_RED, "obs", flange_pose()),
             check_loop(),
         )
         assert len(results) == 1
@@ -83,12 +84,12 @@ class TestDetectAbsorbsDisplacement:
 
         write_consistent_block(tmp_path, world_xy, pose=ref)
         backend = make_backend(tmp_path)
-        obj = (await backend.detect("RED", "obs", ref))[0]
+        obj = (await backend.detect(EN_RED, "obs", ref))[0]
         assert abs(obj.x - world_xy[0]) < 0.005
         assert abs(obj.y - world_xy[1]) < 0.005
 
         write_consistent_block(tmp_path, world_xy, pose=shifted)
-        obj = (await backend.detect("RED", "obs", shifted))[0]
+        obj = (await backend.detect(EN_RED, "obs", shifted))[0]
         assert abs(obj.x - world_xy[0]) < 0.005
         assert abs(obj.y - world_xy[1]) < 0.005
 
@@ -99,7 +100,7 @@ class TestDetectAbsorbsDisplacement:
 
         ref = flange_pose()
         pose = RobotPose(ref.x + 0.05, ref.y, ref.z, *ref.quaternion)
-        batch = await backend.detect_with_evidence("RED", "obs", pose)
+        batch = await backend.detect_with_evidence(EN_RED, "obs", pose)
         # 模型基准位姿（store 往返后四元数归一化，坐标不变）
         assert batch.calibration_pose.x == pytest.approx(ref.x)
         assert batch.calibration_pose.y == pytest.approx(ref.y)
@@ -127,7 +128,7 @@ class TestDetectAbsorbsDisplacement:
         assert quaternion_angle_deg(rotated.quaternion, ref.quaternion) == pytest.approx(2.0, abs=1e-4)
 
         with pytest.raises(ObservationPoseMismatchError) as caught:
-            await backend.detect("RED", "obs", rotated)
+            await backend.detect(EN_RED, "obs", rotated)
         assert caught.value.rotation_deg == pytest.approx(2.0, abs=1e-4)
 
     @pytest.mark.asyncio
@@ -137,7 +138,7 @@ class TestDetectAbsorbsDisplacement:
         backend = make_backend(tmp_path)
         ref = flange_pose()
         raised = RobotPose(ref.x, ref.y, ref.z + 0.006, *ref.quaternion)
-        results = await backend.detect("RED", "obs", raised)
+        results = await backend.detect(EN_RED, "obs", raised)
         assert len(results) == 1
 
 
@@ -168,7 +169,7 @@ class TestDetectReturnsPlaneZ:
 
         backend = _StubDetectBackend(store, stored=store.load(), image_dir=str(tmp_path))
 
-        results = await backend.detect("RED", "obs", flange_pose())
+        results = await backend.detect(EN_RED, "obs", flange_pose())
         assert len(results) == 1
         # 30mm 块逐检测估高：z ≈ 该平面接触高度（oracle 角点，亚毫米级）
         assert results[0].z == pytest.approx(ANCHOR_TOUCH, abs=1e-3)

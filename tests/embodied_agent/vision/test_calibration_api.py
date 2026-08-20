@@ -22,6 +22,7 @@ from camera_model_testkit import (  # noqa: E402
     consistent_detection,
     flange_pose,
 )
+from color_testkit import EN_RED  # noqa: E402
 from fastapi import FastAPI  # noqa: E402  # cv2 importorskip 之后的延迟导入
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -242,7 +243,7 @@ class TestHomographyCalibrationAPI:
         client, tmp_path, gui = calibration_app
         gui._test_store.add_sample(
             SOURCE_AREA_OBS,
-            "RED",
+            EN_RED,
             ColorSample(ranges=[{"H": (100, 115), "S": (150, 210), "V": (100, 160)}], area=3600),
         )
 
@@ -250,8 +251,8 @@ class TestHomographyCalibrationAPI:
         # UNION 能检出红块
         detection = DetectionService(color_profiles=gui._test_store)
         image = cv2.imread(gui._latest_image["path"])
-        assert detection.detect(image, "RED", SOURCE_AREA_OBS, policy=SearchPolicy.PROFILE_THEN_DEFAULT)[0] == []
-        assert detection.detect(image, "RED", SOURCE_AREA_OBS, policy=SearchPolicy.UNION)[0] != []
+        assert detection.detect(image, EN_RED, SOURCE_AREA_OBS, policy=SearchPolicy.PROFILE_THEN_DEFAULT)[0] == []
+        assert detection.detect(image, EN_RED, SOURCE_AREA_OBS, policy=SearchPolicy.UNION)[0] != []
 
         _start_and_anchor(client)
         resp = client.post("/api/calibration/homography/sweep")
@@ -268,7 +269,7 @@ class TestHomographyCalibrationAPI:
         client, _, gui = calibration_app
         gui._test_store.add_sample(
             SOURCE_AREA_OBS,
-            "RED",
+            EN_RED,
             ColorSample(ranges=[{"H": (0, 10), "S": (150, 255), "V": (150, 255)}], area=3600),
         )
 
@@ -311,7 +312,7 @@ class TestHomographyCalibrationAPI:
         gui._test_cfg.vision_backend = "vm"
         gui._test_store.add_sample(
             SOURCE_AREA_OBS,
-            "RED",
+            EN_RED,
             ColorSample(ranges=[{"H": (0, 10), "S": (150, 255), "V": (150, 255)}], area=3600),
         )
 
@@ -385,7 +386,7 @@ class _ConsistentDetection:
     - 掉检控制：fail_calls 集合内的调用序号返回空检。
     """
 
-    def __init__(self, robot: _FakeRobot, *, block_color: str = "RED"):
+    def __init__(self, robot: _FakeRobot, *, block_color: str = EN_RED):
         self._robot = robot
         self._block_color = ZH_TO_EN.get(block_color, block_color)
         self.fail_calls: set[int] = set()
@@ -489,7 +490,7 @@ def _start_anchor_sweep_all(client, total: int = 27) -> None:
     assert (
         client.post(
             "/api/calibration/homography/start",
-            json={"waypoint": TARGET_AREA_OBS, "color": "RED", "grid_step_mm": 150.0},
+            json={"waypoint": TARGET_AREA_OBS, "color": EN_RED, "grid_step_mm": 150.0},
         ).status_code
         == 200
     )

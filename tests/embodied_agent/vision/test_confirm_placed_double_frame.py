@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import pytest
+from color_testkit import ZH_YELLOW
 
 from embodied_agent.robot.waypoint import TARGET_AREA_OBS
 from embodied_agent.vision.models import VisionObject
@@ -51,7 +52,7 @@ _POSE = RobotPose(x=0.0, y=0.0, z=0.2, qw=1.0)
 async def test_both_frames_empty_is_placed():
     """两帧皆空 = 放置成功（托盘被遮挡的既有语义不变），且确实拍了复核帧。"""
     backend = _ScriptedBackend([0, 0])
-    ok = await _service(backend).confirm_placed("黄", _POSE, waypoint=TARGET_AREA_OBS)
+    ok = await _service(backend).confirm_placed(ZH_YELLOW, _POSE, waypoint=TARGET_AREA_OBS)
     assert ok is True
     assert backend.calls == 2
 
@@ -60,7 +61,7 @@ async def test_both_frames_empty_is_placed():
 async def test_single_frame_miss_does_not_fake_success():
     """首帧漏检为空、复核帧检出托盘 = 维持失败结论，不被单帧漏检误判成功。"""
     backend = _ScriptedBackend([0, 1])
-    ok = await _service(backend).confirm_placed("黄", _POSE, waypoint=TARGET_AREA_OBS)
+    ok = await _service(backend).confirm_placed(ZH_YELLOW, _POSE, waypoint=TARGET_AREA_OBS)
     assert ok is False
     assert backend.calls == 2
 
@@ -69,6 +70,6 @@ async def test_single_frame_miss_does_not_fake_success():
 async def test_visible_first_frame_fails_without_extra_capture():
     """首帧即检出托盘（未放上）= 失败，不多拍复核帧（失败路径零额外耗时）。"""
     backend = _ScriptedBackend([1])
-    ok = await _service(backend).confirm_placed("黄", _POSE, waypoint=TARGET_AREA_OBS)
+    ok = await _service(backend).confirm_placed(ZH_YELLOW, _POSE, waypoint=TARGET_AREA_OBS)
     assert ok is False
     assert backend.calls == 1

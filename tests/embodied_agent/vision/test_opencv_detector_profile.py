@@ -7,6 +7,8 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from color_testkit import EN_BLUE, EN_GREEN, EN_ORANGE, EN_PURPLE, EN_RED  # noqa: E402
+
 from embodied_agent.vision.opencv.detector import ColorDetector  # noqa: E402
 
 
@@ -39,7 +41,7 @@ class TestProfileMode:
         img = hsv_block_image((23, 190, 180))  # 橙
         det = ColorDetector()
         p = profile([{"H": (18, 28), "S": (160, 220), "V": (150, 210)}], area=(1000, 12000))
-        results = det.detect(img, "ORANGE", profile=p)
+        results = det.detect(img, EN_ORANGE, profile=p)
         assert len(results) == 1
         assert abs(results[0]["center_u"] - 320) < 3
 
@@ -48,9 +50,9 @@ class TestProfileMode:
         # H=4 的"紫块漂移成近红"案例：默认 RED 阈值会检出，档案（紫 150-165）不应检出
         img = hsv_block_image((4, 210, 120))
         det = ColorDetector()
-        assert len(det.detect(img, "RED")) == 1  # 默认模式确实会误检
+        assert len(det.detect(img, EN_RED)) == 1  # 默认模式确实会误检
         p = profile([{"H": (150, 165), "S": (80, 255), "V": (40, 255)}], area=(1000, 12000))
-        assert det.detect(img, "PURPLE", profile=p) == []
+        assert det.detect(img, EN_PURPLE, profile=p) == []
 
     def test_area_window_kills_fragments(self):
         """面积窗口：小碎片与超大区域都被滤掉，只留真块。"""
@@ -63,7 +65,7 @@ class TestProfileMode:
         )
         det = ColorDetector()
         p = profile([{"H": (100, 115), "S": (150, 210), "V": (100, 160)}], area=(1080, 10800))
-        results = det.detect(img, "BLUE", profile=p)
+        results = det.detect(img, EN_BLUE, profile=p)
         assert len(results) == 1
         assert abs(results[0]["area"] - 60 * 60) < 60 * 60 * 0.15
 
@@ -82,16 +84,16 @@ class TestProfileMode:
             ],
             area=(1000, 12000),
         )
-        results = det.detect(img, "RED", profile=p)
+        results = det.detect(img, EN_RED, profile=p)
         assert len(results) == 2
 
     def test_default_mode_accepts_square_without_profile(self):
         """不传 profile：默认阈值仍能检出标准方形色块。"""
         img = hsv_block_image((0, 0, 0))  # 黑块（不应被任何颜色检出）
         det = ColorDetector()
-        assert det.detect(img, "RED") == []
+        assert det.detect(img, EN_RED) == []
         img2 = hsv_block_image((60, 200, 200))  # 绿
-        assert len(det.detect(img2, "GREEN")) == 1
+        assert len(det.detect(img2, EN_GREEN)) == 1
 
     def test_profile_without_matchers_raises(self):
         """旧扁平形态、缺失或非 list 的 matchers 键必须显式报错，不做静默降级。"""
@@ -103,7 +105,7 @@ class TestProfileMode:
             {"matchers": {"ranges": [{"H": (55, 65)}], "area": (1000, 12000)}},  # matchers 非 list
         ):
             with pytest.raises(ValueError, match="matchers"):
-                det.detect(img, "GREEN", profile=bad)
+                det.detect(img, EN_GREEN, profile=bad)
 
     def test_default_mode_rejects_rectangle(self):
         """不传 profile：颜色命中但边长比不足 0.90 的长方形必须被剔除。"""
@@ -112,7 +114,7 @@ class TestProfileMode:
         bgr = tuple(int(v) for v in cv2.cvtColor(px, cv2.COLOR_HSV2BGR)[0, 0])
         cv2.rectangle(img, (60, 80), (240, 180), bgr, -1)
 
-        results = ColorDetector().detect(img, "GREEN")
+        results = ColorDetector().detect(img, EN_GREEN)
 
         assert len(results) == 1
         assert results[0]["center_u"] == pytest.approx(320, abs=3)
@@ -126,7 +128,7 @@ class TestProfileMode:
 
         det = ColorDetector()
         p = profile([{"H": (100, 115), "S": (150, 210), "V": (100, 160)}], area=(10000, 30000))
-        results = det.detect(img, "BLUE", profile=p)
+        results = det.detect(img, EN_BLUE, profile=p)
 
         assert len(results) == 1
         assert results[0]["center_u"] == pytest.approx(320, abs=3)
@@ -138,7 +140,7 @@ class TestProfileMode:
         det = ColorDetector()
         p = profile([{"H": (100, 115), "S": (150, 210), "V": (100, 160)}], area=(1000, 12000))
 
-        results = det.detect(img, "BLUE", profile=p)
+        results = det.detect(img, EN_BLUE, profile=p)
 
         assert len(results) == 1
         assert results[0]["area"] == pytest.approx(180 * 180, rel=0.15)
@@ -153,7 +155,7 @@ class TestProfileMode:
 
         det = ColorDetector()
         p = profile([{"H": (100, 115), "S": (150, 210), "V": (100, 160)}], area=(1000, 12000))
-        results = det.detect(img, "BLUE", profile=p)
+        results = det.detect(img, EN_BLUE, profile=p)
 
         assert len(results) == 1
         assert results[0]["center_u"] == pytest.approx(320, abs=3)
@@ -181,7 +183,7 @@ class TestPerSampleMatchers:
             extra_blocks=[((107, 180, 128), (480, 240), 120)],  # 近景 14400 在近景窗口
         )
         det = ColorDetector()
-        results = det.detect(img, "BLUE", profile=self._far_near_profile())
+        results = det.detect(img, EN_BLUE, profile=self._far_near_profile())
         assert len(results) == 2
 
     def test_midsize_fragment_rejected_by_both_windows(self):
@@ -193,7 +195,7 @@ class TestPerSampleMatchers:
             extra_blocks=[((107, 180, 128), (160, 240), 70)],  # 4900：两窗口之间
         )
         det = ColorDetector()
-        results = det.detect(img, "BLUE", profile=self._far_near_profile())
+        results = det.detect(img, EN_BLUE, profile=self._far_near_profile())
         assert len(results) == 1
         assert results[0]["area"] == pytest.approx(120 * 120, rel=0.15)
 
@@ -203,7 +205,7 @@ class TestPerSampleMatchers:
         profile = {"matchers": [{"ranges": rng, "area": (1000, 20000)}, {"ranges": rng, "area": (1000, 20000)}]}
         img = hsv_block_image((107, 180, 128), size_px=60)
         det = ColorDetector()
-        assert len(det.detect(img, "BLUE", profile=profile)) == 1
+        assert len(det.detect(img, EN_BLUE, profile=profile)) == 1
 
     def test_nested_fragment_merged(self):
         """嵌套重复（生产场景）：匹配器A命中整盘、匹配器B只命中盘中暗条，
@@ -224,7 +226,7 @@ class TestPerSampleMatchers:
                 {"ranges": [{"H": (100, 115), "S": (150, 210), "V": (70, 110)}], "area": (100, 3000)},  # 暗条
             ]
         }
-        results = det.detect(img, "BLUE", profile=profile)
+        results = det.detect(img, EN_BLUE, profile=profile)
         assert len(results) == 2
         centers = sorted(round(d["center_u"]) for d in results)
         assert centers == [320, 560]
