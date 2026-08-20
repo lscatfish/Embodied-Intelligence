@@ -120,7 +120,9 @@ _LIVE = AppConfig()
 EXPECTED_PLACED = {"橙": "绿", "绿": "黄", "红": "紫", "紫": "红", "黄": "蓝", "蓝": "橙"}
 
 # 池消费数断言基准（与下方 fixture 的装载校验同源，集中此处避免两处漂移）：
-EXPECTED_CAPTURES = 20  # 1 任务卡 + 1 建图（issue #341 单站位）+ 18 抓放复测（#273 复检升级后单帧）；新数据包录制后按实际重锁
+EXPECTED_CAPTURES = (
+    20  # 1 任务卡 + 1 建图（issue #341 单站位）+ 18 抓放复测（#273 复检升级后单帧）；新数据包录制后按实际重锁
+)
 TASK1_EXPECTED_CAPTURES = 1  # 任务 1 全程只在 scene_obs 拍一次任务卡（pack2 录制当次 timeline 提取）
 SEARCH_EXPECTED_CAPTURES = (
     24  # 出视野：1 任务卡 + 1 建图 + 步1[黑,黑,托盘重拍,物块,复测] + 步2[托盘,黑,黑,物块重拍,复测] + 步3~6×3
@@ -256,9 +258,7 @@ def _dataset_camera_model_store() -> CameraModelStore:
     """
     store = CameraModelStore(DATASET / "calibration" / "camera_model.json")
     if store.load() is None:
-        raise FileNotFoundError(
-            f"数据集缺少 calibration/camera_model.json（#590 全局相机模型）: {DATASET}"
-        )
+        raise FileNotFoundError(f"数据集缺少 calibration/camera_model.json（#590 全局相机模型）: {DATASET}")
     return store
 
 
