@@ -124,7 +124,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | `tools/` | 独立辅助工具包（VM/AUBO 冒烟服务等） | 见下文 tools/ 小节；`src/` 禁静态 import `tools/`，`tools/` 可复用 `src/` 公共能力 |
 | `assets/` | 预合成语音素材（`speech/*.wav`：唤醒应答"我在"、任务开始/完成播报等） | — |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案，详见其 README） | 不参与主线构建/引用/CI，仅主线无法运行时考虑 |
-| `runtime_config/` | 统一现场配置包：清单、点位、观测站位配置（`observation_stations.json`，issue #550）、运动动作分配、颜色档案、全局相机模型（`calibration/camera_model.json`，#590）、放置校正样本与证据 | 运行时生成；启动时完整校验，仅在目录完全不存在时一次性生成 |
+| `runtime_config/` | 统一现场配置包：清单、点位、观测站位配置（`observation_stations.json`，issue #550）、运动动作分配、颜色档案、全局相机模型（`calibration/camera_model.json`，#590）、放置校正样本与证据 | 运行时生成；启动时缺失项自动补默认并警告、损坏项校验抛错（#629） |
 | `simulator.yaml` | 仿真器工具头安装参数（相机偏移/倾角/镜头畸变系数、吸盘下垂/倾角/静止长度，ADR 0018 + issue #504） | 仅仿真器消费，与真机 `.env` 零关系；缺失时取内置默认 |
 | `data/` | 运行时业务数据：证据（evidence）、图池（image_pool）、拍照图片（images/real）、日志（logs） | 已 gitignore，运行时生成；仿真布局存档（sim_layouts/，issue #507） |
 | `deploy/` | 部署到 EAI_BOX 的 Linux 包：`linux/bridge_dist/`（自包含音频桥接，PC 端推理）+ `linux/speech_dist/`（盒子端推理语音服务，模型部署到盒子 ~/MyProj/speech_models）+ `remote_deploy.py`（一键 SSH 部署，`--package` 选目标） | 改 `speech/` 相关源码必须同步对应部署包 |

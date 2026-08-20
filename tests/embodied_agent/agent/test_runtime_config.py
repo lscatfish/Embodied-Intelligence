@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from dataclasses import replace
 from pathlib import Path
 
@@ -50,13 +51,49 @@ def _write_valid_placement_sample(calibration_root: Path) -> PlacementSample:
     return sample
 
 
-def test_partial_runtime_root_fails_without_fallback(tmp_path: Path) -> None:
+def test_partial_root_restores_missing_defaults(tmp_path: Path) -> None:
+    """已存在根缺项自愈：缺什么补什么，已有文件（哪怕内容是空 dict）不动（#629）。"""
     root = tmp_path / "runtime_config"
     root.mkdir()
     (root / "waypoints.json").write_text("{}", encoding="utf-8")
 
-    with pytest.raises(RuntimeConfigError, match="不完整"):
-        prepare_runtime_config(root=root)
+    paths = prepare_runtime_config(root=root)
+
+    assert paths.manifest.is_file()
+    assert paths.observation_stations.is_file()
+    assert paths.motion_assignments.is_file()
+    assert paths.colors.is_dir()
+    assert paths.placement_correction.is_dir()
+    assert json.loads(paths.waypoints.read_text(encoding="utf-8")) == {}
+
+
+def test_missing_waypoints_restored_to_default(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """误删 waypoints.json：补 DEFAULT_WAYPOINTS 并打警告（#629 现场场景）。"""
+    paths = prepare_runtime_config(root=tmp_path / "runtime_config")
+    paths.waypoints.unlink()
+
+    with caplog.at_level(logging.WARNING, logger="embodied_agent.runtime_config"):
+        restored = prepare_runtime_config(root=paths.root)
+
+    assert json.loads(restored.waypoints.read_text(encoding="utf-8")) == DEFAULT_WAYPOINTS
+    assert "waypoints.json" in caplog.text
+
+
+def test_missing_placement_correction_dir_restored(tmp_path: Path) -> None:
+    """误删 placement_correction 目录：补空目录后校验通过（#629 实际故障场景）。"""
+    paths = prepare_runtime_config(root=tmp_path / "runtime_config")
+    paths.placement_correction.rmdir()
+
+    restored = prepare_runtime_config(root=paths.root)
+
+    assert restored.placement_correction.is_dir()
+
+
+def test_root_is_file_fails(tmp_path: Path) -> None:
+    (tmp_path / "runtime_config").write_text("not a dir", encoding="utf-8")
+
+    with pytest.raises(RuntimeConfigError, match="不是目录"):
+        prepare_runtime_config(root=tmp_path / "runtime_config")
 
 
 def test_invalid_manifest_schema_fails(tmp_path: Path) -> None:
