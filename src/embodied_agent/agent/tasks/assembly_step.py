@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Literal
 from embodied_agent.agent.tasks.assembly_position_prior import DEFAULT_TRAY_MAPPING_STATION
 from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS
 from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.service import VisionSelectionResult
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
@@ -40,7 +41,7 @@ _OBS_SKIP_TOLERANCE_M = 0.02
 # 各区缺省观察位（示教点位, 标定属主）；首选观察位（issue #341）未设置时的回落；
 # 目标区与建图主站位同一定义（单一事实来源），源区主观察位无其他消费者就地定义
 _DEFAULT_STATIONS: dict[str, tuple[str, str]] = {
-    "source": ("source_area_obs", "source_area_obs"),
+    "source": (SOURCE_AREA_OBS, SOURCE_AREA_OBS),
     "target": (DEFAULT_TRAY_MAPPING_STATION.waypoint, DEFAULT_TRAY_MAPPING_STATION.calibration_owner),
 }
 
