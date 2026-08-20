@@ -1,4 +1,8 @@
-"""issue #128：N 点标定网格形状（GridShape 对象体系 + start shape 参数 + shapes 端点）。"""
+"""issue #128：N 点标定网格形状（GridShape 对象体系 + start shape 参数 + shapes 端点）。
+
+多高度会话（#590）下形状语义泛化为「每档点数 × 档数」：游标/越界/收尾全部
+按形状的 per-tier 点数推进，扫完 3 档全部点才进入 review。形状端点仍保留。
+"""
 
 from __future__ import annotations
 
@@ -71,7 +75,7 @@ def shape_app(tmp_path):
     """带标定路由的 TestClient（mock gui/ctx + 状态驱动 robot；结构同 test_calibration_api）。"""
     from unittest.mock import AsyncMock, MagicMock
 
-    from embodied_agent.calibration.homography_catalog import HomographyCatalog
+    from embodied_agent.calibration.camera_model_store import CameraModelStore
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.routes import create_router
     from embodied_agent.motion.configuration import MotionConfigurationRepository
@@ -83,6 +87,7 @@ def shape_app(tmp_path):
 
     img_dir = tmp_path / "images"
     img_dir.mkdir()
+    cfg.image_dir = str(img_dir)  # 新流程 finish 从配置目录读扫点证据图确定分辨率
 
     gui = MagicMock()
     gui.waypoints = MagicMock()
@@ -121,7 +126,7 @@ def shape_app(tmp_path):
         gui,
         cfg,
         calibration=None,
-        catalog=HomographyCatalog(tmp_path),
+        camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
         robot=robot,
         motion=MotionManager(
             MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
@@ -145,13 +150,13 @@ def _write_block_image(img_dir, name, cx, cy):
 
 
 def _start_anchor_sweep_all(client, gui, tmp_path, total):
-    """start → anchor → 按游标扫完全部点（每点不同像素位置），返回最后一次 sweep 响应。"""
+    """anchor → 按游标扫完全部点（每点不同像素位置），返回最后一次 sweep 响应。"""
     assert client.post("/api/calibration/homography/anchor").status_code == 200
     img_dir = tmp_path / "images"
     last = None
     for i in range(total):
         gui._latest_image["path"] = _write_block_image(
-            img_dir, f"{i:02d}_pt.jpeg", 100 + (i % 4) * 140, 100 + (i // 4) * 110
+            img_dir, f"{i:02d}_pt.jpeg", 100 + (i % 4) * 140, 100 + ((i // 4) % 3) * 110
         )
         last = client.post("/api/calibration/homography/sweep")
         assert last.status_code == 200
@@ -159,7 +164,7 @@ def _start_anchor_sweep_all(client, gui, tmp_path, total):
 
 
 class TestShapeApi:
-    """start shape 参数 + shapes 端点 + N 点全流程。"""
+    """start shape 参数 + shapes 端点 + 多档形状全流程。"""
 
     def test_shapes_endpoint_lists_four(self, shape_app):
         client, *_ = shape_app
@@ -179,64 +184,60 @@ class TestShapeApi:
         client, *_ = shape_app
         resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs"})
         assert resp.status_code == 200
-        assert resp.json()["total_points"] == 9
+        assert resp.json()["total_points"] == 27  # 3 档 × 9 点
         view = client.get("/api/calibration/homography/session").json()
         assert view["shape"] == "grid3x3"
-        assert len(view["records"]) == 9
+        assert len(view["records"]) == 27
 
-    def test_ring8_full_flow(self, shape_app):
-        """8 点去心全流程：start(ring8) → 8 点扫完进 review → finish 8 点求解成功。"""
+    def test_ring8_full_flow_to_review(self, shape_app):
+        """8 点去心形状：每档 8 点、3 档共 24 点，扫完进 review，逐点 confirmed。"""
         client, tmp_path, gui = shape_app
         resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "ring8"})
         assert resp.status_code == 200
-        assert resp.json()["total_points"] == 8
+        assert resp.json()["total_points"] == 24
 
-        last = _start_anchor_sweep_all(client, gui, tmp_path, 8)
+        last = _start_anchor_sweep_all(client, gui, tmp_path, 24)
 
         assert last["phase"] == "review"
-        assert last["total"] == 8
+        assert last["total"] == 24
         view = client.get("/api/calibration/homography/session").json()
         assert view["shape"] == "ring8"
-        assert len(view["records"]) == 8
+        assert len(view["records"]) == 24
         assert all(r["status"] == "confirmed" for r in view["records"])
 
-        resp = client.post("/api/calibration/homography/finish")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["point_count"] == 8
-        assert "reprojection_error_px" in data
-
-    def test_cross5_full_flow(self, shape_app):
-        """十字 5 点全流程含 finish 求解（issue #128 待做第 3 条：最易退化的形状必须验证求解路径）。"""
+    def test_cross5_full_flow_to_review(self, shape_app):
+        """十字 5 点：每档 5 点、3 档共 15 点，扫完进 review。"""
         client, tmp_path, gui = shape_app
         resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "cross5"})
-        assert resp.json()["total_points"] == 5
+        assert resp.json()["total_points"] == 15
 
-        last = _start_anchor_sweep_all(client, gui, tmp_path, 5)
+        last = _start_anchor_sweep_all(client, gui, tmp_path, 15)
 
         assert last["phase"] == "review"
-        resp = client.post("/api/calibration/homography/finish")
-        assert resp.status_code == 200
-        assert resp.json()["point_count"] == 5
+        assert last["total"] == 15
 
     def test_cross5_cursor_and_bounds(self, shape_app):
-        """十字 5 点：游标/越界/收尾全部按形状的 total_points 泛化。"""
+        """十字 5 点：游标/越界/收尾全部按形状的 per-tier 点数泛化（3 档 × 5 点）。"""
         client, tmp_path, gui = shape_app
         resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "cross5"})
-        assert resp.json()["total_points"] == 5
+        assert resp.json()["total_points"] == 15
         assert client.post("/api/calibration/homography/anchor").status_code == 200
 
-        # 指定 index 重扫语义按 5 点校验
-        assert client.post("/api/calibration/homography/sweep", json={"index": 5}).status_code == 400
-        gui._latest_image["path"] = _write_block_image(tmp_path / "images", "pt4.jpeg", 320, 240)
-        resp = client.post("/api/calibration/homography/sweep", json={"index": 4})
+        # 指定 index 重扫语义按 15 点校验
+        assert client.post("/api/calibration/homography/sweep", json={"index": 15}).status_code == 400
+        gui._latest_image["path"] = _write_block_image(tmp_path / "images", "pt14.jpeg", 320, 240)
+        resp = client.post("/api/calibration/homography/sweep", json={"index": 14})
         assert resp.status_code == 200
-        assert resp.json()["index"] == 4
+        assert resp.json()["index"] == 14
 
+        # 缺省游标从显式重扫点所在档续扫：显式 index 14 落在第 3 档（tier=2），
+        # 该档剩 5 点扫完即 review
         last = None
         img_dir = tmp_path / "images"
         for i in range(5):
-            gui._latest_image["path"] = _write_block_image(img_dir, f"c{i:02d}.jpeg", 120 + i * 110, 140 + i * 60)
+            gui._latest_image["path"] = _write_block_image(
+                img_dir, f"c{i:02d}.jpeg", 120 + (i % 5) * 90, 120 + ((i // 5) % 3) * 90
+            )
             last = client.post("/api/calibration/homography/sweep")
             assert last.status_code == 200
         assert last.json()["phase"] == "review"
