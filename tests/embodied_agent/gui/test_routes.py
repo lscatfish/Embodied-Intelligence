@@ -13,6 +13,7 @@ from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.routes import create_router
 from embodied_agent.gui.server import GuiServer
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 
 @pytest.fixture
@@ -232,14 +233,14 @@ class TestObservationStations:
         source = by_key["source"]
         assert source["label"] == "物块区"
         assert source["main"] == {
-            "waypoint": "source_area_obs",
+            "waypoint": SOURCE_AREA_OBS,
             "note": "物块源拍照区",
             "taught": False,
         }
         assert source["sub_stations"] == []
         target = by_key["target"]
         assert target["label"] == "托盘区"
-        assert target["main"]["waypoint"] == "target_area_obs"
+        assert target["main"]["waypoint"] == TARGET_AREA_OBS
         assert target["sub_stations"] == []
 
     def test_add_sub_station_auto_names_and_persists(self, client, gui):
@@ -293,13 +294,13 @@ class TestObservationStations:
         client.post("/api/observation-stations/sub", json={"area": "target"})
 
         assert gui.stations.stations("source") == [
-            MappingStation("source_area_obs", "source_area_obs", "block"),
-            MappingStation("source_sub_1", "source_area_obs", "block"),
-            MappingStation("source_sub_2", "source_area_obs", "block"),
+            MappingStation(SOURCE_AREA_OBS, SOURCE_AREA_OBS, "block"),
+            MappingStation("source_sub_1", SOURCE_AREA_OBS, "block"),
+            MappingStation("source_sub_2", SOURCE_AREA_OBS, "block"),
         ]
         assert gui.stations.stations("target") == [
-            MappingStation("target_area_obs", "target_area_obs", "tray"),
-            MappingStation("target_sub_1", "target_area_obs", "tray"),
+            MappingStation(TARGET_AREA_OBS, TARGET_AREA_OBS, "tray"),
+            MappingStation("target_sub_1", TARGET_AREA_OBS, "tray"),
         ]
 
 
@@ -347,7 +348,7 @@ class TestCalibDetect:
         assert data["objects"][0]["x"] == 100.0
         ctx.vision.detect_blocks.assert_awaited_once()
         call_kwargs = ctx.vision.detect_blocks.call_args
-        assert call_kwargs[1]["waypoint"] == "source_area_obs"
+        assert call_kwargs[1]["waypoint"] == SOURCE_AREA_OBS
 
     def test_detect_target_zone(self, client, gui):
         ctx = self._setup_orchestrator(gui)
@@ -357,7 +358,7 @@ class TestCalibDetect:
         assert data["objects"] == []
         ctx.vision.detect_trays.assert_awaited_once()
         call_kwargs = ctx.vision.detect_trays.call_args
-        assert call_kwargs[1]["waypoint"] == "target_area_obs"
+        assert call_kwargs[1]["waypoint"] == TARGET_AREA_OBS
 
     def test_detect_invalid_zone_400(self, client, gui):
         self._setup_orchestrator(gui)
@@ -378,8 +379,8 @@ class TestZones:
         data = resp.json()
         assert "zones" in data
         keys = [z["key"] for z in data["zones"]]
-        assert "source_area_obs" in keys
-        assert "target_area_obs" in keys
+        assert SOURCE_AREA_OBS in keys
+        assert TARGET_AREA_OBS in keys
 
     def test_save_zone(self, client, gui):
         from embodied_agent.robot.waypoint import RobotPose
@@ -389,10 +390,10 @@ class TestZones:
         orchestrator.ctx.robot.get_pose = AsyncMock(return_value=pose)
         gui.set_orchestrator(orchestrator)
 
-        resp = client.post("/api/zones/save", json={"key": "source_area_obs"})
+        resp = client.post("/api/zones/save", json={"key": SOURCE_AREA_OBS})
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
-        assert gui.waypoints.get("source_area_obs") is not None
+        assert gui.waypoints.get(SOURCE_AREA_OBS) is not None
 
     def test_goto_zone(self, client, gui):
         from embodied_agent.robot.waypoint import RobotPose
@@ -402,9 +403,9 @@ class TestZones:
         manual.move_joint = AsyncMock(return_value=True)
         orchestrator.ctx.motion.manual = AsyncMock(return_value=manual)
         gui.set_orchestrator(orchestrator)
-        gui.waypoints.set("target_area_obs", RobotPose(x=0.4, y=0.2, z=0.15, qw=1, qx=0, qy=0, qz=0))
+        gui.waypoints.set(TARGET_AREA_OBS, RobotPose(x=0.4, y=0.2, z=0.15, qw=1, qx=0, qy=0, qz=0))
 
-        resp = client.post("/api/zones/goto", json={"key": "target_area_obs"})
+        resp = client.post("/api/zones/goto", json={"key": TARGET_AREA_OBS})
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
 

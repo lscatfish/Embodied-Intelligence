@@ -23,6 +23,7 @@ from embodied_agent.gui.api.placement_correction import create_placement_correct
 from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
 from embodied_agent.robot.placement_math import PickTarget  # noqa: E402
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS  # noqa: E402
 from embodied_agent.vision.models import BlockObject, TrayObject  # noqa: E402
 from embodied_agent.vision.service import VisionSelectionResult  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
@@ -58,7 +59,7 @@ class _RobotBoundary:
 
     async def goto_waypoint(self, name, speed_gear=None):
         self.commands.append(("goto", name))
-        self.pose = RobotPose(x=0.30, y=-0.20 if name == "source_area_obs" else 0.20, z=0.20)
+        self.pose = RobotPose(x=0.30, y=-0.20 if name == SOURCE_AREA_OBS else 0.20, z=0.20)
         return True
 
     async def get_pose(self):
