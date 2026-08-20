@@ -8,7 +8,7 @@
 | `embodied_agent/agent/` | Agent 编排流程、核心模块、机械臂 client/service、六自由度放置校正、AUBO/VM 冒烟服务 |
 | `embodied_agent/ai/` | 大模型连通性（`test_ai_live` 需 LM Studio 在线，`test_ai_mock` 离线） |
 | `embodied_agent/cli/` | 命令行服务入口（test_serve_browser） |
-| `embodied_agent/data/` | 测试数据集（issue141/pack2_task1/pack4_task2/kws_samples） |
+| `embodied_agent/data/` | 测试数据集（issue141/pack4_task2/kws_samples） |
 | `embodied_agent/debug/` | 调试路由（机械臂调试接口） |
 | `embodied_agent/deploy/` | EAI_BOX 环境检测、部署包完整性与部署器 |
 | `embodied_agent/e2e/` | 端到端冒烟（装配流程） |

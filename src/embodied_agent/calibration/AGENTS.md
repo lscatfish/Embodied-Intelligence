@@ -18,8 +18,8 @@
 - `verticality.py` — 吸盘垂直度标定：带载倾斜的法兰系常量校正（ΔR = R_nom(rz_确认)⁻¹·R_jog，完整旋转不剥离扭转）+ VerticalityStore 持久化（`correction.json` + `tool_tip.json`，issue #291）；`fingerprint()` 内容并入工具尖点 t̄，失效链同 ΔR（issue #268 / #254 / #291）
 - `verticality_session.py` — `VerticalityCalibrationService`：工具刚体标定会话（ΔR 阶段后新增可选尖点 t̄ 阶段：`start_tip_calibration` / `tip_jog` / `tip_press` / `tip_confirm`；零自动运动，x/y/z 平移步长 0.5/1/2/5/10mm + roll/pitch/yaw 旋转，45° 会话硬边界；`cancel` 覆盖新阶段，issue #268 / #254 / #291）
 - `grid_shapes.py` — GridShape 扫点网格形状对象体系（注册表按名解析；grid3x3/ring8/cross5/grid4x4，N 点扩展只动这里）
-- `homography_catalog.py` — HomographyCatalog 标定层目录（作用域/持久化/迁移/热更新生命周期；默认层发布/降级/删除由单一 reconcile 维护；「写入即通知」为内置订阅机制（issue #401）：`add_subscriber`/`remove_subscriber` 多订阅者列表，写入路径持久化完成后逐个广播、单订阅者异常不阻断其余（speech client 先例），构造参数 `on_change` 保留为注册首订阅者的便捷写法；进程内唯一生产实例在 cli 组合根创建，订阅（vision 热更新/placement_correction 刷新/placement_compensation 刷新）全部在组合根注册）
-- `homography_sweep.py` — HomographySweepService 标定扫点会话服务（会话 dataclass + 网格/合成/检测/求解编排；`catalog` 必填注入——生产始终为组合根唯一实例，兜底自建已删除（issue #401）；`__init__` 注入 `tool_tip_reader`，anchor 阶段有 t̄ 时把法兰 XY 补偿为杯尖（物块中心）XY，无 t̄ 维持旧口径；issue #127 / #291）
+- `camera_model_store.py` — CameraModelStore 全局相机模型持久化（#590）：`runtime_config/calibration/camera_model.json` 单文件 = 模型（结构列 + 畸变 + 基准位姿 + 质量）+ 平面存档 `PlaneArchives`（槽底/台面接触高度）+ revision 指纹（内容 SHA）；「写入即通知」为内置订阅机制（issue #401 同款：多订阅者列表，写入路径持久化完成后逐个广播、单订阅者异常不阻断其余），构造参数 `on_change` 保留为注册首订阅者的便捷写法；进程内唯一生产实例在 cli 组合根创建，订阅（vision 热更新/placement_correction 刷新/placement_compensation 刷新/migration）全部在组合根注册
+- `homography_sweep.py` — CameraCalibrationSession/HomographySweepService 标定扫点会话服务（#590 单会话形态：锚定触摸标定块顶面 → 三档扫点（标准/+5cm/+10cm，档距可配、步距按距离比例放大）→ 拿走块拍六槽联合估槽底 Z → 挪块到源区台面拍一张算台面 Z → 发布模型 + 平面存档；跨档结构化 DLT + 畸变自标定在 `vision/opencv/camera_model.py`；`camera_model_store` 必填注入——生产始终为组合根唯一实例；`__init__` 注入 `tool_tip_reader`，anchor 阶段有 t̄ 时把法兰 XY 补偿为杯尖（物块中心）XY，无 t̄ 维持旧口径；issue #127 / #291）
 
 ## 关键约定
 
@@ -28,5 +28,5 @@
 - **板位姿裁决归属**：本模块提供整板位姿估计纯函数（board_pose.py）、M 施加器与全板观测编排（board_observation.py）单点；任务二的触发/裁决/提交顺序归 `agent/workspace.py` 的 `AssemblyWorkspace` 与 `agent/tasks/board_follow.py`（issue #311 / ADR 0011）；锚点更新语义（观测优先、缺测传播决策、累计真实转角不折叠）归 `compensation_store.py` 的 `ExperienceState.with_board_follow`。
 - **视觉消费口径**：复检/落槽测量统一走 `VisionService.measure_placement`（双帧复核 + 最近点 + 槽位容差），会话不自行解算（issue #310）。
 - **持久化位置**：样本、经验、校正文件统一落 `runtime_config/calibration/`。
-- **持久化拆装单点（issue #399）**：位姿 dict 序列化/解析唯一走 `robot_protocol.pose` 的 `RobotPose.to_dict`/`from_dict`（float() 包装是格式的一部分，homography 层内容指纹对其取 SHA-256）；会话恢复标记三件套唯一走 `atomic_io`（版本不匹配语义参数化：放置校正/垂直度抛 ValueError、补偿作废删文件）；字节级兼容由 golden 测试锁定（tests/embodied_agent/vision/test_homography_catalog.py::TestGoldenByteContract、tests/embodied_agent/agent/test_persistence_golden.py）。`status_view` 生效校正读 `refresh_current_correction` 维护的内存快照，不再绕过缓存现算（语义变化已确认）。
+- **持久化拆装单点（issue #399）**：位姿 dict 序列化/解析唯一走 `robot_protocol.pose` 的 `RobotPose.to_dict`/`from_dict`（float() 包装是格式的一部分，相机模型/校正内容指纹对其取 SHA-256）；会话恢复标记三件套唯一走 `atomic_io`（版本不匹配语义参数化：放置校正/垂直度抛 ValueError、补偿作废删文件）；字节级兼容由 golden 测试锁定（tests/embodied_agent/vision/test_camera_model_store.py、tests/embodied_agent/agent/test_persistence_golden.py）。`status_view` 生效校正读 `refresh_current_correction` 维护的内存快照，不再绕过缓存现算（语义变化已确认）。
 - **页面视图组装纯函数（issue #423）**：两侧会话视图的字段拼装是模块级纯函数——placement_session 的 `build_session_view`/`build_status_view`、compensation_session 的 `build_session_view`；输入会话状态 + 缓存/经验/页内留存快照（I/O 由服务方法完成后注入），输出展示 dict，前后端字段契约与领域换算逐位不变；服务方法（`session_view`/`status_view`）只读状态委托，不得再堆展示字段拼装。
