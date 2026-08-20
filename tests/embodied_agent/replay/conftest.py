@@ -58,7 +58,12 @@ from embodied_agent.motion.configuration import MotionConfigurationRepository  #
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
 from embodied_agent.robot.client import RobotClient  # noqa: E402
 from embodied_agent.robot.service import RobotService  # noqa: E402
-from embodied_agent.robot.waypoint import WaypointManager  # noqa: E402
+from embodied_agent.robot.waypoint import (  # noqa: E402
+    SOURCE_AREA_OBS,
+    TARGET_AREA_OBS,
+    TASK_CARD_OBS,
+    WaypointManager,
+)
 from embodied_agent.speech.announcer import Announcer  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
@@ -135,8 +140,13 @@ SEARCH_EXPECTED_CAPTURES = (
 # 单站位槽侧建档（issue #341，ADR 0014）后建图段只剩目标区主观察位一帧：4→1，
 # 源区两张 + 目标 left 共 3 张录制照随之剔除（块侧不建图，槽侧单站位）
 _RECORDED_CAPTURES = 43  # 过滤后录制照片：1 任务卡 + 24 建图 + 18 抓放复测
-_MAPPING_STATION_WAYPOINTS = ["target_area_obs"]  # issue #341：建档唯二消费者帧（任务卡之外）
+_MAPPING_STATION_WAYPOINTS = [TARGET_AREA_OBS]  # issue #341：建档唯二消费者帧（任务卡之外）
 _STEP_CAPTURES = 18  # 6 步 × [托盘照, 物块照, 复测照]（issue #188 换序后的新序列）
+_DROPPED_CAPTURES = 23  # 建图段剔除的冗余录制照数：24 张建图录制照只留主观察位首张（见 _reordered_capture_order）
+
+# DEFAULT_WAYPOINTS 模板键「home」无常量可导（生产只此字面量，见 robot.waypoint 模块），
+# 本地单点定义、全文件引用（同 testkit_data 对 home/spare_* 的处理口径）
+HOME_WAYPOINT = "home"
 
 
 def _dedup_skipped_waypoints() -> set[str]:
@@ -145,8 +155,8 @@ def _dedup_skipped_waypoints() -> set[str]:
 
     wp = json.loads((DATASET / "waypoints.json").read_text(encoding="utf-8"))
     groups = [
-        ["source_area_obs", "source_area_left", "source_area_right"],
-        ["target_area_obs", "target_area_left", "target_area_right"],
+        [SOURCE_AREA_OBS, "source_area_left", "source_area_right"],
+        [TARGET_AREA_OBS, "target_area_left", "target_area_right"],
     ]
     skipped: set[str] = set()
     for group in groups:
@@ -182,18 +192,18 @@ def _reordered_capture_order() -> tuple[list[str], set[str]]:
     assert len(photos) == _RECORDED_CAPTURES
     head, steps = photos[:-_STEP_CAPTURES], photos[-_STEP_CAPTURES:]
     card, mapping = head[0], head[1:]
-    assert card["waypoint"] == "task_card_obs", f"录制序假设破坏（任务卡照）: {card}"
+    assert card["waypoint"] == TASK_CARD_OBS, f"录制序假设破坏（任务卡照）: {card}"
     # 建图段（issue #341）：只留目标区主观察位首张录制照（单站位一帧六槽建档）
     kept_mapping = []
     for wp in _MAPPING_STATION_WAYPOINTS:
         kept_mapping.append(next(p for p in mapping if p["waypoint"] == wp))
     drop_filenames = {p["filename"] for p in mapping} - {p["filename"] for p in kept_mapping}
-    assert len(drop_filenames) == 23  # 24 张建图录制照只留 1 张（目标区主观察位首张）
+    assert len(drop_filenames) == _DROPPED_CAPTURES  # 24 张建图录制照只留 1 张（目标区主观察位首张）
     reordered = [card, *kept_mapping]
     for i in range(0, _STEP_CAPTURES, 3):
         block, tray, retest = steps[i : i + 3]
-        assert block["waypoint"] == "source_area_obs", f"录制序假设破坏（物块照）: {block}"
-        assert tray["waypoint"] == "target_area_obs" and retest["waypoint"] == "target_area_obs", (
+        assert block["waypoint"] == SOURCE_AREA_OBS, f"录制序假设破坏（物块照）: {block}"
+        assert tray["waypoint"] == TARGET_AREA_OBS and retest["waypoint"] == TARGET_AREA_OBS, (
             f"录制序假设破坏（托盘/复测照）: {tray}, {retest}"
         )
         reordered.extend([tray, block, retest])
@@ -213,7 +223,7 @@ def _search_dataset(tmp_path: Path) -> Path:
         key=lambda p: p["capture_event_idx"],
     )
     card = photos[0]
-    mapping = next(p for p in photos[1:] if p["waypoint"] == "target_area_obs")
+    mapping = next(p for p in photos[1:] if p["waypoint"] == TARGET_AREA_OBS)
     steps = photos[-_STEP_CAPTURES:]
 
     # 业务 CAPTURE 序重组（步内 [托盘, 物块, 复测]，黑帧插在指定现拍位）
@@ -239,7 +249,7 @@ def _search_dataset(tmp_path: Path) -> Path:
             # 合成黑帧：与录制照同分辨率，零检出（瞬时遮挡的忠实模拟）
             sample = cv2.imread(str(DATASET / "photos" / card["filename"]))
             cv2.imwrite(str(ds / "photos" / item), np.zeros_like(sample))
-            entry = {**ref_entry, "filename": item, "waypoint": "source_area_obs", "capture_event_idx": idx}
+            entry = {**ref_entry, "filename": item, "waypoint": SOURCE_AREA_OBS, "capture_event_idx": idx}
         else:
             # tmp 与仓库可能跨盘（Win32 硬链不支持跨驱动器），复制即可
             shutil.copy(DATASET / "photos" / item["filename"], ds / "photos" / item["filename"])
@@ -283,7 +293,7 @@ async def build_replay_stack(tmp_path, dataset, pool_loader):
 
     # ── aubo 冒烟：初始位姿 = 测试集 home（录制当次的真实原点） ──
     waypoint_data = json.loads((dataset / "waypoints.json").read_text(encoding="utf-8"))
-    wp = waypoint_data["home"]
+    wp = waypoint_data[HOME_WAYPOINT]
     home_pose = [wp["x"], wp["y"], wp["z"], wp["qw"], wp["qx"], wp["qy"], wp["qz"]]
     arm_state = ArmState(pose=list(home_pose))
     arm_server = await start_tcp_server(arm_state, "127.0.0.1", 0)
@@ -401,7 +411,7 @@ async def task1_stack(tmp_path):
             key=lambda p: p["capture_event_idx"],
         )
         card = photos[0]
-        assert card["waypoint"] == "task_card_obs", f"录制序假设破坏（任务卡照）: {card}"
+        assert card["waypoint"] == TASK_CARD_OBS, f"录制序假设破坏（任务卡照）: {card}"
         drop = {p["filename"] for p in photos[1:]}
         pool_state = load_replay_pool(vm_server, DATASET, drop_filenames=drop, order=[card["filename"]])
         assert pool_state["total"] == TASK1_EXPECTED_CAPTURES

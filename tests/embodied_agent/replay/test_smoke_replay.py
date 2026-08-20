@@ -32,6 +32,8 @@ from aubo_smoke_server.state import ArmState  # noqa: E402
 from aubo_smoke_server.web import create_web_app, start_web_server  # noqa: E402
 from vm_smoke_server.replay import load_replay_pool  # noqa: E402
 
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
+
 _JPEG_SOI = b"\xff\xd8\xff\xe0"  # 最小合法 JPEG 头（stage 校验只看 SOI）
 
 
@@ -44,8 +46,8 @@ def _make_dataset(root: Path) -> Path:
     timeline = {
         "photos": [
             # capture_event_idx 决定回放顺序：后者（文件名大）反而是第 0 个事件
-            {"filename": "00_20260801113900000.jpg", "waypoint": "target_area_obs", "capture_event_idx": 5},
-            {"filename": "00_20260801114000000.jpg", "waypoint": "source_area_obs", "capture_event_idx": 2},
+            {"filename": "00_20260801113900000.jpg", "waypoint": TARGET_AREA_OBS, "capture_event_idx": 5},
+            {"filename": "00_20260801114000000.jpg", "waypoint": SOURCE_AREA_OBS, "capture_event_idx": 2},
         ],
         "events": [],
     }
@@ -67,9 +69,9 @@ def test_replay_pool_loads_ordered_by_capture_event(tmp_path: Path) -> None:
     assert state["total"] == 2
     first, second = state["items"]
     assert first["name"] == "00_20260801114000000.jpg"
-    assert first["waypoint"] == "source_area_obs"
+    assert first["waypoint"] == SOURCE_AREA_OBS
     assert second["name"] == "00_20260801113900000.jpg"
-    assert second["waypoint"] == "target_area_obs"
+    assert second["waypoint"] == TARGET_AREA_OBS
     server.server_close()
 
 
@@ -105,9 +107,9 @@ def test_replay_pool_order_resequences_photos(tmp_path: Path) -> None:
     state = load_replay_pool(server, ds, order=["00_20260801113900000.jpg", "00_20260801114000000.jpg"])
     first, second = state["items"]
     assert first["name"] == "00_20260801113900000.jpg"
-    assert first["waypoint"] == "target_area_obs"  # 点位归属随照片走，不因重排错位
+    assert first["waypoint"] == TARGET_AREA_OBS  # 点位归属随照片走，不因重排错位
     assert second["name"] == "00_20260801114000000.jpg"
-    assert second["waypoint"] == "source_area_obs"
+    assert second["waypoint"] == SOURCE_AREA_OBS
     server.server_close()
 
 
