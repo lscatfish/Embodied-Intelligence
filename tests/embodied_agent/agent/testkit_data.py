@@ -6,8 +6,8 @@
 
 生产拥有的名字从生产常量 import 派生，不重写（三类事实来源）：
 - 区主观察位经 `observation_stations.AREA_MAIN_STATIONS` 派生；
-- 生产航点名（SCENE_OBS/SOURCE_AREA_OBS/TARGET_AREA_OBS）经 `robot.waypoint`
-  派生（issue #578）；
+- 生产航点名（SCENE_OBS/TASK_CARD_OBS/SOURCE_AREA_OBS/TARGET_AREA_OBS）经
+  `robot.waypoint` 派生（issue #578）；
 - `DEFAULT_WAYPOINTS` 其余模板键但无常量可导的（home/spare_* 等）在此单点定义。
 fake 子点位/位姿只在此处定义一次，装配与断言共用。
 """
@@ -22,6 +22,9 @@ from embodied_agent.robot.waypoint import (
     SOURCE_AREA_OBS,
     TARGET_AREA_OBS,
 )
+from embodied_agent.robot.waypoint import (
+    TASK_CARD_OBS as TASK_CARD_OBS_KEY,
+)
 from robot_protocol.pose import RobotPose
 
 # 生产事实派生：区主观察位点位名（"source_area_obs" / "target_area_obs"）
@@ -30,6 +33,7 @@ TARGET_OBS: str = AREA_MAIN_STATIONS["target"].waypoint
 
 # 生产航点名常量派生（issue #578 后 robot.waypoint 为唯一事实来源；测试侧符号名不变）
 SCENE_OBS: str = SCENE_OBS_KEY
+TASK_CARD_OBS: str = TASK_CARD_OBS_KEY
 WAYPOINT_SOURCE_OBS: str = SOURCE_AREA_OBS
 WAYPOINT_TARGET_OBS: str = TARGET_AREA_OBS
 
