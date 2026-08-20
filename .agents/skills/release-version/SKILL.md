@@ -62,7 +62,10 @@ disable-model-invocation: true
 
 3. **对齐 merge 要单独标注，不冒充功能**：如果 building 历史里包含 `Merge branch 'main' into building` 这类仅把 main 的变更（常见是紧急删除）同步进 building 的 merge commit，必须在 PR 描述里单独标注为「对齐 main 的 X，非 building 侧新功能」，绝不能混进功能分组。
 
-4. **Closes 策略**：发布版本关闭 issue 一律通过 PR 正文里的 `Closes #<编号>` 完成（每个issue单行使用 `Closes #<编号>`，一个Close Issue之后不能追加任何东西，只能够换行）；**只关闭带 `completed` 标签的 issue**。即：本发布范围内代码已合入 building/sim、且已打 `completed` 标签的 issue（含早期在 main 已合入但 issue 未关的），在其 open 状态下全部列进 PR 正文 Closes。需保持 open 的（如待现场验证）明确排除；**未打 `completed` 标签的 issue 一律不关**。已 closed 的不必重复。此外，相关的pr，issue，commit，tag 等链接都要在 PR 描述里列出。
+4. **Issue 引用与关闭策略**：PR 正文必须完整收录本次发布的 issue，分两类处理：
+   - **真正要关闭的（`completed` 且 open）**：一行一个 `Closes #<编号>`，合入 main 后 GitHub 自动关闭。每个 `Closes #<编号>` 独占一行、后面只换行不追加任何内容。只关带 `completed` 标签的 open issue；需保持 open 的（如待现场验证）明确排除；未打 `completed` 标签的一律不关。
+   - **窗口内已关闭的（`completed` 且本次发布期间已 closed）**：**必须引用，不重复 Close**。母票下的子票常在开发期被手动或子 PR 关闭（母票靠它们判断完成度），下次发布要一并收进发布记录。单独一节列普通链接（`Reference #602` 或 `#602`）。不要对已关闭 issue 再写 `Closes`——GitHub 的 closing keyword 对已关闭 issue 是 no-op（不会重开、timeline 也不显示），写了没意义。
+   - 相关的 PR/issue/commit/tag 等链接都在 PR 描述里列出。
 
 eg. 关闭issue
 ```
@@ -72,9 +75,25 @@ Closes #789
 ...
 ```
 
-5. **创建方式**：创建 PR **前**先确认 `building` 已推送（`git push origin building`，确保发布 commit 在远端），再创建为 draft（`gh pr create --draft --base main --head building`），审阅 body 后再 mark ready。`gh pr create --head` 读的是远端分支，本地未推送的 commit 不会进 PR。
+5. **Issue 收集方法（版本边界过滤）**：口径是「自上一个发布 tag 起的实际 issue 变更」，不要全历史拉取，也不要用日期粒度过滤——上一次集成 PR 会在 tag 合并的同一瞬间把该版所有 issue 批量关闭（时间戳几乎同秒），按 `closed:>=日期` 会把上一版的关闭混进本次。正确做法：用秒级 `closed:>`，边界取上一个发布 tag 时刻 + 60 秒（覆盖上版批量关闭的几秒跨度）。一次跑通：
 
-6. **@ 全体成员**：在 PR body 末尾 @ 所有相关协作者或团队（如 `@username1 @username2` 或 `@org/team-name`），确保发布范围与变更摘要被团队充分知悉。
+   ```bash
+   # ① 上一个发布 tag（按创建时间最新者）
+   LAST_TAG=$(git tag --sort=-creatordate | head -1)
+   # ② 边界 = 上版 tag 时刻 + 60s（UTC 秒级）——上版 issue 都在该时刻前后几秒批量关闭
+   EPOCH=$(git log -1 --format=%ct "$LAST_TAG")
+   BOUNDARY=$(date -u -d "@$((EPOCH+60))" +%Y-%m-%dT%H:%M:%SZ)
+   # ③ 本次窗口内已关闭、需引用的（普通链接）
+   gh issue list --label completed --state closed --search "closed:>$BOUNDARY" --limit 500 --json number --jq '.[] | "#\(.number)"'
+   # ④ 本次真正关闭的（Closes 块）
+   gh issue list --label completed --state open --limit 500 --json number --jq '.[] | "Closes #\(.number)"'
+   ```
+
+   > 边界核对：`BOUNDARY` 应紧贴上一版最后一批关闭动作。若 ③ 混入了上一版已知 issue（凌晨合并 UTC 跨天等场景），把 `EPOCH+60` 的 60 调大几十秒重跑即可。
+
+6. **创建方式**：创建 PR **前**先确认 `building` 已推送（`git push origin building`，确保发布 commit 在远端），再创建为 draft（`gh pr create --draft --base main --head building`），审阅 body 后再 mark ready。`gh pr create --head` 读的是远端分支，本地未推送的 commit 不会进 PR。
+
+7. **@ 全体成员**：在 PR body 末尾 @ 所有相关协作者或团队（如 `@username1 @username2` 或 `@org/team-name`），确保发布范围与变更摘要被团队充分知悉。
 
 ## 合并 PR
 
