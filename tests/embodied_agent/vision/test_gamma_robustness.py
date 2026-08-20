@@ -30,6 +30,8 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from color_testkit import EN_BLUE, EN_GREEN, EN_ORANGE, EN_PURPLE, EN_RED, EN_YELLOW  # noqa: E402
+
 from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 from embodied_agent.vision.opencv.detection_service import (  # noqa: E402
     DetectionService,
@@ -54,18 +56,18 @@ _SKIPPED_TOL = 30.0
 # CAPTURE 帧（任务序 block_color=橙,绿,红,紫,黄,蓝），托盘照片为 6 次 detect_trays
 # 事件对应帧（托盘色=绿,黄,紫,红,蓝,橙），映射由 timeline.json capture_event_idx 推出。
 _PACK4_BASELINE = [
-    ("ORANGE", SOURCE_AREA_OBS, "00_20260801114054750.jpg"),
-    ("GREEN", SOURCE_AREA_OBS, "00_20260801114119858.jpg"),
-    ("RED", SOURCE_AREA_OBS, "00_20260801114146037.jpg"),
-    ("PURPLE", SOURCE_AREA_OBS, "00_20260801114212066.jpg"),
-    ("YELLOW", SOURCE_AREA_OBS, "00_20260801114236630.jpg"),
-    ("BLUE", SOURCE_AREA_OBS, "00_20260801114303647.jpg"),
-    ("GREEN", TARGET_AREA_OBS, "00_20260801114058597.jpg"),
-    ("YELLOW", TARGET_AREA_OBS, "00_20260801114123516.jpg"),
-    ("PURPLE", TARGET_AREA_OBS, "00_20260801114149540.jpg"),
-    ("RED", TARGET_AREA_OBS, "00_20260801114215719.jpg"),
-    ("BLUE", TARGET_AREA_OBS, "00_20260801114240304.jpg"),
-    ("ORANGE", TARGET_AREA_OBS, "00_20260801114307385.jpg"),
+    (EN_ORANGE, SOURCE_AREA_OBS, "00_20260801114054750.jpg"),
+    (EN_GREEN, SOURCE_AREA_OBS, "00_20260801114119858.jpg"),
+    (EN_RED, SOURCE_AREA_OBS, "00_20260801114146037.jpg"),
+    (EN_PURPLE, SOURCE_AREA_OBS, "00_20260801114212066.jpg"),
+    (EN_YELLOW, SOURCE_AREA_OBS, "00_20260801114236630.jpg"),
+    (EN_BLUE, SOURCE_AREA_OBS, "00_20260801114303647.jpg"),
+    (EN_GREEN, TARGET_AREA_OBS, "00_20260801114058597.jpg"),
+    (EN_YELLOW, TARGET_AREA_OBS, "00_20260801114123516.jpg"),
+    (EN_PURPLE, TARGET_AREA_OBS, "00_20260801114149540.jpg"),
+    (EN_RED, TARGET_AREA_OBS, "00_20260801114215719.jpg"),
+    (EN_BLUE, TARGET_AREA_OBS, "00_20260801114240304.jpg"),
+    (EN_ORANGE, TARGET_AREA_OBS, "00_20260801114307385.jpg"),
 ]
 
 pytestmark = pytest.mark.skipif(not _DATASET_DIR.is_dir(), reason=f"真机测试集不存在: {_DATASET_DIR}")
@@ -166,7 +168,7 @@ class TestSkippedNegativeSamples:
         assert point3["attempt_count"] == 8
         for attempt in point3["attempts"]:
             image = _read_photo(SOURCE_AREA_OBS, attempt["image_filename"])
-            detections = _detect_default(image, "RED", SOURCE_AREA_OBS)
+            detections = _detect_default(image, EN_RED, SOURCE_AREA_OBS)
             assert detections, f"点 3 第 {attempt['attempt']} 次尝试照片默认阈值应检出 RED 色块（档案失效≠缺块）"
             det, dist = _nearest(detections, *_SKIPPED_CENTROID)
             assert dist <= _SKIPPED_TOL, (

@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from color_testkit import EN_RED
 
 from embodied_agent.vision.vm_client import VmClient
 
@@ -34,7 +35,7 @@ async def test_vm_reconnects_after_connection_lost(tmp_path):
 
     # 首次通信
     await vm.connect()
-    result = await vm.detect_objects("RED")
+    result = await vm.detect_objects(EN_RED)
     assert result is not None
 
     # 模拟断连：关闭服务端 → 客户端 writer 失效
@@ -50,7 +51,7 @@ async def test_vm_reconnects_after_connection_lost(tmp_path):
     thread2.start()
 
     # 关键断言：send_raw 自动重连
-    result2 = await vm.detect_objects("RED")
+    result2 = await vm.detect_objects(EN_RED)
     assert result2 is not None
     assert vm.is_connected
 
@@ -64,4 +65,4 @@ async def test_vm_no_server_raises_connection_error():
     """无服务时 send_raw 抛 ConnectionError（不挂起）。"""
     vm = VmClient("127.0.0.1", 19999, timeout=0.5)
     with pytest.raises(ConnectionError):
-        await vm.send_raw("RED")
+        await vm.send_raw(EN_RED)

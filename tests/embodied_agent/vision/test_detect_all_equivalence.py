@@ -17,6 +17,8 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from color_testkit import COLORS_EN, EN_BLUE, EN_GREEN, EN_RED  # noqa: E402
+
 from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
 from embodied_agent.vision.opencv.detector import ColorDetector  # noqa: E402
@@ -32,7 +34,7 @@ pytestmark = pytest.mark.skipif(
     reason="pack4 测试数据缺失",
 )
 
-_COLORS = ["RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE"]
+_COLORS = list(COLORS_EN)
 
 # 抽样 3 张：首张（全色单检）、中段（ORANGE 双检 + GREEN 遮挡）、尾段（BLUE 遮挡）
 _SAMPLE_PHOTOS = [
@@ -93,8 +95,8 @@ def test_detect_all_matches_detect_mixed_profiles():
     img = cv2.imread(str(_PHOTOS_DIR / name))
     assert img is not None
     store = ColorProfileStore(base_dir=_PROFILE_DIR)
-    profiles = {c: store.profile_for(TARGET_AREA_OBS, c) for c in ("RED", "GREEN", "BLUE")}
-    colors = ["RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE"]
+    profiles = {c: store.profile_for(TARGET_AREA_OBS, c) for c in (EN_RED, EN_GREEN, EN_BLUE)}
+    colors = list(COLORS_EN)
     det = ColorDetector()
     via_all = det.detect_all(img, colors, profiles)
     diffs: list[str] = []

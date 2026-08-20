@@ -18,6 +18,8 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from color_testkit import EN_RED  # noqa: E402
+
 from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 from embodied_agent.vision.opencv.homography import HomographyModel  # noqa: E402
 
@@ -87,7 +89,7 @@ class TestSkippedPhotosAreDetectable:
         assert image is not None
 
         detection = DetectionService()
-        detections, status = detection.detect(image, "RED", SOURCE_AREA_OBS, policy=SearchPolicy.DEFAULT_ONLY)
+        detections, status = detection.detect(image, EN_RED, SOURCE_AREA_OBS, policy=SearchPolicy.DEFAULT_ONLY)
 
         assert status == "default"
         assert detections, "默认阈值应能检出 skipped 照片中的 RED 色块（档案失效≠缺块）"

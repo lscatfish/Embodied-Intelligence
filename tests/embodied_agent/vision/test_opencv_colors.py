@@ -8,6 +8,9 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 
 
+from color_testkit import COLORS_EN, EN_BLUE, EN_GREEN, EN_ORANGE, EN_PURPLE, EN_RED, EN_YELLOW  # noqa: E402
+
+
 def make_color_block_image(
     color_bgr: tuple[int, int, int],
     center: tuple[int, int] = (320, 240),
@@ -32,19 +35,19 @@ def make_color_block_image(
 
 # 6 色 BGR 值（高饱和度）
 COLORS_BGR = {
-    "RED": (0, 0, 220),
-    "ORANGE": (0, 130, 255),
-    "YELLOW": (0, 255, 255),
-    "GREEN": (0, 200, 0),
-    "BLUE": (220, 100, 0),
-    "PURPLE": (200, 0, 150),
+    EN_RED: (0, 0, 220),
+    EN_ORANGE: (0, 130, 255),
+    EN_YELLOW: (0, 255, 255),
+    EN_GREEN: (0, 200, 0),
+    EN_BLUE: (220, 100, 0),
+    EN_PURPLE: (200, 0, 150),
 }
 
 
 class TestAllSixColors:
     """6 种颜色各至少一个检测用例。"""
 
-    @pytest.mark.parametrize("color", ["RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE"])
+    @pytest.mark.parametrize("color", list(COLORS_EN))
     def test_detect_color_center(self, color):
         from embodied_agent.vision.opencv.detector import ColorDetector
 
@@ -73,7 +76,7 @@ class TestMultiTarget:
             box = cv2.boxPoints(rect).astype(np.int32)
             cv2.fillPoly(img, [box], (0, 0, 220))
 
-        results = detector.detect(img, "RED")
+        results = detector.detect(img, EN_RED)
         assert len(results) == 2
 
 
@@ -85,6 +88,6 @@ class TestNoiseRobustness:
 
         detector = ColorDetector()
         img = make_color_block_image((0, 0, 220), noise=True)
-        results = detector.detect(img, "RED")
+        results = detector.detect(img, EN_RED)
         assert len(results) >= 1
         assert abs(results[0]["center_u"] - 320) < 5

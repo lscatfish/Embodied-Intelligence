@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from camera_model_testkit import build_backend
+from color_testkit import ZH_RED
 
 from embodied_agent.robot.waypoint import TARGET_AREA_OBS
 from embodied_agent.vision.models import VisionObject
@@ -35,7 +36,7 @@ async def test_find_tray_detailed_exposes_same_color_exclusion_and_selected_cand
     vision = VisionService(object(), _CandidateBackend())
 
     # 已放置位置 (0.4, 0.2) 由调用方经 exclude_near 传入（issue #311：视觉不持有任务状态）
-    result = await vision.find_tray_detailed("红", pose, waypoint=TARGET_AREA_OBS, exclude_near=[(0.4, 0.2)])
+    result = await vision.find_tray_detailed(ZH_RED, pose, waypoint=TARGET_AREA_OBS, exclude_near=[(0.4, 0.2)])
 
     assert result.selected is not None
     assert result.selected.x == pytest.approx(0.52)
@@ -48,8 +49,8 @@ async def test_find_tray_detailed_exposes_same_color_exclusion_and_selected_cand
 
     # 兼容接口必须复用同一个详细决策，不允许另写一套消歧。
     # 排除集由调用方传入后，兼容口径无排除参数，只能在无排除场景比对同一决策路径。
-    selected = await vision.find_tray("红", pose, waypoint=TARGET_AREA_OBS)
-    unfiltered = await vision.find_tray_detailed("红", pose, waypoint=TARGET_AREA_OBS)
+    selected = await vision.find_tray(ZH_RED, pose, waypoint=TARGET_AREA_OBS)
+    unfiltered = await vision.find_tray_detailed(ZH_RED, pose, waypoint=TARGET_AREA_OBS)
     assert selected is not None
     assert selected.x == pytest.approx(unfiltered.selected.x)
 
