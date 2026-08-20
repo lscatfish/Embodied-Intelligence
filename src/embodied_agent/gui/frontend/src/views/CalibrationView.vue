@@ -16,7 +16,7 @@
           <tr>
             <th>{{ $t('calib.colName') }}</th><th>{{ $t('calib.colKey') }}</th>
             <th>X</th><th>Y</th><th>Z</th>
-            <th>{{ $t('calib.colCalib') }}</th><th></th>
+            <th></th>
           </tr>
         </thead>
         <tbody>
@@ -32,19 +32,6 @@
               <td class="mono">{{ fmt(z.pose.z) }}</td>
             </template>
             <td v-else colspan="3" class="dim">{{ $t('calib.unset') }}</td>
-            <td>
-              <span v-if="!z.needs_calibration" class="dim">{{ $t('calib.noCalibNeeded') }}</span>
-              <a v-else class="calib-link" :class="{ bad: !calibState(z.key).calibrated, warn: calibState(z.key).error_excessive }"
-                 @click="goHomography(z.key)">
-                <template v-if="calibState(z.key).calibrated">
-                  ✅ {{ calibState(z.key).layer_count }}{{ $t('calib.layerCount') }}
-                  <template v-if="calibState(z.key).reprojection_error_px !== null">
-                    ({{ calibState(z.key).reprojection_error_px.toFixed(1) }}px)
-                  </template>
-                </template>
-                <template v-else>❌ {{ $t('calib.uncalibrated') }}</template>
-              </a>
-            </td>
             <td class="actions">
               <button :disabled="busy" @click="onTogglePin(z.key, z.pinned)">{{ z.pinned ? $t('calib.unpin') : $t('calib.pin') }}</button>
               <button :disabled="busy" @click="onGotoZone(z.key)">{{ $t('calib.goto') }}</button>
@@ -189,7 +176,6 @@ export default {
       // 任务二观测站位（issue #550）
       stations: { areas: [] },
       expandedAreas: {},
-      homoStatus: {},
       placementStatus: null,
       editingNote: null,
       editingNoteValue: '',
@@ -225,7 +211,7 @@ export default {
   },
   async mounted() {
     await Promise.all([
-      this.loadZones(), this.loadWaypoints(), this.loadStations(), this.loadHomoStatus(), this.loadPlacementStatus(),
+      this.loadZones(), this.loadWaypoints(), this.loadStations(), this.loadPlacementStatus(),
     ])
   },
   methods: {
@@ -245,25 +231,6 @@ export default {
       this.message = msg
       this.messageIsError = isError
       setTimeout(() => { this.message = '' }, 4000)
-    },
-    calibState(key) {
-      const s = this.homoStatus[key]
-      if (!s) return { calibrated: false, layer_count: 0, reprojection_error_px: null, error_excessive: false }
-      // 有用途观察位（issue #159）：按用途文件夹分别汇报，校核页聚合展示
-      if (s.purposes) {
-        const scopes = Object.values(s.purposes)
-        const errors = scopes.map((p) => p.reprojection_error_px).filter((e) => e !== null && e !== undefined)
-        return {
-          calibrated: !!s.calibrated,
-          layer_count: scopes.reduce((n, p) => n + (p.layer_count || 0), 0),
-          reprojection_error_px: errors.length ? Math.max(...errors) : null,
-          error_excessive: scopes.some((p) => p.error_excessive),
-        }
-      }
-      return s
-    },
-    goHomography(waypoint) {
-      this.$router.push({ path: '/homography', query: { waypoint } })
     },
 
     // ─── 点位管理 ───
@@ -306,9 +273,6 @@ export default {
         await this.loadZones()
         await this.loadStations()
       })
-    },
-    async loadHomoStatus() {
-      try { this.homoStatus = await api.homographyStatus() } catch { this.homoStatus = {} }
     },
     async loadPlacementStatus() {
       try { this.placementStatus = await api.placementCorrectionStatus() } catch { this.placementStatus = null }
@@ -404,10 +368,6 @@ button.danger { background: #fee2e2; color: #b91c1c; padding: 2px 8px; }
 select { padding: 4px 8px; font-size: 13px; }
 .note-input { padding: 3px 8px; font-size: 13px; border: 1px solid #d1d5db; border-radius: 4px; width: 140px; }
 .new-wp { margin-top: 8px; }
-.calib-link { color: #2563eb; cursor: pointer; font-size: 13px; text-decoration: none; }
-.calib-link:hover { text-decoration: underline; }
-.calib-link.bad { color: #b91c1c; }
-.calib-link.warn { color: #d97706; }
 .pending { display: flex; align-items: center; gap: 12px; margin-top: 8px; padding: 8px; background: #fef9c3; border-radius: 6px; }
 .placement-link { display: inline-block; padding: 6px 12px; border-radius: 4px; background: #2563eb; color: #fff; text-decoration: none; }
 .placement-ok { color: #166534; } .placement-warn { color: #92400e; }

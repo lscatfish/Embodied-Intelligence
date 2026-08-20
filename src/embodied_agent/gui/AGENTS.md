@@ -81,7 +81,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 - `GET /api/observation-stations`：返回 `{"areas": [{"key", "label", "main": {"waypoint", "note", "taught"}, "sub_stations": [{"name", "note", "taught", "pinned"}]}]}`。`taught` 口径与点位搜索一致（位姿存在且四元数范数 ≥0.5）；`label` 为区展示名（source→物块区，target→托盘区）。
 - `POST /api/observation-stations/sub`：请求 `{area}`（`source`/`target`，否则 400）。后端自动命名 `{area}_sub_{n}` 并建点位，返回 `{"ok", "name", "note"}`，触发 `waypoint.update` 推送。
 - `DELETE /api/observation-stations/sub/{name}`：移除子点位配置及其点位；不存在返回 404，返回 `{"ok": true}`。
-- `frontend/src/api.js` 严格对应：`getObservationStations()` / `addSubStation(area)` / `removeSubStation(name)` / `clearWaypoint(name)`；`CalibrationView.vue` 在「拍照区」与「其他点位」之间新增「任务二观测站位」分组（每区可展开/收起，展开为页面级 v-if 实现），主观察位仅状态展示，子点位行复用前往/示教保存/改名/删除操作；内设点位与拍照区只显示「清除示教」不显示「删除」，子点位名从「其他点位」组排除。
+- `frontend/src/api.js` 严格对应：`getObservationStations()` / `addSubStation(area)` / `removeSubStation(name)` / `clearWaypoint(name)`；`CalibrationView.vue` 在「拍照区」与「其他点位」之间新增「任务二观测站位」分组（每区可展开/收起，展开为页面级 v-if 实现），主观察位仅状态展示，子点位行复用前往/示教保存/改名/删除操作；内设点位与拍照区只显示「清除示教」不显示「删除」，子点位名从「其他点位」组排除。拍照区**没有 per-zone 标定状态列**（issue #631：#590 全局相机模型后已删，标定状态只在多高度标定页展示；`/api/zones` 的 `needs_calibration` 仍保留，供颜色标定页筛选用）。
 
 ## 构建 / 运行
 
