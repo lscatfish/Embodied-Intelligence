@@ -86,7 +86,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 ## 构建 / 运行
 
 - 后端：仓库根 `embodied-agent serve`（`cli.py::serve`），组装 FastAPI + Socket.IO，挂 `frontend/dist/` 为静态站，监听 `web_port`（默认 8080）。
-- **前端是构建产物生效**：改 `frontend/src/` 后必须 `cd frontend && npm run build` 才会出现在 8080 页面。
+- **前端是构建产物生效**：改 `frontend/src/` 后必须 `cd frontend && npm run build` 才会出现在 8080 页面；**dist 已入库**（issue #631），重建后必须把 `frontend/dist/` 随前端变更**同 PR 提交**，否则其他机器拉代码后页面仍是旧版。
 - 前端热开发：`cd frontend && npm run dev`（vite 5173 端口，`vite.config.js` 已配 `/api` 与 `/socket.io` 代理到 8080）。
 - 前端测试：`cd frontend && npm test`（Vitest，运行 `frontend/tests/`）；开发中可用 `npm run test:watch`。
 - 前端变更的合并门槛同时包含 `npm test` 与 `npm run build`；测试不连接真实后端、Socket、机器人、视觉设备或图片目录。
@@ -95,7 +95,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 
 ## 注意事项
 
-- `frontend/dist/` 是构建产物，**禁止手改**（已被 .gitignore 忽略）；`frontend/node_modules/` 同理。
+- `frontend/dist/` 是构建产物，**禁止手改**（已入库，只能由 `npm run build` 生成，前端变更同 PR 提交）；`frontend/node_modules/` 同理禁止手改（gitignore 忽略）。
 - 依赖注入在 `cli.py::serve`：`GuiServer` 经 `set_orchestrator()` 回接 `AgentOrchestrator`（避免循环依赖）；routes 只能走 `GuiServer` 的 Facade 方法，不穿透私有字段。
 - `create_router(gui, config, calibration=None, *, camera_model_store, robot=None, image_dir=None, detection=None, motion=None, placement_correction=None, placement_compensation=None, verticality=None)`：生产由 `cli.py::serve` 注入共享 `DetectionService`、`MotionManager`、`PlacementCorrectionService`、`PlacementCompensationService` 与 `VerticalityCalibrationService`；`camera_model_store`（CameraModelStore 全局相机模型存储，#590）必填注入——生产为组合根唯一实例（issue #401），路由层不自建存储、不挂变更回调（写入通知经 store 订阅者列表，订阅注册集中在组合根 `register_camera_model_subscribers`）；未注入 `detection` 时现场创建供测试/独立使用。
 - **运动边界**：Homography 扫点服务从 `create_router(..., motion=...)` 接收共享 `MotionManager`，会话开始时创建 `HomographyMotion`；放置校正服务由组合根注入同一 manager，并从 `start` 到 `confirm`/`cancel` 持有同一 `PlacementMotion`；`/api/debug/arm/*` 的移动、点动与回原点分别走逐请求创建的 `ManualMotion` / `RecoveryMotion`。`/api/debug/arm/*` 写端点（jog/goto/save/home/grip/release/light/goto_pose/command）经 `RobotOperationGate` 独占锁与 Agent 任务/标定等流程互斥，被占用时返回 409；只读/纯配置端点（GET /pose、GET /status、GET/POST /limits）不占锁，前端 250ms 串行轮询不受锁影响。GUI 路由与标定服务不得直接调用 RobotService 的运动方法；位姿读取、探活、吸盘和光源 I/O 不属于运动动作。
