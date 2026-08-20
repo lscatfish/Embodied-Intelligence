@@ -147,13 +147,7 @@ def motion_configuration(
     **overrides: object,
 ) -> dict:
     """PUT /api/motion/configuration 请求体（confirmations 缺省派生模型默认 []）。"""
-    if confirmations is None:
-        confirmations = MotionConfigurationRequest.model_fields["confirmations"].default_factory()
-    return {
-        **MotionConfigurationRequest(
-            expected_revision=expected_revision,
-            assignments=assignments,
-            confirmations=confirmations,
-        ).model_dump(),
-        **overrides,
-    }
+    kwargs: dict = {"expected_revision": expected_revision, "assignments": assignments}
+    if confirmations is not None:
+        kwargs["confirmations"] = confirmations
+    return {**MotionConfigurationRequest(**kwargs).model_dump(), **overrides}
