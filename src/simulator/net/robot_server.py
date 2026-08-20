@@ -220,19 +220,15 @@ class SimRobotTcpServer:
         return "ERROR,IK_FAIL"  # out_of_radius
 
     def _parse_motion(self, cmd: str, raw_args: list[str]) -> tuple[RobotPose, str]:
-        """解析运动命令为目标位姿 + 挡位；旧格式（无挡位字段）默认 MEDIUM。"""
+        """解析运动命令为目标位姿 + 挡位；运动命令必须携带挡位字段（末位），无挡位报 BAD_ARGS。"""
         expected = _MOTION_ARG_COUNTS[cmd]
-        if len(raw_args) == expected:
-            gear = "MEDIUM"
-            args = raw_args
-        elif len(raw_args) == expected + 1:
-            try:
-                gear = normalize_speed_gear(raw_args[-1])
-            except ValueError as exc:
-                raise _CommandError("BAD_SPEED_GEAR") from exc
-            args = raw_args[:-1]
-        else:
+        if len(raw_args) != expected + 1:
             raise _CommandError("BAD_ARGS")
+        try:
+            gear = normalize_speed_gear(raw_args[-1])
+        except ValueError as exc:
+            raise _CommandError("BAD_SPEED_GEAR") from exc
+        args = raw_args[:-1]
         try:
             values = [float(v) for v in args]
         except ValueError as exc:
