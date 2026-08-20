@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.gui.server import GuiServer
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 
 class CalibDetectRequest(BaseModel):
@@ -33,9 +34,9 @@ def create_calibration_router(gui: GuiServer, calibration) -> APIRouter:
         waypoint = req.waypoint
         if waypoint is None:
             if req.zone == "source":
-                waypoint = "source_area_obs"
+                waypoint = SOURCE_AREA_OBS
             elif req.zone == "target":
-                waypoint = "target_area_obs"
+                waypoint = TARGET_AREA_OBS
         if waypoint is None:
             raise HTTPException(status_code=400, detail="waypoint 必填（或兼容入参 zone: source|target）")
 
@@ -52,7 +53,7 @@ def create_calibration_router(gui: GuiServer, calibration) -> APIRouter:
             ) from exc
         try:
             if ctx.config.vision_backend == "opencv":
-                if waypoint == "target_area_obs":
+                if waypoint == TARGET_AREA_OBS:
                     batch = await ctx.vision.detect_trays_with_evidence(req.color, pose, waypoint=waypoint)
                 else:
                     batch = await ctx.vision.detect_blocks_with_evidence(req.color, pose, waypoint=waypoint)
@@ -71,7 +72,7 @@ def create_calibration_router(gui: GuiServer, calibration) -> APIRouter:
                         }
                     )
                 return {"objects": objects, "image_filename": Path(batch.image_path).name}
-            if waypoint == "target_area_obs":
+            if waypoint == TARGET_AREA_OBS:
                 objects = await ctx.vision.detect_trays(req.color, pose, waypoint=waypoint)
             else:
                 objects = await ctx.vision.detect_blocks(req.color, pose, waypoint=waypoint)
