@@ -319,7 +319,8 @@ export default {
     },
     async onSaveZone(key) {
       await this.run(async () => {
-        await api.saveZone(key)
+        const resp = await api.saveZone(key)
+        if (resp.warning) this.notify(resp.warning, true)
         await this.loadZones()
         await this.loadWaypoints()
       })

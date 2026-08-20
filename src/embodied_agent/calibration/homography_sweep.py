@@ -31,6 +31,14 @@ except ImportError:
 
 from embodied_agent.calibration.camera_model_store import CameraModelStore, PlaneArchives
 from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
+from embodied_agent.calibration.sweep_reachability import (
+    ESTIMATED_ANCHOR_DROP_M,
+    describe_gate_failure,
+    find_unreachable,
+    max_grid_step_mm,
+    parse_tier_raises,
+    tier_step_m,
+)
 from embodied_agent.calibration.tool_tip import tip_offset_world
 from embodied_agent.config import AppConfig
 from embodied_agent.vision.colors import ZH_TO_EN
@@ -143,17 +151,21 @@ class CameraCalibrationSession:
         return obs_z + self.raises_m[self.tier_index]
 
     def tier_step_m(self, obs_z: float, *, scale: float = 0.0) -> float:
-        """当前档步长：基础步长 × 放大倍率（保持画面覆盖）。
+        """当前档步长：基础步长 × 放大倍率（保持画面覆盖）——公式单点实现于
+        sweep_reachability.tier_step_m（与可达性判定共用，issue #632）。
 
         scale=0（默认配置）按几何距离比自动放大（抬高档距锚点更远、相似三角形）；
         scale>0 为固定倍率覆盖（US23 物理常数进配置）。
         """
-        anchor_z = self.anchor["z"] if self.anchor else obs_z - 0.35
-        tier_z = self.tier_flange_z(obs_z)
-        base_distance = (obs_z + self.raises_m[0]) - anchor_z
-        distance = tier_z - anchor_z
-        ratio = scale if scale > 1e-9 else (distance / base_distance if base_distance > 1e-6 else 1.0)
-        return (self.grid_step_mm / 1000.0) * ratio
+        anchor_z = self.anchor["z"] if self.anchor else obs_z - ESTIMATED_ANCHOR_DROP_M
+        return tier_step_m(
+            self.grid_step_mm,
+            obs_z,
+            anchor_z,
+            self.raises_m,
+            self.tier_index,
+            scale=scale,
+        )
 
     def view(self) -> dict:
         """会话全量状态（前端切页恢复用）。"""
@@ -233,12 +245,9 @@ class HomographySweepService:
     def _tier_raises(self) -> tuple[float, ...]:
         raw = getattr(self._config, "camera_tier_raises_m", "0.0,0.05,0.10") if self._config else "0.0,0.05,0.10"
         try:
-            raises = tuple(sorted({float(value) for value in str(raw).split(",") if str(value).strip()}))
+            return parse_tier_raises(raw)
         except ValueError as exc:
-            raise HomographySessionError(f"配置 camera_tier_raises_m 解析失败: {raw!r}") from exc
-        if len(raises) < 2 or raises[0] != 0.0:
-            raise HomographySessionError("多高度标定至少需要 2 档，且第 0 档必须是标准高度（抬升 0）")
-        return raises
+            raise HomographySessionError(str(exc)) from exc
 
     # ─── 会话 ───
 
@@ -361,6 +370,35 @@ class HomographySweepService:
             anchor_x += tip_offset[0]
             anchor_y += tip_offset[1]
         session.anchor = {"x": anchor_x, "y": anchor_y, "z": pose.z}
+        # 可达性硬闸（issue #632）：anchor 后全部参数已知，扫点前逐点判定是否超出
+        # AUBO-i5 工作半径——不过闸 phase 保持 anchor、臂留在块顶，重示教观察位后
+        # 直接重新 anchor 即可（会话不废，无需取消重来）
+        if obs is not None:
+            scale = float(getattr(self._config, "camera_tier_step_scale", 0.0)) if self._config else 0.0
+            violations = find_unreachable(
+                obs,
+                pose.z,
+                grid_step_mm=session.grid_step_mm,
+                raises_m=session.raises_m,
+                shape=session.shape,
+                scale=scale,
+            )
+            if violations:
+                max_step = max_grid_step_mm(
+                    obs,
+                    pose.z,
+                    raises_m=session.raises_m,
+                    shape=session.shape,
+                    scale=scale,
+                )
+                message = describe_gate_failure(
+                    violations,
+                    waypoint=session.waypoint,
+                    grid_step_mm=session.grid_step_mm,
+                    max_step_mm=max_step,
+                )
+                self._log("camera_model_anchor_rejected", message)
+                raise HomographySessionError(message)
         await self._motion.return_to_observation(session.waypoint)
         session.phase = "sweep"
         tip_note = (
