@@ -17,6 +17,7 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
 from embodied_agent.vision.opencv.detector import ColorDetector  # noqa: E402
 
@@ -24,10 +25,10 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _PACK4 = _REPO_ROOT / "tests/embodied_agent/data/pack4_task2"
 _PHOTOS_DIR = _PACK4 / "photos"
 _PROFILE_DIR = _PACK4 / "calibration/colors"
-_WASHED_DIR = _REPO_ROOT / "tools/vm_smoke_server/data/smoke_images/testing-data/02/source_area_obs"
+_WASHED_DIR = _REPO_ROOT / "tools/vm_smoke_server/data/smoke_images/testing-data/02" / SOURCE_AREA_OBS
 
 pytestmark = pytest.mark.skipif(
-    not (_PHOTOS_DIR / "00_20260801114021094.jpg").exists() or not (_PROFILE_DIR / "target_area_obs.json").exists(),
+    not (_PHOTOS_DIR / "00_20260801114021094.jpg").exists() or not (_PROFILE_DIR / f"{TARGET_AREA_OBS}.json").exists(),
     reason="pack4 测试数据缺失",
 )
 
@@ -62,7 +63,7 @@ def test_detect_all_matches_detect_with_profiles(name):
     img = cv2.imread(str(_PHOTOS_DIR / name))
     assert img is not None
     store = ColorProfileStore(base_dir=_PROFILE_DIR)
-    profiles = {c: store.profile_for("target_area_obs", c) for c in _COLORS}
+    profiles = {c: store.profile_for(TARGET_AREA_OBS, c) for c in _COLORS}
     det = ColorDetector()
     via_all = det.detect_all(img, _COLORS, profiles)
     diffs: list[str] = []
@@ -92,7 +93,7 @@ def test_detect_all_matches_detect_mixed_profiles():
     img = cv2.imread(str(_PHOTOS_DIR / name))
     assert img is not None
     store = ColorProfileStore(base_dir=_PROFILE_DIR)
-    profiles = {c: store.profile_for("target_area_obs", c) for c in ("RED", "GREEN", "BLUE")}
+    profiles = {c: store.profile_for(TARGET_AREA_OBS, c) for c in ("RED", "GREEN", "BLUE")}
     colors = ["RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE"]
     det = ColorDetector()
     via_all = det.detect_all(img, colors, profiles)

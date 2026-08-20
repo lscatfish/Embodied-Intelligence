@@ -22,6 +22,7 @@ cv2 = pytest.importorskip("cv2")
 # tests/embodied_agent/vision 同目录测试设施（prepend import 模式）
 from pool_cache import PoolResultCache  # noqa: E402
 
+from embodied_agent.robot.waypoint import TARGET_AREA_OBS  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
 from embodied_agent.vision.opencv.detector import ColorDetector  # noqa: E402
 
@@ -32,7 +33,7 @@ _PROFILE_DIR = _PACK4 / "calibration/colors"
 _ARTIFACTS = _REPO_ROOT / "data/test_artifacts/pool"
 
 pytestmark = pytest.mark.skipif(
-    not (_PHOTOS_DIR / "00_20260801114021094.jpg").exists() or not (_PROFILE_DIR / "target_area_obs.json").exists(),
+    not (_PHOTOS_DIR / "00_20260801114021094.jpg").exists() or not (_PROFILE_DIR / f"{TARGET_AREA_OBS}.json").exists(),
     reason="pack4 测试数据缺失",
 )
 
@@ -222,8 +223,8 @@ def _detect_photo(store, name: str) -> dict[str, list[dict]]:
     任一输入变化自动失效重算；EXPECTED 不进 key，断言每次照跑。
     """
     photo_path = _PHOTOS_DIR / name
-    profiles = {c: store.profile_for("target_area_obs", c) for c in _COLORS}
-    key = _CACHE.key_for(photo_path, _PROFILE_DIR / "target_area_obs.json")
+    profiles = {c: store.profile_for(TARGET_AREA_OBS, c) for c in _COLORS}
+    key = _CACHE.key_for(photo_path, _PROFILE_DIR / f"{TARGET_AREA_OBS}.json")
     return _CACHE.load_or_compute(
         key,
         lambda: ColorDetector().detect_all(cv2.imread(str(photo_path)), _COLORS, profiles),

@@ -17,13 +17,15 @@ pytest.importorskip("cv2")
 # tests/embodied_agent/vision 同目录测试设施（prepend import 模式）
 from pool_cache import PoolResultCache  # noqa: E402
 
+from embodied_agent.robot.waypoint import TARGET_AREA_OBS  # noqa: E402
+
 
 @pytest.fixture()
 def inputs(tmp_path: Path) -> tuple[Path, Path, tuple[Path, ...]]:
     """构造临时输入：照片字节、档案 JSON、一个伪源码文件。"""
     photo = tmp_path / "photo.jpg"
     photo.write_bytes(b"fake-photo-bytes")
-    profile = tmp_path / "target_area_obs.json"
+    profile = tmp_path / f"{TARGET_AREA_OBS}.json"
     profile.write_text('{"colors": {"RED": {"samples": []}}}', encoding="utf-8")
     source = tmp_path / "detector.py"
     source.write_text("# fake source v1", encoding="utf-8")
