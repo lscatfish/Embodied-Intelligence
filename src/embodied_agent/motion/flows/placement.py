@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from embodied_agent.motion.configuration import MotionActionId
 from embodied_agent.motion.flows.base import MotionFlowBase
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 
 class PlacementMotion(MotionFlowBase):
@@ -11,7 +12,7 @@ class PlacementMotion(MotionFlowBase):
 
     async def move_to_source_observation(self) -> bool:
         return await self._goto_waypoint(
-            "move_to_source_observation", "source_area_obs", MotionActionId.PLACEMENT_SOURCE_OBSERVATION
+            "move_to_source_observation", SOURCE_AREA_OBS, MotionActionId.PLACEMENT_SOURCE_OBSERVATION
         )
 
     async def pick_block(self, target) -> bool:
@@ -27,7 +28,7 @@ class PlacementMotion(MotionFlowBase):
 
     async def move_to_target_observation(self) -> bool:
         return await self._goto_waypoint(
-            "move_to_target_observation", "target_area_obs", MotionActionId.PLACEMENT_TARGET_OBSERVATION
+            "move_to_target_observation", TARGET_AREA_OBS, MotionActionId.PLACEMENT_TARGET_OBSERVATION
         )
 
     async def move_to_place_hover(self, pose) -> bool:

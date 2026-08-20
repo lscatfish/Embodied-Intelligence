@@ -21,6 +21,7 @@ from embodied_agent.agent.tasks.assembly_position_prior import (
     DEFAULT_TRAY_MAPPING_STATION,
     MappingStation,
 )
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS
 
 Area = Literal["source", "target"]
 
@@ -29,7 +30,7 @@ OBSERVATION_STATIONS_SCHEMA_VERSION = 1
 # 区定义常量（单一事实来源）：source → 自属主物块主观察位；target → 复用建档主站位。
 # 子点位的 calibration_owner/detects 从所属区主观察位派生。
 AREA_MAIN_STATIONS: dict[str, MappingStation] = {
-    "source": MappingStation("source_area_obs", "source_area_obs", "block"),
+    "source": MappingStation(SOURCE_AREA_OBS, SOURCE_AREA_OBS, "block"),
     "target": DEFAULT_TRAY_MAPPING_STATION,
 }
 

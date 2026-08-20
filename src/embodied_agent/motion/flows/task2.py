@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from embodied_agent.motion.configuration import MotionActionId
 from embodied_agent.motion.flows.base import MotionFlowBase
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS, TASK_CARD_OBS
 
 
 class Task2Motion(MotionFlowBase):
@@ -12,7 +13,7 @@ class Task2Motion(MotionFlowBase):
     async def move_to_task_card_observation(self) -> bool:
         return await self._goto_waypoint(
             "move_to_task_card_observation",
-            "task_card_obs",
+            TASK_CARD_OBS,
             MotionActionId.TASK2_TASK_CARD_OBSERVATION,
             missing_fallback=MotionActionId.RECOVERY_MISSING_WAYPOINT_HOME,
         )
@@ -36,7 +37,7 @@ class Task2Motion(MotionFlowBase):
     async def move_to_target_observation(self) -> bool:
         return await self._goto_waypoint(
             "move_to_target_observation",
-            "target_area_obs",
+            TARGET_AREA_OBS,
             MotionActionId.TASK2_TARGET_OBSERVATION,
             missing_fallback=MotionActionId.RECOVERY_MISSING_WAYPOINT_HOME,
         )
@@ -44,7 +45,7 @@ class Task2Motion(MotionFlowBase):
     async def move_to_source_observation(self) -> bool:
         return await self._goto_waypoint(
             "move_to_source_observation",
-            "source_area_obs",
+            SOURCE_AREA_OBS,
             MotionActionId.TASK2_SOURCE_OBSERVATION,
             missing_fallback=MotionActionId.RECOVERY_MISSING_WAYPOINT_HOME,
         )
@@ -75,7 +76,7 @@ class Task2Motion(MotionFlowBase):
     async def reobserve_target(self) -> bool:
         return await self._goto_waypoint(
             "reobserve_target",
-            "target_area_obs",
+            TARGET_AREA_OBS,
             MotionActionId.TASK2_TARGET_REOBSERVATION,
             missing_fallback=MotionActionId.RECOVERY_MISSING_WAYPOINT_HOME,
         )

@@ -4,10 +4,11 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.gui.server import GuiServer
+from embodied_agent.robot.waypoint import SCENE_OBS, SOURCE_AREA_OBS, TARGET_AREA_OBS, TASK_CARD_OBS
 
-ZONE_KEYS = ["scene_obs", "task_card_obs", "source_area_obs", "target_area_obs"]
-CALIB_ZONE_KEYS = {"source_area_obs", "target_area_obs"}
-STANDARD_TARGET_DESCS = {"source_area_obs": "物块上表面"}
+ZONE_KEYS = [SCENE_OBS, TASK_CARD_OBS, SOURCE_AREA_OBS, TARGET_AREA_OBS]
+CALIB_ZONE_KEYS = {SOURCE_AREA_OBS, TARGET_AREA_OBS}
+STANDARD_TARGET_DESCS = {SOURCE_AREA_OBS: "物块上表面"}
 
 
 class ZoneGotoRequest(BaseModel):

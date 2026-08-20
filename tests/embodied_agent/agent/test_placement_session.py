@@ -22,8 +22,10 @@ import pytest
 
 # 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # agent 目录入 sys.path（testkit_data 符号）
 
 from camera_model_testkit import publish_synthetic_model  # noqa: E402
+from testkit_data import WAYPOINT_SOURCE_OBS  # noqa: E402
 
 from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
 from embodied_agent.calibration.placement import (  # noqa: E402
@@ -90,7 +92,7 @@ class FakeRobot:
 
     async def goto_waypoint(self, name, speed_gear=None):
         self.profiles.append(("goto_waypoint", speed_gear))
-        self.pose = SOURCE_POSE if name == "source_area_obs" else TARGET_POSE
+        self.pose = SOURCE_POSE if name == WAYPOINT_SOURCE_OBS else TARGET_POSE
         return True
 
     async def pick_at(self, target, speeds=None):
@@ -764,7 +766,7 @@ class TestViewPureFunctions:
         assert view["boundary_remaining"]["translation_mm"] == pytest.approx(MOTION_TRANSLATION_LIMIT_M * 1000.0)
 
     def test_status_view_marks_effective_by_fingerprint_match(self):
-        fingerprints = {"source_area_obs": "fp1"}
+        fingerprints = {WAYPOINT_SOURCE_OBS: "fp1"}
         pose = RobotPose(x=0.5, y=0.0, z=0.06)
         matched = PlacementSample.create(
             block_color="红",
@@ -781,7 +783,7 @@ class TestViewPureFunctions:
         stale = PlacementSample.create(
             block_color="红",
             tray_color="蓝",
-            layer_fingerprints={"source_area_obs": "fp_old"},
+            layer_fingerprints={WAYPOINT_SOURCE_OBS: "fp_old"},
             raw_pose=pose,
             approach_pose=pose,
             actual_pose=pose,

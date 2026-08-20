@@ -19,6 +19,9 @@ from camera_model_testkit import (  # noqa: E402
     consistent_detection,
     flange_pose,
 )
+from color_testkit import EN_RED  # noqa: E402
+
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS  # noqa: E402
 
 
 def make_calibration_image(corners_px: list[tuple[float, float]]) -> np.ndarray:
@@ -53,7 +56,7 @@ class TestOpenCVSmokeEndToEnd:
         cv2.imwrite(str(tmp_path / "00_smoke.jpeg"), make_calibration_image(det["corners_px"]))
 
         pose = flange_pose()
-        results = await calibrated_backend.detect("RED", "source_area_obs", pose)
+        results = await calibrated_backend.detect(EN_RED, SOURCE_AREA_OBS, pose)
         assert len(results) == 1
         obj = results[0]
         # 合成干净数据：解算回已知世界坐标（允许检测中心/角点亚像素噪声）
@@ -72,7 +75,7 @@ class TestOpenCVSmokeEndToEnd:
         cv2.imwrite(str(tmp_path / "00_svc_test.jpeg"), make_calibration_image(det["corners_px"]))
 
         pose = flange_pose()
-        block = await svc.find_block("RED", pose, waypoint="source_area_obs")
+        block = await svc.find_block(EN_RED, pose, waypoint=SOURCE_AREA_OBS)
 
         assert block is not None
         assert abs(block.x - world_xy[0]) < 0.01
@@ -88,5 +91,5 @@ class TestOpenCVSmokeEndToEnd:
         img = np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)
         cv2.imwrite(str(tmp_path / "00_empty.jpeg"), img)
 
-        block = await svc.find_block("RED", flange_pose(), waypoint="source_area_obs")
+        block = await svc.find_block(EN_RED, flange_pose(), waypoint=SOURCE_AREA_OBS)
         assert block is None

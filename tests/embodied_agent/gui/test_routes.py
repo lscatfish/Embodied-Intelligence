@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import sys
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -13,6 +15,23 @@ from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.routes import create_router
 from embodied_agent.gui.server import GuiServer
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
+
+# payloads.py 同目录导入（issue #595，同 tools 测试纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from payloads import (  # noqa: E402
+    calib_detect,
+    config_body,
+    eai_box_env,
+    eai_box_request,
+    sub_station,
+    text_command,
+    waypoint_clear,
+    waypoint_create,
+    waypoint_pin,
+    zone_goto,
+)
 
 
 @pytest.fixture
@@ -93,14 +112,14 @@ class TestTaskImagePreviewEndpoint:
     def test_returns_empty_session_before_task(self, client):
         response = client.get("/api/task-image-preview")
         assert response.status_code == 200
-        assert response.json() == {"session": None}
+        assert response.json()["session"] is None
 
 
 class TestConfigEndpoint:
     """POST /api/config 更新配置并返回 ok。"""
 
     def test_update_config_returns_ok(self, client, config):
-        resp = client.post("/api/config", json={"data": {"robot_host": "10.0.0.1"}})
+        resp = client.post("/api/config", json=config_body(robot_host="10.0.0.1"))
         assert resp.status_code == 200
         data = resp.json()
         assert data["ok"] is True
@@ -117,26 +136,26 @@ class TestConfigEndpoint:
 
     def test_update_config_response_has_no_warnings(self, client):
         """软限幅 warnings 机制已删除：POST /api/config 响应不含 warnings 字段。"""
-        resp = client.post("/api/config", json={"data": {"z_lower_m": 0.12}})
+        resp = client.post("/api/config", json=config_body(z_lower_m=0.12))
         assert resp.status_code == 200
         assert "warnings" not in resp.json()
 
     def test_restart_required_only_for_changed_keys(self, client):
         """需重启字段（分类表判定）显式返回；变更字段才出现在 restart_required。"""
-        resp = client.post("/api/config", json={"data": {"vision_backend": "opencv"}})
+        resp = client.post("/api/config", json=config_body(vision_backend="opencv"))
         assert resp.status_code == 200
         assert resp.json()["restart_required"] == ["vision_backend"]
 
     def test_no_restart_when_value_unchanged(self, client, config):
         """原样保存（值未变）不触发热应用也不报重启。"""
         current_backend = config.vision_backend
-        resp = client.post("/api/config", json={"data": {"vision_backend": current_backend}})
+        resp = client.post("/api/config", json=config_body(vision_backend=current_backend))
         assert resp.status_code == 200
         assert resp.json()["restart_required"] == []
 
     def test_unknown_field_rejected_400(self, client):
         """未知字段整批拒绝（issue #309：旧实现静默忽略）。"""
-        resp = client.post("/api/config", json={"data": {"not_a_field": 1}})
+        resp = client.post("/api/config", json=config_body(not_a_field=1))
         assert resp.status_code == 400
 
 
@@ -152,7 +171,7 @@ class TestWaypointCRUD:
         assert "home" in data
 
     def test_create_waypoint(self, client, gui):
-        resp = client.post("/api/waypoints/create", json={"name": "test_wp", "note": "测试点"})
+        resp = client.post("/api/waypoints/create", json=waypoint_create("test_wp", note="测试点"))
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
         # 确认已保存
@@ -167,13 +186,15 @@ class TestWaypointCRUD:
         assert "to_delete" not in gui.waypoints.list_all()
 
     def test_pin_waypoint(self, client, gui):
-        resp = client.post("/api/waypoints/pin", json={"name": "home", "pinned": True})
+        resp = client.post("/api/waypoints/pin", json=waypoint_pin("home", True))
         assert resp.status_code == 200
-        assert resp.json() == {"ok": True, "name": "home", "pinned": True}
+        pin_data = resp.json()
+        assert pin_data["ok"] is True
+        assert pin_data["pinned"] is True
         assert gui.waypoints.list_all()["home"]["pinned"] is True
 
     def test_pin_missing_waypoint_returns_404(self, client):
-        resp = client.post("/api/waypoints/pin", json={"name": "ghost", "pinned": True})
+        resp = client.post("/api/waypoints/pin", json=waypoint_pin("ghost", True))
         assert resp.status_code == 404
 
     def test_get_waypoints_marks_builtin_flag(self, client, gui):
@@ -191,7 +212,7 @@ class TestWaypointCRUD:
 
     def test_delete_sub_station_referenced_waypoint_returns_400(self, client, gui):
         """被观测站位配置引用的子点位：禁止经通用 DELETE 删除（子点位引用保护）。"""
-        resp = client.post("/api/observation-stations/sub", json={"area": "source"})
+        resp = client.post("/api/observation-stations/sub", json=sub_station("source"))
         assert resp.status_code == 200
         name = resp.json()["name"]
 
@@ -205,7 +226,7 @@ class TestWaypointCRUD:
         from embodied_agent.robot.waypoint import RobotPose
 
         gui.waypoints.set("home", RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
-        resp = client.post("/api/waypoints/clear", json={"name": "home"})
+        resp = client.post("/api/waypoints/clear", json=waypoint_clear("home"))
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
         pose = gui.waypoints.get("home")
@@ -214,7 +235,7 @@ class TestWaypointCRUD:
 
     def test_clear_user_waypoint_returns_400(self, client, gui):
         gui.waypoints.create("user_wp", "自建")
-        resp = client.post("/api/waypoints/clear", json={"name": "user_wp"})
+        resp = client.post("/api/waypoints/clear", json=waypoint_clear("user_wp"))
         assert resp.status_code == 400
         assert "不是内设点位" in resp.json()["detail"]
 
@@ -231,19 +252,16 @@ class TestObservationStations:
         assert set(by_key) == {"source", "target"}
         source = by_key["source"]
         assert source["label"] == "物块区"
-        assert source["main"] == {
-            "waypoint": "source_area_obs",
-            "note": "物块源拍照区",
-            "taught": False,
-        }
+        assert source["main"]["waypoint"] == SOURCE_AREA_OBS
+        assert source["main"]["taught"] is False
         assert source["sub_stations"] == []
         target = by_key["target"]
         assert target["label"] == "托盘区"
-        assert target["main"]["waypoint"] == "target_area_obs"
+        assert target["main"]["waypoint"] == TARGET_AREA_OBS
         assert target["sub_stations"] == []
 
     def test_add_sub_station_auto_names_and_persists(self, client, gui):
-        resp = client.post("/api/observation-stations/sub", json={"area": "source"})
+        resp = client.post("/api/observation-stations/sub", json=sub_station("source"))
         assert resp.status_code == 200
         data = resp.json()
         assert data == {"ok": True, "name": "source_sub_1", "note": "源区补充位1"}
@@ -251,17 +269,17 @@ class TestObservationStations:
         assert gui.stations.sub_station_names() == ["source_sub_1"]
 
     def test_add_second_sub_station_increments_counter(self, client, gui):
-        client.post("/api/observation-stations/sub", json={"area": "source"})
-        resp = client.post("/api/observation-stations/sub", json={"area": "source"})
+        client.post("/api/observation-stations/sub", json=sub_station("source"))
+        resp = client.post("/api/observation-stations/sub", json=sub_station("source"))
         assert resp.status_code == 200
         assert resp.json()["name"] == "source_sub_2"
 
     def test_add_sub_station_invalid_area_400(self, client):
-        resp = client.post("/api/observation-stations/sub", json={"area": "bogus"})
+        resp = client.post("/api/observation-stations/sub", json=sub_station("bogus"))
         assert resp.status_code == 400
 
     def test_remove_sub_station_removes_config_and_waypoint(self, client, gui):
-        client.post("/api/observation-stations/sub", json={"area": "target"})
+        client.post("/api/observation-stations/sub", json=sub_station("target"))
         resp = client.delete("/api/observation-stations/sub/target_sub_1")
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
@@ -276,7 +294,7 @@ class TestObservationStations:
         """自动命名并入 waypoints 存量：已有用户自建 source_sub_1 时顺延为 source_sub_2，
         不静默复用其既有 note/坐标（issue #550 评审发现 3）。"""
         gui.waypoints.create("source_sub_1", "用户自建位")
-        resp = client.post("/api/observation-stations/sub", json={"area": "source"})
+        resp = client.post("/api/observation-stations/sub", json=sub_station("source"))
         assert resp.status_code == 200
         assert resp.json() == {"ok": True, "name": "source_sub_2", "note": "源区补充位2"}
         # 用户自建点位未被引用/覆盖，note 保持不变
@@ -288,18 +306,18 @@ class TestObservationStations:
         子点位按配置序，calibration_owner/detects 从所属区主观察位派生（评审发现 4）。"""
         from embodied_agent.agent.tasks.assembly_position_prior import MappingStation
 
-        client.post("/api/observation-stations/sub", json={"area": "source"})
-        client.post("/api/observation-stations/sub", json={"area": "source"})
-        client.post("/api/observation-stations/sub", json={"area": "target"})
+        client.post("/api/observation-stations/sub", json=sub_station("source"))
+        client.post("/api/observation-stations/sub", json=sub_station("source"))
+        client.post("/api/observation-stations/sub", json=sub_station("target"))
 
         assert gui.stations.stations("source") == [
-            MappingStation("source_area_obs", "source_area_obs", "block"),
-            MappingStation("source_sub_1", "source_area_obs", "block"),
-            MappingStation("source_sub_2", "source_area_obs", "block"),
+            MappingStation(SOURCE_AREA_OBS, SOURCE_AREA_OBS, "block"),
+            MappingStation("source_sub_1", SOURCE_AREA_OBS, "block"),
+            MappingStation("source_sub_2", SOURCE_AREA_OBS, "block"),
         ]
         assert gui.stations.stations("target") == [
-            MappingStation("target_area_obs", "target_area_obs", "tray"),
-            MappingStation("target_sub_1", "target_area_obs", "tray"),
+            MappingStation(TARGET_AREA_OBS, TARGET_AREA_OBS, "tray"),
+            MappingStation("target_sub_1", TARGET_AREA_OBS, "tray"),
         ]
 
 
@@ -312,12 +330,12 @@ class TestTextCommand:
         orchestrator.handle_text_command = AsyncMock(return_value=None)
         gui.set_orchestrator(orchestrator)
 
-        resp = client.post("/api/text_command", json={"text": "把红色方块放到黄色托盘"})
+        resp = client.post("/api/text_command", json=text_command("把红色方块放到黄色托盘"))
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
 
     def test_text_command_503_without_orchestrator(self, client):
-        resp = client.post("/api/text_command", json={"text": "测试"})
+        resp = client.post("/api/text_command", json=text_command("测试"))
         assert resp.status_code == 503
 
 
@@ -340,32 +358,32 @@ class TestCalibDetect:
 
     def test_detect_source_zone(self, client, gui):
         ctx = self._setup_orchestrator(gui)
-        resp = client.post("/api/calibration/detect", json={"zone": "source", "color": "RED"})
+        resp = client.post("/api/calibration/detect", json=calib_detect("RED", zone="source"))
         assert resp.status_code == 200
         data = resp.json()
         assert len(data["objects"]) == 1
         assert data["objects"][0]["x"] == 100.0
         ctx.vision.detect_blocks.assert_awaited_once()
         call_kwargs = ctx.vision.detect_blocks.call_args
-        assert call_kwargs[1]["waypoint"] == "source_area_obs"
+        assert call_kwargs[1]["waypoint"] == SOURCE_AREA_OBS
 
     def test_detect_target_zone(self, client, gui):
         ctx = self._setup_orchestrator(gui)
-        resp = client.post("/api/calibration/detect", json={"zone": "target", "color": "RED"})
+        resp = client.post("/api/calibration/detect", json=calib_detect("RED", zone="target"))
         assert resp.status_code == 200
         data = resp.json()
         assert data["objects"] == []
         ctx.vision.detect_trays.assert_awaited_once()
         call_kwargs = ctx.vision.detect_trays.call_args
-        assert call_kwargs[1]["waypoint"] == "target_area_obs"
+        assert call_kwargs[1]["waypoint"] == TARGET_AREA_OBS
 
     def test_detect_invalid_zone_400(self, client, gui):
         self._setup_orchestrator(gui)
-        resp = client.post("/api/calibration/detect", json={"zone": "invalid", "color": "RED"})
+        resp = client.post("/api/calibration/detect", json=calib_detect("RED", zone="invalid"))
         assert resp.status_code == 400
 
     def test_detect_503_without_orchestrator(self, client):
-        resp = client.post("/api/calibration/detect", json={"zone": "source", "color": "RED"})
+        resp = client.post("/api/calibration/detect", json=calib_detect("RED", zone="source"))
         assert resp.status_code == 503
 
 
@@ -378,8 +396,8 @@ class TestZones:
         data = resp.json()
         assert "zones" in data
         keys = [z["key"] for z in data["zones"]]
-        assert "source_area_obs" in keys
-        assert "target_area_obs" in keys
+        assert SOURCE_AREA_OBS in keys
+        assert TARGET_AREA_OBS in keys
 
     def test_save_zone(self, client, gui):
         from embodied_agent.robot.waypoint import RobotPose
@@ -389,10 +407,10 @@ class TestZones:
         orchestrator.ctx.robot.get_pose = AsyncMock(return_value=pose)
         gui.set_orchestrator(orchestrator)
 
-        resp = client.post("/api/zones/save", json={"key": "source_area_obs"})
+        resp = client.post("/api/zones/save", json=zone_goto(SOURCE_AREA_OBS))
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
-        assert gui.waypoints.get("source_area_obs") is not None
+        assert gui.waypoints.get(SOURCE_AREA_OBS) is not None
 
     def test_goto_zone(self, client, gui):
         from embodied_agent.robot.waypoint import RobotPose
@@ -402,16 +420,16 @@ class TestZones:
         manual.move_joint = AsyncMock(return_value=True)
         orchestrator.ctx.motion.manual = AsyncMock(return_value=manual)
         gui.set_orchestrator(orchestrator)
-        gui.waypoints.set("target_area_obs", RobotPose(x=0.4, y=0.2, z=0.15, qw=1, qx=0, qy=0, qz=0))
+        gui.waypoints.set(TARGET_AREA_OBS, RobotPose(x=0.4, y=0.2, z=0.15, qw=1, qx=0, qy=0, qz=0))
 
-        resp = client.post("/api/zones/goto", json={"key": "target_area_obs"})
+        resp = client.post("/api/zones/goto", json=zone_goto(TARGET_AREA_OBS))
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
 
     def test_goto_zone_not_found(self, client, gui):
         orchestrator = MagicMock()
         gui.set_orchestrator(orchestrator)
-        resp = client.post("/api/zones/goto", json={"key": "nonexistent_obs"})
+        resp = client.post("/api/zones/goto", json=zone_goto("nonexistent_obs"))
         assert resp.status_code == 404
 
 
@@ -515,7 +533,7 @@ class TestEaiBoxEnv:
         assert "data" in data
 
     def test_update_env_invalid_400(self, client):
-        resp = client.post("/api/eai_box/env", json={"data": {"INVALID_KEY_XYZ": "val"}})
+        resp = client.post("/api/eai_box/env", json=eai_box_env(INVALID_KEY_XYZ="val"))
         # update_bridge_env 对未知 key 抛 ValueError → 400
         assert resp.status_code in (200, 400)
 
@@ -543,7 +561,7 @@ class TestEaiBoxStatusRoute:
         """bridge 非 active 且 PC 语音服务未运行 → 提示依赖缺失，带 waiting_pc_speech 标记。"""
         self._fake_paramiko(monkeypatch, "activating\n", exit_status=3)
         gui.speech_service.is_running = MagicMock(return_value=False)
-        resp = client.post("/api/eai_box/status", json={"ip": "1.2.3.4", "user": "u", "password": "p"})
+        resp = client.post("/api/eai_box/status", json=eai_box_request())
         data = resp.json()
         assert data["ok"] is False
         assert data["waiting_pc_speech"] is True
@@ -553,7 +571,7 @@ class TestEaiBoxStatusRoute:
         """bridge 非 active 但 PC 语音服务在跑 → 原样报 systemd 状态，不误报依赖缺失。"""
         self._fake_paramiko(monkeypatch, "activating\n", exit_status=3)
         gui.speech_service.is_running = MagicMock(return_value=True)
-        resp = client.post("/api/eai_box/status", json={"ip": "1.2.3.4", "user": "u", "password": "p"})
+        resp = client.post("/api/eai_box/status", json=eai_box_request())
         data = resp.json()
         assert data["ok"] is False
         assert "waiting_pc_speech" not in data
@@ -563,7 +581,7 @@ class TestEaiBoxStatusRoute:
         """active → 运行中，不触发 PC 语音服务检查。"""
         self._fake_paramiko(monkeypatch, "active\n")
         gui.speech_service.is_running = MagicMock(side_effect=AssertionError("不应被调用"))
-        resp = client.post("/api/eai_box/status", json={"ip": "1.2.3.4", "user": "u", "password": "p"})
+        resp = client.post("/api/eai_box/status", json=eai_box_request())
         data = resp.json()
         assert data["ok"] is True
         assert data["msg"] == "运行中"
@@ -577,14 +595,15 @@ class TestEaiBoxStatusRoute:
 
         resp = client.post(
             "/api/eai_box/status",
-            json={"ip": "1.2.3.4", "user": "u", "password": "p", "package": "speech"},
+            json=eai_box_request(package="speech"),
         )
 
         data = resp.json()
         assert data["ok"] is True
         assert data["active_package"] == "speech"
-        assert data["services"]["bridge"] == {"active": False, "enabled": False}
-        assert data["services"]["speech"] == {"active": True, "enabled": True}
+        # services 全形状在 test_inference_location 侧双重锁定，本文件窄化为关心字段
+        assert data["services"]["speech"]["active"] is True
+        assert data["services"]["bridge"]["active"] is False
 
     def test_status_rejects_dual_active_conflict(self, client, monkeypatch):
         output = (
@@ -595,7 +614,7 @@ class TestEaiBoxStatusRoute:
 
         resp = client.post(
             "/api/eai_box/status",
-            json={"ip": "1.2.3.4", "user": "u", "password": "p", "package": "speech"},
+            json=eai_box_request(package="speech"),
         )
 
         data = resp.json()

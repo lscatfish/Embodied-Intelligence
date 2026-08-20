@@ -10,6 +10,9 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from color_testkit import EN_RED, EN_YELLOW  # noqa: E402
+
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 
 
@@ -41,15 +44,15 @@ class TestVisionServiceOpenCVIntegration:
 
         # 后端返回绝对坐标（米）
         obj = VisionObject(x=0.35, y=0.12, z=0.0, angle=15.0)
-        backend = FakeOpenCVBackend({"RED:source_area_obs": [obj]})
+        backend = FakeOpenCVBackend({f"{EN_RED}:{SOURCE_AREA_OBS}": [obj]})
         svc = self._make_service(backend)
 
         pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
-        result = await svc.find_block("RED", pose, waypoint="source_area_obs")
+        result = await svc.find_block(EN_RED, pose, waypoint=SOURCE_AREA_OBS)
 
         assert result is not None
         assert result.x == pytest.approx(0.35)
-        assert backend.calls == [("RED", "source_area_obs")]
+        assert backend.calls == [(EN_RED, SOURCE_AREA_OBS)]
 
     @pytest.mark.asyncio
     async def test_find_tray_opencv(self):
@@ -57,15 +60,15 @@ class TestVisionServiceOpenCVIntegration:
         from robot_protocol.pose import RobotPose
 
         obj = VisionObject(x=0.2, y=0.3, z=0.0, angle=0.0)
-        backend = FakeOpenCVBackend({"YELLOW:target_area_obs": [obj]})
+        backend = FakeOpenCVBackend({f"{EN_YELLOW}:{TARGET_AREA_OBS}": [obj]})
         svc = self._make_service(backend)
 
         pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
-        result = await svc.find_tray("YELLOW", pose, waypoint="target_area_obs")
+        result = await svc.find_tray(EN_YELLOW, pose, waypoint=TARGET_AREA_OBS)
 
         assert result is not None
         assert result.x == pytest.approx(0.2)
-        assert backend.calls == [("YELLOW", "target_area_obs")]
+        assert backend.calls == [(EN_YELLOW, TARGET_AREA_OBS)]
 
     @pytest.mark.asyncio
     async def test_confirm_placed_opencv_disappeared(self):
@@ -76,7 +79,7 @@ class TestVisionServiceOpenCVIntegration:
         svc = self._make_service(backend)
 
         pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
-        result = await svc.confirm_placed("YELLOW", pose, waypoint="target_area_obs")
+        result = await svc.confirm_placed(EN_YELLOW, pose, waypoint=TARGET_AREA_OBS)
         assert result is True
 
     @pytest.mark.asyncio
@@ -85,11 +88,11 @@ class TestVisionServiceOpenCVIntegration:
         from robot_protocol.pose import RobotPose
 
         obj = VisionObject(x=0.2, y=0.3, z=0.0, angle=0.0)
-        backend = FakeOpenCVBackend({"YELLOW:target_area_obs": [obj]})
+        backend = FakeOpenCVBackend({f"YELLOW:{TARGET_AREA_OBS}": [obj]})
         svc = self._make_service(backend)
 
         pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
-        result = await svc.confirm_placed("YELLOW", pose, waypoint="target_area_obs")
+        result = await svc.confirm_placed(EN_YELLOW, pose, waypoint=TARGET_AREA_OBS)
         assert result is False
 
     @pytest.mark.asyncio
@@ -100,12 +103,12 @@ class TestVisionServiceOpenCVIntegration:
         # 两个同色候选（绝对坐标米），一个在已放置位置附近
         obj_near = VisionObject(x=0.1, y=0.1, z=0.0, angle=0.0)  # 靠近已放置
         obj_far = VisionObject(x=0.4, y=0.4, z=0.0, angle=0.0)  # 远离
-        backend = FakeOpenCVBackend({"RED:source_area_obs": [obj_near, obj_far]})
+        backend = FakeOpenCVBackend({f"{EN_RED}:{SOURCE_AREA_OBS}": [obj_near, obj_far]})
         svc = self._make_service(backend)
 
         # 已放置位置 (0.1, 0.1) 由调用方经 exclude_near 传入（issue #311：视觉不持有任务状态）
         pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
-        result = await svc.find_block_detailed("RED", pose, waypoint="source_area_obs", exclude_near=[(0.1, 0.1)])
+        result = await svc.find_block_detailed(EN_RED, pose, waypoint=SOURCE_AREA_OBS, exclude_near=[(0.1, 0.1)])
 
         # 应排除 obj_near，返回 obj_far
         assert result.selected is not None
@@ -162,7 +165,7 @@ class TestTrayPlaneSemantics:
         backend = FakePlaneBackend([obj])
         svc = self._make_service(backend)
 
-        result = await svc.find_tray("YELLOW", self._pose(), waypoint="target_area_obs")
+        result = await svc.find_tray(EN_YELLOW, self._pose(), waypoint=TARGET_AREA_OBS)
 
         assert result is not None
         assert backend.calls[0][2] == PLANE_SLOT_FLOOR  # 槽底存档平面解算 XY
@@ -177,7 +180,7 @@ class TestTrayPlaneSemantics:
         backend = FakePlaneBackend([obj])
         svc = self._make_service(backend)
 
-        result = await svc.find_block("RED", self._pose(), waypoint="source_area_obs")
+        result = await svc.find_block(EN_RED, self._pose(), waypoint=SOURCE_AREA_OBS)
 
         assert result is not None
         assert backend.calls[0][2] is None  # 逐检测估高（无存档平面）
@@ -191,7 +194,7 @@ class TestTrayPlaneSemantics:
         backend = FakePlaneBackend([VisionObject(x=0.2, y=0.3, z=0.234, angle=0.0)])
         svc = self._make_service(backend)
 
-        objects = await svc.detect_trays("YELLOW", self._pose(), waypoint="target_area_obs")
+        objects = await svc.detect_trays(EN_YELLOW, self._pose(), waypoint=TARGET_AREA_OBS)
 
         assert backend.calls[0][2] == PLANE_SLOT_FLOOR
         assert objects[0].x == pytest.approx(0.2)
@@ -212,5 +215,5 @@ class TestTrayPlaneSemantics:
         svc = self._make_service(backend)
 
         with pytest.raises(CalibrationNotReadyError) as exc_info:
-            await svc.detect_trays("YELLOW", self._pose(), waypoint="target_area_obs")
+            await svc.detect_trays(EN_YELLOW, self._pose(), waypoint=TARGET_AREA_OBS)
         assert exc_info.value.reason == "uncalibrated"

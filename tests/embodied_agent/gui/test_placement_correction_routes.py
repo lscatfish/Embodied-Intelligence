@@ -15,6 +15,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 
 from camera_model_testkit import publish_synthetic_model  # noqa: E402
 
+# payloads.py 同目录导入（issue #595，同 tools 测试纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from payloads import (  # noqa: E402
+    placement_jog,
+    placement_settings,
+    placement_start,
+    sample_activation,
+)
+
 from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
 from embodied_agent.calibration.placement import PlacementCorrectionStore  # noqa: E402
 from embodied_agent.calibration.placement_session import PlacementCorrectionService  # noqa: E402
@@ -23,6 +33,7 @@ from embodied_agent.gui.api.placement_correction import create_placement_correct
 from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
 from embodied_agent.robot.placement_math import PickTarget  # noqa: E402
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS  # noqa: E402
 from embodied_agent.vision.models import BlockObject, TrayObject  # noqa: E402
 from embodied_agent.vision.service import VisionSelectionResult  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
@@ -58,7 +69,7 @@ class _RobotBoundary:
 
     async def goto_waypoint(self, name, speed_gear=None):
         self.commands.append(("goto", name))
-        self.pose = RobotPose(x=0.30, y=-0.20 if name == "source_area_obs" else 0.20, z=0.20)
+        self.pose = RobotPose(x=0.30, y=-0.20 if name == SOURCE_AREA_OBS else 0.20, z=0.20)
         return True
 
     async def get_pose(self):
@@ -158,14 +169,14 @@ def test_complete_session_returns_public_contract(placement_client):
 
     started = client.post(
         "/api/placement-correction/session/start",
-        json={"block_color": "RED", "tray_color": "BLUE", "scene_confirmed": True},
+        json=placement_start("RED", "BLUE", True),
     )
     assert started.status_code == 200
     assert started.json()["stage"] == "manual"
 
     jogged = client.post(
         "/api/placement-correction/session/jog",
-        json={"axis": "z", "direction": -1, "translation_step_mm": 2.0, "rotation_step_deg": 0.5},
+        json=placement_jog("z", -1, translation_step_mm=2.0, rotation_step_deg=0.5),
     )
     assert jogged.status_code == 200
     assert jogged.json()["live_correction"]["translation_m"][2] == pytest.approx(0.0)
@@ -181,12 +192,12 @@ def test_abnormal_sample_activation_routes_return_public_contract(placement_clie
     client, _service, _robot, _store = placement_client
     client.post(
         "/api/placement-correction/session/start",
-        json={"block_color": "RED", "tray_color": "BLUE", "scene_confirmed": True},
+        json=placement_start("RED", "BLUE", True),
     )
     for step in (10.0, 2.0):
         moved = client.post(
             "/api/placement-correction/session/jog",
-            json={"axis": "x", "direction": 1, "translation_step_mm": step, "rotation_step_deg": 0.5},
+            json=placement_jog("x", 1, translation_step_mm=step, rotation_step_deg=0.5),
         )
         assert moved.status_code == 200
     assert moved.json()["abnormal_now"] is True
@@ -194,17 +205,17 @@ def test_abnormal_sample_activation_routes_return_public_contract(placement_clie
     sample = confirmed.json()["sample"]
     assert sample["status"] == {"abnormal": True, "active": True, "forced": False}
 
-    disabled = client.post(f"/api/placement-correction/samples/{sample['id']}/activation", json={"active": False})
+    disabled = client.post(f"/api/placement-correction/samples/{sample['id']}/activation", json=sample_activation(False))
     assert disabled.status_code == 200
     assert disabled.json()["sample"]["status"]["active"] is False
-    enabled = client.post(f"/api/placement-correction/samples/{sample['id']}/activation", json={"active": True})
+    enabled = client.post(f"/api/placement-correction/samples/{sample['id']}/activation", json=sample_activation(True))
     assert enabled.status_code == 200
     assert enabled.json()["sample"]["status"]["active"] is True
 
 
 def test_complete_requires_explicit_continue_or_end(placement_client):
     client, _service, _robot, _store = placement_client
-    start_payload = {"block_color": "RED", "tray_color": "BLUE", "scene_confirmed": True}
+    start_payload = placement_start("RED", "BLUE", True)
     assert client.post("/api/placement-correction/session/start", json=start_payload).status_code == 200
     assert client.post("/api/placement-correction/session/confirm").status_code == 200
 
@@ -218,16 +229,16 @@ def test_complete_requires_explicit_continue_or_end(placement_client):
 
 def test_approach_margin_is_validated_and_persisted(placement_client):
     client, _service, _robot, _store = placement_client
-    invalid = client.put("/api/placement-correction/settings", json={"approach_margin_mm": 0.6})
+    invalid = client.put("/api/placement-correction/settings", json=placement_settings(0.6))
     assert invalid.status_code == 400
-    saved = client.put("/api/placement-correction/settings", json={"approach_margin_mm": 5.0})
+    saved = client.put("/api/placement-correction/settings", json=placement_settings(5.0))
     assert saved.status_code == 200
     assert saved.json()["settings"]["approach_margin_mm"] == 5.0
 
 
 def test_sample_activation_is_rejected_during_held_manual_session(placement_client):
     client, _service, _robot, _store = placement_client
-    payload = {"block_color": "RED", "tray_color": "BLUE", "scene_confirmed": True}
+    payload = placement_start("RED", "BLUE", True)
     client.post("/api/placement-correction/session/start", json=payload)
     completed = client.post("/api/placement-correction/session/confirm").json()
     sample_id = completed["sample"]["id"]
@@ -236,7 +247,7 @@ def test_sample_activation_is_rejected_during_held_manual_session(placement_clie
 
     response = client.post(
         f"/api/placement-correction/samples/{sample_id}/activation",
-        json={"active": False},
+        json=sample_activation(False),
     )
 
     assert response.status_code == 409

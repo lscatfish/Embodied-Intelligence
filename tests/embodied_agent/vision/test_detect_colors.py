@@ -11,7 +11,9 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 
 from camera_model_testkit import build_backend, consistent_detection, flange_pose  # noqa: E402
+from color_testkit import EN_RED, ZH_BLUE, ZH_GREEN, ZH_RED  # noqa: E402
 
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 
 
@@ -43,7 +45,7 @@ class _StubDetectBackend(OpenCVDetectBackend):
         from embodied_agent.vision.colors import to_en
 
         self.detect_calls.append((path, color))
-        if to_en(color) != "RED":
+        if to_en(color) != EN_RED:
             return []
         return [self._det]
 
@@ -57,11 +59,11 @@ class TestDetectColorsOneShotMultiColor:
         backend = _StubDetectBackend(tmp_path, vm)
         pose = flange_pose()
 
-        batches = await backend.detect_colors(["红", "绿", "蓝"], "source_area_obs", pose)
+        batches = await backend.detect_colors([ZH_RED, ZH_GREEN, ZH_BLUE], SOURCE_AREA_OBS, pose)
 
         assert vm.capture_count == 1  # 旧逐色路径为每色一次（3 次）
         assert [path for path, _ in backend.detect_calls] == [str(tmp_path / "00_20260802120000000.jpeg")] * 3
-        assert set(batches) == {"红", "绿", "蓝"}
+        assert set(batches) == {ZH_RED, ZH_GREEN, ZH_BLUE}
         # 各色批次共用同一张图
         assert {b.image_path for b in batches.values()} == {str(tmp_path / "00_20260802120000000.jpeg")}
 
@@ -73,11 +75,11 @@ class TestDetectColorsOneShotMultiColor:
         backend = _StubDetectBackend(tmp_path, vm)
         pose = flange_pose()
 
-        multi = await backend.detect_colors(["红"], "source_area_obs", pose)
-        single = await backend.detect_with_evidence("红", "source_area_obs", pose)
+        multi = await backend.detect_colors([ZH_RED], SOURCE_AREA_OBS, pose)
+        single = await backend.detect_with_evidence(ZH_RED, SOURCE_AREA_OBS, pose)
 
         assert vm.capture_count == 2  # multi 1 次 + single 1 次
-        multi_obj, single_obj = multi["红"].objects[0], single.objects[0]
+        multi_obj, single_obj = multi[ZH_RED].objects[0], single.objects[0]
         assert multi_obj.x == pytest.approx(single_obj.x)
         assert multi_obj.y == pytest.approx(single_obj.y)
         assert multi_obj.z == pytest.approx(single_obj.z)

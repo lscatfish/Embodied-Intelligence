@@ -49,11 +49,12 @@ from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
 from embodied_agent.robot.placement_math import wrap_yaw_deviation_deg
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
 from embodied_agent.vision.colors import to_en, to_zh
 from robot_protocol.pose import RobotPose
 
-SOURCE_WAYPOINT = "source_area_obs"
-TARGET_WAYPOINT = "target_area_obs"
+SOURCE_WAYPOINT = SOURCE_AREA_OBS
+TARGET_WAYPOINT = TARGET_AREA_OBS
 DEFAULT_ROUNDS = 3
 DEFAULT_COLORS = ("RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE")
 VERIFY_PER_BLOCK_LIMIT_MM = 0.4

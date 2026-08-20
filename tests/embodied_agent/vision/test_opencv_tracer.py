@@ -10,6 +10,9 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 
 from camera_model_testkit import ANCHOR_TOUCH, consistent_detection, flange_pose  # noqa: E402
+from color_testkit import EN_RED  # noqa: E402
+
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS  # noqa: E402
 
 
 def make_red_block_image(
@@ -45,7 +48,7 @@ class TestColorDetector:
 
         detector = ColorDetector()
         img = make_red_block_image(center=(320, 240), size_px=60, angle_deg=30.0)
-        results = detector.detect(img, "RED")
+        results = detector.detect(img, EN_RED)
 
         assert len(results) == 1
         # 正方形有 90° 对称性：minAreaRect 可能返回 30° 或 -60°（等价）
@@ -57,7 +60,7 @@ class TestColorDetector:
 
         detector = ColorDetector()
         img = make_red_block_image(center=(320, 240), size_px=60)
-        results = detector.detect(img, "RED")
+        results = detector.detect(img, EN_RED)
 
         assert len(results[0]["corners_px"]) == 4
 
@@ -66,7 +69,7 @@ class TestColorDetector:
 
         detector = ColorDetector()
         img = np.zeros((480, 640, 3), dtype=np.uint8)  # 纯黑
-        results = detector.detect(img, "RED")
+        results = detector.detect(img, EN_RED)
         assert results == []
 
 
@@ -226,8 +229,8 @@ class TestOpenCVDetectBackend:
         cv2.imwrite(str(image_path), make_block_image(det["corners_px"]))
 
         batch = await backend_with_model.detect_with_evidence(
-            "RED",
-            "source_area_obs",
+            EN_RED,
+            SOURCE_AREA_OBS,
             flange_pose(),
         )
 
@@ -242,5 +245,5 @@ class TestOpenCVDetectBackend:
         img = np.zeros((480, 640, 3), dtype=np.uint8)
         cv2.imwrite(str(tmp_path / "00_empty.jpeg"), img)
 
-        results = await backend_with_model.detect("RED", "source_area_obs", flange_pose())
+        results = await backend_with_model.detect(EN_RED, SOURCE_AREA_OBS, flange_pose())
         assert results == []

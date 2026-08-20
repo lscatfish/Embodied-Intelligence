@@ -30,6 +30,9 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from color_testkit import EN_BLUE, EN_GREEN, EN_ORANGE, EN_PURPLE, EN_RED, EN_YELLOW  # noqa: E402
+
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 from embodied_agent.vision.opencv.detection_service import (  # noqa: E402
     DetectionService,
     SearchPolicy,
@@ -53,18 +56,18 @@ _SKIPPED_TOL = 30.0
 # CAPTURE 帧（任务序 block_color=橙,绿,红,紫,黄,蓝），托盘照片为 6 次 detect_trays
 # 事件对应帧（托盘色=绿,黄,紫,红,蓝,橙），映射由 timeline.json capture_event_idx 推出。
 _PACK4_BASELINE = [
-    ("ORANGE", "source_area_obs", "00_20260801114054750.jpg"),
-    ("GREEN", "source_area_obs", "00_20260801114119858.jpg"),
-    ("RED", "source_area_obs", "00_20260801114146037.jpg"),
-    ("PURPLE", "source_area_obs", "00_20260801114212066.jpg"),
-    ("YELLOW", "source_area_obs", "00_20260801114236630.jpg"),
-    ("BLUE", "source_area_obs", "00_20260801114303647.jpg"),
-    ("GREEN", "target_area_obs", "00_20260801114058597.jpg"),
-    ("YELLOW", "target_area_obs", "00_20260801114123516.jpg"),
-    ("PURPLE", "target_area_obs", "00_20260801114149540.jpg"),
-    ("RED", "target_area_obs", "00_20260801114215719.jpg"),
-    ("BLUE", "target_area_obs", "00_20260801114240304.jpg"),
-    ("ORANGE", "target_area_obs", "00_20260801114307385.jpg"),
+    (EN_ORANGE, SOURCE_AREA_OBS, "00_20260801114054750.jpg"),
+    (EN_GREEN, SOURCE_AREA_OBS, "00_20260801114119858.jpg"),
+    (EN_RED, SOURCE_AREA_OBS, "00_20260801114146037.jpg"),
+    (EN_PURPLE, SOURCE_AREA_OBS, "00_20260801114212066.jpg"),
+    (EN_YELLOW, SOURCE_AREA_OBS, "00_20260801114236630.jpg"),
+    (EN_BLUE, SOURCE_AREA_OBS, "00_20260801114303647.jpg"),
+    (EN_GREEN, TARGET_AREA_OBS, "00_20260801114058597.jpg"),
+    (EN_YELLOW, TARGET_AREA_OBS, "00_20260801114123516.jpg"),
+    (EN_PURPLE, TARGET_AREA_OBS, "00_20260801114149540.jpg"),
+    (EN_RED, TARGET_AREA_OBS, "00_20260801114215719.jpg"),
+    (EN_BLUE, TARGET_AREA_OBS, "00_20260801114240304.jpg"),
+    (EN_ORANGE, TARGET_AREA_OBS, "00_20260801114307385.jpg"),
 ]
 
 pytestmark = pytest.mark.skipif(not _DATASET_DIR.is_dir(), reason=f"真机测试集不存在: {_DATASET_DIR}")
@@ -107,7 +110,7 @@ def _read_photo(waypoint: str, filename: str) -> np.ndarray:
 class TestConfirmedPointsDetection:
     """02 组 confirmed 点：默认阈值（洗白增强）管线必须检出，中心误差在容差内。"""
 
-    @pytest.mark.parametrize("waypoint", ["source_area_obs", "target_area_obs"])
+    @pytest.mark.parametrize("waypoint", [SOURCE_AREA_OBS, TARGET_AREA_OBS])
     def test_detect_rate_and_pixel_error(self, waypoint):
         labels, _ = _load_case(waypoint)
         color = labels["color"]
@@ -126,7 +129,7 @@ class TestConfirmedPointsDetection:
         # 检出率 100%（上面逐点已断言，此处聚合防未来有人放宽单点断言）
         assert len(errors) == len(confirmed)
 
-    @pytest.mark.parametrize("waypoint", ["source_area_obs", "target_area_obs"])
+    @pytest.mark.parametrize("waypoint", [SOURCE_AREA_OBS, TARGET_AREA_OBS])
     def test_world_error_via_recorded_homography(self, waypoint):
         """检出中心经该次标定落盘单应变换，世界坐标与标注真值一致（顺带验证单应可用）。"""
         labels, matrix = _load_case(waypoint)
@@ -145,7 +148,7 @@ class TestConfirmedPointsDetection:
                 f"{waypoint} 点 {p['index']} 世界误差 {world_err:.2f}mm 超容差 {_WORLD_TOL_MM}mm"
             )
 
-    @pytest.mark.parametrize("waypoint", ["source_area_obs", "target_area_obs"])
+    @pytest.mark.parametrize("waypoint", [SOURCE_AREA_OBS, TARGET_AREA_OBS])
     def test_washout_boost_triggered(self, waypoint):
         """02 组照片必须被判定为 Gamma 洗白场景并触发 S 通道增强——检出靠的是增强机制。"""
         labels, _ = _load_case(waypoint)
@@ -160,12 +163,12 @@ class TestSkippedNegativeSamples:
     """source 点 3 的 8 张 skipped 照片：色块在场、当时档案失效所致，默认阈值必须全部检出。"""
 
     def test_all_attempts_detect_red(self):
-        labels, _ = _load_case("source_area_obs")
+        labels, _ = _load_case(SOURCE_AREA_OBS)
         point3 = next(p for p in labels["points"] if p["status"] == "skipped")
         assert point3["attempt_count"] == 8
         for attempt in point3["attempts"]:
-            image = _read_photo("source_area_obs", attempt["image_filename"])
-            detections = _detect_default(image, "RED", "source_area_obs")
+            image = _read_photo(SOURCE_AREA_OBS, attempt["image_filename"])
+            detections = _detect_default(image, EN_RED, SOURCE_AREA_OBS)
             assert detections, f"点 3 第 {attempt['attempt']} 次尝试照片默认阈值应检出 RED 色块（档案失效≠缺块）"
             det, dist = _nearest(detections, *_SKIPPED_CENTROID)
             assert dist <= _SKIPPED_TOL, (

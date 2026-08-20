@@ -34,6 +34,14 @@ from robot_protocol.speed import SpeedGear
 # 复用 step_testkit 的共享 FakeCompensation（tests/agent 目录入 sys.path）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from step_testkit import FakeCompensation  # noqa: E402
+from testkit_data import (  # noqa: E402
+    SCENE_OBS,
+    SOURCE_POSE,
+    TARGET_POSE,
+    TASK_CARD_OBS,
+    WAYPOINT_SOURCE_OBS,
+    WAYPOINT_TARGET_OBS,
+)
 
 # ─── Mock 语音 ───
 
@@ -249,10 +257,10 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
 
     waypoints = WaypointManager(str(tmp_path / "waypoints.json"))
     # 物块区/托盘区拍照位分开（区域由拍照位决定）：源区 y<0，目标区 y>0
-    waypoints.set("scene_obs", RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
-    waypoints.set("task_card_obs", RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
-    waypoints.set("source_area_obs", RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
-    waypoints.set("target_area_obs", RobotPose(x=0.3, y=0.4, z=0.15, qw=1.0))
+    waypoints.set(SCENE_OBS, SOURCE_POSE)
+    waypoints.set(TASK_CARD_OBS, SOURCE_POSE)
+    waypoints.set(WAYPOINT_SOURCE_OBS, SOURCE_POSE)
+    waypoints.set(WAYPOINT_TARGET_OBS, TARGET_POSE)
 
     backend = VmDetectAdapter(vm, config)
     robot_service = RobotService(robot_client, waypoints, config)
@@ -551,7 +559,7 @@ class TestDisambiguation:
         two_red_vm = TwoRedVm()
         ctx.vision = VisionService(two_red_vm, VmDetectAdapter(two_red_vm, ctx.config))
         result = await ctx.vision.find_tray_detailed(
-            "红", pose, waypoint="target_area_obs", exclude_near=list(ctx.workspace.placed_exclusions())
+            "红", pose, waypoint=WAYPOINT_TARGET_OBS, exclude_near=list(ctx.workspace.placed_exclusions())
         )
         found = result.selected
         assert found is not None
@@ -564,9 +572,9 @@ class TestDisambiguation:
         pose = RobotPose(x=0.3, y=-0.2, z=0.15)
         vm.region = "tray"
         vm.tray_covered = True
-        assert await ctx.vision.confirm_placed("黄", pose, waypoint="target_area_obs") is True
+        assert await ctx.vision.confirm_placed("黄", pose, waypoint=WAYPOINT_TARGET_OBS) is True
         vm.tray_covered = False
-        assert await ctx.vision.confirm_placed("黄", pose, waypoint="target_area_obs") is False
+        assert await ctx.vision.confirm_placed("黄", pose, waypoint=WAYPOINT_TARGET_OBS) is False
 
 
 # ─── Orchestrator ───

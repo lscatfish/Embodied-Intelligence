@@ -11,6 +11,9 @@ import pytest
 
 # 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # agent 目录入 sys.path（testkit_data 符号）
+
+from testkit_data import WAYPOINT_SOURCE_OBS  # noqa: E402
 
 from embodied_agent.calibration.placement import (  # noqa: E402
     RigidCorrection,
@@ -130,18 +133,18 @@ class TestVerticalityStore:
         store = VerticalityStore(calibration_root=tmp_path)
         half = math.radians(2.0) / 2.0
         correction = RigidCorrection(quaternion=(math.cos(half), math.sin(half), 0.0, 0.0))
-        store.save(correction, reference={"waypoint": "source_area_obs", "rx_deg": 177.0, "ry_deg": 1.0})
+        store.save(correction, reference={"waypoint": WAYPOINT_SOURCE_OBS, "rx_deg": 177.0, "ry_deg": 1.0})
         restored = store.load()
         assert restored is not None
         assert quaternion_angle_deg(restored.quaternion, correction.quaternion) == pytest.approx(0.0, abs=1e-9)
         first = store.fingerprint()
         assert first
-        store.save(RigidCorrection(), reference={"waypoint": "source_area_obs", "rx_deg": 177.0, "ry_deg": 1.0})
+        store.save(RigidCorrection(), reference={"waypoint": WAYPOINT_SOURCE_OBS, "rx_deg": 177.0, "ry_deg": 1.0})
         assert store.fingerprint() != first  # 内容变化 → 指纹变化（失效链触发依据）
 
     def test_delete(self, tmp_path):
         store = VerticalityStore(calibration_root=tmp_path)
-        store.save(RigidCorrection(), reference={"waypoint": "source_area_obs", "rx_deg": 177.0, "ry_deg": 1.0})
+        store.save(RigidCorrection(), reference={"waypoint": WAYPOINT_SOURCE_OBS, "rx_deg": 177.0, "ry_deg": 1.0})
         store.delete()
         assert store.load() is None
         assert store.fingerprint() is None
@@ -167,7 +170,7 @@ class TestToolTipStore:
     def test_tool_tip_changes_fingerprint(self, tmp_path):
         """t̄ 参与 anchor 地图基准补偿：重测后旧样本/经验必须按指纹失效。"""
         store = VerticalityStore(calibration_root=tmp_path)
-        store.save(RigidCorrection(), reference={"waypoint": "source_area_obs"})
+        store.save(RigidCorrection(), reference={"waypoint": WAYPOINT_SOURCE_OBS})
         without_tip = store.fingerprint()
         store.save_tool_tip((0.008, -0.005, -0.15), presses=3, residual_rms_mm=0.2)
         assert store.fingerprint() != without_tip
@@ -199,7 +202,7 @@ class FakeWaypoints:
         self._pose = _nominal_pose()
 
     def get(self, name):
-        return self._pose if name == "source_area_obs" else None
+        return self._pose if name == WAYPOINT_SOURCE_OBS else None
 
 
 class FakeMotion:
@@ -278,7 +281,7 @@ class TestInvalidationChain:
 
         without = resolve_calibration_fingerprints(camera_store, verticality_fingerprint=store.fingerprint())
         assert "verticality" not in without  # 未标定：键缺省，旧样本不受影响
-        store.save(RigidCorrection(), reference={"waypoint": "source_area_obs"})
+        store.save(RigidCorrection(), reference={"waypoint": WAYPOINT_SOURCE_OBS})
         with_v = resolve_calibration_fingerprints(camera_store, verticality_fingerprint=store.fingerprint())
         assert with_v["verticality"] == store.fingerprint()
         assert set(without.keys()).issubset(set(with_v.keys()))

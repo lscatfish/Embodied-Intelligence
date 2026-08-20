@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from step_testkit import StepEnv, make_cancel
+from testkit_data import WAYPOINT_SOURCE_OBS
 
 from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
 from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityKind
@@ -24,7 +25,7 @@ class _PlacementBackend:
         self._target_detections = 0
 
     async def detect(self, color, waypoint, capture_pose, *, plane=None):
-        if waypoint == "source_area_obs":
+        if waypoint == WAYPOINT_SOURCE_OBS:
             return [VisionObject(x=0.1, y=0.2, z=0.0, angle=0.0)]
         self._target_detections += 1
         if self._target_detections > 1 and not self._target_visible_after_placement:

@@ -22,9 +22,16 @@ from camera_model_testkit import (  # noqa: E402
     consistent_detection,
     flange_pose,
 )
+from color_testkit import EN_RED  # noqa: E402
 from fastapi import FastAPI  # noqa: E402  # cv2 importorskip 之后的延迟导入
 from fastapi.testclient import TestClient  # noqa: E402
 
+from embodied_agent.robot.waypoint import (  # noqa: E402
+    SCENE_OBS,
+    SOURCE_AREA_OBS,
+    TARGET_AREA_OBS,
+    TASK_CARD_OBS,
+)
 from embodied_agent.vision.colors import ZH_TO_EN  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
 
@@ -37,8 +44,8 @@ _SLOT_FLOOR_TOUCH = ANCHOR_TOUCH - 0.03
 _TABLE_TOUCH = 0.09
 _BLOCK_HEIGHT = ANCHOR_TOUCH - _SLOT_FLOOR_TOUCH  # = 0.03
 _WAYPOINTS = {
-    "target_area_obs": flange_pose(),
-    "source_area_obs": _SOURCE_OBS,
+    TARGET_AREA_OBS: flange_pose(),
+    SOURCE_AREA_OBS: _SOURCE_OBS,
 }
 
 
@@ -83,7 +90,7 @@ def calibration_app(tmp_path):
     obs_pose = RobotPose(x=0.3, y=0.1, z=0.15)
 
     def wp_get(name):
-        known = {"source_area_obs", "target_area_obs", "scene_obs", "task_card_obs"}
+        known = {SOURCE_AREA_OBS, TARGET_AREA_OBS, SCENE_OBS, TASK_CARD_OBS}
         return obs_pose if name in known else None
 
     gui.waypoints.get = MagicMock(side_effect=wp_get)
@@ -153,7 +160,7 @@ def calibration_app(tmp_path):
 
 def _start_and_anchor(client):
     """进入 sweep 阶段：start → anchor（anchor 位姿 = 夹具初始位姿 (0.32, 0.12, 0.09)）。"""
-    resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"})
+    resp = client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS})
     assert resp.status_code == 200
     resp = client.post("/api/calibration/homography/anchor")
     assert resp.status_code == 200
@@ -190,14 +197,14 @@ class TestHomographyCalibrationAPI:
         client, _, _ = calibration_app
         resp = client.post(
             "/api/calibration/homography/start",
-            json={"waypoint": "source_area_obs", "table_waypoint": "nope"},
+            json={"waypoint": SOURCE_AREA_OBS, "table_waypoint": "nope"},
         )
         assert resp.status_code == 400
         assert "台面点位" in resp.json()["detail"]
 
     def test_start_with_valid_waypoint(self, calibration_app):
         client, _, _ = calibration_app
-        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"})
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS})
         assert resp.status_code == 200
         data = resp.json()
         assert data["ok"] is True
@@ -206,7 +213,7 @@ class TestHomographyCalibrationAPI:
 
     def test_cancel_discards_session_releases_gate_and_allows_restart(self, calibration_app):
         client, _, gui = calibration_app
-        assert client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"}).status_code == 200
+        assert client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS}).status_code == 200
         assert gui.robot_operation_gate.owner == "homography"
 
         response = client.post("/api/calibration/homography/cancel")
@@ -215,7 +222,7 @@ class TestHomographyCalibrationAPI:
         assert response.json() == {"ok": True, "active": False}
         assert client.get("/api/calibration/homography/session").json() == {"active": False}
         assert gui.robot_operation_gate.owner is None
-        assert client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"}).status_code == 200
+        assert client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS}).status_code == 200
 
     def test_delete_model(self, calibration_app):
         """全局模型整体删除（整体失效）；未标定时不产生副作用。"""
@@ -235,8 +242,8 @@ class TestHomographyCalibrationAPI:
 
         client, tmp_path, gui = calibration_app
         gui._test_store.add_sample(
-            "source_area_obs",
-            "RED",
+            SOURCE_AREA_OBS,
+            EN_RED,
             ColorSample(ranges=[{"H": (100, 115), "S": (150, 210), "V": (100, 160)}], area=3600),
         )
 
@@ -244,8 +251,8 @@ class TestHomographyCalibrationAPI:
         # UNION 能检出红块
         detection = DetectionService(color_profiles=gui._test_store)
         image = cv2.imread(gui._latest_image["path"])
-        assert detection.detect(image, "RED", "source_area_obs", policy=SearchPolicy.PROFILE_THEN_DEFAULT)[0] == []
-        assert detection.detect(image, "RED", "source_area_obs", policy=SearchPolicy.UNION)[0] != []
+        assert detection.detect(image, EN_RED, SOURCE_AREA_OBS, policy=SearchPolicy.PROFILE_THEN_DEFAULT)[0] == []
+        assert detection.detect(image, EN_RED, SOURCE_AREA_OBS, policy=SearchPolicy.UNION)[0] != []
 
         _start_and_anchor(client)
         resp = client.post("/api/calibration/homography/sweep")
@@ -261,8 +268,8 @@ class TestHomographyCalibrationAPI:
 
         client, _, gui = calibration_app
         gui._test_store.add_sample(
-            "source_area_obs",
-            "RED",
+            SOURCE_AREA_OBS,
+            EN_RED,
             ColorSample(ranges=[{"H": (0, 10), "S": (150, 255), "V": (150, 255)}], area=3600),
         )
 
@@ -304,8 +311,8 @@ class TestHomographyCalibrationAPI:
         client, _, gui = calibration_app
         gui._test_cfg.vision_backend = "vm"
         gui._test_store.add_sample(
-            "source_area_obs",
-            "RED",
+            SOURCE_AREA_OBS,
+            EN_RED,
             ColorSample(ranges=[{"H": (0, 10), "S": (150, 255), "V": (150, 255)}], area=3600),
         )
 
@@ -327,7 +334,7 @@ class TestAnchorValidation:
         client, _, gui = calibration_app
         gui._robot_state["pose"] = RobotPose(x=0.3, y=0.1, z=0.15)  # 观察位高度
 
-        assert client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"}).status_code == 200
+        assert client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS}).status_code == 200
         resp = client.post("/api/calibration/homography/anchor")
         assert resp.status_code == 400
         assert "标定块正上方" in resp.json()["detail"]
@@ -379,7 +386,7 @@ class _ConsistentDetection:
     - 掉检控制：fail_calls 集合内的调用序号返回空检。
     """
 
-    def __init__(self, robot: _FakeRobot, *, block_color: str = "RED"):
+    def __init__(self, robot: _FakeRobot, *, block_color: str = EN_RED):
         self._robot = robot
         self._block_color = ZH_TO_EN.get(block_color, block_color)
         self.fail_calls: set[int] = set()
@@ -403,7 +410,7 @@ class _ConsistentDetection:
             return ([], "calibrated")
         if color_en == self._block_color:
             # table 阶段以源区观察位调检测：块已挪到源区台面（顶 = 台面 + 块高）
-            if waypoint == "source_area_obs":
+            if waypoint == SOURCE_AREA_OBS:
                 det = consistent_detection(_BLOCK_XY, plane_touch_z=_TABLE_TOUCH + _BLOCK_HEIGHT, pose=pose)
             else:
                 det = consistent_detection(_BLOCK_XY, plane_touch_z=ANCHOR_TOUCH, pose=pose)
@@ -483,7 +490,7 @@ def _start_anchor_sweep_all(client, total: int = 27) -> None:
     assert (
         client.post(
             "/api/calibration/homography/start",
-            json={"waypoint": "target_area_obs", "color": "RED", "grid_step_mm": 150.0},
+            json={"waypoint": TARGET_AREA_OBS, "color": EN_RED, "grid_step_mm": 150.0},
         ).status_code
         == 200
     )
@@ -561,7 +568,7 @@ class TestFullSessionFlow:
         assert (
             client.post(
                 "/api/calibration/homography/start",
-                json={"waypoint": "target_area_obs", "grid_step_mm": 150.0},
+                json={"waypoint": TARGET_AREA_OBS, "grid_step_mm": 150.0},
             ).status_code
             == 200
         )
