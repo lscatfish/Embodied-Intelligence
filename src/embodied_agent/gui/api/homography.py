@@ -19,11 +19,12 @@ from embodied_agent.config import AppConfig
 from embodied_agent.gui.api.zones import CALIB_ZONE_KEYS, ZONE_KEYS
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.robot.operation_gate import RobotOperationBusyError
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 
 class HomographyStartRequest(BaseModel):
-    waypoint: str = "target_area_obs"
-    table_waypoint: str = "source_area_obs"
+    waypoint: str = TARGET_AREA_OBS
+    table_waypoint: str = SOURCE_AREA_OBS
     color: str = "RED"
     grid_step_mm: float = 40.0
     shape: str = "grid3x3"

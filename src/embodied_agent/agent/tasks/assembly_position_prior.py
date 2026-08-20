@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
-from embodied_agent.robot.waypoint import pose_is_taught
+from embodied_agent.robot.waypoint import TARGET_AREA_OBS, pose_is_taught
 from embodied_agent.vision.colors import ZH_TO_EN, to_zh
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
 from robot_protocol.pose import RobotPose
@@ -45,7 +45,7 @@ class MappingStation:
 
 # 目标区主建档站位(单站位建档的唯一消费者)；同时是观测站位配置中
 # target 区主观察位的定义来源（observation_stations.AREA_MAIN_STATIONS 复用）
-DEFAULT_TRAY_MAPPING_STATION = MappingStation("target_area_obs", "target_area_obs", "tray")
+DEFAULT_TRAY_MAPPING_STATION = MappingStation(TARGET_AREA_OBS, TARGET_AREA_OBS, "tray")
 
 # 回退策略是去重而非关闭:站位将来真示教后搜索覆盖自动恢复。
 _STATION_DEDUP_M = 0.02
