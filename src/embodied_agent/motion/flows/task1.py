@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from embodied_agent.motion.configuration import MotionActionId
 from embodied_agent.motion.flows.base import MotionFlowBase
+from embodied_agent.robot.waypoint import SCENE_OBS
 
 
 class Task1Motion(MotionFlowBase):
@@ -12,7 +13,7 @@ class Task1Motion(MotionFlowBase):
     async def move_to_scene_observation(self) -> bool:
         return await self._goto_waypoint(
             "move_to_scene_observation",
-            "scene_obs",
+            SCENE_OBS,
             MotionActionId.TASK1_SCENE_OBSERVATION,
             missing_fallback=MotionActionId.RECOVERY_MISSING_WAYPOINT_HOME,
         )
