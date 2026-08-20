@@ -9,6 +9,7 @@ import pytest
 
 from embodied_agent.calibration.grid_shapes import resolve_shape
 from embodied_agent.calibration.homography_sweep import CameraCalibrationSession, HomographySweepService
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 
 class _BlockingSweepService(HomographySweepService):
@@ -28,8 +29,8 @@ async def test_cancel_waits_for_inflight_atomic_sweep_before_discarding_session(
     """取消不能打断在途机械臂命令，须等当前单点完成后再清会话。"""
     service = _BlockingSweepService()
     service._session = CameraCalibrationSession(
-        waypoint="target_area_obs",
-        table_waypoint="source_area_obs",
+        waypoint=TARGET_AREA_OBS,
+        table_waypoint=SOURCE_AREA_OBS,
         color="RED",
         grid_step_mm=40,
         raises_m=(0.0, 0.05, 0.10),

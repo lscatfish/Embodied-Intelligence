@@ -12,6 +12,7 @@ cv2 = pytest.importorskip("cv2")
 
 from camera_model_testkit import build_backend, consistent_detection, flange_pose  # noqa: E402
 
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 
 
@@ -57,7 +58,7 @@ class TestDetectColorsOneShotMultiColor:
         backend = _StubDetectBackend(tmp_path, vm)
         pose = flange_pose()
 
-        batches = await backend.detect_colors(["红", "绿", "蓝"], "source_area_obs", pose)
+        batches = await backend.detect_colors(["红", "绿", "蓝"], SOURCE_AREA_OBS, pose)
 
         assert vm.capture_count == 1  # 旧逐色路径为每色一次（3 次）
         assert [path for path, _ in backend.detect_calls] == [str(tmp_path / "00_20260802120000000.jpeg")] * 3
@@ -73,8 +74,8 @@ class TestDetectColorsOneShotMultiColor:
         backend = _StubDetectBackend(tmp_path, vm)
         pose = flange_pose()
 
-        multi = await backend.detect_colors(["红"], "source_area_obs", pose)
-        single = await backend.detect_with_evidence("红", "source_area_obs", pose)
+        multi = await backend.detect_colors(["红"], SOURCE_AREA_OBS, pose)
+        single = await backend.detect_with_evidence("红", SOURCE_AREA_OBS, pose)
 
         assert vm.capture_count == 2  # multi 1 次 + single 1 次
         multi_obj, single_obj = multi["红"].objects[0], single.objects[0]

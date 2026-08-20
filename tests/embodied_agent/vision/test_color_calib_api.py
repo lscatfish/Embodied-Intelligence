@@ -12,6 +12,8 @@ cv2 = pytest.importorskip("cv2")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
+
 
 @pytest.fixture
 def color_app(tmp_path):
@@ -37,7 +39,7 @@ def color_app(tmp_path):
     gui = MagicMock()
     gui.waypoints.get = MagicMock(
         side_effect=lambda name: (
-            MagicMock(x=0.3, y=0.1, z=0.15) if name in {"source_area_obs", "target_area_obs"} else None
+            MagicMock(x=0.3, y=0.1, z=0.15) if name in {SOURCE_AREA_OBS, TARGET_AREA_OBS} else None
         )
     )
 
@@ -71,7 +73,7 @@ def color_app(tmp_path):
 class TestColorCapture:
     def test_capture_returns_candidates(self, color_app):
         client, _ = color_app
-        resp = client.post("/api/calibration/color/capture", json={"waypoint": "source_area_obs"})
+        resp = client.post("/api/calibration/color/capture", json={"waypoint": SOURCE_AREA_OBS})
         assert resp.status_code == 200
         data = resp.json()
         assert data["ok"] is True
@@ -90,7 +92,7 @@ class TestColorCapture:
         client, _ = color_app
         client.app.state.ctx.vision.color_calibration_available.return_value = False
 
-        resp = client.post("/api/calibration/color/capture", json={"waypoint": "source_area_obs"})
+        resp = client.post("/api/calibration/color/capture", json={"waypoint": SOURCE_AREA_OBS})
 
         assert resp.status_code == 400
         assert resp.json()["detail"] == "仅 OpenCV 视觉模式支持颜色标定"
@@ -101,7 +103,7 @@ class TestColorSampleFlow:
         client, _ = color_app
 
         # 1. 拍照取候选
-        resp = client.post("/api/calibration/color/capture", json={"waypoint": "source_area_obs"})
+        resp = client.post("/api/calibration/color/capture", json={"waypoint": SOURCE_AREA_OBS})
         candidates = resp.json()["candidates"]
         red = next(c for c in candidates if c["guessed_color"] == "RED")
 
@@ -109,7 +111,7 @@ class TestColorSampleFlow:
         resp = client.post(
             "/api/calibration/color/sample",
             json={
-                "waypoint": "source_area_obs",
+                "waypoint": SOURCE_AREA_OBS,
                 "color": "红",
                 "image_filename": "00_test.jpeg",
                 "corners_px": red["corners_px"],
@@ -122,7 +124,7 @@ class TestColorSampleFlow:
         assert data["sample"]["area"] == pytest.approx(3600, rel=0.15)
 
         # 3. 查档案：RED 1 个样本，其余 0
-        resp = client.get("/api/calibration/color/profile/source_area_obs")
+        resp = client.get(f"/api/calibration/color/profile/{SOURCE_AREA_OBS}")
         assert resp.status_code == 200
         profile = resp.json()
         assert profile["color_profile"] == "calibrated"
@@ -130,14 +132,14 @@ class TestColorSampleFlow:
         assert profile["colors"]["BLUE"]["count"] == 0
 
         # 4. 再拍照：该观察位已有档案 → calibrated，且红色仍检出
-        resp = client.post("/api/calibration/color/capture", json={"waypoint": "source_area_obs"})
+        resp = client.post("/api/calibration/color/capture", json={"waypoint": SOURCE_AREA_OBS})
         assert resp.json()["color_profile"] == "calibrated"
 
         # 5. 手动矩形采样蓝色（拖框兜底路径）
         resp = client.post(
             "/api/calibration/color/sample",
             json={
-                "waypoint": "source_area_obs",
+                "waypoint": SOURCE_AREA_OBS,
                 "color": "BLUE",
                 "image_filename": "00_test.jpeg",
                 "rect": [486, 356, 68, 68],
@@ -148,19 +150,19 @@ class TestColorSampleFlow:
 
         # 6. 删样本：删错索引 404，删对后回到 0
         resp = client.request(
-            "DELETE", "/api/calibration/color/sample", json={"waypoint": "source_area_obs", "color": "BLUE", "index": 5}
+            "DELETE", "/api/calibration/color/sample", json={"waypoint": SOURCE_AREA_OBS, "color": "BLUE", "index": 5}
         )
         assert resp.status_code == 404
         resp = client.request(
-            "DELETE", "/api/calibration/color/sample", json={"waypoint": "source_area_obs", "color": "BLUE", "index": 0}
+            "DELETE", "/api/calibration/color/sample", json={"waypoint": SOURCE_AREA_OBS, "color": "BLUE", "index": 0}
         )
         assert resp.status_code == 200
-        resp = client.get("/api/calibration/color/profile/source_area_obs")
+        resp = client.get(f"/api/calibration/color/profile/{SOURCE_AREA_OBS}")
         assert resp.json()["colors"]["BLUE"]["count"] == 0
 
     def test_sample_rejects_bad_input(self, color_app):
         client, _ = color_app
-        base = {"waypoint": "source_area_obs", "image_filename": "00_test.jpeg"}
+        base = {"waypoint": SOURCE_AREA_OBS, "image_filename": "00_test.jpeg"}
         # 非法颜色
         resp = client.post("/api/calibration/color/sample", json={**base, "color": "PINK", "corners_px": [[1, 2]] * 4})
         assert resp.status_code == 400
@@ -180,7 +182,7 @@ class TestColorSampleFlow:
         resp = client.post(
             "/api/calibration/color/sample",
             json={
-                "waypoint": "source_area_obs",
+                "waypoint": SOURCE_AREA_OBS,
                 "color": "GREEN",
                 "image_filename": "00_test.jpeg",
                 "rect": [40, 40, 80, 80],  # 纯灰背景区
@@ -189,7 +191,7 @@ class TestColorSampleFlow:
         assert resp.status_code == 200
         body = resp.json()
         assert "饱和度" in body["warning"]
-        resp = client.get("/api/calibration/color/profile/source_area_obs")
+        resp = client.get(f"/api/calibration/color/profile/{SOURCE_AREA_OBS}")
         assert resp.json()["colors"]["GREEN"]["count"] == 1
 
     def test_sample_normal_saturation_no_warning(self, color_app):
@@ -198,7 +200,7 @@ class TestColorSampleFlow:
         resp = client.post(
             "/api/calibration/color/sample",
             json={
-                "waypoint": "source_area_obs",
+                "waypoint": SOURCE_AREA_OBS,
                 "color": "BLUE",
                 "image_filename": "00_test.jpeg",
                 "rect": [486, 356, 68, 68],  # 蓝色块区（fixture 图右下角高饱和蓝块）
@@ -214,21 +216,21 @@ class TestColorSampleFlow:
 
         store = ColorProfileStore(base_dir=tmp_path / "colors")
         store.add_sample(
-            "source_area_obs",
+            SOURCE_AREA_OBS,
             "GREEN",
             ColorSample(ranges=[{"H": (60, 80), "S": (100, 200), "V": (100, 200)}], area=5000),
         )
         store.add_sample(
-            "source_area_obs", "GREEN", ColorSample(ranges=[{"H": (75, 100), "S": (0, 63), "V": (62, 175)}], area=4972)
+            SOURCE_AREA_OBS, "GREEN", ColorSample(ranges=[{"H": (75, 100), "S": (0, 63), "V": (62, 175)}], area=4972)
         )
         # S 下限 24~26 的暗色样本是合法的（量化+边距的正常结果），不应被标记
         store.add_sample(
-            "source_area_obs",
+            SOURCE_AREA_OBS,
             "GREEN",
             ColorSample(ranges=[{"H": (60, 79), "S": (24, 105), "V": (48, 196)}], area=98854),
         )
 
-        resp = client.get("/api/calibration/color/profile/source_area_obs")
+        resp = client.get(f"/api/calibration/color/profile/{SOURCE_AREA_OBS}")
         samples = resp.json()["colors"]["GREEN"]["samples"]
         assert samples[0]["flags"] == []
         assert samples[1]["flags"] == ["low_saturation"]

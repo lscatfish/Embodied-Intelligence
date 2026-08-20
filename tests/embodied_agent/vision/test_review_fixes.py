@@ -17,6 +17,8 @@ cv2 = pytest.importorskip("cv2")
 
 from camera_model_testkit import ANCHOR_TOUCH, consistent_detection, flange_pose  # noqa: E402
 
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS  # noqa: E402
+
 
 def make_backend(tmp_path):
     """装配带合成全局相机模型的真实 OpenCV 后端（隔离真实颜色档案）。"""
@@ -243,7 +245,7 @@ class TestCalibrationRealDetection:
         client = TestClient(app)
 
         # 开始标定 → anchor 对齐 → 扫第一个点
-        resp = client.post("/api/calibration/homography/start", json={"waypoint": "source_area_obs"})
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS})
         assert resp.status_code == 200
         resp = client.post("/api/calibration/homography/anchor")
         assert resp.status_code == 200

@@ -18,6 +18,7 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore, sample_color_region  # noqa: E402
 from embodied_agent.vision.opencv.detector import ColorDetector  # noqa: E402
 from embodied_agent.vision.opencv.lighting import boost_saturation_if_washed  # noqa: E402
@@ -64,9 +65,9 @@ class TestWashedColorCalibration:
         三通道联合约束下 S 通道失守是安全的（issue #141 实测结论）。
         """
         store = ColorProfileStore(base_dir=tmp_path)
-        store.add_sample("source_area_obs", "GREEN", sample_color_region(issue_image, rect=_TRAY_RECT))
-        store.add_sample("source_area_obs", "GREEN", sample_color_region(issue_image, rect=_CUBE_RECT))
-        profile = store.profile_for("source_area_obs", "GREEN")
+        store.add_sample(SOURCE_AREA_OBS, "GREEN", sample_color_region(issue_image, rect=_TRAY_RECT))
+        store.add_sample(SOURCE_AREA_OBS, "GREEN", sample_color_region(issue_image, rect=_CUBE_RECT))
+        profile = store.profile_for(SOURCE_AREA_OBS, "GREEN")
         assert profile is not None
 
         detections = ColorDetector().detect(issue_image, "GREEN", profile=profile)

@@ -30,6 +30,7 @@ from camera_model_testkit import (  # noqa: E402
 from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
 from embodied_agent.calibration.homography_sweep import HomographySessionError, HomographySweepService  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 from embodied_agent.vision.colors import ZH_TO_EN  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
 
@@ -43,8 +44,8 @@ TABLE_TOUCH = 0.09
 BLOCK_HEIGHT = ANCHOR_TOUCH - SLOT_FLOOR_TOUCH  # = 0.03
 
 _WAYPOINTS = {
-    "target_area_obs": flange_pose(),
-    "source_area_obs": SOURCE_OBS,
+    TARGET_AREA_OBS: flange_pose(),
+    SOURCE_AREA_OBS: SOURCE_OBS,
 }
 
 
@@ -125,7 +126,7 @@ class FakeDetection:
             return ([], "calibrated")
         if color_en == self._block_color:
             # table 阶段以台面观察位调检测：块已挪到源区台面（顶 = 台面 + 块高）
-            if waypoint == "source_area_obs":
+            if waypoint == SOURCE_AREA_OBS:
                 det = consistent_detection(BLOCK_XY, plane_touch_z=TABLE_TOUCH + BLOCK_HEIGHT, pose=pose)
             else:
                 det = consistent_detection(BLOCK_XY, plane_touch_z=ANCHOR_TOUCH, pose=pose)
@@ -187,7 +188,7 @@ def _make_service(tmp_path, *, robot=None, detection=None, config=None):
 
 
 async def _run_to_review(service) -> None:
-    await service.start(waypoint="target_area_obs", table_waypoint="source_area_obs", color="RED", grid_step_mm=150.0)
+    await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color="RED", grid_step_mm=150.0)
     await service.anchor()
     for _ in range(27):
         result = await service.sweep()
@@ -199,18 +200,18 @@ async def _run_to_review(service) -> None:
 async def test_start_validations(tmp_path):
     service, _robot = _make_service(tmp_path)
     with pytest.raises(HomographySessionError, match="未示教"):
-        await service.start(waypoint="nope", table_waypoint="source_area_obs", color="RED", grid_step_mm=40.0)
+        await service.start(waypoint="nope", table_waypoint=SOURCE_AREA_OBS, color="RED", grid_step_mm=40.0)
     with pytest.raises(HomographySessionError, match="台面点位"):
-        await service.start(waypoint="target_area_obs", table_waypoint="nope", color="RED", grid_step_mm=40.0)
+        await service.start(waypoint=TARGET_AREA_OBS, table_waypoint="nope", color="RED", grid_step_mm=40.0)
     bad = _make_service(tmp_path, config=_config(camera_tier_raises_m="0.05,0.10"))
     with pytest.raises(HomographySessionError, match="标准高度"):
-        await bad[0].start(waypoint="target_area_obs", table_waypoint="source_area_obs", color="RED", grid_step_mm=40.0)
+        await bad[0].start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color="RED", grid_step_mm=40.0)
 
 
 @pytest.mark.asyncio
 async def test_anchor_min_drop_guard_and_success(tmp_path):
     service, robot = _make_service(tmp_path)
-    await service.start(waypoint="target_area_obs", table_waypoint="source_area_obs", color="RED", grid_step_mm=150.0)
+    await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color="RED", grid_step_mm=150.0)
     # 臂停在观察位高度 → 拒绝（防把相机高度当块顶）
     robot.pose = flange_pose()
     with pytest.raises(HomographySessionError, match="观察位附近"):
@@ -228,7 +229,7 @@ async def test_anchor_min_drop_guard_and_success(tmp_path):
 @pytest.mark.asyncio
 async def test_sweep_phase_guards(tmp_path):
     service, _robot = _make_service(tmp_path)
-    await service.start(waypoint="target_area_obs", table_waypoint="source_area_obs", color="RED", grid_step_mm=150.0)
+    await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color="RED", grid_step_mm=150.0)
     with pytest.raises(HomographySessionError, match="anchor"):
         await service.sweep()
     await service.anchor()
@@ -317,7 +318,7 @@ async def test_table_requires_block_on_table(tmp_path):
 @pytest.mark.asyncio
 async def test_phase_guards_for_finish_and_table(tmp_path):
     service, _robot = _make_service(tmp_path)
-    await service.start(waypoint="target_area_obs", table_waypoint="source_area_obs", color="RED", grid_step_mm=150.0)
+    await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color="RED", grid_step_mm=150.0)
     with pytest.raises(HomographySessionError, match="不允许 finish"):
         await service.finish()
     with pytest.raises(HomographySessionError, match="不允许 table"):
@@ -327,7 +328,7 @@ async def test_phase_guards_for_finish_and_table(tmp_path):
 @pytest.mark.asyncio
 async def test_cancel_discards_session(tmp_path):
     service, _robot = _make_service(tmp_path)
-    await service.start(waypoint="target_area_obs", table_waypoint="source_area_obs", color="RED", grid_step_mm=150.0)
+    await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color="RED", grid_step_mm=150.0)
     await service.anchor()
     await service.sweep()
     result = await service.cancel()
@@ -340,7 +341,7 @@ async def test_cancel_discards_session(tmp_path):
 async def test_sweep_tier_pose_uses_scaled_step(tmp_path):
     """抬高档步距按距离比例放大、z 抬到档位高度（#590 spec）。"""
     service, robot = _make_service(tmp_path)
-    await service.start(waypoint="target_area_obs", table_waypoint="source_area_obs", color="RED", grid_step_mm=150.0)
+    await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color="RED", grid_step_mm=150.0)
     await service.anchor()
     await service.sweep(4)  # 第 1 档中心点（档内序号 4）
     await service.sweep(13)  # 第 2 档中心点（9 + 4）
@@ -359,13 +360,13 @@ async def test_sweep_tier_pose_uses_scaled_step(tmp_path):
 @pytest.mark.asyncio
 async def test_concurrent_start_conflict(tmp_path):
     service, _robot = _make_service(tmp_path)
-    await service.start(waypoint="target_area_obs", table_waypoint="source_area_obs", color="RED", grid_step_mm=150.0)
+    await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color="RED", grid_step_mm=150.0)
     with pytest.raises(HomographySessionError, match="进行中"):
         await service.start(
-            waypoint="target_area_obs", table_waypoint="source_area_obs", color="RED", grid_step_mm=150.0
+            waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color="RED", grid_step_mm=150.0
         )
     forced = await service.start(
-        waypoint="target_area_obs", table_waypoint="source_area_obs", color="RED", grid_step_mm=150.0, force=True
+        waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color="RED", grid_step_mm=150.0, force=True
     )
     assert forced["ok"] is True
 
