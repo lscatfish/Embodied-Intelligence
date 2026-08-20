@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from embodied_agent.motion.configuration import (
     ACTION_CATALOG,
     MotionActionId,
+    MotionConfigurationError,
     MotionConfigurationRepository,
     OverrideConfirmation,
     OverrideConfirmationRequiredError,
@@ -84,3 +86,63 @@ def test_loaded_snapshot_is_immutable(tmp_path: Path) -> None:
 
     with pytest.raises(TypeError):
         snapshot.assignments[MotionActionId.TASK1_SCENE_OBSERVATION.value] = "FAST"
+
+
+class TestLoadRejectsInvalidDocument:
+    """#581 显式报错口径回归：load() 对非法文档一律抛 MotionConfigurationError 且不改写文件。
+
+    动作目录键迁移删除后，键集与目录不一致/非法档位/schema_version 不匹配不再静默自愈，
+    由 _read_document/_validate_assignments 显式报错（该抛就抛），此处锁定新错误语义。
+    """
+
+    @staticmethod
+    def _base_document(repository: MotionConfigurationRepository) -> dict:
+        return {
+            "schema_version": 1,
+            "revision": repository.load().revision,
+            "assignments": dict(repository.load().assignments),
+            "confirmations": [],
+        }
+
+    def test_load_rejects_document_with_missing_action_keys(self, tmp_path: Path) -> None:
+        repository = MotionConfigurationRepository.create(tmp_path / "assignments.json")
+        document = self._base_document(repository)
+        del document["assignments"][MotionActionId.TASK1_RETURN_HOME.value]
+        path = tmp_path / "assignments.json"
+        path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+
+        with pytest.raises(MotionConfigurationError, match="missing"):
+            repository.load()
+
+    def test_load_rejects_document_with_unknown_action_keys(self, tmp_path: Path) -> None:
+        repository = MotionConfigurationRepository.create(tmp_path / "assignments.json")
+        document = self._base_document(repository)
+        document["assignments"]["color_debug.target_observation"] = "FAST"
+        path = tmp_path / "assignments.json"
+        path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+
+        with pytest.raises(MotionConfigurationError, match="unknown"):
+            repository.load()
+
+    def test_load_rejects_invalid_gear_without_writing(self, tmp_path: Path) -> None:
+        repository = MotionConfigurationRepository.create(tmp_path / "assignments.json")
+        current = repository.load()
+        document = self._base_document(repository)
+        document["assignments"][MotionActionId.TASK1_SCENE_OBSERVATION.value] = "INVALID_GEAR"
+        path = tmp_path / "assignments.json"
+        path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+
+        with pytest.raises(MotionConfigurationError, match="未知速度挡位"):
+            repository.load()
+
+        persisted = json.loads(path.read_text(encoding="utf-8"))
+        assert persisted["revision"] == current.revision
+        assert persisted["assignments"][MotionActionId.TASK1_SCENE_OBSERVATION.value] == "INVALID_GEAR"
+
+    def test_load_rejects_unsupported_schema_version(self, tmp_path: Path) -> None:
+        repository = MotionConfigurationRepository.create(tmp_path / "assignments.json")
+        path = tmp_path / "assignments.json"
+        path.write_text('{"schema_version": 99}', encoding="utf-8")
+
+        with pytest.raises(MotionConfigurationError, match="schema_version"):
+            repository.load()

@@ -310,6 +310,10 @@ class MotionConfigurationRepository:
             revision = data["revision"]
             assignments = self._validate_assignments(data["assignments"])
             confirmations = tuple(OverrideConfirmation(**item) for item in data.get("confirmations", []))
+        except MotionConfigurationError:
+            # #581 显式报错口径：保留 _validate_assignments 的缺失/未知键与非法档位详情，
+            # 不被下面的 ValueError 兜底再包一层通用文案（该抛就抛）。
+            raise
         except (KeyError, TypeError, ValueError) as exc:
             raise MotionConfigurationError(f"运动配置格式无效: {self._path}") from exc
         if not isinstance(revision, int) or revision < 1:

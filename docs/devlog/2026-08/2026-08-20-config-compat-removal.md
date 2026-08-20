@@ -58,3 +58,39 @@
 ## 遗留问题或下一步计划
 
 - 无。交付物已由主会话收口（PR 开合、issue 链接/标签）执行
+
+## 评审修复（2026-08-20，Standards 轴 1 major + 2 minor + 1 nit）
+
+### major：load() 显式报错路径补回归（issue #581）
+
+删除 `_migrate_if_needed` 后，`load()` 的非法输入错误路径全仓零覆盖；且实测发现错误详情被
+`_snapshot_from_document` 的 `except ValueError` 兜底吞掉——`MotionConfigurationError` 是
+`ValueError` 子类，`_validate_assignments` 抛出的 missing/unknown/未知档位详情被重包成
+「运动配置格式无效」。修复：
+
+- `src/embodied_agent/motion/configuration.py::_snapshot_from_document` 增加
+  `except MotionConfigurationError: raise` 前置分支，保留具体错误详情（该抛就抛）
+- `tests/embodied_agent/agent/test_motion_configuration.py` 新增
+  `TestLoadRejectsInvalidDocument` 四个用例：missing 键 / unknown 键 / 非法档位（含"不改写文件"
+  断言）/ schema_version 不匹配，均断言抛 `MotionConfigurationError` 且匹配报错关键词
+
+### minor：test_runtime_config.py 死 sys.path.insert
+
+删除 `publish_synthetic_model` 导入后，`sys.path.insert(.../vision)` 与注释失去支撑，连同
+`import sys`、失效的 `# noqa: E402` 一并清理。
+
+### minor：新根生成内容补最小断言（issue #582）
+
+`test_new_root_generates_observation_stations_default` 增加：waypoints.json 等于
+`DEFAULT_WAYPOINTS`；motion_assignments 加载成功且 assignments 全为 ACTION_CATALOG 默认档位。
+
+### nit：stray 文件
+
+`docs/_tmp_aubo_script.txt`（78KB，非本批产物）保持未跟踪、不纳入提交，未删除。
+
+## 评审修复后测试结果
+
+- `uv run ruff check src/ tests/`：全部通过
+- `uv run ruff format --check`（改动文件）：通过
+- 定向 `test_motion_configuration.py + test_runtime_config.py + test_motion_configuration_routes.py`：26 passed
+- 全量 `uv run pytest tests/`：1737 passed, 19 skipped（较修复前 +4，为新增回归用例）

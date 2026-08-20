@@ -2,22 +2,20 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sys
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-# 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
-
-from embodied_agent.calibration.placement import (  # noqa: E402
+from embodied_agent.calibration.placement import (
     PlacementCorrectionStore,
     PlacementSample,
     RigidCorrection,
 )
-from embodied_agent.runtime_config import RuntimeConfigError, prepare_runtime_config  # noqa: E402
-from robot_protocol.pose import RobotPose  # noqa: E402
+from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationRepository
+from embodied_agent.robot.waypoint import DEFAULT_WAYPOINTS
+from embodied_agent.runtime_config import RuntimeConfigError, prepare_runtime_config
+from robot_protocol.pose import RobotPose
 
 
 def _pose() -> RobotPose:
@@ -117,6 +115,10 @@ class TestObservationStationsConfig:
     def test_new_root_generates_observation_stations_default(self, tmp_path: Path) -> None:
         paths = prepare_runtime_config(root=tmp_path / "runtime_config")
 
+        # 新根内容契约（#582 改写为写默认模板）：点位文件即默认模板、运动分配全为默认档位
+        assert json.loads(paths.waypoints.read_text(encoding="utf-8")) == DEFAULT_WAYPOINTS
+        snapshot = MotionConfigurationRepository(paths.motion_assignments).load()
+        assert snapshot.assignments == {action.id: action.default_profile for action in ACTION_CATALOG}
         data = json.loads(paths.observation_stations.read_text(encoding="utf-8"))
         assert data["schema_version"] == 1
         assert data["areas"]["source"] == {"main": "source_area_obs", "sub_stations": []}
