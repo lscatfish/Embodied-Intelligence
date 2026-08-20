@@ -181,14 +181,18 @@ T_pick = (block.x, block.y, block.z, capture_pose.Rx, capture_pose.Ry, Rz)
 ### 放置位姿
 
 ```
-T_raw   = (tray.x, tray.y, tray.z, capture_pose.Rx, capture_pose.Ry, capture_pose.Rz)
-T_final = T_raw * ΔT_mean
+T0      = 视觉目标（槽世界 XYZ）+ 拍照姿态（完整 rx/ry/rz）
+T1      = T0 ⊗ ΔR                          # 垂直度：块底平行度（法兰局部右乘）
+T2      = Rz(板安全 yaw + 学习 yaw) ⊗ T1   # 世界系左乘（单层共享 yaw）
+heading = T2 四元数工具 X 轴水平投影        # 实际放置朝向
+T3      = T2 + R2(heading)·(forward,left)  # 工具推压 XY
+T_final = T3 + 放置高度偏移                # 世界系 Z 标量（最后施加）
 ```
 
-- `tray.x/y` 由存档槽底平面（`PLANE_SLOT_FLOOR`）解算，`tray.z` 为槽底接触高度（`plane_archives.slot_floor_touch_z`）。
-- `ΔT_mean` 是法兰局部坐标系中的六自由度放置校正：三轴平移算术平均，旋转用 Markley 四元数等权平均。
-- 只有与当前模型版本指纹匹配且已启用的样本参与平均；指纹 = 全局相机模型 revision 指纹（重标或平面存档变化即产生新 revision_id 与新指纹，#590）＋ 垂直度标定内容指纹（issue #268，仅已标定时并入）。模型重标后放置校正样本与补偿经验经指纹比对自动失效（诚实清零，不折算迁移）。
-- 没有有效样本时使用单位校正并记录 warning；这不是 Homography 回退。任一必需 Homography 默认层缺失时仍直接阻断。
+- `T0` 的 XY 由存档槽底平面（`PLANE_SLOT_FLOOR`）解算，Z 为槽底接触高度（`plane_archives.slot_floor_touch_z`），姿态取拍照姿态（完整 rx/ry/rz）。
+- 合成顺序与每层所有权同 `docs/任务二全流程与误差修正体系.md` §6，生产实现收敛于 `robot/placement_composition.py::compose_place_pose`：垂直度 ΔR 为法兰局部刚体校正（右乘，`compose_raw_place_pose` 内联施加）；板安全 yaw 与学习 yaw 同绕世界 Z 左乘、合并一次施加；工具推压 XY 在 yaw 确定后按最终工具朝向生成（`to_world_xy`，保证 wrap90 等价分支与真实推压方向一致，issue #328）；放置高度偏移为世界系 Z 标量、与姿态解耦，最后直接加（ADR 0013）。
+- **历史注（ΔT_mean，ADR 0013 已退役）**：ΔT_mean 是最早的端到端法兰局部六自由度校正（三轴平移算术平均 + Markley 四元数等权平均），能吸一切误差也因此什么误差都吸、没有独占物理量，自 ADR 0013 起退出生产热路——存量样本经 `calibration/placement_migration.py` 启动时一次性幂等折算迁移（roll/pitch 并入 ΔR、局部 yaw 共轭换算并入共享学习 yaw、局部 XY 投影进工具推压向量、Z 单独提为「放置高度偏移」标量，唯一保留的独立通道），详见 `docs/任务二全流程与误差修正体系.md` §6.1。
+- 手动校正会话（`calibration/placement_session.py` 的 `PlacementCorrectionService` + GUI 校正页面）仍保留为调试/兜底工具，样本均值仅作为调试信息被补偿会话报告（`compensation_session.py`），不进生产放置链。
 
 ---
 
@@ -236,10 +240,12 @@ T_final = T_raw * ΔT_mean
 | `src/embodied_agent/vision/vm_adapter.py` | VmDetectAdapter（VM 相机系 mm → 基坐标米内联解算，issue #424） |
 | `src/embodied_agent/vision/models.py` | VisionObject（基坐标米；angle 为世界系逆时针正） |
 | `src/embodied_agent/vision/opencv/homography.py` | HomographyModel（像素→世界 + transform_angle；旧实现，OpenCV 热路径已由全局相机模型取代，仅测试引用） |
-| `src/embodied_agent/calibration/homography_catalog.py` | schema v2 标定层、用途作用域、完整标定位姿、指纹、默认选择与热更新 |
+| `src/embodied_agent/vision/opencv/camera_model.py` | GlobalCameraModel（世界→去畸变像素结构列 h1/h2/h3_ref/w + 畸变系数 + 逐检测单目估高，#590） |
+| `src/embodied_agent/calibration/camera_model_store.py` | 全局相机模型持久化（模型 + 槽底/台面平面存档 + revision 指纹，写入即通知，#590） |
 | `src/embodied_agent/vision/opencv/detector.py` | ColorDetector（minAreaRect + corners） |
 | `src/embodied_agent/calibration/placement.py` | 法兰局部六自由度刚体校正、样本与平均数学 |
-| `src/embodied_agent/calibration/placement_session.py` | 放置校正会话、Homography 指纹绑定与内存快照 |
+| `src/embodied_agent/calibration/placement_session.py` | 放置校正会话、模型版本指纹绑定与内存快照 |
+| `src/embodied_agent/robot/placement_composition.py` | 放置校正栈与合成链（ΔR → yaw → 工具推压 → 高度偏移，ADR 0013） |
 | `src/embodied_agent/robot/service.py` | 抓取/原始放置位姿合成及正式放置校正出口 |
 | `src/embodied_agent/robot/lua/robot_tcp_server.aubo` | 真机 Lua（quaternion2rpy / rpy2quaternion） |
 | `docs/design/10-tool-push-heading-compensation.md` | 工具推压、实际放置朝向与三类 yaw 的边界 |
