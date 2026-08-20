@@ -9,6 +9,8 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from color_testkit import EN_BLUE, EN_GREEN, EN_RED  # noqa: E402
+
 from embodied_agent.vision.opencv.color_profile import (  # noqa: E402
     ColorProfileStore,
     ColorSample,
@@ -132,10 +134,10 @@ class TestColorProfileStore:
     def test_roundtrip(self, tmp_path):
         store = ColorProfileStore(base_dir=tmp_path)
         sample = ColorSample(ranges=[{"H": (100, 110), "S": (120, 200), "V": (90, 160)}], area=50000)
-        store.add_sample("source_area", "BLUE", sample)
+        store.add_sample("source_area", EN_BLUE, sample)
         # 重新建实例验证落盘
         store2 = ColorProfileStore(base_dir=tmp_path)
-        samples = store2.list_samples("source_area", "BLUE")
+        samples = store2.list_samples("source_area", EN_BLUE)
         assert len(samples) == 1
         assert samples[0].ranges[0]["H"] == (100, 110)
         assert samples[0].area == pytest.approx(50000)
@@ -144,9 +146,9 @@ class TestColorProfileStore:
         store = ColorProfileStore(base_dir=tmp_path)
         s1 = ColorSample(ranges=[{"H": (0, 5), "S": (150, 255), "V": (80, 200)}], area=30000)
         s2 = ColorSample(ranges=[{"H": (170, 179), "S": (150, 255), "V": (80, 200)}], area=40000)
-        store.add_sample("tray_area", "RED", s1)
-        store.add_sample("tray_area", "RED", s2)
-        profile = store.profile_for("tray_area", "RED")
+        store.add_sample("tray_area", EN_RED, s1)
+        store.add_sample("tray_area", EN_RED, s2)
+        profile = store.profile_for("tray_area", EN_RED)
         assert profile is not None
         assert len(profile["matchers"]) == 2  # 每样本一个匹配器
         areas = sorted(m["area"][0] for m in profile["matchers"])
@@ -155,23 +157,23 @@ class TestColorProfileStore:
 
     def test_missing_file_returns_empty(self, tmp_path):
         store = ColorProfileStore(base_dir=tmp_path)
-        assert store.list_samples("nowhere", "RED") == []
-        assert store.profile_for("nowhere", "RED") is None
+        assert store.list_samples("nowhere", EN_RED) == []
+        assert store.profile_for("nowhere", EN_RED) is None
         assert not store.has_profile("nowhere")
 
     def test_corrupt_file_returns_empty(self, tmp_path):
         (tmp_path / "bad.json").write_text("{not json", encoding="utf-8")
         store = ColorProfileStore(base_dir=tmp_path)
-        assert store.list_samples("bad", "RED") == []
+        assert store.list_samples("bad", EN_RED) == []
 
     def test_delete_sample(self, tmp_path):
         store = ColorProfileStore(base_dir=tmp_path)
         s = ColorSample(ranges=[{"H": (40, 50), "S": (100, 200), "V": (100, 200)}], area=10000)
-        store.add_sample("wp", "GREEN", s)
-        store.add_sample("wp", "GREEN", s)
-        assert store.delete_sample("wp", "GREEN", 0) is True
-        assert len(store.list_samples("wp", "GREEN")) == 1
-        assert store.delete_sample("wp", "GREEN", 5) is False
+        store.add_sample("wp", EN_GREEN, s)
+        store.add_sample("wp", EN_GREEN, s)
+        assert store.delete_sample("wp", EN_GREEN, 0) is True
+        assert len(store.list_samples("wp", EN_GREEN)) == 1
+        assert store.delete_sample("wp", EN_GREEN, 5) is False
 
     def test_colors_are_uppercased(self, tmp_path):
         store = ColorProfileStore(base_dir=tmp_path)
