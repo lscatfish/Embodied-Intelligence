@@ -30,6 +30,7 @@
 - 新增测试文件放入对应功能目录，不要放在 tests/ 根目录。
 - `tests/embodied_agent/agent/step_testkit.py` 是 agent step 级共享测试工具：生产深模块窄构造工厂（`make_follower`/`make_searcher`/`make_executor`/`make_prior_builder`）+ 记录型 I/O 替身。命名用 `step_testkit` 而非 `conftest`，避免被根 `tests/conftest.py` 同名遮蔽；agent 测试装配深模块一律复用这些工厂，不再各自复刻。
 - `tests/embodied_agent/agent/testkit_data.py` 是 agent 测试数据单一事实来源（issue #575 首批）：点位名/位姿/fake 子点位只在此定义一次，step_testkit 装配与测试断言共用同一份符号。生产拥有的名字（区主观察位）从生产常量 import 派生不重写；`DEFAULT_WAYPOINTS` 等模板键无常量可导的在此单点定义。测试引用点位名/位姿一律经此模块符号，不再手打字面量。
+- `tests/simulator/sim_testkit_data.py` 是 simulator 测试数据单一事实来源（issue #607）：航点透传标签 `SOURCE_AREA_OBS`/`TARGET_AREA_OBS` 只在此定义一次，simulator 测试引用一律经此符号。名字为 building 侧生产航点常量的仿真镜像，受依赖方向约束（simulator 不依赖 embodied_agent）不做 import，改名需人工对齐；命名加 `sim_` 前缀避免与 agent 侧 `testkit_data` 同名遮蔽（step_testkit 同款先例）。
 - 目录名不得与 Python 标准库重名（如 logging → infra）。
 - 需要真实模型文件的集成测试会自动跳过，无需 GPU 即可跑单元测试。
 - 真实 LLM 用例（`lm_studio_online` fixture）跨 xdist worker 互斥串行（issue #365，filelock 文件锁，锁文件在 `.pytest_cache/`）：本地 2B 模型被并发打会 400 terminated；OS 级锁随进程释放，worker 崩溃不留 stale 锁；离线 skip 路径不触锁，零成本。
