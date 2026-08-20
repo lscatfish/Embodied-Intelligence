@@ -79,12 +79,18 @@ async def test_time_scale_speeds_up_wall_duration():
     1x 的插值步进等待是确定性的（(steps-1)·step_wall≈0.77s），故 1x 耗时存在
     确定性下界；10x 把这段等待除以 10，实测墙钟明显缩短（步进计算开销与
     time_scale 无关，故不用精确比值，只断言量级）。
+
+    用较小的 step_hz=5.0（默认 20.0 时 steps≈33）：每步的插值/碰撞计算开销
+    （slerp、move_flange、碰撞判定）与 time_scale 无关，会污染墙钟测量——CI 高负载
+    下计算开销淹没 10x 的等待压缩，令比值摊薄到断言临界。降低步数（steps≈9）后
+    计算开销显著下降，1x 等待 1.65s 重新主导，等待压缩可测量且可复现。
+    断言不放松：仍要求 10x 快于 1x 的一半（敏感度不变）。
     """
-    target = _down_pose(-0.6, 0.1, 0.3)  # 距 home ≈0.33m，FAST 仿真时长 ≈0.82s
+    target = _down_pose(-0.6, 0.1, 0.3)  # 距 home ≈0.33m，FAST 仿真时长 ≈1.65s
     durations: list[float] = []
     for scale in (1.0, 10.0):
         world = default_world(seed=42)
-        executor = MotionExecutor(world, time_scale=scale)
+        executor = MotionExecutor(world, time_scale=scale, step_hz=5.0)
         t0 = time.perf_counter()
         outcome = await executor.move_to(target, "FAST")
         durations.append(time.perf_counter() - t0)
