@@ -7,6 +7,13 @@ from pathlib import Path
 
 from robot_protocol.pose import RobotPose
 
+# 生产航点名常量（单一事实来源，issue #578）：全仓库消费方一律 import 引用，
+# 不得再出现独立字面量。
+SCENE_OBS = "scene_obs"
+TASK_CARD_OBS = "task_card_obs"
+SOURCE_AREA_OBS = "source_area_obs"
+TARGET_AREA_OBS = "target_area_obs"
+
 
 def _wp(
     x: float = 0.0,
@@ -35,10 +42,10 @@ def _wp(
 
 DEFAULT_WAYPOINTS: dict[str, dict] = {
     "home": _wp(y=-0.2, z=0.15, qw=1.0, note="原点"),
-    "scene_obs": _wp(note="任务一拍照区"),
-    "task_card_obs": _wp(note="任务二卡拍照区"),
-    "source_area_obs": _wp(note="物块源拍照区"),
-    "target_area_obs": _wp(note="托盘拍照区"),
+    SCENE_OBS: _wp(note="任务一拍照区"),
+    TASK_CARD_OBS: _wp(note="任务二卡拍照区"),
+    SOURCE_AREA_OBS: _wp(note="物块源拍照区"),
+    TARGET_AREA_OBS: _wp(note="托盘拍照区"),
     "safe_position": _wp(note="安全避让位（待示教）"),
     "spare_1": _wp(note="扩展位1"),
     "spare_2": _wp(note="扩展位2"),
