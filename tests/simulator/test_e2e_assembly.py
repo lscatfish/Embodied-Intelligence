@@ -1,10 +1,11 @@
 """端到端装配联调（issue #409）：仿真世界里用真实硬件侧服务对象跑通任务二装配闭环。
 
 本票是 tests/simulator 测试骨架的核心验收用例：**不改一行 src**，用真实的
-RobotService + VisionService(OpenCV 后端) + HomographyCatalog，对仿真机械臂 TCP
-服务端与仿真视觉 TCP 服务端（共享同一 SimWorld）跑通「6 方块按颜色入对槽」的完整
-装配闭环。测试侧只做编排（find_tray → find_block → pick_at → place_at → confirm_placed），
-不做任何检测/位姿合成算法——检测数学、homography 解算、抓放位姿合成全部走生产实现。
+RobotService + VisionService(OpenCV 后端) + 全局相机模型（CameraModelStore），
+对仿真机械臂 TCP 服务端与仿真视觉 TCP 服务端（共享同一 SimWorld）跑通
+「6 方块按颜色入对槽」的完整装配闭环。测试侧只做编排（find_tray → find_block →
+pick_at → place_at → confirm_placed），不做任何检测/位姿合成算法——检测数学、
+全局相机模型解算、抓放位姿合成全部走生产实现。
 
 测试基建要点：
 - 三件套中的两个 TCP 服务端起在 127.0.0.1 临时端口（port=0），共享同一 world；
@@ -13,20 +14,22 @@ RobotService + VisionService(OpenCV 后端) + HomographyCatalog，对仿真机�
 - time_scale=100 加速运动墙钟；AppConfig 的 grip/release settle 置 0（仿真无真空
   物理，settle 只是真机盲等时序），保证单测 <5s。
 
-标定层由仿真世界 ground truth 生成（复用 #406 的路子，非复刻生产数学）：
-- 方块/槽色块的世界坐标真值（SimWorld 已知）经 VirtualCamera 投影得到像素，
-  与基坐标 mm 真值配对喂真实 HomographyModel.calibrate（合法标定输入）。
-- 源区 source_area_obs 的 default 层：方块顶面平面（z=0.03）。
-- 目标区 target_area_obs 的 tray_floor（槽色块平面 z=0.0065）与 tray_block_top
-  （槽内物块顶面平面 z=0.03）双层，补上 #406 遗留的 detect_trays 双用途层全链路。
+全局相机模型由仿真世界 ground truth 生成（复用 #406 的路子，非复刻生产数学）：
+- 标定位（基座近处、与拍照位同取向同高度）上，方块顶面平面（z=0.03）3×3 网格点
+  在三档法兰高度（标准 +5cm/+10cm）下经 VirtualCamera 投影得像素，与基坐标 mm
+  真值配对喂 GlobalCameraModel.calibrate（含畸变自标定的生产求解原样调用）。
+- 平面存档（#590）：槽底接触高度（槽色块平面 + 弹簧静止长）与台面接触高度。
+- 运行时单目估高按 30mm 顶面先验逐检测出 Z（掩码含侧面色带 → 系统性偏早停，
+  抓取下压量吃回弹簧）；放置深度 = 槽底存档 + 本块高度，与 assembly_step 同式。
 
 保真度约束（#406 实测）：偏离光轴的方块侧面色带会破坏「实心正方形」约束，故拍照位
 一律让相机正对目标——源区逐块、目标区托盘（相机带默认安装偏移 dx=CAMERA_DX_DEFAULT，
-法兰 X 预偏 −dx，ADR 0018；法兰 z 取工作半径内 0.4m）。
+法兰 X 预偏 −dx，ADR 0018；法兰 z 取工作半径内 0.28m）。
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import cv2
@@ -34,22 +37,15 @@ import numpy as np
 import pytest
 import pytest_asyncio
 
-from embodied_agent.calibration.homography_catalog import (
-    PURPOSE_TRAY_BLOCK_TOP,
-    PURPOSE_TRAY_FLOOR,
-    HomographyCatalog,
-    LayerDraft,
-    LayerRef,
-    LayerScope,
-)
+from embodied_agent.calibration.camera_model_store import CameraModelStore, PlaneArchives
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.client import RobotClient
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+from embodied_agent.vision.opencv.camera_model import GlobalCameraModel, SweepTier
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
-from embodied_agent.vision.opencv.homography import HomographyModel
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_client import VmClient
 from robot_protocol.pose import RobotPose
@@ -90,18 +86,18 @@ _BLOCK_TOP_Z = TABLE_SURFACE_Z + BLOCK_EDGE
 # 托盘槽色块平面（基坐标系 z，米）：槽色块画在托盘板上方 0.0005 处
 _TRAY_FLOOR_Z = PLATE_THICKNESS + 0.0005
 
-# 抓取工作高度（anchor_z，米）：方块顶面 0.03 + 弹簧静止长 0.06 − 压缩量 0.02。
-# 仿真 grip 需弹簧压缩 ≥ 密封量 0.01（issue #405 grip 用例同款 0.07 高度），
-# 压缩 0.02 即密封——这是标定层的合法输入（杯尖压贴物块顶面时的法兰 Z）。
-_SOURCE_ANCHOR_Z = 0.07
-# 放置工作高度（anchor_z，米）：槽内物块顶面 0.036 + 弹簧静止长 0.06（release 不需密封）
-_PLACE_ANCHOR_Z = PLATE_THICKNESS + BLOCK_EDGE + SUCTION_REST_LENGTH
-# 托盘底板层 anchor_z：槽底 0.006 + 弹簧静止长 0.06（业务路径被槽内物块顶层覆写，仅作元数据）
-_TRAY_FLOOR_ANCHOR_Z = PLATE_THICKNESS + SUCTION_REST_LENGTH
+# 接触高度语义（#590）：平面高度记为「杯尖贴上该平面时的法兰 Z」=
+# 平面基坐标 z + 弹簧静止长（杯尖 = 法兰 − SUCTION_REST_LENGTH）
+_BLOCK_TOP_TOUCH_Z = _BLOCK_TOP_Z + SUCTION_REST_LENGTH
+_TRAY_FLOOR_TOUCH_Z = _TRAY_FLOOR_Z + SUCTION_REST_LENGTH
+_TABLE_TOUCH_Z = TABLE_SURFACE_Z + SUCTION_REST_LENGTH
+
+# 标定档位生成位（基座近处）：全局相机模型只取向与高度关系（XY 平移不变），
+# 且各档抬升须留在工作半径内（远侧托盘上方 +10cm 会超程）
+_CALIB_XY = (0.30, 0.0)
 
 _SOURCE_WAYPOINT = "source_area_obs"
 _TARGET_WAYPOINT = "target_area_obs"
-_DEFAULT_LAYER = "default"
 
 # 装配中间解算与 ground truth 的容差（米）：参考 #406 的 <5mm 量级
 _POS_TOLERANCE_M = 0.005
@@ -128,96 +124,49 @@ def _slot_base_xy(world, color: BlockColor) -> tuple[float, float]:
     return world.table_to_base(sx, sy)
 
 
-def _publish_ground_truth_layer(
-    world,
-    catalog: HomographyCatalog,
-    *,
-    waypoint: str,
-    purpose: str | None,
-    layer: str,
-    plane_z: float,
-    anchor_z: float,
-    calibration_pose: RobotPose,
-) -> None:
-    """用仿真世界 ground truth 生成一个标定层（真实 HomographyModel.calibrate 喂地面真值点对）。
+def _ground_truth_model(world) -> GlobalCameraModel:
+    """用仿真世界 ground truth 生成全局相机模型（喂生产 GlobalCameraModel.calibrate）。
 
-    法兰移到标定位，方块/槽色块所在平面（plane_z）上 3×3 网格点经 VirtualCamera
-    投影得像素，与基坐标 mm 真值配对求解 homography。这是合法标定输入，不是复刻
-    生产检测数学——生产 homography 求解本身（HomographyModel.calibrate）原样调用。
+    标定位（基座近处、法兰朝下）上，方块顶面平面（z=0.03）3×3 网格点在三档法兰
+    高度（标准 +5/+10cm）下经 VirtualCamera 投影得像素，与基坐标 mm 真值配对求解
+    ——合法标定输入，生产求解原样调用，不在测试侧复刻任何数学。
     """
-    world.move_flange(calibration_pose)
+    reference_pose = _down_pose(_CALIB_XY[0], _CALIB_XY[1], _CAPTURE_Z)
     camera = VirtualCamera()
-    view = camera.view_from_toolhead(world.toolhead)
-    # 网格以相机光心为中心（带默认安装偏移 dx=CAMERA_DX_DEFAULT，光心 ≠ 法兰 XY，ADR 0018）
-    cx, cy = view.center[0], view.center[1]
-    pairs = [
-        (camera.project(view, (cx + dx, cy + dy, plane_z)), ((cx + dx) * 1000.0, (cy + dy) * 1000.0))
-        for dx in (-0.1, 0.0, 0.1)
-        for dy in (-0.1, 0.0, 0.1)
-    ]
-    model = HomographyModel()
-    assert model.calibrate(pairs) < 1.0, "合成场景重投影误差应接近 0"
-    catalog.publish(
-        LayerDraft(
-            ref=LayerRef(LayerScope(waypoint, purpose), layer),
-            model=model,
-            anchor_z=anchor_z,
-            calibration_pose=calibration_pose,
+    tiers = []
+    for raise_m in (0.0, 0.05, 0.10):
+        tier_pose = replace(reference_pose, z=_CAPTURE_Z + raise_m)
+        world.move_flange(tier_pose)
+        view = camera.view_from_toolhead(world.toolhead)
+        # 网格以相机光心为中心（带默认安装偏移 dx=CAMERA_DX_DEFAULT，光心 ≠ 法兰 XY，ADR 0018）
+        cx, cy = view.center[0], view.center[1]
+        pairs = tuple(
+            (
+                camera.project(view, (cx + dx, cy + dy, _BLOCK_TOP_Z)),
+                ((cx + dx) * 1000.0, (cy + dy) * 1000.0),
+            )
+            for dx in (-0.1, 0.0, 0.1)
+            for dy in (-0.1, 0.0, 0.1)
         )
+        tiers.append(SweepTier(flange_z=tier_pose.z, point_pairs=pairs))
+    model = GlobalCameraModel.calibrate(
+        tiers,
+        reference_pose=reference_pose,
+        anchor_touch_z=_BLOCK_TOP_TOUCH_Z,
+        focal_px=camera.fx,
+        image_size=(camera.width, camera.height),
     )
-
-
-def _publish_calibration(world, calib_dir) -> None:
-    """生成源区 default 层 + 目标区 tray_floor/tray_block_top 双层标定。"""
-    catalog = HomographyCatalog(calib_dir)
-    # 相机带默认安装偏移（dx=CAMERA_DX_DEFAULT，dy=0）：法兰朝下 yaw=0 时光心 =
-    # 法兰 + (dx, 0, 0)，标定位/观察位的法兰 X 一律预偏 −dx 让相机正对目标（ADR 0018）
-    # 源区：方块顶面平面，标定位取"相机正对红块"（观察位参照）
-    src_x, src_y = _block_base_xy(world, BlockColor.RED)
-    src_calib = _down_pose(src_x - CAMERA_DX_DEFAULT, src_y, _CAPTURE_Z)
-    _publish_ground_truth_layer(
-        world,
-        catalog,
-        waypoint=_SOURCE_WAYPOINT,
-        purpose=None,
-        layer=_DEFAULT_LAYER,
-        plane_z=_BLOCK_TOP_Z,
-        anchor_z=_SOURCE_ANCHOR_Z,
-        calibration_pose=src_calib,
-    )
-    # 目标区：托盘底板层（XY）+ 槽内物块顶层（放置工作高度），标定位取"相机正对托盘"
-    tray_x, tray_y = _tray_base_xy(world)
-    tray_calib = _down_pose(tray_x - CAMERA_DX_DEFAULT, tray_y, _CAPTURE_Z)
-    _publish_ground_truth_layer(
-        world,
-        catalog,
-        waypoint=_TARGET_WAYPOINT,
-        purpose=PURPOSE_TRAY_FLOOR,
-        layer=_DEFAULT_LAYER,
-        plane_z=_TRAY_FLOOR_Z,
-        anchor_z=_TRAY_FLOOR_ANCHOR_Z,
-        calibration_pose=tray_calib,
-    )
-    _publish_ground_truth_layer(
-        world,
-        catalog,
-        waypoint=_TARGET_WAYPOINT,
-        purpose=PURPOSE_TRAY_BLOCK_TOP,
-        layer=_DEFAULT_LAYER,
-        plane_z=_BLOCK_TOP_Z,
-        anchor_z=_PLACE_ANCHOR_Z,
-        calibration_pose=tray_calib,
-    )
+    assert model.quality.reprojection_error_px < 0.05, "合成针孔场景应精确恢复"
+    return model
 
 
 @pytest_asyncio.fixture
 async def assembly_rig(tmp_path):
-    """起仿真机械臂 + 视觉 TCP 服务（共享同一世界），生成 ground truth 标定层，
+    """起仿真机械臂 + 视觉 TCP 服务（共享同一世界），发布 ground truth 全局相机模型，
     构造真实 RobotClient/VmClient/RobotService/VisionService。"""
     world = default_world(seed=_SEED)
     renderer = PinholeRenderer(seed=_SEED)
     image_dir = tmp_path / "images"
-    calib_dir = tmp_path / "calib"
     colors_dir = tmp_path / "colors"
 
     robot_server = create_robot_server(world, "127.0.0.1", 0, time_scale=_TIME_SCALE, step_hz=_STEP_HZ)
@@ -231,12 +180,15 @@ async def assembly_rig(tmp_path):
 
     # 仿真无真空/残压物理：settle 只是真机盲等时序，置 0 避免 6 步 ×2s 的纯 sleep；
     # 挡位取 FAST 进一步压缩运动墙钟（time_scale 已把墙钟 ÷100）。
-    # z_lower_m 显式置 0：仿真工作台在 z=0（真机 .env 的 0.1m 会挡住抓取高度 0.07），
+    # z_lower_m 显式置 0：仿真工作台在 z=0（真机 .env 的 0.1m 会挡住抓取高度 0.09），
     # 构造参数显式覆盖 .env（pydantic-settings 优先级：init 实参 > env_file）。
+    # grip_press_m 覆盖为 1cm：仿真渲染的方块侧面色带被 HSV 掩码捕获 → 估高系统
+    # 性偏高 4~7mm（生产默认 4mm 按 spec ±2mm 噪声假设保守取值，真机验收实测后调）。
     config = AppConfig(
         grip_settle_s=0.0,
         release_settle_s=0.0,
         z_lower_m=0.0,
+        grip_press_m=0.010,
         speed_gear_hover="FAST",
         speed_gear_descend="FAST",
         speed_gear_ascend="FAST",
@@ -245,16 +197,24 @@ async def assembly_rig(tmp_path):
     waypoints = WaypointManager(str(tmp_path / "waypoints.json"))
     robot = RobotService(robot_client, waypoints, config)
 
-    _publish_calibration(world, calib_dir)
+    model = _ground_truth_model(world)
+    store = CameraModelStore(tmp_path / "camera_model.json")
+    store.publish(
+        model,
+        plane_archives=PlaneArchives(
+            slot_floor_touch_z=_TRAY_FLOOR_TOUCH_Z,
+            table_touch_z=_TABLE_TOUCH_Z,
+        ),
+    )
     backend = OpenCVDetectBackend.load_all(
-        catalog=HomographyCatalog(calib_dir),
+        store,
         image_dir=str(image_dir),
         vm_client=vm,
         color_profiles=ColorProfileStore(base_dir=colors_dir),
     )
     vision = VisionService(vm, backend)
 
-    yield SimpleNamespace(world=world, robot=robot, vision=vision)
+    yield SimpleNamespace(world=world, robot=robot, vision=vision, config=config)
 
     await vision.close()
     await robot.close()
@@ -280,18 +240,20 @@ async def test_assembly_six_blocks_into_matching_slots(assembly_rig):
     """顺序执行 6 色「定位托盘 → 定位方块 → 抓取 → 放置 → 复测」，断言 6 方块全部
     落入颜色匹配的槽（BlockState.IN_SLOT 且 slot_at 颜色一致，即 color_matched=True）。
 
-    全程用真实 RobotService / VisionService / HomographyCatalog，测试侧仅编排调用链。
+    全程用真实 RobotService / VisionService / 全局相机模型，测试侧仅编排调用链；
+    抓取下压与放置深度与 assembly_step 同式（压过量吃弹簧、深度 = 槽底 + 本块高）。
     """
     world = assembly_rig.world
     robot = assembly_rig.robot
     vision = assembly_rig.vision
 
     tray_obs_x, tray_obs_y = _tray_base_xy(world)
+    table_touch = vision.table_plane_touch_z()
 
     for block_color in SLOT_COLORS:
         color_zh = to_zh(block_color.value)
 
-        # 1) 目标区：定位托盘槽（移到托盘正上方再拍）
+        # 1) 目标区：定位托盘槽（移到托盘正上方再拍，槽底存档平面解算）
         tray_pose = await _move_and_observe(robot, tray_obs_x, tray_obs_y)
         tray = await vision.find_tray(color_zh, tray_pose, waypoint=_TARGET_WAYPOINT)
         assert tray is not None, f"{color_zh} 托盘槽未检出"
@@ -309,9 +271,12 @@ async def test_assembly_six_blocks_into_matching_slots(assembly_rig):
         assert block.x == pytest.approx(block_x, abs=_POS_TOLERANCE_M)
         assert block.y == pytest.approx(block_y, abs=_POS_TOLERANCE_M)
 
-        # 3) 抓取 → 4) 放置（tray_key 路由自动补偿层 B，缺省行为与无补偿一致）
-        assert await robot.pick_at(block.to_pick_target())
-        assert await robot.place_at(tray.to_place_target(), tray_key=f"T_{block_color.value}")
+        # 3) 抓取（下压量吃回估高早停偏差，与 assembly_step 同式） → 4) 放置
+        #    （深度 = 槽底 + 本块高度；tray_key 路由自动补偿层 B，缺省行为与无补偿一致）
+        pick_target = replace(block.to_pick_target(), z=block.z - assembly_rig.config.grip_press_m)
+        assert await robot.pick_at(pick_target)
+        place_target = replace(tray.to_place_target(), z=tray.z + (block.z - table_touch))
+        assert await robot.place_at(place_target, tray_key=f"T_{block_color.value}")
 
         # 5) 复测：移到该槽正上方（避侧面色带），验证块落预期槽位（OpenCV 后端走落槽测量）
         confirm_pose = await _move_and_observe(robot, tray.x, tray.y)
