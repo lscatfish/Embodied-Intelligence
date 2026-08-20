@@ -54,6 +54,7 @@ _READ_LIVE = (
     "sweep_min_confirmed_ratio",
     "camera_focal_px",
     "camera_tier_raises_m",
+    "camera_tier_step_scale",
     "speech_inference_location",
     "speech_box_ip",
 )

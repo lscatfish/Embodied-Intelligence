@@ -142,13 +142,18 @@ class CameraCalibrationSession:
     def tier_flange_z(self, obs_z: float) -> float:
         return obs_z + self.raises_m[self.tier_index]
 
-    def tier_step_m(self, obs_z: float) -> float:
-        """当前档步长：基础步长 × 距离比例（抬高档放大，保持画面覆盖）。"""
+    def tier_step_m(self, obs_z: float, *, scale: float = 0.0) -> float:
+        """当前档步长：基础步长 × 放大倍率（保持画面覆盖）。
+
+        scale=0（默认配置）按几何距离比自动放大（抬高档距锚点更远、相似三角形）；
+        scale>0 为固定倍率覆盖（US23 物理常数进配置）。
+        """
         anchor_z = self.anchor["z"] if self.anchor else obs_z - 0.35
         tier_z = self.tier_flange_z(obs_z)
         base_distance = (obs_z + self.raises_m[0]) - anchor_z
         distance = tier_z - anchor_z
-        return (self.grid_step_mm / 1000.0) * (distance / base_distance if base_distance > 1e-6 else 1.0)
+        ratio = scale if scale > 1e-9 else (distance / base_distance if base_distance > 1e-6 else 1.0)
+        return (self.grid_step_mm / 1000.0) * ratio
 
     def view(self) -> dict:
         """会话全量状态（前端切页恢复用）。"""
@@ -397,7 +402,7 @@ class HomographySweepService:
         obs = self._waypoints.get(session.waypoint)
         session.tier_index = tier_index
         tier_z = obs.z + session.raises_m[tier_index]
-        step_m = session.tier_step_m(obs.z)
+        step_m = session.tier_step_m(obs.z, scale=float(getattr(self._config, "camera_tier_step_scale", 0.0)))
         dx, dy = session.shape.offsets(step_m)[local_index]
         await self._motion.move_sweep(replace(obs, x=obs.x + dx, y=obs.y + dy, z=tier_z))
         pose_i = await robot.get_pose()  # 实测位姿：恒等式按实际到达位置合成
@@ -492,7 +497,7 @@ class HomographySweepService:
         """求解模型 + 拍槽底帧：跨档结构化 DLT（含畸变自标定）→ 槽底联合估计 → 块高。
 
         完成后会话进入 table_wait——操作员把标定块挪到源区台面后调 table() 发布。
-        质量门：重投影/一致性超阈值、confirmed 占比低 → warnings（不阻断，可救场）。
+        质量门：重投影/跨档一致性超阈值 → 阻断不入库（US7 自检）；confirmed 占比低 → warning（可救场复核）。
         """
         session = self._require_session()
         if session.phase != "review":
@@ -522,12 +527,17 @@ class HomographySweepService:
             )
         except Exception as exc:
             raise HomographySessionError(f"标定求解失败（点对可能退化/重复）: {exc}") from exc
+        # 数据自检闸（US7「不带病入库」）：重投影/跨档一致性超阈值 → 阻断发布，
+        # 当场发现方块被碰/朝向漂移；confirmed 占比低仍走 warning（可救场复核）。
         if model.quality.reprojection_error_px > 1.0:
-            warnings.append(f"结构模型重投影误差 {model.quality.reprojection_error_px:.2f}px 偏大，建议复核扫点数据")
+            raise HomographySessionError(
+                f"结构模型重投影误差 {model.quality.reprojection_error_px:.2f}px 超阈值（1.0px），"
+                "扫点数据带病不入库——请复核误识别点/重扫"
+            )
         if model.quality.tier_consistency_px > 1.0:
-            warnings.append(
-                f"跨档一致性 {model.quality.tier_consistency_px:.2f}px 偏大（第三列不共线/前两列不重合），"
-                "疑似扫点期间方块被碰或朝向漂移，建议重扫"
+            raise HomographySessionError(
+                f"跨档一致性 {model.quality.tier_consistency_px:.2f}px 超阈值（1.0px）"
+                "（第三列不共线/前两列不重合），疑似扫点期间方块被碰或朝向漂移，不带病入库——请重扫"
             )
         session.model = model
 

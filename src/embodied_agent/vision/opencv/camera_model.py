@@ -248,6 +248,9 @@ class GlobalCameraModel:
         世界边长随假定平面高度单调递减（平面越高 → 同一像素方形对应的世界
         方形越小），对「平均边长 − size」二分求根；无需迭代初值，帧帧独立。
         """
+        # 二分边界（相对锚定接触高度）：下界 −0.60m 覆盖台面/槽底（锚定在块顶、
+        # 块高厘米级 + 台面落差），上界 +0.35m 覆盖拍照高度附近的悬空异常（叠块）；
+        # 越界即像素尺寸与 30mm 先验矛盾，显式报错（不静默夹取）。
         lo = self.anchor_touch_z - 0.60
         hi = self.anchor_touch_z + 0.35
         rectified = self.rectify_pixels(corners_px)

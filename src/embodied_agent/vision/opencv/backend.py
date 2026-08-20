@@ -221,12 +221,17 @@ class OpenCVDetectBackend:
             if plane == PLANE_SLOT_FLOOR:
                 plane_touch_z = archives.slot_floor_touch_z
             else:
-                plane_touch_z = await asyncio.to_thread(
-                    model.estimate_plane_touch_z,
-                    corners,
-                    capture_pose=capture_pose,
-                    size_mm=self._block_edge_mm,
-                )
+                # 单目估高逐检测兜底（US22）：个别误识别轮廓的估高越界只跳过该检测，
+                # 不中止整帧（与标定会话 _estimate_plane_from_frame 同口径）。
+                try:
+                    plane_touch_z = await asyncio.to_thread(
+                        model.estimate_plane_touch_z,
+                        corners,
+                        capture_pose=capture_pose,
+                        size_mm=self._block_edge_mm,
+                    )
+                except ValueError:
+                    continue
             x_mm, y_mm = model.transform(
                 det["center_u"], det["center_v"], capture_pose=capture_pose, plane_touch_z=plane_touch_z
             )
