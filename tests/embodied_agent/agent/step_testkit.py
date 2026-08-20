@@ -176,7 +176,7 @@ def make_searcher(
 ) -> VisualSearcher:
     """真实 VisualSearcher 窄构造装配（测试默认重拍延时归零，单测试 <5s 纪律）。
 
-    stations 缺省 = make_station_provider()（子点位与生产 `{area}_sub_{n}` 命名同构）。
+    stations 缺省 = make_station_provider()（子点位与生产自动命名公式同构）。
     """
     return VisualSearcher(
         robot=robot,

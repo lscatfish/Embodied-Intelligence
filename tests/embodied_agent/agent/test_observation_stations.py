@@ -1,7 +1,9 @@
 """子观察点自动命名公式锁（issue #618）。
 
-锁生产公式具体输出：改名实验时本文件的红为合法红（#578 模板锁同类豁免口径），
-其余测试一律经 sub_station_name/sub_station_note 符号引用、自动跟随。
+锁生产公式具体输出：改名实验时本文件的红为合法红——同类先例见
+test_assembly_position_prior.py:110-114（test_default_tray_station_is_main_obs
+对生产常量值做硬编码断言，生产改名时同为合法红）；其余测试一律经
+sub_station_name/sub_station_note 符号引用、自动跟随。
 """
 
 from __future__ import annotations

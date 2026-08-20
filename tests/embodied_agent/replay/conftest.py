@@ -145,9 +145,6 @@ _MAPPING_STATION_WAYPOINTS = [TARGET_AREA_OBS]  # issue #341：建档唯二消�
 _STEP_CAPTURES = 18  # 6 步 × [托盘照, 物块照, 复测照]（issue #188 换序后的新序列）
 _DROPPED_CAPTURES = 23  # 建图段剔除的冗余录制照数：24 张建图录制照只留主观察位首张（见 _reordered_capture_order）
 
-# home 航点名经 robot.waypoint 生产常量派生（issue #618 常量化后本地单点字面量退役）
-HOME_WAYPOINT = HOME
-
 
 def _dedup_skipped_waypoints() -> set[str]:
     """与 src 建图位姿去重（_STATION_DEDUP_M）同口径：数据集点位中与前序站位重复的被跳过。"""
@@ -293,7 +290,7 @@ async def build_replay_stack(tmp_path, dataset, pool_loader):
 
     # ── aubo 冒烟：初始位姿 = 测试集 home（录制当次的真实原点） ──
     waypoint_data = json.loads((dataset / "waypoints.json").read_text(encoding="utf-8"))
-    wp = waypoint_data[HOME_WAYPOINT]
+    wp = waypoint_data[HOME]
     home_pose = [wp["x"], wp["y"], wp["z"], wp["qw"], wp["qx"], wp["qy"], wp["qz"]]
     arm_state = ArmState(pose=list(home_pose))
     arm_server = await start_tcp_server(arm_state, "127.0.0.1", 0)
