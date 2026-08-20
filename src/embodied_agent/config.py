@@ -85,7 +85,7 @@ class AppConfig(BaseSettings):
     sweep_min_confirmed_ratio: float = 0.67  # finish 质量门：confirmed 点占比低于该值时警告复核（不阻断）
 
     # ─── 全局相机模型（issue #590）───
-    camera_focal_px: float = 1108.5  # 标称焦距（px；自标定只解畸变，换相机/镜头时改这里）
+    camera_focal_px: float = 2660.4  # 标称焦距（px；3072×2048@60°HFOV，与 simulator/render/camera.py 内参成对，改一处必须同改另一处——issue #640；真机 HFOV 实测后两处同步；自标定只解畸变，换相机/镜头时改这里）
     block_edge_mm: float = 30.0  # 方块顶面边长（mm，单目估高尺寸先验；卡尺量一次）
     camera_tier_raises_m: str = "0.0,0.05,0.10"  # 多高度标定各档抬升（米，逗号分隔，含标准高度 0）
     camera_tier_step_scale: float = 0.0  # 抬高档扫点步距放大倍率（0=按几何距离比自动放大；>0 固定倍率覆盖，US23）

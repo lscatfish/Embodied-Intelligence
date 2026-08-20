@@ -109,7 +109,7 @@ async def test_capture_writes_real_named_image(rig):
     assert path.startswith(str(image_dir))
     assert path.split("\\")[-1].split("/")[-1].startswith("00_") and path.endswith(".jpeg")
     image = cv2.imread(path)
-    assert image is not None and image.shape == (960, 1280, 3)
+    assert image is not None and image.shape == (2048, 3072, 3)
 
 
 @pytest.mark.asyncio
@@ -179,8 +179,8 @@ async def test_detection_service_finds_block_in_capture(rig):
     assert status == "default"
     assert len(detections) == 1
     det = detections[0]
-    assert det["center_u"] == pytest.approx(640.0, abs=5.0)
-    assert det["center_v"] == pytest.approx(480.0, abs=5.0)
+    assert det["center_u"] == pytest.approx(1536.0, abs=5.0)
+    assert det["center_v"] == pytest.approx(1024.0, abs=5.0)
 
 
 @pytest.mark.asyncio

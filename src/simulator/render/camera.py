@@ -1,7 +1,9 @@
 """腕部虚拟相机：针孔内参 + 法兰安装外参（issue #404；六参数安装几何见 ADR 0018）。
 
-- 内参：分辨率 1280×960、水平视场角约 60°，换算焦距 fx=fy≈1108.5px（正方形像素），
-  主点取图像中心；全部为命名常量可配。
+- 内参：分辨率 3072×2048（对齐真机 VM 出图，issue #640）、水平视场角 60°
+  （真机 HFOV 未实测、暂按 60° 假设，实测后两处同改），换算焦距
+  fx=fy≈2660.4px（正方形像素），主点取图像中心；全部为命名常量可配。
+  焦距与 agent 侧 AppConfig.camera_focal_px 默认值成对——改一处必须同步另一处。
 - 外参：相机刚性绑定法兰肩部（不吃弹簧压缩）。光心 = 法兰位置 +
   R_flange·(dx, dy, dz)——位置偏移不含安装姿态角（安装点是法兰上的刚体点）；
   相机姿态 = 法兰姿态 ∘ 安装姿态角 R(rx, ry, rz)（RPY Z-Y-X 序；rx/ry 为光轴
@@ -28,10 +30,11 @@ import numpy as np
 from robot_protocol.pose import quaternion_multiply, quaternion_to_rotation_matrix, rotate_vector, rpy_to_quaternion
 from simulator.world.entities import ToolHead
 
-# 分辨率（px）
-CAMERA_WIDTH = 1280
-CAMERA_HEIGHT = 960
-# 水平视场角（度）：fx = fy = (W/2) / tan(fov/2) ≈ 1108.5px
+# 分辨率（px）：对齐真机 VM 出图 3072×2048（issue #640，tests/embodied_agent/data
+# 真机照片 56/56 张实测该分辨率）
+CAMERA_WIDTH = 3072
+CAMERA_HEIGHT = 2048
+# 水平视场角（度）：fx = fy = (W/2) / tan(fov/2) ≈ 2660.4px；真机 HFOV 未实测暂按 60°
 CAMERA_HORIZONTAL_FOV_DEG = 60.0
 # 近裁剪面（米）：面片角点进入该距离内时逐角裁剪多边形（Sutherland–Hodgman，
 # issue #499），只裁去过近部分防投影发散；整面过近才整面丢弃
