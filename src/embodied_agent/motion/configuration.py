@@ -70,8 +70,6 @@ class MotionActionDefinition:
     default_profile: str
     recommended_max: str
     risk_level: str
-    legacy_source: str | None = None
-    legacy_fixed: str | None = None
 
 
 def _action(
@@ -81,55 +79,26 @@ def _action(
     default: str,
     recommended: str,
     risk: str,
-    legacy: str | None = None,
-    *,
-    legacy_fixed: str | None = None,
 ) -> MotionActionDefinition:
-    return MotionActionDefinition(action_id.value, flow, label, default, recommended, risk, legacy, legacy_fixed)
+    return MotionActionDefinition(action_id.value, flow, label, default, recommended, risk)
 
 
 ACTION_CATALOG: tuple[MotionActionDefinition, ...] = (
-    _action(
-        MotionActionId.TASK1_SCENE_OBSERVATION, "task1", "前往场景拍照位", "MEDIUM", "VERY_FAST", "transit", "travel"
-    ),
-    _action(MotionActionId.TASK1_RETURN_HOME, "task1", "完成后回原点", "MEDIUM", "VERY_FAST", "transit", "travel"),
-    _action(
-        MotionActionId.TASK2_TASK_CARD_OBSERVATION,
-        "task2",
-        "前往任务卡观察位",
-        "MEDIUM",
-        "VERY_FAST",
-        "transit",
-        "travel",
-    ),
-    _action(
-        MotionActionId.TASK2_SOURCE_PRIOR_SAMPLING, "task2", "物块区位置先验采样", "MEDIUM", "FAST", "precise", "travel"
-    ),
-    _action(
-        MotionActionId.TASK2_TARGET_PRIOR_SAMPLING, "task2", "托盘区位置先验采样", "MEDIUM", "FAST", "precise", "travel"
-    ),
-    _action(
-        MotionActionId.TASK2_TARGET_OBSERVATION, "task2", "前往托盘观察位", "MEDIUM", "VERY_FAST", "transit", "travel"
-    ),
-    _action(
-        MotionActionId.TASK2_SOURCE_OBSERVATION, "task2", "前往物块观察位", "MEDIUM", "VERY_FAST", "transit", "travel"
-    ),
-    _action(MotionActionId.TASK2_PICK_APPROACH, "task2", "抓取接近", "MEDIUM", "FAST", "precise", "hover"),
-    _action(MotionActionId.TASK2_PICK_DESCEND, "task2", "抓取下降", "SLOW", "MEDIUM", "contact", "descend"),
-    _action(MotionActionId.TASK2_PICK_ASCEND, "task2", "持物抬升", "MEDIUM", "FAST", "precise", "ascend"),
-    _action(MotionActionId.TASK2_PLACE_APPROACH, "task2", "持物前往放置悬停位", "MEDIUM", "FAST", "precise", "hover"),
-    _action(MotionActionId.TASK2_PLACE_DESCEND, "task2", "放置下降", "SLOW", "MEDIUM", "contact", "descend"),
-    _action(MotionActionId.TASK2_PLACE_ASCEND, "task2", "释放后抬升", "SLOW", "MEDIUM", "contact", "ascend"),
-    _action(
-        MotionActionId.TASK2_TARGET_REOBSERVATION,
-        "task2",
-        "前往托盘观察位复测",
-        "MEDIUM",
-        "VERY_FAST",
-        "transit",
-        "travel",
-    ),
-    _action(MotionActionId.TASK2_RETURN_HOME, "task2", "完成后回原点", "MEDIUM", "VERY_FAST", "transit", "travel"),
+    _action(MotionActionId.TASK1_SCENE_OBSERVATION, "task1", "前往场景拍照位", "MEDIUM", "VERY_FAST", "transit"),
+    _action(MotionActionId.TASK1_RETURN_HOME, "task1", "完成后回原点", "MEDIUM", "VERY_FAST", "transit"),
+    _action(MotionActionId.TASK2_TASK_CARD_OBSERVATION, "task2", "前往任务卡观察位", "MEDIUM", "VERY_FAST", "transit"),
+    _action(MotionActionId.TASK2_SOURCE_PRIOR_SAMPLING, "task2", "物块区位置先验采样", "MEDIUM", "FAST", "precise"),
+    _action(MotionActionId.TASK2_TARGET_PRIOR_SAMPLING, "task2", "托盘区位置先验采样", "MEDIUM", "FAST", "precise"),
+    _action(MotionActionId.TASK2_TARGET_OBSERVATION, "task2", "前往托盘观察位", "MEDIUM", "VERY_FAST", "transit"),
+    _action(MotionActionId.TASK2_SOURCE_OBSERVATION, "task2", "前往物块观察位", "MEDIUM", "VERY_FAST", "transit"),
+    _action(MotionActionId.TASK2_PICK_APPROACH, "task2", "抓取接近", "MEDIUM", "FAST", "precise"),
+    _action(MotionActionId.TASK2_PICK_DESCEND, "task2", "抓取下降", "SLOW", "MEDIUM", "contact"),
+    _action(MotionActionId.TASK2_PICK_ASCEND, "task2", "持物抬升", "MEDIUM", "FAST", "precise"),
+    _action(MotionActionId.TASK2_PLACE_APPROACH, "task2", "持物前往放置悬停位", "MEDIUM", "FAST", "precise"),
+    _action(MotionActionId.TASK2_PLACE_DESCEND, "task2", "放置下降", "SLOW", "MEDIUM", "contact"),
+    _action(MotionActionId.TASK2_PLACE_ASCEND, "task2", "释放后抬升", "SLOW", "MEDIUM", "contact"),
+    _action(MotionActionId.TASK2_TARGET_REOBSERVATION, "task2", "前往托盘观察位复测", "MEDIUM", "VERY_FAST", "transit"),
+    _action(MotionActionId.TASK2_RETURN_HOME, "task2", "完成后回原点", "MEDIUM", "VERY_FAST", "transit"),
     _action(
         MotionActionId.HOMOGRAPHY_RETURN_TO_OBSERVATION,
         "homography",
@@ -137,76 +106,31 @@ ACTION_CATALOG: tuple[MotionActionDefinition, ...] = (
         "SLOW",
         "MEDIUM",
         "contact",
-        "calibration",
+    ),
+    _action(MotionActionId.HOMOGRAPHY_SWEEP_MOVE, "homography", "网格扫点移动", "SLOW", "MEDIUM", "contact"),
+    _action(MotionActionId.PLACEMENT_SOURCE_OBSERVATION, "placement", "前往物块观察位", "SLOW", "MEDIUM", "contact"),
+    _action(MotionActionId.PLACEMENT_PICK_APPROACH, "placement", "抓取接近", "SLOW", "MEDIUM", "contact"),
+    _action(MotionActionId.PLACEMENT_PICK_DESCEND, "placement", "抓取下降", "SLOW", "MEDIUM", "contact"),
+    _action(MotionActionId.PLACEMENT_PICK_ASCEND, "placement", "持物抬升", "SLOW", "MEDIUM", "contact"),
+    _action(
+        MotionActionId.PLACEMENT_TARGET_OBSERVATION, "placement", "持物前往托盘观察位", "SLOW", "MEDIUM", "contact"
+    ),
+    _action(MotionActionId.PLACEMENT_PLACE_APPROACH, "placement", "持物前往放置悬停位", "SLOW", "MEDIUM", "contact"),
+    _action(MotionActionId.PLACEMENT_NEAR_TRAY, "placement", "持物贴近托盘", "SLOW", "MEDIUM", "contact"),
+    _action(MotionActionId.PLACEMENT_TRANSLATION_JOG, "placement", "平移微调", "VERY_SLOW", "SLOW", "manual"),
+    _action(MotionActionId.PLACEMENT_ROTATION_JOG, "placement", "旋转微调", "VERY_SLOW", "SLOW", "manual"),
+    _action(MotionActionId.MANUAL_NAMED_WAYPOINT, "manual", "命名点位移动", "SLOW", "VERY_FAST", "transit"),
+    _action(MotionActionId.MANUAL_ABSOLUTE_JOINT, "manual", "任意关节绝对移动", "SLOW", "MEDIUM", "contact"),
+    _action(MotionActionId.MANUAL_ABSOLUTE_LINEAR, "manual", "任意直线绝对移动", "SLOW", "MEDIUM", "contact"),
+    _action(MotionActionId.MANUAL_RELATIVE_TRANSLATION, "manual", "相对平移", "SLOW", "SLOW", "manual"),
+    _action(MotionActionId.MANUAL_RELATIVE_ROTATION, "manual", "相对旋转", "SLOW", "SLOW", "manual"),
+    _action(
+        MotionActionId.RECOVERY_AGENT_HOME, "recovery", "Agent 停止、复位或异常后回原点", "SLOW", "MEDIUM", "contact"
     ),
     _action(
-        MotionActionId.HOMOGRAPHY_SWEEP_MOVE, "homography", "网格扫点移动", "SLOW", "MEDIUM", "contact", "calibration"
+        MotionActionId.RECOVERY_MISSING_WAYPOINT_HOME, "recovery", "点位缺失兜底回原点", "SLOW", "MEDIUM", "contact"
     ),
-    _action(
-        MotionActionId.PLACEMENT_SOURCE_OBSERVATION,
-        "placement",
-        "前往物块观察位",
-        "SLOW",
-        "MEDIUM",
-        "contact",
-        "calibration",
-    ),
-    _action(MotionActionId.PLACEMENT_PICK_APPROACH, "placement", "抓取接近", "SLOW", "MEDIUM", "contact", "hover"),
-    _action(MotionActionId.PLACEMENT_PICK_DESCEND, "placement", "抓取下降", "SLOW", "MEDIUM", "contact", "descend"),
-    _action(MotionActionId.PLACEMENT_PICK_ASCEND, "placement", "持物抬升", "SLOW", "MEDIUM", "contact", "ascend"),
-    _action(
-        MotionActionId.PLACEMENT_TARGET_OBSERVATION,
-        "placement",
-        "持物前往托盘观察位",
-        "SLOW",
-        "MEDIUM",
-        "contact",
-        "calibration",
-    ),
-    _action(
-        MotionActionId.PLACEMENT_PLACE_APPROACH, "placement", "持物前往放置悬停位", "SLOW", "MEDIUM", "contact", "hover"
-    ),
-    _action(MotionActionId.PLACEMENT_NEAR_TRAY, "placement", "持物贴近托盘", "SLOW", "MEDIUM", "contact", "descend"),
-    _action(
-        MotionActionId.PLACEMENT_TRANSLATION_JOG, "placement", "平移微调", "VERY_SLOW", "SLOW", "manual", "calibration"
-    ),
-    _action(
-        MotionActionId.PLACEMENT_ROTATION_JOG, "placement", "旋转微调", "VERY_SLOW", "SLOW", "manual", "calibration"
-    ),
-    _action(MotionActionId.MANUAL_NAMED_WAYPOINT, "manual", "命名点位移动", "SLOW", "VERY_FAST", "transit", "travel"),
-    _action(MotionActionId.MANUAL_ABSOLUTE_JOINT, "manual", "任意关节绝对移动", "SLOW", "MEDIUM", "contact", "travel"),
-    _action(MotionActionId.MANUAL_ABSOLUTE_LINEAR, "manual", "任意直线绝对移动", "SLOW", "MEDIUM", "contact", "travel"),
-    _action(
-        MotionActionId.MANUAL_RELATIVE_TRANSLATION,
-        "manual",
-        "相对平移",
-        "SLOW",
-        "SLOW",
-        "manual",
-        legacy_fixed="MEDIUM",
-    ),
-    _action(
-        MotionActionId.MANUAL_RELATIVE_ROTATION, "manual", "相对旋转", "SLOW", "SLOW", "manual", legacy_fixed="MEDIUM"
-    ),
-    _action(
-        MotionActionId.RECOVERY_AGENT_HOME,
-        "recovery",
-        "Agent 停止、复位或异常后回原点",
-        "SLOW",
-        "MEDIUM",
-        "contact",
-        "travel",
-    ),
-    _action(
-        MotionActionId.RECOVERY_MISSING_WAYPOINT_HOME,
-        "recovery",
-        "点位缺失兜底回原点",
-        "SLOW",
-        "MEDIUM",
-        "contact",
-        "travel",
-    ),
-    _action(MotionActionId.RECOVERY_MANUAL_HOME, "recovery", "手动回原点", "SLOW", "VERY_FAST", "transit", "travel"),
+    _action(MotionActionId.RECOVERY_MANUAL_HOME, "recovery", "手动回原点", "SLOW", "VERY_FAST", "transit"),
     _action(
         MotionActionId.RECOVERY_PLACEMENT_RELEASE_ASCEND,
         "recovery",
@@ -214,7 +138,6 @@ ACTION_CATALOG: tuple[MotionActionDefinition, ...] = (
         "VERY_SLOW",
         "MEDIUM",
         "contact",
-        "ascend",
     ),
     _action(
         MotionActionId.RECOVERY_PLACEMENT_UNCERTAIN_ASCEND,
@@ -223,23 +146,10 @@ ACTION_CATALOG: tuple[MotionActionDefinition, ...] = (
         "VERY_SLOW",
         "SLOW",
         "manual",
-        "ascend",
     ),
 )
 
 ACTION_BY_ID = {action.id: action for action in ACTION_CATALOG}
-
-
-@dataclass(frozen=True)
-class LegacyMotionProfiles:
-    hover: str
-    descend: str
-    ascend: str
-    travel: str
-    calibration: str
-
-    def normalized(self) -> LegacyMotionProfiles:
-        return LegacyMotionProfiles(**{key: normalize_speed_gear(value) for key, value in self.__dict__.items()})
 
 
 @dataclass(frozen=True, order=True)
@@ -302,13 +212,11 @@ class MotionConfigurationRepository:
     def create(
         cls,
         path: Path | str,
-        *,
-        legacy: LegacyMotionProfiles | None = None,
     ) -> MotionConfigurationRepository:
         repository = cls(path)
         if repository._path.exists():
             raise FileExistsError(f"运动配置已存在: {repository._path}")
-        assignments = repository._initial_assignments(legacy)
+        assignments = repository._initial_assignments()
         repository._write_document(
             {"schema_version": SCHEMA_VERSION, "revision": 1, "assignments": assignments, "confirmations": []}
         )
@@ -316,7 +224,7 @@ class MotionConfigurationRepository:
 
     def load(self) -> MotionConfigurationSnapshot:
         with self._lock:
-            return self._snapshot_from_document(self._migrate_if_needed(self._read_document()))
+            return self._snapshot_from_document(self._read_document())
 
     def save(
         self,
@@ -326,7 +234,7 @@ class MotionConfigurationRepository:
         confirmations: tuple[OverrideConfirmation, ...] = (),
     ) -> MotionConfigurationSnapshot:
         with self._lock:
-            current = self._snapshot_from_document(self._migrate_if_needed(self._read_document()))
+            current = self._snapshot_from_document(self._read_document())
             if current.revision != expected_revision:
                 raise RevisionConflictError(f"配置版本冲突: expected={expected_revision}, current={current.revision}")
             normalized = self._validate_assignments(assignments)
@@ -358,17 +266,8 @@ class MotionConfigurationRepository:
             return self._snapshot_from_document(document)
 
     @staticmethod
-    def _initial_assignments(legacy: LegacyMotionProfiles | None) -> dict[str, str]:
-        if legacy is None:
-            return {action.id: action.default_profile for action in ACTION_CATALOG}
-        normalized = legacy.normalized()
-        values = normalized.__dict__
-        return {
-            action.id: action.legacy_fixed or values[action.legacy_source]
-            if action.legacy_source
-            else action.legacy_fixed or action.default_profile
-            for action in ACTION_CATALOG
-        }
+    def _initial_assignments() -> dict[str, str]:
+        return {action.id: action.default_profile for action in ACTION_CATALOG}
 
     @staticmethod
     def _validate_assignments(assignments: Mapping[str, str]) -> dict[str, str]:
@@ -397,37 +296,6 @@ class MotionConfigurationRepository:
                 valid.add(OverrideConfirmation(action.id, selected, action.recommended_max))
         return valid
 
-    def _migrate_if_needed(self, document: dict) -> dict:
-        """动作目录变更后的一次性迁移：丢弃目录外旧键、补齐目录内缺失键并落盘。
-
-        现场文件在目录收缩后可能仍含旧动作键（如 color_debug.*）。迁移保留目录内
-        键的现场档案值、以默认值补齐缺失键、丢弃指向目录外动作的陈旧确认、推进
-        revision 并原子重写。落盘前先校验键集与档位值合法性：非法档案不迁移、不
-        落盘，直接交上层校验报错，现场文件保持不变。
-        """
-        assignments = document.get("assignments")
-        revision = document.get("revision")
-        if not isinstance(assignments, dict) or not isinstance(revision, int):
-            return document
-        if set(assignments) == set(ACTION_BY_ID):
-            return document
-        migrated = {action.id: assignments.get(action.id, action.default_profile) for action in ACTION_CATALOG}
-        self._validate_assignments(migrated)
-        confirmations = []
-        for confirmation in document.get("confirmations", []):
-            action_id = confirmation.get("action_id") if isinstance(confirmation, dict) else None
-            if action_id is not None and action_id not in ACTION_BY_ID:
-                continue
-            confirmations.append(confirmation)
-        migrated_document = {
-            **document,
-            "revision": revision + 1,
-            "assignments": migrated,
-            "confirmations": confirmations,
-        }
-        self._write_document(migrated_document)
-        return migrated_document
-
     def _read_document(self) -> dict:
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
@@ -442,6 +310,10 @@ class MotionConfigurationRepository:
             revision = data["revision"]
             assignments = self._validate_assignments(data["assignments"])
             confirmations = tuple(OverrideConfirmation(**item) for item in data.get("confirmations", []))
+        except MotionConfigurationError:
+            # #581 显式报错口径：保留 _validate_assignments 的缺失/未知键与非法档位详情，
+            # 不被下面的 ValueError 兜底再包一层通用文案（该抛就抛）。
+            raise
         except (KeyError, TypeError, ValueError) as exc:
             raise MotionConfigurationError(f"运动配置格式无效: {self._path}") from exc
         if not isinstance(revision, int) or revision < 1:
@@ -468,7 +340,6 @@ class MotionConfigurationRepository:
 __all__ = [
     "ACTION_BY_ID",
     "ACTION_CATALOG",
-    "LegacyMotionProfiles",
     "MotionActionId",
     "MotionConfigurationError",
     "MotionConfigurationRepository",

@@ -8,7 +8,6 @@ observation_stations.json——2 个固定主观察位（source/target 两区）
 
 本模块是区定义常量与子点位派生逻辑的单一事实来源：
 - ``AREA_MAIN_STATIONS``：两区主观察位（source 自属主物块位，target 复用建档主站位）
-- ``LEGACY_SAMPLE_WAYPOINTS``：已废弃的 4 个模板斜采样位（runtime_config 迁移剥离）
 """
 
 from __future__ import annotations
@@ -33,14 +32,6 @@ AREA_MAIN_STATIONS: dict[str, MappingStation] = {
     "source": MappingStation("source_area_obs", "source_area_obs", "block"),
     "target": DEFAULT_TRAY_MAPPING_STATION,
 }
-
-# 已废弃的模板斜采样位（一刀切迁移：runtime_config 从 waypoints.json 剥离，含已示教坐标）
-LEGACY_SAMPLE_WAYPOINTS: tuple[str, ...] = (
-    "source_area_left",
-    "source_area_right",
-    "target_area_left",
-    "target_area_right",
-)
 
 _AREA_LABELS = {"source": "物块区", "target": "托盘区"}
 _SUB_NOTES = {"source": "源区补充位{n}", "target": "托盘区补充位{n}"}
@@ -156,7 +147,6 @@ def _default_document() -> dict:
 __all__ = [
     "AREA_MAIN_STATIONS",
     "Area",
-    "LEGACY_SAMPLE_WAYPOINTS",
     "OBSERVATION_STATIONS_SCHEMA_VERSION",
     "ObservationStationStore",
     "StationProvider",

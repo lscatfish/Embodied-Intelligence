@@ -364,7 +364,7 @@ def serve() -> None:
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.routes import create_router
     from embodied_agent.gui.server import GuiServer
-    from embodied_agent.motion.configuration import LegacyMotionProfiles, MotionConfigurationRepository
+    from embodied_agent.motion.configuration import MotionConfigurationRepository
     from embodied_agent.motion.executor import MotionManager
     from embodied_agent.robot.client import RobotClient
     from embodied_agent.robot.service import RobotService
@@ -376,15 +376,7 @@ def serve() -> None:
     from embodied_agent.vision.vm_client import VmClient
 
     config = AppConfig()
-    runtime_paths = prepare_runtime_config(
-        legacy_motion=LegacyMotionProfiles(
-            hover=config.speed_gear_hover,
-            descend=config.speed_gear_descend,
-            ascend=config.speed_gear_ascend,
-            travel=config.speed_gear_travel,
-            calibration=config.speed_gear_calibration,
-        )
-    )
+    runtime_paths = prepare_runtime_config()
     config.waypoint_file = str(runtime_paths.waypoints)
     config.observation_stations_file = str(runtime_paths.observation_stations)
     gui = GuiServer(config)
