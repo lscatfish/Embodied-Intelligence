@@ -16,7 +16,7 @@ from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.routes import create_router
 from embodied_agent.gui.server import GuiServer
-from embodied_agent.robot.waypoint import SCENE_OBS, SOURCE_AREA_OBS, TARGET_AREA_OBS, TASK_CARD_OBS
+from embodied_agent.robot.waypoint import SCENE_OBS, SOURCE_AREA_OBS, SPARE_1, TARGET_AREA_OBS, TASK_CARD_OBS
 
 
 @pytest.fixture
@@ -79,9 +79,9 @@ class TestWaypointNoteUpdate:
 
     def test_update_note(self, client):
         c, gui = client
-        resp = c.post("/api/waypoints/note", json={"name": "spare_1", "note": "备用抓取位"})
+        resp = c.post("/api/waypoints/note", json={"name": SPARE_1, "note": "备用抓取位"})
         assert resp.status_code == 200
-        assert gui.waypoints.list_all()["spare_1"]["note"] == "备用抓取位"
+        assert gui.waypoints.list_all()[SPARE_1]["note"] == "备用抓取位"
 
     def test_update_note_missing_waypoint_404(self, client):
         c, _ = client
@@ -94,12 +94,12 @@ class TestWaypointPinUpdate:
 
     def test_pin_and_unpin(self, client):
         c, gui = client
-        resp = c.post("/api/waypoints/pin", json={"name": "spare_1", "pinned": True})
+        resp = c.post("/api/waypoints/pin", json={"name": SPARE_1, "pinned": True})
         assert resp.status_code == 200
-        assert gui.waypoints.list_all()["spare_1"]["pinned"] is True
-        resp = c.post("/api/waypoints/pin", json={"name": "spare_1", "pinned": False})
+        assert gui.waypoints.list_all()[SPARE_1]["pinned"] is True
+        resp = c.post("/api/waypoints/pin", json={"name": SPARE_1, "pinned": False})
         assert resp.status_code == 200
-        assert gui.waypoints.list_all()["spare_1"]["pinned"] is False
+        assert gui.waypoints.list_all()[SPARE_1]["pinned"] is False
 
 
 class TestCalibDetectParams:

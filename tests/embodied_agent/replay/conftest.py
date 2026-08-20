@@ -59,6 +59,7 @@ from embodied_agent.motion.executor import MotionManager  # noqa: E402
 from embodied_agent.robot.client import RobotClient  # noqa: E402
 from embodied_agent.robot.service import RobotService  # noqa: E402
 from embodied_agent.robot.waypoint import (  # noqa: E402
+    HOME,
     SOURCE_AREA_OBS,
     TARGET_AREA_OBS,
     TASK_CARD_OBS,
@@ -143,10 +144,6 @@ _RECORDED_CAPTURES = 43  # 过滤后录制照片：1 任务卡 + 24 建图 + 18 
 _MAPPING_STATION_WAYPOINTS = [TARGET_AREA_OBS]  # issue #341：建档唯二消费者帧（任务卡之外）
 _STEP_CAPTURES = 18  # 6 步 × [托盘照, 物块照, 复测照]（issue #188 换序后的新序列）
 _DROPPED_CAPTURES = 23  # 建图段剔除的冗余录制照数：24 张建图录制照只留主观察位首张（见 _reordered_capture_order）
-
-# DEFAULT_WAYPOINTS 模板键「home」无常量可导（生产只此字面量，见 robot.waypoint 模块），
-# 本地单点定义、全文件引用（同 testkit_data 对 home/spare_* 的处理口径）
-HOME_WAYPOINT = "home"
 
 
 def _dedup_skipped_waypoints() -> set[str]:
@@ -293,7 +290,7 @@ async def build_replay_stack(tmp_path, dataset, pool_loader):
 
     # ── aubo 冒烟：初始位姿 = 测试集 home（录制当次的真实原点） ──
     waypoint_data = json.loads((dataset / "waypoints.json").read_text(encoding="utf-8"))
-    wp = waypoint_data[HOME_WAYPOINT]
+    wp = waypoint_data[HOME]
     home_pose = [wp["x"], wp["y"], wp["z"], wp["qw"], wp["qx"], wp["qy"], wp["qz"]]
     arm_state = ArmState(pose=list(home_pose))
     arm_server = await start_tcp_server(arm_state, "127.0.0.1", 0)

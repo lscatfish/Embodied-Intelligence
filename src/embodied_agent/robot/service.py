@@ -20,12 +20,9 @@ from embodied_agent.robot.placement_composition import (
     compose_raw_place_pose,
 )
 from embodied_agent.robot.placement_math import PickTarget, nearest_square_alignment_rad
-from embodied_agent.robot.waypoint import WaypointManager, pose_is_taught
+from embodied_agent.robot.waypoint import HOME, WaypointManager, pose_is_taught
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from robot_protocol.speed import PickPlaceSpeeds, SpeedGear
-
-# 复位原点对应的命名点位（点位管理固定项，可现场示教覆盖坐标）
-HOME_WAYPOINT = "home"
 
 
 class RobotService:
@@ -156,7 +153,7 @@ class RobotService:
     @logged("robot")
     async def go_home(self, speed_gear: SpeedGear | str | None = None) -> bool:
         """回原点（home 命名点位）。挡位缺省走 travel。"""
-        return await self.goto_waypoint(HOME_WAYPOINT, speed_gear)
+        return await self.goto_waypoint(HOME, speed_gear)
 
     # ─── 抓取 / 放置序列 ───
 
