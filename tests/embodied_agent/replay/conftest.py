@@ -2,18 +2,18 @@
 
 - `_FakeCompensation` / `ReplaySpeech`：原 test_e2e_replay.py 与 test_e2e_replay_task1.py
   两处复刻（父地图 #354 决议已核查逐字节一致），收编为此处唯一定义，三文件统一引用；
-- `build_replay_stack`：task1 的独立复刻栈构建与 e2e 版统一为一份（pack2/pack4 通吃）。
-  标定统一经 HomographyCatalog.publish 发布为 schema v2 测试层（对齐生产运行时——旧版
-  task1 直读旧层目录实际装载 0 层：HomographyCatalog._read_layer 要求 schema_version 字段，
-  旧格式 JSON 一律返回 None；任务 1 全程不跑检测，流程与断言不受影响）；
+- `build_replay_stack`：task1 的独立复刻栈构建与 e2e 版统一为一份（共用 pack4 数据集，
+  task1 池只装任务卡照片——pack2 数据集已随 #573 方向删除，回放基准统一 pack4）。
+  全局相机模型统一经 testkit 合成模型发布到 CameraModelStore（#590 单文件、参考姿态
+  钉为目标区真机点位以过朝向闸）；任务 1 全程不跑检测，流程与断言不受影响）；
 - 栈维持 function 级（不共享），可重置性验证结论（证据见 issue #361 与 PR 正文）：
   每测改写的状态清单——vm_server.pool_index/custom_pool（重置 = commit_replay_pool 重载
   65MB 全量 read_bytes，恰是栈构建成本主体）、arm_state.pose/command_log（有
   set_pose/clear 可洗）、workspace（有 reset_game 可洗）、ReplaySpeech.spoken/files
   （可清）、EvidenceStore 目录（跨用例互见证据文件）、Announcer._queue/_worker
   （绑事件循环，无重置 API）。且三个 e2e 文件各只有 1 个用例、回放池内容互异
-  （pack4 重剪 20 张 / pack2 单张 / search 合成 24 张），module 级共享在同 worker 内
-  零收益、跨文件共享必须重载池——共享前提不成立，退回 function 级。
+  （pack4 重剪 20 张 / task1 仅任务卡 1 张 / search 合成 24 张），module 级共享在同
+  worker 内零收益、跨文件共享必须重载池——共享前提不成立，退回 function 级。
 """
 
 from __future__ import annotations
@@ -32,6 +32,8 @@ import pytest_asyncio
 
 # 让 tools/ 可 import（与 tests/embodied_agent/e2e、tests/embodied_agent/replay 既有惯例一致）
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+# 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 
 # vm_smoke_server 经 main.py 加载（dataclass 需要 sys.modules 可查找，同 test_smoke_replay 惯例）
 _spec = importlib.util.spec_from_file_location(
@@ -50,14 +52,7 @@ from embodied_agent.agent.evidence import EvidenceStore  # noqa: E402
 from embodied_agent.agent.tasks.observation_stations import ObservationStationStore  # noqa: E402
 from embodied_agent.agent.workspace import AssemblyWorkspace  # noqa: E402
 from embodied_agent.ai.client import AIClient  # noqa: E402
-from embodied_agent.calibration.homography_catalog import (  # noqa: E402
-    PURPOSE_TRAY_BLOCK_TOP,
-    PURPOSE_TRAY_FLOOR,
-    HomographyCatalog,
-    LayerDraft,
-    LayerRef,
-    LayerScope,
-)
+from embodied_agent.calibration.camera_model_store import CameraModelStore, PlaneArchives  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
@@ -66,9 +61,9 @@ from embodied_agent.robot.service import RobotService  # noqa: E402
 from embodied_agent.robot.waypoint import WaypointManager  # noqa: E402
 from embodied_agent.speech.announcer import Announcer  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
+from embodied_agent.vision.opencv.camera_model import CameraModelQuality, GlobalCameraModel  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
 from embodied_agent.vision.opencv.detection_service import DetectionService  # noqa: E402
-from embodied_agent.vision.opencv.homography import HomographyModel  # noqa: E402
 from embodied_agent.vision.service import VisionService  # noqa: E402
 from embodied_agent.vision.vm_client import VmClient  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
@@ -116,7 +111,6 @@ class ReplaySpeech:
 
 
 DATASET = Path(__file__).resolve().parents[1] / "data" / "pack4_task2"
-TASK1_DATASET = Path(__file__).resolve().parents[1] / "data" / "pack2_task1"
 
 # AI 连接参数读真实 .env（本机 LM Studio http://127.0.0.1:1234/v1，unsloth/qwen3.5-2b）；
 # 业务 config 用 AppConfig(_env_file=None) 显式构造，保证回放确定性（不受本机 .env 漂移影响）
@@ -127,7 +121,7 @@ EXPECTED_PLACED = {"橙": "绿", "绿": "黄", "红": "紫", "紫": "红", "黄"
 
 # 池消费数断言基准（与下方 fixture 的装载校验同源，集中此处避免两处漂移）：
 EXPECTED_CAPTURES = 20  # pack4：1 任务卡 + 1 建图（issue #341 单站位）+ 18 抓放复测（#273 复检升级后单帧）
-TASK1_EXPECTED_CAPTURES = 1  # pack2：任务 1 全程只在 scene_obs 拍一次任务卡（timeline.json 提取）
+TASK1_EXPECTED_CAPTURES = 1  # 任务 1 全程只在 scene_obs 拍一次任务卡（pack2 录制当次 timeline 提取）
 SEARCH_EXPECTED_CAPTURES = (
     24  # 出视野：1 任务卡 + 1 建图 + 步1[黑,黑,托盘重拍,物块,复测] + 步2[托盘,黑,黑,物块重拍,复测] + 步3~6×3
 )
@@ -252,11 +246,63 @@ def _search_dataset(tmp_path: Path) -> Path:
     return ds
 
 
+def _legacy_camera_model() -> tuple[GlobalCameraModel, PlaneArchives]:
+    """从 pack4 录制的旧三层标定拟合 #590 全局相机模型 + 平面存档（回放专用）。
+
+    旧层是「像素→世界 mm」单应（anchor_z = 工作高度基准）；#590 模型持「世界 mm→像素」
+    结构列。拟合后解码留在录制真值系，板跟随刚体重建 / IK 可达 / workspace 断言
+    与录制当次同系成立——合成模型比例虚构，替代不了这条路。
+
+    - 基准层 tray_block_top：参考位姿（目标区观察位）同位姿同平面 → h1/h2/h3_ref
+      取其逆矩阵三列原样，anchor_touch 沿用该层 anchor_z；
+    - w 由 tray_floor 层（同位姿异平面）差分解出：h3_floor/s − h3_ref = t·w，
+      s 为层间 DLT 归一化尺度差（前两列联合最小二乘）；
+    - 源区层不参与拟合（其 anchor 基准含未知压缩差），仅取 anchor 作台面存档数；
+    - 畸变取零：旧层单应已把当次镜头畸变吸收在标定平面上（与旧时代精度等价）。
+    """
+
+    def _layer(*parts: str) -> dict:
+        return json.loads(DATASET.joinpath("calibration", "homography", *parts, "01.json").read_text(encoding="utf-8"))
+
+    top = _layer("target_area_obs", "tray_block_top")
+    floor = _layer("target_area_obs", "tray_floor")
+    source = _layer("source_area_obs")
+    wp = json.loads((DATASET / "waypoints.json").read_text(encoding="utf-8"))["target_area_obs"]
+
+    g_top = np.linalg.inv(np.array(top["matrix"], dtype=np.float64))
+    g_floor = np.linalg.inv(np.array(floor["matrix"], dtype=np.float64))
+    h1, h2, h3_ref = g_top[:, 0], g_top[:, 1], g_top[:, 2]
+    scale = float((g_floor[:, 0] @ h1 + g_floor[:, 1] @ h2) / (h1 @ h1 + h2 @ h2))
+    t_floor = -(floor["anchor_z"] - top["anchor_z"])  # 同位姿：t = −(平面基准差)
+    w = (g_floor[:, 2] / scale - h3_ref) / t_floor
+
+    model = GlobalCameraModel(
+        focal_px=1108.5,
+        principal_u=640.0,
+        principal_v=480.0,
+        distortion=(0.0, 0.0, 0.0, 0.0),
+        h1=tuple(float(v) for v in h1),
+        h2=tuple(float(v) for v in h2),
+        h3_ref=tuple(float(v) for v in h3_ref),
+        w=tuple(float(v) for v in w),
+        reference_pose=RobotPose(x=wp["x"], y=wp["y"], z=wp["z"], qw=wp["qw"], qx=wp["qx"], qy=wp["qy"], qz=wp["qz"]),
+        anchor_touch_z=top["anchor_z"],
+        quality=CameraModelQuality(
+            reprojection_error_px=top["reprojection_error_px"],
+            tier_consistency_px=0.0,
+            point_count=top["point_count"],
+            tier_count=2,
+        ),
+    )
+    archives = PlaneArchives(slot_floor_touch_z=floor["anchor_z"], table_touch_z=source["anchor_z"])
+    return model, archives
+
+
 @asynccontextmanager
 async def build_replay_stack(tmp_path, dataset, pool_loader):
     """全栈回放栈：VM 冒烟 + aubo 冒烟 + 真实业务服务对象（组装方式对齐 cli.serve 生产路径）。
 
-    dataset 为测试集目录（pack4_task2 / pack2_task1）；pool_loader(vm_server) 注入回放池——
+    dataset 为测试集目录（pack4_task2，三条 e2e 共用）；pool_loader(vm_server) 注入回放池——
     各测试按业务 CAPTURE 事件序自定义照片序列（出视野搜索场景见
     test_e2e_replay_search.py，issue #341）。
     """
@@ -291,34 +337,18 @@ async def build_replay_stack(tmp_path, dataset, pool_loader):
     robot_client = RobotClient("127.0.0.1", robot_port, timeout=5.0)
     workspace = AssemblyWorkspace(_FakeCompensation())
 
-    # 录制矩阵通过生产 HomographyCatalog 发布为 schema v2 测试层；生产运行时不兼容旧层。
-    legacy_homography = dataset / "calibration" / "homography"
-    homography_dir = tmp_path / "homography"
-    catalog = HomographyCatalog(homography_dir)
-    for relative, purpose in (
-        (Path("source_area_obs/01.json"), None),
-        (Path("target_area_obs/tray_floor/01.json"), PURPOSE_TRAY_FLOOR),
-        (Path("target_area_obs/tray_block_top/01.json"), PURPOSE_TRAY_BLOCK_TOP),
-    ):
-        data = json.loads((legacy_homography / relative).read_text(encoding="utf-8"))
-        pose_data = waypoint_data[data["waypoint"]]
-        catalog.publish(
-            LayerDraft(
-                LayerRef(LayerScope(data["waypoint"], purpose), data["layer"]),
-                HomographyModel.from_matrix(
-                    np.asarray(data["matrix"], dtype=np.float64),
-                    reprojection_error=data["reprojection_error_px"],
-                    point_count=data["point_count"],
-                ),
-                anchor_z=data["anchor_z"],
-                calibration_pose=RobotPose(**{key: pose_data[key] for key in ("x", "y", "z", "qw", "qx", "qy", "qz")}),
-            )
-        )
+    # 全局相机模型从 pack4 录制的旧三层标定拟合（#590 schema 迁移）：
+    # 旧层是「像素→世界 mm」单应 + anchor_z（工作高度基准），拟合后的解码留在
+    # 录制真值坐标系——板位姿跟随的槽布局重建、IK 可达、workspace 断言全部
+    # 与录制当次同系成立（合成几何做不到：比例虚构，刚体重建必炸）。
+    store = CameraModelStore(tmp_path / "camera_model.json")
+    model, archives = _legacy_camera_model()
+    store.publish(model, plane_archives=archives)
 
-    # OpenCV 检测后端：测试集新 schema Homography + 颜色档案，生产同款 load_all
+    # OpenCV 检测后端：测试集颜色档案 + 全局相机模型 store（生产同款 load_all）
     detection = DetectionService(color_profiles=ColorProfileStore(base_dir=dataset / "calibration" / "colors"))
     backend = OpenCVDetectBackend.load_all(
-        catalog,
+        store,
         image_dir=str(image_dir),
         vm_client=vm_client,
         detection=detection,
@@ -397,13 +427,25 @@ async def replay_stack(tmp_path):
 
 @pytest_asyncio.fixture
 async def task1_stack(tmp_path):
-    """全栈回放（pack2 任务 1）：池 = 1 张录制任务卡照片（任务 1 全程只拍一次）。"""
+    """全栈回放（任务 1 场景识别）：池 = pack4 任务卡照片 1 张（任务 1 全程只拍一次）。
+
+    pack2 数据集已删（#573 方向：回放基准统一 pack4）——任务 1 只消费任务卡照，
+    从 pack4 时间线取任务卡一张装池即可忠实回放。
+    """
 
     def _load_pool(vm_server):
-        pool_state = load_replay_pool(vm_server, TASK1_DATASET)
+        timeline = json.loads((DATASET / "timeline.json").read_text(encoding="utf-8"))
+        photos = sorted(
+            (p for p in timeline["photos"] if p.get("capture_event_idx") is not None),
+            key=lambda p: p["capture_event_idx"],
+        )
+        card = photos[0]
+        assert card["waypoint"] == "task_card_obs", f"录制序假设破坏（任务卡照）: {card}"
+        drop = {p["filename"] for p in photos[1:]}
+        pool_state = load_replay_pool(vm_server, DATASET, drop_filenames=drop, order=[card["filename"]])
         assert pool_state["total"] == TASK1_EXPECTED_CAPTURES
 
-    async with build_replay_stack(tmp_path, TASK1_DATASET, _load_pool) as stack:
+    async with build_replay_stack(tmp_path, DATASET, _load_pool) as stack:
         yield stack
 
 

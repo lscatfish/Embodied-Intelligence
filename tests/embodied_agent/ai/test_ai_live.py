@@ -14,15 +14,15 @@ from embodied_agent.ai.models import AssemblyResult
 from embodied_agent.config import AppConfig
 
 _CONFIG = AppConfig()
-# 任务一场景识别照片（pack2_task1 管线测试集，LFS 入库长期不变）
+# 任务卡照片（pack4_task2 管线测试集的任务卡照，LFS 入库长期不变；pack2 已删，#573 方向）
 _SAMPLE_IMAGE = (
     Path(__file__).resolve().parents[3]
     / "tests"
     / "embodied_agent"
     / "data"
-    / "pack2_task1"
+    / "pack4_task2"
     / "photos"
-    / "00_20260801111117859.jpg"
+    / "00_20260801113901127.jpg"
 )
 
 
@@ -68,10 +68,10 @@ class TestAIClientLive:
     @_IMAGE_SKIP
     @pytest.mark.asyncio
     async def test_parse_assembly_error_path(self, ai):
-        """非任务卡图片：模型应走"无法识别"的结构化错误路径，不抛异常。"""
+        """真实任务卡图片：模型应给出合法指令集，或走"无法识别"的结构化错误路径，不抛异常。"""
         result = await ai.parse_assembly(str(_SAMPLE_IMAGE))
         assert isinstance(result, AssemblyResult)
-        # 黑图不是任务卡：要么正确报"无法识别"，要么给出合法指令集
+        # 要么正确报"无法识别"，要么给出合法指令集
         if not result.success:
             assert result.error
         else:

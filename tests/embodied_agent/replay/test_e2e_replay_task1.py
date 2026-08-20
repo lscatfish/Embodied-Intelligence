@@ -1,17 +1,17 @@
-"""端到端回放测试（issue #191）：真实业务全链路回放第 2 包任务 1（场景识别）。
+"""端到端回放测试（issue #191）：真实业务全链路回放任务 1（场景识别）。
 
 整条管线的 tracer bullet（结构照 test_e2e_replay.py 的任务 2 回放）：
 - 真实业务代码：AgentOrchestrator 文本注入 "开始任务一" → judge_intent（真实 AI）
   → SceneRecognitionTask（scene_obs 拍任务卡 1 → 真实 LM Studio analyze_scene → 语音播报场景描述）；
 - 真实 TCP 客户端：VmClient / RobotClient ↔ 两个编程式拉起的冒烟服务；
-- VM 冒烟（backend="opencv"，仅 CAPTURE）：load_replay_pool 装载 tests/embodied_agent/data/pack2_task1/
-  的 1 张录制照片（任务 1 全程只拍一次任务卡，不跑视觉检测）；
+- VM 冒烟（backend="opencv"，仅 CAPTURE）：从 pack4 时间线取任务卡照片装池
+  （任务 1 全程只拍一次任务卡，不跑视觉检测；pack2 数据集已删，回放基准统一
+  pack4，#573 方向）；
 - aubo 冒烟：ArmState 初始位姿 = 测试集 waypoints.json 的 home，指令环形日志留证。
 
-录制当次的关键事实（timeline.json 提取，作为断言基准）：
+录制当次的关键事实（timeline 提取，作为断言基准）：
 - CAPTURE 总数 1（scene_obs 点位的任务卡 1 照片）；
-- AI analyze_scene 产出场景描述并播报（录制当次："一张纸上放着一个咖啡杯、一盒薄荷糖、
-  一本笔记本、一个鼠标、一个日历和一支笔。"），证据落盘 taskcard1_* / ai_raw_scene_* / report_task1_*。
+- AI analyze_scene 产出场景描述并播报，证据落盘 taskcard1_* / ai_raw_scene_* / report_task1_*。
 """
 
 from __future__ import annotations
@@ -21,22 +21,22 @@ import json
 import pytest
 
 from embodied_agent.agent.orchestrator import AgentOrchestrator
-from replay.conftest import TASK1_DATASET, TASK1_EXPECTED_CAPTURES
+from replay.conftest import DATASET, TASK1_EXPECTED_CAPTURES
 
 pytestmark = [
     pytest.mark.usefixtures("lm_studio_online"),  # LM Studio 探测在执行期（共享 fixture，ADR 0016）
-    pytest.mark.skipif(not TASK1_DATASET.is_dir(), reason="管线测试集缺失"),
+    pytest.mark.skipif(not DATASET.is_dir(), reason="管线测试集缺失"),
 ]
 
 
-class TestE2EReplayPack2Task1:
+class TestE2EReplayTask1:
     @pytest.mark.asyncio
     # e2e 特例（仓规单测试 <5s/硬上限 120s 的正当豁免）：真实 LM Studio 跑意图判断 +
     # 场景多模态解析（录制当次 analyze_scene ~4s、intent ~8s），叠加真实照片读写，
     # 整链路必然超过 5s；放宽到 120s 覆盖模型冷启动抖动。
     @pytest.mark.timeout(120)
     async def test_full_replay_scene_recognition(self, task1_stack):
-        """文本注入"开始任务一"，回放第 2 包任务 1：拍任务卡 → AI 场景识别 → 播报。"""
+        """文本注入"开始任务一"，回放任务 1：拍任务卡 → AI 场景识别 → 播报。"""
         ctx = task1_stack["ctx"]
         vm_server = task1_stack["vm_server"]
         arm_state = task1_stack["arm_state"]
