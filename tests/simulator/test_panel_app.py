@@ -54,7 +54,7 @@ def test_frame_jpeg_returns_rendered_image(rig) -> None:
     assert response.content[:2] == b"\xff\xd8"  # JPEG magic
     decoded = cv2.imdecode(np.frombuffer(response.content, dtype=np.uint8), cv2.IMREAD_COLOR)
     assert decoded is not None
-    assert decoded.shape[:2] == (960, 1280)
+    assert decoded.shape[:2] == (2048, 3072)
 
 
 # ---------- 裁判模式：移动 ----------
@@ -183,7 +183,7 @@ def test_frame_renders_uploaded_card_texture(rig) -> None:
     assert response.content[:2] == b"\xff\xd8"
     decoded = cv2.imdecode(np.frombuffer(response.content, dtype=np.uint8), cv2.IMREAD_COLOR)
     assert decoded is not None
-    assert decoded.shape[:2] == (960, 1280)
+    assert decoded.shape[:2] == (2048, 3072)
 
 
 def test_card_image_empty_body_rejected(rig) -> None:

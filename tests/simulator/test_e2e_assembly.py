@@ -315,8 +315,8 @@ async def test_task_card_capture_non_empty(tmp_path):
         world.task_cards[0].image = bytes(buffer)
 
         custom = cv2.imread(await client.capture_task_card())
-        assert base is not None and base.shape == (960, 1280, 3)
-        assert custom is not None and custom.shape == (960, 1280, 3)
+        assert base is not None and base.shape == (2048, 3072, 3)
+        assert custom is not None and custom.shape == (2048, 3072, 3)
         # 拍到的任务卡贴图非空：与占位卡基线画面有显著差异
         assert float(np.mean(np.abs(custom.astype(np.int16) - base.astype(np.int16)))) > 1.0
         await client.close()
