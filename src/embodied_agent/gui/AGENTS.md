@@ -110,9 +110,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
   - `GET /api/calibration/homography/status`：返回全局模型状态（`calibrated`、质量指标、平面存档、指纹）；zones 兼容视图保留给前端下拉。
   - `DELETE /api/calibration/homography/model`：整体删除模型（旧补偿经验/放置样本按指纹链自动失效）。
   - 会话端点：`GET /api/calibration/homography/session`、`POST .../start|anchor|sweep|exclude|finish|table|cancel`（见上文会话流程）。
-  - `POST /api/calibration/homography/layers/default` 请求体加 `purpose`；`DELETE /api/calibration/homography/layers/{waypoint}/{layer}` 加 `purpose` 查询参数。
-  - `POST /api/calibration/detect` 请求体加 `purpose`。
-  - 前端：`frontend/src/api.js` 新增 `homographyTargets()`，`homographyStart` 增加第 7 参 `purpose`，`calibDetect` / `homographySetDefault` / `homographyDeleteLayer` 加 `purpose`；`frontend/src/views/HomographyView.vue` 层列表按文件夹分组展示（每组小标题=用途标签），删"用途"列，无"未分组"区，`?waypoint=` 预选兼容裸观察位；`frontend/src/views/CalibrationView.vue` 校核状态聚合用途分组；`locales/zh.json` / `en.json` 删除 `homography.layerPurpose` 键。
+  - 前端：`frontend/src/api.js` 的 `homographyStart` 携带 waypoint/table_waypoint/color/grid_step_mm/shape/force，新增 `homographyTable`（台面帧）与 `homographyDeleteModel`（删模型）；`HomographyView.vue` 为三档扫点进度 + finish→table 引导流，层列表/用途下拉已随分层体系退役。
 - 日志三源格式与文件名前缀见 `log_reader.py` 头注；改格式需同步它。
 - `AppConfig.to_groups()`「运动参数」分组已暴露 `release_settle_s` / `grip_settle_s`（issue #193），设置页可改、`POST /api/config` 保存即热更新（`RobotService` 每次调用实时读 `config`）；前端标签含"勿置 0"提示，置 0 会重新引入 #162 带块上移风险，见 `docs/adr/0002-suction-settle-python-configurable.md`。
 - 路由实例每次 `routes.py::create_router()` 新建（由 `api/router.py` 组合，防测试间闭包残留），勿改回模块级共享实例；领域 adapter 只注册本域端点，不改变公开方法、路径、请求体或响应字段。
