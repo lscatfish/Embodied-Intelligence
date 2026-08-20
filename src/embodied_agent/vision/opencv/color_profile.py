@@ -201,7 +201,7 @@ class ColorProfileStore:
         return any(self._load_waypoint(waypoint).values())
 
     def profile_for(self, waypoint: str, color: str) -> dict | None:
-        """编译该观察位指定颜色的检测档案（{"ranges", "area"}）。无样本返回 None。"""
+        """编译该观察位指定颜色的检测档案（{"matchers": [...]} 形态，每样本一个匹配器）。无样本返回 None。"""
         return merge_samples(self._load_waypoint(waypoint).get(color.upper(), []))
 
     def add_sample(self, waypoint: str, color: str, sample: ColorSample) -> None:
