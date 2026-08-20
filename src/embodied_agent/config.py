@@ -64,7 +64,7 @@ class AppConfig(BaseSettings):
     hover_clearance: float = 0.05  # 抓放 hover 相对工作高度的抬升余量（米，>0 保证轨迹高于物块顶）
     # 吸取下压量（#590）：OpenCV 估高含方块侧面色带 → 系统性偏早停，下降终点压过
     # 检测 Z 这一量吃进弹簧（行程约 1cm，spec 只许弹簧吃 ±2mm 噪声——默认值按
-    # spec 假设保守取 4mm，真机验收用 vision_error 实测后调整）。仅 OpenCV 链生效。
+    # spec 假设保守取 4mm，真机验收实测后调整）。仅 OpenCV 链生效。
     grip_press_m: float = 0.004
     # 吸盘时序（issue #162）：Lua 端 DO 切换后仅 0.5s 盲等且无真空传感器反馈，
     # 残压/真空建立不足时立即 ascend 会把物块带上移、中途掉落。这里在 Python 侧追加 settle。
@@ -88,6 +88,7 @@ class AppConfig(BaseSettings):
     camera_focal_px: float = 1108.5  # 标称焦距（px；自标定只解畸变，换相机/镜头时改这里）
     block_edge_mm: float = 30.0  # 方块顶面边长（mm，单目估高尺寸先验；卡尺量一次）
     camera_tier_raises_m: str = "0.0,0.05,0.10"  # 多高度标定各档抬升（米，逗号分隔，含标准高度 0）
+    camera_tier_step_scale: float = 0.0  # 抬高档扫点步距放大倍率（0=按几何距离比自动放大；>0 固定倍率覆盖，US23）
 
     # ─── 视觉参数 ───
     vision_backend: str = "vm"  # "vm" | "opencv"：检测后端切换
@@ -189,5 +190,6 @@ class AppConfig(BaseSettings):
                 "camera_focal_px": self.camera_focal_px,
                 "block_edge_mm": self.block_edge_mm,
                 "camera_tier_raises_m": self.camera_tier_raises_m,
+                "camera_tier_step_scale": self.camera_tier_step_scale,
             },
         }

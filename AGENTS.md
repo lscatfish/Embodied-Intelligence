@@ -33,7 +33,7 @@ uv run embodied-agent --help
 # 运行测试（只有修改代码才运行测试）
 uv run pytest tests/ -v
 
-# 工具命令（如 vision_error 视觉误差测量/重算）见各工具 README，地图见 tools/AGENTS.md
+# 工具命令见各工具 README，地图见 tools/AGENTS.md
 ```
 
 ## 架构概览

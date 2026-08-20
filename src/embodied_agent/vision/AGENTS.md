@@ -48,7 +48,7 @@
 
 - `calibration_data/` 仅是统一现场配置根首次创建时的旧标定迁移源；迁移已收口至 `runtime_config/calibration/`，旧目录已清理。新根存在后只使用 `runtime_config/calibration/`，不回退读取旧目录。
 - VM 无全局模型/图像证据概念：VmDetectAdapter 的 reload/remove 是无参空实现；VisionService 在 VM 模式保持基础检测与逐色多次检测旧路径，调用 OpenCV 专属的带证据接口时明确报错。
-- **畸变与精度（#590 自标定）**：多档扫点含畸变自标定（Nelder-Mead 只解 k1,k2,p1,p2，焦距取标称、主点取画面中心），解算先去畸变再进模型；#142 时代的「不纠畸变」结论已被取代，但「工作包络内畸变低于噪声底」的实测仍支持自标定的初值质量。仿真实测：OpenCV 检测掩码含方块侧面色带 → 逐检测估高系统性偏早停 4~7mm（放置链路被台面存档同源抵消，抓取链路由 `grip_press_m` 下压量吃回弹簧，真机验收用 vision_error 实测后调）。
+- **畸变与精度（#590 自标定）**：多档扫点含畸变自标定（Nelder-Mead 只解 k1,k2,p1,p2，焦距取标称、主点取画面中心），解算先去畸变再进模型；#142 时代的「不纠畸变」结论已被取代，但「工作包络内畸变低于噪声底」的实测仍支持自标定的初值质量。仿真实测：OpenCV 检测掩码含方块侧面色带 → 逐检测估高系统性偏早停 4~7mm（放置链路被台面存档同源抵消，抓取链路由 `grip_press_m` 下压量吃回弹簧，真机验收实测后调（原 vision_error 工具已随 #590 删除））。
 - 组合根通过 `DetectBackend` Protocol 注入后端；业务调用方面向 VisionService 高阶接口，不下转到具体后端类。concrete OpenCV adapter 的能力判断只留在 VisionService 实现内部。
 - 消歧与占用比较只在基坐标系进行（不同拍照位姿下相机坐标不可比）。
 - capture_pose 由 VisionService 在检测时记录，缺失时 to_pick_target/to_place_target 会抛错。

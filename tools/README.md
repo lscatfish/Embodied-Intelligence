@@ -25,6 +25,5 @@ tools/<工具名>/
 | `vm_smoke_server/` | VisionMaster TCP 冒烟模拟服务端（V2.0 协议，--region 定区域；支持从 `tests/embodied_agent/data/pack4_task2/` 测试集装载回放池，按时间线事件序喂图并携带点位归属） | lscatfish |
 | `vm_tcp_test/` | VisionMaster TCP 协议全面测试（六色/边界/连续/恢复） | lscatfish |
 | `benchmarks/` | 一次性基准脚本（如 tts_cpu_vs_gpu.py），非独立包、无 README | lscatfish |
-| `vision_error/` | 视觉误差测量工具（issue #255/#257）：自一致性测量（网格走位六色同帧采样）+ 离线重算算法 A/B 对比；落盘 data/vision_error/ | lscatfish |
 
 各工具的用法见其自身 README.md。
