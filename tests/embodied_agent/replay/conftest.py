@@ -108,7 +108,8 @@ class ReplaySpeech:
         return True
 
 
-# 数据集目录：#590 后旧 pack4 已删（#573），目录常量指向未来新数据包的占位名——
+# 数据集目录：e2e 回放用途的旧 pack4 已退役（#573；检测回归照片资产仍保留在
+# pack4_task2/），目录常量指向未来新数据包的占位名——
 # 新包采集入库后重命名此处即可，三条 e2e 的 skipif 会自动放行。
 DATASET = Path(__file__).resolve().parents[1] / "data" / "replay_task2"
 
@@ -253,8 +254,8 @@ def _dataset_camera_model_store() -> CameraModelStore:
 
     新数据包录制时标定会话自动产出 `calibration/camera_model.json`，随包入库；
     数据集缺失该文件（或整个数据集未采集）时，三条 e2e 的 skipif 已把执行挡在
-    门外，走到这里即数据集不完整——显式报错（#573：旧 pack4 已删，回放兼容
-    等新数据集采集，禁止用旧层格式拟合凑合）。
+    门外，走到这里即数据集不完整——显式报错（#573：回放用旧 pack4 已退役，
+    回放兼容等新数据集采集，禁止用旧层格式拟合凑合）。
     """
     store = CameraModelStore(DATASET / "calibration" / "camera_model.json")
     if store.load() is None:
@@ -390,7 +391,7 @@ async def task1_stack(tmp_path):
     """全栈回放（任务 1 场景识别）：池 = 任务卡照片 1 张（任务 1 全程只拍一次）。
 
     任务 1 只消费任务卡照，从数据集时间线取任务卡一张装池即可忠实回放
-    （旧 pack2/pack4 均已删，#573——等新数据集采集）。
+    （回放用旧 pack2/pack4 均已退役，#573——等新数据集采集）。
     """
 
     def _load_pool(vm_server):

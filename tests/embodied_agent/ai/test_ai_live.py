@@ -14,8 +14,8 @@ from embodied_agent.ai.models import AssemblyResult
 from embodied_agent.config import AppConfig
 
 _CONFIG = AppConfig()
-# 任务卡照片（未来数据集随包携带；旧 pack2/pack4 已删——#573，新包采集前图片用例经
-# _IMAGE_SKIP 自动跳过，纯文本意图用例不受影响）
+# 任务卡照片取自 pack4_task2 检测回归照片集（e2e 回放用途已退役、照片资产保留，#573）；
+# 图片缺失时图片用例经 _IMAGE_SKIP 自动跳过，不连坐纯文本意图用例
 _SAMPLE_IMAGE = (
     Path(__file__).resolve().parents[3]
     / "tests"

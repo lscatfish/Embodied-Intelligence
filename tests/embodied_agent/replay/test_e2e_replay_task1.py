@@ -1,5 +1,8 @@
 """端到端回放测试（issue #191）：真实业务全链路回放任务 1（场景识别）。
 
+⚠️ 休眠中：回放用旧数据集已随 #573 退役，本用例待新数据包采集后重写
+（见 conftest DATASET 注释）；下文基准为旧录制当次事实，仅作重写参照。
+
 整条管线的 tracer bullet（结构照 test_e2e_replay.py 的任务 2 回放）：
 - 真实业务代码：AgentOrchestrator 文本注入 "开始任务一" → judge_intent（真实 AI）
   → SceneRecognitionTask（scene_obs 拍任务卡 1 → 真实 LM Studio analyze_scene → 语音播报场景描述）；
