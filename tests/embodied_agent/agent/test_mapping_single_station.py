@@ -12,41 +12,45 @@ import sys
 from pathlib import Path
 
 import pytest
-from step_testkit import make_prior_builder
 
-from embodied_agent.agent.workspace import WorkspaceObject
-from embodied_agent.vision.colors import ZH_TO_EN
-from embodied_agent.vision.models import VisionObject
-from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch
-from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample
-from embodied_agent.vision.service import VisionService
-
-# 复用 test_agent_flow 的 Mock 群（tests/agent 目录入 sys.path，同 test_assembly_position_prior 惯例）
+# agent 目录入 sys.path（step_testkit / testkit_data / test_agent_flow 同目录共享，
+# 单文件跑通需要先挂载；同 test_assembly_position_prior 惯例）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from step_testkit import make_prior_builder  # noqa: E402
 from test_agent_flow import make_ctx  # noqa: E402
+
+from embodied_agent.agent.workspace import WorkspaceObject  # noqa: E402
+from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
+from embodied_agent.vision.colors import ZH_TO_EN  # noqa: E402
+from embodied_agent.vision.models import VisionObject  # noqa: E402
+from embodied_agent.vision.opencv.backend import (  # noqa: E402
+    PLANE_SLOT_FLOOR,
+    OpenCVDetectBackend,
+    OpenCVDetectionBatch,
+)
+from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample  # noqa: E402
+from embodied_agent.vision.service import VisionService  # noqa: E402
 
 
 class FakeMultiColorBackend(OpenCVDetectBackend):
     """OpenCV 测试 adapter：记录 detect_colors 调用并按色返回预设绝对坐标。"""
 
     def __init__(self, color_profiles: ColorProfileStore, base_dir: Path):
-        from embodied_agent.calibration.homography_catalog import HomographyCatalog
-
-        super().__init__(HomographyCatalog(base_dir), color_profiles=color_profiles)
-        self.multi_calls: list[tuple[str, tuple[str, ...], str | None]] = []  # (waypoint, colors, purpose)
+        super().__init__(CameraModelStore(base_dir / "camera_model.json"), color_profiles=color_profiles)
+        self.multi_calls: list[tuple[str, tuple[str, ...], str | None]] = []  # (waypoint, colors, plane)
 
     def place_anchor_z(self, waypoint):
         return 0.24
 
-    async def detect_colors(self, colors, waypoint, capture_pose, *, layer=None, purpose=None):
-        self.multi_calls.append((waypoint, tuple(colors), purpose))
+    async def detect_colors(self, colors, waypoint, capture_pose, *, plane=None):
+        self.multi_calls.append((waypoint, tuple(colors), plane))
         return {
             color: OpenCVDetectionBatch(
                 objects=[VisionObject(x=0.45, y=0.30, z=0.23, angle=3.0, capture_pose=capture_pose)],
                 detections=[],
                 image_path="fake.jpeg",
-                layer="default",
-                purpose=purpose,
+                plane=plane,
             )
             for color in colors
         }
@@ -60,7 +64,7 @@ def _make_opencv_ctx(tmp_path, *, profile_colors=None):
     sample = ColorSample(ranges=[{"H": (0, 10), "S": (80, 255), "V": (80, 255)}], area=1000)
     for color in profile_colors if profile_colors is not None else set(ZH_TO_EN.values()):
         color_profiles.add_sample("target_area_obs", color, sample)
-    backend = FakeMultiColorBackend(color_profiles, tmp_path / "homography")
+    backend = FakeMultiColorBackend(color_profiles, tmp_path)
     ctx.vision = VisionService(vm, backend)
     return ctx, robot, backend
 
@@ -69,8 +73,8 @@ class TestSingleStationMappingOpenCV:
     """OpenCV 后端：一帧建档只走一次一图多色检测。"""
 
     @pytest.mark.asyncio
-    async def test_one_multi_color_detect_with_tray_floor_purpose(self, tmp_path):
-        """建档一次 goto + 一次 detect_colors（六色同帧），用途 = 托盘底板层。"""
+    async def test_one_multi_color_detect_with_slot_floor_plane(self, tmp_path):
+        """建档一次 goto + 一次 detect_colors（六色同帧），解算平面 = 槽底存档。"""
         ctx, robot, backend = _make_opencv_ctx(tmp_path)
 
         await make_prior_builder(ctx.robot, ctx.vision, ctx.workspace, ctx.log, cancel=ctx.cancel).build(
@@ -78,7 +82,7 @@ class TestSingleStationMappingOpenCV:
         )
 
         assert robot.commands.count("MOVEJ") == 1
-        assert backend.multi_calls == [("target_area_obs", tuple(ZH_TO_EN), "tray_floor")]
+        assert backend.multi_calls == [("target_area_obs", tuple(ZH_TO_EN), PLANE_SLOT_FLOOR)]
         assert ctx.workspace.mapped_count() == 6
 
     @pytest.mark.asyncio

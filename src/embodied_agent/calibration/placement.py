@@ -329,27 +329,23 @@ class PlacementCorrectionStore:
         clear_session_marker(self.session_marker_path)
 
 
-def resolve_layer_fingerprints(
-    catalog,
-    source_waypoint: str = "source_area_obs",
-    target_waypoint: str = "target_area_obs",
+def resolve_calibration_fingerprints(
+    camera_model_store,
     *,
     verticality_fingerprint: str | None = None,
 ) -> dict[str, str]:
-    """三层默认标定指纹（源区默认层 + 托盘底板层 + 槽内物块顶层）统一解析入口。
+    """当前基础标定指纹统一解析入口（#590：全局相机模型单指纹）。
 
-    放置校正、自动补偿与 place-verify 共用同一口径；缺层抛 LookupError/ValueError
-    由调用方映射为各自的业务错误。
+    放置校正、自动补偿与 place-verify 共用同一口径；模型未标定抛 LookupError
+    由调用方映射为各自的业务错误。字段名 layer_fingerprints 为历史沿用——
+    内容现为 {camera_model, verticality?}，旧三层指纹样本自动失效（诚实清零）。
     verticality_fingerprint（issue #268）：垂直度标定内容指纹，仅在已标定时并入——
     重测垂直度 → 指纹变化 → 下游 ΔT_mean 样本与补偿经验自动失效（防双重计数）。
     """
-    from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, PURPOSE_TRAY_FLOOR
-
-    fingerprints = {
-        "source": catalog.inspect(source_waypoint).scope().resolve().fingerprint,
-        "tray_floor": catalog.inspect(target_waypoint).scope(PURPOSE_TRAY_FLOOR).resolve().fingerprint,
-        "tray_block_top": catalog.inspect(target_waypoint).scope(PURPOSE_TRAY_BLOCK_TOP).resolve().fingerprint,
-    }
+    stored = camera_model_store.load()
+    if stored is None:
+        raise LookupError("全局相机模型未标定，请先完成多高度标定")
+    fingerprints = {"camera_model": stored.fingerprint}
     if verticality_fingerprint is not None:
         fingerprints["verticality"] = verticality_fingerprint
     return fingerprints
@@ -364,5 +360,5 @@ __all__ = [
     "apply_correction",
     "mean_correction",
     "relative_correction",
-    "resolve_layer_fingerprints",
+    "resolve_calibration_fingerprints",
 ]

@@ -59,6 +59,10 @@ class RecordingVision:
     def base_position(self, obj):
         return (obj.x, obj.y)
 
+    def table_plane_touch_z(self):
+        # VM 后端无台面存档（#590）：返回 None，放置深度不做本块高度抬升，保持旧语义
+        return None
+
 
 def make_ctx(*, robot_pose=AWAY_POSE, block_found=True, tray_found=True, placed_ok=True):
     robot = RecordingRobot(pose=robot_pose)

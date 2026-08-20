@@ -10,31 +10,39 @@
 from __future__ import annotations
 
 import math
-from types import SimpleNamespace
+import sys
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
-from embodied_agent.calibration.compensation import (
+# 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
+
+from camera_model_testkit import synthetic_model  # noqa: E402
+
+from embodied_agent.calibration.camera_model_store import CameraModelStore, PlaneArchives  # noqa: E402
+from embodied_agent.calibration.compensation import (  # noqa: E402
     SharedYawEstimator,
     ToolPushCorrection,
     ToolPushEstimator,
     apply_world_compensation,
 )
-from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
-from embodied_agent.calibration.placement import (
+from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore  # noqa: E402
+from embodied_agent.calibration.placement import (  # noqa: E402
     PlacementCorrectionStore,
     PlacementSample,
     RigidCorrection,
     apply_correction,
-    resolve_layer_fingerprints,
+    resolve_calibration_fingerprints,
 )
-from embodied_agent.calibration.placement_migration import (
+from embodied_agent.calibration.placement_migration import (  # noqa: E402
     plan_placement_migration,
     run_placement_migration,
     split_swing_twist,
 )
-from embodied_agent.calibration.verticality import VerticalityStore
-from robot_protocol.pose import (
+from embodied_agent.calibration.verticality import VerticalityStore  # noqa: E402
+from robot_protocol.pose import (  # noqa: E402
     RobotPose,
     quaternion_angle_deg,
     quaternion_inverse,
@@ -50,30 +58,16 @@ _CAPTURE = RobotPose(
 )
 
 
-class FakeCatalog:
-    """三层默认层指纹 + 槽内物块顶层标定拍照姿态。"""
+def _make_camera_store(tmp_path) -> CameraModelStore:
+    """合成模型经 testkit 发布到 CameraModelStore；参考姿态钉为 _CAPTURE（迁移基准）。
 
-    def __init__(self):
-        self.fingerprints = {
-            ("source_area_obs", None): "fp_source",
-            ("target_area_obs", "tray_floor"): "fp_floor",
-            ("target_area_obs", "tray_block_top"): "fp_top",
-        }
-
-    def inspect(self, waypoint):
-        catalog = self
-
-        class _Inspect:
-            def scope(self, purpose=None):
-                fingerprint = catalog.fingerprints[(waypoint, purpose)]
-
-                class _Scope:
-                    def resolve(self):
-                        return SimpleNamespace(fingerprint=fingerprint, calibration_pose=_CAPTURE)
-
-                return _Scope()
-
-        return _Inspect()
+    迁移只消费 stored_model.model.reference_pose 的 rx/ry（ADDR 0013 折算基准），
+    合成几何与真机姿态无关，仅替换参考姿态元数据即可对齐断言。
+    """
+    store = CameraModelStore(tmp_path / "camera_model.json")
+    model = replace(synthetic_model(), reference_pose=_CAPTURE)
+    store.publish(model, plane_archives=PlaneArchives(slot_floor_touch_z=0.09, table_touch_z=0.09))
+    return store
 
 
 def _rpy_correction(roll_deg=0.0, pitch_deg=0.0, yaw_deg=0.0, translation=(0.0, 0.0, 0.0)) -> RigidCorrection:
@@ -224,11 +218,13 @@ class TestRunMigration:
         placement_store = PlacementCorrectionStore(calibration_root=tmp_path)
         verticality_store = VerticalityStore(calibration_root=tmp_path)
         compensation_store = PlacementCompensationStore(calibration_root=tmp_path)
-        catalog = FakeCatalog()
+        store = _make_camera_store(tmp_path)
 
         delta_r = _rpy_correction(roll_deg=1.2, pitch_deg=-0.6)
         verticality_store.save(delta_r, reference={"source": "test"})
-        old_fingerprints = resolve_layer_fingerprints(catalog, verticality_fingerprint=verticality_store.fingerprint())
+        old_fingerprints = resolve_calibration_fingerprints(
+            store, verticality_fingerprint=verticality_store.fingerprint()
+        )
         delta_t = _rpy_correction(roll_deg=0.8, yaw_deg=1.2, translation=(0.002, 0.001, -0.0005))
         _save_sample(placement_store, old_fingerprints, delta_t)
         compensation_store.save_state(
@@ -245,7 +241,7 @@ class TestRunMigration:
             placement_store=placement_store,
             verticality_store=verticality_store,
             compensation_store=compensation_store,
-            catalog=catalog,
+            camera_model_store=store,
         )
 
         assert audit is not None
@@ -256,7 +252,9 @@ class TestRunMigration:
             0.0, abs=1e-9
         )
         # 旧样本随指纹变化自动失效
-        new_fingerprints = resolve_layer_fingerprints(catalog, verticality_fingerprint=verticality_store.fingerprint())
+        new_fingerprints = resolve_calibration_fingerprints(
+            store, verticality_fingerprint=verticality_store.fingerprint()
+        )
         assert placement_store.current_correction(new_fingerprints) == RigidCorrection()
         # 经验以新指纹重绑，迁移增量叠加到既有估计
         state = compensation_store.load_state()
@@ -276,22 +274,24 @@ class TestRunMigration:
         placement_store = PlacementCorrectionStore(calibration_root=tmp_path)
         verticality_store = VerticalityStore(calibration_root=tmp_path)
         compensation_store = PlacementCompensationStore(calibration_root=tmp_path)
-        catalog = FakeCatalog()
+        store = _make_camera_store(tmp_path)
         verticality_store.save(_rpy_correction(roll_deg=1.0), reference={"source": "test"})
-        old_fingerprints = resolve_layer_fingerprints(catalog, verticality_fingerprint=verticality_store.fingerprint())
+        old_fingerprints = resolve_calibration_fingerprints(
+            store, verticality_fingerprint=verticality_store.fingerprint()
+        )
         _save_sample(placement_store, old_fingerprints, _rpy_correction(roll_deg=0.5, translation=(0.001, 0.0, 0.0)))
 
         first = run_placement_migration(
             placement_store=placement_store,
             verticality_store=verticality_store,
             compensation_store=compensation_store,
-            catalog=catalog,
+            camera_model_store=store,
         )
         second = run_placement_migration(
             placement_store=placement_store,
             verticality_store=verticality_store,
             compensation_store=compensation_store,
-            catalog=catalog,
+            camera_model_store=store,
         )
         assert first is not None
         assert second is None  # 旧样本已随指纹失效，ΔT_mean 恒等 → 不再迁移
@@ -301,7 +301,7 @@ class TestRunMigration:
             placement_store=PlacementCorrectionStore(calibration_root=tmp_path),
             verticality_store=VerticalityStore(calibration_root=tmp_path),
             compensation_store=PlacementCompensationStore(calibration_root=tmp_path),
-            catalog=FakeCatalog(),
+            camera_model_store=_make_camera_store(tmp_path),
         )
         assert audit is None
 
@@ -310,8 +310,10 @@ class TestRunMigration:
         placement_store = PlacementCorrectionStore(calibration_root=tmp_path)
         verticality_store = VerticalityStore(calibration_root=tmp_path)
         compensation_store = PlacementCompensationStore(calibration_root=tmp_path)
-        catalog = FakeCatalog()
-        old_fingerprints = resolve_layer_fingerprints(catalog, verticality_fingerprint=verticality_store.fingerprint())
+        store = _make_camera_store(tmp_path)
+        old_fingerprints = resolve_calibration_fingerprints(
+            store, verticality_fingerprint=verticality_store.fingerprint()
+        )
         delta_t = _rpy_correction(yaw_deg=1.0, translation=(0.002, 0.0, 0.0))
         _save_sample(placement_store, old_fingerprints, delta_t)
         compensation_store.save_state(
@@ -328,13 +330,15 @@ class TestRunMigration:
             placement_store=placement_store,
             verticality_store=verticality_store,
             compensation_store=compensation_store,
-            catalog=catalog,
+            camera_model_store=store,
         )
 
         assert audit is not None
         assert audit["experience_migrated_values"] is False
         state = compensation_store.load_state()
-        new_fingerprints = resolve_layer_fingerprints(catalog, verticality_fingerprint=verticality_store.fingerprint())
+        new_fingerprints = resolve_calibration_fingerprints(
+            store, verticality_fingerprint=verticality_store.fingerprint()
+        )
         assert state.is_bound_to(new_fingerprints)
         base = rpy_to_quaternion(_CAPTURE.rx, _CAPTURE.ry, 0.0)
         plan = plan_placement_migration(correction=delta_t, base_quaternion=base)

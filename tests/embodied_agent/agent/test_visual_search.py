@@ -87,6 +87,10 @@ class SearchVision:
     def base_position(self, obj):
         return (obj.x, obj.y)
 
+    def table_plane_touch_z(self):
+        # VM 后端无台面存档（#590）：返回 None，放置深度不做本块高度抬升，保持旧语义
+        return None
+
 
 def _tray(color: str, xy: tuple[float, float], angle: float = 5.0) -> TrayObject:
     return TrayObject(x=xy[0], y=xy[1], z=0.10, angle=angle, color=color, capture_pose=TARGET_POSE)

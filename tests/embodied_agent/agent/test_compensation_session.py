@@ -3,19 +3,26 @@
 from __future__ import annotations
 
 import math
+import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
-from embodied_agent.calibration.compensation import (
+# 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
+
+from camera_model_testkit import publish_synthetic_model  # noqa: E402
+
+from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation  # noqa: E402
+from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
+from embodied_agent.calibration.compensation import (  # noqa: E402
     SharedYawEstimator,
     ToolPushCorrection,
     apply_world_compensation,
 )
-from embodied_agent.calibration.compensation_session import (
+from embodied_agent.calibration.compensation_session import (  # noqa: E402
     CompensationSample,
     CompensationSession,
     CompensationSessionError,
@@ -25,16 +32,30 @@ from embodied_agent.calibration.compensation_session import (
     build_session_view,
     render_session_report,
 )
-from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
-from embodied_agent.config import AppConfig
-from embodied_agent.robot.placement_composition import (
+from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore  # noqa: E402
+from embodied_agent.config import AppConfig  # noqa: E402
+from embodied_agent.robot.placement_composition import (  # noqa: E402
     PlacementCorrectionStack,
     compose_place_pose,
 )
-from embodied_agent.robot.placement_math import wrap_yaw_deviation_deg
-from embodied_agent.vision.models import BlockObject, TrayObject
-from embodied_agent.vision.service import DISAMBIGUATE_THRESHOLD_M, PlacementMeasurement
-from robot_protocol.pose import RobotPose, quaternion_angle_deg, quaternion_multiply, rotate_vector, rpy_to_quaternion
+from embodied_agent.robot.placement_math import wrap_yaw_deviation_deg  # noqa: E402
+from embodied_agent.vision.models import BlockObject, TrayObject  # noqa: E402
+from embodied_agent.vision.service import DISAMBIGUATE_THRESHOLD_M, PlacementMeasurement  # noqa: E402
+from robot_protocol.pose import (  # noqa: E402
+    RobotPose,
+    quaternion_angle_deg,
+    quaternion_multiply,
+    rotate_vector,
+    rpy_to_quaternion,
+)
+
+
+def _camera_store(tmp_path) -> CameraModelStore:
+    """合成模型经 testkit 发布到 CameraModelStore（#590 全局模型单指纹）。"""
+    store = CameraModelStore(Path(tmp_path) / "camera_model.json")
+    publish_synthetic_model(store)
+    return store
+
 
 _CAPTURE_QUATERNION = rpy_to_quaternion(0.0, math.pi, math.radians(-90.0))
 CAPTURE = RobotPose(
@@ -149,30 +170,6 @@ class FakeMotionManager:
 
     async def start_task2(self):
         return self._motion
-
-
-class FakeCatalog:
-    def __init__(self):
-        self.fingerprints = {
-            ("source_area_obs", None): "fp_source",
-            ("target_area_obs", "tray_floor"): "fp_floor",
-            ("target_area_obs", "tray_block_top"): "fp_top",
-        }
-
-    def inspect(self, waypoint):
-        catalog = self
-
-        class _Inspect:
-            def scope(self, purpose=None):
-                fingerprint = catalog.fingerprints[(waypoint, purpose)]
-
-                class _Scope:
-                    def resolve(self):
-                        return SimpleNamespace(fingerprint=fingerprint)
-
-                return _Scope()
-
-        return _Inspect()
 
 
 class FakeVision:
@@ -411,7 +408,7 @@ def harness(tmp_path, config):
     service = _wire(
         PlacementCompensationService(
             robot=FakeRobot(),
-            catalog=FakeCatalog(),
+            camera_model_store=_camera_store(tmp_path),
             store=store,
             config=config,
             motion=FakeMotionManager(motion),
@@ -419,7 +416,7 @@ def harness(tmp_path, config):
             vision=FakeVision(image_path=image, motion=motion),
         )
     )
-    return SimpleNamespace(service=service, motion=motion, store=store, catalog=service._catalog)
+    return SimpleNamespace(service=service, motion=motion, store=store, camera_store=service._camera_model_store)
 
 
 def _start_kwargs(**overrides):
@@ -480,7 +477,7 @@ class TestLearnSession:
         service = _wire(
             PlacementCompensationService(
                 robot=robot,
-                catalog=FakeCatalog(),
+                camera_model_store=_camera_store(tmp_path),
                 store=PlacementCompensationStore(calibration_root=tmp_path / "calib"),
                 config=config,
                 motion=FakeMotionManager(motion),
@@ -523,7 +520,7 @@ class TestLearnSession:
         service = _wire(
             PlacementCompensationService(
                 robot=FakeRobot(),
-                catalog=FakeCatalog(),
+                camera_model_store=_camera_store(tmp_path),
                 store=store,
                 config=config,
                 motion=FakeMotionManager(motion),
@@ -572,7 +569,7 @@ class TestLearnSession:
         service = _wire(
             PlacementCompensationService(
                 robot=FakeRobot(),
-                catalog=FakeCatalog(),
+                camera_model_store=_camera_store(tmp_path),
                 store=store,
                 config=config,
                 motion=FakeMotionManager(motion),
@@ -610,7 +607,7 @@ class TestLearnSession:
         restarted = _wire(
             PlacementCompensationService(
                 robot=FakeRobot(),
-                catalog=harness.catalog,
+                camera_model_store=harness.camera_store,
                 store=harness.store,
                 config=config,
                 motion=FakeMotionManager(FakeMotion()),
@@ -646,7 +643,7 @@ class TestVerifySession:
         service = _wire(
             PlacementCompensationService(
                 robot=FakeRobot(),
-                catalog=FakeCatalog(),
+                camera_model_store=_camera_store(tmp_path),
                 store=store,
                 config=config,
                 motion=FakeMotionManager(motion),
@@ -670,7 +667,7 @@ class TestFailureHandling:
         service = _wire(
             PlacementCompensationService(
                 robot=FakeRobot(),
-                catalog=FakeCatalog(),
+                camera_model_store=_camera_store(tmp_path),
                 store=store,
                 config=config,
                 motion=FakeMotionManager(motion),
@@ -718,7 +715,7 @@ class TestFailureHandling:
         motion = FakeMotion()
         service = PlacementCompensationService(
             robot=FakeRobot(),
-            catalog=FakeCatalog(),
+            camera_model_store=_camera_store(tmp_path),
             store=PlacementCompensationStore(calibration_root=tmp_path / "calib"),
             config=config,
             motion=FakeMotionManager(motion),
@@ -760,7 +757,8 @@ class TestProviderFingerprints:
     @pytest.mark.asyncio
     async def test_fingerprint_change_disables_compensation(self, harness):
         await harness.service.start(**_start_kwargs(rounds=1))  # 1 轮直接完成
-        harness.catalog.fingerprints[("source_area_obs", None)] = "fp_source_v2"
+        # 模拟标定变更（#590 全局模型单指纹）：重发布合成模型 → 新 revision_id → 新指纹
+        publish_synthetic_model(harness.camera_store)
         harness.service.refresh_state()
         snapshot = harness.service.correction_snapshot("T_RED")
         assert snapshot.learned_yaw_deg == pytest.approx(0.0)
@@ -1088,7 +1086,7 @@ def _make_service(tmp_path, config, *, vision=None, motion=None, robot=None, log
     service = _wire(
         PlacementCompensationService(
             robot=robot or FakeRobot(),
-            catalog=FakeCatalog(),
+            camera_model_store=_camera_store(tmp_path),
             store=PlacementCompensationStore(calibration_root=tmp_path / "calib"),
             config=config,
             motion=FakeMotionManager(motion),
@@ -1447,7 +1445,7 @@ class TestLearnClosedLoopConvergence:
         service = _wire(
             PlacementCompensationService(
                 robot=FakeRobot(),
-                catalog=FakeCatalog(),
+                camera_model_store=_camera_store(tmp_path),
                 store=PlacementCompensationStore(calibration_root=tmp_path / "calib"),
                 config=config,
                 motion=FakeMotionManager(motion),

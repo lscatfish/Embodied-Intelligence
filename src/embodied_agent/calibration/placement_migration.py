@@ -30,7 +30,7 @@ from embodied_agent.calibration.compensation import (
 )
 from embodied_agent.calibration.placement import (
     RigidCorrection,
-    resolve_layer_fingerprints,
+    resolve_calibration_fingerprints,
 )
 from embodied_agent.robot.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.pose import normalize_quaternion, quaternion_inverse, quaternion_multiply, rotate_vector
@@ -95,30 +95,28 @@ def run_placement_migration(
     placement_store,
     verticality_store,
     compensation_store,
-    catalog,
-    source_waypoint: str = "source_area_obs",
-    target_waypoint: str = "target_area_obs",
+    camera_model_store,
 ) -> dict[str, Any] | None:
     """启动时一次性折算迁移；返回审计 dict，无需迁移（ΔT_mean 恒等）返回 None。
 
     步骤顺序保证崩溃安全：先落新 ΔR（旧样本/旧经验因指纹变化自动失效），再以新指纹
     绑定落盘迁移后的补偿经验，最后写高度偏移与审计文件。任一中断点都不会产生错误施加。
     """
-    from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP
-
     try:
-        old_fingerprints = resolve_layer_fingerprints(
-            catalog, source_waypoint, target_waypoint, verticality_fingerprint=verticality_store.fingerprint()
+        old_fingerprints = resolve_calibration_fingerprints(
+            camera_model_store, verticality_fingerprint=verticality_store.fingerprint()
         )
     except (LookupError, ValueError):
-        return None  # 三类基础标定未就绪 = 不可能有生效样本，无需迁移
+        return None  # 基础标定未就绪 = 不可能有生效样本，无需迁移
     correction = placement_store.current_correction(old_fingerprints)
     if correction.distance_m < _IDENTITY_TRANSLATION_M and correction.angle_deg < _IDENTITY_ANGLE_DEG:
         return None
 
-    # 参考姿态：槽内物块顶层默认层的标定拍照姿态（rz 归 0 规范形）右乘旧 ΔR
-    layer = catalog.inspect(target_waypoint).scope(PURPOSE_TRAY_BLOCK_TOP).resolve()
-    capture = layer.calibration_pose
+    # 参考姿态：全局相机模型的标定基准拍照姿态（rz 归 0 规范形）右乘旧 ΔR
+    stored_model = camera_model_store.load()
+    if stored_model is None:
+        return None
+    capture = stored_model.model.reference_pose
     from robot_protocol.pose import rpy_to_quaternion
 
     delta_r = verticality_store.load() or RigidCorrection()
@@ -134,8 +132,8 @@ def run_placement_migration(
     )
 
     # 2. 补偿经验以新指纹重绑：推压向量与共享 yaw 叠加迁移增量
-    new_fingerprints = resolve_layer_fingerprints(
-        catalog, source_waypoint, target_waypoint, verticality_fingerprint=verticality_store.fingerprint()
+    new_fingerprints = resolve_calibration_fingerprints(
+        camera_model_store, verticality_fingerprint=verticality_store.fingerprint()
     )
     state = compensation_store.load_state()
     migratable = state.is_bound_to(old_fingerprints) or not state.layer_fingerprints

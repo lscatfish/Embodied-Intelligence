@@ -13,13 +13,25 @@ placement.py 的数学与 store——_run_automatic 编排、jog 硬边界、con
 from __future__ import annotations
 
 import asyncio
+import sys
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from embodied_agent.calibration.placement import PlacementCorrectionStore, PlacementSample, RigidCorrection
-from embodied_agent.calibration.placement_session import (
+# 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
+
+from camera_model_testkit import publish_synthetic_model  # noqa: E402
+
+from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
+from embodied_agent.calibration.placement import (  # noqa: E402
+    PlacementCorrectionStore,
+    PlacementSample,
+    RigidCorrection,
+)
+from embodied_agent.calibration.placement_session import (  # noqa: E402
     ABNORMAL_TRANSLATION_M,
     MOTION_ROTATION_LIMIT_DEG,
     MOTION_TRANSLATION_LIMIT_M,
@@ -30,12 +42,20 @@ from embodied_agent.calibration.placement_session import (
     build_session_view,
     build_status_view,
 )
-from embodied_agent.config import AppConfig
-from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
-from embodied_agent.motion.executor import MotionManager
-from embodied_agent.robot.operation_gate import RobotOperationGate
-from embodied_agent.vision.models import BlockObject, TrayObject
-from robot_protocol.pose import RobotPose, rpy_to_quaternion
+from embodied_agent.config import AppConfig  # noqa: E402
+from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository  # noqa: E402
+from embodied_agent.motion.executor import MotionManager  # noqa: E402
+from embodied_agent.robot.operation_gate import RobotOperationGate  # noqa: E402
+from embodied_agent.vision.models import BlockObject, TrayObject  # noqa: E402
+from robot_protocol.pose import RobotPose, rpy_to_quaternion  # noqa: E402
+
+
+def _camera_store(tmp_path) -> CameraModelStore:
+    """合成模型经 testkit 发布到 CameraModelStore（#590 全局模型单指纹）。"""
+    store = CameraModelStore(Path(tmp_path) / "camera_model.json")
+    publish_synthetic_model(store)
+    return store
+
 
 SOURCE_POSE = RobotPose(x=0.30, y=0.10, z=0.25)
 TARGET_POSE = RobotPose(x=0.50, y=-0.05, z=0.25)
@@ -171,32 +191,6 @@ class FakeMotionManager:
         return self._motion
 
 
-class FakeCatalog:
-    """指纹可变 fake：改 fingerprints 即模拟会话期间默认层漂移（confirm 防护测试）。"""
-
-    def __init__(self):
-        self.fingerprints = {
-            ("source_area_obs", None): "fp_source",
-            ("target_area_obs", "tray_floor"): "fp_floor",
-            ("target_area_obs", "tray_block_top"): "fp_top",
-        }
-
-    def inspect(self, waypoint):
-        catalog = self
-
-        class _Inspect:
-            def scope(self, purpose=None):
-                fingerprint = catalog.fingerprints[(waypoint, purpose)]
-
-                class _Scope:
-                    def resolve(self):
-                        return SimpleNamespace(fingerprint=fingerprint)
-
-                return _Scope()
-
-        return _Inspect()
-
-
 class FakeVision:
     def __init__(self, *, block_found=True, tray_found=True, probe_ok=True, image_dir=None):
         self.block_found = block_found
@@ -220,8 +214,7 @@ class FakeVision:
             candidates=[SimpleNamespace(excluded=False, selected=obj is not None, obj=obj, pixel={"u": 1, "v": 2})],
             selection_reason="first_available" if obj is not None else "not_found",
             image_path=self._image(image_name),
-            layer="default",
-            purpose=None,
+            plane=None,
             color_profile="calibrated",
             calibration_pose=None,
             capture_pose=None,
@@ -246,12 +239,12 @@ class FakeVision:
 
 
 class Harness:
-    def __init__(self, service, robot, motion, vision, catalog, gate, store):
+    def __init__(self, service, robot, motion, vision, camera_store, gate, store):
         self.service = service
         self.robot = robot
         self.motion = motion
         self.vision = vision
-        self.catalog = catalog
+        self.camera_store = camera_store
         self.gate = gate
         self.store = store
 
@@ -278,20 +271,20 @@ def _build(
     robot = robot or FakeRobot(probe_ok=robot_probe_ok)
     motion = motion or FakeMotion(robot)
     vision = FakeVision(image_dir=img_dir, **vision_kwargs)
-    catalog = FakeCatalog()
+    camera_store = _camera_store(tmp_path)
     gate = RobotOperationGate()
     store = store or PlacementCorrectionStore(calibration_root=tmp_path / "calib")
     service = PlacementCorrectionService(
         robot=robot,
         vision=vision,
-        catalog=catalog,
+        camera_model_store=camera_store,
         store=store,
         config=cfg,
         motion=motion_manager or FakeMotionManager(motion),
         is_task_busy=lambda: False,
         operation_gate=gate,
     )
-    return Harness(service, robot, motion, vision, catalog, gate, store)
+    return Harness(service, robot, motion, vision, camera_store, gate, store)
 
 
 @pytest.fixture
@@ -467,8 +460,8 @@ class TestConfirm:
     @pytest.mark.asyncio
     async def test_fingerprint_drift_during_session_rejected(self, harness):
         await harness.reach_manual()
-        # 会话期间默认层被换（另一页切默认/重标）
-        harness.catalog.fingerprints[("target_area_obs", "tray_floor")] = "fp_floor_v2"
+        # 会话期间标定被换（另一页重标，#590 全局模型单指纹）：重发布模型 → 新指纹
+        publish_synthetic_model(harness.camera_store)
         with pytest.raises(PlacementCorrectionError) as exc:
             await harness.service.confirm()
         assert exc.value.reason == "homography_changed"
@@ -604,7 +597,7 @@ class TestCancelAndRecovery:
         restarted = PlacementCorrectionService(
             robot=robot,
             vision=FakeVision(image_dir=tmp_path / "images"),
-            catalog=FakeCatalog(),
+            camera_model_store=_camera_store(tmp_path),
             store=PlacementCorrectionStore(calibration_root=tmp_path / "calib"),
             config=cfg,
             motion=FakeMotionManager(motion),
@@ -677,7 +670,7 @@ class TestMutationGuards:
         sample_id = view["sample"]["id"]
         await harness.service.continue_session()
         # 基础标定变更后旧样本失效，不得重新启用
-        harness.catalog.fingerprints[("source_area_obs", None)] = "fp_source_v2"
+        publish_synthetic_model(harness.camera_store)
         with pytest.raises(PlacementCorrectionError) as exc:
             await harness.service.set_sample_activation(sample_id, active=True)
         assert exc.value.reason == "stale_sample"
