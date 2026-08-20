@@ -52,7 +52,7 @@ class ColorDetector:
         """检测指定颜色的目标。
 
         profile: 颜色标定档案（ColorProfileStore 编译产物），形态为
-            {"matchers": [{"ranges", "area": (下限,上限)}, ...]}：
+            {"matchers": [{"ranges": [...], "area": (下限,上限)}, ...]}：
             逐匹配器建掩码，检出必须命中该匹配器的范围与自己的面积窗口。
             缺 matchers 键或类型不符时抛 ValueError。None 时用默认阈值与默认面积规则。
         所有模式最终都必须通过实心正方形约束。
@@ -129,8 +129,11 @@ class ColorDetector:
             return [det for det in detections if self.is_square_block(det)]
 
         matchers = profile.get("matchers")
+        # 空 matchers 列表属合法（逐匹配器自然无结果）；仅缺失键或类型不符显式报错。
         if not isinstance(matchers, list):
-            raise ValueError(f'颜色档案必须为 {{"matchers": [{{"ranges", "area"}}, ...]}} 形态，收到: {profile!r}')
+            raise ValueError(
+                f'颜色档案必须为 {{"matchers": [{{"ranges": [...], "area": (下限,上限)}}, ...]}} 形态，收到: {profile!r}'
+            )
         strict = self._detect_matchers(hsv, image_shape, matchers)
         shape_valid = [det for det in strict if self.is_square_block(det)]
 

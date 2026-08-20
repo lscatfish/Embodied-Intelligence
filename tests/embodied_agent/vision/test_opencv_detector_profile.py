@@ -94,10 +94,14 @@ class TestProfileMode:
         assert len(det.detect(img2, "GREEN")) == 1
 
     def test_profile_without_matchers_raises(self):
-        """旧扁平形态或缺失 matchers 键必须显式报错，不做静默降级。"""
+        """旧扁平形态、缺失或非 list 的 matchers 键必须显式报错，不做静默降级。"""
         img = hsv_block_image((60, 200, 200))
         det = ColorDetector()
-        for bad in ({"ranges": [{"H": (55, 65), "S": (150, 255), "V": (150, 255)}], "area": (1000, 12000)}, {}):
+        for bad in (
+            {"ranges": [{"H": (55, 65), "S": (150, 255), "V": (150, 255)}], "area": (1000, 12000)},  # 旧扁平形态
+            {},  # 缺 matchers 键
+            {"matchers": {"ranges": [{"H": (55, 65)}], "area": (1000, 12000)}},  # matchers 非 list
+        ):
             with pytest.raises(ValueError, match="matchers"):
                 det.detect(img, "GREEN", profile=bad)
 
