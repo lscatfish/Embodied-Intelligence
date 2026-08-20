@@ -292,7 +292,7 @@ class TestObservationStations:
         assert resp.status_code == 404
 
     def test_add_sub_station_skips_user_waypoint_collision(self, client, gui):
-        """自动命名并入 waypoints 存量：已有用户自建 source_sub_1 时顺延为 source_sub_2，
+        """自动命名并入 waypoints 存量：已有用户自建首个源区子站名时顺延为下一个编号，
         不静默复用其既有 note/坐标（issue #550 评审发现 3）。"""
         gui.waypoints.create(sub_station_name("source", 1), "用户自建位")
         resp = client.post("/api/observation-stations/sub", json=sub_station("source"))
