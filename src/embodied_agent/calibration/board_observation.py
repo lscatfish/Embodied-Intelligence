@@ -1,7 +1,7 @@
 """全板观测编排单点（issue #388，母 issue #368 收编）。
 
 一次全板观测的 I/O 编排全仓库只有这一处实现：亮灯 → GETPOSE → detect_trays_multi
-→ 已放块清单非空则 detect_blocks_multi(purpose=PURPOSE_TRAY_BLOCK_TOP) → 按先验选槽
+→ 已放块清单非空则 detect_blocks_multi（逐检测估高，#590）→ 按先验选槽
 （槽观测优先带框角、已放块中心顶替缺测槽且 frame_angle=None）→ 灭灯（try/finally）。
 
 两个调用方（会话侧 compensation_session / 任务侧 board_follow）的业务差异全部以
@@ -30,7 +30,6 @@ from typing import Any
 
 from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.calibration.board_pose import SlotObservation
-from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP
 from embodied_agent.vision.models import TrayObject
 
 
@@ -73,7 +72,6 @@ async def observe_board(
                     [block_color for block_color, _tray_color in placed],
                     pose,
                     waypoint=waypoint,
-                    purpose=PURPOSE_TRAY_BLOCK_TOP,
                 )
                 if placed
                 else {}

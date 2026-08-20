@@ -23,7 +23,7 @@ class _PlacementBackend:
         self._target_visible_after_placement = target_visible_after_placement
         self._target_detections = 0
 
-    async def detect(self, color, waypoint, capture_pose, *, layer=None, purpose=None):
+    async def detect(self, color, waypoint, capture_pose, *, plane=None):
         if waypoint == "source_area_obs":
             return [VisionObject(x=0.1, y=0.2, z=0.0, angle=0.0)]
         self._target_detections += 1
@@ -31,10 +31,10 @@ class _PlacementBackend:
             return []
         return [VisionObject(x=0.3, y=0.4, z=0.0, angle=0.0)]
 
-    def reload(self, waypoint):
+    def reload(self):
         pass
 
-    def remove(self, waypoint):
+    def remove(self):
         pass
 
 

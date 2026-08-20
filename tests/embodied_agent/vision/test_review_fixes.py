@@ -1,4 +1,8 @@
-"""Review 修复：标定真实检测 + async to_thread + 位移补偿接入。"""
+"""Review 修复：标定真实检测 + async to_thread + 全局相机模型位移吸收接入（#590）。
+
+旧「拍照位姿位移需超闸拦截 / z 取层 anchor_z / ΔZ 5mm 闸」语义随单层体系退役：
+新模型精确吸收 XY/高度平移，只留朝向闸（≤1°）；z 为逐检测估高的块顶接触高度。
+"""
 
 from __future__ import annotations
 
@@ -11,42 +15,33 @@ from robot_protocol.pose import RobotPose
 
 cv2 = pytest.importorskip("cv2")
 
-
-def make_red_block_image(center=(320, 240), size_px=60):
-    img = np.zeros((480, 640, 3), dtype=np.uint8)
-    img[:] = (40, 40, 40)
-    rect = ((center[0], center[1]), (size_px, size_px), 0)
-    box = cv2.boxPoints(rect).astype(np.int32)
-    cv2.fillPoly(img, [box], (0, 0, 220))
-    return img
+from camera_model_testkit import ANCHOR_TOUCH, consistent_detection, flange_pose  # noqa: E402
 
 
-def make_backend(tmp_path, *, calibration_pose=None, anchor_z=0.0):
-    """通过标定层目录公开接口装配一个真实 OpenCV 后端。"""
-    from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
-    from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
-    from embodied_agent.vision.opencv.homography import HomographyModel
-    from robot_protocol.pose import RobotPose
+def make_backend(tmp_path):
+    """装配带合成全局相机模型的真实 OpenCV 后端（隔离真实颜色档案）。"""
+    from camera_model_testkit import build_backend
 
-    model = HomographyModel.from_matrix(
-        np.array([[0.5, 0, 0], [0, 0.5, 0], [0, 0, 1]], dtype=np.float64),
-        reprojection_error=0.5,
-    )
-    catalog = HomographyCatalog(tmp_path / "homography")
-    calibration_pose = calibration_pose or RobotPose(x=0.0, y=0.0, z=0.15, qw=1.0)
-    catalog.publish(
-        LayerDraft(
-            LayerRef(LayerScope("obs"), "default"),
-            model,
-            anchor_z=anchor_z,
-            calibration_pose=calibration_pose,
-        )
-    )
-    return OpenCVDetectBackend(
-        calibrations=catalog.inventory(),
+    from embodied_agent.vision.opencv.color_profile import ColorProfileStore
+
+    _store, backend, _archives = build_backend(
+        tmp_path,
         image_dir=str(tmp_path),
-        catalog=catalog,
+        color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"),
     )
+    return backend
+
+
+def write_consistent_block(tmp_path, world_xy, *, plane_touch_z=ANCHOR_TOUCH, pose=None):
+    """在合成投影角点处绘制 30mm 红色方块（与全局相机模型自洽）。"""
+    det = consistent_detection(world_xy, plane_touch_z=plane_touch_z, pose=pose or flange_pose())
+    img = np.zeros((960, 1280, 3), dtype=np.uint8)
+    img[:] = (40, 40, 40)
+    box = np.array([(px[0], px[1]) for px in det["corners_px"]], dtype=np.int32)
+    cv2.fillPoly(img, [box], (0, 0, 220))
+    path = tmp_path / "00_test.jpeg"
+    cv2.imwrite(str(path), img)
+    return str(path)
 
 
 class TestDetectUsesToThread:
@@ -55,11 +50,7 @@ class TestDetectUsesToThread:
     @pytest.mark.asyncio
     async def test_detect_does_not_block_loop(self, tmp_path):
         """detect 执行期间事件循环仍能处理其他协程。"""
-        from robot_protocol.pose import RobotPose
-
-        img = make_red_block_image()
-        cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
-
+        write_consistent_block(tmp_path, (0.42, -0.28))
         backend = make_backend(tmp_path)
 
         # 并发：detect + 一个 sleep(0) 协程
@@ -70,93 +61,115 @@ class TestDetectUsesToThread:
             await asyncio.sleep(0)
             loop_responsive = True
 
-        pose = RobotPose(x=0.0, y=0.0, z=0.15, qw=1.0)
         results, _ = await asyncio.gather(
-            backend.detect("RED", "obs", pose),
+            backend.detect("RED", "obs", flange_pose()),
             check_loop(),
         )
         assert len(results) == 1
         assert loop_responsive
 
 
-class TestDetectWithDisplacement:
-    """detect() 接入位移补偿（由 capture_pose 派生当前 XY）。"""
+class TestDetectAbsorbsDisplacement:
+    """detect() 对拍照位姿位移的语义（#590）：XY/高度平移被模型精确吸收。"""
 
     @pytest.mark.asyncio
-    async def test_detect_applies_displacement(self, tmp_path):
-        from robot_protocol.pose import RobotPose
+    async def test_detect_absorbs_pose_displacement(self, tmp_path):
+        """同一世界块分别从基准位姿与平移位姿成像 → 解算同一世界位置。"""
+        world_xy = (0.42, -0.28)
+        ref = flange_pose()
+        shifted = RobotPose(ref.x + 0.05, ref.y - 0.03, ref.z + 0.02, *ref.quaternion)
 
-        img = make_red_block_image(center=(320, 240))
-        cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
+        write_consistent_block(tmp_path, world_xy, pose=ref)
+        backend = make_backend(tmp_path)
+        obj = (await backend.detect("RED", "obs", ref))[0]
+        assert abs(obj.x - world_xy[0]) < 0.005
+        assert abs(obj.y - world_xy[1]) < 0.005
 
-        backend = make_backend(tmp_path, calibration_pose=RobotPose(x=0.300, y=0.100, z=0.15, qw=1.0))
-
-        # 无位移：capture_pose=calibration_pose → 320*0.5=160mm → 0.160m
-        pose_calib = RobotPose(x=0.300, y=0.100, z=0.15, qw=1.0)
-        results = await backend.detect("RED", "obs", pose_calib)
-        assert abs(results[0].x - 0.160) < 0.001
-        assert abs(results[0].y - 0.120) < 0.001
-
-        # 有位移：相机向右移 50mm → x 应加 50mm → 0.210m
-        pose_shifted = RobotPose(x=0.350, y=0.100, z=0.15, qw=1.0)
-        results = await backend.detect("RED", "obs", pose_shifted)
-        assert abs(results[0].x - 0.210) < 0.001
-        assert abs(results[0].y - 0.120) < 0.001
+        write_consistent_block(tmp_path, world_xy, pose=shifted)
+        obj = (await backend.detect("RED", "obs", shifted))[0]
+        assert abs(obj.x - world_xy[0]) < 0.005
+        assert abs(obj.y - world_xy[1]) < 0.005
 
     @pytest.mark.asyncio
     async def test_evidence_records_both_poses_and_xy_displacement(self, tmp_path):
-        from robot_protocol.pose import RobotPose
+        write_consistent_block(tmp_path, (0.42, -0.28))
+        backend = make_backend(tmp_path)
 
-        img = make_red_block_image(center=(320, 240))
-        cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
-
-        calibration_pose = RobotPose(x=0.300, y=0.100, z=0.15, qw=1.0)
-        backend = make_backend(tmp_path, calibration_pose=calibration_pose)
-
-        pose = RobotPose(x=0.350, y=0.100, z=0.15, qw=1.0)
+        ref = flange_pose()
+        pose = RobotPose(ref.x + 0.05, ref.y, ref.z, *ref.quaternion)
         batch = await backend.detect_with_evidence("RED", "obs", pose)
-        assert batch.calibration_pose == calibration_pose
+        # 模型基准位姿（store 往返后四元数归一化，坐标不变）
+        assert batch.calibration_pose.x == pytest.approx(ref.x)
+        assert batch.calibration_pose.y == pytest.approx(ref.y)
         assert batch.capture_pose == pose
         assert batch.displacement_xy_m == pytest.approx((0.05, 0.0))
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("pose", "delta_z_m", "rotation_deg"),
-        [
-            (RobotPose(x=0.0, y=0.0, z=0.156, qw=1.0), 0.006, 0.0),
-            (RobotPose(x=0.0, y=0.0, z=0.15, qw=0.999847695, qx=0.017452406), 0.0, 2.0),
-        ],
-    )
-    async def test_z_or_rotation_over_tolerance_stops_without_fallback(self, tmp_path, pose, delta_z_m, rotation_deg):
-        from embodied_agent.vision.opencv.backend import ObservationPoseMismatchError
+    async def test_rotation_over_tolerance_stops(self, tmp_path):
+        """朝向超出闸值（>1°）→ 停，不猜（ADR 0014 观测 RZ 锁定）。"""
+        import math
 
-        img = make_red_block_image(center=(320, 240))
-        cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
+        from embodied_agent.vision.opencv.backend import ObservationPoseMismatchError
+        from robot_protocol.pose import quaternion_angle_deg, quaternion_multiply, rpy_to_quaternion
+
+        write_consistent_block(tmp_path, (0.42, -0.28))
         backend = make_backend(tmp_path)
+        ref = flange_pose()
+        # 基准朝向绕 Z 转 2°（rpy_to_quaternion 用弧度）
+        rotated = RobotPose(
+            ref.x,
+            ref.y,
+            ref.z,
+            *quaternion_multiply(rpy_to_quaternion(0.0, 0.0, math.radians(2.0)), ref.quaternion),
+        )
+        assert quaternion_angle_deg(rotated.quaternion, ref.quaternion) == pytest.approx(2.0, abs=1e-4)
 
         with pytest.raises(ObservationPoseMismatchError) as caught:
-            await backend.detect("RED", "obs", pose)
-
-        assert caught.value.delta_z_m == pytest.approx(delta_z_m)
-        assert caught.value.rotation_deg == pytest.approx(rotation_deg, abs=1e-5)
-
-
-class TestDetectReturnsAnchorZ:
-    """detect 返回的 z = 标定层 anchor_z（抓放工作高度唯一来源，issue #125 撞机修复）。"""
+            await backend.detect("RED", "obs", rotated)
+        assert caught.value.rotation_deg == pytest.approx(2.0, abs=1e-4)
 
     @pytest.mark.asyncio
-    async def test_z_is_layer_anchor_z(self, tmp_path):
-        from robot_protocol.pose import RobotPose
-
-        img = make_red_block_image(center=(320, 240))
-        cv2.imwrite(str(tmp_path / "00_test.jpeg"), img)
-
-        backend = make_backend(tmp_path, anchor_z=0.231)
-
-        pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1.0)
-        results = await backend.detect("RED", "obs", pose)
+    async def test_height_displacement_absorbed_not_gated(self, tmp_path):
+        """#590：ΔZ 高度闸已删除——同朝向、不同 Z 拍照不报错，解算保持。"""
+        write_consistent_block(tmp_path, (0.42, -0.28))
+        backend = make_backend(tmp_path)
+        ref = flange_pose()
+        raised = RobotPose(ref.x, ref.y, ref.z + 0.006, *ref.quaternion)
+        results = await backend.detect("RED", "obs", raised)
         assert len(results) == 1
-        assert results[0].z == pytest.approx(0.231)
+
+
+class TestDetectReturnsPlaneZ:
+    """detect 返回的 z = 逐检测估高的块顶接触高度（#590，旧 anchor_z 语义退役）。"""
+
+    @pytest.mark.asyncio
+    async def test_z_is_block_plane_touch_z(self, tmp_path):
+        # 隔离检测器噪声：直接喂 oracle 角点（估高数学在 camera_model 单测已覆盖），
+        # 锁定「后端返回的 z 即该检测的块顶接触高度」这一后端语义。
+        from camera_model_testkit import build_backend
+
+        from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+        from embodied_agent.vision.opencv.color_profile import ColorProfileStore
+
+        det = consistent_detection((0.42, -0.28), plane_touch_z=ANCHOR_TOUCH, pose=flange_pose())
+        cv2.imwrite(str(tmp_path / "00_test.jpeg"), np.zeros((960, 1280, 3), dtype=np.uint8))
+
+        store, _b, _archives = build_backend(
+            tmp_path,
+            image_dir=str(tmp_path),
+            color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"),
+        )
+
+        class _StubDetectBackend(OpenCVDetectBackend):
+            def _detect_sync(self, path, color, waypoint=None):
+                return [det]
+
+        backend = _StubDetectBackend(store, stored=store.load(), image_dir=str(tmp_path))
+
+        results = await backend.detect("RED", "obs", flange_pose())
+        assert len(results) == 1
+        # 30mm 块逐检测估高：z ≈ 该平面接触高度（oracle 角点，亚毫米级）
+        assert results[0].z == pytest.approx(ANCHOR_TOUCH, abs=1e-3)
 
 
 class TestCalibrationRealDetection:
@@ -169,14 +182,13 @@ class TestCalibrationRealDetection:
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
 
-        from embodied_agent.calibration.homography_catalog import HomographyCatalog
+        from embodied_agent.calibration.camera_model_store import CameraModelStore
         from embodied_agent.config import AppConfig
         from embodied_agent.gui.routes import create_router
         from embodied_agent.motion.configuration import MotionConfigurationRepository
         from embodied_agent.motion.executor import MotionManager
         from embodied_agent.vision.opencv.color_profile import ColorProfileStore
         from embodied_agent.vision.opencv.detection_service import DetectionService
-        from robot_protocol.pose import RobotPose
 
         cfg = AppConfig(_env_file=None)
         gui = MagicMock()
@@ -187,7 +199,10 @@ class TestCalibrationRealDetection:
         # 写一张红色块图像到 image_dir
         img_dir = tmp_path / "images"
         img_dir.mkdir()
-        img = make_red_block_image(center=(200, 150))
+        img = np.zeros((480, 640, 3), dtype=np.uint8)
+        img[:] = (40, 40, 40)
+        box = cv2.boxPoints(((200, 150), (60, 60), 0)).astype(np.int32)
+        cv2.fillPoly(img, [box], (0, 0, 220))
         img_path = str(img_dir / "00_test.jpeg")
         cv2.imwrite(img_path, img)
 
@@ -211,7 +226,7 @@ class TestCalibrationRealDetection:
             gui,
             cfg,
             calibration=None,
-            catalog=HomographyCatalog(tmp_path / "calib"),
+            camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
             robot=robot,
             motion=MotionManager(
                 MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),

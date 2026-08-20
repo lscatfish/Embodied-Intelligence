@@ -41,6 +41,7 @@ _READ_LIVE = (
     "work_z",
     "capture_positions",
     "hover_clearance",
+    "grip_press_m",
     "release_settle_s",
     "grip_settle_s",
     "z_lower_m",
@@ -51,6 +52,9 @@ _READ_LIVE = (
     "speed_gear_calibration",
     "anchor_min_drop_m",
     "sweep_min_confirmed_ratio",
+    "camera_focal_px",
+    "camera_tier_raises_m",
+    "camera_tier_step_scale",
     "speech_inference_location",
     "speech_box_ip",
 )
@@ -72,6 +76,7 @@ _RESTART = (
     "waypoint_file",
     "observation_stations_file",
     "task_timeout_s",
+    "block_edge_mm",  # cli 组装 OpenCVDetectBackend 时捕获（单目估高尺寸先验）
 )
 
 FIELD_CLASSES: dict[str, str] = {

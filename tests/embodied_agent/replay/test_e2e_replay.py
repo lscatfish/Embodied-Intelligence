@@ -1,5 +1,9 @@
 """端到端回放测试（issue #175/#176）：真实业务全链路回放第 4 包任务 2。
 
+⚠️ 休眠中：回放用旧 pack4 数据集已随 #573 退役（检测回归照片资产仍保留在
+pack4_task2/），本用例待新数据包采集后重写（见 conftest DATASET 注释）；下文的
+照片计数/事件序基准均为旧 pack4 录制当次事实，仅作重写参照。
+
 整条管线的 tracer bullet：
 - 真实业务代码：AgentOrchestrator 文本注入 "开始任务二" → judge_intent（真实 AI）
   → AssemblyTaskRunner（拍任务卡 → 真实 LM Studio 解析 → 3 点采样建图 → 6 步抓放复测）；

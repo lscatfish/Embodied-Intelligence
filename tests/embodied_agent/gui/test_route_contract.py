@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from embodied_agent.calibration.homography_catalog import HomographyCatalog
+from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.routes import create_router
 from embodied_agent.gui.server import GuiServer
@@ -74,10 +74,7 @@ _ROUTE_CONTRACT = {
     ("POST", "/api/eai_box/stop"),
     ("POST", "/api/eai_box/status"),
     ("GET", "/api/calibration/homography/status"),
-    ("GET", "/api/calibration/homography/layers"),
-    ("GET", "/api/calibration/homography/targets"),
-    ("POST", "/api/calibration/homography/layers/default"),
-    ("DELETE", "/api/calibration/homography/layers/{waypoint}/{layer}"),
+    ("DELETE", "/api/calibration/homography/model"),
     ("GET", "/api/calibration/homography/session"),
     ("POST", "/api/calibration/homography/start"),
     ("GET", "/api/calibration/homography/shapes"),
@@ -85,8 +82,8 @@ _ROUTE_CONTRACT = {
     ("POST", "/api/calibration/homography/sweep"),
     ("POST", "/api/calibration/homography/exclude"),
     ("POST", "/api/calibration/homography/finish"),
+    ("POST", "/api/calibration/homography/table"),
     ("POST", "/api/calibration/homography/cancel"),
-    ("DELETE", "/api/calibration/homography/{waypoint}"),
     ("POST", "/api/calibration/color/capture"),
     ("POST", "/api/calibration/color/sample"),
     ("GET", "/api/calibration/color/profile/{waypoint}"),
@@ -109,7 +106,7 @@ def test_create_router_preserves_http_interface(tmp_path):
             gui,
             config,
             calibration=MagicMock(),
-            catalog=HomographyCatalog(tmp_path / "homography"),
+            camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
             image_dir=str(tmp_path / "images"),
             motion=MagicMock(),
             robot=MagicMock(),
@@ -141,7 +138,7 @@ def test_color_recognition_routes_removed(tmp_path):
             gui,
             config,
             calibration=MagicMock(),
-            catalog=HomographyCatalog(tmp_path / "homography"),
+            camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
             image_dir=str(tmp_path / "images"),
             motion=MagicMock(),
             robot=MagicMock(),

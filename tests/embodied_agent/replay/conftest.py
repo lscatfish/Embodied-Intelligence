@@ -2,18 +2,18 @@
 
 - `_FakeCompensation` / `ReplaySpeech`：原 test_e2e_replay.py 与 test_e2e_replay_task1.py
   两处复刻（父地图 #354 决议已核查逐字节一致），收编为此处唯一定义，三文件统一引用；
-- `build_replay_stack`：task1 的独立复刻栈构建与 e2e 版统一为一份（pack2/pack4 通吃）。
-  标定统一经 HomographyCatalog.publish 发布为 schema v2 测试层（对齐生产运行时——旧版
-  task1 直读旧层目录实际装载 0 层：HomographyCatalog._read_layer 要求 schema_version 字段，
-  旧格式 JSON 一律返回 None；任务 1 全程不跑检测，流程与断言不受影响）；
+- `build_replay_stack`：task1 的独立复刻栈构建与 e2e 版统一为一份（三条 e2e 共用
+  同一数据集目录，task1 池只装任务卡照片）。
+  全局相机模型统一经 testkit 合成模型发布到 CameraModelStore（#590 单文件、参考姿态
+  钉为目标区真机点位以过朝向闸）；任务 1 全程不跑检测，流程与断言不受影响）；
 - 栈维持 function 级（不共享），可重置性验证结论（证据见 issue #361 与 PR 正文）：
   每测改写的状态清单——vm_server.pool_index/custom_pool（重置 = commit_replay_pool 重载
-  65MB 全量 read_bytes，恰是栈构建成本主体）、arm_state.pose/command_log（有
+  全量照片 read_bytes，恰是栈构建成本主体）、arm_state.pose/command_log（有
   set_pose/clear 可洗）、workspace（有 reset_game 可洗）、ReplaySpeech.spoken/files
   （可清）、EvidenceStore 目录（跨用例互见证据文件）、Announcer._queue/_worker
   （绑事件循环，无重置 API）。且三个 e2e 文件各只有 1 个用例、回放池内容互异
-  （pack4 重剪 20 张 / pack2 单张 / search 合成 24 张），module 级共享在同 worker 内
-  零收益、跨文件共享必须重载池——共享前提不成立，退回 function 级。
+  （task2 重剪 20 张 / task1 仅任务卡 1 张 / search 合成 24 张），module 级共享在同
+  worker 内零收益、跨文件共享必须重载池——共享前提不成立，退回 function 级。
 """
 
 from __future__ import annotations
@@ -32,6 +32,8 @@ import pytest_asyncio
 
 # 让 tools/ 可 import（与 tests/embodied_agent/e2e、tests/embodied_agent/replay 既有惯例一致）
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+# 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 
 # vm_smoke_server 经 main.py 加载（dataclass 需要 sys.modules 可查找，同 test_smoke_replay 惯例）
 _spec = importlib.util.spec_from_file_location(
@@ -50,14 +52,7 @@ from embodied_agent.agent.evidence import EvidenceStore  # noqa: E402
 from embodied_agent.agent.tasks.observation_stations import ObservationStationStore  # noqa: E402
 from embodied_agent.agent.workspace import AssemblyWorkspace  # noqa: E402
 from embodied_agent.ai.client import AIClient  # noqa: E402
-from embodied_agent.calibration.homography_catalog import (  # noqa: E402
-    PURPOSE_TRAY_BLOCK_TOP,
-    PURPOSE_TRAY_FLOOR,
-    HomographyCatalog,
-    LayerDraft,
-    LayerRef,
-    LayerScope,
-)
+from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
@@ -68,10 +63,8 @@ from embodied_agent.speech.announcer import Announcer  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
 from embodied_agent.vision.opencv.detection_service import DetectionService  # noqa: E402
-from embodied_agent.vision.opencv.homography import HomographyModel  # noqa: E402
 from embodied_agent.vision.service import VisionService  # noqa: E402
 from embodied_agent.vision.vm_client import VmClient  # noqa: E402
-from robot_protocol.pose import RobotPose  # noqa: E402
 
 
 class _FakeCompensation:
@@ -115,8 +108,10 @@ class ReplaySpeech:
         return True
 
 
-DATASET = Path(__file__).resolve().parents[1] / "data" / "pack4_task2"
-TASK1_DATASET = Path(__file__).resolve().parents[1] / "data" / "pack2_task1"
+# 数据集目录：e2e 回放用途的旧 pack4 已退役（#573；检测回归照片资产仍保留在
+# pack4_task2/），目录常量指向未来新数据包的占位名——
+# 新包采集入库后重命名此处即可，三条 e2e 的 skipif 会自动放行。
+DATASET = Path(__file__).resolve().parents[1] / "data" / "replay_task2"
 
 # AI 连接参数读真实 .env（本机 LM Studio http://127.0.0.1:1234/v1，unsloth/qwen3.5-2b）；
 # 业务 config 用 AppConfig(_env_file=None) 显式构造，保证回放确定性（不受本机 .env 漂移影响）
@@ -126,13 +121,15 @@ _LIVE = AppConfig()
 EXPECTED_PLACED = {"橙": "绿", "绿": "黄", "红": "紫", "紫": "红", "黄": "蓝", "蓝": "橙"}
 
 # 池消费数断言基准（与下方 fixture 的装载校验同源，集中此处避免两处漂移）：
-EXPECTED_CAPTURES = 20  # pack4：1 任务卡 + 1 建图（issue #341 单站位）+ 18 抓放复测（#273 复检升级后单帧）
-TASK1_EXPECTED_CAPTURES = 1  # pack2：任务 1 全程只在 scene_obs 拍一次任务卡（timeline.json 提取）
+EXPECTED_CAPTURES = (
+    20  # 1 任务卡 + 1 建图（issue #341 单站位）+ 18 抓放复测（#273 复检升级后单帧）；新数据包录制后按实际重锁
+)
+TASK1_EXPECTED_CAPTURES = 1  # 任务 1 全程只在 scene_obs 拍一次任务卡（pack2 录制当次 timeline 提取）
 SEARCH_EXPECTED_CAPTURES = (
     24  # 出视野：1 任务卡 + 1 建图 + 步1[黑,黑,托盘重拍,物块,复测] + 步2[托盘,黑,黑,物块重拍,复测] + 步3~6×3
 )
 
-# 建图位姿去重（issue #187）后业务不再在被去重的站位拍照：pack4 的 left/right==home，
+# 建图位姿去重（issue #187）后业务不再在被去重的站位拍照：录制包的 left/right==home，
 # right 与 left 重复被去重 → 建图 36→24，回放池按新 CAPTURE 序列剔除 12 张；
 # 站位外循环 + 一图多色（issue #208）后建图每站位只拍一张：24→4，再剔除 20 张冗余录制照；
 # 单站位槽侧建档（issue #341，ADR 0014）后建图段只剩目标区主观察位一帧：4→1，
@@ -252,12 +249,26 @@ def _search_dataset(tmp_path: Path) -> Path:
     return ds
 
 
+def _dataset_camera_model_store() -> CameraModelStore:
+    """取数据集自带的 #590 全局相机模型文件（正向设计，不做旧数据兼容）。
+
+    新数据包录制时标定会话自动产出 `calibration/camera_model.json`，随包入库；
+    数据集缺失该文件（或整个数据集未采集）时，三条 e2e 的 skipif 已把执行挡在
+    门外，走到这里即数据集不完整——显式报错（#573：回放用旧 pack4 已退役，
+    回放兼容等新数据集采集，禁止用旧层格式拟合凑合）。
+    """
+    store = CameraModelStore(DATASET / "calibration" / "camera_model.json")
+    if store.load() is None:
+        raise FileNotFoundError(f"数据集缺少 calibration/camera_model.json（#590 全局相机模型）: {DATASET}")
+    return store
+
+
 @asynccontextmanager
 async def build_replay_stack(tmp_path, dataset, pool_loader):
     """全栈回放栈：VM 冒烟 + aubo 冒烟 + 真实业务服务对象（组装方式对齐 cli.serve 生产路径）。
 
-    dataset 为测试集目录（pack4_task2 / pack2_task1）；pool_loader(vm_server) 注入回放池——
-    各测试按业务 CAPTURE 事件序自定义照片序列（出视野搜索场景见
+    dataset 为测试集目录（三条 e2e 共用，数据集待新采——#573）；pool_loader(vm_server)
+    注入回放池——各测试按业务 CAPTURE 事件序自定义照片序列（出视野搜索场景见
     test_e2e_replay_search.py，issue #341）。
     """
     image_dir = tmp_path / "images"
@@ -291,34 +302,14 @@ async def build_replay_stack(tmp_path, dataset, pool_loader):
     robot_client = RobotClient("127.0.0.1", robot_port, timeout=5.0)
     workspace = AssemblyWorkspace(_FakeCompensation())
 
-    # 录制矩阵通过生产 HomographyCatalog 发布为 schema v2 测试层；生产运行时不兼容旧层。
-    legacy_homography = dataset / "calibration" / "homography"
-    homography_dir = tmp_path / "homography"
-    catalog = HomographyCatalog(homography_dir)
-    for relative, purpose in (
-        (Path("source_area_obs/01.json"), None),
-        (Path("target_area_obs/tray_floor/01.json"), PURPOSE_TRAY_FLOOR),
-        (Path("target_area_obs/tray_block_top/01.json"), PURPOSE_TRAY_BLOCK_TOP),
-    ):
-        data = json.loads((legacy_homography / relative).read_text(encoding="utf-8"))
-        pose_data = waypoint_data[data["waypoint"]]
-        catalog.publish(
-            LayerDraft(
-                LayerRef(LayerScope(data["waypoint"], purpose), data["layer"]),
-                HomographyModel.from_matrix(
-                    np.asarray(data["matrix"], dtype=np.float64),
-                    reprojection_error=data["reprojection_error_px"],
-                    point_count=data["point_count"],
-                ),
-                anchor_z=data["anchor_z"],
-                calibration_pose=RobotPose(**{key: pose_data[key] for key in ("x", "y", "z", "qw", "qx", "qy", "qz")}),
-            )
-        )
+    # 全局相机模型直接取数据集自带文件（正向设计）：新数据包录制时标定会话
+    # 自动产出，解码天然在录制真值系；旧格式数据集不做兼容（#573——等新采集）。
+    store = _dataset_camera_model_store()
 
-    # OpenCV 检测后端：测试集新 schema Homography + 颜色档案，生产同款 load_all
+    # OpenCV 检测后端：测试集颜色档案 + 全局相机模型 store（生产同款 load_all）
     detection = DetectionService(color_profiles=ColorProfileStore(base_dir=dataset / "calibration" / "colors"))
     backend = OpenCVDetectBackend.load_all(
-        catalog,
+        store,
         image_dir=str(image_dir),
         vm_client=vm_client,
         detection=detection,
@@ -378,7 +369,7 @@ async def build_replay_stack(tmp_path, dataset, pool_loader):
 
 @pytest_asyncio.fixture
 async def replay_stack(tmp_path):
-    """全栈回放（pack4 任务 2）：默认池 = 任务卡 + 单站位建图 + 18 抓放复测（按 #188 新序重剪）。"""
+    """全栈回放（任务 2）：默认池 = 任务卡 + 单站位建图 + 18 抓放复测（按 #188 新序重剪）。"""
 
     def _load_pool(vm_server):
         capture_order, drop_filenames = _reordered_capture_order()
@@ -397,13 +388,25 @@ async def replay_stack(tmp_path):
 
 @pytest_asyncio.fixture
 async def task1_stack(tmp_path):
-    """全栈回放（pack2 任务 1）：池 = 1 张录制任务卡照片（任务 1 全程只拍一次）。"""
+    """全栈回放（任务 1 场景识别）：池 = 任务卡照片 1 张（任务 1 全程只拍一次）。
+
+    任务 1 只消费任务卡照，从数据集时间线取任务卡一张装池即可忠实回放
+    （回放用旧 pack2/pack4 均已退役，#573——等新数据集采集）。
+    """
 
     def _load_pool(vm_server):
-        pool_state = load_replay_pool(vm_server, TASK1_DATASET)
+        timeline = json.loads((DATASET / "timeline.json").read_text(encoding="utf-8"))
+        photos = sorted(
+            (p for p in timeline["photos"] if p.get("capture_event_idx") is not None),
+            key=lambda p: p["capture_event_idx"],
+        )
+        card = photos[0]
+        assert card["waypoint"] == "task_card_obs", f"录制序假设破坏（任务卡照）: {card}"
+        drop = {p["filename"] for p in photos[1:]}
+        pool_state = load_replay_pool(vm_server, DATASET, drop_filenames=drop, order=[card["filename"]])
         assert pool_state["total"] == TASK1_EXPECTED_CAPTURES
 
-    async with build_replay_stack(tmp_path, TASK1_DATASET, _load_pool) as stack:
+    async with build_replay_stack(tmp_path, DATASET, _load_pool) as stack:
         yield stack
 
 

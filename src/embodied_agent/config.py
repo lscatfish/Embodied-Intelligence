@@ -58,10 +58,14 @@ class AppConfig(BaseSettings):
     capture_positions: int = 3
 
     # ─── 运动参数 ───
-    # 抓放高度全部相对工作高度推导（OpenCV=标定层 anchor_z ≈物块顶面；VM=work_z）：
-    # hover = 工作高度 + hover_clearance；下降终点 = 标定层 anchor_z，不额外下压。
+    # 抓放高度全部相对工作高度推导（OpenCV=逐检测估高 Z；VM=work_z）：
+    # hover = 工作高度 + hover_clearance；下降终点 = 本块检测 Z（OpenCV）/ work_z（VM）。
     # 旧绝对值配置（safe_height/descend_distance）因台面变化过期曾致撞机（issue #125 撞机修复）。
     hover_clearance: float = 0.05  # 抓放 hover 相对工作高度的抬升余量（米，>0 保证轨迹高于物块顶）
+    # 吸取下压量（#590）：OpenCV 估高含方块侧面色带 → 系统性偏早停，下降终点压过
+    # 检测 Z 这一量吃进弹簧（行程约 1cm，spec 只许弹簧吃 ±2mm 噪声——默认值按
+    # spec 假设保守取 4mm，真机验收实测后调整）。仅 OpenCV 链生效。
+    grip_press_m: float = 0.004
     # 吸盘时序（issue #162）：Lua 端 DO 切换后仅 0.5s 盲等且无真空传感器反馈，
     # 残压/真空建立不足时立即 ascend 会把物块带上移、中途掉落。这里在 Python 侧追加 settle。
     release_settle_s: float = 1.5  # release 完成后到 ascend 的等待（秒，叠加 Lua 0.5s 共 2.0s）
@@ -79,6 +83,12 @@ class AppConfig(BaseSettings):
     # ─── 标定质量门（issue #190，GUI 九点标定 anchor 校验链）───
     anchor_min_drop_m: float = 0.05  # anchor 校验：anchor 位姿 z 须比观察位 z 至少低该值（米），防观察位直接 anchor
     sweep_min_confirmed_ratio: float = 0.67  # finish 质量门：confirmed 点占比低于该值时警告复核（不阻断）
+
+    # ─── 全局相机模型（issue #590）───
+    camera_focal_px: float = 1108.5  # 标称焦距（px；自标定只解畸变，换相机/镜头时改这里）
+    block_edge_mm: float = 30.0  # 方块顶面边长（mm，单目估高尺寸先验；卡尺量一次）
+    camera_tier_raises_m: str = "0.0,0.05,0.10"  # 多高度标定各档抬升（米，逗号分隔，含标准高度 0）
+    camera_tier_step_scale: float = 0.0  # 抬高档扫点步距放大倍率（0=按几何距离比自动放大；>0 固定倍率覆盖，US23）
 
     # ─── 视觉参数 ───
     vision_backend: str = "vm"  # "vm" | "opencv"：检测后端切换
@@ -149,6 +159,7 @@ class AppConfig(BaseSettings):
             },
             "运动参数": {
                 "hover_clearance": self.hover_clearance,
+                "grip_press_m": self.grip_press_m,
                 "release_settle_s": self.release_settle_s,
                 "grip_settle_s": self.grip_settle_s,
                 "z_lower_m": self.z_lower_m,
@@ -176,5 +187,9 @@ class AppConfig(BaseSettings):
             "标定": {
                 "anchor_min_drop_m": self.anchor_min_drop_m,
                 "sweep_min_confirmed_ratio": self.sweep_min_confirmed_ratio,
+                "camera_focal_px": self.camera_focal_px,
+                "block_edge_mm": self.block_edge_mm,
+                "camera_tier_raises_m": self.camera_tier_raises_m,
+                "camera_tier_step_scale": self.camera_tier_step_scale,
             },
         }

@@ -2,20 +2,32 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from dataclasses import replace
 from pathlib import Path
 
-import numpy as np
 import pytest
 
-from embodied_agent.agent.tasks.observation_stations import LEGACY_SAMPLE_WAYPOINTS
-from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
-from embodied_agent.calibration.placement import PlacementCorrectionStore, PlacementSample, RigidCorrection
-from embodied_agent.motion.configuration import LegacyMotionProfiles, MotionActionId, MotionConfigurationRepository
-from embodied_agent.runtime_config import RuntimeConfigError, prepare_runtime_config
-from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample
-from embodied_agent.vision.opencv.homography import HomographyModel
-from robot_protocol.pose import RobotPose
+# 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
+
+from camera_model_testkit import publish_synthetic_model  # noqa: E402
+
+from embodied_agent.agent.tasks.observation_stations import LEGACY_SAMPLE_WAYPOINTS  # noqa: E402
+from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
+from embodied_agent.calibration.placement import (  # noqa: E402
+    PlacementCorrectionStore,
+    PlacementSample,
+    RigidCorrection,
+)
+from embodied_agent.motion.configuration import (  # noqa: E402
+    LegacyMotionProfiles,
+    MotionActionId,
+    MotionConfigurationRepository,
+)
+from embodied_agent.runtime_config import RuntimeConfigError, prepare_runtime_config  # noqa: E402
+from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample  # noqa: E402
+from robot_protocol.pose import RobotPose  # noqa: E402
 
 
 def _legacy_profiles() -> LegacyMotionProfiles:
@@ -32,15 +44,11 @@ def _pose() -> RobotPose:
     return RobotPose(x=0.3, y=-0.2, z=0.1)
 
 
-def _write_valid_homography(calibration_root: Path) -> None:
-    HomographyCatalog(calibration_root / "homography").publish(
-        LayerDraft(
-            ref=LayerRef(LayerScope("source_area_obs"), "default"),
-            model=HomographyModel.from_matrix(np.eye(3), reprojection_error=0.2, point_count=4),
-            anchor_z=0.01,
-            calibration_pose=_pose(),
-        )
-    )
+def _write_valid_camera_model(calibration_root: Path) -> None:
+    """向标定目录发布合成全局相机模型（#590 单文件，存在则须通过指纹校验）。"""
+    calibration_root.mkdir(parents=True, exist_ok=True)
+    store = CameraModelStore(calibration_root / "camera_model.json")
+    publish_synthetic_model(store)
 
 
 def _write_valid_color_profile(calibration_root: Path) -> None:
@@ -56,7 +64,7 @@ def _write_valid_placement_sample(calibration_root: Path) -> PlacementSample:
     sample = PlacementSample.create(
         block_color="RED",
         tray_color="BLUE",
-        layer_fingerprints={"source": "a", "tray_floor": "b", "tray_block_top": "c"},
+        layer_fingerprints={"camera_model": "a", "verticality": "b"},
         raw_pose=_pose(),
         approach_pose=_pose(),
         actual_pose=_pose(),
@@ -85,7 +93,7 @@ def test_missing_runtime_root_migrates_complete_site_configuration(tmp_path: Pat
     legacy_waypoints.write_text('{"home":{"x":1}}', encoding="utf-8")
     legacy_calibration = tmp_path / "calibration_data"
     _write_valid_color_profile(legacy_calibration)
-    _write_valid_homography(legacy_calibration)
+    _write_valid_camera_model(legacy_calibration)
     sample = _write_valid_placement_sample(legacy_calibration)
 
     paths = prepare_runtime_config(
@@ -99,7 +107,9 @@ def test_missing_runtime_root_migrates_complete_site_configuration(tmp_path: Pat
     migrated_samples = PlacementCorrectionStore(paths.calibration).load_samples()
     assert migrated_samples == [sample]
     assert ColorProfileStore(paths.colors).list_samples("source_area_obs", "RED")
-    assert (paths.calibration / "homography" / "source_area_obs" / "default.json").is_file()
+    # 全局相机模型单文件随标定目录整体迁移，且能通过指纹校验回读
+    assert paths.camera_model.is_file()
+    assert CameraModelStore(paths.camera_model).load() is not None
     assert legacy_waypoints.is_file()
     assert (legacy_calibration / "placement_correction" / "evidence" / f"{sample.id}_block.jpeg").is_file()
     snapshot = MotionConfigurationRepository(paths.motion_assignments).load()
@@ -145,13 +155,13 @@ def test_invalid_manifest_schema_fails(tmp_path: Path) -> None:
         prepare_runtime_config(root=paths.root, legacy_motion=_legacy_profiles())
 
 
-def test_invalid_homography_layer_fails(tmp_path: Path) -> None:
+def test_invalid_camera_model_fails(tmp_path: Path) -> None:
+    """全局相机模型文件存在但损坏（指纹不符/格式无效）→ 校验失败（#590）。"""
     paths = prepare_runtime_config(root=tmp_path / "runtime_config", legacy_motion=_legacy_profiles())
-    layer = paths.homography / "source_area_obs" / "broken.json"
-    layer.parent.mkdir(parents=True)
-    layer.write_text('{"schema_version":2}', encoding="utf-8")
+    paths.camera_model.parent.mkdir(parents=True, exist_ok=True)
+    paths.camera_model.write_text('{"schema_version":1,"revision_id":"x"}', encoding="utf-8")
 
-    with pytest.raises(RuntimeConfigError, match="Homography"):
+    with pytest.raises(RuntimeConfigError, match="全局相机模型"):
         prepare_runtime_config(root=paths.root, legacy_motion=_legacy_profiles())
 
 

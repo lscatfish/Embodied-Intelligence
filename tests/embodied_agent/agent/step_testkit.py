@@ -128,6 +128,8 @@ class StepEnv:
     def __init__(self, robot, vision, *, gui=None):
         self.robot = robot
         self.vision = vision
+        # config 缺省 None：AssemblyStepExecutor 不施加吸取下压（生产经 ctx.config 注入）
+        self.config = None
         self.compensation = FakeCompensation()
         self.log_recorder = LogRecorder()
         self.log = self.log_recorder.log  # 窄依赖注入用日志入口（LoggerProtocol 同签名）

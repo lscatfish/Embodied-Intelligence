@@ -13,8 +13,6 @@ from embodied_agent.gui.server import GuiServer
 class CalibDetectRequest(BaseModel):
     color: str
     waypoint: str | None = None
-    layer: str | None = None
-    purpose: str | None = None
     zone: str | None = None
 
 
@@ -55,20 +53,9 @@ def create_calibration_router(gui: GuiServer, calibration) -> APIRouter:
         try:
             if ctx.config.vision_backend == "opencv":
                 if waypoint == "target_area_obs":
-                    batch = await ctx.vision.detect_trays_with_evidence(
-                        req.color,
-                        pose,
-                        waypoint=waypoint,
-                        layer=req.layer,
-                        purpose=req.purpose,
-                    )
+                    batch = await ctx.vision.detect_trays_with_evidence(req.color, pose, waypoint=waypoint)
                 else:
-                    batch = await ctx.vision.detect_blocks_with_evidence(
-                        req.color,
-                        pose,
-                        waypoint=waypoint,
-                        layer=req.layer,
-                    )
+                    batch = await ctx.vision.detect_blocks_with_evidence(req.color, pose, waypoint=waypoint)
                 objects = []
                 for obj, detection in zip(batch.objects, batch.detections, strict=True):
                     objects.append(
@@ -85,23 +72,14 @@ def create_calibration_router(gui: GuiServer, calibration) -> APIRouter:
                     )
                 return {"objects": objects, "image_filename": Path(batch.image_path).name}
             if waypoint == "target_area_obs":
-                objects = await ctx.vision.detect_trays(
-                    req.color,
-                    pose,
-                    waypoint=waypoint,
-                    layer=req.layer,
-                    purpose=req.purpose,
-                )
+                objects = await ctx.vision.detect_trays(req.color, pose, waypoint=waypoint)
             else:
-                objects = await ctx.vision.detect_blocks(req.color, pose, waypoint=waypoint, layer=req.layer)
+                objects = await ctx.vision.detect_blocks(req.color, pose, waypoint=waypoint)
         except CalibrationNotReadyError as exc:
             raise HTTPException(
                 status_code=400,
                 detail={
                     "reason": exc.reason,
-                    "waypoint": exc.waypoint,
-                    "layer": exc.layer,
-                    "purpose": exc.purpose,
                     "message": str(exc),
                 },
             ) from exc

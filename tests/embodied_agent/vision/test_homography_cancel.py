@@ -8,12 +8,12 @@ from unittest.mock import MagicMock
 import pytest
 
 from embodied_agent.calibration.grid_shapes import resolve_shape
-from embodied_agent.calibration.homography_sweep import HomographySession, HomographySweepService
+from embodied_agent.calibration.homography_sweep import CameraCalibrationSession, HomographySweepService
 
 
 class _BlockingSweepService(HomographySweepService):
     def __init__(self):
-        super().__init__(catalog=MagicMock())
+        super().__init__(camera_model_store=MagicMock())
         self.sweep_started = asyncio.Event()
         self.release_sweep = asyncio.Event()
 
@@ -27,11 +27,12 @@ class _BlockingSweepService(HomographySweepService):
 async def test_cancel_waits_for_inflight_atomic_sweep_before_discarding_session():
     """取消不能打断在途机械臂命令，须等当前单点完成后再清会话。"""
     service = _BlockingSweepService()
-    service._session = HomographySession(
-        waypoint="source_area_obs",
-        layer_name="default",
+    service._session = CameraCalibrationSession(
+        waypoint="target_area_obs",
+        table_waypoint="source_area_obs",
         color="RED",
         grid_step_mm=40,
+        raises_m=(0.0, 0.05, 0.10),
         shape=resolve_shape("grid3x3"),
     )
 

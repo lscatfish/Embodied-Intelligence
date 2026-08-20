@@ -68,6 +68,32 @@ def wrap_yaw_deviation_deg(angle_deg: float) -> float:
     return folded
 
 
+def canonical_angle_from_corners(world_pts: list[tuple[float, float]]) -> float:
+    """世界系 4 角点（顺序连成四边形）→ 规范角（度，恒在 [-45°, 45°)）。
+
+    正方形 90° 旋转对称：两对平行边各自向量平均得两个方向估计（对边相消即
+    角点噪声对消），mod 90 折叠后用 4θ 圆平均合成，消灭 minAreaRect 的 w/h
+    交换歧义（issue #261）。HomographyModel 与 GlobalCameraModel 的角解算
+    共用本实现（单一实现纪律，issue #590）。
+    """
+    edge1 = (
+        (world_pts[1][0] - world_pts[0][0]) - (world_pts[3][0] - world_pts[2][0]),
+        (world_pts[1][1] - world_pts[0][1]) - (world_pts[3][1] - world_pts[2][1]),
+    )
+    edge2 = (
+        (world_pts[2][0] - world_pts[1][0]) - (world_pts[0][0] - world_pts[3][0]),
+        (world_pts[2][1] - world_pts[1][1]) - (world_pts[0][1] - world_pts[3][1]),
+    )
+    a1 = wrap_yaw_deviation_deg(math.degrees(math.atan2(edge1[1], edge1[0])))
+    a2 = wrap_yaw_deviation_deg(math.degrees(math.atan2(edge2[1], edge2[0])))
+    # 4θ 圆平均：折叠边界（±45°）附近直接算术平均会被回绕污染；
+    # 仅 2 个方向估计、无冗余度，且下游无可信度通道，故显式关闭守卫
+    # （min_resultant=None，issue #386），返回值恒非 None
+    merged = mean_frame_angle_deg([a1, a2], min_resultant=None)
+    assert merged is not None
+    return merged
+
+
 def mean_frame_angle_deg(
     angles: list[float], *, min_resultant: float | None = _MEAN_ANGLE_MIN_RESULTANT
 ) -> float | None:

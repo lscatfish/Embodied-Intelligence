@@ -1,28 +1,30 @@
-# pack4_task2 — 管线测试集（回放式测试管线的事实来源）
+# pack4_task2 — 检测回归基准照片集
 
-> 来源 issue：#173（parent #168）。生成方式见下文，**不要手工改动本目录内容**。
+> 来源 issue：#173（parent #168）。**不要手工改动本目录内容**。
 
-## 来源
+## 现状（#573/#590，2026-08-20）
 
-- 2026-08-01 11:35:49~11:43:29 真机运行（实测数据第 4 包 `pack4-recolor-success`；原始快照 `实测数据/extracted/pack4-recolor-success/` 已于 2026-08-04 废弃删除）：
-  更换方块颜色并**重新色彩标定后任务 2 成功**的一次完整运行（6 个方块按序入托盘）。
-- 该包是 4 个实测包中管线最全、逻辑最清晰的一组，作为回放基准。
+本包原是任务二全流程回放测试集。回放用途已随 #573 退役——`timeline.json`、`waypoints.json`、
+旧三层 homography 标定（`calibration/homography/`）均已删除：它们录制于旧站位语义与旧分层
+标定时代，不再驱动 e2e 回放。回放管线骨架保留在 `tests/embodied_agent/replay/`（测试带缺
+数据 skip 守卫），等 #573 新数据包采集后重写。
 
-## 内容
+保留的部分只服务**视觉检测回归**——真机照片与颜色档案是和站位/标定语义无关的像素资产：
 
 | 条目 | 说明 |
 | --- | --- |
-| `photos/` | 精剪照片 55 张（LFS）。口径：时间线上**有点位归属**的全部业务照片（task_card_obs / source_area_* / target_area_*）；启动期 2 张色彩标定采样照（无点位）不入集 |
-| `timeline.json` | 回放脚本/索引：2299 条日志事件（JSONL 原样）+ 照片 ↔ CAPTURE ↔ 点位关联 + 空洞报告（本包 0 空洞） |
-| `waypoints.json` | 当次运行的 11 个点位 |
-| `calibration/` | 当次标定：colors/（11:36、11:38 重标定的两份）+ homography/（source_area_obs、tray_floor、tray_block_top） |
+| `photos/` | 精剪真机照片 55 张（LFS）：更换方块颜色并重新色彩标定后任务 2 成功运行的全部业务照片 |
+| `calibration/colors/` | 当次重标定的两份颜色档案（source_area_obs / target_area_obs） |
 
 ## 使用
 
-- 冒烟服务（#174 起）按 `timeline.json` 的事件序喂照片：CAPTURE 事件 → `photos/<filename>`；
-- 完整性由 `tests/embodied_agent/replay/test_pack4_dataset.py` 守护（索引引用的照片必须全部存在）。
+- `tests/embodied_agent/vision/test_pool_regression.py`（托盘区检测回归）
+- `tests/embodied_agent/vision/test_full_image_regression.py`（全图回归/颜色标定流程）
+- `tests/embodied_agent/vision/test_gamma_robustness.py`（Gamma 洗白交叉基线）
+- `tests/embodied_agent/vision/test_detect_all_equivalence.py`（detect_all 等价性）
+- `tests/embodied_agent/ai/test_ai_live.py`（任务卡照片样例，LM Studio 在线门禁）
 
-## 重新生成
+## 来源
 
-原始实测快照（`实测数据/extracted/pack4-recolor-success/`）已于 2026-08-04 废弃删除，本仓库不再具备重新生成条件；
-`timeline.json` 以本目录入库版本为准（完整性由 `tests/embodied_agent/replay/test_pack4_dataset.py` 守护）。
+2026-08-01 11:35:49~11:43:29 真机运行（实测数据第 4 包 `pack4-recolor-success`；原始快照
+`实测数据/extracted/pack4-recolor-success/` 已于 2026-08-04 废弃删除），本目录为唯一入库事实源。

@@ -12,12 +12,11 @@ from dataclasses import dataclass
 from math import hypot
 from typing import Literal
 
-from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP, PURPOSE_TRAY_FLOOR
 from embodied_agent.logging_utils import logged
 from embodied_agent.vision.backend import DetectBackend
 from embodied_agent.vision.colors import to_en, to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
-from embodied_agent.vision.opencv.backend import CalibrationNotReadyError, OpenCVDetectBackend
+from embodied_agent.vision.opencv.backend import PLANE_SLOT_FLOOR, OpenCVDetectBackend
 from embodied_agent.vision.task_image import TaskImagePresentationPort, TaskImageStage
 from embodied_agent.vision.vm_client import VmClient
 from robot_protocol.pose import RobotPose
@@ -50,8 +49,7 @@ class VisionSelectionResult:
     candidates: list[SelectionCandidate]
     selection_reason: str
     image_path: str | None = None
-    layer: str | None = None
-    purpose: str | None = None  # 解算所用层的用途文件夹（issue #159）
+    plane: str | None = None  # 解算平面语义（None=逐检测估高，slot_floor=槽底存档，#590）
     color_profile: str | None = None
     calibration_pose: RobotPose | None = None
     capture_pose: RobotPose | None = None
@@ -206,11 +204,13 @@ class VisionService:
     # ─── 检测（原始列表，物体已带绝对坐标与 capture_pose） ───
 
     @logged("vision")
-    async def detect_blocks(
-        self, color: str, capture_pose: RobotPose, *, waypoint: str, layer: str | None = None
-    ) -> list[BlockObject]:
-        """检测源区指定颜色方块（绝对坐标，米）。waypoint 必填（选标定层 / 路由依据）。"""
-        objects = await self._backend.detect(color, waypoint, capture_pose, layer=layer)
+    async def detect_blocks(self, color: str, capture_pose: RobotPose, *, waypoint: str) -> list[BlockObject]:
+        """检测源区指定颜色方块（绝对坐标，米）。waypoint 必填（颜色档案路由）。
+
+        方块类检测走逐检测估高（#590）：每个方块当帧自带接触高度 z，
+        块高差厘米级无需任何档案。
+        """
+        objects = await self._backend.detect(color, waypoint, capture_pose)
         return [self._wrap(obj, BlockObject, color, capture_pose) for obj in objects]
 
     @logged("vision")
@@ -220,20 +220,15 @@ class VisionService:
         capture_pose: RobotPose,
         *,
         waypoint: str,
-        layer: str | None = None,
-        purpose: str | None = None,
     ) -> list[TrayObject]:
         """检测目标区指定颜色托盘（绝对坐标，米）。
 
-        业务路径（layer 缺省）：按用途文件夹取托盘底板层（issue #159），缺层即
-        CalibrationNotReadyError（零跨用途回退）；返回对象的 z = 放置工作高度
-        （槽内物块层 anchor_z，同样缺层即报错）。
-        显式传层为调试/校核路径：z 维持该检测层 anchor_z，不做放置高度覆写。
+        槽检测用存档槽底平面解算 XY（放置精度主战场，存档比逐帧估计稳）；
+        返回对象的 z = 槽底接触高度，放置深度由调用方（装配步）按本块高度
+        抬升——放置下压 = 槽底 + 本块高度（#590）。
         """
-        explicit = layer is not None
-        purpose = purpose or (None if explicit else PURPOSE_TRAY_FLOOR)
-        objects = await self._backend.detect(color, waypoint, capture_pose, layer=layer, purpose=purpose)
-        return [self._wrap_tray(obj, color, capture_pose, waypoint, override_z=not explicit) for obj in objects]
+        objects = await self._backend.detect(color, waypoint, capture_pose, plane=PLANE_SLOT_FLOOR)
+        return [self._wrap_tray(obj, color, capture_pose, waypoint) for obj in objects]
 
     @logged("vision")
     async def detect_blocks_with_evidence(
@@ -242,13 +237,12 @@ class VisionService:
         capture_pose: RobotPose,
         *,
         waypoint: str,
-        layer: str | None = None,
     ):
         """OpenCV 检测方块，并返回同次拍照的世界对象、像素检测与图片路径。"""
         backend = self._opencv_backend
         if backend is None:
             raise RuntimeError("带图像证据的检测仅支持 OpenCV 视觉后端")
-        batch = await backend.detect_with_evidence(color, waypoint, capture_pose, layer=layer)
+        batch = await backend.detect_with_evidence(color, waypoint, capture_pose)
         batch.objects = [self._wrap(obj, BlockObject, color, capture_pose) for obj in batch.objects]
         return batch
 
@@ -259,38 +253,31 @@ class VisionService:
         capture_pose: RobotPose,
         *,
         waypoint: str,
-        layer: str | None = None,
-        purpose: str | None = None,
     ):
-        """OpenCV 检测托盘，并返回同次拍照的世界对象、像素检测与图片路径。层与 z 语义同 detect_trays。"""
+        """OpenCV 检测托盘，并返回同次拍照的世界对象、像素检测与图片路径。平面语义同 detect_trays。"""
         backend = self._opencv_backend
         if backend is None:
             raise RuntimeError("带图像证据的检测仅支持 OpenCV 视觉后端")
-        explicit = layer is not None
-        purpose = purpose or (None if explicit else PURPOSE_TRAY_FLOOR)
-        batch = await backend.detect_with_evidence(color, waypoint, capture_pose, layer=layer, purpose=purpose)
-        batch.objects = [
-            self._wrap_tray(obj, color, capture_pose, waypoint, override_z=not explicit) for obj in batch.objects
-        ]
+        batch = await backend.detect_with_evidence(color, waypoint, capture_pose, plane=PLANE_SLOT_FLOOR)
+        batch.objects = [self._wrap_tray(obj, color, capture_pose, waypoint) for obj in batch.objects]
         return batch
 
     @logged("vision")
     async def detect_blocks_multi(
-        self, colors: list[str], capture_pose: RobotPose, *, waypoint: str, purpose: str | None = None
+        self, colors: list[str], capture_pose: RobotPose, *, waypoint: str
     ) -> dict[str, list[BlockObject]]:
         """一次拍照、同帧多色检测源区方块（issue #208 站位外循环建图），返回各色候选。
 
         OpenCV 后端检测输入是已拍照片，同帧多色天然支持（每站位只拍一张）；
         VM 后端协议限制（裸颜色命令即触发一次拍照，协议 V2.0）无同帧多色能力——
         逐色走 detect_blocks 旧路径，拍照/移动次数与重构前一致（VM 后端行为不变）。
-        purpose（issue #331）：目标区槽内块观测传块顶层用途（PURPOSE_TRAY_BLOCK_TOP），
-        缺省为源区平铺作用域。
+        已放块与源区块同为方块类，统一逐检测估高（#590，用途层已退役）。
         """
         backend = self._opencv_backend
         if backend is None:
             return {color: await self.detect_blocks(color, capture_pose, waypoint=waypoint) for color in colors}
         try:
-            batches = await backend.detect_colors(colors, waypoint, capture_pose, purpose=purpose)
+            batches = await backend.detect_colors(colors, waypoint, capture_pose)
         except Exception:
             self._publish_detection_failure()
             raise
@@ -306,22 +293,20 @@ class VisionService:
     ) -> dict[str, list[TrayObject]]:
         """一次拍照、同帧多色检测目标区托盘，返回各色候选。
 
-        层/z 语义同 detect_trays 业务路径（托盘底板层解算 XY、z 覆写为放置工作高度）；
+        平面/z 语义同 detect_trays（槽底存档平面解算 XY、z = 槽底接触高度）；
         VM 后端逐色旧路径说明见 detect_blocks_multi。
         """
         backend = self._opencv_backend
         if backend is None:
             return {color: await self.detect_trays(color, capture_pose, waypoint=waypoint) for color in colors}
         try:
-            batches = await backend.detect_colors(colors, waypoint, capture_pose, purpose=PURPOSE_TRAY_FLOOR)
+            batches = await backend.detect_colors(colors, waypoint, capture_pose, plane=PLANE_SLOT_FLOOR)
         except Exception:
             self._publish_detection_failure()
             raise
         self._publish_batches(batches)
         return {
-            color: [
-                self._wrap_tray(obj, color, capture_pose, waypoint, override_z=True) for obj in batches[color].objects
-            ]
+            color: [self._wrap_tray(obj, color, capture_pose, waypoint) for obj in batches[color].objects]
             for color in colors
         }
 
@@ -334,13 +319,12 @@ class VisionService:
         capture_pose: RobotPose,
         *,
         waypoint: str,
-        layer: str | None = None,
         hint_xy: tuple[float, float] | None = None,
         exclude_near: list[tuple[float, float]] | None = None,
     ) -> BlockObject | None:
         """找到源区目标方块（找不到返回 None）。hint_xy/exclude_near 原样转发详细接口。"""
         result = await self.find_block_detailed(
-            color, capture_pose, waypoint=waypoint, layer=layer, hint_xy=hint_xy, exclude_near=exclude_near
+            color, capture_pose, waypoint=waypoint, hint_xy=hint_xy, exclude_near=exclude_near
         )
         return result.selected
 
@@ -351,20 +335,12 @@ class VisionService:
         capture_pose: RobotPose,
         *,
         waypoint: str,
-        layer: str | None = None,
-        purpose: str | None = None,
         hint_xy: tuple[float, float] | None = None,
         exclude_near: list[tuple[float, float]] | None = None,
     ) -> TrayObject | None:
         """找到真正的托盘色块（找不到返回 None）。hint_xy/exclude_near 原样转发详细接口。"""
         result = await self.find_tray_detailed(
-            color,
-            capture_pose,
-            waypoint=waypoint,
-            layer=layer,
-            purpose=purpose,
-            hint_xy=hint_xy,
-            exclude_near=exclude_near,
+            color, capture_pose, waypoint=waypoint, hint_xy=hint_xy, exclude_near=exclude_near
         )
         return result.selected
 
@@ -375,7 +351,6 @@ class VisionService:
         capture_pose: RobotPose,
         *,
         waypoint: str,
-        layer: str | None = None,
         hint_xy: tuple[float, float] | None = None,
         exclude_near: list[tuple[float, float]] | None = None,
     ) -> VisionSelectionResult:
@@ -388,7 +363,6 @@ class VisionService:
             color,
             capture_pose,
             waypoint=waypoint,
-            layer=layer,
             object_kind="block",
             hint_xy=hint_xy,
             exclude_near=exclude_near,
@@ -401,8 +375,6 @@ class VisionService:
         capture_pose: RobotPose,
         *,
         waypoint: str,
-        layer: str | None = None,
-        purpose: str | None = None,
         hint_xy: tuple[float, float] | None = None,
         exclude_near: list[tuple[float, float]] | None = None,
     ) -> VisionSelectionResult:
@@ -416,8 +388,6 @@ class VisionService:
             color,
             capture_pose,
             waypoint=waypoint,
-            layer=layer,
-            purpose=purpose,
             object_kind="tray",
             hint_xy=hint_xy,
             exclude_near=exclude_near,
@@ -430,8 +400,6 @@ class VisionService:
         capture_pose: RobotPose,
         *,
         waypoint: str,
-        layer: str | None = None,
-        purpose: str | None = None,
         block_color: str | None = None,
         expected_xy: tuple[float, float] | None = None,
         exclude_near: list[tuple[float, float]] | None = None,
@@ -452,21 +420,17 @@ class VisionService:
                 block_color, capture_pose, waypoint=waypoint, expected_xy=expected_xy
             )
             return measurement.failure is None
-        tray = await self.find_tray(
-            tray_color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose, exclude_near=exclude_near
-        )
+        tray = await self.find_tray(tray_color, capture_pose, waypoint=waypoint, exclude_near=exclude_near)
         if tray is not None:
             return False
-        retry = await self.find_tray(
-            tray_color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose, exclude_near=exclude_near
-        )
+        retry = await self.find_tray(tray_color, capture_pose, waypoint=waypoint, exclude_near=exclude_near)
         return retry is None
 
     @logged("vision")
     async def measure_placement(
         self, block_color: str, capture_pose: RobotPose, *, waypoint: str, expected_xy: tuple[float, float]
     ) -> PlacementMeasurement:
-        """落槽测量（块顶层用途；统一双帧复核，issue #193/#310）。
+        """落槽测量（逐检测估高；统一双帧复核，issue #193/#310）。
 
         生产放置确认与补偿学习共用的唯一落槽语义：同色块一局仅一块，
         最近点 + 槽位容差即结论。OpenCV 专属能力（调用方前置校验后端）。
@@ -475,13 +439,11 @@ class VisionService:
         """
         backend = self._opencv_backend
         if backend is None:
-            raise RuntimeError("落槽测量需要 OpenCV 后端（VM 后端无块顶层用途层）")
+            raise RuntimeError("落槽测量需要 OpenCV 后端（VM 后端无逐检测估高能力）")
         last_image_path: str | None = None
         for _ in range(2):
             try:
-                batches = await backend.detect_colors(
-                    [block_color], waypoint, capture_pose, purpose=PURPOSE_TRAY_BLOCK_TOP
-                )
+                batches = await backend.detect_colors([block_color], waypoint, capture_pose)
             except Exception:
                 self._publish_detection_failure()
                 raise
@@ -499,15 +461,20 @@ class VisionService:
             )
         return PlacementMeasurement(measured=None, distance_m=None, image_path=last_image_path, failure="not_detected")
 
-    # ─── 标定热更新（九点标定完成/删层/切默认后由路由调用） ───
+    # ─── 标定热更新（多高度标定完成/删除后由 store 订阅调用） ───
 
-    def reload_calibration(self, waypoint: str) -> None:
-        """热更新指定观察位的标定层（透传后端；VM 后端空实现）。"""
-        self._backend.reload(waypoint)
+    def reload_camera_model(self) -> None:
+        """热更新全局相机模型（透传后端；VM 后端空实现）。"""
+        self._backend.reload()
 
-    def remove_calibration(self, waypoint: str) -> None:
-        """移除指定观察位的全部标定层（透传后端；VM 后端空实现）。"""
-        self._backend.remove(waypoint)
+    def remove_camera_model(self) -> None:
+        """全局相机模型整体失效（透传后端；VM 后端空实现）。"""
+        self._backend.remove()
+
+    def table_plane_touch_z(self) -> float | None:
+        """源区台面接触高度（放置深度按本块高度抬升用，#590）；VM 后端返回 None。"""
+        backend = self._opencv_backend
+        return backend.table_plane_touch_z() if backend is not None else None
 
     # ─── 内部 ───
 
@@ -516,28 +483,14 @@ class VisionService:
         """绝对坐标包装为业务对象（带颜色与拍照位姿）。"""
         return cls(x=obj.x, y=obj.y, z=obj.z, angle=obj.angle, color=to_zh(color), capture_pose=capture_pose)
 
-    def _wrap_tray(
-        self, obj: VisionObject, color: str, capture_pose: RobotPose, waypoint: str, *, override_z: bool
-    ) -> TrayObject:
-        """托盘包装：业务路径（override_z）把 z 覆写为放置工作高度（issue #159）。
+    def _wrap_tray(self, obj: VisionObject, color: str, capture_pose: RobotPose, waypoint: str) -> TrayObject:
+        """托盘包装：OpenCV 后端 z 已是槽底接触高度（#590），无需覆写。
 
-        托盘 XY 在底板层解算，但 place 的 press 基准必须是槽内物块层顶面——不能沿用
-        检测层 z：检测层是底板层时那是槽底高度，会压到槽底以下把物块怼进托盘。
-        槽内物块层缺失时显式报错（零跨用途回退，#125 撞机教训）；VM 后端无层概念不覆写。
-        显式传层的调试/校核路径（override_z=False）不覆写。
+        旧用途层时代此处把 z 覆写为槽内物块层 anchor_z（放置工作高度）；
+        块高厘米级不固定后该常数不存在——放置深度 = 槽底 + 本块高度，
+        由装配步拿到抓取块后计算。VM 后端 z = work_z（无模型概念，不覆写）。
         """
-        wrapped = self._wrap(obj, TrayObject, color, capture_pose)
-        if override_z and self._opencv_backend is not None:
-            place_z = self._place_anchor_z(waypoint)
-            if place_z is None:
-                raise CalibrationNotReadyError("uncalibrated", waypoint, purpose=PURPOSE_TRAY_BLOCK_TOP)
-            wrapped.z = place_z
-        return wrapped
-
-    def _place_anchor_z(self, waypoint: str) -> float | None:
-        """放置工作高度（槽内物块层文件夹默认层 anchor_z，缺失返回 None）；VM 后端返回 None。"""
-        backend = self._opencv_backend
-        return backend.place_anchor_z(waypoint) if backend is not None else None
+        return self._wrap(obj, TrayObject, color, capture_pose)
 
     async def _find_detailed(
         self,
@@ -545,33 +498,28 @@ class VisionService:
         capture_pose: RobotPose,
         *,
         waypoint: str,
-        layer: str | None,
         object_kind: str,
-        purpose: str | None = None,
         hint_xy: tuple[float, float] | None = None,
         exclude_near: list[tuple[float, float]] | None = None,
     ) -> VisionSelectionResult:
         if self._opencv_backend is None:
             if object_kind == "block":
-                objects = await self.detect_blocks(color, capture_pose, waypoint=waypoint, layer=layer)
+                objects = await self.detect_blocks(color, capture_pose, waypoint=waypoint)
             else:
-                objects = await self.detect_trays(color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose)
+                objects = await self.detect_trays(color, capture_pose, waypoint=waypoint)
             return self._select(objects, hint_xy=hint_xy, exclude_near=exclude_near)
 
         try:
             if object_kind == "block":
-                batch = await self.detect_blocks_with_evidence(color, capture_pose, waypoint=waypoint, layer=layer)
+                batch = await self.detect_blocks_with_evidence(color, capture_pose, waypoint=waypoint)
             else:
-                batch = await self.detect_trays_with_evidence(
-                    color, capture_pose, waypoint=waypoint, layer=layer, purpose=purpose
-                )
+                batch = await self.detect_trays_with_evidence(color, capture_pose, waypoint=waypoint)
         except Exception:
             self._publish_detection_failure()
             raise
         result = self._select(batch.objects, hint_xy=hint_xy, pixels=batch.detections, exclude_near=exclude_near)
         result.image_path = batch.image_path
-        result.layer = getattr(batch, "layer", layer)
-        result.purpose = getattr(batch, "purpose", purpose)
+        result.plane = getattr(batch, "plane", None)
         result.color_profile = getattr(batch, "color_profile", None)
         result.calibration_pose = getattr(batch, "calibration_pose", None)
         result.capture_pose = getattr(batch, "capture_pose", capture_pose)

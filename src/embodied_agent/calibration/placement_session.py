@@ -11,7 +11,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 
-from embodied_agent.calibration.homography_catalog import HomographyCatalog
+from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.calibration.placement import (
     PlacementCorrectionStore,
     PlacementSample,
@@ -19,7 +19,7 @@ from embodied_agent.calibration.placement import (
     apply_correction,
     mean_correction,
     relative_correction,
-    resolve_layer_fingerprints,
+    resolve_calibration_fingerprints,
 )
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
@@ -99,7 +99,7 @@ class PlacementCorrectionService:
         *,
         robot,
         vision,
-        catalog: HomographyCatalog,
+        camera_model_store: CameraModelStore,
         store: PlacementCorrectionStore,
         config: AppConfig,
         motion,
@@ -110,7 +110,7 @@ class PlacementCorrectionService:
     ) -> None:
         self._robot = robot
         self._vision = vision
-        self._catalog = catalog
+        self._camera_model_store = camera_model_store
         self._store = store
         self._config = config
         self._motion_manager = motion
@@ -143,15 +143,13 @@ class PlacementCorrectionService:
 
     def layer_fingerprints(self) -> dict[str, str]:
         try:
-            return resolve_layer_fingerprints(
-                self._catalog,
-                SOURCE_WAYPOINT,
-                TARGET_WAYPOINT,
+            return resolve_calibration_fingerprints(
+                self._camera_model_store,
                 verticality_fingerprint=self._verticality_fingerprint(),
             )
         except (LookupError, ValueError) as exc:
             raise PlacementCorrectionError(
-                "三类默认 N 点标定未全部就绪，且 Homography 不允许回退",
+                "全局相机模型未标定，视觉解算不允许回退",
                 status_code=409,
                 reason="homography_not_ready",
             ) from exc
@@ -519,8 +517,7 @@ class PlacementCorrectionService:
         selected = result.selected
         selected_candidate = next((candidate for candidate in result.candidates if candidate.selected), None)
         return {
-            "layer": result.layer,
-            "purpose": result.purpose,
+            "plane": result.plane,
             "color_profile": result.color_profile,
             "selection_reason": result.selection_reason,
             "selected_object": (

@@ -56,34 +56,34 @@ async def _serve_with_exit_cleanup(
         await _cleanup_once()
 
 
-def register_homography_catalog_subscribers(
-    catalog,
+def register_camera_model_subscribers(
+    store,
     *,
     vision,
     placement_correction,
     placement_compensation,
 ) -> None:
-    """标定层目录「写入即通知」的生产订阅注册（issue #401）：组合根唯一注册点。
+    """全局相机模型 store「写入即通知」的生产订阅注册（issue #401/#590）：组合根唯一注册点。
 
-    - vision 热更新：REMOVE → remove_calibration、其余 → reload_calibration（含颜色档案
-      reload；VM 后端为空实现）
+    - vision 热更新：REMOVE → remove_camera_model、其余 → reload_camera_model
+      （VM 后端为空实现）
     - placement_correction 刷新（生效样本重派生）
     - placement_compensation 刷新（refresh_state 重解析指纹链 + 经验重读——漏刷修复：
-      此前 homography 变更不刷新补偿，重标后补偿经验静默失效，ADR 0013 失效链补齐）
+      此前标定变更不刷新补偿，重标后补偿经验静默失效，ADR 0013 失效链补齐）
 
     测试夹具复用本函数即锁定生产接线本身，而非复刻一份。
     """
-    from embodied_agent.calibration.homography_catalog import ChangeKind
+    from embodied_agent.calibration.camera_model_store import ChangeKind
 
-    def _reload_vision_on_catalog_change(change) -> None:
+    def _reload_vision_on_model_change(change) -> None:
         if change.kind is ChangeKind.REMOVE:
-            vision.remove_calibration(change.waypoint)
+            vision.remove_camera_model()
         else:
-            vision.reload_calibration(change.waypoint)
+            vision.reload_camera_model()
 
-    catalog.add_subscriber(_reload_vision_on_catalog_change)
-    catalog.add_subscriber(lambda _change: placement_correction.refresh_current_correction())
-    catalog.add_subscriber(lambda _change: placement_compensation.refresh_state())
+    store.add_subscriber(_reload_vision_on_model_change)
+    store.add_subscriber(lambda _change: placement_correction.refresh_current_correction())
+    store.add_subscriber(lambda _change: placement_compensation.refresh_state())
 
 
 async def _open_browser_when_ready(host: str, port: int, max_wait_s: float = 10.0) -> None:
@@ -424,24 +424,28 @@ def serve() -> None:
 
     detection = DetectionService()
 
-    # 标定层目录：进程内唯一生产实例（issue #401 实例归一）。vision 后端启动快照、
-    # 放置校正/补偿服务与 GUI 路由全部共享此实例；「写入即通知」的订阅注册见下文组合根。
-    from embodied_agent.calibration.homography_catalog import HomographyCatalog
+    # 全局相机模型 store：进程内唯一生产实例（issue #401 实例归一，#590）。vision
+    # 后端启动快照、放置校正/补偿服务与 GUI 路由全部共享此实例；「写入即通知」的
+    # 订阅注册见下文组合根。
+    from embodied_agent.calibration.camera_model_store import CameraModelStore
 
-    homography_catalog = HomographyCatalog()
+    camera_model_store = CameraModelStore()
 
     # 检测后端（vision_backend 切换；两适配器都输出绝对坐标米）
     if config.vision_backend == "opencv":
         from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 
-        # 扫描新标定目录加载全部观察位的全部标定层（旧格式拒绝读取）；
-        # 标定完成后的热更新走 VisionService.reload_calibration，免重启
+        # 加载全局相机模型快照（缺失 = 未标定，检测时显式报错）；
+        # 标定完成后的热更新走 VisionService.reload_camera_model，免重启
         backend = OpenCVDetectBackend.load_all(
-            homography_catalog, image_dir=config.image_dir, vm_client=vm_client, detection=detection
+            camera_model_store,
+            image_dir=config.image_dir,
+            vm_client=vm_client,
+            detection=detection,
+            block_edge_mm=config.block_edge_mm,
         )
-        loaded = backend.loaded_layer_count
-        if loaded:
-            gui.logger.log("vision", "opencv_init", f"OpenCV 后端已加载 {loaded} 个标定层")
+        if backend.has_model:
+            gui.logger.log("vision", "opencv_init", "OpenCV 后端已加载全局相机模型")
     else:
         from embodied_agent.vision.vm_adapter import VmDetectAdapter
 
@@ -483,7 +487,7 @@ def serve() -> None:
     placement_correction = PlacementCorrectionService(
         robot=robot_service,
         vision=vision_service,
-        catalog=homography_catalog,
+        camera_model_store=camera_model_store,
         store=placement_store,
         config=config,
         motion=motion_manager,
@@ -500,7 +504,7 @@ def serve() -> None:
     compensation_store = PlacementCompensationStore()
     placement_compensation = PlacementCompensationService(
         robot=robot_service,
-        catalog=homography_catalog,
+        camera_model_store=camera_model_store,
         store=compensation_store,
         config=config,
         motion=motion_manager,
@@ -512,10 +516,10 @@ def serve() -> None:
         logger=gui.logger,
     )
 
-    # 写入即通知（issue #401）：标定层目录变更的订阅注册全部在组合根，
-    # 实现集中在模块级 register_homography_catalog_subscribers（测试夹具复用同函数锁定接线）
-    register_homography_catalog_subscribers(
-        homography_catalog,
+    # 写入即通知（issue #401/#590）：全局相机模型变更的订阅注册全部在组合根，
+    # 实现集中在模块级 register_camera_model_subscribers（测试夹具复用同函数锁定接线）
+    register_camera_model_subscribers(
+        camera_model_store,
         vision=vision_service,
         placement_correction=placement_correction,
         placement_compensation=placement_compensation,
@@ -530,7 +534,7 @@ def serve() -> None:
         placement_store=placement_store,
         verticality_store=verticality_store,
         compensation_store=compensation_store,
-        catalog=homography_catalog,
+        camera_model_store=camera_model_store,
     )
     if migration_audit is not None:
         gui.logger.log(
@@ -624,7 +628,7 @@ def serve() -> None:
         create_router(
             gui,
             config,
-            catalog=homography_catalog,
+            camera_model_store=camera_model_store,
             robot=robot_service,
             motion=motion_manager,
             image_dir=config.image_dir,

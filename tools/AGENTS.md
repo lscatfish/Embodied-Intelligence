@@ -14,7 +14,6 @@
 | `vm_tcp_test/` | VisionMaster TCP 协议全面测试（六色/边界/连续/恢复） |
 | `speech_assets/` | 批量生成预合成 TTS 语音文件 |
 | `benchmarks/` | 一次性基准脚本（如 tts_cpu_vs_gpu.py），非独立包 |
-| `vision_error/` | 视觉误差自一致性测量 + 离线重算 A/B（issue #255/#257，复用 src 检测/单应/运动边界公共能力） |
 
 ## 铁律（根 AGENTS.md 的重申与具体化）
 

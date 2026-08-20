@@ -7,9 +7,9 @@ import math
 import numpy as np
 import pytest
 
-from robot_protocol.pose import RobotPose
-
 cv2 = pytest.importorskip("cv2")
+
+from camera_model_testkit import ANCHOR_TOUCH, consistent_detection, flange_pose  # noqa: E402
 
 
 def make_red_block_image(
@@ -25,6 +25,15 @@ def make_red_block_image(
     rect = ((center[0], center[1]), (size_px, size_px), angle_deg)
     box = cv2.boxPoints(rect).astype(np.int32)
     cv2.fillPoly(img, [box], (0, 0, 220))  # BGR 红色
+    return img
+
+
+def make_block_image(corners_px: list[tuple[float, float]]) -> np.ndarray:
+    """在合成投影角点处绘制 30mm 红色方块（与合成模型自洽）。"""
+    img = np.zeros((960, 1280, 3), dtype=np.uint8)
+    img[:] = (40, 40, 40)
+    box = np.array([(px[0], px[1]) for px in corners_px], dtype=np.int32)
+    cv2.fillPoly(img, [box], (0, 0, 220))
     return img
 
 
@@ -197,58 +206,41 @@ class TestOpenCVDetectBackend:
     """端到端：合成图像 → detect() → 世界坐标。"""
 
     @pytest.fixture
-    def backend_with_identity_homography(self, tmp_path):
-        """OpenCVDetectBackend + 简单缩放 homography。"""
-        from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
-        from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+    def backend_with_model(self, tmp_path):
+        """OpenCVDetectBackend + 合成全局相机模型（隔离真实颜色档案）。"""
+        from camera_model_testkit import build_backend
+
         from embodied_agent.vision.opencv.color_profile import ColorProfileStore
-        from embodied_agent.vision.opencv.homography import HomographyModel
 
-        model = HomographyModel.from_matrix(np.array([[0.1, 0, 0], [0, 0.1, 0], [0, 0, 1]], dtype=np.float64))
-        catalog = HomographyCatalog(tmp_path / "homography")
-        catalog.publish(
-            LayerDraft(
-                LayerRef(LayerScope("source_area_obs"), "default"),
-                model,
-                anchor_z=0.0,
-                calibration_pose=RobotPose(x=0.0, y=0.0, z=0.15, qw=1.0),
-            )
-        )
-
-        backend = OpenCVDetectBackend(
-            calibrations=catalog.inventory(),
+        _store, backend, _archives = build_backend(
+            tmp_path,
             image_dir=str(tmp_path),
-            color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"),  # 隔离真实标定数据
-            catalog=catalog,
+            color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"),
         )
         return backend
 
     @pytest.mark.asyncio
-    async def test_detect_with_evidence_uses_same_image(self, backend_with_identity_homography, tmp_path):
-        from robot_protocol.pose import RobotPose
-
+    async def test_detect_with_evidence_uses_same_image(self, backend_with_model, tmp_path):
         image_path = tmp_path / "00_evidence.jpeg"
-        cv2.imwrite(str(image_path), make_red_block_image(center=(320, 240), size_px=60))
-        pose = RobotPose(x=0.0, y=0.0, z=0.15, qw=1.0)
+        det = consistent_detection((0.42, -0.28), plane_touch_z=ANCHOR_TOUCH, pose=flange_pose())
+        cv2.imwrite(str(image_path), make_block_image(det["corners_px"]))
 
-        batch = await backend_with_identity_homography.detect_with_evidence(
+        batch = await backend_with_model.detect_with_evidence(
             "RED",
             "source_area_obs",
-            pose,
+            flange_pose(),
         )
 
         assert batch.image_path == str(image_path)
         assert len(batch.objects) == len(batch.detections) == 1
-        assert batch.detections[0]["center_u"] == pytest.approx(320, abs=2)
+        # 像素中心 = 合成投影中心（允许检测亚像素偏移）
+        assert batch.detections[0]["center_u"] == pytest.approx(det["center_u"], abs=3)
         assert len(batch.detections[0]["corners_px"]) == 4
 
     @pytest.mark.asyncio
-    async def test_detect_no_target_returns_empty(self, backend_with_identity_homography, tmp_path):
-        from robot_protocol.pose import RobotPose
-
+    async def test_detect_no_target_returns_empty(self, backend_with_model, tmp_path):
         img = np.zeros((480, 640, 3), dtype=np.uint8)
         cv2.imwrite(str(tmp_path / "00_empty.jpeg"), img)
 
-        pose = RobotPose(x=0.0, y=0.0, z=0.15, qw=1.0)
-        results = await backend_with_identity_homography.detect("RED", "source_area_obs", pose)
+        results = await backend_with_model.detect("RED", "source_area_obs", flange_pose())
         assert results == []

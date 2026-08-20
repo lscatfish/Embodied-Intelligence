@@ -15,7 +15,7 @@ from robot_protocol.pose import RobotPose
 
 
 class VmDetectAdapter:
-    """VM 检测后端。忽略 waypoint/layer/purpose（VM 无标定层概念）。"""
+    """VM 检测后端。忽略 waypoint/plane（VM 无全局相机模型概念）。"""
 
     def __init__(self, vm: VmClient, config: AppConfig):
         self._vm = vm
@@ -27,13 +27,12 @@ class VmDetectAdapter:
         waypoint: str,
         capture_pose: RobotPose,
         *,
-        layer: str | None = None,
-        purpose: str | None = None,
+        plane: str | None = None,
     ) -> list[VisionObject]:
         """VM 检测 → 相机系 mm → 绝对坐标米。angle 已是世界系逆时针正（协议层取反）。
 
         解算：吸盘目标 = 拍照位姿 XY + VM 偏移(mm→m) + 相机→吸盘平移；Z = 工作高度。
-        layer/purpose：VM 无标定层概念，一律忽略（issue #159 签名对齐）。
+        plane：VM 无全局相机模型概念，一律忽略（#590 签名对齐）。
         """
         result = await self._vm.detect_objects(color)
         objects: list[VisionObject] = []
@@ -45,8 +44,8 @@ class VmDetectAdapter:
             )
         return objects
 
-    def reload(self, waypoint: str) -> None:
-        """VM 无标定层概念，空实现。"""
+    def reload(self) -> None:
+        """VM 无全局相机模型概念，空实现。"""
 
-    def remove(self, waypoint: str) -> None:
-        """VM 无标定层概念，空实现。"""
+    def remove(self) -> None:
+        """VM 无全局相机模型概念，空实现。"""

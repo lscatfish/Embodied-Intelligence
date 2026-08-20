@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Literal
 
@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
     from embodied_agent.agent.tasks.visual_search import VisualSearcher
     from embodied_agent.agent.workspace import AssemblyWorkspace
+    from embodied_agent.config import AppConfig
     from embodied_agent.robot.service import RobotService
     from embodied_agent.vision.service import VisionService
 
@@ -92,6 +93,7 @@ class AssemblyStepExecutor:
         log: Callable[[str, str, str], None],
         cancel: CancellationGuard,
         *,
+        config: AppConfig | None = None,
         follower: BoardPoseFollower | None = None,
         searcher: VisualSearcher | None = None,
     ):
@@ -100,6 +102,8 @@ class AssemblyStepExecutor:
         self._workspace = workspace
         self._log = log
         self._cancel = cancel
+        # config 缺省 None = 不下压（VM 后端 z=work_z 语义不动；旧测试边界）
+        self._config = config
         self._follower = follower
         self._searcher = searcher
 
@@ -170,10 +174,21 @@ class AssemblyStepExecutor:
                 failure=AssemblyStepFailure.BLOCK_NOT_FOUND,
             )
 
-        await motion.pick_block(block.to_pick_target())
+        table_touch = self._vision.table_plane_touch_z()
+        pick_target = block.to_pick_target()
+        if table_touch is not None and self._config is not None:
+            # 吸取下压（#590）：估高含方块侧面色带 → 系统性偏早停（不接触不密封），
+            # 下降终点压过检测 Z 由弹簧吸收，量进配置（真机验收实测后调）
+            pick_target = replace(pick_target, z=pick_target.z - self._config.grip_press_m)
+        await motion.pick_block(pick_target)
         self._cancel.checkpoint()
+        # 放置深度按本块高度抬升（#590）：块高厘米级不固定，下压 = 槽底接触高度 +
+        # 本块高度（本块顶检测 Z − 台面存档）；VM 后端无存档，沿用其 z 语义不动
+        place_target = tray.to_place_target()
+        if table_touch is not None:
+            place_target = replace(place_target, z=tray.z + (block.z - table_touch))
         # tray_key 路由自动补偿层 B（issue #265）；缺省行为与无补偿时完全一致
-        await motion.place_block(tray.to_place_target(), tray_key=WorkspaceObject.tray(target_color).constellation_key)
+        await motion.place_block(place_target, tray_key=WorkspaceObject.tray(target_color).constellation_key)
         self._cancel.checkpoint()
 
         if block_color == target_color:

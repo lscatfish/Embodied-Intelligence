@@ -2,51 +2,37 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import replace
+from pathlib import Path
 
-import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from embodied_agent.calibration.homography_catalog import (
-    PURPOSE_TRAY_BLOCK_TOP,
-    PURPOSE_TRAY_FLOOR,
-    HomographyCatalog,
-    LayerDraft,
-    LayerRef,
-    LayerScope,
-)
-from embodied_agent.calibration.placement import PlacementCorrectionStore
-from embodied_agent.calibration.placement_session import PlacementCorrectionService
-from embodied_agent.config import AppConfig
-from embodied_agent.gui.api.placement_correction import create_placement_correction_router
-from embodied_agent.motion.configuration import MotionConfigurationRepository
-from embodied_agent.motion.executor import MotionManager
-from embodied_agent.robot.placement_math import PickTarget
-from embodied_agent.vision.models import BlockObject, TrayObject
-from embodied_agent.vision.opencv.homography import HomographyModel
-from embodied_agent.vision.service import VisionSelectionResult
-from robot_protocol.pose import RobotPose
+# 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
+
+from camera_model_testkit import publish_synthetic_model  # noqa: E402
+
+from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
+from embodied_agent.calibration.placement import PlacementCorrectionStore  # noqa: E402
+from embodied_agent.calibration.placement_session import PlacementCorrectionService  # noqa: E402
+from embodied_agent.config import AppConfig  # noqa: E402
+from embodied_agent.gui.api.placement_correction import create_placement_correction_router  # noqa: E402
+from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
+from embodied_agent.motion.executor import MotionManager  # noqa: E402
+from embodied_agent.robot.placement_math import PickTarget  # noqa: E402
+from embodied_agent.vision.models import BlockObject, TrayObject  # noqa: E402
+from embodied_agent.vision.service import VisionSelectionResult  # noqa: E402
+from robot_protocol.pose import RobotPose  # noqa: E402
 
 
-def _catalog(root) -> HomographyCatalog:
-    catalog = HomographyCatalog(root / "homography")
-    model = HomographyModel.from_matrix(np.eye(3), reprojection_error=0.2, point_count=9)
-    for waypoint, purpose, anchor_z, pose in (
-        ("source_area_obs", None, 0.10, RobotPose(x=0.30, y=-0.20, z=0.20)),
-        ("target_area_obs", PURPOSE_TRAY_FLOOR, 0.09, RobotPose(x=0.30, y=0.20, z=0.20)),
-        ("target_area_obs", PURPOSE_TRAY_BLOCK_TOP, 0.10, RobotPose(x=0.30, y=0.20, z=0.20)),
-    ):
-        catalog.publish(
-            LayerDraft(
-                LayerRef(LayerScope(waypoint, purpose), "default"),
-                model,
-                anchor_z=anchor_z,
-                calibration_pose=pose,
-            )
-        )
-    return catalog
+def _camera_model_store(root) -> CameraModelStore:
+    """合成模型经 testkit 发布到 CameraModelStore（#590 全局模型单指纹）。"""
+    store = CameraModelStore(root / "camera_model.json")
+    publish_synthetic_model(store)
+    return store
 
 
 class _RobotBoundary:
@@ -121,20 +107,21 @@ class _VisionBoundary:
     async def probe(self):
         return True
 
+    def _result(self, obj, pose):
+        # 服务侧 _observation_evidence 仍读 layer/purpose 属性（#590 待清理），
+        # 测试替身补齐这两项以满足鸭子类型，业务字段走新 VisionSelectionResult。
+        result = VisionSelectionResult(obj, [], "first_available", image_path=self.image_path)
+        result.layer = "default"
+        result.purpose = "tray_floor"
+        return result
+
     async def find_block_detailed(self, color, pose, *, waypoint):
         obj = BlockObject(x=0.31, y=-0.19, z=0.10, color=color, capture_pose=pose)
-        return VisionSelectionResult(obj, [], "first_available", image_path=self.image_path, layer="default")
+        return self._result(obj, pose)
 
     async def find_tray_detailed(self, color, pose, *, waypoint):
         obj = TrayObject(x=0.40, y=0.20, z=0.10, color=color, capture_pose=pose)
-        return VisionSelectionResult(
-            obj,
-            [],
-            "first_available",
-            image_path=self.image_path,
-            layer="default",
-            purpose=PURPOSE_TRAY_FLOOR,
-        )
+        return self._result(obj, pose)
 
 
 def _service(tmp_path, robot_type=_RobotBoundary):
@@ -149,7 +136,7 @@ def _service(tmp_path, robot_type=_RobotBoundary):
     service = PlacementCorrectionService(
         robot=robot,
         vision=_VisionBoundary(image_path),
-        catalog=_catalog(tmp_path),
+        camera_model_store=_camera_model_store(tmp_path),
         store=store,
         config=AppConfig(_env_file=None, vision_backend="opencv", release_settle_s=0.0),
         motion=motion,

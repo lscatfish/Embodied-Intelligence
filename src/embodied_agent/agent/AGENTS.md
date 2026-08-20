@@ -46,7 +46,7 @@
 
 - `AssemblyTaskRunner` 仅在 `CAPTURE_POSITIONS=3` 时调用 `AssemblyPositionPriorBuilder.build(tasks, motion=motion)`；它与总起句播报并行，播报由 Announcer 内部串行，业务代码不再等待复述完成（issue #340）。
 - 建档 = 目标区主观察位一帧六槽同帧全检（issue #341，ADR 0014）：各槽位置 + 当帧框角直接写入工作区；块侧不建图（块乱动是常态，每次抓取现拍现找）；跨站位平均、50mm 发散剔除、多站位 4θ 圆均值已退役。
-- 站位清单是 runtime_config 配置数据（issue #550，`observation_stations.json`）：建档只取 `DEFAULT_TRAY_MAPPING_STATION`（target 区主观察位）；反应式视觉搜索（visual_search）按配置遍历主观察位 + 子观察点。同标定属主站位经观察位 XY 补偿复用标定层；站位过滤纪律（detects 类别过滤、无效示教位姿跳过、20mm 内重复站位去重、跳过日志回调）由 `eligible_stations()` 公共函数统一执行（issue #394 收编，全仓库唯一实现）。
+- 站位清单是 runtime_config 配置数据（issue #550，`observation_stations.json`）：建档只取 `DEFAULT_TRAY_MAPPING_STATION`（target 区主观察位）；反应式视觉搜索（visual_search）按配置遍历主观察位 + 子观察点。全局相机模型（#590）按拍照位姿精确吸收任意站位（同姿态纯 XY 平移）的平移，旧「标定属主站位 XY 补偿」机制已退役；站位过滤纪律（detects 类别过滤、无效示教位姿跳过、20mm 内重复站位去重、跳过日志回调）由 `eligible_stations()` 公共函数统一执行（issue #394 收编，全仓库唯一实现）。
 - 仅建档本局任务涉及的槽色；只有已有本地颜色档案的颜色可写入建档（OpenCV），VM 保留逐色检测。建档缺失不阻断正式装配。
 
 ### 运动配置快照与严格边界

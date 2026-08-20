@@ -1,61 +1,50 @@
-"""OpenCVDetectBackend：组合 detector + 标定层目录快照 + 图像读取。"""
+"""OpenCVDetectBackend：组合 detector + 全局相机模型快照 + 图像读取。
+
+解算内核（issue #590）：全局相机模型一次标定、全场共用——每个检测到的
+30mm 色块从当帧照片自带 Z（尺寸先验估高，方块/已放块），槽检测用存档
+槽底平面（精度主战场，存档值比逐帧估计稳）；像素先去畸变再进模型。
+拍照位姿守卫只剩朝向闸（≤1°，ADR 0014 观测 RZ 锁定）：高度与 XY 平移
+由模型按「拍照位姿 − 标定基准位姿」修正精确吸收，ΔZ 5mm 旧闸已删除。
+"""
 
 from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from pathlib import Path
 
 import cv2
 
-from embodied_agent.calibration.homography_catalog import (
-    PURPOSE_LABELS,
-    PURPOSE_TRAY_BLOCK_TOP,
-    CatalogView,
-    HomographyCatalog,
-    InvalidLayerScopeError,
-    LayerNotFoundError,
-    StoredLayer,
-)
+from embodied_agent.calibration.camera_model_store import CameraModelStore, PlaneArchives, StoredCameraModel
 from embodied_agent.vision.colors import to_en
 from embodied_agent.vision.models import VisionObject
+from embodied_agent.vision.opencv.camera_model import GlobalCameraModel
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 from embodied_agent.vision.opencv.detector import ColorDetector
 from robot_protocol.pose import RobotPose, quaternion_angle_deg
 
+# 平面语义（#590）：None = 逐检测估高（方块类）；slot_floor = 槽底存档平面
+PLANE_SLOT_FLOOR = "slot_floor"
+
+# 朝向闸（度）：整套线性模型的前提是「拍照朝向 = 标定朝向」（ADR 0014
+# 观测 RZ 锁定），超限说明示教点被改/走错点位/臂故障——宁可停不猜
+_ORIENTATION_LIMIT_DEG = 1.0
+
 
 class CalibrationNotReadyError(RuntimeError):
-    """标定未就绪。reason 机器可读，路由层据此给引导文案：
+    """全局相机模型未就绪。reason 机器可读（"uncalibrated"），路由层据此给引导文案。"""
 
-    "uncalibrated"：该观察位（或指定用途文件夹）没有任何标定层 → 引导去九点标定页标定
-    "layer_not_found"：指定的标定层不存在 → 引导检查层名或标定该层
-
-    purpose（issue #159）：错误发生在哪个用途文件夹作用域，None = 无用途平铺。
-    """
-
-    def __init__(self, reason: str, waypoint: str, layer: str | None = None, purpose: str | None = None):
+    def __init__(self, reason: str = "uncalibrated"):
         self.reason = reason
-        self.waypoint = waypoint
-        self.layer = layer
-        self.purpose = purpose
-        scope = f"观察位 {waypoint} 的「{PURPOSE_LABELS[purpose]}」" if purpose else f"观察位 {waypoint}"
-        if reason == "uncalibrated":
-            msg = f"{scope}未标定（无任何标定层），请先在九点标定页完成标定"
-        else:
-            msg = f"{scope}没有标定层 {layer!r}，请检查层名或先标定该层"
-        super().__init__(msg)
+        super().__init__("全局相机模型未标定，请先在九点标定页完成多高度标定（锚定 + 多档扫点）")
 
 
 class ObservationPoseMismatchError(RuntimeError):
-    """拍照法兰的 Z/旋转超出 Homography 可接受容差。"""
+    """拍照法兰朝向与标定朝向差超出容差（高度/平移已被模型精确吸收，不设闸）。"""
 
-    def __init__(self, *, delta_z_m: float, rotation_deg: float):
-        self.delta_z_m = delta_z_m
+    def __init__(self, *, rotation_deg: float):
         self.rotation_deg = rotation_deg
-        super().__init__(
-            f"观察位姿超限：|ΔZ|={abs(delta_z_m) * 1000:.1f}mm（限 5mm），旋转夹角={rotation_deg:.2f}°（限 1°）"
-        )
+        super().__init__(f"拍照朝向与标定朝向差 {rotation_deg:.2f}°（限 {_ORIENTATION_LIMIT_DEG}°）")
 
 
 @dataclass
@@ -65,8 +54,7 @@ class OpenCVDetectionBatch:
     objects: list[VisionObject]
     detections: list[dict]
     image_path: str
-    layer: str | None = None
-    purpose: str | None = None  # 解算所用层所在的用途文件夹（issue #159）
+    plane: str | None = None  # 解算平面语义（None=逐检测估高，slot_floor=槽底存档）
     color_profile: str | None = None
     calibration_pose: RobotPose | None = None
     capture_pose: RobotPose | None = None
@@ -78,25 +66,27 @@ class OpenCVDetectBackend:
 
     def __init__(
         self,
-        catalog: HomographyCatalog,
-        calibrations: CatalogView | None = None,
+        store: CameraModelStore,
+        stored: StoredCameraModel | None = None,
         image_dir: str = "./data/images",
         detector: ColorDetector | None = None,
         vm_client=None,
         color_profiles: ColorProfileStore | None = None,
         detection: DetectionService | None = None,
         capture_observer=None,
+        block_edge_mm: float = 30.0,
     ):
-        # 标定层目录一律注入（issue #401 实例归一）：生产为 cli 组合根唯一实例，
-        # 本后端不再自建 catalog，热更新由目录订阅机制在组合根驱动。
-        self._catalog = catalog
-        self._calibrations = {view.waypoint: view for view in calibrations.waypoints} if calibrations else {}
+        # store 一律注入（issue #401 实例归一）：生产为组合根唯一实例，
+        # 热更新由 store 订阅机制在组合根驱动。
+        self._store = store
+        self._stored = stored
         self._image_dir = image_dir
         self._vm_client = vm_client  # VmClient | None（用于 CAPTURE 拍照）
         # 像素级检测统一委托 DetectionService（issue #94：策略显式化）。
         # 未注入时按 detector/color_profiles 参数现场组合（测试与独立用法保持兼容）。
         self._detection = detection or DetectionService(detector=detector, color_profiles=color_profiles)
         self._capture_observer = capture_observer
+        self._block_edge_mm = float(block_edge_mm)
 
     def set_capture_observer(self, observer) -> None:
         """设置已有 CAPTURE 完成后的展示观察者。"""
@@ -108,43 +98,40 @@ class OpenCVDetectBackend:
         return self._detection.color_profiles
 
     @property
-    def loaded_layer_count(self) -> int:
-        """已加载的标定层总数（启动日志用）。"""
-        return sum(len(scope.layers) for view in self._calibrations.values() for scope in view.scopes)
+    def has_model(self) -> bool:
+        """是否已加载全局相机模型（启动日志用）。"""
+        return self._stored is not None
 
     @classmethod
     def load_all(
         cls,
-        catalog: HomographyCatalog,
+        store: CameraModelStore,
         image_dir: str = "./data/images",
         detector: ColorDetector | None = None,
         vm_client=None,
         color_profiles: ColorProfileStore | None = None,
         detection: DetectionService | None = None,
+        block_edge_mm: float = 30.0,
     ) -> OpenCVDetectBackend:
-        """扫描标定目录，加载全部观察位的全部层（cli 启动与热更新共用同一套加载逻辑）。
-
-        catalog 一律注入（issue #401）：与组合根唯一实例共享，启动快照来自同一目录视图。
-        """
+        """加载全局相机模型快照（cli 启动与热更新共用同一套加载逻辑）。"""
         return cls(
-            catalog,
-            calibrations=catalog.inventory(),
+            store,
+            stored=store.load(),
             image_dir=image_dir,
             detector=detector,
             vm_client=vm_client,
             color_profiles=color_profiles,
             detection=detection,
+            block_edge_mm=block_edge_mm,
         )
 
-    def reload(self, waypoint: str) -> None:
-        """热更新：重新加载该观察位的全部层与各作用域默认层标记（标定完成/删层/切默认后调用）。"""
-        self._calibrations[waypoint] = self._catalog.inspect(waypoint)
-        self.color_profiles.reload(waypoint)
+    def reload(self) -> None:
+        """热更新：重新加载全局相机模型（标定完成/删除后由 store 订阅调用）。"""
+        self._stored = self._store.load()
 
-    def remove(self, waypoint: str) -> None:
-        """移除该观察位的全部层（观察位标定整体失效时）。颜色档案缓存同步失效。"""
-        self._calibrations.pop(waypoint, None)
-        self.color_profiles.reload(waypoint)
+    def remove(self) -> None:
+        """模型整体失效（store 删除事件后调用）。颜色档案不受影响。"""
+        self._stored = None
 
     async def detect(
         self,
@@ -152,18 +139,16 @@ class OpenCVDetectBackend:
         waypoint: str,
         capture_pose: RobotPose,
         *,
-        layer: str | None = None,
-        purpose: str | None = None,
+        plane: str | None = None,
     ) -> list[VisionObject]:
         """检测指定颜色目标，返回绝对坐标 VisionObject 列表（x/y/z 米，angle 度，世界系）。
 
-        layer: 标定层名；None 时用该作用域的默认层。
-        purpose: 用途文件夹作用域（issue #159）；None = 无用途平铺。
-        capture_pose: 拍照位姿，用于位移补偿（多点采样：相机从标定位平移到当前位）。
-        z 取标定层 anchor_z（≈物块顶面法兰 Z），供抓放高度解算（issue #125）。
+        plane: 解算平面语义（#590）——None = 逐检测估高（方块顶面/已放块顶面，
+        z 为该检测当帧估出的接触高度）；PLANE_SLOT_FLOOR = 槽底存档平面（找槽）。
+        capture_pose: 拍照位姿（模型按其相对标定基准修正，XY/高度平移精确吸收）。
         拍照统一经 VmClient CAPTURE 后取最新图。
         """
-        batch = await self.detect_with_evidence(color, waypoint, capture_pose, layer=layer, purpose=purpose)
+        batch = await self.detect_with_evidence(color, waypoint, capture_pose, plane=plane)
         return batch.objects
 
     async def detect_with_evidence(
@@ -172,14 +157,13 @@ class OpenCVDetectBackend:
         waypoint: str,
         capture_pose: RobotPose,
         *,
-        layer: str | None = None,
-        purpose: str | None = None,
+        plane: str | None = None,
     ) -> OpenCVDetectionBatch:
         """检测并保留同一次 CAPTURE 的像素结果和图片路径，供权威校核接口展示。"""
-        calibration = self._resolve_layer(waypoint, layer, purpose)
-        self._validate_observation_pose(calibration, capture_pose)
+        model, archives = self._resolve_model()
+        self._validate_orientation(model, capture_pose)
         path = await self._capture_once()
-        return await self._detect_from_image(calibration, path, color, waypoint, capture_pose)
+        return await self._detect_from_image(model, archives, path, color, waypoint, capture_pose, plane)
 
     async def detect_colors(
         self,
@@ -187,19 +171,19 @@ class OpenCVDetectBackend:
         waypoint: str,
         capture_pose: RobotPose,
         *,
-        layer: str | None = None,
-        purpose: str | None = None,
+        plane: str | None = None,
     ) -> dict[str, OpenCVDetectionBatch]:
         """一次拍照、同帧多色检测（issue #208 站位外循环建图）：每站位只 CAPTURE 一次。
 
         检测输入是已拍照片，多色共用同一图像路径逐色检测，各色结果与逐色
         detect_with_evidence 等价（场景静态，同站位照片内容一致）。
         """
-        calibration = self._resolve_layer(waypoint, layer, purpose)
-        self._validate_observation_pose(calibration, capture_pose)
+        model, archives = self._resolve_model()
+        self._validate_orientation(model, capture_pose)
         path = await self._capture_once()
         return {
-            color: await self._detect_from_image(calibration, path, color, waypoint, capture_pose) for color in colors
+            color: await self._detect_from_image(model, archives, path, color, waypoint, capture_pose, plane)
+            for color in colors
         }
 
     async def _capture_once(self) -> str:
@@ -212,97 +196,101 @@ class OpenCVDetectBackend:
         return path
 
     async def _detect_from_image(
-        self, calibration: StoredLayer, path: str, color: str, waypoint: str, capture_pose: RobotPose
+        self,
+        model: GlobalCameraModel,
+        archives: PlaneArchives,
+        path: str,
+        color: str,
+        waypoint: str,
+        capture_pose: RobotPose,
+        plane: str | None,
     ) -> OpenCVDetectionBatch:
-        """对已有图像做单色检测 + 绝对坐标解算（不触发拍照）。"""
-        model = calibration.model
+        """对已有图像做单色检测 + 逐检测解算（不触发拍照）。
+
+        每个检测先定平面高度（估高或存档），再用该平面把中心像素与角点
+        换算为世界坐标——z 即该检测目标面的接触高度（语义沿用旧 anchor_z：
+        杯尖触到该平面时的法兰 Z）。
+        """
         color_en = to_en(color)
         profile = self.color_profiles.profile_for(waypoint, color_en)
         detections = await asyncio.to_thread(self._detect_sync, path, color, waypoint)
 
-        delta_xy_m = (
-            capture_pose.x - calibration.calibration_pose.x,
-            capture_pose.y - calibration.calibration_pose.y,
-        )
         results = []
         for det in detections:
-            x_mm, y_mm = model.transform(det["center_u"], det["center_v"])
-            x_mm, y_mm = self._compensate_displacement(
-                x_mm,
-                y_mm,
-                current_pose_xy=(capture_pose.x, capture_pose.y),
-                calibration_pose=calibration.calibration_pose,
+            corners = [(float(px[0]), float(px[1])) for px in det["corners_px"]]
+            if plane == PLANE_SLOT_FLOOR:
+                plane_touch_z = archives.slot_floor_touch_z
+            else:
+                # 单目估高逐检测兜底（US22）：个别误识别轮廓的估高越界只跳过该检测，
+                # 不中止整帧（与标定会话 _estimate_plane_from_frame 同口径）。
+                try:
+                    plane_touch_z = await asyncio.to_thread(
+                        model.estimate_plane_touch_z,
+                        corners,
+                        capture_pose=capture_pose,
+                        size_mm=self._block_edge_mm,
+                    )
+                except ValueError:
+                    continue
+            x_mm, y_mm = model.transform(
+                det["center_u"], det["center_v"], capture_pose=capture_pose, plane_touch_z=plane_touch_z
             )
-            angle_deg = model.transform_angle(det["corners_px"])
+            angle_deg = model.transform_angle(corners, capture_pose=capture_pose, plane_touch_z=plane_touch_z)
             results.append(
-                # z=标定层 anchor_z（≈物块顶面法兰 Z）：抓放工作高度的唯一来源（issue #125 撞机修复）
                 VisionObject(
                     x=x_mm / 1000.0,
                     y=y_mm / 1000.0,
-                    z=calibration.anchor_z,
+                    z=plane_touch_z,
                     angle=angle_deg,
                     capture_pose=capture_pose,
                 )
             )
+        reference_pose = model.reference_pose
         return OpenCVDetectionBatch(
             objects=results,
             detections=detections,
             image_path=path,
-            layer=calibration.ref.name,
-            purpose=calibration.ref.scope.purpose,
+            plane=plane,
             color_profile="calibrated" if profile is not None else "default",
-            calibration_pose=calibration.calibration_pose,
+            calibration_pose=reference_pose,
             capture_pose=capture_pose,
-            displacement_xy_m=delta_xy_m,
+            displacement_xy_m=(capture_pose.x - reference_pose.x, capture_pose.y - reference_pose.y),
         )
 
-    def calibration_for(self, waypoint: str, layer: str | None = None, purpose: str | None = None) -> StoredLayer:
-        """解析标定层（公开只读入口，与检测同一目录快照）。
+    # ─── 平面存档与指纹（放置链/指纹绑定消费） ───
 
-        视觉误差测量等工具需要用标定位姿做位姿门槛校验；与检测共用同一
-        不可变快照，保证测量口径与生产口径一致（issue #255）。
-        """
-        return self._resolve_layer(waypoint, layer, purpose)
+    def stored_model(self) -> StoredCameraModel | None:
+        """当前模型快照（误差测量等工具与检测共用同一快照）；未标定返回 None。"""
+        return self._stored
 
-    def _resolve_layer(self, waypoint: str, layer: str | None, purpose: str | None = None) -> StoredLayer:
-        """按（观测点, 用途层, 标定层）解析不可变目录快照。"""
-        view = self._calibrations.get(waypoint)
-        if view is None:
-            raise CalibrationNotReadyError("uncalibrated", waypoint, purpose=purpose)
-        try:
-            scope = view.scope(purpose)
-            return scope.resolve(layer)
-        except (InvalidLayerScopeError, LayerNotFoundError) as exc:
-            reason = "layer_not_found" if layer is not None else "uncalibrated"
-            raise CalibrationNotReadyError(reason, waypoint, layer, purpose=purpose) from exc
+    def plane_archives(self) -> PlaneArchives | None:
+        """平面存档（槽底/台面接触高度）；模型未加载返回 None。"""
+        return self._stored.plane_archives if self._stored is not None else None
 
-    # ─── 用途层解析（issue #159：用途 = 子文件夹，零跨用途回退） ───
+    def slot_floor_touch_z(self) -> float | None:
+        """槽底接触高度（找槽解算与放置深度基准）；未标定返回 None。"""
+        archives = self.plane_archives()
+        return archives.slot_floor_touch_z if archives is not None else None
 
-    def purpose_layer(self, waypoint: str, purpose: str) -> str | None:
-        """用途文件夹的默认层名（须已加载）。文件夹为空/未加载返回 None——调用方显式报错，零回退。"""
-        view = self._calibrations.get(waypoint)
-        if view is None:
-            return None
-        try:
-            default = view.scope(purpose).default
-        except ValueError:
-            return None
-        return default.ref.name if default is not None else None
+    def table_plane_touch_z(self) -> float | None:
+        """源区台面接触高度（块高 = 块顶检测 Z − 台面）；未标定返回 None。"""
+        archives = self.plane_archives()
+        return archives.table_touch_z if archives is not None else None
 
-    def place_anchor_z(self, waypoint: str) -> float | None:
-        """放置工作高度：槽内物块层文件夹默认层的 anchor_z。
+    def fingerprint(self) -> str | None:
+        """当前模型指纹（放置校正样本/补偿经验绑定用）；未标定返回 None。"""
+        return self._stored.fingerprint if self._stored is not None else None
 
-        缺失返回 None——业务层必须显式报错（issue #159 零回退）：回退到别的层
-        意味着用错高度，是 #125 撞机事故的同类风险。
-        """
-        view = self._calibrations.get(waypoint)
-        if view is None:
-            return None
-        try:
-            layer = view.scope(PURPOSE_TRAY_BLOCK_TOP).default
-        except ValueError:
-            return None
-        return layer.anchor_z if layer is not None else None
+    def _resolve_model(self) -> tuple[GlobalCameraModel, PlaneArchives]:
+        """解析模型与平面存档快照；未标定抛 CalibrationNotReadyError。"""
+        stored = self._stored
+        if stored is None:
+            raise CalibrationNotReadyError("uncalibrated")
+        return stored.model, stored.plane_archives
+
+    def find_candidates(self, image, waypoint: str | None = None) -> list[dict]:
+        """颜色标定页用：全 6 色扫描汇总候选色块（委托 DetectionService，策略=档案∪默认并集）。"""
+        return self._detection.find_candidates(image, waypoint)
 
     def _detect_sync(self, path: str, color: str, waypoint: str | None = None) -> list[dict]:
         """同步检测（在 to_thread 中执行，不阻塞事件循环）。waypoint 有颜色档案时按档案过滤。"""
@@ -313,12 +301,10 @@ class OpenCVDetectBackend:
         detections, _ = self._detection.detect(image, color, waypoint, policy=SearchPolicy.PROFILE_THEN_DEFAULT)
         return detections
 
-    def find_candidates(self, image, waypoint: str | None = None) -> list[dict]:
-        """颜色标定页用：全 6 色扫描汇总候选色块（委托 DetectionService，策略=档案∪默认并集）。"""
-        return self._detection.find_candidates(image, waypoint)
-
     def _latest_image(self) -> str:
         """取最新 00_*.jpeg / 00_*.jpg（按文件名倒序 = 时间戳倒序），与 VmClient 选择器一致。"""
+        from pathlib import Path
+
         img_dir = Path(self._image_dir)
         files = sorted(
             [*img_dir.glob("00_*.jpeg"), *img_dir.glob("00_*.jpg")],
@@ -329,26 +315,17 @@ class OpenCVDetectBackend:
             raise FileNotFoundError(f"图像目录为空: {self._image_dir}")
         return str(files[0])
 
-    def _compensate_displacement(
-        self,
-        x_mm: float,
-        y_mm: float,
-        *,
-        current_pose_xy: tuple[float, float],
-        calibration_pose: RobotPose,
-    ) -> tuple[float, float]:
-        """位移补偿：相机从标定位平移到当前位时，修正世界坐标。
-
-        current_pose_xy: 当前机器人 XY (m)
-        calibration_pose: 标定时完整法兰位姿
-        """
-        dx_mm = (current_pose_xy[0] - calibration_pose.x) * 1000.0
-        dy_mm = (current_pose_xy[1] - calibration_pose.y) * 1000.0
-        return (x_mm + dx_mm, y_mm + dy_mm)
-
     @staticmethod
-    def _validate_observation_pose(calibration: StoredLayer, capture_pose: RobotPose) -> None:
-        delta_z_m = capture_pose.z - calibration.calibration_pose.z
-        rotation_deg = quaternion_angle_deg(capture_pose.quaternion, calibration.calibration_pose.quaternion)
-        if abs(delta_z_m) > 0.005 + 1e-12 or rotation_deg > 1.0 + 1e-9:
-            raise ObservationPoseMismatchError(delta_z_m=delta_z_m, rotation_deg=rotation_deg)
+    def _validate_orientation(model: GlobalCameraModel, capture_pose: RobotPose) -> None:
+        rotation_deg = quaternion_angle_deg(capture_pose.quaternion, model.reference_pose.quaternion)
+        if rotation_deg > _ORIENTATION_LIMIT_DEG + 1e-9:
+            raise ObservationPoseMismatchError(rotation_deg=rotation_deg)
+
+
+__all__ = [
+    "CalibrationNotReadyError",
+    "ObservationPoseMismatchError",
+    "PLANE_SLOT_FLOOR",
+    "OpenCVDetectionBatch",
+    "OpenCVDetectBackend",
+]

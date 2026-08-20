@@ -155,32 +155,25 @@ export const api = {
   debugArmCommand: (command) => request('POST', '/debug/arm/command', { command }),
   // 九点标定（Homography，多层标定层）
   homographyStatus: () => request('GET', '/calibration/homography/status'),
-  homographyLayers: (waypoint) => request('GET', '/calibration/homography/layers?waypoint=' + encodeURIComponent(waypoint)),
-  homographySetDefault: (waypoint, layer, purpose = null, force = false) => request('POST', '/calibration/homography/layers/default', { waypoint, layer, purpose, force }),
-  homographyDeleteLayer: (waypoint, layer, purpose = null) =>
-    request('DELETE', `/calibration/homography/layers/${encodeURIComponent(waypoint)}/${encodeURIComponent(layer)}` + (purpose ? `?purpose=${encodeURIComponent(purpose)}` : '')),
   homographySession: () => request('GET', '/calibration/homography/session'),
   homographyShapes: () => request('GET', '/calibration/homography/shapes'),
-  // 建层标定目标下拉（issue #159）：无用途观察位标准入口 + 用途层入口，选项后端下发
-  homographyTargets: () => request('GET', '/calibration/homography/targets'),
-  homographyStart: ({ waypoint, layerName, color = 'RED', gridStepMm = 40, shape = 'grid3x3', force = false, purpose = null }) =>
+  homographyStart: ({ waypoint = 'target_area_obs', tableWaypoint = 'source_area_obs', color = 'RED', gridStepMm = 40, shape = 'grid3x3', force = false }) =>
     request('POST', '/calibration/homography/start', {
       waypoint,
-      layer_name: layerName,
+      table_waypoint: tableWaypoint,
       color,
       grid_step_mm: gridStepMm,
       shape,
       force,
-      purpose,
     }),
   homographyAnchor: () => request('POST', '/calibration/homography/anchor'),
   homographySweep: (index = null) =>
     request('POST', '/calibration/homography/sweep', index === null ? {} : { index }),
   homographyCancel: () => request('POST', '/calibration/homography/cancel'),
   homographyExclude: (index) => request('POST', '/calibration/homography/exclude', { index }),
-  homographyFinish: (anchorZ = null) =>
-    request('POST', '/calibration/homography/finish', anchorZ === null ? {} : { anchor_z: anchorZ }),
-  homographyDelete: (waypoint) => request('DELETE', `/calibration/homography/${waypoint}`),
+  homographyFinish: () => request('POST', '/calibration/homography/finish'),
+  homographyTable: () => request('POST', '/calibration/homography/table'),
+  homographyDeleteModel: () => request('DELETE', '/calibration/homography/model'),
   // 颜色标定（按观察位 HSV 档案）
   colorCalibCapture: (waypoint) => request('POST', '/calibration/color/capture', { waypoint }),
   colorCalibSample: (data) => request('POST', '/calibration/color/sample', data),

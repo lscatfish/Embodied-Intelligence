@@ -12,14 +12,14 @@
 | `embodied_agent/agent/` | Agent 编排流程、核心模块（config/pose/transform/intent）、机械臂 client/service/全局操作租约、VM 协议与客户端、六自由度放置校正数学与会话、AUBO/VM 冒烟服务 |
 | `embodied_agent/ai/` | 大模型连通性（`test_ai_live` 需 LM Studio 在线，`test_ai_mock` 离线） |
 | `embodied_agent/cli/` | CLI 服务入口冒烟（`test_serve_browser`） |
-| `embodied_agent/data/` | 测试数据集（issue141 照片、pack2_task1/pack4_task2 管线测试集、kws_samples 唤醒词样本） |
+| `embodied_agent/data/` | 测试数据集（issue141 照片、kws_samples 唤醒词样本、pack4_task2 检测回归照片集——照片+颜色档案供 vision 回归；e2e 回放数据集待新采 #573/#590，相关测试带缺数据 skip 守卫） |
 | `embodied_agent/debug/` | 调试路由（机械臂调试接口） |
 | `embodied_agent/deploy/` | EAI_BOX 环境检测、部署包完整性与部署器（bridge_dist/.env 读写） |
 | `embodied_agent/e2e/` | 端到端冒烟（装配流程） |
 | `embodied_agent/gui/` | Web 路由、日志查看器/心跳/可见性、预检、服务状态、放置校正与航点区域接口 |
 | `embodied_agent/infra/` | 分级日志装饰器与 lm_studio 锁（基础设施） |
 | `embodied_agent/net/` | TCP 行协议客户端 |
-| `embodied_agent/replay/` | 回放式测试管线：实测数据集（pack4）完整性装载与全栈回放冒烟测试（timeline.json 为入库事实源，解析器工具已删除） |
+| `embodied_agent/replay/` | 回放式测试管线骨架：全栈回放栈（VM/aubo 冒烟 + 真实业务服务对象）装配与 e2e 回放用例；实测数据集已退役待新采（#573），测试带缺数据 skip 守卫 |
 | `embodied_agent/speech/` | 语音全链路（ASR/TTS/VAD/唤醒/会话/协议/eai_bridge/服务管理） |
 | `embodied_agent/vision/` | 视觉链路（OpenCV 检测、Homography schema v2 目录/用途层/无回退、VM 适配、后端协议、多采样） |
 | `simulator/` | 仿真世界模型测试（原 tests_simulator/ 并入，issue #528；e2e 装配联调/面板端点/渲染/布局存档/panel_js node 单测；详见 tests/simulator/README.md） |

@@ -3,24 +3,29 @@
 from __future__ import annotations
 
 import math
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from embodied_agent.calibration.placement import (
+# 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
+
+from embodied_agent.calibration.placement import (  # noqa: E402
     RigidCorrection,
     apply_correction,
 )
-from embodied_agent.calibration.verticality import (
+from embodied_agent.calibration.verticality import (  # noqa: E402
     VerticalityStore,
     measure_tilt_correction,
 )
-from embodied_agent.calibration.verticality_session import (
+from embodied_agent.calibration.verticality_session import (  # noqa: E402
     VerticalityCalibrationError,
     VerticalityCalibrationService,
     VerticalityStage,
 )
-from robot_protocol.pose import RobotPose, quaternion_angle_deg, rotate_vector, rpy_to_quaternion
+from robot_protocol.pose import RobotPose, quaternion_angle_deg, rotate_vector, rpy_to_quaternion  # noqa: E402
 
 # 真机下视姿态约定：翻转由 rx 承载（rx≈π，ry≈0）
 NOMINAL_RX = math.pi - 0.03
@@ -262,26 +267,19 @@ class TestInvalidationChain:
     """失效链（issue #268）：垂直度标定/重测 → 指纹变化 → 下游样本与经验自动作废。"""
 
     def test_fingerprints_include_verticality_only_when_calibrated(self, tmp_path):
-        from embodied_agent.calibration.placement import resolve_layer_fingerprints
+        from camera_model_testkit import publish_synthetic_model
+
+        from embodied_agent.calibration.camera_model_store import CameraModelStore
+        from embodied_agent.calibration.placement import resolve_calibration_fingerprints
 
         store = VerticalityStore(calibration_root=tmp_path)
+        camera_store = CameraModelStore(tmp_path / "camera_model.json")
+        publish_synthetic_model(camera_store)
 
-        class _FakeCatalog:
-            def inspect(self, waypoint):
-                class _View:
-                    def scope(self, purpose=None):
-                        class _Scope:
-                            def resolve(self):
-                                return SimpleNamespace(fingerprint=f"fp_{waypoint}_{purpose}")
-
-                        return _Scope()
-
-                return _View()
-
-        without = resolve_layer_fingerprints(_FakeCatalog(), verticality_fingerprint=store.fingerprint())
+        without = resolve_calibration_fingerprints(camera_store, verticality_fingerprint=store.fingerprint())
         assert "verticality" not in without  # 未标定：键缺省，旧样本不受影响
         store.save(RigidCorrection(), reference={"waypoint": "source_area_obs"})
-        with_v = resolve_layer_fingerprints(_FakeCatalog(), verticality_fingerprint=store.fingerprint())
+        with_v = resolve_calibration_fingerprints(camera_store, verticality_fingerprint=store.fingerprint())
         assert with_v["verticality"] == store.fingerprint()
         assert set(without.keys()).issubset(set(with_v.keys()))
 

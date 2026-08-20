@@ -66,6 +66,7 @@ class AssemblyTaskRunner(BaseTask):
             workspace=ctx.workspace,
             log=ctx.log,
             cancel=cancel,
+            config=ctx.config,
             follower=board_follow,
             searcher=visual_search,
         )

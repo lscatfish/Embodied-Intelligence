@@ -1,0 +1,491 @@
+"""全局相机模型纯数学：多高度扫点标定 + 畸变自标定 + 任意平面/任意位姿解算。
+
+数学内核（issue #568/#590）：拍照朝向锁死时，世界 →（去畸变）像素的单应
+H = [h1, h2, h3] 满足——前两列不随相机平移与目标面高度变化；第三列对
+「相机抬升量 − 目标面抬高量」（相对距离 t）与相机世界系 XY 平移严格线性：
+
+    h3 = h3_ref + t · w − Δx · h1 − Δy · h2
+
+针孔模型下精确成立（非近似）。多档高度扫点共享 (h1, h2, h3_ref, w) 十二个
+结构参数；跨档结构约束正是畸变自标定的信号源——畸变系数解错时，各档自由
+拟合的单应不再满足上述结构，重投影残差升高。焦距取镜头标称、主点取画面
+中心（#568 拍板：只解畸变 k1/k2/p1/p2，不解全内参）。
+
+平面高度统一用「接触高度」表达——杯尖触到该平面时的法兰 Z 读数：锚定
+触摸直接给出锚定面高度，吸盘竖直偏移在一切差值中自动消去，与抓放指令 z
+同帧（语义沿用旧 anchor_z）。
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, replace
+
+import numpy as np
+
+try:
+    import cv2
+except ImportError:
+    cv2 = None  # type: ignore[assignment]
+
+from robot_protocol.pose import RobotPose
+
+# 畸变系数个数：k1, k2, p1, p2（k3 固定为 0——平行平面多高度扫点对更高阶
+# 畸变的约束弱，解它反而引入病态，#568 拍板只解四系数）
+DIST_COUNT = 4
+
+# 结构参数未知量布局（DLT 方程按此顺序展开）：h1(3) h2(3) h3_ref(3) w(3)
+_STRUCT_DIM = 12
+
+
+@dataclass(frozen=True)
+class SweepTier:
+    """一档扫点的观测：该档基准法兰 Z（米）与「像素 ↔ 世界 mm」点对。
+
+    点对由扫点会话按平移恒等式合成（world = F + (P_obs − P_i)），
+    flange_z 取该档观察位基准 Z（标准高度 + 抬高量）。
+    """
+
+    flange_z: float
+    point_pairs: tuple[tuple[tuple[float, float], tuple[float, float]], ...]
+
+
+@dataclass(frozen=True)
+class CameraModelQuality:
+    """标定质量指标（自检口径，#590 spec）。"""
+
+    reprojection_error_px: float  # 结构模型正向重投影平均误差（px）
+    tier_consistency_px: float  # 各档自由单应相互不一致度（数据自检：第三列不共线/前两列不重合的 px 表现）
+    point_count: int
+    tier_count: int
+
+
+def _nelder_mead(
+    func, x0: np.ndarray, *, step: float, bounds: np.ndarray, max_iter: int = 500, tol: float = 1e-12
+) -> np.ndarray:
+    """手写 Nelder-Mead 单纯形优化（不引 scipy；目标平滑、维度 4，足够）。
+
+    bounds: (n,2) 上下界——畸变系数按物理合理范围钳位，防弱信号维 runaway。
+    """
+
+    def clamp(value: np.ndarray) -> np.ndarray:
+        return np.clip(value, bounds[:, 0], bounds[:, 1])
+
+    n = len(x0)
+    simplex = [np.array(x0, dtype=np.float64)]
+    for i in range(n):
+        vertex = np.array(x0, dtype=np.float64)
+        vertex[i] += step
+        simplex.append(vertex)
+    values = np.array([func(clamp(v)) for v in simplex])
+    for _ in range(max_iter):
+        order = np.argsort(values)
+        simplex = [simplex[j] for j in order]
+        values = values[order]
+        if np.max(np.abs(simplex[1:] - simplex[0])) < tol and np.max(np.abs(values[1:] - values[0])) < tol:
+            break
+        centroid = np.mean(simplex[:-1], axis=0)
+        reflected = clamp(centroid + (centroid - simplex[-1]))
+        f_reflected = func(reflected)
+        if f_reflected < values[0]:
+            expanded = clamp(centroid + 2.0 * (centroid - simplex[-1]))
+            f_expanded = func(expanded)
+            if f_expanded < f_reflected:
+                simplex[-1], values[-1] = expanded, f_expanded
+            else:
+                simplex[-1], values[-1] = reflected, f_reflected
+        elif f_reflected < values[-2]:
+            simplex[-1], values[-1] = reflected, f_reflected
+        else:
+            contracted = clamp(centroid + 0.5 * (simplex[-1] - centroid))
+            f_contracted = func(contracted)
+            if f_contracted < values[-1]:
+                simplex[-1], values[-1] = contracted, f_contracted
+            else:
+                for j in range(1, n + 1):
+                    simplex[j] = clamp(simplex[0] + 0.5 * (simplex[j] - simplex[0]))
+                    values[j] = func(simplex[j])
+    return simplex[0]
+
+
+@dataclass(frozen=True)
+class GlobalCameraModel:
+    """全局相机模型；不拥有存储身份、指纹与热更新生命周期（store 层职责）。
+
+    属性均为标量 / 列表（序列化零拆装）；矩阵列 (h1, h2, h3_ref, w) 为
+    世界 mm → 去畸变像素的单应结构参数，w 单位为「每米相对距离的第三列增量」。
+    """
+
+    focal_px: float
+    principal_u: float
+    principal_v: float
+    distortion: tuple[float, float, float, float]
+    h1: tuple[float, float, float]
+    h2: tuple[float, float, float]
+    h3_ref: tuple[float, float, float]
+    w: tuple[float, float, float]
+    reference_pose: RobotPose  # 标定基准拍照位姿（标准高度档的观察位示教位姿）
+    anchor_touch_z: float  # 锚定面接触高度（米，触摸帧平面高度基准）
+    quality: CameraModelQuality
+
+    # ─── 内核几何 ───
+
+    @property
+    def camera_matrix(self) -> np.ndarray:
+        return np.array(
+            [[self.focal_px, 0.0, self.principal_u], [0.0, self.focal_px, self.principal_v], [0.0, 0.0, 1.0]],
+            dtype=np.float64,
+        )
+
+    @property
+    def distortion_vector(self) -> np.ndarray:
+        return np.array(self.distortion, dtype=np.float64)
+
+    def rectify_pixels(self, pixels: list[tuple[float, float]]) -> np.ndarray:
+        """原始像素 → 去畸变像素（undistort，逐点操作的纯几何换算）。"""
+        if cv2 is None:
+            raise RuntimeError("opencv-python 未安装")
+        src = np.array(pixels, dtype=np.float64).reshape(-1, 1, 2)
+        rectified = cv2.undistortPoints(src, self.camera_matrix, self.distortion, None, self.camera_matrix)
+        return rectified.reshape(-1, 2)
+
+    def columns_for(self, capture_pose: RobotPose, plane_touch_z: float) -> np.ndarray:
+        """给定拍照位姿与目标面接触高度，组装世界 mm → 去畸变像素的单应三列。
+
+        Δ 取「拍照 − 标定基准」；t = 法兰抬升 − 平面抬高（米）。
+        """
+        h1 = np.array(self.h1, dtype=np.float64)
+        h2 = np.array(self.h2, dtype=np.float64)
+        h3_ref = np.array(self.h3_ref, dtype=np.float64)
+        w = np.array(self.w, dtype=np.float64)
+        dx_mm = (capture_pose.x - self.reference_pose.x) * 1000.0
+        dy_mm = (capture_pose.y - self.reference_pose.y) * 1000.0
+        dz = capture_pose.z - self.reference_pose.z
+        t = dz - (plane_touch_z - self.anchor_touch_z)
+        h3 = h3_ref + t * w - dx_mm * h1 - dy_mm * h2
+        return np.column_stack([h1, h2, h3])
+
+    # ─── 运行时解算 ───
+
+    def transform(
+        self,
+        u: float,
+        v: float,
+        *,
+        capture_pose: RobotPose,
+        plane_touch_z: float,
+    ) -> tuple[float, float]:
+        """像素 → 世界坐标 (mm)。先去畸变，再按拍照位姿/目标面高度求交。"""
+        rectified = self.rectify_pixels([(u, v)])[0]
+        matrix = self.columns_for(capture_pose, plane_touch_z)
+        homog = np.linalg.solve(matrix, np.array([rectified[0], rectified[1], 1.0]))
+        return (float(homog[0] / homog[2]), float(homog[1] / homog[2]))
+
+    def transform_points(
+        self,
+        pixels: list[tuple[float, float]],
+        *,
+        capture_pose: RobotPose,
+        plane_touch_z: float,
+    ) -> list[tuple[float, float]]:
+        """批量像素 → 世界 mm（一次去畸变，逐点求交）。"""
+        if not pixels:
+            return []
+        return self._intersect_rectified(self.rectify_pixels(pixels), capture_pose, plane_touch_z)
+
+    def _intersect_rectified(
+        self,
+        rectified: np.ndarray,
+        capture_pose: RobotPose,
+        plane_touch_z: float,
+    ) -> list[tuple[float, float]]:
+        """已去畸变像素 → 世界 mm（估高二分复用，避免重复去畸变）。"""
+        matrix = self.columns_for(capture_pose, plane_touch_z)
+        inv = np.linalg.inv(matrix)
+        points = np.column_stack([rectified, np.ones(len(rectified))])
+        world = (inv @ points.T).T
+        return [(float(p[0] / p[2]), float(p[1] / p[2])) for p in world]
+
+    def world_to_pixel(
+        self,
+        x_mm: float,
+        y_mm: float,
+        *,
+        capture_pose: RobotPose,
+        plane_touch_z: float,
+    ) -> tuple[float, float]:
+        """世界 mm → 去畸变像素（重投影；标定残差与测试 oracle 共用）。"""
+        matrix = self.columns_for(capture_pose, plane_touch_z)
+        homog = matrix @ np.array([x_mm, y_mm, 1.0])
+        return (float(homog[0] / homog[2]), float(homog[1] / homog[2]))
+
+    def transform_angle(
+        self,
+        corners_px: list[tuple[float, float]],
+        *,
+        capture_pose: RobotPose,
+        plane_touch_z: float,
+    ) -> float:
+        """4 角点像素 → 世界系规范角（度，[-45°, 45°)；mod-90 折叠 + 4θ 圆平均）。
+
+        规范角数学是 HomographyModel 与本模型共用的任务域原语，单一实现见
+        robot/placement_math.canonical_angle_from_corners（issue #386 口径）。
+        """
+        from embodied_agent.robot.placement_math import canonical_angle_from_corners
+
+        world_pts = self.transform_points(corners_px, capture_pose=capture_pose, plane_touch_z=plane_touch_z)
+        return canonical_angle_from_corners(world_pts)
+
+    def estimate_plane_touch_z(
+        self,
+        corners_px: list[tuple[float, float]],
+        *,
+        capture_pose: RobotPose,
+        size_mm: float,
+    ) -> float:
+        """由已知边长方块的 4 角像素估计其所在平面的接触高度（单目估高）。
+
+        世界边长随假定平面高度单调递减（平面越高 → 同一像素方形对应的世界
+        方形越小），对「平均边长 − size」二分求根；无需迭代初值，帧帧独立。
+        """
+        # 二分边界（相对锚定接触高度）：下界 −0.60m 覆盖台面/槽底（锚定在块顶、
+        # 块高厘米级 + 台面落差），上界 +0.35m 覆盖拍照高度附近的悬空异常（叠块）；
+        # 越界即像素尺寸与 30mm 先验矛盾，显式报错（不静默夹取）。
+        lo = self.anchor_touch_z - 0.60
+        hi = self.anchor_touch_z + 0.35
+        rectified = self.rectify_pixels(corners_px)
+
+        def mean_side(plane: float) -> float:
+            pts = self._intersect_rectified(rectified, capture_pose, plane)
+            sides = [
+                math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]),
+                math.hypot(pts[2][0] - pts[1][0], pts[2][1] - pts[1][1]),
+                math.hypot(pts[3][0] - pts[2][0], pts[3][1] - pts[2][1]),
+                math.hypot(pts[0][0] - pts[3][0], pts[0][1] - pts[3][1]),
+            ]
+            return sum(sides) / 4.0
+
+        if mean_side(lo) <= size_mm or mean_side(hi) >= size_mm:
+            raise ValueError("方块像素边长超出模型可解释范围（尺寸先验与画面不符）")
+        for _ in range(48):
+            mid = 0.5 * (lo + hi)
+            if mean_side(mid) > size_mm:
+                lo = mid
+            else:
+                hi = mid
+        return 0.5 * (lo + hi)
+
+    # ─── 序列化 ───
+
+    def to_dict(self) -> dict:
+        return {
+            "focal_px": self.focal_px,
+            "principal_u": self.principal_u,
+            "principal_v": self.principal_v,
+            "distortion": list(self.distortion),
+            "h1": list(self.h1),
+            "h2": list(self.h2),
+            "h3_ref": list(self.h3_ref),
+            "w": list(self.w),
+            "reference_pose": self.reference_pose.to_dict(),
+            "anchor_touch_z": self.anchor_touch_z,
+            "quality": {
+                "reprojection_error_px": self.quality.reprojection_error_px,
+                "tier_consistency_px": self.quality.tier_consistency_px,
+                "point_count": self.quality.point_count,
+                "tier_count": self.quality.tier_count,
+            },
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> GlobalCameraModel:
+        quality = CameraModelQuality(
+            reprojection_error_px=float(data["quality"]["reprojection_error_px"]),
+            tier_consistency_px=float(data["quality"]["tier_consistency_px"]),
+            point_count=int(data["quality"]["point_count"]),
+            tier_count=int(data["quality"]["tier_count"]),
+        )
+        return cls(
+            focal_px=float(data["focal_px"]),
+            principal_u=float(data["principal_u"]),
+            principal_v=float(data["principal_v"]),
+            distortion=tuple(float(v) for v in data["distortion"]),
+            h1=tuple(float(v) for v in data["h1"]),
+            h2=tuple(float(v) for v in data["h2"]),
+            h3_ref=tuple(float(v) for v in data["h3_ref"]),
+            w=tuple(float(v) for v in data["w"]),
+            reference_pose=RobotPose.from_dict(data["reference_pose"]),
+            anchor_touch_z=float(data["anchor_touch_z"]),
+            quality=quality,
+        )
+
+    # ─── 标定求解 ───
+
+    @classmethod
+    def calibrate(
+        cls,
+        tiers: list[SweepTier],
+        *,
+        reference_pose: RobotPose,
+        anchor_touch_z: float,
+        focal_px: float,
+        image_size: tuple[int, int],
+    ) -> GlobalCameraModel:
+        """从多档扫点观测求解结构参数与畸变系数。
+
+        外层 Nelder-Mead 优化畸变系数（目标 = 结构模型正向重投影残差平方和），
+        内层对给定畸变系数做结构化 DLT（12 未知量跨档共享）线性求解。
+        至少 2 档、每档 ≥6 点；档间法兰 Z 须互异（相对距离约束需要）。
+        """
+        if cv2 is None:
+            raise RuntimeError("opencv-python 未安装")
+        if len(tiers) < 2:
+            raise ValueError("多高度标定至少需要 2 档扫点")
+        if any(len(tier.point_pairs) < 6 for tier in tiers):
+            raise ValueError("每档扫点至少需要 6 个点对")
+        z_values = sorted(tier.flange_z for tier in tiers)
+        if any(b - a < 1e-4 for a, b in zip(z_values, z_values[1:])):
+            raise ValueError("各档法兰 Z 过于接近，无法约束高度维")
+        if abs(reference_pose.z - tiers[0].flange_z) > 1e-4:
+            raise ValueError("第 0 档（标准高度档）法兰 Z 须等于基准位姿 Z")
+        width, height = image_size
+        principal = (width / 2.0, height / 2.0)
+        camera_matrix = np.array(
+            [[focal_px, 0.0, principal[0]], [0.0, focal_px, principal[1]], [0.0, 0.0, 1.0]],
+            dtype=np.float64,
+        )
+        # 预组装：世界点直接用 mm、像素用 px、相对距离 t 用 mm——三个量级同阶
+        # （10²~10⁵），float64 条件数余量充足，不做归一化换算（消灭换算 bug 类）。
+        # t 若用米（0~0.1）会远小于其他量级，让「h1=h2≈0 的退化族」成为廉价
+        # 零空间方向、SVD 被劫持，故必须用 mm。
+        blocks = []
+        for tier in tiers:
+            world = np.array([pair[1] for pair in tier.point_pairs], dtype=np.float64)
+            pixels = np.array([pair[0] for pair in tier.point_pairs], dtype=np.float64).reshape(-1, 1, 2)
+            blocks.append(
+                {
+                    "world": world,
+                    "pixels": pixels,
+                    "t_mm": (tier.flange_z - reference_pose.z) * 1000.0,
+                }
+            )
+
+        def solve_structure(distortion: np.ndarray):
+            """给定畸变系数：去畸变 + 结构化 DLT，解即真值约定（w 存储前换每米）。"""
+            rows = []
+            rectified_blocks = []
+            for block in blocks:
+                rectified = cv2.undistortPoints(block["pixels"], camera_matrix, distortion, None, camera_matrix)
+                rectified = rectified.reshape(-1, 2)
+                rectified_blocks.append(rectified)
+                t = block["t_mm"]
+                for (x, y), (u, v) in zip(block["world"], rectified):
+                    # 未知量布局：[h1x h1y h1z | h2x h2y h2z | h3rx h3ry h3rz | wx wy wz]
+                    # v 行：X·h1y + Y·h2y + h3ry + t·wy − v·(X·h1z + Y·h2z + h3rz + t·wz) = 0
+                    row1 = np.zeros(_STRUCT_DIM)
+                    row1[1], row1[4] = x, y
+                    row1[7], row1[10] = 1.0, t
+                    row1[2], row1[5] = -v * x, -v * y
+                    row1[8], row1[11] = -v, -v * t
+                    rows.append(row1)
+                    # u 行：X·h1x + Y·h2x + h3rx + t·wx − u·(X·h1z + Y·h2z + h3rz + t·wz) = 0
+                    row2 = np.zeros(_STRUCT_DIM)
+                    row2[0], row2[3] = x, y
+                    row2[6], row2[9] = 1.0, t
+                    row2[2], row2[5] = -u * x, -u * y
+                    row2[8], row2[11] = -u, -u * t
+                    rows.append(row2)
+            _, _, vt = np.linalg.svd(np.array(rows) / np.linalg.norm(rows, axis=1, keepdims=True))
+            solution = vt[-1]
+            sse = 0.0
+            for block, rectified in zip(blocks, rectified_blocks):
+                h3 = solution[6:9] + block["t_mm"] * solution[9:12]
+                hom = np.column_stack([solution[0:3], solution[3:6], h3])
+                pts = np.column_stack([block["world"], np.ones(len(block["world"]))])
+                proj = (hom @ pts.T).T
+                proj = proj[:, :2] / proj[:, 2:3]
+                sse += float(np.sum((proj - rectified) ** 2))
+            h1 = solution[0:3]
+            h2 = solution[3:6]
+            h3_ref = solution[6:9]
+            w = solution[9:12] * 1000.0  # 方程内 t 用 mm（w 为每毫米增量），存储换算为每米
+            return (h1, h2, h3_ref, w), sse
+
+        distortion0 = np.zeros(DIST_COUNT)
+        # 畸变系数物理范围钳位（k1/k2 径向、p1/p2 切向）：标定信号弱时防 runaway
+        distortion_bounds = np.array([(-0.6, 0.6), (-0.6, 0.6), (-0.05, 0.05), (-0.05, 0.05)])
+        distortion = _nelder_mead(lambda d: solve_structure(d)[1], distortion0, step=0.03, bounds=distortion_bounds)
+        structure, _ = solve_structure(distortion)
+        h1, h2, h3_ref, w = structure
+
+        # 质量指标：结构模型重投影误差（px）
+        rectified_blocks = []
+        for block in blocks:
+            rectified = cv2.undistortPoints(block["pixels"], camera_matrix, distortion, None, camera_matrix)
+            rectified_blocks.append(rectified.reshape(-1, 2))
+        total_err = []
+        for block, rectified in zip(blocks, rectified_blocks):
+            h3 = h3_ref + (block["t_mm"] / 1000.0) * w
+            hom = np.column_stack([h1, h2, h3])
+            pts = np.column_stack([block["world"], np.ones(len(block["world"]))])
+            proj = (hom @ pts.T).T
+            proj = proj[:, :2] / proj[:, 2:3]
+            total_err.append(proj - rectified)
+        all_err = np.concatenate(total_err)
+        reproj = float(np.mean(np.linalg.norm(all_err, axis=1)))
+
+        # 数据自检（#590 spec：三档第三列应共线、前两列应重合）：各档「自由」拟合
+        # 单应按前两列对齐比例后，检验前两列离散度与第三列对直线拟合的偏离——
+        # 方块被碰/朝向漂移表现为两者显著升高。报为重投影 px。
+        free_homographies = []
+        for block, rectified in zip(blocks, rectified_blocks):
+            free, _ = cv2.findHomography(block["world"], rectified, 0)
+            free_homographies.append(free)
+        aligned = []
+        anchor_front = free_homographies[0][:, :2].flatten()
+        for free in free_homographies:
+            front = free[:, :2].flatten()
+            scale = float(np.dot(front, anchor_front) / np.dot(front, front))
+            aligned.append(free * scale)
+        h1_avg = np.mean([mat[:, 0] for mat in aligned], axis=0)
+        h2_avg = np.mean([mat[:, 1] for mat in aligned], axis=0)
+        t_array = np.array([block["t_mm"] for block in blocks], dtype=np.float64)
+        h3_matrix = np.array([mat[:, 2] for mat in aligned])
+        # 最小二乘直线 h3(t) = a + t·b
+        t_centered = t_array - t_array.mean()
+        b_line = np.tensordot(t_centered, h3_matrix - h3_matrix.mean(axis=0), axes=(0, 0)) / np.dot(
+            t_centered, t_centered
+        )
+        a_line = h3_matrix.mean(axis=0) - t_array.mean() * b_line
+        consistency_err = []
+        for block, rectified, t in zip(blocks, rectified_blocks, t_array):
+            predicted = np.column_stack([h1_avg, h2_avg, a_line + t * b_line])
+            pts = np.column_stack([block["world"], np.ones(len(block["world"]))])
+            proj = (predicted @ pts.T).T
+            proj = proj[:, :2] / proj[:, 2:3]
+            consistency_err.append(np.linalg.norm(proj - rectified, axis=1))
+        consistency = float(np.mean(np.concatenate(consistency_err)))
+
+        point_count = sum(len(block["world"]) for block in blocks)
+        model = cls(
+            focal_px=float(focal_px),
+            principal_u=float(principal[0]),
+            principal_v=float(principal[1]),
+            distortion=tuple(float(v) for v in distortion),
+            h1=tuple(float(v) for v in h1),
+            h2=tuple(float(v) for v in h2),
+            h3_ref=tuple(float(v) for v in h3_ref),
+            w=tuple(float(v) for v in w),
+            reference_pose=replace(reference_pose),
+            anchor_touch_z=float(anchor_touch_z),
+            quality=CameraModelQuality(
+                reprojection_error_px=reproj,
+                tier_consistency_px=consistency,
+                point_count=point_count,
+                tier_count=len(tiers),
+            ),
+        )
+        return model
+
+
+__all__ = ["CameraModelQuality", "GlobalCameraModel", "SweepTier"]
