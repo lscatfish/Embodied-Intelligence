@@ -36,15 +36,18 @@ from embodied_agent.vision.colors import ZH_TO_EN  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
 
 # 完整会话夹具（session_app）的几何真值（与 test_homography_sweep.py 同源）：
-# 标定块顶面在 BLOCK_XY，锚定 = 块顶接触高度；槽底 = 块顶 − 30mm；台面 = 0.09
-_BLOCK_XY = (OBS_XY[0] + 0.166, OBS_XY[1] + 0.006)
+# 标定块顶面在 BLOCK_XY，锚定 = 块顶接触高度；槽底 = 块顶 − 30mm；台面 = 0.09。
+# 扫点观察位须在 AUBO-i5 工作半径内支撑 150mm 网格 × 3 档（issue #632 anchor
+# 可达性硬闸：testkit 缺省观察位 (0.30,-0.25,0.60) 下高档角点越界）
+_SWEEP_OBS = RobotPose(0.20, -0.15, 0.50, *flange_pose().quaternion)
+_BLOCK_XY = (_SWEEP_OBS.x + 0.166, _SWEEP_OBS.y + 0.006)
 _ANCHOR_POSE = RobotPose(_BLOCK_XY[0], _BLOCK_XY[1], ANCHOR_PLANE_PHYS + CUP_OFFSET, *flange_pose().quaternion)
 _SOURCE_OBS = RobotPose(0.28, 0.30, 0.55, *flange_pose().quaternion)
 _SLOT_FLOOR_TOUCH = ANCHOR_TOUCH - 0.03
 _TABLE_TOUCH = 0.09
 _BLOCK_HEIGHT = ANCHOR_TOUCH - _SLOT_FLOOR_TOUCH  # = 0.03
 _WAYPOINTS = {
-    TARGET_AREA_OBS: flange_pose(),
+    TARGET_AREA_OBS: _SWEEP_OBS,
     SOURCE_AREA_OBS: _SOURCE_OBS,
 }
 

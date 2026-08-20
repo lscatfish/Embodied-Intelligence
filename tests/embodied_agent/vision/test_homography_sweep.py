@@ -35,8 +35,12 @@ from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # no
 from embodied_agent.vision.colors import ZH_TO_EN  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
 
-# 场景：标定观察位（托盘区）与台面观察位（源区）；锚定块顶面在 (0.466,-0.244)
-BLOCK_XY = (OBS_XY[0] + 0.166, OBS_XY[1] + 0.006)
+# 场景：标定观察位（托盘区）与台面观察位（源区）。观察位须在 AUBO-i5 工作半径内
+# 支撑 150mm 网格 × 3 档（issue #632 anchor 可达性硬闸：testkit 缺省观察位
+# (0.30,-0.25,0.60) 下档 3 角点 0.96m 越界，故测试场景把观察位挪近基座并降高）
+SWEEP_OBS = RobotPose(0.20, -0.15, 0.50, *flange_pose().quaternion)
+# 锚定块顶面保持在光轴落点附近
+BLOCK_XY = (SWEEP_OBS.x + 0.166, SWEEP_OBS.y + 0.006)
 ANCHOR_POSE = RobotPose(BLOCK_XY[0], BLOCK_XY[1], ANCHOR_PLANE_PHYS + CUP_OFFSET, *flange_pose().quaternion)
 SOURCE_OBS = RobotPose(0.28, 0.30, 0.55, *flange_pose().quaternion)
 # 平面真值（接触高度）：槽底 = 锚定块顶 − 30mm；台面 = 0.09
@@ -45,7 +49,7 @@ TABLE_TOUCH = 0.09
 BLOCK_HEIGHT = ANCHOR_TOUCH - SLOT_FLOOR_TOUCH  # = 0.03
 
 _WAYPOINTS = {
-    TARGET_AREA_OBS: flange_pose(),
+    TARGET_AREA_OBS: SWEEP_OBS,
     SOURCE_AREA_OBS: SOURCE_OBS,
 }
 
@@ -74,8 +78,13 @@ class FakeRobot:
 
 
 class FakeWaypoints:
+    """点位查询 fake；缺省用模块场景点位，可达性闸测试注入自定义映射。"""
+
+    def __init__(self, mapping: dict | None = None):
+        self._mapping = _WAYPOINTS if mapping is None else mapping
+
     def get(self, name: str):
-        return _WAYPOINTS.get(name)
+        return self._mapping.get(name)
 
 
 class FakeMotionManager:
@@ -201,12 +210,12 @@ async def _run_to_review(service) -> None:
 async def test_start_validations(tmp_path):
     service, _robot = _make_service(tmp_path)
     with pytest.raises(HomographySessionError, match="未示教"):
-        await service.start(waypoint="nope", table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=40.0)
+        await service.start(waypoint="nope", table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     with pytest.raises(HomographySessionError, match="台面点位"):
-        await service.start(waypoint=TARGET_AREA_OBS, table_waypoint="nope", color=EN_RED, grid_step_mm=40.0)
+        await service.start(waypoint=TARGET_AREA_OBS, table_waypoint="nope", color=EN_RED, grid_step_mm=150.0)
     bad = _make_service(tmp_path, config=_config(camera_tier_raises_m="0.05,0.10"))
     with pytest.raises(HomographySessionError, match="标准高度"):
-        await bad[0].start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=40.0)
+        await bad[0].start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
 
 
 @pytest.mark.asyncio
@@ -222,7 +231,7 @@ async def test_anchor_min_drop_guard_and_success(tmp_path):
     result = await service.anchor()
     assert result["phase"] == "sweep"
     assert result["anchor"]["z"] == pytest.approx(ANCHOR_TOUCH)
-    assert robot.pose.z == pytest.approx(OBS_Z)
+    assert robot.pose.z == pytest.approx(SWEEP_OBS.z)
     session = service.session_view()
     assert session["total_points"] == 27  # 3 档 × 9 点
 
@@ -348,14 +357,14 @@ async def test_sweep_tier_pose_uses_scaled_step(tmp_path):
     await service.sweep(13)  # 第 2 档中心点（9 + 4）
     tier1_move = robot.moves[-2]
     tier2_move = robot.moves[-1]
-    assert tier1_move.z == pytest.approx(OBS_Z)
-    assert tier2_move.z == pytest.approx(OBS_Z + 0.05)
+    assert tier1_move.z == pytest.approx(SWEEP_OBS.z)
+    assert tier2_move.z == pytest.approx(SWEEP_OBS.z + 0.05)
     # 第 2 档步距放大比例 = 距离比
-    dist_ratio = (OBS_Z + 0.05 - ANCHOR_TOUCH) / (OBS_Z - ANCHOR_TOUCH)
+    dist_ratio = (SWEEP_OBS.z + 0.05 - ANCHOR_TOUCH) / (SWEEP_OBS.z - ANCHOR_TOUCH)
     assert tier2_move.x == pytest.approx(tier1_move.x, abs=1e-6)  # 中心点偏移为 0
     await service.sweep(14)  # 第 2 档 (+step, 0) 网格点（9 + 5）
     offset_move = robot.moves[-1]
-    assert offset_move.x == pytest.approx(OBS_XY[0] + 0.15 * dist_ratio, abs=1e-6)
+    assert offset_move.x == pytest.approx(SWEEP_OBS.x + 0.15 * dist_ratio, abs=1e-6)
 
 
 @pytest.mark.asyncio
@@ -363,13 +372,49 @@ async def test_concurrent_start_conflict(tmp_path):
     service, _robot = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     with pytest.raises(HomographySessionError, match="进行中"):
-        await service.start(
-            waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=150.0
-        )
+        await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     forced = await service.start(
         waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=150.0, force=True
     )
     assert forced["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_anchor_reachability_gate_blocks_and_recovers(tmp_path):
+    """anchor 可达性硬闸（issue #632 现场几何）：越界 → 报错停在 anchor、臂不动；
+    重示教更近的观察位后直接重新 anchor 即恢复（会话不废）。"""
+    from dataclasses import replace
+
+    obs = RobotPose(-0.589219, -0.278241, 0.440336, *flange_pose().quaternion)  # 现场 target_area_obs
+    anchor_pose = RobotPose(-0.5725, -0.2978, 0.0943, *flange_pose().quaternion)  # 现场块顶接触高度
+    robot = FakeRobot(anchor_pose)
+    waypoints = FakeWaypoints({TARGET_AREA_OBS: obs, SOURCE_AREA_OBS: SOURCE_OBS})
+    service = HomographySweepService(
+        robot=robot,
+        waypoints=waypoints,
+        get_context=lambda: FakeContext(FakeVision(_image_file(tmp_path))),
+        detection=FakeDetection(robot),
+        config=_config(image_dir=str(tmp_path)),
+        motion=FakeMotionManager(robot),
+        camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
+    )
+    await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=40.0)
+
+    with pytest.raises(HomographySessionError) as exc_info:
+        await service.anchor()
+    message = str(exc_info.value)
+    assert "扫点可达性预检未通过" in message
+    assert "档3 点1" in message  # 现场连续 42 次 IK_FAIL 的最远角
+    assert "最大可用值约" in message
+    # 不过闸：phase 停在 anchor、臂留在块顶（未回观察位、无任何运动）
+    assert service.session_view()["phase"] == "anchor"
+    assert robot.pose == anchor_pose
+    assert robot.moves == []
+
+    # 恢复路径：观察位往基座方向重示教 5cm，无需取消会话直接重新 anchor
+    waypoints._mapping[TARGET_AREA_OBS] = replace(obs, x=obs.x + 0.05)
+    result = await service.anchor()
+    assert result["phase"] == "sweep"
 
 
 # 静态引用守卫：project/oracle 未被误删（testkit 复用同一投影）

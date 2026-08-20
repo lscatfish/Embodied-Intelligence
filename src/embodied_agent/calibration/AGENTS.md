@@ -19,7 +19,8 @@
 - `verticality_session.py` — `VerticalityCalibrationService`：工具刚体标定会话（ΔR 阶段后新增可选尖点 t̄ 阶段：`start_tip_calibration` / `tip_jog` / `tip_press` / `tip_confirm`；零自动运动，x/y/z 平移步长 0.5/1/2/5/10mm + roll/pitch/yaw 旋转，45° 会话硬边界；`cancel` 覆盖新阶段，issue #268 / #254 / #291）
 - `grid_shapes.py` — GridShape 扫点网格形状对象体系（注册表按名解析；grid3x3/ring8/cross5/grid4x4，N 点扩展只动这里）
 - `camera_model_store.py` — CameraModelStore 全局相机模型持久化（#590）：`runtime_config/calibration/camera_model.json` 单文件 = 模型（结构列 + 畸变 + 基准位姿 + 质量）+ 平面存档 `PlaneArchives`（槽底/台面接触高度）+ revision 指纹（内容 SHA）；「写入即通知」为内置订阅机制（issue #401 同款：多订阅者列表，写入路径持久化完成后逐个广播、单订阅者异常不阻断其余），构造参数 `on_change` 保留为注册首订阅者的便捷写法；进程内唯一生产实例在 cli 组合根创建，订阅（vision 热更新/placement_correction 刷新/placement_compensation 刷新/migration）全部在组合根注册
-- `homography_sweep.py` — CameraCalibrationSession/HomographySweepService 标定扫点会话服务（#590 单会话形态：锚定触摸标定块顶面 → 三档扫点（标准/+5cm/+10cm，档距可配、步距按距离比例放大）→ 拿走块拍六槽联合估槽底 Z → 挪块到源区台面拍一张算台面 Z → 发布模型 + 平面存档；跨档结构化 DLT + 畸变自标定在 `vision/opencv/camera_model.py`；`camera_model_store` 必填注入——生产始终为组合根唯一实例；`__init__` 注入 `tool_tip_reader`，anchor 阶段有 t̄ 时把法兰 XY 补偿为杯尖（物块中心）XY，无 t̄ 维持旧口径；issue #127 / #291）
+- `sweep_reachability.py` — 扫点可达性判定纯函数（issue #632）：档位配置解析 `parse_tier_raises`、步长放大公式 `tier_step_m`（会话 `tier_step_m` 方法委托的唯一实现地）、逐点工作半径判定 `find_unreachable`（半径常量 `robot_protocol.limits.AUBO_I5_WORK_RADIUS_M`，含 10mm 余量）、最大可用步长二分 `max_grid_step_mm`、硬闸/软警告文案；anchor 后硬闸与 zones/save 保存软警告两层消费同一判定
+- `homography_sweep.py` — CameraCalibrationSession/HomographySweepService 标定扫点会话服务（#590 单会话形态：锚定触摸标定块顶面 → 三档扫点（标准/+5cm/+10cm，档距可配、步距按距离比例放大）→ 拿走块拍六槽联合估槽底 Z → 挪块到源区台面拍一张算台面 Z → 发布模型 + 平面存档；跨档结构化 DLT + 畸变自标定在 `vision/opencv/camera_model.py`；`camera_model_store` 必填注入——生产始终为组合根唯一实例；`__init__` 注入 `tool_tip_reader`，anchor 阶段有 t̄ 时把法兰 XY 补偿为杯尖（物块中心）XY，无 t̄ 维持旧口径；anchor 确认后扫点可达性硬闸（`sweep_reachability`，越界报错停 anchor 相位、重示教观察位后可直接重试，issue #632）；issue #127 / #291）
 
 ## 关键约定
 

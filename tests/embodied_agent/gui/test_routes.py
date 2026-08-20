@@ -16,7 +16,7 @@ from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.routes import create_router
 from embodied_agent.gui.server import GuiServer
-from embodied_agent.robot.waypoint import HOME, SOURCE_AREA_OBS, TARGET_AREA_OBS
+from embodied_agent.robot.waypoint import HOME, SCENE_OBS, SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 # payloads.py 同目录导入（issue #595，同 tools 测试纪律）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -412,6 +412,47 @@ class TestZones:
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
         assert gui.waypoints.get(SOURCE_AREA_OBS) is not None
+
+    def test_save_zone_unreachable_sweep_warns(self, client, gui):
+        """保存现场事故几何的标定观察位（issue #632）：响应携带可达性软警告。"""
+        from embodied_agent.robot.waypoint import RobotPose
+
+        orchestrator = MagicMock()
+        pose = RobotPose(x=-0.589219, y=-0.278241, z=0.440336, qw=1, qx=0, qy=0, qz=0)
+        orchestrator.ctx.robot.get_pose = AsyncMock(return_value=pose)
+        gui.set_orchestrator(orchestrator)
+
+        resp = client.post("/api/zones/save", json=zone_goto(TARGET_AREA_OBS))
+        assert resp.status_code == 200
+        warning = resp.json()["warning"]
+        assert warning is not None
+        assert "工作半径" in warning
+        assert "可能超出" in warning  # anchor 为估计值，措辞保持"可能"
+
+    def test_save_zone_reachable_no_warning(self, client, gui):
+        from embodied_agent.robot.waypoint import RobotPose
+
+        orchestrator = MagicMock()
+        pose = RobotPose(x=0.30, y=-0.25, z=0.60, qw=1, qx=0, qy=0, qz=0)
+        orchestrator.ctx.robot.get_pose = AsyncMock(return_value=pose)
+        gui.set_orchestrator(orchestrator)
+
+        resp = client.post("/api/zones/save", json=zone_goto(SOURCE_AREA_OBS))
+        assert resp.status_code == 200
+        assert resp.json()["warning"] is None
+
+    def test_save_non_calibration_zone_skips_warning(self, client, gui):
+        """非标定观察位（scene_obs）不触发扫点可达性预警。"""
+        from embodied_agent.robot.waypoint import RobotPose
+
+        orchestrator = MagicMock()
+        pose = RobotPose(x=-0.75, y=-0.40, z=0.55, qw=1, qx=0, qy=0, qz=0)
+        orchestrator.ctx.robot.get_pose = AsyncMock(return_value=pose)
+        gui.set_orchestrator(orchestrator)
+
+        resp = client.post("/api/zones/save", json=zone_goto(SCENE_OBS))
+        assert resp.status_code == 200
+        assert resp.json()["warning"] is None
 
     def test_goto_zone(self, client, gui):
         from embodied_agent.robot.waypoint import RobotPose

@@ -51,7 +51,7 @@ def create_router(
     router.include_router(create_speech_router(gui))
     router.include_router(create_media_router(gui, config))
     router.include_router(create_eai_router(gui))
-    router.include_router(create_zone_router(gui))
+    router.include_router(create_zone_router(gui, config, camera_model_store=camera_model_store))
     router.include_router(create_observation_stations_router(gui))
     if motion is not None and robot is not None:
         router.include_router(create_motion_router(motion, robot))

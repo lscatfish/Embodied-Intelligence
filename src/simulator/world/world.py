@@ -42,6 +42,7 @@ import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from robot_protocol.limits import AUBO_I5_WORK_RADIUS_M
 from robot_protocol.pose import RobotPose, quaternion_multiply, quaternion_to_rotation_matrix, rpy_to_quaternion
 from simulator.physics.ticker import PhysicsTicker
 from simulator.physics.world import ContactReport, PhysicsWorld
@@ -72,8 +73,9 @@ from simulator.world.spring import (
 if TYPE_CHECKING:
     from simulator.config.mount import CollisionLimits, ToolheadMount
 
-# AUBO-i5 工作半径（米）：法兰目标位姿到基座原点的距离上限
-WORK_RADIUS = 0.8865
+# AUBO-i5 工作半径（米）：法兰目标位姿到基座原点的距离上限——常量单一实现于
+# robot_protocol.limits（与 Agent 侧扫点可达性预检共用，issue #632）
+WORK_RADIUS = AUBO_I5_WORK_RADIUS_M
 # 工作台面高度（基坐标系 z，米）：工作台位姿只有平面分量，台面即 z=0 平面
 TABLE_SURFACE_Z = 0.0
 # 工作台半边长（米，issue #503）：工作台渲染范围与隐形围栏边界的单一来源——
