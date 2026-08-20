@@ -12,19 +12,23 @@
 from __future__ import annotations
 
 from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS
+from embodied_agent.robot.waypoint import (
+    SCENE_OBS as SCENE_OBS_KEY,
+)
+from embodied_agent.robot.waypoint import (
+    SOURCE_AREA_OBS,
+    TARGET_AREA_OBS,
+)
 from robot_protocol.pose import RobotPose
 
 # 生产事实派生：区主观察位点位名（"source_area_obs" / "target_area_obs"）
 SOURCE_OBS: str = AREA_MAIN_STATIONS["source"].waypoint
 TARGET_OBS: str = AREA_MAIN_STATIONS["target"].waypoint
 
-# 生产模板键但无常量可导（DEFAULT_WAYPOINTS 是 dict）：单点定义
-SCENE_OBS: str = "scene_obs"
-
-# 机器人航点表主观察位键（DEFAULT_WAYPOINTS 模板键，Task2Motion 运动流 goto 名硬编码，
-# 无常量可导）：与 AREA_MAIN_STATIONS 独立定义，单点锁定（同 SCENE_OBS 模式，issue #575）
-WAYPOINT_SOURCE_OBS: str = "source_area_obs"
-WAYPOINT_TARGET_OBS: str = "target_area_obs"
+# 生产航点名常量派生（issue #578 后 robot.waypoint 为唯一事实来源；测试侧符号名不变）
+SCENE_OBS: str = SCENE_OBS_KEY
+WAYPOINT_SOURCE_OBS: str = SOURCE_AREA_OBS
+WAYPOINT_TARGET_OBS: str = TARGET_AREA_OBS
 
 # fake 子点位（与生产自动命名 `{area}_sub_{n}` 同构，#555 口径）：装配缺省与断言共用这一份
 SOURCE_SUBS: tuple[str, ...] = ("source_sub_1", "source_sub_2")
