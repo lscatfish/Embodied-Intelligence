@@ -45,6 +45,11 @@ _POLL_INTERVAL_S = 0.05
 # 常驻物理 tick 频率（Hz）：世界连续演进（ADR 0019）；固定 dt=0.002s 下 accumulator
 # 对齐墙钟（见 physics/ticker.py），测试用 SimWorld.step() 同步驱动不受此影响
 _TICK_HZ = 200.0
+# 面板预览分辨率（px，3:2 与相机同构图；issue #642）：frame.jpeg 只是侧栏预览，
+# 全分辨率软渲染一帧 ~430ms 会拖死面板事件循环——预览专用渲染器像素量 1/16
+# （一帧 ~27ms），CAPTURE 仍走全分辨率权威渲染器
+PANEL_PREVIEW_WIDTH = 768
+PANEL_PREVIEW_HEIGHT = 512
 
 
 @dataclass(frozen=True)
@@ -105,6 +110,16 @@ async def run_sim(
     # 渲染器噪声同种子确定性推进：同种子整套仿真逐字节可复现；
     # 相机带 simulator.yaml 镜头畸变系数（issue #504，默认全 0 无畸变）
     renderer = PinholeRenderer(camera=VirtualCamera(distortion=load_camera_distortion()), seed=seed)
+    # 面板预览专用低分辨率渲染器（issue #642）：与 CAPTURE 渲染器同 HFOV/同畸变、
+    # 仅分辨率不同（像素量 1/16）——frame.jpeg 不再以全分辨率渲染拖死面板事件循环
+    panel_renderer = PinholeRenderer(
+        camera=VirtualCamera(
+            distortion=load_camera_distortion(),
+            width=PANEL_PREVIEW_WIDTH,
+            height=PANEL_PREVIEW_HEIGHT,
+        ),
+        seed=seed,
+    )
     # 运动执行器显式构造并注入 net/robot_server（issue #481：#457 面板机械臂按钮复用
     # 同一实例，保证 TCP 与面板共享同一运动语义/串行锁/STOP）；create_robot_server
     # 仍保留内部自建执行器的兼容路径（既有测试零改动）
@@ -115,8 +130,9 @@ async def run_sim(
         uvicorn.Config(
             # 同一执行器实例注入面板（issue #457）：机械臂按钮端点与 TCP 通道共用
             # 同一运动语义/串行锁/STOP；同一 LayoutStore 实例注入（issue #507）：
-            # 面板布局端点与启动恢复读写同一个 root，自定义 layout_root 时布局互通
-            create_panel_app(world, renderer, executor=executor, layout_store=layout_store),
+            # 面板布局端点与启动恢复读写同一个 root，自定义 layout_root 时布局互通；
+            # 预览专用低分辨率渲染器（issue #642），CAPTURE 渲染器不进面板
+            create_panel_app(world, panel_renderer, executor=executor, layout_store=layout_store),
             host=host,
             port=panel_port,
             log_level="warning",  # 压低防刷屏：面板轮询高频，access 日志无调试价值

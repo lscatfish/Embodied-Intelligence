@@ -77,6 +77,7 @@ sim 自有面板内部通道」）；对外 GET /api/snapshot 一字不改（协
 
 from __future__ import annotations
 
+import asyncio
 import math
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -352,8 +353,13 @@ def create_panel_app(
 
     @app.get("/api/frame.jpeg")
     async def get_frame() -> Response:
-        """腕部相机实时画面（渲染器按当前法兰位姿出 JPEG）。"""
-        return Response(content=renderer.render_jpeg(world), media_type="image/jpeg")
+        """腕部相机实时画面（渲染器按当前法兰位姿出 JPEG）。
+
+        渲染放线程池（issue #642）：软渲染一帧耗时随分辨率走数百毫秒，
+        同步调用会把视图轮询/点动/TCP 全堵在同一事件循环上。
+        """
+        jpeg = await asyncio.to_thread(renderer.render_jpeg, world)
+        return Response(content=jpeg, media_type="image/jpeg")
 
     # ---------- 裁判模式 ----------
 
