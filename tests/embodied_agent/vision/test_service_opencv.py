@@ -217,3 +217,30 @@ class TestTrayPlaneSemantics:
         with pytest.raises(CalibrationNotReadyError) as exc_info:
             await svc.detect_trays(EN_YELLOW, self._pose(), waypoint=TARGET_AREA_OBS)
         assert exc_info.value.reason == "uncalibrated"
+
+    @pytest.mark.asyncio
+    async def test_slot_floor_without_archives_raises_plane_not_calibrated(self, tmp_path):
+        """模型已发布但平面存档缺省（issue #649：模块 1 完成、模块 2 未做）：
+        槽检测（plane=slot_floor）明确 PlaneNotCalibratedError，不静默用错平面。"""
+        import numpy as np
+        from camera_model_testkit import flange_pose, synthetic_model
+
+        from embodied_agent.calibration.camera_model_store import CameraModelStore
+        from embodied_agent.vision.opencv.backend import PlaneNotCalibratedError
+        from embodied_agent.vision.opencv.color_profile import ColorProfileStore
+
+        # 槽检测先 CAPTURE 再校验平面语义，图像目录须有一帧（缺档检查在拍照后触发）
+        image_path = tmp_path / "00_frame.jpeg"
+        cv2.imwrite(str(image_path), np.zeros((480, 640), dtype=np.uint8))
+        store = CameraModelStore(tmp_path / "camera_model.json")
+        store.publish(synthetic_model(), plane_archives=None)
+        backend = OpenCVDetectBackend.load_all(
+            store,
+            image_dir=str(tmp_path),
+            color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"),
+        )
+        svc = self._make_service(backend)
+
+        # 拍照位姿朝向 = 标定基准朝向（否则先被朝向闸拦截，测不到存档缺省语义）
+        with pytest.raises(PlaneNotCalibratedError, match="平面未标定"):
+            await svc.detect_trays(EN_YELLOW, flange_pose(), waypoint=TARGET_AREA_OBS)

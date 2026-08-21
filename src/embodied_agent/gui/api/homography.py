@@ -1,9 +1,10 @@
-"""全局相机模型标定 REST adapter（issue #590）。
+"""全局相机模型标定 REST adapter（issue #590；#649 拆两段：相机模型 + 平面标定）。
 
-会话流程：start（锚定预备）→ anchor → sweep（多档 × 网格，逐点）→ review
-（exclude/重扫）→ finish（求解 + 槽底帧，进入 table_wait）→ table（标定块
-挪到源区台面后发布模型与平面存档）。层管理端点随用途层体系一并退役——
-全场只有一个模型文件，status 展示其质量与存档。
+相机模型会话流程（模块 1）：start（锚定预备）→ anchor → sweep（多档 × 网格，逐点）
+→ review（exclude/重扫）→ finish（求解 + 质量闸 + 直接发布相机模型，平面存档缺省）。
+平面标定会话（模块 2，同文件同族）：前置=模块 1 已发布；阶段 A（槽底，多拍聚合）
+→ confirm_slots → 阶段 B（台面，块顶多拍聚合）→ confirm_table（写平面存档 + 热更新）。
+层管理端点随用途层体系一并退役——全场只有一个模型文件，status 展示其质量与存档状态。
 """
 
 from __future__ import annotations
@@ -15,16 +16,21 @@ from pydantic import BaseModel
 
 from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.calibration.homography_sweep import HomographySessionError, HomographySweepService
+from embodied_agent.calibration.plane_session import (
+    DEFAULT_GRID_STEP_MM,
+    JOG_TRANSLATION_STEPS_MM,
+    PlaneCalibrationError,
+    PlaneCalibrationService,
+)
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.api.zones import CALIB_ZONE_KEYS, ZONE_KEYS
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.robot.operation_gate import RobotOperationBusyError
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
+from embodied_agent.robot.waypoint import TARGET_AREA_OBS
 
 
 class HomographyStartRequest(BaseModel):
     waypoint: str = TARGET_AREA_OBS
-    table_waypoint: str = SOURCE_AREA_OBS
     color: str = "RED"
     grid_step_mm: float = 40.0
     shape: str = "grid3x3"
@@ -39,6 +45,23 @@ class HomographyExcludeRequest(BaseModel):
     index: int
 
 
+class PlaneStartRequest(BaseModel):
+    color: str = "RED"
+    grid_step_mm: float = DEFAULT_GRID_STEP_MM
+    shape: str = "grid3x3"
+    force: bool = False
+
+
+class PlaneGridSweepRequest(BaseModel):
+    index: int | None = None
+
+
+class PlaneJogRequest(BaseModel):
+    axis: str  # x / y / z（仅平移，旋转不提供）
+    direction: int = 1
+    translation_step_mm: float = 1.0
+
+
 def create_homography_router(
     gui: GuiServer,
     config: AppConfig,
@@ -49,7 +72,7 @@ def create_homography_router(
     motion=None,
     tool_tip_reader=None,
 ) -> APIRouter:
-    """创建全局相机模型标定会话路由。
+    """创建全局相机模型标定会话路由（模块 1 + 平面标定会话模块 2）。
 
     camera_model_store 一律注入（issue #401 实例归一）：路由层不自建 store、
     不挂变更回调；「写入即通知」的订阅（vision 热更新/校正刷新/补偿刷新）
@@ -68,26 +91,38 @@ def create_homography_router(
         camera_model_store=camera_model_store,
         tool_tip_reader=tool_tip_reader,
     )
+    plane_service = PlaneCalibrationService(
+        robot=robot,
+        waypoints=gui.waypoints,
+        get_context=gui.get_context,
+        detection=detection,
+        config=config,
+        motion=motion,
+        logger=gui.logger,
+        camera_model_store=camera_model_store,
+    )
 
-    def _release_gate() -> None:
+    def _release_gate(owner: str) -> None:
         gate = getattr(gui, "robot_operation_gate", None)
         if gate is not None:
-            gate.release("homography")
+            gate.release(owner)
 
     @router.get("/calibration/homography/status")
     async def homography_status():
         """全局模型状态：是否已标定、质量指标与平面存档（分区视角：标定全场共享）。"""
         stored = await asyncio.to_thread(camera_model_store.load)
         calibrated = stored is not None
+        plane_calibrated = calibrated and stored.plane_archives is not None
         payload = {
             "calibrated": calibrated,
+            "plane_calibrated": plane_calibrated,
             "reprojection_error_px": stored.model.quality.reprojection_error_px if calibrated else None,
             "tier_consistency_px": stored.model.quality.tier_consistency_px if calibrated else None,
             "distortion": list(stored.model.distortion) if calibrated else None,
             "point_count": stored.model.quality.point_count if calibrated else None,
             "calibrated_at": stored.calibrated_at if calibrated else None,
             "fingerprint": stored.fingerprint if calibrated else None,
-            "plane_archives": stored.plane_archives.to_dict() if calibrated else None,
+            "plane_archives": stored.plane_archives.to_dict() if plane_calibrated else None,
         }
         # 兼容前端分区布局：两区共享同一模型状态
         return {"model": payload, "zones": {key: dict(payload) for key in ZONE_KEYS if key in CALIB_ZONE_KEYS}}
@@ -112,7 +147,6 @@ def create_homography_router(
                 gate.acquire("homography")
             return await sweep_service.start(
                 waypoint=req.waypoint,
-                table_waypoint=req.table_waypoint,
                 color=req.color,
                 grid_step_mm=req.grid_step_mm,
                 force=req.force,
@@ -156,15 +190,7 @@ def create_homography_router(
     async def homography_finish():
         try:
             result = await sweep_service.finish()
-            return result
-        except HomographySessionError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-    @router.post("/calibration/homography/table")
-    async def homography_table():
-        try:
-            result = await sweep_service.table()
-            _release_gate()
+            _release_gate("homography")
             return result
         except HomographySessionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
@@ -172,7 +198,86 @@ def create_homography_router(
     @router.post("/calibration/homography/cancel")
     async def homography_cancel():
         result = await sweep_service.cancel()
-        _release_gate()
+        _release_gate("homography")
+        return result
+
+    # ─── 平面标定会话（模块 2，issue #649）───
+
+    @router.get("/calibration/plane/status")
+    async def plane_status():
+        """平面标定会话状态（active/phase/每槽计数/警告/结果）。"""
+        return plane_service.session_view()
+
+    @router.post("/calibration/plane/start")
+    async def plane_start(req: PlaneStartRequest):
+        gate = getattr(gui, "robot_operation_gate", None)
+        already_owned = gate is not None and gate.owner == "plane"
+        try:
+            if gate is not None:
+                gate.acquire("plane")
+            return await plane_service.start(
+                color=req.color,
+                grid_step_mm=req.grid_step_mm,
+                force=req.force,
+                shape_name=req.shape,
+            )
+        except RobotOperationBusyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except PlaneCalibrationError as exc:
+            if gate is not None and not already_owned:
+                gate.release("plane")
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    @router.post("/calibration/plane/capture")
+    async def plane_capture():
+        try:
+            return await plane_service.capture()
+        except PlaneCalibrationError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    @router.post("/calibration/plane/grid_sweep")
+    async def plane_grid_sweep(req: PlaneGridSweepRequest = PlaneGridSweepRequest()):
+        try:
+            return await plane_service.grid_sweep(req.index)
+        except PlaneCalibrationError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    @router.post("/calibration/plane/jog")
+    async def plane_jog(req: PlaneJogRequest):
+        try:
+            return await plane_service.jog(
+                axis=req.axis,
+                direction=req.direction,
+                translation_step_mm=req.translation_step_mm,
+            )
+        except PlaneCalibrationError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    @router.get("/calibration/plane/jog_steps")
+    async def plane_jog_steps():
+        """平移点动步长表（复用垂直度尖点平移步长，前端下拉用）。"""
+        return {"translation_steps_mm": list(JOG_TRANSLATION_STEPS_MM)}
+
+    @router.post("/calibration/plane/confirm_slots")
+    async def plane_confirm_slots():
+        try:
+            return await plane_service.confirm_slots()
+        except PlaneCalibrationError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    @router.post("/calibration/plane/confirm_table")
+    async def plane_confirm_table():
+        try:
+            result = await plane_service.confirm_table()
+            _release_gate("plane")
+            return result
+        except PlaneCalibrationError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    @router.post("/calibration/plane/cancel")
+    async def plane_cancel():
+        result = await plane_service.cancel()
+        _release_gate("plane")
         return result
 
     return router

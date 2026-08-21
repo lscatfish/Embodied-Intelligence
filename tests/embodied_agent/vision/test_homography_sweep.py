@@ -1,8 +1,9 @@
-"""HomographySweepService 多高度会话状态机直测（issue #590，重写自单层版）。
+"""HomographySweepService 多高度会话状态机直测（issue #590；#649 收口为纯模型会话）。
 
 直接注入 fake 依赖驱动状态机：start → anchor → sweep（多档 × 网格）→
-review(exclude) → finish（求解 + 槽底帧）→ table（台面帧 + 发布）的相位守卫、
-越界、质量门与发布链全部在此断言。检测像素经 camera_model_testkit 的
+review(exclude) → finish（求解 + 质量闸 + 直接发布模型，平面存档缺省）的相位守卫、
+越界、质量门与发布链全部在此断言。槽底/台面多拍聚合标定（issue #649 模块 2）
+专属测试见 test_plane_session.py。检测像素经 camera_model_testkit 的
 cv2 投影 oracle 按当帧臂位姿生成（与生产解算数学自洽，不复刻公式）。
 """
 
@@ -230,7 +231,7 @@ def _make_service(tmp_path, *, robot=None, detection=None, config=None, image_si
 
 
 async def _run_to_review(service) -> None:
-    await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     await service.anchor()
     for _ in range(27):
         result = await service.sweep()
@@ -242,18 +243,16 @@ async def _run_to_review(service) -> None:
 async def test_start_validations(tmp_path):
     service, _robot = _make_service(tmp_path)
     with pytest.raises(HomographySessionError, match="未示教"):
-        await service.start(waypoint="nope", table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    with pytest.raises(HomographySessionError, match="台面点位"):
-        await service.start(waypoint=TARGET_AREA_OBS, table_waypoint="nope", color=EN_RED, grid_step_mm=150.0)
+        await service.start(waypoint="nope", color=EN_RED, grid_step_mm=150.0)
     bad = _make_service(tmp_path, config=_config(camera_tier_raises_m="0.05,0.10"))
     with pytest.raises(HomographySessionError, match="标准高度"):
-        await bad[0].start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+        await bad[0].start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
 
 
 @pytest.mark.asyncio
 async def test_anchor_min_drop_guard_and_success(tmp_path):
     service, robot = _make_service(tmp_path)
-    await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     # 臂停在观察位高度 → 拒绝（防把相机高度当块顶）
     robot.pose = flange_pose()
     with pytest.raises(HomographySessionError, match="观察位附近"):
@@ -271,7 +270,7 @@ async def test_anchor_min_drop_guard_and_success(tmp_path):
 @pytest.mark.asyncio
 async def test_sweep_phase_guards(tmp_path):
     service, _robot = _make_service(tmp_path)
-    await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     with pytest.raises(HomographySessionError, match="anchor"):
         await service.sweep()
     await service.anchor()
@@ -280,8 +279,9 @@ async def test_sweep_phase_guards(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_full_session_publishes_model_and_archives(tmp_path):
-    """happy path：多档扫点 → finish（求解 + 槽底） → table（台面 + 发布）。"""
+async def test_full_session_publishes_model_without_archives(tmp_path):
+    """happy path（issue #649 模块 1）：多档扫点 → finish（求解 + 质量闸）→ 直接发布模型，
+    平面存档缺省（None），槽底/台面由独立平面标定模块负责。"""
     service, robot = _make_service(tmp_path)
     await _run_to_review(service)
     assert service.session_view()["phase"] == "review"
@@ -292,20 +292,15 @@ async def test_full_session_publishes_model_and_archives(tmp_path):
     assert resweep["status"] == "confirmed"
 
     finish = await service.finish()
-    assert finish["phase"] == "table_wait"
+    assert finish["published"] is True
     assert finish["reprojection_error_px"] < 0.05  # 合成干净数据：几何精确恢复
-    assert finish["slot_floor_touch_z"] == pytest.approx(SLOT_FLOOR_TOUCH, abs=1e-3)
-    assert finish["block_height_m"] == pytest.approx(BLOCK_HEIGHT, abs=2e-3)
-    # 台面帧：机械臂已回源区观察位
-    table = await service.table()
-    assert table["published"] is True
-    assert table["table_touch_z"] == pytest.approx(TABLE_TOUCH, abs=3e-3)
     assert service.session_view() == {"active": False}
-    # store 已落模型与存档
+    # store 已落模型，平面存档缺省（模块 2 未标定）
     stored = service._store.load()
     assert stored is not None
-    assert stored.plane_archives.slot_floor_touch_z == pytest.approx(SLOT_FLOOR_TOUCH, abs=1e-3)
+    assert stored.plane_archives is None
     assert stored.model.quality.tier_count == 3
+    assert stored.model.anchor_touch_z == pytest.approx(ANCHOR_TOUCH)
 
 
 @pytest.mark.asyncio
@@ -330,7 +325,7 @@ async def test_quality_gate_scales_with_image_width(tmp_path):
     service = build(2560, 1920, FOCAL * 2.0)
     await _run_to_review(service)
     finish = await service.finish()
-    assert finish["phase"] == "table_wait"
+    assert finish["published"] is True
     assert 10.0 < finish["reprojection_error_px"] <= 20.0  # 抖动未被主点吸收、未超换算闸
 
     service = build(1280, 960, FOCAL)
@@ -359,7 +354,7 @@ async def test_quality_gate_relaxed_admits_normal_data(tmp_path):
     service = build(1280, 960, FOCAL)
     await _run_to_review(service)
     finish = await service.finish()
-    assert finish["phase"] == "table_wait"
+    assert finish["published"] is True
     # 误差超过旧 1.0px 闸（旧口径必拦）但在新 10.0px 闸内放行；指标保留可读
     assert 1.0 < finish["reprojection_error_px"] <= 10.0
 
@@ -377,56 +372,17 @@ async def test_finish_tier_point_insufficiency(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_finish_slot_frame_insufficient(tmp_path):
-    """槽底联合估计检出不足（<2 槽）→ finish 报错可救场。"""
-    service, robot = _make_service(tmp_path)
-    detection = FakeDetection(robot)
-    # 掉掉第 28 次起的所有检测（finish 槽底帧在 27 次扫点之后）
-    detection.fail_calls = set(range(27, 60))
-    service2 = HomographySweepService(
-        robot=robot,
-        waypoints=FakeWaypoints(),
-        get_context=service._get_context,
-        detection=detection,
-        config=_config(image_dir=str(tmp_path)),
-        motion=FakeMotionManager(robot),
-        camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
-    )
-    await _run_to_review(service2)
-    with pytest.raises(HomographySessionError, match="槽底联合估计检出不足"):
-        await service2.finish()
-
-
-@pytest.mark.asyncio
-async def test_table_requires_block_on_table(tmp_path):
-    """table 阶段源区未检出标定块 → 显式报错，不发布。"""
-    service, robot = _make_service(tmp_path)
-    await _run_to_review(service)
-    await service.finish()
-    # 台面帧掉检：机械臂到源区后检测返回空
-    service._detection.fail_calls = set(range(service._detection.calls, service._detection.calls + 10))
-    with pytest.raises(HomographySessionError, match="未检出"):
-        await service.table()
-    assert service.session_view()["active"] is True  # 会话保留可重试
-    service._detection.fail_calls = set()
-    table = await service.table()
-    assert table["published"] is True
-
-
-@pytest.mark.asyncio
-async def test_phase_guards_for_finish_and_table(tmp_path):
+async def test_phase_guard_for_finish(tmp_path):
     service, _robot = _make_service(tmp_path)
-    await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     with pytest.raises(HomographySessionError, match="不允许 finish"):
         await service.finish()
-    with pytest.raises(HomographySessionError, match="不允许 table"):
-        await service.table()
 
 
 @pytest.mark.asyncio
 async def test_cancel_discards_session(tmp_path):
     service, _robot = _make_service(tmp_path)
-    await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     await service.anchor()
     await service.sweep()
     result = await service.cancel()
@@ -439,7 +395,7 @@ async def test_cancel_discards_session(tmp_path):
 async def test_sweep_tier_pose_uses_scaled_step(tmp_path):
     """抬高档步距按距离比例放大、z 抬到档位高度（#590 spec）。"""
     service, robot = _make_service(tmp_path)
-    await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     await service.anchor()
     await service.sweep(4)  # 第 1 档中心点（档内序号 4）
     await service.sweep(13)  # 第 2 档中心点（9 + 4）
@@ -458,12 +414,10 @@ async def test_sweep_tier_pose_uses_scaled_step(tmp_path):
 @pytest.mark.asyncio
 async def test_concurrent_start_conflict(tmp_path):
     service, _robot = _make_service(tmp_path)
-    await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     with pytest.raises(HomographySessionError, match="进行中"):
-        await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    forced = await service.start(
-        waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=150.0, force=True
-    )
+        await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    forced = await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0, force=True)
     assert forced["ok"] is True
 
 
@@ -486,7 +440,7 @@ async def test_anchor_reachability_gate_blocks_and_recovers(tmp_path):
         motion=FakeMotionManager(robot),
         camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
     )
-    await service.start(waypoint=TARGET_AREA_OBS, table_waypoint=SOURCE_AREA_OBS, color=EN_RED, grid_step_mm=40.0)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=40.0)
 
     with pytest.raises(HomographySessionError) as exc_info:
         await service.anchor()

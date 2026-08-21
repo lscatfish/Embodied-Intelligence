@@ -26,10 +26,15 @@
           <span class="mono">k1={{ model.distortion[0].toFixed(4) }}, k2={{ model.distortion[1].toFixed(4) }}, p1={{ model.distortion[2].toFixed(5) }}, p2={{ model.distortion[3].toFixed(5) }}</span>
         </div>
         <div class="row">
-          <span class="dim">{{ $t('homography.slotFloorZ') }}:</span>
-          <span class="mono">{{ (model.plane_archives.slot_floor_touch_z * 1000).toFixed(1) }}mm</span>
-          <span class="dim">{{ $t('homography.tableZ') }}:</span>
-          <span class="mono">{{ (model.plane_archives.table_touch_z * 1000).toFixed(1) }}mm</span>
+          <span class="dim">{{ $t('homography.planeStatus') }}:</span>
+          <span v-if="model.plane_calibrated" class="ok-tag">✓ {{ $t('homography.planeCalibrated') }}</span>
+          <span v-else class="warn">{{ $t('homography.planeNotCalibrated') }}</span>
+          <template v-if="model.plane_archives">
+            <span class="dim">{{ $t('homography.slotFloorZ') }}:</span>
+            <span class="mono">{{ (model.plane_archives.slot_floor_touch_z * 1000).toFixed(1) }}mm</span>
+            <span class="dim">{{ $t('homography.tableZ') }}:</span>
+            <span class="mono">{{ (model.plane_archives.table_touch_z * 1000).toFixed(1) }}mm</span>
+          </template>
         </div>
         <div class="row">
           <button class="danger" :disabled="busy" @click="onDeleteModel">{{ $t('homography.deleteModel') }}</button>
@@ -38,7 +43,7 @@
       <div v-else class="dim">{{ $t('homography.notCalibrated') }}</div>
     </div>
 
-    <!-- 标定采集 -->
+    <!-- 相机模型标定（模块 1：finish 求解并直接发布，平面标定见下方卡） -->
     <div class="panel">
       <h3>{{ $t('homography.controlTitle') }}</h3>
 
@@ -64,7 +69,7 @@
         </div>
       </template>
 
-      <!-- 进行中：anchor → 多档自动扫点 → 复核 → finish → table -->
+      <!-- 进行中：anchor → 多档自动扫点 → 复核 → finish（发布） -->
       <div v-else class="homo-progress">
         <div class="row">
           <span>{{ $t('homography.progress') }}: {{ homoCollected }}/{{ totalPoints }}</span>
@@ -78,25 +83,6 @@
           <div class="pending"><span>{{ $t('homography.hintAnchor') }}</span></div>
           <div class="row">
             <button class="primary" :disabled="busy" @click="onAnchor">{{ $t('homography.anchorConfirm') }}</button>
-            <button class="danger" :disabled="busy || cancelling" @click="onCancel">
-              {{ cancelling ? $t('homography.cancelling') : $t('homography.cancel') }}
-            </button>
-          </div>
-        </template>
-
-        <!-- table_wait 阶段：操作员把标定块挪到源区台面 -->
-        <template v-else-if="phase === 'table_wait'">
-          <div class="pending"><span>{{ $t('homography.hintTable') }}</span></div>
-          <div v-if="finishResult" class="row">
-            <span class="dim">{{ $t('homography.avgError') }}:</span>
-            <span class="mono">{{ finishResult.reprojection_error_px.toFixed(3) }}px</span>
-            <span class="dim">{{ $t('homography.slotFloorZ') }}:</span>
-            <span class="mono">{{ (finishResult.slot_floor_touch_z * 1000).toFixed(1) }}mm</span>
-            <span class="dim">{{ $t('homography.blockHeight') }}:</span>
-            <span class="mono">{{ (finishResult.block_height_m * 1000).toFixed(1) }}mm</span>
-          </div>
-          <div class="row">
-            <button class="primary" :disabled="busy" @click="onTable">{{ $t('homography.tableConfirm') }}</button>
             <button class="danger" :disabled="busy || cancelling" @click="onCancel">
               {{ cancelling ? $t('homography.cancelling') : $t('homography.cancel') }}
             </button>
@@ -127,6 +113,113 @@
             <span class="dim">{{ $t('homography.gridShape') }}: {{ gridShapeLabel }}</span>
           </div>
         </template>
+      </div>
+    </div>
+
+    <!-- 平面标定（模块 2：槽底 + 台面多拍聚合） -->
+    <div class="panel">
+      <h3>{{ $t('plane.title') }}</h3>
+
+      <!-- 未开始：需要相机模型已发布 -->
+      <template v-if="!planeActive">
+        <div v-if="!model.calibrated" class="dim">{{ $t('plane.needModel') }}</div>
+        <div v-else>
+          <div class="row">
+            <span v-if="model.plane_calibrated" class="ok-tag">✓ {{ $t('plane.calibrated') }}</span>
+            <span v-else class="warn">{{ $t('plane.notCalibrated') }}</span>
+            <template v-if="model.plane_archives">
+              <span class="dim">{{ $t('homography.slotFloorZ') }}:</span>
+              <span class="mono">{{ (model.plane_archives.slot_floor_touch_z * 1000).toFixed(1) }}mm</span>
+              <span class="dim">{{ $t('homography.tableZ') }}:</span>
+              <span class="mono">{{ (model.plane_archives.table_touch_z * 1000).toFixed(1) }}mm</span>
+            </template>
+          </div>
+          <div class="row">
+            <span class="dim">{{ $t('plane.color') }}:</span>
+            <select v-model="planeColor">
+              <option v-for="c in colors" :key="c.en" :value="c.en">{{ c.zh }}</option>
+            </select>
+            <span class="dim">{{ $t('plane.gridShape') }}:</span>
+            <select v-model="planeShape">
+              <option v-for="s in shapes" :key="s.name" :value="s.name">{{ s.label }}（{{ s.total_points }}{{ $t('homography.points') }}）</option>
+            </select>
+            <span class="dim">{{ $t('plane.gridStepMm') }}:</span>
+            <input v-model.number="planeGridStepMm" type="number" class="num-input" min="10" max="200" step="5" />
+            <button class="primary" :disabled="busy" @click="onPlaneStart">
+              {{ model.plane_calibrated ? $t('plane.retry') : $t('plane.start') }}
+            </button>
+          </div>
+          <div class="row dim hint">{{ $t('plane.startHint') }}</div>
+        </div>
+      </template>
+
+      <!-- 进行中：阶段 A（槽底）/ 阶段 B（台面） -->
+      <div v-else class="plane-progress">
+        <div class="row">
+          <span class="phase-tag">{{ $t('plane.phase_' + planePhase) }}</span>
+          <span class="dim">{{ planePhase === 'slot' ? $t('plane.hintSlot') : $t('plane.hintTable') }}</span>
+        </div>
+
+        <!-- 三种拍摄方式 -->
+        <div class="row">
+          <button class="primary" :disabled="busy || planeGridSweeping" @click="planeRunGridSweep">{{ $t('plane.gridSweep') }}</button>
+          <button :disabled="busy || planeGridSweeping" @click="onPlaneCapture">{{ $t('plane.capture') }}</button>
+        </div>
+        <div class="row">
+          <span class="dim">{{ $t('plane.jog') }}:</span>
+          <select v-model="planeJogAxis">
+            <option value="x">X</option>
+            <option value="y">Y</option>
+            <option value="z">Z</option>
+          </select>
+          <select v-model="planeJogStep">
+            <option v-for="s in planeJogSteps" :key="s" :value="s">{{ s }}mm</option>
+          </select>
+          <button :disabled="busy || planeGridSweeping" @click="onPlaneJog(-1)">−</button>
+          <button :disabled="busy || planeGridSweeping" @click="onPlaneJog(1)">+</button>
+          <span class="dim">{{ $t('plane.jogHint') }}</span>
+        </div>
+
+        <!-- 阶段 A：每槽入账计数 + 确认槽底 -->
+        <div v-if="planePhase === 'slot'" class="row">
+          <table class="slot-count">
+            <thead>
+              <tr>
+                <th>{{ $t('plane.color') }}</th>
+                <th>{{ $t('plane.accounted') }}</th>
+                <th>{{ $t('plane.skipped') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="c in colors" :key="c.en">
+                <td>{{ c.zh }}</td>
+                <td class="mono">{{ planeSlotCounts[c.en] || 0 }}</td>
+                <td class="mono">{{ planeSlotSkipped[c.en] || 0 }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <button class="primary" :disabled="busy || planeGridSweeping" @click="onPlaneConfirmSlots">{{ $t('plane.confirmSlots') }}</button>
+        </div>
+
+        <!-- 阶段 B：块顶样本计数 + 确认台面 -->
+        <div v-else class="row">
+          <span class="dim">{{ $t('plane.tableSamples') }}:</span>
+          <span class="mono">{{ planeTableCount }}</span>
+          <span class="dim">{{ $t('homography.slotFloorZ') }}:</span>
+          <span class="mono">{{ planeSlotFloorMm }}mm</span>
+          <span class="dim">{{ $t('homography.blockHeight') }}:</span>
+          <span class="mono">{{ planeBlockHeightMm }}mm</span>
+          <button class="primary" :disabled="busy || planeGridSweeping" @click="onPlaneConfirmTable">{{ $t('plane.confirmTable') }}</button>
+        </div>
+
+        <!-- 警告列表（数据卫生/覆盖不足/sanity，不阻断） -->
+        <div v-if="planeWarnings.length" class="error-alert">
+          <div v-for="(w, i) in planeWarnings" :key="i">⚠️ {{ w }}</div>
+        </div>
+
+        <div class="row">
+          <button class="danger" :disabled="busy || planeGridSweeping" @click="onPlaneCancel">{{ $t('plane.cancel') }}</button>
+        </div>
       </div>
     </div>
 
@@ -208,7 +301,7 @@
     </div>
 
     <!-- 求解结果 -->
-    <div v-if="finishResult && phase !== 'table_wait' && homoActive === false" class="panel">
+    <div v-if="finishResult && !homoActive" class="panel">
       <h3>{{ $t('homography.errorTitle') }}</h3>
       <div class="row">
         <span>{{ $t('homography.avgError') }}:</span>
@@ -218,6 +311,7 @@
       <div v-if="finishResult.warnings && finishResult.warnings.length" class="error-alert">
         <div v-for="(w, i) in finishResult.warnings" :key="i">⚠️ {{ w }}</div>
       </div>
+      <div class="row dim hint">{{ $t('homography.finishNext') }}</div>
     </div>
 
     <div v-if="message" class="toast" :class="{ error: messageIsError }">{{ message }}</div>
@@ -264,13 +358,13 @@ export default {
   data() {
     return {
       colors: COLORS,
-      model: { calibrated: false },
-      // 标定表单（#590：全场一份模型；标定在托盘观察位做，台面帧在源区观察位拍）
+      model: { calibrated: false, plane_calibrated: false },
+      // 相机模型标定表单（模块 1：#590 全场一份模型）
       homoColor: 'RED',
       gridStepMm: 40,
       gridShape: 'grid3x3',  // 网格形状（issue #128）：注册名，选项由后端 /shapes 下发
       shapes: [],
-      // 会话（anchor → sweep（多档） → review → table_wait，#590 多高度流程）
+      // 相机模型会话（anchor → sweep（多档） → review → finish 发布，#590 多高度流程）
       homoActive: false,
       phase: '',
       sessionAnchor: null,  // {x, y, z}：anchor 时刻法兰位姿，xy=标定块世界坐标，z=块顶接触高度
@@ -282,13 +376,33 @@ export default {
       homoColorProfile: '',  // 最近一次扫点的档案状态："calibrated" | "default"
       sweeping: false,       // 自动扫点循环进行中
       cancelRequested: false, // 协作式取消：在途单点完成后不再发下一次 sweep
+      history: [],
+      finishResult: null,
+      // 平面标定（模块 2：槽底 + 台面，issue #649）
+      planeActive: false,
+      planePhase: '',        // "slot" | "table"
+      planeColor: 'RED',
+      planeGridStepMm: 40,
+      planeShape: 'grid3x3',
+      planeSlotCounts: {},   // 每槽入账帧数（颜色 → 计数）
+      planeSlotSkipped: {},  // 每槽因同色多检跳过的帧数
+      planeTableCount: 0,
+      planeWarnings: [],
+      planeResult: null,
+      planeGridIndex: 0,
+      planeGridTotal: 9,
+      planeGridDone: false,
+      planeGridSweeping: false,
+      planeCancelRequested: false, // 协作式取消：在途网格点完成后不再发下一点（对齐 homography 卡模式）
+      planeJogSteps: [],
+      planeJogAxis: 'x',
+      planeJogStep: 1.0,
+      planeSlotFloorMm: null,   // confirm_slots 后的槽底（mm）
+      planeBlockHeightMm: null, // confirm_slots 后的块高（mm）
       // 图像与检测
       currentImageFilename: '',
       currentDetection: null,
       imageTimestamp: 0,
-      // 历史与结果
-      history: [],
-      finishResult: null,
       // UI
       busy: false,
       cancelling: false,
@@ -310,7 +424,7 @@ export default {
     },
   },
   async mounted() {
-    await Promise.all([this.loadStatus(), this.loadShapes()])
+    await Promise.all([this.loadStatus(), this.loadShapes(), this.loadPlaneJogSteps()])
     await this.restoreSession()
   },
   methods: {
@@ -327,11 +441,18 @@ export default {
       } catch { this.shapes = [] }
       if (!this.shapes.length) this.shapes = [{ name: 'grid3x3', label: '九点', total_points: 9 }]
     },
+    async loadPlaneJogSteps() {
+      try {
+        const res = await api.planeJogSteps()
+        this.planeJogSteps = res.translation_steps_mm || [0.5, 1, 2, 5, 10]
+      } catch { this.planeJogSteps = [0.5, 1, 2, 5, 10] }
+      this.planeJogStep = this.planeJogSteps[1] || 1.0
+    },
     async loadStatus() {
       try {
         const res = await api.homographyStatus()
-        this.model = res.model || { calibrated: false }
-      } catch { this.model = { calibrated: false } }
+        this.model = res.model || { calibrated: false, plane_calibrated: false }
+      } catch { this.model = { calibrated: false, plane_calibrated: false } }
     },
     async run(fn) {
       this.busy = true
@@ -354,28 +475,49 @@ export default {
     async restoreSession() {
       try {
         const s = await api.homographySession()
-        if (!s.active) return
-        this.homoActive = true
-        this.homoColor = s.color || 'RED'
-        this.gridStepMm = s.grid_step_mm || 40
-        this.gridShape = s.shape || 'grid3x3'
-        this.phase = s.phase
-        this.sessionAnchor = s.anchor
-        this.pointsPerTier = s.points_per_tier || 9
-        this.tierCount = (s.raises_m || [0, 0.05, 0.10]).length
-        this.totalPoints = s.total_points || this.pointsPerTier * this.tierCount
-        this.tierIndex = s.tier_index || 0
-        this.homoCollected = (s.tier_index || 0) * this.pointsPerTier + (s.point_index || 0)
-        this.history = s.records.map((r) => ({
-          pixel_xy: r.pixel_xy,
-          world_xy: r.world_xy,
-          status: r.status,
-          image_filename: r.image_filename,
-          detection: r.detection,
-          fail_reason: r.fail_reason,
-          excluded: !!r.excluded,
-        }))
+        if (s.active) {
+          this.homoActive = true
+          this.homoColor = s.color || 'RED'
+          this.gridStepMm = s.grid_step_mm || 40
+          this.gridShape = s.shape || 'grid3x3'
+          this.phase = s.phase
+          this.sessionAnchor = s.anchor
+          this.pointsPerTier = s.points_per_tier || 9
+          this.tierCount = (s.raises_m || [0, 0.05, 0.10]).length
+          this.totalPoints = s.total_points || this.pointsPerTier * this.tierCount
+          this.tierIndex = s.tier_index || 0
+          this.homoCollected = (s.tier_index || 0) * this.pointsPerTier + (s.point_index || 0)
+          this.history = s.records.map((r) => ({
+            pixel_xy: r.pixel_xy,
+            world_xy: r.world_xy,
+            status: r.status,
+            image_filename: r.image_filename,
+            detection: r.detection,
+            fail_reason: r.fail_reason,
+            excluded: !!r.excluded,
+          }))
+        }
       } catch { /* 无会话或后端不支持——按未开始处理 */ }
+      try {
+        const p = await api.planeStatus()
+        if (p.active) {
+          this.planeActive = true
+          this.planePhase = p.phase
+          this.planeColor = p.color || 'RED'
+          this.planeGridStepMm = p.grid_step_mm || 40
+          this.planeShape = p.shape || 'grid3x3'
+          this.planeSlotCounts = p.slot_counts || {}
+          this.planeSlotSkipped = p.slot_skipped || {}
+          this.planeTableCount = p.table_sample_count || 0
+          this.planeWarnings = p.warnings || []
+          this.planeGridIndex = p.grid_index || 0
+          this.planeGridTotal = p.grid_total || 9
+          this.planeGridDone = !!p.grid_done
+          this.planeSlotFloorMm = p.slot_floor_touch_z != null ? (p.slot_floor_touch_z * 1000).toFixed(1) : null
+          this.planeBlockHeightMm = p.block_height_m != null ? (p.block_height_m * 1000).toFixed(1) : null
+          this.planeResult = null
+        }
+      } catch { /* 平面标定不支持——按未开始处理 */ }
     },
 
     // ─── 模型管理 ───
@@ -388,7 +530,7 @@ export default {
       })
     },
 
-    // ─── 标定操作 ───
+    // ─── 相机模型标定操作 ───
     async onHomoStart() {
       // 开始前用户已用示教器把吸盘对准托盘槽内标定块顶面中心（anchor 预备位）
       if (!window.confirm(this.$t('homography.anchorPreconfirm'))) return
@@ -462,7 +604,6 @@ export default {
     runSweepLoop() {
       // 全自动多档扫点：逐点调 sweep（臂移动+拍照+检测在后端串行完成）；
       // 系统级错误（CAPTURE 失败等）中断循环，可从「继续扫点」断点恢复
-      //（runSweepLoop 返回 Promise，与旧版 async 语义一致）
       return (async () => {
         this.sweeping = true
         try {
@@ -542,24 +683,15 @@ export default {
     async onHomoFinish() {
       await this.run(async () => {
         const res = await api.homographyFinish()
-        if (!res.ok) throw new Error(res.detail || '求解失败')
+        if (!res.published) throw new Error(res.detail || '求解发布失败')
         this.finishResult = res
-        this.phase = res.phase  // table_wait
+        this.homoActive = false
+        this.phase = ''
         if (res.warnings && res.warnings.length) {
           this.notify(res.warnings[0], true)
         } else {
           this.notify(this.$t('homography.solved', { error: res.reprojection_error_px }))
         }
-      })
-    },
-    async onTable() {
-      await this.run(async () => {
-        const res = await api.homographyTable()
-        if (!res.published) throw new Error(res.detail || '发布失败')
-        this.homoActive = false
-        this.phase = ''
-        this.finishResult = res
-        this.notify(this.$t('homography.done'))
         await this.loadStatus()
       })
     },
@@ -577,6 +709,121 @@ export default {
         this.notify(String(e.message || e), true)
       } finally {
         this.cancelling = false
+      }
+    },
+
+    // ─── 平面标定操作（模块 2） ───
+    async onPlaneStart() {
+      await this.run(async () => {
+        const res = await api.planeStart({
+          color: this.planeColor,
+          gridStepMm: this.planeGridStepMm,
+          shape: this.planeShape,
+        })
+        this.planeActive = true
+        this.planePhase = res.phase || 'slot'
+        this.planeCancelRequested = false
+        this.planeSlotCounts = {}
+        this.planeSlotSkipped = {}
+        this.planeTableCount = 0
+        this.planeWarnings = []
+        this.planeResult = null
+        this.planeGridIndex = 0
+        this.planeGridDone = false
+        this.planeSlotFloorMm = null
+        this.planeBlockHeightMm = null
+        this.notify(this.$t('plane.started'))
+      })
+    },
+    planeRunGridSweep() {
+      // 自动网格扫：逐点调 grid_sweep（移动+拍照+入账在后端串行完成）；
+      // 取消置 planeCancelRequested 后本点在途完成即停，消除与后端清会话的竞态窗口
+      return (async () => {
+        this.planeGridSweeping = true
+        try {
+          while (this.planeActive && !this.planeGridDone && !this.planeCancelRequested) {
+            const res = await api.planeGridSweep()
+            this.applyPlaneCapture(res)
+            this.planeGridIndex = res.grid_index
+            this.planeGridDone = res.grid_done
+          }
+        } catch (e) {
+          this.notify(String(e.message || e), true)
+        } finally {
+          this.planeGridSweeping = false
+        }
+      })()
+    },
+    applyPlaneCapture(res) {
+      if (res.last_capture && res.last_capture.image_filename) {
+        this.currentImageFilename = res.last_capture.image_filename
+        this.currentDetection = null
+        this.imageTimestamp = Date.now()
+      }
+      this.planeSlotCounts = res.slot_counts || this.planeSlotCounts
+      this.planeSlotSkipped = res.slot_skipped || this.planeSlotSkipped
+      this.planeTableCount = res.table_sample_count != null ? res.table_sample_count : this.planeTableCount
+      if (res.warnings && res.warnings.length) this.planeWarnings = res.warnings
+    },
+    async onPlaneCapture() {
+      await this.run(async () => {
+        const res = await api.planeCapture()
+        this.applyPlaneCapture(res)
+        this.notify(this.$t('plane.captured'))
+      })
+    },
+    async onPlaneJog(direction) {
+      await this.run(async () => {
+        await api.planeJog(this.planeJogAxis, direction, this.planeJogStep)
+      })
+    },
+    async onPlaneConfirmSlots() {
+      await this.run(async () => {
+        const res = await api.planeConfirmSlots()
+        this.planePhase = res.phase || this.planePhase
+        this.planeSlotCounts = res.slot_counts || {}
+        this.planeSlotSkipped = res.slot_skipped || {}
+        this.planeTableCount = res.table_sample_count || 0
+        this.planeWarnings = res.warnings || []
+        this.planeSlotFloorMm = res.slot_floor_touch_z != null ? (res.slot_floor_touch_z * 1000).toFixed(1) : null
+        this.planeBlockHeightMm = res.block_height_m != null ? (res.block_height_m * 1000).toFixed(1) : null
+        if (res.warnings && res.warnings.length) {
+          this.notify(res.warnings[res.warnings.length - 1], true)
+        } else {
+          this.notify(this.$t('plane.slotsConfirmed'))
+        }
+      })
+    },
+    async onPlaneConfirmTable() {
+      await this.run(async () => {
+        const res = await api.planeConfirmTable()
+        if (!res.published) throw new Error(res.detail || '发布失败')
+        this.planeResult = res
+        this.planeActive = false
+        this.planePhase = ''
+        if (res.warnings && res.warnings.length) {
+          this.notify(res.warnings[res.warnings.length - 1], true)
+        } else {
+          this.notify(this.$t('plane.done'))
+        }
+        await this.loadStatus()
+      })
+    },
+    async onPlaneCancel() {
+      if (!window.confirm(this.$t('plane.cancelConfirm'))) return
+      // 先置协作标志（在途网格点完成后即停），再等后端清会话（后端锁会等原子操作结束）
+      this.planeCancelRequested = true
+      this.busy = true
+      try {
+        await api.planeCancel()
+        this.planeActive = false
+        this.planePhase = ''
+        this.notify(this.$t('plane.cancelled'))
+      } catch (e) {
+        this.planeCancelRequested = false
+        this.notify(String(e.message || e), true)
+      } finally {
+        this.busy = false
       }
     },
     onImageLoad() {
@@ -659,6 +906,7 @@ table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px
 th, td { padding: 4px 8px; border-bottom: 1px solid #eee; text-align: left; }
 .mono { font-family: monospace; }
 .dim { color: #9ca3af; font-size: 13px; }
+.warn { color: #b45309; font-size: 13px; }
 .hint { margin: 2px 0 6px; }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
 button { padding: 4px 12px; font-size: 13px; border: none; border-radius: 4px; background: #e5e7eb; cursor: pointer; }
@@ -672,11 +920,13 @@ select { padding: 4px 8px; font-size: 13px; }
 .pending { display: flex; align-items: center; gap: 12px; margin-top: 8px; padding: 8px; background: #fef9c3; border-radius: 6px; }
 .toast { position: fixed; bottom: 24px; right: 24px; padding: 10px 18px; border-radius: 6px; background: #dcfce7; color: #166534; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
 .toast.error { background: #fee2e2; color: #b91c1c; }
-.homo-progress { margin-top: 12px; padding: 12px; background: #f0f9ff; border-radius: 6px; }
+.homo-progress, .plane-progress { margin-top: 12px; padding: 12px; background: #f0f9ff; border-radius: 6px; }
 .progress-bar { flex: 1; height: 8px; background: #e5e7eb; border-radius: 4px; overflow: hidden; }
 .progress-fill { height: 100%; background: #2563eb; transition: width 0.3s; }
 .ok-tag { color: #166534; font-size: 13px; }
 .phase-tag { padding: 2px 8px; background: #dbeafe; color: #1e40af; border-radius: 10px; font-size: 12px; }
+.slot-count { width: auto; min-width: 260px; }
+.slot-count th, .slot-count td { padding: 2px 12px 2px 4px; }
 
 /* 图像区 */
 .image-container {

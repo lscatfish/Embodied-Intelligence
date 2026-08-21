@@ -44,7 +44,7 @@ async def sweep_base_warning(config: AppConfig, store: CameraModelStore, pose, l
             logger.log("calibration", "sweep_base_warning_skip", f"档位配置解析失败，跳过保存预警: {exc}")
         return None
     stored = await asyncio.to_thread(store.load)
-    if stored is not None:
+    if stored is not None and stored.plane_archives is not None:
         block_m = float(getattr(config, "block_edge_mm", 30.0)) / 1000.0
         anchor_z = stored.plane_archives.slot_floor_touch_z + block_m
     else:

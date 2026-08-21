@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import cv2
 
 from embodied_agent.calibration.camera_model_store import CameraModelStore, PlaneArchives, StoredCameraModel
+from embodied_agent.calibration.capture_utils import estimate_touch_zs
 from embodied_agent.vision.colors import to_en
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.camera_model import GlobalCameraModel
@@ -37,6 +38,16 @@ class CalibrationNotReadyError(RuntimeError):
     def __init__(self, reason: str = "uncalibrated"):
         self.reason = reason
         super().__init__("全局相机模型未标定，请先在九点标定页完成多高度标定（锚定 + 多档扫点）")
+
+
+class PlaneNotCalibratedError(RuntimeError):
+    """相机模型已发布但平面存档未标定（模块 1 完成、模块 2 未做，issue #649）：槽检测需槽底平面。
+
+    不静默用错平面——GUI 可见明确业务错误，引导到标定页「平面标定」卡完成模块 2。
+    """
+
+    def __init__(self):
+        super().__init__("平面未标定，请先完成平面标定（标定页「平面标定」卡）")
 
 
 class ObservationPoseMismatchError(RuntimeError):
@@ -161,7 +172,7 @@ class OpenCVDetectBackend:
     ) -> OpenCVDetectionBatch:
         """检测并保留同一次 CAPTURE 的像素结果和图片路径，供权威校核接口展示。"""
         model, archives = self._resolve_model()
-        self._validate_orientation(model, capture_pose)
+        validate_observation_pose(model, capture_pose)
         path = await self._capture_once()
         return await self._detect_from_image(model, archives, path, color, waypoint, capture_pose, plane)
 
@@ -179,7 +190,7 @@ class OpenCVDetectBackend:
         detect_with_evidence 等价（场景静态，同站位照片内容一致）。
         """
         model, archives = self._resolve_model()
-        self._validate_orientation(model, capture_pose)
+        validate_observation_pose(model, capture_pose)
         path = await self._capture_once()
         return {
             color: await self._detect_from_image(model, archives, path, color, waypoint, capture_pose, plane)
@@ -198,7 +209,7 @@ class OpenCVDetectBackend:
     async def _detect_from_image(
         self,
         model: GlobalCameraModel,
-        archives: PlaneArchives,
+        archives: PlaneArchives | None,
         path: str,
         color: str,
         waypoint: str,
@@ -215,25 +226,23 @@ class OpenCVDetectBackend:
         profile = self.color_profiles.profile_for(waypoint, color_en)
         detections = await asyncio.to_thread(self._detect_sync, path, color, waypoint)
 
+        # 存档缺省（模块 1 已发布、模块 2 未标定的窗口期）：槽检测明确业务错误，
+        # 不静默用错平面——空检帧同样拒绝（不能只按「有检出才拦」）
+        if plane == PLANE_SLOT_FLOOR and archives is None:
+            raise PlaneNotCalibratedError()
+
+        # 逐检测平面接触高度：槽底存档恒定；估高路径走共享原语 estimate_touch_zs
+        # （面积口径 #639），估高越界（None）的检测跳过、不中止整帧。
+        if plane == PLANE_SLOT_FLOOR:
+            plane_touch_zs: list[float | None] = [archives.slot_floor_touch_z] * len(detections)
+        else:
+            plane_touch_zs = await estimate_touch_zs(model, detections, capture_pose, self._block_edge_mm)
+
         results = []
-        for det in detections:
+        for det, plane_touch_z in zip(detections, plane_touch_zs):
+            if plane_touch_z is None:
+                continue
             corners = [(float(px[0]), float(px[1])) for px in det["corners_px"]]
-            if plane == PLANE_SLOT_FLOOR:
-                plane_touch_z = archives.slot_floor_touch_z
-            else:
-                # 单目估高逐检测兜底（US22）：个别误识别轮廓的估高越界只跳过该检测，
-                # 不中止整帧（与标定会话 _estimate_plane_from_frame 同口径）。
-                # 面积口径（#639）：掩码像素面积 + 质心，不再消费角点边长。
-                try:
-                    plane_touch_z = await asyncio.to_thread(
-                        model.estimate_plane_touch_z,
-                        float(det["area"]),
-                        (float(det["center_u"]), float(det["center_v"])),
-                        capture_pose=capture_pose,
-                        size_mm=self._block_edge_mm,
-                    )
-                except ValueError:
-                    continue
             x_mm, y_mm = model.transform(
                 det["center_u"], det["center_v"], capture_pose=capture_pose, plane_touch_z=plane_touch_z
             )
@@ -283,7 +292,7 @@ class OpenCVDetectBackend:
         """当前模型指纹（放置校正样本/补偿经验绑定用）；未标定返回 None。"""
         return self._stored.fingerprint if self._stored is not None else None
 
-    def _resolve_model(self) -> tuple[GlobalCameraModel, PlaneArchives]:
+    def _resolve_model(self) -> tuple[GlobalCameraModel, PlaneArchives | None]:
         """解析模型与平面存档快照；未标定抛 CalibrationNotReadyError。"""
         stored = self._stored
         if stored is None:
@@ -317,17 +326,24 @@ class OpenCVDetectBackend:
             raise FileNotFoundError(f"图像目录为空: {self._image_dir}")
         return str(files[0])
 
-    @staticmethod
-    def _validate_orientation(model: GlobalCameraModel, capture_pose: RobotPose) -> None:
-        rotation_deg = quaternion_angle_deg(capture_pose.quaternion, model.reference_pose.quaternion)
-        if rotation_deg > _ORIENTATION_LIMIT_DEG + 1e-9:
-            raise ObservationPoseMismatchError(rotation_deg=rotation_deg)
+
+def validate_observation_pose(model: GlobalCameraModel, capture_pose: RobotPose) -> None:
+    """拍照朝向守卫（ADR 0014 观测 RZ 锁定）：相对标定基准旋转 >1° 拒绝解算。
+
+    单一公开实现——backend 内部检测入口与标定会话（plane_session 等）共用的姿态守卫，
+    跨模块不触达私有 API（issue #649 评审 J2）。
+    """
+    rotation_deg = quaternion_angle_deg(capture_pose.quaternion, model.reference_pose.quaternion)
+    if rotation_deg > _ORIENTATION_LIMIT_DEG + 1e-9:
+        raise ObservationPoseMismatchError(rotation_deg=rotation_deg)
 
 
 __all__ = [
     "CalibrationNotReadyError",
     "ObservationPoseMismatchError",
     "PLANE_SLOT_FLOOR",
+    "PlaneNotCalibratedError",
     "OpenCVDetectionBatch",
     "OpenCVDetectBackend",
+    "validate_observation_pose",
 ]

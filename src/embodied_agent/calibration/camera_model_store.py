@@ -49,14 +49,19 @@ class CameraModelChange:
 class PlaneArchives:
     """标定会话产出的平面存档（接触高度：杯尖触到该平面时的法兰 Z，米）。
 
-    三个数覆盖全部业务消费面：槽底（找槽解算与放置深度基准）、台面
+    两数覆盖全部业务消费面：槽底（找槽解算与放置深度基准）、台面
     （块高 = 块顶检测 Z − 台面）；任意块顶不存档——每帧照片自行估高。
+    字段本可空（issue #649）：模块 1 发布相机模型时平面未标定，两字段为 None；
+    模块 2 平面标定完成后经 update_plane_archives 写入。
     """
 
-    slot_floor_touch_z: float
-    table_touch_z: float
+    slot_floor_touch_z: float | None = None
+    table_touch_z: float | None = None
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict | None:
+        """两字段皆 None（平面未标定）→ None，落盘为 null；否则输出两值。"""
+        if self.slot_floor_touch_z is None and self.table_touch_z is None:
+            return None
         return {
             "slot_floor_touch_z": float(self.slot_floor_touch_z),
             "table_touch_z": float(self.table_touch_z),
@@ -65,10 +70,10 @@ class PlaneArchives:
 
 @dataclass(frozen=True)
 class StoredCameraModel:
-    """已持久化的全局相机模型 + 平面存档。"""
+    """已持久化的全局相机模型 + 平面存档（平面未标定时为 None）。"""
 
     model: GlobalCameraModel
-    plane_archives: PlaneArchives
+    plane_archives: PlaneArchives | None
     calibrated_at: str
     revision_id: str
     content_sha256: str
@@ -112,9 +117,14 @@ class CameraModelStore:
                 return None
             revision_id = str(data["revision_id"])
             model = GlobalCameraModel.from_dict(data["model"])
-            plane_archives = PlaneArchives(
-                slot_floor_touch_z=float(data["plane_archives"]["slot_floor_touch_z"]),
-                table_touch_z=float(data["plane_archives"]["table_touch_z"]),
+            plane_data = data.get("plane_archives")
+            plane_archives = (
+                None
+                if plane_data is None
+                else PlaneArchives(
+                    slot_floor_touch_z=float(plane_data["slot_floor_touch_z"]),
+                    table_touch_z=float(plane_data["table_touch_z"]),
+                )
             )
             content_sha256 = self._content_sha256(model, plane_archives)
             fingerprint = self._fingerprint(revision_id, content_sha256)
@@ -135,10 +145,17 @@ class CameraModelStore:
         self,
         model: GlobalCameraModel,
         *,
-        plane_archives: PlaneArchives,
+        plane_archives: PlaneArchives | None = None,
         calibrated_at: str | None = None,
     ) -> StoredCameraModel:
-        """原子写入模型 + 平面存档，写完广播订阅者（热更新）。"""
+        """原子写入模型 + 平面存档，写完广播订阅者（热更新）。
+
+        plane_archives 缺省（None）时平面存档落空值（模块 1 只发布相机模型、
+        平面未标定；模块 2 完成后经 update_plane_archives 写入）。
+        """
+        archives_none = plane_archives is None
+        if plane_archives is None:
+            plane_archives = PlaneArchives()
         pose = model.reference_pose
         quaternion = normalize_quaternion(pose.quaternion)
         normalized = replace(
@@ -151,7 +168,7 @@ class CameraModelStore:
         fingerprint = self._fingerprint(revision_id, content_sha256)
         stored = StoredCameraModel(
             model=normalized,
-            plane_archives=plane_archives,
+            plane_archives=None if archives_none else plane_archives,
             calibrated_at=timestamp,
             revision_id=revision_id,
             content_sha256=content_sha256,
@@ -160,6 +177,47 @@ class CameraModelStore:
         payload = {
             "schema_version": CAMERA_MODEL_SCHEMA_VERSION,
             "model": normalized.to_dict(),
+            "plane_archives": plane_archives.to_dict(),
+            "calibrated_at": timestamp,
+            "revision_id": revision_id,
+            "content_sha256": content_sha256,
+            "fingerprint": fingerprint,
+        }
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(self._path, payload)
+        self._notify(ChangeKind.RELOAD)
+        return stored
+
+    def update_plane_archives(
+        self,
+        plane_archives: PlaneArchives,
+        *,
+        calibrated_at: str | None = None,
+    ) -> StoredCameraModel:
+        """重写平面存档（模块 2 平面标定完成发布）：模型不变，新 revision_id，
+        重算 content_sha256/fingerprint（平面存档变化 → 指纹变化 → 失效链触发一次），
+        写盘并广播订阅者（热更新，沿 publish 既有通知机制）。
+
+        相机模型未发布时抛 ValueError（调用方转业务错误）。
+        """
+        current = self.load()
+        if current is None:
+            raise ValueError("相机模型未发布，无法写入平面存档（请先完成相机模型标定）")
+        timestamp = calibrated_at or current.calibrated_at
+        revision_id = str(uuid4())
+        content_sha256 = self._content_sha256(current.model, plane_archives)
+        fingerprint = self._fingerprint(revision_id, content_sha256)
+        stored = StoredCameraModel(
+            model=current.model,
+            plane_archives=plane_archives,
+            calibrated_at=timestamp,
+            revision_id=revision_id,
+            content_sha256=content_sha256,
+            fingerprint=fingerprint,
+        )
+        payload = {
+            "schema_version": CAMERA_MODEL_SCHEMA_VERSION,
+            "model": current.model.to_dict(),
             "plane_archives": plane_archives.to_dict(),
             "calibrated_at": timestamp,
             "revision_id": revision_id,
@@ -180,10 +238,10 @@ class CameraModelStore:
         return True
 
     @staticmethod
-    def _content_sha256(model: GlobalCameraModel, plane_archives: PlaneArchives) -> str:
+    def _content_sha256(model: GlobalCameraModel, plane_archives: PlaneArchives | None) -> str:
         content = {
             "model": model.to_dict(),
-            "plane_archives": plane_archives.to_dict(),
+            "plane_archives": plane_archives.to_dict() if plane_archives is not None else None,
         }
         encoded = json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()

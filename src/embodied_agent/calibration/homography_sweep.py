@@ -1,17 +1,15 @@
-"""多高度全局相机模型标定会话服务（issue #590，重写自单层九点扫点会话）。
+"""全局相机模型标定会话服务（issue #590；#649 收口为纯模型会话，槽底/台面拆到 plane_session）。
 
-一次会话产出全局相机模型与平面存档，全场唯一一次触摸：
+一次会话产出全局相机模型并直接发布（平面存档缺省，模块 2 另行标定），
+全场唯一一次触摸：
 
 1. anchor：吸盘抵住托盘槽内标定块顶面确认 → 块顶接触高度（触摸帧基准）；
 2. sweep：多档高度（标准 / +5cm / +10cm，可配）各扫一遍网格——抬高档步距按
    距离比例放大（方块轨迹铺满画面，畸变信号集中在边缘）；检测目标 = 标定块
    彩色顶面；点对合成沿用平移恒等式 world = F + (P_obs − P_i)；
 3. review：人工剔除误识别点；
-4. finish：求解模型（含畸变自标定，结构化 DLT + Nelder-Mead）→ 回观察位拍
-   六槽同框 → 槽底接触高度（多槽联合估计，标定块占着的槽自然缺席）→
-   标定块高度 = 块顶 − 槽底 → 进入 table 阶段；
-5. table：操作员把标定块挪到源区台面 → 臂到源区观察位拍一张 → 块顶接触高度
-   （照片估高）→ 台面 = 块顶 − 标定块高度 → 发布模型 + 平面存档（写入即通知）。
+4. finish：求解模型（含畸变自标定，结构化 DLT + Nelder-Mead）→ 质量闸 →
+   直接发布相机模型（平面存档缺省，issue #649 拆出独立平面标定模块）。
 """
 
 from __future__ import annotations
@@ -29,7 +27,8 @@ try:
 except ImportError:
     cv2 = None  # type: ignore[assignment]
 
-from embodied_agent.calibration.camera_model_store import CameraModelStore, PlaneArchives
+from embodied_agent.calibration.camera_model_store import CameraModelStore
+from embodied_agent.calibration.capture_utils import CaptureError, capture_task_card, detect_frame
 from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
 from embodied_agent.calibration.sweep_reachability import (
     ESTIMATED_ANCHOR_DROP_M,
@@ -41,14 +40,11 @@ from embodied_agent.calibration.sweep_reachability import (
 )
 from embodied_agent.calibration.tool_tip import tip_offset_world
 from embodied_agent.config import AppConfig
-from embodied_agent.vision.colors import ZH_TO_EN
 from embodied_agent.vision.opencv.camera_model import GlobalCameraModel, SweepTier
-from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
+from embodied_agent.vision.opencv.detection_service import DetectionService
 
 # 每档最少确认点数（结构化 DLT 需要跨档共享约束；与模型的下限一致）
 _MIN_POINTS_PER_TIER = 6
-# 槽底联合估计最少检出槽数（刚性板共面，多槽平均压噪声）
-_MIN_SLOT_OBSERVATIONS = 2
 # finish 质量闸阈值（px）：在参考宽度下标定，按实际图宽等比换算（issue #644——
 # #641 分辨率 1280→3072 后同一物理误差像素数 ×2.4，旧绝对阈值误拦合格数据）。
 # #639 复审裁决：阈值大幅放宽到名义保留——跨档一致性指标对量化噪声敏感
@@ -127,11 +123,10 @@ class CameraCalibrationSession:
     """一次多高度标定会话的全量状态。
 
     phase: anchor=待对齐确认 / sweep=扫点中 / review=待复核 /
-    table_wait=待操作员把标定块挪到源区台面。
+    finish=求解发布（终态，发布后会话即清）。
     """
 
     waypoint: str
-    table_waypoint: str
     color: str
     grid_step_mm: float
     raises_m: tuple[float, ...]
@@ -142,8 +137,6 @@ class CameraCalibrationSession:
     records: list[list[SweepRecord]] = field(default_factory=list)
     phase: str = "anchor"
     model: GlobalCameraModel | None = None
-    slot_floor_touch_z: float | None = None
-    block_height_m: float | None = None
 
     def __post_init__(self) -> None:
         if not self.records:
@@ -180,7 +173,6 @@ class CameraCalibrationSession:
             "active": True,
             "phase": self.phase,
             "waypoint": self.waypoint,
-            "table_waypoint": self.table_waypoint,
             "color": self.color,
             "grid_step_mm": self.grid_step_mm,
             "raises_m": list(self.raises_m),
@@ -192,13 +184,11 @@ class CameraCalibrationSession:
             "total_points": self.total_points,
             "records": [r.to_dict() for tier_records in self.records for r in tier_records],
             "model_solved": self.model is not None,
-            "slot_floor_touch_z": self.slot_floor_touch_z,
-            "block_height_m": self.block_height_m,
         }
 
 
 class HomographySweepService:
-    """多高度标定会话服务：编排锚定/多档扫点/槽底帧/台面帧/求解发布（单会话语义）。
+    """多高度标定会话服务：编排锚定/多档扫点/求解发布（纯模型会话，issue #649）。
 
     依赖经构造注入：robot（None 时 anchor/sweep 报 503）、waypoints（点位示教查询 +
     观察位取值）、get_context（取 vision 的拍照能力）、detection（色块检测）、
@@ -268,7 +258,6 @@ class HomographySweepService:
         self,
         *,
         waypoint: str,
-        table_waypoint: str,
         color: str,
         grid_step_mm: float,
         force: bool = False,
@@ -278,7 +267,6 @@ class HomographySweepService:
         async with self._operation_lock:
             return await self._start(
                 waypoint=waypoint,
-                table_waypoint=table_waypoint,
                 color=color,
                 grid_step_mm=grid_step_mm,
                 force=force,
@@ -289,7 +277,6 @@ class HomographySweepService:
         self,
         *,
         waypoint: str,
-        table_waypoint: str,
         color: str,
         grid_step_mm: float,
         force: bool = False,
@@ -305,8 +292,6 @@ class HomographySweepService:
             )
         if self._waypoints.get(waypoint) is None:
             raise HomographySessionError(f"点位 {waypoint} 未示教，请先在点位与校核页示教")
-        if self._waypoints.get(table_waypoint) is None:
-            raise HomographySessionError(f"台面点位 {table_waypoint} 未示教，请先在点位与校核页示教")
         try:
             shape = resolve_shape(shape_name)
         except LookupError as exc:
@@ -314,7 +299,6 @@ class HomographySweepService:
         raises = self._tier_raises()
         self._session = CameraCalibrationSession(
             waypoint=waypoint,
-            table_waypoint=table_waypoint,
             color=color,
             grid_step_mm=grid_step_mm,
             raises_m=raises,
@@ -327,13 +311,12 @@ class HomographySweepService:
         self._log(
             "camera_model_start",
             f"多高度标定开始: {waypoint}（{color}，{len(raises)} 档 × {shape.total_points} 点，"
-            f"步长 {grid_step_mm:.0f}mm，台面档位 {table_waypoint}，待 anchor 对齐）",
+            f"步长 {grid_step_mm:.0f}mm，待 anchor 对齐）",
         )
         return {
             "ok": True,
             "phase": "anchor",
             "waypoint": waypoint,
-            "table_waypoint": table_waypoint,
             "raises_m": list(raises),
             "points_per_tier": shape.total_points,
             "total_points": shape.total_points * len(raises),
@@ -534,15 +517,16 @@ class HomographySweepService:
         return {"ok": True, "index": index}
 
     async def finish(self) -> dict:
-        """串行完成求解与槽底帧，避免与取消交错。"""
+        """串行完成求解与发布，避免与取消交错。"""
         async with self._operation_lock:
             return await self._finish()
 
     async def _finish(self) -> dict:
-        """求解模型 + 拍槽底帧：跨档结构化 DLT（含畸变自标定）→ 槽底联合估计 → 块高。
+        """求解模型 + 质量闸 + 直接发布（平面存档缺省，issue #649）。
 
-        完成后会话进入 table_wait——操作员把标定块挪到源区台面后调 table() 发布。
-        质量门：重投影/跨档一致性超阈值 → 阻断不入库（US7 自检）；confirmed 占比低 → warning（可救场复核）。
+        质量门：重投影/跨档一致性超阈值 → 阻断不入库（US7 自检）；confirmed
+        占比低 → warning（可救场复核）。发布后会话即清（终态），槽底/台面由
+        独立平面标定模块（plane_session）另行标定。
         """
         session = self._require_session()
         if session.phase != "review":
@@ -587,86 +571,26 @@ class HomographySweepService:
                 f"跨档一致性 {model.quality.tier_consistency_px:.2f}px 超阈值（{gate_px:.1f}px）"
                 "（第三列不共线/前两列不重合），疑似扫点期间方块被碰或朝向漂移，不带病入库——请重扫"
             )
-        session.model = model
-
-        # 槽底帧：回观察位拍一张，非标定色的全部槽印刷联合估计槽底接触高度
-        await self._motion.return_to_observation(session.waypoint)
-        pose = await self._robot.get_pose()
-        image_path = await self._capture()
-        slot_colors = [color for color in ZH_TO_EN.values() if color != session.color]
-        plane_estimates = await self._estimate_plane_from_frame(model, image_path, slot_colors, session.waypoint, pose)
-        if len(plane_estimates) < _MIN_SLOT_OBSERVATIONS:
-            raise HomographySessionError(
-                f"槽底联合估计检出不足（{len(plane_estimates)}/{_MIN_SLOT_OBSERVATIONS}），"
-                "请确认托盘在视野内后重试 finish"
-            )
-        slot_floor = float(np.mean(plane_estimates))
-        session.slot_floor_touch_z = slot_floor
-        session.block_height_m = session.anchor["z"] - slot_floor
-        if session.block_height_m <= 0.005 or session.block_height_m > 0.2:
-            warnings.append(
-                f"标定块高度 {session.block_height_m * 1000:.1f}mm 反常（块顶接触高度 − 槽底），请复核 anchor 与槽底帧"
-            )
-        session.phase = "table_wait"
+        stored = await asyncio.to_thread(self._store.publish, model, plane_archives=None)
+        self._session = None
+        self._motion = None
         self._log(
             "camera_model_finish",
-            f"模型求解完成: {confirmed_count} 点，重投影 {model.quality.reprojection_error_px:.3f}px，"
-            f"畸变 {np.round(model.distortion, 5).tolist()}；槽底接触高度 {slot_floor:.4f}m"
-            f"（{len(plane_estimates)} 槽联合），块高 {session.block_height_m * 1000:.1f}mm；"
-            "待把标定块挪到源区台面后执行 table",
+            f"模型求解完成并发布: {confirmed_count} 点，重投影 {model.quality.reprojection_error_px:.3f}px，"
+            f"畸变 {np.round(model.distortion, 5).tolist()}（平面存档缺省，待平面标定模块写入）",
         )
         for warning in warnings:
             self._log("camera_model_finish_warn", warning)
         return {
             "ok": True,
-            "phase": "table_wait",
+            "published": True,
+            "fingerprint": stored.fingerprint,
             "reprojection_error_px": round(model.quality.reprojection_error_px, 3),
             "tier_consistency_px": round(model.quality.tier_consistency_px, 3),
             "distortion": [round(value, 6) for value in model.distortion],
             "point_count": confirmed_count,
-            "slot_observations": len(plane_estimates),
-            "slot_floor_touch_z": slot_floor,
-            "block_height_m": session.block_height_m,
             "warnings": warnings,
         }
-
-    async def table(self) -> dict:
-        """台面帧：标定块已挪到源区台面 → 源区观察位拍照估块顶 → 台面 = 块顶 − 块高 → 发布。"""
-        async with self._operation_lock:
-            session = self._require_session()
-            if session.phase != "table_wait" or session.model is None:
-                raise HomographySessionError(f"当前阶段不允许 table（phase={session.phase}）")
-            await self._motion.return_to_observation(session.table_waypoint)
-            pose = await self._robot.get_pose()
-            image_path = await self._capture()
-            estimates = await self._estimate_plane_from_frame(
-                session.model, image_path, [session.color], session.table_waypoint, pose
-            )
-            if not estimates:
-                raise HomographySessionError(f"源区未检出{session.color}标定块，请确认已把标定块挪到源区台面后重试")
-            table_touch = float(estimates[0]) - session.block_height_m
-            plane_archives = PlaneArchives(
-                slot_floor_touch_z=session.slot_floor_touch_z,
-                table_touch_z=table_touch,
-            )
-            stored = await asyncio.to_thread(self._store.publish, session.model, plane_archives=plane_archives)
-            summary = {
-                "ok": True,
-                "published": True,
-                "fingerprint": stored.fingerprint,
-                "slot_floor_touch_z": plane_archives.slot_floor_touch_z,
-                "table_touch_z": plane_archives.table_touch_z,
-                "block_height_m": session.block_height_m,
-                "reprojection_error_px": round(session.model.quality.reprojection_error_px, 3),
-            }
-            self._log(
-                "camera_model_publish",
-                f"全局相机模型已发布: 槽底 {plane_archives.slot_floor_touch_z:.4f}m，"
-                f"台面 {table_touch:.4f}m（已热更新，指纹 {stored.fingerprint[:8]}…）",
-            )
-            self._session = None
-            self._motion = None
-            return summary
 
     async def cancel(self) -> dict:
         """等待在途原子操作结束后丢弃会话；不发布任何模型。"""
@@ -695,21 +619,15 @@ class HomographySweepService:
         return tiers
 
     async def _detect_frame(self, image, color: str, waypoint: str):
-        """帧检测：OpenCV 模式仅档案策略（无档案回退默认）；VM 模式纯默认阈值。"""
-        policy = (
-            SearchPolicy.PROFILE_THEN_DEFAULT if self._config.vision_backend == "opencv" else SearchPolicy.DEFAULT_ONLY
-        )
-        return await asyncio.to_thread(self._detection.detect, image, color, waypoint, policy=policy)
+        """帧检测：共享原语（capture_utils），OpenCV 仅档案 / VM 纯默认阈值。"""
+        return await detect_frame(self._detection, image, color, waypoint, vision_backend=self._config.vision_backend)
 
     async def _capture(self) -> str:
-        ctx = self._get_context()
+        """统一标定拍照：共享原语（capture_utils），错误转会话业务错误（REST 502）。"""
         try:
-            image_path = await ctx.vision.capture_task_card()
-        except Exception as exc:
-            raise HomographySessionError(f"CAPTURE 失败: {exc}", status_code=502) from exc
-        if not image_path:
-            raise HomographySessionError("拍照后未等到新图片，请检查冒烟服务或 VM 连接")
-        return image_path
+            return await capture_task_card(self._get_context)
+        except CaptureError as exc:
+            raise HomographySessionError(exc.detail, status_code=exc.status_code) from exc
 
     async def _probe_image_size(self, tiers: list[SweepTier]) -> tuple[int, int]:
         """从扫点证据图读取相机分辨率（图像是事实来源，不依赖配置抄写）。"""
@@ -723,37 +641,6 @@ class HomographySweepService:
                         height, width = image.shape[:2]
                         return (int(width), int(height))
         raise HomographySessionError("无法读取扫点证据图确定相机分辨率")
-
-    async def _estimate_plane_from_frame(
-        self,
-        model: GlobalCameraModel,
-        image_path: str,
-        colors: list[str],
-        waypoint: str,
-        pose,
-    ) -> list[float]:
-        """一帧多色检测，按掩码像素面积对每个 30mm 方形估其所在平面接触高度（#639 面积口径）。"""
-        block_edge = float(getattr(self._config, "block_edge_mm", 30.0))
-        image = await asyncio.to_thread(cv2.imread, image_path)
-        if image is None:
-            raise HomographySessionError(f"无法读取图像: {image_path}")
-        estimates: list[float] = []
-        for color in colors:
-            detections, _ = await self._detect_frame(image, color, waypoint)
-            for det in detections:
-                try:
-                    estimates.append(
-                        await asyncio.to_thread(
-                            model.estimate_plane_touch_z,
-                            float(det["area"]),
-                            (float(det["center_u"]), float(det["center_v"])),
-                            capture_pose=pose,
-                            size_mm=block_edge,
-                        )
-                    )
-                except ValueError:
-                    continue  # 单个方形先验不符（误识别）不拖垮整帧联合估计
-        return estimates
 
 
 __all__ = [

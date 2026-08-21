@@ -195,15 +195,6 @@ class TestHomographyCalibrationAPI:
         resp = client.post("/api/calibration/homography/start", json={"waypoint": "nonexistent_obs"})
         assert resp.status_code in (400, 422, 503)
 
-    def test_start_requires_table_waypoint_taught(self, calibration_app):
-        client, _, _ = calibration_app
-        resp = client.post(
-            "/api/calibration/homography/start",
-            json={"waypoint": SOURCE_AREA_OBS, "table_waypoint": "nope"},
-        )
-        assert resp.status_code == 400
-        assert "台面点位" in resp.json()["detail"]
-
     def test_start_with_valid_waypoint(self, calibration_app):
         client, _, _ = calibration_app
         resp = client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS})
@@ -502,11 +493,12 @@ def _start_anchor_sweep_all(client, total: int = 27) -> None:
 
 
 class TestFullSessionFlow:
-    """完整多高度标定会话 REST 全链路（finish → table → store 发布）。"""
+    """完整多高度标定会话 REST 全链路（模块 1：finish 求解 + 直接发布）。"""
 
-    def test_full_session_publishes_model_and_archives(self, session_app):
-        """happy path：多档扫点 → finish（求解 + 槽底）→ table（台面 + 发布）。"""
-        client, _, detection, store = session_app
+    def test_full_session_publishes_model_without_archives(self, session_app):
+        """happy path（issue #649 模块 1）：多档扫点 → finish（求解 + 质量闸）→
+        直接发布模型，平面存档缺省（None）；槽底/台面由平面标定模块负责。"""
+        client, gui, detection, store = session_app
 
         _start_anchor_sweep_all(client)
         assert client.get("/api/calibration/homography/session").json()["phase"] == "review"
@@ -514,26 +506,17 @@ class TestFullSessionFlow:
         finish = client.post("/api/calibration/homography/finish")
         assert finish.status_code == 200
         data = finish.json()
-        assert data["phase"] == "table_wait"
+        assert data["published"] is True
         assert "reprojection_error_px" in data
         # 合成干净数据：几何精确恢复（质量门不告警）
         assert data["reprojection_error_px"] < 0.05
-        assert data["slot_floor_touch_z"] == pytest.approx(_SLOT_FLOOR_TOUCH, abs=1e-3)
-        assert data["block_height_m"] == pytest.approx(_BLOCK_HEIGHT, abs=2e-3)
-        # finish 尚未发布（table 才发布）
-        assert store.load() is None
-
-        table = client.post("/api/calibration/homography/table")
-        assert table.status_code == 200
-        data = table.json()
-        assert data["published"] is True
-        assert data["table_touch_z"] == pytest.approx(_TABLE_TOUCH, abs=3e-3)
-
+        # finish 即发布：模型已落盘、平面存档缺省、会话结束、gate 已释放
         stored = store.load()
         assert stored is not None
-        assert stored.plane_archives.slot_floor_touch_z == pytest.approx(_SLOT_FLOOR_TOUCH, abs=1e-3)
-        assert stored.plane_archives.table_touch_z == pytest.approx(_TABLE_TOUCH, abs=3e-3)
+        assert stored.plane_archives is None
         assert stored.model.quality.tier_count == 3
+        assert client.get("/api/calibration/homography/session").json() == {"active": False}
+        assert gui.robot_operation_gate.owner is None
 
     def test_finish_insufficient_tier_points_400(self, session_app):
         """某档确认点不足（<6）→ finish 显式 400，不产模型。"""
@@ -582,3 +565,178 @@ class TestFullSessionFlow:
         assert resp.json() == {"ok": True, "active": False}
         assert client.get("/api/calibration/homography/session").json() == {"active": False}
         assert store.load() is None
+
+
+# ─── 平面标定 REST（issue #649 模块 2：槽底 + 台面多拍聚合） ───
+
+
+class _PlaneConsistentDetection:
+    """平面标定 REST 用自洽假检测：阶段 A（TARGET）六槽印刷 / 阶段 B（SOURCE）块顶。"""
+
+    def __init__(self, robot):
+        self._robot = robot
+        self.calls = 0
+        self.block_on_table = True
+        self.slot_centers = {en: (0.42 + 0.085 * i, -0.24) for i, en in enumerate(ZH_TO_EN.values())}
+
+    def detect(self, image, color, waypoint, *, policy=None):
+        self.calls += 1
+        color_en = ZH_TO_EN.get(color, color)
+        pose = self._robot.pose
+        if waypoint == SOURCE_AREA_OBS:
+            block_top = _TABLE_TOUCH + _BLOCK_HEIGHT if self.block_on_table else ANCHOR_TOUCH
+            return ([consistent_detection(_BLOCK_XY, plane_touch_z=block_top, pose=pose)], "calibrated")
+        return (
+            [consistent_detection(self.slot_centers[color_en], plane_touch_z=_SLOT_FLOOR_TOUCH, pose=pose)],
+            "calibrated",
+        )
+
+
+@pytest.fixture
+def plane_app(tmp_path):
+    """平面标定 REST 夹具：已发布相机模型（平面存档缺省）+ 平面语义自洽假检测。
+
+    返回 (client, gui, detection, store, robot)。
+    """
+    from unittest.mock import AsyncMock, MagicMock
+
+    from camera_model_testkit import synthetic_model  # noqa: F401
+
+    from embodied_agent.calibration.camera_model_store import CameraModelStore
+    from embodied_agent.config import AppConfig
+    from embodied_agent.gui.routes import create_router
+    from embodied_agent.motion.configuration import MotionConfigurationRepository
+    from embodied_agent.motion.executor import MotionManager
+    from embodied_agent.robot.operation_gate import RobotOperationGate
+
+    cfg = AppConfig(_env_file=None)
+    cfg.vision_backend = "opencv"
+    img_dir = tmp_path / "images"
+    img_dir.mkdir()
+    image_path = str(img_dir / "00_frame.jpeg")
+    cv2.imwrite(image_path, np.zeros((960, 1280), dtype=np.uint8))
+
+    robot = _FakeRobot()
+    detection = _PlaneConsistentDetection(robot)
+
+    gui = MagicMock()
+    gui.waypoints = _FakeWaypoints()
+    gui.robot_operation_gate = RobotOperationGate()
+
+    ctx = MagicMock()
+
+    async def fake_capture():
+        return image_path
+
+    ctx.vision.capture_task_card = AsyncMock(side_effect=fake_capture)
+    gui.get_context = MagicMock(return_value=ctx)
+
+    camera_model_store = CameraModelStore(tmp_path / "camera_model.json")
+    # 模块 1 已发布模型、平面存档缺省
+    camera_model_store.publish(synthetic_model(), plane_archives=None)
+
+    router = create_router(
+        gui,
+        cfg,
+        calibration=None,
+        camera_model_store=camera_model_store,
+        robot=robot,
+        motion=MotionManager(
+            MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
+            robot,
+        ),
+        image_dir=str(img_dir),
+        detection=detection,
+    )
+
+    app = FastAPI()
+    app.include_router(router)
+    return TestClient(app), gui, detection, camera_model_store, robot
+
+
+class TestPlaneCalibrationAPI:
+    """平面标定 REST 端点（模块 2）。"""
+
+    def test_status_and_start_require_published_model(self, plane_app):
+        """status 初始 active=False；模型未发布时 start 明确 400「请先完成相机模型标定」。"""
+        client, gui, detection, store, robot = plane_app
+        # 先删掉模型，验证前置校验
+        assert store.discard() is True
+        resp = client.post("/api/calibration/plane/start", json={"color": EN_RED})
+        assert resp.status_code == 400
+        assert "请先完成相机模型标定" in resp.json()["detail"]
+        assert client.get("/api/calibration/plane/status").json() == {"active": False}
+
+    def test_full_plane_session_via_rest(self, plane_app):
+        """REST 全链路：start → capture（六槽入账）→ confirm_slots → 阶段 B capture →
+        confirm_table（写平面存档）；status 展示 plane_calibrated。"""
+        client, gui, detection, store, robot = plane_app
+
+        resp = client.post("/api/calibration/plane/start", json={"color": EN_RED})
+        assert resp.status_code == 200
+        assert resp.json()["phase"] == "slot"
+        assert gui.robot_operation_gate.owner == "plane"
+
+        # 阶段 A：一帧六槽全检
+        resp = client.post("/api/calibration/plane/capture")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["phase"] == "slot"
+        assert all(data["slot_counts"].get(c, 0) == 1 for c in ZH_TO_EN.values())
+
+        resp = client.post("/api/calibration/plane/confirm_slots")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["phase"] == "table"
+        assert data["slot_floor_touch_z"] == pytest.approx(_SLOT_FLOOR_TOUCH, abs=1e-3)
+
+        # 阶段 B：操作员把臂移到源区观察位后拍块顶
+        robot.pose = _SOURCE_OBS
+        resp = client.post("/api/calibration/plane/capture")
+        assert resp.status_code == 200
+        assert resp.json()["table_sample_count"] == 1
+
+        resp = client.post("/api/calibration/plane/confirm_table")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["published"] is True
+        assert data["table_touch_z"] == pytest.approx(_TABLE_TOUCH, abs=3e-3)
+        assert gui.robot_operation_gate.owner is None  # 发布后释放 gate
+
+        stored = store.load()
+        assert stored is not None
+        assert stored.plane_archives is not None
+        assert stored.plane_archives.table_touch_z == pytest.approx(_TABLE_TOUCH, abs=3e-3)
+
+        # status 展示平面已标定
+        status = client.get("/api/calibration/homography/status").json()["model"]
+        assert status["plane_calibrated"] is True
+        assert status["plane_archives"]["slot_floor_touch_z"] == pytest.approx(_SLOT_FLOOR_TOUCH, abs=1e-3)
+
+    def test_plane_cancel_releases_gate(self, plane_app):
+        client, gui, detection, store, robot = plane_app
+        assert client.post("/api/calibration/plane/start", json={"color": EN_RED}).status_code == 200
+        assert gui.robot_operation_gate.owner == "plane"
+        resp = client.post("/api/calibration/plane/cancel")
+        assert resp.status_code == 200
+        assert resp.json() == {"ok": True, "active": False}
+        assert client.get("/api/calibration/plane/status").json() == {"active": False}
+        assert gui.robot_operation_gate.owner is None
+        assert store.load().plane_archives is None  # 取消不写存档
+
+    def test_plane_jog_validation(self, plane_app):
+        client, gui, detection, store, robot = plane_app
+        assert client.post("/api/calibration/plane/start", json={"color": EN_RED}).status_code == 200
+        assert (
+            client.post(
+                "/api/calibration/plane/jog", json={"axis": "roll", "direction": 1, "translation_step_mm": 1.0}
+            ).status_code
+            == 400
+        )
+        assert client.get("/api/calibration/plane/jog_steps").json()["translation_steps_mm"] == [
+            0.5,
+            1.0,
+            2.0,
+            5.0,
+            10.0,
+        ]

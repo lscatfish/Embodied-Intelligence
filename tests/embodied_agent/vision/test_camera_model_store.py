@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from embodied_agent.calibration.camera_model_store import (
     CameraModelChange,
     CameraModelStore,
@@ -110,3 +112,43 @@ def test_reference_pose_quaternion_normalized_on_publish(tmp_path) -> None:
     loaded = store.load()
     assert loaded is not None
     assert loaded.model.reference_pose.qw == 1.0
+
+
+# ─── issue #649：平面存档缺省 + update_plane_archives ───
+
+
+def test_publish_without_archives_roundtrip(tmp_path) -> None:
+    """模块 1 发布相机模型、平面存档缺省：落盘 plane_archives=null，load 返回 None。"""
+    path = tmp_path / "camera_model.json"
+    store = CameraModelStore(path)
+    stored = store.publish(_make_model(), plane_archives=None)
+    assert stored.plane_archives is None
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.plane_archives is None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["plane_archives"] is None
+
+
+def test_update_plane_archives_changes_fingerprint_and_notifies(tmp_path) -> None:
+    """update_plane_archives：模型不变、新 revision/指纹、平面存档重写，订阅者通知一次。"""
+    store = CameraModelStore(tmp_path / "camera_model.json")
+    events: list[CameraModelChange] = []
+    store.add_subscriber(events.append)
+    before = store.publish(_make_model(), plane_archives=None)
+    updated = store.update_plane_archives(PlaneArchives(slot_floor_touch_z=0.3299, table_touch_z=0.1204))
+    assert updated.revision_id != before.revision_id
+    assert updated.fingerprint != before.fingerprint
+    assert updated.model.to_dict() == before.model.to_dict()  # 模型本身不变
+    assert [e.kind for e in events] == [ChangeKind.RELOAD, ChangeKind.RELOAD]  # 发布 + 更新各通知一次
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.fingerprint == updated.fingerprint
+    assert loaded.plane_archives == PlaneArchives(slot_floor_touch_z=0.3299, table_touch_z=0.1204)
+
+
+def test_update_plane_archives_requires_model(tmp_path) -> None:
+    """相机模型未发布时 update_plane_archives 抛 ValueError（平面标定前置缺失）。"""
+    store = CameraModelStore(tmp_path / "camera_model.json")
+    with pytest.raises(ValueError, match="相机模型未发布"):
+        store.update_plane_archives(PlaneArchives(slot_floor_touch_z=0.33, table_touch_z=0.12))
