@@ -12,7 +12,7 @@
 - `models.py` — VisionObject/BlockObject/TrayObject 数据类（携带绝对坐标、capture_pose，可产出 PickTarget）
 - `task_image.py` — 任务拍照阶段展示的类型与窄观察端口：`TaskImageStage`（业务拍照阶段 kind + label/payload，供 GUI 展示）、`TaskImagePresentationPort`（VisionService 图片阶段上报的窄观察缝）、`image_stage_scope`（阶段上下文）；任务 name 兼作 task_image 会话 kind
 - `colors.py` — 颜色映射：中文（AI 输出/播报，兼容“红”/“红色”等六色别名）↔ 英文大写（VM 命令）
-- `opencv/backend.py` — OpenCVDetectBackend：组合 detector + 全局相机模型 store 不可变快照，像素级检测委托 `DetectionService`；按 plane 语义解算（#590：`None`=逐检测单目估高，`PLANE_SLOT_FLOOR`=槽底存档平面），1° 朝向闸（拍照朝向 vs 标定基准），ΔZ 高度闸已删除（模型按拍照位姿精确修正）；槽检测（`PLANE_SLOT_FLOOR`）遇平面存档缺省（模块 1 已发布、模块 2 未标定，#649）抛 `PlaneNotCalibratedError` 明确业务错误（含空检帧），不静默用错平面；store 一律构造注入（实例归一，组合根唯一生产实例，issue #401）
+- `opencv/backend.py` — OpenCVDetectBackend：组合 detector + 全局相机模型 store 不可变快照，像素级检测委托 `DetectionService`；按 plane 语义解算（#590：`None`=逐检测单目估高，`PLANE_SLOT_FLOOR`=槽底存档平面），1° 朝向闸（拍照朝向 vs 标定基准），ΔZ 高度闸已删除（模型按拍照位姿精确修正）；槽检测（`PLANE_SLOT_FLOOR`）遇平面存档缺省（模块 1 已发布、模块 2 未标定，#649）抛 `PlaneNotCalibratedError` 明确业务错误（含空检帧），不静默用错平面；store 一律构造注入（实例归一，组合根唯一生产实例，issue #401）。**运行时畸变开关（issue #670 期 1）**：构造与 `load_all` 增 `distortion_apply: bool = True`（cli 组装根从 config 捕获注入，仅 .env 重启生效），加载与热更新（reload）经 `effective_camera_model` 走零畸变等效视图（store 层单一实现，见 camera_model_store.py）
 - `opencv/detection_service.py` — `DetectionService`：色块检测统一入口（构造注入 detector + color_profiles），显式 `SearchPolicy` 策略；`find_candidates` 供颜色标定页用
 - `opencv/detector.py` — HSV 颜色块检测管线（6 色同逻辑，仅阈值不同）；`detect_all(img, colors, profiles)` 一次预处理多色共享（issue #357），与逐色 `detect` 逐位等价，`detect` 原签名原语义保留
 - `opencv/lighting.py` — 光照自适应预处理：`boost_saturation_if_washed`（洗白场景 S 通道 ×5 增强，issue #141）与 `BOOSTED_CLOSE_KERNEL`（增强时换大闭运算核）；只作用于默认阈值路径，颜色档案采样/检测仍在原图域
