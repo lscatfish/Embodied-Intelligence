@@ -58,9 +58,11 @@ _MIN_POINTS_PER_TIER = 6
 QUALITY_GATE_PX = 10.0
 GATE_REFERENCE_WIDTH_PX = 1280
 
-# 畸变可辨识性闸余量（issue #670 期 1）：覆盖内最大畸变位移须超过重投影噪声才
-# 可信——否则畸变解把噪声当信号拟合（不可辨识）。依据 2026-08-21 现场：862px
-# 覆盖内效应 ~0.5px < 噪声 0.64px 属噪声拟合，外推致远槽 1~3mm 径向系统偏差。
+# 畸变可辨识性闸余量（issue #670 期 1，改善量判据）：解畸变相对零畸变的重投影改善
+# 须超过重投影噪声才可信——否则畸变解把噪声当信号拟合（不可辨识）。依据 2026-08-21
+# 现场 27 点重放：零畸变 0.7315px → 解畸变 0.6384px，改善仅 0.09px < 噪声 0.64px
+# 属噪声拟合，外推致远槽 1~3mm 径向系统偏差。旧「效应 ~0.5px」口径（仅估径向项、
+# 漏切向 p1/p2）已废弃。
 DISTORTION_IDENTIFIABILITY_MARGIN = 1.0
 
 # 杯尖偏心双触（issue #658）：两触摸姿态相对观察位 rz 各偏 45°（相对彼此 90°）——
@@ -702,34 +704,36 @@ class HomographySweepService:
             )
         except Exception as exc:
             raise HomographySessionError(f"标定求解失败（点对可能退化/重复）: {exc}") from exc
-        # 畸变可辨识性闸（issue #670 期 1）：覆盖内最大畸变位移须超过重投影噪声才可信。
-        # 解畸变后：效应 ≤ 噪声 → 畸变解只是拟合噪声（不可辨识），收缩为零畸变重解，
-        # 避免「覆盖外推」引入 1~3mm 径向系统偏差（现场 862px 覆盖实测依据）。
-        # camera_distortion_solve=False（主动关闭）直接零畸变，distortion_gated=False
-        # 区分「主动关闭」与「被动收缩」两种零畸变来源。
+        # 畸变可辨识性闸（issue #670 期 1，改善量判据）：解畸变相对零畸变的重投影
+        # 改善须超过噪声才可信——现场 0.73→0.64 仅改善 0.09px < 噪声 0.64px 属噪声拟合
+        # （覆盖内畸变效应不真实，外推致远槽引入 1~3mm 径向系统偏差）。离线双解成本
+        # 可忽略；不可辨识 → 发布零畸变模型 model_z，distortion_gated=True 区分
+        # 「被动收缩」与「主动关闭」（camera_distortion_solve=False）。
         distortion_gated = False
         if solve_distortion:
-            effect_px = self._distortion_effect_px(model, tiers)
-            noise_px = model.quality.reprojection_error_px
-            if effect_px <= noise_px * DISTORTION_IDENTIFIABILITY_MARGIN:
-                model = await asyncio.to_thread(
-                    GlobalCameraModel.calibrate,
-                    list(tiers),
-                    reference_pose=reference_pose,
-                    anchor_touch_z=session.anchor["z"],
-                    focal_px=focal,
-                    image_size=image_size,
-                    solve_distortion=False,
-                )
+            model_d = model
+            model_z = await asyncio.to_thread(
+                GlobalCameraModel.calibrate,
+                list(tiers),
+                reference_pose=reference_pose,
+                anchor_touch_z=session.anchor["z"],
+                focal_px=focal,
+                image_size=image_size,
+                solve_distortion=False,
+            )
+            improvement_px = model_z.quality.reprojection_error_px - model_d.quality.reprojection_error_px
+            noise_px = model_d.quality.reprojection_error_px
+            if improvement_px <= noise_px * DISTORTION_IDENTIFIABILITY_MARGIN:
+                model = model_z
                 distortion_gated = True
-                warnings.append(
-                    f"畸变覆盖内最大效应 {effect_px:.2f}px ≤ 重投影噪声 {noise_px:.2f}px，不可辨识"
+                message = (
+                    f"畸变拟合改善 {improvement_px:.2f}px ≤ 重投影噪声 {noise_px:.2f}px"
+                    f"（零畸变 {model_z.quality.reprojection_error_px:.2f}px → 解畸变 "
+                    f"{model_d.quality.reprojection_error_px:.2f}px），不可辨识"
                     "——已收缩为零畸变（铺满视野的大覆盖扫点可获得真实约束，issue #670）"
                 )
-                self._log(
-                    "camera_model_distortion_gated",
-                    f"畸变效应 {effect_px:.2f}px ≤ 噪声 {noise_px:.2f}px，不可辨识——收缩为零畸变发布",
-                )
+                warnings.append(message)
+                self._log("camera_model_distortion_gated", message)
         else:
             warnings.append("畸变求解已配置关闭，直接发布零畸变模型")
         # 数据自检闸（US7「不带病入库」）：重投影/跨档一致性超阈值 → 阻断发布，
@@ -739,9 +743,12 @@ class HomographySweepService:
         # 对「最终发布模型」执行（可辨识性闸收缩后以零畸变模型指标过闸）。
         gate_px = QUALITY_GATE_PX * image_size[0] / GATE_REFERENCE_WIDTH_PX
         if model.quality.reprojection_error_px > gate_px:
+            hint = ""
+            if not solve_distortion:
+                hint = "（畸变求解已配置关闭，若数据含明显畸变请开启 camera_distortion_solve 后重试）"
             raise HomographySessionError(
                 f"结构模型重投影误差 {model.quality.reprojection_error_px:.2f}px 超阈值（{gate_px:.1f}px），"
-                "扫点数据带病不入库——请复核误识别点/重扫"
+                "扫点数据带病不入库——请复核误识别点/重扫" + hint
             )
         if model.quality.tier_consistency_px > gate_px:
             raise HomographySessionError(
@@ -803,14 +810,6 @@ class HomographySweepService:
                 raise HomographySessionError(f"第 {tier_index + 1} 档确认点不足（{len(pairs)}/{_MIN_POINTS_PER_TIER}）")
             tiers.append(SweepTier(flange_z=obs.z + session.raises_m[tier_index], point_pairs=tuple(pairs)))
         return tiers
-
-    @staticmethod
-    def _distortion_effect_px(model: GlobalCameraModel, tiers: list[SweepTier]) -> float:
-        """可辨识性闸的畸变效应（px）：全部档全部点对的原始像素经模型去畸变的
-        最大位移（含 k1/k2/p1/p2 总效应）。效应须超过重投影噪声才可信（issue #670）。"""
-        raw = np.array([pair[0] for tier in tiers for pair in tier.point_pairs], dtype=np.float64)
-        rectified = model.rectify_pixels([(float(r[0]), float(r[1])) for r in raw])
-        return float(np.max(np.linalg.norm(rectified - raw, axis=1)))
 
     async def _detect_frame(self, image, color: str, waypoint: str):
         """帧检测：共享原语（capture_utils），OpenCV 仅档案 / VM 纯默认阈值。"""

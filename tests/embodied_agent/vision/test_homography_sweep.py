@@ -560,26 +560,19 @@ def _static_oracle_guard():
     assert pixels.shape == (1, 2)
 
 
-# ─── 可辨识性闸（issue #670 期 1）───
+# ─── 可辨识性闸（issue #670 期 1，改善量判据）───
 
-# 实测发现（本测试文档化，2026-08-21 现场 27 点重放）：闸的触发条件
-# effect_px（max|raw−rectify|）<= reproj（mean）* MARGIN 几乎无法被合成数据满足——
-# Nelder-Mead 畸变解的结构特性使 max 效应恒 > mean 残差（合成数据 ratio 3~127）；
-# 对真实现场日志重放（3072×2048、focal 2660.4、27 点），解畸变 effect=6.02px vs
-# reproj=0.64px（ratio 9.4）——闸同样不触发。即：按定稿公式，闸在可构造数据上
-# 基本不触发（含现场数据），与 spec 第 8 节「无畸变合成数据 → 收缩」的测试预期
-# 不符。以下测试锁定闸的实际行为，spec 冲突与建议见交付报告与 devlog。
+# 判据（主代理裁决后定稿）：解畸变相对零畸变的重投影改善
+# improvement = reproj_zero − reproj_distorted ≤ 噪声 reproj_distorted × MARGIN → 不可辨识，
+# 发布零畸变模型 + distortion_gated=True。现场 27 点重放：0.7315→0.6384 改善 0.09px < 噪声 0.64px → gated。
+# 干净零畸变合成数据（拟合微畸变即噪声拟合，改善≈0）→ gated=True 收缩正确；
+# 强畸变合成数据（零畸变残差 ≫ 解畸变残差，改善大）→ gated=False 保留。
 
 
 @pytest.mark.asyncio
-async def test_distortion_gate_undistorted_data_documented_behavior(tmp_path):
-    """零畸变合成扫点数据：闸实际不触发（gated=False，NM 拟合的微畸变被保留）。
-
-    文档化实测行为：干净零畸变数据下 NM 仍会拟合出 ~1e-4 量级微畸变，其
-    max 效应 > mean 重投影（ratio≈3.5），故 effect <= reproj*MARGIN 不成立。
-    spec 预期「无畸变合成数据 → 收缩」与现场重放（ratio 9.4）均与此公式冲突，
-    待主代理裁决（见 devlog 2026-08-21-distortion-toggle-gate-670）。
-    """
+async def test_distortion_gate_shrinks_zero_for_undistorted_data(tmp_path):
+    """闸触发分支：零畸变合成扫点数据 → 畸变拟合改善≈0 ≤ 噪声 → 收缩为零畸变
+    发布 + warnings + distortion_gated=True（不把噪声拟合当畸变入库）。"""
     robot = FakeRobot()
     service, _ = _make_service(
         tmp_path,
@@ -589,17 +582,18 @@ async def test_distortion_gate_undistorted_data_documented_behavior(tmp_path):
     await _run_to_review(service)
     finish = await service.finish()
     assert finish["published"] is True
-    assert finish["distortion_gated"] is False
-    # 模型仍带 NM 拟合的微畸变（≈0 但非全零）；闸未收缩
-    assert any(abs(v) > 0.0 for v in finish["distortion"])
+    assert finish["distortion_gated"] is True
+    assert finish["distortion"] == [0.0, 0.0, 0.0, 0.0]
+    assert any("不可辨识" in w for w in finish["warnings"])
     stored = service._store.load()
     assert stored is not None
-    assert all(abs(v) < 1e-2 for v in stored.model.distortion)
+    assert stored.model.distortion == (0.0, 0.0, 0.0, 0.0)
 
 
 @pytest.mark.asyncio
 async def test_distortion_gate_keeps_strong_distortion(tmp_path):
-    """闸保留分支：强畸变合成数据（testkit 真值，效应远大于噪声）→ 保留畸变 + gated=False。"""
+    """闸保留分支：强畸变合成数据（testkit 真值，零畸变残差 ≫ 解畸变残差，
+    改善大 > 噪声）→ 保留畸变 + gated=False。"""
     service, _ = _make_service(tmp_path)  # 缺省 FakeDetection = 强畸变真值
     await _run_to_review(service)
     finish = await service.finish()
@@ -614,7 +608,8 @@ async def test_distortion_solve_disabled_config_publishes_zero(tmp_path):
     （区分主动关闭与被动收缩），warnings 记配置关闭。
 
     用零畸变合成数据（零畸变求解能过质量闸）；强畸变数据 + 关闭求解会因残差
-    超闸而阻断（14.9px > 10px），是配置与数据矛盾的诚实结果，另测不覆盖。
+    超闸而阻断（14.9px > 10px），是配置与数据矛盾的诚实结果，且阻断消息附
+    「请开启 camera_distortion_solve」提示（另测不覆盖）。
     """
     robot = FakeRobot()
     service, _ = _make_service(

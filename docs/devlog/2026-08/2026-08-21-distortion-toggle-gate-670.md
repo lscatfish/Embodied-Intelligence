@@ -20,22 +20,25 @@
 
 ## 新增/变更的功能点
 
-- 三级畸变开关：`camera_distortion_apply`（运行时等效零畸变 + 等效指纹，重启生效）、`camera_distortion_solve`（标定求解跳过畸变优化，finish 活读）、可辨识性闸（覆盖内最大畸变效应 ≤ 重投影噪声 → 收缩为零畸变）。
+- 三级畸变开关：`camera_distortion_apply`（运行时等效零畸变 + 等效指纹，重启生效）、`camera_distortion_solve`（标定求解跳过畸变优化，finish 活读，进 GUI 设置页「标定」分组）、可辨识性闸（**改善量判据**：解畸变相对零畸变的重投影改善 ≤ 噪声 → 收缩为零畸变）。
 
 ## 测试结果
 
-- 触达范围 13 个测试文件 226 passed（含 `uv run pytest` 于 worktree）；前端 `npm test` 26 passed；`uv run ruff check src/ tests/` 零告警、format 通过。
+- 触达范围测试通过（含 vision 子树全测）；前端 `npm test` 通过；`uv run ruff check src/ tests/` 零告警、format 通过。
 - 全量 `uv run pytest tests/ -q` 见交付报告（交付前跑一次）。
 
-## 关键实测发现（与 spec 冲突，待主代理裁决）
+## 打回修复（主代理裁决后）
 
-- 用 `data/logs/20260821_200833.log` 现场 27 点重放 calibrate（3072×2048、focal 2660.4、观测位 z=0.340255、anchor_touch_z=0.098836）：解畸变重投影 0.6384px（spec 0.64 ✓）、零畸变 0.7315px（spec 0.73 ✓）、k2≈0.471（spec 0.47 ✓）——重放与 spec 事实完全吻合。
-- 但 `effect_px = max(|raw−rectify|)` 实测 = **6.02px**（spec 记为「效应 ~0.5px」），噪声 0.64px → **ratio 9.4 > MARGIN 1.0 → 闸不触发**。spec 第 8 节「现场闸应判定不可辨识」与第 5 节「效应 ~0.5px < 噪声 0.64px」与实际数据不符：实际畸变效应远大于噪声，按定稿公式闸不会收缩。
-- 合成数据上该公式也几乎不触发（ratio 3~127）：Nelder-Mead 畸变解的结构特性使 max 效应恒 > mean 残差。即闸按定稿公式在可构造数据（含现场真实数据）上基本不触发。
-- 建议（未实施，模块级决策待主代理）：可辨识性真实信号是「解畸变相对零畸变的重投影改善」（现场 0.73→0.64，仅 0.09px < 噪声），即 `reproj_zero − reproj_distorted ≤ 噪声 × MARGIN` 类判据；或保留现闸但接受其基本不触发（无害，只拦极端收缩场景）。
+- **Q1 判据修正**：原定稿公式（`effect=max|raw−rectify| ≤ 噪声×MARGIN`）被现场 27 点重放证伪——实测 effect=6.02px（spec 原记「~0.5px」仅估径向项、漏切向 p1/p2），ratio 9.4 不触发。主代理裁决改用**改善量判据**：`improvement = reproj_zero − reproj_distorted ≤ noise_distorted × MARGIN` → 不可辨识、发布零畸变 + `distortion_gated=True`。现场 0.7315→0.6384 改善 0.09px < 噪声 0.64px → gated=True ✓。删除 `_distortion_effect_px`（死码），常量注释改写为新判据依据。
+- **Q2**：`camera_distortion_solve` 进 GUI to_groups「标定」分组 + configPanel locale 键 zh/en；`camera_distortion_apply` 维持不进（restart 语义）。
+- **Q3**：`camera_distortion_solve=False` + 强畸变数据被质量闸诚实阻断（14.9px > 10px）符合预期，阻断消息附「请开启 camera_distortion_solve 后重试」提示。
+
+## 关键实测（重放自验，最终判据下）
+
+- 现场 27 点重放（`data/logs/20260821_200833.log`，3072×2048、focal 2660.4、观测位 z=0.340255+0.0/0.05/0.10、anchor_touch_z=0.098836）：零畸变重投影 0.7315px、解畸变 0.6384px、k2≈0.471（与 spec 事实收集吻合）；improvement 0.093px ≤ 噪声 0.638px → **闸判定不可辨识（gated=True）**，发布零畸变模型、发布重投影 0.7315px。与裁决后验收预期一致。
+- 合成数据行为（新判据下）：干净零畸变 → gated=True（拟合微畸变即噪声拟合，收缩正确）；强畸变 → gated=False 保留畸变；solve=False 主动关闭 → 零畸变 + gated=False。
 
 ## 遗留问题或下一步
 
-1. 闸公式与 spec 测试预期的冲突待主代理裁决（见上）。
-2. `camera_distortion_solve` 未进 GUI to_groups（spec 只要求进 committer live 组）——若需设置页可见需补 locale configPanel 键。
-3. 期 2（光心归中 + 大覆盖扫点）不在本期。
+1. 旧「效应 ~0.5px」口径在常量注释与文档中已一并删除（径向/切向完整效应 6px 是既成事实）。
+2. 期 2（光心归中 + 大覆盖扫点）不在本期。

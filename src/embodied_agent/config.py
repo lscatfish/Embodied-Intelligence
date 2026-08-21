@@ -197,6 +197,7 @@ class AppConfig(BaseSettings):
                 "anchor_min_drop_m": self.anchor_min_drop_m,
                 "sweep_min_confirmed_ratio": self.sweep_min_confirmed_ratio,
                 "camera_focal_px": self.camera_focal_px,
+                "camera_distortion_solve": self.camera_distortion_solve,  # issue #670：标定求解是否解畸变（finish 活读）
                 "block_edge_mm": self.block_edge_mm,
                 "camera_tier_raises_m": self.camera_tier_raises_m,
                 "camera_tier_step_scale": self.camera_tier_step_scale,
