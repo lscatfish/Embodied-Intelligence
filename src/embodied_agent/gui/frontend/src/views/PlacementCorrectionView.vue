@@ -24,42 +24,63 @@
       <button class="primary" :disabled="busy || !sceneConfirmed" @click="start">{{ $t('placement.start') }}</button>
     </section>
 
+    <!-- 序列进行中（issue #672 期 3）：步骤条 + 通用步骤卡片（automatic → manual） -->
     <section v-else-if="stage === 'automatic'" class="panel">
       <h3>{{ $t('placement.automatic') }}</h3>
-      <p>{{ session.step || $t('placement.working') }}</p>
-      <button class="danger" :disabled="busy" @click="cancel">{{ $t('placement.safeCancel') }}</button>
+      <CalibrationStepBar :sequence="sequence" :current="current" />
+      <CalibrationStepCard
+        :step="currentStep || { id: 'automatic', label: $t('placement.automatic'), state: 'active' }"
+        :busy="busy"
+      >
+        <template #controls>
+          <p>{{ session.step || $t('placement.working') }}</p>
+        </template>
+        <template #actions>
+          <button class="danger" :disabled="busy" @click="cancel">{{ $t('placement.safeCancel') }}</button>
+        </template>
+      </CalibrationStepCard>
     </section>
 
     <section v-else-if="stage === 'manual'" class="panel manual">
       <h3>{{ $t('placement.manual') }}</h3>
-      <div class="steps">
-        <label>{{ $t('placement.translationStep') }} <select v-model.number="translationStep"><option v-for="v in status.translation_steps_mm" :key="v" :value="v">{{ v }} mm</option></select></label>
-        <label>{{ $t('placement.rotationStep') }} <select v-model.number="rotationStep"><option v-for="v in status.rotation_steps_deg" :key="v" :value="v">{{ v }}°</option></select></label>
-      </div>
-      <div class="jog-grid">
-        <div v-for="axis in axes" :key="axis.name" class="jog-row">
-          <span>{{ axis.label }}</span>
-          <button :disabled="busy" @click="jog(axis.name, -1)">− <kbd>{{ axis.minus }}</kbd></button>
-          <button :disabled="busy" @click="jog(axis.name, 1)">+ <kbd>{{ axis.plus }}</kbd></button>
-        </div>
-      </div>
-      <div class="readout mono">
-        <div>Δx {{ mm(live.translation_m?.[0]) }} / Δy {{ mm(live.translation_m?.[1]) }} / Δz {{ mm(live.translation_m?.[2]) }}</div>
-        <div>Roll {{ deg(live.rpy_deg?.[0]) }} / Pitch {{ deg(live.rpy_deg?.[1]) }} / Yaw {{ deg(live.rpy_deg?.[2]) }}</div>
-        <div>{{ $t('placement.remaining') }} {{ num(session.boundary_remaining?.translation_mm) }} mm / {{ num(session.boundary_remaining?.rotation_deg) }}°</div>
-      </div>
-      <div v-if="session.abnormal_now" class="notice warn">{{ $t('placement.abnormalNow') }}</div>
-      <h4>{{ $t('placement.predicted') }}</h4>
-      <CorrectionReadout :correction="session.predicted_correction" />
-      <p class="hint">{{ $t('placement.keyHint') }}</p>
-      <div class="actions">
-        <button class="primary" :disabled="busy" @click="confirmSample">{{ $t('placement.confirmSave') }}</button>
-        <button class="danger" :disabled="busy" @click="cancel">{{ $t('placement.safeCancel') }}</button>
-      </div>
+      <CalibrationStepBar :sequence="sequence" :current="current" />
+      <CalibrationStepCard
+        :step="currentStep || { id: 'manual', label: $t('placement.manual'), state: 'active' }"
+        :confirm-text="$t('placement.confirmSave')"
+        :busy="busy"
+        @confirm="confirmSample"
+      >
+        <template #controls>
+          <div class="steps">
+            <label>{{ $t('placement.translationStep') }} <select v-model.number="translationStep"><option v-for="v in status.translation_steps_mm" :key="v" :value="v">{{ v }} mm</option></select></label>
+            <label>{{ $t('placement.rotationStep') }} <select v-model.number="rotationStep"><option v-for="v in status.rotation_steps_deg" :key="v" :value="v">{{ v }}°</option></select></label>
+          </div>
+          <div class="jog-grid">
+            <div v-for="axis in axes" :key="axis.name" class="jog-row">
+              <span>{{ axis.label }}</span>
+              <button :disabled="busy" @click="jog(axis.name, -1)">− <kbd>{{ axis.minus }}</kbd></button>
+              <button :disabled="busy" @click="jog(axis.name, 1)">+ <kbd>{{ axis.plus }}</kbd></button>
+            </div>
+          </div>
+          <div class="readout mono">
+            <div>Δx {{ mm(live.translation_m?.[0]) }} / Δy {{ mm(live.translation_m?.[1]) }} / Δz {{ mm(live.translation_m?.[2]) }}</div>
+            <div>Roll {{ deg(live.rpy_deg?.[0]) }} / Pitch {{ deg(live.rpy_deg?.[1]) }} / Yaw {{ deg(live.rpy_deg?.[2]) }}</div>
+            <div>{{ $t('placement.remaining') }} {{ num(session.boundary_remaining?.translation_mm) }} mm / {{ num(session.boundary_remaining?.rotation_deg) }}°</div>
+          </div>
+          <div v-if="session.abnormal_now" class="notice warn">{{ $t('placement.abnormalNow') }}</div>
+          <h4>{{ $t('placement.predicted') }}</h4>
+          <CorrectionReadout :correction="session.predicted_correction" />
+          <p class="hint">{{ $t('placement.keyHint') }}</p>
+        </template>
+        <template #actions>
+          <button class="danger" :disabled="busy" @click="cancel">{{ $t('placement.safeCancel') }}</button>
+        </template>
+      </CalibrationStepCard>
     </section>
 
     <section v-else-if="stage === 'complete'" class="panel">
       <h3>{{ $t('placement.complete') }}</h3>
+      <CalibrationStepBar :sequence="sequence" :current="current" />
       <p class="mono">{{ session.sample?.id }}</p>
       <CorrectionReadout :correction="status.current_correction" />
       <div class="actions">
@@ -68,6 +89,7 @@
       </div>
     </section>
 
+    <!-- 恢复态渲染在步骤条之外（服务级阶段，不进序列） -->
     <section v-else class="panel">
       <h3>{{ $t('placement.recovery') }}</h3>
       <p>{{ $t('placement.recoveryHint') }}</p>
@@ -98,6 +120,8 @@
 <script>
 import { h } from 'vue'
 import { api } from '../api.js'
+import CalibrationStepBar from '../components/CalibrationStepBar.vue'
+import CalibrationStepCard from '../components/CalibrationStepCard.vue'
 
 const COLORS = ['RED', 'ORANGE', 'YELLOW', 'GREEN', 'BLUE', 'PURPLE']
 const KEYMAP = {
@@ -119,10 +143,10 @@ const CorrectionReadout = {
 
 export default {
   name: 'PlacementCorrectionView',
-  components: { CorrectionReadout },
+  components: { CalibrationStepBar, CalibrationStepCard, CorrectionReadout },
   data() {
     return {
-      status: { session: { stage: 'idle' }, samples: [], settings: {}, layer_fingerprints: {} },
+      status: { session: { stage: 'idle', sequence: [], current: null }, samples: [], settings: {}, layer_fingerprints: {} },
       blockColor: 'RED', trayColor: 'BLUE', sceneConfirmed: false,
       translationStep: 0.5, rotationStep: 0.5, margin: 2.0, busy: false, error: '', colors: COLORS,
       startPending: false,
@@ -137,6 +161,11 @@ export default {
   computed: {
     session() { return this.status.session || { stage: 'idle' } },
     stage() { return this.session.stage || 'idle' },
+    sequence() { return this.session.sequence || [] },
+    current() { return this.session.current || null },
+    currentStep() {
+      return this.sequence.find((step) => step.id === this.current) || null
+    },
     held() { return !!this.session.held },
     live() { return this.session.live_correction || {} },
   },
@@ -176,7 +205,7 @@ export default {
     async start() {
       if (!window.confirm(this.$t('placement.startConfirm'))) return
       this.error = ''
-      this.status.session = { stage: 'automatic', step: this.$t('placement.working'), held: false }
+      this.status.session = { stage: 'automatic', step: this.$t('placement.working'), held: false, sequence: [], current: 'automatic' }
       this.startPending = true
       const polling = this.pollAutomatic()
       try {
@@ -199,7 +228,10 @@ export default {
       }
     },
     async jog(axis, direction) { await this.run(async () => { this.status.session = await api.placementCorrectionJog(axis, direction, this.translationStep, this.rotationStep) }) },
-    async confirmSample() { await this.run(async () => { await api.placementCorrectionConfirm(); this.status = await api.placementCorrectionStatus() }) },
+    async confirmSample() {
+      // manual 步无载荷 confirm（issue #672 期 3）：指纹防护 + 样本落盘 + 释放 + 完成
+      await this.run(async () => { await api.placementCorrectionStepConfirm('manual'); this.status = await api.placementCorrectionStatus() })
+    },
     async cancel() { if (window.confirm(this.$t('placement.cancelConfirm'))) await this.run(async () => { await api.placementCorrectionCancel(); this.status = await api.placementCorrectionStatus() }) },
     async continueSession() { await this.run(async () => { this.status = await api.placementCorrectionContinue(); this.sceneConfirmed = false }) },
     async endSession(recovery) { await this.run(async () => { this.status = await api.placementCorrectionEnd(recovery) }) },

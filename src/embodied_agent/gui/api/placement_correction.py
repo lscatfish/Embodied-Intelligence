@@ -1,4 +1,10 @@
-"""放置校正 REST adapter。"""
+"""放置校正 REST adapter（#672 期 3 序列引擎形态）。
+
+会话经通用步骤端点驱动（``step/{step_id}/prepare|confirm|skip``；automatic 步由
+start 内部驱动、manual 步 confirm 落样本，两步均必需）；旁路端点 start / jog /
+cancel / continue / end 与 samples 系列保留独立（#672 裁决 3/4）。旧
+``session/confirm`` 端点已删（裁决 2 无兼容期）。
+"""
 
 from __future__ import annotations
 
@@ -48,6 +54,11 @@ def create_placement_correction_router(service: PlacementCorrectionService) -> A
     async def placement_status():
         return await asyncio.to_thread(service.status_view)
 
+    @router.get("/session")
+    async def placement_session_view():
+        """会话全量状态 + 序列聚合（``{sequence: [{id, label, state}], current, view}``，#672 期 3）。"""
+        return await asyncio.to_thread(service.session_view)
+
     @router.put("/settings")
     async def placement_settings(req: PlacementSettingsRequest):
         try:
@@ -80,10 +91,29 @@ def create_placement_correction_router(service: PlacementCorrectionService) -> A
         except PlacementCorrectionError as exc:
             _raise(exc)
 
-    @router.post("/session/confirm")
-    async def placement_confirm():
+    @router.post("/session/step/{step_id}/prepare")
+    async def placement_step_prepare(step_id: str, payload: dict | None = None):
+        """当前步骤就位（通用序列端点，issue #672 期 3）；automatic 步由 start 驱动、
+        manual 步 jog 旁路就位，两步均为基类缺省无操作。"""
         try:
-            return await service.confirm()
+            return await service.prepare_step(step_id, payload)
+        except PlacementCorrectionError as exc:
+            _raise(exc)
+
+    @router.post("/session/step/{step_id}/confirm")
+    async def placement_step_confirm(step_id: str, payload: dict | None = None):
+        """确认推进（通用序列端点，issue #672 期 3）；manual 步无载荷 confirm 即
+        指纹防护 + 样本落盘 + 释放 + 完成（序列完成清 marker 释放 gate）。"""
+        try:
+            return await service.confirm_step(step_id, payload)
+        except PlacementCorrectionError as exc:
+            _raise(exc)
+
+    @router.post("/session/step/{step_id}/skip")
+    async def placement_step_skip(step_id: str):
+        """跳过当前可选步骤（placement 两步均为必需，400 拒绝）。"""
+        try:
+            return await service.skip_step(step_id)
         except PlacementCorrectionError as exc:
             _raise(exc)
 

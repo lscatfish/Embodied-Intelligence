@@ -35,9 +35,9 @@ from embodied_agent.calibration.verticality import (  # noqa: E402
     measure_tilt_correction,
 )
 from embodied_agent.calibration.verticality_session import (  # noqa: E402
+    VERTICALITY_SEQUENCE,
     VerticalityCalibrationError,
     VerticalityCalibrationService,
-    VerticalityStage,
 )
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, rotate_vector, rpy_to_quaternion  # noqa: E402
 
@@ -208,12 +208,12 @@ class TestVerticalitySession:
     @pytest.mark.asyncio
     async def test_jog_confirm_saves_correction_and_fires_invalidation(self, harness):
         await harness.service.start(scene_confirmed=True)
-        assert harness.service.status_view()["stage"] == VerticalityStage.JOGGING.value
+        assert harness.service.status_view()["stage"] == "jogging"
         # 操作工点动 roll +2° ×4（fake 机械臂按真机口径回报新位姿）
         for _ in range(4):
             await harness.service.jog(axis="roll", direction=1, rotation_step_deg=2.0)
-        view = await harness.service.confirm()
-        assert view["stage"] == VerticalityStage.COMPLETE.value
+        view = await harness.service.confirm_step("jogging")
+        assert view["stage"] == "complete"
         correction = harness.store.load()
         assert correction is not None
         # ΔR 应把名义姿态的杯轴修正到点动姿态的杯轴
@@ -234,7 +234,7 @@ class TestVerticalitySession:
     async def test_cancel_leaves_store_untouched(self, harness):
         await harness.service.start(scene_confirmed=True)
         await harness.service.cancel()
-        assert harness.service.status_view()["stage"] == VerticalityStage.IDLE.value
+        assert harness.service.status_view()["stage"] == "idle"
         assert harness.store.load() is None
 
     @pytest.mark.asyncio
@@ -248,9 +248,9 @@ class TestVerticalitySession:
             motion=FakeMotionManager(FakeMotion(FakeRobot(nominal_pose()))),
             is_task_busy=lambda: False,
         )
-        assert restarted.status_view()["stage"] == VerticalityStage.RECOVERY_REQUIRED.value
+        assert restarted.status_view()["stage"] == "recovery_required"
         await restarted.resolve_recovery()
-        assert restarted.status_view()["stage"] == VerticalityStage.IDLE.value
+        assert restarted.status_view()["stage"] == "idle"
 
 
 class TestDeleteStoredData:
@@ -260,7 +260,7 @@ class TestDeleteStoredData:
     async def test_delete_stored_correction(self, harness):
         """ΔR 落盘后删除：store/缓存清空、status_view 自动反映未标定、触发失效链。"""
         await harness.service.start(scene_confirmed=True)
-        await harness.service.confirm()
+        await harness.service.confirm_step("jogging")
         assert harness.store.load() is not None
         view = await harness.service.delete_stored_correction(confirmed=True)
         assert harness.store.load() is None
@@ -273,7 +273,7 @@ class TestDeleteStoredData:
     async def test_delete_stored_correction_requires_confirmation(self, harness):
         """不带 confirmed 时拒绝删除（409 confirmation_required），落盘不受影响。"""
         await harness.service.start(scene_confirmed=True)
-        await harness.service.confirm()
+        await harness.service.confirm_step("jogging")
         with pytest.raises(VerticalityCalibrationError) as excinfo:
             await harness.service.delete_stored_correction(confirmed=False)
         assert excinfo.value.status_code == 409
@@ -296,3 +296,64 @@ class TestDeleteStoredData:
         assert view["calibrated"] is False
         await harness.service.delete_stored_correction(confirmed=True)
         assert harness.store.load() is None
+
+
+class TestVerticalitySequence:
+    """序列引擎形态（issue #672 期 3 PR-C）：单步序列聚合、stage 游标派生、恢复态无序列。"""
+
+    @pytest.mark.asyncio
+    async def test_start_builds_sequence_with_legacy_stage_value(self, harness):
+        """start 建序列（VERTICALITY_SEQUENCE 实例化）：stage 由游标派生 = jogging
+        （与旧 stage 词表一致），sequence 聚合含步骤中文显示名（前端步骤条数据源）。"""
+        await harness.service.start(scene_confirmed=True)
+        view = harness.service.status_view()
+        assert view["stage"] == "jogging"
+        assert view["current"] == "jogging"
+        assert [(s["id"], s["label"]) for s in view["sequence"]] == [("jogging", "点动校准")]
+        assert view["sequence"][0]["state"] == "active"
+
+    @pytest.mark.asyncio
+    async def test_confirm_completes_sequence_and_marker_cleared(self, harness):
+        """confirm 后序列全 done、stage=complete（终态保留会话与 runner 供结果展示）；marker 已清。"""
+        await harness.service.start(scene_confirmed=True)
+        view = await harness.service.confirm_step("jogging")
+        assert view["stage"] == "complete"
+        assert view["current"] is None
+        assert [s["state"] for s in view["sequence"]] == ["done"]
+        assert harness.store.load_session_marker() is None
+        # end 收口回 idle（序列与会话一并清）
+        end_view = await harness.service.end()
+        assert end_view["stage"] == "idle"
+        assert end_view["sequence"] == []
+
+    @pytest.mark.asyncio
+    async def test_recovery_stage_has_no_sequence(self, harness, config):
+        """恢复态是服务级阶段、包裹在序列之外：聚合为空、步骤端点拒绝（不进序列）。"""
+        await harness.service.start(scene_confirmed=True)
+        restarted = VerticalityCalibrationService(
+            robot=FakeRobot(nominal_pose()),
+            waypoints=FakeWaypoints(),
+            store=harness.store,
+            config=config,
+            motion=FakeMotionManager(FakeMotion(FakeRobot(nominal_pose()))),
+            is_task_busy=lambda: False,
+        )
+        view = restarted.status_view()
+        assert view["stage"] == "recovery_required"
+        assert view["sequence"] == [] and view["current"] is None
+        with pytest.raises(VerticalityCalibrationError, match="不在点动阶段"):
+            await restarted.confirm_step("jogging")
+
+    @pytest.mark.asyncio
+    async def test_required_step_skip_rejected(self, harness):
+        """单步为必需步（无缺省回退路径）：skip 400 拒绝且序列不动（无可选步，
+        按 plane 口径豁免「删除步骤零改动」抽检——删唯一必需步流程不成立）。"""
+        from embodied_agent.calibration.sequence import CalibrationStep
+
+        await harness.service.start(scene_confirmed=True)
+        assert [step.skippable for step in VERTICALITY_SEQUENCE] == [False]
+        assert issubclass(VERTICALITY_SEQUENCE[0], CalibrationStep)
+        with pytest.raises(VerticalityCalibrationError, match="不可跳过") as excinfo:
+            await harness.service.skip_step("jogging")
+        assert excinfo.value.status_code == 400
+        assert harness.service.status_view()["current"] == "jogging"  # 游标不动

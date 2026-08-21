@@ -79,9 +79,10 @@ Agent = **调度核心（宿主）** + **能力插件**。类比 VSCode：编辑
 
 落地形态：homography 会话已迁序列引擎（`calibration/sequence.py` +
 `HOMOGRAPHY_SEQUENCE`，#672 期 3 PR-A；「删除 CupTipDualTouchStep 其余步骤零
-改动」有测试锁定）；plane 会话同款迁移完成（`PLANE_SEQUENCE`，#672 期 3 PR-B）。
-反例（现状债务，随期 3 后续 PR 消除）：verticality / placement 会话步骤仍写死在
-会话类里，删一步要改类。
+改动」有测试锁定）；plane 会话同款迁移完成（`PLANE_SEQUENCE`，#672 期 3 PR-B）；
+verticality / placement 亦同款完成（`VERTICALITY_SEQUENCE` 单步 jogging、
+`PLACEMENT_SEQUENCE` automatic → manual 两步，#672 期 3 PR-C——两既有 marker 断线
+恢复机制语义逐位保持，恢复态作为服务级阶段包裹在序列之外）。
 
 ### 2.3 数据存档兼容（存储兼容）
 

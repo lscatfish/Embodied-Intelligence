@@ -1,4 +1,20 @@
-"""放置校正会话服务：自动抓放、人工六自由度点动、安全确认与样本管理。"""
+"""放置校正会话服务：自动抓放、人工六自由度点动、安全确认与样本管理。
+
+序列引擎形态（issue #672 期 3 PR-C）：流程 = 显式动作序列 ``PLACEMENT_SEQUENCE``
+（``automatic`` 自动抓放步 → ``manual`` 人工微调确认步，步骤 id 与旧 stage 值一致，
+对外 ``stage`` 字段由游标派生保持前端语义连续）。automatic 步承载原
+``_run_automatic`` 自动抓放编排：由 ``start()`` 锁外驱动 confirm（非用户逐次点击），
+编排内部检查点 marker（stage=automatic）经依赖束回调写入、逐位同位；编排完成
+（贴近托盘待人工微调）即 done=True 推进游标，进入 manual 步的 marker 由服务在
+游标推进后写入（marker 的 stage 语义 = 游标派生值）。manual 步 confirm 载荷指纹
+漂移防护与样本落盘（原 ``confirm`` 语义）。
+
+会话状态与序列游标由 ``PlacementCorrectionService`` 持有（引擎不持久化，#672 裁决
+4）；断线恢复走既有 marker 机制、语义逐位保持：自动编排/持物中取消进
+RECOVERY_REQUIRED 保留 marker 与 gate → ``end_session(recovery_confirmed=True)``
+人工确认恢复（无独立 resolve 端点）；客户端断线 15s 宽限自动取消。恢复态是服务级
+阶段、包裹在序列之外（不进序列，恢复后新会话从序列头开始）。
+"""
 
 from __future__ import annotations
 
@@ -9,7 +25,7 @@ import shutil
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.calibration.placement import (
@@ -21,6 +37,7 @@ from embodied_agent.calibration.placement import (
     relative_correction,
     resolve_calibration_fingerprints,
 )
+from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, SequenceRunner
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
@@ -38,9 +55,14 @@ ABNORMAL_ROTATION_DEG = 5.0
 
 
 class PlacementStage(Enum):
+    """服务级生命周期（序列外状态 + 序列活跃内部态）。
+
+    对外 ``stage`` 字段 = RUNNING 时由游标派生（当前步骤 id，即 automatic/manual），
+    否则取本枚举值——值域与旧 stage 词表逐位一致（前端语义连续）。
+    """
+
     IDLE = "idle"
-    AUTOMATIC = "automatic"
-    MANUAL = "manual"
+    RUNNING = "running"  # 内部态：序列进行中（对外不露出，派生为步骤 id）
     COMPLETE = "complete"
     RECOVERY_REQUIRED = "recovery_required"
 
@@ -57,7 +79,14 @@ class PlacementCorrectionError(RuntimeError):
 
 @dataclass
 class PlacementSession:
-    stage: PlacementStage = PlacementStage.IDLE
+    """一次放置校正会话的全量状态（序列步骤间的唯一传递通道，规范 §2.2 硬条款 1）。
+
+    序列相位（automatic/manual）不落字段：由服务持有的 SequenceRunner 游标派生；
+    ``step`` 是自动编排的细粒度进度（prechecking/locating_block/picking/…），由
+    编排路径显式更新，前端「当前步骤」文本语义连续。
+    """
+
+    lifecycle: PlacementStage = PlacementStage.IDLE
     block_color: str | None = None
     tray_color: str | None = None
     step: str | None = None
@@ -92,8 +121,277 @@ def _correction_dict(correction: RigidCorrection) -> dict[str, Any]:
     }
 
 
+def check_motion_boundary(candidate: RobotPose, approach: RobotPose | None) -> None:
+    """30mm/15° 会话硬边界（原服务静态守卫）：jog 旁路与 manual 步确认共用单点实现。"""
+    if approach is None:
+        raise PlacementCorrectionError("微调起始位缺失", status_code=409)
+    distance = math.dist((candidate.x, candidate.y, candidate.z), (approach.x, approach.y, approach.z))
+    angle = quaternion_angle_deg(candidate.quaternion, approach.quaternion)
+    if distance > MOTION_TRANSLATION_LIMIT_M + 1e-12 or angle > MOTION_ROTATION_LIMIT_DEG + 1e-9:
+        raise PlacementCorrectionError("拟执行点动超过 30mm/15° 会话硬边界", status_code=409, reason="motion_limit")
+
+
+async def save_evidence(
+    store: PlacementCorrectionStore, sample_id: str, block_image_path: str | None, tray_image_path: str | None
+) -> dict[str, dict[str, str]]:
+    """样本证据图落盘（原服务私有实现）：源区物块与目标区托盘识别证据必须齐全。"""
+
+    def _copy(kind: str, source_text: str) -> tuple[str, dict[str, str]]:
+        source = Path(source_text)
+        if not source.is_file():
+            raise FileNotFoundError(f"校正证据图不存在: {source}")
+        destination = store.evidence_dir / f"{sample_id}_{kind}{source.suffix.lower()}"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
+        digest = hashlib.sha256(destination.read_bytes()).hexdigest()
+        return kind, {"path": destination.relative_to(store.root).as_posix(), "sha256": digest}
+
+    if not block_image_path or not tray_image_path:
+        raise ValueError("源区物块与目标区托盘识别证据必须齐全")
+    entries = await asyncio.gather(
+        asyncio.to_thread(_copy, "block", block_image_path),
+        asyncio.to_thread(_copy, "tray", tray_image_path),
+    )
+    return dict(entries)
+
+
+def observation_evidence(result) -> dict[str, Any]:
+    """视觉识别证据纯投影（原服务静态实现）：检测明细随样本落盘。"""
+    selected = result.selected
+    selected_candidate = next((candidate for candidate in result.candidates if candidate.selected), None)
+    return {
+        "plane": result.plane,
+        "color_profile": result.color_profile,
+        "selection_reason": result.selection_reason,
+        "selected_object": (
+            {
+                "kind": type(selected).__name__,
+                "color": selected.color,
+                "x_m": selected.x,
+                "y_m": selected.y,
+                "z_m": selected.z,
+                "angle_deg": selected.angle,
+            }
+            if selected is not None
+            else None
+        ),
+        "selected_pixel": selected_candidate.pixel if selected_candidate is not None else None,
+        "calibration_pose": _pose_dict(result.calibration_pose),
+        "capture_pose": _pose_dict(result.capture_pose),
+        "displacement_xy_m": list(result.displacement_xy_m),
+    }
+
+
+@dataclass(frozen=True)
+class PlacementStepDeps:
+    """placement 序列步骤依赖束（会话级：编排/确认经服务回调复用会话状态与缓存）。
+
+    统一构造签名使 ``PLACEMENT_SEQUENCE`` 可逐类实例化（序列即数据）；步骤零会话
+    状态——全部会话状态在 ``PlacementSession``（ctx）上，服务私有（取消协作标志、
+    marker 持久化、校正缓存）经回调注入。
+    """
+
+    robot: Any  # RobotService（位姿/吸盘 I/O）
+    vision: Any  # VisionService（物块/托盘识别）
+    store: PlacementCorrectionStore  # 样本与设置持久化
+    config: AppConfig  # hover_clearance / z_lower / release_settle
+    get_motion: Callable[[], Any]  # 运动快照守卫（缺快照 409）
+    layer_fingerprints: Callable[[], dict[str, str]]  # 标定依赖指纹（漂移防护）
+    current_correction: Callable[[], RigidCorrection]  # 生效校正内存快照
+    refresh_correction: Callable[[], RigidCorrection]  # 样本变化后重建快照
+    persist_marker: Callable[[], Awaitable[None]]  # 会话恢复标记写盘（服务闭包）
+    raise_if_cancelled: Callable[[], None]  # 自动编排取消协作检查点
+
+
+async def run_automatic_flow(session: PlacementSession, deps: PlacementStepDeps) -> None:
+    """自动抓放编排（原服务 ``_run_automatic`` 主体，issue #672 期 3 迁入步骤）。
+
+    源区观察 → 识别物块 → 抓取 → 目标区观察 → 识别托盘 → 计算贴近位 → 悬停贴近；
+    持物检查点 marker（stage=automatic）在吸块前（hold_uncertain）与吸块后（held）
+    各写一次，与原实现逐位同位。编排完成 = 贴近托盘待人工微调；进入 manual 的
+    marker 由服务在游标推进后写入（marker 的 stage = 游标派生值）。
+    """
+    deps.raise_if_cancelled()
+    motion = deps.get_motion()
+    await motion.move_to_source_observation()
+    deps.raise_if_cancelled()
+    source_pose = await deps.robot.get_pose()
+    block_result = await deps.vision.find_block_detailed(
+        session.block_color,
+        source_pose,
+        waypoint=SOURCE_WAYPOINT,
+    )
+    if block_result.selected is None:
+        raise PlacementCorrectionError("源区未识别到指定颜色物块", status_code=404, reason="block_not_found")
+    deps.raise_if_cancelled()
+    session.block_image_path = block_result.image_path
+    session.block_observation = observation_evidence(block_result)
+    session.step = "picking"
+    pick_target = block_result.selected.to_pick_target()
+    # pick_at 内部包含下降、吸取、抬升；在调用前记录源区安全高度，确保任一子步骤异常时仍可先垂直抬升。
+    session.hover_z = pick_target.z + deps.config.hover_clearance
+    session.current_pose = source_pose
+    session.hold_uncertain = True
+    await deps.persist_marker()
+    await motion.pick_block(pick_target)
+    session.held = True
+    session.hold_uncertain = False
+    await deps.persist_marker()
+    deps.raise_if_cancelled()
+
+    session.step = "locating_tray"
+    await motion.move_to_target_observation()
+    deps.raise_if_cancelled()
+    target_pose = await deps.robot.get_pose()
+    tray_result = await deps.vision.find_tray_detailed(
+        session.tray_color,
+        target_pose,
+        waypoint=TARGET_WAYPOINT,
+    )
+    if tray_result.selected is None:
+        raise PlacementCorrectionError("目标区未识别到指定颜色托盘", status_code=404, reason="tray_not_found")
+    deps.raise_if_cancelled()
+    session.tray_image_path = tray_result.image_path
+    session.tray_observation = observation_evidence(tray_result)
+    raw_pose = deps.robot.compute_raw_place_target(tray_result.selected.to_place_target())
+    corrected = apply_correction(raw_pose, deps.current_correction())
+    margin_m = (await asyncio.to_thread(deps.store.load_settings))["approach_margin_mm"] / 1000.0
+    hover = replace(corrected, z=corrected.z + deps.config.hover_clearance)
+    approach = replace(corrected, z=corrected.z + margin_m)
+    session.raw_pose = raw_pose
+    session.approach_pose = approach
+    session.current_pose = hover
+    session.hover_z = hover.z
+    session.step = "approaching"
+    await motion.move_to_place_hover(hover)
+    deps.raise_if_cancelled()
+    await motion.move_near_tray(approach)
+    deps.raise_if_cancelled()
+    session.current_pose = approach
+
+
+class AutomaticStep(CalibrationStep):
+    """自动抓放步（必需）：承载自动编排的推进语义，由服务 ``start()`` 锁外驱动。
+
+    本步确认不来自用户逐次点击：start 建会话后即在锁外 confirm 本步跑完整个
+    编排（取消经服务取消协作标志在原子检查点退出）。编排完成（贴近托盘待人工
+    微调）即 done=True，游标推进入 manual 步。
+    """
+
+    id = "automatic"  # 与旧 stage 值一致（游标派生 stage 保持前端语义连续）
+    label = "自动抓放"
+    skippable = False
+
+    def __init__(self, deps: PlacementStepDeps):
+        self._deps = deps
+
+    async def confirm(self, session: PlacementSession, payload: dict | None = None) -> dict:
+        await run_automatic_flow(session, self._deps)
+        return {"ok": True, "done": True, "step": self.id}
+
+    def view(self, session: PlacementSession) -> dict:
+        return {"jog_allowed": False, "skippable": self.skippable, "progress_step": session.step}
+
+
+class ManualConfirmStep(CalibrationStep):
+    """人工微调确认步（必需）：jog 旁路点动（服务侧 30mm/15° 硬边界）+ confirm 落样本。
+
+    确认语义（原服务 ``confirm``）：软限位/硬边界校验 → 指纹漂移防护（会话期间
+    Homography 层变化即拒绝、样本不落盘）→ relative_correction → 异常判定 →
+    样本落盘（证据齐备，失败回滚）→ 释放吸盘 → 上升安全高度 → done=True。
+    marker 清除、gate 释放与 COMPLETE 收尾由服务在游标推进后完成（顺序逐位一致）。
+    """
+
+    id = "manual"  # 与旧 stage 值一致（游标派生 stage 保持前端语义连续）
+    label = "人工微调"
+    skippable = False
+
+    def __init__(self, deps: PlacementStepDeps):
+        self._deps = deps
+
+    async def confirm(self, session: PlacementSession, payload: dict | None = None) -> dict:
+        deps = self._deps
+        actual = await deps.robot.get_pose()
+        session.current_pose = actual
+        if session.raw_pose is None or session.layer_fingerprints is None:
+            raise PlacementCorrectionError("理论位姿或标定依赖缺失", status_code=409)
+        if actual.z < deps.config.z_lower_m:
+            raise PlacementCorrectionError(
+                f"当前 Z={actual.z:.4f}m 低于软限位 {deps.config.z_lower_m:.4f}m",
+                status_code=409,
+                reason="soft_limit",
+            )
+        check_motion_boundary(actual, session.approach_pose)
+        current_fingerprints = await asyncio.to_thread(deps.layer_fingerprints)
+        if current_fingerprints != session.layer_fingerprints:
+            raise PlacementCorrectionError(
+                "会话期间 Homography 默认层已变化，请安全取消后重新采样",
+                status_code=409,
+                reason="homography_changed",
+            )
+        correction = relative_correction(session.raw_pose, actual)
+        current = deps.current_correction()
+        translation_difference = math.dist(correction.translation, current.translation)
+        rotation_difference = quaternion_angle_deg(correction.quaternion, current.quaternion)
+        abnormal = translation_difference > ABNORMAL_TRANSLATION_M or rotation_difference > ABNORMAL_ROTATION_DEG
+        sample = PlacementSample.create(
+            block_color=session.block_color or "",
+            tray_color=session.tray_color or "",
+            layer_fingerprints=session.layer_fingerprints,
+            raw_pose=session.raw_pose,
+            approach_pose=session.approach_pose or actual,
+            actual_pose=actual,
+            correction=correction,
+            abnormal=abnormal,
+            active=True,
+            evidence={},
+        )
+        try:
+            evidence = await save_evidence(deps.store, sample.id, session.block_image_path, session.tray_image_path)
+            evidence["observation"] = {
+                "block": session.block_observation,
+                "tray": session.tray_observation,
+            }
+            sample = replace(sample, evidence=evidence)
+            await asyncio.to_thread(deps.store.save_sample, sample)
+            await asyncio.to_thread(deps.refresh_correction)
+        except Exception:
+            await asyncio.to_thread(deps.store.delete_sample, sample.id)
+            await asyncio.to_thread(deps.refresh_correction)
+            raise
+
+        await deps.robot.release()
+        if deps.config.release_settle_s > 0:
+            await asyncio.sleep(deps.config.release_settle_s)
+        if session.hover_z is not None:
+            await deps.get_motion().ascend_after_release(replace(actual, z=session.hover_z))
+        session.held = False
+        session.sample = sample
+        return {"ok": True, "done": True, "step": self.id, "sample": sample.to_dict()}
+
+    def view(self, session: PlacementSession) -> dict:
+        return {"jog_allowed": True, "skippable": self.skippable}
+
+
+# 序列即数据（issue #672 期 3 PR-C）：placement 流程的唯一声明——自动抓放 → 人工
+# 微调确认，两步均必需（无产物缺省回退路径，不可跳过）。
+PLACEMENT_SEQUENCE: tuple[type[CalibrationStep], ...] = (
+    AutomaticStep,
+    ManualConfirmStep,
+)
+
+
 class PlacementCorrectionService:
-    """放置校正深模块；REST adapter 只做请求校验和错误转换。"""
+    """放置校正深模块（序列引擎形态，issue #672 期 3 PR-C）；REST adapter 只做请求校验和错误转换。
+
+    会话状态（含 ``SequenceRunner`` 游标）由本服务对象持有：start 建会话并按
+    ``PLACEMENT_SEQUENCE`` 实例化步骤、锁外驱动 automatic 步；序列推进经
+    ``prepare_step`` / ``confirm_step`` / ``skip_step``（旧 confirm 端点已删，
+    #672 裁决 2 无兼容期）。旁路操作 start / jog / cancel / continue / end /
+    samples 系列不进序列，留在本服务（裁决 3/4）。对外 ``stage`` 字段 = RUNNING
+    时游标派生（= 当前步骤 id automatic/manual），否则生命周期值——词表与旧实现
+    逐位一致。
+    """
 
     def __init__(
         self,
@@ -127,11 +425,12 @@ class PlacementCorrectionService:
         self._zero_sample_warned = False
         marker = self._store.load_session_marker()
         self._session = PlacementSession(
-            stage=PlacementStage.RECOVERY_REQUIRED if marker else PlacementStage.IDLE,
+            lifecycle=PlacementStage.RECOVERY_REQUIRED if marker else PlacementStage.IDLE,
             held=bool(marker and marker.get("held")),
             hold_uncertain=bool(marker),
             step="backend_restarted" if marker else None,
         )
+        self._runner: SequenceRunner | None = None
         self._lock = asyncio.Lock()
         self._connected_clients: set[str] = set()
         self._disconnect_task: asyncio.Task | None = None
@@ -203,9 +502,8 @@ class PlacementCorrectionService:
 
     def is_active(self) -> bool:
         """是否占用共享机械臂；恢复态也保持占用，直至人工确认现场已恢复。"""
-        return self._session.stage in (
-            PlacementStage.AUTOMATIC,
-            PlacementStage.MANUAL,
+        return self._session.lifecycle in (
+            PlacementStage.RUNNING,
             PlacementStage.RECOVERY_REQUIRED,
         )
 
@@ -245,7 +543,7 @@ class PlacementCorrectionService:
     @logged("placement_correction")
     async def start(self, *, block_color: str, tray_color: str, scene_confirmed: bool) -> dict[str, Any]:
         async with self._lock:
-            if self._session.stage is not PlacementStage.IDLE:
+            if self._session.lifecycle is not PlacementStage.IDLE:
                 raise PlacementCorrectionError(
                     "请先继续或结束当前放置校正会话", status_code=409, reason="session_not_idle"
                 )
@@ -256,7 +554,7 @@ class PlacementCorrectionService:
                 raise PlacementCorrectionError(str(exc), status_code=409, reason="task_busy") from exc
             # 先占用会话状态再执行含 await 的预检，关闭与任务/标定同时起步的竞态窗口。
             self._session = PlacementSession(
-                stage=PlacementStage.AUTOMATIC,
+                lifecycle=PlacementStage.RUNNING,
                 block_color=block_color,
                 tray_color=tray_color,
                 step="prechecking",
@@ -264,6 +562,7 @@ class PlacementCorrectionService:
             self._motion = await self._motion_manager.start_placement()
             self._cancel_requested.clear()
             self._automatic_finished.clear()
+            self._runner = SequenceRunner(self._build_sequence())
             try:
                 precheck = await self.precheck(scene_confirmed=scene_confirmed)
                 failed = [item for item in precheck if not item.get("ok")]
@@ -274,23 +573,27 @@ class PlacementCorrectionService:
                         reason=str(failed[0].get("reason") or "precheck_failed"),
                     )
                 fingerprints = await asyncio.to_thread(self.layer_fingerprints)
+                self._session = PlacementSession(
+                    lifecycle=PlacementStage.RUNNING,
+                    block_color=block_color,
+                    tray_color=tray_color,
+                    step="locating_block",
+                    layer_fingerprints=fingerprints,
+                )
+                await self._persist_session_marker()  # marker stage = automatic（游标在 automatic 步）
             except BaseException:
                 self._session = PlacementSession()
+                self._runner = None
                 self._motion = None
                 if self._operation_gate is not None:
                     self._operation_gate.release("placement")
                 self._automatic_finished.set()
                 raise
-            self._session = PlacementSession(
-                stage=PlacementStage.AUTOMATIC,
-                block_color=block_color,
-                tray_color=tray_color,
-                step="locating_block",
-                layer_fingerprints=fingerprints,
-            )
-            await self._persist_session_marker()
+        # 锁外驱动 automatic 步（原 _run_automatic 调用点；取消经 _cancel_requested 协作退出）
         try:
-            await self._run_automatic()
+            await self._runner.confirm_step(self._session, "automatic")
+            self._session.step = "manual"
+            await self._persist_session_marker()  # marker stage = manual（游标已推进），原编排末尾同位
         except Exception as exc:
             self._session.error = str(exc)
             await self._safe_cancel()
@@ -301,68 +604,67 @@ class PlacementCorrectionService:
             self._automatic_finished.set()
         return self.session_view()
 
-    async def _run_automatic(self) -> None:
-        session = self._session
-        self._raise_if_cancelled()
-        motion = self._require_motion()
-        await motion.move_to_source_observation()
-        self._raise_if_cancelled()
-        source_pose = await self._robot.get_pose()
-        block_result = await self._vision.find_block_detailed(
-            session.block_color,
-            source_pose,
-            waypoint=SOURCE_WAYPOINT,
+    def _build_sequence(self) -> tuple[CalibrationStep, ...]:
+        """按 PLACEMENT_SEQUENCE 实例化本会话步骤（服务私有经回调注入步骤）。"""
+        deps = PlacementStepDeps(
+            robot=self._robot,
+            vision=self._vision,
+            store=self._store,
+            config=self._config,
+            get_motion=self._require_motion,
+            layer_fingerprints=self.layer_fingerprints,
+            current_correction=self.current_correction,
+            refresh_correction=self.refresh_current_correction,
+            persist_marker=self._persist_session_marker,
+            raise_if_cancelled=self._raise_if_cancelled,
         )
-        if block_result.selected is None:
-            raise PlacementCorrectionError("源区未识别到指定颜色物块", status_code=404, reason="block_not_found")
-        self._raise_if_cancelled()
-        session.block_image_path = block_result.image_path
-        session.block_observation = self._observation_evidence(block_result)
-        session.step = "picking"
-        pick_target = block_result.selected.to_pick_target()
-        # pick_at 内部包含下降、吸取、抬升；在调用前记录源区安全高度，确保任一子步骤异常时仍可先垂直抬升。
-        session.hover_z = pick_target.z + self._config.hover_clearance
-        session.current_pose = source_pose
-        session.hold_uncertain = True
-        await self._persist_session_marker()
-        await motion.pick_block(pick_target)
-        session.held = True
-        session.hold_uncertain = False
-        await self._persist_session_marker()
-        self._raise_if_cancelled()
+        return tuple(step_cls(deps) for step_cls in PLACEMENT_SEQUENCE)
 
-        session.step = "locating_tray"
-        await motion.move_to_target_observation()
-        self._raise_if_cancelled()
-        target_pose = await self._robot.get_pose()
-        tray_result = await self._vision.find_tray_detailed(
-            session.tray_color,
-            target_pose,
-            waypoint=TARGET_WAYPOINT,
-        )
-        if tray_result.selected is None:
-            raise PlacementCorrectionError("目标区未识别到指定颜色托盘", status_code=404, reason="tray_not_found")
-        self._raise_if_cancelled()
-        session.tray_image_path = tray_result.image_path
-        session.tray_observation = self._observation_evidence(tray_result)
-        raw_pose = self._robot.compute_raw_place_target(tray_result.selected.to_place_target())
-        corrected = apply_correction(raw_pose, self.current_correction())
-        margin_m = (await asyncio.to_thread(self._store.load_settings))["approach_margin_mm"] / 1000.0
-        hover = replace(corrected, z=corrected.z + self._config.hover_clearance)
-        approach = replace(corrected, z=corrected.z + margin_m)
-        session.raw_pose = raw_pose
-        session.approach_pose = approach
-        session.current_pose = hover
-        session.hover_z = hover.z
-        session.step = "approaching"
-        await motion.move_to_place_hover(hover)
-        self._raise_if_cancelled()
-        await motion.move_near_tray(approach)
-        self._raise_if_cancelled()
-        session.current_pose = approach
-        session.stage = PlacementStage.MANUAL
-        session.step = "manual"
-        await self._persist_session_marker()
+    # ─── 序列驱动（issue #672 期 3：通用步骤端点的服务面）───
+
+    async def prepare_step(self, step_id: str, payload: dict | None = None) -> dict[str, Any]:
+        """当前步骤就位（automatic 步由 start 驱动、manual 步 jog 旁路就位，基类缺省无操作）。"""
+        async with self._lock:
+            self._require_manual()
+            try:
+                await self._runner.prepare_step(self._session, step_id, payload)
+            except SequenceError as exc:
+                raise PlacementCorrectionError(str(exc), status_code=409, reason="wrong_stage") from exc
+            return self.session_view()
+
+    @logged("placement_correction")
+    async def confirm_step(self, step_id: str, payload: dict | None = None) -> dict[str, Any]:
+        """确认推进（manual 步 confirm 落样本）；序列完成时收尾 COMPLETE 并释放占用。
+
+        收尾顺序与原 confirm 逐位一致：样本落盘（步骤内）→ step/lifecycle 置完成 →
+        清 marker → 释放 gate → 释放运动快照。
+        """
+        async with self._lock:
+            self._require_manual()
+            try:
+                result = await self._runner.confirm_step(self._session, step_id, payload)
+            except SequenceError as exc:
+                raise PlacementCorrectionError(str(exc), status_code=409, reason="wrong_stage") from exc
+            if result.get("done") and self._runner.completed:
+                self._session.step = "complete"
+                self._session.lifecycle = PlacementStage.COMPLETE
+                await asyncio.to_thread(self._store.clear_session_marker)
+                if self._operation_gate is not None:
+                    self._operation_gate.release("placement")
+                self._motion = None
+            return self.session_view()
+
+    async def skip_step(self, step_id: str) -> dict[str, Any]:
+        """跳过当前可选步骤（placement 两步均必需，基类 400 拒绝）。"""
+        async with self._lock:
+            self._require_manual()
+            try:
+                await self._runner.skip_step(self._session, step_id)
+            except SequenceError as exc:
+                raise PlacementCorrectionError(str(exc)) from exc
+            return self.session_view()
+
+    # ─── 旁路操作（#672 裁决 3/4：不进序列）───
 
     @logged("placement_correction")
     async def jog(
@@ -390,7 +692,7 @@ class PlacementCorrectionService:
                     y=current.y + offsets["y"],
                     z=current.z + offsets["z"],
                 )
-                self._check_motion_boundary(candidate, session.approach_pose)
+                check_motion_boundary(candidate, session.approach_pose)
                 await self._require_motion().jog_translation(offsets["x"], offsets["y"], offsets["z"])
             elif axis in ("roll", "pitch", "yaw"):
                 if rotation_step_deg not in ROTATION_STEPS_DEG:
@@ -404,7 +706,7 @@ class PlacementCorrectionService:
                     current.rz + deltas["yaw"],
                 )
                 candidate = replace(current, qw=candidate_q[0], qx=candidate_q[1], qy=candidate_q[2], qz=candidate_q[3])
-                self._check_motion_boundary(candidate, session.approach_pose)
+                check_motion_boundary(candidate, session.approach_pose)
                 await self._require_motion().jog_rotation(
                     deltas["roll"],
                     deltas["pitch"],
@@ -415,139 +717,23 @@ class PlacementCorrectionService:
             session.current_pose = await self._robot.get_pose()  # 每步均以机器人四元数真值刷新，不在前端累计 RPY
             return self.session_view(session.current_pose)
 
-    @staticmethod
-    def _check_motion_boundary(candidate: RobotPose, approach: RobotPose | None) -> None:
-        if approach is None:
-            raise PlacementCorrectionError("微调起始位缺失", status_code=409)
-        distance = math.dist((candidate.x, candidate.y, candidate.z), (approach.x, approach.y, approach.z))
-        angle = quaternion_angle_deg(candidate.quaternion, approach.quaternion)
-        if distance > MOTION_TRANSLATION_LIMIT_M + 1e-12 or angle > MOTION_ROTATION_LIMIT_DEG + 1e-9:
-            raise PlacementCorrectionError("拟执行点动超过 30mm/15° 会话硬边界", status_code=409, reason="motion_limit")
-
-    @logged("placement_correction")
-    async def confirm(self) -> dict[str, Any]:
-        async with self._lock:
-            session = self._require_manual()
-            actual = await self._robot.get_pose()
-            session.current_pose = actual
-            if session.raw_pose is None or session.layer_fingerprints is None:
-                raise PlacementCorrectionError("理论位姿或标定依赖缺失", status_code=409)
-            if actual.z < self._config.z_lower_m:
-                raise PlacementCorrectionError(
-                    f"当前 Z={actual.z:.4f}m 低于软限位 {self._config.z_lower_m:.4f}m",
-                    status_code=409,
-                    reason="soft_limit",
-                )
-            self._check_motion_boundary(actual, session.approach_pose)
-            current_fingerprints = await asyncio.to_thread(self.layer_fingerprints)
-            if current_fingerprints != session.layer_fingerprints:
-                raise PlacementCorrectionError(
-                    "会话期间 Homography 默认层已变化，请安全取消后重新采样",
-                    status_code=409,
-                    reason="homography_changed",
-                )
-            correction = relative_correction(session.raw_pose, actual)
-            current = self.current_correction()
-            translation_difference = math.dist(correction.translation, current.translation)
-            rotation_difference = quaternion_angle_deg(correction.quaternion, current.quaternion)
-            abnormal = translation_difference > ABNORMAL_TRANSLATION_M or rotation_difference > ABNORMAL_ROTATION_DEG
-            sample = PlacementSample.create(
-                block_color=session.block_color or "",
-                tray_color=session.tray_color or "",
-                layer_fingerprints=session.layer_fingerprints,
-                raw_pose=session.raw_pose,
-                approach_pose=session.approach_pose or actual,
-                actual_pose=actual,
-                correction=correction,
-                abnormal=abnormal,
-                active=True,
-                evidence={},
-            )
-            try:
-                evidence = await self._save_evidence(sample.id, session.block_image_path, session.tray_image_path)
-                evidence["observation"] = {
-                    "block": session.block_observation,
-                    "tray": session.tray_observation,
-                }
-                sample = replace(sample, evidence=evidence)
-                await asyncio.to_thread(self._store.save_sample, sample)
-                await asyncio.to_thread(self.refresh_current_correction)
-            except Exception:
-                await asyncio.to_thread(self._store.delete_sample, sample.id)
-                await asyncio.to_thread(self.refresh_current_correction)
-                raise
-
-            await self._robot.release()
-            if self._config.release_settle_s > 0:
-                await asyncio.sleep(self._config.release_settle_s)
-            if session.hover_z is not None:
-                await self._require_motion().ascend_after_release(replace(actual, z=session.hover_z))
-            session.held = False
-            session.sample = sample
-            session.stage = PlacementStage.COMPLETE
-            session.step = "complete"
-            await asyncio.to_thread(self._store.clear_session_marker)
-            if self._operation_gate is not None:
-                self._operation_gate.release("placement")
-            self._motion = None
-            return self.session_view()
-
-    async def _save_evidence(
-        self, sample_id: str, block_image_path: str | None, tray_image_path: str | None
-    ) -> dict[str, dict[str, str]]:
-        def _copy(kind: str, source_text: str) -> tuple[str, dict[str, str]]:
-            source = Path(source_text)
-            if not source.is_file():
-                raise FileNotFoundError(f"校正证据图不存在: {source}")
-            destination = self._store.evidence_dir / f"{sample_id}_{kind}{source.suffix.lower()}"
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, destination)
-            digest = hashlib.sha256(destination.read_bytes()).hexdigest()
-            return kind, {"path": destination.relative_to(self._store.root).as_posix(), "sha256": digest}
-
-        if not block_image_path or not tray_image_path:
-            raise ValueError("源区物块与目标区托盘识别证据必须齐全")
-        entries = await asyncio.gather(
-            asyncio.to_thread(_copy, "block", block_image_path),
-            asyncio.to_thread(_copy, "tray", tray_image_path),
-        )
-        return dict(entries)
-
-    @staticmethod
-    def _observation_evidence(result) -> dict[str, Any]:
-        selected = result.selected
-        selected_candidate = next((candidate for candidate in result.candidates if candidate.selected), None)
-        return {
-            "plane": result.plane,
-            "color_profile": result.color_profile,
-            "selection_reason": result.selection_reason,
-            "selected_object": (
-                {
-                    "kind": type(selected).__name__,
-                    "color": selected.color,
-                    "x_m": selected.x,
-                    "y_m": selected.y,
-                    "z_m": selected.z,
-                    "angle_deg": selected.angle,
-                }
-                if selected is not None
-                else None
-            ),
-            "selected_pixel": selected_candidate.pixel if selected_candidate is not None else None,
-            "calibration_pose": _pose_dict(result.calibration_pose),
-            "capture_pose": _pose_dict(result.capture_pose),
-            "displacement_xy_m": list(result.displacement_xy_m),
-        }
-
     @logged("placement_correction")
     async def cancel(self) -> dict[str, Any]:
-        if self._session.stage is PlacementStage.AUTOMATIC:
+        if self._automatic_running():
             self._cancel_requested.set()
             await self._automatic_finished.wait()
             return self.session_view()
         async with self._lock:
             await self._safe_cancel()
             return self.session_view()
+
+    def _automatic_running(self) -> bool:
+        """自动编排进行中（游标仍在 automatic 步）——安全取消走协作标志等待原子点退出。"""
+        return (
+            self._session.lifecycle is PlacementStage.RUNNING
+            and self._runner is not None
+            and self._runner.current_id == "automatic"
+        )
 
     def _raise_if_cancelled(self) -> None:
         if self._cancel_requested.is_set():
@@ -561,8 +747,9 @@ class PlacementCorrectionService:
             if session.hover_z is not None and pose.z < session.hover_z:
                 await self._require_motion().safe_ascend(replace(pose, z=session.hover_z))
         finally:
-            session.stage = PlacementStage.RECOVERY_REQUIRED if holding else PlacementStage.IDLE
+            session.lifecycle = PlacementStage.RECOVERY_REQUIRED if holding else PlacementStage.IDLE
             session.step = "cancelled_holding" if holding else "cancelled"
+            self._runner = None  # 恢复态不进序列：恢复后新会话从序列头开始（#672 裁决 4）
             if holding:
                 await self._persist_session_marker()
             else:
@@ -573,23 +760,25 @@ class PlacementCorrectionService:
 
     @logged("placement_correction")
     async def continue_session(self) -> dict[str, Any]:
-        if self._session.stage is not PlacementStage.COMPLETE:
+        if self._session.lifecycle is not PlacementStage.COMPLETE:
             raise PlacementCorrectionError("只有已完成样本后才能继续采集", status_code=409, reason="wrong_stage")
         self._session = PlacementSession()
+        self._runner = None
         return await asyncio.to_thread(self.status_view)
 
     @logged("placement_correction")
     async def end_session(self, *, recovery_confirmed: bool) -> dict[str, Any]:
-        if self._session.stage is PlacementStage.RECOVERY_REQUIRED and not recovery_confirmed:
+        if self._session.lifecycle is PlacementStage.RECOVERY_REQUIRED and not recovery_confirmed:
             raise PlacementCorrectionError(
                 "需要先确认已人工恢复现场状态",
                 status_code=409,
                 reason="recovery_confirmation_required",
             )
-        if self._session.stage not in (PlacementStage.IDLE, PlacementStage.COMPLETE, PlacementStage.RECOVERY_REQUIRED):
+        if self._session.lifecycle not in (PlacementStage.IDLE, PlacementStage.COMPLETE, PlacementStage.RECOVERY_REQUIRED):
             raise PlacementCorrectionError("持物运动中请使用安全取消", status_code=409, reason="session_active")
         await asyncio.to_thread(self._store.clear_session_marker)
         self._session = PlacementSession()
+        self._runner = None
         if self._operation_gate is not None:
             self._operation_gate.release("placement")
         return await asyncio.to_thread(self.status_view)
@@ -602,7 +791,7 @@ class PlacementCorrectionService:
 
     def client_disconnected(self, sid: str, *, grace_seconds: float = 15.0) -> None:
         self._connected_clients.discard(sid)
-        if self._connected_clients or self._session.stage not in (PlacementStage.AUTOMATIC, PlacementStage.MANUAL):
+        if self._connected_clients or self._session.lifecycle is not PlacementStage.RUNNING:
             return
         if self._disconnect_task is not None:
             self._disconnect_task.cancel()
@@ -611,7 +800,7 @@ class PlacementCorrectionService:
     async def _cancel_after_disconnect(self, grace_seconds: float) -> None:
         try:
             await asyncio.sleep(grace_seconds)
-            if not self._connected_clients and self._session.stage in (PlacementStage.AUTOMATIC, PlacementStage.MANUAL):
+            if not self._connected_clients and self._session.lifecycle is PlacementStage.RUNNING:
                 await self.cancel()
         except asyncio.CancelledError:
             return
@@ -620,7 +809,7 @@ class PlacementCorrectionService:
 
     async def _persist_session_marker(self) -> None:
         marker = {
-            "stage": self._session.stage.value,
+            "stage": self._stage_value(),
             "held": self._session.held or self._session.hold_uncertain,
             "block_color": self._session.block_color,
             "tray_color": self._session.tray_color,
@@ -667,7 +856,7 @@ class PlacementCorrectionService:
             await asyncio.to_thread(self.refresh_current_correction)
 
     def _reject_active_mutation(self, action: str) -> None:
-        if self._session.stage in (PlacementStage.AUTOMATIC, PlacementStage.MANUAL):
+        if self._session.lifecycle is PlacementStage.RUNNING:
             raise PlacementCorrectionError(
                 f"持物会话中不能{action}",
                 status_code=409,
@@ -681,7 +870,12 @@ class PlacementCorrectionService:
         return found
 
     def _require_manual(self) -> PlacementSession:
-        if self._session.stage is not PlacementStage.MANUAL:
+        """manual 步活跃守卫（原「当前不在等待人工微调阶段」口径）：游标在 manual 步。"""
+        if (
+            self._session.lifecycle is not PlacementStage.RUNNING
+            or self._runner is None
+            or self._runner.current_id != "manual"
+        ):
             raise PlacementCorrectionError("当前不在等待人工微调阶段", status_code=409, reason="wrong_stage")
         return self._session
 
@@ -690,12 +884,21 @@ class PlacementCorrectionService:
             raise PlacementCorrectionError("放置校正运动快照缺失", status_code=409, reason="motion_unavailable")
         return self._motion
 
+    def _stage_value(self) -> str:
+        """对外 stage 字段：序列进行中 = 游标派生（当前步骤 id），否则生命周期值。"""
+        if self._session.lifecycle is PlacementStage.RUNNING and self._runner is not None:
+            return self._runner.current_id or "done"
+        return self._session.lifecycle.value
+
     def session_view(self, current_pose: RobotPose | None = None) -> dict[str, Any]:
-        return build_session_view(
-            self._session,
-            current_pose=current_pose,
-            cached_correction=self._cached_correction,
-            cached_effective_corrections=self._cached_effective_corrections,
+        return self._aggregate(
+            build_session_view(
+                self._session,
+                current_pose=current_pose,
+                cached_correction=self._cached_correction,
+                cached_effective_corrections=self._cached_effective_corrections,
+                stage=self._stage_value(),
+            )
         )
 
     def status_view(self) -> dict[str, Any]:
@@ -703,14 +906,30 @@ class PlacementCorrectionService:
             fingerprints = self.layer_fingerprints()
         except PlacementCorrectionError:
             fingerprints = {}
-        return build_status_view(
+        view = build_status_view(
             self._session,
             cached_correction=self._cached_correction,
             cached_effective_corrections=self._cached_effective_corrections,
             fingerprints=fingerprints,
             samples=self._store.load_samples(),
             settings=self._store.load_settings(),
+            stage=self._stage_value(),
         )
+        self._aggregate(view["session"])
+        return view
+
+    def _aggregate(self, view: dict[str, Any]) -> dict[str, Any]:
+        """就地补齐序列聚合（sequence/current/view）——runner 与会话同生命周期。"""
+        if self._runner is None:
+            view["sequence"] = []
+            view["current"] = None
+            view["view"] = {}
+            return view
+        aggregate = self._runner.view(self._session)
+        view["sequence"] = aggregate["sequence"]
+        view["current"] = aggregate["current"]
+        view["view"] = aggregate["view"]
+        return view
 
 
 def build_session_view(
@@ -719,10 +938,12 @@ def build_session_view(
     current_pose: RobotPose | None,
     cached_correction: RigidCorrection,
     cached_effective_corrections: tuple[RigidCorrection, ...],
+    stage: str,
 ) -> dict[str, Any]:
-    """放置校正会话视图组装纯函数（issue #423）：输入会话状态 + 校正缓存快照，
-    输出展示 dict；字段契约与领域计算（相对校正/边界余量/异常阈值/预测均值）
-    逐位不变（PlacementCorrectionView.vue 消费清单与 gui 契约测试锁定）。"""
+    """放置校正会话视图组装纯函数（issue #423）：输入会话状态 + 校正缓存快照 +
+    游标派生 stage（序列相位由服务注入，不落会话字段），输出展示 dict；字段契约
+    与领域计算（相对校正/边界余量/异常阈值/预测均值）逐位不变
+    （PlacementCorrectionView.vue 消费清单与 gui 契约测试锁定）。"""
     live = RigidCorrection()
     if session.raw_pose is not None:
         pose = current_pose or session.current_pose or session.approach_pose
@@ -739,7 +960,7 @@ def build_session_view(
         mean_correction([*cached_effective_corrections, live]) if session.raw_pose is not None else cached_correction
     )
     return {
-        "stage": session.stage.value,
+        "stage": stage,
         "step": session.step,
         "block_color": session.block_color,
         "tray_color": session.tray_color,
@@ -767,9 +988,10 @@ def build_status_view(
     fingerprints: dict[str, str],
     samples: list[PlacementSample],
     settings: dict[str, Any],
+    stage: str,
 ) -> dict[str, Any]:
     """放置校正状态页视图组装纯函数（issue #423）：输入会话状态 + 校正缓存快照 +
-    样本/设置快照（I/O 由服务方法完成后注入），输出展示 dict。
+    样本/设置快照（I/O 由服务方法完成后注入）+ 游标派生 stage，输出展示 dict。
 
     生效校正读内存快照（issue #399 收口，语义变化已确认）：不绕过缓存现算，
     磁盘被外部手改时页面要等 refresh（confirm/启停样本/删除/层发布/迁移/垂直度变更）
@@ -786,6 +1008,7 @@ def build_status_view(
             current_pose=None,
             cached_correction=cached_correction,
             cached_effective_corrections=cached_effective_corrections,
+            stage=stage,
         ),
         "settings": settings,
         "layer_fingerprints": fingerprints,
@@ -798,10 +1021,24 @@ def build_status_view(
 
 
 __all__ = [
+    "ABNORMAL_ROTATION_DEG",
+    "ABNORMAL_TRANSLATION_M",
+    "AutomaticStep",
+    "MOTION_ROTATION_LIMIT_DEG",
+    "MOTION_TRANSLATION_LIMIT_M",
+    "ManualConfirmStep",
+    "PLACEMENT_SEQUENCE",
     "PlacementCorrectionError",
     "PlacementCorrectionService",
     "PlacementSession",
     "PlacementStage",
+    "PlacementStepDeps",
+    "ROTATION_STEPS_DEG",
+    "TRANSLATION_STEPS_MM",
     "build_session_view",
     "build_status_view",
+    "check_motion_boundary",
+    "observation_evidence",
+    "run_automatic_flow",
+    "save_evidence",
 ]

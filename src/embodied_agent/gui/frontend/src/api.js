@@ -95,6 +95,7 @@ export const api = {
   removeSubStation: (name) => request('DELETE', `/observation-stations/sub/${name}`),
   calibDetect: (waypoint, color, layer = null, purpose = null) => request('POST', '/calibration/detect', { waypoint, color, layer, purpose }),
   placementCorrectionStatus: () => request('GET', '/placement-correction'),
+  placementCorrectionSession: () => request('GET', '/placement-correction/session'),
   placementCorrectionSettings: (approachMarginMm) => request('PUT', '/placement-correction/settings', { approach_margin_mm: approachMarginMm }),
   placementCorrectionStart: (blockColor, trayColor, sceneConfirmed) => request('POST', '/placement-correction/session/start', {
     block_color: blockColor,
@@ -107,7 +108,12 @@ export const api = {
     translation_step_mm: translationStepMm,
     rotation_step_deg: rotationStepDeg,
   }),
-  placementCorrectionConfirm: () => request('POST', '/placement-correction/session/confirm'),
+  // 通用序列步骤端点（issue #672 期 3）：manual 步无载荷 confirm 即落样本完成
+  placementCorrectionStepPrepare: (stepId, payload = {}) =>
+    request('POST', `/placement-correction/session/step/${stepId}/prepare`, payload),
+  placementCorrectionStepConfirm: (stepId, payload = {}) =>
+    request('POST', `/placement-correction/session/step/${stepId}/confirm`, payload),
+  placementCorrectionStepSkip: (stepId) => request('POST', `/placement-correction/session/step/${stepId}/skip`),
   placementCorrectionCancel: () => request('POST', '/placement-correction/session/cancel'),
   placementCorrectionContinue: () => request('POST', '/placement-correction/session/continue'),
   placementCorrectionEnd: (recoveryConfirmed = false) => request('POST', '/placement-correction/session/end', { recovery_confirmed: recoveryConfirmed }),
@@ -126,13 +132,19 @@ export const api = {
   // flags: { xy_active?, yaw_active? }（issue #272 通道级启停；v6 起单层共享 yaw，ADR 0013）
   placementCompensationLayers: (flags) => request('PUT', '/placement-compensation/layers', flags),
   placementCompensationResetExperience: () => request('POST', '/placement-compensation/experience/reset'),
-  // 吸盘垂直度标定（issue #268/#254）
+  // 吸盘垂直度标定（issue #268/#254；#672 期 3 序列引擎形态）
   verticalityStatus: () => request('GET', '/verticality'),
+  verticalitySession: () => request('GET', '/verticality/session'),
   verticalityStart: (sceneConfirmed) => request('POST', '/verticality/session/start', { scene_confirmed: sceneConfirmed }),
   verticalityJog: (axis, direction, rotationStepDeg) => request('POST', '/verticality/session/jog', {
     axis, direction, rotation_step_deg: rotationStepDeg,
   }),
-  verticalityConfirm: () => request('POST', '/verticality/session/confirm'),
+  // 通用序列步骤端点（issue #672 期 3）：jogging 步无载荷 confirm 即解算落盘
+  verticalityStepPrepare: (stepId, payload = {}) =>
+    request('POST', `/verticality/session/step/${stepId}/prepare`, payload),
+  verticalityStepConfirm: (stepId, payload = {}) =>
+    request('POST', `/verticality/session/step/${stepId}/confirm`, payload),
+  verticalityStepSkip: (stepId) => request('POST', `/verticality/session/step/${stepId}/skip`),
   verticalityDeleteCorrection: () => request('DELETE', '/verticality/correction?confirmed=true'),
   verticalityCancel: () => request('POST', '/verticality/session/cancel'),
   verticalityEnd: () => request('POST', '/verticality/session/end'),

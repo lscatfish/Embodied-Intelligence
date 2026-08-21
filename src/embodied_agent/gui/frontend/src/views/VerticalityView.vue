@@ -20,33 +20,44 @@
       <button class="primary" :disabled="busy || !sceneConfirmed" @click="start">{{ $t('verticality.start') }}</button>
     </section>
 
+    <!-- 序列进行中（issue #672 期 3）：步骤条 + 通用步骤卡片（jogging 单步必需） -->
     <section v-else-if="stage === 'jogging'" class="panel manual">
       <h3>{{ $t('verticality.jogging') }}</h3>
-      <div class="steps">
-        <label>{{ $t('verticality.rotationStep') }}
-          <select v-model.number="rotationStep"><option v-for="v in status.rotation_steps_deg" :key="v" :value="v">{{ v }}°</option></select>
-        </label>
-        <span class="mono">{{ $t('verticality.boundary') }}: {{ num(status.boundary_remaining_deg) }}°</span>
-      </div>
-      <div class="jog-grid">
-        <div v-for="axis in axes" :key="axis.name" class="jog-row">
-          <span>{{ axis.label }}</span>
-          <button :disabled="busy" @click="jog(axis.name, -1)">− <kbd>{{ axis.minus }}</kbd></button>
-          <button :disabled="busy" @click="jog(axis.name, 1)">+ <kbd>{{ axis.plus }}</kbd></button>
-        </div>
-      </div>
-      <div class="readout mono">
-        <div>{{ $t('verticality.livePose') }}: {{ rpyText }}</div>
-      </div>
-      <p class="hint">{{ $t('verticality.keyHint') }}</p>
-      <div class="actions">
-        <button class="primary" :disabled="busy" @click="confirm">{{ $t('verticality.confirm') }}</button>
-        <button class="danger" :disabled="busy" @click="cancel">{{ $t('verticality.cancel') }}</button>
-      </div>
+      <CalibrationStepBar :sequence="sequence" :current="current" />
+      <CalibrationStepCard
+        :step="currentStep || { id: 'jogging', label: $t('verticality.jogging'), state: 'active' }"
+        :confirm-text="$t('verticality.confirm')"
+        :busy="busy"
+        @confirm="confirm"
+      >
+        <template #controls>
+          <div class="steps">
+            <label>{{ $t('verticality.rotationStep') }}
+              <select v-model.number="rotationStep"><option v-for="v in status.rotation_steps_deg" :key="v" :value="v">{{ v }}°</option></select>
+            </label>
+            <span class="mono">{{ $t('verticality.boundary') }}: {{ num(status.boundary_remaining_deg) }}°</span>
+          </div>
+          <div class="jog-grid">
+            <div v-for="axis in axes" :key="axis.name" class="jog-row">
+              <span>{{ axis.label }}</span>
+              <button :disabled="busy" @click="jog(axis.name, -1)">− <kbd>{{ axis.minus }}</kbd></button>
+              <button :disabled="busy" @click="jog(axis.name, 1)">+ <kbd>{{ axis.plus }}</kbd></button>
+            </div>
+          </div>
+          <div class="readout mono">
+            <div>{{ $t('verticality.livePose') }}: {{ rpyText }}</div>
+          </div>
+          <p class="hint">{{ $t('verticality.keyHint') }}</p>
+        </template>
+        <template #actions>
+          <button class="danger" :disabled="busy" @click="cancel">{{ $t('verticality.cancel') }}</button>
+        </template>
+      </CalibrationStepCard>
     </section>
 
     <section v-else-if="stage === 'complete'" class="panel">
       <h3>{{ $t('verticality.complete') }}</h3>
+      <CalibrationStepBar :sequence="sequence" :current="current" />
       <div class="readout mono">
         <div>{{ $t('verticality.angle') }}: {{ num(status.correction_angle_deg) }}°</div>
       </div>
@@ -56,6 +67,7 @@
       </div>
     </section>
 
+    <!-- 恢复态渲染在步骤条之外（服务级阶段，不进序列） -->
     <section v-else class="panel">
       <h3>{{ $t('verticality.recovery') }}</h3>
       <p>{{ $t('verticality.recoveryHint') }}</p>
@@ -66,6 +78,8 @@
 
 <script>
 import { api } from '../api.js'
+import CalibrationStepBar from '../components/CalibrationStepBar.vue'
+import CalibrationStepCard from '../components/CalibrationStepCard.vue'
 
 const AXES = [
   { name: 'roll', label: 'Roll', minus: 'U', plus: 'O' },
@@ -82,9 +96,10 @@ const KEYMAP = Object.fromEntries(
 
 export default {
   name: 'VerticalityView',
+  components: { CalibrationStepBar, CalibrationStepCard },
   data() {
     return {
-      status: { stage: 'idle' },
+      status: { stage: 'idle', sequence: [], current: null },
       sceneConfirmed: false,
       rotationStep: 0.5,
       busy: false,
@@ -94,6 +109,11 @@ export default {
   },
   computed: {
     stage() { return this.status.stage || 'idle' },
+    sequence() { return this.status.sequence || [] },
+    current() { return this.status.current || null },
+    currentStep() {
+      return this.sequence.find((step) => step.id === this.current) || null
+    },
     rpyText() {
       const rpy = this.status.current_pose_rpy_deg
       if (!rpy) return '—'
@@ -117,7 +137,7 @@ export default {
       await this.run(async () => { this.status = await api.verticalityStart(this.sceneConfirmed) })
     },
     async jog(axis, direction) { await this.run(async () => { this.status = await api.verticalityJog(axis, direction, this.rotationStep) }) },
-    async confirm() { await this.run(async () => { this.status = await api.verticalityConfirm() }) },
+    async confirm() { await this.run(async () => { this.status = await api.verticalityStepConfirm('jogging') }) },
     async deleteCorrection() {
       if (!window.confirm(this.$t('verticality.deleteCorrectionConfirm'))) return
       await this.run(async () => { this.status = await api.verticalityDeleteCorrection() })
