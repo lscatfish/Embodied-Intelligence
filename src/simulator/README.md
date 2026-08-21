@@ -156,7 +156,7 @@ uv run pytest tests/simulator/ -v
 
 ## 与 tools/ 冒烟服务的区别
 
-| | `tools/aubo_smoke_server` / `vm_smoke_server` | `src/simulator/` |
+| | `vm_smoke_server` | `src/simulator/` |
 |---|---|---|
 | 定位 | 离线联调替身，纯接口 | 全真物理/渲染仿真 |
 | 运动 | 瞬时落位 | 按五档速度表真时长 + 插值动画 |
@@ -164,4 +164,6 @@ uv run pytest tests/simulator/ -v
 | 物理 | 无 | 弹簧吸盘吸附/放下、落槽判定 |
 | 依赖 | 不 import src/ | 协议原语走 `robot_protocol` 中立底座，不 import `embodied_agent` |
 
-两者并存、互不替代。冒烟服务仍是 `debug vm` / `debug robot` 的轻量替身；本包是全量仿真。
+`tools/aubo_smoke_server` 已退役删除（issue #681），AUBO 侧的离线联调/测试替身由本包机械臂 TCP
+服务端（`net/robot_server.py`）唯一承担；`vm_smoke_server` 仍保留（`debug vm`）。本包是全量仿真，
+与冒烟服务定位不同。
