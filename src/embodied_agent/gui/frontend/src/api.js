@@ -160,18 +160,17 @@ export const api = {
       shape,
       force,
     }),
-  homographyAnchor: () => request('POST', '/calibration/homography/anchor'),
-  homographyTipPrepare: (side) => request('POST', '/calibration/homography/tip_prepare', { side }),
-  homographyTipConfirm: (side) => request('POST', '/calibration/homography/tip_confirm', { side }),
-  homographyTipSkip: () => request('POST', '/calibration/homography/tip_skip'),
-  homographySweep: (index = null) =>
-    request('POST', '/calibration/homography/sweep', index === null ? {} : { index }),
+  // 通用序列步骤端点（issue #672 期 3）：payload 按步骤语义（tip {"side"}、sweep/review {"index"}）
+  homographyStepPrepare: (stepId, payload = {}) =>
+    request('POST', `/calibration/homography/step/${stepId}/prepare`, payload),
+  homographyStepConfirm: (stepId, payload = {}) =>
+    request('POST', `/calibration/homography/step/${stepId}/confirm`, payload),
+  homographyStepSkip: (stepId) => request('POST', `/calibration/homography/step/${stepId}/skip`),
   homographyJog: (axis, direction, translationStepMm) =>
     request('POST', '/calibration/homography/jog', { axis, direction, translation_step_mm: translationStepMm }),
   homographyJogSteps: () => request('GET', '/calibration/homography/jog_steps'),
   homographyCancel: () => request('POST', '/calibration/homography/cancel'),
   homographyExclude: (index) => request('POST', '/calibration/homography/exclude', { index }),
-  homographyFinish: () => request('POST', '/calibration/homography/finish'),
   homographyDeleteModel: () => request('DELETE', '/calibration/homography/model'),
   // 平面标定（模块 2：槽底 + 台面多拍聚合，issue #649）
   planeStatus: () => request('GET', '/calibration/plane/status'),

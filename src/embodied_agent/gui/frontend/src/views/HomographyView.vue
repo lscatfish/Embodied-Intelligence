@@ -80,8 +80,9 @@
         </div>
       </template>
 
-      <!-- 进行中：anchor → 多档自动扫点 → 复核 → finish（发布） -->
+      <!-- 进行中：步骤条 + 通用步骤卡片（issue #672 期 3；anchor → tip（可选）→ sweep → review） -->
       <div v-else class="homo-progress">
+        <CalibrationStepBar :sequence="homoSequence" :current="homoCurrent" />
         <div class="row">
           <span>{{ $t('homography.progress') }}: {{ homoCollected }}/{{ totalPoints }}</span>
           <div class="progress-bar"><div class="progress-fill" :style="{ width: (homoCollected / totalPoints * 100) + '%' }"></div></div>
@@ -89,97 +90,97 @@
           <span class="phase-tag">{{ $t('homography.phase_' + phase) }}</span>
         </div>
 
-        <!-- anchor 阶段：等待用户确认对齐 -->
-        <template v-if="phase === 'anchor'">
-          <div class="pending"><span>{{ $t('homography.hintAnchor') }}</span></div>
-          <!-- 会话内 jog（issue #668）：anchor 预备位手动 z 向点动贴块顶 -->
-          <div class="row">
-            <span class="dim">{{ $t('plane.jog') }}:</span>
-            <select v-model="homoJogAxis">
-              <option value="x">X</option>
-              <option value="y">Y</option>
-              <option value="z">Z</option>
-            </select>
-            <select v-model="homoJogStep">
-              <option v-for="s in homoJogSteps" :key="s" :value="s">{{ s }}mm</option>
-            </select>
-            <button :disabled="busy" @click="onHomoJog(-1)">−</button>
-            <button :disabled="busy" @click="onHomoJog(1)">+</button>
-            <span class="dim">{{ $t('plane.jogHint') }}</span>
-          </div>
-          <div class="row">
-            <button class="primary" :disabled="busy" @click="onAnchor">{{ $t('homography.anchorConfirm') }}</button>
-            <button class="danger" :disabled="busy || cancelling" @click="onCancel">
-              {{ cancelling ? $t('homography.cancelling') : $t('homography.cancel') }}
-            </button>
-          </div>
-        </template>
+        <CalibrationStepCard
+          :step="currentStep || { id: phase, label: phase, state: 'active' }"
+          :skippable="stepSkippable"
+          :confirm-text="confirmText"
+          :skip-text="stepSkippable ? skipText : ''"
+          :busy="busy || sweeping"
+          @confirm="onStepPrimary"
+          @skip="onTipSkip"
+        >
+          <template #controls>
+            <!-- anchor 步骤：等待用户确认对齐 -->
+            <template v-if="phase === 'anchor'">
+              <div class="pending"><span>{{ $t('homography.hintAnchor') }}</span></div>
+              <!-- 会话内 jog（issue #668）：anchor 预备位手动 z 向点动贴块顶 -->
+              <div class="row">
+                <span class="dim">{{ $t('plane.jog') }}:</span>
+                <select v-model="homoJogAxis">
+                  <option value="x">X</option>
+                  <option value="y">Y</option>
+                  <option value="z">Z</option>
+                </select>
+                <select v-model="homoJogStep">
+                  <option v-for="s in homoJogSteps" :key="s" :value="s">{{ s }}mm</option>
+                </select>
+                <button :disabled="busy" @click="onHomoJog(-1)">−</button>
+                <button :disabled="busy" @click="onHomoJog(1)">+</button>
+                <span class="dim">{{ $t('plane.jogHint') }}</span>
+              </div>
+            </template>
 
-        <!-- tip 阶段：杯尖偏心双触（可选，issue #658） -->
-        <template v-else-if="phase === 'tip'">
-          <div class="pending"><span>{{ $t('homography.tipHint') }}</span></div>
-          <!-- 会话内 jog（issue #668）：就位后 z 向点动下降接触标定块顶面（#658 不再只能 skip） -->
-          <div class="row">
-            <span class="dim">{{ $t('plane.jog') }}:</span>
-            <select v-model="homoJogAxis">
-              <option value="x">X</option>
-              <option value="y">Y</option>
-              <option value="z">Z</option>
-            </select>
-            <select v-model="homoJogStep">
-              <option v-for="s in homoJogSteps" :key="s" :value="s">{{ s }}mm</option>
-            </select>
-            <button :disabled="busy" @click="onHomoJog(-1)">−</button>
-            <button :disabled="busy" @click="onHomoJog(1)">+</button>
-            <span class="dim">{{ $t('plane.jogHint') }}</span>
-          </div>
-          <div class="row">
-            <button :disabled="busy" @click="onTipPrepare('pos')">{{ $t('homography.tipPreparePos') }}</button>
-            <button :disabled="busy" @click="onTipConfirm('pos')">{{ $t('homography.tipConfirmPos') }}</button>
-            <span v-if="tipTouches.includes('pos')" class="ok-tag">✓</span>
-          </div>
-          <div class="row">
-            <button :disabled="busy" @click="onTipPrepare('neg')">{{ $t('homography.tipPrepareNeg') }}</button>
-            <button :disabled="busy" @click="onTipConfirm('neg')">{{ $t('homography.tipConfirmNeg') }}</button>
-            <span v-if="tipTouches.includes('neg')" class="ok-tag">✓</span>
-          </div>
-          <div v-if="tipEccentricity" class="row">
-            <span class="ok-tag">✓ {{ $t('homography.tipSolved', { mm: tipEccentricityMag }) }}</span>
-          </div>
-          <div class="row">
-            <button class="primary" :disabled="busy" @click="onTipSkip">
-              {{ tipEccentricity ? $t('homography.tipGotoSweep') : $t('homography.tipSkip') }}
-            </button>
-            <button class="danger" :disabled="busy || cancelling" @click="onCancel">
-              {{ cancelling ? $t('homography.cancelling') : $t('homography.cancel') }}
-            </button>
-          </div>
-        </template>
+            <!-- tip 步骤：杯尖偏心双触（可选，issue #658）；就位 = 通用 prepare 端点 -->
+            <template v-else-if="phase === 'tip'">
+              <div class="pending"><span>{{ $t('homography.tipHint') }}</span></div>
+              <!-- 会话内 jog（issue #668）：就位后 z 向点动下降接触标定块顶面（#658 不再只能 skip） -->
+              <div class="row">
+                <span class="dim">{{ $t('plane.jog') }}:</span>
+                <select v-model="homoJogAxis">
+                  <option value="x">X</option>
+                  <option value="y">Y</option>
+                  <option value="z">Z</option>
+                </select>
+                <select v-model="homoJogStep">
+                  <option v-for="s in homoJogSteps" :key="s" :value="s">{{ s }}mm</option>
+                </select>
+                <button :disabled="busy" @click="onHomoJog(-1)">−</button>
+                <button :disabled="busy" @click="onHomoJog(1)">+</button>
+                <span class="dim">{{ $t('plane.jogHint') }}</span>
+              </div>
+              <div class="row">
+                <button :disabled="busy" @click="onTipPrepare('pos')">{{ $t('homography.tipPreparePos') }}</button>
+                <button :disabled="busy" @click="onTipConfirm('pos')">{{ $t('homography.tipConfirmPos') }}</button>
+                <span v-if="tipTouches.includes('pos')" class="ok-tag">✓</span>
+              </div>
+              <div class="row">
+                <button :disabled="busy" @click="onTipPrepare('neg')">{{ $t('homography.tipPrepareNeg') }}</button>
+                <button :disabled="busy" @click="onTipConfirm('neg')">{{ $t('homography.tipConfirmNeg') }}</button>
+                <span v-if="tipTouches.includes('neg')" class="ok-tag">✓</span>
+              </div>
+              <div v-if="tipEccentricity" class="row">
+                <span class="ok-tag">✓ {{ $t('homography.tipSolved', { mm: tipEccentricityMag }) }}</span>
+              </div>
+            </template>
 
-        <!-- sweep / review 阶段 -->
-        <template v-else-if="phase === 'sweep' || phase === 'review'">
-          <div v-if="sweeping" class="pending">
-            <span>{{ $t('homography.sweeping', { n: homoCollected, total: totalPoints }) }}</span>
-            <span v-if="homoColorProfile" class="dim">{{ $t(homoColorProfile === 'calibrated' ? 'homography.profileCalibrated' : 'homography.profileDefault') }}</span>
-          </div>
-          <div v-else-if="phase === 'review'" class="pending"><span>{{ $t('homography.reviewHint') }}</span></div>
-          <div class="row">
-            <button v-if="phase === 'sweep'" class="primary" :disabled="busy || sweeping" @click="runSweepLoop">
-              {{ $t('homography.sweepContinue') }}
-            </button>
-            <button v-if="phase === 'review'" :disabled="busy || sweeping || !hasSweepFailures" @click="onResweepFailed">
-              {{ $t('homography.resweepFailed') }}
-            </button>
-            <button v-if="phase === 'review'" :disabled="busy || sweeping" @click="onHomoFinish">{{ $t('homography.finish') }}</button>
+            <!-- sweep 步骤：自动逐点扫点中（confirm 逐点推进） -->
+            <template v-else-if="phase === 'sweep'">
+              <div v-if="sweeping" class="pending">
+                <span>{{ $t('homography.sweeping', { n: homoCollected, total: totalPoints }) }}</span>
+                <span v-if="homoColorProfile" class="dim">{{ $t(homoColorProfile === 'calibrated' ? 'homography.profileCalibrated' : 'homography.profileDefault') }}</span>
+              </div>
+            </template>
+
+            <!-- review 步骤：复核（重扫失败点；逐点重扫/剔除在历史表格） -->
+            <template v-else-if="phase === 'review'">
+              <div class="pending"><span>{{ $t('homography.reviewHint') }}</span></div>
+              <div class="row">
+                <button :disabled="busy || sweeping || !hasSweepFailures" @click="onResweepFailed">
+                  {{ $t('homography.resweepFailed') }}
+                </button>
+              </div>
+            </template>
+          </template>
+          <template #actions>
             <button class="danger" :disabled="busy || cancelling" @click="onCancel">
               {{ cancelling ? $t('homography.cancelling') : $t('homography.cancel') }}
             </button>
-          </div>
-          <div class="row">
-            <span class="dim">{{ $t('homography.color') }}: {{ homoColor }}</span>
-            <span class="dim">{{ $t('homography.gridShape') }}: {{ gridShapeLabel }}</span>
-          </div>
-        </template>
+          </template>
+        </CalibrationStepCard>
+        <div class="row">
+          <span class="dim">{{ $t('homography.color') }}: {{ homoColor }}</span>
+          <span class="dim">{{ $t('homography.gridShape') }}: {{ gridShapeLabel }}</span>
+        </div>
       </div>
     </div>
 
@@ -396,6 +397,8 @@
 <script>
 import { api } from '../api.js'
 import ArmMovePanel from '../components/ArmMovePanel.vue'
+import CalibrationStepBar from '../components/CalibrationStepBar.vue'
+import CalibrationStepCard from '../components/CalibrationStepCard.vue'
 
 const COLORS = [
   { zh: '红', en: 'RED', hex: '#ef4444' },
@@ -429,7 +432,7 @@ function emptyRecords(n) {
 
 export default {
   name: 'HomographyView',
-  components: { ArmMovePanel },
+  components: { ArmMovePanel, CalibrationStepBar, CalibrationStepCard },
   data() {
     return {
       colors: COLORS,
@@ -442,9 +445,12 @@ export default {
       gridCols: 5,     // 自定义行列（issue #670 期 2）：2~6，拼参数化名 grid{cols}x{rows}
       gridRows: 3,
       shapes: [],
-      // 相机模型会话（anchor → tip（杯尖双触，可选，#658） → sweep（多档） → review → finish 发布，#590 多高度流程）
+      // 相机模型会话（序列引擎形态，issue #672 期 3：anchor → tip（杯尖双触，可选，#658） → sweep（多档） → review 复核发布）
       homoActive: false,
       phase: '',
+      homoSequence: [],     // 步骤条数据 [{id, label, state}]（后端 sequence 聚合）
+      homoCurrent: '',      // 当前步骤 id（游标派生 phase 同源）
+      stepView: {},         // 当前步骤 view（步骤卡片驱动：jog_allowed / skippable / 计数等）
       sessionAnchor: null,  // {x, y, z}：anchor 时刻法兰位姿，xy=标定块世界坐标，z=块顶接触高度
       tipTouches: [],       // 杯尖双触已记录侧（"pos"/"neg"）
       tipEccentricity: null, // 双触解算结果 [wx, wy]（mm），未测量为 null
@@ -520,6 +526,22 @@ export default {
       if (!this.tipEccentricity) return '0.00'
       return Math.hypot(this.tipEccentricity[0], this.tipEccentricity[1]).toFixed(2)
     },
+    // 序列步骤（issue #672 期 3）：当前步 / 卡片按钮语义
+    currentStep() {
+      return this.homoSequence.find((s) => s.state === 'active') || null
+    },
+    stepSkippable() {
+      return this.stepView ? this.stepView.skippable === true : false
+    },
+    confirmText() {
+      if (this.phase === 'anchor') return this.$t('homography.anchorConfirm')
+      if (this.phase === 'sweep') return this.$t('homography.sweepContinue')
+      if (this.phase === 'review') return this.$t('homography.finish')
+      return ''  // tip：确认走控件（双触逐侧），卡片只渲染跳过
+    },
+    skipText() {
+      return this.tipEccentricity ? this.$t('homography.tipGotoSweep') : this.$t('homography.tipSkip')
+    },
   },
   async mounted() {
     await Promise.all([this.loadStatus(), this.loadShapes(), this.loadPlaneJogSteps(), this.loadHomoJogSteps()])
@@ -594,6 +616,9 @@ export default {
             this.gridRows = Number(parametric[2])
           }
           this.phase = s.phase
+          this.homoSequence = s.sequence || []
+          this.homoCurrent = s.current || ''
+          this.stepView = s.view || {}
           this.sessionAnchor = s.anchor
           this.tipTouches = s.tip_touches || []
           this.tipEccentricity = s.tip_eccentricity_xy || null
@@ -686,6 +711,9 @@ export default {
       }
       this.homoActive = true
       this.phase = 'anchor'
+      this.homoSequence = []
+      this.homoCurrent = 'anchor'
+      this.stepView = {}
       this.sessionAnchor = null
       this.tipTouches = []
       this.tipEccentricity = null
@@ -700,34 +728,44 @@ export default {
       this.history = emptyRecords(this.totalPoints)
       this.finishResult = null
       // start 已在弹窗中确认过对齐，直接 anchor（记录标定块位置并自动回观察位扫点）
-      await this.onAnchor()
+      await this.onAnchorConfirm()
     },
-    async onAnchor() {
+    // 步骤操作结果统一回填（issue #672 期 3）：游标派生 phase + 序列聚合 + 步骤视图
+    applyStepResult(res) {
+      if (res.phase) this.phase = res.phase
+      if (res.sequence) this.homoSequence = res.sequence
+      if (res.current !== undefined) this.homoCurrent = res.current || ''
+      if (res.view) this.stepView = res.view
+    },
+    // 通用步骤卡片的确认按钮（issue #672 期 3）：按当前步骤分派
+    async onStepPrimary() {
+      if (this.phase === 'anchor') return this.onAnchorConfirm()
+      if (this.phase === 'sweep') return this.onSweepContinue()
+      if (this.phase === 'review') return this.onHomoFinish()
+    },
+    async onAnchorConfirm() {
       try {
         this.busy = true
         this.message = ''
-        const res = await api.homographyAnchor()
+        const res = await api.homographyStepConfirm('anchor')
+        this.applyStepResult(res)
         this.sessionAnchor = res.anchor
-        this.phase = res.phase
         this.notify(this.$t('homography.anchorDone', {
           x: (res.anchor.x * 1000).toFixed(0),
           y: (res.anchor.y * 1000).toFixed(0),
         }))
       } catch (e) {
         this.notify(String(e.message || e), true)
-        this.busy = false
-        return
       } finally {
         this.busy = false
       }
-      if (!this.cancelRequested) await this.runSweepLoop()
     },
     async onTipPrepare(side) {
-      // 杯尖双触就位（issue #658）：臂移到 anchor 点上方、rz 偏 ±45° 的 ΔR 校正姿态
+      // 杯尖双触就位（issue #658，通用 prepare 端点）：臂移到 anchor 点上方、rz 偏 ±45° 的 ΔR 校正姿态
       try {
         this.busy = true
         this.message = ''
-        await api.homographyTipPrepare(side)
+        await api.homographyStepPrepare('tip', { side })
         this.notify(this.$t('homography.tipReady'))
       } catch (e) {
         this.notify(String(e.message || e), true)
@@ -739,23 +777,27 @@ export default {
       try {
         this.busy = true
         this.message = ''
-        const res = await api.homographyTipConfirm(side)
+        const res = await api.homographyStepConfirm('tip', { side })
+        this.applyStepResult(res)
         this.tipTouches = res.tip_touches || []
         this.tipEccentricity = res.tip_eccentricity_xy || null
       } catch (e) {
         this.notify(String(e.message || e), true)
         // 解算拒收时后端已清空触摸记录——刷新会话视图同步显示
         await this.restoreSession()
+        return
       } finally {
         this.busy = false
       }
+      // 双触齐自动推进到 sweep（confirm done=True）：直接进入自动扫点
+      if (this.phase === 'sweep' && !this.cancelRequested) await this.runSweepLoop()
     },
     async onTipSkip() {
       try {
         this.busy = true
         this.message = ''
-        const res = await api.homographyTipSkip()
-        this.phase = res.phase
+        const res = await api.homographyStepSkip('tip')
+        this.applyStepResult(res)
       } catch (e) {
         this.notify(String(e.message || e), true)
         this.busy = false
@@ -763,21 +805,24 @@ export default {
       } finally {
         this.busy = false
       }
-      if (!this.cancelRequested) await this.runSweepLoop()
+      if (this.phase === 'sweep' && !this.cancelRequested) await this.runSweepLoop()
     },
     async onHomoJog(direction) {
       await this.run(async () => {
         await api.homographyJog(this.homoJogAxis, direction, this.homoJogStep)
       })
     },
+    onSweepContinue() {
+      if (!this.cancelRequested) return this.runSweepLoop()
+    },
     runSweepLoop() {
-      // 全自动多档扫点：逐点调 sweep（臂移动+拍照+检测在后端串行完成）；
+      // 全自动多档扫点：逐点 confirm sweep 步骤（臂移动+拍照+检测在后端串行完成）；
       // 系统级错误（CAPTURE 失败等）中断循环，可从「继续扫点」断点恢复
       return (async () => {
         this.sweeping = true
         try {
           while (this.phase === 'sweep' && !this.cancelRequested) {
-            const res = await api.homographySweep()
+            const res = await api.homographyStepConfirm('sweep')
             this.applySweepResult(res)
           }
         } catch (e) {
@@ -788,6 +833,7 @@ export default {
       })()
     },
     applySweepResult(res) {
+      this.applyStepResult(res)
       const slot = this.history[res.index]
       if (slot) {
         slot.status = res.status
@@ -809,8 +855,9 @@ export default {
       }
     },
     async onResweep(i) {
+      // 复核期单点重扫（issue #672 期 3）：经 review 步骤 confirm 带 index
       await this.run(async () => {
-        const res = await api.homographySweep(i)
+        const res = await api.homographyStepConfirm('review', { index: i })
         this.applySweepResult(res)
       })
     },
@@ -820,7 +867,7 @@ export default {
         for (let i = 0; i < this.history.length && !this.cancelRequested; i++) {
           const h = this.history[i]
           if (h.status === 'skipped' && !h.excluded) {
-            const res = await api.homographySweep(i)
+            const res = await api.homographyStepConfirm('review', { index: i })
             this.applySweepResult(res)
           }
         }
@@ -850,12 +897,16 @@ export default {
       this.imageTimestamp = Date.now()
     },
     async onHomoFinish() {
+      // review 步骤 confirm 缺省载荷 = finish（求解 + 质量闸 + 直接发布，issue #672 期 3）
       await this.run(async () => {
-        const res = await api.homographyFinish()
+        const res = await api.homographyStepConfirm('review')
         if (!res.published) throw new Error(res.detail || '求解发布失败')
         this.finishResult = res
         this.homoActive = false
         this.phase = ''
+        this.homoSequence = []
+        this.homoCurrent = ''
+        this.stepView = {}
         if (res.warnings && res.warnings.length) {
           this.notify(res.warnings[0], true)
         } else {
@@ -872,6 +923,9 @@ export default {
         await api.homographyCancel()
         this.homoActive = false
         this.phase = ''
+        this.homoSequence = []
+        this.homoCurrent = ''
+        this.stepView = {}
         this.notify(this.$t('homography.cancelled'))
       } catch (e) {
         this.cancelRequested = false
