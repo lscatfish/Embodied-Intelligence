@@ -83,6 +83,8 @@ _ROUTE_CONTRACT = {
     ("POST", "/api/calibration/homography/tip_confirm"),
     ("POST", "/api/calibration/homography/tip_skip"),
     ("POST", "/api/calibration/homography/sweep"),
+    ("POST", "/api/calibration/homography/jog"),
+    ("GET", "/api/calibration/homography/jog_steps"),
     ("POST", "/api/calibration/homography/exclude"),
     ("POST", "/api/calibration/homography/finish"),
     ("POST", "/api/calibration/homography/cancel"),

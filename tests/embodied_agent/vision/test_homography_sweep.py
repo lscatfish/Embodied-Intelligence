@@ -91,6 +91,17 @@ class FakeWaypoints:
         return self._mapping.get(name)
 
 
+class FakePlacementMotion:
+    """PlacementMotion fake：只伪造 jog_translation I/O（相对平移），委托 FakeRobot。"""
+
+    def __init__(self, robot: FakeRobot):
+        self._robot = robot
+
+    async def jog_translation(self, dx: float, dy: float, dz: float) -> bool:
+        pose = self._robot.pose
+        return await self._robot.move_to(RobotPose(pose.x + dx, pose.y + dy, pose.z + dz, *pose.quaternion))
+
+
 class FakeMotionManager:
     """运动边界 fake：只伪造 I/O 编排，move_sweep/goto 委托 FakeRobot。"""
 
@@ -99,6 +110,9 @@ class FakeMotionManager:
 
     async def start_homography(self):
         return self
+
+    async def start_placement(self):
+        return FakePlacementMotion(self._robot)
 
     async def return_to_observation(self, waypoint: str) -> bool:
         await self._robot.goto_waypoint(waypoint)
@@ -552,6 +566,76 @@ async def test_anchor_reachability_gate_blocks_and_recovers(tmp_path):
     waypoints._mapping[TARGET_AREA_OBS] = replace(obs, x=obs.x + 0.05)
     result = await service.anchor()
     assert result["phase"] == "tip"
+
+
+@pytest.mark.asyncio
+async def test_session_jog_allowed_in_anchor_and_tip(tmp_path):
+    """会话内 jog（issue #668）：anchor/tip 相位放行，运动走 PlacementMotion.jog_translation，
+    z 向下降即满足触摸就位；返回当前位姿供前端回显。"""
+    service, robot = _make_service(tmp_path)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    # anchor 相位：z 向点动下降（细步防撞）
+    z0 = robot.pose.z
+    res = await service.jog(axis="z", direction=-1, translation_step_mm=2.0)
+    assert robot.pose.z == pytest.approx(z0 - 0.002)
+    assert res["phase"] == "anchor"
+    assert res["pose"]["z"] == pytest.approx(z0 - 0.002)
+    # x 平移与 + 方向
+    x0 = robot.pose.x
+    await service.jog(axis="x", direction=1, translation_step_mm=5.0)
+    assert robot.pose.x == pytest.approx(x0 + 0.005)
+
+    await service.anchor()
+    # tip 相位：就位后 z 向点动下降接触块顶
+    z1 = robot.pose.z
+    await service.jog(axis="z", direction=-1, translation_step_mm=1.0)
+    assert robot.pose.z == pytest.approx(z1 - 0.001)
+
+
+@pytest.mark.asyncio
+async def test_session_jog_rejected_in_sweep_and_review(tmp_path):
+    """会话内 jog（issue #668）：sweep/review 相位拒绝——网格点位由基准位姿推算，
+    手动移位破坏点对恒等式（明确提示「扫点期间禁止点动」）。"""
+    # review 相位拒绝
+    service, _robot = _make_service(tmp_path)
+    await _run_to_review(service)
+    assert service.session_view()["phase"] == "review"
+    with pytest.raises(HomographySessionError, match="扫点期间禁止点动"):
+        await service.jog(axis="z", direction=-1, translation_step_mm=1.0)
+    # sweep 相位拒绝
+    service2, _robot2 = _make_service(tmp_path)
+    await service2.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await service2.anchor()
+    await service2.tip_skip()
+    await service2.sweep()
+    assert service2.session_view()["phase"] == "sweep"
+    with pytest.raises(HomographySessionError, match="扫点期间禁止点动"):
+        await service2.jog(axis="x", direction=1, translation_step_mm=1.0)
+
+
+@pytest.mark.asyncio
+async def test_session_jog_no_session_and_validation(tmp_path):
+    """会话内 jog（issue #668）：无会话拒绝；axis/direction/步长表参数校验。"""
+    service, _robot = _make_service(tmp_path)
+    with pytest.raises(HomographySessionError, match="未开始标定会话"):
+        await service.jog(axis="z", direction=-1, translation_step_mm=1.0)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    with pytest.raises(HomographySessionError, match="axis 必须为 x/y/z"):
+        await service.jog(axis="roll", direction=1, translation_step_mm=1.0)
+    with pytest.raises(HomographySessionError, match="direction"):
+        await service.jog(axis="x", direction=2, translation_step_mm=1.0)
+    with pytest.raises(HomographySessionError, match="无效的平移步长"):
+        await service.jog(axis="x", direction=1, translation_step_mm=0.3)
+
+
+@pytest.mark.asyncio
+async def test_session_jog_motion_released_on_cancel(tmp_path):
+    """会话内 jog（issue #668）：start 建立 `_jog_motion`，cancel 释放（照 plane 抄）。"""
+    service, _robot = _make_service(tmp_path)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    assert service._jog_motion is not None
+    await service.cancel()
+    assert service._jog_motion is None
 
 
 # 静态引用守卫：project/oracle 未被误删（testkit 复用同一投影）
