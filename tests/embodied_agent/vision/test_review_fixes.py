@@ -248,13 +248,13 @@ class TestCalibrationRealDetection:
         # 开始标定 → anchor 对齐 → 跳过杯尖双触（issue #658 可选相位）→ 扫第一个点
         resp = client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS})
         assert resp.status_code == 200
-        resp = client.post("/api/calibration/homography/anchor")
+        resp = client.post("/api/calibration/homography/step/anchor/confirm")
         assert resp.status_code == 200
-        resp = client.post("/api/calibration/homography/tip_skip")
+        resp = client.post("/api/calibration/homography/step/tip/skip")
         assert resp.status_code == 200
 
         # sweep 应检测图像中的红色块
-        resp = client.post("/api/calibration/homography/sweep")
+        resp = client.post("/api/calibration/homography/step/sweep/confirm")
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "confirmed"

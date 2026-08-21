@@ -191,15 +191,15 @@ def _write_block_image(img_dir, name, cx, cy):
 
 def _start_anchor_sweep_all(client, gui, tmp_path, total):
     """anchor → 跳过杯尖双触（issue #658 可选相位）→ 按游标扫完全部点（每点不同像素位置），返回最后一次 sweep 响应。"""
-    assert client.post("/api/calibration/homography/anchor").status_code == 200
-    assert client.post("/api/calibration/homography/tip_skip").status_code == 200
+    assert client.post("/api/calibration/homography/step/anchor/confirm").status_code == 200
+    assert client.post("/api/calibration/homography/step/tip/skip").status_code == 200
     img_dir = tmp_path / "images"
     last = None
     for i in range(total):
         gui._latest_image["path"] = _write_block_image(
             img_dir, f"{i:02d}_pt.jpeg", 100 + (i % 4) * 140, 100 + ((i // 4) % 3) * 110
         )
-        last = client.post("/api/calibration/homography/sweep")
+        last = client.post("/api/calibration/homography/step/sweep/confirm")
         assert last.status_code == 200
     return last.json()
 
@@ -289,13 +289,13 @@ class TestShapeApi:
         client, tmp_path, gui = shape_app
         resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "cross5"})
         assert resp.json()["total_points"] == 15
-        assert client.post("/api/calibration/homography/anchor").status_code == 200
-        assert client.post("/api/calibration/homography/tip_skip").status_code == 200
+        assert client.post("/api/calibration/homography/step/anchor/confirm").status_code == 200
+        assert client.post("/api/calibration/homography/step/tip/skip").status_code == 200
 
         # 指定 index 重扫语义按 15 点校验
-        assert client.post("/api/calibration/homography/sweep", json={"index": 15}).status_code == 400
+        assert client.post("/api/calibration/homography/step/sweep/confirm", json={"index": 15}).status_code == 400
         gui._latest_image["path"] = _write_block_image(tmp_path / "images", "pt14.jpeg", 320, 240)
-        resp = client.post("/api/calibration/homography/sweep", json={"index": 14})
+        resp = client.post("/api/calibration/homography/step/sweep/confirm", json={"index": 14})
         assert resp.status_code == 200
         assert resp.json()["index"] == 14
 
@@ -307,8 +307,8 @@ class TestShapeApi:
             gui._latest_image["path"] = _write_block_image(
                 img_dir, f"c{i:02d}.jpeg", 120 + (i % 5) * 90, 120 + ((i // 5) % 3) * 90
             )
-            last = client.post("/api/calibration/homography/sweep")
+            last = client.post("/api/calibration/homography/step/sweep/confirm")
             assert last.status_code == 200
         assert last.json()["phase"] == "review"
         # 扫完后缺省调用被拒（游标越界 400），须指定 index 重扫
-        assert client.post("/api/calibration/homography/sweep").status_code == 400
+        assert client.post("/api/calibration/homography/step/sweep/confirm").status_code == 400

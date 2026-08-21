@@ -15,10 +15,15 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from calibration_session_testkit import (  # noqa: E402
+    SOURCE_OBS,
+    SWEEP_ANCHOR_POSE,
+    SWEEP_BLOCK_XY,
+    SWEEP_OBS,
+    SWEEP_WAYPOINTS,
+)
 from camera_model_testkit import (  # noqa: E402
-    ANCHOR_PLANE_PHYS,
     ANCHOR_TOUCH,
-    CUP_OFFSET,
     FOCAL,
     consistent_detection,
     flange_pose,
@@ -36,23 +41,17 @@ from embodied_agent.robot.waypoint import (  # noqa: E402
 from embodied_agent.vision.colors import ZH_TO_EN  # noqa: E402
 from robot_protocol.pose import RobotPose, rpy_to_quaternion  # noqa: E402
 
-# 完整会话夹具（session_app）的几何真值（与 test_homography_sweep.py 同源）：
-# 标定块顶面在 BLOCK_XY，锚定 = 块顶接触高度；槽底 = 块顶 − 30mm；台面 = 0.09。
-# 扫点观察位须在 AUBO-i5 工作半径内支撑 150mm 网格 × 3 档（issue #632 anchor
-# 可达性硬闸：testkit 缺省观察位 (0.30,-0.25,0.60) 下高档角点越界）；issue #670
-# 期 2 起 anchor 确认后扫点基准自动归中（无模型 fallback 下 sweep_base = 块世界
-# xy），网格围绕块铺开——块贴近观察位才能让 150mm 网格整体可达
-_SWEEP_OBS = RobotPose(0.20, -0.15, 0.50, *flange_pose().quaternion)
-_BLOCK_XY = (_SWEEP_OBS.x + 0.01, _SWEEP_OBS.y - 0.01)
-_ANCHOR_POSE = RobotPose(_BLOCK_XY[0], _BLOCK_XY[1], ANCHOR_PLANE_PHYS + CUP_OFFSET, *flange_pose().quaternion)
-_SOURCE_OBS = RobotPose(0.28, 0.30, 0.55, *flange_pose().quaternion)
+# 完整会话夹具（session_app）的几何真值随 calibration_session_testkit 单一定义
+# （#672 期 3 收敛）：标定块顶面在 BLOCK_XY，锚定 = 块顶接触高度；槽底 = 块顶
+# − 30mm；台面 = 0.09
+_SWEEP_OBS = SWEEP_OBS
+_BLOCK_XY = SWEEP_BLOCK_XY
+_ANCHOR_POSE = SWEEP_ANCHOR_POSE
+_SOURCE_OBS = SOURCE_OBS
 _SLOT_FLOOR_TOUCH = ANCHOR_TOUCH - 0.03
 _TABLE_TOUCH = 0.09
 _BLOCK_HEIGHT = ANCHOR_TOUCH - _SLOT_FLOOR_TOUCH  # = 0.03
-_WAYPOINTS = {
-    TARGET_AREA_OBS: _SWEEP_OBS,
-    SOURCE_AREA_OBS: _SOURCE_OBS,
-}
+_WAYPOINTS = SWEEP_WAYPOINTS
 
 
 @pytest.fixture
@@ -171,13 +170,14 @@ def calibration_app(tmp_path):
 
 
 def _start_and_anchor(client):
-    """进入 sweep 阶段：start → anchor → tip_skip（跳过杯尖双触可选相位，issue #658；
-    anchor 位姿 = 夹具初始位姿 (0.32, 0.12, 0.09)）。"""
+    """进入 sweep 阶段（issue #672 期 3 序列端点）：start → confirm(anchor) →
+    skip(tip)（跳过杯尖双触可选步骤，issue #658；anchor 位姿 = 夹具初始位姿
+    (0.32, 0.12, 0.09)）。"""
     resp = client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS})
     assert resp.status_code == 200
-    resp = client.post("/api/calibration/homography/anchor")
+    resp = client.post("/api/calibration/homography/step/anchor/confirm")
     assert resp.status_code == 200
-    resp = client.post("/api/calibration/homography/tip_skip")
+    resp = client.post("/api/calibration/homography/step/tip/skip")
     assert resp.status_code == 200
 
 
@@ -261,7 +261,7 @@ class TestHomographyCalibrationAPI:
         assert detection.detect(image, EN_RED, SOURCE_AREA_OBS, policy=SearchPolicy.UNION)[0] != []
 
         _start_and_anchor(client)
-        resp = client.post("/api/calibration/homography/sweep")
+        resp = client.post("/api/calibration/homography/step/sweep/confirm")
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "skipped"
@@ -280,7 +280,7 @@ class TestHomographyCalibrationAPI:
         )
 
         _start_and_anchor(client)
-        resp = client.post("/api/calibration/homography/sweep")
+        resp = client.post("/api/calibration/homography/step/sweep/confirm")
         assert resp.status_code == 200
         assert resp.json()["color_profile"] == "calibrated"
         assert resp.json()["status"] == "confirmed"
@@ -289,7 +289,7 @@ class TestHomographyCalibrationAPI:
         """无档案时扫点走默认阈值，响应带 color_profile="default"。"""
         client, _, _ = calibration_app
         _start_and_anchor(client)
-        resp = client.post("/api/calibration/homography/sweep")
+        resp = client.post("/api/calibration/homography/step/sweep/confirm")
         assert resp.status_code == 200
         assert resp.json()["color_profile"] == "default"
 
@@ -304,7 +304,7 @@ class TestHomographyCalibrationAPI:
         gui._latest_image["path"] = blank_path
 
         _start_and_anchor(client)
-        resp = client.post("/api/calibration/homography/sweep")
+        resp = client.post("/api/calibration/homography/step/sweep/confirm")
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "skipped"
@@ -323,7 +323,7 @@ class TestHomographyCalibrationAPI:
         )
 
         _start_and_anchor(client)
-        resp = client.post("/api/calibration/homography/sweep")
+        resp = client.post("/api/calibration/homography/step/sweep/confirm")
         assert resp.status_code == 200
         assert resp.json()["color_profile"] == "default"
 
@@ -341,14 +341,14 @@ class TestAnchorValidation:
         gui._robot_state["pose"] = RobotPose(x=0.3, y=0.1, z=0.15)  # 观察位高度
 
         assert client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS}).status_code == 200
-        resp = client.post("/api/calibration/homography/anchor")
+        resp = client.post("/api/calibration/homography/step/anchor/confirm")
         assert resp.status_code == 400
         assert "标定块正上方" in resp.json()["detail"]
         # 拒绝不推进状态机：仍可重试
         assert client.get("/api/calibration/homography/session").json()["phase"] == "anchor"
 
         gui._robot_state["pose"] = RobotPose(x=0.32, y=0.12, z=0.09)  # 降到物块上方
-        resp = client.post("/api/calibration/homography/anchor")
+        resp = client.post("/api/calibration/homography/step/anchor/confirm")
         assert resp.status_code == 200
         assert resp.json()["anchor"]["z"] == pytest.approx(0.09)
 
@@ -376,8 +376,8 @@ class TestHomographySessionJogApi:
     def test_jog_allowed_in_tip(self, calibration_app):
         client, _, gui = calibration_app
         assert client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS}).status_code == 200
-        assert client.post("/api/calibration/homography/anchor").status_code == 200
-        assert client.post("/api/calibration/homography/tip_prepare", json={"side": "pos"}).status_code == 200
+        assert client.post("/api/calibration/homography/step/anchor/confirm").status_code == 200
+        assert client.post("/api/calibration/homography/step/tip/prepare", json={"side": "pos"}).status_code == 200
         z0 = gui._robot_state["pose"].z
         resp = client.post(
             "/api/calibration/homography/jog",
@@ -574,10 +574,10 @@ def _start_anchor_sweep_all(client, total: int = 27) -> None:
         ).status_code
         == 200
     )
-    assert client.post("/api/calibration/homography/anchor").status_code == 200
-    assert client.post("/api/calibration/homography/tip_skip").status_code == 200
+    assert client.post("/api/calibration/homography/step/anchor/confirm").status_code == 200
+    assert client.post("/api/calibration/homography/step/tip/skip").status_code == 200
     for _ in range(total):
-        assert client.post("/api/calibration/homography/sweep").status_code == 200
+        assert client.post("/api/calibration/homography/step/sweep/confirm").status_code == 200
 
 
 class TestFullSessionFlow:
@@ -591,7 +591,7 @@ class TestFullSessionFlow:
         _start_anchor_sweep_all(client)
         assert client.get("/api/calibration/homography/session").json()["phase"] == "review"
 
-        finish = client.post("/api/calibration/homography/finish")
+        finish = client.post("/api/calibration/homography/step/review/confirm")
         assert finish.status_code == 200
         data = finish.json()
         assert data["published"] is True
@@ -614,7 +614,7 @@ class TestFullSessionFlow:
         # 复核阶段人工剔除第 2 档（序号 9..17）中的 5 个 → 剩 4 个 < 6
         for index in range(9, 14):
             assert client.post("/api/calibration/homography/exclude", json={"index": index}).status_code == 200
-        resp = client.post("/api/calibration/homography/finish")
+        resp = client.post("/api/calibration/homography/step/review/confirm")
         assert resp.status_code == 400
         assert "确认点不足" in resp.json()["detail"]
         assert store.load() is None
@@ -630,7 +630,7 @@ class TestFullSessionFlow:
         confirmed = sum(1 for r in view["records"] if r["status"] == "confirmed")
         assert confirmed == 18
 
-        resp = client.post("/api/calibration/homography/finish")
+        resp = client.post("/api/calibration/homography/step/review/confirm")
         assert resp.status_code == 200
         data = resp.json()
         assert data["point_count"] == 18
@@ -646,9 +646,9 @@ class TestFullSessionFlow:
             ).status_code
             == 200
         )
-        assert client.post("/api/calibration/homography/anchor").status_code == 200
-        assert client.post("/api/calibration/homography/tip_skip").status_code == 200
-        assert client.post("/api/calibration/homography/sweep").status_code == 200
+        assert client.post("/api/calibration/homography/step/anchor/confirm").status_code == 200
+        assert client.post("/api/calibration/homography/step/tip/skip").status_code == 200
+        assert client.post("/api/calibration/homography/step/sweep/confirm").status_code == 200
 
         resp = client.post("/api/calibration/homography/cancel")
         assert resp.status_code == 200
@@ -664,7 +664,7 @@ class TestFullSessionFlow:
         assert status["distortion_active"] is False  # 未标定
 
         _start_anchor_sweep_all(client)
-        client.post("/api/calibration/homography/finish")
+        client.post("/api/calibration/homography/step/review/confirm")
         status = client.get("/api/calibration/homography/status").json()["model"]
         assert status["calibrated"] is True
         # 合成模型畸变非全零且 config 缺省 apply=True → active
@@ -859,17 +859,17 @@ class TestTipTouchApi:
     def test_tip_endpoints_phase_guards(self, calibration_app):
         client, _, _ = calibration_app
         # 未开始会话
-        assert client.post("/api/calibration/homography/tip_prepare", json={"side": "pos"}).status_code == 400
+        assert client.post("/api/calibration/homography/step/tip/prepare", json={"side": "pos"}).status_code == 400
         assert client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS}).status_code == 200
         # anchor 相位不允许双触操作
-        assert client.post("/api/calibration/homography/tip_prepare", json={"side": "pos"}).status_code == 400
-        assert client.post("/api/calibration/homography/tip_skip").status_code == 400
+        assert client.post("/api/calibration/homography/step/tip/prepare", json={"side": "pos"}).status_code == 400
+        assert client.post("/api/calibration/homography/step/tip/skip").status_code == 400
 
     def test_tip_prepare_moves_to_offset_yaw_pose(self, calibration_app):
         client, _, gui = calibration_app
         client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS})
-        client.post("/api/calibration/homography/anchor")
-        resp = client.post("/api/calibration/homography/tip_prepare", json={"side": "pos"})
+        client.post("/api/calibration/homography/step/anchor/confirm")
+        resp = client.post("/api/calibration/homography/step/tip/prepare", json={"side": "pos"})
         assert resp.status_code == 200
         pose = gui._robot_state["pose"]
         assert pose.x == pytest.approx(0.32)  # anchor xy
@@ -877,23 +877,23 @@ class TestTipTouchApi:
         assert pose.z == pytest.approx(0.09 + 0.05)  # anchor z + 就位安全余量
         assert math.degrees(pose.rz) == pytest.approx(45.0)  # 观察位 rz=0 偏 +45°
         # 非法 side
-        assert client.post("/api/calibration/homography/tip_prepare", json={"side": "up"}).status_code == 400
+        assert client.post("/api/calibration/homography/step/tip/prepare", json={"side": "up"}).status_code == 400
 
     def test_tip_confirm_z_guard_and_skip_flow(self, calibration_app):
         client, _, gui = calibration_app
         client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS})
-        client.post("/api/calibration/homography/anchor")
-        client.post("/api/calibration/homography/tip_prepare", json={"side": "pos"})
+        client.post("/api/calibration/homography/step/anchor/confirm")
+        client.post("/api/calibration/homography/step/tip/prepare", json={"side": "pos"})
         # 臂还在就位高度（未点动下降）→ z 窗口 400
-        assert client.post("/api/calibration/homography/tip_confirm", json={"side": "pos"}).status_code == 400
+        assert client.post("/api/calibration/homography/step/tip/confirm", json={"side": "pos"}).status_code == 400
         # 人工 z 向点动下降到接触（姿态保持 +45°）
         qw, qx, qy, qz = rpy_to_quaternion(0.0, 0.0, math.radians(45.0))
         gui._robot_state["pose"] = RobotPose(x=0.33, y=0.13, z=0.09, qw=qw, qx=qx, qy=qy, qz=qz)
-        resp = client.post("/api/calibration/homography/tip_confirm", json={"side": "pos"})
+        resp = client.post("/api/calibration/homography/step/tip/confirm", json={"side": "pos"})
         assert resp.status_code == 200
         assert resp.json()["tip_touches"] == ["pos"]
         # 只触一侧即跳过 → 进 sweep，偏心未测量
-        resp = client.post("/api/calibration/homography/tip_skip")
+        resp = client.post("/api/calibration/homography/step/tip/skip")
         assert resp.status_code == 200
         assert resp.json()["phase"] == "sweep"
         assert resp.json()["tip_eccentricity_xy"] is None
