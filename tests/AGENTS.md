@@ -2,6 +2,25 @@
 
 本目录是项目的全量 pytest 测试套件，按业务域分子目录组织。
 
+## ⚠️ 核心纪律（写/改测试前必读；常开指导票 #689）
+
+1. **先判层再写**——分层模型与各层替身/数据/断言边界固定，同一生产数学只在一层锁（L0 锁数学后，L1/L2 只断行为，不再重复断言数值）：
+
+   | 层 | 测什么 | 替身 | 数据来源 | 断言边界 |
+   |------|------|------|------|------|
+   | L0 纯数学单测 | 能力原子/纯函数 | 无替身，直接 import 生产数学 | 手工构造值 | 独立 oracle（如 cv2.projectPoints）或闭式解，禁复刻生产公式 |
+   | L1 服务对象测试 | 服务对象高阶方法 | fake 只伪造 I/O 边界（TCP/WS/子进程/相机），复用生产数学与共享 testkit | 模块 testkit 单一事实来源 | 只断公开接口，禁 `._` 私有 |
+   | L2 集成/回放 | 全栈装配（冒烟服务 + 真实业务服务对象） | 冒烟服务（tools/，业务代码经 TCP 接入，真假不可分） | 回放数据集 | 端到端结果 + 关键中间产物 |
+   | L3 live/数据集回归 | 真实资源（LM Studio、真机照片、GPU 模型） | 无 | 真实采集 | 同 L1/L2 |
+
+   （模块设计规范配套：[`docs/design/11-pluggable-module-spec.md`](../docs/design/11-pluggable-module-spec.md)——插拔的前提是接口稳定，测试只锁接口）
+
+2. **断言只走公开接口**：测试不得读写生产对象的 `._` 私有属性/内部结构——锁死实现细节的测试会惩罚接口后面的一切重组，与插拔化直接冲突。存量锁私有的测试在对应模块插拔迁移时**同 PR 改为接口断言**（迁移必然触发其变红）；刻意锁装配关系的"接线锁"（如 `test_agent_wiring.py`）豁免，但须注释标明豁免原因。
+
+3. **测试与数据同生共死**：依赖真实数据集的测试随数据集存亡——数据集退役则测试同批删除，不留 skip 僵尸；新数据集采集时随数据一起恢复。可本地构造的数据必须补环境创建环节，不加 skip。环境在线性例外（LM Studio 在不在线、GPU 模型文件在不在、CI 无 GPU）：允许 skipif 守卫，但守卫条件与依赖资源须注释登记。单元测试无需 GPU 即可跑。
+
+4. **替身只伪造 I/O，共享替身收敛 testkit**：fake 不得重写业务算法或位姿合成逻辑——复刻生产公式等于让测试给自己的副本背书；生产逻辑难以在测试中复用时，抽成不依赖 I/O 的独立模块供测试直接 import。**tools/ 侧冒烟服务同样受约束**（可 import `src/robot_protocol` 复用底座数学，禁止复制——已发生数值漂移事故：冒烟侧 `ARM_REACH` 与生产 `AUBO_I5_WORK_RADIUS_M` 不一致）。同模块复用的 fake 家族与测试数据收敛到模块级 testkit 文件（`*_testkit.py` / `testkit_data.py`，命名沿用 step_testkit 先例，避免与 conftest 同名遮蔽），同目录不得各自复制；新模块测试第一天就建 testkit；GUI 路由测试的 app/TestClient 搭建走 `gui/conftest.py` 共享 fixture。
+
 ## 子目录地图
 
 按 src 三大顶层包分块：`embodied_agent/`（Agent 主控全量测试，内部按功能模块分子目录）、`simulator/`、`robot_protocol/`。
@@ -34,9 +53,7 @@
 - `tests/embodied_agent/gui/payloads.py` 是 gui 测试请求体单一事实来源（issue #595 试点）：每个端点族一个工厂函数（`f(...核心语义参数..., **overrides)` 返回 dict），工厂实例化生产 Pydantic 请求模型并 `model_dump()`——字段名与字段默认值由生产模型单点拥有（改字段名/默认值只动模型，测试自动跟随），`overrides` 覆盖/追加个别字段（`{**Model(...).model_dump(), **overrides}`）。gui 路由测试的 HTTP 请求体一律经 payloads 工厂产出，不再手写 dict。
 - `tests/embodied_agent/vision/color_testkit.py` 是 vision 测试颜色名单一事实来源（issue #611）：中文色名锚点（`ZH_RED` 等，测试侧唯一定义处）＋英文色名自生产 `vision.colors.ZH_TO_EN` 派生（`EN_RED` 等，生产改名自动跟随）＋英文六色全集（`COLORS_EN`）。测试引用颜色名一律经此模块符号，不再手打字面量；数据集真值契约（检出数/像素/容差/照片名）不进本模块，留在各测试文件。
 - 目录名不得与 Python 标准库重名（如 logging → infra）。
-- 需要真实模型文件的集成测试会自动跳过，无需 GPU 即可跑单元测试。
 - 真实 LLM 用例（`lm_studio_online` fixture）跨 xdist worker 互斥串行（issue #365，filelock 文件锁，锁文件在 `.pytest_cache/`）：本地 2B 模型被并发打会 400 terminated；OS 级锁随进程释放，worker 崩溃不留 stale 锁；离线 skip 路径不触锁，零成本。
-- 测试替身只许伪造 I/O（连接、拍照、运动下发），不得重写业务算法或位姿合成逻辑——fake 里复刻生产公式，等于让测试给自己的副本背书；生产逻辑难以在测试中复用时，应将其抽成不依赖 I/O 的独立模块供测试直接 import，而不是抄一遍。
 - 单测试目标 <5s；硬上限 220s（已配 pytest-timeout，见 `pyproject.toml`
   `[tool.pytest.ini_options]` 的 `timeout = 220`，挂死的测试会被杀掉并 dump 栈）。
 

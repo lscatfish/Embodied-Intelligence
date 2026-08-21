@@ -12,3 +12,4 @@ tools/vm_smoke_server/data/smoke_images/**/*.jpeg filter=lfs diff=lfs merge=lfs 
 tests/embodied_agent/data/**/*.jpg filter=lfs diff=lfs merge=lfs -text
 tests/embodied_agent/data/**/*.jpeg filter=lfs diff=lfs merge=lfs -text
 tests/embodied_agent/data/kws_samples/**/*.wav filter=lfs diff=lfs merge=lfs -text
+docs/assets/taskbook/*.png filter=lfs diff=lfs merge=lfs -text

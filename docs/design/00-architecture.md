@@ -66,7 +66,7 @@ PC 是唯一决策中心，所有外设通过 TCP/WebSocket 接入：
 | **speech** | `src/embodied_agent/speech/` | 已实现 | PC 语音服务 + EAI_BOX bridge + `SpeechClient` |
 | **health** | `src/embodied_agent/health.py` | 已实现 | `SystemHealthMonitor` 统一五项健康快照、防抖、single-flight 探活与状态变化日志 |
 | **net** | `src/embodied_agent/net/` | 已实现 | `TcpLineClient` 行分隔 TCP 基类（锁内惰性重连/探活/冷却/半开探测，RobotClient/VmClient 共用）+ `http.py` HTTP 客户端工厂（共享 certifi SSLContext） |
-| **calibration** | `src/embodied_agent/calibration/` | 已实现 | N 点 Homography 目录/扫点 + 六自由度放置校正 `PlacementCorrectionService` / `PlacementCorrectionStore` |
+| **calibration** | `src/embodied_agent/calibration/` | 已实现 | 全局相机模型标定（扫点 + 平面存档）+ 六自由度放置校正 `PlacementCorrectionService` / `PlacementCorrectionStore` |
 | **motion** | `src/embodied_agent/motion/` | 已实现 | 运动动作目录/档案快照（`configuration.py`，36 项）+ `MotionManager` 六类业务 flow（`flows/`）；任务/标定/调试/恢复运动统一经此边界（ADR 0005） |
 | **gui** | `src/embodied_agent/gui/` | 已实现 | FastAPI + Socket.IO + 点位管理 + 预检 + 日志查看器 |
 | **logging** | `src/embodied_agent/logging_utils.py` | 已实现 | `@logged` 方法级调用/结果/耗时/异常日志 |
@@ -159,7 +159,7 @@ EAI_BOX 麦克风
 - **PCM 发送可靠性**（`pc_service.py`）：PC 向 EAI_BOX 发送播报 PCM 时采用 **16 KB 分片**、**单次 `send` 5 秒超时**、**整段最多 3 次重发**；全部失败时主动关闭连接触发盒子重连，避免 TCP 重传黑洞拖死事件循环。
 - **循环看门狗取证**（`pc_service.py`）：PC 语音服务内运行事件循环心跳 + `faulthandler` C 级定时器，事件循环冻结超过阈值时 dump 全线程 Python 栈到 `data/logs/loop_dump_*.txt`。
 - **Agent 端 `SpeechClient`**（`speech/client.py`）：连接 PC 语音服务的事件流，支持断线自动重连、TTS 请求、`wait_for_tts_done()` 按 `request_id` 精确匹配。
-- **GUI 起停**：`gui/speech_service.py` 的 `LocalSpeechServiceManager` 提供 `start()` / `stop()` / `status()`，通过端口反查 PID 强制停止子进程树。
+- **GUI 起停**：`gui/ops/speech_service.py` 的 `LocalSpeechServiceManager` 提供 `start()` / `stop()` / `status()`，通过端口反查 PID 强制停止子进程树。
 
 ## 配置热更新体系
 
@@ -189,7 +189,7 @@ EAI_BOX 麦克风
 1. **CLI 冒烟服务**：
    - `embodied-agent debug vm`：启动 `tools/vm_smoke_server`，模拟 VisionMaster 的检测/拍照/已移动状态。
    - `embodied-agent debug robot`：启动 `tools/aubo_smoke_server`，状态化模拟 AUBO 机械臂（`MOVEJ`/`GETPOSE`/运动延迟/错误注入）。
-2. **REST API**：`gui/debug_routes.py` 提供 `/api/debug/vision/probe`、`/api/debug/vision/detect`、`/api/debug/vision/capture`，Agent 未启动时返回 503。
+2. **REST API**：`src/embodied_agent/debug/router.py` 聚合 `/api/debug/arm/*`（仅机械臂手动调试），Agent 未启动时返回 503。
 3. **Web Debug 页**：前端对应页面直接调用上述 `/api/debug/*` 接口进行模块级冒烟。
 
 ## 日志体系
@@ -214,7 +214,6 @@ EAI_BOX 麦克风
 |------|------|------|
 | `aubo_smoke_server` | `tools/aubo_smoke_server/main.py` | 状态化 AUBO TCP 冒烟服务端，离线跑通任务流程 |
 | `vm_smoke_server` | `tools/vm_smoke_server/main.py` | VisionMaster TCP 冒烟服务端，支持区域、拍照固定、已移动物块模拟 |
-| `eai_diag` | `tools/eai_diag/main.py` | EAI_BOX 卡死瞬间 SSH 取证（进程/日志/aplay/网络/内存） |
 | `benchmarks` | `tools/benchmarks/tts_cpu_vs_gpu.py` | Piper TTS CPU 基准 + ASR unload 副作用复现 |
 
 > 仓库中另有 `speech_mock`、`vm_tcp_test` 等辅助工具，详见 `tools/README.md`。
