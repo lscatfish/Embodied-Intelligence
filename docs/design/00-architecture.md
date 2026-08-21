@@ -124,7 +124,6 @@ PC 是唯一决策中心，所有外设通过 TCP/WebSocket 接入：
 | `uv run embodied-agent speech pc` | 启动 PC 语音服务（独立进程，GUI 可起停） |
 | `uv run embodied-agent speech eai-bridge` | 启动 EAI_BOX 音频桥接（部署后运行在盒子上） |
 | `uv run embodied-agent debug vm` | 启动 VisionMaster 冒烟服务端（离线联调） |
-| `uv run embodied-agent debug robot` | 启动 AUBO 机械臂冒烟服务端（离线联调） |
 
 > 本项目统一使用 `uv` 管理依赖，禁止裸跑 `uv sync`，语音/开发环境使用 `uv sync --extra speech --extra dev`。详见 `AGENTS.md`。
 
@@ -188,7 +187,7 @@ EAI_BOX 麦克风
 
 1. **CLI 冒烟服务**：
    - `embodied-agent debug vm`：启动 `tools/vm_smoke_server`，模拟 VisionMaster 的检测/拍照/已移动状态。
-   - `embodied-agent debug robot`：启动 `tools/aubo_smoke_server`，状态化模拟 AUBO 机械臂（`MOVEJ`/`GETPOSE`/运动延迟/错误注入）。
+   - AUBO 侧离线联调替身已由仿真机械臂 TCP 服务端（`src/simulator/net/robot_server.py`）取代，经 `embodied-sim` 启动或测试内 `create_robot_server` 编程式拉起（`tools/aubo_smoke_server` 已退役删除，#681）。
 2. **REST API**：`src/embodied_agent/debug/router.py` 聚合 `/api/debug/arm/*`（仅机械臂手动调试），Agent 未启动时返回 503。
 3. **Web Debug 页**：前端对应页面直接调用上述 `/api/debug/*` 接口进行模块级冒烟。
 
@@ -212,7 +211,6 @@ EAI_BOX 麦克风
 
 | 工具 | 路径 | 用途 |
 |------|------|------|
-| `aubo_smoke_server` | `tools/aubo_smoke_server/main.py` | 状态化 AUBO TCP 冒烟服务端，离线跑通任务流程 |
 | `vm_smoke_server` | `tools/vm_smoke_server/main.py` | VisionMaster TCP 冒烟服务端，支持区域、拍照固定、已移动物块模拟 |
 | `benchmarks` | `tools/benchmarks/tts_cpu_vs_gpu.py` | Piper TTS CPU 基准 + ASR unload 副作用复现 |
 

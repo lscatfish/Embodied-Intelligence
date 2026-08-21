@@ -119,7 +119,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | ------ | ------ | ------ |
 | `src/` | 源码：`src/embodied_agent/`（Agent 主控）、`src/simulator/`（仿真世界）、`src/robot_protocol/`（中立协议底座），见"架构概览" | — |
 | `tests/` | 测试单树，按 src 三大顶层包分块（embodied_agent / simulator / robot_protocol） | 见下文 tests/ 小节 |
-| `tools/` | 独立辅助工具包（VM/AUBO 冒烟服务等） | 见下文 tools/ 小节；`src/` 禁静态 import `tools/`，`tools/` 可复用 `src/` 公共能力 |
+| `tools/` | 独立辅助工具包（VM 冒烟服务等） | 见下文 tools/ 小节；`src/` 禁静态 import `tools/`，`tools/` 可复用 `src/` 公共能力 |
 | `assets/` | 预合成语音素材（`speech/*.wav`：唤醒应答"我在"、任务开始/完成播报等） | — |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案，详见其 README） | 不参与主线构建/引用/CI，仅主线无法运行时考虑 |
 | `runtime_config/` | 统一现场配置包：清单、点位、观测站位配置（`observation_stations.json`，issue #550）、运动动作分配、颜色档案、全局相机模型（`calibration/camera_model.json`，#590）、放置校正样本与证据 | 运行时生成；启动时缺失项自动补默认并警告、损坏项校验抛错（#629） |
@@ -140,7 +140,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 
 每个工具独立成包（包名即工具名）。工具清单地图、铁律与冒烟服务角色见 [tools/AGENTS.md](tools/AGENTS.md)，用法细节看各工具自身 README（组织方式见 [tools/README.md](tools/README.md)）
 
-冒烟服务（离线联调替身）由 CLI `debug vm` / `debug robot` 经 `importlib` 动态加载 `tools/*/main.py` 启动——该动态加载是 `src/` 对 `tools/` 的唯一例外；冒烟服务不 import `src/` 任何模块，测试经 `sys.path.insert` 直接 import
+冒烟服务（离线联调替身）由 CLI `debug vm` 经 `importlib` 动态加载 `tools/*/main.py` 启动——该动态加载是 `src/` 对 `tools/` 的唯一例外；冒烟服务不 import `src/` 任何模块，测试经 `sys.path.insert` 直接 import
 
 ## 补充说明
 

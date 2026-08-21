@@ -17,7 +17,10 @@ import pytest
 
 # 复用 test_agent_flow 的 Mock 群（tests/agent 目录入 sys.path，同 test_mapping_guard 惯例）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_agent_flow import MockSpeech, drive_orchestrator, make_ctx  # noqa: E402
+# speech 目录入 sys.path（speech_testkit 语音替身，issue #682 收敛）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
+from speech_testkit import FakeSpeechClient  # noqa: E402
+from test_agent_flow import drive_orchestrator, make_ctx  # noqa: E402
 
 from embodied_agent.agent.orchestrator import AgentOrchestrator  # noqa: E402
 from embodied_agent.agent.state import AgentState  # noqa: E402
@@ -26,7 +29,7 @@ from embodied_agent.ai.models import AssemblyTask  # noqa: E402
 from embodied_agent.speech.announcer import Announcer  # noqa: E402
 
 
-class BlockingSpeech(MockSpeech):
+class BlockingSpeech(FakeSpeechClient):
     """总起句播完事件可挂起的语音 mock：speak 立即返回，wait_for_tts_done 挂起直到放行。
 
     对齐真实客户端时序：speak 的 HTTP 响应返回 ≠ 播完，tts.finished 事件才标志播完。

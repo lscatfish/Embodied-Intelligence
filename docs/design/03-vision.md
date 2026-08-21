@@ -446,7 +446,7 @@ src/embodied_agent/calibration/
 src/embodied_agent/gui/
 └── routes.py               # /api/images/*、标定与业务端点
 
-src/embodied_agent/cli.py   # debug vm / debug robot 命令
+src/embodied_agent/cli.py   # debug vm 命令
 
 tools/vm_smoke_server/
 └── main.py                 # VM 冒烟服务端
