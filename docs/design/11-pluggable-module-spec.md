@@ -77,7 +77,10 @@ Agent = **调度核心（宿主）** + **能力插件**。类比 VSCode：编辑
 `optical_footprint_xy`、无模型退回机械偏移基准，删除归中动作后扫点以 anchor 位姿
 为基准照常执行。
 
-反例（现状债务，随期 3 迁移消除）：标定会话步骤写死在会话类里，删一步要改类。
+落地形态：homography 会话已迁序列引擎（`calibration/sequence.py` +
+`HOMOGRAPHY_SEQUENCE`，#672 期 3 PR-A；「删除 CupTipDualTouchStep 其余步骤零
+改动」有测试锁定）。反例（现状债务，随期 3 后续 PR 消除）：plane / verticality /
+placement 会话步骤仍写死在会话类里，删一步要改类。
 
 ### 2.3 数据存档兼容（存储兼容）
 
@@ -114,8 +117,10 @@ Agent = **调度核心（宿主）** + **能力插件**。类比 VSCode：编辑
 
 ### 3.3 流程动作（序列层）
 
-- 形态：动作序列中的一步，实现统一小接口（`prepare() → run() → confirm()/skip()`
-  一族，以 sequencer 落地形态为准，#672）。
+- 形态：动作序列中的一步，实现统一小接口——**以 calibration 序列引擎
+  （`calibration/sequence.py`，#672 期 3）落地的四方法为准：`prepare / confirm /
+  skip / view`**（无 run：prepare 吸收就位动作；多点步 confirm 逐次推进并以
+  返回 `done` 声明完成）。
 - 判属：多步流程中的一步 → 动作；单步就能完成的操作直接调服务对象，不强行套序列。
 - 纪律：2.2 的两条硬条款在此层强制；动作只依赖流程状态 + 注入的服务对象，不依赖
   其他动作实例。
