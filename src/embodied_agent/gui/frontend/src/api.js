@@ -156,14 +156,13 @@ export const api = {
   debugArmSetLimits: (data) => request('POST', '/debug/arm/limits', data),
   debugArmGotoPose: (data) => request('POST', '/debug/arm/goto_pose', data),
   debugArmCommand: (command) => request('POST', '/debug/arm/command', { command }),
-  // 九点标定（Homography，多层标定层）
+  // 九点标定（Homography，全局相机模型）
   homographyStatus: () => request('GET', '/calibration/homography/status'),
   homographySession: () => request('GET', '/calibration/homography/session'),
   homographyShapes: () => request('GET', '/calibration/homography/shapes'),
-  homographyStart: ({ waypoint = 'target_area_obs', tableWaypoint = 'source_area_obs', color = 'RED', gridStepMm = 40, shape = 'grid3x3', force = false }) =>
+  homographyStart: ({ waypoint = 'target_area_obs', color = 'RED', gridStepMm = 40, shape = 'grid3x3', force = false }) =>
     request('POST', '/calibration/homography/start', {
       waypoint,
-      table_waypoint: tableWaypoint,
       color,
       grid_step_mm: gridStepMm,
       shape,
@@ -175,8 +174,25 @@ export const api = {
   homographyCancel: () => request('POST', '/calibration/homography/cancel'),
   homographyExclude: (index) => request('POST', '/calibration/homography/exclude', { index }),
   homographyFinish: () => request('POST', '/calibration/homography/finish'),
-  homographyTable: () => request('POST', '/calibration/homography/table'),
   homographyDeleteModel: () => request('DELETE', '/calibration/homography/model'),
+  // 平面标定（模块 2：槽底 + 台面多拍聚合，issue #649）
+  planeStatus: () => request('GET', '/calibration/plane/status'),
+  planeStart: ({ color = 'RED', gridStepMm = 40, shape = 'grid3x3', force = false }) =>
+    request('POST', '/calibration/plane/start', {
+      color,
+      grid_step_mm: gridStepMm,
+      shape,
+      force,
+    }),
+  planeCapture: () => request('POST', '/calibration/plane/capture'),
+  planeGridSweep: (index = null) =>
+    request('POST', '/calibration/plane/grid_sweep', index === null ? {} : { index }),
+  planeJog: (axis, direction, translationStepMm) =>
+    request('POST', '/calibration/plane/jog', { axis, direction, translation_step_mm: translationStepMm }),
+  planeJogSteps: () => request('GET', '/calibration/plane/jog_steps'),
+  planeConfirmSlots: () => request('POST', '/calibration/plane/confirm_slots'),
+  planeConfirmTable: () => request('POST', '/calibration/plane/confirm_table'),
+  planeCancel: () => request('POST', '/calibration/plane/cancel'),
   // 颜色标定（按观察位 HSV 档案）
   colorCalibCapture: (waypoint) => request('POST', '/calibration/color/capture', { waypoint }),
   colorCalibSample: (data) => request('POST', '/calibration/color/sample', data),
