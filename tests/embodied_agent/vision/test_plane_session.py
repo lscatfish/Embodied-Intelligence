@@ -1,0 +1,394 @@
+"""PlaneCalibrationService 平面标定会话状态机直测（issue #649 模块 2）。
+
+直接注入 fake 依赖驱动：前置校验（模块 1 已发布）→ 阶段 A 槽底多拍聚合
+（原地拍 / 平移点动+拍 / 自动网格扫）→ confirm_slots（槽底 = 各槽中位数的
+中位数；覆盖不足只警告不阻断）→ 阶段 B 台面块顶多拍 → confirm_table
+（sanity 警告不阻断；update_plane_archives 写盘 + 指纹变化）。
+检测像素经 camera_model_testkit 投影 oracle 生成（与生产解算数学自洽）。
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+cv2 = pytest.importorskip("cv2")
+
+import asyncio  # noqa: E402
+
+from camera_model_testkit import (  # noqa: E402
+    ANCHOR_TOUCH,
+    WIDTH,
+    consistent_detection,
+    flange_pose,
+    synthetic_model,
+)
+from color_testkit import EN_RED  # noqa: E402
+
+from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
+from embodied_agent.calibration.plane_session import (  # noqa: E402
+    PlaneCalibrationError,
+    PlaneCalibrationService,
+)
+from embodied_agent.config import AppConfig  # noqa: E402
+from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
+from embodied_agent.vision.colors import ZH_TO_EN, to_en  # noqa: E402
+from robot_protocol.pose import RobotPose, rpy_to_quaternion  # noqa: E402
+
+# 场景几何（与 test_homography_sweep.py 同源口径）：
+# 锚定块顶面接触 = ANCHOR_TOUCH；槽底 = 块顶 − 30mm；台面 = 0.09；块高 = 0.03
+SLOT_FLOOR_TOUCH = ANCHOR_TOUCH - 0.03
+TABLE_TOUCH = 0.09
+BLOCK_HEIGHT = ANCHOR_TOUCH - SLOT_FLOOR_TOUCH  # = 0.03
+BLOCK_XY = (0.466, -0.244)  # 源区台面上标定块中心
+SOURCE_OBS = RobotPose(0.28, 0.30, 0.55, *flange_pose().quaternion)
+_WAYPOINTS = {
+    TARGET_AREA_OBS: flange_pose(),
+    SOURCE_AREA_OBS: SOURCE_OBS,
+}
+# 六槽印刷世界位置（85mm 间距，与 homography 会话同源）
+SLOT_CENTERS = {en: (0.42 + 0.085 * i, -0.24) for i, en in enumerate(ZH_TO_EN.values())}
+
+
+class FakeRobot:
+    """状态驱动的机械臂 fake：move_to/goto 改当前位姿，get_pose 读回。"""
+
+    def __init__(self, pose=None):
+        self.pose = pose or flange_pose()
+        self.moves: list[RobotPose] = []
+
+    async def get_pose(self) -> RobotPose:
+        return self.pose
+
+    async def move_to(self, pose, speed_gear=None) -> bool:
+        self.pose = pose
+        self.moves.append(pose)
+        return True
+
+    async def goto_waypoint(self, name: str, speed_gear=None) -> bool:
+        self.pose = _WAYPOINTS.get(name) or flange_pose()
+        return True
+
+
+class FakeWaypoints:
+    def get(self, name: str):
+        return _WAYPOINTS.get(name)
+
+
+class FakeHomographyMotion:
+    """HomographyMotion fake：只伪造 move_sweep I/O，委托 FakeRobot。"""
+
+    def __init__(self, robot: FakeRobot):
+        self._robot = robot
+
+    async def move_sweep(self, pose) -> bool:
+        return await self._robot.move_to(pose)
+
+
+class FakePlacementMotion:
+    """PlacementMotion fake：只伪造 jog_translation I/O（相对平移），委托 FakeRobot。"""
+
+    def __init__(self, robot: FakeRobot):
+        self._robot = robot
+
+    async def jog_translation(self, dx: float, dy: float, dz: float) -> bool:
+        pose = self._robot.pose
+        return await self._robot.move_to(RobotPose(pose.x + dx, pose.y + dy, pose.z + dz, *pose.quaternion))
+
+
+class FakeMotionManager:
+    def __init__(self, robot: FakeRobot):
+        self._robot = robot
+
+    async def start_homography(self):
+        return FakeHomographyMotion(self._robot)
+
+    async def start_placement(self):
+        return FakePlacementMotion(self._robot)
+
+
+class FakePlaneDetection:
+    """平面标定检测 fake：按当帧臂位姿经投影 oracle 生成与生产数学自洽的像素。
+
+    - 阶段 A（TARGET 观察位）：按颜色返回对应槽印刷（槽底平面 30mm 方块）；
+    - 阶段 B（SOURCE 观察位）：返回源区台面上的标定块顶（默认已挪到台面；
+      block_on_table=False 时返回块顶仍 ≈ 托盘上块顶，供 sanity 警告测试）；
+    - 控制口：miss（颜色空检）、multi（颜色强制 N 个检测，同色多检测试）。
+    """
+
+    def __init__(self, robot: FakeRobot, *, block_color: str = EN_RED):
+        self._robot = robot
+        self._block_color = to_en(block_color)
+        self.miss: set[str] = set()
+        self.multi: dict[str, int] = {}
+        self.block_on_table = True
+        self.calls = 0
+
+    def detect(self, image, color, waypoint, *, policy=None):
+        self.calls += 1
+        color_en = to_en(color)
+        pose = self._robot.pose
+        if color_en in self.miss:
+            return ([], "calibrated")
+        n = self.multi.pop(color_en, 0)
+        center = SLOT_CENTERS[color_en]
+        if n:
+            # 同色多检：同一槽位返回 n 个方块（疑似托盘上残留物块）
+            return (
+                [consistent_detection(center, plane_touch_z=SLOT_FLOOR_TOUCH, pose=pose) for _ in range(n)],
+                "calibrated",
+            )
+        if waypoint == SOURCE_AREA_OBS:
+            # 阶段 B：只检标定色；块顶 = 台面 + 块高（默认），或托盘上块顶（sanity 场景）
+            block_top = TABLE_TOUCH + BLOCK_HEIGHT if self.block_on_table else ANCHOR_TOUCH
+            return ([consistent_detection(BLOCK_XY, plane_touch_z=block_top, pose=pose)], "calibrated")
+        return ([consistent_detection(center, plane_touch_z=SLOT_FLOOR_TOUCH, pose=pose)], "calibrated")
+
+
+class FakeVision:
+    def __init__(self, image_path: str):
+        self.image_path = image_path
+        self.captures = 0
+
+    async def capture_task_card(self) -> str:
+        self.captures += 1
+        return self.image_path
+
+
+class FakeContext:
+    def __init__(self, vision):
+        self.vision = vision
+
+
+def _config(**overrides) -> AppConfig:
+    values = {"vision_backend": "opencv"}
+    values.update(overrides)
+    return AppConfig(**values)
+
+
+def _image_file(tmp_path) -> str:
+    path = tmp_path / "00_frame.jpeg"
+    cv2.imwrite(str(path), np.zeros((960, WIDTH), dtype=np.uint8))
+    return str(path)
+
+
+def _make_service(tmp_path, *, robot=None, detection=None, publish_model: bool = True):
+    """组装平面标定服务；默认先发布相机模型（平面存档缺省，模块 1 语义）。"""
+    robot = robot or FakeRobot()
+    store = CameraModelStore(tmp_path / "camera_model.json")
+    if publish_model:
+        store.publish(synthetic_model(), plane_archives=None)
+        # 让 fake 机器人初始位姿 = 模型标定基准（朝向/位置与 reference 一致）
+        ref = store.load().model.reference_pose
+        robot.pose = RobotPose(ref.x, ref.y, ref.z, *ref.quaternion)
+    service = PlaneCalibrationService(
+        robot=robot,
+        waypoints=FakeWaypoints(),
+        get_context=lambda: FakeContext(FakeVision(_image_file(tmp_path))),
+        detection=detection or FakePlaneDetection(robot),
+        config=_config(),
+        motion=FakeMotionManager(robot),
+        camera_model_store=store,
+    )
+    return service, robot, store
+
+
+@pytest.mark.asyncio
+async def test_start_requires_published_model(tmp_path):
+    """前置校验：模块 1 未发布 → 明确业务错误「请先完成相机模型标定」。"""
+    service, _robot, _store = _make_service(tmp_path, publish_model=False)
+    with pytest.raises(PlaneCalibrationError, match="请先完成相机模型标定"):
+        await service.start(color=EN_RED)
+
+
+@pytest.mark.asyncio
+async def test_start_requires_color_and_enters_slot(tmp_path):
+    service, _robot, _store = _make_service(tmp_path)
+    res = await service.start(color=EN_RED)
+    assert res["ok"] is True
+    assert res["phase"] == "slot"
+    assert service.session_view()["color"] == EN_RED
+
+
+@pytest.mark.asyncio
+async def test_slot_floor_is_median_of_medians(tmp_path):
+    """两帧全六槽 → 槽底 = 各槽中位数的中位数 = 真值；块高 = anchor − 槽底。"""
+    service, _robot, _store = _make_service(tmp_path)
+    await service.start(color=EN_RED)
+    await service.capture()
+    await service.capture()
+    res = await service.confirm_slots()
+    assert res["phase"] == "table"
+    assert res["slot_floor_touch_z"] == pytest.approx(SLOT_FLOOR_TOUCH, abs=1e-3)
+    assert res["block_height_m"] == pytest.approx(BLOCK_HEIGHT, abs=2e-3)
+
+
+@pytest.mark.asyncio
+async def test_partial_visibility_tolerated(tmp_path):
+    """一帧只看到部分槽（掉 2 色）也正常入账，confirm 只警告不阻断。"""
+    service, _robot, _store = _make_service(tmp_path)
+    detection = service._detection
+    detection.miss = {to_en("黄"), to_en("紫")}
+    await service.start(color=EN_RED)
+    await service.capture()
+    view = service.session_view()
+    covered = sum(1 for c in ZH_TO_EN.values() if view["slot_counts"].get(c, 0) > 0)
+    assert covered == 4
+    res = await service.confirm_slots()
+    assert res["phase"] == "table"
+
+
+@pytest.mark.asyncio
+async def test_multi_detect_skips_frame_and_warns(tmp_path):
+    """一帧某色 ≥2 检测（疑似托盘残留物块）→ 该色当帧不入账 + 警告；下一帧正常入账。"""
+    service, _robot, _store = _make_service(tmp_path)
+    detection = service._detection
+    await service.start(color=EN_RED)
+    detection.multi[EN_RED] = 2
+    await service.capture()
+    view = service.session_view()
+    assert view["slot_counts"].get(EN_RED, 0) == 0
+    assert view["slot_skipped"].get(EN_RED, 0) == 1
+    assert any("残留物块" in w for w in view["warnings"])
+    # 下一帧正常：RED 可入账
+    await service.capture()
+    assert service.session_view()["slot_counts"].get(EN_RED, 0) == 1
+
+
+@pytest.mark.asyncio
+async def test_coverage_insufficient_warns_but_not_blocks(tmp_path):
+    """覆盖不足（1 槽 / 1 样本）只警告不阻断，仍可确认进入阶段 B。"""
+    service, _robot, _store = _make_service(tmp_path)
+    detection = service._detection
+    detection.miss = {to_en(c) for c in ("橙", "黄", "绿", "蓝", "紫")}
+    await service.start(color=EN_RED)
+    await service.capture()  # 仅 RED 1 样本
+    res = await service.confirm_slots()
+    assert res["phase"] == "table"  # 不阻断
+    assert any("覆盖不足" in w for w in res["warnings"])
+    assert any("样本不足" in w for w in res["warnings"])
+
+
+@pytest.mark.asyncio
+async def test_confirm_slots_requires_samples(tmp_path):
+    """零样本确认槽底 → 显式报错（中位数无定义，非覆盖警告可覆盖的场景）。"""
+    service, _robot, _store = _make_service(tmp_path)
+    detection = service._detection
+    detection.miss = set(ZH_TO_EN.values())
+    await service.start(color=EN_RED)
+    await service.capture()  # 全空检，无样本
+    with pytest.raises(PlaneCalibrationError, match="还没有任何槽底样本"):
+        await service.confirm_slots()
+
+
+@pytest.mark.asyncio
+async def test_table_happy_path_publishes_archives(tmp_path):
+    """阶段 B：块顶跨帧中位数 → 台面 = 块顶 − 块高；写盘平面存档 + 指纹变化。"""
+    service, _robot, store = _make_service(tmp_path)
+    await service.start(color=EN_RED)
+    await service.capture()
+    await service.confirm_slots()
+    await service.capture()
+    await service.capture()
+    res = await service.confirm_table()
+    assert res["published"] is True
+    assert res["table_touch_z"] == pytest.approx(TABLE_TOUCH, abs=3e-3)
+    assert res["slot_floor_touch_z"] == pytest.approx(SLOT_FLOOR_TOUCH, abs=1e-3)
+    assert service.session_view() == {"active": False}
+    stored = store.load()
+    assert stored is not None
+    assert stored.plane_archives is not None
+    assert stored.plane_archives.slot_floor_touch_z == pytest.approx(SLOT_FLOOR_TOUCH, abs=1e-3)
+    assert stored.plane_archives.table_touch_z == pytest.approx(TABLE_TOUCH, abs=3e-3)
+
+
+@pytest.mark.asyncio
+async def test_table_sanity_warns_not_blocks(tmp_path):
+    """台面 ≥ 槽底 − 3mm（块未挪到源区台面）→ 警告「台面高于槽底」，不阻断仍发布。"""
+    service, _robot, store = _make_service(tmp_path)
+    detection = service._detection
+    await service.start(color=EN_RED)
+    await service.capture()
+    await service.confirm_slots()
+    # 块顶估计 ≈ 托盘上块顶（未挪走）→ 台面 ≈ 槽底 → 触发 sanity 警告
+    detection.block_on_table = False
+    await service.capture()
+    res = await service.confirm_table()
+    assert res["published"] is True
+    assert any("台面高于槽底" in w for w in res["warnings"])
+    # 存档仍写入（警告不阻断）
+    assert store.load().plane_archives is not None
+
+
+@pytest.mark.asyncio
+async def test_confirm_table_requires_table_samples(tmp_path):
+    """阶段 B 无块顶样本 → 显式报错。"""
+    service, _robot, _store = _make_service(tmp_path)
+    await service.start(color=EN_RED)
+    await service.capture()
+    await service.confirm_slots()
+    with pytest.raises(PlaneCalibrationError, match="还没有台面块顶样本"):
+        await service.confirm_table()
+
+
+@pytest.mark.asyncio
+async def test_grid_sweep_moves_and_accounts_all_slots(tmp_path):
+    """自动网格扫：逐点移动+拍照入账；九点全扫完 grid_done，每槽 9 样本。"""
+    service, robot, _store = _make_service(tmp_path)
+    await service.start(color=EN_RED)
+    res = await service.grid_sweep()
+    assert res["index"] == 0
+    assert res["grid_done"] is False
+    # 网格点移动改变了臂位姿（以观察位为中心平移）
+    assert robot.moves
+    for _ in range(8):
+        res = await service.grid_sweep()
+    assert res["grid_done"] is True
+    view = service.session_view()
+    assert view["grid_done"] is True
+    assert all(view["slot_counts"].get(c, 0) == 9 for c in ZH_TO_EN.values())
+
+
+@pytest.mark.asyncio
+async def test_jog_translation_only_uses_step_table(tmp_path):
+    """平移点动：仅 x/y/z、步长表校验、旋转不提供。"""
+    service, robot, _store = _make_service(tmp_path)
+    await service.start(color=EN_RED)
+    x0 = robot.pose.x
+    await service.jog(axis="x", direction=1, translation_step_mm=1.0)
+    assert robot.pose.x == pytest.approx(x0 + 0.001)
+    with pytest.raises(PlaneCalibrationError, match="axis 必须为 x/y/z"):
+        await service.jog(axis="roll", direction=1, translation_step_mm=1.0)
+    with pytest.raises(PlaneCalibrationError, match="无效的平移步长"):
+        await service.jog(axis="x", direction=1, translation_step_mm=0.3)
+    with pytest.raises(PlaneCalibrationError, match="direction"):
+        await service.jog(axis="x", direction=2, translation_step_mm=1.0)
+
+
+@pytest.mark.asyncio
+async def test_orientation_guard_rejects_capture(tmp_path):
+    """每次拍摄校验相机朝向：相对 reference_pose 旋转超 1° → 拒绝（复用 backend 守卫）。"""
+    service, robot, _store = _make_service(tmp_path)
+    await service.start(color=EN_RED)
+    ref = robot.pose
+    robot.pose = RobotPose(ref.x, ref.y, ref.z, *rpy_to_quaternion(0.0, 0.0, math.radians(30.0)))
+    with pytest.raises(PlaneCalibrationError, match="朝向"):
+        await service.capture()
+
+
+@pytest.mark.asyncio
+async def test_cancel_discards_session(tmp_path):
+    service, _robot, store = _make_service(tmp_path)
+    await service.start(color=EN_RED)
+    await service.capture()
+    res = await service.cancel()
+    assert res == {"ok": True, "active": False}
+    assert service.session_view() == {"active": False}
+    assert store.load().plane_archives is None  # 未发布任何平面存档
+
+
+# 静态引用守卫：保持 asyncio 引用（避免误删 import）
+def _static_guard():
+    assert asyncio.get_event_loop() is not None

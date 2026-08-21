@@ -10,7 +10,7 @@ from color_testkit import EN_RED
 
 from embodied_agent.calibration.grid_shapes import resolve_shape
 from embodied_agent.calibration.homography_sweep import CameraCalibrationSession, HomographySweepService
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
+from embodied_agent.robot.waypoint import TARGET_AREA_OBS
 
 
 class _BlockingSweepService(HomographySweepService):
@@ -31,7 +31,6 @@ async def test_cancel_waits_for_inflight_atomic_sweep_before_discarding_session(
     service = _BlockingSweepService()
     service._session = CameraCalibrationSession(
         waypoint=TARGET_AREA_OBS,
-        table_waypoint=SOURCE_AREA_OBS,
         color=EN_RED,
         grid_step_mm=40,
         raises_m=(0.0, 0.05, 0.10),
