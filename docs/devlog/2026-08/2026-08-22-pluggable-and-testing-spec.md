@@ -44,3 +44,19 @@
 - 派子代理全量审查 docs/design/ 九个编号文档 + domain.md（对照 src 实码逐段验证）：合计 **31 处实锤过期**（此前抽查仅 3 处）——08-gui 重灾区 14 处（REST/Socket.IO 事件表基本全废）、00/01/04 各 4 处、03 3 处、07 1 处；06-ai 与 10-tool-push 零实锤（纯设计内容）；另有 05-speech 文件树/env 块缺项等结构性风险与 KWS 演进覆盖缺口
 - `docs/agents/domain.md`：修正 design 编号断言（"00-09" → 00-11 有跳号，含新增的 11 号规范）——本次新增 11 号文档的直接副产品，随本 PR 修
 - 治理拆票：#690（08-gui 结构性段落重建）、#691（00-architecture + 01-config）、#692（03-vision/04-robot/07-agent）；#687 改写为全量病情单索引票（附修复范式：design 只写设计与决策，结构段落归模块 AGENTS.md；transform 残件与 ai 条目留本票直修）
+
+## 追加（同日第五轮：实锤修复施工 + LFS 历史重写）
+
+- 审查子代理按病情单完成全部实锤修复（38 增/103 删 + 后续补刀）：08-gui 14 处（退役端点/事件/文件路径，现行清单指回 gui/AGENTS.md）、00/01 各 4 处、03 3 处 + 5 处新发现同病灶补修（接口签名 layer/purpose 参数、PURPOSE_TRAY_BLOCK_TOP、measure_placement 解算平面语义、DetectBackend purpose 句）、04 4 处、07 1 处 + 指纹措辞；transform/ 空目录删除；顶层 AGENTS.md ai 条目补全
+- **用户裁决**：只修实锤冲突点，结构性风险段落（当前与代码一致）一律不动、缺项不补——低频文档不做范式收敛；#690-#692 施工后即完成，结构性收敛项豁免
+- 四个 commit 按票分组（Refs #690/#691/#692/#687，不用 Fixes 避免 building 合入即关票）
+- **LFS 历史重写（用户授权方案 2）**：任务书两张图此前误以普通 blob 入库（.gitattributes 路径白名单无 png/docs 规则，add 时 LFS 未接手）；`git lfs migrate import --include="docs/assets/taskbook/*.png"` 重写分支历史（4 commit）转 LFS pointer，.gitattributes 自动新增规则；force-with-lease 推送（分支未合并无副作用）
+
+## 测试结果（第五轮）
+
+纯文档变更 + LFS 元数据，未触生产代码，按纪律未跑 pytest。
+
+## 遗留问题与下一步（第五轮更新）
+
+- #687/#690/#691/#692 施工完成待 PR #688 合并（completed 标签已加）；05-speech 文件树/env 缺项等结构性风险按裁决维持现状
+- 常开票 #680/#689 已改 body 状态源机制（防评论膨胀）
