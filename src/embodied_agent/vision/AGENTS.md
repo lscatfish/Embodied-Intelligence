@@ -12,7 +12,7 @@
 - `models.py` — VisionObject/BlockObject/TrayObject 数据类（携带绝对坐标、capture_pose，可产出 PickTarget）
 - `task_image.py` — 任务拍照阶段展示的类型与窄观察端口：`TaskImageStage`（业务拍照阶段 kind + label/payload，供 GUI 展示）、`TaskImagePresentationPort`（VisionService 图片阶段上报的窄观察缝）、`image_stage_scope`（阶段上下文）；任务 name 兼作 task_image 会话 kind
 - `colors.py` — 颜色映射：中文（AI 输出/播报，兼容“红”/“红色”等六色别名）↔ 英文大写（VM 命令）
-- `opencv/backend.py` — OpenCVDetectBackend：组合 detector + 全局相机模型 store 不可变快照，像素级检测委托 `DetectionService`；按 plane 语义解算（#590：`None`=逐检测单目估高，`PLANE_SLOT_FLOOR`=槽底存档平面），1° 朝向闸（拍照朝向 vs 标定基准），ΔZ 高度闸已删除（模型按拍照位姿精确修正）；store 一律构造注入（实例归一，组合根唯一生产实例，issue #401）
+- `opencv/backend.py` — OpenCVDetectBackend：组合 detector + 全局相机模型 store 不可变快照，像素级检测委托 `DetectionService`；按 plane 语义解算（#590：`None`=逐检测单目估高，`PLANE_SLOT_FLOOR`=槽底存档平面），1° 朝向闸（拍照朝向 vs 标定基准），ΔZ 高度闸已删除（模型按拍照位姿精确修正）；槽检测（`PLANE_SLOT_FLOOR`）遇平面存档缺省（模块 1 已发布、模块 2 未标定，#649）抛 `PlaneNotCalibratedError` 明确业务错误（含空检帧），不静默用错平面；store 一律构造注入（实例归一，组合根唯一生产实例，issue #401）
 - `opencv/detection_service.py` — `DetectionService`：色块检测统一入口（构造注入 detector + color_profiles），显式 `SearchPolicy` 策略；`find_candidates` 供颜色标定页用
 - `opencv/detector.py` — HSV 颜色块检测管线（6 色同逻辑，仅阈值不同）；`detect_all(img, colors, profiles)` 一次预处理多色共享（issue #357），与逐色 `detect` 逐位等价，`detect` 原签名原语义保留
 - `opencv/lighting.py` — 光照自适应预处理：`boost_saturation_if_washed`（洗白场景 S 通道 ×5 增强，issue #141）与 `BOOSTED_CLOSE_KERNEL`（增强时换大闭运算核）；只作用于默认阈值路径，颜色档案采样/检测仍在原图域
@@ -40,6 +40,7 @@
   - 解算内核：固定朝向下 h1/h2 列不变、h3 列对「相机平移 + 目标面接触高度」严格线性（针孔+去畸变下精确非近似）——任意高度/任意站位（同姿态纯 XY 平移）拍照都按「拍照位姿 − 标定基准位姿」精确修正，旧观察位 XY 补偿机制被统一吸收。
   - 逐检测 Z：方块/已放块的检测输出 (XY, Z, 角度) 三元组，Z 由 30mm 顶面面积先验当帧单目估出（面积口径 #639）；槽色块检测用存档槽底平面（`PLANE_SLOT_FLOOR`），XY 精度稳定不随帧抖；抓取下降以 `grip_press_m` 下压量过检测 Z，该量语义为吸盘弹簧安全余量（GUI 设置页可调）。
   - 链路签名：`DetectBackend.detect(..., plane=None)` 携带平面语义，`VmDetectAdapter` 忽略该参数（VM 无模型概念，Z 取 work_z 不变），`OpenCVDetectBackend` 的 concrete `detect_with_evidence(..., plane=None)` 在 VisionService 内部使用同一语义。`detect_trays` / `find_tray` / `find_tray_detailed` / `confirm_placed` 走 `PLANE_SLOT_FLOOR`；块检测走逐检测估高。`CalibrationNotReadyError(reason)` 单参。
+  - 存档缺省语义（#649）：模型已发布但平面存档未标定（模块 1 完成、模块 2 未做）的窗口期，`PLANE_SLOT_FLOOR` 槽检测遇 `plane_archives=None` 抛 `PlaneNotCalibratedError`（明确业务错误「平面未标定，请先完成平面标定」，含空检帧，GUI 可见），不静默用错平面；`plane=None` 逐检测估高路径不受影响。GUI 标定页模型状态经 `GET /api/calibration/homography/status` 的 `plane_calibrated` 展示平面标定状态。
   - `TrayObject.z` 语义：槽底接触高度（存档平面）；放置下压深度 = z + 本块高度（本块顶检测 Z − 台面存档），由装配步（assembly_step）拿到抓取块后计算。`VisionService.table_plane_touch_z()` 提供台面存档读取。
   - 守卫：拍照朝向与标定基准差 >1° 拒绝解算（`ObservationPoseMismatchError`，ADR 0014 延续）；旧「拍照高度差 5mm 拒绝」闸已删除；不设拍照高度上限闸。
 - **协议扩展方式**：视觉侧改协议（如规划中的 V3：请求携带机器人位姿 x,y,r、VM 直接返回世界坐标）时，新增 `VmProtocolV3` 策略类并注册进 `protocol.py` 的 `_PROTOCOLS` 表，再把 .env 的 `VM_PROTOCOL` 切到新 name——业务层（VisionService/任务对象）不动。
