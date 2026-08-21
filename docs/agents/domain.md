@@ -4,7 +4,7 @@
 
 ## 探索前先读这些
 
-- **`docs/design/`** — 按模块编号的设计文档（00-architecture → 10-tool-push-heading-compensation），涵盖整体架构、视觉、机械臂、语音、AI、Agent 编排、GUI 与工具推压参考系等。
+- **`docs/design/`** — 按模块编号的设计文档（00-architecture 至 11-pluggable-module-spec，编号有跳号），涵盖整体架构、配置、视觉、机械臂、语音、AI、Agent 编排、GUI、工具推压参考系与插拔模块设计规范等。
 - **`AGENTS.md`** — 项目约束、开发命令、目录结构约定。
 - **`docs/devlog/`** — 开发日志，记录每次变更的上下文。
 
@@ -16,7 +16,7 @@
 /
 ├── AGENTS.md
 ├── docs/
-│   ├── design/          ← 模块设计文档（00-09）
+│   ├── design/          ← 模块设计文档（编号 00-11，有跳号）
 │   └── devlog/          ← 开发日志
 └── src/embodied_agent/  ← 源码
 ```
