@@ -85,12 +85,13 @@ class TestPickAt:
         assert mock_client.grip.await_count == 1
         assert mock_client.ascend.await_count == 1
 
-        # 验证调用顺序（锁抓取 rz 后不再读当前位姿做就近对正，issue #648：运动序列直接开始）
+        # 验证调用顺序（就近对正参照当前实测法兰 rz，issue #268/#658：首位读位姿）
         calls = mock_client.method_calls
-        assert calls[0][0] == "movel"
-        assert calls[1][0] == "descend"
-        assert calls[2][0] == "grip"
-        assert calls[3][0] == "ascend"
+        assert calls[0][0] == "get_pose"
+        assert calls[1][0] == "movel"
+        assert calls[2][0] == "descend"
+        assert calls[3][0] == "grip"
+        assert calls[4][0] == "ascend"
 
     @pytest.mark.asyncio
     async def test_hover_above_work_z(self, service, mock_client, config):
@@ -234,41 +235,93 @@ class TestPoseComposition:
         pose = service.compute_pick_target(_target(z=0.05))
         assert pose.z == pytest.approx(0.05)
 
-    def test_pick_rz_locked_to_capture_pose(self, service):
-        """抓取 rz 锁定到拍照位姿 rz（issue #648），与方块角度/当前法兰 rz 无关。"""
+    def test_pick_rz_defaults_to_canonical_angle(self, service):
+        """不传当前法兰 rz 时抓取 rz = 规范角（测试/工具显式调用路径）。"""
         capture = RobotPose(qw=1.0)  # 单位姿态 rz=0
         target = PickTarget(x=0.3, y=-0.1, z=0.05, angle_deg=20.0, capture_pose=capture)
-        assert math.degrees(service.compute_pick_target(target).rz) == pytest.approx(0.0)
+        assert math.degrees(service.compute_pick_target(target).rz) == pytest.approx(20.0)
 
 
-class TestPickLockedRz:
-    """抓取 rz 锁定（issue #648）：偏心随 rz 转，正方形 90° 就近对正对称性不再可用，
-    rz 恒取拍照位姿（观察位）rz——与 anchor 触摸同源，杯尖偏心退化为世界系常量，
-    被 anchor 基准与放置学习吸收；最坏 180° 行进旋转换系统误差消除。"""
+class TestPickNearestAlignment:
+    """抓取就近对正（issue #268；#658 恢复，回退 #648 锁 rz）：{θ, θ±90°} 中选离当前
+    法兰 rz 最近者，旋转恒 ≤45°。
 
-    def _downward_capture(self, rz_deg: float) -> RobotPose:
-        qw, qx, qy, qz = rpy_to_quaternion(math.pi, 0.0, math.radians(rz_deg))
-        return RobotPose(x=-0.5, y=0.1, z=0.34, qw=qw, qx=qx, qy=qy, qz=qz)
+    物理等价依据：正方形块 90° 对称 + 放置 rz 固定 → 落点与偏置世界方向与选择无关。
+    """
 
-    def test_rz_follows_capture_pose_not_block_angle(self, service):
-        for angle_deg in (-40.0, 0.0, 20.0):
-            target = PickTarget(x=0.3, y=-0.1, z=0.05, angle_deg=angle_deg, capture_pose=self._downward_capture(-89.0))
-            assert math.degrees(service.compute_pick_target(target).rz) == pytest.approx(-89.0, abs=1e-9)
+    def test_chooses_minus_90_equivalent_when_closer(self, service):
+        """从放置位（rz≈-89°）去抓 θ=20° 的块：-70° 比 20° 近（19° vs 109°）。"""
+        pose = service.compute_pick_target(_target(angle_deg=20.0), current_rz_rad=math.radians(-89.0))
+        assert math.degrees(pose.rz) == pytest.approx(-70.0)
 
-    def test_rz_independent_of_current_flange(self, service):
-        """当前法兰 rz 不影响抓取 rz（就近对正已退役）。"""
-        target = PickTarget(x=0.3, y=-0.1, z=0.05, angle_deg=20.0, capture_pose=self._downward_capture(-89.0))
-        for _ in range(2):  # 两次合成结果一致，无任何「参照当前姿态」的输入通道
-            assert math.degrees(service.compute_pick_target(target).rz) == pytest.approx(-89.0, abs=1e-9)
+    def test_rotation_never_exceeds_45_deg(self, service):
+        for angle in range(-45, 45, 3):
+            for current in range(-180, 180, 7):
+                pose = service.compute_pick_target(
+                    _target(angle_deg=float(angle)), current_rz_rad=math.radians(float(current))
+                )
+                diff = (math.degrees(pose.rz) - current + 180.0) % 360.0 - 180.0
+                assert abs(diff) <= 45.0 + 1e-9
+
+    def test_tie_prefers_canonical_angle(self, service):
+        """等距时保持规范角（不引入无谓旋转）。"""
+        pose = service.compute_pick_target(_target(angle_deg=0.0), current_rz_rad=math.radians(45.0))
+        assert math.degrees(pose.rz) == pytest.approx(0.0)
+
+    def test_wraps_across_180_boundary(self, service):
+        # θ=-40° 的四候选 {-40, -130, 50, 140}：ref=179° 最近的是 140°（环绕差 39°）
+        pose = service.compute_pick_target(_target(angle_deg=-40.0), current_rz_rad=math.radians(179.0))
+        assert math.degrees(pose.rz) == pytest.approx(140.0)
 
     @pytest.mark.asyncio
-    async def test_pick_at_locks_rz_without_reading_pose(self, service, mock_client):
-        """pick_at 不再为就近对正读当前位姿（锁 rz 后该输入通道退役）。"""
-        target = PickTarget(x=0.3, y=-0.1, z=0.05, angle_deg=20.0, capture_pose=self._downward_capture(-89.0))
-        await service.pick_at(target)
+    async def test_pick_at_uses_current_pose_for_nearest_alignment(self, service, mock_client):
+        """pick_at 以当前实测位姿 rz 为参照选择对正角（消除 >90° 行进旋转）。"""
+        # 真机下视姿态的欧拉约定：翻转由 rx 承载（rx≈±180°, ry≈0°），rz 干净提取
+        qw, qx, qy, qz = rpy_to_quaternion(math.pi, 0.0, math.radians(-89.0))
+        mock_client.get_pose.return_value = RobotPose(x=0.3, y=0.0, z=0.15, qw=qw, qx=qx, qy=qy, qz=qz)
+        await service.pick_at(_target(angle_deg=20.0))
         hover = mock_client.movel.call_args[0][0]
-        assert math.degrees(hover.rz) == pytest.approx(-89.0, abs=1e-9)
-        mock_client.get_pose.assert_not_called()
+        assert math.degrees(hover.rz) == pytest.approx(-70.0)
+
+
+class TestGripEccentricityRetreat:
+    """杯尖偏心抓取回退（issue #658）：[Rz(rz_ref) − Rz(rz_pick)]·w 回退法兰指令 XY。
+
+    rz_ref = 拍照位姿 rz（anchor/观察位基准）——该处回退恒零，与 anchor 吸收语义一致。
+    """
+
+    def test_zero_eccentricity_no_offset(self, service):
+        _bind_stack(service, grip_eccentricity_xy=(0.0, 0.0))
+        pose = service.compute_pick_target(_target(x=0.35, y=-0.15), current_rz_rad=math.radians(90.0))
+        assert (pose.x, pose.y) == pytest.approx((0.35, -0.15))
+
+    def test_reference_rz_zero_offset(self, service):
+        """抓取 rz 恰为参照 rz（=拍照位姿 rz）时回退恒零（锁 rz 行为逐位保持）。"""
+        _bind_stack(service, grip_eccentricity_xy=(0.003, 0.004))
+        pose = service.compute_pick_target(_target(angle_deg=0.0), current_rz_rad=0.0)
+        assert (pose.x, pose.y) == pytest.approx((0.3, -0.1), abs=1e-12)
+
+    def test_retreat_at_90deg_alignment(self, service):
+        """w=(3,4)mm、抓取 rz 从参照 0° 对正到 90°：回退 = [Rz(0)−Rz(90°)]·w = (7, 1)mm。"""
+        _bind_stack(service, grip_eccentricity_xy=(0.003, 0.004))
+        pose = service.compute_pick_target(_target(angle_deg=0.0), current_rz_rad=math.radians(90.0))
+        assert math.degrees(pose.rz) == pytest.approx(90.0)
+        assert pose.x == pytest.approx(0.3 + 0.007, abs=1e-12)
+        assert pose.y == pytest.approx(-0.1 + 0.001, abs=1e-12)
+
+    @pytest.mark.asyncio
+    async def test_retreat_applies_via_pick_at(self, service, mock_client):
+        """端到端：pick_at 读当前位姿 → 就近对正 → 偏心回后进 hover 指令。"""
+        _bind_stack(service, grip_eccentricity_xy=(0.005, 0.0))
+        qw, qx, qy, qz = rpy_to_quaternion(math.pi, 0.0, math.radians(-89.0))
+        mock_client.get_pose.return_value = RobotPose(x=0.3, y=0.0, z=0.15, qw=qw, qx=qx, qy=qy, qz=qz)
+        # 拍照位姿 rz=0（单位姿态），θ=20° 就近对正到 -70°（离 -89° 最近）
+        await service.pick_at(_target(angle_deg=20.0))
+        hover = mock_client.movel.call_args[0][0]
+        assert math.degrees(hover.rz) == pytest.approx(-70.0)
+        # 回退 = [Rz(0°) − Rz(−70°)]·(5mm, 0) = ((1−cos70°)·5, sin70°·5)mm
+        assert hover.x == pytest.approx(0.3 + (1.0 - math.cos(math.radians(70.0))) * 0.005, abs=1e-9)
+        assert hover.y == pytest.approx(-0.1 + math.sin(math.radians(70.0)) * 0.005, abs=1e-9)
 
 
 class TestVerticalityApplication:

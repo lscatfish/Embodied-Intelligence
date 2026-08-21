@@ -89,8 +89,34 @@
           </div>
         </template>
 
+        <!-- tip 阶段：杯尖偏心双触（可选，issue #658） -->
+        <template v-else-if="phase === 'tip'">
+          <div class="pending"><span>{{ $t('homography.tipHint') }}</span></div>
+          <div class="row">
+            <button :disabled="busy" @click="onTipPrepare('pos')">{{ $t('homography.tipPreparePos') }}</button>
+            <button :disabled="busy" @click="onTipConfirm('pos')">{{ $t('homography.tipConfirmPos') }}</button>
+            <span v-if="tipTouches.includes('pos')" class="ok-tag">✓</span>
+          </div>
+          <div class="row">
+            <button :disabled="busy" @click="onTipPrepare('neg')">{{ $t('homography.tipPrepareNeg') }}</button>
+            <button :disabled="busy" @click="onTipConfirm('neg')">{{ $t('homography.tipConfirmNeg') }}</button>
+            <span v-if="tipTouches.includes('neg')" class="ok-tag">✓</span>
+          </div>
+          <div v-if="tipEccentricity" class="row">
+            <span class="ok-tag">✓ {{ $t('homography.tipSolved', { mm: tipEccentricityMag }) }}</span>
+          </div>
+          <div class="row">
+            <button class="primary" :disabled="busy" @click="onTipSkip">
+              {{ tipEccentricity ? $t('homography.tipGotoSweep') : $t('homography.tipSkip') }}
+            </button>
+            <button class="danger" :disabled="busy || cancelling" @click="onCancel">
+              {{ cancelling ? $t('homography.cancelling') : $t('homography.cancel') }}
+            </button>
+          </div>
+        </template>
+
         <!-- sweep / review 阶段 -->
-        <template v-else>
+        <template v-else-if="phase === 'sweep' || phase === 'review'">
           <div v-if="sweeping" class="pending">
             <span>{{ $t('homography.sweeping', { n: homoCollected, total: totalPoints }) }}</span>
             <span v-if="homoColorProfile" class="dim">{{ $t(homoColorProfile === 'calibrated' ? 'homography.profileCalibrated' : 'homography.profileDefault') }}</span>
@@ -364,10 +390,12 @@ export default {
       gridStepMm: 40,
       gridShape: 'grid3x3',  // 网格形状（issue #128）：注册名，选项由后端 /shapes 下发
       shapes: [],
-      // 相机模型会话（anchor → sweep（多档） → review → finish 发布，#590 多高度流程）
+      // 相机模型会话（anchor → tip（杯尖双触，可选，#658） → sweep（多档） → review → finish 发布，#590 多高度流程）
       homoActive: false,
       phase: '',
       sessionAnchor: null,  // {x, y, z}：anchor 时刻法兰位姿，xy=标定块世界坐标，z=块顶接触高度
+      tipTouches: [],       // 杯尖双触已记录侧（"pos"/"neg"）
+      tipEccentricity: null, // 双触解算结果 [wx, wy]（mm），未测量为 null
       totalPoints: 27,
       pointsPerTier: 9,
       tierCount: 3,
@@ -421,6 +449,10 @@ export default {
     gridShapeLabel() {
       const s = this.shapes.find((x) => x.name === this.gridShape)
       return s ? s.label : this.gridShape
+    },
+    tipEccentricityMag() {
+      if (!this.tipEccentricity) return '0.00'
+      return Math.hypot(this.tipEccentricity[0], this.tipEccentricity[1]).toFixed(2)
     },
   },
   async mounted() {
@@ -482,6 +514,8 @@ export default {
           this.gridShape = s.shape || 'grid3x3'
           this.phase = s.phase
           this.sessionAnchor = s.anchor
+          this.tipTouches = s.tip_touches || []
+          this.tipEccentricity = s.tip_eccentricity_xy || null
           this.pointsPerTier = s.points_per_tier || 9
           this.tierCount = (s.raises_m || [0, 0.05, 0.10]).length
           this.totalPoints = s.total_points || this.pointsPerTier * this.tierCount
@@ -568,6 +602,8 @@ export default {
       this.homoActive = true
       this.phase = 'anchor'
       this.sessionAnchor = null
+      this.tipTouches = []
+      this.tipEccentricity = null
       this.pointsPerTier = (startRes && startRes.points_per_tier) || 9
       this.tierCount = (startRes && startRes.raises_m && startRes.raises_m.length) || 3
       this.totalPoints = (startRes && startRes.total_points) || this.pointsPerTier * this.tierCount
@@ -592,6 +628,49 @@ export default {
           x: (res.anchor.x * 1000).toFixed(0),
           y: (res.anchor.y * 1000).toFixed(0),
         }))
+      } catch (e) {
+        this.notify(String(e.message || e), true)
+        this.busy = false
+        return
+      } finally {
+        this.busy = false
+      }
+      if (!this.cancelRequested) await this.runSweepLoop()
+    },
+    async onTipPrepare(side) {
+      // 杯尖双触就位（issue #658）：臂移到 anchor 点上方、rz 偏 ±45° 的 ΔR 校正姿态
+      try {
+        this.busy = true
+        this.message = ''
+        await api.homographyTipPrepare(side)
+        this.notify(this.$t('homography.tipReady'))
+      } catch (e) {
+        this.notify(String(e.message || e), true)
+      } finally {
+        this.busy = false
+      }
+    },
+    async onTipConfirm(side) {
+      try {
+        this.busy = true
+        this.message = ''
+        const res = await api.homographyTipConfirm(side)
+        this.tipTouches = res.tip_touches || []
+        this.tipEccentricity = res.tip_eccentricity_xy || null
+      } catch (e) {
+        this.notify(String(e.message || e), true)
+        // 解算拒收时后端已清空触摸记录——刷新会话视图同步显示
+        await this.restoreSession()
+      } finally {
+        this.busy = false
+      }
+    },
+    async onTipSkip() {
+      try {
+        this.busy = true
+        this.message = ''
+        const res = await api.homographyTipSkip()
+        this.phase = res.phase
       } catch (e) {
         this.notify(String(e.message || e), true)
         this.busy = false

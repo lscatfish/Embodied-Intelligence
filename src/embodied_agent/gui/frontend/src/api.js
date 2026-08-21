@@ -160,6 +160,9 @@ export const api = {
       force,
     }),
   homographyAnchor: () => request('POST', '/calibration/homography/anchor'),
+  homographyTipPrepare: (side) => request('POST', '/calibration/homography/tip_prepare', { side }),
+  homographyTipConfirm: (side) => request('POST', '/calibration/homography/tip_confirm', { side }),
+  homographyTipSkip: () => request('POST', '/calibration/homography/tip_skip'),
   homographySweep: (index = null) =>
     request('POST', '/calibration/homography/sweep', index === null ? {} : { index }),
   homographyCancel: () => request('POST', '/calibration/homography/cancel'),

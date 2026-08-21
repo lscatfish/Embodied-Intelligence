@@ -64,6 +64,7 @@ def create_router(
             robot=robot,
             detection=detection,
             motion=motion,
+            verticality=verticality,
         )
     )
     router.include_router(create_color_calibration_router(gui, detection, image_dir))

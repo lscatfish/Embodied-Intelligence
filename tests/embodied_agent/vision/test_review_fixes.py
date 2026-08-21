@@ -245,10 +245,12 @@ class TestCalibrationRealDetection:
         app.include_router(router)
         client = TestClient(app)
 
-        # 开始标定 → anchor 对齐 → 扫第一个点
+        # 开始标定 → anchor 对齐 → 跳过杯尖双触（issue #658 可选相位）→ 扫第一个点
         resp = client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS})
         assert resp.status_code == 200
         resp = client.post("/api/calibration/homography/anchor")
+        assert resp.status_code == 200
+        resp = client.post("/api/calibration/homography/tip_skip")
         assert resp.status_code == 200
 
         # sweep 应检测图像中的红色块

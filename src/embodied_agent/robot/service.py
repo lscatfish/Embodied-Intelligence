@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Callable
 
 from embodied_agent.calibration.placement import apply_correction
@@ -17,7 +18,7 @@ from embodied_agent.robot.placement_composition import (
     compose_place_pose,
     compose_raw_place_pose,
 )
-from embodied_agent.robot.placement_math import PickTarget
+from embodied_agent.robot.placement_math import PickTarget, grip_eccentricity_offset_xy, nearest_square_alignment_rad
 from embodied_agent.robot.waypoint import HOME, WaypointManager, pose_is_taught
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from robot_protocol.speed import PickPlaceSpeeds, SpeedGear
@@ -185,7 +186,9 @@ class RobotService:
         曾在下降途中扫撞台面/物块（issue #125 撞机修复，用户明确要求直上直下）。
         """
         speeds = (speeds or self._default_pick_place_speeds()).normalized()
-        pose = self.compute_pick_target(target)
+        # 就近对正参照：抓取前的实测法兰 rz（issue #268，消除 >90° 行进旋转；#658 恢复）
+        current_pose = await self.get_pose()
+        pose = self.compute_pick_target(target, current_rz_rad=current_pose.rz)
         hover_z, touch_z = self._grip_heights(pose.z)
         hover = RobotPose(x=pose.x, y=pose.y, z=hover_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
         await self._client.movel(hover, speeds.hover)
@@ -220,20 +223,30 @@ class RobotService:
 
     # ─── 位姿合成（绝对坐标 → 完整运动位姿） ───
 
-    def compute_pick_target(self, target: PickTarget) -> RobotPose:
-        """合成吸取位姿：只服从源区 N 点结果与方块角度，不使用放置校正。
+    def compute_pick_target(self, target: PickTarget, *, current_rz_rad: float | None = None) -> RobotPose:
+        """合成吸取位姿：只服从源区检测结果与方块角度，不使用放置校正。
 
-        抓取 rz 锁定到拍照位姿 rz（issue #648）：capture_pose 与 anchor 触摸同源
-        （同观察位），锁 rz 后杯尖偏心退化为世界系常量，被 anchor 基准与放置学习
-        天然吸收，不再需要尖点标定显式补偿；正方形的 90° 就近对正对杯偏心不再
-        可用（偏心随 rz 转），最坏 180° 行进旋转换系统误差消除。
+        抓取 rz = 规范角就近对正到当前法兰 rz（issue #268；#658 恢复，回退 #648 锁 rz——
+        锁 rz 使块源区随机朝向无消角通道、1:1 传入槽位，yaw 学习前提失效，现场 26/26
+        样本实锤）：{θ, θ±90°, θ+180°} 中选离当前 rz 最近者，行进旋转恒 ≤45°；块角在
+        放置端模 90° 消掉，残差回到「天然只有几度」的可学前提。current_rz_rad 缺省
+        不退化对正（rz = 规范角，仅供测试/工具显式调用）。
         垂直度校正 ΔR（issue #268/#254）右乘作用于抓取姿态——杯轴任意 rz 恒垂直。
+        杯尖偏心回退（issue #658）：偏心 w 随抓取 rz 旋转，按 [Rz(rz_ref)−Rz(rz_pick)]·w
+        回退法兰指令 XY——rz_ref = 拍照位姿 rz（anchor/观察位基准），该处回退恒零，
+        与既有 anchor 吸收语义逐位一致；w 由双触测量（calibration/cup_eccentricity.py）。
         """
-        rz_rad = target.capture_pose.rz
+        rz_rad = math.radians(target.angle_deg)
+        if current_rz_rad is not None:
+            rz_rad = nearest_square_alignment_rad(rz_rad, current_rz_rad)
         qw, qx, qy, qz = rpy_to_quaternion(target.capture_pose.rx, target.capture_pose.ry, rz_rad)
         pose = RobotPose(x=target.x, y=target.y, z=target.z, qw=qw, qx=qx, qy=qy, qz=qz)
         stack = self._placement_correction_stack_provider(None)
-        return apply_correction(pose, stack.verticality_correction)
+        pose = apply_correction(pose, stack.verticality_correction)
+        if stack.grip_eccentricity_xy != (0.0, 0.0):
+            dx, dy = grip_eccentricity_offset_xy(stack.grip_eccentricity_xy, target.capture_pose.rz, rz_rad)
+            pose = RobotPose(x=pose.x + dx, y=pose.y + dy, z=pose.z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
+        return pose
 
     def compute_raw_place_target(self, target: PickTarget) -> RobotPose:
         """合成未经放置校正的 N 点理论法兰位姿（含垂直度校正，属"原始姿态"一层）。"""
