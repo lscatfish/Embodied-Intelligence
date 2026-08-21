@@ -302,3 +302,15 @@ def test_solve_distortion_false_zeroes_distortion_and_keeps_metrics() -> None:
     # 默认 True 行为零变化：强畸变数据仍解出非零畸变
     default = _calibrate(_make_tiers())
     assert np.allclose(np.array(default.distortion), DIST_TRUE, atol=0.02)
+
+
+def test_optical_footprint_xy_matches_transform_alias(clean_model: GlobalCameraModel) -> None:
+    """optical_footprint_xy（issue #670 期 2 归中原语）= transform(主点) 的语义化别名：
+    光轴与目标面交点。任意位姿 × 平面逐位一致（防双实现分叉）。"""
+    rng = np.random.default_rng(41)
+    for pose, plane_touch in _random_scenarios(rng, 6):
+        alias = clean_model.optical_footprint_xy(pose, plane_touch)
+        direct = clean_model.transform(
+            clean_model.principal_u, clean_model.principal_v, capture_pose=pose, plane_touch_z=plane_touch
+        )
+        assert alias == pytest.approx(direct)
