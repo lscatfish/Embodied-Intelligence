@@ -567,6 +567,17 @@ def serve() -> None:
     from embodied_agent.calibration.placement import RigidCorrection
     from embodied_agent.robot.placement_composition import PlacementCorrectionStack
 
+    # 杯尖水平偏心（issue #658）：随相机模型发布/删除热更新的内存快照——校正栈提供者
+    # 是事件循环内的同步调用，不能每次现读盘（阻塞 I/O）
+    _cup_eccentricity_holder: dict[str, tuple[float, float] | None] = {"value": None}
+
+    def _refresh_cup_eccentricity() -> None:
+        stored = camera_model_store.load()
+        _cup_eccentricity_holder["value"] = stored.cup_eccentricity_xy if stored is not None else None
+
+    _refresh_cup_eccentricity()
+    camera_model_store.add_subscriber(lambda _change: _refresh_cup_eccentricity())
+
     def _placement_correction_stack(tray_key: str | None) -> PlacementCorrectionStack:
         snapshot = placement_compensation.correction_snapshot(tray_key)
         return PlacementCorrectionStack(
@@ -575,6 +586,7 @@ def serve() -> None:
             learned_yaw_deg=snapshot.learned_yaw_deg,
             board_yaw_deg=snapshot.board_yaw_deg,
             tool_push_correction=snapshot.tool_push_correction,
+            grip_eccentricity_xy=_cup_eccentricity_holder["value"] or (0.0, 0.0),
         )
 
     robot_service.set_placement_correction_stack_provider(_placement_correction_stack)

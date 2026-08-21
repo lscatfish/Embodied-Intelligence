@@ -150,8 +150,9 @@ def _write_block_image(img_dir, name, cx, cy):
 
 
 def _start_anchor_sweep_all(client, gui, tmp_path, total):
-    """anchor → 按游标扫完全部点（每点不同像素位置），返回最后一次 sweep 响应。"""
+    """anchor → 跳过杯尖双触（issue #658 可选相位）→ 按游标扫完全部点（每点不同像素位置），返回最后一次 sweep 响应。"""
     assert client.post("/api/calibration/homography/anchor").status_code == 200
+    assert client.post("/api/calibration/homography/tip_skip").status_code == 200
     img_dir = tmp_path / "images"
     last = None
     for i in range(total):
@@ -222,6 +223,7 @@ class TestShapeApi:
         resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "cross5"})
         assert resp.json()["total_points"] == 15
         assert client.post("/api/calibration/homography/anchor").status_code == 200
+        assert client.post("/api/calibration/homography/tip_skip").status_code == 200
 
         # 指定 index 重扫语义按 15 点校验
         assert client.post("/api/calibration/homography/sweep", json={"index": 15}).status_code == 400

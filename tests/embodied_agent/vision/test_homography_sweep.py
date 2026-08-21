@@ -15,6 +15,7 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 
 import asyncio  # noqa: E402
+import math  # noqa: E402
 
 from camera_model_testkit import (  # noqa: E402
     ANCHOR_PLANE_PHYS,
@@ -36,7 +37,7 @@ from embodied_agent.calibration.homography_sweep import HomographySessionError, 
 from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 from embodied_agent.vision.colors import ZH_TO_EN  # noqa: E402
-from robot_protocol.pose import RobotPose  # noqa: E402
+from robot_protocol.pose import RobotPose, rpy_to_quaternion  # noqa: E402
 
 # 场景：标定观察位（托盘区）与台面观察位（源区）。观察位须在 AUBO-i5 工作半径内
 # 支撑 150mm 网格 × 3 档（issue #632 anchor 可达性硬闸：testkit 缺省观察位
@@ -233,6 +234,7 @@ def _make_service(tmp_path, *, robot=None, detection=None, config=None, image_si
 async def _run_to_review(service) -> None:
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     await service.anchor()
+    await service.tip_skip()  # 杯尖双触（issue #658）可选相位：跳过进扫点
     for _ in range(27):
         result = await service.sweep()
         if result["phase"] == "review":
@@ -257,10 +259,10 @@ async def test_anchor_min_drop_guard_and_success(tmp_path):
     robot.pose = flange_pose()
     with pytest.raises(HomographySessionError, match="观察位附近"):
         await service.anchor()
-    # 降到块顶 → 记录 anchor，回观察位
+    # 降到块顶 → 记录 anchor，回观察位，进入杯尖双触相位（issue #658）
     robot.pose = ANCHOR_POSE
     result = await service.anchor()
-    assert result["phase"] == "sweep"
+    assert result["phase"] == "tip"
     assert result["anchor"]["z"] == pytest.approx(ANCHOR_TOUCH)
     assert robot.pose.z == pytest.approx(SWEEP_OBS.z)
     session = service.session_view()
@@ -274,8 +276,96 @@ async def test_sweep_phase_guards(tmp_path):
     with pytest.raises(HomographySessionError, match="anchor"):
         await service.sweep()
     await service.anchor()
+    with pytest.raises(HomographySessionError, match="杯尖偏心双触"):
+        await service.sweep()
+    await service.tip_skip()
     with pytest.raises(HomographySessionError, match="越界"):
         await service.sweep(27)
+
+
+@pytest.mark.asyncio
+async def test_tip_dual_touch_solves_and_publishes(tmp_path):
+    """杯尖双触（issue #658）：两触位姿由已知偏心 w 合成 → 解算恢复 w 并随模型发布。"""
+    service, robot = _make_service(tmp_path)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    robot.pose = ANCHOR_POSE
+    await service.anchor()
+
+    w_true = (0.004, 0.002)
+    rz0 = SWEEP_OBS.rz
+    # 物理接触点 P = anchor 法兰 + Rz(rz_anchor)·w（生产同口径构造合成真值）
+    px = ANCHOR_POSE.x + math.cos(rz0) * w_true[0] - math.sin(rz0) * w_true[1]
+    py = ANCHOR_POSE.y + math.sin(rz0) * w_true[0] + math.cos(rz0) * w_true[1]
+    for side, sign in (("pos", 1.0), ("neg", -1.0)):
+        prepare = await service.tip_prepare(side)
+        assert prepare["ok"] is True
+        rz_i = rz0 + sign * math.pi / 4.0
+        qw, qx, qy, qz = rpy_to_quaternion(SWEEP_OBS.rx, SWEEP_OBS.ry, rz_i)
+        robot.pose = RobotPose(
+            x=px - (math.cos(rz_i) * w_true[0] - math.sin(rz_i) * w_true[1]),
+            y=py - (math.sin(rz_i) * w_true[0] + math.cos(rz_i) * w_true[1]),
+            z=ANCHOR_TOUCH,
+            qw=qw,
+            qx=qx,
+            qy=qy,
+            qz=qz,
+        )
+        result = await service.tip_confirm(side)
+    assert result["tip_eccentricity_xy"] == pytest.approx([4.0, 2.0], abs=1e-6)
+
+    skip = await service.tip_skip()
+    assert skip["phase"] == "sweep"
+    for _ in range(27):
+        swept = await service.sweep()
+        if swept["phase"] == "review":
+            break
+    finish = await service.finish()
+    assert finish["published"] is True
+    stored = service._store.load()
+    assert stored.cup_eccentricity_xy == pytest.approx(w_true, abs=1e-9)
+
+
+@pytest.mark.asyncio
+async def test_tip_confirm_z_window_guard(tmp_path):
+    """双触确认 z 窗口：未降到块顶接触高度即确认 → 显式报错。"""
+    service, robot = _make_service(tmp_path)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    robot.pose = ANCHOR_POSE
+    await service.anchor()
+    await service.tip_prepare("pos")
+    # 臂停在就位高度（anchor 上方 50mm），未点动下降
+    with pytest.raises(HomographySessionError, match="未触到标定块顶面"):
+        await service.tip_confirm("pos")
+
+
+@pytest.mark.asyncio
+async def test_tip_solve_guard_rejects_and_clears(tmp_path):
+    """双触守卫拒收（两触 z 不一致 = 未触同一点）：报错并清空触摸记录，可重触。"""
+    service, robot = _make_service(tmp_path)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    robot.pose = ANCHOR_POSE
+    await service.anchor()
+    for side, sign, z in (("pos", 1.0, ANCHOR_TOUCH), ("neg", -1.0, ANCHOR_TOUCH - 0.005)):
+        rz_i = SWEEP_OBS.rz + sign * math.pi / 4.0
+        qw, qx, qy, qz = rpy_to_quaternion(SWEEP_OBS.rx, SWEEP_OBS.ry, rz_i)
+        robot.pose = RobotPose(x=ANCHOR_POSE.x, y=ANCHOR_POSE.y, z=z, qw=qw, qx=qx, qy=qy, qz=qz)
+        if side == "pos":
+            await service.tip_confirm(side)
+        else:
+            with pytest.raises(HomographySessionError, match="解算拒收"):
+                await service.tip_confirm(side)
+    assert service.session_view()["tip_touches"] == []  # 已清空待重触
+
+
+@pytest.mark.asyncio
+async def test_tip_skip_without_measurement_publishes_none(tmp_path):
+    """跳过双触：模型发布杯尖偏心为 None（抓取回退置零）。"""
+    service, _robot = _make_service(tmp_path)
+    await _run_to_review(service)
+    finish = await service.finish()
+    assert finish["published"] is True
+    stored = service._store.load()
+    assert stored.cup_eccentricity_xy is None
 
 
 @pytest.mark.asyncio
@@ -384,6 +474,7 @@ async def test_cancel_discards_session(tmp_path):
     service, _robot = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     await service.anchor()
+    await service.tip_skip()
     await service.sweep()
     result = await service.cancel()
     assert result == {"ok": True, "active": False}
@@ -397,6 +488,7 @@ async def test_sweep_tier_pose_uses_scaled_step(tmp_path):
     service, robot = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     await service.anchor()
+    await service.tip_skip()
     await service.sweep(4)  # 第 1 档中心点（档内序号 4）
     await service.sweep(13)  # 第 2 档中心点（9 + 4）
     tier1_move = robot.moves[-2]
@@ -456,7 +548,7 @@ async def test_anchor_reachability_gate_blocks_and_recovers(tmp_path):
     # 恢复路径：观察位往基座方向重示教 5cm，无需取消会话直接重新 anchor
     waypoints._mapping[TARGET_AREA_OBS] = replace(obs, x=obs.x + 0.05)
     result = await service.anchor()
-    assert result["phase"] == "sweep"
+    assert result["phase"] == "tip"
 
 
 # 静态引用守卫：project/oracle 未被误删（testkit 复用同一投影）

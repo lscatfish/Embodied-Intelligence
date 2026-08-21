@@ -12,8 +12,8 @@
         ┌────────────────────────┴────────────────────────┐
         ↓ 抓取                                              ↓ 放置
 ②垂直度 ΔR 右乘                                          ②垂直度 ΔR 右乘
-③抓取 rz 锁观察位 rz                                     ④PlacementCorrectionStack：
-   （杯尖偏心常量化，ADR 0022）                              手动校正 → 世界 yaw
+③抓取 rz 规范角就近对正                                  ④PlacementCorrectionStack：
+   + 杯尖偏心回退（双触测量 w，ADR 0023）                   手动校正 → 世界 yaw
                                                             → 工具推压 XY（所有 yaw 之后）
                                                         ⑤板位姿跟随（托盘整体刚体修正）
                                                         ⑥落槽复检测量（measure_placement）
@@ -25,7 +25,7 @@
 |---|------|-----------|----------|-----------|
 | ① | **Homography N 点标定** | 像素→基坐标平面映射（按观察位/用途/分层） | `vision/opencv/homography.py` + `calibration/homography_catalog.py` | #125、#159、#132 |
 | ② | **吸盘垂直度 ΔR** | 吸盘带载倾斜（法兰系常量校正，ΔR = R_nom(rz_确认)⁻¹·R_jog） | `calibration/verticality.py` | #268、#254、#291 |
-| ③ | **抓取 rz 锁定** | 杯尖偏心随 rz 旋转 → 锁观察位 rz 使其常量化，anchor/放置学习吸收（t̄ 显式测量已下线） | `robot/service.py` | #648（ADR 0022，取代 #291） |
+| ③ | **抓取规范角就近对正 + 杯尖偏心回退** | 块源区随机朝向消角（就近对正，行进旋转 ≤45°）；杯尖偏心随抓取 rz 旋转 → 按 [Rz(rz_ref)−Rz(rz_pick)]·w 回退（w 双触测量） | `robot/service.py` + `calibration/cup_eccentricity.py` | #268、#658（ADR 0023；#648 锁 rz 已现场证伪推翻） |
 | ④ | **放置校正（手动 6DOF）** | 末端固定误差（自动抓放→贴近托盘→键盘点动→确认样本） | `calibration/placement.py` + `placement_session.py` | — |
 | ④' | **放置补偿经验（自动学习）** | 抓放块-框相对角 yaw；共享工具朝向系推压向量；学习入账经三道几何污染闸门（几何疑似整体拒学/守卫基准观测优先重建/自适应幅值门，ADR 0020） | `calibration/compensation*.py` | #265、#268、#308、#310、#328、#547 |
 | ⑤ | **板位姿跟随** | 托盘整体位移/旋转（六槽 constellation → 刚体变换 M） | `calibration/board_pose.py` + `agent/tasks/board_follow.py` + `agent/workspace.py` | #273（ADR 0011）、#311 |
@@ -33,7 +33,7 @@
 
 ## 施加顺序（唯一权威：`robot/placement_composition.py`）
 
-- **抓取**：rz 锁定拍照位姿（观察位）rz（#648，ADR 0022）→ 垂直度 ΔR 右乘。杯尖偏心不再现算——锁 rz 后是世界系常量，anchor 基准已含。
+- **抓取**：rz = 规范角就近对正到当前法兰 rz（#268；#658 恢复，ADR 0023）→ 垂直度 ΔR 右乘 → 杯尖偏心回退 [Rz(rz_ref)−Rz(rz_pick)]·w（w 由双触测量，rz_ref=拍照位姿 rz；rz_pick=rz_ref 时回退恒零，anchor 吸收语义保持）。
 - **放置**：`PlacementCorrectionStack` 集中施加，顺序为 **垂直度 → 人工校正（6DOF 样本）→ 世界 yaw（全局/托盘/板安全角）→ 工具推压 XY**；工具推压 XY 读取所有 yaw 完成后的最终四元数，再按工具 X 轴水平投影朝向转到世界系。生产组合根通过 `correction_snapshot()` 注入共享工具向量。
 - **板位姿跟随**在任务二装配步内由 `BoardPoseFollower.resolve` 单口裁决（继续/中止 + 目标托盘），裁决与提交顺序归 `AssemblyWorkspace`（issue #311）。
 - 垂直度 `ΔR` 与人工 `ΔT` 属于法兰局部修正，使用右乘；自动/板跟随 yaw 属于世界系角度，必须绕世界 Z **左乘**。旧法兰局部最右乘在朝下姿态会反号并导致反馈发散。角度口径缘由（规范角 [-45°,45°) 消灭正方形 w/h 歧义、学习反馈只用块-框相对角）见 issue #261/#268/#272 与各函数 docstring。
@@ -42,7 +42,7 @@
 
 | 变更 | 失效对象 | 后果 |
 |------|----------|------|
-| 工具刚体变化（换杯/重装吸盘） | ΔR（`correction.json`）失效；杯尖偏心无需测量（锁 rz 常量化），但观察位/anchor 依赖相机模型——换杯影响杯长时重标相机模型 | 需重做垂直度会话；必要时重标相机模型 |
+| 工具刚体变化（换杯/重装吸盘） | ΔR（`correction.json`）失效；杯尖偏心 w 随相机模型内容指纹绑定——换杯后重标相机模型时重测双触（不重测则回退置零，退化为纯就近对正） | 需重做垂直度会话；重标相机模型并重测杯尖偏心 |
 | Homography 层变化 | 放置校正样本（标定指纹绑定） | 样本失效需重采 |
 | 补偿经验 | schema v8；仅支持 v8，旧版本（v1-v7）兼容已删除（issue #569），非 v8 文件加载即报错；承载独立 yaw、共享工具推压向量、三种指纹语义与板位姿锚点 | 经 `CompensationExperience` 管家窗口提交，持久化失败旧快照继续生效 |
 

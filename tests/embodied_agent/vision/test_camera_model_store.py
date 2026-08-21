@@ -152,3 +152,50 @@ def test_update_plane_archives_requires_model(tmp_path) -> None:
     store = CameraModelStore(tmp_path / "camera_model.json")
     with pytest.raises(ValueError, match="相机模型未发布"):
         store.update_plane_archives(PlaneArchives(slot_floor_touch_z=0.33, table_touch_z=0.12))
+
+
+def test_cup_eccentricity_roundtrip_and_fingerprint(tmp_path) -> None:
+    """杯尖偏心（issue #658）：随模型发布/读回；测量值变化 → 内容指纹变化（失效链触发）。"""
+    store = CameraModelStore(tmp_path / "camera_model.json")
+    stored = store.publish(_make_model(), plane_archives=None, cup_eccentricity_xy=(0.0042, -0.0028))
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.cup_eccentricity_xy == pytest.approx((0.0042, -0.0028), abs=1e-15)
+    # 偏心不同 → 内容 sha 不同（同模型同存档）
+    other = store.publish(_make_model(), plane_archives=None, cup_eccentricity_xy=(0.001, 0.0))
+    assert other.content_sha256 != stored.content_sha256
+
+
+def test_update_plane_archives_carries_cup_eccentricity(tmp_path) -> None:
+    """模块 2 重写平面存档不丢杯尖偏心测量结果。"""
+    store = CameraModelStore(tmp_path / "camera_model.json")
+    store.publish(_make_model(), plane_archives=None, cup_eccentricity_xy=(0.0042, -0.0028))
+    store.update_plane_archives(PlaneArchives(slot_floor_touch_z=0.33, table_touch_z=0.12))
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.cup_eccentricity_xy == pytest.approx((0.0042, -0.0028), abs=1e-15)
+    assert loaded.plane_archives is not None
+
+
+def test_legacy_file_without_eccentricity_key_loads(tmp_path) -> None:
+    """v1 旧文件（无 cup_eccentricity_xy 键）按旧公式校验通过，偏心读为 None。"""
+    path = tmp_path / "camera_model.json"
+    store = CameraModelStore(path)
+    store.publish(_make_model(), plane_archives=None, cup_eccentricity_xy=(0.004, 0.0))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    # 模拟旧格式：移除偏心键，内容 sha 回退旧公式（模型+存档）
+    del data["cup_eccentricity_xy"]
+    import hashlib
+
+    content = {"model": data["model"], "plane_archives": data["plane_archives"]}
+    data["content_sha256"] = hashlib.sha256(
+        json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    ).hexdigest()
+    identity = {"revision_id": data["revision_id"], "content_sha256": data["content_sha256"]}
+    data["fingerprint"] = hashlib.sha256(
+        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.cup_eccentricity_xy is None

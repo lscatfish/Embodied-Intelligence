@@ -41,6 +41,10 @@ class HomographySweepRequest(BaseModel):
     index: int | None = None
 
 
+class HomographyTipTouchRequest(BaseModel):
+    side: str  # "pos"（+45°）/ "neg"（−45°）
+
+
 class HomographyExcludeRequest(BaseModel):
     index: int
 
@@ -70,12 +74,14 @@ def create_homography_router(
     robot,
     detection,
     motion=None,
+    verticality=None,
 ) -> APIRouter:
     """创建全局相机模型标定会话路由（模块 1 + 平面标定会话模块 2）。
 
     camera_model_store 一律注入（issue #401 实例归一）：路由层不自建 store、
     不挂变更回调；「写入即通知」的订阅（vision 热更新/校正刷新/补偿刷新）
-    全部在 cli 组合根注册。
+    全部在 cli 组合根注册。verticality（垂直度会话服务）提供 ΔR 读取器——
+    杯尖双触就位姿态须与生产抓取同族（issue #658）。
     """
     router = APIRouter()
 
@@ -88,6 +94,7 @@ def create_homography_router(
         motion=motion,
         logger=gui.logger,
         camera_model_store=camera_model_store,
+        verticality_correction_provider=(verticality.current_correction if verticality is not None else None),
     )
     plane_service = PlaneCalibrationService(
         robot=robot,
@@ -167,6 +174,30 @@ def create_homography_router(
     async def homography_anchor():
         try:
             return await sweep_service.anchor()
+        except HomographySessionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    @router.post("/calibration/homography/tip_prepare")
+    async def homography_tip_prepare(req: HomographyTipTouchRequest):
+        """杯尖双触就位（issue #658）：臂移到 anchor 点上方、rz 偏 ±45° 的 ΔR 校正姿态。"""
+        try:
+            return await sweep_service.tip_prepare(req.side)
+        except HomographySessionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    @router.post("/calibration/homography/tip_confirm")
+    async def homography_tip_confirm(req: HomographyTipTouchRequest):
+        """记录一侧触摸；两侧齐了即解算杯尖偏心（守卫拒收报错并清空重触）。"""
+        try:
+            return await sweep_service.tip_confirm(req.side)
+        except HomographySessionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    @router.post("/calibration/homography/tip_skip")
+    async def homography_tip_skip():
+        """完成或跳过双触，进入扫点相位。"""
+        try:
+            return await sweep_service.tip_skip()
         except HomographySessionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
