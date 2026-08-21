@@ -67,7 +67,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | `agent/` | 薄状态机编排 + 任务对象（事件 → judge_intent → 任务对象 → 可取消 Task） | [agent/AGENTS.md](src/embodied_agent/agent/AGENTS.md) |
 | `robot/` | 机械臂 async TCP 客户端与抓放服务、位姿合成 | [robot/AGENTS.md](src/embodied_agent/robot/AGENTS.md) |
 | `vision/` | VM/OpenCV 双后端检测服务（基坐标绝对坐标输出） | [vision/AGENTS.md](src/embodied_agent/vision/AGENTS.md) |
-| `calibration/` | 标定数学与会话编排（放置校正/补偿/板位姿/尖点/垂直度/单应） | [calibration/AGENTS.md](src/embodied_agent/calibration/AGENTS.md) |
+| `calibration/` | 标定数学与会话编排（放置校正/补偿/板位姿/垂直度/单应） | [calibration/AGENTS.md](src/embodied_agent/calibration/AGENTS.md) |
 | `motion/` | 运动动作目录、配置快照与流程语义（flows） | [motion/AGENTS.md](src/embodied_agent/motion/AGENTS.md) |
 | `speech/` | 语音双模式全链路（PC 端/盒子端推理） | [speech/AGENTS.md](src/embodied_agent/speech/AGENTS.md) |
 | `gui/` | Web GUI：FastAPI + Socket.IO + Vue 3 前端 | [gui/AGENTS.md](src/embodied_agent/gui/AGENTS.md) |
