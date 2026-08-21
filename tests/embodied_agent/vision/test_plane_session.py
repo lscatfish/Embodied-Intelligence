@@ -362,6 +362,33 @@ async def test_grid_sweep_moves_and_accounts_all_slots(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_grid_cursor_resets_entering_table_phase(tmp_path):
+    """issue #652 回归：阶段 A 扫满 9 点后 confirm_slots，阶段 B 网格游标必须归零——
+    否则阶段 B 网格扫游标越界不可达（前端 planeGridDone 闩锁同源）。"""
+    service, robot, _store = _make_service(tmp_path)
+    await service.start(color=EN_RED)
+    for _ in range(9):
+        await service.grid_sweep()
+    assert service.session_view()["grid_done"] is True
+    res = await service.confirm_slots()
+    assert res["phase"] == "table"
+    assert res["grid_index"] == 0
+    assert res["grid_done"] is False
+    # 阶段 B 网格扫可用：以源区观察位为中心逐点移动并入账
+    res = await service.grid_sweep()
+    assert res["index"] == 0
+    assert res["grid_done"] is False
+    assert abs(robot.moves[-1].x - SOURCE_OBS.x) <= 0.041
+    assert abs(robot.moves[-1].y - SOURCE_OBS.y) <= 0.041
+    assert service.session_view()["table_sample_count"] == 1
+    # 本阶段扫满后再扫 → 明确提示已扫完，而非对用户无意义的序号越界
+    for _ in range(8):
+        await service.grid_sweep()
+    with pytest.raises(PlaneCalibrationError, match="已扫完"):
+        await service.grid_sweep()
+
+
+@pytest.mark.asyncio
 async def test_jog_translation_only_uses_step_table(tmp_path):
     """平移点动：仅 x/y/z、步长表校验、旋转不提供。"""
     service, robot, _store = _make_service(tmp_path)
