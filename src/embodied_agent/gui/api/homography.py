@@ -33,7 +33,8 @@ class HomographyStartRequest(BaseModel):
     waypoint: str = TARGET_AREA_OBS
     color: str = "RED"
     grid_step_mm: float = 40.0
-    shape: str = "grid3x3"
+    shape: str = "grid3x3"  # 具名形状或参数化 grid{cols}x{rows}（issue #670 期 2）
+    grid_step_y_mm: float | None = None  # Y 向步长（可变长宽比）；None = 与 X 同
     force: bool = False
 
 
@@ -170,6 +171,7 @@ def create_homography_router(
                 grid_step_mm=req.grid_step_mm,
                 force=req.force,
                 shape_name=req.shape,
+                grid_step_y_mm=req.grid_step_y_mm,
             )
         except RobotOperationBusyError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

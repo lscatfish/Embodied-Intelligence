@@ -30,7 +30,7 @@ try:
 except ImportError:
     cv2 = None  # type: ignore[assignment]
 
-from embodied_agent.calibration.camera_model_store import CameraModelStore
+from embodied_agent.calibration.camera_model_store import CameraModelStore, effective_camera_model
 from embodied_agent.calibration.capture_utils import CaptureError, capture_task_card, detect_frame
 from embodied_agent.calibration.cup_eccentricity import CupEccentricityError, solve_cup_eccentricity
 from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
@@ -45,6 +45,7 @@ from embodied_agent.calibration.sweep_reachability import (
     tier_step_m,
 )
 from embodied_agent.config import AppConfig
+from embodied_agent.motion.optical_centering import centered_capture_pose
 from embodied_agent.vision.opencv.camera_model import GlobalCameraModel, SweepTier
 from embodied_agent.vision.opencv.detection_service import DetectionService
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
@@ -75,15 +76,11 @@ TIP_TOUCH_CLEARANCE_M = 0.05
 # 由 solve 的双触 z 一致性守卫兜底）
 TIP_TOUCH_Z_WINDOW_M = 0.008
 
-# 每档最少确认点数（结构化 DLT 需要跨档共享约束；与模型的下限一致）
-_MIN_POINTS_PER_TIER = 6
-# finish 质量闸阈值（px）：在参考宽度下标定，按实际图宽等比换算（issue #644——
-# #641 分辨率 1280→3072 后同一物理误差像素数 ×2.4，旧绝对阈值误拦合格数据）。
-# #639 复审裁决：阈值大幅放宽到名义保留——跨档一致性指标对量化噪声敏感
-# （实测上限 7px），1.0px 定标于 1280 时代、无物理依据，闸只拦灾难性数据；
-# 保留闸结构而非删除，方便日后定标回收（10.0px@1280 ≈ 3072 下 24px）。
-QUALITY_GATE_PX = 10.0
-GATE_REFERENCE_WIDTH_PX = 1280
+# 扫点覆盖度警告比例（issue #670 期 2）：入账户对像素到主点的最大半径低于
+# 该比例 × 图宽 → 远场单应/畸变外推无约束，警告引导铺满视野（只警告不阻断，
+# 与期 1 可辨识性闸互补——闸保不犯错，警告引导铺满）。3072 图宽下 ≈1382px，
+# 依据期 2 现场目标：覆盖半径 ≥1200px。
+COVERAGE_WARN_RATIO = 0.45
 
 
 class HomographySessionError(Exception):
@@ -163,7 +160,9 @@ class CameraCalibrationSession:
     grid_step_mm: float
     raises_m: tuple[float, ...]
     shape: GridShape
+    grid_step_y_mm: float | None = None  # Y 步长（mm，issue #670 期 2 可变长宽比）；None = 与 X 同
     anchor: dict | None = None  # anchor 对齐时法兰位姿 F {"x","y","z"}（米）
+    sweep_base_pose: RobotPose | None = None  # 归中观察位（issue #670 期 2）：anchor 确认后扫点基准
     tier_index: int = 0  # 当前档序号
     point_index: int = 0  # 档内游标：下一个待扫点序号
     records: list[list[SweepRecord]] = field(default_factory=list)
@@ -185,20 +184,37 @@ class CameraCalibrationSession:
         return obs_z + self.raises_m[self.tier_index]
 
     def tier_step_m(self, obs_z: float, *, scale: float = 0.0) -> float:
-        """当前档步长：基础步长 × 放大倍率（保持画面覆盖）——公式单点实现于
-        sweep_reachability.tier_step_m（与可达性判定共用，issue #632）。
+        """当前档 X 步长（米，旧单步长口径保留——预检/日志等单值消费方）。"""
+        return self.tier_step_xy(obs_z, scale=scale)[0]
+
+    def tier_step_xy(self, obs_z: float, *, scale: float = 0.0) -> tuple[float, float]:
+        """当前档 (X, Y) 双步长（米，issue #670 期 2 可变长宽比）。
+
+        Y 步长 = X 步长公式独立套用 grid_step_y_mm（None 时与 X 同值）；
+        公式单点实现于 sweep_reachability.tier_step_m（与可达性判定共用，issue #632）。
 
         scale=0（默认配置）按几何距离比自动放大（抬高档距锚点更远、相似三角形）；
         scale>0 为固定倍率覆盖（US23 物理常数进配置）。
         """
         anchor_z = self.anchor["z"] if self.anchor else obs_z - ESTIMATED_ANCHOR_DROP_M
-        return tier_step_m(
-            self.grid_step_mm,
-            obs_z,
-            anchor_z,
-            self.raises_m,
-            self.tier_index,
-            scale=scale,
+        step_y_mm = self.grid_step_mm if self.grid_step_y_mm is None else self.grid_step_y_mm
+        return (
+            tier_step_m(
+                self.grid_step_mm,
+                obs_z,
+                anchor_z,
+                self.raises_m,
+                self.tier_index,
+                scale=scale,
+            ),
+            tier_step_m(
+                step_y_mm,
+                obs_z,
+                anchor_z,
+                self.raises_m,
+                self.tier_index,
+                scale=scale,
+            ),
         )
 
     def view(self) -> dict:
@@ -209,9 +225,11 @@ class CameraCalibrationSession:
             "waypoint": self.waypoint,
             "color": self.color,
             "grid_step_mm": self.grid_step_mm,
+            "grid_step_y_mm": self.grid_step_y_mm,
             "raises_m": list(self.raises_m),
             "shape": self.shape.name,
             "anchor": self.anchor,
+            "sweep_base_pose": None if self.sweep_base_pose is None else self.sweep_base_pose.to_dict(),
             "tier_index": self.tier_index,
             "point_index": self.point_index,
             "points_per_tier": self.shape.total_points,
@@ -303,6 +321,7 @@ class HomographySweepService:
         grid_step_mm: float,
         force: bool = False,
         shape_name: str = DEFAULT_SHAPE,
+        grid_step_y_mm: float | None = None,
     ) -> dict:
         """串行创建会话，避免与在途取消或扫点交错。"""
         async with self._operation_lock:
@@ -312,6 +331,7 @@ class HomographySweepService:
                 grid_step_mm=grid_step_mm,
                 force=force,
                 shape_name=shape_name,
+                grid_step_y_mm=grid_step_y_mm,
             )
 
     async def _start(
@@ -322,10 +342,12 @@ class HomographySweepService:
         grid_step_mm: float,
         force: bool = False,
         shape_name: str = DEFAULT_SHAPE,
+        grid_step_y_mm: float | None = None,
     ) -> dict:
         """开始标定会话。不移动机器人——用户已用示教器把吸盘对准槽内标定块（anchor 预备位）。
 
         已有进行中会话时抛 409（前端弹确认后以 force=true 重试）。
+        grid_step_y_mm（issue #670 期 2 可变长宽比）：Y 向基础步长，None = 与 X 同。
         """
         if self._session is not None and not force:
             raise HomographySessionError(
@@ -344,6 +366,7 @@ class HomographySweepService:
             grid_step_mm=grid_step_mm,
             raises_m=raises,
             shape=shape,
+            grid_step_y_mm=grid_step_y_mm,
         )
         if self._motion_manager is None:
             self._session = None
@@ -398,41 +421,68 @@ class HomographySweepService:
             )
         anchor_x, anchor_y = pose.x, pose.y
         session.anchor = {"x": anchor_x, "y": anchor_y, "z": pose.z}
-        # 可达性硬闸（issue #632）：anchor 后全部参数已知，扫点前逐点判定是否超出
-        # AUBO-i5 工作半径——不过闸 phase 保持 anchor、臂留在块顶，重示教观察位后
-        # 直接重新 anchor 即可（会话不废，无需取消重来）
+        # anchor 确认后自动归中（issue #670 期 2）：以「归中观察位」为扫点基准——
+        # 光轴对准标定块，网格围绕块铺满视野（零新增用户操作，首次标定也可用：
+        # 无模型走 camera_to_suction_* 机械偏移 fallback，残余几 mm 对扫点无影响）
         if obs is not None:
+            stored = await asyncio.to_thread(self._store.load)
+            effective = effective_camera_model(
+                stored, distortion_apply=bool(getattr(self._config, "camera_distortion_apply", True))
+            )
+            model = effective.model if effective is not None else None
+            sweep_base = centered_capture_pose(
+                model,
+                obs,
+                target_xy_m=(anchor_x, anchor_y),
+                plane_touch_z_m=pose.z,
+                camera_offset_xy_m=(self._config.camera_to_suction_dx, self._config.camera_to_suction_dy),
+            )
+            session.sweep_base_pose = sweep_base
+            self._log(
+                "camera_model_centered",
+                f"扫点基准归中（{'模型光轴' if model is not None else '机械偏移 fallback'}）: "
+                f"观察位 → 归中位平移 ({(sweep_base.x - obs.x) * 1000:+.1f},{(sweep_base.y - obs.y) * 1000:+.1f})mm",
+            )
+            # 可达性硬闸（issue #632）：anchor 后全部参数已知，以归中位为基准逐点判定
+            # 是否超出 AUBO-i5 工作半径——不过闸 phase 保持 anchor、臂留在块顶，
+            # 把标定块/观察位往基座方向挪动后直接重新 anchor 即可（会话不废）
             scale = float(getattr(self._config, "camera_tier_step_scale", 0.0)) if self._config else 0.0
             violations = find_unreachable(
-                obs,
+                sweep_base,
                 pose.z,
                 grid_step_mm=session.grid_step_mm,
+                grid_step_y_mm=session.grid_step_y_mm,
                 raises_m=session.raises_m,
                 shape=session.shape,
                 scale=scale,
             )
             if violations:
                 max_step = max_grid_step_mm(
-                    obs,
+                    sweep_base,
                     pose.z,
+                    grid_step_mm=session.grid_step_mm,
                     raises_m=session.raises_m,
                     shape=session.shape,
+                    grid_step_y_mm=session.grid_step_y_mm,
                     scale=scale,
                 )
                 message = describe_gate_failure(
                     violations,
                     waypoint=session.waypoint,
                     grid_step_mm=session.grid_step_mm,
+                    grid_step_y_mm=session.grid_step_y_mm,
                     max_step_mm=max_step,
                 )
                 self._log("camera_model_anchor_rejected", message)
                 raise HomographySessionError(message)
-        await self._motion.return_to_observation(session.waypoint)
+            await self._motion.return_to_base(sweep_base)
+        else:
+            raise HomographySessionError(f"点位 {session.waypoint} 查询失败，请重新示教后重开会话")
         session.phase = "tip"
         self._log(
             "camera_model_anchor",
             f"anchor 对齐: 标定块世界=({anchor_x * 1000:.1f},{anchor_y * 1000:.1f})mm，"
-            f"块顶接触高度={pose.z:.4f}m（已回观察位）",
+            f"块顶接触高度={pose.z:.4f}m（已回归中观察位）",
         )
         return {"ok": True, "phase": "tip", "anchor": session.anchor}
 
@@ -617,12 +667,16 @@ class HomographySweepService:
             raise HomographySessionError(f"点序号越界: {idx}")
         tier_index, local_index = divmod(idx, points_per_tier)
 
-        obs = self._waypoints.get(session.waypoint)
+        # 扫点基准 = anchor 归中观察位（issue #670 期 2；phase 守卫保证 tip 及之后
+        # 必已 anchor 成功——sweep_base_pose 必设，缺省即内部不变量破坏）
+        base = session.sweep_base_pose
         session.tier_index = tier_index
-        tier_z = obs.z + session.raises_m[tier_index]
-        step_m = session.tier_step_m(obs.z, scale=float(getattr(self._config, "camera_tier_step_scale", 0.0)))
-        dx, dy = session.shape.offsets(step_m)[local_index]
-        await self._motion.move_sweep(replace(obs, x=obs.x + dx, y=obs.y + dy, z=tier_z))
+        tier_z = base.z + session.raises_m[tier_index]
+        step_x_m, step_y_m = session.tier_step_xy(
+            base.z, scale=float(getattr(self._config, "camera_tier_step_scale", 0.0))
+        )
+        dx, dy = session.shape.offsets(step_x_m, step_y_m)[local_index]
+        await self._motion.move_sweep(replace(base, x=base.x + dx, y=base.y + dy, z=tier_z))
         pose_i = await robot.get_pose()  # 实测位姿：恒等式按实际到达位置合成
 
         image_path = await self._capture()
@@ -640,8 +694,8 @@ class HomographySweepService:
             record.confirm(
                 det,
                 [
-                    (anchor["x"] + obs.x - pose_i.x) * 1000.0,
-                    (anchor["y"] + obs.y - pose_i.y) * 1000.0,
+                    (anchor["x"] + base.x - pose_i.x) * 1000.0,
+                    (anchor["y"] + base.y - pose_i.y) * 1000.0,
                 ],
                 color,
             )
@@ -800,6 +854,21 @@ class HomographySweepService:
                 f"跨档一致性 {model.quality.tier_consistency_px:.2f}px 超阈值（{gate_px:.1f}px）"
                 "（第三列不共线/前两列不重合），疑似扫点期间方块被碰或朝向漂移，不带病入库——请重扫"
             )
+        # 覆盖度自检（issue #670 期 2，与期 1 闸互补——闸保不犯错，警告引导铺满）：
+        # 入账户对像素到主点的最大半径低于 COVERAGE_WARN_RATIO × 图宽 → 远场
+        # 单应/畸变外推无约束。只警告不阻断（数据本身可能仍合格）。
+        coverage_px = max(
+            math.hypot(u - model.principal_u, v - model.principal_v)
+            for tier in tiers
+            for (u, v), _ in tier.point_pairs
+        )
+        if coverage_px < COVERAGE_WARN_RATIO * image_size[0]:
+            coverage_warning = (
+                f"扫点覆盖半径仅 {coverage_px:.0f}px（图宽 {image_size[0]}），远场单应/畸变外推无约束"
+                "——请加大网格行列或步长铺满视野（issue #670 期 2）"
+            )
+            warnings.append(coverage_warning)
+            self._log("camera_model_coverage_warn", coverage_warning)
         stored = await asyncio.to_thread(
             self._store.publish, model, plane_archives=None, cup_eccentricity_xy=session.tip_eccentricity_xy
         )

@@ -39,9 +39,11 @@ from robot_protocol.pose import RobotPose, rpy_to_quaternion  # noqa: E402
 # 完整会话夹具（session_app）的几何真值（与 test_homography_sweep.py 同源）：
 # 标定块顶面在 BLOCK_XY，锚定 = 块顶接触高度；槽底 = 块顶 − 30mm；台面 = 0.09。
 # 扫点观察位须在 AUBO-i5 工作半径内支撑 150mm 网格 × 3 档（issue #632 anchor
-# 可达性硬闸：testkit 缺省观察位 (0.30,-0.25,0.60) 下高档角点越界）
+# 可达性硬闸：testkit 缺省观察位 (0.30,-0.25,0.60) 下高档角点越界）；issue #670
+# 期 2 起 anchor 确认后扫点基准自动归中（无模型 fallback 下 sweep_base = 块世界
+# xy），网格围绕块铺开——块贴近观察位才能让 150mm 网格整体可达
 _SWEEP_OBS = RobotPose(0.20, -0.15, 0.50, *flange_pose().quaternion)
-_BLOCK_XY = (_SWEEP_OBS.x + 0.166, _SWEEP_OBS.y + 0.006)
+_BLOCK_XY = (_SWEEP_OBS.x + 0.01, _SWEEP_OBS.y - 0.01)
 _ANCHOR_POSE = RobotPose(_BLOCK_XY[0], _BLOCK_XY[1], ANCHOR_PLANE_PHYS + CUP_OFFSET, *flange_pose().quaternion)
 _SOURCE_OBS = RobotPose(0.28, 0.30, 0.55, *flange_pose().quaternion)
 _SLOT_FLOOR_TOUCH = ANCHOR_TOUCH - 0.03
@@ -594,8 +596,9 @@ class TestFullSessionFlow:
         data = finish.json()
         assert data["published"] is True
         assert "reprojection_error_px" in data
-        # 合成干净数据：几何精确恢复（质量门不告警）
-        assert data["reprojection_error_px"] < 0.05
+        # 亚像素恢复（issue #670 期 2 归中场景）：检测中心口径（四角投影均值 vs
+        # 中心真投影 ~0.1px 级系统差）主导残差下界，远低于质量闸
+        assert data["reprojection_error_px"] < 0.5
         # finish 即发布：模型已落盘、平面存档缺省、会话结束、gate 已释放
         stored = store.load()
         assert stored is not None
