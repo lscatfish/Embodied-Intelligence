@@ -372,6 +372,7 @@
     "tierConsistency": "跨档一致性",
     "points": "个点",
     "distortion": "自标定畸变",
+    "distortionDisabled": "已停用（畸变开关关闭）",
     "slotFloorZ": "槽底接触高度",
     "tableZ": "台面接触高度",
     "blockHeight": "标定块高度",

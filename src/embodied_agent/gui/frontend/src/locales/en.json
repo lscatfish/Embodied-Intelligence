@@ -372,6 +372,7 @@
     "tierConsistency": "Tier consistency",
     "points": "points",
     "distortion": "Self-calibrated distortion",
+    "distortionDisabled": "distortion: disabled",
     "slotFloorZ": "Slot floor touch height",
     "tableZ": "Table touch height",
     "blockHeight": "Calibration block height",

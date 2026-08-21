@@ -114,16 +114,24 @@ def create_homography_router(
 
     @router.get("/calibration/homography/status")
     async def homography_status():
-        """全局模型状态：是否已标定、质量指标与平面存档（分区视角：标定全场共享）。"""
+        """全局模型状态：是否已标定、质量指标与平面存档（分区视角：标定全场共享）。
+
+        distortion_active（issue #670 期 1）= config.camera_distortion_apply 且存档
+        畸变非全零；distortion 字段保留存档原值。
+        """
         stored = await asyncio.to_thread(camera_model_store.load)
         calibrated = stored is not None
         plane_calibrated = calibrated and stored.plane_archives is not None
+        distortion_apply = bool(getattr(config, "camera_distortion_apply", True))
+        stored_distortion = stored.model.distortion if calibrated else None
+        distortion_active = calibrated and distortion_apply and any(value != 0.0 for value in stored_distortion)
         payload = {
             "calibrated": calibrated,
             "plane_calibrated": plane_calibrated,
             "reprojection_error_px": stored.model.quality.reprojection_error_px if calibrated else None,
             "tier_consistency_px": stored.model.quality.tier_consistency_px if calibrated else None,
             "distortion": list(stored.model.distortion) if calibrated else None,
+            "distortion_active": distortion_active,
             "point_count": stored.model.quality.point_count if calibrated else None,
             "calibrated_at": stored.calibrated_at if calibrated else None,
             "fingerprint": stored.fingerprint if calibrated else None,
