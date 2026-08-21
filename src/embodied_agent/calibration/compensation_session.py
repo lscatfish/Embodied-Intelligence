@@ -516,6 +516,9 @@ class PlacementCompensationService:
                 verticality_fingerprint=(
                     self._verticality_store.fingerprint() if self._verticality_store is not None else None
                 ),
+                # 运行时畸变开关（issue #670 期 1）：False 时指纹取等效指纹——开关翻转 +
+                # 重启 → 指纹变 → 补偿经验按失效语义自动作废（诚实清零）
+                distortion_apply=bool(getattr(self._config, "camera_distortion_apply", True)),
             )
         except (LookupError, ValueError) as exc:
             raise CompensationSessionError(

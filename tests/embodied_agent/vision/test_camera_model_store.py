@@ -12,6 +12,7 @@ from embodied_agent.calibration.camera_model_store import (
     ChangeKind,
     PlaneArchives,
     StoredCameraModel,
+    effective_camera_model,
 )
 from embodied_agent.vision.opencv.camera_model import CameraModelQuality, GlobalCameraModel
 from robot_protocol.pose import RobotPose
@@ -215,3 +216,85 @@ def test_backend_block_height_reader(tmp_path) -> None:
 
     bare_backend = OpenCVDetectBackend.load_all(bare_store)
     assert bare_backend.block_height_m() is None
+
+
+# ─── 运行时畸变开关（issue #670 期 1）：effective_camera_model 单一实现 ───
+
+
+def test_effective_camera_model_none_passthrough(tmp_path) -> None:
+    """未标定（None）两开关取值都原样返回 None。"""
+    assert effective_camera_model(None, distortion_apply=True) is None
+    assert effective_camera_model(None, distortion_apply=False) is None
+
+
+def test_effective_camera_model_apply_true_returns_same_object(tmp_path) -> None:
+    """apply=True：原样返回（不包装指纹——零迁移冲击，历史经验不失效）。"""
+    store = CameraModelStore(tmp_path / "camera_model.json")
+    stored = _publish(store)
+    effective = effective_camera_model(stored, distortion_apply=True)
+    assert effective is stored
+    assert effective.fingerprint == stored.fingerprint
+
+
+def test_effective_camera_model_apply_false_zeroes_distortion(tmp_path) -> None:
+    """apply=False：replace 副本畸变置零 + 等效指纹；结构/存档/偏心/内容 sha 不动。"""
+    store = CameraModelStore(tmp_path / "camera_model.json")
+    stored = _publish(store)
+    effective = effective_camera_model(stored, distortion_apply=False)
+    assert effective is not stored
+    assert effective.model.distortion == (0.0, 0.0, 0.0, 0.0)
+    assert effective.model.to_dict()["h1"] == stored.model.to_dict()["h1"]  # 结构列不变
+    assert effective.content_sha256 == stored.content_sha256  # 校验盘文件原文，与等效视图无关
+    assert effective.revision_id == stored.revision_id
+    assert effective.cup_eccentricity_xy == stored.cup_eccentricity_xy
+    assert effective.plane_archives == stored.plane_archives
+    assert effective.fingerprint != stored.fingerprint  # 等效指纹翻转 → 失效链触发
+    # 原对象不被修改；盘文件不动（load 再读仍是原畸变）
+    assert stored.model.distortion != (0.0, 0.0, 0.0, 0.0)
+    assert store.load().model.distortion == stored.model.distortion
+
+
+def test_effective_camera_model_fingerprint_stable_and_distinct(tmp_path) -> None:
+    """等效指纹稳定性（同 base 同开关 → 同指纹）与差异性（不同 base / 不同开关）。"""
+    store = CameraModelStore(tmp_path / "camera_model.json")
+    stored = _publish(store)
+    first = effective_camera_model(stored, distortion_apply=False)
+    second = effective_camera_model(stored, distortion_apply=False)
+    assert first.fingerprint == second.fingerprint
+    # 重发布产生新 base 指纹 → 等效指纹随之不同
+    republished = _publish(store)
+    assert republished.fingerprint != stored.fingerprint
+    other = effective_camera_model(republished, distortion_apply=False)
+    assert other.fingerprint != first.fingerprint
+    # apply=True 与 apply=False 指纹不同
+    assert first.fingerprint != stored.fingerprint
+
+
+def test_backend_distortion_apply_false_zeroes_internal_model(tmp_path) -> None:
+    """backend distortion_apply=False：构造/load_all 捕获开关 → 内部模型零畸变 +
+    等效指纹（与应用档不同）。"""
+    from camera_model_testkit import build_backend
+
+    from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+
+    store, backend, _archives = build_backend(tmp_path)  # 缺省 apply=True
+    assert tuple(backend.stored_model().model.distortion) != (0.0, 0.0, 0.0, 0.0)
+    off = OpenCVDetectBackend.load_all(store, distortion_apply=False)
+    assert off.stored_model().model.distortion == (0.0, 0.0, 0.0, 0.0)
+    assert off.fingerprint() != backend.fingerprint()
+    assert off.fingerprint() == effective_camera_model(store.load(), distortion_apply=False).fingerprint
+
+
+def test_resolve_fingerprints_distortion_apply_false_changes_camera_fingerprint(tmp_path) -> None:
+    """placement 指纹解析：distortion_apply=False → camera_model 取等效指纹 ≠ 存档指纹
+    （经验失效链诚实清零语义，#670 期 1）。"""
+    from camera_model_testkit import build_backend
+
+    from embodied_agent.calibration.placement import resolve_calibration_fingerprints
+
+    store, _backend, _archives = build_backend(tmp_path)
+    on = resolve_calibration_fingerprints(store, distortion_apply=True)
+    assert on["camera_model"] == store.load().fingerprint
+    off = resolve_calibration_fingerprints(store, distortion_apply=False)
+    assert off["camera_model"] != on["camera_model"]
+    assert off["camera_model"] == effective_camera_model(store.load(), distortion_apply=False).fingerprint

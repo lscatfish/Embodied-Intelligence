@@ -360,12 +360,17 @@ class GlobalCameraModel:
         anchor_touch_z: float,
         focal_px: float,
         image_size: tuple[int, int],
+        solve_distortion: bool = True,
     ) -> GlobalCameraModel:
         """从多档扫点观测求解结构参数与畸变系数。
 
         外层 Nelder-Mead 优化畸变系数（目标 = 结构模型正向重投影残差平方和），
         内层对给定畸变系数做结构化 DLT（12 未知量跨档共享）线性求解。
         至少 2 档、每档 ≥6 点；档间法兰 Z 须互异（相对距离约束需要）。
+
+        solve_distortion=False（issue #670 期 1）：跳过畸变优化（Nelder-Mead）、
+        直接零畸变结构求解——质量指标（重投影/跨档一致性）计算路径不变，只是
+        畸变系数恒为 (0,0,0,0)。默认 True，既有行为零变化。
         """
         if cv2 is None:
             raise RuntimeError("opencv-python 未安装")
@@ -446,9 +451,13 @@ class GlobalCameraModel:
             return (h1, h2, h3_ref, w), sse, rectified_blocks
 
         distortion0 = np.zeros(DIST_COUNT)
-        # 畸变系数物理范围钳位（k1/k2 径向、p1/p2 切向）：标定信号弱时防 runaway
-        distortion_bounds = np.array([(-0.6, 0.6), (-0.6, 0.6), (-0.05, 0.05), (-0.05, 0.05)])
-        distortion = _nelder_mead(lambda d: solve_structure(d)[1], distortion0, step=0.03, bounds=distortion_bounds)
+        if solve_distortion:
+            # 畸变系数物理范围钳位（k1/k2 径向、p1/p2 切向）：标定信号弱时防 runaway
+            distortion_bounds = np.array([(-0.6, 0.6), (-0.6, 0.6), (-0.05, 0.05), (-0.05, 0.05)])
+            distortion = _nelder_mead(lambda d: solve_structure(d)[1], distortion0, step=0.03, bounds=distortion_bounds)
+        else:
+            # issue #670 期 1：关闭畸变求解 → 直接零畸变结构求解
+            distortion = distortion0
         structure, _, rectified_blocks = solve_structure(distortion)
         h1, h2, h3_ref, w = structure
 

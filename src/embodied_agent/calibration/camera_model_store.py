@@ -86,6 +86,27 @@ class StoredCameraModel:
     cup_eccentricity_xy: tuple[float, float] | None = None
 
 
+def effective_camera_model(stored: StoredCameraModel | None, *, distortion_apply: bool) -> StoredCameraModel | None:
+    """运行时畸变开关（issue #670 期 1）唯一实现：关闭时返回零畸变等效模型 + 等效指纹。
+
+    盘文件与原始存档不动；apply=True 原样返回（不包装指纹——零迁移冲击，历史经验
+    不失效）；apply=False 返回 replace 副本：model.distortion=(0,0,0,0)，
+    fingerprint=sha256({"base": 原指纹, "distortion_apply": False})（稳定 JSON、
+    sort_keys）。content_sha256 保持原值（它校验的是盘文件原文，与等效视图无关）。
+
+    各消费方一律复用本函数，禁止自行置零（backend 构造/load_all、放置指纹解析）。
+    """
+    if stored is None:
+        return None
+    if distortion_apply:
+        return stored
+    model = replace(stored.model, distortion=(0.0, 0.0, 0.0, 0.0))
+    identity = {"base": stored.fingerprint, "distortion_apply": False}
+    encoded = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    fingerprint = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    return replace(stored, model=model, fingerprint=fingerprint)
+
+
 class CameraModelStore:
     """全局相机模型 store；单文件本地持久化是唯一实现。"""
 
@@ -307,4 +328,5 @@ __all__ = [
     "ChangeKind",
     "PlaneArchives",
     "StoredCameraModel",
+    "effective_camera_model",
 ]
