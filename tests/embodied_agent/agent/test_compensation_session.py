@@ -26,7 +26,7 @@ from step_testkit import (  # noqa: E402
     FakeCompensationMotionManager,
     FakeCompensationRobot,
     FakeCompensationVision,
-    _world_heading_deg,
+    world_heading_deg,
 )
 
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation  # noqa: E402
@@ -206,7 +206,7 @@ class TestLearnSession:
             expected_q = quaternion_multiply(rpy_to_quaternion(0.0, 0.0, math.radians(1.5)), commanded_q)
             assert quaternion_angle_deg(executed_pose.quaternion, expected_q) == pytest.approx(0.0, abs=1e-9)
             # 入账朝向必须等于实测位姿的朝向，不是命令位姿的
-            assert sample.tool_push_increment.heading_deg == pytest.approx(_world_heading_deg(executed_pose), abs=1e-9)
+            assert sample.tool_push_increment.heading_deg == pytest.approx(world_heading_deg(executed_pose), abs=1e-9)
             assert sample.yaw_chain.executed_place_yaw_deg != pytest.approx(
                 sample.yaw_chain.commanded_place_yaw_deg, abs=1e-3
             )
@@ -250,7 +250,7 @@ class TestLearnSession:
             view = await service.start(**_start_kwargs(rounds=1))
             assert view["stage"] == CompensationStage.COMPLETE.value
             assert {sample.tray_color for sample in service._session.samples} == {"RED", "YELLOW"}
-            expected_heading = _world_heading_deg(CAPTURE) + wrap_yaw_deviation_deg(board_rotation_deg)
+            expected_heading = world_heading_deg(CAPTURE) + wrap_yaw_deviation_deg(board_rotation_deg)
             assert {round(sample.tool_push_increment.heading_deg, 9) for sample in service._session.samples} == {
                 round(expected_heading, 9)
             }

@@ -256,7 +256,7 @@ EXEC_ROTATION_DEG = 0.9  # 执行端引入的块旋转
 BLOCK_ANGLE = 1.0
 
 
-def _world_heading_deg(pose: RobotPose) -> float:
+def world_heading_deg(pose: RobotPose) -> float:
     """从最终法兰位姿观测工具 x 轴在世界 XY 平面的朝向。"""
     axis = rotate_vector(pose.quaternion, (1.0, 0.0, 0.0))
     return math.degrees(math.atan2(axis[1], axis[0]))
@@ -303,7 +303,7 @@ class FakeCompensationRobot:
         stack = self.stack_provider(tray_key)
         baseline = compose_place_pose(target, stack.without_compensation())
         pose = compose_place_pose(target, stack)
-        yaw_delta = (_world_heading_deg(pose) - _world_heading_deg(baseline) + 180.0) % 360.0 - 180.0
+        yaw_delta = (world_heading_deg(pose) - world_heading_deg(baseline) + 180.0) % 360.0 - 180.0
         self.applied = (
             pose.x - baseline.x,
             pose.y - baseline.y,
