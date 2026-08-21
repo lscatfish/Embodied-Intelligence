@@ -93,17 +93,82 @@ class TestFindUnreachable:
 class TestMaxGridStepMm:
     def test_incident_max_step(self):
         """现场几何下全档可达的最大步长约 22.6mm（档 3 最远角为约束）。"""
-        result = max_grid_step_mm(INCIDENT_OBS, INCIDENT_ANCHOR_Z, raises_m=RAISES, shape=SHAPE)
+        result = max_grid_step_mm(
+            INCIDENT_OBS, INCIDENT_ANCHOR_Z, grid_step_mm=INCIDENT_STEP_MM, raises_m=RAISES, shape=SHAPE
+        )
         assert result == pytest.approx(22.6, abs=0.5)
 
     def test_none_when_obs_unreachable(self):
         obs = RobotPose(-0.75, -0.40, 0.55, *INCIDENT_OBS.quaternion)
-        assert max_grid_step_mm(obs, INCIDENT_ANCHOR_Z, raises_m=RAISES, shape=SHAPE) is None
+        assert (
+            max_grid_step_mm(obs, INCIDENT_ANCHOR_Z, grid_step_mm=INCIDENT_STEP_MM, raises_m=RAISES, shape=SHAPE)
+            is None
+        )
 
     def test_max_step_actually_reachable(self):
         """按返回的最大步长逐点判定应恰好无越界（边界自洽）。"""
-        step = max_grid_step_mm(INCIDENT_OBS, INCIDENT_ANCHOR_Z, raises_m=RAISES, shape=SHAPE)
+        step = max_grid_step_mm(
+            INCIDENT_OBS, INCIDENT_ANCHOR_Z, grid_step_mm=INCIDENT_STEP_MM, raises_m=RAISES, shape=SHAPE
+        )
         assert find_unreachable(INCIDENT_OBS, INCIDENT_ANCHOR_Z, grid_step_mm=step, raises_m=RAISES, shape=SHAPE) == []
+
+
+class TestDualStep:
+    """双步长（issue #670 期 2 可变长宽比）：Y 独立步长的判定与同比缩放。"""
+
+    def test_wider_y_flags_more_points(self):
+        """Y 步长加大 → 新增越界点全部落在 Y 向边行（X 不变部分不新增）。"""
+        base = find_unreachable(
+            INCIDENT_OBS, INCIDENT_ANCHOR_Z, grid_step_mm=INCIDENT_STEP_MM, raises_m=RAISES, shape=SHAPE
+        )
+        wider = find_unreachable(
+            INCIDENT_OBS,
+            INCIDENT_ANCHOR_Z,
+            grid_step_mm=INCIDENT_STEP_MM,
+            grid_step_y_mm=80.0,
+            raises_m=RAISES,
+            shape=SHAPE,
+        )
+        base_keys = {(v.tier_index, v.point_index) for v in base}
+        wider_keys = {(v.tier_index, v.point_index) for v in wider}
+        assert wider_keys > base_keys  # 新增越界
+        # 新增点全在 Y 向边行（行优先 3×3 中行 index 3..5 不受 Y 步长影响）
+        assert all(index // 3 != 1 for _tier, index in wider_keys - base_keys)
+
+    def test_dual_step_max_scales_proportionally(self):
+        """max_grid_step_mm 双步长按 Y/X 比例同比缩放：返回的 X 上确界下逐点无越界。"""
+        step = max_grid_step_mm(
+            INCIDENT_OBS,
+            INCIDENT_ANCHOR_Z,
+            grid_step_mm=INCIDENT_STEP_MM,
+            grid_step_y_mm=60.0,
+            raises_m=RAISES,
+            shape=SHAPE,
+        )
+        assert step is not None
+        assert find_unreachable(
+            INCIDENT_OBS,
+            INCIDENT_ANCHOR_Z,
+            grid_step_mm=step,
+            grid_step_y_mm=step * 60.0 / INCIDENT_STEP_MM,
+            raises_m=RAISES,
+            shape=SHAPE,
+        ) == []
+
+    def test_equal_steps_match_single_step(self):
+        """grid_step_y_mm 缺省/等于 X：与旧单步长语义逐位一致。"""
+        legacy = max_grid_step_mm(
+            INCIDENT_OBS, INCIDENT_ANCHOR_Z, grid_step_mm=INCIDENT_STEP_MM, raises_m=RAISES, shape=SHAPE
+        )
+        explicit = max_grid_step_mm(
+            INCIDENT_OBS,
+            INCIDENT_ANCHOR_Z,
+            grid_step_mm=INCIDENT_STEP_MM,
+            grid_step_y_mm=INCIDENT_STEP_MM,
+            raises_m=RAISES,
+            shape=SHAPE,
+        )
+        assert legacy == explicit
 
 
 class TestMessages:
@@ -111,7 +176,9 @@ class TestMessages:
         violations = find_unreachable(
             INCIDENT_OBS, INCIDENT_ANCHOR_Z, grid_step_mm=INCIDENT_STEP_MM, raises_m=RAISES, shape=SHAPE
         )
-        step = max_grid_step_mm(INCIDENT_OBS, INCIDENT_ANCHOR_Z, raises_m=RAISES, shape=SHAPE)
+        step = max_grid_step_mm(
+            INCIDENT_OBS, INCIDENT_ANCHOR_Z, grid_step_mm=INCIDENT_STEP_MM, raises_m=RAISES, shape=SHAPE
+        )
         message = describe_gate_failure(
             violations, waypoint="target_area_obs", grid_step_mm=INCIDENT_STEP_MM, max_step_mm=step
         )

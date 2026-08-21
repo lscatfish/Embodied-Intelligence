@@ -23,7 +23,7 @@ class TestGridShapes:
     def test_total_points_matches_offsets_length(self):
         step = 0.04
         for shape in GRID_SHAPES.values():
-            offsets = shape.offsets(step)
+            offsets = shape.offsets(step, step)
             assert len(offsets) == shape.total_points
             assert len(set(offsets)) == shape.total_points  # 无重复点位
 
@@ -31,18 +31,18 @@ class TestGridShapes:
         shape = resolve_shape("grid3x3")
         assert shape.total_points == 9
         # 行优先 3×3，中心为观察位
-        assert shape.offsets(0.04)[4] == (0.0, 0.0)
+        assert shape.offsets(0.04, 0.04)[4] == (0.0, 0.0)
 
     def test_ring8_excludes_center(self):
         shape = resolve_shape("ring8")
-        offsets = shape.offsets(0.04)
+        offsets = shape.offsets(0.04, 0.04)
         assert shape.total_points == 8
         assert (0.0, 0.0) not in offsets
         assert (-0.04, -0.04) in offsets  # 其余 3×3 点位保留
 
     def test_cross5_is_center_plus_edge_midpoints(self):
         shape = resolve_shape("cross5")
-        offsets = shape.offsets(0.04)
+        offsets = shape.offsets(0.04, 0.04)
         assert shape.total_points == 5
         assert (0.0, 0.0) in offsets
         assert (-0.04, -0.04) not in offsets  # 四角不在十字内
@@ -50,11 +50,19 @@ class TestGridShapes:
 
     def test_grid4x4_half_integer_offsets(self):
         shape = resolve_shape("grid4x4")
-        offsets = shape.offsets(0.04)
+        offsets = shape.offsets(0.04, 0.04)
         assert shape.total_points == 16
         # 相邻点间距 = step（与 3×3 同语义）→ 半整数倍偏移，不含 (0,0)
         assert (0.0, 0.0) not in offsets
         assert (-0.06, -0.06) in offsets and (0.06, 0.06) in offsets
+
+    def test_rectangular_dual_step_offsets(self):
+        """双步长（issue #670 期 2 可变长宽比）：X/Y 步长独立作用于 col/row。"""
+        shape = resolve_shape("grid3x3")
+        offsets = shape.offsets(0.04, 0.02)
+        assert offsets[4] == (0.0, 0.0)  # 中心不变
+        assert (0.04, 0.02) in offsets  # (+1, +1) 角点：X 用 0.04、Y 用 0.02
+        assert (0.08, 0.0) not in offsets  # Y 不再跟随 X（旧单步长行为）
 
     def test_resolve_unknown_raises(self):
         with pytest.raises(LookupError, match="未知网格形状"):
@@ -65,6 +73,38 @@ class TestGridShapes:
         assert set(info) == {"grid3x3", "ring8", "cross5", "grid4x4"}
         assert info["ring8"]["total_points"] == 8
         assert all(s["label"] for s in info.values())
+
+
+class TestParametricGrid:
+    """参数化形状名 grid{cols}x{rows}（issue #670 期 2）：动态生成矩形网格。"""
+
+    def test_grid5x3_resolves_points_and_layout(self):
+        shape = resolve_shape("grid5x3")
+        assert shape.name == "grid5x3"
+        assert shape.total_points == 15
+        offsets = shape.offsets(0.04, 0.02)
+        assert len(offsets) == len(set(offsets)) == 15
+        # 行优先、中心为基准：偶数列无零偏移列，奇数行有中心行
+        assert (0.0, 0.0) in offsets  # 列 5（奇）行 3（奇）→ 有中心点
+        assert (-0.08, -0.02) in offsets and (0.08, 0.02) in offsets  # 最远角
+
+    def test_grid6x2_even_sides_have_no_center(self):
+        shape = resolve_shape("grid6x2")
+        assert shape.total_points == 12
+        offsets = shape.offsets(0.04, 0.05)
+        assert (0.0, 0.0) not in offsets  # 偶数边长：中心落在格点交界
+        assert (-0.10, -0.025) in offsets  # 半整数偏移（与 grid4x4 同布局语义）
+
+    def test_bounds_enforced(self):
+        with pytest.raises(LookupError, match="2~6"):
+            resolve_shape("grid7x3")
+        with pytest.raises(LookupError, match="2~6"):
+            resolve_shape("grid3x1")
+
+    def test_named_shapes_still_resolve(self):
+        """既有具名形状保留为等价特化（旧名回归）。"""
+        assert resolve_shape("grid3x3").total_points == 9
+        assert resolve_shape("grid4x4").total_points == 16
 
 
 # ─── 路由接缝 ───
@@ -189,6 +229,33 @@ class TestShapeApi:
         view = client.get("/api/calibration/homography/session").json()
         assert view["shape"] == "grid3x3"
         assert len(view["records"]) == 27
+
+    def test_start_parametric_shape_with_dual_step(self, shape_app):
+        """参数化形状 + 双步长（issue #670 期 2）：start 接受 grid5x3 与 grid_step_y_mm，
+        会话视图同步。越界参数化名 400。"""
+        client, *_ = shape_app
+        resp = client.post(
+            "/api/calibration/homography/start",
+            json={"waypoint": "obs", "shape": "grid5x3", "grid_step_mm": 40.0, "grid_step_y_mm": 60.0},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["total_points"] == 45  # 3 档 × 15 点
+        view = client.get("/api/calibration/homography/session").json()
+        assert view["shape"] == "grid5x3"
+        assert view["grid_step_y_mm"] == 60.0
+        assert view["points_per_tier"] == 15
+        # 未传 grid_step_y_mm：缺省 null（前端按正方形步长渲染）；force 顶掉上一会话
+        resp = client.post(
+            "/api/calibration/homography/start", json={"waypoint": "obs", "shape": "grid4x4", "force": True}
+        )
+        assert resp.status_code == 200
+        assert client.get("/api/calibration/homography/session").json()["grid_step_y_mm"] is None
+        # 参数化名行列越界 → 400（force 先行：409 会话冲突先于 shape 校验）
+        resp = client.post(
+            "/api/calibration/homography/start", json={"waypoint": "obs", "shape": "grid7x3", "force": True}
+        )
+        assert resp.status_code == 400
+        assert "2~6" in resp.json()["detail"]
 
     def test_ring8_full_flow_to_review(self, shape_app):
         """8 点去心形状：每档 8 点、3 档共 24 点，扫完进 review，逐点 confirmed。"""

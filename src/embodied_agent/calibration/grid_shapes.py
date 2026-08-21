@@ -1,12 +1,22 @@
-"""标定网格形状对象体系（issue #127 提取 / issue #128 扩展点）。
+"""标定网格形状对象体系（issue #127 提取 / issue #128 扩展点；#670 期 2 双步长 + 参数化名）。
 
 形状即对象：每种扫点网格形状一个实现类，注册表按名解析。
 扩展 N 点标定 = 新增形状类 + 注册表加一行，会话/路由/前端逻辑零改动。
+
+issue #670 期 2：offsets 接受 X/Y 双步长（可变长宽比铺满视野）；resolve_shape
+支持参数化名 ``grid{cols}x{rows}``（2≤cols,rows≤6）——前端「自定义行×列」直接
+拼名传入，无需逐个注册。
 """
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
+
+# 参数化网格名的合法范围（grid2x2 下限与 finish 每档 ≥6 点约束兼容、grid6x6 上限防超时）
+PARAMETRIC_MIN = 2
+PARAMETRIC_MAX = 6
+_PARAMETRIC_RE = re.compile(r"^grid(\d+)x(\d+)$")
 
 
 class GridShape(ABC):
@@ -21,8 +31,12 @@ class GridShape(ABC):
         """该形状的点数。"""
 
     @abstractmethod
-    def offsets(self, step_m: float) -> list[tuple[float, float]]:
-        """逐点 XY 偏移（米）。长度必须等于 total_points。"""
+    def offsets(self, step_x_m: float, step_y_m: float) -> list[tuple[float, float]]:
+        """逐点 XY 偏移（米，X/Y 步长可不同——issue #670 期 2 可变长宽比）。
+
+        长度必须等于 total_points。等步长（step_x_m == step_y_m）行为与旧版
+        单步长签名完全一致。
+        """
 
 
 class Grid3x3(GridShape):
@@ -35,8 +49,8 @@ class Grid3x3(GridShape):
     def total_points(self) -> int:
         return 9
 
-    def offsets(self, step_m: float) -> list[tuple[float, float]]:
-        return [(col * step_m, row * step_m) for row in (-1, 0, 1) for col in (-1, 0, 1)]
+    def offsets(self, step_x_m: float, step_y_m: float) -> list[tuple[float, float]]:
+        return [(col * step_x_m, row * step_y_m) for row in (-1, 0, 1) for col in (-1, 0, 1)]
 
 
 class Ring8(GridShape):
@@ -49,8 +63,10 @@ class Ring8(GridShape):
     def total_points(self) -> int:
         return 8
 
-    def offsets(self, step_m: float) -> list[tuple[float, float]]:
-        return [(c * step_m, r * step_m) for r in (-1, 0, 1) for c in (-1, 0, 1) if (r, c) != (0, 0)]
+    def offsets(self, step_x_m: float, step_y_m: float) -> list[tuple[float, float]]:
+        return [
+            (c * step_x_m, r * step_y_m) for r in (-1, 0, 1) for c in (-1, 0, 1) if (r, c) != (0, 0)
+        ]
 
 
 class Cross5(GridShape):
@@ -63,8 +79,10 @@ class Cross5(GridShape):
     def total_points(self) -> int:
         return 5
 
-    def offsets(self, step_m: float) -> list[tuple[float, float]]:
-        return [(c * step_m, r * step_m) for r in (-1, 0, 1) for c in (-1, 0, 1) if r == 0 or c == 0]
+    def offsets(self, step_x_m: float, step_y_m: float) -> list[tuple[float, float]]:
+        return [
+            (c * step_x_m, r * step_y_m) for r in (-1, 0, 1) for c in (-1, 0, 1) if r == 0 or c == 0
+        ]
 
 
 class Grid4x4(GridShape):
@@ -77,8 +95,38 @@ class Grid4x4(GridShape):
     def total_points(self) -> int:
         return 16
 
-    def offsets(self, step_m: float) -> list[tuple[float, float]]:
-        return [(c * step_m, r * step_m) for r in (-1.5, -0.5, 0.5, 1.5) for c in (-1.5, -0.5, 0.5, 1.5)]
+    def offsets(self, step_x_m: float, step_y_m: float) -> list[tuple[float, float]]:
+        return [(c * step_x_m, r * step_y_m) for r in (-1.5, -0.5, 0.5, 1.5) for c in (-1.5, -0.5, 0.5, 1.5)]
+
+
+class ParametricGrid(GridShape):
+    """参数化矩形网格 ``grid{cols}x{rows}``（issue #670 期 2）：行优先、中心为基准位。
+
+    偶数边长时中心落在四格交界（无中心点），与 grid4x4 同布局语义。
+    """
+
+    def __init__(self, cols: int, rows: int):
+        self._cols = cols
+        self._rows = rows
+        self.name = f"grid{cols}x{rows}"
+        self.label = f"{cols}×{rows} 网格"
+
+    @property
+    def cols(self) -> int:
+        return self._cols
+
+    @property
+    def rows(self) -> int:
+        return self._rows
+
+    @property
+    def total_points(self) -> int:
+        return self._cols * self._rows
+
+    def offsets(self, step_x_m: float, step_y_m: float) -> list[tuple[float, float]]:
+        cols = [c - (self._cols - 1) / 2.0 for c in range(self._cols)]
+        rows = [r - (self._rows - 1) / 2.0 for r in range(self._rows)]
+        return [(c * step_x_m, r * step_y_m) for r in rows for c in cols]
 
 
 GRID_SHAPES: dict[str, GridShape] = {shape.name: shape for shape in (Grid3x3(), Ring8(), Cross5(), Grid4x4())}
@@ -86,11 +134,22 @@ DEFAULT_SHAPE = Grid3x3.name
 
 
 def resolve_shape(name: str) -> GridShape:
-    """按名解析形状对象。未知名抛 LookupError（路由/服务层转 400）。"""
-    try:
-        return GRID_SHAPES[name]
-    except KeyError:
-        raise LookupError(f"未知网格形状: {name}（可选: {', '.join(sorted(GRID_SHAPES))}）") from None
+    """按名解析形状对象（具名注册表 → 参数化 ``grid{cols}x{rows}`` 动态生成）。
+
+    未知名/参数越界抛 LookupError（路由/服务层转 400）。
+    """
+    shape = GRID_SHAPES.get(name)
+    if shape is not None:
+        return shape
+    match = _PARAMETRIC_RE.match(name)
+    if match:
+        cols, rows = int(match.group(1)), int(match.group(2))
+        if PARAMETRIC_MIN <= cols <= PARAMETRIC_MAX and PARAMETRIC_MIN <= rows <= PARAMETRIC_MAX:
+            return ParametricGrid(cols, rows)
+        raise LookupError(
+            f"参数化网格形状行列须在 {PARAMETRIC_MIN}~{PARAMETRIC_MAX} 内: {name}（issue #670 期 2）"
+        )
+    raise LookupError(f"未知网格形状: {name}（可选: {', '.join(sorted(GRID_SHAPES))} 或 grid{{列}}x{{行}}）")
 
 
 def shapes_info() -> list[dict]:

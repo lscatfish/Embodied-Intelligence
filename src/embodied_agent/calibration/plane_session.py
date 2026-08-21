@@ -339,7 +339,7 @@ class PlaneCalibrationService:
                 raise PlaneCalibrationError("本阶段网格已扫完，可用「拍照」或点动换位后补拍")
             if not 0 <= idx < total:
                 raise PlaneCalibrationError(f"网格点序号越界: {idx}（共 {total} 点）")
-            dx, dy = session.shape.offsets(session.grid_step_mm / 1000.0)[idx]
+            dx, dy = session.shape.offsets(session.grid_step_mm / 1000.0, session.grid_step_mm / 1000.0)[idx]
             ref = session.stored.model.reference_pose
             target = replace(center, x=center.x + dx, y=center.y + dy, qw=ref.qw, qx=ref.qx, qy=ref.qy, qz=ref.qz)
             await self._motion.move_sweep(target)
