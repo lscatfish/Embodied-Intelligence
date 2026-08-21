@@ -589,8 +589,9 @@ class TestLearnSession:
             await service.dismiss()
 
     @pytest.mark.asyncio
-    async def test_yaw_outlier_skips_yaw_channel_but_learns_xy(self, tmp_path, config):
-        """块-框 yaw 超学习上限（检测伪影）：yaw 不学、XY 照学（issue #268 降级路径）。"""
+    async def test_first_sample_yaw_gate_exempt_learns_genuine_bias(self, tmp_path, config):
+        """首样本建基准豁免 10° 门（issue #662）：估计器空态时真实大残差全量入账建基准，
+        后续样本随补偿收敛——真实误差台阶（工具变化/标定切换）不再死锁拒学。"""
         image = tmp_path / "capture.jpg"
         image.write_bytes(b"fake-image")
         motion = FakeMotion()
@@ -603,19 +604,43 @@ class TestLearnSession:
                 config=config,
                 motion=FakeMotionManager(motion),
                 is_task_busy=lambda: False,
-                vision=FakeVision(
-                    image_path=image, motion=motion, exec_rotation=12.0
-                ),  # 块框 yaw = 12.5-0.5 = 12° > 上限
+                vision=FakeVision(image_path=image, motion=motion, exec_rotation=12.0),  # 块框 yaw 12.5°
             )
         )
         view = await service.start(**_start_kwargs(rounds=1))
-        experience = view["experience"]
-        assert math.hypot(
-            experience["tool_push_mm"]["forward_mm"], experience["tool_push_mm"]["left_mm"]
-        ) == pytest.approx(2.0, abs=0.1)  # XY 照学
-        assert experience["learned_yaw_deg"] == pytest.approx(0.0, abs=1e-9)  # yaw 未学
-        sample = next(s for s in service._session.samples if s.status == "ok")
-        assert sample.yaw_status == "skipped_outlier"
+        samples = [s for s in service._session.samples if s.status == "ok"]
+        assert [s.yaw_status for s in samples] == ["learned"] * len(samples)
+        # 首样本全量建基准（−12.5°），第二笔残差随补偿归零、学习值收敛
+        assert view["experience"]["learned_yaw_deg"] == pytest.approx(-12.5, abs=0.2)
+
+    @pytest.mark.asyncio
+    async def test_yaw_gate_applies_after_baseline_established(self, tmp_path, config):
+        """基准建立后 10° 门继续生效（issue #268 伪影防护不变）：轮间出现 12° 台阶，
+        该轮 yaw 全拒学、XY 照学，学习值停在既有基准。"""
+        image = tmp_path / "capture.jpg"
+        image.write_bytes(b"fake-image")
+        motion = FakeMotion()
+        store = PlacementCompensationStore(calibration_root=tmp_path / "calib")
+        vision = FakeVision(image_path=image, motion=motion, exec_rotation=-0.5)
+        service = _wire(
+            PlacementCompensationService(
+                robot=FakeRobot(),
+                camera_model_store=_camera_store(tmp_path),
+                store=store,
+                config=config,
+                motion=FakeMotionManager(motion),
+                is_task_busy=lambda: False,
+                vision=vision,
+            )
+        )
+        view = await service.start(**_start_kwargs())  # 轮 1 干净建基准（残差 ~0°）
+        baseline_yaw = view["experience"]["learned_yaw_deg"]
+        vision._exec_rotation = 12.0  # 轮间出现 12° 台阶（伪影或真实皆先拒）
+        await service.confirm_reset()
+        round2 = [s for s in service._session.samples if s.round == 2 and s.status == "ok"]
+        assert [s.yaw_status for s in round2] == ["skipped_outlier"] * len(round2)
+        assert all(s.accepted for s in round2)  # XY 照学
+        assert service.refresh_state().estimator.yaw_deg == pytest.approx(baseline_yaw, abs=1e-9)
 
     @pytest.mark.asyncio
     async def test_confirm_reset_completes_and_writes_report(self, harness):

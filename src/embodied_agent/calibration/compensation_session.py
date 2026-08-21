@@ -1197,7 +1197,12 @@ class PlacementCompensationService:
             # 传播/拟合误差（现场实锤 RMS 至 4.27mm），不是工具误差，yaw 与 XY 整体拒学；
             # 基准已经闸②重建，下一块即恢复学习
             geometry_suspect = frame_angle_suspect or followed
-            yaw_learnable = abs(yaw_err) <= YAW_LEARN_LIMIT_DEG and not geometry_suspect
+            # 首样本建基准豁免 10° 门（issue #662）：估计器空态（新经验/失效作废重建后）
+            # 基准建立的合法性高于伪影防护——真实大残差（工具变化/误差台阶）若连首样本
+            # 也硬拒，基准永远建不起来，系统死锁（2026-08-21 现场两轮 26 笔仅 3 笔入账）。
+            # 后续样本（sample_count≥1）继续受门，伪影防护语义不变。
+            yaw_baseline_exempt = self._experience.current.estimator.sample_count == 0
+            yaw_learnable = (abs(yaw_err) <= YAW_LEARN_LIMIT_DEG or yaw_baseline_exempt) and not geometry_suspect
             if frame_angle_suspect:
                 self._log(
                     "compensation_frame_guard",
@@ -1276,6 +1281,12 @@ class PlacementCompensationService:
                         fingerprints=session.session_fingerprints,
                         tool_push_increment=tool_push_increment,
                     )
+                    if yaw_learnable and yaw_baseline_exempt and abs(yaw_err) > YAW_LEARN_LIMIT_DEG:
+                        self._log(
+                            "compensation_yaw_baseline_exempt",
+                            f"轮{session.round_index} {block_color}→{tray_color}: 首样本建基准豁免 "
+                            f"{YAW_LEARN_LIMIT_DEG:.0f}° 门（issue #662），块-框 yaw {yaw_err:+.2f}° 全量入账",
+                        )
                 sample = replace(
                     sample,
                     accepted=accepted,
