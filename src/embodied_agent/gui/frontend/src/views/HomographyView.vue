@@ -540,7 +540,8 @@ export default {
       return ''  // tip：确认走控件（双触逐侧），卡片只渲染跳过
     },
     skipText() {
-      return this.tipEccentricity ? this.$t('homography.tipGotoSweep') : this.$t('homography.tipSkip')
+      // 双触解算成功即自动推进，tip 卡随即消失（tipGotoSweep 分支是死路径）
+      return this.$t('homography.tipSkip')
     },
   },
   async mounted() {
@@ -847,7 +848,6 @@ export default {
       this.homoCollected = res.collected
       this.tierIndex = res.tier_index
       this.homoColorProfile = res.color_profile || ''
-      this.phase = res.phase
       if (res.image_filename) {
         this.currentImageFilename = res.image_filename
         this.currentDetection = res.detection || null

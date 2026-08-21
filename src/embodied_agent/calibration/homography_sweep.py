@@ -946,14 +946,25 @@ class HomographySweepService:
         )
         return tuple(step_cls(deps) for step_cls in HOMOGRAPHY_SEQUENCE)
 
-    def _decorate(self, result: dict) -> dict:
-        """补游标派生字段（phase/sequence/current/view）——前端步骤条与相位语义连续。"""
+    def _aggregate_view(
+        self, session: CameraCalibrationSession, result: dict | None = None
+    ) -> dict:
+        """聚合游标派生字段（phase/sequence/current/view）——前端步骤条与相位语义连续。
+
+        result 为 None 时基于 ``session.view()`` 新建；否则原地补齐并返回。
+        """
+        if result is None:
+            result = session.view()
         result["phase"] = self._current_step_id() or "done"
-        aggregate = self._runner.view(self._session)
+        aggregate = self._runner.view(session)
         result["sequence"] = aggregate["sequence"]
         result["current"] = aggregate["current"]
         result["view"] = aggregate["view"]
         return result
+
+    def _decorate(self, result: dict) -> dict:
+        """补游标派生字段（phase/sequence/current/view）——前端步骤条与相位语义连续。"""
+        return self._aggregate_view(self._session, result)
 
     def _teardown(self) -> None:
         """清会话（含序列游标）与运动引用——序列完成（finish 发布）/ cancel 共用。"""
@@ -971,13 +982,7 @@ class HomographySweepService:
         """
         if self._session is None:
             return {"active": False}
-        view = self._session.view()
-        view["phase"] = self._current_step_id() or "done"
-        aggregate = self._runner.view(self._session)
-        view["sequence"] = aggregate["sequence"]
-        view["current"] = aggregate["current"]
-        view["view"] = aggregate["view"]
-        return view
+        return self._aggregate_view(self._session)
 
     async def start(
         self,
@@ -1066,7 +1071,8 @@ class HomographySweepService:
                 result = await self._runner.prepare_step(session, step_id, payload)
             except SequenceError as exc:
                 raise HomographySessionError(str(exc)) from exc
-            return self._decorate(result)
+            result = self._decorate(result)
+            return result
 
     async def confirm_step(self, step_id: str, payload: dict | None = None) -> dict:
         """确认推进（多点步逐次推进）；序列完成（finish 发布）时清会话。"""
@@ -1076,7 +1082,7 @@ class HomographySweepService:
                 result = await self._runner.confirm_step(session, step_id, payload)
             except SequenceError as exc:
                 raise HomographySessionError(str(exc)) from exc
-            self._decorate(result)
+            result = self._decorate(result)
             if self._runner.completed:
                 self._teardown()
             return result
@@ -1089,7 +1095,7 @@ class HomographySweepService:
                 result = await self._runner.skip_step(session, step_id)
             except SequenceError as exc:
                 raise HomographySessionError(str(exc)) from exc
-            self._decorate(result)
+            result = self._decorate(result)
             if self._runner.completed:
                 self._teardown()
             return result
