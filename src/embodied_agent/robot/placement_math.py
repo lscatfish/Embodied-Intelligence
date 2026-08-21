@@ -3,7 +3,7 @@
 协议原语（`RobotPose`、四元数/RPY 数学原语）已迁入中立底座包
 `robot_protocol.pose`（ADR 0017），本模块承载非协议原语的任务域内容：
 `PickTarget`（视觉→机器人的数据契约）与任务二方块/框角数学
-（`nearest_square_alignment_rad` / `wrap_yaw_deviation_deg` / `mean_frame_angle_deg`）。
+（`wrap_yaw_deviation_deg` / `mean_frame_angle_deg`）。
 自 `robot/pose.py` 改名而来（issue #452），`pose.py` 此文件名已退场。
 """
 
@@ -27,28 +27,7 @@ class PickTarget:
     y: float
     z: float
     angle_deg: float  # 世界系逆时针正（度）
-    capture_pose: RobotPose  # 拍照位姿：提供 Rx/Ry 姿态基准（放置时 Rz 亦取其 rz）
-
-
-def nearest_square_alignment_rad(angle_rad: float, reference_rad: float) -> float:
-    """正方形 90° 旋转对称下，在 {θ, θ±90°, θ+180°} 中选离 reference 最近的角度（issue #268）。
-
-    四个候选间隔 90° 覆盖整圆，行进旋转恒 ≤45°，消除 >90° 大角度行进的撞击风险；
-    等距时保持 θ 不变。物理等价依据：正方形块 90° 对称 + 放置 rz 固定 →
-    落点与偏置世界方向与选择无关。
-    """
-
-    def _wrapped_distance(candidate: float) -> float:
-        return abs((candidate - reference_rad + math.pi) % (2.0 * math.pi) - math.pi)
-
-    best = angle_rad
-    best_distance = _wrapped_distance(angle_rad)
-    for k in (-1, 1, 2):
-        candidate = angle_rad + k * (math.pi / 2.0)
-        distance = _wrapped_distance(candidate)
-        if distance < best_distance - 1e-12:
-            best, best_distance = candidate, distance
-    return best
+    capture_pose: RobotPose  # 拍照位姿：提供 Rx/Ry 姿态基准（抓取/放置的 Rz 均锁取其 rz，issue #648）
 
 
 # 框角圆均值可信下限：4θ 映射 resultant 长度低于它 = 样本离散到 90° 对称各分支

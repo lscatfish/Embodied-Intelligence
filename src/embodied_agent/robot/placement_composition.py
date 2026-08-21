@@ -26,15 +26,12 @@ class PlacementCorrectionStack:
     learned_yaw_deg: float = 0.0
     board_yaw_deg: float = 0.0
     tool_push_correction: ToolPushCorrection = field(default_factory=ToolPushCorrection)
-    # 工具尖点 t̄（issue #291）：法兰系杯尖向量，抓取位姿杯尖回退用；None = 未标定不补偿
-    tool_tip: tuple[float, float, float] | None = None
 
     def without_compensation(self) -> PlacementCorrectionStack:
-        """保留垂直度、高度偏移与工具几何，显式关闭学习 yaw 与工具推压经验。"""
+        """保留垂直度与高度偏移，显式关闭学习 yaw 与工具推压经验。"""
         return PlacementCorrectionStack(
             verticality_correction=self.verticality_correction,
             place_height_offset_m=self.place_height_offset_m,
-            tool_tip=self.tool_tip,
         )
 
 

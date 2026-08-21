@@ -35,7 +35,6 @@ except ImportError:
 from embodied_agent.calibration.camera_model_store import CameraModelStore, PlaneArchives, StoredCameraModel
 from embodied_agent.calibration.capture_utils import CaptureError, capture_task_card, detect_frame, estimate_touch_zs
 from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
-from embodied_agent.calibration.verticality_session import TIP_TRANSLATION_STEPS_MM
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
 from embodied_agent.vision.colors import ZH_TO_EN, to_en, to_zh
@@ -45,8 +44,8 @@ from robot_protocol.pose import RobotPose, quaternion_angle_deg
 
 # 阶段 A 每帧检测全部六色槽印刷（无排除）
 SLOT_COLORS: tuple[str, ...] = tuple(ZH_TO_EN.values())
-# 平移点动步长表：复用垂直度尖点标定的平移惯例（issue #649，不新造常量体系）
-JOG_TRANSLATION_STEPS_MM = TIP_TRANSLATION_STEPS_MM
+# 平移点动步长表（mm）：z 高度用户逐档控制，细步防撞（原复用垂直度尖点表，#648 尖点下线后本地化）
+JOG_TRANSLATION_STEPS_MM = (0.5, 1.0, 2.0, 5.0, 10.0)
 # 网格扫默认基础步长（复用既有 9 点标定配置口径，mm）
 DEFAULT_GRID_STEP_MM = 40.0
 # 槽底覆盖不足阈值（只警告不阻断）：槽数 / 总样本
