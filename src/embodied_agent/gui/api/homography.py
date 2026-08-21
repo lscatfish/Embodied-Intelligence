@@ -1,7 +1,10 @@
 """全局相机模型标定 REST adapter（issue #590；#649 拆两段：相机模型 + 平面标定）。
 
-相机模型会话流程（模块 1）：start（锚定预备）→ anchor → sweep（多档 × 网格，逐点）
-→ review（exclude/重扫）→ finish（求解 + 质量闸 + 直接发布相机模型，平面存档缺省）。
+相机模型会话（模块 1）为序列引擎形态（issue #672 期 3）：start 建会话后经通用
+步骤端点驱动——``step/{step_id}/prepare|confirm|skip``（anchor 锚定 / tip 杯尖双触
+（可跳过）/ sweep 多档扫点（confirm 逐点）/ review 复核发布（confirm 带 index 为
+单点重扫、缺省即 finish 求解发布，平面存档缺省）；旁路端点 start / cancel /
+shapes / jog / jog_steps / exclude 保留独立（#672 裁决 4）。
 平面标定会话（模块 2，同文件同族）：前置=模块 1 已发布；阶段 A（槽底，多拍聚合）
 → confirm_slots → 阶段 B（台面，块顶多拍聚合）→ confirm_table（写平面存档 + 热更新）。
 层管理端点随用途层体系一并退役——全场只有一个模型文件，status 展示其质量与存档状态。
@@ -36,14 +39,6 @@ class HomographyStartRequest(BaseModel):
     shape: str = "grid3x3"  # 具名形状或参数化 grid{cols}x{rows}（issue #670 期 2）
     grid_step_y_mm: float | None = None  # Y 向步长（可变长宽比）；None = 与 X 同
     force: bool = False
-
-
-class HomographySweepRequest(BaseModel):
-    index: int | None = None
-
-
-class HomographyTipTouchRequest(BaseModel):
-    side: str  # "pos"（+45°）/ "neg"（−45°）
 
 
 class HomographyExcludeRequest(BaseModel):
@@ -156,6 +151,7 @@ def create_homography_router(
 
     @router.get("/calibration/homography/session")
     async def homography_session_view():
+        """会话全量状态 + 序列聚合（``{sequence: [{id, label, state}], current, view}``，#672 期 3）。"""
         return sweep_service.session_view()
 
     @router.post("/calibration/homography/start")
@@ -186,41 +182,36 @@ def create_homography_router(
 
         return {"shapes": shapes_info()}
 
-    @router.post("/calibration/homography/anchor")
-    async def homography_anchor():
+    @router.post("/calibration/homography/step/{step_id}/prepare")
+    async def homography_step_prepare(step_id: str, payload: dict | None = None):
+        """当前步骤就位（通用序列端点，issue #672 期 3）；如 tip 双触 {"side": "pos"|"neg"}。"""
         try:
-            return await sweep_service.anchor()
+            return await sweep_service.prepare_step(step_id, payload)
         except HomographySessionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-    @router.post("/calibration/homography/tip_prepare")
-    async def homography_tip_prepare(req: HomographyTipTouchRequest):
-        """杯尖双触就位（issue #658）：臂移到 anchor 点上方、rz 偏 ±45° 的 ΔR 校正姿态。"""
+    @router.post("/calibration/homography/step/{step_id}/confirm")
+    async def homography_step_confirm(step_id: str, payload: dict | None = None):
+        """确认推进（通用序列端点，issue #672 期 3）；载荷按步骤语义：
+
+        - anchor：无载荷（锚定确认）；
+        - tip：{"side": "pos"|"neg"}（记录一侧触摸，双触齐自动推进）；
+        - sweep：{"index": n} 可缺省——缺省按游标扫下一点、带 index 重扫该点；
+        - review：{"index": n} 为单点重扫、缺省即 finish 求解发布。
+        """
         try:
-            return await sweep_service.tip_prepare(req.side)
+            result = await sweep_service.confirm_step(step_id, payload)
         except HomographySessionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        if result.get("done") and not sweep_service.session_view().get("active"):
+            _release_gate("homography")  # 序列完成（finish 发布）→ 释放 gate
+        return result
 
-    @router.post("/calibration/homography/tip_confirm")
-    async def homography_tip_confirm(req: HomographyTipTouchRequest):
-        """记录一侧触摸；两侧齐了即解算杯尖偏心（守卫拒收报错并清空重触）。"""
+    @router.post("/calibration/homography/step/{step_id}/skip")
+    async def homography_step_skip(step_id: str):
+        """跳过当前可选步骤（必需步骤 400 拒绝）；如 tip 双触跳过直接进扫点。"""
         try:
-            return await sweep_service.tip_confirm(req.side)
-        except HomographySessionError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-    @router.post("/calibration/homography/tip_skip")
-    async def homography_tip_skip():
-        """完成或跳过双触，进入扫点相位。"""
-        try:
-            return await sweep_service.tip_skip()
-        except HomographySessionError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-    @router.post("/calibration/homography/sweep")
-    async def homography_sweep(req: HomographySweepRequest = HomographySweepRequest()):
-        try:
-            return await sweep_service.sweep(req.index)
+            return await sweep_service.skip_step(step_id)
         except HomographySessionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
@@ -248,15 +239,6 @@ def create_homography_router(
     async def homography_jog_steps():
         """会话内平移点动步长表（复用 JOG_TRANSLATION_STEPS_MM，前端下拉用）。"""
         return {"translation_steps_mm": list(JOG_TRANSLATION_STEPS_MM)}
-
-    @router.post("/calibration/homography/finish")
-    async def homography_finish():
-        try:
-            result = await sweep_service.finish()
-            _release_gate("homography")
-            return result
-        except HomographySessionError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     @router.post("/calibration/homography/cancel")
     async def homography_cancel():
