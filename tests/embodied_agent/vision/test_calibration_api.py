@@ -773,8 +773,9 @@ class TestPlaneCalibrationAPI:
         assert client.get("/api/calibration/plane/status").json() == {"active": False}
 
     def test_full_plane_session_via_rest(self, plane_app):
-        """REST 全链路（全触摸链，issue #660/#661）：start → capture（六槽交叉校验）→
-        盘面触摸 → confirm_slots → 阶段 B 块顶触摸 → confirm_table（写平面存档）。"""
+        """REST 全链路（全触摸链，issue #660/#661；#672 期 3 序列引擎形态）：start →
+        slot 步 capture（六槽交叉校验）→ 盘面触摸 → 缺省 confirm（盘面确认）→ table 步
+        块顶触摸 → 缺省 confirm（台面确认，写平面存档）。"""
         client, gui, detection, store, robot = plane_app
 
         resp = client.post("/api/calibration/plane/start", json={"color": EN_RED})
@@ -782,32 +783,35 @@ class TestPlaneCalibrationAPI:
         assert resp.json()["phase"] == "slot"
         assert gui.robot_operation_gate.owner == "plane"
 
-        # 阶段 A：一帧六槽全检（交叉校验）
-        resp = client.post("/api/calibration/plane/capture")
+        # slot 步：一帧六槽全检（交叉校验）
+        resp = client.post("/api/calibration/plane/step/slot/confirm", json={"action": "capture"})
         assert resp.status_code == 200
         data = resp.json()
         assert data["phase"] == "slot"
+        assert data["done"] is False
         assert all(data["slot_counts"].get(c, 0) == 1 for c in ZH_TO_EN.values())
 
-        # 阶段 A：盘面触摸（存档来源）
+        # slot 步：盘面触摸（存档来源）
         robot.pose = RobotPose(0.45, -0.2, _SLOT_FLOOR_TOUCH, *flange_pose().quaternion)
-        resp = client.post("/api/calibration/plane/touch")
+        resp = client.post("/api/calibration/plane/step/slot/confirm", json={"action": "touch"})
         assert resp.status_code == 200
         assert resp.json()["slot_touch_count"] == 1
 
-        resp = client.post("/api/calibration/plane/confirm_slots")
+        # slot 步：缺省 confirm = 盘面确认（进入 table 步）
+        resp = client.post("/api/calibration/plane/step/slot/confirm")
         assert resp.status_code == 200
         data = resp.json()
         assert data["phase"] == "table"
         assert data["slot_floor_touch_z"] == pytest.approx(_SLOT_FLOOR_TOUCH, abs=1e-9)
 
-        # 阶段 B：操作员把臂移到源区、点动轻触块顶后记录触摸
+        # table 步：操作员把臂移到源区、点动轻触块顶后记录触摸
         robot.pose = RobotPose(_BLOCK_XY[0], _BLOCK_XY[1], _TABLE_TOUCH + _BLOCK_HEIGHT, *flange_pose().quaternion)
-        resp = client.post("/api/calibration/plane/touch")
+        resp = client.post("/api/calibration/plane/step/table/confirm", json={"action": "touch"})
         assert resp.status_code == 200
         assert resp.json()["table_touch_count"] == 1
 
-        resp = client.post("/api/calibration/plane/confirm_table")
+        # table 步：缺省 confirm = 台面确认并发布
+        resp = client.post("/api/calibration/plane/step/table/confirm")
         assert resp.status_code == 200
         data = resp.json()
         assert data["published"] is True

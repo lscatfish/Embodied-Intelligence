@@ -5,8 +5,11 @@
 （可跳过）/ sweep 多档扫点（confirm 逐点）/ review 复核发布（confirm 带 index 为
 单点重扫、缺省即 finish 求解发布，平面存档缺省）；旁路端点 start / cancel /
 shapes / jog / jog_steps / exclude 保留独立（#672 裁决 4）。
-平面标定会话（模块 2，同文件同族）：前置=模块 1 已发布；阶段 A（槽底，多拍聚合）
-→ confirm_slots → 阶段 B（台面，块顶多拍聚合）→ confirm_table（写平面存档 + 热更新）。
+平面标定会话（模块 2，同文件同族，**#672 期 3 PR-B 序列引擎形态**）：前置=模块 1
+已发布；``slot`` 盘面步 → ``table`` 台面步（confirm 载荷 ``{"action": "touch"|
+"capture"|"grid_sweep"}`` 承载子动作、缺省为阶段完成确认——table 步完成即写平面
+存档 + 热更新）；旁路端点 start / cancel / status / jog / jog_steps 保留独立
+（#672 裁决 3/4）。
 层管理端点随用途层体系一并退役——全场只有一个模型文件，status 展示其质量与存档状态。
 """
 
@@ -56,10 +59,6 @@ class PlaneStartRequest(BaseModel):
     grid_step_mm: float = DEFAULT_GRID_STEP_MM
     shape: str = "grid3x3"
     force: bool = False
-
-
-class PlaneGridSweepRequest(BaseModel):
-    index: int | None = None
 
 
 class PlaneJogRequest(BaseModel):
@@ -246,11 +245,16 @@ def create_homography_router(
         _release_gate("homography")
         return result
 
-    # ─── 平面标定会话（模块 2，issue #649）───
+    # ─── 平面标定会话（模块 2，issue #649；#672 期 3 PR-B 序列引擎形态）───
 
     @router.get("/calibration/plane/status")
     async def plane_status():
-        """平面标定会话状态（active/phase/每槽计数/警告/结果）。"""
+        """平面标定会话状态（active/phase/每槽计数/警告/结果 + 序列聚合）。"""
+        return plane_service.session_view()
+
+    @router.get("/calibration/plane/session")
+    async def plane_session_view():
+        """会话全量状态 + 序列聚合（``{sequence: [{id, label, state}], current, view}``，#672 期 3）。"""
         return plane_service.session_view()
 
     @router.post("/calibration/plane/start")
@@ -273,26 +277,38 @@ def create_homography_router(
                 gate.release("plane")
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-    @router.post("/calibration/plane/capture")
-    async def plane_capture():
+    @router.post("/calibration/plane/step/{step_id}/prepare")
+    async def plane_step_prepare(step_id: str, payload: dict | None = None):
+        """当前步骤就位（通用序列端点，issue #672 期 3）；plane 两步均为人工点动就位，缺省无操作。"""
         try:
-            return await plane_service.capture()
+            return await plane_service.prepare_step(step_id, payload)
         except PlaneCalibrationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-    @router.post("/calibration/plane/touch")
-    async def plane_touch():
-        """记录一次触摸（issue #660/#661 全触摸链）：阶段 A 盘面任意空位 / 阶段 B 标定块顶面，
-        GETPOSE z 入账——高度只信触摸，面积估高仅作交叉校验。"""
+    @router.post("/calibration/plane/step/{step_id}/confirm")
+    async def plane_step_confirm(step_id: str, payload: dict | None = None):
+        """确认推进（通用序列端点，issue #672 期 3）；载荷按步骤语义：
+
+        - slot / table（多点步）：``{"action": "touch"}`` 记录一次触摸（存档唯一来源）、
+          ``{"action": "capture"}`` 原地拍一帧、``{"action": "grid_sweep", "index": n?}``
+          自动网格扫一个点（index 缺省按游标推进）——均为可选交叉校验；
+        - 缺省（无 action）：阶段完成确认——slot 步即原 confirm_slots（盘面 = 触摸
+          中位，进入台面步）、table 步即原 confirm_table（台面 = 块顶中位 − 块高，
+          写平面存档 + 热更新）。
+        """
         try:
-            return await plane_service.touch()
+            result = await plane_service.confirm_step(step_id, payload)
         except PlaneCalibrationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        if result.get("done") and not plane_service.session_view().get("active"):
+            _release_gate("plane")  # 序列完成（台面发布）→ 释放 gate
+        return result
 
-    @router.post("/calibration/plane/grid_sweep")
-    async def plane_grid_sweep(req: PlaneGridSweepRequest = PlaneGridSweepRequest()):
+    @router.post("/calibration/plane/step/{step_id}/skip")
+    async def plane_step_skip(step_id: str):
+        """跳过当前可选步骤（plane 两步均为必需，400 拒绝）。"""
         try:
-            return await plane_service.grid_sweep(req.index)
+            return await plane_service.skip_step(step_id)
         except PlaneCalibrationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
@@ -311,22 +327,6 @@ def create_homography_router(
     async def plane_jog_steps():
         """平移点动步长表（复用垂直度尖点平移步长，前端下拉用）。"""
         return {"translation_steps_mm": list(JOG_TRANSLATION_STEPS_MM)}
-
-    @router.post("/calibration/plane/confirm_slots")
-    async def plane_confirm_slots():
-        try:
-            return await plane_service.confirm_slots()
-        except PlaneCalibrationError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-    @router.post("/calibration/plane/confirm_table")
-    async def plane_confirm_table():
-        try:
-            result = await plane_service.confirm_table()
-            _release_gate("plane")
-            return result
-        except PlaneCalibrationError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     @router.post("/calibration/plane/cancel")
     async def plane_cancel():

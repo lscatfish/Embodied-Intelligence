@@ -221,80 +221,87 @@
         </div>
       </template>
 
-      <!-- 进行中：阶段 A（槽底）/ 阶段 B（台面） -->
+      <!-- 进行中：步骤条 + 通用步骤卡片（issue #672 期 3；slot 盘面步 → table 台面步） -->
       <div v-else class="plane-progress">
+        <CalibrationStepBar :sequence="planeSequence" :current="planeCurrent" />
         <div class="row">
           <span class="phase-tag">{{ $t('plane.phase_' + planePhase) }}</span>
           <span class="dim">{{ planePhase === 'slot' ? $t('plane.hintSlot') : $t('plane.hintTable') }}</span>
         </div>
 
-        <!-- 触摸入账（全触摸链，issue #660/#661）：高度只信触摸，面积估高仅交叉校验 -->
-        <div class="row">
-          <button class="primary" :disabled="busy || planeGridSweeping" @click="onPlaneTouch">
-            {{ planePhase === 'slot' ? $t('plane.touchSlot') : $t('plane.touchTable') }}
-          </button>
-          <span class="dim">{{ $t('plane.touchCount') }}:</span>
-          <span class="mono">{{ planePhase === 'slot' ? planeSlotTouchCount : planeTableTouchCount }}</span>
-        </div>
-        <!-- 拍照（可选交叉校验：面积估高与触摸中位对账，偏差点名警告） -->
-        <div class="row">
-          <button :disabled="busy || planeGridSweeping" @click="planeRunGridSweep">{{ $t('plane.gridSweep') }}</button>
-          <button :disabled="busy || planeGridSweeping" @click="onPlaneCapture">{{ $t('plane.capture') }}</button>
-        </div>
-        <div class="row">
-          <span class="dim">{{ $t('plane.jog') }}:</span>
-          <select v-model="planeJogAxis">
-            <option value="x">X</option>
-            <option value="y">Y</option>
-            <option value="z">Z</option>
-          </select>
-          <select v-model="planeJogStep">
-            <option v-for="s in planeJogSteps" :key="s" :value="s">{{ s }}mm</option>
-          </select>
-          <button :disabled="busy || planeGridSweeping" @click="onPlaneJog(-1)">−</button>
-          <button :disabled="busy || planeGridSweeping" @click="onPlaneJog(1)">+</button>
-          <span class="dim">{{ $t('plane.jogHint') }}</span>
-        </div>
+        <CalibrationStepCard
+          :step="planeCurrentStep || { id: planePhase, label: planePhase, state: 'active' }"
+          :confirm-text="planePhase === 'slot' ? $t('plane.confirmSlots') : $t('plane.confirmTable')"
+          :busy="busy || planeGridSweeping"
+          @confirm="onPlaneStepFinish"
+        >
+          <template #controls>
+            <!-- 触摸入账（全触摸链，issue #660/#661）：高度只信触摸，面积估高仅交叉校验 -->
+            <div class="row">
+              <button class="primary" :disabled="busy || planeGridSweeping" @click="onPlaneTouch">
+                {{ planePhase === 'slot' ? $t('plane.touchSlot') : $t('plane.touchTable') }}
+              </button>
+              <span class="dim">{{ $t('plane.touchCount') }}:</span>
+              <span class="mono">{{ planePhase === 'slot' ? planeSlotTouchCount : planeTableTouchCount }}</span>
+            </div>
+            <!-- 拍照（可选交叉校验：面积估高与触摸中位对账，偏差点名警告） -->
+            <div class="row">
+              <button :disabled="busy || planeGridSweeping" @click="planeRunGridSweep">{{ $t('plane.gridSweep') }}</button>
+              <button :disabled="busy || planeGridSweeping" @click="onPlaneCapture">{{ $t('plane.capture') }}</button>
+            </div>
+            <div class="row">
+              <span class="dim">{{ $t('plane.jog') }}:</span>
+              <select v-model="planeJogAxis">
+                <option value="x">X</option>
+                <option value="y">Y</option>
+                <option value="z">Z</option>
+              </select>
+              <select v-model="planeJogStep">
+                <option v-for="s in planeJogSteps" :key="s" :value="s">{{ s }}mm</option>
+              </select>
+              <button :disabled="busy || planeGridSweeping" @click="onPlaneJog(-1)">−</button>
+              <button :disabled="busy || planeGridSweeping" @click="onPlaneJog(1)">+</button>
+              <span class="dim">{{ $t('plane.jogHint') }}</span>
+            </div>
 
-        <!-- 阶段 A：每槽入账计数 + 确认槽底 -->
-        <div v-if="planePhase === 'slot'" class="row">
-          <table class="slot-count">
-            <thead>
-              <tr>
-                <th>{{ $t('plane.color') }}</th>
-                <th>{{ $t('plane.accounted') }}</th>
-                <th>{{ $t('plane.skipped') }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="c in colors" :key="c.en">
-                <td>{{ c.zh }}</td>
-                <td class="mono">{{ planeSlotCounts[c.en] || 0 }}</td>
-                <td class="mono">{{ planeSlotSkipped[c.en] || 0 }}</td>
-              </tr>
-            </tbody>
-          </table>
-          <button class="primary" :disabled="busy || planeGridSweeping" @click="onPlaneConfirmSlots">{{ $t('plane.confirmSlots') }}</button>
-        </div>
+            <!-- slot 步：每槽入账计数（交叉校验参考） -->
+            <div v-if="planePhase === 'slot'" class="row">
+              <table class="slot-count">
+                <thead>
+                  <tr>
+                    <th>{{ $t('plane.color') }}</th>
+                    <th>{{ $t('plane.accounted') }}</th>
+                    <th>{{ $t('plane.skipped') }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="c in colors" :key="c.en">
+                    <td>{{ c.zh }}</td>
+                    <td class="mono">{{ planeSlotCounts[c.en] || 0 }}</td>
+                    <td class="mono">{{ planeSlotSkipped[c.en] || 0 }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
 
-        <!-- 阶段 B：块顶触摸计数 + 确认台面 -->
-        <div v-else class="row">
-          <span class="dim">{{ $t('plane.tableSamples') }}:</span>
-          <span class="mono">{{ planeTableTouchCount }}</span>
-          <span class="dim">{{ $t('homography.slotFloorZ') }}:</span>
-          <span class="mono">{{ planeSlotFloorMm }}mm</span>
-          <span class="dim">{{ $t('homography.blockHeight') }}:</span>
-          <span class="mono">{{ planeBlockHeightMm }}mm</span>
-          <button class="primary" :disabled="busy || planeGridSweeping" @click="onPlaneConfirmTable">{{ $t('plane.confirmTable') }}</button>
-        </div>
+            <!-- table 步：块顶触摸计数 + 盘面确认结果 -->
+            <div v-else class="row">
+              <span class="dim">{{ $t('plane.tableSamples') }}:</span>
+              <span class="mono">{{ planeTableTouchCount }}</span>
+              <span class="dim">{{ $t('homography.slotFloorZ') }}:</span>
+              <span class="mono">{{ planeSlotFloorMm }}mm</span>
+              <span class="dim">{{ $t('homography.blockHeight') }}:</span>
+              <span class="mono">{{ planeBlockHeightMm }}mm</span>
+            </div>
+          </template>
+          <template #actions>
+            <button class="danger" :disabled="busy || planeGridSweeping" @click="onPlaneCancel">{{ $t('plane.cancel') }}</button>
+          </template>
+        </CalibrationStepCard>
 
         <!-- 警告列表（数据卫生/覆盖不足/sanity，不阻断） -->
         <div v-if="planeWarnings.length" class="error-alert">
           <div v-for="(w, i) in planeWarnings" :key="i">⚠️ {{ w }}</div>
-        </div>
-
-        <div class="row">
-          <button class="danger" :disabled="busy || planeGridSweeping" @click="onPlaneCancel">{{ $t('plane.cancel') }}</button>
         </div>
       </div>
     </div>
@@ -468,9 +475,12 @@ export default {
       homoJogSteps: [],
       homoJogAxis: 'z',
       homoJogStep: 1.0,
-      // 平面标定（模块 2：槽底 + 台面，issue #649）
+      // 平面标定（模块 2，issue #649；#672 期 3 序列引擎形态：slot 盘面步 → table 台面步）
       planeActive: false,
-      planePhase: '',        // "slot" | "table"
+      planePhase: '',        // "slot" | "table"（游标派生 = 当前步骤 id，完成即 done）
+      planeSequence: [],     // 步骤条数据 [{id, label, state}]（后端 sequence 聚合）
+      planeCurrent: '',      // 当前步骤 id（游标派生 phase 同源）
+      planeStepView: {},     // 当前步骤 view（步骤卡片驱动）
       planeColor: 'RED',
       planeGridStepMm: 40,
       planeShape: 'grid3x3',
@@ -529,6 +539,9 @@ export default {
     // 序列步骤（issue #672 期 3）：当前步 / 卡片按钮语义
     currentStep() {
       return this.homoSequence.find((s) => s.state === 'active') || null
+    },
+    planeCurrentStep() {
+      return this.planeSequence.find((s) => s.state === 'active') || null
     },
     stepSkippable() {
       return this.stepView ? this.stepView.skippable === true : false
@@ -640,10 +653,13 @@ export default {
         }
       } catch { /* 无会话或后端不支持——按未开始处理 */ }
       try {
-        const p = await api.planeStatus()
+        const p = await api.planeSession()
         if (p.active) {
           this.planeActive = true
           this.planePhase = p.phase
+          this.planeSequence = p.sequence || []
+          this.planeCurrent = p.current || ''
+          this.planeStepView = p.view || {}
           this.planeColor = p.color || 'RED'
           this.planeGridStepMm = p.grid_step_mm || 40
           this.planeShape = p.shape || 'grid3x3'
@@ -935,7 +951,7 @@ export default {
       }
     },
 
-    // ─── 平面标定操作（模块 2） ───
+    // ─── 平面标定操作（模块 2，issue #672 期 3 序列引擎形态） ───
     async onPlaneStart() {
       await this.run(async () => {
         const res = await api.planeStart({
@@ -945,10 +961,15 @@ export default {
         })
         this.planeActive = true
         this.planePhase = res.phase || 'slot'
+        this.planeCurrent = res.phase || 'slot'
+        this.planeSequence = []
+        this.planeStepView = {}
         this.planeCancelRequested = false
         this.planeSlotCounts = {}
         this.planeSlotSkipped = {}
         this.planeTableCount = 0
+        this.planeSlotTouchCount = 0
+        this.planeTableTouchCount = 0
         this.planeWarnings = []
         this.planeResult = null
         this.planeGridIndex = 0
@@ -958,17 +979,58 @@ export default {
         this.notify(this.$t('plane.started'))
       })
     },
+    // plane 步骤操作结果统一回填（issue #672 期 3）：游标派生 phase + 序列聚合 +
+    // 步骤视图 + 采样计数（触摸/拍照/网格扫/阶段确认共用）
+    applyPlaneStepResult(res) {
+      if (res.phase) this.planePhase = res.phase
+      if (res.sequence) this.planeSequence = res.sequence
+      if (res.current !== undefined) this.planeCurrent = res.current || ''
+      if (res.view) this.planeStepView = res.view
+      if (res.slot_touch_count != null) this.planeSlotTouchCount = res.slot_touch_count
+      if (res.table_touch_count != null) this.planeTableTouchCount = res.table_touch_count
+      if (res.last_capture && res.last_capture.image_filename) {
+        this.currentImageFilename = res.last_capture.image_filename
+        this.currentDetection = null
+        this.imageTimestamp = Date.now()
+      }
+      if (res.slot_counts) this.planeSlotCounts = res.slot_counts
+      if (res.slot_skipped) this.planeSlotSkipped = res.slot_skipped
+      if (res.table_sample_count != null) this.planeTableCount = res.table_sample_count
+      if (res.warnings && res.warnings.length) this.planeWarnings = res.warnings
+      if (res.grid_index != null) this.planeGridIndex = res.grid_index
+      if (res.grid_done != null) this.planeGridDone = res.grid_done
+      if (res.slot_floor_touch_z != null) {
+        this.planeSlotFloorMm = (res.slot_floor_touch_z * 1000).toFixed(1)
+      }
+      if (res.block_height_m != null) {
+        this.planeBlockHeightMm = (res.block_height_m * 1000).toFixed(1)
+      }
+    },
+    async onPlaneTouch() {
+      // 记录一次触摸（issue #660/#661 全触摸链）：slot 步盘面任意空位 / table 步标定块顶面
+      await this.run(async () => {
+        const res = await api.planeStepConfirm(this.planeCurrent, { action: 'touch' })
+        this.applyPlaneStepResult(res)
+        const n = this.planePhase === 'slot' ? res.slot_touch_count : res.table_touch_count
+        this.notify(this.$t('plane.touchRecorded', { z: (res.touch_z * 1000).toFixed(1), n }))
+      })
+    },
+    async onPlaneCapture() {
+      await this.run(async () => {
+        const res = await api.planeStepConfirm(this.planeCurrent, { action: 'capture' })
+        this.applyPlaneStepResult(res)
+        this.notify(this.$t('plane.captured'))
+      })
+    },
     planeRunGridSweep() {
-      // 自动网格扫：逐点调 grid_sweep（移动+拍照+入账在后端串行完成）；
+      // 自动网格扫：逐点 confirm 当前步骤 grid_sweep 子动作（移动+拍照+入账在后端串行完成）；
       // 取消置 planeCancelRequested 后本点在途完成即停，消除与后端清会话的竞态窗口
       return (async () => {
         this.planeGridSweeping = true
         try {
           while (this.planeActive && !this.planeGridDone && !this.planeCancelRequested) {
-            const res = await api.planeGridSweep()
-            this.applyPlaneCapture(res)
-            this.planeGridIndex = res.grid_index
-            this.planeGridDone = res.grid_done
+            const res = await api.planeStepConfirm(this.planeCurrent, { action: 'grid_sweep' })
+            this.applyPlaneStepResult(res)
           }
         } catch (e) {
           this.notify(String(e.message || e), true)
@@ -977,74 +1039,35 @@ export default {
         }
       })()
     },
-    applyPlaneCapture(res) {
-      if (res.last_capture && res.last_capture.image_filename) {
-        this.currentImageFilename = res.last_capture.image_filename
-        this.currentDetection = null
-        this.imageTimestamp = Date.now()
-      }
-      this.planeSlotCounts = res.slot_counts || this.planeSlotCounts
-      this.planeSlotSkipped = res.slot_skipped || this.planeSlotSkipped
-      this.planeTableCount = res.table_sample_count != null ? res.table_sample_count : this.planeTableCount
-      if (res.warnings && res.warnings.length) this.planeWarnings = res.warnings
-    },
-    async onPlaneTouch() {
-      // 记录一次触摸（issue #660/#661 全触摸链）：阶段 A 盘面任意空位 / 阶段 B 标定块顶面
+    async onPlaneStepFinish() {
+      // 卡片确认按钮（issue #672 期 3）：缺省载荷 confirm——slot 步=确认盘面进 table 步、
+      // table 步=确认台面并发布（写平面存档）
       await this.run(async () => {
-        const res = await api.planeTouch()
-        this.planeSlotTouchCount = res.slot_touch_count || 0
-        this.planeTableTouchCount = res.table_touch_count || 0
-        const n = this.planePhase === 'slot' ? res.slot_touch_count : res.table_touch_count
-        this.notify(this.$t('plane.touchRecorded', { z: (res.touch_z * 1000).toFixed(1), n }))
-      })
-    },
-    async onPlaneCapture() {
-      await this.run(async () => {
-        const res = await api.planeCapture()
-        this.applyPlaneCapture(res)
-        this.notify(this.$t('plane.captured'))
-      })
-    },
-    async onPlaneJog(direction) {
-      await this.run(async () => {
-        await api.planeJog(this.planeJogAxis, direction, this.planeJogStep)
-      })
-    },
-    async onPlaneConfirmSlots() {
-      await this.run(async () => {
-        const res = await api.planeConfirmSlots()
-        this.planePhase = res.phase || this.planePhase
-        this.planeSlotCounts = res.slot_counts || {}
-        this.planeSlotSkipped = res.slot_skipped || {}
-        this.planeTableCount = res.table_sample_count || 0
-        this.planeSlotTouchCount = res.slot_touch_count || 0
-        this.planeTableTouchCount = res.table_touch_count || 0
-        this.planeWarnings = res.warnings || []
-        this.planeSlotFloorMm = res.slot_floor_touch_z != null ? (res.slot_floor_touch_z * 1000).toFixed(1) : null
-        this.planeBlockHeightMm = res.block_height_m != null ? (res.block_height_m * 1000).toFixed(1) : null
-        // 阶段切换后网格游标以后端会话为准（后端 confirm_slots 已重置，issue #652）
-        this.planeGridIndex = res.grid_index || 0
-        this.planeGridDone = !!res.grid_done
-        if (res.warnings && res.warnings.length) {
+        const res = await api.planeStepConfirm(this.planeCurrent)
+        this.applyPlaneStepResult(res)
+        if (res.published) {
+          this.planeResult = res
+          this.planeActive = false
+          this.planePhase = ''
+          this.planeCurrent = ''
+          this.planeSequence = []
+          this.planeStepView = {}
+          if (res.warnings && res.warnings.length) {
+            this.notify(res.warnings[res.warnings.length - 1], true)
+          } else {
+            this.notify(this.$t('plane.done'))
+          }
+          await this.loadStatus()
+        } else if (res.warnings && res.warnings.length) {
           this.notify(res.warnings[res.warnings.length - 1], true)
         } else {
           this.notify(this.$t('plane.slotsConfirmed'))
         }
       })
     },
-    async onPlaneConfirmTable() {
+    async onPlaneJog(direction) {
       await this.run(async () => {
-        const res = await api.planeConfirmTable()
-        if (!res.published) throw new Error(res.detail || '发布失败')
-        this.planeResult = res
-        this.planeActive = false
-        this.planePhase = ''
-        if (res.warnings && res.warnings.length) {
-          this.notify(res.warnings[res.warnings.length - 1], true)
-        } else {
-          this.notify(this.$t('plane.done'))
-        }
-        await this.loadStatus()
+        await api.planeJog(this.planeJogAxis, direction, this.planeJogStep)
       })
     },
     async onPlaneCancel() {
