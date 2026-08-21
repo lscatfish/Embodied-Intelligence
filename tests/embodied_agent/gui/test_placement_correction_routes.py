@@ -205,7 +205,9 @@ def test_abnormal_sample_activation_routes_return_public_contract(placement_clie
     sample = confirmed.json()["sample"]
     assert sample["status"] == {"abnormal": True, "active": True, "forced": False}
 
-    disabled = client.post(f"/api/placement-correction/samples/{sample['id']}/activation", json=sample_activation(False))
+    disabled = client.post(
+        f"/api/placement-correction/samples/{sample['id']}/activation", json=sample_activation(False)
+    )
     assert disabled.status_code == 200
     assert disabled.json()["sample"]["status"]["active"] is False
     enabled = client.post(f"/api/placement-correction/samples/{sample['id']}/activation", json=sample_activation(True))

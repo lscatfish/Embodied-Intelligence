@@ -109,8 +109,8 @@ def test_tool_push_xy_follows_safe_minus_one_degree_not_unfolded_board_angle() -
     assert (pose.x, pose.y) == pytest.approx((expected_x, expected_y), abs=1e-12)
 
 
-def test_without_compensation_keeps_verticality_height_and_tool_tip() -> None:
-    """剥离经验层（学习 yaw/板 yaw/工具推压）时保留垂直度、高度偏移与工具几何。"""
+def test_without_compensation_keeps_verticality_and_height() -> None:
+    """剥离经验层（学习 yaw/板 yaw/工具推压）时保留垂直度与高度偏移。"""
     tilt = RigidCorrection(quaternion=rpy_to_quaternion(math.radians(1.0), 0.0, 0.0))
     stack = PlacementCorrectionStack(
         verticality_correction=tilt,
@@ -118,7 +118,6 @@ def test_without_compensation_keeps_verticality_height_and_tool_tip() -> None:
         learned_yaw_deg=1.5,
         board_yaw_deg=0.5,
         tool_push_correction=ToolPushCorrection(forward_m=0.003),
-        tool_tip=(0.008, -0.005, -0.158),
     )
 
     reduced = stack.without_compensation()
@@ -126,22 +125,8 @@ def test_without_compensation_keeps_verticality_height_and_tool_tip() -> None:
 
     assert reduced.verticality_correction is tilt
     assert reduced.place_height_offset_m == pytest.approx(0.001)
-    assert reduced.tool_tip == (0.008, -0.005, -0.158)
     assert reduced.learned_yaw_deg == 0.0
     assert reduced.board_yaw_deg == 0.0
     assert reduced.tool_push_correction == ToolPushCorrection()
     assert pose.z == pytest.approx(0.051)
     assert quaternion_angle_deg(pose.quaternion, tilt.quaternion) == pytest.approx(0.0, abs=1e-9)
-
-
-def test_without_compensation_preserves_tool_tip() -> None:
-    """t̄ 是工具几何不是经验补偿（issue #291）：剥离补偿层时随栈保留。"""
-    stack = PlacementCorrectionStack(
-        learned_yaw_deg=1.5,
-        tool_tip=(0.008, -0.005, -0.158),
-    )
-
-    reduced = stack.without_compensation()
-
-    assert reduced.tool_tip == (0.008, -0.005, -0.158)
-    assert reduced.learned_yaw_deg == 0.0

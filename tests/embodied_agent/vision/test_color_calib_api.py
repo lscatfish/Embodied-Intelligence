@@ -39,9 +39,7 @@ def color_app(tmp_path):
 
     gui = MagicMock()
     gui.waypoints.get = MagicMock(
-        side_effect=lambda name: (
-            MagicMock(x=0.3, y=0.1, z=0.15) if name in {SOURCE_AREA_OBS, TARGET_AREA_OBS} else None
-        )
+        side_effect=lambda name: MagicMock(x=0.3, y=0.1, z=0.15) if name in {SOURCE_AREA_OBS, TARGET_AREA_OBS} else None
     )
 
     ctx = SimpleNamespace(
