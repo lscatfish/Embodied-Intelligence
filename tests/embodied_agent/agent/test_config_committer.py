@@ -165,6 +165,14 @@ class TestClassification:
 
         assert set(AppConfig.model_fields) == set(FIELD_CLASSES)
 
+    def test_distortion_toggle_field_classification(self):
+        """畸变两开关分类（issue #670）：solve 热生效（finish 活读，与 focal 同组）、
+        apply 仅 .env 重启生效（backend 构造期捕获，不伪装成热生效）。"""
+        from embodied_agent.config_committer import FIELD_CLASSES
+
+        assert FIELD_CLASSES["camera_distortion_solve"] == "live"
+        assert FIELD_CLASSES["camera_distortion_apply"] == "restart"
+
     def test_cli_appliers_wiring_covers_apply_order(self):
         """接线锁定（issue #398）：组合根热应用表键集合 == _APPLY_ORDER，少接/多接即红。"""
         from unittest.mock import MagicMock

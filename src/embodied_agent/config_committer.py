@@ -53,6 +53,7 @@ _READ_LIVE = (
     "anchor_min_drop_m",
     "sweep_min_confirmed_ratio",
     "camera_focal_px",
+    "camera_distortion_solve",  # issue #670：finish 时活读（标定是否解畸变），与 focal 同组
     "camera_tier_raises_m",
     "camera_tier_step_scale",
     "speech_inference_location",
@@ -77,6 +78,7 @@ _RESTART = (
     "observation_stations_file",
     "task_timeout_s",
     "block_edge_mm",  # cli 组装 OpenCVDetectBackend 时捕获（单目估高尺寸先验）
+    "camera_distortion_apply",  # issue #670：仅 .env 重启生效（backend 构造期捕获），不进 GUI 白名单
 )
 
 FIELD_CLASSES: dict[str, str] = {
