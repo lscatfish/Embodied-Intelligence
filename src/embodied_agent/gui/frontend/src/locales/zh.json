@@ -662,7 +662,12 @@
     "livePoseXyz": "当前位置 (X/Y/Z, mm)",
     "tipPress": "记录压点",
     "tipPressCount": "已记录压点",
+    "tipPressUndo": "撤销上一次压点",
     "tipConfirm": "解算并保存 t̄",
-    "tipEnd": "跳过尖点标定，直接完成"
+    "tipEnd": "跳过尖点标定，直接完成",
+    "deleteCorrection": "删除垂直度校正",
+    "deleteCorrectionConfirm": "确定删除垂直度校正？删除后相关补偿样本与经验将按指纹作废。",
+    "deleteToolTip": "删除工具尖点",
+    "deleteToolTipConfirm": "确定删除工具尖点？删除后相关补偿样本与经验将按指纹作废。"
   }
 }
