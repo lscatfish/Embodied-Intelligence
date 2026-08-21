@@ -33,15 +33,15 @@ except ImportError:
     cv2 = None  # type: ignore[assignment]
 
 from embodied_agent.calibration.camera_model_store import CameraModelStore, PlaneArchives, StoredCameraModel
-from embodied_agent.calibration.capture_utils import CaptureError, capture_task_card, detect_frame
+from embodied_agent.calibration.capture_utils import CaptureError, capture_task_card, detect_frame, estimate_touch_zs
 from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
 from embodied_agent.calibration.verticality_session import TIP_TRANSLATION_STEPS_MM
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
 from embodied_agent.vision.colors import ZH_TO_EN, to_en, to_zh
-from embodied_agent.vision.opencv.backend import ObservationPoseMismatchError, OpenCVDetectBackend
+from embodied_agent.vision.opencv.backend import ObservationPoseMismatchError, validate_observation_pose
 from embodied_agent.vision.opencv.detection_service import DetectionService
-from robot_protocol.pose import RobotPose
+from robot_protocol.pose import RobotPose, quaternion_angle_deg
 
 # 阶段 A 每帧检测全部六色槽印刷（无排除）
 SLOT_COLORS: tuple[str, ...] = tuple(ZH_TO_EN.values())
@@ -78,6 +78,8 @@ class PlaneCalibrationSession:
     shape: GridShape
     stored: StoredCameraModel  # 模块 1 已发布模型的不可变快照（anchor_touch_z/reference_pose 取自这里）
     phase: str = "slot"
+    slot_waypoint: str = TARGET_AREA_OBS  # 阶段 A 观察位（= 模块 1 标定观察位，按 reference_pose 反查，会话内一致）
+    table_waypoint: str = SOURCE_AREA_OBS  # 阶段 B 观察位（源区台面）
     slot_samples: dict[str, list[float]] = field(default_factory=dict)  # 槽身份(颜色) → 平面 z 估计列表
     slot_counts: dict[str, int] = field(default_factory=dict)  # 每槽入账帧数（前端计数表）
     slot_skipped: dict[str, int] = field(default_factory=dict)  # 每槽因同色多检跳过的帧数
@@ -166,33 +168,22 @@ class PlaneCalibrationService:
             raise PlaneCalibrationError(exc.detail, status_code=exc.status_code) from exc
 
     async def _estimate_color(self, session: PlaneCalibrationSession, image_path: str, color: str, pose) -> list[float]:
-        """一帧单色检测 → 逐检测估平面接触 z（面积口径 #639）。
+        """一帧单色检测 → 逐检测估平面接触 z（面积口径 #639，共享原语 estimate_touch_zs）。
 
-        单个方形先验不符（误识别）只跳过该检测，不拖垮整帧。
+        档案查询用会话实际观察位（阶段 A=模块 1 标定观察位、阶段 B=源区台面），
+        非默认观察位标定不落到错误 waypoint。单个方形先验不符（误识别）只跳过
+        该检测，不拖垮整帧。
         """
         image = await asyncio.to_thread(cv2.imread, image_path)
         if image is None:
             raise PlaneCalibrationError(f"无法读取图像: {image_path}")
-        waypoint = SOURCE_AREA_OBS if session.phase == "table" else TARGET_AREA_OBS
+        waypoint = session.table_waypoint if session.phase == "table" else session.slot_waypoint
         detections, _ = await detect_frame(
             self._detection, image, color, waypoint, vision_backend=self._config.vision_backend
         )
         block_edge = float(getattr(self._config, "block_edge_mm", 30.0))
-        estimates: list[float] = []
-        for det in detections:
-            try:
-                estimates.append(
-                    await asyncio.to_thread(
-                        session.stored.model.estimate_plane_touch_z,
-                        float(det["area"]),
-                        (float(det["center_u"]), float(det["center_v"])),
-                        capture_pose=pose,
-                        size_mm=block_edge,
-                    )
-                )
-            except ValueError:
-                continue
-        return estimates
+        zs = await estimate_touch_zs(session.stored.model, detections, pose, block_edge)
+        return [z for z in zs if z is not None]
 
     def _grid_center(self, session: PlaneCalibrationSession) -> RobotPose:
         """网格中心：阶段 A = 模型标定基准（reference_pose，托盘观察位）；
@@ -205,6 +196,29 @@ class PlaneCalibrationService:
         if source is None:
             raise PlaneCalibrationError("源区观察位未示教，请先在点位与校核页示教")
         return replace(source, qw=ref.qw, qx=ref.qx, qy=ref.qy, qz=ref.qz)
+
+    def _find_observation_waypoint(self, target: RobotPose) -> str | None:
+        """按位姿反查示教点位名（模块 1 标定观察位，供阶段 A 颜色档案查询用）。
+
+        reference_pose 落盘时四元数被归一化，与示教原始位姿存在微小浮点差，故容差
+        比较；非默认观察位标定时不落到默认 waypoint 的档案。
+        """
+        if not hasattr(self._waypoints, "list_all"):
+            return None
+        for name in self._waypoints.list_all():
+            pose = self._waypoints.get(name)
+            if pose is None:
+                continue
+            if self._pose_close(pose, target):
+                return name
+        return None
+
+    @staticmethod
+    def _pose_close(pose: RobotPose, target: RobotPose) -> bool:
+        """位姿接近（1mm / 1° 容差）：reference_pose 与示教观察位同源比对。"""
+        if max(abs(pose.x - target.x), abs(pose.y - target.y), abs(pose.z - target.z)) >= 1e-3:
+            return False
+        return quaternion_angle_deg(pose.quaternion, target.quaternion) < 1.0
 
     # ─── 会话 ───
 
@@ -244,11 +258,15 @@ class PlaneCalibrationService:
                 raise PlaneCalibrationError("运动管理器未注入", status_code=503)
             self._motion = await self._motion_manager.start_homography()
             self._jog_motion = await self._motion_manager.start_placement()
+            # 阶段 A 观察位 = 模块 1 标定观察位（按 reference_pose 反查示教点位，
+            # 非默认观察位标定不落到错误 waypoint 的颜色档案）
+            slot_waypoint = self._find_observation_waypoint(stored.model.reference_pose) or TARGET_AREA_OBS
             self._session = PlaneCalibrationSession(
                 color=color_en,
                 grid_step_mm=grid_step_mm,
                 shape=shape,
                 stored=stored,
+                slot_waypoint=slot_waypoint,
             )
             self._log(
                 "plane_calibration_start",
@@ -317,9 +335,9 @@ class PlaneCalibrationService:
         if session.phase not in ("slot", "table"):
             raise PlaneCalibrationError(f"当前阶段不允许拍摄（phase={session.phase}）")
         model = session.stored.model
-        # 每次拍摄校验相机朝向（复用 backend 姿态守卫，不重复实现）
+        # 每次拍摄校验相机朝向（复用 backend 公开姿态守卫 validate_observation_pose，不重复实现）
         try:
-            OpenCVDetectBackend._validate_orientation(model, await self._robot.get_pose())
+            validate_observation_pose(model, await self._robot.get_pose())
         except ObservationPoseMismatchError as exc:
             raise PlaneCalibrationError(str(exc)) from exc
         image_path = await self._capture()

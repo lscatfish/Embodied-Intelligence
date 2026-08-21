@@ -24,8 +24,8 @@ finish 一键连拍槽底帧无确认门；台面帧时标定块未挪下托盘�
   按槽身份跨帧聚合中位数、同色多检不入账+警告、部分可见容忍、覆盖不足只警告
   不阻断）；阶段 B 台面（块顶中位数、块高 = anchor − 槽底、台面 = 块顶中位 − 块高、
   sanity 台面 ≥ 槽底−3mm 警告不阻断）；confirm_table → `store.update_plane_archives`
-  写盘 + 热更新。每次拍摄经 `OpenCVDetectBackend._validate_orientation` 校验朝向
-  （复用既有姿态守卫，不重复实现）。
+  写盘 + 热更新。每次拍摄经 `vision/opencv/backend.validate_observation_pose` 公开姿态守卫
+  校验朝向（评审 J2 后补公开缝，不重复实现、不触达私有 API）。
 - `src/embodied_agent/vision/opencv/backend.py` — 新增 `PlaneNotCalibratedError`；
   槽检测（`PLANE_SLOT_FLOOR`）遇存档 None（含空检帧）明确报「平面未标定，
   请先完成平面标定」，不静默用错平面；`plane=None` 逐检测估高路径不受影响。

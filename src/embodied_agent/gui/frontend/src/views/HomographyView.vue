@@ -393,6 +393,7 @@ export default {
       planeGridTotal: 9,
       planeGridDone: false,
       planeGridSweeping: false,
+      planeCancelRequested: false, // 协作式取消：在途网格点完成后不再发下一点（对齐 homography 卡模式）
       planeJogSteps: [],
       planeJogAxis: 'x',
       planeJogStep: 1.0,
@@ -721,6 +722,7 @@ export default {
         })
         this.planeActive = true
         this.planePhase = res.phase || 'slot'
+        this.planeCancelRequested = false
         this.planeSlotCounts = {}
         this.planeSlotSkipped = {}
         this.planeTableCount = 0
@@ -734,11 +736,12 @@ export default {
       })
     },
     planeRunGridSweep() {
-      // 自动网格扫：逐点调 grid_sweep（移动+拍照+入账在后端串行完成）
+      // 自动网格扫：逐点调 grid_sweep（移动+拍照+入账在后端串行完成）；
+      // 取消置 planeCancelRequested 后本点在途完成即停，消除与后端清会话的竞态窗口
       return (async () => {
         this.planeGridSweeping = true
         try {
-          while (this.planeActive && !this.planeGridDone) {
+          while (this.planeActive && !this.planeGridDone && !this.planeCancelRequested) {
             const res = await api.planeGridSweep()
             this.applyPlaneCapture(res)
             this.planeGridIndex = res.grid_index
@@ -808,12 +811,20 @@ export default {
     },
     async onPlaneCancel() {
       if (!window.confirm(this.$t('plane.cancelConfirm'))) return
-      await this.run(async () => {
+      // 先置协作标志（在途网格点完成后即停），再等后端清会话（后端锁会等原子操作结束）
+      this.planeCancelRequested = true
+      this.busy = true
+      try {
         await api.planeCancel()
         this.planeActive = false
         this.planePhase = ''
         this.notify(this.$t('plane.cancelled'))
-      })
+      } catch (e) {
+        this.planeCancelRequested = false
+        this.notify(String(e.message || e), true)
+      } finally {
+        this.busy = false
+      }
     },
     onImageLoad() {
       this.$nextTick(() => { this.drawOverlay() })

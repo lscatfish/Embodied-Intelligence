@@ -73,8 +73,16 @@ class FakeRobot:
 
 
 class FakeWaypoints:
+    """点位查询 fake：get/list_all 均委托模块级 _WAYPOINTS（可按映射注入）。"""
+
+    def __init__(self, mapping: dict | None = None):
+        self._mapping = _WAYPOINTS if mapping is None else mapping
+
     def get(self, name: str):
-        return _WAYPOINTS.get(name)
+        return self._mapping.get(name)
+
+    def list_all(self) -> dict:
+        return dict(self._mapping)
 
 
 class FakeHomographyMotion:
@@ -125,9 +133,11 @@ class FakePlaneDetection:
         self.multi: dict[str, int] = {}
         self.block_on_table = True
         self.calls = 0
+        self.last_waypoint: str | None = None  # 最近一次 detect 的 waypoint（档案查询落点断言）
 
     def detect(self, image, color, waypoint, *, policy=None):
         self.calls += 1
+        self.last_waypoint = waypoint
         color_en = to_en(color)
         pose = self._robot.pose
         if color_en in self.miss:
@@ -387,6 +397,49 @@ async def test_cancel_discards_session(tmp_path):
     assert res == {"ok": True, "active": False}
     assert service.session_view() == {"active": False}
     assert store.load().plane_archives is None  # 未发布任何平面存档
+
+
+@pytest.mark.asyncio
+async def test_slot_detection_uses_session_observation_waypoint(tmp_path):
+    """J3：模块 1 在非默认观察位标定（reference_pose 对应自定义点位）→ 阶段 A 槽检测
+    颜色档案查询落到该 waypoint，不落到默认 TARGET_AREA_OBS。"""
+    robot = FakeRobot()
+    # 自定义观察位与模型 reference_pose 同源；默认托盘观察位是别的位姿
+    custom_obs = RobotPose(0.1, 0.2, 0.4, *flange_pose().quaternion)
+    waypoints = FakeWaypoints(
+        {
+            "custom_obs": custom_obs,
+            TARGET_AREA_OBS: RobotPose(0.5, 0.5, 0.7, *flange_pose().quaternion),
+            SOURCE_AREA_OBS: SOURCE_OBS,
+        }
+    )
+    store = CameraModelStore(tmp_path / "camera_model.json")
+    # 发布 reference_pose = custom_obs 的模型（模块 1 在自定义观察位标定）
+    model = synthetic_model()
+    from dataclasses import replace
+
+    model = replace(
+        model,
+        reference_pose=replace(custom_obs, qw=custom_obs.qw, qx=custom_obs.qx, qy=custom_obs.qy, qz=custom_obs.qz),
+    )
+    store.publish(model, plane_archives=None)
+    ref = store.load().model.reference_pose
+    robot.pose = RobotPose(ref.x, ref.y, ref.z, *ref.quaternion)
+    detection = FakePlaneDetection(robot)
+    service = PlaneCalibrationService(
+        robot=robot,
+        waypoints=waypoints,
+        get_context=lambda: FakeContext(FakeVision(_image_file(tmp_path))),
+        detection=detection,
+        config=_config(),
+        motion=FakeMotionManager(robot),
+        camera_model_store=store,
+    )
+    await service.start(color=EN_RED)
+    assert service.session_view()["active"] is True
+    await service.capture()
+    # 阶段 A 六色逐色 detect 的 waypoint 均为会话实际观察位（custom_obs）
+    assert detection.last_waypoint == "custom_obs"
 
 
 # 静态引用守卫：保持 asyncio 引用（避免误删 import）

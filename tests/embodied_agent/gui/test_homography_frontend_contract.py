@@ -43,6 +43,9 @@ def test_plane_calibration_frontend_contract():
     assert "onPlaneJog" in view
     assert "onPlaneConfirmSlots" in view
     assert "onPlaneConfirmTable" in view
+    # 平面网格扫取消协作（issue #649 评审 J4）：取消置标志后不再发下一点，对齐 homography 模式
+    assert "this.planeCancelRequested = true" in view
+    assert "while (this.planeActive && !this.planeGridDone && !this.planeCancelRequested)" in view
     # 退役的 table 端点已从前端移除
     assert "homographyTable" not in api
     assert "'/calibration/homography/table'" not in api
