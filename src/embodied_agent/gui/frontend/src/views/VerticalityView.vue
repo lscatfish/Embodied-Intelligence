@@ -10,10 +10,16 @@
         <div>{{ $t('verticality.measuredAt') }}: {{ status.measured_at || '—' }}</div>
         <div>{{ $t('verticality.reference') }}: {{ status.reference?.waypoint || '—' }}</div>
       </div>
+      <div v-if="status.calibrated" class="actions">
+        <button class="danger" :disabled="busy" @click="deleteCorrection">{{ $t('verticality.deleteCorrection') }}</button>
+      </div>
       <p v-else class="hint">{{ $t('verticality.uncalibrated') }}</p>
       <div v-if="status.tool_tip" class="readout mono">
         <div>{{ $t('verticality.toolTip') }}: {{ $t('verticality.toolTipOffset') }} {{ tipOffsetText }}</div>
         <div>{{ $t('verticality.tipResidual') }}: {{ num(status.tool_tip.residual_rms_mm) }}mm · {{ status.tool_tip.measured_at || '—' }}</div>
+      </div>
+      <div v-if="status.tool_tip" class="actions">
+        <button class="danger" :disabled="busy" @click="deleteToolTip">{{ $t('verticality.deleteToolTip') }}</button>
       </div>
       <p v-else class="hint">{{ $t('verticality.toolTipUncalibrated') }}</p>
       <p class="hint">{{ $t('verticality.hint') }}</p>
@@ -78,6 +84,7 @@
       </div>
       <div class="actions">
         <button class="primary" :disabled="busy" @click="tipPress">{{ $t('verticality.tipPress') }}</button>
+        <button :disabled="busy || (status.tip_press_count || 0) === 0" @click="tipPressUndo">{{ $t('verticality.tipPressUndo') }}</button>
         <button class="primary" :disabled="busy || (status.tip_press_count || 0) < 3" @click="tipConfirm">{{ $t('verticality.tipConfirm') }}</button>
         <button class="danger" :disabled="busy" @click="cancel">{{ $t('verticality.cancel') }}</button>
       </div>
@@ -175,7 +182,16 @@ export default {
     async tipStart() { await this.run(async () => { this.status = await api.verticalityTipStart(this.tipSceneConfirmed) }) },
     async tipJog(axis, direction) { await this.run(async () => { this.status = await api.verticalityTipJog(axis, direction, this.translationStep, this.rotationStep) }) },
     async tipPress() { await this.run(async () => { this.status = await api.verticalityTipPress() }) },
+    async tipPressUndo() { await this.run(async () => { this.status = await api.verticalityTipUndo() }) },
     async tipConfirm() { await this.run(async () => { this.status = await api.verticalityTipConfirm(); this.tipSceneConfirmed = false }) },
+    async deleteCorrection() {
+      if (!window.confirm(this.$t('verticality.deleteCorrectionConfirm'))) return
+      await this.run(async () => { this.status = await api.verticalityDeleteCorrection() })
+    },
+    async deleteToolTip() {
+      if (!window.confirm(this.$t('verticality.deleteToolTipConfirm'))) return
+      await this.run(async () => { this.status = await api.verticalityDeleteToolTip() })
+    },
     async cancel() { if (window.confirm(this.$t('verticality.cancelConfirm'))) await this.run(async () => { this.status = await api.verticalityCancel() }) },
     async end() { await this.run(async () => { this.status = await api.verticalityEnd(); this.sceneConfirmed = false; this.tipSceneConfirmed = false }) },
     async resolveRecovery() { await this.run(async () => { this.status = await api.verticalityResolveRecovery() }) },

@@ -662,7 +662,12 @@
     "livePoseXyz": "Current position (X/Y/Z, mm)",
     "tipPress": "Record press",
     "tipPressCount": "Presses recorded",
+    "tipPressUndo": "Undo last press",
     "tipConfirm": "Solve & save t̄",
-    "tipEnd": "Skip tip calibration and finish"
+    "tipEnd": "Skip tip calibration and finish",
+    "deleteCorrection": "Delete verticality correction",
+    "deleteCorrectionConfirm": "Delete the verticality correction? Related compensation samples and experience will be invalidated by fingerprint.",
+    "deleteToolTip": "Delete tool tip",
+    "deleteToolTipConfirm": "Delete the tool tip? Related compensation samples and experience will be invalidated by fingerprint."
   }
 }
