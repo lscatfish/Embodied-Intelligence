@@ -18,6 +18,14 @@ cv2 = pytest.importorskip("cv2")
 
 import asyncio  # noqa: E402
 
+from calibration_session_testkit import (  # noqa: E402
+    SOURCE_OBS,
+    FakeContext,
+    FakeMotionManager,
+    FakeRobot,
+    FakeVision,
+    FakeWaypoints,
+)
 from camera_model_testkit import (  # noqa: E402
     ANCHOR_TOUCH,
     WIDTH,
@@ -43,78 +51,8 @@ SLOT_FLOOR_TOUCH = ANCHOR_TOUCH - 0.03
 TABLE_TOUCH = 0.09
 BLOCK_HEIGHT = ANCHOR_TOUCH - SLOT_FLOOR_TOUCH  # = 0.03
 BLOCK_XY = (0.466, -0.244)  # 源区台面上标定块中心
-SOURCE_OBS = RobotPose(0.28, 0.30, 0.55, *flange_pose().quaternion)
-_WAYPOINTS = {
-    TARGET_AREA_OBS: flange_pose(),
-    SOURCE_AREA_OBS: SOURCE_OBS,
-}
 # 六槽印刷世界位置（85mm 间距，与 homography 会话同源）
 SLOT_CENTERS = {en: (0.42 + 0.085 * i, -0.24) for i, en in enumerate(ZH_TO_EN.values())}
-
-
-class FakeRobot:
-    """状态驱动的机械臂 fake：move_to/goto 改当前位姿，get_pose 读回。"""
-
-    def __init__(self, pose=None):
-        self.pose = pose or flange_pose()
-        self.moves: list[RobotPose] = []
-
-    async def get_pose(self) -> RobotPose:
-        return self.pose
-
-    async def move_to(self, pose, speed_gear=None) -> bool:
-        self.pose = pose
-        self.moves.append(pose)
-        return True
-
-    async def goto_waypoint(self, name: str, speed_gear=None) -> bool:
-        self.pose = _WAYPOINTS.get(name) or flange_pose()
-        return True
-
-
-class FakeWaypoints:
-    """点位查询 fake：get/list_all 均委托模块级 _WAYPOINTS（可按映射注入）。"""
-
-    def __init__(self, mapping: dict | None = None):
-        self._mapping = _WAYPOINTS if mapping is None else mapping
-
-    def get(self, name: str):
-        return self._mapping.get(name)
-
-    def list_all(self) -> dict:
-        return dict(self._mapping)
-
-
-class FakeHomographyMotion:
-    """HomographyMotion fake：只伪造 move_sweep I/O，委托 FakeRobot。"""
-
-    def __init__(self, robot: FakeRobot):
-        self._robot = robot
-
-    async def move_sweep(self, pose) -> bool:
-        return await self._robot.move_to(pose)
-
-
-class FakePlacementMotion:
-    """PlacementMotion fake：只伪造 jog_translation I/O（相对平移），委托 FakeRobot。"""
-
-    def __init__(self, robot: FakeRobot):
-        self._robot = robot
-
-    async def jog_translation(self, dx: float, dy: float, dz: float) -> bool:
-        pose = self._robot.pose
-        return await self._robot.move_to(RobotPose(pose.x + dx, pose.y + dy, pose.z + dz, *pose.quaternion))
-
-
-class FakeMotionManager:
-    def __init__(self, robot: FakeRobot):
-        self._robot = robot
-
-    async def start_homography(self):
-        return FakeHomographyMotion(self._robot)
-
-    async def start_placement(self):
-        return FakePlacementMotion(self._robot)
 
 
 class FakePlaneDetection:
@@ -159,21 +97,6 @@ class FakePlaneDetection:
             [consistent_detection(center, plane_touch_z=SLOT_FLOOR_TOUCH + self.slot_z_offset, pose=pose)],
             "calibrated",
         )
-
-
-class FakeVision:
-    def __init__(self, image_path: str):
-        self.image_path = image_path
-        self.captures = 0
-
-    async def capture_task_card(self) -> str:
-        self.captures += 1
-        return self.image_path
-
-
-class FakeContext:
-    def __init__(self, vision):
-        self.vision = vision
 
 
 def _config(**overrides) -> AppConfig:
