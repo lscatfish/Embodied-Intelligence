@@ -16,7 +16,6 @@ import asyncio
 import sys
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -25,6 +24,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # agent 目录入 sys.path（testkit_data 符号）
 
 from camera_model_testkit import publish_synthetic_model  # noqa: E402
+from step_testkit import (  # noqa: E402
+    PLACEMENT_TARGET_POSE,
+    FakePlacementMotion,
+    FakePlacementMotionManager,
+    FakePlacementRobot,
+    FakePlacementVision,
+)
 from testkit_data import WAYPOINT_SOURCE_OBS  # noqa: E402
 
 from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
@@ -48,8 +54,7 @@ from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
 from embodied_agent.robot.operation_gate import RobotOperationGate  # noqa: E402
-from embodied_agent.vision.models import BlockObject, TrayObject  # noqa: E402
-from robot_protocol.pose import RobotPose, rpy_to_quaternion  # noqa: E402
+from robot_protocol.pose import RobotPose  # noqa: E402
 
 
 def _camera_store(tmp_path) -> CameraModelStore:
@@ -57,187 +62,6 @@ def _camera_store(tmp_path) -> CameraModelStore:
     store = CameraModelStore(Path(tmp_path) / "camera_model.json")
     publish_synthetic_model(store)
     return store
-
-
-SOURCE_POSE = RobotPose(x=0.30, y=0.10, z=0.25)
-TARGET_POSE = RobotPose(x=0.50, y=-0.05, z=0.25)
-# 托盘理论放置位姿（compute_raw_place_target 的 fake 输出）
-RAW_PLACE = RobotPose(x=0.50, y=-0.05, z=0.06)
-
-
-class FakeRobot:
-    """状态驱动 fake：jog 经 motion 改位姿，get_pose 读回（与生产同构：真值来自机器人）。"""
-
-    def __init__(self, *, probe_ok: bool = True):
-        self.pose = SOURCE_POSE
-        self.released = False
-        self.probe_ok = probe_ok
-        self.profiles: list[tuple[str, str]] = []
-
-    async def get_pose(self):
-        return self.pose
-
-    async def probe(self):
-        return self.probe_ok
-
-    async def release(self):
-        self.released = True
-        return True
-
-    def waypoint_readiness(self, names):
-        return [{"kind": "waypoint", "waypoint": name, "ok": True, "reason": None} for name in names]
-
-    def compute_raw_place_target(self, target):
-        return RAW_PLACE
-
-    async def goto_waypoint(self, name, speed_gear=None):
-        self.profiles.append(("goto_waypoint", speed_gear))
-        self.pose = SOURCE_POSE if name == WAYPOINT_SOURCE_OBS else TARGET_POSE
-        return True
-
-    async def pick_at(self, target, speeds=None):
-        self.profiles.append(("pick_at", speeds.hover))
-        return True
-
-    async def move_line_to(self, pose, speed_gear=None):
-        self.profiles.append(("move_line_to", speed_gear))
-        self.pose = pose
-        return True
-
-    async def move_rel(self, dx, dy, dz, speed_gear="MEDIUM"):
-        self.profiles.append(("move_rel", speed_gear))
-        self.pose = replace(self.pose, x=self.pose.x + dx, y=self.pose.y + dy, z=self.pose.z + dz)
-        return True
-
-    async def rotate_rel(self, droll, dpitch, dyaw, speed_gear="MEDIUM"):
-        self.profiles.append(("rotate_rel", speed_gear))
-        quaternion = rpy_to_quaternion(self.pose.rx + droll, self.pose.ry + dpitch, self.pose.rz + dyaw)
-        self.pose = replace(
-            self.pose,
-            qw=quaternion[0],
-            qx=quaternion[1],
-            qy=quaternion[2],
-            qz=quaternion[3],
-        )
-        return True
-
-
-class FakeMotion:
-    """记录运动调用序列；jog_* 与 ascend/safe_ascend 同步改 robot 位姿。"""
-
-    def __init__(self, robot: FakeRobot):
-        self._robot = robot
-        self.calls: list[str] = []
-
-    async def move_to_source_observation(self):
-        self.calls.append("source_obs")
-        self._robot.pose = SOURCE_POSE
-        return True
-
-    async def move_to_target_observation(self):
-        self.calls.append("target_obs")
-        self._robot.pose = TARGET_POSE
-        return True
-
-    async def pick_block(self, target):
-        self.calls.append("pick")
-        return True
-
-    async def move_to_place_hover(self, pose):
-        self.calls.append("hover")
-        self._robot.pose = pose
-        return True
-
-    async def move_near_tray(self, pose):
-        self.calls.append("approach")
-        self._robot.pose = pose
-        return True
-
-    async def jog_translation(self, dx, dy, dz):
-        self.calls.append("jog_t")
-        pose = self._robot.pose
-        self._robot.pose = pose.__class__(
-            x=pose.x + dx,
-            y=pose.y + dy,
-            z=pose.z + dz,
-            qw=pose.qw,
-            qx=pose.qx,
-            qy=pose.qy,
-            qz=pose.qz,
-        )
-        return True
-
-    async def jog_rotation(self, droll, dpitch, dyaw):
-        self.calls.append("jog_r")
-        pose = self._robot.pose
-        qw, qx, qy, qz = rpy_to_quaternion(pose.rx + droll, pose.ry + dpitch, pose.rz + dyaw)
-        self._robot.pose = pose.__class__(x=pose.x, y=pose.y, z=pose.z, qw=qw, qx=qx, qy=qy, qz=qz)
-        return True
-
-    async def ascend_after_release(self, pose):
-        self.calls.append("ascend_after_release")
-        self._robot.pose = pose
-        return True
-
-    async def safe_ascend(self, pose):
-        self.calls.append("safe_ascend")
-        self._robot.pose = pose
-        return True
-
-
-class FakeMotionManager:
-    def __init__(self, motion):
-        self._motion = motion
-
-    async def start_placement(self):
-        return self._motion
-
-
-class FakeVision:
-    def __init__(self, *, block_found=True, tray_found=True, probe_ok=True, image_dir=None):
-        self.block_found = block_found
-        self.tray_found = tray_found
-        self.probe_ok = probe_ok
-        self._image_dir = image_dir
-
-    async def probe(self):
-        return self.probe_ok
-
-    def _image(self, name):
-        if self._image_dir is None:
-            return None
-        path = self._image_dir / name
-        path.write_bytes(b"\xff\xd8\xff\xd9")  # 最小 JPEG 骨架：证据复制只需可读文件
-        return str(path)
-
-    def _result(self, obj, image_name):
-        return SimpleNamespace(
-            selected=obj,
-            candidates=[SimpleNamespace(excluded=False, selected=obj is not None, obj=obj, pixel={"u": 1, "v": 2})],
-            selection_reason="first_available" if obj is not None else "not_found",
-            image_path=self._image(image_name),
-            plane=None,
-            color_profile="calibrated",
-            calibration_pose=None,
-            capture_pose=None,
-            displacement_xy_m=(0.0, 0.0),
-        )
-
-    async def find_block_detailed(self, color, pose, *, waypoint, layer=None):
-        block = (
-            BlockObject(x=0.30, y=0.10, z=0.05, angle=1.0, capture_pose=SOURCE_POSE, color=color)
-            if self.block_found
-            else None
-        )
-        return self._result(block, "block.jpg")
-
-    async def find_tray_detailed(self, color, pose, *, waypoint, layer=None, purpose=None):
-        tray = (
-            TrayObject(x=0.50, y=-0.05, z=0.06, angle=0.5, capture_pose=TARGET_POSE, color=color)
-            if self.tray_found
-            else None
-        )
-        return self._result(tray, "tray.jpg")
 
 
 class Harness:
@@ -270,9 +94,9 @@ def _build(
     cfg = AppConfig(_env_file=None)
     cfg.vision_backend = "opencv"
     cfg.release_settle_s = 0.0
-    robot = robot or FakeRobot(probe_ok=robot_probe_ok)
-    motion = motion or FakeMotion(robot)
-    vision = FakeVision(image_dir=img_dir, **vision_kwargs)
+    robot = robot or FakePlacementRobot(probe_ok=robot_probe_ok)
+    motion = motion or FakePlacementMotion(robot)
+    vision = FakePlacementVision(image_dir=img_dir, **vision_kwargs)
     camera_store = _camera_store(tmp_path)
     gate = RobotOperationGate()
     store = store or PlacementCorrectionStore(calibration_root=tmp_path / "calib")
@@ -282,7 +106,7 @@ def _build(
         camera_model_store=camera_store,
         store=store,
         config=cfg,
-        motion=motion_manager or FakeMotionManager(motion),
+        motion=motion_manager or FakePlacementMotionManager(motion),
         is_task_busy=lambda: False,
         operation_gate=gate,
     )
@@ -354,9 +178,9 @@ class TestStart:
 
     @pytest.mark.asyncio
     async def test_cancel_during_automatic_waits_atomic_motion_then_keeps_suction(self, tmp_path):
-        robot = FakeRobot()
+        robot = FakePlacementRobot()
 
-        class BlockingMotion(FakeMotion):
+        class BlockingMotion(FakePlacementMotion):
             def __init__(self, boundary):
                 super().__init__(boundary)
                 self.target_motion_started = asyncio.Event()
@@ -366,7 +190,7 @@ class TestStart:
                 self.calls.append("target_obs")
                 self.target_motion_started.set()
                 await self.target_motion_release.wait()
-                self._robot.pose = TARGET_POSE
+                self._robot.pose = PLACEMENT_TARGET_POSE
                 return True
 
         motion = BlockingMotion(robot)
@@ -592,17 +416,17 @@ class TestCancelAndRecovery:
 
         # 同一 calibration_root 新建服务实例 = 后端重启
         gate = RobotOperationGate()
-        robot = FakeRobot()
-        motion = FakeMotion(robot)
+        robot = FakePlacementRobot()
+        motion = FakePlacementMotion(robot)
         cfg = AppConfig(_env_file=None)
         cfg.vision_backend = "opencv"
         restarted = PlacementCorrectionService(
             robot=robot,
-            vision=FakeVision(image_dir=tmp_path / "images"),
+            vision=FakePlacementVision(image_dir=tmp_path / "images"),
             camera_model_store=_camera_store(tmp_path),
             store=PlacementCorrectionStore(calibration_root=tmp_path / "calib"),
             config=cfg,
-            motion=FakeMotionManager(motion),
+            motion=FakePlacementMotionManager(motion),
             is_task_busy=lambda: False,
             operation_gate=gate,
         )
@@ -812,7 +636,7 @@ class TestViewPureFunctions:
 class TestMotionConfigurationSnapshot:
     @pytest.mark.asyncio
     async def test_session_keeps_snapshot_until_confirm(self, tmp_path):
-        robot = FakeRobot()
+        robot = FakePlacementRobot()
         repository = MotionConfigurationRepository.create(tmp_path / "motion_assignments.json")
         harness = _build(
             tmp_path,

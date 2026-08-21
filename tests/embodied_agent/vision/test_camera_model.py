@@ -3,64 +3,36 @@
 投影 oracle 纪律与仿真渲染器对拍测试同款：用 cv2.projectPoints 独立生成
 带畸变的像素观测，不复制生产投影代码（tests/AGENTS.md 测试替身纪律）。
 场景参数取与真机同量级：1280×960、60° 水平视场、D≈350mm、斜装俯视。
+场景常数与投影 oracle（project / flange_pose）单一定义在 camera_model_testkit
+（issue #682 去重），本文件只保留测试特有旋钮（噪声 / 档偏移 / 随机场景）。
 """
 
 from __future__ import annotations
 
 import math
 
-import cv2
 import numpy as np
 import pytest
-from camera_model_testkit import mask_area_px
+from camera_model_testkit import (  # noqa: E402
+    ANCHOR_PLANE_PHYS,
+    ANCHOR_TOUCH,
+    CUP_OFFSET,
+    DIST_TRUE,
+    FOCAL,
+    HEIGHT,
+    OBS_XY,
+    OBS_Z,
+    WIDTH,
+    flange_pose,
+    mask_area_px,
+    project,
+)
 
 from embodied_agent.vision.opencv.camera_model import GlobalCameraModel, SweepTier
 from robot_protocol.pose import RobotPose
 
-WIDTH, HEIGHT = 1280, 960
-FOCAL = (WIDTH / 2.0) / math.tan(math.radians(30.0))
-DIST_TRUE = np.array([-0.18, 0.06, 0.0008, -0.0006], dtype=np.float64)  # k1,k2,p1,p2
-
-OBS_XY = (0.30, -0.25)
-OBS_Z = 0.60
 RAISES = (0.0, 0.05, 0.10)
-ANCHOR_PLANE_PHYS = 0.20  # 锚定块顶面物理高度（米）
-CUP_OFFSET = 0.16  # 法兰 → 杯尖竖直偏移（米，常数）
-ANCHOR_TOUCH = ANCHOR_PLANE_PHYS + CUP_OFFSET  # 锚定面接触高度（触摸帧）
-CAM_OFFSET = np.array([0.10, 0.05, 0.04])  # 法兰 → 相机光心偏移（世界系常数，朝向锁死下刚体）
 BLOCK_XY = (0.466, -0.244)
-FLANGE_QUAT = (0.05, 0.02, -0.71, 0.70)  # 任意固定朝向（模型只消费其与基准的一致性）
-
-
-def _camera_matrix() -> np.ndarray:
-    return np.array([[FOCAL, 0, WIDTH / 2], [0, FOCAL, HEIGHT / 2], [0, 0, 1]], dtype=np.float64)
-
-
-def _world_to_camera_rotation() -> np.ndarray:
-    """斜装俯视相机的世界→相机旋转（行 = 相机轴在世界系的方向）。"""
-    view = np.array([0.15, -0.10, -1.0])
-    view /= np.linalg.norm(view)
-    x_axis = np.cross(view, np.array([0.0, 0.0, 1.0]))
-    x_axis /= np.linalg.norm(x_axis)
-    y_axis = np.cross(view, x_axis)
-    y_axis /= np.linalg.norm(y_axis)
-    return np.vstack([x_axis, y_axis, view])
-
-
-_R_WC = _world_to_camera_rotation()
-
-
-def _project(points_world: np.ndarray, flange_xyz: np.ndarray) -> np.ndarray:
-    """世界点 → 畸变像素（cv2 独立 oracle）。"""
-    camera_center = np.asarray(flange_xyz) + CAM_OFFSET
-    tvec = -_R_WC @ camera_center
-    rvec, _ = cv2.Rodrigues(_R_WC)
-    projected, _ = cv2.projectPoints(points_world.astype(np.float64), rvec, tvec, _camera_matrix(), DIST_TRUE)
-    return projected.reshape(-1, 2)
-
-
-def _flange_pose(x: float, y: float, z: float) -> RobotPose:
-    return RobotPose(x, y, z, *FLANGE_QUAT)
 
 
 def _grid_offsets(base_step: float, plane_z: float, tier_z: float) -> list[tuple[float, float]]:
@@ -81,7 +53,7 @@ def _make_tiers(noise_sigma_px: float = 0.0, tier_pixel_shift: int | None = None
         pairs = []
         for dx, dy in _grid_offsets(0.15, ANCHOR_PLANE_PHYS, tier_z):
             flange = np.array([OBS_XY[0] + dx, OBS_XY[1] + dy, tier_z])
-            pixel = _project(block_world, flange)[0]
+            pixel = project(block_world, flange)[0]
             if noise_sigma_px:
                 pixel = pixel + rng.normal(0.0, noise_sigma_px, size=2)
             if tier_pixel_shift is not None and tier_index == tier_pixel_shift:
@@ -99,7 +71,7 @@ def _make_tiers(noise_sigma_px: float = 0.0, tier_pixel_shift: int | None = None
 def _calibrate(tiers: list[SweepTier], *, solve_distortion: bool = True) -> GlobalCameraModel:
     return GlobalCameraModel.calibrate(
         tiers,
-        reference_pose=_flange_pose(OBS_XY[0], OBS_XY[1], OBS_Z),
+        reference_pose=flange_pose(OBS_XY[0], OBS_XY[1], OBS_Z),
         anchor_touch_z=ANCHOR_TOUCH,
         focal_px=FOCAL,
         image_size=(WIDTH, HEIGHT),
@@ -123,7 +95,7 @@ def _random_scenarios(rng: np.random.Generator, count: int) -> list[tuple[RobotP
     for _ in range(count):
         dx, dy, dz = rng.uniform(-0.15, 0.15), rng.uniform(-0.15, 0.15), rng.uniform(-0.08, 0.12)
         plane_offset = rng.uniform(-0.20, 0.12)  # 目标面相对锚定面的接触高度差
-        pose = _flange_pose(OBS_XY[0] + dx, OBS_XY[1] + dy, OBS_Z + dz)
+        pose = flange_pose(OBS_XY[0] + dx, OBS_XY[1] + dy, OBS_Z + dz)
         scenarios.append((pose, ANCHOR_TOUCH + plane_offset))
     return scenarios
 
@@ -142,7 +114,7 @@ def _square_corners_px(center_world: np.ndarray, size_m: float, rotate_deg: floa
     )
     rot = np.array([[math.cos(theta), -math.sin(theta)], [math.sin(theta), math.cos(theta)]])
     corners = np.array([[*center_world[:2], 0.0]]) + np.column_stack([local @ rot.T, np.full(4, center_world[2])])
-    pixels = _project(corners, flange)
+    pixels = project(corners, flange)
     return [(float(p[0]), float(p[1])) for p in pixels]
 
 
@@ -161,7 +133,7 @@ def test_transform_exactly_at_arbitrary_pose_and_plane(clean_model: GlobalCamera
         plane_phys = plane_touch - CUP_OFFSET
         block = np.array([[*BLOCK_XY, plane_phys]])
         flange = np.array([pose.x, pose.y, pose.z])
-        pixel = _project(block, flange)[0]
+        pixel = project(block, flange)[0]
         x_mm, y_mm = clean_model.transform(pixel[0], pixel[1], capture_pose=pose, plane_touch_z=plane_touch)
         true_mm = (BLOCK_XY[0] * 1000.0, BLOCK_XY[1] * 1000.0)
         worst = max(worst, math.hypot(x_mm - true_mm[0], y_mm - true_mm[1]))
@@ -172,7 +144,7 @@ def test_transform_single_matches_batch(clean_model: GlobalCameraModel) -> None:
     """单点入口与批量入口同源：同一像素两条路径解算一致（防双实现分叉，#593）。"""
     rng = np.random.default_rng(23)
     for pose, plane_touch in _random_scenarios(rng, 5):
-        pixel = _project(np.array([[*BLOCK_XY, plane_touch - CUP_OFFSET]]), np.array([pose.x, pose.y, pose.z]))[0]
+        pixel = project(np.array([[*BLOCK_XY, plane_touch - CUP_OFFSET]]), np.array([pose.x, pose.y, pose.z]))[0]
         single = clean_model.transform(pixel[0], pixel[1], capture_pose=pose, plane_touch_z=plane_touch)
         batch = clean_model.transform_points([(pixel[0], pixel[1])], capture_pose=pose, plane_touch_z=plane_touch)[0]
         assert single == pytest.approx(batch)
@@ -180,7 +152,7 @@ def test_transform_single_matches_batch(clean_model: GlobalCameraModel) -> None:
 
 def test_transform_angle_at_arbitrary_plane(clean_model: GlobalCameraModel) -> None:
     """方块旋转 30°：任意平面/位姿下规范角解算正确（mod-90 折叠口径）。"""
-    pose = _flange_pose(OBS_XY[0] + 0.06, OBS_XY[1] - 0.04, OBS_Z + 0.03)
+    pose = flange_pose(OBS_XY[0] + 0.06, OBS_XY[1] - 0.04, OBS_Z + 0.03)
     plane_touch = ANCHOR_TOUCH - 0.03
     plane_phys = plane_touch - CUP_OFFSET
     center = np.array([BLOCK_XY[0], BLOCK_XY[1], plane_phys])
@@ -195,13 +167,13 @@ def test_estimate_plane_touch_z(clean_model: GlobalCameraModel) -> None:
     面积缩放按质心处单应 Jacobian 换算，透视非均匀性是 (s/D)² 阶小量——
     该近似是此口径的精度上限来源，合成干净场景容差取 2mm。
     """
-    pose = _flange_pose(OBS_XY[0], OBS_XY[1], OBS_Z)
+    pose = flange_pose(OBS_XY[0], OBS_XY[1], OBS_Z)
     for plane_offset in (-0.05, 0.0, 0.03):
         plane_touch = ANCHOR_TOUCH + plane_offset
         plane_phys = plane_touch - CUP_OFFSET
         center = np.array([BLOCK_XY[0], BLOCK_XY[1], plane_phys])
         corners = _square_corners_px(center, 0.030, 15.0, np.array([pose.x, pose.y, pose.z]))
-        center_px = _project(center.reshape(1, 3), np.array([pose.x, pose.y, pose.z]))[0]
+        center_px = project(center.reshape(1, 3), np.array([pose.x, pose.y, pose.z]))[0]
         estimated = clean_model.estimate_plane_touch_z(
             mask_area_px(corners), (float(center_px[0]), float(center_px[1])), capture_pose=pose, size_mm=30.0
         )
@@ -216,7 +188,7 @@ def test_noisy_calibration_stays_submillimeter(noisy_model: GlobalCameraModel) -
     for pose, plane_touch in _random_scenarios(rng, 8):
         plane_phys = plane_touch - CUP_OFFSET
         block = np.array([[*BLOCK_XY, plane_phys]])
-        pixel = _project(block, np.array([pose.x, pose.y, pose.z]))[0]
+        pixel = project(block, np.array([pose.x, pose.y, pose.z]))[0]
         x_mm, y_mm = noisy_model.transform(pixel[0], pixel[1], capture_pose=pose, plane_touch_z=plane_touch)
         worst = max(worst, math.hypot(x_mm - BLOCK_XY[0] * 1000.0, y_mm - BLOCK_XY[1] * 1000.0))
     assert worst < 0.6, f"噪声下最坏解算误差 {worst:.3f}mm"
@@ -224,11 +196,11 @@ def test_noisy_calibration_stays_submillimeter(noisy_model: GlobalCameraModel) -
     plane_touch = ANCHOR_TOUCH - 0.05
     center = np.array([BLOCK_XY[0], BLOCK_XY[1], plane_touch - CUP_OFFSET])
     corners = _square_corners_px(center, 0.030, 20.0, np.array([OBS_XY[0], OBS_XY[1], OBS_Z]))
-    center_px = _project(center.reshape(1, 3), np.array([OBS_XY[0], OBS_XY[1], OBS_Z]))[0]
+    center_px = project(center.reshape(1, 3), np.array([OBS_XY[0], OBS_XY[1], OBS_Z]))[0]
     estimated = noisy_model.estimate_plane_touch_z(
         mask_area_px(corners),
         (float(center_px[0]), float(center_px[1])),
-        capture_pose=_flange_pose(*OBS_XY, OBS_Z),
+        capture_pose=flange_pose(*OBS_XY, OBS_Z),
         size_mm=30.0,
     )
     assert abs(estimated - plane_touch) < 0.003
@@ -243,9 +215,9 @@ def test_corrupted_tier_flagged_by_consistency() -> None:
 def test_serialization_roundtrip(clean_model: GlobalCameraModel) -> None:
     """to_dict/from_dict 往返：结构参数与解算结果逐位一致。"""
     restored = GlobalCameraModel.from_dict(clean_model.to_dict())
-    pose = _flange_pose(OBS_XY[0] + 0.02, OBS_XY[1], OBS_Z - 0.04)
+    pose = flange_pose(OBS_XY[0] + 0.02, OBS_XY[1], OBS_Z - 0.04)
     plane = ANCHOR_TOUCH + 0.01
-    pixel = _project(np.array([[*BLOCK_XY, plane - CUP_OFFSET]]), np.array([pose.x, pose.y, pose.z]))[0]
+    pixel = project(np.array([[*BLOCK_XY, plane - CUP_OFFSET]]), np.array([pose.x, pose.y, pose.z]))[0]
     xy_a = clean_model.transform(pixel[0], pixel[1], capture_pose=pose, plane_touch_z=plane)
     xy_b = restored.transform(pixel[0], pixel[1], capture_pose=pose, plane_touch_z=plane)
     assert xy_a == pytest.approx(xy_b)

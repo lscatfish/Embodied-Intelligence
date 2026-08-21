@@ -17,6 +17,14 @@ cv2 = pytest.importorskip("cv2")
 import asyncio  # noqa: E402
 import math  # noqa: E402
 
+from calibration_session_testkit import (  # noqa: E402
+    SOURCE_OBS,
+    FakeContext,
+    FakeMotionManager,
+    FakeRobot,
+    FakeVision,
+    FakeWaypoints,
+)
 from camera_model_testkit import (  # noqa: E402
     ANCHOR_PLANE_PHYS,
     ANCHOR_TOUCH,
@@ -49,79 +57,17 @@ SWEEP_OBS = RobotPose(0.20, -0.15, 0.50, *flange_pose().quaternion)
 # 才能让 150mm 网格 × 3 档整体可达
 BLOCK_XY = (SWEEP_OBS.x + 0.01, SWEEP_OBS.y - 0.01)
 ANCHOR_POSE = RobotPose(BLOCK_XY[0], BLOCK_XY[1], ANCHOR_PLANE_PHYS + CUP_OFFSET, *flange_pose().quaternion)
-SOURCE_OBS = RobotPose(0.28, 0.30, 0.55, *flange_pose().quaternion)
 # 平面真值（接触高度）：槽底 = 锚定块顶 − 30mm；台面 = 0.09
 SLOT_FLOOR_TOUCH = ANCHOR_TOUCH - 0.03
 TABLE_TOUCH = 0.09
 BLOCK_HEIGHT = ANCHOR_TOUCH - SLOT_FLOOR_TOUCH  # = 0.03
 
-_WAYPOINTS = {
+# sweep 场景点位映射：TARGET 主观察位 = SWEEP_OBS（#632 可达性场景几何，与 testkit
+# 缺省映射取值不同——档高/reference_pose/anchor 闸全消费该位姿，故场景侧显式注入）
+SWEEP_WAYPOINTS = {
     TARGET_AREA_OBS: SWEEP_OBS,
     SOURCE_AREA_OBS: SOURCE_OBS,
 }
-
-
-class FakeRobot:
-    """状态驱动的机械臂 fake：move_to/goto_waypoint 改当前位姿，get_pose 读回。"""
-
-    def __init__(self, pose: RobotPose = ANCHOR_POSE):
-        self.pose = pose
-        self.moves: list[RobotPose] = []
-
-    async def get_pose(self) -> RobotPose:
-        return self.pose
-
-    async def move_to(self, pose: RobotPose, speed_gear=None) -> bool:
-        self.pose = pose
-        self.moves.append(pose)
-        return True
-
-    async def goto_waypoint(self, name: str, speed_gear=None) -> bool:
-        self.pose = _WAYPOINTS.get(name) or flange_pose()
-        return True
-
-    async def go_home(self, speed_gear=None) -> bool:
-        return True
-
-
-class FakeWaypoints:
-    """点位查询 fake；缺省用模块场景点位，可达性闸测试注入自定义映射。"""
-
-    def __init__(self, mapping: dict | None = None):
-        self._mapping = _WAYPOINTS if mapping is None else mapping
-
-    def get(self, name: str):
-        return self._mapping.get(name)
-
-
-class FakePlacementMotion:
-    """PlacementMotion fake：只伪造 jog_translation I/O（相对平移），委托 FakeRobot。"""
-
-    def __init__(self, robot: FakeRobot):
-        self._robot = robot
-
-    async def jog_translation(self, dx: float, dy: float, dz: float) -> bool:
-        pose = self._robot.pose
-        return await self._robot.move_to(RobotPose(pose.x + dx, pose.y + dy, pose.z + dz, *pose.quaternion))
-
-
-class FakeMotionManager:
-    """运动边界 fake：只伪造 I/O 编排，move_sweep/return_to_base 委托 FakeRobot。"""
-
-    def __init__(self, robot: FakeRobot):
-        self._robot = robot
-
-    async def start_homography(self):
-        return self
-
-    async def start_placement(self):
-        return FakePlacementMotion(self._robot)
-
-    async def return_to_base(self, pose) -> bool:
-        return await self._robot.move_to(pose)
-
-    async def move_sweep(self, pose) -> bool:
-        return await self._robot.move_to(pose)
 
 
 class FakeDetection:
@@ -237,21 +183,6 @@ class _ScaledDetection:
         return (out, status)
 
 
-class FakeVision:
-    def __init__(self, image_path: str):
-        self.image_path = image_path
-        self.captures = 0
-
-    async def capture_task_card(self) -> str:
-        self.captures += 1
-        return self.image_path
-
-
-class FakeContext:
-    def __init__(self, vision):
-        self.vision = vision
-
-
 def _config(**overrides) -> AppConfig:
     values = {
         "vision_backend": "opencv",
@@ -282,11 +213,12 @@ class FakeLogger:
 
 
 def _make_service(tmp_path, *, robot=None, detection=None, config=None, image_size=(1280, 960), logger=None):
-    robot = robot or FakeRobot()
+    # 缺省臂位 = ANCHOR_POSE（sweep 场景语义：start 时吸盘已对准标定块顶）
+    robot = robot or FakeRobot(ANCHOR_POSE)
     image_path = _image_file(tmp_path, *image_size)
     service = HomographySweepService(
         robot=robot,
-        waypoints=FakeWaypoints(),
+        waypoints=FakeWaypoints(SWEEP_WAYPOINTS),
         get_context=lambda: FakeContext(FakeVision(image_path)),
         detection=detection or FakeDetection(robot),
         config=config or _config(image_dir=str(tmp_path)),
@@ -481,10 +413,12 @@ async def test_quality_gate_scales_with_image_width(tmp_path):
     噪声（≈10px），解畸变模型直达质量闸。"""
 
     def build(width, height, focal):
-        robot = FakeRobot()
+        robot = FakeRobot(ANCHOR_POSE)
         # 中心投影口径（_CenterProjectionDetection）：排除四角均值口径差随分辨率
         # 放大的干扰，让 ±8px 抖动主导误差区间（闸换算语义，issue #644/#670 期 2）
-        detection = _ScaledDetection(_CenterProjectionDetection(robot), sx=width / WIDTH, sy=height / HEIGHT, jitter_px=8.0)
+        detection = _ScaledDetection(
+            _CenterProjectionDetection(robot), sx=width / WIDTH, sy=height / HEIGHT, jitter_px=8.0
+        )
         service, _ = _make_service(
             tmp_path,
             robot=robot,
@@ -512,7 +446,7 @@ async def test_quality_gate_relaxed_admits_normal_data(tmp_path):
     (1.0, 10.0]，旧 1.0px 闸必拦）在新阈值下 finish 通过；指标仍照常计算与返回。"""
 
     def build(width, height, focal):
-        robot = FakeRobot()
+        robot = FakeRobot(ANCHOR_POSE)
         detection = _ScaledDetection(FakeDetection(robot), sx=width / WIDTH, sy=height / HEIGHT, jitter_px=1.5)
         service, _ = _make_service(
             tmp_path,
@@ -731,7 +665,7 @@ def _static_oracle_guard():
 async def test_distortion_gate_shrinks_zero_for_undistorted_data(tmp_path):
     """闸触发分支：零畸变合成扫点数据 → 畸变拟合改善≈0 ≤ 噪声 → 收缩为零畸变
     发布 + warnings + distortion_gated=True（不把噪声拟合当畸变入库）。"""
-    robot = FakeRobot()
+    robot = FakeRobot(ANCHOR_POSE)
     service, _ = _make_service(
         tmp_path,
         robot=robot,
@@ -769,7 +703,7 @@ async def test_distortion_solve_disabled_config_publishes_zero(tmp_path):
     超闸而阻断（14.9px > 10px），是配置与数据矛盾的诚实结果，且阻断消息附
     「请开启 camera_distortion_solve」提示（另测不覆盖）。
     """
-    robot = FakeRobot()
+    robot = FakeRobot(ANCHOR_POSE)
     service, _ = _make_service(
         tmp_path,
         robot=robot,
