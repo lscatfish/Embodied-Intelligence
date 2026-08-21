@@ -70,6 +70,11 @@ TRAY_POSITION_TOLERANCE_M = 0.015
 # 框角一致性守卫（issue #272）：会话内托盘物理不动，框角跳变超阈值即检测伪影，
 # 该样本 yaw 拒学（XY 照学），框角基准保持旧值不被污染
 FRAME_ANGLE_GUARD_DEG = 1.5
+# 落槽前 yaw 一致性守卫（issue #656）：重测框角与板 yaw 通道（跟随累计转角 wrap90）
+# 折叠差超限 = 放置 yaw 与槽位实际朝向不符（首次跟随前的板动/yaw 通道关闭），
+# 显式失败不硬放——90° 折叠 + 正方形双解（180° 歧义）下不猜修正量；
+# 8° 对齐板变换的框角交叉验证阈值（_FRAME_CROSSCHECK_DEG）
+PLACE_YAW_GUARD_DEG = 8.0
 # 验证 verdict 页内留存条数上限（A/B 对比用，仅内存，重启即失）
 VERDICT_HISTORY_LIMIT = 6
 # meta 中"回归结论未预置"的哨兵：不能用 None——样本不足时 grip_angle_regression
@@ -1065,8 +1070,30 @@ class PlacementCompensationService:
                     return
                 follow_attempted = True
                 followed = True
-            # 板位姿锚点建档（issue #273）：守卫通过后的槽位观测累积进 constellation
-            session.anchor_slots[tray_key] = SlotObservation(x_m=tray.x, y_m=tray.y, frame_angle_deg=tray.angle)
+            # 板位姿锚点建档（issue #273）：守卫通过后的槽位观测累积进 constellation。
+            # 位置守卫触发路径（fail_code 已判，旧观测被丢弃过）：tray 是循环内的新鲜重测，
+            # 必须采信——不可被经验侧 anchor（含旧板位传播值）覆盖，否则当前块框角退回
+            # 旧板位（issue #656：现场 70° 板动后 anchor 曾把新鲜 −20° 覆盖成 +0.5°）
+            if fail_code is not None or not followed:
+                session.anchor_slots[tray_key] = SlotObservation(x_m=tray.x, y_m=tray.y, frame_angle_deg=tray.angle)
+
+            # 落槽前 yaw 一致性守卫（issue #656）：板 yaw 通道（跟随累计转角 wrap90）已覆盖
+            # 重测框角时直接落槽；覆盖不了（板动但跟随未触发/不可重建、yaw 通道关闭）=
+            # 放置 yaw 与槽位实际朝向不符——显式失败不硬放（90° 折叠 + 正方形双解下不猜
+            # 修正量）。仅在板跟随已尝试后裁决——跟随尝试前 board_yaw 可能尚未接管新鲜
+            # 转角，误拦可由跟随解决的问题
+            if follow_attempted and tray.angle is not None:
+                board_yaw_deg = self.correction_snapshot(tray_key).board_yaw_deg
+                yaw_gap_deg = abs(wrap_yaw_deviation_deg(tray.angle - board_yaw_deg))
+                if yaw_gap_deg > PLACE_YAW_GUARD_DEG:
+                    self._fail_sample(
+                        sample,
+                        f"{tray_color} 槽框角 {tray.angle:+.2f}° 与板 yaw 通道 {board_yaw_deg:+.2f}° "
+                        f"折叠差 {yaw_gap_deg:.2f}°（限 {PLACE_YAW_GUARD_DEG:.0f}°）——放置 yaw 与槽位"
+                        "实际朝向不符（板动未获几何裁决或 yaw 通道关闭），请人工确认板位姿后继续",
+                        "place_yaw_mismatch",
+                    )
+                    return
 
             # 2. 源区定位块（生产同款消歧管线；抓取角 = 规范角）
             await motion.move_to_source_observation()

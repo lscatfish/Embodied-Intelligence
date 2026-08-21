@@ -1085,7 +1085,54 @@ class TestSessionBoardFollow:
         assert all(s.accepted is True for s in round2[1:])
 
     @pytest.mark.asyncio
-    async def test_genuine_large_bias_regime_shift_learns_fast(self, tmp_path, config):
+    async def test_large_board_rotation_current_block_uses_fresh_observation(self, tmp_path, config):
+        """issue #656 回归：轮间整板旋转 70°（现场实锤场景）——跟随成功后当前块
+        必须用新鲜重测的槽位（XY + 框角），不被经验 anchor 的旧板位传播值覆盖；
+        落槽前 yaw 守卫：重测框角 −19.5° 被板 yaw 通道（70° wrap90 = −20°）覆盖 → 落槽；
+        该块闸①整体拒学，后续块恢复。
+
+        旧行为：anchor 被旧观测覆盖 + 放置 yaw 零修正 → 当前块按错位基准硬放
+        （现场落点偏 ~18°，复检块角与框角差 40°，yaw 学习全跳）。
+        """
+        vision = FakeVision()
+        harness = _make_service(tmp_path, config, vision=vision)
+        await harness.service.start(**self._three_color_kwargs())  # 轮 1：干净建档
+        vision.board_rotation_deg = 70.0  # 轮间大角度转板（位置守卫必然触发）
+        view = await harness.service.confirm_reset()
+
+        assert view["stage"] == CompensationStage.COMPLETE.value
+        round2 = [s for s in harness.service._session.samples if s.round == 2]
+        # 跟随成功后续学：无 place_yaw_mismatch 失败（板 yaw 通道接管框角）
+        assert all(s.status == "ok" for s in round2), [s.fail_code for s in round2]
+        # 当前块（轮 2 首块）落点 = 旋转后的真实目标槽位（旧行为曾按旧板位硬放）
+        round2_places = harness.motion.places[3:]  # 轮1 三块之后
+        first_target_tray = round2[0].tray_color
+        expected_xy = vision._board_point(*TRAY_XY[first_target_tray])
+        assert (round2_places[0][0].x, round2_places[0][0].y) == pytest.approx(expected_xy, abs=1e-9)
+        assert round2[0].tray_angle_deg == pytest.approx(TRAY_ANGLE + 70.0, abs=1e-6)
+        # 闸①语义不变：跟随块整体拒学，后续块恢复
+        assert round2[0].accepted is False
+        assert all(s.accepted is True for s in round2[1:])
+
+    @pytest.mark.asyncio
+    async def test_place_yaw_guard_fails_when_board_yaw_uncovered(self, tmp_path, config):
+        """落槽前 yaw 守卫（issue #656）：跟随已尝试但板 yaw 通道仍覆盖不了重测框角时
+        显式失败不硬放——90° 折叠 + 正方形双解下不猜修正量（只拒不猜）。"""
+        vision = FakeVision()
+        harness = _make_service(tmp_path, config, vision=vision)
+        await harness.service.start(**self._three_color_kwargs())
+        # 轮 2：板不动但槽位整体偏移 50mm（位置守卫触发跟随尝试）；观测帧帧多报框角 +20°
+        # （find/multi 同口径——跟随的框角交叉验证亦见 +20° → 判几何矛盾，跟随失败，
+        # 板 yaw 通道仍 0°，覆盖不了 +20° 重测框角）→ 显式失败（旧行为：按错位 yaw 硬放）
+        vision.board_offset = (0.05, 0.03)
+        vision.angle_overrides = {color: [TRAY_ANGLE + 20.0] for color in ("RED", "YELLOW", "BLUE")}
+        await harness.service.confirm_reset()
+
+        round2 = [s for s in harness.service._session.samples if s.round == 2]
+        assert round2[0].status == "failed"
+        assert round2[0].fail_code == "place_yaw_mismatch"
+        # 失败的块没有发生放置（硬放被拦下）：轮1 三块 + 轮2 仅后两块
+        assert len(harness.motion.places) == 3 + 2
         """闸③ 不挡真误差（issue #547）：6mm 真实物理偏置——前两条超软门拒收，
         第三条同向即范式迁移全量追上，第四条回到正常积分；最终修正 ≈6mm。"""
         vision = FakeVision(block_bias=(0.006, 0.0))
