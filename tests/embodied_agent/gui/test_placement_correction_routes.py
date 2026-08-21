@@ -181,7 +181,7 @@ def test_complete_session_returns_public_contract(placement_client):
     assert jogged.status_code == 200
     assert jogged.json()["live_correction"]["translation_m"][2] == pytest.approx(0.0)
 
-    confirmed = client.post("/api/placement-correction/session/confirm")
+    confirmed = client.post("/api/placement-correction/session/step/manual/confirm")
     assert confirmed.status_code == 200
     body = confirmed.json()
     assert body["stage"] == "complete"
@@ -201,7 +201,7 @@ def test_abnormal_sample_activation_routes_return_public_contract(placement_clie
         )
         assert moved.status_code == 200
     assert moved.json()["abnormal_now"] is True
-    confirmed = client.post("/api/placement-correction/session/confirm")
+    confirmed = client.post("/api/placement-correction/session/step/manual/confirm")
     sample = confirmed.json()["sample"]
     assert sample["status"] == {"abnormal": True, "active": True, "forced": False}
 
@@ -219,7 +219,7 @@ def test_complete_requires_explicit_continue_or_end(placement_client):
     client, _service, _robot, _store = placement_client
     start_payload = placement_start("RED", "BLUE", True)
     assert client.post("/api/placement-correction/session/start", json=start_payload).status_code == 200
-    assert client.post("/api/placement-correction/session/confirm").status_code == 200
+    assert client.post("/api/placement-correction/session/step/manual/confirm").status_code == 200
 
     blocked = client.post("/api/placement-correction/session/start", json=start_payload)
     assert blocked.status_code == 409
@@ -242,7 +242,7 @@ def test_sample_activation_is_rejected_during_held_manual_session(placement_clie
     client, _service, _robot, _store = placement_client
     payload = placement_start("RED", "BLUE", True)
     client.post("/api/placement-correction/session/start", json=payload)
-    completed = client.post("/api/placement-correction/session/confirm").json()
+    completed = client.post("/api/placement-correction/session/step/manual/confirm").json()
     sample_id = completed["sample"]["id"]
     client.post("/api/placement-correction/session/continue")
     client.post("/api/placement-correction/session/start", json=payload)

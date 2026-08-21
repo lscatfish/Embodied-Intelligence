@@ -43,10 +43,10 @@ from embodied_agent.calibration.placement_session import (  # noqa: E402
     ABNORMAL_TRANSLATION_M,
     MOTION_ROTATION_LIMIT_DEG,
     MOTION_TRANSLATION_LIMIT_M,
+    PLACEMENT_SEQUENCE,
     PlacementCorrectionError,
     PlacementCorrectionService,
     PlacementSession,
-    PlacementStage,
     build_session_view,
     build_status_view,
 )
@@ -76,7 +76,7 @@ class Harness:
 
     async def reach_manual(self):
         await self.service.start(block_color="红", tray_color="黄", scene_confirmed=True)
-        assert self.service.session_view()["stage"] == PlacementStage.MANUAL.value
+        assert self.service.session_view()["stage"] == "manual"
 
 
 def _build(
@@ -85,6 +85,7 @@ def _build(
     robot_probe_ok=True,
     robot=None,
     motion=None,
+    vision=None,
     store=None,
     motion_manager=None,
     **vision_kwargs,
@@ -96,7 +97,7 @@ def _build(
     cfg.release_settle_s = 0.0
     robot = robot or FakePlacementRobot(probe_ok=robot_probe_ok)
     motion = motion or FakePlacementMotion(robot)
-    vision = FakePlacementVision(image_dir=img_dir, **vision_kwargs)
+    vision = vision or FakePlacementVision(image_dir=img_dir, **vision_kwargs)
     camera_store = _camera_store(tmp_path)
     gate = RobotOperationGate()
     store = store or PlacementCorrectionStore(calibration_root=tmp_path / "calib")
@@ -122,7 +123,7 @@ class TestStart:
     @pytest.mark.asyncio
     async def test_automatic_reaches_manual_and_persists_marker(self, harness):
         view = await harness.service.start(block_color="红", tray_color="黄", scene_confirmed=True)
-        assert view["stage"] == PlacementStage.MANUAL.value
+        assert view["stage"] == "manual"
         assert view["step"] == "manual"
         assert view["held"] is True
         # 运动序列：源区 → 抓取 → 目标区 → hover → 贴近
@@ -135,7 +136,7 @@ class TestStart:
         with pytest.raises(PlacementCorrectionError) as exc:
             await harness.service.start(block_color="红", tray_color="黄", scene_confirmed=False)
         assert exc.value.reason == "scene_unconfirmed"
-        assert harness.service.session_view()["stage"] == PlacementStage.IDLE.value
+        assert harness.service.session_view()["stage"] == "idle"
         # 预检失败必须归还 gate，否则共享机械臂永久锁死
         assert harness.gate.owner is None
 
@@ -153,7 +154,7 @@ class TestStart:
             await harness.service.start(block_color="红", tray_color="黄", scene_confirmed=True)
         assert exc.value.reason == "block_not_found"
         # 未吸取（hold_uncertain 未置位前失败）→ 回 IDLE 并归还 gate
-        assert harness.service.session_view()["stage"] == PlacementStage.IDLE.value
+        assert harness.service.session_view()["stage"] == "idle"
         assert harness.gate.owner is None
 
     @pytest.mark.asyncio
@@ -163,7 +164,7 @@ class TestStart:
             await harness.service.start(block_color="红", tray_color="黄", scene_confirmed=True)
         assert exc.value.reason == "tray_not_found"
         # 已吸取后失败：保持吸附并进恢复态（不自动释放可能持物）
-        assert harness.service.session_view()["stage"] == PlacementStage.RECOVERY_REQUIRED.value
+        assert harness.service.session_view()["stage"] == "recovery_required"
         assert harness.store.load_session_marker()["held"] is True
         # 恢复态仍占用机械臂，直至人工确认
         assert harness.service.is_active() is True
@@ -204,7 +205,7 @@ class TestStart:
         with pytest.raises(PlacementCorrectionError, match="安全取消"):
             await starting
         cancelled = await cancelling
-        assert cancelled["stage"] == PlacementStage.RECOVERY_REQUIRED.value
+        assert cancelled["stage"] == "recovery_required"
         assert harness.robot.released is False
         assert "hover" not in harness.motion.calls
 
@@ -271,8 +272,8 @@ class TestConfirm:
     async def test_confirm_saves_sample_releases_and_completes(self, harness):
         await harness.reach_manual()
         await harness.service.jog(axis="x", direction=1, translation_step_mm=1.0, rotation_step_deg=0.5)
-        view = await harness.service.confirm()
-        assert view["stage"] == PlacementStage.COMPLETE.value
+        view = await harness.service.confirm_step("manual")
+        assert view["stage"] == "complete"
         assert view["held"] is False
         assert harness.robot.released is True
         assert harness.motion.calls[-1] == "ascend_after_release"
@@ -289,11 +290,11 @@ class TestConfirm:
         # 会话期间标定被换（另一页重标，#590 全局模型单指纹）：重发布模型 → 新指纹
         publish_synthetic_model(harness.camera_store)
         with pytest.raises(PlacementCorrectionError) as exc:
-            await harness.service.confirm()
+            await harness.service.confirm_step("manual")
         assert exc.value.reason == "homography_changed"
         # 样本不得落盘，会话停在 manual 等安全取消
         assert harness.store.load_samples() == []
-        assert harness.service.session_view()["stage"] == PlacementStage.MANUAL.value
+        assert harness.service.session_view()["stage"] == "manual"
 
     @pytest.mark.asyncio
     async def test_soft_limit_blocks_confirm(self, harness):
@@ -309,7 +310,7 @@ class TestConfirm:
             qz=pose.qz,
         )
         with pytest.raises(PlacementCorrectionError) as exc:
-            await harness.service.confirm()
+            await harness.service.confirm_step("manual")
         assert exc.value.reason == "soft_limit"
         assert harness.store.load_samples() == []
 
@@ -319,7 +320,7 @@ class TestConfirm:
         # 推到异常线以外（10mm）：标记 abnormal 但不拦截保存
         for _ in range(2):
             await harness.service.jog(axis="x", direction=1, translation_step_mm=10.0, rotation_step_deg=0.5)
-        view = await harness.service.confirm()
+        view = await harness.service.confirm_step("manual")
         sample = view["sample"]
         assert sample["status"]["abnormal"] is True
         assert sample["status"]["active"] is True
@@ -329,14 +330,14 @@ class TestConfirm:
     async def test_abnormal_threshold_not_tripped_by_small_jog(self, harness):
         await harness.reach_manual()
         await harness.service.jog(axis="x", direction=1, translation_step_mm=0.5, rotation_step_deg=0.5)
-        view = await harness.service.confirm()
+        view = await harness.service.confirm_step("manual")
         assert 0.0005 < ABNORMAL_TRANSLATION_M  # 前提：0.5mm 在异常线内
         assert view["sample"]["status"]["abnormal"] is False
 
     @pytest.mark.asyncio
     async def test_confirm_rejected_outside_manual(self, harness):
         with pytest.raises(PlacementCorrectionError) as exc:
-            await harness.service.confirm()
+            await harness.service.confirm_step("manual")
         assert exc.value.reason == "wrong_stage"
 
     @pytest.mark.asyncio
@@ -351,7 +352,7 @@ class TestConfirm:
         pose_before = harness.robot.pose
 
         with pytest.raises(OSError, match="原子写入失败"):
-            await harness.service.confirm()
+            await harness.service.confirm_step("manual")
 
         assert harness.robot.released is False
         assert harness.robot.pose == pose_before
@@ -364,7 +365,7 @@ class TestCancelAndRecovery:
     async def test_cancel_while_holding_enters_recovery_and_keeps_gate(self, harness):
         await harness.reach_manual()
         view = await harness.service.cancel()
-        assert view["stage"] == PlacementStage.RECOVERY_REQUIRED.value
+        assert view["stage"] == "recovery_required"
         assert view["step"] == "cancelled_holding"
         # 持物：保持吸附抬升，marker 留盘，gate 不归还（现场还挂着块）
         assert harness.robot.released is False
@@ -380,7 +381,7 @@ class TestCancelAndRecovery:
         assert exc.value.reason == "recovery_confirmation_required"
         # 确认后才放行，并归还 gate
         await harness.service.end_session(recovery_confirmed=True)
-        assert harness.service.session_view()["stage"] == PlacementStage.IDLE.value
+        assert harness.service.session_view()["stage"] == "idle"
         assert harness.store.load_session_marker() is None
         assert harness.gate.owner is None
 
@@ -401,9 +402,9 @@ class TestCancelAndRecovery:
     async def test_continue_session_after_confirm_returns_to_idle(self, harness):
         await harness.reach_manual()
         await harness.service.jog(axis="x", direction=1, translation_step_mm=1.0, rotation_step_deg=0.5)
-        await harness.service.confirm()
+        await harness.service.confirm_step("manual")
         status = await harness.service.continue_session()
-        assert status["session"]["stage"] == PlacementStage.IDLE.value
+        assert status["session"]["stage"] == "idle"
         # 上一条样本仍在（采集循环：继续采集下一条）
         assert len(status["samples"]) == 1
 
@@ -431,7 +432,7 @@ class TestCancelAndRecovery:
             operation_gate=gate,
         )
         view = restarted.session_view()
-        assert view["stage"] == PlacementStage.RECOVERY_REQUIRED.value
+        assert view["stage"] == "recovery_required"
         assert view["step"] == "backend_restarted"
         assert view["held"] is True
         # 恢复态抢占 gate：正式任务不得在现场未恢复时启动
@@ -448,7 +449,7 @@ class TestDisconnectGrace:
         assert timer is not None
         await timer  # 等宽限到期 + 自动取消执行完（任务完成即同步点，替代固定 sleep）
         # 无人看守的持物会话自动安全取消 → 恢复态
-        assert harness.service.session_view()["stage"] == PlacementStage.RECOVERY_REQUIRED.value
+        assert harness.service.session_view()["stage"] == "recovery_required"
 
     @pytest.mark.asyncio
     async def test_reconnect_within_grace_keeps_session(self, harness):
@@ -460,7 +461,7 @@ class TestDisconnectGrace:
         with pytest.raises(asyncio.CancelledError):
             await timer  # 取消已送达（任务未起跑即被取消）：到期也不会再触发取消
         assert harness.service._disconnect_task is None
-        assert harness.service.session_view()["stage"] == PlacementStage.MANUAL.value
+        assert harness.service.session_view()["stage"] == "manual"
 
     @pytest.mark.asyncio
     async def test_disconnect_ignored_when_idle(self, harness):
@@ -468,7 +469,7 @@ class TestDisconnectGrace:
         harness.service.client_disconnected("sid-1", grace_seconds=0.01)
         # IDLE 下断连同步忽略：不排定时器（无定时器即无副作用可等，替代固定 sleep 观察）
         assert harness.service._disconnect_task is None
-        assert harness.service.session_view()["stage"] == PlacementStage.IDLE.value
+        assert harness.service.session_view()["stage"] == "idle"
 
 
 class TestMutationGuards:
@@ -492,7 +493,7 @@ class TestMutationGuards:
     async def test_stale_sample_cannot_be_reactivated(self, harness):
         await harness.reach_manual()
         await harness.service.jog(axis="x", direction=1, translation_step_mm=1.0, rotation_step_deg=0.5)
-        view = await harness.service.confirm()
+        view = await harness.service.confirm_step("manual")
         sample_id = view["sample"]["id"]
         await harness.service.continue_session()
         # 基础标定变更后旧样本失效，不得重新启用
@@ -511,7 +512,7 @@ class TestCorrectionSnapshot:
     async def test_deactivated_sample_leaves_effective_set(self, harness):
         await harness.reach_manual()
         await harness.service.jog(axis="x", direction=1, translation_step_mm=1.0, rotation_step_deg=0.5)
-        view = await harness.service.confirm()
+        view = await harness.service.confirm_step("manual")
         sample_id = view["sample"]["id"]
         await harness.service.continue_session()
         assert harness.service.current_correction().distance_m > 0.0
@@ -526,7 +527,7 @@ class TestCorrectionSnapshot:
         既有时机）后才看到新值。"""
         await harness.reach_manual()
         await harness.service.jog(axis="x", direction=1, translation_step_mm=1.0, rotation_step_deg=0.5)
-        view = await harness.service.confirm()
+        view = await harness.service.confirm_step("manual")
         sample_id = view["sample"]["id"]
         await harness.service.continue_session()
         assert harness.service.status_view()["current_correction"]["distance_mm"] > 0.0
@@ -538,13 +539,105 @@ class TestCorrectionSnapshot:
         assert harness.service.status_view()["current_correction"]["distance_mm"] == 0.0
 
 
+class TestPlacementSequence:
+    """序列引擎形态（issue #672 期 3 PR-C）：两步序列聚合、stage 游标派生、marker 语义、恢复态无序列。"""
+
+    @pytest.mark.asyncio
+    async def test_start_drives_automatic_step_into_manual(self, harness):
+        """start 建序列并驱动 automatic 步（自动编排）进入 manual 步：stage 由游标
+        派生（automatic → manual，与旧 stage 词表一致），sequence 聚合含两步中文
+        显示名（前端步骤条数据源）。"""
+        view = await harness.service.start(block_color="红", tray_color="黄", scene_confirmed=True)
+        assert view["stage"] == "manual"
+        assert view["current"] == "manual"
+        assert [(s["id"], s["label"]) for s in view["sequence"]] == [
+            ("automatic", "自动抓放"),
+            ("manual", "人工微调"),
+        ]
+        assert [s["state"] for s in view["sequence"]] == ["done", "active"]
+
+    @pytest.mark.asyncio
+    async def test_manual_marker_stage_matches_legacy_semantics(self, harness):
+        """进入 manual 的 marker 语义逐位保持：stage=manual（游标派生，原 session.stage.value 同值）。"""
+        await harness.reach_manual()
+        marker = harness.store.load_session_marker()
+        assert marker == {"stage": "manual", "held": True, "block_color": "红", "tray_color": "黄"}
+
+    @pytest.mark.asyncio
+    async def test_cancel_holding_marker_stage_is_recovery(self, harness):
+        """持物取消的 marker 语义逐位保持：stage=recovery_required（恢复态包裹在序列之外，
+        原实现在 stage 赋值后 persist，同值）。"""
+        await harness.reach_manual()
+        view = await harness.service.cancel()
+        assert view["stage"] == "recovery_required"
+        assert harness.store.load_session_marker() == {
+            "stage": "recovery_required",
+            "held": True,
+            "block_color": "红",
+            "tray_color": "黄",
+        }
+        # 恢复态无序列：聚合为空、步骤端点拒绝（不进序列）
+        assert view["sequence"] == [] and view["current"] is None
+        with pytest.raises(PlacementCorrectionError) as exc:
+            await harness.service.confirm_step("manual")
+        assert exc.value.reason == "wrong_stage"
+
+    @pytest.mark.asyncio
+    async def test_confirm_completes_sequence_and_continue_resets(self, harness):
+        """manual 步 confirm 后序列全 done、stage=complete；continue 采集下一样本时
+        序列清空（新会话从序列头开始）。"""
+        await harness.reach_manual()
+        view = await harness.service.confirm_step("manual")
+        assert view["stage"] == "complete"
+        assert view["current"] is None
+        assert [s["state"] for s in view["sequence"]] == ["done", "done"]
+        status = await harness.service.continue_session()
+        assert status["session"]["stage"] == "idle"
+        assert status["session"]["sequence"] == []
+
+    @pytest.mark.asyncio
+    async def test_required_steps_skip_rejected(self, harness):
+        """两步均必需（无产物缺省回退路径）：skip 400 拒绝且游标不动（无可选步，
+        按 plane 口径豁免「删除步骤零改动」抽检——删任一必需步流程不成立）。"""
+        from embodied_agent.calibration.sequence import CalibrationStep
+
+        await harness.reach_manual()
+        assert [step.skippable for step in PLACEMENT_SEQUENCE] == [False, False]
+        assert all(issubclass(step, CalibrationStep) for step in PLACEMENT_SEQUENCE)
+        with pytest.raises(PlacementCorrectionError, match="不可跳过") as excinfo:
+            await harness.service.skip_step("manual")
+        assert excinfo.value.status_code == 400
+        assert harness.service.session_view()["current"] == "manual"  # 游标不动
+
+    @pytest.mark.asyncio
+    async def test_confirm_rejected_while_automatic_active(self, tmp_path):
+        """automatic 步活跃（自动编排在途）时确认 manual 步拒绝：wrong_stage（口径同旧实现）。"""
+        robot = FakePlacementRobot()
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class BlockingVision(FakePlacementVision):
+            async def find_tray_detailed(self, color, pose, *, waypoint, layer=None, purpose=None):
+                started.set()
+                await release.wait()
+                return await super().find_tray_detailed(color, pose, waypoint=waypoint)
+
+        harness = _build(tmp_path, robot=robot, vision=BlockingVision(image_dir=tmp_path / "images"))
+        starting = asyncio.create_task(harness.service.start(block_color="红", tray_color="黄", scene_confirmed=True))
+        await started.wait()
+        with pytest.raises(PlacementCorrectionError) as exc:
+            await harness.service.confirm_step("manual")
+        assert exc.value.reason == "wrong_stage"
+        release.set()
+        await starting
+
+
 class TestViewPureFunctions:
     """build_session_view/build_status_view 纯函数独立单测（issue #423）：不建服务即可组装。"""
 
     def test_session_view_computes_live_correction_and_boundary(self):
         approach = RobotPose(x=0.50, y=-0.05, z=0.06)
         session = PlacementSession(
-            stage=PlacementStage.MANUAL,
             step="manual",
             block_color="红",
             tray_color="黄",
@@ -558,6 +651,7 @@ class TestViewPureFunctions:
             current_pose=None,
             cached_correction=RigidCorrection(),
             cached_effective_corrections=(),
+            stage="manual",
         )
         assert view["stage"] == "manual"
         assert view["held"] is True
@@ -576,13 +670,21 @@ class TestViewPureFunctions:
             current_pose=replace(approach, x=approach.x + 0.02),
         )
         view = build_session_view(
-            session, current_pose=None, cached_correction=RigidCorrection(), cached_effective_corrections=()
+            session,
+            current_pose=None,
+            cached_correction=RigidCorrection(),
+            cached_effective_corrections=(),
+            stage="manual",
         )
         assert view["abnormal_now"] is True  # 20mm > ABNORMAL_TRANSLATION_M
 
     def test_idle_session_view_is_identity(self):
         view = build_session_view(
-            PlacementSession(), current_pose=None, cached_correction=RigidCorrection(), cached_effective_corrections=()
+            PlacementSession(),
+            current_pose=None,
+            cached_correction=RigidCorrection(),
+            cached_effective_corrections=(),
+            stage="idle",
         )
         assert view["live_correction"]["distance_mm"] == 0.0
         assert view["predicted_correction"]["distance_mm"] == 0.0
@@ -623,6 +725,7 @@ class TestViewPureFunctions:
             fingerprints=fingerprints,
             samples=[matched, stale],
             settings={"approach_margin_mm": 3.0},
+            stage="idle",
         )
         assert view["samples"][0]["calibration_valid"] is True
         assert view["samples"][0]["effective"] is True
@@ -630,7 +733,7 @@ class TestViewPureFunctions:
         assert view["samples"][1]["effective"] is False
         assert view["uncalibrated_warning"] is False
         assert view["settings"] == {"approach_margin_mm": 3.0}
-        assert view["session"]["stage"] == PlacementStage.IDLE.value
+        assert view["session"]["stage"] == "idle"
 
 
 class TestMotionConfigurationSnapshot:
@@ -653,7 +756,7 @@ class TestMotionConfigurationSnapshot:
         await harness.service.jog(axis="x", direction=1, translation_step_mm=0.1, rotation_step_deg=0.5)
         assert robot.profiles[-1] == ("move_rel", "VERY_SLOW")
 
-        await harness.service.confirm()
+        await harness.service.confirm_step("manual")
         await harness.service.continue_session()
         await harness.reach_manual()
         await harness.service.jog(axis="x", direction=1, translation_step_mm=0.1, rotation_step_deg=0.5)
