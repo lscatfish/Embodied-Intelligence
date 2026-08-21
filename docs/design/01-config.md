@@ -85,7 +85,7 @@ class AppConfig(BaseSettings):
     robot_port: int = 8888
     vision_host: str = "192.168.1.151"
     vision_port: int = 8000
-    speech_url: str = "http://192.168.1.153:8765"
+    speech_url: str = "http://127.0.0.1:8765"   # PC 端推理 = 本机语音服务（issue #410）
     ai_base_url: str = "http://198.18.0.1:1234/v1"
     web_host: str = "0.0.0.0"
     web_port: int = 8080
@@ -105,8 +105,9 @@ class AppConfig(BaseSettings):
     capture_positions: int = 3
 
     # ─── 运动参数 ───
-    # 抓放高度全部相对工作高度推导（OpenCV=标定层 anchor_z ≈物块顶面；VM=work_z）：
-    # hover = 工作高度 + hover_clearance；下降终点 = 工作高度，不额外下压。
+    # 抓放高度全部相对工作高度推导（OpenCV=逐检测估高 Z；VM=work_z）：
+    # hover = 工作高度 + hover_clearance；下降终点 = 本块检测 Z（OpenCV）/ work_z（VM），
+    # OpenCV 链另叠加 grip_press_m 下压余量（吸盘弹簧安全余量，仅 OpenCV 链生效）。
     hover_clearance: float = 0.05    # 抓放 hover 相对工作高度的抬升余量（米）
     release_settle_s: float = 1.5    # release 后到 ascend 的 Python 侧等待（秒）
     grip_settle_s: float = 0.5       # grip 后到 ascend 的 Python 侧等待（秒）
@@ -160,29 +161,14 @@ class AppConfig(BaseSettings):
 2. 对于已知的 `AppConfig` 字段，替换为当前值（key 转大写）。
 3. 原样保留注释行、空行以及未知 key（例如 `AUBO_SPEECH_*` 语音配置、部署模板里的其他变量）。
 4. 文件里还没有的字段追加到末尾。
-5. 通过 `atomic_io.write_text_atomic` 落盘：同目录临时文件 → flush → fsync → `Path.replace` 原子替换，崩溃/断电不留半截文件。
+5. 编辑与原子落盘委托共享函数 `env_edit.update_env`（issue #373，全仓库 `.env` 编辑唯一实现），并经 `atomic_io.write_text_atomic` 落盘：同目录临时文件 → flush → fsync → `Path.replace` 原子替换，崩溃/断电不留半截文件。
 
 ```python
 def save(self, path: str | Path = ".env") -> None:
-    path = Path(path)
+    """将当前配置写回 .env（原子持久化，issue #309）。"""
+    # 值格式化（str(模型值)）是调用方职责，键统一大写以保持追加段的历史写法
     known = {key.upper(): str(value) for key, value in self.model_dump().items()}
-    lines: list[str] = []
-    written: set[str] = set()
-    if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            key = None
-            if "=" in line and not stripped.startswith("#"):
-                candidate = line.split("=", 1)[0].strip().upper()
-                if candidate in known:
-                    key = candidate
-            if key is not None:
-                lines.append(f"{key}={known[key]}")
-                written.add(key)
-            else:
-                lines.append(line)
-    lines.extend(f"{key}={value}" for key, value in known.items() if key not in written)
-    write_text_atomic(path, "\n".join(lines) + "\n")
+    update_env(Path(path), known)
 ```
 
 `AppConfig` 不再提供 `update()`：配置更新统一走 `ConfigCommitter`，以避免 `bool("false")` 强转等类型安全问题，并保证「验证 → diff → 热应用 → 落盘」的事务顺序。
@@ -456,7 +442,7 @@ ROBOT_HOST=192.168.1.152
 ROBOT_PORT=8888
 VISION_HOST=192.168.1.151
 VISION_PORT=8000
-SPEECH_URL=http://192.168.1.153:8765
+SPEECH_URL=http://127.0.0.1:8765
 AI_BASE_URL=http://198.18.0.1:1234/v1
 WEB_HOST=0.0.0.0
 WEB_PORT=8080
