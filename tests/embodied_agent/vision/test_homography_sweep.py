@@ -116,9 +116,10 @@ class FakeDetection:
     - 掉检控制：fail_calls 集合内的调用序号返回空检。
     """
 
-    def __init__(self, robot: FakeRobot, *, block_color: str = EN_RED):
+    def __init__(self, robot: FakeRobot, *, block_color: str = EN_RED, distortion=None):
         self._robot = robot
         self._block_color = ZH_TO_EN.get(block_color, block_color)
+        self._distortion = distortion  # 可辨识性闸测试：None = 强畸变真值；零向量 = 无畸变观测（issue #670）
         self.fail_calls: set[int] = set()
         self.calls = 0
         slot_centers = [
@@ -141,12 +142,14 @@ class FakeDetection:
         if color_en == self._block_color:
             # table 阶段以台面观察位调检测：块已挪到源区台面（顶 = 台面 + 块高）
             if waypoint == SOURCE_AREA_OBS:
-                det = consistent_detection(BLOCK_XY, plane_touch_z=TABLE_TOUCH + BLOCK_HEIGHT, pose=pose)
+                det = consistent_detection(
+                    BLOCK_XY, plane_touch_z=TABLE_TOUCH + BLOCK_HEIGHT, pose=pose, distortion=self._distortion
+                )
             else:
-                det = consistent_detection(BLOCK_XY, plane_touch_z=ANCHOR_TOUCH, pose=pose)
+                det = consistent_detection(BLOCK_XY, plane_touch_z=ANCHOR_TOUCH, pose=pose, distortion=self._distortion)
         elif color_en in self._slot_squares:
             center, plane = self._slot_squares[color_en]
-            det = consistent_detection(center, plane_touch_z=plane, pose=pose)
+            det = consistent_detection(center, plane_touch_z=plane, pose=pose, distortion=self._distortion)
         else:
             return ([], "calibrated")
         return ([det], "calibrated")
@@ -555,6 +558,71 @@ async def test_anchor_reachability_gate_blocks_and_recovers(tmp_path):
 def _static_oracle_guard():
     pixels = project(np.array([[*BLOCK_XY, ANCHOR_PLANE_PHYS]]), (OBS_XY[0], OBS_XY[1], OBS_Z))
     assert pixels.shape == (1, 2)
+
+
+# ─── 可辨识性闸（issue #670 期 1，改善量判据）───
+
+# 判据（主代理裁决后定稿）：解畸变相对零畸变的重投影改善
+# improvement = reproj_zero − reproj_distorted ≤ 噪声 reproj_distorted × MARGIN → 不可辨识，
+# 发布零畸变模型 + distortion_gated=True。现场 27 点重放：0.7315→0.6384 改善 0.09px < 噪声 0.64px → gated。
+# 干净零畸变合成数据（拟合微畸变即噪声拟合，改善≈0）→ gated=True 收缩正确；
+# 强畸变合成数据（零畸变残差 ≫ 解畸变残差，改善大）→ gated=False 保留。
+
+
+@pytest.mark.asyncio
+async def test_distortion_gate_shrinks_zero_for_undistorted_data(tmp_path):
+    """闸触发分支：零畸变合成扫点数据 → 畸变拟合改善≈0 ≤ 噪声 → 收缩为零畸变
+    发布 + warnings + distortion_gated=True（不把噪声拟合当畸变入库）。"""
+    robot = FakeRobot()
+    service, _ = _make_service(
+        tmp_path,
+        robot=robot,
+        detection=FakeDetection(robot, distortion=np.zeros(4)),
+    )
+    await _run_to_review(service)
+    finish = await service.finish()
+    assert finish["published"] is True
+    assert finish["distortion_gated"] is True
+    assert finish["distortion"] == [0.0, 0.0, 0.0, 0.0]
+    assert any("不可辨识" in w for w in finish["warnings"])
+    stored = service._store.load()
+    assert stored is not None
+    assert stored.model.distortion == (0.0, 0.0, 0.0, 0.0)
+
+
+@pytest.mark.asyncio
+async def test_distortion_gate_keeps_strong_distortion(tmp_path):
+    """闸保留分支：强畸变合成数据（testkit 真值，零畸变残差 ≫ 解畸变残差，
+    改善大 > 噪声）→ 保留畸变 + gated=False。"""
+    service, _ = _make_service(tmp_path)  # 缺省 FakeDetection = 强畸变真值
+    await _run_to_review(service)
+    finish = await service.finish()
+    assert finish["distortion_gated"] is False
+    assert finish["distortion"] != [0.0, 0.0, 0.0, 0.0]
+    assert not any("不可辨识" in w for w in finish["warnings"])
+
+
+@pytest.mark.asyncio
+async def test_distortion_solve_disabled_config_publishes_zero(tmp_path):
+    """camera_distortion_solve=False（主动关闭）：直接零畸变求解 + gated=False
+    （区分主动关闭与被动收缩），warnings 记配置关闭。
+
+    用零畸变合成数据（零畸变求解能过质量闸）；强畸变数据 + 关闭求解会因残差
+    超闸而阻断（14.9px > 10px），是配置与数据矛盾的诚实结果，且阻断消息附
+    「请开启 camera_distortion_solve」提示（另测不覆盖）。
+    """
+    robot = FakeRobot()
+    service, _ = _make_service(
+        tmp_path,
+        robot=robot,
+        detection=FakeDetection(robot, distortion=np.zeros(4)),
+        config=_config(image_dir=str(tmp_path), camera_distortion_solve=False),
+    )
+    await _run_to_review(service)
+    finish = await service.finish()
+    assert finish["distortion_gated"] is False
+    assert finish["distortion"] == [0.0, 0.0, 0.0, 0.0]
+    assert any("已配置关闭" in w for w in finish["warnings"])
 
 
 asyncio.get_event_loop() if False else None  # 保持 asyncio 引用（静态检查用途）

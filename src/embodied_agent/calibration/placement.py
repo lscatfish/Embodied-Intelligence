@@ -19,6 +19,7 @@ from embodied_agent.atomic_io import (
     write_json_verified,
     write_session_marker,
 )
+from embodied_agent.calibration.camera_model_store import effective_camera_model
 from robot_protocol.pose import (
     RobotPose,
     normalize_quaternion,
@@ -333,6 +334,7 @@ def resolve_calibration_fingerprints(
     camera_model_store,
     *,
     verticality_fingerprint: str | None = None,
+    distortion_apply: bool = True,
 ) -> dict[str, str]:
     """当前基础标定指纹统一解析入口（#590：全局相机模型单指纹）。
 
@@ -341,11 +343,15 @@ def resolve_calibration_fingerprints(
     内容现为 {camera_model, verticality?}，旧三层指纹样本自动失效（诚实清零）。
     verticality_fingerprint（issue #268）：垂直度标定内容指纹，仅在已标定时并入——
     重测垂直度 → 指纹变化 → 下游 ΔT_mean 样本与补偿经验自动失效（防双重计数）。
+    distortion_apply（issue #670 期 1）：运行时畸变开关，False 时 camera_model
+    指纹取 effective_camera_model 等效指纹——开关翻转 + 重启 → 指纹变 → 既有经验
+    按失效语义自动作废（诚实清零，不折算）。
     """
     stored = camera_model_store.load()
     if stored is None:
         raise LookupError("全局相机模型未标定，请先完成多高度标定")
-    fingerprints = {"camera_model": stored.fingerprint}
+    effective = effective_camera_model(stored, distortion_apply=distortion_apply)
+    fingerprints = {"camera_model": effective.fingerprint}
     if verticality_fingerprint is not None:
         fingerprints["verticality"] = verticality_fingerprint
     return fingerprints

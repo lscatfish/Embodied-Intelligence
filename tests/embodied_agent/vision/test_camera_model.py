@@ -96,13 +96,14 @@ def _make_tiers(noise_sigma_px: float = 0.0, tier_pixel_shift: int | None = None
     return tiers
 
 
-def _calibrate(tiers: list[SweepTier]) -> GlobalCameraModel:
+def _calibrate(tiers: list[SweepTier], *, solve_distortion: bool = True) -> GlobalCameraModel:
     return GlobalCameraModel.calibrate(
         tiers,
         reference_pose=_flange_pose(OBS_XY[0], OBS_XY[1], OBS_Z),
         anchor_touch_z=ANCHOR_TOUCH,
         focal_px=FOCAL,
         image_size=(WIDTH, HEIGHT),
+        solve_distortion=solve_distortion,
     )
 
 
@@ -261,3 +262,43 @@ def test_calibration_input_validation() -> None:
         _calibrate([tiers[0], SweepTier(flange_z=OBS_Z + 1e-5, point_pairs=tiers[1].point_pairs)])
     with pytest.raises(ValueError, match="基准位姿 Z"):
         _calibrate([tiers[1], tiers[2]])
+
+
+def _manual_zero_distortion_reprojection(model: GlobalCameraModel, tiers: list[SweepTier]) -> float:
+    """零畸变手工重投影（独立 oracle，不复刻生产代码）：raw 像素（零畸变下
+    undistort = 恒等）与结构单应投影的逐点 L2 平均。w 为每米相对距离增量，
+    h3 = h3_ref + (档法兰 Z − 基准 Z, 米) · w。"""
+    h1 = np.array(model.h1, dtype=np.float64)
+    h2 = np.array(model.h2, dtype=np.float64)
+    h3_ref = np.array(model.h3_ref, dtype=np.float64)
+    w = np.array(model.w, dtype=np.float64)
+    errs = []
+    for tier in tiers:
+        t_m = tier.flange_z - model.reference_pose.z
+        hom = np.column_stack([h1, h2, h3_ref + t_m * w])
+        world = np.array([pair[1] for pair in tier.point_pairs], dtype=np.float64)
+        pts = np.column_stack([world, np.ones(len(world))])
+        proj = (hom @ pts.T).T
+        proj = proj[:, :2] / proj[:, 2:3]
+        raw = np.array([pair[0] for pair in tier.point_pairs], dtype=np.float64)
+        errs.append(np.linalg.norm(proj - raw, axis=1))
+    return float(np.mean(np.concatenate(errs)))
+
+
+def test_solve_distortion_false_zeroes_distortion_and_keeps_metrics() -> None:
+    """solve_distortion=False：跳过畸变优化直接零畸变结构求解——畸变全零、
+    质量指标照常计算、重投影 ≈ 同数据零畸变手工值（确定性求解）。"""
+    model = _calibrate(_make_tiers(), solve_distortion=False)
+    assert model.distortion == (0.0, 0.0, 0.0, 0.0)
+    assert model.quality.point_count == 27
+    assert model.quality.tier_count == 3
+    assert model.quality.reprojection_error_px > 0.0
+    assert model.quality.tier_consistency_px > 0.0
+    manual = _manual_zero_distortion_reprojection(model, _make_tiers())
+    assert model.quality.reprojection_error_px == pytest.approx(manual, rel=1e-6)
+    # 确定性：同数据两次零畸变求解逐位一致（默认参数保持既有行为，结构可复现）
+    again = _calibrate(_make_tiers(), solve_distortion=False)
+    assert model.to_dict() == again.to_dict()
+    # 默认 True 行为零变化：强畸变数据仍解出非零畸变
+    default = _calibrate(_make_tiers())
+    assert np.allclose(np.array(default.distortion), DIST_TRUE, atol=0.02)

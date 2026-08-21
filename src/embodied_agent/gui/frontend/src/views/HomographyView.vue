@@ -24,6 +24,7 @@
         <div class="row">
           <span class="dim">{{ $t('homography.distortion') }}:</span>
           <span class="mono">k1={{ model.distortion[0].toFixed(4) }}, k2={{ model.distortion[1].toFixed(4) }}, p1={{ model.distortion[2].toFixed(5) }}, p2={{ model.distortion[3].toFixed(5) }}</span>
+          <span v-if="model.distortion_active === false" class="warn">{{ $t('homography.distortionDisabled') }}</span>
         </div>
         <div class="row">
           <span class="dim">{{ $t('homography.planeStatus') }}:</span>

@@ -14,7 +14,12 @@ from dataclasses import dataclass
 
 import cv2
 
-from embodied_agent.calibration.camera_model_store import CameraModelStore, PlaneArchives, StoredCameraModel
+from embodied_agent.calibration.camera_model_store import (
+    CameraModelStore,
+    PlaneArchives,
+    StoredCameraModel,
+    effective_camera_model,
+)
 from embodied_agent.calibration.capture_utils import estimate_touch_zs
 from embodied_agent.vision.colors import to_en
 from embodied_agent.vision.models import VisionObject
@@ -86,6 +91,7 @@ class OpenCVDetectBackend:
         detection: DetectionService | None = None,
         capture_observer=None,
         block_edge_mm: float = 30.0,
+        distortion_apply: bool = True,
     ):
         # store 一律注入（issue #401 实例归一）：生产为组合根唯一实例，
         # 热更新由 store 订阅机制在组合根驱动。
@@ -98,6 +104,9 @@ class OpenCVDetectBackend:
         self._detection = detection or DetectionService(detector=detector, color_profiles=color_profiles)
         self._capture_observer = capture_observer
         self._block_edge_mm = float(block_edge_mm)
+        # 运行时畸变开关（issue #670 期 1）：构造期捕获，仅 .env 重启生效；
+        # 关闭时加载的模型为 effective_camera_model 零畸变等效视图
+        self._distortion_apply = bool(distortion_apply)
 
     def set_capture_observer(self, observer) -> None:
         """设置已有 CAPTURE 完成后的展示观察者。"""
@@ -123,22 +132,28 @@ class OpenCVDetectBackend:
         color_profiles: ColorProfileStore | None = None,
         detection: DetectionService | None = None,
         block_edge_mm: float = 30.0,
+        distortion_apply: bool = True,
     ) -> OpenCVDetectBackend:
-        """加载全局相机模型快照（cli 启动与热更新共用同一套加载逻辑）。"""
+        """加载全局相机模型快照（cli 启动与热更新共用同一套加载逻辑）。
+
+        distortion_apply（issue #670 期 1）：运行时畸变开关，关闭时经
+        effective_camera_model 加载零畸变等效视图（构造期捕获，仅 .env 重启生效）。
+        """
         return cls(
             store,
-            stored=store.load(),
+            stored=effective_camera_model(store.load(), distortion_apply=distortion_apply),
             image_dir=image_dir,
             detector=detector,
             vm_client=vm_client,
             color_profiles=color_profiles,
             detection=detection,
             block_edge_mm=block_edge_mm,
+            distortion_apply=distortion_apply,
         )
 
     def reload(self) -> None:
         """热更新：重新加载全局相机模型（标定完成/删除后由 store 订阅调用）。"""
-        self._stored = self._store.load()
+        self._stored = effective_camera_model(self._store.load(), distortion_apply=self._distortion_apply)
 
     def remove(self) -> None:
         """模型整体失效（store 删除事件后调用）。颜色档案不受影响。"""

@@ -573,6 +573,21 @@ class TestFullSessionFlow:
         assert client.get("/api/calibration/homography/session").json() == {"active": False}
         assert store.load() is None
 
+    def test_status_reports_distortion_active(self, session_app):
+        """status 增 distortion_active（issue #670）：默认 apply=True 且存档畸变非全零 → True；
+        未标定时为 False（calibrated 兜底）。"""
+        client, _, _, store = session_app
+        status = client.get("/api/calibration/homography/status").json()["model"]
+        assert status["distortion_active"] is False  # 未标定
+
+        _start_anchor_sweep_all(client)
+        client.post("/api/calibration/homography/finish")
+        status = client.get("/api/calibration/homography/status").json()["model"]
+        assert status["calibrated"] is True
+        # 合成模型畸变非全零且 config 缺省 apply=True → active
+        assert status["distortion_active"] is True
+        assert tuple(store.load().model.distortion) != (0.0, 0.0, 0.0, 0.0)
+
 
 # ─── 平面标定 REST（issue #649 模块 2：槽底 + 台面多拍聚合） ───
 

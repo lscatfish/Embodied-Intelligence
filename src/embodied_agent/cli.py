@@ -429,13 +429,16 @@ def serve() -> None:
         from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 
         # 加载全局相机模型快照（缺失 = 未标定，检测时显式报错）；
-        # 标定完成后的热更新走 VisionService.reload_camera_model，免重启
+        # 标定完成后的热更新走 VisionService.reload_camera_model，免重启。
+        # distortion_apply（issue #670 期 1）：运行时畸变开关，仅 .env 重启生效
+        # （构造期捕获，不进 GUI 白名单）
         backend = OpenCVDetectBackend.load_all(
             camera_model_store,
             image_dir=config.image_dir,
             vm_client=vm_client,
             detection=detection,
             block_edge_mm=config.block_edge_mm,
+            distortion_apply=config.camera_distortion_apply,
         )
         if backend.has_model:
             gui.logger.log("vision", "opencv_init", "OpenCV 后端已加载全局相机模型")

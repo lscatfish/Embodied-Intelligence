@@ -46,12 +46,17 @@ _R_WC = _world_to_camera_rotation()
 _K = np.array([[FOCAL, 0, WIDTH / 2], [0, FOCAL, HEIGHT / 2], [0, 0, 1]], dtype=np.float64)
 
 
-def project(points_world: np.ndarray, flange_xyz) -> np.ndarray:
-    """世界点 → 畸变像素（cv2 独立 oracle）。flange 为 (x, y, z) 任意可迭代。"""
+def project(points_world: np.ndarray, flange_xyz, *, distortion=None) -> np.ndarray:
+    """世界点 → 畸变像素（cv2 独立 oracle）。flange 为 (x, y, z) 任意可迭代。
+
+    distortion 缺省 = DIST_TRUE（强畸变真值）；可传零向量生成无畸变观测
+    （可辨识性闸测试用，issue #670）。
+    """
+    dist = DIST_TRUE if distortion is None else distortion
     camera_center = np.asarray(flange_xyz, dtype=np.float64) + CAM_OFFSET
     tvec = -_R_WC @ camera_center
     rvec, _ = cv2.Rodrigues(_R_WC)
-    projected, _ = cv2.projectPoints(np.asarray(points_world, dtype=np.float64), rvec, tvec, _K, DIST_TRUE)
+    projected, _ = cv2.projectPoints(np.asarray(points_world, dtype=np.float64), rvec, tvec, _K, dist)
     return projected.reshape(-1, 2)
 
 
@@ -145,10 +150,12 @@ def consistent_detection(
     pose: RobotPose | None = None,
     size_mm: float = 30.0,
     angle_deg: float = 0.0,
+    distortion=None,
 ):
     """生成与合成模型自洽的像素检测 dict（30mm 方块经投影 oracle 落到像素）。
 
     world_xy 为方块中心世界坐标（米）；检测 dict 与生产 DetectionService 输出同构。
+    distortion 透传给投影 oracle（缺省 = 强畸变真值；零向量生成无畸变观测，issue #670）。
     """
     pose = pose or flange_pose()
     plane_phys = plane_touch_z - CUP_OFFSET
@@ -157,7 +164,7 @@ def consistent_detection(
     local = np.array([[-half, -half], [half, -half], [half, half], [-half, half]])
     rot = np.array([[math.cos(theta), -math.sin(theta)], [math.sin(theta), math.cos(theta)]])
     corners_world = np.array([[*world_xy, plane_phys]]) + np.column_stack([local @ rot.T, np.full(4, 0.0)])
-    pixels = project(corners_world, (pose.x, pose.y, pose.z))
+    pixels = project(corners_world, (pose.x, pose.y, pose.z), distortion=distortion)
     corners_px = [(float(p[0]), float(p[1])) for p in pixels]
     center = pixels.mean(axis=0)
     return {

@@ -58,6 +58,13 @@ _MIN_POINTS_PER_TIER = 6
 QUALITY_GATE_PX = 10.0
 GATE_REFERENCE_WIDTH_PX = 1280
 
+# 畸变可辨识性闸余量（issue #670 期 1，改善量判据）：解畸变相对零畸变的重投影改善
+# 须超过重投影噪声才可信——否则畸变解把噪声当信号拟合（不可辨识）。依据 2026-08-21
+# 现场 27 点重放：零畸变 0.7315px → 解畸变 0.6384px，改善仅 0.09px < 噪声 0.64px
+# 属噪声拟合，外推致远槽 1~3mm 径向系统偏差。旧「效应 ~0.5px」口径（仅估径向项、
+# 漏切向 p1/p2）已废弃。
+DISTORTION_IDENTIFIABILITY_MARGIN = 1.0
+
 # 杯尖偏心双触（issue #658）：两触摸姿态相对观察位 rz 各偏 45°（相对彼此 90°）——
 # 现场物理约束：从观察位直接转 90° 会撞相机/机械臂
 TIP_TOUCH_YAW_OFFSET_RAD = math.pi / 4.0
@@ -683,6 +690,8 @@ class HomographySweepService:
         reference_pose = replace(obs)
         image_size = await self._probe_image_size(tiers)
         focal = float(getattr(self._config, "camera_focal_px", 1108.5))
+        # 标定求解是否解畸变（issue #670 期 1）：finish 活读 config（与 focal 同款）
+        solve_distortion = bool(getattr(self._config, "camera_distortion_solve", True))
         try:
             model = await asyncio.to_thread(
                 GlobalCameraModel.calibrate,
@@ -691,18 +700,55 @@ class HomographySweepService:
                 anchor_touch_z=session.anchor["z"],
                 focal_px=focal,
                 image_size=image_size,
+                solve_distortion=solve_distortion,
             )
         except Exception as exc:
             raise HomographySessionError(f"标定求解失败（点对可能退化/重复）: {exc}") from exc
+        # 畸变可辨识性闸（issue #670 期 1，改善量判据）：解畸变相对零畸变的重投影
+        # 改善须超过噪声才可信——现场 0.73→0.64 仅改善 0.09px < 噪声 0.64px 属噪声拟合
+        # （覆盖内畸变效应不真实，外推致远槽引入 1~3mm 径向系统偏差）。离线双解成本
+        # 可忽略；不可辨识 → 发布零畸变模型 model_z，distortion_gated=True 区分
+        # 「被动收缩」与「主动关闭」（camera_distortion_solve=False）。
+        distortion_gated = False
+        if solve_distortion:
+            model_d = model
+            model_z = await asyncio.to_thread(
+                GlobalCameraModel.calibrate,
+                list(tiers),
+                reference_pose=reference_pose,
+                anchor_touch_z=session.anchor["z"],
+                focal_px=focal,
+                image_size=image_size,
+                solve_distortion=False,
+            )
+            improvement_px = model_z.quality.reprojection_error_px - model_d.quality.reprojection_error_px
+            noise_px = model_d.quality.reprojection_error_px
+            if improvement_px <= noise_px * DISTORTION_IDENTIFIABILITY_MARGIN:
+                model = model_z
+                distortion_gated = True
+                message = (
+                    f"畸变拟合改善 {improvement_px:.2f}px ≤ 重投影噪声 {noise_px:.2f}px"
+                    f"（零畸变 {model_z.quality.reprojection_error_px:.2f}px → 解畸变 "
+                    f"{model_d.quality.reprojection_error_px:.2f}px），不可辨识"
+                    "——已收缩为零畸变（铺满视野的大覆盖扫点可获得真实约束，issue #670）"
+                )
+                warnings.append(message)
+                self._log("camera_model_distortion_gated", message)
+        else:
+            warnings.append("畸变求解已配置关闭，直接发布零畸变模型")
         # 数据自检闸（US7「不带病入库」）：重投影/跨档一致性超阈值 → 阻断发布，
         # 当场发现方块被碰/朝向漂移；confirmed 占比低仍走 warning（可救场复核）。
         # 阈值按图宽换算（issue #644），基准值 #639 复审起大幅放宽为名义保留
         # （只拦灾难性数据），依据见 QUALITY_GATE_PX 常量注释。
+        # 对「最终发布模型」执行（可辨识性闸收缩后以零畸变模型指标过闸）。
         gate_px = QUALITY_GATE_PX * image_size[0] / GATE_REFERENCE_WIDTH_PX
         if model.quality.reprojection_error_px > gate_px:
+            hint = ""
+            if not solve_distortion:
+                hint = "（畸变求解已配置关闭，若数据含明显畸变请开启 camera_distortion_solve 后重试）"
             raise HomographySessionError(
                 f"结构模型重投影误差 {model.quality.reprojection_error_px:.2f}px 超阈值（{gate_px:.1f}px），"
-                "扫点数据带病不入库——请复核误识别点/重扫"
+                "扫点数据带病不入库——请复核误识别点/重扫" + hint
             )
         if model.quality.tier_consistency_px > gate_px:
             raise HomographySessionError(
@@ -736,6 +782,7 @@ class HomographySweepService:
             "distortion": [round(value, 6) for value in model.distortion],
             "point_count": confirmed_count,
             "warnings": warnings,
+            "distortion_gated": distortion_gated,
         }
 
     async def cancel(self) -> dict:
