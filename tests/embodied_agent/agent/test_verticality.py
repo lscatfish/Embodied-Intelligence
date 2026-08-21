@@ -11,9 +11,23 @@ import pytest
 
 # 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # agent 目录入 sys.path（testkit_data 符号）
+sys.path.insert(
+    0, str(Path(__file__).resolve().parent)
+)  # agent 目录入 sys.path（testkit_data / testkit_verticality 符号）
 
 from testkit_data import WAYPOINT_SOURCE_OBS  # noqa: E402
+from testkit_verticality import (  # noqa: E402
+    NOMINAL_RX,
+    NOMINAL_RY,
+    TIP_PRESSES,
+    TIP_TRUE,
+    FakeMotion,
+    FakeMotionManager,
+    FakeRobot,
+    FakeWaypoints,
+    nominal_pose,
+    tip_press_pose,
+)
 
 from embodied_agent.calibration.placement import (  # noqa: E402
     RigidCorrection,
@@ -30,15 +44,6 @@ from embodied_agent.calibration.verticality_session import (  # noqa: E402
 )
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, rotate_vector, rpy_to_quaternion  # noqa: E402
 
-# 真机下视姿态约定：翻转由 rx 承载（rx≈π，ry≈0）
-NOMINAL_RX = math.pi - 0.03
-NOMINAL_RY = 0.02
-
-
-def _nominal_pose(rz_deg: float = -89.0, x=0.4, y=-0.2, z=0.15) -> RobotPose:
-    qw, qx, qy, qz = rpy_to_quaternion(NOMINAL_RX, NOMINAL_RY, math.radians(rz_deg))
-    return RobotPose(x=x, y=y, z=z, qw=qw, qx=qx, qy=qy, qz=qz)
-
 
 def _approach_axis(pose: RobotPose) -> tuple[float, float, float]:
     qw, qx, qy, qz = pose.quaternion
@@ -52,7 +57,7 @@ def _approach_axis(pose: RobotPose) -> tuple[float, float, float]:
 class TestMeasureTiltCorrection:
     def test_recovers_operator_jogged_orientation(self):
         """ΔR = R_nom(rz)⁻¹·R_jog：合成 R_nom(rz)·ΔR 在参考 rz 下精确复现点动姿态。"""
-        nominal = _nominal_pose(rz_deg=-89.0)
+        nominal = nominal_pose(rz_deg=-89.0)
         # 操作工点动 roll +2°、pitch -1°（世界系 RPY 加法，同 placement jog 口径）
         jogged_q = rpy_to_quaternion(nominal.rx + math.radians(2.0), nominal.ry - math.radians(1.0), nominal.rz)
         correction = measure_tilt_correction(
@@ -87,7 +92,7 @@ class TestMeasureTiltCorrection:
 
     def test_yaw_jog_does_not_pollute_correction(self):
         """操作工的 yaw 点动被 rz 匹配的参考姿态吸收，ΔR ≈ 单位旋转。"""
-        nominal = _nominal_pose(rz_deg=-89.0)
+        nominal = nominal_pose(rz_deg=-89.0)
         yaw_jogged_q = rpy_to_quaternion(nominal.rx, nominal.ry, nominal.rz + math.radians(30.0))
         pose = RobotPose(qw=yaw_jogged_q[0], qx=yaw_jogged_q[1], qy=yaw_jogged_q[2], qz=yaw_jogged_q[3])
         # 服务侧口径：参考姿态以确认时刻的实测 rz 构建
@@ -183,63 +188,6 @@ class TestToolTipStore:
             store.load_tool_tip()
 
 
-class FakeRobot:
-    def __init__(self, pose: RobotPose):
-        self.pose = pose
-
-    async def get_pose(self):
-        return self.pose
-
-    async def probe(self):
-        return True
-
-    def waypoint_readiness(self, names):
-        return [{"kind": "waypoint", "name": name, "ok": True, "reason": None} for name in names]
-
-
-class FakeWaypoints:
-    def __init__(self):
-        self._pose = _nominal_pose()
-
-    def get(self, name):
-        return self._pose if name == WAYPOINT_SOURCE_OBS else None
-
-
-class FakeMotion:
-    """旋转点动直接作用于 fake 机械臂位姿（世界系 RPY 加法，同真机 rotate_rel 口径）。"""
-
-    def __init__(self, robot):
-        self.robot = robot
-        self.rotations: list[tuple] = []
-        self.translations: list[tuple] = []
-
-    async def jog_rotation(self, droll, dpitch, dyaw):
-        self.rotations.append((droll, dpitch, dyaw))
-        pose = self.robot.pose
-        qw, qx, qy, qz = rpy_to_quaternion(pose.rx + droll, pose.ry + dpitch, pose.rz + dyaw)
-        self.robot.pose = RobotPose(x=pose.x, y=pose.y, z=pose.z, qw=qw, qx=qx, qy=qy, qz=qz)
-        return True
-
-    async def jog_translation(self, dx, dy, dz):
-        self.translations.append((dx, dy, dz))
-        pose = self.robot.pose
-        self.robot.pose = RobotPose(
-            x=pose.x + dx, y=pose.y + dy, z=pose.z + dz, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz
-        )
-        return True
-
-    async def return_home(self):
-        return True
-
-
-class FakeMotionManager:
-    def __init__(self, motion):
-        self._motion = motion
-
-    async def start_placement(self):
-        return self._motion
-
-
 @pytest.fixture
 def config(monkeypatch):
     monkeypatch.setenv("VISION_BACKEND", "opencv")
@@ -250,7 +198,7 @@ def config(monkeypatch):
 
 @pytest.fixture
 def harness(tmp_path, config):
-    robot = FakeRobot(_nominal_pose())
+    robot = FakeRobot(nominal_pose())
     motion = FakeMotion(robot)
     store = VerticalityStore(calibration_root=tmp_path / "calib")
     changes: list[str] = []
@@ -305,7 +253,7 @@ class TestVerticalitySession:
         correction = harness.store.load()
         assert correction is not None
         # ΔR 应把名义姿态的杯轴修正到点动姿态的杯轴
-        corrected = apply_correction(_nominal_pose(), correction)
+        corrected = apply_correction(nominal_pose(), correction)
         assert _approach_axis(corrected) == pytest.approx(_approach_axis(harness.robot.pose), abs=1e-6)
         assert harness.changes == ["changed"]  # 失效链：ΔT_mean 与补偿经验作废
 
@@ -329,36 +277,16 @@ class TestVerticalitySession:
     async def test_marker_recovery_after_restart(self, harness, config):
         await harness.service.start(scene_confirmed=True)
         restarted = VerticalityCalibrationService(
-            robot=FakeRobot(_nominal_pose()),
+            robot=FakeRobot(nominal_pose()),
             waypoints=FakeWaypoints(),
             store=harness.store,
             config=config,
-            motion=FakeMotionManager(FakeMotion(FakeRobot(_nominal_pose()))),
+            motion=FakeMotionManager(FakeMotion(FakeRobot(nominal_pose()))),
             is_task_busy=lambda: False,
         )
         assert restarted.status_view()["stage"] == VerticalityStage.RECOVERY_REQUIRED.value
         await restarted.resolve_recovery()
         assert restarted.status_view()["stage"] == VerticalityStage.IDLE.value
-
-
-# 尖点标定真值几何（issue #291）：杯尖向量与尖点世界坐标
-TIP_TRUE = (0.008, -0.005, -0.15)
-POINT_TRUE = (0.45, -0.18, 0.02)
-
-
-def _tip_press_pose(rx_deg: float, ry_deg: float, rz_deg: float) -> RobotPose:
-    """物理一致的压点位姿：F = p − R·t̄（杯尖恰在尖点上）。"""
-    quaternion = rpy_to_quaternion(math.radians(rx_deg), math.radians(ry_deg), math.radians(rz_deg))
-    offset = rotate_vector(quaternion, TIP_TRUE)
-    return RobotPose(
-        x=POINT_TRUE[0] - offset[0],
-        y=POINT_TRUE[1] - offset[1],
-        z=POINT_TRUE[2] - offset[2],
-        qw=quaternion[0],
-        qx=quaternion[1],
-        qy=quaternion[2],
-        qz=quaternion[3],
-    )
 
 
 class TestTipCalibration:
@@ -384,7 +312,7 @@ class TestTipCalibration:
         """主流程：4 个多样姿态压点 → 解出 t̄ → 落盘 + 缓存刷新 + 失效链触发。"""
         await self._reach_tip_stage(harness)
         for rx, ry, rz in ((180.0, 0.0, -90.0), (165.0, 0.0, -90.0), (180.0, 15.0, -90.0), (172.0, -12.0, 45.0)):
-            harness.robot.pose = _tip_press_pose(rx, ry, rz)
+            harness.robot.pose = tip_press_pose(rx, ry, rz)
             view = await harness.service.tip_press()
         assert view["tip_press_count"] == 4
         view = await harness.service.tip_confirm()
@@ -399,7 +327,7 @@ class TestTipCalibration:
         """近似同姿态压点集：拒解、不落盘、停在尖点阶段可继续补压。"""
         await self._reach_tip_stage(harness)
         for _ in range(3):
-            harness.robot.pose = _tip_press_pose(180.0, 0.0, -90.0)
+            harness.robot.pose = tip_press_pose(180.0, 0.0, -90.0)
             await harness.service.tip_press()
         with pytest.raises(VerticalityCalibrationError, match="姿态差异不足"):
             await harness.service.tip_confirm()
@@ -434,7 +362,7 @@ class TestTipCalibration:
     @pytest.mark.asyncio
     async def test_tip_cancel_clears_stage_without_saving(self, harness):
         await self._reach_tip_stage(harness)
-        harness.robot.pose = _tip_press_pose(180.0, 0.0, -90.0)
+        harness.robot.pose = tip_press_pose(180.0, 0.0, -90.0)
         await harness.service.tip_press()
         view = await harness.service.cancel()
         assert view["stage"] == VerticalityStage.IDLE.value
@@ -454,7 +382,7 @@ class TestTipPressUndo:
 
     async def _press(self, harness, presses):
         for rx, ry, rz in presses:
-            harness.robot.pose = _tip_press_pose(rx, ry, rz)
+            harness.robot.pose = tip_press_pose(rx, ry, rz)
             await harness.service.tip_press()
 
     @pytest.mark.asyncio
@@ -466,7 +394,7 @@ class TestTipPressUndo:
         view = await harness.service.tip_press_undo()
         assert view["tip_press_count"] == 3
         # 弹掉的是末尾压点：补回同姿态压点后解算 t̄ 与未撤销一致
-        harness.robot.pose = _tip_press_pose(*presses[-1])
+        harness.robot.pose = tip_press_pose(*presses[-1])
         await harness.service.tip_press()
         view = await harness.service.tip_confirm()
         assert view["stage"] == VerticalityStage.COMPLETE.value
@@ -489,7 +417,7 @@ class TestTipPressUndo:
 
 
 class TestDeleteStoredData:
-    """删除已落盘垂直度校正/工具尖点（issue #647）：阶段守卫、缓存清空、失效链与幂等。"""
+    """删除已落盘垂直度校正/工具尖点（issue #647）：二次确认、阶段守卫、缓存清空、失效链与幂等。"""
 
     @pytest.mark.asyncio
     async def test_delete_stored_correction(self, harness):
@@ -497,7 +425,7 @@ class TestDeleteStoredData:
         await harness.service.start(scene_confirmed=True)
         await harness.service.confirm()
         assert harness.store.load() is not None
-        view = await harness.service.delete_stored_correction()
+        view = await harness.service.delete_stored_correction(confirmed=True)
         assert harness.store.load() is None
         assert harness.service.current_correction() is None
         assert view["calibrated"] is False
@@ -505,19 +433,31 @@ class TestDeleteStoredData:
         assert harness.changes == ["changed", "changed"]  # confirm 一次 + 删除一次
 
     @pytest.mark.asyncio
+    async def test_delete_stored_correction_requires_confirmation(self, harness):
+        """不带 confirmed 时拒绝删除（409 confirmation_required），落盘不受影响。"""
+        await harness.service.start(scene_confirmed=True)
+        await harness.service.confirm()
+        with pytest.raises(VerticalityCalibrationError) as excinfo:
+            await harness.service.delete_stored_correction(confirmed=False)
+        assert excinfo.value.status_code == 409
+        assert excinfo.value.reason == "confirmation_required"
+        assert harness.store.load() is not None
+        assert harness.changes == ["changed"]  # 拒绝删除不触发失效链
+
+    @pytest.mark.asyncio
     async def test_delete_stored_correction_rejected_during_session(self, harness):
         await harness.service.start(scene_confirmed=True)  # jogging 阶段
         with pytest.raises(VerticalityCalibrationError) as excinfo:
-            await harness.service.delete_stored_correction()
+            await harness.service.delete_stored_correction(confirmed=True)
         assert excinfo.value.status_code == 409
-        assert "会话进行中" in excinfo.value.detail
+        assert excinfo.value.reason == "session_active"
 
     @pytest.mark.asyncio
     async def test_delete_stored_correction_idempotent(self, harness):
         """未标定时删除幂等（store.delete 自带 missing_ok），不报错。"""
-        view = await harness.service.delete_stored_correction()
+        view = await harness.service.delete_stored_correction(confirmed=True)
         assert view["calibrated"] is False
-        await harness.service.delete_stored_correction()
+        await harness.service.delete_stored_correction(confirmed=True)
         assert harness.store.load() is None
 
     @pytest.mark.asyncio
@@ -526,16 +466,33 @@ class TestDeleteStoredData:
         await harness.service.start(scene_confirmed=True)
         await harness.service.confirm()
         await harness.service.start_tip_calibration(scene_confirmed=True)
-        for rx, ry, rz in ((180.0, 0.0, -90.0), (165.0, 0.0, -90.0), (180.0, 15.0, -90.0), (172.0, -12.0, 45.0)):
-            harness.robot.pose = _tip_press_pose(rx, ry, rz)
+        for rx, ry, rz in TIP_PRESSES:
+            harness.robot.pose = tip_press_pose(rx, ry, rz)
             await harness.service.tip_press()
         await harness.service.tip_confirm()
         assert harness.store.load_tool_tip() is not None
-        view = await harness.service.delete_stored_tool_tip()
+        view = await harness.service.delete_stored_tool_tip(confirmed=True)
         assert harness.store.load_tool_tip() is None
         assert harness.service.current_tool_tip() is None
         assert view["tool_tip"] is None
         assert harness.changes == ["changed"] * 3  # ΔR、t̄、删除各一次
+
+    @pytest.mark.asyncio
+    async def test_delete_stored_tool_tip_requires_confirmation(self, harness):
+        """不带 confirmed 时拒绝删除（409 confirmation_required），落盘不受影响。"""
+        await harness.service.start(scene_confirmed=True)
+        await harness.service.confirm()
+        await harness.service.start_tip_calibration(scene_confirmed=True)
+        for rx, ry, rz in TIP_PRESSES:
+            harness.robot.pose = tip_press_pose(rx, ry, rz)
+            await harness.service.tip_press()
+        await harness.service.tip_confirm()
+        with pytest.raises(VerticalityCalibrationError) as excinfo:
+            await harness.service.delete_stored_tool_tip(confirmed=False)
+        assert excinfo.value.status_code == 409
+        assert excinfo.value.reason == "confirmation_required"
+        assert harness.store.load_tool_tip() is not None
+        assert harness.changes == ["changed"] * 2  # 拒绝删除不触发失效链
 
     @pytest.mark.asyncio
     async def test_delete_stored_tool_tip_rejected_during_session(self, harness):
@@ -543,14 +500,15 @@ class TestDeleteStoredData:
         await harness.service.confirm()
         await harness.service.start_tip_calibration(scene_confirmed=True)  # 尖点标定阶段
         with pytest.raises(VerticalityCalibrationError) as excinfo:
-            await harness.service.delete_stored_tool_tip()
+            await harness.service.delete_stored_tool_tip(confirmed=True)
         assert excinfo.value.status_code == 409
+        assert excinfo.value.reason == "session_active"
 
     @pytest.mark.asyncio
     async def test_delete_stored_tool_tip_idempotent(self, harness):
-        view = await harness.service.delete_stored_tool_tip()
+        view = await harness.service.delete_stored_tool_tip(confirmed=True)
         assert view["tool_tip"] is None
-        await harness.service.delete_stored_tool_tip()
+        await harness.service.delete_stored_tool_tip(confirmed=True)
         assert harness.store.load_tool_tip() is None
 
     @pytest.mark.asyncio
@@ -559,11 +517,11 @@ class TestDeleteStoredData:
         await harness.service.start(scene_confirmed=True)
         await harness.service.confirm()
         await harness.service.start_tip_calibration(scene_confirmed=True)
-        for rx, ry, rz in ((180.0, 0.0, -90.0), (165.0, 0.0, -90.0), (180.0, 15.0, -90.0), (172.0, -12.0, 45.0)):
-            harness.robot.pose = _tip_press_pose(rx, ry, rz)
+        for rx, ry, rz in TIP_PRESSES:
+            harness.robot.pose = tip_press_pose(rx, ry, rz)
             await harness.service.tip_press()
         await harness.service.tip_confirm()
-        await harness.service.delete_stored_correction()
+        await harness.service.delete_stored_correction(confirmed=True)
         assert harness.service.current_tool_tip() is not None
         assert harness.store.load_tool_tip() is not None
         assert harness.service.current_correction() is None

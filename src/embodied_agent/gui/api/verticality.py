@@ -113,16 +113,16 @@ def create_verticality_router(service: VerticalityCalibrationService) -> APIRout
             _raise(exc)
 
     @router.delete("/correction")
-    async def verticality_delete_correction():
+    async def verticality_delete_correction(confirmed: bool = False):
         try:
-            return await service.delete_stored_correction()
+            return await service.delete_stored_correction(confirmed=confirmed)
         except VerticalityCalibrationError as exc:
             _raise(exc)
 
     @router.delete("/tool-tip")
-    async def verticality_delete_tool_tip():
+    async def verticality_delete_tool_tip(confirmed: bool = False):
         try:
-            return await service.delete_stored_tool_tip()
+            return await service.delete_stored_tool_tip(confirmed=confirmed)
         except VerticalityCalibrationError as exc:
             _raise(exc)
 

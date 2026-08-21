@@ -460,14 +460,19 @@ class VerticalityCalibrationService:
         return self.status_view()
 
     # ─── 已落盘数据删除（issue #647） ───
-    # 仅会话空闲/完成态可用：会话进行中拒绝，避免与点动/解算流程交错。
+    # 服务端二次确认（对齐放置校正删样本的 confirmed 惯例，issue #647 评审 J2）；
+    # 仅会话空闲/完成态可用（is_active 守卫，评审 J3），进行中拒绝。
     # store.delete / delete_tool_tip 自带 missing_ok，未标定时删除幂等不报错。
 
     @logged("verticality")
-    async def delete_stored_correction(self) -> dict[str, Any]:
+    async def delete_stored_correction(self, *, confirmed: bool) -> dict[str, Any]:
         """删除已保存的垂直度校正；缓存与失效链一并刷新。"""
         async with self._lock:
-            if self._session.stage not in (VerticalityStage.IDLE, VerticalityStage.COMPLETE):
+            if not confirmed:
+                raise VerticalityCalibrationError(
+                    "永久删除垂直度校正需要二次确认", status_code=409, reason="confirmation_required"
+                )
+            if self.is_active():
                 raise VerticalityCalibrationError(
                     "会话进行中，无法删除垂直度校正", status_code=409, reason="session_active"
                 )
@@ -480,10 +485,14 @@ class VerticalityCalibrationService:
         return self.status_view()
 
     @logged("verticality")
-    async def delete_stored_tool_tip(self) -> dict[str, Any]:
+    async def delete_stored_tool_tip(self, *, confirmed: bool) -> dict[str, Any]:
         """删除已保存的工具尖点 t̄；缓存与失效链一并刷新。"""
         async with self._lock:
-            if self._session.stage not in (VerticalityStage.IDLE, VerticalityStage.COMPLETE):
+            if not confirmed:
+                raise VerticalityCalibrationError(
+                    "永久删除工具尖点需要二次确认", status_code=409, reason="confirmation_required"
+                )
+            if self.is_active():
                 raise VerticalityCalibrationError(
                     "会话进行中，无法删除工具尖点", status_code=409, reason="session_active"
                 )
