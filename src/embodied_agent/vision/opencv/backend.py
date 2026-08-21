@@ -39,6 +39,16 @@ class CalibrationNotReadyError(RuntimeError):
         super().__init__("全局相机模型未标定，请先在九点标定页完成多高度标定（锚定 + 多档扫点）")
 
 
+class PlaneNotCalibratedError(RuntimeError):
+    """相机模型已发布但平面存档未标定（模块 1 完成、模块 2 未做，issue #649）：槽检测需槽底平面。
+
+    不静默用错平面——GUI 可见明确业务错误，引导到标定页「平面标定」卡完成模块 2。
+    """
+
+    def __init__(self):
+        super().__init__("平面未标定，请先完成平面标定（标定页「平面标定」卡）")
+
+
 class ObservationPoseMismatchError(RuntimeError):
     """拍照法兰朝向与标定朝向差超出容差（高度/平移已被模型精确吸收，不设闸）。"""
 
@@ -198,7 +208,7 @@ class OpenCVDetectBackend:
     async def _detect_from_image(
         self,
         model: GlobalCameraModel,
-        archives: PlaneArchives,
+        archives: PlaneArchives | None,
         path: str,
         color: str,
         waypoint: str,
@@ -214,6 +224,11 @@ class OpenCVDetectBackend:
         color_en = to_en(color)
         profile = self.color_profiles.profile_for(waypoint, color_en)
         detections = await asyncio.to_thread(self._detect_sync, path, color, waypoint)
+
+        # 存档缺省（模块 1 已发布、模块 2 未标定的窗口期）：槽检测明确业务错误，
+        # 不静默用错平面——空检帧同样拒绝（不能只按「有检出才拦」）
+        if plane == PLANE_SLOT_FLOOR and archives is None:
+            raise PlaneNotCalibratedError()
 
         results = []
         for det in detections:
@@ -283,7 +298,7 @@ class OpenCVDetectBackend:
         """当前模型指纹（放置校正样本/补偿经验绑定用）；未标定返回 None。"""
         return self._stored.fingerprint if self._stored is not None else None
 
-    def _resolve_model(self) -> tuple[GlobalCameraModel, PlaneArchives]:
+    def _resolve_model(self) -> tuple[GlobalCameraModel, PlaneArchives | None]:
         """解析模型与平面存档快照；未标定抛 CalibrationNotReadyError。"""
         stored = self._stored
         if stored is None:
@@ -328,6 +343,7 @@ __all__ = [
     "CalibrationNotReadyError",
     "ObservationPoseMismatchError",
     "PLANE_SLOT_FLOOR",
+    "PlaneNotCalibratedError",
     "OpenCVDetectionBatch",
     "OpenCVDetectBackend",
 ]
