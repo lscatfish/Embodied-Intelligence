@@ -98,6 +98,113 @@ class TestRecordObservation:
         assert old_snapshot.tool_push_estimator.correction == ToolPushCorrection(-0.002, 0.0)
 
 
+class TestUnboundPurge:
+    """指纹失效=作废（issue #659）：旧估计/锚点/板 yaw 偏移不得随首笔入账重绑复活。
+
+    现场实锤（2026-08-21）：重标定后首笔入账把旧板偏移 +69.97° 与旧学习 +2.36°
+    原样重绑到新指纹，幻影修正 −17.67° 施加到整轮放置。
+    """
+
+    @pytest.mark.asyncio
+    async def test_first_ingest_on_stale_state_purges_before_binding(self, store, experience):
+        stale_fp = {"source": "fp_old"}
+        new_fp = {"source": "fp_new"}
+        # 构造失效态：旧指纹 + 旧学习 yaw + 旧推压 + 旧板偏移 + 旧锚点
+        await experience.record_observation(
+            yaw_sample_deg=-2.36,
+            fingerprints=stale_fp,
+            tool_push_increment=ToolPushCorrection(-0.002, 0.001),
+        )
+        anchor = {"T_RED": SlotObservation(x_m=0.3, y_m=0.1, frame_angle_deg=12.0)}
+        transform = BoardTransform(dx_m=0.0, dy_m=0.0, rotation_deg=69.97, inlier_count=6, rms_residual_m=0.001)
+        await experience.apply_board_follow(transform, anchor)
+        assert experience.current.board_yaw_offset_deg == pytest.approx(69.97)
+        # 重标定后首笔入账：指纹变了 → 旧世界作废清零再绑定，首样本全量建基准
+        accepted, new_state = await experience.record_observation(
+            yaw_sample_deg=-0.5,
+            fingerprints=new_fp,
+            tool_push_increment=ToolPushCorrection(-0.001, 0.0),
+        )
+        assert accepted is True
+        assert new_state.layer_fingerprints == new_fp
+        assert new_state.board_yaw_offset_deg == pytest.approx(0.0)
+        assert new_state.board_anchor is None
+        assert new_state.estimator.yaw_deg == pytest.approx(-0.5)
+        assert new_state.estimator.sample_count == 1
+        assert new_state.tool_push_estimator.correction == ToolPushCorrection(-0.001, 0.0)
+
+    @pytest.mark.asyncio
+    async def test_stale_purge_keeps_activation_flags(self, store, experience):
+        """作废清零与显式 reset 同语义：操作工关掉的通道安全阀不被静默打开（issue #281）。"""
+        await experience.record_observation(
+            yaw_sample_deg=None,
+            fingerprints={"source": "fp_old"},
+            tool_push_increment=ToolPushCorrection(-0.002, 0.0),
+        )
+        await experience.set_activation(yaw_active=False)
+        _, new_state = await experience.record_observation(
+            yaw_sample_deg=-0.5,
+            fingerprints={"source": "fp_new"},
+            tool_push_increment=ToolPushCorrection(-0.001, 0.0),
+        )
+        assert new_state.yaw_active is False
+
+    @pytest.mark.asyncio
+    async def test_record_anchor_on_stale_state_purges_then_binds(self, store, experience):
+        """建档窗口同样执行失效=作废：旧估计/锚点/板偏移清零，新锚点绑新指纹。"""
+        await experience.record_observation(
+            yaw_sample_deg=-2.36,
+            fingerprints={"source": "fp_old"},
+            tool_push_increment=ToolPushCorrection(-0.002, 0.0),
+        )
+        old_anchor = {"T_RED": SlotObservation(x_m=0.3, y_m=0.1, frame_angle_deg=12.0)}
+        transform = BoardTransform(dx_m=0.0, dy_m=0.0, rotation_deg=69.97, inlier_count=6, rms_residual_m=0.001)
+        await experience.apply_board_follow(transform, old_anchor)
+        new_anchor = {"T_BLUE": SlotObservation(x_m=0.5, y_m=0.2, frame_angle_deg=-3.0)}
+        new_state = await experience.record_anchor(new_anchor, fingerprints={"source": "fp_new"})
+        assert new_state.layer_fingerprints == {"source": "fp_new"}
+        assert dict(new_state.board_anchor) == dict(new_anchor)
+        assert new_state.board_yaw_offset_deg == pytest.approx(0.0)
+        assert new_state.estimator == SharedYawEstimator()
+        assert new_state.tool_push_estimator.correction == ToolPushCorrection()
+
+    @pytest.mark.asyncio
+    async def test_record_anchor_without_fingerprints_keeps_old_semantics(self, experience):
+        """fingerprints 缺省（缺标定层）：保持旧语义只建档，不动失效态内容。"""
+        await experience.record_observation(
+            yaw_sample_deg=-2.36,
+            fingerprints={"source": "fp_old"},
+            tool_push_increment=ToolPushCorrection(-0.002, 0.0),
+        )
+        new_anchor = {"T_BLUE": SlotObservation(x_m=0.5, y_m=0.2, frame_angle_deg=-3.0)}
+        new_state = await experience.record_anchor(new_anchor)
+        assert dict(new_state.board_anchor) == dict(new_anchor)
+        assert new_state.layer_fingerprints == {"source": "fp_old"}
+        assert new_state.estimator.yaw_deg == pytest.approx(-2.36)
+
+    @pytest.mark.asyncio
+    async def test_ingest_on_bound_state_keeps_estimates(self, experience):
+        """已绑定态正常入账：不触发作废，板偏移与学习值照常累积。"""
+        await experience.record_observation(
+            yaw_sample_deg=-1.0,
+            fingerprints=FINGERPRINTS,
+            tool_push_increment=ToolPushCorrection(-0.002, 0.0),
+        )
+        anchor = {"T_RED": SlotObservation(x_m=0.3, y_m=0.1, frame_angle_deg=12.0)}
+        transform = BoardTransform(dx_m=0.0, dy_m=0.0, rotation_deg=30.0, inlier_count=6, rms_residual_m=0.001)
+        await experience.apply_board_follow(transform, anchor)
+        accepted, new_state = await experience.record_observation(
+            yaw_sample_deg=-0.6,
+            fingerprints=FINGERPRINTS,
+            tool_push_increment=ToolPushCorrection(0.001, 0.0),
+        )
+        assert accepted is True
+        assert new_state.board_yaw_offset_deg == pytest.approx(30.0)
+        assert dict(new_state.board_anchor) == dict(anchor)
+        assert new_state.estimator.sample_count == 2
+        assert new_state.estimator.yaw_deg == pytest.approx(-1.3)
+
+
 class TestPersistFailure:
     @pytest.mark.asyncio
     async def test_observation_save_failure_keeps_old_snapshot(self, store, experience, monkeypatch):

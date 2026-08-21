@@ -563,8 +563,16 @@ class PlacementCompensationService:
         return None if anchor is None else dict(anchor)
 
     async def set_board_anchor(self, anchor: dict[str, SlotObservation], *, reason: str) -> ExperienceState:
-        """锚点建档：学习会话记录 / v3 旧经验首局自举。不动估计值，记审计日志。"""
-        new_state = await self._experience.record_anchor(anchor)
+        """锚点建档：学习会话记录 / v3 旧经验首局自举。不动估计值，记审计日志。
+
+        指纹失效=作废（issue #659）：能解析到当前标定指纹时随建档清零重绑；
+        解析不到（缺标定层）保持旧语义只建档。
+        """
+        try:
+            fingerprints = self.layer_fingerprints()
+        except CompensationSessionError:
+            fingerprints = None
+        new_state = await self._experience.record_anchor(anchor, fingerprints=fingerprints)
         self._log("compensation_board_anchor", f"板位姿锚点已建档（{reason}，{len(anchor)} 槽）")
         return new_state
 
@@ -607,8 +615,11 @@ class PlacementCompensationService:
             )
             return False
         # 先把会话锚点同步进经验（传播基准），再跟随——锚点更新语义（观测优先、遮挡
-        # 由 M 传播）归 ExperienceState.with_board_follow 单点拥有
-        await self._experience.record_anchor(self._session.anchor_slots)
+        # 由 M 传播）归 ExperienceState.with_board_follow 单点拥有；未绑定态随建档
+        # 按会话指纹作废重绑（issue #659），跟随在干净账上从 0 累计
+        await self._experience.record_anchor(
+            self._session.anchor_slots, fingerprints=self._session.session_fingerprints
+        )
         new_state = await self._experience.apply_board_follow(transform, observed)
         # 会话内存基线随 M 更新：四件套同变换约束由状态对象方法内聚（issue #423），
         # 施加数学归 BoardTransform 施加器单点（issue #388）；守卫基准观测优先
@@ -958,7 +969,7 @@ class PlacementCompensationService:
         # 板位姿锚点建档（issue #273）：会话测得的六槽 constellation 随经验落盘，
         # 作为任务二开局对齐与局中跟随的比对基准；经管家提交（issue #308）
         if session.anchor_slots:
-            await self._experience.record_anchor(session.anchor_slots)
+            await self._experience.record_anchor(session.anchor_slots, fingerprints=session.session_fingerprints)
             self._log("compensation_board_anchor", f"板位姿锚点已建档（学习会话，{len(session.anchor_slots)} 槽）")
         self._log("compensation_complete", f"补偿会话完成（{session.mode}，{len(session.samples)} 样本）")
 

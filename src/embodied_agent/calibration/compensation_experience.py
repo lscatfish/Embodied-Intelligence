@@ -60,6 +60,12 @@ class CompensationExperience:
 
         def prepare(state: ExperienceState) -> ExperienceState:
             nonlocal accepted
+            # 指纹失效=作废（issue #659）：未绑定态的首笔入账先把旧估计/锚点/板 yaw 偏移
+            # 按 reset 语义清零再绑定——失效不是「沉睡到下一笔入账时复活」。现场实锤：
+            # 重标定后首笔入账把旧板偏移 +69.97° 与旧学习 +2.36° 原样重绑到新指纹，
+            # 幻影修正 −17.67° 施加到整轮放置（旧值随 checkpoint 重绑即生效）。
+            if not state.is_bound_to(fingerprints):
+                state = state.reset_for_current_calibration(fingerprints)
             # 两通道统一入账回执（ADR 0021）：yaw 通道无闸门恒 accepted，
             # 工具推压通道裁决经 GatedIngestionPolicy（拒收/范式迁移语义已内聚进策略）。
             estimator, _yaw_receipt = (
@@ -102,9 +108,22 @@ class CompensationExperience:
         """板位姿跟随：累计安全 yaw 的真实来源角并更新锚点，不改工具经验。"""
         return await self._commit(lambda state: state.with_board_follow(transform, observed_anchor))
 
-    async def record_anchor(self, anchor: Mapping[str, SlotObservation]) -> ExperienceState:
-        """锚点建档：学习会话记录 / v3 旧经验首局自举。不动估计值。"""
-        return await self._commit(lambda state: state.with_board_anchor(anchor))
+    async def record_anchor(
+        self, anchor: Mapping[str, SlotObservation], *, fingerprints: Mapping[str, str] | None = None
+    ) -> ExperienceState:
+        """锚点建档：学习会话记录 / v3 旧经验首局自举。不动估计值。
+
+        指纹失效=作废（issue #659）：给定当前标定指纹且经验未绑定到它时，先按
+        reset 语义清零估计/锚点/板 yaw 偏移再绑定建档——旧世界的板位姿事实不得
+        随新锚点混入新账。fingerprints 缺省（缺标定层解析不到）保持旧语义只建档。
+        """
+
+        def prepare(state: ExperienceState) -> ExperienceState:
+            if fingerprints is not None and not state.is_bound_to(fingerprints):
+                state = state.reset_for_current_calibration(fingerprints)
+            return state.with_board_anchor(anchor)
+
+        return await self._commit(prepare)
 
     async def reset(self, fingerprints: Mapping[str, str]) -> ExperienceState:
         """清空经验并绑定当前标定指纹；保留层/通道启停（issue #281），锚点随经验作废。"""
