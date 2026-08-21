@@ -165,6 +165,9 @@ export const api = {
   homographyTipSkip: () => request('POST', '/calibration/homography/tip_skip'),
   homographySweep: (index = null) =>
     request('POST', '/calibration/homography/sweep', index === null ? {} : { index }),
+  homographyJog: (axis, direction, translationStepMm) =>
+    request('POST', '/calibration/homography/jog', { axis, direction, translation_step_mm: translationStepMm }),
+  homographyJogSteps: () => request('GET', '/calibration/homography/jog_steps'),
   homographyCancel: () => request('POST', '/calibration/homography/cancel'),
   homographyExclude: (index) => request('POST', '/calibration/homography/exclude', { index }),
   homographyFinish: () => request('POST', '/calibration/homography/finish'),
