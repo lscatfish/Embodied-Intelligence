@@ -1,7 +1,9 @@
 """tests/embodied_agent/replay 共享回放基座（issue #361）：fake、数据集常量、全栈回放栈全仓各一份。
 
-- `_FakeCompensation` / `ReplaySpeech`：原 test_e2e_replay.py 与 test_e2e_replay_task1.py
+- `_FakeCompensation`：原 test_e2e_replay.py 与 test_e2e_replay_task1.py
   两处复刻（父地图 #354 决议已核查逐字节一致），收编为此处唯一定义，三文件统一引用；
+- 语音替身经 speech_testkit 的 FakeSpeechClient（issue #682 全仓收敛，
+  auto_finish=True 即发即完：不进真实 ASR/TTS，全部调用立即返回并留痕）；
 - `build_replay_stack`：task1 的独立复刻栈构建与 e2e 版统一为一份（三条 e2e 共用
   同一数据集目录，task1 池只装任务卡照片）。
   全局相机模型统一经 testkit 合成模型发布到 CameraModelStore（#590 单文件、参考姿态
@@ -9,7 +11,7 @@
 - 栈维持 function 级（不共享），可重置性验证结论（证据见 issue #361 与 PR 正文）：
   每测改写的状态清单——vm_server.pool_index/custom_pool（重置 = commit_replay_pool 重载
   全量照片 read_bytes，恰是栈构建成本主体）、arm_state.pose/command_log（有
-  set_pose/clear 可洗）、workspace（有 reset_game 可洗）、ReplaySpeech.spoken/files
+  set_pose/clear 可洗）、workspace（有 reset_game 可洗）、FakeSpeechClient.spoken/files
   （可清）、EvidenceStore 目录（跨用例互见证据文件）、Announcer._queue/_worker
   （绑事件循环，无重置 API）。且三个 e2e 文件各只有 1 个用例、回放池内容互异
   （task2 重剪 20 张 / task1 仅任务卡 1 张 / search 合成 24 张），module 级共享在同
@@ -34,6 +36,8 @@ import pytest_asyncio
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
 # 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
+# speech 目录入 sys.path（speech_testkit 语音替身，issue #682 收敛）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
 
 # vm_smoke_server 经 main.py 加载（dataclass 需要 sys.modules 可查找，同 test_smoke_replay 惯例）
 _spec = importlib.util.spec_from_file_location(
@@ -45,6 +49,7 @@ _spec.loader.exec_module(smoke)
 
 from aubo_smoke_server.server import start_tcp_server  # noqa: E402
 from aubo_smoke_server.state import ArmState  # noqa: E402
+from speech_testkit import FakeSpeechClient  # noqa: E402
 from vm_smoke_server.replay import load_replay_pool  # noqa: E402
 
 from embodied_agent.agent.context import AgentContext  # noqa: E402
@@ -85,33 +90,6 @@ class _FakeCompensation:
 
     async def apply_board_follow(self, transform, observed_anchor):
         pass
-
-
-class ReplaySpeech:
-    """即发即完的语音 mock：不进真实 ASR/TTS，全部调用立即返回并留痕。"""
-
-    def __init__(self):
-        self.spoken: list[str] = []
-        self.files: list[str] = []
-
-    @property
-    def is_connected(self):
-        return True
-
-    def on_wakeup(self, cb):
-        pass
-
-    def on_asr_result(self, cb):
-        pass
-
-    async def speak(self, text):
-        self.spoken.append(text)
-
-    async def speak_file(self, path):
-        self.files.append(path)
-
-    async def wait_for_tts_done(self, timeout=30.0):
-        return True
 
 
 # 数据集目录：e2e 回放用途的旧 pack4 已退役（#573；检测回归照片资产仍保留在
@@ -335,7 +313,7 @@ async def build_replay_stack(tmp_path, dataset, pool_loader):
     )
 
     robot_service = RobotService(robot_client, waypoints, config)
-    replay_speech = ReplaySpeech()
+    replay_speech = FakeSpeechClient()
     ctx = AgentContext(
         config=config,
         speech=replay_speech,

@@ -1,49 +1,24 @@
 """Announcer（播报唯一入口，issue #340）单元测试。
 
 四性质直接对应需求：FIFO 串行零重叠、打断清队列+掐在途、语音离线不阻塞、
-wait_idle 收口语义。测试缝：fake 底层语音客户端（只留痕+可控完成事件）。
+wait_idle 收口语义。测试缝：speech_testkit 的 FakeSpeechClient（只留痕+可控完成
+事件；issue #682 收敛，与 agent/replay 各测试共享同一替身）。
 """
 
 from __future__ import annotations
 
 import asyncio
+import sys
+from pathlib import Path
 
 import pytest
 
+# speech 目录入 sys.path（speech_testkit 符号；本目录有 __init__.py，pytest 不自动插入）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from speech_testkit import FakeSpeechClient  # noqa: E402
+
 from embodied_agent.speech.announcer import Announcer
-
-
-class FakeSpeechClient:
-    """可控节奏的语音客户端 fake：记录调用序，播报完成由测试显式放行。"""
-
-    def __init__(self, *, auto_finish: bool = True) -> None:
-        self.calls: list[tuple[str, str]] = []  # ("speak"|"file", payload) 严格时序
-        self.cancel_count = 0
-        self._auto_finish = auto_finish
-        self._finish_gate = asyncio.Event()
-        if auto_finish:
-            self._finish_gate.set()
-
-    async def speak(self, text: str) -> None:
-        self.calls.append(("speak", text))
-
-    async def speak_file(self, wav_path: str) -> None:
-        self.calls.append(("file", wav_path))
-
-    async def wait_for_tts_done(self, timeout: float = 30.0) -> bool:
-        await self._finish_gate.wait()
-        return True
-
-    async def cancel_speak(self) -> None:
-        self.cancel_count += 1
-        self._finish_gate.set()  # 掐断在途：等播完的协程立即放行
-
-    def hold_playback(self) -> None:
-        """进入"播报中"状态：wait_for_tts_done 阻塞直到 release/cancel。"""
-        self._finish_gate.clear()
-
-    def release_playback(self) -> None:
-        self._finish_gate.set()
 
 
 @pytest.mark.asyncio

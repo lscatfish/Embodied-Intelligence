@@ -33,6 +33,9 @@ from robot_protocol.speed import SpeedGear
 
 # 复用 step_testkit 的共享 FakeCompensation（tests/agent 目录入 sys.path）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# speech 目录入 sys.path（speech_testkit 语音替身，issue #682 收敛）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
+from speech_testkit import FakeSpeechClient  # noqa: E402
 from step_testkit import FakeCompensation  # noqa: E402
 from testkit_data import (  # noqa: E402
     SCENE_OBS,
@@ -43,50 +46,12 @@ from testkit_data import (  # noqa: E402
     WAYPOINT_TARGET_OBS,
 )
 
-# ─── Mock 语音 ───
-
-
-class MockSpeech:
-    def __init__(self):
-        self.spoken: list[str] = []
-        self.files: list[str] = []
-        self._wakeup_cbs = []
-        self._asr_cbs = []
-
-    @property
-    def is_connected(self):
-        return True
-
-    def on_wakeup(self, cb):
-        self._wakeup_cbs.append(cb)
-
-    def on_asr_result(self, cb):
-        self._asr_cbs.append(cb)
-
-    async def speak(self, text):
-        self.spoken.append(text)
-
-    async def speak_file(self, path):
-        self.files.append(path)
-
-    async def cancel_speak(self):
-        self.cancelled = getattr(self, "cancelled", 0) + 1
-
-    async def wait_for_tts_done(self, timeout=30.0):
-        return True
-
-    async def emit_wakeup(self):
-        for cb in self._wakeup_cbs:
-            await cb()
-
-    async def emit_asr(self, text):
-        for cb in self._asr_cbs:
-            await cb(text)
+# ─── Mock 语音（FakeSpeechClient，issue #682 自 speech_testkit 收敛）───
 
 
 @asynccontextmanager
 async def drive_orchestrator(orchestrator):
-    """驱动主控走真实事件链：起 run() 后台任务完成回调注册后，经 MockSpeech.emit_* 触发。"""
+    """驱动主控走真实事件链：起 run() 后台任务完成回调注册后，经 FakeSpeechClient.emit_* 触发。"""
     run_task = asyncio.create_task(orchestrator.run())
     await asyncio.sleep(0)  # 让 run() 先完成语音回调注册（注册后才会挂起常驻）
     try:
@@ -264,7 +229,7 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
 
     backend = VmDetectAdapter(vm, config)
     robot_service = RobotService(robot_client, waypoints, config)
-    speech = MockSpeech()
+    speech = FakeSpeechClient()
     ctx = AgentContext(
         config=config,
         speech=speech,
@@ -712,7 +677,7 @@ class TestOrchestrator:
             await ctx.speech.emit_asr("重置")
             assert orch.state == AgentState.IDLE
             # 复位路径打断播报（issue #340）：清未播队列 + 掐在途
-            assert getattr(ctx.speech, "cancelled", 0) >= 1
+            assert ctx.speech.cancel_count >= 1
 
     @pytest.mark.asyncio
     async def test_task_exception_speaks_error_and_recovers(self, tmp_path):
@@ -744,7 +709,7 @@ class TestOrchestrator:
             async def analyze_scene(self, image_path):
                 raise TimeoutError("AI 调用超时")
 
-        class MuteSpeech(MockSpeech):
+        class MuteSpeech(FakeSpeechClient):
             async def speak(self, text):
                 raise ConnectionError("语音服务离线")
 
