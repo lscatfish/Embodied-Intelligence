@@ -133,16 +133,7 @@ export const api = {
     axis, direction, rotation_step_deg: rotationStepDeg,
   }),
   verticalityConfirm: () => request('POST', '/verticality/session/confirm'),
-  // 工具尖点标定（issue #291）：零自动运动，一切移动都是用户逐次确认的单步点动
-  verticalityTipStart: (sceneConfirmed) => request('POST', '/verticality/session/tip/start', { scene_confirmed: sceneConfirmed }),
-  verticalityTipJog: (axis, direction, translationStepMm, rotationStepDeg) => request('POST', '/verticality/session/tip/jog', {
-    axis, direction, translation_step_mm: translationStepMm, rotation_step_deg: rotationStepDeg,
-  }),
-  verticalityTipPress: () => request('POST', '/verticality/session/tip/press'),
-  verticalityTipConfirm: () => request('POST', '/verticality/session/tip/confirm'),
-  verticalityTipUndo: () => request('POST', '/verticality/session/tip/undo'),
   verticalityDeleteCorrection: () => request('DELETE', '/verticality/correction?confirmed=true'),
-  verticalityDeleteToolTip: () => request('DELETE', '/verticality/tool-tip?confirmed=true'),
   verticalityCancel: () => request('POST', '/verticality/session/cancel'),
   verticalityEnd: () => request('POST', '/verticality/session/end'),
   verticalityResolveRecovery: () => request('POST', '/verticality/session/resolve-recovery'),
