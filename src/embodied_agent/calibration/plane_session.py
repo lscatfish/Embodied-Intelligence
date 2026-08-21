@@ -293,6 +293,8 @@ class PlaneCalibrationService:
             center = self._grid_center(session)
             total = session.shape.total_points
             idx = index if index is not None else session.grid_index
+            if index is None and session.grid_done:
+                raise PlaneCalibrationError("本阶段网格已扫完，可用「拍照」或点动换位后补拍")
             if not 0 <= idx < total:
                 raise PlaneCalibrationError(f"网格点序号越界: {idx}（共 {total} 点）")
             dx, dy = session.shape.offsets(session.grid_step_mm / 1000.0)[idx]
@@ -403,6 +405,10 @@ class PlaneCalibrationService:
             session.slot_floor_touch_z = slot_floor
             session.block_height_m = session.stored.model.anchor_touch_z - slot_floor
             session.phase = "table"
+            # 阶段切换重置网格游标（issue #652）：阶段 B 网格中心切到源区观察位，
+            # 游标若不归零，阶段 B 网格扫会因游标越界而不可达
+            session.grid_index = 0
+            session.grid_done = False
             self._log(
                 "plane_calibration_confirm_slots",
                 f"槽底确认: {slot_floor:.4f}m（{covered} 槽 / {total_samples} 样本），"
