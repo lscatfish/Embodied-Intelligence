@@ -1,4 +1,4 @@
-"""N 点标定前端取消行为契约（issue #276）。"""
+"""相机模型标定前端契约（issue #276 取消 / #668 jog / #672 期 3 通用序列步骤端点）。"""
 
 from __future__ import annotations
 
@@ -19,8 +19,45 @@ def test_homography_cancel_calls_backend_and_stops_sweep_loop():
     assert "'/calibration/homography/cancel'" in api
 
 
+def test_homography_step_endpoints_frontend_contract():
+    """通用序列步骤端点（issue #672 期 3）：prepare/confirm/skip 与 REST 端点一一对应，
+    旧相位端点（anchor/tip_*/sweep/finish）已从前端移除。"""
+    view = (_FRONTEND_ROOT / "views" / "HomographyView.vue").read_text(encoding="utf-8")
+    api = (_FRONTEND_ROOT / "api.js").read_text(encoding="utf-8")
+
+    # api.js：三个通用步骤端点封装（路径按 stepId 拼接）
+    assert "homographyStepPrepare:" in api
+    assert "homographyStepConfirm:" in api
+    assert "homographyStepSkip:" in api
+    assert "`/calibration/homography/step/${stepId}/prepare`" in api
+    assert "`/calibration/homography/step/${stepId}/confirm`" in api
+    assert "`/calibration/homography/step/${stepId}/skip`" in api
+
+    # 视图：四步全经通用端点驱动（anchor/tip/sweep/review），序列视图驱动步骤条与卡片
+    assert "api.homographyStepConfirm('anchor')" in view
+    assert "api.homographyStepPrepare('tip', { side })" in view
+    assert "api.homographyStepConfirm('tip', { side })" in view
+    assert "api.homographyStepSkip('tip')" in view
+    assert "api.homographyStepConfirm('sweep')" in view
+    assert "api.homographyStepConfirm('review')" in view
+    assert "api.homographyStepConfirm('review', { index: i })" in view
+    assert "<CalibrationStepBar" in view
+    assert "<CalibrationStepCard" in view
+
+    # 旧相位端点调用已删（少兼容：本 PR 内前后端同切）
+    for removed in (
+        "homographyAnchor",
+        "homographyTipPrepare",
+        "homographyTipConfirm",
+        "homographyTipSkip",
+        "homographySweep",
+        "homographyFinish",
+    ):
+        assert removed not in api
+
+
 def test_homography_session_jog_frontend_contract():
-    """会话内 jog（issue #668）：HomographyView anchor/tip 阶段的 jog 排与 REST 端点一一对应。"""
+    """会话内 jog（issue #668）：HomographyView anchor/tip 步骤的 jog 排与 REST 端点一一对应。"""
     view = (_FRONTEND_ROOT / "views" / "HomographyView.vue").read_text(encoding="utf-8")
     api = (_FRONTEND_ROOT / "api.js").read_text(encoding="utf-8")
 
@@ -32,7 +69,7 @@ def test_homography_session_jog_frontend_contract():
         assert api_call in api
 
     assert "onHomoJog" in view
-    # anchor 与 tip 两相位都渲染 jog 排（z 向点动下降接触标定块，issue #668/#658）
+    # anchor 与 tip 两步骤都渲染 jog 排（z 向点动下降接触标定块，issue #668/#658）
     assert "phase === 'anchor'" in view
     assert "phase === 'tip'" in view
 

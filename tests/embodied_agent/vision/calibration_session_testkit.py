@@ -13,7 +13,7 @@ FakeContext）收敛至此唯一定义。替身只伪造 I/O（位姿读写、�
 
 from __future__ import annotations
 
-from camera_model_testkit import flange_pose
+from camera_model_testkit import ANCHOR_PLANE_PHYS, CUP_OFFSET, flange_pose
 
 from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
 from robot_protocol.pose import RobotPose
@@ -24,6 +24,26 @@ SOURCE_OBS = RobotPose(0.28, 0.30, 0.55, *flange_pose().quaternion)
 # 缺省点位映射（plane 版语义）：TARGET 主观察位 = 相机模型基准位姿族
 _WAYPOINTS = {
     TARGET_AREA_OBS: flange_pose(),
+    SOURCE_AREA_OBS: SOURCE_OBS,
+}
+
+# sweep 场景几何（原 test_homography_sweep.py / test_calibration_api.py 各自复刻，
+# #672 期 3 随 testkit 收敛单点）：标定观察位（托盘区）须在 AUBO-i5 工作半径内
+# 支撑 150mm 网格 × 3 档（issue #632 anchor 可达性硬闸：testkit 缺省观察位
+# (0.30,-0.25,0.60) 下档 3 角点 0.96m 越界，故把观察位挪近基座并降高）。
+# 锚定块顶面保持在观察位附近：issue #670 期 2 起 anchor 确认后扫点基准自动归中
+# （无模型 fallback 下 sweep_base = 块世界 xy），网格围绕块铺开——块贴近观察位
+# 才能让 150mm 网格 × 3 档整体可达。
+SWEEP_OBS = RobotPose(0.20, -0.15, 0.50, *flange_pose().quaternion)
+SWEEP_BLOCK_XY = (SWEEP_OBS.x + 0.01, SWEEP_OBS.y - 0.01)
+SWEEP_ANCHOR_POSE = RobotPose(
+    SWEEP_BLOCK_XY[0], SWEEP_BLOCK_XY[1], ANCHOR_PLANE_PHYS + CUP_OFFSET, *flange_pose().quaternion
+)
+
+# sweep 场景点位映射：TARGET 主观察位 = SWEEP_OBS（#632 可达性场景几何——档高/
+# reference_pose/anchor 闸全消费该位姿，与缺省映射取值不同，场景侧显式注入）
+SWEEP_WAYPOINTS = {
+    TARGET_AREA_OBS: SWEEP_OBS,
     SOURCE_AREA_OBS: SOURCE_OBS,
 }
 

@@ -407,7 +407,6 @@
     "tipReady": "In position: jog z down until the cup lightly touches the block top center, then Confirm",
     "tipSolved": "Cup-tip eccentricity measured: |w| = {mm}mm",
     "tipSkip": "Skip, start sweeping",
-    "tipGotoSweep": "Start sweeping",
     "hintAnchor": "Move the arm directly above the calibration block first (z well below the observation pose, validated by backend), then confirm; the arm returns to the observation pose automatically",
     "anchorPreconfirm": "The current arm position will be recorded as the block anchor. Align the suction tip on the block top in a tray slot first (z at least 50mm below the observation pose)!",
     "anchorConfirm": "Confirm alignment, record block position",
