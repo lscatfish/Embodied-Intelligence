@@ -80,19 +80,26 @@ def find_unreachable(
     anchor_z: float,
     *,
     grid_step_mm: float,
+    grid_step_y_mm: float | None = None,
     raises_m: tuple[float, ...],
     shape: GridShape,
     scale: float = 0.0,
     radius_m: float = AUBO_I5_WORK_RADIUS_M,
     margin_m: float = SWEEP_REACH_MARGIN_M,
 ) -> list[SweepViolation]:
-    """逐档逐点判定扫点目标可达性（距离 = 目标法兰位姿到基座原点的欧氏距离）。"""
+    """逐档逐点判定扫点目标可达性（距离 = 目标法兰位姿到基座原点的欧氏距离）。
+
+    grid_step_y_mm 缺省 None = 与 X 同步长（正方形网格，旧语义零变化）；
+    issue #670 期 2 双步长（可变长宽比）时 Y 步长独立放大。
+    """
+    step_y_mm = grid_step_mm if grid_step_y_mm is None else grid_step_y_mm
     limit_m = radius_m - margin_m
     violations: list[SweepViolation] = []
     for tier_index in range(len(raises_m)):
-        step = tier_step_m(grid_step_mm, obs.z, anchor_z, raises_m, tier_index, scale=scale)
+        step_x = tier_step_m(grid_step_mm, obs.z, anchor_z, raises_m, tier_index, scale=scale)
+        step_y = tier_step_m(step_y_mm, obs.z, anchor_z, raises_m, tier_index, scale=scale)
         tier_z = obs.z + raises_m[tier_index]
-        for point_index, (dx, dy) in enumerate(shape.offsets(step)):
+        for point_index, (dx, dy) in enumerate(shape.offsets(step_x, step_y)):
             x, y = obs.x + dx, obs.y + dy
             distance = math.sqrt(x * x + y * y + tier_z * tier_z)
             if distance > limit_m:
@@ -104,35 +111,42 @@ def max_grid_step_mm(
     obs: RobotPose,
     anchor_z: float,
     *,
+    grid_step_mm: float,
     raises_m: tuple[float, ...],
     shape: GridShape,
+    grid_step_y_mm: float | None = None,
     scale: float = 0.0,
     radius_m: float = AUBO_I5_WORK_RADIUS_M,
     margin_m: float = SWEEP_REACH_MARGIN_M,
 ) -> float | None:
-    """全档全点可达的最大基础步长（mm）；观察位自身越界时返回 None。
+    """全档全点可达的最大基础 X 步长（mm）；观察位自身越界时返回 None。
 
     各点距离关于步长是凸二次曲线且步长 0 时全部可达（= 观察位自身），故
-    「无越界」的步长区间从 0 连续延伸到一个上确界，二分求解。
+    「无越界」的步长区间从 0 连续延伸到一个上确界，二分求解。双步长时
+    X/Y 按 grid_step_y_mm/grid_step_mm 的比例同比缩放，返回 X 的最大值。
     """
-    if find_unreachable(
-        obs,
-        anchor_z,
-        grid_step_mm=0.0,
-        raises_m=raises_m,
-        shape=shape,
-        scale=scale,
-        radius_m=radius_m,
-        margin_m=margin_m,
-    ):
+    kwargs = {
+        "raises_m": raises_m,
+        "shape": shape,
+        "scale": scale,
+        "radius_m": radius_m,
+        "margin_m": margin_m,
+    }
+    # 双步长同比缩放：Y/X 比例恒定，二分 X（step=0 时 Y 同 0，不需特判）
+    ratio_y = None if grid_step_y_mm is None else grid_step_y_mm / grid_step_mm
+
+    def _violates(step_x_mm: float) -> bool:
+        step_y = None if ratio_y is None else step_x_mm * ratio_y
+        return bool(find_unreachable(obs, anchor_z, grid_step_mm=step_x_mm, grid_step_y_mm=step_y, **kwargs))
+
+    if _violates(0.0):
         return None
-    kwargs = {"raises_m": raises_m, "shape": shape, "scale": scale, "radius_m": radius_m, "margin_m": margin_m}
     lo, hi = 0.0, 1000.0
-    if not find_unreachable(obs, anchor_z, grid_step_mm=hi, **kwargs):
+    if not _violates(hi):
         return hi
     for _ in range(60):
         mid = (lo + hi) / 2.0
-        if find_unreachable(obs, anchor_z, grid_step_mm=mid, **kwargs):
+        if _violates(mid):
             hi = mid
         else:
             lo = mid
@@ -150,24 +164,34 @@ def describe_gate_failure(
     waypoint: str,
     grid_step_mm: float,
     max_step_mm: float | None,
+    grid_step_y_mm: float | None = None,
     radius_m: float = AUBO_I5_WORK_RADIUS_M,
     margin_m: float = SWEEP_REACH_MARGIN_M,
 ) -> str:
-    """anchor 硬闸的错误文案：越界点 + 最大可用步长 + 三条出路。"""
+    """anchor 硬闸的错误文案：越界点 + 最大可用步长 + 出路。
+
+    issue #670 期 2：扫点以归中观察位为基准（块附近），出路不再只指向重示教
+    观察位——把标定块往基座方向挪动同样有效（重贴 anchor 即可）。
+    """
     worst = worst_violation(violations)
+    if grid_step_y_mm is not None and grid_step_y_mm != grid_step_mm:
+        step_text = f"步长 X {grid_step_mm:.0f}/Y {grid_step_y_mm:.0f}mm"
+        max_text = f"（X 步长最大可用值约 {max_step_mm:.0f}mm）" if max_step_mm is not None else ""
+        current = f"当前{step_text}{max_text}。"
+    else:
+        current = (
+            f"当前步长 {grid_step_mm:.0f}mm 的最大可用值约 {max_step_mm:.0f}mm。"
+            if max_step_mm is not None
+            else f"观察位 {waypoint} 自身已贴近工作半径边界，任何步长都不可扫。"
+        )
     parts = [
         f"扫点可达性预检未通过：{len(violations)} 个目标点超出 AUBO-i5 工作半径 "
         f"{radius_m}m（含 {margin_m * 1000:.0f}mm 安全余量），最远 档{worst.tier_index + 1} 点{worst.point_index + 1} "
-        f"({worst.x:.3f},{worst.y:.3f},{worst.z:.3f}) 距基座 {worst.distance_m:.4f}m。"
+        f"({worst.x:.3f},{worst.y:.3f},{worst.z:.3f}) 距基座 {worst.distance_m:.4f}m。",
+        current,
+        f"请调小步长/行列重新开始会话、调低配置 camera_tier_raises_m，"
+        f"或把标定块/观察位 {waypoint} 往基座方向挪动后直接重新 anchor（会话保留，无需取消）",
     ]
-    if max_step_mm is not None:
-        parts.append(f"当前步长 {grid_step_mm:.0f}mm 的最大可用值约 {max_step_mm:.0f}mm。")
-    else:
-        parts.append(f"观察位 {waypoint} 自身已贴近工作半径边界，任何步长都不可扫。")
-    parts.append(
-        f"请调小步长重新开始会话、调低配置 camera_tier_raises_m，"
-        f"或把 {waypoint} 往基座方向重示教后直接重新 anchor（会话保留，无需取消）"
-    )
     return "".join(parts)
 
 

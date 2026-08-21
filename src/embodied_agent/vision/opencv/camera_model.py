@@ -166,6 +166,18 @@ class GlobalCameraModel:
 
     # ─── 运行时解算 ───
 
+    def optical_footprint_xy(self, capture_pose: RobotPose, plane_touch_z: float) -> tuple[float, float]:
+        """光轴与指定接触高度平面的交点（世界 mm，issue #670 期 2 归中原语）。
+
+        transform(principal_u, principal_v) 的语义化别名：主点沿光轴落到目标面
+        的世界位置——归中观察位即让该点对准目标 xy（motion.optical_centering
+        .centered_capture_pose 消费）。主点处径向畸变为零，畸变开关（#670 期 1）
+        注入的零畸变等效模型下本值不变。
+        """
+        return self.transform(
+            self.principal_u, self.principal_v, capture_pose=capture_pose, plane_touch_z=plane_touch_z
+        )
+
     def transform(
         self,
         u: float,

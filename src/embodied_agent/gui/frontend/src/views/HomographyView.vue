@@ -58,11 +58,21 @@
           <span class="dim">{{ $t('homography.gridShape') }}:</span>
           <select v-model="gridShape">
             <option v-for="s in shapes" :key="s.name" :value="s.name">{{ s.label }}（{{ s.total_points }}{{ $t('homography.points') }}）</option>
+            <option value="custom">{{ $t('homography.customShape') }}</option>
           </select>
+          <template v-if="gridShape === 'custom'">
+            <span class="dim">{{ $t('homography.gridCols') }}:</span>
+            <input v-model.number="gridCols" type="number" class="num-input" min="2" max="6" step="1" />
+            <span class="dim">{{ $t('homography.gridRows') }}:</span>
+            <input v-model.number="gridRows" type="number" class="num-input" min="2" max="6" step="1" />
+          </template>
           <span class="dim">{{ $t('homography.gridStepMm') }}:</span>
           <input v-model.number="gridStepMm" type="number" class="num-input" min="10" max="200" step="5" />
+          <span class="dim">{{ $t('homography.gridStepYMm') }}:</span>
+          <input v-model.number="gridStepYMm" type="number" class="num-input" min="10" max="200" step="5" :placeholder="$t('homography.gridStepYSame')" />
         </div>
         <div class="row dim hint">{{ $t('homography.startHint') }}</div>
+        <div class="row dim hint">{{ $t('homography.wideSweepHint') }}</div>
         <div class="row">
           <button class="primary" :disabled="busy" @click="onHomoStart">
             {{ model.calibrated ? $t('homography.startNew') : $t('homography.start') }}
@@ -427,7 +437,10 @@ export default {
       // 相机模型标定表单（模块 1：#590 全场一份模型）
       homoColor: 'RED',
       gridStepMm: 40,
-      gridShape: 'grid3x3',  // 网格形状（issue #128）：注册名，选项由后端 /shapes 下发
+      gridStepYMm: '',  // Y 步长（issue #670 期 2 可变长宽比）：空 = 与 X 同
+      gridShape: 'grid3x3',  // 网格形状（issue #128）：注册名或 custom，选项由后端 /shapes 下发
+      gridCols: 5,     // 自定义行列（issue #670 期 2）：2~6，拼参数化名 grid{cols}x{rows}
+      gridRows: 3,
       shapes: [],
       // 相机模型会话（anchor → tip（杯尖双触，可选，#658） → sweep（多档） → review → finish 发布，#590 多高度流程）
       homoActive: false,
@@ -492,8 +505,16 @@ export default {
       return this.history.some((h) => h.status === 'skipped' && !h.excluded)
     },
     gridShapeLabel() {
+      if (this.gridShape === 'custom') return `${this.gridCols}×${this.gridRows}`
       const s = this.shapes.find((x) => x.name === this.gridShape)
       return s ? s.label : this.gridShape
+    },
+    // start 提交的形状名（issue #670 期 2）：custom 拼参数化 grid{cols}x{rows}
+    startShapeName() {
+      if (this.gridShape !== 'custom') return this.gridShape
+      const cols = Math.min(6, Math.max(2, Math.round(this.gridCols || 3)))
+      const rows = Math.min(6, Math.max(2, Math.round(this.gridRows || 3)))
+      return `grid${cols}x${rows}`
     },
     tipEccentricityMag() {
       if (!this.tipEccentricity) return '0.00'
@@ -563,7 +584,15 @@ export default {
           this.homoActive = true
           this.homoColor = s.color || 'RED'
           this.gridStepMm = s.grid_step_mm || 40
+          this.gridStepYMm = s.grid_step_y_mm != null ? s.grid_step_y_mm : ''
           this.gridShape = s.shape || 'grid3x3'
+          // 参数化形状名（grid5x3 等非具名）恢复为自定义行列模式（issue #670 期 2）
+          const parametric = /^grid(\d+)x(\d+)$/.exec(this.gridShape)
+          if (parametric && !this.shapes.some((x) => x.name === this.gridShape)) {
+            this.gridShape = 'custom'
+            this.gridCols = Number(parametric[1])
+            this.gridRows = Number(parametric[2])
+          }
           this.phase = s.phase
           this.sessionAnchor = s.anchor
           this.tipTouches = s.tip_touches || []
@@ -630,7 +659,8 @@ export default {
         startRes = await api.homographyStart({
           color: this.homoColor,
           gridStepMm: this.gridStepMm,
-          shape: this.gridShape,
+          gridStepYm: this.gridStepYMm === '' ? null : this.gridStepYMm,
+          shape: this.startShapeName,
         })
       } catch (e) {
         if (e.status === 409 && e.detail && e.detail.session) {
@@ -642,7 +672,8 @@ export default {
           startRes = await api.homographyStart({
             color: this.homoColor,
             gridStepMm: this.gridStepMm,
-            shape: this.gridShape,
+            gridStepYm: this.gridStepYMm === '' ? null : this.gridStepYMm,
+            shape: this.startShapeName,
             force: true,
           })
         } else {
@@ -985,8 +1016,10 @@ export default {
     drawOverlay() {
       const img = this.$refs.imgEl
       const canvas = this.$refs.canvasEl
-      if (!img || !canvas || !this.currentDetection) return
+      if (!img || !canvas) return
 
+      // 尺寸同步 + 清空先于检测判空（#669）：新图无检测（如平面标定拍照）时
+      // 上一阶段的定位框不留残——先清空再决定是否重绘
       const rect = img.getBoundingClientRect()
       canvas.width = rect.width
       canvas.height = rect.height
@@ -995,6 +1028,7 @@ export default {
 
       const ctx = canvas.getContext('2d')
       ctx.clearRect(0, 0, canvas.width, canvas.height)
+      if (!this.currentDetection) return
 
       const scaleX = rect.width / img.naturalWidth
       const scaleY = rect.height / img.naturalHeight

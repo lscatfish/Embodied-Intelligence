@@ -67,3 +67,37 @@ def test_plane_calibration_frontend_contract():
     # 退役的 table 端点已从前端移除
     assert "homographyTable" not in api
     assert "'/calibration/homography/table'" not in api
+
+
+def test_homography_wide_sweep_frontend_contract():
+    """大覆盖扫点表单（issue #670 期 2）：自定义行列 + X/Y 双步长输入与
+    start 请求（grid_step_y_mm、参数化形状名 grid{cols}x{rows}）一一对应。"""
+    view = (_FRONTEND_ROOT / "views" / "HomographyView.vue").read_text(encoding="utf-8")
+    api = (_FRONTEND_ROOT / "api.js").read_text(encoding="utf-8")
+
+    # api.js：start 请求体携带 grid_step_y_mm
+    assert "grid_step_y_mm: gridStepYm" in api
+    # 视图：自定义行列输入（拼参数化形状名）与 Y 步长输入（空 = 与 X 同，不传）
+    assert "value=\"custom\"" in view
+    assert "v-model.number=\"gridCols\"" in view
+    assert "v-model.number=\"gridRows\"" in view
+    assert "v-model.number=\"gridStepYMm\"" in view
+    assert "startShapeName()" in view or "startShapeName" in view
+    assert "`grid${cols}x${rows}`" in view
+    assert "gridStepYm: this.gridStepYMm === '' ? null : this.gridStepYMm" in view
+    # 会话恢复：参数化形状名还原为自定义行列模式、Y 步长回填
+    assert r"const parametric = /^grid(\d+)x(\d+)$/.exec(this.gridShape)" in view
+    assert "this.gridStepYMm = s.grid_step_y_mm != null ? s.grid_step_y_mm : ''" in view
+    # hint 引导铺满视野
+    assert "wideSweepHint" in view
+
+
+def test_homography_overlay_cleared_when_no_detection():
+    """叠加层清理（issue #669）：drawOverlay 先清空画布再判检测——新图加载/会话
+    切换后无检测（平面标定拍照置 currentDetection=null）时不残留上一阶段定位框。"""
+    view = (_FRONTEND_ROOT / "views" / "HomographyView.vue").read_text(encoding="utf-8")
+    marker = view.index("drawOverlay()")
+    body = view[marker:]
+    clear_pos = body.index("ctx.clearRect(0, 0, canvas.width, canvas.height)")
+    guard_pos = body.index("if (!this.currentDetection) return")
+    assert clear_pos < guard_pos, "清空必须先于检测判空（#669：新图不留旧框）"
