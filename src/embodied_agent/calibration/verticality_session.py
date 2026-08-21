@@ -368,6 +368,25 @@ class VerticalityCalibrationService:
         return self.status_view()
 
     @logged("verticality")
+    async def tip_press_undo(self) -> dict[str, Any]:
+        """撤销上一次压点（issue #647）：仅尖点标定阶段可用，弹出末尾压点。"""
+        async with self._lock:
+            session = self._session
+            if session.stage is not VerticalityStage.TIP_CALIBRATION:
+                raise VerticalityCalibrationError("当前会话不在尖点标定阶段", status_code=409, reason="not_tip_stage")
+            if not session.tip_presses:
+                raise VerticalityCalibrationError("没有可撤销的压点", reason="no_tip_press")
+            session.tip_presses.pop()
+            remaining = len(session.tip_presses)
+        if self._logger is not None:
+            self._logger.log(
+                "verticality",
+                "verticality_tip_press_undo",
+                f"尖点压点已撤销（剩余 {remaining} 个压点）",
+            )
+        return self.status_view()
+
+    @logged("verticality")
     async def tip_confirm(self) -> dict[str, Any]:
         """压点集解算 t̄ 并落盘；解算拒绝（姿态退化/残差超限）时不落盘、阶段不变。"""
         async with self._lock:
@@ -438,6 +457,42 @@ class VerticalityCalibrationService:
                 self._operation_gate.release("verticality")
             await asyncio.to_thread(self._store.clear_session_marker)
             self._session = VerticalitySession()
+        return self.status_view()
+
+    # ─── 已落盘数据删除（issue #647） ───
+    # 仅会话空闲/完成态可用：会话进行中拒绝，避免与点动/解算流程交错。
+    # store.delete / delete_tool_tip 自带 missing_ok，未标定时删除幂等不报错。
+
+    @logged("verticality")
+    async def delete_stored_correction(self) -> dict[str, Any]:
+        """删除已保存的垂直度校正；缓存与失效链一并刷新。"""
+        async with self._lock:
+            if self._session.stage not in (VerticalityStage.IDLE, VerticalityStage.COMPLETE):
+                raise VerticalityCalibrationError(
+                    "会话进行中，无法删除垂直度校正", status_code=409, reason="session_active"
+                )
+            await asyncio.to_thread(self._store.delete)
+            self._cached_correction = None
+        if self._on_change is not None:
+            self._on_change()  # 指纹变化：相关补偿样本与经验按指纹作废
+        if self._logger is not None:
+            self._logger.log("verticality", "verticality_correction_deleted", "垂直度校正已删除")
+        return self.status_view()
+
+    @logged("verticality")
+    async def delete_stored_tool_tip(self) -> dict[str, Any]:
+        """删除已保存的工具尖点 t̄；缓存与失效链一并刷新。"""
+        async with self._lock:
+            if self._session.stage not in (VerticalityStage.IDLE, VerticalityStage.COMPLETE):
+                raise VerticalityCalibrationError(
+                    "会话进行中，无法删除工具尖点", status_code=409, reason="session_active"
+                )
+            await asyncio.to_thread(self._store.delete_tool_tip)
+            self._cached_tool_tip = None
+        if self._on_change is not None:
+            self._on_change()  # 指纹变化：相关补偿样本与经验按指纹作废
+        if self._logger is not None:
+            self._logger.log("verticality", "verticality_tool_tip_deleted", "工具尖点已删除")
         return self.status_view()
 
 

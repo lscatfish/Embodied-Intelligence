@@ -439,3 +439,131 @@ class TestTipCalibration:
         view = await harness.service.cancel()
         assert view["stage"] == VerticalityStage.IDLE.value
         assert harness.store.load_tool_tip() is None
+
+
+async def _reach_tip_stage_module(harness):
+    """驱动会话到尖点标定阶段（模块级，供撤销/删除测试复用）。"""
+    await harness.service.start(scene_confirmed=True)
+    await harness.service.confirm()
+    view = await harness.service.start_tip_calibration(scene_confirmed=True)
+    assert view["stage"] == VerticalityStage.TIP_CALIBRATION.value
+
+
+class TestTipPressUndo:
+    """撤销上一次压点（issue #647）。"""
+
+    async def _press(self, harness, presses):
+        for rx, ry, rz in presses:
+            harness.robot.pose = _tip_press_pose(rx, ry, rz)
+            await harness.service.tip_press()
+
+    @pytest.mark.asyncio
+    async def test_undo_pops_last_press(self, harness):
+        """弹出末尾压点：原样补回后解算结果与未撤销一致。"""
+        await _reach_tip_stage_module(harness)
+        presses = ((180.0, 0.0, -90.0), (165.0, 0.0, -90.0), (180.0, 15.0, -90.0), (172.0, -12.0, 45.0))
+        await self._press(harness, presses)
+        view = await harness.service.tip_press_undo()
+        assert view["tip_press_count"] == 3
+        # 弹掉的是末尾压点：补回同姿态压点后解算 t̄ 与未撤销一致
+        harness.robot.pose = _tip_press_pose(*presses[-1])
+        await harness.service.tip_press()
+        view = await harness.service.tip_confirm()
+        assert view["stage"] == VerticalityStage.COMPLETE.value
+        assert harness.store.load_tool_tip() == pytest.approx(TIP_TRUE, abs=1e-9)
+
+    @pytest.mark.asyncio
+    async def test_undo_empty_list_is_400(self, harness):
+        await _reach_tip_stage_module(harness)
+        with pytest.raises(VerticalityCalibrationError) as excinfo:
+            await harness.service.tip_press_undo()
+        assert excinfo.value.status_code == 400
+        assert "可撤销" in excinfo.value.detail
+
+    @pytest.mark.asyncio
+    async def test_undo_outside_tip_stage_is_409(self, harness):
+        await harness.service.start(scene_confirmed=True)  # jogging 阶段
+        with pytest.raises(VerticalityCalibrationError) as excinfo:
+            await harness.service.tip_press_undo()
+        assert excinfo.value.status_code == 409
+
+
+class TestDeleteStoredData:
+    """删除已落盘垂直度校正/工具尖点（issue #647）：阶段守卫、缓存清空、失效链与幂等。"""
+
+    @pytest.mark.asyncio
+    async def test_delete_stored_correction(self, harness):
+        """ΔR 落盘后删除：store/缓存清空、status_view 自动反映未标定、触发失效链。"""
+        await harness.service.start(scene_confirmed=True)
+        await harness.service.confirm()
+        assert harness.store.load() is not None
+        view = await harness.service.delete_stored_correction()
+        assert harness.store.load() is None
+        assert harness.service.current_correction() is None
+        assert view["calibrated"] is False
+        assert view["correction_angle_deg"] is None
+        assert harness.changes == ["changed", "changed"]  # confirm 一次 + 删除一次
+
+    @pytest.mark.asyncio
+    async def test_delete_stored_correction_rejected_during_session(self, harness):
+        await harness.service.start(scene_confirmed=True)  # jogging 阶段
+        with pytest.raises(VerticalityCalibrationError) as excinfo:
+            await harness.service.delete_stored_correction()
+        assert excinfo.value.status_code == 409
+        assert "会话进行中" in excinfo.value.detail
+
+    @pytest.mark.asyncio
+    async def test_delete_stored_correction_idempotent(self, harness):
+        """未标定时删除幂等（store.delete 自带 missing_ok），不报错。"""
+        view = await harness.service.delete_stored_correction()
+        assert view["calibrated"] is False
+        await harness.service.delete_stored_correction()
+        assert harness.store.load() is None
+
+    @pytest.mark.asyncio
+    async def test_delete_stored_tool_tip(self, harness):
+        """t̄ 落盘后删除：store/缓存清空、status_view 的 tool_tip 自动为 None、触发失效链。"""
+        await harness.service.start(scene_confirmed=True)
+        await harness.service.confirm()
+        await harness.service.start_tip_calibration(scene_confirmed=True)
+        for rx, ry, rz in ((180.0, 0.0, -90.0), (165.0, 0.0, -90.0), (180.0, 15.0, -90.0), (172.0, -12.0, 45.0)):
+            harness.robot.pose = _tip_press_pose(rx, ry, rz)
+            await harness.service.tip_press()
+        await harness.service.tip_confirm()
+        assert harness.store.load_tool_tip() is not None
+        view = await harness.service.delete_stored_tool_tip()
+        assert harness.store.load_tool_tip() is None
+        assert harness.service.current_tool_tip() is None
+        assert view["tool_tip"] is None
+        assert harness.changes == ["changed"] * 3  # ΔR、t̄、删除各一次
+
+    @pytest.mark.asyncio
+    async def test_delete_stored_tool_tip_rejected_during_session(self, harness):
+        await harness.service.start(scene_confirmed=True)
+        await harness.service.confirm()
+        await harness.service.start_tip_calibration(scene_confirmed=True)  # 尖点标定阶段
+        with pytest.raises(VerticalityCalibrationError) as excinfo:
+            await harness.service.delete_stored_tool_tip()
+        assert excinfo.value.status_code == 409
+
+    @pytest.mark.asyncio
+    async def test_delete_stored_tool_tip_idempotent(self, harness):
+        view = await harness.service.delete_stored_tool_tip()
+        assert view["tool_tip"] is None
+        await harness.service.delete_stored_tool_tip()
+        assert harness.store.load_tool_tip() is None
+
+    @pytest.mark.asyncio
+    async def test_delete_correction_keeps_tool_tip(self, harness):
+        """两个缓存独立：删除 ΔR 不影响 t̄ 缓存与落盘。"""
+        await harness.service.start(scene_confirmed=True)
+        await harness.service.confirm()
+        await harness.service.start_tip_calibration(scene_confirmed=True)
+        for rx, ry, rz in ((180.0, 0.0, -90.0), (165.0, 0.0, -90.0), (180.0, 15.0, -90.0), (172.0, -12.0, 45.0)):
+            harness.robot.pose = _tip_press_pose(rx, ry, rz)
+            await harness.service.tip_press()
+        await harness.service.tip_confirm()
+        await harness.service.delete_stored_correction()
+        assert harness.service.current_tool_tip() is not None
+        assert harness.store.load_tool_tip() is not None
+        assert harness.service.current_correction() is None
