@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
-from step_testkit import StepEnv, make_cancel
-from testkit_data import WAYPOINT_SOURCE_OBS
 
 from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
 from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityKind
@@ -15,6 +16,11 @@ from embodied_agent.vision.colors import ZH_TO_EN, to_zh
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.service import VisionService
 from robot_protocol.pose import RobotPose
+
+# tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from step_testkit import StepEnv, make_cancel  # noqa: E402
+from testkit_data import WAYPOINT_SOURCE_OBS  # noqa: E402
 
 
 class _PlacementBackend:

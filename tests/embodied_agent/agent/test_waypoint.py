@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+import sys
+from pathlib import Path
 
 import pytest
-from testkit_data import HOME
 
 from embodied_agent.robot.waypoint import WaypointManager
 from robot_protocol.pose import RobotPose
+
+# tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from testkit_data import HOME  # noqa: E402
 
 
 def test_legacy_waypoints_default_to_unpinned(tmp_path):

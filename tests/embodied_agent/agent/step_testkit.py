@@ -13,7 +13,8 @@ StepEnv 只承载测试数据与装配，不复刻 AgentContext。
 
 from __future__ import annotations
 
-from testkit_data import AWAY_POSE, SOURCE_SUBS, TARGET_SUBS, fake_waypoint_world, goto
+import sys
+from pathlib import Path
 
 from embodied_agent.agent.context import CancellationGuard
 from embodied_agent.agent.tasks.assembly_position_prior import AssemblyPositionPriorBuilder, MappingStation
@@ -24,6 +25,10 @@ from embodied_agent.agent.tasks.visual_search import VisualSearcher
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.speech.announcer import Announcer
 from robot_protocol.pose import RobotPose
+
+# 本目录入 sys.path（孤立被 import 时自足，camera_model_testkit 同款先例）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from testkit_data import AWAY_POSE, SOURCE_SUBS, TARGET_SUBS, fake_waypoint_world, goto  # noqa: E402
 
 
 class RecordingRobot:

@@ -7,9 +7,10 @@ target↔source 往返。新序：原地拍托盘（已在观察位跳过 goto�
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
-from step_testkit import RecordingRobot, StepEnv, make_cancel, make_executor
-from testkit_data import AWAY_POSE, SOURCE_POSE, TARGET_POSE, WAYPOINT_SOURCE_OBS, WAYPOINT_TARGET_OBS, goto
 
 from embodied_agent.agent.tasks.assembly_step import (
     _OBS_SKIP_TOLERANCE_M,
@@ -23,6 +24,18 @@ from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import VisionSelectionResult
 from robot_protocol.pose import RobotPose
+
+# tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from step_testkit import RecordingRobot, StepEnv, make_cancel, make_executor  # noqa: E402
+from testkit_data import (  # noqa: E402
+    AWAY_POSE,
+    SOURCE_POSE,
+    TARGET_POSE,
+    WAYPOINT_SOURCE_OBS,
+    WAYPOINT_TARGET_OBS,
+    goto,
+)
 
 
 class RecordingVision:
