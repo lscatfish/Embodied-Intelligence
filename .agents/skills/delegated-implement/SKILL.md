@@ -45,10 +45,10 @@ disable-model-invocation: true
 
 ### 5. 双轴评审（Standards + Spec）
 
-按改动规模配人：
+按改动规模配人（尽量询问用户意见）：
 
-- **中小改动**（单模块、几百行内）：派一个评审子代理顺序跑完 Standards 和 Spec 两轴。
-- **大改动**（跨模块/前后端）：派两个子代理各跑一轴（本仓库用 `code-review-spec` / `code-review-standards` 专员）。
+- **大中小改动**：派一个评审子代理顺序跑完 Standards 和 Spec 两轴。
+- **十分大、十分重要的改动**（跨模块/前后端）：派两个子代理各跑一轴（本仓库用 `code-review-spec` / `code-review-standards` 专员）。
 
 评审时写代码的子代理跑过全量测试就不用再跑
 两轴的产出都按红线落档：`.scratch/reviews/<分支>-standards.md`、`.scratch/reviews/<分支>-spec.md`，另附简要摘要回报。
