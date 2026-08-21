@@ -1,6 +1,6 @@
 # 机械臂模块详细设计
 
-> ⚠️ **实现演进说明（2026-07-26）**：本文档已按当前代码（`src/embodied_agent/robot/`、`tools/aubo_smoke_server/main.py`、`src/embodied_agent/cli.py`）全面重写。当前实现为 **asyncio 原生 + RobotClient / RobotService 双层架构**：`RobotClient` 负责 TCP 连接与原子命令收发，`RobotService` 负责点位查表与高阶抓放序列。协议字段、类名、方法签名以代码为准。
+> ⚠️ **实现演进说明（2026-07-26）**：本文档已按当前代码（`src/embodied_agent/robot/`、`src/simulator/net/robot_server.py`、`src/embodied_agent/cli.py`）全面重写。当前实现为 **asyncio 原生 + RobotClient / RobotService 双层架构**：`RobotClient` 负责 TCP 连接与原子命令收发，`RobotService` 负责点位查表与高阶抓放序列。协议字段、类名、方法签名以代码为准。
 
 > ⚠️ **实现演进说明（2026-08-02）**：抓放终点改为标定工作高度本身，不再叠加 `pick_press_offset` 或任何固定下压；正式放置在 `T_raw` 上应用六自由度放置校正内存快照。新增 `RobotOperationGate`，在 Agent 任务、Homography 会话、放置校正会话与调试请求之间提供全局独占租约。
 
@@ -430,45 +430,18 @@ LIGHT_IO_NAME = "U_DO_00"
 - 未知命令回 `ERROR,UNKNOWN_CMD`，参数错误回 `ERROR,BAD_ARGS`。
 
 
-## AUBO 冒烟服务端（离线联调）
+## AUBO 离线联调（simulator robot_server）
 
-路径：`tools/aubo_smoke_server/main.py`
+离线联调替身 `tools/aubo_smoke_server` 已退役删除（issue #681），AUBO 侧的离线联调/测试改用
+仿真机械臂 TCP 服务端 `src/simulator/net/robot_server.py`。它与现役 `robot_tcp_server.aubo`
+**同角色**（机器人做 TCP 服务端），协议为现役协议的严格超集（含 `MOVEJ`/`MOVEL`/`MOVE_REL`/
+`ROTATE_REL`/`DESCEND`/`ASCEND`/`GRIP`/`RELEASE`/`GETPOSE` 等），并带真运动时长与真吸盘物理，
+用于无真机时离线跑通任务流程。
 
-与现役 `robot_tcp_server.aubo` **同角色**（机器人做 TCP 服务端），协议一致，用于无真机时离线跑通任务流程。
+启动方式：
 
-```python
-@dataclass
-class ArmState:
-    pose: list[float]            # 当前位姿
-    lock: threading.Lock
-```
-
-### 行为
-
-| 命令 | 冒烟服务端行为 |
-|------|----------------|
-| `MOVEJ` / `MOVEL` | 把内部 `state.pose` 设为目标值 |
-| `MOVE_REL` | `x/y/z` 累加 |
-| `DESCEND` / `ASCEND` | `z` 减 / 加 |
-| `ROTATE_REL` | 按四元数做真实相对旋转（更新 `state.pose`），并做 IK 越界检查 |
-| `GETPOSE` | 返回 `POSE,...`（必有回执） |
-| 其他 | 与真机一致回 `OK` |
-
-### CLI 启动
-
-```bash
-uv run embodied-agent debug robot [OPTIONS]
-```
-
-选项：
-
-| 选项 | 说明 |
-|------|------|
-| `--host` | 监听地址（默认 `0.0.0.0`） |
-| `--port` | 监听端口（默认 `8888`） |
-| `--pose X,Y,Z` 或 `--pose X,Y,Z,qw,qx,qy,qz` | 启动位姿（默认 `0.3,-0.2,0.15`） |
-| `--latency SECONDS` | 运动命令响应前 sleep，模拟机械臂运动耗时 |
-| `--error-cmd CMD` | 指定命令恒回 `ERROR,INJECTED`（如 `MOVEJ`） |
+- 一键启动：`uv run embodied-sim`（默认监听 `127.0.0.1:8888`，详见 `src/simulator/README.md`）。
+- 编程式拉起：测试内调用 `create_robot_server(world, host, port)` 直接构造，独立于 `embodied-sim` 启动。
 
 
 ## 异常处理
@@ -502,8 +475,8 @@ src/embodied_agent/motion/
 ├── executor.py            # MotionManager：按生命周期创建 flow
 └── flows/                 # task1/task2/homography/placement/manual/recovery
 
-tools/aubo_smoke_server/
-└── main.py                 # 状态化位姿冒烟服务端（离线联调）
+src/simulator/net/
+└── robot_server.py         # 仿真机械臂 TCP 服务端（离线联调，取代已退役的 tools/aubo_smoke_server）
 ```
 
 

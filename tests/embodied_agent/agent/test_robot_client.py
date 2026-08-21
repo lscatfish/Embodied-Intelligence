@@ -1,69 +1,56 @@
-"""RobotClient 测试（使用 aubo_smoke_server 冒烟服务端，真实 TCP 环路）。
+"""RobotClient 测试（仿真机械臂服务端 simulator robot_server，真实 TCP 环路）。
 
-覆盖：命令→OK、ERROR 响应抛 RobotCommandError、GETPOSE 解析、
-client 模式锁内惰性重连（断线后下条命令自动重连，不双重连接）。
+覆盖客户端自身语义：锁内惰性重连、探活（复用业务连接/持锁快速路径/2s 封顶）、
+_send_command 的 shield/取消语义、release() 双发兜底、速度挡位与运动档案解析。
+
+服务端历史为 tools/aubo_smoke_server，其退役后（#681）迁移到 simulator
+robot_server（协议严格超集）。基本命令的真实环路（GETPOSE 解析、ERROR 路径、
+抓放流程、RELEASE 幂等双发）由 tests/simulator/test_robot_server.py 用同一
+真实 RobotClient 直连锁定，按非冗余判据本文件不再重复，只保留客户端语义。
 """
 
 from __future__ import annotations
 
 import asyncio
-import sys
-from pathlib import Path
+import math
 from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
-
-from aubo_smoke_server.server import start_tcp_server
-from aubo_smoke_server.state import ArmState
-
 from embodied_agent.robot.client import RobotClient, RobotCommandError
 from robot_protocol.pose import RobotPose
 from robot_protocol.speed import SpeedGear, normalize_speed_gear
+from simulator.net.robot_server import create_robot_server
+from simulator.world.layout import default_world
+
+# 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
+_DOWN_QUATERNION = (0.0, 1.0, 0.0, 0.0)
+
+
+def _down_pose(x: float, y: float, z: float) -> RobotPose:
+    return RobotPose(
+        x=x, y=y, z=z, qw=_DOWN_QUATERNION[0], qx=_DOWN_QUATERNION[1], qy=_DOWN_QUATERNION[2], qz=_DOWN_QUATERNION[3]
+    )
+
+
+async def _raw_command(port: int, line: str) -> str:
+    """裸 socket 发一行命令读一行响应（覆盖 client 没有方法的命令，如 STOP）。"""
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        writer.write((line + "\n").encode("ascii"))
+        await writer.drain()
+        return (await reader.readline()).decode("ascii").rstrip("\r\n")
+    finally:
+        writer.close()
 
 
 @pytest_asyncio.fixture()
-async def smoke():
-    """启动冒烟服务端（ephemeral port），yield (state, port)。"""
-    state = ArmState()
-    server = await start_tcp_server(state, "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
-    yield state, port
-    server.close()
-
-
-class TestCommandResponse:
-    @pytest.mark.asyncio
-    async def test_ok_command(self, smoke):
-        _, port = smoke
-        client = RobotClient("127.0.0.1", port)
-        await client.establish()
-        assert await client.grip() is True
-        await client.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_error_response_raises(self, smoke):
-        """冒烟服务回 ERROR,IK_FAIL → 抛 RobotCommandError。"""
-        state, port = smoke
-        state.error_cmd = "MOVEJ"
-        client = RobotClient("127.0.0.1", port)
-        await client.establish()
-        with pytest.raises(RobotCommandError, match="INJECTED"):
-            await client.movej(RobotPose())
-        await client.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_get_pose(self, smoke):
-        _, port = smoke
-        client = RobotClient("127.0.0.1", port)
-        await client.establish()
-        pose = await client.get_pose()
-        assert pose.x == pytest.approx(0.3)
-        assert pose.y == pytest.approx(-0.2)
-        assert pose.qw == pytest.approx(1.0)
-        await client.disconnect()
+async def sim_server():
+    """仿真机械臂服务端（ephemeral port，time_scale=100 加速）。"""
+    world = default_world(seed=42)
+    async with create_robot_server(world, "127.0.0.1", 0, time_scale=100.0) as server:
+        yield server
 
 
 class TestSpeedGear:
@@ -175,8 +162,6 @@ class TestLazyReconnect:
     @pytest.mark.asyncio
     async def test_reconnects_after_server_restart(self):
         """先连失败 → 服务起来后下条命令锁内重连成功。"""
-        state = ArmState()
-
         probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
         port = probe.sockets[0].getsockname()[1]
         probe.close()
@@ -186,14 +171,13 @@ class TestLazyReconnect:
         with pytest.raises(ConnectionError):
             await client.grip()
 
-        server = await start_tcp_server(state, "127.0.0.1", port)
-        try:
-            client._clear_cooldown()  # 上次失败进了冷却：本用例测惰性重连本身，显式放行
-            assert await client.grip() is True
-            assert state.connection_count == 1
-        finally:
-            await client.disconnect()
-            server.close()
+        world = default_world(seed=42)
+        async with create_robot_server(world, "127.0.0.1", port):
+            try:
+                client._clear_cooldown()  # 上次失败进了冷却：本用例测惰性重连本身，显式放行
+                assert await client.grip() is True
+            finally:
+                await client.disconnect()
 
     @pytest.mark.asyncio
     async def test_establish_soft_fail_then_lazy_reconnect(self):
@@ -207,20 +191,18 @@ class TestLazyReconnect:
         assert await client.establish() is False
         assert client.is_connected is False
 
-        state = ArmState()
-        server = await start_tcp_server(state, "127.0.0.1", port)
-        try:
-            client._clear_cooldown()  # 上次失败进了冷却：本用例测惰性重连本身，显式放行
-            assert await client.grip() is True
-            assert client.is_connected
-        finally:
-            await client.disconnect()
-            server.close()
+        world = default_world(seed=42)
+        async with create_robot_server(world, "127.0.0.1", port):
+            try:
+                client._clear_cooldown()  # 上次失败进了冷却：本用例测惰性重连本身，显式放行
+                assert await client.grip() is True
+                assert client.is_connected
+            finally:
+                await client.disconnect()
 
     @pytest.mark.asyncio
-    async def test_establish_returns_true_when_connected(self, smoke):
-        _, port = smoke
-        client = RobotClient("127.0.0.1", port, timeout=1.0)
+    async def test_establish_returns_true_when_connected(self, sim_server):
+        client = RobotClient("127.0.0.1", sim_server.port, timeout=1.0)
         assert await client.establish() is True
         assert client.is_connected
         await client.disconnect()
@@ -228,25 +210,25 @@ class TestLazyReconnect:
 
 class TestProbe:
     @pytest.mark.asyncio
-    async def test_probe_alive(self, smoke):
+    async def test_probe_alive(self, sim_server):
         """GETPOSE 真实往返 → True（复用业务连接）。"""
-        _, port = smoke
-        client = RobotClient("127.0.0.1", port)
+        client = RobotClient("127.0.0.1", sim_server.port)
         assert await client.probe() is True
         await client.disconnect()
 
     @pytest.mark.asyncio
-    async def test_probe_reuses_business_connection(self, smoke):
-        """探活复用业务连接（不开独立连接）：探活后即建立业务连接，且只占一个连接槽。
+    async def test_probe_reuses_business_connection(self, sim_server):
+        """探活复用业务连接（不开独立连接）：探活后即建立业务连接，后续业务命令直接可用。
 
-        单客户端服务端（VM/AUBO）下独立连接拿不到响应会假离线，故探活必须复用业务连接。
+        单客户端服务端（真机 VM/AUBO）下独立连接拿不到响应会假离线，故探活必须复用
+        业务连接。仿真服务端是多客户端，连接槽计数不可鉴别，不再断言连接数，保留
+        "探活建连 + 同连接服役业务"的行为断言。
         """
-        state, port = smoke
-        client = RobotClient("127.0.0.1", port)
+        client = RobotClient("127.0.0.1", sim_server.port)
         assert client.is_connected is False
         assert await asyncio.wait_for(client.probe(), timeout=5) is True
         assert client.is_connected is True  # 探活建立了业务连接
-        assert state.connection_count == 1  # 仅一个连接，无独立探活连接
+        assert await client.grip() is True  # 业务命令走同一连接正常服役
         await client.disconnect()
 
     @pytest.mark.asyncio
@@ -256,23 +238,35 @@ class TestProbe:
         assert await asyncio.wait_for(client.probe(), timeout=3.0) is False
 
     @pytest.mark.asyncio
-    async def test_probe_error_response(self, smoke):
-        """服务回 ERROR → False（服务异常也算探活失败）。"""
-        state, port = smoke
-        state.error_cmd = "GETPOSE"
-        client = RobotClient("127.0.0.1", port)
-        assert await client.probe() is False
-        await client.disconnect()
+    async def test_probe_error_response(self):
+        """服务回 ERROR → False（服务异常也算探活失败）。
+
+        仿真服务端 GETPOSE 无故障注入面，此分支用最小 I/O 替身（只伪造线路响应，
+        不含任何生产数学）。
+        """
+
+        async def _handler(reader, writer):
+            while await reader.readline():
+                writer.write(b"ERROR,INJECTED\n")
+                await writer.drain()
+
+        server = await asyncio.start_server(_handler, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            client = RobotClient("127.0.0.1", port)
+            assert await client.probe() is False
+            await client.disconnect()
+        finally:
+            server.close()
 
     @pytest.mark.asyncio
-    async def test_probe_skips_when_business_lock_held(self, smoke):
+    async def test_probe_skips_when_business_lock_held(self, sim_server):
         """运动命令持锁期间探活：直接判活，不抢锁、不断连（回归 #95/#91）。
 
         运动命令持 _cmd_lock 等待 lua 阻塞运动完成（可能 >2s）；探活若等锁会 2s
         超时断连、打断运动。快速路径让探活在锁占用时立即返回 True。
         """
-        _, port = smoke
-        client = RobotClient("127.0.0.1", port)
+        client = RobotClient("127.0.0.1", sim_server.port)
         await client.establish()
         assert client.is_connected is True
 
@@ -301,63 +295,46 @@ class TestShieldCancelSemantics:
     """验证 _send_command 的 shield/lock 语义。"""
 
     @pytest.mark.asyncio
-    async def test_cancel_inflight_transaction_still_completes(self, smoke, wait_until):
-        """外层协程被取消时，shield 保护的事务仍把响应从 socket 读完。"""
-        state, port = smoke
-        state.latency = 0.1  # 仅制造在途窗口（取消落在事务中段），非断言对象
-        client = RobotClient("127.0.0.1", port, timeout=5.0)
-        await client.establish()
+    async def test_cancel_inflight_transaction_still_completes(self, wait_until):
+        """外层协程被取消时，shield 保护的事务仍把响应从 socket 读完。
 
-        task = asyncio.create_task(client.movej(RobotPose(x=0.1, y=0.2, z=0.3)))
-        await wait_until(lambda: client._cmd_lock.locked())  # 等事务持锁在途
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        仿真服务端 VERY_SLOW 长路程制造在途窗口（约 45s，不会自然跑完）。先等法兰
+        真动起来保证取消落在事务中段；取消后外层取消处理器会等 shield 事务读完响应
+        才结束，故立即由裸 socket 发 STOP 终结在途运动——shield 读到 ERROR,STOPPED
+        才释放锁，后续命令不与残留事务并发 readline（锁释放后连接正常服役）。
+        """
+        world = default_world(seed=42)
+        async with create_robot_server(world, "127.0.0.1", 0, time_scale=1.0) as server:
+            client = RobotClient("127.0.0.1", server.port, timeout=30.0)
+            await client.establish()
+            try:
+                start = await client.get_pose()
+                task = asyncio.create_task(client.movej(_down_pose(0.5, 0.3, 0.2), SpeedGear.VERY_SLOW))
+                await wait_until(  # 等运动真在途（法兰已离起点），保证取消落在事务中段
+                    lambda: math.dist(
+                        (world.toolhead.flange.x, world.toolhead.flange.y, world.toolhead.flange.z),
+                        (start.x, start.y, start.z),
+                    )
+                    > 1e-3
+                )
+                task.cancel()
+                # 取消处理器等 shield 事务读响应：立即 STOP 喂它 ERROR,STOPPED 退出
+                assert await _raw_command(server.port, "STOP") == "OK"
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                await wait_until(lambda: not client._cmd_lock.locked())  # shield 事务完成、锁释放
 
-        await wait_until(lambda: not client._cmd_lock.locked())  # 等 shield 事务完成、锁释放
-
-        state.latency = 0.0
-        assert await client.grip() is True
-        await client.disconnect()
-
-    @pytest.mark.asyncio
-    async def test_stop_after_cancel_works(self, smoke, wait_until):
-        """取消后发送 STOP：锁在事务完成后才释放，STOP 不会与残留事务并发 readline。"""
-        state, port = smoke
-        state.latency = 0.1  # 仅制造在途窗口（取消落在事务中段），非断言对象
-        client = RobotClient("127.0.0.1", port, timeout=5.0)
-        await client.establish()
-
-        task = asyncio.create_task(client.movej(RobotPose(x=0.1, y=0.2, z=0.3)))
-        await wait_until(lambda: client._cmd_lock.locked())  # 等事务持锁在途
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-
-        await wait_until(lambda: not client._cmd_lock.locked())  # 等 shield 事务完成、锁释放
-
-        state.latency = 0.0
-        assert await client.grip() is True
-        await client.disconnect()
+                assert await client.grip() is True
+            finally:
+                await client.disconnect()
 
 
 class TestReleaseDoubleSend:
-    """release() 双发兜底回归（issue #207）：物理层无回读校验，连发两次 RELEASE 防偶发丢失。"""
+    """release() 双发兜底回归（issue #207）：物理层无回读校验，连发两次 RELEASE 防偶发丢失。
 
-    @pytest.mark.asyncio
-    async def test_release_sends_exactly_two_commands(self, smoke):
-        """真实 TCP 环路：一次 release() 发出 exactly 2 条 RELEASE，均等到 OK，间隔 ~0.3s。"""
-        state, port = smoke
-        client = RobotClient("127.0.0.1", port)
-        await client.establish()
-        assert await client.release() is True
-        await client.disconnect()
-
-        releases = [e for e in state.command_log if e["command"] == "RELEASE"]
-        assert len(releases) == 2, f"应发 2 条 RELEASE，实际: {[e['raw'] for e in state.command_log]}"
-        assert all(e["response"] == "OK" for e in releases)  # 两次都等到了响应
-        interval = releases[1]["time"] - releases[0]["time"]
-        assert 0.25 <= interval <= 1.0, f"双发间隔应 ~0.3s，实际 {interval:.3f}s"
+    真实环路的双发幂等由 tests/simulator/test_robot_server.py 锁定（仿真服务端
+    RELEASE 幂等恒回 OK，release() 双发两次都必须 OK），本类只锁客户端双发计数语义。
+    """
 
     @pytest.mark.asyncio
     async def test_first_failure_still_sends_second(self):

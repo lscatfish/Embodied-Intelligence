@@ -270,7 +270,6 @@ data/
 calibration_data/
 runtime_config/
 !tools/vm_smoke_server/data/
-!tools/aubo_smoke_server/data/
 !tests/embodied_agent/data/
 hardware_refs/aubo_dev/
 .qoder/
