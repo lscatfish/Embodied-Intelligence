@@ -1,9 +1,10 @@
-"""PlaneCalibrationService 平面标定会话状态机直测（issue #649 模块 2）。
+"""PlaneCalibrationService 平面标定序列会话直测（issue #649 模块 2；#672 期 3 PR-B 序列引擎形态）。
 
-直接注入 fake 依赖驱动：前置校验（模块 1 已发布）→ 阶段 A 槽底多拍聚合
-（原地拍 / 平移点动+拍 / 自动网格扫）→ confirm_slots（槽底 = 各槽中位数的
-中位数；覆盖不足只警告不阻断）→ 阶段 B 台面块顶多拍 → confirm_table
-（sanity 警告不阻断；update_plane_archives 写盘 + 指纹变化）。
+直接注入 fake 依赖驱动：前置校验（模块 1 已发布）→ slot 盘面步（必需多点步：
+confirm 载荷 action 承载 touch 触摸入账（存档唯一来源）/ capture 原地拍 /
+grid_sweep 自动网格扫，逐次推进）→ 缺省 confirm（盘面 = 触摸中位；覆盖不足只警告
+不阻断；网格游标归零）→ table 台面步（块顶触摸）→ 缺省 confirm（台面 = 块顶中位
+− 块高；sanity 警告不阻断；update_plane_archives 写盘 + 指纹变化）。
 检测像素经 camera_model_testkit 投影 oracle 生成（与生产解算数学自洽）。
 """
 
@@ -37,6 +38,7 @@ from color_testkit import EN_RED  # noqa: E402
 
 from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
 from embodied_agent.calibration.plane_session import (  # noqa: E402
+    PLANE_SEQUENCE,
     PlaneCalibrationError,
     PlaneCalibrationService,
 )
@@ -53,6 +55,11 @@ BLOCK_HEIGHT = ANCHOR_TOUCH - SLOT_FLOOR_TOUCH  # = 0.03
 BLOCK_XY = (0.466, -0.244)  # 源区台面上标定块中心
 # 六槽印刷世界位置（85mm 间距，与 homography 会话同源）
 SLOT_CENTERS = {en: (0.42 + 0.085 * i, -0.24) for i, en in enumerate(ZH_TO_EN.values())}
+
+# 子动作载荷（#672 期 3 多点步 confirm 形态）
+TOUCH = {"action": "touch"}
+CAPTURE = {"action": "capture"}
+GRID_SWEEP = {"action": "grid_sweep"}
 
 
 class FakePlaneDetection:
@@ -132,10 +139,10 @@ def _make_service(tmp_path, *, robot=None, detection=None, publish_model: bool =
     return service, robot, store
 
 
-async def _touch_at(robot: FakeRobot, service: PlaneCalibrationService, z: float) -> dict:
+async def _touch_at(robot: FakeRobot, service: PlaneCalibrationService, z: float, step: str = "slot") -> dict:
     """把 fake 臂摆到指定 z（姿态任意——触摸只读 GETPOSE z）并记录一次触摸。"""
     robot.pose = RobotPose(0.4, -0.2, z, *flange_pose().quaternion)
-    return await service.touch()
+    return await service.confirm_step(step, TOUCH)
 
 
 @pytest.mark.asyncio
@@ -147,12 +154,20 @@ async def test_start_requires_published_model(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_start_requires_color_and_enters_slot(tmp_path):
+async def test_start_builds_sequence_and_enters_slot(tmp_path):
+    """start 即建序列（PLANE_SEQUENCE 实例化）并进入首步：phase 由游标派生 = slot，
+    sequence 聚合含两步中文显示名（前端步骤条数据源）。"""
     service, _robot, _store = _make_service(tmp_path)
     res = await service.start(color=EN_RED)
     assert res["ok"] is True
     assert res["phase"] == "slot"
-    assert service.session_view()["color"] == EN_RED
+    view = service.session_view()
+    assert view["color"] == EN_RED
+    assert [s["id"] for s in view["sequence"]] == [step.id for step in PLANE_SEQUENCE]
+    assert [s["label"] for s in view["sequence"]] == ["盘面标定", "台面标定"]
+    assert view["sequence"][0]["state"] == "active"
+    assert view["sequence"][1]["state"] == "pending"
+    assert view["current"] == "slot"
 
 
 @pytest.mark.asyncio
@@ -165,7 +180,8 @@ async def test_slot_floor_is_touch_median(tmp_path):
     await _touch_at(robot, service, SLOT_FLOOR_TOUCH + 0.001)
     res = await _touch_at(robot, service, SLOT_FLOOR_TOUCH)
     assert res["slot_touch_count"] == 3
-    res = await service.confirm_slots()
+    assert res["done"] is False  # 多点步逐次推进不推游标
+    res = await service.confirm_step("slot")
     assert res["phase"] == "table"
     assert res["slot_floor_touch_z"] == pytest.approx(SLOT_FLOOR_TOUCH, abs=1e-9)
     assert res["block_height_m"] == pytest.approx(BLOCK_HEIGHT, abs=1e-9)
@@ -178,12 +194,12 @@ async def test_partial_visibility_tolerated(tmp_path):
     detection = service._detection
     detection.miss = {to_en("黄"), to_en("紫")}
     await service.start(color=EN_RED)
-    await service.capture()
+    await service.confirm_step("slot", CAPTURE)
     view = service.session_view()
     covered = sum(1 for c in ZH_TO_EN.values() if view["slot_counts"].get(c, 0) > 0)
     assert covered == 4
     await _touch_at(robot, service, SLOT_FLOOR_TOUCH)
-    res = await service.confirm_slots()
+    res = await service.confirm_step("slot")
     assert res["phase"] == "table"
 
 
@@ -194,13 +210,13 @@ async def test_multi_detect_skips_frame_and_warns(tmp_path):
     detection = service._detection
     await service.start(color=EN_RED)
     detection.multi[EN_RED] = 2
-    await service.capture()
+    await service.confirm_step("slot", CAPTURE)
     view = service.session_view()
     assert view["slot_counts"].get(EN_RED, 0) == 0
     assert view["slot_skipped"].get(EN_RED, 0) == 1
     assert any("残留物块" in w for w in view["warnings"])
     # 下一帧正常：RED 可入账
-    await service.capture()
+    await service.confirm_step("slot", CAPTURE)
     assert service.session_view()["slot_counts"].get(EN_RED, 0) == 1
 
 
@@ -211,39 +227,41 @@ async def test_coverage_insufficient_warns_but_not_blocks(tmp_path):
     detection = service._detection
     detection.miss = {to_en(c) for c in ("橙", "黄", "绿", "蓝", "紫")}
     await service.start(color=EN_RED)
-    await service.capture()  # 仅 RED 1 样本
+    await service.confirm_step("slot", CAPTURE)  # 仅 RED 1 样本
     await _touch_at(robot, service, SLOT_FLOOR_TOUCH)
-    res = await service.confirm_slots()
+    res = await service.confirm_step("slot")
     assert res["phase"] == "table"  # 不阻断
     assert any("覆盖不足" in w for w in res["warnings"])
     assert any("样本不足" in w for w in res["warnings"])
 
 
 @pytest.mark.asyncio
-async def test_confirm_slots_requires_samples(tmp_path):
-    """零触摸确认盘面 → 显式报错（全触摸链后触摸是唯一存档来源，issue #660）。"""
+async def test_slot_confirm_requires_touch_samples(tmp_path):
+    """零触摸确认盘面 → 显式报错（全触摸链后触摸是唯一存档来源，issue #660），
+    本步不完成、游标停在 slot。"""
     service, _robot, _store = _make_service(tmp_path)
     detection = service._detection
     detection.miss = set(ZH_TO_EN.values())
     await service.start(color=EN_RED)
-    await service.capture()  # 全空检，无视觉样本（即使有也不再顶存档）
+    await service.confirm_step("slot", CAPTURE)  # 全空检，无视觉样本（即使有也不再顶存档）
     with pytest.raises(PlaneCalibrationError, match="还没有任何盘面触摸样本"):
-        await service.confirm_slots()
+        await service.confirm_step("slot")
+    assert service.session_view()["phase"] == "slot"
 
 
 @pytest.mark.asyncio
 async def test_table_happy_path_publishes_archives(tmp_path):
     """全触摸链（issue #660/#661）：块顶触摸中位 → 台面 = 块顶 − 块高（差分精确值）；
-    写盘平面存档 + 指纹变化。"""
+    写盘平面存档 + 指纹变化；table 步完成即序列完成、会话清空。"""
     service, robot, store = _make_service(tmp_path)
     await service.start(color=EN_RED)
     await _touch_at(robot, service, SLOT_FLOOR_TOUCH)
-    await service.confirm_slots()
-    await _touch_at(robot, service, TABLE_TOUCH + BLOCK_HEIGHT - 0.0005)
-    await _touch_at(robot, service, TABLE_TOUCH + BLOCK_HEIGHT + 0.0005)
-    res = await _touch_at(robot, service, TABLE_TOUCH + BLOCK_HEIGHT)
+    await service.confirm_step("slot")
+    await _touch_at(robot, service, TABLE_TOUCH + BLOCK_HEIGHT - 0.0005, step="table")
+    await _touch_at(robot, service, TABLE_TOUCH + BLOCK_HEIGHT + 0.0005, step="table")
+    res = await _touch_at(robot, service, TABLE_TOUCH + BLOCK_HEIGHT, step="table")
     assert res["table_touch_count"] == 3
-    res = await service.confirm_table()
+    res = await service.confirm_step("table")
     assert res["published"] is True
     assert res["table_touch_z"] == pytest.approx(TABLE_TOUCH, abs=1e-9)
     assert res["slot_floor_touch_z"] == pytest.approx(SLOT_FLOOR_TOUCH, abs=1e-9)
@@ -261,10 +279,10 @@ async def test_table_sanity_warns_not_blocks(tmp_path):
     service, robot, store = _make_service(tmp_path)
     await service.start(color=EN_RED)
     await _touch_at(robot, service, SLOT_FLOOR_TOUCH)
-    await service.confirm_slots()
+    await service.confirm_step("slot")
     # 块顶触摸 ≈ 托盘上块顶（未挪走）→ 台面 ≈ 盘面 → 触发 sanity 警告
-    await _touch_at(robot, service, ANCHOR_TOUCH)
-    res = await service.confirm_table()
+    await _touch_at(robot, service, ANCHOR_TOUCH, step="table")
+    res = await service.confirm_step("table")
     assert res["published"] is True
     assert any("台面高于盘面" in w for w in res["warnings"])
     # 存档仍写入（警告不阻断）
@@ -272,14 +290,15 @@ async def test_table_sanity_warns_not_blocks(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_confirm_table_requires_table_samples(tmp_path):
-    """阶段 B 无块顶触摸样本 → 显式报错（全触摸链，issue #660）。"""
+async def test_table_confirm_requires_table_samples(tmp_path):
+    """阶段 B 无块顶触摸样本 → 显式报错（全触摸链，issue #660），游标停在 table。"""
     service, robot, _store = _make_service(tmp_path)
     await service.start(color=EN_RED)
     await _touch_at(robot, service, SLOT_FLOOR_TOUCH)
-    await service.confirm_slots()
+    await service.confirm_step("slot")
     with pytest.raises(PlaneCalibrationError, match="还没有任何块顶触摸样本"):
-        await service.confirm_table()
+        await service.confirm_step("table")
+    assert service.session_view()["phase"] == "table"
 
 
 @pytest.mark.asyncio
@@ -287,13 +306,13 @@ async def test_grid_sweep_moves_and_accounts_all_slots(tmp_path):
     """自动网格扫：逐点移动+拍照入账；九点全扫完 grid_done，每槽 9 样本。"""
     service, robot, _store = _make_service(tmp_path)
     await service.start(color=EN_RED)
-    res = await service.grid_sweep()
+    res = await service.confirm_step("slot", GRID_SWEEP)
     assert res["index"] == 0
     assert res["grid_done"] is False
     # 网格点移动改变了臂位姿（以观察位为中心平移）
     assert robot.moves
     for _ in range(8):
-        res = await service.grid_sweep()
+        res = await service.confirm_step("slot", GRID_SWEEP)
     assert res["grid_done"] is True
     view = service.session_view()
     assert view["grid_done"] is True
@@ -302,20 +321,20 @@ async def test_grid_sweep_moves_and_accounts_all_slots(tmp_path):
 
 @pytest.mark.asyncio
 async def test_grid_cursor_resets_entering_table_phase(tmp_path):
-    """issue #652 回归：阶段 A 扫满 9 点后 confirm_slots，阶段 B 网格游标必须归零——
+    """issue #652 回归：阶段 A 扫满 9 点后确认盘面，阶段 B 网格游标必须归零——
     否则阶段 B 网格扫游标越界不可达（前端 planeGridDone 闩锁同源）。"""
     service, robot, _store = _make_service(tmp_path)
     await service.start(color=EN_RED)
     for _ in range(9):
-        await service.grid_sweep()
+        await service.confirm_step("slot", GRID_SWEEP)
     assert service.session_view()["grid_done"] is True
     await _touch_at(robot, service, SLOT_FLOOR_TOUCH)
-    res = await service.confirm_slots()
+    res = await service.confirm_step("slot")
     assert res["phase"] == "table"
     assert res["grid_index"] == 0
     assert res["grid_done"] is False
     # 阶段 B 网格扫可用：以源区观察位为中心逐点移动并入账
-    res = await service.grid_sweep()
+    res = await service.confirm_step("table", GRID_SWEEP)
     assert res["index"] == 0
     assert res["grid_done"] is False
     assert abs(robot.moves[-1].x - SOURCE_OBS.x) <= 0.041
@@ -323,14 +342,43 @@ async def test_grid_cursor_resets_entering_table_phase(tmp_path):
     assert service.session_view()["table_sample_count"] == 1
     # 本阶段扫满后再扫 → 明确提示已扫完，而非对用户无意义的序号越界
     for _ in range(8):
-        await service.grid_sweep()
+        await service.confirm_step("table", GRID_SWEEP)
     with pytest.raises(PlaneCalibrationError, match="已扫完"):
-        await service.grid_sweep()
+        await service.confirm_step("table", GRID_SWEEP)
+
+
+@pytest.mark.asyncio
+async def test_sequence_cursor_guards(tmp_path):
+    """游标守卫：只有当前步骤可驱动——slot 阶段操作 table 步报「不可操作」；
+    未知子动作报错；完成后（发布后）再驱动报无会话。"""
+    service, robot, _store = _make_service(tmp_path)
+    await service.start(color=EN_RED)
+    with pytest.raises(PlaneCalibrationError, match="不可操作"):
+        await service.confirm_step("table", TOUCH)
+    with pytest.raises(PlaneCalibrationError, match="未知子动作"):
+        await service.confirm_step("slot", {"action": "teleport"})
+    await _touch_at(robot, service, SLOT_FLOOR_TOUCH)
+    await service.confirm_step("slot")
+    await _touch_at(robot, service, TABLE_TOUCH + BLOCK_HEIGHT, step="table")
+    await service.confirm_step("table")
+    with pytest.raises(PlaneCalibrationError, match="未开始"):
+        await service.confirm_step("table", TOUCH)
+
+
+@pytest.mark.asyncio
+async def test_required_step_skip_rejected(tmp_path):
+    """plane 两步均为必需（触摸是存档唯一来源，无可选增强件）：skip 被引擎拒绝，
+    游标不动。"""
+    service, _robot, _store = _make_service(tmp_path)
+    await service.start(color=EN_RED)
+    with pytest.raises(PlaneCalibrationError, match="不可跳过"):
+        await service.skip_step("slot")
+    assert service.session_view()["phase"] == "slot"  # 游标未动
 
 
 @pytest.mark.asyncio
 async def test_jog_translation_only_uses_step_table(tmp_path):
-    """平移点动：仅 x/y/z、步长表校验、旋转不提供。"""
+    """平移点动：仅 x/y/z、步长表校验、旋转不提供；两阶段（slot/table）均放行。"""
     service, robot, _store = _make_service(tmp_path)
     await service.start(color=EN_RED)
     x0 = robot.pose.x
@@ -342,6 +390,10 @@ async def test_jog_translation_only_uses_step_table(tmp_path):
         await service.jog(axis="x", direction=1, translation_step_mm=0.3)
     with pytest.raises(PlaneCalibrationError, match="direction"):
         await service.jog(axis="x", direction=2, translation_step_mm=1.0)
+    # table 步同样放行（触摸就位依赖点动）
+    await _touch_at(robot, service, SLOT_FLOOR_TOUCH)
+    await service.confirm_step("slot")
+    await service.jog(axis="z", direction=-1, translation_step_mm=1.0)
 
 
 @pytest.mark.asyncio
@@ -352,14 +404,14 @@ async def test_orientation_guard_rejects_capture(tmp_path):
     ref = robot.pose
     robot.pose = RobotPose(ref.x, ref.y, ref.z, *rpy_to_quaternion(0.0, 0.0, math.radians(30.0)))
     with pytest.raises(PlaneCalibrationError, match="朝向"):
-        await service.capture()
+        await service.confirm_step("slot", CAPTURE)
 
 
 @pytest.mark.asyncio
 async def test_cancel_discards_session(tmp_path):
     service, _robot, store = _make_service(tmp_path)
     await service.start(color=EN_RED)
-    await service.capture()
+    await service.confirm_step("slot", CAPTURE)
     res = await service.cancel()
     assert res == {"ok": True, "active": False}
     assert service.session_view() == {"active": False}
@@ -404,7 +456,7 @@ async def test_slot_detection_uses_session_observation_waypoint(tmp_path):
     )
     await service.start(color=EN_RED)
     assert service.session_view()["active"] is True
-    await service.capture()
+    await service.confirm_step("slot", CAPTURE)
     # 阶段 A 六色逐色 detect 的 waypoint 均为会话实际观察位（custom_obs）
     assert detection.last_waypoint == "custom_obs"
 
@@ -421,7 +473,7 @@ async def test_touch_requires_drop_below_observation(tmp_path):
     await service.start(color=EN_RED)
     # 臂在模型基准（观察位）高度——未下降
     with pytest.raises(PlaneCalibrationError, match="观察位附近"):
-        await service.touch()
+        await service.confirm_step("slot", TOUCH)
     # 下降到盘面 → 入账
     res = await _touch_at(robot, service, SLOT_FLOOR_TOUCH)
     assert res["slot_touch_count"] == 1
@@ -433,9 +485,9 @@ async def test_cross_check_warns_on_vision_touch_deviation(tmp_path):
     service, robot, _store = _make_service(tmp_path)
     service._detection.slot_z_offset = 0.005  # 视觉估高比触摸高 5mm（渗色/漂移场景）
     await service.start(color=EN_RED)
-    await service.capture()  # 视觉样本（偏高 5mm）
+    await service.confirm_step("slot", CAPTURE)  # 视觉样本（偏高 5mm）
     await _touch_at(robot, service, SLOT_FLOOR_TOUCH)
-    res = await service.confirm_slots()
+    res = await service.confirm_step("slot")
     assert res["phase"] == "table"  # 不阻断
     assert any("视觉估高与触摸盘面偏差" in w for w in res["warnings"])
     assert res["slot_floor_touch_z"] == pytest.approx(SLOT_FLOOR_TOUCH, abs=1e-9)  # 以触摸为准
