@@ -18,7 +18,6 @@ from camera_model_testkit import (  # noqa: E402
     ANCHOR_TOUCH,
     CUP_OFFSET,
     FOCAL,
-    OBS_XY,
     consistent_detection,
     flange_pose,
 )

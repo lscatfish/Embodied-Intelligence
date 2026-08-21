@@ -129,6 +129,15 @@ def build_backend(
     return store, backend, archives
 
 
+def mask_area_px(corners_px) -> float:
+    """掩码像素面积（与生产 detector 的 cv2.contourArea 同语义）。
+
+    估高（#639 面积口径）消费的是像素面积而非世界 mm²；合成检测与
+    解算测试共用此唯一实现。
+    """
+    return float(cv2.contourArea(np.asarray(corners_px, dtype=np.float32).reshape(-1, 1, 2)))
+
+
 def consistent_detection(
     world_xy,
     *,
@@ -156,5 +165,5 @@ def consistent_detection(
         "center_v": float(center[1]),
         "corners_px": corners_px,
         "angle_deg": angle_deg,
-        "area": float(size_mm * size_mm),
+        "area": mask_area_px(corners_px),
     }

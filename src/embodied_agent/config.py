@@ -62,9 +62,9 @@ class AppConfig(BaseSettings):
     # hover = 工作高度 + hover_clearance；下降终点 = 本块检测 Z（OpenCV）/ work_z（VM）。
     # 旧绝对值配置（safe_height/descend_distance）因台面变化过期曾致撞机（issue #125 撞机修复）。
     hover_clearance: float = 0.05  # 抓放 hover 相对工作高度的抬升余量（米，>0 保证轨迹高于物块顶）
-    # 吸取下压量（#590）：OpenCV 估高含方块侧面色带 → 系统性偏早停，下降终点压过
-    # 检测 Z 这一量吃进弹簧（行程约 1cm，spec 只许弹簧吃 ±2mm 噪声——默认值按
-    # spec 假设保守取 4mm，真机验收实测后调整）。仅 OpenCV 链生效。
+    # 吸取下压量：下降终点压过检测 Z 的量，作吸盘弹簧安全余量（估高面积口径
+    # 后偏早停根因已消除，#639；余量保留兜底现场不确定因素，GUI 设置页可调，
+    # 行程约 1cm）。仅 OpenCV 链生效。
     grip_press_m: float = 0.004
     # 吸盘时序（issue #162）：Lua 端 DO 切换后仅 0.5s 盲等且无真空传感器反馈，
     # 残压/真空建立不足时立即 ascend 会把物块带上移、中途掉落。这里在 Python 侧追加 settle。

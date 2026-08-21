@@ -223,10 +223,12 @@ class OpenCVDetectBackend:
             else:
                 # 单目估高逐检测兜底（US22）：个别误识别轮廓的估高越界只跳过该检测，
                 # 不中止整帧（与标定会话 _estimate_plane_from_frame 同口径）。
+                # 面积口径（#639）：掩码像素面积 + 质心，不再消费角点边长。
                 try:
                     plane_touch_z = await asyncio.to_thread(
                         model.estimate_plane_touch_z,
-                        corners,
+                        float(det["area"]),
+                        (float(det["center_u"]), float(det["center_v"])),
                         capture_pose=capture_pose,
                         size_mm=self._block_edge_mm,
                     )
