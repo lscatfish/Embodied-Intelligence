@@ -51,7 +51,7 @@ def client(tmp_path):
 
 def test_delete_correction_returns_public_contract(client):
     assert client.client.post("/api/verticality/session/start", json={"scene_confirmed": True}).status_code == 200
-    confirmed = client.client.post("/api/verticality/session/confirm")
+    confirmed = client.client.post("/api/verticality/session/step/jogging/confirm")
     assert confirmed.status_code == 200
     assert confirmed.json()["calibrated"] is True
 
@@ -65,7 +65,7 @@ def test_delete_correction_returns_public_contract(client):
 def test_delete_correction_requires_confirmation(client):
     """不带 confirmed=true 时拒绝删除（409 confirmation_required），落盘保留。"""
     assert client.client.post("/api/verticality/session/start", json={"scene_confirmed": True}).status_code == 200
-    client.client.post("/api/verticality/session/confirm")
+    client.client.post("/api/verticality/session/step/jogging/confirm")
     response = client.client.delete("/api/verticality/correction")
     assert response.status_code == 409
     assert response.json()["detail"]["reason"] == "confirmation_required"
