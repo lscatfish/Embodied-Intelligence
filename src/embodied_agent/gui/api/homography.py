@@ -264,6 +264,15 @@ def create_homography_router(
         except PlaneCalibrationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
+    @router.post("/calibration/plane/touch")
+    async def plane_touch():
+        """记录一次触摸（issue #660/#661 全触摸链）：阶段 A 盘面任意空位 / 阶段 B 标定块顶面，
+        GETPOSE z 入账——高度只信触摸，面积估高仅作交叉校验。"""
+        try:
+            return await plane_service.touch()
+        except PlaneCalibrationError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
     @router.post("/calibration/plane/grid_sweep")
     async def plane_grid_sweep(req: PlaneGridSweepRequest = PlaneGridSweepRequest()):
         try:

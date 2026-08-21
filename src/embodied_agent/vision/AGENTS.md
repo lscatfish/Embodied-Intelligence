@@ -41,7 +41,7 @@
   - 逐检测 Z：方块/已放块的检测输出 (XY, Z, 角度) 三元组，Z 由 30mm 顶面面积先验当帧单目估出（面积口径 #639）；槽色块检测用存档槽底平面（`PLANE_SLOT_FLOOR`），XY 精度稳定不随帧抖；抓取下降以 `grip_press_m` 下压量过检测 Z，该量语义为吸盘弹簧安全余量（GUI 设置页可调）。
   - 链路签名：`DetectBackend.detect(..., plane=None)` 携带平面语义，`VmDetectAdapter` 忽略该参数（VM 无模型概念，Z 取 work_z 不变），`OpenCVDetectBackend` 的 concrete `detect_with_evidence(..., plane=None)` 在 VisionService 内部使用同一语义。`detect_trays` / `find_tray` / `find_tray_detailed` / `confirm_placed` 走 `PLANE_SLOT_FLOOR`；块检测走逐检测估高。`CalibrationNotReadyError(reason)` 单参。
   - 存档缺省语义（#649）：模型已发布但平面存档未标定（模块 1 完成、模块 2 未做）的窗口期，`PLANE_SLOT_FLOOR` 槽检测遇 `plane_archives=None` 抛 `PlaneNotCalibratedError`（明确业务错误「平面未标定，请先完成平面标定」，含空检帧，GUI 可见），不静默用错平面；`plane=None` 逐检测估高路径不受影响。GUI 标定页模型状态经 `GET /api/calibration/homography/status` 的 `plane_calibrated` 展示平面标定状态。
-  - `TrayObject.z` 语义：槽底接触高度（存档平面）；放置下压深度 = z + 本块高度（本块顶检测 Z − 台面存档），由装配步（assembly_step）拿到抓取块后计算。`VisionService.table_plane_touch_z()` 提供台面存档读取。
+  - `TrayObject.z` 语义：盘面接触高度（存档平面；槽位印刷与盘面同平面，槽无深度）；放置 z = z + 块高（全触摸链：anchor 块顶触摸 − 盘面触摸，issue #660/#661），由装配步（assembly_step）计算。`VisionService.table_plane_touch_z()` 提供台面存档读取，`VisionService.block_height_m()` 提供块高读取（运行期唯一读取点，未标定/VM 返回 None）。
   - 守卫：拍照朝向与标定基准差 >1° 拒绝解算（`ObservationPoseMismatchError`，ADR 0014 延续）；旧「拍照高度差 5mm 拒绝」闸已删除；不设拍照高度上限闸。
 - **协议扩展方式**：视觉侧改协议（如规划中的 V3：请求携带机器人位姿 x,y,r、VM 直接返回世界坐标）时，新增 `VmProtocolV3` 策略类并注册进 `protocol.py` 的 `_PROTOCOLS` 表，再把 .env 的 `VM_PROTOCOL` 切到新 name——业务层（VisionService/任务对象）不动。
 

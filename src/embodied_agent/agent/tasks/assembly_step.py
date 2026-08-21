@@ -176,18 +176,19 @@ class AssemblyStepExecutor:
             )
 
         table_touch = self._vision.table_plane_touch_z()
+        block_height = self._vision.block_height_m()
         pick_target = block.to_pick_target()
-        if table_touch is not None and self._config is not None:
-            # 吸取下压：下降终点压过检测 Z 由弹簧吸收（安全余量，量进配置；
-            # 估高已为面积口径，#639）
-            pick_target = replace(pick_target, z=pick_target.z - self._config.grip_press_m)
+        if table_touch is not None and block_height is not None and self._config is not None:
+            # 抓取 z = 台面触摸 + 块高 − 下压（全触摸链，issue #660/#661：面积估高不再进
+            # 指令 z——渗色/光照漂移曾使块高系统性低估、指令 z 随 anchor 手感漂移）；
+            # 下压量由弹簧吸收（安全余量，量进配置）
+            pick_target = replace(pick_target, z=table_touch + block_height - self._config.grip_press_m)
         await motion.pick_block(pick_target)
         self._cancel.checkpoint()
-        # 放置深度按本块高度抬升（#590）：块高厘米级不固定，下压 = 槽底接触高度 +
-        # 本块高度（本块顶检测 Z − 台面存档）；VM 后端无存档，沿用其 z 语义不动
+        # 放置 z = 盘面触摸 + 块高（全触摸链，issue #660）；VM 后端无存档，沿用其 z 语义不动
         place_target = tray.to_place_target()
-        if table_touch is not None:
-            place_target = replace(place_target, z=tray.z + (block.z - table_touch))
+        if block_height is not None:
+            place_target = replace(place_target, z=tray.z + block_height)
         # tray_key 路由自动补偿层 B（issue #265）；缺省行为与无补偿时完全一致
         await motion.place_block(place_target, tray_key=WorkspaceObject.tray(target_color).constellation_key)
         self._cancel.checkpoint()

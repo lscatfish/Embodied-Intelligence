@@ -186,9 +186,17 @@
           <span class="dim">{{ planePhase === 'slot' ? $t('plane.hintSlot') : $t('plane.hintTable') }}</span>
         </div>
 
-        <!-- 三种拍摄方式 -->
+        <!-- 触摸入账（全触摸链，issue #660/#661）：高度只信触摸，面积估高仅交叉校验 -->
         <div class="row">
-          <button class="primary" :disabled="busy || planeGridSweeping" @click="planeRunGridSweep">{{ $t('plane.gridSweep') }}</button>
+          <button class="primary" :disabled="busy || planeGridSweeping" @click="onPlaneTouch">
+            {{ planePhase === 'slot' ? $t('plane.touchSlot') : $t('plane.touchTable') }}
+          </button>
+          <span class="dim">{{ $t('plane.touchCount') }}:</span>
+          <span class="mono">{{ planePhase === 'slot' ? planeSlotTouchCount : planeTableTouchCount }}</span>
+        </div>
+        <!-- 拍照（可选交叉校验：面积估高与触摸中位对账，偏差点名警告） -->
+        <div class="row">
+          <button :disabled="busy || planeGridSweeping" @click="planeRunGridSweep">{{ $t('plane.gridSweep') }}</button>
           <button :disabled="busy || planeGridSweeping" @click="onPlaneCapture">{{ $t('plane.capture') }}</button>
         </div>
         <div class="row">
@@ -227,10 +235,10 @@
           <button class="primary" :disabled="busy || planeGridSweeping" @click="onPlaneConfirmSlots">{{ $t('plane.confirmSlots') }}</button>
         </div>
 
-        <!-- 阶段 B：块顶样本计数 + 确认台面 -->
+        <!-- 阶段 B：块顶触摸计数 + 确认台面 -->
         <div v-else class="row">
           <span class="dim">{{ $t('plane.tableSamples') }}:</span>
-          <span class="mono">{{ planeTableCount }}</span>
+          <span class="mono">{{ planeTableTouchCount }}</span>
           <span class="dim">{{ $t('homography.slotFloorZ') }}:</span>
           <span class="mono">{{ planeSlotFloorMm }}mm</span>
           <span class="dim">{{ $t('homography.blockHeight') }}:</span>
@@ -415,6 +423,8 @@ export default {
       planeSlotCounts: {},   // 每槽入账帧数（颜色 → 计数）
       planeSlotSkipped: {},  // 每槽因同色多检跳过的帧数
       planeTableCount: 0,
+      planeSlotTouchCount: 0,  // 阶段 A 盘面触摸次数（存档来源，issue #660）
+      planeTableTouchCount: 0, // 阶段 B 块顶触摸次数
       planeWarnings: [],
       planeResult: null,
       planeGridIndex: 0,
@@ -543,6 +553,8 @@ export default {
           this.planeSlotCounts = p.slot_counts || {}
           this.planeSlotSkipped = p.slot_skipped || {}
           this.planeTableCount = p.table_sample_count || 0
+          this.planeSlotTouchCount = p.slot_touch_count || 0
+          this.planeTableTouchCount = p.table_touch_count || 0
           this.planeWarnings = p.warnings || []
           this.planeGridIndex = p.grid_index || 0
           this.planeGridTotal = p.grid_total || 9
@@ -844,6 +856,16 @@ export default {
       this.planeTableCount = res.table_sample_count != null ? res.table_sample_count : this.planeTableCount
       if (res.warnings && res.warnings.length) this.planeWarnings = res.warnings
     },
+    async onPlaneTouch() {
+      // 记录一次触摸（issue #660/#661 全触摸链）：阶段 A 盘面任意空位 / 阶段 B 标定块顶面
+      await this.run(async () => {
+        const res = await api.planeTouch()
+        this.planeSlotTouchCount = res.slot_touch_count || 0
+        this.planeTableTouchCount = res.table_touch_count || 0
+        const n = this.planePhase === 'slot' ? res.slot_touch_count : res.table_touch_count
+        this.notify(this.$t('plane.touchRecorded', { z: (res.touch_z * 1000).toFixed(1), n }))
+      })
+    },
     async onPlaneCapture() {
       await this.run(async () => {
         const res = await api.planeCapture()
@@ -863,6 +885,8 @@ export default {
         this.planeSlotCounts = res.slot_counts || {}
         this.planeSlotSkipped = res.slot_skipped || {}
         this.planeTableCount = res.table_sample_count || 0
+        this.planeSlotTouchCount = res.slot_touch_count || 0
+        this.planeTableTouchCount = res.table_touch_count || 0
         this.planeWarnings = res.warnings || []
         this.planeSlotFloorMm = res.slot_floor_touch_z != null ? (res.slot_floor_touch_z * 1000).toFixed(1) : null
         this.planeBlockHeightMm = res.block_height_m != null ? (res.block_height_m * 1000).toFixed(1) : null

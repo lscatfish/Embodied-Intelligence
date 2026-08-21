@@ -63,6 +63,10 @@ class RecordingVision:
         # VM 后端无台面存档（#590）：返回 None，放置深度不做本块高度抬升，保持旧语义
         return None
 
+    def block_height_m(self):
+        # VM 后端无块高存档（#660）：返回 None，抓放 z 保持原语义
+        return None
+
 
 def make_ctx(*, robot_pose=AWAY_POSE, block_found=True, tray_found=True, placed_ok=True):
     robot = RecordingRobot(pose=robot_pose)
