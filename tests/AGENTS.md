@@ -53,6 +53,7 @@
 - `tests/embodied_agent/gui/payloads.py` 是 gui 测试请求体单一事实来源（issue #595 试点）：每个端点族一个工厂函数（`f(...核心语义参数..., **overrides)` 返回 dict），工厂实例化生产 Pydantic 请求模型并 `model_dump()`——字段名与字段默认值由生产模型单点拥有（改字段名/默认值只动模型，测试自动跟随），`overrides` 覆盖/追加个别字段（`{**Model(...).model_dump(), **overrides}`）。gui 路由测试的 HTTP 请求体一律经 payloads 工厂产出，不再手写 dict。
 - `tests/embodied_agent/vision/color_testkit.py` 是 vision 测试颜色名单一事实来源（issue #611）：中文色名锚点（`ZH_RED` 等，测试侧唯一定义处）＋英文色名自生产 `vision.colors.ZH_TO_EN` 派生（`EN_RED` 等，生产改名自动跟随）＋英文六色全集（`COLORS_EN`）。测试引用颜色名一律经此模块符号，不再手打字面量；数据集真值契约（检出数/像素/容差/照片名）不进本模块，留在各测试文件。
 - `tests/embodied_agent/vision/calibration_session_testkit.py` 是标定会话共享 I/O 替身单一事实来源（issue #682）：homography_sweep / plane_session 两会话测试共用的 `FakeRobot`/`FakeWaypoints`/`FakePlacementMotion`/`FakeMotionManager`/`FakeVision`/`FakeContext` 与缺省点位映射。缺省映射取 plane 版语义，sweep 场景观察位（SWEEP_OBS 可达性几何）由测试侧显式注入映射；两会话测试装配一律经此模块，不再各自复刻。
+- `tests/embodied_agent/speech/speech_testkit.py` 是语音客户端替身单一事实来源（issue #682）：`FakeSpeechClient` 合并原四处 mock 变体——Announcer 单测（auto_finish=False + hold/release 测 FIFO/打断 gate 语义）、step_testkit StepEnv（auto_finish=True 即发即完）、test_agent_flow（emit_wakeup/emit_asr 驱动事件链）、replay 回放栈（全 API）。跨目录引用经 sys.path.insert 后 import；测试里的语音客户端 mock 一律复用此类（可子类化覆盖时序），不再各自复刻。
 - 目录名不得与 Python 标准库重名（如 logging → infra）。
 - 真实 LLM 用例（`lm_studio_online` fixture）跨 xdist worker 互斥串行（issue #365，filelock 文件锁，锁文件在 `.pytest_cache/`）：本地 2B 模型被并发打会 400 terminated；OS 级锁随进程释放，worker 崩溃不留 stale 锁；离线 skip 路径不触锁，零成本。
 - 单测试目标 <5s；硬上限 220s（已配 pytest-timeout，见 `pyproject.toml`

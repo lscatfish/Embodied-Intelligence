@@ -22,9 +22,15 @@ issue #682 起，会话级 fake 家族一并收敛至此（行为分叉保留、
 from __future__ import annotations
 
 import math
+import sys
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
+# speech 目录入 sys.path（speech_testkit 符号；issue #682 语音替身收敛处）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
+
+from speech_testkit import FakeSpeechClient
 from testkit_data import (
     AWAY_POSE,
     HOME,
@@ -117,19 +123,6 @@ class FakeCompensation:
         self._anchor = observed_anchor
 
 
-class MockSpeech:
-    """step 级播报客户端替身：留痕 spoken（与 test_agent_flow 的 MockSpeech 不同）。"""
-
-    def __init__(self):
-        self.spoken: list[str] = []
-
-    async def speak(self, text):
-        self.spoken.append(text)
-
-    async def wait_for_tts_done(self, timeout=30.0):
-        return True
-
-
 class LogRecorder:
     """日志留痕替身：log 可绑定注入（与 LoggerProtocol 同签名），logs 供断言。"""
 
@@ -158,7 +151,7 @@ class StepEnv:
         self.log_recorder = LogRecorder()
         self.log = self.log_recorder.log  # 窄依赖注入用日志入口（LoggerProtocol 同签名）
         self.workspace = AssemblyWorkspace(self.compensation, log=self.log)
-        self.speech = MockSpeech()
+        self.speech = FakeSpeechClient()  # auto_finish=True：即发即完（原 MockSpeech 行为）
         self.announcer = Announcer(self.speech)  # 播报唯一入口（issue #340）
         self.gui = gui
 
