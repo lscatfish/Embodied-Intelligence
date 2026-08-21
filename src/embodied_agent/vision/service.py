@@ -476,6 +476,11 @@ class VisionService:
         backend = self._opencv_backend
         return backend.table_plane_touch_z() if backend is not None else None
 
+    def block_height_m(self) -> float | None:
+        """块高（全触摸链差分：anchor 块顶触摸 − 盘面触摸，issue #660）；VM 后端返回 None。"""
+        backend = self._opencv_backend
+        return backend.block_height_m() if backend is not None else None
+
     # ─── 内部 ───
 
     @staticmethod

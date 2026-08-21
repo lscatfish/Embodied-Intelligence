@@ -179,6 +179,7 @@ export const api = {
       force,
     }),
   planeCapture: () => request('POST', '/calibration/plane/capture'),
+  planeTouch: () => request('POST', '/calibration/plane/touch'),
   planeGridSweep: (index = null) =>
     request('POST', '/calibration/plane/grid_sweep', index === null ? {} : { index }),
   planeJog: (axis, direction, translationStepMm) =>

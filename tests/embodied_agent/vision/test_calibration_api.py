@@ -675,8 +675,8 @@ class TestPlaneCalibrationAPI:
         assert client.get("/api/calibration/plane/status").json() == {"active": False}
 
     def test_full_plane_session_via_rest(self, plane_app):
-        """REST 全链路：start → capture（六槽入账）→ confirm_slots → 阶段 B capture →
-        confirm_table（写平面存档）；status 展示 plane_calibrated。"""
+        """REST 全链路（全触摸链，issue #660/#661）：start → capture（六槽交叉校验）→
+        盘面触摸 → confirm_slots → 阶段 B 块顶触摸 → confirm_table（写平面存档）。"""
         client, gui, detection, store, robot = plane_app
 
         resp = client.post("/api/calibration/plane/start", json={"color": EN_RED})
@@ -684,36 +684,42 @@ class TestPlaneCalibrationAPI:
         assert resp.json()["phase"] == "slot"
         assert gui.robot_operation_gate.owner == "plane"
 
-        # 阶段 A：一帧六槽全检
+        # 阶段 A：一帧六槽全检（交叉校验）
         resp = client.post("/api/calibration/plane/capture")
         assert resp.status_code == 200
         data = resp.json()
         assert data["phase"] == "slot"
         assert all(data["slot_counts"].get(c, 0) == 1 for c in ZH_TO_EN.values())
 
+        # 阶段 A：盘面触摸（存档来源）
+        robot.pose = RobotPose(0.45, -0.2, _SLOT_FLOOR_TOUCH, *flange_pose().quaternion)
+        resp = client.post("/api/calibration/plane/touch")
+        assert resp.status_code == 200
+        assert resp.json()["slot_touch_count"] == 1
+
         resp = client.post("/api/calibration/plane/confirm_slots")
         assert resp.status_code == 200
         data = resp.json()
         assert data["phase"] == "table"
-        assert data["slot_floor_touch_z"] == pytest.approx(_SLOT_FLOOR_TOUCH, abs=1e-3)
+        assert data["slot_floor_touch_z"] == pytest.approx(_SLOT_FLOOR_TOUCH, abs=1e-9)
 
-        # 阶段 B：操作员把臂移到源区观察位后拍块顶
-        robot.pose = _SOURCE_OBS
-        resp = client.post("/api/calibration/plane/capture")
+        # 阶段 B：操作员把臂移到源区、点动轻触块顶后记录触摸
+        robot.pose = RobotPose(_BLOCK_XY[0], _BLOCK_XY[1], _TABLE_TOUCH + _BLOCK_HEIGHT, *flange_pose().quaternion)
+        resp = client.post("/api/calibration/plane/touch")
         assert resp.status_code == 200
-        assert resp.json()["table_sample_count"] == 1
+        assert resp.json()["table_touch_count"] == 1
 
         resp = client.post("/api/calibration/plane/confirm_table")
         assert resp.status_code == 200
         data = resp.json()
         assert data["published"] is True
-        assert data["table_touch_z"] == pytest.approx(_TABLE_TOUCH, abs=3e-3)
+        assert data["table_touch_z"] == pytest.approx(_TABLE_TOUCH, abs=1e-9)
         assert gui.robot_operation_gate.owner is None  # 发布后释放 gate
 
         stored = store.load()
         assert stored is not None
         assert stored.plane_archives is not None
-        assert stored.plane_archives.table_touch_z == pytest.approx(_TABLE_TOUCH, abs=3e-3)
+        assert stored.plane_archives.table_touch_z == pytest.approx(_TABLE_TOUCH, abs=1e-9)
 
         # status 展示平面已标定
         status = client.get("/api/calibration/homography/status").json()["model"]

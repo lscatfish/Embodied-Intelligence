@@ -1,21 +1,22 @@
-"""平面标定会话服务（issue #649 模块 2）：槽底 + 台面多拍聚合标定。
+"""平面标定会话服务（issue #649 模块 2；#660/#661 高度全触摸化）：盘面 + 台面触摸标定。
 
 前置：模块 1（相机模型）已发布——会话启动时校验，未发布明确报「请先完成相机模型标定」。
 
-阶段 A（槽底）：前端明示「请撤走托盘上所有物块」。三种拍摄方式可混用，每帧独立入账：
-1. 自动网格扫（复用 move_sweep + grid_shapes：以观察位为中心平移网格、朝向锁标定基准、
-   逐点移动 + 拍照入账）；
-2. 平移点动（仅 x/y/z，复用 verticality_session 的 jog_translation 惯例与步长表）+ 手动拍；
-3. 原地手动拍一帧。
-每帧检测全部六色槽印刷（无排除），逐检测用面积口径估平面 z；按槽身份（颜色）跨帧聚合
-取中位数，槽底 = 各槽中位数的中位数；一帧某色 ≥2 个检测 → 该色当帧不入账 + 警告
-（文案指向「托盘上可能残留物块」）；部分可见容忍（一帧任意槽数都入账）；覆盖不足
-（槽数 <4 或总样本 <6）只警告不阻断。
+高度只信触摸（issue #660/#661）：面积口径估高对掩码面积漂移灵敏（±1% 面积 ≈ ∓1.67mm，
+印刷反锯齿渗色/光照日变化实锤把块高从 27.6 压到 26.3mm，真值约 30），全部退出指令 z
+链路——块高 = anchor（模块 1 块顶触摸）− 盘面触摸，差分后吸盘压缩量两端相消。
+**槽位印刷与托盘盘面同平面（用户现场纠正：槽没有深度）——「盘面触摸」即触托盘表面
+任意空位**，无需对准槽位；触 1-3 点取中位（兼测盘面倾斜/单次误触）。
 
-阶段 B（台面）：提示把标定块挪到源区台面，同三方式多拍（只检标定色）；块顶跨帧中位数；
-block_height = anchor − 槽底；台面 = 块顶中位 − block_height；sanity：台面 ≥ 槽底 − 3mm →
-警告「台面高于槽底，标定块可能还在托盘上/未放到源区台面」，不阻断；confirm_table →
-store.update_plane_archives 写入并热更新（沿 publish 既有通知机制，指纹变化一次失效链触发一次）。
+阶段 A（盘面）：前端明示「请撤走托盘上所有物块」。人工点动到盘面任意空位上方、
+z 向下降轻触后「记录触摸」入账；拍照仍在（可选交叉校验：每帧检测全部六色槽印刷、
+逐检测面积口径估 z 落日志，与触摸中位偏差 >3mm 出警告不阻断；一帧某色 ≥2 个检测 →
+该色当帧不入账 + 警告，文案指向「托盘上可能残留物块」）。
+
+阶段 B（台面）：提示把标定块挪到源区台面，块顶多触几点取中位；台面 = 块顶中位 − 块高；
+sanity：台面 ≥ 盘面 − 3mm → 警告「台面高于盘面，标定块可能还在托盘上/未放到源区台面」，
+不阻断；confirm_table → store.update_plane_archives 写入并热更新（沿 publish 既有
+通知机制，指纹变化一次失效链触发一次）。
 """
 
 from __future__ import annotations
@@ -51,8 +52,11 @@ DEFAULT_GRID_STEP_MM = 40.0
 # 槽底覆盖不足阈值（只警告不阻断）：槽数 / 总样本
 MIN_SLOTS_FOR_COVERAGE = 4
 MIN_SLOT_SAMPLES = 6
-# 台面 sanity 余量（米）：台面 ≥ 槽底 − 3mm 即警告「标定块可能还在托盘上」
+# 台面 sanity 余量（米）：台面 ≥ 盘面 − 3mm 即警告「标定块可能还在托盘上」
 SANITY_TABLE_MARGIN_M = 0.003
+# 触摸入账的最低下落量复用 anchor 校验口径（config.anchor_min_drop_m，默认 50mm）
+# 面积估高交叉校验偏差上限（米）：视觉估高与触摸中位差超此即警告（不阻断）
+CROSS_CHECK_TOLERANCE_M = 0.003
 
 
 class PlaneCalibrationError(Exception):
@@ -79,10 +83,12 @@ class PlaneCalibrationSession:
     phase: str = "slot"
     slot_waypoint: str = TARGET_AREA_OBS  # 阶段 A 观察位（= 模块 1 标定观察位，按 reference_pose 反查，会话内一致）
     table_waypoint: str = SOURCE_AREA_OBS  # 阶段 B 观察位（源区台面）
-    slot_samples: dict[str, list[float]] = field(default_factory=dict)  # 槽身份(颜色) → 平面 z 估计列表
+    slot_touch_samples: list[float] = field(default_factory=list)  # 盘面触摸 z（米，issue #660 存档来源）
+    table_touch_samples: list[float] = field(default_factory=list)  # 块顶触摸 z（米）
+    slot_samples: dict[str, list[float]] = field(default_factory=dict)  # 槽身份(颜色) → 面积估高交叉校验样本
     slot_counts: dict[str, int] = field(default_factory=dict)  # 每槽入账帧数（前端计数表）
     slot_skipped: dict[str, int] = field(default_factory=dict)  # 每槽因同色多检跳过的帧数
-    table_samples: list[float] = field(default_factory=list)  # 台面阶段块顶 z 估计
+    table_samples: list[float] = field(default_factory=list)  # 台面阶段块顶面积估高交叉校验样本
     warnings: list[str] = field(default_factory=list)
     grid_index: int = 0  # 网格扫游标
     grid_done: bool = False
@@ -102,6 +108,8 @@ class PlaneCalibrationSession:
             "shape": self.shape.name,
             "slot_counts": dict(self.slot_counts),
             "slot_skipped": dict(self.slot_skipped),
+            "slot_touch_count": len(self.slot_touch_samples),
+            "table_touch_count": len(self.table_touch_samples),
             "table_sample_count": len(self.table_samples),
             "grid_index": self.grid_index,
             "grid_total": self.shape.total_points,
@@ -275,9 +283,44 @@ class PlaneCalibrationService:
             return {"ok": True, "phase": "slot", "color": color_en, "grid_step_mm": grid_step_mm, "shape": shape.name}
 
     async def capture(self) -> dict:
-        """原地手动拍一帧并入账（当前臂位姿，朝向闸校验）。"""
+        """原地手动拍一帧并入账（当前臂位姿，朝向闸校验）——面积估高仅作交叉校验。"""
         async with self._lock:
             return await self._capture_and_account()
+
+    async def touch(self) -> dict:
+        """记录一次触摸（阶段 A 盘面任意空位 / 阶段 B 标定块顶面）：GETPOSE z 入账。
+
+        高度只信触摸（issue #660/#661）：面积估高对掩码面积漂移灵敏，已退出指令 z 链路。
+        校验当前 z 比本阶段观察位至少低 anchor_min_drop_m（防把观察位高度当触摸，
+        issue #190 同口径）。
+        """
+        async with self._lock:
+            session = self._require_session()
+            if session.phase not in ("slot", "table"):
+                raise PlaneCalibrationError(f"当前阶段不允许触摸入账（phase={session.phase}）")
+            pose = await self._robot.get_pose()
+            waypoint = session.table_waypoint if session.phase == "table" else session.slot_waypoint
+            obs = self._waypoints.get(waypoint)
+            min_drop = self._config.anchor_min_drop_m
+            if obs is not None and obs.z - pose.z < min_drop:
+                target = "盘面" if session.phase == "slot" else "标定块顶面"
+                raise PlaneCalibrationError(
+                    f"臂还在观察位附近（当前 z={pose.z * 1000:.0f}mm，观察位 z={obs.z * 1000:.0f}mm）。"
+                    f"请先点动下降轻触{target}（z 至少比观察位低 {min_drop * 1000:.0f}mm），再记录触摸"
+                )
+            samples = session.slot_touch_samples if session.phase == "slot" else session.table_touch_samples
+            samples.append(pose.z)
+            self._log(
+                "plane_calibration_touch",
+                f"触摸入账（阶段 {session.phase}）: z={pose.z * 1000:.1f}mm（第 {len(samples)} 点）",
+            )
+            return {
+                "ok": True,
+                "phase": session.phase,
+                "touch_z": pose.z,
+                "slot_touch_count": len(session.slot_touch_samples),
+                "table_touch_count": len(session.table_touch_samples),
+            }
 
     async def grid_sweep(self, index: int | None = None) -> dict:
         """自动网格扫一个点：移臂（以观察位为中心、朝向锁 reference_pose）→ 拍照 → 入账。
@@ -331,7 +374,11 @@ class PlaneCalibrationService:
             return {"ok": True, "phase": session.phase}
 
     async def _capture_and_account(self) -> dict:
-        """拍一帧并入账：朝向闸 → 拍照 → 逐色检测入账（阶段 A 全六色 / 阶段 B 只检标定色）。"""
+        """拍一帧并入账：朝向闸 → 拍照 → 逐色检测入账（阶段 A 全六色 / 阶段 B 只检标定色）。
+
+        面积估高样本仅作交叉校验（issue #660 后不再是存档来源）；逐检测估高值逐帧落日志
+        （观测缺口：漂移回溯需要帧级数值，不能只记计数）。
+        """
         session = self._require_session()
         if session.phase not in ("slot", "table"):
             raise PlaneCalibrationError(f"当前阶段不允许拍摄（phase={session.phase}）")
@@ -344,6 +391,7 @@ class PlaneCalibrationService:
         image_path = await self._capture()
         pose = await self._robot.get_pose()
         detail: dict[str, dict] = {}
+        z_detail: dict[str, list[float]] = {}
         if session.phase == "slot":
             for color in SLOT_COLORS:
                 estimates = await self._estimate_color(session, image_path, color, pose)
@@ -359,20 +407,23 @@ class PlaneCalibrationService:
                     session.slot_samples.setdefault(color, []).append(estimates[0])
                     session.slot_counts[color] = session.slot_counts.get(color, 0) + 1
                     detail[color] = {"count": 1, "skipped_multi": 0}
+                    z_detail[to_zh(color)] = [round(estimates[0] * 1000.0, 1)]
                 else:
                     detail[color] = {"count": 0, "skipped_multi": 0}
         else:
             estimates = await self._estimate_color(session, image_path, session.color, pose)
             session.table_samples.extend(estimates)
             detail[session.color] = {"count": len(estimates)}
+            if estimates:
+                z_detail[to_zh(session.color)] = [round(z * 1000.0, 1) for z in estimates]
         session.last_capture = {"image_filename": Path(image_path).name, "detail": detail}
         self._log(
             "plane_calibration_capture",
-            f"拍摄入账（阶段 {session.phase}）: "
+            f"拍摄入账（阶段 {session.phase}，交叉校验）: "
             + (
-                f"槽样本 {dict(session.slot_counts)}"
+                f"槽样本 {dict(session.slot_counts)}，帧估高 {z_detail}"
                 if session.phase == "slot"
-                else f"块顶样本 {len(session.table_samples)}"
+                else f"块顶样本 {len(session.table_samples)}，帧估高 {z_detail}"
             ),
         )
         return {
@@ -386,23 +437,42 @@ class PlaneCalibrationService:
         }
 
     async def confirm_slots(self) -> dict:
-        """阶段 A 完成：槽底 = 各槽中位数的中位数；覆盖不足只警告不阻断；进入阶段 B。"""
+        """阶段 A 完成：盘面 = 触摸中位；块高 = anchor − 盘面（差分触摸链）；交叉校验只警告；进入阶段 B。"""
         async with self._lock:
             session = self._require_session()
             if session.phase != "slot":
-                raise PlaneCalibrationError(f"当前阶段不允许确认槽底（phase={session.phase}）")
-            per_slot_medians = [float(np.median(values)) for values in session.slot_samples.values() if values]
-            total_samples = sum(len(values) for values in session.slot_samples.values())
-            if not per_slot_medians:
-                raise PlaneCalibrationError("还没有任何槽底样本，请先拍摄至少一帧")
-            covered = len(per_slot_medians)
-            if covered < MIN_SLOTS_FOR_COVERAGE:
-                session.warnings.append(f"槽底覆盖不足：仅 {covered}/6 槽有样本，建议多拍几帧")
-            if total_samples < MIN_SLOT_SAMPLES:
-                session.warnings.append(f"槽底样本不足：共 {total_samples} 个样本，建议多拍几帧")
-            slot_floor = float(np.median(per_slot_medians))
+                raise PlaneCalibrationError(f"当前阶段不允许确认盘面（phase={session.phase}）")
+            if not session.slot_touch_samples:
+                raise PlaneCalibrationError("还没有任何盘面触摸样本，请点动下降轻触盘面任意空位后「记录触摸」")
+            slot_floor = float(np.median(session.slot_touch_samples))
             session.slot_floor_touch_z = slot_floor
             session.block_height_m = session.stored.model.anchor_touch_z - slot_floor
+            # 面积估高交叉校验（只警告不阻断，issue #660）：视觉估高对渗色/光照漂移灵敏，
+            # 与触摸中位偏差超限即提示——存档以触摸为准
+            per_slot_medians = [float(np.median(values)) for values in session.slot_samples.values() if values]
+            if per_slot_medians:
+                covered = len(per_slot_medians)
+                total_samples = sum(len(values) for values in session.slot_samples.values())
+                if covered < MIN_SLOTS_FOR_COVERAGE:
+                    session.warnings.append(
+                        f"盘面视觉覆盖不足：仅 {covered}/6 槽有样本（交叉校验参考，不影响触摸存档）"
+                    )
+                if total_samples < MIN_SLOT_SAMPLES:
+                    session.warnings.append(
+                        f"盘面视觉样本不足：共 {total_samples} 个样本（交叉校验参考，不影响触摸存档）"
+                    )
+                vision_median = float(np.median(per_slot_medians))
+                deviation_mm = (vision_median - slot_floor) * 1000.0
+                self._log(
+                    "plane_calibration_cross_check",
+                    f"盘面交叉校验: 触摸 {slot_floor * 1000:.1f}mm vs 视觉估高 {vision_median * 1000:.1f}mm"
+                    f"（偏差 {deviation_mm:+.1f}mm）",
+                )
+                if abs(deviation_mm) > CROSS_CHECK_TOLERANCE_M * 1000.0:
+                    session.warnings.append(
+                        f"视觉估高与触摸盘面偏差 {deviation_mm:+.1f}mm（限 ±{CROSS_CHECK_TOLERANCE_M * 1000:.0f}mm）"
+                        "——存档以触摸为准；偏差大说明印刷渗色/光照漂移明显，视觉估高仅作参考"
+                    )
             session.phase = "table"
             # 阶段切换重置网格游标（issue #652）：阶段 B 网格中心切到源区观察位，
             # 游标若不归零，阶段 B 网格扫会因游标越界而不可达
@@ -410,30 +480,45 @@ class PlaneCalibrationService:
             session.grid_done = False
             self._log(
                 "plane_calibration_confirm_slots",
-                f"槽底确认: {slot_floor:.4f}m（{covered} 槽 / {total_samples} 样本），"
+                f"盘面确认: {slot_floor:.4f}m（{len(session.slot_touch_samples)} 次触摸），"
                 f"块高 {session.block_height_m * 1000:.1f}mm，进入阶段 B（把标定块挪到源区台面）",
             )
             return self.session_view()
 
     async def confirm_table(self) -> dict:
-        """阶段 B 完成：台面 = 块顶中位 − 块高；sanity 警告不阻断；写入存档并热更新。"""
+        """阶段 B 完成：台面 = 块顶触摸中位 − 块高；sanity/交叉校验警告不阻断；写入存档并热更新。"""
         async with self._lock:
             session = self._require_session()
             if session.phase != "table":
                 raise PlaneCalibrationError(f"当前阶段不允许确认台面（phase={session.phase}）")
             if session.slot_floor_touch_z is None or session.block_height_m is None:
-                raise PlaneCalibrationError("请先完成槽底确认（confirm_slots）")
-            if not session.table_samples:
-                raise PlaneCalibrationError("还没有台面块顶样本，请先到源区台面拍摄标定块")
-            block_top = float(np.median(session.table_samples))
+                raise PlaneCalibrationError("请先完成盘面确认（confirm_slots）")
+            if not session.table_touch_samples:
+                raise PlaneCalibrationError(
+                    "还没有任何块顶触摸样本，请把标定块挪到源区台面、点动下降轻触块顶后「记录触摸」"
+                )
+            block_top = float(np.median(session.table_touch_samples))
             table_touch = block_top - session.block_height_m
             session.block_top_median = block_top
             session.table_touch_z = table_touch
             if table_touch >= session.slot_floor_touch_z - SANITY_TABLE_MARGIN_M:
                 session.warnings.append(
-                    f"台面 {table_touch * 1000:.1f}mm 高于槽底 −3mm（槽底 {session.slot_floor_touch_z * 1000:.1f}mm），"
-                    "台面高于槽底，标定块可能还在托盘上/未放到源区台面"
+                    f"台面 {table_touch * 1000:.1f}mm 高于盘面 −3mm（盘面 {session.slot_floor_touch_z * 1000:.1f}mm），"
+                    "台面高于盘面，标定块可能还在托盘上/未放到源区台面"
                 )
+            if session.table_samples:
+                vision_top = float(np.median(session.table_samples))
+                deviation_mm = (vision_top - block_top) * 1000.0
+                self._log(
+                    "plane_calibration_cross_check",
+                    f"块顶交叉校验: 触摸 {block_top * 1000:.1f}mm vs 视觉估高 {vision_top * 1000:.1f}mm"
+                    f"（偏差 {deviation_mm:+.1f}mm）",
+                )
+                if abs(deviation_mm) > CROSS_CHECK_TOLERANCE_M * 1000.0:
+                    session.warnings.append(
+                        f"视觉估高与触摸块顶偏差 {deviation_mm:+.1f}mm（限 ±{CROSS_CHECK_TOLERANCE_M * 1000:.0f}mm）"
+                        "——存档以触摸为准，视觉估高仅作参考"
+                    )
             archives = PlaneArchives(
                 slot_floor_touch_z=session.slot_floor_touch_z,
                 table_touch_z=table_touch,
@@ -444,7 +529,7 @@ class PlaneCalibrationService:
                 raise PlaneCalibrationError(str(exc)) from exc
             self._log(
                 "plane_calibration_confirm_table",
-                f"平面存档已发布: 槽底 {session.slot_floor_touch_z:.4f}m，台面 {table_touch:.4f}m"
+                f"平面存档已发布: 盘面 {session.slot_floor_touch_z:.4f}m，台面 {table_touch:.4f}m"
                 f"（已热更新，指纹 {stored.fingerprint[:8]}…）",
             )
             self._session = None

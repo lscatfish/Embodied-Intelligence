@@ -288,6 +288,18 @@ class OpenCVDetectBackend:
         archives = self.plane_archives()
         return archives.table_touch_z if archives is not None else None
 
+    def block_height_m(self) -> float | None:
+        """块高 = anchor 块顶触摸 − 盘面（槽位）触摸（全触摸链差分，issue #660）。
+
+        运行期抓放指令 z 的唯一块高读取点（装配步/补偿会话共用）；未标定返回 None。
+        """
+        if self._stored is None:
+            return None
+        archives = self._stored.plane_archives
+        if archives is None or archives.slot_floor_touch_z is None:
+            return None
+        return self._stored.model.anchor_touch_z - archives.slot_floor_touch_z
+
     def fingerprint(self) -> str | None:
         """当前模型指纹（放置校正样本/补偿经验绑定用）；未标定返回 None。"""
         return self._stored.fingerprint if self._stored is not None else None

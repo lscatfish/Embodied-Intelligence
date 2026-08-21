@@ -91,6 +91,10 @@ class SearchVision:
         # VM 后端无台面存档（#590）：返回 None，放置深度不做本块高度抬升，保持旧语义
         return None
 
+    def block_height_m(self):
+        # VM 后端无块高存档（#660）：返回 None，抓放 z 保持原语义
+        return None
+
 
 def _tray(color: str, xy: tuple[float, float], angle: float = 5.0) -> TrayObject:
     return TrayObject(x=xy[0], y=xy[1], z=0.10, angle=angle, color=color, capture_pose=TARGET_POSE)

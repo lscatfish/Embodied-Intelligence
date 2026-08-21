@@ -1116,15 +1116,18 @@ class PlacementCompensationService:
             sample = replace(sample, pick_angle_deg=block.angle)
 
             # 3. 抓取 → 放置（三层串联由 place_at(tray_key=...) 内部生效；指令位姿同口径记录）
-            # 高度语义与生产装配步同口径（issue #636 最小修复，公共收口见 #637）：吸取下压
-            # grip_press_m 为弹簧安全余量（估高已为面积口径，#639）；放置下压 = 槽底接触
-            # 高度 + 本块高度（本块顶检测 Z − 台面存档）。VM 后端无台面存档（返回 None）沿用其 z 语义不动。
+            # 高度语义与生产装配步同口径（issue #636 最小修复，公共收口见 #637）：全触摸链
+            # （issue #660/#661）——抓取 z = 台面触摸 + 块高 − 吸取下压 grip_press_m（弹簧安全
+            # 余量）；放置 z = 盘面触摸 + 块高。面积估高只用于后端 XY 求交，不再进指令 z
+            # （渗色/光照漂移曾使块高系统性低估、指令 z 随 anchor 手感漂移）。
+            # VM 后端无存档（返回 None）沿用其 z 语义不动。
             table_touch = self._vision.table_plane_touch_z()
+            block_height = self._vision.block_height_m()
             pick_target = block.to_pick_target()
             place_target = tray.to_place_target()
-            if table_touch is not None:
-                pick_target = replace(pick_target, z=pick_target.z - self._config.grip_press_m)
-                place_target = replace(place_target, z=tray.z + (block.z - table_touch))
+            if table_touch is not None and block_height is not None:
+                pick_target = replace(pick_target, z=table_touch + block_height - self._config.grip_press_m)
+                place_target = replace(place_target, z=tray.z + block_height)
             commanded_pose = self._robot.compute_place_target_for_tray(place_target, tray_key)
             session.held = True
             await self._persist_marker()

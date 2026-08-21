@@ -89,6 +89,7 @@ _ROUTE_CONTRACT = {
     ("GET", "/api/calibration/plane/status"),
     ("POST", "/api/calibration/plane/start"),
     ("POST", "/api/calibration/plane/capture"),
+    ("POST", "/api/calibration/plane/touch"),
     ("POST", "/api/calibration/plane/grid_sweep"),
     ("POST", "/api/calibration/plane/jog"),
     ("GET", "/api/calibration/plane/jog_steps"),
