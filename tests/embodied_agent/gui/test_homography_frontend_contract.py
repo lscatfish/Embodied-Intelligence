@@ -19,6 +19,24 @@ def test_homography_cancel_calls_backend_and_stops_sweep_loop():
     assert "'/calibration/homography/cancel'" in api
 
 
+def test_homography_session_jog_frontend_contract():
+    """会话内 jog（issue #668）：HomographyView anchor/tip 阶段的 jog 排与 REST 端点一一对应。"""
+    view = (_FRONTEND_ROOT / "views" / "HomographyView.vue").read_text(encoding="utf-8")
+    api = (_FRONTEND_ROOT / "api.js").read_text(encoding="utf-8")
+
+    for endpoint, api_call in (
+        ("'/calibration/homography/jog'", "homographyJog:"),
+        ("'/calibration/homography/jog_steps'", "homographyJogSteps:"),
+    ):
+        assert endpoint in api
+        assert api_call in api
+
+    assert "onHomoJog" in view
+    # anchor 与 tip 两相位都渲染 jog 排（z 向点动下降接触标定块，issue #668/#658）
+    assert "phase === 'anchor'" in view
+    assert "phase === 'tip'" in view
+
+
 def test_plane_calibration_frontend_contract():
     """平面标定卡（issue #649 模块 2）：三方式拍摄 + 确认发布按钮与 REST 端点一一对应。"""
     view = (_FRONTEND_ROOT / "views" / "HomographyView.vue").read_text(encoding="utf-8")

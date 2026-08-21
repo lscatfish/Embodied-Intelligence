@@ -82,6 +82,21 @@
         <!-- anchor 阶段：等待用户确认对齐 -->
         <template v-if="phase === 'anchor'">
           <div class="pending"><span>{{ $t('homography.hintAnchor') }}</span></div>
+          <!-- 会话内 jog（issue #668）：anchor 预备位手动 z 向点动贴块顶 -->
+          <div class="row">
+            <span class="dim">{{ $t('plane.jog') }}:</span>
+            <select v-model="homoJogAxis">
+              <option value="x">X</option>
+              <option value="y">Y</option>
+              <option value="z">Z</option>
+            </select>
+            <select v-model="homoJogStep">
+              <option v-for="s in homoJogSteps" :key="s" :value="s">{{ s }}mm</option>
+            </select>
+            <button :disabled="busy" @click="onHomoJog(-1)">−</button>
+            <button :disabled="busy" @click="onHomoJog(1)">+</button>
+            <span class="dim">{{ $t('plane.jogHint') }}</span>
+          </div>
           <div class="row">
             <button class="primary" :disabled="busy" @click="onAnchor">{{ $t('homography.anchorConfirm') }}</button>
             <button class="danger" :disabled="busy || cancelling" @click="onCancel">
@@ -93,6 +108,21 @@
         <!-- tip 阶段：杯尖偏心双触（可选，issue #658） -->
         <template v-else-if="phase === 'tip'">
           <div class="pending"><span>{{ $t('homography.tipHint') }}</span></div>
+          <!-- 会话内 jog（issue #668）：就位后 z 向点动下降接触标定块顶面（#658 不再只能 skip） -->
+          <div class="row">
+            <span class="dim">{{ $t('plane.jog') }}:</span>
+            <select v-model="homoJogAxis">
+              <option value="x">X</option>
+              <option value="y">Y</option>
+              <option value="z">Z</option>
+            </select>
+            <select v-model="homoJogStep">
+              <option v-for="s in homoJogSteps" :key="s" :value="s">{{ s }}mm</option>
+            </select>
+            <button :disabled="busy" @click="onHomoJog(-1)">−</button>
+            <button :disabled="busy" @click="onHomoJog(1)">+</button>
+            <span class="dim">{{ $t('plane.jogHint') }}</span>
+          </div>
           <div class="row">
             <button :disabled="busy" @click="onTipPrepare('pos')">{{ $t('homography.tipPreparePos') }}</button>
             <button :disabled="busy" @click="onTipConfirm('pos')">{{ $t('homography.tipConfirmPos') }}</button>
@@ -415,6 +445,10 @@ export default {
       cancelRequested: false, // 协作式取消：在途单点完成后不再发下一次 sweep
       history: [],
       finishResult: null,
+      // 会话内 jog（issue #668）：anchor/tip 相位 z 向点动下降接触标定块顶面
+      homoJogSteps: [],
+      homoJogAxis: 'z',
+      homoJogStep: 1.0,
       // 平面标定（模块 2：槽底 + 台面，issue #649）
       planeActive: false,
       planePhase: '',        // "slot" | "table"
@@ -467,7 +501,7 @@ export default {
     },
   },
   async mounted() {
-    await Promise.all([this.loadStatus(), this.loadShapes(), this.loadPlaneJogSteps()])
+    await Promise.all([this.loadStatus(), this.loadShapes(), this.loadPlaneJogSteps(), this.loadHomoJogSteps()])
     await this.restoreSession()
   },
   methods: {
@@ -490,6 +524,13 @@ export default {
         this.planeJogSteps = res.translation_steps_mm || [0.5, 1, 2, 5, 10]
       } catch { this.planeJogSteps = [0.5, 1, 2, 5, 10] }
       this.planeJogStep = this.planeJogSteps[1] || 1.0
+    },
+    async loadHomoJogSteps() {
+      try {
+        const res = await api.homographyJogSteps()
+        this.homoJogSteps = res.translation_steps_mm || [0.5, 1, 2, 5, 10]
+      } catch { this.homoJogSteps = [0.5, 1, 2, 5, 10] }
+      this.homoJogStep = this.homoJogSteps[1] || 1.0
     },
     async loadStatus() {
       try {
@@ -692,6 +733,11 @@ export default {
         this.busy = false
       }
       if (!this.cancelRequested) await this.runSweepLoop()
+    },
+    async onHomoJog(direction) {
+      await this.run(async () => {
+        await api.homographyJog(this.homoJogAxis, direction, this.homoJogStep)
+      })
     },
     runSweepLoop() {
       // 全自动多档扫点：逐点调 sweep（臂移动+拍照+检测在后端串行完成）；

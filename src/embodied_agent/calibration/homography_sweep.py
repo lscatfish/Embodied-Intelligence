@@ -35,6 +35,7 @@ from embodied_agent.calibration.capture_utils import CaptureError, capture_task_
 from embodied_agent.calibration.cup_eccentricity import CupEccentricityError, solve_cup_eccentricity
 from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
 from embodied_agent.calibration.placement import RigidCorrection, apply_correction
+from embodied_agent.calibration.plane_session import JOG_TRANSLATION_STEPS_MM
 from embodied_agent.calibration.sweep_reachability import (
     ESTIMATED_ANCHOR_DROP_M,
     describe_gate_failure,
@@ -253,7 +254,8 @@ class HomographySweepService:
         self._detection = detection
         self._config = config
         self._motion_manager = motion
-        self._motion = None
+        self._motion = None  # HomographyMotion：扫点移动
+        self._jog_motion = None  # PlacementMotion：会话内平移点动（issue #668）
         self._logger = logger
         self._store = camera_model_store
         # 垂直度校正提供者（issue #658）：双触就位姿态须与生产抓取同族（ΔR 右乘），
@@ -347,6 +349,9 @@ class HomographySweepService:
             self._session = None
             raise HomographySessionError("运动管理器未注入", status_code=503)
         self._motion = await self._motion_manager.start_homography()
+        # 会话内平移点动（issue #668）走 PlacementMotion.jog_translation（HomographyMotion
+        # 只有扫点移动；照 plane_service.jog 同路径），start 时一并建立，cancel/finish 释放
+        self._jog_motion = await self._motion_manager.start_placement()
         self._log(
             "camera_model_start",
             f"多高度标定开始: {waypoint}（{color}，{len(raises)} 档 × {shape.total_points} 点，"
@@ -544,6 +549,46 @@ class HomographySweepService:
                     if session.tip_eccentricity_xy is None
                     else [round(v * 1000.0, 3) for v in session.tip_eccentricity_xy]
                 ),
+            }
+
+    async def jog(self, *, axis: str, direction: int, translation_step_mm: float) -> dict:
+        """会话内平移点动（issue #668）：仅 anchor/tip 相位放行。
+
+        sweep/review 相位的网格点位由基准位姿推算，手动移位会破坏点对恒等式
+        （world = F + (P_obs − P_i)）——拒绝并明确提示「扫点期间禁止点动」；
+        z 向下降即满足 anchor 预备、tip 双触的触摸就位（#658 不再只能 skip）。
+        运动走 PlacementMotion.jog_translation（与会话 `_motion`（HomographyMotion
+        扫点移动）分离，照 plane_service.jog 同路径）；仅平移（axis x/y/z），
+        步长须在 JOG_TRANSLATION_STEPS_MM 内；返回当前位姿供前端回显。
+        """
+        async with self._operation_lock:
+            session = self._require_session()
+            if session.phase not in ("anchor", "tip"):
+                raise HomographySessionError(
+                    "扫点期间禁止点动：sweep/review 相位网格点位由基准位姿推算，手动移位会破坏点对恒等式"
+                )
+            if direction not in (-1, 1):
+                raise HomographySessionError("direction 必须为 -1 或 1")
+            if axis not in ("x", "y", "z"):
+                raise HomographySessionError("axis 必须为 x/y/z（会话内点动仅平移）")
+            if translation_step_mm not in JOG_TRANSLATION_STEPS_MM:
+                raise HomographySessionError("无效的平移步长")
+            if self._jog_motion is None:
+                raise HomographySessionError("运动会话未建立", status_code=409)
+            robot = self._require_robot()
+            step_m = direction * translation_step_mm / 1000.0
+            deltas = {"x": 0.0, "y": 0.0, "z": 0.0}
+            deltas[axis] = step_m
+            await self._jog_motion.jog_translation(deltas["x"], deltas["y"], deltas["z"])
+            pose = await robot.get_pose()  # 当前位姿（GETPOSE）供前端回显
+            self._log(
+                "camera_model_jog",
+                f"会话内点动 {axis} {direction:+d} × {translation_step_mm:.1f}mm（phase={session.phase}）",
+            )
+            return {
+                "ok": True,
+                "phase": session.phase,
+                "pose": {"x": pose.x, "y": pose.y, "z": pose.z},
             }
 
     async def sweep(self, index: int | None = None) -> dict:
@@ -760,6 +805,7 @@ class HomographySweepService:
         )
         self._session = None
         self._motion = None
+        self._jog_motion = None
         self._log(
             "camera_model_finish",
             f"模型求解完成并发布: {confirmed_count} 点，重投影 {model.quality.reprojection_error_px:.3f}px，"
@@ -793,6 +839,7 @@ class HomographySweepService:
             waypoint = self._session.waypoint
             self._session = None
             self._motion = None
+            self._jog_motion = None
             self._log("camera_model_cancel", f"标定已取消: {waypoint}")
             return {"ok": True, "active": False}
 

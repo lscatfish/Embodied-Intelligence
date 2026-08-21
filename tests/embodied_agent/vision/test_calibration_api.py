@@ -130,6 +130,12 @@ def calibration_app(tmp_path):
     robot.get_pose = AsyncMock(side_effect=fake_get_pose)
     robot.move_to = AsyncMock(side_effect=fake_move_to)
     robot.goto_waypoint = AsyncMock(side_effect=fake_goto)
+
+    async def fake_move_rel(dx, dy, dz, speed_gear=None):
+        p = robot_state["pose"]
+        robot_state["pose"] = RobotPose(p.x + dx, p.y + dy, p.z + dz, *p.quaternion)
+
+    robot.move_rel = AsyncMock(side_effect=fake_move_rel)
     gui._robot_state = robot_state  # 测试经此改当前位姿（anchor 校验场景，issue #190）
 
     # 生产组合根本身（issue #401）：复用生产注册函数，vision 热更新/校正/补偿
@@ -343,6 +349,80 @@ class TestAnchorValidation:
         resp = client.post("/api/calibration/homography/anchor")
         assert resp.status_code == 200
         assert resp.json()["anchor"]["z"] == pytest.approx(0.09)
+
+
+class TestHomographySessionJogApi:
+    """会话内 jog 端点（issue #668）：anchor/tip 放行（位移断言）、sweep/review 拒绝、
+    无会话拒绝、步长非法拒绝；jog_steps 复用平面步长表。"""
+
+    def test_jog_allowed_in_anchor_returns_pose(self, calibration_app):
+        client, _, gui = calibration_app
+        assert client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS}).status_code == 200
+        z0 = gui._robot_state["pose"].z
+        resp = client.post(
+            "/api/calibration/homography/jog",
+            json={"axis": "z", "direction": -1, "translation_step_mm": 2.0},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["phase"] == "anchor"
+        assert data["pose"]["z"] == pytest.approx(z0 - 0.002, abs=1e-9)
+        # 位移真实落在机器人上
+        assert gui._robot_state["pose"].z == pytest.approx(z0 - 0.002, abs=1e-9)
+
+    def test_jog_allowed_in_tip(self, calibration_app):
+        client, _, gui = calibration_app
+        assert client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS}).status_code == 200
+        assert client.post("/api/calibration/homography/anchor").status_code == 200
+        assert client.post("/api/calibration/homography/tip_prepare", json={"side": "pos"}).status_code == 200
+        z0 = gui._robot_state["pose"].z
+        resp = client.post(
+            "/api/calibration/homography/jog",
+            json={"axis": "z", "direction": -1, "translation_step_mm": 1.0},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["phase"] == "tip"
+        assert gui._robot_state["pose"].z == pytest.approx(z0 - 0.001, abs=1e-9)
+
+    def test_jog_rejected_in_sweep(self, calibration_app):
+        client, _, _ = calibration_app
+        _start_and_anchor(client)  # start → anchor → tip_skip → sweep 相位
+        resp = client.post(
+            "/api/calibration/homography/jog",
+            json={"axis": "z", "direction": -1, "translation_step_mm": 1.0},
+        )
+        assert resp.status_code == 400
+        assert "扫点期间禁止点动" in resp.json()["detail"]
+
+    def test_jog_no_session_and_validation(self, calibration_app):
+        client, _, _ = calibration_app
+        resp = client.post(
+            "/api/calibration/homography/jog",
+            json={"axis": "z", "direction": -1, "translation_step_mm": 1.0},
+        )
+        assert resp.status_code == 400
+        assert "未开始标定会话" in resp.json()["detail"]
+
+        assert client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS}).status_code == 200
+        assert (
+            client.post(
+                "/api/calibration/homography/jog", json={"axis": "roll", "direction": 1, "translation_step_mm": 1.0}
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/api/calibration/homography/jog", json={"axis": "x", "direction": 1, "translation_step_mm": 0.3}
+            ).status_code
+            == 400
+        )
+
+    def test_jog_steps(self, calibration_app):
+        client, _, _ = calibration_app
+        resp = client.get("/api/calibration/homography/jog_steps")
+        assert resp.status_code == 200
+        assert resp.json()["translation_steps_mm"] == [0.5, 1.0, 2.0, 5.0, 10.0]
 
 
 # ─── 完整会话夹具：testkit 几何 + 自洽假检测（finish/table 全链路可跑） ───
