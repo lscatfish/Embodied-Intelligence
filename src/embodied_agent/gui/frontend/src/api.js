@@ -151,11 +151,12 @@ export const api = {
   homographyStatus: () => request('GET', '/calibration/homography/status'),
   homographySession: () => request('GET', '/calibration/homography/session'),
   homographyShapes: () => request('GET', '/calibration/homography/shapes'),
-  homographyStart: ({ waypoint = 'target_area_obs', color = 'RED', gridStepMm = 40, shape = 'grid3x3', force = false }) =>
+  homographyStart: ({ waypoint = 'target_area_obs', color = 'RED', gridStepMm = 40, gridStepYm = null, shape = 'grid3x3', force = false }) =>
     request('POST', '/calibration/homography/start', {
       waypoint,
       color,
       grid_step_mm: gridStepMm,
+      grid_step_y_mm: gridStepYm,
       shape,
       force,
     }),
