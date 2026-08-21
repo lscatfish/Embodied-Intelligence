@@ -49,6 +49,12 @@ class HomographyExcludeRequest(BaseModel):
     index: int
 
 
+class HomographyJogRequest(BaseModel):
+    axis: str  # x / y / z（会话内点动仅平移，旋转不提供）
+    direction: int = 1
+    translation_step_mm: float = 1.0
+
+
 class PlaneStartRequest(BaseModel):
     color: str = "RED"
     grid_step_mm: float = DEFAULT_GRID_STEP_MM
@@ -222,6 +228,24 @@ def create_homography_router(
             return sweep_service.exclude(req.index)
         except HomographySessionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    @router.post("/calibration/homography/jog")
+    async def homography_jog(req: HomographyJogRequest):
+        """会话内平移点动（issue #668）：anchor/tip 相位放行，z 向下降即满足触摸就位。
+        会话内运动不经 gate（gate 豁免，照 plane_jog 抄）。"""
+        try:
+            return await sweep_service.jog(
+                axis=req.axis,
+                direction=req.direction,
+                translation_step_mm=req.translation_step_mm,
+            )
+        except HomographySessionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    @router.get("/calibration/homography/jog_steps")
+    async def homography_jog_steps():
+        """会话内平移点动步长表（复用 JOG_TRANSLATION_STEPS_MM，前端下拉用）。"""
+        return {"translation_steps_mm": list(JOG_TRANSLATION_STEPS_MM)}
 
     @router.post("/calibration/homography/finish")
     async def homography_finish():
