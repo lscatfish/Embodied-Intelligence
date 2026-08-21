@@ -787,6 +787,9 @@ export default {
         this.planeWarnings = res.warnings || []
         this.planeSlotFloorMm = res.slot_floor_touch_z != null ? (res.slot_floor_touch_z * 1000).toFixed(1) : null
         this.planeBlockHeightMm = res.block_height_m != null ? (res.block_height_m * 1000).toFixed(1) : null
+        // 阶段切换后网格游标以后端会话为准（后端 confirm_slots 已重置，issue #652）
+        this.planeGridIndex = res.grid_index || 0
+        this.planeGridDone = !!res.grid_done
         if (res.warnings && res.warnings.length) {
           this.notify(res.warnings[res.warnings.length - 1], true)
         } else {
