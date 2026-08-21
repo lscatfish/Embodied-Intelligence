@@ -309,7 +309,7 @@ class RobotService:
     def compute_place_target(self, target: PickTarget) -> RobotPose:
         """正式放置位姿：T_final = T_raw * ΔT_mean。"""
 
-    def set_placement_correction_provider(self, provider) -> None:
+    def set_placement_correction_stack_provider(self, provider) -> None:
         """注入放置校正内存快照读取器。"""
 
     # I/O 与控制
@@ -450,7 +450,7 @@ class ArmState:
 | `MOVEJ` / `MOVEL` | 把内部 `state.pose` 设为目标值 |
 | `MOVE_REL` | `x/y/z` 累加 |
 | `DESCEND` / `ASCEND` | `z` 减 / 加 |
-| `ROTATE_REL` | 仅打印确认，姿态不变（调试不做四元数乘法） |
+| `ROTATE_REL` | 按四元数做真实相对旋转（更新 `state.pose`），并做 IK 越界检查 |
 | `GETPOSE` | 返回 `POSE,...`（必有回执） |
 | 其他 | 与真机一致回 `OK` |
 
@@ -493,8 +493,6 @@ src/embodied_agent/robot/
 ├── client.py               # RobotClient（asyncio TCP 客户端 + 原子命令收发）
 ├── service.py              # RobotService（高阶方法：点位、抓放、复位）
 ├── operation_gate.py       # RobotOperationGate（跨业务流程的全局机械臂独占租约）
-├── speed.py                # SpeedGear 五挡速度枚举 + PickPlaceSpeeds 抓放三挡 + 规范化
-├── pose.py                 # RobotPose 数据类 + RPY/四元数转换
 ├── waypoint.py             # WaypointManager（命名点位示教与持久化）
 └── lua/
     └── robot_tcp_server.aubo  # 现役 Lua 脚本（机器人做 TCP 服务端）
