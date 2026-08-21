@@ -172,8 +172,8 @@ export const api = {
   homographyCancel: () => request('POST', '/calibration/homography/cancel'),
   homographyExclude: (index) => request('POST', '/calibration/homography/exclude', { index }),
   homographyDeleteModel: () => request('DELETE', '/calibration/homography/model'),
-  // 平面标定（模块 2：槽底 + 台面多拍聚合，issue #649）
-  planeStatus: () => request('GET', '/calibration/plane/status'),
+  // 平面标定（模块 2，issue #649；#672 期 3 序列引擎形态：slot 盘面步 → table 台面步）
+  planeSession: () => request('GET', '/calibration/plane/session'),
   planeStart: ({ color = 'RED', gridStepMm = 40, shape = 'grid3x3', force = false }) =>
     request('POST', '/calibration/plane/start', {
       color,
@@ -181,15 +181,16 @@ export const api = {
       shape,
       force,
     }),
-  planeCapture: () => request('POST', '/calibration/plane/capture'),
-  planeTouch: () => request('POST', '/calibration/plane/touch'),
-  planeGridSweep: (index = null) =>
-    request('POST', '/calibration/plane/grid_sweep', index === null ? {} : { index }),
+  // 通用序列步骤端点（issue #672 期 3）：载荷按子动作语义（touch/capture/grid_sweep，
+  // grid_sweep 可带 index；缺省载荷 = 阶段完成确认）
+  planeStepPrepare: (stepId, payload = {}) =>
+    request('POST', `/calibration/plane/step/${stepId}/prepare`, payload),
+  planeStepConfirm: (stepId, payload = {}) =>
+    request('POST', `/calibration/plane/step/${stepId}/confirm`, payload),
+  planeStepSkip: (stepId) => request('POST', `/calibration/plane/step/${stepId}/skip`),
   planeJog: (axis, direction, translationStepMm) =>
     request('POST', '/calibration/plane/jog', { axis, direction, translation_step_mm: translationStepMm }),
   planeJogSteps: () => request('GET', '/calibration/plane/jog_steps'),
-  planeConfirmSlots: () => request('POST', '/calibration/plane/confirm_slots'),
-  planeConfirmTable: () => request('POST', '/calibration/plane/confirm_table'),
   planeCancel: () => request('POST', '/calibration/plane/cancel'),
   // 颜色标定（按观察位 HSV 档案）
   colorCalibCapture: (waypoint) => request('POST', '/calibration/color/capture', { waypoint }),

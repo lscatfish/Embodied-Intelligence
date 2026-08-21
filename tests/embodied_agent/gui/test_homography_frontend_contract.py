@@ -75,34 +75,55 @@ def test_homography_session_jog_frontend_contract():
 
 
 def test_plane_calibration_frontend_contract():
-    """平面标定卡（issue #649 模块 2）：三方式拍摄 + 确认发布按钮与 REST 端点一一对应。"""
+    """平面标定卡（issue #649 模块 2；#672 期 3 序列引擎形态）：通用序列步骤端点驱动
+    slot/table 两步（触摸/拍照/网格扫为 confirm 子动作、缺省 confirm 为阶段确认），
+    三方式拍摄 + 确认发布按钮与 REST 端点一一对应。"""
     view = (_FRONTEND_ROOT / "views" / "HomographyView.vue").read_text(encoding="utf-8")
     api = (_FRONTEND_ROOT / "api.js").read_text(encoding="utf-8")
 
     for endpoint, api_call in (
-        ("'/calibration/plane/status'", "planeStatus:"),
+        ("'/calibration/plane/session'", "planeSession:"),
         ("'/calibration/plane/start'", "planeStart:"),
-        ("'/calibration/plane/capture'", "planeCapture:"),
-        ("'/calibration/plane/grid_sweep'", "planeGridSweep:"),
         ("'/calibration/plane/jog'", "planeJog:"),
-        ("'/calibration/plane/confirm_slots'", "planeConfirmSlots:"),
-        ("'/calibration/plane/confirm_table'", "planeConfirmTable:"),
+        ("'/calibration/plane/jog_steps'", "planeJogSteps:"),
         ("'/calibration/plane/cancel'", "planeCancel:"),
     ):
         assert endpoint in api
         assert api_call in api
 
-    # 三方式拍摄 + 两阶段确认入口
-    assert "planeRunGridSweep" in view
-    assert "onPlaneCapture" in view
+    # api.js：三个通用步骤端点封装（路径按 stepId 拼接）
+    assert "planeStepPrepare:" in api
+    assert "planeStepConfirm:" in api
+    assert "planeStepSkip:" in api
+    assert "`/calibration/plane/step/${stepId}/prepare`" in api
+    assert "`/calibration/plane/step/${stepId}/confirm`" in api
+    assert "`/calibration/plane/step/${stepId}/skip`" in api
+
+    # 视图：两步全经通用端点驱动——子动作载荷（touch/capture/grid_sweep）+ 缺省阶段确认，
+    # 序列视图驱动步骤条与卡片
+    assert "api.planeStepConfirm(this.planeCurrent, { action: 'touch' })" in view
+    assert "api.planeStepConfirm(this.planeCurrent, { action: 'capture' })" in view
+    assert "api.planeStepConfirm(this.planeCurrent, { action: 'grid_sweep' })" in view
+    assert "api.planeStepConfirm(this.planeCurrent)" in view
+    assert "<CalibrationStepBar :sequence=\"planeSequence\"" in view
+    assert "onPlaneStepFinish" in view
     assert "onPlaneJog" in view
-    assert "onPlaneConfirmSlots" in view
-    assert "onPlaneConfirmTable" in view
+
     # 平面网格扫取消协作（issue #649 评审 J4）：取消置标志后不再发下一点，对齐 homography 模式
     assert "this.planeCancelRequested = true" in view
     assert "while (this.planeActive && !this.planeGridDone && !this.planeCancelRequested)" in view
-    # 退役的 table 端点已从前端移除
-    assert "homographyTable" not in api
+
+    # 旧端点封装已删（少兼容：本 PR 内前后端同切，#672 裁决 2）
+    for removed in (
+        "planeStatus",
+        "planeCapture",
+        "planeTouch",
+        "planeGridSweep",
+        "planeConfirmSlots",
+        "planeConfirmTable",
+        "homographyTable",
+    ):
+        assert removed not in api
     assert "'/calibration/homography/table'" not in api
 
 
