@@ -79,14 +79,14 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 
 - **⚠️【强制】`src/` 与 `tools/` 依赖方向**：`src/` 禁止静态 import `tools/`；`tools/` 可复用 `src/` 公共能力，但不得在 `src/` 中创建/修改文件或要求为其新增接口。例外与细则见 [tools/AGENTS.md](tools/AGENTS.md) 铁律
 - **面向对象范式（强制）**：业务封装为服务对象/任务对象。服务对象暴露高阶方法（如 `robot.pick_at(pose)`、`vision.find_block(color, pose)`），任务对象编排各服务对象；新增功能 = 给服务对象加方法 / 加任务对象，不在路由/CLI 里堆过程式逻辑
-- **插拔式模块化（大方向，里程碑「插拔式模块化架构」）**：所有模块向插拔式演进——能力原子化（如"光心归中"独立成件，标定/任务流程/学习复检共用，单一实现）、流程编排动作序列化（标定大模块 = 可插拔动作序列，步骤可增删替换）、算法开关化（如相机畸变校正运行时可启停、存档可启用/放弃）、运动控制统一模块化（#667，按模块 ID 互斥激活）。技术方案与分期见 [`docs/design/pluggable-architecture.md`](docs/design/pluggable-architecture.md)；**设计规范（Agent 侧全部代码的目标态准绳）见 [`docs/design/11-pluggable-module-spec.md`](docs/design/11-pluggable-module-spec.md)，新模块设计前必读，其第 7 节验收清单是 code-review 的 Standards 基线**；新模块从第一天起按插拔边界设计，旧模块按里程碑分期迁移，不做一次性大重构
+- **插拔式模块化（大方向，里程碑「插拔式模块化架构」）**：所有模块向插拔式演进——能力原子化（如"光心归中"独立成件，标定/任务流程/学习复检共用，单一实现）、流程编排动作序列化（标定大模块 = 可插拔动作序列，步骤可增删替换）、算法开关化（如相机畸变校正运行时可启停、存档可启用/放弃）、运动控制统一模块化（#667，按模块 ID 互斥激活）。技术方案与分期见 [`docs/design/pluggable-architecture.md`](docs/design/pluggable-architecture.md)；**设计规范（Agent 侧全部代码的目标态准绳）见 [`docs/design/11-pluggable-module-spec.md`](docs/design/11-pluggable-module-spec.md)，新模块设计前必读，其第 7 节验收清单是 code-review 的 Standards 基线；常开指导票 #680（各期迁移验收锚点追踪，AI 施工前先读）**；新模块从第一天起按插拔边界设计，旧模块按里程碑分期迁移，不做一次性大重构
 - **同一功能禁止重复实现（强制）**：一个功能全仓库只允许一处实现，调用方一律复用；发现重复时合并到一处，不是再抄一份保持同步。四类典型违规：跨模块工具函数复制（提共享模块）、测试 fake 复刻生产数学（细则见 [tests/AGENTS.md](tests/AGENTS.md)）、同一结果重复计算（一份数据只解算一次）、同一状态多处拆装（给状态一个 dataclass/值对象类型）
 - **修改不得破坏已有业务逻辑**：改动优先新增方法/新增类；必须改已有方法时对外签名与语义不变，既有测试全部通过。已测试通过的模块非必要不重构
 - **禁止在事件循环中调用阻塞 I/O**：所有 socket/HTTP/子进程调用必须 `await`；新增耗时操作一律 async。同步 CPU 密集（如 TTS 合成）放 `run_in_executor`
 - **`hardware_refs/` 纪律**：该目录是旧版实现参考资料，不要修改；其中 `aubo_dev/` 已 gitignore，禁止参考
 - **所有的网络服务都要对标交换机**：PC 与 AUBO 机械臂、VisionMaster、EAI_BOX 等硬件通信时，优先使用有线以太网/交换机所在网卡的 IP。自动获取本机 IP 时，必须优先选择有线接口（如 `以太网`、`Ethernet`、`eth*`），其次才是无线（`WLAN`、`Wi-Fi`、`wlan*`），并过滤掉虚拟/VPN/回环地址。最终用户仍可手动覆盖
 - **更改提交**：禁止一次提交所有变更；agent功能的开发基于building开新分支完成，最后提交pr到building分支；simulator功能的开发基于sim开新分支完成，最后提交pr到sim分支；开启pr，如果通过有相关issue，请全部链接到pr；如果测试通过，开启pr时给关联issue加completed标签（强制），issue可以不关闭，合入main时关闭
-- **测试纪律**：单测试目标 <5s；asyncio 服务端模拟避免无界 `reader.read()` + `wait_closed()`。改测试前先写最小复现验证业务代码，不要连续改测试。缺数据不加 `pytest.skip`，优先在环境创建环节补齐；脆性测试可修但不得降低断言敏感度
+- **测试纪律**：**测试规范主体见 [`tests/AGENTS.md`](tests/AGENTS.md)「核心纪律」——分层模型（L0~L3，同一生产数学只锁一层）、断言只走公开接口（禁 `._` 私有）、测试与数据同生共死（数据集退役即删测试不留 skip）、共享替身收敛 testkit（fake 只伪造 I/O）；常开指导票 #689**。单测试目标 <5s（硬上限 220s）；asyncio 服务端模拟避免无界 `reader.read()` + `wait_closed()`。改测试前先写最小复现验证业务代码，不要连续改测试。可本地构造的数据补环境创建环节、不加 skip；环境在线性（LM Studio/模型文件/CI 无 GPU）允许 skipif 但须登记；脆性测试可修但不得降低断言敏感度
 - **开发**：agent的最新稳定代码在building分支中，simulator的最新稳定代码在sim分支中，开发请进入对应分支开启新分支
 
 ## 安全规则（严格执行）
