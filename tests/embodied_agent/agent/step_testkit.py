@@ -29,6 +29,8 @@ from types import SimpleNamespace
 
 # speech 目录入 sys.path（speech_testkit 符号；issue #682 语音替身收敛处）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
+# 本目录入 sys.path（孤立被 import 时自足，camera_model_testkit 同款先例，issue #695）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from speech_testkit import FakeSpeechClient
 from testkit_data import (

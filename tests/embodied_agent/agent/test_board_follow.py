@@ -11,7 +11,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from step_testkit import FakeCompensation, RecordingRobot, StepEnv, make_cancel, make_executor, make_follower
 
 from embodied_agent.agent.tasks.assembly_step import AssemblyStepFailure
 from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
@@ -21,8 +20,18 @@ from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import SelectionCandidate, VisionSelectionResult
 
-# 复用 test_assembly_step_order 的点位与运动工厂（tests/agent 目录入 sys.path）
+# tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from step_testkit import (  # noqa: E402
+    FakeCompensation,
+    RecordingRobot,
+    StepEnv,
+    make_cancel,
+    make_executor,
+    make_follower,
+)
+
+# 复用 test_assembly_step_order 的点位与运动工厂
 from test_assembly_step_order import (  # noqa: E402
     SOURCE_POSE,
     TARGET_POSE,

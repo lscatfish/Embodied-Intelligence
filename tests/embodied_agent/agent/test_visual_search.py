@@ -11,7 +11,16 @@ import sys
 from pathlib import Path
 
 import pytest
-from step_testkit import (
+
+from embodied_agent.agent.tasks.assembly_step import AssemblyStepFailure
+from embodied_agent.agent.workspace import BoardAbortReason, WorkspaceObject
+from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.vision.models import BlockObject, TrayObject
+from embodied_agent.vision.service import VisionSelectionResult
+
+# tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from step_testkit import (  # noqa: E402
     RecordingRobot,
     StepEnv,
     make_executor,
@@ -19,7 +28,10 @@ from step_testkit import (
     make_searcher,
     make_station_provider,
 )
-from testkit_data import (
+
+# 复用 test_assembly_step_order 的运动工厂
+from test_assembly_step_order import make_motion  # noqa: E402
+from testkit_data import (  # noqa: E402
     SOURCE_OBS,
     SOURCE_POSE,
     SOURCE_SUB_POSES,
@@ -31,16 +43,6 @@ from testkit_data import (
     fake_waypoint_world,
     goto,
 )
-
-from embodied_agent.agent.tasks.assembly_step import AssemblyStepFailure
-from embodied_agent.agent.workspace import BoardAbortReason, WorkspaceObject
-from embodied_agent.ai.models import AssemblyTask
-from embodied_agent.vision.models import BlockObject, TrayObject
-from embodied_agent.vision.service import VisionSelectionResult
-
-# 复用 test_assembly_step_order 的运动工厂（tests/agent 目录入 sys.path）
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_assembly_step_order import make_motion  # noqa: E402
 
 # 六槽整板先验（2 行 × 3 列，槽距 85mm），与 test_board_follow 同形态
 _TRAY_PRIORS = {

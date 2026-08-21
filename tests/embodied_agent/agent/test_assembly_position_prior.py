@@ -15,8 +15,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from step_testkit import make_prior_builder
-from testkit_data import SOURCE_OBS, TARGET_OBS, TARGET_SUBS
 
 from embodied_agent.agent.tasks.assembly_position_prior import (
     DEFAULT_TRAY_MAPPING_STATION,
@@ -26,9 +24,11 @@ from embodied_agent.agent.tasks.assembly_position_prior import (
 from embodied_agent.agent.workspace import WorkspaceObject
 from robot_protocol.pose import RobotPose
 
-# 复用 test_agent_flow 的 Mock 群（tests/agent 目录入 sys.path）
+# tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from step_testkit import make_prior_builder  # noqa: E402
 from test_agent_flow import make_ctx  # noqa: E402
+from testkit_data import SOURCE_OBS, TARGET_OBS, TARGET_SUBS  # noqa: E402
 
 
 def _mapping_gotos(robot_client) -> int:

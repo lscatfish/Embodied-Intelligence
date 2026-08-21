@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import math
+import sys
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from testkit_data import HOME
 
 from embodied_agent.calibration.compensation import ToolPushCorrection
 from embodied_agent.calibration.placement import RigidCorrection
@@ -17,6 +18,10 @@ from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
 from robot_protocol.speed import PickPlaceSpeeds, SpeedGear
+
+# tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from testkit_data import HOME  # noqa: E402
 
 
 @pytest.fixture()
