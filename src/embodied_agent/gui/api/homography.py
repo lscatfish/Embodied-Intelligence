@@ -70,7 +70,6 @@ def create_homography_router(
     robot,
     detection,
     motion=None,
-    tool_tip_reader=None,
 ) -> APIRouter:
     """创建全局相机模型标定会话路由（模块 1 + 平面标定会话模块 2）。
 
@@ -89,7 +88,6 @@ def create_homography_router(
         motion=motion,
         logger=gui.logger,
         camera_model_store=camera_model_store,
-        tool_tip_reader=tool_tip_reader,
     )
     plane_service = PlaneCalibrationService(
         robot=robot,

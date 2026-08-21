@@ -64,7 +64,6 @@ def create_router(
             robot=robot,
             detection=detection,
             motion=motion,
-            tool_tip_reader=verticality.current_tool_tip if verticality is not None else None,
         )
     )
     router.include_router(create_color_calibration_router(gui, detection, image_dir))

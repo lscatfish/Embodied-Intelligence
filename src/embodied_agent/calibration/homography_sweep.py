@@ -38,7 +38,6 @@ from embodied_agent.calibration.sweep_reachability import (
     parse_tier_raises,
     tier_step_m,
 )
-from embodied_agent.calibration.tool_tip import tip_offset_world
 from embodied_agent.config import AppConfig
 from embodied_agent.vision.opencv.camera_model import GlobalCameraModel, SweepTier
 from embodied_agent.vision.opencv.detection_service import DetectionService
@@ -194,7 +193,7 @@ class HomographySweepService:
     观察位取值）、get_context（取 vision 的拍照能力）、detection（色块检测）、
     config（vision_backend 决定检测策略/焦距/档位）、logger（None 则静默）、
     camera_model_store（必填——issue #401 实例归一：生产始终注入组合根唯一实例，
-    发布后的热更新经 store 订阅机制驱动）、tool_tip_reader（anchor 杯尖补偿）。
+    发布后的热更新经 store 订阅机制驱动）。
     """
 
     def __init__(
@@ -208,7 +207,6 @@ class HomographySweepService:
         motion=None,
         logger=None,
         camera_model_store: CameraModelStore,
-        tool_tip_reader: Callable | None = None,
     ):
         self._robot = robot
         self._waypoints = waypoints
@@ -218,7 +216,6 @@ class HomographySweepService:
         self._motion_manager = motion
         self._motion = None
         self._logger = logger
-        self._tool_tip_reader = tool_tip_reader
         self._store = camera_model_store
         self._session: CameraCalibrationSession | None = None
         self._operation_lock = asyncio.Lock()
@@ -331,10 +328,10 @@ class HomographySweepService:
         """anchor 对齐确认：GETPOSE 记录标定块世界坐标 F，臂自动回观察位进入扫点。
 
         标定块全程不动，F 的 xy 复用于全部点对；F 的 z 即块顶接触高度（触摸帧
-        平面基准，全场唯一一次触摸）。F 的 xy 语义（issue #291）：用户以杯尖对尖，
-        GETPOSE 记的是法兰位姿——有工具尖点 t̄ 时按锚点真实姿态补偿为杯尖（物块
-        中心）XY，否则为法兰 XY。issue #190 校验链：臂必须先降到物块正上方——当前
-        z 比观察位 z 至少低 anchor_min_drop_m（默认 50mm），否则拒绝记录。
+        平面基准，全场唯一一次触摸）。F 的 xy = GETPOSE 法兰位（issue #648：抓取 rz
+        锁定到观察位 rz 后杯尖偏心为世界系常量，由 anchor 基准与放置学习天然吸收，
+        尖点标定已下线，不再需要杯尖化补偿）。issue #190 校验链：臂必须先降到物块
+        正上方——当前 z 比观察位 z 至少低 anchor_min_drop_m（默认 50mm），否则拒绝记录。
         """
         session = self._require_session()
         if session.phase != "anchor":
@@ -353,12 +350,6 @@ class HomographySweepService:
                 f"请先把臂移到标定块正上方（z 至少比观察位低 {min_drop * 1000:.0f}mm），再确认 anchor"
             )
         anchor_x, anchor_y = pose.x, pose.y
-        tip_offset = None
-        tool_tip = self._tool_tip_reader() if self._tool_tip_reader is not None else None
-        if tool_tip is not None:
-            tip_offset = tip_offset_world(pose.quaternion, tool_tip)
-            anchor_x += tip_offset[0]
-            anchor_y += tip_offset[1]
         session.anchor = {"x": anchor_x, "y": anchor_y, "z": pose.z}
         # 可达性硬闸（issue #632）：anchor 后全部参数已知，扫点前逐点判定是否超出
         # AUBO-i5 工作半径——不过闸 phase 保持 anchor、臂留在块顶，重示教观察位后
@@ -391,15 +382,10 @@ class HomographySweepService:
                 raise HomographySessionError(message)
         await self._motion.return_to_observation(session.waypoint)
         session.phase = "sweep"
-        tip_note = (
-            f"，杯尖补偿 {tip_offset[0] * 1000.0:+.1f},{tip_offset[1] * 1000.0:+.1f}mm"
-            if tip_offset is not None
-            else ""
-        )
         self._log(
             "camera_model_anchor",
             f"anchor 对齐: 标定块世界=({anchor_x * 1000:.1f},{anchor_y * 1000:.1f})mm，"
-            f"块顶接触高度={pose.z:.4f}m{tip_note}（已回观察位）",
+            f"块顶接触高度={pose.z:.4f}m（已回观察位）",
         )
         return {"ok": True, "phase": "sweep", "anchor": session.anchor}
 
