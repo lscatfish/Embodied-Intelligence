@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from step_testkit import (  # noqa: E402
     RecordingRobot,
     StepEnv,
+    VmHeightSeam,
     make_executor,
     make_follower,
     make_searcher,
@@ -55,8 +56,11 @@ _TRAY_PRIORS = {
 }
 
 
-class SearchVision:
-    """视觉 fake：块检测按调用脚本返回；槽全板观测按拍照位姿（站位）返回脚本。"""
+class SearchVision(VmHeightSeam):
+    """视觉 fake：块检测按调用脚本返回；槽全板观测按拍照位姿（站位）返回脚本。
+
+    高度 seam（VM 后端无存档语义）混入 VmHeightSeam（issue #637）。
+    """
 
     def __init__(self):
         self.block_script: list[BlockObject | None] = []
@@ -88,14 +92,6 @@ class SearchVision:
 
     def base_position(self, obj):
         return (obj.x, obj.y)
-
-    def table_plane_touch_z(self):
-        # VM 后端无台面存档（#590）：返回 None，放置深度不做本块高度抬升，保持旧语义
-        return None
-
-    def block_height_m(self):
-        # VM 后端无块高存档（#660）：返回 None，抓放 z 保持原语义
-        return None
 
 
 def _tray(color: str, xy: tuple[float, float], angle: float = 5.0) -> TrayObject:
