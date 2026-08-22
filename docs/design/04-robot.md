@@ -86,7 +86,7 @@ Lua 脚本调用 `tcp.server.listen(LISTEN_PORT)` 监听，PC 以 `asyncio.open_
 | 查询运动档案 | `GET_MOTION_PROFILES\n` | 只读返回 Lua 当前五档四参数，不改变运动或参数 |
 | 光源开 | `LIGHT_ON\n` | User DO `U_DO_00` = 1 |
 | 光源关 | `LIGHT_OFF\n` | User DO `U_DO_00` = 0 |
-| 急停 | `STOP\n` | 立即停止所有运动 |
+| 急停 | `STOP\n` | 立即停止所有运动。PC 不再发送（#75），仅仿真侧扩展命令 |
 
 ### 响应表（AUBO → PC）
 
@@ -426,7 +426,7 @@ LIGHT_IO_NAME = "U_DO_00"
 - `LIGHT_ON` / `LIGHT_OFF`：设置 User DO。
 - `GETPOSE`：返回 `POSE,x,y,z,qw,qx,qy,qz`（必有回执）。
 - `GET_MOTION_PROFILES`：按固定档位顺序返回 Lua `MOTION_PROFILES` 表中的四项参数，只读且无运动副作用。
-- `STOP`：`pcall(robot_fast_stop)` 后回 `OK`。
+- `STOP`：`pcall(robot_fast_stop)` 后回 `OK`（Lua 侧实现属实；PC 已不发（#75），仅仿真侧扩展命令）。
 - 未知命令回 `ERROR,UNKNOWN_CMD`，参数错误回 `ERROR,BAD_ARGS`。
 
 
