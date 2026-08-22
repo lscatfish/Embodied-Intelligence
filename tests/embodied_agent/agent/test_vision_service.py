@@ -175,7 +175,12 @@ class TestConfirmPlacedBlockVerification:
         async def detect_colors(self, colors, waypoint, capture_pose, *, layer=None, purpose=None):
             self.calls += 1
             return {
-                color: SimpleNamespace(objects=list(self._blocks.get(color, [])), image_path="/fake/recheck.jpg")
+                # detections 与 objects 一一对齐（issue #673 生产接缝：落槽测量携带最近点像素）
+                color: SimpleNamespace(
+                    objects=list(self._blocks.get(color, [])),
+                    detections=[{"center_u": 0.0, "center_v": 0.0} for _ in self._blocks.get(color, [])],
+                    image_path="/fake/recheck.jpg",
+                )
                 for color in colors
             }
 
