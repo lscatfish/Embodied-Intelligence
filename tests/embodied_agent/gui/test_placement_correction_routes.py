@@ -33,7 +33,7 @@ from embodied_agent.motion.configuration import MotionConfigurationRepository  #
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
 from embodied_agent.robot.placement_math import PickTarget  # noqa: E402
 from embodied_agent.vision.models import BlockObject, TrayObject  # noqa: E402
-from embodied_agent.vision.service import VisionSelectionResult  # noqa: E402
+from embodied_agent.vision.service import VisionSelectionResult, assemble_pick_target  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS  # noqa: E402
 
@@ -132,6 +132,10 @@ class _VisionBoundary:
     async def find_tray_detailed(self, color, pose, *, waypoint):
         obj = TrayObject(x=0.40, y=0.20, z=0.10, color=color, capture_pose=pose)
         return self._result(obj, pose)
+
+    def build_pick_target(self, block, *, press_m):
+        """高度组装复用生产单点（issue #637）：本 fake 无存档（VM 语义），原 z 不动。"""
+        return assemble_pick_target(block, press_m=press_m, table_touch_z=None, block_height_m=None)
 
 
 def _service(tmp_path, robot_type=_RobotBoundary):

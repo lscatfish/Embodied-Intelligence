@@ -27,7 +27,7 @@ from robot_protocol.pose import RobotPose
 
 # tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from step_testkit import RecordingRobot, StepEnv, make_cancel, make_executor  # noqa: E402
+from step_testkit import RecordingRobot, StepEnv, VmHeightSeam, make_cancel, make_executor  # noqa: E402
 from testkit_data import (  # noqa: E402
     AWAY_POSE,
     SOURCE_POSE,
@@ -38,8 +38,11 @@ from testkit_data import (  # noqa: E402
 )
 
 
-class RecordingVision:
-    """记录定位顺序的视觉 mock：颜色回显查询色，可注入"找不到"场景。"""
+class RecordingVision(VmHeightSeam):
+    """记录定位顺序的视觉 mock：颜色回显查询色，可注入"找不到"场景。
+
+    高度 seam（VM 后端无存档语义）混入 VmHeightSeam（issue #637）。
+    """
 
     def __init__(self, *, block_found=True, tray_found=True, placed_ok=True):
         self._block_found = block_found
@@ -71,14 +74,6 @@ class RecordingVision:
 
     def base_position(self, obj):
         return (obj.x, obj.y)
-
-    def table_plane_touch_z(self):
-        # VM 后端无台面存档（#590）：返回 None，放置深度不做本块高度抬升，保持旧语义
-        return None
-
-    def block_height_m(self):
-        # VM 后端无块高存档（#660）：返回 None，抓放 z 保持原语义
-        return None
 
 
 def make_ctx(*, robot_pose=AWAY_POSE, block_found=True, tray_found=True, placed_ok=True):

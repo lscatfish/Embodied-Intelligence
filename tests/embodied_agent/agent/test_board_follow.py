@@ -26,6 +26,7 @@ from step_testkit import (  # noqa: E402
     FakeCompensation,
     RecordingRobot,
     StepEnv,
+    VmHeightSeam,
     make_cancel,
     make_executor,
     make_follower,
@@ -50,8 +51,11 @@ _TRAY_PRIORS = {
 _FRAME_ANGLE = 5.0
 
 
-class BoardFakeVision:
-    """目标区视觉 fake：单色选择结果与全板观测数据均可注入。"""
+class BoardFakeVision(VmHeightSeam):
+    """目标区视觉 fake：单色选择结果与全板观测数据均可注入。
+
+    高度 seam（VM 后端无存档语义）混入 VmHeightSeam（issue #637）。
+    """
 
     def __init__(
         self,
@@ -91,14 +95,6 @@ class BoardFakeVision:
 
     def base_position(self, obj):
         return (obj.x, obj.y)
-
-    def table_plane_touch_z(self):
-        # VM 后端无台面存档（#590）：返回 None，放置深度不做本块高度抬升，保持旧语义
-        return None
-
-    def block_height_m(self):
-        # VM 后端无块高存档（#660）：返回 None，抓放 z 保持原语义
-        return None
 
 
 def _tray(color: str, x: float, y: float, angle: float = _FRAME_ANGLE) -> TrayObject:

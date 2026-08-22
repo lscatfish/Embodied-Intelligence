@@ -221,16 +221,15 @@ class CenteredMeasurement:
         motion=None,
     ):
         """源区找块（粗拍定位 → 归中 → 精拍取 xy/angle）；不可用/关闭时现状单拍。"""
-        table_touch = self._vision.table_plane_touch_z()
-        block_height = self._vision.block_height_m()
-        if self._double_shot_ready(table_touch is not None and block_height is not None):
+        top_touch = self._vision.block_top_touch_z()
+        if self._double_shot_ready(top_touch is not None):
             return await self._find_centered(
                 "找块",
                 lambda pose: self._vision.find_block_detailed(
                     color, pose, waypoint=waypoint, hint_xy=hint_xy, exclude_near=exclude_near
                 ),
                 waypoint=waypoint,
-                plane_touch_z_m=table_touch + block_height,
+                plane_touch_z_m=top_touch,
                 area="source",
                 motion=motion,
             )

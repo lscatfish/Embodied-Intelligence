@@ -47,7 +47,13 @@ from embodied_agent.motion.optical_centering import (  # noqa: E402
     OpticalCenteringError,
 )
 from embodied_agent.vision.models import BlockObject, TrayObject  # noqa: E402
-from embodied_agent.vision.service import PlacementMeasurement, VisionSelectionResult  # noqa: E402
+from embodied_agent.vision.service import (  # noqa: E402
+    PlacementMeasurement,
+    VisionSelectionResult,
+    assemble_block_top_touch_z,
+    assemble_pick_target,
+    assemble_place_target,
+)
 
 MODEL = synthetic_model()
 # 合成场景平面存档（camera_model_testkit.publish_synthetic_model 的缺省值同源）
@@ -132,6 +138,17 @@ class CenteringVision:
 
     def block_height_m(self):
         return BLOCK_HEIGHT
+
+    def block_top_touch_z(self):
+        """块顶接触高度复用生产纯函数（issue #637 单点），数据取本 fake 存档常量。"""
+        return assemble_block_top_touch_z(TABLE_TOUCH, BLOCK_HEIGHT)
+
+    def build_pick_target(self, block, *, press_m):
+        """抓放高度组装复用生产纯函数（issue #637 单点），数据取本 fake 存档常量。"""
+        return assemble_pick_target(block, press_m=press_m, table_touch_z=TABLE_TOUCH, block_height_m=BLOCK_HEIGHT)
+
+    def build_place_target(self, tray):
+        return assemble_place_target(tray, block_height_m=BLOCK_HEIGHT)
 
     def _world_xy(self, shot_index: int, base_world: tuple[float, float]) -> tuple[float, float]:
         if shot_index == 0:

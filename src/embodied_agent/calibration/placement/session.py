@@ -226,7 +226,10 @@ async def run_automatic_flow(session: PlacementSession, deps: PlacementStepDeps)
     session.block_image_path = block_result.image_path
     session.block_observation = observation_evidence(block_result)
     session.step = "picking"
-    pick_target = block_result.selected.to_pick_target()
+    # 抓取高度组装纳入生产单点（issue #637）：教学轮与生产/补偿学习同一全触摸链
+    # z 语义（z = 台面触摸 + 块高 − 下压）——#636 已证明无下压会吸空，教学轮
+    # 同源风险；VM 后端/未标定无存档时沿用检测 z 不动（与生产逐位一致）
+    pick_target = deps.vision.build_pick_target(block_result.selected, press_m=deps.config.grip_press_m)
     # pick_at 内部包含下降、吸取、抬升；在调用前记录源区安全高度，确保任一子步骤异常时仍可先垂直抬升。
     session.hover_z = pick_target.z + deps.config.hover_clearance
     session.current_pose = source_pose

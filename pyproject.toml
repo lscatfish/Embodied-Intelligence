@@ -6,6 +6,7 @@ build-backend = "hatchling.build"
 name = "embodied-agent"
 dynamic = ["version"]
 description = "Embodied Intelligence Agent for Innovation Competition - AUBO robot control via TCP, VisionMaster integration, and AI-powered decision making"
+license = "Apache-2.0"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [

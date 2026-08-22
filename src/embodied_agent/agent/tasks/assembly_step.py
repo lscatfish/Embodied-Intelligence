@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Literal
 
@@ -179,20 +179,18 @@ class AssemblyStepExecutor:
                 failure=AssemblyStepFailure.BLOCK_NOT_FOUND,
             )
 
-        table_touch = self._vision.table_plane_touch_z()
-        block_height = self._vision.block_height_m()
-        pick_target = block.to_pick_target()
-        if table_touch is not None and block_height is not None and self._config is not None:
-            # 抓取 z = 台面触摸 + 块高 − 下压（全触摸链，issue #660/#661：面积估高不再进
-            # 指令 z——渗色/光照漂移曾使块高系统性低估、指令 z 随 anchor 手感漂移）；
-            # 下压量由弹簧吸收（安全余量，量进配置）
-            pick_target = replace(pick_target, z=table_touch + block_height - self._config.grip_press_m)
+        # 抓放高度组装单点收口（issue #637，原 185-195 行内联公式已下沉
+        # VisionService 公共方法）：抓取 z = 台面触摸 + 块高 − 下压（全触摸链，
+        # issue #660/#661：面积估高不再进指令 z——渗色/光照漂移曾使块高系统性
+        # 低估、指令 z 随 anchor 手感漂移），下压量由弹簧吸收（安全余量，量进
+        # 配置；config 缺省 None = 不下压）；放置 z = 槽底 + 块高；VM 后端/
+        # 未标定无存档时沿用检测 z 不动
+        pick_target = self._vision.build_pick_target(
+            block, press_m=self._config.grip_press_m if self._config is not None else None
+        )
         await motion.pick_block(pick_target)
         self._cancel.checkpoint()
-        # 放置 z = 盘面触摸 + 块高（全触摸链，issue #660）；VM 后端无存档，沿用其 z 语义不动
-        place_target = tray.to_place_target()
-        if block_height is not None:
-            place_target = replace(place_target, z=tray.z + block_height)
+        place_target = self._vision.build_place_target(tray)
         # tray_key 路由自动补偿层 B（issue #265）；缺省行为与无补偿时完全一致
         await motion.place_block(place_target, tray_key=WorkspaceObject.tray(target_color).constellation_key)
         self._cancel.checkpoint()

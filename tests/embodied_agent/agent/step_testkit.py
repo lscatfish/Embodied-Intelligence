@@ -53,7 +53,13 @@ from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.robot.placement_composition import PlacementCorrectionStack, compose_place_pose
 from embodied_agent.speech.announcer import Announcer
 from embodied_agent.vision.models import BlockObject, TrayObject
-from embodied_agent.vision.service import DISAMBIGUATE_THRESHOLD_M, PlacementMeasurement
+from embodied_agent.vision.service import (
+    DISAMBIGUATE_THRESHOLD_M,
+    PlacementMeasurement,
+    assemble_block_top_touch_z,
+    assemble_pick_target,
+    assemble_place_target,
+)
 from robot_protocol.compensation_math import apply_world_compensation
 from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
 
@@ -354,6 +360,29 @@ class FakeCompensationMotionManager:
         return self._motion
 
 
+class VmHeightSeam:
+    """VM 后端语义的高度 seam（issue #637）：无存档（None）→ 抓放目标组装原 z 不动。
+
+    VM 形态的 vision fake 混入本类获得 table_plane_touch_z / block_height_m /
+    build_pick_target / build_place_target 四个高度接口；组装委托生产纯函数
+    （公式单点在 embodied_agent.vision.service，本类零复制）。
+    """
+
+    def table_plane_touch_z(self):
+        # VM 后端无台面存档（#590）：返回 None，放置深度不做本块高度抬升，保持旧语义
+        return None
+
+    def block_height_m(self):
+        # VM 后端无块高存档（#660）：返回 None，抓放 z 保持原语义
+        return None
+
+    def build_pick_target(self, block, *, press_m):
+        return assemble_pick_target(block, press_m=press_m, table_touch_z=None, block_height_m=None)
+
+    def build_place_target(self, tray):
+        return assemble_place_target(tray, block_height_m=None)
+
+
 class FakeCompensationVision:
     """补偿会话 fake 视觉（单 adapter，issue #310）：find_tray_detailed 与生产同形 + 落槽测量。
 
@@ -533,6 +562,18 @@ class FakeCompensationVision:
     def block_height_m(self):
         return self._block_height_m
 
+    def build_pick_target(self, block, *, press_m):
+        """高度组装复用生产单点（issue #637）：本 fake 只注入存档数据，不复制公式。"""
+        return assemble_pick_target(
+            block, press_m=press_m, table_touch_z=self._table_touch_z, block_height_m=self._block_height_m
+        )
+
+    def build_place_target(self, tray):
+        return assemble_place_target(tray, block_height_m=self._block_height_m)
+
+    def block_top_touch_z(self):
+        return assemble_block_top_touch_z(self._table_touch_z, self._block_height_m)
+
     async def measure_placement(self, block_color, capture_pose, *, waypoint, expected_xy):
         """落槽测量 fake（issue #310）：闭环物理一致——块落点 = 托盘中心 + 物理偏置 + 已施加补偿。"""
         image_path = None if self._evidence_missing else self._image_path
@@ -643,6 +684,7 @@ class FakePlacementMotion:
     def __init__(self, robot: FakePlacementRobot):
         self._robot = robot
         self.calls: list[str] = []
+        self.picks: list = []  # 抓取目标留痕（issue #637 教学轮 pick 高度断言用）
 
     async def move_to_source_observation(self):
         self.calls.append("source_obs")
@@ -656,6 +698,7 @@ class FakePlacementMotion:
 
     async def pick_block(self, target):
         self.calls.append("pick")
+        self.picks.append(target)
         return True
 
     async def move_to_place_hover(self, pose):
@@ -708,12 +751,25 @@ class FakePlacementMotionManager:
         return self._motion
 
 
-class FakePlacementVision:
-    def __init__(self, *, block_found=True, tray_found=True, probe_ok=True, image_dir=None):
+class FakePlacementVision(VmHeightSeam):
+    def __init__(
+        self,
+        *,
+        block_found=True,
+        tray_found=True,
+        probe_ok=True,
+        image_dir=None,
+        table_touch_z=None,
+        block_height=None,
+    ):
         self.block_found = block_found
         self.tray_found = tray_found
         self.probe_ok = probe_ok
         self._image_dir = image_dir
+        # #637 高度存档 seam：None = VM 后端无存档（build_pick_target 原 z 不动），
+        # 注入值经生产 assemble_pick_target 单点组装（与 FakeCompensationVision 同款）
+        self._table_touch_z = table_touch_z
+        self._block_height_m = block_height
 
     async def probe(self):
         return self.probe_ok
@@ -753,6 +809,18 @@ class FakePlacementVision:
             else None
         )
         return self._result(tray, "tray.jpg")
+
+    def table_plane_touch_z(self):
+        return self._table_touch_z
+
+    def block_height_m(self):
+        return self._block_height_m
+
+    def build_pick_target(self, block, *, press_m):
+        """高度组装复用生产单点（issue #637）：本 fake 只注入存档数据，不复制公式。"""
+        return assemble_pick_target(
+            block, press_m=press_m, table_touch_z=self._table_touch_z, block_height_m=self._block_height_m
+        )
 
 
 class FakeRobotService:
