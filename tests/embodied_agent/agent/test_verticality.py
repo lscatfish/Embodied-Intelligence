@@ -181,8 +181,8 @@ class TestInvalidationChain:
     def test_fingerprints_include_verticality_only_when_calibrated(self, tmp_path):
         from camera_model_testkit import publish_synthetic_model
 
-        from embodied_agent.calibration.camera_model_store import CameraModelStore
         from embodied_agent.calibration.placement import resolve_calibration_fingerprints
+        from embodied_agent.camera.store import CameraModelStore
 
         store = VerticalityStore(calibration_root=tmp_path)
         camera_store = CameraModelStore(tmp_path / "camera_model.json")

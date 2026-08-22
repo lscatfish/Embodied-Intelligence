@@ -22,7 +22,7 @@ from test_agent_flow import make_ctx  # noqa: E402
 from testkit_data import WAYPOINT_TARGET_OBS  # noqa: E402
 
 from embodied_agent.agent.workspace import WorkspaceObject  # noqa: E402
-from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
+from embodied_agent.camera.store import CameraModelStore  # noqa: E402
 from embodied_agent.vision.models import VisionObject  # noqa: E402
 from embodied_agent.vision.opencv.backend import (  # noqa: E402
     PLANE_SLOT_FLOOR,

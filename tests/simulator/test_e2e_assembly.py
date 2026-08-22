@@ -38,13 +38,13 @@ import pytest
 import pytest_asyncio
 from sim_testkit_data import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
-from embodied_agent.calibration.camera_model_store import CameraModelStore, PlaneArchives
+from embodied_agent.camera.model import GlobalCameraModel, SweepTier
+from embodied_agent.camera.store import CameraModelStore, PlaneArchives
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.client import RobotClient
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
-from embodied_agent.vision.opencv.camera_model import GlobalCameraModel, SweepTier
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_client import VmClient

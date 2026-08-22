@@ -19,7 +19,7 @@ from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # no
 @pytest.fixture
 def color_app(tmp_path):
     """构建带颜色标定路由的测试应用：真实 backend + 真实档案存储（tmp_path），拍照 mock。"""
-    from embodied_agent.calibration.camera_model_store import CameraModelStore
+    from embodied_agent.camera.store import CameraModelStore
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.routes import create_router
     from embodied_agent.vision.opencv.color_profile import ColorProfileStore

@@ -30,6 +30,7 @@
 | `embodied_agent/` | Agent 主控全量测试，内部按功能模块分子目录（见下表各行） |
 | `embodied_agent/agent/` | Agent 编排流程、核心模块（config/pose/transform/intent）、机械臂 client/service/全局操作租约、VM 协议与客户端、六自由度放置校正数学与会话、AUBO/VM 冒烟服务 |
 | `embodied_agent/ai/` | 大模型连通性（`test_ai_live` 需 LM Studio 在线，`test_ai_mock` 离线） |
+| `embodied_agent/camera/` | 全局相机模块直测（`test_camera_model.py` 合成几何 L0 / `test_camera_model_store.py` 持久化含字节级 golden；共享替身仍在 `vision/camera_model_testkit.py`，issue #717 随模块随迁） |
 | `embodied_agent/cli/` | CLI 服务入口冒烟（`test_serve_browser`） |
 | `embodied_agent/data/` | 测试数据集（issue141 照片、kws_samples 唤醒词样本、pack4_task2 检测回归照片集——照片+颜色档案供 vision 回归；#573 定案：e2e 回放套件已随 aubo 冒烟退役（PR #698），照片资产保留；数据集类 skipif 守卫条件与依赖资源已逐处注释登记（#686）） |
 | `embodied_agent/debug/` | 调试路由（机械臂调试接口） |

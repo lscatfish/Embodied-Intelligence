@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from embodied_agent.calibration.camera_model_store import CameraModelStore
+from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.api.agent import create_agent_router
 from embodied_agent.gui.api.calibration import create_calibration_router

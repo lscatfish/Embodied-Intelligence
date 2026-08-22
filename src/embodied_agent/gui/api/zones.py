@@ -7,7 +7,6 @@ import asyncio
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, resolve_shape
 from embodied_agent.calibration.sweep_reachability import (
     DEFAULT_GRID_STEP_MM,
@@ -17,6 +16,7 @@ from embodied_agent.calibration.sweep_reachability import (
     max_grid_step_mm,
     parse_tier_raises,
 )
+from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.server import GuiServer
 from robot_protocol.waypoint_names import SCENE_OBS, SOURCE_AREA_OBS, TARGET_AREA_OBS, TASK_CARD_OBS

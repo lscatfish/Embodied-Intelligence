@@ -115,7 +115,7 @@ def shape_app(tmp_path):
     """带标定路由的 TestClient（mock gui/ctx + 状态驱动 robot；结构同 test_calibration_api）。"""
     from unittest.mock import AsyncMock, MagicMock
 
-    from embodied_agent.calibration.camera_model_store import CameraModelStore
+    from embodied_agent.camera.store import CameraModelStore
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.routes import create_router
     from embodied_agent.motion.configuration import MotionConfigurationRepository

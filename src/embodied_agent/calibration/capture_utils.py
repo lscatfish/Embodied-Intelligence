@@ -1,8 +1,9 @@
 """标定会话共享的拍照与检测原语（issue #649 模块拆分后 homography_sweep 与 plane_session 共用）。
 
 CAPTURE 与帧检测的编排两处会话共用，抽到本模块单点实现，避免跨模块复制工具函数
-（tests/AGENTS.md「同一功能禁止重复实现」纪律）。逐检测面积口径估高
-（`estimate_touch_zs`）同时被平面标定会话与 OpenCV 后端解算复用。
+（tests/AGENTS.md「同一功能禁止重复实现」纪律）。逐检测面积口径估高原语
+`estimate_touch_zs` 原在此处，issue #717 迁入 `vision/opencv/touch_estimate.py`
+（随解算消费方归属 vision，平面标定会话经合法单向 calibration→vision 引用）。
 """
 
 from __future__ import annotations
@@ -56,28 +57,4 @@ async def detect_frame(detection: DetectionService, image, color: str, waypoint:
     return await asyncio.to_thread(detection.detect, image, color, waypoint, policy=policy)
 
 
-async def estimate_touch_zs(model, detections: list[dict], capture_pose, size_mm: float) -> list[float | None]:
-    """逐检测面积口径估平面接触 z（#639：掩码像素面积 + 质心二分反解），与 detections 平行返回。
-
-    估高越界（ValueError，个别误识别轮廓）的检测返回 None——调用方跳过该检测、不中止
-    整帧。平面标定会话（跨帧聚合）与 OpenCV 后端解算（估高后继续 transform）共用此
-    单点实现，防跨模块复制「逐检测估高循环」。
-    """
-    estimates: list[float | None] = []
-    for det in detections:
-        try:
-            estimates.append(
-                await asyncio.to_thread(
-                    model.estimate_plane_touch_z,
-                    float(det["area"]),
-                    (float(det["center_u"]), float(det["center_v"])),
-                    capture_pose=capture_pose,
-                    size_mm=size_mm,
-                )
-            )
-        except ValueError:
-            estimates.append(None)
-    return estimates
-
-
-__all__ = ["CaptureError", "capture_for_session", "capture_task_card", "detect_frame", "estimate_touch_zs"]
+__all__ = ["CaptureError", "capture_for_session", "capture_task_card", "detect_frame"]

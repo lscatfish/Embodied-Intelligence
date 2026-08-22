@@ -14,18 +14,18 @@ from dataclasses import dataclass
 
 import cv2
 
-from embodied_agent.calibration.camera_model_store import (
+from embodied_agent.camera.model import GlobalCameraModel
+from embodied_agent.camera.store import (
     CameraModelStore,
     PlaneArchives,
     StoredCameraModel,
     effective_camera_model,
 )
-from embodied_agent.calibration.capture_utils import estimate_touch_zs
 from embodied_agent.vision.models import VisionObject
-from embodied_agent.vision.opencv.camera_model import GlobalCameraModel
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 from embodied_agent.vision.opencv.detector import ColorDetector
+from embodied_agent.vision.opencv.touch_estimate import estimate_touch_zs
 from robot_protocol.colors import to_en
 from robot_protocol.pose import RobotPose, quaternion_angle_deg
 

@@ -75,8 +75,8 @@ class TestCalibratePrecision:
 
     def test_reproj_over_threshold_still_calibrated_but_flagged(self, tmp_path):
         """新语义：有全局相机模型即已标定（比赛现场能用先顶着）；高重投影误差仅警示不阻断。"""
-        from embodied_agent.calibration.camera_model_store import CameraModelStore, PlaneArchives
-        from embodied_agent.vision.opencv.camera_model import CameraModelQuality, GlobalCameraModel
+        from embodied_agent.camera.model import CameraModelQuality, GlobalCameraModel
+        from embodied_agent.camera.store import CameraModelStore, PlaneArchives
 
         model = GlobalCameraModel(
             focal_px=1108.5,

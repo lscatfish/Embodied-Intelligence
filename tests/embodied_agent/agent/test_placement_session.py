@@ -33,7 +33,6 @@ from step_testkit import (  # noqa: E402
 )
 from testkit_data import WAYPOINT_SOURCE_OBS  # noqa: E402
 
-from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
 from embodied_agent.calibration.placement import (  # noqa: E402
     PlacementCorrectionStore,
     PlacementSample,
@@ -49,6 +48,7 @@ from embodied_agent.calibration.placement_session import (  # noqa: E402
     build_session_view,
     build_status_view,
 )
+from embodied_agent.camera.store import CameraModelStore  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402

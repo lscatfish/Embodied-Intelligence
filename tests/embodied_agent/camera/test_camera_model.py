@@ -10,9 +10,15 @@
 from __future__ import annotations
 
 import math
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
+
+# 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律；issue #717 随模块随迁）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
+
 from camera_model_testkit import (  # noqa: E402
     ANCHOR_PLANE_PHYS,
     ANCHOR_TOUCH,
@@ -28,7 +34,7 @@ from camera_model_testkit import (  # noqa: E402
     project,
 )
 
-from embodied_agent.vision.opencv.camera_model import GlobalCameraModel, SweepTier
+from embodied_agent.camera.model import GlobalCameraModel, SweepTier
 from robot_protocol.pose import RobotPose
 
 RAISES = (0.0, 0.05, 0.10)

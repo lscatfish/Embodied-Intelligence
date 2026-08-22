@@ -13,7 +13,7 @@ class TestCalibrationPosePersistence:
     def test_save_load_calibration_pose(self, tmp_path):
         from camera_model_testkit import flange_pose, publish_synthetic_model
 
-        from embodied_agent.calibration.camera_model_store import CameraModelStore
+        from embodied_agent.camera.store import CameraModelStore
 
         store = CameraModelStore(tmp_path / "camera_model.json")
         publish_synthetic_model(store)

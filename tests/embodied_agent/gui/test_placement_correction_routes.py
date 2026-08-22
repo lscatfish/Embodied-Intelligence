@@ -24,9 +24,9 @@ from payloads import (  # noqa: E402
     sample_activation,
 )
 
-from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
 from embodied_agent.calibration.placement import PlacementCorrectionStore  # noqa: E402
 from embodied_agent.calibration.placement_session import PlacementCorrectionService  # noqa: E402
+from embodied_agent.camera.store import CameraModelStore  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.gui.api.placement_correction import create_placement_correction_router  # noqa: E402
 from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402

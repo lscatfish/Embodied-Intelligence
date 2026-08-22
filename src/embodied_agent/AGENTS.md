@@ -26,6 +26,7 @@
 | `agent/` | 薄状态机编排 + 任务对象 | [`agent/AGENTS.md`](agent/AGENTS.md) |
 | `robot/` | 机械臂客户端与抓放服务 | [`robot/AGENTS.md`](robot/AGENTS.md) |
 | `vision/` | VM/OpenCV 双后端检测服务 | [`vision/AGENTS.md`](vision/AGENTS.md) |
+| `camera/` | 全局相机模型数学与存档生命周期（issue #717 独立成模块） | [`camera/AGENTS.md`](camera/AGENTS.md) |
 | `calibration/` | 标定数学与会话编排 | [`calibration/AGENTS.md`](calibration/AGENTS.md) |
 | `motion/` | 运动动作目录与流程语义 | [`motion/AGENTS.md`](motion/AGENTS.md) |
 | `speech/` | 语音双模式全链路 | [`speech/AGENTS.md`](speech/AGENTS.md) |

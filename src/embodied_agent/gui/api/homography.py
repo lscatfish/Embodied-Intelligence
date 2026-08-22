@@ -26,13 +26,13 @@ import asyncio
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.calibration.homography_sweep import HomographySessionError, HomographySweepService
 from embodied_agent.calibration.plane_session import (
     DEFAULT_GRID_STEP_MM,
     PlaneCalibrationError,
     PlaneCalibrationService,
 )
+from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.api.step_payload import validate_step_payload
 from embodied_agent.gui.api.zones import CALIB_ZONE_KEYS, ZONE_KEYS

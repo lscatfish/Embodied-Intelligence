@@ -15,8 +15,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from embodied_agent.calibration.camera_model_store import CameraModelStore, PlaneArchives  # noqa: E402
-from embodied_agent.vision.opencv.camera_model import GlobalCameraModel, SweepTier  # noqa: E402
+from embodied_agent.camera.model import GlobalCameraModel, SweepTier  # noqa: E402
+from embodied_agent.camera.store import CameraModelStore, PlaneArchives  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
 
 # 合成场景常数（与真机同量级：1280×960、60° 水平视场、D≈350~450mm、斜装俯视）

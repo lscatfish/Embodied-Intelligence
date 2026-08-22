@@ -38,13 +38,14 @@ try:
 except ImportError:
     cv2 = None  # type: ignore[assignment]
 
-from embodied_agent.calibration.camera_model_store import CameraModelStore, PlaneArchives, StoredCameraModel
-from embodied_agent.calibration.capture_utils import capture_for_session, detect_frame, estimate_touch_zs
+from embodied_agent.calibration.capture_utils import capture_for_session, detect_frame
 from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
 from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, SequenceRunner
+from embodied_agent.camera.store import CameraModelStore, PlaneArchives, StoredCameraModel
 from embodied_agent.config import AppConfig
 from embodied_agent.vision.opencv.backend import ObservationPoseMismatchError, validate_observation_pose
 from embodied_agent.vision.opencv.detection_service import DetectionService
+from embodied_agent.vision.opencv.touch_estimate import estimate_touch_zs
 from robot_protocol.colors import ZH_TO_EN, to_en, to_zh
 from robot_protocol.pose import RobotPose, quaternion_angle_deg
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS

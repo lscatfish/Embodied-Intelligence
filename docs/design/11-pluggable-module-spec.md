@@ -162,18 +162,23 @@ robot_protocol（底座，ADR 0017）
   ↑
 net / 顶层骨架（config/atomic_io/env_edit…）
   ↑
-领域服务模块：robot / vision / calibration / motion / speech
+领域服务模块：robot / vision / calibration / motion / speech / camera
+（camera = 相机模型数学与存档，vision/calibration/motion 的共同下游，issue #717）
   ↑
 agent（任务编排）
   ↑
 gui / debug（呈现与调试面）
 ```
 
-- **硬规则（新代码立即生效）**：禁止下层 import 上层。已实锤的存量违规
-  （`calibration→agent` 2 处、`robot↔calibration` 互引、`vision→calibration`、
-  `debug→gui`）见债务 issue，随插拔迁移消除；迁移完成前**不得新增**同类 import。
-- 同层交叉（robot↔calibration、vision↔calibration）：容忍存量、记入债务清单，方向
-  上向"能力归属方实现、他方经接口消费"收敛（例：放置补偿栈的归属裁决见 ADR 0013）。
+- **硬规则（新代码立即生效）**：禁止下层 import 上层。历史上实锤的存量违规
+  （`calibration→agent`、`robot↔calibration` 互引、`vision→calibration`、`debug→gui`）
+  已全部消除（#678 下沉 constellation 键公式、#679 D1 下沉共享数学并删转发层、
+  #717 相机能力独立成 camera 模块、#679 debug 组合根注入）；**不得再新增**同类 import。
+- 同层交叉收敛进展：vision↔calibration 双向交叉已完成收敛（#679 D2 / #717——相机
+  模型数学与存档独立成 `embodied_agent/camera`，双方共同向下消费；逐检测估高原语
+  `estimate_touch_zs` 归 vision，calibration 经单向合法引用）。残余同层引用：
+  calibration→robot 的 `motion_hub` 3 处（统一运动控制闸，#667），属"能力归属方实现、
+  他方经接口消费"的目标形态（例：放置补偿栈的归属裁决见 ADR 0013）。
 - 新增 import 时自查一行：这个依赖的方向在不在上图允许的方向上。
 
 ## 7. 新模块验收清单

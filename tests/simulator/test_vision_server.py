@@ -21,9 +21,9 @@ import pytest
 import pytest_asyncio
 from sim_testkit_data import SOURCE_AREA_OBS
 
-from embodied_agent.calibration.camera_model_store import CameraModelStore, PlaneArchives
+from embodied_agent.camera.model import GlobalCameraModel, SweepTier
+from embodied_agent.camera.store import CameraModelStore, PlaneArchives
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
-from embodied_agent.vision.opencv.camera_model import GlobalCameraModel, SweepTier
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 from embodied_agent.vision.protocol import VmProtocolError

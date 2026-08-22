@@ -74,7 +74,7 @@ def register_camera_model_subscribers(
 
     测试夹具复用本函数即锁定生产接线本身，而非复刻一份。
     """
-    from embodied_agent.calibration.camera_model_store import ChangeKind
+    from embodied_agent.camera.store import ChangeKind
 
     def _reload_vision_on_model_change(change) -> None:
         if change.kind is ChangeKind.REMOVE:
@@ -382,7 +382,7 @@ def serve() -> None:
     # 全局相机模型 store：进程内唯一生产实例（issue #401 实例归一，#590）。vision
     # 后端启动快照、放置校正/补偿服务与 GUI 路由全部共享此实例；「写入即通知」的
     # 订阅注册见下文组合根。
-    from embodied_agent.calibration.camera_model_store import CameraModelStore
+    from embodied_agent.camera.store import CameraModelStore
 
     camera_model_store = CameraModelStore()
 

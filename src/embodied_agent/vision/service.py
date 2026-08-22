@@ -12,11 +12,11 @@ from dataclasses import dataclass
 from math import hypot
 from typing import Literal
 
+from embodied_agent.camera.model import GlobalCameraModel
 from embodied_agent.logging_utils import logged
 from embodied_agent.vision.backend import DetectBackend
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import PLANE_SLOT_FLOOR, OpenCVDetectBackend
-from embodied_agent.vision.opencv.camera_model import GlobalCameraModel
 from embodied_agent.vision.task_image import TaskImagePresentationPort, TaskImageStage
 from embodied_agent.vision.vm_client import VmClient
 from robot_protocol.colors import to_en, to_zh
