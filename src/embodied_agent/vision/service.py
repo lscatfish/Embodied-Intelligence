@@ -17,6 +17,7 @@ from embodied_agent.vision.backend import DetectBackend
 from embodied_agent.vision.colors import to_en, to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import PLANE_SLOT_FLOOR, OpenCVDetectBackend
+from embodied_agent.vision.opencv.camera_model import GlobalCameraModel
 from embodied_agent.vision.task_image import TaskImagePresentationPort, TaskImageStage
 from embodied_agent.vision.vm_client import VmClient
 from robot_protocol.pose import RobotPose
@@ -64,6 +65,9 @@ class PlacementMeasurement:
     distance_m: float | None  # 最近点距期望槽位
     image_path: str | None  # 证据帧（含失败帧，供补偿会话落盘）
     failure: Literal["not_detected", "out_of_tolerance"] | None  # None=在槽
+    # 最近点检测的像素 dict（issue #673 归中双拍）：与 measured 同帧同检测，
+    # 光心归中的粗拍像素→世界解算复用（无重复投影）；单拍路径不消费
+    pixel: dict | None = None
 
 
 class VisionService:
@@ -453,11 +457,20 @@ class VisionService:
             objects = batch.objects
             if not objects:
                 continue  # 空检出：重拍一帧复核（单帧漏检不误判）
-            nearest = min(objects, key=lambda obj: hypot(obj.x - expected_xy[0], obj.y - expected_xy[1]))
+            # objects 与 detections 索引一一对齐（backend 解算时同步过滤，#673）；
+            # 最近点及其像素同帧同检测，供归中双拍复用粗拍像素解算
+            nearest_index = min(
+                range(len(objects)), key=lambda i: hypot(objects[i].x - expected_xy[0], objects[i].y - expected_xy[1])
+            )
+            nearest = objects[nearest_index]
             distance = hypot(nearest.x - expected_xy[0], nearest.y - expected_xy[1])
             failure = None if distance <= _CONFIRM_SLOT_TOLERANCE_M else "out_of_tolerance"
             return PlacementMeasurement(
-                measured=nearest, distance_m=distance, image_path=batch.image_path, failure=failure
+                measured=nearest,
+                distance_m=distance,
+                image_path=batch.image_path,
+                failure=failure,
+                pixel=batch.detections[nearest_index],
             )
         return PlacementMeasurement(measured=None, distance_m=None, image_path=last_image_path, failure="not_detected")
 
@@ -475,6 +488,21 @@ class VisionService:
         """源区台面接触高度（放置深度按本块高度抬升用，#590）；VM 后端返回 None。"""
         backend = self._opencv_backend
         return backend.table_plane_touch_z() if backend is not None else None
+
+    def slot_floor_touch_z(self) -> float | None:
+        """槽底接触高度（找槽解算平面/归中双拍平面口径，issue #673）；VM 后端/未存档返回 None。"""
+        backend = self._opencv_backend
+        return backend.slot_floor_touch_z() if backend is not None else None
+
+    def effective_model(self) -> GlobalCameraModel | None:
+        """当前生效全局相机模型（backend 等效视图，含运行时畸变开关语义，#670 期 1）。
+
+        归中双拍（issue #673）的 model_provider：与检测管线像素→世界解算用同一
+        模型快照，两套解算不自相矛盾；VM 后端/未标定返回 None。
+        """
+        backend = self._opencv_backend
+        stored = backend.stored_model() if backend is not None else None
+        return stored.model if stored is not None else None
 
     def block_height_m(self) -> float | None:
         """块高（全触摸链差分：anchor 块顶触摸 − 盘面触摸，issue #660）；VM 后端返回 None。"""

@@ -254,6 +254,10 @@ class OpenCVDetectBackend:
             plane_touch_zs = await estimate_touch_zs(model, detections, capture_pose, self._block_edge_mm)
 
         results = []
+        # 像素检测与解算对象一一对齐（issue #673）：估高越界被跳过的检测不同时
+        # 保留其像素 dict——batch.detections[i] 恒为 batch.objects[i] 的同源检测
+        # （消费方已按此不变量做 strict zip，如 gui 权威校核接口）
+        kept_detections = []
         for det, plane_touch_z in zip(detections, plane_touch_zs):
             if plane_touch_z is None:
                 continue
@@ -271,10 +275,11 @@ class OpenCVDetectBackend:
                     capture_pose=capture_pose,
                 )
             )
+            kept_detections.append(det)
         reference_pose = model.reference_pose
         return OpenCVDetectionBatch(
             objects=results,
-            detections=detections,
+            detections=kept_detections,
             image_path=path,
             plane=plane,
             color_profile="calibrated" if profile is not None else "default",

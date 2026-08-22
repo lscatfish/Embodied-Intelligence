@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from embodied_agent.agent.context import AgentContext
     from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
     from embodied_agent.agent.tasks.visual_search import VisualSearcher
+    from embodied_agent.motion.optical_centering import CenteredMeasurement
 
 _CONFIRMATION_LOG_TEXT = {
     PlacementConfirmation.CONFIRMED: "复测通过",
@@ -48,6 +49,7 @@ class AssemblyTaskRunner(BaseTask):
         *,
         board_follow: BoardPoseFollower | None = None,
         visual_search: VisualSearcher | None = None,
+        measurement: CenteredMeasurement | None = None,
     ):
         super().__init__(ctx)
         self._cancel = cancel
@@ -69,6 +71,7 @@ class AssemblyTaskRunner(BaseTask):
             config=ctx.config,
             follower=board_follow,
             searcher=visual_search,
+            measurement=measurement,
         )
 
     async def start(self) -> bool:

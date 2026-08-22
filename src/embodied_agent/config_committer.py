@@ -58,6 +58,7 @@ _READ_LIVE = (
     "camera_tier_step_scale",
     "speech_inference_location",
     "speech_box_ip",
+    "task_optical_centering_enabled",  # issue #673：任务测量双拍，找块/找槽/复检入口每次现读
 )
 # 需重启：构造期捕获，无活读取路径，诚实归类（不伪装成热生效）。
 # 注意 log_level / task_timeout_s 目前在 src 中没有任何消费方（完全未接线）——

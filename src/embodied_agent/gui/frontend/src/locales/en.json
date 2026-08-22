@@ -159,6 +159,7 @@
       "vm_protocol": "VM Protocol",
       "speech_assets_dir": "Speech Assets Directory",
       "task_timeout_s": "Task Timeout (s)",
+      "task_optical_centering_enabled": "Optical-Centering Double Shot",
       "log_level": "Log Level",
       "log_dir": "Log Directory",
       "log_ingest_host": "Log Ingest Host",

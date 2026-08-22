@@ -36,7 +36,11 @@ class _ScriptedMeasureBackend(OpenCVDetectBackend):
         objects = self._frames.pop(0) if self._frames else []
         return {
             color: OpenCVDetectionBatch(
-                objects=objects, detections=[], image_path=f"/fake/frame{self.calls}.jpg", plane=plane
+                # detections 与 objects 一一对齐（issue #673 生产接缝：落槽测量携带最近点像素）
+                objects=objects,
+                detections=[{"center_u": 0.0, "center_v": 0.0} for _ in objects],
+                image_path=f"/fake/frame{self.calls}.jpg",
+                plane=plane,
             )
             for color in colors
         }
@@ -46,7 +50,12 @@ class _ScriptedMeasureBackend(OpenCVDetectBackend):
 
     async def detect_with_evidence(self, color, waypoint, capture_pose, *, plane=None):
         objects = self._frames.pop(0) if self._frames else []
-        return OpenCVDetectionBatch(objects=objects, detections=[], image_path="/fake/evidence.jpg", plane=plane)
+        return OpenCVDetectionBatch(
+            objects=objects,
+            detections=[{"center_u": 0.0, "center_v": 0.0} for _ in objects],
+            image_path="/fake/evidence.jpg",
+            plane=plane,
+        )
 
 
 def _service(backend) -> VisionService:
