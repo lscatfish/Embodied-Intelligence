@@ -170,11 +170,11 @@ export const api = {
       translation_step_mm: translationStepMm,
       rotation_step_deg: rotationStepDeg,
     }),
-  // 九点标定（Homography，全局相机模型）
+  // 九点标定（Homography，全局相机模型）；gridStepMm=null = 步长自动反算铺满视野（issue #734）
   homographyStatus: () => request('GET', '/calibration/homography/status'),
   homographySession: () => request('GET', '/calibration/homography/session'),
   homographyShapes: () => request('GET', '/calibration/homography/shapes'),
-  homographyStart: ({ waypoint = 'target_area_obs', color = 'RED', gridStepMm = 40, gridStepYm = null, shape = 'grid3x3', force = false }) =>
+  homographyStart: ({ waypoint = 'target_area_obs', color = 'RED', gridStepMm = null, gridStepYm = null, shape = 'grid3x3', force = false }) =>
     request('POST', '/calibration/homography/start', {
       waypoint,
       color,
@@ -183,7 +183,8 @@ export const api = {
       shape,
       force,
     }),
-  // 通用序列步骤端点（issue #672 期 3）：payload 按步骤语义（tip {"side"}、sweep/review {"index"}）
+  // 通用序列步骤端点（issue #672 期 3；#734 序列 = tip/locate/sweep/review）：
+  // payload 按步骤语义（tip {"side"}、sweep/review {"index"}、locate 无载荷）
   homographyStepPrepare: (stepId, payload = {}) =>
     request('POST', `/calibration/homography/step/${stepId}/prepare`, payload),
   homographyStepConfirm: (stepId, payload = {}) =>

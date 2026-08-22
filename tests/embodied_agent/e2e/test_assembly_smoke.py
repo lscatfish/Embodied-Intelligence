@@ -1,94 +1,94 @@
-"""端到端冒烟主链路：真实 TCP 客户端 ↔ VM 冒烟 + 仿真机械臂服务（编程式拉起），全栈走通。
+"""端到端冒烟主链路：真实 TCP 客户端 ↔ 仿真双服务端（机械臂 + 视觉渲染），全栈走通。
 
-覆盖批次①重构的核心接缝（不依赖真机）：
+覆盖核心接缝（不依赖真机）：
 - 探活复用业务连接：probe 后业务连接建立（单客户端语义下不假离线）；
-- 视觉检测链路：VmClient → VmDetectAdapter → 绝对坐标米；
-- 机器人命令链路：RobotClient → RobotService → GETPOSE/MOVEJ；
-- 拍照链路：CAPTURE 经业务连接取新图。
+- 视觉检测链路（#697 期 1 由 vm_smoke 照片池切换为渲染链路）：VmClient CAPTURE
+  → vision_server 渲染当前世界 → OpenCVDetectBackend 本地检测 + 全局相机模型
+  解算 → 绝对坐标米，对引擎方块真值断言（L2 只断行为与真值一致，不重复锁数学）；
+- 机器人命令链路：RobotClient → RobotService → GETPOSE/MOVEJ。
 
-AUBO 侧服务端为 simulator robot_server（aubo_smoke_server 退役后的顶替者，#681）。
-语音用 mock（不进真实 ASR/TTS，避免 GPU 模型依赖）；任务编排层由 test_agent_flow 覆盖。
+拍照链路接缝自 #697 期 2 起由任务一主链路 L2 覆盖（test_task1_linked_flow，
+任务流内断言 CAPTURE 落盘新渲染图），本文件不再单列冒烟用例。
+
+全栈装配（双服务端 + 相机模型真值 + 真实客户端/服务对象）共享
+linked_rig_testkit（#697 期 2 收敛，与任务主链路 L2 同一 rig）。
+vm_smoke 的真照片回归角色保留在 vision 测试（#573 定案），不再进 e2e 目录。
+
+语音与任务编排不在本测试范围（test_agent_flow / test_task1_linked_flow 覆盖）。
 """
 
 from __future__ import annotations
 
-import importlib.util
+import math
 import sys
-import threading
 from pathlib import Path
 
 import pytest
 import pytest_asyncio
 
-from embodied_agent.config import AppConfig
-from embodied_agent.robot.client import RobotClient
-from embodied_agent.robot.service import RobotService
-from embodied_agent.robot.waypoint import WaypointManager
-from embodied_agent.vision.vm.adapter import VmDetectAdapter
-from embodied_agent.vision.vm.client import VmClient
+from embodied_agent.vision.models import VisionObject
+from robot_protocol.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS
-from simulator.net.robot_server import create_robot_server
-from simulator.world.layout import default_world
+from simulator.world.entities import CAMERA_DX_DEFAULT, BlockColor
+from simulator.world.spring import FLANGE_DOWN_QUATERNION
 
-# vm_smoke_server 经 importlib 加载（同 test_vm_client 模式）
-_spec = importlib.util.spec_from_file_location(
-    "vm_smoke_main", Path(__file__).resolve().parents[3] / "tools" / "vm_smoke_server" / "main.py"
+# 本目录入 sys.path（联动 rig 装配 testkit，#697 期 2 收敛单一实现）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from linked_rig_testkit import BLOCK_TOP_TOUCH_Z, start_linked_rig  # noqa: E402
+from render_testkit import webgl_available  # noqa: E402
+
+# 联动 e2e 依赖真实 WebGL 出图（#752 渲染统一）：无浏览器/GPU 环境整体跳过
+# （环境在线性例外，tests/AGENTS.md 已登记；真机部署机有 Edge）
+pytestmark = pytest.mark.skipif(
+    not webgl_available(),
+    reason="联动 e2e 需 playwright + 系统 Edge + GPU（无浏览器/GPU 环境跳过，见 tests/AGENTS.md 登记）",
 )
-smoke = importlib.util.module_from_spec(_spec)
-sys.modules[_spec.name] = smoke
-_spec.loader.exec_module(smoke)
+
+# 检测观察悬停高度（基坐标系 z，米）：视野半宽 ≈0.21m——单块正对拍照下其余
+# 色块/任务卡不出画面，托盘槽色（同色干扰源）不入画
+_OBSERVE_Z = 0.4
+
+# 检测结果与引擎真值的容差（米）：渲染噪声 ±2px 级 + 检测边界，设计文档期 1
+# 口径 ≤10mm 起步（#697 Q2）；角度容差（度）同噪声量级
+_POS_TOLERANCE_M = 0.01
+_ANGLE_TOLERANCE_DEG = 5.0
+# 估高系统性偏差容差（米）：渲染掩码含侧面色带 → 单目估高偏高 4~7mm 量级
+# （test_e2e_assembly 同口径实测），容差放宽到 15mm
+_Z_TOLERANCE_M = 0.015
 
 
-class _VmHandle:
-    def __init__(self, server, thread):
-        self.server = server
-        self.thread = thread
-        self.port = server.server_address[1]
-
-    def stop(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(timeout=2)
-
-
-def _start_vm(region, image_dir):
-    server = smoke.VmSmokeServer(("127.0.0.1", 0), smoke.Scene({}), region, image_dir=image_dir)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    return _VmHandle(server, thread)
+def _down_pose(x: float, y: float, z: float) -> RobotPose:
+    """法兰朝下工作姿态位姿（docs/design/coordinate-system.md §1）。"""
+    return RobotPose(
+        x=x,
+        y=y,
+        z=z,
+        qw=FLANGE_DOWN_QUATERNION[0],
+        qx=FLANGE_DOWN_QUATERNION[1],
+        qy=FLANGE_DOWN_QUATERNION[2],
+        qz=FLANGE_DOWN_QUATERNION[3],
+    )
 
 
 @pytest_asyncio.fixture
 async def stack(tmp_path):
-    """真实全栈：VM 冒烟（线程）+ 仿真机械臂服务（asyncio）+ 真实客户端/服务。"""
-    image_dir = tmp_path / "images"
-    image_dir.mkdir()
-    vm_handle = _start_vm("block", str(image_dir))
-
-    arm_world = default_world(seed=42)
-    arm_server = create_robot_server(arm_world, "127.0.0.1", 0, time_scale=100.0)
-    await arm_server.start()
-
-    config = AppConfig(_env_file=None)
-    vm_client = VmClient("127.0.0.1", vm_handle.port, timeout=3.0, image_dir=str(image_dir))
-    robot_client = RobotClient("127.0.0.1", arm_server.port, timeout=5.0)
-    waypoints = WaypointManager(file_path=str(tmp_path / "waypoints.json"))
-
-    yield {
-        "config": config,
-        "vm_client": vm_client,
-        "robot_client": robot_client,
-        "vision": VmDetectAdapter(vm_client, config),
-        "robot_service": RobotService(robot_client, waypoints, config),
-        "arm_world": arm_world,
-        "image_dir": image_dir,
-    }
-
-    await vm_client.disconnect()
-    await robot_client.disconnect()
-    await arm_server.close()
-    vm_handle.stop()
+    """真实全栈 rig（装配见 linked_rig_testkit：仿真双服务端 + 相机模型真值
+    + 真实客户端/OpenCV 检测后端，客户端保持惰性连接）。"""
+    rig = await start_linked_rig(tmp_path)
+    try:
+        yield {
+            "config": rig.config,
+            "vm_client": rig.vm_client,
+            "robot_client": rig.robot_client,
+            "vision": rig.backend,
+            "robot_service": rig.robot_service,
+            "world": rig.world,
+            "image_dir": rig.image_dir,
+            "capture_home": rig.capture_home,
+        }
+    finally:
+        await rig.aclose()
 
 
 class TestProbeReusesBusinessConnection:
@@ -106,38 +106,46 @@ class TestProbeReusesBusinessConnection:
     async def test_vision_probe_then_business_same_connection(self, stack):
         assert await stack["vm_client"].probe() is True
         assert stack["vm_client"].is_connected is True
-        # 探活后业务检测仍走同一连接、正常返回
-        result = await stack["vm_client"].detect_objects("RED")
-        assert result.command == "RED"
+        # 探活后业务拍照仍走同一连接：CAPTURE 渲染当前世界并正常返回新图
+        # （vision_server 不实现 VM 颜色命令，业务视觉一律走 CAPTURE→OpenCV 链路）
+        path = await stack["vm_client"].capture_task_card()
+        assert path
+        assert Path(path).name.startswith("00_")
 
 
 class TestVisionChainAbsoluteCoords:
     @pytest.mark.asyncio
-    async def test_detect_returns_absolute_meters(self, stack):
-        pose = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
-        objects = await stack["vision"].detect("RED", SOURCE_AREA_OBS, pose)
-        assert len(objects) >= 1
+    async def test_detect_matches_engine_ground_truth(self, stack):
+        world = stack["world"]
+        # 检测目标取 BLUE：默认布局里距基座最近（工作半径内可预偏到位），单色画面干净
+        block = next(b for b in world.blocks if b.color is BlockColor.BLUE)
+        block_x, block_y = world.table_to_base(block.x, block.y)
+
+        # 移动到该块正上方观察位：法兰 X 预偏 −相机安装偏移使光心正对目标，
+        # 避免偏轴侧面色带破坏「实心正方形」检测约束（同 test_e2e_assembly 口径）
+        assert await stack["robot_service"].move_to(_down_pose(block_x - CAMERA_DX_DEFAULT, block_y, _OBSERVE_Z))
+        capture_pose = await stack["robot_service"].get_pose()
+
+        objects: list[VisionObject] = await stack["vision"].detect("BLUE", SOURCE_AREA_OBS, capture_pose)
+        assert len(objects) == 1  # 默认布局每色一块；托盘槽色不入画面
         obj = objects[0]
-        # 绝对坐标 = 拍照位 + 相机偏移（米），落在合理工作区
-        assert -2.0 < obj.x < 2.0
-        assert -2.0 < obj.y < 2.0
-        assert obj.z == pytest.approx(stack["config"].work_z)
-        assert obj.capture_pose is pose
+        # 绝对坐标对引擎真值（世界局部系 → 基系）
+        assert obj.x == pytest.approx(block_x, abs=_POS_TOLERANCE_M)
+        assert obj.y == pytest.approx(block_y, abs=_POS_TOLERANCE_M)
+        # z = 块顶接触高度（单目估高，见 _Z_TOLERANCE_M 注释）
+        assert obj.z == pytest.approx(BLOCK_TOP_TOUCH_Z, abs=_Z_TOLERANCE_M)
+        # 朝向对引擎真值 yaw 折叠后的规范角（obj.angle 为 canonical 角 [-45°,45°)；
+        # 用生产 wrap_yaw_deviation_deg 折叠真值再断言，消除布局把 BLUE yaw 改到
+        # 规范区间外的脆性耦合）
+        assert obj.angle == pytest.approx(wrap_yaw_deviation_deg(math.degrees(block.yaw)), abs=_ANGLE_TOLERANCE_DEG)
+        assert obj.capture_pose is capture_pose
 
 
 class TestRobotChain:
     @pytest.mark.asyncio
     async def test_get_pose_and_move(self, stack):
         svc = stack["robot_service"]
-        flange = stack["arm_world"].toolhead.flange
+        flange = stack["world"].toolhead.flange
         pose = await svc.get_pose()
         assert pose.x == pytest.approx(flange.x)  # 仿真世界默认法兰位姿
         assert await svc.move_to(RobotPose(x=0.35, y=-0.1, z=0.2, qw=1.0)) is True
-
-
-class TestCaptureChain:
-    @pytest.mark.asyncio
-    async def test_capture_writes_new_image(self, stack):
-        path = await stack["vm_client"].capture_task_card()
-        assert path
-        assert Path(path).name.startswith("00_")

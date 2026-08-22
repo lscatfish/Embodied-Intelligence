@@ -14,7 +14,8 @@ pick_at → place_at → confirm_placed），不做任何检测/位姿合成算�
 - time_scale=100 加速运动墙钟；AppConfig 的 grip/release settle 置 0（仿真无真空
   物理，settle 只是真机盲等时序），保证单测 <5s。
 
-全局相机模型由仿真世界 ground truth 生成（复用 #406 的路子，非复刻生产数学）：
+全局相机模型由仿真世界 ground truth 生成（camera_ground_truth_testkit 单一实现，
+#697 期 1 与联动 e2e 共享，非复刻生产数学）：
 - 标定位（基座近处、与拍照位同取向同高度）上，方块顶面平面（z=0.03）3×3 网格点
   在三档法兰高度（标准 +5cm/+10cm）下经 VirtualCamera 投影得像素，与基坐标 mm
   真值配对喂 GlobalCameraModel.calibrate（含畸变自标定的生产求解原样调用）。
@@ -40,10 +41,11 @@ import cv2
 import numpy as np
 import pytest
 import pytest_asyncio
+from camera_ground_truth_testkit import synthesize_ground_truth_model
 from render_testkit import start_panel_server, stop_panel_server, webgl_available
 from sim_testkit_data import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
-from embodied_agent.camera.model import GlobalCameraModel, SweepTier
+from embodied_agent.camera.model import GlobalCameraModel
 from embodied_agent.camera.store import CameraModelStore, PlaneArchives
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.client import RobotClient
@@ -135,39 +137,20 @@ def _slot_base_xy(world, color: BlockColor) -> tuple[float, float]:
 
 
 def _ground_truth_model(world) -> GlobalCameraModel:
-    """用仿真世界 ground truth 生成全局相机模型（喂生产 GlobalCameraModel.calibrate）。
+    """用仿真世界 ground truth 生成全局相机模型。
 
-    标定位（基座近处、法兰朝下）上，方块顶面平面（z=0.03）3×3 网格点在三档法兰
-    高度（标准 +5/+10cm）下经 VirtualCamera 投影得像素，与基坐标 mm 真值配对求解
-    ——合法标定输入，生产求解原样调用，不在测试侧复刻任何数学。
+    合成实现已收敛至 camera_ground_truth_testkit 单一实现（#697 期 1，同一功能
+    禁止重复实现），与 Agent↔Simulator 联动 e2e 共享；本测试保持原有标定几何
+    （标定位基座近处 z=0.28、锚定面 = 方块顶面 z=0.03）。testkit 内含 round-trip
+    自检（新世界点投影 → 生产模型反解，防字段语义错配的静默漂移）。
     """
     reference_pose = _down_pose(_CALIB_XY[0], _CALIB_XY[1], _CAPTURE_Z)
-    camera = VirtualCamera()
-    tiers = []
-    for raise_m in (0.0, 0.05, 0.10):
-        tier_pose = replace(reference_pose, z=_CAPTURE_Z + raise_m)
-        world.move_flange(tier_pose)
-        view = camera.view_from_toolhead(world.toolhead)
-        # 网格以相机光心为中心（带默认安装偏移 dx=CAMERA_DX_DEFAULT，光心 ≠ 法兰 XY，ADR 0018）
-        cx, cy = view.center[0], view.center[1]
-        pairs = tuple(
-            (
-                camera.project(view, (cx + dx, cy + dy, _BLOCK_TOP_Z)),
-                ((cx + dx) * 1000.0, (cy + dy) * 1000.0),
-            )
-            for dx in (-0.1, 0.0, 0.1)
-            for dy in (-0.1, 0.0, 0.1)
-        )
-        tiers.append(SweepTier(flange_z=tier_pose.z, point_pairs=pairs))
-    model = GlobalCameraModel.calibrate(
-        tiers,
-        reference_pose=reference_pose,
+    return synthesize_ground_truth_model(
+        world,
+        reference_pose,
+        plane_z=_BLOCK_TOP_Z,
         anchor_touch_z=_BLOCK_TOP_TOUCH_Z,
-        focal_px=camera.fx,
-        image_size=(camera.width, camera.height),
     )
-    assert model.quality.reprojection_error_px < 0.05, "合成针孔场景应精确恢复"
-    return model
 
 
 @pytest_asyncio.fixture

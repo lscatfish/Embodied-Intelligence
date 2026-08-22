@@ -17,16 +17,15 @@ vision_server 既有链路回归」在真实 WebGL 渲染下锁定：
 from __future__ import annotations
 
 import math
-from dataclasses import replace
 
 import cv2
 import numpy as np
 import pytest
 import pytest_asyncio
+from camera_ground_truth_testkit import synthesize_ground_truth_model
 from render_testkit import start_panel_server, stop_panel_server, webgl_available
 from sim_testkit_data import SOURCE_AREA_OBS
 
-from embodied_agent.camera.model import GlobalCameraModel, SweepTier
 from embodied_agent.camera.store import CameraModelStore, PlaneArchives
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
@@ -124,44 +123,28 @@ async def test_vision_service_detect_blocks_full_chain(rig, tmp_path):
     """detect_blocks 全链路：真实 VisionService + OpenCVDetectBackend 不经修改直连
     本服务——CAPTURE 出图 → HSV 检测 → 全局相机模型解算基坐标（WebGL 渲染输入源）。
 
-    全局相机模型由仿真世界 ground truth 生成：方块顶面平面（z=0.03）上 3×3 网格点
-    在三档法兰高度（标准 +5cm/+10cm）下经 VirtualCamera 投影得像素，与基坐标真值
-    （mm）配对喂 GlobalCameraModel.calibrate（生产求解原样调用，非复刻检测数学）。
+    全局相机模型由 camera_ground_truth_testkit 单一实现从仿真世界 ground truth 合成
+    （#697 期 1，与 test_e2e_assembly / 联动 e2e 共享，含 round-trip 自检；非复刻
+    检测数学）：方块顶面平面 3×3 网格点 × 三档法兰高度经 VirtualCamera 投影得像素，
+    与基坐标真值（mm）配对喂 GlobalCameraModel.calibrate（生产求解原样调用）。
     """
     world, _, client, image_dir = rig
     capture_pose = _hover_over_red(world)
     red = next(block for block in world.blocks if block.color is BlockColor.RED)
     bx, by = world.table_to_base(red.x, red.y)
 
-    camera = VirtualCamera()
-    plane_z = TABLE_SURFACE_Z + red.edge
     # 标定档位生成在基座近处：全局相机模型只取向与高度关系（XY 平移不变），
     # 而红块远侧上方 +10cm 会超工作半径（#406 实测 0.883 已逼近 0.8865 上限）。
+    plane_z = TABLE_SURFACE_Z + red.edge
     reference_pose = _down_pose(0.30, 0.0, _CAPTURE_Z)
-    tiers = []
-    for raise_m in (0.0, 0.05, 0.10):
-        tier_pose = replace(reference_pose, z=_CAPTURE_Z + raise_m)
-        world.move_flange(tier_pose)
-        view = camera.view_from_toolhead(world.toolhead)
-        cx, cy = view.center[0], view.center[1]
-        pairs = tuple(
-            (
-                camera.project(view, (cx + dx, cy + dy, plane_z)),
-                ((cx + dx) * 1000.0, (cy + dy) * 1000.0),
-            )
-            for dx in (-0.1, 0.0, 0.1)
-            for dy in (-0.1, 0.0, 0.1)
-        )
-        tiers.append(SweepTier(flange_z=tier_pose.z, point_pairs=pairs))
-    world.move_flange(capture_pose)
-    model = GlobalCameraModel.calibrate(
-        tiers,
-        reference_pose=reference_pose,
+    model = synthesize_ground_truth_model(
+        world,
+        reference_pose,
+        plane_z=plane_z,
         anchor_touch_z=_ANCHOR_Z,
-        focal_px=camera.fx,
-        image_size=(camera.width, camera.height),
     )
-    assert model.quality.reprojection_error_px < 0.05  # 合成针孔场景：几何精确恢复
+    # 合成结束已复位到标定基准位；这里再移到红块正上方拍照位
+    world.move_flange(capture_pose)
 
     store = CameraModelStore(tmp_path / "camera_model.json")
     store.publish(

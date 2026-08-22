@@ -179,9 +179,15 @@ class TestCalibrationRealDetection:
     """标定 confirm 端点使用真实像素检测。"""
 
     def test_confirm_stores_real_pixel_coords(self, tmp_path):
-        """sweep 后标定会话中的像素坐标来自实际检测，非硬编码。"""
+        """sweep 后标定会话中的像素坐标来自实际检测，非硬编码。
+
+        issue #734：anchor 前置 start 记录，流程为 start → tip skip → locate 归中 →
+        sweep。locate 需检测像素随臂位姿变化（粗定位解雅可比），故按当前臂位姿经
+        投影 oracle 渲染红块（与生产解算数学自洽，不复刻公式，tests/AGENTS.md 纪律）。
+        """
         from unittest.mock import AsyncMock, MagicMock
 
+        from camera_model_testkit import CUP_OFFSET, project
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
 
@@ -196,34 +202,60 @@ class TestCalibrationRealDetection:
         cfg = AppConfig(_env_file=None)
         gui = MagicMock()
         gui.waypoints = MagicMock()
-        obs_pose = RobotPose(x=0.3, y=0.1, z=0.15)
+        # issue #734：观察位取「标定块在画面中心」的位姿（光学轴过块顶物理点）——块世界
+        # xy 固定在 anchor (0.32,0.12)、z 保持 0.15（anchor z=0.09 校验链沿用）；否则
+        # locate 粗定位 offset 帧会把块推出画面下缘，雅可比归中不收敛
+        obs_pose = RobotPose(x=0.181, y=0.096, z=0.15)
         gui.waypoints.get = MagicMock(return_value=obs_pose)
 
-        # 写一张红色块图像到 image_dir
+        # 真实 1280×960 图：capture 按当前臂位姿渲染红块，真实 DetectionService 检测
         img_dir = tmp_path / "images"
         img_dir.mkdir()
-        img = np.zeros((480, 640, 3), dtype=np.uint8)
-        img[:] = (40, 40, 40)
-        box = cv2.boxPoints(((200, 150), (60, 60), 0)).astype(np.int32)
-        cv2.fillPoly(img, [box], (0, 0, 220))
-        img_path = str(img_dir / "00_test.jpeg")
-        cv2.imwrite(img_path, img)
+        latest = {"path": None, "u": None, "v": None}  # 记录最近一帧渲染的块中心
+
+        def write_block(u, v):
+            img = np.zeros((960, 1280, 3), dtype=np.uint8)
+            img[:] = (40, 40, 40)
+            box = cv2.boxPoints(((u, v), (60, 60), 0)).astype(np.int32)
+            cv2.fillPoly(img, [box], (0, 0, 220))
+            path = str(img_dir / "00_frame.jpeg")
+            cv2.imwrite(path, img)
+            return path
 
         # mock context（homography/sweep 需要 ctx.vision.capture_task_card）
         ctx = MagicMock()
-        ctx.vision.capture_task_card = AsyncMock(return_value=img_path)
+
+        # 状态驱动 robot：move_to 更新当前位姿，get_pose 读回（anchor 预备位 z 低于
+        # 观察位 0.06，过 issue #190 前置校验）
+        robot_state = {"pose": RobotPose(x=0.32, y=0.12, z=0.09)}
+
+        async def fake_capture():
+            p = robot_state["pose"]
+            bw = np.array([[0.32, 0.12, 0.09 - CUP_OFFSET]])
+            u, v = project(bw, (p.x, p.y, p.z))[0]
+            u = float(np.clip(u, 30, 1250))
+            v = float(np.clip(v, 30, 930))
+            latest["u"], latest["v"] = u, v
+            latest["path"] = write_block(u, v)
+            return latest["path"]
+
+        ctx.vision.capture_task_card = AsyncMock(side_effect=fake_capture)
         gui.get_context = MagicMock(return_value=ctx)
 
+        async def fake_move_to(pose, speed_gear=None):
+            robot_state["pose"] = pose
+
+        async def fake_get_pose():
+            return robot_state["pose"]
+
+        async def fake_goto(name, speed_gear=None):
+            robot_state["pose"] = obs_pose
+            return True
+
         robot = MagicMock()
-        robot.goto_waypoint = AsyncMock(return_value=True)
-        robot.move_to = AsyncMock()
-
-        async def fake_pose():
-            p = MagicMock()
-            p.x, p.y, p.z = 0.3, 0.1, 0.09  # anchor 预备位（z 低于观察位 0.15，过 issue #190 校验）
-            return p
-
-        robot.get_pose = AsyncMock(side_effect=fake_pose)
+        robot.get_pose = AsyncMock(side_effect=fake_get_pose)
+        robot.move_to = AsyncMock(side_effect=fake_move_to)
+        robot.goto_waypoint = AsyncMock(side_effect=fake_goto)
 
         router = create_router(
             gui,
@@ -245,19 +277,23 @@ class TestCalibrationRealDetection:
         app.include_router(router)
         client = TestClient(app)
 
-        # 开始标定 → anchor 对齐 → 跳过杯尖双触（issue #658 可选相位）→ 扫第一个点
+        # 开始标定 → 跳过杯尖双触（issue #658 可选相位）→ locate 归中（issue #734）→ 扫第一个点
         resp = client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS})
-        assert resp.status_code == 200
-        resp = client.post("/api/calibration/homography/step/anchor/confirm")
         assert resp.status_code == 200
         resp = client.post("/api/calibration/homography/step/tip/skip")
         assert resp.status_code == 200
+        for _ in range(10):
+            resp = client.post("/api/calibration/homography/step/locate/confirm")
+            assert resp.status_code == 200
+            if resp.json().get("done"):
+                break
+        else:
+            raise AssertionError("locate 未在预期轮数内完成")
 
-        # sweep 应检测图像中的红色块
+        # sweep 应检测图像中的红色块——像素来自该帧实际渲染位置（真实检测，非硬编码）
         resp = client.post("/api/calibration/homography/step/sweep/confirm")
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "confirmed"
-        # 像素坐标应接近 (200, 150)（图像中红色块中心）
-        assert abs(data["pixel_xy"][0] - 200) < 10
-        assert abs(data["pixel_xy"][1] - 150) < 10
+        assert abs(data["pixel_xy"][0] - latest["u"]) < 10
+        assert abs(data["pixel_xy"][1] - latest["v"]) < 10

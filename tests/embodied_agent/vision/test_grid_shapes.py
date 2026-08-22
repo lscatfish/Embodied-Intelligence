@@ -11,6 +11,7 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from camera_model_testkit import consistent_detection  # noqa: E402
 from fastapi import FastAPI  # noqa: E402  # cv2 importorskip 之后的延迟导入
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -131,11 +132,19 @@ def shape_app(tmp_path):
 
     gui = MagicMock()
     gui.waypoints = MagicMock()
-    obs_pose = RobotPose(x=0.3, y=0.1, z=0.15)
+    # issue #734：观察位取「标定块在画面中心」的位姿（光学轴过块顶物理点）——块世界 xy
+    # 固定在 anchor (0.32,0.12)、z 保持 0.15（anchor z=0.09 校验链沿用）；否则 locate
+    # 粗定位 offset 帧会把块推出画面下缘，雅可比归中不收敛（同 calibration_app 夹具）
+    obs_pose = RobotPose(x=0.181, y=0.096, z=0.15)
     gui.waypoints.get = MagicMock(return_value=obs_pose)
 
     ctx = MagicMock()
     latest_image = {"path": None}
+    # 真实灰度 jpeg：locate/sweep 的 capture 读它过 cv2.imread（检测像素走位姿响应替身，
+    # 不回读图像——形状语义测试不关心真实检测）
+    image_path = str(img_dir / "00_frame.jpeg")
+    cv2.imwrite(image_path, np.zeros((960, 1280), dtype=np.uint8))
+    latest_image["path"] = image_path
 
     async def fake_capture():
         return latest_image["path"]
@@ -173,32 +182,47 @@ def shape_app(tmp_path):
             robot,
         ),
         image_dir=str(img_dir),
+        # issue #734：locate 需要检测像素随臂位姿变化（粗定位解雅可比）——注入位姿响应
+        # 替身（projection oracle），扫点网格点对随位姿铺开（非退化）
+        detection=_ShapePoseDetection(robot_state),
     )
     app = FastAPI()
     app.include_router(router)
     return TestClient(app), tmp_path, gui
 
 
-def _write_block_image(img_dir, name, cx, cy):
-    img = np.zeros((480, 640, 3), dtype=np.uint8)
-    img[:] = (40, 40, 40)
-    box = cv2.boxPoints(((cx, cy), (60, 60), 0)).astype(np.int32)
-    cv2.fillPoly(img, [box], (0, 0, 220))
-    path = str(img_dir / name)
-    cv2.imwrite(path, img)
-    return path
+class _ShapePoseDetection:
+    """位姿响应式检测替身：标定块（anchor 上方世界点）按当前臂位姿经投影 oracle 生成
+    像素——locate 粗定位 offset 帧像素随臂平移变化（雅可比可解），扫点网格点对随位姿
+    铺开（非退化）。不回读图像（形状语义测试不关心真实检测，复用 testkit oracle
+    不复刻生产数学，tests/AGENTS.md 纪律）。"""
+
+    def __init__(self, robot_state):
+        self._robot_state = robot_state
+
+    def detect(self, image, color, waypoint, *, policy=None):
+        pose = self._robot_state["pose"]
+        det = consistent_detection((0.32, 0.12), plane_touch_z=0.09, pose=pose)
+        return ([det], "calibrated")
 
 
-def _start_anchor_sweep_all(client, gui, tmp_path, total):
-    """anchor → 跳过杯尖双触（issue #658 可选相位）→ 按游标扫完全部点（每点不同像素位置），返回最后一次 sweep 响应。"""
-    assert client.post("/api/calibration/homography/step/anchor/confirm").status_code == 200
+def _run_locate(client) -> None:
+    """locate 归中定位逐子阶段 confirm 到 done（issue #734：无模型 4 次检测调用）。"""
+    for _ in range(10):
+        resp = client.post("/api/calibration/homography/step/locate/confirm")
+        assert resp.status_code == 200
+        if resp.json().get("done"):
+            return
+    raise AssertionError("locate 未在预期轮数内完成")
+
+
+def _start_sweep_all(client, total):
+    """会话已 start（前置记录 anchor，issue #734）→ 跳过杯尖双触（issue #658 可选
+    相位）→ locate 归中 → 按游标扫完全部点，返回最后一次 sweep 响应。"""
     assert client.post("/api/calibration/homography/step/tip/skip").status_code == 200
-    img_dir = tmp_path / "images"
+    _run_locate(client)
     last = None
-    for i in range(total):
-        gui._latest_image["path"] = _write_block_image(
-            img_dir, f"{i:02d}_pt.jpeg", 100 + (i % 4) * 140, 100 + ((i // 4) % 3) * 110
-        )
+    for _ in range(total):
         last = client.post("/api/calibration/homography/step/sweep/confirm")
         assert last.status_code == 200
     return last.json()
@@ -264,7 +288,7 @@ class TestShapeApi:
         assert resp.status_code == 200
         assert resp.json()["total_points"] == 24
 
-        last = _start_anchor_sweep_all(client, gui, tmp_path, 24)
+        last = _start_sweep_all(client, 24)
 
         assert last["phase"] == "review"
         assert last["total"] == 24
@@ -279,22 +303,21 @@ class TestShapeApi:
         resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "cross5"})
         assert resp.json()["total_points"] == 15
 
-        last = _start_anchor_sweep_all(client, gui, tmp_path, 15)
+        last = _start_sweep_all(client, 15)
 
         assert last["phase"] == "review"
         assert last["total"] == 15
 
     def test_cross5_cursor_and_bounds(self, shape_app):
         """十字 5 点：游标/越界/收尾全部按形状的 per-tier 点数泛化（3 档 × 5 点）。"""
-        client, tmp_path, gui = shape_app
+        client, _, _ = shape_app
         resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "cross5"})
         assert resp.json()["total_points"] == 15
-        assert client.post("/api/calibration/homography/step/anchor/confirm").status_code == 200
         assert client.post("/api/calibration/homography/step/tip/skip").status_code == 200
+        _run_locate(client)
 
         # 指定 index 重扫语义按 15 点校验
         assert client.post("/api/calibration/homography/step/sweep/confirm", json={"index": 15}).status_code == 400
-        gui._latest_image["path"] = _write_block_image(tmp_path / "images", "pt14.jpeg", 320, 240)
         resp = client.post("/api/calibration/homography/step/sweep/confirm", json={"index": 14})
         assert resp.status_code == 200
         assert resp.json()["index"] == 14
@@ -302,11 +325,7 @@ class TestShapeApi:
         # 缺省游标从显式重扫点所在档续扫：显式 index 14 落在第 3 档（tier=2），
         # 该档剩 5 点扫完即 review
         last = None
-        img_dir = tmp_path / "images"
-        for i in range(5):
-            gui._latest_image["path"] = _write_block_image(
-                img_dir, f"c{i:02d}.jpeg", 120 + (i % 5) * 90, 120 + ((i // 5) % 3) * 90
-            )
+        for _ in range(5):
             last = client.post("/api/calibration/homography/step/sweep/confirm")
             assert last.status_code == 200
         assert last.json()["phase"] == "review"
