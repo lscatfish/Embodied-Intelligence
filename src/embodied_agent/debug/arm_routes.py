@@ -12,7 +12,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import math
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -22,7 +21,7 @@ from embodied_agent.config import AppConfig
 from embodied_agent.config_committer import ConfigPatchError, ConfigPersistError
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.robot.client import RobotCommandError
-from embodied_agent.robot.operation_gate import RobotOperationBusyError
+from embodied_agent.robot.motion_hub import MotionBusyError
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 
 _TRANS_AXES = ("x", "y", "z")
@@ -130,31 +129,30 @@ async def _dispatch_command(robot, motion, cmd: str, args: list[str]) -> str:
 def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     """创建机械臂调试路由。Agent 未启动时端点返回 503。
 
-    独占锁只挂在会下发运动/硬件命令的写端点（jog/goto/save/home/grip/release/light/
-    goto_pose/command），防止与 Agent 任务等流程并发控制机械臂；只读/纯配置端点
-    （pose/status/limits）不占用锁，否则前端 250ms 并行轮询 pose+status 会互相 409、
-    并把锁误占导致用户操作报"被 debug:xxx 占用"。
+    写端点（jog/goto/save/home/grip/release/light/goto_pose/command）经统一运动
+    控制闸 `hub.require("debug")` 与 Agent 任务/标定等流程互斥（issue #667 期 4a
+    显式激活语义）：debug 模块由用户在调试页点"激活本页控制"显式激活（或强制
+    接管），不再按请求临时租占——消除"标定会话期间调试面板静默 409 却不知道被
+    谁占用"的困惑（面板三态经 GET /api/motion/active 渲染占用者）。未激活/被他
+    人占用返回 409。只读/纯配置端点（pose/status/limits）不设闸，前端 250ms
+    串行轮询不受影响。
 
     config：AppConfig 活引用——/limits 读写软限幅字段，热加载（service 持有同一实例）。
     """
 
-    async def _exclusive_robot_operation():
-        gate = getattr(gui, "robot_operation_gate", None)
-        if gate is None:
+    async def _require_debug_module():
+        hub = getattr(gui, "motion_hub", None)
+        if hub is None:
             yield
             return
-        owner = f"debug:{id(asyncio.current_task())}"
         try:
-            gate.acquire(owner)
-        except RobotOperationBusyError as exc:
+            hub.require("debug")
+        except MotionBusyError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        try:
-            yield
-        finally:
-            gate.release(owner)
+        yield
 
-    # 写端点统一挂的独占锁依赖（防止与 Agent 任务/标定等流程并发控制机械臂）
-    _arm_write_lock = [Depends(_exclusive_robot_operation)]
+    # 写端点统一挂的激活闸依赖（防止与 Agent 任务/标定等流程并发控制机械臂）
+    _arm_write_lock = [Depends(_require_debug_module)]
 
     # 独占锁不在 router 级挂：只读端点（pose/status/limits）需高频轮询，套锁会互相 409
     router = APIRouter(prefix="/arm")

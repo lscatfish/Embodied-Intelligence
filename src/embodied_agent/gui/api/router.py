@@ -13,6 +13,7 @@ from embodied_agent.gui.api.eai import create_eai_router
 from embodied_agent.gui.api.homography import create_homography_router
 from embodied_agent.gui.api.media import create_media_router
 from embodied_agent.gui.api.motion import create_motion_router
+from embodied_agent.gui.api.motion_control import create_motion_control_router
 from embodied_agent.gui.api.observation_stations import create_observation_stations_router
 from embodied_agent.gui.api.placement_compensation import create_placement_compensation_router
 from embodied_agent.gui.api.placement_correction import create_placement_correction_router
@@ -48,6 +49,8 @@ def create_router(
 
     router = APIRouter(prefix="/api")
     router.include_router(create_agent_router(gui, config))
+    # 统一运动控制（issue #667 期 4a）：模块激活互斥与统一点动，与运动配置路由同前缀共存
+    router.include_router(create_motion_control_router(gui, motion=motion))
     router.include_router(create_speech_router(gui))
     router.include_router(create_media_router(gui, config))
     router.include_router(create_eai_router(gui))
