@@ -21,19 +21,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 
 from camera_model_testkit import synthetic_model  # noqa: E402
 
-from embodied_agent.calibration.compensation import SharedYawEstimator, ToolPushEstimator  # noqa: E402
-from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore  # noqa: E402
-from embodied_agent.calibration.placement import (  # noqa: E402
+from embodied_agent.calibration.compensation.core import SharedYawEstimator, ToolPushEstimator  # noqa: E402
+from embodied_agent.calibration.compensation.store import ExperienceState, PlacementCompensationStore  # noqa: E402
+from embodied_agent.calibration.placement.correction import (  # noqa: E402
     PlacementCorrectionStore,
     PlacementSample,
     resolve_calibration_fingerprints,
 )
-from embodied_agent.calibration.placement_migration import (  # noqa: E402
+from embodied_agent.calibration.placement.migration import (  # noqa: E402
     plan_placement_migration,
     run_placement_migration,
     split_swing_twist,
 )
-from embodied_agent.calibration.verticality import VerticalityStore  # noqa: E402
+from embodied_agent.calibration.verticality.math import VerticalityStore  # noqa: E402
 from embodied_agent.camera.store import CameraModelStore, PlaneArchives  # noqa: E402
 from robot_protocol.compensation_math import (  # noqa: E402  # noqa: E402
     RigidCorrection,

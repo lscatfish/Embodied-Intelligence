@@ -3,7 +3,7 @@
 
 光心处畸变≈0、透视视差≈0、单应最准——把关键测量永远放进模型最优区。消费方：
 
-- 标定会话（calibration/homography_sweep._anchor）：anchor 确认后自动以
+- 标定会话（calibration/homography/sweep._anchor）：anchor 确认后自动以
   「归中观察位」为扫点基准（零新增用户操作，首次标定走机械偏移 fallback）；
 - 任务 2 归中双拍精拍（issue #673，期 5）：CenteredMeasurement 把三处测量调用点
   （源区找块 / 目标区找槽 / 落槽复检）统一接入

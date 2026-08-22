@@ -9,7 +9,7 @@ import math
 
 import pytest
 
-from embodied_agent.calibration.board_pose import (
+from embodied_agent.calibration.board.pose import (
     BoardTransform,
     SlotObservation,
     estimate_board_transform,

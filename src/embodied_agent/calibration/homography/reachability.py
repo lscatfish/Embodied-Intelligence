@@ -6,7 +6,7 @@ ERROR,IK_FAIL（现场：档 3 角点距基座 0.9007m > 半径 0.8865m，首点
 
 两层消费同一判定（issue #632 讨论）：
 
-- anchor 后硬闸（homography_sweep._anchor）：全部参数已知，逐点精确判定，
+- anchor 后硬闸（homography/sweep._anchor）：全部参数已知，逐点精确判定，
   不过闸不开扫，错误信息附带最大可用步长；
 - 保存标定观察位软警告（gui zones/save）：anchor 未知，用估计值（平面存档
   槽底 + 块边长，缺档退观察位下方 ESTIMATED_ANCHOR_DROP_M）走同一判定。
@@ -17,7 +17,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from embodied_agent.calibration.grid_shapes import GridShape
+from embodied_agent.calibration.homography.grid_shapes import GridShape
 from robot_protocol.limits import AUBO_I5_WORK_RADIUS_M
 from robot_protocol.pose import RobotPose
 

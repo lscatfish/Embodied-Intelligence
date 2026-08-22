@@ -14,7 +14,7 @@ import asyncio
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from embodied_agent.calibration.placement_session import PlacementCorrectionError, PlacementCorrectionService
+from embodied_agent.calibration.placement.session import PlacementCorrectionError, PlacementCorrectionService
 from embodied_agent.gui.api.step_payload import validate_step_payload
 
 

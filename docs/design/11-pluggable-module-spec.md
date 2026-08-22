@@ -42,9 +42,9 @@ Agent = **调度核心（宿主）** + **能力插件**。类比 VSCode：编辑
 
 仓库既有先例已经是这个形态的散落实例，本规范将其提炼为统一判据：
 `agent/registry.py` 的 `TASK_SPECS`（加任务 = 任务类 + 一行注册）、
-`calibration/compensation_estimator.py` 的估计器注册表（ADR 0021）、
+`calibration/compensation/estimator.py` 的估计器注册表（ADR 0021）、
 `vision/backend.py` 的 `DetectBackend` Protocol + 双后端（组合根按配置切换）、
-`calibration/grid_shapes.py` 的网格形状注册表。
+`calibration/homography/grid_shapes.py` 的网格形状注册表。
 
 ## 2. 三条纪律线
 

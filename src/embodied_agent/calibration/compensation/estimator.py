@@ -13,7 +13,7 @@ ExperienceState 字段定义（state blob 由算法自定义）。
 - compensation.py 只 import 本文件的 IngestionReceipt（放在其模块底部，
   与本文底部对 compensation.py 的登记 import 构成循环引用安全的两处底部导入）；
 - 本文件底部 import compensation.py 的两个内置估计器类做登记；
-- compensation_store.py 只 import 本文件的分派函数 estimator_from_payload。
+- compensation/store.py 只 import 本文件的分派函数 estimator_from_payload。
 """
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ def estimator_from_payload(algorithm: str, state: dict[str, Any]) -> Compensatio
 # 底部登记：导入 compensation.py 的两个内置估计器类做登记。注意 import 顺序——
 # compensation.py 在模块底部才 import 本文件的 IngestionReceipt，因此无论哪个模块
 # 先被导入，本文底部这段都能拿到已定义完成的类（循环引用安全）。
-from embodied_agent.calibration.compensation import SharedYawEstimator, ToolPushEstimator  # noqa: E402
+from embodied_agent.calibration.compensation.core import SharedYawEstimator, ToolPushEstimator  # noqa: E402
 
 register_estimator(SharedYawEstimator)  # yaw 通道：无闸门 + alpha 积分
 register_estimator(ToolPushEstimator)  # 工具推压通道：自适应幅值门 + alpha 积分

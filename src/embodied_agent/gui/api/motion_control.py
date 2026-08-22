@@ -33,20 +33,20 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from embodied_agent.calibration.homography_sweep import HomographySessionError, HomographySweepService
-from embodied_agent.calibration.placement_session import (
+from embodied_agent.calibration.homography.sweep import HomographySessionError, HomographySweepService
+from embodied_agent.calibration.placement.session import (
     ROTATION_STEPS_DEG as PLACEMENT_ROTATION_STEPS_DEG,
 )
-from embodied_agent.calibration.placement_session import (
+from embodied_agent.calibration.placement.session import (
     TRANSLATION_STEPS_MM,
     PlacementCorrectionError,
     PlacementCorrectionService,
 )
-from embodied_agent.calibration.plane_session import PlaneCalibrationError, PlaneCalibrationService
-from embodied_agent.calibration.verticality_session import (
+from embodied_agent.calibration.plane.session import PlaneCalibrationError, PlaneCalibrationService
+from embodied_agent.calibration.verticality.session import (
     ROTATION_STEPS_DEG as VERTICALITY_ROTATION_STEPS_DEG,
 )
-from embodied_agent.calibration.verticality_session import (
+from embodied_agent.calibration.verticality.session import (
     VerticalityCalibrationError,
     VerticalityCalibrationService,
 )

@@ -33,11 +33,11 @@ from step_testkit import (  # noqa: E402
 )
 from testkit_data import WAYPOINT_SOURCE_OBS  # noqa: E402
 
-from embodied_agent.calibration.placement import (  # noqa: E402
+from embodied_agent.calibration.placement.correction import (  # noqa: E402
     PlacementCorrectionStore,
     PlacementSample,
 )
-from embodied_agent.calibration.placement_session import (  # noqa: E402
+from embodied_agent.calibration.placement.session import (  # noqa: E402
     ABNORMAL_TRANSLATION_M,
     MOTION_ROTATION_LIMIT_DEG,
     MOTION_TRANSLATION_LIMIT_M,

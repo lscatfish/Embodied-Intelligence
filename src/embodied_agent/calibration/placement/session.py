@@ -27,7 +27,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from embodied_agent.calibration.placement import (
+from embodied_agent.calibration.placement.correction import (
     PlacementCorrectionStore,
     PlacementSample,
     mean_correction,

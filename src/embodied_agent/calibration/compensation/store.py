@@ -25,14 +25,14 @@ from embodied_agent.atomic_io import (
     write_json_verified,
     write_session_marker,
 )
-from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
-from embodied_agent.calibration.compensation import CompensationDeviation
-from embodied_agent.calibration.compensation_estimator import (
+from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation
+from embodied_agent.calibration.compensation.core import CompensationDeviation
+from embodied_agent.calibration.compensation.estimator import (
     CompensationEstimator,
     estimator_class,
     estimator_from_payload,
 )
-from embodied_agent.calibration.placement import DEFAULT_CALIBRATION_ROOT
+from embodied_agent.calibration.placement.correction import DEFAULT_CALIBRATION_ROOT
 from robot_protocol.placement_math import wrap_yaw_deviation_deg
 
 COMPENSATION_SCHEMA_VERSION = 8

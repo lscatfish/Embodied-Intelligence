@@ -65,7 +65,7 @@ def grip_eccentricity_offset_xy(
 
     相机模型世界系 = anchor 触摸（参考姿态 rz_ref，即观察位锁定姿态）下的法兰读数系；
     抓取 rz 等于 rz_ref 时偏心被基准吸收、回退恒零（与锁 rz 行为逐位一致）。就近对正
-    后抓取 rz 逐块变化，杯尖水平偏心 w（双触测量，calibration/cup_eccentricity.py）
+    后抓取 rz 逐块变化，杯尖水平偏心 w（双触测量，calibration/homography/cup_eccentricity.py）
     随 rz 旋转——按 rz 差回退法兰指令 XY，杯尖才落在视觉目标上。
     """
     dc = math.cos(reference_rz_rad) - math.cos(pick_rz_rad)

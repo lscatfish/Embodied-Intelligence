@@ -12,6 +12,6 @@
 - **依赖方向（红线）**：本模块只许向下 import——`robot_protocol`（底座）/ 顶层骨架（`atomic_io`）/ 标准库 / numpy / cv2；**零 embodied_agent 领域层（robot/vision/calibration/motion/agent/gui）import**。消费方：vision（解算后端/服务）、calibration（标定会话/指纹）、motion（光心归中）、gui/cli（组合根与路由装配）——全部向下引用本模块
 - **存档路径与代码位置解耦**：`runtime_config/calibration/camera_model.json` 是存档约定（规范 §2.3 存档兼容），文件路径不随模块代码位置变化，现场零迁移
 - **纯数学与生命周期分层**：`model.py` 不拥有存储身份、指纹与热更新生命周期（store 层职责）；`store.py` 不做几何解算
-- **标定会话编排不在本模块**：扫点会话（anchor/tip/sweep/review 序列）归 `calibration/homography_sweep.py`，平面标定归 `calibration/plane_session.py`；本模块只提供 `calibrate` 求解入口与 store 读写
+- **标定会话编排不在本模块**：扫点会话（anchor/tip/sweep/review 序列）归 `calibration/homography/sweep.py`，平面标定归 `calibration/plane/session.py`；本模块只提供 `calibrate` 求解入口与 store 读写
 - **逐检测估高批处理不在本模块**：`estimate_touch_zs`（逐检测循环 + 越界跳过语义）归 `vision/opencv/touch_estimate.py`（解算消费方同包）
 - **测试**：数学与 store 专属测试在 `tests/embodied_agent/camera/`（`test_camera_model.py` L0 合成几何 / `test_camera_model_store.py` 含字节级 golden）；共享替身 `tests/embodied_agent/vision/camera_model_testkit.py`（合成投影 oracle + 后端组装，vision/gui/simulator/agent 各测试目录共用）

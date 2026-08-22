@@ -7,7 +7,7 @@
 杜绝读-改-写交错造成的静默覆盖（lost-update：学习入账与页面启停交错时
 后写不再覆盖先写）。
 
-估计数学留在 `compensation.py`（纯），持久化留在 `compensation_store.py`（原子写）；
+估计数学留在 `compensation/core.py`（纯），持久化留在 `compensation/store.py`（原子写）；
 本 module 只拥有「发布顺序与并发序列化」这一件事。
 """
 
@@ -17,9 +17,9 @@ import asyncio
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 
-from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
-from embodied_agent.calibration.compensation_estimator import IngestionReceipt
-from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
+from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation
+from embodied_agent.calibration.compensation.estimator import IngestionReceipt
+from embodied_agent.calibration.compensation.store import ExperienceState, PlacementCompensationStore
 from robot_protocol.compensation_math import ToolPushCorrection
 
 

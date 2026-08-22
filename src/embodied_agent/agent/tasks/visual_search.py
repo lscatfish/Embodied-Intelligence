@@ -23,7 +23,7 @@ from embodied_agent.agent.tasks.assembly_position_prior import (
     MappingStation,
     eligible_stations,
 )
-from embodied_agent.calibration.board_pose import SlotObservation
+from embodied_agent.calibration.board.pose import SlotObservation
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
 
 if TYPE_CHECKING:

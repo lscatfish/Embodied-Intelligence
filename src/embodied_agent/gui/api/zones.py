@@ -7,8 +7,8 @@ import asyncio
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, resolve_shape
-from embodied_agent.calibration.sweep_reachability import (
+from embodied_agent.calibration.homography.grid_shapes import DEFAULT_SHAPE, resolve_shape
+from embodied_agent.calibration.homography.reachability import (
     DEFAULT_GRID_STEP_MM,
     ESTIMATED_ANCHOR_DROP_M,
     describe_save_warning,

@@ -20,7 +20,7 @@ from embodied_agent.agent.workspace import (
     BoardFollowTrigger,
     WorkspaceObject,
 )
-from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
+from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation
 from embodied_agent.vision.models import TrayObject
 
 # 复用 tests/agent 的共享 Mock 群(tests/agent 目录入 sys.path)

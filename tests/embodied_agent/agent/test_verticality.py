@@ -26,11 +26,11 @@ from testkit_verticality import (  # noqa: E402
     nominal_pose,
 )
 
-from embodied_agent.calibration.verticality import (  # noqa: E402
+from embodied_agent.calibration.verticality.math import (  # noqa: E402
     VerticalityStore,
     measure_tilt_correction,
 )
-from embodied_agent.calibration.verticality_session import (  # noqa: E402
+from embodied_agent.calibration.verticality.session import (  # noqa: E402
     VERTICALITY_SEQUENCE,
     VerticalityCalibrationError,
     VerticalityCalibrationService,
@@ -181,7 +181,7 @@ class TestInvalidationChain:
     def test_fingerprints_include_verticality_only_when_calibrated(self, tmp_path):
         from camera_model_testkit import publish_synthetic_model
 
-        from embodied_agent.calibration.placement import resolve_calibration_fingerprints
+        from embodied_agent.calibration.placement.correction import resolve_calibration_fingerprints
         from embodied_agent.camera.store import CameraModelStore
 
         store = VerticalityStore(calibration_root=tmp_path)

@@ -10,9 +10,9 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
-from embodied_agent.calibration.compensation import SharedYawEstimator, ToolPushEstimator
-from embodied_agent.calibration.compensation_store import (
+from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation
+from embodied_agent.calibration.compensation.core import SharedYawEstimator, ToolPushEstimator
+from embodied_agent.calibration.compensation.store import (
     COMPENSATION_SCHEMA_VERSION,
     ExperienceState,
     PlacementCompensationStore,

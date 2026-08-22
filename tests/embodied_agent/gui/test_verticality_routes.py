@@ -24,8 +24,8 @@ from testkit_verticality import (  # noqa: E402
     nominal_pose,
 )
 
-from embodied_agent.calibration.verticality import VerticalityStore  # noqa: E402
-from embodied_agent.calibration.verticality_session import VerticalityCalibrationService  # noqa: E402
+from embodied_agent.calibration.verticality.math import VerticalityStore  # noqa: E402
+from embodied_agent.calibration.verticality.session import VerticalityCalibrationService  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.gui.api.verticality import create_verticality_router  # noqa: E402
 

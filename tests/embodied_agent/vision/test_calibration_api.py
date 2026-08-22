@@ -101,7 +101,7 @@ def calibration_app(tmp_path):
     gui.waypoints.get = MagicMock(side_effect=wp_get)
     gui.waypoints.list_all = MagicMock(return_value={})
 
-    # mock context（homography_sweep 需要 ctx.vision.capture_task_card）
+    # mock context（homography/sweep 需要 ctx.vision.capture_task_card）
     ctx = MagicMock()
     latest_image = {"path": str(img_dir / "00_test.jpeg")}
 

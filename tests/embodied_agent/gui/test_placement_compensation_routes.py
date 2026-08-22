@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from embodied_agent.calibration.compensation_session import CompensationSessionError
-from embodied_agent.calibration.compensation_store import ExperienceState
+from embodied_agent.calibration.compensation.session import CompensationSessionError
+from embodied_agent.calibration.compensation.store import ExperienceState
 from embodied_agent.gui.api.placement_compensation import create_placement_compensation_router
 
 

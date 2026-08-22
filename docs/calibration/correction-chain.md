@@ -24,11 +24,11 @@
 | # | 机制 | 修正的误差 | 权威模块 | 关键 issue |
 |---|------|-----------|----------|-----------|
 | ① | **Homography N 点标定** | 像素→基坐标平面映射（按观察位/用途/分层） | `vision/opencv/homography.py` + `calibration/homography_catalog.py` | #125、#159、#132 |
-| ② | **吸盘垂直度 ΔR** | 吸盘带载倾斜（法兰系常量校正，ΔR = R_nom(rz_确认)⁻¹·R_jog） | `calibration/verticality.py` | #268、#254、#291 |
-| ③ | **抓取规范角就近对正 + 杯尖偏心回退** | 块源区随机朝向消角（就近对正，行进旋转 ≤45°）；杯尖偏心随抓取 rz 旋转 → 按 [Rz(rz_ref)−Rz(rz_pick)]·w 回退（w 双触测量） | `robot/service.py` + `calibration/cup_eccentricity.py` | #268、#658（ADR 0023；#648 锁 rz 已现场证伪推翻） |
-| ④ | **放置校正（手动 6DOF）** | 末端固定误差（自动抓放→贴近托盘→键盘点动→确认样本） | `calibration/placement.py` + `placement_session.py` | — |
+| ② | **吸盘垂直度 ΔR** | 吸盘带载倾斜（法兰系常量校正，ΔR = R_nom(rz_确认)⁻¹·R_jog） | `calibration/verticality/math.py` | #268、#254、#291 |
+| ③ | **抓取规范角就近对正 + 杯尖偏心回退** | 块源区随机朝向消角（就近对正，行进旋转 ≤45°）；杯尖偏心随抓取 rz 旋转 → 按 [Rz(rz_ref)−Rz(rz_pick)]·w 回退（w 双触测量） | `robot/service.py` + `calibration/homography/cup_eccentricity.py` | #268、#658（ADR 0023；#648 锁 rz 已现场证伪推翻） |
+| ④ | **放置校正（手动 6DOF）** | 末端固定误差（自动抓放→贴近托盘→键盘点动→确认样本） | `calibration/placement/correction.py` + `calibration/placement/session.py` | — |
 | ④' | **放置补偿经验（自动学习）** | 抓放块-框相对角 yaw；共享工具朝向系推压向量；学习入账经三道几何污染闸门（几何疑似整体拒学/守卫基准观测优先重建/自适应幅值门，ADR 0020） | `calibration/compensation*.py` | #265、#268、#308、#310、#328、#547 |
-| ⑤ | **板位姿跟随** | 托盘整体位移/旋转（六槽 constellation → 刚体变换 M） | `calibration/board_pose.py` + `agent/tasks/board_follow.py` + `agent/workspace.py` | #273（ADR 0011）、#311 |
+| ⑤ | **板位姿跟随** | 托盘整体位移/旋转（六槽 constellation → 刚体变换 M） | `calibration/board/pose.py` + `agent/tasks/board_follow.py` + `agent/workspace.py` | #273（ADR 0011）、#311 |
 | ⑥ | **落槽复检** | 不修正，只裁决（双帧复核 + 最近点 + 槽位容差） | `vision/service.py` 的 `measure_placement` | #310 |
 
 ## 施加顺序（唯一权威：`robot/placement_composition.py`）
