@@ -20,7 +20,11 @@ pick_at → place_at → confirm_placed），不做任何检测/位姿合成算�
   真值配对喂 GlobalCameraModel.calibrate（含畸变自标定的生产求解原样调用）。
 - 平面存档（#590）：槽底接触高度（槽色块平面 + 弹簧静止长）与台面接触高度。
 - 运行时单目估高按 30mm 顶面先验逐检测出 Z（掩码含侧面色带 → 系统性偏早停，
-  抓取下压量吃回弹簧）；放置深度 = 槽底存档 + 本块高度，与 assembly_step 同式。
+  抓取下压量吃回弹簧）；放置深度 = 槽底存档 + 本块高度。注意：抓放高度在此直接
+  用逐帧检测 Z 合成（pick: 顶面 Z − 下压量；place: 槽底 + 检测块高），是仿真夹具
+  的简化口径，非生产 assemble_pick_target/assemble_place_target 公式复刻——生产
+  用标定块高（anchor_touch_z − slot_floor_touch_z，模型常量，参考系不同）；生产
+  公式由 vision L1 测试锁定，本测试只验证闭环入槽，不锁组装公式。
 
 保真度约束（#406 实测）：偏离光轴的方块侧面色带会破坏「实心正方形」约束，故拍照位
 一律让相机正对目标——源区逐块、目标区托盘（相机带默认安装偏移 dx=CAMERA_DX_DEFAULT，
@@ -239,7 +243,9 @@ async def test_assembly_six_blocks_into_matching_slots(assembly_rig):
     落入颜色匹配的槽（BlockState.IN_SLOT 且 slot_at 颜色一致，即 color_matched=True）。
 
     全程用真实 RobotService / VisionService / 全局相机模型，测试侧仅编排调用链；
-    抓取下压与放置深度与 assembly_step 同式（压过量吃弹簧、深度 = 槽底 + 本块高）。
+    抓放高度用逐帧检测 Z 直接合成（pick: 顶面 Z − 下压量吃回估高早停；place:
+    槽底 + 检测块高），为仿真夹具简化口径而非生产组装公式（生产用标定块高
+    anchor − slot，参考系不同；公式由 vision L1 测试锁定）。
     """
     world = assembly_rig.world
     robot = assembly_rig.robot
@@ -269,8 +275,10 @@ async def test_assembly_six_blocks_into_matching_slots(assembly_rig):
         assert block.x == pytest.approx(block_x, abs=_POS_TOLERANCE_M)
         assert block.y == pytest.approx(block_y, abs=_POS_TOLERANCE_M)
 
-        # 3) 抓取（下压量吃回估高早停偏差，与 assembly_step 同式） → 4) 放置
-        #    （深度 = 槽底 + 本块高度；tray_key 路由自动补偿层 B，缺省行为与无补偿一致）
+        # 3) 抓取（下压量吃回估高早停偏差） → 4) 放置（深度 = 槽底 + 检测块高）
+        #    抓放高度直接用逐帧检测 Z 合成，是仿真夹具的简化口径，非生产组装公式
+        #    （生产用标定块高 anchor_touch_z − slot_floor_touch_z；公式由 vision L1 锁定）。
+        #    tray_key 路由自动补偿层 B，缺省行为与无补偿一致。
         pick_target = replace(block.to_pick_target(), z=block.z - assembly_rig.config.grip_press_m)
         assert await robot.pick_at(pick_target)
         place_target = replace(tray.to_place_target(), z=tray.z + (block.z - table_touch))
