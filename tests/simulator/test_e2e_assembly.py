@@ -40,6 +40,7 @@ import cv2
 import numpy as np
 import pytest
 import pytest_asyncio
+from render_testkit import start_panel_server, stop_panel_server, webgl_available
 from sim_testkit_data import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 from embodied_agent.camera.model import GlobalCameraModel, SweepTier
@@ -57,7 +58,7 @@ from robot_protocol.pose import RobotPose
 from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera
-from simulator.render.renderer import PinholeRenderer
+from simulator.render.webgl.renderer import WebGlRenderer
 from simulator.world.entities import (
     BLOCK_EDGE,
     CAMERA_DX_DEFAULT,
@@ -69,6 +70,13 @@ from simulator.world.entities import (
 from simulator.world.layout import default_world
 from simulator.world.spring import SUCTION_REST_LENGTH
 from simulator.world.world import TABLE_SURFACE_Z
+
+# 本文件是「从合成图真检出方块并抓放入槽」的端到端装配闭环，依赖真实 WebGL 渲染
+# （headless Edge 出图）——无浏览器/GPU 环境（CI、他机）整体跳过（tests/AGENTS.md 登记）
+pytestmark = pytest.mark.skipif(
+    not webgl_available(),
+    reason="WebGL 出图需 playwright + 系统 Edge（无浏览器/GPU 环境跳过，见 tests/AGENTS.md）",
+)
 
 # 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
 _DOWN = (0.0, 1.0, 0.0, 0.0)
@@ -164,10 +172,16 @@ def _ground_truth_model(world) -> GlobalCameraModel:
 
 @pytest_asyncio.fixture
 async def assembly_rig(tmp_path):
-    """起仿真机械臂 + 视觉 TCP 服务（共享同一世界），发布 ground truth 全局相机模型，
-    构造真实 RobotClient/VmClient/RobotService/VisionService。"""
+    """起面板服务（托管出图页 capture.html + 任务卡 API）+ 仿真机械臂/视觉 TCP 服务
+    （共享同一世界），发布 ground truth 全局相机模型，构造真实
+    RobotClient/VmClient/RobotService/VisionService。
+
+    WebGL 渲染（issue #752）：vision_server 注入 WebGlRenderer（headless Edge 出图，
+    page_url 指向面板托管的出图页）；无浏览器/GPU 环境 skipif（模块级 pytestmark）。
+    """
     world = default_world(seed=_SEED)
-    renderer = PinholeRenderer(seed=_SEED)
+    panel_url, panel_task, panel_server = await start_panel_server(world)
+    renderer = WebGlRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
     image_dir = tmp_path / "images"
     colors_dir = tmp_path / "colors"
 
@@ -220,6 +234,8 @@ async def assembly_rig(tmp_path):
 
     await vision.close()
     await robot.close()
+    renderer.close()
+    await stop_panel_server(panel_task, panel_server)
     await robot_server.close()
     await vision_server.close()
 
@@ -307,24 +323,33 @@ async def test_assembly_six_blocks_into_matching_slots(assembly_rig):
 @pytest.mark.asyncio
 async def test_task_card_capture_non_empty(tmp_path):
     """自带一张 cv2 生成的小图（不依赖 data/）设为 TaskCard.image 后 CAPTURE，
-    断言拍到非空图（与占位卡相比画面发生改变）。"""
+    断言拍到非空图（与占位卡相比画面发生改变）。
+
+    capture 页每次渲染前刷新任务卡贴图（同源面板 API /api/cards/{slot}/image），
+    上传图片后下一次 CAPTURE 即拍到自定义卡图（WebGL 渲染，issue #752）。"""
     world = default_world(seed=_SEED)
+    panel_url, panel_task, panel_server = await start_panel_server(world)
+    renderer = WebGlRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
     image_dir = tmp_path / "images"
-    async with create_vision_server(world, PinholeRenderer(seed=_SEED), image_dir, "127.0.0.1", 0) as server:
-        client = VmClient("127.0.0.1", server.port, timeout=5.0, image_dir=str(image_dir))
-        # 占位卡基线
-        base = cv2.imread(await client.capture_task_card())
+    try:
+        async with create_vision_server(world, renderer, image_dir, "127.0.0.1", 0) as server:
+            client = VmClient("127.0.0.1", server.port, timeout=5.0, image_dir=str(image_dir))
+            # 占位卡基线
+            base = cv2.imread(await client.capture_task_card())
 
-        # cv2 现场生成任务卡小图（亮橙底 + 黑边框），写入卡位 1
-        card = np.full((180, 240, 3), (0, 200, 255), dtype=np.uint8)
-        cv2.rectangle(card, (10, 10), (230, 170), (0, 0, 0), 3)
-        ok, buffer = cv2.imencode(".jpg", card)
-        assert ok
-        world.task_cards[0].image = bytes(buffer)
+            # cv2 现场生成任务卡小图（亮橙底 + 黑边框），写入卡位 1
+            card = np.full((180, 240, 3), (0, 200, 255), dtype=np.uint8)
+            cv2.rectangle(card, (10, 10), (230, 170), (0, 0, 0), 3)
+            ok, buffer = cv2.imencode(".jpg", card)
+            assert ok
+            world.task_cards[0].image = bytes(buffer)
 
-        custom = cv2.imread(await client.capture_task_card())
-        assert base is not None and base.shape == (2048, 3072, 3)
-        assert custom is not None and custom.shape == (2048, 3072, 3)
-        # 拍到的任务卡贴图非空：与占位卡基线画面有显著差异
-        assert float(np.mean(np.abs(custom.astype(np.int16) - base.astype(np.int16)))) > 1.0
-        await client.close()
+            custom = cv2.imread(await client.capture_task_card())
+            assert base is not None and base.shape == (2048, 3072, 3)
+            assert custom is not None and custom.shape == (2048, 3072, 3)
+            # 拍到的任务卡贴图非空：与占位卡基线画面有显著差异
+            assert float(np.mean(np.abs(custom.astype(np.int16) - base.astype(np.int16)))) > 1.0
+            await client.close()
+    finally:
+        renderer.close()
+        await stop_panel_server(panel_task, panel_server)

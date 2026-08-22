@@ -14,10 +14,10 @@ from functools import partial
 
 import pytest
 from fastapi.testclient import TestClient
+from render_testkit import FakeJpegRenderer
 
 from simulator.config.mount import ToolheadMount, load_toolhead_mount, save_toolhead_mount
 from simulator.motion.motion_executor import MotionExecutor
-from simulator.render.renderer import PinholeRenderer
 from simulator.web.app import create_panel_app
 from simulator.world.layout import default_world
 
@@ -44,7 +44,7 @@ def rig():
     """面板 + 注入同一 MotionExecutor（time_scale 加速，测试快跑）。"""
     world = default_world(seed=42)
     executor = MotionExecutor(world, time_scale=100.0)
-    app = create_panel_app(world, PinholeRenderer(seed=1), executor=executor)
+    app = create_panel_app(world, FakeJpegRenderer(), executor=executor)
     return world, executor, TestClient(app)
 
 
@@ -269,6 +269,6 @@ def test_reload_missing_file_resets_to_defaults(tmp_path, monkeypatch, rig) -> N
 def test_mount_endpoints_work_without_executor() -> None:
     """未注入 MotionExecutor 时调参端点照常可用（busy 检查跳过：无运动通道）。"""
     world = default_world(seed=42)
-    client = TestClient(create_panel_app(world, PinholeRenderer(seed=1)))
+    client = TestClient(create_panel_app(world, FakeJpegRenderer()))
     assert client.post("/api/toolhead/mount", json={"camera": {"dx": 0.11}}).status_code == 200
     assert world.toolhead.camera_dx == pytest.approx(0.11)

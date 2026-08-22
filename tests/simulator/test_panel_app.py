@@ -12,9 +12,9 @@ import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from render_testkit import FakeJpegRenderer
 
 from simulator.config.mount import ToolheadMount
-from simulator.render.renderer import PinholeRenderer
 from simulator.web.app import STATIC_DIR, create_panel_app
 from simulator.world.entities import BlockColor, BlockState
 from simulator.world.layout import TRAY_DEFAULT_X, TRAY_DEFAULT_Y, default_world
@@ -24,7 +24,9 @@ from simulator.world.spring import SUCTION_REST_LENGTH
 @pytest.fixture
 def rig():
     world = default_world(seed=42)
-    app = create_panel_app(world, PinholeRenderer(seed=1))
+    # 渲染器注入假渲染器（只伪造浏览器 I/O，见 render_testkit）：本文件只测面板
+    # REST 契约，渲染内容语义由 tests/simulator/render/webgl/ 真实 WebGlRenderer 锁
+    app = create_panel_app(world, FakeJpegRenderer())
     return world, TestClient(app)
 
 
@@ -263,17 +265,17 @@ def test_static_files_served(rig) -> None:
 
 
 def test_panel_view_endpoint_and_frontend_consumes_view(rig) -> None:
-    """面板内部视图端点 + 前端消费方式（issue #482 / #487）。
+    """面板内部视图端点 + 前端消费方式（issue #482 / #487 / #752）。
 
-    GET /api/panel/view 原样透出 SimWorld.panel_view()；前端 app.js 是纯渲染 + 事件
-    回传——渲染用视图 pose3d/geometry（引擎真值），不再自建平行世界模型：坐标换算
+    GET /api/panel/view 原样透出 SimWorld.panel_view()；前端是纯渲染 + 事件回传——
+    渲染消费视图 pose3d/geometry（引擎真值），不再自建平行世界模型：坐标换算
     （tableToBase/baseToTable）、z 启发式（吸嘴尖 tip_base 推导）、几何常量表已删除。
-    工具头绘制方向约定（issue #456 回归防护，ADR 0018）在重写后保留。
+    渲染统一（issue #752）后 3D 场景构建/摆位收敛到 scene/ 模块（面板与出图页
+    共用），app.js 只做事件监听 → 调纯逻辑 → 摆场景对象。
 
     issue #487 抽层后：拖拽纯逻辑（抓取偏移/#443 z 保持/submitLocal/冻结 epoch）在
-    独立模块 panel_logic.js，行为防护移交 node 单测（tests/simulator/panel_js/，
-    `node --test "tests/simulator/panel_js/*.test.mjs"`）；本测试只断言模块存在且被
-    app.js 消费，不断言纯逻辑内部文本（那会复刻脆性）。
+    独立模块 panel_logic.js，行为防护移交 node 单测（tests/simulator/panel_js/）；本
+    测试只断言模块存在且被 app.js 消费，不断言纯逻辑内部文本（那会复刻脆性）。
     """
     world, client = rig
     response = client.get("/api/panel/view")
@@ -288,16 +290,16 @@ def test_panel_view_endpoint_and_frontend_consumes_view(rig) -> None:
     source = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     # 数据源 = sim 内部视图端点（轮询），渲染消费视图载荷（geometry 取自首帧视图）
     assert '"/api/panel/view"' in source
-    assert "buildScene(initial.geometry)" in source
-    # 方块/托盘用基系 3D 位姿（pose3d 含真实 z 与翻倒四元数，three.js 直接可用）
-    assert "block.pose3d" in source
-    assert "view.tray.pose3d" in source
-    # 工具头绘制方向约定保留（issue #456 回归防护，ADR 0018）：吸盘几何由视图
-    # suction 段（安装点 + 轴向量 × 长度）驱动，相机盒按视图 camera 偏移摆放
-    assert "局部 +Z = 基系下方" in source
-    assert "view.toolhead.suction" in source
-    assert "addScaledVector(axis, suction.rest_length" in source
-    assert "cameraBox.position.set(cam.dx, cam.dy, cam.dz)" in source
+    # 渲染统一（issue #752）：app.js 消费 scene/ 场景模块（构建/摆位迁出本地实现）
+    assert 'from "./scene/index.js"' in source
+    assert 'from "./scene/card_texture.js"' in source
+    # 工具头绘制方向约定保留在 scene 模块（issue #456 回归防护，ADR 0018）：吸盘
+    # 几何由视图 suction 段（安装点 + 轴向量 × 长度）驱动，相机盒按视图 camera 偏移
+    scene_source = (STATIC_DIR / "scene" / "index.js").read_text(encoding="utf-8")
+    assert "局部 +Z = 基系下方" in scene_source
+    assert "view.toolhead.suction" in scene_source
+    assert "addScaledVector(axis, suction.rest_length" in scene_source
+    assert "cameraBox.position.set(cam.dx, cam.dy, cam.dz)" in scene_source
     # 纯逻辑分层（issue #487）：纯逻辑模块存在且被 app.js 相对路径 import 消费
     assert (STATIC_DIR / "panel_logic.js").is_file()
     assert 'from "./panel_logic.js"' in source

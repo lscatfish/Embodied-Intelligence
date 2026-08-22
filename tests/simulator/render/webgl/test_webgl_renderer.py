@@ -1,0 +1,127 @@
+"""WebGlRenderer 语义测试（issue #752）：真实 headless Edge 出图。
+
+全部标记 skipif（无浏览器/GPU 环境跳过，见 tests/AGENTS.md 登记）——CI 无 Edge/
+GPU 时跳过，真机部署机有 Edge（Windows 标配）。断言语义化（#741 裁决，确定性
+「同种子逐字节一致」已退役）：
+- `render` 返回形状/dtype（3072×2048×3 uint8）；
+- 渲染**不改变世界状态**（渲染前后 `world.panel_view()` 语义相等）；
+- 默认场景**六色块顶面色域命中**（HSV 落在 vision DEFAULT_THRESHOLDS 各区，
+  锁"好识别默认场景"）；
+- 面板预览渲染器（768×512）出图尺寸正确。
+
+测试基建与生产同构：起面板服务（render_testkit.start_panel_server，静态托管
+capture.html + 任务卡 API），WebGlRenderer.page_url 指向它；headless Edge 出图页
+由面板托管、同源取任务卡贴图。
+"""
+
+from __future__ import annotations
+
+import cv2
+import numpy as np
+import pytest
+import pytest_asyncio
+from render_testkit import start_panel_server, stop_panel_server, webgl_available
+
+from embodied_agent.vision.opencv.detector import DEFAULT_THRESHOLDS
+from simulator.render.camera import CAMERA_HEIGHT, CAMERA_WIDTH, VirtualCamera
+from simulator.render.webgl.renderer import WebGlRenderer
+from simulator.world.layout import default_world
+
+pytestmark = pytest.mark.skipif(
+    not webgl_available(),
+    reason="WebGL 出图需 playwright + 系统 Edge + GPU（无浏览器/GPU 环境跳过，见 tests/AGENTS.md 登记）",
+)
+
+
+def _bgr_to_hsv(bgr: tuple[int, int, int]) -> tuple[int, int, int]:
+    pixel = np.array([[bgr]], dtype=np.uint8)
+    hsv = cv2.cvtColor(pixel, cv2.COLOR_BGR2HSV)[0, 0]
+    return (int(hsv[0]), int(hsv[1]), int(hsv[2]))
+
+
+@pytest_asyncio.fixture
+async def webgl_renderer():
+    """默认布局世界 + 面板服务 + 全分辨率 WebGlRenderer（共享页面 URL）。
+
+    浏览器预热放 asyncio.to_thread（HeadlessBrowser 首次 start 需访问面板托管的
+    capture.html——若在事件循环线程同步启动，会阻塞事件循环导致 uvicorn 无法响应
+    浏览器页面加载而死锁；to_thread 让事件循环保持可调度）。就绪后 capture 只走
+    page.evaluate（页面已驻留浏览器进程，不再访问面板）。
+    """
+    import asyncio
+
+    world = default_world(seed=42)
+    panel_url, panel_task, panel_server = await start_panel_server(world)
+    renderer = WebGlRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
+    await asyncio.to_thread(renderer.render_jpeg, world)  # 预热：浏览器启动并加载出图页
+    try:
+        yield world, renderer
+    finally:
+        renderer.close()
+        await stop_panel_server(panel_task, panel_server)
+
+
+@pytest.mark.asyncio
+async def test_render_shape_and_dtype(webgl_renderer) -> None:
+    """render 返回 3072×2048×3 uint8（全分辨率权威渲染器）。"""
+    import asyncio
+
+    world, renderer = webgl_renderer
+    image = await asyncio.to_thread(renderer.render, world)  # 模拟生产 CAPTURE/frame 的 to_thread 路径
+    assert image.dtype == np.uint8
+    assert image.shape == (CAMERA_HEIGHT, CAMERA_WIDTH, 3)
+
+
+@pytest.mark.asyncio
+async def test_render_does_not_change_world_state(webgl_renderer) -> None:
+    """渲染不改变世界状态：渲染前后 world.panel_view() 语义相等（渲染只读）。"""
+    import asyncio
+
+    world, renderer = webgl_renderer
+    before = world.panel_view()
+    await asyncio.to_thread(renderer.render, world)
+    assert world.panel_view() == before
+
+
+@pytest.mark.asyncio
+async def test_six_block_top_colors_in_thresholds(webgl_renderer) -> None:
+    """默认场景六色块顶面像素 HSV 落在检测管线对应色域（锁"好识别默认场景"）。
+
+    方块顶面中心 = 块心 + 半边长（基系 z），经 VirtualCamera.project 取像素；
+    顶面在 Lambert 光照下 ≈ 原色（方向光自上方，NdotL 截断到 1）。
+    """
+    import asyncio
+
+    world, renderer = webgl_renderer
+    image = await asyncio.to_thread(renderer.render, world)
+    camera = VirtualCamera()
+    view = camera.view_from_toolhead(world.toolhead)
+    for block in world.blocks:
+        pose = world.block_pose(block)
+        uv = camera.project(view, (pose.x, pose.y, pose.z + block.edge / 2.0))
+        assert uv is not None, f"{block.color} 投影在近裁剪面后"
+        u, v = round(uv[0]), round(uv[1])
+        assert 0 <= u < CAMERA_WIDTH and 0 <= v < CAMERA_HEIGHT, f"{block.color} 投影出画面 {(u, v)}"
+        h, s, val = _bgr_to_hsv(tuple(int(c) for c in image[v, u]))
+        ranges = DEFAULT_THRESHOLDS[block.color.value.upper()]
+        assert any(r["H"][0] <= h <= r["H"][1] for r in ranges), f"{block.color} H={h} 不在色域"
+        assert s >= min(r["S"][0] for r in ranges) - 5, f"{block.color} S={s} 过低"
+        assert val >= min(r["V"][0] for r in ranges) - 5, f"{block.color} V={val} 过低"
+
+
+@pytest.mark.asyncio
+async def test_panel_preview_render_shape() -> None:
+    """面板预览渲染器（768×512，issue #642）：frame.jpeg 走低分辨率 WebGL 渲染器。"""
+    import asyncio
+
+    world = default_world(seed=42)
+    panel_url, panel_task, panel_server = await start_panel_server(world)
+    preview = WebGlRenderer(camera=VirtualCamera(width=768, height=512), page_url=lambda: panel_url + "/capture.html")
+    try:
+        await asyncio.to_thread(preview.render_jpeg, world)  # 预热浏览器（同 fixture 理由）
+        image = await asyncio.to_thread(preview.render, world)
+        assert image.dtype == np.uint8
+        assert image.shape == (512, 768, 3)
+    finally:
+        preview.close()
+        await stop_panel_server(panel_task, panel_server)

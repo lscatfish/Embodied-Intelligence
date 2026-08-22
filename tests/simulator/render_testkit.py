@@ -1,0 +1,94 @@
+"""simulator 渲染测试共享基建（tests/AGENTS.md「共享替身收敛 testkit」）。
+
+- `FakeJpegRenderer`：只伪造浏览器 I/O 的假渲染器——固定返回指定分辨率 JPEG
+  字节。渲染器是服务对象（I/O 编排层），测试替身伪造其 I/O 边界即可，不涉及生产
+  数学（不违反「fake 不得复刻生产公式」）。供不关心渲染细节、只测协议/状态链路
+  的测试注入（面板 REST 契约、视觉 TCP 协议等），避免它们拉起真实 headless Edge。
+- `webgl_available()`：WebGL 语义/集成测试的 skipif 判定（playwright 可 import
+  且系统 Edge 存在）。无浏览器/GPU 环境（CI、他机）测试跳过，已在 tests/AGENTS.md
+  登记；真机部署机有 Edge（Windows 标配）。
+- `start_panel_server()`：起面板服务（静态托管 capture.html + 任务卡 API），供
+  WebGL 测试把 headless 出图页指向它（WebGlRenderer.page_url）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from pathlib import Path
+
+import numpy as np
+
+from simulator.render.renderer import SceneRenderer
+from simulator.world.world import SimWorld
+
+
+class FakeJpegRenderer(SceneRenderer):
+    """固定返回指定分辨率 JPEG 的假渲染器（只伪造 I/O，不渲染）。
+
+    构造参数 width/height（默认对齐相机 3072×2048）。render 返回一张纯灰 BGR 图，
+    render_jpeg 由基类 render → cv2 编码。用途：协议/状态测试注入（frame.jpeg /
+    CAPTURE 落盘链路），渲染内容/颜色语义断言走真实 WebGlRenderer（render/webgl/）。
+    """
+
+    def __init__(self, width: int = 3072, height: int = 2048) -> None:
+        self.width = width
+        self.height = height
+
+    def render(self, world: SimWorld) -> np.ndarray:
+        del world
+        return np.full((self.height, self.width, 3), 100, dtype=np.uint8)
+
+
+def webgl_available() -> bool:
+    """WebGL 语义/集成测试的 skipif 判定：playwright 可 import 且系统 Edge 存在。
+
+    无浏览器/GPU 环境（CI、他机）测试跳过（守卫条件与依赖资源已在 tests/AGENTS.md
+    登记）；真机部署机有 Edge（Windows 标配），playwright channel="msedge" 零下载。
+    """
+    try:
+        import playwright.sync_api  # noqa: F401
+    except ImportError:
+        return False
+    return _msedge_path() is not None
+
+
+def _msedge_path() -> str | None:
+    candidates: list[str] = []
+    for env in ("ProgramFiles", "ProgramFiles(x86)"):
+        base = os.environ.get(env)
+        if base:
+            candidates.append(str(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"))
+    return next((p for p in candidates if Path(p).is_file()), None)
+
+
+async def start_panel_server(world: SimWorld) -> tuple[str, asyncio.Task, object]:
+    """起面板服务（随机端口），返回 (panel_url, serve_task, uvicorn.Server)。
+
+    面板静态托管 capture.html + scene/ 模块 + 任务卡 API（/api/cards/{slot}/image）——
+    与生产同构：headless 出图页由面板托管、同源取任务卡贴图。WebGL 测试用它做
+    page_url。内部渲染器用 FakeJpegRenderer（出图页不调 /api/frame.jpeg）。
+    """
+    import uvicorn
+
+    from simulator.web.app import create_panel_app
+
+    app = create_panel_app(world, FakeJpegRenderer(width=768, height=512))
+    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning")
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    for _ in range(250):  # 最多等 5s 进入服务态
+        if server.started:
+            break
+        await asyncio.sleep(0.02)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    return f"http://127.0.0.1:{port}", task, server
+
+
+async def stop_panel_server(serve_task: asyncio.Task, server: object) -> None:
+    """关面板服务（对应 start_panel_server 的清理）。"""
+    import uvicorn
+
+    server.should_exit = True  # type: ignore[attr-defined]
+    await asyncio.gather(serve_task, return_exceptions=True)
+    del uvicorn

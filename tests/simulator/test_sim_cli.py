@@ -18,6 +18,7 @@ from pathlib import Path
 import httpx
 import pytest
 from click.testing import CliRunner
+from render_testkit import webgl_available
 
 import simulator.cli as cli_module
 from embodied_agent.robot.client import RobotClient
@@ -33,6 +34,10 @@ from simulator.world.layout import FLANGE_HOME_Z, default_world
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(
+    not webgl_available(),
+    reason="run_sim 构造 WebGlRenderer 需 playwright + 系统 Edge（无浏览器环境跳过，见 tests/AGENTS.md）",
+)
 async def test_run_sim_full_stack_and_graceful_shutdown(tmp_path):
     """三件套同一世界起在临时端口：双 TCP 客户端探活 + CAPTURE 落盘 + 面板 200；
     取消任务（模拟 Ctrl+C）后全部资源清理、端口释放（可重新绑定）。"""
@@ -103,6 +108,10 @@ def _make_archive(root: Path, name: str, block_pos: tuple[float, float]) -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(
+    not webgl_available(),
+    reason="run_sim 构造 WebGlRenderer 需 playwright + 系统 Edge（无浏览器环境跳过，见 tests/AGENTS.md）",
+)
 async def test_run_sim_restores_last_layout(tmp_path):
     """run_sim 启动恢复 last 布局：面板 snapshot 为存档布局（红块在存档独特位置）。"""
     root = tmp_path / "layouts"
@@ -139,6 +148,10 @@ async def test_run_sim_restores_last_layout(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(
+    not webgl_available(),
+    reason="run_sim 构造 WebGlRenderer 需 playwright + 系统 Edge（无浏览器环境跳过，见 tests/AGENTS.md）",
+)
 async def test_run_sim_empty_layout_root_default_layout(tmp_path):
     """layout_root 无 last 指针（空目录）→ 起来后为默认布局（不随机）。"""
     root = tmp_path / "layouts"
@@ -176,6 +189,10 @@ async def test_run_sim_empty_layout_root_default_layout(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(
+    not webgl_available(),
+    reason="run_sim 构造 WebGlRenderer 需 playwright + 系统 Edge（无浏览器环境跳过，见 tests/AGENTS.md）",
+)
 async def test_run_sim_corrupt_last_layout_falls_back_to_default(tmp_path):
     """last 指针指向损坏存档（截断 yaml）→ 启动不阻塞，警告 + 回默认布局（用户故事 11）。"""
     root = tmp_path / "layouts"
