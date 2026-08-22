@@ -8,7 +8,7 @@
   且系统 Edge 存在）。无浏览器/GPU 环境（CI、他机）测试跳过，已在 tests/AGENTS.md
   登记；真机部署机有 Edge（Windows 标配）。
 - `start_panel_server()`：起面板服务（静态托管 capture.html + 任务卡 API），供
-  WebGL 测试把 headless 出图页指向它（WebGlRenderer.page_url）。
+  WebGL 测试把 headless 出图页指向它（WebGLRenderer.page_url）。
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ class FakeJpegRenderer(SceneRenderer):
 
     构造参数 width/height（默认对齐相机 3072×2048）。render 返回一张纯灰 BGR 图，
     render_jpeg 由基类 render → cv2 编码。用途：协议/状态测试注入（frame.jpeg /
-    CAPTURE 落盘链路），渲染内容/颜色语义断言走真实 WebGlRenderer（render/webgl/）。
+    CAPTURE 落盘链路），渲染内容/颜色语义断言走真实 WebGLRenderer（render/webgl/）。
     """
 
     def __init__(self, width: int = 3072, height: int = 2048) -> None:

@@ -1,4 +1,4 @@
-"""WebGlRenderer 语义测试（issue #752）：真实 headless Edge 出图。
+"""WebGLRenderer 语义测试（issue #752）：真实 headless Edge 出图。
 
 全部标记 skipif（无浏览器/GPU 环境跳过，见 tests/AGENTS.md 登记）——CI 无 Edge/
 GPU 时跳过，真机部署机有 Edge（Windows 标配）。断言语义化（#741 裁决，确定性
@@ -10,7 +10,7 @@ GPU 时跳过，真机部署机有 Edge（Windows 标配）。断言语义化（
 - 面板预览渲染器（768×512）出图尺寸正确。
 
 测试基建与生产同构：起面板服务（render_testkit.start_panel_server，静态托管
-capture.html + 任务卡 API），WebGlRenderer.page_url 指向它；headless Edge 出图页
+capture.html + 任务卡 API），WebGLRenderer.page_url 指向它；headless Edge 出图页
 由面板托管、同源取任务卡贴图。
 """
 
@@ -24,7 +24,7 @@ from render_testkit import start_panel_server, stop_panel_server, webgl_availabl
 
 from embodied_agent.vision.opencv.detector import DEFAULT_THRESHOLDS
 from simulator.render.camera import CAMERA_HEIGHT, CAMERA_WIDTH, VirtualCamera
-from simulator.render.webgl.renderer import WebGlRenderer
+from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.world.layout import default_world
 
 pytestmark = pytest.mark.skipif(
@@ -41,7 +41,7 @@ def _bgr_to_hsv(bgr: tuple[int, int, int]) -> tuple[int, int, int]:
 
 @pytest_asyncio.fixture
 async def webgl_renderer():
-    """默认布局世界 + 面板服务 + 全分辨率 WebGlRenderer（共享页面 URL）。
+    """默认布局世界 + 面板服务 + 全分辨率 WebGLRenderer（共享页面 URL）。
 
     浏览器预热放 asyncio.to_thread（HeadlessBrowser 首次 start 需访问面板托管的
     capture.html——若在事件循环线程同步启动，会阻塞事件循环导致 uvicorn 无法响应
@@ -52,7 +52,7 @@ async def webgl_renderer():
 
     world = default_world(seed=42)
     panel_url, panel_task, panel_server = await start_panel_server(world)
-    renderer = WebGlRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
+    renderer = WebGLRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
     await asyncio.to_thread(renderer.render_jpeg, world)  # 预热：浏览器启动并加载出图页
     try:
         yield world, renderer
@@ -116,7 +116,7 @@ async def test_panel_preview_render_shape() -> None:
 
     world = default_world(seed=42)
     panel_url, panel_task, panel_server = await start_panel_server(world)
-    preview = WebGlRenderer(camera=VirtualCamera(width=768, height=512), page_url=lambda: panel_url + "/capture.html")
+    preview = WebGLRenderer(camera=VirtualCamera(width=768, height=512), page_url=lambda: panel_url + "/capture.html")
     try:
         await asyncio.to_thread(preview.render_jpeg, world)  # 预热浏览器（同 fixture 理由）
         image = await asyncio.to_thread(preview.render, world)

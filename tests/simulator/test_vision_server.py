@@ -6,7 +6,7 @@
 
 渲染器注入 `FakeJpegRenderer`（tests/simulator/render_testkit.py，只伪造浏览器
 I/O）——本文件只锁 TCP 协议与落盘链路，CI 无浏览器环境可跑；渲染内容语义（尺寸/
-六色色域/按位姿出图/检测全链路）由真实 `WebGlRenderer` 测试锁定
+六色色域/按位姿出图/检测全链路）由真实 `WebGLRenderer` 测试锁定
 （tests/simulator/render/webgl/，skipif 无浏览器/GPU 环境，见 tests/AGENTS.md）。
 
 图片 fixture 全部由渲染器/cv2 现场生成，不依赖 data/ 目录。单测试 <5s。
@@ -64,7 +64,7 @@ async def test_ping_probe_online(rig):
 async def test_capture_writes_real_named_image(rig):
     """CAPTURE 成功回执 + image_dir 出现真机命名 00_*.jpeg，可解码且尺寸为相机分辨率。
 
-    尺寸语义（渲染器输出 3072×2048）由 WebGlRenderer 语义测试锁定；本测试用假渲染器
+    尺寸语义（渲染器输出 3072×2048）由 WebGLRenderer 语义测试锁定；本测试用假渲染器
     同尺寸字节回归落盘链路（FakeJpegRenderer 默认 3072×2048）。
     """
     _, _, client, image_dir = rig

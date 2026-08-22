@@ -25,7 +25,7 @@ from simulator.world.spring import SUCTION_REST_LENGTH
 def rig():
     world = default_world(seed=42)
     # 渲染器注入假渲染器（只伪造浏览器 I/O，见 render_testkit）：本文件只测面板
-    # REST 契约，渲染内容语义由 tests/simulator/render/webgl/ 真实 WebGlRenderer 锁
+    # REST 契约，渲染内容语义由 tests/simulator/render/webgl/ 真实 WebGLRenderer 锁
     app = create_panel_app(world, FakeJpegRenderer())
     return world, TestClient(app)
 
@@ -294,8 +294,12 @@ def test_panel_view_endpoint_and_frontend_consumes_view(rig) -> None:
     assert 'from "./scene/index.js"' in source
     assert 'from "./scene/card_texture.js"' in source
     # 工具头绘制方向约定保留在 scene 模块（issue #456 回归防护，ADR 0018）：吸盘
-    # 几何由视图 suction 段（安装点 + 轴向量 × 长度）驱动，相机盒按视图 camera 偏移
-    scene_source = (STATIC_DIR / "scene" / "index.js").read_text(encoding="utf-8")
+    # 几何由视图 suction 段（安装点 + 轴向量 × 长度）驱动，相机盒按视图 camera 偏移。
+    # scene/ 分层（issue #752）：几何构建在 entities.js（方向约定注释随构建处），
+    # 摆位在 index.js（addScaledVector/cameraBox 摆放），断言覆盖两文件拼接源
+    scene_source = "\n".join(
+        (STATIC_DIR / "scene" / name).read_text(encoding="utf-8") for name in ("index.js", "entities.js")
+    )
     assert "局部 +Z = 基系下方" in scene_source
     assert "view.toolhead.suction" in scene_source
     assert "addScaledVector(axis, suction.rest_length" in scene_source

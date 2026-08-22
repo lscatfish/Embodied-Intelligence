@@ -1,6 +1,6 @@
 """WebGL 出图渲染器（issue #752）：对外的渲染器实现，经 CDP 向出图页要图。
 
-WebGlRenderer(SceneRenderer) 是 WebGL 渲染统一后的唯一实现（PinholeRenderer 已随
+WebGLRenderer(SceneRenderer) 是 WebGL 渲染统一后的唯一实现（PinholeRenderer 已随
 切换 PR 删除）。投影数学单一来源保留在 render/camera.py：render_jpeg 用
 view_from_toolhead 组装 view_matrix、fx/fy/cx/cy 从 VirtualCamera 直传，JS 侧只
 消费矩阵（web/static/scene/ 是面板与出图页共用的场景模块）。headless 浏览器
@@ -26,7 +26,7 @@ from simulator.world.errors import SimulatorError
 from simulator.world.world import SimWorld
 
 
-class WebGlRenderer(SceneRenderer):
+class WebGLRenderer(SceneRenderer):
     """WebGL 出图渲染器：经常驻 headless Edge（HeadlessBrowser）向出图页要图。
 
     构造参数 camera（VirtualCamera，内参/外参单一来源）与 page_url 回调（headless

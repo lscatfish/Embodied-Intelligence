@@ -11,7 +11,7 @@ import pytest
 
 from simulator.render.camera import VirtualCamera
 from simulator.render.webgl.protocol import CapturePayload, view_matrix_from_camera_view
-from simulator.render.webgl.renderer import WebGlRenderer
+from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.world.errors import SimulatorError
 from simulator.world.layout import default_world
 
@@ -79,4 +79,4 @@ def test_webgl_renderer_rejects_nonzero_distortion() -> None:
     禁止静默降级；畸变 shader 后处理留作迷雾项）。零畸变构造成功。"""
     camera = VirtualCamera(distortion=(-0.1, 0.0, 0.0, 0.0, 0.0))
     with pytest.raises(SimulatorError, match="非零镜头畸变"):
-        WebGlRenderer(camera=camera, page_url=lambda: "http://127.0.0.1:1")
+        WebGLRenderer(camera=camera, page_url=lambda: "http://127.0.0.1:1")

@@ -61,20 +61,30 @@ class HeadlessBrowser:
         self._stop = threading.Event()
         self._started = False
         self._closed = False
+        # 懒启动互斥锁（线程域，非协程域）：render 走 asyncio.to_thread 后，CAPTURE
+        # 与 frame.jpeg 可能在两个线程池线程并发首次触发 start()——无锁时双双通过
+        # _started 检查，拉起两个浏览器/状态错乱（评审修复：临界区须串行化）
+        self._start_lock = threading.Lock()
 
     def start(self) -> None:
-        """幂等启动工作线程并等出图页就绪；浏览器拉起失败原样抛出。"""
-        if self._started:
-            return
-        self._thread = threading.Thread(target=self._run, name="headless-edge", daemon=True)
-        self._thread.start()
-        try:
-            error = self._ready.get(timeout=self._timeout_ms / 1000.0)
-        except queue.Empty as exc:
-            raise SimulatorError("headless Edge 启动超时：出图页未在限时内就绪") from exc
-        if error is not None:
-            raise error
-        self._started = True
+        """幂等启动工作线程并等出图页就绪；浏览器拉起失败原样抛出。
+
+        线程安全：「检查-启动-等就绪」临界区经 _start_lock 串行化；持锁等就绪是
+        有意的——后到者等先到者完成启动，start() 返回即出图页就绪（契约不变）。
+        """
+        with self._start_lock:
+            if self._started:
+                return
+            thread = threading.Thread(target=self._run, name="headless-edge", daemon=True)
+            self._thread = thread
+            thread.start()
+            try:
+                error = self._ready.get(timeout=self._timeout_ms / 1000.0)
+            except queue.Empty as exc:
+                raise SimulatorError("headless Edge 启动超时：出图页未在限时内就绪") from exc
+            if error is not None:
+                raise error
+            self._started = True
 
     def capture(self, payload: CapturePayload) -> bytes:
         """阻塞式出图：提交工作线程执行并等待结果（线程安全）。

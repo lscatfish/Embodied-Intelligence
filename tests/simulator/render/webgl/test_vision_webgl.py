@@ -2,7 +2,7 @@
 
 原 test_vision_server.py 中依赖真实渲染内容的用例迁入本文件（协议层测试留在
 test_vision_server.py，用 FakeJpegRenderer）：WebGL 渲染统一后，CAPTURE 出图与
-检测输入源 = WebGlRenderer（headless Edge 出图）——「capture_filename/落盘经
+检测输入源 = WebGLRenderer（headless Edge 出图）——「capture_filename/落盘经
 vision_server 既有链路回归」在真实 WebGL 渲染下锁定：
 
 - CAPTURE 按当前法兰位姿出图（两帧内容随位姿显著不同）；
@@ -11,7 +11,7 @@ vision_server 既有链路回归」在真实 WebGL 渲染下锁定：
   不经修改直连本服务）：CAPTURE 出图 → HSV 检测 → 解算基坐标。
 
 无浏览器/GPU 环境 skipif（见 tests/AGENTS.md 登记）。测试基建：面板服务托管出图页
-（render_testkit.start_panel_server），WebGlRenderer.page_url 指向它。
+（render_testkit.start_panel_server），WebGLRenderer.page_url 指向它。
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ from embodied_agent.vision.vm.client import VmClient
 from robot_protocol.pose import RobotPose
 from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera
-from simulator.render.webgl.renderer import WebGlRenderer
+from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.world.entities import CAMERA_DX_DEFAULT, BlockColor
 from simulator.world.layout import default_world
 from simulator.world.spring import SUCTION_REST_LENGTH
@@ -82,7 +82,7 @@ async def rig(tmp_path):
     """默认布局世界 + 面板服务 + WebGL 渲染器 + 仿真视觉服务 + 已连接的真实 VmClient。"""
     world = default_world(seed=42)
     panel_url, panel_task, panel_server = await start_panel_server(world)
-    renderer = WebGlRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
+    renderer = WebGLRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
     image_dir = tmp_path / "images"
     try:
         async with create_vision_server(world, renderer, image_dir, "127.0.0.1", 0) as server:

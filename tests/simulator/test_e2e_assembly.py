@@ -58,7 +58,7 @@ from robot_protocol.pose import RobotPose
 from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera
-from simulator.render.webgl.renderer import WebGlRenderer
+from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.world.entities import (
     BLOCK_EDGE,
     CAMERA_DX_DEFAULT,
@@ -176,12 +176,12 @@ async def assembly_rig(tmp_path):
     （共享同一世界），发布 ground truth 全局相机模型，构造真实
     RobotClient/VmClient/RobotService/VisionService。
 
-    WebGL 渲染（issue #752）：vision_server 注入 WebGlRenderer（headless Edge 出图，
+    WebGL 渲染（issue #752）：vision_server 注入 WebGLRenderer（headless Edge 出图，
     page_url 指向面板托管的出图页）；无浏览器/GPU 环境 skipif（模块级 pytestmark）。
     """
     world = default_world(seed=_SEED)
     panel_url, panel_task, panel_server = await start_panel_server(world)
-    renderer = WebGlRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
+    renderer = WebGLRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
     image_dir = tmp_path / "images"
     colors_dir = tmp_path / "colors"
 
@@ -329,7 +329,7 @@ async def test_task_card_capture_non_empty(tmp_path):
     上传图片后下一次 CAPTURE 即拍到自定义卡图（WebGL 渲染，issue #752）。"""
     world = default_world(seed=_SEED)
     panel_url, panel_task, panel_server = await start_panel_server(world)
-    renderer = WebGlRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
+    renderer = WebGLRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
     image_dir = tmp_path / "images"
     try:
         async with create_vision_server(world, renderer, image_dir, "127.0.0.1", 0) as server:

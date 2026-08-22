@@ -1,5 +1,5 @@
 // 出图页脚本（issue #752）：由常驻 headless Edge（playwright channel="msedge"）
-// 加载，无 UI。暴露两个全局钩子供 WebGlRenderer 经 CDP 调用：
+// 加载，无 UI。暴露两个全局钩子供 WebGLRenderer 经 CDP 调用：
 //
 // - window.__ready：场景建完置 true（HeadlessBrowser.start 等待它，确认出图页就绪）；
 // - window.__capture(payload)：接收 CapturePayload（view + 相机内参 + view_matrix），
@@ -18,7 +18,6 @@ const scene = createScene(document.getElementById("capture-container"), {
 });
 
 window.__ready = true;
-window.__scene = scene; // 临时调试（PR-1 排障用，验收后移除）
 
 window.__capture = async (payload) => {
   const blob = await renderCapture(scene, payload);

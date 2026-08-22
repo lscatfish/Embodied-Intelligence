@@ -1,6 +1,6 @@
 """渲染入口抽象与照片命名（issue #404 / #752）。
 
-PinholeRenderer 已随 WebGL 渲染统一删除（issue #752）：渲染唯一实现 = WebGlRenderer
+PinholeRenderer 已随 WebGL 渲染统一删除（issue #752）：渲染唯一实现 = WebGLRenderer
 （render/webgl/renderer.py），经 headless Edge（web/static/scene/ 场景模块）出图。
 本模块保留 `SceneRenderer` 抽象（render 返回 BGR uint8 / render_jpeg 默认 render 后
 cv2 编码，直接出 JPEG 的 WebGL 管线整体覆盖）与 `capture_filename` 真机命名。
@@ -39,7 +39,9 @@ class SceneRenderer(ABC):
     """渲染入口抽象（WebGL 出图实现接口）。
 
     实现约定：render 返回 BGR uint8 np.ndarray；render_jpeg 默认 render 后 cv2 编码，
-    直接出 JPEG 的管线（如 WebGL 的 WebGlRenderer）可整体覆盖 render_jpeg。
+    直接出 JPEG 的管线（如 WebGL 的 WebGLRenderer）可整体覆盖 render_jpeg；持有外部
+    资源（headless 浏览器等）的实现覆盖 close（阻塞式清理，事件循环线程调用须包
+    asyncio.to_thread），默认无资源需释放。
     """
 
     @abstractmethod
@@ -52,3 +54,6 @@ class SceneRenderer(ABC):
         if not ok:
             raise SimulatorError("JPEG 编码失败")
         return bytes(buffer)
+
+    def close(self) -> None:
+        """释放渲染器持有的外部资源（默认空操作：无资源实现不必覆盖）。"""

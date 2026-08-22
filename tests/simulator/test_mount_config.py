@@ -243,7 +243,7 @@ def test_save_toolhead_mount_roundtrip_preserves_distortion_keys(tmp_path) -> No
 #
 # 注：原「run_sim 渲染器接入非零畸变」接线测试随 WebGL 渲染统一删除（issue #752）
 # ——WebGL 路径首版不支持非零畸变（VirtualCamera.distortion != NO_DISTORTION 时
-# WebGlRenderer 构造抛 SimulatorError），该语义由 tests/simulator/render/webgl/ 的
+# WebGLRenderer 构造抛 SimulatorError），该语义由 tests/simulator/render/webgl/ 的
 # test_webgl_renderer_rejects_nonzero_distortion 锁定。
 
 
@@ -255,9 +255,9 @@ def test_save_toolhead_mount_roundtrip_preserves_distortion_keys(tmp_path) -> No
 async def test_run_sim_panel_frame_uses_preview_resolution(tmp_path) -> None:
     """面板帧走预览分辨率（issue #642）：run_sim 三件套下 /api/frame.jpeg 为
     768×512（WebGL 预览渲染器），CAPTURE 侧仍为全分辨率 3072×2048（runner 传给
-    vision_server 的渲染器不变，分辨率由 WebGlRenderer 语义测试锁定）。
+    vision_server 的渲染器不变，分辨率由 WebGLRenderer 语义测试锁定）。
 
-    WebGL 渲染（issue #752）：panel_renderer 为 WebGlRenderer（768×512 相机），
+    WebGL 渲染（issue #752）：panel_renderer 为 WebGLRenderer（768×512 相机），
     frame.jpeg 经 headless Edge 出图——需浏览器/GPU，skipif 守卫（无浏览器环境跳过，
     在 tests/AGENTS.md 登记）。"""
     import asyncio

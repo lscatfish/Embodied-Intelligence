@@ -2,7 +2,7 @@
 
 PinholeRenderer 已随 WebGL 渲染统一删除（issue #752）；其专属测试（确定性/面片
 裁剪/深度缓冲/着色/噪声/逐字节一致/任务卡贴图/偏转遮挡/空场景）同批删除，渲染
-内容语义迁移到 `tests/simulator/render/webgl/`（真实 WebGlRenderer + skipif）。
+内容语义迁移到 `tests/simulator/render/webgl/`（真实 WebGLRenderer + skipif）。
 本文件只保留 `render/camera.py` 的投影数学单测（纯 Python、无 I/O，CI 可跑）与
 `capture_filename` 真机命名回归。
 """
