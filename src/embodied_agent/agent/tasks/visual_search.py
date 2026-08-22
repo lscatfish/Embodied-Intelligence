@@ -24,7 +24,7 @@ from embodied_agent.agent.tasks.assembly_position_prior import (
     eligible_stations,
 )
 from embodied_agent.calibration.board.pose import SlotObservation
-from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
+from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
 
 if TYPE_CHECKING:
     from embodied_agent.agent.context import CancellationGuard

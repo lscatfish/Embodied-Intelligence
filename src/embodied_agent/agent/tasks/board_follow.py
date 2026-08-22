@@ -21,7 +21,7 @@ from embodied_agent.agent.tasks.assembly_position_prior import (
 from embodied_agent.agent.workspace import BoardAdjudication, BoardFollowTrigger, WorkspaceObject
 from embodied_agent.calibration.board.observation import BoardObservation, observe_board
 from embodied_agent.vision.models import TrayObject
-from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
+from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
 from robot_protocol.colors import ZH_TO_EN
 from robot_protocol.workspace_keys import tray_color_zh_from_key
 

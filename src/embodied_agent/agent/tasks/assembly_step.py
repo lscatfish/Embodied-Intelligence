@@ -21,7 +21,7 @@ from embodied_agent.agent.tasks.assembly_position_prior import DEFAULT_TRAY_MAPP
 from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.service import VisionSelectionResult
-from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
+from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
 from robot_protocol.colors import to_zh
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS
 

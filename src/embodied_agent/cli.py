@@ -336,7 +336,7 @@ def serve() -> None:
     from embodied_agent.speech.client import SpeechClient
     from embodied_agent.vision.protocol import create_protocol
     from embodied_agent.vision.service import VisionService
-    from embodied_agent.vision.vm_client import VmClient
+    from embodied_agent.vision.vm.client import VmClient
 
     config = AppConfig()
     runtime_paths = prepare_runtime_config()
@@ -405,7 +405,7 @@ def serve() -> None:
         if backend.has_model:
             gui.logger.log("vision", "opencv_init", "OpenCV 后端已加载全局相机模型")
     else:
-        from embodied_agent.vision.vm_adapter import VmDetectAdapter
+        from embodied_agent.vision.vm.adapter import VmDetectAdapter
 
         # VM 适配器按拍照位姿 + 偏移 + 相机→吸盘平移直接解算绝对坐标（issue #424 内联）
         backend = VmDetectAdapter(vm_client, config)

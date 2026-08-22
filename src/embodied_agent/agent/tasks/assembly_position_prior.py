@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Literal
 from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.robot.waypoint import pose_is_taught
-from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
+from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
 from robot_protocol.colors import ZH_TO_EN, to_zh
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import TARGET_AREA_OBS

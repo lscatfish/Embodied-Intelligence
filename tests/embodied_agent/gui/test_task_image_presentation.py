@@ -6,7 +6,7 @@ import json
 
 from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityKind
 from embodied_agent.gui.task_image_presentation import TaskImagePresentationService
-from embodied_agent.vision.task_image import TaskImageStage
+from embodied_agent.vision.vm.task_image import TaskImageStage
 
 
 def test_session_replaces_old_records_and_hides_internal_path():

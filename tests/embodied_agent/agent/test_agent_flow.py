@@ -26,7 +26,7 @@ from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.speech.announcer import Announcer
 from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
 from embodied_agent.vision.service import VisionService
-from embodied_agent.vision.vm_adapter import VmDetectAdapter
+from embodied_agent.vision.vm.adapter import VmDetectAdapter
 from robot_protocol.colors import ZH_TO_EN, to_en, to_zh
 from robot_protocol.pose import RobotPose
 from robot_protocol.speed import SpeedGear

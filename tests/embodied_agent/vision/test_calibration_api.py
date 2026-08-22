@@ -15,6 +15,12 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+# tests/calibration 目录入 sys.path（calibration_session_testkit 共享符号，标定会话 testkit 随域归位 #720）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "calibration"))
+
 from calibration_session_testkit import (  # noqa: E402
     SOURCE_OBS,
     SWEEP_ANCHOR_POSE,

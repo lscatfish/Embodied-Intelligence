@@ -1,6 +1,6 @@
 """吸盘垂直度标定 REST 接缝：删除已落盘校正端点（issue #647）。
 
-真实服务、真实目录，仅替换机械臂/运动边界；几何常量与 I/O 替身复用 agent 侧
+真实服务、真实目录，仅替换机械臂/运动边界；几何常量与 I/O 替身复用 calibration 侧
 `testkit_verticality`（跨目录 sys.path 先例同 camera_model_testkit），不复刻。
 尖点标定端点已随 t̄ 链路下线（issue #648），其专属接缝测试同票删除。
 """
@@ -13,8 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
-# 跨目录导入测试工具（agent 目录 testkit_verticality，同 camera_model_testkit 先例）
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
+# 跨目录导入测试工具（calibration 目录 testkit_verticality，同 camera_model_testkit 先例）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "calibration"))
 
 from testkit_verticality import (  # noqa: E402
     FakeMotion,

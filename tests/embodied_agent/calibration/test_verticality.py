@@ -9,11 +9,10 @@ from types import SimpleNamespace
 
 import pytest
 
-# 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
+# 跨目录导入测试工具（tests/vision 与 tests/agent 共享，同 tools 测试纪律）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
-sys.path.insert(
-    0, str(Path(__file__).resolve().parent)
-)  # agent 目录入 sys.path（testkit_data / testkit_verticality 符号）
+# agent 目录入 sys.path（testkit_data 符号；testkit_verticality 已随垂直度域迁入本目录）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
 
 from testkit_data import WAYPOINT_SOURCE_OBS  # noqa: E402
 from testkit_verticality import (  # noqa: E402

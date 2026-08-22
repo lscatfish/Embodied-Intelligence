@@ -1,8 +1,8 @@
-"""垂直度标定测试共享工具（issue #647）：agent/gui 两侧会话测试共用的几何常量与 I/O 替身。
+"""垂直度标定测试共享工具（issue #647）：calibration/gui 两侧会话测试共用的几何常量与 I/O 替身。
 
 命名与 `testkit_data` / `camera_model_testkit` 同款（pytest 默认 `test_*` 收集规则不采集本文件）。
-依赖方向：agent 侧 `test_verticality.py` 同目录 import；gui 侧 `test_verticality_routes.py`
-经 `sys.path.insert(0, <agent 目录>)` 复用（同 camera_model_testkit 跨目录先例）。
+依赖方向：calibration 侧 `test_verticality.py` 同目录 import；gui 侧 `test_verticality_routes.py`
+经 `sys.path.insert(0, <calibration 目录>)` 复用（同 camera_model_testkit 跨目录先例）。
 替身只伪造 I/O（机械臂位姿、运动下发），使用生产 `robot_protocol.pose` 原语，不复刻生产公式。
 """
 

@@ -17,6 +17,11 @@ cv2 = pytest.importorskip("cv2")
 
 import asyncio  # noqa: E402
 import math  # noqa: E402
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+# tests/vision 目录入 sys.path（camera_model_testkit / color_testkit 共享符号）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 
 from calibration_session_testkit import (  # noqa: E402
     SOURCE_OBS,

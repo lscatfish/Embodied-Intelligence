@@ -21,7 +21,7 @@ from click.testing import CliRunner
 
 import simulator.cli as cli_module
 from embodied_agent.robot.client import RobotClient
-from embodied_agent.vision.vm_client import VmClient
+from embodied_agent.vision.vm.client import VmClient
 from simulator.cli import main as sim_cli_main
 from simulator.config.mount import load_toolhead_mount
 from simulator.runner import SimEndpoints, run_sim

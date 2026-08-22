@@ -1,6 +1,6 @@
 """仿真视觉 TCP 服务端测试（issue #406）。
 
-全部用**真实 VmClient**（src/embodied_agent/vision/vm_client.py，不改一行）直连
+全部用**真实 VmClient**（src/embodied_agent/vision/vm/client.py，不改一行）直连
 127.0.0.1 临时端口跑通：PING 探活 → CAPTURE 出真渲染图（真机 00_*.jpeg 命名）
 → 滚动保留上限 → 非法命令/故障注入。集成验证用**真实 DetectionService** 与
 **真实 VisionService + OpenCVDetectBackend**（detect_blocks 全链路：标定层由仿真
@@ -28,7 +28,7 @@ from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 from embodied_agent.vision.protocol import VmProtocolError
 from embodied_agent.vision.service import VisionService
-from embodied_agent.vision.vm_client import VmClient
+from embodied_agent.vision.vm.client import VmClient
 from robot_protocol.pose import RobotPose
 from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera

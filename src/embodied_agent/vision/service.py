@@ -18,8 +18,8 @@ from embodied_agent.robot.placement_math import PickTarget
 from embodied_agent.vision.backend import DetectBackend
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import PLANE_SLOT_FLOOR, OpenCVDetectBackend
-from embodied_agent.vision.task_image import TaskImagePresentationPort, TaskImageStage
-from embodied_agent.vision.vm_client import VmClient
+from embodied_agent.vision.vm.client import VmClient
+from embodied_agent.vision.vm.task_image import TaskImagePresentationPort, TaskImageStage
 from robot_protocol.colors import to_en, to_zh
 from robot_protocol.pose import RobotPose
 

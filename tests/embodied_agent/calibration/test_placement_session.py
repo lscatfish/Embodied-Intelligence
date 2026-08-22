@@ -1,7 +1,7 @@
 """PlacementCorrectionService 状态机 agent 级直测（issue #283）。
 
 此前 762 行的放置校正会话服务只被 tests/gui/test_placement_correction_routes.py
-经 FastAPI TestClient 覆盖，而 tests/agent/test_placement_correction.py 只测
+经 FastAPI TestClient 覆盖，而 test_placement_correction.py 只测
 placement.py 的数学与 store——_run_automatic 编排、jog 硬边界、confirm 指纹漂移
 防护、安全取消的持物分叉、断线宽限取消全部只有 HTTP 级覆盖。
 
@@ -19,9 +19,9 @@ from pathlib import Path
 
 import pytest
 
-# 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
+# 跨目录导入测试工具（tests/vision 与 tests/agent 共享，同 tools 测试纪律）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # agent 目录入 sys.path（testkit_data 符号）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))  # agent 目录入 sys.path（testkit_data 符号）
 
 from camera_model_testkit import publish_synthetic_model  # noqa: E402
 from step_testkit import (  # noqa: E402

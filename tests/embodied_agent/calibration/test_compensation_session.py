@@ -10,10 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 
-# 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
+# 跨目录导入测试工具（tests/vision 与 tests/agent 共享，同 tools 测试纪律）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 # agent 目录入 sys.path（step_testkit 符号，会话 fake 家族收敛处 #682）
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
 
 from camera_model_testkit import (  # noqa: E402
     ANCHOR_TOUCH,

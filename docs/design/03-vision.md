@@ -131,7 +131,7 @@ VM 命令只接受六种大写颜色。`to_en` 未知颜色会原样转大写，
 
 ## VmClient —— 纯 TCP 连接层
 
-`src/embodied_agent/vision/vm_client.py`。
+`src/embodied_agent/vision/vm/client.py`。
 
 ```python
 class VmClient:
