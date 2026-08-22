@@ -484,6 +484,16 @@
     "touchCount": "触摸次数",
     "touchRecorded": "触摸已记录：z = {z}mm（第 {n} 点）"
   },
+  "motionControl": {
+    "ownedBadge": "已激活",
+    "idleBadge": "未激活",
+    "occupiedBy": "运动被 {module} 占用",
+    "activate": "激活本页控制",
+    "forceTakeover": "强制接管",
+    "deactivate": "释放控制",
+    "activated": "本页运动控制已激活",
+    "deactivated": "本页运动控制已释放"
+  },
   "motionConfig": {
     "title": "运动配置",
     "revision": "版本 {revision}",

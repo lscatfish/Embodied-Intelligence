@@ -16,7 +16,7 @@ from embodied_agent.gui.logger import AgentLogger
 from embodied_agent.gui.ops.speech_service import LocalSpeechServiceManager
 from embodied_agent.gui.task_image_presentation import TaskImagePresentationService
 from embodied_agent.health import SERVICE_LABELS, SERVICE_ORDER, HealthSnapshot, SystemHealthMonitor
-from embodied_agent.robot.operation_gate import RobotOperationGate
+from embodied_agent.robot.motion_hub import MotionControlHub
 from embodied_agent.robot.waypoint import WaypointManager
 
 if TYPE_CHECKING:
@@ -41,7 +41,12 @@ class GuiServer:
         self._orchestrator = None
         self._placement_correction = None
         self._config_committer = None
-        self.robot_operation_gate = RobotOperationGate()
+        # 统一运动控制 hub（issue #667 期 4a，共存方式 A）：顶替 RobotOperationGate 单例，
+        # 兼容面（acquire/release/busy_for/owner）保持 7 个会话调用点零改动；
+        # motion_hub 为新端点语义名，与 robot_operation_gate 指向同一实例。
+        # 旧属性名保留至 4c 期随 gate 类删除一并退役（届时全仓扫残留）。
+        self.robot_operation_gate = MotionControlHub()
+        self.motion_hub = self.robot_operation_gate
         self._emit_tasks: set = set()
         # 缓存投影与变化推送门控：真实状态由 SystemHealthMonitor 单一拥有。
         self._status_items: list[dict] | None = None

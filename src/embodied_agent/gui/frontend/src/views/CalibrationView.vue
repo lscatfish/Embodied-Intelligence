@@ -3,7 +3,9 @@
     <h2>{{ $t('calib.title') }}</h2>
 
     <!-- 机械臂移动（精简模式，issue #107）：就地 jog + 拍照确认视野，免于切调试页 -->
-    <ArmMovePanel compact />
+    <!-- 机械臂移动（精简模式，issue #107）：就地 jog + 拍照确认视野，免于切调试页；
+         module="debug" 挂统一运动控制（issue #667 期 4a：调试语义面板，4b/4c 换各自模块） -->
+    <ArmMovePanel compact module="debug" />
 
     <!-- ① 点位管理（全部机器人点位统一入口） -->
     <div class="panel">

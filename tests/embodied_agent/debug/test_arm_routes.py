@@ -15,19 +15,22 @@ from fastapi.testclient import TestClient
 
 from embodied_agent.config import AppConfig
 from embodied_agent.debug.router import create_debug_router
-from embodied_agent.robot.operation_gate import RobotOperationGate
+from embodied_agent.robot.motion_hub import MotionControlHub
 from embodied_agent.robot.waypoint import HOME
 from robot_protocol.pose import RobotPose
 
 
-def _make_client(*, connected=True, pose=None, waypoints=None, gate=None):
+def _make_client(*, connected=True, pose=None, waypoints=None, hub=None):
     """构造 TestClient + mock gui + 真实 config（save 打桩不写 .env）。pose 默认一个安全位姿。
 
-    gate：真实 RobotOperationGate 实例。None 时 MagicMock 属性走"从不占锁"路径（兼容既有测试）。
+    hub：真实 MotionControlHub。缺省构造已激活 debug 的 hub（显式激活语义下
+    写端点可用的常规态）；激活闸三态用例自建 hub 注入。
     """
+    if hub is None:
+        hub = MotionControlHub()
+        hub.activate("debug")
     gui = MagicMock()
-    if gate is not None:
-        gui.robot_operation_gate = gate
+    gui.motion_hub = hub
     gui._orchestrator = MagicMock()
     ctx = gui._orchestrator.ctx
     robot = ctx.robot
@@ -516,18 +519,28 @@ class TestArmCommand:
         assert resp.status_code == 503
 
 
-class TestArmLockScope:
-    """独占锁只覆盖写端点：只读/纯配置端点（pose/status/limits）不被锁误伤。
+class TestArmActivationGate:
+    """写端点激活闸（issue #667 期 4a 显式激活语义）：只读/纯配置端点不受闸影响。
 
-    锁挂载范围回归：前端 250ms 并行轮询 pose+status 不应互相 409（面板曾显示"未连接"），
-    轮询也不应占用锁导致用户 jog 误报"被 debug:xxx 占用"；写端点仍需与外部流程互斥。
+    debug 模块经 POST /api/motion/activate 显式激活后方可下发运动；未激活 409
+    （报文含激活指引）、被他模块占用 409（报文含占用者 ID——面板三态经
+    GET /api/motion/active 渲染，不再按请求临时租占）。写操作不释放激活——
+    激活态由用户显式管理。
     """
 
-    def _busy_client(self, owner="task:搬运"):
-        """构造 gate 已被外部流程占用（Agent 任务）的 client。"""
-        gate = RobotOperationGate()
-        gate.acquire(owner)
-        client, _, _ = _make_client(gate=gate)
+    def _hub_client(self, *, activate_debug=True):
+        """构造挂真实 hub 的 client；默认先显式激活 debug。"""
+        hub = MotionControlHub()
+        if activate_debug:
+            hub.activate("debug")
+        client, _, _ = _make_client(hub=hub)
+        return client, hub
+
+    def _busy_client(self, owner="homography"):
+        """构造 hub 被标定会话（兼容面 acquire）占用的 client。"""
+        hub = MotionControlHub()
+        hub.acquire(owner)
+        client, _, _ = _make_client(hub=hub)
         return client, owner
 
     def test_status_not_blocked_when_busy(self):
@@ -546,16 +559,29 @@ class TestArmLockScope:
         resp = client.get("/api/debug/arm/limits")
         assert resp.status_code == 200
 
-    def test_jog_blocked_when_busy_409(self):
+    def test_jog_blocked_when_not_activated_409(self):
+        """未显式激活：409 且报文提示未激活（不再静默租占）；detail 形态与统一端点一致。"""
+        client, hub = self._hub_client(activate_debug=False)
+        resp = client.post("/api/debug/arm/jog", json={"axis": "x", "dir": 1, "step": 10})
+        assert resp.status_code == 409
+        detail = resp.json()["detail"]
+        assert detail["active"] is None
+        assert "尚未激活" in detail["message"]
+        assert hub.active is None  # 闸不改变激活状态
+
+    def test_jog_blocked_when_busy_409_reports_holder(self):
         client, owner = self._busy_client()
         resp = client.post("/api/debug/arm/jog", json={"axis": "x", "dir": 1, "step": 10})
         assert resp.status_code == 409
-        assert f"被 {owner} 占用" in resp.json()["detail"]
+        detail = resp.json()["detail"]
+        assert detail["active"] == owner
+        assert f"被 {owner} 占用" in detail["message"]
 
-    def test_jog_allowed_when_gate_free(self):
-        client, _, _ = _make_client(gate=RobotOperationGate())
+    def test_jog_allowed_when_debug_activated(self):
+        client, hub = self._hub_client()
         resp = client.post("/api/debug/arm/jog", json={"axis": "x", "dir": 1, "step": 10})
         assert resp.status_code == 200
+        assert hub.active == "debug"  # 写操作不释放激活（显式管理语义）
 
     @pytest.mark.parametrize(
         ("path", "payload"),
@@ -571,14 +597,15 @@ class TestArmLockScope:
         ],
     )
     def test_write_endpoints_blocked_when_busy_409(self, path, payload):
-        """除 /jog 外其余带锁写端点：gate 被外部占用时同样 409（逐端点验证锁已挂载）。"""
+        """除 /jog 外其余带闸写端点：hub 被外部占用时同样 409（逐端点验证闸已挂载）。"""
         client, owner = self._busy_client()
         resp = client.post(path, json=payload)
         assert resp.status_code == 409
-        assert f"被 {owner} 占用" in resp.json()["detail"]
+        assert resp.json()["detail"]["active"] == owner
+        assert f"被 {owner} 占用" in resp.json()["detail"]["message"]
 
     def test_post_limits_not_blocked_when_busy(self):
-        """POST /limits 是纯配置写、与机械臂状态无关，gate 被占用时不应被锁误伤。"""
+        """POST /limits 是纯配置写、与机械臂状态无关，hub 被占用时不应被闸误伤。"""
         client, _ = self._busy_client()
         resp = client.post("/api/debug/arm/limits", json={"z_lower_m": 0.02})
         assert resp.status_code == 200

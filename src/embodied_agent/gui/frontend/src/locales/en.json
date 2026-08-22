@@ -484,6 +484,16 @@
     "touchCount": "Touches",
     "touchRecorded": "Touch recorded: z = {z}mm (#{n})"
   },
+  "motionControl": {
+    "ownedBadge": "Active",
+    "idleBadge": "Inactive",
+    "occupiedBy": "Motion occupied by {module}",
+    "activate": "Activate this page",
+    "forceTakeover": "Force takeover",
+    "deactivate": "Release control",
+    "activated": "Motion control activated for this page",
+    "deactivated": "Motion control released"
+  },
   "motionConfig": {
     "title": "Motion Profiles",
     "revision": "Revision {revision}",

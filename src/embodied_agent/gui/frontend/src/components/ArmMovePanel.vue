@@ -3,6 +3,16 @@
     <h3>
       {{ compact ? $t('debugView.arm.moveTitle') : $t('debugView.arm.title') }}
       <span class="badge" :class="connected ? 'ok' : 'fail'">{{ connected ? $t('debugView.arm.online') : $t('debugView.arm.offline') }}</span>
+      <!-- 统一运动控制三态（issue #667 期 4a）：module 传入时渲染；本模块激活才可下发运动 -->
+      <template v-if="module">
+        <span v-if="motionOwns" class="badge active">{{ $t('motionControl.ownedBadge') }}</span>
+        <span v-else-if="motionActive" class="badge fail">{{ $t('motionControl.occupiedBy', { module: motionActive }) }}</span>
+        <span v-else class="badge">{{ $t('motionControl.idleBadge') }}</span>
+        <button v-if="motionOwns" class="act-btn" @click="deactivateModule">{{ $t('motionControl.deactivate') }}</button>
+        <!-- 强制接管仅对 debug 语义开放（防误抢标定/任务会话，issue #667 定稿）；
+             空闲态为普通激活（不传 force），他模块占用时才强制接管 -->
+        <button v-else-if="module === 'debug'" class="act-btn warn" @click="activateModule(!!motionActive)">{{ motionActive ? $t('motionControl.forceTakeover') : $t('motionControl.activate') }}</button>
+      </template>
     </h3>
 
     <div class="arm-cols">
@@ -40,12 +50,12 @@
           <div class="key-group">
             <div class="group-title">{{ $t('debugView.arm.translate') }}</div>
             <div class="pad">
-              <button @mousedown.prevent="startJog('x', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('x', 1)" @touchend="stopJog">X+<small>W</small></button>
-              <button @mousedown.prevent="startJog('x', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('x', -1)" @touchend="stopJog">X-<small>S</small></button>
-              <button @mousedown.prevent="startJog('y', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('y', 1)" @touchend="stopJog">Y+<small>D</small></button>
-              <button @mousedown.prevent="startJog('y', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('y', -1)" @touchend="stopJog">Y-<small>A</small></button>
-              <button @mousedown.prevent="startJog('z', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('z', 1)" @touchend="stopJog">Z+<small>Q</small></button>
-              <button @mousedown.prevent="startJog('z', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('z', -1)" @touchend="stopJog">Z-<small>E</small></button>
+              <button :disabled="!motionOwns" @mousedown.prevent="startJog('x', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('x', 1)" @touchend="stopJog">X+<small>W</small></button>
+              <button :disabled="!motionOwns" @mousedown.prevent="startJog('x', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('x', -1)" @touchend="stopJog">X-<small>S</small></button>
+              <button :disabled="!motionOwns" @mousedown.prevent="startJog('y', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('y', 1)" @touchend="stopJog">Y+<small>D</small></button>
+              <button :disabled="!motionOwns" @mousedown.prevent="startJog('y', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('y', -1)" @touchend="stopJog">Y-<small>A</small></button>
+              <button :disabled="!motionOwns" @mousedown.prevent="startJog('z', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('z', 1)" @touchend="stopJog">Z+<small>Q</small></button>
+              <button :disabled="!motionOwns" @mousedown.prevent="startJog('z', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('z', -1)" @touchend="stopJog">Z-<small>E</small></button>
             </div>
           </div>
 
@@ -53,12 +63,12 @@
           <div class="key-group">
             <div class="group-title">{{ $t('debugView.arm.rotate') }}</div>
             <div class="pad">
-              <button @mousedown.prevent="startJog('roll', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('roll', 1)" @touchend="stopJog">Roll+<small>O</small></button>
-              <button @mousedown.prevent="startJog('roll', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('roll', -1)" @touchend="stopJog">Roll-<small>U</small></button>
-              <button @mousedown.prevent="startJog('pitch', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('pitch', 1)" @touchend="stopJog">Pitch+<small>I</small></button>
-              <button @mousedown.prevent="startJog('pitch', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('pitch', -1)" @touchend="stopJog">Pitch-<small>K</small></button>
-              <button @mousedown.prevent="startJog('yaw', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('yaw', 1)" @touchend="stopJog">Yaw+<small>L</small></button>
-              <button @mousedown.prevent="startJog('yaw', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('yaw', -1)" @touchend="stopJog">Yaw-<small>J</small></button>
+              <button :disabled="!motionOwns" @mousedown.prevent="startJog('roll', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('roll', 1)" @touchend="stopJog">Roll+<small>O</small></button>
+              <button :disabled="!motionOwns" @mousedown.prevent="startJog('roll', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('roll', -1)" @touchend="stopJog">Roll-<small>U</small></button>
+              <button :disabled="!motionOwns" @mousedown.prevent="startJog('pitch', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('pitch', 1)" @touchend="stopJog">Pitch+<small>I</small></button>
+              <button :disabled="!motionOwns" @mousedown.prevent="startJog('pitch', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('pitch', -1)" @touchend="stopJog">Pitch-<small>K</small></button>
+              <button :disabled="!motionOwns" @mousedown.prevent="startJog('yaw', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('yaw', 1)" @touchend="stopJog">Yaw+<small>L</small></button>
+              <button :disabled="!motionOwns" @mousedown.prevent="startJog('yaw', -1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('yaw', -1)" @touchend="stopJog">Yaw-<small>J</small></button>
             </div>
           </div>
         </div>
@@ -68,10 +78,10 @@
           <select v-model="wpName">
             <option v-for="w in waypoints" :key="w.key" :value="w.key">{{ w.pinned ? '★ ' : '' }}{{ w.note }}</option>
           </select>
-          <button @click="goto">{{ $t('debugView.arm.goto') }}</button>
+          <button :disabled="!motionOwns" @click="goto">{{ $t('debugView.arm.goto') }}</button>
           <template v-if="!compact">
             <input v-model="saveName" :placeholder="$t('debugView.arm.saveName')" />
-            <button @click="save">{{ $t('debugView.arm.save') }}</button>
+            <button :disabled="!motionOwns" @click="save">{{ $t('debugView.arm.save') }}</button>
           </template>
         </div>
 
@@ -100,7 +110,7 @@
           <div class="card-row">
             <label class="linear-toggle"><input type="checkbox" v-model="linear" /> {{ $t('debugView.arm.linear') }}</label>
             <button @click="readCurrentPose">{{ $t('debugView.arm.readCurrent') }}</button>
-            <button class="primary" @click="applyPose">{{ $t('debugView.arm.applyPose') }}</button>
+            <button class="primary" :disabled="!motionOwns" @click="applyPose">{{ $t('debugView.arm.applyPose') }}</button>
           </div>
         </div>
 
@@ -109,7 +119,7 @@
           <div class="card-title">{{ $t('debugView.arm.terminal') }}</div>
           <div class="terminal-input">
             <input v-model="cmdInput" :placeholder="$t('debugView.arm.cmdPlaceholder')" @keyup.enter="sendCmd" />
-            <button @click="sendCmd">{{ $t('debugView.arm.send') }}</button>
+            <button :disabled="!motionOwns" @click="sendCmd">{{ $t('debugView.arm.send') }}</button>
           </div>
           <div class="terminal-log" ref="termLog">
             <div v-for="(e, i) in cmdLog" :key="i" class="log-line">
@@ -123,7 +133,7 @@
         <div class="card">
           <div class="card-title">{{ $t('debugView.arm.quickCmd') }}</div>
           <div class="quick-cmds">
-            <button v-for="q in quickCmds" :key="q.label" @click="quickCmd(q.cmd)">{{ q.label }}</button>
+            <button v-for="q in quickCmds" :key="q.label" :disabled="!motionOwns" @click="quickCmd(q.cmd)">{{ q.label }}</button>
           </div>
         </div>
       </div>
@@ -175,11 +185,16 @@ export default {
     // 精简模式（标定页嵌入）：保留位姿/滑块/jog/点位前往/拍照预览；
     // 软限幅、点位保存、手动位姿、终端、快捷命令留在调试页（全量模式）
     compact: { type: Boolean, default: false },
+    // 统一运动控制模块 ID（issue #667 期 4a）：传入后渲染激活三态并禁用未激活时的
+    // 全部写操作；空串 = 不参与模块互斥（4b 前的 compact 标定页，行为与旧版一致）
+    module: { type: String, default: '' },
   },
   data() {
     return {
       pose: null,
       connected: false,
+      // 统一运动控制：当前激活模块 ID（null = 空闲）；无 module prop 时轮询不请求
+      motionActive: null,
       posStep: 10,
       rotStep: 5,
       waypoints: [],
@@ -202,14 +217,25 @@ export default {
       quickCmds: QUICK_CMDS,
     }
   },
+  computed: {
+    // 本面板是否持有运动控制（无 module prop 时恒可用——不参与模块互斥）
+    motionOwns() {
+      return !this.module || this.motionActive === this.module
+    },
+  },
   mounted() {
     this.poller = new SerialPoller(
-      (signal) => Promise.all([api.debugArmPose({ signal }), api.debugArmStatus({ signal })]),
+      (signal) => {
+        const reqs = [api.debugArmPose({ signal }), api.debugArmStatus({ signal })]
+        if (this.module) reqs.push(api.motionActive({ signal }))
+        return Promise.all(reqs)
+      },
       {
         intervalMs: POLL_MS,
-        onResult: ([p, s]) => {
+        onResult: ([p, s, m]) => {
           this.pose = p
           this.connected = !!s.connected
+          if (m !== undefined) this.motionActive = m.active
         },
         onError: () => { this.connected = false },
       },
@@ -234,6 +260,24 @@ export default {
   },
   methods: {
     show(ok, text) { this.msg = { kind: ok ? 'ok' : 'fail', text } },
+    // 统一运动控制（issue #667 期 4a）：激活/接管（409 时用服务端 active 刷新三态）
+    async activateModule(force = false) {
+      try {
+        const res = await api.motionActivate(this.module, force)
+        this.motionActive = res.active
+        this.show(true, this.$t('motionControl.activated'))
+      } catch (e) {
+        if (e.status === 409 && e.detail && e.detail.active !== undefined) this.motionActive = e.detail.active
+        this.show(false, String(e))
+      }
+    },
+    async deactivateModule() {
+      try {
+        const res = await api.motionDeactivate(this.module)
+        this.motionActive = res.active
+        this.show(true, this.$t('motionControl.deactivated'))
+      } catch (e) { this.show(false, String(e)) }
+    },
     async poll() {
       return this.poller?.refresh()
     },
@@ -269,11 +313,22 @@ export default {
     stepFor(axis) { return ['x', 'y', 'z'].includes(axis) ? this.posStep : this.rotStep },
     async jog(axis, dir) {
       this.jogInFlight = true
-      try { await api.debugArmJog(axis, dir, this.stepFor(axis)) }
+      try {
+        // 统一运动控制（issue #667 期 4a）：带 module 的面板按模块走统一点动端点
+        // （生产页面均传 module：/debug 全量面板 + 三个 compact 标定页暂挂 debug，
+        // 4b/4c 换各自模块 ID）；空串旧分支保留至 4c 一并清理
+        if (this.module) {
+          await api.motionJog(this.module, axis, dir, this.posStep, this.rotStep)
+        } else {
+          await api.debugArmJog(axis, dir, this.stepFor(axis))
+        }
+      }
       catch (e) { this.show(false, String(e)); this.stopJog() }
       finally { this.jogInFlight = false }
     },
     startJog(axis, dir) {
+      // 未持有运动控制时不响应（键盘 jog 同按钮一样受三态约束）
+      if (!this.motionOwns) return
       // 正在按住（jogAxis）或上一发未回 OK（jogInFlight）时，新按下直接丢弃，不进队列
       if (this.jogAxis || this.jogInFlight) return
       this.jogAxis = axis
@@ -372,6 +427,15 @@ h3 { font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; g
 .badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; font-weight: normal; background: #f3f4f6; color: #6b7280; }
 .badge.ok { background: #dcfce7; color: #166534; }
 .badge.fail { background: #fee2e2; color: #991b1b; }
+.badge.active { background: #dbeafe; color: #1e40af; }
+.act-btn { font-size: 12px; padding: 2px 10px; border-radius: 999px; border: 1px solid #d1d5db; background: #fff; color: #374151; cursor: pointer; }
+.act-btn:hover { background: #f9fafb; }
+.act-btn.warn { border-color: #f59e0b; color: #b45309; }
+.act-btn.warn:hover { background: #fffbeb; }
+.pad button:disabled, .waypoints button:disabled, .card-row button:disabled,
+.terminal-input button:disabled, .quick-cmds button:disabled {
+  background: #9ca3af; cursor: not-allowed; opacity: .6;
+}
 .arm-cols { display: flex; gap: 16px; flex-wrap: wrap; }
 .arm-left { flex: 1; min-width: 320px; }
 .arm-right { flex: 1; min-width: 300px; display: flex; flex-direction: column; gap: 12px; }

@@ -28,6 +28,7 @@ from embodied_agent.gui.api.agent import (
 from embodied_agent.gui.api.calibration import CalibDetectRequest
 from embodied_agent.gui.api.eai import EaiBoxEnvUpdateRequest, EaiBoxRequest
 from embodied_agent.gui.api.motion import MotionConfigurationRequest
+from embodied_agent.gui.api.motion_control import MotionJogRequest, MotionModuleRequest
 from embodied_agent.gui.api.observation_stations import AddSubStationRequest
 from embodied_agent.gui.api.placement_correction import (
     PlacementJogRequest,
@@ -151,3 +152,13 @@ def motion_configuration(
     if confirmations is not None:
         kwargs["confirmations"] = confirmations
     return {**MotionConfigurationRequest(**kwargs).model_dump(), **overrides}
+
+
+def motion_module(module: str, force: bool = False, **overrides: object) -> dict:
+    """POST /api/motion/activate|deactivate 请求体（issue #667 期 4a；force 派生模型默认 False）。"""
+    return {**MotionModuleRequest(module=module, force=force).model_dump(), **overrides}
+
+
+def motion_jog(module: str, axis: str, direction: int, **overrides: object) -> dict:
+    """POST /api/motion/jog 请求体（步长派生模型默认：平移 10mm / 旋转 5°）。"""
+    return {**MotionJogRequest(module=module, axis=axis, direction=direction).model_dump(), **overrides}

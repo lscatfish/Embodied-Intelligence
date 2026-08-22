@@ -11,7 +11,7 @@
 - `flows/placement.py` — 放置校正/补偿会话的运动语义
 - `optical_centering.py` — 光心归中原子能力（issue #670 期 2，插拔模块清单 2.1）：纯函数 `centered_capture_pose`（有模型用 `GlobalCameraModel.optical_footprint_xy` 光轴落点、无模型走机械偏移 fallback，只改 xy 一步到位）+ 服务对象 `OpticalCentering.reobserve_centered`（粗拍定位 → 移位对光心 → 精拍复测，detect/move/model_provider 全注入，零/多目标与无模型显式报错不兜底）——期 2 只落地+单测，任务 2 接入在期 5（#673）
 - `flows/homography.py` — 标定扫点的运动语义（`return_to_base` 回扫点基准位姿：issue #670 期 2 归中后基准 = 归中观察位而非示教观察位，沿用回基准动作档案）
-- `flows/manual.py` — 手动/点动路径的运动语义
+- `flows/manual.py` — 手动/点动路径的运动语义；模块级纯函数 `jog_step_deltas`（axis/direction/步长 → 平移增量米或旋转增量弧度）是单步点动映射的唯一实现，统一端点 `/api/motion/jog` 与旧 `/api/debug/arm/jog`（4c 删除）共用（issue #667 期 4a）
 - `flows/recovery.py` — 停止、复位与异常恢复的运动语义
 
 ## 关键约定
