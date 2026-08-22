@@ -279,7 +279,7 @@ export default {
     this.poller = new SerialPoller(
       (signal) => {
         const reqs = [api.debugArmPose({ signal }), api.debugArmStatus({ signal })]
-        if (this.module) reqs.push(api.motionActive({ signal }))
+        if (this.module) reqs.push(api.motionActive(this.module, { signal }))
         return Promise.all(reqs)
       },
       {

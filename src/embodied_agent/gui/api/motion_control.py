@@ -3,8 +3,10 @@
 与运动配置路由（api/motion.py）同前缀共存：本文件只管模块激活互斥与统一点动，
 不含配置读写。端点：
 
-- GET  /motion/active：当前激活模块 ID（面板轮询，渲染三态）；debug 持有期间
-  兼作心跳（issue #667 期 4c：页面轮询活性即心跳，刷新 hub 租约，超时自动释放）；
+- GET  /motion/active：当前激活模块 ID（面板轮询，渲染三态）；心跳必须带
+  身份（issue #667 期 4c 评审修复）：`?holder=<module>` 声明轮询者模块，
+  仅当轮询者 = debug 且 debug 恰为当前持有者时续租（页面在场即轮询即
+  心跳）；其他模块与无参数调用只读不续——切页后 debug 租约超时自然释放；
 - POST /motion/activate {module, force?}：激活（幂等；冲突 409 + active）；
   force=True 强制接管仅对 debug 模块开放（其余 403），写审计日志；
 - POST /motion/deactivate {module}：释放（仅持有者生效）；
@@ -121,11 +123,17 @@ def create_motion_control_router(
     }
 
     @router.get("/motion/active")
-    async def motion_active():
-        """当前激活模块 ID（面板轮询；null = 空闲）。debug 持有期间兼作心跳刷租约。"""
+    async def motion_active(holder: str | None = None):
+        """当前激活模块 ID（面板轮询；null = 空闲）。
+
+        心跳必须带身份（issue #667 期 4c 评审修复）：`holder` 声明轮询者模块，
+        仅当轮询者 = debug 且 debug 恰为当前持有者时续租——持有页面在场即轮询
+        即心跳；其他模块与无参数调用只读不续（切到别的页面后 debug 租约
+        10s 超时自然释放，避免任意页面轮询给 debug 跨页续命）。
+        """
         hub = gui.motion_hub
-        if hub.active == "debug":
-            hub.heartbeat("debug")  # 页面轮询活性即心跳（issue #667 期 4c 断线自动释放）
+        if holder == "debug" and hub.active == "debug":
+            hub.heartbeat("debug")
         return {"active": hub.active}
 
     @router.post("/motion/activate")

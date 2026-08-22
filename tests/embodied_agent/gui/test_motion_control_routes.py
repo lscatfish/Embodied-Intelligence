@@ -377,21 +377,46 @@ class TestJogPlacementVerticalityDispatch:
 class TestDebugHeartbeat:
     """GET /motion/active 兼作 debug 心跳（issue #667 期 4c 断线自动释放）。
 
-    时间维度（租约超时释放）在 test_motion_hub 的可控时钟下锁定；此处锁端点
-    接线——debug 持有期间轮询即续租（会话模块不受影响）。
+    心跳必须带身份（期 4c 评审修复）：`?holder=<module>` 声明轮询者模块，
+    仅轮询者 = debug 且 debug 为当前持有者时续租——其他模块与无参数调用
+    只读不续，杜绝任意页面轮询给 debug 跨页续命（切页后 10s 超时释放）。
+    时间维度（租约超时释放）在 test_motion_hub 的可控时钟下锁定；此处锁
+    端点接线。
     """
 
-    def test_active_poll_refreshes_debug_lease(self, tmp_path):
+    def test_holder_poll_refreshes_debug_lease(self, tmp_path):
         client, gui, _ = _make_client(tmp_path)
         client.post("/api/motion/activate", json=motion_module("debug"))
         hub = gui.motion_hub
         before = hub._debug_heartbeat_at  # noqa: SLF001 - 接线锁：轮询必须续租（无公开读取器）
-        client.get("/api/motion/active")
+        client.get("/api/motion/active?holder=debug")
         assert hub._debug_heartbeat_at > before
 
-    def test_active_poll_does_not_touch_session_modules(self, tmp_path):
+    def test_other_module_poll_does_not_renew_debug_lease(self, tmp_path):
+        """他人模块面板的轮询只读不续：debug 持有期间 homography 页轮询不续租，
+        切页后 debug 租约 10s 超时自然释放（4a 登记「断线/切页自动释放」语义）。"""
+        client, gui, _ = _make_client(tmp_path)
+        client.post("/api/motion/activate", json=motion_module("debug"))
+        hub = gui.motion_hub
+        before = hub._debug_heartbeat_at  # noqa: SLF001 - 接线锁（同上）
+        client.get("/api/motion/active?holder=homography")
+        assert hub._debug_heartbeat_at == before  # 未续租
+        assert hub.active == "debug"  # 只读不影响持有
+
+    def test_poll_without_holder_does_not_renew(self, tmp_path):
+        """无参数调用只读（单一语义：读就是读，续租必须显式带身份）。"""
+        client, gui, _ = _make_client(tmp_path)
+        client.post("/api/motion/activate", json=motion_module("debug"))
+        hub = gui.motion_hub
+        before = hub._debug_heartbeat_at  # noqa: SLF001 - 接线锁（同上）
+        resp = client.get("/api/motion/active")
+        assert resp.json() == {"active": "debug"}
+        assert hub._debug_heartbeat_at == before
+
+    def test_debug_holder_poll_when_other_module_active_does_not_renew(self, tmp_path):
+        """holder=debug 但持有者是会话模块：不续（heartbeat 只对 debug 持有定义）。"""
         client, gui, _ = _make_client(tmp_path)
         gui.motion_hub.activate("homography")
         hub = gui.motion_hub
-        client.get("/api/motion/active")
-        assert hub.active == "homography"  # 会话模块无心跳语义，轮询不改变其持有
+        client.get("/api/motion/active?holder=debug")
+        assert hub.active == "homography"  # 会话模块无租约语义，轮询不改变其持有

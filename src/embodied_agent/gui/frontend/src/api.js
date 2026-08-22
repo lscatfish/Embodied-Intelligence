@@ -153,7 +153,10 @@ export const api = {
   debugArmCommand: (command) => request('POST', '/debug/arm/command', { command }),
   // 统一运动控制（issue #667 期 4 终态）：模块激活互斥与统一点动——全部面板
   // （debug 页 + 各会话页）带 module 走统一点动；旧 /debug/arm/jog 已删（4c）
-  motionActive: (options = {}) => request('GET', '/motion/active', null, options),
+  // holder = 轮询者模块 ID（心跳带身份，issue #667 期 4c 评审修复）：仅轮询者
+  // = debug 且 debug 为当前持有者时后端续租；其他模块轮询只读不续
+  motionActive: (holder, options = {}) =>
+    request('GET', `/motion/active?holder=${encodeURIComponent(holder)}`, null, options),
   motionActivate: (module, force = false) => request('POST', '/motion/activate', { module, force }),
   motionDeactivate: (module) => request('POST', '/motion/deactivate', { module }),
   motionJog: (module, axis, direction, translationStepMm, rotationStepDeg) =>

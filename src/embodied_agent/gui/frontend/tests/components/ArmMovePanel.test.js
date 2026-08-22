@@ -177,14 +177,17 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4，4c 终态�
     expect(wrapper.text()).toContain('motionControl.activate')
   })
 
-  it('激活态轮询并入既有位姿轮询（pose+status+active 三项）', async () => {
+  it('激活态轮询并入既有位姿轮询（pose+status+active 三项，心跳带身份）', async () => {
     mountPanel({ module: 'debug' })
     await flushPromises()
     const poller = pollers[pollers.length - 1]
 
     await poller.fetcher({})
     expect(api.debugArmPose).toHaveBeenCalledTimes(1)
+    // 心跳带身份（期 4c 评审修复）：motionActive 携带本面板 module，
+    // 后端仅轮询者=持有者时续租（其他模块轮询只读不续）
     expect(api.motionActive).toHaveBeenCalledTimes(1)
+    expect(api.motionActive).toHaveBeenCalledWith('debug', expect.anything())
   })
 
   it('会话模块（homography）被 debug 占用：显示占用文案且无强制接管按钮（issue #667 期 4b）', async () => {
