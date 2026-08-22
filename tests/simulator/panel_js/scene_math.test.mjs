@@ -32,21 +32,22 @@ function assertApprox(actual, expected, eps = 1e-6) {
   );
 }
 
-test("投影矩阵把相机系点投成像素：与针孔公式 fx·X/(-Z)+cx 一致", () => {
+test("投影矩阵把相机系点投成像素：与针孔公式一致", () => {
   const P = projectionMatrixFromIntrinsics({ fx: FX, fy: FY, cx: CX, cy: CY, width: W, height: H });
-  // 相机系点：Z 为负（光轴朝 -Z）
+  // 相机系点：Z 为负（光轴朝 -Z）；three 相机系 y 向上 → 像素 v = cy - fy·y/(-z)
+  // （NDC y 向上、图像 v 向下）。u = fx·x/(-z) + cx（x 向右）。
   const points = [
     [0, 0, -0.5],
     [0.3, -0.2, -0.5],
     [-0.4, 0.25, -0.7],
     [0.1, 0.05, -0.3],
-    [0.35, 0.3, -0.4],
+    [0.2, -0.12, -0.4],
   ];
   for (const [X, Y, Z] of points) {
     const ndc = applyMatrix4(P, X, Y, Z);
     const [u, v] = ndcToPixel(ndc, W, H);
     assertApprox(u, (FX * X) / -Z + CX);
-    assertApprox(v, (FY * Y) / -Z + CY);
+    assertApprox(v, CY - (FY * Y) / -Z);
   }
 });
 
