@@ -8,14 +8,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from embodied_agent.agent.tasks.observation_stations import sub_station_name, sub_station_note
-from embodied_agent.calibration.camera_model_store import CameraModelStore
-from embodied_agent.config import AppConfig
-from embodied_agent.gui.routes import create_router
-from embodied_agent.gui.server import GuiServer
 from embodied_agent.robot.waypoint import HOME, SCENE_OBS, SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 # payloads.py 同目录导入（issue #595，同 tools 测试纪律）
@@ -34,64 +28,7 @@ from payloads import (  # noqa: E402
     zone_goto,
 )
 
-
-@pytest.fixture
-def config(tmp_path, monkeypatch):
-    """测试配置：_env_file=None 避免读 .env，路径指向临时目录，save 不写真实文件。
-
-    隔离进程环境：pydantic-settings 即使 _env_file=None 仍读 OS 环境，
-    导出 VISION_BACKEND 的机器会污染默认值，故清掉相关变量。
-    """
-    from unittest.mock import patch
-
-    monkeypatch.delenv("VISION_BACKEND", raising=False)
-    monkeypatch.delenv("ROBOT_MODE", raising=False)
-    cfg = AppConfig(
-        _env_file=None,
-        log_dir=str(tmp_path / "logs"),
-        image_dir=str(tmp_path / "images"),
-        waypoint_file=str(tmp_path / "waypoints.json"),
-        observation_stations_file=str(tmp_path / "observation_stations.json"),
-    )
-    with patch.object(AppConfig, "save"):
-        yield cfg
-
-
-@pytest.fixture
-def gui(config, tmp_path):
-    """构造 GuiServer（不启动 orchestrator）；配置管家带 mock 热应用接线。"""
-    from embodied_agent.config_committer import ConfigCommitter
-
-    server = GuiServer(config)
-    server.set_config_committer(
-        ConfigCommitter(
-            config,
-            env_path=tmp_path / ".env",
-            appliers={"ai": AsyncMock(), "speech": AsyncMock(), "vision": AsyncMock(), "robot": AsyncMock()},
-        )
-    )
-    return server
-
-
-@pytest.fixture
-def app(gui, config, tmp_path):
-    """构建 FastAPI 应用（仅挂载 API 路由，不含 Socket.IO / 静态文件）。"""
-    application = FastAPI()
-    calibration = MagicMock()
-    application.include_router(
-        create_router(
-            gui,
-            config,
-            calibration=calibration,
-            camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
-        )
-    )
-    return application
-
-
-@pytest.fixture
-def client(app):
-    return TestClient(app)
+# config / gui / app / client 共享 fixture 见 conftest.py（issue #683 装配单点）
 
 
 class TestHealthEndpoint:

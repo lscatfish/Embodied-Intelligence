@@ -28,6 +28,9 @@ from embodied_agent.vision.opencv.lighting import boost_saturation_if_washed  # 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ISSUE_IMG = _REPO_ROOT / "tests/embodied_agent/data/issue141/00_20260731122432932.jpg"
 
+# skipif 登记（#686，数据集类）：守卫条件 = issue141 现场照片存在；依赖资源 =
+# tests/embodied_agent/data/issue141（issue #141 洗白误检问题的现场复现物证，
+# git 跟踪）。数据退役时本文件同批删除。
 pytestmark = pytest.mark.skipif(not _ISSUE_IMG.exists(), reason="issue141 测试图缺失")
 
 # 图上两个绿色目标（原图坐标）：左下绿色物块、上方中间暗绿托盘

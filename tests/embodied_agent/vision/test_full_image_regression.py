@@ -34,6 +34,9 @@ _ARTIFACTS = _REPO_ROOT / "data/test_artifacts/full_regression"
 _SOURCE_IMG = _PHOTOS / "00_20260801113935517.jpg"
 _TARGET_IMG = _PHOTOS / "00_20260801114021094.jpg"
 
+# skipif 登记（#686，数据集类）：守卫条件 = pack4 首张照片存在；依赖资源 =
+# tests/embodied_agent/data/pack4_task2/photos（git 跟踪；#573 定案：回放套件
+# 已退役、照片资产保留供视觉检测回归）。数据集退役时本文件同批删除。
 pytestmark = pytest.mark.skipif(not _SOURCE_IMG.exists(), reason="pack4 测试数据缺失")
 
 # 基准：颜色 → 物块中心（像素，source_area_obs 首张）

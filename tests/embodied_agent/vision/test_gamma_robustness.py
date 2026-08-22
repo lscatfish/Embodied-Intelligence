@@ -70,6 +70,9 @@ _PACK4_BASELINE = [
     (EN_ORANGE, TARGET_AREA_OBS, "00_20260801114307385.jpg"),
 ]
 
+# skipif 登记（#686，数据集类）：守卫条件 = 02 组真机标定测试集目录存在；
+# 依赖资源 = tools/vm_smoke_server/data/smoke_images/testing-data/02（git 跟踪，
+# jpg 走 LFS，浅拉取/LFS 未 smudge 时缺失即跳过）。数据集退役时本文件同批删除。
 pytestmark = pytest.mark.skipif(not _DATASET_DIR.is_dir(), reason=f"真机测试集不存在: {_DATASET_DIR}")
 
 
@@ -177,6 +180,9 @@ class TestSkippedNegativeSamples:
             )
 
 
+# skipif 登记（#686，数据集类）：守卫条件 = pack4_task2 数据集目录存在；
+# 依赖资源 = tests/embodied_agent/data/pack4_task2（#573 定案：回放套件已退役、
+# 照片资产保留供视觉检测回归）。数据集退役时本类同批删除。
 @pytest.mark.skipif(not _PACK4_DIR.is_dir(), reason=f"pack4_task2 数据集不存在: {_PACK4_DIR}")
 class TestPack4CrossBaseline:
     """交叉基线：同一检测器对 pack4_task2 同色系照片的默认阈值检出。

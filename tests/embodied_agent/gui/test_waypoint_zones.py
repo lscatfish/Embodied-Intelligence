@@ -6,59 +6,27 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
-import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from embodied_agent.calibration.camera_model_store import CameraModelStore
-from embodied_agent.config import AppConfig
-from embodied_agent.gui.routes import create_router
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.robot.waypoint import SCENE_OBS, SOURCE_AREA_OBS, SPARE_1, TARGET_AREA_OBS, TASK_CARD_OBS
 
-
-@pytest.fixture
-def config(tmp_path):
-    cfg = AppConfig(
-        _env_file=None,
-        log_dir=str(tmp_path / "logs"),
-        image_dir=str(tmp_path / "images"),
-        waypoint_file=str(tmp_path / "waypoints.json"),
-    )
-    with patch.object(AppConfig, "save"):
-        yield cfg
-
-
-@pytest.fixture
-def client(config, tmp_path):
-    gui = GuiServer(config)
-    app = FastAPI()
-    app.include_router(
-        create_router(
-            gui,
-            config,
-            calibration=MagicMock(),
-            camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
-        )
-    )
-    return TestClient(app), gui
+# config / gui / client 共享 fixture 见 conftest.py（issue #683 装配单点）
 
 
 class TestZonesLabelFromNote:
     """zones 的 label 统一从点位 note 读取（中文名单一来源）。"""
 
-    def test_zones_label_comes_from_note(self, client):
-        c, gui = client
+    def test_zones_label_comes_from_note(self, client, gui):
         gui.waypoints.update_note(SOURCE_AREA_OBS, "自定义源区名")
-        zones = {z["key"]: z for z in c.get("/api/zones").json()["zones"]}
+        zones = {z["key"]: z for z in client.get("/api/zones").json()["zones"]}
         assert zones[SOURCE_AREA_OBS]["label"] == "自定义源区名"
 
     def test_zones_default_labels_are_zone_names(self, client):
         """默认模板下四个拍照区 note 即拍照区中文名（与旧硬编码 label 对齐）。"""
-        c, _ = client
-        zones = {z["key"]: z["label"] for z in c.get("/api/zones").json()["zones"]}
+        zones = {z["key"]: z["label"] for z in client.get("/api/zones").json()["zones"]}
         assert zones[SCENE_OBS] == "任务一拍照区"
         assert zones[TASK_CARD_OBS] == "任务二卡拍照区"
         assert zones[SOURCE_AREA_OBS] == "物块源拍照区"
@@ -66,8 +34,7 @@ class TestZonesLabelFromNote:
 
     def test_zones_needs_calibration_flag(self, client):
         """场景/任务卡拍照位交大模型识图，无需九点标定；物块源/托盘区需标定。"""
-        c, _ = client
-        zones = {z["key"]: z["needs_calibration"] for z in c.get("/api/zones").json()["zones"]}
+        zones = {z["key"]: z["needs_calibration"] for z in client.get("/api/zones").json()["zones"]}
         assert zones[SCENE_OBS] is False
         assert zones[TASK_CARD_OBS] is False
         assert zones[SOURCE_AREA_OBS] is True
@@ -77,27 +44,24 @@ class TestZonesLabelFromNote:
 class TestWaypointNoteUpdate:
     """点位改名接口。"""
 
-    def test_update_note(self, client):
-        c, gui = client
-        resp = c.post("/api/waypoints/note", json={"name": SPARE_1, "note": "备用抓取位"})
+    def test_update_note(self, client, gui):
+        resp = client.post("/api/waypoints/note", json={"name": SPARE_1, "note": "备用抓取位"})
         assert resp.status_code == 200
         assert gui.waypoints.list_all()[SPARE_1]["note"] == "备用抓取位"
 
     def test_update_note_missing_waypoint_404(self, client):
-        c, _ = client
-        resp = c.post("/api/waypoints/note", json={"name": "ghost", "note": "x"})
+        resp = client.post("/api/waypoints/note", json={"name": "ghost", "note": "x"})
         assert resp.status_code == 404
 
 
 class TestWaypointPinUpdate:
     """点位置顶状态持久化并返回结构化结果。"""
 
-    def test_pin_and_unpin(self, client):
-        c, gui = client
-        resp = c.post("/api/waypoints/pin", json={"name": SPARE_1, "pinned": True})
+    def test_pin_and_unpin(self, client, gui):
+        resp = client.post("/api/waypoints/pin", json={"name": SPARE_1, "pinned": True})
         assert resp.status_code == 200
         assert gui.waypoints.list_all()[SPARE_1]["pinned"] is True
-        resp = c.post("/api/waypoints/pin", json={"name": SPARE_1, "pinned": False})
+        resp = client.post("/api/waypoints/pin", json={"name": SPARE_1, "pinned": False})
         assert resp.status_code == 200
         assert gui.waypoints.list_all()[SPARE_1]["pinned"] is False
 
@@ -105,7 +69,7 @@ class TestWaypointPinUpdate:
 class TestCalibDetectParams:
     """识别测试：waypoint 透传；旧入参 zone 兼容映射；错误三分（#590 用途层退役，layer 已移除）。"""
 
-    def _client_with_vision(self, config, tmp_path, detect_side_effect=None):
+    def _client_with_vision(self, config, make_app, detect_side_effect=None):
         gui = GuiServer(config)
         ctx = MagicMock()
         pose = MagicMock()
@@ -119,50 +83,41 @@ class TestCalibDetectParams:
         orchestrator = MagicMock()
         orchestrator.ctx = ctx
         gui.set_orchestrator(orchestrator)
-        app = FastAPI()
-        app.include_router(
-            create_router(
-                gui,
-                config,
-                calibration=MagicMock(),
-                camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
-            )
-        )
-        return TestClient(app), ctx
+        return TestClient(make_app(gui, config, calibration=MagicMock())), ctx
 
-    def test_waypoint_param_passes_through(self, config, tmp_path):
-        c, ctx = self._client_with_vision(config, tmp_path)
+    def test_waypoint_param_passes_through(self, config, make_app):
+        c, ctx = self._client_with_vision(config, make_app)
         resp = c.post("/api/calibration/detect", json={"waypoint": SCENE_OBS, "color": "RED"})
         assert resp.status_code == 200
         _, kwargs = ctx.vision.detect_blocks.await_args
         assert kwargs["waypoint"] == SCENE_OBS
 
-    def test_target_zone_uses_detect_trays(self, config, tmp_path):
-        c, ctx = self._client_with_vision(config, tmp_path)
+    def test_target_zone_uses_detect_trays(self, config, make_app):
+        c, ctx = self._client_with_vision(config, make_app)
         resp = c.post("/api/calibration/detect", json={"waypoint": TARGET_AREA_OBS, "color": "RED"})
         assert resp.status_code == 200
         ctx.vision.detect_trays.assert_awaited_once()
 
-    def test_legacy_zone_param_still_works(self, config, tmp_path):
+    def test_legacy_zone_param_still_works(self, config, make_app):
         """旧入参 zone: source|target 兼容一个版本周期。"""
-        c, ctx = self._client_with_vision(config, tmp_path)
+        c, ctx = self._client_with_vision(config, make_app)
         resp = c.post("/api/calibration/detect", json={"zone": "source", "color": "RED"})
         assert resp.status_code == 200
         _, kwargs = ctx.vision.detect_blocks.await_args
         assert kwargs["waypoint"] == SOURCE_AREA_OBS
 
-    def test_missing_waypoint_and_zone_400(self, config, tmp_path):
-        c, _ = self._client_with_vision(config, tmp_path)
+    def test_missing_waypoint_and_zone_400(self, config, make_app):
+        c, _ = self._client_with_vision(config, make_app)
         resp = c.post("/api/calibration/detect", json={"color": "RED"})
         assert resp.status_code == 400
 
-    def test_uncalibrated_error_structured_detail(self, config, tmp_path):
+    def test_uncalibrated_error_structured_detail(self, config, make_app):
         """标定未就绪 → 400 + {reason, message}（前端引导依据，#590 全局模型单指纹）。"""
         from embodied_agent.vision.opencv.backend import CalibrationNotReadyError
 
         c, _ = self._client_with_vision(
             config,
-            tmp_path,
+            make_app,
             detect_side_effect=CalibrationNotReadyError("uncalibrated"),
         )
         resp = c.post("/api/calibration/detect", json={"waypoint": SOURCE_AREA_OBS, "color": "RED"})
@@ -170,8 +125,8 @@ class TestCalibDetectParams:
         detail = resp.json()["detail"]
         assert detail["reason"] == "uncalibrated"
 
-    def test_robot_unavailable_has_structured_error_before_capture(self, config, tmp_path):
-        c, ctx = self._client_with_vision(config, tmp_path)
+    def test_robot_unavailable_has_structured_error_before_capture(self, config, make_app):
+        c, ctx = self._client_with_vision(config, make_app)
         ctx.robot.get_pose.side_effect = ConnectionError("AUBO 未连接")
 
         resp = c.post("/api/calibration/detect", json={"waypoint": SOURCE_AREA_OBS, "color": "RED"})
@@ -181,10 +136,10 @@ class TestCalibDetectParams:
         ctx.vision.detect_blocks.assert_not_awaited()
         ctx.vision.detect_trays.assert_not_awaited()
 
-    def test_opencv_returns_same_capture_pixels_image_and_world(self, config, tmp_path):
+    def test_opencv_returns_same_capture_pixels_image_and_world(self, config, make_app):
         from embodied_agent.vision.models import BlockObject
 
-        c, ctx = self._client_with_vision(config, tmp_path)
+        c, ctx = self._client_with_vision(config, make_app)
         pose = ctx.robot.get_pose.return_value
         obj = BlockObject(x=-0.487, y=-0.121, angle=12.5, color="红", capture_pose=pose)
         batch = SimpleNamespace(

@@ -27,6 +27,9 @@ _DATASET_DIR = (
     Path(__file__).resolve().parents[3] / "tools" / "vm_smoke_server" / "data" / "smoke_images" / "testing-data" / "02"
 )
 
+# skipif 登记（#686，数据集类）：守卫条件 = 02 组真机标定测试集目录存在；
+# 依赖资源 = tools/vm_smoke_server/data/smoke_images/testing-data/02（git 跟踪，
+# jpg 走 LFS，浅拉取/LFS 未 smudge 时缺失即跳过）。数据集退役时本文件同批删除。
 pytestmark = pytest.mark.skipif(not _DATASET_DIR.is_dir(), reason=f"真机测试集不存在: {_DATASET_DIR}")
 
 

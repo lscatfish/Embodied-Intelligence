@@ -4,13 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
-
-from embodied_agent.calibration.camera_model_store import CameraModelStore
-from embodied_agent.config import AppConfig
-from embodied_agent.gui.routes import create_router
-from embodied_agent.gui.server import GuiServer
 
 _ROUTE_CONTRACT = {
     ("GET", "/api/config"),
@@ -103,28 +97,22 @@ _ROUTE_CONTRACT = {
 }
 
 
-def test_create_router_preserves_http_interface(tmp_path):
-    """路由拆分前后必须保留全部 HTTP 方法与路径。"""
-    config = AppConfig(
-        _env_file=None,
+def _full_app(gui, config, tmp_path, make_app):
+    """契约面装配：create_router 全量 + 契约覆盖的扩展路由（motion/placement 等）。"""
+    return make_app(
+        gui,
+        config,
+        calibration=MagicMock(),
         image_dir=str(tmp_path / "images"),
-        waypoint_file=str(tmp_path / "waypoints.json"),
+        motion=MagicMock(),
+        robot=MagicMock(),
+        placement_correction=MagicMock(),
     )
-    gui = GuiServer(config)
 
-    app = FastAPI()
-    app.include_router(
-        create_router(
-            gui,
-            config,
-            calibration=MagicMock(),
-            camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
-            image_dir=str(tmp_path / "images"),
-            motion=MagicMock(),
-            robot=MagicMock(),
-            placement_correction=MagicMock(),
-        )
-    )
+
+def test_create_router_preserves_http_interface(gui, config, tmp_path, make_app):
+    """路由拆分前后必须保留全部 HTTP 方法与路径。"""
+    app = _full_app(gui, config, tmp_path, make_app)
 
     actual = {
         (method.upper(), path)
@@ -135,29 +123,9 @@ def test_create_router_preserves_http_interface(tmp_path):
     assert actual == _ROUTE_CONTRACT
 
 
-def test_color_recognition_routes_removed(tmp_path):
+def test_color_recognition_routes_removed(gui, config, tmp_path, make_app):
     """issue #240：任务二识别调试接口随功能整体删除，不再注册（404）。"""
-    config = AppConfig(
-        _env_file=None,
-        image_dir=str(tmp_path / "images"),
-        waypoint_file=str(tmp_path / "waypoints.json"),
-    )
-    gui = GuiServer(config)
-
-    app = FastAPI()
-    app.include_router(
-        create_router(
-            gui,
-            config,
-            calibration=MagicMock(),
-            camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
-            image_dir=str(tmp_path / "images"),
-            motion=MagicMock(),
-            robot=MagicMock(),
-            placement_correction=MagicMock(),
-        )
-    )
-    client = TestClient(app)
+    client = TestClient(_full_app(gui, config, tmp_path, make_app))
 
     removed_routes = (
         ("GET", "/api/color-recognition/session"),

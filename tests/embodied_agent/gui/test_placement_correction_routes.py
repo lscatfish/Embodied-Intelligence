@@ -7,8 +7,6 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 # 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
@@ -158,11 +156,10 @@ def _service(tmp_path, robot_type=_RobotBoundary):
 
 
 @pytest.fixture()
-def placement_client(tmp_path):
+def placement_client(tmp_path, make_client):
+    """服务自备，HTTP 容器装配走 conftest make_client 工厂（issue #683）。"""
     service, robot, store = _service(tmp_path)
-    app = FastAPI()
-    app.include_router(create_placement_correction_router(service), prefix="/api")
-    return TestClient(app), service, robot, store
+    return make_client(create_placement_correction_router(service), prefix="/api"), service, robot, store
 
 
 def test_complete_session_returns_public_contract(placement_client):
@@ -178,9 +175,7 @@ def test_complete_session_returns_public_contract(placement_client):
     # manual 步微调经服务公开 jog 方法驱动（旧旁路端点已删，4c；统一端点
     # POST /api/motion/jog dispatch 到同一方法——HTTP 面分派锁在
     # test_motion_control_routes，此处只推进会话状态验证公开契约）
-    jogged = asyncio.run(
-        _service.jog(axis="z", direction=-1, translation_step_mm=2.0, rotation_step_deg=0.5)
-    )
+    jogged = asyncio.run(_service.jog(axis="z", direction=-1, translation_step_mm=2.0, rotation_step_deg=0.5))
     assert jogged["live_correction"]["translation_m"][2] == pytest.approx(0.0)
 
     confirmed = client.post("/api/placement-correction/session/step/manual/confirm")
@@ -197,9 +192,7 @@ def test_abnormal_sample_activation_routes_return_public_contract(placement_clie
         json=placement_start("RED", "BLUE", True),
     )
     for step in (10.0, 2.0):
-        moved = asyncio.run(
-            _service.jog(axis="x", direction=1, translation_step_mm=step, rotation_step_deg=0.5)
-        )
+        moved = asyncio.run(_service.jog(axis="x", direction=1, translation_step_mm=step, rotation_step_deg=0.5))
     assert moved["abnormal_now"] is True
     confirmed = client.post("/api/placement-correction/session/step/manual/confirm")
     sample = confirmed.json()["sample"]

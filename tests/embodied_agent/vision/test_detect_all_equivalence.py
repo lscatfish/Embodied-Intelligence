@@ -29,6 +29,10 @@ _PHOTOS_DIR = _PACK4 / "photos"
 _PROFILE_DIR = _PACK4 / "calibration/colors"
 _WASHED_DIR = _REPO_ROOT / "tools/vm_smoke_server/data/smoke_images/testing-data/02" / SOURCE_AREA_OBS
 
+# skipif 登记（#686，数据集类）：守卫条件 = pack4 照片 + 颜色档案存在；
+# 依赖资源 = tests/embodied_agent/data/pack4_task2（photos + calibration/colors，
+# git 跟踪；#573 定案：回放套件已退役、照片资产保留供视觉检测回归）。
+# 数据集退役时本文件同批删除。
 pytestmark = pytest.mark.skipif(
     not (_PHOTOS_DIR / "00_20260801114021094.jpg").exists() or not (_PROFILE_DIR / f"{TARGET_AREA_OBS}.json").exists(),
     reason="pack4 测试数据缺失",
@@ -75,6 +79,9 @@ def test_detect_all_matches_detect_with_profiles(name):
     assert diffs == [], f"{name} detect_all 与逐色 detect 结果不一致：\n" + "\n".join(diffs)
 
 
+# skipif 登记（#686，数据集类）：守卫条件 = 02 组源区洗白照片目录存在；
+# 依赖资源 = tools/vm_smoke_server/data/smoke_images/testing-data/02（git 跟踪，
+# jpg 走 LFS）。数据集退役时本用例同批删除。
 @pytest.mark.skipif(not _WASHED_DIR.exists(), reason="02 组洗白测试数据缺失")
 def test_detect_all_matches_detect_default_thresholds_washed():
     """默认阈值路径（洗白增强触发）：profile=None 时 detect_all 与逐色 detect 逐位等价。"""

@@ -76,11 +76,21 @@ def test_start_reports_console_log_on_early_exit(manager):
 
 
 def test_stop_terminates_and_kills(manager):
+    """stop() 语义：terminate 超时兜底 kill，进程句柄清空。
+
+    端口反查（_find_pid_by_port → netstat）是 I/O 边界，替身为不占用——真实调用
+    会在中文 Windows + PYTHONUTF8=1 环境下让 subprocess 读线程按 utf-8 解码
+    netstat 的 GBK 表头（"活动连接" 首字节 0xbb）崩溃，PytestUnhandledThread
+    ExceptionWarning 漂移归因到并发中的任意测试（issue #700，曾误报到
+    tests/simulator/test_e2e_assembly）。生产侧 netstat 解码容错属 src 改动，
+    另行开票处理，不在测试侧修。
+    """
     fake_proc = MagicMock()
     fake_proc.terminate = MagicMock()
     fake_proc.wait.side_effect = [Exception("timeout"), None]
     fake_proc.kill = MagicMock()
     manager._proc = fake_proc
+    manager._find_pid_by_port = MagicMock(return_value=None)
 
     res = manager.stop()
 

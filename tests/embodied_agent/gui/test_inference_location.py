@@ -2,7 +2,7 @@
 
 覆盖：GET/POST /speech/inference-location（前置校验、生命周期跟随、热更新）、
 /speech/status 盒子模式、/eai_box/deploy 按 package 分派、/eai_box/speech_env。
-先例：tests/gui/test_routes.py（FastAPI + TestClient + mock orchestrator）。
+装配：conftest.py 共享 fixture（issue #683），orchestrator 按需 mock。
 """
 
 from __future__ import annotations
@@ -11,65 +11,9 @@ import threading
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-
-from embodied_agent.calibration.camera_model_store import CameraModelStore
-from embodied_agent.config import AppConfig
-from embodied_agent.gui.routes import create_router
-from embodied_agent.gui.server import GuiServer
 from embodied_agent.speech.health_probe import SpeechHealth
 
-
-@pytest.fixture
-def config(tmp_path, monkeypatch):
-    from unittest.mock import patch as _patch
-
-    monkeypatch.delenv("VISION_BACKEND", raising=False)
-    monkeypatch.delenv("ROBOT_MODE", raising=False)
-    cfg = AppConfig(
-        _env_file=None,
-        log_dir=str(tmp_path / "logs"),
-        image_dir=str(tmp_path / "images"),
-        waypoint_file=str(tmp_path / "waypoints.json"),
-    )
-    with _patch.object(AppConfig, "save"):
-        yield cfg
-
-
-@pytest.fixture
-def gui(config, tmp_path):
-    from embodied_agent.config_committer import ConfigCommitter
-
-    server = GuiServer(config)
-    server.set_config_committer(
-        ConfigCommitter(
-            config,
-            env_path=tmp_path / ".env",
-            appliers={"ai": AsyncMock(), "speech": AsyncMock(), "vision": AsyncMock(), "robot": AsyncMock()},
-        )
-    )
-    return server
-
-
-@pytest.fixture
-def app(gui, config, tmp_path):
-    application = FastAPI()
-    application.include_router(
-        create_router(
-            gui,
-            config,
-            calibration=MagicMock(),
-            camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
-        )
-    )
-    return application
-
-
-@pytest.fixture
-def client(app):
-    return TestClient(app)
+# config / gui / app / client 共享 fixture 见 conftest.py（issue #683 装配单点）
 
 
 class TestInferenceLocationGet:
