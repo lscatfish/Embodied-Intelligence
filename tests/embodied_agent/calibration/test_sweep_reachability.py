@@ -146,14 +146,17 @@ class TestDualStep:
             shape=SHAPE,
         )
         assert step is not None
-        assert find_unreachable(
-            INCIDENT_OBS,
-            INCIDENT_ANCHOR_Z,
-            grid_step_mm=step,
-            grid_step_y_mm=step * 60.0 / INCIDENT_STEP_MM,
-            raises_m=RAISES,
-            shape=SHAPE,
-        ) == []
+        assert (
+            find_unreachable(
+                INCIDENT_OBS,
+                INCIDENT_ANCHOR_Z,
+                grid_step_mm=step,
+                grid_step_y_mm=step * 60.0 / INCIDENT_STEP_MM,
+                raises_m=RAISES,
+                shape=SHAPE,
+            )
+            == []
+        )
 
     def test_equal_steps_match_single_step(self):
         """grid_step_y_mm 缺省/等于 X：与旧单步长语义逐位一致。"""

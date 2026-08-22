@@ -1,8 +1,10 @@
 """仿真机械臂 TCP 服务端（全真 AUBO 协议，issue #405）。
 
 与 src/embodied_agent/robot/client.py 的 RobotClient 全协议兼容：LF 分隔 ASCII、
-一问一答、支持全部命令（MOVEJ/MOVEL/MOVE_REL/ROTATE_REL/DESCEND/ASCEND/GRIP/
-RELEASE/LIGHT_ON/LIGHT_OFF/GETPOSE/GET_MOTION_PROFILES/STOP）。
+一问一答，覆盖客户端全部命令（MOVEJ/MOVEL/MOVE_REL/ROTATE_REL/DESCEND/ASCEND/
+GRIP/RELEASE/LIGHT_ON/LIGHT_OFF/GETPOSE/GET_MOTION_PROFILES）；STOP 为仿真侧
+扩展命令（#75 起 Agent 已不再发送，生产客户端 client.py 无 STOP：真机 Lua 阻塞式
+一问一答无法在运动中接收，发送触发保护性急停；仿真运动可中断故 STOP 功能成立）。
 
 本服务是**薄 adapter**（issue #481）：运动语义（五档时长模型、slerp 插值、
 碰撞钳制、STOP、运动串行锁）全部住在 `motion/motion_executor.MotionExecutor`——命令
