@@ -64,9 +64,7 @@ class Ring8(GridShape):
         return 8
 
     def offsets(self, step_x_m: float, step_y_m: float) -> list[tuple[float, float]]:
-        return [
-            (c * step_x_m, r * step_y_m) for r in (-1, 0, 1) for c in (-1, 0, 1) if (r, c) != (0, 0)
-        ]
+        return [(c * step_x_m, r * step_y_m) for r in (-1, 0, 1) for c in (-1, 0, 1) if (r, c) != (0, 0)]
 
 
 class Cross5(GridShape):
@@ -80,9 +78,7 @@ class Cross5(GridShape):
         return 5
 
     def offsets(self, step_x_m: float, step_y_m: float) -> list[tuple[float, float]]:
-        return [
-            (c * step_x_m, r * step_y_m) for r in (-1, 0, 1) for c in (-1, 0, 1) if r == 0 or c == 0
-        ]
+        return [(c * step_x_m, r * step_y_m) for r in (-1, 0, 1) for c in (-1, 0, 1) if r == 0 or c == 0]
 
 
 class Grid4x4(GridShape):
@@ -146,9 +142,7 @@ def resolve_shape(name: str) -> GridShape:
         cols, rows = int(match.group(1)), int(match.group(2))
         if PARAMETRIC_MIN <= cols <= PARAMETRIC_MAX and PARAMETRIC_MIN <= rows <= PARAMETRIC_MAX:
             return ParametricGrid(cols, rows)
-        raise LookupError(
-            f"参数化网格形状行列须在 {PARAMETRIC_MIN}~{PARAMETRIC_MAX} 内: {name}（issue #670 期 2）"
-        )
+        raise LookupError(f"参数化网格形状行列须在 {PARAMETRIC_MIN}~{PARAMETRIC_MAX} 内: {name}（issue #670 期 2）")
     raise LookupError(f"未知网格形状: {name}（可选: {', '.join(sorted(GRID_SHAPES))} 或 grid{{列}}x{{行}}）")
 
 
