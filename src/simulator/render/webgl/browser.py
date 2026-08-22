@@ -1,0 +1,137 @@
+"""常驻 headless Edge（playwright channel="msedge"）出图浏览器（issue #752）。
+
+同步 playwright API 不能与 asyncio 事件循环同线程 → 本类用**专属工作线程**持有
+playwright，对外暴露线程安全的阻塞式 `capture()`（把出图请求入队提交工作线程并
+等待结果）。playwright 缺失时构造抛 SimulatorError（指引 `uv sync --extra webgl`），
+不静默降级。浏览器拉起失败/出图超时**原样抛错**，不重试不降级软渲染（#752 架构
+约束，禁过度兜底）。注：PyPI 无 "playwright-core"（那是 npm 包名），Python 侧对应
+包为 playwright（channel="msedge" 用系统 Edge，零浏览器下载）。
+"""
+
+from __future__ import annotations
+
+import base64
+import queue
+import threading
+from collections.abc import Callable
+
+from simulator.render.webgl.protocol import CapturePayload
+from simulator.world.errors import SimulatorError
+
+# playwright 延迟 import：未装 webgl extra 时构造抛 SimulatorError（指引同步命令）
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:  # pragma: no cover - 未安装 webgl extra 的环境
+    sync_playwright = None  # type: ignore[assignment]
+
+# 工作线程轮询停止标志的间隔（秒）：不影响出图吞吐，仅决定 close() 的响应延迟
+_POLL_INTERVAL_S = 0.2
+
+
+class HeadlessBrowser:
+    """常驻 headless Edge 生命周期（工作线程持有 playwright sync API）。
+
+    - start()：幂等；启动工作线程 → launch(channel="msedge", headless=True) →
+      page.goto(page_url()) → 等 window.__ready === true（出图页场景就绪）。
+    - capture(payload)：队列提交工作线程 → page.evaluate("p => window.__capture(p)",
+      payload) → base64 解码 bytes。线程安全（阻塞等待，调用方线程不跑 playwright）。
+    - close()：幂等；线程内 browser.close() 后 join。
+
+    page_url 为回调（懒求值）：headless 出图页 URL 依赖面板端口，面板服务就绪后
+    回调才返回可用地址（runner 里 services 起来后赋值，首次 render 时才 start）。
+    **回调须返回出图页完整 URL（含 /capture.html）**——goto 到面板根会加载面板页
+    index.html（不置 window.__ready），导致启动超时。
+    """
+
+    def __init__(self, page_url: Callable[[], str], timeout_ms: int = 10_000) -> None:
+        if sync_playwright is None:
+            raise SimulatorError(
+                "缺少 playwright：WebGL 渲染需要带 extras 同步依赖"
+                "（uv sync --extra speech --extra dev --extra vision --extra webgl）"
+            )
+        self._page_url = page_url
+        self._timeout_ms = timeout_ms
+        self._thread: threading.Thread | None = None
+        # 出图请求队列：任务 + 结果回传队列（结果可为 bytes 或异常）
+        self._requests: queue.Queue[tuple[CapturePayload, queue.Queue]] = queue.Queue()
+        # 工作线程就绪/启动失败信号（None = 就绪；异常 = 启动失败）
+        self._ready: queue.Queue[Exception | None] = queue.Queue()
+        # 浏览器启动失败的错误（供在途请求回传；启动成功后恒 None）
+        self._fatal: Exception | None = None
+        self._stop = threading.Event()
+        self._started = False
+        self._closed = False
+
+    def start(self) -> None:
+        """幂等启动工作线程并等出图页就绪；浏览器拉起失败原样抛出。"""
+        if self._started:
+            return
+        self._thread = threading.Thread(target=self._run, name="headless-edge", daemon=True)
+        self._thread.start()
+        try:
+            error = self._ready.get(timeout=self._timeout_ms / 1000.0)
+        except queue.Empty as exc:
+            raise SimulatorError("headless Edge 启动超时：出图页未在限时内就绪") from exc
+        if error is not None:
+            raise error
+        self._started = True
+
+    def capture(self, payload: CapturePayload) -> bytes:
+        """阻塞式出图：提交工作线程执行并等待结果（线程安全）。
+
+        启动失败后同样走队列，工作线程立即回传已记录的错误（不静默重试）。
+        """
+        result_q: queue.Queue = queue.Queue()
+        self._requests.put((payload, result_q))
+        try:
+            result = result_q.get(timeout=self._timeout_ms / 1000.0)
+        except queue.Empty as exc:
+            raise SimulatorError("WebGL 出图超时：headless Edge 未在限时内返回图像") from exc
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def close(self) -> None:
+        """幂等关闭：通知工作线程退出并 join。浏览器已退出/未启动均安全。"""
+        if self._closed:
+            return
+        self._closed = True
+        self._stop.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=self._timeout_ms / 1000.0)
+
+    # ---------- 工作线程 ----------
+
+    def _run(self) -> None:
+        """工作线程主体：持有 playwright 并串行处理出图请求（同步 API 只在本文内）。"""
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(channel="msedge", headless=True)
+                page = browser.new_page()
+                page.goto(self._page_url(), wait_until="load", timeout=self._timeout_ms)
+                # 等出图页场景建完（capture.js 置 window.__ready）
+                page.wait_for_function("() => window.__ready === true", timeout=self._timeout_ms)
+                self._ready.put(None)
+                self._serve_requests(page)
+                browser.close()
+        except Exception as exc:  # noqa: BLE001 - 启动失败/运行异常统一回传，不兜底
+            self._fatal = exc
+            self._ready.put(exc)
+            self._serve_requests(None)
+
+    def _serve_requests(self, page) -> None:
+        """循环处理出图请求直到 stop；page=None 表示浏览器启动失败，回传已记录错误。"""
+        while not self._stop.is_set():
+            try:
+                payload, result_q = self._requests.get(timeout=_POLL_INTERVAL_S)
+            except queue.Empty:
+                continue
+            try:
+                if page is None:
+                    # 浏览器启动失败：把启动异常回传给在途请求（由 capture 原样抛出）
+                    result_q.put(self._fatal)
+                    continue
+                base64_str = page.evaluate("(p) => window.__capture(p)", payload.as_evaluate_args())
+                result_q.put(base64.b64decode(base64_str))
+            except Exception as exc:  # noqa: BLE001 - 出图异常原样回传，不兜底
+                result_q.put(exc)
