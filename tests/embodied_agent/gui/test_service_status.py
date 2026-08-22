@@ -10,12 +10,9 @@ import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.config import AppConfig
-from embodied_agent.gui.routes import create_router
 from embodied_agent.gui.server import GuiServer
 
 
@@ -202,18 +199,9 @@ class TestProbeIsolation:
 class TestServiceStatusRoute:
     """GET /api/service_status 路由接缝。"""
 
-    def test_route_returns_five_items(self, tmp_path):
+    def test_route_returns_five_items(self, tmp_path, make_app):
         gui = _make_gui(tmp_path)
-        app = FastAPI()
-        app.include_router(
-            create_router(
-                gui,
-                gui.config,
-                calibration=MagicMock(),
-                camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
-            )
-        )
-        resp = TestClient(app).get("/api/service_status")
+        resp = TestClient(make_app(gui, gui.config, calibration=MagicMock())).get("/api/service_status")
         assert resp.status_code == 200
         items = resp.json()["items"]
         assert [i["name"] for i in items] == ["机器人", "视觉", "语音", "EAI_BOX", "大模型"]

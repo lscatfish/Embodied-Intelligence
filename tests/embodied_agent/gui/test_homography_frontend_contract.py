@@ -112,7 +112,7 @@ def test_plane_calibration_frontend_contract():
     assert "api.planeStepConfirm(this.planeCurrent, { action: 'capture' })" in view
     assert "api.planeStepConfirm(this.planeCurrent, { action: 'grid_sweep' })" in view
     assert "api.planeStepConfirm(this.planeCurrent)" in view
-    assert "<CalibrationStepBar :sequence=\"planeSequence\"" in view
+    assert '<CalibrationStepBar :sequence="planeSequence"' in view
     assert "onPlaneStepFinish" in view
 
     # 平面半区（会话进行区）嵌 compact 面板 module="plane"（issue #667 期 4b）；
@@ -151,10 +151,10 @@ def test_homography_wide_sweep_frontend_contract():
     # api.js：start 请求体携带 grid_step_y_mm
     assert "grid_step_y_mm: gridStepYm" in api
     # 视图：自定义行列输入（拼参数化形状名）与 Y 步长输入（空 = 与 X 同，不传）
-    assert "value=\"custom\"" in view
-    assert "v-model.number=\"gridCols\"" in view
-    assert "v-model.number=\"gridRows\"" in view
-    assert "v-model.number=\"gridStepYMm\"" in view
+    assert 'value="custom"' in view
+    assert 'v-model.number="gridCols"' in view
+    assert 'v-model.number="gridRows"' in view
+    assert 'v-model.number="gridStepYMm"' in view
     assert "startShapeName()" in view or "startShapeName" in view
     assert "`grid${cols}x${rows}`" in view
     assert "gridStepYm: this.gridStepYMm === '' ? null : this.gridStepYMm" in view

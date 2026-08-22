@@ -12,8 +12,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 # 跨目录导入测试工具（agent 目录 testkit_verticality，同 camera_model_testkit 先例）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
@@ -33,7 +31,8 @@ from embodied_agent.gui.api.verticality import create_verticality_router  # noqa
 
 
 @pytest.fixture()
-def client(tmp_path):
+def client(tmp_path, make_client):
+    """服务自备，HTTP 容器装配走 conftest make_client 工厂（issue #683）。"""
     robot = FakeRobot(nominal_pose())
     motion = FakeMotion(robot)
     service = VerticalityCalibrationService(
@@ -44,9 +43,9 @@ def client(tmp_path):
         motion=FakeMotionManager(motion),
         is_task_busy=lambda: False,
     )
-    app = FastAPI()
-    app.include_router(create_verticality_router(service), prefix="/api")
-    return SimpleNamespace(client=TestClient(app), service=service, robot=robot)
+    return SimpleNamespace(
+        client=make_client(create_verticality_router(service), prefix="/api"), service=service, robot=robot
+    )
 
 
 def test_delete_correction_returns_public_contract(client):

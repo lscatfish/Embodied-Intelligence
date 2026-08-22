@@ -3,37 +3,23 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from embodied_agent.calibration.camera_model_store import CameraModelStore
-from embodied_agent.config import AppConfig
-from embodied_agent.gui.routes import create_router
 
+@pytest.fixture
+def client(config, make_app):
+    """mock gui + 共享配置/装配工厂（issue #683）。
 
-@pytest.fixture(scope="module")
-def client(tmp_path_factory):
-    # create_router 往模块级 router 上注册处理器：只能调一次（调多次会残留
-    # 旧 config 闭包，先注册的处理器遮蔽后注册的）
-    image_dir = tmp_path_factory.mktemp("images")
+    旧版 module 作用域 + 「create_router 只能调一次」注释已过时——create_router
+    现每次调用新建 APIRouter，function 作用域逐测试隔离更干净。
+    """
+    image_dir = Path(config.image_dir)
     (image_dir / "00_test.jpeg").write_bytes(b"\xff\xd8\xff-img-v1")
-    config = AppConfig(
-        _env_file=None,
-        log_dir=str(image_dir / "logs"),
-        image_dir=str(image_dir),
-        waypoint_file=str(image_dir / "waypoints.json"),
-    )
-    app = FastAPI()
-    app.include_router(
-        create_router(
-            MagicMock(),
-            config,
-            camera_model_store=CameraModelStore(tmp_path_factory.mktemp("camera_model") / "camera_model.json"),
-        )
-    )
+    app = make_app(MagicMock(), config)
     return TestClient(app), image_dir
 
 

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from embodied_agent.calibration.compensation_session import CompensationSessionError
 from embodied_agent.calibration.compensation_store import ExperienceState
@@ -52,11 +50,10 @@ class StubService:
 
 
 @pytest.fixture
-def client():
+def client(make_client):
+    """HTTP 容器装配走 conftest make_client 工厂（issue #683）。"""
     service = StubService()
-    app = FastAPI()
-    app.include_router(create_placement_compensation_router(service))
-    return TestClient(app), service
+    return make_client(create_placement_compensation_router(service)), service
 
 
 def test_status_and_precheck(client):
