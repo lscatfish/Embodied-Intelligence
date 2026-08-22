@@ -26,7 +26,6 @@ from pathlib import Path  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 
 from calibration_session_testkit import (  # noqa: E402
-    SOURCE_OBS,
     SWEEP_ANCHOR_POSE,
     SWEEP_BLOCK_XY,
     SWEEP_OBS,
