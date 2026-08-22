@@ -89,6 +89,15 @@ class TestActivateEndpoint:
         resp = client.post("/api/motion/activate", json=motion_module("nonexistent"))
         assert resp.status_code == 400
 
+    def test_force_takeover_rejected_for_non_debug_module_403(self, tmp_path):
+        """防误抢会话的服务端兜底：force 仅对 debug 开放，其余模块 403 且不改变持有者。"""
+        client, gui, _ = _make_client(tmp_path)
+        gui.motion_hub.acquire("homography")
+        resp = client.post("/api/motion/activate", json=motion_module("agent", force=True))
+        assert resp.status_code == 403
+        assert "仅对 debug" in resp.json()["detail"]
+        assert gui.motion_hub.active == "homography"  # 未被抢
+
     def test_force_takeover_preempts_and_logs_audit(self, tmp_path):
         client, gui, _ = _make_client(tmp_path)
         gui.motion_hub.acquire("homography")
@@ -145,6 +154,13 @@ class TestJogEndpoint:
         assert resp.status_code == 400
         assert "尚未接入" in resp.json()["detail"]
 
+    def test_jog_unmigrated_module_without_activation_409_before_400(self, tmp_path):
+        """顺序边界：入口闸先于接入检查——未激活的未接入模块得到 409（active=null）而非 400。"""
+        client, _, _ = _make_client(tmp_path)
+        resp = client.post("/api/motion/jog", json=motion_jog("homography", "x", 1))
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["active"] is None
+
     def test_jog_translation_calls_manual_move_relative(self, tmp_path):
         client, _, motion = _make_client(tmp_path)
         client.post("/api/motion/activate", json=motion_module("debug"))
@@ -152,7 +168,7 @@ class TestJogEndpoint:
         assert resp.status_code == 200
         data = resp.json()
         assert data["ok"] is True
-        assert data["moved"] == pytest.approx({"x": 0.02, "y": 0.0, "z": 0.0})  # 20mm -> m
+        assert data["moved"] == pytest.approx({"dx": 0.02, "dy": 0.0, "dz": 0.0})  # 20mm -> m；键名与旧 debug 端点一致
         motion.manual.return_value.move_relative.assert_awaited_once_with(0.02, 0.0, 0.0)
 
     def test_jog_rotation_calls_manual_rotate_relative(self, tmp_path):

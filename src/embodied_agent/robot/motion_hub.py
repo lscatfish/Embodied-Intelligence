@@ -38,9 +38,10 @@ class MotionBusyError(RobotOperationBusyError):
 
     def __init__(self, active_id: str | None) -> None:
         self.active_id = active_id
-        super().__init__(active_id if active_id is not None else "未激活")
         if active_id is None:
-            self.args = ("运动控制尚未激活任何模块",)
+            super().__init__("未激活", "运动控制尚未激活任何模块")
+        else:
+            super().__init__(active_id)
 
 
 class MotionControlHub:

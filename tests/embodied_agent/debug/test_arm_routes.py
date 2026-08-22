@@ -23,12 +23,14 @@ from robot_protocol.pose import RobotPose
 def _make_client(*, connected=True, pose=None, waypoints=None, hub=None):
     """构造 TestClient + mock gui + 真实 config（save 打桩不写 .env）。pose 默认一个安全位姿。
 
-    hub：真实 MotionControlHub 实例。None 时 MagicMock 属性走"require 恒通过"路径
-    （兼容既有测试——Mock 的 require 不抛）。
+    hub：真实 MotionControlHub。缺省构造已激活 debug 的 hub（显式激活语义下
+    写端点可用的常规态）；激活闸三态用例自建 hub 注入。
     """
+    if hub is None:
+        hub = MotionControlHub()
+        hub.activate("debug")
     gui = MagicMock()
-    if hub is not None:
-        gui.motion_hub = hub
+    gui.motion_hub = hub
     gui._orchestrator = MagicMock()
     ctx = gui._orchestrator.ctx
     robot = ctx.robot
@@ -558,18 +560,22 @@ class TestArmActivationGate:
         assert resp.status_code == 200
 
     def test_jog_blocked_when_not_activated_409(self):
-        """未显式激活：409 且报文提示未激活（不再静默租占）。"""
+        """未显式激活：409 且报文提示未激活（不再静默租占）；detail 形态与统一端点一致。"""
         client, hub = self._hub_client(activate_debug=False)
         resp = client.post("/api/debug/arm/jog", json={"axis": "x", "dir": 1, "step": 10})
         assert resp.status_code == 409
-        assert "尚未激活" in resp.json()["detail"]
+        detail = resp.json()["detail"]
+        assert detail["active"] is None
+        assert "尚未激活" in detail["message"]
         assert hub.active is None  # 闸不改变激活状态
 
     def test_jog_blocked_when_busy_409_reports_holder(self):
         client, owner = self._busy_client()
         resp = client.post("/api/debug/arm/jog", json={"axis": "x", "dir": 1, "step": 10})
         assert resp.status_code == 409
-        assert f"被 {owner} 占用" in resp.json()["detail"]
+        detail = resp.json()["detail"]
+        assert detail["active"] == owner
+        assert f"被 {owner} 占用" in detail["message"]
 
     def test_jog_allowed_when_debug_activated(self):
         client, hub = self._hub_client()
@@ -595,7 +601,8 @@ class TestArmActivationGate:
         client, owner = self._busy_client()
         resp = client.post(path, json=payload)
         assert resp.status_code == 409
-        assert f"被 {owner} 占用" in resp.json()["detail"]
+        assert resp.json()["detail"]["active"] == owner
+        assert f"被 {owner} 占用" in resp.json()["detail"]["message"]
 
     def test_post_limits_not_blocked_when_busy(self):
         """POST /limits 是纯配置写、与机械臂状态无关，hub 被占用时不应被闸误伤。"""

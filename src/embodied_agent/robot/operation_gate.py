@@ -6,9 +6,9 @@ from __future__ import annotations
 class RobotOperationBusyError(RuntimeError):
     """机械臂已被另一个业务流程占用。"""
 
-    def __init__(self, owner: str) -> None:
+    def __init__(self, owner: str, message: str | None = None) -> None:
         self.owner = owner
-        super().__init__(f"机械臂正被 {owner} 占用")
+        super().__init__(message if message is not None else f"机械臂正被 {owner} 占用")
 
 
 class RobotOperationGate:

@@ -63,7 +63,10 @@ class TestDeactivate:
         assert hub.active == "homography"
 
     def test_deactivate_unknown_module_rejected(self):
-        MotionControlHub().deactivate("debug")  # 词表内模块空闲时 no-op
+        hub = MotionControlHub()
+        hub.activate("debug")
+        hub.deactivate("debug")  # 词表内模块持有者释放
+        assert hub.active is None
         with pytest.raises(ValueError, match="未注册的运动模块"):
             MotionControlHub().deactivate("nonexistent")
 
@@ -82,6 +85,9 @@ class TestRequire:
             hub.require("debug")
         assert exc_info.value.active_id is None
         assert "尚未激活" in str(exc_info.value)
+        # owner 与 message 语义一致（不覆写 args）：owner 即激活态描述
+        assert exc_info.value.owner == "未激活"
+        assert str(exc_info.value) == "运动控制尚未激活任何模块"
 
     def test_require_when_other_module_active_reports_holder(self):
         hub = MotionControlHub()

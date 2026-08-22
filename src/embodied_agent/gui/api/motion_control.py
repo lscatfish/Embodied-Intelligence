@@ -4,13 +4,16 @@
 不含配置读写。端点：
 
 - GET  /motion/active：当前激活模块 ID（面板轮询，渲染三态）；
-- POST /motion/activate {module, force?}：激活（幂等；冲突 409 + active；
-  force=True 强制接管，写审计日志）；
+- POST /motion/activate {module, force?}：激活（幂等；冲突 409 + active）；
+  force=True 强制接管仅对 debug 模块开放（其余 403），写审计日志；
 - POST /motion/deactivate {module}：释放（仅持有者生效）；
 - POST /motion/jog {module, axis, direction, translation_step_mm?, rotation_step_deg?}：
-  统一 6DOF 点动入口闸——hub.require(module) 后按模块路由到对应 flow。
-  4a 期仅接入 debug（ManualMotion）；homography/plane（4b）、placement/
-  verticality/compensation（4c）迁入后，旧会话 jog 端点删除。
+  统一 6DOF 点动入口闸——hub.require(module) 后按模块路由到对应 flow；
+  axis→增量映射复用 motion 层唯一实现（flows/manual.py::jog_step_deltas，
+  与旧 /api/debug/arm/jog 共用，该旧端点 4c 随 gate 兼容面删除）。
+  4a 期仅接入 debug（ManualMotion，前端 ArmMovePanel 带 module 时即走本端点）；
+  homography/plane（4b）、placement/verticality/compensation（4c）迁入后，
+  旧会话 jog 端点删除。
 
 409 报文统一 `detail={"active": str | null, "message": str}`（active 字段供前端
 渲染"被谁占用"，message 为可读文案）。
@@ -18,13 +21,12 @@
 
 from __future__ import annotations
 
-import math
-
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.motion.executor import MotionManager
+from embodied_agent.motion.flows.manual import jog_step_deltas
 from embodied_agent.robot.client import RobotCommandError
 from embodied_agent.robot.motion_hub import (
     MOTION_JOG_READY_MODULES,
@@ -32,8 +34,10 @@ from embodied_agent.robot.motion_hub import (
     MotionBusyError,
 )
 
-_TRANS_AXES = ("x", "y", "z")
-_ROT_AXES = ("roll", "pitch", "yaw")
+# 强制接管仅对 debug 模块开放（issue #667 拍板"防误抢会话"的服务端兜底；
+# 4b/4c 会话模块由流程自身 activate，无需 force，此限制跨期一致）
+FORCE_TAKEOVER_MODULE = "debug"
+
 _ARM_COMM_ERRORS = (ConnectionError, RobotCommandError)
 
 
@@ -70,6 +74,11 @@ def create_motion_control_router(gui: GuiServer, motion: MotionManager | None = 
 
     @router.post("/motion/activate")
     async def motion_activate(req: MotionModuleRequest):
+        if req.force and req.module != FORCE_TAKEOVER_MODULE:
+            raise HTTPException(
+                status_code=403,
+                detail=f"强制接管仅对 {FORCE_TAKEOVER_MODULE} 模块开放（防误抢会话）",
+            )
         hub = gui.motion_hub
         try:
             previous = hub.active
@@ -107,29 +116,22 @@ def create_motion_control_router(gui: GuiServer, motion: MotionManager | None = 
             )
         if motion is None:
             raise HTTPException(status_code=503, detail="MotionManager 未注入")
-        if req.direction not in (1, -1):
-            raise HTTPException(status_code=400, detail="direction 必须为 +1 或 -1")
-        # debug 分支：与 /api/debug/arm/jog 同一执行路径（ManualMotion 单步点动）。
-        # 4b/4c 各会话迁入后在此按模块路由到其持有的 flow，旧端点随即删除。
+        # axis/direction/步长 → 增量的映射复用 motion 层唯一实现（与旧 debug 端点共用）
+        try:
+            kind, deltas = jog_step_deltas(req.axis, req.direction, req.translation_step_mm, req.rotation_step_deg)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         manual = await motion.manual()
         try:
-            if req.axis in _TRANS_AXES:
-                step_m = req.direction * req.translation_step_mm / 1000.0
-                deltas = {"x": 0.0, "y": 0.0, "z": 0.0}
-                deltas[req.axis] = step_m
-                await manual.move_relative(deltas["x"], deltas["y"], deltas["z"])
-                return {"ok": True, "module": req.module, "moved": deltas}
-            if req.axis in _ROT_AXES:
-                step_rad = req.direction * math.radians(req.rotation_step_deg)
-                deltas = {"roll": 0.0, "pitch": 0.0, "yaw": 0.0}
-                deltas[req.axis] = step_rad
-                await manual.rotate_relative(deltas["roll"], deltas["pitch"], deltas["yaw"])
-                return {"ok": True, "module": req.module, "rotated": deltas}
+            if kind == "translation":
+                await manual.move_relative(*deltas)
+                return {"ok": True, "module": req.module, "moved": {"dx": deltas[0], "dy": deltas[1], "dz": deltas[2]}}
+            await manual.rotate_relative(*deltas)
+            return {"ok": True, "module": req.module, "rotated": {"droll": deltas[0], "dpitch": deltas[1], "dyaw": deltas[2]}}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except _ARM_COMM_ERRORS as exc:
             raise HTTPException(status_code=502, detail=f"运动失败: {exc}") from exc
-        raise HTTPException(status_code=400, detail=f"非法 axis: {req.axis}（应为 x/y/z/roll/pitch/yaw）")
 
     return router
 
