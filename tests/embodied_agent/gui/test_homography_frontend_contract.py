@@ -57,21 +57,23 @@ def test_homography_step_endpoints_frontend_contract():
 
 
 def test_homography_session_jog_frontend_contract():
-    """会话内 jog（issue #668）：HomographyView anchor/tip 步骤的 jog 排与 REST 端点一一对应。"""
+    """会话内 jog（issue #668 → #667 期 4b 统一通道）：内嵌 jog 排退役，
+    ArmMovePanel 以会话模块 homography 接管，jog 走统一端点 POST /api/motion/jog。"""
     view = (_FRONTEND_ROOT / "views" / "HomographyView.vue").read_text(encoding="utf-8")
     api = (_FRONTEND_ROOT / "api.js").read_text(encoding="utf-8")
 
-    for endpoint, api_call in (
-        ("'/calibration/homography/jog'", "homographyJog:"),
-        ("'/calibration/homography/jog_steps'", "homographyJogSteps:"),
-    ):
-        assert endpoint in api
-        assert api_call in api
-
-    assert "onHomoJog" in view
-    # anchor 与 tip 两步骤都渲染 jog 排（z 向点动下降接触标定块，issue #668/#658）
+    # 视图：相机模型半区（会话进行区）嵌 compact 面板 module="homography"
+    assert '<ArmMovePanel compact module="homography" />' in view
+    # anchor/tip 步骤保留（jog 就位语义不变，交互经面板）
     assert "phase === 'anchor'" in view
     assert "phase === 'tip'" in view
+    # 旧内嵌 jog 排与封装已删（少兼容：本 PR 前后端同切；后端旁路端点保留至 4c 删）
+    for removed in ("onHomoJog", "homoJogAxis", "homographyJog:", "homographyJogSteps:"):
+        assert removed not in view
+        assert removed not in api
+    assert "'/calibration/homography/jog'" not in api
+    # 统一通道：api.js 保留 motionJog 封装（面板按 module 分发）
+    assert "motionJog:" in api
 
 
 def test_plane_calibration_frontend_contract():
@@ -84,8 +86,6 @@ def test_plane_calibration_frontend_contract():
     for endpoint, api_call in (
         ("'/calibration/plane/session'", "planeSession:"),
         ("'/calibration/plane/start'", "planeStart:"),
-        ("'/calibration/plane/jog'", "planeJog:"),
-        ("'/calibration/plane/jog_steps'", "planeJogSteps:"),
         ("'/calibration/plane/cancel'", "planeCancel:"),
     ):
         assert endpoint in api
@@ -107,7 +107,15 @@ def test_plane_calibration_frontend_contract():
     assert "api.planeStepConfirm(this.planeCurrent)" in view
     assert "<CalibrationStepBar :sequence=\"planeSequence\"" in view
     assert "onPlaneStepFinish" in view
-    assert "onPlaneJog" in view
+
+    # 平面半区（会话进行区）嵌 compact 面板 module="plane"（issue #667 期 4b）；
+    # 旧内嵌 jog 排与封装已删（后端旁路端点保留至 4c 删）
+    assert '<ArmMovePanel compact module="plane" />' in view
+    for removed in ("onPlaneJog", "planeJogAxis"):
+        assert removed not in view
+    assert "planeJog:" not in api
+    assert "planeJogSteps:" not in api
+    assert "'/calibration/plane/jog'" not in api
 
     # 平面网格扫取消协作（issue #649 评审 J4）：取消置标志后不再发下一点，对齐 homography 模式
     assert "this.planeCancelRequested = true" in view
@@ -148,6 +156,16 @@ def test_homography_wide_sweep_frontend_contract():
     assert "this.gridStepYMm = s.grid_step_y_mm != null ? s.grid_step_y_mm : ''" in view
     # hint 引导铺满视野
     assert "wideSweepHint" in view
+
+
+def test_homography_top_debug_panel_removed():
+    """顶部 compact 面板退役（issue #667 期 4b）：一页一面板——两个半区的会话模块
+    面板已覆盖 jog 需求，顶部不再挂 module="debug" 调试语义面板（其持有 hub 期间
+    会话 start 会 409，且强制接管可抢走进行中会话的运动权）。"""
+    view = (_FRONTEND_ROOT / "views" / "HomographyView.vue").read_text(encoding="utf-8")
+    assert 'module="debug"' not in view
+    # 半区面板是页面仅有的两个 ArmMovePanel 实例
+    assert view.count("<ArmMovePanel") == 2
 
 
 def test_homography_overlay_cleared_when_no_detection():

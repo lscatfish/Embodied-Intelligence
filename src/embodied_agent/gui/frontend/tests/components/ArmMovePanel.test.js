@@ -124,7 +124,7 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4a）', () => {
     emitPoll(null)
     await flushPromises()
 
-    await wrapper.find('h3 .act-btn.warn').trigger('click')
+    await wrapper.find('h3 .act-btn').trigger('click')
     await flushPromises()
 
     expect(api.motionActivate).toHaveBeenCalledWith('debug', false)
@@ -160,7 +160,7 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4a）', () => {
     emitPoll(null)
     await flushPromises()
     expect(wrapper.text()).toContain('motionControl.idleBadge')
-    await wrapper.find('h3 .act-btn.warn').trigger('click')
+    await wrapper.find('h3 .act-btn').trigger('click')
     await flushPromises()
     expect(api.motionActivate).toHaveBeenCalledWith('debug', false)
     emitPoll('debug')
@@ -203,5 +203,39 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4a）', () => {
     // module 面板轮询 pose+status+active 三项；无 module 面板仅 pose+status 两项
     expect(api.debugArmPose).toHaveBeenCalledTimes(2)
     expect(api.motionActive).toHaveBeenCalledTimes(1)
+  })
+
+  it('会话模块（homography）被 debug 占用：显示占用文案且无强制接管按钮（issue #667 期 4b）', async () => {
+    const wrapper = mountPanel({ compact: true, module: 'homography' })
+    await flushPromises()
+    emitPoll('debug')
+    await flushPromises()
+    expect(wrapper.text()).toContain('motionControl.occupiedBy')
+    // 强制接管仅对 debug 开放：会话模块面板不提供接管入口（防误抢）
+    expect(wrapper.find('h3 .act-btn').exists()).toBe(false)
+    expect(wrapper.find('.pad button').attributes('disabled')).toBeDefined()
+    expect(wrapper.vm.motionOwns).toBe(false)
+  })
+
+  it('会话模块（homography）空闲态可自救重激活：激活按钮不传 force，jog 走统一端点', async () => {
+    api.motionActivate.mockResolvedValue({ ok: true, active: 'homography' })
+    api.motionJog.mockResolvedValue({ ok: true, module: 'homography', phase: 'anchor' })
+    const wrapper = mountPanel({ compact: true, module: 'homography' })
+    await flushPromises()
+
+    // 场景：会话被 debug 强抢后释放（hub 空闲、会话仍在）——空闲态普通激活
+    emitPoll(null)
+    await flushPromises()
+    expect(wrapper.text()).toContain('motionControl.idleBadge')
+    await wrapper.find('h3 .act-btn').trigger('click')
+    await flushPromises()
+    expect(api.motionActivate).toHaveBeenCalledWith('homography', false)
+
+    // 本模块激活后 jog 按 module 分发到会话通道
+    emitPoll('homography')
+    await flushPromises()
+    await wrapper.vm.jog('z', -1)
+    await flushPromises()
+    expect(api.motionJog).toHaveBeenCalledWith('homography', 'z', -1, wrapper.vm.posStep, wrapper.vm.rotStep)
   })
 })

@@ -3,15 +3,16 @@
     <h3>
       {{ compact ? $t('debugView.arm.moveTitle') : $t('debugView.arm.title') }}
       <span class="badge" :class="connected ? 'ok' : 'fail'">{{ connected ? $t('debugView.arm.online') : $t('debugView.arm.offline') }}</span>
-      <!-- 统一运动控制三态（issue #667 期 4a）：module 传入时渲染；本模块激活才可下发运动 -->
+      <!-- 统一运动控制三态（issue #667 期 4a/4b）：module 传入时渲染；本模块激活才可下发运动 -->
       <template v-if="module">
         <span v-if="motionOwns" class="badge active">{{ $t('motionControl.ownedBadge') }}</span>
         <span v-else-if="motionActive" class="badge fail">{{ $t('motionControl.occupiedBy', { module: motionActive }) }}</span>
         <span v-else class="badge">{{ $t('motionControl.idleBadge') }}</span>
         <button v-if="motionOwns" class="act-btn" @click="deactivateModule">{{ $t('motionControl.deactivate') }}</button>
-        <!-- 强制接管仅对 debug 语义开放（防误抢标定/任务会话，issue #667 定稿）；
-             空闲态为普通激活（不传 force），他模块占用时才强制接管 -->
-        <button v-else-if="module === 'debug'" class="act-btn warn" @click="activateModule(!!motionActive)">{{ motionActive ? $t('motionControl.forceTakeover') : $t('motionControl.activate') }}</button>
+        <!-- 空闲态激活开放全部模块（issue #667 期 4b：会话模块被 debug 强抢后释放需能自救重激活，
+             空闲激活不传 force）；强制接管仅对 debug 语义开放（防误抢标定/任务会话） -->
+        <button v-else-if="!motionActive" class="act-btn" @click="activateModule(false)">{{ $t('motionControl.activate') }}</button>
+        <button v-else-if="module === 'debug'" class="act-btn warn" @click="activateModule(true)">{{ $t('motionControl.forceTakeover') }}</button>
       </template>
     </h3>
 
@@ -185,8 +186,8 @@ export default {
     // 精简模式（标定页嵌入）：保留位姿/滑块/jog/点位前往/拍照预览；
     // 软限幅、点位保存、手动位姿、终端、快捷命令留在调试页（全量模式）
     compact: { type: Boolean, default: false },
-    // 统一运动控制模块 ID（issue #667 期 4a）：传入后渲染激活三态并禁用未激活时的
-    // 全部写操作；空串 = 不参与模块互斥（4b 前的 compact 标定页，行为与旧版一致）
+    // 统一运动控制模块 ID（issue #667 期 4a/4b）：传入后渲染激活三态并禁用未激活时的
+    // 全部写操作；空串 = 不参与模块互斥（4c 前的存量 compact 标定页，行为与旧版一致）
     module: { type: String, default: '' },
   },
   data() {
@@ -314,9 +315,9 @@ export default {
     async jog(axis, dir) {
       this.jogInFlight = true
       try {
-        // 统一运动控制（issue #667 期 4a）：带 module 的面板按模块走统一点动端点
-        // （生产页面均传 module：/debug 全量面板 + 三个 compact 标定页暂挂 debug，
-        // 4b/4c 换各自模块 ID）；空串旧分支保留至 4c 一并清理
+    // 统一运动控制（issue #667 期 4a/4b）：带 module 的面板按模块走统一点动端点
+    // （/debug 全量面板 debug + homography 标定页两会话半区面板 homography/plane，
+    // 4c 接入其余模块）；空串旧分支保留至 4c 一并清理
         if (this.module) {
           await api.motionJog(this.module, axis, dir, this.posStep, this.rotStep)
         } else {

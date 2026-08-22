@@ -191,9 +191,8 @@ export const api = {
   homographyStepConfirm: (stepId, payload = {}) =>
     request('POST', `/calibration/homography/step/${stepId}/confirm`, payload),
   homographyStepSkip: (stepId) => request('POST', `/calibration/homography/step/${stepId}/skip`),
-  homographyJog: (axis, direction, translationStepMm) =>
-    request('POST', '/calibration/homography/jog', { axis, direction, translation_step_mm: translationStepMm }),
-  homographyJogSteps: () => request('GET', '/calibration/homography/jog_steps'),
+  // 旧会话内 jog 封装（homographyJog/homographyJogSteps）已随内嵌 jog 排退役删除
+  // （issue #667 期 4b：jog 走统一端点 motionJog；后端旁路端点保留至 4c 删除）
   homographyCancel: () => request('POST', '/calibration/homography/cancel'),
   homographyExclude: (index) => request('POST', '/calibration/homography/exclude', { index }),
   homographyDeleteModel: () => request('DELETE', '/calibration/homography/model'),
@@ -213,9 +212,8 @@ export const api = {
   planeStepConfirm: (stepId, payload = {}) =>
     request('POST', `/calibration/plane/step/${stepId}/confirm`, payload),
   planeStepSkip: (stepId) => request('POST', `/calibration/plane/step/${stepId}/skip`),
-  planeJog: (axis, direction, translationStepMm) =>
-    request('POST', '/calibration/plane/jog', { axis, direction, translation_step_mm: translationStepMm }),
-  planeJogSteps: () => request('GET', '/calibration/plane/jog_steps'),
+  // 旧会话内 jog 封装（planeJog/planeJogSteps）已随内嵌 jog 排退役删除
+  // （issue #667 期 4b：jog 走统一端点 motionJog；后端旁路端点保留至 4c 删除）
   planeCancel: () => request('POST', '/calibration/plane/cancel'),
   // 颜色标定（按观察位 HSV 档案）
   colorCalibCapture: (waypoint) => request('POST', '/calibration/color/capture', { waypoint }),
