@@ -187,6 +187,13 @@ class CenteredMeasurement:
     粗拍平面口径（归中只求"目标落画面中部"，毫米级近似即可，精拍结果的
     平面仍由检测管线自己的语义决定）：找块 = 台面存档 + 块高（块顶）；
     找槽/落槽复检 = 槽底存档（落槽块顶≈槽底+块高，透视视差毫米级）。
+
+    装配说明（规范 §3.2/§4「依赖经构造注入」的轻量装配例外）：本服务在
+    ``_reobserve`` 内**每次测量现造** ``OpticalCentering``——其 move 依赖必须
+    绑定**调用期**的 motion flow（Task2Motion 每任务一个、补偿会话每会话一个，
+    在 CenteredMeasurement 构造期尚不存在，无法静态注入）；OpticalCentering
+    无状态且构造零成本，且它是单一已知实现而非「实现挑选」——不构成消费方
+    私自挑选实现，组合根职责（本服务本身的装配）不受影响。
     """
 
     def __init__(
@@ -397,7 +404,9 @@ class CenteredMeasurement:
         """发起双拍：OpticalCentering 按当前 motion flow 装配（move 走归中微移语义）。
 
         归中失败原样上抛（stage 区分粗拍/精拍，由入口决定透传还是显式报错）；
-        motion 为归中移位的必需要接线（未传 = 装配错误，显式报错）。
+        motion 为归中移位的必需要接线（未传 = 装配错误，显式报错）。per-call
+        现造 OpticalCentering 的理由见类 docstring「装配说明」（move 绑定调用期
+        flow，无法静态注入；无状态零成本，非实现挑选）。
         """
         if motion is None:
             raise OpticalCenteringError("归中双拍需要 motion flow（move_to_centered_observation）")

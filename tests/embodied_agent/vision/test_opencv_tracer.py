@@ -247,3 +247,51 @@ class TestOpenCVDetectBackend:
 
         results = await backend_with_model.detect(EN_RED, SOURCE_AREA_OBS, flange_pose())
         assert results == []
+
+    @pytest.mark.asyncio
+    async def test_estimate_out_of_range_detection_kept_detections_aligned_with_objects(
+        self, backend_with_model, tmp_path
+    ):
+        """估高越界跳过时 detections 与 objects 逐索引同源（issue #673 回归锁）。
+
+        场景：两个 30mm 自洽方块 + 一个超大红色 blob（面积与 30mm 尺寸先验矛盾，
+        estimate_plane_touch_z 二分越界 ValueError → 该检测被跳过不解算）。
+        生产不变量：被跳过的检测不同时保留其像素 dict——
+        ``batch.detections[i]`` 恒为 ``batch.objects[i]`` 的同源检测
+        （消费方按此做 strict zip / 像素映射，如 gui 权威校核与落槽测量）。
+        回退成「detections 全量返回」的实现时 len 不等即红；错位配对时
+        逐对 transform 反解不吻合即红。
+        """
+        pose = flange_pose()
+        valid_worlds = [(0.42, -0.28), (0.34, -0.30)]
+        oversized_world = (0.55, -0.20)
+        valid_dets = [consistent_detection(world, plane_touch_z=ANCHOR_TOUCH, pose=pose) for world in valid_worlds]
+        # 160mm 视觉边长 ≈ 28 倍于 30mm 先验的面积：可解释平面高度区间
+        # [anchor−0.60, anchor+0.35] 内任何高度下世界面积都 ≥ 先验 →
+        # estimate_plane_touch_z 二分越界显式 ValueError（不静默夹取）→ 该检测跳过不解算
+        oversized_det = consistent_detection(oversized_world, plane_touch_z=ANCHOR_TOUCH, pose=pose, size_mm=160.0)
+
+        img = np.zeros((960, 1280, 3), dtype=np.uint8)
+        img[:] = (40, 40, 40)
+        for det in [*valid_dets, oversized_det]:
+            box = np.array([(px[0], px[1]) for px in det["corners_px"]], dtype=np.int32)
+            cv2.fillPoly(img, [box], (0, 0, 220))
+        cv2.imwrite(str(tmp_path / "00_mixed.jpeg"), img)
+
+        batch = await backend_with_model.detect_with_evidence(EN_RED, SOURCE_AREA_OBS, pose)
+
+        # 越界 blob 被跳过：objects 与 detections 同为 2（回退实现 detections 为 3）
+        assert len(batch.objects) == len(batch.detections) == 2
+        # 幸存像素 = 两个自洽方块（blob 不在幸存集）
+        surviving_centers = [(det["center_u"], det["center_v"]) for det in batch.detections]
+        for det in valid_dets:
+            assert any(
+                abs(center[0] - det["center_u"]) < 3 and abs(center[1] - det["center_v"]) < 3
+                for center in surviving_centers
+            )
+        # 逐索引同源：detections[i] 的像素经生产模型反解 = objects[i] 的世界坐标
+        # （错位配对时反解落在别的方块位置，即红）
+        model = backend_with_model.stored_model().model
+        for obj, det in zip(batch.objects, batch.detections, strict=True):
+            x_mm, y_mm = model.transform(det["center_u"], det["center_v"], capture_pose=pose, plane_touch_z=obj.z)
+            assert (x_mm / 1000.0, y_mm / 1000.0) == pytest.approx((obj.x, obj.y), abs=1e-6)
