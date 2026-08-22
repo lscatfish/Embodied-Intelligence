@@ -40,8 +40,13 @@
 
 ## 测试结果
 
-- `tests/embodied_agent/calibration/test_homography_sweep.py`：34/34 通过。
-- 全量 pytest / ruff：见本节收尾更新（存量测试适配中）。
+- `tests/embodied_agent/calibration/test_homography_sweep.py`：34/34 通过（含 locate
+  新测试 5 项）。
+- 全量 `uv run pytest tests/ -q`：**1923 passed / 21 skipped（既有环境 skip：
+  LM Studio/语音模型缺失）/ 0 failed**；`ruff check tests/ src/` 零告警。
+- 存量适配要点：REST 夹具改位姿响应式渲染（locate 粗定位要求检测像素随臂位姿
+  变化）；`fail_calls` 调用序号随 locate 4 帧位移；质量闸换算测试两组 build 隔离
+  子目录（locate 会消费盘中已发布模型）。
 
 ## 遗留问题
 
