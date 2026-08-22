@@ -61,7 +61,12 @@ async def sweep_base_warning(config: AppConfig, store: CameraModelStore, pose, l
     if not violations:
         return None
     max_step = max_grid_step_mm(
-        pose, anchor_z, grid_step_mm=DEFAULT_GRID_STEP_MM, raises_m=raises, shape=resolve_shape(DEFAULT_SHAPE), scale=scale
+        pose,
+        anchor_z,
+        grid_step_mm=DEFAULT_GRID_STEP_MM,
+        raises_m=raises,
+        shape=resolve_shape(DEFAULT_SHAPE),
+        scale=scale,
     )
     return describe_save_warning(violations, anchor_z=anchor_z, grid_step_mm=DEFAULT_GRID_STEP_MM, max_step_mm=max_step)
 

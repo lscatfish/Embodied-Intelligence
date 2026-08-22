@@ -311,11 +311,13 @@ class TestShieldCancelSemantics:
                 start = await client.get_pose()
                 task = asyncio.create_task(client.movej(_down_pose(0.5, 0.3, 0.2), SpeedGear.VERY_SLOW))
                 await wait_until(  # 等运动真在途（法兰已离起点），保证取消落在事务中段
-                    lambda: math.dist(
-                        (world.toolhead.flange.x, world.toolhead.flange.y, world.toolhead.flange.z),
-                        (start.x, start.y, start.z),
+                    lambda: (
+                        math.dist(
+                            (world.toolhead.flange.x, world.toolhead.flange.y, world.toolhead.flange.z),
+                            (start.x, start.y, start.z),
+                        )
+                        > 1e-3
                     )
-                    > 1e-3
                 )
                 task.cancel()
                 # 取消处理器等 shield 事务读响应：立即 STOP 喂它 ERROR,STOPPED 退出
