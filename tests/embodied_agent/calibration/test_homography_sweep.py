@@ -1,7 +1,8 @@
 """HomographySweepService 多高度会话序列引擎直测（issue #590；#672 期 3 序列化）。
 
-直接注入 fake 依赖经序列公开接口驱动：start → confirm(anchor) → skip/confirm(tip
-杯尖双触) → confirm(sweep)（多档 × 网格逐点）→ confirm(review)（exclude/重扫/finish
+直接注入 fake 依赖经序列公开接口驱动：start（前置记录 anchor，issue #734）→
+skip/confirm(tip 杯尖双触) → confirm(locate)（粗定位 + 归中复检 + 步长反算，逐子
+阶段推进）→ confirm(sweep)（多档 × 网格逐点）→ confirm(review)（exclude/重扫/finish
 求解 + 质量闸 + 直接发布模型，平面存档缺省）的游标守卫、越界、质量门与发布链全部
 在此断言（断言只走公开接口）。槽底/台面多拍聚合标定（issue #649 模块 2）专属测试
 见 test_plane_session.py。检测像素经 camera_model_testkit 的 cv2 投影 oracle 按当帧
@@ -18,13 +19,13 @@ cv2 = pytest.importorskip("cv2")
 import asyncio  # noqa: E402
 import math  # noqa: E402
 import sys  # noqa: E402
+from dataclasses import replace  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 # tests/vision 目录入 sys.path（camera_model_testkit / color_testkit 共享符号）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 
 from calibration_session_testkit import (  # noqa: E402
-    SOURCE_OBS,
     SWEEP_ANCHOR_POSE,
     SWEEP_BLOCK_XY,
     SWEEP_OBS,
@@ -44,7 +45,6 @@ from camera_model_testkit import (  # noqa: E402
     OBS_Z,
     WIDTH,
     consistent_detection,
-    flange_pose,
     project,
     synthetic_model,
 )
@@ -155,25 +155,29 @@ class _ScaledDetection:
     归一化几何不变（同 HFOV），缩放后与目标分辨率内参自洽；面积按 sx·sy
     平方律缩放（#639 面积口径下估高消费 det["area"]，不随缩放会静默失真）；
     交替 ± 抖动制造无法被主点平移吸收的残差，用于把重投影顶进闸区间（issue #644）。
+    warmup：前 N 次检测不加抖动（issue #734——locate 归中复检的 4 帧要干净，
+    抖动是扫点点对的残差源，不是归中场景的干扰）。
     """
 
-    def __init__(self, base, *, sx: float, sy: float, jitter_px: float = 0.0):
+    def __init__(self, base, *, sx: float, sy: float, jitter_px: float = 0.0, warmup: int = 0):
         self._base = base
         self._sx = sx
         self._sy = sy
         self._jitter = jitter_px
+        self._warmup = warmup
         self._i = 0
 
     def detect(self, image, color, waypoint, *, policy=None):
         detections, status = self._base.detect(image, color, waypoint, policy=policy)
         out = []
         for det in detections:
+            jitter = self._jitter if self._i >= self._warmup else 0.0
             sign = 1.0 if self._i % 2 == 0 else -1.0
             self._i += 1
             scaled = dict(det)
-            scaled["center_u"] = det["center_u"] * self._sx + sign * self._jitter
+            scaled["center_u"] = det["center_u"] * self._sx + sign * jitter
             scaled["center_v"] = det["center_v"] * self._sy
-            scaled["corners_px"] = [(u * self._sx + sign * self._jitter, v * self._sy) for u, v in det["corners_px"]]
+            scaled["corners_px"] = [(u * self._sx + sign * jitter, v * self._sy) for u, v in det["corners_px"]]
             scaled["area"] = det["area"] * self._sx * self._sy
             out.append(scaled)
         return (out, status)
@@ -226,11 +230,20 @@ def _make_service(tmp_path, *, robot=None, detection=None, config=None, image_si
     return service, robot, store
 
 
-async def _run_to_review(service, grid_step_mm: float = 150.0) -> None:
-    """经序列接口推进到 review：start → confirm(anchor) → skip(tip) → 逐点扫完。"""
+async def _run_locate(service, max_rounds: int = 10) -> dict:
+    """推进 locate 步到 done（逐子阶段 confirm，模拟前端自动循环）。"""
+    for _ in range(max_rounds):
+        result = await service.confirm_step("locate")
+        if result.get("done"):
+            return result
+    raise AssertionError("locate 未在预期轮数内完成")
+
+
+async def _run_to_review(service, grid_step_mm: float | None = 150.0) -> None:
+    """经序列接口推进到 review：start（前置 anchor）→ skip(tip) → locate → 逐点扫完。"""
     start = await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=grid_step_mm)
-    await service.confirm_step("anchor")
     await service.skip_step("tip")
+    await _run_locate(service)
     for _ in range(start["total_points"]):
         result = await service.confirm_step("sweep")
         if result["phase"] == "review":
@@ -249,40 +262,36 @@ async def test_start_validations(tmp_path):
 
 @pytest.mark.asyncio
 async def test_anchor_min_drop_guard_and_success(tmp_path):
+    """anchor 前置到 start（issue #734）：臂停在观察位高度 → start 拒绝（防把相机
+    高度当块顶）；降到块顶 → start 记录 anchor 且不移动机器人，首步为 tip。"""
     service, robot, _store = _make_service(tmp_path)
-    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    # 臂停在观察位高度 → 拒绝（防把相机高度当块顶）
-    robot.pose = flange_pose()
+    robot.pose = replace(robot.pose, z=SWEEP_OBS.z)  # 臂抬到观察位高度（z 校验必拒）
     with pytest.raises(HomographySessionError, match="观察位附近"):
-        await service.confirm_step("anchor")
-    # 降到块顶 → 记录 anchor，回观察位，进入杯尖双触相位（issue #658）
+        await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    # 降到块顶 → start 记录 anchor，不移动机器人，进入杯尖双触相位（issue #658）
     robot.pose = ANCHOR_POSE
-    result = await service.confirm_step("anchor")
+    result = await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     assert result["phase"] == "tip"
     assert result["anchor"]["z"] == pytest.approx(ANCHOR_TOUCH)
-    assert robot.pose.z == pytest.approx(SWEEP_OBS.z)
-    # anchor 确认后扫点基准自动归中（issue #670 期 2）：无模型 fallback 下
-    # sweep_base.xy = 块世界 xy（光轴对块），z 与姿态保持观察位族
+    assert robot.moves == []  # start 不移动机器人
     session = service.session_view()
-    assert session["sweep_base_pose"]["x"] == pytest.approx(BLOCK_XY[0])
-    assert session["sweep_base_pose"]["y"] == pytest.approx(BLOCK_XY[1])
-    assert session["sweep_base_pose"]["z"] == pytest.approx(SWEEP_OBS.z)
-    assert robot.pose.x == pytest.approx(BLOCK_XY[0])  # 臂已回归中观察位
+    assert session["anchor"]["x"] == pytest.approx(BLOCK_XY[0])
+    assert session["sweep_base_pose"] is None  # 归中位由 locate 步收尾写入
     assert session["total_points"] == 27  # 3 档 × 9 点
 
 
 @pytest.mark.asyncio
 async def test_sequence_cursor_guards(tmp_path):
-    """游标守卫（issue #672 期 3）：只有当前步骤可驱动——未确认 anchor 时 sweep
-    拒绝、anchor 后未过 tip 时 sweep 拒绝；确认越界点序号报错。"""
+    """游标守卫（issue #672 期 3）：只有当前步骤可驱动——未过 tip 时 locate/sweep
+    拒绝、未过 locate 时 sweep 拒绝；确认越界点序号报错。"""
     service, _robot, _store = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    with pytest.raises(HomographySessionError, match="当前步骤为 anchor"):
-        await service.confirm_step("sweep")
-    await service.confirm_step("anchor")
     with pytest.raises(HomographySessionError, match="当前步骤为 tip"):
         await service.confirm_step("sweep")
     await service.skip_step("tip")
+    with pytest.raises(HomographySessionError, match="当前步骤为 locate"):
+        await service.confirm_step("sweep")
+    await _run_locate(service)
     with pytest.raises(HomographySessionError, match="越界"):
         await service.confirm_step("sweep", {"index": 27})
 
@@ -290,11 +299,11 @@ async def test_sequence_cursor_guards(tmp_path):
 @pytest.mark.asyncio
 async def test_tip_dual_touch_solves_and_publishes(tmp_path):
     """杯尖双触（issue #658）：两触位姿由已知偏心 w 合成 → 解算恢复 w 并随模型发布；
-    双触齐第二次 confirm 自动推进到扫点（done=True，无需再 skip）。"""
+    双触齐第二次 confirm 自动推进到归中定位（done=True，无需再 skip）。
+
+    issue #734：tip prepare 自动下降回 start 记录的 anchor 接触高度（两次 move）。"""
     service, robot, _store = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    robot.pose = ANCHOR_POSE
-    await service.confirm_step("anchor")
 
     w_true = (0.004, 0.002)
     rz0 = SWEEP_OBS.rz
@@ -304,6 +313,8 @@ async def test_tip_dual_touch_solves_and_publishes(tmp_path):
     for side, sign in (("pos", 1.0), ("neg", -1.0)):
         prepare = await service.prepare_step("tip", {"side": side})
         assert prepare["ok"] is True
+        # 自动下降：末次移动 z = anchor 接触高度（不再停在 +50mm 余量等人工点动）
+        assert robot.moves[-1].z == pytest.approx(ANCHOR_TOUCH)
         rz_i = rz0 + sign * math.pi / 4.0
         qw, qx, qy, qz = rpy_to_quaternion(SWEEP_OBS.rx, SWEEP_OBS.ry, rz_i)
         robot.pose = RobotPose(
@@ -318,8 +329,9 @@ async def test_tip_dual_touch_solves_and_publishes(tmp_path):
         result = await service.confirm_step("tip", {"side": side})
     assert result["tip_eccentricity_xy"] == pytest.approx([4.0, 2.0], abs=1e-6)
     assert result["done"] is True  # 双触齐自动推进
-    assert result["phase"] == "sweep"
+    assert result["phase"] == "locate"
 
+    await _run_locate(service)
     for _ in range(27):
         swept = await service.confirm_step("sweep")
         if swept["phase"] == "review":
@@ -332,13 +344,13 @@ async def test_tip_dual_touch_solves_and_publishes(tmp_path):
 
 @pytest.mark.asyncio
 async def test_tip_confirm_z_window_guard(tmp_path):
-    """双触确认 z 窗口：未降到块顶接触高度即确认 → 显式报错。"""
+    """双触确认 z 窗口：偏离块顶接触高度即确认 → 显式报错（issue #734 自动下降后
+    守卫仍拦「人工点动修偏了」的场景）。"""
     service, robot, _store = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    robot.pose = ANCHOR_POSE
-    await service.confirm_step("anchor")
     await service.prepare_step("tip", {"side": "pos"})
-    # 臂停在就位高度（anchor 上方 50mm），未点动下降
+    # 自动下降后 z = anchor 接触高度；模拟人工修偏（抬离 20mm）再确认 → 拒收
+    robot.pose = replace(robot.pose, z=ANCHOR_TOUCH + 0.02)
     with pytest.raises(HomographySessionError, match="未触到标定块顶面"):
         await service.confirm_step("tip", {"side": "pos"})
 
@@ -348,8 +360,6 @@ async def test_tip_solve_guard_rejects_and_clears(tmp_path):
     """双触守卫拒收（两触 z 不一致 = 未触同一点）：报错并清空触摸记录，可重触。"""
     service, robot, _store = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    robot.pose = ANCHOR_POSE
-    await service.confirm_step("anchor")
     for side, sign, z in (("pos", 1.0, ANCHOR_TOUCH), ("neg", -1.0, ANCHOR_TOUCH - 0.005)):
         rz_i = SWEEP_OBS.rz + sign * math.pi / 4.0
         qw, qx, qy, qz = rpy_to_quaternion(SWEEP_OBS.rx, SWEEP_OBS.ry, rz_i)
@@ -402,17 +412,17 @@ async def test_full_session_publishes_model_without_archives(tmp_path):
 
 @pytest.mark.asyncio
 async def test_sequence_minus_tip_step_runs_unchanged(tmp_path, monkeypatch):
-    """「删除归中」式抽检（规范 §8 锚点 2，issue #672 期 3）：CupTipDualTouchStep
-    从序列删除后其余步骤零改动照常执行——anchor 确认直接进扫点（游标连跳），
-    发布模型杯尖偏心 None（缺省回退），序列视图只剩三步。"""
+    """「删除步骤」式抽检（规范 §8 锚点 2，issue #672 期 3）：CupTipDualTouchStep
+    从序列删除后其余步骤零改动照常执行——start 后直接进归中定位，发布模型杯尖
+    偏心 None（缺省回退），序列视图只剩三步。"""
     from embodied_agent.calibration.homography import sweep as hs
 
-    monkeypatch.setattr(hs, "HOMOGRAPHY_SEQUENCE", (hs.AnchorTouchStep, hs.SweepStep, hs.ReviewFinishStep))
+    monkeypatch.setattr(hs, "HOMOGRAPHY_SEQUENCE", (hs.LocateCenterStep, hs.SweepStep, hs.ReviewFinishStep))
     service, _robot, store = _make_service(tmp_path)
     start = await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    assert [s["id"] for s in service.session_view()["sequence"]] == ["anchor", "sweep", "review"]
-    result = await service.confirm_step("anchor")
-    assert result["phase"] == "sweep"  # tip 已删除：anchor 完成即扫点
+    assert [s["id"] for s in service.session_view()["sequence"]] == ["locate", "sweep", "review"]
+    assert service.session_view()["phase"] == "locate"  # tip 已删除：start 后即归中定位
+    await _run_locate(service)
     for _ in range(start["total_points"]):
         swept = await service.confirm_step("sweep")
         if swept["phase"] == "review":
@@ -429,23 +439,27 @@ async def test_quality_gate_scales_with_image_width(tmp_path):
     闸 20.0px）finish 通过且误差落在（10.0, 20.0]；基准 1280（闸 10.0px）被拦。
     用 4:3 等比分辨率验证换算机制——3:2 非等比缩放破坏方形象素假设，不在此测。
 
-    抖动取 ±8px（issue #670 期 2 归中场景校准）：归中后网格围绕块、块跨主点
-    扫点，畸变效应约 16px——抖动更大时（±12px）改善量低于噪声，期 1 可辨识性
-    闸会正确收缩为零畸变导致超闸，不再是闸换算语义；±8px 下改善（≈15px）高于
-    噪声（≈10px），解畸变模型直达质量闸。"""
+    抖动取 ±10px（issue #734 locate 步入网后重定标）：归中后网格围绕块、块跨主点
+    扫点，畸变效应约 16px——抖动更大时（±14px）改善量低于噪声，期 1 可辨识性
+    闸会正确收缩为零畸变导致超闸，不再是闸换算语义；±10px 下改善（≈15px）高于
+    噪声（≈11px），解畸变模型直达质量闸。"""
 
     def build(width, height, focal):
         robot = FakeRobot(ANCHOR_POSE)
         # 中心投影口径（_CenterProjectionDetection）：排除四角均值口径差随分辨率
-        # 放大的干扰，让 ±8px 抖动主导误差区间（闸换算语义，issue #644/#670 期 2）
+        # 放大的干扰，让 ±10px 抖动主导误差区间（闸换算语义，issue #644/#734）
         detection = _ScaledDetection(
-            _CenterProjectionDetection(robot), sx=width / WIDTH, sy=height / HEIGHT, jitter_px=8.0
+            _CenterProjectionDetection(robot), sx=width / WIDTH, sy=height / HEIGHT, jitter_px=10.0, warmup=4
         )
+        # 每个 build 独立子目录（issue #734：locate 会消费盘中已发布模型——第一组
+        # 会话发布的模型若留在原路径，第二组的 locate 会误走模型归中路径）
+        isolated = tmp_path / str(width)
+        isolated.mkdir()
         service, _, _ = _make_service(
-            tmp_path,
+            isolated,
             robot=robot,
             detection=detection,
-            config=_config(image_dir=str(tmp_path), camera_focal_px=focal),
+            config=_config(image_dir=str(isolated), camera_focal_px=focal),
             image_size=(width, height),
         )
         return service
@@ -501,29 +515,30 @@ async def test_finish_tier_point_insufficiency(tmp_path):
 
 @pytest.mark.asyncio
 async def test_review_confirm_guard_before_review(tmp_path):
-    """review 步骤在 anchor 阶段不可驱动（游标守卫替代旧 phase 守卫）。"""
+    """review 步骤在 tip 阶段不可驱动（游标守卫替代旧 phase 守卫）。"""
     service, _robot, _store = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    with pytest.raises(HomographySessionError, match="当前步骤为 anchor"):
+    with pytest.raises(HomographySessionError, match="当前步骤为 tip"):
         await service.confirm_step("review")
 
 
 @pytest.mark.asyncio
 async def test_required_step_skip_rejected(tmp_path):
-    """必需步骤（anchor）不可跳（引擎必需/可选声明，规范 §2.2 硬条款 2）。"""
+    """必需步骤（locate）不可跳（引擎必需/可选声明，规范 §2.2 硬条款 2）。"""
     service, _robot, _store = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await service.skip_step("tip")
     with pytest.raises(HomographySessionError, match="不可跳过"):
-        await service.skip_step("anchor")
-    assert service.session_view()["phase"] == "anchor"  # 游标未动
+        await service.skip_step("locate")
+    assert service.session_view()["phase"] == "locate"  # 游标未动
 
 
 @pytest.mark.asyncio
 async def test_cancel_discards_session(tmp_path):
     service, _robot, store = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    await service.confirm_step("anchor")
     await service.skip_step("tip")
+    await _run_locate(service)
     await service.confirm_step("sweep")
     result = await service.cancel()
     assert result == {"ok": True, "active": False}
@@ -535,27 +550,29 @@ async def test_cancel_discards_session(tmp_path):
 async def test_sweep_tier_pose_uses_scaled_step(tmp_path):
     """抬高档步距按距离比例放大、z 抬到档位高度（#590 spec）。
 
-    issue #670 期 2：网格以归中观察位（sweep_base = 块世界 xy）为中心铺开。
+    issue #734：网格以 locate 归中观察位（sweep_base）为中心铺开——断言基准取
+    会话视图里的 sweep_base（不再假定无模型 fallback 下恰为块世界 xy）。
     """
     service, robot, _store = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    await service.confirm_step("anchor")
     await service.skip_step("tip")
+    await _run_locate(service)
+    sweep_base = RobotPose.from_dict(service.session_view()["sweep_base_pose"])
     await service.confirm_step("sweep", {"index": 4})  # 第 1 档中心点（档内序号 4）
     await service.confirm_step("sweep", {"index": 13})  # 第 2 档中心点（9 + 4）
     tier1_move = robot.moves[-2]
     tier2_move = robot.moves[-1]
     assert tier1_move.z == pytest.approx(SWEEP_OBS.z)
     assert tier2_move.z == pytest.approx(SWEEP_OBS.z + 0.05)
-    # 中心点 = 归中观察位（无模型 fallback 下即块世界 xy）
-    assert tier1_move.x == pytest.approx(BLOCK_XY[0])
-    assert tier1_move.y == pytest.approx(BLOCK_XY[1])
+    # 中心点 = 归中观察位
+    assert tier1_move.x == pytest.approx(sweep_base.x)
+    assert tier1_move.y == pytest.approx(sweep_base.y)
     # 第 2 档步距放大比例 = 距离比
     dist_ratio = (SWEEP_OBS.z + 0.05 - ANCHOR_TOUCH) / (SWEEP_OBS.z - ANCHOR_TOUCH)
     assert tier2_move.x == pytest.approx(tier1_move.x, abs=1e-6)  # 中心点偏移为 0
     await service.confirm_step("sweep", {"index": 14})  # 第 2 档 (+step, 0) 网格点（9 + 5）
     offset_move = robot.moves[-1]
-    assert offset_move.x == pytest.approx(BLOCK_XY[0] + 0.15 * dist_ratio, abs=1e-6)
+    assert offset_move.x == pytest.approx(sweep_base.x + 0.15 * dist_ratio, abs=1e-6)
 
 
 @pytest.mark.asyncio
@@ -569,89 +586,73 @@ async def test_concurrent_start_conflict(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_anchor_reachability_gate_blocks_and_recovers(tmp_path):
-    """anchor 可达性硬闸（issue #632 现场几何）：越界 → 报错停在 anchor、臂不动；
-    把标定块往基座方向挪动后重贴 anchor 直接恢复（会话不废，issue #670 期 2 归中
-    后扫点基准 = 块附近，挪块即挪扫点中心）。"""
-    from dataclasses import replace
-
-    obs = RobotPose(-0.589219, -0.278241, 0.440336, *flange_pose().quaternion)  # 现场 target_area_obs
-    anchor_pose = RobotPose(-0.6225, -0.2978, 0.0943, *flange_pose().quaternion)  # 现场块位再外推 5cm（越界侧）
-    robot = FakeRobot(anchor_pose)
-    waypoints = FakeWaypoints({TARGET_AREA_OBS: obs, SOURCE_AREA_OBS: SOURCE_OBS})
-    store = CameraModelStore(tmp_path / "camera_model.json")
-    service = HomographySweepService(
-        robot=robot,
-        waypoints=waypoints,
-        get_context=lambda: FakeContext(FakeVision(_image_file(tmp_path))),
-        detection=FakeDetection(robot),
-        config=_config(image_dir=str(tmp_path)),
-        motion=FakeMotionManager(robot),
-        camera_model_store=store,
-    )
-    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=40.0)
-
+async def test_locate_reachability_gate_blocks_and_recovers(tmp_path):
+    """可达性硬闸迁入 locate 步（issue #734/#632）：步长敲定后逐点判定——越界 →
+    报错停在 locate（带最大可用步长）；恢复路径 = 取消会话、调小步长重开
+    （步长/行列变化必须重开会话，闸文案同口径引导）。"""
+    service, _robot, _store = _make_service(tmp_path)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=600.0)
+    await service.skip_step("tip")
     with pytest.raises(HomographySessionError) as exc_info:
-        await service.confirm_step("anchor")
+        await _run_locate(service)
     message = str(exc_info.value)
     assert "扫点可达性预检未通过" in message
     assert "最大可用值约" in message
-    # 不过闸：游标停在 anchor、臂留在块顶（未回归中位、无任何运动）
-    assert service.session_view()["phase"] == "anchor"
-    assert robot.pose == anchor_pose
-    assert robot.moves == []
+    assert service.session_view()["phase"] == "locate"  # 不过闸游标不动
 
-    # 恢复路径：把标定块往基座方向挪 10cm 重贴 anchor（无模型 fallback 下
-    # sweep_base = 块世界 xy，挪块即把扫点中心拉近基座），无需取消会话
-    moved_block = replace(anchor_pose, x=anchor_pose.x + 0.10)
-    robot.pose = moved_block
-    result = await service.confirm_step("anchor")
-    assert result["phase"] == "tip"
-    assert service.session_view()["sweep_base_pose"]["x"] == pytest.approx(moved_block.x)
+    # 恢复：取消后把臂重新贴回块顶（start 前置 anchor 的 z 校验要求，等同现场重贴
+    # 标定块）再按最大可用步长内重开 → locate 通过
+    await service.cancel()
+    _robot.pose = ANCHOR_POSE
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await service.skip_step("tip")
+    result = await _run_locate(service)
+    assert result["done"] is True
+    assert service.session_view()["phase"] == "sweep"
 
 
 @pytest.mark.asyncio
-async def test_session_jog_allowed_in_anchor_and_tip(tmp_path):
-    """会话内 jog（issue #668）：anchor/tip 步骤放行，运动走 PlacementMotion.jog_translation，
-    z 向下降即满足触摸就位；返回当前位姿供前端回显。"""
+async def test_session_jog_allowed_in_tip(tmp_path):
+    """会话内 jog（issue #668；#734 起仅 tip 放行——anchor 前置 start 记录后不再有
+    点动对准相位）：运动走 PlacementMotion.jog_translation，z 向下降即触摸就位修正；
+    返回当前位姿供前端回显。"""
     service, robot, _store = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    # anchor 步骤：z 向点动下降（细步防撞）
+    assert service.session_view()["phase"] == "tip"
+    # tip 步骤：z 向点动（细步防撞）
     z0 = robot.pose.z
     res = await service.jog(axis="z", direction=-1, translation_step_mm=2.0)
     assert robot.pose.z == pytest.approx(z0 - 0.002)
-    assert res["phase"] == "anchor"
+    assert res["phase"] == "tip"
     assert res["pose"]["z"] == pytest.approx(z0 - 0.002)
     # x 平移与 + 方向
     x0 = robot.pose.x
     await service.jog(axis="x", direction=1, translation_step_mm=5.0)
     assert robot.pose.x == pytest.approx(x0 + 0.005)
 
-    await service.confirm_step("anchor")
-    # tip 步骤：就位后 z 向点动下降接触块顶
-    z1 = robot.pose.z
-    await service.jog(axis="z", direction=-1, translation_step_mm=1.0)
-    assert robot.pose.z == pytest.approx(z1 - 0.001)
-
 
 @pytest.mark.asyncio
-async def test_session_jog_rejected_in_sweep_and_review(tmp_path):
-    """会话内 jog（issue #668）：sweep/review 步骤拒绝——网格点位由基准位姿推算，
-    手动移位破坏点对恒等式（明确提示「扫点期间禁止点动」）。"""
+async def test_session_jog_rejected_in_locate_sweep_review(tmp_path):
+    """会话内 jog：locate/sweep/review 步骤拒绝——locate 移位破坏粗定位样本的
+    位姿-像素对应，sweep/review 网格点位由基准位姿推算（issue #668/#734）。"""
     # review 步骤拒绝
     service, _robot, _store = _make_service(tmp_path)
     await _run_to_review(service)
     assert service.session_view()["phase"] == "review"
-    with pytest.raises(HomographySessionError, match="扫点期间禁止点动"):
+    with pytest.raises(HomographySessionError, match="禁止点动"):
         await service.jog(axis="z", direction=-1, translation_step_mm=1.0)
-    # sweep 步骤拒绝
+    # locate 步骤拒绝
     service2, _robot2, _store2 = _make_service(tmp_path)
     await service2.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    await service2.confirm_step("anchor")
     await service2.skip_step("tip")
+    assert service2.session_view()["phase"] == "locate"
+    with pytest.raises(HomographySessionError, match="禁止点动"):
+        await service2.jog(axis="x", direction=1, translation_step_mm=1.0)
+    # sweep 步骤拒绝
+    await _run_locate(service2)
     await service2.confirm_step("sweep")
     assert service2.session_view()["phase"] == "sweep"
-    with pytest.raises(HomographySessionError, match="扫点期间禁止点动"):
+    with pytest.raises(HomographySessionError, match="禁止点动"):
         await service2.jog(axis="x", direction=1, translation_step_mm=1.0)
 
 
@@ -684,10 +685,10 @@ async def test_session_teardown_on_cancel_releases_step_driving(tmp_path):
     """cancel 清会话后步骤驱动与 jog 一并拒绝（会话/游标/运动同生命周期）。"""
     service, _robot, _store = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    await service.confirm_step("anchor")
+    await service.skip_step("tip")
     await service.cancel()
     with pytest.raises(HomographySessionError, match="未开始标定会话"):
-        await service.confirm_step("tip")
+        await service.confirm_step("locate")
     with pytest.raises(HomographySessionError, match="未开始标定会话"):
         await service.jog(axis="z", direction=-1, translation_step_mm=1.0)
 
@@ -766,19 +767,20 @@ async def test_distortion_solve_disabled_config_publishes_zero(tmp_path):
 asyncio.get_event_loop() if False else None  # 保持 asyncio 引用（静态检查用途）
 
 
-# ─── anchor 自动归中 + 双步长 + 覆盖度警告（issue #670 期 2）───
+# ─── locate 归中定位 + 双步长 + 覆盖度警告（issue #734 / #670 期 2）───
 
 
 @pytest.mark.asyncio
-async def test_anchor_centers_with_published_model(tmp_path):
-    """有模型归中：anchor 后 sweep_base 使模型光轴对准标定块顶面世界 xy；
-    z 与姿态保持观察位族；日志记录 camera_model_centered（含归中方式）。"""
+async def test_locate_centers_with_published_model(tmp_path):
+    """有模型归中（issue #734）：locate 跳过粗定位直达归中——sweep_base 使模型光轴
+    对准标定块顶面世界 xy；z 与姿态保持观察位族；日志记 camera_model_centered。"""
     logger = FakeLogger()
     service, robot, store = _make_service(tmp_path, logger=logger)
     store.publish(synthetic_model())
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    robot.pose = ANCHOR_POSE
-    await service.confirm_step("anchor")
+    await service.skip_step("tip")
+    result = await _run_locate(service)
+    assert result["done"] is True
     sweep_base = RobotPose.from_dict(service.session_view()["sweep_base_pose"])
     model = store.load().model
     footprint_x_mm, footprint_y_mm = model.optical_footprint_xy(sweep_base, ANCHOR_TOUCH)
@@ -790,32 +792,37 @@ async def test_anchor_centers_with_published_model(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_anchor_centers_with_mechanical_fallback_logs(tmp_path):
-    """无模型 fallback（首次标定）：日志注明机械偏移口径（残余几 mm 对扫点无影响）。"""
+async def test_locate_centers_with_rough_jacobian(tmp_path):
+    """无模型粗定位（首标，issue #734）：3 点解像素雅可比归中——sweep_base 处
+    标定块像素落在图像中心容差内（投影 oracle 直接验证「到位」，非机械偏移盲猜）。"""
     logger = FakeLogger()
-    service, robot, _store = _make_service(tmp_path, logger=logger)
+    service, _robot, _store = _make_service(tmp_path, logger=logger)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    robot.pose = ANCHOR_POSE
-    await service.confirm_step("anchor")
+    await service.skip_step("tip")
+    result = await _run_locate(service)
+    assert result["done"] is True
     centered_logs = [message for action, message in logger.entries if action == "camera_model_centered"]
-    assert centered_logs and "机械偏移 fallback" in centered_logs[0]
-    # sweep_base 已进会话视图（前端恢复用）；未归中前为 null
-    assert service.session_view()["sweep_base_pose"] is not None
+    assert centered_logs and "粗定位雅可比" in centered_logs[0]
+    sweep_base = RobotPose.from_dict(service.session_view()["sweep_base_pose"])
+    world = np.array([[*BLOCK_XY, ANCHOR_PLANE_PHYS]])
+    u, v = project(world, (sweep_base.x, sweep_base.y, sweep_base.z))[0]
+    assert math.hypot(u - WIDTH / 2, v - HEIGHT / 2) <= 0.02 * WIDTH  # 复检容差同口径
 
 
 @pytest.mark.asyncio
-async def test_start_view_sweep_base_null_before_anchor(tmp_path):
-    """会话视图兼容：anchor 前 sweep_base_pose 为 null（前端按未归中渲染）。"""
+async def test_start_view_sweep_base_null_before_locate(tmp_path):
+    """会话视图兼容（issue #734）：locate 前 sweep_base_pose 为 null；序列聚合
+    首步为 tip（anchor 已前置 start 记录，不再占序列步）。"""
     service, _robot, _store = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     view = service.session_view()
     assert view["sweep_base_pose"] is None
     assert view["grid_step_y_mm"] is None
-    # 序列聚合（issue #672 期 3）：anchor 为当前步，四步全在
-    assert view["current"] == "anchor"
+    # 序列聚合（issue #672 期 3）：tip 为当前步，四步全在
+    assert view["current"] == "tip"
     assert [(s["id"], s["state"]) for s in view["sequence"]] == [
-        ("anchor", "active"),
-        ("tip", "pending"),
+        ("tip", "active"),
+        ("locate", "pending"),
         ("sweep", "pending"),
         ("review", "pending"),
     ]
@@ -827,17 +834,131 @@ async def test_dual_step_sweep_uses_independent_y_step(tmp_path):
     """双步长扫点（issue #670 期 2 可变长宽比）：Y 步长独立于 X 铺开网格。"""
     service, robot, _store = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0, grid_step_y_mm=80.0)
-    await service.confirm_step("anchor")
     await service.skip_step("tip")
+    await _run_locate(service)
+    sweep_base = RobotPose.from_dict(service.session_view()["sweep_base_pose"])
     await service.confirm_step("sweep", {"index": 5})  # 第 1 档 (col +1, row 0)：x 走 X 步长、y 不动
     move = robot.moves[-1]
-    assert move.x == pytest.approx(BLOCK_XY[0] + 0.15)
-    assert move.y == pytest.approx(BLOCK_XY[1])
+    assert move.x == pytest.approx(sweep_base.x + 0.15)
+    assert move.y == pytest.approx(sweep_base.y)
     await service.confirm_step("sweep", {"index": 7})  # 第 1 档 (col 0, row +1)：y 走 Y 步长（80mm 而非 150mm）
     move = robot.moves[-1]
-    assert move.x == pytest.approx(BLOCK_XY[0])
-    assert move.y == pytest.approx(BLOCK_XY[1] + 0.08)
+    assert move.x == pytest.approx(sweep_base.x)
+    assert move.y == pytest.approx(sweep_base.y + 0.08)
     assert service.session_view()["grid_step_y_mm"] == 80.0
+
+
+@pytest.mark.asyncio
+async def test_locate_auto_step_fills_frame(tmp_path):
+    """步长自动反算（issue #734）：start 不传步长 → locate 按像素-per-mm + 分辨率
+    反算写回——3×3 网格最外点（±step）的块像素半径 ≈ 0.435 × 图宽/图高（铺满视野）。
+
+    零畸变观测（distortion=零向量）：反算口径是光心附近的局部比例，强畸变真值
+    在 0.435 图宽半径处的非线性位移不是本测试的语义（畸变约束正是铺满的目的）。
+    """
+    robot = FakeRobot(ANCHOR_POSE)
+    service, _, _store = _make_service(tmp_path, robot=robot, detection=FakeDetection(robot, distortion=np.zeros(4)))
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=None)
+    await service.skip_step("tip")
+    await _run_locate(service)
+    session = service.session_view()
+    step_x_m = session["grid_step_mm"] / 1000.0
+    step_y_m = session["grid_step_y_mm"] / 1000.0
+    assert step_x_m > 0 and step_y_m > 0
+    sweep_base = RobotPose.from_dict(session["sweep_base_pose"])
+    world = np.array([[*BLOCK_XY, ANCHOR_PLANE_PHYS]])
+    # 网格最外点（+step_x, 0）与（0, +step_y）的块像素半径应贴近覆盖目标
+    # 网格最外点（+step_x, 0）与（0, +step_y）的块像素半径应贴近覆盖目标（零畸变口径）；
+    # 容差 10%：反算用光心附近的局部线性比例，透视非线性使远处 px/mm 略降（欠铺满
+    # 方向，由 finish 覆盖度警告兜底真实短缺）
+    zero = np.zeros(4)
+    u_x, v_x = project(world, (sweep_base.x + step_x_m, sweep_base.y, sweep_base.z), distortion=zero)[0]
+    u_y, v_y = project(world, (sweep_base.x, sweep_base.y + step_y_m, sweep_base.z), distortion=zero)[0]
+    assert math.hypot(u_x - WIDTH / 2, v_x - HEIGHT / 2) == pytest.approx(0.435 * WIDTH, rel=0.10)
+    assert math.hypot(u_y - WIDTH / 2, v_y - HEIGHT / 2) == pytest.approx(0.435 * HEIGHT, rel=0.10)
+
+
+@pytest.mark.asyncio
+async def test_locate_recheck_converges_after_corrections(tmp_path):
+    """复检正向路径（issue #734 测试要点）：首轮回检超容差 → 按当前帧修正 →
+    衰减偏置逐轮吸收（50px → 修 → 30px → 修 → 20px 进容差）→ 收敛通过。
+
+    修正过冲由衰减序列保证收敛（恒定偏置会被完全吸收，冻结偏置永不收敛，
+    见负向测试）；locate_rounds 记录实际修正轮数。"""
+
+    class _DecayingBiasDetection:
+        """复检帧（第 4 次检测起）按衰减表加偏置，耗尽后归零。"""
+
+        def __init__(self, inner, biases=(50.0, 20.0)):
+            self._inner = inner
+            self._biases = list(biases)
+            self.calls = 0
+
+        def detect(self, image, color, waypoint, *, policy=None):
+            detections, status = self._inner.detect(image, color, waypoint, policy=policy)
+            self.calls += 1
+            bias = self._biases.pop(0) if self.calls > 3 and self._biases else 0.0
+            out = []
+            for det in detections:
+                biased = dict(det)
+                biased["center_u"] = det["center_u"] + bias
+                out.append(biased)
+            return (out, status)
+
+    robot = FakeRobot(ANCHOR_POSE)
+    service, _, _store = _make_service(tmp_path, robot=robot, detection=_DecayingBiasDetection(FakeDetection(robot)))
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await service.skip_step("tip")
+    result = await _run_locate(service)
+    assert result["done"] is True
+    assert result["locate_rounds"] == 2  # 两轮修正后第三轮复检收敛（50→30→20px 衰减吸收）
+
+
+@pytest.mark.asyncio
+async def test_locate_recheck_rejects_when_not_converging(tmp_path):
+    """归中复检不收敛（issue #734）：复检帧像素冻结（移位后检测像素不随之变化，
+    模拟相机卡死/检测异常）→ 修正 MAX_RECHECK_ROUNDS 轮后显式报错，不静默放行。
+    （恒定偏置会被修正正常吸收，只有「移位无响应」才构成不收敛。）"""
+
+    class _FrozenAfterRoughDetection:
+        """前 3 帧（粗定位）走真实投影 oracle，之后返回冻结像素（光心 +200px）。"""
+
+        def __init__(self, inner):
+            self._inner = inner
+            self.calls = 0
+
+        def detect(self, image, color, waypoint, *, policy=None):
+            self.calls += 1
+            if self.calls <= 3:
+                return self._inner.detect(image, color, waypoint, policy=policy)
+            det = {
+                "center_u": WIDTH / 2 + 200.0,
+                "center_v": HEIGHT / 2,
+                "corners_px": [(0.0, 0.0)] * 4,
+                "angle_deg": 0.0,
+                "area": 900.0,
+            }
+            return ([det], "calibrated")
+
+    robot = FakeRobot(ANCHOR_POSE)
+    service, _, _store = _make_service(tmp_path, robot=robot, detection=_FrozenAfterRoughDetection(FakeDetection(robot)))
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await service.skip_step("tip")
+    with pytest.raises(HomographySessionError, match="仍未收敛"):
+        await _run_locate(service)
+
+
+@pytest.mark.asyncio
+async def test_locate_zero_detection_aborts(tmp_path):
+    """粗定位检测不到色块 → 显式报错（提示确认视野/采样），不兜底。"""
+    robot = FakeRobot(ANCHOR_POSE)
+    detection = FakeDetection(robot)
+    detection.fail_calls.add(0)  # 首帧（观察位粗定位帧）掉检
+    service, _, _store = _make_service(tmp_path, robot=robot, detection=detection)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await service.skip_step("tip")
+    with pytest.raises(HomographySessionError, match="未检测到"):
+        await service.confirm_step("locate")
 
 
 @pytest.mark.asyncio

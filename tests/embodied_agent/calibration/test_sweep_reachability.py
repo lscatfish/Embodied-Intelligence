@@ -189,7 +189,7 @@ class TestMessages:
         assert "档3 点1" in message
         assert "0.9007" in message
         assert f"最大可用值约 {step:.0f}mm" in message
-        assert "重新 anchor" in message
+        assert "取消并重开会话" in message  # #734：anchor 由 start 前置记录，不再有会话内重新 anchor
 
     def test_gate_failure_obs_unreachable(self):
         obs = RobotPose(-0.75, -0.40, 0.55, *INCIDENT_OBS.quaternion)

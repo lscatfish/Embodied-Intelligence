@@ -63,10 +63,14 @@
             <span class="dim">{{ $t('homography.gridRows') }}:</span>
             <input v-model.number="gridRows" type="number" class="num-input" min="2" max="6" step="1" />
           </template>
-          <span class="dim">{{ $t('homography.gridStepMm') }}:</span>
-          <input v-model.number="gridStepMm" type="number" class="num-input" min="10" max="200" step="5" />
-          <span class="dim">{{ $t('homography.gridStepYMm') }}:</span>
-          <input v-model.number="gridStepYMm" type="number" class="num-input" min="10" max="200" step="5" :placeholder="$t('homography.gridStepYSame')" />
+          <span class="dim">{{ $t('homography.autoStep') }}:</span>
+          <input v-model="autoStep" type="checkbox" />
+          <template v-if="!autoStep">
+            <span class="dim">{{ $t('homography.gridStepMm') }}:</span>
+            <input v-model.number="gridStepMm" type="number" class="num-input" min="10" max="200" step="5" />
+            <span class="dim">{{ $t('homography.gridStepYMm') }}:</span>
+            <input v-model.number="gridStepYMm" type="number" class="num-input" min="10" max="200" step="5" :placeholder="$t('homography.gridStepYSame')" />
+          </template>
         </div>
         <div class="row dim hint">{{ $t('homography.startHint') }}</div>
         <div class="row dim hint">{{ $t('homography.wideSweepHint') }}</div>
@@ -77,10 +81,10 @@
         </div>
       </template>
 
-      <!-- 进行中：步骤条 + 通用步骤卡片（issue #672 期 3；anchor → tip（可选）→ sweep → review） -->
+      <!-- 进行中：步骤条 + 通用步骤卡片（issue #672 期 3；#734 anchor 前置 start：tip（可选）→ locate → sweep → review） -->
       <div v-else class="homo-progress">
         <!-- 会话运动面板（issue #667 期 4b）：内嵌 jog 排退役，ArmMovePanel 以会话模块接管——
-             anchor/tip 步骤点动就位（服务端步骤级放行），位姿/拍照预览/点位快捷一并就地可用 -->
+             tip 步骤点动修正（服务端步骤级放行，#734 起仅 tip 放行），位姿/拍照预览/点位快捷一并就地可用 -->
         <ArmMovePanel compact module="homography" />
         <CalibrationStepBar :sequence="homoSequence" :current="homoCurrent" />
         <div class="row">
@@ -95,19 +99,14 @@
           :skippable="stepSkippable"
           :confirm-text="confirmText"
           :skip-text="stepSkippable ? skipText : ''"
-          :busy="busy || sweeping"
+          :busy="busy || sweeping || locating"
           @confirm="onStepPrimary"
           @skip="onTipSkip"
         >
           <template #controls>
-            <!-- anchor 步骤：等待用户确认对齐（点动就位经上方会话运动面板，issue #667 期 4b） -->
-            <template v-if="phase === 'anchor'">
-              <div class="pending"><span>{{ $t('homography.hintAnchor') }}</span></div>
-            </template>
-
-            <!-- tip 步骤：杯尖偏心双触（可选，issue #658）；就位 = 通用 prepare 端点，
-                 z 向点动下降接触标定块顶面经上方会话运动面板（#658 不再只能 skip） -->
-            <template v-else-if="phase === 'tip'">
+            <!-- tip 步骤：杯尖偏心双触（可选，issue #658；#734 prepare 自动下降到
+                 anchor 接触高度）；就位 = 通用 prepare 端点，贴合修正点动经上方会话运动面板 -->
+            <template v-if="phase === 'tip'">
               <div class="pending"><span>{{ $t('homography.tipHint') }}</span></div>
               <div class="row">
                 <button :disabled="busy" @click="onTipPrepare('pos')">{{ $t('homography.tipPreparePos') }}</button>
@@ -121,6 +120,13 @@
               </div>
               <div v-if="tipEccentricity" class="row">
                 <span class="ok-tag">✓ {{ $t('homography.tipSolved', { mm: tipEccentricityMag }) }}</span>
+              </div>
+            </template>
+
+            <!-- locate 步骤：归中定位自动推进中（issue #734：粗定位→归中→复检迭代） -->
+            <template v-else-if="phase === 'locate'">
+              <div class="pending">
+                <span>{{ $t('homography.locating', { stage: locateStageLabel, rounds: locateRounds }) }}</span>
               </div>
             </template>
 
@@ -407,19 +413,22 @@ export default {
       model: { calibrated: false, plane_calibrated: false },
       // 相机模型标定表单（模块 1：#590 全场一份模型）
       homoColor: 'RED',
+      autoStep: true,  // 步长自动反算铺满视野（issue #734）；取消勾选 = 手动覆盖（高级）
       gridStepMm: 40,
       gridStepYMm: '',  // Y 步长（issue #670 期 2 可变长宽比）：空 = 与 X 同
       gridShape: 'grid3x3',  // 网格形状（issue #128）：注册名或 custom，选项由后端 /shapes 下发
       gridCols: 5,     // 自定义行列（issue #670 期 2）：2~6，拼参数化名 grid{cols}x{rows}
       gridRows: 3,
       shapes: [],
-      // 相机模型会话（序列引擎形态，issue #672 期 3：anchor → tip（杯尖双触，可选，#658） → sweep（多档） → review 复核发布）
+      // 相机模型会话（序列引擎形态，issue #672 期 3；#734 anchor 前置 start 记录：
+      // tip（杯尖双触，可选，#658） → locate（归中定位，#734） → sweep（多档） → review 复核发布）
       homoActive: false,
       phase: '',
       homoSequence: [],     // 步骤条数据 [{id, label, state}]（后端 sequence 聚合）
       homoCurrent: '',      // 当前步骤 id（游标派生 phase 同源）
       stepView: {},         // 当前步骤 view（步骤卡片驱动：jog_allowed / skippable / 计数等）
-      sessionAnchor: null,  // {x, y, z}：anchor 时刻法兰位姿，xy=标定块世界坐标，z=块顶接触高度
+      sessionAnchor: null,  // {x, y, z}：start 记录的法兰位姿，xy=标定块世界坐标，z=块顶接触高度
+      locating: false,      // 归中定位自动循环进行中（issue #734）
       tipTouches: [],       // 杯尖双触已记录侧（"pos"/"neg"）
       tipEccentricity: null, // 双触解算结果 [wx, wy]（mm），未测量为 null
       totalPoints: 27,
@@ -500,8 +509,14 @@ export default {
     stepSkippable() {
       return this.stepView ? this.stepView.skippable === true : false
     },
+    locateRounds() {
+      return this.stepView ? this.stepView.locate_rounds || 0 : 0
+    },
+    locateStageLabel() {
+      return this.$t('homography.locateStage_' + ((this.stepView && this.stepView.locate_stage) || 'obs'))
+    },
     confirmText() {
-      if (this.phase === 'anchor') return this.$t('homography.anchorConfirm')
+      if (this.phase === 'locate') return this.$t('homography.locateContinue')
       if (this.phase === 'sweep') return this.$t('homography.sweepContinue')
       if (this.phase === 'review') return this.$t('homography.finish')
       return ''  // tip：确认走控件（双触逐侧），卡片只渲染跳过
@@ -559,6 +574,7 @@ export default {
         if (s.active) {
           this.homoActive = true
           this.homoColor = s.color || 'RED'
+          this.autoStep = s.grid_step_mm == null  // 步长自动（issue #734）：后端 null = 自动
           this.gridStepMm = s.grid_step_mm || 40
           this.gridStepYMm = s.grid_step_y_mm != null ? s.grid_step_y_mm : ''
           this.gridShape = s.shape || 'grid3x3'
@@ -631,19 +647,21 @@ export default {
 
     // ─── 相机模型标定操作 ───
     async onHomoStart() {
-      // 开始前用户已用示教器把吸盘对准托盘槽内标定块顶面中心（anchor 预备位）
+      // 开始前用户已用示教器把吸盘贴到标定块顶面中心；点开始即记录该位置为 anchor
+      // （issue #734：不再有 start 后的 anchor 确认步，后端 z 校验不过会直接拒绝）
       if (!window.confirm(this.$t('homography.anchorPreconfirm'))) return
       this.cancelRequested = false
       let startRes = null
+      const startPayload = () => ({
+        color: this.homoColor,
+        gridStepMm: this.autoStep ? null : this.gridStepMm,
+        gridStepYm: this.autoStep ? null : (this.gridStepYMm === '' ? null : this.gridStepYMm),
+        shape: this.startShapeName,
+      })
       try {
         this.busy = true
         this.message = ''
-        startRes = await api.homographyStart({
-          color: this.homoColor,
-          gridStepMm: this.gridStepMm,
-          gridStepYm: this.gridStepYMm === '' ? null : this.gridStepYMm,
-          shape: this.startShapeName,
-        })
+        startRes = await api.homographyStart(startPayload())
       } catch (e) {
         if (e.status === 409 && e.detail && e.detail.session) {
           const s = e.detail.session
@@ -651,13 +669,7 @@ export default {
             this.$t('homography.conflictConfirm', { n: s.tier_index * (s.points_per_tier || 9) + s.point_index, total: s.total_points })
           )
           if (!ok) { this.busy = false; return }
-          startRes = await api.homographyStart({
-            color: this.homoColor,
-            gridStepMm: this.gridStepMm,
-            gridStepYm: this.gridStepYMm === '' ? null : this.gridStepYMm,
-            shape: this.startShapeName,
-            force: true,
-          })
+          startRes = await api.homographyStart({ ...startPayload(), force: true })
         } else {
           this.notify(String(e.message || e), true)
           this.busy = false
@@ -667,11 +679,11 @@ export default {
         this.busy = false
       }
       this.homoActive = true
-      this.phase = 'anchor'
+      this.phase = (startRes && startRes.phase) || 'tip'
       this.homoSequence = []
-      this.homoCurrent = 'anchor'
+      this.homoCurrent = this.phase
       this.stepView = {}
-      this.sessionAnchor = null
+      this.sessionAnchor = (startRes && startRes.anchor) || null
       this.tipTouches = []
       this.tipEccentricity = null
       this.pointsPerTier = (startRes && startRes.points_per_tier) || 9
@@ -684,8 +696,6 @@ export default {
       this.currentDetection = null
       this.history = emptyRecords(this.totalPoints)
       this.finishResult = null
-      // start 已在弹窗中确认过对齐，直接 anchor（记录标定块位置并自动回观察位扫点）
-      await this.onAnchorConfirm()
     },
     // 步骤操作结果统一回填（issue #672 期 3）：游标派生 phase + 序列聚合 + 步骤视图
     applyStepResult(res) {
@@ -695,30 +705,42 @@ export default {
       if (res.view) this.stepView = res.view
     },
     // 通用步骤卡片的确认按钮（issue #672 期 3）：按当前步骤分派
-    async onStepPrimary() {
-      if (this.phase === 'anchor') return this.onAnchorConfirm()
+    onStepPrimary() {
+      if (this.phase === 'locate') return this.runLocateLoop()
       if (this.phase === 'sweep') return this.onSweepContinue()
       if (this.phase === 'review') return this.onHomoFinish()
     },
-    async onAnchorConfirm() {
-      try {
-        this.busy = true
-        this.message = ''
-        const res = await api.homographyStepConfirm('anchor')
-        this.applyStepResult(res)
-        this.sessionAnchor = res.anchor
-        this.notify(this.$t('homography.anchorDone', {
-          x: (res.anchor.x * 1000).toFixed(0),
-          y: (res.anchor.y * 1000).toFixed(0),
-        }))
-      } catch (e) {
-        this.notify(String(e.message || e), true)
-      } finally {
-        this.busy = false
-      }
+    // 相位推进后的自动接力（issue #734）：tip 完成/跳过 → 归中定位自动跑；
+    // locate 完成 → 扫点自动跑（每段出错中断后可从卡片按钮断点恢复）
+    async continueAutoFlow() {
+      if (this.cancelRequested) return
+      if (this.phase === 'locate') await this.runLocateLoop()
+      if (this.phase === 'sweep' && !this.cancelRequested) await this.runSweepLoop()
+    },
+    runLocateLoop() {
+      // 归中定位（issue #734）：逐子阶段 confirm locate（移动+拍照+复检在后端串行完成）；
+      // 系统级错误（未检测到色块/复检不收敛/可达性不过闸）中断循环，可点卡片按钮重试
+      return (async () => {
+        this.locating = true
+        try {
+          while (this.phase === 'locate' && !this.cancelRequested) {
+            const res = await api.homographyStepConfirm('locate')
+            this.applyStepResult(res)
+            if (res.image_filename) {
+              this.currentImageFilename = res.image_filename
+              this.currentDetection = res.detection || null
+              this.imageTimestamp = Date.now()
+            }
+          }
+        } catch (e) {
+          this.notify(String(e.message || e), true)
+        } finally {
+          this.locating = false
+        }
+      })()
     },
     async onTipPrepare(side) {
-      // 杯尖双触就位（issue #658，通用 prepare 端点）：臂移到 anchor 点上方、rz 偏 ±45° 的 ΔR 校正姿态
+      // 杯尖双触就位（issue #658/#734，通用 prepare 端点）：臂抬 50mm 转 rz ±45° ΔR 校正姿态后自动下降回 anchor 接触高度
       try {
         this.busy = true
         this.message = ''
@@ -746,8 +768,8 @@ export default {
       } finally {
         this.busy = false
       }
-      // 双触齐自动推进到 sweep（confirm done=True）：直接进入自动扫点
-      if (this.phase === 'sweep' && !this.cancelRequested) await this.runSweepLoop()
+      // 双触齐自动推进（confirm done=True）：归中定位/扫点自动接力（issue #734）
+      await this.continueAutoFlow()
     },
     async onTipSkip() {
       try {
@@ -762,7 +784,7 @@ export default {
       } finally {
         this.busy = false
       }
-      if (this.phase === 'sweep' && !this.cancelRequested) await this.runSweepLoop()
+      await this.continueAutoFlow()
     },
     onSweepContinue() {
       if (!this.cancelRequested) return this.runSweepLoop()

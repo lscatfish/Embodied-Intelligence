@@ -1,8 +1,10 @@
 """全局相机模型标定 REST adapter（issue #590；#649 拆两段：相机模型 + 平面标定）。
 
-相机模型会话（模块 1）为序列引擎形态（issue #672 期 3）：start 建会话后经通用
-步骤端点驱动——``step/{step_id}/prepare|confirm|skip``（anchor 锚定 / tip 杯尖双触
-（可跳过）/ sweep 多档扫点（confirm 逐点）/ review 复核发布（confirm 带 index 为
+相机模型会话（模块 1）为序列引擎形态（issue #672 期 3）：start 建会话即前置记录
+anchor（issue #734——点开始 GETPOSE 落标定块基准，不移动机器人，z 校验不通过拒绝），
+后经通用步骤端点驱动——``step/{step_id}/prepare|confirm|skip``（tip 杯尖双触
+（可跳过，prepare 自动下降到 anchor 接触高度）/ locate 归中定位（confirm 逐子阶段，
+issue #734）/ sweep 多档扫点（confirm 逐点）/ review 复核发布（confirm 带 index 为
 单点重扫、缺省即 finish 求解发布，平面存档缺省）；旁路端点 start / cancel /
 shapes / exclude 保留独立（#672 裁决 4）。
 平面标定会话（模块 2，同文件同族，**#672 期 3 PR-B 序列引擎形态**）：前置=模块 1
@@ -44,9 +46,9 @@ from robot_protocol.waypoint_names import TARGET_AREA_OBS
 class HomographyStartRequest(BaseModel):
     waypoint: str = TARGET_AREA_OBS
     color: str = "RED"
-    grid_step_mm: float = 40.0
+    grid_step_mm: float | None = None  # X 向步长（mm）；None = 自动（locate 反算铺满视野，issue #734）
     shape: str = "grid3x3"  # 具名形状或参数化 grid{cols}x{rows}（issue #670 期 2）
-    grid_step_y_mm: float | None = None  # Y 向步长（可变长宽比）；None = 与 X 同
+    grid_step_y_mm: float | None = None  # Y 向步长（可变长宽比）；None = 自动/与 X 同
     force: bool = False
 
 
@@ -205,8 +207,8 @@ def create_homography_router(
     async def homography_step_confirm(step_id: str, payload: dict | None = None):
         """确认推进（通用序列端点，issue #672 期 3）；载荷按步骤语义：
 
-        - anchor：无载荷（锚定确认）；
         - tip：{"side": "pos"|"neg"}（记录一侧触摸，双触齐自动推进）；
+        - locate：无载荷（confirm 逐子阶段推进：粗定位/归中/复检，issue #734）；
         - sweep：{"index": n} 可缺省——缺省按游标扫下一点、带 index 重扫该点；
         - review：{"index": n} 为单点重扫、缺省即 finish 求解发布。
 
