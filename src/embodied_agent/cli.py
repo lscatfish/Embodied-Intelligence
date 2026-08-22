@@ -458,6 +458,7 @@ def serve() -> None:
     # 放置自动补偿校正：独立 yaw 与共享工具推压经验只读注入放置热路径（issue #265/#328）。
     from embodied_agent.calibration.compensation_session import PlacementCompensationService
     from embodied_agent.calibration.compensation_store import PlacementCompensationStore
+    from embodied_agent.motion.optical_centering import CenteredMeasurement
 
     compensation_store = PlacementCompensationStore()
     placement_compensation = PlacementCompensationService(
@@ -472,6 +473,13 @@ def serve() -> None:
         mean_correction_reader=placement_correction.current_correction,
         verticality_store=verticality_store,
         logger=gui.logger,
+        # 归中双拍（issue #673）：三处测量（找槽/找块/复检）统一入口，开关热读
+        measurement=CenteredMeasurement(
+            robot=robot_service,
+            vision=vision_service,
+            config=config,
+            log=lambda action, message: gui.logger.log("placement_compensation", action, message),
+        ),
     )
 
     # 写入即通知（issue #401/#590）：全局相机模型变更的订阅注册全部在组合根，

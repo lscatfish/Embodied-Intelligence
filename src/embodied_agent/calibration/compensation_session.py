@@ -47,6 +47,7 @@ from embodied_agent.calibration.compensation_store import ExperienceState, Place
 from embodied_agent.calibration.placement import resolve_calibration_fingerprints
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
+from embodied_agent.motion.optical_centering import CenteredMeasurement
 from embodied_agent.robot.motion_hub import MotionBusyError, MotionControlHub
 from embodied_agent.robot.placement_math import wrap_yaw_deviation_deg
 from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
@@ -466,6 +467,7 @@ class PlacementCompensationService:
         mean_correction_reader: Callable[[], Any] | None = None,
         verticality_store=None,
         logger=None,
+        measurement: CenteredMeasurement | None = None,
     ) -> None:
         self._robot = robot
         self._camera_model_store = camera_model_store
@@ -477,6 +479,9 @@ class PlacementCompensationService:
         self._motion_hub = motion_hub
         self._verticality_store = verticality_store
         self._logger = logger
+        # 归中双拍测量入口（issue #673，期 5）：None = 未接线旧行为边界（三处
+        # 测量现状单拍）；接线后由其内部按开关与归中前提决定双拍/单拍
+        self._measurement = measurement
         # 视觉只跨 VisionService 高阶 seam（issue #310）：落槽测量、消歧与排除语义
         # 全归它拥有；本服务不再认识 concrete backend，也不自建 VisionService
         self._vision = vision
@@ -1034,10 +1039,16 @@ class PlacementCompensationService:
             followed = False  # 本块周期内发生过板跟随（issue #547 闸①：该块残差含几何污染，整体拒学）
             while True:
                 # 会话内同色排除（issue #291/#310）：本会话放入槽位的同色块不是异物——
-                # 错排映射下它必然躺在已放槽位里；排除点传给 VisionService 走同一条 20mm 就近排除
-                tray_selection = await self._vision.find_tray_detailed(
-                    tray_color, target_pose, waypoint=TARGET_WAYPOINT, exclude_near=session.session_placed
-                )
+                # 错排映射下它必然躺在已放槽位里；排除点传给 VisionService 走同一条 20mm 就近排除。
+                # 归中双拍（issue #673）：接线时粗拍定位 → 归中 → 精拍取槽位
+                if self._measurement is not None:
+                    tray_selection = await self._measurement.find_tray(
+                        tray_color, waypoint=TARGET_WAYPOINT, exclude_near=session.session_placed, motion=motion
+                    )
+                else:
+                    tray_selection = await self._vision.find_tray_detailed(
+                        tray_color, target_pose, waypoint=TARGET_WAYPOINT, exclude_near=session.session_placed
+                    )
                 available = [candidate for candidate in tray_selection.candidates if not candidate.excluded]
                 tray = None
                 fail_reason = None
@@ -1113,10 +1124,16 @@ class PlacementCompensationService:
                     )
                     return
 
-            # 2. 源区定位块（生产同款消歧管线；抓取角 = 规范角）
+            # 2. 源区定位块（生产同款消歧管线；抓取角 = 规范角）。归中双拍（issue #673）：
+            # 接线时粗拍定位 → 归中 → 精拍取块位与抓取角
             await motion.move_to_source_observation()
-            source_pose = await self._robot.get_pose()
-            block = await self._vision.find_block(block_color, source_pose, waypoint=SOURCE_WAYPOINT)
+            if self._measurement is not None:
+                block = (
+                    await self._measurement.find_block(block_color, waypoint=SOURCE_WAYPOINT, motion=motion)
+                ).selected
+            else:
+                source_pose = await self._robot.get_pose()
+                block = await self._vision.find_block(block_color, source_pose, waypoint=SOURCE_WAYPOINT)
             if block is None:
                 self._fail_sample(sample, f"源区未检出 {block_color} 方块", "block_not_found")
                 return
@@ -1151,14 +1168,20 @@ class PlacementCompensationService:
             # 4. 复检：落槽测量收编进 VisionService 高阶方法（issue #310，生产同一测量）：
             # 统一双帧复核 + 最近点 + 槽位容差，结构化结果。亮灯拍照（生产口径）。
             # 框角不复检——复检开灯场景下冷色框像素级检出不稳定（issue #268 诊断），
-            # 且托盘不动，放前现测框角即真值。
+            # 且托盘不动，放前现测框角即真值。归中双拍（issue #673）：接线时归中
+            # 目标 = 期望槽位（期望值已知），精拍帧即残差口径的实测落点
             await motion.reobserve_target()
-            recheck_pose = await self._robot.get_pose()
             await self._robot.light(True)
             try:
-                measurement = await self._vision.measure_placement(
-                    block_color, recheck_pose, waypoint=TARGET_WAYPOINT, expected_xy=(tray.x, tray.y)
-                )
+                if self._measurement is not None:
+                    measurement = await self._measurement.measure_placement(
+                        block_color, waypoint=TARGET_WAYPOINT, expected_xy=(tray.x, tray.y), motion=motion
+                    )
+                else:
+                    recheck_pose = await self._robot.get_pose()
+                    measurement = await self._vision.measure_placement(
+                        block_color, recheck_pose, waypoint=TARGET_WAYPOINT, expected_xy=(tray.x, tray.y)
+                    )
             finally:
                 await self._robot.light(False)
             if measurement.image_path is not None:
