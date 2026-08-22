@@ -10,10 +10,12 @@ import yaml
 from render_testkit import webgl_available
 
 from simulator.config.mount import (
+    DEFAULT_LIGHTING_PRESET,
     CollisionLimits,
     ToolheadMount,
     load_camera_distortion,
     load_collision_limits,
+    load_lighting_preset,
     load_toolhead_mount,
     save_toolhead_mount,
 )
@@ -237,6 +239,92 @@ def test_save_toolhead_mount_roundtrip_preserves_distortion_keys(tmp_path) -> No
     assert saved["camera"]["rz"] == pytest.approx(1.5708)
     assert saved["camera"]["k1"] == pytest.approx(-0.1)
     assert saved["camera"]["k3"] == pytest.approx(0.05)
+
+
+# ---------- 光影模式预设（lighting 节，issue #747 / #752 PR-2） ----------
+#
+# 语义：preset 表唯一数据源在 JS 侧 lights.js（LIGHTING_PRESETS），Python 只做
+# 「非空字符串」级别校验（不复制清单）；非空字符串（即使当前不在预设表）一律
+# 放行——合法性由 JS 在出图时校验（未知 id 在下次出图时抛 SimulatorError）。
+
+
+def test_lighting_preset_missing_file_returns_default(tmp_path) -> None:
+    """文件缺失 → 内置默认 default（标准顶光）。"""
+    assert load_lighting_preset(tmp_path / "simulator.yaml") == DEFAULT_LIGHTING_PRESET
+
+
+def test_lighting_preset_section_missing_returns_default(tmp_path) -> None:
+    """有文件但无 lighting 节 → 默认 default。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("camera:\n  dx: 0.08\n", encoding="utf-8")
+    assert load_lighting_preset(path) == DEFAULT_LIGHTING_PRESET
+
+
+def test_lighting_preset_key_missing_returns_default(tmp_path) -> None:
+    """有 lighting 节但无 preset 键 → 默认 default。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("lighting:\n", encoding="utf-8")
+    assert load_lighting_preset(path) == DEFAULT_LIGHTING_PRESET
+
+
+def test_lighting_preset_loaded(tmp_path) -> None:
+    """lighting.preset 合法非空字符串 → 原样返回（如 dim 压暗档）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("lighting:\n  preset: dim\n", encoding="utf-8")
+    assert load_lighting_preset(path) == "dim"
+
+
+def test_lighting_preset_tolerates_other_sections(tmp_path) -> None:
+    """lighting 与 camera/collision 同文件加载互不干扰（同一顶层白名单）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text(
+        "lighting:\n  preset: lights_off\ncamera:\n  dx: 0.08\ncollision:\n  max_penetration: 0.003\n",
+        encoding="utf-8",
+    )
+    assert load_lighting_preset(path) == "lights_off"
+    assert load_toolhead_mount(path) == ToolheadMount(camera_dx=0.08)
+
+
+def test_lighting_preset_rejects_non_string(tmp_path) -> None:
+    """preset 非字符串（数字/bool）→ SimulatorError（bool 是 int 子类，显式拒绝）。"""
+    for bad in ("preset: 123", "preset: true"):
+        path = tmp_path / "simulator.yaml"
+        path.write_text(f"lighting:\n  {bad}\n", encoding="utf-8")
+        with pytest.raises(SimulatorError, match="preset"):
+            load_lighting_preset(path)
+
+
+def test_lighting_preset_rejects_empty_string(tmp_path) -> None:
+    """preset 空串/纯空白 → SimulatorError（不静默回落默认）。"""
+    for bad in ('preset: ""', "preset: '   '"):
+        path = tmp_path / "simulator.yaml"
+        path.write_text(f"lighting:\n  {bad}\n", encoding="utf-8")
+        with pytest.raises(SimulatorError, match="preset"):
+            load_lighting_preset(path)
+
+
+def test_lighting_preset_unknown_key_raises(tmp_path) -> None:
+    """lighting 节存在未知键 → SimulatorError（白名单校验，与其余节同纪律）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("lighting:\n  preset: dim\n  bogus: 1.0\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="bogus"):
+        load_lighting_preset(path)
+
+
+def test_lighting_preset_section_not_mapping_raises(tmp_path) -> None:
+    """lighting 节不是键值映射（标量/列表）→ SimulatorError。"""
+    for bad in ("lighting: dim", "lighting:\n  - a\n  - b\n"):
+        path = tmp_path / "simulator.yaml"
+        path.write_text(bad, encoding="utf-8")
+        with pytest.raises(SimulatorError, match="lighting"):
+            load_lighting_preset(path)
+
+
+def test_lighting_preset_allows_unknown_preset_value(tmp_path) -> None:
+    """未知但非空字符串的预设 id 放行（Python 不复制清单，合法性由 JS 出图时校验）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("lighting:\n  preset: morning\n", encoding="utf-8")
+    assert load_lighting_preset(path) == "morning"
 
 
 # ---------- 接线：面板帧预览分辨率（issue #642 / #752） ----------

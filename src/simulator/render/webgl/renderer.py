@@ -42,6 +42,15 @@ class WebGLRenderer(SceneRenderer):
         self._lighting = lighting
         self._browser = HeadlessBrowser(page_url)
 
+    @property
+    def lighting(self) -> str | None:
+        """当前光影模式预设 id（构造值或 set_lighting 切换后的值；#752 PR-2）。
+
+        面板 API/视图载荷（web/app.py）经本属性读当前预设；预设表唯一数据源在
+        JS 侧 lights.js，Python 只存 id 不复制参数。
+        """
+        return self._lighting
+
     def set_lighting(self, preset: str | None) -> None:
         """切换光影模式预设（预设合法性由 JS 侧 lights.js 校验，未知 id 在下次
         出图时抛错——预设表唯一数据源在 JS，Python 不复制清单）。"""

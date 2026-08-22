@@ -280,11 +280,15 @@ def test_panel_view_endpoint_and_frontend_consumes_view(rig) -> None:
     world, client = rig
     response = client.get("/api/panel/view")
     assert response.status_code == 200
-    # issue #457：会话态场景锁由 app 层附加到视图载荷（不放 world 层 panel_view），
-    # 其余载荷与 SimWorld.panel_view() 逐字一致
+    # issue #457：会话态场景锁由 app 层附加到视图载荷（不放 world 层 panel_view）；
+    # issue #752 PR-2：当前光影模式预设由 app 层附加 lighting 字段（渲染器实例属性，
+    # 同 scene_locked 先例）。两个 app 层附加字段 pop 后，其余载荷与 panel_view()
+    # 逐字一致
     assert response.json()["scene_locked"] is False
+    assert response.json()["lighting"] is None  # FakeJpegRenderer 无光影能力 → null
     view = dict(response.json())
     view.pop("scene_locked")
+    view.pop("lighting")
     assert view == world.panel_view()
 
     source = (STATIC_DIR / "app.js").read_text(encoding="utf-8")

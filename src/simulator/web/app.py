@@ -49,6 +49,19 @@ fetch，服务端是普通路由，无连接生命周期/断线重连语义要�
 - POST /api/layouts/save             {name} 保存当前布局快照（持有中 ok:false + 原因；运动中 409）
 - POST /api/layouts/load             {name} 载入布局（场景锁/运动中 409；未知名 404；持有中/损坏 ok:false + 原因）
 - POST /api/layouts/delete           {name} 删除布局（未知名 404）
+- GET  /api/render/lighting          当前光影模式预设 {"preset": <id>}（渲染器实例属性）
+- POST /api/render/lighting          {preset} 切换光影模式：对 CAPTURE 与面板预览两个
+                                     渲染器 set_lighting（#752 PR-2）；缺字段/非字符串 422、
+                                     空串 400；**未知预设 id 不在本层校验**（预设表唯一数据源
+                                     在 JS 侧 lights.js，未知 id 在下次出图时抛 SimulatorError）
+
+**光影模式（#747 / #752 PR-2）**：预设表唯一数据源在 `web/static/scene/lights.js`
+（LIGHTING_PRESETS：default 标准顶光 / dim 压暗 / lights_off 关灯），Python 只存
+预设 id、不复制清单。`POST /api/render/lighting` 只改渲染器运行态（set_lighting，
+实际光照在下次出图时经 CapturePayload.lighting 由 JS 应用）；当前预设经本端点与
+面板视图载荷（`lighting` 字段，按 #457 scene_locked 先例由 app 层附加）双通道可读。
+**面板切换不写回 simulator.yaml**（`lighting` 节只作启动初值，见 config/mount.py——
+无「面板修改写回 yaml」的既有通用路径，不新造写回机制）。
 
 **拖拽钳制（issue #503）**：方块/托盘/任务卡的拖拽落点一律钳到隐形围栏内（对象整体
 留在围栏内，工作台局部系轴对齐正方形钳制，见 SimWorld.clamp_point_to_fence）；工作台
@@ -168,6 +181,17 @@ class _LayoutActionRequest(BaseModel):
     """布局存档操作请求（issue #507）：name = 布局名（save/load/delete 共用）。"""
 
     name: str
+
+
+class _LightingRequest(BaseModel):
+    """光影模式切换请求（#752 PR-2）：preset = lights.js LIGHTING_PRESETS 键。
+
+    非字符串/缺字段由 pydantic 422 拒绝；空串（含纯空白）在本端点显式 400 拒绝。
+    非空字符串一律放行——预设表唯一数据源在 JS 侧 lights.js，未知 id 在下次出图
+    时由 JS 抛 SimulatorError（Python 不复制清单）。
+    """
+
+    preset: str
 
 
 class _JogRequest(BaseModel):
@@ -296,6 +320,7 @@ def create_panel_app(
     renderer: SceneRenderer,
     executor: MotionExecutor | None = None,
     layout_store: LayoutStore | None = None,
+    capture_renderer: SceneRenderer | None = None,
 ) -> FastAPI:
     """创建仿真 Web 面板 FastAPI 应用。
 
@@ -310,6 +335,11 @@ def create_panel_app(
     layout_store（issue #507）为布局存档存取服务对象引用注入（缺省自建指向仓库
     `data/sim_layouts/`）；runner 显式传入与启动恢复同一个实例。save/load 端点
     的「运动中拒保存/载入」经注入的 executor.busy 判定（缺省 None 时跳过）。
+
+    capture_renderer（#752 PR-2）为 CAPTURE 全分辨率渲染器引用注入（runner 把
+    与 vision_server 同一个渲染器传入）：光影模式切换需对**两个**渲染器（CAPTURE
+    + 面板预览 renderer）同步 set_lighting——缺省 None 时 /api/render/lighting
+    只切 renderer（单渲染器测试零改动）。
     """
     app = FastAPI(title="仿真 Web 面板", docs_url=None, redoc_url=None, openapi_url=None)
     scene_lock = _SceneLock()
@@ -318,14 +348,17 @@ def create_panel_app(
     yaw_animator = YawAnimator(world)
 
     def _view() -> dict:
-        """面板视图载荷 + 会话态场景锁（app 层附加，world.panel_view() 保持纯 world 层）。
+        """面板视图载荷 + 会话态场景锁 + 当前光影模式预设（app 层附加，world 保持纯 world 层）。
 
         全部裁判/机械臂 POST 与 GET /api/panel/view 统一返回本函数结果——前端单轮询源
-        （10Hz）即可读到场景锁态，无需第二个轮询端点；锁是 web 层会话态，塞进 world
-        层方法会污染世界模型，故在 app 层附加 `scene_locked` 字段。
+        （10Hz）即可读到场景锁态与光影预设，无需第二个轮询端点；锁是 web 层会话态，
+        塞进 world 层方法会污染世界模型，故在 app 层附加 `scene_locked` 字段；光影
+        预设（#752 PR-2）同理在 app 层附加 `lighting` 字段（值 = 渲染器实例属性，
+        按 #457 scene_locked 先例，不放 world）。
         """
         view = world.panel_view()
         view["scene_locked"] = scene_lock.locked
+        view["lighting"] = renderer.lighting
         return view
 
     @app.exception_handler(SimulatorError)
@@ -517,6 +550,41 @@ def create_panel_app(
     async def set_scene_lock(body: _LockRequest) -> dict:
         scene_lock.locked = body.locked
         return _view()
+
+    # ---------- 光影模式（#747 / #752 PR-2） ----------
+    #
+    # 语义：preset 表唯一数据源在 JS 侧 lights.js（LIGHTING_PRESETS），Python 只存
+    # 预设 id、不复制清单；POST 只改渲染器运行态（set_lighting，实际光照在下次出图
+    # 时经 CapturePayload.lighting 由 JS 应用）。切换对两个渲染器（CAPTURE 全分辨率
+    # + 面板预览）同步——面板页（用户浏览器场景）由前端轮询视图载荷 lighting 字段
+    # 后 applyLighting 即时同步；CAPTURE 出图页在下次 render 时生效。**不写回
+    # simulator.yaml**（`lighting` 节只作启动初值，见 config/mount.py docstring）。
+
+    @app.get("/api/render/lighting")
+    async def get_lighting() -> dict:
+        """当前光影模式预设（面板渲染器实例属性；GET 独立端点供 curl/测试读取）。
+
+        前端面板场景的即时同步经视图载荷 `lighting` 字段（_view 附加）轮询获得，
+        本端点是同一值的独立读取通道。无光影能力的渲染器（如 FakeJpegRenderer）
+        返回 {"preset": null}。
+        """
+        return {"preset": renderer.lighting}
+
+    @app.post("/api/render/lighting")
+    async def set_lighting(body: _LightingRequest) -> dict:
+        """切换光影模式：对 CAPTURE 与面板预览两个渲染器同步 set_lighting。
+
+        空串（含纯空白）→ 400；缺字段/非字符串由 pydantic 422。非空字符串一律
+        放行——预设表唯一数据源在 JS 侧 lights.js，**未知预设 id 不在本层校验**，
+        在下次出图时由 JS 抛 SimulatorError（Python 不复制清单、不做静默回落）。
+        """
+        preset = body.preset.strip()
+        if not preset:
+            raise HTTPException(status_code=400, detail="preset 不能为空串")
+        renderer.set_lighting(preset)
+        if capture_renderer is not None:
+            capture_renderer.set_lighting(preset)
+        return {"preset": preset}
 
     # ---------- 吸盘按钮 + 姿态人工干预（issue #503/#508） ----------
     #

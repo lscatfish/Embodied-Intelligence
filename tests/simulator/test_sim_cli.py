@@ -108,6 +108,82 @@ async def test_run_sim_full_stack_and_graceful_shutdown(tmp_path):
         await probe_server.wait_closed()
 
 
+def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path):
+    """runner 缺省构造的两个 WebGLRenderer 收到 lighting=load_lighting_preset()，
+    且面板 /api/render/lighting 能对两个渲染器（CAPTURE + 面板预览）同步切换
+    （#752 PR-2）。
+
+    monkeypatch WebGLRenderer 为记录构造参数的替身（不拉浏览器）+ monkeypatch
+    load_lighting_preset 返回特定预设——注入缝既有模式（替身只伪造浏览器 I/O，
+    布局恢复/编排断言不受浏览器环境门控）。
+    """
+    import httpx
+
+    import simulator.runner as runner_module
+
+    constructed = []
+
+    class SpyingRenderer(FakeJpegRenderer):
+        """记录构造参数与 set_lighting 切换的替身（渲染仍走 FakeJpegRenderer）。"""
+
+        def __init__(self, camera=None, page_url=None, lighting=None, width=3072, height=2048):
+            super().__init__(width=width, height=height)
+            self.camera = camera
+            self._lighting = lighting
+            constructed.append(self)
+
+        @property
+        def lighting(self):
+            return self._lighting
+
+        def set_lighting(self, preset):
+            self._lighting = preset
+
+    monkeypatch.setattr(runner_module, "WebGLRenderer", SpyingRenderer)
+    monkeypatch.setattr(runner_module, "load_lighting_preset", lambda: "dim")
+
+    started: list[SimEndpoints] = []
+
+    async def _run() -> None:
+        task = asyncio.create_task(
+            run_sim(
+                host="127.0.0.1",
+                robot_port=0,
+                vision_port=0,
+                panel_port=0,
+                seed=42,
+                image_dir=tmp_path / "images",
+                time_scale=100.0,
+                layout_root=tmp_path / "layouts",
+                on_started=started.append,
+            )
+        )
+        try:
+            for _ in range(250):  # 最多等 5s 面板进入服务态
+                if started:
+                    break
+                await asyncio.sleep(0.02)
+            assert started, "仿真三件套未在超时内就绪"
+            endpoints = started[0]
+            # 两个渲染器（CAPTURE + 面板预览）构造都收到同一启动初值 dim
+            assert [r.lighting for r in constructed] == ["dim", "dim"]
+            # 分辨率：CAPTURE 全分辨率、面板预览 768×512（issue #642）
+            assert constructed[0].camera.width == 3072
+            assert constructed[1].camera.width == 768
+            async with httpx.AsyncClient(trust_env=False) as http:
+                assert (await http.get(f"{endpoints.panel_url}/api/render/lighting")).json() == {"preset": "dim"}
+                response = await http.post(f"{endpoints.panel_url}/api/render/lighting", json={"preset": "lights_off"})
+                assert response.status_code == 200
+                assert response.json() == {"preset": "lights_off"}
+            # 面板 API 对两个渲染器同步切换（capture_renderer 注入 create_panel_app）
+            assert [r.lighting for r in constructed] == ["lights_off", "lights_off"]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(_run())
+
+
 # ---------- 启动恢复 last 布局（issue #507） ----------
 
 
