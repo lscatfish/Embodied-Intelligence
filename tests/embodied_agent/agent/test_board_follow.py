@@ -284,7 +284,7 @@ class TestGameStartAlignment:
 
     @staticmethod
     def _anchor_at(*, dx: float = 0.0):
-        from embodied_agent.calibration.board_pose import SlotObservation
+        from embodied_agent.calibration.board.pose import SlotObservation
 
         return {
             key: SlotObservation(x_m=xy[0] + dx, y_m=xy[1], frame_angle_deg=_FRAME_ANGLE)

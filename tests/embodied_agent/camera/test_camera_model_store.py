@@ -296,7 +296,7 @@ def test_resolve_fingerprints_distortion_apply_false_changes_camera_fingerprint(
     （经验失效链诚实清零语义，#670 期 1）。"""
     from camera_model_testkit import build_backend
 
-    from embodied_agent.calibration.placement import resolve_calibration_fingerprints
+    from embodied_agent.calibration.placement.correction import resolve_calibration_fingerprints
 
     store, _backend, _archives = build_backend(tmp_path)
     on = resolve_calibration_fingerprints(store, distortion_apply=True)

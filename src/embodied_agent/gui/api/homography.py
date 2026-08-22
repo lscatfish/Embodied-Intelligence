@@ -26,8 +26,8 @@ import asyncio
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from embodied_agent.calibration.homography_sweep import HomographySessionError, HomographySweepService
-from embodied_agent.calibration.plane_session import (
+from embodied_agent.calibration.homography.sweep import HomographySessionError, HomographySweepService
+from embodied_agent.calibration.plane.session import (
     DEFAULT_GRID_STEP_MM,
     PlaneCalibrationError,
     PlaneCalibrationService,
@@ -185,7 +185,7 @@ def create_homography_router(
 
     @router.get("/calibration/homography/shapes")
     async def homography_shapes():
-        from embodied_agent.calibration.grid_shapes import shapes_info
+        from embodied_agent.calibration.homography.grid_shapes import shapes_info
 
         return {"shapes": shapes_info()}
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from embodied_agent.calibration.placement import PlacementCorrectionStore
+from embodied_agent.calibration.placement.correction import PlacementCorrectionStore
 
 
 def test_unfinished_session_marker_survives_restart_until_explicit_clear(tmp_path):

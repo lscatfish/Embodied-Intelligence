@@ -45,7 +45,7 @@ from camera_model_testkit import (  # noqa: E402
 )
 from color_testkit import EN_RED  # noqa: E402
 
-from embodied_agent.calibration.homography_sweep import HomographySessionError, HomographySweepService  # noqa: E402
+from embodied_agent.calibration.homography.sweep import HomographySessionError, HomographySweepService  # noqa: E402
 from embodied_agent.camera.store import CameraModelStore  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
 from robot_protocol.colors import ZH_TO_EN  # noqa: E402
@@ -400,7 +400,7 @@ async def test_sequence_minus_tip_step_runs_unchanged(tmp_path, monkeypatch):
     """「删除归中」式抽检（规范 §8 锚点 2，issue #672 期 3）：CupTipDualTouchStep
     从序列删除后其余步骤零改动照常执行——anchor 确认直接进扫点（游标连跳），
     发布模型杯尖偏心 None（缺省回退），序列视图只剩三步。"""
-    from embodied_agent.calibration import homography_sweep as hs
+    from embodied_agent.calibration.homography import sweep as hs
 
     monkeypatch.setattr(hs, "HOMOGRAPHY_SEQUENCE", (hs.AnchorTouchStep, hs.SweepStep, hs.ReviewFinishStep))
     service, _robot, store = _make_service(tmp_path)

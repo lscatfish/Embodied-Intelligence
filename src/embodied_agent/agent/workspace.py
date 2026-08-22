@@ -11,7 +11,7 @@
    写盘失败两边一致停在旧世界,返回 False 由调用方走中止路径(无半同步)。
 
 行为语义与原 WorldState/BoardPoseFollower 逐条对应(B 路线:重构不改行为)。
-VisionService 只观测、不持有本状态;calibration/board_pose.py 保持内部纯数学 seam。
+VisionService 只观测、不持有本状态;calibration/board/pose.py 保持内部纯数学 seam。
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Literal
 
-from embodied_agent.calibration.board_pose import (
+from embodied_agent.calibration.board.pose import (
     BoardTransform,
     SlotObservation,
     estimate_board_transform,
@@ -32,7 +32,7 @@ from robot_protocol.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.workspace_keys import constellation_key as _constellation_key
 
 if TYPE_CHECKING:
-    from embodied_agent.calibration.compensation_session import PlacementCompensationService
+    from embodied_agent.calibration.compensation.session import PlacementCompensationService
 
 # 位置偏离触发阈值(米):沿用 #272 warning 阈值——槽位间距约 85mm,25mm 远在
 # 半间距之下、检测噪声之上

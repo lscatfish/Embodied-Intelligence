@@ -434,9 +434,9 @@ def serve() -> None:
     )
 
     # 放置专用六自由度校正：全局结果始终由当前基础标定下的生效样本派生。
-    from embodied_agent.calibration.placement import PlacementCorrectionStore
-    from embodied_agent.calibration.placement_session import PlacementCorrectionService
-    from embodied_agent.calibration.verticality import VerticalityStore
+    from embodied_agent.calibration.placement.correction import PlacementCorrectionStore
+    from embodied_agent.calibration.placement.session import PlacementCorrectionService
+    from embodied_agent.calibration.verticality.math import VerticalityStore
 
     # 垂直度校正存储先于各服务创建：指纹并入两层指纹链（issue #268 失效链）
     verticality_store = VerticalityStore()
@@ -456,8 +456,8 @@ def serve() -> None:
     )
 
     # 放置自动补偿校正：独立 yaw 与共享工具推压经验只读注入放置热路径（issue #265/#328）。
-    from embodied_agent.calibration.compensation_session import PlacementCompensationService
-    from embodied_agent.calibration.compensation_store import PlacementCompensationStore
+    from embodied_agent.calibration.compensation.session import PlacementCompensationService
+    from embodied_agent.calibration.compensation.store import PlacementCompensationStore
     from embodied_agent.motion.optical_centering import CenteredMeasurement
 
     compensation_store = PlacementCompensationStore()
@@ -494,7 +494,7 @@ def serve() -> None:
     # ΔT_mean 折算迁移（issue #331 切片 1，ADR 0013）：启动时一次性把存量人工六自由度
     # 折算进垂直度/共享 yaw/工具推压/高度偏移四个 owner。必须在垂直度服务构建之前
     # （其构造函数缓存 ΔR），迁移后刷新两个校正服务的快照。
-    from embodied_agent.calibration.placement_migration import run_placement_migration
+    from embodied_agent.calibration.placement.migration import run_placement_migration
 
     migration_audit = run_placement_migration(
         placement_store=placement_store,
@@ -518,7 +518,7 @@ def serve() -> None:
     workspace = AssemblyWorkspace(placement_compensation, log=gui.logger.log)
 
     # 吸盘垂直度标定（issue #268/#254）：确认后触发失效链——ΔT_mean 与补偿经验作废
-    from embodied_agent.calibration.verticality_session import VerticalityCalibrationService
+    from embodied_agent.calibration.verticality.session import VerticalityCalibrationService
 
     def _on_verticality_change() -> None:
         placement_correction.refresh_current_correction()

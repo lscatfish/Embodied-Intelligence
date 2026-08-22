@@ -29,18 +29,18 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 
-from embodied_agent.calibration.board_observation import observe_board
-from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation, estimate_board_transform
-from embodied_agent.calibration.compensation import (
+from embodied_agent.calibration.board.observation import observe_board
+from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation, estimate_board_transform
+from embodied_agent.calibration.compensation.core import (
     REGRESSION_MIN_SAMPLES,
     REGRESSION_MIN_SPAN_DEG,
     frame_yaw_error_deg,
     grip_angle_regression,
     transport_rotation_deg,
 )
-from embodied_agent.calibration.compensation_experience import CompensationExperience
-from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
-from embodied_agent.calibration.placement import resolve_calibration_fingerprints
+from embodied_agent.calibration.compensation.experience import CompensationExperience
+from embodied_agent.calibration.compensation.store import ExperienceState, PlacementCompensationStore
+from embodied_agent.calibration.placement.correction import resolve_calibration_fingerprints
 from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
@@ -647,7 +647,7 @@ class PlacementCompensationService:
     async def _observe_board_in_session(self) -> dict[str, SlotObservation]:
         """会话内全板观测（ADR 0013）：空槽带框角；本轮已放块仅中心进 constellation。
 
-        编排本体在 calibration/board_observation.py（issue #388 单点化）；会话差异面
+        编排本体在 calibration/board/observation.py（issue #388 单点化）；会话差异面
         在此注入：颜色集取会话在用的槽/块英文色去重（与锚点键口径一致）、
         waypoint 固定 TARGET_WAYPOINT、先验查询走会话锚点、已放块清单取
         session_placed_map（复检失败也计入）、无证据 stage 包装。

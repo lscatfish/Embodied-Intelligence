@@ -1,4 +1,4 @@
-"""标定会话共享的拍照与检测原语（issue #649 模块拆分后 homography_sweep 与 plane_session 共用）。
+"""标定会话共享的拍照与检测原语（issue #649 模块拆分后 homography/sweep 与 plane/session 共用）。
 
 CAPTURE 与帧检测的编排两处会话共用，抽到本模块单点实现，避免跨模块复制工具函数
 （tests/AGENTS.md「同一功能禁止重复实现」纪律）。逐检测面积口径估高原语

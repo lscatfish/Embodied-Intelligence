@@ -209,7 +209,7 @@ class TestCalibrationRealDetection:
         img_path = str(img_dir / "00_test.jpeg")
         cv2.imwrite(img_path, img)
 
-        # mock context（homography_sweep 需要 ctx.vision.capture_task_card）
+        # mock context（homography/sweep 需要 ctx.vision.capture_task_card）
         ctx = MagicMock()
         ctx.vision.capture_task_card = AsyncMock(return_value=img_path)
         gui.get_context = MagicMock(return_value=ctx)

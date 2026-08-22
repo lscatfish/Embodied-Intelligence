@@ -4,7 +4,7 @@
 → 已放块清单非空则 detect_blocks_multi（逐检测估高，#590）→ 按先验选槽
 （槽观测优先带框角、已放块中心顶替缺测槽且 frame_angle=None）→ 灭灯（try/finally）。
 
-两个调用方（会话侧 compensation_session / 任务侧 board_follow）的业务差异全部以
+两个调用方（会话侧 compensation/session / 任务侧 board_follow）的业务差异全部以
 参数注入保留，本模块不做任何业务选择：
 
 | 注入参数 | 语义 |
@@ -28,7 +28,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
-from embodied_agent.calibration.board_pose import SlotObservation
+from embodied_agent.calibration.board.pose import SlotObservation
 from embodied_agent.vision.models import TrayObject
 from robot_protocol.workspace_keys import constellation_key
 

@@ -16,10 +16,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from embodied_agent.calibration.homography_sweep import HomographySessionError
-from embodied_agent.calibration.placement_session import PlacementCorrectionError
-from embodied_agent.calibration.plane_session import PlaneCalibrationError
-from embodied_agent.calibration.verticality_session import VerticalityCalibrationError
+from embodied_agent.calibration.homography.sweep import HomographySessionError
+from embodied_agent.calibration.placement.session import PlacementCorrectionError
+from embodied_agent.calibration.plane.session import PlaneCalibrationError
+from embodied_agent.calibration.verticality.session import VerticalityCalibrationError
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.api.motion_control import create_motion_control_router
 from embodied_agent.gui.server import GuiServer
@@ -98,13 +98,13 @@ class TestActiveEndpoint:
         """GET /api/motion/step-options 单源锁（issue #704）：档位表逐值等于生产
         会话常量（placement TRANSLATION_STEPS_MM / 两会话 ROTATION_STEPS_DEG）——
         前端下拉数据源与后端 jog 精确匹配口径由同一份常量派生，改档只动常量。"""
-        from embodied_agent.calibration.placement_session import (
+        from embodied_agent.calibration.placement.session import (
             ROTATION_STEPS_DEG as PLACEMENT_ROT,
         )
-        from embodied_agent.calibration.placement_session import (
+        from embodied_agent.calibration.placement.session import (
             TRANSLATION_STEPS_MM,
         )
-        from embodied_agent.calibration.verticality_session import (
+        from embodied_agent.calibration.verticality.session import (
             ROTATION_STEPS_DEG as VERTICALITY_ROT,
         )
 

@@ -362,7 +362,7 @@ class OpenCVDetectBackend:
 def validate_observation_pose(model: GlobalCameraModel, capture_pose: RobotPose) -> None:
     """拍照朝向守卫（ADR 0014 观测 RZ 锁定）：相对标定基准旋转 >1° 拒绝解算。
 
-    单一公开实现——backend 内部检测入口与标定会话（plane_session 等）共用的姿态守卫，
+    单一公开实现——backend 内部检测入口与标定会话（plane/session 等）共用的姿态守卫，
     跨模块不触达私有 API（issue #649 评审 J2）。
     """
     rotation_deg = quaternion_angle_deg(capture_pose.quaternion, model.reference_pose.quaternion)

@@ -1,4 +1,4 @@
-"""全局相机模型标定会话服务（issue #590；#649 收口为纯模型会话，槽底/台面拆到 plane_session）。
+"""全局相机模型标定会话服务（issue #590；#649 收口为纯模型会话，槽底/台面拆到 plane/session）。
 
 序列引擎形态（issue #672 期 3 PR-A）：流程 = 显式动作序列 ``HOMOGRAPHY_SEQUENCE``
 （序列即数据），四个步骤对象实现统一四方法契约（``sequence.CalibrationStep`` 的
@@ -14,7 +14,7 @@ prepare / confirm / skip / view，无 run）：
    检测目标 = 标定块彩色顶面，点对合成沿用平移恒等式 world = F + (P_obs − P_i)；
 4. review（必需）：复核——confirm 载荷带 ``{"index"}`` 为单点重扫、缺省即 finish
    求解模型（含畸变自标定，结构化 DLT + Nelder-Mead）→ 质量闸 → 直接发布相机模型
-   （平面存档缺省，模块 2 plane_session 另行标定）。
+   （平面存档缺省，模块 2 plane/session 另行标定）。
 
 步骤间传递中间结果的唯一通道是会话状态对象（``CameraCalibrationSession``）上的
 显式字段（规范 §2.2 硬条款）；序列游标由 ``SequenceRunner`` 随会话持有（引擎不
@@ -38,12 +38,10 @@ try:
 except ImportError:
     cv2 = None  # type: ignore[assignment]
 
-from embodied_agent.calibration.capture_utils import capture_for_session, detect_frame
-from embodied_agent.calibration.cup_eccentricity import CupEccentricityError, solve_cup_eccentricity
-from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
-from embodied_agent.calibration.plane_session import is_valid_jog_step_mm
-from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, SequenceRunner
-from embodied_agent.calibration.sweep_reachability import (
+from embodied_agent.calibration.homography.capture_utils import capture_for_session, detect_frame
+from embodied_agent.calibration.homography.cup_eccentricity import CupEccentricityError, solve_cup_eccentricity
+from embodied_agent.calibration.homography.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
+from embodied_agent.calibration.homography.reachability import (
     ESTIMATED_ANCHOR_DROP_M,
     describe_gate_failure,
     find_unreachable,
@@ -51,6 +49,8 @@ from embodied_agent.calibration.sweep_reachability import (
     parse_tier_raises,
     tier_step_m,
 )
+from embodied_agent.calibration.plane.session import is_valid_jog_step_mm
+from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, SequenceRunner
 from embodied_agent.camera.model import GlobalCameraModel, SweepTier
 from embodied_agent.camera.store import CameraModelStore, effective_camera_model
 from embodied_agent.config import AppConfig
@@ -206,7 +206,7 @@ class CameraCalibrationSession:
         """当前档 (X, Y) 双步长（米，issue #670 期 2 可变长宽比）。
 
         Y 步长 = X 步长公式独立套用 grid_step_y_mm（None 时与 X 同值）；
-        公式单点实现于 sweep_reachability.tier_step_m（与可达性判定共用，issue #632）。
+        公式单点实现于 homography/reachability.tier_step_m（与可达性判定共用，issue #632）。
 
         scale=0（默认配置）按几何距离比自动放大（抬高档距锚点更远、相似三角形）；
         scale>0 为固定倍率覆盖（US23 物理常数进配置）。
@@ -660,7 +660,7 @@ class ReviewFinishStep(HomographyStep):
 
     质量门：重投影/跨档一致性超阈值 → 阻断不入库（US7 自检）；confirmed 占比低 →
     warning（可救场复核）。发布后会话即清（终态，由服务 teardown），槽底/台面由
-    独立平面标定模块（plane_session）另行标定。人工剔除走旁路 exclude 端点。
+    独立平面标定模块（plane/session）另行标定。人工剔除走旁路 exclude 端点。
     """
 
     id = "review"

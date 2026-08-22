@@ -7,13 +7,13 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from embodied_agent.calibration.compensation import (
+from embodied_agent.calibration.compensation.core import (
     SharedYawEstimator,
     ToolPushEstimator,
     frame_yaw_error_deg,
     transport_rotation_deg,
 )
-from embodied_agent.calibration.compensation_estimator import (
+from embodied_agent.calibration.compensation.estimator import (
     REASON_GATE_SOFT,
     REASON_HARD_REJECT,
     IngestionReceipt,

@@ -16,7 +16,7 @@ from embodied_agent.agent.tasks.observation_stations import (
     OBSERVATION_STATIONS_SCHEMA_VERSION,
     ObservationStationStore,
 )
-from embodied_agent.calibration.placement import PlacementCorrectionStore
+from embodied_agent.calibration.placement.correction import PlacementCorrectionStore
 from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.motion.configuration import (
     MotionConfigurationError,

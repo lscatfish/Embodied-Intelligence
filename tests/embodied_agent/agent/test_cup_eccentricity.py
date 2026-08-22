@@ -7,7 +7,7 @@ import math
 
 import pytest
 
-from embodied_agent.calibration.cup_eccentricity import (
+from embodied_agent.calibration.homography.cup_eccentricity import (
     MAX_ECCENTRICITY_M,
     CupEccentricityError,
     solve_cup_eccentricity,

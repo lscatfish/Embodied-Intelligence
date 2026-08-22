@@ -236,7 +236,7 @@ class ToolPushEstimator:
         integrator: EmaIntegrator | None = None,
     ) -> None:
         """组合式构造；alpha/reject_radius_m 便捷参数分别路由到 integrator/policy
-        （保留既有调用面，如 placement_migration 迁移装配），直接传 policy/integrator 可完全定制。"""
+        （保留既有调用面，如 placement/migration 迁移装配），直接传 policy/integrator 可完全定制。"""
         correction = correction if correction is not None else ToolPushCorrection()
         policy = policy if policy is not None else GatedIngestionPolicy(reject_radius_m=reject_radius_m)
         integrator = integrator if integrator is not None else EmaIntegrator(alpha=alpha)
@@ -485,10 +485,10 @@ def grip_angle_regression(samples: list[dict[str, Any]]) -> dict[str, Any] | Non
     }
 
 
-# 底部导入（依赖方向：compensation.py → compensation_estimator.py 的入账回执与拒收原因词表）。
-# 放在所有类定义之后：compensation_estimator.py 底部也会 import 本文件的两个估计器类做登记，
+# 底部导入（依赖方向：compensation/core.py → compensation/estimator.py 的入账回执与拒收原因词表）。
+# 放在所有类定义之后：compensation/estimator.py 底部也会 import 本文件的两个估计器类做登记，
 # 只要本文件的类已定义完成，双向底部导入在任一模块先被导入时都安全。
-from embodied_agent.calibration.compensation_estimator import (  # noqa: E402, I001
+from embodied_agent.calibration.compensation.estimator import (  # noqa: E402, I001
     REASON_GATE_SOFT,
     REASON_HARD_REJECT,
     IngestionReceipt,

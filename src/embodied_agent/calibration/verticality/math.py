@@ -29,7 +29,7 @@ from embodied_agent.atomic_io import (
     write_json_verified,
     write_session_marker,
 )
-from embodied_agent.calibration.placement import DEFAULT_CALIBRATION_ROOT, relative_correction
+from embodied_agent.calibration.placement.correction import DEFAULT_CALIBRATION_ROOT, relative_correction
 from robot_protocol.compensation_math import RigidCorrection
 from robot_protocol.pose import RobotPose
 

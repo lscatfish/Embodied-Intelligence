@@ -38,8 +38,8 @@ try:
 except ImportError:
     cv2 = None  # type: ignore[assignment]
 
-from embodied_agent.calibration.capture_utils import capture_for_session, detect_frame
-from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
+from embodied_agent.calibration.homography.capture_utils import capture_for_session, detect_frame
+from embodied_agent.calibration.homography.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
 from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, SequenceRunner
 from embodied_agent.camera.store import CameraModelStore, PlaneArchives, StoredCameraModel
 from embodied_agent.config import AppConfig

@@ -1,4 +1,4 @@
-"""sweep_reachability 纯函数直测（issue #632）。
+"""homography/reachability 纯函数直测（issue #632）。
 
 红灯场景是 2026-08-21 现场事故的逐位复刻：target_area_obs 观察位 + anchor
 0.0943m + 步长 40mm 下，档 3 点 1（grid3x3 最远角）距基座 0.9007m，超出
@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import pytest
 
-from embodied_agent.calibration.grid_shapes import resolve_shape
-from embodied_agent.calibration.sweep_reachability import (
+from embodied_agent.calibration.homography.grid_shapes import resolve_shape
+from embodied_agent.calibration.homography.reachability import (
     AUBO_I5_WORK_RADIUS_M,
     SWEEP_REACH_MARGIN_M,
     describe_gate_failure,
@@ -34,7 +34,7 @@ SHAPE = resolve_shape("grid3x3")
 
 class TestConstantSingleSource:
     def test_radius_reexport_matches_protocol(self):
-        """sweep_reachability 再导出的半径常量与 robot_protocol 单一来源一致。"""
+        """homography/reachability 再导出的半径常量与 robot_protocol 单一来源一致。"""
         assert AUBO_I5_WORK_RADIUS_M == PROTOCOL_RADIUS == 0.8865
 
 

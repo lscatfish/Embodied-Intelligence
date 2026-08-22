@@ -14,7 +14,7 @@ import asyncio
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from embodied_agent.calibration.verticality_session import (
+from embodied_agent.calibration.verticality.session import (
     VerticalityCalibrationError,
     VerticalityCalibrationService,
 )

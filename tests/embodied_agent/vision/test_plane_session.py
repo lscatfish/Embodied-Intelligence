@@ -36,7 +36,7 @@ from camera_model_testkit import (  # noqa: E402
 )
 from color_testkit import EN_RED  # noqa: E402
 
-from embodied_agent.calibration.plane_session import (  # noqa: E402
+from embodied_agent.calibration.plane.session import (  # noqa: E402
     PLANE_SEQUENCE,
     PlaneCalibrationError,
     PlaneCalibrationService,

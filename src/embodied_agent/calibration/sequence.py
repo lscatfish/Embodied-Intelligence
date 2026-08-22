@@ -15,7 +15,7 @@ confirm 逐次推进），``SequenceRunner`` 持步骤元组与游标驱动 prep
 引擎不发明持久化：序列状态（游标/跳过标记）由会话服务对象随会话持有，引擎
 实例与所在会话同生命周期；步骤对象零会话状态（全部状态在 ctx 上）。
 
-序列即数据：步骤元组（如 ``homography_sweep.HOMOGRAPHY_SEQUENCE``）是序列的
+序列即数据：步骤元组（如 ``homography/sweep.HOMOGRAPHY_SEQUENCE``）是序列的
 唯一声明——删除/替换一步只改元组，其余步骤零改动（「删除归中」式抽检的依据）。
 """
 

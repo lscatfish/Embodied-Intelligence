@@ -14,7 +14,7 @@ cv2 = pytest.importorskip("cv2")
 from fastapi import FastAPI  # noqa: E402  # cv2 importorskip 之后的延迟导入
 from fastapi.testclient import TestClient  # noqa: E402
 
-from embodied_agent.calibration.grid_shapes import GRID_SHAPES, resolve_shape, shapes_info  # noqa: E402
+from embodied_agent.calibration.homography.grid_shapes import GRID_SHAPES, resolve_shape, shapes_info  # noqa: E402
 
 
 class TestGridShapes:
