@@ -8,14 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from embodied_agent.calibration.placement import (
-    PlacementCorrectionStore,
-    PlacementSample,
-    RigidCorrection,
-)
+from embodied_agent.calibration.placement import PlacementCorrectionStore, PlacementSample
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationRepository
 from embodied_agent.robot.waypoint import DEFAULT_WAYPOINTS
 from embodied_agent.runtime_config import RuntimeConfigError, prepare_runtime_config
+from robot_protocol.compensation_math import RigidCorrection
 from robot_protocol.pose import RobotPose
 
 

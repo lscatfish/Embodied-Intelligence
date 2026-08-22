@@ -21,7 +21,7 @@ from embodied_agent.agent.tasks.assembly_position_prior import (
     DEFAULT_TRAY_MAPPING_STATION,
     MappingStation,
 )
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS
 
 Area = Literal["source", "target"]
 

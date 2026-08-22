@@ -9,13 +9,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from embodied_agent.calibration.compensation import ToolPushCorrection, apply_world_compensation
-from embodied_agent.calibration.placement import RigidCorrection
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.placement_composition import PlacementCorrectionStack
 from embodied_agent.robot.placement_math import PickTarget
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
+from robot_protocol.compensation_math import RigidCorrection, ToolPushCorrection, apply_world_compensation
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
 from robot_protocol.speed import PickPlaceSpeeds, SpeedGear
 

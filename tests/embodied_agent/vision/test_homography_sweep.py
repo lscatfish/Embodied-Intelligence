@@ -48,9 +48,9 @@ from color_testkit import EN_RED  # noqa: E402
 from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
 from embodied_agent.calibration.homography_sweep import HomographySessionError, HomographySweepService  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
-from embodied_agent.vision.colors import ZH_TO_EN  # noqa: E402
+from robot_protocol.colors import ZH_TO_EN  # noqa: E402
 from robot_protocol.pose import RobotPose, rpy_to_quaternion  # noqa: E402
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 
 # 场景几何随 testkit 单一定义（#672 期 3 收敛）；保留短名供断言引用
 BLOCK_XY = SWEEP_BLOCK_XY

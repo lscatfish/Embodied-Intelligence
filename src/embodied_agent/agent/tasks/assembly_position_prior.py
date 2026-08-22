@@ -18,10 +18,11 @@ from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
-from embodied_agent.robot.waypoint import TARGET_AREA_OBS, pose_is_taught
-from embodied_agent.vision.colors import ZH_TO_EN, to_zh
+from embodied_agent.robot.waypoint import pose_is_taught
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
+from robot_protocol.colors import ZH_TO_EN, to_zh
 from robot_protocol.pose import RobotPose
+from robot_protocol.waypoint_names import TARGET_AREA_OBS
 
 if TYPE_CHECKING:
     from embodied_agent.agent.context import CancellationGuard

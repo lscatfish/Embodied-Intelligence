@@ -42,7 +42,6 @@ from embodied_agent.calibration.camera_model_store import CameraModelStore, effe
 from embodied_agent.calibration.capture_utils import capture_for_session, detect_frame
 from embodied_agent.calibration.cup_eccentricity import CupEccentricityError, solve_cup_eccentricity
 from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
-from embodied_agent.calibration.placement import RigidCorrection, apply_correction
 from embodied_agent.calibration.plane_session import is_valid_jog_step_mm
 from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, SequenceRunner
 from embodied_agent.calibration.sweep_reachability import (
@@ -57,6 +56,7 @@ from embodied_agent.config import AppConfig
 from embodied_agent.motion.optical_centering import centered_capture_pose
 from embodied_agent.vision.opencv.camera_model import GlobalCameraModel, SweepTier
 from embodied_agent.vision.opencv.detection_service import DetectionService
+from robot_protocol.compensation_math import RigidCorrection, apply_correction
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 
 # 每档最少确认点数（结构化 DLT 需要跨档共享约束；与模型的下限一致）

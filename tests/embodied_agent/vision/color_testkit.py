@@ -5,7 +5,7 @@
 不进本模块，留在各测试文件。
 """
 
-from embodied_agent.vision.colors import ZH_TO_EN
+from robot_protocol.colors import ZH_TO_EN
 
 ZH_RED = "红"
 ZH_ORANGE = "橙"

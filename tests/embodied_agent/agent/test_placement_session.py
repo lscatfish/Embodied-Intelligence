@@ -37,7 +37,6 @@ from embodied_agent.calibration.camera_model_store import CameraModelStore  # no
 from embodied_agent.calibration.placement import (  # noqa: E402
     PlacementCorrectionStore,
     PlacementSample,
-    RigidCorrection,
 )
 from embodied_agent.calibration.placement_session import (  # noqa: E402
     ABNORMAL_TRANSLATION_M,
@@ -54,6 +53,7 @@ from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
 from embodied_agent.robot.motion_hub import MotionControlHub  # noqa: E402
+from robot_protocol.compensation_math import RigidCorrection  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
 
 

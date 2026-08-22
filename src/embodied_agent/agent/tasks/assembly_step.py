@@ -20,10 +20,10 @@ from typing import TYPE_CHECKING, Literal
 from embodied_agent.agent.tasks.assembly_position_prior import DEFAULT_TRAY_MAPPING_STATION
 from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS
-from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.service import VisionSelectionResult
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
+from robot_protocol.colors import to_zh
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS
 
 if TYPE_CHECKING:
     from embodied_agent.agent.context import CancellationGuard

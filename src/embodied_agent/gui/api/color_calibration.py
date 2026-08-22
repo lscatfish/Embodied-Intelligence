@@ -9,8 +9,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.gui.server import GuiServer
-from embodied_agent.vision.colors import ZH_TO_EN, to_en
 from embodied_agent.vision.opencv.color_profile import sample_color_region
+from robot_protocol.colors import ZH_TO_EN, to_en
 
 
 class ColorCaptureRequest(BaseModel):

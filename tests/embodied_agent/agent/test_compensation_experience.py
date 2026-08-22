@@ -12,12 +12,10 @@ import asyncio
 import pytest
 
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
-from embodied_agent.calibration.compensation import (
-    SharedYawEstimator,
-    ToolPushCorrection,
-)
+from embodied_agent.calibration.compensation import SharedYawEstimator
 from embodied_agent.calibration.compensation_experience import CompensationExperience
 from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
+from robot_protocol.compensation_math import ToolPushCorrection
 
 FINGERPRINTS = {"source": "fp_s", "tray_floor": "fp_f", "tray_block_top": "fp_t"}
 

@@ -6,18 +6,17 @@ import json
 from pathlib import Path
 
 from robot_protocol.pose import RobotPose
-
-# 生产航点名常量（单一事实来源，issue #578 收 SCENE_OBS 等 4 个、issue #618 补
-# home/spare_*）：全仓库消费方一律 import 引用，不得再出现独立字面量。
-SCENE_OBS = "scene_obs"
-TASK_CARD_OBS = "task_card_obs"
-SOURCE_AREA_OBS = "source_area_obs"
-TARGET_AREA_OBS = "target_area_obs"
-HOME = "home"
-SPARE_1 = "spare_1"
-SPARE_2 = "spare_2"
-SPARE_3 = "spare_3"
-SPARE_4 = "spare_4"
+from robot_protocol.waypoint_names import (  # 内部消费：DEFAULT_WAYPOINTS 键引用；对外不再转发（issue #679，全仓消费方直连 robot_protocol.waypoint_names）
+    HOME,
+    SCENE_OBS,
+    SOURCE_AREA_OBS,
+    SPARE_1,
+    SPARE_2,
+    SPARE_3,
+    SPARE_4,
+    TARGET_AREA_OBS,
+    TASK_CARD_OBS,
+)
 
 
 def _wp(

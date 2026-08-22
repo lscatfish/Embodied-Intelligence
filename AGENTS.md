@@ -62,7 +62,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | 模块 | 一句话定位 | 文档 |
 | ------ | ------ | ------ |
 | `src/embodied_agent/` 顶层文件 | cli/config/health/net 等公共骨架 | [AGENTS.md](src/embodied_agent/AGENTS.md) |
-| `src/robot_protocol/` | 中立协议底座包：Agent 与 Simulator 共同依赖的线路协议原语（`RobotPose`、四元数/RPY/旋转矩阵姿态数学、`SpeedGear` 五挡速度表、AUBO-i5 工作半径常量 `limits.py`），纯值/纯数学/常量、无 I/O（ADR 0017） | — |
+| `src/robot_protocol/` | 中立协议底座包：Agent 与 Simulator 共同依赖的线路协议原语（`RobotPose`、四元数/RPY/旋转矩阵姿态数学、`SpeedGear` 五挡速度表、AUBO-i5 工作半径常量 `limits.py`），及依赖下沉的共享数学/词汇表（六色 ZH↔EN `colors`、constellation 键公式 `workspace_keys`、yaw 折叠/框角圆均值 `placement_math`、放置校正施加数学 `compensation_math`、生产航点名 `waypoint_names`，issue #678/#679），纯值/纯数学/常量、无 I/O（ADR 0017） | — |
 | `src/simulator/` | 仿真世界模型与坐标骨架（顶层按领域子包组织：config/world/render/motion/net/store，sim 分支；详见其 AGENTS.md） | [AGENTS.md](src/simulator/AGENTS.md) |
 | `agent/` | 薄状态机编排 + 任务对象（事件 → judge_intent → 任务对象 → 可取消 Task） | [agent/AGENTS.md](src/embodied_agent/agent/AGENTS.md) |
 | `robot/` | 机械臂 async TCP 客户端与抓放服务、位姿合成 | [robot/AGENTS.md](src/embodied_agent/robot/AGENTS.md) |

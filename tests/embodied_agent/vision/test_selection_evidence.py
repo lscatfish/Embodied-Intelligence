@@ -6,12 +6,12 @@ import pytest
 from camera_model_testkit import build_backend
 from color_testkit import ZH_RED
 
-from embodied_agent.robot.waypoint import TARGET_AREA_OBS
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: F401
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
 from robot_protocol.pose import RobotPose
+from robot_protocol.waypoint_names import TARGET_AREA_OBS
 
 
 class _CandidateBackend:

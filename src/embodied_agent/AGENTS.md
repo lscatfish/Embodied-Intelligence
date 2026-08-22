@@ -17,7 +17,7 @@
 - `ai/client.py` — `AIClient`（AsyncOpenAI，意图/场景/装配解析）
 - `ai/models.py` — `IntentResult` / `SceneResult` / `AssemblyResult` / `AssemblyTask` 数据类
 - `ai/prompts.py` — Prompt 模板集中管理
-- `debug/` — 模块级调试 REST API（`/api/debug/*`，机械臂 jog 等，独立于业务路由）
+- `debug/` — 模块级调试 REST API（`/api/debug/*`，机械臂手动调试，独立于业务路由）；路由工厂收窄参数、由组合根（`cli.py`）注入 motion_hub/waypoints/commit_config/context_provider（issue #679：不 import gui、不穿透 `gui._orchestrator` 私有成员）
 
 ## 子模块文档索引
 

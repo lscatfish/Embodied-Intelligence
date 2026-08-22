@@ -20,8 +20,8 @@ cv2 = pytest.importorskip("cv2")
 
 from color_testkit import EN_RED  # noqa: E402
 
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 from embodied_agent.vision.opencv.homography import HomographyModel  # noqa: E402
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 
 _DATASET_DIR = (
     Path(__file__).resolve().parents[3] / "tools" / "vm_smoke_server" / "data" / "smoke_images" / "testing-data" / "02"

@@ -17,8 +17,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Mapping, TypeVar
 
-from embodied_agent.calibration.compensation import rotate_xy_deg
-from embodied_agent.robot.placement_math import mean_frame_angle_deg, wrap_yaw_deviation_deg
+from robot_protocol.compensation_math import rotate_xy_deg
+from robot_protocol.placement_math import mean_frame_angle_deg, wrap_yaw_deviation_deg
 
 # 离群槽剔除阈值（米）：槽位检测噪声 ~1mm 量级，残留块误识别偏差 89mm 实锤；取两者之间
 _INLIER_THRESHOLD_M = 0.02

@@ -28,9 +28,9 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
-from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.calibration.board_pose import SlotObservation
 from embodied_agent.vision.models import TrayObject
+from robot_protocol.workspace_keys import constellation_key
 
 
 @dataclass(frozen=True)
@@ -84,12 +84,12 @@ async def observe_board(
         objects = found.get(color) or []
         if not objects:
             continue
-        key = WorkspaceObject.tray(color).constellation_key
+        key = constellation_key("tray", color)
         chosen = _nearest_to_prior(objects, slot_prior(key))
         pool[key] = SlotObservation(x_m=chosen.x, y_m=chosen.y, frame_angle_deg=chosen.angle)
         trays[color] = chosen
     for block_color, tray_color in placed:
-        key = WorkspaceObject.tray(tray_color).constellation_key
+        key = constellation_key("tray", tray_color)
         if key in pool:
             continue  # 槽观测优先（带框角）
         objects = blocks.get(block_color) or []

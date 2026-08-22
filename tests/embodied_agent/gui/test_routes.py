@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from embodied_agent.agent.tasks.observation_stations import sub_station_name, sub_station_note
-from embodied_agent.robot.waypoint import HOME, SCENE_OBS, SOURCE_AREA_OBS, TARGET_AREA_OBS
+from robot_protocol.waypoint_names import HOME, SCENE_OBS, SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 # payloads.py 同目录导入（issue #595，同 tools 测试纪律）
 sys.path.insert(0, str(Path(__file__).resolve().parent))

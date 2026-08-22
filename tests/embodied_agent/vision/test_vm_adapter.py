@@ -12,11 +12,11 @@ import pytest
 from color_testkit import EN_RED  # noqa: E402
 
 from embodied_agent.config import AppConfig
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS
 from embodied_agent.vision.models import DetectResult, VisionObject
 from embodied_agent.vision.vm_adapter import VmDetectAdapter
 from embodied_agent.vision.vm_client import VmClient
 from robot_protocol.pose import RobotPose
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS
 
 # 拍照位姿（原点）：默认配置下解算 = pose.xy + mm/1000
 POSE_ORIGIN = RobotPose(x=0.0, y=0.0, z=0.1, qw=1.0)

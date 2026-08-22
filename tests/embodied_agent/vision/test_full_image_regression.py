@@ -19,12 +19,12 @@ cv2 = pytest.importorskip("cv2")
 
 from color_testkit import EN_BLUE, EN_GREEN, EN_ORANGE, EN_PURPLE, EN_RED, EN_YELLOW  # noqa: E402
 
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import (  # noqa: E402
     ColorProfileStore,
     sample_color_region,
 )
 from embodied_agent.vision.opencv.detector import ColorDetector  # noqa: E402
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _PACK4 = _REPO_ROOT / "tests/embodied_agent/data/pack4_task2"

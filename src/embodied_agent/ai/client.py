@@ -18,7 +18,7 @@ from embodied_agent.ai.prompts import (
 )
 from embodied_agent.logging_utils import logged
 from embodied_agent.net.http import new_async_client, new_client
-from embodied_agent.vision.colors import VALID_COLORS_ZH, to_zh
+from robot_protocol.colors import VALID_COLORS_ZH, to_zh
 
 
 class AIIncompleteError(RuntimeError):

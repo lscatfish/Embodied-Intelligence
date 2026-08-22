@@ -13,7 +13,7 @@ cv2 = pytest.importorskip("cv2")
 from color_testkit import EN_BLUE, EN_GREEN, EN_RED, ZH_RED  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 
 
 @pytest.fixture

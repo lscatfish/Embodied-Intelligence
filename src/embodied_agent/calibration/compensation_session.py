@@ -29,15 +29,12 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 
-from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.calibration.board_observation import observe_board
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation, estimate_board_transform
 from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.calibration.compensation import (
     REGRESSION_MIN_SAMPLES,
     REGRESSION_MIN_SPAN_DEG,
-    PlaceHeadingFrame,
-    ToolPushCorrection,
     frame_yaw_error_deg,
     grip_angle_regression,
     transport_rotation_deg,
@@ -49,10 +46,12 @@ from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.motion.optical_centering import CenteredMeasurement
 from embodied_agent.robot.motion_hub import MotionBusyError, MotionControlHub
-from embodied_agent.robot.placement_math import wrap_yaw_deviation_deg
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
-from embodied_agent.vision.colors import to_en, to_zh
+from robot_protocol.colors import to_en, to_zh
+from robot_protocol.compensation_math import PlaceHeadingFrame, ToolPushCorrection
+from robot_protocol.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.pose import RobotPose
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS
+from robot_protocol.workspace_keys import constellation_key
 
 SOURCE_WAYPOINT = SOURCE_AREA_OBS
 TARGET_WAYPOINT = TARGET_AREA_OBS
@@ -1018,7 +1017,7 @@ class PlacementCompensationService:
 
     async def _place_one(self, block_color: str, tray_color: str) -> None:
         session = self._session
-        tray_key = WorkspaceObject.tray(tray_color).constellation_key
+        tray_key = constellation_key("tray", tray_color)
         sample = CompensationSample(
             round=session.round_index,
             block_color=block_color,

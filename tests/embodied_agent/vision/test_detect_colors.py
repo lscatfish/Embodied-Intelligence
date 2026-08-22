@@ -13,8 +13,8 @@ cv2 = pytest.importorskip("cv2")
 from camera_model_testkit import build_backend, consistent_detection, flange_pose  # noqa: E402
 from color_testkit import EN_RED, ZH_BLUE, ZH_GREEN, ZH_RED  # noqa: E402
 
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS  # noqa: E402
 
 
 class _CountingVm:
@@ -42,7 +42,7 @@ class _StubDetectBackend(OpenCVDetectBackend):
         self._det = consistent_detection((0.366, -0.244))
 
     def _detect_sync(self, path, color, waypoint=None):
-        from embodied_agent.vision.colors import to_en
+        from robot_protocol.colors import to_en
 
         self.detect_calls.append((path, color))
         if to_en(color) != EN_RED:

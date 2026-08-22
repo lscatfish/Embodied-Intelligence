@@ -1,4 +1,11 @@
-"""颜色映射：中文（AI 输出/播报） ↔ 英文（VM 命令）。"""
+"""六色 ZH↔EN 常量映射：全仓共享颜色词汇表的唯一事实来源（issue #678）。
+
+中文是 AI 输出/播报的领域语言，英文是 VM 命令与跨层缝键（constellation/
+补偿路由/样本落盘）的线路语言；本表由 agent（workspace 键公式）与 vision
+（VM 命令/播报归一）共同消费，属纯常量 + 纯函数（ADR 0017 底座约束）。
+唯一实现地在本模块，全仓消费方直连（原 `embodied_agent/vision/colors.py`
+转发层已按 ADR 0017「不留 re-export」前例删除）。
+"""
 
 from __future__ import annotations
 
