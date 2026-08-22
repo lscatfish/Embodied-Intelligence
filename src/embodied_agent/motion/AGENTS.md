@@ -7,9 +7,9 @@
 - `configuration.py` — 36 项运动动作目录、档案分配不可变快照、超档确认与原子持久化；由 `MotionManager` 与六类 flow 接入全部生产运动边界
 - `executor.py` — 运动配置快照到流程语义对象的组合入口
 - `flows/base.py` — flow 基类（业务语义方法与运动语义、点位缺失恢复的统一骨架）
-- `flows/task1.py` / `flows/task2.py` — 任务一/任务二的流程绑定运动语义对象（`Task1Motion`/`Task2Motion`，任务启动时创建一次，冻结本轮配置快照）
+- `flows/task1.py` / `flows/task2.py` — 任务一/任务二的流程绑定运动语义对象（`Task1Motion`/`Task2Motion`，任务启动时创建一次，冻结本轮配置快照）；`Task2Motion.move_to_centered_observation(pose, area)` 是归中双拍的中段微移（#673）：档位沿用所在区观察位动作（源区=前往物块观察位、目标区=复测观察位），不新增动作目录项（assignments.json 键集全等校验，加项破坏存量现场配置）
 - `flows/placement.py` — 放置校正/补偿会话的运动语义
-- `optical_centering.py` — 光心归中原子能力（issue #670 期 2，插拔模块清单 2.1）：纯函数 `centered_capture_pose`（有模型用 `GlobalCameraModel.optical_footprint_xy` 光轴落点、无模型走机械偏移 fallback，只改 xy 一步到位）+ 服务对象 `OpticalCentering.reobserve_centered`（粗拍定位 → 移位对光心 → 精拍复测，detect/move/model_provider 全注入，零/多目标与无模型显式报错不兜底）——期 2 只落地+单测，任务 2 接入在期 5（#673）
+- `optical_centering.py` — 光心归中能力件（issue #670 期 2 落地，#673 期 5 接任务流）：纯函数 `centered_capture_pose`（有模型用 `GlobalCameraModel.optical_footprint_xy` 光轴落点、无模型走机械偏移 fallback，只改 xy 一步到位）+ 服务对象 `OpticalCentering.reobserve_centered`（粗拍定位 → 移位对光心 → 精拍复测，detect/move/model_provider 全注入，零/多目标与无模型显式报错不兜底；`OpticalCenteringError.stage` 区分粗拍/精拍失败阶段）+ 任务测量双拍适配层 `CenteredMeasurement`（期 5，#673）：三处测量调用点（源区找块/目标区找槽/落槽复检，方法形态镜像 VisionService 多一个 motion）统一接入 reobserve_centered——detect = 既有选择管线原样跑一遍返回选中候选像素 dict，选择/消歧/排除零复制；配置开关 `task_optical_centering_enabled`（热读，默认开）：开=双拍精度优先，关=竞速单拍；VM 后端/模型未发布/平面未存档 = 前提缺失自动单拍并留 `task_optical_centering` 日志（能力边界声明，非失败兜底）；粗拍选择失败原样透传现有失败路径，精拍丢目标显式报错绝不静默回退粗拍；日志证据链「粗拍位置 → 归中移位量 → 精拍位置」；消费方 = 任务二装配步（agent/registry 工厂接线）与补偿会话 `_place_one`（cli 接线），均经构造注入、None = 未接线旧行为边界
 - `flows/homography.py` — 标定扫点的运动语义（`return_to_base` 回扫点基准位姿：issue #670 期 2 归中后基准 = 归中观察位而非示教观察位，沿用回基准动作档案）
 - `flows/manual.py` — 手动/点动路径的运动语义；模块级纯函数 `jog_step_deltas`（axis/direction/步长 → 平移增量米或旋转增量弧度）是单步点动映射的唯一实现，统一端点 `/api/motion/jog` 与旧 `/api/debug/arm/jog`（4c 删除）共用（issue #667 期 4a）
 - `flows/recovery.py` — 停止、复位与异常恢复的运动语义
