@@ -4,9 +4,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const api = vi.hoisted(() => ({
   debugArmPose: vi.fn(),
   debugArmStatus: vi.fn(),
+  debugArmJog: vi.fn(),
   motionActive: vi.fn(),
   motionActivate: vi.fn(),
   motionDeactivate: vi.fn(),
+  motionJog: vi.fn(),
   getWaypoints: vi.fn(),
   debugArmGetLimits: vi.fn(),
 }))
@@ -113,6 +115,39 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4a）', () => {
     expect(api.motionActivate).toHaveBeenCalledWith('debug', true)
     expect(wrapper.vm.motionActive).toBe('homography')
     expect(wrapper.text()).toContain('motionControl.occupiedBy')
+  })
+
+  it('空闲态激活按钮不传 force（普通激活语义）', async () => {
+    api.motionActivate.mockResolvedValue({ ok: true, active: 'debug' })
+    const wrapper = mountPanel({ module: 'debug' })
+    await flushPromises()
+    emitPoll(null)
+    await flushPromises()
+
+    await wrapper.find('h3 .act-btn.warn').trigger('click')
+    await flushPromises()
+
+    expect(api.motionActivate).toHaveBeenCalledWith('debug', false)
+  })
+
+  it('带 module 的面板 jog 走统一点动端点；无 module 保持旧端点（4b/4c 切）', async () => {
+    api.motionJog.mockResolvedValue({ ok: true })
+    api.debugArmJog.mockResolvedValue({ ok: true })
+    const withModule = mountPanel({ module: 'debug' })
+    await flushPromises()
+    emitPoll('debug')
+    await flushPromises()
+    const withoutModule = mountPanel()
+    await flushPromises()
+
+    await withModule.vm.jog('x', 1)
+    await withoutModule.vm.jog('x', 1)
+    await flushPromises()
+
+    expect(api.motionJog).toHaveBeenCalledWith('debug', 'x', 1, withModule.vm.posStep, withModule.vm.rotStep)
+    expect(api.debugArmJog).toHaveBeenCalledWith('x', 1, withoutModule.vm.stepFor('x'))
+    expect(api.motionJog).toHaveBeenCalledTimes(1)
+    expect(api.debugArmJog).toHaveBeenCalledTimes(1)
   })
 
   it('已激活态点释放：调 deactivate 并以响应 active 更新三态', async () => {

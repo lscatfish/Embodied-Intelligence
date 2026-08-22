@@ -9,8 +9,9 @@
         <span v-else-if="motionActive" class="badge fail">{{ $t('motionControl.occupiedBy', { module: motionActive }) }}</span>
         <span v-else class="badge">{{ $t('motionControl.idleBadge') }}</span>
         <button v-if="motionOwns" class="act-btn" @click="deactivateModule">{{ $t('motionControl.deactivate') }}</button>
-        <!-- 强制接管仅对 debug 语义开放（防误抢标定/任务会话，issue #667 定稿） -->
-        <button v-else-if="module === 'debug'" class="act-btn warn" @click="activateModule(true)">{{ motionActive ? $t('motionControl.forceTakeover') : $t('motionControl.activate') }}</button>
+        <!-- 强制接管仅对 debug 语义开放（防误抢标定/任务会话，issue #667 定稿）；
+             空闲态为普通激活（不传 force），他模块占用时才强制接管 -->
+        <button v-else-if="module === 'debug'" class="act-btn warn" @click="activateModule(!!motionActive)">{{ motionActive ? $t('motionControl.forceTakeover') : $t('motionControl.activate') }}</button>
       </template>
     </h3>
 
@@ -312,7 +313,15 @@ export default {
     stepFor(axis) { return ['x', 'y', 'z'].includes(axis) ? this.posStep : this.rotStep },
     async jog(axis, dir) {
       this.jogInFlight = true
-      try { await api.debugArmJog(axis, dir, this.stepFor(axis)) }
+      try {
+        // 统一运动控制（issue #667 期 4a）：带 module 的面板按模块走统一点动端点；
+        // 无 module 的旧用法（4b 前的 compact 标定页）保持旧端点，4b/4c 迁移
+        if (this.module) {
+          await api.motionJog(this.module, axis, dir, this.posStep, this.rotStep)
+        } else {
+          await api.debugArmJog(axis, dir, this.stepFor(axis))
+        }
+      }
       catch (e) { this.show(false, String(e)); this.stopJog() }
       finally { this.jogInFlight = false }
     },
