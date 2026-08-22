@@ -157,6 +157,13 @@ Issues 追踪在 GitHub Issues（lscatfish/Embodied-Intelligence），使用 `gh
 
 使用默认五标签（needs-triage / needs-info / ready-for-agent / ready-for-human / wontfix）。详见 `docs/agents/triage-labels.md`
 
+### Issue 生命周期
+
+- PR 测试通过并合入 `building`/`sim` → 关联 issue 全部链接 + 加 `completed`；issue **不关闭**，合入 `main` 时关闭。
+- 方案与决策必须落到 issue 评论（会话里达成共识不落档 = 未决）；扫描/方案/技术决策进子票，母票只回写一行结论。
+- 常开票（`standing-guidance`）：body 即唯一状态源（直接编辑表格），评论只做一行通知；body 超一屏即拆子票/瘦身。
+- 细则见 `docs/agents/issue-tracker.md` 与 `docs/agents/triage-labels.md`。
+
 ### Domain docs
 
 单上下文布局：领域文档在 `docs/design/`，源码在 `src/embodied_agent/`。详见 `docs/agents/domain.md`

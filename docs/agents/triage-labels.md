@@ -16,4 +16,5 @@
 
 ## 状态标签
 
-`completed` 是**状态标签**（不属于分诊角色）：PR 合入 `building`/`sim` 后为关联 issue 添加，表示代码已完成；issue 保持打开，待合入 `main` 时连同关闭。
+- `completed`：PR 测试通过并合入 `building`/`sim` 后为关联 issue 添加，表示代码已完成；issue 保持打开，待合入 `main` 时连同关闭。
+- `standing-guidance`：常开指导票（不关闭），AI 开工前先读定位规范与债务入口；body 即唯一状态源（直接编辑表格），评论只做一行通知，body 超一屏即拆子票/瘦身。现有：#680（插拔规范落地追踪）、#689（测试治理）。
