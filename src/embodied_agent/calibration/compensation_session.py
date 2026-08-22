@@ -47,7 +47,7 @@ from embodied_agent.calibration.compensation_store import ExperienceState, Place
 from embodied_agent.calibration.placement import resolve_calibration_fingerprints
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
-from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
+from embodied_agent.robot.motion_hub import MotionBusyError, MotionControlHub
 from embodied_agent.robot.placement_math import wrap_yaw_deviation_deg
 from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
 from embodied_agent.vision.colors import to_en, to_zh
@@ -462,7 +462,7 @@ class PlacementCompensationService:
         motion,
         is_task_busy: Callable[[], bool],
         vision,
-        operation_gate: RobotOperationGate | None = None,
+        motion_hub: MotionControlHub | None = None,
         mean_correction_reader: Callable[[], Any] | None = None,
         verticality_store=None,
         logger=None,
@@ -474,7 +474,7 @@ class PlacementCompensationService:
         self._motion_manager = motion
         self._motion = None
         self._is_task_busy = is_task_busy
-        self._operation_gate = operation_gate
+        self._motion_hub = motion_hub
         self._verticality_store = verticality_store
         self._logger = logger
         # 视觉只跨 VisionService 高阶 seam（issue #310）：落槽测量、消歧与排除语义
@@ -500,8 +500,12 @@ class PlacementCompensationService:
         self._cancel_requested = asyncio.Event()
         self._round_finished = asyncio.Event()
         self._round_finished.set()
-        if marker and self._operation_gate is not None:
-            self._operation_gate.acquire("compensation")
+        if marker and self._motion_hub is not None:
+            self._motion_hub.activate("compensation")
+        if self._motion_hub is not None:
+            # 僵持自动释放判据（issue #667 期 4c）：is_active 含 RUNNING/
+            # WAITING_RESET/RECOVERY_REQUIRED（恢复与轮间等待也是活跃占用）
+            self._motion_hub.register_liveness("compensation", self.is_active)
         # 经验状态管家（issue #308）：已发布快照 + 提交锁的唯一拥有者；
         # 本类不再直接持有/涂改经验状态，变更只能走管家具名窗口
         self._experience = CompensationExperience(store)
@@ -763,9 +767,9 @@ class PlacementCompensationService:
             if len(blocks) != len(trays):
                 raise CompensationSessionError("块色与托盘色数量必须相等（双射映射）")
             try:
-                if self._operation_gate is not None:
-                    self._operation_gate.acquire("compensation")
-            except RobotOperationBusyError as exc:
+                if self._motion_hub is not None:
+                    self._motion_hub.activate("compensation")
+            except MotionBusyError as exc:
                 raise CompensationSessionError(str(exc), status_code=409, reason="task_busy") from exc
             self._session = CompensationSession(
                 stage=CompensationStage.RUNNING, mode=mode, rounds_total=rounds, block_colors=blocks, tray_colors=trays
@@ -785,8 +789,8 @@ class PlacementCompensationService:
             except BaseException:
                 self._session = CompensationSession()
                 self._motion = None
-                if self._operation_gate is not None:
-                    self._operation_gate.release("compensation")
+                if self._motion_hub is not None:
+                    self._motion_hub.deactivate("compensation")
                 raise
             session_dir = await asyncio.to_thread(self._store.new_session_dir)
             self._session.session_dir = str(session_dir)
@@ -864,8 +868,8 @@ class PlacementCompensationService:
         async with self._lock:
             if self._session.stage is not CompensationStage.RECOVERY_REQUIRED:
                 raise CompensationSessionError("当前会话不在恢复态", status_code=409, reason="not_recovery")
-            if self._operation_gate is not None:
-                self._operation_gate.release("compensation")
+            if self._motion_hub is not None:
+                self._motion_hub.deactivate("compensation")
             self._store.clear_session_marker()
             self._session = CompensationSession()
         return self.session_view()
@@ -898,8 +902,8 @@ class PlacementCompensationService:
     async def _teardown(self, *, error: str | None) -> None:
         await asyncio.to_thread(self._persist_samples)
         self._store.clear_session_marker()
-        if self._operation_gate is not None:
-            self._operation_gate.release("compensation")
+        if self._motion_hub is not None:
+            self._motion_hub.deactivate("compensation")
         self._session.stage = CompensationStage.IDLE
         self._session.held = False
         self._session.error = error
@@ -964,8 +968,8 @@ class PlacementCompensationService:
             )
             self._verdict_history = self._verdict_history[-VERDICT_HISTORY_LIMIT:]
         self._store.clear_session_marker()
-        if self._operation_gate is not None:
-            self._operation_gate.release("compensation")
+        if self._motion_hub is not None:
+            self._motion_hub.deactivate("compensation")
         session.stage = CompensationStage.COMPLETE
         session.held = False
         self._motion = None

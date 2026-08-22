@@ -1,20 +1,24 @@
-"""统一运动控制 REST adapter（/api/motion/*，issue #667 期 4a/4b）。
+"""统一运动控制 REST adapter（/api/motion/*，issue #667 期 4，4c 终态）。
 
 与运动配置路由（api/motion.py）同前缀共存：本文件只管模块激活互斥与统一点动，
 不含配置读写。端点：
 
-- GET  /motion/active：当前激活模块 ID（面板轮询，渲染三态）；
+- GET  /motion/active：当前激活模块 ID（面板轮询，渲染三态）；debug 持有期间
+  兼作心跳（issue #667 期 4c：页面轮询活性即心跳，刷新 hub 租约，超时自动释放）；
 - POST /motion/activate {module, force?}：激活（幂等；冲突 409 + active）；
   force=True 强制接管仅对 debug 模块开放（其余 403），写审计日志；
 - POST /motion/deactivate {module}：释放（仅持有者生效）；
 - POST /motion/jog {module, axis, direction, translation_step_mm?, rotation_step_deg?}：
   统一 6DOF 点动入口闸——hub.require(module) 后按模块路由：
   debug → `MotionManager.manual()`（axis→增量映射复用 motion 层唯一实现
-  flows/manual.py::jog_step_deltas，与旧 /api/debug/arm/jog 共用，该旧端点 4c 删）；
-  homography/plane（4b）→ 组合根注入的会话服务公开 `jog` 方法（期 3 的步骤级
-  放行守卫——如 sweep/review 扫点期间拒绝——保留在服务内，端点只做错误翻译，
-  不重实现 jog 逻辑）；placement/verticality/compensation（4c）迁入后，
-  旧会话 jog 端点删除。
+  flows/manual.py::jog_step_deltas）；homography/plane/placement/verticality →
+  组合根注入的会话服务公开 `jog` 方法（期 3 的步骤级放行守卫——如 sweep/review
+  扫点期间拒绝、placement 仅 manual 步放行——保留在服务内，端点只做错误翻译，
+  不重实现 jog 逻辑；各服务 jog 签名的步长参数不同，按模块分派传参）。
+  compensation 无人工点动语义（会话内运动是全自动抓放编排），不在接入词表，
+  调用一律 400。旧会话旁路 jog 端点（/calibration/{homography,plane}/jog(+_steps)、
+  /verticality/session/jog、/placement-correction/session/jog、/api/debug/arm/jog）
+  已随前端全量切统一通道删除（4c 少兼容收官）。
 
 409 报文统一 `detail={"active": str | null, "message": str}`（active 字段供前端
 渲染"被谁占用"，message 为可读文案）。
@@ -26,7 +30,12 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.calibration.homography_sweep import HomographySessionError, HomographySweepService
+from embodied_agent.calibration.placement_session import PlacementCorrectionError, PlacementCorrectionService
 from embodied_agent.calibration.plane_session import PlaneCalibrationError, PlaneCalibrationService
+from embodied_agent.calibration.verticality_session import (
+    VerticalityCalibrationError,
+    VerticalityCalibrationService,
+)
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.motion.executor import MotionManager
 from embodied_agent.motion.flows.manual import jog_step_deltas
@@ -38,10 +47,18 @@ from embodied_agent.robot.motion_hub import (
 )
 
 # 强制接管仅对 debug 模块开放（issue #667 拍板"防误抢会话"的服务端兜底；
-# 4b/4c 会话模块由流程自身 activate，无需 force，此限制跨期一致）
+# 会话模块由流程自身 activate，无需 force，此限制跨期一致）
 FORCE_TAKEOVER_MODULE = "debug"
 
 _ARM_COMM_ERRORS = (ConnectionError, RobotCommandError)
+
+# 会话服务业务错误（端点只翻译状态码，不改写 detail）
+_SESSION_ERRORS = (
+    HomographySessionError,
+    PlaneCalibrationError,
+    PlacementCorrectionError,
+    VerticalityCalibrationError,
+)
 
 
 class MotionModuleRequest(BaseModel):
@@ -61,17 +78,36 @@ def _busy_detail(exc: MotionBusyError) -> dict:
     return {"active": exc.active_id, "message": str(exc)}
 
 
+def _dispatch_session_jog(module: str, service, req: MotionJogRequest):
+    """按各会话服务 jog 签名分派传参（步长参数面因会话语义而异）。
+
+    homography/plane 仅平移（translation_step_mm）；placement 平移+旋转双步长；
+    verticality 仅旋转（rotation_step_deg）。
+    """
+    if module == "placement":
+        return service.jog(
+            axis=req.axis,
+            direction=req.direction,
+            translation_step_mm=req.translation_step_mm,
+            rotation_step_deg=req.rotation_step_deg,
+        )
+    if module == "verticality":
+        return service.jog(axis=req.axis, direction=req.direction, rotation_step_deg=req.rotation_step_deg)
+    return service.jog(axis=req.axis, direction=req.direction, translation_step_mm=req.translation_step_mm)
+
+
 def create_motion_control_router(
     gui: GuiServer,
     motion: MotionManager | None = None,
     *,
     homography_service: HomographySweepService | None = None,
     plane_service: PlaneCalibrationService | None = None,
+    placement_service: PlacementCorrectionService | None = None,
+    verticality_service: VerticalityCalibrationService | None = None,
 ) -> APIRouter:
     """创建统一运动控制路由。
 
-    motion：共享 MotionManager（组合根注入）；homography_service / plane_service：
-    标定会话服务（组合根 `create_calibration_session_services` 共享单例，4b 起
+    motion：共享 MotionManager（组合根注入）；四个会话服务（组合根共享单例，
     会话模块 jog dispatch 到其公开 `jog` 方法）。未注入时 activate/deactivate 等
     互斥端点仍可用，对应模块 jog 返回 503（测试/独立运行形态）。
     """
@@ -80,12 +116,17 @@ def create_motion_control_router(
     session_services = {
         "homography": homography_service,
         "plane": plane_service,
+        "placement": placement_service,
+        "verticality": verticality_service,
     }
 
     @router.get("/motion/active")
     async def motion_active():
-        """当前激活模块 ID（面板轮询；null = 空闲）。"""
-        return {"active": gui.motion_hub.active}
+        """当前激活模块 ID（面板轮询；null = 空闲）。debug 持有期间兼作心跳刷租约。"""
+        hub = gui.motion_hub
+        if hub.active == "debug":
+            hub.heartbeat("debug")  # 页面轮询活性即心跳（issue #667 期 4c 断线自动释放）
+        return {"active": hub.active}
 
     @router.post("/motion/activate")
     async def motion_activate(req: MotionModuleRequest):
@@ -127,19 +168,16 @@ def create_motion_control_router(
         if req.module not in MOTION_JOG_READY_MODULES:
             raise HTTPException(
                 status_code=400,
-                detail=f"模块 {req.module} 尚未接入统一点动（已接入: {', '.join(MOTION_JOG_READY_MODULES)}；其余 4c 期迁移）",
+                detail=f"模块 {req.module} 无统一点动通道（已接入: {', '.join(MOTION_JOG_READY_MODULES)}；compensation 会话为全自动编排，无人工点动）",
             )
-        # 会话模块（4b）：dispatch 到组合根注入的会话服务公开 jog 方法——
-        # 步骤级放行守卫（homography sweep/review 拒绝等）保留在服务内，端点只翻译错误
+        # 会话模块：dispatch 到组合根注入的会话服务公开 jog 方法——
+        # 步骤级放行守卫（homography sweep/review 拒绝、placement 仅 manual 步等）
+        # 保留在服务内，端点只翻译错误
         service = session_services.get(req.module)
         if service is not None:
             try:
-                result = await service.jog(
-                    axis=req.axis,
-                    direction=req.direction,
-                    translation_step_mm=req.translation_step_mm,
-                )
-            except (HomographySessionError, PlaneCalibrationError) as exc:
+                result = await _dispatch_session_jog(req.module, service, req)
+            except _SESSION_ERRORS as exc:
                 raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
             except _ARM_COMM_ERRORS as exc:
                 raise HTTPException(status_code=502, detail=f"运动失败: {exc}") from exc
@@ -148,7 +186,7 @@ def create_motion_control_router(
             raise HTTPException(status_code=503, detail=f"模块 {req.module} 的会话服务未注入")
         if motion is None:
             raise HTTPException(status_code=503, detail="MotionManager 未注入")
-        # axis/direction/步长 → 增量的映射复用 motion 层唯一实现（与旧 debug 端点共用）
+        # axis/direction/步长 → 增量的映射复用 motion 层唯一实现（jog_step_deltas）
         try:
             kind, deltas = jog_step_deltas(req.axis, req.direction, req.translation_step_mm, req.rotation_step_deg)
         except ValueError as exc:

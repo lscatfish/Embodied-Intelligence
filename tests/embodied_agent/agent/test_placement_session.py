@@ -53,7 +53,7 @@ from embodied_agent.calibration.placement_session import (  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
-from embodied_agent.robot.operation_gate import RobotOperationGate  # noqa: E402
+from embodied_agent.robot.motion_hub import MotionControlHub  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
 
 
@@ -99,7 +99,7 @@ def _build(
     motion = motion or FakePlacementMotion(robot)
     vision = vision or FakePlacementVision(image_dir=img_dir, **vision_kwargs)
     camera_store = _camera_store(tmp_path)
-    gate = RobotOperationGate()
+    gate = MotionControlHub()
     store = store or PlacementCorrectionStore(calibration_root=tmp_path / "calib")
     service = PlacementCorrectionService(
         robot=robot,
@@ -109,7 +109,7 @@ def _build(
         config=cfg,
         motion=motion_manager or FakePlacementMotionManager(motion),
         is_task_busy=lambda: False,
-        operation_gate=gate,
+        motion_hub=gate,
     )
     return Harness(service, robot, motion, vision, camera_store, gate, store)
 
@@ -138,7 +138,7 @@ class TestStart:
         assert exc.value.reason == "scene_unconfirmed"
         assert harness.service.session_view()["stage"] == "idle"
         # 预检失败必须归还 gate，否则共享机械臂永久锁死
-        assert harness.gate.owner is None
+        assert harness.gate.active is None
 
     @pytest.mark.asyncio
     async def test_second_start_rejected_while_active(self, harness):
@@ -155,7 +155,7 @@ class TestStart:
         assert exc.value.reason == "block_not_found"
         # 未吸取（hold_uncertain 未置位前失败）→ 回 IDLE 并归还 gate
         assert harness.service.session_view()["stage"] == "idle"
-        assert harness.gate.owner is None
+        assert harness.gate.active is None
 
     @pytest.mark.asyncio
     async def test_tray_not_found_after_pick_requires_recovery(self, tmp_path):
@@ -175,7 +175,7 @@ class TestStart:
         with pytest.raises(PlacementCorrectionError) as exc:
             await harness.service.start(block_color="红", tray_color="黄", scene_confirmed=True)
         assert exc.value.reason == "robot_unavailable"
-        assert harness.gate.owner is None
+        assert harness.gate.active is None
 
     @pytest.mark.asyncio
     async def test_cancel_during_automatic_waits_atomic_motion_then_keeps_suction(self, tmp_path):
@@ -282,7 +282,7 @@ class TestConfirm:
         assert harness.service.current_correction().distance_m > 0.0
         # marker 清除 + gate 归还
         assert harness.store.load_session_marker() is None
-        assert harness.gate.owner is None
+        assert harness.gate.active is None
 
     @pytest.mark.asyncio
     async def test_fingerprint_drift_during_session_rejected(self, harness):
@@ -370,7 +370,7 @@ class TestCancelAndRecovery:
         # 持物：保持吸附抬升，marker 留盘，gate 不归还（现场还挂着块）
         assert harness.robot.released is False
         assert harness.store.load_session_marker()["held"] is True
-        assert harness.gate.owner == "placement"
+        assert harness.gate.active == "placement"
 
     @pytest.mark.asyncio
     async def test_end_session_requires_recovery_confirmation(self, harness):
@@ -383,7 +383,7 @@ class TestCancelAndRecovery:
         await harness.service.end_session(recovery_confirmed=True)
         assert harness.service.session_view()["stage"] == "idle"
         assert harness.store.load_session_marker() is None
-        assert harness.gate.owner is None
+        assert harness.gate.active is None
 
     @pytest.mark.asyncio
     async def test_end_session_rejected_while_holding_active(self, harness):
@@ -416,7 +416,7 @@ class TestCancelAndRecovery:
         assert first.store.load_session_marker() is not None
 
         # 同一 calibration_root 新建服务实例 = 后端重启
-        gate = RobotOperationGate()
+        gate = MotionControlHub()
         robot = FakePlacementRobot()
         motion = FakePlacementMotion(robot)
         cfg = AppConfig(_env_file=None)
@@ -429,14 +429,14 @@ class TestCancelAndRecovery:
             config=cfg,
             motion=FakePlacementMotionManager(motion),
             is_task_busy=lambda: False,
-            operation_gate=gate,
+            motion_hub=gate,
         )
         view = restarted.session_view()
         assert view["stage"] == "recovery_required"
         assert view["step"] == "backend_restarted"
         assert view["held"] is True
         # 恢复态抢占 gate：正式任务不得在现场未恢复时启动
-        assert gate.owner == "placement"
+        assert gate.active == "placement"
 
 
 class TestDisconnectGrace:

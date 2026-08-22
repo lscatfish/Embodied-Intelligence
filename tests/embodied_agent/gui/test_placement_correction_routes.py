@@ -18,8 +18,9 @@ from camera_model_testkit import publish_synthetic_model  # noqa: E402
 # payloads.py 同目录导入（issue #595，同 tools 测试纪律）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import asyncio
+
 from payloads import (  # noqa: E402
-    placement_jog,
     placement_settings,
     placement_start,
     sample_activation,
@@ -174,12 +175,13 @@ def test_complete_session_returns_public_contract(placement_client):
     assert started.status_code == 200
     assert started.json()["stage"] == "manual"
 
-    jogged = client.post(
-        "/api/placement-correction/session/jog",
-        json=placement_jog("z", -1, translation_step_mm=2.0, rotation_step_deg=0.5),
+    # manual 步微调经服务公开 jog 方法驱动（旧旁路端点已删，4c；统一端点
+    # POST /api/motion/jog dispatch 到同一方法——HTTP 面分派锁在
+    # test_motion_control_routes，此处只推进会话状态验证公开契约）
+    jogged = asyncio.run(
+        _service.jog(axis="z", direction=-1, translation_step_mm=2.0, rotation_step_deg=0.5)
     )
-    assert jogged.status_code == 200
-    assert jogged.json()["live_correction"]["translation_m"][2] == pytest.approx(0.0)
+    assert jogged["live_correction"]["translation_m"][2] == pytest.approx(0.0)
 
     confirmed = client.post("/api/placement-correction/session/step/manual/confirm")
     assert confirmed.status_code == 200
@@ -195,12 +197,10 @@ def test_abnormal_sample_activation_routes_return_public_contract(placement_clie
         json=placement_start("RED", "BLUE", True),
     )
     for step in (10.0, 2.0):
-        moved = client.post(
-            "/api/placement-correction/session/jog",
-            json=placement_jog("x", 1, translation_step_mm=step, rotation_step_deg=0.5),
+        moved = asyncio.run(
+            _service.jog(axis="x", direction=1, translation_step_mm=step, rotation_step_deg=0.5)
         )
-        assert moved.status_code == 200
-    assert moved.json()["abnormal_now"] is True
+    assert moved["abnormal_now"] is True
     confirmed = client.post("/api/placement-correction/session/step/manual/confirm")
     sample = confirmed.json()["sample"]
     assert sample["status"] == {"abnormal": True, "active": True, "forced": False}

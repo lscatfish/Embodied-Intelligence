@@ -1,9 +1,10 @@
 """吸盘垂直度标定 REST adapter（issue #268 / #254；#672 期 3 序列引擎形态）。
 
 会话经通用步骤端点驱动（``step/{step_id}/prepare|confirm|skip``；jogging 单步
-必需、confirm 单次解算落盘）；旁路端点 start / jog / cancel / end /
-resolve-recovery 与删除校正端点保留独立（#672 裁决 3/4）。旧 ``session/confirm``
-端点已删（裁决 2 无兼容期）。
+必需、confirm 单次解算落盘）；旁路端点 start / cancel / end / resolve-recovery
+与删除校正端点保留独立（#672 裁决 3/4）。旧 ``session/confirm`` 端点已删
+（裁决 2 无兼容期）；``session/jog`` 旁路端点已随前端切统一点动端点删除
+（issue #667 期 4c，``POST /api/motion/jog {module: "verticality"}``）。
 """
 
 from __future__ import annotations
@@ -21,12 +22,6 @@ from embodied_agent.calibration.verticality_session import (
 
 class VerticalityStartRequest(BaseModel):
     scene_confirmed: bool
-
-
-class VerticalityJogRequest(BaseModel):
-    axis: str
-    direction: int
-    rotation_step_deg: float = 0.5
 
 
 def create_verticality_router(service: VerticalityCalibrationService) -> APIRouter:
@@ -51,17 +46,6 @@ def create_verticality_router(service: VerticalityCalibrationService) -> APIRout
     async def verticality_start(req: VerticalityStartRequest):
         try:
             return await service.start(scene_confirmed=req.scene_confirmed)
-        except VerticalityCalibrationError as exc:
-            _raise(exc)
-
-    @router.post("/session/jog")
-    async def verticality_jog(req: VerticalityJogRequest):
-        try:
-            return await service.jog(
-                axis=req.axis,
-                direction=req.direction,
-                rotation_step_deg=req.rotation_step_deg,
-            )
         except VerticalityCalibrationError as exc:
             _raise(exc)
 

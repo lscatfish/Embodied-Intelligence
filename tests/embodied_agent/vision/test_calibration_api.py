@@ -65,7 +65,7 @@ def calibration_app(tmp_path):
     from embodied_agent.gui.routes import create_router
     from embodied_agent.motion.configuration import MotionConfigurationRepository
     from embodied_agent.motion.executor import MotionManager
-    from embodied_agent.robot.operation_gate import RobotOperationGate
+    from embodied_agent.robot.motion_hub import MotionControlHub
     from embodied_agent.vision.opencv.color_profile import ColorProfileStore
     from embodied_agent.vision.opencv.detection_service import DetectionService
 
@@ -90,7 +90,7 @@ def calibration_app(tmp_path):
     # mock gui server
     gui = MagicMock()
     gui.waypoints = MagicMock()
-    gui.robot_operation_gate = RobotOperationGate()
+    gui.motion_hub = MotionControlHub()
 
     obs_pose = RobotPose(x=0.3, y=0.1, z=0.15)
 
@@ -220,14 +220,14 @@ class TestHomographyCalibrationAPI:
     def test_cancel_discards_session_releases_gate_and_allows_restart(self, calibration_app):
         client, _, gui = calibration_app
         assert client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS}).status_code == 200
-        assert gui.robot_operation_gate.owner == "homography"
+        assert gui.motion_hub.active == "homography"
 
         response = client.post("/api/calibration/homography/cancel")
 
         assert response.status_code == 200
         assert response.json() == {"ok": True, "active": False}
         assert client.get("/api/calibration/homography/session").json() == {"active": False}
-        assert gui.robot_operation_gate.owner is None
+        assert gui.motion_hub.active is None
         assert client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS}).status_code == 200
 
     def test_delete_model(self, calibration_app):
@@ -354,16 +354,20 @@ class TestAnchorValidation:
 
 
 class TestHomographySessionJogApi:
-    """会话内 jog 端点（issue #668）：anchor/tip 放行（位移断言）、sweep/review 拒绝、
-    无会话拒绝、步长非法拒绝；jog_steps 复用平面步长表。"""
+    """会话内点动（issue #668 → #667 期 4b 统一通道）：anchor/tip 放行（位移断言）、
+    sweep/review 拒绝、未激活 409（统一闸）、轴/步长非法 400（服务守卫）。
+
+    通道为 POST /api/motion/jog {module: "homography"}（旧旁路端点已删，4c）；
+    步骤级放行守卫在服务内，此处走真实服务锁行为。
+    """
 
     def test_jog_allowed_in_anchor_returns_pose(self, calibration_app):
         client, _, gui = calibration_app
         assert client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS}).status_code == 200
         z0 = gui._robot_state["pose"].z
         resp = client.post(
-            "/api/calibration/homography/jog",
-            json={"axis": "z", "direction": -1, "translation_step_mm": 2.0},
+            "/api/motion/jog",
+            json={"module": "homography", "axis": "z", "direction": -1, "translation_step_mm": 2.0},
         )
         assert resp.status_code == 200
         data = resp.json()
@@ -380,8 +384,8 @@ class TestHomographySessionJogApi:
         assert client.post("/api/calibration/homography/step/tip/prepare", json={"side": "pos"}).status_code == 200
         z0 = gui._robot_state["pose"].z
         resp = client.post(
-            "/api/calibration/homography/jog",
-            json={"axis": "z", "direction": -1, "translation_step_mm": 1.0},
+            "/api/motion/jog",
+            json={"module": "homography", "axis": "z", "direction": -1, "translation_step_mm": 1.0},
         )
         assert resp.status_code == 200
         assert resp.json()["phase"] == "tip"
@@ -391,40 +395,38 @@ class TestHomographySessionJogApi:
         client, _, _ = calibration_app
         _start_and_anchor(client)  # start → anchor → tip_skip → sweep 相位
         resp = client.post(
-            "/api/calibration/homography/jog",
-            json={"axis": "z", "direction": -1, "translation_step_mm": 1.0},
+            "/api/motion/jog",
+            json={"module": "homography", "axis": "z", "direction": -1, "translation_step_mm": 1.0},
         )
         assert resp.status_code == 400
         assert "扫点期间禁止点动" in resp.json()["detail"]
 
-    def test_jog_no_session_and_validation(self, calibration_app):
+    def test_jog_without_activation_409_and_validation_400(self, calibration_app):
         client, _, _ = calibration_app
+        # 未激活（无会话）：统一闸先拒——409 active=null（不再透传服务的"未开始标定会话"）
         resp = client.post(
-            "/api/calibration/homography/jog",
-            json={"axis": "z", "direction": -1, "translation_step_mm": 1.0},
+            "/api/motion/jog",
+            json={"module": "homography", "axis": "z", "direction": -1, "translation_step_mm": 1.0},
         )
-        assert resp.status_code == 400
-        assert "未开始标定会话" in resp.json()["detail"]
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["active"] is None
 
+        # 会话激活后：轴限制/步长闭区间等服务守卫仍透传 400
         assert client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS}).status_code == 200
         assert (
             client.post(
-                "/api/calibration/homography/jog", json={"axis": "roll", "direction": 1, "translation_step_mm": 1.0}
+                "/api/motion/jog",
+                json={"module": "homography", "axis": "roll", "direction": 1, "translation_step_mm": 1.0},
             ).status_code
             == 400
         )
         assert (
             client.post(
-                "/api/calibration/homography/jog", json={"axis": "x", "direction": 1, "translation_step_mm": 0.3}
+                "/api/motion/jog",
+                json={"module": "homography", "axis": "x", "direction": 1, "translation_step_mm": 0.3},
             ).status_code
             == 400
         )
-
-    def test_jog_steps(self, calibration_app):
-        client, _, _ = calibration_app
-        resp = client.get("/api/calibration/homography/jog_steps")
-        assert resp.status_code == 200
-        assert resp.json()["translation_steps_mm"] == [0.5, 1.0, 2.0, 5.0, 10.0]
 
 
 # ─── 完整会话夹具：testkit 几何 + 自洽假检测（finish/table 全链路可跑） ───
@@ -516,7 +518,7 @@ def session_app(tmp_path):
     from embodied_agent.gui.routes import create_router
     from embodied_agent.motion.configuration import MotionConfigurationRepository
     from embodied_agent.motion.executor import MotionManager
-    from embodied_agent.robot.operation_gate import RobotOperationGate
+    from embodied_agent.robot.motion_hub import MotionControlHub
 
     cfg = AppConfig(_env_file=None)
     cfg.vision_backend = "opencv"
@@ -534,7 +536,7 @@ def session_app(tmp_path):
 
     gui = MagicMock()
     gui.waypoints = _FakeWaypoints()
-    gui.robot_operation_gate = RobotOperationGate()
+    gui.motion_hub = MotionControlHub()
 
     ctx = MagicMock()
 
@@ -605,7 +607,7 @@ class TestFullSessionFlow:
         assert stored.plane_archives is None
         assert stored.model.quality.tier_count == 3
         assert client.get("/api/calibration/homography/session").json() == {"active": False}
-        assert gui.robot_operation_gate.owner is None
+        assert gui.motion_hub.active is None
 
     def test_finish_insufficient_tier_points_400(self, session_app):
         """某档确认点不足（<6）→ finish 显式 400，不产模型。"""
@@ -712,7 +714,7 @@ def plane_app(tmp_path):
     from embodied_agent.gui.routes import create_router
     from embodied_agent.motion.configuration import MotionConfigurationRepository
     from embodied_agent.motion.executor import MotionManager
-    from embodied_agent.robot.operation_gate import RobotOperationGate
+    from embodied_agent.robot.motion_hub import MotionControlHub
 
     cfg = AppConfig(_env_file=None)
     cfg.vision_backend = "opencv"
@@ -726,7 +728,7 @@ def plane_app(tmp_path):
 
     gui = MagicMock()
     gui.waypoints = _FakeWaypoints()
-    gui.robot_operation_gate = RobotOperationGate()
+    gui.motion_hub = MotionControlHub()
 
     ctx = MagicMock()
 
@@ -781,7 +783,7 @@ class TestPlaneCalibrationAPI:
         resp = client.post("/api/calibration/plane/start", json={"color": EN_RED})
         assert resp.status_code == 200
         assert resp.json()["phase"] == "slot"
-        assert gui.robot_operation_gate.owner == "plane"
+        assert gui.motion_hub.active == "plane"
 
         # slot 步：一帧六槽全检（交叉校验）
         resp = client.post("/api/calibration/plane/step/slot/confirm", json={"action": "capture"})
@@ -816,7 +818,7 @@ class TestPlaneCalibrationAPI:
         data = resp.json()
         assert data["published"] is True
         assert data["table_touch_z"] == pytest.approx(_TABLE_TOUCH, abs=1e-9)
-        assert gui.robot_operation_gate.owner is None  # 发布后释放 gate
+        assert gui.motion_hub.active is None  # 发布后释放 hub 激活
 
         stored = store.load()
         assert stored is not None
@@ -828,33 +830,28 @@ class TestPlaneCalibrationAPI:
         assert status["plane_calibrated"] is True
         assert status["plane_archives"]["slot_floor_touch_z"] == pytest.approx(_SLOT_FLOOR_TOUCH, abs=1e-3)
 
-    def test_plane_cancel_releases_gate(self, plane_app):
+    def test_plane_cancel_releases_hub(self, plane_app):
         client, gui, detection, store, robot = plane_app
         assert client.post("/api/calibration/plane/start", json={"color": EN_RED}).status_code == 200
-        assert gui.robot_operation_gate.owner == "plane"
+        assert gui.motion_hub.active == "plane"
         resp = client.post("/api/calibration/plane/cancel")
         assert resp.status_code == 200
         assert resp.json() == {"ok": True, "active": False}
         assert client.get("/api/calibration/plane/status").json() == {"active": False}
-        assert gui.robot_operation_gate.owner is None
+        assert gui.motion_hub.active is None
         assert store.load().plane_archives is None  # 取消不写存档
 
     def test_plane_jog_validation(self, plane_app):
+        """轴限制守卫在服务内（仅 x/y/z，旋转不提供）：统一通道透传 400（issue #667 期 4c）。"""
         client, gui, detection, store, robot = plane_app
         assert client.post("/api/calibration/plane/start", json={"color": EN_RED}).status_code == 200
         assert (
             client.post(
-                "/api/calibration/plane/jog", json={"axis": "roll", "direction": 1, "translation_step_mm": 1.0}
+                "/api/motion/jog",
+                json={"module": "plane", "axis": "roll", "direction": 1, "translation_step_mm": 1.0},
             ).status_code
             == 400
         )
-        assert client.get("/api/calibration/plane/jog_steps").json()["translation_steps_mm"] == [
-            0.5,
-            1.0,
-            2.0,
-            5.0,
-            10.0,
-        ]
 
 
 class TestTipTouchApi:

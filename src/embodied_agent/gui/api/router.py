@@ -60,13 +60,20 @@ def create_router(
         motion=motion,
         verticality=verticality,
     )
-    # 统一运动控制（issue #667 期 4a/4b）：模块激活互斥与统一点动，与运动配置路由同前缀共存
+    # homography/plane 僵持自动释放判据（issue #667 期 4c）：两会话的 hub 激活在
+    # 路由层（start/cancel/发布释放），判活挂服务会话视图 active 投影——会话活跃
+    # 期间 probe 恒 True，启动窗口（activate → 服务 start 建会话）由 hub 宽限覆盖
+    gui.motion_hub.register_liveness("homography", lambda: bool(sweep_service.session_view().get("active")))
+    gui.motion_hub.register_liveness("plane", lambda: bool(plane_service.session_view().get("active")))
+    # 统一运动控制（issue #667 期 4 终态）：模块激活互斥与统一点动，与运动配置路由同前缀共存
     router.include_router(
         create_motion_control_router(
             gui,
             motion=motion,
             homography_service=sweep_service,
             plane_service=plane_service,
+            placement_service=placement_correction,
+            verticality_service=verticality,
         )
     )
     router.include_router(create_speech_router(gui))

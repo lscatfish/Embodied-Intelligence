@@ -1,9 +1,10 @@
-"""统一运动控制端点测试（/api/motion/*，issue #667 期 4a/4b）。
+"""统一运动控制端点测试（/api/motion/*，issue #667 期 4，4c 终态）。
 
 HTTP 接缝：真实 GuiServer（真 hub 单例）+ TestClient；motion manager 与
-标定会话服务用 AsyncMock/MagicMock 替身（只伪造 I/O 边界；会话 jog 的
-步骤级放行守卫等业务行为在 test_homography_sweep / test_plane_session 锁，
-此处只锁端点分派与错误翻译）。请求体一律经 payloads 工厂。
+会话服务用 AsyncMock/MagicMock 替身（只伪造 I/O 边界；会话 jog 的步骤级
+放行守卫等业务行为在 test_homography_sweep / test_plane_session /
+test_placement_session 锁，此处只锁端点分派与错误翻译）。请求体一律经
+payloads 工厂。
 """
 
 from __future__ import annotations
@@ -18,7 +19,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from embodied_agent.calibration.homography_sweep import HomographySessionError
+from embodied_agent.calibration.placement_session import PlacementCorrectionError
 from embodied_agent.calibration.plane_session import PlaneCalibrationError
+from embodied_agent.calibration.verticality_session import VerticalityCalibrationError
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.api.motion_control import create_motion_control_router
 from embodied_agent.gui.server import GuiServer
@@ -39,7 +42,8 @@ def _make_session_service(result=None):
     return service
 
 
-def _make_client(tmp_path, *, motion=_UNSET, homography=_UNSET, plane=_UNSET):
+def _make_client(tmp_path, *, motion=_UNSET, homography=_UNSET, plane=_UNSET,
+                 placement=_UNSET, verticality=_UNSET):
     """真 GuiServer（真 hub）+ MotionManager/会话服务替身（显式传 None = 未注入形态）。"""
 
     config = AppConfig(
@@ -58,10 +62,21 @@ def _make_client(tmp_path, *, motion=_UNSET, homography=_UNSET, plane=_UNSET):
         homography = _make_session_service()
     if plane is _UNSET:
         plane = _make_session_service(result={"ok": True, "phase": "slot"})
+    if placement is _UNSET:
+        placement = _make_session_service(result={"ok": True, "stage": "manual"})
+    if verticality is _UNSET:
+        verticality = _make_session_service(result={"ok": True, "stage": "jogging"})
     app = FastAPI()
     # 生产经 api/router.py 组合（外层 prefix="/api"），测试同样补前缀
     app.include_router(
-        create_motion_control_router(gui, motion=motion, homography_service=homography, plane_service=plane),
+        create_motion_control_router(
+            gui,
+            motion=motion,
+            homography_service=homography,
+            plane_service=plane,
+            placement_service=placement,
+            verticality_service=verticality,
+        ),
         prefix="/api",
     )
     return TestClient(app), gui, motion
@@ -76,10 +91,10 @@ class TestActiveEndpoint:
         assert resp.status_code == 200
         assert resp.json() == {"active": None}
 
-    def test_active_reflects_compat_surface_acquire(self, tmp_path):
-        # 会话经兼容面 acquire（共存方式 A）：/motion/active 立即可见会话占用者
+    def test_active_reflects_session_activation(self, tmp_path):
+        # 会话服务 activate 直调（4c 终态）：/motion/active 立即可见会话占用者
         client, gui, _ = _make_client(tmp_path)
-        gui.motion_hub.acquire("homography")
+        gui.motion_hub.activate("homography")
         assert client.get("/api/motion/active").json() == {"active": "homography"}
 
 
@@ -95,7 +110,7 @@ class TestActivateEndpoint:
 
     def test_activate_conflict_returns_409_with_active(self, tmp_path):
         client, gui, _ = _make_client(tmp_path)
-        gui.motion_hub.acquire("homography")  # 标定会话经兼容面占用
+        gui.motion_hub.activate("homography")  # 标定会话占用
         resp = client.post("/api/motion/activate", json=motion_module("debug"))
         assert resp.status_code == 409
         detail = resp.json()["detail"]
@@ -110,7 +125,7 @@ class TestActivateEndpoint:
     def test_force_takeover_rejected_for_non_debug_module_403(self, tmp_path):
         """防误抢会话的服务端兜底：force 仅对 debug 开放，其余模块 403 且不改变持有者。"""
         client, gui, _ = _make_client(tmp_path)
-        gui.motion_hub.acquire("homography")
+        gui.motion_hub.activate("homography")
         resp = client.post("/api/motion/activate", json=motion_module("agent", force=True))
         assert resp.status_code == 403
         assert "仅对 debug" in resp.json()["detail"]
@@ -118,7 +133,7 @@ class TestActivateEndpoint:
 
     def test_force_takeover_preempts_and_logs_audit(self, tmp_path):
         client, gui, _ = _make_client(tmp_path)
-        gui.motion_hub.acquire("homography")
+        gui.motion_hub.activate("homography")
         gui.logger = MagicMock()  # 公开属性替换为 spy：断言审计日志落盘调用
         resp = client.post("/api/motion/activate", json=motion_module("debug", force=True))
         assert resp.status_code == 200
@@ -143,7 +158,7 @@ class TestDeactivateEndpoint:
 
     def test_deactivate_by_non_holder_is_noop(self, tmp_path):
         client, gui, _ = _make_client(tmp_path)
-        gui.motion_hub.acquire("homography")
+        gui.motion_hub.activate("homography")
         resp = client.post("/api/motion/deactivate", json=motion_module("debug"))
         assert resp.status_code == 200
         assert resp.json()["active"] == "homography"  # 未被误释放
@@ -160,22 +175,23 @@ class TestJogEndpoint:
 
     def test_jog_when_other_module_active_409_with_active(self, tmp_path):
         client, gui, _ = _make_client(tmp_path)
-        gui.motion_hub.acquire("homography")
+        gui.motion_hub.activate("homography")
         resp = client.post("/api/motion/jog", json=motion_jog("debug", "x", 1))
         assert resp.status_code == 409
         assert resp.json()["detail"]["active"] == "homography"
 
-    def test_jog_unmigrated_module_400(self, tmp_path):
+    def test_jog_module_without_jog_semantics_400(self, tmp_path):
+        """compensation 会话为全自动抓放编排，无人工点动语义，不在接入词表。"""
         client, _, _ = _make_client(tmp_path)
-        client.post("/api/motion/activate", json=motion_module("placement"))
-        resp = client.post("/api/motion/jog", json=motion_jog("placement", "x", 1))
+        client.post("/api/motion/activate", json=motion_module("compensation"))
+        resp = client.post("/api/motion/jog", json=motion_jog("compensation", "x", 1))
         assert resp.status_code == 400
-        assert "尚未接入" in resp.json()["detail"]
+        assert "无统一点动通道" in resp.json()["detail"]
 
-    def test_jog_unmigrated_module_without_activation_409_before_400(self, tmp_path):
-        """顺序边界：入口闸先于接入检查——未激活的未接入模块得到 409（active=null）而非 400。"""
+    def test_jog_unknown_module_without_activation_409_before_400(self, tmp_path):
+        """顺序边界：入口闸先于接入检查——未激活的未知模块得到 409（active=null）而非 400。"""
         client, _, _ = _make_client(tmp_path)
-        resp = client.post("/api/motion/jog", json=motion_jog("placement", "x", 1))
+        resp = client.post("/api/motion/jog", json=motion_jog("compensation", "x", 1))
         assert resp.status_code == 409
         assert resp.json()["detail"]["active"] is None
 
@@ -233,7 +249,7 @@ class TestJogSessionDispatch:
     def test_homography_jog_dispatches_to_session_service(self, tmp_path):
         homography = _make_session_service()
         client, gui, motion = _make_client(tmp_path, homography=homography)
-        gui.motion_hub.acquire("homography")  # 会话 start 经兼容面持 hub
+        gui.motion_hub.activate("homography")  # 会话 start 经兼容面持 hub
         resp = client.post("/api/motion/jog", json=motion_jog("homography", "z", -1, translation_step_mm=2))
         assert resp.status_code == 200
         data = resp.json()
@@ -246,7 +262,7 @@ class TestJogSessionDispatch:
     def test_plane_jog_dispatches_to_session_service(self, tmp_path):
         plane = _make_session_service(result={"ok": True, "phase": "slot"})
         client, gui, motion = _make_client(tmp_path, plane=plane)
-        gui.motion_hub.acquire("plane")
+        gui.motion_hub.activate("plane")
         resp = client.post("/api/motion/jog", json=motion_jog("plane", "x", 1, translation_step_mm=5))
         assert resp.status_code == 200
         data = resp.json()
@@ -263,7 +279,7 @@ class TestJogSessionDispatch:
 
     def test_session_jog_when_other_module_active_409_with_active(self, tmp_path):
         client, gui, _ = _make_client(tmp_path)
-        gui.motion_hub.acquire("debug")
+        gui.motion_hub.activate("debug")
         resp = client.post("/api/motion/jog", json=motion_jog("homography", "z", 1))
         assert resp.status_code == 409
         assert resp.json()["detail"]["active"] == "debug"
@@ -275,7 +291,7 @@ class TestJogSessionDispatch:
             side_effect=HomographySessionError("扫点期间禁止点动：手动移位会破坏点对恒等式")
         )
         client, gui, _ = _make_client(tmp_path, homography=homography)
-        gui.motion_hub.acquire("homography")
+        gui.motion_hub.activate("homography")
         resp = client.post("/api/motion/jog", json=motion_jog("homography", "z", -1))
         assert resp.status_code == 400
         assert "扫点期间禁止点动" in resp.json()["detail"]
@@ -285,14 +301,97 @@ class TestJogSessionDispatch:
         plane = _make_session_service()
         plane.jog = AsyncMock(side_effect=PlaneCalibrationError("运动会话未建立", status_code=409))
         client, gui, _ = _make_client(tmp_path, plane=plane)
-        gui.motion_hub.acquire("plane")
+        gui.motion_hub.activate("plane")
         resp = client.post("/api/motion/jog", json=motion_jog("plane", "z", 1))
         assert resp.status_code == 409
         assert resp.json()["detail"] == "运动会话未建立"
 
     def test_session_service_not_injected_503(self, tmp_path):
-        client, gui, _ = _make_client(tmp_path, homography=None, plane=None)
-        gui.motion_hub.acquire("homography")
+        client, gui, _ = _make_client(tmp_path, homography=None, plane=None, placement=None, verticality=None)
+        gui.motion_hub.activate("homography")
         resp = client.post("/api/motion/jog", json=motion_jog("homography", "z", 1))
         assert resp.status_code == 503
         assert "会话服务未注入" in resp.json()["detail"]
+
+
+class TestJogPlacementVerticalityDispatch:
+    """POST /api/motion/jog 期 4c 接入：placement（双步长）/verticality（仅旋转步长）。
+
+    各会话服务 jog 签名的步长参数面不同，端点按模块分派传参——此处锁分派
+    正确性（传参面）与错误翻译；30mm/15°（placement）与 45°（verticality）
+    硬边界守卫在 test_placement_session / test_verticality 锁。
+    """
+
+    def test_placement_jog_dispatches_with_both_steps(self, tmp_path):
+        placement = _make_session_service()
+        client, gui, motion = _make_client(tmp_path, placement=placement)
+        gui.motion_hub.activate("placement")
+        resp = client.post(
+            "/api/motion/jog",
+            json=motion_jog("placement", "roll", -1, translation_step_mm=2, rotation_step_deg=0.5),
+        )
+        assert resp.status_code == 200
+        assert resp.json()["module"] == "placement"
+        placement.jog.assert_awaited_once_with(
+            axis="roll", direction=-1, translation_step_mm=2, rotation_step_deg=0.5
+        )
+        motion.manual.assert_not_awaited()
+
+    def test_verticality_jog_dispatches_rotation_only(self, tmp_path):
+        verticality = _make_session_service()
+        client, gui, motion = _make_client(tmp_path, verticality=verticality)
+        gui.motion_hub.activate("verticality")
+        resp = client.post(
+            "/api/motion/jog",
+            json=motion_jog("verticality", "pitch", 1, rotation_step_deg=1),
+        )
+        assert resp.status_code == 200
+        assert resp.json()["module"] == "verticality"
+        # verticality 服务签名只收旋转步长（不平移）：分派不得多传未知参数
+        verticality.jog.assert_awaited_once_with(axis="pitch", direction=1, rotation_step_deg=1)
+        motion.manual.assert_not_awaited()
+
+    def test_placement_boundary_error_translated_verbatim(self, tmp_path):
+        placement = _make_session_service()
+        placement.jog = AsyncMock(
+            side_effect=PlacementCorrectionError("拟执行点动超过 30mm/15° 会话硬边界", status_code=409)
+        )
+        client, gui, _ = _make_client(tmp_path, placement=placement)
+        gui.motion_hub.activate("placement")
+        resp = client.post("/api/motion/jog", json=motion_jog("placement", "x", 1))
+        assert resp.status_code == 409
+        assert resp.json()["detail"] == "拟执行点动超过 30mm/15° 会话硬边界"
+
+    def test_verticality_wrong_stage_error_keeps_status_code(self, tmp_path):
+        verticality = _make_session_service()
+        verticality.jog = AsyncMock(
+            side_effect=VerticalityCalibrationError("当前会话不在点动阶段", status_code=409)
+        )
+        client, gui, _ = _make_client(tmp_path, verticality=verticality)
+        gui.motion_hub.activate("verticality")
+        resp = client.post("/api/motion/jog", json=motion_jog("verticality", "yaw", 1))
+        assert resp.status_code == 409
+        assert resp.json()["detail"] == "当前会话不在点动阶段"
+
+
+class TestDebugHeartbeat:
+    """GET /motion/active 兼作 debug 心跳（issue #667 期 4c 断线自动释放）。
+
+    时间维度（租约超时释放）在 test_motion_hub 的可控时钟下锁定；此处锁端点
+    接线——debug 持有期间轮询即续租（会话模块不受影响）。
+    """
+
+    def test_active_poll_refreshes_debug_lease(self, tmp_path):
+        client, gui, _ = _make_client(tmp_path)
+        client.post("/api/motion/activate", json=motion_module("debug"))
+        hub = gui.motion_hub
+        before = hub._debug_heartbeat_at  # noqa: SLF001 - 接线锁：轮询必须续租（无公开读取器）
+        client.get("/api/motion/active")
+        assert hub._debug_heartbeat_at > before
+
+    def test_active_poll_does_not_touch_session_modules(self, tmp_path):
+        client, gui, _ = _make_client(tmp_path)
+        gui.motion_hub.activate("homography")
+        hub = gui.motion_hub
+        client.get("/api/motion/active")
+        assert hub.active == "homography"  # 会话模块无心跳语义，轮询不改变其持有
