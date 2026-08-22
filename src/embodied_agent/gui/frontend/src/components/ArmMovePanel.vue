@@ -29,14 +29,16 @@
           <div><span>Yaw</span><b>{{ pose.rz_deg.toFixed(1) }}</b><i>°</i></div>
         </div>
 
-        <!-- 调节滑块（速度已改五挡机制，在设置页"运动参数"组按动作段配置，issue #138） -->
+        <!-- 调节滑块（速度已改五挡机制，在设置页"运动参数"组按动作段配置，issue #138）；
+             会话模块平移步长对齐后端闭区间 0.5~10mm（旋转步长滑块随旋转键组一并隐藏） -->
         <div class="sliders">
           <label>{{ $t('debugView.arm.posStep') }}:
-            <input type="range" min="1" max="50" step="1" v-model.number="posStep" />
+            <input type="range" :min="stepMinMm" :max="stepMaxMm" :step="stepSliderStep" v-model.number="posStep" />
             <b>{{ posStep }}</b> mm</label>
-          <label>{{ $t('debugView.arm.rotStep') }}:
+          <label v-if="!translationOnly">{{ $t('debugView.arm.rotStep') }}:
             <input type="range" min="1" max="30" step="1" v-model.number="rotStep" />
             <b>{{ rotStep }}</b> °</label>
+          <span v-if="translationOnly" class="dim translation-only-hint">{{ $t('motionControl.translationOnly') }}</span>
         </div>
 
         <!-- 软限幅（目标预检：Z 下限=极限层），回车/失焦即存，与设置页同一份配置 -->
@@ -60,8 +62,8 @@
             </div>
           </div>
 
-          <!-- 旋转键 -->
-          <div class="key-group">
+          <!-- 旋转键（会话模块隐藏：jog 仅平移，服务端对旋转轴一律拒绝——词表见 TRANSLATION_ONLY_MODULES） -->
+          <div class="key-group" v-if="!translationOnly">
             <div class="group-title">{{ $t('debugView.arm.rotate') }}</div>
             <div class="pad">
               <button :disabled="!motionOwns" @mousedown.prevent="startJog('roll', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('roll', 1)" @touchend="stopJog">Roll+<small>O</small></button>
@@ -173,6 +175,12 @@ const QUICK_CMDS = [
 const POLL_MS = 250
 const JOG_INTERVAL_MS = 200
 
+// 仅平移的会话模块（issue #667 期 4b 评审 major-1）：homography/plane 会话服务
+// jog 仅接受 x/y/z（触摸就位流程锁定姿态），面板按同一词表隐藏旋转键组与键盘
+// 旋转映射——轴限制是模块固有属性（与后端会话守卫词表对齐），4c 新模块接入时
+// 在此登记（如 verticality 仅旋转，届时按需加反向词表）
+const TRANSLATION_ONLY_MODULES = ['homography', 'plane']
+
 // 焦点在可输入元素上时不响应键盘 jog（否则输入框打字 W/A/S/D 会误触机械臂）
 function isEditableTarget(t) {
   if (!t || !t.tagName) return false
@@ -222,6 +230,21 @@ export default {
     // 本面板是否持有运动控制（无 module prop 时恒可用——不参与模块互斥）
     motionOwns() {
       return !this.module || this.motionActive === this.module
+    },
+    // 会话模块仅平移（词表见 TRANSLATION_ONLY_MODULES）：隐藏旋转键组并过滤键盘旋转
+    translationOnly() {
+      return TRANSLATION_ONLY_MODULES.includes(this.module)
+    },
+    // 平移步长滑块边界（issue #667 期 4b 评审 major-2）：会话模块对齐后端闭区间
+    // 0.5~10mm（服务端超上限拒绝，UI 不提供必然失败的值）；debug 保持既有 1~50 档
+    stepMinMm() {
+      return this.translationOnly ? 0.5 : 1
+    },
+    stepMaxMm() {
+      return this.translationOnly ? 10 : 50
+    },
+    stepSliderStep() {
+      return this.translationOnly ? 0.5 : 1
     },
   },
   mounted() {
@@ -350,6 +373,8 @@ export default {
       if (isEditableTarget(e.target)) return
       const m = KBD_MAP[e.code]
       if (!m) return
+      // 会话模块仅平移：旋转键（O/U/I/K/L/J）不触发（与旋转键组隐藏同一词表）
+      if (this.translationOnly && !['x', 'y', 'z'].includes(m[0])) return
       e.preventDefault()
       this.startJog(m[0], m[1])
     },
@@ -447,6 +472,7 @@ h3 { font-size: 14px; margin-bottom: 10px; display: flex; align-items: center; g
 .pose-grid i { font-size: 11px; color: #9ca3af; font-style: normal; margin-left: 2px; }
 .sliders { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
 .sliders label { font-size: 13px; display: flex; align-items: center; gap: 6px; }
+.translation-only-hint { font-size: 12px; color: #9ca3af; }
 .sliders input[type=range] { flex: 1; max-width: 200px; }
 .sliders b { font-family: monospace; min-width: 40px; }
 .jog-area { display: flex; gap: 24px; margin-bottom: 12px; flex-wrap: wrap; }

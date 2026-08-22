@@ -490,7 +490,8 @@
     "forceTakeover": "Force takeover",
     "deactivate": "Release control",
     "activated": "Motion control activated for this page",
-    "deactivated": "Motion control released"
+    "deactivated": "Motion control released",
+    "translationOnly": "Translation only (x/y/z); rotation locked in session"
   },
   "motionConfig": {
     "title": "Motion Profiles",

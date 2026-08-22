@@ -490,7 +490,8 @@
     "forceTakeover": "强制接管",
     "deactivate": "释放控制",
     "activated": "本页运动控制已激活",
-    "deactivated": "本页运动控制已释放"
+    "deactivated": "本页运动控制已释放",
+    "translationOnly": "仅平移（x/y/z），会话点动旋转锁定"
   },
   "motionConfig": {
     "title": "运动配置",

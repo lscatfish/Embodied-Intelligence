@@ -217,6 +217,51 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4a）', () => {
     expect(wrapper.vm.motionOwns).toBe(false)
   })
 
+  it('会话模块（homography）仅平移：旋转键组与旋转滑块隐藏，显示仅平移提示（期 4b 评审 major-1）', async () => {
+    const wrapper = mountPanel({ compact: true, module: 'homography' })
+    await flushPromises()
+    const text = wrapper.text()
+    expect(text).toContain('debugView.arm.translate')  // 平移键组保留
+    expect(text).not.toContain('debugView.arm.rotate')  // 旋转键组隐藏（服务端对旋转轴一律拒绝）
+    expect(text).not.toContain('debugView.arm.rotStep')  // 旋转步长滑块随旋转键组一并隐藏
+    expect(text).toContain('motionControl.translationOnly')  // 仅平移提示（旧 jogHint 语义承接）
+    expect(wrapper.findAll('.pad').length).toBe(1)  // 只剩平移 pad
+  })
+
+  it('会话模块（homography）键盘旋转键不触发 jog，平移键照常（期 4b 评审 major-1）', async () => {
+    api.motionJog.mockResolvedValue({ ok: true })
+    const wrapper = mountPanel({ compact: true, module: 'homography' })
+    await flushPromises()
+    emitPoll('homography')
+    await flushPromises()
+
+    const key = (code) => ({ code, repeat: false, target: {}, preventDefault: () => {} })
+    wrapper.vm.onKeydown(key('KeyO'))  // Roll+（旋转）
+    wrapper.vm.onKeydown(key('KeyL'))  // Yaw+（旋转）
+    await flushPromises()
+    expect(api.motionJog).not.toHaveBeenCalled()
+
+    wrapper.vm.onKeydown(key('KeyW'))  // X+（平移）
+    await flushPromises()
+    expect(api.motionJog).toHaveBeenCalledWith('homography', 'x', 1, wrapper.vm.posStep, wrapper.vm.rotStep)
+  })
+
+  it('会话模块步长滑块对齐后端闭区间 0.5~10mm，debug 保持 1~50 档（期 4b 评审 major-2）', async () => {
+    const session = mountPanel({ compact: true, module: 'plane' })
+    await flushPromises()
+    const sessionRange = session.find('input[type=range]')  // 会话面板首个 range 即平移步长（旋转滑块已隐藏）
+    expect(sessionRange.attributes('min')).toBe('0.5')
+    expect(sessionRange.attributes('max')).toBe('10')
+    expect(sessionRange.attributes('step')).toBe('0.5')
+
+    const debug = mountPanel({ module: 'debug' })
+    await flushPromises()
+    const debugRange = debug.find('input[type=range]')
+    expect(debugRange.attributes('min')).toBe('1')
+    expect(debugRange.attributes('max')).toBe('50')
+    expect(debugRange.attributes('step')).toBe('1')
+  })
+
   it('会话模块（homography）空闲态可自救重激活：激活按钮不传 force，jog 走统一端点', async () => {
     api.motionActivate.mockResolvedValue({ ok: true, active: 'homography' })
     api.motionJog.mockResolvedValue({ ok: true, module: 'homography', phase: 'anchor' })

@@ -61,12 +61,19 @@ def test_homography_session_jog_frontend_contract():
     ArmMovePanel 以会话模块 homography 接管，jog 走统一端点 POST /api/motion/jog。"""
     view = (_FRONTEND_ROOT / "views" / "HomographyView.vue").read_text(encoding="utf-8")
     api = (_FRONTEND_ROOT / "api.js").read_text(encoding="utf-8")
+    panel = (_FRONTEND_ROOT / "components" / "ArmMovePanel.vue").read_text(encoding="utf-8")
 
     # 视图：相机模型半区（会话进行区）嵌 compact 面板 module="homography"
     assert '<ArmMovePanel compact module="homography" />' in view
     # anchor/tip 步骤保留（jog 就位语义不变，交互经面板）
     assert "phase === 'anchor'" in view
     assert "phase === 'tip'" in view
+    # 面板轴限制与后端会话守卫对齐（期 4b 评审 major-1）：仅平移词表含两会话模块，
+    # 旋转键组隐藏 + 键盘旋转过滤；步长滑块上限对齐后端闭区间（评审 major-2）
+    assert "TRANSLATION_ONLY_MODULES = ['homography', 'plane']" in panel
+    assert 'v-if="!translationOnly"' in panel
+    assert "if (this.translationOnly && !['x', 'y', 'z'].includes(m[0])) return" in panel
+    assert "stepMaxMm() {\n      return this.translationOnly ? 10 : 50" in panel
     # 旧内嵌 jog 排与封装已删（少兼容：本 PR 前后端同切；后端旁路端点保留至 4c 删）
     for removed in ("onHomoJog", "homoJogAxis", "homographyJog:", "homographyJogSteps:"):
         assert removed not in view

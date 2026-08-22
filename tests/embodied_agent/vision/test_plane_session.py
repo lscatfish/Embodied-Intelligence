@@ -41,6 +41,7 @@ from embodied_agent.calibration.plane_session import (  # noqa: E402
     PLANE_SEQUENCE,
     PlaneCalibrationError,
     PlaneCalibrationService,
+    is_valid_jog_step_mm,
 )
 from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
@@ -143,6 +144,24 @@ async def _touch_at(robot: FakeRobot, service: PlaneCalibrationService, z: float
     """把 fake 臂摆到指定 z（姿态任意——触摸只读 GETPOSE z）并记录一次触摸。"""
     robot.pose = RobotPose(0.4, -0.2, z, *flange_pose().quaternion)
     return await service.confirm_step(step, TOUCH)
+
+
+@pytest.mark.parametrize(
+    ("step_mm", "expected"),
+    [
+        (0.5, True),   # 闭区间下端点
+        (10.0, True),  # 闭区间上端点
+        (0.49, False),  # 下端点之外
+        (10.01, False),  # 上端点之外（贴近工件触摸大步长危险）
+        (7.0, True),   # 区间内非步长表成员（统一面板滑块自由值）
+        (0.3, False),
+    ],
+)
+def test_is_valid_jog_step_mm_closed_interval_boundaries(step_mm, expected):
+    """L0 纯函数：会话平移步长合法性 = 步长表首尾闭区间（issue #667 期 4b）。
+
+    锁精确端点 0.5/10.0 放行——退化为开区间（</>）时此用例变红。"""
+    assert is_valid_jog_step_mm(step_mm) is expected
 
 
 @pytest.mark.asyncio
