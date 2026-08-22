@@ -12,19 +12,37 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Awaitable, Callable
+from typing import Any, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.config import AppConfig
 from embodied_agent.config_committer import ConfigPatchError, ConfigPersistError
-from embodied_agent.gui.server import GuiServer
+from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.client import RobotCommandError
-from embodied_agent.robot.motion_hub import MotionBusyError
+from embodied_agent.robot.motion_hub import MotionBusyError, MotionControlHub
+from embodied_agent.robot.service import RobotService
+from embodied_agent.robot.waypoint import WaypointManager
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 
 # 机械臂通信/命令异常 -> 502（连接失败或机械臂报错）
 _ARM_COMM_ERRORS = (ConnectionError, RobotCommandError)
+
+
+class ArmDebugContext(Protocol):
+    """机械臂调试路由所需的最窄服务上下文（组合根注入，不引 gui/agent 类型，issue #679）。
+
+    AgentContext 结构性满足本协议（robot/motion 服务成员）；provider 返回 None
+    = Agent 未启动 → 端点 503。
+    """
+
+    @property
+    def robot(self) -> RobotService: ...
+
+    @property
+    def motion(self) -> MotionManager: ...
 
 
 class GotoRequest(BaseModel):
@@ -116,8 +134,20 @@ async def _dispatch_command(robot, motion, cmd: str, args: list[str]) -> str:
     return f"ERROR,UNKNOWN_CMD,{cmd}"
 
 
-def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
+def create_arm_router(
+    config: AppConfig,
+    *,
+    motion_hub: MotionControlHub,
+    waypoints: WaypointManager,
+    commit_config: Callable[[dict[str, Any]], Awaitable[Any]],
+    context_provider: Callable[[], ArmDebugContext | None],
+) -> APIRouter:
     """创建机械臂调试路由。Agent 未启动时端点返回 503。
+
+    依赖经组合根（cli.py）窄参数注入（issue #679：不再穿透 GuiServer 与其
+    `gui._orchestrator` 私有成员）：motion_hub=写端点激活闸、waypoints=/save
+    存点、commit_config=/limits 配置事务提交、context_provider=请求期惰性取
+    robot/motion 服务（None → 503）。
 
     写端点（goto/save/home/grip/release/light/goto_pose/command）经统一运动
     控制闸 `hub.require("debug")` 与 Agent 任务/标定等流程互斥（issue #667 期 4a
@@ -134,7 +164,7 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
 
     async def _require_debug_module():
         try:
-            gui.motion_hub.require("debug")
+            motion_hub.require("debug")
         except MotionBusyError as exc:
             raise HTTPException(
                 status_code=409,
@@ -148,10 +178,11 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     # 独占锁不在 router 级挂：只读端点（pose/status/limits）需高频轮询，套锁会互相 409
     router = APIRouter(prefix="/arm")
 
-    def _ctx():
-        if not gui._orchestrator:
+    def _ctx() -> ArmDebugContext:
+        context = context_provider()
+        if context is None:
             raise HTTPException(status_code=503, detail="Agent 未启动")
-        return gui._orchestrator.ctx
+        return context
 
     @router.get("/pose")
     async def get_pose():
@@ -194,7 +225,7 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def save(req: SaveRequest):
         """把当前位姿存为命名点位（读 get_pose + WaypointManager.set）。"""
         pose = await _ctx().robot.get_pose()
-        gui.waypoints.set(req.name, pose)
+        waypoints.set(req.name, pose)
         return {"ok": True, "name": req.name}
 
     @router.post("/home", dependencies=_arm_write_lock)
@@ -232,7 +263,7 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         data = req.model_dump(exclude_none=True)  # 仅传需改字段
         if data:
             try:
-                await gui.commit_config(data)
+                await commit_config(data)
             except ConfigPatchError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             except ConfigPersistError as exc:

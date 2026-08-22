@@ -621,7 +621,18 @@ def serve() -> None:
     )
     from embodied_agent.debug.router import create_debug_router
 
-    app.include_router(create_debug_router(gui, config))  # Debug 页路由（/api/debug/*，issue #21/#67）
+    # Debug 页路由（/api/debug/*，issue #21/#67）：窄参数组合根注入（issue #679，
+    # debug 不再 import gui/穿透 `gui._orchestrator` 私有成员）——orchestrator
+    # 已由上方构建并注入 gui，此处闭包直引其 ctx（服务对象同一实例）
+    app.include_router(
+        create_debug_router(
+            config,
+            motion_hub=gui.motion_hub,
+            waypoints=gui.waypoints,
+            commit_config=gui.commit_config,
+            context_provider=(lambda: orchestrator.ctx),
+        )
+    )
 
     # 静态前端（构建后的 dist/）
     frontend_dist = Path(__file__).parent / "gui" / "frontend" / "dist"
