@@ -53,6 +53,16 @@ from robot_protocol.pose import RobotPose, quaternion_angle_deg
 SLOT_COLORS: tuple[str, ...] = tuple(ZH_TO_EN.values())
 # 平移点动步长表（mm）：z 高度用户逐档控制，细步防撞（原复用垂直度尖点表，#648 尖点下线后本地化）
 JOG_TRANSLATION_STEPS_MM = (0.5, 1.0, 2.0, 5.0, 10.0)
+
+
+def is_valid_jog_step_mm(step_mm: float) -> bool:
+    """会话内平移点动步长合法性：步长表首尾闭区间（issue #667 期 4b）。
+
+    统一面板（ArmMovePanel）步长滑块为自由整数值，白名单粒度退役；安全上限
+    不变——超过表内最大档（10mm）依旧拒绝（贴近工件触摸时大步长危险）。
+    homography/plane 两会话共用本单点实现。
+    """
+    return JOG_TRANSLATION_STEPS_MM[0] <= step_mm <= JOG_TRANSLATION_STEPS_MM[-1]
 # 网格扫默认基础步长（复用既有 9 点标定配置口径，mm）
 DEFAULT_GRID_STEP_MM = 40.0
 # 槽底覆盖不足阈值（只警告不阻断）：槽数 / 总样本
@@ -772,7 +782,7 @@ class PlaneCalibrationService:
                 raise PlaneCalibrationError("direction 必须为 -1 或 1")
             if axis not in ("x", "y", "z"):
                 raise PlaneCalibrationError("axis 必须为 x/y/z（平面标定点动仅平移）")
-            if translation_step_mm not in JOG_TRANSLATION_STEPS_MM:
+            if not is_valid_jog_step_mm(translation_step_mm):
                 raise PlaneCalibrationError("无效的平移步长")
             if self._jog_motion is None:
                 raise PlaneCalibrationError("运动会话未建立", status_code=409)

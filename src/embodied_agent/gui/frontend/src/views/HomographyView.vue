@@ -2,11 +2,6 @@
   <div class="homo-page">
     <h2>{{ $t('homography.title') }}</h2>
 
-    <!-- 机械臂移动（精简模式，issue #107）：就地 jog + 拍照确认视野，免于切调试页 -->
-    <!-- 机械臂移动（精简模式，issue #107）：就地 jog + 拍照确认视野，免于切调试页；
-         module="debug" 挂统一运动控制（issue #667 期 4a：调试语义面板，4b/4c 换各自模块） -->
-    <ArmMovePanel compact module="debug" />
-
     <!-- 全局模型状态 -->
     <div class="panel">
       <h3>{{ $t('homography.modelTitle') }}</h3>
@@ -84,6 +79,9 @@
 
       <!-- 进行中：步骤条 + 通用步骤卡片（issue #672 期 3；anchor → tip（可选）→ sweep → review） -->
       <div v-else class="homo-progress">
+        <!-- 会话运动面板（issue #667 期 4b）：内嵌 jog 排退役，ArmMovePanel 以会话模块接管——
+             anchor/tip 步骤点动就位（服务端步骤级放行），位姿/拍照预览/点位快捷一并就地可用 -->
+        <ArmMovePanel compact module="homography" />
         <CalibrationStepBar :sequence="homoSequence" :current="homoCurrent" />
         <div class="row">
           <span>{{ $t('homography.progress') }}: {{ homoCollected }}/{{ totalPoints }}</span>
@@ -102,44 +100,15 @@
           @skip="onTipSkip"
         >
           <template #controls>
-            <!-- anchor 步骤：等待用户确认对齐 -->
+            <!-- anchor 步骤：等待用户确认对齐（点动就位经上方会话运动面板，issue #667 期 4b） -->
             <template v-if="phase === 'anchor'">
               <div class="pending"><span>{{ $t('homography.hintAnchor') }}</span></div>
-              <!-- 会话内 jog（issue #668）：anchor 预备位手动 z 向点动贴块顶 -->
-              <div class="row">
-                <span class="dim">{{ $t('plane.jog') }}:</span>
-                <select v-model="homoJogAxis">
-                  <option value="x">X</option>
-                  <option value="y">Y</option>
-                  <option value="z">Z</option>
-                </select>
-                <select v-model="homoJogStep">
-                  <option v-for="s in homoJogSteps" :key="s" :value="s">{{ s }}mm</option>
-                </select>
-                <button :disabled="busy" @click="onHomoJog(-1)">−</button>
-                <button :disabled="busy" @click="onHomoJog(1)">+</button>
-                <span class="dim">{{ $t('plane.jogHint') }}</span>
-              </div>
             </template>
 
-            <!-- tip 步骤：杯尖偏心双触（可选，issue #658）；就位 = 通用 prepare 端点 -->
+            <!-- tip 步骤：杯尖偏心双触（可选，issue #658）；就位 = 通用 prepare 端点，
+                 z 向点动下降接触标定块顶面经上方会话运动面板（#658 不再只能 skip） -->
             <template v-else-if="phase === 'tip'">
               <div class="pending"><span>{{ $t('homography.tipHint') }}</span></div>
-              <!-- 会话内 jog（issue #668）：就位后 z 向点动下降接触标定块顶面（#658 不再只能 skip） -->
-              <div class="row">
-                <span class="dim">{{ $t('plane.jog') }}:</span>
-                <select v-model="homoJogAxis">
-                  <option value="x">X</option>
-                  <option value="y">Y</option>
-                  <option value="z">Z</option>
-                </select>
-                <select v-model="homoJogStep">
-                  <option v-for="s in homoJogSteps" :key="s" :value="s">{{ s }}mm</option>
-                </select>
-                <button :disabled="busy" @click="onHomoJog(-1)">−</button>
-                <button :disabled="busy" @click="onHomoJog(1)">+</button>
-                <span class="dim">{{ $t('plane.jogHint') }}</span>
-              </div>
               <div class="row">
                 <button :disabled="busy" @click="onTipPrepare('pos')">{{ $t('homography.tipPreparePos') }}</button>
                 <button :disabled="busy" @click="onTipConfirm('pos')">{{ $t('homography.tipConfirmPos') }}</button>
@@ -225,6 +194,9 @@
 
       <!-- 进行中：步骤条 + 通用步骤卡片（issue #672 期 3；slot 盘面步 → table 台面步） -->
       <div v-else class="plane-progress">
+        <!-- 会话运动面板（issue #667 期 4b）：内嵌 jog 排退役，ArmMovePanel 以会话模块接管——
+             slot/table 两步触摸就位点动（x/y 换位、z 下降），位姿/拍照预览一并就地可用 -->
+        <ArmMovePanel compact module="plane" />
         <CalibrationStepBar :sequence="planeSequence" :current="planeCurrent" />
         <div class="row">
           <span class="phase-tag">{{ $t('plane.phase_' + planePhase) }}</span>
@@ -246,24 +218,11 @@
               <span class="dim">{{ $t('plane.touchCount') }}:</span>
               <span class="mono">{{ planePhase === 'slot' ? planeSlotTouchCount : planeTableTouchCount }}</span>
             </div>
-            <!-- 拍照（可选交叉校验：面积估高与触摸中位对账，偏差点名警告） -->
+            <!-- 拍照（可选交叉校验：面积估高与触摸中位对账，偏差点名警告）；
+                 触摸/换位点动经上方会话运动面板（issue #667 期 4b） -->
             <div class="row">
               <button :disabled="busy || planeGridSweeping" @click="planeRunGridSweep">{{ $t('plane.gridSweep') }}</button>
               <button :disabled="busy || planeGridSweeping" @click="onPlaneCapture">{{ $t('plane.capture') }}</button>
-            </div>
-            <div class="row">
-              <span class="dim">{{ $t('plane.jog') }}:</span>
-              <select v-model="planeJogAxis">
-                <option value="x">X</option>
-                <option value="y">Y</option>
-                <option value="z">Z</option>
-              </select>
-              <select v-model="planeJogStep">
-                <option v-for="s in planeJogSteps" :key="s" :value="s">{{ s }}mm</option>
-              </select>
-              <button :disabled="busy || planeGridSweeping" @click="onPlaneJog(-1)">−</button>
-              <button :disabled="busy || planeGridSweeping" @click="onPlaneJog(1)">+</button>
-              <span class="dim">{{ $t('plane.jogHint') }}</span>
             </div>
 
             <!-- slot 步：每槽入账计数（交叉校验参考） -->
@@ -473,10 +432,6 @@ export default {
       cancelRequested: false, // 协作式取消：在途单点完成后不再发下一次 sweep
       history: [],
       finishResult: null,
-      // 会话内 jog（issue #668）：anchor/tip 相位 z 向点动下降接触标定块顶面
-      homoJogSteps: [],
-      homoJogAxis: 'z',
-      homoJogStep: 1.0,
       // 平面标定（模块 2，issue #649；#672 期 3 序列引擎形态：slot 盘面步 → table 台面步）
       planeActive: false,
       planePhase: '',        // "slot" | "table"（游标派生 = 当前步骤 id，完成即 done）
@@ -498,9 +453,6 @@ export default {
       planeGridDone: false,
       planeGridSweeping: false,
       planeCancelRequested: false, // 协作式取消：在途网格点完成后不再发下一点（对齐 homography 卡模式）
-      planeJogSteps: [],
-      planeJogAxis: 'x',
-      planeJogStep: 1.0,
       planeSlotFloorMm: null,   // confirm_slots 后的槽底（mm）
       planeBlockHeightMm: null, // confirm_slots 后的块高（mm）
       // 图像与检测
@@ -560,7 +512,7 @@ export default {
     },
   },
   async mounted() {
-    await Promise.all([this.loadStatus(), this.loadShapes(), this.loadPlaneJogSteps(), this.loadHomoJogSteps()])
+    await Promise.all([this.loadStatus(), this.loadShapes()])
     await this.restoreSession()
   },
   methods: {
@@ -576,20 +528,6 @@ export default {
         this.shapes = res.shapes || []
       } catch { this.shapes = [] }
       if (!this.shapes.length) this.shapes = [{ name: 'grid3x3', label: '九点', total_points: 9 }]
-    },
-    async loadPlaneJogSteps() {
-      try {
-        const res = await api.planeJogSteps()
-        this.planeJogSteps = res.translation_steps_mm || [0.5, 1, 2, 5, 10]
-      } catch { this.planeJogSteps = [0.5, 1, 2, 5, 10] }
-      this.planeJogStep = this.planeJogSteps[1] || 1.0
-    },
-    async loadHomoJogSteps() {
-      try {
-        const res = await api.homographyJogSteps()
-        this.homoJogSteps = res.translation_steps_mm || [0.5, 1, 2, 5, 10]
-      } catch { this.homoJogSteps = [0.5, 1, 2, 5, 10] }
-      this.homoJogStep = this.homoJogSteps[1] || 1.0
     },
     async loadStatus() {
       try {
@@ -826,11 +764,6 @@ export default {
       }
       if (this.phase === 'sweep' && !this.cancelRequested) await this.runSweepLoop()
     },
-    async onHomoJog(direction) {
-      await this.run(async () => {
-        await api.homographyJog(this.homoJogAxis, direction, this.homoJogStep)
-      })
-    },
     onSweepContinue() {
       if (!this.cancelRequested) return this.runSweepLoop()
     },
@@ -1065,11 +998,6 @@ export default {
         } else {
           this.notify(this.$t('plane.slotsConfirmed'))
         }
-      })
-    },
-    async onPlaneJog(direction) {
-      await this.run(async () => {
-        await api.planeJog(this.planeJogAxis, direction, this.planeJogStep)
       })
     },
     async onPlaneCancel() {

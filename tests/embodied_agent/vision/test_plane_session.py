@@ -41,6 +41,7 @@ from embodied_agent.calibration.plane_session import (  # noqa: E402
     PLANE_SEQUENCE,
     PlaneCalibrationError,
     PlaneCalibrationService,
+    is_valid_jog_step_mm,
 )
 from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
@@ -143,6 +144,24 @@ async def _touch_at(robot: FakeRobot, service: PlaneCalibrationService, z: float
     """把 fake 臂摆到指定 z（姿态任意——触摸只读 GETPOSE z）并记录一次触摸。"""
     robot.pose = RobotPose(0.4, -0.2, z, *flange_pose().quaternion)
     return await service.confirm_step(step, TOUCH)
+
+
+@pytest.mark.parametrize(
+    ("step_mm", "expected"),
+    [
+        (0.5, True),   # 闭区间下端点
+        (10.0, True),  # 闭区间上端点
+        (0.49, False),  # 下端点之外
+        (10.01, False),  # 上端点之外（贴近工件触摸大步长危险）
+        (7.0, True),   # 区间内非步长表成员（统一面板滑块自由值）
+        (0.3, False),
+    ],
+)
+def test_is_valid_jog_step_mm_closed_interval_boundaries(step_mm, expected):
+    """L0 纯函数：会话平移步长合法性 = 步长表首尾闭区间（issue #667 期 4b）。
+
+    锁精确端点 0.5/10.0 放行——退化为开区间（</>）时此用例变红。"""
+    assert is_valid_jog_step_mm(step_mm) is expected
 
 
 @pytest.mark.asyncio
@@ -378,7 +397,8 @@ async def test_required_step_skip_rejected(tmp_path):
 
 @pytest.mark.asyncio
 async def test_jog_translation_only_uses_step_table(tmp_path):
-    """平移点动：仅 x/y/z、步长表校验、旋转不提供；两阶段（slot/table）均放行。"""
+    """平移点动：仅 x/y/z、步长校验（首尾闭区间，issue #667 期 4b 统一面板滑块
+    自由值可过、超上限拒绝）、旋转不提供；两阶段（slot/table）均放行。"""
     service, robot, _store = _make_service(tmp_path)
     await service.start(color=EN_RED)
     x0 = robot.pose.x
@@ -388,8 +408,14 @@ async def test_jog_translation_only_uses_step_table(tmp_path):
         await service.jog(axis="roll", direction=1, translation_step_mm=1.0)
     with pytest.raises(PlaneCalibrationError, match="无效的平移步长"):
         await service.jog(axis="x", direction=1, translation_step_mm=0.3)
+    with pytest.raises(PlaneCalibrationError, match="无效的平移步长"):
+        await service.jog(axis="x", direction=1, translation_step_mm=10.5)
     with pytest.raises(PlaneCalibrationError, match="direction"):
         await service.jog(axis="x", direction=2, translation_step_mm=1.0)
+    # 范围内非表内值（统一面板滑块自由整数值）放行
+    x1 = robot.pose.x
+    await service.jog(axis="x", direction=1, translation_step_mm=7.0)
+    assert robot.pose.x == pytest.approx(x1 + 0.007)
     # table 步同样放行（触摸就位依赖点动）
     await _touch_at(robot, service, SLOT_FLOOR_TOUCH)
     await service.confirm_step("slot")
