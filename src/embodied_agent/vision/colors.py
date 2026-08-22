@@ -1,43 +1,24 @@
-"""颜色映射：中文（AI 输出/播报） ↔ 英文（VM 命令）。"""
+"""颜色映射：中文（AI 输出/播报） ↔ 英文（VM 命令）。
+
+六色 ZH↔EN 词汇表的唯一事实来源已下沉中立底座 `robot_protocol.colors`
+（issue #678：constellation 键公式同在底座，颜色映射是其依赖的共享词汇表）；
+本模块自其派生再导出，对外符号不变（vision 侧消费方 import 路径不动）。
+"""
 
 from __future__ import annotations
 
-ZH_TO_EN: dict[str, str] = {
-    "红": "RED",
-    "橙": "ORANGE",
-    "黄": "YELLOW",
-    "绿": "GREEN",
-    "蓝": "BLUE",
-    "紫": "PURPLE",
-}
+from robot_protocol.colors import (
+    EN_TO_ZH,
+    VALID_COLORS_ZH,
+    ZH_TO_EN,
+    to_en,
+    to_zh,
+)
 
-EN_TO_ZH: dict[str, str] = {en: zh for zh, en in ZH_TO_EN.items()}
-
-VALID_COLORS_ZH: set[str] = set(ZH_TO_EN)
-
-
-def _normalize_zh_alias(color: str) -> str:
-    """归一化六色中文别名：接受“红”及自然表达“红色”，其他文本保持原样。"""
-    color = color.strip()
-    if color.endswith("色") and color[:-1] in ZH_TO_EN:
-        return color[:-1]
-    return color
-
-
-def to_en(color: str) -> str:
-    """颜色统一转英文大写（VM 命令用）。接受中文（红/红色）或英文（red/RED）。
-
-    未知颜色原样返回大写形式，由 VM 侧判定为未知命令。
-    """
-    color = _normalize_zh_alias(color)
-    if color in ZH_TO_EN:
-        return ZH_TO_EN[color]
-    return color.upper()
-
-
-def to_zh(color: str) -> str:
-    """颜色统一转中文（播报/日志用）。接受中文（红/红色）或英文。未知颜色原样返回。"""
-    color = _normalize_zh_alias(color)
-    if color in ZH_TO_EN:
-        return color
-    return EN_TO_ZH.get(color.upper(), color)
+__all__ = [
+    "EN_TO_ZH",
+    "VALID_COLORS_ZH",
+    "ZH_TO_EN",
+    "to_en",
+    "to_zh",
+]

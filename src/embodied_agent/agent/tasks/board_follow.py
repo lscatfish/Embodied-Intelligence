@@ -20,9 +20,10 @@ from embodied_agent.agent.tasks.assembly_position_prior import (
 )
 from embodied_agent.agent.workspace import BoardAdjudication, BoardFollowTrigger, WorkspaceObject
 from embodied_agent.calibration.board_observation import BoardObservation, observe_board
-from embodied_agent.vision.colors import ZH_TO_EN, to_zh
+from embodied_agent.vision.colors import ZH_TO_EN
 from embodied_agent.vision.models import TrayObject
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
+from robot_protocol.workspace_keys import tray_color_zh_from_key
 
 if TYPE_CHECKING:
     from embodied_agent.agent.workspace import AssemblyWorkspace
@@ -99,8 +100,11 @@ class BoardPoseFollower:
 
 
 def _mapped_prior(workspace: AssemblyWorkspace, slot_key: str) -> tuple[float, float] | None:
-    """槽键("T_<EN>")→ 建图先验 (x, y);先验缺失返回 None(观测方取首个候选)。"""
-    priors = workspace.prior_positions(WorkspaceObject.tray(to_zh(slot_key.removeprefix("T_"))))
+    """槽键("T_<EN>")→ 建图先验 (x, y);先验缺失返回 None(观测方取首个候选)。
+
+    槽键→中文色的反向解析收敛在 robot_protocol.workspace_keys(issue #678)。
+    """
+    priors = workspace.prior_positions(WorkspaceObject.tray(tray_color_zh_from_key(slot_key)))
     return priors[0] if priors else None
 
 
