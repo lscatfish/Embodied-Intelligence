@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from embodied_agent.robot.placement_math import canonical_angle_from_corners
+from robot_protocol.placement_math import canonical_angle_from_corners
 
 try:
     import cv2
@@ -77,7 +77,7 @@ class HomographyModel:
         """4 角点像素 → 世界系规范角度（度，恒在 [-45°, 45°)）。
 
         正方形 90° 旋转对称的规范角数学（对边相消 + mod 90 折叠 + 4θ 圆平均）
-        是任务域共享原语，单一实现见 robot/placement_math.canonical_angle_from_corners
+        是任务域共享原语，单一实现见 robot_protocol.placement_math.canonical_angle_from_corners
         （消灭 minAreaRect w/h 交换跳变，issue #261；抽共享 issue #590）。
         """
         world_pts = [self.transform(u, v) for u, v in corners_px]

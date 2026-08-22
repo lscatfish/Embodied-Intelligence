@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import json
+import sys
+from pathlib import Path
 
 import pytest
 
-from embodied_agent.calibration.camera_model_store import (
+# 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律；issue #717 随模块随迁）
+# ——文件内 build_backend 等函数经 sys.path 引 camera_model_testkit
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
+
+from embodied_agent.camera.model import CameraModelQuality, GlobalCameraModel
+from embodied_agent.camera.store import (
     CameraModelChange,
     CameraModelStore,
     ChangeKind,
@@ -14,7 +21,6 @@ from embodied_agent.calibration.camera_model_store import (
     StoredCameraModel,
     effective_camera_model,
 )
-from embodied_agent.vision.opencv.camera_model import CameraModelQuality, GlobalCameraModel
 from robot_protocol.pose import RobotPose
 
 

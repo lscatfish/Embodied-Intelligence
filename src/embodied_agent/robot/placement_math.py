@@ -1,13 +1,13 @@
-"""任务域位姿概念：视觉→机器人数据契约 PickTarget 与方块/框角域数学。
+"""任务域位姿概念：视觉→机器人数据契约 PickTarget 与就近对正/杯尖偏心数学。
 
 协议原语（`RobotPose`、四元数/RPY 数学原语）已迁入中立底座包
 `robot_protocol.pose`（ADR 0017），本模块承载非协议原语的任务域内容：
 `PickTarget`（视觉→机器人的数据契约）、就近对正与杯尖偏心数学
-（`nearest_square_alignment_rad` / `grip_eccentricity_offset_xy`）与
-框角规范角解算（`canonical_angle_from_corners`）。
-yaw 折叠与框角圆均值（`wrap_yaw_deviation_deg` / `mean_frame_angle_deg`）
-唯一实现地在 `robot_protocol.placement_math`（issue #679 下沉，全仓消费方
-直连底座；本模块仅 `canonical_angle_from_corners` 内部消费 import）。
+（`nearest_square_alignment_rad` / `grip_eccentricity_offset_xy`）。
+方块/框角域角度数学（`wrap_yaw_deviation_deg` / `mean_frame_angle_deg` /
+`canonical_angle_from_corners`）唯一实现地在 `robot_protocol.placement_math`
+（issue #679 下沉前两者、#717 下沉框角规范角——相机能力独立成
+`embodied_agent/camera` 模块后其数学内核直连底座），全仓消费方直连底座。
 自 `robot/pose.py` 改名而来（issue #452），`pose.py` 此文件名已退场。
 """
 
@@ -16,7 +16,6 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from robot_protocol.placement_math import mean_frame_angle_deg, wrap_yaw_deviation_deg
 from robot_protocol.pose import RobotPose
 
 
@@ -73,29 +72,3 @@ def grip_eccentricity_offset_xy(
     ds = math.sin(reference_rz_rad) - math.sin(pick_rz_rad)
     wx, wy = eccentricity_xy
     return (dc * wx - ds * wy, ds * wx + dc * wy)
-
-
-def canonical_angle_from_corners(world_pts: list[tuple[float, float]]) -> float:
-    """世界系 4 角点（顺序连成四边形）→ 规范角（度，恒在 [-45°, 45°)）。
-
-    正方形 90° 旋转对称：两对平行边各自向量平均得两个方向估计（对边相消即
-    角点噪声对消），mod 90 折叠后用 4θ 圆平均合成，消灭 minAreaRect 的 w/h
-    交换歧义（issue #261）。HomographyModel 与 GlobalCameraModel 的角解算
-    共用本实现（单一实现纪律，issue #590）。
-    """
-    edge1 = (
-        (world_pts[1][0] - world_pts[0][0]) - (world_pts[3][0] - world_pts[2][0]),
-        (world_pts[1][1] - world_pts[0][1]) - (world_pts[3][1] - world_pts[2][1]),
-    )
-    edge2 = (
-        (world_pts[2][0] - world_pts[1][0]) - (world_pts[0][0] - world_pts[3][0]),
-        (world_pts[2][1] - world_pts[1][1]) - (world_pts[0][1] - world_pts[3][1]),
-    )
-    a1 = wrap_yaw_deviation_deg(math.degrees(math.atan2(edge1[1], edge1[0])))
-    a2 = wrap_yaw_deviation_deg(math.degrees(math.atan2(edge2[1], edge2[0])))
-    # 4θ 圆平均：折叠边界（±45°）附近直接算术平均会被回绕污染；
-    # 仅 2 个方向估计、无冗余度，且下游无可信度通道，故显式关闭守卫
-    # （min_resultant=None，issue #386），返回值恒非 None
-    merged = mean_frame_angle_deg([a1, a2], min_resultant=None)
-    assert merged is not None
-    return merged

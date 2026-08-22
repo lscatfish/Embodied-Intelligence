@@ -202,7 +202,7 @@ class TestTrayPlaneSemantics:
     @pytest.mark.asyncio
     async def test_missing_model_raises_uncalibrated(self, tmp_path):
         """模型未就绪（store 未发布）：托盘检测显式 CalibrationNotReadyError(uncalibrated)。"""
-        from embodied_agent.calibration.camera_model_store import CameraModelStore
+        from embodied_agent.camera.store import CameraModelStore
         from embodied_agent.vision.opencv.backend import CalibrationNotReadyError
         from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 
@@ -225,7 +225,7 @@ class TestTrayPlaneSemantics:
         import numpy as np
         from camera_model_testkit import flange_pose, synthetic_model
 
-        from embodied_agent.calibration.camera_model_store import CameraModelStore
+        from embodied_agent.camera.store import CameraModelStore
         from embodied_agent.vision.opencv.backend import PlaneNotCalibratedError
         from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 

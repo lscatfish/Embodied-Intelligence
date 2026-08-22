@@ -1,7 +1,11 @@
 """全局相机模型持久化：单文件存取、内容指纹与「写入即通知」生命周期。
 
-一次多高度标定会话的全部产物（模型 + 平面存档）落在
-``runtime_config/calibration/camera_model.json`` 一个文件里：模型重标或
+原属 `calibration/camera_model_store.py`，相机能力独立成模块时整体迁入
+（issue #717）。**存档路径是约定、与代码位置解耦**：文件仍落
+``runtime_config/calibration/camera_model.json``（规范 §2.3 存档兼容，
+现场零迁移），不随本模块的代码位置变化。
+
+一次多高度标定会话的全部产物（模型 + 平面存档）落在该文件里：模型重标或
 平面存档变化都产生新 revision_id 与新指纹——放置校正样本与补偿经验
 经指纹比对自动失效（诚实清零，不折算迁移，#590 spec）。
 
@@ -22,7 +26,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from embodied_agent.atomic_io import write_json
-from embodied_agent.vision.opencv.camera_model import GlobalCameraModel
+from embodied_agent.camera.model import GlobalCameraModel
 from robot_protocol.pose import normalize_quaternion
 
 CAMERA_MODEL_FILE = Path("runtime_config/calibration/camera_model.json")

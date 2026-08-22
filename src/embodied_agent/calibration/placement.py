@@ -26,7 +26,7 @@ from embodied_agent.atomic_io import (
     write_json_verified,
     write_session_marker,
 )
-from embodied_agent.calibration.camera_model_store import effective_camera_model
+from embodied_agent.camera.store import effective_camera_model
 from robot_protocol.compensation_math import RigidCorrection  # 内部消费：样本/均值求解的类型与构造
 from robot_protocol.pose import (
     RobotPose,

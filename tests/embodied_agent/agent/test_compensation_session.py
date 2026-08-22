@@ -36,7 +36,6 @@ from step_testkit import (  # noqa: E402
 )
 
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation  # noqa: E402
-from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
 from embodied_agent.calibration.compensation import SharedYawEstimator  # noqa: E402
 from embodied_agent.calibration.compensation_session import (  # noqa: E402
     CompensationSample,
@@ -49,6 +48,7 @@ from embodied_agent.calibration.compensation_session import (  # noqa: E402
     render_session_report,
 )
 from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore  # noqa: E402
+from embodied_agent.camera.store import CameraModelStore  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.motion.optical_centering import CenteredMeasurement  # noqa: E402
 from embodied_agent.robot.placement_composition import (  # noqa: E402

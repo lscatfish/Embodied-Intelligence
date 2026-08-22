@@ -36,13 +36,13 @@ from camera_model_testkit import (  # noqa: E402
 )
 from color_testkit import EN_RED  # noqa: E402
 
-from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
 from embodied_agent.calibration.plane_session import (  # noqa: E402
     PLANE_SEQUENCE,
     PlaneCalibrationError,
     PlaneCalibrationService,
     is_valid_jog_step_mm,
 )
+from embodied_agent.camera.store import CameraModelStore  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
 from robot_protocol.colors import ZH_TO_EN, to_en  # noqa: E402
 from robot_protocol.pose import RobotPose, rpy_to_quaternion  # noqa: E402

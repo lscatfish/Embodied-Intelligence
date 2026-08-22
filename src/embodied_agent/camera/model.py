@@ -1,5 +1,9 @@
 """全局相机模型纯数学：多高度扫点标定 + 畸变自标定 + 任意平面/任意位姿解算。
 
+原属 `vision/opencv/camera_model.py`，相机能力独立成模块时整体迁入（issue
+#717：模型数学是 vision 与 calibration 的共同下游，归属两方任一侧都构成
+同层交叉，独立成 `embodied_agent/camera` 后双向消费均为合法向下依赖）。
+
 数学内核（issue #568/#590）：拍照朝向锁死时，世界 →（去畸变）像素的单应
 H = [h1, h2, h3] 满足——前两列不随相机平移与目标面高度变化；第三列对
 「相机抬升量 − 目标面抬高量」（相对距离 t）与相机世界系 XY 平移严格线性：
@@ -27,6 +31,7 @@ try:
 except ImportError:
     cv2 = None  # type: ignore[assignment]
 
+from robot_protocol.placement_math import canonical_angle_from_corners
 from robot_protocol.pose import RobotPose
 
 # 畸变系数个数：k1, k2, p1, p2（k3 固定为 0——平行平面多高度扫点对更高阶
@@ -241,10 +246,9 @@ class GlobalCameraModel:
         """4 角点像素 → 世界系规范角（度，[-45°, 45°)；mod-90 折叠 + 4θ 圆平均）。
 
         规范角数学是 HomographyModel 与本模型共用的任务域原语，单一实现见
-        robot/placement_math.canonical_angle_from_corners（issue #386 口径）。
+        robot_protocol.placement_math.canonical_angle_from_corners（issue #386
+        口径，#717 下沉底座）。
         """
-        from embodied_agent.robot.placement_math import canonical_angle_from_corners
-
         world_pts = self.transform_points(corners_px, capture_pose=capture_pose, plane_touch_z=plane_touch_z)
         return canonical_angle_from_corners(world_pts)
 

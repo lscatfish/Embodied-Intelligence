@@ -31,7 +31,6 @@ from typing import Any, Callable
 
 from embodied_agent.calibration.board_observation import observe_board
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation, estimate_board_transform
-from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.calibration.compensation import (
     REGRESSION_MIN_SAMPLES,
     REGRESSION_MIN_SPAN_DEG,
@@ -42,6 +41,7 @@ from embodied_agent.calibration.compensation import (
 from embodied_agent.calibration.compensation_experience import CompensationExperience
 from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
 from embodied_agent.calibration.placement import resolve_calibration_fingerprints
+from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.motion.optical_centering import CenteredMeasurement

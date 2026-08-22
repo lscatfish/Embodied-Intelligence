@@ -59,7 +59,7 @@ def calibration_app(tmp_path):
     """构建带标定路由的 FastAPI 测试应用（真实检测 + 隔离颜色档案）。"""
     from unittest.mock import AsyncMock, MagicMock
 
-    from embodied_agent.calibration.camera_model_store import CameraModelStore
+    from embodied_agent.camera.store import CameraModelStore
     from embodied_agent.cli import register_camera_model_subscribers
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.routes import create_router
@@ -513,7 +513,7 @@ def session_app(tmp_path):
     """
     from unittest.mock import AsyncMock, MagicMock
 
-    from embodied_agent.calibration.camera_model_store import CameraModelStore
+    from embodied_agent.camera.store import CameraModelStore
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.routes import create_router
     from embodied_agent.motion.configuration import MotionConfigurationRepository
@@ -709,7 +709,7 @@ def plane_app(tmp_path):
 
     from camera_model_testkit import synthetic_model  # noqa: F401
 
-    from embodied_agent.calibration.camera_model_store import CameraModelStore
+    from embodied_agent.camera.store import CameraModelStore
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.routes import create_router
     from embodied_agent.motion.configuration import MotionConfigurationRepository

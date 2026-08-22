@@ -19,7 +19,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
-from embodied_agent.vision.opencv.camera_model import GlobalCameraModel
+from embodied_agent.camera.model import GlobalCameraModel
 from robot_protocol.pose import RobotPose
 
 if TYPE_CHECKING:

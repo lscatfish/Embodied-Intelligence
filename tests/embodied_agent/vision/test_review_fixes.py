@@ -185,7 +185,7 @@ class TestCalibrationRealDetection:
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
 
-        from embodied_agent.calibration.camera_model_store import CameraModelStore
+        from embodied_agent.camera.store import CameraModelStore
         from embodied_agent.config import AppConfig
         from embodied_agent.gui.routes import create_router
         from embodied_agent.motion.configuration import MotionConfigurationRepository

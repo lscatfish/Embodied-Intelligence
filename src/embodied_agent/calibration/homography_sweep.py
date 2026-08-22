@@ -38,7 +38,6 @@ try:
 except ImportError:
     cv2 = None  # type: ignore[assignment]
 
-from embodied_agent.calibration.camera_model_store import CameraModelStore, effective_camera_model
 from embodied_agent.calibration.capture_utils import capture_for_session, detect_frame
 from embodied_agent.calibration.cup_eccentricity import CupEccentricityError, solve_cup_eccentricity
 from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
@@ -52,9 +51,10 @@ from embodied_agent.calibration.sweep_reachability import (
     parse_tier_raises,
     tier_step_m,
 )
+from embodied_agent.camera.model import GlobalCameraModel, SweepTier
+from embodied_agent.camera.store import CameraModelStore, effective_camera_model
 from embodied_agent.config import AppConfig
 from embodied_agent.motion.optical_centering import centered_capture_pose
-from embodied_agent.vision.opencv.camera_model import GlobalCameraModel, SweepTier
 from embodied_agent.vision.opencv.detection_service import DetectionService
 from robot_protocol.compensation_math import RigidCorrection, apply_correction
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
