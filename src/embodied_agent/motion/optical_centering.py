@@ -3,8 +3,9 @@
 
 光心处畸变≈0、透视视差≈0、单应最准——把关键测量永远放进模型最优区。消费方：
 
-- 标定会话（calibration/homography/sweep._anchor）：anchor 确认后自动以
-  「归中观察位」为扫点基准（零新增用户操作，首次标定走机械偏移 fallback）；
+- 标定会话归中定位步（calibration/homography/locate.py，issue #734，ADR 0024）：
+  有模型时一步归中 + 拍照复检迭代修正；首标无模型改走 3 点粗定位雅可比（不再
+  用机械偏移盲猜）——无模型 fallback 分支保留为原语契约（生产暂无调用方）；
 - 任务 2 归中双拍精拍（issue #673，期 5）：CenteredMeasurement 把三处测量调用点
   （源区找块 / 目标区找槽 / 落槽复检）统一接入
   OpticalCentering.reobserve_centered——粗拍定位 → 移位对光心 → 精拍取业务结果；
