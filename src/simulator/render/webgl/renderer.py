@@ -31,14 +31,21 @@ class WebGLRenderer(SceneRenderer):
 
     构造参数 camera（VirtualCamera，内参/外参单一来源）与 page_url 回调（headless
     出图页 URL 依赖面板端口，懒求值，见 HeadlessBrowser）。畸变非零 → 构造抛
-    SimulatorError（首版不支持，架构约束）。
+    SimulatorError（首版不支持，架构约束）。lighting 为光影模式预设 id
+    （#752 PR-2，预设表在 scene/lights.js），运行时可经 set_lighting 切换。
     """
 
-    def __init__(self, camera: VirtualCamera, page_url: Callable[[], str]) -> None:
+    def __init__(self, camera: VirtualCamera, page_url: Callable[[], str], lighting: str | None = None) -> None:
         if camera.distortion != NO_DISTORTION:
             raise SimulatorError(f"WebGL 渲染首版不支持非零镜头畸变（k1/k2/p1/p2/k3 = {camera.distortion}）")
         self.camera = camera
+        self._lighting = lighting
         self._browser = HeadlessBrowser(page_url)
+
+    def set_lighting(self, preset: str | None) -> None:
+        """切换光影模式预设（预设合法性由 JS 侧 lights.js 校验，未知 id 在下次
+        出图时抛错——预设表唯一数据源在 JS，Python 不复制清单）。"""
+        self._lighting = preset
 
     def render(self, world: SimWorld) -> np.ndarray:
         """渲染当前世界一帧，返回 BGR uint8 图像（capture → cv2.imdecode）。"""
@@ -66,6 +73,7 @@ class WebGLRenderer(SceneRenderer):
             cx=self.camera.cx,
             cy=self.camera.cy,
             view_matrix=view_matrix_from_camera_view(view),
+            lighting=self._lighting,
         )
         return self._browser.capture(payload)
 

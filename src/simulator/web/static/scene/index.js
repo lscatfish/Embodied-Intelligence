@@ -8,6 +8,8 @@
 // 投影数学单一来源留在 Python render/camera.py（issue #752 架构约束）：JS 不重新
 // 推导内参/外参——fx/fy/cx/cy 从出图请求直传（camera_math.js 只做矩阵组装），
 // view_matrix 由 CameraView 在 Python 组装后随请求上传，JS 直设相机矩阵。
+// 光照参数唯一数据源在 lights.js（#747 光影模式预设，PR-2）；实体材质为
+// MeshStandardMaterial（PBR，entities.js），材质档案切换属 PR-3。
 //
 // 坐标系（docs/design/coordinate-system.md）：视图位姿全部在机器人基坐标系
 // （Z 向上，米）或工作台局部系；baseGroup rotation.x = -π/2 把基系 (x,y,z)
@@ -18,6 +20,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { BACKGROUND_COLOR, buildEntities } from "./entities.js";
 import { refreshCardTexture } from "./card_texture.js";
 import { projectionMatrixFromIntrinsics } from "./camera_math.js";
+import { applyLighting, createLights } from "./lights.js";
 
 /**
  * 创建场景骨架（渲染器 + 场景 + 灯光 + 基系根组 + 交互相机/轨道控制）。
@@ -53,6 +56,9 @@ export function createScene(container, { width, height, interactive }) {
   const glRenderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
   if (container) container.appendChild(glRenderer.domElement);
   glRenderer.setSize(width, height, false); // updateStyle=false：离屏不改 DOM 样式
+  // 阴影（#752 PR-2）：软阴影贴图常驻启用，是否投影随光影模式预设（lights.js）
+  glRenderer.shadowMap.enabled = true;
+  glRenderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   let controls = null;
   if (interactive) {
@@ -60,14 +66,6 @@ export function createScene(container, { width, height, interactive }) {
     controls.target.set(-0.4, 0, 0);
     controls.update();
   }
-
-  scene.add(new THREE.AmbientLight(0xffffff, 0.55)); // AMBIENT_LIGHT
-  const sun = new THREE.DirectionalLight(0xffffff, 0.9);
-  // 光源位置按宿主坐标系取 LIGHT_DIRECTION (-0.4,-0.6,1)（基系，render/camera.py 同源）：
-  // 面板页基系经 baseGroup 旋转映射为 three (x, z, -y) → (-0.4, 1.0, 0.6)；
-  // 出图页 three 世界 = 基系（Z 向上）→ (-0.4, -0.6, 1.0) 直用。
-  sun.position.set(interactive ? -0.4 : -0.4, interactive ? 1.0 : -0.6, interactive ? 0.6 : 1.0);
-  scene.add(sun);
 
   // 基坐标系根组：组内坐标 = 基系 (x, y, z)，Z 向上。
   // 面板页 rotation.x=-π/2 把基系映射为 three 世界 (x, z, -y)（观察视角 Y 向上）；
@@ -85,7 +83,11 @@ export function createScene(container, { width, height, interactive }) {
   }
   scene.add(baseGroup);
 
-  return { renderer: glRenderer, scene, camera, controls, baseGroup, camRig, entities: null };
+  // 光照（#752 PR-2 / #747 光影模式）：挂基系根组、基系坐标，两宿主同一组参数；
+  // 预设表唯一数据源在 lights.js（初始 = default 标准顶光）
+  const lights = createLights(baseGroup);
+
+  return { renderer: glRenderer, scene, camera, controls, baseGroup, camRig, entities: null, lights };
 }
 
 /**
@@ -190,6 +192,10 @@ export async function renderCapture(scene, payload) {
 
   // 摆位（首次同时按 view.geometry 建实体）
   applyView(scene, payload.view);
+
+  // 光影模式（#752 PR-2）：载荷带 lighting 预设 id 时切换（缺省保持当前预设）；
+  // 预设表唯一数据源 lights.js，未知 id 抛错（不静默回落）
+  if (payload.lighting) applyLighting(scene.lights, payload.lighting);
 
   // 任务卡贴图：出图页每次渲染前刷新（同源面板 API 最新上传图，失败回落占位卡）
   for (const card of payload.view.task_cards) {

@@ -61,8 +61,11 @@ export function buildEntities(geometry, baseGroup) {
 
   const tableMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(table_half_extent * 2, table_half_extent * 2),
-    new THREE.MeshLambertMaterial({ color: TABLE_COLOR })
+    // PBR 哑光（#752 PR-2）：喷漆钢板漆面有轻微光泽带（真机参照图），roughness
+    // 给 0.65 保留一点高光；完整材质档案（喷漆/白纸/反光三档切换）属 PR-3
+    new THREE.MeshStandardMaterial({ color: TABLE_COLOR, roughness: 0.65, metalness: 0.0 })
   );
+  tableMesh.receiveShadow = true;
   tableMesh.userData.drag = { kind: "workbench" };
   baseGroup.add(tableMesh);
 
@@ -71,8 +74,10 @@ export function buildEntities(geometry, baseGroup) {
   trayGroup.userData.drag = { kind: "tray" };
   const trayBoard = new THREE.Mesh(
     new THREE.BoxGeometry(plate_half_x * 2, plate_half_y * 2, plate_thickness),
-    new THREE.MeshLambertMaterial({ color: TRAY_BOARD_COLOR })
+    new THREE.MeshStandardMaterial({ color: TRAY_BOARD_COLOR, roughness: 0.8, metalness: 0.0 })
   );
+  trayBoard.castShadow = true;
+  trayBoard.receiveShadow = true;
   trayGroup.add(trayBoard);
   baseGroup.add(trayGroup);
 
@@ -80,8 +85,11 @@ export function buildEntities(geometry, baseGroup) {
   for (const [color, rgb] of Object.entries(COLOR_RGB)) {
     const patch = new THREE.Mesh(
       new THREE.PlaneGeometry(slot_patch_half * 2, slot_patch_half * 2),
-      new THREE.MeshBasicMaterial({ color: rgb })
+      // 受光材质（PR-2 前为 MeshBasicMaterial 恒亮）：光影模式下槽色块随光照变化
+      // 才真实；高粗糙度保持色感接近原恒亮观感（六色可检由 webgl 语义测试锁定）
+      new THREE.MeshStandardMaterial({ color: rgb, roughness: 0.9, metalness: 0.0 })
     );
+    patch.receiveShadow = true;
     patch.position.z = plate_thickness / 2 + 0.0005; // 略高于板面
     trayGroup.add(patch);
     slotMeshes[color] = patch;
@@ -93,9 +101,15 @@ export function buildEntities(geometry, baseGroup) {
     // （index 4）用方块颜色（彩色面绑定物理面，服务端软渲染器 BLOCK_FACE_BGR
     // 同语义，随 PinholeRenderer 删除后颜色源收敛到本模块），其余五面中灰。
     // 材质在局部系、网格四元数来自视图 pose3d 真值，方块翻转后彩色面随体转向。
-    const blockMaterials = Array.from({ length: 6 }, () => new THREE.MeshLambertMaterial({ color: BLOCK_SIDE_COLOR }));
-    blockMaterials[4] = new THREE.MeshLambertMaterial({ color: rgb });
+    // 哑光塑料感（PR-2）：侧面 roughness 0.7、彩色面 0.55（贴纸略有光泽）
+    const blockMaterials = Array.from(
+      { length: 6 },
+      () => new THREE.MeshStandardMaterial({ color: BLOCK_SIDE_COLOR, roughness: 0.7, metalness: 0.0 })
+    );
+    blockMaterials[4] = new THREE.MeshStandardMaterial({ color: rgb, roughness: 0.55, metalness: 0.0 });
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(block_edge, block_edge, block_edge), blockMaterials);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
     mesh.userData.drag = { kind: "block", color };
     baseGroup.add(mesh);
     blockMeshes[color] = mesh;
@@ -105,8 +119,11 @@ export function buildEntities(geometry, baseGroup) {
   for (const slot of [1, 2]) {
     const mesh = new THREE.Mesh(
       new THREE.PlaneGeometry(card_half_x * 2, card_half_y * 2),
-      new THREE.MeshBasicMaterial({ color: 0xf5f5f5 })
+      // 受光材质（PR-2 前为 MeshBasicMaterial 恒亮）：纸卡随光照变化才真实；
+      // 贴图经 refreshCardTexture 设 material.map（Standard 材质同样消费）
+      new THREE.MeshStandardMaterial({ color: 0xf5f5f5, roughness: 0.85, metalness: 0.0 })
     );
+    mesh.receiveShadow = true;
     mesh.userData.drag = { kind: "card", slot };
     baseGroup.add(mesh);
     cardMeshes[slot] = { mesh, texture: null };
@@ -121,21 +138,35 @@ export function buildEntities(geometry, baseGroup) {
   const toolheadGroup = new THREE.Group();
   const flangeDiscGeom = new THREE.CylinderGeometry(0.025, 0.025, 0.012, 24);
   flangeDiscGeom.rotateX(Math.PI / 2); // 圆柱轴 Y → 局部 Z
-  toolheadGroup.add(new THREE.Mesh(flangeDiscGeom, new THREE.MeshLambertMaterial({ color: FLANGE_COLOR })));
+  const flangeDisc = new THREE.Mesh(
+    flangeDiscGeom,
+    new THREE.MeshStandardMaterial({ color: FLANGE_COLOR, roughness: 0.4, metalness: 0.6 })
+  );
+  flangeDisc.castShadow = true;
+  toolheadGroup.add(flangeDisc);
   // 吸盘柱：单位长度几何（轴已烘焙到局部 +Z），每帧按视图轴向/长度缩放重摆
   const suctionColumnGeom = new THREE.CylinderGeometry(0.006, 0.006, 1, 12);
   suctionColumnGeom.rotateX(Math.PI / 2);
-  const suctionColumn = new THREE.Mesh(suctionColumnGeom, new THREE.MeshLambertMaterial({ color: SUCTION_COLOR }));
+  const suctionColumn = new THREE.Mesh(
+    suctionColumnGeom,
+    new THREE.MeshStandardMaterial({ color: SUCTION_COLOR, roughness: 0.6, metalness: 0.2 })
+  );
+  suctionColumn.castShadow = true;
   toolheadGroup.add(suctionColumn);
   // 吸嘴：单位半径圆盘（轴烘焙到局部 +Z），半径按视图 tip_radius 缩放
   const suctionTipGeom = new THREE.CylinderGeometry(1, 1, 0.006, 16);
   suctionTipGeom.rotateX(Math.PI / 2);
-  const suctionTip = new THREE.Mesh(suctionTipGeom, new THREE.MeshLambertMaterial({ color: SUCTION_COLOR }));
+  const suctionTip = new THREE.Mesh(
+    suctionTipGeom,
+    new THREE.MeshStandardMaterial({ color: SUCTION_COLOR, roughness: 0.6, metalness: 0.2 })
+  );
+  suctionTip.castShadow = true;
   toolheadGroup.add(suctionTip);
   const cameraBox = new THREE.Mesh(
     new THREE.BoxGeometry(0.03, 0.02, 0.025),
-    new THREE.MeshLambertMaterial({ color: CAMERA_BOX_COLOR })
+    new THREE.MeshStandardMaterial({ color: CAMERA_BOX_COLOR, roughness: 0.5, metalness: 0.2 })
   );
+  cameraBox.castShadow = true;
   toolheadGroup.add(cameraBox);
   baseGroup.add(toolheadGroup);
 
