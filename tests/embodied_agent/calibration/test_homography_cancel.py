@@ -14,6 +14,12 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")  # 无 OpenCV 环境跳过（与同目录测试同族）
 
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+# tests/vision 目录入 sys.path（color_testkit 共享符号，跨目录先例同 camera_model_testkit）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
+
 from calibration_session_testkit import (  # noqa: E402
     SWEEP_ANCHOR_POSE,
     SWEEP_WAYPOINTS,

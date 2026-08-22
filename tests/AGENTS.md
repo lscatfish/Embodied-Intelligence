@@ -28,8 +28,9 @@
 | 目录 | 覆盖范围 |
 |------|----------|
 | `embodied_agent/` | Agent 主控全量测试，内部按功能模块分子目录（见下表各行） |
-| `embodied_agent/agent/` | Agent 编排流程、核心模块（config/pose/transform/intent）、机械臂 client/service/全局操作租约、VM 协议与客户端、六自由度放置校正数学与会话、AUBO/VM 冒烟服务 |
+| `embodied_agent/agent/` | Agent 编排流程、核心模块（config/pose/transform/intent）、机械臂 client/service/全局操作租约、AUBO/VM 冒烟服务 |
 | `embodied_agent/ai/` | 大模型连通性（`test_ai_live` 需 LM Studio 在线，`test_ai_mock` 离线） |
+| `embodied_agent/calibration/` | 标定域纯测试（#720 镜像收尾）：compensation 四件套（数学/经验/会话/存档）、placement（校正数学/迁移/会话）、verticality（数学/存储/会话）、homography sweep 会话/取消/可达性、plane 会话、序列引擎与 store 标记；`testkit_verticality` 与 `calibration_session_testkit` 两个会话 testkit 随域同居。跨域集成（gui 标定路由/前端契约、agent 编排、REST 端点测试）留原目录 |
 | `embodied_agent/camera/` | 全局相机模块直测（`test_camera_model.py` 合成几何 L0 / `test_camera_model_store.py` 持久化含字节级 golden；共享替身仍在 `vision/camera_model_testkit.py`，issue #717 随模块随迁） |
 | `embodied_agent/cli/` | CLI 服务入口冒烟（`test_serve_browser`） |
 | `embodied_agent/data/` | 测试数据集（issue141 照片、kws_samples 唤醒词样本、pack4_task2 检测回归照片集——照片+颜色档案供 vision 回归；#573 定案：e2e 回放套件已随 aubo 冒烟退役（PR #698），照片资产保留；数据集类 skipif 守卫条件与依赖资源已逐处注释登记（#686）） |
@@ -40,19 +41,20 @@
 | `embodied_agent/infra/` | 分级日志装饰器与 lm_studio 锁（基础设施） |
 | `embodied_agent/net/` | TCP 行协议客户端 |
 | `embodied_agent/speech/` | 语音全链路（ASR/TTS/VAD/唤醒/会话/协议/eai_bridge/服务管理；模型文件类 skipif 为环境在线性守卫，已注释登记依赖资源（#686）） |
-| `embodied_agent/vision/` | 视觉链路（OpenCV 检测、Homography schema v2 目录/用途层/无回退、VM 适配、后端协议、多采样；数据集类测试守卫已登记（#686）） |
+| `embodied_agent/vision/` | 视觉链路（OpenCV 检测、Homography schema v2 目录/用途层/无回退、后端协议、多采样、GUI 标定 API 集成与数据集回归；`vm/` 子包镜像 src `vision/vm/`：VmClient/适配器/断线重连，VM 协议策略测试平铺本目录；数据集类测试守卫已登记（#686）） |
 | `simulator/` | 仿真世界模型测试（原 tests_simulator/ 并入，issue #528；e2e 装配联调/面板端点/渲染/布局存档/panel_js node 单测；详见 tests/simulator/README.md） |
 | `robot_protocol/` | robot_protocol 中立协议底座直测（pose 姿态数学：四元数/RPY/旋转矩阵 + RobotPose 序列化指纹/挡位归一化，原 protocol/ + infra/test_robot_protocol.py 收编） |
 
 ## 约定
 
 - 新增测试文件放入对应功能目录，不要放在 tests/ 根目录。
-- `tests/embodied_agent/agent/step_testkit.py` 是 agent step 级共享测试工具：生产深模块窄构造工厂（`make_follower`/`make_searcher`/`make_executor`/`make_prior_builder`）+ 记录型 I/O 替身 + 会话级 fake 家族（issue #682：补偿会话 `FakeCompensation*`、放置校正会话 `FakePlacement*`、运动目录 `FakeRobotService`，场景常量随迁，行为分叉保留不强行合类）。命名用 `step_testkit` 而非 `conftest`，避免被根 `tests/conftest.py` 同名遮蔽；agent 测试装配深模块一律复用这些工厂，不再各自复刻。
+- `tests/embodied_agent/agent/step_testkit.py` 是 agent step 级共享测试工具：生产深模块窄构造工厂（`make_follower`/`make_searcher`/`make_executor`/`make_prior_builder`）+ 记录型 I/O 替身 + 会话级 fake 家族（issue #682：补偿会话 `FakeCompensation*`、放置校正会话 `FakePlacement*`、运动目录 `FakeRobotService`，场景常量随迁，行为分叉保留不强行合类）。命名用 `step_testkit` 而非 `conftest`，避免被根 `tests/conftest.py` 同名遮蔽；agent 测试装配深模块一律复用这些工厂，不再各自复刻（#720 后 compensation/placement 会话测试迁入 `calibration/` 目录，经 sys.path.insert 跨目录复用本模块，fake 家族不拆分）。
 - `tests/embodied_agent/agent/testkit_data.py` 是 agent 测试数据单一事实来源（issue #575 首批）：点位名/位姿/fake 子点位只在此定义一次，step_testkit 装配与测试断言共用同一份符号。生产拥有的名字从生产常量 import 派生不重写——区主观察位经 `AREA_MAIN_STATIONS`，生产航点名常量全部经 `robot_protocol.waypoint_names` 派生（#578 收 SCENE_OBS 等、#618 补 home/spare_*，#679 下沉底座）；fake 子点位名经生产公式 `sub_station_name` 派生（公式锁在 `test_observation_stations.py`，#618：改名实验时该文件红为合法红）。测试引用点位名/位姿一律经此模块符号，不再手打字面量。
 - `tests/simulator/sim_testkit_data.py` 是 simulator 测试数据单一事实来源（issue #607）：航点透传标签 `SOURCE_AREA_OBS`/`TARGET_AREA_OBS` 只在此定义一次，simulator 测试引用一律经此符号。名字为 building 侧生产航点常量的仿真镜像，受依赖方向约束（simulator 不依赖 embodied_agent）不做 import，改名需人工对齐；命名加 `sim_` 前缀避免与 agent 侧 `testkit_data` 同名遮蔽（step_testkit 同款先例）。
 - `tests/embodied_agent/gui/payloads.py` 是 gui 测试请求体单一事实来源（issue #595 试点）：每个端点族一个工厂函数（`f(...核心语义参数..., **overrides)` 返回 dict），工厂实例化生产 Pydantic 请求模型并 `model_dump()`——字段名与字段默认值由生产模型单点拥有（改字段名/默认值只动模型，测试自动跟随），`overrides` 覆盖/追加个别字段（`{**Model(...).model_dump(), **overrides}`）。gui 路由测试的 HTTP 请求体一律经 payloads 工厂产出，不再手写 dict。
 - `tests/embodied_agent/vision/color_testkit.py` 是 vision 测试颜色名单一事实来源（issue #611）：中文色名锚点（`ZH_RED` 等，测试侧唯一定义处）＋英文色名自生产 `robot_protocol.colors.ZH_TO_EN` 派生（#678 下沉底座，`vision/colors.py` 已删）（`EN_RED` 等，生产改名自动跟随）＋英文六色全集（`COLORS_EN`）。测试引用颜色名一律经此模块符号，不再手打字面量；数据集真值契约（检出数/像素/容差/照片名）不进本模块，留在各测试文件。
-- `tests/embodied_agent/vision/calibration_session_testkit.py` 是标定会话共享 I/O 替身单一事实来源（issue #682）：homography/sweep / plane/session 两会话测试共用的 `FakeRobot`/`FakeWaypoints`/`FakePlacementMotion`/`FakeMotionManager`/`FakeVision`/`FakeContext` 与缺省点位映射。缺省映射取 plane 版语义，sweep 场景观察位（SWEEP_OBS 可达性几何）由测试侧显式注入映射；两会话测试装配一律经此模块，不再各自复刻。
+- `tests/embodied_agent/calibration/calibration_session_testkit.py` 是标定会话共享 I/O 替身单一事实来源（issue #682；#720 随 homography/plane 会话测试迁入 calibration 目录）：homography/sweep / plane/session 两会话测试共用的 `FakeRobot`/`FakeWaypoints`/`FakePlacementMotion`/`FakeMotionManager`/`FakeVision`/`FakeContext` 与缺省点位映射。缺省映射取 plane 版语义，sweep 场景观察位（SWEEP_OBS 可达性几何）由测试侧显式注入映射；两会话测试装配一律经此模块，不再各自复刻。跨目录消费方（`vision/test_calibration_api.py`）经 sys.path.insert 复用。
+- `tests/embodied_agent/calibration/testkit_verticality.py` 是垂直度会话共享替身单一事实来源（issue #647；#720 随垂直度域测试迁入 calibration 目录）：calibration 侧 `test_verticality.py` 同目录 import，gui 侧 `test_verticality_routes.py` 经 sys.path.insert 复用（同 camera_model_testkit 跨目录先例）。
 - `tests/embodied_agent/speech/speech_testkit.py` 是语音客户端替身单一事实来源（issue #682）：`FakeSpeechClient` 合并原四处 mock 变体——Announcer 单测（auto_finish=False + hold/release 测 FIFO/打断 gate 语义）、step_testkit StepEnv（auto_finish=True 即发即完）、test_agent_flow（emit_wakeup/emit_asr 驱动事件链）、replay 回放栈（全 API）。跨目录引用经 sys.path.insert 后 import；测试里的语音客户端 mock 一律复用此类（可子类化覆盖时序），不再各自复刻。
 - 目录名不得与 Python 标准库重名（如 logging → infra）。
 - 真实 LLM 用例（`lm_studio_online` fixture）跨 xdist worker 互斥串行（issue #365，filelock 文件锁，锁文件在 `.pytest_cache/`）：本地 2B 模型被并发打会 400 terminated；OS 级锁随进程释放，worker 崩溃不留 stale 锁；离线 skip 路径不触锁，零成本。
