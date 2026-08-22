@@ -32,10 +32,10 @@ from embodied_agent.gui.api.placement_correction import create_placement_correct
 from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
 from embodied_agent.robot.placement_math import PickTarget  # noqa: E402
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS  # noqa: E402
 from embodied_agent.vision.models import BlockObject, TrayObject  # noqa: E402
 from embodied_agent.vision.service import VisionSelectionResult  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS  # noqa: E402
 
 
 def _camera_model_store(root) -> CameraModelStore:

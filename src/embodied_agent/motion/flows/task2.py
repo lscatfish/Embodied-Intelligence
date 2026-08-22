@@ -6,8 +6,8 @@ from typing import Literal
 
 from embodied_agent.motion.configuration import MotionActionId
 from embodied_agent.motion.flows.base import MotionFlowBase
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS, TASK_CARD_OBS
 from robot_protocol.pose import RobotPose
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS, TASK_CARD_OBS
 
 
 class Task2Motion(MotionFlowBase):

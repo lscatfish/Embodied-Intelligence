@@ -35,8 +35,6 @@ from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.calibration.compensation import (
     REGRESSION_MIN_SAMPLES,
     REGRESSION_MIN_SPAN_DEG,
-    PlaceHeadingFrame,
-    ToolPushCorrection,
     frame_yaw_error_deg,
     grip_angle_regression,
     transport_rotation_deg,
@@ -48,7 +46,8 @@ from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.motion.optical_centering import CenteredMeasurement
 from embodied_agent.robot.motion_hub import MotionBusyError, MotionControlHub
-from embodied_agent.vision.colors import to_en, to_zh
+from robot_protocol.colors import to_en, to_zh
+from robot_protocol.compensation_math import PlaceHeadingFrame, ToolPushCorrection
 from robot_protocol.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS

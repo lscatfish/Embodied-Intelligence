@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from robot_protocol.pose import RobotPose
-from robot_protocol.waypoint_names import (  # noqa: F401 - 派生再导出：生产航点名常量唯一事实来源（#578/#618，下沉 robot_protocol 见 #679）
+from robot_protocol.waypoint_names import (  # 内部消费：DEFAULT_WAYPOINTS 键引用；对外不再转发（issue #679，全仓消费方直连 robot_protocol.waypoint_names）
     HOME,
     SCENE_OBS,
     SOURCE_AREA_OBS,

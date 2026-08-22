@@ -20,7 +20,8 @@ from embodied_agent.calibration.compensation_session import (
     ToolPushIncrement,
     YawChain,
 )
-from embodied_agent.calibration.placement import PlacementCorrectionStore, PlacementSample, RigidCorrection
+from embodied_agent.calibration.placement import PlacementCorrectionStore, PlacementSample
+from robot_protocol.compensation_math import RigidCorrection
 from robot_protocol.pose import RobotPose, normalize_quaternion
 
 FIXTURES = Path(__file__).parent / "fixtures"

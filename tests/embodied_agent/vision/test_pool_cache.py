@@ -18,7 +18,7 @@ pytest.importorskip("cv2")
 from color_testkit import EN_BLUE, EN_GREEN, EN_RED  # noqa: E402
 from pool_cache import PoolResultCache  # noqa: E402
 
-from embodied_agent.robot.waypoint import TARGET_AREA_OBS  # noqa: E402
+from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
 
 
 @pytest.fixture()

@@ -14,12 +14,12 @@ from typing import Literal
 
 from embodied_agent.logging_utils import logged
 from embodied_agent.vision.backend import DetectBackend
-from embodied_agent.vision.colors import to_en, to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import PLANE_SLOT_FLOOR, OpenCVDetectBackend
 from embodied_agent.vision.opencv.camera_model import GlobalCameraModel
 from embodied_agent.vision.task_image import TaskImagePresentationPort, TaskImageStage
 from embodied_agent.vision.vm_client import VmClient
+from robot_protocol.colors import to_en, to_zh
 from robot_protocol.pose import RobotPose
 
 # 消歧距离阈值（基坐标，米）：已放置方块 20mm 内的同色物体判定为"已放置的方块"

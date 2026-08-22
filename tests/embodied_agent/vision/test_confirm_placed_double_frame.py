@@ -10,10 +10,10 @@ from __future__ import annotations
 import pytest
 from color_testkit import ZH_YELLOW
 
-from embodied_agent.robot.waypoint import TARGET_AREA_OBS
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.service import VisionService
 from robot_protocol.pose import RobotPose
+from robot_protocol.waypoint_names import TARGET_AREA_OBS
 
 
 class _Vm:

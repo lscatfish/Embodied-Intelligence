@@ -27,7 +27,7 @@ from color_testkit import EN_RED  # noqa: E402
 from embodied_agent.calibration.camera_model_store import CameraModelStore  # noqa: E402
 from embodied_agent.calibration.homography_sweep import HomographySweepService  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
-from embodied_agent.robot.waypoint import TARGET_AREA_OBS  # noqa: E402
+from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
 
 
 class _BlockingVision:

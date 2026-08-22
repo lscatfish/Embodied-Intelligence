@@ -14,20 +14,20 @@ fake 子点位/位姿只在此处定义一次，装配与断言共用。
 from __future__ import annotations
 
 from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS, sub_station_name
-from embodied_agent.robot.waypoint import (
+from robot_protocol.pose import RobotPose
+from robot_protocol.waypoint_names import (
     HOME as HOME_KEY,
 )
-from embodied_agent.robot.waypoint import (
+from robot_protocol.waypoint_names import (
     SCENE_OBS as SCENE_OBS_KEY,
 )
-from embodied_agent.robot.waypoint import (
+from robot_protocol.waypoint_names import (
     SOURCE_AREA_OBS,
     TARGET_AREA_OBS,
 )
-from embodied_agent.robot.waypoint import (
+from robot_protocol.waypoint_names import (
     TASK_CARD_OBS as TASK_CARD_OBS_KEY,
 )
-from robot_protocol.pose import RobotPose
 
 # 生产事实派生：区主观察位点位名（"source_area_obs" / "target_area_obs"）
 SOURCE_OBS: str = AREA_MAIN_STATIONS["source"].waypoint

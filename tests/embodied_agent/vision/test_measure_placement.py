@@ -12,11 +12,11 @@ cv2 = pytest.importorskip("cv2")
 
 from color_testkit import EN_RED, EN_YELLOW  # noqa: E402
 
-from embodied_agent.robot.waypoint import TARGET_AREA_OBS  # noqa: E402
 from embodied_agent.vision.models import VisionObject  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch  # noqa: E402
 from embodied_agent.vision.service import VisionService  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
+from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
 
 _POSE = RobotPose(x=0.0, y=0.0, z=0.2, qw=1.0)
 _EXPECTED = (0.40, 0.20)

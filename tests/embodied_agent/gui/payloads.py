@@ -36,7 +36,7 @@ from embodied_agent.gui.api.placement_correction import (
     SampleActivationRequest,
 )
 from embodied_agent.gui.api.zones import ZoneGotoRequest
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS
 
 # 生产事实常量派生（优先级 ②）：area 默认取 AREA_MAIN_STATIONS 首键（source）
 _DEFAULT_AREA: str = next(iter(AREA_MAIN_STATIONS))

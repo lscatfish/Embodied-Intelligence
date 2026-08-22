@@ -22,16 +22,9 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
-from embodied_agent.calibration.compensation import (
-    PlaceHeadingFrame,
-    SharedYawEstimator,
-    ToolPushCorrection,
-    ToolPushEstimator,
-)
-from embodied_agent.calibration.placement import (
-    RigidCorrection,
-    resolve_calibration_fingerprints,
-)
+from embodied_agent.calibration.compensation import SharedYawEstimator, ToolPushEstimator
+from embodied_agent.calibration.placement import resolve_calibration_fingerprints
+from robot_protocol.compensation_math import PlaceHeadingFrame, RigidCorrection, ToolPushCorrection
 from robot_protocol.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.pose import normalize_quaternion, quaternion_inverse, quaternion_multiply, rotate_vector
 

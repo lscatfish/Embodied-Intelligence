@@ -12,8 +12,8 @@ cv2 = pytest.importorskip("cv2")
 
 from color_testkit import EN_RED, EN_YELLOW  # noqa: E402
 
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 
 
 class FakeOpenCVBackend:

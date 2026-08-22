@@ -26,12 +26,12 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable
 
-from embodied_agent.calibration.placement import RigidCorrection
 from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, SequenceRunner
 from embodied_agent.calibration.verticality import VerticalityStore, measure_tilt_correction
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.motion_hub import MotionBusyError, MotionControlHub
+from robot_protocol.compensation_math import RigidCorrection
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS
 

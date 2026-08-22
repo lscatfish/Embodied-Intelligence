@@ -15,8 +15,8 @@ from __future__ import annotations
 
 from camera_model_testkit import ANCHOR_PLANE_PHYS, CUP_OFFSET, flange_pose
 
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
 from robot_protocol.pose import RobotPose
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 # 源区台面观察位（两文件原同值，随 testkit 单一定义）
 SOURCE_OBS = RobotPose(0.28, 0.30, 0.55, *flange_pose().quaternion)

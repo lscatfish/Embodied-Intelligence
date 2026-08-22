@@ -17,9 +17,9 @@ from statistics import median
 import numpy as np
 
 from embodied_agent.logging_utils import get_logger
-from embodied_agent.vision.colors import to_en
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detector import ColorDetector
+from robot_protocol.colors import to_en
 
 _logger = get_logger("vision")
 

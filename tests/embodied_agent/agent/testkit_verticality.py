@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import math
 
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS
 
 # 真机下视姿态约定：翻转由 rx 承载（rx≈π，ry≈0）
 NOMINAL_RX = math.pi - 0.03

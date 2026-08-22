@@ -20,10 +20,10 @@ cv2 = pytest.importorskip("cv2")
 
 from color_testkit import EN_GREEN, EN_YELLOW  # noqa: E402
 
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore, sample_color_region  # noqa: E402
 from embodied_agent.vision.opencv.detector import ColorDetector  # noqa: E402
 from embodied_agent.vision.opencv.lighting import boost_saturation_if_washed  # noqa: E402
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS  # noqa: E402
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ISSUE_IMG = _REPO_ROOT / "tests/embodied_agent/data/issue141/00_20260731122432932.jpg"

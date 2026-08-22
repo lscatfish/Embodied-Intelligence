@@ -11,16 +11,13 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
-from embodied_agent.calibration.compensation import (
-    SharedYawEstimator,
-    ToolPushCorrection,
-    ToolPushEstimator,
-)
+from embodied_agent.calibration.compensation import SharedYawEstimator, ToolPushEstimator
 from embodied_agent.calibration.compensation_store import (
     COMPENSATION_SCHEMA_VERSION,
     ExperienceState,
     PlacementCompensationStore,
 )
+from robot_protocol.compensation_math import ToolPushCorrection
 
 
 @pytest.fixture

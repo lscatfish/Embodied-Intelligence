@@ -31,8 +31,6 @@ from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.calibration.placement import (
     PlacementCorrectionStore,
     PlacementSample,
-    RigidCorrection,
-    apply_correction,
     mean_correction,
     relative_correction,
     resolve_calibration_fingerprints,
@@ -41,6 +39,7 @@ from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, 
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.motion_hub import MotionBusyError, MotionControlHub
+from robot_protocol.compensation_math import RigidCorrection, apply_correction
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, quaternion_to_rpy, rpy_to_quaternion
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS
 

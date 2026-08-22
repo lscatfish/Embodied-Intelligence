@@ -34,7 +34,7 @@ from embodied_agent.config import AppConfig
 from embodied_agent.gui.api.zones import CALIB_ZONE_KEYS, ZONE_KEYS
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.robot.motion_hub import MotionBusyError
-from embodied_agent.robot.waypoint import TARGET_AREA_OBS
+from robot_protocol.waypoint_names import TARGET_AREA_OBS
 
 
 class HomographyStartRequest(BaseModel):

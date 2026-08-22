@@ -6,9 +6,10 @@
 - 最终放置先完成局部校正和全部世界 yaw，再按最终工具朝向施加世界系 XY。
 
 施加数学（`apply_world_compensation`/`ToolPushCorrection`/`PlaceHeadingFrame`/
-`rotate_xy_deg`）已下沉 `robot_protocol.compensation_math`（issue #679：robot 侧
-放置合成消费构成反向依赖），本模块自其派生再导出；估计器/入账策略/经验状态
-（EmaIntegrator、GatedIngestionPolicy、估计器、CompensationDeviation）留在本模块。
+`rotate_xy_deg`）唯一实现地在 `robot_protocol.compensation_math`（issue #679
+下沉，全仓消费方直连底座，本模块不转发）；估计器/入账策略/经验状态
+（EmaIntegrator、GatedIngestionPolicy、估计器、CompensationDeviation）留在
+本模块（`ToolPushCorrection`/`RigidCorrection`/`yaw_quaternion` 仅内部消费 import）。
 
 观测边界（2D 视觉复检）：XY 与 yaw 可测，Z/roll/pitch 恒等。
 yaw 误差口径（issue #268）：块-框相对角（复检块角 − 同托盘框角）——产品要的量，
@@ -25,12 +26,9 @@ from typing import Any, ClassVar
 
 import numpy as np
 
-from robot_protocol.compensation_math import (  # noqa: F401 - 派生再导出：唯一事实来源在 robot_protocol（issue #679）
-    PlaceHeadingFrame,
+from robot_protocol.compensation_math import (  # 内部消费：估计器签名与 CompensationDeviation 构造
     RigidCorrection,
     ToolPushCorrection,
-    apply_world_compensation,
-    rotate_xy_deg,
     yaw_quaternion,
 )
 from robot_protocol.placement_math import wrap_yaw_deviation_deg
@@ -506,11 +504,8 @@ __all__ = [
     "GatedIngestionPolicy",
     "IngestionVerdict",
     "PassthroughPolicy",
-    "PlaceHeadingFrame",
     "SharedYawEstimator",
-    "ToolPushCorrection",
     "ToolPushEstimator",
-    "apply_world_compensation",
     "frame_yaw_error_deg",
     "grip_angle_regression",
     "transport_rotation_deg",

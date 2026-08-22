@@ -32,14 +32,14 @@ from color_testkit import EN_RED  # noqa: E402
 from fastapi import FastAPI  # noqa: E402  # cv2 importorskip 之后的延迟导入
 from fastapi.testclient import TestClient  # noqa: E402
 
-from embodied_agent.robot.waypoint import (  # noqa: E402
+from robot_protocol.colors import ZH_TO_EN  # noqa: E402
+from robot_protocol.pose import RobotPose, rpy_to_quaternion  # noqa: E402
+from robot_protocol.waypoint_names import (  # noqa: E402
     SCENE_OBS,
     SOURCE_AREA_OBS,
     TARGET_AREA_OBS,
     TASK_CARD_OBS,
 )
-from embodied_agent.vision.colors import ZH_TO_EN  # noqa: E402
-from robot_protocol.pose import RobotPose, rpy_to_quaternion  # noqa: E402
 
 # 完整会话夹具（session_app）的几何真值随 calibration_session_testkit 单一定义
 # （#672 期 3 收敛）：标定块顶面在 BLOCK_XY，锚定 = 块顶接触高度；槽底 = 块顶

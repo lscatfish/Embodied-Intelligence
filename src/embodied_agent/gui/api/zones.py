@@ -19,7 +19,7 @@ from embodied_agent.calibration.sweep_reachability import (
 )
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.server import GuiServer
-from embodied_agent.robot.waypoint import SCENE_OBS, SOURCE_AREA_OBS, TARGET_AREA_OBS, TASK_CARD_OBS
+from robot_protocol.waypoint_names import SCENE_OBS, SOURCE_AREA_OBS, TARGET_AREA_OBS, TASK_CARD_OBS
 
 ZONE_KEYS = [SCENE_OBS, TASK_CARD_OBS, SOURCE_AREA_OBS, TARGET_AREA_OBS]
 CALIB_ZONE_KEYS = {SOURCE_AREA_OBS, TARGET_AREA_OBS}

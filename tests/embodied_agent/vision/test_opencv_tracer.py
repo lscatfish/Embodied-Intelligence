@@ -12,7 +12,7 @@ cv2 = pytest.importorskip("cv2")
 from camera_model_testkit import ANCHOR_TOUCH, consistent_detection, flange_pose  # noqa: E402
 from color_testkit import EN_RED  # noqa: E402
 
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS  # noqa: E402
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS  # noqa: E402
 
 
 def make_red_block_image(

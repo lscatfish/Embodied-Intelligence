@@ -10,11 +10,10 @@ import pytest
 from embodied_agent.calibration.placement import (
     PlacementCorrectionStore,
     PlacementSample,
-    RigidCorrection,
-    apply_correction,
     mean_correction,
     relative_correction,
 )
+from robot_protocol.compensation_math import RigidCorrection, apply_correction
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
 
 

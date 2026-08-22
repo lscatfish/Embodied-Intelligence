@@ -6,8 +6,8 @@
 （`nearest_square_alignment_rad` / `grip_eccentricity_offset_xy`）与
 框角规范角解算（`canonical_angle_from_corners`）。
 yaw 折叠与框角圆均值（`wrap_yaw_deviation_deg` / `mean_frame_angle_deg`）
-已下沉 `robot_protocol.placement_math`（issue #679：calibration 侧 5 处
-消费构成同层交叉），本模块自其派生再导出（既有消费方 import 路径不动）。
+唯一实现地在 `robot_protocol.placement_math`（issue #679 下沉，全仓消费方
+直连底座；本模块仅 `canonical_angle_from_corners` 内部消费 import）。
 自 `robot/pose.py` 改名而来（issue #452），`pose.py` 此文件名已退场。
 """
 
@@ -16,10 +16,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from robot_protocol.placement_math import (  # noqa: F401 - 派生再导出：唯一事实来源在 robot_protocol（issue #679）
-    mean_frame_angle_deg,
-    wrap_yaw_deviation_deg,
-)
+from robot_protocol.placement_math import mean_frame_angle_deg, wrap_yaw_deviation_deg
 from robot_protocol.pose import RobotPose
 
 

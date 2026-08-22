@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import click
 
 from embodied_agent.health import SERVICE_LABELS, SERVICE_ORDER
-from embodied_agent.robot.waypoint import SCENE_OBS, TASK_CARD_OBS
+from robot_protocol.waypoint_names import SCENE_OBS, TASK_CARD_OBS
 
 if TYPE_CHECKING:
     from embodied_agent.ai.client import AIClient
@@ -190,7 +190,7 @@ def _convert_moves(moves: tuple[str, ...]) -> list[str]:
 
     语义校验（六色/块≠盘/一盘不占两块）由冒烟服务端 parse_moves 负责。
     """
-    from embodied_agent.vision.colors import to_en
+    from robot_protocol.colors import to_en
 
     converted = []
     for spec in moves:
@@ -537,8 +537,8 @@ def serve() -> None:
     )
 
     # 三类服务均构建完成后一次性绑定完整校正栈，避免 RobotService 暴露部分注入中间态。
-    from embodied_agent.calibration.placement import RigidCorrection
     from embodied_agent.robot.placement_composition import PlacementCorrectionStack
+    from robot_protocol.compensation_math import RigidCorrection
 
     # 杯尖水平偏心（issue #658）：随相机模型发布/删除热更新的内存快照——校正栈提供者
     # 是事件循环内的同步调用，不能每次现读盘（阻塞 I/O）

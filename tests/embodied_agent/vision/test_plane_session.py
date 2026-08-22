@@ -44,9 +44,9 @@ from embodied_agent.calibration.plane_session import (  # noqa: E402
     is_valid_jog_step_mm,
 )
 from embodied_agent.config import AppConfig  # noqa: E402
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
-from embodied_agent.vision.colors import ZH_TO_EN, to_en  # noqa: E402
+from robot_protocol.colors import ZH_TO_EN, to_en  # noqa: E402
 from robot_protocol.pose import RobotPose, rpy_to_quaternion  # noqa: E402
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 
 # 场景几何（与 test_homography_sweep.py 同源口径）：
 # 锚定块顶面接触 = ANCHOR_TOUCH；槽底 = 块顶 − 30mm；台面 = 0.09；块高 = 0.03

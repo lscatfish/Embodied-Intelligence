@@ -12,9 +12,9 @@ from pathlib import Path
 
 from embodied_agent.logging_utils import logged
 from embodied_agent.net.tcp_line_client import TcpLineClient
-from embodied_agent.vision.colors import to_en
 from embodied_agent.vision.models import DetectResult
 from embodied_agent.vision.protocol import VmProtocol, VmProtocolV2
+from robot_protocol.colors import to_en
 
 
 class VmClient(TcpLineClient):

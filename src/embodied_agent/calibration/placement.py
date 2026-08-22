@@ -1,10 +1,10 @@
 """放置专用六自由度刚体校正：数学真值、样本与原子持久化。
 
 刚体校正的施加数学（`RigidCorrection`/`apply_correction`/`IDENTITY_QUATERNION`）
-已下沉 `robot_protocol.compensation_math`（issue #679：robot 侧放置合成消费
-构成反向依赖），本模块自其派生再导出，calibration 内消费方 import 路径不动；
-本模块保留样本（PlacementSample）、持久化（PlacementCorrectionStore）与
-均值/相对求解（mean_correction/relative_correction）。
+唯一实现地在 `robot_protocol.compensation_math`（issue #679 下沉，全仓消费方
+直连底座，本模块不转发）；本模块保留样本（PlacementSample）、持久化
+（PlacementCorrectionStore）、均值/相对求解（mean_correction/
+relative_correction，`RigidCorrection` 仅内部消费 import）与指纹解析。
 """
 
 from __future__ import annotations
@@ -27,11 +27,7 @@ from embodied_agent.atomic_io import (
     write_session_marker,
 )
 from embodied_agent.calibration.camera_model_store import effective_camera_model
-from robot_protocol.compensation_math import (  # noqa: F401 - 派生再导出：唯一事实来源在 robot_protocol（issue #679）
-    IDENTITY_QUATERNION,
-    RigidCorrection,
-    apply_correction,
-)
+from robot_protocol.compensation_math import RigidCorrection  # 内部消费：样本/均值求解的类型与构造
 from robot_protocol.pose import (
     RobotPose,
     normalize_quaternion,
@@ -331,11 +327,8 @@ def resolve_calibration_fingerprints(
 
 __all__ = [
     "DEFAULT_CALIBRATION_ROOT",
-    "IDENTITY_QUATERNION",
     "PlacementCorrectionStore",
     "PlacementSample",
-    "RigidCorrection",
-    "apply_correction",
     "mean_correction",
     "relative_correction",
     "resolve_calibration_fingerprints",

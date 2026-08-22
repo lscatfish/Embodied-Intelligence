@@ -18,10 +18,11 @@ from embodied_agent.robot.placement_composition import (
     compose_raw_place_pose,
 )
 from embodied_agent.robot.placement_math import PickTarget, grip_eccentricity_offset_xy, nearest_square_alignment_rad
-from embodied_agent.robot.waypoint import HOME, WaypointManager, pose_is_taught
+from embodied_agent.robot.waypoint import WaypointManager, pose_is_taught
 from robot_protocol.compensation_math import apply_correction
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from robot_protocol.speed import PickPlaceSpeeds, SpeedGear
+from robot_protocol.waypoint_names import HOME
 
 
 class RobotService:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from embodied_agent.motion.configuration import MotionActionId
 from embodied_agent.motion.flows.base import MotionFlowBase
-from embodied_agent.robot.waypoint import SCENE_OBS
+from robot_protocol.waypoint_names import SCENE_OBS
 
 
 class Task1Motion(MotionFlowBase):

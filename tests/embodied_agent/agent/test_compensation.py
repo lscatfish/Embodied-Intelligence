@@ -8,11 +8,8 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from embodied_agent.calibration.compensation import (
-    PlaceHeadingFrame,
     SharedYawEstimator,
-    ToolPushCorrection,
     ToolPushEstimator,
-    apply_world_compensation,
     frame_yaw_error_deg,
     transport_rotation_deg,
 )
@@ -21,7 +18,12 @@ from embodied_agent.calibration.compensation_estimator import (
     REASON_HARD_REJECT,
     IngestionReceipt,
 )
-from embodied_agent.robot.placement_math import wrap_yaw_deviation_deg
+from robot_protocol.compensation_math import (
+    PlaceHeadingFrame,
+    ToolPushCorrection,
+    apply_world_compensation,
+)
+from robot_protocol.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.pose import RobotPose, quaternion_multiply, rotate_vector, rpy_to_quaternion
 
 

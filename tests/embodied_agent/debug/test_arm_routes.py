@@ -16,8 +16,8 @@ from fastapi.testclient import TestClient
 from embodied_agent.config import AppConfig
 from embodied_agent.debug.router import create_debug_router
 from embodied_agent.robot.motion_hub import MotionControlHub
-from embodied_agent.robot.waypoint import HOME
 from robot_protocol.pose import RobotPose
+from robot_protocol.waypoint_names import HOME
 
 
 def _make_client(*, connected=True, pose=None, waypoints=None, hub=None):

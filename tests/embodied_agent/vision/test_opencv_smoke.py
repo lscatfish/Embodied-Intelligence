@@ -21,7 +21,7 @@ from camera_model_testkit import (  # noqa: E402
 )
 from color_testkit import EN_RED  # noqa: E402
 
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS  # noqa: E402
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS  # noqa: E402
 
 
 def make_calibration_image(corners_px: list[tuple[float, float]]) -> np.ndarray:

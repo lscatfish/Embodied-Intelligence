@@ -18,9 +18,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 
 from embodied_agent.calibration.board_pose import BoardTransform, SlotObservation
-from embodied_agent.calibration.compensation import ToolPushCorrection
 from embodied_agent.calibration.compensation_estimator import IngestionReceipt
 from embodied_agent.calibration.compensation_store import ExperienceState, PlacementCompensationStore
+from robot_protocol.compensation_math import ToolPushCorrection
 
 
 class CompensationExperience:

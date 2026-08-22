@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 from fastapi.testclient import TestClient
 
 from embodied_agent.gui.server import GuiServer
-from embodied_agent.robot.waypoint import SCENE_OBS, SOURCE_AREA_OBS, SPARE_1, TARGET_AREA_OBS, TASK_CARD_OBS
+from robot_protocol.waypoint_names import SCENE_OBS, SOURCE_AREA_OBS, SPARE_1, TARGET_AREA_OBS, TASK_CARD_OBS
 
 # config / gui / client 共享 fixture 见 conftest.py（issue #683 装配单点）
 
