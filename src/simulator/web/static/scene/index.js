@@ -1,0 +1,201 @@
+// scene/index.js —— 面板页与出图页共用的 three.js 场景模块（issue #752）。
+//
+// 渲染唯一实现收敛到这里：面板页（index.html/app.js）与出图页（capture.html/
+// capture.js）共用同一场景骨架与摆位逻辑；出图页由常驻 headless Edge 加载，
+// 经 window.__capture 接收 Python 出图请求（CapturePayload），renderCapture 离屏
+// 渲染并回传 JPEG。
+//
+// 投影数学单一来源留在 Python render/camera.py（issue #752 架构约束）：JS 不重新
+// 推导内参/外参——fx/fy/cx/cy 从出图请求直传（camera_math.js 只做矩阵组装），
+// view_matrix 由 CameraView 在 Python 组装后随请求上传，JS 直设相机矩阵。
+//
+// 坐标系（docs/design/coordinate-system.md）：视图位姿全部在机器人基坐标系
+// （Z 向上，米）或工作台局部系；baseGroup rotation.x = -π/2 把基系 (x,y,z)
+// 映射为 three 世界 (x, z, -y)，组内坐标直接用基系数值。
+
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { BACKGROUND_COLOR, buildEntities } from "./entities.js";
+import { refreshCardTexture } from "./card_texture.js";
+import { projectionMatrixFromIntrinsics } from "./camera_math.js";
+
+/**
+ * 创建场景骨架（渲染器 + 场景 + 灯光 + 基系根组 + 交互相机/轨道控制）。
+ *
+ * @param {HTMLElement | null} container 挂载 canvas 的 DOM 元素；null = 离屏
+ *   （出图页传隐藏容器，不改变布局）。
+ * @param {{ width: number, height: number, interactive: boolean }} opts
+ *   interactive=true 创建 OrbitControls 与透视观察相机（面板页）；false 为出图页，
+ *   相机由 renderCapture 按 payload 直设，无交互。
+ * @returns {{
+ *   renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera,
+ *   controls: OrbitControls | null, baseGroup: THREE.Group, camRig: THREE.Group,
+ *   entities: object | null,   // 首次 applyView 填充（buildEntities 产物）
+ * }}
+ */
+export function createScene(container, { width, height, interactive }) {
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(BACKGROUND_COLOR);
+
+  const camera = new THREE.PerspectiveCamera(55, width / height, 0.01, 10);
+  camera.position.set(-0.9, 0.9, 0.9); // three 世界系（Y 向上）
+  camera.lookAt(-0.4, 0, 0);
+
+  // 相机位姿容器：camera 作为 camRig 子对象（局部 identity）。面板页 camRig 保持
+  // 自动更新（跟随 camera position/quaternion）；出图页 renderCapture 把相机位姿
+  // 写入 camRig.matrixWorld 并置 matrixWorldAutoUpdate=false——绕过 three 用相机
+  // 默认 position 重算 matrixWorld 覆盖视图矩阵的问题（渲染时 scene.updateMatrixWorld
+  // 级联算出 camera.matrixWorld = camRig.matrixWorld、matrixWorldInverse = viewMatrix）。
+  const camRig = new THREE.Group();
+  camRig.add(camera);
+  scene.add(camRig);
+
+  const glRenderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+  if (container) container.appendChild(glRenderer.domElement);
+  glRenderer.setSize(width, height, false); // updateStyle=false：离屏不改 DOM 样式
+
+  let controls = null;
+  if (interactive) {
+    controls = new OrbitControls(camera, glRenderer.domElement);
+    controls.target.set(-0.4, 0, 0);
+    controls.update();
+  }
+
+  scene.add(new THREE.AmbientLight(0xffffff, 0.55)); // AMBIENT_LIGHT
+  const sun = new THREE.DirectionalLight(0xffffff, 0.9);
+  // 光源位置按宿主坐标系取 LIGHT_DIRECTION (-0.4,-0.6,1)（基系，render/camera.py 同源）：
+  // 面板页基系经 baseGroup 旋转映射为 three (x, z, -y) → (-0.4, 1.0, 0.6)；
+  // 出图页 three 世界 = 基系（Z 向上）→ (-0.4, -0.6, 1.0) 直用。
+  sun.position.set(interactive ? -0.4 : -0.4, interactive ? 1.0 : -0.6, interactive ? 0.6 : 1.0);
+  scene.add(sun);
+
+  // 基坐标系根组：组内坐标 = 基系 (x, y, z)，Z 向上。
+  // 面板页 rotation.x=-π/2 把基系映射为 three 世界 (x, z, -y)（观察视角 Y 向上）；
+  // 出图页保持 identity（three 世界 = 基系）——viewMatrix 由 CameraView 在基系
+  // 组装（Python 侧），直接作用于基系坐标才能与 camera.py 投影对齐。
+  const baseGroup = new THREE.Group();
+  if (!interactive) {
+    baseGroup.rotation.x = 0;
+  } else {
+    baseGroup.rotation.x = -Math.PI / 2;
+    // 地面参考网格（three 世界 XZ 平面 = 基系 XY 平面，面板观察辅助；出图页不需要）
+    const grid = new THREE.GridHelper(2, 20, 0x555555, 0x3a3a3a);
+    grid.position.y = -0.001;
+    scene.add(grid);
+  }
+  scene.add(baseGroup);
+
+  return { renderer: glRenderer, scene, camera, controls, baseGroup, camRig, entities: null };
+}
+
+/**
+ * 视图 → 场景摆位（现 app.js applyView 迁入，issue #752）：实体首帧按
+ * view.geometry 构建（几何单一事实源 = 服务端实体/模块常量），此后每帧只摆位。
+ * 面板页与出图页共用同一实现，面板 UI（状态栏/泵音/按钮）不在此模块。
+ *
+ * @param {ReturnType<typeof createScene>} scene
+ * @param {object} view world.panel_view()（含 geometry/pose3d/工具头段）
+ */
+export function applyView(scene, view) {
+  if (!scene.entities) scene.entities = buildEntities(view.geometry, scene.baseGroup);
+  const { tableMesh, trayGroup, slotMeshes, blockMeshes, cardMeshes, toolheadGroup, suctionColumn, suctionTip, cameraBox } =
+    scene.entities;
+  const wb = view.workbench;
+
+  // 台面（基系位姿）
+  tableMesh.position.set(wb.x, wb.y, 0);
+  tableMesh.rotation.z = wb.yaw;
+
+  // 托盘：pose3d 直接摆基系位姿（含板心高度与姿态）；槽色块在托盘局部系
+  trayGroup.position.set(view.tray.pose3d.x, view.tray.pose3d.y, view.tray.pose3d.z);
+  trayGroup.quaternion.set(view.tray.pose3d.qx, view.tray.pose3d.qy, view.tray.pose3d.qz, view.tray.pose3d.qw);
+  for (const slot of view.tray.slots) {
+    // 槽心（工作台局部系）→ 托盘局部系（trayGroup 已带托盘位姿）
+    const dx = slot.x - view.tray.x;
+    const dy = slot.y - view.tray.y;
+    const tc = Math.cos(view.tray.yaw);
+    const ts = Math.sin(view.tray.yaw);
+    slotMeshes[slot.color].position.x = tc * dx + ts * dy;
+    slotMeshes[slot.color].position.y = -ts * dx + tc * dy;
+  }
+
+  // 任务卡：基系坐标 + 基系 yaw（含卡面高度 z）
+  for (const card of view.task_cards) {
+    const entry = cardMeshes[card.slot_index];
+    entry.mesh.position.set(card.base_x, card.base_y, card.z);
+    entry.mesh.rotation.z = card.base_yaw;
+  }
+
+  // 方块：基系 3D 位姿（含真实 z 与翻倒姿态，四元数直接可用，three.js 序 x/y/z/w）
+  for (const block of view.blocks) {
+    const mesh = blockMeshes[block.color];
+    mesh.position.set(block.pose3d.x, block.pose3d.y, block.pose3d.z);
+    mesh.quaternion.set(block.pose3d.qx, block.pose3d.qy, block.pose3d.qz, block.pose3d.qw);
+  }
+
+  // 工具头位姿
+  const flange = view.toolhead.flange;
+  toolheadGroup.position.set(flange.x, flange.y, flange.z);
+  toolheadGroup.quaternion.set(flange.qx, flange.qy, flange.qz, flange.qw);
+
+  // 吸盘：按视图安装几何（法兰局部系）摆放——安装点 + 单位轴 × 长度
+  const suction = view.toolhead.suction;
+  const axis = new THREE.Vector3(suction.axis[0], suction.axis[1], suction.axis[2]);
+  const mount = new THREE.Vector3(suction.mount[0], suction.mount[1], suction.mount[2]);
+  const axisQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), axis);
+  suctionColumn.quaternion.copy(axisQuat);
+  suctionColumn.scale.set(1, 1, suction.rest_length);
+  suctionColumn.position.copy(mount).addScaledVector(axis, suction.rest_length / 2);
+  suctionTip.quaternion.copy(axisQuat);
+  suctionTip.scale.set(suction.tip_radius, suction.tip_radius, 1);
+  suctionTip.position.copy(mount).addScaledVector(axis, suction.rest_length);
+
+  // 相机盒：安装偏移位置 + 光轴倾角（RPY Z-Y-X 序 yaw=0 → q = qy⊗qx）
+  const cam = view.toolhead.camera;
+  cameraBox.position.set(cam.dx, cam.dy, cam.dz);
+  cameraBox.quaternion
+    .setFromAxisAngle(new THREE.Vector3(0, 1, 0), cam.ry)
+    .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), cam.rx));
+}
+
+/**
+ * 出图页离屏渲染一帧：设相机矩阵（投影 = fx/fy/cx/cy 组装，视图 = Python 直传
+ * view_matrix）→ 摆位 → 渲染 → JPEG Blob。不出现在载荷里的渲染参数（近/远裁剪面）
+ * 取 camera_math.js 常量（render/camera.py NEAR_PLANE_M 对齐）。
+ *
+ * @param {ReturnType<typeof createScene>} scene
+ * @param {object} payload CapturePayload（view/width/height/fx/fy/cx/cy/view_matrix）
+ * @returns {Promise<Blob>} image/jpeg（quality 0.95）
+ */
+export async function renderCapture(scene, payload) {
+  const { renderer, camera, camRig } = scene;
+  renderer.setSize(payload.width, payload.height, false);
+  // 投影矩阵：fx/fy/cx/cy/近远面组装（JS 不做内参推导，issue #752）
+  camera.projectionMatrix.fromArray(projectionMatrixFromIntrinsics(payload));
+  // 视图矩阵：Python 组装好的 4×4 列主序 world→camera。相机位姿（camera→world）
+  // 写入 camRig.matrixWorld 并关闭自动更新（防 three 用相机默认 position 重算
+  // matrixWorld 覆盖）；camera 作为 camRig 子对象保持 identity——渲染时
+  // scene.updateMatrixWorld 级联算出 camera.matrixWorld = camRig.matrixWorld、
+  // matrixWorldInverse = viewMatrix（three 渲染用 matrixWorldInverse 作视图矩阵）。
+  const viewMatrix = new THREE.Matrix4().fromArray(payload.view_matrix);
+  camRig.matrixWorld.copy(viewMatrix).invert();
+  camRig.matrixWorldAutoUpdate = false;
+  camRig.matrixWorldNeedsUpdate = false;
+  // camera 局部矩阵必须重置为 identity：createScene 时 position/lookAt 留下的矩阵
+  // 会让 camera.matrixWorld = camRig.matrixWorld × camera.matrix，导致
+  // matrixWorldInverse ≠ viewMatrix（相机朝向错误）
+  camera.matrix.identity();
+  camera.matrixAutoUpdate = false;
+  camera.matrixWorldNeedsUpdate = true; // 强制级联重算 matrixWorld / matrixWorldInverse
+
+  // 摆位（首次同时按 view.geometry 建实体）
+  applyView(scene, payload.view);
+
+  // 任务卡贴图：出图页每次渲染前刷新（同源面板 API 最新上传图，失败回落占位卡）
+  for (const card of payload.view.task_cards) {
+    await refreshCardTexture(card.slot_index, scene.entities.cardMeshes[card.slot_index].mesh);
+  }
+
+  renderer.render(scene.scene, camera);
+  return new Promise((resolve) => renderer.domElement.toBlob(resolve, "image/jpeg", 0.95));
+}

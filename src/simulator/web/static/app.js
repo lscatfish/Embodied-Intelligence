@@ -1,24 +1,24 @@
-// 仿真 Web 面板前端（issue #407 / #482 / #487）：three.js 3D 观察窗 + 腕部相机 +
-// 裁判模式。无构建原生 ES module；three.js 由 importmap 指向本地 vendor
-// （见 web/README.md）。
+// 仿真 Web 面板前端（issue #407 / #482 / #487 / #752）：three.js 3D 观察窗 + 腕部
+// 相机 + 裁判模式。无构建原生 ES module；three.js 由 importmap 指向本地 vendor。
 //
-// 数据源：sim 内部通道 GET /api/panel/view（ADR 0019 预留「内部信息走 sim 自有面板
-// 内部通道」）。本前端是纯渲染 + 事件回传，不再自建平行世界模型：
-// - 渲染：方块/托盘板直接用视图 pose3d（基系 x/y/z + 四元数，含真实 z 与翻倒姿态），
-//   任务卡用基系坐标（base_x/base_y/base_yaw + z），几何尺寸读视图 geometry
-//   （单一事实源在服务端实体/常量，前端不再复制几何常量表）；
-// - 事件回传：拖拽提交仍用工作台局部系 x/y/yaw（POST 载荷不变），由服务端写引擎。
+// 渲染统一（issue #752）：3D 场景构建/摆位/出图收敛到 scene/ 模块（面板与出图页
+// 共用），本文件只做事件监听 → 调纯逻辑 → 摆场景对象：
+// - scene/index.js：createScene（渲染骨架 + 灯光 + 基系根组）/ applyView（摆位）；
+// - scene/entities.js：实体网格构建（六色 RGB 单一颜色源）+ 工具头；
+// - scene/card_texture.js：任务卡贴图（占位卡/刷新）；
+// - scene/camera_math.js：相机矩阵纯逻辑（node 单测覆盖）。
+// 纯逻辑分层（issue #487）：拖拽交互中不依赖 three.js 的部分抽到 ./panel_logic.js。
 //
-// 纯逻辑分层（issue #487）：拖拽交互中不依赖 three.js 的部分（抓取偏移/#443 z
-// 保持/submitLocal/冻结 epoch 判定）抽到 ./panel_logic.js，由 node 单测覆盖行为；
-// 本文件只做事件监听 → 调纯逻辑 → 摆 three 对象。three.js 对象操作留在本壳层。
+// 数据源：sim 内部通道 GET /api/panel/view。本前端是纯渲染 + 事件回传，不再自建
+// 平行世界模型：渲染消费视图 pose3d/geometry（服务端实体/模块常量单一事实源），
+// 拖拽提交仍用工作台局部系 x/y/yaw（POST 载荷不变）。
 //
-// 坐标约定：视图位姿全部在机器人基坐标系（Z 向上，米）或工作台局部系；
-// three.js 默认 Y 向上，这里用根组 rotation.x = -π/2 把基系 (x,y,z) 映射为
-// three 世界 (x, z, -y)，组内一切坐标直接用基系数值，不另做换算。
+// 坐标约定：视图位姿全部在机器人基坐标系（Z 向上，米）；baseGroup rotation.x =
+// -π/2 把基系 (x,y,z) 映射为 three 世界 (x, z, -y)，组内坐标直接用基系数值。
 
 import * as THREE from "three";
-import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { createScene, applyView as applySceneView } from "./scene/index.js";
+import { refreshCardTexture } from "./scene/card_texture.js";
 import {
   canDrag,
   clampDragPreview,
@@ -43,218 +43,25 @@ import {
 
 window.__panelReady = true;
 
-// ---------- 与服务端对齐的常量（仅颜色与轮询节奏；几何尺寸读视图 geometry） ----------
-const COLOR_RGB = {
-  red: 0xff2a00,
-  orange: 0xff9000,
-  yellow: 0xffff00,
-  green: 0x00ff00,
-  blue: 0x0055ff,
-  purple: 0xff00ff,
-};
-const TABLE_COLOR = 0x808080;
-const TRAY_BOARD_COLOR = 0x786e64;
-const FLANGE_COLOR = 0xcccccc;
-const SUCTION_COLOR = 0x333333;
-const CAMERA_BOX_COLOR = 0x2266aa;
-const BLOCK_SIDE_COLOR = 0x646464; // 服务端 BLOCK_SIDE_BGR=(100,100,100) 转 hex：彩色面以外五面
-const CLICK_SLOP_PX = 5; // 点选阈值：pointerdown→up 位移 ≤ 该值视为点选而非拖拽（issue #503）
-
 // 轮询节奏：视图 10Hz，相机图 ~2Hz（V1 轮询即可，理由见 app.py 模块 docstring）
 const VIEW_INTERVAL_MS = 100;
 const FRAME_INTERVAL_MS = 500;
+const CLICK_SLOP_PX = 5; // 点选阈值：pointerdown→up 位移 ≤ 该值视为点选而非拖拽（issue #503）
 
-// ---------- 渲染骨架 ----------
+// ---------- 渲染骨架（scene/ 模块） ----------
 
 const container = document.getElementById("view3d");
-const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x464646); // BACKGROUND_BGR (70,70,70)
-
-const camera = new THREE.PerspectiveCamera(55, 1, 0.01, 10);
-camera.position.set(-0.9, 0.9, 0.9); // three 世界系（Y 向上）
-camera.lookAt(-0.4, 0, 0);
-
-const glRenderer = new THREE.WebGLRenderer({ antialias: true });
-container.appendChild(glRenderer.domElement);
-
-const controls = new OrbitControls(camera, glRenderer.domElement);
-controls.target.set(-0.4, 0, 0);
-controls.update();
-
-scene.add(new THREE.AmbientLight(0xffffff, 0.55)); // AMBIENT_LIGHT
-const sun = new THREE.DirectionalLight(0xffffff, 0.9);
-sun.position.set(-0.4, 1.0, 0.6); // LIGHT_DIRECTION (-0.4,-0.6,1) 基系 → three (x, z, -y)
-scene.add(sun);
-
-// 基坐标系根组：组内坐标 = 基系 (x, y, z)，Z 向上
-const baseGroup = new THREE.Group();
-baseGroup.rotation.x = -Math.PI / 2;
-scene.add(baseGroup);
-// 地面参考网格（three 世界 XZ 平面 = 基系 XY 平面）
-const grid = new THREE.GridHelper(2, 20, 0x555555, 0x3a3a3a);
-grid.position.y = -0.001;
-scene.add(grid);
+const scene = createScene(container, { width: 800, height: 600, interactive: true });
 
 function resize() {
   const w = container.clientWidth;
   const h = container.clientHeight;
-  camera.aspect = w / h;
-  camera.updateProjectionMatrix();
-  glRenderer.setSize(w, h);
+  scene.camera.aspect = w / h;
+  scene.camera.updateProjectionMatrix();
+  scene.renderer.setSize(w, h);
 }
 window.addEventListener("resize", resize);
 resize();
-
-// ---------- 场景实体（几何尺寸来自视图 geometry，buildScene 首次视图到达时构建） ----------
-
-let tableMesh = null;
-let trayGroup = null;
-let trayBoard = null;
-let slotMeshes = {}; // color -> 槽色块（托盘局部系）
-let blockMeshes = {}; // color -> 方块 mesh（直接挂 baseGroup，位置用基系 pose3d）
-let cardMeshes = {}; // slot_index -> { mesh, texture }
-
-function buildScene(geometry) {
-  const {
-    block_edge,
-    table_half_extent,
-    plate_half_x,
-    plate_half_y,
-    plate_thickness,
-    card_half_x,
-    card_half_y,
-    slot_patch_half,
-  } = geometry;
-
-  tableMesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(table_half_extent * 2, table_half_extent * 2),
-    new THREE.MeshLambertMaterial({ color: TABLE_COLOR })
-  );
-  tableMesh.userData.drag = { kind: "workbench" };
-  baseGroup.add(tableMesh);
-
-  // 托盘组原点 = 板心（= 视图 tray.pose3d），板/槽色块画在组局部系
-  trayGroup = new THREE.Group();
-  trayGroup.userData.drag = { kind: "tray" };
-  trayBoard = new THREE.Mesh(
-    new THREE.BoxGeometry(plate_half_x * 2, plate_half_y * 2, plate_thickness),
-    new THREE.MeshLambertMaterial({ color: TRAY_BOARD_COLOR })
-  );
-  trayGroup.add(trayBoard);
-  baseGroup.add(trayGroup);
-
-  slotMeshes = {};
-  for (const [color, rgb] of Object.entries(COLOR_RGB)) {
-    const patch = new THREE.Mesh(
-      new THREE.PlaneGeometry(slot_patch_half * 2, slot_patch_half * 2),
-      new THREE.MeshBasicMaterial({ color: rgb })
-    );
-    patch.position.z = plate_thickness / 2 + 0.0005; // 略高于板面
-    trayGroup.add(patch);
-    slotMeshes[color] = patch;
-  }
-
-  blockMeshes = {};
-  for (const [color, rgb] of Object.entries(COLOR_RGB)) {
-    // 按面着色（issue #503）：BoxGeometry 材质数组顺序 +x,-x,+y,-y,+z,-z——局部 +Z 面
-    // （index 4）用方块颜色（彩色面绑定物理面，服务端软渲染器 BLOCK_FACE_BGR 同语义），
-    // 其余五面中灰（BLOCK_SIDE_BGR）。材质在局部系、网格四元数来自视图 pose3d 真值，
-    // 方块翻转后彩色面自然随体转向。
-    const blockMaterials = Array.from({ length: 6 }, () => new THREE.MeshLambertMaterial({ color: BLOCK_SIDE_COLOR }));
-    blockMaterials[4] = new THREE.MeshLambertMaterial({ color: rgb });
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(block_edge, block_edge, block_edge), blockMaterials);
-    mesh.userData.drag = { kind: "block", color };
-    baseGroup.add(mesh);
-    blockMeshes[color] = mesh;
-  }
-
-  cardMeshes = {};
-  for (const slot of [1, 2]) {
-    const mesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(card_half_x * 2, card_half_y * 2),
-      new THREE.MeshBasicMaterial({ color: 0xf5f5f5 })
-    );
-    mesh.userData.drag = { kind: "card", slot };
-    baseGroup.add(mesh);
-    cardMeshes[slot] = { mesh, texture: null };
-  }
-}
-
-// 占位卡贴图：白底黑框 + TASK n（对齐 renderer.py 的占位卡观感）
-function placeholderCardTexture(slot) {
-  const canvas = document.createElement("canvas");
-  canvas.width = 240;
-  canvas.height = 180;
-  const ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#f5f5f5";
-  ctx.fillRect(0, 0, 240, 180);
-  ctx.strokeStyle = "#000";
-  ctx.lineWidth = 4;
-  ctx.strokeRect(4, 4, 232, 172);
-  ctx.fillStyle = "#000";
-  ctx.font = "bold 44px sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(`TASK ${slot}`, 120, 90);
-  return new THREE.CanvasTexture(canvas);
-}
-
-function refreshCardTexture(slot) {
-  const entry = cardMeshes[slot];
-  cardTextureLoader.load(
-    `/api/cards/${slot}/image?t=${Date.now()}`,
-    (texture) => {
-      entry.texture = texture;
-      entry.mesh.material.map = texture;
-      entry.mesh.material.color.set(0xffffff);
-      entry.mesh.material.needsUpdate = true;
-    },
-    undefined,
-    () => {
-      entry.texture = placeholderCardTexture(slot);
-      entry.mesh.material.map = entry.texture;
-      entry.mesh.material.color.set(0xffffff);
-      entry.mesh.material.needsUpdate = true;
-    }
-  );
-}
-
-// 工具头：法兰盘 + 吸盘柱 + 吸嘴 + 相机盒（组合体，随视图法兰位姿移动）
-// 方向约定（issue #456 / ADR 0018）：法兰朝下工作姿态 (0,1,0,0) 的旋转矩阵为
-// diag(1,-1,-1)，即法兰局部 +Z = 基系下方（工作方向）。吸盘柱/吸嘴画在局部 +Z 侧
-// （朝下）；相机盒按视图安装偏移 (dx,dy,dz) 摆放。吸盘安装几何（安装点/轴向量/
-// 静止长度/唇边半径）由服务端视图逐帧给出（view.toolhead.suction），前端不重复解算。
-const cardTextureLoader = new THREE.TextureLoader();
-const toolheadGroup = new THREE.Group();
-const flangeDiscGeom = new THREE.CylinderGeometry(0.025, 0.025, 0.012, 24);
-flangeDiscGeom.rotateX(Math.PI / 2); // 圆柱轴 Y → 局部 Z
-const flangeDisc = new THREE.Mesh(
-  flangeDiscGeom,
-  new THREE.MeshLambertMaterial({ color: FLANGE_COLOR })
-);
-toolheadGroup.add(flangeDisc);
-// 吸盘柱：单位长度几何（轴已烘焙到局部 +Z），每帧按视图轴向/长度缩放重摆
-const suctionColumnGeom = new THREE.CylinderGeometry(0.006, 0.006, 1, 12);
-suctionColumnGeom.rotateX(Math.PI / 2);
-const suctionColumn = new THREE.Mesh(
-  suctionColumnGeom,
-  new THREE.MeshLambertMaterial({ color: SUCTION_COLOR })
-);
-toolheadGroup.add(suctionColumn);
-// 吸嘴：单位半径圆盘（轴烘焙到局部 +Z），半径按视图 tip_radius 缩放
-const suctionTipGeom = new THREE.CylinderGeometry(1, 1, 0.006, 16);
-suctionTipGeom.rotateX(Math.PI / 2);
-const suctionTip = new THREE.Mesh(
-  suctionTipGeom,
-  new THREE.MeshLambertMaterial({ color: SUCTION_COLOR })
-);
-toolheadGroup.add(suctionTip);
-const cameraBox = new THREE.Mesh(
-  new THREE.BoxGeometry(0.03, 0.02, 0.025),
-  new THREE.MeshLambertMaterial({ color: CAMERA_BOX_COLOR })
-);
-toolheadGroup.add(cameraBox);
-baseGroup.add(toolheadGroup);
 
 // ---------- 吸盘工作音（issue #503/#508）：WebAudio 程序合成真空泵抽气声 ----------
 // 零素材文件：白噪声 → 带通滤波（泵腔气流"嘶"声）→ 低频振荡调制增益（"噜噜"抽气
@@ -330,7 +137,7 @@ function applyPumpSound(view) {
 // 自动播放策略：AudioContext 需用户手势激活——首次任意 pointerdown 时 resume（一次性）
 window.addEventListener("pointerdown", () => PumpAudio.ensure(), { once: true });
 
-// ---------- 视图 → 场景（纯渲染：直接消费视图 pose3d / 基系坐标） ----------
+// ---------- 视图 → 面板（摆位交给 scene/，本处更新面板 UI） ----------
 
 let latestView = null;
 
@@ -347,64 +154,12 @@ function flangeRpyDeg(qw, qx, qy, qz) {
 
 function applyView(view) {
   latestView = view;
+  // 场景摆位（实体首帧按 view.geometry 构建）迁 scene/index.js applyView
+  applySceneView(scene, view);
   const wb = view.workbench;
 
-  // 台面（基系位姿）
-  tableMesh.position.set(wb.x, wb.y, 0);
-  tableMesh.rotation.z = wb.yaw;
-
-  // 托盘：pose3d 直接摆基系位姿（含板心高度与姿态）；槽色块在托盘局部系
-  trayGroup.position.set(view.tray.pose3d.x, view.tray.pose3d.y, view.tray.pose3d.z);
-  trayGroup.quaternion.set(view.tray.pose3d.qx, view.tray.pose3d.qy, view.tray.pose3d.qz, view.tray.pose3d.qw);
-  for (const slot of view.tray.slots) {
-    // 槽心（工作台局部系）→ 托盘局部系（trayGroup 已带托盘位姿）
-    const dx = slot.x - view.tray.x;
-    const dy = slot.y - view.tray.y;
-    const tc = Math.cos(view.tray.yaw);
-    const ts = Math.sin(view.tray.yaw);
-    slotMeshes[slot.color].position.x = tc * dx + ts * dy;
-    slotMeshes[slot.color].position.y = -ts * dx + tc * dy;
-  }
-
-  // 任务卡：基系坐标 + 基系 yaw（含卡面高度 z）
-  for (const card of view.task_cards) {
-    const entry = cardMeshes[card.slot_index];
-    entry.mesh.position.set(card.base_x, card.base_y, card.z);
-    entry.mesh.rotation.z = card.base_yaw;
-  }
-
-  // 方块：基系 3D 位姿（含真实 z 与翻倒姿态，四元数直接可用，three.js 序 x/y/z/w）
-  for (const block of view.blocks) {
-    const mesh = blockMeshes[block.color];
-    mesh.position.set(block.pose3d.x, block.pose3d.y, block.pose3d.z);
-    mesh.quaternion.set(block.pose3d.qx, block.pose3d.qy, block.pose3d.qz, block.pose3d.qw);
-  }
-
-  // 工具头位姿
-  const flange = view.toolhead.flange;
-  toolheadGroup.position.set(flange.x, flange.y, flange.z);
-  toolheadGroup.quaternion.set(flange.qx, flange.qy, flange.qz, flange.qw);
-
-  // 吸盘：按视图安装几何（法兰局部系）摆放——安装点 + 单位轴 × 长度
-  const suction = view.toolhead.suction;
-  const axis = new THREE.Vector3(suction.axis[0], suction.axis[1], suction.axis[2]);
-  const mount = new THREE.Vector3(suction.mount[0], suction.mount[1], suction.mount[2]);
-  const axisQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), axis);
-  suctionColumn.quaternion.copy(axisQuat);
-  suctionColumn.scale.set(1, 1, suction.rest_length);
-  suctionColumn.position.copy(mount).addScaledVector(axis, suction.rest_length / 2);
-  suctionTip.quaternion.copy(axisQuat);
-  suctionTip.scale.set(suction.tip_radius, suction.tip_radius, 1);
-  suctionTip.position.copy(mount).addScaledVector(axis, suction.rest_length);
-
-  // 相机盒：安装偏移位置 + 光轴倾角（RPY Z-Y-X 序 yaw=0 → q = qy⊗qx）
-  const cam = view.toolhead.camera;
-  cameraBox.position.set(cam.dx, cam.dy, cam.dz);
-  cameraBox.quaternion
-    .setFromAxisAngle(new THREE.Vector3(0, 1, 0), cam.ry)
-    .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), cam.rx));
-
   // 状态栏
+  const flange = view.toolhead.flange;
   const [rx, ry, rz] = flangeRpyDeg(flange.qw, flange.qx, flange.qy, flange.qz);
   document.getElementById("status").textContent =
     `法兰 x=${flange.x.toFixed(3)} y=${flange.y.toFixed(3)} z=${flange.z.toFixed(3)}\n` +
@@ -444,12 +199,22 @@ let dragging = null; // { kind, color?, slot?, mesh, offset, z }
 let viewFrozen = false;
 let viewEpoch = 0; // 开始/结束拖拽时递增，作废拖拽期间发出的在途轮询
 
+function sceneEntities() {
+  return scene.entities;
+}
+
 function pickDraggable(event) {
-  const rect = glRenderer.domElement.getBoundingClientRect();
+  const rect = scene.renderer.domElement.getBoundingClientRect();
   pointerNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
   pointerNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-  raycaster.setFromCamera(pointerNdc, camera);
-  const candidates = [tableMesh, trayBoard, ...Object.values(blockMeshes), ...Object.values(cardMeshes).map((e) => e.mesh)];
+  raycaster.setFromCamera(pointerNdc, scene.camera);
+  const entities = sceneEntities();
+  const candidates = [
+    entities.tableMesh,
+    entities.trayBoard,
+    ...Object.values(entities.blockMeshes),
+    ...Object.values(entities.cardMeshes).map((e) => e.mesh),
+  ];
   const hits = raycaster.intersectObjects(candidates, false);
   for (const hit of hits) {
     let obj = hit.object;
@@ -468,10 +233,10 @@ function pickDraggable(event) {
 
 function dragPointToBase(event) {
   // 拖拽平面交点（基系 x/y）：three 世界 (X,Y,Z) → 基系 (X, -Z, Y)
-  const rect = glRenderer.domElement.getBoundingClientRect();
+  const rect = scene.renderer.domElement.getBoundingClientRect();
   pointerNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
   pointerNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-  raycaster.setFromCamera(pointerNdc, camera);
+  raycaster.setFromCamera(pointerNdc, scene.camera);
   const point = new THREE.Vector3();
   if (!raycaster.ray.intersectPlane(dragPlane, point)) return null;
   return { bx: point.x, by: -point.z };
@@ -482,7 +247,7 @@ function dragPointToBase(event) {
 // 换算（纯消费视图 pose3d/基系坐标），这是唯一保留的基系↔局部系变换，用于把
 // 拖拽落点转成 POST 载荷。
 
-glRenderer.domElement.addEventListener("pointerdown", (event) => {
+scene.renderer.domElement.addEventListener("pointerdown", (event) => {
   if (event.button !== 0) return;
   pointerDownPos = { x: event.clientX, y: event.clientY }; // 点选判定（issue #503）
   const picked = pickDraggable(event);
@@ -490,6 +255,7 @@ glRenderer.domElement.addEventListener("pointerdown", (event) => {
   const base = dragPointToBase(event);
   if (!base) return;
   const wb = latestView.workbench;
+  const entities = sceneEntities();
   // 对象中心（基系）→ 建立拖拽会话（纯逻辑）：记录抓取偏移（中心跟随鼠标不吸附，
   // #441）+ 当前渲染 z。z 拖拽全程保持（#443：pointermove 不得把 z 置 0，方块立台
   // 不沉；托盘/任务卡/工作台 z 语义不变）
@@ -499,15 +265,15 @@ glRenderer.domElement.addEventListener("pointerdown", (event) => {
     // 记录跟随对象（托盘/方块/任务卡）相对工作台中心的基系偏移：拖拽期间按偏移
     // 直接摆绝对位置，不累计增量——增量累加会随每次 pointermove 漂移（issue #441）
     picked.rel = {
-      tray: { x: trayGroup.position.x - wb.x, y: trayGroup.position.y - wb.y },
+      tray: { x: entities.trayGroup.position.x - wb.x, y: entities.trayGroup.position.y - wb.y },
       blocks: Object.fromEntries(
-        Object.entries(blockMeshes).map(([color, mesh]) => [
+        Object.entries(entities.blockMeshes).map(([color, mesh]) => [
           color,
           { x: mesh.position.x - wb.x, y: mesh.position.y - wb.y },
         ])
       ),
       cards: Object.fromEntries(
-        Object.entries(cardMeshes).map(([slot, entry]) => [
+        Object.entries(entities.cardMeshes).map(([slot, entry]) => [
           slot,
           { x: entry.mesh.position.x - wb.x, y: entry.mesh.position.y - wb.y },
         ])
@@ -529,15 +295,16 @@ glRenderer.domElement.addEventListener("pointerdown", (event) => {
   dragging = { ...picked, ...session };
   viewFrozen = true;
   viewEpoch += 1;
-  controls.enabled = false;
+  scene.controls.enabled = false;
   // 指针捕获：拖出画布也能收到 pointermove/pointerup，避免松手事件丢失卡住冻结态
-  glRenderer.domElement.setPointerCapture(event.pointerId);
+  scene.renderer.domElement.setPointerCapture(event.pointerId);
 });
 
-glRenderer.domElement.addEventListener("pointermove", (event) => {
+scene.renderer.domElement.addEventListener("pointermove", (event) => {
   if (!dragging) return;
   const base = dragPointToBase(event);
   if (!base) return;
+  const entities = sceneEntities();
   // 本地即时预览（纯逻辑 dragMove）：对象中心（基系）= 鼠标点 + 按下时的抓取偏移，
   // z 全程保持按下值（#443 回归：不得把 z 置 0）；正式写世界在 pointerup。工作台
   // 刚体平移时托盘/方块/任务卡按按下时记录的相对偏移直接摆绝对位置（不累计增量，
@@ -553,25 +320,25 @@ glRenderer.domElement.addEventListener("pointermove", (event) => {
   );
   if (dragging.kind === "workbench") {
     const rel = dragging.rel;
-    tableMesh.position.set(center.x, center.y, 0);
-    trayGroup.position.set(center.x + rel.tray.x, center.y + rel.tray.y, trayGroup.position.z);
-    for (const [color, mesh] of Object.entries(blockMeshes)) {
+    entities.tableMesh.position.set(center.x, center.y, 0);
+    entities.trayGroup.position.set(center.x + rel.tray.x, center.y + rel.tray.y, entities.trayGroup.position.z);
+    for (const [color, mesh] of Object.entries(entities.blockMeshes)) {
       const r = rel.blocks[color];
       mesh.position.set(center.x + r.x, center.y + r.y, mesh.position.z);
     }
-    for (const [slot, entry] of Object.entries(cardMeshes)) {
+    for (const [slot, entry] of Object.entries(entities.cardMeshes)) {
       const r = rel.cards[slot];
       entry.mesh.position.set(center.x + r.x, center.y + r.y, entry.mesh.position.z);
     }
   } else {
     // 托盘板挂 trayGroup（拖组原点）；方块/任务卡直挂 baseGroup（拖自身）
-    const mesh = dragging.mesh.parent === trayGroup ? trayGroup : dragging.mesh;
+    const mesh = dragging.mesh.parent === entities.trayGroup ? entities.trayGroup : dragging.mesh;
     mesh.position.set(center.x, center.y, center.z);
     // 托盘拖拽"骑板方块"实时跟拖预览（issue #549 前端镜像）：按按下时记录的基系偏移
     // 相对托盘中心摆绝对位置；z 保持不动（拖拽只平移不改 yaw，方块不旋转无旋转偏移）
     if (dragging.kind === "tray" && dragging.riders) {
       for (const [color, offset] of Object.entries(dragging.riders)) {
-        const riderMesh = blockMeshes[color];
+        const riderMesh = entities.blockMeshes[color];
         if (riderMesh) {
           riderMesh.position.set(center.x + offset.dx, center.y + offset.dy, riderMesh.position.z);
         }
@@ -601,7 +368,7 @@ async function postView(url, body) {
   return view;
 }
 
-glRenderer.domElement.addEventListener("pointerup", async (event) => {
+scene.renderer.domElement.addEventListener("pointerup", async (event) => {
   // 只处理左键：右键/中键平移视角结束的 pointerup 不得进入点选判定（pointerdown 已
   // 只记左键，这里同样过滤，否则 pointerDownPos===null 且 moved=false 会误点选/取消
   // 选中指针下的对象，issue #503 评审打回修复）
@@ -617,7 +384,7 @@ glRenderer.domElement.addEventListener("pointerup", async (event) => {
     // 点选：若按下在可拖对象上已建拖拽会话则取消并解冻；随后 raycast 点选对象
     if (wasDragging) {
       dragging = null;
-      controls.enabled = true;
+      scene.controls.enabled = true;
       viewEpoch += 1;
       viewFrozen = false;
       await pollView({ force: true });
@@ -627,7 +394,7 @@ glRenderer.domElement.addEventListener("pointerup", async (event) => {
   }
   if (!wasDragging) return; // 有位移但无拖拽会话 = 视角操作，交给 OrbitControls
   dragging = null;
-  controls.enabled = true;
+  scene.controls.enabled = true;
   viewEpoch += 1; // 作废拖拽期间发出的在途轮询，防止旧视图在解冻后覆盖新状态
   const base = dragPointToBase(event);
   if (!base || !latestView) {
@@ -671,10 +438,10 @@ glRenderer.domElement.addEventListener("pointerup", async (event) => {
   viewFrozen = false;
 });
 
-glRenderer.domElement.addEventListener("pointercancel", () => {
+scene.renderer.domElement.addEventListener("pointercancel", () => {
   if (!dragging) return;
   dragging = null;
-  controls.enabled = true;
+  scene.controls.enabled = true;
   viewEpoch += 1;
   viewFrozen = false;
   pollView();
@@ -688,11 +455,16 @@ let pointerDownPos = null; // 点选判定：记录 pointerdown 位置，位移 
 function pickSelectable(event) {
   // 点选 raycast：只选方块/托盘/任务卡（工作台不可点选）；不设 canDrag 约束——
   // 场景锁定时仍可点选，操作按钮按 selectionActions 禁用
-  const rect = glRenderer.domElement.getBoundingClientRect();
+  const rect = scene.renderer.domElement.getBoundingClientRect();
   pointerNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
   pointerNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-  raycaster.setFromCamera(pointerNdc, camera);
-  const candidates = [trayBoard, ...Object.values(blockMeshes), ...Object.values(cardMeshes).map((e) => e.mesh)];
+  raycaster.setFromCamera(pointerNdc, scene.camera);
+  const entities = sceneEntities();
+  const candidates = [
+    entities.trayBoard,
+    ...Object.values(entities.blockMeshes),
+    ...Object.values(entities.cardMeshes).map((e) => e.mesh),
+  ];
   const hits = raycaster.intersectObjects(candidates, false);
   for (const hit of hits) {
     const drag = hit.object.userData.drag ?? hit.object.parent?.userData.drag;
@@ -708,10 +480,11 @@ function selectObjectAt(event) {
 }
 
 function meshForSelection(sel) {
+  const entities = sceneEntities();
   if (!sel) return null;
-  if (sel.kind === "block") return blockMeshes[sel.color];
-  if (sel.kind === "tray") return trayBoard;
-  if (sel.kind === "card") return cardMeshes[sel.slot].mesh;
+  if (sel.kind === "block") return entities.blockMeshes[sel.color];
+  if (sel.kind === "tray") return entities.trayBoard;
+  if (sel.kind === "card") return entities.cardMeshes[sel.slot].mesh;
   return null;
 }
 
@@ -745,9 +518,10 @@ function updateSelectionPanel() {
 
 // 选中态渲染：清全部高亮 → 高亮当前选中 → 更新面板（点选/场景锁变化时调用）
 function renderSelection() {
-  for (const mesh of Object.values(blockMeshes)) setHighlight(mesh, false);
-  setHighlight(trayBoard, false);
-  for (const entry of Object.values(cardMeshes)) setHighlight(entry.mesh, false);
+  const entities = sceneEntities();
+  for (const mesh of Object.values(entities.blockMeshes)) setHighlight(mesh, false);
+  setHighlight(entities.trayBoard, false);
+  for (const entry of Object.values(entities.cardMeshes)) setHighlight(entry.mesh, false);
   setHighlight(meshForSelection(selected), true);
   updateSelectionPanel();
 }
@@ -991,9 +765,14 @@ document.getElementById("randomizeBtn").addEventListener("click", async () => {
 
 document.getElementById("resetBtn").addEventListener("click", async () => {
   await postView("/api/reset", {});
-  refreshCardTexture(1);
-  refreshCardTexture(2);
+  refreshCard(1);
+  refreshCard(2);
 });
+
+function refreshCard(slot) {
+  const mesh = sceneEntities()?.cardMeshes?.[slot]?.mesh;
+  if (mesh) refreshCardTexture(slot, mesh);
+}
 
 for (const slot of [1, 2]) {
   document.getElementById(`card${slot}File`).addEventListener("change", async (event) => {
@@ -1006,7 +785,7 @@ for (const slot of [1, 2]) {
     } else {
       applyView(await response.json()); // 上传返回体 = 视图载荷
     }
-    refreshCardTexture(slot);
+    refreshCard(slot);
   });
 }
 
@@ -1061,8 +840,8 @@ async function loadLayout() {
     } else {
       // 载入 = 场景级重摆：强制拉最新视图 + 卡片贴图随布局刷新（与 resetBtn 同款）
       await pollView({ force: true });
-      refreshCardTexture(1);
-      refreshCardTexture(2);
+      refreshCard(1);
+      refreshCard(2);
     }
   } catch (error) {
     console.error(error.message);
@@ -1111,8 +890,7 @@ function refreshCameraFrame() {
 async function initPanel() {
   try {
     const initial = await fetch("/api/panel/view").then((r) => r.json());
-    buildScene(initial.geometry);
-    applyView(initial);
+    applyView(initial); // 首次 applyView 按 view.geometry 建实体
   } catch (error) {
     console.error("面板视图初始化失败", error);
   }
@@ -1121,8 +899,8 @@ async function initPanel() {
   fetchLayouts(); // 布局存档列表（issue #507）：随首帧初始化
   setInterval(pollView, VIEW_INTERVAL_MS);
   setInterval(refreshCameraFrame, FRAME_INTERVAL_MS);
-  refreshCardTexture(1);
-  refreshCardTexture(2);
+  refreshCard(1);
+  refreshCard(2);
   pollView();
   refreshCameraFrame();
 }
@@ -1130,7 +908,7 @@ initPanel();
 
 function animate() {
   requestAnimationFrame(animate);
-  controls.update();
-  glRenderer.render(scene, camera);
+  scene.controls.update();
+  scene.renderer.render(scene.scene, scene.camera);
 }
 animate();

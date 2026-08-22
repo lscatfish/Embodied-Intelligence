@@ -14,12 +14,12 @@
 > **⚠️ 禁止裸跑 `uv sync`（不带 `--extra`）。** uv 是声明式的，裸 `uv sync` 会把
 > `speech`/`dev` 可选依赖（uvicorn、onnxruntime-gpu、sherpa-onnx 等）当作不在同步目标里而**卸载**，
 > 导致 `serve` 报 `No module named 'uvicorn'`、speech 测试因 onnxruntime 缺失而崩。
-> **新增依赖后也必须带全 extras 重新同步**：`uv sync --extra speech --extra dev`。
-> 若不慎裁掉，用 `uv sync --extra speech --extra dev` 恢复；onnxruntime 版本错配时加 `--reinstall-package onnxruntime-gpu`。
+> **新增依赖后也必须带全 extras 重新同步**：`uv sync --extra speech --extra dev --extra vision --extra webgl`。
+> 若不慎裁掉，用 `uv sync --extra speech --extra dev --extra vision --extra webgl` 恢复；onnxruntime 版本错配时加 `--reinstall-package onnxruntime-gpu`。
 
 ```bash
 # 安装依赖（唯一方式）
-uv sync --extra speech --extra dev --extra vision
+uv sync --extra speech --extra dev --extra vision --extra webgl
 
 # Lint
 uv run ruff check src/ tests/

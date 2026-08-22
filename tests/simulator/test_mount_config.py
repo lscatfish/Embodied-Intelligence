@@ -7,6 +7,7 @@
 
 import pytest
 import yaml
+from render_testkit import webgl_available
 
 from simulator.config.mount import (
     CollisionLimits,
@@ -238,85 +239,27 @@ def test_save_toolhead_mount_roundtrip_preserves_distortion_keys(tmp_path) -> No
     assert saved["camera"]["k3"] == pytest.approx(0.05)
 
 
-# ---------- 接线：camera 节畸变键接入 runner 渲染器（issue #504） ----------
+# ---------- 接线：面板帧预览分辨率（issue #642 / #752） ----------
+#
+# 注：原「run_sim 渲染器接入非零畸变」接线测试随 WebGL 渲染统一删除（issue #752）
+# ——WebGL 路径首版不支持非零畸变（VirtualCamera.distortion != NO_DISTORTION 时
+# WebGLRenderer 构造抛 SimulatorError），该语义由 tests/simulator/render/webgl/ 的
+# test_webgl_renderer_rejects_nonzero_distortion 锁定。
 
 
-@pytest.mark.asyncio
-async def test_run_sim_renderer_applies_camera_distortion(monkeypatch, tmp_path) -> None:
-    """run_sim 渲染器接入畸变：非零畸变下腕部相机图与同畸变投影一致（唯一接线测试）。
-
-    monkeypatch `simulator.runner.load_camera_distortion` 返回固定非零畸变
-    ((-0.15,0,0,0,0))——yaml 是畸变唯一配置入口，不引入运行时调参参数（主代理裁决）；
-    照 test_sim_cli.py 既有 run_sim 集成模式起三件套（tmp image_dir/layout_root、
-    port=0、探活、关闭清理），GET 面板腕部相机 /api/frame.jpeg 解码后断言：RED 方块
-    顶面中心（同畸变预览分辨率 VirtualCamera + default_world(seed=42) 投影，面板走
-    预览渲染器 issue #642）像素为红块顶面色（噪声容忍同 test_distorted_render_
-    matches_projection）。默认布局方块静止、法兰不动，投影位置稳定。
-    """
-    import asyncio
-
-    import cv2
-    import httpx
-    import numpy as np
-
-    from simulator.render.camera import VirtualCamera
-    from simulator.render.renderer import BLOCK_FACE_BGR
-    from simulator.runner import PANEL_PREVIEW_HEIGHT, PANEL_PREVIEW_WIDTH, SimEndpoints, run_sim
-    from simulator.world.entities import BlockColor
-    from simulator.world.layout import default_world
-
-    distortion = (-0.15, 0.0, 0.0, 0.0, 0.0)
-    monkeypatch.setattr("simulator.runner.load_camera_distortion", lambda: distortion)
-    image_dir = tmp_path / "images"
-    started: list[SimEndpoints] = []
-
-    task = asyncio.create_task(
-        run_sim(
-            host="127.0.0.1",
-            robot_port=0,
-            vision_port=0,
-            panel_port=0,
-            seed=42,
-            image_dir=image_dir,
-            time_scale=100.0,
-            layout_root=tmp_path / "layouts",
-            on_started=started.append,
-        )
-    )
-    try:
-        for _ in range(250):  # 最多等 5s 面板进入服务态
-            if started:
-                break
-            await asyncio.sleep(0.02)
-        assert started, "仿真三件套未在超时内就绪"
-        endpoints = started[0]
-        async with httpx.AsyncClient(trust_env=False) as http:
-            frame = (await http.get(f"{endpoints.panel_url}/api/frame.jpeg")).content
-        image = cv2.imdecode(np.frombuffer(frame, dtype=np.uint8), cv2.IMREAD_COLOR)
-        assert image is not None
-
-        camera = VirtualCamera(distortion=distortion, width=PANEL_PREVIEW_WIDTH, height=PANEL_PREVIEW_HEIGHT)
-        world = default_world(seed=42)
-        block = next(b for b in world.blocks if b.color is BlockColor.RED)
-        pose = world.block_pose(block)
-        view = camera.view_from_toolhead(world.toolhead)
-        uv = camera.project(view, (pose.x, pose.y, pose.z + block.edge / 2.0))
-        assert uv is not None
-        u, v = round(uv[0]), round(uv[1])
-        assert 0 <= u < camera.width and 0 <= v < camera.height, f"畸变投影出画面 {(u, v)}"
-        b, g, r = (int(c) for c in image[v, u])
-        expected = BLOCK_FACE_BGR[BlockColor.RED]
-        assert abs(b - expected[0]) <= 10 and abs(g - expected[1]) <= 10 and abs(r - expected[2]) <= 10
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-
-
+@pytest.mark.skipif(
+    not webgl_available(),
+    reason="需 playwright + 系统 Edge（无浏览器/GPU 环境跳过，见 tests/AGENTS.md）",
+)
 @pytest.mark.asyncio
 async def test_run_sim_panel_frame_uses_preview_resolution(tmp_path) -> None:
     """面板帧走预览分辨率（issue #642）：run_sim 三件套下 /api/frame.jpeg 为
-    768×512（预览渲染器），CAPTURE 侧仍为全分辨率 3072×2048（runner 传给
-    vision_server 的渲染器不变，分辨率由 test_vision_server 锁定）。"""
+    768×512（WebGL 预览渲染器），CAPTURE 侧仍为全分辨率 3072×2048（runner 传给
+    vision_server 的渲染器不变，分辨率由 WebGLRenderer 语义测试锁定）。
+
+    WebGL 渲染（issue #752）：panel_renderer 为 WebGLRenderer（768×512 相机），
+    frame.jpeg 经 headless Edge 出图——需浏览器/GPU，skipif 守卫（无浏览器环境跳过，
+    在 tests/AGENTS.md 登记）。"""
     import asyncio
 
     import cv2

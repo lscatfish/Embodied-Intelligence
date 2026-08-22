@@ -1,9 +1,11 @@
 """仿真三件套一键启动测试（issue #408）。
 
 runner 集成测试：三件套起在临时端口（port=0），用**真实 RobotClient + VmClient**
-（src 侧客户端不改一行）探活通过，CAPTURE 出真渲染图落盘，面板 /api/snapshot 200；
-Ctrl+C 路径用任务取消模拟，验证资源清理后三个端口全部释放（可重新绑定）。
-单测试 <5s（time_scale 加速 + uvicorn 优雅关闭）。
+（src 侧客户端不改一行）探活通过，CAPTURE 出图落盘（渲染器注入 FakeJpegRenderer
+替身，只伪造浏览器 I/O——本文件测三件套编排/清理链与布局恢复纯逻辑，无浏览器
+环境也能跑；真实 WebGL 出图语义由 tests/simulator/render/webgl/ 锁定），
+面板 /api/snapshot 200；Ctrl+C 路径用任务取消模拟，验证资源清理后三个端口全部
+释放（可重新绑定）。单测试 <5s（time_scale 加速 + uvicorn 优雅关闭）。
 
 CLI 解析测试：CliRunner 验证独立入口 `embodied-sim`（simulator.cli）的参数解析/帮助
 文本/默认值取自 SimSettings（.env 实时加载、CLI 显式参数优先）。不真启动长跑服务——
@@ -18,6 +20,7 @@ from pathlib import Path
 import httpx
 import pytest
 from click.testing import CliRunner
+from render_testkit import FakeJpegRenderer
 
 import simulator.cli as cli_module
 from embodied_agent.robot.client import RobotClient
@@ -32,6 +35,20 @@ from simulator.world.layout import FLANGE_HOME_Z, default_world
 # ---------- runner 集成 ----------
 
 
+async def _run_sim_with_fake_renderers(**kwargs):
+    """run_sim 包装：注入 FakeJpegRenderer 替身（渲染器注入缝，评审修复）。
+
+    不注入则 run_sim 内部构造 WebGLRenderer（需 playwright + 系统 Edge），布局
+    恢复等纯逻辑测试会被浏览器环境整体门控——替身只伪造浏览器 I/O，三件套
+    编排/清理链断言不受影响。
+    """
+    return await run_sim(
+        capture_renderer=FakeJpegRenderer(),
+        panel_renderer=FakeJpegRenderer(width=768, height=512),
+        **kwargs,
+    )
+
+
 @pytest.mark.asyncio
 async def test_run_sim_full_stack_and_graceful_shutdown(tmp_path):
     """三件套同一世界起在临时端口：双 TCP 客户端探活 + CAPTURE 落盘 + 面板 200；
@@ -40,7 +57,7 @@ async def test_run_sim_full_stack_and_graceful_shutdown(tmp_path):
     started: list[SimEndpoints] = []
 
     task = asyncio.create_task(
-        run_sim(
+        _run_sim_with_fake_renderers(
             host="127.0.0.1",
             robot_port=0,
             vision_port=0,
@@ -110,7 +127,7 @@ async def test_run_sim_restores_last_layout(tmp_path):
     started: list[SimEndpoints] = []
 
     task = asyncio.create_task(
-        run_sim(
+        _run_sim_with_fake_renderers(
             host="127.0.0.1",
             robot_port=0,
             vision_port=0,
@@ -146,7 +163,7 @@ async def test_run_sim_empty_layout_root_default_layout(tmp_path):
     started: list[SimEndpoints] = []
 
     task = asyncio.create_task(
-        run_sim(
+        _run_sim_with_fake_renderers(
             host="127.0.0.1",
             robot_port=0,
             vision_port=0,
@@ -185,7 +202,7 @@ async def test_run_sim_corrupt_last_layout_falls_back_to_default(tmp_path):
     started: list[SimEndpoints] = []
 
     task = asyncio.create_task(
-        run_sim(
+        _run_sim_with_fake_renderers(
             host="127.0.0.1",
             robot_port=0,
             vision_port=0,

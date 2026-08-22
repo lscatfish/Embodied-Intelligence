@@ -46,6 +46,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
 from linked_rig_testkit import start_linked_rig  # noqa: E402
+from render_testkit import webgl_available  # noqa: E402
+
+# 联动 e2e 依赖真实 WebGL 出图（#752 渲染统一）：无浏览器/GPU 环境整体跳过
+# （环境在线性例外，tests/AGENTS.md 已登记；真机部署机有 Edge）
+pytestmark = pytest.mark.skipif(
+    not webgl_available(),
+    reason="联动 e2e 需 playwright + 系统 Edge + GPU（无浏览器/GPU 环境跳过，见 tests/AGENTS.md 登记）",
+)
 from speech_testkit import FakeSpeechClient  # noqa: E402
 from step_testkit import FakeCompensation, MockAI, drive_orchestrator  # noqa: E402
 

@@ -32,7 +32,8 @@ from simulator.motion.motion_executor import MotionExecutor
 from simulator.net.robot_server import SimRobotTcpServer
 from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera
-from simulator.render.renderer import PinholeRenderer
+from simulator.render.renderer import SceneRenderer
+from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.store.layout_store import LAYOUT_DIR_DEFAULT, LayoutStore
 from simulator.web.app import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT, create_panel_app
 from simulator.world.errors import SimulatorError
@@ -83,6 +84,8 @@ async def run_sim(
     capture_fail: bool = False,
     mount: ToolheadMount | None = None,
     layout_root: str | Path = LAYOUT_DIR_DEFAULT,
+    capture_renderer: SceneRenderer | None = None,
+    panel_renderer: SceneRenderer | None = None,
     on_started: Callable[[SimEndpoints], None] | None = None,
 ) -> None:
     """拉起仿真三件套并运行到退出（Ctrl+C / 面板退出 / 任务取消）。
@@ -94,6 +97,12 @@ async def run_sim(
     layout_root 为布局存档根目录（issue #507）：启动时自动恢复 last 指针指向的布局
     （指针缺失/存档损坏 → 警告日志 + 回默认布局；成功才刷新指针）。缺省取仓库
     `data/sim_layouts/`，测试可注入 tmp 目录。
+
+    capture_renderer / panel_renderer 为渲染器注入缝（对外签名只增不改）：缺省
+    构造 WebGLRenderer（生产路径，需 playwright + 系统 Edge）；测试注入替身
+    （如 render_testkit.FakeJpegRenderer）后布局恢复等纯逻辑测试在无浏览器环境
+    也能跑（CAPTURE/frame.jpeg 出替身图，真实 WebGL 出图语义由
+    tests/simulator/render/webgl/ 锁定）。
     """
     world = default_world(seed=seed, mount=mount)
     # 启动恢复 last 布局（issue #507）：世界构造后、服务拉起前应用——指针有效且存档
@@ -107,25 +116,42 @@ async def run_sim(
             _log.info("已恢复布局存档: %s", last)
         except SimulatorError as exc:
             _log.warning("布局存档恢复失败（%s），回默认布局", exc)
-    # 渲染器噪声同种子确定性推进：同种子整套仿真逐字节可复现；
-    # 相机带 simulator.yaml 镜头畸变系数（issue #504，默认全 0 无畸变）
-    renderer = PinholeRenderer(camera=VirtualCamera(distortion=load_camera_distortion()), seed=seed)
-    # 面板预览专用低分辨率渲染器（issue #642）：与 CAPTURE 渲染器同 HFOV/同畸变、
-    # 仅分辨率不同（像素量 1/16）——frame.jpeg 不再以全分辨率渲染拖死面板事件循环
-    panel_renderer = PinholeRenderer(
-        camera=VirtualCamera(
-            distortion=load_camera_distortion(),
-            width=PANEL_PREVIEW_WIDTH,
-            height=PANEL_PREVIEW_HEIGHT,
-        ),
-        seed=seed,
-    )
+    # 渲染器缺省实现 = WebGLRenderer（WebGL 渲染统一，issue #752）：经 headless
+    # Edge 向面板托管的出图页（capture.html）要图；投影数学单一来源在 render/camera.py。
+    # headless 出图页 URL 依赖面板端口 → page_url 懒求值回调（面板服务起来后
+    # endpoints 才有真值，首次 render 时浏览器才 start()，见 WebGLRenderer docstring）。
+    # 相机带 simulator.yaml 镜头畸变系数（issue #504，默认全 0 无畸变；非零畸变
+    # WebGL 首版不支持，WebGLRenderer 构造抛 SimulatorError，不静默降级）
+    endpoints: SimEndpoints | None = None
+
+    def panel_url() -> str:
+        if endpoints is None:
+            raise SimulatorError("面板服务未就绪，WebGL 出图页无法访问")
+        # 出图页由面板静态托管：page_url 须返回 capture.html 完整 URL（goto 面板根
+        # 会加载面板页 index.html、不置 window.__ready，导致浏览器启动超时）
+        return f"http://{endpoints.probe_host}:{endpoints.panel_port}/capture.html"
+
+    # 渲染器注入缝（评审修复）：缺省构造 WebGLRenderer（生产路径，见 docstring），
+    # 测试注入替身后纯逻辑测试（布局恢复/三件套起停清理）不再被浏览器环境门控
+    if capture_renderer is None:
+        capture_renderer = WebGLRenderer(camera=VirtualCamera(distortion=load_camera_distortion()), page_url=panel_url)
+    if panel_renderer is None:
+        # 面板预览专用低分辨率渲染器（issue #642）：与 CAPTURE 渲染器同 HFOV/同畸变、
+        # 仅分辨率不同（像素量 1/16）——frame.jpeg 不再以全分辨率渲染拖死面板事件循环
+        panel_renderer = WebGLRenderer(
+            camera=VirtualCamera(
+                distortion=load_camera_distortion(),
+                width=PANEL_PREVIEW_WIDTH,
+                height=PANEL_PREVIEW_HEIGHT,
+            ),
+            page_url=panel_url,
+        )
     # 运动执行器显式构造并注入 net/robot_server（issue #481：#457 面板机械臂按钮复用
     # 同一实例，保证 TCP 与面板共享同一运动语义/串行锁/STOP）；create_robot_server
     # 仍保留内部自建执行器的兼容路径（既有测试零改动）
     executor = MotionExecutor(world, time_scale)
     robot_server = SimRobotTcpServer(world, host, robot_port, time_scale, motion_executor=executor)
-    vision_server = create_vision_server(world, renderer, image_dir, host, vision_port, capture_fail)
+    vision_server = create_vision_server(world, capture_renderer, image_dir, host, vision_port, capture_fail)
     panel = uvicorn.Server(
         uvicorn.Config(
             # 同一执行器实例注入面板（issue #457）：机械臂按钮端点与 TCP 通道共用
@@ -180,12 +206,18 @@ async def run_sim(
             await asyncio.sleep(_POLL_INTERVAL_S)
     finally:
         # 清理顺序反于启动：先停面板（uvicorn 优雅关闭，等活动请求退出），
-        # 再关两个 TCP 服务端（断全部客户端连接），最后停常驻物理 tick。
+        # 再关两个 TCP 服务端（断全部客户端连接），然后关 WebGL 渲染器的
+        # headless 浏览器（issue #752：停面板→关 TCP→关浏览器→停 tick），
+        # 最后停常驻物理 tick。
         # 取消路径同样走到这里。serve_task 的异常已在上方 result() 处原样抛出过，
         # 清理阶段不再重复传播
         panel.should_exit = True
         await asyncio.gather(serve_task, return_exceptions=True)
         await robot_server.close()
         await vision_server.close()
+        # 渲染器 close 含工作线程 join（阻塞清理）——包 to_thread 下放线程池，
+        # 不在事件循环线程阻塞（评审修复：禁事件循环阻塞 I/O）
+        await asyncio.to_thread(capture_renderer.close)
+        await asyncio.to_thread(panel_renderer.close)
         world.ticker.stop()
         _log.info("仿真三件套已全部关闭")

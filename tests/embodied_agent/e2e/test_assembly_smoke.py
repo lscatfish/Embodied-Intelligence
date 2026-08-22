@@ -36,6 +36,14 @@ from simulator.world.spring import FLANGE_DOWN_QUATERNION
 # 本目录入 sys.path（联动 rig 装配 testkit，#697 期 2 收敛单一实现）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from linked_rig_testkit import BLOCK_TOP_TOUCH_Z, start_linked_rig  # noqa: E402
+from render_testkit import webgl_available  # noqa: E402
+
+# 联动 e2e 依赖真实 WebGL 出图（#752 渲染统一）：无浏览器/GPU 环境整体跳过
+# （环境在线性例外，tests/AGENTS.md 已登记；真机部署机有 Edge）
+pytestmark = pytest.mark.skipif(
+    not webgl_available(),
+    reason="联动 e2e 需 playwright + 系统 Edge + GPU（无浏览器/GPU 环境跳过，见 tests/AGENTS.md 登记）",
+)
 
 # 检测观察悬停高度（基坐标系 z，米）：视野半宽 ≈0.21m——单块正对拍照下其余
 # 色块/任务卡不出画面，托盘槽色（同色干扰源）不入画

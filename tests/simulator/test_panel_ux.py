@@ -12,9 +12,9 @@ import math
 
 import pytest
 from fastapi.testclient import TestClient
+from render_testkit import FakeJpegRenderer
 
 from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
-from simulator.render.renderer import PinholeRenderer
 from simulator.web.app import create_panel_app
 from simulator.world.entities import CARD_HALF_X, CARD_HALF_Y, BlockColor, BlockState
 from simulator.world.layout import default_world
@@ -37,7 +37,7 @@ def _descend_to(world, x: float, y: float, z: float) -> None:
 @pytest.fixture
 def rig():
     world = default_world(seed=42)
-    app = create_panel_app(world, PinholeRenderer(seed=1))
+    app = create_panel_app(world, FakeJpegRenderer())
     return world, TestClient(app)
 
 

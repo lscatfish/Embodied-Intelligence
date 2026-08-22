@@ -26,7 +26,14 @@ curl -L -o src/simulator/web/static/vendor/OrbitControls.js \
 ```
 static/
   index.html            # 页面骨架 + importmap（three → ./vendor/...）
-  app.js                # 3D 场景 / 拖拽 / 轮询 / 裁判控件（three.js 壳层）
+  app.js                # 面板壳：事件监听 → 调纯逻辑 → 摆场景对象（场景部分消费 scene/）
+  capture.html          # 出图页（issue #752）：无 UI，由 headless Edge 加载，暴露 __ready/__capture
+  capture.js            # 出图页脚本：createScene(interactive=false) + window.__capture(payload)→base64
+  scene/                # 面板与出图页共用的 three.js 场景模块（issue #752）
+    index.js            # createScene(container, opts) / applyView(scene, view) / renderCapture(scene, payload)
+    entities.js         # 由 panel_view geometry 建 mesh + 工具头（六色 RGB 单一颜色源）
+    card_texture.js     # 任务卡贴图（占位卡 / 刷新）
+    camera_math.js      # 相机矩阵纯逻辑（投影矩阵组装/NDC↔像素，node 单测覆盖）
   panel_logic.js        # 拖拽纯逻辑模块（issue #487，node 单测覆盖，见下）
   package.json          # {"type": "module"}：使 node 按 ES module 解析 panel_logic.js
   vendor/               # gitignore，不入库
@@ -163,6 +170,9 @@ node --test "tests/simulator/panel_js/*.test.mjs"
   工作台不钳制、yaw≠0 旋转后仍钳到围栏边、z 保持）、点选按钮可用性矩阵（方块→扶正
   +yaw、托盘/任务卡→仅 yaw、无选中→仅全部扶正可用、场景锁→全禁）、rotate_yaw 载荷组装（block/tray/
   card target 契约 + 未知类型抛错）、吸盘工作音播停判定（holding 非空开播/为空停播）。
+  issue #752 新增 `scene_math.test.mjs`：`scene/camera_math.js` 纯逻辑（投影矩阵由
+  fx/fy/cx/cy/近远面组装、NDC↔像素换算与针孔公式一致、视锥边由内参反推、近/远裁剪
+  面 z_ndc 映射）。
 - **真浏览器验证不交仓库自动化**（three.js/raycast/DOM 不在此纯逻辑内）：由用户
   按 issue #487 的浏览器手动验证清单执行（当前可验：拖拽方块全程贴台不沉 #443、
   拖拽托盘/任务卡/工作台、锁定开关、随机/重置、任务卡上传）。issue #457 后追加：
