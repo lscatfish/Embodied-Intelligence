@@ -90,19 +90,19 @@ dev 组依赖（aiohttp、filelock、mypy、pytest 系、ruff、pytest-asyncio�
 
 **A 类（仓库内）**：全部随 Apache-2.0 发布，无额外动作。
 
-**B 类（依赖）——仅"打包成独立二进制/安装包分发"时触发**：
+**B 类（依赖）——本项目为纯源码开源（GitHub 仓库），不打包发布独立二进制/安装包**，安装期依赖由用户侧 `uv sync` 从镜像拉取，仓库不重新分发依赖代码，因此 piper-tts（GPL-3.0）与 azure SDK（专有）均**不触发再分发义务**。仅作记录：
 
-1. **piper-tts（GPL-3.0-or-later）**：PyInstaller 打包会把其代码嵌入产物，触发 GPL 源码提供义务。应对：① 打包分发时随包附其源码获取声明（指向 OHF-voice/piper1-gpl）；② 或改独立进程外部调用；③ 或评估换上游 MIT 版 rhasspy/piper。**纯源码分发（GitHub）无此义务**。
-2. **azure-cognitiveservices-speech（专有）**：作为 SDK 依赖使用（安装/调用）为微软允许的正常用法；**重分发 SDK 本体**（如打包进独立安装包）须按微软条款核实，建议打包时排除或以安装期依赖声明。**需人工确认**：本比赛分发包是否包含 PyInstaller 打包产物及其分发形式。
-3. **pyinstaller（GPL-2.0 + bootloader 例外）**：仅构建期使用，例外条款明确允许分发非自由程序；保留版权/例外声明即可。
-4. **LGPL/MPL 弱 copyleft（paramiko、bidict、certifi、pathspec）**：动态链接/不改动其文件即合规；随包附许可证声明即可。
+1. **piper-tts（GPL-3.0-or-later）**：PyPI 由 OHF-voice/piper1-gpl 发布。若未来打包分发，其代码将嵌入产物并触发 GPL 源码提供义务（应对：附源码获取声明 / 独立进程调用 / 换上游 MIT 版）。
+2. **azure-cognitiveservices-speech（专有）**：作为 SDK 依赖安装/调用为微软允许的正常用法；若未来重分发 SDK 本体需按微软条款核实。
+3. **pyinstaller（GPL-2.0 + bootloader 例外）**：仅构建期使用，例外条款允许分发非自由程序；保留声明即可。
+4. **LGPL/MPL 弱 copyleft（paramiko、bidict、certifi、pathspec）**：动态链接/不改动其文件即合规。
 5. **scipy 捆绑运行时**（libgfortran/libquadmath）：GCC 运行时例外，通常可接受。
 
 **C 类（模型）**：不随仓、不随包分发，仅内部部署使用，无再分发义务；若未来把模型文件对外分发，需按上表各自许可（均为宽松许可，附声明即可）。
 
-## 5. 需人工确认项（已尽力核实，仅剩真正需要人拍板的）
+## 5. 已闭环确认（2026-08-22）
 
-1. **比赛分发包形式**：是否包含 PyInstaller 打包产物？若包含并对外分发，piper-tts GPL 需按第 4 节处理（附源码获取声明），azure SDK 需确认重分发条款。
-2. **版权归属行**：`LICENSE`（Apache-2.0 正文）未含版权声明——如需在 NOTICE 或 README 中声明版权归属，请指定版权人名称与年份。
+1. **分发包形式**：已确认——纯源码开源，不打包发布独立二进制，B 类 GPL/专有依赖义务不触发。
+2. **版权归属**：已落档——`NOTICE` 文件声明 `Copyright 2026 The Embodied-Intelligence Contributors`，README License 章节同步引用。
 
-> 其余此前标注"需人工复核"项（piper 语音模型、silero VAD、fsspec、mypy-extensions、azure-core、pyinstaller-hooks-contrib）均已于 2026-08-22 在线核实并填入上表。
+> 此前"需人工复核"项均已核实并填入第 1~3 节表格，无遗留悬项。若未来改变分发形式（打包发布/分发模型文件），须回到第 4 节逐项复核。

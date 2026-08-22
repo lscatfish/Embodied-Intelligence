@@ -8,6 +8,8 @@
 
 ## License
 
-本项目源码与随仓分发的资产（含 `assets/speech/` 预合成语音）以 [Apache License 2.0](LICENSE) 发布。
+Copyright 2026 The Embodied-Intelligence Contributors
 
-依赖库、运行时模型与第三方素材的许可见 [docs/THIRD_PARTY_LICENSES.md](docs/THIRD_PARTY_LICENSES.md)（含分发边界与需人工复核项）。
+本项目源码与随仓分发的资产（含 `assets/speech/` 预合成语音）以 [Apache License 2.0](LICENSE) 发布。第三方声明见 [NOTICE](NOTICE)。
+
+依赖库、运行时模型与第三方素材的许可见 [docs/THIRD_PARTY_LICENSES.md](docs/THIRD_PARTY_LICENSES.md)（含分发边界与合规说明）。

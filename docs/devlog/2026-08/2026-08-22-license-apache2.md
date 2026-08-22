@@ -25,7 +25,14 @@
 - 确认本项目只使用 azure SDK 代码、未纳入任何 Azure 模型资产
 - `docs/THIRD_PARTY_LICENSES.md` 重写为三类边界结构，"需人工复核"缩减为两项真需拍板项（分发包形式、版权归属行）
 
+## 闭环（2026-08-22 第三轮）
+
+- 用户确认：**纯源码开源（GitHub 仓库），不打包发布独立二进制** → B 类安装期依赖（piper-tts GPL / azure 专有）均不触发再分发义务，合规负担清零
+- 新建 `NOTICE`：版权声明 `Copyright 2026 The Embodied-Intelligence Contributors` + 关键第三方组件清单（指向 THIRD_PARTY_LICENSES.md）
+- `README.md` License 章节补版权行与 NOTICE 指向
+- `docs/THIRD_PARTY_LICENSES.md` 第 4/5 节更新：B 类义务消除、两项悬项闭环（分发包形式=不打包、版权归属=已落 NOTICE）
+- 开源准备完成态：LICENSE（Apache-2.0 全文）+ NOTICE + README 声明 + pyproject 元数据 + 第三方许可清单，仓库设为 Public 即可
+
 ## 遗留问题 / 下一步
 
-- 需人工确认：① 比赛分发包是否含 PyInstaller 打包产物（含则 piper-tts GPL 需附源码获取声明）；② LICENSE 版权归属行（版权人与年份）
-- 复核完成后更新文档去悬项；比赛分发包（PyInstaller 产物）交付前随附第三方声明
+- 无遗留悬项；若未来改变分发形式（打包发布/分发模型文件），须回到 THIRD_PARTY_LICENSES.md 第 4 节逐项复核
