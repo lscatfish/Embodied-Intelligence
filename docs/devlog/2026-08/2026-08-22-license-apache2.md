@@ -18,7 +18,14 @@
 - 未改业务代码，不涉及测试
 - 依赖扫描数据来源：PyPI JSON 元数据（uv.lock 版本为准）
 
+## 核实补充（2026-08-22 第二轮）
+
+- 预研报告"需人工复核"8 项全部在线核实完毕：piper 语音模型 MIT（HF 页面）、silero VAD MIT、fsspec BSD-3、mypy-extensions MIT、azure-core MIT、pyinstaller-hooks-contrib 双许可（hooks GPL-2.0-or-later / runtime hooks Apache-2.0）、piper-tts PyPI 版 GPL-3.0 属实（OHF-voice/piper1-gpl）、azure-cognitiveservices-speech 专有属实（PyPI 分类器）
+- 分发边界澄清为三类：A 仓库内（Apache-2.0 覆盖）/ B 安装期依赖（仅打包分发时附声明）/ C 模型文件（gitignore 不入库，内部部署使用，无再分发义务）
+- 确认本项目只使用 azure SDK 代码、未纳入任何 Azure 模型资产
+- `docs/THIRD_PARTY_LICENSES.md` 重写为三类边界结构，"需人工复核"缩减为两项真需拍板项（分发包形式、版权归属行）
+
 ## 遗留问题 / 下一步
 
-- 需人工复核清单（见 THIRD_PARTY_LICENSES.md 第 5 节）：piper-tts GPL 口径、azure EULA、piper 语音模型/silero/Azure 唤醒表许可、pyinstaller-hooks-contrib、azure-core/fsspec/mypy-extensions
+- 需人工确认：① 比赛分发包是否含 PyInstaller 打包产物（含则 piper-tts GPL 需附源码获取声明）；② LICENSE 版权归属行（版权人与年份）
 - 复核完成后更新文档去悬项；比赛分发包（PyInstaller 产物）交付前随附第三方声明
