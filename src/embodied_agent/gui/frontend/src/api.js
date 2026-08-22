@@ -159,6 +159,10 @@ export const api = {
   debugArmSetLimits: (data) => request('POST', '/debug/arm/limits', data),
   debugArmGotoPose: (data) => request('POST', '/debug/arm/goto_pose', data),
   debugArmCommand: (command) => request('POST', '/debug/arm/command', { command }),
+  // 统一运动控制（issue #667 期 4a）：模块激活互斥；面板 jog 仍走 /debug/arm/jog（内部经 hub.require）
+  motionActive: (options = {}) => request('GET', '/motion/active', null, options),
+  motionActivate: (module, force = false) => request('POST', '/motion/activate', { module, force }),
+  motionDeactivate: (module) => request('POST', '/motion/deactivate', { module }),
   // 九点标定（Homography，全局相机模型）
   homographyStatus: () => request('GET', '/calibration/homography/status'),
   homographySession: () => request('GET', '/calibration/homography/session'),

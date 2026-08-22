@@ -1,0 +1,146 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const api = vi.hoisted(() => ({
+  debugArmPose: vi.fn(),
+  debugArmStatus: vi.fn(),
+  motionActive: vi.fn(),
+  motionActivate: vi.fn(),
+  motionDeactivate: vi.fn(),
+  getWaypoints: vi.fn(),
+  debugArmGetLimits: vi.fn(),
+}))
+
+vi.mock('../../src/api.js', () => ({ api }))
+
+// SerialPoller 替身：不真正轮询，捕获 fetcher/onResult 供测试驱动（issue #667 期 4a）
+const pollers = vi.hoisted(() => [])
+vi.mock('../../src/serial_poller.js', () => ({
+  SerialPoller: class {
+    constructor(fetcher, { onResult }) {
+      this.fetcher = fetcher
+      this.onResult = onResult
+      pollers.push(this)
+    }
+    start() {}
+    stop() {}
+    refresh() {
+      return Promise.resolve()
+    }
+  },
+}))
+
+// 拍照预览自包含组件与本面板三态无关，mock 掉避免其内部请求
+vi.mock('../../src/components/ArmSnapshot.vue', () => ({
+  default: { name: 'ArmSnapshot', render: () => null },
+}))
+
+import ArmMovePanel from '../../src/components/ArmMovePanel.vue'
+
+function mountPanel(props = {}) {
+  return mount(ArmMovePanel, { props })
+}
+
+// 轮询回访的完整位姿载荷（模板 v-if="pose" 为真后逐字段取值，缺字段会渲染崩溃）
+const POSE = { x: 0.3, y: 0, z: 0.15, rx_deg: 0, ry_deg: 0, rz_deg: 0 }
+
+function emitPoll(active) {
+  // 驱动面板轮询回调：位姿/连接 + 统一运动控制激活态
+  const poller = pollers[pollers.length - 1]
+  poller.onResult([POSE, { connected: true }, { active }])
+}
+
+describe('ArmMovePanel 统一运动控制三态（issue #667 期 4a）', () => {
+  beforeEach(() => {
+    for (const mock of Object.values(api)) mock.mockReset()
+    api.getWaypoints.mockResolvedValue({})
+    pollers.length = 0
+  })
+
+  it('未传 module 时不渲染激活区，写操作不受限（4b 前 compact 页行为不变）', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('motionControl.ownedBadge')
+    expect(wrapper.find('.pad button').attributes('disabled')).toBeUndefined()
+  })
+
+  it('本模块已激活：显示已激活徽标与释放按钮，jog 可用', async () => {
+    const wrapper = mountPanel({ module: 'debug' })
+    await flushPromises()
+    emitPoll('debug')
+    await flushPromises()
+    expect(wrapper.text()).toContain('motionControl.ownedBadge')
+    expect(wrapper.text()).toContain('motionControl.deactivate')
+    expect(wrapper.find('.pad button').attributes('disabled')).toBeUndefined()
+    // 键盘 jog 同样放行
+    expect(wrapper.vm.motionOwns).toBe(true)
+  })
+
+  it('他模块激活：显示占用文案与强制接管按钮，jog 禁用', async () => {
+    const wrapper = mountPanel({ module: 'debug' })
+    await flushPromises()
+    emitPoll('homography')
+    await flushPromises()
+    expect(wrapper.text()).toContain('motionControl.occupiedBy')
+    expect(wrapper.text()).toContain('motionControl.forceTakeover')
+    expect(wrapper.find('.pad button').attributes('disabled')).toBeDefined()
+    expect(wrapper.vm.motionOwns).toBe(false)
+  })
+
+  it('无激活者：显示未激活徽标与激活按钮，jog 禁用', async () => {
+    const wrapper = mountPanel({ module: 'debug' })
+    await flushPromises()
+    emitPoll(null)
+    await flushPromises()
+    expect(wrapper.text()).toContain('motionControl.idleBadge')
+    expect(wrapper.text()).toContain('motionControl.activate')
+    expect(wrapper.find('.pad button').attributes('disabled')).toBeDefined()
+  })
+
+  it('强制接管按钮经 force=true 调激活端点，409 时用服务端 active 刷新三态', async () => {
+    api.motionActivate.mockRejectedValue(Object.assign(new Error('occupied'), {
+      status: 409,
+      detail: { active: 'homography', message: '机械臂正被 homography 占用' },
+    }))
+    const wrapper = mountPanel({ module: 'debug' })
+    await flushPromises()
+    emitPoll('homography')
+    await flushPromises()
+
+    await wrapper.find('h3 .act-btn.warn').trigger('click')
+    await flushPromises()
+
+    expect(api.motionActivate).toHaveBeenCalledWith('debug', true)
+    expect(wrapper.vm.motionActive).toBe('homography')
+    expect(wrapper.text()).toContain('motionControl.occupiedBy')
+  })
+
+  it('已激活态点释放：调 deactivate 并以响应 active 更新三态', async () => {
+    api.motionDeactivate.mockResolvedValue({ ok: true, active: null })
+    const wrapper = mountPanel({ module: 'debug' })
+    await flushPromises()
+    emitPoll('debug')
+    await flushPromises()
+
+    await wrapper.find('h3 .act-btn').trigger('click')
+    await flushPromises()
+
+    expect(api.motionDeactivate).toHaveBeenCalledWith('debug')
+    expect(wrapper.vm.motionActive).toBeNull()
+    expect(wrapper.text()).toContain('motionControl.activate')
+  })
+
+  it('module 传入时激活态并入既有轮询；未传时不额外请求', async () => {
+    mountPanel({ module: 'debug' })
+    await flushPromises()
+    const withModule = pollers[pollers.length - 1]
+    mountPanel()
+    await flushPromises()
+    const withoutModule = pollers[pollers.length - 1]
+
+    await Promise.all([withModule.fetcher({}), withoutModule.fetcher({})])
+    // module 面板轮询 pose+status+active 三项；无 module 面板仅 pose+status 两项
+    expect(api.debugArmPose).toHaveBeenCalledTimes(2)
+    expect(api.motionActive).toHaveBeenCalledTimes(1)
+  })
+})
