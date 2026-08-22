@@ -45,7 +45,6 @@ from camera_model_testkit import (  # noqa: E402
     OBS_Z,
     WIDTH,
     consistent_detection,
-    flange_pose,
     project,
     synthetic_model,
 )
@@ -266,8 +265,7 @@ async def test_anchor_min_drop_guard_and_success(tmp_path):
     """anchor 前置到 start（issue #734）：臂停在观察位高度 → start 拒绝（防把相机
     高度当块顶）；降到块顶 → start 记录 anchor 且不移动机器人，首步为 tip。"""
     service, robot, _store = _make_service(tmp_path)
-    robot.pose = flange_pose()  # 臂在观察位高度（SWEEP_OBS 同族位姿由 testkit 几何给）
-    robot.pose = replace(robot.pose, z=SWEEP_OBS.z)
+    robot.pose = replace(robot.pose, z=SWEEP_OBS.z)  # 臂抬到观察位高度（z 校验必拒）
     with pytest.raises(HomographySessionError, match="观察位附近"):
         await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     # 降到块顶 → start 记录 anchor，不移动机器人，进入杯尖双触相位（issue #658）
@@ -878,6 +876,42 @@ async def test_locate_auto_step_fills_frame(tmp_path):
     u_y, v_y = project(world, (sweep_base.x, sweep_base.y + step_y_m, sweep_base.z), distortion=zero)[0]
     assert math.hypot(u_x - WIDTH / 2, v_x - HEIGHT / 2) == pytest.approx(0.435 * WIDTH, rel=0.10)
     assert math.hypot(u_y - WIDTH / 2, v_y - HEIGHT / 2) == pytest.approx(0.435 * HEIGHT, rel=0.10)
+
+
+@pytest.mark.asyncio
+async def test_locate_recheck_converges_after_corrections(tmp_path):
+    """复检正向路径（issue #734 测试要点）：首轮回检超容差 → 按当前帧修正 →
+    衰减偏置逐轮吸收（50px → 修 → 30px → 修 → 20px 进容差）→ 收敛通过。
+
+    修正过冲由衰减序列保证收敛（恒定偏置会被完全吸收，冻结偏置永不收敛，
+    见负向测试）；locate_rounds 记录实际修正轮数。"""
+
+    class _DecayingBiasDetection:
+        """复检帧（第 4 次检测起）按衰减表加偏置，耗尽后归零。"""
+
+        def __init__(self, inner, biases=(50.0, 20.0)):
+            self._inner = inner
+            self._biases = list(biases)
+            self.calls = 0
+
+        def detect(self, image, color, waypoint, *, policy=None):
+            detections, status = self._inner.detect(image, color, waypoint, policy=policy)
+            self.calls += 1
+            bias = self._biases.pop(0) if self.calls > 3 and self._biases else 0.0
+            out = []
+            for det in detections:
+                biased = dict(det)
+                biased["center_u"] = det["center_u"] + bias
+                out.append(biased)
+            return (out, status)
+
+    robot = FakeRobot(ANCHOR_POSE)
+    service, _, _store = _make_service(tmp_path, robot=robot, detection=_DecayingBiasDetection(FakeDetection(robot)))
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await service.skip_step("tip")
+    result = await _run_locate(service)
+    assert result["done"] is True
+    assert result["locate_rounds"] == 2  # 两轮修正后第三轮复检收敛（50→30→20px 衰减吸收）
 
 
 @pytest.mark.asyncio

@@ -181,11 +181,7 @@ class Locator:
                 det["center_u"], det["center_v"], capture_pose=pose, plane_touch_z=session.anchor["z"]
             )
             centered = centered_capture_pose(
-                model,
-                pose,
-                (world_x_mm / 1000.0, world_y_mm / 1000.0),
-                session.anchor["z"],
-                camera_offset_xy_m=(self._config.camera_to_suction_dx, self._config.camera_to_suction_dy),
+                model, pose, (world_x_mm / 1000.0, world_y_mm / 1000.0), session.anchor["z"]
             )
             await self._motion.return_to_base(centered)
             session.locate_stage = STAGE_RECHECK
@@ -252,11 +248,7 @@ class Locator:
                 det["center_u"], det["center_v"], capture_pose=pose, plane_touch_z=session.anchor["z"]
             )
             corrected = centered_capture_pose(
-                model,
-                pose,
-                (world_x_mm / 1000.0, world_y_mm / 1000.0),
-                session.anchor["z"],
-                camera_offset_xy_m=(self._config.camera_to_suction_dx, self._config.camera_to_suction_dy),
+                model, pose, (world_x_mm / 1000.0, world_y_mm / 1000.0), session.anchor["z"]
             )
         else:
             corrected = jacobian_centered_pose(
@@ -282,6 +274,7 @@ class Locator:
                 "camera_model_auto_step",
                 f"步长自动反算（铺满视野 {COVER_RADIUS_RATIO:.2%} 图宽/高）：X {step_x_mm:.0f}mm / Y {step_y_mm:.0f}mm",
             )
+        scale = float(getattr(self._config, "camera_tier_step_scale", 0.0))
         violations = find_unreachable(
             session.sweep_base_pose,
             session.anchor["z"],
@@ -289,7 +282,7 @@ class Locator:
             grid_step_y_mm=session.grid_step_y_mm,
             raises_m=session.raises_m,
             shape=session.shape,
-            scale=float(getattr(self._config, "camera_tier_step_scale", 0.0)) if self._config else 0.0,
+            scale=scale,
         )
         if violations:
             max_step = max_grid_step_mm(
@@ -299,7 +292,7 @@ class Locator:
                 raises_m=session.raises_m,
                 shape=session.shape,
                 grid_step_y_mm=session.grid_step_y_mm,
-                scale=float(getattr(self._config, "camera_tier_step_scale", 0.0)) if self._config else 0.0,
+                scale=scale,
             )
             message = describe_gate_failure(
                 violations,
@@ -308,7 +301,7 @@ class Locator:
                 grid_step_y_mm=session.grid_step_y_mm,
                 max_step_mm=max_step,
             )
-            self._log("camera_model_anchor_rejected", message)
+            self._log("camera_model_locate_rejected", message)
             raise self._session_error(message)
         self._log(
             "camera_model_locate",
@@ -335,6 +328,11 @@ class Locator:
             px_per_m_y = math.hypot(jacobian[0][1], jacobian[1][1])
         else:
             px_per_m_x, px_per_m_y = self._model_px_per_m(session, image_size, model)
+        if px_per_m_x < 1e-3 or px_per_m_y < 1e-3:
+            raise self._session_error(
+                f"步长自动反算失败：像素比例异常（X {px_per_m_x:.1f} / Y {px_per_m_y:.1f} px/m）"
+                "——粗定位雅可比或模型解算不可用，请手填步长重开会话（issue #734）"
+            )
         return auto_grid_steps_mm(
             px_per_m_x,
             px_per_m_y,

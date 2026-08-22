@@ -447,7 +447,7 @@
     "phase_locate": "Centering",
     "autoStep": "Auto step (fill frame)",
     "locating": "Optical centering running… ({stage}, recheck corrections {rounds})",
-    "locateContinue": "Retry centering",
+    "locateContinue": "Retry centering (non-convergence / reachability gate failures require cancel + restart)",
     "locateStage_obs": "returning to observation pose, first frame",
     "locateStage_offset_x": "rough locate X-offset frame",
     "locateStage_offset_y": "rough locate Y-offset frame",

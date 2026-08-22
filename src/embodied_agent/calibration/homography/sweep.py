@@ -179,8 +179,8 @@ class CameraCalibrationSession:
     grid_step_mm: float | None  # X 基础步长（mm）；None = 自动（locate 反算铺满视野后写回，issue #734）
     raises_m: tuple[float, ...]
     shape: GridShape
+    anchor: dict  # start 前置记录的法兰位姿 F {"x","y","z"}（米，issue #734——构造必填，消费方不再判空）
     grid_step_y_mm: float | None = None  # Y 步长（mm，issue #670 期 2 可变长宽比）；None = 自动/与 X 同
-    anchor: dict | None = None  # start 记录的法兰位姿 F {"x","y","z"}（米）
     sweep_base_pose: RobotPose | None = None  # 归中观察位（issue #734 locate 步收尾写入）
     tier_index: int = 0  # 当前档序号
     point_index: int = 0  # 档内游标：下一个待扫点序号
