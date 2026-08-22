@@ -43,11 +43,11 @@ from embodied_agent.calibration.capture_utils import CaptureError, capture_task_
 from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
 from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, SequenceRunner
 from embodied_agent.config import AppConfig
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
 from embodied_agent.vision.colors import ZH_TO_EN, to_en, to_zh
 from embodied_agent.vision.opencv.backend import ObservationPoseMismatchError, validate_observation_pose
 from embodied_agent.vision.opencv.detection_service import DetectionService
 from robot_protocol.pose import RobotPose, quaternion_angle_deg
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 # 阶段 A 每帧检测全部六色槽印刷（无排除）
 SLOT_COLORS: tuple[str, ...] = tuple(ZH_TO_EN.values())
@@ -63,6 +63,8 @@ def is_valid_jog_step_mm(step_mm: float) -> bool:
     homography/plane 两会话共用本单点实现。
     """
     return JOG_TRANSLATION_STEPS_MM[0] <= step_mm <= JOG_TRANSLATION_STEPS_MM[-1]
+
+
 # 网格扫默认基础步长（复用既有 9 点标定配置口径，mm）
 DEFAULT_GRID_STEP_MM = 40.0
 # 槽底覆盖不足阈值（只警告不阻断）：槽数 / 总样本
@@ -413,13 +415,9 @@ class SlotBottomStep(PlanePhaseStep):
             covered = len(per_slot_medians)
             total_samples = sum(len(values) for values in session.slot_samples.values())
             if covered < MIN_SLOTS_FOR_COVERAGE:
-                session.warnings.append(
-                    f"盘面视觉覆盖不足：仅 {covered}/6 槽有样本（交叉校验参考，不影响触摸存档）"
-                )
+                session.warnings.append(f"盘面视觉覆盖不足：仅 {covered}/6 槽有样本（交叉校验参考，不影响触摸存档）")
             if total_samples < MIN_SLOT_SAMPLES:
-                session.warnings.append(
-                    f"盘面视觉样本不足：共 {total_samples} 个样本（交叉校验参考，不影响触摸存档）"
-                )
+                session.warnings.append(f"盘面视觉样本不足：共 {total_samples} 个样本（交叉校验参考，不影响触摸存档）")
             vision_median = float(np.median(per_slot_medians))
             deviation_mm = (vision_median - slot_floor) * 1000.0
             deps.log(
@@ -621,9 +619,7 @@ class PlaneCalibrationService:
         )
         return tuple(step_cls(deps) for step_cls in PLANE_SEQUENCE)
 
-    def _aggregate_view(
-        self, session: PlaneCalibrationSession, result: dict | None = None
-    ) -> dict:
+    def _aggregate_view(self, session: PlaneCalibrationSession, result: dict | None = None) -> dict:
         """聚合游标派生字段（phase/sequence/current/view）——前端步骤条与相位语义连续。
 
         result 为 None 时基于 ``session.view()`` 新建；否则原地补齐并返回。

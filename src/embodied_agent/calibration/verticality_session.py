@@ -32,8 +32,8 @@ from embodied_agent.calibration.verticality import VerticalityStore, measure_til
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.motion_hub import MotionBusyError, MotionControlHub
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS
 
 SOURCE_WAYPOINT = SOURCE_AREA_OBS
 ROTATION_STEPS_DEG = (0.1, 0.5, 1.0, 2.0, 5.0)
@@ -314,9 +314,7 @@ class VerticalityCalibrationService:
                     lifecycle=VerticalityStage.SEQUENCING, start_pose=start_pose, current_pose=start_pose
                 )
                 self._runner = SequenceRunner(self._build_sequence())
-                await asyncio.to_thread(
-                    self._store.save_session_marker, {"stage": self._stage_value(), "held": True}
-                )
+                await asyncio.to_thread(self._store.save_session_marker, {"stage": self._stage_value(), "held": True})
             except BaseException:
                 self._teardown()
                 if self._motion_hub is not None:

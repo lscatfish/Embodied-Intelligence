@@ -32,7 +32,7 @@ from embodied_agent.calibration.placement import (
     RigidCorrection,
     resolve_calibration_fingerprints,
 )
-from embodied_agent.robot.placement_math import wrap_yaw_deviation_deg
+from robot_protocol.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.pose import normalize_quaternion, quaternion_inverse, quaternion_multiply, rotate_vector
 
 # 视为「无需迁移」的 ΔT_mean 量级下限（平移 1μm / 旋转 0.001°）

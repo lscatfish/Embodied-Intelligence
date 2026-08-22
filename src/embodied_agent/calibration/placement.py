@@ -1,4 +1,11 @@
-"""放置专用六自由度刚体校正：数学真值、样本与原子持久化。"""
+"""放置专用六自由度刚体校正：数学真值、样本与原子持久化。
+
+刚体校正的施加数学（`RigidCorrection`/`apply_correction`/`IDENTITY_QUATERNION`）
+已下沉 `robot_protocol.compensation_math`（issue #679：robot 侧放置合成消费
+构成反向依赖），本模块自其派生再导出，calibration 内消费方 import 路径不动；
+本模块保留样本（PlacementSample）、持久化（PlacementCorrectionStore）与
+均值/相对求解（mean_correction/relative_correction）。
+"""
 
 from __future__ import annotations
 
@@ -20,10 +27,14 @@ from embodied_agent.atomic_io import (
     write_session_marker,
 )
 from embodied_agent.calibration.camera_model_store import effective_camera_model
+from robot_protocol.compensation_math import (  # noqa: F401 - 派生再导出：唯一事实来源在 robot_protocol（issue #679）
+    IDENTITY_QUATERNION,
+    RigidCorrection,
+    apply_correction,
+)
 from robot_protocol.pose import (
     RobotPose,
     normalize_quaternion,
-    quaternion_angle_deg,
     quaternion_inverse,
     quaternion_multiply,
     rotate_vector,
@@ -31,45 +42,6 @@ from robot_protocol.pose import (
 
 SCHEMA_VERSION = 1
 DEFAULT_CALIBRATION_ROOT = Path("runtime_config/calibration")
-IDENTITY_QUATERNION = (1.0, 0.0, 0.0, 0.0)
-
-
-@dataclass(frozen=True)
-class RigidCorrection:
-    """法兰局部坐标系中的刚体修正，平移单位为米。"""
-
-    translation: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    quaternion: tuple[float, float, float, float] = IDENTITY_QUATERNION
-
-    def __post_init__(self) -> None:
-        translation = tuple(float(value) for value in self.translation)
-        if len(translation) != 3 or not all(math.isfinite(value) for value in translation):
-            raise ValueError("平移必须是三个有限数")
-        object.__setattr__(self, "translation", translation)
-        object.__setattr__(self, "quaternion", normalize_quaternion(self.quaternion))
-
-    @property
-    def distance_m(self) -> float:
-        return math.sqrt(sum(value * value for value in self.translation))
-
-    @property
-    def angle_deg(self) -> float:
-        return quaternion_angle_deg(self.quaternion, IDENTITY_QUATERNION)
-
-
-def apply_correction(raw: RobotPose, correction: RigidCorrection) -> RobotPose:
-    """计算 ``T_final = T_raw * ΔT``。"""
-    rotated = rotate_vector(raw.quaternion, correction.translation)
-    quaternion = quaternion_multiply(raw.quaternion, correction.quaternion)
-    return RobotPose(
-        x=raw.x + rotated[0],
-        y=raw.y + rotated[1],
-        z=raw.z + rotated[2],
-        qw=quaternion[0],
-        qx=quaternion[1],
-        qy=quaternion[2],
-        qz=quaternion[3],
-    )
 
 
 def relative_correction(raw: RobotPose, actual: RobotPose) -> RigidCorrection:

@@ -33,7 +33,7 @@ from embodied_agent.calibration.compensation_estimator import (
     estimator_from_payload,
 )
 from embodied_agent.calibration.placement import DEFAULT_CALIBRATION_ROOT
-from embodied_agent.robot.placement_math import wrap_yaw_deviation_deg
+from robot_protocol.placement_math import wrap_yaw_deviation_deg
 
 COMPENSATION_SCHEMA_VERSION = 8
 # 仅支持 v8；旧版本（v1-v7）兼容已删除（issue #569），非 v8 文件加载即报错。

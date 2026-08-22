@@ -2,8 +2,12 @@
 
 协议原语（`RobotPose`、四元数/RPY 数学原语）已迁入中立底座包
 `robot_protocol.pose`（ADR 0017），本模块承载非协议原语的任务域内容：
-`PickTarget`（视觉→机器人的数据契约）与任务二方块/框角数学
-（`wrap_yaw_deviation_deg` / `mean_frame_angle_deg`）。
+`PickTarget`（视觉→机器人的数据契约）、就近对正与杯尖偏心数学
+（`nearest_square_alignment_rad` / `grip_eccentricity_offset_xy`）与
+框角规范角解算（`canonical_angle_from_corners`）。
+yaw 折叠与框角圆均值（`wrap_yaw_deviation_deg` / `mean_frame_angle_deg`）
+已下沉 `robot_protocol.placement_math`（issue #679：calibration 侧 5 处
+消费构成同层交叉），本模块自其派生再导出（既有消费方 import 路径不动）。
 自 `robot/pose.py` 改名而来（issue #452），`pose.py` 此文件名已退场。
 """
 
@@ -12,6 +16,10 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from robot_protocol.placement_math import (  # noqa: F401 - 派生再导出：唯一事实来源在 robot_protocol（issue #679）
+    mean_frame_angle_deg,
+    wrap_yaw_deviation_deg,
+)
 from robot_protocol.pose import RobotPose
 
 
@@ -70,23 +78,6 @@ def grip_eccentricity_offset_xy(
     return (dc * wx - ds * wy, ds * wx + dc * wy)
 
 
-# 框角圆均值可信下限：4θ 映射 resultant 长度低于它 = 样本离散到 90° 对称各分支
-_MEAN_ANGLE_MIN_RESULTANT = 0.5
-
-
-def wrap_yaw_deviation_deg(angle_deg: float) -> float:
-    """yaw 偏差折叠到 [-45°, 45°)：正方形 90° 对称下的唯一可观测窗口。"""
-    folded = math.fmod(angle_deg + 45.0, 90.0) - 45.0
-    if folded < -45.0:
-        folded += 90.0
-    # 浮点边界保护：贴近 ±45°/0° 的读数直接吸附，避免毛刺在两态间跳
-    if abs(folded + 45.0) < 1e-9 or abs(folded - 45.0) < 1e-9:
-        return -45.0
-    if abs(folded) < 1e-12:
-        return 0.0
-    return folded
-
-
 def canonical_angle_from_corners(world_pts: list[tuple[float, float]]) -> float:
     """世界系 4 角点（顺序连成四边形）→ 规范角（度，恒在 [-45°, 45°)）。
 
@@ -111,23 +102,3 @@ def canonical_angle_from_corners(world_pts: list[tuple[float, float]]) -> float:
     merged = mean_frame_angle_deg([a1, a2], min_resultant=None)
     assert merged is not None
     return merged
-
-
-def mean_frame_angle_deg(
-    angles: list[float], *, min_resultant: float | None = _MEAN_ANGLE_MIN_RESULTANT
-) -> float | None:
-    """mod 90 折叠框角的圆均值（4θ 映射，90° 周期）。
-
-    ``min_resultant`` 为可信下限：4θ 向量合成的 resultant 长度低于它 = 样本
-    离散到 90° 对称各分支，返回 None（诚实声明不可合成，board_pose 既有行为）；
-    传 None 关闭守卫、恒返回 float——适用于无冗余度、无可信度通道的场景
-    （如 homography 的两个方向估计合成，见 issue #386）。
-    """
-    if not angles:
-        return None
-    sin_sum = sum(math.sin(math.radians(4.0 * angle)) for angle in angles)
-    cos_sum = sum(math.cos(math.radians(4.0 * angle)) for angle in angles)
-    resultant = math.hypot(sin_sum, cos_sum) / len(angles)
-    if min_resultant is not None and resultant < min_resultant:
-        return None
-    return wrap_yaw_deviation_deg(math.degrees(math.atan2(sin_sum, cos_sum)) / 4.0)

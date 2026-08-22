@@ -41,8 +41,8 @@ from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, 
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.motion_hub import MotionBusyError, MotionControlHub
-from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, quaternion_to_rpy, rpy_to_quaternion
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 SOURCE_WAYPOINT = SOURCE_AREA_OBS
 TARGET_WAYPOINT = TARGET_AREA_OBS
@@ -778,7 +778,11 @@ class PlacementCorrectionService:
                 status_code=409,
                 reason="recovery_confirmation_required",
             )
-        if self._session.lifecycle not in (PlacementStage.IDLE, PlacementStage.COMPLETE, PlacementStage.RECOVERY_REQUIRED):
+        if self._session.lifecycle not in (
+            PlacementStage.IDLE,
+            PlacementStage.COMPLETE,
+            PlacementStage.RECOVERY_REQUIRED,
+        ):
             raise PlacementCorrectionError("持物运动中请使用安全取消", status_code=409, reason="session_active")
         await asyncio.to_thread(self._store.clear_session_marker)
         self._session = PlacementSession()
