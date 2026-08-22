@@ -167,17 +167,25 @@ class LocalSpeechServiceManager:
         return True, f"PID {pid}"
 
     def _find_pid_by_port(self) -> int | None:
-        """查找监听 self._port 的进程 PID（Windows 用 netstat，POSIX 用 lsof）。"""
+        """查找监听 self._port 的进程 PID（Windows 用 netstat，POSIX 用 lsof）。
+
+        subprocess 解码显式 ``errors="replace"``（issue #711）：中文 Windows 的
+        netstat 输出 GBK 表头（「活动连接」首字节 0xbb），在 PYTHONUTF8=1 环境下
+        默认解码会抛 UnicodeDecodeError——异常被吞后 PID 恒 None，stop() 误报端口
+        占用/漏杀进程。表头行不参与解析（TCP 数据行全 ASCII），坏字节替换为 � 无碍。
+        """
         try:
             if os.name == "nt":
-                out = subprocess.run(["netstat", "-ano"], capture_output=True, text=True).stdout
+                out = subprocess.run(["netstat", "-ano"], capture_output=True, text=True, errors="replace").stdout
                 for line in out.splitlines():
                     parts = line.split()
                     # TCP 行格式: TCP  0.0.0.0:8765  0.0.0.0:0  LISTENING  12345
                     if len(parts) >= 5 and parts[1].endswith(f":{self._port}") and "LISTENING" in line:
                         return int(parts[-1])
             else:
-                out = subprocess.run(["lsof", "-ti", f":{self._port}"], capture_output=True, text=True).stdout.strip()
+                out = subprocess.run(
+                    ["lsof", "-ti", f":{self._port}"], capture_output=True, text=True, errors="replace"
+                ).stdout.strip()
                 if out:
                     return int(out.splitlines()[0])
         except Exception:  # noqa: BLE001
