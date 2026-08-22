@@ -25,8 +25,9 @@ MOTION_MODULE_IDS: tuple[str, ...] = (
     "agent",
 )
 
-# 4a 期已接入统一 jog 端点的模块（其余模块 4b/4c 迁入）。
-MOTION_JOG_READY_MODULES: tuple[str, ...] = ("debug",)
+# 已接入统一 jog 端点的模块（issue #667）：4a 接 debug，4b 接 homography/plane
+# （期 3 会话 jog 旁路端点前端切走、保留至 4c 删除），其余 4c 迁入。
+MOTION_JOG_READY_MODULES: tuple[str, ...] = ("debug", "homography", "plane")
 
 
 class MotionBusyError(RobotOperationBusyError):

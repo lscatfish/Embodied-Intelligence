@@ -378,7 +378,8 @@ async def test_required_step_skip_rejected(tmp_path):
 
 @pytest.mark.asyncio
 async def test_jog_translation_only_uses_step_table(tmp_path):
-    """平移点动：仅 x/y/z、步长表校验、旋转不提供；两阶段（slot/table）均放行。"""
+    """平移点动：仅 x/y/z、步长校验（首尾闭区间，issue #667 期 4b 统一面板滑块
+    自由值可过、超上限拒绝）、旋转不提供；两阶段（slot/table）均放行。"""
     service, robot, _store = _make_service(tmp_path)
     await service.start(color=EN_RED)
     x0 = robot.pose.x
@@ -388,8 +389,14 @@ async def test_jog_translation_only_uses_step_table(tmp_path):
         await service.jog(axis="roll", direction=1, translation_step_mm=1.0)
     with pytest.raises(PlaneCalibrationError, match="无效的平移步长"):
         await service.jog(axis="x", direction=1, translation_step_mm=0.3)
+    with pytest.raises(PlaneCalibrationError, match="无效的平移步长"):
+        await service.jog(axis="x", direction=1, translation_step_mm=10.5)
     with pytest.raises(PlaneCalibrationError, match="direction"):
         await service.jog(axis="x", direction=2, translation_step_mm=1.0)
+    # 范围内非表内值（统一面板滑块自由整数值）放行
+    x1 = robot.pose.x
+    await service.jog(axis="x", direction=1, translation_step_mm=7.0)
+    assert robot.pose.x == pytest.approx(x1 + 0.007)
     # table 步同样放行（触摸就位依赖点动）
     await _touch_at(robot, service, SLOT_FLOOR_TOUCH)
     await service.confirm_step("slot")

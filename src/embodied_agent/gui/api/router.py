@@ -10,7 +10,7 @@ from embodied_agent.gui.api.agent import create_agent_router
 from embodied_agent.gui.api.calibration import create_calibration_router
 from embodied_agent.gui.api.color_calibration import create_color_calibration_router
 from embodied_agent.gui.api.eai import create_eai_router
-from embodied_agent.gui.api.homography import create_homography_router
+from embodied_agent.gui.api.homography import create_calibration_session_services, create_homography_router
 from embodied_agent.gui.api.media import create_media_router
 from embodied_agent.gui.api.motion import create_motion_router
 from embodied_agent.gui.api.motion_control import create_motion_control_router
@@ -49,8 +49,26 @@ def create_router(
 
     router = APIRouter(prefix="/api")
     router.include_router(create_agent_router(gui, config))
-    # 统一运动控制（issue #667 期 4a）：模块激活互斥与统一点动，与运动配置路由同前缀共存
-    router.include_router(create_motion_control_router(gui, motion=motion))
+    # 标定会话服务组合根创建（issue #667 期 4b）：homography 路由与统一运动控制端点
+    # （会话模块 jog dispatch）共享同两个服务实例——同一功能一处实现
+    sweep_service, plane_service = create_calibration_session_services(
+        gui,
+        config,
+        camera_model_store=camera_model_store,
+        robot=robot,
+        detection=detection,
+        motion=motion,
+        verticality=verticality,
+    )
+    # 统一运动控制（issue #667 期 4a/4b）：模块激活互斥与统一点动，与运动配置路由同前缀共存
+    router.include_router(
+        create_motion_control_router(
+            gui,
+            motion=motion,
+            homography_service=sweep_service,
+            plane_service=plane_service,
+        )
+    )
     router.include_router(create_speech_router(gui))
     router.include_router(create_media_router(gui, config))
     router.include_router(create_eai_router(gui))
@@ -64,10 +82,8 @@ def create_router(
             gui,
             config,
             camera_model_store=camera_model_store,
-            robot=robot,
-            detection=detection,
-            motion=motion,
-            verticality=verticality,
+            sweep_service=sweep_service,
+            plane_service=plane_service,
         )
     )
     router.include_router(create_color_calibration_router(gui, detection, image_dir))

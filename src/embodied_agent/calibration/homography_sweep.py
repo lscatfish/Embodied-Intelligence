@@ -43,7 +43,7 @@ from embodied_agent.calibration.capture_utils import CaptureError, capture_task_
 from embodied_agent.calibration.cup_eccentricity import CupEccentricityError, solve_cup_eccentricity
 from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
 from embodied_agent.calibration.placement import RigidCorrection, apply_correction
-from embodied_agent.calibration.plane_session import JOG_TRANSLATION_STEPS_MM
+from embodied_agent.calibration.plane_session import is_valid_jog_step_mm
 from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, SequenceRunner
 from embodied_agent.calibration.sweep_reachability import (
     ESTIMATED_ANCHOR_DROP_M,
@@ -1110,7 +1110,8 @@ class HomographySweepService:
         z 向下降即满足 anchor 预备、tip 双触的触摸就位（#658 不再只能 skip）。
         运动走 PlacementMotion.jog_translation（与会话 `_motion`（HomographyMotion
         扫点移动）分离，照 plane_service.jog 同路径）；仅平移（axis x/y/z），
-        步长须在 JOG_TRANSLATION_STEPS_MM 内；返回当前位姿供前端回显。
+        步长须在步长表首尾闭区间内（issue #667 期 4b 统一面板滑块自由值可过，
+        超上限拒绝）；返回当前位姿供前端回显。
         """
         async with self._operation_lock:
             self._require_session()
@@ -1122,7 +1123,7 @@ class HomographySweepService:
                 raise HomographySessionError("direction 必须为 -1 或 1")
             if axis not in ("x", "y", "z"):
                 raise HomographySessionError("axis 必须为 x/y/z（会话内点动仅平移）")
-            if translation_step_mm not in JOG_TRANSLATION_STEPS_MM:
+            if not is_valid_jog_step_mm(translation_step_mm):
                 raise HomographySessionError("无效的平移步长")
             if self._jog_motion is None:
                 raise HomographySessionError("运动会话未建立", status_code=409)

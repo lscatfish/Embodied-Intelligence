@@ -10,6 +10,11 @@ shapes / jog / jog_steps / exclude 保留独立（#672 裁决 4）。
 "capture"|"grid_sweep"}`` 承载子动作、缺省为阶段完成确认——table 步完成即写平面
 存档 + 热更新）；旁路端点 start / cancel / status / jog / jog_steps 保留独立
 （#672 裁决 3/4）。
+会话服务经 ``create_calibration_session_services`` 组合根创建共享单例（issue #667
+期 4b）：本域路由与统一运动控制端点（``api/motion_control.py`` 会话模块 jog
+dispatch）同源注入；两会话的 jog 前端已切统一端点 ``POST /api/motion/jog``，
+本文件旁路 jog/jog_steps 端点与统一路径共用同一服务方法（无重复实现），前端切走
+后保留至 4c 删除（届时全仓扫残留）。
 层管理端点随用途层体系一并退役——全场只有一个模型文件，status 展示其质量与存档状态。
 """
 
@@ -67,7 +72,7 @@ class PlaneJogRequest(BaseModel):
     translation_step_mm: float = 1.0
 
 
-def create_homography_router(
+def create_calibration_session_services(
     gui: GuiServer,
     config: AppConfig,
     *,
@@ -76,16 +81,15 @@ def create_homography_router(
     detection,
     motion=None,
     verticality=None,
-) -> APIRouter:
-    """创建全局相机模型标定会话路由（模块 1 + 平面标定会话模块 2）。
+) -> tuple[HomographySweepService, PlaneCalibrationService]:
+    """创建 homography/plane 两个标定会话服务（组合根共享单例，issue #667 期 4b）。
 
-    camera_model_store 一律注入（issue #401 实例归一）：路由层不自建 store、
-    不挂变更回调；「写入即通知」的订阅（vision 热更新/校正刷新/补偿刷新）
-    全部在 cli 组合根注册。verticality（垂直度会话服务）提供 ΔR 读取器——
+    服务由 api/router.py 组合根创建一次，同源注入本域路由与会话 jog 通道
+    （统一端点 POST /api/motion/jog dispatch 到同两个服务对象——同一功能一处实现，
+    旧旁路端点 /calibration/{homography,plane}/jog 与统一路径共用服务方法，
+    前端切走后端点保留至 4c 删除）。verticality（垂直度会话服务）提供 ΔR 读取器——
     杯尖双触就位姿态须与生产抓取同族（issue #658）。
     """
-    router = APIRouter()
-
     sweep_service = HomographySweepService(
         robot=robot,
         waypoints=gui.waypoints,
@@ -107,6 +111,25 @@ def create_homography_router(
         logger=gui.logger,
         camera_model_store=camera_model_store,
     )
+    return sweep_service, plane_service
+
+
+def create_homography_router(
+    gui: GuiServer,
+    config: AppConfig,
+    *,
+    camera_model_store: CameraModelStore,
+    sweep_service: HomographySweepService,
+    plane_service: PlaneCalibrationService,
+) -> APIRouter:
+    """创建全局相机模型标定会话路由（模块 1 + 平面标定会话模块 2）。
+
+    会话服务经组合根注入（`create_calibration_session_services` 创建，
+    issue #667 期 4b 后与统一运动控制端点共享同两个实例）；camera_model_store
+    一律注入（issue #401 实例归一）：路由层不自建 store、不挂变更回调；「写入即通知」
+    的订阅（vision 热更新/校正刷新/补偿刷新）全部在 cli 组合根注册。
+    """
+    router = APIRouter()
 
     def _release_gate(owner: str) -> None:
         gate = getattr(gui, "robot_operation_gate", None)

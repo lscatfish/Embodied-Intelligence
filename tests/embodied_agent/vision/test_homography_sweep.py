@@ -652,8 +652,11 @@ async def test_session_jog_rejected_in_sweep_and_review(tmp_path):
 
 @pytest.mark.asyncio
 async def test_session_jog_no_session_and_validation(tmp_path):
-    """会话内 jog（issue #668）：无会话拒绝；axis/direction/步长表参数校验。"""
-    service, _robot, _store = _make_service(tmp_path)
+    """会话内 jog（issue #668）：无会话拒绝；axis/direction/步长参数校验。
+
+    步长校验为步长表首尾闭区间（issue #667 期 4b：统一面板滑块自由值可过，
+    白名单粒度退役；超上限依旧拒绝——贴近工件触摸时大步长危险）。"""
+    service, robot, _store = _make_service(tmp_path)
     with pytest.raises(HomographySessionError, match="未开始标定会话"):
         await service.jog(axis="z", direction=-1, translation_step_mm=1.0)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
@@ -663,6 +666,12 @@ async def test_session_jog_no_session_and_validation(tmp_path):
         await service.jog(axis="x", direction=2, translation_step_mm=1.0)
     with pytest.raises(HomographySessionError, match="无效的平移步长"):
         await service.jog(axis="x", direction=1, translation_step_mm=0.3)
+    with pytest.raises(HomographySessionError, match="无效的平移步长"):
+        await service.jog(axis="x", direction=1, translation_step_mm=10.5)
+    # 范围内非表内值（统一面板滑块自由整数值）放行
+    x0 = robot.pose.x
+    await service.jog(axis="x", direction=1, translation_step_mm=7.0)
+    assert robot.pose.x == pytest.approx(x0 + 0.007)
 
 
 @pytest.mark.asyncio
