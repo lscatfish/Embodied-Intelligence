@@ -491,7 +491,8 @@
     "deactivate": "Release control",
     "activated": "Motion control activated for this page",
     "deactivated": "Motion control released",
-    "translationOnly": "Translation only (x/y/z); rotation locked in session"
+    "translationOnly": "Translation only (x/y/z); rotation locked in session",
+    "rotationOnly": "Rotation only (roll/pitch/yaw); no translation in verticality calibration"
   },
   "motionConfig": {
     "title": "Motion Profiles",

@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const api = vi.hoisted(() => ({
   debugArmPose: vi.fn(),
   debugArmStatus: vi.fn(),
-  debugArmJog: vi.fn(),
   motionActive: vi.fn(),
   motionActivate: vi.fn(),
   motionDeactivate: vi.fn(),
@@ -52,18 +51,11 @@ function emitPoll(active) {
   poller.onResult([POSE, { connected: true }, { active }])
 }
 
-describe('ArmMovePanel 统一运动控制三态（issue #667 期 4a）', () => {
+describe('ArmMovePanel 统一运动控制三态（issue #667 期 4，4c 终态）', () => {
   beforeEach(() => {
     for (const mock of Object.values(api)) mock.mockReset()
     api.getWaypoints.mockResolvedValue({})
     pollers.length = 0
-  })
-
-  it('未传 module 时不渲染激活区，写操作不受限（4b 前 compact 页行为不变）', async () => {
-    const wrapper = mountPanel()
-    await flushPromises()
-    expect(wrapper.text()).not.toContain('motionControl.ownedBadge')
-    expect(wrapper.find('.pad button').attributes('disabled')).toBeUndefined()
   })
 
   it('本模块已激活：显示已激活徽标与释放按钮，jog 可用', async () => {
@@ -130,27 +122,21 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4a）', () => {
     expect(api.motionActivate).toHaveBeenCalledWith('debug', false)
   })
 
-  it('带 module 的面板 jog 走统一点动端点；无 module 保持旧端点（4b/4c 切）', async () => {
+  it('面板 jog 恒走统一点动端点（module 必填，4c 终态：旧 debug 通道已删）', async () => {
     api.motionJog.mockResolvedValue({ ok: true })
-    api.debugArmJog.mockResolvedValue({ ok: true })
-    const withModule = mountPanel({ module: 'debug' })
+    const wrapper = mountPanel({ module: 'debug' })
     await flushPromises()
     emitPoll('debug')
     await flushPromises()
-    const withoutModule = mountPanel()
+
+    await wrapper.vm.jog('x', 1)
     await flushPromises()
 
-    await withModule.vm.jog('x', 1)
-    await withoutModule.vm.jog('x', 1)
-    await flushPromises()
-
-    expect(api.motionJog).toHaveBeenCalledWith('debug', 'x', 1, withModule.vm.posStep, withModule.vm.rotStep)
-    expect(api.debugArmJog).toHaveBeenCalledWith('x', 1, withoutModule.vm.stepFor('x'))
+    expect(api.motionJog).toHaveBeenCalledWith('debug', 'x', 1, wrapper.vm.posStep, wrapper.vm.rotStep)
     expect(api.motionJog).toHaveBeenCalledTimes(1)
-    expect(api.debugArmJog).toHaveBeenCalledTimes(1)
   })
 
-  it('compact 标定页面板（compact + module="debug"）三态与统一 jog 照常（issue #667 期 4a 中间态修复）', async () => {
+  it('compact 标定页面板（compact + module="debug"）三态与统一 jog 照常', async () => {
     api.motionActivate.mockResolvedValue({ ok: true, active: 'debug' })
     api.motionJog.mockResolvedValue({ ok: true })
     const wrapper = mountPanel({ compact: true, module: 'debug' })
@@ -169,7 +155,7 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4a）', () => {
     await flushPromises()
     expect(api.motionJog).toHaveBeenCalledWith('debug', 'z', -1, wrapper.vm.posStep, wrapper.vm.rotStep)
 
-    // 会话持 hub 期间（兼容面 acquire）：占用呈现 + 写操作禁用
+    // 会话持 hub 期间：占用呈现 + 写操作禁用
     emitPoll('homography')
     await flushPromises()
     expect(wrapper.text()).toContain('motionControl.occupiedBy')
@@ -191,17 +177,13 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4a）', () => {
     expect(wrapper.text()).toContain('motionControl.activate')
   })
 
-  it('module 传入时激活态并入既有轮询；未传时不额外请求', async () => {
+  it('激活态轮询并入既有位姿轮询（pose+status+active 三项）', async () => {
     mountPanel({ module: 'debug' })
     await flushPromises()
-    const withModule = pollers[pollers.length - 1]
-    mountPanel()
-    await flushPromises()
-    const withoutModule = pollers[pollers.length - 1]
+    const poller = pollers[pollers.length - 1]
 
-    await Promise.all([withModule.fetcher({}), withoutModule.fetcher({})])
-    // module 面板轮询 pose+status+active 三项；无 module 面板仅 pose+status 两项
-    expect(api.debugArmPose).toHaveBeenCalledTimes(2)
+    await poller.fetcher({})
+    expect(api.debugArmPose).toHaveBeenCalledTimes(1)
     expect(api.motionActive).toHaveBeenCalledTimes(1)
   })
 
@@ -282,5 +264,45 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4a）', () => {
     await wrapper.vm.jog('z', -1)
     await flushPromises()
     expect(api.motionJog).toHaveBeenCalledWith('homography', 'z', -1, wrapper.vm.posStep, wrapper.vm.rotStep)
+  })
+
+  it('会话模块（verticality）仅旋转：平移键组与平移滑块隐藏，键盘平移键不触发（期 4c）', async () => {
+    api.motionJog.mockResolvedValue({ ok: true })
+    const wrapper = mountPanel({ compact: true, module: 'verticality' })
+    await flushPromises()
+    emitPoll('verticality')
+    await flushPromises()
+    const text = wrapper.text()
+    expect(text).not.toContain('debugView.arm.translate')  // 平移键组隐藏（服务端对平移轴一律拒绝）
+    expect(text).toContain('debugView.arm.rotate')  // 旋转键组保留
+    expect(text).toContain('motionControl.rotationOnly')  // 仅旋转提示
+    expect(wrapper.findAll('.pad').length).toBe(1)  // 只剩旋转 pad
+
+    const key = (code) => ({ code, repeat: false, target: {}, preventDefault: () => {} })
+    wrapper.vm.onKeydown(key('KeyW'))  // X+（平移）
+    wrapper.vm.onKeydown(key('KeyQ'))  // Z+（平移）
+    await flushPromises()
+    expect(api.motionJog).not.toHaveBeenCalled()
+
+    wrapper.vm.onKeydown(key('KeyO'))  // Roll+（旋转）
+    await flushPromises()
+    expect(api.motionJog).toHaveBeenCalledWith('verticality', 'roll', 1, wrapper.vm.posStep, wrapper.vm.rotStep)
+  })
+
+  it('离散档位模块（placement/verticality）步长用下拉且档位与后端词表一致（期 4c）', async () => {
+    const placement = mountPanel({ compact: true, module: 'placement' })
+    await flushPromises()
+    // select = 平移/旋转两个步长下拉（sliders 区在前）+ 点位下拉（waypoints）；步长无滑块
+    const selects = placement.findAll('select')
+    expect(selects.length).toBe(3)
+    expect(placement.find('input[type=range]').exists()).toBe(false)
+    const translationOptions = selects[0].findAll('option').map((o) => o.text())
+    expect(translationOptions).toEqual(['0.1 mm', '0.5 mm', '1 mm', '2 mm', '5 mm', '10 mm'])
+    const rotationOptions = selects[1].findAll('option').map((o) => o.text())
+    expect(rotationOptions).toEqual(['0.1 °', '0.5 °', '1 °', '2 °', '5 °'])
+
+    const verticality = mountPanel({ compact: true, module: 'verticality' })
+    await flushPromises()
+    expect(verticality.findAll('select').length).toBe(2)  // 仅旋转步长 + 点位下拉（不平移）
   })
 })

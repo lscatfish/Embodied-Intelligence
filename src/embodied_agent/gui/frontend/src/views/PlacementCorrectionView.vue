@@ -43,6 +43,9 @@
 
     <section v-else-if="stage === 'manual'" class="panel manual">
       <h3>{{ $t('placement.manual') }}</h3>
+      <!-- 会话运动面板（issue #667 期 4c）：内嵌 jog 排退役，ArmMovePanel 以会话模块接管——
+           manual 步六自由度微调（30mm/15° 硬边界在服务内），位姿/拍照预览/点位快捷一并就地可用 -->
+      <ArmMovePanel compact module="placement" />
       <CalibrationStepBar :sequence="sequence" :current="current" />
       <CalibrationStepCard
         :step="currentStep || { id: 'manual', label: $t('placement.manual'), state: 'active' }"
@@ -51,17 +54,6 @@
         @confirm="confirmSample"
       >
         <template #controls>
-          <div class="steps">
-            <label>{{ $t('placement.translationStep') }} <select v-model.number="translationStep"><option v-for="v in status.translation_steps_mm" :key="v" :value="v">{{ v }} mm</option></select></label>
-            <label>{{ $t('placement.rotationStep') }} <select v-model.number="rotationStep"><option v-for="v in status.rotation_steps_deg" :key="v" :value="v">{{ v }}°</option></select></label>
-          </div>
-          <div class="jog-grid">
-            <div v-for="axis in axes" :key="axis.name" class="jog-row">
-              <span>{{ axis.label }}</span>
-              <button :disabled="busy" @click="jog(axis.name, -1)">− <kbd>{{ axis.minus }}</kbd></button>
-              <button :disabled="busy" @click="jog(axis.name, 1)">+ <kbd>{{ axis.plus }}</kbd></button>
-            </div>
-          </div>
           <div class="readout mono">
             <div>Δx {{ mm(live.translation_m?.[0]) }} / Δy {{ mm(live.translation_m?.[1]) }} / Δz {{ mm(live.translation_m?.[2]) }}</div>
             <div>Roll {{ deg(live.rpy_deg?.[0]) }} / Pitch {{ deg(live.rpy_deg?.[1]) }} / Yaw {{ deg(live.rpy_deg?.[2]) }}</div>
@@ -70,7 +62,6 @@
           <div v-if="session.abnormal_now" class="notice warn">{{ $t('placement.abnormalNow') }}</div>
           <h4>{{ $t('placement.predicted') }}</h4>
           <CorrectionReadout :correction="session.predicted_correction" />
-          <p class="hint">{{ $t('placement.keyHint') }}</p>
         </template>
         <template #actions>
           <button class="danger" :disabled="busy" @click="cancel">{{ $t('placement.safeCancel') }}</button>
@@ -120,14 +111,11 @@
 <script>
 import { h } from 'vue'
 import { api } from '../api.js'
+import ArmMovePanel from '../components/ArmMovePanel.vue'
 import CalibrationStepBar from '../components/CalibrationStepBar.vue'
 import CalibrationStepCard from '../components/CalibrationStepCard.vue'
 
 const COLORS = ['RED', 'ORANGE', 'YELLOW', 'GREEN', 'BLUE', 'PURPLE']
-const KEYMAP = {
-  w: ['x', 1], s: ['x', -1], d: ['y', 1], a: ['y', -1], q: ['z', 1], e: ['z', -1],
-  o: ['roll', 1], u: ['roll', -1], i: ['pitch', 1], k: ['pitch', -1], l: ['yaw', 1], j: ['yaw', -1],
-}
 
 const CorrectionReadout = {
   props: { correction: { type: Object, default: () => ({}) } },
@@ -143,19 +131,14 @@ const CorrectionReadout = {
 
 export default {
   name: 'PlacementCorrectionView',
-  components: { CalibrationStepBar, CalibrationStepCard, CorrectionReadout },
+  components: { ArmMovePanel, CalibrationStepBar, CalibrationStepCard, CorrectionReadout },
   data() {
     return {
       status: { session: { stage: 'idle', sequence: [], current: null }, samples: [], settings: {}, layer_fingerprints: {} },
       blockColor: 'RED', trayColor: 'BLUE', sceneConfirmed: false,
-      translationStep: 0.5, rotationStep: 0.5, margin: 2.0, busy: false, error: '', colors: COLORS,
-      startPending: false,
+      margin: 2.0, busy: false, error: '', colors: COLORS,
+      startPending: false, manualPolling: false,
       marginOptions: Array.from({ length: 20 }, (_, index) => (index + 1) * 0.5),
-      axes: [
-        { name: 'x', label: 'X', minus: 'S', plus: 'W' }, { name: 'y', label: 'Y', minus: 'A', plus: 'D' },
-        { name: 'z', label: 'Z', minus: 'E', plus: 'Q' }, { name: 'roll', label: 'Roll', minus: 'U', plus: 'O' },
-        { name: 'pitch', label: 'Pitch', minus: 'K', plus: 'I' }, { name: 'yaw', label: 'Yaw', minus: 'J', plus: 'L' },
-      ],
     }
   },
   computed: {
@@ -170,14 +153,14 @@ export default {
     live() { return this.session.live_correction || {} },
   },
   async mounted() {
-    window.addEventListener('keydown', this.onKeydown)
     await this.refresh()
     if (this.stage === 'automatic') {
       this.startPending = true
       void this.pollAutomatic()
     }
+    if (this.stage === 'manual') void this.pollManual()
   },
-  beforeUnmount() { this.startPending = false; window.removeEventListener('keydown', this.onKeydown) },
+  beforeUnmount() { this.startPending = false; this.manualPolling = false },
   methods: {
     short(value) { return value ? value.slice(0, 12) + '…' : '—' },
     num(value) { return Number(value || 0).toFixed(2) },
@@ -226,8 +209,22 @@ export default {
           if (this.stage !== 'automatic') this.startPending = false
         } catch { /* 启动请求负责展示主错误 */ }
       }
+      if (this.stage === 'manual') void this.pollManual()
     },
-    async jog(axis, direction) { await this.run(async () => { this.status.session = await api.placementCorrectionJog(axis, direction, this.translationStep, this.rotationStep) }) },
+    // manual 步微调经会话运动面板（ArmMovePanel module="placement"）下发，
+    // 视图不再持有 jog 响应——live 校正/边界余量等会话字段靠本轮询刷新
+    //（/session 为服务内存投影，无样本盘读）
+    async pollManual() {
+      this.manualPolling = true
+      while (this.manualPolling) {
+        await new Promise(resolve => window.setTimeout(resolve, 500))
+        if (!this.manualPolling) break
+        try {
+          this.status.session = await api.placementCorrectionSession()
+          if (this.stage !== 'manual') this.manualPolling = false
+        } catch { /* 瞬时失败下一轮重试；主操作错误由各 action 展示 */ }
+      }
+    },
     async confirmSample() {
       // manual 步无载荷 confirm（issue #672 期 3）：指纹防护 + 样本落盘 + 释放 + 完成
       await this.run(async () => { await api.placementCorrectionStepConfirm('manual'); this.status = await api.placementCorrectionStatus() })
@@ -243,12 +240,6 @@ export default {
       if (!window.confirm(this.$t('placement.deleteConfirm'))) return
       await this.run(async () => { await api.placementCorrectionDelete(sample.id); this.status = await api.placementCorrectionStatus() })
     },
-    onKeydown(event) {
-      const editable = ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName) || document.activeElement?.isContentEditable
-      const command = KEYMAP[event.key.toLowerCase()]
-      if (event.repeat || editable || this.stage !== 'manual' || this.busy || !command) return
-      event.preventDefault(); this.jog(command[0], command[1])
-    },
   },
 }
 </script>
@@ -260,11 +251,9 @@ export default {
 .layers > div { display: flex; flex-direction: column; padding: 8px; background: #f3f4f6; border-radius: 5px; }
 select { padding: 5px 8px; } button { padding: 6px 12px; border: 0; border-radius: 4px; cursor: pointer; background: #e5e7eb; }
 button:disabled { opacity: .5; cursor: not-allowed; } .primary { background: #2563eb; color: #fff; } .danger { background: #fee2e2; color: #b91c1c; }
-.confirm { display: block; margin: 12px 0; } .jog-grid { display: grid; grid-template-columns: repeat(2, minmax(240px, 1fr)); gap: 8px; }
-.jog-row { display: grid; grid-template-columns: 70px 1fr 1fr; gap: 6px; align-items: center; } kbd { font-size: 11px; }
+.confirm { display: block; margin: 12px 0; }
 .readout { background: #eef2ff; padding: 10px; border-radius: 6px; line-height: 1.8; margin: 12px 0; }
 .notice { padding: 9px 12px; border-radius: 5px; margin: 10px 0; } .warn { background: #fef3c7; color: #92400e; } .error { background: #fee2e2; color: #991b1b; }
 .hint { color: #6b7280; font-size: 13px; } .mono { font-family: monospace; } table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
 th, td { padding: 6px; border-bottom: 1px solid #eee; text-align: left; } tr.stale { color: #9ca3af; }
-@media (max-width: 640px) { .jog-grid { grid-template-columns: 1fr; } }
 </style>
