@@ -159,6 +159,7 @@
       "vm_protocol": "VM 协议版本",
       "speech_assets_dir": "语音资源目录",
       "task_timeout_s": "任务超时（秒）",
+      "task_optical_centering_enabled": "测量光心归中双拍",
       "log_level": "日志级别",
       "log_dir": "日志目录",
       "log_ingest_host": "日志接收地址",

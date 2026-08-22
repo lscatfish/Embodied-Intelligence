@@ -115,6 +115,12 @@ class AppConfig(BaseSettings):
 
     # ─── 任务参数 ───
     task_timeout_s: float = 300
+    # 任务测量光心归中双拍（issue #673，期 5）：开 = 三处测量（找块/找槽/落槽复检）
+    # 粗拍定位→归中→精拍，精度优先（学习会话/标定验收）；关 = 竞速单拍保节拍。
+    # 热读（消费方每次测量现读，config_committer live 组）；前提缺失（VM 后端/
+    # 模型未发布/平面未存档）时开也自动单拍并留痕。不进模型指纹——归中只改善
+    # 观测质量、不改测量数学，补偿经验不因开关翻转作废
+    task_optical_centering_enabled: bool = True
 
     # ─── 日志 ───
     log_level: str = "INFO"
@@ -192,6 +198,7 @@ class AppConfig(BaseSettings):
             },
             "任务": {
                 "task_timeout_s": self.task_timeout_s,
+                "task_optical_centering_enabled": self.task_optical_centering_enabled,  # issue #673：测量双拍开关（热读）
             },
             "标定": {
                 "anchor_min_drop_m": self.anchor_min_drop_m,

@@ -1,11 +1,15 @@
-"""光心归中（issue #670 期 2）：归中数学原语（纯函数）+ OpticalCentering 服务对象。
+"""光心归中（issue #670 期 2 / #673 期 5）：归中数学原语（纯函数）+ OpticalCentering
+服务对象 + 任务测量双拍适配层（CenteredMeasurement）。
 
-光心处畸变≈0、透视视差≈0、单应最准——把关键测量永远放进模型最优区。两个消费方：
+光心处畸变≈0、透视视差≈0、单应最准——把关键测量永远放进模型最优区。消费方：
 
 - 标定会话（calibration/homography_sweep._anchor）：anchor 确认后自动以
   「归中观察位」为扫点基准（零新增用户操作，首次标定走机械偏移 fallback）；
-- 任务 2 归中双拍精拍（issue #673，期 5）：OpticalCentering.reobserve_centered
-  粗拍定位 → 移位对光心 → 精拍复测（本期只落地 + 单测，不接任务流）。
+- 任务 2 归中双拍精拍（issue #673，期 5）：CenteredMeasurement 把三处测量调用点
+  （源区找块 / 目标区找槽 / 落槽复检）统一接入
+  OpticalCentering.reobserve_centered——粗拍定位 → 移位对光心 → 精拍取业务结果；
+  配置开关 ``task_optical_centering_enabled``（默认开，热读）：开=精度优先，
+  关=竞速单拍保节拍。
 """
 
 from __future__ import annotations
@@ -13,9 +17,13 @@ from __future__ import annotations
 import math
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.vision.opencv.camera_model import GlobalCameraModel
 from robot_protocol.pose import RobotPose
+
+if TYPE_CHECKING:
+    from embodied_agent.config import AppConfig
 
 
 def centered_capture_pose(
@@ -54,8 +62,21 @@ def centered_capture_pose(
     )
 
 
+# 双拍前提缺失的原因文案：模型未发布（VM 后端/未标定）——三入口共用
+_MODEL_MISSING = "未发布全局相机模型（VM 后端或未标定）"
+
+
 class OpticalCenteringError(Exception):
-    """归中失败：无模型 / 目标不唯一——错误该抛就抛，不兜底（调用方显式处理）。"""
+    """归中失败：无模型 / 目标不唯一——错误该抛就抛，不兜底（调用方显式处理）。
+
+    stage（issue #673 期 5）：失败发生的拍摄阶段——"粗拍"/"精拍"，无模型等
+    前置失败为空串。调用方据此区分「粗拍找不到 = 原样透传现有失败路径」与
+    「精拍丢目标 = 归中异常显式报错」，不靠消息文本匹配。
+    """
+
+    def __init__(self, message: str, *, stage: str = "") -> None:
+        super().__init__(message)
+        self.stage = stage
 
 
 @dataclass(frozen=True)
@@ -130,10 +151,302 @@ class OpticalCentering:
     @staticmethod
     def _sole_target(detections: list[dict], stage: str) -> dict:
         if not detections:
-            raise OpticalCenteringError(f"{stage}未检测到目标，归中中止")
+            raise OpticalCenteringError(f"{stage}未检测到目标，归中中止", stage=stage)
         if len(detections) > 1:
-            raise OpticalCenteringError(f"{stage}检测到 {len(detections)} 个目标（期望唯一），归中中止")
+            raise OpticalCenteringError(f"{stage}检测到 {len(detections)} 个目标（期望唯一），归中中止", stage=stage)
         return detections[0]
 
 
-__all__ = ["CenteringResult", "OpticalCentering", "OpticalCenteringError", "centered_capture_pose"]
+class CenteredMeasurement:
+    """任务测量双拍适配服务（issue #673 期 5）：三处测量调用点统一走归中双拍。
+
+    把 VisionService 高阶测量（find_block_detailed / find_tray_detailed /
+    measure_placement / confirm_placed）适配到 reobserve_centered 的 detect
+    形态：detect = 现行选择管线原样跑一遍，返回选中候选的像素 dict
+    （0 或 1 个）——选择、消歧、排除全部复用既有管线，本层零检测逻辑。
+
+    模式（配置开关 ``task_optical_centering_enabled``，热读，默认开）：
+
+    - 开（且已发布全局相机模型 + 平面存档齐备）：粗拍定位 → 归中移位（只改
+      xy，观察位姿态族不动）→ 精拍取业务结果（xy/angle 来自精拍帧）；
+    - 关 / 前提缺失（VM 后端、模型未发布、平面未存档）：现状单拍原路径，
+      行为与未接线（None 边界）完全一致——前提缺失是能力边界声明，不是
+      对已发起归中失败的兜底。
+
+    失败语义（禁止兜底）：
+
+    - 粗拍选择失败（零目标/选中为空）→ 返回该帧选择结果，由调用方原样
+      走现有失败路径（视觉搜索恢复 / BLOCK_NOT_FOUND / recheck_missed 等）；
+    - 精拍丢目标（移位后检测不到）→ OpticalCenteringError 显式上抛——归中
+      把目标弄丢 = 模型/机械异常，绝不静默回退粗拍结果。
+
+    日志 ``task_optical_centering``：粗拍位置 → 归中移位量 → 精拍位置
+    （学习样本证据链可追溯），log 缝为 ``(action, message)``，模块名归调用方
+    （agent / placement_compensation）。
+
+    粗拍平面口径（归中只求"目标落画面中部"，毫米级近似即可，精拍结果的
+    平面仍由检测管线自己的语义决定）：找块 = 台面存档 + 块高（块顶）；
+    找槽/落槽复检 = 槽底存档（落槽块顶≈槽底+块高，透视视差毫米级）。
+    """
+
+    def __init__(
+        self,
+        *,
+        robot,
+        vision,
+        config: AppConfig | None = None,
+        log: Callable[[str, str], None] | None = None,
+    ) -> None:
+        self._robot = robot
+        self._vision = vision
+        self._config = config
+        self._log_cb = log
+
+    # ─── 三处测量入口（方法名/参数形态镜像 VisionService，多一个 motion） ───
+
+    async def find_block(
+        self,
+        color: str,
+        *,
+        waypoint: str,
+        hint_xy: tuple[float, float] | None = None,
+        exclude_near: list[tuple[float, float]] | None = None,
+        motion=None,
+    ):
+        """源区找块（粗拍定位 → 归中 → 精拍取 xy/angle）；不可用/关闭时现状单拍。"""
+        table_touch = self._vision.table_plane_touch_z()
+        block_height = self._vision.block_height_m()
+        if self._double_shot_ready(table_touch is not None and block_height is not None):
+            return await self._find_centered(
+                "找块",
+                lambda pose: self._vision.find_block_detailed(
+                    color, pose, waypoint=waypoint, hint_xy=hint_xy, exclude_near=exclude_near
+                ),
+                waypoint=waypoint,
+                plane_touch_z_m=table_touch + block_height,
+                area="source",
+                motion=motion,
+            )
+        if self._switch_on():
+            self._log_unavailable("找块", "台面存档或块高缺失")
+        pose = await self._robot.get_pose()
+        return await self._vision.find_block_detailed(
+            color, pose, waypoint=waypoint, hint_xy=hint_xy, exclude_near=exclude_near
+        )
+
+    async def find_tray(
+        self,
+        color: str,
+        *,
+        waypoint: str,
+        hint_xy: tuple[float, float] | None = None,
+        exclude_near: list[tuple[float, float]] | None = None,
+        motion=None,
+    ):
+        """目标区找槽；平面口径 = 槽底存档（与找槽解算同平面，粗拍复现精确定位）。"""
+        slot_floor = self._vision.slot_floor_touch_z()
+        if self._double_shot_ready(slot_floor is not None):
+            return await self._find_centered(
+                "找槽",
+                lambda pose: self._vision.find_tray_detailed(
+                    color, pose, waypoint=waypoint, hint_xy=hint_xy, exclude_near=exclude_near
+                ),
+                waypoint=waypoint,
+                plane_touch_z_m=slot_floor,
+                area="target",
+                motion=motion,
+            )
+        if self._switch_on():
+            self._log_unavailable("找槽", "槽底存档缺失")
+        pose = await self._robot.get_pose()
+        return await self._vision.find_tray_detailed(
+            color, pose, waypoint=waypoint, hint_xy=hint_xy, exclude_near=exclude_near
+        )
+
+    async def measure_placement(
+        self,
+        block_color: str,
+        *,
+        waypoint: str,
+        expected_xy: tuple[float, float],
+        motion=None,
+    ):
+        """落槽复检（归中目标 = 期望槽位附近的实测最近块）；失败语义同上。"""
+        slot_floor = self._vision.slot_floor_touch_z()
+        if not self._double_shot_ready(slot_floor is not None):
+            if self._switch_on():
+                self._log_unavailable("复检", "槽底存档缺失")
+            pose = await self._robot.get_pose()
+            return await self._vision.measure_placement(block_color, pose, waypoint=waypoint, expected_xy=expected_xy)
+        shots: list = []
+        state: dict = {}
+
+        async def detect(wp: str) -> list[dict]:
+            pose = await self._robot.get_pose()
+            measurement = await self._vision.measure_placement(block_color, pose, waypoint=wp, expected_xy=expected_xy)
+            shots.append(measurement)
+            state["latest"] = measurement
+            if measurement.measured is None or measurement.pixel is None:
+                return []
+            return [measurement.pixel]
+
+        try:
+            outcome = await self._reobserve(
+                detect, waypoint=waypoint, plane_touch_z_m=slot_floor, area="target", motion=motion
+            )
+        except OpticalCenteringError as exc:
+            if exc.stage == "粗拍":
+                return state["latest"]  # 粗拍双帧皆空：原样透传现有 recheck 失败路径
+            raise
+        self._log_centering("复检", _xy_of(shots[0].measured), outcome, _xy_of(shots[-1].measured))
+        return state["latest"]
+
+    async def confirm_placed(
+        self,
+        tray_color: str,
+        *,
+        waypoint: str,
+        block_color: str | None = None,
+        expected_xy: tuple[float, float] | None = None,
+        exclude_near: list[tuple[float, float]] | None = None,
+        motion=None,
+    ) -> bool:
+        """生产放置确认（复测）：可双拍时走归中落槽测量，否则委托 VisionService 原路径。
+
+        分支谓词镜像 VisionService.confirm_placed 的「OpenCV 后端 + 块色 + 期望
+        槽位 → 落槽测量」分支（本层再加开关与归中前提）；VM 后端/缺期望值保持旧口径。
+        """
+        if (
+            block_color is not None
+            and expected_xy is not None
+            and self._double_shot_ready(self._vision.slot_floor_touch_z() is not None)
+        ):
+            measurement = await self.measure_placement(
+                block_color, waypoint=waypoint, expected_xy=expected_xy, motion=motion
+            )
+            return measurement.failure is None
+        pose = await self._robot.get_pose()
+        return await self._vision.confirm_placed(
+            tray_color,
+            pose,
+            waypoint=waypoint,
+            block_color=block_color,
+            expected_xy=expected_xy,
+            exclude_near=exclude_near,
+        )
+
+    # ─── 内部 ───
+
+    def _switch_on(self) -> bool:
+        """配置开关热读（缺省 config 视为开，与既有热读配置项同款口径）。"""
+        return bool(getattr(self._config, "task_optical_centering_enabled", True))
+
+    def _model_ready(self) -> bool:
+        """已发布全局相机模型（VM 后端/未标定 = 双拍结构性不可用）。"""
+        return self._vision.effective_model() is not None
+
+    def _double_shot_ready(self, plane_ok: bool) -> bool:
+        """双拍前提齐备：开关开 + 模型在 + 本入口的平面口径齐备（plane_ok 由入口给出）。"""
+        return self._switch_on() and self._model_ready() and plane_ok
+
+    async def _find_centered(
+        self,
+        label: str,
+        find_at,
+        *,
+        waypoint: str,
+        plane_touch_z_m: float,
+        area: Literal["source", "target"],
+        motion,
+    ):
+        """找块/找槽共形双拍：detect = 选择管线 + 选中候选像素 dict。"""
+        shots: list = []
+        state: dict = {}
+
+        async def detect(wp: str) -> list[dict]:
+            result = await find_at(await self._robot.get_pose())
+            shots.append(result)
+            state["latest"] = result
+            selected = _selected_candidate(result)
+            if selected is None or selected.pixel is None:
+                return []
+            return [selected.pixel]
+
+        try:
+            outcome = await self._reobserve(
+                detect, waypoint=waypoint, plane_touch_z_m=plane_touch_z_m, area=area, motion=motion
+            )
+        except OpticalCenteringError as exc:
+            if exc.stage == "粗拍":
+                return state["latest"]  # 粗拍选择失败：该帧结果原样透传现有失败路径
+            raise
+        self._log_centering(
+            label, _xy_of(_selected_candidate(shots[0])), outcome, _xy_of(_selected_candidate(shots[-1]))
+        )
+        return state["latest"]
+
+    async def _reobserve(
+        self,
+        detect: Callable[[str], Awaitable[list[dict]]],
+        *,
+        waypoint: str,
+        plane_touch_z_m: float,
+        area: Literal["source", "target"],
+        motion,
+    ) -> CenteringResult:
+        """发起双拍：OpticalCentering 按当前 motion flow 装配（move 走归中微移语义）。
+
+        归中失败原样上抛（stage 区分粗拍/精拍，由入口决定透传还是显式报错）；
+        motion 为归中移位的必需要接线（未传 = 装配错误，显式报错）。
+        """
+        if motion is None:
+            raise OpticalCenteringError("归中双拍需要 motion flow（move_to_centered_observation）")
+        base_pose = await self._robot.get_pose()
+        centering = OpticalCentering(
+            move=lambda pose: motion.move_to_centered_observation(pose, area=area),
+            model_provider=self._vision.effective_model,
+        )
+        return await centering.reobserve_centered(detect, base_pose, plane_touch_z_m=plane_touch_z_m, waypoint=waypoint)
+
+    def _log_centering(self, label: str, coarse_xy, outcome: CenteringResult, fine_xy) -> None:
+        if self._log_cb is None or coarse_xy is None or fine_xy is None:
+            return
+        shift_x_mm, shift_y_mm = outcome.shift_xy_m[0] * 1000.0, outcome.shift_xy_m[1] * 1000.0
+        self._log_cb(
+            "task_optical_centering",
+            f"{label}: 粗拍 ({coarse_xy[0] * 1000:.1f},{coarse_xy[1] * 1000:.1f})mm → "
+            f"归中移位 ({shift_x_mm:+.1f},{shift_y_mm:+.1f})mm → "
+            f"精拍 ({fine_xy[0] * 1000:.1f},{fine_xy[1] * 1000:.1f})mm",
+        )
+
+    def _log_unavailable(self, label: str, plane_reason: str) -> None:
+        """开关开但双拍前提缺失：单拍继续并留痕（能力边界声明，非失败兜底）。
+
+        模型缺失优先于平面缺失作原因（两者同缺时模型是更根本的缺口）。
+        """
+        if self._log_cb is None:
+            return
+        detail = plane_reason if self._model_ready() else _MODEL_MISSING
+        self._log_cb("task_optical_centering", f"{label}: 双拍前提缺失（{detail}），本次单拍")
+
+
+def _selected_candidate(result):
+    """选择结果中 selected=True 的候选（无则 None）。"""
+    return next((candidate for candidate in result.candidates if candidate.selected), None)
+
+
+def _xy_of(selected_or_obj) -> tuple[float, float] | None:
+    """候选/对象的基坐标 xy；None 安全（日志与坐标提取共用）。"""
+    if selected_or_obj is None:
+        return None
+    obj = getattr(selected_or_obj, "obj", selected_or_obj)
+    return (obj.x, obj.y)
+
+
+__all__ = [
+    "CenteredMeasurement",
+    "CenteringResult",
+    "OpticalCentering",
+    "OpticalCenteringError",
+    "centered_capture_pose",
+]
