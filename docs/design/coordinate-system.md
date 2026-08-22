@@ -105,7 +105,7 @@ BRANCH;COUNT;COLOR;(X;Y;ANGLE);(X;Y;ANGLE);...
 
 ## 3. 世界坐标系（World Frame / 标定后）
 
-OpenCV 后端通过**全局相机模型**（`vision/opencv/camera_model.py`，issue #590）将像素坐标解算为机器人基坐标系的世界坐标：像素先做显式畸变校正（k1/k2/p1/p2），再由结构列单应模型按「拍照位姿 − 标定基准位姿」与目标平面接触高度组装矩阵求交：
+OpenCV 后端通过**全局相机模型**（`embodied_agent/camera/model.py`，issue #590）将像素坐标解算为机器人基坐标系的世界坐标：像素先做显式畸变校正（k1/k2/p1/p2），再由结构列单应模型按「拍照位姿 − 标定基准位姿」与目标平面接触高度组装矩阵求交：
 
 ```
 像素 (u, v) —去畸变—→ 去畸变像素 —结构列模型(拍照位姿, 平面接触高度)—→ 世界 (x_mm, y_mm)
@@ -118,13 +118,13 @@ OpenCV 后端通过**全局相机模型**（`vision/opencv/camera_model.py`，is
 - **位姿闸只保留旋转 1°**：XY 平移与高度平移都由模型按「拍照位姿 − 标定基准位姿」精确吸收，无需每个站位重新标定；只有整体旋转超过 1°（`_validate_observation_pose` 三维旋转守卫）才判位姿不一致、拒绝解算。旧 ΔZ>5mm 高度闸已删除。
 - 模型未标定、平面语义无效时直接报错，不跨用途、不跨层回退——高度不再有按用途分层的单一工作高度，旧「按用途分层 Homography」体系随之退役。
 
-### 角度变换（camera_model.transform_angle）
+### 角度变换（camera/model.py 的 transform_angle）
 
 ```python
 world_pts = model.transform_points(corners_px, capture_pose=..., plane_touch_z=...)
 edge1 = (world_pts[1] - world_pts[0]) - (world_pts[3] - world_pts[2])
 edge2 = (world_pts[2] - world_pts[1]) - (world_pts[0] - world_pts[3])
-# mod 90 折叠与 4θ 圆平均均为 robot/placement_math.py 的共享实现（issue #386 后全库唯一实现地）
+# mod 90 折叠与 4θ 圆平均均为 robot_protocol/placement_math.py 的共享实现（issue #386 后全库唯一实现地）
 a1 = wrap_yaw_deviation_deg(degrees(atan2(edge1.y, edge1.x)))
 a2 = wrap_yaw_deviation_deg(degrees(atan2(edge2.y, edge2.x)))
 # 4θ 圆平均：在 4 倍角上向量求和，避免 [-45,45) 边界回绕；
@@ -136,7 +136,7 @@ angle_deg = mean_frame_angle_deg([a1, a2], min_resultant=None)
 - 正方形具有 90° 旋转对称，因此取**两对平行边向量相消平均**：
   - `v01 − v23`（第 0-1 边与对边 2-3 的差值，抵消角点噪声）；
   - `v12 − v30`（第 1-2 边与对边 3-0 的差值）。
-- 每对边给出正方形主轴方向的一个估计，先**mod 90 折叠**到 `[-45, 45)`，再用**4θ 圆平均**合成最终方向。折叠（`robot/placement_math.py::wrap_yaw_deviation_deg`）含 ±45°/0° 浮点吸附：贴近边界的读数直接吸附到 −45°/0°，避免毛刺在两态间跳。
+- 每对边给出正方形主轴方向的一个估计，先**mod 90 折叠**到 `[-45, 45)`，再用**4θ 圆平均**合成最终方向。折叠（`robot_protocol/placement_math.py::wrap_yaw_deviation_deg`）含 ±45°/0° 浮点吸附：贴近边界的读数直接吸附到 −45°/0°，避免毛刺在两态间跳。
 - **输出区间恒为 `[-45°, 45°)`**，可直接作为 Rz：世界系 XY 平面内从 X 轴**逆时针**为正（标准数学约定）。
 - **设计动机（issue #261）**：OpenCV `minAreaRect` 返回的 `angle` 依赖 w/h 哪条边更长，正方形接近时长边与短边会交换，导致"第一条边"在 θ 与 θ+90° 之间跳变；旧实现（取第一条边 `atan2`）把这一跳变直接传给抓取 yaw，使吸盘每次抓取独立"掷 90° 硬币"，不对称贴合把落点偏置随机旋转 90°。新估计器从四角点几何内部消去 w/h 交换歧义，输出不再跳变。
 
@@ -212,7 +212,7 @@ T_final = T3 + 放置高度偏移                # 世界系 Z 标量（最后�
 - VM 原始角和 OpenCV 世界角对同一物理旋转报**相反符号**。
 - 正确 Rz = OpenCV 的符号（世界系逆时针为正）。
 - VM 协议解析已经取反，因此两个后端输出的 `VisionObject.angle` 均可直接作为正确 Rz：`Rz = radians(angle)`。
-- OpenCV `transform_angle` 输出为**mod 90 规范角**，恒在 `[-45°, 45°)`；例如俯视逆时针 100° 的方块与 10° 等价，输出 +10°。折叠与 4θ 圆平均的全库唯一实现为 `robot/placement_math.py` 的 `wrap_yaw_deviation_deg` / `mean_frame_angle_deg`（issue #386），折叠含 ±45°/0° 浮点吸附。
+- OpenCV `transform_angle` 输出为**mod 90 规范角**，恒在 `[-45°, 45°)`；例如俯视逆时针 100° 的方块与 10° 等价，输出 +10°。折叠与 4θ 圆平均的全库唯一实现为 `robot_protocol/placement_math.py` 的 `wrap_yaw_deviation_deg` / `mean_frame_angle_deg`（issue #386），折叠含 ±45°/0° 浮点吸附。
 
 > "俯视逆时针" = 右手定则正方向 = Rz 正值。
 > VM 的"顺时针正"是图像视角约定；相机朝下时图像顺时针 = 俯视顺时针 = 负 Rz。
@@ -240,8 +240,8 @@ T_final = T3 + 放置高度偏移                # 世界系 Z 标量（最后�
 | `src/embodied_agent/vision/vm_adapter.py` | VmDetectAdapter（VM 相机系 mm → 基坐标米内联解算，issue #424） |
 | `src/embodied_agent/vision/models.py` | VisionObject（基坐标米；angle 为世界系逆时针正） |
 | `src/embodied_agent/vision/opencv/homography.py` | HomographyModel（像素→世界 + transform_angle；旧实现，OpenCV 热路径已由全局相机模型取代，仅测试引用） |
-| `src/embodied_agent/vision/opencv/camera_model.py` | GlobalCameraModel（世界→去畸变像素结构列 h1/h2/h3_ref/w + 畸变系数 + 逐检测单目估高，#590） |
-| `src/embodied_agent/calibration/camera_model_store.py` | 全局相机模型持久化（模型 + 槽底/台面平面存档 + revision 指纹，写入即通知，#590） |
+| `src/embodied_agent/camera/model.py` | GlobalCameraModel（世界→去畸变像素结构列 h1/h2/h3_ref/w + 畸变系数 + 逐检测单目估高，#590） |
+| `src/embodied_agent/camera/store.py` | 全局相机模型持久化（模型 + 槽底/台面平面存档 + revision 指纹，写入即通知，#590） |
 | `src/embodied_agent/vision/opencv/detector.py` | ColorDetector（minAreaRect + corners） |
 | `src/embodied_agent/calibration/placement.py` | 法兰局部六自由度刚体校正、样本与平均数学 |
 | `src/embodied_agent/calibration/placement_session.py` | 放置校正会话、模型版本指纹绑定与内存快照 |
