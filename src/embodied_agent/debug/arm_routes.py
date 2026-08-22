@@ -135,8 +135,8 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     人占用返回 409（detail 形态与统一端点一致：{"active", "message"}）。只读/
     纯配置端点（pose/status/limits）不设闸，前端 250ms 串行轮询不受影响。
     /jog 是统一端点 POST /api/motion/jog 落地前的旧通道（axis→增量映射两处
-    共用 motion 层 jog_step_deltas），【删除时限 = 4c 期】随 gate 兼容面一并
-    删除，删除时全仓扫残留。
+    共用 motion 层 jog_step_deltas；生产前端 ArmMovePanel 已全部带 module 走
+    统一端点），【删除时限 = 4c 期】随 gate 兼容面一并删除，删除时全仓扫残留。
 
     config：AppConfig 活引用——/limits 读写软限幅字段，热加载（service 持有同一实例）。
     """
@@ -194,10 +194,10 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def jog(req: JogRequest):
         """点按一步：平移轴 step=mm、旋转轴 step=度，映射经 motion 层 jog_step_deltas。
 
-        【4c 期删除预告（issue #667）】统一端点 POST /api/motion/jog 已承接带
-        module 的前端面板；本端点仅剩无 module 的旧用法（compact 标定页，4b 迁移），
-        4c 随 gate 兼容面一并删除。软限幅预检在 RobotService.move_rel 内（读当前
-        位姿算目标），越界 ValueError 转 400。
+        【4c 期删除预告（issue #667）】生产前端面板已全部带 module 走统一端点
+        POST /api/motion/jog（含三个 compact 标定页，module 暂挂 debug）；
+        本端点保留至 4c 随 gate 兼容面一并删除。软限幅预检在
+        RobotService.move_rel 内（读当前位姿算目标），越界 ValueError 转 400。
         """
         ctx = _ctx()
         motion = await ctx.motion.manual()

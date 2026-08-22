@@ -160,7 +160,7 @@ export const api = {
   debugArmGotoPose: (data) => request('POST', '/debug/arm/goto_pose', data),
   debugArmCommand: (command) => request('POST', '/debug/arm/command', { command }),
   // 统一运动控制（issue #667 期 4a）：模块激活互斥与统一点动；
-  // 带 module 的面板 jog 走统一点动，无 module 的旧用法仍走 /debug/arm/jog（4b/4c 切）
+  // 生产面板均带 module 走统一点动（compact 标定页暂挂 debug），debugArmJog 旧分支保留至 4c
   motionActive: (options = {}) => request('GET', '/motion/active', null, options),
   motionActivate: (module, force = false) => request('POST', '/motion/activate', { module, force }),
   motionDeactivate: (module) => request('POST', '/motion/deactivate', { module }),

@@ -150,6 +150,32 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4a）', () => {
     expect(api.debugArmJog).toHaveBeenCalledTimes(1)
   })
 
+  it('compact 标定页面板（compact + module="debug"）三态与统一 jog 照常（issue #667 期 4a 中间态修复）', async () => {
+    api.motionActivate.mockResolvedValue({ ok: true, active: 'debug' })
+    api.motionJog.mockResolvedValue({ ok: true })
+    const wrapper = mountPanel({ compact: true, module: 'debug' })
+    await flushPromises()
+
+    // 空闲态：激活按钮可用，激活后 jog 走统一端点（恢复 4a 前即用性）
+    emitPoll(null)
+    await flushPromises()
+    expect(wrapper.text()).toContain('motionControl.idleBadge')
+    await wrapper.find('h3 .act-btn.warn').trigger('click')
+    await flushPromises()
+    expect(api.motionActivate).toHaveBeenCalledWith('debug', false)
+    emitPoll('debug')
+    await flushPromises()
+    await wrapper.vm.jog('z', -1)
+    await flushPromises()
+    expect(api.motionJog).toHaveBeenCalledWith('debug', 'z', -1, wrapper.vm.posStep, wrapper.vm.rotStep)
+
+    // 会话持 hub 期间（兼容面 acquire）：占用呈现 + 写操作禁用
+    emitPoll('homography')
+    await flushPromises()
+    expect(wrapper.text()).toContain('motionControl.occupiedBy')
+    expect(wrapper.find('.pad button').attributes('disabled')).toBeDefined()
+  })
+
   it('已激活态点释放：调 deactivate 并以响应 active 更新三态', async () => {
     api.motionDeactivate.mockResolvedValue({ ok: true, active: null })
     const wrapper = mountPanel({ module: 'debug' })

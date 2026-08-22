@@ -314,8 +314,9 @@ export default {
     async jog(axis, dir) {
       this.jogInFlight = true
       try {
-        // 统一运动控制（issue #667 期 4a）：带 module 的面板按模块走统一点动端点；
-        // 无 module 的旧用法（4b 前的 compact 标定页）保持旧端点，4b/4c 迁移
+        // 统一运动控制（issue #667 期 4a）：带 module 的面板按模块走统一点动端点
+        // （生产页面均传 module：/debug 全量面板 + 三个 compact 标定页暂挂 debug，
+        // 4b/4c 换各自模块 ID）；空串旧分支保留至 4c 一并清理
         if (this.module) {
           await api.motionJog(this.module, axis, dir, this.posStep, this.rotStep)
         } else {
