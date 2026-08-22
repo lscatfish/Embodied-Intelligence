@@ -6,7 +6,7 @@ import math
 
 import pytest
 
-from embodied_agent.calibration.compensation import ToolPushCorrection
+from embodied_agent.calibration.compensation import ToolPushCorrection, apply_world_compensation
 from embodied_agent.calibration.placement import RigidCorrection
 from embodied_agent.robot.placement_composition import (
     PlacementCorrectionStack,
@@ -14,7 +14,7 @@ from embodied_agent.robot.placement_composition import (
     compose_raw_place_pose,
 )
 from embodied_agent.robot.placement_math import PickTarget
-from robot_protocol.pose import RobotPose, quaternion_angle_deg, rotate_vector, rpy_to_quaternion
+from robot_protocol.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
 
 
 def _target(*, capture_pose: RobotPose | None = None) -> PickTarget:
@@ -53,6 +53,12 @@ def test_stack_applies_yaw_then_push_then_height() -> None:
 
 
 def test_world_yaw_keeps_positive_sign_with_downward_flange() -> None:
+    """组合层接线断言：learned_yaw 经 apply_world_compensation 世界系左乘一次施加。
+
+    世界系 yaw 符号数学（+γ 绕世界 z 逆时针、法兰 z 朝下不反转）已锁在 L0
+    test_compensation.TestApplyWorldCompensation，本层以生产数学为 oracle 只锁
+    「组合层走世界系 yaw 通道，不下沉为法兰局部右乘」（issue #684 去重）。
+    """
     capture_quaternion = rpy_to_quaternion(0.0, math.pi, math.radians(-90.0))
     capture = RobotPose(
         x=0.5,
@@ -69,12 +75,10 @@ def test_world_yaw_keeps_positive_sign_with_downward_flange() -> None:
         PlacementCorrectionStack(learned_yaw_deg=2.0),
     )
 
-    before = rotate_vector(baseline.quaternion, (1.0, 0.0, 0.0))
-    after = rotate_vector(corrected.quaternion, (1.0, 0.0, 0.0))
-    before_deg = math.degrees(math.atan2(before[1], before[0]))
-    after_deg = math.degrees(math.atan2(after[1], after[0]))
-    delta_deg = (after_deg - before_deg + 180.0) % 360.0 - 180.0
-    assert delta_deg == pytest.approx(2.0, abs=1e-9)
+    expected = apply_world_compensation(baseline, dx_m=0.0, dy_m=0.0, yaw_deg=2.0)
+    assert corrected.quaternion == pytest.approx(expected.quaternion, abs=1e-12)
+    # 位置不变（纯 yaw 补偿）
+    assert (corrected.x, corrected.y, corrected.z) == pytest.approx((baseline.x, baseline.y, baseline.z), abs=1e-12)
 
 
 def test_tool_push_xy_uses_heading_after_world_yaw() -> None:
