@@ -257,25 +257,42 @@ class VerticalityCalibrationService:
 
     # ─── 状态出口 ───
 
-    def status_view(self) -> dict[str, Any]:
+    def _session_view_fields(self) -> dict[str, Any]:
+        """会话字段（序列聚合前）：会话生命周期、点动边界与档位常量。
+
+        与全局已落盘校正状态（calibrated/correction_angle_deg/reference/
+        measured_at）拆分（issue #704）：/session 只含会话侧，根 GET /verticality
+        平铺补齐全局侧（前端零改动的字段形状不变）。
+        """
         session = self._session
+        return {
+            "stage": self._stage_value(),
+            "error": session.error,
+            "rotation_steps_deg": list(ROTATION_STEPS_DEG),
+            "rotation_limit_deg": JOG_ROTATION_LIMIT_DEG,
+            "boundary_remaining_deg": self._boundary_remaining(),
+            "current_pose_rpy_deg": self._current_rpy(),
+            "current_pose_xyz_mm": self._current_xyz_mm(),
+        }
+
+    def session_view(self) -> dict[str, Any]:
+        """会话视图 + 序列聚合（与 placement ``/session`` 契约对齐，issue #704）。"""
+        return self._aggregate(self._session_view_fields())
+
+    def status_view(self) -> dict[str, Any]:
+        """状态全量（根 GET /verticality）：会话字段 + 全局已落盘校正状态（平铺）。"""
         correction = self._cached_correction
         reference = self._store.reference()
-        return self._aggregate(
+        view = self._session_view_fields()
+        view.update(
             {
-                "stage": self._stage_value(),
-                "error": session.error,
-                "rotation_steps_deg": list(ROTATION_STEPS_DEG),
-                "rotation_limit_deg": JOG_ROTATION_LIMIT_DEG,
-                "boundary_remaining_deg": self._boundary_remaining(),
-                "current_pose_rpy_deg": self._current_rpy(),
-                "current_pose_xyz_mm": self._current_xyz_mm(),
                 "calibrated": correction is not None,
                 "correction_angle_deg": correction.angle_deg if correction is not None else None,
                 "reference": (reference or {}).get("reference"),
                 "measured_at": (reference or {}).get("measured_at"),
             }
         )
+        return self._aggregate(view)
 
     def is_active(self) -> bool:
         return self._session.lifecycle in (
@@ -314,9 +331,7 @@ class VerticalityCalibrationService:
                     lifecycle=VerticalityStage.SEQUENCING, start_pose=start_pose, current_pose=start_pose
                 )
                 self._runner = SequenceRunner(self._build_sequence())
-                await asyncio.to_thread(
-                    self._store.save_session_marker, {"stage": self._stage_value(), "held": True}
-                )
+                await asyncio.to_thread(self._store.save_session_marker, {"stage": self._stage_value(), "held": True})
             except BaseException:
                 self._teardown()
                 if self._motion_hub is not None:

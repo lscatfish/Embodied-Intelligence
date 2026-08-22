@@ -25,6 +25,7 @@ _ROUTE_CONTRACT = {
     ("PUT", "/api/motion/configuration"),
     ("GET", "/api/motion/profiles"),
     ("GET", "/api/motion/active"),
+    ("GET", "/api/motion/step-options"),
     ("POST", "/api/motion/activate"),
     ("POST", "/api/motion/deactivate"),
     ("POST", "/api/motion/jog"),
@@ -83,7 +84,6 @@ _ROUTE_CONTRACT = {
     ("POST", "/api/calibration/homography/step/{step_id}/skip"),
     ("POST", "/api/calibration/homography/exclude"),
     ("POST", "/api/calibration/homography/cancel"),
-    ("GET", "/api/calibration/plane/status"),
     ("GET", "/api/calibration/plane/session"),
     ("POST", "/api/calibration/plane/start"),
     ("POST", "/api/calibration/plane/step/{step_id}/prepare"),
@@ -132,6 +132,8 @@ def test_color_recognition_routes_removed(gui, config, tmp_path, make_app):
         ("POST", "/api/color-recognition/session"),
         ("POST", "/api/color-recognition/session/next"),
         ("POST", "/api/color-recognition/session/reset"),
+        # plane /status 与 /session 返回同一会话视图且前端零消费，旁路去重删除（issue #704）
+        ("GET", "/api/calibration/plane/status"),
     )
     for method, path in removed_routes:
         response = client.request(method, path, json={} if method == "POST" else None)

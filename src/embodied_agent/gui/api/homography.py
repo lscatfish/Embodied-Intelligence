@@ -8,7 +8,10 @@ shapes / exclude 保留独立（#672 裁决 4）。
 平面标定会话（模块 2，同文件同族，**#672 期 3 PR-B 序列引擎形态**）：前置=模块 1
 已发布；``slot`` 盘面步 → ``table`` 台面步（confirm 载荷 ``{"action": "touch"|
 "capture"|"grid_sweep"}`` 承载子动作、缺省为阶段完成确认——table 步完成即写平面
-存档 + 热更新）；旁路端点 start / cancel / status 保留独立（#672 裁决 3/4）。
+存档 + 热更新）；旁路端点 start / cancel 保留独立（#672 裁决 3/4）。旧
+``GET /calibration/plane/status`` 与 ``/session`` 返回同一会话视图且前端零消费，
+已按旁路去重删除（issue #704）；homography 的 ``GET /status`` 返回全局模型状态
+（与 /session 会话视图分工），保留。
 会话服务经 ``create_calibration_session_services`` 组合根创建共享单例（issue #667
 期 4b）：本域路由与统一运动控制端点（``api/motion_control.py`` 会话模块 jog
 dispatch）同源注入；会话点动走统一端点 ``POST /api/motion/jog``，本文件旧旁路
@@ -31,6 +34,7 @@ from embodied_agent.calibration.plane_session import (
     PlaneCalibrationService,
 )
 from embodied_agent.config import AppConfig
+from embodied_agent.gui.api.step_payload import validate_step_payload
 from embodied_agent.gui.api.zones import CALIB_ZONE_KEYS, ZONE_KEYS
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.robot.motion_hub import MotionBusyError
@@ -187,9 +191,13 @@ def create_homography_router(
 
     @router.post("/calibration/homography/step/{step_id}/prepare")
     async def homography_step_prepare(step_id: str, payload: dict | None = None):
-        """当前步骤就位（通用序列端点，issue #672 期 3）；如 tip 双触 {"side": "pos"|"neg"}。"""
+        """当前步骤就位（通用序列端点，issue #672 期 3）；如 tip 双触 {"side": "pos"|"neg"}。
+
+        载荷类型校验见 step_payload（畸形 400，issue #704）。
+        """
+        body = validate_step_payload(payload)
         try:
-            return await sweep_service.prepare_step(step_id, payload)
+            return await sweep_service.prepare_step(step_id, body.model_dump(exclude_none=True))
         except HomographySessionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
@@ -201,9 +209,12 @@ def create_homography_router(
         - tip：{"side": "pos"|"neg"}（记录一侧触摸，双触齐自动推进）；
         - sweep：{"index": n} 可缺省——缺省按游标扫下一点、带 index 重扫该点；
         - review：{"index": n} 为单点重扫、缺省即 finish 求解发布。
+
+        载荷类型校验见 step_payload（畸形 400，issue #704）。
         """
+        body = validate_step_payload(payload)
         try:
-            result = await sweep_service.confirm_step(step_id, payload)
+            result = await sweep_service.confirm_step(step_id, body.model_dump(exclude_none=True))
         except HomographySessionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         if result.get("done") and not sweep_service.session_view().get("active"):
@@ -233,11 +244,6 @@ def create_homography_router(
 
     # ─── 平面标定会话（模块 2，issue #649；#672 期 3 PR-B 序列引擎形态）───
 
-    @router.get("/calibration/plane/status")
-    async def plane_status():
-        """平面标定会话状态（active/phase/每槽计数/警告/结果 + 序列聚合）。"""
-        return plane_service.session_view()
-
     @router.get("/calibration/plane/session")
     async def plane_session_view():
         """会话全量状态 + 序列聚合（``{sequence: [{id, label, state}], current, view}``，#672 期 3）。"""
@@ -264,9 +270,13 @@ def create_homography_router(
 
     @router.post("/calibration/plane/step/{step_id}/prepare")
     async def plane_step_prepare(step_id: str, payload: dict | None = None):
-        """当前步骤就位（通用序列端点，issue #672 期 3）；plane 两步均为人工点动就位，缺省无操作。"""
+        """当前步骤就位（通用序列端点，issue #672 期 3）；plane 两步均为人工点动就位，缺省无操作。
+
+        载荷类型校验见 step_payload（畸形 400，issue #704）。
+        """
+        body = validate_step_payload(payload)
         try:
-            return await plane_service.prepare_step(step_id, payload)
+            return await plane_service.prepare_step(step_id, body.model_dump(exclude_none=True))
         except PlaneCalibrationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
@@ -280,9 +290,12 @@ def create_homography_router(
         - 缺省（无 action）：阶段完成确认——slot 步即原 confirm_slots（盘面 = 触摸
           中位，进入台面步）、table 步即原 confirm_table（台面 = 块顶中位 − 块高，
           写平面存档 + 热更新）。
+
+        载荷类型校验见 step_payload（畸形 400，如 index 非 int 时不再 500，issue #704）。
         """
+        body = validate_step_payload(payload)
         try:
-            result = await plane_service.confirm_step(step_id, payload)
+            result = await plane_service.confirm_step(step_id, body.model_dump(exclude_none=True))
         except PlaneCalibrationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         if result.get("done") and not plane_service.session_view().get("active"):

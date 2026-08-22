@@ -94,6 +94,31 @@ class TestActiveEndpoint:
         assert resp.status_code == 200
         assert resp.json() == {"active": None}
 
+    def test_step_options_serve_backend_constants(self, motion_client):
+        """GET /api/motion/step-options 单源锁（issue #704）：档位表逐值等于生产
+        会话常量（placement TRANSLATION_STEPS_MM / 两会话 ROTATION_STEPS_DEG）——
+        前端下拉数据源与后端 jog 精确匹配口径由同一份常量派生，改档只动常量。"""
+        from embodied_agent.calibration.placement_session import (
+            ROTATION_STEPS_DEG as PLACEMENT_ROT,
+        )
+        from embodied_agent.calibration.placement_session import (
+            TRANSLATION_STEPS_MM,
+        )
+        from embodied_agent.calibration.verticality_session import (
+            ROTATION_STEPS_DEG as VERTICALITY_ROT,
+        )
+
+        client, _, _ = motion_client()
+        resp = client.get("/api/motion/step-options")
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "placement": {
+                "translation": list(TRANSLATION_STEPS_MM),
+                "rotation": list(PLACEMENT_ROT),
+            },
+            "verticality": {"rotation": list(VERTICALITY_ROT)},
+        }
+
     def test_active_reflects_session_activation(self, motion_client):
         # 会话服务 activate 直调（4c 终态）：/motion/active 立即可见会话占用者
         client, gui, _ = motion_client()

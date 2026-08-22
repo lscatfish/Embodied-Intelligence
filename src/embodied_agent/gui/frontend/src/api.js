@@ -157,6 +157,9 @@ export const api = {
   // = debug 且 debug 为当前持有者时后端续租；其他模块轮询只读不续
   motionActive: (holder, options = {}) =>
     request('GET', `/motion/active?holder=${encodeURIComponent(holder)}`, null, options),
+  // 离散步长档位表（issue #704 单源）：后端 *_STEPS_* 常量唯一事实来源，
+  // 面板步长下拉经此获取（改档不再双端同步）
+  motionStepOptions: () => request('GET', '/motion/step-options'),
   motionActivate: (module, force = false) => request('POST', '/motion/activate', { module, force }),
   motionDeactivate: (module) => request('POST', '/motion/deactivate', { module }),
   motionJog: (module, axis, direction, translationStepMm, rotationStepDeg) =>
