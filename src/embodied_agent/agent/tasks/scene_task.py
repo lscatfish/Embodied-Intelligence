@@ -6,7 +6,7 @@ import time
 
 from embodied_agent.agent.context import AgentContext, CancellationGuard
 from embodied_agent.agent.tasks.base import BaseTask
-from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
+from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
 
 
 class SceneRecognitionTask(BaseTask):

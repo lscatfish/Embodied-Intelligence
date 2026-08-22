@@ -24,8 +24,8 @@ from embodied_agent.config import AppConfig
 from embodied_agent.robot.client import RobotClient
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
-from embodied_agent.vision.vm_adapter import VmDetectAdapter
-from embodied_agent.vision.vm_client import VmClient
+from embodied_agent.vision.vm.adapter import VmDetectAdapter
+from embodied_agent.vision.vm.client import VmClient
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS
 from simulator.net.robot_server import create_robot_server

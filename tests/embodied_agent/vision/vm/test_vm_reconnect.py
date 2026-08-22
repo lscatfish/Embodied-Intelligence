@@ -8,12 +8,15 @@ import threading
 from pathlib import Path
 
 import pytest
-from color_testkit import EN_RED
 
-from embodied_agent.vision.vm_client import VmClient
+# tests/vision 目录入 sys.path（color_testkit 符号，跨目录先例同 camera_model_testkit）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from color_testkit import EN_RED  # noqa: E402
+
+from embodied_agent.vision.vm.client import VmClient  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location(
-    "vm_smoke_main", Path(__file__).resolve().parents[3] / "tools" / "vm_smoke_server" / "main.py"
+    "vm_smoke_main", Path(__file__).resolve().parents[4] / "tools" / "vm_smoke_server" / "main.py"
 )
 smoke = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = smoke

@@ -159,7 +159,7 @@ class TestRobotPose:
 
 class TestTargetComposition:
     """抓放目标合成与检测均值（transform 包已内联退役，issue #424；相机→基坐标
-    解算行为锁在 tests/vision/test_vm_adapter.py）。"""
+    解算行为锁在 tests/embodied_agent/vision/vm/test_vm_adapter.py）。"""
 
     def setup_method(self):
         self.config = AppConfig()

@@ -237,7 +237,7 @@ T_final = T3 + 放置高度偏移                # 世界系 Z 标量（最后�
 |------|------|
 | `src/robot_protocol/pose.py` | RobotPose + 四元数/RPY 数学原语（ADR 0017） |
 | `src/embodied_agent/robot/placement_math.py` | PickTarget + 方块/框角任务域数学（issue #452，自 pose.py 改名） |
-| `src/embodied_agent/vision/vm_adapter.py` | VmDetectAdapter（VM 相机系 mm → 基坐标米内联解算，issue #424） |
+| `src/embodied_agent/vision/vm/adapter.py` | VmDetectAdapter（VM 相机系 mm → 基坐标米内联解算，issue #424） |
 | `src/embodied_agent/vision/models.py` | VisionObject（基坐标米；angle 为世界系逆时针正） |
 | `src/embodied_agent/vision/opencv/homography.py` | HomographyModel（像素→世界 + transform_angle；旧实现，OpenCV 热路径已由全局相机模型取代，仅测试引用） |
 | `src/embodied_agent/camera/model.py` | GlobalCameraModel（世界→去畸变像素结构列 h1/h2/h3_ref/w + 畸变系数 + 逐检测单目估高，#590） |

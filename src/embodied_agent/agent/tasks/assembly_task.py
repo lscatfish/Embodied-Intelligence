@@ -16,7 +16,7 @@ from embodied_agent.agent.tasks.base import BaseTask
 from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityKind
 from embodied_agent.agent.workspace import BoardAlignResult
 from embodied_agent.ai.models import AssemblyTask
-from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
+from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
 from robot_protocol.colors import to_zh
 
 if TYPE_CHECKING:

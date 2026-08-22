@@ -14,7 +14,7 @@ from embodied_agent.ai.client import AIClient
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.client import RobotClient
 from embodied_agent.speech.client import SpeechClient
-from embodied_agent.vision.vm_client import VmClient
+from embodied_agent.vision.vm.client import VmClient
 
 
 def _make_config(tmp_path, **overrides) -> AppConfig:

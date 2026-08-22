@@ -19,8 +19,8 @@ from embodied_agent.config import AppConfig
 from embodied_agent.vision.models import DetectResult, VisionObject
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.service import VisionService
-from embodied_agent.vision.vm_adapter import VmDetectAdapter
-from embodied_agent.vision.vm_client import VmClient
+from embodied_agent.vision.vm.adapter import VmDetectAdapter
+from embodied_agent.vision.vm.client import VmClient
 from robot_protocol.pose import RobotPose
 
 # 复用 step_testkit 的共享 FakeCompensation（tests/agent 目录入 sys.path）

@@ -51,7 +51,7 @@ from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.service import VisionService
-from embodied_agent.vision.vm_client import VmClient
+from embodied_agent.vision.vm.client import VmClient
 from robot_protocol.colors import to_zh
 from robot_protocol.pose import RobotPose
 from simulator.net.robot_server import create_robot_server

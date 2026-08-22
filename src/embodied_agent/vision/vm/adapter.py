@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from embodied_agent.config import AppConfig
 from embodied_agent.vision.models import VisionObject
-from embodied_agent.vision.vm_client import VmClient
+from embodied_agent.vision.vm.client import VmClient
 from robot_protocol.pose import RobotPose
 
 

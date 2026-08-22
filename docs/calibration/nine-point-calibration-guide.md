@@ -198,7 +198,7 @@ VM 用这个值补偿相机位移：
 | 标定采集（Web） | `src/embodied_agent/gui/frontend/src/views/HomographyView.vue` | N 点标定页：形状选择、用途层、多层管理、anchor、自动扫点、人工复核与热更新 |
 | 标定数学 | `src/embodied_agent/vision/opencv/homography.py` | `HomographyModel`：单应矩阵求解、像素到世界坐标和角度变换，不负责存储 |
 | 标定目录 | `src/embodied_agent/calibration/homography_catalog.py` | `HomographyCatalog`：schema v2、作用域/用途、完整标定位姿、指纹、默认层与热更新 |
-| VM 通信 | `src/embodied_agent/vision/vm_client.py` | TCP 发命令、收结果 |
+| VM 通信 | `src/embodied_agent/vision/vm/client.py` | TCP 发命令、收结果 |
 | 视觉服务 | `src/embodied_agent/vision/service.py` | 缺用途默认层时抛 `CalibrationNotReadyError`，不跨用途回退 |
 | OpenCV 后端 | `src/embodied_agent/vision/opencv/backend.py` | 按 `(waypoint, purpose, layer)` 解算，校验观察位姿并补偿 XY 平移 |
 | 坐标转换 | VM 方案内「标定转换」模块 | 像素→世界坐标 |

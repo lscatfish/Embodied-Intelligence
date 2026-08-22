@@ -1,6 +1,6 @@
 """仿真视觉 TCP 服务端（issue #406，CRLF 分隔 ASCII，一问一答）。
 
-与 src/embodied_agent/vision/vm_client.py 的 VmClient 全协议兼容（TcpLineClient
+与 src/embodied_agent/vision/vm/client.py 的 VmClient 全协议兼容（TcpLineClient
 CRLF 变体）：每条请求一行以 CRLF 结尾，响应一行以 CRLF 结尾。
 
 命令集（对齐真机协议 V2.0，见 docs/VisionMaster_TCP视觉接口协议.md）：
