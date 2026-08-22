@@ -17,12 +17,18 @@ issue #682 起，会话级 fake 家族一并收敛至此（行为分叉保留、
   场景位姿用 PLACEMENT_ 前缀——与 testkit_data 的 SOURCE_POSE/TARGET_POSE 值不同）；
 - FakeRobotService（自 test_motion_flows.py 迁入；其 FakeLogger 与既有
   LogRecorder 同签名同留痕形状，统一复用 LogRecorder）。
+
+#697 期 2 起，orchestrator 级共享件自 test_agent_flow 迁入：
+- MockAI（AI 客户端 fake，意图/场景/装配解析预设返回）；
+- drive_orchestrator（run() 后台任务 + FakeSpeechClient.emit_* 事件链驱动）。
 """
 
 from __future__ import annotations
 
+import asyncio
 import math
 import sys
+from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -50,6 +56,7 @@ from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
 from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS, StationProvider, build_stations
 from embodied_agent.agent.tasks.visual_search import VisualSearcher
 from embodied_agent.agent.workspace import AssemblyWorkspace
+from embodied_agent.ai.models import AssemblyResult, IntentResult, SceneResult
 from embodied_agent.robot.placement_composition import PlacementCorrectionStack, compose_place_pose
 from embodied_agent.speech.announcer import Announcer
 from embodied_agent.vision.models import BlockObject, TrayObject
@@ -62,6 +69,48 @@ from embodied_agent.vision.service import (
 )
 from robot_protocol.compensation_math import apply_world_compensation
 from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
+
+
+class MockAI:
+    """AI 客户端 fake（合法 I/O 边界替身）：意图/场景/装配解析全部走预设返回。
+
+    自 test_agent_flow 迁入（#697 期 2：联动 L2 跨目录复用，收敛 testkit 不复制）。
+    """
+
+    model_name = "mock-model"
+
+    def __init__(self, intent="task1", assembly_tasks=None):
+        self._intent = intent
+        self._assembly_tasks = assembly_tasks or []
+
+    async def recognize_intent(self, text):
+        return IntentResult(intent=self._intent, confidence=0.9, raw_text=text)
+
+    async def analyze_scene(self, image_path):
+        return SceneResult(description="桌面上有一个红色苹果", objects=["苹果"], success=True, raw="raw-scene")
+
+    async def parse_assembly(self, image_path):
+        if not self._assembly_tasks:
+            return AssemblyResult(success=False, error="mock 无指令", raw="raw-empty")
+        return AssemblyResult(
+            tasks=self._assembly_tasks, total=len(self._assembly_tasks), success=True, raw="raw-assembly"
+        )
+
+
+@asynccontextmanager
+async def drive_orchestrator(orchestrator):
+    """驱动主控走真实事件链：起 run() 后台任务完成回调注册后，经 FakeSpeechClient.emit_* 触发。
+
+    自 test_agent_flow 迁入（#697 期 2：联动 L2 跨目录复用）。
+    """
+    run_task = asyncio.create_task(orchestrator.run())
+    await asyncio.sleep(0)  # 让 run() 先完成语音回调注册（注册后才会挂起常驻）
+    try:
+        yield
+    finally:
+        run_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await run_task
 
 
 class RecordingRobot:
