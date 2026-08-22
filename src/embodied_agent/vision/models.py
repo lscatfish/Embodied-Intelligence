@@ -52,8 +52,9 @@ class TrayObject(VisionObject):
     """目标托盘色块。
 
     z 语义（#590）：槽底接触高度（存档平面）。放置下压深度 = z + 本块高度
-    （本块顶检测 Z − 台面存档），由装配步在拿到抓取块后计算——块高厘米级
-    不固定，不再存在「槽内物块层 anchor_z」式的单一放置工作高度。
+    （本块顶检测 Z − 台面存档），由 VisionService.build_place_target 单点组装
+    （issue #637）——块高厘米级不固定，不再存在「槽内物块层 anchor_z」式的
+    单一放置工作高度。
     """
 
     color: str = ""

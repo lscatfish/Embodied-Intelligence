@@ -8,12 +8,13 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import hypot
 from typing import Literal
 
 from embodied_agent.camera.model import GlobalCameraModel
 from embodied_agent.logging_utils import logged
+from embodied_agent.robot.placement_math import PickTarget
 from embodied_agent.vision.backend import DetectBackend
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import PLANE_SLOT_FLOOR, OpenCVDetectBackend
@@ -26,6 +27,45 @@ from robot_protocol.pose import RobotPose
 DISAMBIGUATE_THRESHOLD_M = 0.02
 # 复检块落槽容差（米，issue #273）：检测噪声数 mm 之上、半槽间距（约 42mm）之下
 _CONFIRM_SLOT_TOLERANCE_M = 0.02
+
+
+# ─── 抓放目标高度组装纯函数（公式唯一实现，issue #637）───
+# 输入已是标量，不做任何取数：VisionService.build_* 负责读存档（VM/未标定
+# None 分支收在服务内部，调用方零取数）后委托这里；测试替身直接复用本组
+# 纯函数注入数据，不复制公式（同一生产数学只锁一层）。
+
+
+def assemble_pick_target(
+    block: BlockObject,
+    *,
+    press_m: float | None,
+    table_touch_z: float | None,
+    block_height_m: float | None,
+) -> PickTarget:
+    """抓取目标高度组装（#590/#660 全触摸链）：z = 台面触摸 + 块高 − 下压量。
+
+    台面存档 / 块高 / 下压量任一缺失（VM 后端、未标定或 config 缺省不下压）
+    → 基础目标原 z 不动（XY/角度/拍照位姿透传 to_pick_target）。
+    """
+    target = block.to_pick_target()
+    if table_touch_z is None or block_height_m is None or press_m is None:
+        return target
+    return replace(target, z=table_touch_z + block_height_m - press_m)
+
+
+def assemble_place_target(tray: TrayObject, *, block_height_m: float | None) -> PickTarget:
+    """放置目标高度组装（全触摸链）：z = 槽底(tray.z) + 块高；块高缺失 → 原 z 不动。"""
+    target = tray.to_place_target()
+    if block_height_m is None:
+        return target
+    return replace(target, z=tray.z + block_height_m)
+
+
+def assemble_block_top_touch_z(table_touch_z: float | None, block_height_m: float | None) -> float | None:
+    """块顶接触高度 = 台面触摸 + 块高（归中双拍平面口径，issue #673）；任一缺失 None。"""
+    if table_touch_z is None or block_height_m is None:
+        return None
+    return table_touch_z + block_height_m
 
 
 @dataclass
@@ -228,8 +268,8 @@ class VisionService:
         """检测目标区指定颜色托盘（绝对坐标，米）。
 
         槽检测用存档槽底平面解算 XY（放置精度主战场，存档比逐帧估计稳）；
-        返回对象的 z = 槽底接触高度，放置深度由调用方（装配步）按本块高度
-        抬升——放置下压 = 槽底 + 本块高度（#590）。
+        返回对象的 z = 槽底接触高度，放置深度按本块高度抬升——放置下压 =
+        槽底 + 本块高度（#590），统一经 build_place_target 组装（issue #637）。
         """
         objects = await self._backend.detect(color, waypoint, capture_pose, plane=PLANE_SLOT_FLOOR)
         return [self._wrap_tray(obj, color, capture_pose, waypoint) for obj in objects]
@@ -509,6 +549,31 @@ class VisionService:
         backend = self._opencv_backend
         return backend.block_height_m() if backend is not None else None
 
+    # ─── 抓放目标组装（高度语义单点，issue #637）───
+
+    def build_pick_target(self, block: BlockObject, *, press_m: float | None) -> PickTarget:
+        """抓取目标组装：z = 台面触摸 + 块高 − press_m（#590/#660 全触摸链）。
+
+        台面存档/块高任一缺失（VM 后端或未标定）或 press_m=None（config 缺省
+        不下压）→ 原 z 不动。press_m 由调用方显式传入（grip_press_m 是 config
+        热更新量，本服务不持有 config）；取数收在服务内部，调用方零取数
+        （issue #637：装配步/补偿学习/放置校正教学共用此单点）。
+        """
+        return assemble_pick_target(
+            block,
+            press_m=press_m,
+            table_touch_z=self.table_plane_touch_z(),
+            block_height_m=self.block_height_m(),
+        )
+
+    def build_place_target(self, tray: TrayObject) -> PickTarget:
+        """放置目标组装：z = 槽底(tray.z) + 块高；块高缺失（VM/未标定）→ 原 z 不动。"""
+        return assemble_place_target(tray, block_height_m=self.block_height_m())
+
+    def block_top_touch_z(self) -> float | None:
+        """块顶接触高度 = 台面触摸 + 块高（issue #673 归中双拍平面口径）；任一缺失返回 None。"""
+        return assemble_block_top_touch_z(self.table_plane_touch_z(), self.block_height_m())
+
     # ─── 内部 ───
 
     @staticmethod
@@ -521,7 +586,8 @@ class VisionService:
 
         旧用途层时代此处把 z 覆写为槽内物块层 anchor_z（放置工作高度）；
         块高厘米级不固定后该常数不存在——放置深度 = 槽底 + 本块高度，
-        由装配步拿到抓取块后计算。VM 后端 z = work_z（无模型概念，不覆写）。
+        由 build_place_target 单点组装（issue #637）。VM 后端 z = work_z
+        （无模型概念，不覆写）。
         """
         return self._wrap(obj, TrayObject, color, capture_pose)
 
