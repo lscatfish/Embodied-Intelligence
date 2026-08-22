@@ -36,7 +36,7 @@
 | `embodied_agent/data/` | 测试数据集（issue141 照片、kws_samples 唤醒词样本、pack4_task2 检测回归照片集——照片+颜色档案供 vision 回归；#573 定案：e2e 回放套件已随 aubo 冒烟退役（PR #698），照片资产保留；数据集类 skipif 守卫条件与依赖资源已逐处注释登记（#686）） |
 | `embodied_agent/debug/` | 调试路由（机械臂调试接口） |
 | `embodied_agent/deploy/` | EAI_BOX 环境检测、部署包完整性与部署器（bridge_dist/.env 读写） |
-| `embodied_agent/e2e/` | 端到端冒烟与任务主链路 L2 联动（#697：四接缝冒烟 + 任务一 orchestrator 全栈真实服务对象 ↔ 仿真双服务端；全栈 rig 装配共享 `linked_rig_testkit.py`） |
+| `embodied_agent/e2e/` | 端到端冒烟与任务主链路 L2 联动（#697：四接缝冒烟 + 任务一/任务二 orchestrator 全栈真实服务对象 ↔ 仿真双服务端，任务二含 ALL_DONE 双任务轮；全栈 rig 装配共享 `linked_rig_testkit.py`） |
 | `embodied_agent/gui/` | Web 路由、日志查看器/心跳/可见性、预检、服务状态、放置校正与航点区域接口（app/TestClient 装配走 `gui/conftest.py` 共享 fixture，#683） |
 | `embodied_agent/infra/` | 分级日志装饰器与 lm_studio 锁（基础设施） |
 | `embodied_agent/net/` | TCP 行协议客户端 |
