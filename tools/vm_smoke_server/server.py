@@ -21,12 +21,11 @@ _MAX_UPLOAD_BYTES = 30 * 1024 * 1024
 
 @dataclass(frozen=True)
 class PoolImage:
-    """自定义图像池 / 暂存区中的一张源图。waypoint 为回放池的点位归属（可空）。"""
+    """自定义图像池 / 暂存区中的一张源图。"""
 
     id: int
     name: str
     data: bytes
-    waypoint: str | None = None
 
 
 def format_response(color: str, poses: Iterable[Pose]) -> bytes:
@@ -224,34 +223,6 @@ class VmSmokeServer(socketserver.ThreadingTCPServer):
             self._staged = []
             return {"total": len(self.custom_pool), "sent_count": 0, "next_index": 0}
 
-    def commit_replay_pool(self, entries: list[tuple[str, "str | None", bytes]]) -> dict:
-        """回放池装载（replay.load_replay_pool 专用）：entries 为 (文件名, 点位, 字节)，
-        顺序即回放序（调用方已按时间线排好，这里不再排序）。"""
-        with self._pool_lock:
-            if not entries:
-                raise ValueError("empty replay pool")
-            self.custom_pool = [
-                PoolImage(id=self._next_id + i, name=name, data=data, waypoint=waypoint)
-                for i, (name, waypoint, data) in enumerate(entries)
-            ]
-            self._next_id += len(entries)
-            self.pool_source = "custom"
-            self.pool_index = 0
-            self._staged = []
-            # 锁内手工拼快照（custom_pool_state 会重入同一把锁）
-            items = [
-                {"id": it.id, "name": it.name, "state": "next" if i == 0 else "pending", "waypoint": it.waypoint}
-                for i, it in enumerate(self.custom_pool)
-            ]
-            return {
-                "source": "custom",
-                "total": len(self.custom_pool),
-                "sent_count": 0,
-                "next_index": 0,
-                "exhausted": False,
-                "items": items,
-            }
-
     def reorder_pending(self, order: list[int]) -> None:
         """order 必须是当前未发区(custom_pool[pool_index:]) id 的精确置换，否则抛错。
 
@@ -308,7 +279,7 @@ class VmSmokeServer(socketserver.ThreadingTCPServer):
                     state = "next"
                 else:
                     state = "pending"
-                items.append({"id": it.id, "name": it.name, "state": state, "waypoint": it.waypoint})
+                items.append({"id": it.id, "name": it.name, "state": state})
             return {
                 "source": "custom",
                 "total": n,

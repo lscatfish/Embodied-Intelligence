@@ -37,16 +37,22 @@ from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
 
 
 class _BlockingVision:
-    """拍照 fake：首次 capture 阻塞到放行——把扫点原子操作挂起在拍照 I/O 上。"""
+    """拍照 fake：第 block_on 次（1 起计）capture 阻塞到放行——把扫点原子操作挂起在
+    拍照 I/O 上。issue #734：locate 步先消耗 4 次拍照（粗定位 3 帧 + 复检 1 帧），
+    扫点首点 = 第 5 次。"""
 
-    def __init__(self, image_path: str):
+    def __init__(self, image_path: str, *, block_on: int = 5):
         self.image_path = image_path
+        self.block_on = block_on
+        self.calls = 0
         self.capture_started = asyncio.Event()
         self.release_capture = asyncio.Event()
 
     async def capture_task_card(self) -> str:
-        self.capture_started.set()
-        await self.release_capture.wait()
+        self.calls += 1
+        if self.calls == self.block_on:
+            self.capture_started.set()
+            await self.release_capture.wait()
         return self.image_path
 
 
@@ -65,9 +71,13 @@ def _image_file(tmp_path) -> str:
 
 @pytest.mark.asyncio
 async def test_cancel_waits_for_inflight_atomic_sweep_before_discarding_session(tmp_path):
-    """取消不能打断在途机械臂命令，须等当前单点完成后再清会话。"""
+    """取消不能打断在途机械臂命令，须等当前原子操作完成后再清会话。
+
+    issue #734：在途原子操作取 locate 步首帧（start 前置 anchor 后 locate 是首个
+    含拍照 I/O 的环节）；空检下该帧结束后 locate 显式报错，取消语义不受影响。
+    """
     robot = FakeRobot(SWEEP_ANCHOR_POSE)
-    vision = _BlockingVision(_image_file(tmp_path))
+    vision = _BlockingVision(_image_file(tmp_path), block_on=1)
     service = HomographySweepService(
         robot=robot,
         waypoints=FakeWaypoints(SWEEP_WAYPOINTS),
@@ -83,10 +93,9 @@ async def test_cancel_waits_for_inflight_atomic_sweep_before_discarding_session(
         camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
     )
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    await service.confirm_step("anchor")
-    await service.skip_step("tip")
+    await service.skip_step("tip")  # issue #734：tip 为序列首步，跳过双触后 locate 才是可驱动步骤
 
-    sweep_task = asyncio.create_task(service.confirm_step("sweep"))
+    locate_task = asyncio.create_task(service.confirm_step("locate"))
     await vision.capture_started.wait()
     cancel_task = asyncio.create_task(service.cancel())
     await asyncio.sleep(0)
@@ -95,7 +104,7 @@ async def test_cancel_waits_for_inflight_atomic_sweep_before_discarding_session(
     assert service.session_view()["active"] is True
 
     vision.release_capture.set()
-    swept = await sweep_task
-    assert swept["ok"] is True
+    with pytest.raises(Exception, match="未检测到"):
+        await locate_task  # 空检 → locate 首帧显式报错（原子操作正常跑完）
     assert await cancel_task == {"ok": True, "active": False}
     assert service.session_view() == {"active": False}

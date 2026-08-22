@@ -36,7 +36,7 @@
 | `embodied_agent/data/` | 测试数据集（issue141 照片、kws_samples 唤醒词样本、pack4_task2 检测回归照片集——照片+颜色档案供 vision 回归；#573 定案：e2e 回放套件已随 aubo 冒烟退役（PR #698），照片资产保留；数据集类 skipif 守卫条件与依赖资源已逐处注释登记（#686）） |
 | `embodied_agent/debug/` | 调试路由（机械臂调试接口） |
 | `embodied_agent/deploy/` | EAI_BOX 环境检测、部署包完整性与部署器（bridge_dist/.env 读写） |
-| `embodied_agent/e2e/` | 端到端冒烟（装配流程） |
+| `embodied_agent/e2e/` | 端到端冒烟与任务主链路 L2 联动（#697：四接缝冒烟 + 任务一/任务二 orchestrator 全栈真实服务对象 ↔ 仿真双服务端，任务二含 ALL_DONE 双任务轮；全栈 rig 装配共享 `linked_rig_testkit.py`） |
 | `embodied_agent/gui/` | Web 路由、日志查看器/心跳/可见性、预检、服务状态、放置校正与航点区域接口（app/TestClient 装配走 `gui/conftest.py` 共享 fixture，#683） |
 | `embodied_agent/infra/` | 分级日志装饰器与 lm_studio 锁（基础设施） |
 | `embodied_agent/net/` | TCP 行协议客户端 |
@@ -48,7 +48,8 @@
 ## 约定
 
 - 新增测试文件放入对应功能目录，不要放在 tests/ 根目录。
-- `tests/embodied_agent/agent/step_testkit.py` 是 agent step 级共享测试工具：生产深模块窄构造工厂（`make_follower`/`make_searcher`/`make_executor`/`make_prior_builder`）+ 记录型 I/O 替身 + 会话级 fake 家族（issue #682：补偿会话 `FakeCompensation*`、放置校正会话 `FakePlacement*`、运动目录 `FakeRobotService`，场景常量随迁，行为分叉保留不强行合类）。命名用 `step_testkit` 而非 `conftest`，避免被根 `tests/conftest.py` 同名遮蔽；agent 测试装配深模块一律复用这些工厂，不再各自复刻（#720 后 compensation/placement 会话测试迁入 `calibration/` 目录，经 sys.path.insert 跨目录复用本模块，fake 家族不拆分）。
+- `tests/embodied_agent/agent/step_testkit.py` 是 agent step 级共享测试工具：生产深模块窄构造工厂（`make_follower`/`make_searcher`/`make_executor`/`make_prior_builder`）+ 记录型 I/O 替身 + 会话级 fake 家族（issue #682：补偿会话 `FakeCompensation*`、放置校正会话 `FakePlacement*`、运动目录 `FakeRobotService`，场景常量随迁，行为分叉保留不强行合类；#697 期 2 起 `MockAI` 与 `drive_orchestrator` 自 test_agent_flow 迁入，orchestrator 级 AI fake 与事件链驱动跨目录共用）。命名用 `step_testkit` 而非 `conftest`，避免被根 `tests/conftest.py` 同名遮蔽；agent 测试装配深模块一律复用这些工厂，不再各自复刻（#720 后 compensation/placement 会话测试迁入 `calibration/` 目录，经 sys.path.insert 跨目录复用本模块，fake 家族不拆分）。
+- `tests/embodied_agent/e2e/linked_rig_testkit.py` 是联动 e2e 全栈装配单一事实来源（#697 期 2）：仿真机械臂/视觉双服务端（共享 SimWorld）+ 相机模型真值发布 + 真实客户端与服务对象（RobotService/VisionService/OpenCV 后端/WaypointManager）一体化搭建，e2e 目录内测试装配一律复用本 rig，不再各自复制装配代码；相机模型合成经 `tests/simulator/camera_ground_truth_testkit.py` 跨目录复用（期 1 先例）。
 - `tests/embodied_agent/agent/testkit_data.py` 是 agent 测试数据单一事实来源（issue #575 首批）：点位名/位姿/fake 子点位只在此定义一次，step_testkit 装配与测试断言共用同一份符号。生产拥有的名字从生产常量 import 派生不重写——区主观察位经 `AREA_MAIN_STATIONS`，生产航点名常量全部经 `robot_protocol.waypoint_names` 派生（#578 收 SCENE_OBS 等、#618 补 home/spare_*，#679 下沉底座）；fake 子点位名经生产公式 `sub_station_name` 派生（公式锁在 `test_observation_stations.py`，#618：改名实验时该文件红为合法红）。测试引用点位名/位姿一律经此模块符号，不再手打字面量。
 - `tests/simulator/sim_testkit_data.py` 是 simulator 测试数据单一事实来源（issue #607）：航点透传标签 `SOURCE_AREA_OBS`/`TARGET_AREA_OBS` 只在此定义一次，simulator 测试引用一律经此符号。名字为 building 侧生产航点常量的仿真镜像，受依赖方向约束（simulator 不依赖 embodied_agent）不做 import，改名需人工对齐；命名加 `sim_` 前缀避免与 agent 侧 `testkit_data` 同名遮蔽（step_testkit 同款先例）。
 - `tests/embodied_agent/gui/payloads.py` 是 gui 测试请求体单一事实来源（issue #595 试点）：每个端点族一个工厂函数（`f(...核心语义参数..., **overrides)` 返回 dict），工厂实例化生产 Pydantic 请求模型并 `model_dump()`——字段名与字段默认值由生产模型单点拥有（改字段名/默认值只动模型，测试自动跟随），`overrides` 覆盖/追加个别字段（`{**Model(...).model_dump(), **overrides}`）。gui 路由测试的 HTTP 请求体一律经 payloads 工厂产出，不再手写 dict。

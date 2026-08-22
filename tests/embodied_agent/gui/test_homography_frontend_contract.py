@@ -33,8 +33,9 @@ def test_homography_step_endpoints_frontend_contract():
     assert "`/calibration/homography/step/${stepId}/confirm`" in api
     assert "`/calibration/homography/step/${stepId}/skip`" in api
 
-    # 视图：四步全经通用端点驱动（anchor/tip/sweep/review），序列视图驱动步骤条与卡片
-    assert "api.homographyStepConfirm('anchor')" in view
+    # 视图：四步全经通用端点驱动（tip/locate/sweep/review——issue #734 anchor 前置 start
+    # 记录后不再占步骤，locate 归中定位循环逐子阶段 confirm），序列视图驱动步骤条与卡片
+    assert "api.homographyStepConfirm('locate')" in view
     assert "api.homographyStepPrepare('tip', { side })" in view
     assert "api.homographyStepConfirm('tip', { side })" in view
     assert "api.homographyStepSkip('tip')" in view
@@ -65,8 +66,8 @@ def test_homography_session_jog_frontend_contract():
 
     # 视图：相机模型半区（会话进行区）嵌 compact 面板 module="homography"
     assert '<ArmMovePanel compact module="homography" />' in view
-    # anchor/tip 步骤保留（jog 就位语义不变，交互经面板）
-    assert "phase === 'anchor'" in view
+    # tip/locate 步骤保留（jog 就位语义不变，交互经面板；#734 anchor 前置后不再有 anchor 相位）
+    assert "phase === 'locate'" in view
     assert "phase === 'tip'" in view
     # 面板轴限制与后端会话守卫对齐（期 4b 评审 major-1）：仅平移词表含两会话模块，
     # 旋转键组隐藏 + 键盘旋转过滤；步长滑块上限对齐后端闭区间（评审 major-2）
@@ -157,7 +158,9 @@ def test_homography_wide_sweep_frontend_contract():
     assert 'v-model.number="gridStepYMm"' in view
     assert "startShapeName()" in view or "startShapeName" in view
     assert "`grid${cols}x${rows}`" in view
-    assert "gridStepYm: this.gridStepYMm === '' ? null : this.gridStepYMm" in view
+    # issue #734：步长可空 null = 自动（locate 反算铺满视野）——autoStep 开关下 X/Y 步长都置 null
+    assert "gridStepYm: this.autoStep ? null : (this.gridStepYMm === '' ? null : this.gridStepYMm)" in view
+    assert "gridStepMm: this.autoStep ? null : this.gridStepMm" in view
     # 会话恢复：参数化形状名还原为自定义行列模式、Y 步长回填
     assert r"const parametric = /^grid(\d+)x(\d+)$/.exec(this.gridShape)" in view
     assert "this.gridStepYMm = s.grid_step_y_mm != null ? s.grid_step_y_mm : ''" in view

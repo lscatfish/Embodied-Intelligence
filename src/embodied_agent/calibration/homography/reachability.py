@@ -189,8 +189,9 @@ def describe_gate_failure(
         f"{radius_m}m（含 {margin_m * 1000:.0f}mm 安全余量），最远 档{worst.tier_index + 1} 点{worst.point_index + 1} "
         f"({worst.x:.3f},{worst.y:.3f},{worst.z:.3f}) 距基座 {worst.distance_m:.4f}m。",
         current,
-        f"请调小步长/行列重新开始会话、调低配置 camera_tier_raises_m，"
-        f"或把标定块/观察位 {waypoint} 往基座方向挪动后直接重新 anchor（会话保留，无需取消）",
+        f"请调小步长/行列或调低配置 camera_tier_raises_m 后取消并重开会话（步长/行列变化"
+        f"必须重开）；把标定块/观察位 {waypoint} 往基座方向挪动同样有效（issue #734：anchor"
+        " 由 start 前置记录，挪块后须取消重开以重新记录）",
     ]
     return "".join(parts)
 
