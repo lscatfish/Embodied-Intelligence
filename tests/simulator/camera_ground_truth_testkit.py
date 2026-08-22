@@ -15,9 +15,10 @@
 
 内置 round-trip 自检（#697 设计风险 4：模型字段语义错配表现为静默坐标漂移而非
 红测试）：合成后用未参与拟合的新世界点投影精确像素 → 生产 ``transform`` 反解回
-世界坐标。校验位姿带 XY 平移与抬升（覆盖 ``columns_for`` 的 −Δx·h1−Δy·h2 与 t 修正）、
-目标面换高度（覆盖 h3_ref / w / anchor_touch_z 联合语义）；针孔零畸变下误差应为
-数值精度级，字段语义错配（单位 mm↔m、参考位姿、锚定面高度）必炸红。
+世界坐标。校验位姿带 XY 平移与抬升、目标面换高度（plane_touch_z ≠ anchor_touch_z），
+且相机抬升 − 平面抬升 = t ≠ 0——显式穿越 ``columns_for`` 的 −Δx·h1−Δy·h2 与
+t·w 修正（h3_ref / w / anchor_touch_z 联合语义，w 置零/错配必被检出）；针孔零
+畸变下误差应为数值精度级，字段语义错配（单位 mm↔m、参考位姿、锚定面高度）必炸红。
 """
 
 from __future__ import annotations
@@ -36,7 +37,10 @@ _REPROJECTION_TOL_PX = 0.05
 _ROUNDTRIP_TOL_M = 5e-4
 # round-trip 校验位姿相对标定基准的 XY 平移 / 抬升（米）：覆盖模型位姿修正全分支
 _CHECK_DXY = (0.04, -0.03)
-_CHECK_DZ = 0.03
+# 相机抬升须与 _CHECK_PLANE_LIFT 错开使 t = _CHECK_DZ − _CHECK_PLANE_LIFT ≠ 0：
+# 显式穿越 columns_for 的 t·w 分支（w 置零或语义错配会被自检检出；t=0 时该分支
+# 静默不参与，评审 #697 期 1 minor-2 曾证 w 置零检不出）
+_CHECK_DZ = 0.06
 # round-trip 校验的目标面抬升（米）：覆盖 plane_touch_z ≠ anchor_touch_z 的换平面解算
 _CHECK_PLANE_LIFT = 0.03
 # round-trip 校验点相对校验位姿光心的偏移（米）：避开拟合网格点，锁泛化而非插值
@@ -112,9 +116,10 @@ def _assert_roundtrip(
 ) -> None:
     """round-trip 自检：新世界点 → VirtualCamera 投影精确像素 → 生产模型反解。
 
-    校验位姿相对基准带 XY 平移 + 抬升、目标面带抬升（换平面），穿越生产
-    ``transform``（去畸变 + ``columns_for`` 位姿修正 + 单应求交）后应回到原世界点
-    ——reference_pose / h3_ref / w / anchor_touch_z 任一字段语义错配都会在此放大。
+    校验位姿相对基准带 XY 平移 + 抬升、目标面带抬升（换平面），且相机抬升 −
+    平面抬升 = t ≠ 0，穿越生产 ``transform``（去畸变 + ``columns_for`` 位姿修正
+    含 t·w 项 + 单应求交）后应回到原世界点——reference_pose / h3_ref / w /
+    anchor_touch_z 任一字段语义错配都会在此放大。
     """
     check_pose = replace(
         reference_pose,

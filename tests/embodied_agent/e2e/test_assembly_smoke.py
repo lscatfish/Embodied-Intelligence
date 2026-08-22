@@ -35,6 +35,7 @@ from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.vm.client import VmClient
+from robot_protocol.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS
 from simulator.net.robot_server import create_robot_server
@@ -117,7 +118,9 @@ async def stack(tmp_path):
         ),
     )
 
-    config = AppConfig(_env_file=None, vision_backend="opencv")
+    # 检测后端由下方显式 OpenCVDetectBackend.load_all 装配（config.vision_backend
+    # 在测试中零消费——非配置驱动，故不设该字段，避免误导读者）
+    config = AppConfig(_env_file=None)
     vm_client = VmClient("127.0.0.1", vision_server.port, timeout=5.0, image_dir=str(image_dir))
     robot_client = RobotClient("127.0.0.1", arm_server.port, timeout=5.0)
     backend = OpenCVDetectBackend.load_all(
@@ -190,8 +193,12 @@ class TestVisionChainAbsoluteCoords:
         assert obj.y == pytest.approx(block_y, abs=_POS_TOLERANCE_M)
         # z = 块顶接触高度（单目估高，见 _Z_TOLERANCE_M 注释）
         assert obj.z == pytest.approx(_BLOCK_TOP_TOUCH_Z, abs=_Z_TOLERANCE_M)
-        # 朝向对引擎真值 yaw（默认布局 BLUE yaw=-0.2rad；canonical 角 [-45°, 45°)）
-        assert obj.angle == pytest.approx(math.degrees(block.yaw), abs=_ANGLE_TOLERANCE_DEG)
+        # 朝向对引擎真值 yaw 折叠后的规范角（obj.angle 为 canonical 角 [-45°,45°)；
+        # 用生产 wrap_yaw_deviation_deg 折叠真值再断言，消除布局把 BLUE yaw 改到
+        # 规范区间外的脆性耦合）
+        assert obj.angle == pytest.approx(
+            wrap_yaw_deviation_deg(math.degrees(block.yaw)), abs=_ANGLE_TOLERANCE_DEG
+        )
         assert obj.capture_pose is capture_pose
 
 
