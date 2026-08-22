@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.calibration.placement_session import PlacementCorrectionError, PlacementCorrectionService
+from embodied_agent.gui.api.step_payload import validate_step_payload
 
 
 class PlacementStartRequest(BaseModel):
@@ -76,18 +77,26 @@ def create_placement_correction_router(service: PlacementCorrectionService) -> A
     @router.post("/session/step/{step_id}/prepare")
     async def placement_step_prepare(step_id: str, payload: dict | None = None):
         """当前步骤就位（通用序列端点，issue #672 期 3）；automatic 步由 start 驱动、
-        manual 步 jog 旁路就位，两步均为基类缺省无操作。"""
+        manual 步 jog 旁路就位，两步均为基类缺省无操作。
+
+        载荷类型校验见 step_payload（畸形 400，issue #704）。
+        """
+        body = validate_step_payload(payload)
         try:
-            return await service.prepare_step(step_id, payload)
+            return await service.prepare_step(step_id, body.model_dump(exclude_none=True))
         except PlacementCorrectionError as exc:
             _raise(exc)
 
     @router.post("/session/step/{step_id}/confirm")
     async def placement_step_confirm(step_id: str, payload: dict | None = None):
         """确认推进（通用序列端点，issue #672 期 3）；manual 步无载荷 confirm 即
-        指纹防护 + 样本落盘 + 释放 + 完成（序列完成清 marker 释放 gate）。"""
+        指纹防护 + 样本落盘 + 释放 + 完成（序列完成清 marker 释放 gate）。
+
+        载荷类型校验见 step_payload（畸形 400，issue #704）。
+        """
+        body = validate_step_payload(payload)
         try:
-            return await service.confirm_step(step_id, payload)
+            return await service.confirm_step(step_id, body.model_dump(exclude_none=True))
         except PlacementCorrectionError as exc:
             _raise(exc)
 

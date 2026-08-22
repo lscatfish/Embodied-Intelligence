@@ -18,6 +18,7 @@ from embodied_agent.calibration.verticality_session import (
     VerticalityCalibrationError,
     VerticalityCalibrationService,
 )
+from embodied_agent.gui.api.step_payload import validate_step_payload
 
 
 class VerticalityStartRequest(BaseModel):
@@ -35,12 +36,13 @@ def create_verticality_router(service: VerticalityCalibrationService) -> APIRout
 
     @router.get("")
     async def verticality_status():
+        """状态全量：会话字段 + 全局已落盘校正状态（idle 态展示删除入口等）。"""
         return await asyncio.to_thread(service.status_view)
 
     @router.get("/session")
     async def verticality_session_view():
-        """会话全量状态 + 序列聚合（``{sequence: [{id, label, state}], current, view}``，#672 期 3）。"""
-        return await asyncio.to_thread(service.status_view)
+        """会话视图 + 序列聚合（与 placement /session 契约对齐，issue #704）。"""
+        return await asyncio.to_thread(service.session_view)
 
     @router.post("/session/start")
     async def verticality_start(req: VerticalityStartRequest):
@@ -51,17 +53,25 @@ def create_verticality_router(service: VerticalityCalibrationService) -> APIRout
 
     @router.post("/session/step/{step_id}/prepare")
     async def verticality_step_prepare(step_id: str, payload: dict | None = None):
-        """当前步骤就位（通用序列端点，issue #672 期 3）；jogging 步为人工点动就位，缺省无操作。"""
+        """当前步骤就位（通用序列端点，issue #672 期 3）；jogging 步为人工点动就位，缺省无操作。
+
+        载荷类型校验见 step_payload（畸形 400，issue #704）。
+        """
+        body = validate_step_payload(payload)
         try:
-            return await service.prepare_step(step_id, payload)
+            return await service.prepare_step(step_id, body.model_dump(exclude_none=True))
         except VerticalityCalibrationError as exc:
             _raise(exc)
 
     @router.post("/session/step/{step_id}/confirm")
     async def verticality_step_confirm(step_id: str, payload: dict | None = None):
-        """确认推进（通用序列端点，issue #672 期 3）；jogging 步无载荷 confirm 即解算落盘。"""
+        """确认推进（通用序列端点，issue #672 期 3）；jogging 步无载荷 confirm 即解算落盘。
+
+        载荷类型校验见 step_payload（畸形 400，issue #704）。
+        """
+        body = validate_step_payload(payload)
         try:
-            return await service.confirm_step(step_id, payload)
+            return await service.confirm_step(step_id, body.model_dump(exclude_none=True))
         except VerticalityCalibrationError as exc:
             _raise(exc)
 

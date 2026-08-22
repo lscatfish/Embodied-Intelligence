@@ -149,11 +149,11 @@ async def _touch_at(robot: FakeRobot, service: PlaneCalibrationService, z: float
 @pytest.mark.parametrize(
     ("step_mm", "expected"),
     [
-        (0.5, True),   # 闭区间下端点
+        (0.5, True),  # 闭区间下端点
         (10.0, True),  # 闭区间上端点
         (0.49, False),  # 下端点之外
         (10.01, False),  # 上端点之外（贴近工件触摸大步长危险）
-        (7.0, True),   # 区间内非步长表成员（统一面板滑块自由值）
+        (7.0, True),  # 区间内非步长表成员（统一面板滑块自由值）
         (0.3, False),
     ],
 )
@@ -209,9 +209,10 @@ async def test_slot_floor_is_touch_median(tmp_path):
 @pytest.mark.asyncio
 async def test_partial_visibility_tolerated(tmp_path):
     """一帧只看到部分槽（掉 2 色）也正常入账，confirm 只警告不阻断。"""
-    service, robot, _store = _make_service(tmp_path)
-    detection = service._detection
+    robot = FakeRobot()
+    detection = FakePlaneDetection(robot)
     detection.miss = {to_en("黄"), to_en("紫")}
+    service, robot, _store = _make_service(tmp_path, robot=robot, detection=detection)
     await service.start(color=EN_RED)
     await service.confirm_step("slot", CAPTURE)
     view = service.session_view()
@@ -225,10 +226,11 @@ async def test_partial_visibility_tolerated(tmp_path):
 @pytest.mark.asyncio
 async def test_multi_detect_skips_frame_and_warns(tmp_path):
     """一帧某色 ≥2 检测（疑似托盘残留物块）→ 该色当帧不入账 + 警告；下一帧正常入账。"""
-    service, _robot, _store = _make_service(tmp_path)
-    detection = service._detection
-    await service.start(color=EN_RED)
+    robot = FakeRobot()
+    detection = FakePlaneDetection(robot)
     detection.multi[EN_RED] = 2
+    service, _robot, _store = _make_service(tmp_path, robot=robot, detection=detection)
+    await service.start(color=EN_RED)
     await service.confirm_step("slot", CAPTURE)
     view = service.session_view()
     assert view["slot_counts"].get(EN_RED, 0) == 0
@@ -242,9 +244,10 @@ async def test_multi_detect_skips_frame_and_warns(tmp_path):
 @pytest.mark.asyncio
 async def test_coverage_insufficient_warns_but_not_blocks(tmp_path):
     """覆盖不足（1 槽 / 1 样本）只警告不阻断，仍可确认进入阶段 B。"""
-    service, robot, _store = _make_service(tmp_path)
-    detection = service._detection
+    robot = FakeRobot()
+    detection = FakePlaneDetection(robot)
     detection.miss = {to_en(c) for c in ("橙", "黄", "绿", "蓝", "紫")}
+    service, robot, _store = _make_service(tmp_path, robot=robot, detection=detection)
     await service.start(color=EN_RED)
     await service.confirm_step("slot", CAPTURE)  # 仅 RED 1 样本
     await _touch_at(robot, service, SLOT_FLOOR_TOUCH)
@@ -258,9 +261,10 @@ async def test_coverage_insufficient_warns_but_not_blocks(tmp_path):
 async def test_slot_confirm_requires_touch_samples(tmp_path):
     """零触摸确认盘面 → 显式报错（全触摸链后触摸是唯一存档来源，issue #660），
     本步不完成、游标停在 slot。"""
-    service, _robot, _store = _make_service(tmp_path)
-    detection = service._detection
+    robot = FakeRobot()
+    detection = FakePlaneDetection(robot)
     detection.miss = set(ZH_TO_EN.values())
+    service, _robot, _store = _make_service(tmp_path, robot=robot, detection=detection)
     await service.start(color=EN_RED)
     await service.confirm_step("slot", CAPTURE)  # 全空检，无视觉样本（即使有也不再顶存档）
     with pytest.raises(PlaneCalibrationError, match="还没有任何盘面触摸样本"):
@@ -508,8 +512,10 @@ async def test_touch_requires_drop_below_observation(tmp_path):
 @pytest.mark.asyncio
 async def test_cross_check_warns_on_vision_touch_deviation(tmp_path):
     """交叉校验（issue #660）：视觉估高与触摸盘面偏差 >3mm → 警告不阻断，存档以触摸为准。"""
-    service, robot, _store = _make_service(tmp_path)
-    service._detection.slot_z_offset = 0.005  # 视觉估高比触摸高 5mm（渗色/漂移场景）
+    robot = FakeRobot()
+    detection = FakePlaneDetection(robot)
+    detection.slot_z_offset = 0.005  # 视觉估高比触摸高 5mm（渗色/漂移场景）
+    service, robot, _store = _make_service(tmp_path, robot=robot, detection=detection)
     await service.start(color=EN_RED)
     await service.confirm_step("slot", CAPTURE)  # 视觉样本（偏高 5mm）
     await _touch_at(robot, service, SLOT_FLOOR_TOUCH)

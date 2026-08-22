@@ -35,6 +35,7 @@ from embodied_agent.gui.api.placement_correction import (
     PlacementStartRequest,
     SampleActivationRequest,
 )
+from embodied_agent.gui.api.step_payload import StepPayload
 from embodied_agent.gui.api.zones import ZoneGotoRequest
 from embodied_agent.robot.waypoint import SOURCE_AREA_OBS
 
@@ -156,3 +157,12 @@ def motion_module(module: str, force: bool = False, **overrides: object) -> dict
 def motion_jog(module: str, axis: str, direction: int, **overrides: object) -> dict:
     """POST /api/motion/jog 请求体（步长派生模型默认：平移 10mm / 旋转 5°）。"""
     return {**MotionJogRequest(module=module, axis=axis, direction=direction).model_dump(), **overrides}
+
+
+def step_payload(**fields: object) -> dict:
+    """POST .../step/{step_id}/prepare|confirm 请求体（issue #704：四会话通用步骤载荷）。
+
+    步骤语义字段（side/action/index）全可选，按调用点显式给；缺省产出空载荷
+    （等价无 body 的确认语义）。
+    """
+    return StepPayload(**fields).model_dump(exclude_none=True)

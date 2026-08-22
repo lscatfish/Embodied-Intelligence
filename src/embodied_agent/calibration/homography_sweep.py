@@ -39,7 +39,7 @@ except ImportError:
     cv2 = None  # type: ignore[assignment]
 
 from embodied_agent.calibration.camera_model_store import CameraModelStore, effective_camera_model
-from embodied_agent.calibration.capture_utils import CaptureError, capture_task_card, detect_frame
+from embodied_agent.calibration.capture_utils import capture_for_session, detect_frame
 from embodied_agent.calibration.cup_eccentricity import CupEccentricityError, solve_cup_eccentricity
 from embodied_agent.calibration.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
 from embodied_agent.calibration.placement import RigidCorrection, apply_correction
@@ -557,7 +557,7 @@ class SweepPointScanner:
         await self._motion.move_sweep(replace(base, x=base.x + dx, y=base.y + dy, z=tier_z))
         pose_i = await robot.get_pose()  # 实测位姿：恒等式按实际到达位置合成
 
-        image_path = await self._capture()
+        image_path = await capture_for_session(self._get_context, HomographySessionError)
         image = await asyncio.to_thread(cv2.imread, image_path)
         if image is None:
             raise HomographySessionError(f"无法读取图像: {image_path}")
@@ -624,13 +624,6 @@ class SweepPointScanner:
             "collected": session.tier_index * points_per_tier + session.point_index,
             "total": total,
         }
-
-    async def _capture(self) -> str:
-        """统一标定拍照：共享原语（capture_utils），错误转会话业务错误（REST 502）。"""
-        try:
-            return await capture_task_card(self._get_context)
-        except CaptureError as exc:
-            raise HomographySessionError(exc.detail, status_code=exc.status_code) from exc
 
 
 class SweepStep(HomographyStep):
@@ -946,9 +939,7 @@ class HomographySweepService:
         )
         return tuple(step_cls(deps) for step_cls in HOMOGRAPHY_SEQUENCE)
 
-    def _aggregate_view(
-        self, session: CameraCalibrationSession, result: dict | None = None
-    ) -> dict:
+    def _aggregate_view(self, session: CameraCalibrationSession, result: dict | None = None) -> dict:
         """聚合游标派生字段（phase/sequence/current/view）——前端步骤条与相位语义连续。
 
         result 为 None 时基于 ``session.view()`` 新建；否则原地补齐并返回。

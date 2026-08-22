@@ -37,6 +37,19 @@ async def capture_task_card(get_context: Callable) -> str:
     return image_path
 
 
+async def capture_for_session(get_context: Callable, session_error: Callable) -> str:
+    """统一标定拍照 + CaptureError 转会话业务错误（homography/plane 共用形态，#704）。
+
+    两会话错误类（HomographySessionError / PlaneCalibrationError）构造签名同形
+    ``（detail, status_code=...）``——错误转换在此单点实现，会话服务不再各自包
+    try/except 包装。
+    """
+    try:
+        return await capture_task_card(get_context)
+    except CaptureError as exc:
+        raise session_error(exc.detail, status_code=exc.status_code) from exc
+
+
 async def detect_frame(detection: DetectionService, image, color: str, waypoint: str, *, vision_backend: str):
     """统一帧检测：OpenCV 模式仅档案策略（无档案回退默认）；VM 模式纯默认阈值。"""
     policy = SearchPolicy.PROFILE_THEN_DEFAULT if vision_backend == "opencv" else SearchPolicy.DEFAULT_ONLY
@@ -67,4 +80,4 @@ async def estimate_touch_zs(model, detections: list[dict], capture_pose, size_mm
     return estimates
 
 
-__all__ = ["CaptureError", "capture_task_card", "detect_frame", "estimate_touch_zs"]
+__all__ = ["CaptureError", "capture_for_session", "capture_task_card", "detect_frame", "estimate_touch_zs"]

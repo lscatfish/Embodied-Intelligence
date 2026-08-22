@@ -765,14 +765,14 @@ class TestPlaneCalibrationAPI:
     """平面标定 REST 端点（模块 2）。"""
 
     def test_status_and_start_require_published_model(self, plane_app):
-        """status 初始 active=False；模型未发布时 start 明确 400「请先完成相机模型标定」。"""
+        """session 初始 active=False；模型未发布时 start 明确 400「请先完成相机模型标定」。"""
         client, gui, detection, store, robot = plane_app
         # 先删掉模型，验证前置校验
         assert store.discard() is True
         resp = client.post("/api/calibration/plane/start", json={"color": EN_RED})
         assert resp.status_code == 400
         assert "请先完成相机模型标定" in resp.json()["detail"]
-        assert client.get("/api/calibration/plane/status").json() == {"active": False}
+        assert client.get("/api/calibration/plane/session").json() == {"active": False}
 
     def test_full_plane_session_via_rest(self, plane_app):
         """REST 全链路（全触摸链，issue #660/#661；#672 期 3 序列引擎形态）：start →
@@ -837,7 +837,7 @@ class TestPlaneCalibrationAPI:
         resp = client.post("/api/calibration/plane/cancel")
         assert resp.status_code == 200
         assert resp.json() == {"ok": True, "active": False}
-        assert client.get("/api/calibration/plane/status").json() == {"active": False}
+        assert client.get("/api/calibration/plane/session").json() == {"active": False}
         assert gui.motion_hub.active is None
         assert store.load().plane_archives is None  # 取消不写存档
 
@@ -852,6 +852,20 @@ class TestPlaneCalibrationAPI:
             ).status_code
             == 400
         )
+
+    def test_step_payload_type_errors_are_400_not_500(self, plane_app):
+        """步骤载荷类型校验（issue #704 子项 2）：grid_sweep 的 index 非 int 等畸形
+        载荷在类型层拦截为 400（原先原始 dict 穿透到服务内比较 TypeError → 500）；
+        词表外 action 同层 400。"""
+        client, gui, detection, store, robot = plane_app
+        assert client.post("/api/calibration/plane/start", json={"color": EN_RED}).status_code == 200
+        resp = client.post("/api/calibration/plane/step/slot/confirm", json={"action": "grid_sweep", "index": "3"})
+        assert resp.status_code == 400
+        assert "步骤载荷不合法" in resp.json()["detail"]
+        resp = client.post("/api/calibration/plane/step/slot/confirm", json={"action": "nudge"})
+        assert resp.status_code == 400
+        # 未知字段同样 400（拼写错误不静默忽略）
+        assert client.post("/api/calibration/plane/step/slot/confirm", json={"typo": 1}).status_code == 400
 
 
 class TestTipTouchApi:

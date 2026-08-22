@@ -7,6 +7,8 @@
   身份（issue #667 期 4c 评审修复）：`?holder=<module>` 声明轮询者模块，
   仅当轮询者 = debug 且 debug 恰为当前持有者时续租（页面在场即轮询即
   心跳）；其他模块与无参数调用只读不续——切页后 debug 租约超时自然释放；
+- GET  /motion/step-options：各会话模块离散步长档位表（issue #704 前后端
+  单源——后端 *_STEPS_* 常量唯一事实来源，前端步长下拉经此获取）；
 - POST /motion/activate {module, force?}：激活（幂等；冲突 409 + active）；
   force=True 强制接管仅对 debug 模块开放（其余 403），写审计日志；
 - POST /motion/deactivate {module}：释放（仅持有者生效）；
@@ -32,8 +34,18 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.calibration.homography_sweep import HomographySessionError, HomographySweepService
-from embodied_agent.calibration.placement_session import PlacementCorrectionError, PlacementCorrectionService
+from embodied_agent.calibration.placement_session import (
+    ROTATION_STEPS_DEG as PLACEMENT_ROTATION_STEPS_DEG,
+)
+from embodied_agent.calibration.placement_session import (
+    TRANSLATION_STEPS_MM,
+    PlacementCorrectionError,
+    PlacementCorrectionService,
+)
 from embodied_agent.calibration.plane_session import PlaneCalibrationError, PlaneCalibrationService
+from embodied_agent.calibration.verticality_session import (
+    ROTATION_STEPS_DEG as VERTICALITY_ROTATION_STEPS_DEG,
+)
 from embodied_agent.calibration.verticality_session import (
     VerticalityCalibrationError,
     VerticalityCalibrationService,
@@ -51,6 +63,18 @@ from embodied_agent.robot.motion_hub import (
 # 强制接管仅对 debug 模块开放（issue #667 拍板"防误抢会话"的服务端兜底；
 # 会话模块由流程自身 activate，无需 force，此限制跨期一致）
 FORCE_TAKEOVER_MODULE = "debug"
+
+# 离散步长档位表（issue #704 前后端单源）：后端各会话 *_STEPS_* 常量是唯一事实
+# 来源（服务端 jog 对档位精确匹配，非等距），前端步长下拉经 GET /motion/step-options
+# 获取——改档只动会话常量，不再双端同步。homography/plane（闭区间校验）与 debug
+# 无离散档位，不在表内（前端保持滑块）。
+MODULE_STEP_OPTIONS = {
+    "placement": {
+        "translation": list(TRANSLATION_STEPS_MM),
+        "rotation": list(PLACEMENT_ROTATION_STEPS_DEG),
+    },
+    "verticality": {"rotation": list(VERTICALITY_ROTATION_STEPS_DEG)},
+}
 
 _ARM_COMM_ERRORS = (ConnectionError, RobotCommandError)
 
@@ -136,6 +160,15 @@ def create_motion_control_router(
             hub.heartbeat("debug")
         return {"active": hub.active}
 
+    @router.get("/motion/step-options")
+    async def motion_step_options():
+        """各会话模块的离散步长档位表（issue #704 前后端单源；前端步长下拉数据源）。
+
+        形状：``{module: {translation?: [...], rotation?: [...]}}``——登记的模块步长
+        用下拉；不在表内的模块（homography/plane/debug）保持滑块（闭区间/自由值）。
+        """
+        return MODULE_STEP_OPTIONS
+
     @router.post("/motion/activate")
     async def motion_activate(req: MotionModuleRequest):
         if req.force and req.module != FORCE_TAKEOVER_MODULE:
@@ -205,7 +238,11 @@ def create_motion_control_router(
                 await manual.move_relative(*deltas)
                 return {"ok": True, "module": req.module, "moved": {"dx": deltas[0], "dy": deltas[1], "dz": deltas[2]}}
             await manual.rotate_relative(*deltas)
-            return {"ok": True, "module": req.module, "rotated": {"droll": deltas[0], "dpitch": deltas[1], "dyaw": deltas[2]}}
+            return {
+                "ok": True,
+                "module": req.module,
+                "rotated": {"droll": deltas[0], "dpitch": deltas[1], "dyaw": deltas[2]},
+            }
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except _ARM_COMM_ERRORS as exc:

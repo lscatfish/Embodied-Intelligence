@@ -5,6 +5,7 @@ const api = vi.hoisted(() => ({
   debugArmPose: vi.fn(),
   debugArmStatus: vi.fn(),
   motionActive: vi.fn(),
+  motionStepOptions: vi.fn(),
   motionActivate: vi.fn(),
   motionDeactivate: vi.fn(),
   motionJog: vi.fn(),
@@ -55,6 +56,12 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4，4c 终态�
   beforeEach(() => {
     for (const mock of Object.values(api)) mock.mockReset()
     api.getWaypoints.mockResolvedValue({})
+    // 离散步长档位表后端单源（issue #704）：/motion/step-options 下发生产常量，
+    // 测试 mock 用与后端一致的代表性值（单源一致性由后端契约测试锁）
+    api.motionStepOptions.mockResolvedValue({
+      placement: { translation: [0.1, 0.5, 1, 2, 5, 10], rotation: [0.1, 0.5, 1, 2, 5] },
+      verticality: { rotation: [0.1, 0.5, 1, 2, 5] },
+    })
     pollers.length = 0
   })
 
@@ -292,9 +299,10 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4，4c 终态�
     expect(api.motionJog).toHaveBeenCalledWith('verticality', 'roll', 1, wrapper.vm.posStep, wrapper.vm.rotStep)
   })
 
-  it('离散档位模块（placement/verticality）步长用下拉且档位与后端词表一致（期 4c）', async () => {
+  it('离散档位模块（placement/verticality）步长用下拉且档位经 /motion/step-options 下发（期 4c；#704 单源）', async () => {
     const placement = mountPanel({ compact: true, module: 'placement' })
     await flushPromises()
+    expect(api.motionStepOptions).toHaveBeenCalled()  // 档位表来自后端端点，前端无字面量
     // select = 平移/旋转两个步长下拉（sliders 区在前）+ 点位下拉（waypoints）；步长无滑块
     const selects = placement.findAll('select')
     expect(selects.length).toBe(3)

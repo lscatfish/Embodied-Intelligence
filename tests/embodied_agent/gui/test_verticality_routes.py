@@ -61,6 +61,26 @@ def test_delete_correction_returns_public_contract(client):
     assert body["correction_angle_deg"] is None
 
 
+def test_session_view_excludes_global_correction_fields(client):
+    """/session 与根 GET /verticality 分工（issue #704）：会话视图不含全局已落盘
+    校正状态（calibrated/correction_angle_deg/reference/measured_at——根端点专属），
+    但保留序列聚合与会话字段——与 placement /session 契约形状对齐。"""
+    assert client.client.post("/api/verticality/session/start", json={"scene_confirmed": True}).status_code == 200
+
+    session = client.client.get("/api/verticality/session").json()
+    for global_field in ("calibrated", "correction_angle_deg", "reference", "measured_at"):
+        assert global_field not in session
+    assert session["stage"] == "jogging"
+    assert [step["id"] for step in session["sequence"]] == ["jogging"]
+    assert session["current"] == "jogging"
+
+    # 根端点仍是平铺全量（前端零改动的字段形状不变）
+    status = client.client.get("/api/verticality").json()
+    assert status["stage"] == "jogging"
+    assert "calibrated" in status
+    assert status["sequence"] == session["sequence"]
+
+
 def test_delete_correction_requires_confirmation(client):
     """不带 confirmed=true 时拒绝删除（409 confirmation_required），落盘保留。"""
     assert client.client.post("/api/verticality/session/start", json={"scene_confirmed": True}).status_code == 200

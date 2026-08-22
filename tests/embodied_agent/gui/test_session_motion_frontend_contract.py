@@ -52,10 +52,13 @@ def test_arm_panel_axis_vocab_matches_backend_session_guards():
     panel = _read("components/ArmMovePanel.vue")
     assert "const ROTATION_ONLY_MODULES = ['verticality']" in panel
     assert "const TRANSLATION_ONLY_MODULES = ['homography', 'plane']" in panel
-    # 离散步长档位与后端 *_STEPS_* 常量一致（服务端精确匹配，UI 不提供必然失败的值）
-    assert "const MODULE_STEP_OPTIONS = {" in panel
-    assert "translation: [0.1, 0.5, 1, 2, 5, 10]" in panel  # placement TRANSLATION_STEPS_MM
-    assert "rotation: [0.1, 0.5, 1, 2, 5]" in panel  # placement/verticality ROTATION_STEPS_DEG
+    # 离散步长档位单源（issue #704）：前端不再持有档位字面量（后端 *_STEPS_* 常量
+    # 唯一事实来源），面板 mounted 经 /motion/step-options 拉取——单源一致性由
+    # test_motion_control_routes::test_step_options_serve_backend_constants 锁
+    assert "MODULE_STEP_OPTIONS = {" not in panel
+    assert "translation: [0.1" not in panel
+    assert "rotation: [0.1" not in panel
+    assert "motionStepOptions" in panel
     # module prop 必填：面板即模块，不存在互斥体系外的运动面板
     assert "module: { type: String, required: true }" in panel
 

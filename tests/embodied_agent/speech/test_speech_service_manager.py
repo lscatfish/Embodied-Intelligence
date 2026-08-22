@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from embodied_agent.config import AppConfig
+from embodied_agent.gui.ops import speech_service
 from embodied_agent.gui.ops.speech_service import REPO_ROOT, LocalSpeechServiceManager
 
 
@@ -79,11 +82,8 @@ def test_stop_terminates_and_kills(manager):
     """stop() 语义：terminate 超时兜底 kill，进程句柄清空。
 
     端口反查（_find_pid_by_port → netstat）是 I/O 边界，替身为不占用——真实调用
-    会在中文 Windows + PYTHONUTF8=1 环境下让 subprocess 读线程按 utf-8 解码
-    netstat 的 GBK 表头（"活动连接" 首字节 0xbb）崩溃，PytestUnhandledThread
-    ExceptionWarning 漂移归因到并发中的任意测试（issue #700，曾误报到
-    tests/simulator/test_e2e_assembly）。生产侧 netstat 解码容错属 src 改动，
-    另行开票处理，不在测试侧修。
+    会拉起系统命令（netstat/lsof 不进单测）。netstat 的解码容错（GBK 表头坏字节
+    不炸）由 test_find_pid_by_port_tolerates_gbk_bad_bytes 锁，本测试只锁 stop 语义。
     """
     fake_proc = MagicMock()
     fake_proc.terminate = MagicMock()
@@ -98,6 +98,37 @@ def test_stop_terminates_and_kills(manager):
     fake_proc.terminate.assert_called_once()
     fake_proc.kill.assert_called_once()
     assert manager._proc is None
+
+
+def test_find_pid_by_port_tolerates_gbk_bad_bytes(manager):
+    """netstat 输出的 GBK 表头坏字节不炸解码、TCP 行 PID 照常解析（issue #711）。
+
+    替身只伪造 I/O 命令本身（netstat → 打印同形状字节的 python -c），生产传给
+    subprocess 的解码参数（text/errors="replace"）经 kwargs 透传真实作用于解码
+    路径——PYTHONUTF8=1 下若无 errors="replace"，GBK 表头（「活动连接」首字节
+    0xbb）会让读线程按 utf-8 解码抛异常、异常被吞后 PID 恒 None，本测试即红。
+    """
+    gbk_header = "活动连接".encode("gbk") + b"\r\n\r\n"
+    tcp_line = b"  TCP    0.0.0.0:8765    0.0.0.0:0    LISTENING    4321\r\n"
+    payloads = {
+        # Windows netstat 分支：GBK 表头 + ASCII TCP 行
+        "netstat": gbk_header + tcp_line,
+        # POSIX lsof 分支：ASCII PID
+        "lsof": b"4321\n",
+    }
+    captured_kwargs = {}
+    real_run = subprocess.run  # patch 前保存真实入口（fake 内调用，防 mock 自递归）
+
+    def fake_run(args, **kwargs):
+        tool = "netstat" if args[0] == "netstat" else "lsof"
+        captured_kwargs.update(kwargs)
+        code = "import sys; sys.stdout.buffer.write(%r)" % payloads[tool]
+        return real_run([sys.executable, "-c", code], **kwargs)
+
+    with patch.object(speech_service.subprocess, "run", side_effect=fake_run):
+        assert manager._find_pid_by_port() == 4321
+    # 解码容错参数显式存在（回归防线：删除 errors="replace" 即红）
+    assert captured_kwargs.get("errors") == "replace"
 
 
 def test_status_returns_not_running_when_port_closed(manager):

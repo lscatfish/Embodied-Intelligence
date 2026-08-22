@@ -58,6 +58,12 @@ def create_calibration_router(gui: GuiServer, calibration) -> APIRouter:
                 else:
                     batch = await ctx.vision.detect_blocks_with_evidence(req.color, pose, waypoint=waypoint)
                 objects = []
+                # strict zip 是对齐不变量断言（编程错误硬抛，issue #709 核定），不是
+                # 业务校验：backend._detect_from_image 在同一循环内同步构建 objects
+                # 与 kept_detections（估高越界的检测两侧同步剔除），该不变量
+                # 「batch.detections[i] 恒为 batch.objects[i] 的同源检测」由生产侧
+                # 保障且回归锁在 test_opencv_tracer（#673）——长度不齐只可能来自
+                # 生产者 bug，应当炸而非降级。
                 for obj, detection in zip(batch.objects, batch.detections, strict=True):
                     objects.append(
                         {

@@ -193,14 +193,10 @@ const JOG_INTERVAL_MS = 200
 const TRANSLATION_ONLY_MODULES = ['homography', 'plane']
 const ROTATION_ONLY_MODULES = ['verticality']
 
-// 离散步长档位（issue #667 期 4c）：placement/verticality 服务端对步长精确匹配
-// 离散档位表（非等距，滑块无法表达），登记的模块步长用下拉（选项与后端
-// *_STEPS_* 常量对齐）；homography/plane（闭区间校验）与 debug 保持滑块
-const MODULE_STEP_OPTIONS = {
-  placement: { translation: [0.1, 0.5, 1, 2, 5, 10], rotation: [0.1, 0.5, 1, 2, 5] },
-  verticality: { rotation: [0.1, 0.5, 1, 2, 5] },
-}
-
+// 离散步长档位（issue #667 期 4c；#704 单源化）：placement/verticality 服务端对
+// 步长精确匹配离散档位表（非等距，滑块无法表达），档位表后端 *_STEPS_* 常量
+// 唯一拥有、经 GET /motion/step-options 获取（mounted 时拉取，见 loadStepOptions）；
+// homography/plane（闭区间校验）与 debug 保持滑块
 // 焦点在可输入元素上时不响应键盘 jog（否则输入框打字 W/A/S/D 会误触机械臂）
 function isEditableTarget(t) {
   if (!t || !t.tagName) return false
@@ -224,6 +220,9 @@ export default {
       connected: false,
       // 统一运动控制：当前激活模块 ID（null = 空闲）；无 module prop 时轮询不请求
       motionActive: null,
+      // 离散步长档位表（issue #704 单源）：后端经 /motion/step-options 下发，
+      // null = 未加载（滑块形态）
+      stepOptionsMap: null,
       posStep: 10,
       rotStep: 5,
       waypoints: [],
@@ -259,9 +258,9 @@ export default {
     rotationOnly() {
       return ROTATION_ONLY_MODULES.includes(this.module)
     },
-    // 离散步长档位（词表见 MODULE_STEP_OPTIONS）：有档位用下拉，无档位用滑块
+    // 离散步长档位（后端单源，issue #704）：有档位用下拉，无档位（含未加载）用滑块
     stepOptions() {
-      return MODULE_STEP_OPTIONS[this.module] || null
+      return (this.stepOptionsMap || {})[this.module] || null
     },
     // 平移步长滑块边界（issue #667 期 4b 评审 major-2）：会话模块对齐后端闭区间
     // 0.5~10mm（服务端超上限拒绝，UI 不提供必然失败的值）；debug 保持既有 1~50 档
@@ -298,6 +297,7 @@ export default {
     window.addEventListener('blur', this.stopJog)
     document.addEventListener('visibilitychange', this.onVisibility)
     this.loadWaypoints()
+    this.loadStepOptions()
     if (!this.compact) {
       this.loadLimits()
     }
@@ -341,6 +341,13 @@ export default {
           .sort((a, b) => Number(b.pinned) - Number(a.pinned))
         if (this.waypoints.length && !this.wpName) this.wpName = this.waypoints[0].key
       } catch (e) { /* 忽略 */ }
+    },
+    // 离散步长档位表（issue #704 单源）：后端 *_STEPS_* 常量唯一事实来源；拉取失败
+    // 保留滑块形态（此时后端不可达，jog 亦不可用，不另设兜底档位）
+    async loadStepOptions() {
+      try {
+        this.stepOptionsMap = await api.motionStepOptions()
+      } catch (e) { /* 忽略：保留滑块形态 */ }
     },
     // 软限幅：挂载时读当前值（与设置页同一份 AppConfig）
     async loadLimits() {
