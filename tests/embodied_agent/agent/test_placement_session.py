@@ -132,6 +132,24 @@ class TestStart:
         assert harness.store.load_session_marker()["held"] is True
 
     @pytest.mark.asyncio
+    async def test_automatic_pick_presses_down_with_archives(self, tmp_path):
+        """教学轮 pick 在有台面存档+块高时经公共方法得到含下压目标（issue #637 唯一行为变化）。
+
+        无存档（VM 语义）路径原 z 不动由既有测试隐式覆盖；此处补有存档变体：
+        FakePlacementVision 注入台面触摸 + 块高，走生产 assemble_pick_target 单点
+        （z = 台面触摸 + 块高 − grip_press_m，默认 4mm），与生产/补偿学习同一全触摸链。
+        """
+        vision = FakePlacementVision(
+            image_dir=tmp_path / "images",
+            table_touch_z=0.041,
+            block_height=0.03,
+        )
+        harness = _build(tmp_path, vision=vision)
+        await harness.service.start(block_color="红", tray_color="黄", scene_confirmed=True)
+        assert len(harness.motion.picks) == 1
+        assert harness.motion.picks[0].z == pytest.approx(0.041 + 0.03 - 0.004)
+
+    @pytest.mark.asyncio
     async def test_scene_unconfirmed_rejected_and_gate_released(self, harness):
         with pytest.raises(PlacementCorrectionError) as exc:
             await harness.service.start(block_color="红", tray_color="黄", scene_confirmed=False)

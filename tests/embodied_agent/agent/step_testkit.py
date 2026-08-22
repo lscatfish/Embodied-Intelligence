@@ -684,6 +684,7 @@ class FakePlacementMotion:
     def __init__(self, robot: FakePlacementRobot):
         self._robot = robot
         self.calls: list[str] = []
+        self.picks: list = []  # 抓取目标留痕（issue #637 教学轮 pick 高度断言用）
 
     async def move_to_source_observation(self):
         self.calls.append("source_obs")
@@ -697,6 +698,7 @@ class FakePlacementMotion:
 
     async def pick_block(self, target):
         self.calls.append("pick")
+        self.picks.append(target)
         return True
 
     async def move_to_place_hover(self, pose):
@@ -750,11 +752,24 @@ class FakePlacementMotionManager:
 
 
 class FakePlacementVision(VmHeightSeam):
-    def __init__(self, *, block_found=True, tray_found=True, probe_ok=True, image_dir=None):
+    def __init__(
+        self,
+        *,
+        block_found=True,
+        tray_found=True,
+        probe_ok=True,
+        image_dir=None,
+        table_touch_z=None,
+        block_height=None,
+    ):
         self.block_found = block_found
         self.tray_found = tray_found
         self.probe_ok = probe_ok
         self._image_dir = image_dir
+        # #637 高度存档 seam：None = VM 后端无存档（build_pick_target 原 z 不动），
+        # 注入值经生产 assemble_pick_target 单点组装（与 FakeCompensationVision 同款）
+        self._table_touch_z = table_touch_z
+        self._block_height_m = block_height
 
     async def probe(self):
         return self.probe_ok
@@ -794,6 +809,18 @@ class FakePlacementVision(VmHeightSeam):
             else None
         )
         return self._result(tray, "tray.jpg")
+
+    def table_plane_touch_z(self):
+        return self._table_touch_z
+
+    def block_height_m(self):
+        return self._block_height_m
+
+    def build_pick_target(self, block, *, press_m):
+        """高度组装复用生产单点（issue #637）：本 fake 只注入存档数据，不复制公式。"""
+        return assemble_pick_target(
+            block, press_m=press_m, table_touch_z=self._table_touch_z, block_height_m=self._block_height_m
+        )
 
 
 class FakeRobotService:
