@@ -40,6 +40,9 @@ KEYWORDS_FILE = REPO_ROOT / "kws" / "keywords_xiaoju.txt"
 # （录音 (34)/(60).wav）在入库时已排除，无需运行时过滤（issue #234）
 TRAIN_DATA = REPO_ROOT / "tests" / "embodied_agent" / "data" / "kws_samples"
 
+# skipif 登记（#686，环境在线性）：守卫条件 = kws/<模型目录>/ 首个模型文件存在；
+# 依赖资源 = sherpa-onnx KWS 唤醒模型（kws/ 下模型文件 gitignore，获取方式见
+# kws/README.md；精剪评估样本已入库 kws_samples）。模型缺失时跳过。
 pytestmark = pytest.mark.skipif(
     not (KWS_MODEL_DIR / kws_model_files()[0]).exists(),
     reason="KWS model not available（模型获取见 kws/README.md）",

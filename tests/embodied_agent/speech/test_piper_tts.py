@@ -10,6 +10,9 @@ import pytest
 from embodied_agent.speech.engines.piper_tts import PiperTTS
 
 
+# skipif 登记（#686，环境在线性）：守卫条件 = 环境变量 AUBO_SPEECH_TTS_MODEL_PATH
+# 已设置且路径存在；依赖资源 = piper TTS 模型文件（speech_models/tts，gitignore，
+# 现场机才有）。模型离线时跳过，不构造假模型。
 @pytest.mark.skipif(
     not os.getenv("AUBO_SPEECH_TTS_MODEL_PATH") or not os.path.exists(os.getenv("AUBO_SPEECH_TTS_MODEL_PATH")),
     reason="TTS model not available",

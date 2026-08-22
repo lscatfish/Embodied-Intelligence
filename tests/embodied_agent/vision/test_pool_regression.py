@@ -33,6 +33,10 @@ _PHOTOS_DIR = _PACK4 / "photos"
 _PROFILE_DIR = _PACK4 / "calibration/colors"
 _ARTIFACTS = _REPO_ROOT / "data/test_artifacts/pool"
 
+# skipif 登记（#686，数据集类）：守卫条件 = pack4 照片 + 颜色档案存在；
+# 依赖资源 = tests/embodied_agent/data/pack4_task2（photos + calibration/colors，
+# git 跟踪；#573 定案：回放套件已退役、照片资产保留供视觉检测回归）。
+# 数据集退役时本文件同批删除。
 pytestmark = pytest.mark.skipif(
     not (_PHOTOS_DIR / "00_20260801114021094.jpg").exists() or not (_PROFILE_DIR / f"{TARGET_AREA_OBS}.json").exists(),
     reason="pack4 测试数据缺失",
