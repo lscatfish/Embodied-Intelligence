@@ -29,16 +29,26 @@
           <div><span>Yaw</span><b>{{ pose.rz_deg.toFixed(1) }}</b><i>°</i></div>
         </div>
 
-        <!-- 调节滑块（速度已改五挡机制，在设置页"运动参数"组按动作段配置，issue #138）；
-             会话模块平移步长对齐后端闭区间 0.5~10mm（旋转步长滑块随旋转键组一并隐藏） -->
+        <!-- 步长选择（速度已改五挡机制，在设置页"运动参数"组按动作段配置，issue #138）：
+             离散档位模块（placement/verticality，档位表非等距、服务端精确匹配）用下拉；
+             闭区间校验模块（homography/plane 0.5~10mm）与 debug 保持滑块 -->
         <div class="sliders">
-          <label>{{ $t('debugView.arm.posStep') }}:
-            <input type="range" :min="stepMinMm" :max="stepMaxMm" :step="stepSliderStep" v-model.number="posStep" />
-            <b>{{ posStep }}</b> mm</label>
-          <label v-if="!translationOnly">{{ $t('debugView.arm.rotStep') }}:
-            <input type="range" min="1" max="30" step="1" v-model.number="rotStep" />
-            <b>{{ rotStep }}</b> °</label>
+          <template v-if="stepOptions">
+            <label v-if="stepOptions.translation">{{ $t('debugView.arm.posStep') }}:
+              <select v-model.number="posStep"><option v-for="v in stepOptions.translation" :key="v" :value="v">{{ v }} mm</option></select></label>
+            <label v-if="stepOptions.rotation">{{ $t('debugView.arm.rotStep') }}:
+              <select v-model.number="rotStep"><option v-for="v in stepOptions.rotation" :key="v" :value="v">{{ v }} °</option></select></label>
+          </template>
+          <template v-else>
+            <label v-if="!rotationOnly">{{ $t('debugView.arm.posStep') }}:
+              <input type="range" :min="stepMinMm" :max="stepMaxMm" :step="stepSliderStep" v-model.number="posStep" />
+              <b>{{ posStep }}</b> mm</label>
+            <label v-if="!translationOnly">{{ $t('debugView.arm.rotStep') }}:
+              <input type="range" min="1" max="30" step="1" v-model.number="rotStep" />
+              <b>{{ rotStep }}</b> °</label>
+          </template>
           <span v-if="translationOnly" class="dim translation-only-hint">{{ $t('motionControl.translationOnly') }}</span>
+          <span v-if="rotationOnly" class="dim translation-only-hint">{{ $t('motionControl.rotationOnly') }}</span>
         </div>
 
         <!-- 软限幅（目标预检：Z 下限=极限层），回车/失焦即存，与设置页同一份配置 -->
@@ -49,8 +59,8 @@
         </div>
 
         <div class="jog-area">
-          <!-- 平移键 -->
-          <div class="key-group">
+          <!-- 平移键（仅旋转模块隐藏：verticality 会话不平移，服务端对平移轴一律拒绝） -->
+          <div class="key-group" v-if="!rotationOnly">
             <div class="group-title">{{ $t('debugView.arm.translate') }}</div>
             <div class="pad">
               <button :disabled="!motionOwns" @mousedown.prevent="startJog('x', 1)" @mouseup="stopJog" @mouseleave="stopJog" @touchstart.prevent="startJog('x', 1)" @touchend="stopJog">X+<small>W</small></button>
@@ -177,9 +187,19 @@ const JOG_INTERVAL_MS = 200
 
 // 仅平移的会话模块（issue #667 期 4b 评审 major-1）：homography/plane 会话服务
 // jog 仅接受 x/y/z（触摸就位流程锁定姿态），面板按同一词表隐藏旋转键组与键盘
-// 旋转映射——轴限制是模块固有属性（与后端会话守卫词表对齐），4c 新模块接入时
-// 在此登记（如 verticality 仅旋转，届时按需加反向词表）
+// 旋转映射；仅旋转的会话模块（期 4c）：verticality 垂直度标定不平移——反向词表
+// 隐藏平移键组。轴限制是模块固有属性（与后端会话守卫词表对齐），新模块接入时
+// 在此登记
 const TRANSLATION_ONLY_MODULES = ['homography', 'plane']
+const ROTATION_ONLY_MODULES = ['verticality']
+
+// 离散步长档位（issue #667 期 4c）：placement/verticality 服务端对步长精确匹配
+// 离散档位表（非等距，滑块无法表达），登记的模块步长用下拉（选项与后端
+// *_STEPS_* 常量对齐）；homography/plane（闭区间校验）与 debug 保持滑块
+const MODULE_STEP_OPTIONS = {
+  placement: { translation: [0.1, 0.5, 1, 2, 5, 10], rotation: [0.1, 0.5, 1, 2, 5] },
+  verticality: { rotation: [0.1, 0.5, 1, 2, 5] },
+}
 
 // 焦点在可输入元素上时不响应键盘 jog（否则输入框打字 W/A/S/D 会误触机械臂）
 function isEditableTarget(t) {
@@ -194,9 +214,9 @@ export default {
     // 精简模式（标定页嵌入）：保留位姿/滑块/jog/点位前往/拍照预览；
     // 软限幅、点位保存、手动位姿、终端、快捷命令留在调试页（全量模式）
     compact: { type: Boolean, default: false },
-    // 统一运动控制模块 ID（issue #667 期 4a/4b）：传入后渲染激活三态并禁用未激活时的
-    // 全部写操作；空串 = 不参与模块互斥（4c 前的存量 compact 标定页，行为与旧版一致）
-    module: { type: String, default: '' },
+    // 统一运动控制模块 ID（issue #667 期 4 终态）：必填——渲染激活三态并禁用
+    // 未激活时的全部写操作；面板即模块，不存在互斥体系外的运动面板
+    module: { type: String, required: true },
   },
   data() {
     return {
@@ -227,13 +247,21 @@ export default {
     }
   },
   computed: {
-    // 本面板是否持有运动控制（无 module prop 时恒可用——不参与模块互斥）
+    // 本面板是否持有运动控制（module 激活即持有）
     motionOwns() {
-      return !this.module || this.motionActive === this.module
+      return this.motionActive === this.module
     },
     // 会话模块仅平移（词表见 TRANSLATION_ONLY_MODULES）：隐藏旋转键组并过滤键盘旋转
     translationOnly() {
       return TRANSLATION_ONLY_MODULES.includes(this.module)
+    },
+    // 会话模块仅旋转（词表见 ROTATION_ONLY_MODULES）：隐藏平移键组并过滤键盘平移
+    rotationOnly() {
+      return ROTATION_ONLY_MODULES.includes(this.module)
+    },
+    // 离散步长档位（词表见 MODULE_STEP_OPTIONS）：有档位用下拉，无档位用滑块
+    stepOptions() {
+      return MODULE_STEP_OPTIONS[this.module] || null
     },
     // 平移步长滑块边界（issue #667 期 4b 评审 major-2）：会话模块对齐后端闭区间
     // 0.5~10mm（服务端超上限拒绝，UI 不提供必然失败的值）；debug 保持既有 1~50 档
@@ -251,7 +279,7 @@ export default {
     this.poller = new SerialPoller(
       (signal) => {
         const reqs = [api.debugArmPose({ signal }), api.debugArmStatus({ signal })]
-        if (this.module) reqs.push(api.motionActive({ signal }))
+        if (this.module) reqs.push(api.motionActive(this.module, { signal }))
         return Promise.all(reqs)
       },
       {
@@ -334,18 +362,11 @@ export default {
         this.show(true, this.$t('debugView.arm.limitsSaved'))
       } catch (e) { this.show(false, String(e)) }
     },
-    stepFor(axis) { return ['x', 'y', 'z'].includes(axis) ? this.posStep : this.rotStep },
     async jog(axis, dir) {
       this.jogInFlight = true
       try {
-    // 统一运动控制（issue #667 期 4a/4b）：带 module 的面板按模块走统一点动端点
-    // （/debug 全量面板 debug + homography 标定页两会话半区面板 homography/plane，
-    // 4c 接入其余模块）；空串旧分支保留至 4c 一并清理
-        if (this.module) {
-          await api.motionJog(this.module, axis, dir, this.posStep, this.rotStep)
-        } else {
-          await api.debugArmJog(axis, dir, this.stepFor(axis))
-        }
+        // 统一运动控制（issue #667 期 4 终态）：面板按模块走统一点动端点
+        await api.motionJog(this.module, axis, dir, this.posStep, this.rotStep)
       }
       catch (e) { this.show(false, String(e)); this.stopJog() }
       finally { this.jogInFlight = false }
@@ -373,8 +394,9 @@ export default {
       if (isEditableTarget(e.target)) return
       const m = KBD_MAP[e.code]
       if (!m) return
-      // 会话模块仅平移：旋转键（O/U/I/K/L/J）不触发（与旋转键组隐藏同一词表）
+      // 会话模块轴限制（与键组隐藏同一词表）：仅平移过滤旋转键、仅旋转过滤平移键
       if (this.translationOnly && !['x', 'y', 'z'].includes(m[0])) return
+      if (this.rotationOnly && !['roll', 'pitch', 'yaw'].includes(m[0])) return
       e.preventDefault()
       this.startJog(m[0], m[1])
     },

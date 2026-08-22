@@ -102,12 +102,7 @@ export const api = {
     tray_color: trayColor,
     scene_confirmed: sceneConfirmed,
   }),
-  placementCorrectionJog: (axis, direction, translationStepMm, rotationStepDeg) => request('POST', '/placement-correction/session/jog', {
-    axis,
-    direction,
-    translation_step_mm: translationStepMm,
-    rotation_step_deg: rotationStepDeg,
-  }),
+  // 旧 session/jog 旁路封装已删（issue #667 期 4c）：manual 步点动走统一端点 motionJog
   // 通用序列步骤端点（issue #672 期 3）：manual 步无载荷 confirm 即落样本完成
   placementCorrectionStepPrepare: (stepId, payload = {}) =>
     request('POST', `/placement-correction/session/step/${stepId}/prepare`, payload),
@@ -136,9 +131,7 @@ export const api = {
   verticalityStatus: () => request('GET', '/verticality'),
   verticalitySession: () => request('GET', '/verticality/session'),
   verticalityStart: (sceneConfirmed) => request('POST', '/verticality/session/start', { scene_confirmed: sceneConfirmed }),
-  verticalityJog: (axis, direction, rotationStepDeg) => request('POST', '/verticality/session/jog', {
-    axis, direction, rotation_step_deg: rotationStepDeg,
-  }),
+  // 旧 session/jog 旁路封装已删（issue #667 期 4c）：jogging 步点动走统一端点 motionJog
   // 通用序列步骤端点（issue #672 期 3）：jogging 步无载荷 confirm 即解算落盘
   verticalityStepPrepare: (stepId, payload = {}) =>
     request('POST', `/verticality/session/step/${stepId}/prepare`, payload),
@@ -152,16 +145,18 @@ export const api = {
   // 机械臂手动调试（issue #67）
   debugArmPose: (options = {}) => request('GET', '/debug/arm/pose', null, options),
   debugArmStatus: (options = {}) => request('GET', '/debug/arm/status', null, options),
-  debugArmJog: (axis, dir, step) => request('POST', '/debug/arm/jog', { axis, dir, step }),
   debugArmGoto: (name) => request('POST', '/debug/arm/goto', { name }),
   debugArmSave: (name) => request('POST', '/debug/arm/save', { name }),
   debugArmGetLimits: () => request('GET', '/debug/arm/limits'),
   debugArmSetLimits: (data) => request('POST', '/debug/arm/limits', data),
   debugArmGotoPose: (data) => request('POST', '/debug/arm/goto_pose', data),
   debugArmCommand: (command) => request('POST', '/debug/arm/command', { command }),
-  // 统一运动控制（issue #667 期 4a）：模块激活互斥与统一点动；
-  // 生产面板均带 module 走统一点动（compact 标定页暂挂 debug），debugArmJog 旧分支保留至 4c
-  motionActive: (options = {}) => request('GET', '/motion/active', null, options),
+  // 统一运动控制（issue #667 期 4 终态）：模块激活互斥与统一点动——全部面板
+  // （debug 页 + 各会话页）带 module 走统一点动；旧 /debug/arm/jog 已删（4c）
+  // holder = 轮询者模块 ID（心跳带身份，issue #667 期 4c 评审修复）：仅轮询者
+  // = debug 且 debug 为当前持有者时后端续租；其他模块轮询只读不续
+  motionActive: (holder, options = {}) =>
+    request('GET', `/motion/active?holder=${encodeURIComponent(holder)}`, null, options),
   motionActivate: (module, force = false) => request('POST', '/motion/activate', { module, force }),
   motionDeactivate: (module) => request('POST', '/motion/deactivate', { module }),
   motionJog: (module, axis, direction, translationStepMm, rotationStepDeg) =>

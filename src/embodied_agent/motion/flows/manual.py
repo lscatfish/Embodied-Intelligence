@@ -20,8 +20,8 @@ def jog_step_deltas(
 ) -> tuple[str, tuple[float, float, float]]:
     """单步点动的 axis/direction/步长 → 平移增量（米）或旋转增量（弧度）。
 
-    统一运动控制（issue #667 期 4a）的唯一映射实现，`/api/motion/jog` 与
-    `/api/debug/arm/jog`（4c 删除）共用：平移轴取 translation_step_mm 换算米，
+    统一运动控制（issue #667 期 4a 起）的唯一映射实现，供 `/api/motion/jog`
+    消费（旧 `/api/debug/arm/jog` 已随 4c 删除）：平移轴取 translation_step_mm 换算米，
     旋转轴取 rotation_step_deg 换算弧度。返回
     ``("translation", (dx, dy, dz))`` 或 ``("rotation", (droll, dpitch, dyaw))``；
     direction 非 ±1 或 axis 非法抛 ValueError（调用端点转 400）。

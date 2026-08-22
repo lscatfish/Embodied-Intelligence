@@ -31,7 +31,6 @@ from embodied_agent.gui.api.motion import MotionConfigurationRequest
 from embodied_agent.gui.api.motion_control import MotionJogRequest, MotionModuleRequest
 from embodied_agent.gui.api.observation_stations import AddSubStationRequest
 from embodied_agent.gui.api.placement_correction import (
-    PlacementJogRequest,
     PlacementSettingsRequest,
     PlacementStartRequest,
     SampleActivationRequest,
@@ -124,11 +123,6 @@ def placement_start(block_color: str, tray_color: str, scene_confirmed: bool, **
         ).model_dump(),
         **overrides,
     }
-
-
-def placement_jog(axis: str, direction: int, **overrides: object) -> dict:
-    """POST /api/placement-correction/session/jog 请求体（步长派生模型默认）。"""
-    return {**PlacementJogRequest(axis=axis, direction=direction).model_dump(), **overrides}
 
 
 def sample_activation(active: bool, **overrides: object) -> dict:

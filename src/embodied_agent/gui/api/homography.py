@@ -4,17 +4,15 @@
 步骤端点驱动——``step/{step_id}/prepare|confirm|skip``（anchor 锚定 / tip 杯尖双触
 （可跳过）/ sweep 多档扫点（confirm 逐点）/ review 复核发布（confirm 带 index 为
 单点重扫、缺省即 finish 求解发布，平面存档缺省）；旁路端点 start / cancel /
-shapes / jog / jog_steps / exclude 保留独立（#672 裁决 4）。
+shapes / exclude 保留独立（#672 裁决 4）。
 平面标定会话（模块 2，同文件同族，**#672 期 3 PR-B 序列引擎形态**）：前置=模块 1
 已发布；``slot`` 盘面步 → ``table`` 台面步（confirm 载荷 ``{"action": "touch"|
 "capture"|"grid_sweep"}`` 承载子动作、缺省为阶段完成确认——table 步完成即写平面
-存档 + 热更新）；旁路端点 start / cancel / status / jog / jog_steps 保留独立
-（#672 裁决 3/4）。
+存档 + 热更新）；旁路端点 start / cancel / status 保留独立（#672 裁决 3/4）。
 会话服务经 ``create_calibration_session_services`` 组合根创建共享单例（issue #667
 期 4b）：本域路由与统一运动控制端点（``api/motion_control.py`` 会话模块 jog
-dispatch）同源注入；两会话的 jog 前端已切统一端点 ``POST /api/motion/jog``，
-本文件旁路 jog/jog_steps 端点与统一路径共用同一服务方法（无重复实现），前端切走
-后保留至 4c 删除（届时全仓扫残留）。
+dispatch）同源注入；会话点动走统一端点 ``POST /api/motion/jog``，本文件旧旁路
+jog/jog_steps 端点已随前端全量切走删除（issue #667 期 4c 少兼容收官）。
 层管理端点随用途层体系一并退役——全场只有一个模型文件，status 展示其质量与存档状态。
 """
 
@@ -29,14 +27,13 @@ from embodied_agent.calibration.camera_model_store import CameraModelStore
 from embodied_agent.calibration.homography_sweep import HomographySessionError, HomographySweepService
 from embodied_agent.calibration.plane_session import (
     DEFAULT_GRID_STEP_MM,
-    JOG_TRANSLATION_STEPS_MM,
     PlaneCalibrationError,
     PlaneCalibrationService,
 )
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.api.zones import CALIB_ZONE_KEYS, ZONE_KEYS
 from embodied_agent.gui.server import GuiServer
-from embodied_agent.robot.operation_gate import RobotOperationBusyError
+from embodied_agent.robot.motion_hub import MotionBusyError
 from embodied_agent.robot.waypoint import TARGET_AREA_OBS
 
 
@@ -53,23 +50,11 @@ class HomographyExcludeRequest(BaseModel):
     index: int
 
 
-class HomographyJogRequest(BaseModel):
-    axis: str  # x / y / z（会话内点动仅平移，旋转不提供）
-    direction: int = 1
-    translation_step_mm: float = 1.0
-
-
 class PlaneStartRequest(BaseModel):
     color: str = "RED"
     grid_step_mm: float = DEFAULT_GRID_STEP_MM
     shape: str = "grid3x3"
     force: bool = False
-
-
-class PlaneJogRequest(BaseModel):
-    axis: str  # x / y / z（仅平移，旋转不提供）
-    direction: int = 1
-    translation_step_mm: float = 1.0
 
 
 def create_calibration_session_services(
@@ -85,10 +70,9 @@ def create_calibration_session_services(
     """创建 homography/plane 两个标定会话服务（组合根共享单例，issue #667 期 4b）。
 
     服务由 api/router.py 组合根创建一次，同源注入本域路由与会话 jog 通道
-    （统一端点 POST /api/motion/jog dispatch 到同两个服务对象——同一功能一处实现，
-    旧旁路端点 /calibration/{homography,plane}/jog 与统一路径共用服务方法，
-    前端切走后端点保留至 4c 删除）。verticality（垂直度会话服务）提供 ΔR 读取器——
-    杯尖双触就位姿态须与生产抓取同族（issue #658）。
+    （统一端点 POST /api/motion/jog dispatch 到同两个服务对象——同一功能一处实现；
+    旧旁路 jog 端点已删，issue #667 期 4c）。verticality（垂直度会话服务）提供
+    ΔR 读取器——杯尖双触就位姿态须与生产抓取同族（issue #658）。
     """
     sweep_service = HomographySweepService(
         robot=robot,
@@ -131,10 +115,8 @@ def create_homography_router(
     """
     router = APIRouter()
 
-    def _release_gate(owner: str) -> None:
-        gate = getattr(gui, "robot_operation_gate", None)
-        if gate is not None:
-            gate.release(owner)
+    def _deactivate_module(module_id: str) -> None:
+        gui.motion_hub.deactivate(module_id)
 
     @router.get("/calibration/homography/status")
     async def homography_status():
@@ -178,11 +160,10 @@ def create_homography_router(
 
     @router.post("/calibration/homography/start")
     async def homography_start(req: HomographyStartRequest):
-        gate = getattr(gui, "robot_operation_gate", None)
-        already_owned = gate is not None and gate.owner == "homography"
+        hub = gui.motion_hub
+        already_owned = hub.active == "homography"
         try:
-            if gate is not None:
-                gate.acquire("homography")
+            hub.activate("homography")
             return await sweep_service.start(
                 waypoint=req.waypoint,
                 color=req.color,
@@ -191,11 +172,11 @@ def create_homography_router(
                 shape_name=req.shape,
                 grid_step_y_mm=req.grid_step_y_mm,
             )
-        except RobotOperationBusyError as exc:
+        except MotionBusyError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except HomographySessionError as exc:
-            if gate is not None and not already_owned:
-                gate.release("homography")
+            if not already_owned:
+                hub.deactivate("homography")
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     @router.get("/calibration/homography/shapes")
@@ -226,7 +207,7 @@ def create_homography_router(
         except HomographySessionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         if result.get("done") and not sweep_service.session_view().get("active"):
-            _release_gate("homography")  # 序列完成（finish 发布）→ 释放 gate
+            _deactivate_module("homography")  # 序列完成（finish 发布）→ 释放 hub 激活
         return result
 
     @router.post("/calibration/homography/step/{step_id}/skip")
@@ -244,28 +225,10 @@ def create_homography_router(
         except HomographySessionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-    @router.post("/calibration/homography/jog")
-    async def homography_jog(req: HomographyJogRequest):
-        """会话内平移点动（issue #668）：anchor/tip 相位放行，z 向下降即满足触摸就位。
-        会话内运动不经 gate（gate 豁免，照 plane_jog 抄）。"""
-        try:
-            return await sweep_service.jog(
-                axis=req.axis,
-                direction=req.direction,
-                translation_step_mm=req.translation_step_mm,
-            )
-        except HomographySessionError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-    @router.get("/calibration/homography/jog_steps")
-    async def homography_jog_steps():
-        """会话内平移点动步长表（复用 JOG_TRANSLATION_STEPS_MM，前端下拉用）。"""
-        return {"translation_steps_mm": list(JOG_TRANSLATION_STEPS_MM)}
-
     @router.post("/calibration/homography/cancel")
     async def homography_cancel():
         result = await sweep_service.cancel()
-        _release_gate("homography")
+        _deactivate_module("homography")
         return result
 
     # ─── 平面标定会话（模块 2，issue #649；#672 期 3 PR-B 序列引擎形态）───
@@ -282,22 +245,21 @@ def create_homography_router(
 
     @router.post("/calibration/plane/start")
     async def plane_start(req: PlaneStartRequest):
-        gate = getattr(gui, "robot_operation_gate", None)
-        already_owned = gate is not None and gate.owner == "plane"
+        hub = gui.motion_hub
+        already_owned = hub.active == "plane"
         try:
-            if gate is not None:
-                gate.acquire("plane")
+            hub.activate("plane")
             return await plane_service.start(
                 color=req.color,
                 grid_step_mm=req.grid_step_mm,
                 force=req.force,
                 shape_name=req.shape,
             )
-        except RobotOperationBusyError as exc:
+        except MotionBusyError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except PlaneCalibrationError as exc:
-            if gate is not None and not already_owned:
-                gate.release("plane")
+            if not already_owned:
+                hub.deactivate("plane")
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     @router.post("/calibration/plane/step/{step_id}/prepare")
@@ -324,7 +286,7 @@ def create_homography_router(
         except PlaneCalibrationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         if result.get("done") and not plane_service.session_view().get("active"):
-            _release_gate("plane")  # 序列完成（台面发布）→ 释放 gate
+            _deactivate_module("plane")  # 序列完成（台面发布）→ 释放 hub 激活
         return result
 
     @router.post("/calibration/plane/step/{step_id}/skip")
@@ -335,26 +297,10 @@ def create_homography_router(
         except PlaneCalibrationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-    @router.post("/calibration/plane/jog")
-    async def plane_jog(req: PlaneJogRequest):
-        try:
-            return await plane_service.jog(
-                axis=req.axis,
-                direction=req.direction,
-                translation_step_mm=req.translation_step_mm,
-            )
-        except PlaneCalibrationError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-    @router.get("/calibration/plane/jog_steps")
-    async def plane_jog_steps():
-        """平移点动步长表（复用垂直度尖点平移步长，前端下拉用）。"""
-        return {"translation_steps_mm": list(JOG_TRANSLATION_STEPS_MM)}
-
     @router.post("/calibration/plane/cancel")
     async def plane_cancel():
         result = await plane_service.cancel()
-        _release_gate("plane")
+        _deactivate_module("plane")
         return result
 
     return router

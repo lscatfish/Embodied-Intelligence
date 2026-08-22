@@ -18,7 +18,7 @@ from embodied_agent.agent.intent import fuzzy_match, judge_intent
 from embodied_agent.agent.registry import TASK_SPECS, TASK_SPECS_BY_NAME
 from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import BaseTask
-from embodied_agent.robot.operation_gate import RobotOperationBusyError
+from embodied_agent.robot.motion_hub import MotionBusyError
 
 # 执行中状态集由任务注册表派生（issue #398）：加任务不再动这里
 _EXECUTING_STATES = frozenset(spec.executing_state for spec in TASK_SPECS)
@@ -215,11 +215,11 @@ class AgentOrchestrator:
 
     def _start_task(self, task: BaseTask, executing_state: AgentState) -> None:
         """后台启动任务对象。"""
-        gate = getattr(self.ctx.gui, "robot_operation_gate", None) if self.ctx.gui is not None else None
+        hub = self.ctx.gui.motion_hub if self.ctx.gui is not None else None
         try:
-            if gate is not None:
-                gate.acquire("agent")
-        except RobotOperationBusyError as exc:
+            if hub is not None:
+                hub.activate("agent")
+        except MotionBusyError as exc:
             self.state = AgentState.IDLE
             self._push_state()
             self._log("agent", "robot_operation_busy", str(exc))
@@ -232,8 +232,8 @@ class AgentOrchestrator:
         self._log("agent", f"{task.name}_start", f"开始执行{task.name}")
         self._active_task = task
         self._current_task = asyncio.create_task(self._run_task(task))
-        if gate is not None:
-            self._current_task.add_done_callback(lambda _task: gate.release("agent"))
+        if hub is not None:
+            self._current_task.add_done_callback(lambda _task: hub.deactivate("agent"))
 
     async def _run_task(self, task: BaseTask) -> None:
         """任务执行包装：成功标记完成；取消静默；异常复位。"""

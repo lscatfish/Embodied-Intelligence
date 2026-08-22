@@ -31,7 +31,7 @@ from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, 
 from embodied_agent.calibration.verticality import VerticalityStore, measure_tilt_correction
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
-from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
+from embodied_agent.robot.motion_hub import MotionBusyError, MotionControlHub
 from embodied_agent.robot.waypoint import SOURCE_AREA_OBS
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
 
@@ -155,7 +155,7 @@ class VerticalityCalibrationService:
         config: AppConfig,
         motion,
         is_task_busy: Callable[[], bool],
-        operation_gate: RobotOperationGate | None = None,
+        motion_hub: MotionControlHub | None = None,
         on_change: Callable[[], None] | None = None,
         logger=None,
     ) -> None:
@@ -166,7 +166,7 @@ class VerticalityCalibrationService:
         self._motion_manager = motion
         self._motion = None
         self._is_task_busy = is_task_busy
-        self._operation_gate = operation_gate
+        self._motion_hub = motion_hub
         self._on_change = on_change
         self._logger = logger
         # 热路径只读内存快照（同 ΔT_mean 的 current_correction 惯例），确认/删除后刷新
@@ -178,8 +178,12 @@ class VerticalityCalibrationService:
         )
         self._runner: SequenceRunner | None = None
         self._lock = asyncio.Lock()
-        if marker and self._operation_gate is not None:
-            self._operation_gate.acquire("verticality")
+        if marker and self._motion_hub is not None:
+            self._motion_hub.activate("verticality")
+        if self._motion_hub is not None:
+            # 僵持自动释放判据（issue #667 期 4c）：is_active 含 SEQUENCING 与
+            # RECOVERY_REQUIRED（恢复态也是活跃占用），reconcile 不会误放
+            self._motion_hub.register_liveness("verticality", self.is_active)
 
     # ─── 内部 ───
 
@@ -299,9 +303,9 @@ class VerticalityCalibrationService:
             if not await self._robot.probe():
                 raise VerticalityCalibrationError("机械臂不在线", status_code=409, reason="robot_unavailable")
             try:
-                if self._operation_gate is not None:
-                    self._operation_gate.acquire("verticality")
-            except RobotOperationBusyError as exc:
+                if self._motion_hub is not None:
+                    self._motion_hub.activate("verticality")
+            except MotionBusyError as exc:
                 raise VerticalityCalibrationError(str(exc), status_code=409, reason="task_busy") from exc
             try:
                 self._motion = await self._motion_manager.start_placement()  # 复用放置会话的旋转点动语义
@@ -315,8 +319,8 @@ class VerticalityCalibrationService:
                 )
             except BaseException:
                 self._teardown()
-                if self._operation_gate is not None:
-                    self._operation_gate.release("verticality")
+                if self._motion_hub is not None:
+                    self._motion_hub.deactivate("verticality")
                 raise
         return self.status_view()
 
@@ -383,8 +387,8 @@ class VerticalityCalibrationService:
                 correction = self._session.correction
                 await asyncio.to_thread(self._store.clear_session_marker)
                 self._cached_correction = correction
-                if self._operation_gate is not None:
-                    self._operation_gate.release("verticality")
+                if self._motion_hub is not None:
+                    self._motion_hub.deactivate("verticality")
                 self._session.lifecycle = VerticalityStage.COMPLETE
                 self._motion = None
             view = self.status_view()
@@ -414,16 +418,16 @@ class VerticalityCalibrationService:
         async with self._lock:
             if self._session.lifecycle is VerticalityStage.RECOVERY_REQUIRED:
                 # 恢复态未持有运动：取消等价于人工确认现场已恢复
-                if self._operation_gate is not None:
-                    self._operation_gate.release("verticality")
+                if self._motion_hub is not None:
+                    self._motion_hub.deactivate("verticality")
                 await asyncio.to_thread(self._store.clear_session_marker)
                 self._teardown()
                 return self.status_view()
             if self._session.lifecycle is not VerticalityStage.SEQUENCING:
                 raise VerticalityCalibrationError("当前会话不可取消", status_code=409, reason="not_cancellable")
             await asyncio.to_thread(self._store.clear_session_marker)
-            if self._operation_gate is not None:
-                self._operation_gate.release("verticality")
+            if self._motion_hub is not None:
+                self._motion_hub.deactivate("verticality")
             self._teardown()
         return self.status_view()
 
@@ -439,8 +443,8 @@ class VerticalityCalibrationService:
         async with self._lock:
             if self._session.lifecycle is not VerticalityStage.RECOVERY_REQUIRED:
                 raise VerticalityCalibrationError("当前会话不在恢复态", status_code=409, reason="not_recovery")
-            if self._operation_gate is not None:
-                self._operation_gate.release("verticality")
+            if self._motion_hub is not None:
+                self._motion_hub.deactivate("verticality")
             await asyncio.to_thread(self._store.clear_session_marker)
             self._teardown()
         return self.status_view()

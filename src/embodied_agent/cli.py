@@ -450,7 +450,7 @@ def serve() -> None:
         config=config,
         motion=motion_manager,
         is_task_busy=lambda: gui.get_state() != "idle",
-        operation_gate=gui.robot_operation_gate,
+        motion_hub=gui.motion_hub,
         verticality_store=verticality_store,
         logger=gui.logger,
     )
@@ -468,7 +468,7 @@ def serve() -> None:
         motion=motion_manager,
         is_task_busy=lambda: gui.get_state() != "idle",
         vision=vision_service,
-        operation_gate=gui.robot_operation_gate,
+        motion_hub=gui.motion_hub,
         mean_correction_reader=placement_correction.current_correction,
         verticality_store=verticality_store,
         logger=gui.logger,
@@ -523,7 +523,7 @@ def serve() -> None:
         config=config,
         motion=motion_manager,
         is_task_busy=lambda: gui.get_state() != "idle",
-        operation_gate=gui.robot_operation_gate,
+        motion_hub=gui.motion_hub,
         on_change=_on_verticality_change,
         logger=gui.logger,
     )
@@ -590,6 +590,10 @@ def serve() -> None:
     )
     gui.set_orchestrator(orchestrator)
     gui.set_placement_correction(placement_correction)
+    # agent 模块僵持自动释放判据（issue #667 期 4c）：任务级持有期间编排器状态
+    # 非 idle（任务收尾先回 IDLE 再经 done_callback 释放，短暂 probe=False 窗口
+    # 由 hub 宽限覆盖，不会误放）
+    gui.motion_hub.register_liveness("agent", lambda: gui.get_state() != "idle")
 
     # 构建 FastAPI + Socket.IO ASGI 应用
     app = FastAPI(title="Embodied Agent GUI")

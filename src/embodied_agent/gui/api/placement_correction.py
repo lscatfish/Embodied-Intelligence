@@ -1,9 +1,10 @@
 """放置校正 REST adapter（#672 期 3 序列引擎形态）。
 
 会话经通用步骤端点驱动（``step/{step_id}/prepare|confirm|skip``；automatic 步由
-start 内部驱动、manual 步 confirm 落样本，两步均必需）；旁路端点 start / jog /
-cancel / continue / end 与 samples 系列保留独立（#672 裁决 3/4）。旧
-``session/confirm`` 端点已删（裁决 2 无兼容期）。
+start 内部驱动、manual 步 confirm 落样本，两步均必需）；旁路端点 start / cancel /
+continue / end 与 samples 系列保留独立（#672 裁决 3/4）。旧 ``session/confirm``
+端点已删（裁决 2 无兼容期）；``session/jog`` 旁路端点已随前端切统一点动端点删除
+（issue #667 期 4c，``POST /api/motion/jog {module: "placement"}``）。
 """
 
 from __future__ import annotations
@@ -20,13 +21,6 @@ class PlacementStartRequest(BaseModel):
     block_color: str
     tray_color: str
     scene_confirmed: bool
-
-
-class PlacementJogRequest(BaseModel):
-    axis: str
-    direction: int
-    translation_step_mm: float = 0.5
-    rotation_step_deg: float = 0.5
 
 
 class PlacementSettingsRequest(BaseModel):
@@ -75,18 +69,6 @@ def create_placement_correction_router(service: PlacementCorrectionService) -> A
                 block_color=req.block_color,
                 tray_color=req.tray_color,
                 scene_confirmed=req.scene_confirmed,
-            )
-        except PlacementCorrectionError as exc:
-            _raise(exc)
-
-    @router.post("/session/jog")
-    async def placement_jog(req: PlacementJogRequest):
-        try:
-            return await service.jog(
-                axis=req.axis,
-                direction=req.direction,
-                translation_step_mm=req.translation_step_mm,
-                rotation_step_deg=req.rotation_step_deg,
             )
         except PlacementCorrectionError as exc:
             _raise(exc)

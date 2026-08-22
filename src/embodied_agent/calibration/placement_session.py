@@ -40,7 +40,7 @@ from embodied_agent.calibration.placement import (
 from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, SequenceRunner
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
-from embodied_agent.robot.operation_gate import RobotOperationBusyError, RobotOperationGate
+from embodied_agent.robot.motion_hub import MotionBusyError, MotionControlHub
 from embodied_agent.robot.waypoint import SOURCE_AREA_OBS, TARGET_AREA_OBS
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, quaternion_to_rpy, rpy_to_quaternion
 
@@ -403,7 +403,7 @@ class PlacementCorrectionService:
         config: AppConfig,
         motion,
         is_task_busy: Callable[[], bool],
-        operation_gate: RobotOperationGate | None = None,
+        motion_hub: MotionControlHub | None = None,
         verticality_store=None,
         logger=None,
     ) -> None:
@@ -415,7 +415,7 @@ class PlacementCorrectionService:
         self._motion_manager = motion
         self._motion = None
         self._is_task_busy = is_task_busy
-        self._operation_gate = operation_gate
+        self._motion_hub = motion_hub
         self._verticality_store = verticality_store
         self._logger = logger
         self._cached_correction = RigidCorrection()
@@ -437,8 +437,12 @@ class PlacementCorrectionService:
         self._cancel_requested = asyncio.Event()
         self._automatic_finished = asyncio.Event()
         self._automatic_finished.set()
-        if marker and self._operation_gate is not None:
-            self._operation_gate.acquire("placement")
+        if marker and self._motion_hub is not None:
+            self._motion_hub.activate("placement")
+        if self._motion_hub is not None:
+            # 僵持自动释放判据（issue #667 期 4c）：is_active 含 RUNNING 与
+            # RECOVERY_REQUIRED（恢复态也是活跃占用），reconcile 不会误放
+            self._motion_hub.register_liveness("placement", self.is_active)
         self.refresh_current_correction()
 
     def layer_fingerprints(self) -> dict[str, str]:
@@ -548,9 +552,9 @@ class PlacementCorrectionService:
                     "请先继续或结束当前放置校正会话", status_code=409, reason="session_not_idle"
                 )
             try:
-                if self._operation_gate is not None:
-                    self._operation_gate.acquire("placement")
-            except RobotOperationBusyError as exc:
+                if self._motion_hub is not None:
+                    self._motion_hub.activate("placement")
+            except MotionBusyError as exc:
                 raise PlacementCorrectionError(str(exc), status_code=409, reason="task_busy") from exc
             # 先占用会话状态再执行含 await 的预检，关闭与任务/标定同时起步的竞态窗口。
             self._session = PlacementSession(
@@ -585,8 +589,8 @@ class PlacementCorrectionService:
                 self._session = PlacementSession()
                 self._runner = None
                 self._motion = None
-                if self._operation_gate is not None:
-                    self._operation_gate.release("placement")
+                if self._motion_hub is not None:
+                    self._motion_hub.deactivate("placement")
                 self._automatic_finished.set()
                 raise
         # 锁外驱动 automatic 步（原 _run_automatic 调用点；取消经 _cancel_requested 协作退出）
@@ -649,8 +653,8 @@ class PlacementCorrectionService:
                 self._session.step = "complete"
                 self._session.lifecycle = PlacementStage.COMPLETE
                 await asyncio.to_thread(self._store.clear_session_marker)
-                if self._operation_gate is not None:
-                    self._operation_gate.release("placement")
+                if self._motion_hub is not None:
+                    self._motion_hub.deactivate("placement")
                 self._motion = None
             return self.session_view()
 
@@ -754,8 +758,8 @@ class PlacementCorrectionService:
                 await self._persist_session_marker()
             else:
                 await asyncio.to_thread(self._store.clear_session_marker)
-                if self._operation_gate is not None:
-                    self._operation_gate.release("placement")
+                if self._motion_hub is not None:
+                    self._motion_hub.deactivate("placement")
             self._motion = None
 
     @logged("placement_correction")
@@ -779,8 +783,8 @@ class PlacementCorrectionService:
         await asyncio.to_thread(self._store.clear_session_marker)
         self._session = PlacementSession()
         self._runner = None
-        if self._operation_gate is not None:
-            self._operation_gate.release("placement")
+        if self._motion_hub is not None:
+            self._motion_hub.deactivate("placement")
         return await asyncio.to_thread(self.status_view)
 
     def client_connected(self, sid: str) -> None:

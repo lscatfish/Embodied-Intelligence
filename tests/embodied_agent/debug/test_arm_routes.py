@@ -126,61 +126,6 @@ class TestArmPose:
         assert resp.status_code == 503
 
 
-class TestArmJog:
-    """POST /api/debug/arm/jog：点按一步（含软限幅）。step 平移轴=mm，旋转轴=度。"""
-
-    def test_jog_translate_x_calls_move_rel_in_meters(self):
-        client, gui, _ = _make_client(pose=RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
-        resp = client.post("/api/debug/arm/jog", json={"axis": "x", "dir": 1, "step": 10})
-        assert resp.status_code == 200
-        assert resp.json()["ok"] is True
-        robot = gui._orchestrator.ctx.robot
-        robot.move_rel.assert_awaited_once()
-        assert robot.move_rel.call_args.args == pytest.approx([0.01, 0.0, 0.0])  # 10mm -> 0.01m
-
-    def test_jog_rotate_roll_calls_rotate_rel_in_radians(self):
-        client, gui, _ = _make_client()
-        resp = client.post("/api/debug/arm/jog", json={"axis": "roll", "dir": 1, "step": 5})
-        assert resp.status_code == 200
-        robot = gui._orchestrator.ctx.robot
-        robot.rotate_rel.assert_awaited_once()
-        args = robot.rotate_rel.call_args.args
-        assert args[0] == pytest.approx(math.radians(5))  # 5度 -> 弧度
-        assert args[1] == pytest.approx(0.0)
-        assert args[2] == pytest.approx(0.0)
-
-    def test_jog_negative_dir_y(self):
-        client, gui, _ = _make_client(pose=RobotPose(x=0.3, y=0.0, z=0.15, qw=1.0))
-        resp = client.post("/api/debug/arm/jog", json={"axis": "y", "dir": -1, "step": 20})
-        assert resp.status_code == 200
-        assert gui._orchestrator.ctx.robot.move_rel.call_args.args == pytest.approx([0.0, -0.02, 0.0])
-
-    def test_jog_soft_limit_rejection_maps_to_400(self):
-        """软限幅校验收口在 RobotService：service 抛 ValueError → 端点转 400。"""
-        client, gui, _ = _make_client()
-        gui._orchestrator.ctx.robot.move_rel = AsyncMock(side_effect=ValueError("越界：Z -0.010 低于下限 0.0m"))
-        resp = client.post("/api/debug/arm/jog", json={"axis": "z", "dir": -1, "step": 20})
-        assert resp.status_code == 400
-        assert "低于下限" in resp.json()["detail"]
-
-    def test_jog_rotate_not_soft_limited(self):
-        # 旋转轴不限位姿软限幅，正常调用 rotate_rel
-        client, gui, _ = _make_client()
-        resp = client.post("/api/debug/arm/jog", json={"axis": "yaw", "dir": -1, "step": 30})
-        assert resp.status_code == 200
-        gui._orchestrator.ctx.robot.rotate_rel.assert_awaited_once()
-
-    def test_jog_invalid_axis_400(self):
-        client, _, _ = _make_client()
-        resp = client.post("/api/debug/arm/jog", json={"axis": "foo", "dir": 1, "step": 10})
-        assert resp.status_code == 400
-
-    def test_jog_invalid_dir_400(self):
-        client, _, _ = _make_client()
-        resp = client.post("/api/debug/arm/jog", json={"axis": "x", "dir": 2, "step": 10})
-        assert resp.status_code == 400
-
-
 class TestArmControl:
     """POST /goto /save /home /grip /release /light：透传 RobotService。"""
 
@@ -291,13 +236,6 @@ class TestArmErrors:
         client, gui, _ = _make_client()
         gui._orchestrator.ctx.robot.get_pose = AsyncMock(side_effect=ConnectionError("机械臂掉线"))
         resp = client.get("/api/debug/arm/pose")
-        assert resp.status_code == 502
-
-    def test_jog_move_rel_connection_error_502(self):
-        client, gui, _ = _make_client()
-        gui._orchestrator.ctx.robot.get_pose = AsyncMock(return_value=RobotPose(x=0.3, y=0.0, z=0.15, qw=1.0))
-        gui._orchestrator.ctx.robot.move_rel = AsyncMock(side_effect=ConnectionError("掉线"))
-        resp = client.post("/api/debug/arm/jog", json={"axis": "x", "dir": 1, "step": 10})
         assert resp.status_code == 502
 
 
@@ -537,9 +475,9 @@ class TestArmActivationGate:
         return client, hub
 
     def _busy_client(self, owner="homography"):
-        """构造 hub 被标定会话（兼容面 acquire）占用的 client。"""
+        """构造 hub 被标定会话占用的 client。"""
         hub = MotionControlHub()
-        hub.acquire(owner)
+        hub.activate(owner)
         client, _, _ = _make_client(hub=hub)
         return client, owner
 
@@ -559,30 +497,6 @@ class TestArmActivationGate:
         resp = client.get("/api/debug/arm/limits")
         assert resp.status_code == 200
 
-    def test_jog_blocked_when_not_activated_409(self):
-        """未显式激活：409 且报文提示未激活（不再静默租占）；detail 形态与统一端点一致。"""
-        client, hub = self._hub_client(activate_debug=False)
-        resp = client.post("/api/debug/arm/jog", json={"axis": "x", "dir": 1, "step": 10})
-        assert resp.status_code == 409
-        detail = resp.json()["detail"]
-        assert detail["active"] is None
-        assert "尚未激活" in detail["message"]
-        assert hub.active is None  # 闸不改变激活状态
-
-    def test_jog_blocked_when_busy_409_reports_holder(self):
-        client, owner = self._busy_client()
-        resp = client.post("/api/debug/arm/jog", json={"axis": "x", "dir": 1, "step": 10})
-        assert resp.status_code == 409
-        detail = resp.json()["detail"]
-        assert detail["active"] == owner
-        assert f"被 {owner} 占用" in detail["message"]
-
-    def test_jog_allowed_when_debug_activated(self):
-        client, hub = self._hub_client()
-        resp = client.post("/api/debug/arm/jog", json={"axis": "x", "dir": 1, "step": 10})
-        assert resp.status_code == 200
-        assert hub.active == "debug"  # 写操作不释放激活（显式管理语义）
-
     @pytest.mark.parametrize(
         ("path", "payload"),
         [
@@ -597,7 +511,7 @@ class TestArmActivationGate:
         ],
     )
     def test_write_endpoints_blocked_when_busy_409(self, path, payload):
-        """除 /jog 外其余带闸写端点：hub 被外部占用时同样 409（逐端点验证闸已挂载）。"""
+        """带闸写端点：hub 被外部占用时 409（逐端点验证闸已挂载；旧 /jog 已删，4c）。"""
         client, owner = self._busy_client()
         resp = client.post(path, json=payload)
         assert resp.status_code == 409

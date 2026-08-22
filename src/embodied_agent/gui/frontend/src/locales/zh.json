@@ -491,7 +491,8 @@
     "deactivate": "释放控制",
     "activated": "本页运动控制已激活",
     "deactivated": "本页运动控制已释放",
-    "translationOnly": "仅平移（x/y/z），会话点动旋转锁定"
+    "translationOnly": "仅平移（x/y/z），会话点动旋转锁定",
+    "rotationOnly": "仅旋转（roll/pitch/yaw），垂直度标定不平移"
   },
   "motionConfig": {
     "title": "运动配置",

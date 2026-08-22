@@ -1,7 +1,6 @@
 """机械臂调试路由（/api/debug/arm/*）。issue #67 / #82。
 
-笛卡尔 6 自由度 jog（XYZ ± 平移 + RPY ± 旋转）+ 点位快捷 Goto/Save +
-手动绝对位姿 GotoPose（XYZ mm + RPY 度 -> move_to/move_line_to）+
+点位快捷 Goto/Save + 手动绝对位姿 GotoPose（XYZ mm + RPY 度 -> move_to/move_line_to）+
 命令终端 Command（命令字符串分发到 service 方法，对标冒烟服务 13 条），
 严格调用 RobotService 公开方法，不改业务状态。
 
@@ -20,19 +19,12 @@ from pydantic import BaseModel
 from embodied_agent.config import AppConfig
 from embodied_agent.config_committer import ConfigPatchError, ConfigPersistError
 from embodied_agent.gui.server import GuiServer
-from embodied_agent.motion.flows.manual import jog_step_deltas
 from embodied_agent.robot.client import RobotCommandError
 from embodied_agent.robot.motion_hub import MotionBusyError
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 
 # 机械臂通信/命令异常 -> 502（连接失败或机械臂报错）
 _ARM_COMM_ERRORS = (ConnectionError, RobotCommandError)
-
-
-class JogRequest(BaseModel):
-    axis: str  # x/y/z/roll/pitch/yaw
-    dir: int  # +1 / -1
-    step: float  # 平移轴:mm；旋转轴:度
 
 
 class GotoRequest(BaseModel):
@@ -127,16 +119,15 @@ async def _dispatch_command(robot, motion, cmd: str, args: list[str]) -> str:
 def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     """创建机械臂调试路由。Agent 未启动时端点返回 503。
 
-    写端点（jog/goto/save/home/grip/release/light/goto_pose/command）经统一运动
+    写端点（goto/save/home/grip/release/light/goto_pose/command）经统一运动
     控制闸 `hub.require("debug")` 与 Agent 任务/标定等流程互斥（issue #667 期 4a
     显式激活语义）：debug 模块由用户在调试页点"激活本页控制"显式激活（或强制
     接管），不再按请求临时租占——消除"标定会话期间调试面板静默 409 却不知道被
     谁占用"的困惑（面板三态经 GET /api/motion/active 渲染占用者）。未激活/被他
     人占用返回 409（detail 形态与统一端点一致：{"active", "message"}）。只读/
     纯配置端点（pose/status/limits）不设闸，前端 250ms 串行轮询不受影响。
-    /jog 是统一端点 POST /api/motion/jog 落地前的旧通道（axis→增量映射两处
-    共用 motion 层 jog_step_deltas；生产前端 ArmMovePanel 已全部带 module 走
-    统一端点），【删除时限 = 4c 期】随 gate 兼容面一并删除，删除时全仓扫残留。
+    旧 /jog 端点已删（issue #667 期 4c）：点动统一走 POST /api/motion/jog
+    （axis→增量映射单点在 motion 层 jog_step_deltas，本文件不再复制分发）。
 
     config：AppConfig 活引用——/limits 读写软限幅字段，热加载（service 持有同一实例）。
     """
@@ -189,37 +180,6 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def status():
         """机械臂连接状态。"""
         return {"connected": _ctx().robot.is_connected}
-
-    @router.post("/jog", dependencies=_arm_write_lock)
-    async def jog(req: JogRequest):
-        """点按一步：平移轴 step=mm、旋转轴 step=度，映射经 motion 层 jog_step_deltas。
-
-        【4c 期删除预告（issue #667）】生产前端面板已全部带 module 走统一端点
-        POST /api/motion/jog（含三个 compact 标定页，module 暂挂 debug）；
-        本端点保留至 4c 随 gate 兼容面一并删除。软限幅预检在
-        RobotService.move_rel 内（读当前位姿算目标），越界 ValueError 转 400。
-        """
-        ctx = _ctx()
-        motion = await ctx.motion.manual()
-        try:
-            kind, deltas = jog_step_deltas(req.axis, req.dir, req.step, req.step)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if kind == "translation":
-            dx, dy, dz = deltas
-            try:
-                await motion.move_relative(dx, dy, dz)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-            except _ARM_COMM_ERRORS as exc:
-                raise HTTPException(status_code=502, detail=f"运动失败: {exc}") from exc
-            return {"ok": True, "axis": req.axis, "moved": {"dx": dx, "dy": dy, "dz": dz}}
-        droll, dpitch, dyaw = deltas
-        try:
-            await motion.rotate_relative(droll, dpitch, dyaw)
-        except _ARM_COMM_ERRORS as exc:
-            raise HTTPException(status_code=502, detail=f"旋转失败: {exc}") from exc
-        return {"ok": True, "axis": req.axis, "rotated": {"droll": droll, "dpitch": dpitch, "dyaw": dyaw}}
 
     @router.post("/goto", dependencies=_arm_write_lock)
     async def goto(req: GotoRequest):
