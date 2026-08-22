@@ -202,7 +202,7 @@ finally {
 | `/pool/sort` | POST | 对未发送区按文件名升序/降序排序 |
 | `/pool/reset` | POST | 指针拨回 0，全部重发 |
 
-`/pool` 返回的 `items` 包含 `id`、`name`、`state`（`sent/next/pending`）与 `waypoint` 字段（当前恒为 `null`；回放池装载能力已随 issue #751 退役）。
+`/pool` 返回的 `items` 包含 `id`、`name`、`state`（`sent/next/pending`）字段（回放池装载能力与 `waypoint` 字段已随 issue #751 退役）。
 
 ## 8. 注意事项
 
