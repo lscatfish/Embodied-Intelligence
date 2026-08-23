@@ -12,7 +12,7 @@
 - `bridge.py` — BridgeConnection（PC 侧）：WS 生命周期 + PCM 16KB 分片发送（5s 超时 × 3 次重发）+ 播放 seq 追踪
 - `protocol.py` — WS/HTTP 消息模型（pydantic）：BridgeHello / PlaybackControl / AgentEvent / Asr·Tts 请求响应
 - `config.py` — SpeechConfig：环境变量配置，前缀 `AUBO_SPEECH_`；模型根目录 `speech_models/`；`pc_http_port` 字段默认值引用下沉到 `net/speech_endpoints.py` 的 `SPEECH_HTTP_PORT` 常量（issue #815 服务绑定侧端口唯一来源，字面量住骨架层）
-- `health_probe.py` — `/health` 就绪探针唯一实现（issue #410）：`probe_speech_health`（async）/ `probe_speech_health_sync`，统一解析 `{ready, checks}` 并产出结构化 `SpeechHealth`（reachable/ready/msg/明细）；msg 措辞按场景预设（`WORDING_*`，前端直接展示，措辞不变）；health.py、speech_service、切换探测、部署验证四处调用点各传各的超时/重试
+- `health_probe.py` — `/health` 就绪探针唯一实现（issue #410）：`probe_speech_health`（async）/ `probe_speech_health_sync`，统一解析 `{ready, checks}` 并产出结构化 `SpeechHealth`（reachable/ready/msg/明细）；msg 措辞按场景预设（`WORDING_*`，前端直接展示，措辞不变）；`make_speech_probe(connected, *, url, client=None)` 适配器工厂返回 `SpeechProbe`（async `__call__()` -> `(ok, message)` 两段式：WS 已连接捷径 + HTTP 兜底，语义自 health.py 整体迁入，issue #814），供健康监控描述符表装配，`close()` 释放 httpx client。speech_service、切换探测、部署验证四处调用点各传各的超时/重试
 - `audio_io.py` — sounddevice 采集/播放封装（AudioIO / CaptureAudioIO）
 - `session.py` — RealtimeSession：PCM 流经 VAD 切分为语音段
 - `vad.py` — SileroVAD 封装（ONNX Runtime）

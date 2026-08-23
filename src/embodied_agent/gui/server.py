@@ -16,9 +16,17 @@ from embodied_agent.gui.log_visibility import VisibilityPolicy
 from embodied_agent.gui.logger import AgentLogger
 from embodied_agent.gui.ops.speech_service import LocalSpeechServiceManager
 from embodied_agent.gui.task_image_presentation import TaskImagePresentationService
-from embodied_agent.health import SERVICE_LABELS, SERVICE_ORDER, HealthSnapshot, SystemHealthMonitor
+from embodied_agent.health import (
+    SERVICE_LABELS,
+    SERVICE_ORDER,
+    HealthSnapshot,
+    ProbeDescriptor,
+    ServiceId,
+    SystemHealthMonitor,
+)
 from embodied_agent.robot.motion_hub import MotionControlHub
 from embodied_agent.robot.waypoint import WaypointManager
+from embodied_agent.speech.health_probe import make_speech_probe
 
 if TYPE_CHECKING:
     from embodied_agent.agent.tasks.task_activity import TaskActivity
@@ -60,20 +68,51 @@ class GuiServer:
     def set_orchestrator(self, orchestrator) -> None:
         """注入 AgentOrchestrator（避免循环依赖）。"""
         self._orchestrator = orchestrator
-        # 健康探活显式注入（issue #398）：SystemHealthMonitor 不依赖 AgentContext，
-        # 此处从 ctx 适配出探活 callable；经 _health_probe_overrides 迟绑定求值——
-        # 未覆写项保持原 `ctx.robot.probe` 调用点求值语义（服务对象热替换对后续探活生效），
-        # set_health_probes 显式覆写时立即接管。
+        # 健康探活显式注入（issue #398/#814）：SystemHealthMonitor 不收 AgentContext，
+        # 组合根此处从 ctx 适配出探活描述符表（每项服务一个 ProbeDescriptor，新增服务
+        # = SERVICE_ORDER 一行 + 此处登记一个描述符）；探活经 _health_probe_overrides
+        # 迟绑定求值——未覆写项保持原 `ctx.robot.probe` 调用点求值语义（服务对象热替换
+        # 对后续探活生效），set_health_probes 显式覆写时立即接管。
         ctx = orchestrator.ctx
         self._health_monitor = SystemHealthMonitor(
-            robot_probe=lambda: self._override_probe("robot", ctx.robot.probe)(),
-            vision_probe=lambda: self._override_probe("vision", ctx.vision.probe)(),
-            ai_probe=lambda: self._override_probe("ai", ctx.ai.probe)(),
-            speech_connected=lambda: self._override_speech_connected(ctx.speech.is_connected),
-            config=self.config,
+            probes=self._build_health_probes(ctx),
             logger=self.logger,
             on_change=self._on_health_snapshot,
         )
+
+    def _build_health_probes(self, ctx) -> dict[ServiceId, ProbeDescriptor]:
+        """组合根装配五项探活描述符表（issue #814）：active_probe 型消息文案随描述符走。
+
+        speech 用 `make_speech_probe` 适配器——WS 已连接捷径 + HTTP `/health` 兜底
+        两段式语义整体在 speech 模块（issue #410/#814），httpx client 生命周期随适配器。
+        """
+        return {
+            "robot": ProbeDescriptor(
+                "active_probe",
+                lambda: self._override_probe("robot", ctx.robot.probe)(),
+                ok_message="已连接（GETPOSE 探活通过）",
+                fail_message="未连接（PC 主动连机械臂，核对 robot_host:robot_port 与臂上 Lua 服务端脚本）",
+            ),
+            "vision": ProbeDescriptor(
+                "active_probe",
+                lambda: self._override_probe("vision", ctx.vision.probe)(),
+                ok_message="已连接（探活通过）",
+                fail_message="未连接（无法与 VisionMaster 通信，核对 vision_host:vision_port 与 VM 服务）",
+            ),
+            "ai": ProbeDescriptor(
+                "active_probe",
+                lambda: self._override_probe("ai", ctx.ai.probe)(),
+                ok_message="已连接",
+                fail_message=f"不可达（{self.config.ai_base_url}）",
+            ),
+            "speech": ProbeDescriptor(
+                "connection",
+                make_speech_probe(
+                    lambda: self._override_speech_connected(ctx.speech.is_connected),
+                    url=self.config.speech_url,
+                ),
+            ),
+        }
 
     def set_health_probes(
         self,
