@@ -54,7 +54,11 @@ async def test_connect_starts_reconnect_loop_on_failure(client):
 
 @pytest.mark.asyncio
 async def test_reconnect_loop_retries_until_success(client):
-    """后台重连循环在失败后继续尝试，直到成功。"""
+    """后台重连循环在失败后继续尝试，直到成功。
+
+    依赖 fixture 注入 reconnect_backoff_s=0：退避等待立即返回，重连循环高频轮询
+    （非真实指数退避节拍）；循环由末尾 disconnect() 收口。
+    """
     callbacks = []
 
     def on_change(connected):

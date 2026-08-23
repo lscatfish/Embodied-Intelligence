@@ -19,6 +19,7 @@ from pathlib import Path
 
 import httpx
 import websockets
+from websockets.asyncio.client import ClientConnection
 
 from embodied_agent.logging_utils import logged
 from embodied_agent.net.http import new_async_client
@@ -131,13 +132,13 @@ class SpeechClient:
         return self._base_url
 
     @property
-    def ws(self):
+    def ws(self) -> ClientConnection | None:
         """当前 WebSocket 连接（只读；未连接为 None）。"""
         return self._ws
 
     @property
     def reconnect_pending(self) -> bool:
-        """后台重连任务是否在运行（只读）。"""
+        """后台重连任务是否已创建（重连循环存活即 True，只读）。"""
         return self._reconnect_task is not None
 
     @property

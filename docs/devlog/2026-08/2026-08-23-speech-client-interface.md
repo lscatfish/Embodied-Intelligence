@@ -82,3 +82,21 @@ _reconnect_lock/_dispatch_queue/_enqueue_event/_close_ws/_reconnect_loop` 及回
 - 波 2（SpeechPipeline 双副本 + 音频面）与波 3（C 类 + manager 实例私有）由其他代理施工
 - `test_config_hot_update.py` 非 speech 行（ai/vm/robot/orch 共 18 处）留给 agent 域大票，
   两票对该文件波次内不并行
+
+## 评审打回收尾（2026-08-23 双轴评审）
+
+0 blocker / 1 major / 4 minor，收口修复：
+
+- **修 Spec major**：`tests/embodied_agent/agent/test_core_modules.py:306/312/313` 直读
+  `SpeechClient._base_url`（3 处、2 用例，#790 扫描遗漏的 client 域残留）改走 `base_url`
+  property；白名单扩面 3 行（主代理授权），该文件其余行不动
+- **修 Spec minor**：`reconnect_pending` docstring 与实现对齐（"任务是否已创建"）；
+  `ws` property 补返回类型标注 `-> ClientConnection | None`（websockets 16 实际返回类型，
+  新增 `from websockets.asyncio.client import ClientConnection`）
+- **修 Standards minor**：`test_reconnect_loop_retries_until_success` docstring 注明依赖
+  `reconnect_backoff_s=0` 高频轮询前提
+- **登记不修 Standards minor**：`_StickyWS`/`FakeWS` 收敛 `speech_testkit` 留待波 2
+  SpeechPipeline 再引入 WS 伪件时统一（后续波/债务）
+
+验证（触达范围）：`pytest tests/embodied_agent/speech/test_speech_client.py
+tests/embodied_agent/agent/test_core_modules.py` = 45 passed；`ruff check src/ tests/` 全绿。
