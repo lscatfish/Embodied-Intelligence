@@ -12,9 +12,9 @@ from embodied_agent.gui.ops.eai_deploy import (
     SERVICE_NAME,
     UNIT_TEMPLATE,
     EaiBoxDeployer,
-    _spawn_with_file_log,
-    _systemctl_cmd,
-    _tail_file,
+    systemctl_cmd,
+    spawn_with_file_log,
+    tail_file,
 )
 
 
@@ -61,7 +61,7 @@ def test_install_service_disables_peer():
 
 
 def test_systemctl_cmd():
-    cmd = _systemctl_cmd("start")
+    cmd = systemctl_cmd("start")
     assert "XDG_RUNTIME_DIR=/run/user/$(id -u)" in cmd
     assert f"systemctl --user start {SERVICE_NAME}" in cmd
 
@@ -153,9 +153,9 @@ def test_transfer_normalizes_crlf_and_skips_pycache(monkeypatch, tmp_path):
 
 
 def test_port_open_closed_port():
-    from embodied_agent.gui.ops.eai_deploy import _port_open
+    from embodied_agent.gui.ops.eai_deploy import port_open
 
-    assert _port_open(1) is False  # 端口 1 几乎必然未开
+    assert port_open(1) is False  # 端口 1 几乎必然未开
 
 
 def test_pc_proxy_command_uses_correct_entrypoint(monkeypatch):
@@ -186,8 +186,8 @@ def test_pc_proxy_command_uses_correct_entrypoint(monkeypatch):
         # 第一次检查端口未占用，第二次（启动后）已占用
         return len(calls) > 1
 
-    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy._port_open", fake_port_open)
-    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy._find_uv", lambda: "uv")
+    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy.port_open", fake_port_open)
+    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy.find_uv", lambda: "uv")
     monkeypatch.setattr("time.sleep", lambda _x: None)
 
     captured = {}
@@ -224,7 +224,7 @@ def test_pc_proxy_port_constant():
 def test_spawn_with_file_log_no_pipe(tmp_path):
     """子进程输出重定向到文件（回归：PIPE 不消费会把子进程 stderr 写阻塞，冻结事件循环）。"""
     log_path = tmp_path / "out" / "console.log"
-    proc = _spawn_with_file_log([sys.executable, "-c", "print('hello-pipe-test')"], log_path)
+    proc = spawn_with_file_log([sys.executable, "-c", "print('hello-pipe-test')"], log_path)
     proc.wait(timeout=10)
     proc.console_log_file.close()
     assert "hello-pipe-test" in log_path.read_text(encoding="utf-8")
@@ -237,7 +237,7 @@ def test_spawn_with_file_log_no_pipe(tmp_path):
 def test_tail_file(tmp_path):
     f = tmp_path / "x.log"
     f.write_text("a" * 1000, encoding="utf-8")
-    tail = _tail_file(f, limit=100)
+    tail = tail_file(f, limit=100)
     assert tail == "a" * 100
-    assert _tail_file(None) == ""
-    assert _tail_file(tmp_path / "missing.log") == ""
+    assert tail_file(None) == ""
+    assert tail_file(tmp_path / "missing.log") == ""

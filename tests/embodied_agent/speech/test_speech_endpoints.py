@@ -49,4 +49,4 @@ def test_app_config_speech_url_default_is_pc_local(tmp_path):
 
 def test_speech_client_default_base_url_matches_endpoints():
     client = SpeechClient()
-    assert client._base_url == DEFAULT_SPEECH_ENDPOINTS.pc_url
+    assert client.base_url == DEFAULT_SPEECH_ENDPOINTS.pc_url

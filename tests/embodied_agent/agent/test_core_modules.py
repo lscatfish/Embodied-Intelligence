@@ -303,12 +303,12 @@ class TestAddressParsing:
         from embodied_agent.speech.client import SpeechClient
 
         c = SpeechClient(base_url="localhost:8765")
-        assert c._base_url == "http://localhost:8765"
+        assert c.base_url == "http://localhost:8765"
 
     def test_speech_client_ws_derivation(self):
         from embodied_agent.speech.client import SpeechClient
 
         c = SpeechClient(base_url="http://localhost:8765/")
-        assert c._base_url == "http://localhost:8765"
-        ws_url = c._base_url.replace("http://", "ws://") + "/v1/events"
+        assert c.base_url == "http://localhost:8765"
+        ws_url = c.base_url.replace("http://", "ws://") + "/v1/events"
         assert ws_url == "ws://localhost:8765/v1/events"

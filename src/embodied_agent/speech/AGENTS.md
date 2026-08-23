@@ -4,7 +4,7 @@
 
 ## 文件地图
 
-- `client.py` — SpeechClient：Agent 端客户端，连 PC 服务的 WS 事件流（/v1/events）+ HTTP TTS（/v1/tts），断线指数退避自动重连
+- `client.py` — SpeechClient：Agent 端客户端，连 PC 服务的 WS 事件流（/v1/events）+ HTTP TTS（/v1/tts），断线指数退避自动重连。公开契约（issue #790 波 1）：只读观测 `base_url`/`ws`/`reconnect_pending`/`is_connected`，事件面 `listen(ws)`/`dispatch_loop()`，连接面 `connect()`/`connect_once()`/`set_connected()`/`disconnect()`/`apply_config()`，TTS 观测 `tts_event`/`tts_request_id`（`wait_for_tts_done` 按 request_id 精确匹配）；构造可注入 `http_client`/`reconnect_backoff_s`（均带默认值，cli.py 唯一构造点零改动）
 - `backoff.py` — `Backoff` 指数退避节拍器（issue #376/#420）：失败翻倍、成功复位、封顶 cap；语音侧两处 WS 重连循环（SpeechClient 控制通道、EAI_BOX 日志推送 sink）共用，部署 `speech_dist/log_push.py` 是其铺平拷贝（退避参数须人工对齐）
 - `announcer.py` — Announcer：Agent 层播报唯一入口（issue #340）。内部 `asyncio.Queue` + 惰性消费协程，逐条 `speak`/`speak_file` 并 `wait_for_tts_done`，FIFO 串行、零重叠；`announce`/`announce_file` 入队即返，运动不等播报；`announce_and_wait`/`announce_file_and_wait` 供必须等播完的收口场景；`cancel()` 清队列 + 掐在途，并通过 `_epoch` 代际计数处理"speak HTTP 在 cancel 途中落地"竞态，worker 发现代际变化会补发第二次 `cancel_speak`，保证在途必断；`close()` 停消费协程。业务代码不再直接调用 `SpeechClient.speak`，单槽 `request_id` 不变量收敛为本模块机制
 - `pc_service.py` — PC 语音服务（FastAPI）：唤醒/VAD/ASR/TTS 编排 + 对 Agent 的 HTTP/WS API + 统一 JSONL 日志 sink
