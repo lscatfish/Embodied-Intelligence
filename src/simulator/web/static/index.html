@@ -57,6 +57,12 @@
     #mountPanel input[type="range"] { flex: 1; min-width: 0; }
     #mountPanel input[type="number"] { width: 78px; }
     #mountStatus { font-size: 11px; color: #f48771; min-height: 14px; margin: 4px 0; white-space: pre-wrap; }
+    /* 镜头畸变调参区（#795）：纯数值输入 + 逐参数注释 */
+    #distortionPanel .dist-row { display: flex; gap: 6px; align-items: baseline; margin: 3px 0; font-size: 12px; }
+    #distortionPanel .dist-label { width: 30px; flex: none; color: #9cdcfe; font-family: Consolas, monospace; }
+    #distortionPanel input[type="number"] { width: 90px; flex: none; }
+    #distortionPanel .dist-note { font-size: 11px; color: #888; line-height: 1.3; }
+    #distortionStatus { font-size: 11px; color: #f48771; min-height: 14px; margin: 4px 0; white-space: pre-wrap; }
   </style>
   <script type="importmap">
     {
@@ -80,13 +86,13 @@
         <h2>状态</h2>
         <div id="status">加载中…</div>
       </div>
-      <h2>光影模式</h2>
+      <h2>环境光</h2>
       <div class="row">
         <label>光照预设
           <select id="lightingSelect"></select>
         </label>
       </div>
-      <div class="section-note">切换即生效（面板预览与 CAPTURE 出图同步）；只改运行态，不写回 simulator.yaml（yaml 只作启动初值）。</div>
+      <div class="section-note">外部世界光三档（标准顶光/压暗/残余环境光），切换即生效（面板预览与 CAPTURE 出图同步）；只改运行态，不写回 simulator.yaml（yaml 只作启动初值）。腕部光源由 DO_00 协议命令（LIGHT_ON/LIGHT_OFF）独占控制，面板只读（见状态栏「灯光」行）。</div>
       <h2>表面材质</h2>
       <div class="row">
         <label>桌面材质
@@ -94,6 +100,14 @@
         </label>
       </div>
       <div class="section-note">切换即生效（面板预览与 CAPTURE 出图同步）；档案来自 simulator_materials/，只改运行态，不写回 simulator.yaml。托盘板暂单档（托盘默认），不出下拉。</div>
+      <h2>镜头畸变</h2>
+      <div class="section-note">OpenCV 五系数（GLSL 后处理，改动即生效：面板预览与 CAPTURE 出图同步）；只改运行态，「保存」才写回 simulator.yaml。默认全 0 = 无畸变（对齐真机默认等效零畸变口径）。</div>
+      <div id="distortionPanel"></div>
+      <div class="row">
+        <button id="distortionSaveBtn">保存到 simulator.yaml</button>
+        <button id="distortionReloadBtn">重置为文件值</button>
+      </div>
+      <div id="distortionStatus"></div>
       <h2>机械臂控制</h2>
       <div class="row">
         <label>挡位

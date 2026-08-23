@@ -2,10 +2,11 @@
 
 `CapturePayload` 是一次出图请求的数据契约——字段序列化即 `page.evaluate` 实参
 （浏览器端 `window.__capture(payload)` 直接消费，见 web/static/scene/index.js）。
-投影数学单一来源保留在 render/camera.py（VirtualCamera/project_camera 含畸变语义，
-本 PR 首版 WebGL 路径不支持非零畸变，见 renderer.py）；本模块只负责把
-`CameraView(center, rotation)` 组装成 JS 可消费的 view_matrix（4×4 列主序
-world→camera，OpenGL 约定，与 three.Matrix4 布局一致），JS 侧不做内参推导。
+投影数学单一来源保留在 render/camera.py（VirtualCamera/project_camera 含畸变语义；
+非零畸变经 #795 的 GLSL 后处理 pass 应用，GLSL 与 project_camera 同一数学模型）；
+本模块只负责把 `CameraView(center, rotation)` 组装成 JS 可消费的 view_matrix
+（4×4 列主序 world→camera，OpenGL 约定，与 three.Matrix4 布局一致），JS 侧不做
+内参推导。
 """
 
 from __future__ import annotations
@@ -23,11 +24,15 @@ class CapturePayload:
 
     view 为 world.panel_view() 原样（几何+位姿单一数据源，ADR 0019）；fx/fy/cx/cy
     为 VirtualCamera 内参直传；view_matrix 为 4×4 列主序 world→camera（CameraView
-    组装，见 view_matrix_from_camera_view）。lighting 为光影模式预设 id
-    （#752 PR-2 / #747，预设表唯一数据源在 web/static/scene/lights.js），
-    None = 出图页保持当前预设不变。materials 为表面材质映射 {surface: 材质档案名}
-    （#752 PR-3 / #742，档案唯一数据源在仓库根 simulator_materials/*.json），
-    None = 出图页保持当前材质不变。
+    组装，见 view_matrix_from_camera_view）。lighting 为环境光档预设 id
+    （#795 双光源模型，预设表唯一数据源在 web/static/scene/lights.js），
+    None = 出图页保持当前档不变；wrist_light 为腕部光开关（DO_00 协议为源，
+    与环境光档正交），None = 出图页保持当前开关不变。materials 为表面材质映射
+    {surface: 材质档案名}（#752 PR-3 / #742，档案唯一数据源在仓库根
+    simulator_materials/*.json），None = 出图页保持当前材质不变。distortion 为
+    镜头畸变五系数（#795，OpenCV 惯例 (k1,k2,p1,p2,k3)，渲染器每次出图全量直传——
+    数值契约由 Python 持有，JS 不存态；None/全零 = 无畸变，出图页跳过畸变
+    后处理 pass，GLSL 与 render/camera.py project_camera 同一数学模型）。
     """
 
     view: dict  # world.panel_view() 原样
@@ -38,8 +43,11 @@ class CapturePayload:
     cx: float
     cy: float
     view_matrix: list[float]  # 4×4 列主序，world→camera
-    lighting: str | None = None  # 光影模式预设 id（lights.js LIGHTING_PRESETS 键）
+    lighting: str | None = None  # 环境光档预设 id（lights.js LIGHTING_PRESETS 键，#795 双光源）
+    wrist_light: bool | None = None  # 腕部光开关（#795：DO_00 协议为源），None = 出图页保持当前
     materials: dict[str, str] | None = None  # {surface: 材质档案名}（simulator_materials/<名>.json）
+    # 镜头畸变五系数 (k1,k2,p1,p2,k3)，None/全零 = 无畸变（#795 shader 后处理）
+    distortion: tuple[float, float, float, float, float] | None = None
 
     def as_evaluate_args(self) -> dict:
         """page.evaluate 实参：字段序列化即契约（asdict 展平 dataclass）。"""

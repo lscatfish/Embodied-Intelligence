@@ -12,8 +12,9 @@ GRIP/RELEASE/LIGHT_ON/LIGHT_OFF/GETPOSE/GET_MOTION_PROFILES）；STOP 为仿真�
 LIGHT/GETPOSE 等非运动命令仍在本层处理（GRIP=开泵、RELEASE=关泵，走 SimWorld
 泵开关与持续判定语义，issue #508）。LIGHT_ON/LIGHT_OFF 写
 `world.toolhead.light_on` 后经可选回调 `on_light_change(light_on)` 通知注入方
-（issue #763「协议为源、渲染为果」：runner 闭包据此对 CAPTURE + 面板预览两个
-渲染器同步切光影预设；缺省不注入则不联动，本层不认识渲染器）。
+（#795 双光源模型「协议为源、渲染为果」：runner 闭包据此对 CAPTURE + 面板预览
+两个渲染器同步切腕部光层 set_wrist_light——环境光档正交不受影响；缺省不注入
+则不联动，本层不认识渲染器）。
 
 关键语义（协议行为与迁移前完全一致）：
 
@@ -104,8 +105,8 @@ class SimRobotTcpServer:
         self._motion_executor = (
             motion_executor if motion_executor is not None else MotionExecutor(world, time_scale, step_hz=step_hz)
         )
-        # 灯态联动回调（issue #763「协议为源、渲染为果」）：LIGHT_ON/LIGHT_OFF 写
-        # world.toolhead.light_on 后回调注入方（runner 闭包切两个渲染器光影预设）。
+        # 灯态联动回调（#795 双光源模型「协议为源、渲染为果」）：LIGHT_ON/LIGHT_OFF 写
+        # world.toolhead.light_on 后回调注入方（runner 闭包切两个渲染器的腕部光层）。
         # 缺省 None 不联动（渲染器不进 net 层，同 motion_executor 注入先例 #481）。
         self._on_light_change = on_light_change
         self._server: asyncio.Server | None = None

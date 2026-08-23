@@ -41,17 +41,25 @@ class FakeJpegRenderer(SceneRenderer):
 
 
 class LightingRecordingRenderer(FakeJpegRenderer):
-    """带光影模式状态的假渲染器（只记录预设，不渲染；#752 PR-2）。
+    """带双光源状态的假渲染器（只记录预设/开关，不渲染；#795 双光源模型）。
 
-    供光影 API/接线测试注入（test_panel_lighting / test_sim_cli）——记录
-    set_lighting 切换的预设、lighting 返回当前值，渲染仍走 FakeJpegRenderer
-    （只伪造浏览器 I/O）。语义与 WebGLRenderer 的 lighting/set_lighting 契约
-    一致（预设表唯一数据源在 JS 侧 lights.js，替身不校验清单）。
+    供光照 API/接线测试注入（test_panel_lighting / test_sim_cli）——记录
+    set_lighting 切换的环境光档、set_wrist_light 切换的腕部光开关，渲染仍走
+    FakeJpegRenderer（只伪造浏览器 I/O）。语义与 WebGLRenderer 的
+    lighting/set_lighting/wrist_light/set_wrist_light 契约一致（预设表唯一数据源
+    在 JS 侧 lights.js，替身不校验清单；两层正交，互写不影响）。
     """
 
-    def __init__(self, width: int = 3072, height: int = 2048, lighting: str | None = None) -> None:
+    def __init__(
+        self,
+        width: int = 3072,
+        height: int = 2048,
+        lighting: str | None = None,
+        wrist_light: bool | None = None,
+    ) -> None:
         super().__init__(width=width, height=height)
         self._lighting = lighting
+        self._wrist_light = wrist_light
 
     @property
     def lighting(self) -> str | None:
@@ -59,6 +67,13 @@ class LightingRecordingRenderer(FakeJpegRenderer):
 
     def set_lighting(self, preset: str | None) -> None:
         self._lighting = preset
+
+    @property
+    def wrist_light(self) -> bool | None:
+        return self._wrist_light
+
+    def set_wrist_light(self, on: bool | None) -> None:
+        self._wrist_light = on
 
 
 class MaterialsRecordingRenderer(FakeJpegRenderer):
@@ -81,6 +96,31 @@ class MaterialsRecordingRenderer(FakeJpegRenderer):
 
     def set_materials(self, materials: dict[str, str] | None) -> None:
         self._materials = materials
+
+
+class DistortionRecordingRenderer(FakeJpegRenderer):
+    """带镜头畸变状态的假渲染器（只记录五系数，不渲染；#795）。
+
+    供畸变 API/接线测试注入（test_panel_distortion）——记录 set_distortion 切换的
+    五系数、distortion 返回当前值，渲染仍走 FakeJpegRenderer（只伪造浏览器 I/O）。
+    语义与 WebGLRenderer 的 distortion/set_distortion 契约一致（默认全零 = 无畸变）。
+    """
+
+    def __init__(
+        self,
+        width: int = 3072,
+        height: int = 2048,
+        distortion: tuple[float, float, float, float, float] = (0.0, 0.0, 0.0, 0.0, 0.0),
+    ) -> None:
+        super().__init__(width=width, height=height)
+        self._distortion = distortion
+
+    @property
+    def distortion(self) -> tuple[float, float, float, float, float]:
+        return self._distortion
+
+    def set_distortion(self, coeffs: tuple[float, float, float, float, float]) -> None:
+        self._distortion = tuple(float(c) for c in coeffs)
 
 
 def webgl_available() -> bool:
