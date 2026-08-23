@@ -11,13 +11,16 @@
 运动碰撞钳制超限阈值（issue #444 票 06）：`collision` 节，穿透深度/法向接触力
 上限（超限只落 sim 内部日志，不回任何协议错误码）。
 
-光影模式（issue #747 / #752 PR-2）：`lighting` 节，键 `preset` = 光影模式预设 id
-（WebGL 场景 `web/static/scene/lights.js` 的 LIGHTING_PRESETS 键，默认 `default`
-标准顶光）。**预设表唯一数据源在 JS 侧 lights.js，Python 不复制清单**——本模块
-只做「非空字符串」级别的校验（值非法/空串抛 SimulatorError，不静默回落）；预设 id
-的最终合法性由 JS 在出图时校验（未知 id 在下次出图时抛 SimulatorError）。`lighting`
-节**只作启动初值**：面板切换光影模式改运行态（渲染器 set_lighting），**不写回
-simulator.yaml**（无「面板修改写回 yaml」的既有通用路径，不新造写回机制）。
+环境光档（#795 双光源模型；原 #747 / #752 PR-2 整档光影模式拆分）：`lighting` 节，
+键 `preset` = 环境光档预设 id（WebGL 场景 `web/static/scene/lights.js` 的
+LIGHTING_PRESETS 键：default 标准顶光 / dim 压暗 / ambient_only 残余环境光，
+默认 `default`）。**预设表唯一数据源在 JS 侧 lights.js，Python 不复制清单**——
+本模块只做「非空字符串」级别的校验（值非法/空串抛 SimulatorError，不静默回落）；
+预设 id 的最终合法性由 JS 在出图时校验（未知 id 在下次出图时抛 SimulatorError）。
+`lighting` 节**只作环境光层启动初值**：面板切换环境档改运行态（渲染器
+set_lighting），**不写回 simulator.yaml**（无「面板修改写回 yaml」的既有通用路径，
+不新造写回机制）。腕部光层无 yaml 入口——开关唯一源 = DO_00 协议（runner 以
+world.toolhead.light_on 为启动初值，LIGHT_ON/LIGHT_OFF 命令运行期切换）。
 
 表面材质（issue #742 / #752 PR-3）：`materials` 节，键 = surface 白名单
 （`table` 桌面 / `tray_board` 托盘板，**服务端单一来源在 `_MATERIAL_SURFACES`**，
@@ -46,6 +49,7 @@ from pathlib import Path
 import yaml
 from ruamel.yaml import YAML, YAMLError
 
+from simulator.render.camera import validate_distortion
 from simulator.world.entities import CAMERA_DX_DEFAULT
 from simulator.world.errors import SimulatorError
 from simulator.world.spring import SUCTION_REST_LENGTH
@@ -69,14 +73,14 @@ _CAMERA_LENS_KEYS = ("k1", "k2", "p1", "p2", "k3")  # 镜头畸变（load_camera
 _CAMERA_KEYS = _CAMERA_MOUNT_KEYS + _CAMERA_LENS_KEYS  # camera 节白名单全集
 _SUCTION_KEYS = ("mount_drop", "tilt_sx", "tilt_sy", "rest_length")
 _COLLISION_KEYS = ("max_penetration", "max_contact_force")
-_LIGHTING_KEYS = ("preset",)  # 光影模式预设 id（#747 / #752 PR-2；键集合单一数据源在 JS lights.js）
+_LIGHTING_KEYS = ("preset",)  # 环境光档预设 id（#795；键集合单一数据源在 JS lights.js）
 # 顶层节白名单（simulator.yaml 唯一加载入口）：camera/suction 归工具头（ADR 0018），
-# collision 归运动碰撞钳制超限阈值（issue #444 票 06），lighting 归光影模式预设
-# （issue #747 / #752 PR-2），materials 归表面材质激活名（issue #742 / #752 PR-3）；
+# collision 归运动碰撞钳制超限阈值（issue #444 票 06），lighting 归环境光档预设
+# （#795 双光源模型），materials 归表面材质激活名（issue #742 / #752 PR-3）；
 # 其余节未知即拒绝
 _KNOWN_SECTIONS = ("camera", "suction", "collision", "lighting", "materials")
 
-# 光影模式默认预设 id（对齐 lights.js LIGHTING_PRESETS 的 default 标准顶光）
+# 环境光档默认预设 id（对齐 lights.js LIGHTING_PRESETS 的 default 标准顶光）
 DEFAULT_LIGHTING_PRESET = "default"
 
 # 可切换材质的 surface 白名单（issue #742 / #752 PR-3，服务端单一来源：面板 API
@@ -209,7 +213,7 @@ def load_collision_limits(path: Path = MOUNT_CONFIG_PATH) -> CollisionLimits:
 
 
 def load_lighting_preset(path: Path = MOUNT_CONFIG_PATH) -> str:
-    """加载光影模式预设 id（simulator.yaml `lighting` 节；issue #747 / #752 PR-2）。
+    """加载环境光档预设 id（simulator.yaml `lighting` 节；#795 双光源模型）。
 
     语义与分工：
     - 文件缺失 / 无 `lighting` 节 / 节内无 `preset` 键 → 返回内置默认 `default`
@@ -219,7 +223,8 @@ def load_lighting_preset(path: Path = MOUNT_CONFIG_PATH) -> str:
     - **预设表唯一数据源在 JS 侧 `web/static/scene/lights.js`（LIGHTING_PRESETS），
       Python 不复制清单**——本函数只做「非空字符串」级别校验，非空字符串（即使
       当前不在 LIGHTING_PRESETS）一律放行；预设 id 的最终合法性由 JS 在出图时
-      校验（未知 id 在下次出图时抛 SimulatorError）。
+      校验（未知 id 在下次出图时抛 SimulatorError）。只作环境光层启动初值——
+      腕部光开关无 yaml 入口（DO_00 协议为源，见 runner）。
     """
     data = load_sim_config(path)
     section = data.get("lighting")
@@ -276,17 +281,9 @@ def load_materials(path: Path = MOUNT_CONFIG_PATH) -> dict[str, str]:
     return materials
 
 
-def save_toolhead_mount(mount: ToolheadMount, path: Path = MOUNT_CONFIG_PATH) -> None:
-    """把工具头安装参数写回 `simulator.yaml`（issue #469「保存到 simulator.yaml」）。
-
-    - ruamel.yaml round-trip：保留既有注释/格式/未知节（含 collision 等非调参节）；
-    - 只写 camera/suction 两节的十个合法键（顶层节白名单不变），**不校验文件内容**
-      的未知键——那是 load 侧（load_toolhead_mount）的职责；保存前文件要么已被
-      load 验证过、要么不存在（新建，只写 camera/suction 两节，collision 取默认）；
-    - 畸变键（k1/k2/p1/p2/k3）不参与写回：面板调参不含畸变；round-trip 天然保留
-      yaml 里已有的畸变键（issue #504）；
-    - 文件不存在则新建（含父目录缺失），非法 YAML / 顶层非映射抛 SimulatorError。
-    """
+def _load_yaml_roundtrip(path: Path) -> tuple[YAML, dict]:
+    """读 YAML 为 round-trip 文档（保存写回共享骨架，#795 评审收敛）：文件缺失 →
+    空文档；非法 YAML / 顶层非映射抛 SimulatorError。"""
     yaml_rt = YAML()
     if path.exists():
         try:
@@ -299,6 +296,28 @@ def save_toolhead_mount(mount: ToolheadMount, path: Path = MOUNT_CONFIG_PATH) ->
             raise SimulatorError(f"{path}: 顶层必须是键值映射（{_KNOWN_SECTIONS} 各节）")
     else:
         data = {}
+    return yaml_rt, data
+
+
+def _dump_yaml_roundtrip(yaml_rt: YAML, data: dict, path: Path) -> None:
+    """把 round-trip 文档落盘（保存写回共享骨架）：父目录缺失新建。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as f:
+        yaml_rt.dump(data, f)
+
+
+def save_toolhead_mount(mount: ToolheadMount, path: Path = MOUNT_CONFIG_PATH) -> None:
+    """把工具头安装参数写回 `simulator.yaml`（issue #469「保存到 simulator.yaml」）。
+
+    - ruamel.yaml round-trip：保留既有注释/格式/未知节（含 collision 等非调参节）；
+    - 只写 camera/suction 两节的十个合法键（顶层节白名单不变），**不校验文件内容**
+      的未知键——那是 load 侧（load_toolhead_mount）的职责；保存前文件要么已被
+      load 验证过、要么不存在（新建，只写 camera/suction 两节，collision 取默认）；
+    - 畸变键（k1/k2/p1/p2/k3）不参与本函数写回：畸变调参有独立保存路径
+      （save_camera_distortion，#795）；round-trip 天然保留 yaml 里已有的畸变键；
+    - 文件不存在则新建（含父目录缺失），非法 YAML / 顶层非映射抛 SimulatorError。
+    """
+    yaml_rt, data = _load_yaml_roundtrip(path)
     camera = data.get("camera")
     if not isinstance(camera, dict):
         camera = {}
@@ -317,6 +336,24 @@ def save_toolhead_mount(mount: ToolheadMount, path: Path = MOUNT_CONFIG_PATH) ->
     suction["tilt_sx"] = mount.suction_tilt_sx
     suction["tilt_sy"] = mount.suction_tilt_sy
     suction["rest_length"] = mount.suction_rest_length
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as f:
-        yaml_rt.dump(data, f)
+    _dump_yaml_roundtrip(yaml_rt, data, path)
+
+
+def save_camera_distortion(coeffs: tuple[float, float, float, float, float], path: Path = MOUNT_CONFIG_PATH) -> None:
+    """把镜头畸变五系数写回 `simulator.yaml` camera 节（#795 面板畸变调参「保存」）。
+
+    - ruamel.yaml round-trip：保留既有注释/格式/其他节（与 save_toolhead_mount 共用
+      `_load_yaml_roundtrip`/`_dump_yaml_roundtrip` 骨架）；
+    - 只写 camera 节的 k1/k2/p1/p2/k3 五键（其余相机键不动——安装参数写回是
+      save_toolhead_mount 的职责，两个保存路径各管各的键）；
+    - 系数长度校验单一来源 = render/camera.validate_distortion（ValueError）；
+    - 文件不存在则新建（含父目录缺失），非法 YAML / 顶层非映射抛 SimulatorError。
+    """
+    yaml_rt, data = _load_yaml_roundtrip(path)
+    camera = data.get("camera")
+    if not isinstance(camera, dict):
+        camera = {}
+        data["camera"] = camera
+    for key, value in zip(_CAMERA_LENS_KEYS, validate_distortion(coeffs), strict=True):
+        camera[key] = value
+    _dump_yaml_roundtrip(yaml_rt, data, path)

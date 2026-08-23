@@ -49,9 +49,10 @@ fetch，服务端是普通路由，无连接生命周期/断线重连语义要�
 - POST /api/layouts/save             {name} 保存当前布局快照（持有中 ok:false + 原因；运动中 409）
 - POST /api/layouts/load             {name} 载入布局（场景锁/运动中 409；未知名 404；持有中/损坏 ok:false + 原因）
 - POST /api/layouts/delete           {name} 删除布局（未知名 404）
-- GET  /api/render/lighting          当前光影模式预设 {"preset": <id>}（渲染器实例属性）
-- POST /api/render/lighting          {preset} 切换光影模式：对 CAPTURE 与面板预览两个
-                                     渲染器 set_lighting（#752 PR-2）；缺字段/非字符串 422、
+- GET  /api/render/lighting          当前环境光档预设 {"preset": <id>}（渲染器实例属性）
+- POST /api/render/lighting          {preset} 切换环境光档：对 CAPTURE 与面板预览两个
+                                     渲染器 set_lighting（#795 双光源模型，只动环境层——
+                                     腕部光由 DO_00 协议独占）；缺字段/非字符串 422、
                                      空串 400；**未知预设 id 不在本层校验**（预设表唯一数据源
                                      在 JS 侧 lights.js，未知 id 在下次出图时抛 SimulatorError）
 - GET  /api/materials                表面材质清单 {"surfaces": {<surface>: {active, available}}}
@@ -61,14 +62,27 @@ fetch，服务端是普通路由，无连接生命周期/断线重连语义要�
 - POST /api/materials/activate       {surface, material} 切换表面材质：对 CAPTURE 与面板预览
                                      两个渲染器同步 set_materials（#752 PR-3）；缺字段/非字符串
                                      422、未知 surface 422、材质档案不属于该 surface（含跨组）422
+- GET  /api/camera/distortion        当前镜头畸变五系数 {"k1","k2","p1","p2","k3"}
+                                     （渲染器实例属性；无畸变能力渲染器各键 null）
+- POST /api/camera/distortion        {k1,k2,p1,p2,k3} 实时调畸变：对 CAPTURE 与面板预览
+                                     两个渲染器同步 set_distortion（#795 GLSL 后处理，
+                                     下次出图生效）；缺字段/非数值 422；只改运行态不落盘
+- POST /api/camera/distortion/save   把当前运行态畸变系数写回 simulator.yaml camera 节
+                                     （ruamel round-trip）；渲染器无畸变能力 409
+- POST /api/camera/distortion/reload 从 simulator.yaml 重读畸变系数重置运行态（文件
+                                     缺失/键缺省 → 全零；文件损坏 → 409）
 
-**光影模式（#747 / #752 PR-2）**：预设表唯一数据源在 `web/static/scene/lights.js`
-（LIGHTING_PRESETS：default 标准顶光 / dim 压暗 / lights_off 关灯），Python 只存
-预设 id、不复制清单。`POST /api/render/lighting` 只改渲染器运行态（set_lighting，
-实际光照在下次出图时经 CapturePayload.lighting 由 JS 应用）；当前预设经本端点与
-面板视图载荷（`lighting` 字段，按 #457 scene_locked 先例由 app 层附加）双通道可读。
-**面板切换不写回 simulator.yaml**（`lighting` 节只作启动初值，见 config/mount.py——
-无「面板修改写回 yaml」的既有通用路径，不新造写回机制）。
+**双光源模型（#795；原 #747 / #752 PR-2 整档光影模式拆分）**：光照 = 环境光层 ×
+腕部光层两个正交维度。环境档预设表唯一数据源在 `web/static/scene/lights.js`
+（LIGHTING_PRESETS：default 标准顶光 / dim 压暗 / ambient_only 残余环境光），
+Python 只存预设 id、不复制清单。`POST /api/render/lighting` 只改渲染器运行态的
+环境光层（set_lighting，实际光照在下次出图时经 CapturePayload.lighting 由 JS
+应用）；当前档经本端点与面板视图载荷（`lighting` 字段，按 #457 scene_locked 先例
+由 app 层附加）双通道可读。腕部光开关唯一源 = DO_00 协议命令（LIGHT_ON/LIGHT_OFF
+经 runner.on_light_change 写渲染器 wrist_light，面板/API 不提供腕部光写入口）；
+当前开关经视图载荷 `wrist_light` 字段供面板 3D 观察窗同步。**面板切换不写回
+simulator.yaml**（`lighting` 节只作启动初值，见 config/mount.py——无「面板修改
+写回 yaml」的既有通用路径，不新造写回机制）。
 
 **表面材质（#742 / #752 PR-3）**：材质档案唯一数据源在仓库根 `simulator_materials/*.json`
 （glTF metallic-roughness，FastAPI 挂为静态路由 `/materials/`，JS 侧
@@ -118,7 +132,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
-from simulator.config.mount import MATERIAL_SURFACES, ToolheadMount, load_toolhead_mount, save_toolhead_mount
+from simulator.config.mount import (
+    MATERIAL_SURFACES,
+    ToolheadMount,
+    load_camera_distortion,
+    load_toolhead_mount,
+    save_camera_distortion,
+    save_toolhead_mount,
+)
 from simulator.motion.motion_executor import MOTION_PROFILES, MotionExecutor
 from simulator.render.renderer import SceneRenderer
 from simulator.store.layout_store import LayoutStore, sniff_image_ext
@@ -207,11 +228,11 @@ class _LayoutActionRequest(BaseModel):
 
 
 class _LightingRequest(BaseModel):
-    """光影模式切换请求（#752 PR-2）：preset = lights.js LIGHTING_PRESETS 键。
+    """环境光档切换请求（#795 双光源模型）：preset = lights.js LIGHTING_PRESETS 键。
 
     非字符串/缺字段由 pydantic 422 拒绝；空串（含纯空白）在本端点显式 400 拒绝。
     非空字符串一律放行——预设表唯一数据源在 JS 侧 lights.js，未知 id 在下次出图
-    时由 JS 抛 SimulatorError（Python 不复制清单）。
+    时由 JS 抛 SimulatorError（Python 不复制清单）。只切环境光层，腕部光不受影响。
     """
 
     preset: str
@@ -227,6 +248,21 @@ class _MaterialActivateRequest(BaseModel):
 
     surface: str
     material: str
+
+
+class _DistortionRequest(BaseModel):
+    """镜头畸变调参请求（#795）：OpenCV 惯例五系数，全量必填。
+
+    k1/k2/k3 径向 + p1/p2 切向（次序与 simulator.yaml camera 节 / project_camera
+    一致）。缺字段/非数值由 pydantic 422 拒绝；系数本身无合法区间（任何实数都有
+    数学意义，极端值只是画面难看），不做范围校验。
+    """
+
+    k1: float
+    k2: float
+    p1: float
+    p2: float
+    k3: float
 
 
 class _JogRequest(BaseModel):
@@ -371,8 +407,8 @@ def create_panel_app(
     `data/sim_layouts/`）；runner 显式传入与启动恢复同一个实例。save/load 端点
     的「运动中拒保存/载入」经注入的 executor.busy 判定（缺省 None 时跳过）。
 
-    capture_renderer（#752 PR-2）为 CAPTURE 全分辨率渲染器引用注入（runner 把
-    与 vision_server 同一个渲染器传入）：光影模式切换需对**两个**渲染器（CAPTURE
+    capture_renderer（#795 双光源模型）为 CAPTURE 全分辨率渲染器引用注入（runner 把
+    与 vision_server 同一个渲染器传入）：环境光档切换需对**两个**渲染器（CAPTURE
     + 面板预览 renderer）同步 set_lighting——缺省 None 时 /api/render/lighting
     只切 renderer（单渲染器测试零改动）。
     """
@@ -412,19 +448,20 @@ def create_panel_app(
         return grouped
 
     def _view() -> dict:
-        """面板视图载荷 + 会话态场景锁 + 当前光影模式预设 + 表面材质映射（app 层附加，
-        world 保持纯 world 层）。
+        """面板视图载荷 + 会话态场景锁 + 环境光档 + 腕部光开关 + 表面材质映射（app
+        层附加，world 保持纯 world 层）。
 
         全部裁判/机械臂 POST 与 GET /api/panel/view 统一返回本函数结果——前端单轮询源
-        （10Hz）即可读到场景锁态与光影预设，无需第二个轮询端点；锁是 web 层会话态，
-        塞进 world 层方法会污染世界模型，故在 app 层附加 `scene_locked` 字段；光影
-        预设（#752 PR-2）同理在 app 层附加 `lighting` 字段、表面材质（#752 PR-3）
-        附加 `materials` 字段（值 = 渲染器实例属性，按 #457 scene_locked 先例，
-        不放 world）。
+        （10Hz）即可读到场景锁态与光照状态，无需第二个轮询端点；锁是 web 层会话态，
+        塞进 world 层方法会污染世界模型，故在 app 层附加 `scene_locked` 字段；双光源
+        （#795）同理在 app 层附加 `lighting`（环境光档）与 `wrist_light`（腕部光开关，
+        DO_00 协议为源）、表面材质（#752 PR-3）附加 `materials` 字段（值 = 渲染器
+        实例属性，按 #457 scene_locked 先例，不放 world）。
         """
         view = world.panel_view()
         view["scene_locked"] = scene_lock.locked
         view["lighting"] = renderer.lighting
+        view["wrist_light"] = renderer.wrist_light
         view["materials"] = renderer.materials
         return view
 
@@ -618,18 +655,21 @@ def create_panel_app(
         scene_lock.locked = body.locked
         return _view()
 
-    # ---------- 光影模式（#747 / #752 PR-2） ----------
+    # ---------- 环境光档（#795 双光源模型；原 #747 / #752 PR-2 整档光影模式拆分） ----------
     #
-    # 语义：preset 表唯一数据源在 JS 侧 lights.js（LIGHTING_PRESETS），Python 只存
-    # 预设 id、不复制清单；POST 只改渲染器运行态（set_lighting，实际光照在下次出图
-    # 时经 CapturePayload.lighting 由 JS 应用）。切换对两个渲染器（CAPTURE 全分辨率
-    # + 面板预览）同步——面板页（用户浏览器场景）由前端轮询视图载荷 lighting 字段
-    # 后 applyLighting 即时同步；CAPTURE 出图页在下次 render 时生效。**不写回
-    # simulator.yaml**（`lighting` 节只作启动初值，见 config/mount.py docstring）。
+    # 语义：环境档预设表唯一数据源在 JS 侧 lights.js（LIGHTING_PRESETS：default
+    # 标准顶光 / dim 压暗 / ambient_only 残余环境光），Python 只存预设 id、不复制
+    # 清单；POST 只改渲染器运行态的环境光层（set_lighting，实际光照在下次出图时经
+    # CapturePayload.lighting 由 JS 应用）——**腕部光层正交不受影响**（腕部光唯一
+    # 源 = DO_00 协议，见 runner.on_light_change）。切换对两个渲染器（CAPTURE 全
+    # 分辨率 + 面板预览）同步——面板页（用户浏览器场景）由前端轮询视图载荷
+    # lighting 字段后 applyLighting 即时同步；CAPTURE 出图页在下次 render 时生效。
+    # **不写回 simulator.yaml**（`lighting` 节只作启动初值，见 config/mount.py
+    # docstring）。
 
     @app.get("/api/render/lighting")
     async def get_lighting() -> dict:
-        """当前光影模式预设（面板渲染器实例属性；GET 独立端点供 curl/测试读取）。
+        """当前环境光档预设（面板渲染器实例属性；GET 独立端点供 curl/测试读取）。
 
         前端面板场景的即时同步经视图载荷 `lighting` 字段（_view 附加）轮询获得，
         本端点是同一值的独立读取通道。无光影能力的渲染器（如 FakeJpegRenderer）
@@ -639,11 +679,12 @@ def create_panel_app(
 
     @app.post("/api/render/lighting")
     async def set_lighting(body: _LightingRequest) -> dict:
-        """切换光影模式：对 CAPTURE 与面板预览两个渲染器同步 set_lighting。
+        """切换环境光档：对 CAPTURE 与面板预览两个渲染器同步 set_lighting。
 
-        空串（含纯空白）→ 400；缺字段/非字符串由 pydantic 422。非空字符串一律
-        放行——预设表唯一数据源在 JS 侧 lights.js，**未知预设 id 不在本层校验**，
-        在下次出图时由 JS 抛 SimulatorError（Python 不复制清单、不做静默回落）。
+        只动环境光层（腕部光开关由 DO_00 协议独占，本端点绝不触碰）。空串（含纯
+        空白）→ 400；缺字段/非字符串由 pydantic 422。非空字符串一律放行——预设表
+        唯一数据源在 JS 侧 lights.js，**未知预设 id 不在本层校验**，在下次出图时
+        由 JS 抛 SimulatorError（Python 不复制清单、不做静默回落）。
         """
         preset = body.preset.strip()
         if not preset:
@@ -700,6 +741,69 @@ def create_panel_app(
         if capture_renderer is not None:
             capture_renderer.set_materials(dict(updated))
         return {"materials": updated}
+
+    # ---------- 镜头畸变（#795：面板五参数调参 + 显式保存写回） ----------
+    #
+    # 语义：当前系数权威值 = 渲染器 camera.distortion（GLSL 后处理与 project_camera
+    # 同一数学模型）；POST 只改运行态（对 CAPTURE 与面板预览两个渲染器同步
+    # set_distortion，下次出图经 CapturePayload.distortion 全量直传生效）；「保存」
+    # 经 save_camera_distortion 写回 simulator.yaml camera 节（ruamel round-trip
+    # 保留注释/格式）。默认全零 = 无畸变（「好识别默认场景」红线）。真机畸变口径
+    # 见 docs/design/12-simulator-realistic-rendering.md §7（等效零畸变为默认，
+    # 非零用于验证去畸变链路）。
+
+    def _distortion_dict() -> dict:
+        """当前运行态畸变五系数 → REST 载荷（键名与 yaml/GLSL 一致）。"""
+        coeffs = renderer.distortion
+        if coeffs is None:
+            return {"k1": None, "k2": None, "p1": None, "p2": None, "k3": None}
+        k1, k2, p1, p2, k3 = coeffs
+        return {"k1": k1, "k2": k2, "p1": p1, "p2": p2, "k3": k3}
+
+    @app.get("/api/camera/distortion")
+    async def get_distortion() -> dict:
+        """当前镜头畸变五系数（渲染器实例属性；面板数值输入回显源）。
+
+        无畸变能力的渲染器（如 FakeJpegRenderer）各键返回 null。
+        """
+        return _distortion_dict()
+
+    @app.post("/api/camera/distortion")
+    async def set_distortion(body: _DistortionRequest) -> dict:
+        """实时调畸变（五系数全量）：对 CAPTURE 与面板预览两个渲染器同步
+        set_distortion，下次出图生效（GLSL 后处理）。只改运行态，不落盘——
+        持久化走 /api/camera/distortion/save（同 #469「调参不自动落盘」定案）。
+        缺字段/非数值由 pydantic 422。
+        """
+        coeffs = (body.k1, body.k2, body.p1, body.p2, body.k3)
+        renderer.set_distortion(coeffs)
+        if capture_renderer is not None:
+            capture_renderer.set_distortion(coeffs)
+        return _distortion_dict()
+
+    @app.post("/api/camera/distortion/save")
+    async def save_distortion() -> dict:
+        """保存畸变系数到 simulator.yaml：把当前运行态五系数写回 camera 节
+        （ruamel round-trip 保留注释/格式/其他节）。只持久化、不改变运行态。
+        无畸变能力的渲染器（distortion 为 None）→ 409（无值可保存，不静默写零）。
+        """
+        coeffs = renderer.distortion
+        if coeffs is None:
+            raise HTTPException(status_code=409, detail="当前渲染器无畸变能力，无系数可保存")
+        save_camera_distortion(coeffs)
+        return _distortion_dict()
+
+    @app.post("/api/camera/distortion/reload")
+    async def reload_distortion() -> dict:
+        """重置为文件值：从 simulator.yaml 重读畸变五系数重置运行态（对 CAPTURE 与
+        面板预览两个渲染器同步）。文件缺失/键缺省 → 全零（NO_DISTORTION 内置默认，
+        load_camera_distortion 口径）；文件损坏 → SimulatorError（全局 handler 转 409）。
+        """
+        coeffs = load_camera_distortion()
+        renderer.set_distortion(coeffs)
+        if capture_renderer is not None:
+            capture_renderer.set_distortion(coeffs)
+        return _distortion_dict()
 
     # ---------- 吸盘按钮 + 姿态人工干预（issue #503/#508） ----------
     #
