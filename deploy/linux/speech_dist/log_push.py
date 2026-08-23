@@ -35,6 +35,16 @@ class WsLogPushSink:
     async def start(self) -> None:
         self._sender_task = asyncio.create_task(self._sender())
 
+    @property
+    def started(self) -> bool:
+        """sender 任务是否已启动（start 后为 True，stop 后为 False）。"""
+        return self._sender_task is not None
+
+    @property
+    def queue_size(self) -> int:
+        """日志队列当前积压条数（只读观测）。"""
+        return self._queue.qsize()
+
     async def stop(self) -> None:
         """停止推送循环并等待 sender 退出（进程关停时调用）。"""
         self._stop_event.set()
@@ -47,7 +57,7 @@ class WsLogPushSink:
                 pass
             self._sender_task = None
 
-    async def _next_entry(self):
+    async def next_entry(self):
         """取下一条日志；队列为空时挂起等新条目或停止信号。"""
         while True:
             try:
@@ -70,7 +80,7 @@ class WsLogPushSink:
                 async with connect(self._uri) as ws:
                     backoff = 1.0
                     while not self._stop_event.is_set():
-                        entry = await self._next_entry()
+                        entry = await self.next_entry()
                         if entry is None:
                             break
                         await ws.send(json.dumps(entry, ensure_ascii=False))

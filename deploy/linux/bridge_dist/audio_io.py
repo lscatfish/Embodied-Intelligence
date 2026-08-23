@@ -46,7 +46,7 @@ class AudioIO:
         except Exception:
             pass
 
-    def _playback_callback(self, outdata, frames, time_info, status) -> None:
+    def playback_callback(self, outdata, frames, time_info, status) -> None:
         try:
             chunk = self._play_queue.get_nowait()
             if len(chunk) >= frames:
@@ -58,6 +58,11 @@ class AudioIO:
                 outdata[len(chunk) :] = 0
         except Empty:
             outdata[:] = 0
+
+    @property
+    def play_queue_size(self) -> int:
+        """播放队列当前积压块数（只读观测）。"""
+        return self._play_queue.qsize()
 
     async def capture_iter(self) -> AsyncIterator[np.ndarray]:
         loop = asyncio.get_event_loop()
@@ -89,7 +94,7 @@ class AudioIO:
             channels=self.channels,
             dtype=self.dtype,
             device=self.output_device,
-            callback=self._playback_callback,
+            callback=self.playback_callback,
         )
         self._input_stream.start()
         self._output_stream.start()

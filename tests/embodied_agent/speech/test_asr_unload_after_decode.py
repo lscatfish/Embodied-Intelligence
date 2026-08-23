@@ -19,8 +19,8 @@ def pipeline(dummy_speech_config, engine_env):
     mocks["asr"].decode.return_value = "开始任务一"
     mocks["session"].push_chunk.return_value = "speech_end"
     mocks["session"].get_audio.return_value = np.zeros(16000, dtype=np.float32)
-    pipe = SpeechPipeline(config, bus)
-    pipe._wakeup_enabled = False  # 跳过唤醒检测，直接走 VAD/ASR 路径
+    # wakeup_enabled=False：跳过唤醒检测，直接走 VAD/ASR 路径
+    pipe = SpeechPipeline(config, bus, wakeup_enabled=False)
     yield pipe, mocks["asr"], bus
 
 
@@ -65,7 +65,7 @@ class TestUnloadAfterDecode:
             loop = MagicMock()
             loop.run_in_executor = AsyncMock()
             mock_loop.return_value = loop
-            await pipe._unload_asr()
+            await pipe.unload_asr()
             loop.run_in_executor.assert_called_once()
             assert loop.run_in_executor.call_args.args[1] == mock_asr.unload
 

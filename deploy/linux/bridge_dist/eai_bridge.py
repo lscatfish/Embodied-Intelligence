@@ -86,6 +86,11 @@ class AplayPlayer:
         self._sample_width: int = 2
         self._process: subprocess.Popen | None = None
 
+    @property
+    def buffer_len(self) -> int:
+        """当前播放段已缓冲的 PCM 字节数（只读观测；无缓冲段时为 0）。"""
+        return 0 if self._buffer is None else len(self._buffer)
+
     def start(
         self,
         sample_rate: int = 16000,
@@ -189,6 +194,11 @@ class EaiAudioBridge:
         self._playing = False
         self._pcm_received = 0  # 当前播放段已累计接收的 PCM 字节数（卡死取证）
         self._pcm_last_logged = 0  # 上次记录进度时的字节数（每 64KB 记一次，防分片刷日志）
+
+    @property
+    def playing(self) -> bool:
+        """当前是否处于播放段接收状态（只读观测；playback_start→True，end/cancel→False）。"""
+        return self._playing
 
     async def _capture_stream(self) -> AsyncIterator[bytes]:
         async for chunk in self.audio.capture_iter():
