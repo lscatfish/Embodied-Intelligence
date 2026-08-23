@@ -124,7 +124,7 @@ def _ssh_run(ip: str, user: str, password: str, command: str, timeout: float = 1
         client.close()
 
 
-async def _ssh(ip: str, user: str, password: str, command: str, timeout: float = 10.0) -> tuple[bool, str]:
+async def ssh(ip: str, user: str, password: str, command: str, timeout: float = 10.0) -> tuple[bool, str]:
     """异步执行 SSH 命令，避免阻塞事件循环。"""
     return await asyncio.to_thread(_ssh_run, ip, user, password, command, timeout)
 
@@ -166,7 +166,7 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
     @router.post("/eai_box/test")
     async def eai_box_test(req: EaiBoxRequest):
         try:
-            ok, out = await _ssh(req.ip, req.user, req.password, "echo ok", timeout=8)
+            ok, out = await ssh(req.ip, req.user, req.password, "echo ok", timeout=8)
             return {"ok": ok and "ok" in out, "msg": "连接成功" if ok else f"连接失败: {out}"}
         except Exception as exc:
             return {"ok": False, "msg": f"连接失败: {exc}"}
@@ -220,7 +220,7 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
             f"{_service_state_probe()}"
         )
         try:
-            _, out = await _ssh(req.ip, req.user, req.password, command, timeout=20)
+            _, out = await ssh(req.ip, req.user, req.password, command, timeout=20)
             runtime = _runtime_service_payload(out)
             selected_active = runtime["services"][req.package]["active"] is True
             peer_active = runtime["services"]["bridge" if req.package == "speech" else "speech"]["active"] is True
@@ -240,7 +240,7 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
     async def eai_box_stop(req: EaiBoxRequest):
         command = f"{_systemctl('disable --now', service_name_for_package(req.package))}; {_service_state_probe()}"
         try:
-            _, out = await _ssh(req.ip, req.user, req.password, command, timeout=20)
+            _, out = await ssh(req.ip, req.user, req.password, command, timeout=20)
             runtime = _runtime_service_payload(out)
             ok = runtime["services"][req.package]["active"] is False
             return {"ok": ok, "msg": "已停止" if ok else f"停止失败: {out}", **runtime}
@@ -251,7 +251,7 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
     async def eai_box_status(req: EaiBoxRequest):
         command = _service_state_probe()
         try:
-            _, out = await _ssh(req.ip, req.user, req.password, command, timeout=10)
+            _, out = await ssh(req.ip, req.user, req.password, command, timeout=10)
             runtime = _runtime_service_payload(out)
             selected_active = runtime["services"][req.package]["active"]
             # 兼容旧测试替身及旧 SSH 输出；真实探针始终带完整标记。
