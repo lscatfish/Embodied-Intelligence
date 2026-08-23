@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from embodied_agent.config import AppConfig
     from embodied_agent.config_committer import ConfigApplier
     from embodied_agent.robot.service import RobotService
+    from embodied_agent.runtime_config import RuntimeConfigItem
     from embodied_agent.speech.client import SpeechClient
     from embodied_agent.vision.service import VisionService
 
@@ -148,6 +149,30 @@ def _build_config_appliers(
         await robot_service.apply_config(host=candidate.robot_host, port=candidate.robot_port)
 
     return {"ai": _apply_ai, "speech": _apply_speech, "vision": _apply_vision, "robot": _apply_robot}
+
+
+def runtime_config_items() -> tuple[RuntimeConfigItem, ...]:
+    """现场配置项描述符装配（组合根唯一注册点，#813）。
+
+    每个 owner 模块导出自己的配置项描述符（规范 §4 注册表），本函数装配条目表；
+    ``prepare_runtime_config`` 只认契约不认领域。测试夹具复用本函数即锁定生产接线
+    （register_camera_model_subscribers 同款先例），而非复刻一份。
+    """
+    from embodied_agent.agent.tasks.observation_stations import OBSERVATION_STATIONS_CONFIG_ITEM
+    from embodied_agent.calibration.placement.correction import PLACEMENT_CORRECTION_CONFIG_ITEM
+    from embodied_agent.camera.store import CAMERA_MODEL_CONFIG_ITEM
+    from embodied_agent.motion.configuration import MOTION_ASSIGNMENTS_CONFIG_ITEM
+    from embodied_agent.robot.waypoint import WAYPOINTS_CONFIG_ITEM
+    from embodied_agent.vision.opencv.color_profile import COLORS_CONFIG_ITEM
+
+    return (
+        WAYPOINTS_CONFIG_ITEM,
+        OBSERVATION_STATIONS_CONFIG_ITEM,
+        MOTION_ASSIGNMENTS_CONFIG_ITEM,
+        COLORS_CONFIG_ITEM,
+        CAMERA_MODEL_CONFIG_ITEM,
+        PLACEMENT_CORRECTION_CONFIG_ITEM,
+    )
 
 
 @click.group()
@@ -339,7 +364,7 @@ def serve() -> None:
     from embodied_agent.vision.vm.client import VmClient
 
     config = AppConfig()
-    runtime_paths = prepare_runtime_config()
+    runtime_paths = prepare_runtime_config(items=runtime_config_items())
     config.waypoint_file = str(runtime_paths.waypoints)
     config.observation_stations_file = str(runtime_paths.observation_stations)
     gui = GuiServer(config)

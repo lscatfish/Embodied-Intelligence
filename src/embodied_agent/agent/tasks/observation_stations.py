@@ -21,6 +21,8 @@ from embodied_agent.agent.tasks.assembly_position_prior import (
     DEFAULT_TRAY_MAPPING_STATION,
     MappingStation,
 )
+from embodied_agent.robot.waypoint import DEFAULT_WAYPOINTS
+from embodied_agent.runtime_config import RuntimeConfigError, RuntimeConfigItem
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS
 
 Area = Literal["source", "target"]
@@ -155,9 +157,60 @@ def _default_document() -> dict:
     }
 
 
+# ─── 现场配置项描述符（规范 §4 注册表 + 组合根，#813） ───
+# observation_stations.json 的创建/校验知识归属本模块（owner），runtime_config 只认契约。
+# 校验逻辑自 runtime_config 搬回（#813），语义与错误文案逐位保持。
+
+
+def _create_observation_stations_default(path: Path) -> None:
+    ObservationStationStore.create(path)
+
+
+def _validate_observation_stations(path: Path) -> None:
+    """校验观测站位配置结构：JSON dict、schema_version==1、areas 恰含 source/target、
+    main 等于固定主观察位名、sub_stations 为 str 列表、无重复、不等于任何 main、
+    不得为内设点位。"""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeConfigError(f"观测站位配置 JSON 无效: {path}") from exc
+    if (
+        not isinstance(data, dict)
+        or data.get("schema_version") != OBSERVATION_STATIONS_SCHEMA_VERSION
+        or not isinstance(data.get("areas"), dict)
+    ):
+        raise RuntimeConfigError(f"观测站位配置格式无效: {path}")
+    areas = data["areas"]
+    if set(areas) != {"source", "target"}:
+        raise RuntimeConfigError(f"观测站位配置区定义无效: {path}")
+    for area in ("source", "target"):
+        area_cfg = areas.get(area)
+        main = AREA_MAIN_STATIONS[area]
+        if not isinstance(area_cfg, dict) or area_cfg.get("main") != main.waypoint:
+            raise RuntimeConfigError(f"观测站位配置 {area} 主观察位无效: {path}")
+        subs = area_cfg.get("sub_stations")
+        if not isinstance(subs, list) or any(not isinstance(name, str) for name in subs):
+            raise RuntimeConfigError(f"观测站位配置 {area} 子观察点格式无效: {path}")
+        if len(subs) != len(set(subs)):
+            raise RuntimeConfigError(f"观测站位配置 {area} 子观察点重复: {path}")
+        if any(name == main.waypoint for name in subs):
+            raise RuntimeConfigError(f"观测站位配置 {area} 子观察点不得等于主观察位: {path}")
+        if any(name in DEFAULT_WAYPOINTS for name in subs):
+            raise RuntimeConfigError(f"观测站位配置 {area} 子观察点不得为内设点位: {path}")
+
+
+OBSERVATION_STATIONS_CONFIG_ITEM = RuntimeConfigItem(
+    key="observation_stations.json",
+    kind="file",
+    create_default=_create_observation_stations_default,
+    validate=_validate_observation_stations,
+)
+
+
 __all__ = [
     "AREA_MAIN_STATIONS",
     "Area",
+    "OBSERVATION_STATIONS_CONFIG_ITEM",
     "OBSERVATION_STATIONS_SCHEMA_VERSION",
     "ObservationStationStore",
     "StationProvider",

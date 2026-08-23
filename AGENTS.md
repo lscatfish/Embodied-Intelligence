@@ -122,7 +122,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | `tools/` | 独立辅助工具包（VM 冒烟服务等） | 见下文 tools/ 小节；`src/` 禁静态 import `tools/`，`tools/` 可复用 `src/` 公共能力 |
 | `assets/` | 预合成语音素材（`speech/*.wav`：唤醒应答"我在"、任务开始/完成播报等） | — |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案，详见其 README） | 不参与主线构建/引用/CI，仅主线无法运行时考虑 |
-| `runtime_config/` | 统一现场配置包：清单、点位、观测站位配置（`observation_stations.json`，issue #550）、运动动作分配、颜色档案、全局相机模型（`calibration/camera_model.json`，#590）、放置校正样本与证据 | 运行时生成；启动时缺失项自动补默认并警告、损坏项校验抛错（#629） |
+| `runtime_config/` | 统一现场配置包：清单、点位、观测站位配置（`observation_stations.json`，issue #550）、运动动作分配、颜色档案、全局相机模型（`calibration/camera_model.json`，#590）、放置校正样本与证据 | 运行时生成；启动时缺失项自动补默认并警告、损坏项校验抛错（#629）；**配置项 = 可插拔描述符（`RuntimeConfigItem`）**，各 owner 模块导出、组合根 `cli.runtime_config_items()` 装配（#813） |
 | `simulator.yaml` | 仿真器工具头安装参数（相机偏移/倾角/镜头畸变系数（支持面板实时调参，#795）、吸盘下垂/倾角/静止长度，ADR 0018 + issue #504；`lighting:` 环境光档预设 id（双光源模型 #795，只作启动初值；腕部光由 DO_00 协议独占，无 yaml 入口）/ `materials:` 材质激活名只作启动初值，#747/#742） | 仅仿真器消费，与真机 `.env` 零关系；缺失时取内置默认 |
 | `simulator_materials/` | 仿真材质档案（glTF metallic-roughness JSON：桌面三档 喷漆钢板/白纸/反光面 + 托盘一档 A4 纸，`simulator.yaml` `materials:` 节写激活名，issue #742/#752 PR-3） | 入库；JS 经 `/materials/` 静态路由消费（目录即档案唯一数据源） |
 | `data/` | 运行时业务数据：证据（evidence）、图池（image_pool）、拍照图片（images/real）、日志（logs） | 已 gitignore，运行时生成；仿真布局存档（sim_layouts/，issue #507） |
