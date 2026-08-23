@@ -49,4 +49,13 @@
 - 错误文案逐位保持：manifest/waypoints 的「现场配置 JSON 无效」沿用历史「报配置根
   （= 文件父目录）」口径，依赖文件布局（waypoints.json/manifest.json 位于根下）；
   若未来配置项键迁入子目录，需同步复核该文案口径。
+- **双损坏场景错误文案顺序偏离（评审 SPEC-1，裁决：接受，不改代码）**：当 manifest
+  schema_version 错误 **且** waypoints.json 同时为无效 JSON 时，旧实现先在同一 try 内
+  读 manifest 再读 waypoints 的 JSON（解析失败先于 schema 检查），抛「现场配置 JSON
+  无效: {root}」；新实现拆分为 manifest 完整校验（含 schema_version）在前、waypoints
+  在后，抛「不支持的现场配置 schema_version: 99」。原因：`prepare_runtime_config` 校验
+  改为按 items 遍历（manifest 项排首），manifest 校验含 schema 检查故先于 waypoints
+  JSON 解析抛出。裁决：接受该差异——异常类型同为 `RuntimeConfigError`、双重损坏属
+  病态输入、无任何测试锁定该顺序，运维无感知，不改代码（在 `_validate_manifest` 内
+  恢复旧读序会破坏「每项自持校验」的描述符边界）。
 - 并行另一票的文件面（health.py/config.py/speech/gui）未触碰，交付时以合并基线为准。
