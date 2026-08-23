@@ -299,6 +299,30 @@ def test_ingest_close_releases_file_handle(tmp_path):
     assert not path.exists()
 
 
+def test_ingest_start_finally_closes_handle(tmp_path, monkeypatch):
+    """start 停转路径（serve 异常）经 finally 自动回收文件句柄（issue #789）。"""
+    gui = _FakeGui()
+    srv = LogIngestServer(gui=gui, port=0, log_dir=str(tmp_path))
+    entry = parse_ingest_message(
+        json.dumps(
+            {"time": "2026-07-24T10:00:00.000", "level": "info", "message": "finally close", "source": "eai_box"}
+        )
+    )
+    srv.persist(entry)
+    path = srv.current_log_path
+    assert path is not None and path.exists()
+
+    def _boom(*args, **kwargs):  # noqa: ANN002, ANN003 - serve 替身，任意签名
+        raise OSError("端口占用")
+
+    monkeypatch.setattr("embodied_agent.gui.log_ingest.serve", _boom)
+    _run_for(srv.start())  # serve 异常被采集，finally 回收句柄
+
+    # 句柄随 start 停转已释放：日志文件可删除（Windows 上未关闭文件会被锁定）
+    path.unlink()
+    assert not path.exists()
+
+
 def test_ingest_ws_end_to_end(tmp_path, wait_until):
     """端到端：起 WS 服务 -> 客户端推送 -> push_log 被调用 + 落盘。"""
     import socket

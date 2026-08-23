@@ -233,7 +233,7 @@ async def update_config(req: ConfigUpdateRequest):
 | 视觉 | `VisionService.probe()` → 发送无害非法命令 `PING`（协议 4.3 保证 `ERROR` 回执，复用业务连接） | 核对 `vision_host:vision_port` 与 VisionMaster 服务 |
 | 语音 | 先取 `ctx.speech.is_connected`，失败再用 `/api/speech/status` 兜底 `/health` | 服务未就绪 / 不可达 |
 
-前端预检按钮触发 `precheck_run` Socket.IO 事件或 `POST /api/precheck`，后端 `run_precheck` 委托 `SystemHealthMonitor.refresh(decisive=True)` 执行无防抖的决定性刷新，并返回兼容结构 `{items: [{name, ok, msg}]}`。
+前端预检按钮触发 `POST /api/precheck`（REST），后端 `run_precheck` 委托 `SystemHealthMonitor.refresh(decisive=True)` 执行无防抖的决定性刷新，并返回兼容结构 `{items: [{name, ok, msg}]}`。
 
 ## 服务状态条
 
@@ -468,10 +468,7 @@ class AgentLogger:
 |------|---------|------|
 | `state.update` | `{state: "idle"}` | Agent 状态变更 |
 | `log.entry` | `{time, source, level, message, module, action}` | 日志条目 |
-| `precheck.result` | `{items: [{name, ok, msg}]}` | 预检结果 |
 | `health.snapshot` | `{items: [{name, ok, msg}]}` | 健康状态变化（任一服务 ok 翻转）及客户端连接时推送的五项兼容视图 |
-| `image.new` | `{path, timestamp}` | 新拍照图片 |
-| `waypoint.update` | `{name, pose}` | 点位更新通知 |
 
 ### Socket.IO 事件（前端 → 后端）
 
@@ -479,7 +476,6 @@ class AgentLogger:
 |------|---------|------|
 | `connect` | — | 连接时后端主动推送当前 `state.update` |
 | `task_abort` | — | 中止当前任务 |
-| `precheck_run` | — | 触发预检 |
 
 ### REST API（前端 → 后端）
 
