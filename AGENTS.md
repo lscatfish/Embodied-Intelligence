@@ -125,7 +125,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案，详见其 README） | 不参与主线构建/引用/CI，仅主线无法运行时考虑 |
 | `runtime_config/` | 统一现场配置包：清单、点位、观测站位配置（`observation_stations.json`，issue #550）、运动动作分配、颜色档案、全局相机模型（`calibration/camera_model.json`，#590）、放置校正样本与证据 | 运行时生成；启动时缺失项自动补默认并警告、损坏项校验抛错（#629） |
 | `simulator.yaml` | 仿真器工具头安装参数（相机偏移/倾角/镜头畸变系数、吸盘下垂/倾角/静止长度，ADR 0018 + issue #504；`lighting:` 光影预设 id / `materials:` 材质激活名只作启动初值，#747/#742） | 仅仿真器消费，与真机 `.env` 零关系；缺失时取内置默认 |
-| `simulator_materials/` | 仿真材质档案（glTF metallic-roughness JSON：桌面三档 喷漆钢板/白纸/反光面 + 托盘一档 托盘默认，`simulator.yaml` `materials:` 节写激活名，issue #742/#752 PR-3） | 入库；JS 经 `/materials/` 静态路由消费（目录即档案唯一数据源） |
+| `simulator_materials/` | 仿真材质档案（glTF metallic-roughness JSON：桌面三档 喷漆钢板/白纸/反光面 + 托盘一档 A4 纸，`simulator.yaml` `materials:` 节写激活名，issue #742/#752 PR-3） | 入库；JS 经 `/materials/` 静态路由消费（目录即档案唯一数据源） |
 | `data/` | 运行时业务数据：证据（evidence）、图池（image_pool）、拍照图片（images/real）、日志（logs） | 已 gitignore，运行时生成；仿真布局存档（sim_layouts/，issue #507） |
 | `deploy/` | 部署到 EAI_BOX 的 Linux 包：`linux/bridge_dist/`（自包含音频桥接，PC 端推理）+ `linux/speech_dist/`（盒子端推理语音服务，模型部署到盒子 ~/MyProj/speech_models）+ `remote_deploy.py`（一键 SSH 部署，`--package` 选目标） | 改 `speech/` 相关源码必须同步对应部署包 |
 | `docs/` | 文档：`design/` 设计文档、`devlog/` 开发日志（按月份子目录归档）、`agents/` agent 指南、`adr/` 架构决策记录、协议/环境/调试指南；`THIRD_PARTY_LICENSES.md` 第三方许可清单（依赖/模型/素材许可与分发边界，改 LICENSE 或增删依赖须同步） | — |
