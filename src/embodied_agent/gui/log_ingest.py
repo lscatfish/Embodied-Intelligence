@@ -70,6 +70,9 @@ class LogIngestServer:
                 await asyncio.Future()  # 永久运行
         except Exception as exc:  # noqa: BLE001 - 采集降级
             _log.error("LogIngestServer 启动失败（端口 %s）：%s", self._port, exc)
+        finally:
+            # 服务停转（关停/取消/异常）即回收持久化文件句柄，不再等进程退出自然回收（issue #789）
+            self.close()
 
     async def handle_ws(self, ws, *args) -> None:  # noqa: ANN001 - *args 兼容 legacy path 参数
         try:
@@ -99,3 +102,12 @@ class LogIngestServer:
             self._file = open(self._path, "a", encoding="utf-8")
         self._file.write(json.dumps(entry, ensure_ascii=False) + "\n")
         self._file.flush()
+
+    def close(self) -> None:
+        """显式关闭持久化文件句柄（公开方法，跟随 server 关停生命周期，issue #789）。
+
+        幂等：可重复调用；close 后再 persist 会重新开新文件。
+        """
+        if self._file is not None:
+            self._file.close()
+            self._file = None

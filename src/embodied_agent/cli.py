@@ -350,6 +350,8 @@ def serve() -> None:
     from embodied_agent.agent.orchestrator import AgentOrchestrator
     from embodied_agent.ai.client import AIClient
     from embodied_agent.config import AppConfig
+    from embodied_agent.gui.api.eai import ssh as _eai_ssh
+    from embodied_agent.gui.api.speech import box_health as _speech_box_health
     from embodied_agent.gui.routes import create_router
     from embodied_agent.gui.server import GuiServer
     from embodied_agent.motion.configuration import MotionConfigurationRepository
@@ -642,6 +644,10 @@ def serve() -> None:
             placement_correction=placement_correction,
             placement_compensation=placement_compensation,
             verticality=verticality,
+            # I/O callable 组合根装配（issue #789）：盒子 /health 探测与远端 SSH
+            # 执行显式注入生产默认实现，测试经 create_router 覆写隔离网络
+            box_health=_speech_box_health,
+            ssh=_eai_ssh,
         )
     )
     from embodied_agent.debug.router import create_debug_router
