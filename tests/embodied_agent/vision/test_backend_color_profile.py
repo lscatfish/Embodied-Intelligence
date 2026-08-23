@@ -30,7 +30,7 @@ def _blue_sample() -> ColorSample:
 
 
 class TestBackendColorProfile:
-    def test_detect_sync_uses_profile_for_waypoint(self, tmp_path):
+    def test_detect_uses_profile_for_waypoint(self, tmp_path):
         """有档案的观察位走 profile（面积窗口杀碎片）；无档案的观察位走默认规则。"""
         img_path = tmp_path / "00_test.jpeg"
         _write_image(img_path)
