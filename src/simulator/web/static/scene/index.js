@@ -21,6 +21,7 @@ import { BACKGROUND_COLOR, buildEntities } from "./entities.js";
 import { refreshCardTexture } from "./card_texture.js";
 import { projectionMatrixFromIntrinsics } from "./camera_math.js";
 import { applyLighting, createLights } from "./lights.js";
+import { applyMaterials } from "./materials.js";
 
 /**
  * 创建场景骨架（渲染器 + 场景 + 灯光 + 基系根组 + 交互相机/轨道控制）。
@@ -196,6 +197,11 @@ export async function renderCapture(scene, payload) {
   // 光影模式（#752 PR-2）：载荷带 lighting 预设 id 时切换（缺省保持当前预设）；
   // 预设表唯一数据源 lights.js，未知 id 抛错（不静默回落）
   if (payload.lighting) applyLighting(scene.lights, payload.lighting);
+
+  // 表面材质（#752 PR-3）：载荷带 materials 映射时对桌面/托盘板换材质（缺省保持
+  // 当前材质）；档案唯一数据源 simulator_materials/（静态路由 fetch + 缓存），
+  // 坏档案/未知 surface 抛错（不静默回落）。须在 applyView 之后——实体首帧才构建
+  if (payload.materials) await applyMaterials(scene.entities, payload.materials, THREE);
 
   // 任务卡贴图：出图页每次渲染前刷新（同源面板 API 最新上传图，失败回落占位卡）
   for (const card of payload.view.task_cards) {

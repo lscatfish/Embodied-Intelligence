@@ -7,7 +7,8 @@
 // 坐标系：全部实体挂在基系根组（createScene 里 rotation.x = -π/2 把基系 (x,y,z)
 // 映射为 three 世界 (x, z, -y)），组内坐标直接用基系数值，不另做换算。
 // 方块按面着色（issue #503）：BoxGeometry 材质数组顺序 +x,-x,+y,-y,+z,-z——局部 +Z
-// 面（index 4）用方块颜色（彩色面绑定物理面），其余五面中灰 BLOCK_SIDE_COLOR。
+// 面（index 4）用方块颜色（彩色面绑定物理面），其余五面白/浅灰哑光 BLOCK_SIDE_COLOR
+// （PR-3 侧面白化，翻倒后侧面朝上可见且不入检测色域）。
 
 import * as THREE from "three";
 
@@ -25,8 +26,11 @@ export const COLOR_RGB = {
 export const TABLE_COLOR = 0x808080;
 // 托盘板：暖灰（TRAY_BOARD_BGR (100,110,120) → hex，S≈42 低于全部色域 S 下限）
 export const TRAY_BOARD_COLOR = 0x786e64;
-// 方块侧面色（BLOCK_SIDE_BGR (100,100,100) → hex，S=0 不入检测色域）
-export const BLOCK_SIDE_COLOR = 0x646464;
+// 方块侧面色（issue #742 / #752 PR-3）：按真机改白/浅灰哑光（旧中灰 0x646464 与
+// 真机不符）——物理上方块会翻倒，翻倒后侧面朝上可见，不是"看不见的面"。白色
+// 侧面 S=0 不入检测色域，保持「翻倒方块视觉检测不到」语义（#503：彩色只在局部
+// +Z 贴纸面）。色值 0xf0f0f0 为占位，终值由主会话对照真机参照图定稿。
+export const BLOCK_SIDE_COLOR = 0xf0f0f0;
 // 背景（BACKGROUND_BGR (70,70,70) → hex，由 createScene 设 scene.background）
 export const BACKGROUND_COLOR = 0x464646;
 // 工具头部件色
