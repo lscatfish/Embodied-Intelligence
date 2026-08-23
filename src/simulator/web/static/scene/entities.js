@@ -11,6 +11,7 @@
 // （PR-3 侧面白化，翻倒后侧面朝上可见且不入检测色域）。
 
 import * as THREE from "three";
+import { blockGrainMaps } from "./textures/index.js";
 
 // 六色方块/槽色块 RGB 纯色（原 PinholeRenderer BLOCK_FACE_BGR 各值 BGR→hex；
 // HSV 落在检测管线各色域中段，六色必检出——webgl 语义测试锁定）
@@ -100,23 +101,40 @@ export function buildEntities(geometry, baseGroup) {
   }
 
   const blockMeshes = {};
+  // 方块细颗粒（拟真渲染）：白坯/贴纸共用一份近白噪声贴图（块与块同纹不同位——
+  // UV 各自独立平铺，同图不显眼；确定性种子生成）。扰动 ±1.5%，不动检测色域
+  const grain = blockGrainMaps(THREE);
   for (const [color, rgb] of Object.entries(COLOR_RGB)) {
-    // 按面着色（issue #503）：材质数组顺序 +x,-x,+y,-y,+z,-z——局部 +Z 面
-    // （index 4）用方块颜色（彩色面绑定物理面，服务端软渲染器 BLOCK_FACE_BGR
-    // 同语义，随 PinholeRenderer 删除后颜色源收敛到本模块），其余五面中灰。
-    // 材质在局部系、网格四元数来自视图 pose3d 真值，方块翻转后彩色面随体转向。
-    // 哑光塑料感（PR-2）：侧面 roughness 0.7、彩色面 0.55（贴纸略有光泽）
-    const blockMaterials = Array.from(
-      { length: 6 },
-      () => new THREE.MeshStandardMaterial({ color: BLOCK_SIDE_COLOR, roughness: 0.7, metalness: 0.0 })
+    // 方块 = 组：白色哑光本体（Box 六面同色）+ 局部 +Z 彩色贴纸面片（issue #503
+    // 彩色面绑定物理面——贴纸挂在本体局部 +Z，方块翻倒后彩色面随体转向、朝上为
+    // 白色本体，「翻了 = 检测不到」语义不变；位姿写在组上，applyView 摆组）。
+    //
+    // 为什么不用 BoxGeometry 六材质数组：路径追踪引擎（scene/pathtrace/）的场景
+    // 合并把多材质网格压成单一材质索引（mergeGeometries 每网格一组 × getMaterials
+    // 摊平材质数组），多材质网格会让全场材质索引错位——拆成单材质网格是渲染两
+    // 引擎（光栅/路径追踪）共用的唯一正确形态。
+    const group = new THREE.Group();
+    group.name = `block_${color}`;
+    group.userData.drag = { kind: "block", color }; // 拖拽语义挂组（面板射线命中子网格后向上归一到组）
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(block_edge, block_edge, block_edge),
+      new THREE.MeshStandardMaterial({ color: BLOCK_SIDE_COLOR, roughness: 0.7, metalness: 0.0, map: grain.map })
     );
-    blockMaterials[4] = new THREE.MeshStandardMaterial({ color: rgb, roughness: 0.55, metalness: 0.0 });
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(block_edge, block_edge, block_edge), blockMaterials);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.userData.drag = { kind: "block", color };
-    baseGroup.add(mesh);
-    blockMeshes[color] = mesh;
+    body.castShadow = true;
+    body.receiveShadow = true;
+    group.add(body);
+    // 贴纸面片：与本体贴面同尺寸、抬 0.1mm 防 z-fighting（真机方块即白坯 + 顶面
+    // 彩色贴面形态）；哑光贴纸略带光泽（roughness 0.55 同旧彩色面口径）。
+    // 不投影（贴面薄板投影只会给本体阴影添痤疮），接收阴影保持落影正确
+    const sticker = new THREE.Mesh(
+      new THREE.PlaneGeometry(block_edge, block_edge),
+      new THREE.MeshStandardMaterial({ color: rgb, roughness: 0.55, metalness: 0.0, map: grain.map })
+    );
+    sticker.position.z = block_edge / 2 + 0.0001; // PlaneGeometry 原生面朝 +Z
+    sticker.receiveShadow = true;
+    group.add(sticker);
+    baseGroup.add(group);
+    blockMeshes[color] = group;
   }
 
   const cardMeshes = {};
