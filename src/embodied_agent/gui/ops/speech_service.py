@@ -25,7 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 class LocalSpeechServiceManager:
     """在 PC 本机启动/停止 `embodied-agent speech pc`。
 
-    与 EaiBoxDeployer 的 `_ensure_pc_proxy` 类似：检查端口、spawn uv、轮询等待。
+    与 EaiBoxDeployer 的 `ensure_pc_proxy` 类似：检查端口、spawn uv、轮询等待。
     start 只管理本类启动的进程；stop 按端口反查 PID，外部手动启动的服务也能停。
     """
 

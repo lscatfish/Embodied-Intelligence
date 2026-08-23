@@ -15,12 +15,16 @@ from __future__ import annotations
 import logging
 from io import BytesIO
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from embodied_agent.gui.ops.eai_deploy import _ensure_pc_proxy
+from embodied_agent.gui.ops.eai_deploy import ensure_pc_proxy
 from embodied_agent.gui.ops.model_sync import build_model_sources, sync_models
 from embodied_agent.gui.ops.speech_box_env import LOCAL_SPEECH_DIST
 from embodied_agent.speech.endpoints import DEFAULT_SPEECH_ENDPOINTS
 from embodied_agent.speech.health_probe import WORDING_LOCAL_SERVICE, probe_speech_health_sync
+
+if TYPE_CHECKING:
+    import paramiko
 
 _log = logging.getLogger(__name__)
 
@@ -46,7 +50,7 @@ RestartSec=5
 WantedBy=default.target
 """
 
-_SKIP_NAMES = {"venv", "logs", "__pycache__"}
+SKIP_NAMES = {"venv", "logs", "__pycache__"}
 
 
 def _put_normalized(sftp, local: Path, remote_path: str) -> None:
@@ -69,14 +73,21 @@ class SpeechBoxDeployer:
         remote_dir: str | None = None,
         *,
         force_models: bool = False,
+        ssh_client: "paramiko.SSHClient | None" = None,
     ) -> None:
+        """ssh_client 按 duck-typed 注入（SSHClient-like：exec_command/open_sftp/close）。
+
+        注入时 deploy() 不自建连接且不 close（生命周期归调用方）；None 时 deploy()
+        自建 paramiko + connect，finally 只关自建实例。
+        """
         self.ip = ip
         self.user = user
         self.password = password
         self.remote_dir = remote_dir or f"/home/{user}/MyProj/speech_dist"
         self.remote_models_dir = f"/home/{user}/{REMOTE_MODELS_DIR}"
         self.force_models = force_models
-        self._client = None
+        # 注入的 SSH 客户端优先（duck-typed）；None 时 deploy() 自建 paramiko 连接
+        self._client: "paramiko.SSHClient | None" = ssh_client
         self._steps: list[dict] = []
         self._proxy_proc = None
         self._pc_ip = ""
@@ -88,22 +99,25 @@ class SpeechBoxDeployer:
 
     def deploy(self) -> dict:
         """执行全流程部署，返回 {ok, msg, steps}。阻塞，需在线程中调用。"""
-        import paramiko
+        client = self._client
+        owns_client = client is None
+        if owns_client:
+            import paramiko
 
-        client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        try:
-            client.connect(
-                self.ip,
-                username=self.user,
-                password=self.password,
-                timeout=10,
-                allow_agent=False,
-                look_for_keys=False,
-            )
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "msg": f"SSH 连接失败: {exc}", "steps": []}
-        self._client = client
+            client = paramiko.SSHClient()
+            client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            try:
+                client.connect(
+                    self.ip,
+                    username=self.user,
+                    password=self.password,
+                    timeout=10,
+                    allow_agent=False,
+                    look_for_keys=False,
+                )
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "msg": f"SSH 连接失败: {exc}", "steps": []}
+            self._client = client
         try:
             if not self._prepare_pc_proxy():
                 return {"ok": False, "msg": "PC 代理未就绪，无法安装依赖（不使用盒子网络）", "steps": self._steps}
@@ -116,7 +130,7 @@ class SpeechBoxDeployer:
                 timeout=900,
             )
             self._write_env()
-            self._install_service()
+            self.install_service()
             self._enable_linger()
             self._verify_health()
             ok = all(s["ok"] for s in self._steps)
@@ -124,7 +138,10 @@ class SpeechBoxDeployer:
             return {"ok": ok, "msg": msg, "steps": self._steps}
         finally:
             self._stop_pc_proxy()
-            client.close()
+            if owns_client:
+                # 只关自建客户端：deployer 一次性对象，注入客户端生命周期归调用方
+                # （与 #788 monitor 长生命周期"连注入也关"不同）
+                client.close()
 
     # ─── 前置：PC 代理 ───
 
@@ -135,7 +152,7 @@ class SpeechBoxDeployer:
             self._steps.append({"name": "探测 PC IP", "ok": False, "output": "无法从 SSH_CONNECTION 获取 PC IP"})
             return False
         self._pc_ip = pc_ip
-        proc, ok, diagnostic = _ensure_pc_proxy()
+        proc, ok, diagnostic = ensure_pc_proxy()
         self._proxy_proc = proc
         tag = "自动启动" if proc else "已运行"
         self._steps.append(
@@ -185,7 +202,7 @@ class SpeechBoxDeployer:
                 if p.is_dir():
                     continue
                 if (
-                    p.name in _SKIP_NAMES
+                    p.name in SKIP_NAMES
                     or p.name.endswith(".pid")
                     or p.name.endswith(".pyc")
                     or p.name.endswith(".pyo")
@@ -241,7 +258,7 @@ class SpeechBoxDeployer:
         )
         self._step("同步 .env（含 PC IP）", cmd)
 
-    def _install_service(self) -> None:
+    def install_service(self) -> None:
         unit = UNIT_TEMPLATE.format(remote_dir=self.remote_dir)
         write_cmd = (
             f"mkdir -p ~/.config/systemd/user && cat > ~/.config/systemd/user/{SERVICE_NAME} <<'UNITEOF'\n{unit}UNITEOF"
