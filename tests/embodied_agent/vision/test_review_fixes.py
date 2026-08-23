@@ -164,7 +164,7 @@ class TestDetectReturnsPlaneZ:
         )
 
         class _StubDetectBackend(OpenCVDetectBackend):
-            def _detect_sync(self, path, color, waypoint=None):
+            def detect_sync(self, path, color, waypoint=None):
                 return [det]
 
         backend = _StubDetectBackend(store, stored=store.load(), image_dir=str(tmp_path))
