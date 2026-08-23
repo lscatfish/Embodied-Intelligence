@@ -647,9 +647,7 @@ class PlaceBlockFlow:
                 session, block_color=block_color, block=block, tray=tray, tray_key=tray_key
             )
             # 4. 复检（issue #310 生产同一测量 + 归中双拍 issue #673）
-            recheck = await self._recheck_placement(
-                session, block_color=block_color, tray_color=tray_color, tray=tray
-            )
+            recheck = await self._recheck_placement(session, block_color=block_color, tray_color=tray_color, tray=tray)
             if recheck.image is not None:
                 sample = replace(sample, image=recheck.image)
             if recheck.fail_code is not None:
@@ -1703,9 +1701,7 @@ class PlacementCompensationService:
 
     async def _run_round(self, session: CompensationSession) -> None:
         """单轮自动执行：随机错排映射 + 逐块单块流程（协作者单点实现，issue #783）。"""
-        mapping = dict(
-            zip(session.block_colors, _derangement(session.block_colors, session.tray_colors, session.rng))
-        )
+        mapping = dict(zip(session.block_colors, _derangement(session.block_colors, session.tray_colors, session.rng)))
         session.mapping = mapping
         session.round_mappings.append(dict(mapping))
         self._log(
@@ -1864,9 +1860,7 @@ def _report_meta(session: CompensationSession) -> dict[str, Any]:
         # 结构化留存同源共享，避免收尾期对同一批样本重复拟合（issue #282）；
         # 回归通道消费落盘 dict 形态，经 to_dict 单点取数（issue #399）
         "regression": grip_angle_regression([sample.to_dict() for sample in session.samples]),
-        "learn_note": None
-        if session.mode == "verify"
-        else "学习模式：轮内前期样本带收敛前残差，验收应另跑验证模式",
+        "learn_note": None if session.mode == "verify" else "学习模式：轮内前期样本带收敛前残差，验收应另跑验证模式",
     }
 
 
