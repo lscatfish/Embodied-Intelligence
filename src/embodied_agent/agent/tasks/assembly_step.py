@@ -244,52 +244,44 @@ class AssemblyStepExecutor:
 
     async def _locate_block(self, color: str, motion) -> VisionSelectionResult:
         """源区找块：接线归中双拍时粗拍定位 → 归中 → 精拍取 xy/angle（issue #673）。"""
-        await self._robot.light(True)
-        try:
-            with image_stage_scope(self._vision, TaskImageStage("block_locate", color=color)):
-                measurement = self._measurement
-                if measurement is not None:
-                    return await measurement.find_block(
-                        color,
-                        waypoint=self._obs_station("source")[1],
-                        # 块侧无模型（ADR 0014）：无 hint 可传，每次现拍现找
-                        exclude_near=list(self._workspace.placed_exclusions()),
-                        motion=motion,
-                    )
-                pose = await self._robot.get_pose()
-                return await self._vision.find_block_detailed(
+        with image_stage_scope(self._vision, TaskImageStage("block_locate", color=color)):
+            measurement = self._measurement
+            if measurement is not None:
+                return await measurement.find_block(
                     color,
-                    pose,
                     waypoint=self._obs_station("source")[1],
+                    # 块侧无模型（ADR 0014）：无 hint 可传，每次现拍现找
                     exclude_near=list(self._workspace.placed_exclusions()),
+                    motion=motion,
                 )
-        finally:
-            await self._robot.light(False)
+            pose = await self._robot.get_pose()
+            return await self._vision.find_block_detailed(
+                color,
+                pose,
+                waypoint=self._obs_station("source")[1],
+                exclude_near=list(self._workspace.placed_exclusions()),
+            )
 
     async def _locate_tray(self, color: str, motion) -> VisionSelectionResult:
         """目标区找槽：接线归中双拍时同款双拍（归中目标 = 建图先验/选中槽位）。"""
-        await self._robot.light(True)
-        try:
-            with image_stage_scope(self._vision, TaskImageStage("tray_locate", color=color)):
-                measurement = self._measurement
-                if measurement is not None:
-                    return await measurement.find_tray(
-                        color,
-                        waypoint=self._obs_station("target")[1],
-                        hint_xy=self._prior_hint(WorkspaceObject.tray(color)),
-                        exclude_near=list(self._workspace.placed_exclusions()),
-                        motion=motion,
-                    )
-                pose = await self._robot.get_pose()
-                return await self._vision.find_tray_detailed(
+        with image_stage_scope(self._vision, TaskImageStage("tray_locate", color=color)):
+            measurement = self._measurement
+            if measurement is not None:
+                return await measurement.find_tray(
                     color,
-                    pose,
                     waypoint=self._obs_station("target")[1],
                     hint_xy=self._prior_hint(WorkspaceObject.tray(color)),
                     exclude_near=list(self._workspace.placed_exclusions()),
+                    motion=motion,
                 )
-        finally:
-            await self._robot.light(False)
+            pose = await self._robot.get_pose()
+            return await self._vision.find_tray_detailed(
+                color,
+                pose,
+                waypoint=self._obs_station("target")[1],
+                hint_xy=self._prior_hint(WorkspaceObject.tray(color)),
+                exclude_near=list(self._workspace.placed_exclusions()),
+            )
 
     async def _recover_tray(self, target_color: str, motion):
         """槽侧搜索恢复（issue #341）：搜索 + resolve_recovery 裁决；未接线/未找到返 None。"""
