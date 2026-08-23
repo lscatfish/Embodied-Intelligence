@@ -26,7 +26,12 @@ from pathlib import Path
 
 import uvicorn
 
-from simulator.config.mount import ToolheadMount, load_camera_distortion, load_lighting_preset
+from simulator.config.mount import (
+    ToolheadMount,
+    load_camera_distortion,
+    load_lighting_preset,
+    load_materials,
+)
 from simulator.config.settings import IMAGE_DIR_DEFAULT, ROBOT_PORT_DEFAULT, VISION_PORT_DEFAULT
 from simulator.motion.motion_executor import MotionExecutor
 from simulator.net.robot_server import SimRobotTcpServer
@@ -137,12 +142,17 @@ async def run_sim(
     # 同一启动初值 = simulator.yaml `lighting` 节（load_lighting_preset，缺省
     # "default"）；运行期经面板 API /api/render/lighting 对两个渲染器同步切换
     # （preset 表唯一数据源在 JS 侧 lights.js）。
+    # 表面材质（#752 PR-3）：同模式——启动初值 = simulator.yaml `materials` 节
+    # （load_materials，缺省 table=painted_steel/tray_board=tray_default）；运行期经
+    # 面板 API /api/materials/activate 同步切换（档案唯一数据源 simulator_materials/）。
     lighting_preset = load_lighting_preset()
+    materials_preset = load_materials()
     if capture_renderer is None:
         capture_renderer = WebGLRenderer(
             camera=VirtualCamera(distortion=load_camera_distortion()),
             page_url=panel_url,
             lighting=lighting_preset,
+            materials=materials_preset,
         )
     if panel_renderer is None:
         # 面板预览专用低分辨率渲染器（issue #642）：与 CAPTURE 渲染器同 HFOV/同畸变、
@@ -155,6 +165,7 @@ async def run_sim(
             ),
             page_url=panel_url,
             lighting=lighting_preset,
+            materials=dict(materials_preset),
         )
     # 运动执行器显式构造并注入 net/robot_server（issue #481：#457 面板机械臂按钮复用
     # 同一实例，保证 TCP 与面板共享同一运动语义/串行锁/STOP）；create_robot_server

@@ -25,7 +25,9 @@ class CapturePayload:
     为 VirtualCamera 内参直传；view_matrix 为 4×4 列主序 world→camera（CameraView
     组装，见 view_matrix_from_camera_view）。lighting 为光影模式预设 id
     （#752 PR-2 / #747，预设表唯一数据源在 web/static/scene/lights.js），
-    None = 出图页保持当前预设不变。后续 PR 扩展位：materials。
+    None = 出图页保持当前预设不变。materials 为表面材质映射 {surface: 材质档案名}
+    （#752 PR-3 / #742，档案唯一数据源在仓库根 simulator_materials/*.json），
+    None = 出图页保持当前材质不变。
     """
 
     view: dict  # world.panel_view() 原样
@@ -37,6 +39,7 @@ class CapturePayload:
     cy: float
     view_matrix: list[float]  # 4×4 列主序，world→camera
     lighting: str | None = None  # 光影模式预设 id（lights.js LIGHTING_PRESETS 键）
+    materials: dict[str, str] | None = None  # {surface: 材质档案名}（simulator_materials/<名>.json）
 
     def as_evaluate_args(self) -> dict:
         """page.evaluate 实参：字段序列化即契约（asdict 展平 dataclass）。"""
