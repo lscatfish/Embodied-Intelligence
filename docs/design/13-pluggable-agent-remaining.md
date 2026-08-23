@@ -3,8 +3,11 @@
 > 定位：对 `src/embodied_agent/` 插拔式改造完成度的**全量盘点报告**与剩余工作索引。
 > 判据：[`11-pluggable-module-spec.md`](11-pluggable-module-spec.md) 第 8 节五锚点；
 > 状态源：常开票 #680；收口索引票：#819（各方向子票挂于其下）。
-> 方法：主会话逐模块读生产代码（非子代理粗扫），逐锚点核查；本文只落结论与证据，
-> 可执行技术路线在各子票 body。
+> 方法：主会话逐模块**逐行通读**生产代码（非子代理粗扫），逐锚点核查；本文只落结论与证据，
+> 可执行技术路线在各子票 body。覆盖：顶层骨架全部（cli/config/health/runtime_config/atomic_io 依赖面）、
+> robot 全部 6 文件、motion 全部（configuration/executor/flows 6 件/optical_centering）、camera 全部
+> （model/store）、net/tcp_line_client 基类、gui/server.py、debug/router.py；已交付域
+> （calibration/speech/agent/vision 内部）采信 #680/#685 逐 PR 交付记录未复读。
 
 ## 1. 总表：agent 侧模块 × 完成度
 
@@ -58,6 +61,11 @@
 ### 3.1 robot（→ #816）
 
 - **合规面**：服务对象形态（RobotService 高阶方法，§3.2 范例）；消费方全部构造注入；RobotClient 经 #774 接口化、测试私有断言清零；跨模块运动互斥走 MotionControlHub（#667 终态）；协议原语已下沉 robot_protocol（ADR 0017）。
+- **新发现（全读确认）**：`RobotClient.apply_config`（client.py:214-224）直写基类私有
+  `_host/_port` 并直调 `_close()`；`VmClient.apply_config` 同款（vision/vm/client.py:58-64，
+  还直写 `_timeout`）——#774 把基类 host/port/timeout 做成只读属性后，两个子类的热更新
+  只能绕过公开面。修复落点在 net 基类（提公开「重配置」钩子，语义 = reset_cooldown +
+  disconnect 的组合），已登记 #776 债务票；#816 验收时核对修复落地。
 - **待裁决**：
   - `set_placement_correction_stack_provider` 构建后整体替换（service.py:43-45, 280-284；cli.py:554-565）——破除 robot↔校正服务构造环的后注入接缝，预判保留并落档理由；
   - `pick_at`/`place_at` 写死步骤序列（service.py:188-228）——预判维持服务对象高阶方法（§3.3「不强行套序列」），落档防重复提议；
@@ -65,10 +73,14 @@
 
 ### 3.2 motion（→ #817）
 
+以下均经逐行通读确认（flows 六件 + configuration + executor + optical_centering）：
+
 - **合规面**：动作目录单点（ACTION_CATALOG，新增动作只动 configuration.py，键集全等校验兜底）；flow = 场合语义对象 + 配置快照冻结；`task_optical_centering_enabled` 已开关化（#673，不进指纹的裁决已落评论）；光心归中能力件已交付（#670/#673）。
 - **待裁决**：MotionManager 六个 `start_*` 工厂方法（executor.py:30-50）是否改注册表——预判不改（flow 非多实现插件、非流程动作，§2.1/§3.3 均不命中；注册表化是过度工程），结论落 motion/AGENTS.md。
 
 ### 3.3 camera（→ #818）
+
+以下均经逐行通读确认（model.py 纯数学零 embodied_agent import 实读核实）：
 
 - **合规面**：#717 原生模块化；零领域 import 红线有文档声明且实扫确认；畸变三级开关 + 等效指纹链（#670 期 1）；订阅注册在组合根；测试 L0 golden 齐备。
 - **缺口**：`_KEY_ABSENT` v1 兼容分支（store.py:36, 162-163, 294-306）只有「换季后可删」注释，**无删除时限登记**——违反规范 §2.3 与少兼容纪律。#818 内完成时限声明 + 删除范围预登记（连带 v1 golden 用例）。
