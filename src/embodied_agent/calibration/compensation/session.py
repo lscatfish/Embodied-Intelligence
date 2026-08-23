@@ -39,8 +39,15 @@ from embodied_agent.calibration.compensation.core import (
     transport_rotation_deg,
 )
 from embodied_agent.calibration.compensation.experience import CompensationExperience
+from embodied_agent.calibration.compensation.sequence import (
+    COMPENSATION_SEQUENCE,
+    BoardBaselineStep,
+    CompensationStepDeps,
+    RoundStep,
+)
 from embodied_agent.calibration.compensation.store import ExperienceState, PlacementCompensationStore
 from embodied_agent.calibration.placement.correction import resolve_calibration_fingerprints
+from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, SequenceRunner
 from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
@@ -449,6 +456,40 @@ class CompensationSample:
         )
 
 
+async def observe_board_in_session(
+    *,
+    session: CompensationSession,
+    robot,
+    vision,
+) -> dict[str, SlotObservation]:
+    """会话内全板观测（ADR 0013，issue #781 提为模块级公开函数）：空槽带框角；
+    本轮已放块仅中心进 constellation。
+
+    编排本体在 calibration/board/observation.py（issue #388 单点化）；会话差异面
+    在此注入：颜色集取会话在用的槽/块英文色去重（与锚点键口径一致）、
+    waypoint 固定 TARGET_WAYPOINT、先验查询走会话锚点、已放块清单取
+    session_placed_map（复检失败也计入）、无证据 stage 包装。
+    """
+
+    def _anchor_prior(slot_key: str) -> tuple[float, float] | None:
+        """槽键（"T_<EN>"）→ 会话锚点先验 (x, y)；无锚点返回 None（观测方取首个候选）。"""
+        slot = session.anchor_slots.get(slot_key)
+        return None if slot is None else (slot.x_m, slot.y_m)
+
+    colors = list(dict.fromkeys([*session.tray_colors, *session.block_colors]))
+    observation = await observe_board(
+        robot=robot,
+        vision=vision,
+        colors=colors,
+        waypoint=TARGET_WAYPOINT,
+        slot_prior=_anchor_prior,
+        placed=[
+            (block_color, tray_key.removeprefix("T_")) for block_color, tray_key in session.session_placed_map.items()
+        ],
+    )
+    return observation.pool
+
+
 class PlacementCompensationService:
     """放置自动补偿深模块；REST adapter 只做请求校验和错误转换。"""
 
@@ -501,6 +542,7 @@ class PlacementCompensationService:
             error="backend_restarted" if marker else None,
         )
         self._lock = asyncio.Lock()
+        self._runner: SequenceRunner | None = None
         self._cancel_requested = asyncio.Event()
         self._round_finished = asyncio.Event()
         self._round_finished.set()
@@ -645,31 +687,25 @@ class PlacementCompensationService:
         return True
 
     async def _observe_board_in_session(self) -> dict[str, SlotObservation]:
-        """会话内全板观测（ADR 0013）：空槽带框角；本轮已放块仅中心进 constellation。
+        """会话内全板观测（ADR 0013，薄包装）：委托模块级 observe_board_in_session。"""
+        return await observe_board_in_session(session=self._session, robot=self._robot, vision=self._vision)
 
-        编排本体在 calibration/board/observation.py（issue #388 单点化）；会话差异面
-        在此注入：颜色集取会话在用的槽/块英文色去重（与锚点键口径一致）、
-        waypoint 固定 TARGET_WAYPOINT、先验查询走会话锚点、已放块清单取
-        session_placed_map（复检失败也计入）、无证据 stage 包装。
+    async def _bootstrap_board_baseline(self, session: CompensationSession) -> None:
+        """开局全板观测建档（ADR 0013，BoardBaselineStep 回调）：会话开始即一次全板
+        观测，六槽锚点/守卫基准全部就位——板跟随从第一轮第一块起可用，消除逐槽
+        累积的前两块窗口。
+
+        观测走模块级 `observe_board_in_session` 且显式传参 ``session``（与回调入参
+        同对象），不绕经服务侧 `self._session`——基线回调可携带会话参数独立调用。
         """
-        colors = list(dict.fromkeys([*self._session.tray_colors, *self._session.block_colors]))
-        observation = await observe_board(
-            robot=self._robot,
-            vision=self._vision,
-            colors=colors,
-            waypoint=TARGET_WAYPOINT,
-            slot_prior=self._anchor_prior,
-            placed=[
-                (block_color, tray_key.removeprefix("T_"))
-                for block_color, tray_key in self._session.session_placed_map.items()
-            ],
+        await self._motion.move_to_target_observation()
+        session.bootstrap_board_baseline(
+            await observe_board_in_session(session=session, robot=self._robot, vision=self._vision)
         )
-        return observation.pool
-
-    def _anchor_prior(self, slot_key: str) -> tuple[float, float] | None:
-        """槽键（"T_<EN>"）→ 会话锚点先验 (x, y)；无锚点返回 None（观测方取首个候选）。"""
-        slot = self._session.anchor_slots.get(slot_key)
-        return None if slot is None else (slot.x_m, slot.y_m)
+        self._log(
+            "compensation_board_anchor",
+            f"开局全板观测建档（{len(session.anchor_slots)} 槽）",
+        )
 
     async def set_layers(
         self,
@@ -717,6 +753,15 @@ class PlacementCompensationService:
             CompensationStage.WAITING_RESET,
             CompensationStage.RECOVERY_REQUIRED,
         )
+
+    @property
+    def session(self) -> CompensationSession:
+        """当前会话状态值对象（公开只读，issue #781）。
+
+        消费方（展示/测试）只读会话字段经此属性；会话写仍走服务方法或 start/
+        resolve_recovery/dismiss 整体替换。
+        """
+        return self._session
 
     async def precheck(self) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = [
@@ -782,6 +827,10 @@ class PlacementCompensationService:
             self._last_report = None  # 跨会话页内留存：新会话开始才清上一份报告
             self._motion = await self._motion_manager.start_task2()
             self._cancel_requested.clear()
+            # 序列即数据（issue #781）：BoardBaselineStep 开局建档 + 每轮一个
+            # RoundStep（id round_1..round_N，引擎唯一 id 约束）；自动步由本方法
+            # 锁外驱动整轮（placement AutomaticStep 先例）
+            self._runner = SequenceRunner(self._build_sequence(rounds))
             try:
                 precheck = await self.precheck()
                 failed = [item for item in precheck if not item.get("ok")]
@@ -792,6 +841,7 @@ class PlacementCompensationService:
                 fingerprints = await asyncio.to_thread(self.layer_fingerprints)
             except BaseException:
                 self._session = CompensationSession()
+                self._runner = None
                 self._motion = None
                 if self._motion_hub is not None:
                     self._motion_hub.deactivate("compensation")
@@ -801,17 +851,13 @@ class PlacementCompensationService:
             self._session.round_index = 1
             self._session.session_fingerprints = fingerprints
             await self._persist_marker()
-            # 开局全板建档（ADR 0013）：会话开始即一次全板观测，六槽锚点/守卫基准
-            # 全部就位——板跟随从第一轮第一块起可用，消除逐槽累积的前两块窗口
-            await self._motion.move_to_target_observation()
-            self._session.bootstrap_board_baseline(await self._observe_board_in_session())
-            self._log(
-                "compensation_board_anchor",
-                f"开局全板观测建档（{len(self._session.anchor_slots)} 槽）",
-            )
+        # 锁外驱动序列至首轮完成：BoardBaselineStep（若存在，删步抽检下即不存在）→
+        # round_1；异常经 _abort 收尾（开局建档失败同样清理，不再残留半启动会话）
         self._round_finished.clear()
         try:
-            await self._run_round()
+            while not self._runner.completed and not isinstance(self._runner.current, RoundStep):
+                await self._drive_step(self._runner.current_id)
+            await self._drive_step(self._runner.current_id)  # round_1
         except Exception as exc:
             await self._abort(exc)
             if isinstance(exc, CompensationSessionError):
@@ -832,9 +878,10 @@ class PlacementCompensationService:
             self._session.stage = CompensationStage.RUNNING
             self._session.round_index += 1
             await self._persist_marker()
+        # 锁外驱动下一轮 RoundStep（游标停在 round_N，引擎守卫校验 id）
         self._round_finished.clear()
         try:
-            await self._run_round()
+            await self._drive_step(self._runner.current_id)
         except Exception as exc:
             await self._abort(exc)
             if isinstance(exc, CompensationSessionError):
@@ -844,6 +891,42 @@ class PlacementCompensationService:
             self._round_finished.set()
         await self._advance_or_wait()
         return self.session_view()
+
+    # ─── 序列驱动（issue #781：引擎一致性预留；不暴露 REST——正常流程由
+    # start/confirm_reset 锁外驱动，本组方法仅保证与引擎统一的步骤驱动面）───
+
+    async def prepare_step(self, step_id: str, payload: dict | None = None) -> dict[str, Any]:
+        """当前步骤就位（board_baseline/round 步均无机器就位动作，基类缺省无操作）。"""
+        async with self._lock:
+            if self._runner is None:
+                raise CompensationSessionError("当前会话不在序列中", status_code=409, reason="not_in_sequence")
+            try:
+                await self._runner.prepare_step(self._session, step_id, payload)
+            except SequenceError as exc:
+                raise CompensationSessionError(str(exc), status_code=409, reason="wrong_stage") from exc
+            return self.session_view()
+
+    async def confirm_step(self, step_id: str, payload: dict | None = None) -> dict[str, Any]:
+        """确认推进当前步骤（引擎一致性预留：正常流程由 start/confirm_reset 锁外驱动）。"""
+        async with self._lock:
+            if self._runner is None:
+                raise CompensationSessionError("当前会话不在序列中", status_code=409, reason="not_in_sequence")
+            try:
+                await self._runner.confirm_step(self._session, step_id, payload)
+            except SequenceError as exc:
+                raise CompensationSessionError(str(exc), status_code=409, reason="wrong_stage") from exc
+            return self.session_view()
+
+    async def skip_step(self, step_id: str) -> dict[str, Any]:
+        """跳过当前可选步骤（仅 BoardBaselineStep 可选；RoundStep 基类拒绝）。"""
+        async with self._lock:
+            if self._runner is None:
+                raise CompensationSessionError("当前会话不在序列中", status_code=409, reason="not_in_sequence")
+            try:
+                await self._runner.skip_step(self._session, step_id)
+            except SequenceError as exc:
+                raise CompensationSessionError(str(exc), status_code=409, reason="wrong_stage") from exc
+            return self.session_view()
 
     @logged("placement_compensation")
     async def cancel(self) -> dict[str, Any]:
@@ -875,6 +958,7 @@ class PlacementCompensationService:
             if self._motion_hub is not None:
                 self._motion_hub.deactivate("compensation")
             self._store.clear_session_marker()
+            self._runner = None
             self._session = CompensationSession()
         return self.session_view()
 
@@ -888,6 +972,7 @@ class PlacementCompensationService:
         async with self._lock:
             if self._session.stage is not CompensationStage.COMPLETE:
                 raise CompensationSessionError("当前会话不在完成态", status_code=409, reason="not_complete")
+            self._runner = None
             self._session = CompensationSession()
         return self.session_view()
 
@@ -911,7 +996,35 @@ class PlacementCompensationService:
         self._session.stage = CompensationStage.IDLE
         self._session.held = False
         self._session.error = error
+        self._runner = None
         self._motion = None
+
+    def _build_sequence(self, rounds: int) -> tuple[CalibrationStep, ...]:
+        """按 COMPENSATION_SEQUENCE 实例化本会话步骤：BoardBaselineStep 单例开局
+        建档；RoundStep 逐轮实例化（id round_1..round_N，引擎唯一 id 约束）。
+        rounds 只在 start 时确定，故轮次步骤在此展开（序列即数据，删一步只改元组）。"""
+        deps = CompensationStepDeps(
+            bootstrap_board_baseline=self._bootstrap_board_baseline,
+            run_round=self._run_round,
+        )
+        steps: list[CalibrationStep] = []
+        for step_cls in COMPENSATION_SEQUENCE:
+            if step_cls is BoardBaselineStep:
+                steps.append(step_cls(deps))
+            elif step_cls is RoundStep:
+                steps.extend(step_cls(deps, round_index=round_index) for round_index in range(1, rounds + 1))
+            else:
+                # 序列即数据：加一步 = 步骤类 + 元组一行；未知类以同一 deps 构造器兜底，
+                # 单参构造（BoardBaselineStep 同构）即可被逐类实例化
+                steps.append(step_cls(deps))
+        return tuple(steps)
+
+    async def _drive_step(self, step_id: str | None) -> None:
+        """锁外驱动当前序列步骤（start/confirm_reset 共用）；取消经 _cancel_requested
+        在 _run_round 原子检查点协作退出。"""
+        if step_id is None:
+            return
+        await self._runner.confirm_step(self._session, step_id)
 
     async def _advance_or_wait(self) -> None:
         session = self._session
@@ -986,8 +1099,7 @@ class PlacementCompensationService:
 
     # ─── 单轮编排 ───
 
-    async def _run_round(self) -> None:
-        session = self._session
+    async def _run_round(self, session: CompensationSession) -> None:
         mapping = dict(zip(session.block_colors, self._derangement(list(session.tray_colors))))
         session.mapping = mapping
         session.round_mappings.append(dict(mapping))
@@ -1368,7 +1480,7 @@ class PlacementCompensationService:
 
     def session_view(self) -> dict[str, Any]:
         mean_correction = self._mean_correction_reader() if self._mean_correction_reader is not None else None
-        return build_session_view(
+        view = build_session_view(
             self._session,
             state=self._experience.current,
             fingerprints=self._fingerprints,
@@ -1376,6 +1488,21 @@ class PlacementCompensationService:
             verdict_history=self._verdict_history,
             mean_correction=mean_correction,
         )
+        return self._aggregate(view)
+
+    def _aggregate(self, view: dict[str, Any]) -> dict[str, Any]:
+        """就地补齐序列聚合（sequence/current/view）——runner 与会话同生命周期；
+        前端忽略未知键（stage 仍为生命周期五值，不用游标派生）。"""
+        if self._runner is None:
+            view["sequence"] = []
+            view["current"] = None
+            view["view"] = {}
+            return view
+        aggregate = self._runner.view(self._session)
+        view["sequence"] = aggregate["sequence"]
+        view["current"] = aggregate["current"]
+        view["view"] = aggregate["view"]
+        return view
 
     def _report_meta(self) -> dict[str, Any]:
         session = self._session
@@ -1636,5 +1763,6 @@ __all__ = [
     "YawChain",
     "build_session_view",
     "grip_angle_regression",
+    "observe_board_in_session",
     "render_session_report",
 ]

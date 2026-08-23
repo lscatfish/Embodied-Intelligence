@@ -26,6 +26,7 @@ from step_testkit import (  # noqa: E402
     BLOCK_ANGLE,
     CAPTURE,
     EXEC_ROTATION_DEG,
+    HOME,
     TRAY_ANGLE,
     TRAY_XY,
     FakeCompensationMotion,
@@ -45,12 +46,14 @@ from embodied_agent.calibration.compensation.session import (  # noqa: E402
     PlacementCompensationService,
     PlacementDeviation,
     build_session_view,
+    observe_board_in_session,
     render_session_report,
 )
 from embodied_agent.calibration.compensation.store import ExperienceState, PlacementCompensationStore  # noqa: E402
 from embodied_agent.camera.store import CameraModelStore  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.motion.optical_centering import CenteredMeasurement  # noqa: E402
+from embodied_agent.robot.motion_hub import MotionControlHub  # noqa: E402
 from embodied_agent.robot.placement_composition import (  # noqa: E402
     PlacementCorrectionStack,
 )
@@ -72,8 +75,11 @@ def _camera_store(tmp_path) -> CameraModelStore:
     return store
 
 
-def _wire(service):
-    """闭环接线（与生产 cli.py 同构）：robot 整体读取校正栈，vision 读取已施加补偿。"""
+def _wire(service, *, robot, vision):
+    """闭环接线（与生产 cli.py 同构）：robot 整体读取校正栈，vision 读取已施加补偿。
+
+    接线经测试本地保存的 fake 引用直连（不经生产私有属性，tests/AGENTS.md 断言边界）。
+    """
 
     def _stack(tray_key):
         snapshot = service.correction_snapshot(tray_key)
@@ -83,8 +89,8 @@ def _wire(service):
             tool_push_correction=snapshot.tool_push_correction,
         )
 
-    service._robot.stack_provider = _stack
-    service._vision.robot = service._robot
+    robot.stack_provider = _stack
+    vision.robot = robot
     return service
 
 
@@ -100,18 +106,25 @@ def harness(tmp_path, config):
     image.write_bytes(b"fake-image")
     motion = FakeCompensationMotion()
     store = PlacementCompensationStore(calibration_root=tmp_path / "calib")
+    robot = FakeCompensationRobot()
+    vision = FakeCompensationVision(image_path=image, motion=motion)
+    camera_store = _camera_store(tmp_path)
     service = _wire(
         PlacementCompensationService(
-            robot=FakeCompensationRobot(),
-            camera_model_store=_camera_store(tmp_path),
+            robot=robot,
+            camera_model_store=camera_store,
             store=store,
             config=config,
             motion=FakeCompensationMotionManager(motion),
             is_task_busy=lambda: False,
-            vision=FakeCompensationVision(image_path=image, motion=motion),
-        )
+            vision=vision,
+        ),
+        robot=robot,
+        vision=vision,
     )
-    return SimpleNamespace(service=service, motion=motion, store=store, camera_store=service._camera_model_store)
+    return SimpleNamespace(
+        service=service, motion=motion, store=store, robot=robot, vision=vision, camera_store=camera_store
+    )
 
 
 def _start_kwargs(**overrides):
@@ -124,6 +137,42 @@ def _start_kwargs(**overrides):
     }
     kwargs.update(overrides)
     return kwargs
+
+
+class TestSequenceMinusBoardBaselineStep:
+    """「删除步骤」式抽检（规范 §8 锚点 2，issue #781）：删除 BoardBaselineStep 后
+    其余步骤零改动照常执行——start 直接进首轮，样本照常采集、报告照常落盘、
+    板跟随退化为逐槽首测建档（ADR 0013 前的真实缺省回退路径：无开局全板观测，
+    锚点/守卫基准随逐块放置累积，tray_references 由各槽首测现写）。"""
+
+    @pytest.mark.asyncio
+    async def test_sequence_minus_board_baseline_runs_unchanged(self, tmp_path, config, monkeypatch):
+        from embodied_agent.calibration.compensation import session as cs
+
+        monkeypatch.setattr(cs, "COMPENSATION_SEQUENCE", (cs.RoundStep,))
+        logs: list[tuple] = []
+        harness = _make_service(tmp_path, config, logger=SimpleNamespace(log=lambda *args: logs.append(args)))
+        view = await harness.service.start(**_start_kwargs())  # 2 轮全自动
+
+        assert view["stage"] == CompensationStage.WAITING_RESET.value
+        # 序列只剩两轮步（board_baseline 已删，删一步不改其余）
+        assert [s["id"] for s in view["sequence"]] == ["round_1", "round_2"]
+        # 无开局全板观测：基线步的「开局全板观测建档」审计日志不应出现（对照基线步
+        # 会打该日志）——板跟随退化为逐槽首测建档的判别点
+        assert not any(entry[1] == "compensation_board_anchor" for entry in logs)
+        # tray_references 由各槽首测现写（逐槽建档缺省回退）
+        assert set(harness.service.session.tray_references) == {"T_RED", "T_YELLOW"}
+        # 样本照常采集
+        assert view["sample_count"] == 2
+        assert [s for s in harness.service.session.samples if s.status == "failed"] == []
+
+        view = await harness.service.confirm_reset()
+        assert view["stage"] == CompensationStage.COMPLETE.value
+        assert view["sample_count"] == 4
+        # 报告照常落盘
+        session_dir = Path(view["session_dir"])
+        assert (session_dir / "report.txt").exists()
+        assert (session_dir / "samples.json").exists()
 
 
 class TestLearnSession:
@@ -157,7 +206,7 @@ class TestLearnSession:
     async def test_sample_records_tray_angle_and_transport_rotation(self, harness):
         """样本落盘：框角（学习参考）+ 搬运旋转（诊断）双通道（issue #268）。"""
         await harness.service.start(**_start_kwargs(rounds=1))
-        sample = next(s for s in harness.service._session.samples if s.status == "ok")
+        sample = next(s for s in harness.service.session.samples if s.status == "ok")
         assert sample.tray_angle_deg == pytest.approx(TRAY_ANGLE)
         assert sample.deviation.yaw_err_deg == pytest.approx(BLOCK_ANGLE + EXEC_ROTATION_DEG - TRAY_ANGLE)
         assert sample.deviation.transport_rotation_deg == pytest.approx(EXEC_ROTATION_DEG)
@@ -189,6 +238,7 @@ class TestLearnSession:
         image = tmp_path / "capture.jpg"
         image.write_bytes(b"fake-image")
         robot = FakeCompensationRobot(tracking_yaw_offset_deg=1.5)
+        vision = FakeCompensationVision(image_path=image, motion=motion)
         service = _wire(
             PlacementCompensationService(
                 robot=robot,
@@ -197,13 +247,15 @@ class TestLearnSession:
                 config=config,
                 motion=FakeCompensationMotionManager(motion),
                 is_task_busy=lambda: False,
-                vision=FakeCompensationVision(image_path=image, motion=motion),
-            )
+                vision=vision,
+            ),
+            robot=robot,
+            vision=vision,
         )
 
         await service.start(**_start_kwargs(rounds=1))
 
-        for sample in (s for s in service._session.samples if s.status == "ok"):
+        for sample in (s for s in service.session.samples if s.status == "ok"):
             executed_pose = RobotPose(
                 **{name: getattr(sample.executed.pose, name) for name in ("x", "y", "z", "qw", "qx", "qy", "qz")}
             )
@@ -232,16 +284,19 @@ class TestLearnSession:
             tool_bias=physical_tool_bias,
             exec_rotation=-0.5,
         )
+        robot = FakeCompensationRobot()
         service = _wire(
             PlacementCompensationService(
-                robot=FakeCompensationRobot(),
+                robot=robot,
                 camera_model_store=_camera_store(tmp_path),
                 store=store,
                 config=config,
                 motion=FakeCompensationMotionManager(motion),
                 is_task_busy=lambda: False,
                 vision=vision,
-            )
+            ),
+            robot=robot,
+            vision=vision,
         )
 
         expected_tool_correction = ToolPushCorrection(forward_m=-0.002, left_m=-0.001)
@@ -255,18 +310,18 @@ class TestLearnSession:
 
             view = await service.start(**_start_kwargs(rounds=1))
             assert view["stage"] == CompensationStage.COMPLETE.value
-            assert {sample.tray_color for sample in service._session.samples} == {"RED", "YELLOW"}
+            assert {sample.tray_color for sample in service.session.samples} == {"RED", "YELLOW"}
             expected_heading = world_heading_deg(CAPTURE) + wrap_yaw_deviation_deg(board_rotation_deg)
-            assert {round(sample.tool_push_increment.heading_deg, 9) for sample in service._session.samples} == {
+            assert {round(sample.tool_push_increment.heading_deg, 9) for sample in service.session.samples} == {
                 round(expected_heading, 9)
             }
             if index == 0:
-                assert service._session.samples[0].deviation.magnitude_mm == pytest.approx(
+                assert service.session.samples[0].deviation.magnitude_mm == pytest.approx(
                     physical_tool_bias.magnitude_m() * 1000.0
                 )
-                residual_samples = service._session.samples[1:]
+                residual_samples = service.session.samples[1:]
             else:
-                residual_samples = service._session.samples
+                residual_samples = service.session.samples
             assert all(sample.deviation.magnitude_mm < 1e-9 for sample in residual_samples)
             learned = service.refresh_state().tool_push_estimator.correction
             assert (learned.forward_m, learned.left_m) == pytest.approx(
@@ -282,19 +337,23 @@ class TestLearnSession:
         image.write_bytes(b"fake-image")
         motion = FakeCompensationMotion()
         store = PlacementCompensationStore(calibration_root=tmp_path / "calib")
+        robot = FakeCompensationRobot()
+        vision = FakeCompensationVision(image_path=image, motion=motion, exec_rotation=12.0)  # 块框 yaw 12.5°
         service = _wire(
             PlacementCompensationService(
-                robot=FakeCompensationRobot(),
+                robot=robot,
                 camera_model_store=_camera_store(tmp_path),
                 store=store,
                 config=config,
                 motion=FakeCompensationMotionManager(motion),
                 is_task_busy=lambda: False,
-                vision=FakeCompensationVision(image_path=image, motion=motion, exec_rotation=12.0),  # 块框 yaw 12.5°
-            )
+                vision=vision,
+            ),
+            robot=robot,
+            vision=vision,
         )
         view = await service.start(**_start_kwargs(rounds=1))
-        samples = [s for s in service._session.samples if s.status == "ok"]
+        samples = [s for s in service.session.samples if s.status == "ok"]
         assert [s.yaw_status for s in samples] == ["learned"] * len(samples)
         # 首样本全量建基准（−12.5°），第二笔残差随补偿归零、学习值收敛
         assert view["experience"]["learned_yaw_deg"] == pytest.approx(-12.5, abs=0.2)
@@ -308,22 +367,25 @@ class TestLearnSession:
         motion = FakeCompensationMotion()
         store = PlacementCompensationStore(calibration_root=tmp_path / "calib")
         vision = FakeCompensationVision(image_path=image, motion=motion, exec_rotation=-0.5)
+        robot = FakeCompensationRobot()
         service = _wire(
             PlacementCompensationService(
-                robot=FakeCompensationRobot(),
+                robot=robot,
                 camera_model_store=_camera_store(tmp_path),
                 store=store,
                 config=config,
                 motion=FakeCompensationMotionManager(motion),
                 is_task_busy=lambda: False,
                 vision=vision,
-            )
+            ),
+            robot=robot,
+            vision=vision,
         )
         view = await service.start(**_start_kwargs())  # 轮 1 干净建基准（残差 ~0°）
         baseline_yaw = view["experience"]["learned_yaw_deg"]
         vision._exec_rotation = 12.0  # 轮间出现 12° 台阶（伪影或真实皆先拒）
         await service.confirm_reset()
-        round2 = [s for s in service._session.samples if s.round == 2 and s.status == "ok"]
+        round2 = [s for s in service.session.samples if s.round == 2 and s.status == "ok"]
         assert [s.yaw_status for s in round2] == ["skipped_outlier"] * len(round2)
         assert all(s.accepted for s in round2)  # XY 照学
         assert service.refresh_state().estimator.yaw_deg == pytest.approx(baseline_yaw, abs=1e-9)
@@ -344,20 +406,23 @@ class TestLearnSession:
     @pytest.mark.asyncio
     async def test_marker_recovery_after_restart(self, harness, tmp_path, config):
         await harness.service.start(**_start_kwargs())
+        robot = FakeCompensationRobot()
         restarted = _wire(
             PlacementCompensationService(
-                robot=FakeCompensationRobot(),
+                robot=robot,
                 camera_model_store=harness.camera_store,
                 store=harness.store,
                 config=config,
                 motion=FakeCompensationMotionManager(FakeCompensationMotion()),
                 is_task_busy=lambda: False,
-                vision=harness.service._vision,
-            )
+                vision=harness.vision,
+            ),
+            robot=robot,
+            vision=harness.vision,
         )
-        assert restarted._session.stage is CompensationStage.RECOVERY_REQUIRED
+        assert restarted.session_view()["stage"] == CompensationStage.RECOVERY_REQUIRED.value
         await restarted.resolve_recovery()
-        assert restarted._session.stage is CompensationStage.IDLE
+        assert restarted.session_view()["stage"] == CompensationStage.IDLE.value
 
 
 class TestVerifySession:
@@ -380,18 +445,20 @@ class TestVerifySession:
         image.write_bytes(b"fake-image")
         store = PlacementCompensationStore(calibration_root=tmp_path / "calib")
         motion = FakeCompensationMotion()
+        robot = FakeCompensationRobot()
+        vision = FakeCompensationVision(image_path=image, motion=motion, block_bias=(0.0002, 0.0), exec_rotation=0.1)
         service = _wire(
             PlacementCompensationService(
-                robot=FakeCompensationRobot(),
+                robot=robot,
                 camera_model_store=_camera_store(tmp_path),
                 store=store,
                 config=config,
                 motion=FakeCompensationMotionManager(motion),
                 is_task_busy=lambda: False,
-                vision=FakeCompensationVision(
-                    image_path=image, motion=motion, block_bias=(0.0002, 0.0), exec_rotation=0.1
-                ),
-            )
+                vision=vision,
+            ),
+            robot=robot,
+            vision=vision,
         )
         view = await service.start(**_start_kwargs(mode="verify", rounds=1))
         session_dir = Path(view["session_dir"])
@@ -406,21 +473,25 @@ class TestFailureHandling:
         image.write_bytes(b"fake-image")
         store = PlacementCompensationStore(calibration_root=tmp_path / "calib")
         motion = FakeCompensationMotion()
+        robot = FakeCompensationRobot()
+        vision = FakeCompensationVision(image_path=image, motion=motion, miss_colors={"RED"})
         service = _wire(
             PlacementCompensationService(
-                robot=FakeCompensationRobot(),
+                robot=robot,
                 camera_model_store=_camera_store(tmp_path),
                 store=store,
                 config=config,
                 motion=FakeCompensationMotionManager(motion),
                 is_task_busy=lambda: False,
-                vision=FakeCompensationVision(image_path=image, motion=motion, miss_colors={"RED"}),
-            )
+                vision=vision,
+            ),
+            robot=robot,
+            vision=vision,
         )
         view = await service.start(**_start_kwargs(rounds=1))
         assert view["stage"] == CompensationStage.COMPLETE.value
         assert view["sample_count"] == 2  # RED 复检失败也计入样本（failed），YELLOW 正常
-        samples = service._session.samples
+        samples = service.session.samples
         failed = next(sample for sample in samples if sample.block_color == "RED")
         assert failed.status == "failed"
         assert failed.fail_code == "recheck_missed"
@@ -432,7 +503,7 @@ class TestFailureHandling:
         harness = _make_service(tmp_path, config, vision=vision)
         view = await harness.service.start(**_start_kwargs(rounds=1))
         assert view["stage"] == CompensationStage.COMPLETE.value
-        failed = [sample for sample in harness.service._session.samples if sample.status == "failed"]
+        failed = [sample for sample in harness.service.session.samples if sample.status == "failed"]
         assert len(failed) == 2
         assert all(sample.fail_code == "recheck_missed" for sample in failed)
         assert "落点偏离" in failed[0].fail_reason
@@ -444,7 +515,7 @@ class TestFailureHandling:
         harness = _make_service(tmp_path, config, vision=vision)
         view = await harness.service.start(**_start_kwargs(rounds=1))
         assert view["stage"] == CompensationStage.COMPLETE.value
-        failed = [sample for sample in harness.service._session.samples if sample.status == "failed"]
+        failed = [sample for sample in harness.service.session.samples if sample.status == "failed"]
         assert len(failed) == 2
         assert all(sample.fail_code == "recheck_evidence_missing" for sample in failed)
 
@@ -473,6 +544,54 @@ class TestFailureHandling:
         view = await harness.service.cancel()
         assert view["stage"] == CompensationStage.IDLE.value
         assert harness.store.load_session_marker() is None
+
+    @pytest.mark.asyncio
+    async def test_start_baseline_failure_aborts_cleanly(self, tmp_path, config):
+        """开局建档失败路径（评审偏离① 接受条件，issue #781）：BoardBaselineStep 基线
+        全板观测抛错 → start 抛 CompensationSessionError(reason="round_failed") 且
+        __cause__ 链保留原始错误；会话回 IDLE、marker 清除、hub 释放、motion 收尾
+        （旧实现残留半启动会话：stage=RUNNING/motion 占用/marker 留存，本测试锁定
+        新收尾路径）。"""
+        image = tmp_path / "capture.jpg"
+        image.write_bytes(b"fake-image")
+        motion = FakeCompensationMotion()
+        vision = FakeCompensationVision(image_path=image, motion=motion)
+        # 仅开局建档观测（首帧 detect_trays_multi）抛错，随后恢复——RoundStep 前的
+        # 基线观测是 start 内第一帧检测，恰落在基线步
+        original_detect = vision.detect_trays_multi
+
+        async def fail_baseline(*args, **kwargs):
+            vision.detect_trays_multi = original_detect
+            raise OSError("vision link down")
+
+        vision.detect_trays_multi = fail_baseline
+        hub = MotionControlHub()
+        robot = FakeCompensationRobot()
+        store = PlacementCompensationStore(calibration_root=tmp_path / "calib")
+        service = _wire(
+            PlacementCompensationService(
+                robot=robot,
+                camera_model_store=_camera_store(tmp_path),
+                store=store,
+                config=config,
+                motion=FakeCompensationMotionManager(motion),
+                is_task_busy=lambda: False,
+                vision=vision,
+                motion_hub=hub,
+            ),
+            robot=robot,
+            vision=vision,
+        )
+
+        with pytest.raises(CompensationSessionError) as exc_info:
+            await service.start(**_start_kwargs())
+
+        assert exc_info.value.reason == "round_failed"
+        assert isinstance(exc_info.value.__cause__, OSError)  # cause 链保留原始错误
+        assert service.session_view()["stage"] == CompensationStage.IDLE.value
+        assert store.load_session_marker() is None  # marker 已清除
+        assert hub.active is None  # hub 已释放
+        assert HOME in motion.moves  # abort 收尾 return_home 已执行（motion 释放路径）
 
 
 class TestPersistFailureKeepsOldExperience:
@@ -678,8 +797,8 @@ class TestSessionBoardFollow:
         view = await harness.service.confirm_reset()  # 轮 2：守卫触发 → 自动跟随续学
 
         assert view["stage"] == CompensationStage.COMPLETE.value
-        assert [s for s in harness.service._session.samples if s.status == "failed"] == []
-        round2 = [s for s in harness.service._session.samples if s.round == 2]
+        assert [s for s in harness.service.session.samples if s.status == "failed"] == []
+        round2 = [s for s in harness.service.session.samples if s.round == 2]
         assert round2[0].accepted is False
         assert round2[0].yaw_status == "skipped_board_follow"
         assert all(s.accepted is True for s in round2[1:])
@@ -708,7 +827,7 @@ class TestSessionBoardFollow:
 
         # 开局建档：三槽锚点与守卫基准在 start 内就位
         assert view["stage"] == CompensationStage.WAITING_RESET.value
-        assert [s for s in service._session.samples if s.status == "failed"] == []
+        assert [s for s in service.session.samples if s.status == "failed"] == []
         state = service.refresh_state()
         assert state.board_anchor is not None
         assert state.board_anchor["T_RED"].x_m == pytest.approx(TRAY_XY["RED"][0] + 0.05, abs=0.005)
@@ -723,7 +842,7 @@ class TestSessionBoardFollow:
         vision.not_found = True
         await harness.service.confirm_reset()
 
-        failed = [s for s in harness.service._session.samples if s.round == 2 and s.status == "failed"]
+        failed = [s for s in harness.service.session.samples if s.round == 2 and s.status == "failed"]
         assert len(failed) == 3
         assert all(s.fail_code == "tray_not_found" for s in failed)
 
@@ -737,20 +856,23 @@ class TestSessionBoardFollow:
         view = await harness.service.confirm_reset()
 
         assert view["stage"] == CompensationStage.COMPLETE.value
-        assert [s for s in harness.service._session.samples if s.round == 2 and s.status == "failed"] == []
+        assert [s for s in harness.service.session.samples if s.round == 2 and s.status == "failed"] == []
 
     @pytest.mark.asyncio
     async def test_session_observation_uses_placed_block_centers(self, tmp_path, config):
         """会话全板观测：本轮已放块以仅中心（frame_angle=None）顶替其缺测槽位。"""
         vision = FakeCompensationVision(block_positions={"RED": (0.60, 0.10)})
         harness = _make_service(tmp_path, config, vision=vision)
-        service = harness.service
-        service._session.block_colors = ["RED"]
-        service._session.tray_colors = ["GREEN"]
-        service._session.session_placed_map = {"RED": "T_GREEN"}  # 红块坐绿槽（GREEN 不在 fake 槽位表 → 槽缺测）
-        service._session.anchor_slots = {"T_GREEN": SlotObservation(x_m=0.60, y_m=0.10, frame_angle_deg=TRAY_ANGLE)}
+        # 白盒解锁（issue #781）：直接构造 CompensationSession 值对象 + 调模块级公开
+        # 函数，不再直写服务私有会话 / 直调私有方法
+        session = CompensationSession(
+            block_colors=("RED",),
+            tray_colors=("GREEN",),
+            session_placed_map={"RED": "T_GREEN"},  # 红块坐绿槽（GREEN 不在 fake 槽位表 → 槽缺测）
+            anchor_slots={"T_GREEN": SlotObservation(x_m=0.60, y_m=0.10, frame_angle_deg=TRAY_ANGLE)},
+        )
 
-        observed = await service._observe_board_in_session()
+        observed = await observe_board_in_session(session=session, robot=harness.robot, vision=harness.vision)
 
         assert observed["T_GREEN"].frame_angle_deg is None  # 仅中心：块角度不进观测
         assert (observed["T_GREEN"].x_m, observed["T_GREEN"].y_m) == pytest.approx((0.60, 0.10))
@@ -769,7 +891,7 @@ class TestSessionBoardFollow:
         view = await harness.service.confirm_reset()
 
         assert view["stage"] == CompensationStage.COMPLETE.value
-        round2 = [s for s in harness.service._session.samples if s.round == 2]
+        round2 = [s for s in harness.service.session.samples if s.round == 2]
         assert all(s.status == "ok" for s in round2)
         # 闸①：首块（目标是近质心的蓝槽，位置守卫无感）由框角守卫兜住，整体拒学
         assert round2[0].accepted is False
@@ -791,7 +913,7 @@ class TestSessionBoardFollow:
         view = await harness.service.confirm_reset()
 
         assert view["stage"] == CompensationStage.COMPLETE.value
-        round2 = [s for s in harness.service._session.samples if s.round == 2]
+        round2 = [s for s in harness.service.session.samples if s.round == 2]
         assert all(s.status == "ok" for s in round2)
         assert round2[0].accepted is False
         assert round2[0].yaw_status == "skipped_frame_guard"
@@ -814,7 +936,7 @@ class TestSessionBoardFollow:
         view = await harness.service.confirm_reset()
 
         assert view["stage"] == CompensationStage.COMPLETE.value
-        round2 = [s for s in harness.service._session.samples if s.round == 2]
+        round2 = [s for s in harness.service.session.samples if s.round == 2]
         # 跟随成功后续学：无 place_yaw_mismatch 失败（板 yaw 通道接管框角）
         assert all(s.status == "ok" for s in round2), [s.fail_code for s in round2]
         # 当前块（轮 2 首块）落点 = 旋转后的真实目标槽位（旧行为曾按旧板位硬放）
@@ -841,7 +963,7 @@ class TestSessionBoardFollow:
         vision.angle_overrides = {color: [TRAY_ANGLE + 20.0] for color in ("RED", "YELLOW", "BLUE")}
         await harness.service.confirm_reset()
 
-        round2 = [s for s in harness.service._session.samples if s.round == 2]
+        round2 = [s for s in harness.service.session.samples if s.round == 2]
         assert round2[0].status == "failed"
         assert round2[0].fail_code == "place_yaw_mismatch"
         # 失败的块没有发生放置（硬放被拦下）：轮1 三块 + 轮2 仅后两块
@@ -854,7 +976,7 @@ class TestSessionBoardFollow:
         view = await harness.service.confirm_reset()  # 轮 2：第三条触发迁移，第四条正常
 
         assert view["stage"] == CompensationStage.COMPLETE.value
-        samples = [s for s in harness.service._session.samples if s.status == "ok"]
+        samples = [s for s in harness.service.session.samples if s.status == "ok"]
         assert [s.accepted for s in samples] == [False, False, True, True]
         state = harness.service.refresh_state()
         assert state.tool_push_estimator.correction.magnitude_m() == pytest.approx(0.006, abs=0.001)
@@ -872,9 +994,10 @@ def _make_service(tmp_path, config, *, vision=None, motion=None, robot=None, log
     else:
         # 测试基建回填：守卫测试自建 FakeVision 时不重复传 image/motion
         vision.bind_recheck(image_path=image, motion=motion)
+    robot = robot or FakeCompensationRobot()
     service = _wire(
         PlacementCompensationService(
-            robot=robot or FakeCompensationRobot(),
+            robot=robot,
             camera_model_store=_camera_store(tmp_path),
             store=PlacementCompensationStore(calibration_root=tmp_path / "calib"),
             config=config,
@@ -884,9 +1007,11 @@ def _make_service(tmp_path, config, *, vision=None, motion=None, robot=None, log
             logger=logger,
             # 归中双拍入口（issue #673）：None = 未接线旧行为（单拍）
             measurement=measurement,
-        )
+        ),
+        robot=robot,
+        vision=vision,
     )
-    return SimpleNamespace(service=service, motion=motion, image=image)
+    return SimpleNamespace(service=service, motion=motion, image=image, robot=robot, vision=vision)
 
 
 class TestBoardFollowAuditLog:
@@ -936,9 +1061,9 @@ class TestSessionGuards:
         harness = _make_service(tmp_path, config, vision=vision)
         view = await harness.service.start(**_start_kwargs(rounds=1))
         assert view["stage"] == CompensationStage.COMPLETE.value
-        failed = [sample for sample in harness.service._session.samples if sample.status == "failed"]
+        failed = [sample for sample in harness.service.session.samples if sample.status == "failed"]
         assert failed == []
-        red_sample = next(sample for sample in harness.service._session.samples if sample.tray_color == "RED")
+        red_sample = next(sample for sample in harness.service.session.samples if sample.tray_color == "RED")
         assert red_sample.status == "ok"
 
     @pytest.mark.asyncio
@@ -947,10 +1072,10 @@ class TestSessionGuards:
         vision = FakeCompensationVision()
         harness = _make_service(tmp_path, config, vision=vision)
         await harness.service.start(**_start_kwargs())
-        assert harness.service._session.session_placed != []
+        assert harness.service.session.session_placed != []
         vision.not_found = True  # 本轮目标区全盲：轮 2 不会产生任何新放置
         await harness.service.confirm_reset()
-        assert harness.service._session.session_placed == []
+        assert harness.service.session.session_placed == []
 
     @pytest.mark.asyncio
     async def test_ambiguous_tray_candidates_fail_sample(self, tmp_path, config):
@@ -959,11 +1084,11 @@ class TestSessionGuards:
         harness = _make_service(tmp_path, config, vision=vision)
         view = await harness.service.start(**_start_kwargs(rounds=1))
         assert view["stage"] == CompensationStage.COMPLETE.value
-        failed = next(sample for sample in harness.service._session.samples if sample.tray_color == "RED")
+        failed = next(sample for sample in harness.service.session.samples if sample.tray_color == "RED")
         assert failed.status == "failed"
         assert failed.fail_code == "tray_ambiguous"
         # 另一托盘不受影响，照常学习
-        ok = next(sample for sample in harness.service._session.samples if sample.tray_color == "YELLOW")
+        ok = next(sample for sample in harness.service.session.samples if sample.tray_color == "YELLOW")
         assert ok.status == "ok"
 
     @pytest.mark.asyncio
@@ -975,7 +1100,7 @@ class TestSessionGuards:
         view = await harness.service.confirm_reset()  # 轮 2：位置跳到 (0.90, 0.90)
         assert view["stage"] == CompensationStage.COMPLETE.value
         failed = next(
-            sample for sample in harness.service._session.samples if sample.round == 2 and sample.tray_color == "RED"
+            sample for sample in harness.service.session.samples if sample.round == 2 and sample.tray_color == "RED"
         )
         assert failed.status == "failed"
         assert failed.fail_code == "tray_position_anomaly"
@@ -989,7 +1114,7 @@ class TestSessionGuards:
         await harness.service.start(**_start_kwargs())
         await harness.service.confirm_reset()
         sample = next(
-            sample for sample in harness.service._session.samples if sample.round == 2 and sample.tray_color == "RED"
+            sample for sample in harness.service.session.samples if sample.round == 2 and sample.tray_color == "RED"
         )
         assert sample.status == "ok"
 
@@ -1003,7 +1128,7 @@ class TestSessionGuards:
         await harness.service.start(**_start_kwargs())  # 轮 1：框角基准 0.5°，yaw 正常学
         await harness.service.confirm_reset()  # 轮 2：RED 框角跳到 3.5°（伪影）
         sample = next(
-            sample for sample in harness.service._session.samples if sample.round == 2 and sample.tray_color == "RED"
+            sample for sample in harness.service.session.samples if sample.round == 2 and sample.tray_color == "RED"
         )
         assert sample.status == "ok"
         assert sample.accepted is False
@@ -1025,7 +1150,7 @@ class TestSessionGuards:
         # 新会话（托盘回正常位置）：首测重新建档，不再报上个会话的位置差异
         harness2 = _make_service(tmp_path, config)
         await harness2.service.start(**_start_kwargs(rounds=1))
-        sample = next(sample for sample in harness2.service._session.samples if sample.tray_color == "RED")
+        sample = next(sample for sample in harness2.service.session.samples if sample.tray_color == "RED")
         assert sample.status == "ok"
 
 
@@ -1235,16 +1360,19 @@ class TestLearnClosedLoopConvergence:
         vision = FakeCompensationVision(
             image_path=image, motion=motion, block_bias=(0.0012, -0.0008), exec_rotation=-2.5
         )
+        robot = FakeCompensationRobot()
         service = _wire(
             PlacementCompensationService(
-                robot=FakeCompensationRobot(),
+                robot=robot,
                 camera_model_store=_camera_store(tmp_path),
                 store=PlacementCompensationStore(calibration_root=tmp_path / "calib"),
                 config=config,
                 motion=FakeCompensationMotionManager(motion),
                 is_task_busy=lambda: False,
                 vision=vision,
-            )
+            ),
+            robot=robot,
+            vision=vision,
         )
 
         await service.start(**_start_kwargs(rounds=6))
@@ -1253,16 +1381,16 @@ class TestLearnClosedLoopConvergence:
         assert view["stage"] == CompensationStage.COMPLETE.value
 
         # 轮 1 首块（零经验）：残差 = 物理偏置本身
-        first = next(s for s in service._session.samples if s.status == "ok")
+        first = next(s for s in service.session.samples if s.status == "ok")
         assert first.deviation.yaw_err_deg == pytest.approx(-2.0, abs=1e-6)
         assert first.deviation.magnitude_mm == pytest.approx(math.hypot(1.2, -0.8), abs=1e-6)
 
         # 逐轮最大残差有界（方向反转 bug 此处逐轮翻倍：2→4→8）
         for round_index in range(1, 7):
-            samples = [s for s in service._session.samples if s.round == round_index and s.status == "ok"]
+            samples = [s for s in service.session.samples if s.round == round_index and s.status == "ok"]
             assert max(abs(s.deviation.yaw_err_deg) for s in samples) <= 2.0 + 1e-6
         # 末轮收敛（静差 bug 此处停在 1°）
-        final = [s for s in service._session.samples if s.round == 6 and s.status == "ok"]
+        final = [s for s in service.session.samples if s.round == 6 and s.status == "ok"]
         assert len(final) == 2
         for sample in final:
             assert abs(sample.deviation.yaw_err_deg) < 0.5
@@ -1383,7 +1511,7 @@ class TestCenteredMeasurementIntegration:
         view = await harness.service.start(**_start_kwargs(rounds=1))
 
         assert view["stage"] == CompensationStage.COMPLETE.value
-        samples = [s for s in harness.service._session.samples if s.status == "ok"]
+        samples = [s for s in harness.service.session.samples if s.status == "ok"]
         assert len(samples) == 2
         # 每块三处测量各双拍：找槽 + 找块 + 复检 = 3 次归中微移 × 2 块
         assert motion.centering_moves == 6

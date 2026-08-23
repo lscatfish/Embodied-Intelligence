@@ -20,6 +20,7 @@ from embodied_agent.calibration.compensation.estimator import (
     register_estimator,
 )
 from embodied_agent.calibration.compensation.experience import CompensationExperience
+from embodied_agent.calibration.compensation.sequence import COMPENSATION_SEQUENCE
 from embodied_agent.calibration.compensation.session import (
     CompensationSample,
     CompensationSession,
@@ -28,6 +29,7 @@ from embodied_agent.calibration.compensation.session import (
     PlacementCompensationService,
     PlacementCompensationSnapshot,
     build_session_view,
+    observe_board_in_session,
     render_session_report,
 )
 from embodied_agent.calibration.compensation.store import (
@@ -38,6 +40,7 @@ from embodied_agent.calibration.compensation.store import (
 
 __all__ = [
     "COMPENSATION_SCHEMA_VERSION",
+    "COMPENSATION_SEQUENCE",
     "CompensationDeviation",
     "CompensationEstimator",
     "CompensationExperience",
@@ -61,6 +64,7 @@ __all__ = [
     "estimator_from_payload",
     "frame_yaw_error_deg",
     "grip_angle_regression",
+    "observe_board_in_session",
     "register_estimator",
     "render_session_report",
     "transport_rotation_deg",
