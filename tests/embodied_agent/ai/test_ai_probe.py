@@ -67,6 +67,12 @@ class TestAIProbe:
 
         inference_client.close.assert_awaited_once_with()
         http.close.assert_called_once_with()
+        # close 后再次探活应重建新 client（close 已把旧探活 client 置空）：
+        # 若未置空会复用已关闭的旧 client，新 mock 的 get 不会被调用 → 断言失败
+        http2 = _mock_http(status_code=200)
+        with patch("httpx.Client", return_value=http2):
+            assert await client.probe() is True
+        http2.get.assert_called_once_with("http://localhost:1234/v1/models", timeout=2.0)
 
     @pytest.mark.asyncio
     async def test_probe_does_not_block_event_loop(self):
