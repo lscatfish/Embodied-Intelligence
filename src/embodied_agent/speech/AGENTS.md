@@ -23,6 +23,25 @@
 - `engines/qwen3_asr.py` — Qwen3-ASR 识别引擎（sherpa-onnx）
 - `engines/piper_tts.py` — Piper 离线 TTS 引擎
 
+## 公开接口面（插拔化，issue #790 波 2）
+
+语音核心对象的公开可测表面（供测试锁接口，不锁私有；src 与 deploy 副本同 PR 同步）：
+
+- `pc_service.py::SpeechPipeline`：公开方法 `do_agent_tts` / `unload_asr` / `play_wakeup_reply` /
+  `send_pcm_to_bridge`（分别原 `_do_agent_tts`/`_unload_asr`/`_play_wakeup_reply`/`_send_pcm_to_bridge`）、
+  `load_wakeup_reply(path_str)`（构造时若配置 `wakeup_reply_path` 亦调用）、只读快照
+  `wakeup_enabled` / `vad_suppress_until` / `last_chunk_ts`；构造新增 additive 参数
+  `wakeup_enabled=True` / `monotonic=time.monotonic`（时钟注入，gap 归因测试用）/
+  `send_retry_backoff_s=None`（透传 BridgeConnection，替代已删除的 `_SEND_RETRY_BACKOFF_S` property）。
+  模块级新增 `get_pipeline()` 只读访问器（同款 `get_config()` 先例）、`_configure_logging` 改名
+  `configure_logging`。
+- `audio_io.py::AudioIO`：`playback_callback` 公开（sounddevice 播放回调契约）、`play_queue_size` 只读快照。
+- `engines/azure_wakeup.py::AzureKeywordWakeWord`：`queue_size` 只读快照、`close()` 生命周期收尾
+  （幂等，收编原 `__del__` 直写；feeder 正阻塞 `stream.write` 时不等锁）。
+- `eai_bridge.py`：`EaiAudioBridge.playing` 只读快照、`AplayPlayer.buffer_len` 只读快照、
+  `_WsLogPushSink` 的 `next_entry`（原 `_next_entry`）/ `started` / `queue_size` 公开
+  （类名保持私有，`speech_dist/log_push.py::WsLogPushSink` 铺平副本同步同名）。
+
 ## 关键约定
 
 - **改代码必须同步部署包**：盒子实际跑的是自包含包，不是本目录。改动以下任一文件必须同步对应部署包同名文件（铺平拷贝，import 从 `embodied_agent.speech.xxx` 改为裸 `xxx`），并在 `docs/devlog/` 记一笔：

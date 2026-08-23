@@ -26,7 +26,7 @@ deploy/
     └── README.md           # 完整部署指南（场景 A/B、systemd、故障排查）
 ```
 
-> 与 `src/embodied_agent/speech/` 的同步纪律见 `speech/AGENTS.md`「改代码必须同步部署包」：`bridge_dist/` 铺平拷贝 `eai_bridge.py` / `audio_io.py` / `config.py` / `protocol.py`；`speech_dist/` 铺平拷贝 `pc_service.py` / `config.py` / `protocol.py` / `session.py` / `vad.py` / `audio_io.py` / `engines/*.py`（`box_service.py`、`playback.py` 盒端专有；`log_push.py` 退避参数须与 `backoff.py::Backoff` 默认值人工对齐，issue #420）。
+> 与 `src/embodied_agent/speech/` 的同步纪律见 `speech/AGENTS.md`「改代码必须同步部署包」：`bridge_dist/` 铺平拷贝 `eai_bridge.py` / `audio_io.py` / `config.py` / `protocol.py`；`speech_dist/` 铺平拷贝 `pc_service.py` / `config.py` / `protocol.py` / `session.py` / `vad.py` / `audio_io.py` / `engines/*.py`（`box_service.py`、`playback.py` 盒端专有；`log_push.py` 退避参数须与 `backoff.py::Backoff` 默认值人工对齐，issue #420）。插拔化公开面（只读快照/公开方法，issue #790）随同步纪律一并铺平到副本——`speech/AGENTS.md`「公开接口面」一节为 src 与副本共用的公开契约描述。
 
 ## 关键约定：bridge_dist 双份维护
 
