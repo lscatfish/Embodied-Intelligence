@@ -1,6 +1,6 @@
 ---
 name: delegated-implement
-description: 按文件面派施工 → 双轴评审落档成文件 → 打回给写代码的子代理 → 收口 PR。
+description: 子代理派发skill(按文件面派施工 → 双轴评审落档成文件 → 打回给写代码的子代理 → 收口 PR)
 disable-model-invocation: true
 ---
 
