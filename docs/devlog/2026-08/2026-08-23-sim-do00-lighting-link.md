@@ -59,3 +59,14 @@
   记为已知边界。
 - 仿真侧无 LIGHT_ON/OFF 的面板按钮（协议命令是唯一开关入口，与真机一致）；
   如需面板手动控灯应走 TCP 命令，待需求再立项。
+
+## 打回修复记录（双轴评审通过后两小项）
+
+- S2：`tests/simulator/test_panel_app.py::test_reset_restores_default_layout_in_place`
+  灯态搅乱值 True → False（默认已开，关灯才是搅乱），reset 后显式断言回 True——
+  恢复「reset 恢复灯态」维度覆盖。
+- S3：`tests/simulator/test_robot_server.py::test_light_on_off_notifies_injected_callback`
+  回调记录改 (参数, 调用时世界灯态) 二元组并断言逐次相等——锁「先写 light_on
+  后回调」顺序（回调挪到写入之前则测试必红）。
+- 验证：`uv run pytest tests/simulator/test_panel_app.py tests/simulator/test_robot_server.py -q`
+  34 passed；`uv run ruff check tests/` 通过。

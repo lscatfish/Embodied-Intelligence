@@ -221,13 +221,16 @@ def test_reset_restores_default_layout_in_place(rig) -> None:
     client.post("/api/blocks/blue/move", json={"x": -0.22, "y": 0.12, "yaw": 0.9})
     client.post("/api/tray/move", json={"x": 0.0, "y": 0.1, "yaw": 0.4})
     client.post("/api/cards/1/image", content=_jpeg_bytes(), headers={"Content-Type": "image/jpeg"})
-    world.toolhead.light_on = True
+    # 灯态默认开（issue #763），关灯才是搅乱值——reset 应把它恢复回开
+    world.toolhead.light_on = False
 
     response = client.post("/api/reset")
     assert response.status_code == 200
 
     fresh = default_world()
     assert world.snapshot() == fresh.snapshot()
+    # 灯态随 reset 回默认开（评审 S2：显式锁「reset 恢复灯态」维度）
+    assert world.toolhead.light_on is True
     # 就地重置：世界与实体对象身份不变（引用注入不被打断）
     assert client.get("/api/snapshot").json() == fresh.snapshot()
     assert world.tray.x == pytest.approx(TRAY_DEFAULT_X)

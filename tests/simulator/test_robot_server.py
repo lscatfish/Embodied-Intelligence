@@ -142,12 +142,18 @@ async def test_light_on_off(rig):
 @pytest.mark.asyncio
 async def test_light_on_off_notifies_injected_callback():
     """LIGHT_ON/LIGHT_OFF 写 light_on 后回调注入方（issue #763 联动缝）：
-    回调参数序列与灯态翻转逐次一致，协议应答仍恒 OK。缺省不注入回调时行为
-    由上方 test_light_on_off（create_robot_server 工厂路径）锁定，零改动。"""
+    回调参数序列与灯态翻转逐次一致，协议应答仍恒 OK。回调记录 (参数, 调用时
+    世界灯态) 二元组——锁「先写 light_on 后回调」顺序（评审 S3：回调挪到写入
+    之前则两值不一致、测试必红）。缺省不注入回调时行为由上方 test_light_on_off
+    （create_robot_server 工厂路径）锁定，零改动。"""
     world = default_world(seed=42)
-    observed: list[bool] = []
+    observed: list[tuple[bool, bool]] = []
+
+    def on_light_change(light_on: bool) -> None:
+        observed.append((light_on, world.toolhead.light_on))
+
     async with SimRobotTcpServer(
-        world, "127.0.0.1", 0, time_scale=100.0, on_light_change=observed.append
+        world, "127.0.0.1", 0, time_scale=100.0, on_light_change=on_light_change
     ) as server:
         client = RobotClient("127.0.0.1", server.port, timeout=10.0)
         assert await client.establish()
@@ -159,7 +165,8 @@ async def test_light_on_off_notifies_injected_callback():
             assert await client.light_on()
         finally:
             await client.close()
-    assert observed == [True, False, True]
+    # 每次回调参数 == 调用瞬间世界灯态（先写后调），序列随命令逐次翻转
+    assert observed == [(True, True), (False, False), (True, True)]
 
 
 # ---------- 抓放全流程 ----------
