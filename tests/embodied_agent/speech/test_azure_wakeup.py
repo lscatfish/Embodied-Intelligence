@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
+from embodied_agent.speech.engines import azure_wakeup
 from embodied_agent.speech.engines.azure_wakeup import AzureKeywordWakeWord
 
 
@@ -21,21 +22,37 @@ def _patch_all(mock_speechsdk):
     return patch.multiple(
         "embodied_agent.speech.engines.azure_wakeup",
         speechsdk=mock_speechsdk,
-        PushAudioInputStream=MagicMock,
+        # 用 MagicMock 实例：__init__ 里 PushAudioInputStream() 返回 instance.return_value（即受控 stream）
+        PushAudioInputStream=MagicMock(),
         AudioConfig=MagicMock,
     )
+
+
+def _trigger_recognized_keyword() -> None:
+    """经 fake SDK 注册的 recognized 回调触发命中路径（不触碰 _detected_event 私有）。"""
+    recognizer = azure_wakeup.speechsdk.KeywordRecognizer.return_value
+    recognized_cb = recognizer.recognized.connect.call_args[0][0]
+    evt = MagicMock()
+    evt.result.reason = "RecognizedKeyword"
+    recognized_cb(evt)
+
+
+def _stream() -> MagicMock:
+    """fake SDK 的 PushAudioInputStream 实例（构造时创建，经模块 patch 公开可达）。"""
+    return azure_wakeup.PushAudioInputStream.return_value
 
 
 @_patch_all(_mock_speechsdk())
 @patch("embodied_agent.speech.engines.azure_wakeup.Path.exists", return_value=True)
 def test_process_frame_detects_keyword(_mock_exists: MagicMock) -> None:
     wake = AzureKeywordWakeWord("dummy.table")
-    wake._detected_event.set()
+    _trigger_recognized_keyword()
     pcm = np.zeros(1600, dtype=np.int16)
     idx = wake.process(pcm)
     assert idx == 0
     # detection flag is cleared after being reported
     assert wake.process(pcm) == -1
+    wake.close()
 
 
 @_patch_all(_mock_speechsdk())
@@ -45,6 +62,7 @@ def test_process_frame_no_detection(_mock_exists: MagicMock) -> None:
     pcm = np.zeros(1600, dtype=np.int16)
     idx = wake.process(pcm)
     assert idx == -1
+    wake.close()
 
 
 @_patch_all(_mock_speechsdk())
@@ -54,7 +72,7 @@ def test_process_never_blocks_when_stream_write_blocked(_mock_exists: MagicMock)
     PCM 走有界队列，write 阻塞只堵专职 feeder 线程。"""
     wake = AzureKeywordWakeWord("dummy.table")
     block = threading.Event()  # 永不置位 → write 永远阻塞
-    wake._stream.write.side_effect = lambda data: block.wait()
+    _stream().write.side_effect = lambda data: block.wait()
 
     pcm = np.zeros(1600, dtype=np.int16)
     t0 = time.monotonic()
@@ -65,15 +83,15 @@ def test_process_never_blocks_when_stream_write_blocked(_mock_exists: MagicMock)
 
     # 喂流线程确实堵在 write 上（而不是悄悄丢了所有块）
     deadline = time.monotonic() + 2.0
-    while time.monotonic() < deadline and wake._feed_queue.qsize() == 0:
+    while time.monotonic() < deadline and wake.queue_size == 0:
         time.sleep(0.05)
-    assert wake._feed_queue.qsize() > 0
+    assert wake.queue_size > 0
 
     # 命中检测路径在 write 阻塞期间照常工作
-    wake._detected_event.set()
+    _trigger_recognized_keyword()
     assert wake.process(pcm) == 0
 
-    wake._feeder_stop.set()
+    wake.close()
 
 
 @_patch_all(_mock_speechsdk())
@@ -85,7 +103,7 @@ def test_feeder_delivers_queued_pcm(_mock_exists: MagicMock) -> None:
     wake.process(pcm)
 
     deadline = time.monotonic() + 2.0
-    while time.monotonic() < deadline and not wake._stream.write.called:
+    while time.monotonic() < deadline and not _stream().write.called:
         time.sleep(0.02)
-    wake._stream.write.assert_called_once_with(pcm.tobytes())
-    wake._feeder_stop.set()
+    _stream().write.assert_called_once_with(pcm.tobytes())
+    wake.close()

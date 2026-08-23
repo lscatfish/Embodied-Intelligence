@@ -85,7 +85,7 @@ class TestLocalTts:
         pipe.tts.synthesize = MagicMock(return_value=(np.zeros(16000, dtype=np.int16), 16000))
 
         req = TtsRequest(request_id="r-box-1", text="测试播报")
-        resp = await pipe._do_agent_tts(req)
+        resp = await pipe.do_agent_tts(req)
 
         assert resp.ok is True
         assert resp.result_digest["tts_source"] == "box_speech_service"
@@ -103,7 +103,7 @@ class TestLocalTts:
         monkeypatch.chdir(tmp_path)
 
         req = TtsRequest(request_id="r-box-file", text=r"__file__:assets\speech\not_clear.wav")
-        resp = await pipe._do_agent_tts(req)
+        resp = await pipe.do_agent_tts(req)
 
         assert resp.ok is True
         pipe.playback.send_playback.assert_awaited_once()
@@ -119,25 +119,25 @@ class TestLocalTts:
         pipe.tts.synthesize = MagicMock(return_value=(np.zeros(16000, dtype=np.int16), 16000))
 
         req = TtsRequest(request_id="r-box-echo", text="播报一段内容")
-        resp = await pipe._do_agent_tts(req)
+        resp = await pipe.do_agent_tts(req)
 
         assert resp.ok is True
-        assert pipe._vad_suppress_until >= time.monotonic() + 0.4
+        assert pipe.vad_suppress_until >= time.monotonic() + 0.4
 
     @pytest.mark.asyncio
-    async def test_wakeup_reply_playback_done_extends_vad_suppress(self, pipeline):
+    async def test_wakeup_reply_playback_done_extends_vad_suppress(self, pipeline, tmp_path):
         """唤醒应答真实播完后同样追加抑制窗口（issue #237 bug 2）。
 
         应答是预合成短音，若按预期时长提前算抑制窗口，实际播完回归时窗口已过期，
-        应答回声会被 VAD 当成命令采集。播放完成后必须把 _vad_suppress_until 延长到未来。
+        应答回声会被 VAD 当成命令采集。播放完成后必须把 vad_suppress_until 延长到未来。
         """
         pipe, _ = pipeline
-        pipe._wakeup_reply = (np.zeros(1600, dtype=np.int16), 16000)
+        pipe.load_wakeup_reply(str(tmp_path / "speech_assets" / "not_clear.wav"))
 
-        await pipe._play_wakeup_reply()
+        await pipe.play_wakeup_reply()
 
         assert pipe.playback.wait_playback_done.await_count == 1
-        assert pipe._vad_suppress_until >= time.monotonic() + 0.4
+        assert pipe.vad_suppress_until >= time.monotonic() + 0.4
 
 
 class TestWakeupAsrChain:
@@ -162,7 +162,7 @@ class TestWakeupAsrChain:
         assert asr_evt.text == "开始任务一"
         assert asr_evt.input_mode == "live_capture"
         # 处理后重新武装唤醒
-        assert pipe._wakeup_enabled is True
+        assert pipe.wakeup_enabled is True
 
     @pytest.mark.asyncio
     async def test_capture_loop_feeds_local_mic(self, pipeline):

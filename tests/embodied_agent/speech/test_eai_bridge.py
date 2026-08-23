@@ -4,26 +4,29 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from embodied_agent.speech.config import SpeechConfig
 from embodied_agent.speech.eai_bridge import AplayPlayer, EaiAudioBridge
 
 
-def test_bridge_cancels_playback() -> None:
+def test_bridge_playing_snapshot_is_readonly() -> None:
+    """playing 只读快照：初始为 False，且不可从外部置位（状态由 _recv_control 驱动）。"""
     config = SpeechConfig(pc_host="127.0.0.1", pc_port=0)
     bridge = EaiAudioBridge(config)
-    bridge._playing = True
-    bridge._playing = False
-    assert not bridge._playing
+    assert bridge.playing is False
+    with pytest.raises(AttributeError):
+        bridge.playing = True
 
 
 def test_aplay_player_buffers_and_cancels() -> None:
     player = AplayPlayer()
     player.start(sample_rate=16000, channels=1, sample_width=2)
-    assert player._buffer is not None
+    assert player.buffer_len == 0
     player.feed(b"1234")
-    assert len(player._buffer) == 4
+    assert player.buffer_len == 4
     player.cancel()
-    assert player._buffer is None
+    assert player.buffer_len == 0
 
 
 def test_aplay_player_finishes_with_mock_aplay() -> None:
@@ -34,7 +37,7 @@ def test_aplay_player_finishes_with_mock_aplay() -> None:
         player.start(sample_rate=16000, channels=1, sample_width=2)
         player.feed(b"\x00\x01\x02\x03")
         player.finish()
-        assert player._buffer is None
+        assert player.buffer_len == 0
         mock_popen.assert_called_once()
         args = mock_popen.call_args[0][0]
         assert args[0] == "aplay"

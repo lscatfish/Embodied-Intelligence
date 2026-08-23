@@ -20,7 +20,7 @@ def test_configure_logging_stderr_warning_file_info(tmp_path):
         patch.object(pc_service.logger, "remove") as remove_mock,
         patch.object(pc_service.logger, "add") as add_mock,
     ):
-        pc_service._configure_logging(tmp_path)
+        pc_service.configure_logging(tmp_path)
 
     remove_mock.assert_called_once_with()
     assert add_mock.call_count == 2
@@ -48,6 +48,6 @@ def test_configure_logging_file_sink_failure_nonfatal(tmp_path):
             side_effect=[0, OSError("disk read-only")],
         ) as add_mock,
     ):
-        pc_service._configure_logging(tmp_path)  # 不抛异常
+        pc_service.configure_logging(tmp_path)  # 不抛异常
 
     assert add_mock.call_count == 2
