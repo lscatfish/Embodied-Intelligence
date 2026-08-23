@@ -34,11 +34,14 @@ def _make_gui(tmp_path, robot_ok: bool, vision_ok: bool) -> GuiServer:
 class TestPrecheck:
     @pytest.mark.asyncio
     async def test_probes_are_real_roundtrips(self, tmp_path):
+        robot_probe = AsyncMock(return_value=True)
+        vision_probe = AsyncMock(return_value=True)
         gui = _make_gui(tmp_path, robot_ok=True, vision_ok=True)
-        items = {i["name"]: i for i in await gui._run_precheck()}
+        gui.set_health_probes(robot_probe=robot_probe, vision_probe=vision_probe)
+        items = {i["name"]: i for i in await gui.run_precheck()}
 
-        gui._orchestrator.ctx.robot.probe.assert_awaited_once()  # 真实探活，不是 socket 状态
-        gui._orchestrator.ctx.vision.probe.assert_awaited_once()
+        robot_probe.assert_awaited_once()  # 真实探活，不是 socket 状态
+        vision_probe.assert_awaited_once()
         assert items["机器人"]["ok"] is True
         assert "探活通过" in items["机器人"]["msg"]
         assert items["视觉"]["ok"] is True
@@ -48,7 +51,7 @@ class TestPrecheck:
     @pytest.mark.asyncio
     async def test_robot_fail_message(self, tmp_path):
         gui = _make_gui(tmp_path, robot_ok=False, vision_ok=False)
-        items = {i["name"]: i for i in await gui._run_precheck()}
+        items = {i["name"]: i for i in await gui.run_precheck()}
 
         assert items["机器人"]["ok"] is False
         assert "robot_host" in items["机器人"]["msg"]  # PC 主动连机械臂：提示核对机械臂地址
@@ -84,7 +87,7 @@ class TestPrecheck:
         gui.note_eai_box_activity()  # 盒子在线，五项全绿
 
         start = time.monotonic()
-        items = await gui._run_precheck()
+        items = await gui.run_precheck()
         elapsed = time.monotonic() - start
 
         assert all(i["ok"] for i in items)
@@ -92,25 +95,28 @@ class TestPrecheck:
 
     @pytest.mark.asyncio
     async def test_precheck_and_status_bar_share_source(self, tmp_path):
-        """预检与状态条同源：预检刷新共享缓存后，状态条读同一缓存立即一致。
+        """预检与状态条同源：预检刷新共享快照后，状态条读同一快照立即一致。
 
         回归本次修复的核心 bug——旧实现预检跑独立 gather 且不更新状态条缓存，
-        会出现"预检已连接、状态条无响应"的矛盾。同源后两者不可能不一致。
+        会出现"预检已连接、状态条无响应"的矛盾。同源后两者不可能不一致
+        （issue #788：状态条直接读 SystemHealthMonitor 快照，预检刷新同一 monitor）。
         """
         gui = _make_gui(tmp_path, robot_ok=False, vision_ok=False)
         await gui.get_service_status()  # 状态条先探一轮：机器人/视觉离线
-        bar = {i["name"]: i for i in gui._status_items}
+        bar = {i["name"]: i for i in gui.service_status_items()}
         assert bar["机器人"]["ok"] is False
         assert bar["视觉"]["ok"] is False
 
-        # 服务恢复，用户点预检：同一 _probe_all_once 刷新共享缓存
-        gui._orchestrator.ctx.robot.probe = AsyncMock(return_value=True)
-        gui._orchestrator.ctx.vision.probe = AsyncMock(return_value=True)
-        pre = {i["name"]: i for i in await gui._run_precheck()}
+        # 服务恢复，用户点预检：同一 monitor 快照刷新，预检与状态条同源
+        gui.set_health_probes(
+            robot_probe=AsyncMock(return_value=True),
+            vision_probe=AsyncMock(return_value=True),
+        )
+        pre = {i["name"]: i for i in await gui.run_precheck()}
         assert pre["机器人"]["ok"] is True
         assert pre["视觉"]["ok"] is True
 
-        # 状态条读同一份缓存，立即与预检一致（不再各说各话）
+        # 状态条读同一份快照，立即与预检一致（不再各说各话）
         bar = {i["name"]: i for i in await gui.get_service_status()}
         assert bar["机器人"]["ok"] is True
         assert bar["视觉"]["ok"] is True

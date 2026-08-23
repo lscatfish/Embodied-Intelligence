@@ -27,7 +27,7 @@ class TestInferenceLocationGet:
 
 
 class TestInferenceLocationSwitch:
-    @patch("embodied_agent.gui.api.speech._box_health", new_callable=AsyncMock)
+    @patch("embodied_agent.gui.api.speech.box_health", new_callable=AsyncMock)
     def test_switch_to_box_rejected_when_not_ready(self, mock_health, client, gui):
         mock_health.return_value = SpeechHealth(reachable=False, ready=False, msg="不可达")
         gui.speech_service.stop = MagicMock()
@@ -41,7 +41,7 @@ class TestInferenceLocationSwitch:
         assert gui.config.speech_inference_location == "pc"  # 配置未变
         gui.speech_service.stop.assert_not_called()
 
-    @patch("embodied_agent.gui.api.speech._box_health", new_callable=AsyncMock)
+    @patch("embodied_agent.gui.api.speech.box_health", new_callable=AsyncMock)
     def test_switch_to_box_commits_then_stops_local(self, mock_health, client, gui):
         mock_health.return_value = SpeechHealth(reachable=True, ready=True, msg="已就绪", status_code=200)
         gui.speech_service.stop = MagicMock(return_value={"ok": True})
@@ -58,7 +58,7 @@ class TestInferenceLocationSwitch:
         assert gui.config.speech_url == "http://10.0.0.5:8765"
         gui.speech_service.stop.assert_called_once()
 
-    @patch("embodied_agent.gui.api.speech._box_health", new_callable=AsyncMock)
+    @patch("embodied_agent.gui.api.speech.box_health", new_callable=AsyncMock)
     def test_switch_to_box_stop_failure_still_ok(self, mock_health, client, gui):
         """提交成功后停本地服务失败无害：配置已指向盒子，仅提示手动停止。"""
         mock_health.return_value = SpeechHealth(reachable=True, ready=True, msg="已就绪", status_code=200)
@@ -111,7 +111,7 @@ class TestInferenceLocationSwitch:
 
 
 class TestSpeechStatusBoxMode:
-    @patch("embodied_agent.gui.api.speech._box_health", new_callable=AsyncMock)
+    @patch("embodied_agent.gui.api.speech.box_health", new_callable=AsyncMock)
     def test_status_reports_box_health(self, mock_health, client, gui):
         mock_health.return_value = SpeechHealth(reachable=True, ready=True, msg="已就绪", status_code=200)
         gui.config.speech_inference_location = "box"
@@ -133,7 +133,7 @@ class TestSpeechStatusBoxMode:
 class TestEaiBoxStartMutex:
     """issue #237：启动任一语音服务前先停对端（两服务抢同一麦克风/喇叭，不得并存）。"""
 
-    @patch("embodied_agent.gui.api.eai._ssh", new_callable=AsyncMock)
+    @patch("embodied_agent.gui.api.eai.ssh", new_callable=AsyncMock)
     def test_start_speech_stops_bridge(self, mock_ssh, client):
         mock_ssh.return_value = (
             True,
@@ -154,7 +154,7 @@ class TestEaiBoxStartMutex:
         assert data["active_package"] == "speech"
         assert data["routing_matches"] is False
 
-    @patch("embodied_agent.gui.api.eai._ssh", new_callable=AsyncMock)
+    @patch("embodied_agent.gui.api.eai.ssh", new_callable=AsyncMock)
     def test_start_bridge_stops_speech(self, mock_ssh, client):
         mock_ssh.return_value = (
             True,

@@ -23,15 +23,20 @@ def _make_gui(
     vision_ok: bool = True,
     speech_connected: bool = True,
     ai_ok: bool = True,
+    emit=None,
 ) -> GuiServer:
-    """构造 GuiServer + mock orchestrator（各服务 probe 返回值可配）。"""
+    """构造 GuiServer + mock orchestrator（各服务 probe 返回值可配）。
+
+    默认探活经 set_orchestrator 从 ctx 适配（ctx.robot.probe 等）；需要换绑/断言
+    探活 mock 的测试用 gui.set_health_probes(...) 显式覆写（issue #788 公开 seam）。
+    """
     config = AppConfig(
         _env_file=None,
         log_dir=str(tmp_path / "logs"),
         image_dir=str(tmp_path / "images"),
         waypoint_file=str(tmp_path / "waypoints.json"),
     )
-    gui = GuiServer(config)
+    gui = GuiServer(config, emit=emit)
     ctx = MagicMock()
     ctx.config = config
     ctx.robot.probe = AsyncMock(return_value=robot_ok)
@@ -95,7 +100,7 @@ class TestEaiBoxPassiveHeartbeat:
     @pytest.mark.asyncio
     async def test_stale_heartbeat_is_offline(self, tmp_path):
         gui = _make_gui(tmp_path)
-        gui._health_monitor.record_heartbeat("eai_box", seen_at=time.monotonic() - 30)  # 30s 前的心跳
+        gui.record_eai_box_heartbeat(seen_at=time.monotonic() - 30)  # 30s 前的心跳
         items = {i["name"]: i for i in await gui.get_service_status()}
         assert items["EAI_BOX"]["ok"] is False
         assert "未收到盒子推送" in items["EAI_BOX"]["msg"]
@@ -106,15 +111,19 @@ class TestStatusCache:
 
     @pytest.mark.asyncio
     async def test_repeated_calls_read_cache_without_reprobe(self, tmp_path):
+        robot_probe = AsyncMock(return_value=True)
         gui = _make_gui(tmp_path)
+        gui.set_health_probes(robot_probe=robot_probe)
         await gui.get_service_status()
         await gui.get_service_status()
-        gui._orchestrator.ctx.robot.probe.assert_awaited_once()  # 仅首次同步探活
+        robot_probe.assert_awaited_once()  # 仅首次同步探活
 
     @pytest.mark.asyncio
     async def test_box_activity_flips_display_immediately(self, tmp_path):
         """盒子推送即存活证据：显示中的离线立即翻绿，且不重探其他服务。"""
+        robot_probe = AsyncMock(return_value=True)
         gui = _make_gui(tmp_path)
+        gui.set_health_probes(robot_probe=robot_probe)
         items = {i["name"]: i for i in await gui.get_service_status()}
         assert items["EAI_BOX"]["ok"] is False
 
@@ -123,7 +132,7 @@ class TestStatusCache:
 
         assert items["EAI_BOX"]["ok"] is True
         assert items["EAI_BOX"]["msg"] == "心跳恢复"
-        gui._orchestrator.ctx.robot.probe.assert_awaited_once()  # 未重探
+        robot_probe.assert_awaited_once()  # 未重探
 
 
 class TestDebounce:
@@ -134,32 +143,32 @@ class TestDebounce:
         gui = _make_gui(tmp_path)
         await gui.get_service_status()  # 全部在线
 
-        gui._orchestrator.ctx.robot.probe = AsyncMock(return_value=False)
-        await gui._probe_services_once()  # 第一次失败
-        items = {i["name"]: i for i in gui._status_items}
+        gui.set_health_probes(robot_probe=AsyncMock(return_value=False))
+        await gui.probe_services_once()  # 第一次失败
+        items = {i["name"]: i for i in gui.service_status_items()}
         assert items["机器人"]["ok"] is True  # 单次抖动不翻转
         assert "复核中" in items["机器人"]["msg"]
 
-        await gui._probe_services_once()  # 第二次失败 → 标离线
-        items = {i["name"]: i for i in gui._status_items}
+        await gui.probe_services_once()  # 第二次失败 → 标离线
+        items = {i["name"]: i for i in gui.service_status_items()}
         assert items["机器人"]["ok"] is False
 
     @pytest.mark.asyncio
     async def test_single_success_recovers_immediately(self, tmp_path):
         gui = _make_gui(tmp_path, robot_ok=False)
         await gui.get_service_status()
-        await gui._probe_services_once()  # 凑满两次失败，确认离线
-        items = {i["name"]: i for i in gui._status_items}
+        await gui.probe_services_once()  # 凑满两次失败，确认离线
+        items = {i["name"]: i for i in gui.service_status_items()}
         assert items["机器人"]["ok"] is False
 
-        gui._orchestrator.ctx.robot.probe = AsyncMock(return_value=True)
-        await gui._probe_services_once()
-        items = {i["name"]: i for i in gui._status_items}
+        gui.set_health_probes(robot_probe=AsyncMock(return_value=True))
+        await gui.probe_services_once()
+        items = {i["name"]: i for i in gui.service_status_items()}
         assert items["机器人"]["ok"] is True  # 一次成功立即翻绿
 
 
 class TestProbeIsolation:
-    """每路探活隔离：一路抛异常只降级该项，其余照常更新缓存（候选③根因修复）。"""
+    """每路探活隔离：一路抛异常只降级该项，其余照常更新快照（候选③根因修复）。"""
 
     @pytest.mark.asyncio
     async def test_one_probe_raising_does_not_freeze_others(self, tmp_path):
@@ -167,13 +176,15 @@ class TestProbeIsolation:
         await gui.get_service_status()
 
         # 视觉探活抛异常（如半开连接超时）；机器人/大模型仍正常
-        gui._orchestrator.ctx.vision.probe = AsyncMock(side_effect=ConnectionError("半开"))
-        gui._orchestrator.ctx.robot.probe = AsyncMock(return_value=True)
-        await gui._probe_services_once()  # 第一次失败：防抖保持"复核中"
-        await gui._probe_services_once()  # 第二次失败：越过阈值标离线
+        gui.set_health_probes(
+            vision_probe=AsyncMock(side_effect=ConnectionError("半开")),
+            robot_probe=AsyncMock(return_value=True),
+        )
+        await gui.probe_services_once()  # 第一次失败：防抖保持"复核中"
+        await gui.probe_services_once()  # 第二次失败：越过阈值标离线
 
-        items = {i["name"]: i for i in gui._status_items}
-        # 异常项标离线，其余照常在线——缓存未被整轮丢弃
+        items = {i["name"]: i for i in gui.service_status_items()}
+        # 异常项标离线，其余照常在线——快照未被整轮丢弃
         assert items["视觉"]["ok"] is False
         assert "半开" in items["视觉"]["msg"]
         assert items["机器人"]["ok"] is True
@@ -181,16 +192,16 @@ class TestProbeIsolation:
 
     @pytest.mark.asyncio
     async def test_cache_updates_every_round_despite_exception(self, tmp_path):
-        """持续异常下缓存每轮都刷新（不再定格在启动时刻）。"""
+        """持续异常下快照每轮都刷新（不再定格在启动时刻）。"""
         gui = _make_gui(tmp_path)
-        gui._orchestrator.ctx.ai.probe = AsyncMock(side_effect=RuntimeError("boom"))
-        await gui._probe_services_once()
-        first = gui._status_items
-        assert first is not None  # 即便 ai 异常，缓存也写入
+        gui.set_health_probes(ai_probe=AsyncMock(side_effect=RuntimeError("boom")))
+        await gui.probe_services_once()
+        first = gui.service_status_items()
+        assert first  # 即便 ai 异常，快照也写入
 
-        gui._orchestrator.ctx.robot.probe = AsyncMock(return_value=False)
-        await gui._probe_services_once()
-        items = {i["name"]: i for i in gui._status_items}
+        gui.set_health_probes(robot_probe=AsyncMock(return_value=False))
+        await gui.probe_services_once()
+        items = {i["name"]: i for i in gui.service_status_items()}
         assert items["大模型"]["ok"] is False  # ai 仍异常态
         # 机器人本轮新失败（首次，防抖保持在线显示"复核中"）
         assert "复核中" in items["机器人"]["msg"]
@@ -208,28 +219,27 @@ class TestServiceStatusRoute:
 
 
 class TestHealthSnapshotPushOnChange:
-    """health.socket 推送只做变化推送（issue #322）：缓存每轮刷新，推送只在 ok 翻转。"""
+    """health.socket 推送只做变化推送（issue #322）：快照每轮刷新，推送只在 ok 翻转。"""
 
     @pytest.mark.asyncio
     async def test_emit_only_when_ok_flips(self, tmp_path):
-        gui = _make_gui(tmp_path)
         emitted: list[str] = []
-        gui._emit = lambda event, data: emitted.append(event)
+        gui = _make_gui(tmp_path, emit=lambda event, data: emitted.append(event))
         health_emits = [event for event in emitted if event == "health.snapshot"]
 
         await gui.get_service_status()  # 首轮建立基线：不推送
         assert health_emits == []
 
-        gui._orchestrator.ctx.robot.probe = AsyncMock(return_value=False)
-        await gui._probe_services_once()  # 第一次失败：防抖保持在线，ok 未翻转
+        gui.set_health_probes(robot_probe=AsyncMock(return_value=False))
+        await gui.probe_services_once()  # 第一次失败：防抖保持在线，ok 未翻转
         health_emits = [event for event in emitted if event == "health.snapshot"]
         assert health_emits == []
-        assert gui._status_items is not None  # 缓存仍每轮刷新
+        assert gui.service_status_items()  # 快照仍每轮刷新
 
-        await gui._probe_services_once()  # 第二次失败：ok 翻转离线 → 推送一次
+        await gui.probe_services_once()  # 第二次失败：ok 翻转离线 → 推送一次
         health_emits = [event for event in emitted if event == "health.snapshot"]
         assert health_emits == ["health.snapshot"]
 
-        await gui._probe_services_once()  # 持续离线：无新翻转不再推
+        await gui.probe_services_once()  # 持续离线：无新翻转不再推
         health_emits = [event for event in emitted if event == "health.snapshot"]
         assert health_emits == ["health.snapshot"]

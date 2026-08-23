@@ -4,7 +4,7 @@
 - `health.py::SystemHealthMonitor._speech_status`（2.0s；WS 优先捷径保留在调用点——
   「已连接就不发 HTTP」是优化不是分叉）；
 - `gui/ops/speech_service.py` 本地服务 start 轮询与 status（2.0s）；
-- `gui/api/speech.py::_box_health` 切换前置探测（3.0s，async）；
+- `gui/api/speech.py::box_health` 切换前置探测（3.0s，async）；
 - `gui/ops/speech_box_deploy.py` 部署后验证（2.5s × 12 轮）。
 
 msg 措辞按场景预设集中在本模块（`WORDING_*`）：前端直接展示这些文案
