@@ -19,7 +19,9 @@ prepare / confirm / skip / view，无 run）；anchor 锚定前置到 start 旁�
    confirm 逐点推进（载荷 ``{"index": n}`` 可指定重扫），抬高档步长按档首实测
    比例放大（issue #773：光心工作高度不定，不信法兰距离比；自动步长会话抬高档
    角点实拍验证不出画），检测目标 = 标定块彩色顶面，点对合成沿用平移恒等式
-   world = F + (P_obs − P_i)；
+   world = F + (P_base − P_i)；finish 标定求解的 reference_pose 与档位法兰 Z
+   同样以 sweep_base_pose 为基准（issue #784——若以示教观察点 obs 求解，
+   归中后 base ≠ obs 会使模型世界系整体平移 (base − obs)，抓放带恒定系统偏差）；
 4. review（必需）：复核——confirm 载荷带 ``{"index"}`` 为单点重扫、缺省即 finish
    求解模型（含畸变自标定，结构化 DLT + Nelder-Mead）→ 质量闸 → 直接发布相机模型
    （平面存档缺省，模块 2 plane/session 另行标定）。
@@ -857,8 +859,10 @@ class ReviewFinishStep(HomographyStep):
                 f"confirmed 点 {confirmed_count}/{total_points} 低于 {min_ratio:.0%}，"
                 "覆盖率偏低，建议复核采集点（失败/剔除过多会拉低标定可信度）"
             )
-        obs = deps.waypoints.get(session.waypoint)
-        reference_pose = replace(obs)
+        # 模型参考位姿必须对齐点对恒等式基准（归中扫点位，issue #784）：
+        # 归中后 base ≠ 示教观察点，若用 obs 求解，模型世界系被整体平移 (base − obs)，
+        # 抓放坐标带恒定系统偏差。序列守卫保证此处 sweep_base_pose 必设。
+        reference_pose = replace(session.sweep_base_pose)
         image_size = await self._probe_image_size(session)
         focal = float(getattr(deps.config, "camera_focal_px", 1108.5))
         # 标定求解是否解畸变（issue #670 期 1）：finish 活读 config（与 focal 同款）
@@ -971,14 +975,15 @@ class ReviewFinishStep(HomographyStep):
 
     def _collect_tiers(self, session: CameraCalibrationSession) -> list[SweepTier]:
         tiers: list[SweepTier] = []
-        obs = self._deps.waypoints.get(session.waypoint)
+        # 档位法兰 Z 与扫点实际高度同一基准（issue #784）：扫点 tier_z = base.z + raises
+        base_z = session.sweep_base_pose.z
         for tier_index, records in enumerate(session.records):
             pairs = [
                 (tuple(record.pixel_xy), tuple(record.world_xy)) for record in records if record.status == "confirmed"
             ]
             if len(pairs) < _MIN_POINTS_PER_TIER:
                 raise HomographySessionError(f"第 {tier_index + 1} 档确认点不足（{len(pairs)}/{_MIN_POINTS_PER_TIER}）")
-            tiers.append(SweepTier(flange_z=obs.z + session.raises_m[tier_index], point_pairs=tuple(pairs)))
+            tiers.append(SweepTier(flange_z=base_z + session.raises_m[tier_index], point_pairs=tuple(pairs)))
         return tiers
 
     async def _probe_image_size(self, session: CameraCalibrationSession) -> tuple[int, int]:
