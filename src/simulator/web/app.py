@@ -715,7 +715,9 @@ def create_panel_app(
         grouped = _surface_materials()
         active = renderer.materials or {}
         return {
-            "surfaces": {surface: {"active": active.get(surface), "available": grouped[surface]} for surface in MATERIAL_SURFACES}
+            "surfaces": {
+                surface: {"active": active.get(surface), "available": grouped[surface]} for surface in MATERIAL_SURFACES
+            }
         }
 
     @app.post("/api/materials/activate")
@@ -728,7 +730,9 @@ def create_panel_app(
         下次出图时抛错）。
         """
         if body.surface not in MATERIAL_SURFACES:
-            raise HTTPException(status_code=422, detail=f"未知材质表面: {body.surface}（合法：{list(MATERIAL_SURFACES)}）")
+            raise HTTPException(
+                status_code=422, detail=f"未知材质表面: {body.surface}（合法：{list(MATERIAL_SURFACES)}）"
+            )
         available = _surface_materials()[body.surface]
         if body.material not in available:
             raise HTTPException(

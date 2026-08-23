@@ -266,17 +266,13 @@ def load_materials(path: Path = MOUNT_CONFIG_PATH) -> dict[str, str]:
         raise SimulatorError(f"{path}: `materials` 节必须是键值映射（surface → 材质档案名）")
     unknown = sorted(set(section) - set(MATERIAL_SURFACES))
     if unknown:
-        raise SimulatorError(
-            f"{path}: `materials` 节存在未知表面 {unknown}（合法 surface：{list(MATERIAL_SURFACES)}）"
-        )
+        raise SimulatorError(f"{path}: `materials` 节存在未知表面 {unknown}（合法 surface：{list(MATERIAL_SURFACES)}）")
     if not section:
         return dict(DEFAULT_MATERIALS)
     materials = dict(DEFAULT_MATERIALS)
     for surface, name in section.items():
         if not isinstance(name, str) or not name.strip():
-            raise SimulatorError(
-                f"{path}: `materials.{surface}` 必须是非空字符串（材质档案名），得到 {name!r}"
-            )
+            raise SimulatorError(f"{path}: `materials.{surface}` 必须是非空字符串（材质档案名），得到 {name!r}")
         materials[surface] = name
     return materials
 
