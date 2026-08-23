@@ -97,10 +97,22 @@ def test_capture_payload_as_evaluate_args_serializes_fields() -> None:
     )
 
 
-def test_webgl_renderer_accepts_and_switches_distortion() -> None:
+def test_webgl_renderer_accepts_and_switches_distortion(monkeypatch) -> None:
     """非零畸变（#795 GLSL 后处理）：构造不再拒绝，distortion 属性读回 camera 系数；
     set_distortion 切换运行态（下次出图经载荷全量直传），非 5 元素抛 ValueError
-    （校验单一来源 = camera.validate_distortion，与 VirtualCamera 构造同口径）。"""
+    （校验单一来源 = camera.validate_distortion，与 VirtualCamera 构造同口径）。
+
+    本文件定位「L0 无浏览器可跑」：#795 删掉构造期「非零畸变提前拒绝」后，
+    WebGLRenderer 构造会触发真 HeadlessBrowser（依赖 playwright）。这里用假浏览器
+    替身只伪造浏览器 I/O（render_testkit「fake 只伪造 I/O」同款），不装 playwright
+    的环境（CI 无 --extra webgl）也能跑（#821 CI 红修复）。"""
+
+    class _FakeBrowser:
+        def __init__(self, page_url, timeout_ms=10_000):
+            self._page_url = page_url
+            self._timeout_ms = timeout_ms
+
+    monkeypatch.setattr("simulator.render.webgl.renderer.HeadlessBrowser", _FakeBrowser)
     camera = VirtualCamera(distortion=(-0.1, 0.0, 0.0, 0.0, 0.0))
     renderer = WebGLRenderer(camera=camera, page_url=lambda: "http://127.0.0.1:1")
     assert renderer.distortion == (-0.1, 0.0, 0.0, 0.0, 0.0)
