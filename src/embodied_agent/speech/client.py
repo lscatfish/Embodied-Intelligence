@@ -1,6 +1,12 @@
 """Agent 端语音交互客户端。连接 PC 语音服务的 /v1/events 和 /v1/tts。
 
-支持断线自动重连（指数退避、无限重试）。"""
+支持断线自动重连（指数退避、无限重试）。
+
+公开契约（issue #790 波 1）：只读观测 `base_url` / `ws` / `reconnect_pending` /
+`is_connected`，事件读取 `listen(ws)`、分发 `dispatch_loop()`、连接状态
+`set_connected()`、单次建连 `connect_once()`，TTS 观测 `tts_event` /
+`tts_request_id`；可调参数经构造注入（`http_client` / `reconnect_backoff_s`）。
+消费方零牵动：cli.py 唯一构造点不带新参数，行为语义零变化。"""
 
 from __future__ import annotations
 
@@ -34,6 +40,9 @@ class SpeechClient:
         base_url: str = DEFAULT_SPEECH_ENDPOINTS.pc_url,
         assets_dir: str = "./assets/speech",
         logger=None,
+        *,
+        http_client=None,
+        reconnect_backoff_s: float | None = None,
     ):
         # 兼容裸主机写法："localhost:8765" → 自动补 http://
         if "://" not in base_url:
@@ -42,7 +51,8 @@ class SpeechClient:
         self._logger = logger  # AgentLogger | None
         self._assets_dir = Path(assets_dir)
         # 复用连接，避免每次播报重建；工厂共享 SSLContext 消除构造暗账（issue #355）
-        self._http = new_async_client(timeout=30.0)
+        # http_client 构造注入（测试传受控 fake；None 时走内部现行为建 httpx 异步客户端）
+        self._http = http_client if http_client is not None else new_async_client(timeout=30.0)
         self._ws = None
         self._listen_task: asyncio.Task | None = None
         self._connected = False
@@ -52,13 +62,15 @@ class SpeechClient:
         self._tts_finished_callbacks: list[Callable] = []
         self._connection_change_callbacks: list[Callable[[bool], None]] = []
 
-        self._tts_event = asyncio.Event()
-        self._tts_request_id: str | None = None  # 本次播报的 request_id，tts.finished 按它精确匹配
+        self.tts_event = asyncio.Event()
+        self.tts_request_id: str | None = None  # 本次播报的 request_id，tts.finished 按它精确匹配
 
         self._stop_event = asyncio.Event()
         self._reconnect_task: asyncio.Task | None = None
         self._reconnect_lock = asyncio.Lock()
-        # 事件分发队列：_listen 只入队不执行回调，避免业务回调阻塞事件读取（死锁修复）
+        # 重连退避等待覆盖（测试注入 0 免真实等待；None 用 Backoff 节拍）
+        self._reconnect_backoff_s = reconnect_backoff_s
+        # 事件分发队列：listen 只入队不执行回调，避免业务回调阻塞事件读取（死锁修复）
         self._dispatch_queue: asyncio.Queue = asyncio.Queue(maxsize=1000)
         self._dispatch_task: asyncio.Task | None = None
 
@@ -74,14 +86,14 @@ class SpeechClient:
             return True
 
         self._stop_event.clear()
-        ok = await self._connect_once()
+        ok = await self.connect_once()
         # 启动后台重连循环（如果还没启动）
         async with self._reconnect_lock:
             if self._reconnect_task is None or self._reconnect_task.done():
                 self._reconnect_task = asyncio.create_task(self._reconnect_loop())
         # 启动事件分发循环（如果还没启动）
         if self._dispatch_task is None or self._dispatch_task.done():
-            self._dispatch_task = asyncio.create_task(self._dispatch_loop())
+            self._dispatch_task = asyncio.create_task(self.dispatch_loop())
         return ok
 
     async def disconnect(self) -> None:
@@ -111,7 +123,22 @@ class SpeechClient:
                 pass
             self._dispatch_task = None
         await self._http.aclose()
-        self._set_connected(False)
+        self.set_connected(False)
+
+    @property
+    def base_url(self) -> str:
+        """当前语音服务地址（只读）。"""
+        return self._base_url
+
+    @property
+    def ws(self):
+        """当前 WebSocket 连接（只读；未连接为 None）。"""
+        return self._ws
+
+    @property
+    def reconnect_pending(self) -> bool:
+        """后台重连任务是否在运行（只读）。"""
+        return self._reconnect_task is not None
 
     @property
     def is_connected(self) -> bool:
@@ -126,8 +153,8 @@ class SpeechClient:
             return
         self._base_url = base_url
         await self._close_ws()
-        # 旧 _listen 退出时 self._ws 已是 None，不会重复清理；手动置位触发重连循环
-        self._set_connected(False)
+        # 旧 listen 退出时 self._ws 已是 None，不会重复清理；手动置位触发重连循环
+        self.set_connected(False)
 
     # ─── 输出（让机器人说话） ───
 
@@ -148,15 +175,15 @@ class SpeechClient:
         """发送 TTS 请求。request_id 记录供 tts.finished 精确匹配。
 
         服务不可达 / HTTP 错误时不抛异常（语音为可选模块），立即置位
-        _tts_event 让 wait_for_tts_done 不白等 30s。
+        tts_event 让 wait_for_tts_done 不白等 30s。
         """
-        self._tts_request_id = str(uuid.uuid4())
-        self._tts_event.clear()
+        self.tts_request_id = str(uuid.uuid4())
+        self.tts_event.clear()
         try:
             resp = await self._http.post(
                 f"{self._base_url}/v1/tts",
                 json={
-                    "request_id": self._tts_request_id,
+                    "request_id": self.tts_request_id,
                     "text": text,
                     "backend": "piper",
                     "voice": "default",
@@ -165,13 +192,13 @@ class SpeechClient:
             )
         except (httpx.ConnectError, httpx.TimeoutException) as exc:
             # 服务不可达 / 响应超时（如语音服务卡死）都不抛异常：语音为可选模块，
-            # 置位 _tts_event 让 wait_for_tts_done 不白等，主流程继续
+            # 置位 tts_event 让 wait_for_tts_done 不白等，主流程继续
             _log.warning("TTS 请求失败：语音服务不可达或响应超时 (%s)", exc)
-            self._tts_event.set()
+            self.tts_event.set()
             return
         if resp.status_code >= 400:
             _log.error("TTS 请求被拒绝: HTTP %s %s", resp.status_code, resp.text[:200])
-            self._tts_event.set()
+            self.tts_event.set()
 
     @logged("speech")
     async def cancel_speak(self) -> None:
@@ -210,14 +237,15 @@ class SpeechClient:
     async def wait_for_tts_done(self, timeout: float = 30.0) -> bool:
         """等待当前播报完成（tts.finished 按 request_id 精确匹配）。"""
         try:
-            await asyncio.wait_for(self._tts_event.wait(), timeout=timeout)
+            await asyncio.wait_for(self.tts_event.wait(), timeout=timeout)
             return True
         except asyncio.TimeoutError:
             return False
 
     # ─── 内部 ───
 
-    def _set_connected(self, connected: bool) -> None:
+    def set_connected(self, connected: bool) -> None:
+        """更新连接状态并通知 connection_change 回调（公开：测试/组合根可驱动）。"""
         if self._connected == connected:
             return
         self._connected = connected
@@ -229,14 +257,14 @@ class SpeechClient:
             except Exception:  # noqa: BLE001
                 _log.exception("connection_change callback failed")
 
-    async def _connect_once(self) -> bool:
+    async def connect_once(self) -> bool:
         """尝试建立一次 WebSocket 连接。成功返回 True。"""
         ws_url = self._base_url.replace("http://", "ws://").replace("https://", "wss://") + "/v1/events"
         try:
             ws = await websockets.connect(ws_url)
             self._ws = ws
-            self._listen_task = asyncio.create_task(self._listen(ws))
-            self._set_connected(True)
+            self._listen_task = asyncio.create_task(self.listen(ws))
+            self.set_connected(True)
             _log.info("语音服务 WebSocket 已连接: %s", ws_url)
             return True
         except (OSError, EOFError, asyncio.TimeoutError, websockets.exceptions.WebSocketException) as exc:
@@ -256,25 +284,27 @@ class SpeechClient:
         backoff = Backoff()
         while not self._stop_event.is_set():
             if not self._connected:
-                if await self._connect_once():
+                if await self.connect_once():
                     backoff.reset()
                 else:
+                    # 退避等待可经构造注入覆盖（测试注入 0 免真实等待；None 用 Backoff 节拍）
+                    wait_s = backoff.current if self._reconnect_backoff_s is None else self._reconnect_backoff_s
                     try:
-                        await asyncio.wait_for(self._stop_event.wait(), timeout=backoff.current)
+                        await asyncio.wait_for(self._stop_event.wait(), timeout=wait_s)
                     except asyncio.TimeoutError:
                         pass
                     backoff.bump()
                     continue
-            # 已连接时等待停止事件，避免空转；断线时 _listen 会设置 _connected=False
+            # 已连接时等待停止事件，避免空转；断线时 listen 会设置 _connected=False
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=1.0)
             except asyncio.TimeoutError:
                 pass
 
-    async def _listen(self, ws) -> None:
+    async def listen(self, ws) -> None:
         """持续监听 WebSocket 事件。只入队分发，绝不在此执行回调（防死锁）。
 
-        ws 以参数持有本连接：快速重连后，旧 _listen 的清理不得误动新连接。
+        ws 以参数持有本连接：快速重连后，旧 listen 的清理不得误动新连接。
         """
         try:
             async for raw in ws:
@@ -290,11 +320,11 @@ class SpeechClient:
                     self._enqueue_event(("asr", data.get("text", "")))
                 elif event_type == "tts.finished":
                     # 按 request_id 精确匹配：上一段迟到的 finished 不得解开本次等待
-                    if data.get("session_id") == self._tts_request_id:
-                        self._tts_event.set()
+                    if data.get("session_id") == self.tts_request_id:
+                        self.tts_event.set()
                         self._enqueue_event(("tts_finished", None))
                 elif event_type == "tts.cancelled":
-                    self._tts_event.set()
+                    self.tts_event.set()
         except websockets.ConnectionClosed:
             _log.info("语音服务 WebSocket 断开，将自动重连")
         except asyncio.CancelledError:
@@ -302,7 +332,7 @@ class SpeechClient:
         finally:
             # 仅当当前连接仍是本连接时才清理（重连后 self._ws 已是新连接）
             if self._ws is ws:
-                self._set_connected(False)
+                self.set_connected(False)
                 await self._close_ws()
 
     def _enqueue_event(self, item) -> None:
@@ -314,8 +344,8 @@ class SpeechClient:
                 pass
         self._dispatch_queue.put_nowait(item)
 
-    async def _dispatch_loop(self) -> None:
-        """顺序分发事件到业务回调。独立于 _listen 运行，回调耗时不影响事件读取。"""
+    async def dispatch_loop(self) -> None:
+        """顺序分发事件到业务回调。独立于 listen 运行，回调耗时不影响事件读取。"""
         while True:
             kind, payload = await self._dispatch_queue.get()
             try:
