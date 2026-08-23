@@ -23,6 +23,8 @@ import { projectionMatrixFromIntrinsics } from "./camera_math.js";
 import { createDistortionPass, isZeroDistortion } from "./distortion.js";
 import { applyLighting, applyWristLight, attachWristLight, createLights } from "./lights.js";
 import { applyMaterials } from "./materials.js";
+import { createFinishPass } from "./post/finish.js";
+import { buildTrayPrintDecal } from "./textures/tray_print.js";
 
 /**
  * 创建场景骨架（渲染器 + 场景 + 灯光 + 基系根组 + 交互相机/轨道控制）。
@@ -107,6 +109,9 @@ export function applyView(scene, view) {
     // 腕部光（#795）：挂工具头相机盒（随法兰动、沿光轴朝下）——相机盒首帧才存在，
     // 故挂载在实体构建点；此后灯随相机盒每帧摆位自动移动，无需逐帧重摆
     attachWristLight(scene.lights, scene.entities.cameraBox);
+    // 托盘打印纹 decal（拟真渲染）：槽位同心方环，版式由首帧视图的槽位局部坐标
+    // 定格（槽位相对托盘几何固定，世界模型里槽偏不可变）
+    scene.entities.trayPrintDecal = buildTrayPrintDecal(THREE, view, view.geometry, scene.entities.trayGroup);
   }
   const { tableMesh, trayGroup, slotMeshes, blockMeshes, cardMeshes, toolheadGroup, suctionColumn, suctionTip, cameraBox } =
     scene.entities;
@@ -180,8 +185,12 @@ export function applyView(scene, view) {
 export async function renderCapture(scene, payload) {
   const { renderer, camera, camRig } = scene;
   renderer.setSize(payload.width, payload.height, false);
-  // 投影矩阵：fx/fy/cx/cy/近远面组装（JS 不做内参推导，issue #752）
+  // 投影矩阵：fx/fy/cx/cy/近远面组装（JS 不做内参推导，issue #752）。
+  // 逆矩阵必须同步——光栅渲染只读 projectionMatrix，路径追踪引擎（pathtrace）
+  // 用 projectionMatrixInverse 反推每像素视线方向；不更新逆矩阵则 PT 停留在
+  // createScene 初始 55° 视场的旧逆矩阵上（画面整体缩向中心，实测偏移 27%）
   camera.projectionMatrix.fromArray(projectionMatrixFromIntrinsics(payload));
+  camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
   // 视图矩阵：Python 组装好的 4×4 列主序 world→camera。相机位姿（camera→world）
   // 写入 camRig.matrixWorld 并关闭自动更新（防 three 用相机默认 position 重算
   // matrixWorld 覆盖）；camera 作为 camRig 子对象保持 identity——渲染时
@@ -221,14 +230,33 @@ export async function renderCapture(scene, payload) {
     await refreshCardTexture(card.slot_index, scene.entities.cardMeshes[card.slot_index].mesh);
   }
 
-  // 镜头畸变（#795）：非零畸变时场景渲染进离屏目标、再经 GLSL 全屏 warp 输出
-  // （scene/distortion.js；GLSL 与 project_camera 同一数学模型）；全零畸变走
-  // 直通路径零开销（默认场景红线不受影响）
-  if (!isZeroDistortion(payload.distortion)) {
-    if (!scene.distortionPass) scene.distortionPass = createDistortionPass();
-    scene.distortionPass.renderDistorted(renderer, scene.scene, camera, payload);
+  // 统一出图链（拟真渲染）：场景 → 镜头收尾（暗角+颗粒，post/finish.js）→
+  // （非零畸变时）GLSL 全屏 warp（scene/distortion.js，与 project_camera 同一
+  // 数学模型）→ 画布。光栅零畸变原本直渲画布——为接入收尾 pass 改经离屏目标
+  // （MSAA 4× 对齐抗锯齿口径，多一次全屏 pass 开销可忽略）
+  if (payload.engine === "pathtrace") {
+    // 路径追踪出图引擎（scene/pathtrace/）：懒建（首次 PT 载荷才加载库模块——
+    // 动态 import 让光栅单引擎页面不背负路径追踪依赖链）；引擎内部完成累积、
+    // 降噪、收尾与畸变 warp，结果已上屏
+    if (!scene.ptEngine) {
+      const { createPathTraceEngine } = await import("./pathtrace/index.js");
+      scene.ptEngine = createPathTraceEngine(scene);
+    }
+    await scene.ptEngine.render(payload);
   } else {
+    if (!scene.finishPass) scene.finishPass = createFinishPass();
+    const finishTarget = scene.finishPass.ensureTarget(payload.width, payload.height);
+    renderer.setRenderTarget(finishTarget);
     renderer.render(scene.scene, camera);
+    renderer.setRenderTarget(null);
+    if (!isZeroDistortion(payload.distortion)) {
+      // 畸变路径：收尾 → 畸变 pass 离屏目标（保持线性）→ warp 上屏
+      if (!scene.distortionPass) scene.distortionPass = createDistortionPass();
+      scene.finishPass.render(renderer, finishTarget.texture, scene.distortionPass.ensureTarget(payload.width, payload.height), payload.width, payload.height);
+      scene.distortionPass.warpToCanvas(renderer, payload);
+    } else {
+      scene.finishPass.render(renderer, finishTarget.texture, null, payload.width, payload.height);
+    }
   }
   return new Promise((resolve) => renderer.domElement.toBlob(resolve, "image/jpeg", 0.95));
 }

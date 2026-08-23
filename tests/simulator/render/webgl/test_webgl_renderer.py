@@ -29,10 +29,15 @@ from simulator.render.camera import CAMERA_HEIGHT, CAMERA_WIDTH, VirtualCamera
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.world.layout import default_world
 
-pytestmark = pytest.mark.skipif(
-    not webgl_available(),
-    reason="WebGL 出图需 playwright + 系统 Edge + GPU（无浏览器/GPU 环境跳过，见 tests/AGENTS.md 登记）",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        not webgl_available(),
+        reason="WebGL 出图需 playwright + 系统 Edge + GPU（无浏览器/GPU 环境跳过，见 tests/AGENTS.md 登记）",
+    ),
+    pytest.mark.xdist_group(
+        "webgl_gpu"
+    ),  # 真 GPU 出图测试同组串行：多 headless 浏览器并发抢独显会互相拖超时（路径追踪着色器编译尤甚）
+]
 
 
 def _bgr_to_hsv(bgr: tuple[int, int, int]) -> tuple[int, int, int]:

@@ -40,10 +40,15 @@ from render_testkit import webgl_available  # noqa: E402
 
 # 联动 e2e 依赖真实 WebGL 出图（#752 渲染统一）：无浏览器/GPU 环境整体跳过
 # （环境在线性例外，tests/AGENTS.md 已登记；真机部署机有 Edge）
-pytestmark = pytest.mark.skipif(
-    not webgl_available(),
-    reason="联动 e2e 需 playwright + 系统 Edge + GPU（无浏览器/GPU 环境跳过，见 tests/AGENTS.md 登记）",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        not webgl_available(),
+        reason="联动 e2e 需 playwright + 系统 Edge + GPU（无浏览器/GPU 环境跳过，见 tests/AGENTS.md 登记）",
+    ),
+    pytest.mark.xdist_group(
+        "webgl_gpu"
+    ),  # 真 GPU 出图测试同组串行：多 headless 浏览器并发抢独显会互相拖超时（路径追踪着色器编译尤甚）
+]
 
 # 检测观察悬停高度（基坐标系 z，米）：视野半宽 ≈0.21m——单块正对拍照下其余
 # 色块/任务卡不出画面，托盘槽色（同色干扰源）不入画

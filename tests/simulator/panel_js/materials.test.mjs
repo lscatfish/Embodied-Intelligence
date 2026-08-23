@@ -49,7 +49,16 @@ test("parseProfile：合法档案 → 规范化参数（baseColor 十六进制�
     roughness: 0.65,
     clearcoat: 0.0,
     clearcoatRoughness: 0.0,
+    // 可选 texture 键缺省 null（拟真渲染：纹理族名，scene/textures/ 注册表消费）
+    texture: null,
   });
+});
+
+test("parseProfile：可选 texture 键（纹理族名）——非空字符串放行、空串/非字符串抛错", () => {
+  assert.equal(parseProfile({ ...VALID_PROFILE, texture: "steel" }).texture, "steel");
+  for (const bad of ["", "  ", 42, true]) {
+    assert.throws(() => parseProfile({ ...VALID_PROFILE, texture: bad }), /texture/, `texture=${JSON.stringify(bad)} 应抛错`);
+  }
 });
 
 test("parseProfile：缺任一必需键 → 抛错（不静默补默认）", () => {

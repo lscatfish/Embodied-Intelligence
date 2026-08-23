@@ -25,6 +25,12 @@ from simulator.render.webgl.protocol import CapturePayload, view_matrix_from_cam
 from simulator.world.errors import SimulatorError
 from simulator.world.world import SimWorld
 
+# 出图超时默认值（毫秒）：光栅 10s 沿用既有口径；路径追踪首帧含着色器异步编译
+# （实测 ~10s/变体，首帧还会预热腕部光开/关两个变体）+ 采样累积（RTX 5060
+# Laptop ~155ms/采样 @ 3072×2048），给 120s 上限
+_CAPTURE_TIMEOUT_RASTER_MS = 10_000
+_CAPTURE_TIMEOUT_PATHTRACE_MS = 120_000
+
 
 class WebGLRenderer(SceneRenderer):
     """WebGL 出图渲染器：经常驻 headless Edge（HeadlessBrowser）向出图页要图。
@@ -46,12 +52,21 @@ class WebGLRenderer(SceneRenderer):
         lighting: str | None = None,
         wrist_light: bool | None = None,
         materials: dict[str, str] | None = None,
+        engine: str | None = None,
+        pt_samples: int | None = None,
+        capture_timeout_ms: int | None = None,
     ) -> None:
         self.camera = camera
         self._lighting = lighting
         self._wrist_light = wrist_light
         self._materials = materials
-        self._browser = HeadlessBrowser(page_url)
+        self._engine = engine
+        self._pt_samples = pt_samples
+        # 出图超时：显式传 > 按引擎取默认（路径追踪含着色器编译预热，上限更宽）
+        timeout_ms = capture_timeout_ms
+        if timeout_ms is None:
+            timeout_ms = _CAPTURE_TIMEOUT_PATHTRACE_MS if engine == "pathtrace" else _CAPTURE_TIMEOUT_RASTER_MS
+        self._browser = HeadlessBrowser(page_url, timeout_ms=timeout_ms)
 
     @property
     def lighting(self) -> str | None:
@@ -140,6 +155,8 @@ class WebGLRenderer(SceneRenderer):
             wrist_light=self._wrist_light,
             materials=self._materials,
             distortion=self.camera.distortion,
+            engine=self._engine,
+            pt_samples=self._pt_samples,
         )
         return self._browser.capture(payload)
 

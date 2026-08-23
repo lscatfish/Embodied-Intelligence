@@ -110,7 +110,11 @@ ignore = ["E501"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = "-n auto"
+# --dist loadgroup：xdist_group 标记生效——真 GPU 出图测试（webgl_gpu 组：
+# tests/simulator/render/webgl/ 与 tests/embodied_agent/e2e/ 的 headless Edge 出图）
+# 收敛到单一 worker 串行，避免多个浏览器并发抢独显互相拖超时（路径追踪着色器
+# 编译 ~10s 尤甚）；未标记测试照常多 worker 负载均衡
+addopts = "-n auto --dist loadgroup"
 # 单测试 220s 硬上限：挂死的测试被杀掉并 dump 栈，不再拖垮整个回归（Windows 无 SIGALRM，用 thread）
 timeout = 220
 timeout_method = "thread"
