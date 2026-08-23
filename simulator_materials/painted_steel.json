@@ -2,9 +2,9 @@
   "name": "painted_steel",
   "label": "喷漆钢板",
   "surface": "table",
-  "baseColor": "0x808080",
-  "metalness": 0.0,
-  "roughness": 0.65,
-  "clearcoat": 0.0,
-  "clearcoatRoughness": 0.0
+  "baseColor": "0x9aa19b",
+  "metalness": 0.2,
+  "roughness": 0.5,
+  "clearcoat": 0.6,
+  "clearcoatRoughness": 0.2
 }

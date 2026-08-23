@@ -108,3 +108,24 @@ uv run ruff check src/simulator/ tests/simulator/ → All checks passed!
 
 文档同步：app.py 文件头 API 清单、src/simulator/AGENTS.md（mount 材质描述、web 条目
 GET/POST 语义、materials.js 描述、测试段）改为 per-surface 归组口径。
+
+## 主会话材质调参（2026-08-23，评审修复后追加）
+
+对照主参照 `data/benchmark_photos/degamma/00_20260801114212066.jpg`，用
+`_scratch/tune_materials.py` 脚手架（不入库，镜像 tune_lighting.py 模式）出图迭代，
+两轮后人眼验收通过（#743 口径：人眼并排对比，只调材质/光照参数、不引入后处理链）：
+
+- **painted_steel**：0x808080/0.0/0.65 占位 → `0x9aa19b` / metalness 0.2 / roughness 0.5 /
+  clearcoat 0.6 / clearcoatRoughness 0.2。第一轮 metalness 0.5 漫反射被压太平，
+  改低 metalness + clearcoat 表现漆面光泽带（参照图顶部边缘的灰绿钢板 + 高光纹理）；
+- **white_paper**：0xf5f5f5/0.9 → `0xfafafa` / roughness 0.85（占位版偏暗发灰，
+  提亮并保留一点光泽，对参照图纸面主体）；
+- **reflective**：维持 0x808080 / roughness 0.15（现场变体档，参照图无对应表面，
+  出图呈柔和宽高光、无过曝，观感合理）；
+- **tray_default**：维持现托盘板值不动（参照图托盘区被纸覆盖，无新信息）；
+- **方块侧面**：0xf0f0f0 占位直接定为终值——出图白侧边与参照图方块白色贴纸边一致，
+  S=0 不入检测色域（翻倒不可检测语义 #503 由 webgl 语义测试锁定）。
+
+调参后全量验证：`uv run pytest tests/ -q` → **1961 passed / 16 skipped**（16 个
+skipif 为既有登记守卫；材质变更后 webgl 六色色域命中等语义测试真跑全绿）、
+`uv run ruff check src/ tests/` 通过。
