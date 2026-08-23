@@ -84,8 +84,8 @@ class TestSingleStationMapping:
         """stations 参数：注入的第一个槽侧站位取代缺省主站位（测试/诊断用）。"""
         ctx, _, robot = make_ctx(tmp_path)
         custom = MappingStation(TARGET_SUBS[0], TARGET_OBS, "tray")
-        obs = ctx.robot._waypoints.get(TARGET_OBS)
-        ctx.robot._waypoints.set(TARGET_SUBS[0], RobotPose(x=obs.x + 0.1, y=obs.y, z=obs.z, qw=1.0))
+        obs = ctx.robot.waypoints.get(TARGET_OBS)
+        ctx.robot.waypoints.set(TARGET_SUBS[0], RobotPose(x=obs.x + 0.1, y=obs.y, z=obs.z, qw=1.0))
 
         await make_prior_builder(ctx.robot, ctx.vision, ctx.workspace, ctx.log, cancel=ctx.cancel).build(
             motion=await ctx.motion.start_task2(), stations=(custom,)

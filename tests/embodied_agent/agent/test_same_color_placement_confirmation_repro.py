@@ -113,7 +113,7 @@ async def test_same_color_placement_is_completed_without_claiming_visual_confirm
     ctx = _env(_PlacementBackend(target_visible_after_placement=target_visible_after_placement))
     runner = AssemblyTaskRunner(ctx, make_cancel())
 
-    ok = await runner._execute_one(
+    ok = await runner.execute_one(
         AssemblyTask(seq=1, block_color=block_color, target_color=target_color),
         total=1,
         motion=_motion(ctx),
@@ -132,7 +132,7 @@ async def test_different_color_placement_keeps_visual_success_flow():
     ctx = _env(_PlacementBackend(target_visible_after_placement=False))
     runner = AssemblyTaskRunner(ctx, make_cancel())
 
-    ok = await runner._execute_one(
+    ok = await runner.execute_one(
         AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx)
     )
 
@@ -150,7 +150,7 @@ async def test_different_color_visible_tray_is_failed_and_protected():
     ctx = _env(_PlacementBackend(target_visible_after_placement=True), gui=gui)
     runner = AssemblyTaskRunner(ctx, make_cancel())
 
-    ok = await runner._execute_one(
+    ok = await runner.execute_one(
         AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx)
     )
 
@@ -174,8 +174,6 @@ async def test_place_command_failure_does_not_mark_target_occupied():
     runner = AssemblyTaskRunner(ctx, make_cancel())
 
     with pytest.raises(RuntimeError, match="模拟放置失败"):
-        await runner._execute_one(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx)
-        )
+        await runner.execute_one(AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx))
 
     assert not ctx.workspace.is_tray_occupied("黄")

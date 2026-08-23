@@ -13,9 +13,9 @@ import pytest
 from embodied_agent.ai.client import AIClient
 
 
-def _make_client() -> AIClient:
+def _make_client(base_url: str = "http://localhost:1234/v1") -> AIClient:
     with patch("embodied_agent.ai.client.AsyncOpenAI"):
-        return AIClient(base_url="http://localhost:1234/v1", model="test-model")
+        return AIClient(base_url=base_url, model="test-model")
 
 
 def _mock_http(*, get_side_effect=None, status_code: int = 200) -> MagicMock:
@@ -55,18 +55,18 @@ class TestAIProbe:
 
     @pytest.mark.asyncio
     async def test_close_releases_inference_and_probe_clients(self):
-        client = _make_client()
         inference_client = MagicMock()
         inference_client.close = AsyncMock()
-        probe_client = MagicMock()
-        client._client = inference_client
-        client._probe_client = probe_client
+        client = AIClient(base_url="http://localhost:1234/v1", model="test-model", inference_client=inference_client)
+        http = _mock_http(status_code=200)
+        with patch("httpx.Client", return_value=http):
+            await client.probe()  # 内部惰性创建探活 client（httpx.Client）
+        assert http.get.called  # 探活已走该 mock client
 
         await client.close()
 
         inference_client.close.assert_awaited_once_with()
-        probe_client.close.assert_called_once_with()
-        assert client._probe_client is None
+        http.close.assert_called_once_with()
 
     @pytest.mark.asyncio
     async def test_probe_does_not_block_event_loop(self):
@@ -79,8 +79,7 @@ class TestAIProbe:
         import asyncio
         import time
 
-        client = _make_client()
-        client._base_url = "http://127.0.0.1:1/v1"  # 必然拒连的端口
+        client = _make_client(base_url="http://127.0.0.1:1/v1")  # 必然拒连的端口
 
         gaps: list[float] = []
         stop = asyncio.Event()
