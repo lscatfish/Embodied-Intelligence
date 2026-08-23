@@ -20,6 +20,7 @@ import * as THREE from "three";
 import { createScene, applyView as applySceneView } from "./scene/index.js";
 import { refreshCardTexture } from "./scene/card_texture.js";
 import { LIGHTING_PRESETS, applyLighting } from "./scene/lights.js";
+import { applyMaterials, fetchProfile } from "./scene/materials.js";
 import {
   canDrag,
   clampDragPreview,
@@ -34,6 +35,8 @@ import {
   JOG_AXES,
   lightingOptions,
   lightingRequest,
+  materialOptions,
+  materialRequest,
   MOUNT_GROUPS,
   mountRequest,
   rotateYawRequest,
@@ -146,6 +149,10 @@ let latestView = null;
 // 当前光影模式预设（本地权威，防轮询重复应用）：面板场景即时切换经 change 事件
 // POST + applyLighting；轮询带回服务端当前预设（视图载荷 lighting）变化时同步
 let currentLighting = null;
+// 当前表面材质映射（本地权威，防轮询重复应用，#752 PR-3）：{surface: 档案名}，
+// 同 currentLighting 模式——change 事件 POST + applyMaterials；轮询带回服务端
+// 当前映射（视图载荷 materials）变化时同步
+let currentMaterials = null;
 
 // 光影模式下拉（#752 PR-2）：选项集合 = Object.keys(LIGHTING_PRESETS)（唯一数据源
 // lights.js，不硬编码第二份清单），label 文案由 panel_logic.lightingOptions 映射
@@ -163,6 +170,39 @@ function buildLightingSelect() {
 function syncLightingSelect(preset) {
   const select = document.getElementById("lightingSelect");
   if (select.value !== preset) select.value = preset;
+}
+
+// ---------- 表面材质（#752 PR-3：桌面下拉，托盘单档不出下拉） ----------
+
+// 下拉选中值同步（不触发 change）：回写当前激活的桌面材质档
+function syncMaterialSelect(name) {
+  const select = document.getElementById("materialSelect");
+  if (name && select.value !== name) select.value = name;
+}
+
+// 材质映射是否变化（逐 surface 值比较，不依赖键序）
+function materialsChanged(view, current) {
+  if (!current) return true;
+  return Object.keys(view).some((surface) => (view[surface] ?? null) !== (current[surface] ?? null));
+}
+
+// 初始化：GET /api/materials 取清单（available 来自服务端扫描档案目录）→ 逐档
+// fetchProfile 取 label（缓存供后续 applyMaterials 复用）→ 填充下拉并选中激活档。
+// 前端不硬编码第二份档案清单——清单来自 API、label 来自档案 JSON。
+async function fetchMaterials() {
+  const data = await fetch("/api/materials").then((r) => r.json());
+  const table = data.surfaces?.table;
+  if (!table) return;
+  const profiles = await Promise.all(table.available.map((name) => fetchProfile(name)));
+  const select = document.getElementById("materialSelect");
+  for (const opt of materialOptions(profiles)) {
+    const option = document.createElement("option");
+    option.value = opt.value;
+    option.textContent = opt.label;
+    select.appendChild(option);
+  }
+  // 选中服务端当前激活档（视图载荷轮询早已置 currentMaterials，此处最终对齐）
+  syncMaterialSelect(table.active ?? currentMaterials?.table ?? null);
 }
 
 // RPY 显示：复用 three.js 四元数→欧拉角（'ZYX' 序 = 标准 RPY 语义，与旧手写公式
@@ -187,6 +227,21 @@ function applyView(view) {
     applyLighting(scene.lights, view.lighting);
     currentLighting = view.lighting;
     syncLightingSelect(view.lighting);
+  }
+  // 表面材质（#752 PR-3）：轮询带回服务端当前映射（视图载荷 materials，app 层附加），
+  // 变化则面板场景即时 applyMaterials（面板页与出图页共用 scene/materials.js）。
+  // applyMaterials 是 async（档案 fetch，命中缓存零开销）——不阻塞本帧渲染；与
+  // change 处理器同序：**apply 成功后**才置 currentMaterials/同步下拉（失败保持
+  // 旧态，下一轮轮询 materialsChanged 仍为 true 自动重试），错误走 console.error
+  // （与 pollView 失败同款路由，不静默吞）
+  if (view.materials && materialsChanged(view.materials, currentMaterials)) {
+    const target = view.materials;
+    applyMaterials(scene.entities, target, THREE)
+      .then(() => {
+        currentMaterials = target;
+        syncMaterialSelect(target.table ?? null);
+      })
+      .catch((error) => console.error(error));
   }
   const wb = view.workbench;
 
@@ -577,6 +632,25 @@ document.getElementById("lightingSelect").addEventListener("change", async (even
   }
 });
 
+// ---------- 表面材质（#752 PR-3） ----------
+// 下拉切换 → POST /api/materials/activate（对 CAPTURE + 面板预览两个渲染器同步
+// set_materials）→ 面板场景立即 applyMaterials 生效；档案唯一数据源
+// simulator_materials/（scene/materials.js fetch + 缓存）。托盘板暂单档不出下拉。
+document.getElementById("materialSelect").addEventListener("change", async (event) => {
+  const material = event.target.value;
+  if (!material || (currentMaterials && currentMaterials.table === material)) return;
+  try {
+    const resp = await postJson("/api/materials/activate", materialRequest("table", material));
+    const applied = resp.materials;
+    await applyMaterials(scene.entities, applied, THREE);
+    currentMaterials = applied;
+    syncMaterialSelect(applied.table);
+  } catch (error) {
+    console.error(error);
+    syncMaterialSelect(currentMaterials?.table ?? null); // 失败回读当前档（下拉复位）
+  }
+});
+
 // ---------- 裁判模式：按钮与表单 ----------
 
 document.getElementById("lockToggle").addEventListener("change", async (event) => {
@@ -940,6 +1014,7 @@ function refreshCameraFrame() {
 // 启动：先取首帧视图（含 geometry）建场景，再起轮询
 async function initPanel() {
   buildLightingSelect(); // 光影模式下拉（#752 PR-2）：先建选项，首帧 applyView 才能同步选中值
+  fetchMaterials().catch((error) => console.error("材质清单获取失败", error)); // 材质下拉（#752 PR-3）
   try {
     const initial = await fetch("/api/panel/view").then((r) => r.json());
     applyView(initial); // 首次 applyView 按 view.geometry 建实体

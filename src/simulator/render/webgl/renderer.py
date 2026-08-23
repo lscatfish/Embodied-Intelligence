@@ -32,14 +32,23 @@ class WebGLRenderer(SceneRenderer):
     构造参数 camera（VirtualCamera，内参/外参单一来源）与 page_url 回调（headless
     出图页 URL 依赖面板端口，懒求值，见 HeadlessBrowser）。畸变非零 → 构造抛
     SimulatorError（首版不支持，架构约束）。lighting 为光影模式预设 id
-    （#752 PR-2，预设表在 scene/lights.js），运行时可经 set_lighting 切换。
+    （#752 PR-2，预设表在 scene/lights.js），运行时可经 set_lighting 切换；
+    materials 为表面材质映射 {surface: 材质档案名}（#752 PR-3，档案唯一数据源在
+    仓库根 simulator_materials/*.json），运行时可经 set_materials 切换。
     """
 
-    def __init__(self, camera: VirtualCamera, page_url: Callable[[], str], lighting: str | None = None) -> None:
+    def __init__(
+        self,
+        camera: VirtualCamera,
+        page_url: Callable[[], str],
+        lighting: str | None = None,
+        materials: dict[str, str] | None = None,
+    ) -> None:
         if camera.distortion != NO_DISTORTION:
             raise SimulatorError(f"WebGL 渲染首版不支持非零镜头畸变（k1/k2/p1/p2/k3 = {camera.distortion}）")
         self.camera = camera
         self._lighting = lighting
+        self._materials = materials
         self._browser = HeadlessBrowser(page_url)
 
     @property
@@ -55,6 +64,20 @@ class WebGLRenderer(SceneRenderer):
         """切换光影模式预设（预设合法性由 JS 侧 lights.js 校验，未知 id 在下次
         出图时抛错——预设表唯一数据源在 JS，Python 不复制清单）。"""
         self._lighting = preset
+
+    @property
+    def materials(self) -> dict[str, str] | None:
+        """当前表面材质映射 {surface: 材质档案名}（构造值或 set_materials 切换后的值）。
+
+        面板 API/视图载荷（web/app.py）经本属性读当前映射；档案参数唯一数据源在
+        仓库根 simulator_materials/*.json（JS 经静态路由消费），Python 只存档案名。
+        """
+        return self._materials
+
+    def set_materials(self, materials: dict[str, str] | None) -> None:
+        """切换表面材质映射（档案合法性由 JS 侧 scene/materials.js 应用时校验，
+        坏档案在下次出图时抛错——档案唯一数据源在 JSON 文件，Python 不复制）。"""
+        self._materials = materials
 
     def render(self, world: SimWorld) -> np.ndarray:
         """渲染当前世界一帧，返回 BGR uint8 图像（capture → cv2.imdecode）。"""
@@ -83,6 +106,7 @@ class WebGLRenderer(SceneRenderer):
             cy=self.camera.cy,
             view_matrix=view_matrix_from_camera_view(view),
             lighting=self._lighting,
+            materials=self._materials,
         )
         return self._browser.capture(payload)
 

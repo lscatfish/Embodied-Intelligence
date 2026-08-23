@@ -42,8 +42,11 @@ class SceneRenderer(ABC):
     直接出 JPEG 的管线（如 WebGL 的 WebGLRenderer）可整体覆盖 render_jpeg；持有外部
     资源（headless 浏览器等）的实现覆盖 close（阻塞式清理，事件循环线程调用须包
     asyncio.to_thread），默认无资源需释放。光影模式（#752 PR-2）：lighting 为当前
-    光影模式预设 id（预设表唯一数据源在 JS 侧 lights.js），无光影能力的实现恒 None
-    （本抽象默认），set_lighting 默认空操作；WebGLRenderer 覆盖二者。
+    光影模式预设 id（预设表唯一数据源在 JS 侧 lights.js），无光影能力实现恒 None
+    （本抽象默认），set_lighting 默认空操作；WebGLRenderer 覆盖二者。表面材质
+    （#752 PR-3）：materials 为当前 {surface: 材质档案名} 映射（档案参数唯一数据源
+    在仓库根 simulator_materials/*.json，经 JS 静态路由消费），无材质能力实现恒
+    None，set_materials 默认空操作；WebGLRenderer 覆盖二者。
     """
 
     @abstractmethod
@@ -73,6 +76,23 @@ class SceneRenderer(ABC):
         本抽象不校验、不复制预设清单。
         """
         del preset
+
+    @property
+    def materials(self) -> dict[str, str] | None:
+        """当前表面材质映射 {surface: 材质档案名}（#752 PR-3）；无材质能力实现恒 None。
+
+        面板 API 与视图载荷（web/app.py）经本属性读当前映射；实现覆盖时返回真实
+        状态（如 WebGLRenderer 返回构造/切换后的映射）。
+        """
+        return None
+
+    def set_materials(self, materials: dict[str, str] | None) -> None:
+        """切换表面材质映射（#752 PR-3）；无材质能力实现的默认空操作。
+
+        档案合法性由 JS 侧 scene/materials.js 在应用时校验（坏档案在下次出图时
+        抛错），本抽象不校验、不复制档案。
+        """
+        del materials
 
     def close(self) -> None:
         """释放渲染器持有的外部资源（默认空操作：无资源实现不必覆盖）。"""

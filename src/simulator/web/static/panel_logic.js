@@ -322,3 +322,19 @@ export function lightingOptions(presetIds) {
 export function lightingRequest(presetId) {
   return { preset: presetId };
 }
+
+// ---------- 表面材质纯逻辑（issue #742 / #752 PR-3） ----------
+
+// 材质下拉选项映射：档案名 + label 对（[{name, label}]，由调用方从材质档案组装——
+// available 清单来自 GET /api/materials、label 来自档案 JSON 的 label 字段，经
+// scene/materials.js fetchProfile 取得）→ [{value, label}]（value = 档案名，POST
+// 载荷原样使用）。**本表不硬编码档案清单**——面板不维护第二份清单，缺 label
+// 回落档案名。
+export function materialOptions(profiles) {
+  return profiles.map((p) => ({ value: p.name, label: p.label ?? p.name }));
+}
+
+// 切换请求载荷（POST /api/materials/activate 契约）：{surface, material}。
+export function materialRequest(surface, materialName) {
+  return { surface, material: materialName };
+}

@@ -19,6 +19,14 @@
 节**只作启动初值**：面板切换光影模式改运行态（渲染器 set_lighting），**不写回
 simulator.yaml**（无「面板修改写回 yaml」的既有通用路径，不新造写回机制）。
 
+表面材质（issue #742 / #752 PR-3）：`materials` 节，键 = surface 白名单
+（`table` 桌面 / `tray_board` 托盘板，**服务端单一来源在 `_MATERIAL_SURFACES`**，
+面板 API 校验同源 import），值 = 材质档案名（仓库根 `simulator_materials/<名>.json`，
+glTF metallic-roughness 参数模型的唯一数据源——Python 不复制档案参数，JS 经静态
+路由 `/materials/` 按需 fetch）。缺省取内置默认（table=painted_steel、
+tray_board=tray_default）；未知 surface / 值非字符串/空串抛 SimulatorError。与
+`lighting` 同口径：**只作启动初值，面板切换材质不写回 yaml**。
+
 持久化在仓库根 `simulator.yaml`（仿真器专属）——刻意不进根 `.env`（其与真机共读，
 仿真专属参数会污染真机配置面），不走 CLI 选项。**调参 = 面板实时调节 + 显式保存
 写回（issue #469）**：面板滑块调运行态（相机字段直写 + 吸盘 rematerialize，不自动
@@ -64,11 +72,19 @@ _COLLISION_KEYS = ("max_penetration", "max_contact_force")
 _LIGHTING_KEYS = ("preset",)  # 光影模式预设 id（#747 / #752 PR-2；键集合单一数据源在 JS lights.js）
 # 顶层节白名单（simulator.yaml 唯一加载入口）：camera/suction 归工具头（ADR 0018），
 # collision 归运动碰撞钳制超限阈值（issue #444 票 06），lighting 归光影模式预设
-# （issue #747 / #752 PR-2）；其余节未知即拒绝
-_KNOWN_SECTIONS = ("camera", "suction", "collision", "lighting")
+# （issue #747 / #752 PR-2），materials 归表面材质激活名（issue #742 / #752 PR-3）；
+# 其余节未知即拒绝
+_KNOWN_SECTIONS = ("camera", "suction", "collision", "lighting", "materials")
 
 # 光影模式默认预设 id（对齐 lights.js LIGHTING_PRESETS 的 default 标准顶光）
 DEFAULT_LIGHTING_PRESET = "default"
+
+# 可切换材质的 surface 白名单（issue #742 / #752 PR-3，服务端单一来源：面板 API
+# 校验 / load_materials 节键校验同源 import；JS 侧 scene/materials.js SURFACES 同集合）
+MATERIAL_SURFACES = ("table", "tray_board")
+
+# 材质激活名内置默认（档案参数唯一数据源在 simulator_materials/*.json，这里只有名）
+DEFAULT_MATERIALS = {"table": "painted_steel", "tray_board": "tray_default"}
 
 
 @dataclass(frozen=True)
@@ -220,6 +236,44 @@ def load_lighting_preset(path: Path = MOUNT_CONFIG_PATH) -> str:
             f"{path}: `lighting.preset` 必须是非空字符串（预设表唯一数据源在 JS 侧 lights.js），得到 {preset!r}"
         )
     return preset
+
+
+def load_materials(path: Path = MOUNT_CONFIG_PATH) -> dict[str, str]:
+    """加载表面材质激活名（simulator.yaml `materials` 节；issue #742 / #752 PR-3）。
+
+    返回 {surface: 材质档案名} 映射。语义与分工：
+    - 文件缺失 / 无 `materials` 节 / 节内无任何键 → 返回内置默认
+      `{"table": "painted_steel", "tray_board": "tray_default"}`；
+    - 节非映射 / 未知键（不在 surface 白名单 `MATERIAL_SURFACES`，即未知
+      surface）/ 值非字符串或空串 → SimulatorError，不静默回落；
+    - **材质档案参数唯一数据源在仓库根 `simulator_materials/*.json`**（glTF
+      metallic-roughness），Python 只存档案名、不复制参数——档案名只做「非空
+      字符串」级别校验（镜像 load_lighting_preset 口径），档案是否存在/参数是否
+      合法由 JS 侧 scene/materials.js 在应用时校验（坏档案抛错，不兜底）；
+    - **只作启动初值**：面板切换材质改运行态（渲染器 set_materials），不写回
+      simulator.yaml（与 `lighting` 节同口径，无「面板修改写回 yaml」路径）。
+    """
+    data = load_sim_config(path)
+    section = data.get("materials")
+    if section is None:
+        return dict(DEFAULT_MATERIALS)
+    if not isinstance(section, dict):
+        raise SimulatorError(f"{path}: `materials` 节必须是键值映射（surface → 材质档案名）")
+    unknown = sorted(set(section) - set(MATERIAL_SURFACES))
+    if unknown:
+        raise SimulatorError(
+            f"{path}: `materials` 节存在未知表面 {unknown}（合法 surface：{list(MATERIAL_SURFACES)}）"
+        )
+    if not section:
+        return dict(DEFAULT_MATERIALS)
+    materials = dict(DEFAULT_MATERIALS)
+    for surface, name in section.items():
+        if not isinstance(name, str) or not name.strip():
+            raise SimulatorError(
+                f"{path}: `materials.{surface}` 必须是非空字符串（材质档案名），得到 {name!r}"
+            )
+        materials[surface] = name
+    return materials
 
 
 def save_toolhead_mount(mount: ToolheadMount, path: Path = MOUNT_CONFIG_PATH) -> None:

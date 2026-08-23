@@ -75,8 +75,14 @@ def test_capture_payload_as_evaluate_args_serializes_fields() -> None:
         "view_matrix": [float(i) for i in range(16)],
         # 光影模式预设 id（#752 PR-2）：缺省 None = 出图页保持当前预设
         "lighting": None,
+        # 表面材质映射（#752 PR-3）：缺省 None = 出图页保持当前材质
+        "materials": None,
     }
     assert replace(payload, lighting="dim").as_evaluate_args()["lighting"] == "dim"
+    # 表面材质映射随载荷进 evaluate 实参（{surface: 档案名} 原样直传 JS）
+    assert replace(payload, materials={"table": "white_paper"}).as_evaluate_args()["materials"] == {
+        "table": "white_paper"
+    }
 
 
 def test_webgl_renderer_rejects_nonzero_distortion() -> None:
