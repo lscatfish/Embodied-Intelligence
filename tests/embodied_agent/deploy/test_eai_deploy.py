@@ -6,7 +6,7 @@ import sys
 from unittest.mock import MagicMock
 
 from embodied_agent.gui.ops.eai_deploy import (
-    _SKIP_NAMES,
+    SKIP_NAMES,
     LOCAL_DIST,
     PEER_SERVICE_NAME,
     SERVICE_NAME,
@@ -51,9 +51,8 @@ def test_unit_template_conflicts_peer():
 def test_install_service_disables_peer():
     """issue #237：部署 bridge 时停用对端 speech 服务（对端未安装也不阻塞部署）。"""
     commands: list[str] = []
-    deployer = EaiBoxDeployer("10.0.0.1", "u", "p")
-    deployer._client = _fake_ssh_client(commands)
-    deployer._install_service()
+    deployer = EaiBoxDeployer("10.0.0.1", "u", "p", ssh_client=_fake_ssh_client(commands))
+    deployer.install_service()
     peer_cmds = [c for c in commands if f"disable --now {PEER_SERVICE_NAME}" in c]
     assert peer_cmds, "安装步骤应包含 disable --now 对端服务"
     assert "|| true" in peer_cmds[0], "对端未安装时不得阻塞部署"
@@ -86,9 +85,9 @@ def test_local_dist_exists():
 
 def test_skip_names_excludes_generated():
     # venv/logs/.env/pid 不应被传输；.env 现在作为配置源需要传输
-    assert "venv" in _SKIP_NAMES
-    assert "logs" in _SKIP_NAMES
-    assert ".env" not in _SKIP_NAMES
+    assert "venv" in SKIP_NAMES
+    assert "logs" in SKIP_NAMES
+    assert ".env" not in SKIP_NAMES
 
 
 def test_transfer_normalizes_crlf_and_skips_pycache(monkeypatch, tmp_path):
@@ -128,9 +127,8 @@ def test_transfer_normalizes_crlf_and_skips_pycache(monkeypatch, tmp_path):
     sftp.put = fake_put
     sftp.chmod = fake_chmod
 
-    deployer = EaiBoxDeployer("10.0.0.1", "u", "p")
-    deployer._client = client
-    deployer._transfer()
+    deployer = EaiBoxDeployer("10.0.0.1", "u", "p", ssh_client=client)
+    deployer.transfer()
 
     # setup.sh / .env 含 CRLF，应走 putfo 并转成 LF
     setup_putfo = [c for c in putfo_calls if c[0].endswith("setup.sh")]
@@ -160,7 +158,7 @@ def test_port_open_closed_port():
 
 def test_pc_proxy_command_uses_correct_entrypoint(monkeypatch):
     """自动启动 PC 代理时必须使用 proxy.py 包的正确入口命令 `proxy`，而非 `proxy.py`。"""
-    from embodied_agent.gui.ops.eai_deploy import PC_PROXY_PORT, _ensure_pc_proxy
+    from embodied_agent.gui.ops.eai_deploy import PC_PROXY_PORT, ensure_pc_proxy
 
     class FakeProc:
         def __init__(self, cmd):
@@ -198,7 +196,7 @@ def test_pc_proxy_command_uses_correct_entrypoint(monkeypatch):
 
     monkeypatch.setattr("subprocess.Popen", fake_popen)
 
-    proc, ok, msg = _ensure_pc_proxy(PC_PROXY_PORT)
+    proc, ok, msg = ensure_pc_proxy(PC_PROXY_PORT)
     assert ok is True
     assert captured["cmd"] == [
         "uv",

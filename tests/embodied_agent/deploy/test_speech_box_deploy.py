@@ -39,9 +39,8 @@ def test_unit_template_conflicts_peer():
 def test_install_service_disables_peer():
     """issue #237：部署 speech 包时停用对端 bridge 服务（对端未安装也不阻塞部署）。"""
     commands: list[str] = []
-    deployer = SpeechBoxDeployer("10.0.0.1", "u", "p")
-    deployer._client = _fake_ssh_client(commands)
-    deployer._install_service()
+    deployer = SpeechBoxDeployer("10.0.0.1", "u", "p", ssh_client=_fake_ssh_client(commands))
+    deployer.install_service()
     peer_cmds = [c for c in commands if f"disable --now {PEER_SERVICE_NAME}" in c]
     assert peer_cmds, "安装步骤应包含 disable --now 对端服务"
     assert "|| true" in peer_cmds[0], "对端未安装时不得阻塞部署"

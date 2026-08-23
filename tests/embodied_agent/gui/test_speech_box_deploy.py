@@ -244,7 +244,7 @@ def _fake_paramiko(monkeypatch):
 class TestSpeechBoxDeployer:
     def test_deploy_runs_full_flow(self, monkeypatch, tmp_path):
         ssh, sftp = _fake_paramiko(monkeypatch)
-        monkeypatch.setattr(speech_box_deploy, "_ensure_pc_proxy", lambda: (None, True, "ok"))
+        monkeypatch.setattr(speech_box_deploy, "ensure_pc_proxy", lambda: (None, True, "ok"))
 
         fake_model = tmp_path / "tiny.onnx"
         fake_model.write_bytes(b"model")
