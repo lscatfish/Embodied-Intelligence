@@ -128,7 +128,11 @@ async def test_speech_disconnected_falls_back_to_existing_health_endpoint(tmp_pa
     response.json.return_value = {"ready": True, "checks": {"asr": True, "tts": True}}
     health_client = MagicMock()
     health_client.get.return_value = response
-    monitor._health_client = health_client
+    monitor = _monitor(
+        _Probes(speech_connected=False),
+        config=config,
+        health_client=health_client,
+    )
 
     snapshot = await monitor.refresh(decisive=True)
 
