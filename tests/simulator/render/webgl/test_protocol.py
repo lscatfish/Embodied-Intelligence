@@ -2,8 +2,8 @@
 
 锁 view_matrix 组装与 CapturePayload 序列化契约（Python↔JS 矩阵约定单一来源，
 issue #752 风险登记「JS/Python 矩阵约定漂移」的 Python 侧防线；JS 侧矩阵组装由
-node 单测 tests/simulator/panel_js/scene_math.test.mjs 锁）。畸变拒绝语义（WebGL
-首版不支持非零畸变，构造抛 SimulatorError）也在此锁——不需要浏览器。
+node 单测 tests/simulator/panel_js/scene_math.test.mjs 锁）。畸变载荷契约与
+set_distortion 校验（#795 GLSL 后处理）也在此锁——不需要浏览器。
 """
 
 from dataclasses import replace
@@ -14,7 +14,6 @@ import pytest
 from simulator.render.camera import VirtualCamera
 from simulator.render.webgl.protocol import CapturePayload, view_matrix_from_camera_view
 from simulator.render.webgl.renderer import WebGLRenderer
-from simulator.world.errors import SimulatorError
 from simulator.world.layout import default_world
 
 
@@ -73,21 +72,51 @@ def test_capture_payload_as_evaluate_args_serializes_fields() -> None:
         "cx": 1536.0,
         "cy": 1024.0,
         "view_matrix": [float(i) for i in range(16)],
-        # 光影模式预设 id（#752 PR-2）：缺省 None = 出图页保持当前预设
+        # 环境光档预设 id（#795 双光源模型）：缺省 None = 出图页保持当前档
         "lighting": None,
+        # 腕部光开关（#795：DO_00 协议为源）：缺省 None = 出图页保持当前开关
+        "wrist_light": None,
         # 表面材质映射（#752 PR-3）：缺省 None = 出图页保持当前材质
         "materials": None,
+        # 镜头畸变五系数（#795）：缺省 None = 无畸变（出图页跳过后处理 pass）
+        "distortion": None,
     }
     assert replace(payload, lighting="dim").as_evaluate_args()["lighting"] == "dim"
+    assert replace(payload, wrist_light=False).as_evaluate_args()["wrist_light"] is False
     # 表面材质映射随载荷进 evaluate 实参（{surface: 档案名} 原样直传 JS）
     assert replace(payload, materials={"table": "white_paper"}).as_evaluate_args()["materials"] == {
         "table": "white_paper"
     }
+    # 畸变五系数随载荷全量直传（OpenCV 次序 (k1,k2,p1,p2,k3)，GLSL 同源）
+    assert replace(payload, distortion=(-0.2, 0.05, 0.001, -0.002, 0.01)).as_evaluate_args()["distortion"] == (
+        -0.2,
+        0.05,
+        0.001,
+        -0.002,
+        0.01,
+    )
 
 
-def test_webgl_renderer_rejects_nonzero_distortion() -> None:
-    """WebGL 路径首版不支持非零镜头畸变：构造抛 SimulatorError（#752 架构约束，
-    禁止静默降级；畸变 shader 后处理留作迷雾项）。零畸变构造成功。"""
+def test_webgl_renderer_accepts_and_switches_distortion(monkeypatch) -> None:
+    """非零畸变（#795 GLSL 后处理）：构造不再拒绝，distortion 属性读回 camera 系数；
+    set_distortion 切换运行态（下次出图经载荷全量直传），非 5 元素抛 ValueError
+    （校验单一来源 = camera.validate_distortion，与 VirtualCamera 构造同口径）。
+
+    本文件定位「L0 无浏览器可跑」：#795 删掉构造期「非零畸变提前拒绝」后，
+    WebGLRenderer 构造会触发真 HeadlessBrowser（依赖 playwright）。这里用假浏览器
+    替身只伪造浏览器 I/O（render_testkit「fake 只伪造 I/O」同款），不装 playwright
+    的环境（CI 无 --extra webgl）也能跑（#821 CI 红修复）。"""
+
+    class _FakeBrowser:
+        def __init__(self, page_url, timeout_ms=10_000):
+            self._page_url = page_url
+            self._timeout_ms = timeout_ms
+
+    monkeypatch.setattr("simulator.render.webgl.renderer.HeadlessBrowser", _FakeBrowser)
     camera = VirtualCamera(distortion=(-0.1, 0.0, 0.0, 0.0, 0.0))
-    with pytest.raises(SimulatorError, match="非零镜头畸变"):
-        WebGLRenderer(camera=camera, page_url=lambda: "http://127.0.0.1:1")
+    renderer = WebGLRenderer(camera=camera, page_url=lambda: "http://127.0.0.1:1")
+    assert renderer.distortion == (-0.1, 0.0, 0.0, 0.0, 0.0)
+    renderer.set_distortion((0.2, 0.0, 0.001, 0.0, 0.0))
+    assert renderer.distortion == (0.2, 0.0, 0.001, 0.0, 0.0)
+    with pytest.raises(ValueError, match="5"):
+        renderer.set_distortion((0.1, 0.2))

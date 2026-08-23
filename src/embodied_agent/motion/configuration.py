@@ -11,6 +11,7 @@ from types import MappingProxyType
 from typing import Mapping
 from uuid import uuid4
 
+from embodied_agent.runtime_config import RuntimeConfigError, RuntimeConfigItem
 from robot_protocol.speed import SpeedGear, normalize_speed_gear
 
 SCHEMA_VERSION = 1
@@ -337,9 +338,34 @@ class MotionConfigurationRepository:
             temporary.unlink(missing_ok=True)
 
 
+# ─── 现场配置项描述符（规范 §4 注册表 + 组合根，#813） ───
+# motion/assignments.json 的创建/校验知识归属本模块（owner），runtime_config 只认契约。
+# 校验语义自 runtime_config 搬回（#813）：load() 失败透传 MotionConfigurationError 文案。
+
+
+def _create_motion_assignments_default(path: Path) -> None:
+    MotionConfigurationRepository.create(path)
+
+
+def _validate_motion_assignments(path: Path) -> None:
+    try:
+        MotionConfigurationRepository(path).load()
+    except MotionConfigurationError as exc:
+        raise RuntimeConfigError(str(exc)) from exc
+
+
+MOTION_ASSIGNMENTS_CONFIG_ITEM = RuntimeConfigItem(
+    key="motion/assignments.json",
+    kind="file",
+    create_default=_create_motion_assignments_default,
+    validate=_validate_motion_assignments,
+)
+
+
 __all__ = [
     "ACTION_BY_ID",
     "ACTION_CATALOG",
+    "MOTION_ASSIGNMENTS_CONFIG_ITEM",
     "MotionActionId",
     "MotionConfigurationError",
     "MotionConfigurationRepository",

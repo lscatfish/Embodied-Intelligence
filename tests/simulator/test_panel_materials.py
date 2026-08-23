@@ -38,9 +38,7 @@ def rig():
     panel_renderer = MaterialsRecordingRenderer(
         width=768, height=512, materials={"table": "painted_steel", "tray_board": "tray_default"}
     )
-    capture_renderer = MaterialsRecordingRenderer(
-        materials={"table": "white_paper", "tray_board": "tray_default"}
-    )
+    capture_renderer = MaterialsRecordingRenderer(materials={"table": "white_paper", "tray_board": "tray_default"})
     app = create_panel_app(world, panel_renderer, capture_renderer=capture_renderer)
     return panel_renderer, capture_renderer, TestClient(app)
 
@@ -87,9 +85,7 @@ def test_static_materials_route_serves_profiles(rig) -> None:
 def test_post_materials_activate_switches_both_renderers(rig) -> None:
     """POST 激活对 CAPTURE 与面板预览两个渲染器同步 set_materials，GET 跟随。"""
     panel_renderer, capture_renderer, client = rig
-    response = client.post(
-        "/api/materials/activate", json={"surface": "table", "material": "reflective"}
-    )
+    response = client.post("/api/materials/activate", json={"surface": "table", "material": "reflective"})
     assert response.status_code == 200
     assert response.json()["materials"] == {"table": "reflective", "tray_board": "tray_default"}
     # 两个渲染器都已切换（断言公开 materials 属性，不走私有）
@@ -107,9 +103,7 @@ def test_post_materials_activate_tray_board(rig) -> None:
     """
     panel_renderer, capture_renderer, client = rig
     # 托盘唯一档 tray_default：幂等激活成功，双渲染器对齐（table 拉齐到面板基准）
-    response = client.post(
-        "/api/materials/activate", json={"surface": "tray_board", "material": "tray_default"}
-    )
+    response = client.post("/api/materials/activate", json={"surface": "tray_board", "material": "tray_default"})
     assert response.status_code == 200
     assert panel_renderer.materials == {"table": "painted_steel", "tray_board": "tray_default"}
     assert capture_renderer.materials == panel_renderer.materials
@@ -120,9 +114,7 @@ def test_post_materials_without_capture_renderer_switches_panel_only() -> None:
     world = default_world(seed=42)
     panel_renderer = MaterialsRecordingRenderer(materials={"table": "painted_steel", "tray_board": "tray_default"})
     client = TestClient(create_panel_app(world, panel_renderer))
-    response = client.post(
-        "/api/materials/activate", json={"surface": "table", "material": "white_paper"}
-    )
+    response = client.post("/api/materials/activate", json={"surface": "table", "material": "white_paper"})
     assert response.status_code == 200
     assert panel_renderer.materials["table"] == "white_paper"
 
@@ -135,30 +127,20 @@ def test_post_materials_missing_field_422(rig) -> None:
     _panel, _capture, client = rig
     assert client.post("/api/materials/activate", json={}).status_code == 422
     assert client.post("/api/materials/activate", json={"surface": "table"}).status_code == 422
-    assert (
-        client.post("/api/materials/activate", json={"material": "white_paper"}).status_code == 422
-    )
+    assert client.post("/api/materials/activate", json={"material": "white_paper"}).status_code == 422
 
 
 def test_post_materials_non_string_422(rig) -> None:
     """surface / material 非字符串（数字）→ pydantic 422。"""
     _panel, _capture, client = rig
-    assert (
-        client.post("/api/materials/activate", json={"surface": 1, "material": "white_paper"}).status_code
-        == 422
-    )
-    assert (
-        client.post("/api/materials/activate", json={"surface": "table", "material": 2}).status_code
-        == 422
-    )
+    assert client.post("/api/materials/activate", json={"surface": 1, "material": "white_paper"}).status_code == 422
+    assert client.post("/api/materials/activate", json={"surface": "table", "material": 2}).status_code == 422
 
 
 def test_post_materials_unknown_surface_422(rig) -> None:
     """surface 不在白名单（table/tray_board）→ 422（服务端单一来源 mount.MATERIAL_SURFACES）。"""
     _panel, capture_renderer, client = rig
-    response = client.post(
-        "/api/materials/activate", json={"surface": "slot", "material": "painted_steel"}
-    )
+    response = client.post("/api/materials/activate", json={"surface": "slot", "material": "painted_steel"})
     assert response.status_code == 422
     # 非法请求不改变渲染器状态
     assert capture_renderer.materials == {"table": "white_paper", "tray_board": "tray_default"}
@@ -169,14 +151,11 @@ def test_post_materials_unknown_profile_422(rig) -> None:
     （如把托盘档 tray_default 激活到桌面、把桌面档激活到托盘）都不放行。"""
     _panel, _capture, client = rig
     for bad in ("no_such_profile", ""):
-        response = client.post(
-            "/api/materials/activate", json={"surface": "table", "material": bad}
-        )
+        response = client.post("/api/materials/activate", json={"surface": "table", "material": bad})
         assert response.status_code == 422
     # 跨组档案（存在但不属于该 surface）
     assert (
-        client.post("/api/materials/activate", json={"surface": "table", "material": "tray_default"}).status_code
-        == 422
+        client.post("/api/materials/activate", json={"surface": "table", "material": "tray_default"}).status_code == 422
     )
     assert (
         client.post("/api/materials/activate", json={"surface": "tray_board", "material": "painted_steel"}).status_code

@@ -133,8 +133,6 @@ def _assert_roundtrip(
     for dx, dy in _CHECK_POINTS:
         point = (cx + dx, cy + dy, plane_z + _CHECK_PLANE_LIFT)
         u, v = camera.project(view, point)
-        x_mm, y_mm = model.transform(
-            u, v, capture_pose=check_pose, plane_touch_z=anchor_touch_z + _CHECK_PLANE_LIFT
-        )
+        x_mm, y_mm = model.transform(u, v, capture_pose=check_pose, plane_touch_z=anchor_touch_z + _CHECK_PLANE_LIFT)
         assert abs(x_mm / 1000.0 - point[0]) < _ROUNDTRIP_TOL_M, f"round-trip x 漂移: {x_mm / 1000.0} vs {point[0]}"
         assert abs(y_mm / 1000.0 - point[1]) < _ROUNDTRIP_TOL_M, f"round-trip y 漂移: {y_mm / 1000.0} vs {point[1]}"
