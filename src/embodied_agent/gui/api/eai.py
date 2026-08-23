@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from collections.abc import Awaitable, Callable
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
@@ -125,12 +126,21 @@ def _ssh_run(ip: str, user: str, password: str, command: str, timeout: float = 1
 
 
 async def ssh(ip: str, user: str, password: str, command: str, timeout: float = 10.0) -> tuple[bool, str]:
-    """异步执行 SSH 命令，避免阻塞事件循环。"""
+    """异步执行 SSH 命令，避免阻塞事件循环——生产默认执行器。
+
+    底层实现 _ssh_run 走 paramiko（密码认证，阻塞，线程化调用）；本函数是生产
+    组合根（cli.py）装配进 create_eai_router 的默认 callable，测试经构造注入替换
+    （issue #789，取代模块级 patch seam）。
+    """
     return await asyncio.to_thread(_ssh_run, ip, user, password, command, timeout)
 
 
-def create_eai_router(gui: GuiServer) -> APIRouter:
-    """创建 EAI_BOX 与主机网络路由。"""
+def create_eai_router(gui: GuiServer, *, ssh: Callable[..., Awaitable[tuple[bool, str]]]) -> APIRouter:
+    """创建 EAI_BOX 与主机网络路由。
+
+    ssh（远端命令执行 callable，issue #789）：必填构造注入——生产由 cli.py 装配
+    默认执行器（api/eai.py::ssh），测试注入 fake 隔离网络。
+    """
     router = APIRouter()
     # 单次部署会话状态（同一时刻只允许一个部署任务）
     deploy_state: dict = {"running": False, "deployer": None, "result": None}
