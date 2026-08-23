@@ -22,7 +22,7 @@ from pathlib import Path
 _log = logging.getLogger(__name__)
 
 
-def _spawn_with_file_log(cmd: list[str], log_path: Path, cwd: str | None = None) -> subprocess.Popen:
+def spawn_with_file_log(cmd: list[str], log_path: Path, cwd: str | None = None) -> subprocess.Popen:
     """以文件重定向启动子进程（绝不使用 PIPE）。
 
     Windows 管道缓冲区（4~64KB）满后，若读端不消费，子进程的 stderr/stdout
@@ -43,7 +43,7 @@ def _spawn_with_file_log(cmd: list[str], log_path: Path, cwd: str | None = None)
     return proc
 
 
-def _tail_file(path: Path | None, limit: int = 800) -> str:
+def tail_file(path: Path | None, limit: int = 800) -> str:
     """读文件尾部（进程早退时取错误输出；替代原 PIPE + communicate 的读法）。"""
     if path is None:
         return ""
@@ -86,7 +86,7 @@ def _systemctl_cmd(action: str) -> str:
     return f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user {action} {SERVICE_NAME}"
 
 
-def _port_open(port: int, host: str = "127.0.0.1") -> bool:
+def port_open(port: int, host: str = "127.0.0.1") -> bool:
     try:
         with socket.create_connection((host, port), timeout=0.5):
             return True
@@ -94,7 +94,7 @@ def _port_open(port: int, host: str = "127.0.0.1") -> bool:
         return False
 
 
-def _find_uv() -> str | None:
+def find_uv() -> str | None:
     """定位 uv 可执行文件（PATH + 常见安装路径）。"""
     uv = shutil.which("uv")
     if uv:
@@ -119,10 +119,10 @@ def _ensure_pc_proxy(port: int = PC_PROXY_PORT) -> tuple[subprocess.Popen | None
     返回 (proc, ok, diagnostic)：proc 非空表示由本次启动（需调用方停止），ok 表示端口可用，
     diagnostic 携带详细原因（用于前端展示）。
     """
-    if _port_open(port):
+    if port_open(port):
         return None, True, f"端口 {port} 已监听"
 
-    uv = _find_uv()
+    uv = find_uv()
     if uv is None:
         return (
             None,
@@ -134,15 +134,15 @@ def _ensure_pc_proxy(port: int = PC_PROXY_PORT) -> tuple[subprocess.Popen | None
     cmd = [uv, "run", "--with", "proxy.py", "proxy", "--hostname", "0.0.0.0", "--port", str(port)]
     log_path = Path("data/logs") / f"proxy_console_{datetime.now():%Y%m%d_%H%M%S}.log"
     try:
-        proc = _spawn_with_file_log(cmd, log_path)
+        proc = spawn_with_file_log(cmd, log_path)
     except Exception as exc:  # noqa: BLE001
         return None, False, f"启动 proxy 失败: {exc} (cmd: {' '.join(cmd)})"
 
     for _ in range(60):  # 最多等 30s（首次下载 proxy.py 可能较慢）
-        if _port_open(port):
+        if port_open(port):
             return proc, True, f"已自动启动 ({uv})"
         if proc.poll() is not None:
-            err_text = _tail_file(log_path)
+            err_text = tail_file(log_path)
             return None, False, f"proxy 进程启动后退出 (exit code {proc.returncode})；输出: {err_text or '(无输出)'}"
         time.sleep(0.5)
 
@@ -151,7 +151,7 @@ def _ensure_pc_proxy(port: int = PC_PROXY_PORT) -> tuple[subprocess.Popen | None
         proc.wait(timeout=3)
     except Exception:  # noqa: BLE001
         pass
-    err_text = _tail_file(log_path)
+    err_text = tail_file(log_path)
     return None, False, f"30s 内 proxy 未绑定端口 {port}（首次下载可能超时）；输出: {err_text or '(无输出)'}"
 
 
