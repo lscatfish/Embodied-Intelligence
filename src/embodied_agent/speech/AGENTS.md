@@ -35,6 +35,9 @@
   `send_retry_backoff_s=None`（透传 BridgeConnection，替代已删除的 `_SEND_RETRY_BACKOFF_S` property）。
   模块级新增 `get_pipeline()` 只读访问器（同款 `get_config()` 先例）、`_configure_logging` 改名
   `configure_logging`。
+  注意：三个构造参数（`wakeup_enabled`/`monotonic`/`send_retry_backoff_s`）为 **src 专属**——
+  盒端 `speech_dist/pc_service.py` 无 WS 桥接发送路径（本地 aplay 播放）、无需时钟/退避注入，
+  故盒端 `SpeechPipeline.__init__` 构造签名自此处显式分叉（传输层差异，非漏同步）。
 - `audio_io.py::AudioIO`：`playback_callback` 公开（sounddevice 播放回调契约）、`play_queue_size` 只读快照。
 - `engines/azure_wakeup.py::AzureKeywordWakeWord`：`queue_size` 只读快照、`close()` 生命周期收尾
   （幂等，收编原 `__del__` 直写；feeder 正阻塞 `stream.write` 时不等锁）。

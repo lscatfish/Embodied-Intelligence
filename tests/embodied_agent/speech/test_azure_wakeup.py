@@ -107,3 +107,38 @@ def test_feeder_delivers_queued_pcm(_mock_exists: MagicMock) -> None:
         time.sleep(0.02)
     _stream().write.assert_called_once_with(pcm.tobytes())
     wake.close()
+
+
+@_patch_all(_mock_speechsdk())
+@patch("embodied_agent.speech.engines.azure_wakeup.Path.exists", return_value=True)
+def test_close_returns_promptly_when_feeder_blocks_holding_lock(_mock_exists: MagicMock) -> None:
+    """feeder 正阻塞持锁（SDK 会话结束实测 87~116s）时 close() 限时返回不挂起。
+
+    评审 M2：close() 的 acquire(timeout=0.5) 放弃锁路径须确定性锁定——持锁时
+    close 在超时窗口内返回、锁外完成 stop/close、feeder 见 stream 已清不再写流。
+    """
+    wake = AzureKeywordWakeWord("dummy.table")
+    block = threading.Event()  # 置位前 write 永久阻塞（feeder 持锁）
+    entered_write = threading.Event()  # 标记 feeder 已持锁进入 stream.write
+    stream = _stream()
+    stream.write.side_effect = lambda data: (entered_write.set(), block.wait())[1]
+
+    wake.process(np.zeros(1600, dtype=np.int16))
+    # 确定性：等待 feeder 确实持锁阻塞在 write 上（消除 close/持锁竞态）
+    assert entered_write.wait(timeout=2.0)
+
+    t0 = time.monotonic()
+    wake.close()
+    assert time.monotonic() - t0 < 2.0  # acquire(timeout=0.5) 放弃锁，不挂起
+
+    # 锁外完成收尾：关流 + 停识别器
+    stream.close.assert_called_once()
+    azure_wakeup.speechsdk.KeywordRecognizer.return_value.stop_recognition_async.assert_called_once()
+
+    # 释放 write 阻塞：feeder 拿到锁后再进循环看到 stream 已清（None）即退出，不再写流
+    writes_before = stream.write.call_count
+    block.set()
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline and stream.write.call_count == writes_before:
+        time.sleep(0.05)
+    assert stream.write.call_count == writes_before  # 不再往已关闭的流写

@@ -77,7 +77,9 @@ SpeechPipeline/audio_io/azure_wakeup/eai_bridge 在 deploy 包有手工维护的
 ## 测试结果
 
 - `tests/embodied_agent/speech/`：99 passed, 16 skipped（模型/环境守卫，既有）
-- 全量 `uv run pytest tests/ -v` 待交付前跑
+- 全量 `uv run pytest tests/ -v`：**1961 passed / 35 skipped / 0 failed**（交付前两次复跑确认，最后一次 30.7s）
+- 全量曾出现一次 `tests/simulator/` 8 个时序/端口类测试瞬时失败（xdist 并行抖动，
+  与本次 speech 改动零文件面重叠），立即重跑两次均全绿
 - 副本 diff 校验：audio_io 三副本逐字节同；azure_wakeup 双副本仅 import 差异（既有基线结构）；
   eai_bridge src↔bridge_dist 仅 import 差异 + 既有 `_WsLogPushSink` 漂移；pc_service src↔speech_dist 仅传输层差异
 
