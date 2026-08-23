@@ -32,8 +32,10 @@ def _monitor(probes: _Probes, *, config: AppConfig, health_client=None, **kwargs
     """经描述符表装配显式注入探活：测试中换绑 probes.* 即对监控器生效（lambda 迟绑定）。
 
     speech 走 `make_speech_probe` 适配器（WS 捷径 + HTTP 兜底语义在 speech 模块）；
-    `health_client` 注入适配器作为受控 http client fake（None 时适配器惰性创建）。
+    `health_client` 注入适配器作为受控 http client fake（None 时适配器惰性创建）；
+    `close=` 钩子注册进描述符，锁 monitor.close() 连带释放适配器 client。
     """
+    speech_probe = make_speech_probe(lambda: probes.speech_connected, url=config.speech_url, client=health_client)
     probes_map: dict[ServiceId, ProbeDescriptor] = {
         "robot": ProbeDescriptor(
             "active_probe",
@@ -53,10 +55,7 @@ def _monitor(probes: _Probes, *, config: AppConfig, health_client=None, **kwargs
             ok_message="已连接",
             fail_message=f"不可达（{config.ai_base_url}）",
         ),
-        "speech": ProbeDescriptor(
-            "connection",
-            make_speech_probe(lambda: probes.speech_connected, url=config.speech_url, client=health_client),
-        ),
+        "speech": ProbeDescriptor("connection", speech_probe, close=speech_probe.close),
     }
     return SystemHealthMonitor(probes=probes_map, **kwargs)
 
@@ -165,6 +164,8 @@ async def test_speech_disconnected_falls_back_to_existing_health_endpoint(tmp_pa
     assert speech.evidence_source == "connection"
     health_client.get.assert_called_once_with("http://speech-box:8765/health", timeout=2.0)
     await monitor.close()
+    # 锁 close 接线（issue #814）：monitor.close() 经描述符 close 钩子释放适配器 httpx client
+    health_client.close.assert_called_once_with()
 
 
 @pytest.mark.asyncio

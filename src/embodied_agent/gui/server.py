@@ -84,8 +84,20 @@ class GuiServer:
         """组合根装配五项探活描述符表（issue #814）：active_probe 型消息文案随描述符走。
 
         speech 用 `make_speech_probe` 适配器——WS 已连接捷径 + HTTP `/health` 兜底
-        两段式语义整体在 speech 模块（issue #410/#814），httpx client 生命周期随适配器。
+        两段式语义整体在 speech 模块（issue #410/#814），httpx client 生命周期随适配器，
+        经 `close=` 钩子由 monitor.close() 连带释放。ai 消息与 speech url 走 callable
+        每次探活现读：config_committer 对 `ai_base_url` / `speech_url` 运行时热应用后
+        下一次探活即反映（与旧实现每次刷新现读 config 行为等价，issue #814）。
         """
+        speech_probe = make_speech_probe(
+            lambda: self._override_speech_connected(ctx.speech.is_connected),
+            url=lambda: self.config.speech_url,
+        )
+
+        async def _ai_status() -> tuple[bool, str]:
+            ok = await self._override_probe("ai", ctx.ai.probe)()
+            return ok, ("已连接" if ok else f"不可达（{self.config.ai_base_url}）")
+
         return {
             "robot": ProbeDescriptor(
                 "active_probe",
@@ -99,19 +111,8 @@ class GuiServer:
                 ok_message="已连接（探活通过）",
                 fail_message="未连接（无法与 VisionMaster 通信，核对 vision_host:vision_port 与 VM 服务）",
             ),
-            "ai": ProbeDescriptor(
-                "active_probe",
-                lambda: self._override_probe("ai", ctx.ai.probe)(),
-                ok_message="已连接",
-                fail_message=f"不可达（{self.config.ai_base_url}）",
-            ),
-            "speech": ProbeDescriptor(
-                "connection",
-                make_speech_probe(
-                    lambda: self._override_speech_connected(ctx.speech.is_connected),
-                    url=self.config.speech_url,
-                ),
-            ),
+            "ai": ProbeDescriptor("active_probe", _ai_status),
+            "speech": ProbeDescriptor("connection", speech_probe, close=speech_probe.close),
         }
 
     def set_health_probes(

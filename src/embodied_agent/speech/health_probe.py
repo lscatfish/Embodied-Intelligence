@@ -178,26 +178,35 @@ class SpeechProbe:
 
     `connected` 为 WS 连接判断 callable；已连接即返回 `(True, "已连接")`，不发 HTTP
     （捷径是优化不是分叉，#410 注释口径保留）；未连接时经 `probe_speech_health_sync`
-    兜底（就绪判定唯一实现仍是本模块）。httpx client 惰性创建（共享 SSLContext，
-    issue #355），`close()` 释放；构造可注入 `client`（测试传受控 fake）。
+    兜底（就绪判定唯一实现仍是本模块）。`url` 支持 `str` 或 `Callable[[], str]`
+    （callable 每次探活现读，随 config_committer 对 `speech_url` 的运行时热应用即时
+    反映，issue #814 行为等价）。httpx client 惰性创建（共享 SSLContext，issue #355），
+    `close()` 释放；构造可注入 `client`（测试传受控 fake）。
     """
 
-    def __init__(self, connected: Callable[[], bool], *, url: str, client: httpx.Client | None = None) -> None:
+    def __init__(
+        self,
+        connected: Callable[[], bool],
+        *,
+        url: str | Callable[[], str],
+        client: httpx.Client | None = None,
+    ) -> None:
         self._connected = connected
-        self._url = url
+        self._url_factory = url if callable(url) else lambda: url
         self._client = client
 
     async def __call__(self) -> tuple[bool, str]:
         # WS 优先捷径（保留）：已连接就不发 HTTP，是优化不是分叉
         if self._connected():
             return True, "已连接"
+        url = self._url_factory()
 
         def _sync_check() -> tuple[bool, str]:
             try:
                 if self._client is None:
                     self._client = new_client()  # 共享 SSLContext，消除证书初始化暗账（issue #355）
                 result = probe_speech_health_sync(
-                    self._url,
+                    url,
                     timeout=2.0,
                     wording=WORDING_HEALTH_MONITOR,
                     client=self._client,
@@ -218,12 +227,13 @@ class SpeechProbe:
 def make_speech_probe(
     connected: Callable[[], bool],
     *,
-    url: str,
+    url: str | Callable[[], str],
     client: httpx.Client | None = None,
 ) -> SpeechProbe:
     """构造语音健康探活适配器（健康监控描述符表装配用，issue #814）。
 
     两段式语义整体在此：WS 已连接捷径 + HTTP `/health` 兜底，就绪判定唯一实现仍在本
     模块（issue #410 纪律不破）；httpx client 生命周期随对象走，`close()` 释放。
+    `url` 可传字符串或 callable（callable 每次探活现读，随 `speech_url` 热应用即时反映）。
     """
     return SpeechProbe(connected, url=url, client=client)

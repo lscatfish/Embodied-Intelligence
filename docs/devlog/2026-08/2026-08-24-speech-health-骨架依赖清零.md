@@ -70,12 +70,33 @@
 
 - `uv run pytest tests/embodied_agent/net/test_speech_endpoints.py tests/embodied_agent/gui/test_speech_location_switch.py tests/embodied_agent/gui/test_inference_location.py`：31 passed
 - `uv run pytest tests/embodied_agent/gui/test_health_monitor.py tests/embodied_agent/speech/test_health_probe.py tests/embodied_agent/gui/test_service_status.py tests/embodied_agent/gui/test_precheck.py`：42 passed
-- 全量：`uv run pytest tests/` 全绿（见下）
-- `uv run ruff check src/ tests/` 通过、`uv run ruff format src/ tests/` 无改动
+- 全量：`uv run pytest tests/` 1984 passed、16 skipped（唯一失败为 sim WebGL 环境抖动，单独重跑通过）
+- `uv run ruff check src/ tests/` 通过；本次改动文件逐个 `ruff format --check` 均 already formatted
+  （未跑全量 `ruff format src/ tests/`——`src/simulator/`、`tests/simulator/` 存在既有格式漂移，
+  不在本票白名单，未触碰）
+
+## 评审修复（2026-08-24 双轴评审后）
+
+双轴评审（`.scratch/reviews/refactor-815-814-spec.md` / `-standards.md`）发现后逐条修复：
+
+- **Spec 1（major）**：`gui/server.py::_build_health_probes` 的 speech 描述符补
+  `close=speech_probe.close` 钩子——`monitor.close()` 连带释放语音适配器惰性创建的 httpx client；
+  `test_health_monitor.py` 的 speech 兜底用例补 `health_client.close.assert_called_once_with()`
+  锁该接线（防回归）。
+- **Spec 2（minor）**：ai fail_message 与 speech url 恢复每次刷新现读——`make_speech_probe` 的
+  `url` 参数支持 `str | Callable[[], str]`（callable 每次探活现读）；ai 描述符改自持消息型异步
+  探活（消息内现读 `config.ai_base_url`）。config_committer 对 `ai_base_url`/`speech_url` 运行时
+  热应用后下一次探活即反映，与旧实现每次刷新现读行为等价。
+- **Spec 3（minor）**：`docs/design/13-pluggable-agent-remaining.md` 活盘点表把 `config.py:10`、
+  `health.py:17` 两行标记已解决（#815/#814），第 1 节顶层骨架行与「修复方向」1/2 同步更新；
+  `2026-08-14` 历史 devlog 不动。
+- **Standards 1（nit）**：本 devlog「测试结果」节 ruff format 措辞改如实口径（仅改动文件核对
+  已格式化，未跑全量，sim 既有漂移不触碰）。
+- **Standards 2（nit）**：`net/__init__.py` docstring 补 HTTP 语音服务端点值对象条目。
 
 ## 遗留问题或下一步计划
 
-- `docs/design/13-pluggable-agent-remaining.md` 的盘点表与 `2026-08-14` 历史 devlog 仍含旧
-  `speech/endpoints` 引用（历史记录，非活引用；不在本次白名单内，未改）。
+- `2026-08-14` 历史 devlog 仍含旧 `speech/endpoints` 引用（历史会话记录，非活引用，不改）；
+  `docs/design/13-pluggable-agent-remaining.md` 活盘点表已随评审修复把 #815/#814 两行标记已解决。
 - 9000 WS / 8081 日志 ingest / 部署包 .env 模板占位值不在 `SpeechEndpoints` 收编边界内（ADR 0008 不变）。
 - eai_box 被动心跳不改为主动探活（架构事实，非 #814 范围）。

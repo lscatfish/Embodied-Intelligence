@@ -27,7 +27,7 @@
 | **robot** | ❌ 未验收 | #680 表「其余模块 未排期」→ 子票 #816 |
 | **motion** | ❌ 未验收 | 同上 → 子票 #817 |
 | **camera** | ❌ 未验收 + 兼容 shim 无删除时限 | 同上 → 子票 #818 |
-| **顶层骨架（config/health/runtime_config 等）** | ❌ **反向依赖违规（本次新发现）** | → 子票 #813/#814/#815 |
+| **顶层骨架（config/health/runtime_config 等）** | 🔶 部分清零（config/health 已解决 #815/#814；runtime_config 剩 #813） | #815/#814 已消除 2/8 处 → 剩 #813 |
 
 ## 2. 新发现：顶层骨架 → 领域层反向 import（规范 §6 硬规则违规）
 
@@ -35,8 +35,8 @@
 
 | 文件：行 | import 对象 | 用途 |
 | ------ | ------ | ------ |
-| `config.py:10` | `speech.endpoints.DEFAULT_SPEECH_ENDPOINTS` | `AppConfig.speech_url` 字段默认值 |
-| `health.py:17` | `speech.health_probe`（WORDING_HEALTH_MONITOR / probe_speech_health_sync） | 语音 HTTP 探活兜底 |
+| `config.py:10` | ~~`speech.endpoints.DEFAULT_SPEECH_ENDPOINTS`~~ | ~~`AppConfig.speech_url` 字段默认值~~（✅ #815 已解决：值对象下沉 `net/speech_endpoints.py`，config 向下消费） |
+| `health.py:17` | ~~`speech.health_probe`（WORDING_HEALTH_MONITOR / probe_speech_health_sync）~~ | ~~语音 HTTP 探活兜底~~（✅ #814 已解决：探活描述符注册表化，两段式语义随 `make_speech_probe` 适配器归还 speech 模块） |
 | `runtime_config.py:14-18` | `agent.tasks.observation_stations` | 观测站位配置 create/校验 |
 | `runtime_config.py:19` | `calibration.placement.correction.PlacementCorrectionStore` | 放置校正数据校验 |
 | `runtime_config.py:20` | `camera.store.CameraModelStore` | 相机模型指纹校验 |
@@ -50,8 +50,8 @@
 
 ### 修复方向（子票，文件面零重叠可并行）
 
-1. **#815 SpeechEndpoints 下沉 net/**（建议先行）：值对象零 I/O，随依赖方向下沉骨架层；speech 与 config 均向下消费；不留 re-export（ADR 0017 前例）。
-2. **#814 health 探活描述符注册表化**：speech 两段式探活（WS 捷径 + HTTP 兜底）整体归还 speech 模块的适配器工厂，monitor 改收 `probes: Mapping[ServiceId, ProbeDescriptor]`——顺带把「加服务改 N 处」收敛为「登记一行」。
+1. **#815 SpeechEndpoints 下沉 net/**（✅ 已解决）：值对象零 I/O，随依赖方向下沉骨架层；speech 与 config 均向下消费；不留 re-export（ADR 0017 前例）。
+2. **#814 health 探活描述符注册表化**（✅ 已解决）：speech 两段式探活（WS 捷径 + HTTP 兜底）整体归还 speech 模块的适配器工厂，monitor 改收 `probes: Mapping[ServiceId, ProbeDescriptor]`——顺带把「加服务改 N 处」收敛为「登记一行」。
 3. **#813 runtime_config 配置项注册表化**：定义 `RuntimeConfigItem` 契约（key/kind/create_default/validate），描述符归还各 owner 模块，cli 组合根装配条目表；行为等价是硬约束（现有测试零改动通过）。
 
 ## 3. 未验收模块评估（robot / motion / camera）
