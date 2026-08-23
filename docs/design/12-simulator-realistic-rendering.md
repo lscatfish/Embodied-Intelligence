@@ -66,7 +66,7 @@ baseColor + metallic + roughness（涂漆面加 clearcoat）。理由：three.js
 
 - 独立 JSON 档案目录入库（`simulator_materials/*.json`），`simulator.yaml` 只写**激活材质名**（保持该文件"现场手工调参"单一职责）；`config/mount.py` 白名单登记新节。
 - 切换入口 = 面板 UI + 对外 API 双通道（API 面向 Agent 测试脚本回归）。
-- 桌面三档：**喷漆钢板**（真机现状：metallic 适中 + 低 roughness 或 clearcoat 表现漆面光泽带——参照图顶部边缘可见）/ **白纸**（metallic 0、roughness 高；注意纸面中央眩光斑，roughness 略降或后处理）/ **反光面**（低 roughness）。托盘一档。
+- 桌面三档：**喷漆钢板**（真机现状：metallic 适中 + 低 roughness 或 clearcoat 表现漆面光泽带——参照图顶部边缘可见）/ **白纸**（metallic 0、roughness 高；注意纸面中央眩光斑，roughness 略降或后处理）/ **反光面**（低 roughness）。托盘一档：**A4 纸**（真机托盘面为 A4 打印纸：白、金属度 0、高 roughness 哑光，与白纸桌面档同族参数）。
 - **方块侧面按真机改白/浅灰哑光**（现状中灰 0x646464 与真机不符）——物理上方块会翻倒（mujoco 已支持），翻倒后侧面朝上可见，不是"看不见的面"；白色侧面天然保持「翻倒方块视觉检测不到」语义（#503：彩色只在局部 +Z 贴纸面）。
 - 不开放切换的表面（托盘槽色块、任务卡底板等）：写死默认哑光参数，不占切换入口。
 

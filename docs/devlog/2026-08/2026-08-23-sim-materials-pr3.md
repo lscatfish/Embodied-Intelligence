@@ -129,3 +129,14 @@ GET/POST 语义、materials.js 描述、测试段）改为 per-surface 归组口
 调参后全量验证：`uv run pytest tests/ -q` → **1961 passed / 16 skipped**（16 个
 skipif 为既有登记守卫；材质变更后 webgl 六色色域命中等语义测试真跑全绿）、
 `uv run ruff check src/ tests/` 通过。
+
+## 跟进：托盘材质改 A4 纸（2026-08-23，owner 现场指正）
+
+PR #764 合入后 owner 指正：真机托盘面材质是 A4 打印纸（PR-3 调参时参照图托盘区被纸
+覆盖、无参照，tray_default 维持了旧暖灰占位）。本跟进分支（feat/sim-tray-a4-material）：
+
+- `simulator_materials/tray_default.json`：0x786e64/0.8 → `0xfafafa` / roughness 0.85 /
+  metalness 0（白纸同族哑光参数），label「托盘默认」→「A4 纸」；
+- 视觉验证：`_scratch/tune_materials.py` 出图托盘板呈白纸观感、六槽色块对比度正常；
+- 文档同步：根 AGENTS.md 速查表、设计文档 §4.2（托盘一档 = A4 纸）、
+  src/simulator/AGENTS.md（方块侧面白化去「占位」字样——PR-3 调参已定稿）。
