@@ -239,7 +239,7 @@ class OpenCVDetectBackend:
         """
         color_en = to_en(color)
         profile = self.color_profiles.profile_for(waypoint, color_en)
-        detections = await asyncio.to_thread(self._detect_sync, path, color, waypoint)
+        detections = await asyncio.to_thread(self.detect_sync, path, color, waypoint)
 
         # 存档缺省（模块 1 已发布、模块 2 未标定的窗口期）：槽检测明确业务错误，
         # 不静默用错平面——空检帧同样拒绝（不能只按「有检出才拦」）
@@ -335,7 +335,7 @@ class OpenCVDetectBackend:
         """颜色标定页用：全 6 色扫描汇总候选色块（委托 DetectionService，策略=档案∪默认并集）。"""
         return self._detection.find_candidates(image, waypoint)
 
-    def _detect_sync(self, path: str, color: str, waypoint: str | None = None) -> list[dict]:
+    def detect_sync(self, path: str, color: str, waypoint: str | None = None) -> list[dict]:
         """同步检测（在 to_thread 中执行，不阻塞事件循环）。waypoint 有颜色档案时按档案过滤。"""
         image = cv2.imread(path)
         if image is None:
