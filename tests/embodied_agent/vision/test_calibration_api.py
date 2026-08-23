@@ -686,10 +686,13 @@ class TestFullSessionFlow:
         """质量门：3 档每档只确认 6 点（18/27 < 67%）→ 覆盖率偏低警告（不阻断）。
 
         fail_calls 按检测调用序号计：locate 步先消耗 4 次调用（粗定位 3 帧 + 复检
-        1 帧，issue #734），扫点第 i 点 = 调用序号 i+4。
+        1 帧，issue #734）；抬高档首点前档首实测探针额外消耗调用（issue #773：
+        档 2 首点前 5 次 = 基准高度 2 帧 + 当档 X/Y 探针 3 帧；档 3 首点前 3 次
+        = 当档探针，基准高度已缓存）——档 1 点 p = 调用 p+4，档 2 点 p = p+9，
+        档 3 点 p = p+12。
         """
         client, _, detection, store = session_app
-        detection.fail_calls = {10, 11, 12, 19, 20, 21, 28, 29, 30}  # 扫点点 6..8/15..17/24..26
+        detection.fail_calls = {10, 11, 12, 24, 25, 26, 36, 37, 38}  # 扫点点 6..8/15..17/24..26
 
         _start_anchor_sweep_all(client)
         view = client.get("/api/calibration/homography/session").json()

@@ -16,8 +16,10 @@ prepare / confirm / skip / view，无 run）；anchor 锚定前置到 start 旁�
    显式报错）；步长未手填时按像素-per-mm + 照片分辨率自动反算铺满视野；收尾记
    sweep_base_pose + 可达性硬闸（#632 自 anchor 步迁入本步——步长敲定后才可判）；
 3. sweep（必需，多点步）：多档高度（标准 / +5cm / +10cm，可配）各扫一遍网格——
-   confirm 逐点推进（载荷 ``{"index": n}`` 可指定重扫），抬高档步距按距离比例放大，
-   检测目标 = 标定块彩色顶面，点对合成沿用平移恒等式 world = F + (P_obs − P_i)；
+   confirm 逐点推进（载荷 ``{"index": n}`` 可指定重扫），抬高档步长按档首实测
+   比例放大（issue #773：光心工作高度不定，不信法兰距离比；自动步长会话抬高档
+   角点实拍验证不出画），检测目标 = 标定块彩色顶面，点对合成沿用平移恒等式
+   world = F + (P_obs − P_i)；
 4. review（必需）：复核——confirm 载荷带 ``{"index"}`` 为单点重扫、缺省即 finish
    求解模型（含畸变自标定，结构化 DLT + Nelder-Mead）→ 质量闸 → 直接发布相机模型
    （平面存档缺省，模块 2 plane/session 另行标定）。
@@ -47,7 +49,14 @@ except ImportError:
 from embodied_agent.calibration.homography.capture_utils import capture_for_session, detect_frame
 from embodied_agent.calibration.homography.cup_eccentricity import CupEccentricityError, solve_cup_eccentricity
 from embodied_agent.calibration.homography.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
-from embodied_agent.calibration.homography.locate import Locator
+from embodied_agent.calibration.homography.locate import (
+    FRAME_MARGIN_RATIO,
+    ROUGH_OFFSET_M,
+    Locator,
+    auto_grid_steps_mm,
+    block_half_extents_px,
+    solve_pixel_jacobian,
+)
 from embodied_agent.calibration.homography.reachability import (
     parse_tier_raises,
     tier_step_m,
@@ -92,6 +101,14 @@ TIP_TOUCH_Z_WINDOW_M = 0.008
 # 与期 1 可辨识性闸互补——闸保不犯错，警告引导铺满）。3072 图宽下 ≈1382px，
 # 依据期 2 现场目标：覆盖半径 ≥1200px。
 COVERAGE_WARN_RATIO = 0.45
+
+# 角点实拍验证（issue #773）：自动步长由档中心局部雅可比线性反算，大偏移下透视
+# 非线性使角点实际位移超出线性预测（合成斜装场景实测超冲 4%~17%）——线性模型管
+# 不到角点，「铺满不出画」硬约束只能靠实拍兜底：逐角点移到位拍帧，块 bbox 连余量
+# 须在画内；出画/掉检 → 双轴等比收缩重验。每轮 ×0.9、至多 3 轮（覆盖 ~27% 超冲），
+# 仍出画显式报错，不静默放行。
+_FIT_SHRINK = 0.9
+_FIT_MAX_SHRINK_ROUNDS = 3
 
 
 class HomographySessionError(Exception):
@@ -193,6 +210,20 @@ class CameraCalibrationSession:
     locate_samples: list[dict] = field(default_factory=list)
     locate_jacobian: tuple[tuple[float, float], tuple[float, float]] | None = None
     locate_rounds: int = 0
+    # 步长来源标记（locate 收尾写入）：True = 自动反算（扫点前逐档实拍验证角点不出画）；
+    # False = 人工手填（抬高档只按实测比例缩放，不重算铺满、不验证）
+    steps_auto: bool = False
+    # 基准高度实测像素尺度（px/m，首次抬高档探针时在 sweep_base 处补测，一会话一次）：
+    # 档间比例证据的基准——粗定位雅可比量于观察位而非归中位，透视下两者可差 10%+，
+    # 不可借用作比例基准（issue #773）
+    measured_base_px_per_m: float | None = None
+    # 各档步长裁决缓存（米，键 = 档序号）：档 0 = 基准步长（locate 反算/手填原值），
+    # 抬高档 = 档首实测后重算/缩放（自动会话再经角点实拍验证）；scan 消费；
+    # 固定倍率覆盖（US23）时不走实测
+    measured_tier_steps: dict[int, tuple[float, float]] = field(default_factory=dict)
+    # 抬高档实测像素尺度比例（当档实测 X 列幅值 ÷ 基准高度实测尺度）：档首探针写入，
+    # view 暴露（每档独立实测的直接证据，issue #773）
+    measured_tier_ratios: dict[int, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.records:
@@ -210,22 +241,29 @@ class CameraCalibrationSession:
         """当前档 X 步长（米，旧单步长口径保留——预检/日志等单值消费方）。"""
         return self.tier_step_xy(obs_z, scale=scale)[0]
 
+    @property
+    def base_step_xy_mm(self) -> tuple[float, float]:
+        """基准档 (X, Y) 步长（mm；Y 缺省与 X 同值）。仅在 locate 收尾后可达。"""
+        return (self.grid_step_mm, self.grid_step_mm if self.grid_step_y_mm is None else self.grid_step_y_mm)
+
     def tier_step_xy(self, obs_z: float, *, scale: float = 0.0) -> tuple[float, float]:
         """当前档 (X, Y) 双步长（米，issue #670 期 2 可变长宽比）。
 
         Y 步长 = X 步长公式独立套用 grid_step_y_mm（None 时与 X 同值）；
         公式单点实现于 homography/reachability.tier_step_m（与可达性判定共用，issue #632）。
 
-        scale=0（默认配置）按几何距离比自动放大（抬高档距锚点更远、相似三角形）；
+        scale=0（默认配置）按几何距离比自动放大（抬高档距锚点更远、相似三角形）——
+        法兰距离比仅余两个消费方：可达性预估（高估=安全方向）与固定倍率覆盖外的
+        旧口径；sweep 实际扫点步长由档首实测裁决（issue #773，不信法兰距离比）。
         scale>0 为固定倍率覆盖（US23 物理常数进配置）。
 
         仅在 locate 步完成后可达（步长已敲定、anchor 已由 start 前置记录，issue #734）。
         """
         anchor_z = self.anchor["z"]
-        step_y_mm = self.grid_step_mm if self.grid_step_y_mm is None else self.grid_step_y_mm
+        base_x_mm, base_y_mm = self.base_step_xy_mm
         return (
             tier_step_m(
-                self.grid_step_mm,
+                base_x_mm,
                 obs_z,
                 anchor_z,
                 self.raises_m,
@@ -233,7 +271,7 @@ class CameraCalibrationSession:
                 scale=scale,
             ),
             tier_step_m(
-                step_y_mm,
+                base_y_mm,
                 obs_z,
                 anchor_z,
                 self.raises_m,
@@ -266,6 +304,9 @@ class CameraCalibrationSession:
             ),
             "locate_stage": self.locate_stage,
             "locate_rounds": self.locate_rounds,
+            "steps_auto": self.steps_auto,
+            # 各档实测尺度比例（按档序号对齐，未实测的档为 None；issue #773）
+            "measured_tier_ratios": [self.measured_tier_ratios.get(i) for i in range(len(self.raises_m))],
         }
 
 
@@ -495,24 +536,21 @@ class SweepPointScanner:
         base = session.sweep_base_pose
         session.tier_index = tier_index
         tier_z = base.z + session.raises_m[tier_index]
-        step_x_m, step_y_m = session.tier_step_xy(
-            base.z, scale=float(getattr(self._config, "camera_tier_step_scale", 0.0))
-        )
+        scale = float(getattr(self._config, "camera_tier_step_scale", 0.0))
+        if scale > 1e-9:
+            # 固定倍率覆盖（US23 物理常数进配置）：旧语义零变化，不做档首实测
+            step_x_m, step_y_m = session.tier_step_xy(base.z, scale=scale)
+        else:
+            # 每档步长裁决（issue #773）：档首实测/角点验证，结果缓存于会话
+            step_x_m, step_y_m = await self._resolve_tier_steps(session, tier_index, base)
         dx, dy = session.shape.offsets(step_x_m, step_y_m)[local_index]
         await self._motion.move_sweep(replace(base, x=base.x + dx, y=base.y + dy, z=tier_z))
         pose_i = await robot.get_pose()  # 实测位姿：恒等式按实际到达位置合成
 
-        image_path = await capture_for_session(self._get_context, HomographySessionError)
-        image = await asyncio.to_thread(cv2.imread, image_path)
-        if image is None:
-            raise HomographySessionError(f"无法读取图像: {image_path}")
+        detections, _image_size, image_filename, profile_status = await self._capture_frame(session)
         color = session.color
-        # OpenCV 模式：仅档案策略（无档案回退默认）；VM 模式：保持纯默认阈值
-        detections, profile_status = await detect_frame(
-            self._detection, image, color, session.waypoint, vision_backend=self._config.vision_backend
-        )
         record = session.records[tier_index][local_index]
-        record.image_filename = Path(image_path).name
+        record.image_filename = image_filename
         if detections:
             det = detections[0]
             anchor = session.anchor
@@ -569,6 +607,180 @@ class SweepPointScanner:
             "collected": session.tier_index * points_per_tier + session.point_index,
             "total": total,
         }
+
+    async def _capture_frame(self, session: CameraCalibrationSession):
+        """拍一帧并检测标定色块 → (detections, (图宽, 图高), 文件名, 档案状态)。
+
+        OpenCV 模式：仅档案策略（无档案回退默认）；VM 模式：保持纯默认阈值。
+        零检测的失败语义由调用方决定（扫点 = 记 skipped；档首实测 = 显式报错）。
+        """
+        image_path = await capture_for_session(self._get_context, HomographySessionError)
+        image = await asyncio.to_thread(cv2.imread, image_path)
+        if image is None:
+            raise HomographySessionError(f"无法读取图像: {image_path}")
+        detections, profile_status = await detect_frame(
+            self._detection, image, session.color, session.waypoint, vision_backend=self._config.vision_backend
+        )
+        height, width = image.shape[:2]
+        return detections, (int(width), int(height)), Path(image_path).name, profile_status
+
+    async def _resolve_tier_steps(
+        self, session: CameraCalibrationSession, tier_index: int, base: RobotPose
+    ) -> tuple[float, float]:
+        """档步长裁决（issue #773）：返回该档 (X, Y) 步长（米），结果缓存于
+        ``session.measured_tier_steps``（同档重扫单点不重复实测/验证）。
+
+        - 档 0：基准步长直接沿用（locate 收尾已按 #771 机制反算铺满；不叠角点
+          验证——首点空检必须保持「记 skipped 继续」的既有语义，issue #94/#129）；
+        - 抬高档：档首探针在当档高度实测完整像素雅可比（方向+尺度皆当档实测，
+          不借基准档方向）——自动步长会话按当档雅可比重算铺满步长（并过角点验证），
+          手填步长会话按实测比例反向放大（ratio < 1 → 步长 = 手填值 ÷ ratio，
+          保持像素覆盖；尊重人工覆盖意图，不重算铺满）。
+          光心工作高度不定（安装偏移未知且不定），不信法兰高度/焦距常量。
+        """
+        if tier_index in session.measured_tier_steps:
+            return session.measured_tier_steps[tier_index]
+        if tier_index == 0:
+            step_x_m, step_y_m = tuple(v / 1000.0 for v in session.base_step_xy_mm)
+            session.measured_tier_steps[0] = (step_x_m, step_y_m)
+            return step_x_m, step_y_m
+        jacobian_tier, det0, image_size, ratio = await self._measure_tier_jacobian(session, tier_index, base)
+        session.measured_tier_ratios[tier_index] = ratio
+        if session.steps_auto:
+            max_index_x, max_index_y = session.shape.max_indices()
+            try:
+                step_x_mm, step_y_mm = auto_grid_steps_mm(
+                    jacobian_tier,
+                    image_size=image_size,
+                    max_index_x=max_index_x,
+                    max_index_y=max_index_y,
+                    block_extent_px=block_half_extents_px(det0),
+                )
+            except ValueError as exc:
+                raise HomographySessionError(f"档 {tier_index + 1} 步长实测重算失败：{exc}（issue #773）") from exc
+            step_x_m, step_y_m = await self._fit_steps_to_frame(
+                session, tier_index, base, step_x_mm / 1000.0, step_y_mm / 1000.0
+            )
+        else:
+            # 手填步长：抬高档块像素变小（ratio < 1），保持像素覆盖须反向放大步长
+            step_x_m, step_y_m = tuple(v / 1000.0 / ratio for v in session.base_step_xy_mm)
+        session.measured_tier_steps[tier_index] = (step_x_m, step_y_m)
+        self._log(
+            "camera_model_tier_scale",
+            f"档 {tier_index + 1} 尺度实测：比例 {ratio:.3f}（相对基准高度实测），"
+            f"步长裁决 X {step_x_m * 1000:.0f}mm / Y {step_y_m * 1000:.0f}mm"
+            f"（{'自动重算+角点验证' if session.steps_auto else '手填步长按实测比例放大'}）",
+        )
+        return step_x_m, step_y_m
+
+    async def _measure_tier_jacobian(
+        self, session: CameraCalibrationSession, tier_index: int, base: RobotPose
+    ) -> tuple[tuple[tuple[float, float], tuple[float, float]], dict, tuple[int, int], float]:
+        """档首全量实测（issue #773）：在当档高度、归中观察位 xy 上做 X/Y 各一次已知
+        偏移（复用粗定位偏移量 ROUGH_OFFSET_M——同一「光心附近小偏移实测尺度」语义），
+        实测当档完整像素雅可比；首次抬升前在 sweep_base 处补测基准高度像素尺度
+        （px/m，一会话一次）作档间比例基准。返回 (当档雅可比, 基准帧检测, 图像尺寸,
+        比例)。实测帧零检测或比例越物理边界（0.5~2.0）显式报错，不静默退回法兰距离比。"""
+        robot = _require_robot(self._robot)
+        if session.measured_base_px_per_m is None:
+            await self._motion.move_sweep(base)
+            det_b0, _ = await self._capture_detect_block(session, tier_index, "基准高度基准帧")
+            pose_b0 = await robot.get_pose()
+            await self._motion.move_sweep(replace(base, x=base.x + ROUGH_OFFSET_M))
+            det_b1, _ = await self._capture_detect_block(session, tier_index, "基准高度偏移帧")
+            pose_b1 = await robot.get_pose()
+            session.measured_base_px_per_m = math.hypot(
+                det_b1["center_u"] - det_b0["center_u"], det_b1["center_v"] - det_b0["center_v"]
+            ) / (pose_b1.x - pose_b0.x)
+        tier_z = base.z + session.raises_m[tier_index]
+        center = replace(base, z=tier_z)
+        # 三点样本（当档中心 / +X / +Y，记实测位姿）→ 复用粗定位同一雅可比解算
+        # （solve_pixel_jacobian，同一功能单点实现）
+        await self._motion.move_sweep(center)
+        det0, image_size = await self._capture_detect_block(session, tier_index, "基准帧")
+        samples = [{"pixel": (det0["center_u"], det0["center_v"]), "pose": await robot.get_pose()}]
+        await self._motion.move_sweep(replace(center, x=center.x + ROUGH_OFFSET_M))
+        det_x, _ = await self._capture_detect_block(session, tier_index, "X 偏移帧")
+        samples.append({"pixel": (det_x["center_u"], det_x["center_v"]), "pose": await robot.get_pose()})
+        await self._motion.move_sweep(replace(center, y=center.y + ROUGH_OFFSET_M))
+        det_y, _ = await self._capture_detect_block(session, tier_index, "Y 偏移帧")
+        samples.append({"pixel": (det_y["center_u"], det_y["center_v"]), "pose": await robot.get_pose()})
+        try:
+            jacobian_tier = solve_pixel_jacobian(samples)
+        except ValueError as exc:
+            raise HomographySessionError(f"档 {tier_index + 1} 尺度实测样本不可解：{exc}（issue #773）") from exc
+        ratio = math.hypot(jacobian_tier[0][0], jacobian_tier[1][0]) / session.measured_base_px_per_m
+        if not 0.5 <= ratio <= 2.0:
+            raise HomographySessionError(
+                f"档 {tier_index + 1} 尺度实测比例异常（{ratio:.2f}，物理范围 0.5~2.0）"
+                "——疑似实测帧误检，请确认视野内只有标定块后重扫该点（issue #773）"
+            )
+        return jacobian_tier, det0, image_size, ratio
+
+    async def _fit_steps_to_frame(
+        self,
+        session: CameraCalibrationSession,
+        tier_index: int,
+        base: RobotPose,
+        step_x_m: float,
+        step_y_m: float,
+    ) -> tuple[float, float]:
+        """角点实拍验证（issue #773）：逐角点移到位拍帧，块 bbox 连余量
+        （FRAME_MARGIN_RATIO × 图宽，与 locate 余量口径一致）须在画内；出画/掉检
+        → 双轴等比收缩 ×_FIT_SHRINK 重验，至多 _FIT_MAX_SHRINK_ROUNDS 轮仍出画
+        显式报错（不静默放行）。块被画面裁切时可见轮廓 bbox 必贴画面边缘、余量
+        检查必失败，故部分出画也能可靠识别。"""
+        tier_z = base.z + session.raises_m[tier_index]
+        max_index_x, max_index_y = session.shape.max_indices()
+        unit_offsets = session.shape.offsets(1.0, 1.0)
+        corners = [(dx, dy) for dx, dy in unit_offsets if abs(dx) == max_index_x and abs(dy) == max_index_y]
+        if not corners:
+            # cross5 等无对角点形状：退到单轴极值点并集（边中点），仍覆盖各轴最坏位移
+            corners = [(dx, dy) for dx, dy in unit_offsets if abs(dx) == max_index_x or abs(dy) == max_index_y]
+        for attempt in range(_FIT_MAX_SHRINK_ROUNDS + 1):
+            out_corner = None
+            for dx, dy in corners:
+                pose = replace(base, x=base.x + dx * step_x_m, y=base.y + dy * step_y_m, z=tier_z)
+                await self._motion.move_sweep(pose)
+                detections, image_size, _filename, _status = await self._capture_frame(session)
+                if detections:
+                    det = detections[0]
+                    extent_u, extent_v = block_half_extents_px(det)
+                    width, height = image_size
+                    margin = FRAME_MARGIN_RATIO * width
+                    if (
+                        margin <= det["center_u"] - extent_u
+                        and det["center_u"] + extent_u <= width - margin
+                        and margin <= det["center_v"] - extent_v
+                        and det["center_v"] + extent_v <= height - margin
+                    ):
+                        continue
+                out_corner = (dx, dy)
+                break
+            if out_corner is None:
+                return step_x_m, step_y_m
+            if attempt < _FIT_MAX_SHRINK_ROUNDS:
+                step_x_m *= _FIT_SHRINK
+                step_y_m *= _FIT_SHRINK
+                self._log(
+                    "camera_model_tier_fit",
+                    f"档 {tier_index + 1} 角点({out_corner[0]:+.0f},{out_corner[1]:+.0f})出画/掉检，"
+                    f"步长等比收缩 ×{_FIT_SHRINK}（第 {attempt + 1} 轮）",
+                )
+        raise HomographySessionError(
+            f"档 {tier_index + 1} 角点验证收缩 {_FIT_MAX_SHRINK_ROUNDS} 轮后仍出画"
+            "——请手填更小步长重开会话（issue #773）"
+        )
+
+    async def _capture_detect_block(self, session: CameraCalibrationSession, tier_index: int, frame_label: str):
+        """档首实测帧：拍照 + 检测，零检测显式报错（issue #773，不静默退回距离比）。"""
+        detections, image_size, _filename, _status = await self._capture_frame(session)
+        if not detections:
+            raise HomographySessionError(
+                f"档 {tier_index + 1} 尺度实测{frame_label}未检测到{session.color}色块"
+                "——请确认色块在视野内后重扫该点（issue #773）"
+            )
+        return detections[0], image_size
 
 
 class SweepStep(HomographyStep):
