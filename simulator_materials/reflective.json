@@ -1,6 +1,7 @@
 {
   "name": "reflective",
   "label": "反光面",
+  "surface": "table",
   "baseColor": "0x808080",
   "metalness": 0.0,
   "roughness": 0.15,

@@ -55,12 +55,12 @@ fetch，服务端是普通路由，无连接生命周期/断线重连语义要�
                                      空串 400；**未知预设 id 不在本层校验**（预设表唯一数据源
                                      在 JS 侧 lights.js，未知 id 在下次出图时抛 SimulatorError）
 - GET  /api/materials                表面材质清单 {"surfaces": {<surface>: {active, available}}}
-                                     （#752 PR-3）：available 扫描 simulator_materials/ 档案
-                                     目录文件名（目录即唯一数据源，不硬编码清单）、active 来自
+                                     （#752 PR-3）：available 按档案 surface 字段归组（目录即
+                                     唯一数据源，桌面只见桌面档/托盘只见托盘档）、active 来自
                                      渲染器实例属性
 - POST /api/materials/activate       {surface, material} 切换表面材质：对 CAPTURE 与面板预览
                                      两个渲染器同步 set_materials（#752 PR-3）；缺字段/非字符串
-                                     422、未知 surface 422、材质档案不在目录内 422
+                                     422、未知 surface 422、材质档案不属于该 surface（含跨组）422
 
 **光影模式（#747 / #752 PR-2）**：预设表唯一数据源在 `web/static/scene/lights.js`
 （LIGHTING_PRESETS：default 标准顶光 / dim 压暗 / lights_off 关灯），Python 只存
@@ -107,6 +107,7 @@ sim 自有面板内部通道」）；对外 GET /api/snapshot 一字不改（协
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -388,12 +389,27 @@ def create_panel_app(
     # 旋转步进动画执行器（issue #553/#561）：面板自有观感服务，与 world 共享同一实例
     yaw_animator = YawAnimator(world)
 
-    def _available_materials() -> list[str]:
-        """材质档案名清单（扫描 simulator_materials/*.json 文件名，排序稳定）。
+    def _surface_materials() -> dict[str, list[str]]:
+        """按档案 surface 字段归组的可用档案名（{surface: [档案名，排序稳定]}）。
 
-        目录即唯一数据源——不硬编码档案清单（新增档 = 放一个 JSON，API 自动可见）。
+        目录即唯一数据源——不硬编码清单（新增档 = 放一个 JSON 并写对 surface 字段，
+        API 自动归组）。读取失败 / 档案缺 surface 字段或值不在白名单 → SimulatorError
+        （坏档案必须暴露，不静默跳过）。档案参数本身的完整校验在 JS 侧
+        scene/materials.js（Python 只读归组字段，不复制参数——lighting 分工同款）。
         """
-        return sorted(path.stem for path in MATERIALS_DIR.glob("*.json"))
+        grouped: dict[str, list[str]] = {surface: [] for surface in MATERIAL_SURFACES}
+        for path in sorted(MATERIALS_DIR.glob("*.json")):
+            try:
+                profile = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise SimulatorError(f"材质档案读取失败: {path}（{exc}）") from exc
+            surface = profile.get("surface") if isinstance(profile, dict) else None
+            if surface not in MATERIAL_SURFACES:
+                raise SimulatorError(
+                    f"材质档案 {path} 的 surface 字段非法: {surface!r}（合法：{list(MATERIAL_SURFACES)}）"
+                )
+            grouped[surface].append(path.stem)
+        return grouped
 
     def _view() -> dict:
         """面板视图载荷 + 会话态场景锁 + 当前光影模式预设 + 表面材质映射（app 层附加，
@@ -651,28 +667,33 @@ def create_panel_app(
     async def get_materials() -> dict:
         """表面材质清单：每个 surface 的当前激活档案名 + 可用档案名列表。
 
-        available 扫描 simulator_materials/ 目录（目录即唯一数据源，不硬编码清单——
-        档案 schema 无 surface 归属字段，各 surface 的可用集合同为全目录）；active
-        来自渲染器实例属性（无材质能力的替身渲染器为 null）。
+        available 按档案 surface 字段归组（目录即唯一数据源——桌面只见桌面档、
+        托盘只见托盘档，跨组档案不混入）；active 来自渲染器实例属性（无材质能力
+        的替身渲染器为 null）。
         """
-        available = _available_materials()
+        grouped = _surface_materials()
         active = renderer.materials or {}
         return {
-            "surfaces": {surface: {"active": active.get(surface), "available": available} for surface in MATERIAL_SURFACES}
+            "surfaces": {surface: {"active": active.get(surface), "available": grouped[surface]} for surface in MATERIAL_SURFACES}
         }
 
     @app.post("/api/materials/activate")
     async def activate_material(body: _MaterialActivateRequest) -> dict:
         """切换表面材质：对 CAPTURE 与面板预览两个渲染器同步 set_materials。
 
-        校验（不兜底）：surface 不在白名单 → 422；material 不是档案目录内的档案名
-        → 422（目录即唯一数据源）；缺字段/非字符串由 pydantic 422。档案参数本身的
-        合法性由 JS 侧 scene/materials.js 应用时校验（坏档案在下次出图时抛错）。
+        校验（不兜底）：surface 不在白名单 → 422；material 不是该 surface 归组的
+        档案名（含跨组档案，如托盘档激活到桌面）→ 422；缺字段/非字符串由 pydantic
+        422。档案参数本身的合法性由 JS 侧 scene/materials.js 应用时校验（坏档案在
+        下次出图时抛错）。
         """
         if body.surface not in MATERIAL_SURFACES:
             raise HTTPException(status_code=422, detail=f"未知材质表面: {body.surface}（合法：{list(MATERIAL_SURFACES)}）")
-        if body.material not in _available_materials():
-            raise HTTPException(status_code=422, detail=f"材质档案不存在: {body.material}（可扫描 simulator_materials/ 目录）")
+        available = _surface_materials()[body.surface]
+        if body.material not in available:
+            raise HTTPException(
+                status_code=422,
+                detail=f"材质档案不存在或不属于表面 {body.surface}: {body.material}（可扫描 simulator_materials/ 目录）",
+            )
         updated = dict(renderer.materials or {})
         updated[body.surface] = body.material
         renderer.set_materials(updated)

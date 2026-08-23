@@ -1,6 +1,7 @@
 {
   "name": "painted_steel",
   "label": "喷漆钢板",
+  "surface": "table",
   "baseColor": "0x808080",
   "metalness": 0.0,
   "roughness": 0.65,

@@ -22,6 +22,7 @@ import { materialOptions, materialRequest } from "../../../src/simulator/web/sta
 const VALID_PROFILE = {
   name: "painted_steel",
   label: "喷漆钢板",
+  surface: "table",
   baseColor: "0x808080",
   metalness: 0.0,
   roughness: 0.65,
@@ -42,6 +43,7 @@ test("parseProfile：合法档案 → 规范化参数（baseColor 十六进制�
   assert.deepEqual(profile, {
     name: "painted_steel",
     label: "喷漆钢板",
+    surface: "table",
     baseColor: 0x808080,
     metalness: 0.0,
     roughness: 0.65,
@@ -82,6 +84,14 @@ test("parseProfile：name/label 非字符串或空串 → 抛错", () => {
       assert.throws(() => parseProfile({ ...VALID_PROFILE, [key]: bad }), new RegExp(key));
     }
   }
+});
+
+test("parseProfile：surface 不在白名单（table/tray_board）→ 抛错", () => {
+  for (const bad of ["slot", "", null, 123]) {
+    assert.throws(() => parseProfile({ ...VALID_PROFILE, surface: bad }), /surface/);
+  }
+  // 合法两个 surface 值都放行
+  assert.equal(parseProfile({ ...VALID_PROFILE, surface: "tray_board" }).surface, "tray_board");
 });
 
 // ---------- 工厂（materialFromProfile，THREE 依赖注入） ----------
@@ -185,6 +195,17 @@ test("applyMaterials：按映射换材质，receiveShadow/castShadow/userData.dr
   assert.deepEqual(entities.tableMesh.userData.drag, { kind: "workbench" });
   // 映射未提到的 surface 不动
   assert.equal(entities.trayBoard.material.id, "old-board");
+});
+
+test("applyMaterials：档案归属与应用目标 surface 错配 → 抛错（如托盘档应用到桌面）", async () => {
+  const { THREE } = fakeThree();
+  const entities = fakeEntities();
+  const trayProfile = async () => jsonResponse({ ...VALID_PROFILE, name: "tray_default", surface: "tray_board" });
+  await assert.rejects(
+    () => applyMaterials(entities, { table: "tray_default" }, THREE, { fetchImpl: trayProfile, cache: new Map() }),
+    /不属于表面/
+  );
+  assert.equal(entities.tableMesh.material.id, "old-table"); // 失败不换材质
 });
 
 test("applyMaterials：未知 surface / 档案名非字符串 → 抛错；active 为空不动", async () => {

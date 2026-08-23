@@ -1,6 +1,7 @@
 {
   "name": "tray_default",
   "label": "托盘默认",
+  "surface": "tray_board",
   "baseColor": "0x786e64",
   "metalness": 0.0,
   "roughness": 0.8,

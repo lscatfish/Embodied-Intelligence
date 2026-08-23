@@ -229,14 +229,19 @@ function applyView(view) {
     syncLightingSelect(view.lighting);
   }
   // 表面材质（#752 PR-3）：轮询带回服务端当前映射（视图载荷 materials，app 层附加），
-  // 变化则面板场景即时 applyMaterials（面板页与出图页共用 scene/materials.js）；
-  // 本地 currentMaterials 防重复应用（POST 已应用过的值轮询回来不再 apply）。
-  // applyMaterials 是 async（档案 fetch，命中缓存零开销）——不阻塞本帧渲染，
-  // 错误经 catch 走 console.error（与 pollView 失败同款路由，不静默吞）
+  // 变化则面板场景即时 applyMaterials（面板页与出图页共用 scene/materials.js）。
+  // applyMaterials 是 async（档案 fetch，命中缓存零开销）——不阻塞本帧渲染；与
+  // change 处理器同序：**apply 成功后**才置 currentMaterials/同步下拉（失败保持
+  // 旧态，下一轮轮询 materialsChanged 仍为 true 自动重试），错误走 console.error
+  // （与 pollView 失败同款路由，不静默吞）
   if (view.materials && materialsChanged(view.materials, currentMaterials)) {
-    currentMaterials = view.materials;
-    syncMaterialSelect(view.materials.table ?? null);
-    applyMaterials(scene.entities, view.materials, THREE).catch((error) => console.error(error));
+    const target = view.materials;
+    applyMaterials(scene.entities, target, THREE)
+      .then(() => {
+        currentMaterials = target;
+        syncMaterialSelect(target.table ?? null);
+      })
+      .catch((error) => console.error(error));
   }
   const wb = view.workbench;
 

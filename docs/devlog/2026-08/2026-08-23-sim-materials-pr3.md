@@ -70,3 +70,41 @@ issue #752 评论「PR-3 材质系统——施工计划」。分工纪律：**�
 - **方块侧面色 0xf0f0f0 为占位**：主会话定终值（白/浅灰哑光）；
 - available 无 per-surface 归属（见偏离说明），如需「桌面下拉只有桌面三档」给档案
   schema 加 surface 归属字段后服务端过滤即可。
+
+## 双轴评审打回修复（2026-08-23，同日追加）
+
+评审文件：`.scratch/reviews/feat-sim-materials-pr3-{spec,standards}.md`。逐条处置：
+
+- **Spec D2（major，应修复）桌面下拉 4 项 vs 计划三档**：按评审核定方向修复——四档
+  档案 JSON 加 `surface` 字段（前三档 `table`、tray_default `tray_board`）；
+  `materials.js` PROFILE_KEYS 加 surface 并校验（合法值 = SURFACES 白名单）+
+  `applyMaterials` 归属校验（档案 surface 与应用目标错配抛错，Python 侧
+  load_materials 只校验档案名非空，归组合法性与 lighting「未知 id JS 出图时校验」
+  同分工）；`app.py` `_available_materials` 改 `_surface_materials` 按档案 surface
+  归组（坏档案读取失败/surface 非法抛 SimulatorError），GET 响应 available per-surface
+  （table 3 项不含 tray_default、tray_board 1 项），POST 校验收窄为「档案属于该
+  surface」（跨组 422）；**前端零改动**（fetchMaterials 消费 table.available 自然
+  收窄 3 项）。同步测试：test_panel_materials 归组断言 + 跨组 422 用例、
+  materials.test.mjs 补 surface 校验与错配用例。
+- **S1（minor）档案目录缺失零测试覆盖**：test_panel_materials 补
+  `test_create_panel_app_missing_materials_dir_raises`（monkeypatch MATERIALS_DIR →
+  不存在路径 → create_panel_app 抛 SimulatorError）；该文件用例数 11 → 12，交付报告
+  计数（12）随之对齐（S4 一并消除）。
+- **S2（nit）轮询路径 currentMaterials 置权威态早于 applyMaterials 完成**：app.js
+  轮询块改为 `.then()` 内置 currentMaterials/同步下拉——apply 成功才置权威态，
+  失败保持旧态（下一轮轮询 materialsChanged 仍 true 自动重试），与 change 处理器
+  同序。
+- **S3（替身重复）**：评审裁「沿用既有文件内局部替身模式可接受」，未动。
+
+修复后验证（触达范围）：
+
+```
+uv run pytest tests/simulator/test_panel_materials.py tests/simulator/test_mount_config.py -q
+                                       → 50 passed
+uv run pytest tests/simulator/test_sim_cli.py -q → 10 passed
+node --test tests/simulator/panel_js/*.test.mjs  → tests 72 / pass 72 / fail 0
+uv run ruff check src/simulator/ tests/simulator/ → All checks passed!
+```
+
+文档同步：app.py 文件头 API 清单、src/simulator/AGENTS.md（mount 材质描述、web 条目
+GET/POST 语义、materials.js 描述、测试段）改为 per-surface 归组口径。

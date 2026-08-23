@@ -23,8 +23,20 @@ export const SURFACES = ["table", "tray_board"];
 // baseColor 档案格式："0xRRGGBB" 字符串（glTF 档案人类可读写法）
 const BASE_COLOR_RE = /^0x[0-9a-fA-F]{6}$/;
 
-// 档案必需键全集（缺键抛错，不静默补默认）
-const PROFILE_KEYS = ["name", "label", "baseColor", "metalness", "roughness", "clearcoat", "clearcoatRoughness"];
+// 档案必需键全集（缺键抛错，不静默补默认）。surface = 档案归属表面（table /
+// tray_board，合法值 = SURFACES 白名单）——服务端 GET /api/materials 按它归组
+// per-surface available，POST 只允许激活该 surface 的档案；前端下拉随之只显示
+// 本表面档位（目录即唯一数据源，归属字段天然属于档案）。
+const PROFILE_KEYS = [
+  "name",
+  "label",
+  "surface",
+  "baseColor",
+  "metalness",
+  "roughness",
+  "clearcoat",
+  "clearcoatRoughness",
+];
 
 // [0,1] 有界参数键（越界抛错）
 const BOUNDED_KEYS = ["metalness", "roughness", "clearcoat", "clearcoatRoughness"];
@@ -32,12 +44,13 @@ const BOUNDED_KEYS = ["metalness", "roughness", "clearcoat", "clearcoatRoughness
 /**
  * 校验并规范化材质档案（纯函数）：档案 JSON → 规范化参数对象。
  *
- * 缺键 / baseColor 非 "0xRRGGBB" / 有界参数非数值或越界 [0,1] / name/label 非
- * 非空字符串 → 抛错（档案是唯一数据源，坏档案必须暴露，不静默回落）。
+ * 缺键（含 surface）/ surface 不在 SURFACES 白名单 / baseColor 非 "0xRRGGBB" /
+ * 有界参数非数值或越界 [0,1] / name/label 非非空字符串 → 抛错（档案是唯一数据源，
+ * 坏档案必须暴露，不静默回落）。
  *
  * @param {object} json 档案 JSON（/materials/<名>.json 响应）
- * @returns {{name: string, label: string, baseColor: number, metalness: number,
- *   roughness: number, clearcoat: number, clearcoatRoughness: number}}
+ * @returns {{name: string, label: string, surface: string, baseColor: number,
+ *   metalness: number, roughness: number, clearcoat: number, clearcoatRoughness: number}}
  */
 export function parseProfile(json) {
   if (typeof json !== "object" || json === null) {
@@ -52,6 +65,9 @@ export function parseProfile(json) {
       throw new Error(`材质档案 \`${key}\` 必须是非空字符串，得到 ${JSON.stringify(json[key])}`);
     }
   }
+  if (!SURFACES.includes(json.surface)) {
+    throw new Error(`材质档案 \`surface\` 必须是表面白名单值（${SURFACES.join(" / ")}），得到 ${JSON.stringify(json.surface)}`);
+  }
   if (typeof json.baseColor !== "string" || !BASE_COLOR_RE.test(json.baseColor)) {
     throw new Error(`材质档案 \`baseColor\` 必须是 "0xRRGGBB" 字符串，得到 ${JSON.stringify(json.baseColor)}`);
   }
@@ -64,6 +80,7 @@ export function parseProfile(json) {
   return {
     name: json.name,
     label: json.label,
+    surface: json.surface,
     baseColor: Number.parseInt(json.baseColor, 16),
     metalness: json.metalness,
     roughness: json.roughness,
@@ -149,6 +166,12 @@ export async function applyMaterials(entities, active, THREE, opts = {}) {
     }
     const mesh = surfaceMesh(entities, surface);
     const profile = await fetchProfile(name, opts);
+    // 归属校验：档案 surface 字段须与应用目标一致（错配抛错不兜底——Python 侧
+    // load_materials 只校验档案名非空字符串，归组合法性由本模块应用时把关，
+    // 与 lighting「未知 id 由 JS 出图时校验」同分工）
+    if (profile.surface !== surface) {
+      throw new Error(`材质档案 ${name} 不属于表面 ${surface}（档案归属：${profile.surface}）`);
+    }
     mesh.material = materialFromProfile(profile, THREE);
   }
 }
