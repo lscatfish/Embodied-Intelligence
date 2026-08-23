@@ -34,6 +34,10 @@ CAMERA_MODEL_FILE = Path("runtime_config/calibration/camera_model.json")
 CAMERA_MODEL_SCHEMA_VERSION = 1
 
 # v1 旧文件「无 cup_eccentricity_xy 键」哨兵（issue #658）：sha 校验据此走旧公式
+# 少兼容删除时限（#818）：现场相机模型文件全部经新版重发布（含 cup_eccentricity_xy 键）
+# 后删除，预计 2026 年秋季赛前复标后；届时本哨兵与 store.py 中 v1 兼容分支
+# （load/_content_sha256）连同 tests/embodied_agent/camera/test_camera_model_store.py 的
+# v1 字节级 golden 用例 test_legacy_file_without_eccentricity_key_loads 一起删。
 _KEY_ABSENT = object()
 
 _log = logging.getLogger(__name__)
@@ -159,7 +163,10 @@ class CameraModelStore:
                 )
             )
             # 杯尖偏心（issue #658）：v1 旧文件无此键——按旧公式校验内容 sha
-            # （首次重新发布即写新格式；现场全部文件换季后该分支可删，少兼容纪律）
+            # （首次重新发布即写新格式）
+            # 少兼容删除时限（#818）：现场相机模型文件全部经新版重发布（含该键）后删除，
+            # 预计 2026 年秋季赛前复标后；届时连同 test_camera_model_store.py 的
+            # test_legacy_file_without_eccentricity_key_loads 一起删。
             ecc_raw = data.get("cup_eccentricity_xy", _KEY_ABSENT)
             cup_eccentricity_xy = None if ecc_raw in (None, _KEY_ABSENT) else (float(ecc_raw[0]), float(ecc_raw[1]))
             content_sha256 = self._content_sha256(model, plane_archives, ecc_raw)
@@ -295,6 +302,8 @@ class CameraModelStore:
         cup_eccentricity_xy: tuple[float, float] | None | object = _KEY_ABSENT,
     ) -> str:
         # cup_eccentricity_xy=_KEY_ABSENT（v1 旧文件无此键）按旧公式——内容不含该键
+        # 少兼容删除时限（#818）：与 _KEY_ABSENT 哨兵 / load() 的 v1 兼容分支同批删除，
+        # 现场文件全部重发布后到期（见文件头哨兵处注释）。
         content = {
             "model": model.to_dict(),
             "plane_archives": plane_archives.to_dict() if plane_archives is not None else None,

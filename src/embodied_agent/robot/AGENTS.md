@@ -17,3 +17,11 @@
 - **调用方只面向 RobotService 高阶方法**：任务对象/motion flow 不直接拼 wire 命令；位姿合成统一经 `placement_composition.py`，施加顺序不得在调用方私改。
 - **运动命令并发**：跨模块的运动下发互斥由 `motion_hub.py` 模块激活注册表保证（issue #667 期 4 终态，原 `operation_gate.py` 租约已删），不要在服务内部加第二把锁；会话服务持 hub 期间判活经 liveness 回调，不得引入超时式自行释放。
 - **坐标系与角度**：遵循 `docs/design/coordinate-system.md`；位姿运算使用 `robot_protocol.pose` 的 `RobotPose` 与数学原语，不手搓欧拉角。
+
+## 插拔验收（issue #816）
+
+- **§8 五锚点（2026-08-24 通过）**：①契约+登记——消费方（agent ctx、calibration 三会话、debug/arm_routes、gui/api）全部经构造注入拿 RobotService，组合根唯一实例化于 cli.py；无消费方自选实现；RobotService 无真实多实现需求（AUBO 单实现），§2.1 不强制 Protocol；②多步流程——`pick_at`/`place_at` 保持服务对象高阶方法（见裁决点①）；③反向依赖——只向下（config / logging_utils / net / runtime_config / robot_protocol / 包内），零上层 import；calibration→robot 的 `motion_hub` 3 处引用是规范 §6 明示的目标形态（能力归属方实现、他方经接口消费）；④测试接口断言——test_robot_service.py / test_robot_client.py / test_waypoint.py 无生产对象私有断言；⑤算法开关——无命中 §5 三条判据的未开关化算法。
+- **抓放序列形态（裁决点①：保持服务对象方法，防重复提议）**：`pick_at`/`place_at` 的 movel→descend→grip/release→settle→ascend 是**原子业务操作**（§3.3「单步就能完成的操作直接调服务对象，不强行套序列」）——settle 时序（真空建立/残压泄放的物理等待）与撞机防护（hover 高于物块、issue #125）注释及降序高度逻辑高度局地，抽成动作序列只是搬复杂度、时序与注释 locality 反而变差。备选排除论证：test_robot_service.py 已用公开 client mock 锁命令顺序与位姿合成，语义完整，序列化不带来可删步/可回退价值。
+- **校正栈 provider 后注入接缝（裁决点②：保留）**：`set_placement_correction_stack_provider`（service.py 默认单位栈 + 组合根 cli.py:590 一次性绑定）是为破除「robot↔放置校正服务」构造环的后注入接缝——校正服务构建需要 robot，robot 又要在放置热路径现取校正栈；且 provider 是事件循环内的同步调用，不能每次现读盘（阻塞 I/O），故由组合根维护内存快照（cli.py:568-588 `_cup_eccentricity_holder` + 订阅刷新）后整体注入。改快照拉取需动 cli 接线与校正服务发布链，收益不明显。
+- **RobotService 职责宽度（裁决点③：不拆）**：连接管理 + 点位 + 抓放 + 位姿合成四类职责是深模块——高阶方法围绕同一「机械臂」领域聚合，拆开只是把复杂度搬去消费方组装。
+- **#776 apply_config minor 归属**：`RobotClient.apply_config`（client.py:214-224）直写基类 TcpLineClient 私有 `_host/_port` 并直调 `_close()`（VmClient 同款）——修复落点在 net 基类「重配置」钩子，已登记 #776（open），本票验收仅核对归属、不修。
