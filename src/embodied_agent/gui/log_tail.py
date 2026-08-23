@@ -12,13 +12,13 @@ _log = logging.getLogger(__name__)
 
 
 def latest_log_file(log_dir: Path, prefix: str) -> Path | None:
-    """取最新匹配前缀的日志文件（glob + mtime + 文件名 tie-break + 排 console_*）。
+    """取最新匹配前缀的日志文件（glob + mtime + 文件名 tie-break）。
 
     mtime 分辨率粗时（如 Windows FAT）按文件名（时间戳）tie-break；
-    console_* 是 GUI 拉起子进程时的 stdout/stderr 崩溃取证文件，不属于任何日志源
-    （issue #124，旧名 speech_console_* 会撞上 speech_ 前缀遮蔽 JSONL）。
+    console_* 崩溃取证文件不匹配任何日志源前缀 glob（speech_/eai_box_），天然排除
+    （issue #124，无需额外过滤）。
     """
-    files = [p for p in Path(log_dir).glob(f"{prefix}*.log") if not p.name.startswith("console_")]
+    files = list(Path(log_dir).glob(f"{prefix}*.log"))
     if not files:
         return None
     return max(files, key=lambda p: (p.stat().st_mtime, p.name))

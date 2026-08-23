@@ -275,7 +275,7 @@ class GuiServer:
         return self._health_monitor.snapshot().legacy_items()
 
     async def get_service_status(self) -> list[dict]:
-        """五项服务状态（读统一缓存）；看门狗生命周期归组合根，此处幂等兜底。"""
+        """五项服务状态（读统一快照，monitor 单一事实源）；看门狗生命周期归组合根，此处幂等兜底。"""
         if self._health_monitor is None:
             return [{"name": name, "ok": False, "msg": "Agent 未启动"} for name in _SERVICE_NAMES]
         await self._health_monitor.start()
