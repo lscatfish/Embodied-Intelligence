@@ -30,7 +30,7 @@
 | `embodied_agent/` | Agent 主控全量测试，内部按功能模块分子目录（见下表各行） |
 | `embodied_agent/agent/` | Agent 编排流程、核心模块（config/pose/transform/intent）、机械臂 client/service/全局操作租约、AUBO/VM 冒烟服务 |
 | `embodied_agent/ai/` | 大模型连通性（`test_ai_live` 需 LM Studio 在线，`test_ai_mock` 离线） |
-| `embodied_agent/calibration/` | 标定域纯测试（#720 镜像收尾）：compensation 四件套（数学/经验/会话/存档）、placement（校正数学/迁移/会话）、verticality（数学/存储/会话）、homography sweep 会话/取消/可达性、plane 会话、序列引擎与 store 标记；`testkit_verticality` 与 `calibration_session_testkit` 两个会话 testkit 随域同居。跨域集成（gui 标定路由/前端契约、agent 编排、REST 端点测试）留原目录 |
+| `embodied_agent/calibration/` | 标定域纯测试（#720 镜像收尾）：compensation 四件套（数学/经验/会话/存档）、placement（校正数学/迁移/会话）、verticality（数学/存储/会话）、homography sweep 会话/取消/可达性、plane 会话、序列引擎与 store 标记；`testkit_verticality`、`calibration_session_testkit` 与 `compensation_testkit` 三个会话 testkit 随域同居（compensation 会话测试按 会话行为/归中集成/报告渲染 拆三文件，共享装配收敛 `compensation_testkit`，issue #783）。跨域集成（gui 标定路由/前端契约、agent 编排、REST 端点测试）留原目录 |
 | `embodied_agent/camera/` | 全局相机模块直测（`test_camera_model.py` 合成几何 L0 / `test_camera_model_store.py` 持久化含字节级 golden；共享替身仍在 `vision/camera_model_testkit.py`，issue #717 随模块随迁） |
 | `embodied_agent/cli/` | CLI 服务入口冒烟（`test_serve_browser`） |
 | `embodied_agent/data/` | 测试数据集（issue141 照片、kws_samples 唤醒词样本、pack4_task2 检测回归照片集——照片+颜色档案供 vision 回归；#573 定案：e2e 回放套件已随 aubo 冒烟退役（PR #698），照片资产保留；数据集类 skipif 守卫条件与依赖资源已逐处注释登记（#686）） |

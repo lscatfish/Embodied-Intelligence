@@ -15,14 +15,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 # agent 目录入 sys.path（step_testkit 符号，会话 fake 家族收敛处 #682）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
 
-from camera_model_testkit import (  # noqa: E402
-    ANCHOR_TOUCH,
-    consistent_detection,
-    publish_synthetic_model,
-    synthetic_model,
+from camera_model_testkit import publish_synthetic_model  # noqa: E402
+from compensation_testkit import (  # noqa: E402
+    _camera_store,
+    _make_service,
+    _start_kwargs,
+    _wire,
 )
 from step_testkit import (  # noqa: E402
-    BIAS,
     BLOCK_ANGLE,
     CAPTURE,
     EXEC_ROTATION_DEG,
@@ -44,20 +44,12 @@ from embodied_agent.calibration.compensation.session import (  # noqa: E402
     CompensationSessionError,
     CompensationStage,
     PlacementCompensationService,
-    PlacementDeviation,
     build_session_view,
     observe_board_in_session,
-    render_session_report,
 )
 from embodied_agent.calibration.compensation.store import ExperienceState, PlacementCompensationStore  # noqa: E402
-from embodied_agent.camera.store import CameraModelStore  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
-from embodied_agent.motion.optical_centering import CenteredMeasurement  # noqa: E402
 from embodied_agent.robot.motion_hub import MotionControlHub  # noqa: E402
-from embodied_agent.robot.placement_composition import (  # noqa: E402
-    PlacementCorrectionStack,
-)
-from embodied_agent.vision.service import PlacementMeasurement  # noqa: E402
 from robot_protocol.compensation_math import ToolPushCorrection  # noqa: E402
 from robot_protocol.placement_math import wrap_yaw_deviation_deg  # noqa: E402
 from robot_protocol.pose import (  # noqa: E402
@@ -66,38 +58,6 @@ from robot_protocol.pose import (  # noqa: E402
     quaternion_multiply,
     rpy_to_quaternion,
 )
-
-
-def _camera_store(tmp_path) -> CameraModelStore:
-    """合成模型经 testkit 发布到 CameraModelStore（#590 全局模型单指纹）。"""
-    store = CameraModelStore(Path(tmp_path) / "camera_model.json")
-    publish_synthetic_model(store)
-    return store
-
-
-def _wire(service, *, robot, vision):
-    """闭环接线（与生产 cli.py 同构）：robot 整体读取校正栈，vision 读取已施加补偿。
-
-    接线经测试本地保存的 fake 引用直连（不经生产私有属性，tests/AGENTS.md 断言边界）。
-    """
-
-    def _stack(tray_key):
-        snapshot = service.correction_snapshot(tray_key)
-        return PlacementCorrectionStack(
-            learned_yaw_deg=snapshot.learned_yaw_deg,
-            board_yaw_deg=snapshot.board_yaw_deg,
-            tool_push_correction=snapshot.tool_push_correction,
-        )
-
-    robot.stack_provider = _stack
-    vision.robot = robot
-    return service
-
-
-@pytest.fixture
-def config(monkeypatch):
-    monkeypatch.setenv("VISION_BACKEND", "opencv")
-    return AppConfig(_env_file=None)
 
 
 @pytest.fixture
@@ -125,18 +85,6 @@ def harness(tmp_path, config):
     return SimpleNamespace(
         service=service, motion=motion, store=store, robot=robot, vision=vision, camera_store=camera_store
     )
-
-
-def _start_kwargs(**overrides):
-    kwargs = {
-        "mode": "learn",
-        "rounds": 2,
-        "block_colors": ["RED", "YELLOW"],
-        "tray_colors": ["RED", "YELLOW"],
-        "seed": 7,
-    }
-    kwargs.update(overrides)
-    return kwargs
 
 
 class TestSequenceMinusBoardBaselineStep:
@@ -677,106 +625,6 @@ class TestBoardFollowProvider:
         assert snapshot.board_yaw_deg == pytest.approx(-10.0)
 
 
-class TestReportRendering:
-    def test_report_lists_failed_and_ok_samples(self):
-        samples = [
-            CompensationSample(
-                round=1,
-                block_color="RED",
-                tray_color="BLUE",
-                tray_key="T_BLUE",
-                mode="verify",
-                status="failed",
-                timestamp="2026-08-01T10:00:01",
-                fail_reason="复检消歧失败",
-                accepted=False,
-            ),
-            CompensationSample(
-                round=1,
-                block_color="GREEN",
-                tray_color="YELLOW",
-                tray_key="T_YELLOW",
-                mode="verify",
-                status="ok",
-                timestamp="2026-08-01T10:00:02",
-                deviation=PlacementDeviation(
-                    dx_mm=0.2,
-                    dy_mm=-0.1,
-                    magnitude_mm=0.224,
-                    yaw_err_deg=0.3,
-                    transport_rotation_deg=0.4,
-                ),
-                accepted=False,
-            ),
-        ]
-        report = render_session_report(
-            samples, meta={"mode": "verify", "rounds": 1, "round_mappings": [], "verify_verdict": None}
-        )
-        assert "失败（复检消歧失败）" in report
-        assert "GREEN→YELLOW" in report
-        assert "块框 yaw +0.30°" in report
-        assert "搬运旋转 +0.40°" in report
-
-
-class TestGripAngleRegression:
-    """落点偏差 vs 抓取角回归诊断（issue #268）：吸盘带载偏心的零成本测量通道。"""
-
-    @staticmethod
-    def _samples_with_rotating_bias(n: int, amplitude_mm: float, *, span_deg: float = 80.0):
-        """构造偏差向量随抓取角旋转的合成样本：dev = 均值 + R(-θ)·v。"""
-        samples = []
-        v = (amplitude_mm, amplitude_mm / 5.0)
-        for i in range(n):
-            theta = -span_deg / 2 + span_deg * i / max(n - 1, 1)
-            rad = math.radians(theta)
-            dx = 0.5 + v[0] * math.cos(rad) + v[1] * math.sin(rad)
-            dy = -0.4 - v[0] * math.sin(rad) + v[1] * math.cos(rad)
-            samples.append(
-                CompensationSample(
-                    round=1,
-                    block_color="RED",
-                    tray_color="BLUE",
-                    tray_key="T_BLUE",
-                    mode="learn",
-                    status="ok",
-                    timestamp="2026-08-01T10:00:00",
-                    accepted=True,
-                    pick_angle_deg=theta,
-                    deviation=PlacementDeviation(
-                        dx_mm=dx,
-                        dy_mm=dy,
-                        magnitude_mm=math.hypot(dx, dy),
-                        yaw_err_deg=0.0,
-                        transport_rotation_deg=0.0,
-                    ),
-                )
-            )
-        return samples
-
-    def test_significant_rotating_bias_estimates_amplitude(self):
-        samples = self._samples_with_rotating_bias(12, 1.5)
-        report = render_session_report(
-            samples, meta={"mode": "learn", "rounds": 1, "round_mappings": [], "verify_verdict": None}
-        )
-        assert "抓取角耦合诊断" in report
-        assert "偏心幅值估计 1.5" in report  # 幅值还原到 0.1mm 精度
-        assert "显著" in report
-
-    def test_flat_deviation_reports_not_significant(self):
-        samples = self._samples_with_rotating_bias(12, 0.02)
-        report = render_session_report(
-            samples, meta={"mode": "learn", "rounds": 1, "round_mappings": [], "verify_verdict": None}
-        )
-        assert "抓取角耦合诊断: 未见显著旋转耦合" in report
-
-    def test_insufficient_span_or_count_is_honest(self):
-        samples = self._samples_with_rotating_bias(3, 1.5, span_deg=10.0)
-        report = render_session_report(
-            samples, meta={"mode": "learn", "rounds": 1, "round_mappings": [], "verify_verdict": None}
-        )
-        assert "抓取角耦合诊断: 数据不足" in report
-
-
 class TestSessionBoardFollow:
     """会话内自动板跟随（ADR 0013）：守卫触发 → 全板观测几何裁决 → 可信续学，矛盾才停。"""
 
@@ -983,35 +831,6 @@ class TestSessionBoardFollow:
 
 
 # ─── issue #272：会话严格守卫 / 完成态 / 通道启停 / 闭环收敛 ───
-
-
-def _make_service(tmp_path, config, *, vision=None, motion=None, robot=None, logger=None, measurement=None):
-    image = tmp_path / "capture.jpg"
-    image.write_bytes(b"fake-image")
-    motion = motion or FakeCompensationMotion()
-    if vision is None:
-        vision = FakeCompensationVision(image_path=image, motion=motion)
-    else:
-        # 测试基建回填：守卫测试自建 FakeVision 时不重复传 image/motion
-        vision.bind_recheck(image_path=image, motion=motion)
-    robot = robot or FakeCompensationRobot()
-    service = _wire(
-        PlacementCompensationService(
-            robot=robot,
-            camera_model_store=_camera_store(tmp_path),
-            store=PlacementCompensationStore(calibration_root=tmp_path / "calib"),
-            config=config,
-            motion=FakeCompensationMotionManager(motion),
-            is_task_busy=lambda: False,
-            vision=vision,
-            logger=logger,
-            # 归中双拍入口（issue #673）：None = 未接线旧行为（单拍）
-            measurement=measurement,
-        ),
-        robot=robot,
-        vision=vision,
-    )
-    return SimpleNamespace(service=service, motion=motion, image=image, robot=robot, vision=vision)
 
 
 class TestBoardFollowAuditLog:
@@ -1397,129 +1216,3 @@ class TestLearnClosedLoopConvergence:
             assert sample.deviation.magnitude_mm < 0.5
         # 经验收敛到物理偏置的负值（应施加的修正量）
         assert view["experience"]["learned_yaw_deg"] == pytest.approx(2.0, abs=0.3)
-
-
-# ─── 归中双拍接入（issue #673 期 5）：学习会话三处测量走 CenteredMeasurement ───
-
-# 合成模型与平面口径（与 test_centered_measurement 同源，camera_model_testkit 单一事实来源）
-_CENTERING_SLOT_FLOOR = ANCHOR_TOUCH - 0.03
-# 复检粗拍的一次性远场误差（+X 3mm）：精拍（光心附近）零误差——残差必须取精拍帧
-_COARSE_RECHECK_ERROR_M = 0.003
-
-
-class CenteringCompensationMotion(FakeCompensationMotion):
-    """补归中微移记录的运动 fake：move_to_centered_observation 只留痕。"""
-
-    def __init__(self):
-        super().__init__()
-        self.centering_moves = 0
-
-    async def move_to_centered_observation(self, pose, *, area):
-        self.centering_moves += 1
-        return True
-
-
-def _pixel_at(obj, pose) -> dict:
-    """对象世界位置经 cv2 投影 oracle 落像素（与生产解算链路同一数学，不复刻公式）。"""
-    return consistent_detection((obj.x, obj.y), plane_touch_z=_CENTERING_SLOT_FLOOR, pose=pose)
-
-
-class CenteringCompensationVision(FakeCompensationVision):
-    """双拍可用 fake：补归中接缝（effective_model/slot_floor/find_block_detailed），
-    选中候选与复检最近点挂生产同构像素 dict；复检粗拍叠加一次性远场误差。"""
-
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.measure_calls = 0
-
-    def effective_model(self):
-        return synthetic_model()
-
-    def slot_floor_touch_z(self):
-        return _CENTERING_SLOT_FLOOR
-
-    async def find_tray_detailed(self, color, capture_pose, *, waypoint, hint_xy=None, exclude_near=None):
-        result = await super().find_tray_detailed(color, capture_pose, waypoint=waypoint, exclude_near=exclude_near)
-        selected = result.selected
-        candidates = [
-            SimpleNamespace(
-                excluded=candidate.excluded,
-                selected=candidate.obj is selected,
-                obj=candidate.obj,
-                pixel=_pixel_at(candidate.obj, capture_pose) if candidate.obj is selected else None,
-            )
-            for candidate in result.candidates
-        ]
-        return SimpleNamespace(selected=selected, candidates=candidates, selection_reason=result.selection_reason)
-
-    async def find_block_detailed(self, color, capture_pose, *, waypoint, hint_xy=None, exclude_near=None):
-        block = await super().find_block(color, capture_pose, waypoint=waypoint)
-        if block is None:
-            return SimpleNamespace(selected=None, candidates=[], selection_reason="not_found")
-        return SimpleNamespace(
-            selected=block,
-            candidates=[
-                SimpleNamespace(excluded=False, selected=True, obj=block, pixel=_pixel_at(block, capture_pose))
-            ],
-            selection_reason="first_available",
-        )
-
-    async def measure_placement(self, block_color, capture_pose, *, waypoint, expected_xy):
-        self.measure_calls += 1
-        measurement = await super().measure_placement(
-            block_color, capture_pose, waypoint=waypoint, expected_xy=expected_xy
-        )
-        if measurement.measured is None:
-            return measurement
-        measured = measurement.measured
-        if self.measure_calls % 2 == 1:  # 奇数拍 = 粗拍：一次性远场误差
-            measured = SimpleNamespace(x=measured.x + _COARSE_RECHECK_ERROR_M, y=measured.y, angle=measured.angle)
-        return PlacementMeasurement(
-            measured=measured,
-            distance_m=measurement.distance_m,
-            image_path=measurement.image_path,
-            failure=measurement.failure,
-            pixel=_pixel_at(measured, capture_pose),
-        )
-
-
-class TestCenteredMeasurementIntegration:
-    """学习会话开双拍：三处测量（找槽/找块/复检）各双拍，残差口径不变（取精拍帧）。"""
-
-    @pytest.mark.asyncio
-    async def test_learn_session_double_shot_keeps_residual_definition(self, tmp_path, config):
-        """归中开启：每块 3 次归中微移；样本残差 = 精拍实测 − 指令目标（粗拍误差不泄漏）。"""
-        motion = CenteringCompensationMotion()
-        # 台面/块高存档齐备（找块双拍平面口径 = 台面 + 块高）
-        vision = CenteringCompensationVision(table_touch_z=0.041, block_height=0.03)
-        robot = FakeCompensationRobot()
-        centering_logs: list[tuple[str, str]] = []
-        harness = _make_service(
-            tmp_path,
-            config,
-            vision=vision,
-            motion=motion,
-            robot=robot,
-            measurement=CenteredMeasurement(
-                robot=robot,
-                vision=vision,
-                config=config,
-                log=lambda action, message: centering_logs.append((action, message)),
-            ),
-        )
-
-        view = await harness.service.start(**_start_kwargs(rounds=1))
-
-        assert view["stage"] == CompensationStage.COMPLETE.value
-        samples = [s for s in harness.service.session.samples if s.status == "ok"]
-        assert len(samples) == 2
-        # 每块三处测量各双拍：找槽 + 找块 + 复检 = 3 次归中微移 × 2 块
-        assert motion.centering_moves == 6
-        # 复检双拍证据：每块 measure 调用 2 次（粗拍带误差、精拍真值）
-        assert vision.measure_calls == 4
-        # 残差口径不变：dx = 精拍实测 − 指令目标（块 1 零经验 → dx = 物理偏置 2mm；
-        # 若粗拍 +3mm 误差泄漏进残差，这里会是 5mm）
-        first = samples[0]
-        assert first.deviation.dx_mm == pytest.approx(BIAS[0] * 1000.0, abs=1e-6)
-        # 归中证据链日志：粗拍位置 → 归中移位量 → 精拍位置（每块三处 ≥6 条）
-        assert sum(1 for action, _message in centering_logs if action == "task_optical_centering") >= 6
