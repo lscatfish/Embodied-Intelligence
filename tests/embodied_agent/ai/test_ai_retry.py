@@ -100,7 +100,7 @@ class TestNoSdkRetry:
             assert hits == 1
         finally:
             if client is not None:
-                await client._client.close()
+                await client.close()
             server.shutdown()
             thread.join(timeout=2)
             server.server_close()

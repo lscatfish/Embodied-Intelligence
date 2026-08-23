@@ -266,7 +266,7 @@ class TestAbortSpeech:
         ctx, _ = _make_ctx(tray=residual, board=_board_at())
         runner = AssemblyTaskRunner(ctx, make_cancel(), board_follow=ctx.follower)
 
-        ok = await runner._execute_one(
+        ok = await runner.execute_one(
             AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=make_motion(ctx)
         )
 

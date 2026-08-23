@@ -122,6 +122,11 @@ class RobotService:
         """标定流程移动挡位（config.speed_gear_calibration，慢速优先，issue #138）。"""
         return self._config.speed_gear_calibration
 
+    @property
+    def waypoints(self) -> WaypointManager:
+        """注入的点位管理器（只读引用；其 get/set 为公开接口）。"""
+        return self._waypoints
+
     @logged("robot")
     async def goto_waypoint(self, name: str, speed_gear: SpeedGear | str | None = None) -> bool:
         """移动到命名点位（内部 = 查表 + move_to 精确坐标）。挡位缺省走 travel。"""

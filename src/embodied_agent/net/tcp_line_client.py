@@ -101,6 +101,21 @@ class TcpLineClient:
         return self._state
 
     @property
+    def host(self) -> str:
+        """目标主机（只读）。"""
+        return self._host
+
+    @property
+    def port(self) -> int:
+        """目标端口（只读）。"""
+        return self._port
+
+    @property
+    def timeout(self) -> float:
+        """命令超时（只读，秒）。"""
+        return self._timeout
+
+    @property
     def command_busy(self) -> bool:
         """命令锁是否被占用（一问一答串行中）。业务命令持锁期间探活走快速捷径。"""
         return self._cmd_lock.locked()
