@@ -10,7 +10,10 @@ GRIP/RELEASE/LIGHT_ON/LIGHT_OFF/GETPOSE/GET_MOTION_PROFILES）；STOP 为仿真�
 碰撞钳制、STOP、运动串行锁）全部住在 `motion/motion_executor.MotionExecutor`——命令
 解析后调 `executor.move_to`，把 `MotionOutcome` 映射回协议串；GRIP/RELEASE/
 LIGHT/GETPOSE 等非运动命令仍在本层处理（GRIP=开泵、RELEASE=关泵，走 SimWorld
-泵开关与持续判定语义，issue #508）。
+泵开关与持续判定语义，issue #508）。LIGHT_ON/LIGHT_OFF 写
+`world.toolhead.light_on` 后经可选回调 `on_light_change(light_on)` 通知注入方
+（issue #763「协议为源、渲染为果」：runner 闭包据此对 CAPTURE + 面板预览两个
+渲染器同步切光影预设；缺省不注入则不联动，本层不认识渲染器）。
 
 关键语义（协议行为与迁移前完全一致）：
 
@@ -43,6 +46,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from robot_protocol.speed import normalize_speed_gear
@@ -89,6 +93,7 @@ class SimRobotTcpServer:
         *,
         step_hz: float = DEFAULT_STEP_HZ,
         motion_executor: MotionExecutor | None = None,
+        on_light_change: Callable[[bool], None] | None = None,
     ) -> None:
         self._world = world
         self._host = host
@@ -99,6 +104,10 @@ class SimRobotTcpServer:
         self._motion_executor = (
             motion_executor if motion_executor is not None else MotionExecutor(world, time_scale, step_hz=step_hz)
         )
+        # 灯态联动回调（issue #763「协议为源、渲染为果」）：LIGHT_ON/LIGHT_OFF 写
+        # world.toolhead.light_on 后回调注入方（runner 闭包切两个渲染器光影预设）。
+        # 缺省 None 不联动（渲染器不进 net 层，同 motion_executor 注入先例 #481）。
+        self._on_light_change = on_light_change
         self._server: asyncio.Server | None = None
         self._writers: set[asyncio.StreamWriter] = set()
 
@@ -189,9 +198,11 @@ class SimRobotTcpServer:
                 return self._release()
             if cmd == "LIGHT_ON":
                 self._world.toolhead.light_on = True
+                self._notify_light_change(True)
                 return "OK"
             if cmd == "LIGHT_OFF":
                 self._world.toolhead.light_on = False
+                self._notify_light_change(False)
                 return "OK"
             if cmd == "STOP":
                 self._motion_executor.stop()
@@ -296,6 +307,14 @@ class SimRobotTcpServer:
         恒回 OK（RobotClient.release() 双发兜底，空吸盘第二次必须 OK）。"""
         self._world.release()
         return "OK"
+
+    def _notify_light_change(self, light_on: bool) -> None:
+        """灯态联动通知（issue #763）：LIGHT_ON/OFF 写 world 后回调注入方。
+
+        缺省未注入时静默不联动（协议行为与迁移前完全一致）；回调异常不吞——
+        联动失败即暴露（禁过度兜底）。"""
+        if self._on_light_change is not None:
+            self._on_light_change(light_on)
 
 
 def create_robot_server(
