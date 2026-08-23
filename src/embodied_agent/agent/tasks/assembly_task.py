@@ -83,10 +83,8 @@ class AssemblyTaskRunner(BaseTask):
 
         # 1. 拍任务卡2 + 大模型解析装配指令
         await motion.move_to_task_card_observation()
-        await ctx.robot.light(True)
         with image_stage_scope(ctx.vision, TaskImageStage("task_card")):
             image_path = await ctx.vision.capture_task_card()
-        await ctx.robot.light(False)
         self._cancel.checkpoint()
 
         if not image_path:

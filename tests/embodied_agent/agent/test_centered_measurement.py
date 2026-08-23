@@ -67,20 +67,16 @@ BASE_POSE = flange_pose()
 
 
 class CenteringRobot:
-    """位姿跟踪 fake 机械臂：get_pose 读当前位姿，light 只留痕。"""
+    """位姿跟踪 fake 机械臂：get_pose 读当前位姿。"""
 
     def __init__(self, pose):
         self.pose = pose
-        self.light_calls: list[bool] = []
 
     def waypoint_pose(self, name):
         return None  # 无点位档案：装配步 goto 走运动分支（不跳过）
 
     async def get_pose(self):
         return self.pose
-
-    async def light(self, enabled):
-        self.light_calls.append(enabled)
 
 
 class CenteringMotion:

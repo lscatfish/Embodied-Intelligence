@@ -55,29 +55,25 @@ async def observe_board(
     placed: Sequence[tuple[str, str]] = (),
     evidence_scope: AbstractContextManager[Any] | None = None,
 ) -> BoardObservation:
-    """一帧多色全板观测：亮灯取位姿 → 槽/块同帧多检 → 按先验选槽 → 灭灯（try/finally）。
+    """一帧多色全板观测：取位姿 → 槽/块同帧多检 → 按先验选槽。
 
-    robot 需提供 ``light(on)`` / ``get_pose()``；vision 需提供 ``detect_trays_multi`` /
+    robot 需提供 ``get_pose()``；vision 需提供 ``detect_trays_multi`` /
     ``detect_blocks_multi``（颜色口径与 colors/placed 入参一致，透传不解释）。
     已放块以**仅中心**进观测（frame_angle=None）；槽观测优先（带框角）。
     """
-    await robot.light(True)
-    try:
-        pose = await robot.get_pose()
-        scope = evidence_scope if evidence_scope is not None else nullcontext()
-        with scope:
-            found = await vision.detect_trays_multi(list(colors), pose, waypoint=waypoint)
-            blocks = (
-                await vision.detect_blocks_multi(
-                    [block_color for block_color, _tray_color in placed],
-                    pose,
-                    waypoint=waypoint,
-                )
-                if placed
-                else {}
+    pose = await robot.get_pose()
+    scope = evidence_scope if evidence_scope is not None else nullcontext()
+    with scope:
+        found = await vision.detect_trays_multi(list(colors), pose, waypoint=waypoint)
+        blocks = (
+            await vision.detect_blocks_multi(
+                [block_color for block_color, _tray_color in placed],
+                pose,
+                waypoint=waypoint,
             )
-    finally:
-        await robot.light(False)
+            if placed
+            else {}
+        )
     pool: dict[str, SlotObservation] = {}
     trays: dict[str, TrayObject] = {}
     for color in colors:

@@ -14,10 +14,10 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 | `api/step_payload.py` | 四会话通用步骤端点载荷模型与校验（`StepPayload`：side/action 词表 + StrictInt index + extra=forbid，畸形载荷 400，issue #704） |
 | `api/motion_control.py` | 统一运动控制（issue #667 期 4，4c 终态）：模块激活互斥与统一点动（`/api/motion/active`（心跳带 `?holder=` 身份）、`activate`/`deactivate`/`jog`，与 `api/motion.py` 同前缀共存；debug 走 ManualMotion，homography/plane/placement/verticality 四会话模块 dispatch 到组合根注入的会话服务，compensation 无点动语义） |
 | `logger.py` | `AgentLogger`：JSONL 落盘 `data/logs/` + `gui.push_log()` |
-| `log_reader.py` | 日志历史读取/归一化；`SOURCE_PREFIXES` = agent/speech/eai_box 三源 |
+| `log_reader.py` | 日志历史读取/归一化；`SOURCE_PREFIXES` = agent/speech/eai_box 三源；公开纯函数 `infer_agent_level`/`normalize_entry`/`normalize_line`/`list_log_files`/`read_tail`/`read_before` |
 | `log_visibility.py` | `VisibilityPolicy`：Web 可见性裁决（debug 隐藏 + info 节流），单一拥有点 |
-| `log_tail.py` | `FileLogTail`：tail 日志文件增量推 GUI（支持轮转） |
-| `log_ingest.py` | `LogIngestServer`：WS 接收 EAI_BOX bridge 推送（`log_ingest_port`，默认 8081） |
+| `log_tail.py` | `FileLogTail`：tail 日志文件增量推 GUI（支持轮转）；`latest_log_file(log_dir, prefix)` 模块级公开纯函数 |
+| `log_ingest.py` | `LogIngestServer`：WS 接收 EAI_BOX bridge 推送（`log_ingest_port`，默认 8081）；`parse_ingest_message` 模块级公开纯函数，公开面 `handle_ws`/`persist`/`current_log_path` |
 | `ops/` | 主机侧操作：语音服务生命周期、推理位置切换事务（`speech_location.py`，含 location↔部署包↔服务名映射唯一登记处）、`.env` 读写、本机 IP 发现、EAI_BOX SSH 部署 |
 | `frontend/` | Vue 3 + Vite 前端；`src/views/MotionConfigurationView.vue` 为 `/motion` 运动配置页 |
 
@@ -34,6 +34,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 
 - `GuiServer.set_orchestrator()` 创建 `SystemHealthMonitor`，统一拥有机器人、视觉、语音、EAI_BOX、大模型五项健康快照；`GuiServer` 只做兼容结构投影、Socket.IO 推送和 REST adapter，不再各自实现探活算法。探活入口显式注入（issue #398）：`SystemHealthMonitor` 不收 AgentContext，构造时由 `set_orchestrator()` 从 ctx 适配出 robot/vision/ai 探活 callable 与 speech 连接判断 callable（lambda 迟绑定，服务对象热替换对后续探活生效）。看门狗生命周期归组合根：`cli.py::serve` 启动即经 `GuiServer.start_health_monitor()` 拉起，关停经 `close_health_monitor()` 释放；首个 `GET /api/service_status` 仅保留幂等兜底，不再惰性启动。服务名单（稳定 ID + 展示名 + 顺序）唯一来源是 `health.py` 的 `SERVICE_ORDER`/`SERVICE_LABELS`，状态条、关停日志与健康探活共用。
 - `GET /api/service_status` 与预检继续返回 `[{name, ok, msg}]`，现有 `/api/*` 路径和响应字段不变。`health.snapshot` 只做变化推送：任一服务 ok 翻转才推送，首轮建基线不推，客户端首帧由连接事件与 REST 兜底；只有确认状态变化才写 `health.transition`，稳定探活不重复写业务日志。手动预检（decisive）与看门狗轮不共享同一探活轮，预检不会拿到防抖结果。
+- **状态面板公开接口面（issue #788，接口化收口）**：`service_status_items()` 公开只读快照（monitor 单一事实源，未接线时全离线兜底；不再维护冗余 `_status_items` 缓存，预检/看门狗/单轮探活结果统一经 monitor 快照同源可见）；`run_precheck()` 手动预检（无防抖 decisive 刷新）；`probe_services_once()` 单轮防抖探活（公开运维方法）；`record_eai_box_heartbeat(seen_at)` 被动心跳记录 seam；`set_health_probes(...)` 探活覆写 seam（显式传入 robot/vision/ai/speech 探活 callable 时覆盖 ctx 适配默认，未传项保持 issue #398 迟绑定语义，组合根 cli.py 不调用）；构造参数 `emit=None`（缺省为内部 sio 调度，可注入 recording emit 供测试/嵌入，`TaskImagePresentationService` 同源接线）。`SystemHealthMonitor` 构造新增 `health_client=None`（注入 http client，None 时首次语音 HTTP 检查惰性 `new_client()`），防抖/decisive/幂等语义不变。
 - 前端周期请求统一使用 `frontend/src/serial_poller.js` 的 `SerialPoller`：上一轮完成后才安排下一轮，慢请求绝不重叠；页面隐藏时暂停并中止当前请求，恢复可见后立即刷新；组件卸载时 `stop()` 通过 `AbortController` 取消在途请求，并用代次隔离旧响应。请求成功后按正常 `intervalMs` 调度，失败后按 `retryIntervalMs` 调度；`retryIntervalMs` 未配置时默认为 `intervalMs` 的两倍（失败退避），显式配置则按配置值。
 - 当前已迁移机械臂位姿/状态 250ms 轮询、服务状态 5s REST 兜底轮询和放置补偿状态/预检 2s 轮询。机械臂实时位姿属于遥测，不作为健康探活证据。
 

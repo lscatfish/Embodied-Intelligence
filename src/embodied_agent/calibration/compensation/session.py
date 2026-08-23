@@ -1270,24 +1270,21 @@ class PlacementCompensationService:
             session.record_placement(block_color, tray_key, self._vision.base_position(tray))
 
             # 4. 复检：落槽测量收编进 VisionService 高阶方法（issue #310，生产同一测量）：
-            # 统一双帧复核 + 最近点 + 槽位容差，结构化结果。亮灯拍照（生产口径）。
-            # 框角不复检——复检开灯场景下冷色框像素级检出不稳定（issue #268 诊断），
+            # 统一双帧复核 + 最近点 + 槽位容差，结构化结果（灯光仅前端手动控制，
+            # 程序不自动开关，issue #794）。
+            # 框角不复检——冷色框像素级检出不稳定（issue #268 诊断），
             # 且托盘不动，放前现测框角即真值。归中双拍（issue #673）：接线时归中
             # 目标 = 期望槽位（期望值已知），精拍帧即残差口径的实测落点
             await motion.reobserve_target()
-            await self._robot.light(True)
-            try:
-                if self._measurement is not None:
-                    measurement = await self._measurement.measure_placement(
-                        block_color, waypoint=TARGET_WAYPOINT, expected_xy=(tray.x, tray.y), motion=motion
-                    )
-                else:
-                    recheck_pose = await self._robot.get_pose()
-                    measurement = await self._vision.measure_placement(
-                        block_color, recheck_pose, waypoint=TARGET_WAYPOINT, expected_xy=(tray.x, tray.y)
-                    )
-            finally:
-                await self._robot.light(False)
+            if self._measurement is not None:
+                measurement = await self._measurement.measure_placement(
+                    block_color, waypoint=TARGET_WAYPOINT, expected_xy=(tray.x, tray.y), motion=motion
+                )
+            else:
+                recheck_pose = await self._robot.get_pose()
+                measurement = await self._vision.measure_placement(
+                    block_color, recheck_pose, waypoint=TARGET_WAYPOINT, expected_xy=(tray.x, tray.y)
+                )
             if measurement.image_path is not None:
                 image = await asyncio.to_thread(
                     self._store.copy_image,

@@ -474,6 +474,15 @@ class PlacementCorrectionService:
         """放置高度偏移（ADR 0013）：ΔT_mean 退出后唯一保留的独立 Z 通道。"""
         return self._cached_place_height_offset
 
+    @property
+    def z_lower_m(self) -> float:
+        """软限位高度（米，公开只读，issue #791）。
+
+        对齐 #781 只读属性先例：消费方（展示/测试）经此属性读取，不直触
+        ``self._config`` 内部字段。
+        """
+        return self._config.z_lower_m
+
     def refresh_current_correction(self) -> RigidCorrection:
         """基础标定或样本变化后重建原子快照。"""
         self._cached_place_height_offset = self._store.load_place_height_offset()
@@ -792,6 +801,15 @@ class PlacementCorrectionService:
         if self._motion_hub is not None:
             self._motion_hub.deactivate("placement")
         return await asyncio.to_thread(self.status_view)
+
+    @property
+    def disconnect_pending(self) -> bool:
+        """宽限收尾定时器是否在排（公开只读，issue #791）。
+
+        消费方（展示/测试）以布尔探针代替直触 ``self._disconnect_task``；
+        定时器的取消/清空细节仍在断连三方法内。
+        """
+        return self._disconnect_task is not None
 
     def client_connected(self, sid: str) -> None:
         self._connected_clients.add(sid)

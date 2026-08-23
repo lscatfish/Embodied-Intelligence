@@ -321,7 +321,7 @@ class TestConfirm:
         harness.robot.pose = pose.__class__(
             x=pose.x,
             y=pose.y,
-            z=harness.service._config.z_lower_m - 0.001,
+            z=harness.service.z_lower_m - 0.001,
             qw=pose.qw,
             qx=pose.qx,
             qy=pose.qy,
@@ -459,13 +459,15 @@ class TestCancelAndRecovery:
 
 class TestDisconnectGrace:
     @pytest.mark.asyncio
-    async def test_disconnect_cancels_after_grace(self, harness):
+    async def test_disconnect_cancels_after_grace(self, harness, wait_until):
         await harness.reach_manual()
         harness.service.client_connected("sid-1")
         harness.service.client_disconnected("sid-1", grace_seconds=0.01)
-        timer = harness.service._disconnect_task
-        assert timer is not None
-        await timer  # 等宽限到期 + 自动取消执行完（任务完成即同步点，替代固定 sleep）
+        # 断连即排宽限定时器（公开只读探针，替代直触私有任务）
+        assert harness.service.disconnect_pending is True
+        # 等宽限到期 + 自动取消执行完：待收尾清空即完成同步点
+        # （替代 await 私有任务，issue #791 接口化）
+        await wait_until(lambda: not harness.service.disconnect_pending)
         # 无人看守的持物会话自动安全取消 → 恢复态
         assert harness.service.session_view()["stage"] == "recovery_required"
 
@@ -474,11 +476,21 @@ class TestDisconnectGrace:
         await harness.reach_manual()
         harness.service.client_connected("sid-1")
         harness.service.client_disconnected("sid-1", grace_seconds=0.2)
-        timer = harness.service._disconnect_task
-        harness.service.client_connected("sid-2")  # 宽限内回来：取消宽限定时器
-        with pytest.raises(asyncio.CancelledError):
-            await timer  # 取消已送达（任务未起跑即被取消）：到期也不会再触发取消
-        assert harness.service._disconnect_task is None
+        # 断连即排宽限定时器（公开只读探针）
+        assert harness.service.disconnect_pending is True
+        harness.service.client_connected("sid-2")  # 宽限内回来：清空待收尾槽位
+        # 原「await timer + pytest.raises(CancelledError)」白盒断言已退役——「取消已送达」
+        # 是私有任务机制细节，公开面不再锁死取消机制本身；此处锁三个行为契约：
+        #   1) 槽位清空：重连后 disconnect_pending 翻 False；
+        #   2) 重连保会话：stage 保持 manual；
+        #   3) 无延迟误伤：越过原宽限窗口后会话仍不被残留/延迟取消波及。
+        assert harness.service.disconnect_pending is False
+        assert harness.service.session_view()["stage"] == "manual"
+        # 越过原宽限窗口（grace 0.2s）观测「窗口后无副作用」：正确取消的任务不产生任何
+        # 事件可等，故用固定 sleep 跨窗；若实现退化为「不取消仅清槽位 + 守卫被删」的
+        # 双重退化，残留任务到点会误伤会话（进 recovery_required），此断言即红
+        await asyncio.sleep(0.25)
+        assert harness.service.disconnect_pending is False
         assert harness.service.session_view()["stage"] == "manual"
 
     @pytest.mark.asyncio
@@ -486,7 +498,7 @@ class TestDisconnectGrace:
         harness.service.client_connected("sid-1")
         harness.service.client_disconnected("sid-1", grace_seconds=0.01)
         # IDLE 下断连同步忽略：不排定时器（无定时器即无副作用可等，替代固定 sleep 观察）
-        assert harness.service._disconnect_task is None
+        assert harness.service.disconnect_pending is False
         assert harness.service.session_view()["stage"] == "idle"
 
 
