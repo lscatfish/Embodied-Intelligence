@@ -15,3 +15,8 @@
 - **标定会话编排不在本模块**：扫点会话（anchor/tip/sweep/review 序列）归 `calibration/homography/sweep.py`，平面标定归 `calibration/plane/session.py`；本模块只提供 `calibrate` 求解入口与 store 读写
 - **逐检测估高批处理不在本模块**：`estimate_touch_zs`（逐检测循环 + 越界跳过语义）归 `vision/opencv/touch_estimate.py`（解算消费方同包）
 - **测试**：数学与 store 专属测试在 `tests/embodied_agent/camera/`（`test_camera_model.py` L0 合成几何 / `test_camera_model_store.py` 含字节级 golden）；共享替身 `tests/embodied_agent/vision/camera_model_testkit.py`（合成投影 oracle + 后端组装，vision/gui/simulator/agent 各测试目录共用）
+
+## 验收与兼容（issue #818）
+
+- **§8 五锚点验收（2026-08-24，issue #818）**：①契约+登记——消费方（vision 后端/服务、calibration 会话、motion 归中、cli/gui 组合根）全部向下 import 值对象与 store，「写入即通知」订阅集中在 cli 组合根 `register_camera_model_subscribers`；②多步流程——本模块无（标定会话编排归 calibration，边界见上）；③反向依赖——只许向下（robot_protocol / atomic_io / numpy / cv2 / 标准库），零领域层 import；④测试接口断言——`tests/embodied_agent/camera/` 两件无私有断言；⑤算法开关——畸变三级语义 + 等效指纹链（#670 期 1）。结论：全五锚点通过。
+- **`_KEY_ABSENT` v1 兼容分支删除时限（规范 §2.3 少兼容）**：`store.py` 中 v1 旧文件（无 `cup_eccentricity_xy` 键）兼容读取分支（哨兵 + `load()` + `_content_sha256`），删除条件 = 现场相机模型文件全部经新版重发布（含 `cup_eccentricity_xy` 键），预计 2026 年秋季赛前复标后到期。到期时连同 `tests/embodied_agent/camera/test_camera_model_store.py` 的 v1 字节级 golden 用例 `test_legacy_file_without_eccentricity_key_loads` 一起删（测试与兼容代码同生共死），删后派子代理全仓扫描相似残留。
