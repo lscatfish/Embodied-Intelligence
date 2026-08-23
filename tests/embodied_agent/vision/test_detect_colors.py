@@ -41,7 +41,7 @@ class _StubDetectBackend(OpenCVDetectBackend):
         self.detect_calls: list[tuple[str, str]] = []  # (image_path, color)
         self._det = consistent_detection((0.366, -0.244))
 
-    def _detect_sync(self, path, color, waypoint=None):
+    def detect_sync(self, path, color, waypoint=None):
         from robot_protocol.colors import to_en
 
         self.detect_calls.append((path, color))

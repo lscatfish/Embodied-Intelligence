@@ -45,7 +45,7 @@ async def test_vm_reconnects_after_connection_lost(tmp_path):
     server.shutdown()
     server.server_close()
     thread.join(timeout=2)
-    await vm._close()
+    await vm.disconnect()
     assert not vm.is_connected
 
     # 重启服务（同端口）
