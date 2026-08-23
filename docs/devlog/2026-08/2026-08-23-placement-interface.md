@@ -20,8 +20,9 @@ client_connected / _cancel_after_disconnect）与软限位逻辑逐字节不动�
     `disconnect_pending is True`，`await timer` 改 `await wait_until(lambda: not
     service.disconnect_pending)`（待收尾清空即完成同步点，替代直触私有任务）；
   - `test_reconnect_within_grace_keeps_session`：断连后 `disconnect_pending is
-    True` → 重连 → `disconnect_pending is False`（CancelledError 细节落为「重连
-    取消并清空待收尾」行为契约锁；若实现退化不取消，bool 不翻 False 即红）；
+    True` → 重连 → `disconnect_pending is False`（原 CancelledError 白盒断言退役，
+    公开面锁「槽位清空 + 重连保会话」两契约；bool 只锁槽位清空、不锁取消送达），
+    另补跨原宽限窗口（grace 0.2s）的行为兜底断言锁「无延迟误伤已重连会话」；
   - `test_disconnect_ignored_when_idle`：`_disconnect_task is None` →
     `disconnect_pending is False`。
 - `docs/devlog/2026-08/2026-08-23-placement-interface.md`（本日志）。
@@ -32,10 +33,13 @@ client_connected / _cancel_after_disconnect）与软限位逻辑逐字节不动�
    （测试/展示）经此属性读软限位，不直触 `self._config`。
 2. `PlacementCorrectionService.disconnect_pending` 只读属性：布尔探针代替直触
    `self._disconnect_task`；定时器取消/清空细节仍在断连三方法内。
-3. 测试断言敏感度不降：宽限自动取消的完成同步点由「await 私有任务」改为
-   `wait_until(not disconnect_pending)`——`_cancel_after_disconnect` 在 finally 清空
-   `_disconnect_task`，bool 翻 False 必在取消执行完（含 recovery_required 落定）之后，
-   与旧语义等价且不依赖私有细节。
+3. 敏感度说明（如实收敛）：宽限到期自动取消面敏感度保持——完成同步点由「await 私有
+   任务」改为 `wait_until(not disconnect_pending)`，`_cancel_after_disconnect` 在
+   finally 清空 `_disconnect_task`，bool 翻 False 必在 `cancel()` 完成（含
+   recovery_required 落定）之后，且 stage 断言兜底；重连保会话面的「取消已送达」白盒
+   细节随私有任务直触一并退役，公开面改锁「槽位清空 + 重连保会话 + 无延迟误伤」三行为
+   契约（bool 只锁槽位清空、不锁取消送达——单点「不取消仅清槽位」退化经公开面无法
+   锁死，如实收敛声明）。
 
 ## 测试结果
 

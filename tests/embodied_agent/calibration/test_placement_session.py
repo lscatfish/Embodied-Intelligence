@@ -476,10 +476,20 @@ class TestDisconnectGrace:
         await harness.reach_manual()
         harness.service.client_connected("sid-1")
         harness.service.client_disconnected("sid-1", grace_seconds=0.2)
+        # 断连即排宽限定时器（公开只读探针）
         assert harness.service.disconnect_pending is True
-        harness.service.client_connected("sid-2")  # 宽限内回来：取消宽限定时器
-        # 行为契约锁：重连取消并清空待收尾（bool 不翻 False 即红）；原
-        # CancelledError 细节落为布尔契约，不再直触私有任务（issue #791 接口化）
+        harness.service.client_connected("sid-2")  # 宽限内回来：清空待收尾槽位
+        # 原「await timer + pytest.raises(CancelledError)」白盒断言已退役——「取消已送达」
+        # 是私有任务机制细节，公开面不再锁死取消机制本身；此处锁三个行为契约：
+        #   1) 槽位清空：重连后 disconnect_pending 翻 False；
+        #   2) 重连保会话：stage 保持 manual；
+        #   3) 无延迟误伤：越过原宽限窗口后会话仍不被残留/延迟取消波及。
+        assert harness.service.disconnect_pending is False
+        assert harness.service.session_view()["stage"] == "manual"
+        # 越过原宽限窗口（grace 0.2s）观测「窗口后无副作用」：正确取消的任务不产生任何
+        # 事件可等，故用固定 sleep 跨窗；若实现退化为「不取消仅清槽位 + 守卫被删」的
+        # 双重退化，残留任务到点会误伤会话（进 recovery_required），此断言即红
+        await asyncio.sleep(0.25)
         assert harness.service.disconnect_pending is False
         assert harness.service.session_view()["stage"] == "manual"
 
