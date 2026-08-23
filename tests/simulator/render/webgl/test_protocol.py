@@ -6,6 +6,8 @@ node 单测 tests/simulator/panel_js/scene_math.test.mjs 锁）。畸变拒绝�
 首版不支持非零畸变，构造抛 SimulatorError）也在此锁——不需要浏览器。
 """
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -71,7 +73,10 @@ def test_capture_payload_as_evaluate_args_serializes_fields() -> None:
         "cx": 1536.0,
         "cy": 1024.0,
         "view_matrix": [float(i) for i in range(16)],
+        # 光影模式预设 id（#752 PR-2）：缺省 None = 出图页保持当前预设
+        "lighting": None,
     }
+    assert replace(payload, lighting="dim").as_evaluate_args()["lighting"] == "dim"
 
 
 def test_webgl_renderer_rejects_nonzero_distortion() -> None:

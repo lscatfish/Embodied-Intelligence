@@ -40,6 +40,27 @@ class FakeJpegRenderer(SceneRenderer):
         return np.full((self.height, self.width, 3), 100, dtype=np.uint8)
 
 
+class LightingRecordingRenderer(FakeJpegRenderer):
+    """带光影模式状态的假渲染器（只记录预设，不渲染；#752 PR-2）。
+
+    供光影 API/接线测试注入（test_panel_lighting / test_sim_cli）——记录
+    set_lighting 切换的预设、lighting 返回当前值，渲染仍走 FakeJpegRenderer
+    （只伪造浏览器 I/O）。语义与 WebGLRenderer 的 lighting/set_lighting 契约
+    一致（预设表唯一数据源在 JS 侧 lights.js，替身不校验清单）。
+    """
+
+    def __init__(self, width: int = 3072, height: int = 2048, lighting: str | None = None) -> None:
+        super().__init__(width=width, height=height)
+        self._lighting = lighting
+
+    @property
+    def lighting(self) -> str | None:
+        return self._lighting
+
+    def set_lighting(self, preset: str | None) -> None:
+        self._lighting = preset
+
+
 def webgl_available() -> bool:
     """WebGL 语义/集成测试的 skipif 判定：playwright 可 import 且系统 Edge 存在。
 

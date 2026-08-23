@@ -41,7 +41,9 @@ class SceneRenderer(ABC):
     实现约定：render 返回 BGR uint8 np.ndarray；render_jpeg 默认 render 后 cv2 编码，
     直接出 JPEG 的管线（如 WebGL 的 WebGLRenderer）可整体覆盖 render_jpeg；持有外部
     资源（headless 浏览器等）的实现覆盖 close（阻塞式清理，事件循环线程调用须包
-    asyncio.to_thread），默认无资源需释放。
+    asyncio.to_thread），默认无资源需释放。光影模式（#752 PR-2）：lighting 为当前
+    光影模式预设 id（预设表唯一数据源在 JS 侧 lights.js），无光影能力的实现恒 None
+    （本抽象默认），set_lighting 默认空操作；WebGLRenderer 覆盖二者。
     """
 
     @abstractmethod
@@ -54,6 +56,23 @@ class SceneRenderer(ABC):
         if not ok:
             raise SimulatorError("JPEG 编码失败")
         return bytes(buffer)
+
+    @property
+    def lighting(self) -> str | None:
+        """当前光影模式预设 id（#752 PR-2）；无光影能力的实现恒 None。
+
+        面板 API 与视图载荷（web/app.py）经本属性读当前预设；实现覆盖时返回真实
+        状态（如 WebGLRenderer 返回构造/切换后的预设）。
+        """
+        return None
+
+    def set_lighting(self, preset: str | None) -> None:
+        """切换光影模式预设 id（#752 PR-2）；无光影能力实现的默认空操作。
+
+        预设合法性由具体实现的 JS 侧 lights.js 校验（未知 id 在下次出图时抛错），
+        本抽象不校验、不复制预设清单。
+        """
+        del preset
 
     def close(self) -> None:
         """释放渲染器持有的外部资源（默认空操作：无资源实现不必覆盖）。"""

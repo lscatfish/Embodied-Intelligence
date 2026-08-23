@@ -125,3 +125,21 @@ async def test_panel_preview_render_shape() -> None:
     finally:
         preview.close()
         await stop_panel_server(panel_task, panel_server)
+
+
+@pytest.mark.asyncio
+async def test_lights_off_renders_significantly_darker_than_default(webgl_renderer) -> None:
+    """光影模式（#752 PR-2）：lights_off 出图平均亮度显著低于 default（真实出图）。
+
+    语义化锁定（比例断言，非绝对阈值）：default = 环境光 0.6 + 主方向光 1.0 带阴影；
+    lights_off = 仅房间残余环境光 0.15、无主光、无阴影。工作台/托盘等大色块占画面
+    主体，关灯档平均亮度应大幅下降（保守阈值：关灯 < 默认 × 0.5）。
+    """
+    import asyncio
+
+    world, renderer = webgl_renderer
+    renderer.set_lighting("default")
+    bright = await asyncio.to_thread(renderer.render, world)
+    renderer.set_lighting("lights_off")
+    dark = await asyncio.to_thread(renderer.render, world)
+    assert dark.mean() < bright.mean() * 0.5

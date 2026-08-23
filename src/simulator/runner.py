@@ -26,7 +26,7 @@ from pathlib import Path
 
 import uvicorn
 
-from simulator.config.mount import ToolheadMount, load_camera_distortion
+from simulator.config.mount import ToolheadMount, load_camera_distortion, load_lighting_preset
 from simulator.config.settings import IMAGE_DIR_DEFAULT, ROBOT_PORT_DEFAULT, VISION_PORT_DEFAULT
 from simulator.motion.motion_executor import MotionExecutor
 from simulator.net.robot_server import SimRobotTcpServer
@@ -132,9 +132,18 @@ async def run_sim(
         return f"http://{endpoints.probe_host}:{endpoints.panel_port}/capture.html"
 
     # 渲染器注入缝（评审修复）：缺省构造 WebGLRenderer（生产路径，见 docstring），
-    # 测试注入替身后纯逻辑测试（布局恢复/三件套起停清理）不再被浏览器环境门控
+    # 测试注入替身后纯逻辑测试（布局恢复/三件套起停清理）不再被浏览器环境门控。
+    # 光影模式预设（#752 PR-2）：两个渲染器（CAPTURE 全分辨率 + 面板预览）共用
+    # 同一启动初值 = simulator.yaml `lighting` 节（load_lighting_preset，缺省
+    # "default"）；运行期经面板 API /api/render/lighting 对两个渲染器同步切换
+    # （preset 表唯一数据源在 JS 侧 lights.js）。
+    lighting_preset = load_lighting_preset()
     if capture_renderer is None:
-        capture_renderer = WebGLRenderer(camera=VirtualCamera(distortion=load_camera_distortion()), page_url=panel_url)
+        capture_renderer = WebGLRenderer(
+            camera=VirtualCamera(distortion=load_camera_distortion()),
+            page_url=panel_url,
+            lighting=lighting_preset,
+        )
     if panel_renderer is None:
         # 面板预览专用低分辨率渲染器（issue #642）：与 CAPTURE 渲染器同 HFOV/同畸变、
         # 仅分辨率不同（像素量 1/16）——frame.jpeg 不再以全分辨率渲染拖死面板事件循环
@@ -145,6 +154,7 @@ async def run_sim(
                 height=PANEL_PREVIEW_HEIGHT,
             ),
             page_url=panel_url,
+            lighting=lighting_preset,
         )
     # 运动执行器显式构造并注入 net/robot_server（issue #481：#457 面板机械臂按钮复用
     # 同一实例，保证 TCP 与面板共享同一运动语义/串行锁/STOP）；create_robot_server
@@ -157,8 +167,16 @@ async def run_sim(
             # 同一执行器实例注入面板（issue #457）：机械臂按钮端点与 TCP 通道共用
             # 同一运动语义/串行锁/STOP；同一 LayoutStore 实例注入（issue #507）：
             # 面板布局端点与启动恢复读写同一个 root，自定义 layout_root 时布局互通；
-            # 预览专用低分辨率渲染器（issue #642），CAPTURE 渲染器不进面板
-            create_panel_app(world, panel_renderer, executor=executor, layout_store=layout_store),
+            # 预览专用低分辨率渲染器（issue #642），CAPTURE 渲染器不进面板。
+            # CAPTURE 渲染器额外注入面板（#752 PR-2）：/api/render/lighting 切换
+            # 光影模式需对两个渲染器（CAPTURE + 面板预览）同步 set_lighting
+            create_panel_app(
+                world,
+                panel_renderer,
+                executor=executor,
+                layout_store=layout_store,
+                capture_renderer=capture_renderer,
+            ),
             host=host,
             port=panel_port,
             log_level="warning",  # 压低防刷屏：面板轮询高频，access 日志无调试价值

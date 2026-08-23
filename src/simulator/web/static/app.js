@@ -19,6 +19,7 @@
 import * as THREE from "three";
 import { createScene, applyView as applySceneView } from "./scene/index.js";
 import { refreshCardTexture } from "./scene/card_texture.js";
+import { LIGHTING_PRESETS, applyLighting } from "./scene/lights.js";
 import {
   canDrag,
   clampDragPreview,
@@ -31,6 +32,8 @@ import {
   gotoRequest,
   jogRequest,
   JOG_AXES,
+  lightingOptions,
+  lightingRequest,
   MOUNT_GROUPS,
   mountRequest,
   rotateYawRequest,
@@ -140,6 +143,27 @@ window.addEventListener("pointerdown", () => PumpAudio.ensure(), { once: true })
 // ---------- 视图 → 面板（摆位交给 scene/，本处更新面板 UI） ----------
 
 let latestView = null;
+// 当前光影模式预设（本地权威，防轮询重复应用）：面板场景即时切换经 change 事件
+// POST + applyLighting；轮询带回服务端当前预设（视图载荷 lighting）变化时同步
+let currentLighting = null;
+
+// 光影模式下拉（#752 PR-2）：选项集合 = Object.keys(LIGHTING_PRESETS)（唯一数据源
+// lights.js，不硬编码第二份清单），label 文案由 panel_logic.lightingOptions 映射
+function buildLightingSelect() {
+  const select = document.getElementById("lightingSelect");
+  for (const opt of lightingOptions(Object.keys(LIGHTING_PRESETS))) {
+    const option = document.createElement("option");
+    option.value = opt.value;
+    option.textContent = opt.label;
+    select.appendChild(option);
+  }
+}
+
+// 下拉选中值同步（不触发 change）：用于轮询/切换后回写当前预设
+function syncLightingSelect(preset) {
+  const select = document.getElementById("lightingSelect");
+  if (select.value !== preset) select.value = preset;
+}
 
 // RPY 显示：复用 three.js 四元数→欧拉角（'ZYX' 序 = 标准 RPY 语义，与旧手写公式
 // 逐位一致——issue #482 删除手写四元数换算，改用库内实现），前端不再重复旋转数学。
@@ -156,6 +180,14 @@ function applyView(view) {
   latestView = view;
   // 场景摆位（实体首帧按 view.geometry 构建）迁 scene/index.js applyView
   applySceneView(scene, view);
+  // 光影模式（#752 PR-2）：轮询带回服务端当前预设（视图载荷 lighting，app 层附加），
+  // 变化则面板场景即时 applyLighting（面板页是用户交互场景，与出图页共用 lights.js）；
+  // 本地 currentLighting 防重复应用（POST 已应用过的值轮询回来不再 apply）
+  if (view.lighting && view.lighting !== currentLighting) {
+    applyLighting(scene.lights, view.lighting);
+    currentLighting = view.lighting;
+    syncLightingSelect(view.lighting);
+  }
   const wb = view.workbench;
 
   // 状态栏
@@ -526,6 +558,25 @@ function renderSelection() {
   updateSelectionPanel();
 }
 
+// ---------- 光影模式（#752 PR-2） ----------
+// 下拉切换 → POST /api/render/lighting（对 CAPTURE + 面板预览两个渲染器同步
+// set_lighting）→ 面板场景立即 applyLighting 生效；预设表唯一数据源在
+// scene/lights.js LIGHTING_PRESETS（选项构建见 buildLightingSelect）。
+document.getElementById("lightingSelect").addEventListener("change", async (event) => {
+  const preset = event.target.value;
+  if (!preset || preset === currentLighting) return;
+  try {
+    const resp = await postJson("/api/render/lighting", lightingRequest(preset));
+    const applied = resp.preset ?? preset;
+    applyLighting(scene.lights, applied);
+    currentLighting = applied;
+    syncLightingSelect(applied);
+  } catch (error) {
+    console.error(error);
+    syncLightingSelect(currentLighting); // 失败回读当前预设（下拉复位）
+  }
+});
+
 // ---------- 裁判模式：按钮与表单 ----------
 
 document.getElementById("lockToggle").addEventListener("change", async (event) => {
@@ -888,6 +939,7 @@ function refreshCameraFrame() {
 
 // 启动：先取首帧视图（含 geometry）建场景，再起轮询
 async function initPanel() {
+  buildLightingSelect(); // 光影模式下拉（#752 PR-2）：先建选项，首帧 applyView 才能同步选中值
   try {
     const initial = await fetch("/api/panel/view").then((r) => r.json());
     applyView(initial); // 首次 applyView 按 view.geometry 建实体

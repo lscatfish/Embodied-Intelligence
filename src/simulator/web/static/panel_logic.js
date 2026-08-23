@@ -299,3 +299,26 @@ export function rotateYawRequest(selection, deltaDeg) {
 export function shouldRunSuctionPump(pumpOn) {
   return pumpOn === true;
 }
+
+// ---------- 光影模式纯逻辑（issue #752 PR-2 / #747） ----------
+
+// 预设展示文案覆盖。**选项集合（存在哪些预设）不由本表决定**——由调用方从
+// scene/lights.js 的 LIGHTING_PRESETS 键传入（唯一数据源，app.js 传
+// Object.keys），本表只是 label 文案覆盖、缺省回落键名（新增预设不写本表也能
+// 在下拉显示）——面板不硬编码第二份预设清单。
+export const LIGHTING_LABELS = {
+  default: "标准顶光",
+  dim: "压暗",
+  lights_off: "DO_00 关灯",
+};
+
+// 预设键数组 → 下拉选项 [{value, label}]：value = lights.js 预设键（POST 载荷原样
+// 使用），label = 展示文案（LIGHTING_LABELS 覆盖，缺省回落键名）。
+export function lightingOptions(presetIds) {
+  return presetIds.map((value) => ({ value, label: LIGHTING_LABELS[value] ?? value }));
+}
+
+// 切换请求载荷（POST /api/render/lighting 契约）：{preset: <lights.js 预设键>}。
+export function lightingRequest(presetId) {
+  return { preset: presetId };
+}

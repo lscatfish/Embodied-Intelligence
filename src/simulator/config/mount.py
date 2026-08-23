@@ -11,15 +11,23 @@
 运动碰撞钳制超限阈值（issue #444 票 06）：`collision` 节，穿透深度/法向接触力
 上限（超限只落 sim 内部日志，不回任何协议错误码）。
 
+光影模式（issue #747 / #752 PR-2）：`lighting` 节，键 `preset` = 光影模式预设 id
+（WebGL 场景 `web/static/scene/lights.js` 的 LIGHTING_PRESETS 键，默认 `default`
+标准顶光）。**预设表唯一数据源在 JS 侧 lights.js，Python 不复制清单**——本模块
+只做「非空字符串」级别的校验（值非法/空串抛 SimulatorError，不静默回落）；预设 id
+的最终合法性由 JS 在出图时校验（未知 id 在下次出图时抛 SimulatorError）。`lighting`
+节**只作启动初值**：面板切换光影模式改运行态（渲染器 set_lighting），**不写回
+simulator.yaml**（无「面板修改写回 yaml」的既有通用路径，不新造写回机制）。
+
 持久化在仓库根 `simulator.yaml`（仿真器专属）——刻意不进根 `.env`（其与真机共读，
 仿真专属参数会污染真机配置面），不走 CLI 选项。**调参 = 面板实时调节 + 显式保存
 写回（issue #469）**：面板滑块调运行态（相机字段直写 + 吸盘 rematerialize，不自动
 落盘），「保存」按钮经 `save_toolhead_mount` 把当前参数写回 YAML（ruamel round-trip
 保留注释/格式）；「重置为文件值」重读。文件缺失时全部取内置默认值；未知键/非法
 YAML 抛 SimulatorError，不兜底。本模块是 `simulator.yaml` 的唯一加载入口：顶层节
-白名单（camera/suction/collision）在此维护，`load_sim_config` 统一做文件读 + YAML
-解析 + 顶层校验，各节 loader（load_toolhead_mount / load_collision_limits）只解析
-自己关心的节；写回只写 camera/suction 两节的合法键。
+白名单（camera/suction/collision/lighting）在此维护，`load_sim_config` 统一做文件
+读 + YAML 解析 + 顶层校验，各节 loader（load_toolhead_mount / load_collision_limits
+/ load_lighting_preset）只解析自己关心的节；写回只写 camera/suction 两节的合法键。
 """
 
 from __future__ import annotations
@@ -53,9 +61,14 @@ _CAMERA_LENS_KEYS = ("k1", "k2", "p1", "p2", "k3")  # 镜头畸变（load_camera
 _CAMERA_KEYS = _CAMERA_MOUNT_KEYS + _CAMERA_LENS_KEYS  # camera 节白名单全集
 _SUCTION_KEYS = ("mount_drop", "tilt_sx", "tilt_sy", "rest_length")
 _COLLISION_KEYS = ("max_penetration", "max_contact_force")
+_LIGHTING_KEYS = ("preset",)  # 光影模式预设 id（#747 / #752 PR-2；键集合单一数据源在 JS lights.js）
 # 顶层节白名单（simulator.yaml 唯一加载入口）：camera/suction 归工具头（ADR 0018），
-# collision 归运动碰撞钳制超限阈值（issue #444 票 06）；其余节未知即拒绝
-_KNOWN_SECTIONS = ("camera", "suction", "collision")
+# collision 归运动碰撞钳制超限阈值（issue #444 票 06），lighting 归光影模式预设
+# （issue #747 / #752 PR-2）；其余节未知即拒绝
+_KNOWN_SECTIONS = ("camera", "suction", "collision", "lighting")
+
+# 光影模式默认预设 id（对齐 lights.js LIGHTING_PRESETS 的 default 标准顶光）
+DEFAULT_LIGHTING_PRESET = "default"
 
 
 @dataclass(frozen=True)
@@ -177,6 +190,36 @@ def load_collision_limits(path: Path = MOUNT_CONFIG_PATH) -> CollisionLimits:
     if limits.max_penetration < 0 or limits.max_contact_force < 0:
         raise SimulatorError(f"{path}: `collision` 节阈值必须非负（穿透深度/接触力为负无物理意义）")
     return limits
+
+
+def load_lighting_preset(path: Path = MOUNT_CONFIG_PATH) -> str:
+    """加载光影模式预设 id（simulator.yaml `lighting` 节；issue #747 / #752 PR-2）。
+
+    语义与分工：
+    - 文件缺失 / 无 `lighting` 节 / 节内无 `preset` 键 → 返回内置默认 `default`
+      （标准顶光，对齐 lights.js LIGHTING_PRESETS 的 default 档）；
+    - `preset` 值存在但**非字符串**（数字/bool/列表等）或**空串**（含纯空白）→
+      SimulatorError，不静默回落；
+    - **预设表唯一数据源在 JS 侧 `web/static/scene/lights.js`（LIGHTING_PRESETS），
+      Python 不复制清单**——本函数只做「非空字符串」级别校验，非空字符串（即使
+      当前不在 LIGHTING_PRESETS）一律放行；预设 id 的最终合法性由 JS 在出图时
+      校验（未知 id 在下次出图时抛 SimulatorError）。
+    """
+    data = load_sim_config(path)
+    section = data.get("lighting")
+    if section is None:
+        return DEFAULT_LIGHTING_PRESET
+    if not isinstance(section, dict):
+        raise SimulatorError(f"{path}: `lighting` 节必须是键值映射")
+    unknown = sorted(set(section) - set(_LIGHTING_KEYS))
+    if unknown:
+        raise SimulatorError(f"{path}: `lighting` 节存在未知键 {unknown}（合法键：{list(_LIGHTING_KEYS)}）")
+    preset = section.get("preset", DEFAULT_LIGHTING_PRESET)
+    if not isinstance(preset, str) or not preset.strip():
+        raise SimulatorError(
+            f"{path}: `lighting.preset` 必须是非空字符串（预设表唯一数据源在 JS 侧 lights.js），得到 {preset!r}"
+        )
+    return preset
 
 
 def save_toolhead_mount(mount: ToolheadMount, path: Path = MOUNT_CONFIG_PATH) -> None:

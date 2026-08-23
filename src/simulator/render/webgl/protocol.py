@@ -23,8 +23,9 @@ class CapturePayload:
 
     view 为 world.panel_view() 原样（几何+位姿单一数据源，ADR 0019）；fx/fy/cx/cy
     为 VirtualCamera 内参直传；view_matrix 为 4×4 列主序 world→camera（CameraView
-    组装，见 view_matrix_from_camera_view）。后续 PR 扩展位：lighting_preset /
-    materials（本 PR 不出现在载荷里）。
+    组装，见 view_matrix_from_camera_view）。lighting 为光影模式预设 id
+    （#752 PR-2 / #747，预设表唯一数据源在 web/static/scene/lights.js），
+    None = 出图页保持当前预设不变。后续 PR 扩展位：materials。
     """
 
     view: dict  # world.panel_view() 原样
@@ -35,6 +36,7 @@ class CapturePayload:
     cx: float
     cy: float
     view_matrix: list[float]  # 4×4 列主序，world→camera
+    lighting: str | None = None  # 光影模式预设 id（lights.js LIGHTING_PRESETS 键）
 
     def as_evaluate_args(self) -> dict:
         """page.evaluate 实参：字段序列化即契约（asdict 展平 dataclass）。"""
