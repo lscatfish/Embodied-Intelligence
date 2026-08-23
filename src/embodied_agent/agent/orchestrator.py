@@ -48,6 +48,20 @@ class AgentOrchestrator:
         self._external_operation_busy = is_busy
         self._external_operation_cancel = cancel
 
+    @property
+    def current_task(self) -> asyncio.Task | None:
+        """当前运行中的任务 asyncio.Task（只读观测，外部禁止 cancel；取消须经 handle_stop）。"""
+        return self._current_task
+
+    @property
+    def completed_tasks(self) -> frozenset[str]:
+        """本轮已完成任务的注册表 name 实时快照（只读，不缓存）。"""
+        return frozenset(self._done)
+
+    def mark_task_done(self, name: str) -> None:
+        """登记一个任务完成（测试/运维观测辅助；生产路径仅 _run_task 调用）。"""
+        self._done.add(name)
+
     # ─── 主循环 ───
 
     async def run(self) -> None:
@@ -253,7 +267,7 @@ class AgentOrchestrator:
             return
 
         if success:
-            self._done.add(task.name)
+            self.mark_task_done(task.name)
             await self._finish_task()
         else:
             await self._recover_to_idle(task)

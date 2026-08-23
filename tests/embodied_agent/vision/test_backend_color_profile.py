@@ -30,20 +30,19 @@ def _blue_sample() -> ColorSample:
 
 
 class TestBackendColorProfile:
-    def test_detect_sync_uses_profile_for_waypoint(self, tmp_path):
+    def test_detect_uses_profile_for_waypoint(self, tmp_path):
         """有档案的观察位走 profile（面积窗口杀碎片）；无档案的观察位走默认规则。"""
         img_path = tmp_path / "00_test.jpeg"
         _write_image(img_path)
         store = ColorProfileStore(base_dir=tmp_path / "colors")
         store.add_sample("wp1", EN_BLUE, _blue_sample())
-        _model_store, backend, _archives = build_backend(tmp_path, image_dir=str(tmp_path))
-        backend._detection = type(backend._detection)(color_profiles=store)
+        _model_store, backend, _archives = build_backend(tmp_path, image_dir=str(tmp_path), color_profiles=store)
 
-        dets = backend._detect_sync(str(img_path), EN_BLUE, "wp1")
+        dets = backend.detect_sync(str(img_path), EN_BLUE, "wp1")
         assert len(dets) == 1  # 碎片被面积窗口杀掉
         assert abs(dets[0]["area"] - 3600) < 500
 
-        dets_default = backend._detect_sync(str(img_path), EN_BLUE, "wp2")
+        dets_default = backend.detect_sync(str(img_path), EN_BLUE, "wp2")
         assert len(dets_default) == 2  # 默认规则下碎片（144px² ≥ 100）照样检出
 
     def test_reload_refreshes_color_profile(self, tmp_path):
@@ -53,14 +52,13 @@ class TestBackendColorProfile:
         colors_dir = tmp_path / "colors"
         store = ColorProfileStore(base_dir=colors_dir)
         store.add_sample("wp1", EN_BLUE, _blue_sample())
-        _model_store, backend, _archives = build_backend(tmp_path, image_dir=str(tmp_path))
-        backend._detection = type(backend._detection)(color_profiles=store)
-        assert len(backend._detect_sync(str(img_path), EN_BLUE, "wp1")) == 1
+        _model_store, backend, _archives = build_backend(tmp_path, image_dir=str(tmp_path), color_profiles=store)
+        assert len(backend.detect_sync(str(img_path), EN_BLUE, "wp1")) == 1
 
         # 直接改磁盘：删掉样本（模拟标定页删样本/重做标定）
         (colors_dir / "wp1.json").write_text('{"waypoint": "wp1", "colors": {}}', encoding="utf-8")
         store.reload("wp1")
-        assert len(backend._detect_sync(str(img_path), EN_BLUE, "wp1")) == 2  # 回退默认
+        assert len(backend.detect_sync(str(img_path), EN_BLUE, "wp1")) == 2  # 回退默认
 
     def test_remove_invalidates_color_profile_cache(self, tmp_path):
         """remove(waypoint)（观察位标定整体失效）同步丢弃颜色档案缓存。"""
@@ -69,15 +67,14 @@ class TestBackendColorProfile:
         colors_dir = tmp_path / "colors"
         store = ColorProfileStore(base_dir=colors_dir)
         store.add_sample("wp1", EN_BLUE, _blue_sample())
-        _model_store, backend, _archives = build_backend(tmp_path, image_dir=str(tmp_path))
-        backend._detection = type(backend._detection)(color_profiles=store)
-        assert len(backend._detect_sync(str(img_path), EN_BLUE, "wp1")) == 1  # 档案已缓存
+        _model_store, backend, _archives = build_backend(tmp_path, image_dir=str(tmp_path), color_profiles=store)
+        assert len(backend.detect_sync(str(img_path), EN_BLUE, "wp1")) == 1  # 档案已缓存
 
         # 磁盘档案被外部清空后 ColorProfileStore.reload：缓存必须同步失效（#590 后
         # 模型 remove 不再连带颜色档案——颜色档案有自己的失效路径）
         (colors_dir / "wp1.json").write_text('{"waypoint": "wp1", "colors": {}}', encoding="utf-8")
         store.reload("wp1")
-        assert len(backend._detect_sync(str(img_path), EN_BLUE, "wp1")) == 2  # 回退默认
+        assert len(backend.detect_sync(str(img_path), EN_BLUE, "wp1")) == 2  # 回退默认
 
 
 def _hsv_rect(img, cx, cy, size, hsv):

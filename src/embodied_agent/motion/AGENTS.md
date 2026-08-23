@@ -4,7 +4,7 @@
 
 ## 文件地图
 
-- `configuration.py` — 36 项运动动作目录、档案分配不可变快照、超档确认与原子持久化；由 `MotionManager` 与六类 flow 接入全部生产运动边界
+- `configuration.py` — 36 项运动动作目录、档案分配不可变快照、超档确认与原子持久化；由 `MotionManager` 与六类 flow 接入全部生产运动边界；`MOTION_ASSIGNMENTS_CONFIG_ITEM` 现场配置项描述符（#813：assignments.json 创建/校验归属本模块，组合根 `cli.runtime_config_items()` 装配）
 - `executor.py` — 运动配置快照到流程语义对象的组合入口
 - `flows/base.py` — flow 基类（业务语义方法与运动语义、点位缺失恢复的统一骨架）
 - `flows/task1.py` / `flows/task2.py` — 任务一/任务二的流程绑定运动语义对象（`Task1Motion`/`Task2Motion`，任务启动时创建一次，冻结本轮配置快照）；`Task2Motion.move_to_centered_observation(pose, area)` 是归中双拍的中段微移（#673）：档位沿用所在区观察位动作（源区=前往物块观察位、目标区=复测观察位），不新增动作目录项（assignments.json 键集全等校验，加项破坏存量现场配置）

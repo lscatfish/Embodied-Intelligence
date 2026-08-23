@@ -4,18 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import json
-from unittest.mock import MagicMock
 
-from embodied_agent.gui.log_ingest import LogIngestServer
+from embodied_agent.gui.log_ingest import LogIngestServer, parse_ingest_message
 from embodied_agent.gui.log_reader import (
-    _infer_agent_level,
+    infer_agent_level,
     list_log_files,
     normalize_entry,
     normalize_line,
     read_before,
     read_tail,
 )
-from embodied_agent.gui.log_tail import FileLogTail
+from embodied_agent.gui.log_tail import FileLogTail, latest_log_file
 
 # ─── 归一化 ───
 
@@ -31,10 +30,10 @@ def test_normalize_agent_entry():
 
 
 def test_infer_agent_level():
-    assert _infer_agent_level("task1_error") == "error"
-    assert _infer_agent_level("connect_fail") == "warning"
-    assert _infer_agent_level("text_ignored") == "warning"
-    assert _infer_agent_level("send") == "info"
+    assert infer_agent_level("task1_error") == "error"
+    assert infer_agent_level("connect_fail") == "warning"
+    assert infer_agent_level("text_ignored") == "warning"
+    assert infer_agent_level("send") == "info"
 
 
 def test_normalize_speech_line_lowers_level():
@@ -126,8 +125,7 @@ def test_tail_latest_file_ignores_console_capture(tmp_path):
     # console 文件 mtime 人为调新：改名前它正是靠 mtime 最新遮蔽 JSONL 的
     newer = time.time() + 10
     os.utime(console, (newer, newer))
-    tail = FileLogTail(MagicMock(), tmp_path, "speech_", "speech")
-    assert tail._latest_file() == jsonl
+    assert latest_log_file(tmp_path, "speech_") == jsonl
 
 
 def test_read_tail_returns_last_n(tmp_path):
@@ -248,8 +246,7 @@ def test_file_log_tail_switches_to_new_file(tmp_path, wait_until):
 
 
 def test_ingest_parse_eai_box_json():
-    srv = LogIngestServer(gui=None, port=0, log_dir=".")
-    entry = srv._parse(
+    entry = parse_ingest_message(
         json.dumps({"time": "2026-07-24T10:00:00.000", "level": "warning", "message": "gap", "source": "eai_box"})
     )
     assert entry["source"] == "eai_box"
@@ -258,31 +255,29 @@ def test_ingest_parse_eai_box_json():
 
 
 def test_ingest_parse_bad_falls_back():
-    srv = LogIngestServer(gui=None, port=0, log_dir=".")
-    entry = srv._parse("garbage")
+    entry = parse_ingest_message("garbage")
     assert entry["source"] == "eai_box"
     assert entry["level"] == "info"
     assert entry["message"] == "garbage"
 
 
 def test_ingest_parse_bytes():
-    srv = LogIngestServer(gui=None, port=0, log_dir=".")
-    entry = srv._parse(b'{"time":"2026-07-24T10:00:00.000","level":"info","message":"b","source":"eai_box"}')
+    entry = parse_ingest_message(b'{"time":"2026-07-24T10:00:00.000","level":"info","message":"b","source":"eai_box"}')
     assert entry["message"] == "b"
 
 
 def test_ingest_parse_and_persist(tmp_path):
     gui = _FakeGui()
     srv = LogIngestServer(gui=gui, port=0, log_dir=str(tmp_path))
-    entry = srv._parse(
+    entry = parse_ingest_message(
         json.dumps({"time": "2026-07-24T10:00:00.000", "level": "info", "message": "hello", "source": "eai_box"})
     )
-    srv._persist(entry)
+    srv.persist(entry)
     gui.push_log(entry)
     assert len(gui.pushed) == 1
     assert gui.pushed[0]["message"] == "hello"
-    assert srv._path is not None and srv._path.exists()
-    parsed = json.loads(srv._path.read_text(encoding="utf-8").strip())
+    assert srv.current_log_path is not None and srv.current_log_path.exists()
+    parsed = json.loads(srv.current_log_path.read_text(encoding="utf-8").strip())
     assert parsed["source"] == "eai_box"
     assert parsed["message"] == "hello"
 
@@ -330,4 +325,4 @@ def test_ingest_ws_end_to_end(tmp_path, wait_until):
     _run_for(go())
     assert any(e["message"] == "via ws" for e in gui.pushed)
     assert gui.box_activity_count >= 1  # 每条推送都记为盒子存活证据（状态条被动探活）
-    assert srv._path is not None and srv._path.exists()
+    assert srv.current_log_path is not None and srv.current_log_path.exists()

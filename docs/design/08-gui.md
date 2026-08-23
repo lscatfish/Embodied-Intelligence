@@ -233,7 +233,7 @@ async def update_config(req: ConfigUpdateRequest):
 | 视觉 | `VisionService.probe()` → 发送无害非法命令 `PING`（协议 4.3 保证 `ERROR` 回执，复用业务连接） | 核对 `vision_host:vision_port` 与 VisionMaster 服务 |
 | 语音 | 先取 `ctx.speech.is_connected`，失败再用 `/api/speech/status` 兜底 `/health` | 服务未就绪 / 不可达 |
 
-前端预检按钮触发 `precheck_run` Socket.IO 事件或 `POST /api/precheck`，后端 `_run_precheck` 委托 `SystemHealthMonitor.refresh(decisive=True)` 执行无防抖的决定性刷新，并返回兼容结构 `{items: [{name, ok, msg}]}`。
+前端预检按钮触发 `precheck_run` Socket.IO 事件或 `POST /api/precheck`，后端 `run_precheck` 委托 `SystemHealthMonitor.refresh(decisive=True)` 执行无防抖的决定性刷新，并返回兼容结构 `{items: [{name, ok, msg}]}`。
 
 ## 服务状态条
 
@@ -324,7 +324,7 @@ EAI_BOX 没有网络，通过 SSH（paramiko 密码认证）一键部署语音 b
 6. 安装 systemd 用户服务 `eai-bridge.service`（`Restart=always`），启用并启动；
 7. `enable-linger` 使 SSH 断开后服务仍运行。
 
-PC 代理启动同样使用文件重定向（`_spawn_with_file_log`），日志写入 `data/logs/proxy_console_*.log`，避免 PIPE 阻塞。
+PC 代理启动同样使用文件重定向（`spawn_with_file_log`），日志写入 `data/logs/proxy_console_*.log`，避免 PIPE 阻塞。
 
 ## 本地语音服务管理
 
@@ -333,7 +333,7 @@ PC 代理启动同样使用文件重定向（`_spawn_with_file_log`），日志�
 ### 启动：绝不用 PIPE
 
 ```python
-def _spawn_with_file_log(cmd: list[str], log_path: Path, cwd: str | None = None) -> subprocess.Popen:
+def spawn_with_file_log(cmd: list[str], log_path: Path, cwd: str | None = None) -> subprocess.Popen:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     fh = open(log_path, "a", encoding="utf-8")
     proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, cwd=cwd)

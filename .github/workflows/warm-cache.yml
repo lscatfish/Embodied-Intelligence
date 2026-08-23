@@ -3,16 +3,22 @@ name: 预热依赖缓存
 # 存在意义：ci.yml 只有 pull_request 触发，uv 缓存只会保存到各 PR 自己的
 # refs/pull/N/merge 下，其他 PR 与 base 分支都读不到，导致每个新 PR 的
 # uv sync 必然冷启动全量下载（实测 1~4 分钟），且每个 PR 重复存一份 ~305MB
-# 缓存撑爆 10GB 配额。本工作流在合并（push 到 building/main）后只做一次
-# uv sync，把缓存存到 base 分支名下——GitHub 缓存作用域允许 PR 运行读取
-# base 分支与默认分支的缓存，之后新 PR 的 sync 降到十几秒。
+# 缓存撑爆 10GB 配额。本工作流在依赖变更（push 到 building/main 且 uv.lock
+# 变化）后只做一次 uv sync，把缓存存到 base 分支名下——GitHub 缓存作用域
+# 允许 PR 运行读取 base 分支与默认分支的缓存，之后新 PR 的 sync 降到十几秒。
 # 刻意不跑 lint/测试：合并时刻不触发重型 CI，几分钟内结束。
+# 仅 uv.lock 变更才触发：setup-uv 的缓存键就是 uv.lock 内容哈希
+# （cache-dependency-glob: uv.lock），lock 不变则已有缓存持续有效，再跑
+# 一遍 sync 只是 restore 同键缓存、零效果，故用 paths 过滤省掉这些空跑。
+# 若 base 分支缓存被 10GB 配额 LRU 淘汰，用 workflow_dispatch 手动补一次预热。
 
 on:
   push:
     branches:
       - building
       - main
+    paths:
+      - uv.lock
   workflow_dispatch:
 
 permissions:

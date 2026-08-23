@@ -4,7 +4,7 @@
 
 ## 文件地图
 
-- `client.py` — SpeechClient：Agent 端客户端，连 PC 服务的 WS 事件流（/v1/events）+ HTTP TTS（/v1/tts），断线指数退避自动重连
+- `client.py` — SpeechClient：Agent 端客户端，连 PC 服务的 WS 事件流（/v1/events）+ HTTP TTS（/v1/tts），断线指数退避自动重连。公开契约（issue #790 波 1）：只读观测 `base_url`/`ws`/`reconnect_pending`/`is_connected`，事件面 `listen(ws)`/`dispatch_loop()`，连接面 `connect()`/`connect_once()`/`set_connected()`/`disconnect()`/`apply_config()`，TTS 观测 `tts_event`/`tts_request_id`（`wait_for_tts_done` 按 request_id 精确匹配）；构造可注入 `http_client`/`reconnect_backoff_s`（均带默认值，cli.py 唯一构造点零改动）
 - `backoff.py` — `Backoff` 指数退避节拍器（issue #376/#420）：失败翻倍、成功复位、封顶 cap；语音侧两处 WS 重连循环（SpeechClient 控制通道、EAI_BOX 日志推送 sink）共用，部署 `speech_dist/log_push.py` 是其铺平拷贝（退避参数须人工对齐）
 - `announcer.py` — Announcer：Agent 层播报唯一入口（issue #340）。内部 `asyncio.Queue` + 惰性消费协程，逐条 `speak`/`speak_file` 并 `wait_for_tts_done`，FIFO 串行、零重叠；`announce`/`announce_file` 入队即返，运动不等播报；`announce_and_wait`/`announce_file_and_wait` 供必须等播完的收口场景；`cancel()` 清队列 + 掐在途，并通过 `_epoch` 代际计数处理"speak HTTP 在 cancel 途中落地"竞态，worker 发现代际变化会补发第二次 `cancel_speak`，保证在途必断；`close()` 停消费协程。业务代码不再直接调用 `SpeechClient.speak`，单槽 `request_id` 不变量收敛为本模块机制
 - `pc_service.py` — PC 语音服务（FastAPI）：唤醒/VAD/ASR/TTS 编排 + 对 Agent 的 HTTP/WS API + 统一 JSONL 日志 sink
@@ -22,6 +22,28 @@
 - `engines/azure_wakeup.py` — Azure 关键词唤醒引擎（临时方案）
 - `engines/qwen3_asr.py` — Qwen3-ASR 识别引擎（sherpa-onnx）
 - `engines/piper_tts.py` — Piper 离线 TTS 引擎
+
+## 公开接口面（插拔化，issue #790 波 2）
+
+语音核心对象的公开可测表面（供测试锁接口，不锁私有；src 与 deploy 副本同 PR 同步）：
+
+- `pc_service.py::SpeechPipeline`：公开方法 `do_agent_tts` / `unload_asr` / `play_wakeup_reply` /
+  `send_pcm_to_bridge`（分别原 `_do_agent_tts`/`_unload_asr`/`_play_wakeup_reply`/`_send_pcm_to_bridge`）、
+  `load_wakeup_reply(path_str)`（构造时若配置 `wakeup_reply_path` 亦调用）、只读快照
+  `wakeup_enabled` / `vad_suppress_until` / `last_chunk_ts`；构造新增 additive 参数
+  `wakeup_enabled=True` / `monotonic=time.monotonic`（时钟注入，gap 归因测试用）/
+  `send_retry_backoff_s=None`（透传 BridgeConnection，替代已删除的 `_SEND_RETRY_BACKOFF_S` property）。
+  模块级新增 `get_pipeline()` 只读访问器（同款 `get_config()` 先例）、`_configure_logging` 改名
+  `configure_logging`。
+  注意：三个构造参数（`wakeup_enabled`/`monotonic`/`send_retry_backoff_s`）为 **src 专属**——
+  盒端 `speech_dist/pc_service.py` 无 WS 桥接发送路径（本地 aplay 播放）、无需时钟/退避注入，
+  故盒端 `SpeechPipeline.__init__` 构造签名自此处显式分叉（传输层差异，非漏同步）。
+- `audio_io.py::AudioIO`：`playback_callback` 公开（sounddevice 播放回调契约）、`play_queue_size` 只读快照。
+- `engines/azure_wakeup.py::AzureKeywordWakeWord`：`queue_size` 只读快照、`close()` 生命周期收尾
+  （幂等，收编原 `__del__` 直写；feeder 正阻塞 `stream.write` 时不等锁）。
+- `eai_bridge.py`：`EaiAudioBridge.playing` 只读快照、`AplayPlayer.buffer_len` 只读快照、
+  `_WsLogPushSink` 的 `next_entry`（原 `_next_entry`）/ `started` / `queue_size` 公开
+  （类名保持私有，`speech_dist/log_push.py::WsLogPushSink` 铺平副本同步同名）。
 
 ## 关键约定
 

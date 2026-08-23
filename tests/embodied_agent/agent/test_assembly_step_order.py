@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from embodied_agent.agent.tasks.assembly_step import (
-    _OBS_SKIP_TOLERANCE_M,
+    OBS_SKIP_TOLERANCE_M,
     AssemblyStepFailure,
 )
 from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
@@ -151,7 +151,7 @@ class TestStepOrder:
     @pytest.mark.asyncio
     async def test_no_skip_when_pose_outside_tolerance(self):
         """在观察位容差外（>2cm）不跳过：正常 goto。"""
-        near = RobotPose(x=TARGET_POSE.x + _OBS_SKIP_TOLERANCE_M + 0.01, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
+        near = RobotPose(x=TARGET_POSE.x + OBS_SKIP_TOLERANCE_M + 0.01, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
         ctx = make_ctx(robot_pose=near, tray_found=False)
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log)
 
@@ -166,7 +166,7 @@ class TestStepOrder:
     @pytest.mark.asyncio
     async def test_skip_within_tolerance(self):
         """在观察位容差内（<2cm）跳过 goto。"""
-        near = RobotPose(x=TARGET_POSE.x + _OBS_SKIP_TOLERANCE_M - 0.01, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
+        near = RobotPose(x=TARGET_POSE.x + OBS_SKIP_TOLERANCE_M - 0.01, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
         ctx = make_ctx(robot_pose=near, tray_found=False)
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log)
 
@@ -182,7 +182,7 @@ class TestStepOrder:
     async def test_missing_waypoint_still_falls_back_go_home(self):
         """点位未示教：跳过判定不适用，维持既有 go_home 回退。"""
         ctx = make_ctx(tray_found=False)
-        ctx.robot._waypoints = {}  # 无任何点位
+        ctx.robot._waypoints = {}  # 替身私有属性，非生产 `._`，#685 豁免登记（RecordingRobot 无点位）
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log)
 
         result = await executor.execute(
@@ -233,7 +233,7 @@ class TestFailureOrder:
         ctx = make_ctx(tray_found=False, block_found=False)
         runner = AssemblyTaskRunner(ctx, make_cancel())
 
-        ok = await runner._execute_one(
+        ok = await runner.execute_one(
             AssemblyTask(seq=1, block_color="红", target_color="黄"),
             total=1,
             motion=make_motion(ctx),

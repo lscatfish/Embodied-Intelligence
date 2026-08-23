@@ -90,6 +90,7 @@ class SystemHealthMonitor:
         on_change: Callable[[HealthSnapshot], None] | None = None,
         healthy_interval_s: float = 3.0,
         degraded_interval_s: float = 6.0,
+        health_client: httpx.Client | None = None,
     ) -> None:
         self._robot_probe = robot_probe
         self._vision_probe = vision_probe
@@ -108,7 +109,8 @@ class SystemHealthMonitor:
         self._healthy_interval_s = healthy_interval_s
         self._degraded_interval_s = degraded_interval_s
         self._closed = False
-        self._health_client: httpx.Client | None = None
+        # 注入的 health client 优先；None 时在首次语音 HTTP 检查时惰性 new_client()（:184 语义保留）
+        self._health_client: httpx.Client | None = health_client
 
     def snapshot(self) -> HealthSnapshot:
         return self._snapshot

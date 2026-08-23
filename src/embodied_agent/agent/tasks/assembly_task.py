@@ -83,10 +83,8 @@ class AssemblyTaskRunner(BaseTask):
 
         # 1. 拍任务卡2 + 大模型解析装配指令
         await motion.move_to_task_card_observation()
-        await ctx.robot.light(True)
         with image_stage_scope(ctx.vision, TaskImageStage("task_card")):
             image_path = await ctx.vision.capture_task_card()
-        await ctx.robot.light(False)
         self._cancel.checkpoint()
 
         if not image_path:
@@ -134,7 +132,7 @@ class AssemblyTaskRunner(BaseTask):
         skipped = 0
         for task in result.tasks:
             self._cancel.checkpoint()
-            ok = await self._execute_one(task, total, motion=motion)
+            ok = await self.execute_one(task, total, motion=motion)
             if ok:
                 done += 1
             else:
@@ -161,7 +159,7 @@ class AssemblyTaskRunner(BaseTask):
 
     # ─── 单条装配指令 ───
 
-    async def _execute_one(self, task: AssemblyTask, total: int, *, motion) -> bool:
+    async def execute_one(self, task: AssemblyTask, total: int, *, motion) -> bool:
         """执行一条装配指令（抓 block_color 放到 target_color）。返回是否成功。"""
         ctx = self.ctx
         block_color = to_zh(task.block_color)

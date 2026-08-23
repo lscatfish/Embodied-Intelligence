@@ -317,7 +317,7 @@ class RobotService:
     async def release(self) -> bool: ...
     async def light(self, on: bool) -> bool: ...
     async def reset(self) -> None:
-        """复位：释放 → 关灯 → 回原点。未连接时跳过（不抛异常）。"""
+        """复位：释放 → 回原点。未连接时跳过（不抛异常）。灯光仅前端手动控制（issue #794）。"""
 ```
 
 ### RobotService 兼容默认值与 motion 接线
@@ -455,7 +455,7 @@ LIGHT_IO_NAME = "U_DO_00"
 | 连接断开 | recv 返回空 | 关闭连接并进入冷却；冷却结束后才允许下一条命令锁内惰性重连 |
 | `GETPOSE` 失败 | 收到 `ERROR,*` | 抛 `RobotCommandError`，与命令方法一致 |
 | 操作租约冲突 | `RobotOperationBusyError` | 拒绝新流程/API 返回 409，当前持有者继续完成或安全取消 |
-| 任务停止后恢复 | Agent 判断 | 先停止当前任务，再调用 `reset()`：释放 → 关灯 → 回原点 |
+| 任务停止后恢复 | Agent 判断 | 先停止当前任务，再调用 `reset()`：释放 → 回原点（灯光不动，仅前端手动控制，issue #794） |
 
 
 ## 文件结构

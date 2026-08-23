@@ -236,7 +236,9 @@ class FakeLogger:
         self.entries.append((action, message))
 
 
-def _make_service(tmp_path, *, robot=None, detection=None, config=None, image_size=(1280, 960), logger=None):
+def _make_service(
+    tmp_path, *, robot=None, detection=None, config=None, image_size=(1280, 960), logger=None, motion=None
+):
     # 缺省臂位 = ANCHOR_POSE（sweep 场景语义：start 时吸盘已对准标定块顶）
     robot = robot or FakeRobot(ANCHOR_POSE)
     image_path = _image_file(tmp_path, *image_size)
@@ -247,7 +249,7 @@ def _make_service(tmp_path, *, robot=None, detection=None, config=None, image_si
         get_context=lambda: FakeContext(FakeVision(image_path)),
         detection=detection or FakeDetection(robot),
         config=config or _config(image_dir=str(tmp_path)),
-        motion=FakeMotionManager(robot),
+        motion=motion or FakeMotionManager(robot),
         logger=logger,
         camera_model_store=store,
     )
@@ -282,6 +284,36 @@ async def test_start_validations(tmp_path):
     bad_service, _, _ = _make_service(tmp_path, config=_config(camera_tier_raises_m="0.05,0.10"))
     with pytest.raises(HomographySessionError, match="标准高度"):
         await bad_service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+
+
+class _FlakyPlacementMotionManager(FakeMotionManager):
+    """start_placement 可抛错的 fake（issue #758 回归）：模拟运动会话建立失败。"""
+
+    def __init__(self, robot):
+        super().__init__(robot)
+        self.fail_placement = True
+
+    async def start_placement(self):
+        if self.fail_placement:
+            raise RuntimeError("模拟运动 hub 冲突")
+        return await super().start_placement()
+
+
+@pytest.mark.asyncio
+async def test_start_motion_failure_cleans_session(tmp_path):
+    """运动建立失败对称清理（issue #758）：start_homography 已成功、start_placement
+    抛错时，已置上的会话必须一并清掉——start 报 503 且不留悬挂会话（session_view
+    非活跃），运动恢复后重试可正常开始（而非恒 409 只能 force 强开）。"""
+    robot = FakeRobot(ANCHOR_POSE)
+    motion = _FlakyPlacementMotionManager(robot)
+    service, _, _ = _make_service(tmp_path, robot=robot, motion=motion)
+    with pytest.raises(HomographySessionError, match="运动会话建立失败") as exc_info:
+        await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    assert exc_info.value.status_code == 503
+    assert service.session_view() == {"active": False}
+    motion.fail_placement = False
+    result = await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    assert result["phase"] == "tip"
 
 
 @pytest.mark.asyncio

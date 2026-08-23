@@ -30,7 +30,7 @@ class InferenceLocationRequest(BaseModel):
     box_ip: str = ""
 
 
-async def _box_health(url: str) -> SpeechHealth:
+async def box_health(url: str) -> SpeechHealth:
     """探测盒子语音服务 /health（切换前置探测，3s 超时；async，不阻塞事件循环）。
 
     判定逻辑唯一实现在 speech/health_probe.py（issue #410）；本包装保留为
@@ -58,7 +58,7 @@ def create_speech_router(gui: GuiServer) -> APIRouter:
                     "msg": "盒子 IP 未配置，请先切换盒子端推理时填写",
                 }
             url = DEFAULT_SPEECH_ENDPOINTS.box_url(config.speech_box_ip)
-            health = await _box_health(url)
+            health = await box_health(url)
             return {
                 "ok": True,
                 "running": health.ready,
@@ -103,12 +103,12 @@ def create_speech_router(gui: GuiServer) -> APIRouter:
         box_ip = req.box_ip.strip()
         if req.location == "box" and not box_ip:
             raise HTTPException(status_code=400, detail="盒子端推理需要盒子 IP")
-        # probe 传模块级 _box_health 引用（调用时查找全局名），保留测试 patch seam
+        # probe 传模块级 box_health 引用（调用时查找全局名），保留测试 patch seam
         switcher = InferenceLocationSwitcher(
             gui.config,
             commit=gui.commit_config,
             local_service=gui.speech_service,
-            probe=_box_health,
+            probe=box_health,
         )
         try:
             result = await switcher.switch(req.location, box_ip)

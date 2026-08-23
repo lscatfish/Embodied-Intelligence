@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -33,7 +34,7 @@ def _make_config(tmp_path, **overrides) -> AppConfig:
 class TestAIClientApplyConfig:
     def test_scalars_updated_without_rebuild(self):
         ai = AIClient(base_url="http://a:1/v1", model="m1", max_tokens=100, temperature=0.0)
-        old_client = ai._client
+        gen = ai.client_generation
         ai.apply_config(
             base_url="http://a:1/v1",
             model="m2",
@@ -42,19 +43,19 @@ class TestAIClientApplyConfig:
             timeout_s=120.0,
             api_key="not-needed",
         )
-        assert ai._model == "m2"
-        assert ai._max_tokens == 8000
-        assert ai._temperature == 0.5
-        assert ai._client is old_client  # 连接参数没变，不重建
+        assert ai.model_name == "m2"
+        assert ai.max_tokens == 8000
+        assert ai.temperature == 0.5
+        assert ai.client_generation == gen  # 连接参数没变，不重建
 
     def test_base_url_change_rebuilds_client(self):
         ai = AIClient(base_url="http://a:1/v1", model="m1", max_tokens=100)
-        old_client = ai._client
+        gen = ai.client_generation
         ai.apply_config(
             base_url="http://b:2/v1", model="m1", max_tokens=100, temperature=0.0, timeout_s=120.0, api_key="not-needed"
         )
-        assert ai._client is not old_client
-        assert ai._base_url == "http://b:2/v1"
+        assert ai.client_generation == gen + 1  # 连接参数变化 → 重建
+        assert ai.base_url == "http://b:2/v1"
 
 
 # ─── VmClient ───
@@ -64,25 +65,37 @@ class TestVmClientApplyConfig:
     @pytest.mark.asyncio
     async def test_host_change_reconnects(self, tmp_path):
         vm = VmClient(host="1.1.1.1", port=8000, image_dir=str(tmp_path))
-        vm._writer = MagicMock()
-        vm._writer.wait_closed = AsyncMock()
-        vm.connect = AsyncMock(return_value=True)  # type: ignore[method-assign]
+        old_writer = MagicMock()
+        old_writer.close = MagicMock()
+        old_writer.wait_closed = AsyncMock()
+        attempts: list[tuple[str, int]] = []
 
-        await vm.apply_config(host="2.2.2.2", port=8000, timeout=5.0, image_dir=str(tmp_path))
+        async def _fake_open_connection(host, port):
+            attempts.append((host, port))
+            if len(attempts) == 2:
+                raise OSError("重连失败")
+            return MagicMock(), old_writer
 
-        assert vm._host == "2.2.2.2"
-        assert vm._writer is None  # 旧连接已关闭
-        vm.connect.assert_awaited_once()  # 并尝试重连
+        with patch("embodied_agent.net.tcp_line_client.asyncio.open_connection", side_effect=_fake_open_connection):
+            await vm.connect()
+            assert vm.is_connected is True
+
+            await vm.apply_config(host="2.2.2.2", port=8000, timeout=5.0, image_dir=str(tmp_path))
+
+        assert vm.host == "2.2.2.2"
+        assert vm.is_connected is False  # 旧连接已关闭；重连失败（connect 软失败）
+        assert old_writer.wait_closed.await_count == 1  # 旧连接已关闭
+        assert attempts == [("1.1.1.1", 8000), ("2.2.2.2", 8000)]  # 并尝试重连新地址
 
     @pytest.mark.asyncio
     async def test_same_host_only_updates_scalars(self, tmp_path):
         vm = VmClient(host="1.1.1.1", port=8000, image_dir=str(tmp_path))
-        vm.connect = AsyncMock()  # type: ignore[method-assign]
 
-        await vm.apply_config(host="1.1.1.1", port=8000, timeout=9.0, image_dir=str(tmp_path))
+        with patch("embodied_agent.net.tcp_line_client.asyncio.open_connection") as open_mock:
+            await vm.apply_config(host="1.1.1.1", port=8000, timeout=9.0, image_dir=str(tmp_path))
 
-        assert vm._timeout == 9.0
-        vm.connect.assert_not_called()  # 地址没变，不动连接
+        assert vm.timeout == 9.0
+        open_mock.assert_not_called()  # 地址没变，不动连接
 
 
 # ─── RobotClient ───
@@ -92,39 +105,74 @@ class TestRobotClientApplyConfig:
     @pytest.mark.asyncio
     async def test_disconnects_for_lazy_reconnect(self):
         robot = RobotClient(host="1.1.1.1", port=8888)
-        robot._writer = MagicMock()
-        robot._writer.wait_closed = AsyncMock()
+        old_writer = MagicMock()
+        old_writer.close = MagicMock()
+        old_writer.wait_closed = AsyncMock()
+        with patch(
+            "embodied_agent.net.tcp_line_client.asyncio.open_connection", return_value=(MagicMock(), old_writer)
+        ):
+            await robot.establish()
+        assert robot.is_connected is True
 
         applied = await robot.apply_config(host="2.2.2.2", port=8888)
 
         assert applied is True
-        assert robot._host == "2.2.2.2"
-        assert robot._writer is None  # 断开，下条命令锁内惰性重连
+        assert robot.host == "2.2.2.2"
+        assert robot.is_connected is False  # 断开，下条命令锁内惰性重连
+        assert old_writer.wait_closed.await_count == 1  # 旧连接已关闭
 
 
 # ─── SpeechClient ───
+
+
+class _StickyWS:
+    """模拟持续在线的伪 WebSocket：迭代阻塞直到 close 释放（预置旧连接，经 connect_once 公开驱动）。"""
+
+    def __init__(self):
+        self.closed = False
+        self._released = asyncio.Event()
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        await self._released.wait()
+        raise StopAsyncIteration
+
+    async def close(self):
+        self.closed = True
+        self._released.set()
 
 
 class TestSpeechClientApplyConfig:
     @pytest.mark.asyncio
     async def test_url_change_triggers_reconnect(self, tmp_path):
         speech = SpeechClient(base_url="http://127.0.0.1:8765", assets_dir=str(tmp_path))
-        speech._connected = True
-        speech._ws = AsyncMock()  # 旧连接
+        old_ws = _StickyWS()
+        with patch("embodied_agent.speech.client.websockets.connect", AsyncMock(return_value=old_ws)):
+            ok = await speech.connect_once()
+        assert ok is True
+        assert speech.ws is old_ws  # 旧连接已建立
 
         await speech.apply_config("http://192.168.0.10:8765")
 
-        assert speech._base_url == "http://192.168.0.10:8765"
-        assert speech._ws is None
+        assert speech.base_url == "http://192.168.0.10:8765"
+        assert speech.ws is None  # 旧连接已关闭
         assert speech.is_connected is False  # 触发重连循环接新地址
+        await speech.disconnect()  # 收口后台 listen 任务
 
     @pytest.mark.asyncio
     async def test_same_url_noop(self, tmp_path):
         speech = SpeechClient(base_url="http://127.0.0.1:8765", assets_dir=str(tmp_path))
-        ws = AsyncMock()
-        speech._ws = ws
+        old_ws = _StickyWS()
+        with patch("embodied_agent.speech.client.websockets.connect", AsyncMock(return_value=old_ws)):
+            ok = await speech.connect_once()
+        assert ok is True
+        assert speech.ws is old_ws
+
         await speech.apply_config("http://127.0.0.1:8765")
-        assert speech._ws is ws  # 连接不动
+        assert speech.ws is old_ws  # 连接不动
+        await speech.disconnect()  # 收口后台 listen 任务
 
 
 # ─── AppConfig.save：保留未知行与注释 ───
@@ -186,7 +234,7 @@ class TestExternalOperationGuard:
 
         await orch.handle_text_command("开始任务二")
         assert orch.state is AgentState.IDLE
-        assert orch._current_task is None
+        assert orch.current_task is None
 
         await orch.handle_text_command("停止")
         cancel.assert_awaited_once()

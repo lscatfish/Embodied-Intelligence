@@ -11,6 +11,19 @@ from embodied_agent.gui.log_reader import normalize_line
 _log = logging.getLogger(__name__)
 
 
+def latest_log_file(log_dir: Path, prefix: str) -> Path | None:
+    """取最新匹配前缀的日志文件（glob + mtime + 文件名 tie-break）。
+
+    mtime 分辨率粗时（如 Windows FAT）按文件名（时间戳）tie-break；
+    console_* 崩溃取证文件不匹配任何日志源前缀 glob（speech_/eai_box_），天然排除
+    （issue #124，无需额外过滤）。
+    """
+    files = list(Path(log_dir).glob(f"{prefix}*.log"))
+    if not files:
+        return None
+    return max(files, key=lambda p: (p.stat().st_mtime, p.name))
+
+
 class FileLogTail:
     """tail 目录下最新匹配前缀的文件，周期读增量，解析后推 GUI。
 
@@ -44,15 +57,8 @@ class FileLogTail:
                 _log.warning("FileLogTail(%s) tick failed: %s", self._source, exc)
             await asyncio.sleep(self._interval)
 
-    def _latest_file(self) -> Path | None:
-        files = list(self._log_dir.glob(f"{self._prefix}*.log"))
-        if not files:
-            return None
-        # mtime 分辨率粗时（如 Windows FAT），按文件名（时间戳）tie-break
-        return max(files, key=lambda p: (p.stat().st_mtime, p.name))
-
     async def _tick(self) -> None:
-        latest = self._latest_file()
+        latest = latest_log_file(self._log_dir, self._prefix)
         if latest is None:
             return
         # 文件轮转：切到更新的文件
