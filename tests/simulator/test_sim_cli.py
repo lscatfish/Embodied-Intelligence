@@ -124,12 +124,13 @@ def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path):
     constructed = []
 
     class SpyingRenderer(FakeJpegRenderer):
-        """记录构造参数与 set_lighting 切换的替身（渲染仍走 FakeJpegRenderer）。"""
+        """记录构造参数与 set_lighting/set_materials 切换的替身（渲染仍走 FakeJpegRenderer）。"""
 
-        def __init__(self, camera=None, page_url=None, lighting=None, width=3072, height=2048):
+        def __init__(self, camera=None, page_url=None, lighting=None, materials=None, width=3072, height=2048):
             super().__init__(width=width, height=height)
             self.camera = camera
             self._lighting = lighting
+            self._materials = materials
             constructed.append(self)
 
         @property
@@ -138,6 +139,13 @@ def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path):
 
         def set_lighting(self, preset):
             self._lighting = preset
+
+        @property
+        def materials(self):
+            return self._materials
+
+        def set_materials(self, materials):
+            self._materials = materials
 
     monkeypatch.setattr(runner_module, "WebGLRenderer", SpyingRenderer)
     monkeypatch.setattr(runner_module, "load_lighting_preset", lambda: "dim")
@@ -177,6 +185,98 @@ def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path):
                 assert response.json() == {"preset": "lights_off"}
             # 面板 API 对两个渲染器同步切换（capture_renderer 注入 create_panel_app）
             assert [r.lighting for r in constructed] == ["lights_off", "lights_off"]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(_run())
+
+
+def test_run_sim_webgl_renderers_receive_materials_preset(monkeypatch, tmp_path):
+    """runner 缺省构造的两个 WebGLRenderer 收到 materials=load_materials()，且面板
+    /api/materials/activate 能对两个渲染器（CAPTURE + 面板预览）同步切换、GET
+    /api/materials 清单来自档案目录扫描（#752 PR-3，镜像 lighting 接线先例）。
+
+    monkeypatch WebGLRenderer 为记录构造参数的替身（不拉浏览器）+ monkeypatch
+    load_materials 返回特定映射——注入缝既有模式。
+    """
+    import httpx
+
+    import simulator.runner as runner_module
+
+    constructed = []
+
+    class SpyingRenderer(FakeJpegRenderer):
+        """记录构造参数与 set_materials 切换的替身（渲染仍走 FakeJpegRenderer）。"""
+
+        def __init__(self, camera=None, page_url=None, lighting=None, materials=None, width=3072, height=2048):
+            super().__init__(width=width, height=height)
+            self.camera = camera
+            self._materials = materials
+            constructed.append(self)
+
+        @property
+        def materials(self):
+            return self._materials
+
+        def set_materials(self, materials):
+            self._materials = materials
+
+    monkeypatch.setattr(runner_module, "WebGLRenderer", SpyingRenderer)
+    monkeypatch.setattr(
+        runner_module, "load_materials", lambda: {"table": "white_paper", "tray_board": "tray_default"}
+    )
+
+    started: list[SimEndpoints] = []
+
+    async def _run() -> None:
+        task = asyncio.create_task(
+            run_sim(
+                host="127.0.0.1",
+                robot_port=0,
+                vision_port=0,
+                panel_port=0,
+                seed=42,
+                image_dir=tmp_path / "images",
+                time_scale=100.0,
+                layout_root=tmp_path / "layouts",
+                on_started=started.append,
+            )
+        )
+        try:
+            for _ in range(250):  # 最多等 5s 面板进入服务态
+                if started:
+                    break
+                await asyncio.sleep(0.02)
+            assert started, "仿真三件套未在超时内就绪"
+            endpoints = started[0]
+            # 两个渲染器（CAPTURE + 面板预览）构造都收到同一启动初值映射
+            assert [r.materials for r in constructed] == [
+                {"table": "white_paper", "tray_board": "tray_default"},
+                {"table": "white_paper", "tray_board": "tray_default"},
+            ]
+            async with httpx.AsyncClient(trust_env=False) as http:
+                # GET 清单：available 扫描仓库档案目录（不硬编码清单），active = 启动初值
+                listed = (await http.get(f"{endpoints.panel_url}/api/materials")).json()
+                assert listed["surfaces"]["table"]["active"] == "white_paper"
+                assert "painted_steel" in listed["surfaces"]["table"]["available"]
+                # 静态路由可用（出图页 fetch 档案的通道）
+                assert (await http.get(f"{endpoints.panel_url}/materials/white_paper.json")).status_code == 200
+                # 激活切换对两个渲染器同步
+                response = await http.post(
+                    f"{endpoints.panel_url}/api/materials/activate",
+                    json={"surface": "table", "material": "reflective"},
+                )
+                assert response.status_code == 200
+                assert [r.materials for r in constructed] == [
+                    {"table": "reflective", "tray_board": "tray_default"},
+                    {"table": "reflective", "tray_board": "tray_default"},
+                ]
+                # 未知 surface / 未知档案 422（不兜底）
+                for bad in ({"surface": "slot", "material": "reflective"}, {"surface": "table", "material": "no_such"}):
+                    assert (
+                        await http.post(f"{endpoints.panel_url}/api/materials/activate", json=bad)
+                    ).status_code == 422
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

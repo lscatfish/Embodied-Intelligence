@@ -143,3 +143,28 @@ async def test_lights_off_renders_significantly_darker_than_default(webgl_render
     renderer.set_lighting("lights_off")
     dark = await asyncio.to_thread(renderer.render, world)
     assert dark.mean() < bright.mean() * 0.5
+
+
+@pytest.mark.asyncio
+async def test_materials_activation_flows_into_capture(webgl_renderer) -> None:
+    """表面材质（#752 PR-3）：激活材质名进入出图链路——set_materials 切换后出图成功
+    （形状/dtype 不变）且世界状态不变（换材质只影响渲染，不碰世界）。
+
+    出图页按 CapturePayload.materials 经静态路由 /materials/ fetch 档案并换
+    MeshPhysicalMaterial（scene/materials.js，坏档案/未知 surface 在此抛错）——本
+    测试锁链路通，**不断言观感**（材质观感由主会话人眼对照参照图把关，#743）。
+    """
+    import asyncio
+
+    world, renderer = webgl_renderer
+    before = world.panel_view()
+    renderer.set_materials({"table": "white_paper", "tray_board": "tray_default"})
+    image = await asyncio.to_thread(renderer.render, world)
+    assert image.dtype == np.uint8
+    assert image.shape == (CAMERA_HEIGHT, CAMERA_WIDTH, 3)
+    assert world.panel_view() == before
+    # 再切一档确认运行时切换可重复（第二次走档案缓存路径）
+    renderer.set_materials({"table": "reflective", "tray_board": "tray_default"})
+    image2 = await asyncio.to_thread(renderer.render, world)
+    assert image2.dtype == np.uint8
+    assert world.panel_view() == before

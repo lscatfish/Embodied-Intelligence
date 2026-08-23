@@ -61,6 +61,28 @@ class LightingRecordingRenderer(FakeJpegRenderer):
         self._lighting = preset
 
 
+class MaterialsRecordingRenderer(FakeJpegRenderer):
+    """带表面材质状态的假渲染器（只记录映射，不渲染；#752 PR-3）。
+
+    供材质 API/接线测试注入（test_panel_materials / test_sim_cli）——记录
+    set_materials 切换的 {surface: 档案名} 映射、materials 返回当前值，渲染仍走
+    FakeJpegRenderer（只伪造浏览器 I/O）。语义与 WebGLRenderer 的
+    materials/set_materials 契约一致（档案唯一数据源在 simulator_materials/，
+    替身不校验档案）。
+    """
+
+    def __init__(self, width: int = 3072, height: int = 2048, materials: dict[str, str] | None = None) -> None:
+        super().__init__(width=width, height=height)
+        self._materials = materials
+
+    @property
+    def materials(self) -> dict[str, str] | None:
+        return self._materials
+
+    def set_materials(self, materials: dict[str, str] | None) -> None:
+        self._materials = materials
+
+
 def webgl_available() -> bool:
     """WebGL 语义/集成测试的 skipif 判定：playwright 可 import 且系统 Edge 存在。
 
