@@ -21,16 +21,16 @@
 # 安装依赖（唯一方式）
 uv sync --extra speech --extra dev --extra vision --extra webgl
 
-# Lint
+# Lint(先做)
 uv run ruff check src/ tests/
 
-# 格式化
+# 格式化(先做)
 uv run ruff format src/ tests/
 
 # 运行 CLI
 uv run embodied-agent --help
 
-# 运行测试（只有修改代码才运行测试）
+# 运行测试（只有修改代码才运行测试，格式化之后）
 uv run pytest tests/ -v
 
 # 工具命令见各工具 README，地图见 tools/AGENTS.md
