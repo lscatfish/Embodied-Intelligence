@@ -19,6 +19,7 @@ from simulator.config.mount import (
     load_lighting_preset,
     load_materials,
     load_toolhead_mount,
+    save_camera_distortion,
     save_toolhead_mount,
 )
 from simulator.render.camera import NO_DISTORTION
@@ -243,7 +244,42 @@ def test_save_toolhead_mount_roundtrip_preserves_distortion_keys(tmp_path) -> No
     assert saved["camera"]["k3"] == pytest.approx(0.05)
 
 
-# ---------- 光影模式预设（lighting 节，issue #747 / #752 PR-2） ----------
+# ---------- 畸变系数写回（save_camera_distortion，#795 面板畸变调参「保存」） ----------
+
+
+def test_save_camera_distortion_roundtrip_preserves_comments_and_other_keys(tmp_path) -> None:
+    """畸变保存写回（#795）：五键按 OpenCV 次序落 yaml，注释/安装键/其他节原样保留
+    （ruamel round-trip），写回后 load_camera_distortion 读回同值。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text(
+        "# 顶注释\ncamera:\n  dx: 0.08  # 安装键行内注释\n  k1: 0.0\nsuction:\n  rest_length: 0.06\n",
+        encoding="utf-8",
+    )
+    save_camera_distortion((-0.2, 0.05, 0.001, -0.002, 0.01), path)
+    text = path.read_text(encoding="utf-8")
+    assert "顶注释" in text and "行内注释" in text
+    saved = yaml.safe_load(text)
+    # 五键全量写回（缺省的 k2/p1/p2/k3 补齐），次序由 load 对拍
+    assert load_camera_distortion(path) == (-0.2, 0.05, 0.001, -0.002, 0.01)
+    assert saved["camera"]["dx"] == pytest.approx(0.08)  # 安装键不动（mount 保存的职责）
+    assert saved["suction"]["rest_length"] == pytest.approx(0.06)  # 其他节不动
+
+
+def test_save_camera_distortion_creates_missing_file(tmp_path) -> None:
+    """文件缺失 → 新建（只含 camera 节五畸变键），读回同值。"""
+    path = tmp_path / "sub" / "simulator.yaml"
+    save_camera_distortion((0.1, 0.0, 0.0, 0.0, 0.0), path)
+    assert load_camera_distortion(path) == (0.1, 0.0, 0.0, 0.0, 0.0)
+
+
+def test_save_camera_distortion_rejects_wrong_length(tmp_path) -> None:
+    """系数非 5 个 → ValueError（校验单一来源 = camera.validate_distortion，与
+    VirtualCamera 构造同口径，不静默截断/补零）。"""
+    with pytest.raises(ValueError, match="5"):
+        save_camera_distortion((0.1, 0.2), tmp_path / "simulator.yaml")
+
+
+# ---------- 环境光档预设（lighting 节，#795 双光源模型） ----------
 #
 # 语义：preset 表唯一数据源在 JS 侧 lights.js（LIGHTING_PRESETS），Python 只做
 # 「非空字符串」级别校验（不复制清单）；非空字符串（即使当前不在预设表）一律
@@ -280,10 +316,10 @@ def test_lighting_preset_tolerates_other_sections(tmp_path) -> None:
     """lighting 与 camera/collision 同文件加载互不干扰（同一顶层白名单）。"""
     path = tmp_path / "simulator.yaml"
     path.write_text(
-        "lighting:\n  preset: lights_off\ncamera:\n  dx: 0.08\ncollision:\n  max_penetration: 0.003\n",
+        "lighting:\n  preset: ambient_only\ncamera:\n  dx: 0.08\ncollision:\n  max_penetration: 0.003\n",
         encoding="utf-8",
     )
-    assert load_lighting_preset(path) == "lights_off"
+    assert load_lighting_preset(path) == "ambient_only"
     assert load_toolhead_mount(path) == ToolheadMount(camera_dx=0.08)
 
 
