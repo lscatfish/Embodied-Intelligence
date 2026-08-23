@@ -35,7 +35,7 @@ def _downgrade_heartbeat(level: str, message: str) -> str:
     return level
 
 
-def _infer_agent_level(action: str) -> str:
+def infer_agent_level(action: str) -> str:
     """按 action 后缀推断日志级别。"""
     if action.endswith("_error"):
         return "error"
@@ -55,7 +55,7 @@ def _normalize_dict(raw: dict, source: str) -> dict:
             "time": raw.get("time", ""),
             "source": "agent",
             # 显式 level 优先（新格式）；无则按 action 后缀推断（兼容老日志文件）
-            "level": raw.get("level") or _infer_agent_level(action),
+            "level": raw.get("level") or infer_agent_level(action),
             "message": message,
             "module": module,
             "action": action,

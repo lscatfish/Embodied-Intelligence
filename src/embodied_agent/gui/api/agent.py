@@ -158,7 +158,7 @@ def create_agent_router(gui: GuiServer, config: AppConfig) -> APIRouter:
 
     @router.post("/precheck")
     async def precheck():
-        return {"items": await gui._run_precheck()}
+        return {"items": await gui.run_precheck()}
 
     @router.get("/service_status")
     async def service_status():
