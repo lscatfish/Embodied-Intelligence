@@ -90,3 +90,23 @@ placement `run_automatic_flow` 既存范式，拆模块级协作者：
   目录下，文件级地图由 devlog 承载；tests/AGENTS.md 不在本期文件面白名单内）。
 - 板跟随 `_try_session_board_follow` 仍为服务方法（会话级状态读写密集），经 deps
   回调注入协作者——未进一步下沉（与 placement 同口径，marker/跟随回调在服务）。
+
+## 评审修复（双轴评审收敛，Spec 零发现）
+
+双轴评审（Spec 零发现、行为等价核实通过）三条 Standards 发现顺手修掉：
+
+1. **tests/AGENTS.md 计数过期与拆块登记（minor）**：calibration 目录行「两个会话
+   testkit」更新为 `testkit_verticality`/`calibration_session_testkit`/
+   `compensation_testkit` 三个，并登记 compensation 会话测试拆三块（issue #783）。
+   原「遗留」节中「tests/AGENTS.md 不在本期白名单」的说明随之失效，以本条为准。
+2. **calibration/AGENTS.md `_place_one` 残留句（nit）**：测量句「`_place_one` 三处
+   测量」改为「单块流程（`PlaceBlockFlow.place_one`）三处测量」，与 #783 段口径一致
+   （服务方法已删除，引用失效）。
+3. **四个视图对象补 `frozen=True`（nit）**：`_TrayGuard`/`_Recheck`/`_Deviation`/
+   `_Learning` 加 `frozen=True`，对齐本文件值对象全 frozen 惯例（产出一次沿阶段传递
+   的纯传值载体，冻结防误改）；补后 calibration 全量 344 passed，无原地改写的隐藏
+   依赖。
+
+验证：`uv run ruff check src/embodied_agent/calibration/compensation/session.py` 通过；
+`uv run pytest tests/embodied_agent/calibration/ -q` = 344 passed。
+

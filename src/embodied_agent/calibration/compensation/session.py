@@ -550,7 +550,7 @@ class PlaceBlockDeps:
     log: Callable[[str, str], None]  # (action, message) 日志回调
 
 
-@dataclass
+@dataclass(frozen=True)
 class _TrayGuard:
     """找槽守卫子阶段产出（视图对象）：选中槽观测与守卫裁决元数据。"""
 
@@ -561,7 +561,7 @@ class _TrayGuard:
     fail_code: str | None
 
 
-@dataclass
+@dataclass(frozen=True)
 class _Recheck:
     """复检子阶段产出（视图对象）。"""
 
@@ -571,7 +571,7 @@ class _Recheck:
     fail_code: str | None
 
 
-@dataclass
+@dataclass(frozen=True)
 class _Deviation:
     """偏差结算子阶段产出（视图对象）：残差/守卫判定 + 落盘样本件。"""
 
@@ -591,7 +591,7 @@ class _Deviation:
     yaw_chain: YawChain
 
 
-@dataclass
+@dataclass(frozen=True)
 class _Learning:
     """学习子阶段产出（视图对象）。"""
 
