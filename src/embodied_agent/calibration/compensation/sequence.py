@@ -22,7 +22,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Awaitable, Callable
 
 from embodied_agent.calibration.sequence import CalibrationStep
 
@@ -38,8 +38,8 @@ class CompensationStepDeps:
     RoundStep 逐轮实例化需额外 ``round_index``（唯一 id 约束）。
     """
 
-    bootstrap_board_baseline: Callable[[CompensationSession], Awaitable[Any]]  # 开局全板观测建档
-    run_round: Callable[[CompensationSession], Awaitable[Any]]  # 自动跑一轮（6 块）
+    bootstrap_board_baseline: Callable[[CompensationSession], Awaitable[None]]  # 开局全板观测建档
+    run_round: Callable[[CompensationSession], Awaitable[None]]  # 自动跑一轮（6 块）
 
 
 class BoardBaselineStep(CalibrationStep):

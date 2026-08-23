@@ -693,9 +693,15 @@ class PlacementCompensationService:
     async def _bootstrap_board_baseline(self, session: CompensationSession) -> None:
         """开局全板观测建档（ADR 0013，BoardBaselineStep 回调）：会话开始即一次全板
         观测，六槽锚点/守卫基准全部就位——板跟随从第一轮第一块起可用，消除逐槽
-        累积的前两块窗口。"""
+        累积的前两块窗口。
+
+        观测走模块级 `observe_board_in_session` 且显式传参 ``session``（与回调入参
+        同对象），不绕经服务侧 `self._session`——基线回调可携带会话参数独立调用。
+        """
         await self._motion.move_to_target_observation()
-        session.bootstrap_board_baseline(await self._observe_board_in_session())
+        session.bootstrap_board_baseline(
+            await observe_board_in_session(session=session, robot=self._robot, vision=self._vision)
+        )
         self._log(
             "compensation_board_anchor",
             f"开局全板观测建档（{len(session.anchor_slots)} 槽）",
@@ -886,7 +892,8 @@ class PlacementCompensationService:
         await self._advance_or_wait()
         return self.session_view()
 
-    # ─── 序列驱动（issue #781：引擎一致性；不暴露 REST，删步抽检与测试用）───
+    # ─── 序列驱动（issue #781：引擎一致性预留；不暴露 REST——正常流程由
+    # start/confirm_reset 锁外驱动，本组方法仅保证与引擎统一的步骤驱动面）───
 
     async def prepare_step(self, step_id: str, payload: dict | None = None) -> dict[str, Any]:
         """当前步骤就位（board_baseline/round 步均无机器就位动作，基类缺省无操作）。"""
@@ -900,8 +907,7 @@ class PlacementCompensationService:
             return self.session_view()
 
     async def confirm_step(self, step_id: str, payload: dict | None = None) -> dict[str, Any]:
-        """确认推进当前步骤（正常流程由 start/confirm_reset 锁外驱动；本方法仅供
-        引擎一致性与删步抽检）。"""
+        """确认推进当前步骤（引擎一致性预留：正常流程由 start/confirm_reset 锁外驱动）。"""
         async with self._lock:
             if self._runner is None:
                 raise CompensationSessionError("当前会话不在序列中", status_code=409, reason="not_in_sequence")
@@ -1008,6 +1014,8 @@ class PlacementCompensationService:
             elif step_cls is RoundStep:
                 steps.extend(step_cls(deps, round_index=round_index) for round_index in range(1, rounds + 1))
             else:
+                # 序列即数据：加一步 = 步骤类 + 元组一行；未知类以同一 deps 构造器兜底，
+                # 单参构造（BoardBaselineStep 同构）即可被逐类实例化
                 steps.append(step_cls(deps))
         return tuple(steps)
 

@@ -26,6 +26,7 @@ from step_testkit import (  # noqa: E402
     BLOCK_ANGLE,
     CAPTURE,
     EXEC_ROTATION_DEG,
+    HOME,
     TRAY_ANGLE,
     TRAY_XY,
     FakeCompensationMotion,
@@ -52,6 +53,7 @@ from embodied_agent.calibration.compensation.store import ExperienceState, Place
 from embodied_agent.camera.store import CameraModelStore  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.motion.optical_centering import CenteredMeasurement  # noqa: E402
+from embodied_agent.robot.motion_hub import MotionControlHub  # noqa: E402
 from embodied_agent.robot.placement_composition import (  # noqa: E402
     PlacementCorrectionStack,
 )
@@ -148,13 +150,17 @@ class TestSequenceMinusBoardBaselineStep:
         from embodied_agent.calibration.compensation import session as cs
 
         monkeypatch.setattr(cs, "COMPENSATION_SEQUENCE", (cs.RoundStep,))
-        harness = _make_service(tmp_path, config)
+        logs: list[tuple] = []
+        harness = _make_service(tmp_path, config, logger=SimpleNamespace(log=lambda *args: logs.append(args)))
         view = await harness.service.start(**_start_kwargs())  # 2 轮全自动
 
         assert view["stage"] == CompensationStage.WAITING_RESET.value
         # 序列只剩两轮步（board_baseline 已删，删一步不改其余）
         assert [s["id"] for s in view["sequence"]] == ["round_1", "round_2"]
-        # 无开局全板观测：tray_references 由各槽首测现写（逐槽建档缺省回退）
+        # 无开局全板观测：基线步的「开局全板观测建档」审计日志不应出现（对照基线步
+        # 会打该日志）——板跟随退化为逐槽首测建档的判别点
+        assert not any(entry[1] == "compensation_board_anchor" for entry in logs)
+        # tray_references 由各槽首测现写（逐槽建档缺省回退）
         assert set(harness.service.session.tray_references) == {"T_RED", "T_YELLOW"}
         # 样本照常采集
         assert view["sample_count"] == 2
@@ -538,6 +544,54 @@ class TestFailureHandling:
         view = await harness.service.cancel()
         assert view["stage"] == CompensationStage.IDLE.value
         assert harness.store.load_session_marker() is None
+
+    @pytest.mark.asyncio
+    async def test_start_baseline_failure_aborts_cleanly(self, tmp_path, config):
+        """开局建档失败路径（评审偏离① 接受条件，issue #781）：BoardBaselineStep 基线
+        全板观测抛错 → start 抛 CompensationSessionError(reason="round_failed") 且
+        __cause__ 链保留原始错误；会话回 IDLE、marker 清除、hub 释放、motion 收尾
+        （旧实现残留半启动会话：stage=RUNNING/motion 占用/marker 留存，本测试锁定
+        新收尾路径）。"""
+        image = tmp_path / "capture.jpg"
+        image.write_bytes(b"fake-image")
+        motion = FakeCompensationMotion()
+        vision = FakeCompensationVision(image_path=image, motion=motion)
+        # 仅开局建档观测（首帧 detect_trays_multi）抛错，随后恢复——RoundStep 前的
+        # 基线观测是 start 内第一帧检测，恰落在基线步
+        original_detect = vision.detect_trays_multi
+
+        async def fail_baseline(*args, **kwargs):
+            vision.detect_trays_multi = original_detect
+            raise OSError("vision link down")
+
+        vision.detect_trays_multi = fail_baseline
+        hub = MotionControlHub()
+        robot = FakeCompensationRobot()
+        store = PlacementCompensationStore(calibration_root=tmp_path / "calib")
+        service = _wire(
+            PlacementCompensationService(
+                robot=robot,
+                camera_model_store=_camera_store(tmp_path),
+                store=store,
+                config=config,
+                motion=FakeCompensationMotionManager(motion),
+                is_task_busy=lambda: False,
+                vision=vision,
+                motion_hub=hub,
+            ),
+            robot=robot,
+            vision=vision,
+        )
+
+        with pytest.raises(CompensationSessionError) as exc_info:
+            await service.start(**_start_kwargs())
+
+        assert exc_info.value.reason == "round_failed"
+        assert isinstance(exc_info.value.__cause__, OSError)  # cause 链保留原始错误
+        assert service.session_view()["stage"] == CompensationStage.IDLE.value
+        assert store.load_session_marker() is None  # marker 已清除
+        assert hub.active is None  # hub 已释放
+        assert HOME in motion.moves  # abort 收尾 return_home 已执行（motion 释放路径）
 
 
 class TestPersistFailureKeepsOldExperience:
