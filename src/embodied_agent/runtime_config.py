@@ -9,6 +9,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from embodied_agent.agent.tasks.observation_stations import (
+    AREA_MAIN_STATIONS,
+    LEGACY_SAMPLE_WAYPOINTS,
+    OBSERVATION_STATIONS_SCHEMA_VERSION,
+    ObservationStationStore,
+)
 from embodied_agent.calibration.homography_catalog import HomographyCatalog
 from embodied_agent.calibration.placement import PlacementCorrectionStore
 from embodied_agent.motion.configuration import (
@@ -31,6 +37,7 @@ class RuntimeConfigPaths:
     root: Path
     manifest: Path
     waypoints: Path
+    observation_stations: Path
     motion_assignments: Path
     calibration: Path
     colors: Path
@@ -45,6 +52,7 @@ class RuntimeConfigPaths:
             root=root_path,
             manifest=root_path / "manifest.json",
             waypoints=root_path / "waypoints.json",
+            observation_stations=root_path / "observation_stations.json",
             motion_assignments=root_path / "motion" / "assignments.json",
             calibration=calibration,
             colors=calibration / "colors",
@@ -63,6 +71,7 @@ def prepare_runtime_config(
     """返回唯一现场配置包；仅在新根完全不存在时复制旧数据并生成。"""
     paths = RuntimeConfigPaths.from_root(root)
     if paths.root.exists():
+        _migrate_observation_stations(paths)
         _validate_runtime_config(paths)
         return paths
 
@@ -76,10 +85,13 @@ def prepare_runtime_config(
             encoding="utf-8",
         )
         _copy_waypoints(Path(legacy_waypoints), temporary.waypoints)
+        # 旧点位文件可能残留 4 个遗留斜采样键，与旧根迁移同口径剥离（issue #550）
+        _strip_legacy_waypoints_file(temporary.waypoints)
         _copy_calibration(Path(legacy_calibration), temporary.calibration)
         for directory in (temporary.colors, temporary.homography, temporary.placement_correction):
             directory.mkdir(parents=True, exist_ok=True)
         MotionConfigurationRepository.create(temporary.motion_assignments, legacy=legacy_motion)
+        ObservationStationStore.create(temporary.observation_stations)
         _validate_runtime_config(temporary)
         temporary.root.replace(paths.root)
     except Exception:
@@ -121,8 +133,43 @@ def _tree_fingerprints(root: Path) -> dict[str, str]:
     }
 
 
+def _migrate_observation_stations(paths: RuntimeConfigPaths) -> None:
+    """已存在根的一次性迁移（issue #550）：补建观测站位配置 + 剥离 4 个遗留斜采样位。
+
+    stations 文件缺失 → 创建默认配置（两区主观察位、零子观察点）并经
+    ``_strip_legacy_waypoints_file`` 从 waypoints.json 剥离 4 个遗留键（存在才剥，
+    一刀切含已示教坐标）后写回；stations 文件已存在 → 不动（此后这 4 个名字若再
+    出现即用户自建点位，不碰）。剥离实现与新根拷贝路径共用同一函数（见
+    ``_strip_legacy_waypoints_file``），保证两条初始化路径迁移口径一致。
+    """
+    if paths.observation_stations.exists():
+        return
+    ObservationStationStore.create(paths.observation_stations)
+    _strip_legacy_waypoints_file(paths.waypoints)
+
+
+def _strip_legacy_waypoints_file(path: Path) -> None:
+    """从点位文件剥离 4 个遗留斜采样键并写回（存在才剥，含已示教坐标一刀切）。
+
+    新根拷贝（prepare_runtime_config 新根分支）与旧根迁移（_migrate_observation_stations）
+    共用同一剥离实现，禁止复制第二份。文件无法解析或非 dict 时静默跳过，交由后续
+    _validate_runtime_config 以 RuntimeConfigError 统一报格式问题（保持既有错误语义）。
+    """
+    try:
+        waypoints = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(waypoints, dict):
+        return
+    if not any(name in waypoints for name in LEGACY_SAMPLE_WAYPOINTS):
+        return
+    for name in LEGACY_SAMPLE_WAYPOINTS:
+        waypoints.pop(name, None)
+    path.write_text(json.dumps(waypoints, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def _validate_runtime_config(paths: RuntimeConfigPaths) -> None:
-    required_files = (paths.manifest, paths.waypoints, paths.motion_assignments)
+    required_files = (paths.manifest, paths.waypoints, paths.observation_stations, paths.motion_assignments)
     required_dirs = (paths.colors, paths.homography, paths.placement_correction)
     if (
         not paths.root.is_dir()
@@ -139,6 +186,7 @@ def _validate_runtime_config(paths: RuntimeConfigPaths) -> None:
         raise RuntimeConfigError(f"不支持的现场配置 schema_version: {manifest.get('schema_version')}")
     if not isinstance(waypoints, dict):
         raise RuntimeConfigError(f"点位配置格式无效: {paths.waypoints}")
+    _validate_observation_stations(paths.observation_stations)
     try:
         MotionConfigurationRepository(paths.motion_assignments).load()
     except MotionConfigurationError as exc:
@@ -146,6 +194,39 @@ def _validate_runtime_config(paths: RuntimeConfigPaths) -> None:
     _validate_colors(paths.colors)
     _validate_homography(paths.homography)
     _validate_placement(paths.calibration)
+
+
+def _validate_observation_stations(path: Path) -> None:
+    """校验观测站位配置结构：JSON dict、schema_version==1、areas 恰含 source/target、
+    main 等于固定主观察位名、sub_stations 为 str 列表、无重复、不等于任何 main、
+    不得为内设点位。"""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeConfigError(f"观测站位配置 JSON 无效: {path}") from exc
+    if (
+        not isinstance(data, dict)
+        or data.get("schema_version") != OBSERVATION_STATIONS_SCHEMA_VERSION
+        or not isinstance(data.get("areas"), dict)
+    ):
+        raise RuntimeConfigError(f"观测站位配置格式无效: {path}")
+    areas = data["areas"]
+    if set(areas) != {"source", "target"}:
+        raise RuntimeConfigError(f"观测站位配置区定义无效: {path}")
+    for area in ("source", "target"):
+        area_cfg = areas.get(area)
+        main = AREA_MAIN_STATIONS[area]
+        if not isinstance(area_cfg, dict) or area_cfg.get("main") != main.waypoint:
+            raise RuntimeConfigError(f"观测站位配置 {area} 主观察位无效: {path}")
+        subs = area_cfg.get("sub_stations")
+        if not isinstance(subs, list) or any(not isinstance(name, str) for name in subs):
+            raise RuntimeConfigError(f"观测站位配置 {area} 子观察点格式无效: {path}")
+        if len(subs) != len(set(subs)):
+            raise RuntimeConfigError(f"观测站位配置 {area} 子观察点重复: {path}")
+        if any(name == main.waypoint for name in subs):
+            raise RuntimeConfigError(f"观测站位配置 {area} 子观察点不得等于主观察位: {path}")
+        if any(name in DEFAULT_WAYPOINTS for name in subs):
+            raise RuntimeConfigError(f"观测站位配置 {area} 子观察点不得为内设点位: {path}")
 
 
 def _validate_colors(root: Path) -> None:

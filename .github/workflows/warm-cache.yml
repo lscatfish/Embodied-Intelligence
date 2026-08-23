@@ -1,0 +1,50 @@
+name: 预热依赖缓存
+
+# 存在意义：ci.yml 只有 pull_request 触发，uv 缓存只会保存到各 PR 自己的
+# refs/pull/N/merge 下，其他 PR 与 base 分支都读不到，导致每个新 PR 的
+# uv sync 必然冷启动全量下载（实测 1~4 分钟），且每个 PR 重复存一份 ~305MB
+# 缓存撑爆 10GB 配额。本工作流在合并（push 到 building/main）后只做一次
+# uv sync，把缓存存到 base 分支名下——GitHub 缓存作用域允许 PR 运行读取
+# base 分支与默认分支的缓存，之后新 PR 的 sync 降到十几秒。
+# 刻意不跑 lint/测试：合并时刻不触发重型 CI，几分钟内结束。
+
+on:
+  push:
+    branches:
+      - building
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  warm:
+    name: 同步依赖写入缓存
+    runs-on: windows-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+
+      - name: 配置 Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: 配置 uv
+        # 缓存键与 ci.yml 完全一致（同一 uv.lock glob），预热产物才能被 PR 复用
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          prune-cache: false
+
+      - name: 同步 Python 依赖（仅填充缓存，不跑检查与测试）
+        # extras 与 ci.yml 保持一致，保证缓存内容覆盖 CI 所需全部依赖
+        run: uv sync --locked --extra speech --extra dev --extra vision

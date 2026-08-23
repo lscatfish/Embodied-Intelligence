@@ -70,6 +70,7 @@ _RESTART = (
     "vm_protocol",
     "speech_assets_dir",
     "waypoint_file",
+    "observation_stations_file",
     "task_timeout_s",
 )
 

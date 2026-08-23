@@ -103,6 +103,13 @@ RELEASE_SETTLE_STEPS = 500
 REMATERIALIZE_SETTLE_STEPS = 500
 # yaw 步进档位（度，issue #503）：±5 / ±45 两档，前端按钮档位、服务端单一校验源
 YAW_STEP_STOPS = frozenset({5.0, -5.0, 45.0, -45.0})
+# 骑板方块判定容差（米，issue #549）：「方块底面贴板面」判定的 z 容差——方块静置板面时
+# z 精确等于 Plate.thickness（引擎位姿投影），容差只吸收引擎微小浮点/沉降噪声（实测
+# ~1e-5 级）。注意该容差紧贴板面/台面判别边界：台面方块底面 z=0 与板面差仅
+# plate.thickness = 6mm，5e-3 距台面只留 1mm 裕度（不是 6mm>>5mm）；取 5e-3 是
+# 「噪声充分吸收（≫1e-5）且不越 1mm 边界」的折中——改 plate.thickness 或调大容差
+# 时须防误收台面方块。
+TRAY_RIDE_Z_TOL = 5e-3
 
 # randomize_layout 参数：工作台中心在基座周围该半径圆盘内均匀取样（覆盖四象限）
 WORKBENCH_RANDOM_RADIUS = 0.45
@@ -424,6 +431,57 @@ class SimWorld:
         self._sync_block_to_engine(block)
         slot_color = self.tray.slot_at(x, y)
         block.state = BlockState.IN_SLOT if slot_color is not None else BlockState.ON_TABLE
+
+    def set_tray_pose(self, x: float, y: float, yaw: float) -> None:
+        """托盘位姿写入（工作台局部系）：板上接触方块钢体随动（摩擦力简化等效，issue #549）。
+
+        与 set_block_pose 同属「位姿写入」语义区。判定为「骑板方块」的板上方块随托盘
+        做刚体固连随动：先按**旧位姿**收集骑板方块（① 非 GRIPPED；② 中心在托盘板
+        矩形内——复用 `_rest_z_for_xy` 判定（返回 thickness 即矩形内），禁止复制几何
+        判定代码；③ 底面贴板面 `abs(z − thickness) ≤ TRAY_RIDE_Z_TOL`），并把引擎 3D
+        位姿（含翻倒姿态）缓存；随后写托盘位姿并镜像板体到引擎，逐骑板方块把相对托盘
+        旧中心的向量绕 Δyaw 旋转、叠到新托盘中心（工作台局部系 → 基系写回），姿态
+        四元数左乘 Rz(Δyaw)（Δyaw 基系=局部系，`table_yaw_to_base` 纯加法），**z 保持
+        引擎原值**——翻倒方块保持翻倒姿态（禁止扶正）；最后 `refresh_block` 刷新缓存并
+        按 `tray.slot_at` 重判 IN_SLOT/ON_TABLE。持有中方块（GRIPPED）不随动。
+
+        托盘位姿变化只发生在工作台局部系内、不改变「工作台局部系 ↔ 基系」变换（工作台
+        不动），故只需 `_sync_plate_to_engine` 镜像板体，**不需要** `sync_entities_to_engine()`
+        整体重镜像与围栏同步（围栏只随工作台）。
+        """
+        plate = self.tray.plate
+        old_x, old_y, old_yaw = self.tray.x, self.tray.y, self.tray.yaw
+        # 1) 按旧位姿收集骑板方块并缓存引擎 3D 位姿（含翻倒姿态）
+        riders: list[tuple[Block, RobotPose]] = []
+        for block in self.blocks:
+            if block.state is BlockState.GRIPPED:
+                continue  # 持有中不随动（即使悬在板上方）
+            if abs(block.z - plate.thickness) > TRAY_RIDE_Z_TOL:
+                continue  # 底面未贴板面（台面上或悬空）不随动
+            if self._rest_z_for_xy(block.x, block.y) != plate.thickness:
+                continue  # 中心不在托盘板矩形内（复用既有判定，不复制几何代码）
+            riders.append((block, self.block_pose(block)))
+        # 2) 写托盘位姿并镜像板体到引擎
+        self.tray.x, self.tray.y, self.tray.yaw = x, y, yaw
+        self._sync_plate_to_engine()
+        # 3) 逐骑板方块刚体随动变换写回
+        delta = yaw - old_yaw
+        rz_q = rpy_to_quaternion(0.0, 0.0, delta)
+        c, s = math.cos(delta), math.sin(delta)
+        for block, pose in riders:
+            # 局部系 ↔ 基系为纯 yaw 平面刚体变换；相对托盘旧中心向量旋转 Δyaw 后叠到新中心
+            bx, by = self.base_to_table(pose.x, pose.y)
+            dx, dy = bx - old_x, by - old_y
+            new_bx, new_by = self.table_to_base(x + c * dx - s * dy, y + s * dx + c * dy)
+            q = quaternion_multiply(rz_q, (pose.qw, pose.qx, pose.qy, pose.qz))
+            self.physics.set_pose(
+                self.block_body(block),
+                RobotPose(x=new_bx, y=new_by, z=pose.z, qw=q[0], qx=q[1], qy=q[2], qz=q[3]),
+            )
+            # 刷新缓存（局部系 x/y/yaw + 底高）并按新托盘位姿重判落槽状态
+            self.refresh_block(block)
+            slot_color = self.tray.slot_at(block.x, block.y)
+            block.state = BlockState.IN_SLOT if slot_color is not None else BlockState.ON_TABLE
 
     def sync_entities_to_engine(self) -> None:
         """把当前实体缓存位姿全部镜像到引擎（工作台/托盘/方块位姿变更后调用）。
@@ -827,46 +885,83 @@ class SimWorld:
         self.step(RELEASE_SETTLE_STEPS)
 
     def rotate_yaw(self, target: str, delta_deg: float) -> None:
-        """绕世界 Z 轴对点选对象做步进旋转（issue #503，对象 yaw 步进）。
+        """绕世界 Z 轴对点选对象做步进旋转（issue #503，对象 yaw 步进；原子一步到位）。
 
         target 标识点选对象："block:<color>"（方块）/ "tray"（托盘整板）/
         "card:<slot>"（任务卡）。delta_deg 为角度增量（度），仅 ±5 / ±45 两档
         （YAW_STEP_STOPS，前端按钮档位、服务端单一校验源），其余值抛 ValueError。
         - 方块：绕当前中心把姿态左乘 Rz(delta)（世界 Z 方向旋转，保持 XY 与中心 z，
           翻倒方块同样在躺倒姿态绕竖直轴旋转），随后沉降；
-        - 托盘整板：刚性旋转板体（板上已放置的方块不随动——各自独立刚体，仅板体
-          yaw 步进），随后沉降；板体仍保持直立（无俯仰/翻滚）；
+        - 托盘整板：刚性旋转板体，板上接触方块钢体随动（摩擦力简化等效，issue #549——
+          骑板方块绕托盘中心随板转动，翻倒方块保持翻倒姿态，持有中不随动），随后沉降；
+          板体仍保持直立（无俯仰/翻滚）；
         - 任务卡：非物理实体，直接改 yaw 字段（渲染/panel_view 已接卡片 yaw）。
         持有中的方块拒绝旋转；与拖拽同受「锁定场景」约束（web 端点拦截）。
+        过程动画（issue #553/#561）不改本方法：web 层 YawAnimator 经 `apply_yaw_delta`
+        把一次步进拆成若干小步逐施加，每小步语义与本方法一步到位等价，终态一致。
+        """
+        self.validate_yaw_rotation(target, delta_deg)
+        self.apply_yaw_delta(target, delta_deg)
+        self.settle_yaw_rotation(target)
+
+    def settle_yaw_rotation(self, target: str) -> None:
+        """yaw 旋转后的统一沉降（issue #561）：物理对象（方块/托盘板）沉降落定，
+        任务卡非物理实体跳过。rotate_yaw 原子路径与步进动画结束路径共用——沉降
+        语义单一源，不逐小步沉降。"""
+        if not target.startswith("card:"):
+            self.step(RELEASE_SETTLE_STEPS)
+
+    def validate_yaw_rotation(self, target: str, delta_deg: float) -> None:
+        """yaw 步进前置校验（档位 + 目标可解析）：失败时零触碰世界状态。
+
+        rotate_yaw 与步进动画执行器（web 层 YawAnimator，issue #561）共用——动画在
+        施加任何小步前完成校验，非法档位/未知目标在任何小步之前抛出。持有中方块的
+        拒绝在 `apply_yaw_delta` 每次施加时生效（动画首步即抛，世界同样零触碰）。
         """
         if delta_deg not in YAW_STEP_STOPS:
             raise ValueError(f"yaw 步进仅支持 ±5°/±45° 档位: {delta_deg}")
-        delta = math.radians(delta_deg)
+        self._resolve_yaw_rotation(target)
+
+    def _resolve_yaw_rotation(self, target: str):
+        """解析 yaw 步进目标 → 实体（方块 / 托盘 / 任务卡）；不可解析抛错（单一解析源）。"""
         if target.startswith("block:"):
-            color = BlockColor(target[len("block:") :])
-            block = self._find_block(color)
-            if self.toolhead.holding is block:
-                raise SimulatorError(f"方块 {color.value} 被吸盘持有中，不能旋转")
-            pose = self.block_pose(block)
-            rz_q = rpy_to_quaternion(0.0, 0.0, delta)
-            q = quaternion_multiply(rz_q, (pose.qw, pose.qx, pose.qy, pose.qz))
-            self.physics.set_pose(
-                self.block_body(block),
-                RobotPose(x=pose.x, y=pose.y, z=pose.z, qw=q[0], qx=q[1], qy=q[2], qz=q[3]),
-            )
-            self.step(RELEASE_SETTLE_STEPS)
-        elif target == "tray":
-            self.tray.yaw += delta
-            self._sync_plate_to_engine()
-            self.step(RELEASE_SETTLE_STEPS)
-        elif target.startswith("card:"):
+            return self._find_block(BlockColor(target[len("block:") :]))
+        if target == "tray":
+            return self.tray
+        if target.startswith("card:"):
             slot = int(target[len("card:") :])
             card = next((c for c in self.task_cards if c.slot_index == slot), None)
             if card is None:
                 raise SimulatorError(f"任务卡卡位不存在: {slot}")
-            card.yaw += delta
+            return card
+        raise ValueError(f"未知旋转目标: {target}")
+
+    def apply_yaw_delta(self, target: str, delta_deg: float) -> None:
+        """对点选对象施加任意小步 Δyaw（度，issue #561 步进动画原语）。
+
+        与 rotate_yaw 的差异：不做档位校验（吃任意小增量，动画逐小步调用）、不沉降
+        （沉降由调用方在动画结束后统一驱动一次，不逐小步 1s 沉降）。既有约束每次
+        施加都保持：持有中方块拒绝（明确报错，不隔空拧动吸着的东西）、骑板方块钢体
+        随动走 `set_tray_pose` 唯一实现（每小步重收集骑板，GRIPPED 方块排除）、
+        翻倒方块保持翻倒姿态、任务卡直接改 yaw 字段。
+        """
+        delta = math.radians(delta_deg)
+        resolved = self._resolve_yaw_rotation(target)
+        if target.startswith("block:"):
+            if self.toolhead.holding is resolved:
+                raise SimulatorError(f"方块 {resolved.color.value} 被吸盘持有中，不能旋转")
+            pose = self.block_pose(resolved)
+            rz_q = rpy_to_quaternion(0.0, 0.0, delta)
+            q = quaternion_multiply(rz_q, (pose.qw, pose.qx, pose.qy, pose.qz))
+            self.physics.set_pose(
+                self.block_body(resolved),
+                RobotPose(x=pose.x, y=pose.y, z=pose.z, qw=q[0], qx=q[1], qy=q[2], qz=q[3]),
+            )
+        elif target == "tray":
+            self.set_tray_pose(self.tray.x, self.tray.y, self.tray.yaw + delta)
         else:
-            raise ValueError(f"未知旋转目标: {target}")
+            # card:<slot>（_resolve_yaw_rotation 已排除未知目标）
+            resolved.yaw += delta
 
     def _find_block(self, color: BlockColor) -> Block:
         """按颜色查方块；不存在抛 SimulatorError（六色恒六块，防御校验）。"""

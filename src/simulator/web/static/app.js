@@ -38,6 +38,7 @@ import {
   shouldApplyPoll,
   shouldRunSuctionPump,
   submitLocal,
+  trayRiderOffsets,
 } from "./panel_logic.js";
 
 window.__panelReady = true;
@@ -514,6 +515,9 @@ glRenderer.domElement.addEventListener("pointerdown", (event) => {
     };
   } else if (picked.kind === "tray") {
     center = { x: latestView.tray.pose3d.x, y: latestView.tray.pose3d.y };
+    // 托盘拖拽随动预览（issue #549 前端镜像）：按下时记录"骑板方块"相对托盘中心的
+    // 基系偏移，pointermove 按偏移把方块实时跟拖；服务端在松手提交时做权威随动
+    picked.riders = trayRiderOffsets(latestView);
   } else if (picked.kind === "block") {
     const block = latestView.blocks.find((b) => b.color === picked.color);
     center = { x: block.pose3d.x, y: block.pose3d.y };
@@ -563,6 +567,16 @@ glRenderer.domElement.addEventListener("pointermove", (event) => {
     // 托盘板挂 trayGroup（拖组原点）；方块/任务卡直挂 baseGroup（拖自身）
     const mesh = dragging.mesh.parent === trayGroup ? trayGroup : dragging.mesh;
     mesh.position.set(center.x, center.y, center.z);
+    // 托盘拖拽"骑板方块"实时跟拖预览（issue #549 前端镜像）：按按下时记录的基系偏移
+    // 相对托盘中心摆绝对位置；z 保持不动（拖拽只平移不改 yaw，方块不旋转无旋转偏移）
+    if (dragging.kind === "tray" && dragging.riders) {
+      for (const [color, offset] of Object.entries(dragging.riders)) {
+        const riderMesh = blockMeshes[color];
+        if (riderMesh) {
+          riderMesh.position.set(center.x + offset.dx, center.y + offset.dy, riderMesh.position.z);
+        }
+      }
+    }
   }
 });
 

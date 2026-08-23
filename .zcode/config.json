@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "enabled": true,
+    "events": {
+      "SessionStart": [
+        {
+          "hooks": [
+            {
+              "type": "process",
+              "command": "powershell",
+              "enabled": true,
+              "statusMessage": "注入 AGENTS.local.md 本地配置",
+              "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${ZCODE_PROJECT_DIR}/.zcode/hooks/inject-agents-local.ps1"
+              ],
+              "timeoutMs": 10000
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

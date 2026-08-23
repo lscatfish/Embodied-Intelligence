@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import socketio
 
 from embodied_agent.agent.state import AgentState
+from embodied_agent.agent.tasks.observation_stations import ObservationStationStore
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.log_reader import normalize_entry
 from embodied_agent.gui.log_visibility import VisibilityPolicy
@@ -31,6 +32,7 @@ class GuiServer:
     def __init__(self, config: AppConfig):
         self.config = config
         self.waypoints = WaypointManager(config.waypoint_file)
+        self.stations = ObservationStationStore(config.observation_stations_file)
         self.logger = AgentLogger(config.log_dir, gui=self)
         self._visibility = VisibilityPolicy()
         self.speech_service = LocalSpeechServiceManager(config)

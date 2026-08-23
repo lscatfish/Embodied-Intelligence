@@ -5,8 +5,8 @@ aggregate（issue #341，ADR 0014：槽侧单站位建档；块侧不建图—�
 每次抓取现拍现找是设计本意；跨站位平均/50mm 发散剔除/4θ 圆均值随之退役）。
 站位集合是数据不是代码：同 Z、同姿态、纯 XY 平移的站位经「观察位 XY 补偿」复用
 标定属主的标定层，现场加站位只需示教点位 + 改配置，不动代码（纯几何配准，见
-CONTEXT.md）。完整站位清单同时是反应式视觉搜索（visual_search）的搜索资产，
-一配两用。
+CONTEXT.md）。站位清单已产品化为 runtime_config 配置（issue #550，见
+observation_stations.py），本模块只保留建档取用的目标区主观察位与站位过滤公共函数。
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.robot.waypoint import pose_is_taught
 from embodied_agent.vision.colors import ZH_TO_EN, to_zh
 from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
 from robot_protocol.pose import RobotPose
@@ -42,19 +43,8 @@ class MappingStation:
     detects: Literal["block", "tray"]
 
 
-# 站位清单(issue #341):一配两用——建档只取目标区主观察位;完整清单是
-# 反应式视觉搜索的搜索资产。左右斜采样位未示教时按「无效站位跳过 / 重复站位
-# 去重」规则自动落到主站位,行为不变
-DEFAULT_MAPPING_STATIONS: tuple[MappingStation, ...] = (
-    MappingStation("source_area_obs", "source_area_obs", "block"),
-    MappingStation("source_area_left", "source_area_obs", "block"),
-    MappingStation("source_area_right", "source_area_obs", "block"),
-    MappingStation("target_area_obs", "target_area_obs", "tray"),
-    MappingStation("target_area_left", "target_area_obs", "tray"),
-    MappingStation("target_area_right", "target_area_obs", "tray"),
-)
-
-# 目标区主建档站位(单站位建档的唯一消费者)
+# 目标区主建档站位(单站位建档的唯一消费者)；同时是观测站位配置中
+# target 区主观察位的定义来源（observation_stations.AREA_MAIN_STATIONS 复用）
 DEFAULT_TRAY_MAPPING_STATION = MappingStation("target_area_obs", "target_area_obs", "tray")
 
 # 回退策略是去重而非关闭:站位将来真示教后搜索覆盖自动恢复。
@@ -82,7 +72,7 @@ def eligible_stations(
         if detects is not None and station.detects != detects:
             continue
         target = waypoint_pose(station.waypoint)
-        if target is None or _quat_norm(target) < 0.5:
+        if not pose_is_taught(target):
             reason = "位姿无效(未示教占位)"
             skipped.append((station, reason))
             if on_skip is not None:
@@ -101,10 +91,6 @@ def eligible_stations(
 
 def _pose_distance(a: RobotPose, b: RobotPose) -> float:
     return math.dist((a.x, a.y, a.z), (b.x, b.y, b.z))
-
-
-def _quat_norm(pose: RobotPose) -> float:
-    return (pose.qw**2 + pose.qx**2 + pose.qy**2 + pose.qz**2) ** 0.5
 
 
 class AssemblyPositionPriorBuilder:

@@ -47,6 +47,7 @@ from vm_smoke_server.replay import load_replay_pool  # noqa: E402
 
 from embodied_agent.agent.context import AgentContext  # noqa: E402
 from embodied_agent.agent.evidence import EvidenceStore  # noqa: E402
+from embodied_agent.agent.tasks.observation_stations import ObservationStationStore  # noqa: E402
 from embodied_agent.agent.workspace import AssemblyWorkspace  # noqa: E402
 from embodied_agent.ai.client import AIClient  # noqa: E402
 from embodied_agent.calibration.homography_catalog import (  # noqa: E402
@@ -350,6 +351,9 @@ async def build_replay_stack(tmp_path, dataset, pool_loader):
         ai=ai,
         workspace=workspace,
         evidence=EvidenceStore(str(tmp_path / "evidence")),
+        # 回放数据集仅含主观察位 + 重拍恢复（跨站位遍历由 step 级 Mock 测试覆盖），
+        # 观测站位配置用默认空子点位即可
+        stations=ObservationStationStore(str(tmp_path / "observation_stations.json")),
         gui=None,
         logger=None,
     )

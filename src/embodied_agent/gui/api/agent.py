@@ -40,6 +40,10 @@ class WaypointPinRequest(BaseModel):
     pinned: bool
 
 
+class WaypointClearRequest(BaseModel):
+    name: str
+
+
 class TextCommandRequest(BaseModel):
     text: str
 
@@ -71,7 +75,9 @@ def create_agent_router(gui: GuiServer, config: AppConfig) -> APIRouter:
 
     @router.get("/waypoints")
     async def get_waypoints():
-        return gui.waypoints.list_all()
+        all_waypoints = gui.waypoints.list_all()
+        # 响应层标注内设标记（前端据此渲染清除/删除按钮），不改存储 schema
+        return {name: {**wp, "builtin": gui.waypoints.is_builtin(name)} for name, wp in all_waypoints.items()}
 
     @router.post("/waypoints/capture")
     async def capture_waypoint(req: WaypointCaptureRequest):
@@ -99,10 +105,26 @@ def create_agent_router(gui: GuiServer, config: AppConfig) -> APIRouter:
 
     @router.delete("/waypoints/{name}")
     async def delete_waypoint(name: str):
+        # 子点位引用保护：被任务二观测站位配置引用的点位禁止经通用 DELETE 删除
+        if name in gui.stations.sub_station_names():
+            raise HTTPException(
+                status_code=400,
+                detail="该点位是任务二观测站位的补充观察点，请先在观测站位分组中移除",
+            )
         try:
             gui.waypoints.delete(name)
         except KeyError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
+        return {"ok": True}
+
+    @router.post("/waypoints/clear")
+    async def clear_waypoint(req: WaypointClearRequest):
+        try:
+            gui.waypoints.clear(req.name)
+        except KeyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        pose = gui.waypoints.get(req.name)
+        gui.push_waypoint_update(req.name, {"x": pose.x, "y": pose.y, "z": pose.z})
         return {"ok": True}
 
     @router.post("/waypoints/note")

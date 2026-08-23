@@ -386,6 +386,7 @@ def serve() -> None:
         )
     )
     config.waypoint_file = str(runtime_paths.waypoints)
+    config.observation_stations_file = str(runtime_paths.observation_stations)
     gui = GuiServer(config)
 
     # 组合根注入进程默认日志 sink：未显式注入 logger 的模块也经 AgentLogger 记录
@@ -594,6 +595,7 @@ def serve() -> None:
         ai=ai,
         workspace=workspace,
         evidence=EvidenceStore(),
+        stations=gui.stations,
         gui=gui,
         logger=gui.logger,
     )
