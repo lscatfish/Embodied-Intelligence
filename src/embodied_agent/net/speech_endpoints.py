@@ -5,18 +5,18 @@
 不在此收编（ADR 0008 双模式语义不变）。
 
 单源化方向：服务绑定侧 `SpeechConfig.pc_http_port`（PC/盒子语音服务实际监听端口，
-deploy 铺平拷贝随 .env 可调）是端口数字的唯一字面来源，客户端 URL 从这里派生；
-PC 主机地址（PC 端推理 = 本机服务）的唯一字面来源是本模块的 `PC_SPEECH_HOST`。
+deploy 铺平拷贝随 .env 可调）的字段默认值引用本模块 `SPEECH_HTTP_PORT`——端口数字的
+唯一字面来源在本模块（issue #815 值对象随依赖方向下沉到骨架层 net/，speech 与
+config 均向下消费）；PC 主机地址（PC 端推理 = 本机服务）的唯一字面来源是本模块的
+`PC_SPEECH_HOST`，客户端 URL 从这里派生。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from embodied_agent.speech.config import SpeechConfig
-
-# 端口唯一来源：SpeechConfig.pc_http_port 的字段默认值（类元数据，不读 .env）
-SPEECH_HTTP_PORT: int = SpeechConfig.model_fields["pc_http_port"].default
+# 端口唯一来源：SpeechConfig.pc_http_port 的字段默认值引用此常量（服务绑定侧语义）
+SPEECH_HTTP_PORT: int = 8765
 # PC 端推理 = 本机服务（issue #410 drift 修复：原 AppConfig 默认 192.168.1.153 是历史残留）
 PC_SPEECH_HOST = "127.0.0.1"
 

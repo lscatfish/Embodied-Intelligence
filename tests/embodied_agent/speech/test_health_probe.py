@@ -14,6 +14,7 @@ from embodied_agent.speech.health_probe import (
     WORDING_BOX_SERVICE,
     WORDING_HEALTH_MONITOR,
     WORDING_LOCAL_SERVICE,
+    make_speech_probe,
     probe_speech_health,
     probe_speech_health_sync,
 )
@@ -166,3 +167,61 @@ class TestAsyncProbe:
         assert result.reachable is False
         assert result.msg.startswith("盒子语音服务不可达: ")
         assert WORDING_BOX_SERVICE.unreachable == WORDING_BOX_SERVICE.check_error
+
+
+class TestMakeSpeechProbe:
+    """make_speech_probe 适配器（issue #814）：WS 捷径 + HTTP 兜底 + client 生命周期锁。"""
+
+    @pytest.mark.asyncio
+    async def test_ws_shortcut_skips_http(self):
+        """WS 已连接捷径命中：不发 HTTP（捷径是优化不是分叉，#410 注释口径保留）。"""
+        connected = MagicMock(return_value=True)
+        client = _client()
+        probe = make_speech_probe(connected, url="http://x:8765", client=client)
+
+        result = await probe()
+
+        assert result == (True, "已连接")
+        client.get.assert_not_called()
+        connected.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    async def test_ws_disconnected_falls_back_to_sync_probe(self):
+        """WS 未连接走 probe_speech_health_sync 兜底：就绪判定结果原样返回。"""
+        connected = MagicMock(return_value=False)
+        client = _client(get_return_value=_response(200, {"ready": True, "checks": {"asr": True}}))
+        probe = make_speech_probe(connected, url="http://x:8765", client=client)
+
+        result = await probe()
+
+        assert result == (True, "已就绪")
+        client.get.assert_called_once_with("http://x:8765/health", timeout=2.0)
+
+    @pytest.mark.asyncio
+    async def test_lazily_creates_client_when_not_injected(self):
+        """未注入 client 时经 new_client() 惰性创建（共享 SSLContext，issue #355）。"""
+        connected = MagicMock(return_value=False)
+        client = _client(get_return_value=_response(200, {"ready": True, "checks": {}}))
+        with patch("embodied_agent.speech.health_probe.new_client", return_value=client):
+            probe = make_speech_probe(connected, url="http://x:8765")
+            result = await probe()
+
+        assert result == (True, "已就绪")
+        client.get.assert_called_once()
+        await probe.close()
+        client.close.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    async def test_close_releases_client_idempotently(self):
+        """close() 释放 httpx client 且幂等：二次 close 不重复关闭。"""
+        connected = MagicMock(return_value=False)
+        client = _client(get_return_value=_response(200, {"ready": True, "checks": {}}))
+        probe = make_speech_probe(connected, url="http://x:8765", client=client)
+        await probe()
+        assert client.get.called
+
+        await probe.close()
+
+        client.close.assert_called_once_with()
+        await probe.close()
+        client.close.assert_called_once_with()
