@@ -22,7 +22,7 @@
 - `../camera/model.py` — GlobalCameraModel 全局相机模型（#590）：固定朝向下单应结构列（h1/h2 不变，h3 = h3_ref + t·w − Δx·h1 − Δy·h2 对相机平移与目标面高度严格线性，针孔+去畸变下精确）；多档扫点结构化 DLT（12 未知量跨档共享）+ Nelder-Mead 畸变自标定（k1,k2,p1,p2；焦距标称、主点画面中心）；`transform/transform_points/world_to_pixel/transform_angle` 与单目估高 `estimate_plane_touch_z(area_px, center_px, *, capture_pose, size_mm)`（面积口径 #639）；`calibrate` 是唯一求解入口。原属 `vision/opencv/camera_model.py`，issue #717 独立成 `embodied_agent/camera` 模块（vision 与 calibration 双向消费的公共下游），详见 [`camera/AGENTS.md`](../camera/AGENTS.md)
 - `../camera/store.py` — CameraModelStore：全局相机模型单文件持久化（`runtime_config/calibration/camera_model.json` = 模型 + 平面存档 PlaneArchives(槽底/台面接触高度) + revision 指纹），「写入即通知」订阅机制（issue #401 同款：多订阅者广播，单订阅者异常不阻断），订阅（vision 热更新/placement_correction 刷新/placement_compensation 刷新/migration）全部在 cli 组合根注册。原属 `../calibration/camera_model_store.py`，issue #717 迁入 `embodied_agent/camera`（消除 vision→calibration 同层交叉），详见 [`camera/AGENTS.md`](../camera/AGENTS.md)
 - `../calibration/placement/correction.py` — 放置校正持久化：默认根为 `runtime_config/calibration/`，样本、会话标记和证据位于 `placement_correction/`
-- `opencv/color_profile.py` — 颜色档案：标定时采样 HSV 分布，检测时编译为过滤档案；存 `runtime_config/calibration/colors/{waypoint}.json`
+- `opencv/color_profile.py` — 颜色档案：标定时采样 HSV 分布，检测时编译为过滤档案；存 `runtime_config/calibration/colors/{waypoint}.json`；`COLORS_CONFIG_ITEM` 现场配置项描述符（#813：colors 目录补建/校验归属本模块，组合根 `cli.runtime_config_items()` 装配）
 
 ## 关键约定
 
