@@ -75,11 +75,14 @@ class FakeDetection:
     - 掉检控制：fail_calls 集合内的调用序号返回空检。
     """
 
-    def __init__(self, robot: FakeRobot, *, block_color: str = EN_RED, distortion=None, roll_deg: float = 0.0):
+    def __init__(
+        self, robot: FakeRobot, *, block_color: str = EN_RED, distortion=None, roll_deg: float = 0.0, cam_offset=None
+    ):
         self._robot = robot
         self._block_color = ZH_TO_EN.get(block_color, block_color)
         self._distortion = distortion  # 可辨识性闸测试：None = 强畸变真值；零向量 = 无畸变观测（issue #670）
         self._roll_deg = roll_deg  # 相机绕光轴安装转角（issue #771 旋转安装场景）
+        self._cam_offset = cam_offset  # 光心相对法兰偏移覆盖（issue #773 档间尺度场景）
         self.fail_calls: set[int] = set()
         self.calls = 0
         slot_centers = [
@@ -108,6 +111,7 @@ class FakeDetection:
                     pose=pose,
                     distortion=self._distortion,
                     roll_deg=self._roll_deg,
+                    cam_offset=self._cam_offset,
                 )
             else:
                 det = consistent_detection(
@@ -116,11 +120,17 @@ class FakeDetection:
                     pose=pose,
                     distortion=self._distortion,
                     roll_deg=self._roll_deg,
+                    cam_offset=self._cam_offset,
                 )
         elif color_en in self._slot_squares:
             center, plane = self._slot_squares[color_en]
             det = consistent_detection(
-                center, plane_touch_z=plane, pose=pose, distortion=self._distortion, roll_deg=self._roll_deg
+                center,
+                plane_touch_z=plane,
+                pose=pose,
+                distortion=self._distortion,
+                roll_deg=self._roll_deg,
+                cam_offset=self._cam_offset,
             )
         else:
             return ([], "calibrated")
@@ -453,17 +463,18 @@ async def test_quality_gate_scales_with_image_width(tmp_path):
     闸 20.0px）finish 通过且误差落在（10.0, 20.0]；基准 1280（闸 10.0px）被拦。
     用 4:3 等比分辨率验证换算机制——3:2 非等比缩放破坏方形象素假设，不在此测。
 
-    抖动取 ±10px（issue #734 locate 步入网后重定标）：归中后网格围绕块、块跨主点
-    扫点，畸变效应约 16px——抖动更大时（±14px）改善量低于噪声，期 1 可辨识性
-    闸会正确收缩为零畸变导致超闸，不再是闸换算语义；±10px 下改善（≈15px）高于
-    噪声（≈11px），解畸变模型直达质量闸。"""
+    抖动取 ±14px（issue #734 locate 步入网后重定标；issue #773 再定标——抬高档改按
+    档首实测比例放大后网格像素铺开更宽、同一抖动下重投影误差下降，±10px 实现值
+    已落入 1280 闸内 ~7px，不再覆盖「基准宽度被拦」语义）：±14px 下 2560 误差
+    10.0px（恰过 20.0 闸下半区）、1280 误差 21.6px（被 10.0 闸拦），两宽度
+    distortion_gated 均 False（改善量高于噪声，期 1 闸不介入，纯质量闸换算语义）。"""
 
     def build(width, height, focal):
         robot = FakeRobot(ANCHOR_POSE)
         # 中心投影口径（_CenterProjectionDetection）：排除四角均值口径差随分辨率
-        # 放大的干扰，让 ±10px 抖动主导误差区间（闸换算语义，issue #644/#734）
+        # 放大的干扰，让 ±14px 抖动主导误差区间（闸换算语义，issue #644/#734）
         detection = _ScaledDetection(
-            _CenterProjectionDetection(robot), sx=width / WIDTH, sy=height / HEIGHT, jitter_px=10.0, warmup=4
+            _CenterProjectionDetection(robot), sx=width / WIDTH, sy=height / HEIGHT, jitter_px=14.0, warmup=4
         )
         # 每个 build 独立子目录（issue #734：locate 会消费盘中已发布模型——第一组
         # 会话发布的模型若留在原路径，第二组的 locate 会误走模型归中路径）
@@ -482,7 +493,7 @@ async def test_quality_gate_scales_with_image_width(tmp_path):
     await _run_to_review(service)
     finish = await service.confirm_step("review")
     assert finish["published"] is True
-    assert 10.0 < finish["reprojection_error_px"] <= 20.0  # 抖动未被主点吸收、未超换算闸
+    assert 4.0 < finish["reprojection_error_px"] <= 20.0  # 抖动未被主点吸收、未超换算闸
 
     service = build(1280, 960, FOCAL)
     await _run_to_review(service)
@@ -562,7 +573,10 @@ async def test_cancel_discards_session(tmp_path):
 
 @pytest.mark.asyncio
 async def test_sweep_tier_pose_uses_scaled_step(tmp_path):
-    """抬高档步距按距离比例放大、z 抬到档位高度（#590 spec）。
+    """抬高档步距按档首实测比例放大、z 抬到档位高度（#590 spec；#773 起比例改实测——
+    光心工作高度不定，不信法兰距离比；手填步长会话只缩放不重算铺满）。
+    方向：实测 ratio = 当档 px/m ÷ 基准 px/m < 1（抬高档块像素变小），保持像素覆盖
+    步长须反向放大 = 手填值 ÷ ratio。
 
     issue #734：网格以 locate 归中观察位（sweep_base）为中心铺开——断言基准取
     会话视图里的 sweep_base（不再假定无模型 fallback 下恰为块世界 xy）。
@@ -573,20 +587,21 @@ async def test_sweep_tier_pose_uses_scaled_step(tmp_path):
     await _run_locate(service)
     sweep_base = RobotPose.from_dict(service.session_view()["sweep_base_pose"])
     await service.confirm_step("sweep", {"index": 4})  # 第 1 档中心点（档内序号 4）
-    await service.confirm_step("sweep", {"index": 13})  # 第 2 档中心点（9 + 4）
-    tier1_move = robot.moves[-2]
+    tier1_move = robot.moves[-1]
+    await service.confirm_step("sweep", {"index": 13})  # 第 2 档中心点（9 + 4；档首探针移动在其前）
     tier2_move = robot.moves[-1]
     assert tier1_move.z == pytest.approx(SWEEP_OBS.z)
     assert tier2_move.z == pytest.approx(SWEEP_OBS.z + 0.05)
     # 中心点 = 归中观察位
     assert tier1_move.x == pytest.approx(sweep_base.x)
     assert tier1_move.y == pytest.approx(sweep_base.y)
-    # 第 2 档步距放大比例 = 距离比
-    dist_ratio = (SWEEP_OBS.z + 0.05 - ANCHOR_TOUCH) / (SWEEP_OBS.z - ANCHOR_TOUCH)
     assert tier2_move.x == pytest.approx(tier1_move.x, abs=1e-6)  # 中心点偏移为 0
+    # 第 2 档步距放大 = 手填值 ÷ 档首实测比例（ratio < 1 → 放大，issue #773）
+    ratio = service.session_view()["measured_tier_ratios"][1]
+    assert ratio < 1.0  # 场景不变量：抬高档像素尺度变小
     await service.confirm_step("sweep", {"index": 14})  # 第 2 档 (+step, 0) 网格点（9 + 5）
     offset_move = robot.moves[-1]
-    assert offset_move.x == pytest.approx(sweep_base.x + 0.15 * dist_ratio, abs=1e-6)
+    assert offset_move.x == pytest.approx(sweep_base.x + 0.15 / ratio, abs=1e-6)
 
 
 @pytest.mark.asyncio
@@ -1006,6 +1021,179 @@ async def test_locate_auto_step_rotated_mount_keeps_all_points_in_frame(tmp_path
         best = (max(best[0], abs(u - WIDTH / 2)), max(best[1], abs(v - HEIGHT / 2)))
     # L1 只锁行为（旋转安装下九点在画 + 显著铺满）；覆盖上界精确数值由 L0 锁定
     assert best[0] > 0.3 * WIDTH and best[1] > 0.3 * HEIGHT
+
+
+# ─── issue #773：抬高档步长每档独立实测 ───
+
+# 光心相对法兰的加高偏移（z 方向 0.10m）：档 3 法兰距离比（0.40/0.30 = 1.333）与
+# 光心真实比例（(0.40+0.10)/(0.30+0.10) = 1.25）拉开 6%+，足以区分两种档间放大口径；
+# 再大（0.24m）会被可达性硬闸先行拦下（#632 闸按法兰口径预估，保守方向安全）。
+# 注意：合成场景的 2% 余量吸收了 6% 过放，旧代码下 27 点仍在画——本测试的红色锁定点
+# 是「步长口径 = 光心实测比例」本身，「27 点在画」是行为保险
+_TIER_CAM_OFFSET = np.array([0.10, 0.05, 0.10])
+
+
+def _oracle_px_per_m(flange_xyz, *, cam_offset) -> float:
+    """投影 oracle 实测某拍照位姿下的像素-per-米（40mm 世界 X 位移的像素位移）。
+    独立于生产数学的真值来源（与待测代码不共享任何实现）。"""
+    zero = np.zeros(4)
+    world = np.array([[*BLOCK_XY, ANCHOR_PLANE_PHYS]])
+    p0 = project(world, flange_xyz, distortion=zero, cam_offset=cam_offset)[0]
+    p1 = project(world, (flange_xyz[0] + 0.04, flange_xyz[1], flange_xyz[2]), distortion=zero, cam_offset=cam_offset)[0]
+    return float(math.hypot(p1[0] - p0[0], p1[1] - p0[1]) / 0.04)
+
+
+@pytest.mark.asyncio
+async def test_sweep_raised_tier_steps_measured_at_tier_height(tmp_path):
+    """抬高档步长每档实测（issue #773 现场复现）：光心 ≠ 法兰（安装偏移未知且不定）时，
+    法兰高度距离比会过放大高档步长（现场 +10cm 档过放 12.3%，外围 6 点出画）。修复后
+    抬高档首点前在该档高度做已知偏移实测像素尺度并按实测重算步长——三档 27 点的块
+    像素全部在画内，且高档步长贴近光心真实比例（与法兰距离比 1.25 可区分）。"""
+    robot = FakeRobot(ANCHOR_POSE)
+    detection = FakeDetection(robot, distortion=np.zeros(4), cam_offset=_TIER_CAM_OFFSET)
+    service, _, _store = _make_service(tmp_path, robot=robot, detection=detection)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=None)
+    await service.skip_step("tip")
+    await _run_locate(service)
+    sweep_base = RobotPose.from_dict(service.session_view()["sweep_base_pose"])
+    zero = np.zeros(4)
+    for index in range(27):
+        await service.confirm_step("sweep", {"index": index})
+        u, v = project(
+            np.array([[*BLOCK_XY, ANCHOR_PLANE_PHYS]]),
+            (robot.pose.x, robot.pose.y, robot.pose.z),
+            distortion=zero,
+            cam_offset=_TIER_CAM_OFFSET,
+        )[0]
+        assert 0.0 < u < WIDTH and 0.0 < v < HEIGHT, f"点 {index}（档 {index // 9 + 1}）出画: ({u:.0f},{v:.0f})"
+    # 每档实测尺度比例 = 光心真实比例（oracle 独立真值）：实测比例 = 当档 px/m ÷ 基准
+    # px/m，须贴近 oracle 实测值，且与法兰距离比（1.333/1.647）显著可区分。
+    # 步长本身会再经角点实拍验证收缩（透视非线性兜底），不作比例断言对象。
+    ratios = service.session_view()["measured_tier_ratios"]
+    for tier_index, raise_m in ((1, 0.05), (2, 0.10)):
+        expected = _oracle_px_per_m(
+            (sweep_base.x, sweep_base.y, sweep_base.z + raise_m), cam_offset=_TIER_CAM_OFFSET
+        ) / _oracle_px_per_m((sweep_base.x, sweep_base.y, sweep_base.z), cam_offset=_TIER_CAM_OFFSET)
+        assert ratios[tier_index] == pytest.approx(expected, rel=0.05), f"档 {tier_index + 1} 实测比例偏离光心真值"
+    # 档 3 是可区分性锚点（_TIER_CAM_OFFSET 设计：光心 1.25 vs 法兰 1.333 拉开 6%+）
+    flange_ratio_tier3 = (sweep_base.z + 0.10 - ANCHOR_TOUCH) / (sweep_base.z - ANCHOR_TOUCH)
+    assert abs(ratios[2] - flange_ratio_tier3**-1) > 0.03, "档 3 实测比例不可与法兰口径区分"
+
+
+@pytest.mark.asyncio
+async def test_sweep_tier_probe_detection_failure_raises(tmp_path):
+    """档首实测失败语义（#773，无兜底）：抬高档实测帧检测不到色块 → 显式报错，
+    不静默退回法兰距离比。"""
+
+    class _FailAboveBaseDetection:
+        """抬高档（z 高于基准观察位）一律空检的包装 fake。"""
+
+        def __init__(self, inner, robot: FakeRobot, base_z: float):
+            self._inner = inner
+            self._robot = robot
+            self._base_z = base_z
+
+        def detect(self, image, color, waypoint, *, policy=None):
+            if self._robot.pose.z > self._base_z + 0.01:
+                return ([], "calibrated")
+            return self._inner.detect(image, color, waypoint, policy=policy)
+
+    robot = FakeRobot(ANCHOR_POSE)
+    inner = FakeDetection(robot, distortion=np.zeros(4))
+    service, _, _store = _make_service(
+        tmp_path, robot=robot, detection=_FailAboveBaseDetection(inner, robot, SWEEP_OBS.z)
+    )
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=None)
+    await service.skip_step("tip")
+    await _run_locate(service)
+    for index in range(9):
+        await service.confirm_step("sweep", {"index": index})
+    with pytest.raises(HomographySessionError, match="实测"):
+        await service.confirm_step("sweep", {"index": 9})  # 档 2 首点触发档首实测
+
+
+@pytest.mark.asyncio
+async def test_sweep_tier_step_scale_override_skips_probe(tmp_path):
+    """固定倍率覆盖（camera_tier_step_scale>0，US23 物理常数进配置）：不做档首实测，
+    高档步长 = 基准 × 固定倍率（旧语义零变化）。"""
+    robot = FakeRobot(ANCHOR_POSE)
+    detection = FakeDetection(robot, distortion=np.zeros(4))
+    service, _, _store = _make_service(
+        tmp_path, robot=robot, detection=detection, config=_config(image_dir=str(tmp_path), camera_tier_step_scale=1.2)
+    )
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await service.skip_step("tip")
+    await _run_locate(service)
+    sweep_base = RobotPose.from_dict(service.session_view()["sweep_base_pose"])
+    await service.confirm_step("sweep", {"index": 10})  # 档 2 点 2 = (0, -step)
+    move = robot.moves[-1]
+    assert move.x == pytest.approx(sweep_base.x)
+    assert move.y == pytest.approx(sweep_base.y - 0.15 * 1.2)
+    assert move.z == pytest.approx(sweep_base.z + 0.05)
+
+
+@pytest.mark.asyncio
+async def test_sweep_corner_fit_covers_cross5_edge_midpoints(tmp_path):
+    """cross5 无对角点形状（#773 评审修复）：角点验证退到单轴极值点并集——验证帧
+    打在 4 个边中点位姿上（不静默跳过）。"""
+    robot = FakeRobot(ANCHOR_POSE)
+    detection = FakeDetection(robot, distortion=np.zeros(4))
+    service, _, _store = _make_service(tmp_path, robot=robot, detection=detection)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=None, shape_name="cross5")
+    await service.skip_step("tip")
+    await _run_locate(service)
+    sweep_base = RobotPose.from_dict(service.session_view()["sweep_base_pose"])
+    moves_before = len(robot.moves)
+    await service.confirm_step("sweep", {"index": 5})  # 档 2 首点（cross5 每档 5 点）
+    tier_moves = robot.moves[moves_before:]
+    tier_z = sweep_base.z + 0.05
+    # 当档高度的相对位移集合，排除探针已知偏移（中心/X+40mm/Y+40mm）后，剩余即
+    # 角点验证帧（边中点；收缩重验会产生多组）——验证确实打在 4 个边中点方位上
+    probe_offsets = {(0.0, 0.0), (0.04, 0.0), (0.0, 0.04)}
+    rel = {
+        (round(m.x - sweep_base.x, 6), round(m.y - sweep_base.y, 6)) for m in tier_moves if abs(m.z - tier_z) < 1e-9
+    } - probe_offsets
+    x_hits = {dx for dx, dy in rel if dy == 0.0}
+    y_hits = {dy for dx, dy in rel if dx == 0.0}
+    assert any(d > 0 for d in x_hits) and any(d < 0 for d in x_hits), f"缺 X 向边中点验证帧: {rel}"
+    assert any(d > 0 for d in y_hits) and any(d < 0 for d in y_hits), f"缺 Y 向边中点验证帧: {rel}"
+
+
+@pytest.mark.asyncio
+async def test_sweep_corner_fit_persistent_out_of_frame_raises(tmp_path):
+    """角点实拍验证失败语义（#773，无兜底）：抬高档角点持续出画（收缩 3 轮仍出画）→
+    显式报错，不静默放行出画的步长。虚拟小画幅 fake：块中心落在中央 40% 画幅带外即
+    空检——档中心与 ±40mm 探针帧在带内（探针可测），铺满真实画幅的角点恒在带外
+    （等比收缩 0.9³ 也不足以收进带内）。档 0 不验证（保持空检记 skipped 语义，#94/#129）。"""
+
+    class _VirtualSmallFrameDetection:
+        """armed 后按虚拟小画幅（中央 40% 带）判定：块中心出带即返回空检。"""
+
+        def __init__(self, inner):
+            self._inner = inner
+            self.armed = False
+
+        def detect(self, image, color, waypoint, *, policy=None):
+            detections, status = self._inner.detect(image, color, waypoint, policy=policy)
+            if not self.armed:
+                return detections, status
+            out = []
+            for det in detections:
+                if 0.3 * WIDTH <= det["center_u"] <= 0.7 * WIDTH and 0.3 * HEIGHT <= det["center_v"] <= 0.7 * HEIGHT:
+                    out.append(det)
+            return out, status
+
+    robot = FakeRobot(ANCHOR_POSE)
+    detection = _VirtualSmallFrameDetection(FakeDetection(robot, distortion=np.zeros(4)))
+    service, _, _store = _make_service(tmp_path, robot=robot, detection=detection)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=None)
+    await service.skip_step("tip")
+    await _run_locate(service)
+    detection.armed = True  # locate 完成后再生效（locate 阶段检测行为不变）
+    for index in range(9):
+        await service.confirm_step("sweep", {"index": index})  # 档 1（角点出带记 skipped，不阻断）
+    with pytest.raises(HomographySessionError, match="出画"):
+        await service.confirm_step("sweep", {"index": 9})  # 档 2 首点：探针在带内可测，角点验证收缩 3 轮仍出画
 
 
 @pytest.mark.asyncio

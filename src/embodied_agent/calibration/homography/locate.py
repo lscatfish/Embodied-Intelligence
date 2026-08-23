@@ -112,8 +112,9 @@ def jacobian_centered_pose(
     return replace(current_pose, x=current_pose.x + float(delta_xy[0]), y=current_pose.y + float(delta_xy[1]))
 
 
-def _block_half_extents_px(detection: dict) -> tuple[float, float]:
-    """色块检测四角 → u/v 两轴像素半宽（块感知余量的块尺寸来源）。"""
+def block_half_extents_px(detection: dict) -> tuple[float, float]:
+    """色块检测四角 → u/v 两轴像素半宽（块感知余量的块尺寸来源；locate 步长反算与
+    sweep 档首实测共用，issue #771/#773）。"""
     corners = detection["corners_px"]
     us = [point[0] for point in corners]
     vs = [point[1] for point in corners]
@@ -354,8 +355,10 @@ class Locator:
     # ─── 收尾 ───
 
     async def _finalize(self, session, image_size: tuple[int, int], model, *, filename: str, detection: dict) -> dict:
-        """复检通过：记 sweep_base = 当前位姿；步长为自动时反算写回；可达性硬闸。"""
+        """复检通过：记 sweep_base = 当前位姿 + 步长来源标记（sweep 档步长裁决分流，
+        issue #773）；步长为自动时反算写回；可达性硬闸。"""
         session.sweep_base_pose = await self._robot.get_pose()
+        session.steps_auto = session.grid_step_mm is None
         if session.grid_step_mm is None:
             step_x_mm, step_y_mm = self._auto_steps(session, image_size, model, detection=detection)
             session.grid_step_mm = step_x_mm
@@ -410,9 +413,7 @@ class Locator:
 
     def _auto_steps(self, session, image_size: tuple[int, int], model, *, detection: dict) -> tuple[float, float]:
         """全方向映射（粗定位 J / 模型局部雅可比）+ 实测块半宽 → 自动步长（mm）。"""
-        unit_offsets = session.shape.offsets(1.0, 1.0)
-        max_index_x = max(abs(dx) for dx, _ in unit_offsets)
-        max_index_y = max(abs(dy) for _, dy in unit_offsets)
+        max_index_x, max_index_y = session.shape.max_indices()
         jacobian = session.locate_jacobian
         try:
             if jacobian is None:
@@ -422,7 +423,7 @@ class Locator:
                 image_size=image_size,
                 max_index_x=max_index_x,
                 max_index_y=max_index_y,
-                block_extent_px=_block_half_extents_px(detection),
+                block_extent_px=block_half_extents_px(detection),
             )
         except ValueError as exc:
             raise self._session_error(f"步长自动反算失败：{exc}——可手填步长重开会话（issue #734/#771）") from exc
@@ -496,6 +497,7 @@ __all__ = [
     "MAX_RECHECK_ROUNDS",
     "Locator",
     "auto_grid_steps_mm",
+    "block_half_extents_px",
     "jacobian_centered_pose",
     "solve_pixel_jacobian",
 ]

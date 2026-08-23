@@ -38,6 +38,11 @@ class GridShape(ABC):
         单步长签名完全一致。
         """
 
+    def max_indices(self) -> tuple[float, float]:
+        """最大 |列/行序号|（步长反算与角点验证的极端点推导共用单点，issue #771/#773）。"""
+        unit_offsets = self.offsets(1.0, 1.0)
+        return (max(abs(dx) for dx, _ in unit_offsets), max(abs(dy) for _, dy in unit_offsets))
+
 
 class Grid3x3(GridShape):
     """3×3 九宫格（默认形状）。行优先，中心为观察位。"""
