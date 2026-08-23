@@ -12,9 +12,9 @@ import asyncio
 
 import pytest
 from fastapi.testclient import TestClient
+from render_testkit import FakeJpegRenderer
 
 from simulator.motion.motion_executor import MotionExecutor
-from simulator.render.renderer import PinholeRenderer
 from simulator.store.layout_store import LayoutStore
 from simulator.web.app import create_panel_app
 from simulator.world.entities import BlockColor
@@ -27,7 +27,7 @@ def rig(tmp_path):
     world = default_world(seed=42)
     executor = MotionExecutor(world, time_scale=100.0)
     store = LayoutStore(tmp_path)
-    app = create_panel_app(world, PinholeRenderer(seed=1), executor=executor, layout_store=store)
+    app = create_panel_app(world, FakeJpegRenderer(), executor=executor, layout_store=store)
     return world, store, executor, TestClient(app)
 
 
@@ -169,7 +169,7 @@ def test_layouts_endpoints_work_without_executor(tmp_path) -> None:
     """未注入 MotionExecutor 时布局端点照常可用（busy 检查跳过：无运动通道）。"""
     world = default_world(seed=42)
     store = LayoutStore(tmp_path)
-    client = TestClient(create_panel_app(world, PinholeRenderer(seed=1), layout_store=store))
+    client = TestClient(create_panel_app(world, FakeJpegRenderer(), layout_store=store))
     assert client.post("/api/layouts/save", json={"name": "A"}).status_code == 200
     assert client.post("/api/layouts/load", json={"name": "A"}).status_code == 200
     assert client.get("/api/layouts").json()["last"] == "A"

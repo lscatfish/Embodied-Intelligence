@@ -596,7 +596,9 @@ class SimWorld:
         self.workbench.yaw = fresh.workbench.yaw
         self.workbench.locked = fresh.workbench.locked
         self.toolhead.flange = fresh.toolhead.flange
-        self.toolhead.light_on = False
+        # 灯态跟随默认世界状态（默认开，issue #763）；reset 不接渲染联动——
+        # 状态栏与画面若有偏差，下一次 LIGHT_ON/OFF 协议命令即自愈对齐
+        self.toolhead.light_on = fresh.toolhead.light_on
         self.toolhead.camera_dx = fresh.toolhead.camera_dx
         self.toolhead.camera_dy = fresh.toolhead.camera_dy
         self.toolhead.camera_dz = fresh.toolhead.camera_dz

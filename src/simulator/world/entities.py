@@ -180,7 +180,8 @@ class ToolHead:
     - spring：吸盘弹簧模型（接触/密封解算；安装下垂距离/倾角/静止长度在其中）。
     - holding：当前吸附的方块引用，未持有为 None。
     - light_on：腕部光源状态（net/robot_server 的 LIGHT_ON/LIGHT_OFF 写这里，
-      供快照/面板读取）。
+      供快照/面板读取）。默认 True（issue #763 裁决「light_on 初值 = true（默认）」：
+      灯开是现场常态，且默认观感保持 default 档——「好识别默认场景」红线）。
     - pump_on：泵开关状态（GRIP/RELEASE 写，issue #508）。吸取成功只由判定
       （引擎接触 + 投影圆包含）决定，与开关时机无关。
     """
@@ -194,7 +195,7 @@ class ToolHead:
     camera_rz: float = 0.0
     spring: SuctionSpring = field(default_factory=SuctionSpring)
     holding: Block | None = None
-    light_on: bool = False
+    light_on: bool = True
     pump_on: bool = False
 
 

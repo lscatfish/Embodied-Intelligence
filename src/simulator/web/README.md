@@ -1,9 +1,10 @@
 # simulator/web — 仿真 Web 面板（three.js 观察窗 + 裁判模式 + 机械臂控制）
 
-一句话定位：`app.py` 是 FastAPI 应用工厂 `create_panel_app(world, renderer, executor=None)`
-（REST 快照/裁判操作/机械臂控制/场景锁 + 腕部相机 JPEG + 静态前端）；`static/` 是无构建
-纯静态 three.js 前端。uvicorn 启动归 CLI ticket（issue #408），默认地址常量
-`PANEL_DEFAULT_HOST` / `PANEL_DEFAULT_PORT`（8090）在 `app.py`。
+一句话定位：`app.py` 是 FastAPI 应用工厂 `create_panel_app(world, renderer, executor=None,
+layout_store=None, capture_renderer=None)`（REST 快照/裁判操作/机械臂控制/场景锁/光影
+模式 + 腕部相机 JPEG + 静态前端）；`static/` 是无构建纯静态 three.js 前端。uvicorn
+启动归 CLI ticket（issue #408），默认地址常量 `PANEL_DEFAULT_HOST` /
+`PANEL_DEFAULT_PORT`（8090）在 `app.py`。
 
 ## 运行前提：vendor three.js
 
@@ -26,7 +27,16 @@ curl -L -o src/simulator/web/static/vendor/OrbitControls.js \
 ```
 static/
   index.html            # 页面骨架 + importmap（three → ./vendor/...）
-  app.js                # 3D 场景 / 拖拽 / 轮询 / 裁判控件（three.js 壳层）
+  app.js                # 面板壳：事件监听 → 调纯逻辑 → 摆场景对象（场景部分消费 scene/）
+  capture.html          # 出图页（issue #752）：无 UI，由 headless Edge 加载，暴露 __ready/__capture
+  capture.js            # 出图页脚本：createScene(interactive=false) + window.__capture(payload)→base64
+  scene/                # 面板与出图页共用的 three.js 场景模块（issue #752）
+    index.js            # createScene(container, opts) / applyView(scene, view) / renderCapture(scene, payload)
+    entities.js         # 由 panel_view geometry 建 mesh + 工具头（六色 RGB 单一颜色源）
+    card_texture.js     # 任务卡贴图（占位卡 / 刷新）
+    camera_math.js      # 相机矩阵纯逻辑（投影矩阵组装/NDC↔像素，node 单测覆盖）
+    lights.js           # 光影模式预设表 LIGHTING_PRESETS（#747/#752 PR-2，唯一数据源）+
+                        # createLights/applyLighting 光照装配（面板页与出图页共用）
   panel_logic.js        # 拖拽纯逻辑模块（issue #487，node 单测覆盖，见下）
   package.json          # {"type": "module"}：使 node 按 ES module 解析 panel_logic.js
   vendor/               # gitignore，不入库
@@ -70,10 +80,22 @@ static/
   /api/toolhead/mount/save`（`save_toolhead_mount` 写回 simulator.yaml，ruamel
   round-trip 保留注释）+ `POST /api/toolhead/mount/reload`（重读文件重置运行态，
   吸盘同样走 rematerialize）。
+  **光影模式（issue #747 / #752 PR-2）**：`GET /api/render/lighting`（当前预设
+  `{"preset": <id>}`，来自渲染器实例属性）+ `POST /api/render/lighting`（`{preset}`
+  对 CAPTURE 与面板预览两个渲染器同步 `set_lighting`——`capture_renderer` 由 runner
+  注入，缺省 None 时只切 renderer；缺字段/非字符串 422、空串 400；未知预设 id 不在
+  Python 校验——预设表唯一数据源在 `scene/lights.js`，出图时由 JS 抛
+  SimulatorError；**不写回 simulator.yaml**，`lighting` 节只作启动初值）。当前预设
+  按 #457 `scene_locked` 先例由 app 层附加到面板视图载荷（`lighting` 字段，前端轮询
+  后 `applyLighting` 即时同步面板场景）。
 - `static/index.html` / `static/app.js` — 观察窗（轨道视角）、腕部相机画面
   （img 轮询 `/api/frame.jpeg`）、裁判拖拽（raycast 到桌面平面，pointerup
   时 POST 写世界）、随机/重置/锁定/任务卡上传控件、状态栏（法兰位姿 RPY、
-  吸盘持有、灯光、工作台锁定、场景锁定）。**机械臂控制区（issue #457）**：
+  吸盘持有、灯光、工作台锁定、场景锁定）。**光影模式下拉（issue #752 PR-2）**：
+  光照预设下拉选项从 `Object.keys(scene/lights.js 的 LIGHTING_PRESETS)` 构建
+  （唯一数据源，不硬编码第二份清单），切换即 POST `/api/render/lighting` 并立即
+  `applyLighting` 面板场景；轮询带回视图载荷 `lighting` 字段变化时同样同步（与
+  出图页共用 lights.js 预设参数）。**机械臂控制区（issue #457）**：
   12 个点动按钮（X±/Y±/Z±/RX±/RY±/RZ±，一次点击走一步）+ 速度挡位（五挡默认
   MEDIUM）+ 平移/旋转步长选择（平移 0.1/0.5/1/2/5/10 mm、旋转 0.1/0.5/1/2/5°，
   默认 0.5）+ 目标位姿直达表单（mm/°，读取当前/执行，固定 FAST 挡）+ 场景锁定
@@ -115,6 +137,10 @@ static/
   工具头安装参数调参部分（issue #469）——参数分组（`MOUNT_GROUPS`：camera 五参 /
   suction 四参 + 滑块宽松范围，不预设硬边界）、载荷组装（`mountRequest`：平铺值 →
   POST 请求体）、回显铺平（`flattenMountResponse`：GET 响应 → 平铺值）。
+  光影模式部分（issue #752 PR-2）——预设下拉选项映射（`lightingOptions`：选项集合
+  由调用方从 `scene/lights.js` LIGHTING_PRESETS 键传入（唯一数据源）、label 文案
+  `LIGHTING_LABELS` 覆盖/缺省回落键名，不硬编码第二份清单）、切换请求载荷
+  （`lightingRequest`：{preset: 预设键}）。
   点选 + 钳制 + 吸盘音部分（issue #503）——拖拽钳制前端镜像（`clampToFence` 与服务端
   `SimWorld.clamp_point_to_fence` 同语义的每轴钳制、`dragHalfSize` 按 kind 读视图
   geometry 取半尺寸、`clampDragPreview` 基系→局部系钳制→换回基系 + `tableToBase`
@@ -163,6 +189,11 @@ node --test "tests/simulator/panel_js/*.test.mjs"
   工作台不钳制、yaw≠0 旋转后仍钳到围栏边、z 保持）、点选按钮可用性矩阵（方块→扶正
   +yaw、托盘/任务卡→仅 yaw、无选中→仅全部扶正可用、场景锁→全禁）、rotate_yaw 载荷组装（block/tray/
   card target 契约 + 未知类型抛错）、吸盘工作音播停判定（holding 非空开播/为空停播）。
+  issue #752 新增 `scene_math.test.mjs`：`scene/camera_math.js` 纯逻辑（投影矩阵由
+  fx/fy/cx/cy/近远面组装、NDC↔像素换算与针孔公式一致、视锥边由内参反推、近/远裁剪
+  面 z_ndc 映射）。
+  issue #752 PR-2 新增 `lighting.test.mjs`：光影模式纯逻辑（`lightingOptions` 预设
+  键 → 下拉选项、无 label 文案回落键名、`lightingRequest` 载荷契约）。
 - **真浏览器验证不交仓库自动化**（three.js/raycast/DOM 不在此纯逻辑内）：由用户
   按 issue #487 的浏览器手动验证清单执行（当前可验：拖拽方块全程贴台不沉 #443、
   拖拽托盘/任务卡/工作台、锁定开关、随机/重置、任务卡上传）。issue #457 后追加：

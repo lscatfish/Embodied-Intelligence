@@ -13,11 +13,13 @@ RobotService/WaypointManager。任务级编排（AgentContext/MotionManager/fake
 由各测试文件自行装配，不进本 testkit。
 
 运动墙钟经 time_scale 压缩、插值步频降为 step_hz（Windows 每步 wait_for ~5ms
-定时器开销，同 test_e2e_assembly 先例）；渲染 ~430ms/帧不可压缩。
+定时器开销，同 test_e2e_assembly 先例）；WebGL 出图（#752 渲染统一，headless Edge
+常驻实例）毫秒级，不再是墙钟大头；无浏览器/GPU 环境由消费方 skipif 门控（tests/AGENTS.md 登记）。
 """
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,7 +36,8 @@ from embodied_agent.vision.vm.client import VmClient
 from robot_protocol.pose import RobotPose
 from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
-from simulator.render.renderer import PinholeRenderer
+from simulator.render.camera import VirtualCamera
+from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.world.entities import BLOCK_EDGE, PLATE_THICKNESS
 from simulator.world.layout import default_world
 from simulator.world.spring import SUCTION_REST_LENGTH
@@ -43,6 +46,7 @@ from simulator.world.world import TABLE_SURFACE_Z, SimWorld
 # 联动共享 testkit 跨目录复用（同 calibration/vision testkit 互引先例）
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simulator"))
 from camera_ground_truth_testkit import synthesize_ground_truth_model  # noqa: E402
+from render_testkit import start_panel_server, stop_panel_server  # noqa: E402
 
 # 固定种子：布局/渲染噪声可复现（world 微扰流与 renderer 噪声各用独立随机源）
 SEED = 42
@@ -69,9 +73,11 @@ class LinkedRig:
     """联动 e2e 全栈装配：真实客户端/服务对象 ↔ 仿真双服务端（共享同一世界）。"""
 
     world: SimWorld
-    renderer: PinholeRenderer
+    renderer: WebGLRenderer
     arm_server: object
     vision_server: object
+    panel_task: asyncio.Task
+    panel_server: object
     image_dir: Path
     config: AppConfig
     vm_client: VmClient
@@ -88,6 +94,8 @@ class LinkedRig:
         await self.robot_service.close()
         await self.vision_server.close()
         await self.arm_server.close()
+        self.renderer.close()
+        await stop_panel_server(self.panel_task, self.panel_server)
 
 
 async def start_linked_rig(tmp_path: Path) -> LinkedRig:
@@ -101,7 +109,9 @@ async def start_linked_rig(tmp_path: Path) -> LinkedRig:
     colors_dir = tmp_path / "colors"
 
     world = default_world(seed=SEED)
-    renderer = PinholeRenderer(seed=SEED)
+    # WebGL 渲染统一（#752）：出图页由面板静态托管（与生产同构），renderer.page_url 指向它
+    panel_url, panel_task, panel_server = await start_panel_server(world)
+    renderer = WebGLRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
     arm_server = create_robot_server(world, "127.0.0.1", 0, time_scale=TIME_SCALE, step_hz=STEP_HZ)
     vision_server = create_vision_server(world, renderer, image_dir, "127.0.0.1", 0)
     await arm_server.start()
@@ -138,6 +148,8 @@ async def start_linked_rig(tmp_path: Path) -> LinkedRig:
         renderer=renderer,
         arm_server=arm_server,
         vision_server=vision_server,
+        panel_task=panel_task,
+        panel_server=panel_server,
         image_dir=image_dir,
         config=config,
         vm_client=vm_client,

@@ -80,6 +80,20 @@
         <h2>状态</h2>
         <div id="status">加载中…</div>
       </div>
+      <h2>光影模式</h2>
+      <div class="row">
+        <label>光照预设
+          <select id="lightingSelect"></select>
+        </label>
+      </div>
+      <div class="section-note">切换即生效（面板预览与 CAPTURE 出图同步）；只改运行态，不写回 simulator.yaml（yaml 只作启动初值）。</div>
+      <h2>表面材质</h2>
+      <div class="row">
+        <label>桌面材质
+          <select id="materialSelect"></select>
+        </label>
+      </div>
+      <div class="section-note">切换即生效（面板预览与 CAPTURE 出图同步）；档案来自 simulator_materials/，只改运行态，不写回 simulator.yaml。托盘板暂单档（托盘默认），不出下拉。</div>
       <h2>机械臂控制</h2>
       <div class="row">
         <label>挡位

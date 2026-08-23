@@ -49,6 +49,35 @@ fetch，服务端是普通路由，无连接生命周期/断线重连语义要�
 - POST /api/layouts/save             {name} 保存当前布局快照（持有中 ok:false + 原因；运动中 409）
 - POST /api/layouts/load             {name} 载入布局（场景锁/运动中 409；未知名 404；持有中/损坏 ok:false + 原因）
 - POST /api/layouts/delete           {name} 删除布局（未知名 404）
+- GET  /api/render/lighting          当前光影模式预设 {"preset": <id>}（渲染器实例属性）
+- POST /api/render/lighting          {preset} 切换光影模式：对 CAPTURE 与面板预览两个
+                                     渲染器 set_lighting（#752 PR-2）；缺字段/非字符串 422、
+                                     空串 400；**未知预设 id 不在本层校验**（预设表唯一数据源
+                                     在 JS 侧 lights.js，未知 id 在下次出图时抛 SimulatorError）
+- GET  /api/materials                表面材质清单 {"surfaces": {<surface>: {active, available}}}
+                                     （#752 PR-3）：available 按档案 surface 字段归组（目录即
+                                     唯一数据源，桌面只见桌面档/托盘只见托盘档）、active 来自
+                                     渲染器实例属性
+- POST /api/materials/activate       {surface, material} 切换表面材质：对 CAPTURE 与面板预览
+                                     两个渲染器同步 set_materials（#752 PR-3）；缺字段/非字符串
+                                     422、未知 surface 422、材质档案不属于该 surface（含跨组）422
+
+**光影模式（#747 / #752 PR-2）**：预设表唯一数据源在 `web/static/scene/lights.js`
+（LIGHTING_PRESETS：default 标准顶光 / dim 压暗 / lights_off 关灯），Python 只存
+预设 id、不复制清单。`POST /api/render/lighting` 只改渲染器运行态（set_lighting，
+实际光照在下次出图时经 CapturePayload.lighting 由 JS 应用）；当前预设经本端点与
+面板视图载荷（`lighting` 字段，按 #457 scene_locked 先例由 app 层附加）双通道可读。
+**面板切换不写回 simulator.yaml**（`lighting` 节只作启动初值，见 config/mount.py——
+无「面板修改写回 yaml」的既有通用路径，不新造写回机制）。
+
+**表面材质（#742 / #752 PR-3）**：材质档案唯一数据源在仓库根 `simulator_materials/*.json`
+（glTF metallic-roughness，FastAPI 挂为静态路由 `/materials/`，JS 侧
+`web/static/scene/materials.js` 按需 fetch 消费），Python 只存 {surface: 档案名}
+映射、不复制参数。surface 白名单（`table` / `tray_board`）服务端单一来源在
+`config/mount.py`（load_materials 同源）；`POST /api/materials/activate` 只改渲染器
+运行态（set_materials，实际材质在下次出图时经 CapturePayload.materials 由 JS 应用，
+面板页经视图载荷 `materials` 字段轮询后 applyMaterials 即时生效）。**面板切换不写回
+simulator.yaml**（`materials` 节只作启动初值，同 `lighting` 口径）。
 
 **拖拽钳制（issue #503）**：方块/托盘/任务卡的拖拽落点一律钳到隐形围栏内（对象整体
 留在围栏内，工作台局部系轴对齐正方形钳制，见 SimWorld.clamp_point_to_fence）；工作台
@@ -78,6 +107,7 @@ sim 自有面板内部通道」）；对外 GET /api/snapshot 一字不改（协
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -88,7 +118,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
-from simulator.config.mount import ToolheadMount, load_toolhead_mount, save_toolhead_mount
+from simulator.config.mount import MATERIAL_SURFACES, ToolheadMount, load_toolhead_mount, save_toolhead_mount
 from simulator.motion.motion_executor import MOTION_PROFILES, MotionExecutor
 from simulator.render.renderer import SceneRenderer
 from simulator.store.layout_store import LayoutStore, sniff_image_ext
@@ -103,6 +133,12 @@ PANEL_DEFAULT_PORT = 8090
 
 # 静态资源目录（无构建纯静态前端；vendor/three.js 现场按 README 放置，gitignore 不入库）
 STATIC_DIR = Path(__file__).parent / "static"
+
+# 材质档案目录（issue #742 / #752 PR-3）：仓库根 simulator_materials/（入库，与
+# simulator.yaml 同级），锚定方式同 config/mount.py MOUNT_CONFIG_PATH；挂为静态路由
+# /materials/ 供 JS（scene/materials.js）按需 fetch——目录即档案唯一数据源。
+# 入库目录缺失 = 仓库损坏 → create_panel_app 直接抛 SimulatorError，不兜底。
+MATERIALS_DIR = Path(__file__).resolve().parents[3] / "simulator_materials"
 
 # 任务卡图片媒体类型映射：扩展名（sniff_image_ext 唯一魔数源）→ MIME；未识别 → octet-stream
 _IMAGE_MEDIA_TYPES = {"png": "image/png", "jpeg": "image/jpeg"}
@@ -168,6 +204,29 @@ class _LayoutActionRequest(BaseModel):
     """布局存档操作请求（issue #507）：name = 布局名（save/load/delete 共用）。"""
 
     name: str
+
+
+class _LightingRequest(BaseModel):
+    """光影模式切换请求（#752 PR-2）：preset = lights.js LIGHTING_PRESETS 键。
+
+    非字符串/缺字段由 pydantic 422 拒绝；空串（含纯空白）在本端点显式 400 拒绝。
+    非空字符串一律放行——预设表唯一数据源在 JS 侧 lights.js，未知 id 在下次出图
+    时由 JS 抛 SimulatorError（Python 不复制清单）。
+    """
+
+    preset: str
+
+
+class _MaterialActivateRequest(BaseModel):
+    """表面材质切换请求（#752 PR-3）：surface ∈ MATERIAL_SURFACES 白名单、
+    material = simulator_materials/<名>.json 档案名。
+
+    非字符串/缺字段由 pydantic 422 拒绝；未知 surface / 档案不在目录内由本端点
+    显式 422 拒绝（surface 白名单服务端单一来源 mount.py；档案目录即唯一数据源）。
+    """
+
+    surface: str
+    material: str
 
 
 class _JogRequest(BaseModel):
@@ -296,6 +355,7 @@ def create_panel_app(
     renderer: SceneRenderer,
     executor: MotionExecutor | None = None,
     layout_store: LayoutStore | None = None,
+    capture_renderer: SceneRenderer | None = None,
 ) -> FastAPI:
     """创建仿真 Web 面板 FastAPI 应用。
 
@@ -310,22 +370,62 @@ def create_panel_app(
     layout_store（issue #507）为布局存档存取服务对象引用注入（缺省自建指向仓库
     `data/sim_layouts/`）；runner 显式传入与启动恢复同一个实例。save/load 端点
     的「运动中拒保存/载入」经注入的 executor.busy 判定（缺省 None 时跳过）。
+
+    capture_renderer（#752 PR-2）为 CAPTURE 全分辨率渲染器引用注入（runner 把
+    与 vision_server 同一个渲染器传入）：光影模式切换需对**两个**渲染器（CAPTURE
+    + 面板预览 renderer）同步 set_lighting——缺省 None 时 /api/render/lighting
+    只切 renderer（单渲染器测试零改动）。
     """
     app = FastAPI(title="仿真 Web 面板", docs_url=None, redoc_url=None, openapi_url=None)
+    # 材质档案目录入库（issue #742 / #752 PR-3）：缺失 = 仓库损坏，直接抛错不兜底
+    # （GET /api/materials 的 available 与 POST 的档案名校验都以它为唯一数据源）
+    if not MATERIALS_DIR.is_dir():
+        raise SimulatorError(f"材质档案目录缺失（仓库损坏）: {MATERIALS_DIR}")
+    # 静态挂载 simulator_materials/ → /materials/（档案唯一数据源；JS 按需 fetch）。
+    # 须在 "/" 根挂载之前注册——根 StaticFiles 会吞掉一切未匹配路径。
+    app.mount("/materials", StaticFiles(directory=MATERIALS_DIR), name="materials-static")
     scene_lock = _SceneLock()
     store = layout_store if layout_store is not None else LayoutStore()
     # 旋转步进动画执行器（issue #553/#561）：面板自有观感服务，与 world 共享同一实例
     yaw_animator = YawAnimator(world)
 
+    def _surface_materials() -> dict[str, list[str]]:
+        """按档案 surface 字段归组的可用档案名（{surface: [档案名，排序稳定]}）。
+
+        目录即唯一数据源——不硬编码清单（新增档 = 放一个 JSON 并写对 surface 字段，
+        API 自动归组）。读取失败 / 档案缺 surface 字段或值不在白名单 → SimulatorError
+        （坏档案必须暴露，不静默跳过）。档案参数本身的完整校验在 JS 侧
+        scene/materials.js（Python 只读归组字段，不复制参数——lighting 分工同款）。
+        """
+        grouped: dict[str, list[str]] = {surface: [] for surface in MATERIAL_SURFACES}
+        for path in sorted(MATERIALS_DIR.glob("*.json")):
+            try:
+                profile = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise SimulatorError(f"材质档案读取失败: {path}（{exc}）") from exc
+            surface = profile.get("surface") if isinstance(profile, dict) else None
+            if surface not in MATERIAL_SURFACES:
+                raise SimulatorError(
+                    f"材质档案 {path} 的 surface 字段非法: {surface!r}（合法：{list(MATERIAL_SURFACES)}）"
+                )
+            grouped[surface].append(path.stem)
+        return grouped
+
     def _view() -> dict:
-        """面板视图载荷 + 会话态场景锁（app 层附加，world.panel_view() 保持纯 world 层）。
+        """面板视图载荷 + 会话态场景锁 + 当前光影模式预设 + 表面材质映射（app 层附加，
+        world 保持纯 world 层）。
 
         全部裁判/机械臂 POST 与 GET /api/panel/view 统一返回本函数结果——前端单轮询源
-        （10Hz）即可读到场景锁态，无需第二个轮询端点；锁是 web 层会话态，塞进 world
-        层方法会污染世界模型，故在 app 层附加 `scene_locked` 字段。
+        （10Hz）即可读到场景锁态与光影预设，无需第二个轮询端点；锁是 web 层会话态，
+        塞进 world 层方法会污染世界模型，故在 app 层附加 `scene_locked` 字段；光影
+        预设（#752 PR-2）同理在 app 层附加 `lighting` 字段、表面材质（#752 PR-3）
+        附加 `materials` 字段（值 = 渲染器实例属性，按 #457 scene_locked 先例，
+        不放 world）。
         """
         view = world.panel_view()
         view["scene_locked"] = scene_lock.locked
+        view["lighting"] = renderer.lighting
+        view["materials"] = renderer.materials
         return view
 
     @app.exception_handler(SimulatorError)
@@ -517,6 +617,89 @@ def create_panel_app(
     async def set_scene_lock(body: _LockRequest) -> dict:
         scene_lock.locked = body.locked
         return _view()
+
+    # ---------- 光影模式（#747 / #752 PR-2） ----------
+    #
+    # 语义：preset 表唯一数据源在 JS 侧 lights.js（LIGHTING_PRESETS），Python 只存
+    # 预设 id、不复制清单；POST 只改渲染器运行态（set_lighting，实际光照在下次出图
+    # 时经 CapturePayload.lighting 由 JS 应用）。切换对两个渲染器（CAPTURE 全分辨率
+    # + 面板预览）同步——面板页（用户浏览器场景）由前端轮询视图载荷 lighting 字段
+    # 后 applyLighting 即时同步；CAPTURE 出图页在下次 render 时生效。**不写回
+    # simulator.yaml**（`lighting` 节只作启动初值，见 config/mount.py docstring）。
+
+    @app.get("/api/render/lighting")
+    async def get_lighting() -> dict:
+        """当前光影模式预设（面板渲染器实例属性；GET 独立端点供 curl/测试读取）。
+
+        前端面板场景的即时同步经视图载荷 `lighting` 字段（_view 附加）轮询获得，
+        本端点是同一值的独立读取通道。无光影能力的渲染器（如 FakeJpegRenderer）
+        返回 {"preset": null}。
+        """
+        return {"preset": renderer.lighting}
+
+    @app.post("/api/render/lighting")
+    async def set_lighting(body: _LightingRequest) -> dict:
+        """切换光影模式：对 CAPTURE 与面板预览两个渲染器同步 set_lighting。
+
+        空串（含纯空白）→ 400；缺字段/非字符串由 pydantic 422。非空字符串一律
+        放行——预设表唯一数据源在 JS 侧 lights.js，**未知预设 id 不在本层校验**，
+        在下次出图时由 JS 抛 SimulatorError（Python 不复制清单、不做静默回落）。
+        """
+        preset = body.preset.strip()
+        if not preset:
+            raise HTTPException(status_code=400, detail="preset 不能为空串")
+        renderer.set_lighting(preset)
+        if capture_renderer is not None:
+            capture_renderer.set_lighting(preset)
+        return {"preset": preset}
+
+    # ---------- 表面材质（#742 / #752 PR-3） ----------
+    #
+    # 语义：材质档案唯一数据源在仓库根 simulator_materials/*.json（glTF
+    # metallic-roughness，挂为 /materials/ 静态路由由 JS 消费），Python 只存
+    # {surface: 档案名} 映射；POST 只改渲染器运行态（set_materials，实际材质在
+    # 下次出图时经 CapturePayload.materials 由 JS 应用）。切换对两个渲染器（CAPTURE
+    # 全分辨率 + 面板预览）同步；面板页由前端轮询视图载荷 materials 字段后
+    # applyMaterials 即时同步。**不写回 simulator.yaml**（`materials` 节只作启动
+    # 初值，见 config/mount.py）。surface 白名单服务端单一来源 mount.MATERIAL_SURFACES。
+
+    @app.get("/api/materials")
+    async def get_materials() -> dict:
+        """表面材质清单：每个 surface 的当前激活档案名 + 可用档案名列表。
+
+        available 按档案 surface 字段归组（目录即唯一数据源——桌面只见桌面档、
+        托盘只见托盘档，跨组档案不混入）；active 来自渲染器实例属性（无材质能力
+        的替身渲染器为 null）。
+        """
+        grouped = _surface_materials()
+        active = renderer.materials or {}
+        return {
+            "surfaces": {surface: {"active": active.get(surface), "available": grouped[surface]} for surface in MATERIAL_SURFACES}
+        }
+
+    @app.post("/api/materials/activate")
+    async def activate_material(body: _MaterialActivateRequest) -> dict:
+        """切换表面材质：对 CAPTURE 与面板预览两个渲染器同步 set_materials。
+
+        校验（不兜底）：surface 不在白名单 → 422；material 不是该 surface 归组的
+        档案名（含跨组档案，如托盘档激活到桌面）→ 422；缺字段/非字符串由 pydantic
+        422。档案参数本身的合法性由 JS 侧 scene/materials.js 应用时校验（坏档案在
+        下次出图时抛错）。
+        """
+        if body.surface not in MATERIAL_SURFACES:
+            raise HTTPException(status_code=422, detail=f"未知材质表面: {body.surface}（合法：{list(MATERIAL_SURFACES)}）")
+        available = _surface_materials()[body.surface]
+        if body.material not in available:
+            raise HTTPException(
+                status_code=422,
+                detail=f"材质档案不存在或不属于表面 {body.surface}: {body.material}（可扫描 simulator_materials/ 目录）",
+            )
+        updated = dict(renderer.materials or {})
+        updated[body.surface] = body.material
+        renderer.set_materials(updated)
+        if capture_renderer is not None:
+            capture_renderer.set_materials(dict(updated))
+        return {"materials": updated}
 
     # ---------- 吸盘按钮 + 姿态人工干预（issue #503/#508） ----------
     #

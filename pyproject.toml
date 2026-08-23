@@ -81,6 +81,13 @@ dev = [
     "pytest-xdist>=3.5.0",
     "ruff>=0.4.0",
 ]
+# 仿真 WebGL 渲染（仿真渲染统一：WebGlRenderer 经 playwright channel="msedge"
+# 驱动常驻 headless Edge 出图，用系统 Edge 零浏览器下载）。browser.py 延迟 import。
+# 注：PyPI 无 "playwright-core"（那是 npm 包名），Python 侧对应包为 playwright
+# （提供 sync_api，channel="msedge" 即 #752 方案语义）。
+webgl = [
+    "playwright>=1.40.0",
+]
 
 [project.scripts]
 embodied-agent = "embodied_agent:cli"

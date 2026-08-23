@@ -7,12 +7,17 @@
 
 import pytest
 import yaml
+from render_testkit import webgl_available
 
 from simulator.config.mount import (
+    DEFAULT_LIGHTING_PRESET,
+    DEFAULT_MATERIALS,
     CollisionLimits,
     ToolheadMount,
     load_camera_distortion,
     load_collision_limits,
+    load_lighting_preset,
+    load_materials,
     load_toolhead_mount,
     save_toolhead_mount,
 )
@@ -238,85 +243,201 @@ def test_save_toolhead_mount_roundtrip_preserves_distortion_keys(tmp_path) -> No
     assert saved["camera"]["k3"] == pytest.approx(0.05)
 
 
-# ---------- 接线：camera 节畸变键接入 runner 渲染器（issue #504） ----------
+# ---------- 光影模式预设（lighting 节，issue #747 / #752 PR-2） ----------
+#
+# 语义：preset 表唯一数据源在 JS 侧 lights.js（LIGHTING_PRESETS），Python 只做
+# 「非空字符串」级别校验（不复制清单）；非空字符串（即使当前不在预设表）一律
+# 放行——合法性由 JS 在出图时校验（未知 id 在下次出图时抛 SimulatorError）。
 
 
-@pytest.mark.asyncio
-async def test_run_sim_renderer_applies_camera_distortion(monkeypatch, tmp_path) -> None:
-    """run_sim 渲染器接入畸变：非零畸变下腕部相机图与同畸变投影一致（唯一接线测试）。
+def test_lighting_preset_missing_file_returns_default(tmp_path) -> None:
+    """文件缺失 → 内置默认 default（标准顶光）。"""
+    assert load_lighting_preset(tmp_path / "simulator.yaml") == DEFAULT_LIGHTING_PRESET
 
-    monkeypatch `simulator.runner.load_camera_distortion` 返回固定非零畸变
-    ((-0.15,0,0,0,0))——yaml 是畸变唯一配置入口，不引入运行时调参参数（主代理裁决）；
-    照 test_sim_cli.py 既有 run_sim 集成模式起三件套（tmp image_dir/layout_root、
-    port=0、探活、关闭清理），GET 面板腕部相机 /api/frame.jpeg 解码后断言：RED 方块
-    顶面中心（同畸变预览分辨率 VirtualCamera + default_world(seed=42) 投影，面板走
-    预览渲染器 issue #642）像素为红块顶面色（噪声容忍同 test_distorted_render_
-    matches_projection）。默认布局方块静止、法兰不动，投影位置稳定。
-    """
-    import asyncio
 
-    import cv2
-    import httpx
-    import numpy as np
+def test_lighting_preset_section_missing_returns_default(tmp_path) -> None:
+    """有文件但无 lighting 节 → 默认 default。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("camera:\n  dx: 0.08\n", encoding="utf-8")
+    assert load_lighting_preset(path) == DEFAULT_LIGHTING_PRESET
 
-    from simulator.render.camera import VirtualCamera
-    from simulator.render.renderer import BLOCK_FACE_BGR
-    from simulator.runner import PANEL_PREVIEW_HEIGHT, PANEL_PREVIEW_WIDTH, SimEndpoints, run_sim
-    from simulator.world.entities import BlockColor
-    from simulator.world.layout import default_world
 
-    distortion = (-0.15, 0.0, 0.0, 0.0, 0.0)
-    monkeypatch.setattr("simulator.runner.load_camera_distortion", lambda: distortion)
-    image_dir = tmp_path / "images"
-    started: list[SimEndpoints] = []
+def test_lighting_preset_key_missing_returns_default(tmp_path) -> None:
+    """有 lighting 节但无 preset 键 → 默认 default。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("lighting:\n", encoding="utf-8")
+    assert load_lighting_preset(path) == DEFAULT_LIGHTING_PRESET
 
-    task = asyncio.create_task(
-        run_sim(
-            host="127.0.0.1",
-            robot_port=0,
-            vision_port=0,
-            panel_port=0,
-            seed=42,
-            image_dir=image_dir,
-            time_scale=100.0,
-            layout_root=tmp_path / "layouts",
-            on_started=started.append,
-        )
+
+def test_lighting_preset_loaded(tmp_path) -> None:
+    """lighting.preset 合法非空字符串 → 原样返回（如 dim 压暗档）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("lighting:\n  preset: dim\n", encoding="utf-8")
+    assert load_lighting_preset(path) == "dim"
+
+
+def test_lighting_preset_tolerates_other_sections(tmp_path) -> None:
+    """lighting 与 camera/collision 同文件加载互不干扰（同一顶层白名单）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text(
+        "lighting:\n  preset: lights_off\ncamera:\n  dx: 0.08\ncollision:\n  max_penetration: 0.003\n",
+        encoding="utf-8",
     )
-    try:
-        for _ in range(250):  # 最多等 5s 面板进入服务态
-            if started:
-                break
-            await asyncio.sleep(0.02)
-        assert started, "仿真三件套未在超时内就绪"
-        endpoints = started[0]
-        async with httpx.AsyncClient(trust_env=False) as http:
-            frame = (await http.get(f"{endpoints.panel_url}/api/frame.jpeg")).content
-        image = cv2.imdecode(np.frombuffer(frame, dtype=np.uint8), cv2.IMREAD_COLOR)
-        assert image is not None
-
-        camera = VirtualCamera(distortion=distortion, width=PANEL_PREVIEW_WIDTH, height=PANEL_PREVIEW_HEIGHT)
-        world = default_world(seed=42)
-        block = next(b for b in world.blocks if b.color is BlockColor.RED)
-        pose = world.block_pose(block)
-        view = camera.view_from_toolhead(world.toolhead)
-        uv = camera.project(view, (pose.x, pose.y, pose.z + block.edge / 2.0))
-        assert uv is not None
-        u, v = round(uv[0]), round(uv[1])
-        assert 0 <= u < camera.width and 0 <= v < camera.height, f"畸变投影出画面 {(u, v)}"
-        b, g, r = (int(c) for c in image[v, u])
-        expected = BLOCK_FACE_BGR[BlockColor.RED]
-        assert abs(b - expected[0]) <= 10 and abs(g - expected[1]) <= 10 and abs(r - expected[2]) <= 10
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+    assert load_lighting_preset(path) == "lights_off"
+    assert load_toolhead_mount(path) == ToolheadMount(camera_dx=0.08)
 
 
+def test_lighting_preset_rejects_non_string(tmp_path) -> None:
+    """preset 非字符串（数字/bool）→ SimulatorError（bool 是 int 子类，显式拒绝）。"""
+    for bad in ("preset: 123", "preset: true"):
+        path = tmp_path / "simulator.yaml"
+        path.write_text(f"lighting:\n  {bad}\n", encoding="utf-8")
+        with pytest.raises(SimulatorError, match="preset"):
+            load_lighting_preset(path)
+
+
+def test_lighting_preset_rejects_empty_string(tmp_path) -> None:
+    """preset 空串/纯空白 → SimulatorError（不静默回落默认）。"""
+    for bad in ('preset: ""', "preset: '   '"):
+        path = tmp_path / "simulator.yaml"
+        path.write_text(f"lighting:\n  {bad}\n", encoding="utf-8")
+        with pytest.raises(SimulatorError, match="preset"):
+            load_lighting_preset(path)
+
+
+def test_lighting_preset_unknown_key_raises(tmp_path) -> None:
+    """lighting 节存在未知键 → SimulatorError（白名单校验，与其余节同纪律）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("lighting:\n  preset: dim\n  bogus: 1.0\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="bogus"):
+        load_lighting_preset(path)
+
+
+def test_lighting_preset_section_not_mapping_raises(tmp_path) -> None:
+    """lighting 节不是键值映射（标量/列表）→ SimulatorError。"""
+    for bad in ("lighting: dim", "lighting:\n  - a\n  - b\n"):
+        path = tmp_path / "simulator.yaml"
+        path.write_text(bad, encoding="utf-8")
+        with pytest.raises(SimulatorError, match="lighting"):
+            load_lighting_preset(path)
+
+
+def test_lighting_preset_allows_unknown_preset_value(tmp_path) -> None:
+    """未知但非空字符串的预设 id 放行（Python 不复制清单，合法性由 JS 出图时校验）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("lighting:\n  preset: morning\n", encoding="utf-8")
+    assert load_lighting_preset(path) == "morning"
+
+
+# ---------- 表面材质激活名（materials 节，issue #742 / #752 PR-3） ----------
+#
+# 语义：档案参数唯一数据源在仓库根 simulator_materials/*.json，Python 只存
+# {surface: 档案名}——值只做「非空字符串」级别校验（镜像 load_lighting_preset
+# 口径），档案是否存在/合法由 JS 侧 scene/materials.js 应用时校验；surface
+# 白名单（table/tray_board）服务端单一来源在本模块（未知 surface 报错）。
+
+
+def test_materials_missing_file_returns_defaults(tmp_path) -> None:
+    """文件缺失 / 无 materials 节 / 节内无任何键 → 内置默认（table=painted_steel、
+    tray_board=tray_default）。"""
+    assert load_materials(tmp_path / "simulator.yaml") == DEFAULT_MATERIALS
+    no_section = tmp_path / "no_section.yaml"
+    no_section.write_text("camera:\n  dx: 0.08\n", encoding="utf-8")
+    assert load_materials(no_section) == DEFAULT_MATERIALS
+    empty_section = tmp_path / "empty.yaml"
+    empty_section.write_text("materials:\n", encoding="utf-8")
+    assert load_materials(empty_section) == DEFAULT_MATERIALS
+
+
+def test_materials_loaded(tmp_path) -> None:
+    """合法 materials 节 → 原样返回（surface → 档案名）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("materials:\n  table: white_paper\n  tray_board: tray_default\n", encoding="utf-8")
+    assert load_materials(path) == {"table": "white_paper", "tray_board": "tray_default"}
+
+
+def test_materials_partial_falls_back_to_default_per_surface(tmp_path) -> None:
+    """部分 surface 指定 → 未指定的 surface 回落内置默认（部分指定语义，与安装参数同款）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("materials:\n  table: reflective\n", encoding="utf-8")
+    assert load_materials(path) == {"table": "reflective", "tray_board": "tray_default"}
+
+
+def test_materials_tolerates_other_sections(tmp_path) -> None:
+    """materials 与 lighting/camera 同文件加载互不干扰（同一顶层白名单）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text(
+        "materials:\n  table: white_paper\nlighting:\n  preset: dim\ncamera:\n  dx: 0.08\n",
+        encoding="utf-8",
+    )
+    assert load_materials(path)["table"] == "white_paper"
+    assert load_lighting_preset(path) == "dim"
+    assert load_toolhead_mount(path) == ToolheadMount(camera_dx=0.08)
+
+
+def test_materials_unknown_surface_raises(tmp_path) -> None:
+    """materials 节键不在 surface 白名单（table/tray_board）→ SimulatorError。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("materials:\n  slot: painted_steel\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="slot"):
+        load_materials(path)
+
+
+def test_materials_rejects_non_string_value(tmp_path) -> None:
+    """值非字符串（数字/bool）→ SimulatorError（bool 是 int 子类，显式拒绝）。"""
+    for bad in ("table: 123", "table: true"):
+        path = tmp_path / "simulator.yaml"
+        path.write_text(f"materials:\n  {bad}\n", encoding="utf-8")
+        with pytest.raises(SimulatorError, match="table"):
+            load_materials(path)
+
+
+def test_materials_rejects_empty_string_value(tmp_path) -> None:
+    """值空串/纯空白 → SimulatorError（不静默回落默认）。"""
+    for bad in ('table: ""', "table: '   '"):
+        path = tmp_path / "simulator.yaml"
+        path.write_text(f"materials:\n  {bad}\n", encoding="utf-8")
+        with pytest.raises(SimulatorError, match="table"):
+            load_materials(path)
+
+
+def test_materials_section_not_mapping_raises(tmp_path) -> None:
+    """materials 节不是键值映射（标量/列表）→ SimulatorError。"""
+    for bad in ("materials: painted_steel", "materials:\n  - table\n"):
+        path = tmp_path / "simulator.yaml"
+        path.write_text(bad, encoding="utf-8")
+        with pytest.raises(SimulatorError, match="materials"):
+            load_materials(path)
+
+
+def test_materials_allows_unknown_profile_name(tmp_path) -> None:
+    """未知但非空字符串的档案名放行（镜像 lighting 口径：档案合法性由 JS 应用时校验）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("materials:\n  table: custom_material\n", encoding="utf-8")
+    assert load_materials(path)["table"] == "custom_material"
+
+
+# ---------- 接线：面板帧预览分辨率（issue #642 / #752） ----------
+#
+# 注：原「run_sim 渲染器接入非零畸变」接线测试随 WebGL 渲染统一删除（issue #752）
+# ——WebGL 路径首版不支持非零畸变（VirtualCamera.distortion != NO_DISTORTION 时
+# WebGLRenderer 构造抛 SimulatorError），该语义由 tests/simulator/render/webgl/ 的
+# test_webgl_renderer_rejects_nonzero_distortion 锁定。
+
+
+@pytest.mark.skipif(
+    not webgl_available(),
+    reason="需 playwright + 系统 Edge（无浏览器/GPU 环境跳过，见 tests/AGENTS.md）",
+)
 @pytest.mark.asyncio
 async def test_run_sim_panel_frame_uses_preview_resolution(tmp_path) -> None:
     """面板帧走预览分辨率（issue #642）：run_sim 三件套下 /api/frame.jpeg 为
-    768×512（预览渲染器），CAPTURE 侧仍为全分辨率 3072×2048（runner 传给
-    vision_server 的渲染器不变，分辨率由 test_vision_server 锁定）。"""
+    768×512（WebGL 预览渲染器），CAPTURE 侧仍为全分辨率 3072×2048（runner 传给
+    vision_server 的渲染器不变，分辨率由 WebGLRenderer 语义测试锁定）。
+
+    WebGL 渲染（issue #752）：panel_renderer 为 WebGLRenderer（768×512 相机），
+    frame.jpeg 经 headless Edge 出图——需浏览器/GPU，skipif 守卫（无浏览器环境跳过，
+    在 tests/AGENTS.md 登记）。"""
     import asyncio
 
     import cv2
