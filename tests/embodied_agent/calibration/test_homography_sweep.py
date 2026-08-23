@@ -50,6 +50,7 @@ from camera_model_testkit import (  # noqa: E402
 )
 from color_testkit import EN_RED  # noqa: E402
 
+from embodied_agent.calibration.homography.locate import auto_grid_steps_mm  # noqa: E402
 from embodied_agent.calibration.homography.sweep import HomographySessionError, HomographySweepService  # noqa: E402
 from embodied_agent.camera.store import CameraModelStore  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
@@ -74,10 +75,11 @@ class FakeDetection:
     - 掉检控制：fail_calls 集合内的调用序号返回空检。
     """
 
-    def __init__(self, robot: FakeRobot, *, block_color: str = EN_RED, distortion=None):
+    def __init__(self, robot: FakeRobot, *, block_color: str = EN_RED, distortion=None, roll_deg: float = 0.0):
         self._robot = robot
         self._block_color = ZH_TO_EN.get(block_color, block_color)
         self._distortion = distortion  # 可辨识性闸测试：None = 强畸变真值；零向量 = 无畸变观测（issue #670）
+        self._roll_deg = roll_deg  # 相机绕光轴安装转角（issue #771 旋转安装场景）
         self.fail_calls: set[int] = set()
         self.calls = 0
         slot_centers = [
@@ -101,13 +103,25 @@ class FakeDetection:
             # table 阶段以台面观察位调检测：块已挪到源区台面（顶 = 台面 + 块高）
             if waypoint == SOURCE_AREA_OBS:
                 det = consistent_detection(
-                    BLOCK_XY, plane_touch_z=TABLE_TOUCH + BLOCK_HEIGHT, pose=pose, distortion=self._distortion
+                    BLOCK_XY,
+                    plane_touch_z=TABLE_TOUCH + BLOCK_HEIGHT,
+                    pose=pose,
+                    distortion=self._distortion,
+                    roll_deg=self._roll_deg,
                 )
             else:
-                det = consistent_detection(BLOCK_XY, plane_touch_z=ANCHOR_TOUCH, pose=pose, distortion=self._distortion)
+                det = consistent_detection(
+                    BLOCK_XY,
+                    plane_touch_z=ANCHOR_TOUCH,
+                    pose=pose,
+                    distortion=self._distortion,
+                    roll_deg=self._roll_deg,
+                )
         elif color_en in self._slot_squares:
             center, plane = self._slot_squares[color_en]
-            det = consistent_detection(center, plane_touch_z=plane, pose=pose, distortion=self._distortion)
+            det = consistent_detection(
+                center, plane_touch_z=plane, pose=pose, distortion=self._distortion, roll_deg=self._roll_deg
+            )
         else:
             return ([], "calibrated")
         return ([det], "calibrated")
@@ -850,11 +864,14 @@ async def test_dual_step_sweep_uses_independent_y_step(tmp_path):
 
 @pytest.mark.asyncio
 async def test_locate_auto_step_fills_frame(tmp_path):
-    """步长自动反算（issue #734）：start 不传步长 → locate 按像素-per-mm + 分辨率
-    反算写回——3×3 网格最外点（±step）的块像素半径 ≈ 0.435 × 图宽/图高（铺满视野）。
+    """步长自动反算（issue #734；#771 全方向解算 + 块感知动态覆盖）：start 不传步长 →
+    locate 按完整方向映射 + 分辨率反算写回——3×3 网格九点全部在画内，最外角点贴近
+    「铺满不出画」动态上界（≈0.435×图宽/高 与块感知余量的较小者）。
 
-    零畸变观测（distortion=零向量）：反算口径是光心附近的局部比例，强畸变真值
-    在 0.435 图宽半径处的非线性位移不是本测试的语义（畸变约束正是铺满的目的）。
+    斜装合成场景下世界轴与图像轴混合，轴中点不再各自贴满 0.435（旋转安装的固有
+    几何，非欠铺）——覆盖由四角点承载，断言角点口径。零畸变观测（distortion=零向量）：
+    反算口径是光心附近的局部比例，强畸变真值在远端半径处的非线性位移不是本测试的
+    语义（畸变约束正是铺满的目的）。
     """
     robot = FakeRobot(ANCHOR_POSE)
     service, _, _store = _make_service(tmp_path, robot=robot, detection=FakeDetection(robot, distortion=np.zeros(4)))
@@ -862,20 +879,133 @@ async def test_locate_auto_step_fills_frame(tmp_path):
     await service.skip_step("tip")
     await _run_locate(service)
     session = service.session_view()
+    assert session["grid_step_mm"] > 0 and session["grid_step_y_mm"] > 0
+    zero = np.zeros(4)
+    best = (0.0, 0.0)
+    for (col, row), (u, v) in _project_grid_nine_points(session, distortion=zero):
+        assert 0.0 < u < WIDTH and 0.0 < v < HEIGHT, f"点({col},{row}) 出画: ({u:.0f},{v:.0f})"
+        if col != 0 and row != 0:
+            best = (max(best[0], abs(u - WIDTH / 2)), max(best[1], abs(v - HEIGHT / 2)))
+    # L1 只锁行为（九点在画 + 显著铺满）；覆盖上界精确数值由 L0 纯数学用例锁定
+    assert best[0] > 0.3 * WIDTH and best[1] > 0.3 * HEIGHT
+
+
+# ─── issue #771：步长自动反算全方向解算 + 块感知动态覆盖 ───
+
+
+def _worst_corner_displacement(jacobian, step_x_mm, step_y_mm, max_index_x, max_index_y):
+    """四角点最坏像素位移（|Δu|, |Δv|）——「±列/±行四组合取尽符号后同轴绝对值叠加」
+    是 issue #771 裁决方案的约束语义本身（spec 的测试化表达，独立推导，非生产公式复刻）。"""
+    sx, sy = step_x_mm / 1000.0, step_y_mm / 1000.0
+    worst_u = max_index_x * abs(jacobian[0][0]) * sx + max_index_y * abs(jacobian[0][1]) * sy
+    worst_v = max_index_x * abs(jacobian[1][0]) * sx + max_index_y * abs(jacobian[1][1]) * sy
+    return worst_u, worst_v
+
+
+def _project_grid_nine_points(session, *, distortion, roll_deg: float = 0.0):
+    """L1 端到端共用脚手架：按会话写回的步长与归中基准，经投影 oracle 逐点投影
+    3×3 网格九点的块像素位置，返回 [((col, row), (u, v)), ...]。"""
     step_x_m = session["grid_step_mm"] / 1000.0
     step_y_m = session["grid_step_y_mm"] / 1000.0
-    assert step_x_m > 0 and step_y_m > 0
     sweep_base = RobotPose.from_dict(session["sweep_base_pose"])
     world = np.array([[*BLOCK_XY, ANCHOR_PLANE_PHYS]])
-    # 网格最外点（+step_x, 0）与（0, +step_y）的块像素半径应贴近覆盖目标
-    # 网格最外点（+step_x, 0）与（0, +step_y）的块像素半径应贴近覆盖目标（零畸变口径）；
-    # 容差 10%：反算用光心附近的局部线性比例，透视非线性使远处 px/mm 略降（欠铺满
-    # 方向，由 finish 覆盖度警告兜底真实短缺）
+    return [
+        (
+            (col, row),
+            project(
+                world,
+                (sweep_base.x + col * step_x_m, sweep_base.y + row * step_y_m, sweep_base.z),
+                distortion=distortion,
+                roll_deg=roll_deg,
+            )[0],
+        )
+        for col in (-1, 0, 1)
+        for row in (-1, 0, 1)
+    ]
+
+
+def test_auto_grid_steps_axis_aligned_regression():
+    """轴对齐回归（#771 重构不破旧语义）：J 对角 → 各轴独立按覆盖目标反算，与旧公式同值。"""
+    step_x, step_y = auto_grid_steps_mm(
+        ((2000.0, 0.0), (0.0, -3000.0)),
+        image_size=(1280, 960),
+        max_index_x=1.0,
+        max_index_y=1.0,
+    )
+    assert step_x == pytest.approx(0.435 * 1280 / 2000.0 * 1000.0)
+    assert step_y == pytest.approx(0.435 * 960 / 3000.0 * 1000.0)
+
+
+def test_auto_grid_steps_rotated_mount_90deg():
+    """旋转 90° 安装（#771 现场实锤）：世界 X 落在图 v 轴、世界 Y 落在图 u 轴——
+    X 步长必须按图高半程反算，否则含 X 偏移的点全部出画（本次 bug 原貌）。"""
+    jacobian = ((0.0, -2000.0), (3000.0, 0.0))  # 世界 X→+v 3000px/m；世界 Y→−u 2000px/m
+    step_x, step_y = auto_grid_steps_mm(jacobian, image_size=(1280, 960), max_index_x=1.0, max_index_y=1.0)
+    assert step_x == pytest.approx(0.435 * 960 / 3000.0 * 1000.0)  # 按图高反算
+    assert step_y == pytest.approx(0.435 * 1280 / 2000.0 * 1000.0)  # 按图宽反算
+    worst_u, worst_v = _worst_corner_displacement(jacobian, step_x, step_y, 1.0, 1.0)
+    assert worst_u <= 0.435 * 1280 + 1e-6
+    assert worst_v <= 0.435 * 960 + 1e-6
+
+
+def test_auto_grid_steps_arbitrary_angle_corners_in_frame():
+    """任意斜装（37°）：四角点像素位移在 u/v 两轴都不越覆盖半径，且至少一轴贴满
+    （不保守收缩——铺满语义在任意安装转角下成立）。"""
+    theta = math.radians(37.0)
+    mag = 2500.0
+    jx = (mag * math.cos(theta), mag * math.sin(theta))
+    jy = (-mag * math.sin(theta), mag * math.cos(theta))
+    jacobian = ((jx[0], jy[0]), (jx[1], jy[1]))
+    step_x, step_y = auto_grid_steps_mm(jacobian, image_size=(1280, 960), max_index_x=1.0, max_index_y=1.0)
+    worst_u, worst_v = _worst_corner_displacement(jacobian, step_x, step_y, 1.0, 1.0)
+    assert worst_u <= 0.435 * 1280 + 1e-6
+    assert worst_v <= 0.435 * 960 + 1e-6
+    assert max(worst_u / (0.435 * 1280), worst_v / (0.435 * 960)) == pytest.approx(1.0, rel=1e-3)
+
+
+def test_auto_grid_steps_block_aware_margin():
+    """块感知动态覆盖（#771「铺满」语义）：块大（拍照近）时覆盖半径被
+    「半图宽 − 块半宽 − 余量」收紧，整块色块连余量不出画。"""
+    step_x, _step_y = auto_grid_steps_mm(
+        ((2000.0, 0.0), (0.0, -3000.0)),
+        image_size=(1280, 960),
+        max_index_x=1.0,
+        max_index_y=1.0,
+        block_extent_px=(300.0, 200.0),
+    )
+    radius_u = 640.0 - 300.0 - 0.02 * 1280  # 314.4px，低于理想覆盖 556.8px
+    assert step_x == pytest.approx(radius_u / 2000.0 * 1000.0)
+
+
+def test_auto_grid_steps_block_overflow_raises():
+    """块过大（过近）致余量后无可放半径 → 显式报错，不静默放行出画。"""
+    with pytest.raises(ValueError, match="余量"):
+        auto_grid_steps_mm(
+            ((2000.0, 0.0), (0.0, -3000.0)),
+            image_size=(1280, 960),
+            max_index_x=1.0,
+            max_index_y=1.0,
+            block_extent_px=(620.0, 0.0),
+        )
+
+
+@pytest.mark.asyncio
+async def test_locate_auto_step_rotated_mount_keeps_all_points_in_frame(tmp_path):
+    """旋转安装端到端（issue #771 现场复现）：相机绕光轴 90° 安装时，自动步长扫出的
+    3×3 网格九点位块像素全部留在画内且仍铺满（修复前仅中间一列 3 点在画，标定无法收口）。"""
+    robot = FakeRobot(ANCHOR_POSE)
+    detection = FakeDetection(robot, distortion=np.zeros(4), roll_deg=90.0)
+    service, _, _store = _make_service(tmp_path, robot=robot, detection=detection)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=None)
+    await service.skip_step("tip")
+    await _run_locate(service)
     zero = np.zeros(4)
-    u_x, v_x = project(world, (sweep_base.x + step_x_m, sweep_base.y, sweep_base.z), distortion=zero)[0]
-    u_y, v_y = project(world, (sweep_base.x, sweep_base.y + step_y_m, sweep_base.z), distortion=zero)[0]
-    assert math.hypot(u_x - WIDTH / 2, v_x - HEIGHT / 2) == pytest.approx(0.435 * WIDTH, rel=0.10)
-    assert math.hypot(u_y - WIDTH / 2, v_y - HEIGHT / 2) == pytest.approx(0.435 * HEIGHT, rel=0.10)
+    best = (0.0, 0.0)
+    for (col, row), (u, v) in _project_grid_nine_points(service.session_view(), distortion=zero, roll_deg=90.0):
+        assert 0.0 < u < WIDTH and 0.0 < v < HEIGHT, f"点({col},{row}) 出画: ({u:.0f},{v:.0f})"
+        best = (max(best[0], abs(u - WIDTH / 2)), max(best[1], abs(v - HEIGHT / 2)))
+    # L1 只锁行为（旋转安装下九点在画 + 显著铺满）；覆盖上界精确数值由 L0 锁定
+    assert best[0] > 0.3 * WIDTH and best[1] > 0.3 * HEIGHT
 
 
 @pytest.mark.asyncio
@@ -941,7 +1071,9 @@ async def test_locate_recheck_rejects_when_not_converging(tmp_path):
             return ([det], "calibrated")
 
     robot = FakeRobot(ANCHOR_POSE)
-    service, _, _store = _make_service(tmp_path, robot=robot, detection=_FrozenAfterRoughDetection(FakeDetection(robot)))
+    service, _, _store = _make_service(
+        tmp_path, robot=robot, detection=_FrozenAfterRoughDetection(FakeDetection(robot))
+    )
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     await service.skip_step("tip")
     with pytest.raises(HomographySessionError, match="仍未收敛"):

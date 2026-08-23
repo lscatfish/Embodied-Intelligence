@@ -46,16 +46,23 @@ _R_WC = _world_to_camera_rotation()
 _K = np.array([[FOCAL, 0, WIDTH / 2], [0, FOCAL, HEIGHT / 2], [0, 0, 1]], dtype=np.float64)
 
 
-def project(points_world: np.ndarray, flange_xyz, *, distortion=None) -> np.ndarray:
+def project(points_world: np.ndarray, flange_xyz, *, distortion=None, roll_deg: float = 0.0) -> np.ndarray:
     """世界点 → 畸变像素（cv2 独立 oracle）。flange 为 (x, y, z) 任意可迭代。
 
     distortion 缺省 = DIST_TRUE（强畸变真值）；可传零向量生成无畸变观测
-    （可辨识性闸测试用，issue #670）。
+    （可辨识性闸测试用，issue #670）。roll_deg = 相机绕光轴的安装转角
+    （真机支架可 90°/180° 任意安装，issue #771），缺省 0 = 轴对齐。
     """
     dist = DIST_TRUE if distortion is None else distortion
     camera_center = np.asarray(flange_xyz, dtype=np.float64) + CAM_OFFSET
-    tvec = -_R_WC @ camera_center
-    rvec, _ = cv2.Rodrigues(_R_WC)
+    rotation = _R_WC
+    if roll_deg:
+        theta = math.radians(roll_deg)
+        c, s = math.cos(theta), math.sin(theta)
+        roll = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        rotation = roll @ _R_WC
+    tvec = -rotation @ camera_center
+    rvec, _ = cv2.Rodrigues(rotation)
     projected, _ = cv2.projectPoints(np.asarray(points_world, dtype=np.float64), rvec, tvec, _K, dist)
     return projected.reshape(-1, 2)
 
@@ -151,11 +158,13 @@ def consistent_detection(
     size_mm: float = 30.0,
     angle_deg: float = 0.0,
     distortion=None,
+    roll_deg: float = 0.0,
 ):
     """生成与合成模型自洽的像素检测 dict（30mm 方块经投影 oracle 落到像素）。
 
     world_xy 为方块中心世界坐标（米）；检测 dict 与生产 DetectionService 输出同构。
     distortion 透传给投影 oracle（缺省 = 强畸变真值；零向量生成无畸变观测，issue #670）。
+    roll_deg 透传相机安装转角（issue #771）。
     """
     pose = pose or flange_pose()
     plane_phys = plane_touch_z - CUP_OFFSET
@@ -164,7 +173,7 @@ def consistent_detection(
     local = np.array([[-half, -half], [half, -half], [half, half], [-half, half]])
     rot = np.array([[math.cos(theta), -math.sin(theta)], [math.sin(theta), math.cos(theta)]])
     corners_world = np.array([[*world_xy, plane_phys]]) + np.column_stack([local @ rot.T, np.full(4, 0.0)])
-    pixels = project(corners_world, (pose.x, pose.y, pose.z), distortion=distortion)
+    pixels = project(corners_world, (pose.x, pose.y, pose.z), distortion=distortion, roll_deg=roll_deg)
     corners_px = [(float(p[0]), float(p[1])) for p in pixels]
     center = pixels.mean(axis=0)
     return {
