@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -105,26 +106,54 @@ class TestRobotClientApplyConfig:
 # ─── SpeechClient ───
 
 
+class _StickyWS:
+    """模拟持续在线的伪 WebSocket：迭代阻塞直到 close 释放（预置旧连接，经 connect_once 公开驱动）。"""
+
+    def __init__(self):
+        self.closed = False
+        self._released = asyncio.Event()
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        await self._released.wait()
+        raise StopAsyncIteration
+
+    async def close(self):
+        self.closed = True
+        self._released.set()
+
+
 class TestSpeechClientApplyConfig:
     @pytest.mark.asyncio
     async def test_url_change_triggers_reconnect(self, tmp_path):
         speech = SpeechClient(base_url="http://127.0.0.1:8765", assets_dir=str(tmp_path))
-        speech._connected = True
-        speech._ws = AsyncMock()  # 旧连接
+        old_ws = _StickyWS()
+        with patch("embodied_agent.speech.client.websockets.connect", AsyncMock(return_value=old_ws)):
+            ok = await speech.connect_once()
+        assert ok is True
+        assert speech.ws is old_ws  # 旧连接已建立
 
         await speech.apply_config("http://192.168.0.10:8765")
 
-        assert speech._base_url == "http://192.168.0.10:8765"
-        assert speech._ws is None
+        assert speech.base_url == "http://192.168.0.10:8765"
+        assert speech.ws is None  # 旧连接已关闭
         assert speech.is_connected is False  # 触发重连循环接新地址
+        await speech.disconnect()  # 收口后台 listen 任务
 
     @pytest.mark.asyncio
     async def test_same_url_noop(self, tmp_path):
         speech = SpeechClient(base_url="http://127.0.0.1:8765", assets_dir=str(tmp_path))
-        ws = AsyncMock()
-        speech._ws = ws
+        old_ws = _StickyWS()
+        with patch("embodied_agent.speech.client.websockets.connect", AsyncMock(return_value=old_ws)):
+            ok = await speech.connect_once()
+        assert ok is True
+        assert speech.ws is old_ws
+
         await speech.apply_config("http://127.0.0.1:8765")
-        assert speech._ws is ws  # 连接不动
+        assert speech.ws is old_ws  # 连接不动
+        await speech.disconnect()  # 收口后台 listen 任务
 
 
 # ─── AppConfig.save：保留未知行与注释 ───
