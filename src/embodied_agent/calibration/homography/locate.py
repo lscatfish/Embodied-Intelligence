@@ -12,11 +12,14 @@
    就位后拍照复检——色块中心距光心（首标无模型用图像中心近似主点）超容差
    （图宽 × 2%）则按当前帧复用既有映射再修正（拍→算→移，不重采样），最多
    2 轮；仍不收敛显式报错中止，不静默放行。归中位记入 ``session.sweep_base_pose``。
-3. **步长自动反算**（用户未手填步长时）：由像素-per-mm 比例 + 照片实际分辨率
-   反算 X/Y 世界步长，使块的最外像素落点距光心 ≈ 图宽/图高的
-   ``COVER_RADIUS_RATIO``——长方形画幅自然得到长方形网格（#670 期 2「不锁
-   长宽比」的闭环）；写回 ``session.grid_step_mm/grid_step_y_mm`` 后扫点/可达性
-   全链路沿用既有单值口径。反算精度不影响点对真值（点对 = 实测位姿 + 检测像素）。
+3. **步长自动反算**（用户未手填步长时）：由完整 2×2 方向映射（粗定位雅可比 /
+   模型局部雅可比求逆，issue #771——两路径共用同一份全方向解算）+ 照片实际
+   分辨率反算 X/Y 世界步长。覆盖半径逐轴取「铺满不出画」动态上界：
+   min(理想覆盖 ``COVER_RADIUS_RATIO`` × 图宽/高, 半图宽/高 − 块像素半宽 −
+   ``FRAME_MARGIN_RATIO`` 余量)——相机安装转角任意（不假设轴对齐）、块像素
+   尺寸随拍照高度实测收紧；写回 ``session.grid_step_mm/grid_step_y_mm`` 后
+   扫点/可达性全链路沿用既有单值口径。反算精度不影响点对真值（点对 = 实测
+   位姿 + 检测像素）。
 
 失败语义（禁止过多兜底）：粗定位/复检任一帧检测不到色块 → 显式报错（提示确认
 块在视野/到颜色页采样）；复检超轮不收敛 → 显式报错；可达性硬闸（#632）在
@@ -50,9 +53,13 @@ from robot_protocol.pose import RobotPose
 CENTER_TOLERANCE_RATIO = 0.02
 # 复检最大修正轮数：每轮复用既有（粗/旧）映射按当前帧再修正，超上限显式报错
 MAX_RECHECK_ROUNDS = 2
-# 步长自动反算的覆盖目标：块的最外像素落点距光心 = 图宽/图高 × 本比例
-# （留边距防块出画；#670 期 2 现场目标覆盖半径 ≥1200px，3072 图宽下 ≈1336px）
+# 步长自动反算的理想覆盖目标：块的最外像素落点距光心 = 图宽/图高 × 本比例
+# （#670 期 2 现场目标覆盖半径 ≥1200px，3072 图宽下 ≈1336px）；issue #771 起
+# 它是「铺满」动态上界的上限——实际覆盖半径还要受块感知余量约束收紧
 COVER_RADIUS_RATIO = 0.435
+# 块感知余量（「铺满」术语，issue #771）：最外落点的整块色块距画面边缘至少留
+# 图宽 × 本比例——块像素尺寸随拍照高度变，余量保证任意高度下整块不出画
+FRAME_MARGIN_RATIO = 0.02
 
 # 粗定位偏移帧的轴向偏移（米）：固定在观察位近旁的小偏移——J 是光心附近的局部
 # 线性化，跟随网格步长（可能数百 mm）会把畸变/透视非线性掺进 J 使归中不收敛
@@ -105,25 +112,84 @@ def jacobian_centered_pose(
     return replace(current_pose, x=current_pose.x + float(delta_xy[0]), y=current_pose.y + float(delta_xy[1]))
 
 
+def _block_half_extents_px(detection: dict) -> tuple[float, float]:
+    """色块检测四角 → u/v 两轴像素半宽（块感知余量的块尺寸来源）。"""
+    corners = detection["corners_px"]
+    us = [point[0] for point in corners]
+    vs = [point[1] for point in corners]
+    return ((max(us) - min(us)) / 2.0, (max(vs) - min(vs)) / 2.0)
+
+
 def auto_grid_steps_mm(
-    px_per_m_x: float,
-    px_per_m_y: float,
+    jacobian: tuple[tuple[float, float], tuple[float, float]],
     *,
     image_size: tuple[int, int],
     max_index_x: float,
     max_index_y: float,
+    block_extent_px: tuple[float, float] = (0.0, 0.0),
     cover_ratio: float = COVER_RADIUS_RATIO,
+    margin_ratio: float = FRAME_MARGIN_RATIO,
 ) -> tuple[float, float]:
-    """步长自动反算（mm）：使块的最外像素落点距光心 ≈ 图宽/图高 × cover_ratio。
+    """步长自动反算（mm）：issue #771 全方向解算 + 块感知动态覆盖。
 
-    max_index_x/y = 网格形状在单位步长下的最大索引偏移（shape.offsets(1, 1) 的
-    最大 |dx|/|dy|；grid3x3 = 1、grid4x4 = 1.5）。长方形分辨率自然算出不等的
-    X/Y 步长（可变长宽比铺满视野，issue #670 期 2 / #734）。
+    jacobian = 像素对法兰平移的完整 2×2 雅可比（px/m，J[i][j] = 法兰沿 j 轴平移
+    1m 引起的像素第 i 分量变化）。方向信息必须保留：相机安装转角任意（0°/90°/
+    180°/斜装），不得假设「法兰 X ↔ 图像宽、法兰 Y ↔ 图像高」轴对齐——旧列范数
+    口径在 90° 安装下把 X 步按图宽配目标、实际落在图高轴，周围点全部出画。
+
+    覆盖半径逐轴取「铺满不出画」动态上界：min(理想覆盖 cover_ratio × 图宽/高,
+    半图宽/高 − 块像素半宽/半高 − 余量)，余量 = 图宽 × margin_ratio；块过大
+    （拍照过近）致无可放半径 → ValueError，不静默放行。解算：四角点最坏位移
+    （两轴贡献同轴绝对值叠加，±列/±行四组合取尽符号）受两轴半径约束，优先取
+    两约束同时贴满的精确解（像素覆盖面积最大、角点恰压余量边界）；约束近平行
+    或精确解出负步长的退化情形，退为各轴理想步长等比收缩到四角不出框。
+    长方形画幅自然得到长方形网格（#670 期 2「不锁长宽比」）。
     """
     width, height = image_size
-    step_px_x = cover_ratio * width / max_index_x
-    step_px_y = cover_ratio * height / max_index_y
-    return (step_px_x / px_per_m_x * 1000.0, step_px_y / px_per_m_y * 1000.0)
+    radius_u = min(cover_ratio * width, width / 2.0 - block_extent_px[0] - margin_ratio * width)
+    radius_v = min(cover_ratio * height, height / 2.0 - block_extent_px[1] - margin_ratio * width)
+    if radius_u <= 0.0 or radius_v <= 0.0:
+        raise ValueError(
+            f"标定块像素过大（半宽 {block_extent_px[0]:.0f}/{block_extent_px[1]:.0f}px），"
+            "余量后无可放半径——请抬高观察位拍照高度后重开会话"
+        )
+    jx = (jacobian[0][0], jacobian[1][0])  # 法兰 X 轴平移的像素位移向量（px/m）
+    jy = (jacobian[0][1], jacobian[1][1])  # 法兰 Y 轴平移的像素位移向量（px/m）
+    mag_x, mag_y = math.hypot(*jx), math.hypot(*jy)
+    if mag_x < 1e-3 or mag_y < 1e-3:
+        raise ValueError(f"雅可比列范数异常（X {mag_x:.1f} / Y {mag_y:.1f} px/m）")
+    # 四角点最坏位移约束（sx/sy 单位 m）：a·sx + b·sy ≤ radius_u，c·sx + d·sy ≤ radius_v
+    a = max_index_x * abs(jx[0])
+    b = max_index_y * abs(jy[0])
+    c = max_index_x * abs(jx[1])
+    d = max_index_y * abs(jy[1])
+    det = a * d - b * c
+    if abs(det) > 1e-9 * (a * d + b * c):
+        step_x = (radius_u * d - b * radius_v) / det
+        step_y = (a * radius_v - radius_u * c) / det
+        if step_x > 0.0 and step_y > 0.0:
+            return (step_x * 1000.0, step_y * 1000.0)
+
+    # 退化路径：各轴沿自身像素位移方向取「伸到覆盖框边」的理想步长，再按四角点
+    # 最坏位移等比收缩（收缩时恰有一轴贴满）
+    def _axis_ideal_step(axis: tuple[float, float], mag: float, max_index: float) -> float:
+        unit_u, unit_v = axis[0] / mag, axis[1] / mag
+        extent = min(
+            radius_u / abs(unit_u) if abs(unit_u) > 1e-9 else math.inf,
+            radius_v / abs(unit_v) if abs(unit_v) > 1e-9 else math.inf,
+        )
+        return extent / (max_index * mag)
+
+    step_x = _axis_ideal_step(jx, mag_x, max_index_x)
+    step_y = _axis_ideal_step(jy, mag_y, max_index_y)
+    worst_u = a * step_x + b * step_y
+    worst_v = c * step_x + d * step_y
+    shrink = min(
+        1.0,
+        radius_u / worst_u if worst_u > 0.0 else 1.0,
+        radius_v / worst_v if worst_v > 0.0 else 1.0,
+    )
+    return (step_x * shrink * 1000.0, step_y * shrink * 1000.0)
 
 
 class Locator:
@@ -197,7 +263,13 @@ class Locator:
         pose = await self._robot.get_pose()
         session.locate_samples = [{"pixel": (det["center_u"], det["center_v"]), "pose": pose}]
         session.locate_stage = STAGE_OFFSET_X
-        return {"ok": True, "done": False, "locate_stage": session.locate_stage, "image_filename": filename, "detection": det}
+        return {
+            "ok": True,
+            "done": False,
+            "locate_stage": session.locate_stage,
+            "image_filename": filename,
+            "detection": det,
+        }
 
     async def _advance_offset(self, session) -> dict:
         """粗定位偏移帧：obs + 一个轴向偏移拍一帧；第二帧后解 J 并归中进复检。"""
@@ -209,7 +281,13 @@ class Locator:
         session.locate_samples.append({"pixel": (det["center_u"], det["center_v"]), "pose": pose})
         if session.locate_stage == STAGE_OFFSET_X:
             session.locate_stage = STAGE_OFFSET_Y
-            return {"ok": True, "done": False, "locate_stage": session.locate_stage, "image_filename": filename, "detection": det}
+            return {
+                "ok": True,
+                "done": False,
+                "locate_stage": session.locate_stage,
+                "image_filename": filename,
+                "detection": det,
+            }
         try:
             jacobian = solve_pixel_jacobian(session.locate_samples)
         except ValueError as exc:
@@ -224,7 +302,13 @@ class Locator:
         await self._motion.return_to_base(centered)
         session.locate_stage = STAGE_RECHECK
         self._log("camera_model_centered", "归中定位（粗定位雅可比）：3 点粗标定完成，已就位于归中观察位，待复检")
-        return {"ok": True, "done": False, "locate_stage": session.locate_stage, "image_filename": filename, "detection": det}
+        return {
+            "ok": True,
+            "done": False,
+            "locate_stage": session.locate_stage,
+            "image_filename": filename,
+            "detection": det,
+        }
 
     async def _advance_recheck(self, session) -> dict:
         """归中复检：色块中心距光心进容差 → 收尾（步长 + 可达性闸 + sweep_base）；
@@ -259,7 +343,13 @@ class Locator:
             "camera_model_recenter",
             f"归中复检第 {session.locate_rounds} 轮修正：偏差 {distance_px:.0f}px 超容差 {tolerance_px:.0f}px，已按当前帧再移位",
         )
-        return {"ok": True, "done": False, "locate_stage": session.locate_stage, "image_filename": filename, "detection": det}
+        return {
+            "ok": True,
+            "done": False,
+            "locate_stage": session.locate_stage,
+            "image_filename": filename,
+            "detection": det,
+        }
 
     # ─── 收尾 ───
 
@@ -267,12 +357,13 @@ class Locator:
         """复检通过：记 sweep_base = 当前位姿；步长为自动时反算写回；可达性硬闸。"""
         session.sweep_base_pose = await self._robot.get_pose()
         if session.grid_step_mm is None:
-            step_x_mm, step_y_mm = self._auto_steps(session, image_size, model)
+            step_x_mm, step_y_mm = self._auto_steps(session, image_size, model, detection=detection)
             session.grid_step_mm = step_x_mm
             session.grid_step_y_mm = step_y_mm
             self._log(
                 "camera_model_auto_step",
-                f"步长自动反算（铺满视野 {COVER_RADIUS_RATIO:.2%} 图宽/高）：X {step_x_mm:.0f}mm / Y {step_y_mm:.0f}mm",
+                f"步长自动反算（铺满不出画：覆盖上限 {COVER_RADIUS_RATIO:.2%} 图宽/高 + 块感知余量 "
+                f"{FRAME_MARGIN_RATIO:.0%} 图宽）：X {step_x_mm:.0f}mm / Y {step_y_mm:.0f}mm",
             )
         scale = float(getattr(self._config, "camera_tier_step_scale", 0.0))
         violations = find_unreachable(
@@ -317,33 +408,32 @@ class Locator:
             "detection": detection,
         }
 
-    def _auto_steps(self, session, image_size: tuple[int, int], model) -> tuple[float, float]:
-        """像素-per-mm 比例（J 列范数 / 模型两点差）→ 自动步长（mm）。"""
+    def _auto_steps(self, session, image_size: tuple[int, int], model, *, detection: dict) -> tuple[float, float]:
+        """全方向映射（粗定位 J / 模型局部雅可比）+ 实测块半宽 → 自动步长（mm）。"""
         unit_offsets = session.shape.offsets(1.0, 1.0)
         max_index_x = max(abs(dx) for dx, _ in unit_offsets)
         max_index_y = max(abs(dy) for _, dy in unit_offsets)
-        if session.locate_jacobian is not None:
-            jacobian = session.locate_jacobian
-            px_per_m_x = math.hypot(jacobian[0][0], jacobian[1][0])
-            px_per_m_y = math.hypot(jacobian[0][1], jacobian[1][1])
-        else:
-            px_per_m_x, px_per_m_y = self._model_px_per_m(session, image_size, model)
-        if px_per_m_x < 1e-3 or px_per_m_y < 1e-3:
-            raise self._session_error(
-                f"步长自动反算失败：像素比例异常（X {px_per_m_x:.1f} / Y {px_per_m_y:.1f} px/m）"
-                "——粗定位雅可比或模型解算不可用，请手填步长重开会话（issue #734）"
+        jacobian = session.locate_jacobian
+        try:
+            if jacobian is None:
+                jacobian = self._model_pixel_jacobian(session, image_size, model)
+            return auto_grid_steps_mm(
+                jacobian,
+                image_size=image_size,
+                max_index_x=max_index_x,
+                max_index_y=max_index_y,
+                block_extent_px=_block_half_extents_px(detection),
             )
-        return auto_grid_steps_mm(
-            px_per_m_x,
-            px_per_m_y,
-            image_size=image_size,
-            max_index_x=max_index_x,
-            max_index_y=max_index_y,
-        )
+        except ValueError as exc:
+            raise self._session_error(f"步长自动反算失败：{exc}——可手填步长重开会话（issue #734/#771）") from exc
 
     @staticmethod
-    def _model_px_per_m(session, image_size: tuple[int, int], model) -> tuple[float, float]:
-        """有模型时的像素-per-mm：图像中心 ±100px 两点 transform 的世界差换算。"""
+    def _model_pixel_jacobian(
+        session, image_size: tuple[int, int], model
+    ) -> tuple[tuple[float, float], tuple[float, float]]:
+        """有模型时的像素对法兰平移雅可比（px/m）：图像中心 ±100px 局部差分得
+        「世界/像素」仿射 A，求逆得 J——与粗定位 J 同构（含方向），两路径共用
+        同一份全方向步长解算（issue #771，同一功能禁止重复实现）。"""
         width, height = image_size
         center = (width / 2.0, height / 2.0)
 
@@ -353,9 +443,20 @@ class Locator:
             )
 
         wx0, wy0 = world_of(center)
-        wx1, _ = world_of((center[0] + 100.0, center[1]))
-        _, wy1 = world_of((center[0], center[1] + 100.0))
-        return (100.0 / (abs(wx1 - wx0) / 1000.0), 100.0 / (abs(wy1 - wy0) / 1000.0))
+        wxu, wyu = world_of((center[0] + 100.0, center[1]))
+        wxv, wyv = world_of((center[0], center[1] + 100.0))
+        # A[i][j] = 像素第 j 轴 +1px 引起的世界第 i 分量变化（m/px）
+        affine = np.array(
+            [
+                [(wxu - wx0) / 100.0 / 1000.0, (wxv - wx0) / 100.0 / 1000.0],
+                [(wyu - wy0) / 100.0 / 1000.0, (wyv - wy0) / 100.0 / 1000.0],
+            ],
+            dtype=np.float64,
+        )
+        if abs(float(np.linalg.det(affine))) < 1e-18:
+            raise ValueError("模型局部仿射奇异，像素→世界换算不可用")
+        jacobian = np.linalg.inv(affine)
+        return ((float(jacobian[0, 0]), float(jacobian[0, 1])), (float(jacobian[1, 0]), float(jacobian[1, 1])))
 
     # ─── 内部 ───
 
@@ -391,6 +492,7 @@ class Locator:
 __all__ = [
     "CENTER_TOLERANCE_RATIO",
     "COVER_RADIUS_RATIO",
+    "FRAME_MARGIN_RATIO",
     "MAX_RECHECK_ROUNDS",
     "Locator",
     "auto_grid_steps_mm",
