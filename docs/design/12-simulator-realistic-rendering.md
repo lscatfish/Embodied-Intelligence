@@ -50,7 +50,9 @@ PCFSoft 软阴影常驻启用（切换阴影开关不需要重编译材质，关
 
 ### 3.4 切换链路
 
-`simulator.yaml` 的 `lighting:` 节给启动初值 → runner 注入两个 WebGLRenderer；`POST /api/render/lighting {preset}` 运行时切换；面板页经 `/api/panel/view` 载荷附加字段（#457 先例）轮询跟随。**DO_00 协议语义与 `lights_off` 的关系**：面板状态栏的「灯光」显示 `toolhead.light_on`（世界实体状态），与渲染光影是两个层面——是否打通（协议 DO 命令 → light_on + 渲染切档）见 PR-2 devlog 的调研结论；原则是真机 DO_00 是机械臂控制器输出点，仿真侧应对齐机械臂协议而非另造开关。
+`simulator.yaml` 的 `lighting:` 节给启动初值 → runner 注入两个 WebGLRenderer；`POST /api/render/lighting {preset}` 运行时切换；面板页经 `/api/panel/view` 载荷附加字段（#457 先例）轮询跟随。
+
+**DO_00 协议联动（#763 已打通——协议为源、渲染为果）**：真机 DO_00 是机械臂控制器输出点，仿真侧对齐机械臂协议而非另造开关。`LIGHT_ON`/`LIGHT_OFF` 在写 `world.toolhead.light_on` 之后，经 `SimRobotTcpServer` 可选构造参数 `on_light_change(light_on)` 回调对 CAPTURE 与面板预览两个渲染器同步 `set_lighting`（LIGHT_ON → `default`、LIGHT_OFF → `lights_off`；渲染器不进 net 层，同 #481 motion_executor 注入先例，回调由 runner 闭包接线，缺省不注入不联动）。**启动一次性对齐**（协议状态优先）：`light_on` 初值 false → 强制 `lights_off`（忽略 yaml）；true 且 yaml 初值为 `lights_off`（矛盾态）→ 强制 `default`；其余尊重 yaml 初值（`dim` 保留——「开机前现场遮光」假设的唯一持久化入口）。`light_on` 初值默认 true（灯开是现场常态，保住「好识别默认场景」红线）。**反向不打通**：面板/API 切光影预设不回写 `light_on`（dim 档无协议对应物，状态栏灯光只反映协议状态）；面板 reset 把灯态回默认开但不接渲染联动，下一次 LIGHT_ON/OFF 命令即自愈对齐。
 
 ### 3.5 光源挂基系根组
 
@@ -93,5 +95,4 @@ baseColor + metallic + roughness（涂漆面加 clearcoat）。理由：three.js
 - 畸变非零的 shader 后处理（需要时才做）；
 - 机械臂/吸盘/围栏是否入渲染（现状渲染器不含机械臂几何；入渲对遮挡真实性有收益，待裁决）；
 - 抗锯齿档位与分辨率策略（PR-4）；眩光后处理 bloom（若材质侧表达不足再考虑）；
-- DO_00 协议打通（见 §3.4）；
 - 真机基准照片补拍（#745，非阻塞）：光源开/关 × 台面材质矩阵，锁曝光、留原图。
