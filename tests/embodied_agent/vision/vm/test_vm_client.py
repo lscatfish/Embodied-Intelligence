@@ -141,7 +141,7 @@ class TestProbe:
     async def test_probe_detects_dead_peer(self, tmp_path):
         """半开连接揭穿：对端死后本地 socket 还在（is_connected 假 True）。
 
-        新语义：probe 复用业务连接发 PING，对端已死 → send_raw 收发失败自行断开
+        新语义：probe 复用业务连接发 PING，对端已死 → send_command 收发失败自行断开
         业务连接，is_connected 反映真实离线状态（探活与工作同一接缝，矛盾从构造上消失）。
         """
         holder: dict = {"tasks": []}
@@ -160,7 +160,7 @@ class TestProbe:
         assert await client.connect()
 
         holder["writer"].close()  # 对端异常死亡（客户端不知情）
-        # 探活复用业务连接：PING 收发失败 → False，且 send_raw 断开假连接
+        # 探活复用业务连接：PING 收发失败 → False，且 send_command 断开假连接
         assert await client.probe() is False
         assert client.is_connected is False
 
