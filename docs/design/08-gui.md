@@ -324,7 +324,7 @@ EAI_BOX 没有网络，通过 SSH（paramiko 密码认证）一键部署语音 b
 6. 安装 systemd 用户服务 `eai-bridge.service`（`Restart=always`），启用并启动；
 7. `enable-linger` 使 SSH 断开后服务仍运行。
 
-PC 代理启动同样使用文件重定向（`_spawn_with_file_log`），日志写入 `data/logs/proxy_console_*.log`，避免 PIPE 阻塞。
+PC 代理启动同样使用文件重定向（`spawn_with_file_log`），日志写入 `data/logs/proxy_console_*.log`，避免 PIPE 阻塞。
 
 ## 本地语音服务管理
 
@@ -333,7 +333,7 @@ PC 代理启动同样使用文件重定向（`_spawn_with_file_log`），日志�
 ### 启动：绝不用 PIPE
 
 ```python
-def _spawn_with_file_log(cmd: list[str], log_path: Path, cwd: str | None = None) -> subprocess.Popen:
+def spawn_with_file_log(cmd: list[str], log_path: Path, cwd: str | None = None) -> subprocess.Popen:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     fh = open(log_path, "a", encoding="utf-8")
     proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, cwd=cwd)

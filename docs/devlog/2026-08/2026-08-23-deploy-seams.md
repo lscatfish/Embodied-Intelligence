@@ -67,6 +67,18 @@
 - 相关文件 `tests/embodied_agent/speech/`、`tests/embodied_agent/deploy/`、
   `tests/embodied_agent/gui/` 均绿
 
+## 双轴评审清理（0 blocker / 0 major / 3 minor）
+
+- `_systemctl_cmd` → `systemctl_cmd` 顺手公开化（纯字符串格式化、无 I/O；`_install_service`
+  内两处调用点同步，`test_systemctl_cmd` 改走公开名）——消除 #685 未登记的既有私有直调残留
+- `proc` property docstring 措辞改为「对外只读语义；写入仅供测试经 setter 注入，生产走
+  start/stop 生命周期」（与 setter 并存不再矛盾）
+- 设计文档旧名三处同步：`docs/design/08-gui.md:327`（正文）、`:336`（`def spawn_with_file_log`
+  签名，仅这两行、与 #788 的交叉已在 PR 描述注明）、`docs/design/05-speech.md:197`（正文）；
+  `05-speech.md:330`（事故修复历史叙述）与 `08-gui.md:353-354`（stop 实现代码块 `_proc`
+  内部 backing field）按评审结论保留不回改；历史 devlog 一律不回改
+- 触达验证：两测试文件 24 passed + `ruff check src/ tests/` 全绿
+
 ## 遗留问题或下一步计划
 
 - `docs/design/08-gui.md`（:327/:336）、`docs/design/05-speech.md`（:197/:330）仍以旧名

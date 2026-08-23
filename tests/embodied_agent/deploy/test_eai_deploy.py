@@ -12,7 +12,7 @@ from embodied_agent.gui.ops.eai_deploy import (
     SERVICE_NAME,
     UNIT_TEMPLATE,
     EaiBoxDeployer,
-    _systemctl_cmd,
+    systemctl_cmd,
     spawn_with_file_log,
     tail_file,
 )
@@ -61,7 +61,7 @@ def test_install_service_disables_peer():
 
 
 def test_systemctl_cmd():
-    cmd = _systemctl_cmd("start")
+    cmd = systemctl_cmd("start")
     assert "XDG_RUNTIME_DIR=/run/user/$(id -u)" in cmd
     assert f"systemctl --user start {SERVICE_NAME}" in cmd
 

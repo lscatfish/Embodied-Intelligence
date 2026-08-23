@@ -42,7 +42,7 @@ class LocalSpeechServiceManager:
 
     @property
     def proc(self) -> subprocess.Popen | None:
-        """当前托管进程（只读给外部；写入经 start/stop 生命周期，测试经 setter 注入）。"""
+        """当前托管进程（对外只读语义；写入仅供测试经 setter 注入，生产走 start/stop 生命周期）。"""
         return self._proc
 
     @proc.setter

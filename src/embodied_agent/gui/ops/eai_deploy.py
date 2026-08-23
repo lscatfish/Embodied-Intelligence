@@ -81,7 +81,7 @@ WantedBy=default.target
 _SKIP_NAMES = {"venv", "logs", "__pycache__"}
 
 
-def _systemctl_cmd(action: str) -> str:
+def systemctl_cmd(action: str) -> str:
     """构造 systemctl --user 命令（带 XDG_RUNTIME_DIR，非交互 SSH 下必需）。"""
     return f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user {action} {SERVICE_NAME}"
 
@@ -318,8 +318,8 @@ class EaiBoxDeployer:
             "停用对端语音服务(互斥)",
             f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user disable --now {PEER_SERVICE_NAME} 2>&1 || true",
         )
-        self._step("enable", _systemctl_cmd("enable"))
-        self._step("restart(启动)", _systemctl_cmd("restart"))
+        self._step("enable", systemctl_cmd("enable"))
+        self._step("restart(启动)", systemctl_cmd("restart"))
 
     def _enable_linger(self) -> None:
         """开启 linger，使服务在 SSH 会话结束后仍运行。root 免 sudo，否则 sudo -S。"""
