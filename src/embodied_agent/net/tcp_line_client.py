@@ -32,6 +32,9 @@ VM/AUBO 是单客户端服务端，业务连接占着槽位时独立连接拿不
 
 公开契约（子类扩展钩子）：DELIMITER / probe_command / probe_ok / parse_response；
 可调参数经构造注入（clock / probe_timeout_s / cooldown_s / probe_offline_failures）。
+
+连接生命周期状态（冷却/单飞/代次/状态机/连续失败计数）收敛于 ConnectionLifecycle
+值对象（connection_lifecycle.py，issue #776）：迁移经命名方法，判定走纯谓词。
 """
 
 from __future__ import annotations
@@ -39,6 +42,8 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable
+
+from embodied_agent.net.connection_lifecycle import ConnectionLifecycle
 
 # 探活整体封顶（秒，含锁内惰性建连）：远短于业务超时，状态条轮询才不会卡住业务
 _PROBE_TIMEOUT_S = 2.0
@@ -83,22 +88,13 @@ class TcpLineClient:
             self._CONNECT_COOLDOWN_S = cooldown_s
         if probe_offline_failures is not None:
             self._PROBE_OFFLINE_FAILURES = probe_offline_failures
-        # 连接冷却状态：最近一次 connect 失败时刻（clock）+ 真连进行中标志
-        self._connect_failed_at: float | None = None
-        self._connect_in_progress = False
-        self._connect_task: asyncio.Task[tuple[asyncio.StreamReader, asyncio.StreamWriter]] | None = None
-        self._connection_generation = 0
-        # close() 是进程关停用的终止关闭；disconnect() 仍是允许后续重连的瞬时断开。
-        self._closed = False
-        # 连续通信失败计数：成功清零；探活据此识破"能重连但命令全失败"的假在线
-        self._consecutive_comm_failures = 0
-        # 显式连接状态（issue #322 状态机）：disconnected/connecting/ready/cooldown/half_open/closing
-        self._state = "disconnected"
+        # 连接生命周期状态唯一存放处（issue #776 值对象化）：冷却/单飞/代次/状态机/连续失败计数
+        self._lifecycle = ConnectionLifecycle(cooldown_s=self._CONNECT_COOLDOWN_S, clock=self._clock)
 
     @property
     def state(self) -> str:
         """当前连接状态（只读）：disconnected/connecting/ready/cooldown/half_open/closing。"""
-        return self._state
+        return self._lifecycle.state
 
     @property
     def host(self) -> str:
@@ -123,7 +119,7 @@ class TcpLineClient:
     @property
     def consecutive_comm_failures(self) -> int:
         """连续通信失败计数（只读）：成功清零；探活据此识破假在线。"""
-        return self._consecutive_comm_failures
+        return self._lifecycle.comm_failures
 
     # ─── 连接生命周期（共性） ───
 
@@ -139,16 +135,12 @@ class TcpLineClient:
             raise ConnectionError(f"无法连接 {self._host}:{self._port}: {reason}")
         if self._writer is not None:
             return
-        # 冷却过期后的首次真连 = 半开探测；否则普通建连
-        self._state = "half_open" if self._connect_failed_at is not None else "connecting"
-        self._connect_in_progress = True
-        generation = self._connection_generation
         connect_task = asyncio.create_task(asyncio.open_connection(self._host, self._port))
-        self._connect_task = connect_task
+        generation = self._lifecycle.begin_connect(connect_task)
         try:
             connect_timeout = self._timeout if timeout is None else timeout
             reader, writer = await asyncio.wait_for(connect_task, timeout=max(connect_timeout, 0))
-            if self._closed or generation != self._connection_generation:
+            if self._lifecycle.connect_voided(generation):
                 writer.close()
                 try:
                     await writer.wait_closed()
@@ -159,58 +151,41 @@ class TcpLineClient:
         except (OSError, asyncio.TimeoutError) as exc:
             self._reader = None
             self._writer = None
-            self._connect_failed_at = self._clock()
-            self._state = "cooldown"
+            self._lifecycle.connect_failed()
             raise ConnectionError(f"无法连接 {self._host}:{self._port}: {exc}") from exc
         except asyncio.CancelledError:
             # 探活封顶截断建连：尝试作废进冷却——否则看门狗每轮都真连一次，
             # 锁长期被探活建连占用，业务命令拿不到锁
             self._reader = None
             self._writer = None
-            self._connect_failed_at = self._clock()
-            self._state = "cooldown"
+            self._lifecycle.connect_failed()
             raise
         finally:
-            if self._connect_task is connect_task:
-                self._connect_task = None
-            self._connect_in_progress = False
-        self._connect_failed_at = None  # 连接成功：清冷却
-        self._state = "ready"
+            self._lifecycle.end_connect(connect_task)
+        self._lifecycle.connect_succeeded()
 
     def connect_blocked_reason(self) -> str | None:
         """快速失败判定（锁外预检/锁内复检共用）：连接中或冷却中返回原因文案，否则 None。"""
-        if self._closed:
-            return "客户端已关闭"
-        if self._writer is not None:
-            return None
-        if self._connect_in_progress:
-            return "连接进行中"
-        if self._connect_failed_at is not None:
-            remaining = self._CONNECT_COOLDOWN_S - (self._clock() - self._connect_failed_at)
-            if remaining > 0:
-                return f"离线冷却中（{remaining:.0f}s 后重试）"
-        return None
+        return self._lifecycle.blocked_reason(has_connection=self._writer is not None)
 
     def reset_cooldown(self) -> None:
         """清除连接冷却（apply_config 换地址 / 手动断开后允许立即重连）。"""
-        self._connect_failed_at = None
+        self._lifecycle.reset_cooldown()
 
     async def disconnect(self) -> None:
         """断开连接并清冷却（手动断开不背离线冷却，允许立即重连）。"""
         await self._close()
-        self.reset_cooldown()
-        self._state = "disconnected"
+        self._lifecycle.reset_cooldown()
+        self._lifecycle.mark_disconnected()
 
     async def close(self) -> None:
         """终止关闭：主动打断挂起事务，且禁止排队或后续命令重新建连。"""
-        self._closed = True
-        self._state = "closing"
+        self._lifecycle.mark_closing()
         await self._close()
-        self._state = "disconnected"
+        self._lifecycle.mark_closed()
 
     async def _close(self) -> None:
-        self._connection_generation += 1
-        connect_task = self._connect_task
+        connect_task = self._lifecycle.invalidate_connection()
         if connect_task is not None and not connect_task.done():
             connect_task.cancel()
             await asyncio.gather(connect_task, return_exceptions=True)
@@ -222,9 +197,7 @@ class TcpLineClient:
                 pass
         self._reader = None
         self._writer = None
-        if not self._closed:
-            # 冷却激活时的断开（事务/探活失败）落 cooldown；手动断开落 disconnected
-            self._state = "cooldown" if self._connect_failed_at is not None else "disconnected"
+        self._lifecycle.settle_after_close()
 
     @property
     def is_connected(self) -> bool:
@@ -275,12 +248,17 @@ class TcpLineClient:
         重连风暴例外：对端"TCP 能连上但连上即断、不响应命令"（臂上 Lua 停摆）时，
         高频轮询同样持续持锁且 writer 常在（刚重连上），上面的捷径会常亮假绿。
         故连续通信失败达到阈值后无视锁状态直接判离线；任一事务成功即清零恢复原语义。
+
+        捷径判定为 ConnectionLifecycle.probe_shortcut 纯谓词（决策与 I/O 分离，#776）；
+        返回 None 才走真实探活收发。
         """
-        if self._consecutive_comm_failures >= self._PROBE_OFFLINE_FAILURES:
-            return False
-        # 锁被占用：writer 在 = 连接正被业务使用 = 在线；writer 不在 = 卡在重连 = 离线
-        if self._cmd_lock.locked():
-            return self.is_connected
+        verdict = self._lifecycle.probe_shortcut(
+            command_busy=self._cmd_lock.locked(),
+            is_connected=self.is_connected,
+            offline_failures=self._PROBE_OFFLINE_FAILURES,
+        )
+        if verdict is not None:
+            return verdict
         try:
             resp = await asyncio.wait_for(self._probe_transact(), timeout=self._PROBE_TIMEOUT_S)
         except (OSError, asyncio.TimeoutError, ConnectionError):
@@ -314,7 +292,7 @@ class TcpLineClient:
         reason = self.connect_blocked_reason()
         if reason is not None:
             # 冷却/连接中 = 最近已有连接失败：同样计入连续失败，探活口径与实况一致
-            self._consecutive_comm_failures += 1
+            self._lifecycle.note_comm_failure()
             raise ConnectionError(f"无法连接 {self._host}:{self._port}: {reason}")
         deadline = self._clock() + (timeout if timeout is not None else self._timeout)
         try:
@@ -327,6 +305,8 @@ class TcpLineClient:
                 await self.open(timeout=max(deadline - self._clock(), 0))
             if self._writer is None or self._reader is None:
                 raise ConnectionError(f"{self._host}:{self._port} 未连接")
+            # 本事务所用连接在锁内已确定，显式携带供取消/失败路径代次校验（issue #776）
+            writer = self._writer
             task = asyncio.create_task(self._do_transact(cmd, deadline))
             try:
                 result = await asyncio.shield(task)
@@ -338,27 +318,27 @@ class TcpLineClient:
                     pass
                 except asyncio.CancelledError:
                     # 二次取消：放弃等待，关闭连接让孤儿 readline 退出
-                    await self._close_conn_if_current(task)
+                    await self._close_conn_if_current(writer)
                 raise
             except (OSError, ConnectionError, asyncio.TimeoutError, ValueError) as exc:
                 # TCP 握手成功不代表协议服务可用。对端连上即断、半开超时等事务级
                 # 失败同样打开冷却，使已经排队的请求在取得锁后由 open 快速失败，
                 # 避免每个请求逐个重连并再次等待完整通信超时。
-                self._connect_failed_at = self._clock()
-                await self._close_conn_if_current(task)
-                self._consecutive_comm_failures += 1
+                self._lifecycle.start_cooldown()
+                await self._close_conn_if_current(writer)
+                self._lifecycle.note_comm_failure()
                 raise ConnectionError(f"{self._host}:{self._port} 通信失败: {exc}") from exc
-            self._consecutive_comm_failures = 0
+            self._lifecycle.note_comm_success()
             return result
         finally:
             self._cmd_lock.release()
 
     async def _do_transact(self, cmd: str, deadline: float | None) -> str:
-        """实际收发：记录当前 writer 供代次校验，调 _transact_line，再 parse_response。
+        """实际收发：调 _transact_line，再 parse_response。
 
-        连接对象在锁内已确定（重连只发生在 send_command 入口），self._writer 即 task 所用连接。
+        连接对象在锁内已确定（重连只发生在 send_command 入口），self._writer 即本事务所用连接；
+        连接归属由 send_command 显式携带（writer 局部变量）做代次校验，不再挂 task 属性。
         """
-        asyncio.current_task()._conn_writer = self._writer  # type: ignore[attr-defined]
         line = await self._transact_line(cmd, deadline=deadline)
         return self.parse_response(line)
 
@@ -366,10 +346,9 @@ class TcpLineClient:
         """响应后处理钩子。基类原样返回；子类可覆盖（如 RobotClient 剥离行尾分隔符）。"""
         return line
 
-    async def _close_conn_if_current(self, task: asyncio.Task) -> None:
-        """仅当当前连接仍是 task 所用连接时才关闭（避免误关重连后的新连接）。"""
-        writer = getattr(task, "_conn_writer", None)
-        if writer is not None and self._writer is writer:
+    async def _close_conn_if_current(self, writer: asyncio.StreamWriter) -> None:
+        """仅当当前连接仍是该事务所用连接时才关闭（避免误关重连后的新连接）。"""
+        if self._writer is writer:
             await self._close()
 
     # ─── 子类钩子（子类扩展契约） ───
