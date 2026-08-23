@@ -52,7 +52,6 @@ describe('HomeView', () => {
       'task_image.snapshot',
       'task_image.upsert',
       'task_image.activity',
-      'precheck.result',
     ]))
 
     wrapper.unmount()
