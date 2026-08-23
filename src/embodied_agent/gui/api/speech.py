@@ -17,7 +17,7 @@ from embodied_agent.config_committer import ConfigApplyError, ConfigPatchError, 
 from embodied_agent.gui.ops import speech_box_env, speech_env
 from embodied_agent.gui.ops.speech_location import InferenceLocationSwitcher, LocalSpeechStartError
 from embodied_agent.gui.server import GuiServer
-from embodied_agent.speech.endpoints import DEFAULT_SPEECH_ENDPOINTS
+from embodied_agent.net.speech_endpoints import DEFAULT_SPEECH_ENDPOINTS
 from embodied_agent.speech.health_probe import WORDING_BOX_SERVICE, SpeechHealth, probe_speech_health
 
 

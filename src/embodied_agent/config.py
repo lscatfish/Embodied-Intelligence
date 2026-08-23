@@ -7,7 +7,7 @@ from pathlib import Path
 from pydantic_settings import BaseSettings
 
 from embodied_agent.env_edit import update_env
-from embodied_agent.speech.endpoints import DEFAULT_SPEECH_ENDPOINTS
+from embodied_agent.net.speech_endpoints import DEFAULT_SPEECH_ENDPOINTS
 
 # 配置面板分组渲染顺序（issue #227：标定/日志字面交换，标定垫底）。
 # 中文键即配置面板分组名，locale 翻译表 configPanel.groups.* 与设计文档须与之对齐。
@@ -37,7 +37,7 @@ class AppConfig(BaseSettings):
     vision_port: int = 8000
     # issue #410 drift 修复：PC 端推理 = 本机服务，默认统一为 127.0.0.1
     # （原默认 192.168.1.153 是历史残留，与 gui 旧硬编码 PC_SPEECH_URL 不一致）；
-    # 端点唯一权威定义见 speech/endpoints.py::SpeechEndpoints
+    # 端点唯一权威定义见 net/speech_endpoints.py::SpeechEndpoints
     speech_url: str = DEFAULT_SPEECH_ENDPOINTS.pc_url
     ai_base_url: str = "http://198.18.0.1:1234/v1"
     web_host: str = "0.0.0.0"

@@ -14,6 +14,7 @@
 - `logging_utils.py` — `@logged` 装饰器：方法级调用/结果/耗时/异常日志。分级规则：业务方法默认 `info`（Web 可见），wire 级收发用 `level="debug"`（只进 `.log` 文件，Web 默认隐藏），异常自动 `{method}_error`（error，Web 必上浮）。`self._logger` 为 `None` 时回退默认 sink，不再静默漏日志。motion/flows 执行日志例外，见 [`motion/AGENTS.md`](motion/AGENTS.md)。
 - `net/tcp_line_client.py` — `TcpLineClient` 行分隔 TCP 基类（锁内惰性重连+探活+连接/事务失败冷却+终止型 close；deadline 覆盖排队/建连/写/读全链路；显式连接状态机含冷却过期后半开探测 HALF_OPEN；冷却期内快速失败，防离线雪崩；RobotClient/VmClient 共用）。**公开契约（子类扩展钩子）**：`open`/`send_command`/`reset_cooldown`/`connect_blocked_reason`/`probe`/`disconnect`/`close` + 只读属性 `state`/`is_connected`/`command_busy`/`consecutive_comm_failures`/`host`/`port`/`timeout`；子类覆盖 `DELIMITER`/`probe_command`/`probe_ok`/`parse_response`；调参经构造注入（`clock`/`probe_timeout_s`/`cooldown_s`/`probe_offline_failures`）。测试只锁公开面，不读写私有状态（issue #774）
 - `net/http.py` — HTTP 客户端工厂：`shared_ssl_context()`（lru_cache 共享一份与 httpx 默认等价的 certifi 验证 SSLContext）+ `new_async_client()/new_client()`（注入共享 ctx，其余参数透传）；所有 httpx/openai SDK client 构造点一律走工厂，消除 2.15s/次证书初始化暗账（issue #355）
+- `net/speech_endpoints.py` — `SpeechEndpoints` 值对象（issue #410/#815）：HTTP 语音服务端点（`port` / `pc_url` / `box_url(ip)` / `url_for_location`）的唯一权威定义，随依赖方向下沉到骨架层 net/；端口数字唯一字面来源 `SPEECH_HTTP_PORT`（`SpeechConfig.pc_http_port` 默认值引用它），PC 主机地址单源 `PC_SPEECH_HOST`。9000 WS / 8081 日志 ingest / 部署模板占位值是不同概念，不在此
 - `ai/client.py` — `AIClient`（AsyncOpenAI，意图/场景/装配解析）
 - `ai/models.py` — `IntentResult` / `SceneResult` / `AssemblyResult` / `AssemblyTask` 数据类
 - `ai/prompts.py` — Prompt 模板集中管理

@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 from embodied_agent.gui.ops.eai_deploy import ensure_pc_proxy
 from embodied_agent.gui.ops.model_sync import build_model_sources, sync_models
 from embodied_agent.gui.ops.speech_box_env import LOCAL_SPEECH_DIST
-from embodied_agent.speech.endpoints import DEFAULT_SPEECH_ENDPOINTS
+from embodied_agent.net.speech_endpoints import DEFAULT_SPEECH_ENDPOINTS
 from embodied_agent.speech.health_probe import WORDING_LOCAL_SERVICE, probe_speech_health_sync
 
 if TYPE_CHECKING:

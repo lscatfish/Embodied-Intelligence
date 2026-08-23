@@ -23,8 +23,8 @@ from websockets.asyncio.client import ClientConnection
 
 from embodied_agent.logging_utils import logged
 from embodied_agent.net.http import new_async_client
+from embodied_agent.net.speech_endpoints import DEFAULT_SPEECH_ENDPOINTS
 from embodied_agent.speech.backoff import Backoff
-from embodied_agent.speech.endpoints import DEFAULT_SPEECH_ENDPOINTS
 
 _log = logging.getLogger(__name__)
 

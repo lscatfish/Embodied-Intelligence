@@ -5,7 +5,7 @@
 `gui/api/speech.py::inference_location_update` 只做参数校验与错误码翻译。
 
 本模块同时是语音域三张映射表的唯一登记处：
-- location ↔ URL：`speech/endpoints.py::SpeechEndpoints.url_for_location`；
+- location ↔ URL：`net/speech_endpoints.py::SpeechEndpoints.url_for_location`；
 - location ↔ 部署包：`LOCATION_PACKAGES` / `package_for_location`；
 - 部署包 ↔ 盒子 systemd 服务名：`PACKAGE_SERVICE_NAMES`
   （服务名叶子常量仍归两个部署器模块，此处收编映射关系）。
@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from embodied_agent.gui.ops.eai_deploy import SERVICE_NAME as BRIDGE_SERVICE_NAME
 from embodied_agent.gui.ops.speech_box_deploy import SERVICE_NAME as SPEECH_SERVICE_NAME
-from embodied_agent.speech.endpoints import DEFAULT_SPEECH_ENDPOINTS, SpeechEndpoints
+from embodied_agent.net.speech_endpoints import DEFAULT_SPEECH_ENDPOINTS, SpeechEndpoints
 from embodied_agent.speech.health_probe import SpeechHealth
 
 if TYPE_CHECKING:
