@@ -85,6 +85,17 @@ def test_post_lighting_unknown_preset_allowed_python_side(rig) -> None:
     assert capture_renderer.lighting == "morning"
 
 
+def test_post_lighting_does_not_touch_light_on() -> None:
+    """反向不打通（issue #763）：面板切光影预设不回写 world.toolhead.light_on——
+    dim 档无协议对应物，状态栏灯光只反映 DO_00 协议状态（渲染预设是表现层）。"""
+    world = default_world(seed=42)
+    client = TestClient(create_panel_app(world, LightingRecordingRenderer(lighting="default")))
+    assert world.toolhead.light_on is True
+    assert client.post("/api/render/lighting", json={"preset": "lights_off"}).status_code == 200
+    # 即使切到 lights_off 观感，协议灯态仍为开（手动遮光 ≠ 关灯）
+    assert world.toolhead.light_on is True
+
+
 # ---------- 非法 body（缺字段/非字符串 422，空串 400） ----------
 
 

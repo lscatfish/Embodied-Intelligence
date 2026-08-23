@@ -284,6 +284,100 @@ def test_run_sim_webgl_renderers_receive_materials_preset(monkeypatch, tmp_path)
     asyncio.run(_run())
 
 
+# ---------- DO_00 光影联动（issue #763） ----------
+
+
+def test_align_lighting_with_light_on_startup_states():
+    """启动一次性对齐三态（issue #763 裁决「协议为源」）：灯关 → 强制 lights_off
+    （忽略 yaml）；灯开 + yaml lights_off（矛盾态）→ 强制 default；灯开 + dim →
+    保留 dim（yaml 是「开机前现场遮光」假设的唯一持久化入口）。"""
+    from simulator.runner import align_lighting_with_light_on
+
+    assert align_lighting_with_light_on("default", False) == "lights_off"
+    assert align_lighting_with_light_on("dim", False) == "lights_off"  # 灯关优先于 yaml
+    assert align_lighting_with_light_on("lights_off", True) == "default"
+    assert align_lighting_with_light_on("dim", True) == "dim"
+    assert align_lighting_with_light_on("default", True) == "default"
+
+
+def test_default_world_light_on_initial_state():
+    """默认世界灯开（issue #763 裁决「light_on 初值 = true（默认）」）——DO_00
+    启动对齐的根基：默认观感保持 default 档（「好识别默认场景」红线）。"""
+    assert default_world(seed=42).toolhead.light_on is True
+
+
+def test_run_sim_do00_light_commands_link_renderers(monkeypatch, tmp_path):
+    """DO_00 协议命令联动渲染光影切档（issue #763「协议为源、渲染为果」）：
+    启动矛盾态对齐（yaml 给 lights_off 而默认灯开）→ 构造初值强制 default；
+    经真实 TCP 发 LIGHT_OFF → 两个渲染器 set_lighting("lights_off")、
+    LIGHT_ON → "default"。反向不打通（面板 API 切档不回写 light_on）由
+    test_panel_lighting 锁定。"""
+    import simulator.runner as runner_module
+
+    constructed = []
+
+    class LightSpyRenderer(FakeJpegRenderer):
+        """记录构造 lighting 初值与 set_lighting 切换的替身（渲染仍走 FakeJpegRenderer）。"""
+
+        def __init__(self, camera=None, page_url=None, lighting=None, materials=None, width=3072, height=2048):
+            super().__init__(width=width, height=height)
+            self.camera = camera
+            self._lighting = lighting
+            constructed.append(self)
+
+        @property
+        def lighting(self):
+            return self._lighting
+
+        def set_lighting(self, preset):
+            self._lighting = preset
+
+    monkeypatch.setattr(runner_module, "WebGLRenderer", LightSpyRenderer)
+    # yaml 矛盾态：lights_off 与默认灯开（light_on 初值 True）冲突 → 启动对齐强制 default
+    monkeypatch.setattr(runner_module, "load_lighting_preset", lambda: "lights_off")
+
+    started: list[SimEndpoints] = []
+
+    async def _run() -> None:
+        task = asyncio.create_task(
+            run_sim(
+                host="127.0.0.1",
+                robot_port=0,
+                vision_port=0,
+                panel_port=0,
+                seed=42,
+                image_dir=tmp_path / "images",
+                time_scale=100.0,
+                layout_root=tmp_path / "layouts",
+                on_started=started.append,
+            )
+        )
+        try:
+            for _ in range(250):  # 最多等 5s 面板进入服务态
+                if started:
+                    break
+                await asyncio.sleep(0.02)
+            assert started, "仿真三件套未在超时内就绪"
+            endpoints = started[0]
+            # 启动一次性对齐（矛盾态）：两个渲染器构造初值被强制为 default
+            assert [r.lighting for r in constructed] == ["default", "default"]
+            # 经真实 TCP 发 DO_00 命令：LIGHT_OFF → 两渲染器同步切 lights_off
+            robot = RobotClient("127.0.0.1", endpoints.robot_port, timeout=10.0)
+            assert await robot.establish()
+            try:
+                assert await robot.light_off()
+                assert [r.lighting for r in constructed] == ["lights_off", "lights_off"]
+                assert await robot.light_on()
+                assert [r.lighting for r in constructed] == ["default", "default"]
+            finally:
+                await robot.close()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(_run())
+
+
 # ---------- 启动恢复 last 布局（issue #507） ----------
 
 

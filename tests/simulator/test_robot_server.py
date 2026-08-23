@@ -24,7 +24,7 @@ from embodied_agent.robot.client import RobotClient, RobotCommandError
 from robot_protocol.pose import RobotPose
 from robot_protocol.speed import SpeedGear
 from simulator.config.mount import CollisionLimits
-from simulator.net.robot_server import create_robot_server
+from simulator.net.robot_server import SimRobotTcpServer, create_robot_server
 from simulator.world.entities import BlockColor, BlockState
 from simulator.world.layout import default_world
 from simulator.world.spring import SUCTION_MAX_COMPRESSION
@@ -137,6 +137,29 @@ async def test_light_on_off(rig):
     assert server.light_on is True
     assert await client.light_off()
     assert server.light_on is False
+
+
+@pytest.mark.asyncio
+async def test_light_on_off_notifies_injected_callback():
+    """LIGHT_ON/LIGHT_OFF 写 light_on 后回调注入方（issue #763 联动缝）：
+    回调参数序列与灯态翻转逐次一致，协议应答仍恒 OK。缺省不注入回调时行为
+    由上方 test_light_on_off（create_robot_server 工厂路径）锁定，零改动。"""
+    world = default_world(seed=42)
+    observed: list[bool] = []
+    async with SimRobotTcpServer(
+        world, "127.0.0.1", 0, time_scale=100.0, on_light_change=observed.append
+    ) as server:
+        client = RobotClient("127.0.0.1", server.port, timeout=10.0)
+        assert await client.establish()
+        try:
+            assert await client.light_on()
+            assert server.light_on is True
+            assert await client.light_off()
+            assert server.light_on is False
+            assert await client.light_on()
+        finally:
+            await client.close()
+    assert observed == [True, False, True]
 
 
 # ---------- 抓放全流程 ----------
