@@ -282,6 +282,23 @@ def test_ingest_parse_and_persist(tmp_path):
     assert parsed["message"] == "hello"
 
 
+def test_ingest_close_releases_file_handle(tmp_path):
+    """close 显式回收持久化文件句柄（issue #789）：幂等，且句柄释放后日志文件可删除。"""
+    gui = _FakeGui()
+    srv = LogIngestServer(gui=gui, port=0, log_dir=str(tmp_path))
+    entry = parse_ingest_message(
+        json.dumps({"time": "2026-07-24T10:00:00.000", "level": "info", "message": "close me", "source": "eai_box"})
+    )
+    srv.persist(entry)
+    path = srv.current_log_path
+    assert path is not None and path.exists()
+    srv.close()
+    srv.close()  # 幂等：二次 close 无副作用
+    # 未释放的文件句柄在 Windows 上会锁定文件，unlink 须在 close 之后成功
+    path.unlink()
+    assert not path.exists()
+
+
 def test_ingest_ws_end_to_end(tmp_path, wait_until):
     """端到端：起 WS 服务 -> 客户端推送 -> push_log 被调用 + 落盘。"""
     import socket
