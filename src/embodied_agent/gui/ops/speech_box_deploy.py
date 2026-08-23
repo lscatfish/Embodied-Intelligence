@@ -15,12 +15,16 @@ from __future__ import annotations
 import logging
 from io import BytesIO
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from embodied_agent.gui.ops.eai_deploy import ensure_pc_proxy
 from embodied_agent.gui.ops.model_sync import build_model_sources, sync_models
 from embodied_agent.gui.ops.speech_box_env import LOCAL_SPEECH_DIST
 from embodied_agent.speech.endpoints import DEFAULT_SPEECH_ENDPOINTS
 from embodied_agent.speech.health_probe import WORDING_LOCAL_SERVICE, probe_speech_health_sync
+
+if TYPE_CHECKING:
+    import paramiko
 
 _log = logging.getLogger(__name__)
 
@@ -69,8 +73,13 @@ class SpeechBoxDeployer:
         remote_dir: str | None = None,
         *,
         force_models: bool = False,
-        ssh_client=None,
+        ssh_client: "paramiko.SSHClient | None" = None,
     ) -> None:
+        """ssh_client 按 duck-typed 注入（SSHClient-like：exec_command/open_sftp/close）。
+
+        注入时 deploy() 不自建连接且不 close（生命周期归调用方）；None 时 deploy()
+        自建 paramiko + connect，finally 只关自建实例。
+        """
         self.ip = ip
         self.user = user
         self.password = password
@@ -78,7 +87,7 @@ class SpeechBoxDeployer:
         self.remote_models_dir = f"/home/{user}/{REMOTE_MODELS_DIR}"
         self.force_models = force_models
         # 注入的 SSH 客户端优先（duck-typed）；None 时 deploy() 自建 paramiko 连接
-        self._client = ssh_client
+        self._client: "paramiko.SSHClient | None" = ssh_client
         self._steps: list[dict] = []
         self._proxy_proc = None
         self._pc_ip = ""

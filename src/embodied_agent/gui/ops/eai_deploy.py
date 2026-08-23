@@ -18,6 +18,10 @@ import time
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import paramiko
 
 _log = logging.getLogger(__name__)
 
@@ -165,14 +169,19 @@ class EaiBoxDeployer:
         password: str,
         remote_dir: str | None = None,
         *,
-        ssh_client=None,
+        ssh_client: "paramiko.SSHClient | None" = None,
     ) -> None:
+        """ssh_client 按 duck-typed 注入（SSHClient-like：exec_command/open_sftp/close）。
+
+        注入时 deploy() 不自建连接且不 close（生命周期归调用方）；None 时 deploy()
+        自建 paramiko + connect，finally 只关自建实例。
+        """
         self.ip = ip
         self.user = user
         self.password = password
         self.remote_dir = remote_dir or f"/home/{user}/MyProj/bridge_dist"
         # 注入的 SSH 客户端优先（duck-typed）；None 时 deploy() 自建 paramiko 连接
-        self._client = ssh_client
+        self._client: "paramiko.SSHClient | None" = ssh_client
         self._steps: list[dict] = []
         self._proxy_proc: subprocess.Popen | None = None
 
