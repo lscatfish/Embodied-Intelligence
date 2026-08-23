@@ -435,6 +435,31 @@ async def test_full_session_publishes_model_without_archives(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_finish_model_recovers_true_world_xy_with_centered_base(tmp_path):
+    """回归（issue #784）：归中扫点基准 base ≠ 示教观察点 obs 时，发布模型对任意
+    拍照位姿须把块像素解算回真实世界 xy。求解 reference_pose 若错用 obs，模型
+    世界系被整体平移 (base − obs)（本场景 ≈(−90,−60)mm），抓放坐标带恒定系统
+    偏差；重投影误差只锁像素↔入账世界点的自洽性，锁不住这个世界系平移，故须
+    用投影 oracle 的独立真值断言。"""
+    service, _robot, store = _make_service(tmp_path)
+    await _run_to_review(service)
+    # 前提：本场景标定块不在 obs 光轴落点上，locate 确产生非零归中移位
+    base = RobotPose.from_dict(service.session_view()["sweep_base_pose"])
+    assert math.hypot(base.x - SWEEP_OBS.x, base.y - SWEEP_OBS.y) > 0.05
+    finish = await service.confirm_step("review")
+    assert finish["published"] is True
+
+    model = store.load().model
+    # 两个任意拍照位姿（归中扫点位 + 示教观察点）经投影 oracle 生成块像素，
+    # transform 须各自恢复真实世界 xy（容差 3mm：四角投影均值口径差 ~1mm 级）
+    for pose in (base, SWEEP_OBS):
+        det = consistent_detection(BLOCK_XY, plane_touch_z=ANCHOR_TOUCH, pose=pose)
+        x_mm, y_mm = model.transform(det["center_u"], det["center_v"], capture_pose=pose, plane_touch_z=ANCHOR_TOUCH)
+        assert x_mm == pytest.approx(BLOCK_XY[0] * 1000.0, abs=3.0)
+        assert y_mm == pytest.approx(BLOCK_XY[1] * 1000.0, abs=3.0)
+
+
+@pytest.mark.asyncio
 async def test_sequence_minus_tip_step_runs_unchanged(tmp_path, monkeypatch):
     """「删除步骤」式抽检（规范 §8 锚点 2，issue #672 期 3）：CupTipDualTouchStep
     从序列删除后其余步骤零改动照常执行——start 后直接进归中定位，发布模型杯尖
