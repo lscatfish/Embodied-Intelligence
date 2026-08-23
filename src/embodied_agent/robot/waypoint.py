@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from embodied_agent.runtime_config import RuntimeConfigError, RuntimeConfigItem
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import (  # 内部消费：DEFAULT_WAYPOINTS 键引用；对外不再转发（issue #679，全仓消费方直连 robot_protocol.waypoint_names）
     HOME,
@@ -173,3 +174,33 @@ class WaypointManager:
 
     def list_all(self) -> dict:
         return dict(self._waypoints)
+
+
+# ─── 现场配置项描述符（规范 §4 注册表 + 组合根，#813） ───
+# waypoints.json 的创建/校验知识归属本模块（owner），runtime_config 只认契约不认领域。
+# 校验错误文案逐位保持历史口径：JSON 无效报配置根（= 文件父目录），格式无效报文件。
+
+
+def _write_default_waypoints(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(DEFAULT_WAYPOINTS, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _validate_waypoints(path: Path) -> None:
+    try:
+        waypoints = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeConfigError(f"现场配置 JSON 无效: {path.parent}") from exc
+    if not isinstance(waypoints, dict):
+        raise RuntimeConfigError(f"点位配置格式无效: {path}")
+
+
+WAYPOINTS_CONFIG_ITEM = RuntimeConfigItem(
+    key="waypoints.json",
+    kind="file",
+    create_default=_write_default_waypoints,
+    validate=_validate_waypoints,
+)

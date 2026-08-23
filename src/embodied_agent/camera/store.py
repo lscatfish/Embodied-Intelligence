@@ -27,6 +27,7 @@ from uuid import uuid4
 
 from embodied_agent.atomic_io import write_json
 from embodied_agent.camera.model import GlobalCameraModel
+from embodied_agent.runtime_config import RuntimeConfigError, RuntimeConfigItem
 from robot_protocol.pose import normalize_quaternion
 
 CAMERA_MODEL_FILE = Path("runtime_config/calibration/camera_model.json")
@@ -324,7 +325,29 @@ class CameraModelStore:
                 _log.exception("camera model store subscriber failed")
 
 
+# ─── 现场配置项描述符（规范 §4 注册表 + 组合根，#813） ───
+# calibration/camera_model.json 的校验知识归属本模块（owner），runtime_config 只认契约。
+# 缺失 = 未标定（合法）：create_default=None 只校验不补建；语义与文案逐位保持（#590）。
+
+
+def _validate_camera_model_file(path: Path) -> None:
+    """全局相机模型文件（#590）：不存在 = 未标定（合法），存在则必须可通过指纹校验。"""
+    if not path.exists():
+        return
+    if CameraModelStore(path).load() is None:
+        raise RuntimeConfigError(f"全局相机模型文件无效（指纹不符或格式损坏）: {path}")
+
+
+CAMERA_MODEL_CONFIG_ITEM = RuntimeConfigItem(
+    key="calibration/camera_model.json",
+    kind="file",
+    create_default=None,
+    validate=_validate_camera_model_file,
+)
+
+
 __all__ = [
+    "CAMERA_MODEL_CONFIG_ITEM",
     "CAMERA_MODEL_FILE",
     "CAMERA_MODEL_SCHEMA_VERSION",
     "CameraModelChange",
