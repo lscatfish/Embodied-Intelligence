@@ -1226,10 +1226,16 @@ class HomographySweepService:
         if self._motion_manager is None:
             self._session = None
             raise HomographySessionError("运动管理器未注入", status_code=503)
-        self._motion = await self._motion_manager.start_homography()
-        # 会话内平移点动（issue #668）走 PlacementMotion.jog_translation（HomographyMotion
-        # 只有扫点移动；照 plane_service.jog 同路径），start 时一并建立，cancel/finish 释放
-        self._jog_motion = await self._motion_manager.start_placement()
+        try:
+            self._motion = await self._motion_manager.start_homography()
+            # 会话内平移点动（issue #668）走 PlacementMotion.jog_translation（HomographyMotion
+            # 只有扫点移动；照 plane_service.jog 同路径），start 时一并建立，cancel/finish 释放
+            self._jog_motion = await self._motion_manager.start_placement()
+        except Exception as exc:
+            # 运动建立失败须对称清理（issue #758）：会话已置上，不清则悬挂——
+            # 后续 start 恒 409、hub liveness 恒判活跃，只能 force 强开解锁
+            self._teardown()
+            raise HomographySessionError(f"运动会话建立失败：{exc}", status_code=503) from exc
         self._runner = SequenceRunner(self._build_sequence())
         self._log(
             "camera_model_start",
