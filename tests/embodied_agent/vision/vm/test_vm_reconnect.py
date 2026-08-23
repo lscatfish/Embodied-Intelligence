@@ -32,7 +32,7 @@ def _start_server(region="block", **kwargs):
 
 @pytest.mark.asyncio
 async def test_vm_reconnects_after_connection_lost(tmp_path):
-    """冒烟服务重启后，VmClient.send_raw 应自动重连。"""
+    """冒烟服务重启后，VmClient.send_command 应自动重连。"""
     server, thread, port = _start_server("block", image_dir=str(tmp_path))
     vm = VmClient("127.0.0.1", port, timeout=2.0, image_dir=str(tmp_path))
 
@@ -53,7 +53,7 @@ async def test_vm_reconnects_after_connection_lost(tmp_path):
     thread2 = threading.Thread(target=server2.serve_forever, daemon=True)
     thread2.start()
 
-    # 关键断言：send_raw 自动重连
+    # 关键断言：send_command 自动重连
     result2 = await vm.detect_objects(EN_RED)
     assert result2 is not None
     assert vm.is_connected
@@ -65,7 +65,7 @@ async def test_vm_reconnects_after_connection_lost(tmp_path):
 
 @pytest.mark.asyncio
 async def test_vm_no_server_raises_connection_error():
-    """无服务时 send_raw 抛 ConnectionError（不挂起）。"""
+    """无服务时 send_command 抛 ConnectionError（不挂起）。"""
     vm = VmClient("127.0.0.1", 19999, timeout=0.5)
     with pytest.raises(ConnectionError):
-        await vm.send_raw(EN_RED)
+        await vm.send_command(EN_RED)

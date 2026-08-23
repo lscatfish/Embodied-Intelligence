@@ -11,7 +11,7 @@
 - Lua 返回 ERROR,* 时抛 RobotCommandError（IK 失败/参数错误/未知命令），
   不做静默 False——执行失败必须显式上浮，禁止带病继续抓放序列。
 
-继承 TcpLineClient：连接/锁/_send_locked 收发模板/探活；LF 分隔，探活发 GETPOSE，_parse_response 剥离行尾。
+继承 TcpLineClient：连接/锁/send_command 收发模板/探活；LF 分隔，探活发 GETPOSE，parse_response 剥离行尾。
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ class RobotClient(TcpLineClient):
     每个方法 = 一个原子命令，发送后等待响应。
     """
 
-    _DELIMITER = b"\n"
+    DELIMITER = b"\n"
 
     def __init__(self, host: str = "0.0.0.0", port: int = 8888, timeout: float = 30.0, logger=None):
         super().__init__(host, port, timeout=timeout, logger=logger)
@@ -64,32 +64,28 @@ class RobotClient(TcpLineClient):
         语义（视觉/语音连不上都不影响启动），后续命令锁内惰性重连。
         """
         try:
-            await self._open()
+            await self.open()
             return True
         except ConnectionError:
             return False
 
     # ─── 探活（复用业务连接：GETPOSE → POSE 回执，只读无运动副作用） ───
 
-    def _probe_command(self) -> str:
+    def probe_command(self) -> str:
         return "GETPOSE"
 
-    def _probe_ok(self, resp: str) -> bool:
+    def probe_ok(self, resp: str) -> bool:
         return resp.startswith("POSE")
 
     # ─── 底层收发 ───
 
-    async def _send_command(self, cmd: str) -> str:
-        """发送命令（自动追加 LF），等待响应行。shield/锁/惰性重连/代次校验由基类 _send_locked 提供。"""
-        return await self._send_locked(cmd)
-
-    def _parse_response(self, line: str) -> str:
+    def parse_response(self, line: str) -> str:
         """剥离行尾 CR/LF（AUBO 响应 LF 终止，_transact_line 返回含分隔符的行）。"""
         return line.rstrip("\r\n")
 
-    async def _send_and_expect_ok(self, cmd: str) -> bool:
+    async def send_and_expect_ok(self, cmd: str) -> bool:
         """发送命令，期望返回 OK。ERROR,* 或异常响应抛 RobotCommandError。"""
-        resp = await self._send_command(cmd)
+        resp = await self.send_command(cmd)
         if resp == "OK":
             return True
         raise RobotCommandError(f"AUBO 执行失败: {cmd!r} → {resp!r}")
@@ -97,7 +93,7 @@ class RobotClient(TcpLineClient):
     async def _send_motion(self, args: str, speed_gear: SpeedGear | str) -> bool:
         """运动命令统一出口：参数串 + 末尾挡位字段（规范化后），期望 OK。"""
         gear = normalize_speed_gear(speed_gear)
-        return await self._send_and_expect_ok(f"{args},{gear}")
+        return await self.send_and_expect_ok(f"{args},{gear}")
 
     # ─── 绝对运动（笛卡尔位姿输入，机器人侧 IK 逆解） ───
 
@@ -140,7 +136,7 @@ class RobotClient(TcpLineClient):
     @logged("robot", level="debug")
     async def grip(self) -> bool:
         """吸盘吸取。"""
-        return await self._send_and_expect_ok("GRIP")
+        return await self.send_and_expect_ok("GRIP")
 
     @logged("robot", level="debug")
     async def release(self) -> bool:
@@ -159,35 +155,35 @@ class RobotClient(TcpLineClient):
         """
         first_exc: RobotCommandError | ConnectionError | None = None
         try:
-            await self._send_and_expect_ok("RELEASE")
+            await self.send_and_expect_ok("RELEASE")
         except (RobotCommandError, ConnectionError) as exc:
             first_exc = exc  # 第一次失败不早退：间隔后仍补发第二次
         await asyncio.sleep(_RELEASE_DOUBLE_SEND_INTERVAL_S)
         if first_exc is None:
             try:
-                await self._send_and_expect_ok("RELEASE")
+                await self.send_and_expect_ok("RELEASE")
             except (RobotCommandError, ConnectionError):
                 pass  # 第二次兜底失败：第一次已指令层确认，维持返回 True
             return True
         # 第一次已失败：第二次是最后确认机会，失败原样上抛（异常类型与单发一致）
-        return await self._send_and_expect_ok("RELEASE")
+        return await self.send_and_expect_ok("RELEASE")
 
     @logged("robot", level="debug")
     async def light_on(self) -> bool:
         """开启光源。"""
-        return await self._send_and_expect_ok("LIGHT_ON")
+        return await self.send_and_expect_ok("LIGHT_ON")
 
     @logged("robot", level="debug")
     async def light_off(self) -> bool:
         """关闭光源。"""
-        return await self._send_and_expect_ok("LIGHT_OFF")
+        return await self.send_and_expect_ok("LIGHT_OFF")
 
     # ─── 查询 ───
 
     @logged("robot", level="debug")
     async def get_pose(self) -> RobotPose:
         """获取当前末端位姿。ERROR 响应抛 RobotCommandError（与命令方法一致，不静默）。"""
-        resp = await self._send_command("GETPOSE")
+        resp = await self.send_command("GETPOSE")
         if resp.startswith("ERROR"):
             raise RobotCommandError(f"AUBO 查询失败: GETPOSE → {resp!r}")
         return RobotPose.from_command_string(resp)
@@ -195,7 +191,7 @@ class RobotClient(TcpLineClient):
     @logged("robot", level="debug")
     async def get_motion_profiles(self) -> dict[str, MotionProfileParameters]:
         """读取 Lua 固定的五档四参数；异常或不完整响应立即报错。"""
-        resp = await self._send_command("GET_MOTION_PROFILES")
+        resp = await self.send_command("GET_MOTION_PROFILES")
         fields = resp.split(",")
         if len(fields) != 1 + len(_MOTION_PROFILE_ORDER) * 5 or fields[0] != "MOTION_PROFILES":
             raise RobotCommandError(f"运动档案响应无效: {resp!r}")
@@ -223,6 +219,6 @@ class RobotClient(TcpLineClient):
         if (host, port) == (self._host, self._port):
             return True
         self._host, self._port = host, port
-        self._clear_cooldown()
+        self.reset_cooldown()
         await self._close()
         return True

@@ -23,7 +23,7 @@ class VmClient(TcpLineClient):
     一问一答串行：每条请求以 CRLF 结尾，持续缓存字节直到 ``\\r\\n`` 提取完整报文。
     """
 
-    _DELIMITER = b"\r\n"
+    DELIMITER = b"\r\n"
 
     def __init__(
         self,
@@ -45,7 +45,7 @@ class VmClient(TcpLineClient):
     async def connect(self) -> bool:
         """建立 TCP 连接（软失败：连不上返回 False 不抛，与启动语义一致）。"""
         try:
-            await self._open()
+            await self.open()
             return True
         except ConnectionError:
             return False
@@ -60,28 +60,28 @@ class VmClient(TcpLineClient):
         if (host, port) == (self._host, self._port):
             return
         self._host, self._port = host, port
-        self._clear_cooldown()
+        self.reset_cooldown()
         await self._close()
         await self.connect()
 
     # ─── 探活（复用业务连接：PING → 协议 4.3 保证 ERROR 回执，非空即活） ───
 
-    def _probe_command(self) -> str:
+    def probe_command(self) -> str:
         return "PING"
 
-    def _probe_ok(self, resp: str) -> bool:
+    def probe_ok(self, resp: str) -> bool:
         return bool(resp)
 
     # ─── 底层收发 ───
 
     @logged("vm", level="debug")
-    async def send_raw(self, command: str) -> str:
+    async def send_command(self, command: str, *, timeout: float | None = None) -> str:
         """发送命令（自动追加 CRLF），读取一条完整响应报文（一问一答串行）。
 
         超时/断连时抛 ConnectionError；响应内容的对错由 VmProtocol 判定。
-        shield/锁/惰性重连/代次校验由基类 _send_locked 提供（顺带覆盖取消时流一致）。
+        shield/锁/惰性重连/代次校验由基类 send_command 提供（顺带覆盖取消时流一致）。
         """
-        return await self._send_locked(command)
+        return await super().send_command(command, timeout=timeout)
 
     # ─── 业务方法 ───
 
@@ -93,7 +93,7 @@ class VmClient(TcpLineClient):
         类型包装由 VisionService 按区域上下文完成。
         """
         command = self._protocol.build_detect(to_en(color))
-        raw = await self.send_raw(command)
+        raw = await self.send_command(command)
         return self._protocol.parse_detect(raw, command)
 
     @logged("vm", level="debug")
@@ -106,7 +106,7 @@ class VmClient(TcpLineClient):
         """
         before = self._latest_image()
         command = self._protocol.build_capture(self._capture_cmd)
-        raw = await self.send_raw(command)
+        raw = await self.send_command(command)
         self._protocol.parse_capture(raw)
         return await self._wait_for_new_image(before, wait_timeout)
 
