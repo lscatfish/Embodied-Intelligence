@@ -321,7 +321,7 @@ class TestConfirm:
         harness.robot.pose = pose.__class__(
             x=pose.x,
             y=pose.y,
-            z=harness.service._config.z_lower_m - 0.001,
+            z=harness.service.z_lower_m - 0.001,
             qw=pose.qw,
             qx=pose.qx,
             qy=pose.qy,
@@ -459,13 +459,15 @@ class TestCancelAndRecovery:
 
 class TestDisconnectGrace:
     @pytest.mark.asyncio
-    async def test_disconnect_cancels_after_grace(self, harness):
+    async def test_disconnect_cancels_after_grace(self, harness, wait_until):
         await harness.reach_manual()
         harness.service.client_connected("sid-1")
         harness.service.client_disconnected("sid-1", grace_seconds=0.01)
-        timer = harness.service._disconnect_task
-        assert timer is not None
-        await timer  # 等宽限到期 + 自动取消执行完（任务完成即同步点，替代固定 sleep）
+        # 断连即排宽限定时器（公开只读探针，替代直触私有任务）
+        assert harness.service.disconnect_pending is True
+        # 等宽限到期 + 自动取消执行完：待收尾清空即完成同步点
+        # （替代 await 私有任务，issue #791 接口化）
+        await wait_until(lambda: not harness.service.disconnect_pending)
         # 无人看守的持物会话自动安全取消 → 恢复态
         assert harness.service.session_view()["stage"] == "recovery_required"
 
@@ -474,11 +476,11 @@ class TestDisconnectGrace:
         await harness.reach_manual()
         harness.service.client_connected("sid-1")
         harness.service.client_disconnected("sid-1", grace_seconds=0.2)
-        timer = harness.service._disconnect_task
+        assert harness.service.disconnect_pending is True
         harness.service.client_connected("sid-2")  # 宽限内回来：取消宽限定时器
-        with pytest.raises(asyncio.CancelledError):
-            await timer  # 取消已送达（任务未起跑即被取消）：到期也不会再触发取消
-        assert harness.service._disconnect_task is None
+        # 行为契约锁：重连取消并清空待收尾（bool 不翻 False 即红）；原
+        # CancelledError 细节落为布尔契约，不再直触私有任务（issue #791 接口化）
+        assert harness.service.disconnect_pending is False
         assert harness.service.session_view()["stage"] == "manual"
 
     @pytest.mark.asyncio
@@ -486,7 +488,7 @@ class TestDisconnectGrace:
         harness.service.client_connected("sid-1")
         harness.service.client_disconnected("sid-1", grace_seconds=0.01)
         # IDLE 下断连同步忽略：不排定时器（无定时器即无副作用可等，替代固定 sleep 观察）
-        assert harness.service._disconnect_task is None
+        assert harness.service.disconnect_pending is False
         assert harness.service.session_view()["stage"] == "idle"
 
 
