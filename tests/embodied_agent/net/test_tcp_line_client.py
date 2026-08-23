@@ -68,42 +68,20 @@ async def _start_echo(responder, port: int = 0) -> tuple[asyncio.Server, int]:
     return server, server.sockets[0].getsockname()[1]
 
 
-async def _start_slow_echo() -> tuple[asyncio.Server, int]:
-    """慢回显服务端：普通命令即回（PING→PONG）；HOLD 命令挂起 30s 不响应（让事务真实持锁）。"""
+async def _start_slow_echo(*, drop_first_connection: bool = False) -> tuple[asyncio.Server, int]:
+    """慢回显服务端：普通命令即回（PING→PONG / ECHO）；HOLD 挂起 30s 不响应（让事务真实持锁）。
 
-    async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-        try:
-            while True:
-                line = await reader.readline()
-                if not line:
-                    break
-                cmd = line.decode("ascii").strip()
-                if cmd == "HOLD":
-                    await asyncio.sleep(30)  # 挂起不发响应：命令锁被真实持有
-                else:
-                    reply = "PONG" if cmd == "PING" else f"ECHO:{cmd}"
-                    writer.write((reply + "\n").encode("ascii"))
-                    await writer.drain()
-        except (ConnectionError, OSError, asyncio.CancelledError):
-            pass
-        finally:
-            writer.close()
-
-    server = await asyncio.start_server(_handle, "127.0.0.1", 0)
-    return server, server.sockets[0].getsockname()[1]
-
-
-async def _start_storm_echo() -> tuple[asyncio.Server, int]:
-    """先风暴后恢复的回显服务端：首连读一行即断（对端连上即断假在线），后续连接正常回显；HOLD 挂起 30s。"""
-
+    drop_first_connection=True 时首连读一行即关（模拟对端连上即断假在线、臂上 Lua 停摆），
+    后续连接正常回显——风暴场景单服务端复现「先连败积累、后恢复」。
+    """
     conns = 0
 
     async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         nonlocal conns
         conns += 1
         try:
-            if conns == 1:
-                await reader.readline()  # 首连：读一行即关（臂上 Lua 停摆，连上即断）
+            if drop_first_connection and conns == 1:
+                await reader.readline()  # 首连：读一行即关（对端连上即断）
                 writer.close()
                 return
             while True:
@@ -112,7 +90,7 @@ async def _start_storm_echo() -> tuple[asyncio.Server, int]:
                     break
                 cmd = line.decode("ascii").strip()
                 if cmd == "HOLD":
-                    await asyncio.sleep(30)
+                    await asyncio.sleep(30)  # 挂起不发响应：命令锁被真实持有
                 else:
                     reply = "PONG" if cmd == "PING" else f"ECHO:{cmd}"
                     writer.write((reply + "\n").encode("ascii"))
@@ -271,7 +249,13 @@ class TestConnectCooldown:
 
     @pytest.mark.asyncio
     async def test_send_command_fast_fails_while_connect_in_progress(self, monkeypatch):
-        """连接进行中：并发请求快速失败共享单飞结论，不各自真连。"""
+        """连接进行中：并发请求共享单飞结论，锁外预检先于进锁快速失败（不各自真连、不排队等锁）。
+
+        首个 send_command 真实持锁并卡在建连（挂起 open_connection）——锁被持有且连接进行中；
+        第二个 send_command 走入口 connect_blocked_reason() 预检立即抛「连接进行中」。
+        若预检被删，第二个请求会阻塞在持锁上，wait_for(0.2) 抛 TimeoutError 而非 ConnectionError，
+        由此钉住「预检先于进锁」的排序保证（#148 防 21s×队长积压雪崩的关键一道）。
+        """
         started = asyncio.Event()
 
         async def _hanging_open_connection(*_args, **_kwargs):
@@ -280,15 +264,16 @@ class TestConnectCooldown:
 
         monkeypatch.setattr(asyncio, "open_connection", _hanging_open_connection)
         client = _FastCoolClient("127.0.0.1", 1, timeout=1.0)
-        opening = asyncio.create_task(client.open())  # 真连挂起中（连接进行中单飞标志生效）
+        first = asyncio.create_task(client.send_command("PING"))  # 首请求真实持锁 + 卡在建连
         await started.wait()
         try:
+            assert client.command_busy is True  # 锁被真实持有（排队请求会卡在锁上）
             with pytest.raises(ConnectionError, match="连接进行中"):
                 await asyncio.wait_for(client.send_command("PING"), timeout=0.2)
         finally:
-            opening.cancel()
+            first.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await opening
+                await first
             await client.close()
 
     @pytest.mark.asyncio
@@ -453,7 +438,7 @@ class TestProbeTemplate:
         高频轮询持续持锁且 writer 常在（刚重连上），旧捷径会常亮假绿；
         连续通信失败达阈值后探活必须无视锁状态判离线。
         """
-        server, port = await _start_storm_echo()
+        server, port = await _start_slow_echo(drop_first_connection=True)
         client = _EchoLineClient("127.0.0.1", port, timeout=2.0)
         hold: asyncio.Task | None = None
         try:
@@ -480,7 +465,7 @@ class TestProbeTemplate:
     @pytest.mark.asyncio
     async def test_success_clears_failure_count_restores_lock_shortcut(self, wait_until):
         """任一事务成功清零连续失败计数，持锁捷径恢复原语义（不误伤长运动命令）。"""
-        server, port = await _start_storm_echo()
+        server, port = await _start_slow_echo(drop_first_connection=True)
         client = _EchoLineClient("127.0.0.1", port, timeout=2.0)
         hold: asyncio.Task | None = None
         try:
