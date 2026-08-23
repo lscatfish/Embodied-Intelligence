@@ -12,12 +12,11 @@
   -Z（朝桌面），图像 u 轴对应基系 +X、v 轴对应基系 -Y。图像坐标系约定见
   docs/design/coordinate-system.md §2：原点左上，u 右 v 下。
 - 镜头畸变（issue #504）：OpenCV 惯例五系数（k1/k2/k3 径向 + p1/p2 切向，次序
-  (k1,k2,p1,p2,k3)），默认全 0 = 无畸变（对齐真机链路不纠畸变的现状，vision
-  issue #142）。畸变数学只在归一化坐标域应用（project_camera），渲染 uvs 与
-  project() 同源（单一数学来源，renderer 不再手抄投影公式）。
-  边界说明：畸变非零时平面单应拟合（HomographyModel）存在固有残差——径向畸变为
-  非线性 warp，单应无法完全吸收，默认全 0 不受影响；与真机链路「不纠畸变」现状
-  （vision issue #142）同一边界。
+  (k1,k2,p1,p2,k3)），默认全 0 = 无畸变（对齐真机链路默认等效零畸变口径，
+  vision issue #142 / #670 可辨识性闸）。畸变数学只在归一化坐标域应用
+  （project_camera），WebGL 渲染侧经 #795 的 GLSL 后处理按**同一公式**逐像素
+  应用（scene/distortion.js，webgl 语义测试对拍锁定——一份模型两处实现，测试
+  保证不漂移）。
 """
 
 from __future__ import annotations
@@ -42,6 +41,18 @@ NEAR_PLANE_M = 0.01
 # 镜头畸变系数（OpenCV 惯例次序 k1,k2,p1,p2,k3；默认无畸变，对齐真机链路不纠
 # 畸变的现状，vision issue #142）
 NO_DISTORTION: tuple[float, float, float, float, float] = (0.0, 0.0, 0.0, 0.0, 0.0)
+
+
+def validate_distortion(coeffs: tuple[float, ...] | list[float]) -> tuple[float, float, float, float, float]:
+    """畸变五系数校验与规范化（全仓库唯一校验点，#795 评审收敛）。
+
+    长度必须为 5（k1,k2,p1,p2,k3，OpenCV 惯例次序），返回 float 五元组；
+    长度不符抛 ValueError（参数编程错误，不静默截断/补零）。
+    """
+    if len(coeffs) != 5:
+        raise ValueError(f"畸变系数必须为 5 个（k1,k2,p1,p2,k3），得到 {len(coeffs)} 个")
+    k1, k2, p1, p2, k3 = (float(c) for c in coeffs)
+    return (k1, k2, p1, p2, k3)
 
 
 @dataclass(frozen=True)
@@ -72,10 +83,8 @@ class VirtualCamera:
         self.near_plane = near_plane
         if distortion is None:
             self.distortion = NO_DISTORTION
-        elif len(distortion) != 5:
-            raise ValueError(f"畸变系数必须为 5 个（k1,k2,p1,p2,k3），得到 {len(distortion)} 个")
         else:
-            self.distortion = distortion
+            self.distortion = validate_distortion(distortion)
 
     def view_from_toolhead(self, toolhead: ToolHead) -> CameraView:
         """由法兰位姿 + 相机安装参数解算当前帧外参（相机刚性绑定法兰，不吃弹簧压缩）。

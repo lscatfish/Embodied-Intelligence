@@ -300,16 +300,17 @@ export function shouldRunSuctionPump(pumpOn) {
   return pumpOn === true;
 }
 
-// ---------- 光影模式纯逻辑（issue #752 PR-2 / #747） ----------
+// ---------- 环境光档纯逻辑（#795 双光源模型；原 #752 PR-2 / #747 整档光影模式） ----------
 
-// 预设展示文案覆盖。**选项集合（存在哪些预设）不由本表决定**——由调用方从
+// 环境光档展示文案覆盖。**选项集合（存在哪些档）不由本表决定**——由调用方从
 // scene/lights.js 的 LIGHTING_PRESETS 键传入（唯一数据源，app.js 传
-// Object.keys），本表只是 label 文案覆盖、缺省回落键名（新增预设不写本表也能
-// 在下拉显示）——面板不硬编码第二份预设清单。
+// Object.keys），本表只是 label 文案覆盖、缺省回落键名（新增档位不写本表也能
+// 在下拉显示）——面板不硬编码第二份预设清单。腕部光无下拉：开关由 DO_00 协议
+// 独占（面板只读，状态栏灯光行反映 toolhead.light_on）。
 export const LIGHTING_LABELS = {
   default: "标准顶光",
   dim: "压暗",
-  lights_off: "DO_00 关灯",
+  ambient_only: "残余环境光",
 };
 
 // 预设键数组 → 下拉选项 [{value, label}]：value = lights.js 预设键（POST 载荷原样
@@ -318,9 +319,62 @@ export function lightingOptions(presetIds) {
   return presetIds.map((value) => ({ value, label: LIGHTING_LABELS[value] ?? value }));
 }
 
-// 切换请求载荷（POST /api/render/lighting 契约）：{preset: <lights.js 预设键>}。
+// 切换请求载荷（POST /api/render/lighting 契约）：{preset: <lights.js 环境光档键>}。
 export function lightingRequest(presetId) {
   return { preset: presetId };
+}
+
+// ---------- 镜头畸变调参纯逻辑（#795） ----------
+
+// 五系数定义（OpenCV 惯例，与 simulator.yaml camera 节 / project_camera / GLSL
+// 后处理同序）：每参数含键、展示标签与**逐参数注释**（说明该参数扭的是哪种形变、
+// 正/负值各是什么视觉效果——owner 要求面板注释到每个参数）。纯数值输入，无硬边界
+// （任何实数都有数学意义，极端值只是画面难看；非法输入由 pydantic 422 透出）。
+export const DISTORTION_PARAMS = [
+  {
+    key: "k1",
+    label: "k1",
+    note: "一阶径向畸变主项：离画面中心越远，像素被拉/压得越狠。负值=桶形（直边中部向外鼓，广角镜头常见）；正值=枕形（四角向外拉）",
+  },
+  {
+    key: "k2",
+    label: "k2",
+    note: "二阶径向修正（r⁴ 项）：主要修正画面边缘区域的弯曲程度，配合 k1 细调",
+  },
+  {
+    key: "p1",
+    label: "p1",
+    note: "切向畸变 x 分量：镜头与传感器不平行导致的图像单向歪斜（沿水平方向的剪切感）",
+  },
+  {
+    key: "p2",
+    label: "p2",
+    note: "切向畸变 y 分量：同 p1，沿垂直方向的剪切感",
+  },
+  {
+    key: "k3",
+    label: "k3",
+    note: "三阶径向修正（r⁶ 项）：只管最极端的画面边缘，广角/鱼眼镜头才用得到",
+  },
+];
+
+// 调参请求载荷（POST /api/camera/distortion 契约）：五系数全量（服务端全量必填）。
+export function distortionRequest(values) {
+  const body = {};
+  for (const p of DISTORTION_PARAMS) {
+    body[p.key] = Number(values[p.key]);
+  }
+  return body;
+}
+
+// 回显铺平：GET /api/camera/distortion 响应 → 平铺 values（键 = 系数名），
+// 供数值输入初始化；null（渲染器无畸变能力）原样透传为 0 显示前的判定依据。
+export function flattenDistortionResponse(data) {
+  const values = {};
+  for (const p of DISTORTION_PARAMS) {
+    values[p.key] = data[p.key];
+  }
+  return values;
 }
 
 // ---------- 表面材质纯逻辑（issue #742 / #752 PR-3） ----------

@@ -57,29 +57,6 @@ _TICK_HZ = 200.0
 PANEL_PREVIEW_WIDTH = 768
 PANEL_PREVIEW_HEIGHT = 512
 
-# DO_00 联动的两档映射（issue #763）：LIGHT_ON → default、LIGHT_OFF → lights_off。
-# dim 档无协议对应物，协议联动只在两档间切换，不碰 dim。
-_LIGHT_ON_PRESET = "default"
-_LIGHT_OFF_PRESET = "lights_off"
-
-
-def align_lighting_with_light_on(preset: str, light_on: bool) -> str:
-    """启动时把 yaml 光影初值与协议灯态一次性对齐（issue #763 裁决：协议为源）。
-
-    - light_on=False → 强制 "lights_off"（忽略 yaml `lighting` 节）；
-    - light_on=True 且 yaml 初值为 "lights_off"（与灯开矛盾）→ 强制 "default"；
-    - 其余尊重 yaml 初值（default/dim 均保留——dim 是「开机前现场遮光」假设的
-      唯一持久化入口）。
-
-    此后运行期：LIGHT_ON → default、LIGHT_OFF → lights_off（经 robot_server 的
-    on_light_change 回调联动）；面板/API 手动切档不回写 light_on（反向不打通）。
-    """
-    if not light_on:
-        return _LIGHT_OFF_PRESET
-    if preset == _LIGHT_OFF_PRESET:
-        return _LIGHT_ON_PRESET
-    return preset
-
 
 @dataclass(frozen=True)
 class SimEndpoints:
@@ -132,10 +109,11 @@ async def run_sim(
     也能跑（CAPTURE/frame.jpeg 出替身图，真实 WebGL 出图语义由
     tests/simulator/render/webgl/ 锁定）。
 
-    DO_00 光影联动（issue #763）：启动时按 world.toolhead.light_on 对 yaml 光影
-    初值做一次性对齐（灯关 → lights_off、矛盾态 → default、dim 保留）；运行期
-    LIGHT_ON/LIGHT_OFF 协议命令经回调对两个渲染器同步切 default/lights_off，
-    面板/API 手动切档不回写 light_on（反向不打通）。
+    DO_00 腕部光联动（#795 双光源模型，#763「协议为源」演进）：环境光档与腕部光
+    正交——环境档启动初值 = simulator.yaml `lighting` 节（面板/API 切换只动环境
+    层）；腕部光开关唯一源 = world.toolhead.light_on（启动初值直接作腕部光初态，
+    运行期 LIGHT_ON/LIGHT_OFF 经 robot_server 回调只切腕部光层、绝不动环境档）。
+    面板/API 切环境档不回写 light_on（反向不打通）。
     """
     world = default_world(seed=seed, mount=mount)
     # 启动恢复 last 布局（issue #507）：世界构造后、服务拉起前应用——指针有效且存档
@@ -153,8 +131,8 @@ async def run_sim(
     # Edge 向面板托管的出图页（capture.html）要图；投影数学单一来源在 render/camera.py。
     # headless 出图页 URL 依赖面板端口 → page_url 懒求值回调（面板服务起来后
     # endpoints 才有真值，首次 render 时浏览器才 start()，见 WebGLRenderer docstring）。
-    # 相机带 simulator.yaml 镜头畸变系数（issue #504，默认全 0 无畸变；非零畸变
-    # WebGL 首版不支持，WebGLRenderer 构造抛 SimulatorError，不静默降级）
+    # 相机带 simulator.yaml 镜头畸变系数（issue #504，默认全 0 无畸变；#795 起非零
+    # 畸变经出图页 GLSL 后处理应用，GLSL 与 project_camera 同一数学模型）
     endpoints: SimEndpoints | None = None
 
     def panel_url() -> str:
@@ -166,23 +144,22 @@ async def run_sim(
 
     # 渲染器注入缝（评审修复）：缺省构造 WebGLRenderer（生产路径，见 docstring），
     # 测试注入替身后纯逻辑测试（布局恢复/三件套起停清理）不再被浏览器环境门控。
-    # 光影模式预设（#752 PR-2）：两个渲染器（CAPTURE 全分辨率 + 面板预览）共用
-    # 同一启动初值 = simulator.yaml `lighting` 节（load_lighting_preset，缺省
-    # "default"）；运行期经面板 API /api/render/lighting 对两个渲染器同步切换
-    # （preset 表唯一数据源在 JS 侧 lights.js）。
-    # 表面材质（#752 PR-3）：同模式——启动初值 = simulator.yaml `materials` 节
-    # （load_materials，缺省 table=painted_steel/tray_board=tray_default）；运行期经
-    # 面板 API /api/materials/activate 同步切换（档案唯一数据源 simulator_materials/）。
-    # DO_00 启动一次性对齐（issue #763 裁决「协议为源」）：构造渲染器前按
-    # world.toolhead.light_on 校正 yaml 初值——灯关 → 强制 lights_off；灯开且
-    # yaml 给 lights_off（矛盾态）→ 强制 default；其余尊重 yaml（dim 保留）。
-    lighting_preset = align_lighting_with_light_on(load_lighting_preset(), world.toolhead.light_on)
+    # 双光源模型（#795）：环境光档启动初值 = simulator.yaml `lighting` 节
+    # （load_lighting_preset，缺省 "default"），运行期经面板 API /api/render/lighting
+    # 对两个渲染器同步切换（只动环境层）；腕部光开关启动初值 = world.toolhead.light_on
+    # （协议为源，无 yaml 入口），运行期 LIGHT_ON/LIGHT_OFF 经 on_light_change 回调
+    # 只切腕部光层。表面材质（#752 PR-3）：同环境档模式——启动初值 = simulator.yaml
+    # `materials` 节（load_materials，缺省 table=painted_steel/tray_board=tray_default）；
+    # 运行期经面板 API /api/materials/activate 同步切换（档案唯一数据源
+    # simulator_materials/）。
+    lighting_preset = load_lighting_preset()
     materials_preset = load_materials()
     if capture_renderer is None:
         capture_renderer = WebGLRenderer(
             camera=VirtualCamera(distortion=load_camera_distortion()),
             page_url=panel_url,
             lighting=lighting_preset,
+            wrist_light=world.toolhead.light_on,
             materials=materials_preset,
         )
     if panel_renderer is None:
@@ -196,6 +173,7 @@ async def run_sim(
             ),
             page_url=panel_url,
             lighting=lighting_preset,
+            wrist_light=world.toolhead.light_on,
             materials=dict(materials_preset),
         )
     # 运动执行器显式构造并注入 net/robot_server（issue #481：#457 面板机械臂按钮复用
@@ -203,15 +181,15 @@ async def run_sim(
     # 仍保留内部自建执行器的兼容路径（既有测试零改动）
     executor = MotionExecutor(world, time_scale)
 
-    # DO_00 联动（issue #763「协议为源、渲染为果」）：LIGHT_ON/LIGHT_OFF 经
-    # robot_server 回调对 CAPTURE + 面板预览两个渲染器同步切光影预设。闭包引用
-    # 最终生效的两个渲染器实例（注入或缺省构造均可联动）；注入替身未覆盖
-    # set_lighting 时走 SceneRenderer 基类空操作。反向不打通：面板/API 切档
-    # 不回写 light_on（dim 档无协议对应物）。
+    # DO_00 联动（#795 双光源模型，#763「协议为源、渲染为果」）：LIGHT_ON/LIGHT_OFF
+    # 经 robot_server 回调对 CAPTURE + 面板预览两个渲染器同步切**腕部光层**（环境
+    # 光档正交不受影响——旧整档切换会把面板选好的环境档冲掉，#795 修正的病根）。
+    # 闭包引用最终生效的两个渲染器实例（注入或缺省构造均可联动）；注入替身未覆盖
+    # set_wrist_light 时走 SceneRenderer 基类空操作。反向不打通：面板/API 切环境档
+    # 不回写 light_on。
     def on_light_change(light_on: bool) -> None:
-        preset = _LIGHT_ON_PRESET if light_on else _LIGHT_OFF_PRESET
-        capture_renderer.set_lighting(preset)
-        panel_renderer.set_lighting(preset)
+        capture_renderer.set_wrist_light(light_on)
+        panel_renderer.set_wrist_light(light_on)
 
     robot_server = SimRobotTcpServer(
         world,
@@ -228,8 +206,8 @@ async def run_sim(
             # 同一运动语义/串行锁/STOP；同一 LayoutStore 实例注入（issue #507）：
             # 面板布局端点与启动恢复读写同一个 root，自定义 layout_root 时布局互通；
             # 预览专用低分辨率渲染器（issue #642），CAPTURE 渲染器不进面板。
-            # CAPTURE 渲染器额外注入面板（#752 PR-2）：/api/render/lighting 切换
-            # 光影模式需对两个渲染器（CAPTURE + 面板预览）同步 set_lighting
+            # CAPTURE 渲染器额外注入面板（#795 双光源模型）：/api/render/lighting
+            # 切换环境光档需对两个渲染器（CAPTURE + 面板预览）同步 set_lighting
             create_panel_app(
                 world,
                 panel_renderer,
