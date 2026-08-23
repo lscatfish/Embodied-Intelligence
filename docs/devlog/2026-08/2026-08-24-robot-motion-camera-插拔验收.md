@@ -86,5 +86,5 @@ v1 字节级 golden 用例 `test_legacy_file_without_eccentricity_key_loads` 一
 
 - `RobotClient.apply_config` / `VmClient.apply_config` 直写基类私有字段的修复落点
   net 基类「重配置」钩子，随 #776 收口（本票不修）。
-- 三票均发现 major 问题、无需另开子票；`#680` 状态表 robot/motion/camera 三行回写
+- 三票均未发现 major 问题、无需另开子票；`#680` 状态表 robot/motion/camera 三行回写
   「已验收」+ 本票号。
