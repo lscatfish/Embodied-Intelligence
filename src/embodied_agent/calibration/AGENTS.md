@@ -10,7 +10,7 @@
 calibration/
   sequence.py                  # 标定动作序列引擎（全模块共用门面）
   homography/    sweep.py / locate.py / reachability.py / grid_shapes.py / capture_utils.py / cup_eccentricity.py
-  plane/         session.py
+  plane/         session.py / collector.py / errors.py
   verticality/   session.py / math.py
   placement/     session.py / correction.py / migration.py
   compensation/  session.py / sequence.py / core.py / estimator.py / experience.py / store.py
@@ -24,7 +24,7 @@ calibration/
 - `homography/locate.py` — **归中定位模块（issue #734，ADR 0024）**：locate 序列步的实质编排（`Locator` 协作者，与 SweepPointScanner 同族）+ 纯函数 `solve_pixel_jacobian`（3 点粗定位样本 → 像素/法兰平移雅可比 J，奇异即拒）、`jacobian_centered_pose`（J 解归中位姿，只改 xy）、`auto_grid_steps_mm`（**issue #771 全方向解算 + 块感知动态覆盖**：签名从 `(px_per_m_x, px_per_m_y, ...)` 改为 `(jacobian, *, image_size, max_index_x, max_index_y, block_extent_px=(0,0), cover_ratio=..., margin_ratio=...)`——接收完整 2×2 雅可比保留方向（任意相机安装转角 0°/90°/180°/斜装正确），不再是列范数标量；覆盖半径逐轴取「铺满不出画」动态上界 min(理想覆盖 COVER_RADIUS_RATIO×图宽/高, 半图宽/高 − 块像素半宽 − FRAME_MARGIN_RATIO×图宽余量)，块像素半宽由复检帧检测 corners_px 实测（基准档=最低档，对抬高档保守成立），块过大无可放半径显式报错（ValueError → 会话错误）；解算：四角点最坏位移双约束，优先两约束贴满精确解，退化（近平行/负步长）时等比收缩）；常量 `CENTER_TOLERANCE_RATIO`(0.02 图宽复检容差) / `MAX_RECHECK_ROUNDS`(2) / `COVER_RADIUS_RATIO`(0.435 理想覆盖上限) / `FRAME_MARGIN_RATIO`(0.02 块感知余量，相对图宽) / `ROUGH_OFFSET_M`(40mm 粗定位偏移——J 是光心附近局部线性化，不跟随网格步长)；有模型路径 `_model_px_per_m` 已删，替换为 `_model_pixel_jacobian`（中心 ±100px 差分得世界/像素仿射再求逆，与粗定位 J 同构——两路径共用同一份全方向解算）；失败语义无兜底：零检测/J 奇异/复检不收敛/可达性越界全部显式报错
 - `homography/reachability.py`（原 `sweep_reachability.py`） — 扫点可达性判定纯函数（issue #632）：档位配置解析 `parse_tier_raises`、步长放大公式 `tier_step_m`（会话 `tier_step_xy` 双步长委托的唯一实现地；法兰距离比现仅余可达性预估（高估=安全方向）与固定倍率覆盖两消费方，sweep 实际档步长由档首实测裁决，issue #773）、逐点工作半径判定 `find_unreachable`（半径常量 `robot_protocol.limits.AUBO_I5_WORK_RADIUS_M`，含 10mm 余量；issue #670 期 2 双步长 `grid_step_y_mm` 缺省 = 与 X 同，Y 独立放大）、最大可用步长二分 `max_grid_step_mm`（显式收 `grid_step_mm` 基准值，双步长按 Y/X 比例同比缩放）、硬闸/软警告文案（硬闸出路文案含「挪标定块」——归中后扫点中心在块附近）；locate 步收尾硬闸（以归中观察位为基准，#734 自 anchor 步迁入）与 zones/save 保存软警告两层消费同一判定
 - `homography/grid_shapes.py` — GridShape 扫点网格形状对象体系（注册表按名解析；grid3x3/ring8/cross5/grid4x4，N 点扩展只动这里）；issue #670 期 2：`offsets(step_x_m, step_y_m)` 双步长（可变长宽比）+ `resolve_shape` 支持参数化名 `grid{cols}x{rows}`（2≤cols,rows≤6，动态生成矩形网格，越界 LookupError）——前端「自定义行列」直接拼名传入
-- `homography/capture_utils.py` — 标定会话共享拍照/检测原语（issue #649 拆分后 homography/sweep 与 plane/session 共用）：`capture_task_card`（统一 CAPTURE + 空图报错，`CaptureError`）、`detect_frame`（OpenCV 仅档案 / VM 纯默认阈值策略分派）；单点实现防跨模块复制。逐检测估高原语 `estimate_touch_zs` 原在此处，issue #717 迁入 `vision/opencv/touch_estimate.py`（随解算消费方归属 vision，平面标定会话经合法单向 calibration→vision 引用）
+- `homography/capture_utils.py` — 标定会话共享拍照/检测原语（issue #649 拆分后 homography/sweep 与 plane/collector 共用）：`capture_task_card`（统一 CAPTURE + 空图报错，`CaptureError`）、`detect_frame`（OpenCV 仅档案 / VM 纯默认阈值策略分派）；单点实现防跨模块复制。逐检测估高原语 `estimate_touch_zs` 原在此处，issue #717 迁入 `vision/opencv/touch_estimate.py`（随解算消费方归属 vision，平面采样协作者 plane/collector 经合法单向 calibration→vision 引用）
 - `homography/cup_eccentricity.py` — 杯尖水平偏心双触测量纯数学（issue #658，ADR 0023）：两次触摸位姿（观察位 rz ±45°，ΔR 校正姿态族）解 `(Rz(rz_a)−Rz(rz_b))·w = F_b−F_a` 2×2 精确解 w（无需最小二乘）；守卫拒收抛 `CupEccentricityError`（yaw 间隔 90°±15° / 姿态倾斜一致 ≤2° / 两触 z 一致 ≤2mm——同一点纯 yaw 旋转下 [R·t̄]_z 不变 / |w|≤20mm 物理上限）
 
 ### plane/ — 平面标定域

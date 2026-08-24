@@ -42,7 +42,8 @@
 ## 测试结果
 
 - 全量 pytest passed / skipped（webgl_gpu 用例 setup ERROR 为环境既有问题，与本票无关）；
-- ruff format/check 干净；`import embodied_agent.calibration.plane` 无循环 import；
+- ruff format/check 干净；应用真实导入路径（homography 先行）无环；plane-first 全新解释器存在
+  building 既有循环 import（plane.session ↔ homography.sweep，issue #853），本票未加深；
 - session.py 拆后约 610 行（验收线 ≤650）。
 
 ## 遗留
