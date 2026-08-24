@@ -1,23 +1,5 @@
 # 视觉模块详细设计
 
-> ⚠️ **实现演进说明（2026-07-30）**：任务二正式链路统一走 `VisionService` 的详细定位接口。
-> 定位结果同时携带原图、像素候选、世界坐标和同色消歧证据；
-> `find_block` / `find_tray` 保留为兼容包装。
-
-> ⚠️ **实现演进说明（2026-08-05，issue #240）**：实验性"任务二识别调试"功能已整体删除，
-> `runtime_readiness` 等调试专用接口随之移除；正式任务二视觉链路不受影响。
-
-> ⚠️ **实现演进说明（2026-08-09，issue #311）**：`WorldState` 从 `VisionService` 迁出，台面模型由 `agent/workspace.py` 的 `AssemblyWorkspace` 统一拥有；`VisionService` 只观测、不持有任务状态。`find_block_detailed` / `find_tray_detailed` 新增 `hint_xy` / `exclude_near` 参数，由调用方显式传入建图先验与排除点；排除算法仍全系统仅此一份，状态各归各。
->
-> ⚠️ **实现演进说明（2026-08-09，issue #310）**：新增 `VisionService.measure_placement` 落槽测量，
-> 生产放置确认与补偿学习共用同一测量；`find_tray_detailed` 新增 `exclude_near` 参数，
-> 调用方额外排除点与世界状态已放置位置走同一条 20 mm 就近排除规则。
-
-> ⚠️ **实现演进说明（2026-07-26）**：本文档已按当前代码重写。现役实现为
-> **asyncio 原生 + `VisionService`/`VmClient` + `VmProtocolV2` 协议策略** 架构。
-> 协议细节以 [`docs/VisionMaster_TCP视觉接口协议.md`](../VisionMaster_TCP视觉接口协议.md)
-> 为唯一权威来源。
-
 ## 概述
 
 视觉模块负责与 VisionMaster（VM）通信，获取检测结果。

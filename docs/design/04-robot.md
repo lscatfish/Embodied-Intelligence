@@ -1,20 +1,5 @@
 # 机械臂模块详细设计
 
-> ⚠️ **实现演进说明（2026-07-26）**：本文档已按当前代码（`src/embodied_agent/robot/`、`src/simulator/net/robot_server.py`、`src/embodied_agent/cli.py`）全面重写。当前实现为 **asyncio 原生 + RobotClient / RobotService 双层架构**：`RobotClient` 负责 TCP 连接与原子命令收发，`RobotService` 负责点位查表与高阶抓放序列。协议字段、类名、方法签名以代码为准。
-
-> ⚠️ **实现演进说明（2026-08-02）**：抓放终点改为标定工作高度本身，不再叠加 `pick_press_offset` 或任何固定下压；正式放置在 `T_raw` 上应用六自由度放置校正内存快照。新增 `RobotOperationGate`，在 Agent 任务、Homography 会话、放置校正会话与调试请求之间提供全局独占租约。
-
-> ⚠️ **实现演进说明（2026-08-03，第二阶段）**：新增 `MotionManager` 与六类业务 flow，任务、标定、调试和恢复运动均通过严格 `motion` 边界执行，并绑定动作分配快照。Lua 档案与只读协议在下述第三阶段接续完成。
-
-> ⚠️ **实现演进说明（2026-08-03，第三阶段）**：Lua 五档四参数和只读 `GET_MOTION_PROFILES` 协议已实现，`RobotClient.get_motion_profiles()` 负责严格解析。Lua 是物理参数唯一事实来源，PC 不复制、保存或编辑这些参数；REST API 在下述第四阶段接续完成。
-
-> ⚠️ **实现演进说明（2026-08-03，第四阶段）**：运动配置 REST API 已接入，配置读写经 `MotionManager` 门面，Lua 参数查询经 RobotService 只读透传；页面在下述第五阶段接续完成。
-
-> ⚠️ **实现演进说明（2026-08-03，第五阶段）**：`/motion` 运动配置页面已接入三条 REST 端点，支持完整草稿、六流程 36 项动作编辑、Lua 参数只读展示、放弃、集中超档确认和 revision 冲突人工重载。剩余工作仅为真机验证。
-
-> ⚠️ **实现演进说明（2026-08-05，issue #240）**：实验性"任务二识别调试"已删除，`ColorDebugMotion` 与 9 项 `color_debug.*` 动作随之移除，动作目录收敛为六类 36 项；仓库加载时对旧现场文件做一次性迁移（丢弃目录外旧键、补齐缺失键），其余流程不受影响。
-
-
 ## 概述
 
 AUBO 机械臂运行 Lua 脚本（AUBOScript），与 PC Agent 通过 TCP 通信，采用**命令-响应、LF 分帧**的文本协议。

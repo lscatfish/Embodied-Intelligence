@@ -1,16 +1,5 @@
 # 配置层详细设计
 
-> ⚠️ **实现演进说明（2026-07-26）**：本文档已按当前代码重写。具体类签名、默认值与热更新行为以
-> `src/embodied_agent/config.py`、`src/embodied_agent/speech/config.py` 及
-> `src/embodied_agent/agent/context.py` 为准。
-
-> ⚠️ **实现演进说明（2026-08-02）**：旧 `compensation_dx/dy/dz/dr` 与 `pick_press_offset` 配置已删除。放置误差由放置校正目录中绑定 Homography 指纹的六自由度样本校正；抓放下降终点就是标定工作高度，不叠加额外下压。该目录的当前默认路径见下方 2026-08-03 说明。
-
-> ⚠️ **实现演进说明（2026-08-03）**：现场点位、运动动作分配和三类标定数据已收口到 `runtime_config/`。旧 `data/waypoints.json` 与 `calibration_data/` 只作首次迁移源且迁移后保留。运动执行已由 `MotionManager` 与六类 flow 接入全部生产运动边界；`.env` 中五项 `speed_gear_*` 用于首次迁移，并保留为 `RobotService` 未显式传入档案时的底层兼容默认，生产 flow 不依赖这些默认值。
-
-> ⚠️ **实现演进说明（2026-08-09）**：配置保存已由旧 `config.update() + ctx.apply_config()` 改写为 `ConfigCommitter` 事务流程。`AppConfig.update()` 已删除，`save()` 已原子化；`AgentOrchestrator.apply_config` / `GuiServer.apply_config` 已删除，restart 判定移入 `config_committer.FIELD_CLASSES`。具体流程、字段分类与三条写入口以 `src/embodied_agent/config_committer.py`、`gui/api/agent.py`、`gui/api/speech.py`、`debug/arm_routes.py` 为准。
-
-
 ## 概述
 
 配置层分为两条独立线：
