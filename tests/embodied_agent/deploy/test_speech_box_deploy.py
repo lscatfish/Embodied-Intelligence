@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-from embodied_agent.gui.ops.speech_box_deploy import (
+from embodied_agent.gui.ops.speech.box_deploy import (
     PEER_SERVICE_NAME,
     SERVICE_NAME,
     UNIT_TEMPLATE,

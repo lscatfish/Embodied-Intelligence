@@ -10,7 +10,7 @@ from pathlib import Path
 
 from embodied_agent.env_edit import update_env
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
+REPO_ROOT = Path(__file__).resolve().parents[5]
 ENV_PATH = REPO_ROOT / ".env"
 
 WAKEUP_ENGINE_KEY = "AUBO_SPEECH_WAKEUP_ENGINE"

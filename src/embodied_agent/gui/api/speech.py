@@ -15,8 +15,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.config_committer import ConfigApplyError, ConfigPatchError, ConfigPersistError
-from embodied_agent.gui.ops import speech_box_env, speech_env
-from embodied_agent.gui.ops.speech_location import InferenceLocationSwitcher, LocalSpeechStartError
+from embodied_agent.gui.ops.speech import box_env, env
+from embodied_agent.gui.ops.speech.location import InferenceLocationSwitcher, LocalSpeechStartError
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.net.speech_endpoints import DEFAULT_SPEECH_ENDPOINTS
 from embodied_agent.speech.health_probe import WORDING_BOX_SERVICE, SpeechHealth, probe_speech_health
@@ -140,8 +140,8 @@ def create_speech_router(gui: GuiServer, *, box_health: Callable[[str], Awaitabl
     async def speech_env_get():
         return {
             "ok": True,
-            "wakeup_engine": speech_env.read_wakeup_engine(),
-            "readiness": speech_env.engine_readiness(),
+            "wakeup_engine": env.read_wakeup_engine(),
+            "readiness": env.engine_readiness(),
         }
 
     @router.post("/speech/env")
@@ -152,8 +152,8 @@ def create_speech_router(gui: GuiServer, *, box_health: Callable[[str], Awaitabl
         盒子端推理重新部署（模型增量同步会跳过未变化文件）或重启盒子语音服务后生效。
         """
         try:
-            speech_env.update_wakeup_engine(req.wakeup_engine)
-            speech_box_env.update_speech_box_env({speech_env.WAKEUP_ENGINE_KEY: req.wakeup_engine})
+            env.update_wakeup_engine(req.wakeup_engine)
+            box_env.update_speech_box_env({env.WAKEUP_ENGINE_KEY: req.wakeup_engine})
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {
