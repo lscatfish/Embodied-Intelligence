@@ -41,9 +41,9 @@ async def capture_task_card(get_context: Callable) -> str:
 async def capture_for_session(get_context: Callable, session_error: Callable) -> str:
     """统一标定拍照 + CaptureError 转会话业务错误（homography/plane 共用形态，#704）。
 
-    两会话错误类（HomographySessionError / PlaneCalibrationError）构造签名同形
-    ``（detail, status_code=...）``——错误转换在此单点实现，会话服务不再各自包
-    try/except 包装。
+    两会话错误类（homography/errors.HomographySessionError / plane/session 的
+    PlaneCalibrationError）构造签名同形 ``（detail, status_code=...）``——错误转换在
+    此单点实现，会话服务不再各自包 try/except 包装。
     """
     try:
         return await capture_task_card(get_context)

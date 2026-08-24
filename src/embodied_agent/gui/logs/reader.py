@@ -28,7 +28,7 @@ SOURCE_PREFIXES: dict[str, str] = {"agent": "", "speech": "speech_", "eai_box": 
 _HEARTBEAT_MESSAGES = frozenset({"hb alive", "pc hb alive"})
 
 
-def _downgrade_heartbeat(level: str, message: str) -> str:
+def downgrade_heartbeat(level: str, message: str) -> str:
     """心跳条目 info → debug。lag/frozen 等 warning/error 不命中白名单，自然上浮。"""
     if level == "info" and message.strip().lower() in _HEARTBEAT_MESSAGES:
         return "debug"
@@ -68,7 +68,7 @@ def _normalize_dict(raw: dict, source: str) -> dict:
     return {
         "time": raw.get("time", ""),
         "source": source,
-        "level": _downgrade_heartbeat(level, message),
+        "level": downgrade_heartbeat(level, message),
         "message": message,
         "module": "",
         "action": "",
@@ -89,7 +89,7 @@ def normalize_line(line: str, source: str) -> dict:
         return {
             "time": "",
             "source": source,
-            "level": _downgrade_heartbeat("info", message),
+            "level": downgrade_heartbeat("info", message),
             "message": message,
             "module": "",
             "action": "",
@@ -99,7 +99,7 @@ def normalize_line(line: str, source: str) -> dict:
         return {
             "time": "",
             "source": source,
-            "level": _downgrade_heartbeat("info", message),
+            "level": downgrade_heartbeat("info", message),
             "message": message,
             "module": "",
             "action": "",

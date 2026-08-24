@@ -28,7 +28,8 @@ import asyncio
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from embodied_agent.calibration.homography.sweep import HomographySessionError, HomographySweepService
+from embodied_agent.calibration.homography.errors import HomographySessionError
+from embodied_agent.calibration.homography.sweep import HomographySweepService
 from embodied_agent.calibration.plane.session import (
     DEFAULT_GRID_STEP_MM,
     PlaneCalibrationError,
