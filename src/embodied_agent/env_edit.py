@@ -1,7 +1,7 @@
 """`.env` 保留式编辑共享函数（issue #373 / #381）。
 
 全仓库 .env 编辑算法的唯一实现来源：此前 `config.py::AppConfig.save` 与
-`gui/ops` 三个模块（env_file / speech_env / speech_box_env）各持有一份近似但
+`gui/ops` 三个模块（env_file / `speech/env` / `speech/box_env`）各持有一份近似但
 不完全一致的编辑算法，本模块收敛为一份，落盘一律走 `atomic_io.write_text_atomic`
 原子写（同目录临时文件 + fsync + replace），现场断电/进程被杀不留半截文件。
 

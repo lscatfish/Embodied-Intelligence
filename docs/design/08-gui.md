@@ -364,11 +364,11 @@ def stop(self) -> dict:
 | PC 语音 | `speech_` | `FileLogTail` 周期 tail `data/logs/speech_*.log` |
 | EAI_BOX | `eai_box_` | `LogIngestServer` 接收 bridge WebSocket 推送 |
 
-`log_reader.py` 统一归一化为 `{time, source, level, message, module, action}`，并提供 `/api/logs/files`、`/api/logs/read`、`/api/logs/read_before` 供日志页翻页查看。
+`logs/reader.py` 统一归一化为 `{time, source, level, message, module, action}`，并提供 `/api/logs/files`、`/api/logs/read`、`/api/logs/read_before` 供日志页翻页查看。
 
 ### 心跳降级
 
-EAI_BOX `hb alive` 与 PC 语音 `pc hb alive` 属于周期性心跳，文件必须全量保留（用于后端冻结取证）；但 5s 一条会把 Web 日志刷屏。`log_reader.py` 在归一化入口把这类 `info` 心跳降级为 `debug`：
+EAI_BOX `hb alive` 与 PC 语音 `pc hb alive` 属于周期性心跳，文件必须全量保留（用于后端冻结取证）；但 5s 一条会把 Web 日志刷屏。`logs/reader.py` 在归一化入口把这类 `info` 心跳降级为 `debug`：
 
 ```python
 _HEARTBEAT_MESSAGES = frozenset({"hb alive", "pc hb alive"})
@@ -587,10 +587,12 @@ src/embodied_agent/gui/
 │   ├── calibration.py    # 固定偏移校核
 │   ├── homography.py     # Homography 标定层与扫点会话
 │   └── color_calibration.py # OpenCV HSV 颜色标定
-├── logger.py             # AgentLogger（Agent 日志写文件 + 推 GUI）
-├── log_reader.py         # 日志历史读取与归一化
-├── log_ingest.py         # EAI_BOX WebSocket 日志推送接收
-├── log_tail.py           # PC 语音日志文件 tail
+├── logs/                 # 日志子系统（logger/reader/ingest/tail/visibility，issue #838 收编）
+│   ├── logger.py         # AgentLogger（Agent 日志写文件 + 推 GUI）
+│   ├── reader.py         # 日志历史读取与归一化
+│   ├── ingest.py         # EAI_BOX WebSocket 日志推送接收
+│   ├── tail.py           # PC 语音日志文件 tail
+│   └── visibility.py     # Web 可见性裁决（debug 隐藏 + info 节流）
 └── frontend/             # Vue 3 + Vite 前端项目
     ├── package.json
     ├── vite.config.js    # dev 代理与 Vitest jsdom 配置
