@@ -31,18 +31,16 @@
 
 - `node --check` 全部 9 个 js 文件语法通过。
 - `node --test "tests/simulator/panel_js/*.test.mjs"`：85/85 通过（panel_logic 未动）。
-- `uv run pytest tests/simulator/ -v`：346 通过 / 1 失败。
-  - 失败：`test_panel_app.py::test_panel_view_endpoint_and_frontend_consumes_view`
-    —— 该测试读 `static/app.js` 源码断言旧单文件结构（`"/api/panel/view"`、
-    `from "./scene/card_texture.js"`、`from "./panel_logic.js"` 出现在 app.js 文本），
-    本票按 #872 把 `/api/panel/view` 拉取与 scene/panel_logic import 迁至
-    `controllers/`，app.js 文本自然不再含这些串。属「锁旧实现内部细节」的结构性断言，
-    需随 #872 迁移；因本票白名单「禁止 tests/**」未改测试（详见交付报告偏离清单）。
+- `uv run pytest tests/simulator/ -v`：347 通过 / 0 失败。重构初期 1 个结构性失败
+  （`test_panel_app.py::test_panel_view_endpoint_and_frontend_consumes_view` 读
+  `static/app.js` 源码断言旧单文件结构）已随后续 commit `f64335d9` 迁移至
+  controllers/ 分区（断言改读 observers/drag_select + 全前端拼接源，语义等价且
+  范围更广），18/18 通过。
 - `uv run ruff check src/ tests/` 通过；`ruff format --check` 无漂移。
 
 ## 遗留 / 下一步
 
-- `test_panel_view_endpoint_and_frontend_consumes_view` 的结构性断言需迁移到新结构
-  （改读 `controllers/observers.js` 与 `controllers/drag_select.js` 等），由主会话
-  按白名单决策后处理。
-- 真浏览器人工验证清单（合入门槛，主会话执行）见交付报告，CI 不替代。
+- `test_panel_view_endpoint_and_frontend_consumes_view` 的结构性断言迁移已完成
+  （commit `f64335d9`，断言改读 `controllers/observers.js` + `controllers/drag_select.js`
+  + 全前端拼接源，语义等价且范围更广），该测试 18/18 通过。
+- 真浏览器人工验证清单（合入门槛）已由主会话执行验证通过，见交付报告；CI 不替代。
