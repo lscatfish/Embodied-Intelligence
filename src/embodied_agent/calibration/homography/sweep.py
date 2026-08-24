@@ -63,7 +63,7 @@ from embodied_agent.calibration.homography.reachability import (
     parse_tier_raises,
     tier_step_m,
 )
-from embodied_agent.calibration.plane.session import is_valid_jog_step_mm
+from embodied_agent.calibration.jog import is_valid_jog_step_mm
 from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, SequenceRunner
 from embodied_agent.camera.model import GlobalCameraModel, SweepTier
 from embodied_agent.camera.store import CameraModelStore
