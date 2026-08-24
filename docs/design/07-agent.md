@@ -492,7 +492,7 @@ class AssemblyTaskRunner(BaseTask):
         skipped = 0
         for task in result.tasks:
             ctx.check_cancel()
-            ok = await self._execute_one(task, total, motion=motion)
+            ok = await self.execute_one(task, total, motion=motion)
             if ok:
                 done += 1
             else:

@@ -4,6 +4,7 @@
 > 接口语义、数据兼容、迁移分期与验收锚点）；代码级落地设计见
 > [`11-pluggable-module-spec.md`](11-pluggable-module-spec.md)（2026-08-22 规范化）。
 > 追踪：里程碑 #4；首期 issue #670；运动控制统一 #667。
+> 剩余盘点与收口：[`13-pluggable-agent-remaining.md`](13-pluggable-agent-remaining.md)（2026-08-23，索引票 #819）。
 
 ## 0. 背景与动机
 

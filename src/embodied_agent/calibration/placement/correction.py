@@ -9,6 +9,7 @@ relative_correction，`RigidCorrection` 仅内部消费 import）与指纹解析
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ from embodied_agent.atomic_io import (
     write_session_marker,
 )
 from embodied_agent.camera.store import effective_camera_model
+from embodied_agent.runtime_config import RuntimeConfigError, RuntimeConfigItem
 from robot_protocol.compensation_math import RigidCorrection  # 内部消费：样本/均值求解的类型与构造
 from robot_protocol.pose import (
     RobotPose,
@@ -325,8 +327,65 @@ def resolve_calibration_fingerprints(
     return fingerprints
 
 
+# ─── 现场配置项描述符（规范 §4 注册表 + 组合根，#813） ───
+# calibration/placement_correction 目录的补建/校验知识归属本模块（owner），
+# runtime_config 只认契约。校验语义自 runtime_config 搬回（#813），文案逐位保持：
+# ``path`` 为 placement_correction 目录（= PlacementCorrectionStore(path.parent).root）。
+
+
+def _create_placement_correction_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+
+
+def _validate_placement_correction(path: Path) -> None:
+    """放置校正数据完整性：设置/会话标记/样本 UUID 与文件名一致/证据哈希链。"""
+    store = PlacementCorrectionStore(path.parent)
+    try:
+        settings = store.load_settings()
+        margin = settings["approach_margin_mm"]
+        if margin < 0.5 or margin > 10.0 or margin * 2 % 1 > 1e-9:
+            raise ValueError("微调起始余量越界")
+        store.load_session_marker()
+        samples = store.load_samples()
+        for sample in samples:
+            if str(UUID(sample.id)) != sample.id:
+                raise ValueError("样本 ID 不是规范 UUID")
+        actual_sample_ids = {path.stem for path in store.samples_dir.glob("*.json")}
+        if actual_sample_ids != {sample.id for sample in samples}:
+            raise ValueError("样本 ID 与文件名不一致")
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        raise RuntimeConfigError(f"放置校正数据格式无效: {store.root}") from exc
+
+    root = store.root.resolve()
+    for sample in samples:
+        for kind in ("block", "tray"):
+            binding = sample.evidence.get(kind)
+            if not isinstance(binding, dict):
+                raise RuntimeConfigError(f"放置校正证据绑定缺失: {sample.id}/{kind}")
+            relative = Path(str(binding.get("path", "")))
+            expected_hash = binding.get("sha256")
+            if relative.is_absolute() or ".." in relative.parts or not isinstance(expected_hash, str):
+                raise RuntimeConfigError(f"放置校正证据绑定无效: {sample.id}/{kind}")
+            target = (store.root / relative).resolve()
+            try:
+                target.relative_to(root)
+            except ValueError as exc:
+                raise RuntimeConfigError(f"放置校正证据路径越界: {sample.id}/{kind}") from exc
+            if not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest() != expected_hash:
+                raise RuntimeConfigError(f"放置校正证据文件或哈希无效: {sample.id}/{kind}")
+
+
+PLACEMENT_CORRECTION_CONFIG_ITEM = RuntimeConfigItem(
+    key="calibration/placement_correction",
+    kind="dir",
+    create_default=_create_placement_correction_dir,
+    validate=_validate_placement_correction,
+)
+
+
 __all__ = [
     "DEFAULT_CALIBRATION_ROOT",
+    "PLACEMENT_CORRECTION_CONFIG_ITEM",
     "PlacementCorrectionStore",
     "PlacementSample",
     "mean_correction",

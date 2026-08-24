@@ -8,7 +8,7 @@
 // 投影数学单一来源留在 Python render/camera.py（issue #752 架构约束）：JS 不重新
 // 推导内参/外参——fx/fy/cx/cy 从出图请求直传（camera_math.js 只做矩阵组装），
 // view_matrix 由 CameraView 在 Python 组装后随请求上传，JS 直设相机矩阵。
-// 光照参数唯一数据源在 lights.js（#747 光影模式预设，PR-2）；实体材质为
+// 光照参数唯一数据源在 lights.js（#795 双光源模型：环境光预设 × 腕部光）；实体材质为
 // MeshStandardMaterial（PBR，entities.js），材质档案切换属 PR-3。
 //
 // 坐标系（docs/design/coordinate-system.md）：视图位姿全部在机器人基坐标系
@@ -20,7 +20,8 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { BACKGROUND_COLOR, buildEntities } from "./entities.js";
 import { refreshCardTexture } from "./card_texture.js";
 import { projectionMatrixFromIntrinsics } from "./camera_math.js";
-import { applyLighting, createLights } from "./lights.js";
+import { createDistortionPass, isZeroDistortion } from "./distortion.js";
+import { applyLighting, applyWristLight, attachWristLight, createLights } from "./lights.js";
 import { applyMaterials } from "./materials.js";
 
 /**
@@ -84,8 +85,9 @@ export function createScene(container, { width, height, interactive }) {
   }
   scene.add(baseGroup);
 
-  // 光照（#752 PR-2 / #747 光影模式）：挂基系根组、基系坐标，两宿主同一组参数；
-  // 预设表唯一数据源在 lights.js（初始 = default 标准顶光）
+  // 光照（#795 双光源模型）：环境光层挂基系根组、基系坐标，两宿主同一组参数；
+  // 环境档预设表唯一数据源在 lights.js（初始 = default 标准顶光）。腕部光层在
+  // 实体首帧构建后挂工具头相机盒（applyView 内 attachWristLight）
   const lights = createLights(baseGroup);
 
   return { renderer: glRenderer, scene, camera, controls, baseGroup, camRig, entities: null, lights };
@@ -100,7 +102,12 @@ export function createScene(container, { width, height, interactive }) {
  * @param {object} view world.panel_view()（含 geometry/pose3d/工具头段）
  */
 export function applyView(scene, view) {
-  if (!scene.entities) scene.entities = buildEntities(view.geometry, scene.baseGroup);
+  if (!scene.entities) {
+    scene.entities = buildEntities(view.geometry, scene.baseGroup);
+    // 腕部光（#795）：挂工具头相机盒（随法兰动、沿光轴朝下）——相机盒首帧才存在，
+    // 故挂载在实体构建点；此后灯随相机盒每帧摆位自动移动，无需逐帧重摆
+    attachWristLight(scene.lights, scene.entities.cameraBox);
+  }
   const { tableMesh, trayGroup, slotMeshes, blockMeshes, cardMeshes, toolheadGroup, suctionColumn, suctionTip, cameraBox } =
     scene.entities;
   const wb = view.workbench;
@@ -194,9 +201,15 @@ export async function renderCapture(scene, payload) {
   // 摆位（首次同时按 view.geometry 建实体）
   applyView(scene, payload.view);
 
-  // 光影模式（#752 PR-2）：载荷带 lighting 预设 id 时切换（缺省保持当前预设）；
-  // 预设表唯一数据源 lights.js，未知 id 抛错（不静默回落）
+  // 环境光档（#795 双光源模型）：载荷带 lighting 预设 id 时切环境光层（缺省保持
+  // 当前档）；预设表唯一数据源 lights.js，未知 id 抛错（不静默回落）
   if (payload.lighting) applyLighting(scene.lights, payload.lighting);
+
+  // 腕部光层（#795：DO_00 协议为源，与环境光档正交）：载荷带 wrist_light 布尔时
+  // 切腕部光开关，绝不动环境层；须在 applyView 之后（腕部光首帧才挂上相机盒）
+  if (payload.wrist_light !== null && payload.wrist_light !== undefined) {
+    applyWristLight(scene.lights, payload.wrist_light);
+  }
 
   // 表面材质（#752 PR-3）：载荷带 materials 映射时对桌面/托盘板换材质（缺省保持
   // 当前材质）；档案唯一数据源 simulator_materials/（静态路由 fetch + 缓存），
@@ -208,6 +221,14 @@ export async function renderCapture(scene, payload) {
     await refreshCardTexture(card.slot_index, scene.entities.cardMeshes[card.slot_index].mesh);
   }
 
-  renderer.render(scene.scene, camera);
+  // 镜头畸变（#795）：非零畸变时场景渲染进离屏目标、再经 GLSL 全屏 warp 输出
+  // （scene/distortion.js；GLSL 与 project_camera 同一数学模型）；全零畸变走
+  // 直通路径零开销（默认场景红线不受影响）
+  if (!isZeroDistortion(payload.distortion)) {
+    if (!scene.distortionPass) scene.distortionPass = createDistortionPass();
+    scene.distortionPass.renderDistorted(renderer, scene.scene, camera, payload);
+  } else {
+    renderer.render(scene.scene, camera);
+  }
   return new Promise((resolve) => renderer.domElement.toBlob(resolve, "image/jpeg", 0.95));
 }

@@ -284,15 +284,17 @@ def test_panel_view_endpoint_and_frontend_consumes_view(rig) -> None:
     response = client.get("/api/panel/view")
     assert response.status_code == 200
     # issue #457：会话态场景锁由 app 层附加到视图载荷（不放 world 层 panel_view）；
-    # issue #752 PR-2：当前光影模式预设由 app 层附加 lighting 字段（渲染器实例属性）；
-    # issue #752 PR-3：表面材质映射同例附加 materials 字段。三个 app 层附加字段 pop
-    # 后，其余载荷与 panel_view() 逐字一致
+    # #795 双光源模型：环境光档/腕部光开关由 app 层附加 lighting/wrist_light 字段
+    # （渲染器实例属性）；#752 PR-3：表面材质映射同例附加 materials 字段。四个 app
+    # 层附加字段 pop 后，其余载荷与 panel_view() 逐字一致
     assert response.json()["scene_locked"] is False
     assert response.json()["lighting"] is None  # FakeJpegRenderer 无光影能力 → null
+    assert response.json()["wrist_light"] is None  # FakeJpegRenderer 无腕部光能力 → null
     assert response.json()["materials"] is None  # FakeJpegRenderer 无材质能力 → null
     view = dict(response.json())
     view.pop("scene_locked")
     view.pop("lighting")
+    view.pop("wrist_light")
     view.pop("materials")
     assert view == world.panel_view()
 

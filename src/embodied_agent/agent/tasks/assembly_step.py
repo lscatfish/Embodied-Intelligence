@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 
 # 观察位跳过阈值（米）：当前位姿与目标点位距离小于它则已在观察位，跳过 goto
 # （与建图站位去重 _STATION_DEDUP_M 同口径）
-_OBS_SKIP_TOLERANCE_M = 0.02
+OBS_SKIP_TOLERANCE_M = 0.02
 
 # 各区缺省观察位（示教点位, 标定属主）；首选观察位（issue #341）未设置时的回落；
 # 目标区与建图主站位同一定义（单一事实来源），源区主观察位无其他消费者就地定义
@@ -327,7 +327,7 @@ class AssemblyStepExecutor:
         target = self._robot.waypoint_pose(waypoint)
         if target is not None:
             pose = await self._robot.get_pose()
-            if math.dist((pose.x, pose.y, pose.z), (target.x, target.y, target.z)) < _OBS_SKIP_TOLERANCE_M:
+            if math.dist((pose.x, pose.y, pose.z), (target.x, target.y, target.z)) < OBS_SKIP_TOLERANCE_M:
                 self._log("robot", "obs_skip", f"已在观察位 {waypoint}，跳过 goto")
                 return
         await move()

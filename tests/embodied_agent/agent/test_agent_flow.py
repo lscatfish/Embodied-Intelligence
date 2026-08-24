@@ -311,7 +311,7 @@ class TestAssemblyTask:
         no_block_vm = NoBlockVm()
         no_block_vm._image_path = vm._image_path
         ctx.vision = VisionService(no_block_vm, VmDetectAdapter(no_block_vm, ctx.config))
-        robot._vm = no_block_vm  # 区域翻转同步到新 VM
+        robot._vm = no_block_vm  # 区域翻转同步到新 VM（替身私有属性，非生产 `._`，#685 豁免登记）
         runner = AssemblyTaskRunner(ctx, ctx.cancel)
         assert await runner.start() is True
         assert "GRIP" not in robot.commands
@@ -333,7 +333,7 @@ class TestAssemblyTask:
         no_tray_vm = NoTrayVm()
         no_tray_vm._image_path = vm._image_path
         ctx.vision = VisionService(no_tray_vm, VmDetectAdapter(no_tray_vm, ctx.config))
-        robot._vm = no_tray_vm
+        robot._vm = no_tray_vm  # 替身私有属性，非生产 `._`，#685 豁免登记
         runner = AssemblyTaskRunner(ctx, ctx.cancel)
         assert await runner.start() is True
         assert "GRIP" not in robot.commands
@@ -380,7 +380,7 @@ class TestAssemblyTask:
         six_vm = SixBlockVm()
         six_vm._image_path = vm._image_path
         ctx.vision = VisionService(six_vm, VmDetectAdapter(six_vm, ctx.config))
-        robot._vm = six_vm  # release() 时同步 tray_covered 状态
+        robot._vm = six_vm  # release() 时同步 tray_covered 状态（替身私有属性，非生产 `._`，#685 豁免登记）
 
         runner = AssemblyTaskRunner(ctx, ctx.cancel)
         assert await runner.start() is True
@@ -543,7 +543,7 @@ class TestOrchestrator:
         async with drive_orchestrator(orch):
             await ctx.speech.emit_asr("启动场景识别")
             assert orch.state == AgentState.IDLE
-            assert orch._current_task is None
+            assert orch.current_task is None
 
     @pytest.mark.asyncio
     async def test_wakeup_after_all_done_starts_new_round(self, tmp_path):
@@ -551,14 +551,15 @@ class TestOrchestrator:
         ctx, vm, robot = make_ctx(tmp_path, intent="task1")
         orch = AgentOrchestrator(ctx)
         orch.state = AgentState.ALL_DONE
-        orch._done.update(("task1", "task2"))
+        orch.mark_task_done("task1")
+        orch.mark_task_done("task2")
         ctx.workspace.record_placement("red", "yellow", (0.0, 0.0), confirmed=True)
 
         async with drive_orchestrator(orch):
             await ctx.speech.emit_wakeup()
 
             assert orch.state == AgentState.WAITING
-            assert not orch._done
+            assert not orch.completed_tasks
             assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == set()
 
     @pytest.mark.asyncio
@@ -566,13 +567,13 @@ class TestOrchestrator:
         """WAITING 下语音"复位"：机器人复位 + 状态复位 + 播报 + 回 IDLE。"""
         ctx, vm, robot = make_ctx(tmp_path, intent="reset")
         orch = AgentOrchestrator(ctx)
-        orch._done.add("task1")
+        orch.mark_task_done("task1")
         async with drive_orchestrator(orch):
             await ctx.speech.emit_wakeup()
             await ctx.speech.emit_asr("复位")
 
             assert "MOVEJ" in robot.commands
-            assert not orch._done
+            assert not orch.completed_tasks
             assert orch.state == AgentState.IDLE
             assert any("已复位" in s for s in ctx.speech.spoken)
 
@@ -607,12 +608,12 @@ class TestOrchestrator:
         async with drive_orchestrator(orch):
             await ctx.speech.emit_wakeup()
             await ctx.speech.emit_asr("启动场景识别")
-            await orch._current_task
+            await orch.current_task
 
             assert any("任务执行出错" in s for s in ctx.speech.spoken)
             assert "MOVEJ" in robot.commands
             assert orch.state == AgentState.IDLE
-            assert orch._current_task is None
+            assert orch.current_task is None
 
     @pytest.mark.asyncio
     async def test_task_exception_speak_failure_does_not_block_recovery(self, tmp_path):
@@ -633,11 +634,11 @@ class TestOrchestrator:
         async with drive_orchestrator(orch):
             await ctx.speech.emit_wakeup()
             await ctx.speech.emit_asr("启动场景识别")
-            await orch._current_task
+            await orch.current_task
 
             assert "MOVEJ" in robot.commands
             assert orch.state == AgentState.IDLE
-            assert orch._current_task is None
+            assert orch.current_task is None
 
 
 class TestFuzzyStopPriority:

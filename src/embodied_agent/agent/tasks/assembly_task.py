@@ -132,7 +132,7 @@ class AssemblyTaskRunner(BaseTask):
         skipped = 0
         for task in result.tasks:
             self._cancel.checkpoint()
-            ok = await self._execute_one(task, total, motion=motion)
+            ok = await self.execute_one(task, total, motion=motion)
             if ok:
                 done += 1
             else:
@@ -159,7 +159,7 @@ class AssemblyTaskRunner(BaseTask):
 
     # ─── 单条装配指令 ───
 
-    async def _execute_one(self, task: AssemblyTask, total: int, *, motion) -> bool:
+    async def execute_one(self, task: AssemblyTask, total: int, *, motion) -> bool:
         """执行一条装配指令（抓 block_color 放到 target_color）。返回是否成功。"""
         ctx = self.ctx
         block_color = to_zh(task.block_color)

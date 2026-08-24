@@ -2,19 +2,22 @@
 
 含 drift 修复锁：AppConfig.speech_url 默认必须是 PC 本机端点
 （原默认 192.168.1.153 是历史残留，与 gui 旧硬编码不一致）。
+
+值对象随依赖方向下沉到骨架层 net/（issue #815）：speech 与 config 均向下消费，
+不留 re-export 转发层；测试与模块同生共死，随归属迁入 tests/embodied_agent/net/。
 """
 
 from __future__ import annotations
 
 from embodied_agent.config import AppConfig
-from embodied_agent.speech.client import SpeechClient
-from embodied_agent.speech.config import SpeechConfig
-from embodied_agent.speech.endpoints import (
+from embodied_agent.net.speech_endpoints import (
     DEFAULT_SPEECH_ENDPOINTS,
     PC_SPEECH_HOST,
     SPEECH_HTTP_PORT,
     SpeechEndpoints,
 )
+from embodied_agent.speech.client import SpeechClient
+from embodied_agent.speech.config import SpeechConfig
 
 
 def test_default_endpoints_values():
@@ -24,9 +27,9 @@ def test_default_endpoints_values():
     assert endpoints.box_url("10.0.0.5") == "http://10.0.0.5:8765"
 
 
-def test_port_single_sourced_from_speech_config_default():
-    """端口数字的唯一字面来源是 SpeechConfig.pc_http_port 默认值。"""
-    assert SPEECH_HTTP_PORT == SpeechConfig.model_fields["pc_http_port"].default
+def test_port_single_sourced_from_net_constant():
+    """端口数字唯一字面来源是 net/speech_endpoints.py 常量，SpeechConfig 默认值引用它。"""
+    assert SpeechConfig.model_fields["pc_http_port"].default == SPEECH_HTTP_PORT
 
 
 def test_url_for_location_mapping():
