@@ -33,6 +33,7 @@ from typing import Any, Callable
 import numpy as np
 
 from embodied_agent.calibration.homography.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
+from embodied_agent.calibration.jog import is_valid_jog_step_mm
 from embodied_agent.calibration.plane.collector import PlaneSampleCollector
 from embodied_agent.calibration.plane.errors import PlaneCalibrationError
 from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, SequenceRunner
@@ -42,20 +43,6 @@ from embodied_agent.vision.opencv.detection_service import DetectionService
 from robot_protocol.colors import to_en
 from robot_protocol.pose import RobotPose, quaternion_angle_deg
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS
-
-# 平移点动步长表（mm）：z 高度用户逐档控制，细步防撞（原复用垂直度尖点表，#648 尖点下线后本地化）
-JOG_TRANSLATION_STEPS_MM = (0.5, 1.0, 2.0, 5.0, 10.0)
-
-
-def is_valid_jog_step_mm(step_mm: float) -> bool:
-    """会话内平移点动步长合法性：步长表首尾闭区间（issue #667 期 4b）。
-
-    统一面板（ArmMovePanel）步长滑块为自由整数值，白名单粒度退役；安全上限
-    不变——超过表内最大档（10mm）依旧拒绝（贴近工件触摸时大步长危险）。
-    homography/plane 两会话共用本单点实现。
-    """
-    return JOG_TRANSLATION_STEPS_MM[0] <= step_mm <= JOG_TRANSLATION_STEPS_MM[-1]
-
 
 # 网格扫默认基础步长（复用既有 9 点标定配置口径，mm）
 DEFAULT_GRID_STEP_MM = 40.0
@@ -594,7 +581,6 @@ class PlaneCalibrationService:
 
 __all__ = [
     "DEFAULT_GRID_STEP_MM",
-    "JOG_TRANSLATION_STEPS_MM",
     "MIN_SLOTS_FOR_COVERAGE",
     "MIN_SLOT_SAMPLES",
     "PLANE_SEQUENCE",
