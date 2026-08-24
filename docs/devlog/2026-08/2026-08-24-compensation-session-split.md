@@ -69,6 +69,6 @@
 ## 遗留问题
 
 - session.py 拆后行数高于 issue 预估：issue 基线为 1765 行（旧 building），实际
-  HEAD 基线 2045 行（building 后续合入约 280 行），拆出 models.py 267 行 + report.py
-  198 行后 session.py 仍约 1640 行，未达「≤1300」验收的旧基线预期；已拆内容即
+  HEAD 基线 2045 行（building 后续合入约 280 行），拆出 models.py 269 行 + report.py
+  200 行后 session.py 仍 1643 行，未达「≤1300」验收的旧基线预期；已拆内容即
   issue 定稿的三节，无遗漏可再拆项。详见交付报告偏离清单。
