@@ -44,7 +44,7 @@ WORDING_HEALTH_MONITOR = SpeechProbeWording(
     unreachable="未连接",
     check_error="检查异常: {error}",
 )
-# 本地语音服务管理器（speech_service.py）：/api/speech/status PC 模式
+# 本地语音服务管理器（speech/service.py）：/api/speech/status PC 模式
 WORDING_LOCAL_SERVICE = SpeechProbeWording(
     ready="已就绪",
     not_ready="服务未就绪（模型检查失败）",
