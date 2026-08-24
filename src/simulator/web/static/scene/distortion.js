@@ -60,9 +60,10 @@ const FRAG = /* glsl */ `
 /**
  * 畸变后处理 pass（按出图分辨率懒建/复用离屏目标与全屏几何）。
  *
- * 用法：renderCapture 在畸变非零时调用 renderDistorted 替代直接
- * renderer.render——内部先把场景渲染进离屏目标（MSAA 4× 对齐宿主 antialias），
- * 再全屏 warp 到画布。实例按 (renderer) 持有一份即可，尺寸变化自动重建目标。
+ * 用法（拟真渲染统一出图链）：调用方把**无畸变图**渲进 ensureTarget 的离屏目标
+ * （光栅 = 场景经 finish 收尾后落图；路径追踪 = 降噪+收尾后落图），再
+ * warpToCanvas 全屏 warp 上屏。两引擎同一出口（同一 GLSL 数学、同一色彩空间
+ * 语义：离屏目标保持线性，warp 上屏时 colorspace_fragment 补输出变换）。
  */
 export function createDistortionPass() {
   let target = null; // THREE.WebGLRenderTarget（懒建，尺寸变化重建）
@@ -89,28 +90,18 @@ export function createDistortionPass() {
   });
   quadScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material));
 
-  /**
-   * 场景 → 畸变出图（渲染进当前画布）。
-   *
-   * @param {THREE.WebGLRenderer} renderer
-   * @param {THREE.Scene} scene
-   * @param {THREE.Camera} camera 已设好投影/视图矩阵的出图相机
-   * @param {object} payload CapturePayload（distortion 五系数 + 内参 + 分辨率）
-   */
-  function renderDistorted(renderer, scene, camera, payload) {
-    const [k1, k2, p1, p2, k3] = payload.distortion;
-    const w = payload.width;
-    const h = payload.height;
+  /** 懒建/复用离屏目标（samples=4：WebGL2 离屏 MSAA，对齐宿主 antialias:true）。 */
+  function ensureTarget(w, h) {
     if (!target || target.width !== w || target.height !== h) {
       if (target) target.dispose();
-      // samples=4：WebGL2 离屏 MSAA，对齐宿主 antialias:true（#752 PR-4 裁决的
-      // 抗锯齿口径在畸变路径不降级）
       target = new THREE.WebGLRenderTarget(w, h, { samples: 4 });
     }
-    renderer.setRenderTarget(target);
-    renderer.render(scene, camera);
-    renderer.setRenderTarget(null);
+    return target;
+  }
 
+  /** 把离屏目标里的图按载荷畸变系数 warp 到画布（读 ensureTarget 的当前内容）。 */
+  function warpToCanvas(renderer, payload) {
+    const [k1, k2, p1, p2, k3] = payload.distortion;
     const u = material.uniforms;
     u.tDiffuse.value = target.texture;
     u.k1.value = k1;
@@ -122,11 +113,11 @@ export function createDistortionPass() {
     u.fy.value = payload.fy;
     u.cx.value = payload.cx;
     u.cy.value = payload.cy;
-    u.resolution.value.set(w, h);
+    u.resolution.value.set(payload.width, payload.height);
     renderer.render(quadScene, quadCamera);
   }
 
-  return { renderDistorted };
+  return { ensureTarget, warpToCanvas };
 }
 
 /** 畸变五系数是否全零（全零 = 无畸变，renderCapture 走直通路径不进后处理）。 */

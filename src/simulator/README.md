@@ -32,18 +32,13 @@ src/simulator/
 uv sync --extra speech --extra dev --extra vision
 ```
 
-### 1. 放 three.js vendor（只需一次，有网环境执行）
+### 1. three.js vendor（clone 即有；重抓见 web/README.md）
 
-前端无构建、无 npm，three.js 以 ES module 直接 vendor 到本地且 **gitignore 不入库**
-（现场无网可跑）。缺失时页面会提示本 README：
-
-```bash
-mkdir -p src/simulator/web/static/vendor
-curl -L -o src/simulator/web/static/vendor/three.module.min.js \
-  https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js
-curl -L -o src/simulator/web/static/vendor/OrbitControls.js \
-  https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/controls/OrbitControls.js
-```
+前端无构建、无 npm，three.js 生态（r185 + 路径追踪依赖）以 ES module 直接 vendor 到
+本地且**已入库（git 跟踪），clone 即有**（现场无网可跑）；缺失时页面会提示 README。
+重抓命令（有网环境执行：three r185 双件 `three.module.min.js`/`three.core.min.js` +
+OrbitControls + Pass.js，及两库 `three-gpu-pathtracer`/`three-mesh-bvh` 的 npm tgz
+解包 src/）见 `web/README.md`「运行前提：vendor three.js 生态」。
 
 ### 2. 一键启动三件套
 

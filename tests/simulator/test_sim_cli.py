@@ -134,6 +134,8 @@ def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path):
             lighting=None,
             wrist_light=None,
             materials=None,
+            engine=None,
+            pt_samples=None,
             width=3072,
             height=2048,
         ):
@@ -142,7 +144,17 @@ def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path):
             self._lighting = lighting
             self._wrist_light = wrist_light
             self._materials = materials
+            self._engine = engine
+            self._pt_samples = pt_samples
             constructed.append(self)
+
+        @property
+        def engine(self):
+            return self._engine
+
+        @property
+        def pt_samples(self):
+            return self._pt_samples
 
         @property
         def lighting(self):
@@ -167,6 +179,10 @@ def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path):
 
     monkeypatch.setattr(runner_module, "WebGLRenderer", SpyingRenderer)
     monkeypatch.setattr(runner_module, "load_lighting_preset", lambda: "dim")
+    # 出图引擎接线（拟真渲染）：CAPTURE 吃 load_render_config，面板预览恒 raster
+    from simulator.config.mount import RenderConfig
+
+    monkeypatch.setattr(runner_module, "load_render_config", lambda: RenderConfig(engine="pathtrace", pt_samples=8))
 
     started: list[SimEndpoints] = []
 
@@ -198,6 +214,11 @@ def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path):
             # 分辨率：CAPTURE 全分辨率、面板预览 768×512（issue #642）
             assert constructed[0].camera.width == 3072
             assert constructed[1].camera.width == 768
+            # 出图引擎（拟真渲染）：CAPTURE = render 节配置（pathtrace + 采样数），
+            # 面板预览恒 raster（交互轮询路径不吃路径追踪耗时）
+            assert constructed[0].engine == "pathtrace"
+            assert constructed[0].pt_samples == 8
+            assert constructed[1].engine == "raster"
             async with httpx.AsyncClient(trust_env=False) as http:
                 assert (await http.get(f"{endpoints.panel_url}/api/render/lighting")).json() == {"preset": "dim"}
                 response = await http.post(
@@ -234,7 +255,16 @@ def test_run_sim_webgl_renderers_receive_materials_preset(monkeypatch, tmp_path)
         """记录构造参数与 set_materials 切换的替身（渲染仍走 FakeJpegRenderer）。"""
 
         def __init__(
-            self, camera=None, page_url=None, lighting=None, wrist_light=None, materials=None, width=3072, height=2048
+            self,
+            camera=None,
+            page_url=None,
+            lighting=None,
+            wrist_light=None,
+            materials=None,
+            engine=None,
+            pt_samples=None,
+            width=3072,
+            height=2048,
         ):
             super().__init__(width=width, height=height)
             self.camera = camera
@@ -331,7 +361,16 @@ def test_run_sim_do00_light_commands_link_renderers(monkeypatch, tmp_path):
         """记录构造 lighting/wrist_light 初值与切换的替身（渲染仍走 FakeJpegRenderer）。"""
 
         def __init__(
-            self, camera=None, page_url=None, lighting=None, wrist_light=None, materials=None, width=3072, height=2048
+            self,
+            camera=None,
+            page_url=None,
+            lighting=None,
+            wrist_light=None,
+            materials=None,
+            engine=None,
+            pt_samples=None,
+            width=3072,
+            height=2048,
         ):
             super().__init__(width=width, height=height)
             self.camera = camera

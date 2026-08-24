@@ -86,9 +86,23 @@ dev 组依赖（aiohttp、filelock、mypy、pytest 系、ruff、pytest-asyncio�
 - `tests/embodied_agent/data/kws_samples/`：唤醒词评测样本（自录音）
 - `tests/` 下其余测试数据（现场拍摄照片等）
 
+### 3.3 随仓分发的第三方前端库（A 类，vendor three.js 生态，保留各自 MIT 许可）
+
+仿真器 Web 面板/出图页无构建、无 npm，three.js 生态以 ES module 直接 vendor 到
+`src/simulator/web/static/vendor/`（**已 git 跟踪入库，clone 即有**；2026-08-24 随路径
+追踪出图引擎升级扩充，获取方式见 `src/simulator/web/README.md`）。属第三方代码随仓
+分发——**不并入 Apache-2.0**，各自保留 MIT 许可与版权声明（vendor 目录内 LICENSE /
+文件头版权即满足 MIT 署名义务）：
+
+| 库 | 版本 | 许可证 | 备注 |
+|---|---|---|---|
+| three.js | r185 | MIT | 主件 `three.module.min.js` + 核心件 `three.core.min.js`（r185 起主件的同目录依赖）+ examples 的 `OrbitControls.js` / `Pass.js`；Copyright 2010-2026 Three.js Authors |
+| three-gpu-pathtracer | 0.0.24 | MIT | 作者 Garrett Johnson（GitHub `gkjohnson`，同名仓库）；vendor 源码入库分发 `src/simulator/web/static/vendor/three-gpu-pathtracer/`（src/ 全树 + LICENSE） |
+| three-mesh-bvh | 0.9.14 | MIT | 同作者（gkjohnson）同许可同形式；`src/simulator/web/static/vendor/three-mesh-bvh/`（src/ 全树 + LICENSE） |
+
 ## 4. 合规说明
 
-**A 类（仓库内）**：全部随 Apache-2.0 发布，无额外动作。
+**A 类（仓库内）**：自产代码/素材随 Apache-2.0 发布，无额外动作；随仓分发的第三方 vendor（three.js 生态，§3.3）**各自保留 MIT 许可**，由 vendor 目录内 LICENSE/版权头满足署名义务。
 
 **B 类（依赖）——本项目为纯源码开源（GitHub 仓库），不打包发布独立二进制/安装包**，安装期依赖由用户侧 `uv sync` 从镜像拉取，仓库不重新分发依赖代码，因此 piper-tts（GPL-3.0）与 azure SDK（专有）均**不触发再分发义务**。仅作记录：
 

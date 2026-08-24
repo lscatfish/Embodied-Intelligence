@@ -12,12 +12,16 @@ from render_testkit import webgl_available
 from simulator.config.mount import (
     DEFAULT_LIGHTING_PRESET,
     DEFAULT_MATERIALS,
+    DEFAULT_PT_SAMPLES,
+    DEFAULT_RENDER_ENGINE,
     CollisionLimits,
+    RenderConfig,
     ToolheadMount,
     load_camera_distortion,
     load_collision_limits,
     load_lighting_preset,
     load_materials,
+    load_render_config,
     load_toolhead_mount,
     save_camera_distortion,
     save_toolhead_mount,
@@ -451,6 +455,55 @@ def test_materials_allows_unknown_profile_name(tmp_path) -> None:
     path = tmp_path / "simulator.yaml"
     path.write_text("materials:\n  table: custom_material\n", encoding="utf-8")
     assert load_materials(path)["table"] == "custom_material"
+
+
+# ---------- 出图渲染配置（render 节，拟真渲染 2026-08-24） ----------
+
+
+def test_render_config_missing_file_returns_default(tmp_path) -> None:
+    """文件缺失 → 内置默认（pathtrace 引擎 + 默认采样数）。"""
+    config = load_render_config(tmp_path / "simulator.yaml")
+    assert config.engine == DEFAULT_RENDER_ENGINE == "pathtrace"
+    assert config.pt_samples == DEFAULT_PT_SAMPLES
+
+
+def test_render_config_section_missing_returns_default(tmp_path) -> None:
+    """有文件但无 render 节 → 默认。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("camera:\n  dx: 0.1\n", encoding="utf-8")
+    assert load_render_config(path) == RenderConfig()
+
+
+def test_render_config_reads_engine_and_samples(tmp_path) -> None:
+    """合法节 → 逐字段读出。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("render:\n  engine: raster\n  pt_samples: 32\n", encoding="utf-8")
+    assert load_render_config(path) == RenderConfig(engine="raster", pt_samples=32)
+
+
+def test_render_config_rejects_unknown_engine(tmp_path) -> None:
+    """引擎不在白名单（RENDER_ENGINES 服务端单一来源）→ SimulatorError。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("render:\n  engine: raycast\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="render.engine"):
+        load_render_config(path)
+
+
+def test_render_config_rejects_bad_samples(tmp_path) -> None:
+    """采样数非正整数（零/负/浮点/bool/字符串）→ SimulatorError。"""
+    path = tmp_path / "simulator.yaml"
+    for bad in ("0", "-4", "1.5", "true", "many"):
+        path.write_text(f"render:\n  pt_samples: {bad}\n", encoding="utf-8")
+        with pytest.raises(SimulatorError, match="render.pt_samples"):
+            load_render_config(path)
+
+
+def test_render_config_rejects_unknown_key(tmp_path) -> None:
+    """未知键 → SimulatorError（节白名单，不静默回落）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("render:\n  quality: high\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="render"):
+        load_render_config(path)
 
 
 # ---------- 接线：面板帧预览分辨率（issue #642 / #752） ----------

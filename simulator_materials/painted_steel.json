@@ -6,5 +6,6 @@
   "metalness": 0.2,
   "roughness": 0.5,
   "clearcoat": 0.6,
-  "clearcoatRoughness": 0.2
+  "clearcoatRoughness": 0.2,
+  "texture": "steel"
 }

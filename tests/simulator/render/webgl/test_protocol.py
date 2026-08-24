@@ -80,6 +80,10 @@ def test_capture_payload_as_evaluate_args_serializes_fields() -> None:
         "materials": None,
         # 镜头畸变五系数（#795）：缺省 None = 无畸变（出图页跳过后处理 pass）
         "distortion": None,
+        # 出图引擎（拟真渲染）：缺省 None/"raster" = 光栅；"pathtrace" = 路径追踪
+        "engine": None,
+        # 路径追踪采样数：缺省 None = JS 侧默认
+        "pt_samples": None,
     }
     assert replace(payload, lighting="dim").as_evaluate_args()["lighting"] == "dim"
     assert replace(payload, wrist_light=False).as_evaluate_args()["wrist_light"] is False
