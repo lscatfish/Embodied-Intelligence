@@ -7,20 +7,37 @@ layout_store=None, capture_renderer=None)`（REST 快照/裁判操作/机械臂�
 启动归 CLI ticket（issue #408），默认地址常量 `PANEL_DEFAULT_HOST` /
 `PANEL_DEFAULT_PORT`（8090）在 `app.py`。
 
-## 运行前提：vendor three.js
+## 运行前提：vendor three.js 生态
 
-前端无构建、无 npm；three.js 以 ES module 直接 vendor 到本地（**gitignore
-不入库**，现场无网可跑）。缺失时页面会提示本 README。
+前端无构建、无 npm；three.js 及路径追踪依赖以 ES module 直接 vendor 到本地
+（**已入库（git 跟踪），clone 即有**，现场无网可跑）。缺失时页面会提示本 README。
 
-获取步骤（有网环境执行一次即可，版本固定 r170）：
+获取步骤（有网环境执行一次即可；版本固定 three r185）：
 
 ```bash
 # 在仓库根目录
 mkdir -p src/simulator/web/static/vendor
+# three r185 双件：three.module.min.js 内部 `import ... from "./three.core.min.js"`，
+# 两个文件都要
 curl -L -o src/simulator/web/static/vendor/three.module.min.js \
-  https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js
+  https://cdn.jsdelivr.net/npm/three@0.185.0/build/three.module.min.js
+curl -L -o src/simulator/web/static/vendor/three.core.min.js \
+  https://cdn.jsdelivr.net/npm/three@0.185.0/build/three.core.min.js
 curl -L -o src/simulator/web/static/vendor/OrbitControls.js \
-  https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/controls/OrbitControls.js
+  https://cdn.jsdelivr.net/npm/three@0.185.0/examples/jsm/controls/OrbitControls.js
+curl -L -o src/simulator/web/static/vendor/Pass.js \
+  https://cdn.jsdelivr.net/npm/three@0.185.0/examples/jsm/postprocessing/Pass.js
+# 路径追踪两库：npm tgz 解包 src/ 树 + LICENSE + package.json（--strip-components=1）
+mkdir -p src/simulator/web/static/vendor/three-gpu-pathtracer \
+         src/simulator/web/static/vendor/three-mesh-bvh
+curl -L -o /tmp/three-gpu-pathtracer.tgz \
+  https://registry.npmjs.org/three-gpu-pathtracer/-/three-gpu-pathtracer-0.0.24.tgz
+tar -xzf /tmp/three-gpu-pathtracer.tgz -C src/simulator/web/static/vendor/three-gpu-pathtracer \
+  --strip-components=1 package/src package/LICENSE package/package.json
+curl -L -o /tmp/three-mesh-bvh.tgz \
+  https://registry.npmjs.org/three-mesh-bvh/-/three-mesh-bvh-0.9.14.tgz
+tar -xzf /tmp/three-mesh-bvh.tgz -C src/simulator/web/static/vendor/three-mesh-bvh \
+  --strip-components=1 package/src package/LICENSE package/package.json
 ```
 
 放置后目录形态：
@@ -42,15 +59,30 @@ static/
                         # + 腕部光 WRIST_LIGHT/attachWristLight/applyWristLight（DO_00
                         # 协议独占开关，挂工具头相机盒）——createLights/applyLighting 光照
                         # 装配（面板页与出图页共用）
+    materials.js        # 表面材质档案消费（#752 PR-3）：校验/工厂/applyMaterials 归属校验
+    pathtrace/          # 路径追踪出图引擎（拟真渲染）：index.js 单发出图编排 + lights.js
+                        # PT 光配装（IBL 环境 + 矩形面积光）+ post.js 智能降噪
+    textures/           # 程序纹理族（拟真渲染）：prng.js 噪声基元 / paper.js 纸纹理 /
+                        # steel.js 喷漆钢板 / grain.js 方块颗粒 / tray_print.js 托盘打印纹
+                        # decal + index.js 纹理族注册表
+    post/               # post/finish.js 镜头收尾 pass（暗角 + 固定颗粒，两引擎共用）
   panel_logic.js        # 拖拽纯逻辑模块（issue #487，node 单测覆盖，见下）
   package.json          # {"type": "module"}：使 node 按 ES module 解析 panel_logic.js
-  vendor/               # gitignore，不入库
-    three.module.min.js
+  vendor/               # 已入库（git 跟踪），clone 即有
+    three.module.min.js # r185 主件（内部 import ./three.core.min.js）
+    three.core.min.js   # r185 核心件，three.module.min.js 的同目录依赖
     OrbitControls.js    # 官方 examples/jsm 版，内部 `import ... from "three"` 由 importmap 解析
+    Pass.js             # three examples 后处理基类（three/examples/jsm/postprocessing/Pass.js）
+    three-gpu-pathtracer/  # 0.0.24（MIT，src/ 全树 + LICENSE）
+    three-mesh-bvh/        # 0.9.14（MIT，src/ 全树 + LICENSE）
 ```
 
 > OrbitControls 官方文件 `import { ... } from 'three'`，index.html 的
 > importmap 把 `three` 映射到本地 `three.module.min.js`，无需改动文件内容。
+> capture.html 的 importmap 额外新增三个映射：`three/examples/jsm/postprocessing/Pass.js`
+> → `./vendor/Pass.js`、`three-mesh-bvh` → `./vendor/three-mesh-bvh/src/index.js`、
+> `three-gpu-pathtracer` → `./vendor/three-gpu-pathtracer/src/index.js`（路径追踪出图页专用，
+> 面板页 index.html 不加载）。
 
 ## 目录说明
 
@@ -138,9 +170,11 @@ static/
   侧抓放经视图轮询同样触发），AudioContext 在首次任意 pointerdown 时经一次性监听
   resume 满足自动播放策略。**拖拽钳制前端镜像（issue #503）**：拖拽过程/松手前把
   预览中心钳到隐形围栏内（工作台局部系每轴钳制，尺寸读视图 geometry），服务端为
-  权威、前端做即时镜像避免"拖出去又弹回来"的跳变。**方块按面着色（issue #503）**：
-  BoxGeometry 材质数组——局部 +Z 面用方块颜色（彩色面绑定物理面，翻转随体转向），
-  其余五面中灰（`BLOCK_SIDE_BGR` (100,100,100) 转 hex），与服务端软渲染器同语义。
+  权威、前端做即时镜像避免"拖出去又弹回来"的跳变。**方块组形态（issue #503）**：
+  方块 = 组（白色哑光本体 Box 单材质 + 局部 +Z 彩色贴纸面片，抬 0.1mm 防 z-fighting）——
+  彩色面仍绑定局部 +Z 物理面（翻转随体转向、朝上为白色本体），与真机白坯 + 顶面贴面
+  形态一致；拖拽语义 `userData.drag` 挂组，raycast 递归命中子网格（本体/贴纸）后向上
+  归一到组，摆位/高亮一律作用在组上。
   **相机画面 + 状态栏钉顶（issue #503）**：右侧栏顶部 sticky 容器（沿用侧栏底色
   不透明背景 + z-index）钉住腕部相机与状态栏，下方控制区滚动时从底下滑过。
   前端是**纯渲染 + 事件

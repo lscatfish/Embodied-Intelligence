@@ -48,6 +48,12 @@ class CapturePayload:
     materials: dict[str, str] | None = None  # {surface: 材质档案名}（simulator_materials/<名>.json）
     # 镜头畸变五系数 (k1,k2,p1,p2,k3)，None/全零 = 无畸变（#795 shader 后处理）
     distortion: tuple[float, float, float, float, float] | None = None
+    # 出图引擎（拟真渲染演进，2026-08-24 目标「分不清楚真假」）：None/"raster" =
+    # 光栅直出（默认，面板预览/测试快路径）；"pathtrace" = 路径追踪（scene/pathtrace/，
+    # 面积光连续软阴影 + IBL 环境 + 蒙特卡洛累积 + 降噪）
+    engine: str | None = None
+    # 路径追踪采样数（只随 engine="pathtrace" 消费，None 由 JS 取默认 16）
+    pt_samples: int | None = None
 
     def as_evaluate_args(self) -> dict:
         """page.evaluate 实参：字段序列化即契约（asdict 展平 dataclass）。"""

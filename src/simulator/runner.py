@@ -31,6 +31,7 @@ from simulator.config.mount import (
     load_camera_distortion,
     load_lighting_preset,
     load_materials,
+    load_render_config,
 )
 from simulator.config.settings import IMAGE_DIR_DEFAULT, ROBOT_PORT_DEFAULT, VISION_PORT_DEFAULT
 from simulator.motion.motion_executor import MotionExecutor
@@ -154,6 +155,11 @@ async def run_sim(
     # simulator_materials/）。
     lighting_preset = load_lighting_preset()
     materials_preset = load_materials()
+    # 出图渲染配置（拟真渲染）：CAPTURE 渲染器引擎/路径追踪采样数 = simulator.yaml
+    # `render` 节（load_render_config，缺省 pathtrace + 16 采样）；面板预览渲染器
+    # 恒为 raster——frame.jpeg 是交互轮询路径（issue #642 低分辨率预览），不吃
+    # 路径追踪的单帧采样累积与着色器编译耗时
+    render_config = load_render_config()
     if capture_renderer is None:
         capture_renderer = WebGLRenderer(
             camera=VirtualCamera(distortion=load_camera_distortion()),
@@ -161,6 +167,8 @@ async def run_sim(
             lighting=lighting_preset,
             wrist_light=world.toolhead.light_on,
             materials=materials_preset,
+            engine=render_config.engine,
+            pt_samples=render_config.pt_samples,
         )
     if panel_renderer is None:
         # 面板预览专用低分辨率渲染器（issue #642）：与 CAPTURE 渲染器同 HFOV/同畸变、
@@ -175,6 +183,7 @@ async def run_sim(
             lighting=lighting_preset,
             wrist_light=world.toolhead.light_on,
             materials=dict(materials_preset),
+            engine="raster",
         )
     # 运动执行器显式构造并注入 net/robot_server（issue #481：#457 面板机械臂按钮复用
     # 同一实例，保证 TCP 与面板共享同一运动语义/串行锁/STOP）；create_robot_server

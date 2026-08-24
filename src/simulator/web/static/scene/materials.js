@@ -77,6 +77,12 @@ export function parseProfile(json) {
       throw new Error(`材质档案 \`${key}\` 必须是 [0,1] 内数值，得到 ${JSON.stringify(value)}`);
     }
   }
+  // 可选键：texture = 程序纹理族名（非空字符串；族合法性由 textures/ 注册表在
+  // 应用时校验，与 lighting「未知 id 出图时抛错」同分工）
+  const texture = json.texture ?? null;
+  if (texture !== null && (typeof texture !== "string" || !texture.trim())) {
+    throw new Error(`材质档案 \`texture\` 必须是非空字符串（纹理族名），得到 ${JSON.stringify(json.texture)}`);
+  }
   return {
     name: json.name,
     label: json.label,
@@ -86,6 +92,7 @@ export function parseProfile(json) {
     roughness: json.roughness,
     clearcoat: json.clearcoat,
     clearcoatRoughness: json.clearcoatRoughness,
+    texture,
   };
 }
 
@@ -172,6 +179,15 @@ export async function applyMaterials(entities, active, THREE, opts = {}) {
     if (profile.surface !== surface) {
       throw new Error(`材质档案 ${name} 不属于表面 ${surface}（档案归属：${profile.surface}）`);
     }
-    mesh.material = materialFromProfile(profile, THREE);
+    const material = materialFromProfile(profile, THREE);
+    // 程序纹理（拟真渲染）：档案可选 `texture` 键声明纹理族（纸/喷漆钢板），
+    // 贴图集由 scene/textures/ 注册表生成（族名非法应用时抛错，不静默回落）；
+    // 动态 import 保持本模块 node 可测（纹理生成依赖 DOM canvas，仅在档案
+    // 声明纹理族且真实应用时才加载）
+    if (profile.texture) {
+      const { surfaceMaps } = await import("./textures/index.js");
+      Object.assign(material, surfaceMaps(profile.texture, THREE));
+    }
+    mesh.material = material;
   }
 }
