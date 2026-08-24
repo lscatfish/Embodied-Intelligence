@@ -19,7 +19,7 @@ from embodied_agent.speech.health_probe import WORDING_LOCAL_SERVICE, probe_spee
 
 _log = logging.getLogger(__name__)
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
+REPO_ROOT = Path(__file__).resolve().parents[5]
 
 
 class LocalSpeechServiceManager:

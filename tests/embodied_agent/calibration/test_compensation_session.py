@@ -38,13 +38,13 @@ from step_testkit import (  # noqa: E402
 
 from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation  # noqa: E402
 from embodied_agent.calibration.compensation.core import SharedYawEstimator  # noqa: E402
+from embodied_agent.calibration.compensation.models import CompensationSample  # noqa: E402
+from embodied_agent.calibration.compensation.report import build_session_view  # noqa: E402
 from embodied_agent.calibration.compensation.session import (  # noqa: E402
-    CompensationSample,
     CompensationSession,
     CompensationSessionError,
     CompensationStage,
     PlacementCompensationService,
-    build_session_view,
     observe_board_in_session,
 )
 from embodied_agent.calibration.compensation.store import ExperienceState, PlacementCompensationStore  # noqa: E402

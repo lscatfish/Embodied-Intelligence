@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 
-from embodied_agent.gui.log_ingest import LogIngestServer, parse_ingest_message
-from embodied_agent.gui.log_reader import (
+from embodied_agent.gui.logs.ingest import LogIngestServer, parse_ingest_message
+from embodied_agent.gui.logs.reader import (
     infer_agent_level,
     list_log_files,
     normalize_entry,
@@ -14,7 +14,7 @@ from embodied_agent.gui.log_reader import (
     read_before,
     read_tail,
 )
-from embodied_agent.gui.log_tail import FileLogTail, latest_log_file
+from embodied_agent.gui.logs.tail import FileLogTail, latest_log_file
 
 # ─── 归一化 ───
 
@@ -315,7 +315,7 @@ def test_ingest_start_finally_closes_handle(tmp_path, monkeypatch):
     def _boom(*args, **kwargs):  # noqa: ANN002, ANN003 - serve 替身，任意签名
         raise OSError("端口占用")
 
-    monkeypatch.setattr("embodied_agent.gui.log_ingest.serve", _boom)
+    monkeypatch.setattr("embodied_agent.gui.logs.ingest.serve", _boom)
     _run_for(srv.start())  # serve 异常被采集，finally 回收句柄
 
     # 句柄随 start 停转已释放：日志文件可删除（Windows 上未关闭文件会被锁定）
