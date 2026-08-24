@@ -99,7 +99,9 @@ packages = ["src/embodied_agent", "src/simulator", "src/robot_protocol"]
 [tool.ruff]
 line-length = 120
 target-version = "py313"
-# deploy/（盒子端 3.10 独立副本）与 hardware_refs/（外部参考代码）不参与日常检查
+# deploy/（盒子端 3.10 独立副本）与 hardware_refs/（外部参考代码）不做日常
+# check/format；注意 exclude 只拦默认扫描，显式传路径的 ruff format --check
+# 仍会命中，存量债务（#830）已格式化对齐
 exclude = ["deploy", "hardware_refs"]
 
 [tool.ruff.lint]
