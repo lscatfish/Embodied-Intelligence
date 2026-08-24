@@ -37,16 +37,6 @@ git config core.hooksPath .githooks
 > **⚠️ 坐标系与角度约定（强制）**：所有坐标、角度、旋转代码遵循
 > [`docs/design/coordinate-system.md`](docs/design/coordinate-system.md)（基/图像/世界坐标系轴向、角度符号、转换链路）。
 
-**异步架构（asyncio）+ 服务对象/任务对象 OOP**：任务对象编排，服务对象暴露高阶方法；加功能 = 给服务对象加方法 / 加任务对象。
-
-| 链路 | 端口 | 协议 | 角色 |
-| ------ | ------ | ------ | ------ |
-| AUBO 机械臂 ↔ PC | 8888 | LF 分隔 ASCII | 臂=服务端, PC=客户端 |
-| PC ↔ VisionMaster | 8000 | CRLF 分隔 ASCII | PC=客户端, VM=服务端 |
-| EAI_BOX ↔ PC | 8765 | WebSocket (JSON+PCM) | PC 端推理：盒子=客户端, PC=FastAPI 服务端 |
-| PC ↔ EAI_BOX | 8765 | HTTP/WS 语音服务 | 盒子端推理：盒子=服务端（推理在盒子 CPU）, PC=客户端 |
-| EAI_BOX → PC 日志 | 8081 | WebSocket (JSONL) | 盒子推送，PC 落盘 |
-
 > **⚠️【强制】模块文档先行**：进入任何模块目录改代码前，必须先读该目录的 `AGENTS.md`。
 
 | 模块 | 定位 | 文档 |
