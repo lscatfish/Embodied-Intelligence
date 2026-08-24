@@ -315,10 +315,16 @@ function pickDraggable(event) {
     ...Object.values(entities.blockMeshes),
     ...Object.values(entities.cardMeshes).map((e) => e.mesh),
   ];
-  const hits = raycaster.intersectObjects(candidates, false);
+  const hits = raycaster.intersectObjects(candidates, true); // 递归：方块是组（本体+贴纸子网格）
   for (const hit of hits) {
+    // 命中的可能是组的子网格（方块本体/贴纸）——向上归一到携带 drag 语义的对象
+    // （方块组），后续拖拽摆位一律作用在组上，绝不能动子网格
     let obj = hit.object;
-    const drag = obj.userData.drag ?? obj.parent?.userData.drag;
+    let drag = obj.userData.drag;
+    while (!drag && obj.parent) {
+      obj = obj.parent;
+      drag = obj.userData.drag;
+    }
     if (!drag) continue;
     // 拖拽允许判定（issue #457，纯逻辑 canDrag）：场景锁 = 总闸（锁全部拖拽）；
     // workbench.locked 只锁工作台；服务端对拖拽端点另有 409 兜底
@@ -565,7 +571,7 @@ function pickSelectable(event) {
     ...Object.values(entities.blockMeshes),
     ...Object.values(entities.cardMeshes).map((e) => e.mesh),
   ];
-  const hits = raycaster.intersectObjects(candidates, false);
+  const hits = raycaster.intersectObjects(candidates, true); // 递归：方块是组（本体+贴纸子网格）
   for (const hit of hits) {
     const drag = hit.object.userData.drag ?? hit.object.parent?.userData.drag;
     if (!drag) continue;
@@ -596,15 +602,19 @@ function selectedName(sel) {
   return "未选中";
 }
 
-// 3D 高亮：Lambert 材质（方块/托盘）用 emissive；MeshBasicMaterial（任务卡）提亮 tint
+// 3D 高亮：凡带 emissive 的材质（Standard/Physical/Lambert）统一用 emissive 提亮；
+// 方块是组（本体+贴纸），traverse 覆盖全部子网格（修复 PR-2 材质迁移后高亮对
+// Standard 材质静默失效、且方块拆组后 Group 无 material 会抛错的两处问题）
 const HIGHLIGHT_COLOR = 0xffaa00;
 function setHighlight(mesh, on) {
   if (!mesh) return;
-  const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-  for (const m of materials) {
-    if (m.isMeshLambertMaterial) m.emissive.set(on ? HIGHLIGHT_COLOR : 0x000000);
-    else if (m.isMeshBasicMaterial) m.color.set(on ? HIGHLIGHT_COLOR : 0xffffff);
-  }
+  mesh.traverse((o) => {
+    if (!o.isMesh) return;
+    const materials = Array.isArray(o.material) ? o.material : [o.material];
+    for (const m of materials) {
+      if (m.emissive) m.emissive.set(on ? HIGHLIGHT_COLOR : 0x000000);
+    }
+  });
 }
 
 // 侧栏选中面板：对象名 + 按钮可用性矩阵（selectionActions 纯逻辑，node 单测覆盖）

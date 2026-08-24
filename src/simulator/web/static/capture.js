@@ -17,6 +17,8 @@ const scene = createScene(document.getElementById("capture-container"), {
   interactive: false, // 出图页：无 OrbitControls，相机由 renderCapture 直设
 });
 
+// 调试钩子：排障时经 CDP evaluate 直达场景内部（生产链路不消费）
+window.__scene = scene;
 window.__ready = true;
 
 window.__capture = async (payload) => {

@@ -74,11 +74,13 @@ _CAMERA_KEYS = _CAMERA_MOUNT_KEYS + _CAMERA_LENS_KEYS  # camera 节白名单全�
 _SUCTION_KEYS = ("mount_drop", "tilt_sx", "tilt_sy", "rest_length")
 _COLLISION_KEYS = ("max_penetration", "max_contact_force")
 _LIGHTING_KEYS = ("preset",)  # 环境光档预设 id（#795；键集合单一数据源在 JS lights.js）
+_RENDER_KEYS = ("engine", "pt_samples")  # 出图引擎与路径追踪采样数（拟真渲染）
 # 顶层节白名单（simulator.yaml 唯一加载入口）：camera/suction 归工具头（ADR 0018），
 # collision 归运动碰撞钳制超限阈值（issue #444 票 06），lighting 归环境光档预设
-# （#795 双光源模型），materials 归表面材质激活名（issue #742 / #752 PR-3）；
+# （#795 双光源模型），materials 归表面材质激活名（issue #742 / #752 PR-3），
+# render 归出图引擎与路径追踪采样数（拟真渲染）；
 # 其余节未知即拒绝
-_KNOWN_SECTIONS = ("camera", "suction", "collision", "lighting", "materials")
+_KNOWN_SECTIONS = ("camera", "suction", "collision", "lighting", "materials", "render")
 
 # 环境光档默认预设 id（对齐 lights.js LIGHTING_PRESETS 的 default 标准顶光）
 DEFAULT_LIGHTING_PRESET = "default"
@@ -89,6 +91,17 @@ MATERIAL_SURFACES = ("table", "tray_board")
 
 # 材质激活名内置默认（档案参数唯一数据源在 simulator_materials/*.json，这里只有名）
 DEFAULT_MATERIALS = {"table": "painted_steel", "tray_board": "tray_default"}
+
+# 出图引擎（拟真渲染，2026-08-24 目标「分不清楚真假」）：raster = 光栅直出（~50ms/帧，
+# 面板预览与测试快路径）；pathtrace = 路径追踪（three-gpu-pathtracer：面积光连续软
+# 阴影 + IBL 环境 + 蒙特卡洛累积 + 降噪，RTX 5060 Laptop 实测 ~155ms/采样 @
+# 3072×2048，16 采样 ≈ 2.5s 纯采样、整帧 ≈ 3.3s 含重建/降噪/收尾）。引擎白名单是服务端单一来源（与 MATERIAL_SURFACES
+# 同模式）；面板预览渲染器恒为 raster（交互轮询路径，runner 接线）
+RENDER_ENGINES = ("raster", "pathtrace")
+DEFAULT_RENDER_ENGINE = "pathtrace"
+# 路径追踪默认采样数：16 采样 + 智能降噪在本场景（漫反射为主）已达观感收敛起点；
+# 现场可按 GPU 档位在 simulator.yaml `render.pt_samples` 调（8 快噪 / 32 慢净）
+DEFAULT_PT_SAMPLES = 16
 
 
 @dataclass(frozen=True)
@@ -275,6 +288,51 @@ def load_materials(path: Path = MOUNT_CONFIG_PATH) -> dict[str, str]:
             raise SimulatorError(f"{path}: `materials.{surface}` 必须是非空字符串（材质档案名），得到 {name!r}")
         materials[surface] = name
     return materials
+
+
+@dataclass(frozen=True)
+class RenderConfig:
+    """出图渲染配置（simulator.yaml `render` 节；拟真渲染 2026-08-24）。
+
+    engine：出图引擎（`RENDER_ENGINES` 白名单：raster 光栅直出 / pathtrace 路径
+    追踪）；pt_samples：路径追踪每帧蒙特卡洛采样数（只随 pathtrace 消费，
+    raster 忽略）。
+    """
+
+    engine: str = DEFAULT_RENDER_ENGINE
+    pt_samples: int = DEFAULT_PT_SAMPLES
+
+
+def load_render_config(path: Path = MOUNT_CONFIG_PATH) -> RenderConfig:
+    """加载出图渲染配置（simulator.yaml `render` 节）。
+
+    语义与分工（镜像 load_lighting_preset / load_materials 口径）：
+    - 文件缺失 / 无 `render` 节 → 内置默认（pathtrace 引擎 + DEFAULT_PT_SAMPLES）；
+    - 节非映射 / 未知键 → SimulatorError，不静默回落；
+    - `engine` 必须在 `RENDER_ENGINES` 白名单（服务端单一来源——JS 侧出图页按
+      载荷 engine 字段分支，不另存清单）；`pt_samples` 必须为正整数（bool 拒绝）；
+    - 只作 CAPTURE 渲染器启动配置：面板预览渲染器恒为 raster（runner 接线，
+      交互轮询路径不吃路径追踪耗时）；运行期无切换通道（引擎是渲染器构造参数，
+      改 yaml 重启生效）。
+    """
+    data = load_sim_config(path)
+    section = data.get("render")
+    if section is None:
+        return RenderConfig()
+    if not isinstance(section, dict):
+        raise SimulatorError(f"{path}: `render` 节必须是键值映射（engine / pt_samples）")
+    unknown = sorted(set(section) - set(_RENDER_KEYS))
+    if unknown:
+        raise SimulatorError(f"{path}: `render` 节存在未知键 {unknown}（合法键：{list(_RENDER_KEYS)}）")
+    engine = section.get("engine", DEFAULT_RENDER_ENGINE)
+    if not isinstance(engine, str) or engine not in RENDER_ENGINES:
+        raise SimulatorError(
+            f"{path}: `render.engine` 必须是出图引擎白名单值（{'/'.join(RENDER_ENGINES)}），得到 {engine!r}"
+        )
+    pt_samples = section.get("pt_samples", DEFAULT_PT_SAMPLES)
+    if isinstance(pt_samples, bool) or not isinstance(pt_samples, int) or pt_samples < 1:
+        raise SimulatorError(f"{path}: `render.pt_samples` 必须是正整数（路径追踪采样数），得到 {pt_samples!r}")
+    return RenderConfig(engine=engine, pt_samples=pt_samples)
 
 
 def _load_yaml_roundtrip(path: Path) -> tuple[YAML, dict]:
