@@ -14,14 +14,8 @@ case "$previous_head" in
 esac
 if [ "$hook_is_branch_checkout" = "1" ] && [ "$is_zero_head" = "1" ]; then
   [ "$(git rev-parse --git-dir)" != "$(git rev-parse --git-common-dir)" ] || exit 0
-  # codegraph 是本机开发工具，未安装时跳过（不影响 worktree 创建）
-  command -v codegraph >/dev/null 2>&1 || { printf >&2 "警告：未找到 codegraph，跳过 worktree 代码图谱初始化\n"; exit 0; }
-  # 复制主库的 codegraph 配置（若存在），保证新 worktree 用同一配置初始化
-  main_root="$(dirname "$(git rev-parse --git-common-dir)")"
-  if [ -f "$main_root/.codegraph/config.json" ]; then
-    mkdir -p .codegraph
-    cp "$main_root/.codegraph/config.json" .codegraph/config.json
-  fi
+  # codebase-memory-mcp 是本机开发工具（npm 全局安装），未安装时跳过（不影响 worktree 创建）
+  command -v codebase-memory-mcp >/dev/null 2>&1 || { printf >&2 "警告：未找到 codebase-memory-mcp，跳过 worktree 代码图谱初始化\n"; exit 0; }
   # PWD 即新 worktree 根目录
-  codegraph init
+  codebase-memory-mcp cli index_repository --repo-path "$(pwd)"
 fi

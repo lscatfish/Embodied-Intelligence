@@ -123,7 +123,7 @@ PC 主控通过 TCP/WebSocket 连接所有外设模块：
 | `src/` | 源码：`src/embodied_agent/`（Agent 主控）、`src/simulator/`（仿真世界）、`src/robot_protocol/`（中立协议底座），见"架构概览" | — |
 | `tests/` | 测试单树，按 src 三大顶层包分块（embodied_agent / simulator / robot_protocol） | 见下文 tests/ 小节 |
 | `tools/` | 独立辅助工具包（VM 冒烟服务等） | 见下文 tools/ 小节；`src/` 禁静态 import `tools/`，`tools/` 可复用 `src/` 公共能力 |
-| `.githooks/` | 随仓库提交的 git hooks：`post-checkout`（LFS 集成 + 新建 worktree 自动复制主库 `.codegraph/config.json`（若存在）并 `codegraph init`）、`pre-push`（LFS 集成） | 启用命令见「开发命令」；`--no-checkout` 建 worktree 不触发；codegraph 未安装时自动跳过，不影响 worktree 创建 |
+| `.githooks/` | 随仓库提交的 git hooks：`post-checkout`（LFS 集成 + 新建 worktree 自动 `codebase-memory-mcp cli index_repository` 建代码图谱索引）、`pre-push`（LFS 集成）；`worktree-remove.sh`（删 worktree 并同步清理 codebase-memory-mcp 索引，建议 alias `git wrm`：`git config alias.wrm '!bash "$(git rev-parse --show-toplevel)/.githooks/worktree-remove.sh"'`） | 启用命令见「开发命令」；`--no-checkout` 建 worktree 不触发；codebase-memory-mcp 未安装时自动跳过，不影响 worktree 创建 |
 | `assets/` | 预合成语音素材（`speech/*.wav`：唤醒应答"我在"、任务开始/完成播报等） | — |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案，详见其 README） | 不参与主线构建/引用/CI，仅主线无法运行时考虑 |
 | `runtime_config/` | 统一现场配置包：清单、点位、观测站位配置（`observation_stations.json`，issue #550）、运动动作分配、颜色档案、全局相机模型（`calibration/camera_model.json`，#590）、放置校正样本与证据 | 运行时生成；启动时缺失项自动补默认并警告、损坏项校验抛错（#629）；**配置项 = 可插拔描述符（`RuntimeConfigItem`）**，各 owner 模块导出、组合根 `cli.runtime_config_items()` 装配（#813） |
