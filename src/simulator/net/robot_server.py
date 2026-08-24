@@ -48,6 +48,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from robot_protocol.speed import normalize_speed_gear
@@ -63,19 +64,162 @@ from simulator.world.world import SimWorld
 
 logger = logging.getLogger(__name__)
 
-# 运动命令的参数个数（解析元数据，命令行解析属于 adapter 层职责）
-_MOTION_ARG_COUNTS = {
-    "MOVEJ": 7,
-    "MOVEL": 7,
-    "MOVE_REL": 3,
-    "ROTATE_REL": 3,
-    "DESCEND": 1,
-    "ASCEND": 1,
-}
-
 
 class _CommandError(Exception):
     """命令解析/参数错误，消息即 ERROR 响应的原因字段（如 BAD_ARGS）。"""
+
+
+def _parse_floats(args: list[str]) -> list[float]:
+    """把运动命令数值参数转 float，解析失败统一映射 BAD_ARGS。"""
+    try:
+        return [float(v) for v in args]
+    except ValueError as exc:
+        raise _CommandError("BAD_ARGS") from exc
+
+
+def _parse_absolute(args: list[str], current: RobotPose) -> RobotPose:
+    """MOVEJ/MOVEL：绝对目标位姿（x,y,z,qw,qx,qy,qz，四元数归一化校验）。"""
+    values = _parse_floats(args)
+    try:
+        qw, qx, qy, qz = normalize_quaternion((values[3], values[4], values[5], values[6]))
+    except ValueError as exc:
+        raise _CommandError("BAD_ARGS") from exc
+    return RobotPose(x=values[0], y=values[1], z=values[2], qw=qw, qx=qx, qy=qy, qz=qz)
+
+
+def _parse_relative(args: list[str], current: RobotPose) -> RobotPose:
+    """MOVE_REL：相对当前位姿平移叠加（x,y,z 增量）。"""
+    values = _parse_floats(args)
+    return RobotPose(
+        x=current.x + values[0],
+        y=current.y + values[1],
+        z=current.z + values[2],
+        qw=current.qw,
+        qx=current.qx,
+        qy=current.qy,
+        qz=current.qz,
+    )
+
+
+def _parse_rotate(args: list[str], current: RobotPose) -> RobotPose:
+    """ROTATE_REL：RPY 增量叠加（Z-Y-X 序，docs/design/coordinate-system.md §1）。"""
+    values = _parse_floats(args)
+    qw, qx, qy, qz = rpy_to_quaternion(current.rx + values[0], current.ry + values[1], current.rz + values[2])
+    return RobotPose(x=current.x, y=current.y, z=current.z, qw=qw, qx=qx, qy=qy, qz=qz)
+
+
+def _parse_descend(args: list[str], current: RobotPose) -> RobotPose:
+    """DESCEND：沿当前姿态 z 负向移动指定距离。"""
+    values = _parse_floats(args)
+    return RobotPose(
+        x=current.x,
+        y=current.y,
+        z=current.z - values[0],
+        qw=current.qw,
+        qx=current.qx,
+        qy=current.qy,
+        qz=current.qz,
+    )
+
+
+def _parse_ascend(args: list[str], current: RobotPose) -> RobotPose:
+    """ASCEND：沿当前姿态 z 正向移动指定距离。"""
+    values = _parse_floats(args)
+    return RobotPose(
+        x=current.x,
+        y=current.y,
+        z=current.z + values[0],
+        qw=current.qw,
+        qx=current.qx,
+        qy=current.qy,
+        qz=current.qz,
+    )
+
+
+@dataclass(frozen=True)
+class _MotionSpec:
+    """运动命令解析元数据（命令注册表表项）。
+
+    arg_count = 协议数值参数个数（不含挡位字段）；parse 为纯函数
+    （(数值参数, current) -> 目标位姿），current 由调用方传入、不依赖服务端
+    实例——命令行解析属薄 adapter 层纯转换（issue #870）。
+    """
+
+    arg_count: int
+    parse: Callable[[list[str], RobotPose], RobotPose]
+
+
+# 运动命令注册表（issue #870）：新运动命令接入 = 一条表项（参数个数 + 纯函数
+# parse），不再堆 if 分支。
+_MOTION_SPECS: dict[str, _MotionSpec] = {
+    "MOVEJ": _MotionSpec(arg_count=7, parse=_parse_absolute),
+    "MOVEL": _MotionSpec(arg_count=7, parse=_parse_absolute),
+    "MOVE_REL": _MotionSpec(arg_count=3, parse=_parse_relative),
+    "ROTATE_REL": _MotionSpec(arg_count=3, parse=_parse_rotate),
+    "DESCEND": _MotionSpec(arg_count=1, parse=_parse_descend),
+    "ASCEND": _MotionSpec(arg_count=1, parse=_parse_ascend),
+}
+
+
+def _handle_getpose(server: SimRobotTcpServer, args: list[str]) -> str:
+    """GETPOSE：返回当前法兰位姿——运动中即当前插值位姿（世界里的法兰即真值）。"""
+    return "POSE," + server._world.toolhead.flange.to_command_args()
+
+
+def _handle_get_motion_profiles(server: SimRobotTcpServer, args: list[str]) -> str:
+    """GET_MOTION_PROFILES：展开五档运动档案（名称 + 关节/末端速度与加速度）。"""
+    fields = ["MOTION_PROFILES"]
+    for profile in MOTION_PROFILES:
+        fields.extend(str(value) for value in profile)
+    return ",".join(fields)
+
+
+def _handle_grip(server: SimRobotTcpServer, args: list[str]) -> str:
+    """GRIP = 开泵（issue #508）：幂等恒回 OK——泵开期间持续判定自动吸附，
+    吸没吸到由视觉复测/快照 holding 暴露，不再抛 GripperBusyError。"""
+    server._world.grip()
+    return "OK"
+
+
+def _handle_release(server: SimRobotTcpServer, args: list[str]) -> str:
+    """RELEASE = 关泵（issue #508）：持有则解焊沉降落定，未持有只关泵——幂等
+    恒回 OK（RobotClient.release() 双发兜底，空吸盘第二次必须 OK）。"""
+    server._world.release()
+    return "OK"
+
+
+def _handle_light_on(server: SimRobotTcpServer, args: list[str]) -> str:
+    """LIGHT_ON：开腕部光（#795 双光源模型）——写 light_on 后回调注入方切渲染器腕部光层。"""
+    server._world.toolhead.light_on = True
+    server._notify_light_change(True)
+    return "OK"
+
+
+def _handle_light_off(server: SimRobotTcpServer, args: list[str]) -> str:
+    """LIGHT_OFF：关腕部光（#795 双光源模型）——写 light_on 后回调注入方切渲染器腕部光层。"""
+    server._world.toolhead.light_on = False
+    server._notify_light_change(False)
+    return "OK"
+
+
+def _handle_stop(server: SimRobotTcpServer, args: list[str]) -> str:
+    """STOP：取消在途运动（运动外幂等），STOP 自身回 OK。"""
+    server._motion_executor.stop()
+    return "OK"
+
+
+# 非运动命令分发表（issue #870）：新命令接入 = 一条表项（handler 直接分发），
+# 不再堆 if 分支。handler 统一签名 (服务端, 参数列表) -> 协议串；无参命令忽略
+# 参数列表（本层不校验非运动命令参数，协议行为与迁移前一致）。
+_SIMPLE_HANDLERS: dict[str, Callable[[SimRobotTcpServer, list[str]], str]] = {
+    "GRIP": _handle_grip,
+    "RELEASE": _handle_release,
+    "LIGHT_ON": _handle_light_on,
+    "LIGHT_OFF": _handle_light_off,
+    "GETPOSE": _handle_getpose,
+    "GET_MOTION_PROFILES": _handle_get_motion_profiles,
+    "STOP": _handle_stop,
+}
 
 
 class SimRobotTcpServer:
@@ -181,33 +325,14 @@ class SimRobotTcpServer:
         if not cmd:
             return "ERROR,EMPTY"
         try:
-            if cmd in _MOTION_ARG_COUNTS:
-                target, gear = self._parse_motion(cmd, parts[1:])
+            spec = _MOTION_SPECS.get(cmd)
+            if spec is not None:
+                target, gear = self._parse_motion(spec, parts[1:])
                 outcome = await self._motion_executor.move_to(target, gear)
                 return self._motion_outcome_to_response(outcome)
-            if cmd == "GETPOSE":
-                # 运动中返回当前插值位姿（世界里的法兰即真值）
-                return "POSE," + self._world.toolhead.flange.to_command_args()
-            if cmd == "GET_MOTION_PROFILES":
-                fields = ["MOTION_PROFILES"]
-                for profile in MOTION_PROFILES:
-                    fields.extend(str(value) for value in profile)
-                return ",".join(fields)
-            if cmd == "GRIP":
-                return self._grip()
-            if cmd == "RELEASE":
-                return self._release()
-            if cmd == "LIGHT_ON":
-                self._world.toolhead.light_on = True
-                self._notify_light_change(True)
-                return "OK"
-            if cmd == "LIGHT_OFF":
-                self._world.toolhead.light_on = False
-                self._notify_light_change(False)
-                return "OK"
-            if cmd == "STOP":
-                self._motion_executor.stop()
-                return "OK"
+            handler = _SIMPLE_HANDLERS.get(cmd)
+            if handler is not None:
+                return handler(self, parts[1:])
             return f"ERROR,UNKNOWN_CMD,{cmd}"
         except _CommandError as exc:
             return f"ERROR,{exc}"
@@ -237,77 +362,24 @@ class SimRobotTcpServer:
             return "ERROR,STOPPED"
         return "ERROR,IK_FAIL"  # out_of_radius
 
-    def _parse_motion(self, cmd: str, raw_args: list[str]) -> tuple[RobotPose, str]:
-        """解析运动命令为目标位姿 + 挡位；运动命令必须携带挡位字段（末位），无挡位报 BAD_ARGS。"""
-        expected = _MOTION_ARG_COUNTS[cmd]
-        if len(raw_args) != expected + 1:
+    def _parse_motion(self, spec: _MotionSpec, raw_args: list[str]) -> tuple[RobotPose, str]:
+        """解析运动命令为目标位姿 + 挡位；运动命令必须携带挡位字段（末位），无挡位报 BAD_ARGS。
+
+        参数个数/挡位校验在此统一（协议语义，issue #587 定案）；各命令目标位姿
+        计算由 spec.parse 纯函数承担（issue #870 命令注册表，内部无命令 if 链）。
+        """
+        if len(raw_args) != spec.arg_count + 1:
             raise _CommandError("BAD_ARGS")
         try:
             gear = normalize_speed_gear(raw_args[-1])
         except ValueError as exc:
             raise _CommandError("BAD_SPEED_GEAR") from exc
         args = raw_args[:-1]
-        try:
-            values = [float(v) for v in args]
-        except ValueError as exc:
-            raise _CommandError("BAD_ARGS") from exc
-
         current = self._world.toolhead.flange
-        if cmd in ("MOVEJ", "MOVEL"):
-            try:
-                qw, qx, qy, qz = normalize_quaternion((values[3], values[4], values[5], values[6]))
-            except ValueError as exc:
-                raise _CommandError("BAD_ARGS") from exc
-            target = RobotPose(x=values[0], y=values[1], z=values[2], qw=qw, qx=qx, qy=qy, qz=qz)
-        elif cmd == "MOVE_REL":
-            target = RobotPose(
-                x=current.x + values[0],
-                y=current.y + values[1],
-                z=current.z + values[2],
-                qw=current.qw,
-                qx=current.qx,
-                qy=current.qy,
-                qz=current.qz,
-            )
-        elif cmd == "ROTATE_REL":
-            # RPY 增量叠加，Z-Y-X 序（docs/design/coordinate-system.md §1）
-            qw, qx, qy, qz = rpy_to_quaternion(current.rx + values[0], current.ry + values[1], current.rz + values[2])
-            target = RobotPose(x=current.x, y=current.y, z=current.z, qw=qw, qx=qx, qy=qy, qz=qz)
-        elif cmd == "DESCEND":
-            target = RobotPose(
-                x=current.x,
-                y=current.y,
-                z=current.z - values[0],
-                qw=current.qw,
-                qx=current.qx,
-                qy=current.qy,
-                qz=current.qz,
-            )
-        else:  # ASCEND
-            target = RobotPose(
-                x=current.x,
-                y=current.y,
-                z=current.z + values[0],
-                qw=current.qw,
-                qx=current.qx,
-                qy=current.qy,
-                qz=current.qz,
-            )
+        target = spec.parse(args, current)
         return target, gear
 
     # ---------- I/O ----------
-
-    def _grip(self) -> str:
-        """GRIP = 开泵（issue #508）：幂等恒回 OK——泵开期间持续判定自动吸附，
-        吸没吸到由视觉复测/快照 holding 暴露，不再抛 GripperBusyError。"""
-        self._world.grip()
-        return "OK"
-
-    def _release(self) -> str:
-        """RELEASE = 关泵（issue #508）：持有则解焊沉降落定，未持有只关泵——幂等
-        恒回 OK（RobotClient.release() 双发兜底，空吸盘第二次必须 OK）。"""
-        self._world.release()
-        return "OK"
 
     def _notify_light_change(self, light_on: bool) -> None:
         """灯态联动通知（issue #763）：LIGHT_ON/OFF 写 world 后回调注入方。
