@@ -6,12 +6,15 @@
 // 与首次手势解锁监听。
 import { shouldRunSuctionPump } from "./panel_logic.js";
 
-// 泵音是全局唯一音源，沿用搬迁前对象字面量的单例用法：方法直接经类调用
-// （PumpAudio.ensure()/start()/stop()，this 即类本身，无实例化），语义逐字不变。
+// 泵音是全局唯一音源，沿用搬迁前对象字面量的单例用法：ensure/start/stop 全部为
+// static 方法、ctx/nodes 为 static 字段（this 即类本身，经类直接调用
+// PumpAudio.ensure()/start()/stop()，与对象字面量语义逐字一致）。**必须 static**：
+// 类实例方法挂在原型上、不在类对象上，面板轮询的静态调用（app.js 与 applyPumpSound
+// 都经类直接调）拿不到，会抛 TypeError。
 export class PumpAudio {
-  ctx = null;
-  nodes = null; // { source, pulse, lfo }：运行中的音源节点；null = 未开播
-  ensure() {
+  static ctx = null;
+  static nodes = null; // { source, pulse, lfo }：运行中的音源节点；null = 未开播
+  static ensure() {
     if (!this.ctx) {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return false;
@@ -20,7 +23,7 @@ export class PumpAudio {
     if (this.ctx.state === "suspended") this.ctx.resume();
     return this.ctx.state === "running";
   }
-  start() {
+  static start() {
     if (this.nodes || !this.ensure()) return;
     const ctx = this.ctx;
     const master = ctx.createGain();
@@ -59,7 +62,7 @@ export class PumpAudio {
     lfo.start();
     this.nodes = { source, pulse, lfo };
   }
-  stop() {
+  static stop() {
     if (!this.nodes) return;
     this.nodes.source.stop();
     this.nodes.pulse.stop();

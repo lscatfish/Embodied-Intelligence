@@ -23,15 +23,29 @@ issue #871（母 issue #867 sim W3 第一步）：把 `web/static/app.js`（1145
 ## 变更要点
 
 1. **对象字面量 → class**：原 `const PumpAudio = {...}` 迁移为
-   `export class PumpAudio`（`ctx`/`nodes` 类字段 + ensure/start/stop 方法），方法体
-   逐字不变（master gain 0.05 + 白噪声 buffer 源带通 700Hz/Q0.8 + 55Hz pulse +
-   12Hz LFO 深度增益调制，三节点链参数不改）。沿用搬迁前单例用法：方法直接经类调用
-   （`PumpAudio.ensure()/start()/stop()`，this 即类本身，无实例化），语义逐字不变，
-   已在文件头注释说明。
+   `export class PumpAudio`（`static ctx`/`nodes` 类字段 + `static` ensure/start/stop
+   方法），方法体逐字不变（master gain 0.05 + 白噪声 buffer 源带通 700Hz/Q0.8 +
+   55Hz pulse + 12Hz LFO 深度增益调制，三节点链参数不改）。沿用搬迁前单例用法：
+   **ensure/start/stop 必须 static**（this 即类、this.ctx/this.nodes 即静态字段，
+   经类直接调用 `PumpAudio.ensure()/start()/stop()` 与对象字面量语义逐字一致）——
+   类实例方法挂在原型上、不在类对象上，面板轮询的静态调用拿不到（见下「修复记录」）。
 2. **applyPumpSound 同件承载**：判定只调 `shouldRunSuctionPump(view?.toolhead?.pump_on)`
    决定播/停，无复制判定。
 3. **app.js 只留接线**：import + pointerdown 解锁监听 + applyView 内播停调用点，
    其余逻辑零改动。
+
+## 修复记录（浏览器验证 blocker）
+
+主会话浏览器复验发现首版实现 blocker：迁移成 `export class PumpAudio` 时方法误写为
+**实例方法**（非 static）——类实例方法挂在原型上、不在类对象上，而调用点是静态调用
+（applyPumpSound 与 app.js pointerdown 监听都经类直接调 `PumpAudio.start()/stop()/
+ensure()`），面板轮询每帧抛 `TypeError: PumpAudio.stop is not a function`。node 单测
+只覆盖 panel_logic.js 抓不到（本票合入门槛 = 真浏览器验证抓到的）。
+
+修复：方法全部改 **static** + 状态字段改 **static**（`static ctx = null; static nodes =
+null;`，this 即类、this.ctx/this.nodes 即静态字段），三节点链/参数/注释语义逐字不变，
+文件头注释同步改为「必须 static」说明。node 运行时 import 校验
+`typeof PumpAudio.ensure/start/stop === "function"` 全部通过。
 
 ## 行为不变红线核查
 
