@@ -10,6 +10,7 @@ from embodied_agent.calibration.homography.cup_eccentricity import (
     CupEccentricityError,
     solve_cup_eccentricity,
 )
+from embodied_agent.calibration.homography.errors import HomographySessionError
 from embodied_agent.calibration.homography.grid_shapes import (
     DEFAULT_SHAPE,
     GRID_SHAPES,
@@ -30,7 +31,6 @@ from embodied_agent.calibration.homography.reachability import (
 from embodied_agent.calibration.homography.sweep import (
     HOMOGRAPHY_SEQUENCE,
     CameraCalibrationSession,
-    HomographySessionError,
     HomographySweepService,
     SweepRecord,
 )

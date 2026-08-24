@@ -33,7 +33,8 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from embodied_agent.calibration.homography.sweep import HomographySessionError, HomographySweepService
+from embodied_agent.calibration.homography.errors import HomographySessionError
+from embodied_agent.calibration.homography.sweep import HomographySweepService
 from embodied_agent.calibration.placement.session import (
     ROTATION_STEPS_DEG as PLACEMENT_ROTATION_STEPS_DEG,
 )
