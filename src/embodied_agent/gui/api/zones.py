@@ -97,7 +97,6 @@ def create_zone_router(gui: GuiServer, config: AppConfig, *, camera_model_store:
             raise HTTPException(status_code=503, detail="Agent 未启动")
         pose = await gui.robot_get_pose()
         gui.waypoints.set(req.key, pose)
-        gui.push_waypoint_update(req.key, {"x": pose.x, "y": pose.y, "z": pose.z})
         # 标定观察位：按默认参数估算扫点可达性，软警告（issue #632，anchor 后另有硬闸）
         warning = (
             await sweep_base_warning(config, camera_model_store, pose, logger=gui.logger)

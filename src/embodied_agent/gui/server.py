@@ -244,14 +244,8 @@ class GuiServer:
         task_image.snapshot/upsert/activity 三事件载荷形状不变，前端零改动。"""
         self.task_images.observe_task_activity(activity.payload())
 
-    def push_image(self, path: str) -> None:
-        self._emit_sink("image.new", {"path": path})
-
     def begin_task_image_session(self, task_kind: str) -> None:
         self.task_images.begin_session(task_kind)
-
-    def push_waypoint_update(self, name: str, pose_dict: dict) -> None:
-        self._emit_sink("waypoint.update", {"name": name, "pose": pose_dict})
 
     # ─── Socket.IO 事件（前端 → 后端） ───
 
@@ -280,11 +274,6 @@ class GuiServer:
         async def task_abort(sid):
             if self._orchestrator:
                 await self._orchestrator.handle_stop()
-
-        @self.sio.event
-        async def precheck_run(sid):
-            results = await self.run_precheck()
-            await self.sio.emit("precheck.result", {"items": results})
 
     async def run_precheck(self) -> list[dict]:
         """手动预检：无防抖刷新统一健康监控，并写回状态条同一份快照。"""

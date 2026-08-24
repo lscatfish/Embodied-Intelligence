@@ -9,11 +9,19 @@ from __future__ import annotations
 
 import threading
 import time
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
+
+from fastapi.testclient import TestClient
 
 from embodied_agent.speech.health_probe import SpeechHealth
 
 # config / gui / app / client 共享 fixture 见 conftest.py（issue #683 装配单点）
+# box_health / ssh 经 make_app 构造注入（issue #789），不再 patch 模块级函数
+
+
+def _client_with(gui, config, make_app, **router_kwargs) -> TestClient:
+    """用指定 I/O callable 覆写装配的应用客户端（issue #789 构造注入）。"""
+    return TestClient(make_app(gui, config, **router_kwargs))
 
 
 class TestInferenceLocationGet:
@@ -27,9 +35,9 @@ class TestInferenceLocationGet:
 
 
 class TestInferenceLocationSwitch:
-    @patch("embodied_agent.gui.api.speech.box_health", new_callable=AsyncMock)
-    def test_switch_to_box_rejected_when_not_ready(self, mock_health, client, gui):
-        mock_health.return_value = SpeechHealth(reachable=False, ready=False, msg="不可达")
+    def test_switch_to_box_rejected_when_not_ready(self, gui, config, make_app):
+        mock_health = AsyncMock(return_value=SpeechHealth(reachable=False, ready=False, msg="不可达"))
+        client = _client_with(gui, config, make_app, box_health=mock_health)
         gui.speech_service.stop = MagicMock()
 
         resp = client.post("/api/speech/inference-location", json={"location": "box", "box_ip": "10.0.0.5"})
@@ -41,9 +49,9 @@ class TestInferenceLocationSwitch:
         assert gui.config.speech_inference_location == "pc"  # 配置未变
         gui.speech_service.stop.assert_not_called()
 
-    @patch("embodied_agent.gui.api.speech.box_health", new_callable=AsyncMock)
-    def test_switch_to_box_commits_then_stops_local(self, mock_health, client, gui):
-        mock_health.return_value = SpeechHealth(reachable=True, ready=True, msg="已就绪", status_code=200)
+    def test_switch_to_box_commits_then_stops_local(self, gui, config, make_app):
+        mock_health = AsyncMock(return_value=SpeechHealth(reachable=True, ready=True, msg="已就绪", status_code=200))
+        client = _client_with(gui, config, make_app, box_health=mock_health)
         gui.speech_service.stop = MagicMock(return_value={"ok": True})
 
         resp = client.post("/api/speech/inference-location", json={"location": "box", "box_ip": "10.0.0.5"})
@@ -58,10 +66,10 @@ class TestInferenceLocationSwitch:
         assert gui.config.speech_url == "http://10.0.0.5:8765"
         gui.speech_service.stop.assert_called_once()
 
-    @patch("embodied_agent.gui.api.speech.box_health", new_callable=AsyncMock)
-    def test_switch_to_box_stop_failure_still_ok(self, mock_health, client, gui):
+    def test_switch_to_box_stop_failure_still_ok(self, gui, config, make_app):
         """提交成功后停本地服务失败无害：配置已指向盒子，仅提示手动停止。"""
-        mock_health.return_value = SpeechHealth(reachable=True, ready=True, msg="已就绪", status_code=200)
+        mock_health = AsyncMock(return_value=SpeechHealth(reachable=True, ready=True, msg="已就绪", status_code=200))
+        client = _client_with(gui, config, make_app, box_health=mock_health)
         gui.speech_service.stop = MagicMock(return_value={"ok": False, "msg": "端口仍被占用"})
 
         resp = client.post("/api/speech/inference-location", json={"location": "box", "box_ip": "10.0.0.5"})
@@ -111,9 +119,9 @@ class TestInferenceLocationSwitch:
 
 
 class TestSpeechStatusBoxMode:
-    @patch("embodied_agent.gui.api.speech.box_health", new_callable=AsyncMock)
-    def test_status_reports_box_health(self, mock_health, client, gui):
-        mock_health.return_value = SpeechHealth(reachable=True, ready=True, msg="已就绪", status_code=200)
+    def test_status_reports_box_health(self, gui, config, make_app):
+        mock_health = AsyncMock(return_value=SpeechHealth(reachable=True, ready=True, msg="已就绪", status_code=200))
+        client = _client_with(gui, config, make_app, box_health=mock_health)
         gui.config.speech_inference_location = "box"
         gui.config.speech_box_ip = "10.0.0.5"
 
@@ -133,13 +141,15 @@ class TestSpeechStatusBoxMode:
 class TestEaiBoxStartMutex:
     """issue #237：启动任一语音服务前先停对端（两服务抢同一麦克风/喇叭，不得并存）。"""
 
-    @patch("embodied_agent.gui.api.eai.ssh", new_callable=AsyncMock)
-    def test_start_speech_stops_bridge(self, mock_ssh, client):
-        mock_ssh.return_value = (
-            True,
-            "__EAI_BRIDGE_ACTIVE__\ninactive\n__EAI_BRIDGE_ENABLED__\ndisabled\n"
-            "__EAI_SPEECH_ACTIVE__\nactive\n__EAI_SPEECH_ENABLED__\nenabled",
+    def test_start_speech_stops_bridge(self, gui, config, make_app):
+        mock_ssh = AsyncMock(
+            return_value=(
+                True,
+                "__EAI_BRIDGE_ACTIVE__\ninactive\n__EAI_BRIDGE_ENABLED__\ndisabled\n"
+                "__EAI_SPEECH_ACTIVE__\nactive\n__EAI_SPEECH_ENABLED__\nenabled",
+            )
         )
+        client = _client_with(gui, config, make_app, ssh=mock_ssh)
         resp = client.post(
             "/api/eai_box/start", json={"ip": "1.2.3.4", "user": "u", "password": "p", "package": "speech"}
         )
@@ -154,13 +164,15 @@ class TestEaiBoxStartMutex:
         assert data["active_package"] == "speech"
         assert data["routing_matches"] is False
 
-    @patch("embodied_agent.gui.api.eai.ssh", new_callable=AsyncMock)
-    def test_start_bridge_stops_speech(self, mock_ssh, client):
-        mock_ssh.return_value = (
-            True,
-            "__EAI_BRIDGE_ACTIVE__\nactive\n__EAI_BRIDGE_ENABLED__\nenabled\n"
-            "__EAI_SPEECH_ACTIVE__\ninactive\n__EAI_SPEECH_ENABLED__\ndisabled",
+    def test_start_bridge_stops_speech(self, gui, config, make_app):
+        mock_ssh = AsyncMock(
+            return_value=(
+                True,
+                "__EAI_BRIDGE_ACTIVE__\nactive\n__EAI_BRIDGE_ENABLED__\nenabled\n"
+                "__EAI_SPEECH_ACTIVE__\ninactive\n__EAI_SPEECH_ENABLED__\ndisabled",
+            )
         )
+        client = _client_with(gui, config, make_app, ssh=mock_ssh)
         resp = client.post(
             "/api/eai_box/start", json={"ip": "1.2.3.4", "user": "u", "password": "p", "package": "bridge"}
         )
