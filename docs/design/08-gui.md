@@ -1,31 +1,5 @@
 # Web 前端（GUI）详细设计
 
-> **实现演进说明（2026-08-10，issue #322）**：五项服务状态与手动预检已统一委托 `SystemHealthMonitor`，新增兼容 Socket.IO 事件 `health.snapshot`，`GET /api/service_status` 仍保留旧 `{name, ok, msg}` 结构。机械臂、服务状态和放置补偿的周期请求已迁移到可取消的 `SerialPoller`，慢请求不再重叠；外部设备协议和现有 REST 路径/字段均未改变。
->
-> **实现演进说明（2026-08-01）**：九点标定层的"用途"机制已从 #132 的 `_meta.json` 指针改为 #159 的**用途文件夹隔离存储**：`target_area_obs` 的层按 `tray_floor` / `tray_block_top` 分子文件夹，`/targets` / `/layers` / `/status` / `/calibration/detect` 等契约同步变更，缺层不再跨用途回退。下文九点标定相关段落已同步。
->
-> **实现演进说明（2026-07-30）**：原 Debug 页视觉模块及 `/api/debug/vision/*` 已删除；
-> Debug 页现在只保留机械臂手动调试。VM 冒烟工具和 `embodied-agent debug vm` CLI 不受影响。
->
-> **实现演进说明（2026-08-05，issue #240）**：实验性"任务二识别调试"已整体删除——前端页面、
-> `/api/color-recognition/*` 接口、内存会话与专用运动流程全部移除；正式任务二链路不受影响。
-
-> **实现演进说明（2026-07-28）**：三批次 Web GUI 重构完成，本文档已同步。核心改动包括：
->
-> - **服务状态条 + 心跳降级**：App 头部常驻五项服务徽标，5s 轮询短缓存；EAI_BOX `hb alive` 与 PC 语音 `pc hb alive` 心跳在 Web 日志入口降级为 debug，文件全量保留；
-> - **九点标定多层 + 热更新**：同观察位支持多份标定层（按高度建层），finish 后热更新识别后端免重启；
-> - **点位与校核统一**：机器人点位管理 UI 从首页移到 `/calibration` 页，中文名（note）作为唯一显示名来源。
-
-> **实现演进说明（2026-07-26）**：本文档已按当前代码重写。核心改动包括：
->
-> - **配置热更新**：保存即同步运行时内存，结构性参数返回 `restart_required` 提示前端弹窗；
-> - **预检真实探活**：机器人 `GETPOSE`、视觉 `PING/ERROR`、语音 WS 状态 + `/health`；原 `is_connected` 假检测已废弃；
-> - **Debug 独立页**：`/api/debug/*` 只读调用各服务对象，与业务路由隔离；
-> - **PIPE 根因修复**：本地语音服务 / PC 代理启动全部改为文件重定向，彻底避免 Windows 管道无人消费导致 loguru 写阻塞、事件循环冻结；
-> - **EAI_BOX 一键部署**：改为 paramiko + systemd 用户服务，PC 代理同样走文件重定向。
->
-> 事故排查与演进细节见 `docs/devlog/2026-07/2026-07-25-语音卡死与GUI修复.md`。
-
 ## 概述
 
 Web GUI 是比赛时的展示界面 + 调试工具，通过浏览器访问。
