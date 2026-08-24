@@ -3,7 +3,7 @@
 纯函数（build_manifest / diff_manifests）可单测；sync_models 依赖 paramiko SFTP
 （fake 可测）。部署时首次全量（约 1GB），之后只传缺失/变化文件。
 
-build_model_sources 是模型传输范围的唯一来源：GUI 部署器（speech_box_deploy）
+build_model_sources 是模型传输范围的唯一来源：GUI 部署器（`gui/ops/speech/box_deploy.py`）
 与 CLI（deploy/linux/remote_deploy.py）共用，改动一处两端一致。
 """
 
