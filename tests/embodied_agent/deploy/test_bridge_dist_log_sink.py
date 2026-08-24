@@ -107,6 +107,19 @@ class TestBridgeDistLogSink:
         assert entry["source"] == "eai_box"
 
     @pytest.mark.asyncio
+    async def test_next_entry_quenches_stale_signal(self):
+        """陈旧 set 信号被淬灭后仍挂起等待（issue #831）。
+
+        条目消费后事件保持 set（陈旧）；无 clear 淬灭时该陈旧 set 会让
+        next_entry 虚返并立即再查空队列，退化成忙轮询。空队列下必须继续挂起。
+        """
+        sink = _make_sink()
+        sink(_fake_record("先行日志"))
+        assert (await sink.next_entry())["message"] == "先行日志"  # 消费后事件为陈旧 set
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(sink.next_entry(), timeout=0.05)
+
+    @pytest.mark.asyncio
     async def test_next_entry_returns_none_after_stop(self):
         """stop 后 next_entry 立即返回 None（停止信号打断挂起等待；未 start 也允许 stop）。"""
         sink = _make_sink()
