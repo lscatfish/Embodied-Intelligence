@@ -45,7 +45,7 @@ if str(SRC_DIR) not in sys.path:
 
 from embodied_agent.gui.ops.eai_deploy import UNIT_TEMPLATE as BRIDGE_UNIT_TEMPLATE  # noqa: E402
 from embodied_agent.gui.ops.model_sync import build_manifest, build_model_sources, diff_manifests  # noqa: E402
-from embodied_agent.gui.ops.speech_box_deploy import UNIT_TEMPLATE as SPEECH_UNIT_TEMPLATE  # noqa: E402
+from embodied_agent.gui.ops.speech.box_deploy import UNIT_TEMPLATE as SPEECH_UNIT_TEMPLATE  # noqa: E402
 
 PACKAGE_INFO = {
     "bridge": {

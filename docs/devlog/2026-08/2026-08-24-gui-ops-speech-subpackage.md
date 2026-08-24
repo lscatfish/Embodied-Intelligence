@@ -60,7 +60,21 @@
 
 ## 遗留问题
 
-- `src/embodied_agent/speech/health_probe.py` 模块 docstring 仍提及旧路径
-  `gui/ops/speech_service.py` / `gui/ops/speech_box_deploy.py`——纯文档注释，不在本票
-  文件面白名单内，未改动；如认为需要，可另行开票清理。
+（后续打回补修：issue #839 消费方清单漏了 deploy 目录，三处旧路径残留已授权扩展白名单修复，
+详见下节「打回补修」。）
+
 - 各模块头注释若出现 `gui/ops/` 旧路径描述，随模块自然演进同步修正。
+
+## 打回补修（三处旧路径残留已关闭）
+
+交付评审指出交付报告登记的偏离清单实为破坏点，授权扩展文件面白名单修复，新增 commit（不 amend）：
+
+1. `deploy/linux/remote_deploy.py` — `ops.speech_box_deploy` → `ops.speech.box_deploy`（运行时 ImportError 级破坏，已修）。
+2. `deploy/linux/speech_dist/README.md` — 单元模板来源路径改 `ops/speech/box_deploy.py`。
+3. `src/embodied_agent/speech/health_probe.py` docstring — `ops/speech_service.py` / `ops/speech_box_deploy.py`
+   改 `ops/speech/service.py` / `ops/speech/box_deploy.py`。`deploy/linux/speech_dist/` 下无同名
+   `health_probe.py`（health_probe 不在部署包铺平清单内，speech/AGENTS.md 镜像纪律无对应拷贝），
+   无镜像需同步，仅改 docstring 不动逻辑。
+
+验证（触达范围，未重跑全量 pytest）：ruff check 三文件干净；`ast.parse` + 实际 import
+`speech.box_deploy.UNIT_TEMPLATE` 冒烟通过；全仓 `.py` 旧 import 形式 `ops.speech_*` 零残留。
