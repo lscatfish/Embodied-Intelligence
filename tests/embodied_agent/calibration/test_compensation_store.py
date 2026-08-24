@@ -183,6 +183,17 @@ class TestBoardAnchor:
         assert loaded.board_yaw_offset_deg == pytest.approx(0.0)
         assert loaded.estimator.yaw_deg == pytest.approx(0.6)
 
+    def test_anchor_round_trip_with_unarchived_frame_angle(self, store):
+        """未建档框角槽（frame_angle_deg=None）round-trip 保真：to_payload 落 null，from_payload 不得 float(None)（issue #849）。"""
+        anchor = self._anchor()
+        anchor["T_BLUE"] = SlotObservation(x_m=0.57, y_m=-0.10, frame_angle_deg=None)
+        estimator, _ = SharedYawEstimator().observed(0.6)
+        state = ExperienceState({"source": "aaa"}, True, True, estimator).with_board_anchor(anchor)
+        store.save_state(state)
+        loaded = store.load_state()
+        assert loaded.board_anchor == anchor
+        assert loaded.board_anchor["T_BLUE"].frame_angle_deg is None
+
     def test_with_board_follow_keeps_tool_push_and_accumulates_safe_yaw_source(self):
         estimator, _ = SharedYawEstimator().observed(1.5)
         tool_push = ToolPushEstimator(correction=ToolPushCorrection(forward_m=-0.002, left_m=0.001), sample_count=4)
