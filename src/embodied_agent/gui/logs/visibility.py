@@ -1,7 +1,7 @@
 """Web 可见性策略：push_log 处一处裁决"哪些日志下发到前端"。
 
 规则：
-- debug 级隐藏（仅落盘；心跳已在 log_reader 降为 debug，自然被隐藏）。
+- debug 级隐藏（仅落盘；心跳已在 logs/reader 降为 debug，自然被隐藏）。
 - info 级按 (module, action) 节流 _DEDUP_WINDOW_S：窗口内首条下发、后续抑制，窗口外下一条重置。
   仅对 agent 源（module 非空）节流；speech/eai_box 事件驱动（module 空）不节流。
 - error/warning 永不抑制（异常必上浮）。
