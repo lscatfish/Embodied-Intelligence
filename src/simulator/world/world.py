@@ -46,6 +46,7 @@ from robot_protocol.limits import AUBO_I5_WORK_RADIUS_M
 from robot_protocol.pose import RobotPose, quaternion_multiply, quaternion_to_rotation_matrix, rpy_to_quaternion
 from simulator.physics.ticker import PhysicsTicker
 from simulator.physics.world import ContactReport, PhysicsWorld
+from simulator.world import coords
 from simulator.world.entities import (
     BLOCK_EDGE,
     CARD_HALF_X,
@@ -72,6 +73,16 @@ from simulator.world.spring import (
 
 if TYPE_CHECKING:
     from simulator.config.mount import CollisionLimits, ToolheadMount
+
+# ---------- 分区一览（SimWorld 类内 7 个注释分区；区号即各分区注释行前缀，
+#              「起始行」随代码移动同步更新） ----------
+# [1] 物理引擎场景（ADR 0019：实体 = 引擎刚体的视图）                     ≈ L257
+# [2] 重物化（issue #485：工具头安装参数运行时重建引擎场景）                ≈ L506
+# [3] 坐标换算（工作台局部系 ↔ 基坐标系，纯 yaw 平面刚体变换，委托 coords）   ≈ L635
+# [4] 运动与抓放                                                    ≈ L661
+# [5] 姿态人工干预（issue #503：扶正 + 对象 yaw 步进）                    ≈ L851
+# [6] 布局                                                          ≈ L980
+# [7] 快照                                                          ≈ L1067
 
 # AUBO-i5 工作半径（米）：法兰目标位姿到基座原点的距离上限——常量单一实现于
 # robot_protocol.limits（与 Agent 侧扫点可达性预检共用，issue #632）
@@ -174,11 +185,6 @@ class MotionCollision:
     over_limit: bool
 
 
-def _xy_within_square(c: float, s: float, dx: float, dy: float, half: float) -> bool:
-    """偏移 (dx, dy) 经 yaw（cos=c, sin=s）转入局部系后，是否落入半边长 half 的正方形。"""
-    return abs(c * dx + s * dy) <= half and abs(-s * dx + c * dy) <= half
-
-
 def clamp_point_to_fence(
     x: float,
     y: float,
@@ -248,7 +254,7 @@ class SimWorld:
         self._build_physics_scene()
         self._place_initial_poses()
 
-    # ---------- 物理引擎场景（ADR 0019：实体 = 引擎刚体的视图） ----------
+    # ---------- [1] 物理引擎场景（ADR 0019：实体 = 引擎刚体的视图） ----------
 
     def _build_physics_scene(self) -> None:
         """在引擎内建场景：z=0 台面 ground plane + 托盘板刚体 + 每方块一刚体 + 工具头。
@@ -497,7 +503,7 @@ class SimWorld:
             self._sync_block_to_engine(block)
         self._sync_fence_to_engine()
 
-    # ---------- 重物化（issue #485：工具头安装参数运行时重建引擎场景） ----------
+    # ---------- [2] 重物化（issue #485：工具头安装参数运行时重建引擎场景） ----------
 
     def rematerialize(
         self, mount: ToolheadMount | None = None, *, settle_steps: int = REMATERIALIZE_SETTLE_STEPS
@@ -626,26 +632,23 @@ class SimWorld:
         self.physics.set_spring_compression(SUCTION_BODY, 0.0)
         self.rematerialize(mount=mount, settle_steps=0)
 
-    # ---------- 坐标换算（工作台局部系 ↔ 基坐标系，纯 yaw 平面刚体变换） ----------
+    # ---------- [3] 坐标换算（工作台局部系 ↔ 基坐标系，纯 yaw 平面刚体变换） ----------
 
     def table_to_base(self, x: float, y: float) -> tuple[float, float]:
-        """工作台局部系点 → 基坐标系点。"""
-        c, s = math.cos(self.workbench.yaw), math.sin(self.workbench.yaw)
-        return (self.workbench.x + c * x - s * y, self.workbench.y + s * x + c * y)
+        """工作台局部系点 → 基坐标系点（纯 yaw 平面刚体变换，委托 coords）。"""
+        return coords.table_to_base(self.workbench.x, self.workbench.y, self.workbench.yaw, x, y)
 
     def base_to_table(self, bx: float, by: float) -> tuple[float, float]:
-        """基坐标系点 → 工作台局部系点。"""
-        c, s = math.cos(self.workbench.yaw), math.sin(self.workbench.yaw)
-        dx, dy = bx - self.workbench.x, by - self.workbench.y
-        return (c * dx + s * dy, -s * dx + c * dy)
+        """基坐标系点 → 工作台局部系点（纯 yaw 平面刚体变换，委托 coords）。"""
+        return coords.base_to_table(self.workbench.x, self.workbench.y, self.workbench.yaw, bx, by)
 
     def table_yaw_to_base(self, yaw: float) -> float:
-        """工作台局部系朝向 → 基坐标系朝向。"""
-        return yaw + self.workbench.yaw
+        """工作台局部系朝向 → 基坐标系朝向（委托 coords）。"""
+        return coords.table_yaw_to_base(self.workbench.yaw, yaw)
 
     def base_yaw_to_table(self, yaw: float) -> float:
-        """基坐标系朝向 → 工作台局部系朝向。"""
-        return yaw - self.workbench.yaw
+        """基坐标系朝向 → 工作台局部系朝向（委托 coords）。"""
+        return coords.base_yaw_to_table(self.workbench.yaw, yaw)
 
     def _table_upright_quaternion(self) -> tuple[float, float, float, float]:
         """工作台系直立四元数：局部 yaw=0、+Z 朝上 在基系对应的四元数 = Rz(工作台 yaw)。
@@ -653,9 +656,9 @@ class SimWorld:
         扶正（_upright_block）与围栏墙体朝向（_sync_fence_to_engine）共用同一个
         「局部 yaw 归零 ⇔ 基系 Rz(工作台 yaw)」换算，单一实现（不各算一遍）。
         """
-        return rpy_to_quaternion(0.0, 0.0, self.workbench.yaw)
+        return coords.table_upright_quaternion(self.workbench.yaw)
 
-    # ---------- 运动与抓放 ----------
+    # ---------- [4] 运动与抓放 ----------
 
     def move_flange(self, pose: RobotPose) -> None:
         """设置法兰目标位姿并驱动工具头运动学体（引擎 mocap，票 04）。
@@ -748,7 +751,7 @@ class SimWorld:
         ① 引擎接触：`physics.contacts()` 中存在吸盘刚体（SUCTION_BODY）与某台面
         方块刚体的接触对；
         ② 几何包含：吸嘴尖（引擎解算位姿）投影圆（半径 SUCTION_TIP_RADIUS）完全
-        落入该方块顶面（方块局部系、含方块 yaw，`_xy_within_square`）。
+        落入该方块顶面（方块局部系、含方块 yaw，`coords.xy_within_square`）。
 
         候选方块仍限 ON_TABLE 状态；多块命中取距吸嘴尖最近者（沿用既有语义）。
         命中 → 在吸盘弹簧滑块体 ↔ 方块刚体间建 weld 约束（随动由引擎承担）并置
@@ -788,7 +791,7 @@ class SimWorld:
                 bx, by = self.table_to_base(block.x, block.y)
                 yaw_base = self.table_yaw_to_base(block.yaw)
                 c, s = math.cos(yaw_base), math.sin(yaw_base)
-                if not _xy_within_square(c, s, tip[0] - bx, tip[1] - by, block.edge / 2.0 - SUCTION_TIP_RADIUS):
+                if not coords.xy_within_square(c, s, tip[0] - bx, tip[1] - by, block.edge / 2.0 - SUCTION_TIP_RADIUS):
                     continue
                 distance = math.hypot(tip[0] - bx, tip[1] - by)
                 if distance < best_distance:
@@ -845,7 +848,7 @@ class SimWorld:
             color_matched=None if slot_color is None else slot_color is block.color,
         )
 
-    # ---------- 姿态人工干预（issue #503：扶正 + 对象 yaw 步进） ----------
+    # ---------- [5] 姿态人工干预（issue #503：扶正 + 对象 yaw 步进） ----------
 
     def _upright_block(self, block: Block) -> None:
         """写方块姿态为直立（保持基系 XY 与中心 z，彩色面朝上、局部 yaw=0）。
@@ -974,7 +977,7 @@ class SimWorld:
                 return block
         raise SimulatorError(f"未知方块颜色: {color.value}")
 
-    # ---------- 布局 ----------
+    # ---------- [6] 布局 ----------
 
     def randomize_layout(self, seed: int | None = None) -> None:
         """种子化随机布局：工作台位置/朝向（基座周围圆盘内，覆盖四象限）+ 方块散摆。
@@ -1061,7 +1064,7 @@ class SimWorld:
         for block in self.blocks:
             block.state = BlockState.IN_SLOT if self.tray.slot_at(block.x, block.y) is not None else BlockState.ON_TABLE
 
-    # ---------- 快照 ----------
+    # ---------- [7] 快照 ----------
 
     def _toolhead_dict(self, *, internal: bool = False) -> dict:
         """工具头 JSON 段（flange/camera/suction/holding/light_on）。
