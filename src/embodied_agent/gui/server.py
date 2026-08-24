@@ -14,7 +14,7 @@ from embodied_agent.config import AppConfig
 from embodied_agent.gui.logs.logger import AgentLogger
 from embodied_agent.gui.logs.reader import normalize_entry
 from embodied_agent.gui.logs.visibility import VisibilityPolicy
-from embodied_agent.gui.ops.speech_service import LocalSpeechServiceManager
+from embodied_agent.gui.ops.speech.service import LocalSpeechServiceManager
 from embodied_agent.gui.task_image_presentation import TaskImagePresentationService
 from embodied_agent.health import (
     SERVICE_LABELS,

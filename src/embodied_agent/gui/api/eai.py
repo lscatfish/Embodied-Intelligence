@@ -17,12 +17,13 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from embodied_agent.gui.ops import env_file, host_info, speech_box_env
+from embodied_agent.gui.ops import env_file, host_info
 from embodied_agent.gui.ops.eai_deploy import SERVICE_NAME as BRIDGE_SERVICE_NAME
 from embodied_agent.gui.ops.eai_deploy import EaiBoxDeployer
-from embodied_agent.gui.ops.speech_box_deploy import SERVICE_NAME as SPEECH_SERVICE_NAME
-from embodied_agent.gui.ops.speech_box_deploy import SpeechBoxDeployer
-from embodied_agent.gui.ops.speech_location import (
+from embodied_agent.gui.ops.speech import box_env
+from embodied_agent.gui.ops.speech.box_deploy import SERVICE_NAME as SPEECH_SERVICE_NAME
+from embodied_agent.gui.ops.speech.box_deploy import SpeechBoxDeployer
+from embodied_agent.gui.ops.speech.location import (
     package_for_location,
     peer_service_name_for_package,
     service_name_for_package,
@@ -44,7 +45,7 @@ class EaiBoxEnvUpdateRequest(BaseModel):
     data: dict[str, str]
 
 
-# package ↔ 服务名、location ↔ package 的唯一登记处：gui/ops/speech_location.py（issue #410）
+# package ↔ 服务名、location ↔ package 的唯一登记处：gui/ops/speech/location.py（issue #410）
 
 
 def _systemctl(action: str, service: str) -> str:
@@ -159,12 +160,12 @@ def create_eai_router(gui: GuiServer, *, ssh: Callable[..., Awaitable[tuple[bool
 
     @router.get("/eai_box/speech_env")
     async def eai_box_speech_env():
-        return {"ok": True, "data": speech_box_env.read_speech_box_env()}
+        return {"ok": True, "data": box_env.read_speech_box_env()}
 
     @router.post("/eai_box/speech_env")
     async def eai_box_speech_env_update(req: EaiBoxEnvUpdateRequest):
         try:
-            speech_box_env.update_speech_box_env(req.data)
+            box_env.update_speech_box_env(req.data)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True}

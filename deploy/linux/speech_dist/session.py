@@ -94,4 +94,3 @@ class RealtimeSession:
         audio = np.concatenate(self.buffer) if self.buffer else np.array([], dtype=np.float32)
         self.buffer.clear()
         return audio
-

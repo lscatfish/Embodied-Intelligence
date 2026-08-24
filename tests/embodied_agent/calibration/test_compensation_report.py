@@ -8,11 +8,8 @@ from __future__ import annotations
 
 import math
 
-from embodied_agent.calibration.compensation.session import (
-    CompensationSample,
-    PlacementDeviation,
-    render_session_report,
-)
+from embodied_agent.calibration.compensation.models import CompensationSample, PlacementDeviation
+from embodied_agent.calibration.compensation.report import render_session_report
 
 
 class TestReportRendering:
