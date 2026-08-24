@@ -707,8 +707,8 @@ def serve() -> None:
         # 启动日志采集：EAI_BOX 推送接收（专用端口）+ PC 语音文件 tail
         # 任务必须持有引用：asyncio 对 task 只持弱引用，裸 create_task 会被 GC 提前
         # 回收（"Task was destroyed but it is pending"，日志采集无声死掉的根因）
-        from embodied_agent.gui.log_ingest import LogIngestServer
-        from embodied_agent.gui.log_tail import FileLogTail
+        from embodied_agent.gui.logs.ingest import LogIngestServer
+        from embodied_agent.gui.logs.tail import FileLogTail
 
         ingest_task = asyncio.create_task(
             LogIngestServer(gui, port=config.log_ingest_port, log_dir=config.log_dir).start()
