@@ -20,9 +20,10 @@ from embodied_agent.calibration.compensation.estimator import (
     register_estimator,
 )
 from embodied_agent.calibration.compensation.experience import CompensationExperience
+from embodied_agent.calibration.compensation.models import CompensationSample
+from embodied_agent.calibration.compensation.report import build_session_view, render_session_report
 from embodied_agent.calibration.compensation.sequence import COMPENSATION_SEQUENCE
 from embodied_agent.calibration.compensation.session import (
-    CompensationSample,
     CompensationSession,
     CompensationSessionError,
     CompensationStage,
@@ -30,9 +31,7 @@ from embodied_agent.calibration.compensation.session import (
     PlaceBlockFlow,
     PlacementCompensationService,
     PlacementCompensationSnapshot,
-    build_session_view,
     observe_board_in_session,
-    render_session_report,
 )
 from embodied_agent.calibration.compensation.store import (
     COMPENSATION_SCHEMA_VERSION,

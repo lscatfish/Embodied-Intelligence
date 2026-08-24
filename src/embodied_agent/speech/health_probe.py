@@ -3,9 +3,9 @@
 四个调用点各传各的参数（超时/重试是合法场景差异，不统一）：
 - `health.py` 经 `make_speech_probe` 适配器（2.0s；WS 已连接捷径 + HTTP 兜底两段式
   已整体迁入本模块——「已连接就不发 HTTP」是优化不是分叉）；
-- `gui/ops/speech_service.py` 本地服务 start 轮询与 status（2.0s）；
+- `gui/ops/speech/service.py` 本地服务 start 轮询与 status（2.0s）；
 - `gui/api/speech.py::box_health` 切换前置探测（3.0s，async）；
-- `gui/ops/speech_box_deploy.py` 部署后验证（2.5s × 12 轮）。
+- `gui/ops/speech/box_deploy.py` 部署后验证（2.5s × 12 轮）。
 
 msg 措辞按场景预设集中在本模块（`WORDING_*`）：前端直接展示这些文案
 （PrecheckPanel/ServiceStatusBar/SpeechServicePanel/EaiBoxPanel），措辞不变。
@@ -44,7 +44,7 @@ WORDING_HEALTH_MONITOR = SpeechProbeWording(
     unreachable="未连接",
     check_error="检查异常: {error}",
 )
-# 本地语音服务管理器（speech_service.py）：/api/speech/status PC 模式
+# 本地语音服务管理器（speech/service.py）：/api/speech/status PC 模式
 WORDING_LOCAL_SERVICE = SpeechProbeWording(
     ready="已就绪",
     not_ready="服务未就绪（模型检查失败）",

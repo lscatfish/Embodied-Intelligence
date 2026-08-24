@@ -6,7 +6,7 @@ import asyncio
 import logging
 from pathlib import Path
 
-from embodied_agent.gui.log_reader import normalize_line
+from embodied_agent.gui.logs.reader import normalize_line
 
 _log = logging.getLogger(__name__)
 
