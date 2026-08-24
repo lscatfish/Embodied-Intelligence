@@ -35,6 +35,7 @@ jobs:
         id: filter
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
           # 路径归属规则（四 job 分工：Agent Python / Agent 前端 / 仿真 Python / 仿真前端）：
           #   前端目录有变更                       → frontend（Agent 前端）
@@ -48,6 +49,13 @@ jobs:
           #   pyproject.toml / uv.lock 变更        → python + sim（依赖/工具链变更）
           #   本工作流文件变更                     → python + frontend + sim + panel_node（四 job 全跑）
           #   仅 *.md / *.lua / docs/**            → 都不跑（job 跳过，required check 视为通过）
+          # diff 基准（增量口径）：synchronize（PR 追加 push）取 before...HEAD，只看本次
+          # push 新改的文件——之前 push 已通过验证的文件不再触发 job，故追加纯文档
+          # push 时四个下游 job 全部跳过；opened/reopened 无 before、force push（before
+          # 为全零或不在检出的历史里，git cat-file 探测失败）、workflow_dispatch 无 base
+          # → 回退全量 base...HEAD，保守不漏。merge building 进 PR 分支再 push 时 before
+          # 是 HEAD 的祖先，增量 diff 即 base 分支带入的变更，该跑的照跑；rebase 后 push
+          # merge-base 回退到分叉点，等效全量重跑，同样保守。
           python=false
           frontend=false
           sim=false
@@ -59,6 +67,13 @@ jobs:
             sim=true
             panel_node=true
           else
+            RANGE="$BASE_SHA...HEAD"
+            if [ -n "$BEFORE_SHA" ] \
+              && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] \
+              && git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+              RANGE="$BEFORE_SHA...HEAD"
+            fi
+            echo "diff 基准: $RANGE"
             while IFS= read -r f; do
               case "$f" in
                 src/embodied_agent/gui/frontend/*) frontend=true ;;
@@ -70,7 +85,7 @@ jobs:
                 .github/workflows/ci.yml) python=true; frontend=true; sim=true; panel_node=true ;;
                 *.md|*.lua|docs/*) ;;
               esac
-            done < <(git diff --name-only "$BASE_SHA"...HEAD)
+            done < <(git diff --name-only "$RANGE")
           fi
           echo "python=$python" | tee -a "$GITHUB_OUTPUT"
           echo "frontend=$frontend" | tee -a "$GITHUB_OUTPUT"
