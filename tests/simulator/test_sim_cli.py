@@ -109,9 +109,10 @@ async def test_run_sim_full_stack_and_graceful_shutdown(tmp_path):
 
 
 def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path):
-    """runner 缺省构造的两个 WebGLRenderer 收到 lighting=load_lighting_preset()，
-    且面板 /api/render/lighting 能对两个渲染器（CAPTURE + 面板预览）同步切换
-    （#752 PR-2）。
+    """runner 缺省构造的两个 WebGLRenderer 收到 lighting=load_lighting_preset() +
+    wrist_light=world.toolhead.light_on（#795 双光源模型），且面板
+    /api/render/lighting 能对两个渲染器（CAPTURE + 面板预览）同步切换环境档、
+    不动腕部光层（#752 PR-2 接线先例演进）。
 
     monkeypatch WebGLRenderer 为记录构造参数的替身（不拉浏览器）+ monkeypatch
     load_lighting_preset 返回特定预设——注入缝既有模式（替身只伪造浏览器 I/O，
@@ -124,12 +125,22 @@ def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path):
     constructed = []
 
     class SpyingRenderer(FakeJpegRenderer):
-        """记录构造参数与 set_lighting/set_materials 切换的替身（渲染仍走 FakeJpegRenderer）。"""
+        """记录构造参数与 set_lighting/set_wrist_light/set_materials 切换的替身（渲染仍走 FakeJpegRenderer）。"""
 
-        def __init__(self, camera=None, page_url=None, lighting=None, materials=None, width=3072, height=2048):
+        def __init__(
+            self,
+            camera=None,
+            page_url=None,
+            lighting=None,
+            wrist_light=None,
+            materials=None,
+            width=3072,
+            height=2048,
+        ):
             super().__init__(width=width, height=height)
             self.camera = camera
             self._lighting = lighting
+            self._wrist_light = wrist_light
             self._materials = materials
             constructed.append(self)
 
@@ -139,6 +150,13 @@ def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path):
 
         def set_lighting(self, preset):
             self._lighting = preset
+
+        @property
+        def wrist_light(self):
+            return self._wrist_light
+
+        def set_wrist_light(self, on):
+            self._wrist_light = on
 
         @property
         def materials(self):
@@ -173,18 +191,24 @@ def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path):
                 await asyncio.sleep(0.02)
             assert started, "仿真三件套未在超时内就绪"
             endpoints = started[0]
-            # 两个渲染器（CAPTURE + 面板预览）构造都收到同一启动初值 dim
+            # 两个渲染器（CAPTURE + 面板预览）构造都收到同一环境档启动初值 dim；
+            # 腕部光初值 = 协议灯态（light_on 默认 True，DO_00 为源，无 yaml 入口）
             assert [r.lighting for r in constructed] == ["dim", "dim"]
+            assert [r.wrist_light for r in constructed] == [True, True]
             # 分辨率：CAPTURE 全分辨率、面板预览 768×512（issue #642）
             assert constructed[0].camera.width == 3072
             assert constructed[1].camera.width == 768
             async with httpx.AsyncClient(trust_env=False) as http:
                 assert (await http.get(f"{endpoints.panel_url}/api/render/lighting")).json() == {"preset": "dim"}
-                response = await http.post(f"{endpoints.panel_url}/api/render/lighting", json={"preset": "lights_off"})
+                response = await http.post(
+                    f"{endpoints.panel_url}/api/render/lighting", json={"preset": "ambient_only"}
+                )
                 assert response.status_code == 200
-                assert response.json() == {"preset": "lights_off"}
-            # 面板 API 对两个渲染器同步切换（capture_renderer 注入 create_panel_app）
-            assert [r.lighting for r in constructed] == ["lights_off", "lights_off"]
+                assert response.json() == {"preset": "ambient_only"}
+            # 面板 API 对两个渲染器同步切换环境档（capture_renderer 注入 create_panel_app）
+            assert [r.lighting for r in constructed] == ["ambient_only", "ambient_only"]
+            # 正交性：环境档切换不动腕部光层（腕部光唯一源 = DO_00 协议）
+            assert [r.wrist_light for r in constructed] == [True, True]
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -209,7 +233,9 @@ def test_run_sim_webgl_renderers_receive_materials_preset(monkeypatch, tmp_path)
     class SpyingRenderer(FakeJpegRenderer):
         """记录构造参数与 set_materials 切换的替身（渲染仍走 FakeJpegRenderer）。"""
 
-        def __init__(self, camera=None, page_url=None, lighting=None, materials=None, width=3072, height=2048):
+        def __init__(
+            self, camera=None, page_url=None, lighting=None, wrist_light=None, materials=None, width=3072, height=2048
+        ):
             super().__init__(width=width, height=height)
             self.camera = camera
             self._materials = materials
@@ -223,9 +249,7 @@ def test_run_sim_webgl_renderers_receive_materials_preset(monkeypatch, tmp_path)
             self._materials = materials
 
     monkeypatch.setattr(runner_module, "WebGLRenderer", SpyingRenderer)
-    monkeypatch.setattr(
-        runner_module, "load_materials", lambda: {"table": "white_paper", "tray_board": "tray_default"}
-    )
+    monkeypatch.setattr(runner_module, "load_materials", lambda: {"table": "white_paper", "tray_board": "tray_default"})
 
     started: list[SimEndpoints] = []
 
@@ -284,45 +308,35 @@ def test_run_sim_webgl_renderers_receive_materials_preset(monkeypatch, tmp_path)
     asyncio.run(_run())
 
 
-# ---------- DO_00 光影联动（issue #763） ----------
-
-
-def test_align_lighting_with_light_on_startup_states():
-    """启动一次性对齐三态（issue #763 裁决「协议为源」）：灯关 → 强制 lights_off
-    （忽略 yaml）；灯开 + yaml lights_off（矛盾态）→ 强制 default；灯开 + dim →
-    保留 dim（yaml 是「开机前现场遮光」假设的唯一持久化入口）。"""
-    from simulator.runner import align_lighting_with_light_on
-
-    assert align_lighting_with_light_on("default", False) == "lights_off"
-    assert align_lighting_with_light_on("dim", False) == "lights_off"  # 灯关优先于 yaml
-    assert align_lighting_with_light_on("lights_off", True) == "default"
-    assert align_lighting_with_light_on("dim", True) == "dim"
-    assert align_lighting_with_light_on("default", True) == "default"
+# ---------- DO_00 腕部光联动（#795 双光源模型；原 #763 整档联动演进） ----------
 
 
 def test_default_world_light_on_initial_state():
-    """默认世界灯开（issue #763 裁决「light_on 初值 = true（默认）」）——DO_00
-    启动对齐的根基：默认观感保持 default 档（「好识别默认场景」红线）。"""
+    """默认世界灯开（issue #763 裁决「light_on 初值 = true（默认）」）——腕部光
+    启动初值的根基：默认观感保持灯开（「好识别默认场景」红线）。"""
     assert default_world(seed=42).toolhead.light_on is True
 
 
 def test_run_sim_do00_light_commands_link_renderers(monkeypatch, tmp_path):
-    """DO_00 协议命令联动渲染光影切档（issue #763「协议为源、渲染为果」）：
-    启动矛盾态对齐（yaml 给 lights_off 而默认灯开）→ 构造初值强制 default；
-    经真实 TCP 发 LIGHT_OFF → 两个渲染器 set_lighting("lights_off")、
-    LIGHT_ON → "default"。反向不打通（面板 API 切档不回写 light_on）由
-    test_panel_lighting 锁定。"""
+    """DO_00 协议命令联动渲染腕部光层（#795 双光源模型「协议为源、渲染为果」）：
+    启动腕部光初值 = world.toolhead.light_on（无 yaml 矛盾态——环境档与腕部光
+    正交，yaml 环境档原样保留）；经真实 TCP 发 LIGHT_OFF → 两个渲染器
+    set_wrist_light(False)、环境档不动；LIGHT_ON → set_wrist_light(True)。
+    反向不打通（面板 API 切环境档不回写 light_on）由 test_panel_lighting 锁定。"""
     import simulator.runner as runner_module
 
     constructed = []
 
     class LightSpyRenderer(FakeJpegRenderer):
-        """记录构造 lighting 初值与 set_lighting 切换的替身（渲染仍走 FakeJpegRenderer）。"""
+        """记录构造 lighting/wrist_light 初值与切换的替身（渲染仍走 FakeJpegRenderer）。"""
 
-        def __init__(self, camera=None, page_url=None, lighting=None, materials=None, width=3072, height=2048):
+        def __init__(
+            self, camera=None, page_url=None, lighting=None, wrist_light=None, materials=None, width=3072, height=2048
+        ):
             super().__init__(width=width, height=height)
             self.camera = camera
             self._lighting = lighting
+            self._wrist_light = wrist_light
             constructed.append(self)
 
         @property
@@ -332,9 +346,16 @@ def test_run_sim_do00_light_commands_link_renderers(monkeypatch, tmp_path):
         def set_lighting(self, preset):
             self._lighting = preset
 
+        @property
+        def wrist_light(self):
+            return self._wrist_light
+
+        def set_wrist_light(self, on):
+            self._wrist_light = on
+
     monkeypatch.setattr(runner_module, "WebGLRenderer", LightSpyRenderer)
-    # yaml 矛盾态：lights_off 与默认灯开（light_on 初值 True）冲突 → 启动对齐强制 default
-    monkeypatch.setattr(runner_module, "load_lighting_preset", lambda: "lights_off")
+    # yaml 环境档 dim：与灯态正交（DO_00 命令绝不改环境档），全程应保持 dim
+    monkeypatch.setattr(runner_module, "load_lighting_preset", lambda: "dim")
 
     started: list[SimEndpoints] = []
 
@@ -359,16 +380,20 @@ def test_run_sim_do00_light_commands_link_renderers(monkeypatch, tmp_path):
                 await asyncio.sleep(0.02)
             assert started, "仿真三件套未在超时内就绪"
             endpoints = started[0]
-            # 启动一次性对齐（矛盾态）：两个渲染器构造初值被强制为 default
-            assert [r.lighting for r in constructed] == ["default", "default"]
-            # 经真实 TCP 发 DO_00 命令：LIGHT_OFF → 两渲染器同步切 lights_off
+            # 启动：环境档 = yaml 原样（dim 保留，不再被灯态强制改写）；腕部光 = 协议
+            # 灯态（light_on 默认 True）
+            assert [r.lighting for r in constructed] == ["dim", "dim"]
+            assert [r.wrist_light for r in constructed] == [True, True]
+            # 经真实 TCP 发 DO_00 命令：LIGHT_OFF → 两渲染器同步腕部光灭、环境档不动
             robot = RobotClient("127.0.0.1", endpoints.robot_port, timeout=10.0)
             assert await robot.establish()
             try:
                 assert await robot.light_off()
-                assert [r.lighting for r in constructed] == ["lights_off", "lights_off"]
+                assert [r.wrist_light for r in constructed] == [False, False]
+                assert [r.lighting for r in constructed] == ["dim", "dim"]
                 assert await robot.light_on()
-                assert [r.lighting for r in constructed] == ["default", "default"]
+                assert [r.wrist_light for r in constructed] == [True, True]
+                assert [r.lighting for r in constructed] == ["dim", "dim"]
             finally:
                 await robot.close()
         finally:

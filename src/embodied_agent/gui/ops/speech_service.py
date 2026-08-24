@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from embodied_agent.config import AppConfig
-from embodied_agent.gui.ops.eai_deploy import _find_uv, _port_open, _spawn_with_file_log, _tail_file
+from embodied_agent.gui.ops.eai_deploy import find_uv, port_open, spawn_with_file_log, tail_file
 from embodied_agent.speech.config import SpeechConfig
 from embodied_agent.speech.health_probe import WORDING_LOCAL_SERVICE, probe_speech_health_sync
 
@@ -25,7 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 class LocalSpeechServiceManager:
     """在 PC 本机启动/停止 `embodied-agent speech pc`。
 
-    与 EaiBoxDeployer 的 `_ensure_pc_proxy` 类似：检查端口、spawn uv、轮询等待。
+    与 EaiBoxDeployer 的 `ensure_pc_proxy` 类似：检查端口、spawn uv、轮询等待。
     start 只管理本类启动的进程；stop 按端口反查 PID，外部手动启动的服务也能停。
     """
 
@@ -40,16 +40,25 @@ class LocalSpeechServiceManager:
     def url(self) -> str:
         return self._url
 
+    @property
+    def proc(self) -> subprocess.Popen | None:
+        """当前托管进程（对外只读语义；写入仅供测试经 setter 注入，生产走 start/stop 生命周期）。"""
+        return self._proc
+
+    @proc.setter
+    def proc(self, value: subprocess.Popen | None) -> None:
+        self._proc = value
+
     def is_running(self) -> bool:
         """端口是否已被占用（不区分是否由本类启动）。"""
-        return _port_open(self._port)
+        return port_open(self._port)
 
     def start(self) -> dict:
         """启动本地语音服务。"""
         if self.is_running():
             return {"ok": True, "msg": f"语音服务已在 {self._url} 运行"}
 
-        uv = _find_uv()
+        uv = find_uv()
         if uv is None:
             return {"ok": False, "msg": "找不到 uv，无法启动语音服务"}
 
@@ -60,15 +69,15 @@ class LocalSpeechServiceManager:
         # 的 speech_* glob，否则原始文本行会遮蔽结构化 JSONL（issue #124）
         log_path = REPO_ROOT / "data" / "logs" / f"console_speech_{datetime.now():%Y%m%d_%H%M%S}.log"
         try:
-            self._proc = _spawn_with_file_log(cmd, log_path, cwd=str(REPO_ROOT))
+            self._proc = spawn_with_file_log(cmd, log_path, cwd=str(REPO_ROOT))
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "msg": f"启动失败: {exc}"}
 
         for _ in range(60):  # 最多等 30s
-            if self.is_running() and self._health_ready():
+            if self.is_running() and self.health_ready():
                 return {"ok": True, "msg": f"语音服务已启动 ({self._url})"}
             if self._proc.poll() is not None:
-                err_text = _tail_file(getattr(self._proc, "console_log_path", None))
+                err_text = tail_file(getattr(self._proc, "console_log_path", None))
                 self._proc = None
                 detail = err_text or "无输出"
                 return {"ok": False, "msg": f"语音服务启动后退出: {detail}"}
@@ -110,7 +119,7 @@ class LocalSpeechServiceManager:
         ready = False
         msg = "未运行"
         if running:
-            reachable, ready, msg = self._health_status()
+            reachable, ready, msg = self.health_status()
         return {
             "ok": True,
             "running": running,
@@ -120,11 +129,11 @@ class LocalSpeechServiceManager:
             "msg": msg,
         }
 
-    def _health_ready(self) -> bool:
+    def health_ready(self) -> bool:
         # 就绪判定唯一实现：speech/health_probe.py（issue #410）
         return probe_speech_health_sync(self._url, timeout=2.0, wording=WORDING_LOCAL_SERVICE).ready
 
-    def _health_status(self) -> tuple[bool, bool, str]:
+    def health_status(self) -> tuple[bool, bool, str]:
         # 本方法只在端口已开（is_running=True）时调用：HTTP 层任何结果都记 reachable=True
         result = probe_speech_health_sync(self._url, timeout=2.0, wording=WORDING_LOCAL_SERVICE)
         return True, result.ready, result.msg
@@ -153,7 +162,7 @@ class LocalSpeechServiceManager:
 
     def _kill_by_port(self) -> tuple[bool, str]:
         """按监听端口反查 PID 并杀进程树。返回 (是否杀掉, 描述)。"""
-        pid = self._find_pid_by_port()
+        pid = self.find_pid_by_port()
         if pid is None:
             return False, ""
         try:
@@ -166,7 +175,7 @@ class LocalSpeechServiceManager:
             return False, ""
         return True, f"PID {pid}"
 
-    def _find_pid_by_port(self) -> int | None:
+    def find_pid_by_port(self) -> int | None:
         """查找监听 self._port 的进程 PID（Windows 用 netstat，POSIX 用 lsof）。
 
         subprocess 解码显式 ``errors="replace"``（issue #711）：中文 Windows 的

@@ -19,16 +19,19 @@
 import * as THREE from "three";
 import { createScene, applyView as applySceneView } from "./scene/index.js";
 import { refreshCardTexture } from "./scene/card_texture.js";
-import { LIGHTING_PRESETS, applyLighting } from "./scene/lights.js";
+import { LIGHTING_PRESETS, applyLighting, applyWristLight } from "./scene/lights.js";
 import { applyMaterials, fetchProfile } from "./scene/materials.js";
 import {
   canDrag,
   clampDragPreview,
   computeGrabOffset,
   createDragSession,
+  DISTORTION_PARAMS,
+  distortionRequest,
   dragHalfSize,
   dragMove,
   dragPreviewCenter,
+  flattenDistortionResponse,
   flattenMountResponse,
   gotoRequest,
   jogRequest,
@@ -146,15 +149,18 @@ window.addEventListener("pointerdown", () => PumpAudio.ensure(), { once: true })
 // ---------- 视图 → 面板（摆位交给 scene/，本处更新面板 UI） ----------
 
 let latestView = null;
-// 当前光影模式预设（本地权威，防轮询重复应用）：面板场景即时切换经 change 事件
+// 当前环境光档预设（本地权威，防轮询重复应用）：面板场景即时切换经 change 事件
 // POST + applyLighting；轮询带回服务端当前预设（视图载荷 lighting）变化时同步
 let currentLighting = null;
+// 当前腕部光开关（本地权威，#795 双光源模型）：腕部光唯一源 = DO_00 协议（服务端
+// 视图载荷 wrist_light），面板只读——轮询变化时同步 3D 观察窗，无面板写入口
+let currentWristLight = null;
 // 当前表面材质映射（本地权威，防轮询重复应用，#752 PR-3）：{surface: 档案名}，
 // 同 currentLighting 模式——change 事件 POST + applyMaterials；轮询带回服务端
 // 当前映射（视图载荷 materials）变化时同步
 let currentMaterials = null;
 
-// 光影模式下拉（#752 PR-2）：选项集合 = Object.keys(LIGHTING_PRESETS)（唯一数据源
+// 环境光档下拉（#795）：选项集合 = Object.keys(LIGHTING_PRESETS)（唯一数据源
 // lights.js，不硬编码第二份清单），label 文案由 panel_logic.lightingOptions 映射
 function buildLightingSelect() {
   const select = document.getElementById("lightingSelect");
@@ -220,13 +226,20 @@ function applyView(view) {
   latestView = view;
   // 场景摆位（实体首帧按 view.geometry 构建）迁 scene/index.js applyView
   applySceneView(scene, view);
-  // 光影模式（#752 PR-2）：轮询带回服务端当前预设（视图载荷 lighting，app 层附加），
-  // 变化则面板场景即时 applyLighting（面板页是用户交互场景，与出图页共用 lights.js）；
+  // 环境光档（#795 双光源模型）：轮询带回服务端当前档（视图载荷 lighting，app 层
+  // 附加），变化则面板场景即时 applyLighting（只动环境光层，腕部光不受影响）；
   // 本地 currentLighting 防重复应用（POST 已应用过的值轮询回来不再 apply）
   if (view.lighting && view.lighting !== currentLighting) {
     applyLighting(scene.lights, view.lighting);
     currentLighting = view.lighting;
     syncLightingSelect(view.lighting);
+  }
+  // 腕部光（#795：DO_00 协议为源）：轮询带回服务端腕部光开关（视图载荷
+  // wrist_light），变化则同步 3D 观察窗腕部光层；面板只读，无写入口（状态栏
+  // 灯光行反映 toolhead.light_on 同一真源）
+  if (typeof view.wrist_light === "boolean" && view.wrist_light !== currentWristLight) {
+    applyWristLight(scene.lights, view.wrist_light);
+    currentWristLight = view.wrist_light;
   }
   // 表面材质（#752 PR-3）：轮询带回服务端当前映射（视图载荷 materials，app 层附加），
   // 变化则面板场景即时 applyMaterials（面板页与出图页共用 scene/materials.js）。
@@ -613,10 +626,11 @@ function renderSelection() {
   updateSelectionPanel();
 }
 
-// ---------- 光影模式（#752 PR-2） ----------
+// ---------- 环境光档（#795 双光源模型） ----------
 // 下拉切换 → POST /api/render/lighting（对 CAPTURE + 面板预览两个渲染器同步
-// set_lighting）→ 面板场景立即 applyLighting 生效；预设表唯一数据源在
-// scene/lights.js LIGHTING_PRESETS（选项构建见 buildLightingSelect）。
+// set_lighting，只动环境光层——腕部光由 DO_00 协议独占，本面板不提供写入口）→
+// 面板场景立即 applyLighting 生效；预设表唯一数据源在 scene/lights.js
+// LIGHTING_PRESETS（选项构建见 buildLightingSelect）。
 document.getElementById("lightingSelect").addEventListener("change", async (event) => {
   const preset = event.target.value;
   if (!preset || preset === currentLighting) return;
@@ -883,6 +897,84 @@ document.getElementById("mountReloadBtn").addEventListener("click", async () => 
   }
 });
 
+// ---------- 镜头畸变调参（#795） ----------
+// 纯数值输入（无滑块——系数无直观量程）+ 逐参数注释（panel_logic DISTORTION_PARAMS，
+// owner 要求注释到每个参数）；改动即 POST 生效（GLSL 后处理，面板预览与 CAPTURE
+// 同步），「保存」显式写回 simulator.yaml、「重置」回读文件值（同 #469 定案：
+// 调参不自动落盘）。
+const distortionValues = {}; // 系数名 → 数值（权威值）
+const distortionNumbers = {}; // 系数名 → number 元素
+
+function distortionStatus(text) {
+  document.getElementById("distortionStatus").textContent = text ?? "";
+}
+
+function buildDistortionPanel() {
+  const panel = document.getElementById("distortionPanel");
+  for (const p of DISTORTION_PARAMS) {
+    const row = document.createElement("div");
+    row.className = "dist-row";
+    const label = document.createElement("span");
+    label.className = "dist-label";
+    label.textContent = p.label;
+    const number = document.createElement("input");
+    number.type = "number";
+    number.step = "0.01";
+    number.value = "0";
+    const note = document.createElement("span");
+    note.className = "dist-note";
+    note.textContent = p.note;
+    distortionNumbers[p.key] = number;
+    number.addEventListener("change", () => {
+      distortionValues[p.key] = Number(number.value);
+      submitDistortionChange();
+    });
+    row.append(label, number, note);
+    panel.appendChild(row);
+  }
+}
+
+// 回读当前运行态系数（GET /api/camera/distortion）填充数值输入：初始化与调参失败
+// 复位共用（服务端拒绝后回读权威值）。null（渲染器无畸变能力）显示为 0。
+async function fetchDistortion() {
+  const data = await fetch("/api/camera/distortion").then((r) => r.json());
+  for (const [key, value] of Object.entries(flattenDistortionResponse(data))) {
+    distortionValues[key] = value ?? 0;
+    distortionNumbers[key].value = String(value ?? 0);
+  }
+}
+
+async function submitDistortionChange() {
+  try {
+    distortionStatus("");
+    await postJson("/api/camera/distortion", distortionRequest(distortionValues));
+  } catch (error) {
+    distortionStatus(error.message);
+    await fetchDistortion();
+  }
+}
+
+document.getElementById("distortionSaveBtn").addEventListener("click", async () => {
+  try {
+    distortionStatus("");
+    await postJson("/api/camera/distortion/save", {});
+    distortionStatus("已保存到 simulator.yaml");
+  } catch (error) {
+    distortionStatus(error.message);
+  }
+});
+
+document.getElementById("distortionReloadBtn").addEventListener("click", async () => {
+  try {
+    distortionStatus("");
+    await postJson("/api/camera/distortion/reload", {});
+    await fetchDistortion(); // 数值输入回读文件值
+    distortionStatus("已重置为文件值");
+  } catch (error) {
+    distortionStatus(error.message);
+  }
+});
+
 document.getElementById("randomizeBtn").addEventListener("click", async () => {
   const raw = document.getElementById("seedInput").value.trim();
   await postView("/api/randomize", { seed: raw === "" ? null : Number(raw) });
@@ -1013,7 +1105,7 @@ function refreshCameraFrame() {
 
 // 启动：先取首帧视图（含 geometry）建场景，再起轮询
 async function initPanel() {
-  buildLightingSelect(); // 光影模式下拉（#752 PR-2）：先建选项，首帧 applyView 才能同步选中值
+  buildLightingSelect(); // 环境光档下拉（#795）：先建选项，首帧 applyView 才能同步选中值
   fetchMaterials().catch((error) => console.error("材质清单获取失败", error)); // 材质下拉（#752 PR-3）
   try {
     const initial = await fetch("/api/panel/view").then((r) => r.json());
@@ -1023,6 +1115,8 @@ async function initPanel() {
   }
   buildMountPanel();
   fetchMount().catch((error) => console.error("工具头安装参数回读失败", error));
+  buildDistortionPanel(); // 镜头畸变调参（#795）：先建行，再回读运行态系数
+  fetchDistortion().catch((error) => console.error("镜头畸变系数回读失败", error));
   fetchLayouts(); // 布局存档列表（issue #507）：随首帧初始化
   setInterval(pollView, VIEW_INTERVAL_MS);
   setInterval(refreshCameraFrame, FRAME_INTERVAL_MS);

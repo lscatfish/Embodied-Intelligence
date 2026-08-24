@@ -45,6 +45,16 @@ class _WsLogPushSink:
     async def start(self) -> None:
         self._sender_task = asyncio.create_task(self._sender())
 
+    @property
+    def started(self) -> bool:
+        """sender 任务是否已启动（start 后为 True，stop 后为 False）。"""
+        return self._sender_task is not None
+
+    @property
+    def queue_size(self) -> int:
+        """日志队列当前积压条数（只读观测）。"""
+        return self._queue.qsize()
+
     async def stop(self) -> None:
         """停止推送循环并等待 sender 退出（进程关停时调用）。"""
         self._stop_event.set()
@@ -57,7 +67,7 @@ class _WsLogPushSink:
                 pass
             self._sender_task = None
 
-    async def _next_entry(self):
+    async def next_entry(self):
         """取下一条日志；队列为空时挂起等新条目或停止信号。"""
         while True:
             try:
@@ -79,7 +89,7 @@ class _WsLogPushSink:
                 async with connect(self._uri) as ws:
                     backoff.reset()
                     while not self._stop_event.is_set():
-                        entry = await self._next_entry()
+                        entry = await self.next_entry()
                         if entry is None:
                             break
                         await ws.send(json.dumps(entry, ensure_ascii=False))
@@ -121,6 +131,11 @@ class AplayPlayer:
         self._channels: int = 1
         self._sample_width: int = 2
         self._process: subprocess.Popen | None = None
+
+    @property
+    def buffer_len(self) -> int:
+        """当前播放段已缓冲的 PCM 字节数（只读观测；无缓冲段时为 0）。"""
+        return 0 if self._buffer is None else len(self._buffer)
 
     def start(
         self,
@@ -225,6 +240,11 @@ class EaiAudioBridge:
         self._playing = False
         self._pcm_received = 0  # 当前播放段已累计接收的 PCM 字节数（卡死取证）
         self._pcm_last_logged = 0  # 上次记录进度时的字节数（每 64KB 记一次，防分片刷日志）
+
+    @property
+    def playing(self) -> bool:
+        """当前是否处于播放段接收状态（只读观测；playback_start→True，end/cancel→False）。"""
+        return self._playing
 
     async def _capture_stream(self) -> AsyncIterator[bytes]:
         async for chunk in self.audio.capture_iter():

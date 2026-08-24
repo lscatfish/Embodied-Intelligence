@@ -194,7 +194,7 @@ Agent 连接 PC 语音服务的轻量封装：
 
 `LocalSpeechServiceManager` 负责在 PC 本机启停 `embodied-agent speech pc`。
 
-- **启动**：调用 `_spawn_with_file_log(cmd, log_path, cwd)`，把子进程的 `stdout`/`stderr` 重定向到文件，**绝不用 PIPE**。
+- **启动**：调用 `spawn_with_file_log(cmd, log_path, cwd)`，把子进程的 `stdout`/`stderr` 重定向到文件，**绝不用 PIPE**。
   - Windows 管道读端无人消费时，loguru 写 `stderr` 会永久阻塞，进而冻结整个子进程事件循环（见事故根因）。
   - 日志文件路径：`data/logs/console_speech_YYYYmmdd_HHMMSS.log`（旧名 `speech_console_*.log` 会撞上 `speech_*` glob，console 原始文本遮蔽 JSONL 语音日志源，issue #124）。
 - **停止**：

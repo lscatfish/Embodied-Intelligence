@@ -131,14 +131,33 @@ class SpeechPipeline:
         self._wakeup_reply: tuple[np.ndarray, int] | None = None
         self._vad_suppress_until: float = 0.0
         if config.wakeup_reply_path is not None:
-            try:
-                with wave.open(str(config.wakeup_reply_path), "rb") as handle:
-                    reply_sr = handle.getframerate()
-                    reply_pcm = np.frombuffer(handle.readframes(handle.getnframes()), dtype=np.int16)
-                self._wakeup_reply = (reply_pcm, reply_sr)
-                logger.info(f"wakeup reply loaded: {config.wakeup_reply_path}")
-            except Exception as exc:
-                logger.warning(f"wakeup reply load failed: {exc}")
+            self.load_wakeup_reply(str(config.wakeup_reply_path))
+
+    def load_wakeup_reply(self, path_str: str) -> None:
+        """加载预合成唤醒应答 WAV（公开 seam；构造时若配置了 wakeup_reply_path 亦调用）。"""
+        try:
+            with wave.open(path_str, "rb") as handle:
+                reply_sr = handle.getframerate()
+                reply_pcm = np.frombuffer(handle.readframes(handle.getnframes()), dtype=np.int16)
+            self._wakeup_reply = (reply_pcm, reply_sr)
+            logger.info(f"wakeup reply loaded: {path_str}")
+        except Exception as exc:
+            logger.warning(f"wakeup reply load failed: {exc}")
+
+    @property
+    def wakeup_enabled(self) -> bool:
+        """唤醒监听是否开启（只读快照；唤醒命中后置 False，ASR 收口后复位 True）。"""
+        return self._wakeup_enabled
+
+    @property
+    def vad_suppress_until(self) -> float:
+        """VAD 抑制窗口截止的单调时钟时间戳（只读快照；0 表示无抑制）。"""
+        return self._vad_suppress_until
+
+    @property
+    def last_chunk_ts(self) -> float:
+        """最近一次 PCM 块到达的单调时钟时间戳（只读快照；gap 归因基准）。"""
+        return self._last_chunk_ts
 
     @property
     def audio_ready(self) -> bool:
@@ -182,7 +201,7 @@ class SpeechPipeline:
                 self._wakeup_enabled = False
                 self.session.reset()
                 if self._wakeup_reply is not None:
-                    asyncio.create_task(self._play_wakeup_reply())
+                    asyncio.create_task(self.play_wakeup_reply())
 
         # 2. VAD / streaming ASR buffer (only after wake word)
         if not self._wakeup_enabled:
@@ -207,7 +226,7 @@ class SpeechPipeline:
                 logger.info(f"VAD: speech end, {len(audio) / self.config.sample_rate:.2f}s audio, decoding...")
                 text = await asyncio.get_running_loop().run_in_executor(None, self.asr.decode, audio)
                 logger.info(f"ASR result: {text!r}")
-                await self._unload_asr()
+                await self.unload_asr()
                 await self.bus.publish(
                     AgentEvent(
                         event="asr.final",
@@ -223,7 +242,7 @@ class SpeechPipeline:
             elif status == "interrupt":
                 await self.cancel_tts("wakeup")
 
-    async def _unload_asr(self) -> None:
+    async def unload_asr(self) -> None:
         """解码完成后卸载 ASR 引擎释放内存（CPU 常驻时无显存语义，仅释放 session）。"""
         if self.config.asr_idle_unload_s <= 0:
             return
@@ -239,7 +258,7 @@ class SpeechPipeline:
             )
         )
 
-    async def _play_wakeup_reply(self) -> None:
+    async def play_wakeup_reply(self) -> None:
         """本地播放预合成唤醒应答，并抑制 VAD 回声。"""
         if self._wakeup_reply is None:
             return
@@ -282,9 +301,9 @@ class SpeechPipeline:
 
     async def on_agent_tts(self, req: TtsRequest) -> TtsResponse:
         async with self._tts_lock:
-            return await self._do_agent_tts(req)
+            return await self.do_agent_tts(req)
 
-    async def _do_agent_tts(self, req: TtsRequest) -> TtsResponse:
+    async def do_agent_tts(self, req: TtsRequest) -> TtsResponse:
         try:
             logger.info(f"TTS request: {req.text[:40]!r} request_id={req.request_id}")
             await self.bus.publish(
@@ -407,6 +426,11 @@ _config: SpeechConfig | None = None
 
 def get_config() -> SpeechConfig:
     return _config or SpeechConfig()
+
+
+def get_pipeline() -> SpeechPipeline | None:
+    """当前进程内 SpeechPipeline 实例的公开只读访问器（create_app lifespan 内非 None）。"""
+    return _pipeline
 
 
 def create_app(config: SpeechConfig | None = None) -> FastAPI:

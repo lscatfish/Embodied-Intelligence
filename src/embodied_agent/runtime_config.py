@@ -1,29 +1,21 @@
-"""统一现场配置根的初始化与完整性校验。"""
+"""统一现场配置根的初始化与完整性校验。
+
+现场配置项 = 可插拔条目（规范 §4 注册表 + 组合根，#813）：每个 owner 模块导出自己的
+配置项描述符（``RuntimeConfigItem``），组合根（``cli.runtime_config_items()``）装配
+条目表，本模块只认契约不认领域——不再 import 任何领域模块，配置项的具体知识
+（创建默认 / 校验语义）全部归属 owner 模块。manifest 项为本模块自持。
+"""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from uuid import UUID, uuid4
-
-from embodied_agent.agent.tasks.observation_stations import (
-    AREA_MAIN_STATIONS,
-    OBSERVATION_STATIONS_SCHEMA_VERSION,
-    ObservationStationStore,
-)
-from embodied_agent.calibration.placement.correction import PlacementCorrectionStore
-from embodied_agent.camera.store import CameraModelStore
-from embodied_agent.motion.configuration import (
-    MotionConfigurationError,
-    MotionConfigurationRepository,
-)
-from embodied_agent.robot.waypoint import DEFAULT_WAYPOINTS
-from embodied_agent.vision.opencv.color_profile import ColorSample
+from typing import Literal
+from uuid import uuid4
 
 RUNTIME_CONFIG_SCHEMA_VERSION = 1
 
@@ -32,6 +24,24 @@ _LOGGER = logging.getLogger(__name__)
 
 class RuntimeConfigError(ValueError):
     """现场配置包损坏、版本不支持或校验失败。"""
+
+
+@dataclass(frozen=True)
+class RuntimeConfigItem:
+    """现场配置项描述符：owner 模块导出、组合根装配，调度核心只认契约不认领域（#813）。
+
+    - ``key``：相对配置根的路径（清单/告警文案用）
+    - ``kind``：``file`` / ``dir``
+    - ``create_default``：缺失时补建默认；``None`` = 只校验不补建（缺失=合法，
+      如相机模型未标定）
+    - ``validate``：损坏抛 ``RuntimeConfigError``；``create_default is None`` 时
+      仅在校验已存在的文件
+    """
+
+    key: str
+    kind: Literal["file", "dir"]
+    create_default: Callable[[Path], None] | None
+    validate: Callable[[Path], None]
 
 
 @dataclass(frozen=True)
@@ -66,17 +76,24 @@ class RuntimeConfigPaths:
 def prepare_runtime_config(
     *,
     root: Path | str = "runtime_config",
+    items: tuple[RuntimeConfigItem, ...],
 ) -> RuntimeConfigPaths:
-    """返回唯一现场配置包；缺失项自动补默认并警告，损坏项校验失败抛错（#629）。"""
+    """返回唯一现场配置包；缺失项自动补默认并警告，损坏项校验失败抛错（#629）。
+
+    ``items`` 由组合根（``cli.runtime_config_items()``）装配的领域配置项描述符表，
+    本函数并入自持的 manifest 项后统一补建与校验——只认契约不认领域（规范 §4，
+    #813）。临时目录整包生成 + 失败清理语义不变。
+    """
+    all_items = (_MANIFEST_ITEM, *items)
     paths = RuntimeConfigPaths.from_root(root)
     if paths.root.is_dir():
-        restored = _restore_missing_defaults(paths)
+        restored = _restore_missing_defaults(paths, all_items)
         if restored:
             _LOGGER.warning(
                 "现场配置缺失项已补默认内容: %s；缺失项原数据已不存在，若其中含示教点位/标定数据请重新执行",
                 ", ".join(restored),
             )
-        _validate_runtime_config(paths)
+        _validate_runtime_config(paths, all_items)
         return paths
     if paths.root.exists():
         raise RuntimeConfigError(f"现场配置根不是目录: {paths.root}")
@@ -86,38 +103,49 @@ def prepare_runtime_config(
     temporary = RuntimeConfigPaths.from_root(temporary_root)
     try:
         temporary.root.mkdir()
-        _restore_missing_defaults(temporary)
-        _validate_runtime_config(temporary)
+        _restore_missing_defaults(temporary, all_items)
+        _validate_runtime_config(temporary, all_items)
         temporary.root.replace(paths.root)
     except Exception:
         if temporary.root.exists():
             shutil.rmtree(temporary_root)
         raise
-    _validate_runtime_config(paths)
+    _validate_runtime_config(paths, all_items)
     return paths
 
 
-def _restore_missing_defaults(paths: RuntimeConfigPaths) -> list[str]:
+def _restore_missing_defaults(paths: RuntimeConfigPaths, items: tuple[RuntimeConfigItem, ...]) -> list[str]:
     """逐项补齐缺失的现场配置项，已有数据不动；返回补建项相对根的路径清单。
 
     全新根（整包生成走临时目录）与本根已存在两个场景共用：前者全部命中，后者缺哪补哪。
+    ``create_default is None`` 的项（如未标定相机模型）不补建。
     """
     restored: list[str] = []
-    for directory in (paths.colors, paths.placement_correction):
-        if not directory.exists():
-            directory.mkdir(parents=True)
-            restored.append(directory.relative_to(paths.root).as_posix())
-    entries: tuple[tuple[Path, Callable[[Path], object]], ...] = (
-        (paths.manifest, _write_default_manifest),
-        (paths.waypoints, _write_default_waypoints),
-        (paths.observation_stations, ObservationStationStore.create),
-        (paths.motion_assignments, MotionConfigurationRepository.create),
-    )
-    for path, writer in entries:
-        if not path.exists():
-            writer(path)
-            restored.append(path.relative_to(paths.root).as_posix())
+    for item in items:
+        if item.create_default is None:
+            continue
+        path = paths.root / item.key
+        if path.exists():
+            continue
+        item.create_default(path)
+        restored.append(path.relative_to(paths.root).as_posix())
     return restored
+
+
+def _validate_runtime_config(paths: RuntimeConfigPaths, items: tuple[RuntimeConfigItem, ...]) -> None:
+    missing = [
+        item.key
+        for item in items
+        if item.create_default is not None
+        and (not (paths.root / item.key).is_dir() if item.kind == "dir" else not (paths.root / item.key).is_file())
+    ]
+    if not paths.root.is_dir() or missing:
+        raise RuntimeConfigError(f"现场配置根不完整: {paths.root}")
+    for item in items:
+        path = paths.root / item.key
+        if item.create_default is None and not path.exists():
+            continue  # 可缺失项（未标定相机模型）：只校验已存在的文件
+        item.validate(path)
 
 
 def _write_default_manifest(path: Path) -> None:
@@ -128,136 +156,22 @@ def _write_default_manifest(path: Path) -> None:
     )
 
 
-def _write_default_waypoints(path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(DEFAULT_WAYPOINTS, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-
-
-def _validate_runtime_config(paths: RuntimeConfigPaths) -> None:
-    required_files = (paths.manifest, paths.waypoints, paths.observation_stations, paths.motion_assignments)
-    required_dirs = (paths.colors, paths.placement_correction)
-    if (
-        not paths.root.is_dir()
-        or any(not path.is_file() for path in required_files)
-        or any(not path.is_dir() for path in required_dirs)
-    ):
-        raise RuntimeConfigError(f"现场配置根不完整: {paths.root}")
+def _validate_manifest(path: Path) -> None:
     try:
-        manifest = json.loads(paths.manifest.read_text(encoding="utf-8"))
-        waypoints = json.loads(paths.waypoints.read_text(encoding="utf-8"))
+        manifest = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeConfigError(f"现场配置 JSON 无效: {paths.root}") from exc
+        raise RuntimeConfigError(f"现场配置 JSON 无效: {path.parent}") from exc
     if manifest.get("schema_version") != RUNTIME_CONFIG_SCHEMA_VERSION:
         raise RuntimeConfigError(f"不支持的现场配置 schema_version: {manifest.get('schema_version')}")
-    if not isinstance(waypoints, dict):
-        raise RuntimeConfigError(f"点位配置格式无效: {paths.waypoints}")
-    _validate_observation_stations(paths.observation_stations)
-    try:
-        MotionConfigurationRepository(paths.motion_assignments).load()
-    except MotionConfigurationError as exc:
-        raise RuntimeConfigError(str(exc)) from exc
-    _validate_colors(paths.colors)
-    _validate_camera_model(paths.camera_model)
-    _validate_placement(paths.calibration)
 
 
-def _validate_observation_stations(path: Path) -> None:
-    """校验观测站位配置结构：JSON dict、schema_version==1、areas 恰含 source/target、
-    main 等于固定主观察位名、sub_stations 为 str 列表、无重复、不等于任何 main、
-    不得为内设点位。"""
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeConfigError(f"观测站位配置 JSON 无效: {path}") from exc
-    if (
-        not isinstance(data, dict)
-        or data.get("schema_version") != OBSERVATION_STATIONS_SCHEMA_VERSION
-        or not isinstance(data.get("areas"), dict)
-    ):
-        raise RuntimeConfigError(f"观测站位配置格式无效: {path}")
-    areas = data["areas"]
-    if set(areas) != {"source", "target"}:
-        raise RuntimeConfigError(f"观测站位配置区定义无效: {path}")
-    for area in ("source", "target"):
-        area_cfg = areas.get(area)
-        main = AREA_MAIN_STATIONS[area]
-        if not isinstance(area_cfg, dict) or area_cfg.get("main") != main.waypoint:
-            raise RuntimeConfigError(f"观测站位配置 {area} 主观察位无效: {path}")
-        subs = area_cfg.get("sub_stations")
-        if not isinstance(subs, list) or any(not isinstance(name, str) for name in subs):
-            raise RuntimeConfigError(f"观测站位配置 {area} 子观察点格式无效: {path}")
-        if len(subs) != len(set(subs)):
-            raise RuntimeConfigError(f"观测站位配置 {area} 子观察点重复: {path}")
-        if any(name == main.waypoint for name in subs):
-            raise RuntimeConfigError(f"观测站位配置 {area} 子观察点不得等于主观察位: {path}")
-        if any(name in DEFAULT_WAYPOINTS for name in subs):
-            raise RuntimeConfigError(f"观测站位配置 {area} 子观察点不得为内设点位: {path}")
+# manifest 项自持（本模块的配置项），不随领域 items 归还；键即相对根路径
+_MANIFEST_ITEM = RuntimeConfigItem(
+    key="manifest.json",
+    kind="file",
+    create_default=_write_default_manifest,
+    validate=_validate_manifest,
+)
 
 
-def _validate_colors(root: Path) -> None:
-    for path in root.rglob("*.json"):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if path.parent != root or not isinstance(data, dict) or data.get("waypoint") != path.stem:
-                raise ValueError
-            colors = data["colors"]
-            if not isinstance(colors, dict):
-                raise ValueError
-            for color, entry in colors.items():
-                if not isinstance(color, str) or not isinstance(entry, dict) or not isinstance(entry["samples"], list):
-                    raise ValueError
-                for sample in entry["samples"]:
-                    ColorSample.from_dict(sample)
-        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-            raise RuntimeConfigError(f"颜色档案格式无效: {path}") from exc
-
-
-def _validate_camera_model(path: Path) -> None:
-    """全局相机模型文件（#590）：不存在 = 未标定（合法），存在则必须可通过指纹校验。"""
-    if not path.exists():
-        return
-    if CameraModelStore(path).load() is None:
-        raise RuntimeConfigError(f"全局相机模型文件无效（指纹不符或格式损坏）: {path}")
-
-
-def _validate_placement(calibration_root: Path) -> None:
-    store = PlacementCorrectionStore(calibration_root)
-    try:
-        settings = store.load_settings()
-        margin = settings["approach_margin_mm"]
-        if margin < 0.5 or margin > 10.0 or margin * 2 % 1 > 1e-9:
-            raise ValueError("微调起始余量越界")
-        store.load_session_marker()
-        samples = store.load_samples()
-        for sample in samples:
-            if str(UUID(sample.id)) != sample.id:
-                raise ValueError("样本 ID 不是规范 UUID")
-        actual_sample_ids = {path.stem for path in store.samples_dir.glob("*.json")}
-        if actual_sample_ids != {sample.id for sample in samples}:
-            raise ValueError("样本 ID 与文件名不一致")
-    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-        raise RuntimeConfigError(f"放置校正数据格式无效: {store.root}") from exc
-
-    root = store.root.resolve()
-    for sample in samples:
-        for kind in ("block", "tray"):
-            binding = sample.evidence.get(kind)
-            if not isinstance(binding, dict):
-                raise RuntimeConfigError(f"放置校正证据绑定缺失: {sample.id}/{kind}")
-            relative = Path(str(binding.get("path", "")))
-            expected_hash = binding.get("sha256")
-            if relative.is_absolute() or ".." in relative.parts or not isinstance(expected_hash, str):
-                raise RuntimeConfigError(f"放置校正证据绑定无效: {sample.id}/{kind}")
-            target = (store.root / relative).resolve()
-            try:
-                target.relative_to(root)
-            except ValueError as exc:
-                raise RuntimeConfigError(f"放置校正证据路径越界: {sample.id}/{kind}") from exc
-            if not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest() != expected_hash:
-                raise RuntimeConfigError(f"放置校正证据文件或哈希无效: {sample.id}/{kind}")
-
-
-__all__ = ["RuntimeConfigError", "RuntimeConfigPaths", "prepare_runtime_config"]
+__all__ = ["RuntimeConfigError", "RuntimeConfigItem", "RuntimeConfigPaths", "prepare_runtime_config"]

@@ -16,6 +16,8 @@ from pathlib import Path
 
 import numpy as np
 
+from embodied_agent.runtime_config import RuntimeConfigError, RuntimeConfigItem
+
 try:
     import cv2
 except ImportError:
@@ -221,3 +223,38 @@ class ColorProfileStore:
     def reload(self, waypoint: str) -> None:
         """热更新：丢弃缓存，下次访问时从磁盘重读（标定页写盘后调用）。"""
         self._cache.pop(waypoint, None)
+
+
+# ─── 现场配置项描述符（规范 §4 注册表 + 组合根，#813） ───
+# calibration/colors 目录的补建/校验知识归属本模块（owner），runtime_config 只认契约。
+# 校验语义自 runtime_config 搬回（#813）：逐样本 ColorSample.from_dict 校验，文案逐位保持。
+
+
+def _create_colors_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+
+
+def _validate_colors(root: Path) -> None:
+    for path in root.rglob("*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if path.parent != root or not isinstance(data, dict) or data.get("waypoint") != path.stem:
+                raise ValueError
+            colors = data["colors"]
+            if not isinstance(colors, dict):
+                raise ValueError
+            for color, entry in colors.items():
+                if not isinstance(color, str) or not isinstance(entry, dict) or not isinstance(entry["samples"], list):
+                    raise ValueError
+                for sample in entry["samples"]:
+                    ColorSample.from_dict(sample)
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            raise RuntimeConfigError(f"颜色档案格式无效: {path}") from exc
+
+
+COLORS_CONFIG_ITEM = RuntimeConfigItem(
+    key="calibration/colors",
+    kind="dir",
+    create_default=_create_colors_dir,
+    validate=_validate_colors,
+)

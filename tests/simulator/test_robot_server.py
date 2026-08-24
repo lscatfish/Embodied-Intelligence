@@ -152,9 +152,7 @@ async def test_light_on_off_notifies_injected_callback():
     def on_light_change(light_on: bool) -> None:
         observed.append((light_on, world.toolhead.light_on))
 
-    async with SimRobotTcpServer(
-        world, "127.0.0.1", 0, time_scale=100.0, on_light_change=on_light_change
-    ) as server:
+    async with SimRobotTcpServer(world, "127.0.0.1", 0, time_scale=100.0, on_light_change=on_light_change) as server:
         client = RobotClient("127.0.0.1", server.port, timeout=10.0)
         assert await client.establish()
         try:

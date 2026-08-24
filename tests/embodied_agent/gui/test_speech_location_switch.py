@@ -22,7 +22,7 @@ from embodied_agent.gui.ops.speech_location import (
     peer_service_name_for_package,
     service_name_for_package,
 )
-from embodied_agent.speech.endpoints import SpeechEndpoints
+from embodied_agent.net.speech_endpoints import SpeechEndpoints
 from embodied_agent.speech.health_probe import SpeechHealth
 
 

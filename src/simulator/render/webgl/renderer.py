@@ -6,9 +6,9 @@ view_from_toolhead 组装 view_matrix、fx/fy/cx/cy 从 VirtualCamera 直传，J
 消费矩阵（web/static/scene/ 是面板与出图页共用的场景模块）。headless 浏览器
 **懒启动**（首次 render 时 start()），浏览器生命周期由 HeadlessBrowser 持有。
 
-镜头畸变：WebGL 路径首版**不支持非零畸变**——构造时 `VirtualCamera.distortion !=
-NO_DISTORTION` 抛 SimulatorError（禁止静默降级，#752 架构约束）；畸变 shader
-后处理留作迷雾项，不本期实现。
+镜头畸变（#795）：非零畸变经出图页 GLSL 后处理 pass 应用（先渲染无畸变离屏图，
+再按 OpenCV 五系数逐像素扭曲采样，scene/distortion.js；GLSL 与 project_camera
+同一数学模型，webgl 语义测试对拍锁定）。全零畸变走直通路径零开销。
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from collections.abc import Callable
 import cv2
 import numpy as np
 
-from simulator.render.camera import NO_DISTORTION, VirtualCamera
+from simulator.render.camera import VirtualCamera, validate_distortion
 from simulator.render.renderer import SceneRenderer
 from simulator.render.webgl.browser import HeadlessBrowser
 from simulator.render.webgl.protocol import CapturePayload, view_matrix_from_camera_view
@@ -30,11 +30,13 @@ class WebGLRenderer(SceneRenderer):
     """WebGL 出图渲染器：经常驻 headless Edge（HeadlessBrowser）向出图页要图。
 
     构造参数 camera（VirtualCamera，内参/外参单一来源）与 page_url 回调（headless
-    出图页 URL 依赖面板端口，懒求值，见 HeadlessBrowser）。畸变非零 → 构造抛
-    SimulatorError（首版不支持，架构约束）。lighting 为光影模式预设 id
-    （#752 PR-2，预设表在 scene/lights.js），运行时可经 set_lighting 切换；
-    materials 为表面材质映射 {surface: 材质档案名}（#752 PR-3，档案唯一数据源在
-    仓库根 simulator_materials/*.json），运行时可经 set_materials 切换。
+    出图页 URL 依赖面板端口，懒求值，见 HeadlessBrowser）。畸变随 camera.distortion
+    全量直传出图页（#795 GLSL 后处理），运行时可经 set_distortion 切换。lighting
+    为环境光档预设 id（#795 双光源模型，预设表在 scene/lights.js），运行时可经
+    set_lighting 切换；wrist_light 为腕部光开关（DO_00 协议为源，与环境光档正交），
+    运行时可经 set_wrist_light 切换；materials 为表面材质映射 {surface: 材质档案名}
+    （#752 PR-3，档案唯一数据源在仓库根 simulator_materials/*.json），运行时
+    可经 set_materials 切换。
     """
 
     def __init__(
@@ -42,28 +44,57 @@ class WebGLRenderer(SceneRenderer):
         camera: VirtualCamera,
         page_url: Callable[[], str],
         lighting: str | None = None,
+        wrist_light: bool | None = None,
         materials: dict[str, str] | None = None,
     ) -> None:
-        if camera.distortion != NO_DISTORTION:
-            raise SimulatorError(f"WebGL 渲染首版不支持非零镜头畸变（k1/k2/p1/p2/k3 = {camera.distortion}）")
         self.camera = camera
         self._lighting = lighting
+        self._wrist_light = wrist_light
         self._materials = materials
         self._browser = HeadlessBrowser(page_url)
 
     @property
     def lighting(self) -> str | None:
-        """当前光影模式预设 id（构造值或 set_lighting 切换后的值；#752 PR-2）。
+        """当前环境光档预设 id（构造值或 set_lighting 切换后的值；#795 双光源）。
 
         面板 API/视图载荷（web/app.py）经本属性读当前预设；预设表唯一数据源在
-        JS 侧 lights.js，Python 只存 id 不复制参数。
+        JS 侧 lights.js，Python 只存 id 不复制参数。环境光档与腕部光正交——
+        DO_00 协议联动只写 wrist_light，不经本属性。
         """
         return self._lighting
 
     def set_lighting(self, preset: str | None) -> None:
-        """切换光影模式预设（预设合法性由 JS 侧 lights.js 校验，未知 id 在下次
-        出图时抛错——预设表唯一数据源在 JS，Python 不复制清单）。"""
+        """切换环境光档预设（预设合法性由 JS 侧 lights.js 校验，未知 id 在下次
+        出图时抛错——预设表唯一数据源在 JS，Python 不复制清单）。只动环境光层，
+        腕部光开关不受影响。"""
         self._lighting = preset
+
+    @property
+    def wrist_light(self) -> bool | None:
+        """当前腕部光开关（构造值或 set_wrist_light 切换后的值；#795 双光源）。
+
+        唯一写入源 = DO_00 协议链路（runner 的 on_light_change 回调；面板/环境档
+        切换不写）。面板视图载荷（web/app.py）经本属性读当前开关供 3D 观察窗同步。
+        """
+        return self._wrist_light
+
+    def set_wrist_light(self, on: bool | None) -> None:
+        """切换腕部光开关（与环境光档正交，只动腕部光层）。"""
+        self._wrist_light = on
+
+    @property
+    def distortion(self) -> tuple[float, float, float, float, float]:
+        """当前镜头畸变五系数（k1,k2,p1,p2,k3；值即 camera.distortion，#795）。
+
+        面板 API（web/app.py /api/camera/distortion）经本属性读当前系数；GLSL
+        后处理与 project_camera 共用这组系数（同一数学模型）。
+        """
+        return self.camera.distortion
+
+    def set_distortion(self, coeffs: tuple[float, float, float, float, float]) -> None:
+        """切换镜头畸变系数（运行时生效，下次出图经 CapturePayload.distortion 全量
+        直传出图页）。长度校验单一来源 = camera.validate_distortion（ValueError）。"""
+        self.camera.distortion = validate_distortion(coeffs)
 
     @property
     def materials(self) -> dict[str, str] | None:
@@ -106,7 +137,9 @@ class WebGLRenderer(SceneRenderer):
             cy=self.camera.cy,
             view_matrix=view_matrix_from_camera_view(view),
             lighting=self._lighting,
+            wrist_light=self._wrist_light,
             materials=self._materials,
+            distortion=self.camera.distortion,
         )
         return self._browser.capture(payload)
 

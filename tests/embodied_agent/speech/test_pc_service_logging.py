@@ -12,6 +12,10 @@ import sys
 from unittest.mock import patch
 
 from embodied_agent.speech import pc_service
+
+# 接线锁豁免（tests/AGENTS.md 核心纪律 2 接线锁条款，issue #685）：_JsonFileSink 为
+# 私有类名 import，仅作 isinstance 装配身份断言（验证 configure_logging 挂了 JSONL 文件
+# sink），非读取内部状态；该类未列入 #790 公开化清单，保留留档，不改为 obj._member 口径。
 from embodied_agent.speech.pc_service import _JsonFileSink
 
 
@@ -20,7 +24,7 @@ def test_configure_logging_stderr_warning_file_info(tmp_path):
         patch.object(pc_service.logger, "remove") as remove_mock,
         patch.object(pc_service.logger, "add") as add_mock,
     ):
-        pc_service._configure_logging(tmp_path)
+        pc_service.configure_logging(tmp_path)
 
     remove_mock.assert_called_once_with()
     assert add_mock.call_count == 2
@@ -48,6 +52,6 @@ def test_configure_logging_file_sink_failure_nonfatal(tmp_path):
             side_effect=[0, OSError("disk read-only")],
         ) as add_mock,
     ):
-        pc_service._configure_logging(tmp_path)  # 不抛异常
+        pc_service.configure_logging(tmp_path)  # 不抛异常
 
     assert add_mock.call_count == 2

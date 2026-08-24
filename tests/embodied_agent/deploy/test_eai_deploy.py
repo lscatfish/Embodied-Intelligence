@@ -6,15 +6,15 @@ import sys
 from unittest.mock import MagicMock
 
 from embodied_agent.gui.ops.eai_deploy import (
-    _SKIP_NAMES,
+    SKIP_NAMES,
     LOCAL_DIST,
     PEER_SERVICE_NAME,
     SERVICE_NAME,
     UNIT_TEMPLATE,
     EaiBoxDeployer,
-    _spawn_with_file_log,
-    _systemctl_cmd,
-    _tail_file,
+    systemctl_cmd,
+    spawn_with_file_log,
+    tail_file,
 )
 
 
@@ -51,9 +51,8 @@ def test_unit_template_conflicts_peer():
 def test_install_service_disables_peer():
     """issue #237：部署 bridge 时停用对端 speech 服务（对端未安装也不阻塞部署）。"""
     commands: list[str] = []
-    deployer = EaiBoxDeployer("10.0.0.1", "u", "p")
-    deployer._client = _fake_ssh_client(commands)
-    deployer._install_service()
+    deployer = EaiBoxDeployer("10.0.0.1", "u", "p", ssh_client=_fake_ssh_client(commands))
+    deployer.install_service()
     peer_cmds = [c for c in commands if f"disable --now {PEER_SERVICE_NAME}" in c]
     assert peer_cmds, "安装步骤应包含 disable --now 对端服务"
     assert "|| true" in peer_cmds[0], "对端未安装时不得阻塞部署"
@@ -61,7 +60,7 @@ def test_install_service_disables_peer():
 
 
 def test_systemctl_cmd():
-    cmd = _systemctl_cmd("start")
+    cmd = systemctl_cmd("start")
     assert "XDG_RUNTIME_DIR=/run/user/$(id -u)" in cmd
     assert f"systemctl --user start {SERVICE_NAME}" in cmd
 
@@ -86,9 +85,9 @@ def test_local_dist_exists():
 
 def test_skip_names_excludes_generated():
     # venv/logs/.env/pid 不应被传输；.env 现在作为配置源需要传输
-    assert "venv" in _SKIP_NAMES
-    assert "logs" in _SKIP_NAMES
-    assert ".env" not in _SKIP_NAMES
+    assert "venv" in SKIP_NAMES
+    assert "logs" in SKIP_NAMES
+    assert ".env" not in SKIP_NAMES
 
 
 def test_transfer_normalizes_crlf_and_skips_pycache(monkeypatch, tmp_path):
@@ -128,9 +127,8 @@ def test_transfer_normalizes_crlf_and_skips_pycache(monkeypatch, tmp_path):
     sftp.put = fake_put
     sftp.chmod = fake_chmod
 
-    deployer = EaiBoxDeployer("10.0.0.1", "u", "p")
-    deployer._client = client
-    deployer._transfer()
+    deployer = EaiBoxDeployer("10.0.0.1", "u", "p", ssh_client=client)
+    deployer.transfer()
 
     # setup.sh / .env 含 CRLF，应走 putfo 并转成 LF
     setup_putfo = [c for c in putfo_calls if c[0].endswith("setup.sh")]
@@ -153,14 +151,14 @@ def test_transfer_normalizes_crlf_and_skips_pycache(monkeypatch, tmp_path):
 
 
 def test_port_open_closed_port():
-    from embodied_agent.gui.ops.eai_deploy import _port_open
+    from embodied_agent.gui.ops.eai_deploy import port_open
 
-    assert _port_open(1) is False  # 端口 1 几乎必然未开
+    assert port_open(1) is False  # 端口 1 几乎必然未开
 
 
 def test_pc_proxy_command_uses_correct_entrypoint(monkeypatch):
     """自动启动 PC 代理时必须使用 proxy.py 包的正确入口命令 `proxy`，而非 `proxy.py`。"""
-    from embodied_agent.gui.ops.eai_deploy import PC_PROXY_PORT, _ensure_pc_proxy
+    from embodied_agent.gui.ops.eai_deploy import PC_PROXY_PORT, ensure_pc_proxy
 
     class FakeProc:
         def __init__(self, cmd):
@@ -186,8 +184,8 @@ def test_pc_proxy_command_uses_correct_entrypoint(monkeypatch):
         # 第一次检查端口未占用，第二次（启动后）已占用
         return len(calls) > 1
 
-    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy._port_open", fake_port_open)
-    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy._find_uv", lambda: "uv")
+    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy.port_open", fake_port_open)
+    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy.find_uv", lambda: "uv")
     monkeypatch.setattr("time.sleep", lambda _x: None)
 
     captured = {}
@@ -198,7 +196,7 @@ def test_pc_proxy_command_uses_correct_entrypoint(monkeypatch):
 
     monkeypatch.setattr("subprocess.Popen", fake_popen)
 
-    proc, ok, msg = _ensure_pc_proxy(PC_PROXY_PORT)
+    proc, ok, msg = ensure_pc_proxy(PC_PROXY_PORT)
     assert ok is True
     assert captured["cmd"] == [
         "uv",
@@ -224,7 +222,7 @@ def test_pc_proxy_port_constant():
 def test_spawn_with_file_log_no_pipe(tmp_path):
     """子进程输出重定向到文件（回归：PIPE 不消费会把子进程 stderr 写阻塞，冻结事件循环）。"""
     log_path = tmp_path / "out" / "console.log"
-    proc = _spawn_with_file_log([sys.executable, "-c", "print('hello-pipe-test')"], log_path)
+    proc = spawn_with_file_log([sys.executable, "-c", "print('hello-pipe-test')"], log_path)
     proc.wait(timeout=10)
     proc.console_log_file.close()
     assert "hello-pipe-test" in log_path.read_text(encoding="utf-8")
@@ -237,7 +235,7 @@ def test_spawn_with_file_log_no_pipe(tmp_path):
 def test_tail_file(tmp_path):
     f = tmp_path / "x.log"
     f.write_text("a" * 1000, encoding="utf-8")
-    tail = _tail_file(f, limit=100)
+    tail = tail_file(f, limit=100)
     assert tail == "a" * 100
-    assert _tail_file(None) == ""
-    assert _tail_file(tmp_path / "missing.log") == ""
+    assert tail_file(None) == ""
+    assert tail_file(tmp_path / "missing.log") == ""

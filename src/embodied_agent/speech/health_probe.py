@@ -1,8 +1,8 @@
 """HTTP 语音服务 `/health` 就绪探针（issue #410）：判定逻辑一处实现，四处消费。
 
 四个调用点各传各的参数（超时/重试是合法场景差异，不统一）：
-- `health.py::SystemHealthMonitor._speech_status`（2.0s；WS 优先捷径保留在调用点——
-  「已连接就不发 HTTP」是优化不是分叉）；
+- `health.py` 经 `make_speech_probe` 适配器（2.0s；WS 已连接捷径 + HTTP 兜底两段式
+  已整体迁入本模块——「已连接就不发 HTTP」是优化不是分叉）；
 - `gui/ops/speech_service.py` 本地服务 start 轮询与 status（2.0s）；
 - `gui/api/speech.py::box_health` 切换前置探测（3.0s，async）；
 - `gui/ops/speech_box_deploy.py` 部署后验证（2.5s × 12 轮）。
@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import httpx
 
-from embodied_agent.net.http import new_async_client
+from embodied_agent.net.http import new_async_client, new_client
 
 
 @dataclass(frozen=True)
@@ -170,3 +171,69 @@ async def probe_speech_health(
         if retry_interval_s > 0:
             await asyncio.sleep(retry_interval_s)
     return result  # pragma: no cover - 循环内必有返回
+
+
+class SpeechProbe:
+    """健康监控探活适配器：WS 已连接捷径 + HTTP `/health` 兜底（逻辑自 health.py 整体迁入）。
+
+    `connected` 为 WS 连接判断 callable；已连接即返回 `(True, "已连接")`，不发 HTTP
+    （捷径是优化不是分叉，#410 注释口径保留）；未连接时经 `probe_speech_health_sync`
+    兜底（就绪判定唯一实现仍是本模块）。`url` 支持 `str` 或 `Callable[[], str]`
+    （callable 每次探活现读，随 config_committer 对 `speech_url` 的运行时热应用即时
+    反映，issue #814 行为等价）。httpx client 惰性创建（共享 SSLContext，issue #355），
+    `close()` 释放；构造可注入 `client`（测试传受控 fake）。
+    """
+
+    def __init__(
+        self,
+        connected: Callable[[], bool],
+        *,
+        url: str | Callable[[], str],
+        client: httpx.Client | None = None,
+    ) -> None:
+        self._connected = connected
+        self._url_factory = url if callable(url) else lambda: url
+        self._client = client
+
+    async def __call__(self) -> tuple[bool, str]:
+        # WS 优先捷径（保留）：已连接就不发 HTTP，是优化不是分叉
+        if self._connected():
+            return True, "已连接"
+        url = self._url_factory()
+
+        def _sync_check() -> tuple[bool, str]:
+            try:
+                if self._client is None:
+                    self._client = new_client()  # 共享 SSLContext，消除证书初始化暗账（issue #355）
+                result = probe_speech_health_sync(
+                    url,
+                    timeout=2.0,
+                    wording=WORDING_HEALTH_MONITOR,
+                    client=self._client,
+                )
+            except Exception as exc:  # noqa: BLE001 - 异常作为健康结果返回
+                return False, f"检查异常: {exc}"
+            return result.ready, result.msg
+
+        return await asyncio.to_thread(_sync_check)
+
+    async def close(self) -> None:
+        """释放惰性创建的 httpx client（幂等；注入的 client 同样收口）。"""
+        if self._client is not None:
+            client, self._client = self._client, None
+            await asyncio.to_thread(client.close)
+
+
+def make_speech_probe(
+    connected: Callable[[], bool],
+    *,
+    url: str | Callable[[], str],
+    client: httpx.Client | None = None,
+) -> SpeechProbe:
+    """构造语音健康探活适配器（健康监控描述符表装配用，issue #814）。
+
+    两段式语义整体在此：WS 已连接捷径 + HTTP `/health` 兜底，就绪判定唯一实现仍在本
+    模块（issue #410 纪律不破）；httpx client 生命周期随对象走，`close()` 释放。
+    `url` 可传字符串或 callable（callable 每次探活现读，随 `speech_url` 热应用即时反映）。
+    """
+    return SpeechProbe(connected, url=url, client=client)

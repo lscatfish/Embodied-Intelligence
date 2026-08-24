@@ -18,11 +18,15 @@ import time
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import paramiko
 
 _log = logging.getLogger(__name__)
 
 
-def _spawn_with_file_log(cmd: list[str], log_path: Path, cwd: str | None = None) -> subprocess.Popen:
+def spawn_with_file_log(cmd: list[str], log_path: Path, cwd: str | None = None) -> subprocess.Popen:
     """以文件重定向启动子进程（绝不使用 PIPE）。
 
     Windows 管道缓冲区（4~64KB）满后，若读端不消费，子进程的 stderr/stdout
@@ -43,7 +47,7 @@ def _spawn_with_file_log(cmd: list[str], log_path: Path, cwd: str | None = None)
     return proc
 
 
-def _tail_file(path: Path | None, limit: int = 800) -> str:
+def tail_file(path: Path | None, limit: int = 800) -> str:
     """读文件尾部（进程早退时取错误输出；替代原 PIPE + communicate 的读法）。"""
     if path is None:
         return ""
@@ -78,15 +82,15 @@ WantedBy=default.target
 """
 
 # 不传输的条目（本地生成 / 目录 / pid）
-_SKIP_NAMES = {"venv", "logs", "__pycache__"}
+SKIP_NAMES = {"venv", "logs", "__pycache__"}
 
 
-def _systemctl_cmd(action: str) -> str:
+def systemctl_cmd(action: str) -> str:
     """构造 systemctl --user 命令（带 XDG_RUNTIME_DIR，非交互 SSH 下必需）。"""
     return f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user {action} {SERVICE_NAME}"
 
 
-def _port_open(port: int, host: str = "127.0.0.1") -> bool:
+def port_open(port: int, host: str = "127.0.0.1") -> bool:
     try:
         with socket.create_connection((host, port), timeout=0.5):
             return True
@@ -94,7 +98,7 @@ def _port_open(port: int, host: str = "127.0.0.1") -> bool:
         return False
 
 
-def _find_uv() -> str | None:
+def find_uv() -> str | None:
     """定位 uv 可执行文件（PATH + 常见安装路径）。"""
     uv = shutil.which("uv")
     if uv:
@@ -112,17 +116,17 @@ def _find_uv() -> str | None:
     return None
 
 
-def _ensure_pc_proxy(port: int = PC_PROXY_PORT) -> tuple[subprocess.Popen | None, bool, str]:
+def ensure_pc_proxy(port: int = PC_PROXY_PORT) -> tuple[subprocess.Popen | None, bool, str]:
     """确保 PC 代理（proxy.py）在 :port 运行。
 
     已运行 -> (None, True, msg)；未运行则自动拉起 `uv run --with proxy.py proxy`。
     返回 (proc, ok, diagnostic)：proc 非空表示由本次启动（需调用方停止），ok 表示端口可用，
     diagnostic 携带详细原因（用于前端展示）。
     """
-    if _port_open(port):
+    if port_open(port):
         return None, True, f"端口 {port} 已监听"
 
-    uv = _find_uv()
+    uv = find_uv()
     if uv is None:
         return (
             None,
@@ -134,15 +138,15 @@ def _ensure_pc_proxy(port: int = PC_PROXY_PORT) -> tuple[subprocess.Popen | None
     cmd = [uv, "run", "--with", "proxy.py", "proxy", "--hostname", "0.0.0.0", "--port", str(port)]
     log_path = Path("data/logs") / f"proxy_console_{datetime.now():%Y%m%d_%H%M%S}.log"
     try:
-        proc = _spawn_with_file_log(cmd, log_path)
+        proc = spawn_with_file_log(cmd, log_path)
     except Exception as exc:  # noqa: BLE001
         return None, False, f"启动 proxy 失败: {exc} (cmd: {' '.join(cmd)})"
 
     for _ in range(60):  # 最多等 30s（首次下载 proxy.py 可能较慢）
-        if _port_open(port):
+        if port_open(port):
             return proc, True, f"已自动启动 ({uv})"
         if proc.poll() is not None:
-            err_text = _tail_file(log_path)
+            err_text = tail_file(log_path)
             return None, False, f"proxy 进程启动后退出 (exit code {proc.returncode})；输出: {err_text or '(无输出)'}"
         time.sleep(0.5)
 
@@ -151,19 +155,33 @@ def _ensure_pc_proxy(port: int = PC_PROXY_PORT) -> tuple[subprocess.Popen | None
         proc.wait(timeout=3)
     except Exception:  # noqa: BLE001
         pass
-    err_text = _tail_file(log_path)
+    err_text = tail_file(log_path)
     return None, False, f"30s 内 proxy 未绑定端口 {port}（首次下载可能超时）；输出: {err_text or '(无输出)'}"
 
 
 class EaiBoxDeployer:
     """一键部署 bridge_dist 到 EAI_BOX 并安装 systemd 用户服务。"""
 
-    def __init__(self, ip: str, user: str, password: str, remote_dir: str | None = None) -> None:
+    def __init__(
+        self,
+        ip: str,
+        user: str,
+        password: str,
+        remote_dir: str | None = None,
+        *,
+        ssh_client: "paramiko.SSHClient | None" = None,
+    ) -> None:
+        """ssh_client 按 duck-typed 注入（SSHClient-like：exec_command/open_sftp/close）。
+
+        注入时 deploy() 不自建连接且不 close（生命周期归调用方）；None 时 deploy()
+        自建 paramiko + connect，finally 只关自建实例。
+        """
         self.ip = ip
         self.user = user
         self.password = password
         self.remote_dir = remote_dir or f"/home/{user}/MyProj/bridge_dist"
-        self._client = None
+        # 注入的 SSH 客户端优先（duck-typed）；None 时 deploy() 自建 paramiko 连接
+        self._client: "paramiko.SSHClient | None" = ssh_client
         self._steps: list[dict] = []
         self._proxy_proc: subprocess.Popen | None = None
 
@@ -174,41 +192,47 @@ class EaiBoxDeployer:
 
     def deploy(self) -> dict:
         """执行全流程部署，返回 {ok, msg, steps}。阻塞，需在线程中调用。"""
-        import paramiko
+        client = self._client
+        owns_client = client is None
+        if owns_client:
+            import paramiko
 
-        client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        try:
-            client.connect(
-                self.ip,
-                username=self.user,
-                password=self.password,
-                timeout=10,
-                allow_agent=False,
-                look_for_keys=False,
-            )
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "msg": f"SSH 连接失败: {exc}", "steps": []}
-        self._client = client
+            client = paramiko.SSHClient()
+            client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            try:
+                client.connect(
+                    self.ip,
+                    username=self.user,
+                    password=self.password,
+                    timeout=10,
+                    allow_agent=False,
+                    look_for_keys=False,
+                )
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "msg": f"SSH 连接失败: {exc}", "steps": []}
+            self._client = client
         try:
             if not self._prepare_pc_proxy():
                 return {"ok": False, "msg": "PC 代理未就绪，无法安装依赖（不使用盒子网络）", "steps": self._steps}
             self._step("创建目录", f"mkdir -p {self.remote_dir}")
-            self._transfer()
+            self.transfer()
             self._step(
                 "安装依赖(setup.sh)",
                 f"cd {self.remote_dir} && PROXY=http://{self._pc_ip}:{PC_PROXY_PORT} bash setup.sh",
                 timeout=600,
             )
             self._write_env()
-            self._install_service()
+            self.install_service()
             self._enable_linger()
             ok = all(s["ok"] for s in self._steps)
             msg = "部署完成，服务已启动" if ok else "部署未完全成功，见步骤详情"
             return {"ok": ok, "msg": msg, "steps": self._steps}
         finally:
             self._stop_pc_proxy()
-            client.close()
+            if owns_client:
+                # 只关自建客户端：deployer 一次性对象，注入客户端生命周期归调用方
+                # （与 #788 monitor 长生命周期"连注入也关"不同）
+                client.close()
 
     def _prepare_pc_proxy(self) -> bool:
         """探测 PC IP（盒子视角）+ 确保 PC 代理运行。失败返回 False。"""
@@ -218,7 +242,7 @@ class EaiBoxDeployer:
             self._steps.append({"name": "探测 PC IP", "ok": False, "output": "无法从 SSH_CONNECTION 获取 PC IP"})
             return False
         self._pc_ip = pc_ip
-        proc, ok, diagnostic = _ensure_pc_proxy()
+        proc, ok, diagnostic = ensure_pc_proxy()
         self._proxy_proc = proc
         tag = "自动启动" if proc else "已运行"
         self._steps.append(
@@ -260,7 +284,7 @@ class EaiBoxDeployer:
         if not ok:
             _log.warning("deploy step %s failed: %s", name, out[-500:])
 
-    def _transfer(self) -> None:
+    def transfer(self) -> None:
         sftp = self._client.open_sftp()
         transferred: list[str] = []
         try:
@@ -268,7 +292,7 @@ class EaiBoxDeployer:
                 if not p.is_file():
                     continue
                 if (
-                    p.name in _SKIP_NAMES
+                    p.name in SKIP_NAMES
                     or p.name.endswith(".pid")
                     or p.name.endswith(".pyc")
                     or p.name.endswith(".pyo")
@@ -304,7 +328,7 @@ class EaiBoxDeployer:
         )
         self._step("同步 .env（含 PC IP）", cmd)
 
-    def _install_service(self) -> None:
+    def install_service(self) -> None:
         unit = UNIT_TEMPLATE.format(remote_dir=self.remote_dir)
         write_cmd = (
             f"mkdir -p ~/.config/systemd/user && cat > ~/.config/systemd/user/{SERVICE_NAME} <<'UNITEOF'\n{unit}UNITEOF"
@@ -318,8 +342,8 @@ class EaiBoxDeployer:
             "停用对端语音服务(互斥)",
             f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user disable --now {PEER_SERVICE_NAME} 2>&1 || true",
         )
-        self._step("enable", _systemctl_cmd("enable"))
-        self._step("restart(启动)", _systemctl_cmd("restart"))
+        self._step("enable", systemctl_cmd("enable"))
+        self._step("restart(启动)", systemctl_cmd("restart"))
 
     def _enable_linger(self) -> None:
         """开启 linger，使服务在 SSH 会话结束后仍运行。root 免 sudo，否则 sudo -S。"""
