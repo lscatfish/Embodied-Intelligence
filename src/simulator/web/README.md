@@ -86,7 +86,11 @@ static/
 
 ## 目录说明
 
-- `app.py` — FastAPI 工厂与全部 REST 端点；通信为 REST 轮询（V1 不上
+- `app.py` — 组合根（issue #868）：`create_panel_app(world, renderer, executor=None,
+  layout_store=None, capture_renderer=None)` 构造 `PanelContext` + 注册 `web/routes/`
+  六域路由 + SimulatorError 全局 handler + `/materials/` 与 `/` 静态挂载；REST 端点
+  handler 实现已迁 `web/routes/`（见下条目），本条目的端点协议语义仍为准确参考。
+  通信为 REST 轮询（V1 不上
   Socket.IO，理由见 `app.py` 模块 docstring）；**面板内部视图通道**
   （issue #482）：`GET /api/panel/view` 直出 `SimWorld.panel_view()`（引擎真值
   含 z/四元数，与对外 snapshot 并行）+ app 层附加会话态场景锁 `scene_locked`，
@@ -136,6 +140,12 @@ static/
   `save_camera_distortion` 写回 simulator.yaml camera 节，ruamel round-trip；无畸变
   能力渲染器 409）+ `POST /api/camera/distortion/reload`（从文件重读系数重置运行态，
   文件缺失/键缺省 → 全零、文件损坏 409）。
+- `web/routes/` — 路由子包（issue #868）：app.py 单工厂拆出的 6 域路由，每域一个
+  `register_xxx_routes(router, ctx)`（ctx = app.py 组合根构造的 `PanelContext`）；
+  端点归属：`scene.py`（视图/画面/裁判拖拽/随机重置/任务卡/场景锁，14 端点）、
+  `layouts.py`（布局存档，4 端点）、`render.py`（环境光档/表面材质/镜头畸变，8 端点）、
+  `panel.py`（吸盘按钮/扶正/yaw 步进，5 端点）、`arm.py`（机械臂点动/直达，2 端点）、
+  `mount.py`（工具头安装参数，4 端点）；HTTP 面与拆分前一字不差（既有测试零改动）。
 - `static/index.html` / `static/app.js` — 观察窗（轨道视角）、腕部相机画面
   （img 轮询 `/api/frame.jpeg`）、裁判拖拽（raycast 到桌面平面，pointerup
   时 POST 写世界）、随机/重置/锁定/任务卡上传控件、状态栏（法兰位姿 RPY、
