@@ -19,7 +19,7 @@ except Exception:  # pragma: no cover - 兼容回退
 
 from websockets.exceptions import ConnectionClosedError
 
-from embodied_agent.gui.log_reader import _downgrade_heartbeat, normalize_entry
+from embodied_agent.gui.logs.reader import downgrade_heartbeat, normalize_entry
 
 _log = logging.getLogger(__name__)
 
@@ -39,7 +39,7 @@ def parse_ingest_message(message) -> dict | None:
         return {
             "time": datetime.now().isoformat(timespec="milliseconds"),
             "source": "eai_box",
-            "level": _downgrade_heartbeat("info", text),
+            "level": downgrade_heartbeat("info", text),
             "message": text,
             "module": "",
             "action": "",

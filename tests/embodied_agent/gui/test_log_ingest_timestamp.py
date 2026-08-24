@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from embodied_agent.gui.log_ingest import LogIngestServer
+from embodied_agent.gui.logs.ingest import LogIngestServer
 
 
 class _FakeWs:

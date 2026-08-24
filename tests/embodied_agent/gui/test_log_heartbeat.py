@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import json
 
-from embodied_agent.gui.log_ingest import parse_ingest_message
-from embodied_agent.gui.log_reader import normalize_entry, normalize_line
+from embodied_agent.gui.logs.ingest import parse_ingest_message
+from embodied_agent.gui.logs.reader import normalize_entry, normalize_line
 
 
 def _speech_line(message: str, level: str = "INFO") -> str:
