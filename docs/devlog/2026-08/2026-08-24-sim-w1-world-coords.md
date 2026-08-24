@@ -37,11 +37,15 @@ coords.py 不复制。
 ## 测试结果
 
 - 新增 `tests/simulator/test_world_coords.py`（L0 层直锁 `simulator.world.coords`
-  纯函数）：正变换/逆变换回代（x/y 与 yaw 各一组）、直立四元数 = Rz(wyaw)（经
-  `quaternion_to_rotation_matrix` 独立 oracle 对拍闭式 Rz 矩阵）、xy_within_square
-  边界（含吸附判定式语义：half = 半边长 − 投影圆半径，尺寸走实体/弹簧常量）。
-  按 tests/AGENTS.md「同一生产数学只锁一层」：锁纯函数层即可，不重复经 SimWorld
-  方法锁同一数学（方法层行为由 test_world_model/test_world_ops 既有断言守护）。
+  纯函数，**数值权威**）：正变换/逆变换回代（x/y 与 yaw 各一组）、直立四元数
+  = Rz(wyaw)（经 `quaternion_to_rotation_matrix` 独立 oracle 对拍闭式 Rz 矩阵）、
+  xy_within_square 边界（含吸附判定式语义：half = 半边长 − 投影圆半径，尺寸走
+  实体/弹簧常量）。
+- 方法层回代（L1）：存量 `test_world_model.py` 的 `test_coordinate_transform_roundtrip`
+  / `test_yaw_transform_roundtrip` **保留**（容差 1e-12 原值不降）——它们是 SimWorld
+  方法对 coords.py **委托接线**的守卫（若委托参数序/工作台位姿传入错位，L0 纯函数
+  拿不到 self.workbench 无法捕获），按 tests/AGENTS.md「接线锁」豁免并已加注释标明；
+  同一回代数学的数值权威只锁在 coords L0 层。
 - 全量 `uv run pytest tests/simulator/ -v` 通过（含 test_world_ops / test_world_model /
   test_yaw_animator / test_motion_executor / test_e2e_assembly 的变换断言，
   1e-9 级 approx 守护；WebGL 语义测试无浏览器 skip 属正常）。

@@ -45,8 +45,8 @@ def base_yaw_to_table(wyaw: float, yaw: float) -> float:
 def table_upright_quaternion(wyaw: float) -> tuple[float, float, float, float]:
     """工作台系直立四元数：局部 yaw=0、+Z 朝上在基系对应的四元数 = Rz(wyaw)。
 
-    扶正（SimWorld._upright_block）与围栏墙体朝向（SimWorld._sync_fence_to_engine）
-    共用同一个「局部 yaw 归零 ⇔ 基系 Rz(工作台 yaw)」换算，单一实现（不各算一遍）。
+    供「把工作台局部系内的直立朝向换算为基系姿态」的场景复用——局部 yaw 归零 ⇔
+    基系 Rz(工作台 yaw)，单一实现（不各算一遍）。
     """
     return rpy_to_quaternion(0.0, 0.0, wyaw)
 

@@ -72,6 +72,10 @@ def _grip_block(world, block) -> None:
 # ---------- 坐标换算 ----------
 
 
+# 接线锁豁免（tests/AGENTS.md「同一生产数学只锁一层」）：本方法层回代恒等数学已在
+# test_world_coords.py（L0 锁 coords 纯函数层）为数值权威。本用例刻意保留以守卫
+# SimWorld 方法对 coords.py 的**委托接线**——若委托参数序/工作台位姿传入错位，L0
+# 纯函数拿不到 self.workbench，无法捕获。容差 1e-12 与 L0 一致，不降低断言敏感度。
 def test_coordinate_transform_roundtrip() -> None:
     world = default_world()
     world.workbench.x, world.workbench.y, world.workbench.yaw = -0.4, 0.3, 0.7
@@ -82,6 +86,9 @@ def test_coordinate_transform_roundtrip() -> None:
         assert ry == pytest.approx(y, abs=1e-12)
 
 
+# 接线锁豁免（同 test_coordinate_transform_roundtrip）：yaw 回代 + yaw=0 闭式平移
+# 均守卫 SimWorld 方法 → coords.py 的委托接线（yaw 数学数值权威在 L0 的
+# test_yaw_round_trip / test_table_to_base_zero_yaw_is_pure_translation）。
 def test_yaw_transform_roundtrip() -> None:
     world = default_world()
     world.workbench.yaw = -1.2
