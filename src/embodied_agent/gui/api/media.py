@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
 from embodied_agent.config import AppConfig
-from embodied_agent.gui import log_reader
+from embodied_agent.gui.logs import reader as log_reader
 from embodied_agent.gui.server import GuiServer
 
 
