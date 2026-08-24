@@ -77,7 +77,9 @@ class ExperienceState:
             if anchor_data is None
             else {
                 key: SlotObservation(
-                    x_m=float(entry["x_m"]), y_m=float(entry["y_m"]), frame_angle_deg=float(entry["frame_angle_deg"])
+                    x_m=float(entry["x_m"]),
+                    y_m=float(entry["y_m"]),
+                    frame_angle_deg=None if entry["frame_angle_deg"] is None else float(entry["frame_angle_deg"]),
                 )
                 for key, entry in anchor_data.items()
             }
