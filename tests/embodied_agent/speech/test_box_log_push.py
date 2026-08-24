@@ -50,6 +50,19 @@ class TestLogPush:
         assert sink.queue_size == _QUEUE_CAPACITY
 
     @pytest.mark.asyncio
+    async def test_next_entry_quenches_stale_signal(self):
+        """陈旧 set 信号被淬灭后仍挂起等待（issue #831）。
+
+        条目消费后事件保持 set（陈旧）；无 clear 淬灭时该陈旧 set 会让
+        next_entry 虚返并立即再查空队列，退化成忙轮询。空队列下必须继续挂起。
+        """
+        sink = log_push.WsLogPushSink("1.2.3.4", 8081)
+        sink(_fake_record("先行日志"))
+        assert (await sink.next_entry())["message"] == "先行日志"  # 消费后事件为陈旧 set
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(sink.next_entry(), timeout=0.05)
+
+    @pytest.mark.asyncio
     @patch("log_push.connect")
     async def test_sender_pushes_json_with_source_speech(self, fake_connect):
         """sender 把队列条目经 WS 推 PC，条目带 source=speech。"""

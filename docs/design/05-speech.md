@@ -327,7 +327,7 @@ src/embodied_agent/speech/
 3. 根因：`gui/ops/speech/service.py` 用 `subprocess.Popen(stdout=PIPE, stderr=PIPE)` 启动语音服务但**从不读取管道**；Windows 管道缓冲区满后，子进程 loguru 写 `stderr` 永久阻塞，子进程事件循环被冻结。
 4. 此前加的诊断日志越多，缓冲区满得越快；终端手动启动（stderr=控制台）不犯病，只有 GUI 启动才犯，与使用路径完全吻合。
 
-**修复**：`start()` 改用 `_spawn_with_file_log()` 把 stdout/stderr 重定向到文件；`gui/eai_deploy.py` 的 `_ensure_pc_proxy` 同款修复。
+**修复**：`start()` 改用 `_spawn_with_file_log()` 把 stdout/stderr 重定向到文件；`gui/ops/eai_deploy.py` 的 `_ensure_pc_proxy` 同款修复。
 
 **历史结论修正**：此前归因于 GPU `cudaFree` 和 Wi-Fi/TCP 的两轮推断均被 `loop_dump` 栈转储推翻；三次播放事故实为同一根因。ASR 先卸载后返回等改动属于防御性优化，保留无害。
 
