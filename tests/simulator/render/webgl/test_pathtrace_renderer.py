@@ -34,6 +34,7 @@ pytestmark = [
     pytest.mark.xdist_group(
         "webgl_gpu"
     ),  # 真 GPU 出图测试同组串行：多 headless 浏览器并发抢独显会互相拖超时（路径追踪着色器编译尤甚）
+    pytest.mark.webgl_gpu,  # GPU 串行组标记（#902）：解锁 `-m "not webgl_gpu"` 快速通道
 ]
 
 # 测试采样数：语义断言不吃采样数（噪点属观感范畴）；4 采样单帧 ~0.7s

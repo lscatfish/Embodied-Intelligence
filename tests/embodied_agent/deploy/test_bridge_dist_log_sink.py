@@ -100,7 +100,8 @@ class TestBridgeDistLogSink:
         """空队列挂起中的 next_entry 被新日志唤醒并返回该条目。"""
         sink = _make_sink()
         pending = asyncio.create_task(sink.next_entry())
-        await asyncio.sleep(0.05)  # 确保已挂起等待
+        # 确保已挂起等待：挂起状态无可观察探针，固定窗口为「空队列先挂起再被唤醒」的语义前提
+        await asyncio.sleep(0.05)
         sink(_fake_record("桥接日志"))
         entry = await asyncio.wait_for(pending, timeout=1.0)
         assert entry["message"] == "桥接日志"
@@ -135,7 +136,8 @@ class TestBridgeDistLogSink:
         assert sink.started is False
         await sink.start()
         assert sink.started is True
-        await asyncio.sleep(0.05)  # 让 sender 进入空队列挂起
+        # 让 sender 进入空队列挂起：挂起状态无可观察探针，固定窗口为 stop 打断挂起的语义前提
+        await asyncio.sleep(0.05)
         await sink.stop()
         assert sink.started is False
         await sink.stop()  # 幂等
@@ -143,7 +145,7 @@ class TestBridgeDistLogSink:
 
     @pytest.mark.asyncio
     @patch.object(eai_bridge, "connect")
-    async def test_sender_pushes_json_with_source_eai_box(self, fake_connect):
+    async def test_sender_pushes_json_with_source_eai_box(self, fake_connect, wait_until):
         """sender 把队列条目经 WS 推 PC，条目带 source=eai_box。"""
         ws = FakeWs()
         fake_connect.return_value = ws
@@ -153,10 +155,7 @@ class TestBridgeDistLogSink:
 
         await sink.start()
         try:
-            for _ in range(100):
-                if ws.sent:
-                    break
-                await asyncio.sleep(0.01)
+            await wait_until(lambda: ws.sent)
         finally:
             await sink.stop()
 

@@ -28,6 +28,9 @@ uv run embodied-agent --help
 # 运行测试（先格式化，只改代码时跑）
 uv run pytest tests/ -v
 
+# 本地只跑受影响测试（首次全量并记录基线到 .testmondata；此后改码自动选测；CI 全量兜底）
+uv run pytest --testmon
+
 # 启用随仓库 git hooks（新环境 clone 后执行一次；LFS 段维护以 .githooks/ 为准，勿再依赖 git lfs install）
 git config core.hooksPath .githooks
 ```
