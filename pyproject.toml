@@ -130,6 +130,7 @@ default = true
 
 [dependency-groups]
 dev = [
+    "pytest-testmon>=2.2.0",
     "pytest-timeout>=2.2",
 ]
 
