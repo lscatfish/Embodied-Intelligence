@@ -295,7 +295,6 @@ kws/train_data
 .claude/skills
 .codex/
 .claude/scratch
-.zcode/commands/link-std-issue.md
 
 # sherpa-onnx KWS 模型文件（大文件，从 GitHub Releases 下载，不提交）
 kws/*.tar.bz2
