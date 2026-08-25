@@ -48,7 +48,7 @@ def pytest_collection_modifyitems(config, items):
         group = marker.args[0] if marker.args else marker.kwargs.get("group")
         return group == "webgl_gpu"
 
-    items[:] = sorted(items, key=lambda item: not _in_webgl_gpu_group(item))
+    items[:] = sorted(items, key=_in_webgl_gpu_group, reverse=True)
 
 
 @lru_cache(maxsize=1)
