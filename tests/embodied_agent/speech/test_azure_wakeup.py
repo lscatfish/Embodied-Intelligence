@@ -67,7 +67,7 @@ def test_process_frame_no_detection(_mock_exists: MagicMock) -> None:
 
 @_patch_all(_mock_speechsdk())
 @patch("embodied_agent.speech.engines.azure_wakeup.Path.exists", return_value=True)
-def test_process_never_blocks_when_stream_write_blocked(_mock_exists: MagicMock) -> None:
+def test_process_never_blocks_when_stream_write_blocked(_mock_exists: MagicMock, wait_until_sync) -> None:
     """stream.write 阻塞（SDK 会话结束，实测 87~116s）时 process() 仍毫秒返回：
     PCM 走有界队列，write 阻塞只堵专职 feeder 线程。"""
     wake = AzureKeywordWakeWord("dummy.table")
@@ -82,9 +82,7 @@ def test_process_never_blocks_when_stream_write_blocked(_mock_exists: MagicMock)
     assert cost < 1.0
 
     # 喂流线程确实堵在 write 上（而不是悄悄丢了所有块）
-    deadline = time.monotonic() + 2.0
-    while time.monotonic() < deadline and wake.queue_size == 0:
-        time.sleep(0.05)
+    wait_until_sync(lambda: wake.queue_size > 0)
     assert wake.queue_size > 0
 
     # 命中检测路径在 write 阻塞期间照常工作
@@ -96,15 +94,13 @@ def test_process_never_blocks_when_stream_write_blocked(_mock_exists: MagicMock)
 
 @_patch_all(_mock_speechsdk())
 @patch("embodied_agent.speech.engines.azure_wakeup.Path.exists", return_value=True)
-def test_feeder_delivers_queued_pcm(_mock_exists: MagicMock) -> None:
+def test_feeder_delivers_queued_pcm(_mock_exists: MagicMock, wait_until_sync) -> None:
     """正常路径：feeder 线程把队列里的 PCM 写入 stream。"""
     wake = AzureKeywordWakeWord("dummy.table")
     pcm = np.arange(1600, dtype=np.int16)
     wake.process(pcm)
 
-    deadline = time.monotonic() + 2.0
-    while time.monotonic() < deadline and not _stream().write.called:
-        time.sleep(0.02)
+    wait_until_sync(lambda: _stream().write.called)
     _stream().write.assert_called_once_with(pcm.tobytes())
     wake.close()
 
@@ -138,6 +134,8 @@ def test_close_returns_promptly_when_feeder_blocks_holding_lock(_mock_exists: Ma
     # 释放 write 阻塞：feeder 拿到锁后再进循环看到 stream 已清（None）即退出，不再写流
     writes_before = stream.write.call_count
     block.set()
+    # 固定窗口负断言：给 feeder 1s 窗口尝试错误写流，计数不变才通过。wait_until_sync
+    # 只等正条件（条件达成即返），「N 秒内不得发生」的负窗口语义无法表达，保留手搓轮询
     deadline = time.monotonic() + 1.0
     while time.monotonic() < deadline and stream.write.call_count == writes_before:
         time.sleep(0.05)

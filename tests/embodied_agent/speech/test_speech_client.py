@@ -85,17 +85,14 @@ async def test_reconnect_loop_retries_until_success(client):
 
 
 @pytest.mark.asyncio
-async def test_listen_marks_disconnected_on_close(client):
+async def test_listen_marks_disconnected_on_close(client, wait_until):
     """WebSocket 正常结束后 is_connected 应置为 False（经 connect_once 的真实清理路径）。"""
     ws = FakeWS([])
     with patch("embodied_agent.speech.client.websockets.connect", AsyncMock(return_value=ws)):
         ok = await client.connect_once()
     assert ok is True
     # connect_once 已启动后台 listen 任务：空队列立即结束 → finally 清理（断线 + 关连接）
-    for _ in range(100):
-        if client.ws is None:
-            break
-        await asyncio.sleep(0.01)
+    await wait_until(lambda: client.ws is None)
     assert client.is_connected is False
     assert client.ws is None
     assert ws.closed is True
@@ -111,7 +108,7 @@ async def test_speak_does_not_raise_when_service_down(client):
 
 
 @pytest.mark.asyncio
-async def test_callback_dispatched_on_asr_event(client):
+async def test_callback_dispatched_on_asr_event(client, wait_until):
     """收到 asr.final 事件后回调应被调用。"""
     received = []
 
@@ -124,10 +121,7 @@ async def test_callback_dispatched_on_asr_event(client):
     ws = FakeWS(['{"event": "asr.final", "text": "开始任务一"}'])
     await client.listen(ws)
     # 等 dispatcher 消费完队列
-    for _ in range(100):
-        if received:
-            break
-        await asyncio.sleep(0.01)
+    await wait_until(lambda: received)
     dispatch.cancel()
 
     assert received == ["开始任务一"]

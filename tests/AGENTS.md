@@ -21,6 +21,8 @@
 
 4. **替身只伪造 I/O，共享替身收敛 testkit**：fake 不得重写业务算法或位姿合成逻辑——复刻生产公式等于让测试给自己的副本背书；生产逻辑难以在测试中复用时，抽成不依赖 I/O 的独立模块供测试直接 import。**tools/ 侧冒烟服务同样受约束**（可 import `src/robot_protocol` 复用底座数学，禁止复制——已发生数值漂移事故：冒烟侧 `ARM_REACH` 与生产 `AUBO_I5_WORK_RADIUS_M` 不一致）。同模块复用的 fake 家族与测试数据收敛到模块级 testkit 文件（`*_testkit.py` / `testkit_data.py`，命名沿用 step_testkit 先例，避免与 conftest 同名遮蔽），同目录不得各自复制；新模块测试第一天就建 testkit；GUI 路由测试的 app/TestClient 搭建走 `gui/conftest.py` 共享 fixture。
 
+5. **裸 sleep 只允许两类**：`sleep(0)` 让权、会被 cancel 的行为挂起替身。等状态就绪一律 `wait_until`/`wait_until_sync`（显式条件 + 超时兜底，fixture 见 `tests/conftest.py`）；时序语义本体测试（退避/看门狗/心跳间隔）例外但须注释标明被测对象就是时间。
+
 ## 子目录地图
 
 按 src 三大顶层包分块：`embodied_agent/`（Agent 主控全量测试，内部按功能模块分子目录）、`simulator/`、`robot_protocol/`。
@@ -71,6 +73,15 @@ uv run pytest tests/ -v
 # 按块快跑
 uv run pytest tests/simulator/ -v
 uv run pytest tests/embodied_agent/ -v
+
+# 模块级快跑（目录镜像）
+uv run pytest tests/embodied_agent/vision/ -v
+
+# 快速通道：跳过 webgl_gpu 串行组（8 个真实出图文件的 GPU 串行组，日常迭代用；标记随 #902 落地生效）
+uv run pytest -m "not webgl_gpu"
+
+# testmon 增量（详见根 AGENTS.md 开发命令，#904）
+uv run pytest --testmon
 ```
 
 更多 uv 环境与依赖命令见根目录 [AGENTS.md](../AGENTS.md)「开发命令」一节。
