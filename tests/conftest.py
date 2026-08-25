@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
@@ -27,6 +28,27 @@ def _isolate_dotenv_env(monkeypatch):
     """
     for var in _DOTENV_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
+
+
+def pytest_collection_modifyitems(config, items):
+    """webgl_gpu 串行组收集前排（issue #901）。
+
+    原理：xdist loadgroup 模式下，同一 xdist_group 的条目整体派给首个取到该组的
+    worker 串行执行——把 webgl_gpu 组（真实 headless Edge 出图，~75s 单核长尾）
+    排到最前即 t≈0 起跑，GPU 串行链与 CPU 大部队重叠，总耗时 = max(CPU, GPU)
+    而非两者相加。单进程（无 xdist）下只改变执行顺序，对结果无害。
+
+    只允许稳定排序把 webgl_gpu 条目前置：其余条目保持原相对顺序，不重排任何东西。
+    """
+
+    def _in_webgl_gpu_group(item):
+        marker = item.get_closest_marker("xdist_group")
+        if marker is None:
+            return False
+        group = marker.args[0] if marker.args else marker.kwargs.get("group")
+        return group == "webgl_gpu"
+
+    items[:] = sorted(items, key=lambda item: not _in_webgl_gpu_group(item))
 
 
 @lru_cache(maxsize=1)
@@ -107,3 +129,25 @@ def wait_until() -> Callable[..., object]:
             await asyncio.sleep(interval)
 
     return _wait
+
+
+@pytest.fixture
+def wait_until_sync() -> Callable[..., object]:
+    """同步条件轮询（线程上下文版 wait_until，issue #903）。
+
+    线程里没有事件循环，同步代码等状态就绪走 time.sleep 轮询：手搓 deadline 循环
+    （time.monotonic + while + time.sleep）一律收敛到此 fixture，与 async 版
+    wait_until（#363）同层同风格；predicate 为同步可调用，truthy 即返，超时抛
+    TimeoutError。timeout 是兜底上限而非预期耗时。
+    """
+
+    def _wait_sync(predicate: Callable[[], bool], *, timeout: float = 2.0, interval: float = 0.01) -> None:
+        deadline = time.monotonic() + timeout
+        while True:
+            if predicate():
+                return
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"wait_until_sync 超时：{timeout}s 内条件未满足")
+            time.sleep(interval)
+
+    return _wait_sync
