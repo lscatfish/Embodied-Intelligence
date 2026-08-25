@@ -104,7 +104,8 @@ def rig_base():
     拉任务卡贴图——面板服务死则 evaluate 挂起踩 10s 超时。async 版面板随装配 loop
     关闭即死（#891 实测 4/9 失败）；故用 start_panel_server_thread：uvicorn 跑独立
     线程，装配关闭后面板存活至 teardown。预热（浏览器启动 + 出图页加载）在装配内
-    完成。
+    完成。异常安全（#902 评审 S2）：装配预热失败与 teardown 均经 try/finally 兜底
+    停面板线程（渲染器 close 幂等，浏览器未启动也安全），杜绝面板线程泄漏。
 
     状态纪律：world 跨用例共享，用例不得依赖 default_world 初值——本文件三用例均
     显式自设法兰位姿（_hover_over_red / move_flange，含合成相机模型的复位约定），
@@ -119,10 +120,21 @@ def rig_base():
     async def _warm() -> None:
         await asyncio.to_thread(renderer.render_jpeg, world)  # 预热：浏览器启动并加载出图页
 
-    asyncio.run(_warm())
+    try:
+        asyncio.run(_warm())
+    except BaseException:
+        # 预热失败（浏览器启动/出图页加载抛错）：先回收渲染器、保证停面板线程再原样抛出——
+        # 装配抛错不执行 teardown，泄漏在此自清理（对齐旧函数级 rig 的 try/finally 语义）
+        try:
+            renderer.close()
+        finally:
+            stop_panel_server_thread(panel_server, panel_thread)
+        raise
     yield world, renderer
-    renderer.close()
-    stop_panel_server_thread(panel_server, panel_thread)
+    try:
+        renderer.close()
+    finally:
+        stop_panel_server_thread(panel_server, panel_thread)
 
 
 @pytest_asyncio.fixture
