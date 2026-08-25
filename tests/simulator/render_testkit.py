@@ -9,12 +9,17 @@
   登记；真机部署机有 Edge（Windows 标配）。
 - `start_panel_server()`：起面板服务（静态托管 capture.html + 任务卡 API），供
   WebGL 测试把 headless 出图页指向它（WebGLRenderer.page_url）。
+- `start_panel_server_thread()` / `stop_panel_server_thread()`：面板服务线程版
+  （#891，module 级共享 fixture 专用）——uvicorn 跑独立线程，生命周期不绑定调用方
+  事件循环，装配的 asyncio.run 关闭后面板仍存活（出图页每帧经 /api/cards 拉任务
+  卡贴图，raster 渲染依赖面板，pathtrace 程序化场景不依赖）。
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -175,3 +180,43 @@ async def stop_panel_server(serve_task: asyncio.Task, server: object) -> None:
     server.should_exit = True  # type: ignore[attr-defined]
     await asyncio.gather(serve_task, return_exceptions=True)
     del uvicorn
+
+
+def start_panel_server_thread(world: SimWorld) -> tuple[str, object, threading.Thread]:
+    """面板服务线程版（module 级共享 fixture 专用，#891）：uvicorn 跑在独立线程。
+
+    async 版（start_panel_server）的 serve_task 绑装配方的事件循环——module 共享
+    fixture 用一次 ``asyncio.run`` 装配（#889 已验证的安全模式），装配 loop 关闭即
+    server task 被取消、面板服务死亡。出图页每帧经 /api/cards/{slot}/image 拉任务
+    卡贴图（raster 渲染依赖，pathtrace 程序化场景不依赖——#891 实测差异），面板死
+    则 evaluate 挂起踩 10s 超时。线程版生命周期不绑任何调用方 loop：装配关闭后面板
+    存活至 teardown，停止经 should_exit + join。
+    """
+    import asyncio
+    import time
+
+    import uvicorn
+
+    from simulator.web.app import create_panel_app
+
+    app = create_panel_app(world, FakeJpegRenderer(width=768, height=512))
+    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning")
+    server = uvicorn.Server(config)
+
+    def _serve() -> None:
+        asyncio.run(server.serve())
+
+    thread = threading.Thread(target=_serve, name="panel-test-server", daemon=True)
+    thread.start()
+    for _ in range(250):  # 最多等 5s 进入服务态（同 async 版预算）
+        if server.started:
+            break
+        time.sleep(0.02)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    return f"http://127.0.0.1:{port}", server, thread
+
+
+def stop_panel_server_thread(server: object, thread: threading.Thread) -> None:
+    """关面板服务线程版（对应 start_panel_server_thread 的清理）。"""
+    server.should_exit = True  # type: ignore[attr-defined]
+    thread.join(timeout=5)

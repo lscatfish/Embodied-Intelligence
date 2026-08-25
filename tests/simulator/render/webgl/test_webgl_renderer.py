@@ -21,8 +21,13 @@ import math
 import cv2
 import numpy as np
 import pytest
-import pytest_asyncio
-from render_testkit import start_panel_server, stop_panel_server, webgl_available
+from render_testkit import (
+    start_panel_server,
+    start_panel_server_thread,
+    stop_panel_server,
+    stop_panel_server_thread,
+    webgl_available,
+)
 
 from embodied_agent.vision.opencv.detector import DEFAULT_THRESHOLDS
 from simulator.render.camera import CAMERA_HEIGHT, CAMERA_WIDTH, VirtualCamera
@@ -46,28 +51,57 @@ def _bgr_to_hsv(bgr: tuple[int, int, int]) -> tuple[int, int, int]:
     return (int(hsv[0]), int(hsv[1]), int(hsv[2]))
 
 
-@pytest_asyncio.fixture
-async def webgl_renderer():
-    """默认布局世界 + 面板服务 + 全分辨率 WebGLRenderer（共享页面 URL）。
+def _reset_baseline(renderer) -> None:
+    """共享渲染器复位基态（#891）：lighting=default、腕部光开、零畸变、无材质。
 
-    浏览器预热放 asyncio.to_thread（HeadlessBrowser 首次 start 需访问面板托管的
-    capture.html——若在事件循环线程同步启动，会阻塞事件循环导致 uvicorn 无法响应
-    浏览器页面加载而死锁；to_thread 让事件循环保持可调度）。就绪后 capture 只走
-    page.evaluate（页面已驻留浏览器进程，不再访问面板）。
+    用例渲染前先自复位、再设置自己要测的状态——顺序无关、自描述（同 #889
+    先例：共享渲染器有状态，用例不得依赖新实例默认值。materials 用例后必须复位
+    材质、distortion 用例后必须复位畸变，否则污染后续用例的出图）。
+    """
+    renderer.set_lighting("default")
+    renderer.set_wrist_light(True)
+    renderer.set_distortion((0.0, 0.0, 0.0, 0.0, 0.0))
+    renderer.set_materials(None)
+
+
+@pytest.fixture(scope="module")
+def webgl_renderer():
+    """默认布局世界 + 面板服务 + 全分辨率 WebGLRenderer，module 级共享（issue #891）。
+
+    原为函数级 async fixture：每用例各自 launch 全新 headless Edge（预热渲染 +
+    关闭各一次），webgl_gpu 组串行下 teardown 实测卡满 HeadlessBrowser.close 的
+    join(10s) 预算（2×10.1s，占该文件 24.5s 的 ~20s）——同 #889 pathtrace 先例提
+    module 级共享：浏览器启动只付一次。用同步 fixture 内一次 ``asyncio.run`` 装配，
+    不经过 pytest-asyncio 的 loop 机制（其 1.4 的 function 级测试 loop 无法承载
+    async module fixture，实测 worker 崩死，[gw0] node down——#889 已踩）。
+
+    **面板必须线程版保活（#891 根因）**：raster 出图页每帧经 /api/cards/{slot}/image
+    拉任务卡贴图——面板服务死则 evaluate 挂起踩 10s 超时。若面板随装配 asyncio.run
+    关闭（async 版 serve_task 绑装配 loop），共享 fixture 的用例渲染必然超时（实测
+    4/9 失败）；pathtrace 程序化场景不拉贴图故 #889 同模式可过。故用
+    start_panel_server_thread：面板跑独立线程，装配关闭后存活至 teardown，出图页
+    同源 URL 全程有效。预热（浏览器启动 + 出图页加载）在装配内完成。世界共享
+    （渲染只读，test_render_does_not_change_world_state 锁定该契约），wrist_light=True
+    对齐生产（runner 以 world.toolhead.light_on 为腕部光初值，light_on 默认 True——
+    「顶灯 + 腕部灯开」是现场常态，#795 双光源模型）。共享渲染器有状态，用例不得
+    依赖新实例默认值：每个用例渲染前自行复位基态（set_lighting("default") +
+    set_wrist_light(True) + 零畸变 + 无材质），自描述且顺序无关。依赖构造缺省光态
+    语义与不同分辨率的用例（capture_page / panel_preview）保留独立实例（async 版
+    面板，各自 loop 内配对）。
     """
     import asyncio
 
     world = default_world(seed=42)
-    panel_url, panel_task, panel_server = await start_panel_server(world)
-    # wrist_light=True 对齐生产（runner 以 world.toolhead.light_on 为腕部光初值，
-    # light_on 默认 True——「顶灯 + 腕部灯开」是现场常态，#795 双光源模型）
+    panel_url, panel_server, panel_thread = start_panel_server_thread(world)
+
+    async def _warm() -> None:
+        await asyncio.to_thread(renderer.render_jpeg, world)  # 预热：浏览器启动并加载出图页
+
     renderer = WebGLRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html", wrist_light=True)
-    await asyncio.to_thread(renderer.render_jpeg, world)  # 预热：浏览器启动并加载出图页
-    try:
-        yield world, renderer
-    finally:
-        renderer.close()
-        await stop_panel_server(panel_task, panel_server)
+    asyncio.run(_warm())
+    yield world, renderer
+    renderer.close()
+    stop_panel_server_thread(panel_server, panel_thread)
 
 
 @pytest.mark.asyncio
@@ -76,6 +110,7 @@ async def test_render_shape_and_dtype(webgl_renderer) -> None:
     import asyncio
 
     world, renderer = webgl_renderer
+    _reset_baseline(renderer)  # 共享渲染器自复位基态（#891）
     image = await asyncio.to_thread(renderer.render, world)  # 模拟生产 CAPTURE/frame 的 to_thread 路径
     assert image.dtype == np.uint8
     assert image.shape == (CAMERA_HEIGHT, CAMERA_WIDTH, 3)
@@ -87,6 +122,7 @@ async def test_render_does_not_change_world_state(webgl_renderer) -> None:
     import asyncio
 
     world, renderer = webgl_renderer
+    _reset_baseline(renderer)  # 共享渲染器自复位基态（#891）
     before = world.panel_view()
     await asyncio.to_thread(renderer.render, world)
     assert world.panel_view() == before
@@ -102,6 +138,7 @@ async def test_six_block_top_colors_in_thresholds(webgl_renderer) -> None:
     import asyncio
 
     world, renderer = webgl_renderer
+    _reset_baseline(renderer)  # 共享渲染器自复位基态（#891）
     image = await asyncio.to_thread(renderer.render, world)
     camera = VirtualCamera()
     view = camera.view_from_toolhead(world.toolhead)
@@ -149,6 +186,7 @@ async def test_ambient_only_renders_significantly_darker_than_default(webgl_rend
     import asyncio
 
     world, renderer = webgl_renderer
+    _reset_baseline(renderer)  # 共享渲染器自复位基态（#891）
     renderer.set_wrist_light(False)
     renderer.set_lighting("default")
     bright = await asyncio.to_thread(renderer.render, world)
@@ -197,6 +235,7 @@ async def test_wrist_light_toggle_changes_brightness_in_ambient_only(webgl_rende
     import asyncio
 
     world, renderer = webgl_renderer
+    _reset_baseline(renderer)  # 共享渲染器自复位基态（#891）
     renderer.set_lighting("ambient_only")
     renderer.set_wrist_light(True)
     lit = await asyncio.to_thread(renderer.render, world)
@@ -220,6 +259,7 @@ async def test_distortion_warp_matches_project_camera(webgl_renderer) -> None:
     import asyncio
 
     world, renderer = webgl_renderer
+    _reset_baseline(renderer)  # 共享渲染器自复位基态（#891）
     coeffs = (-0.5, 0.0, 0.0, 0.0, 0.0)  # 桶形主项：边缘位移逾 200px，远超采样容差
     before = world.panel_view()
     renderer.set_distortion(coeffs)
@@ -270,6 +310,7 @@ async def test_materials_activation_flows_into_capture(webgl_renderer) -> None:
     import asyncio
 
     world, renderer = webgl_renderer
+    _reset_baseline(renderer)  # 共享渲染器自复位基态（#891）
     before = world.panel_view()
     renderer.set_materials({"table": "white_paper", "tray_board": "tray_default"})
     image = await asyncio.to_thread(renderer.render, world)

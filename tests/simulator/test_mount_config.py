@@ -518,6 +518,9 @@ def test_render_config_rejects_unknown_key(tmp_path) -> None:
     not webgl_available(),
     reason="需 playwright + 系统 Edge（无浏览器/GPU 环境跳过，见 tests/AGENTS.md）",
 )
+@pytest.mark.xdist_group(
+    "webgl_gpu"
+)  # 真 GPU 出图同组串行（#891 补编组）：多 headless 浏览器并发抢独显互相拖超时，同 render/webgl/ 同款编组
 @pytest.mark.asyncio
 async def test_run_sim_panel_frame_uses_preview_resolution(tmp_path) -> None:
     """面板帧走预览分辨率（issue #642）：run_sim 三件套下 /api/frame.jpeg 为
