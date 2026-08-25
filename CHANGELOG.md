@@ -13,6 +13,36 @@
 ### Fixed
 *（待下次发布整理）*
 
+## [0.9.0] - 2026-08-26
+
+### Added
+- 插拔式模块化架构里程碑落地（常开指导 #680）：依赖方向收敛——键公式/数学/常量下沉 `robot_protocol`（issue #678/#679，PR #716）；camera 能力独立成 `camera/` 模块，vision↔calibration 双向交叉收敛（issue #717，PR #722）；vision/calibration 各拆多子包（issue #720，PR #726/#730）。
+- 标定会话拆分与动作序列引擎迁移（issue #672，PR #702/#703/#705）：homography/plane/verticality/placement 四会话迁序列引擎；SweepPointScanner 独立 scanner.py、PlaneSampleCollector 独立 collector.py（issue #841/#842，PR #858/#859）；补偿 session.py 拆分 models.py + report.py（issue #840，PR #860）；补偿会话 `_place_one` 拆 PlaceBlockFlow 协作者（issue #783，PR #833）。
+- 统一运动控制 hub（issue #667，PR #706/#707/#708）：homography/plane 会话迁入 hub、三会话迁入 + gate 退役 + 断线自动释放，debug 页接入。
+- 仿真拟真渲染（issue #835，PR #836/#848）：路径追踪出图引擎 + 程序纹理体系；双光源模型（环境×腕部正交）+ 畸变 GLSL 后处理与面板调参（issue #795，PR #810）；WebGL 渲染、材质/光影/DO_00 联动（PR #761/#762/#764/#765/#767，sim→building PR #782/#821）；面板预览专用渲染器 + 帧端点入线程池（issue #642，PR #643）。双光源渲染成对同步真机相机模型（issue #640，PR #641）。
+- 多高度全局相机模型（issue #590，PR #591）：一次标定 + 逐检测 Z 解算任意块高；相机任意高度拍照取世界坐标调研（issue #567，PR #571）。
+- 标定能力批次：畸变三级开关 + 可辨识性闸（issue #670，PR #674）、光心归中 + 大覆盖可变长宽比扫点（issue #670，PR #677）、测量归中精拍接入双拍模式（issue #673，PR #710）、平面标定高度全触摸化（issue #660/#661，PR #666）、垂直度页压点撤销与已落盘数据可删（issue #647，PR #650）。
+- 补偿与抓放批次：补偿估计算法可插拔缝——组合式估计器、统一入账回执、schema v8（issue #566，PR #577）；几何疑似整体拒学 + 自适应幅值门三道闸（issue #547，PR #570）；抓取 rz 锁定与尖点标定整体下线（issue #648，ADR 0022，PR #655）；抓取恢复规范角就近对正 + 杯尖偏心双触测量（issue #658，ADR 0023，PR #665）。
+- 配置与探活骨架插拔化：runtime_config 配置项注册表化（issue #813，PR #825）、health 探活描述符注册表化（issue #814）/SpeechEndpoints 下沉 net/（issue #815，PR #826）、连接生命周期值对象化（issue #776，PR #828）、TCP 行客户端接口化（issue #774，PR #779）。
+- 航点名单一来源下沉 `robot/waypoint.py` 常量（issue #578，PR #608）并全仓符号化（PR #609–#619/#625）。
+- 随仓库 git hooks（.githooks/）与新建 worktree 自动 codegraph 索引（PR #847）；第三方许可清单 Apache-2.0（PR #852/#723）。
+- 测试并行效率改造（PR #906，issue #901–#904）：webgl_gpu 串行组前排、GPU 出图测试装配共享 + marker 注册、sleep 纪律收编 wait_until、pytest-testmon 本地选测；pt_renderer 提 module 级共享渲染器全量墙钟 -31%（issue #889，PR #890）。
+- 测试插拔化解锁批次（issue #685 系列）：agent 域（#803/#809）、vision 后端接口化（#804/#807）、speech 域（#790/#797/#799/#801）、部署器构造注入（#805/#808）、gui 状态面板接口化（#788/#793）、放置会话收尾（#791/#792）、sim 运动锁接口化（#811/#812）；共享替身收敛为模块级 testkit（issue #682，PR #696）。
+
+### Changed
+- 补偿会话迁序列引擎 + 测试解锁 48 处（issue #781，PR #787）；homography start 运动建立失败对称清理会话（issue #758，PR #822）；board_anchor 未建档框角槽加载崩溃修复（issue #849，PR #850）。
+- 仿真器结构重组（PR #880–#884）：web/app.py 拆 web/routes/ 路由子包（issue #868）、world 坐标变换抽 coords.py 纯函数模块（issue #869）、robot_server 命令分发表收敛（issue #870）、app.js 泵音独立件 pump_audio.js（issue #871）、app.js 控制器分区 + PanelState（issue #872）。
+- gui 结构收敛（issue #838/#839，PR #856/#857）：log_* 五件收编 logs/ 子包、speech_* 五件收编 ops/speech/ 子包；休眠 Socket 事件退役、probe/ssh 组合根注入化（issue #789，PR #834）。
+- 移除自动灯光控制仅前端手动开关（issue #794，PR #798）；删除兼容代码批次：放置补偿 v1–v7 兼容（issue #569，PR #588）、旧扁平颜色档案兼容分支（issue #585，PR #597）、runtime_config/motion 旧配置兼容（issue #581–#583，PR #600）、强制挡位默认兼容（issue #587，PR #598）、aubo_smoke_server 退役（PR #698）。
+- CI 增量 diff 基准与纯文档 push 不再全量重跑（issue #865，PR #866）；uv 缓存预热仅 uv.lock 变更触发（PR #806）；webgl 协议测试脱离 playwright（issue #824，PR #823）。
+- 文档与纪律批次：插拔式模块化技术方案与 AGENTS.md 条目（issue #680，PR #671）、模块设计规范与测试规范落档（issue #688，PR #688）、架构改进盘点与路线图（issue #837/#819，PR #820）、误差修正体系文档校对（PR #676）、issue 生命周期规则入档（PR #719/#721）、开发日志与 AGENTS.md 同步修订。
+
+### Fixed
+- 标定与测量修复批次：九点标定自动步长全方向解算 + 块感知动态覆盖（issue #771，PR #772）、抬高档步长档首实测 + 角点实拍验证（issue #773，PR #778）、扫点可达性预检（issue #632，PR #633）、质量闸阈值随图宽换算（issue #644，PR #645）、单目估高改掩码像素面积口径（issue #639，PR #646）、网络扫点游标闩锁（issue #652，PR #654）、相机标定参考位姿对齐归中扫点基准（issue #784，PR #786）。
+- 补偿修复批次：失效经验入账/建档按作废清零再绑（issue #659，PR #663）、yaw 首样本门豁免（issue #662，PR #664）、板跟随成功后的旧基准放置 yaw 一致性守卫（issue #656，PR #657）、抓放高度补 #590 语义（issue #636，PR #638）。
+- 仿真修复批次：相机分辨率对齐真机 VM（issue #640，PR #641）、面板预览渲染（issue #642，PR #643）、.gitignore build/ 误伤 vendor npm 源码（issue #851，PR #863）、plane↔homography 循环 import（issue #853，PR #864）、e2e 并发时序（issue #733，PR #885）。
+- 部署修复：bridge_dist 内联 _WsLogPushSink 升级对齐新版（issue #800，PR #832）、日志推送 sink next_entry 硬化（issue #831，PR #876）、存量格式债务清零（issue #830，PR #874）。
+
 ## [0.8.2] - 2026-08-23
 
 ### Added
