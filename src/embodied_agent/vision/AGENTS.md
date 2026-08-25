@@ -36,6 +36,7 @@
 - **单例接线**：`cli.py` 组合根创建 `DetectionService` 全局单例，注入 `OpenCVDetectBackend.load_all()` 与 `create_router()`；`ColorProfileStore` 随该单例全局共享，标定页写盘与 OpenCV 后端/GUI 路由检测缓存天然一致（issue #94）。
 - **VM 协议切换**：`config.vm_protocol`（.env `VM_PROTOCOL`）经 `create_protocol()` 注入 VmClient。
 - **坐标系约定**：统一绝对坐标（基坐标系，米），angle 为世界系逆时针正（= Rz，度）。VM 报"图像顺时针为正"，协议层解析时已取反；OpenCV 侧 transform_angle 直接输出世界系角，且为 mod 90 折叠后的规范角 `[-45°, 45°)`（issue #261）。完整约定见 `docs/design/coordinate-system.md`；VM 报文权威说明见 `docs/VisionMaster_TCP视觉接口协议.md`。
+- **链路角色**：VM = TCP 服务端，PC = 客户端（PC 主动连出），CRLF 一问一答 ASCII；端口 = `config.vision_port`（默认 8000，.env 可配）
 > **机制演进（#590，2026-08-20）**：多高度按用途分层（tray_floor / tray_block_top / 源区平铺层 + 默认层指针）整体退役，由**一个全局相机模型 + 两个平面存档数（槽底/台面接触高度）**替代。旧「同一观察位多层多用途」小节的层作用域/默认层/跨用途回退机制全部不存在了；旧层按指纹纪律诚实清零（不做折算迁移）。下文按 #590 重写。
 
 - **全局相机模型与平面语义（#590）**：
