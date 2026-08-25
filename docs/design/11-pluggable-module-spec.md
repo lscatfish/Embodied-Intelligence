@@ -1,8 +1,10 @@
 # 插拔式模块设计规范（Agent 侧）
 
 > 定位：`src/embodied_agent/` 全部代码的**目标态**设计规范。新模块/新能力从第一天起
-> 必须遵守；存量代码逐模块迁移至此规范——分期与路线见
-> [`pluggable-architecture.md`](pluggable-architecture.md)，本文是每期迁移的**验收准绳**。
+> 必须遵守；存量代码逐模块迁移至此规范——迁移已全线收口：
+> 各模块验收结论见常开指导票 [#680](https://github.com/lscatfish/Embodied-Intelligence/issues/680) 状态表，
+> 本文是迁移的**验收准绳**。原技术方案文档 `pluggable-architecture.md` 与盘点文档
+> `13-pluggable-agent-remaining.md` 已随收口删除（2026-08-25），其规范内容已吸收进本文。
 > 来源：2026-08-22 规范设计会话裁决；术语定义见根 [`CONTEXT.md`](../../CONTEXT.md)。
 > 本文只写设计与判据，不复制文件清单（那是各模块 `AGENTS.md` 的职责）。
 
@@ -198,8 +200,8 @@ gui / debug（呈现与调试面）
 
 ## 8. 存量迁移验收锚点
 
-一个模块"插拔化完成"的判定（供里程碑各期验收，具体排期见
-[`pluggable-architecture.md`](pluggable-architecture.md)）：
+一个模块"插拔化完成"的判定（供里程碑各期验收，各模块验收结论见
+[#680](https://github.com/lscatfish/Embodied-Intelligence/issues/680) 状态表）：
 
 1. 该模块对外能力全部为"契约 + 登记"形态，无消费方 import 具体实现类；
 2. 模块内多步流程为显式动作序列，删一步不改其余（以"删除 tip 双触"式抽检验证，
