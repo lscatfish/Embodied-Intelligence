@@ -75,10 +75,18 @@ from simulator.world.world import TABLE_SURFACE_Z
 
 # 本文件是「从合成图真检出方块并抓放入槽」的端到端装配闭环，依赖真实 WebGL 渲染
 # （headless Edge 出图）——无浏览器/GPU 环境（CI、他机）整体跳过（tests/AGENTS.md 登记）
-pytestmark = pytest.mark.skipif(
-    not webgl_available(),
-    reason="WebGL 出图需 playwright + 系统 Edge（无浏览器/GPU 环境跳过，见 tests/AGENTS.md）",
-)
+# 全量并发隔离（issue #733）：本 rig 与联动 e2e 都起 headless Edge 出图，若不同组
+# 串行会并发抢独显互相拖超时（全量 -n auto 下 task2 linked flow 的 60s wait_until
+# 超时即此因），故并入 webgl_gpu 组（与 e2e 三个联动文件同组语义）
+pytestmark = [
+    pytest.mark.skipif(
+        not webgl_available(),
+        reason="WebGL 出图需 playwright + 系统 Edge（无浏览器/GPU 环境跳过，见 tests/AGENTS.md）",
+    ),
+    pytest.mark.xdist_group(
+        "webgl_gpu"
+    ),  # 真 GPU 出图测试同组串行：多 headless 浏览器并发抢独显会互相拖超时（issue #733）
+]
 
 # 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
 _DOWN = (0.0, 1.0, 0.0, 0.0)
