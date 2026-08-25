@@ -12,6 +12,9 @@ __pycache__/
 # Distribution / packaging
 .Python
 build/
+# 例外：vendored npm 包自带的 src 源码目录（非构建产物）必须入库，否则
+# fresh checkout 缺失导致 webgl 出图动态 import 断裂（issue #851）
+!src/simulator/web/static/vendor/**/build/
 develop-eggs/
 dist/
 downloads/
