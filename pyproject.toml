@@ -119,6 +119,10 @@ pythonpath = ["src"]
 # 实测 test_e2e_assembly 漏组时全量并发必现 task2 linked flow 60s wait_until 超时）；
 # 未标记测试照常多 worker 负载均衡
 addopts = "-n auto --dist loadgroup"
+# 真 GPU 出图测试标记（#902）：8 个真实 headless Edge 出图文件（render/webgl 三件 +
+# e2e 三件套 + test_e2e_assembly + test_mount_config 面板帧预览）打此标记，
+# 解锁 `-m "not webgl_gpu"` 快速通道（日常迭代跳过 GPU 串行长尾）
+markers = ["webgl_gpu: 真实 headless Edge 出图测试（GPU 串行组）"]
 # 单测试 220s 硬上限：挂死的测试被杀掉并 dump 栈，不再拖垮整个回归（Windows 无 SIGALRM，用 thread）
 timeout = 220
 timeout_method = "thread"
