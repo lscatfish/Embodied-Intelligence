@@ -298,7 +298,7 @@ kws/train_data
 .claude/tmp/
 实测数据/
 .claude/skills
-.codex/
+.codex/**
 .claude/scratch
 
 # sherpa-onnx KWS 模型文件（大文件，从 GitHub Releases 下载，不提交）
@@ -314,3 +314,7 @@ AGENTS.local.md
 .agents/temp
 
 optix_refs
+
+!.codex/hooks.json
+!.codex/hooks/
+!.codex/hooks/session-start-load-agents-local.ps1
