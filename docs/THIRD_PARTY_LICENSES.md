@@ -100,9 +100,15 @@ dev 组依赖（aiohttp、filelock、mypy、pytest 系、ruff、pytest-asyncio�
 | three-gpu-pathtracer | 0.0.24 | MIT | 作者 Garrett Johnson（GitHub `gkjohnson`，同名仓库）；vendor 源码入库分发 `src/simulator/web/static/vendor/three-gpu-pathtracer/`（src/ 全树 + LICENSE） |
 | three-mesh-bvh | 0.9.14 | MIT | 同作者（gkjohnson）同许可同形式；`src/simulator/web/static/vendor/three-mesh-bvh/`（src/ 全树 + LICENSE） |
 
+### 3.4 随仓分发的渲染探针第三方代码（A 类）
+
+| 库 | 版本 | 许可证 | 备注 |
+|---|---|---|---|
+| NVIDIA Image Scaling | 1.0.3 | MIT | #914 探针在 `tools/optix_probe/third_party/nis/` 随仓保留官方配置、系数、算法头与许可；不进入生产 `src/` |
+
 ## 4. 合规说明
 
-**A 类（仓库内）**：自产代码/素材随 Apache-2.0 发布，无额外动作；随仓分发的第三方 vendor（three.js 生态，§3.3）**各自保留 MIT 许可**，由 vendor 目录内 LICENSE/版权头满足署名义务。
+**A 类（仓库内）**：自产代码/素材随 Apache-2.0 发布，无额外动作；随仓分发的第三方 vendor（three.js 生态，§3.3；NVIDIA Image Scaling，§3.4）**各自保留 MIT 许可**，由 vendor 目录内 LICENSE/版权头满足署名义务。
 
 **B 类（依赖）——本项目为纯源码开源（GitHub 仓库），不打包发布独立二进制/安装包**，安装期依赖由用户侧 `uv sync` 从镜像拉取，仓库不重新分发依赖代码，因此 piper-tts（GPL-3.0）与 azure SDK（专有）均**不触发再分发义务**。仅作记录：
 
